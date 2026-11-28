@@ -123,8 +123,12 @@ _stale_recovery_count_ticks() {
 _stale_recovery_fetch_comments_pages() {
 	local issue_number="$1"
 	local repo_slug="$2"
-	gh api "repos/${repo_slug}/issues/${issue_number}/comments" \
-		--paginate --slurp 2>/dev/null || true
+	local pages=""
+	# A later-page failure may leave valid but incomplete JSON on stdout.
+	if pages=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments" \
+		--paginate --slurp 2>/dev/null); then
+		printf '%s' "$pages"
+	fi
 	return 0
 }
 

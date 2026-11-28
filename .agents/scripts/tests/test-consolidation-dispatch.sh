@@ -951,7 +951,7 @@ test_dependency_target_is_not_consolidated() {
 	if _consolidation_protected_reason 12 "owner/repo" "bug" >/dev/null; then
 		failmsg="${failmsg} | #12 wrongly protected by a #123 reference"
 	fi
-	local reason="" relation
+	local reason="" relation protection_rc=0
 	GH_OPEN_ISSUES_JSON='[]'
 	for relation in blocking blockedBy subIssues parent; do
 		GH_GRAPH_JSON=$(jq -nc --arg relation "$relation" '
@@ -965,21 +965,28 @@ test_dependency_target_is_not_consolidated() {
 	done
 	GH_GRAPH_FAIL=1
 	export GH_GRAPH_FAIL
-	reason=$(_consolidation_protected_reason 123 "owner/repo" "bug") || failmsg="${failmsg} | graph failure allowed consolidation"
+	reason=$(_consolidation_protected_reason 123 "owner/repo" "bug") || protection_rc=$?
+	[[ "$protection_rc" -eq 2 ]] || failmsg="${failmsg} | graph failure did not defer"
 	[[ "$reason" == *unavailable* ]] || failmsg="${failmsg} | missing graph failure reason"
 	unset GH_GRAPH_FAIL
 	GH_GRAPH_JSON=$(jq -n '{data:{repository:{issue:null}}}')
-	if ! _consolidation_protected_reason 123 "owner/repo" "bug" >/dev/null; then
+	protection_rc=0
+	_consolidation_protected_reason 123 "owner/repo" "bug" >/dev/null || protection_rc=$?
+	if [[ "$protection_rc" -ne 2 ]]; then
 		failmsg="${failmsg} | null native response allowed consolidation"
 	fi
 	unset GH_GRAPH_JSON
 	GH_OPEN_ISSUES_JSON='not-json'
-	if ! _consolidation_protected_reason 123 "owner/repo" "bug" >/dev/null; then
+	protection_rc=0
+	_consolidation_protected_reason 123 "owner/repo" "bug" >/dev/null || protection_rc=$?
+	if [[ "$protection_rc" -ne 2 ]]; then
 		failmsg="${failmsg} | malformed pages allowed consolidation"
 	fi
 	GH_OPEN_ISSUES_FAIL=1
 	export GH_OPEN_ISSUES_FAIL
-	if ! _consolidation_protected_reason 123 "owner/repo" "bug" >/dev/null; then
+	protection_rc=0
+	_consolidation_protected_reason 123 "owner/repo" "bug" >/dev/null || protection_rc=$?
+	if [[ "$protection_rc" -ne 2 ]]; then
 		failmsg="${failmsg} | failed pagination allowed consolidation"
 	fi
 	unset GH_OPEN_ISSUES_FAIL
@@ -1022,7 +1029,11 @@ test_no_consolidation_label_exempts_issue() {
 
 test_protection_reads_complete_and_fail_closed() {
 	setup_gh_stub
-	local reason="" scenario
+	local reason="" scenario protection_rc=0 expected_rc=0
+	GH_ISSUE_VIEW_LABELS="bug,needs-consolidation"
+	GH_API_COMMENTS_JSON=$(fixture_two_substantive_comments)
+	GH_ISSUE_LIST_CHILD_JSON="[]"
+	export GH_ISSUE_VIEW_LABELS GH_API_COMMENTS_JSON GH_ISSUE_LIST_CHILD_JSON
 	# Two REST pages, with the sole dependency beyond the old 500-issue cap.
 	GH_OPEN_ISSUES_JSON=$(jq -n '[range(1000;1500) | {number:.,body:"unrelated"}], [{number:1500,body:"Blocked by: #123"}]')
 	export GH_OPEN_ISSUES_JSON
@@ -1049,10 +1060,29 @@ test_protection_reads_complete_and_fail_closed() {
 		empty_scan) GH_OPEN_ISSUES_JSON=' ' ;;
 		esac
 		export GH_GRAPH_BLOCKED_BY GH_GRAPH_FAIL GH_OPEN_ISSUES_FAIL GH_GRAPH_JSON GH_OPEN_ISSUES_JSON
-		if reason=$(_consolidation_protected_reason 123 owner/repo bug) && [[ -n "$reason" ]]; then
+		protection_rc=0 expected_rc=2
+		[[ "$scenario" == blocked_by ]] && expected_rc=0
+		reason=$(_consolidation_protected_reason 123 owner/repo bug) || protection_rc=$?
+		if [[ "$protection_rc" -eq "$expected_rc" && -n "$reason" ]]; then
 			print_result "protection defers on $scenario" 0
 		else
 			print_result "protection defers on $scenario" 1
+		fi
+		if [[ "$expected_rc" -eq 2 ]]; then
+			if _issue_needs_consolidation 123 owner/repo; then
+				print_result "ordinary triage fails closed on $scenario" 1
+			else
+				print_result "ordinary triage fails closed on $scenario" 0
+			fi
+			protection_rc=0
+			_route_terminal_breaker_to_consolidation 123 owner/repo fast-fail-hard-stop || protection_rc=$?
+			if [[ "$protection_rc" -eq 1 ]] &&
+				! grep -qE 'issue (create|edit|comment)|lock-acquired' "$GH_LOG" &&
+				grep -q 'terminal breaker consolidation deferred' "$LOGFILE"; then
+				print_result "terminal breaker retries on $scenario" 0
+			else
+				print_result "terminal breaker retries on $scenario" 1
+			fi
 		fi
 	done
 	teardown_gh_stub
@@ -1625,7 +1655,7 @@ test_terminal_breaker_skips_protected_issues() {
 	rc=0
 	setup_gh_stub
 	GH_ISSUE_VIEW_LABELS="bug"
-	GH_OPEN_ISSUES_JSON='[{"number":200,"body":"Blocked by: #123"}]'
+	GH_OPEN_ISSUES_JSON=$(jq -nc '[{number:200,body:"Blocked by: #123"}]')
 	GH_API_COMMENTS_JSON=$(fixture_two_substantive_comments)
 	export GH_ISSUE_VIEW_LABELS GH_OPEN_ISSUES_JSON GH_API_COMMENTS_JSON
 	_route_terminal_breaker_to_consolidation 123 owner/repo fast-fail-hard-stop || rc=$?

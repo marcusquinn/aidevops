@@ -172,6 +172,9 @@ _route_terminal_breaker_to_consolidation() {
 	if protected_reason=$(_consolidation_protected_reason "$issue_number" "$repo_slug" "$issue_labels"); then
 		echo "[pulse-wrapper] terminal breaker consolidation skipped: protected from consolidation: ${protected_reason} for #${issue_number} in ${repo_slug} (GH#40676)" >>"$LOGFILE"
 		return 0
+	elif [[ "$?" -ne 1 ]]; then
+		echo "[pulse-wrapper] terminal breaker consolidation deferred for #${issue_number} in ${repo_slug}: ${protected_reason}" >>"$LOGFILE"
+		return 1
 	fi
 	# Stale-recovery breakers with durable progress or a launch failure describe
 	# the runner or a productive parent, not a stalled thread.
@@ -220,7 +223,16 @@ _consolidation_apply_protection() {
 	local repo_slug="$2"
 	local issue_labels="$3"
 	local protected_reason=""
-	protected_reason=$(_consolidation_protected_reason "$issue_number" "$repo_slug" "$issue_labels") || return 1
+	local protection_rc=0
+	protected_reason=$(_consolidation_protected_reason "$issue_number" "$repo_slug" "$issue_labels") || protection_rc=$?
+	if [[ "$protection_rc" -eq 1 ]]; then
+		return 1
+	elif [[ "$protection_rc" -ne 0 ]]; then
+		# Ordinary triage must still fail closed, without clearing a label on
+		# incomplete evidence. The terminal bridge separately retries this case.
+		echo "[pulse-wrapper] consolidation deferred for #${issue_number} in ${repo_slug}: ${protected_reason}" >>"$LOGFILE"
+		return 0
+	fi
 	case ",${issue_labels}," in
 	*,needs-consolidation,*)
 		_clear_needs_consolidation_label "$issue_number" "$repo_slug" \
