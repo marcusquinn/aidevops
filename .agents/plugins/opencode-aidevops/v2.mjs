@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { leasePluginBundle } from "./runtime-bundle-lease.mjs";
 
 import { BoundedInteractiveOperationManager } from "./bounded-interactive-operation.mjs";
 import { createOutputSandboxReader, createOutputSandboxRecorder } from "./bounded-operation-output.mjs";
@@ -345,6 +346,11 @@ export async function setupAidevopsV2(ctx) {
     debug: process.env.AIDEVOPS_PLUGIN_DEBUG === "1",
   });
   recordPluginHealthStage("imported", { runtime: "v2" });
+  try {
+    leasePluginBundle(MODULE_AGENTS_DIR, process.env.AIDEVOPS_RUNTIME_BUNDLES_DIR || join(HOME, ".aidevops", "runtime-bundles"));
+  } catch (error) {
+    console.warn(`Could not retain the OpenCode plugin bundle (${error.code || "unknown error"}).`);
+  }
   const releaseObservability = observabilityRelease(initObservability({
     aidevopsVersion: currentAidevopsVersion(),
     runtimeVersion: hostRuntimeVersion(ctx),

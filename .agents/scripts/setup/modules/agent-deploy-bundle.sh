@@ -696,6 +696,10 @@ _runtime_bundle_prune() {
 			should_remove=1
 		fi
 		[[ "$should_remove" -eq 1 ]] || continue
+		# A service may have loaded this bundle while candidates were being sized.
+		if _runtime_bundle_has_live_lease "$bundles_dir/.leases/${candidate_dir##*/}"; then
+			continue
+		fi
 		rm -rf "$candidate_dir" || return 1
 		total_count=$((total_count - 1))
 		total_bytes=$((total_bytes - bundle_bytes))
