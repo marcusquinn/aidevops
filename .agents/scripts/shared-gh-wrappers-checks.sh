@@ -80,6 +80,16 @@ _GH_PR_CHECK_STATUS_SCHEMA="aidevops-gh-pr-check-status/v1"
 _GH_PR_CHECK_STATUS_PROJECTION="check-suites-aggregate/v1"
 _GH_PR_CHECK_STATUS_SOURCE="rest-check-suites"
 _GH_PR_CHECK_STATUS_NONE=none
+# Shared jq verdict over objects with .conclusion (check suites or the newest
+# check run per name). $cancelled is the state for a cancellation with no real
+# failure: suites defer it for named resolution (GH#40660), runs treat it as FAIL.
+# shellcheck disable=SC2016 # $cancelled is a jq parameter.
+_GH_PR_CHECK_VERDICT_JQ='def check_verdict($cancelled):
+	if all(.conclusion == "success" or .conclusion == "skipped" or .conclusion == "neutral") then "PASS"
+	elif any(.conclusion == "failure" or .conclusion == "timed_out") then "FAIL"
+	elif any(.conclusion == "cancelled") then $cancelled
+	else "PENDING"
+	end;'
 _GH_PR_CHECK_STATUS_CACHE_PUT_OK=0
 _GH_PR_CHECK_STATUS_FETCH_INVALIDATED=0
 _GH_PR_CHECK_STATUS_INVALIDATION_INITIAL="${_GHRS_INVALIDATION_INITIAL:-0000000000000000000000000000000000000000000000000000000000000000}"
@@ -1292,17 +1302,58 @@ _gh_pr_check_status_rest_fetch() {
 	# interactive use even though the script declares `#!/usr/bin/env bash`.
 	local _check_state=""
 	# shellcheck disable=SC2016 # jq program uses $active as a jq variable.
-	if ! _check_state=$(_gh_checks_api_read "repos/${slug}/commits/${sha}/check-suites" --jq '
+	if ! _check_state=$(_gh_checks_api_read "repos/${slug}/commits/${sha}/check-suites" --jq "${_GH_PR_CHECK_VERDICT_JQ}"'
 		((.check_suites // []) | map(select(.conclusion != null or .status != "queued"))) as $active |
 		if ($active | length) == 0 then "none"
-		elif ($active | all(.conclusion == "success" or .conclusion == "skipped" or .conclusion == "neutral")) then "PASS"
-		elif ($active | any(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled")) then "FAIL"
-		else "PENDING"
+		else ($active | check_verdict("CANCELLED"))
 		end' 2>/dev/null); then
 		return 1
 	fi
+	# GH#40660: cancelled suites (and no real failure) need named check runs.
+	if [[ "$_check_state" == CANCELLED ]]; then
+		_check_state="$(_gh_pr_check_status_resolve_cancelled "$slug" "$sha")"
+	fi
 	_gh_pr_check_status_cache_class "$_check_state" >/dev/null || return 1
 	printf '%s\n' "$_check_state"
+	return 0
+}
+
+#######################################
+# GH#40660: decide whether cancelled check suites were superseded.
+#
+# A check-suite payload carries no workflow or check name, and every GitHub
+# Actions workflow shares one app, so suites alone cannot tell a
+# concurrency-cancelled run with a later same-check success from a real
+# cancellation. Only for that ambiguous case, read the named check runs, keep
+# the newest run per check name, and classify those.
+#
+# Args: $1=repo slug, $2=commit SHA
+# Output (stdout): PASS | PENDING | FAIL. Any read or parse failure, or no
+#   named runs, keeps FAIL so this path can never be less safe than before.
+# Returns: 0 always
+#######################################
+_gh_pr_check_status_resolve_cancelled() {
+	local slug="$1"
+	local sha="$2"
+	local pages="" resolved=""
+	if ! pages=$(_gh_checks_api_read "repos/${slug}/commits/${sha}/check-runs?per_page=100" --paginate \
+		--jq '[.check_runs[]? | {app: (.app.id // ""), name, conclusion, started_at, completed_at}]' 2>/dev/null) || [[ -z "$pages" ]]; then
+		printf 'FAIL\n'
+		return 0
+	fi
+	# --paginate applies --jq per page; merge the page arrays before grouping.
+	# A newest run that is still cancelled is a real cancellation: FAIL.
+	# Group by app and name so another app's same-name run cannot hide it.
+	# shellcheck disable=SC2016 # jq program uses $fail as a jq variable.
+	if ! resolved=$(printf '%s\n' "$pages" | jq -rs --arg fail FAIL "${_GH_PR_CHECK_VERDICT_JQ}"'
+		(add // []) | group_by([(.app | tostring), (.name // "")]) |
+		map(max_by(if .conclusion == null then "9999-12-31T23:59:59Z"
+			else (.completed_at // .started_at // "") end)) |
+		if length == 0 then $fail else check_verdict($fail) end' 2>/dev/null) || [[ -z "$resolved" ]]; then
+		printf 'FAIL\n'
+		return 0
+	fi
+	printf '%s\n' "$resolved"
 	return 0
 }
 
