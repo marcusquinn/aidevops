@@ -170,6 +170,12 @@ _route_terminal_breaker_to_consolidation() {
 		return 0
 	fi
 	if protected_reason=$(_consolidation_protected_reason "$issue_number" "$repo_slug" "$issue_labels"); then
+		# Unavailable evidence is not a confirmed protection: defer (rc 1) so the
+		# caller leaves its routed marker unset and retries after recovery.
+		if [[ "$protected_reason" == *unavailable ]]; then
+			echo "[pulse-wrapper] terminal breaker consolidation deferred for #${issue_number} in ${repo_slug}: protection evidence unavailable (${protected_reason}) (GH#40676)" >>"$LOGFILE"
+			return 1
+		fi
 		echo "[pulse-wrapper] terminal breaker consolidation skipped: protected from consolidation: ${protected_reason} for #${issue_number} in ${repo_slug} (GH#40676)" >>"$LOGFILE"
 		return 0
 	fi
