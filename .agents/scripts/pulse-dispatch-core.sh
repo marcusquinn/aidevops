@@ -419,7 +419,7 @@ _dispatch_dedup_dependency_gates() {
 	fi
 	local _dispatch_issue_labels
 	_dispatch_issue_labels=$(printf '%s' "$issue_meta_json" | jq -c '.labels // []') || _dispatch_issue_labels='null'
-	if is_blocked_by_unresolved "$_dispatch_issue_body" "$repo_slug" "$issue_number" "$_dispatch_issue_labels"; then
+	if is_blocked_by_unresolved "$_dispatch_issue_body" "$repo_slug" "$issue_number" "$_dispatch_issue_labels" "$target_title"; then
 		echo "[dispatch_with_dedup] Dispatch blocked for #${issue_number} in ${repo_slug}: unresolved blocked-by dependency (t1927)" >>"$LOGFILE"
 		_ds_record "$issue_number" "$repo_slug" "dedup.blocked_by" "$_dss_t0"
 		return 1

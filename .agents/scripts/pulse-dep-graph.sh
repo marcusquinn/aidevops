@@ -239,6 +239,17 @@ _dep_graph_prune_circular_edges() {
 					and (($blocked | tonumber) < ($resolved | tonumber))
 					and reaches($root; ($resolved | tostring); $blocked; [])) | not))))
 		)
+		# Record positive pruning decisions; absence from the graph is not proof
+		# that a newly declared blocker may be ignored at dispatch.
+		| .blocked_by as $pruned
+		| .pruned_cycle_edges = ($root.blocked_by | with_entries(
+			.key as $issue
+			| .value = {
+				task_ids: ((.value.task_ids // []) - ($pruned[$issue].task_ids // [])),
+				issue_nums: ((.value.issue_nums // []) - ($pruned[$issue].issue_nums // []))
+			}
+			| select((.value.task_ids | length) + (.value.issue_nums | length) > 0)
+		))
 	' 2>/dev/null || return 1
 	return 0
 }
@@ -1332,7 +1343,7 @@ _blocked_by_load_cache() {
 		| if $repo == null or $repo_age >= $max_age then
 			{"use_cache":false,"open_i\u0073sues":[],"task_to_issue":{}}
 		else
-			{"use_cache":true,"open_is\u0073ues":(.repos[$s].open_issues // []),"task_to_issue":(.repos[$s].task_to_issue // {})}
+			{"use_cache":true,"open_is\u0073ues":(.repos[$s].open_issues // []),"task_to_issue":(.repos[$s].task_to_issue // {}),"pruned_cycle_edges":($repo.pruned_cycle_edges // {})}
 		end
 	' 2>/dev/null || printf '%s' "$DEP_CACHE_EMPTY_JSON"
 	return 0
@@ -1361,6 +1372,7 @@ _blocked_by_check_task_id() {
 	local cache_state="$4"
 	# Dispatch fails closed by default; label writers request a distinct unknown.
 	local unknown_rc="${5:-0}"
+	_blocked_by_edge_was_pruned "$task_id" task_ids "$issue_number" "$cache_state" && return 1
 	if ! task_identity_validate "$task_id"; then
 		echo "[pulse-wrapper] is_blocked_by_unresolved: #${issue_number} malformed blocked-by task ID — skipping dispatch" >>"$LOGFILE"
 		return "$unknown_rc"
@@ -1554,6 +1566,7 @@ _blocked_by_check_issue_num() {
 	local issue_number="$3"
 	local cache_state="$4"
 
+	_blocked_by_edge_was_pruned "$blocker_num" issue_nums "$issue_number" "$cache_state" && return 1
 	# Qualified references must never read the dependant repository's cache.
 	if [[ "$blocker_num" == *'#'* ]]; then
 		_blocked_by_check_issue_num_live "$blocker_num" "$repo_slug" "$issue_number"
@@ -1592,24 +1605,46 @@ _blocked_by_normalize_nums() {
 	return 0
 }
 
+# Honor explicit cycle-break decisions equally for body and label references.
+# Missing/stale caches and foreign refs never grant an exemption.
+_blocked_by_edge_was_pruned() {
+	local ref="$1" kind="$2" issue_number="$3" cache_state="$4"
+	[[ "$ref" != *'#'* && "$ref" != '__malformed__' ]] || return 1
+	printf '%s' "$cache_state" | jq -e --arg ref "$ref" --arg kind "$kind" --arg issue "$issue_number" '
+		.use_cache == true and ((.pruned_cycle_edges[$issue][$kind] // []) | index($ref) != null)
+	' >/dev/null 2>&1 || return 1
+	return 0
+}
+
 # Labels are independent declarations, including when native blockers are closed.
-# Args: $1=labels JSON $2=repo slug $3=dependent issue number
+# Args: $1=labels JSON $2=repo slug $3=dependent issue number $4=issue title
 _blocked_by_check_labels() {
 	local labels="$1" repo_slug="$2" issue_number="$3"
+	local issue_title="${4:-}" dependent_task_id="" parent="" resolved=""
 	local body="" refs="" ref="" cache_state=""
 	body=$(printf '%s' "$labels" | jq -r '.[]? | (if type == "string" then . else .name // "" end)
 		| select(startswith("blocked-by:"))') || return 0
 	[[ -n "$body" ]] || return 1
 	cache_state=$(_blocked_by_load_cache "$repo_slug")
+	dependent_task_id=$(task_identity_parse_title_prefix "$issue_title" || true)
+	# Match the reducer's generated-child label/title contract exactly.
+	parent=$(printf '%s' "$labels" | jq -r --arg title "$issue_title" '
+		if any(.[]?; (if type == "string" then . else .name end) == "consolidation-task")
+		then (try ($title | capture("^consolidation-task: merge thread on #(?<number>[0-9]+) into single spec$").number) catch "") // ""
+		else "" end') || return 0
 	refs=$(_blocked_by_extract_tids "$body")
 	while IFS= read -r ref; do
-		[[ -n "$ref" ]] || continue
+		[[ -n "$ref" && "$ref" != "$dependent_task_id" ]] || continue
+		if [[ -n "$parent" ]]; then
+			resolved=$(printf '%s' "$cache_state" | jq -r --arg ref "$ref" '.task_to_issue[$ref] // empty')
+			[[ "$resolved" == "$parent" ]] && continue
+		fi
 		_blocked_by_check_task_id "$ref" "$repo_slug" "$issue_number" "$cache_state" && return 0
 	done <<<"$refs"
 	refs=$(_blocked_by_extract_nums "$body")
 	refs=$(_blocked_by_normalize_nums "$refs" "$repo_slug")
 	while IFS= read -r ref; do
-		[[ -n "$ref" && "$ref" != "$issue_number" ]] || continue
+		[[ -n "$ref" && "$ref" != "$issue_number" && "$ref" != "$parent" ]] || continue
 		_blocked_by_check_issue_num "$ref" "$repo_slug" "$issue_number" "$cache_state" && return 0
 	done <<<"$refs"
 	return 1
@@ -1635,6 +1670,7 @@ _blocked_by_check_labels() {
 #   $2 - repo slug (owner/repo)
 #   $3 - issue number (for logging)
 #   $4 - issue labels JSON (optional; default [])
+#   $5 - issue title (optional; used for label self/parent exclusions)
 # Returns:
 #   exit 0 = blocker is unresolved (do NOT dispatch)
 #   exit 1 = no blocker or blocker is resolved (safe to dispatch)
@@ -1644,10 +1680,11 @@ is_blocked_by_unresolved() {
 	local repo_slug="$2"
 	local issue_number="$3"
 	local issue_labels="${4:-[]}"
+	local issue_title="${5:-}"
 
 	[[ -n "$repo_slug" ]] || return 1
 	[[ -n "$issue_number" ]] || return 1
-	_blocked_by_check_labels "$issue_labels" "$repo_slug" "$issue_number" && return 0
+	_blocked_by_check_labels "$issue_labels" "$repo_slug" "$issue_number" "$issue_title" && return 0
 
 	# Native GitHub dependencies are the primary source of truth once present.
 	# Body/TODO markers remain as fallback repair intent only when no native

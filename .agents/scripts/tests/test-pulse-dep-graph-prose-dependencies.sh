@@ -121,6 +121,7 @@ CALLS="$TEST_TMP/calls"
 foreign_state='CLOSED:COMPLETED'
 local_state='OPEN:'
 _blocked_by_check_native_relationships() { return 1; }
+production_cache_loader=$(declare -f _blocked_by_load_cache)
 _blocked_by_load_cache() {
 	printf '%s' '{"use_cache":true,"open_issues":[99999],"task_to_issue":{}}'
 	return 0
@@ -206,6 +207,53 @@ assert_rc 'GH issue label prevents dispatch' 0 is_blocked_by_unresolved '' local
 _blocked_by_check_native_relationships() { return 2; }
 foreign_state='OPEN:'
 assert_rc 'closed native blockers do not override open label blocker' 0 is_blocked_by_unresolved '' local/repo 900 "$labels"
+
+# Task self-edges must be excluded even without a cache hit.
+_blocked_by_check_native_relationships() { return 1; }
+_blocked_by_load_cache() {
+	printf '%s' '{"use_cache":true,"open_issues":[900,901],"task_to_issue":{"t900":900,"t901":901}}'
+	return 0
+}
+self_labels='[{"name":"blocked-by:t900"}]'
+assert_rc 'cached self task label permits dispatch' 1 is_blocked_by_unresolved '' local/repo 900 "$self_labels" 't900: subject'
+assert_rc 'unrelated task label still blocks' 0 is_blocked_by_unresolved '' local/repo 900 '[{"name":"blocked-by:t901"}]' 't900: subject'
+child_title='consolidation-task: merge thread on #901 into single spec'
+child_labels='[{"name":"consolidation-task"},{"name":"blocked-by:#901"},{"name":"blocked-by:t901"}]'
+assert_rc 'consolidation numeric and task parent labels are context' 1 is_blocked_by_unresolved '' local/repo 900 "$child_labels" "$child_title"
+child_labels='[{"name":"consolidation-task"},{"name":"blocked-by:local/repo#901"},{"name":"blocked-by:other/repo#99999"}]'
+assert_rc 'unrelated foreign blocker still blocks consolidation child' 0 is_blocked_by_unresolved '' local/repo 900 "$child_labels" "$child_title"
+_blocked_by_load_cache() { printf '%s' "$DEP_CACHE_EMPTY_JSON"; return 0; }
+assert_rc 'uncached self task label permits dispatch' 1 is_blocked_by_unresolved '' local/repo 900 "$self_labels" 't900: subject'
+assert_rc 'uncached numeric consolidation parent label is context' 1 is_blocked_by_unresolved '' local/repo 900 '[{"name":"consolidation-task"},{"name":"blocked-by:#901"}]' "$child_title"
+assert_rc 'parent-shaped title without consolidation label grants no exemption' 0 is_blocked_by_unresolved '' local/repo 900 '[{"name":"blocked-by:#901"}]' "$child_title"
+
+# Exercise explicit pruning decisions through the production cache loader.
+eval "$production_cache_loader"
+DEP_GRAPH_CACHE_FILE="$TEST_TMP/dep-cache.json"
+DEP_GRAPH_CACHE_TTL_SECS=300
+issues='[{"number":900,"title":"t900: subject","labels":[{"name":"blocked-by:#901"},{"name":"blocked-by:t901"}]},{"number":901,"title":"t901: subject","body":"Blocked-by: #900, t900"}]'
+graph=$(_dep_graph_reduce_issues_json "$issues" local/repo)
+pruned=$(_dep_graph_prune_circular_edges "$graph")
+assert_rc 'cycle break records only removed edges' 0 jq -e '.pruned_cycle_edges == {"900":{"task_ids":["t901"],"issue_nums":["901"]}}' <<<"$pruned"
+jq -cn --argjson graph "$pruned" '{repos:{"local/repo":$graph}}' >"$DEP_GRAPH_CACHE_FILE"
+loaded=$(_blocked_by_load_cache local/repo)
+assert_rc 'production cache loader retains explicit cycle decisions' 0 jq -e '.use_cache and .pruned_cycle_edges["900"].issue_nums == ["901"]' <<<"$loaded"
+local_state='OPEN:'
+assert_rc 'pruned numeric body edge permits dispatch' 1 is_blocked_by_unresolved 'Blocked-by: #901' local/repo 900
+assert_rc 'pruned numeric label edge permits dispatch' 1 is_blocked_by_unresolved '' local/repo 900 '[{"name":"blocked-by:#901"}]'
+assert_rc 'pruned task body edge permits dispatch' 1 is_blocked_by_unresolved 'Blocked-by: t901' local/repo 900
+assert_rc 'pruned task label edge permits dispatch' 1 is_blocked_by_unresolved '' local/repo 900 '[{"name":"blocked-by:t901"}]'
+assert_rc 'remaining reciprocal body edge still blocks' 0 is_blocked_by_unresolved 'Blocked-by: #900' local/repo 901
+assert_rc 'remaining reciprocal label edge still blocks' 0 is_blocked_by_unresolved '' local/repo 901 '[{"name":"blocked-by:#900"}]'
+assert_rc 'new absent-from-cache body blocker still blocks' 0 is_blocked_by_unresolved 'Blocked-by: #902' local/repo 900
+assert_rc 'new absent-from-cache label blocker still blocks' 0 is_blocked_by_unresolved '' local/repo 900 '[{"name":"blocked-by:#902"}]'
+assert_rc 'foreign same-number label is not exempted by cycle pruning' 0 is_blocked_by_unresolved '' local/repo 900 '[{"name":"blocked-by:other/repo#901"}]'
+_blocked_by_check_native_relationships() { return 0; }
+assert_rc 'cycle pruning never overrides native blocker' 0 is_blocked_by_unresolved 'Blocked-by: #901' local/repo 900
+_blocked_by_check_native_relationships() { return 1; }
+jq -cn --argjson graph "$pruned" '{repos:{"local/repo":($graph + {built_at:0})}}' >"$DEP_GRAPH_CACHE_FILE"
+assert_rc 'expired cache cannot exempt body blocker' 0 is_blocked_by_unresolved 'Blocked-by: #901' local/repo 900
+assert_rc 'expired cache cannot exempt label blocker' 0 is_blocked_by_unresolved '' local/repo 900 '[{"name":"blocked-by:#901"}]'
 
 printf '\n%d passed, %d failed\n' "$pass_count" "$fail_count"
 [[ "$fail_count" -eq 0 ]]
