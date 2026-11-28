@@ -46,6 +46,35 @@ Runners may use `.agents/scripts/vault-device-helper.sh can-dispatch` as a local
 non-secret preflight before launching Vault-sensitive work, but they must still
 perform every GitHub dedup layer below.
 
+### Source-host cooldowns
+
+After an observed host-level HTTP 429/403, the worker stops immediately and
+records evidence with `runner-source-cooldown-helper.sh record <owner/repo>
+<issue> <hostname-only> <429|403> [retry-after-seconds]` (invoke with `bash` from
+the deployed scripts directory, or `.agents/scripts/` in the framework repo).
+Use the source's Retry-After duration when available; otherwise the default is
+24 hours. Explicit durations must be 1-604800 seconds. A shorter subsequent
+observation cannot shorten an existing hold. This is not a credential or global
+source-access blocker and creates no public label or comment containing a host.
+
+The worker owns recording at the first refusal, before normal checkpoint/release.
+The shared fresh runner-capability gate owns enforcement before persistent claims
+and worker launch. It reads only local evidence, so a different runner (even with
+the same GitHub login) remains eligible under all ordinary claim/security gates.
+The refusing runner is excluded until expiry even if no peer is available; after
+expiry it becomes eligible again without a brief edit or maintainer action.
+Expiry is checked on every gate invocation; stale evidence is inert and replaced
+by a new observation. Framework or brief updates do not clear a live cooldown.
+
+Records live under `~/.aidevops/logs/dispatch-source-cooldown/`, keyed by a hash
+of repository, issue and `runner_identity_key` (not GitHub login). JSON files are
+mode 600 and contain the source hostname/status and observation/expiry timestamps;
+public diagnostics expose only the reason and expiry. `check <repo> <issue>`
+returns 0 while active and 1 when absent, malformed or expired. Record validation
+errors return 2. No source request, alternate network route, peer RPC or GitHub
+write occurs. Never use this mechanism to bypass a source's access restrictions,
+a global account limit, credentials, permissions or a required approval.
+
 ---
 
 ## 2. Coordination Signals
