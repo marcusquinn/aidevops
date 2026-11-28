@@ -174,6 +174,9 @@ shell_entry=$(_dep_graph_process_issue_json "$issue" "$acc" | jq -c '.blocked_by
 jq_entry=$(printf '[%s]' "$issue" | jq -f "$REDUCE_FILTER" | jq -c '.blocked_by["900"]')
 assert_rc 'shell label parser preserves qualifier' 0 jq -e '.issue_nums == ["other/repo#99999"]' <<<"$shell_entry"
 assert_rc 'production label parser preserves qualifier' 0 jq -e '.issue_nums == ["other/repo#99999"]' <<<"$jq_entry"
+graph=$(jq -cn --argjson entry "$jq_entry" '{blocked_by:{"900":$entry},task_to_issue:{}}')
+pruned=$(_dep_graph_prune_circular_edges "$graph")
+assert_rc 'cycle pruning preserves foreign references' 0 jq -e '.blocked_by["900"].issue_nums == ["other/repo#99999"]' <<<"$pruned"
 foreign_state='CLOSED:COMPLETED'
 assert_rc 'closed foreign label resolves readiness despite local collision' 0 _refresh_dependency_is_resolved local/repo 900 "$jq_entry" '{}' '[]' '[99999]'
 foreign_state='OPEN:'

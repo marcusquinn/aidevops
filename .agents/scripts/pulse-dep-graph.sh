@@ -223,10 +223,12 @@ _dep_graph_prune_circular_edges() {
 			| .value.issue_nums = ((.value.issue_nums // []) | map(select(
 				. as $raw
 				| ($raw | tostring) as $blocker
-				| (((($blocked | tonumber?) != null)
+				# Foreign edges are not nodes in the per-repo cycle graph.
+				| (if ($blocker | contains("#")) then true else
+				  (((($blocked | tonumber?) != null)
 					and (($blocker | tonumber?) != null)
 					and (($blocked | tonumber) < ($blocker | tonumber))
-					and reaches($root; $blocker; $blocked; [])) | not))))
+					and reaches($root; $blocker; $blocked; [])) | not) end))))
 			| .value.task_ids = ((.value.task_ids // []) | map(select(
 				. as $task
 				| ($root.task_to_issue[$task]? // null) as $resolved
