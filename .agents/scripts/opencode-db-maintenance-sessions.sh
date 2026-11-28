@@ -188,7 +188,133 @@ _sessions_print_table() {
 	return 0
 }
 
+#######################################
+# GH#40642: print LABEL=PATH for every database the text search reads:
+# the selected DB ("active"), per-project interactive DBs ("project:<dir>"),
+# and with archives requested, each one's archive segments.
+# Args: $1=include_archive (true|false)
+#######################################
+_sessions_text_db_specs() {
+	local include_archive="$1"
+	local db="" label="" segment="" archive_db=""
+	while IFS= read -r -d '' db; do
+		if [[ "$db" -ef "$OPENCODE_DB" ]]; then
+			label="active"
+			archive_db="$OPENCODE_ARCHIVE_DB"
+		else
+			label="${db%/opencode/opencode.db}"
+			label="project:${label##*/}"
+			archive_db="${db%/*}/opencode-archive.db"
+		fi
+		printf '%s=%s\n' "$label" "$db"
+		[[ "$include_archive" == true ]] || continue
+		while IFS= read -r segment; do
+			[[ -n "$segment" ]] && printf '%s-archive=%s\n' "$label" "$segment"
+		done < <(opencode_archive_segments "$archive_db")
+	done < <(opencode_db_inventory "$OPENCODE_DB")
+	# The shared archive is searched even when the active DB is missing.
+	if [[ "$include_archive" == true && ! -f "$OPENCODE_DB" ]]; then
+		while IFS= read -r segment; do
+			[[ -n "$segment" ]] && printf 'active-archive=%s\n' "$segment"
+		done < <(opencode_archive_segments "$OPENCODE_ARCHIVE_DB")
+	fi
+	return 0
+}
+
+#######################################
+# GH#40642: run the bounded read-only message-text search.
+# Args: $1=include_archive, then session_text_search.py arguments.
+#######################################
+_sessions_text_search() {
+	local include_archive="$1"
+	shift
+	local searcher="${SCRIPT_DIR}/session_text_search.py"
+	local spec=""
+	local -a db_args=()
+	if ! command -v python3 >/dev/null 2>&1 || [[ ! -f "$searcher" ]]; then
+		print_error "--text needs python3 and ${searcher##*/}"
+		return 1
+	fi
+	while IFS= read -r spec; do
+		[[ -n "$spec" ]] && db_args+=(--db "$spec")
+	done < <(_sessions_text_db_specs "$include_archive")
+	if [[ ${#db_args[@]} -eq 0 ]]; then
+		print_info "No OpenCode session databases found"
+		return 0
+	fi
+	python3 "$searcher" "${db_args[@]}" "$@"
+	return $?
+}
+
+#######################################
+# GH#40642: `sessions --text` entry point with its own option parser.
+# Value validation (--match, --role, --limit, --timeout) is done by
+# session_text_search.py, which exits non-zero with a usage message.
+#######################################
+_sessions_text_cmd() {
+	local include_archive=false
+	local text_term=""
+	local -a text_args=()
+	while [[ $# -gt 0 ]]; do
+		local arg="$1"
+		local value="${2:-}"
+		case "$arg" in
+		--text | -t)
+			if [[ -z "$value" ]]; then
+				print_error "--text needs a non-empty TERM"
+				return 1
+			fi
+			text_term="$value"
+			text_args+=(--term "$text_term")
+			shift 2
+			;;
+		--match | --role | --timeout | --limit | --directory | --dir)
+			[[ "$arg" == --dir ]] && arg="--directory"
+			text_args+=("$arg" "$value")
+			shift 2
+			;;
+		--include-children | --json)
+			text_args+=("$arg")
+			shift
+			;;
+		--include-archive | --archive)
+			include_archive=true
+			shift
+			;;
+		*)
+			print_error "Unsupported option with --text: $arg (--query/--id are separate modes)"
+			return 1
+			;;
+		esac
+	done
+	_sessions_text_search "$include_archive" "${text_args[@]}"
+	return $?
+}
+
+_sessions_usage() {
+	printf 'Usage: opencode-db-maintenance-helper.sh sessions [--query TEXT|--id ID] [--directory PATH] [--include-archive] [--limit N] [--json]\n'
+	printf '       opencode-db-maintenance-helper.sh sessions --text TERM [--text TERM...] [--match any|all]\n'
+	printf '         [--role user|assistant|any] [--include-children] [--timeout SECONDS] [--directory PATH]\n'
+	printf '         [--include-archive] [--limit N] [--json]\n'
+	printf '  --text searches message text (default: user text parts of top-level sessions) in the\n'
+	printf '  active, per-project and (with --include-archive) archive DBs, read-only and time-bounded.\n'
+	return 0
+}
+
+# Dispatch: --text selects message-text search, otherwise metadata lookup.
 cmd_sessions() {
+	local scan_arg=""
+	for scan_arg in "$@"; do
+		if [[ "$scan_arg" == --text || "$scan_arg" == -t ]]; then
+			_sessions_text_cmd "$@"
+			return $?
+		fi
+	done
+	_sessions_metadata_cmd "$@"
+	return $?
+}
+
+_sessions_metadata_cmd() {
 	local query=""
 	local exact_id=""
 	local directory=""
@@ -224,7 +350,7 @@ cmd_sessions() {
 			shift 2
 			;;
 		--help | -h)
-			printf 'Usage: opencode-db-maintenance-helper.sh sessions [--query TEXT|--id ID] [--directory PATH] [--include-archive] [--limit N] [--json]\n'
+			_sessions_usage
 			return 0
 			;;
 		*)
@@ -234,12 +360,12 @@ cmd_sessions() {
 		esac
 	done
 
-	if ! _sqlite_available; then
-		print_error "${SQLITE3_BIN} CLI not available"
-		return 1
-	fi
 	if ! [[ "$limit" =~ ^[0-9]+$ ]] || [[ "$limit" -lt 1 ]]; then
 		print_error "--limit must be a positive integer"
+		return 1
+	fi
+	if ! _sqlite_available; then
+		print_error "${SQLITE3_BIN} CLI not available"
 		return 1
 	fi
 	if [[ -n "$exact_id" && -n "$query" ]]; then
