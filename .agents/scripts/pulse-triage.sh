@@ -77,6 +77,61 @@ source "${SCRIPT_DIR}/pulse-triage-evaluation.sh"
 # shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
 source "${SCRIPT_DIR}/pulse-triage-dispatch.sh"
 
+# GH#40676: probe stale-recovery evidence using the authoritative helpers from
+# dispatch-dedup-stale.sh. Prints a reason when the escalation is not a stalled
+# thread: a PR referencing the issue merged after the latest claim, or the
+# newest claim never reached DISPATCH_LEASE phase=ready (launch failure).
+# Args: issue number, repo slug, breaker detail (carries "unassigned <logins>,").
+# Returns: 0 skip-worthy (reason on stdout), 1 no evidence, 2 lookup incomplete.
+_terminal_breaker_stale_progress_probe() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local breaker_detail="${3:-}"
+	local pages="" claim_ts="" merged_pr="" assignees="" runner=""
+
+	pages=$(_stale_recovery_fetch_comments_pages "$issue_number" "$repo_slug") || return 2
+	[[ -n "$pages" ]] || return 2
+	claim_ts=$(_stale_recovery_latest_dispatch_ts_from_pages "$pages")
+	if [[ -n "$claim_ts" ]]; then
+		merged_pr=$(_stale_recovery_find_merged_pr_since "$issue_number" "$repo_slug" "$claim_ts") || return 2
+		if [[ "$merged_pr" =~ ^[0-9]+$ ]]; then
+			printf 'merged PR #%s after latest claim (durable progress)' "$merged_pr"
+			return 0
+		fi
+	fi
+	if [[ "$breaker_detail" =~ unassigned[[:space:]]+([^[:space:]]+),[[:space:]]applied ]]; then
+		assignees="${BASH_REMATCH[1]}"
+	fi
+	runner=$(_stale_recovery_launch_failure_runner_from_pages "$pages" "$assignees")
+	if [[ -n "$runner" ]]; then
+		printf 'latest claim by %s never reached phase=ready (launch failure)' "$runner"
+		return 0
+	fi
+	return 1
+}
+
+# GH#40676: run the probe, loading dispatch-dedup-stale.sh in a subshell when
+# its helpers are absent so the pulse process gains no extra globals.
+# Args and returns: see _terminal_breaker_stale_progress_probe.
+_terminal_breaker_stale_progress_reason() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local breaker_detail="${3:-}"
+	local stale_module="${SCRIPT_DIR:-${BASH_SOURCE[0]%/*}}/dispatch-dedup-stale.sh"
+
+	if declare -F _stale_recovery_find_merged_pr_since >/dev/null 2>&1; then
+		_terminal_breaker_stale_progress_probe "$issue_number" "$repo_slug" "$breaker_detail"
+		return $?
+	fi
+	[[ -r "$stale_module" ]] || return 2
+	(
+		# shellcheck source=dispatch-dedup-stale.sh
+		source "$stale_module" || exit 2
+		_terminal_breaker_stale_progress_probe "$issue_number" "$repo_slug" "$breaker_detail"
+	)
+	return $?
+}
+
 # Route exhausted retry breakers through the existing idempotent consolidation
 # workflow. This bridge deliberately adds no labels, comments, or child issues
 # itself: _dispatch_issue_consolidation owns resolution checks, child dedup,
@@ -103,6 +158,36 @@ _route_terminal_breaker_to_consolidation() {
 		echo "[pulse-wrapper] terminal breaker consolidation skipped: human-owned boundary (${BASH_REMATCH[1]}) for #${issue_number} in ${repo_slug}" >>"$LOGFILE"
 		return 0
 	fi
+
+	# GH#40676: apply the ordinary-triage protection guards before any comment
+	# read or lock acquisition. A consolidated or protected issue (dependency
+	# target, exemption label, native links) must not be superseded here either.
+	local issue_labels="" protected_reason="" stale_rc=0 stale_reason=""
+	issue_labels=$(gh issue view "$issue_number" --repo "$repo_slug" \
+		--json labels --jq '[.labels[].name] | join(",")' 2>/dev/null) || return 1
+	if [[ ",${issue_labels}," == *",consolidated,"* ]]; then
+		echo "[pulse-wrapper] terminal breaker consolidation skipped: already consolidated for #${issue_number} in ${repo_slug}" >>"$LOGFILE"
+		return 0
+	fi
+	if protected_reason=$(_consolidation_protected_reason "$issue_number" "$repo_slug" "$issue_labels"); then
+		echo "[pulse-wrapper] terminal breaker consolidation skipped: protected from consolidation: ${protected_reason} for #${issue_number} in ${repo_slug} (GH#40676)" >>"$LOGFILE"
+		return 0
+	fi
+	# Stale-recovery breakers with durable progress or a launch failure describe
+	# the runner or a productive parent, not a stalled thread.
+	case "$breaker_source" in
+	stale-recovery-threshold | stale-pr-checkpoint)
+		stale_reason=$(_terminal_breaker_stale_progress_reason \
+			"$issue_number" "$repo_slug" "$breaker_detail") || stale_rc=$?
+		if [[ "$stale_rc" -eq 0 ]]; then
+			echo "[pulse-wrapper] terminal breaker consolidation skipped: ${stale_reason} for #${issue_number} in ${repo_slug} source=${breaker_source} (GH#40676)" >>"$LOGFILE"
+			return 0
+		elif [[ "$stale_rc" -ne 1 ]]; then
+			echo "[pulse-wrapper] terminal breaker consolidation deferred for #${issue_number} in ${repo_slug}: stale-progress evidence unavailable" >>"$LOGFILE"
+			return 1
+		fi
+		;;
+	esac
 
 	# Unlike the comment-count threshold for ordinary triage, a breaker only
 	# needs one real scope comment. An automation-only thread has nothing for

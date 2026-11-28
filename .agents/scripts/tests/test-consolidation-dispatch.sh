@@ -1588,6 +1588,114 @@ test_terminal_breaker_skips_permission_boundary() {
 	return 0
 }
 
+# GH#40676: the terminal-breaker route applies the ordinary-triage protection
+# guards and never takes the consolidation lock for protected issues.
+_assert_breaker_skipped() {
+	local name="$1"
+	local rc="$2"
+	local expected_log="$3"
+	if [[ "$rc" -eq 0 ]] && ! grep -qE 'issue (create|edit|comment)|label create|lock-acquired' "$GH_LOG" &&
+		grep -q "terminal breaker consolidation skipped: ${expected_log}" "$LOGFILE"; then
+		print_result "$name" 0
+	else
+		print_result "$name" 1 "rc=${rc}; unexpected write or missing skip log: $(cat "$LOGFILE")"
+	fi
+	return 0
+}
+
+test_terminal_breaker_skips_protected_issues() {
+	local rc=0
+	setup_gh_stub
+	GH_ISSUE_VIEW_LABELS="bug,consolidated"
+	GH_API_COMMENTS_JSON=$(fixture_two_substantive_comments)
+	export GH_ISSUE_VIEW_LABELS GH_API_COMMENTS_JSON
+	_route_terminal_breaker_to_consolidation 123 owner/repo fast-fail-hard-stop || rc=$?
+	_assert_breaker_skipped "GH#40676: consolidated issue is skipped by breaker route" "$rc" "already consolidated"
+	teardown_gh_stub
+
+	rc=0
+	setup_gh_stub
+	GH_ISSUE_VIEW_LABELS="bug,no-consolidation"
+	GH_API_COMMENTS_JSON=$(fixture_two_substantive_comments)
+	export GH_ISSUE_VIEW_LABELS GH_API_COMMENTS_JSON
+	_route_terminal_breaker_to_consolidation 123 owner/repo fast-fail-hard-stop || rc=$?
+	_assert_breaker_skipped "GH#40676: exempt issue is skipped by breaker route" "$rc" "protected from consolidation: exemption label"
+	teardown_gh_stub
+
+	rc=0
+	setup_gh_stub
+	GH_ISSUE_VIEW_LABELS="bug"
+	GH_OPEN_ISSUES_JSON='[{"number":200,"body":"Blocked by: #123"}]'
+	GH_API_COMMENTS_JSON=$(fixture_two_substantive_comments)
+	export GH_ISSUE_VIEW_LABELS GH_OPEN_ISSUES_JSON GH_API_COMMENTS_JSON
+	_route_terminal_breaker_to_consolidation 123 owner/repo fast-fail-hard-stop || rc=$?
+	_assert_breaker_skipped "GH#40676: dependency target is skipped by breaker route" "$rc" "protected from consolidation: dependency target"
+	teardown_gh_stub
+	return 0
+}
+
+test_terminal_breaker_stale_progress_skips() {
+	local rc=0 source_name=""
+	for source_name in stale-recovery-threshold stale-pr-checkpoint; do
+		rc=0
+		setup_gh_stub
+		GH_ISSUE_VIEW_LABELS="bug"
+		GH_API_COMMENTS_JSON=$(fixture_two_substantive_comments)
+		export GH_ISSUE_VIEW_LABELS GH_API_COMMENTS_JSON
+		_stale_recovery_fetch_comments_pages() { printf '[[]]'; return 0; }
+		_stale_recovery_latest_dispatch_ts_from_pages() { printf '2026-01-01T00:00:00Z'; return 0; }
+		_stale_recovery_find_merged_pr_since() { printf '77'; return 0; }
+		_stale_recovery_launch_failure_runner_from_pages() { return 0; }
+		_route_terminal_breaker_to_consolidation 123 owner/repo "$source_name" "STALE_ESCALATED: x" || rc=$?
+		_assert_breaker_skipped "GH#40676: ${source_name} with merged PR after claim is skipped" "$rc" "merged PR #77 after latest claim"
+		unset -f _stale_recovery_fetch_comments_pages _stale_recovery_latest_dispatch_ts_from_pages \
+			_stale_recovery_find_merged_pr_since _stale_recovery_launch_failure_runner_from_pages
+		teardown_gh_stub
+	done
+
+	rc=0
+	setup_gh_stub
+	GH_ISSUE_VIEW_LABELS="bug"
+	GH_API_COMMENTS_JSON=$(fixture_two_substantive_comments)
+	export GH_ISSUE_VIEW_LABELS GH_API_COMMENTS_JSON
+	_stale_recovery_fetch_comments_pages() { printf '[[]]'; return 0; }
+	_stale_recovery_latest_dispatch_ts_from_pages() { printf '2026-01-01T00:00:00Z'; return 0; }
+	_stale_recovery_find_merged_pr_since() { return 0; }
+	_stale_recovery_launch_failure_runner_from_pages() { printf 'runner-a'; return 0; }
+	_route_terminal_breaker_to_consolidation 123 owner/repo stale-recovery-threshold \
+		"STALE_ESCALATED: issue #123 in owner/repo — unassigned runner-a, applied status:blocked (threshold 2)" || rc=$?
+	_assert_breaker_skipped "GH#40676: stale breaker after launch failure is skipped" "$rc" "latest claim by runner-a never reached phase=ready"
+	unset -f _stale_recovery_fetch_comments_pages _stale_recovery_latest_dispatch_ts_from_pages \
+		_stale_recovery_find_merged_pr_since _stale_recovery_launch_failure_runner_from_pages
+	teardown_gh_stub
+
+	# No durable progress and no launch failure: consolidation still runs.
+	rc=0
+	setup_gh_stub
+	GH_ISSUE_VIEW_LABELS="bug,tier:standard"
+	GH_API_COMMENTS_JSON=$(fixture_two_substantive_comments | jq '[.[0]]')
+	GH_ISSUE_LIST_CHILD_JSON="[]"
+	GH_ISSUE_LIST_CHILD_CLOSED_JSON="[]"
+	GH_PR_LIST_RESOLVING_JSON="[]"
+	GH_ISSUE_CREATE_URL="https://github.com/owner/repo/issues/9003"
+	export GH_ISSUE_VIEW_LABELS GH_API_COMMENTS_JSON GH_ISSUE_LIST_CHILD_JSON
+	export GH_ISSUE_LIST_CHILD_CLOSED_JSON GH_PR_LIST_RESOLVING_JSON GH_ISSUE_CREATE_URL
+	_stale_recovery_fetch_comments_pages() { printf '[[]]'; return 0; }
+	_stale_recovery_latest_dispatch_ts_from_pages() { printf '2026-01-01T00:00:00Z'; return 0; }
+	_stale_recovery_find_merged_pr_since() { return 0; }
+	_stale_recovery_launch_failure_runner_from_pages() { return 0; }
+	_route_terminal_breaker_to_consolidation 123 owner/repo stale-recovery-threshold "STALE_ESCALATED: x" || rc=$?
+	if [[ "$rc" -eq 0 ]] && grep -q 'issue create' "$GH_LOG" 2>/dev/null; then
+		print_result "GH#40676: stale breaker without progress still consolidates" 0
+	else
+		print_result "GH#40676: stale breaker without progress still consolidates" 1 "rc=${rc}"
+	fi
+	unset -f _stale_recovery_fetch_comments_pages _stale_recovery_latest_dispatch_ts_from_pages \
+		_stale_recovery_find_merged_pr_since _stale_recovery_launch_failure_runner_from_pages
+	teardown_gh_stub
+	return 0
+}
+
 test_worker_checkpoint_not_substantive() {
 	local checkpoint_body="Implementation checkpoint: updated the helper, pushed a branch and verified the focused cases. Remaining work is the final regression run and PR handoff for this issue. <!-- aidevops:origin:worker -->"
 	local comments count
@@ -2133,6 +2241,8 @@ main() {
 	test_terminal_breaker_bridge_delegates_to_dispatcher
 	test_terminal_breaker_skips_automation_only_thread
 	test_terminal_breaker_skips_permission_boundary
+	test_terminal_breaker_skips_protected_issues
+	test_terminal_breaker_stale_progress_skips
 	test_worker_checkpoint_not_substantive
 	test_checkpoint_variants_preserve_scope_threshold
 
