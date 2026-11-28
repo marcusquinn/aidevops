@@ -184,5 +184,28 @@ assert_rc 'open foreign label blocks readiness despite local closure' 1 _refresh
 foreign_state=failed
 assert_rc 'inaccessible foreign label fails closed' 1 _refresh_dependency_is_resolved local/repo 900 "$jq_entry" '{}' '[99999]' '[99999]'
 
+# Review regressions: local qualifiers normalize before self/cycle removal.
+issues='[{"number":900,"title":"subject","body":"Blocked-by: LOCAL/REPO#900, local/repo#901, other/repo#900","labels":[{"name":"blocked-by:local/repo#900"}]},{"number":901,"title":"subject","body":"Blocked-by: local/repo#900","labels":[]}]'
+shell_graph=$(_dep_graph_build_repo_data_reference "$issues" local/repo)
+jq_graph=$(_dep_graph_reduce_issues_json "$issues" local/repo)
+assert_rc 'shell normalizes local body and label refs, excluding self' 0 jq -e '.blocked_by["900"].issue_nums == ["901","other/repo#900"]' <<<"$shell_graph"
+assert_rc 'production normalizes local body and label refs, excluding self' 0 jq -e '.blocked_by["900"].issue_nums == ["901","other/repo#900"]' <<<"$jq_graph"
+pruned=$(_dep_graph_prune_circular_edges "$jq_graph")
+assert_rc 'local qualified cycle is pruned, foreign self-number retained' 0 jq -e '.blocked_by["900"].issue_nums == ["other/repo#900"] and .blocked_by["901"].issue_nums == ["900"]' <<<"$pruned"
+assert_rc 'qualified local body self-reference does not block dispatch' 1 is_blocked_by_unresolved 'Blocked-by: LOCAL/REPO#900' local/repo 900
+assert_rc 'qualified local label self-reference does not block dispatch' 1 is_blocked_by_unresolved '' local/repo 900 '[{"name":"blocked-by:local/repo#900"}]'
+labels='[{"name":"blocked-by:other/repo#99999"}]'
+foreign_state='OPEN:'
+assert_rc 'label-only foreign blocker prevents dispatch' 0 is_blocked_by_unresolved '' local/repo 900 "$labels"
+foreign_state=failed
+assert_rc 'label-only inaccessible foreign blocker fails closed' 0 is_blocked_by_unresolved '' local/repo 900 "$labels"
+foreign_state='CLOSED:COMPLETED'
+assert_rc 'label-only closed foreign blocker permits dispatch' 1 is_blocked_by_unresolved '' local/repo 900 "$labels"
+assert_rc 'bare issue label prevents dispatch' 0 is_blocked_by_unresolved '' local/repo 900 '[{"name":"blocked-by:#99999"}]'
+assert_rc 'GH issue label prevents dispatch' 0 is_blocked_by_unresolved '' local/repo 900 '[{"name":"blocked-by:GH#99999"}]'
+_blocked_by_check_native_relationships() { return 2; }
+foreign_state='OPEN:'
+assert_rc 'closed native blockers do not override open label blocker' 0 is_blocked_by_unresolved '' local/repo 900 "$labels"
+
 printf '\n%d passed, %d failed\n' "$pass_count" "$fail_count"
 [[ "$fail_count" -eq 0 ]]

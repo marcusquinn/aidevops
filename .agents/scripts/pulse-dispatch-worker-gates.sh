@@ -611,7 +611,9 @@ _dlw_blocked_by_hard_stop() {
 
 	local issue_body=""
 	issue_body=$(printf '%s' "$issue_meta_json" | jq -r '.body // ""' 2>/dev/null) || issue_body=""
-	if PULSE_DEP_GRAPH_REPO_PATH="$repo_path" is_blocked_by_unresolved "$issue_body" "$repo_slug" "$issue_number"; then
+	local issue_labels=""
+	issue_labels=$(printf '%s' "$issue_meta_json" | jq -c '.labels // []') || issue_labels='null'
+	if PULSE_DEP_GRAPH_REPO_PATH="$repo_path" is_blocked_by_unresolved "$issue_body" "$repo_slug" "$issue_number" "$issue_labels"; then
 		_DLW_HARD_STOP_REASON="dependency-unresolved"
 		echo "[dispatch_with_dedup] Hard-stop before worker bootstrap for #${issue_number} in ${repo_slug}: unresolved blocked-by dependency (GH#23932)" >>"$LOGFILE"
 		return 0

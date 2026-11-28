@@ -190,7 +190,10 @@ def parsed_issue:
       # claim-task-id.sh emits both blocked-by:#N and blocked-by:GH#N (GH#34264).
       | ([$labels[] | select(test("^blocked-by:((GH)?|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#[0-9]+$"))
           | sub("^blocked-by:"; "") | sub("^(GH)?#"; "")]) as $label_issue_nums
-      | (($body_issue_nums + $label_issue_nums) | unique | map(select(. != ($number | tostring)))) as $issue_nums
+      | (($body_issue_nums + $label_issue_nums)
+          | map(if contains("#") and ((split("#")[0] | ascii_downcase) == (($ARGS.named.repo // "") | ascii_downcase))
+              then split("#")[1] else . end)
+          | unique | map(select(. != ($number | tostring)))) as $issue_nums
       | ($body | defer_marker) as $defer
       | consolidation_parent as $parent
       | {
