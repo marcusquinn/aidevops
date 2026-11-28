@@ -67,31 +67,23 @@ def make_matcher(terms, mode):
 
 
 def excerpt(text, terms):
-    """Return about EXCERPT_CHARS of text around the first matched term."""
+    """Return about EXCERPT_CHARS of text around the first matched term.
+
+    Positions come from the casefolded text; a rare length change under
+    casefold (for example German sharp s) only shifts the window slightly.
+    """
     flat = re.sub(r"\s+", " ", text or "").strip()
     folded = flat.casefold()
-    pos = -1
-    if len(folded) == len(flat):
-        hits = [folded.find(t) for t in terms if folded.find(t) >= 0]
-        pos = min(hits) if hits else -1
-    start = max(0, pos - EXCERPT_CHARS // 3) if pos >= 0 else 0
-    snippet = flat[start:start + EXCERPT_CHARS]
-    prefix = "..." if start > 0 else ""
-    suffix = "..." if start + EXCERPT_CHARS < len(flat) else ""
-    return prefix + snippet + suffix
+    pos = min((i for i in map(folded.find, terms) if i >= 0), default=0)
+    start = max(0, pos - EXCERPT_CHARS // 3)
+    end = start + EXCERPT_CHARS
+    return ("..." * (start > 0)) + flat[start:end] + ("..." * (end < len(flat)))
 
 
-def iso_time(value):
-    """Convert OpenCode epoch seconds or milliseconds to UTC ISO 8601."""
-    try:
-        stamp = int(value or 0)
-    except (TypeError, ValueError):
-        return ""
-    if stamp <= 0:
-        return ""
-    if stamp > 20000000000:
-        stamp //= 1000
-    return datetime.fromtimestamp(stamp, timezone.utc).strftime(
+def iso_time(stamp):
+    """Convert OpenCode epoch milliseconds (or seconds) to UTC ISO 8601."""
+    seconds = stamp // 1000 if stamp > 20000000000 else stamp
+    return datetime.fromtimestamp(max(seconds, 0), timezone.utc).strftime(
         "%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -132,14 +124,13 @@ def build_query(session_cols, args):
 def collect_rows(cursor, label, terms, found):
     """Keep the newest matching message per session from *cursor* rows."""
     for sid, title, directory, created, text in cursor:
-        key = (label, sid)
-        previous = found.get(key)
-        if previous and int(previous["_time"] or 0) >= int(created or 0):
+        created = int(created or 0)
+        if found.get(sid, {}).get("_time", -1) >= created:
             continue
-        found[key] = {
+        found[sid] = {
             "source": label, "id": sid, "title": title,
             "directory": directory, "time": iso_time(created),
-            "excerpt": excerpt(text, terms), "_time": int(created or 0),
+            "excerpt": excerpt(text, terms), "_time": created,
         }
 
 
@@ -166,49 +157,38 @@ def search_db(label, path, args, matcher):
                 PROGRESS_STEPS)
             sql, params = build_query(table_columns(conn, "session"), args)
             collect_rows(conn.execute(sql, params), label, args.terms, found)
-    except sqlite3.OperationalError as exc:
-        if "interrupt" in str(exc).lower():
-            status["status"] = "partial"
-            status["detail"] = f"time limit {args.timeout:g}s reached"
-        else:
-            status["status"] = "error"
-            status["detail"] = str(exc)
     except sqlite3.Error as exc:
-        status["status"] = "error"
-        status["detail"] = str(exc)
+        # The progress-handler deadline surfaces as "interrupted".
+        timed_out = "interrupt" in str(exc).lower()
+        status["status"] = "partial" if timed_out else "error"
+        status["detail"] = (f"time limit {args.timeout:g}s reached"
+                            if timed_out else str(exc))
     status["matches"] = len(found)
     return status, list(found.values())
 
 
 def parse_db_specs(specs):
-    """Split LABEL=PATH specs, skipping malformed or missing entries."""
-    parsed = []
-    for spec in specs:
-        label, sep, path = spec.partition("=")
-        if sep and label and path and Path(path).is_file():
-            parsed.append((label, path))
-    return parsed
+    """Split LABEL=PATH specs, keeping only existing database files."""
+    pairs = (spec.partition("=") for spec in specs)
+    return [(label, path) for label, _, path in pairs
+            if label and Path(path or "-").is_file()]
 
 
 def print_table(results, statuses):
     """Print human-readable results and any non-ok database statuses."""
-    if not results:
-        print("No OpenCode sessions with matching message text found")
-    for row in results:
-        print(f"{row['time']:<20} {row['source']:<24.24} {row['id']:<30} "
-              f"{row['title'][:60]}")
-        if row["directory"]:
-            print(f"    dir: {row['directory']}")
-        print(f"    > {row['excerpt']}")
-    for status in statuses:
-        if status["status"] != "ok":
-            print(f"[{status['status']}] {status['source']}: "
-                  f"{status.get('detail', '')}", file=sys.stderr)
+    lines = [f"{r['time']:<20} {r['source']:<24.24} {r['id']:<30} "
+             f"{r['title'][:60]}\n    dir: {r['directory']}\n"
+             f"    > {r['excerpt']}" for r in results]
+    print("\n".join(lines) or
+          "No OpenCode sessions with matching message text found")
+    for status in (s for s in statuses if s["status"] != "ok"):
+        print(f"[{status['status']}] {status['source']}: "
+              f"{status.get('detail', '')}", file=sys.stderr)
 
 
 def main(argv=None):
     """Entry point."""
-    args = parse_args(sys.argv[1:] if argv is None else argv)
+    args = parse_args(argv)
     matcher = make_matcher(args.terms, args.match)
     statuses, results = [], []
     for label, path in parse_db_specs(args.db):
