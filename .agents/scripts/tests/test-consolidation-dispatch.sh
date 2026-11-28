@@ -1655,7 +1655,7 @@ test_terminal_breaker_skips_protected_issues() {
 	rc=0
 	setup_gh_stub
 	GH_ISSUE_VIEW_LABELS="bug"
-	GH_OPEN_ISSUES_JSON=$(jq -nc '[{number:200,body:"Blocked by: #123"}]')
+	GH_OPEN_ISSUES_JSON=$(printf '%s' '[{"number":200,"body":"Blocked by: #123"}]')
 	GH_API_COMMENTS_JSON=$(fixture_two_substantive_comments)
 	export GH_ISSUE_VIEW_LABELS GH_OPEN_ISSUES_JSON GH_API_COMMENTS_JSON
 	_route_terminal_breaker_to_consolidation 123 owner/repo fast-fail-hard-stop || rc=$?

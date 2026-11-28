@@ -173,6 +173,7 @@ _route_terminal_breaker_to_consolidation() {
 		echo "[pulse-wrapper] terminal breaker consolidation skipped: protected from consolidation: ${protected_reason} for #${issue_number} in ${repo_slug} (GH#40676)" >>"$LOGFILE"
 		return 0
 	elif [[ "$?" -ne 1 ]]; then
+		# Unavailable evidence must leave the caller's routed marker unset.
 		echo "[pulse-wrapper] terminal breaker consolidation deferred for #${issue_number} in ${repo_slug}: ${protected_reason}" >>"$LOGFILE"
 		return 1
 	fi
