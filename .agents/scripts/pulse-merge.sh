@@ -540,9 +540,6 @@ _handle_changes_requested_review_gate() {
 	# A cosmetic override never clears a trusted human change request (t2179).
 	[[ "$_cr_label_list" != *",coderabbit-nits-ok,"* ]] || return 1
 
-	# GH#40691: preserve the PR while the issue is claimed or a newer head awaits re-review.
-	_review_routing_deferred_for_owner_or_head "$pr_number" "$repo_slug" "$linked_issue" "$active_requests" && return 1
-
 	# Optional policy override (GH#26535): by default CHANGES_REQUESTED worker
 	# PRs keep the historical fast-routing behaviour below. Operators who prefer
 	# preserving the PR/review context can opt in to a remediation-first cycle.
@@ -577,6 +574,8 @@ _handle_changes_requested_review_gate() {
 			|| "$_route_after_converged_body_review" -eq 1 ]] || return 1
 	fi
 
+	# GH#40691: destructive routing only; claimed issue or newer head awaiting re-review preserves the PR.
+	_review_routing_deferred_for_owner_or_head "$pr_number" "$repo_slug" "$linked_issue" "$active_requests" && return 1
 	# Remediation unavailable or not dispatched: route worker PRs to fix dispatch (t2203).
 	_route_pr_to_fix_worker "$pr_number" "$repo_slug" "$linked_issue" "review" "$_cr_pr_labels" || review_route_rc=$?
 	if [[ "$review_route_rc" -eq "${PULSE_FEEDBACK_ROUTE_DEFERRED_RC:-75}" ]]; then
