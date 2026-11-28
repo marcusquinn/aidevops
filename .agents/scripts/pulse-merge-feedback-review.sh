@@ -709,6 +709,14 @@ _dispatch_pr_fix_worker() {
 	}
 	IFS=$'\t' read -r route_state expected_head route_labels <<<"$route_snapshot"
 
+	# GH#40691: an active interactive claim owns the linked issue; defer before
+	# any label, body or PR write so routing never rewrites claimed work.
+	if declare -F _feedback_route_owner_allows >/dev/null 2>&1 \
+		&& ! _feedback_route_owner_allows "$linked_issue" "$repo_slug"; then
+		echo "[pulse-wrapper] _dispatch_pr_fix_worker: review routing deferred: linked issue #${linked_issue} interactively claimed (PR #${pr_number} in ${repo_slug})" >>"$LOGFILE"
+		return "${PULSE_FEEDBACK_ROUTE_DEFERRED_RC:-75}"
+	fi
+
 	# Ensure the idempotency + origin labels exist on the repo (idempotent,
 	# --force, swallowed failures). quality-feedback-helper.sh also creates
 	# source:review-feedback — redundant creation is harmless.

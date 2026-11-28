@@ -440,6 +440,39 @@ source "${_PULSE_MERGE_DIR}/pulse-merge-runtime-pending-notice.sh"
 # (including _handle_post_merge_actions below) continue to work unchanged.
 
 #######################################
+# Decide whether review routing must be deferred (GH#40691).
+# Returns 0 (defer) when the linked issue carries a live interactive claim or
+# every blocking CHANGES_REQUESTED review was submitted against an older head.
+# Returns 1 when routing may continue. Fails open on unavailable evidence: the
+# finalizer re-checks ownership before every destructive write.
+# Args: $1=pr_number, $2=repo_slug, $3=linked_issue, $4=active_requests_json
+#######################################
+_review_routing_deferred_for_owner_or_head() {
+	local pr_number="$1"
+	local repo_slug="$2"
+	local linked_issue="$3"
+	local active_requests="$4"
+	local head_oid=""
+
+	if [[ "$linked_issue" =~ ^[1-9][0-9]*$ ]] \
+		&& declare -F _feedback_route_owner_allows >/dev/null 2>&1 \
+		&& ! _feedback_route_owner_allows "$linked_issue" "$repo_slug"; then
+		echo "[pulse-wrapper] Merge pass: review routing deferred: linked issue interactively claimed (PR #${pr_number} in ${repo_slug}, issue #${linked_issue})" >>"$LOGFILE"
+		return 0
+	fi
+
+	printf '%s\n' "$active_requests" | jq -e 'length > 0 and all(.[]; (.commit_id // "") != "")' >/dev/null 2>&1 || return 1
+	head_oid=$(gh_pr_view "$pr_number" --repo "$repo_slug" --json headRefOid --jq '.headRefOid // ""' 2>/dev/null) || return 1
+	[[ "$head_oid" =~ ^[0-9a-fA-F]{40}$ ]] || return 1
+	if printf '%s\n' "$active_requests" | jq -e --arg head "$head_oid" \
+		'all(.[]; .commit_id != $head)' >/dev/null 2>&1; then
+		echo "[pulse-wrapper] Merge pass: review routing deferred: blocking review predates head (PR #${pr_number} in ${repo_slug})" >>"$LOGFILE"
+		return 0
+	fi
+	return 1
+}
+
+#######################################
 # Handle terminal CHANGES_REQUESTED review state for a PR.
 #
 # Security invariant: this helper never marks a PR mergeable and never bypasses
@@ -506,6 +539,13 @@ _handle_changes_requested_review_gate() {
 
 	# A cosmetic override never clears a trusted human change request (t2179).
 	[[ "$_cr_label_list" != *",coderabbit-nits-ok,"* ]] || return 1
+
+	# GH#40691: never route (close PR, rewrite issue) while the linked issue is
+	# interactively claimed, or while every blocking review predates the head
+	# (a newer push awaits re-review). Both preserve the PR and skip the merge.
+	if _review_routing_deferred_for_owner_or_head "$pr_number" "$repo_slug" "$linked_issue" "$active_requests"; then
+		return 1
+	fi
 
 	# Optional policy override (GH#26535): by default CHANGES_REQUESTED worker
 	# PRs keep the historical fast-routing behaviour below. Operators who prefer
