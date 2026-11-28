@@ -1337,15 +1337,16 @@ _gh_pr_check_status_resolve_cancelled() {
 	local sha="$2"
 	local pages="" resolved=""
 	if ! pages=$(_gh_checks_api_read "repos/${slug}/commits/${sha}/check-runs?per_page=100" --paginate \
-		--jq '[.check_runs[]? | {name, conclusion, started_at, completed_at}]' 2>/dev/null) || [[ -z "$pages" ]]; then
+		--jq '[.check_runs[]? | {app: (.app.id // ""), name, conclusion, started_at, completed_at}]' 2>/dev/null) || [[ -z "$pages" ]]; then
 		printf 'FAIL\n'
 		return 0
 	fi
 	# --paginate applies --jq per page; merge the page arrays before grouping.
 	# A newest run that is still cancelled is a real cancellation: FAIL.
+	# Group by app and name so another app's same-name run cannot hide it.
 	# shellcheck disable=SC2016 # jq program uses $fail as a jq variable.
 	if ! resolved=$(printf '%s\n' "$pages" | jq -rs --arg fail FAIL "${_GH_PR_CHECK_VERDICT_JQ}"'
-		(add // []) | group_by(.name // "") |
+		(add // []) | group_by([(.app | tostring), (.name // "")]) |
 		map(max_by(if .conclusion == null then "9999-12-31T23:59:59Z"
 			else (.completed_at // .started_at // "") end)) |
 		if length == 0 then $fail else check_verdict($fail) end' 2>/dev/null) || [[ -z "$resolved" ]]; then
