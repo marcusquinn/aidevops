@@ -918,7 +918,7 @@ test_dependency_target_is_not_consolidated() {
 	GH_ISSUE_LIST_CHILD_JSON='[{"number": 77, "body": "Part 9.\n\n**Blocked by:** #123, #124"}]'
 	GH_ISSUE_LIST_CHILD_CLOSED_JSON="[]"
 	export GH_ISSUE_VIEW_LABELS GH_API_COMMENTS_JSON
-	export GH_ISSUE_LIST_CHILD_JSON GH_ISSUE_LIST_CHILD_CLOSED_JSON
+	export GH_ISSUE_LIST_CHILD_JSON="$GH_ISSUE_LIST_CHILD_JSON" GH_ISSUE_LIST_CHILD_CLOSED_JSON
 
 	local failmsg=""
 	if _issue_needs_consolidation 123 "owner/repo"; then
