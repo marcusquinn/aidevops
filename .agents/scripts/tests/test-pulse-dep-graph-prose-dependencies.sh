@@ -103,12 +103,83 @@ check_grammar 'negation em dash' '**Blocked by:** — (t5 shipped)' '|'
 check_grammar 'list stops at trailing prose' '**Blocked by:** `t143`, #18429 (schema lands first; see t999 and #7)' 't143|18429'
 check_grammar 'backticked compact list' '**Blocked by:** `t18467,t18458`' 't18458,t18467|'
 check_grammar 'slash alias with GH ref' '- **Blocked by:** t18414 / GH#31459' 't18414|31459'
-check_grammar 'repository references' '**Blocked by:** owner/repo#12 and owner/repo #13' '|12,13'
+check_grammar 'repository references' '**Blocked by:** owner/repo#12 and owner/repo #13' '|owner/repo#12,owner/repo#13'
 check_grammar 'bold value' 'Blocked by: **#10**' '|10'
 check_grammar 'prose-led value fails closed' '- **Blocked by:** native relationship to t18418 / #31685' 't18418|31685'
 check_grammar 'malformed list token fails closed' 'blocked-by:t143,t001' '__malformed__|'
 check_grammar 'research path blocker fails closed' 'blocked-by: todo/research/t19048-t19049-note.md' '__malformed__|'
 check_grammar 'unchanged bare list' 'blocked-by:t1,t2' 't1,t2|'
+
+# GH#40686: exercise the production dispatch and cache-readiness paths with
+# conflicting same-number local issues. Foreign references must use live state.
+# shellcheck source=.agents/scripts/pulse-dep-graph.sh
+source "$DEP_GRAPH"
+TEST_TMP=$(mktemp -d)
+trap 'rm -rf "$TEST_TMP"' EXIT
+LOGFILE="$TEST_TMP/pulse.log"
+CALLS="$TEST_TMP/calls"
+foreign_state='CLOSED:COMPLETED'
+local_state='OPEN:'
+_blocked_by_check_native_relationships() { return 1; }
+_blocked_by_load_cache() {
+	printf '%s' '{"use_cache":true,"open_issues":[99999],"task_to_issue":{}}'
+	return 0
+}
+gh() {
+	local command="$1" subcommand="$2" number="$3" option="$4" repo="$5"
+	[[ "$command $subcommand $option" == 'issue view --repo' ]] || return 1
+	printf '%s#%s\n' "$repo" "$number" >>"$CALLS"
+	if [[ "$repo" == 'other/repo' ]]; then
+		[[ "$foreign_state" == failed ]] && return 1
+		printf '%s\n' "$foreign_state"
+	elif [[ "$number" == 1 ]]; then
+		printf '%s\n' 'CLOSED:COMPLETED'
+	else
+		[[ "$local_state" == failed ]] && return 1
+		printf '%s\n' "$local_state"
+	fi
+	return 0
+}
+assert_rc() {
+	local label="$1" want="$2"
+	shift 2
+	local rc=0
+	"$@" || rc=$?
+	if [[ "$rc" == "$want" ]]; then
+		printf 'PASS: %s\n' "$label"
+		pass_count=$((pass_count + 1))
+	else
+		printf 'FAIL: %s want=%s got=%s\n' "$label" "$want" "$rc" >&2
+		fail_count=$((fail_count + 1))
+	fi
+	return 0
+}
+body='Blocked-by: #1, other/repo#99999'
+assert_rc 'closed foreign blocker ignores local open cache' 1 is_blocked_by_unresolved "$body" local/repo 900
+assert_rc 'qualified repo is passed to gh' 0 grep -qFx 'other/repo#99999' "$CALLS"
+foreign_state='OPEN:'
+assert_rc 'open foreign blocker blocks dispatch' 0 is_blocked_by_unresolved "$body" local/repo 900
+assert_rc 'open foreign blocker supports persistent label' 0 _dep_structured_has_open_blocker "$body" local/repo 900
+foreign_state=failed
+assert_rc 'inaccessible foreign blocker fails closed' 0 is_blocked_by_unresolved "$body" local/repo 900
+assert_rc 'foreign failure log preserves repository' 0 grep -qF 'cross-repo-unverifiable other/repo#99999' "$LOGFILE"
+assert_rc 'unknown foreign blocker does not persist label' 1 _dep_structured_has_open_blocker "$body" local/repo 900
+local_state=failed
+assert_rc 'missing bare issue fails closed' 0 _blocked_by_check_issue_num_live 99999 local/repo 900
+assert_rc 'same-repo failure retains diagnostic' 0 grep -qF 'blocked-by-unresolved-reference #99999' "$LOGFILE"
+
+issue='{"number":900,"title":"subject","body":"","labels":[{"name":"blocked-by:other/repo#99999"}]}'
+acc='{"open_nums":[],"closed_nums":[],"known_nums":[],"task_to_issue":{},"blocked_by_map":{},"defer_flags_map":{}}'
+shell_entry=$(_dep_graph_process_issue_json "$issue" "$acc" | jq -c '.blocked_by_map["900"]')
+jq_entry=$(printf '[%s]' "$issue" | jq -f "$REDUCE_FILTER" | jq -c '.blocked_by["900"]')
+assert_rc 'shell label parser preserves qualifier' 0 jq -e '.issue_nums == ["other/repo#99999"]' <<<"$shell_entry"
+assert_rc 'production label parser preserves qualifier' 0 jq -e '.issue_nums == ["other/repo#99999"]' <<<"$jq_entry"
+foreign_state='CLOSED:COMPLETED'
+assert_rc 'closed foreign label resolves readiness despite local collision' 0 _refresh_dependency_is_resolved local/repo 900 "$jq_entry" '{}' '[]' '[99999]'
+foreign_state='OPEN:'
+assert_rc 'open foreign label blocks readiness despite local closure' 1 _refresh_dependency_is_resolved local/repo 900 "$jq_entry" '{}' '[99999]' '[99999]'
+foreign_state=failed
+assert_rc 'inaccessible foreign label fails closed' 1 _refresh_dependency_is_resolved local/repo 900 "$jq_entry" '{}' '[99999]' '[99999]'
 
 printf '\n%d passed, %d failed\n' "$pass_count" "$fail_count"
 [[ "$fail_count" -eq 0 ]]

@@ -135,7 +135,7 @@ _dep_graph_process_issue_json() {
 	local blocker_lines="" body_blocker_tids="" body_blocker_nums="" label_names="" label_blocker_tids="" label_blocker_nums="" blocker_tids="" blocker_nums=""
 	blocker_lines=$(_blocked_by_structured_lines "$body")
 	body_blocker_tids=$(_blocked_by_extract_tids "$blocker_lines")
-	body_blocker_nums=$(printf '%s' "$blocker_lines" | grep -oE '#[0-9]+' | grep -oE '[0-9]+' || true)
+	body_blocker_nums=$(_blocked_by_extract_nums "$body")
 	label_names=$(printf '%s' "$issue_json" | jq -r '.labels[]?.name // empty' 2>/dev/null) || label_names=""
 	while IFS= read -r label_name; do
 		[[ "$label_name" == blocked-by:* ]] || continue
@@ -147,7 +147,9 @@ _dep_graph_process_issue_json() {
 		fi
 	done <<<"$label_names"
 	# claim-task-id.sh emits both blocked-by:#N and blocked-by:GH#N (GH#34264).
-	label_blocker_nums=$(printf '%s' "$label_names" | grep -oE '^blocked-by:(GH)?#[0-9]+$' | grep -oE '[0-9]+' || true)
+	label_blocker_nums=$(printf '%s' "$label_names" |
+		grep -E '^blocked-by:((GH)?|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#[0-9]+$' || true)
+	label_blocker_nums=$(_blocked_by_extract_nums "$label_blocker_nums")
 	blocker_tids=$(printf '%s\n%s\n' "$body_blocker_tids" "$label_blocker_tids" | sed '/^$/d' | sort -u)
 	blocker_nums=$(printf '%s\n%s\n' "$body_blocker_nums" "$label_blocker_nums" | sed '/^$/d' | sort -u)
 	# A copied roadmap marker can accidentally point back to the issue itself.
@@ -565,6 +567,8 @@ _refresh_all_blockers_resolved() {
 	local blocker_nums="" bnum=""
 	blocker_nums=$(printf '%s' "$entry_json" | jq -r '.issue_nums[]?' 2>/dev/null || true)
 	while IFS= read -r bnum; do
+		# A per-repo cache cannot prove a qualified reference closed.
+		[[ "$bnum" == *'#'* ]] && return 1
 		[[ "$bnum" =~ ^[0-9]+$ ]] || continue
 		is_open=$(printf '%s' "$known_issues_json" | jq --argjson n "$bnum" 'index($n) == null' 2>/dev/null) || is_open="true"
 		[[ "$is_open" == "true" ]] && return 1
@@ -619,7 +623,7 @@ _refresh_dependency_is_resolved() {
 
 	blocker_nums=$(printf '%s' "$entry_json" | jq -r '.issue_nums[]?' 2>/dev/null || true)
 	while IFS= read -r blocker_num; do
-		[[ "$blocker_num" =~ ^[0-9]+$ ]] || continue
+		[[ -n "$blocker_num" ]] || continue
 		_blocked_by_check_issue_num "$blocker_num" "$slug" "$issue_num" "$cache_state" || continue
 		return 1
 	done <<<"$blocker_nums"
@@ -1169,7 +1173,12 @@ _blocked_by_extract_nums() {
 	local body="$1"
 	local blocker_lines
 	blocker_lines=$(_blocked_by_structured_lines "$body")
-	printf '%s' "$blocker_lines" | grep -oE '#[0-9]+' | grep -oE '[0-9]+' || true
+	# Retain repository identity; bare references keep the legacy numeric form.
+	# The value grammar also accepts a space between owner/repo and #N.
+	printf '%s' "$blocker_lines" |
+		sed -E 's@([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)[[:space:]]+#@\1#@g' |
+		grep -oE '([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+' |
+		sed 's/^#//' || true
 	return 0
 }
 
@@ -1456,25 +1465,38 @@ _blocked_by_check_issue_num_live() {
 	local repo_slug="$2"
 	local issue_number="$3"
 	local unknown_rc="${4:-0}"
+	local dependent_repo="$repo_slug" blocker_ref="#${blocker_num}"
+	local unknown_signal="blocked-by-unresolved-reference"
+	if [[ "$blocker_num" == *'#'* ]]; then
+		local qualified_repo="${blocker_num%#*}"
+		blocker_num="${blocker_num##*#}"
+		if [[ -n "$qualified_repo" ]]; then
+			repo_slug="$qualified_repo"
+			blocker_ref="${repo_slug}#${blocker_num}"
+			[[ "$repo_slug" != "$dependent_repo" ]] && unknown_signal="cross-repo-unverifiable"
+		else
+			blocker_ref="#${blocker_num}"
+		fi
+	fi
 
 	local blocker_state="" blocker_reason=""
 	if ! blocker_state=$(gh issue view "$blocker_num" --repo "$repo_slug" \
 		--json state,stateReason --jq '"\(.state // ""):\(.stateReason // "")"' 2>/dev/null); then
-		echo "[pulse-wrapper] is_blocked_by_unresolved: #${issue_number} blocked-by-unresolved-reference #${blocker_num} (live lookup failed) — skipping dispatch" >>"$LOGFILE"
+		echo "[pulse-wrapper] is_blocked_by_unresolved: #${issue_number} ${unknown_signal} ${blocker_ref} (live lookup failed) — skipping dispatch" >>"$LOGFILE"
 		return "$unknown_rc"
 	fi
 	IFS=':' read -r blocker_state blocker_reason <<<"$blocker_state"
 	case "$blocker_state" in
 		[Oo][Pp][Ee][Nn])
-			echo "[pulse-wrapper] is_blocked_by_unresolved: #${issue_number} blocked by #${blocker_num} (live: open) — skipping dispatch (t1927)" >>"$LOGFILE"
+			echo "[pulse-wrapper] is_blocked_by_unresolved: #${issue_number} blocked by ${blocker_ref} (live: open) — skipping dispatch (t1927)" >>"$LOGFILE"
 			return 0
 			;;
 		[Cc][Ll][Oo][Ss][Ee][Dd])
-			dep_supersession_blocks "[pulse-wrapper] is_blocked_by_unresolved: #${issue_number}" "$repo_slug" "$blocker_num" "$blocker_reason" "${repo_slug}#${issue_number}" && return 0
+			dep_supersession_blocks "[pulse-wrapper] is_blocked_by_unresolved: #${issue_number}" "$repo_slug" "$blocker_num" "$blocker_reason" "${dependent_repo}#${issue_number}" && return 0
 			return 1
 			;;
 	esac
-	echo "[pulse-wrapper] is_blocked_by_unresolved: #${issue_number} blocked-by-unresolved-reference #${blocker_num} (live lookup inconclusive) — skipping dispatch" >>"$LOGFILE"
+	echo "[pulse-wrapper] is_blocked_by_unresolved: #${issue_number} ${unknown_signal} ${blocker_ref} (live lookup inconclusive) — skipping dispatch" >>"$LOGFILE"
 	return "$unknown_rc"
 }
 
@@ -1525,6 +1547,12 @@ _blocked_by_check_issue_num() {
 	local repo_slug="$2"
 	local issue_number="$3"
 	local cache_state="$4"
+
+	# Qualified references must never read the dependant repository's cache.
+	if [[ "$blocker_num" == *'#'* ]]; then
+		_blocked_by_check_issue_num_live "$blocker_num" "$repo_slug" "$issue_number"
+		return $?
+	fi
 
 	local use_cache
 	use_cache=$(printf '%s' "$cache_state" | jq -r '.use_cache' 2>/dev/null || echo "${DEP_FALSE}")
