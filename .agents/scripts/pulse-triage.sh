@@ -128,6 +128,23 @@ _route_terminal_breaker_to_consolidation() {
 
 # --- Functions retained in orchestrator (>100 lines, identity key preserved) ---
 
+# GH#40668: return 0 when the issue is protected from consolidation, clearing
+# a stale needs-consolidation label. Args: issue, slug, labels CSV.
+_consolidation_apply_protection() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local issue_labels="$3"
+	local protected_reason=""
+	protected_reason=$(_consolidation_protected_reason "$issue_number" "$repo_slug" "$issue_labels") || return 1
+	case ",${issue_labels}," in
+	*,needs-consolidation,*)
+		_clear_needs_consolidation_label "$issue_number" "$repo_slug" \
+			"protected from consolidation: ${protected_reason} (GH#40668)"
+		;;
+	esac
+	return 0
+}
+
 _issue_needs_consolidation() {
 	local issue_number="$1"
 	local repo_slug="$2"
@@ -176,14 +193,15 @@ _issue_needs_consolidation() {
 	fi
 
 	# t1982: Skip if an open consolidation-task child already references this
-	# parent. Prevents double-dispatch during the race window between the
-	# child being created and _reevaluate_consolidation_labels re-checking.
-	# The child will supersede this parent, so the pending flag also keeps
-	# an implementation worker off the parent until it does (#35605).
+	# parent (double-dispatch race). The child will supersede this parent, so
+	# the pending flag also keeps an implementation worker off it (#35605).
 	if _consolidation_child_exists "$issue_number" "$repo_slug"; then
 		_CONSOLIDATION_CHILD_PENDING=1
 		return 1
 	fi
+	# GH#40668: protect linked/exempt issues without bypassing child ownership.
+	_consolidation_apply_protection "$issue_number" "$repo_slug" "$issue_labels" && return 1
+
 	# If already labeled, re-evaluate with the current (tighter) filter.
 	# If the issue no longer triggers, auto-clear the label so it becomes
 	# dispatchable without manual intervention. This handles the case where
@@ -208,15 +226,9 @@ _issue_needs_consolidation() {
 		return 1
 	fi
 
-	# Count substantive comments (>MIN_CHARS, not from bots or dispatch machinery).
-	# Only human-authored scope-changing comments should count. Operational
-	# comments (dispatch claims, kill notices, crash reports, stale recovery,
-	# triage reviews, provenance metadata) are noise — workers generate dozens
-	# of these on issues that fail repeatedly, falsely triggering consolidation.
-	# Classification and child composition must use one predicate. A duplicated
-	# filter previously let new operational comment shapes count here while a
-	# different set was inlined into the child.
-
+	# Only human-authored scope-changing comments count; operational noise
+	# (claims, kills, recovery, triage, provenance) is filtered. Classification
+	# and child composition share one predicate (_consolidation_filter_substantive_comments).
 	if [[ "$substantive_count" -ge "$ISSUE_CONSOLIDATION_COMMENT_THRESHOLD" ]]; then
 		return 0
 	fi

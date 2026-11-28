@@ -256,6 +256,8 @@ Code changes need worktree + PR. Implementation workers and interactive implemen
 
 **Main-branch planning exception (headless bookkeeping only, t1990):** `TODO.md`, `todo/*`, and `README.md` may go direct to `main` only for headless supervisor/routine/issue-sync bookkeeping or an explicitly planning-only worker task. **Interactive sessions have NO such exception** — every edit, including planning files, goes through a linked worktree under `${AIDEVOPS_WORKTREE_BASE_DIR:-~/Git/_worktrees}`. Enforced by `pre-edit-check.sh` `is_main_allowlisted_path()`.
 
+**Consolidation exemptions (GH#40668):** ordinary triage never supersedes an issue that another open issue names in `Blocked by:`/`Depends on:`, that has a native blocking, sub-issue or parent link, or that carries the `no-consolidation` label (use it for externally tracked issues, e.g. queue rows keyed by issue number); a stale `needs-consolidation` label is cleared. Comments headed `Recovery decision`, `Recovery update` or `Brief owner reconciliation`, starting with `<!-- aidevops:recovery-note -->`, or carrying a standalone `terminal-blocker-circuit:retry` line do not count toward the substantive-comment threshold, yet workers still read them. Code: `_consolidation_protected_reason`, `_consolidation_filter_substantive_comments`.
+
 **Simplification state policy:** Keep all changes to `.agents/configs/simplification-state.json`. It is the shared hash registry used by the simplification routine to detect unchanged vs changed files and decide when recheck/re-processing is needed.
 
 ## Routines
