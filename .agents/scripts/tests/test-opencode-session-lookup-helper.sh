@@ -116,6 +116,109 @@ else
 	_fail "JSON output invalid or missing expected fields: $json"
 fi
 
+# -----------------------------------------------------------------------------
+# GH#40642: --text searches message text, read-only and role-filtered.
+# -----------------------------------------------------------------------------
+
+_add_message_tables() {
+	local db="$1"
+	sqlite3 "$db" <<'SQL'
+CREATE TABLE message (id text PRIMARY KEY, session_id text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL);
+CREATE TABLE part (id text PRIMARY KEY, message_id text NOT NULL, session_id text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL);
+SQL
+	return 0
+}
+
+ACTIVE_DB="${SANDBOX}/text/opencode.db"
+mkdir -p "${ACTIVE_DB%/*}"
+_make_db "$ACTIVE_DB"
+_add_message_tables "$ACTIVE_DB"
+sqlite3 "$ACTIVE_DB" <<'SQL'
+INSERT INTO session VALUES ('ses_long', '/repo/demo', 'continue from checkpoint', 'proj', '', 100, 300);
+INSERT INTO message VALUES ('msg_1', 'ses_long', 1700000000000, 1700000000000, '{"role":"user"}');
+INSERT INTO part VALUES ('prt_1', 'msg_1', 'ses_long', 1700000000000, 1700000000000, '{"type":"text","text":"continue from checkpoint"}');
+INSERT INTO message VALUES ('msg_2', 'ses_long', 1700200000000, 1700200000000, '{"role":"user"}');
+INSERT INTO part VALUES ('prt_2', 'msg_2', 'ses_long', 1700200000000, 1700200000000, '{"type":"text","text":"please rotate the zebra-quokka credentials"}');
+INSERT INTO session VALUES ('ses_tool', '/repo/demo', 'tool only', 'proj', '', 100, 200);
+INSERT INTO message VALUES ('msg_3', 'ses_tool', 1700100000000, 1700100000000, '{"role":"assistant"}');
+INSERT INTO part VALUES ('prt_3', 'msg_3', 'ses_tool', 1700100000000, 1700100000000, '{"type":"tool","state":{"output":"zebra-quokka in tool output"}}');
+INSERT INTO message VALUES ('msg_4', 'ses_tool', 1700100001000, 1700100001000, '{"role":"user"}');
+INSERT INTO part VALUES ('prt_4', 'msg_4', 'ses_tool', 1700100001000, 1700100001000, '{"type":"text","synthetic":true,"text":"zebra-quokka synthetic reminder"}');
+SQL
+
+PROJECT_DB_DIR="${SANDBOX}/home/.aidevops/.agent-workspace/work/opencode-interactive/project-demo/opencode"
+mkdir -p "$PROJECT_DB_DIR"
+_make_db "${PROJECT_DB_DIR}/opencode.db"
+_add_message_tables "${PROJECT_DB_DIR}/opencode.db"
+sqlite3 "${PROJECT_DB_DIR}/opencode.db" <<'SQL'
+INSERT INTO session VALUES ('ses_uk', '/repo/uk', 'Generic title', 'proj', '', 100, 200);
+INSERT INTO message VALUES ('msg_uk', 'ses_uk', 1700300000000, 1700300000000, '{"role":"user"}');
+INSERT INTO part VALUES ('prt_uk', 'msg_uk', 'ses_uk', 1700300000000, 1700300000000, '{"type":"text","text":"Пошук сесії про звіт"}');
+SQL
+
+out=$(_run_helper --query "zebra-quokka" 2>&1)
+json=$(_run_helper --text "zebra-quokka" --json 2>&1)
+if ! grep -q 'ses_long' <<<"$out" && python3 -c 'import json,sys; d=json.load(sys.stdin); ids=[r["id"] for r in d["results"]]; assert ids == ["ses_long"], ids; assert "zebra-quokka" in d["results"][0]["excerpt"]; assert d["results"][0]["source"] == "active"' <<<"$json"; then
+	_pass "--text finds a later user message that --query misses, with excerpt"
+else
+	_fail "--text later-message lookup failed: query=$out text=$json"
+fi
+
+if python3 -c 'import json,sys; d=json.load(sys.stdin); assert "ses_tool" not in [r["id"] for r in d["results"]]' <<<"$json"; then
+	_pass "--text excludes tool output and synthetic parts by default"
+else
+	_fail "--text matched tool output or synthetic parts: $json"
+fi
+
+json=$(_run_helper --text "ПОШУК СЕСІЇ" --json 2>&1)
+if python3 -c 'import json,sys; d=json.load(sys.stdin); r=d["results"]; assert [x["id"] for x in r] == ["ses_uk"]; assert r[0]["source"] == "project:project-demo"' <<<"$json"; then
+	_pass "--text matches Cyrillic case-insensitively in per-project databases"
+else
+	_fail "--text Cyrillic/per-project lookup failed: $json"
+fi
+
+json=$(_run_helper --text "zebra-quokka" --text "absent-term" --match all --json 2>&1)
+if python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["results"] == []' <<<"$json"; then
+	_pass "--match all requires every term"
+else
+	_fail "--match all returned unexpected results: $json"
+fi
+
+# Live WAL database with an open writer: the search must not change it.
+WAL_DB="${SANDBOX}/wal/opencode.db"
+mkdir -p "${WAL_DB%/*}"
+if WAL_DB="$WAL_DB" HELPER="$HELPER" SANDBOX="$SANDBOX" ARCHIVE_DB="$ARCHIVE_DB" python3 - <<'PY'; then
+import hashlib, json, os, sqlite3, subprocess, sys
+db = os.environ["WAL_DB"]
+conn = sqlite3.connect(db)
+conn.execute("PRAGMA journal_mode=WAL")
+conn.execute("PRAGMA wal_autocheckpoint=0")
+conn.executescript("""
+CREATE TABLE session (id text PRIMARY KEY, directory text, title text, project_id text, parent_id text, time_created integer, time_updated integer);
+CREATE TABLE message (id text PRIMARY KEY, session_id text, time_created integer, time_updated integer, data text);
+CREATE TABLE part (id text PRIMARY KEY, message_id text, session_id text, time_created integer, time_updated integer, data text);
+INSERT INTO session VALUES ('ses_wal', '/repo/wal', 'wal', '', '', 1, 2);
+INSERT INTO message VALUES ('m', 'ses_wal', 1700000000000, 1700000000000, '{"role":"user"}');
+INSERT INTO part VALUES ('p', 'm', 'ses_wal', 1700000000000, 1700000000000, '{"type":"text","text":"walrus-needle"}');
+""")
+conn.commit()
+digest = lambda: [hashlib.sha256(open(p, "rb").read()).hexdigest() for p in (db, db + "-wal")]
+before = digest()
+env = dict(os.environ, HOME=os.environ["SANDBOX"] + "/home", OPENCODE_DB_PATH=db,
+           OPENCODE_ARCHIVE_DB=os.environ["ARCHIVE_DB"])
+out = subprocess.run([os.environ["HELPER"], "sessions", "--text", "walrus-needle", "--json"],
+                     env=env, capture_output=True, text=True, check=False)
+after = digest()
+conn.close()
+data = json.loads(out.stdout)
+ok = [r["id"] for r in data["results"]] == ["ses_wal"] and before == after
+sys.exit(0 if ok else 1)
+PY
+	_pass "--text reads a live WAL database without writing to it"
+else
+	_fail "--text WAL read failed or modified the database"
+fi
+
 printf '\nOpenCode session lookup tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 if [[ "$FAIL" -ne 0 ]]; then
 	exit 1
