@@ -879,6 +879,89 @@ test_brief_hold_and_repair_comments_are_filtered() {
 	return 0
 }
 
+# GH#40668: maintainer recovery notes are audit trail, not scope changes.
+fixture_recovery_note_comments() {
+	cat <<'JSON'
+[
+  {"user": {"login": "maintainer-one", "type": "User"}, "created_at": "2026-11-28T10:00:00Z", "body": "## Recovery decision: retry on the rate-limited host after the dependency closes.\n\nThis recovery note is intentionally long enough to clear the consolidation threshold."},
+  {"user": {"login": "maintainer-one", "type": "User"}, "created_at": "2026-11-28T10:05:00Z", "body": "Brief owner reconciliation is complete; resuming the worker with the next step below.\n\nterminal-blocker-circuit:retry\n\nThis note is intentionally long enough to clear the consolidation threshold."},
+  {"user": {"login": "maintainer-one", "type": "User"}, "created_at": "2026-11-28T10:10:00Z", "body": "## Recovery update: queue row reconciled.\n\nThis recovery note is intentionally long enough to clear the consolidation threshold."}
+]
+JSON
+	return 0
+}
+
+test_recovery_note_comments_are_filtered() {
+	setup_gh_stub
+	GH_ISSUE_VIEW_LABELS="bug,tier:standard"
+	GH_API_COMMENTS_JSON=$(fixture_recovery_note_comments)
+	GH_ISSUE_LIST_CHILD_JSON="[]"
+	GH_ISSUE_LIST_CHILD_CLOSED_JSON="[]"
+	export GH_ISSUE_VIEW_LABELS GH_API_COMMENTS_JSON
+	export GH_ISSUE_LIST_CHILD_JSON GH_ISSUE_LIST_CHILD_CLOSED_JSON
+
+	if _issue_needs_consolidation 40668 "marcusquinn/aidevops"; then
+		print_result "GH#40668: recovery notes do not count toward consolidation" 1 \
+			"_issue_needs_consolidation returned 0 for recovery-note-only thread"
+	else
+		print_result "GH#40668: recovery notes do not count toward consolidation" 0
+	fi
+
+	teardown_gh_stub
+	return 0
+}
+
+test_dependency_target_is_not_consolidated() {
+	setup_gh_stub
+	GH_ISSUE_VIEW_LABELS="bug,tier:standard,needs-consolidation"
+	GH_API_COMMENTS_JSON=$(fixture_two_substantive_comments)
+	GH_ISSUE_LIST_CHILD_JSON='[{"number": 77, "body": "Part 9.\n\n**Blocked by:** #123, #124"}]'
+	GH_ISSUE_LIST_CHILD_CLOSED_JSON="[]"
+	export GH_ISSUE_VIEW_LABELS GH_API_COMMENTS_JSON
+	export GH_ISSUE_LIST_CHILD_JSON GH_ISSUE_LIST_CHILD_CLOSED_JSON
+
+	local failmsg=""
+	if _issue_needs_consolidation 123 "owner/repo"; then
+		failmsg="dependency target 123 was consolidated"
+	fi
+	if ! grep -q -- '--remove-label needs-consolidation' "$GH_LOG" 2>/dev/null; then
+		failmsg="${failmsg} | stale needs-consolidation label not cleared"
+	fi
+	# A different number sharing a prefix must not be protected by #123.
+	if _consolidation_protected_reason 12 "owner/repo" "bug" >/dev/null; then
+		failmsg="${failmsg} | #12 wrongly protected by a #123 reference"
+	fi
+
+	if [[ -z "$failmsg" ]]; then
+		print_result "GH#40668: dependency target is never consolidated" 0
+	else
+		print_result "GH#40668: dependency target is never consolidated" 1 "$failmsg"
+	fi
+
+	teardown_gh_stub
+	return 0
+}
+
+test_no_consolidation_label_exempts_issue() {
+	setup_gh_stub
+	GH_ISSUE_VIEW_LABELS="bug,no-consolidation"
+	GH_API_COMMENTS_JSON=$(fixture_two_substantive_comments)
+	GH_ISSUE_LIST_CHILD_JSON="[]"
+	GH_ISSUE_LIST_CHILD_CLOSED_JSON="[]"
+	export GH_ISSUE_VIEW_LABELS GH_API_COMMENTS_JSON
+	export GH_ISSUE_LIST_CHILD_JSON GH_ISSUE_LIST_CHILD_CLOSED_JSON
+
+	if _issue_needs_consolidation 123 "owner/repo"; then
+		print_result "GH#40668: no-consolidation label exempts issue" 1 \
+			"returned 0 despite no-consolidation label"
+	else
+		print_result "GH#40668: no-consolidation label exempts issue" 0
+	fi
+
+	teardown_gh_stub
+	return 0
+}
+
 test_operational_review_comments_are_filtered() {
 	setup_gh_stub
 	GH_ISSUE_VIEW_LABELS="bug,tier:standard,needs-consolidation"
@@ -1919,6 +2002,9 @@ main() {
 	test_structural_ops_marker_filters_unknown_comment_kind
 	test_brief_hold_and_repair_comments_are_filtered
 	test_operational_review_comments_are_filtered
+	test_recovery_note_comments_are_filtered
+	test_dependency_target_is_not_consolidated
+	test_no_consolidation_label_exempts_issue
 	test_review_feedback_markers_are_filtered
 	test_expired_dispatch_comment_releases_parent
 	test_dispatch_comment_keeps_open_child_owner

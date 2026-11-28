@@ -175,6 +175,18 @@ _issue_needs_consolidation() {
 		return 1
 	fi
 
+	# GH#40668: never supersede dependency targets, issues with native
+	# sub-issue/parent/blocking links, or repo-exempted (`no-consolidation`)
+	# issues. A successor would orphan those references.
+	local protected_reason=""
+	if protected_reason=$(_consolidation_protected_reason "$issue_number" "$repo_slug" "$issue_labels"); then
+		if ${was_already_labeled}; then
+			_clear_needs_consolidation_label "$issue_number" "$repo_slug" \
+				"protected from consolidation: ${protected_reason} (GH#40668)"
+		fi
+		return 1
+	fi
+
 	# t1982: Skip if an open consolidation-task child already references this
 	# parent. Prevents double-dispatch during the race window between the
 	# child being created and _reevaluate_consolidation_labels re-checking.
