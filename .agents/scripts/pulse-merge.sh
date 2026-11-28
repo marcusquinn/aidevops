@@ -457,7 +457,7 @@ _review_routing_deferred_for_owner_or_head() {
 	if [[ "$linked_issue" =~ ^[1-9][0-9]*$ ]] \
 		&& declare -F _feedback_route_owner_allows >/dev/null 2>&1 \
 		&& ! _feedback_route_owner_allows "$linked_issue" "$repo_slug"; then
-		echo "[pulse-wrapper] Merge pass: review routing deferred: linked issue interactively claimed (PR #${pr_number} in ${repo_slug}, issue #${linked_issue})" >>"$LOGFILE"
+		echo "[pulse-wrapper] Merge pass: review routing deferred: linked issue interactively claimed or ownership could not be verified (PR #${pr_number} in ${repo_slug}, issue #${linked_issue})" >>"$LOGFILE"
 		return 0
 	fi
 

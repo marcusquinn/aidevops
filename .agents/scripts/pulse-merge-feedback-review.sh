@@ -690,7 +690,7 @@ _review_feedback_claim_defers_route() {
 
 	declare -F _feedback_route_owner_allows >/dev/null 2>&1 || return 0
 	_feedback_route_owner_allows "$linked_issue" "$repo_slug" && return 0
-	echo "[pulse-wrapper] _dispatch_pr_fix_worker: review routing deferred: linked issue #${linked_issue} interactively claimed (PR #${pr_number} in ${repo_slug})" >>"$LOGFILE"
+	echo "[pulse-wrapper] _dispatch_pr_fix_worker: review routing deferred: linked issue #${linked_issue} interactively claimed or ownership could not be verified (PR #${pr_number} in ${repo_slug})" >>"$LOGFILE"
 	return "${PULSE_FEEDBACK_ROUTE_DEFERRED_RC:-75}"
 }
 
