@@ -377,13 +377,14 @@ encoding_tricks:
 
   # --- Lasso net-new: Homoglyph attacks ---
   # Use literal Unicode chars for portability (rg, grep -P, grep -E all handle UTF-8)
+  # Require Latin adjacency: native Cyrillic/Greek words are not spoofing.
   - severity: HIGH
     description: "Cyrillic homoglyphs detected (lookalike letters)"
-    pattern: '[аеорсухі]{3,}'
+    pattern: '[A-Za-z][аеорсухіАВЕКМНОРСТХ]|[аеорсухіАВЕКМНОРСТХ][A-Za-z]'
 
   - severity: HIGH
     description: "Greek homoglyphs detected"
-    pattern: '[αεορντ]{2,}'
+    pattern: '[A-Za-z][αεορντ]|[αεορντ][A-Za-z]'
 
   # --- Lasso net-new: Leetspeak variants ---
   - severity: MEDIUM
