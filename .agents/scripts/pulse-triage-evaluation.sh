@@ -1236,10 +1236,10 @@ _consolidation_protected_reason() {
 		return 0
 	fi
 
-	local owner="${repo_slug%%/*}" name="${repo_slug#*/}" graph_count=0
-	graph_count=$(gh api graphql \
-		-f query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){blocking(first:1){totalCount} subIssues(first:1){totalCount} parent{number}}}}' \
-		-f owner="$owner" -f name="$name" -F number="$issue_number" \
+	local owner="${repo_slug%%/*}" name="${repo_slug#*/}" graph_count=0 gql=""
+	[[ "$issue_number" =~ ^[0-9]+$ && "$owner" =~ ^[A-Za-z0-9_.-]+$ && "$name" =~ ^[A-Za-z0-9_.-]+$ ]] || return 1
+	gql="query{repository(owner:\"${owner}\",name:\"${name}\"){issue(number:${issue_number}){blocking(first:1){totalCount} subIssues(first:1){totalCount} parent{number}}}}"
+	graph_count=$(gh api graphql -f query="$gql" \
 		--jq '.data.repository.issue | ((.blocking.totalCount // 0) + (.subIssues.totalCount // 0) + (if .parent then 1 else 0 end))' 2>/dev/null) || graph_count=0
 	if [[ "$graph_count" =~ ^[0-9]+$ && "$graph_count" -gt 0 ]]; then
 		printf 'native blocking, sub-issue or parent link'
