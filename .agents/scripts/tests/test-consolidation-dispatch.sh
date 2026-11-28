@@ -951,7 +951,7 @@ test_dependency_target_is_not_consolidated() {
 	if _consolidation_protected_reason 12 "owner/repo" "bug" >/dev/null; then
 		failmsg="${failmsg} | #12 wrongly protected by a #123 reference"
 	fi
-	local reason="" relation
+	local reason="" relation protection_rc=0
 	GH_OPEN_ISSUES_JSON='[]'
 	for relation in blocking blockedBy subIssues parent; do
 		GH_GRAPH_JSON=$(jq -nc --arg relation "$relation" '
@@ -965,21 +965,28 @@ test_dependency_target_is_not_consolidated() {
 	done
 	GH_GRAPH_FAIL=1
 	export GH_GRAPH_FAIL
-	reason=$(_consolidation_protected_reason 123 "owner/repo" "bug") || failmsg="${failmsg} | graph failure allowed consolidation"
+	reason=$(_consolidation_protected_reason 123 "owner/repo" "bug") || protection_rc=$?
+	[[ "$protection_rc" -eq 2 ]] || failmsg="${failmsg} | graph failure did not defer"
 	[[ "$reason" == *unavailable* ]] || failmsg="${failmsg} | missing graph failure reason"
 	unset GH_GRAPH_FAIL
 	GH_GRAPH_JSON=$(jq -n '{data:{repository:{issue:null}}}')
-	if ! _consolidation_protected_reason 123 "owner/repo" "bug" >/dev/null; then
+	protection_rc=0
+	_consolidation_protected_reason 123 "owner/repo" "bug" >/dev/null || protection_rc=$?
+	if [[ "$protection_rc" -ne 2 ]]; then
 		failmsg="${failmsg} | null native response allowed consolidation"
 	fi
 	unset GH_GRAPH_JSON
 	GH_OPEN_ISSUES_JSON='not-json'
-	if ! _consolidation_protected_reason 123 "owner/repo" "bug" >/dev/null; then
+	protection_rc=0
+	_consolidation_protected_reason 123 "owner/repo" "bug" >/dev/null || protection_rc=$?
+	if [[ "$protection_rc" -ne 2 ]]; then
 		failmsg="${failmsg} | malformed pages allowed consolidation"
 	fi
 	GH_OPEN_ISSUES_FAIL=1
 	export GH_OPEN_ISSUES_FAIL
-	if ! _consolidation_protected_reason 123 "owner/repo" "bug" >/dev/null; then
+	protection_rc=0
+	_consolidation_protected_reason 123 "owner/repo" "bug" >/dev/null || protection_rc=$?
+	if [[ "$protection_rc" -ne 2 ]]; then
 		failmsg="${failmsg} | failed pagination allowed consolidation"
 	fi
 	unset GH_OPEN_ISSUES_FAIL
@@ -1022,7 +1029,11 @@ test_no_consolidation_label_exempts_issue() {
 
 test_protection_reads_complete_and_fail_closed() {
 	setup_gh_stub
-	local reason="" scenario
+	local reason="" scenario protection_rc=0 expected_rc=0
+	GH_ISSUE_VIEW_LABELS="bug,needs-consolidation"
+	GH_API_COMMENTS_JSON=$(fixture_two_substantive_comments)
+	GH_ISSUE_LIST_CHILD_JSON="[]"
+	export GH_ISSUE_VIEW_LABELS GH_API_COMMENTS_JSON GH_ISSUE_LIST_CHILD_JSON
 	# Two REST pages, with the sole dependency beyond the old 500-issue cap.
 	GH_OPEN_ISSUES_JSON=$(jq -n '[range(1000;1500) | {number:.,body:"unrelated"}], [{number:1500,body:"Blocked by: #123"}]')
 	export GH_OPEN_ISSUES_JSON
@@ -1049,10 +1060,29 @@ test_protection_reads_complete_and_fail_closed() {
 		empty_scan) GH_OPEN_ISSUES_JSON=' ' ;;
 		esac
 		export GH_GRAPH_BLOCKED_BY GH_GRAPH_FAIL GH_OPEN_ISSUES_FAIL GH_GRAPH_JSON GH_OPEN_ISSUES_JSON
-		if reason=$(_consolidation_protected_reason 123 owner/repo bug) && [[ -n "$reason" ]]; then
+		protection_rc=0 expected_rc=2
+		[[ "$scenario" == blocked_by ]] && expected_rc=0
+		reason=$(_consolidation_protected_reason 123 owner/repo bug) || protection_rc=$?
+		if [[ "$protection_rc" -eq "$expected_rc" && -n "$reason" ]]; then
 			print_result "protection defers on $scenario" 0
 		else
 			print_result "protection defers on $scenario" 1
+		fi
+		if [[ "$expected_rc" -eq 2 ]]; then
+			if _issue_needs_consolidation 123 owner/repo; then
+				print_result "ordinary triage fails closed on $scenario" 1
+			else
+				print_result "ordinary triage fails closed on $scenario" 0
+			fi
+			protection_rc=0
+			_route_terminal_breaker_to_consolidation 123 owner/repo fast-fail-hard-stop || protection_rc=$?
+			if [[ "$protection_rc" -eq 1 ]] &&
+				! grep -qE 'issue (create|edit|comment)|lock-acquired' "$GH_LOG" &&
+				grep -q 'terminal breaker consolidation deferred' "$LOGFILE"; then
+				print_result "terminal breaker retries on $scenario" 0
+			else
+				print_result "terminal breaker retries on $scenario" 1
+			fi
 		fi
 	done
 	teardown_gh_stub
@@ -1584,6 +1614,114 @@ test_terminal_breaker_skips_permission_boundary() {
 		print_result "GH#33940: permission_required breaker never consolidates" 1 \
 			"rc=${rc}; unexpected issue write or missing skip log"
 	fi
+	teardown_gh_stub
+	return 0
+}
+
+# GH#40676: the terminal-breaker route applies the ordinary-triage protection
+# guards and never takes the consolidation lock for protected issues.
+_assert_breaker_skipped() {
+	local name="$1"
+	local rc="$2"
+	local expected_log="$3"
+	if [[ "$rc" -eq 0 ]] && ! grep -qE 'issue (create|edit|comment)|label create|lock-acquired' "$GH_LOG" &&
+		grep -q "terminal breaker consolidation skipped: ${expected_log}" "$LOGFILE"; then
+		print_result "$name" 0
+	else
+		print_result "$name" 1 "rc=${rc}; unexpected write or missing skip log: $(cat "$LOGFILE")"
+	fi
+	return 0
+}
+
+test_terminal_breaker_skips_protected_issues() {
+	local rc=0
+	setup_gh_stub
+	GH_ISSUE_VIEW_LABELS="bug,consolidated"
+	GH_API_COMMENTS_JSON=$(fixture_two_substantive_comments)
+	export GH_ISSUE_VIEW_LABELS GH_API_COMMENTS_JSON
+	_route_terminal_breaker_to_consolidation 123 owner/repo fast-fail-hard-stop || rc=$?
+	_assert_breaker_skipped "GH#40676: consolidated issue is skipped by breaker route" "$rc" "already consolidated"
+	teardown_gh_stub
+
+	rc=0
+	setup_gh_stub
+	GH_ISSUE_VIEW_LABELS="bug,no-consolidation"
+	GH_API_COMMENTS_JSON=$(fixture_two_substantive_comments)
+	export GH_ISSUE_VIEW_LABELS GH_API_COMMENTS_JSON
+	_route_terminal_breaker_to_consolidation 123 owner/repo fast-fail-hard-stop || rc=$?
+	_assert_breaker_skipped "GH#40676: exempt issue is skipped by breaker route" "$rc" "protected from consolidation: exemption label"
+	teardown_gh_stub
+
+	rc=0
+	setup_gh_stub
+	GH_ISSUE_VIEW_LABELS="bug"
+	GH_OPEN_ISSUES_JSON=$(printf '%s' '[{"number":200,"body":"Blocked by: #123"}]')
+	GH_API_COMMENTS_JSON=$(fixture_two_substantive_comments)
+	export GH_ISSUE_VIEW_LABELS GH_OPEN_ISSUES_JSON GH_API_COMMENTS_JSON
+	_route_terminal_breaker_to_consolidation 123 owner/repo fast-fail-hard-stop || rc=$?
+	_assert_breaker_skipped "GH#40676: dependency target is skipped by breaker route" "$rc" "protected from consolidation: dependency target"
+	teardown_gh_stub
+	return 0
+}
+
+test_terminal_breaker_stale_progress_skips() {
+	local rc=0 source_name=""
+	for source_name in stale-recovery-threshold stale-pr-checkpoint; do
+		rc=0
+		setup_gh_stub
+		GH_ISSUE_VIEW_LABELS="bug"
+		GH_API_COMMENTS_JSON=$(fixture_two_substantive_comments)
+		export GH_ISSUE_VIEW_LABELS GH_API_COMMENTS_JSON
+		_stale_recovery_fetch_comments_pages() { printf '[[]]'; return 0; }
+		_stale_recovery_latest_dispatch_ts_from_pages() { printf '2026-01-01T00:00:00Z'; return 0; }
+		_stale_recovery_find_merged_pr_since() { printf '77'; return 0; }
+		_stale_recovery_launch_failure_runner_from_pages() { return 0; }
+		_route_terminal_breaker_to_consolidation 123 owner/repo "$source_name" "STALE_ESCALATED: x" || rc=$?
+		_assert_breaker_skipped "GH#40676: ${source_name} with merged PR after claim is skipped" "$rc" "merged PR #77 after latest claim"
+		unset -f _stale_recovery_fetch_comments_pages _stale_recovery_latest_dispatch_ts_from_pages \
+			_stale_recovery_find_merged_pr_since _stale_recovery_launch_failure_runner_from_pages
+		teardown_gh_stub
+	done
+
+	rc=0
+	setup_gh_stub
+	GH_ISSUE_VIEW_LABELS="bug"
+	GH_API_COMMENTS_JSON=$(fixture_two_substantive_comments)
+	export GH_ISSUE_VIEW_LABELS GH_API_COMMENTS_JSON
+	_stale_recovery_fetch_comments_pages() { printf '[[]]'; return 0; }
+	_stale_recovery_latest_dispatch_ts_from_pages() { printf '2026-01-01T00:00:00Z'; return 0; }
+	_stale_recovery_find_merged_pr_since() { return 0; }
+	_stale_recovery_launch_failure_runner_from_pages() { printf 'runner-a'; return 0; }
+	_route_terminal_breaker_to_consolidation 123 owner/repo stale-recovery-threshold \
+		"STALE_ESCALATED: issue #123 in owner/repo — unassigned runner-a, applied status:blocked (threshold 2)" || rc=$?
+	_assert_breaker_skipped "GH#40676: stale breaker after launch failure is skipped" "$rc" "latest claim by runner-a never reached phase=ready"
+	unset -f _stale_recovery_fetch_comments_pages _stale_recovery_latest_dispatch_ts_from_pages \
+		_stale_recovery_find_merged_pr_since _stale_recovery_launch_failure_runner_from_pages
+	teardown_gh_stub
+
+	# No durable progress and no launch failure: consolidation still runs.
+	rc=0
+	setup_gh_stub
+	GH_ISSUE_VIEW_LABELS="bug,tier:standard"
+	GH_API_COMMENTS_JSON=$(fixture_two_substantive_comments | jq '[.[0]]')
+	GH_ISSUE_LIST_CHILD_JSON="[]"
+	GH_ISSUE_LIST_CHILD_CLOSED_JSON="[]"
+	GH_PR_LIST_RESOLVING_JSON="[]"
+	GH_ISSUE_CREATE_URL="https://github.com/owner/repo/issues/9003"
+	export GH_ISSUE_VIEW_LABELS GH_API_COMMENTS_JSON GH_ISSUE_LIST_CHILD_JSON
+	export GH_ISSUE_LIST_CHILD_CLOSED_JSON GH_PR_LIST_RESOLVING_JSON GH_ISSUE_CREATE_URL
+	_stale_recovery_fetch_comments_pages() { printf '[[]]'; return 0; }
+	_stale_recovery_latest_dispatch_ts_from_pages() { printf '2026-01-01T00:00:00Z'; return 0; }
+	_stale_recovery_find_merged_pr_since() { return 0; }
+	_stale_recovery_launch_failure_runner_from_pages() { return 0; }
+	_route_terminal_breaker_to_consolidation 123 owner/repo stale-recovery-threshold "STALE_ESCALATED: x" || rc=$?
+	if [[ "$rc" -eq 0 ]] && grep -q 'issue create' "$GH_LOG" 2>/dev/null; then
+		print_result "GH#40676: stale breaker without progress still consolidates" 0
+	else
+		print_result "GH#40676: stale breaker without progress still consolidates" 1 "rc=${rc}"
+	fi
+	unset -f _stale_recovery_fetch_comments_pages _stale_recovery_latest_dispatch_ts_from_pages \
+		_stale_recovery_find_merged_pr_since _stale_recovery_launch_failure_runner_from_pages
 	teardown_gh_stub
 	return 0
 }
@@ -2133,6 +2271,8 @@ main() {
 	test_terminal_breaker_bridge_delegates_to_dispatcher
 	test_terminal_breaker_skips_automation_only_thread
 	test_terminal_breaker_skips_permission_boundary
+	test_terminal_breaker_skips_protected_issues
+	test_terminal_breaker_stale_progress_skips
 	test_worker_checkpoint_not_substantive
 	test_checkpoint_variants_preserve_scope_threshold
 

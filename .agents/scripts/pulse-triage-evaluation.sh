@@ -1207,7 +1207,8 @@ _consolidation_resolving_pr_exists() {
 # A successor issue has a new number, so it would orphan inbound `Blocked by`
 # edges, sub-issue/parent links and externally tracked references.
 # Args: $1=issue_number $2=repo_slug $3=comma-separated labels
-# Returns: 0 and prints a reason when protected; 1 when consolidation may run.
+# Returns: 0 and prints a reason when protected; 1 when consolidation may run;
+# 2 and prints a reason when protection evidence is unavailable.
 # Incomplete body or native-graph reads fail closed until the next triage cycle.
 #######################################
 _consolidation_protected_reason() {
@@ -1224,7 +1225,7 @@ _consolidation_protected_reason() {
 	if ! open_json=$(gh api "repos/${repo_slug}/issues?state=open&per_page=100" \
 		--paginate 2>/dev/null); then
 		printf 'open-issue dependency scan unavailable'
-		return 0
+		return 2
 	fi
 	if ! dependents=$(printf '%s' "$open_json" | jq -es --arg n "$issue_number" '
 		if length == 0 or any(.[]; type != "array") then error("invalid issue pages") else add end
@@ -1232,7 +1233,7 @@ _consolidation_protected_reason() {
 			| select((.body // "") | test("(?i)(blocked[ -]?by|depends[ -]on)[^\\n]*#" + $n + "\\b"))
 		] | length' 2>/dev/null); then
 		printf 'open-issue dependency scan unavailable'
-		return 0
+		return 2
 	fi
 	if [[ "$dependents" =~ ^[0-9]+$ && "$dependents" -gt 0 ]]; then
 		printf 'dependency target of %s open issue(s)' "$dependents"
@@ -1242,13 +1243,13 @@ _consolidation_protected_reason() {
 	local owner="${repo_slug%%/*}" name="${repo_slug#*/}" graph_count=0 gql=""
 	if [[ ! "$issue_number" =~ ^[0-9]+$ || ! "$owner" =~ ^[A-Za-z0-9_.-]+$ || ! "$name" =~ ^[A-Za-z0-9_.-]+$ ]]; then
 		printf 'native relationship scan unavailable'
-		return 0
+		return 2
 	fi
 	gql="query{repository(owner:\"${owner}\",name:\"${name}\"){issue(number:${issue_number}){blocking(first:1){totalCount} blockedBy(first:1){totalCount} subIssues(first:1){totalCount} parent{number}}}}"
 	if ! graph_count=$(gh api graphql -f query="$gql" \
 		--jq '.data.repository.issue | [.blocking.totalCount, .blockedBy.totalCount, .subIssues.totalCount, (if .parent then 1 else 0 end)] | if all(.[]; type == "number") then add else error("incomplete relationships") end' 2>/dev/null) || [[ ! "$graph_count" =~ ^[0-9]+$ ]]; then
 		printf 'native relationship scan unavailable'
-		return 0
+		return 2
 	fi
 	if [[ "$graph_count" =~ ^[0-9]+$ && "$graph_count" -gt 0 ]]; then
 		printf 'native blocking, blocked-by, sub-issue or parent link'

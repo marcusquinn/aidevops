@@ -50,6 +50,7 @@ GH_CALL_LOG="${TMP_HOME}/gh-calls.log"
 ISSUE_UPDATED_AT=""
 OPEN_PR_ACTIVITY=""
 COMMENTS_RECENT=1
+COMMENTS_FAIL=0
 
 _resolve_stale_threshold() {
 	local _issue_number="$1"
@@ -141,6 +142,7 @@ gh() {
 	else
 		printf '%s\n' "$response"
 	fi
+	[[ "$COMMENTS_FAIL" -eq 0 ]] || return 1
 	return 0
 }
 
@@ -199,6 +201,22 @@ else
 	else
 		pass "explicit empty open PR activity skips lookup"
 	fi
+fi
+
+# A failed later page can leave a syntactically valid partial document.
+COMMENTS_FAIL=1
+comments_pages=$(_stale_recovery_fetch_comments_pages 123 owner/repo)
+if [[ -z "$comments_pages" ]]; then
+	pass "failed pagination discards partial stdout"
+else
+	fail "failed pagination discards partial stdout" "partial evidence escaped the fetch helper"
+fi
+COMMENTS_FAIL=0
+comments_pages=$(_stale_recovery_fetch_comments_pages 123 owner/repo)
+if printf '%s' "$comments_pages" | jq -e 'length == 2' >/dev/null; then
+	pass "successful pagination preserves all pages"
+else
+	fail "successful pagination preserves all pages"
 fi
 
 printf '\nTests run: %s failed: %s\n' "$TESTS_RUN" "$TESTS_FAILED"
