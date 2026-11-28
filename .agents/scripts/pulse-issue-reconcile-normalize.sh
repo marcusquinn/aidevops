@@ -41,6 +41,18 @@ _LI_BLOCKED_STATUS="blocked"
 _LI_AVAILABLE_STATUS="available"
 _LI_BLOCKED_CSV=",status:${_LI_BLOCKED_STATUS},"
 _LI_AI_RECOVERY="needs-ai-recovery"
+
+# GH#40680: the orphan-repair set derives from BLOCKED_OWNED_COMPANION_LABELS
+# (shared-gh-wrappers-status.sh) so the two cannot drift. Prints one label per
+# line; falls back to the known set when the array is not loaded.
+_li_owned_companion_labels() {
+	if [[ -n "${BLOCKED_OWNED_COMPANION_LABELS+x}" && "${#BLOCKED_OWNED_COMPANION_LABELS[@]}" -gt 0 ]]; then
+		printf '%s\n' "${BLOCKED_OWNED_COMPANION_LABELS[@]}"
+	else
+		printf '%s\n' needs-ai-recovery needs-dependency needs-maintainer-input needs-source-access
+	fi
+	return 0
+}
 # GH#38821: shared human-hold label list (also used by dependency-event-reconciler.sh).
 if ! declare -F issue_labels_csv_have_human_hold >/dev/null 2>&1; then
 	_li_lib_dir="${BASH_SOURCE[0]%/*}"
@@ -73,7 +85,8 @@ fi
 #
 #   4. GH#38360: `status:blocked` carries a `needs-*` companion. A bare hold
 #      gets `needs-ai-recovery`; blocked-owned companions (`needs-ai-recovery`,
-#      `needs-dependency`, `needs-maintainer-input`) on a non-blocked issue
+#      `needs-dependency`, `needs-maintainer-input`, `needs-source-access`;
+#      derived from BLOCKED_OWNED_COMPANION_LABELS) on a non-blocked issue
 #      are removed. Both repairs re-read live labels before writing.
 #      GH#38821: a bare hold carrying a human hold label (hold-for-review,
 #      no-auto-dispatch) gets `needs-maintainer-input` instead, and a hold
@@ -291,9 +304,9 @@ _enforce_blocked_companion_one_issue() {
 		# Require a live core status other than blocked; a statusless hold keeps
 		# its human companion.
 		[[ "$live" != *"$_LI_BLOCKED_CSV"* && "$live" == *",status:"* ]] || return 1
-		for label in "$_LI_AI_RECOVERY" needs-dependency needs-maintainer-input; do
-			[[ "$live" == *",${label},"* ]] && edit_flags+=(--remove-label "$label")
-		done
+		while IFS= read -r label; do
+			[[ -n "$label" && "$live" == *",${label},"* ]] && edit_flags+=(--remove-label "$label")
+		done < <(_li_owned_companion_labels)
 		;;
 	*) return 1 ;;
 	esac
@@ -480,7 +493,9 @@ _fetch_label_invariant_rows() {
 	# triage-missing counter correctly ignores issues that are actively
 	# managed via an exception label (needs-info, verify-failed, stale,
 	# needs-testing, orphaned). See CodeRabbit review on PR #18546.
-	printf '%s' "$issues_json" | jq -r --arg persistent "$_LI_PERSISTENT_LABEL" --arg ai "$_LI_AI_RECOVERY" --arg holds "${ISSUE_HUMAN_HOLD_LABELS:-hold-for-review no-auto-dispatch}" '
+	local owned_csv
+	owned_csv=$(_li_owned_companion_labels | tr '\n' ' ')
+	printf '%s' "$issues_json" | jq -r --arg owned "$owned_csv" --arg persistent "$_LI_PERSISTENT_LABEL" --arg ai "$_LI_AI_RECOVERY" --arg holds "${ISSUE_HUMAN_HOLD_LABELS:-hold-for-review no-auto-dispatch}" '
 		.[] | (.labels // []) as $labels | [
 			(.number | tostring),
 			([$labels[].name | select(startswith("status:")) | sub("^status:"; "")] | join(" ")),
@@ -494,7 +509,7 @@ _fetch_label_invariant_rows() {
 			(any($labels[].name; . == "publication:pending") | tostring),
 			(any($labels[].name; . == ("quality-review", "routine-tracking", "source:health-dashboard", "supervisor", "contributor")) | tostring),
 			(any($labels[].name; startswith("needs-")) | tostring),
-			([$labels[].name | select(. == ("needs-ai-recovery", "needs-dependency", "needs-maintainer-input"))] | join(" ")),
+			([$labels[].name | select(IN($owned | split(" ")[]))] | join(" ")),
 			((any($labels[].name; IN($holds | split(" ")[])) and any($labels[].name; . == $ai)) | tostring),
 			(((.assignees // []) | length) | tostring),
 			((.updatedAt // .createdAt) | sub("\\.[0-9]+Z$"; "Z") | strptime("%Y-%m-%dT%H:%M:%SZ") | mktime | tostring)

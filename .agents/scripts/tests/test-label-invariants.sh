@@ -422,6 +422,7 @@ ISSUES_JSON=$(
 	{"number":21,"labels":[{"name":"status:blocked"},{"name":"hold-for-review"},{"name":"tier:standard"}],"createdAt":"${OLD_ISO}"},
 	{"number":22,"labels":[{"name":"status:blocked"},{"name":"hold-for-review"},{"name":"needs-ai-recovery"},{"name":"tier:standard"}],"createdAt":"${OLD_ISO}"},
 	{"number":23,"labels":[{"name":"status:blocked"},{"name":"hold-for-review"},{"name":"needs-ai-recovery"},{"name":"tier:standard"}],"createdAt":"${OLD_ISO}"},
+	{"number":24,"labels":[{"name":"status:available"},{"name":"needs-source-access"},{"name":"tier:standard"}],"createdAt":"${OLD_ISO}"},
 	{"number":30,"labels":[{"name":"status:claimed"},{"name":"no-auto-dispatch"},{"name":"tier:standard"}],"assignees":[],"createdAt":"${IDLE_ISO}","updatedAt":"${IDLE_ISO}"},
 	{"number":31,"labels":[{"name":"status:claimed"},{"name":"tier:standard"}],"assignees":[{"login":"someone"}],"createdAt":"${IDLE_ISO}","updatedAt":"${IDLE_ISO}"},
 	{"number":32,"labels":[{"name":"status:in-progress"},{"name":"tier:standard"}],"assignees":[],"createdAt":"${IDLE_ISO}","updatedAt":"${IDLE_ISO}"},
@@ -490,6 +491,7 @@ case "$1" in
 			repos/test/repo/issues/23) echo "status:blocked,hold-for-review,needs-ai-recovery,tier:standard"; exit 0 ;;
 			repos/test/repo/issues/18) echo "status:blocked,tier:standard"; exit 0 ;;
 			repos/test/repo/issues/19) echo "status:available,needs-dependency,tier:standard"; exit 0 ;;
+			repos/test/repo/issues/24) echo "status:available,needs-source-access,tier:standard"; exit 0 ;;
 			repos/*/issues/[0-9]*) exit 1 ;;
 		esac
 		;;
@@ -687,10 +689,10 @@ if [[ -f "$COUNTER_FILE" ]]; then
 
 	# GH#38360: #18 bare hold and #19 orphan companion; #20 is explained.
 	blocked_companion_fixed=$(jq -r '.blocked_companion_fixed' "$COUNTER_FILE" 2>/dev/null || echo 0)
-	if [[ "$blocked_companion_fixed" -eq 4 ]]; then
-		print_result "counter blocked_companion_fixed=4 (issues #18, #19, #21, #22)" 0
+	if [[ "$blocked_companion_fixed" -eq 5 ]]; then
+		print_result "counter blocked_companion_fixed=5 (issues #18, #19, #21, #22, #24)" 0
 	else
-		print_result "counter blocked_companion_fixed=4 (issues #18, #19, #21, #22)" 1 "(got: $blocked_companion_fixed)"
+		print_result "counter blocked_companion_fixed=5 (issues #18, #19, #21, #22, #24)" 1 "(got: $blocked_companion_fixed)"
 	fi
 fi
 
@@ -706,6 +708,12 @@ if [[ "$edit19" == *"--remove-label needs-dependency"* && "$edit19" != *"status:
 	print_result "reconciler removes a blocked-owned companion left after unblock" 0
 else
 	print_result "reconciler removes a blocked-owned companion left after unblock" 1 "(line: '$edit19')"
+fi
+edit24=$(grep "^issue edit 24 " "$GH_CALLS" | sed -n "1p")
+if [[ "$edit24" == *"--remove-label needs-source-access"* && "$edit24" != *"status:"* ]]; then
+	print_result "reconciler removes an orphaned needs-source-access companion (GH#40680)" 0
+else
+	print_result "reconciler removes an orphaned needs-source-access companion (GH#40680)" 1 "(line: '$edit24')"
 fi
 edit21=$(grep "^issue edit 21 " "$GH_CALLS" | sed -n "1p")
 if [[ "$edit21" == *"--add-label needs-maintainer-input"* && "$edit21" != *"needs-ai-recovery"* ]]; then
