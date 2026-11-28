@@ -1197,6 +1197,32 @@ test_dispatch_holds_when_ownership_changes_during_transition() {
 	return 0
 }
 
+test_dispatch_defers_when_issue_interactively_claimed() {
+	reset_mock_state
+	prepare_ready_review_state
+	export TEST_SCANNER_OUTPUT=$'RVW_2001\ttrusted-maintainer\tPlease correct the worker path before merge.'
+	printf 'status:claimed,origin:interactive\n' >"${TEST_ROOT}/issue-labels.txt"
+	printf 'trusted-maintainer\n' >"${TEST_ROOT}/issue-assignees.txt"
+	local claim_at=""
+	claim_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+	cat >"${TEST_ROOT}/issue-comments.json" <<EOF
+[{"id":51,"created_at":"${claim_at}","author_association":"MEMBER","user":{"login":"trusted-maintainer"},"body":"<!-- aidevops-interactive-claim/v1 -->\n> Interactive session claimed by @trusted-maintainer in worktree."}]
+EOF
+	local dispatch_rc=0
+	_dispatch_pr_fix_worker "100" "owner/repo" "42" || dispatch_rc=$?
+
+	if [[ "$dispatch_rc" -ne "${PULSE_FEEDBACK_ROUTE_DEFERRED_RC:-75}" \
+		|| "$(<"${TEST_ROOT}/pr-state.txt")" != "OPEN" \
+		|| "$(<"${TEST_ROOT}/issue-body.txt")" != "Original issue body." ]] \
+		|| grep -qF 'gh pr close 100' "$GH_LOG"; then
+		print_result "interactively claimed (status:claimed) issue defers routing" 1 \
+			"rc=${dispatch_rc}; state=$(<"${TEST_ROOT}/pr-state.txt"); gh=$(tr '\n' ';' <"$GH_LOG")"
+		return 0
+	fi
+	print_result "interactively claimed (status:claimed) issue defers routing" 0
+	return 0
+}
+
 test_dispatch_holds_incomplete_prior_ci_head_evidence() {
 	reset_mock_state
 	cat >"${TEST_ROOT}/issue-body.txt" <<'EOF'
@@ -1574,6 +1600,14 @@ if [[ "${1:-}" == "api" ]]; then
 			break
 		fi
 	done
+	if [[ "$*" == *"/issues/42/comments"* ]]; then
+		printf '[[]]\n'
+		exit 0
+	fi
+	if [[ "$*" == *"/issues/42" && "$*" != *"--jq"* ]]; then
+		printf '{"state":"open","labels":[],"assignees":[]}\n'
+		exit 0
+	fi
 	if [[ "$*" == *"/pulls/100"* && "$*" != *"/reviews"* && "$*" != *"/comments"* ]]; then
 		printf 'OPEN\tabc123head\torigin:worker\n'
 		exit 0

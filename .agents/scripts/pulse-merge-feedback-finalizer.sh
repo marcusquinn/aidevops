@@ -65,7 +65,7 @@ _feedback_route_owner_allows() {
 		[$comments[]?
 		 | select(.user.login as $u | $owners | index($u))
 		 | select(.user.login as $u | (.body // "") | contains("Interactive session claimed by @" + $u))
-		 | select(($issue.labels | map(.name) | index($review_status)) != null)
+		 | select(($issue.labels | map(.name) | any(. == $review_status or . == "status:claimed")))
 		 | select((.created_at | fromdateiso8601) as $at | now - $at >= 0 and now - $at < 7200)
 		 | {id, created_at, login: .user.login, association: (.author_association // "")}]
 	' 2>/dev/null) || return 1

@@ -440,6 +440,39 @@ source "${_PULSE_MERGE_DIR}/pulse-merge-runtime-pending-notice.sh"
 # (including _handle_post_merge_actions below) continue to work unchanged.
 
 #######################################
+# Decide whether review routing must be deferred (GH#40691).
+# Returns 0 (defer) when the linked issue carries a live interactive claim or
+# every blocking CHANGES_REQUESTED review was submitted against an older head.
+# Returns 1 when routing may continue. Fails open on unavailable evidence: the
+# finalizer re-checks ownership before every destructive write.
+# Args: $1=pr_number, $2=repo_slug, $3=linked_issue, $4=active_requests_json
+#######################################
+_review_routing_deferred_for_owner_or_head() {
+	local pr_number="$1"
+	local repo_slug="$2"
+	local linked_issue="$3"
+	local active_requests="$4"
+	local head_oid=""
+
+	if [[ "$linked_issue" =~ ^[1-9][0-9]*$ ]] \
+		&& declare -F _feedback_route_owner_allows >/dev/null 2>&1 \
+		&& ! _feedback_route_owner_allows "$linked_issue" "$repo_slug"; then
+		echo "[pulse-wrapper] Merge pass: review routing deferred: linked issue interactively claimed or ownership could not be verified (PR #${pr_number} in ${repo_slug}, issue #${linked_issue})" >>"$LOGFILE"
+		return 0
+	fi
+
+	printf '%s\n' "$active_requests" | jq -e 'length > 0 and all(.[]; (.commit_id // "") != "")' >/dev/null 2>&1 || return 1
+	head_oid=$(gh_pr_view "$pr_number" --repo "$repo_slug" --json headRefOid --jq '.headRefOid // ""' 2>/dev/null) || return 1
+	[[ "$head_oid" =~ ^[0-9a-fA-F]{40}$ ]] || return 1
+	if printf '%s\n' "$active_requests" | jq -e --arg head "$head_oid" \
+		'all(.[]; .commit_id != $head)' >/dev/null 2>&1; then
+		echo "[pulse-wrapper] Merge pass: review routing deferred: blocking review predates head (PR #${pr_number} in ${repo_slug})" >>"$LOGFILE"
+		return 0
+	fi
+	return 1
+}
+
+#######################################
 # Handle terminal CHANGES_REQUESTED review state for a PR.
 #
 # Security invariant: this helper never marks a PR mergeable and never bypasses
@@ -464,7 +497,7 @@ _handle_changes_requested_review_gate() {
 	local _cr_pr_labels=""
 	local _changes_requested="${PULSE_REVIEW_DECISION_CHANGES_REQUESTED:-CHANGES_REQUESTED}"
 	local _ci_repair_only="${PULSE_REVIEW_GATE_MODE_CI_REPAIR_ONLY:-ci-repair-only}"
-	local _route_after_converged_body_review=0
+	local _route_after_converged_body_review=0 review_route_rc=0
 
 	if [[ -n "$dismissed_dest_var" && "$dismissed_dest_var" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
 		printf -v "$dismissed_dest_var" '%s' "0"
@@ -541,9 +574,9 @@ _handle_changes_requested_review_gate() {
 			|| "$_route_after_converged_body_review" -eq 1 ]] || return 1
 	fi
 
-	# If remediation is unavailable or fails to dispatch, route worker-authored
-	# PRs for fix dispatch and skip the merge (t2203: consolidated in helper).
-	local review_route_rc=0
+	# GH#40691: destructive routing only; claimed issue or newer head awaiting re-review preserves the PR.
+	_review_routing_deferred_for_owner_or_head "$pr_number" "$repo_slug" "$linked_issue" "$active_requests" && return 1
+	# Remediation unavailable or not dispatched: route worker PRs to fix dispatch (t2203).
 	_route_pr_to_fix_worker "$pr_number" "$repo_slug" "$linked_issue" "review" "$_cr_pr_labels" || review_route_rc=$?
 	if [[ "$review_route_rc" -eq "${PULSE_FEEDBACK_ROUTE_DEFERRED_RC:-75}" ]]; then
 		echo "[pulse-wrapper] Merge pass: review feedback finalization deferred for PR #${pr_number} in ${repo_slug}; preserving retryable route state" >>"$LOGFILE"
