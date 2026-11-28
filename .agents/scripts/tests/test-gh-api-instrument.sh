@@ -382,11 +382,15 @@ assert_eq "HOME-less temp fallback rejects symlink" "0" "$symlink_status"
 saved_path="$PATH"
 mkdir -p "$TMPDIR/no-lock-tools"
 set +e
-# shellcheck disable=SC2123 # Intentional empty-tool fixture for fail-open coverage.
-PATH="$TMPDIR/no-lock-tools"
-_gh_log_lock_acquire 2>"$TMPDIR/no-lock-tools.stderr"
+(
+	# The uutils compatibility shim pins mkdir outside PATH. Remove only the
+	# subshell's function so this fixture truly has no lock creation tools.
+	unset -f mkdir
+	# shellcheck disable=SC2123 # Intentional empty-tool fixture for fail-open coverage.
+	PATH="$TMPDIR/no-lock-tools"
+	_gh_log_lock_acquire
+) 2>"$TMPDIR/no-lock-tools.stderr"
 lock_status=$?
-PATH="$saved_path"
 set -e
 assert_eq "missing lock tools fail open" "1" "$lock_status"
 lock_stderr_bytes=$(wc -c <"$TMPDIR/no-lock-tools.stderr" | tr -d ' ')
