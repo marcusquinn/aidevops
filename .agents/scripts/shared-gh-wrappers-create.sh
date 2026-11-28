@@ -1436,7 +1436,7 @@ gh_create_pr() {
 	local _gh_op="gh pr create"
 	_gh_wrapper_enter_cleanup_scope
 	_full_loop_prepare_create_title pr "$@" || return 1
-	set -- "${_FULL_LOOP_CREATE_ARGS[@]}"
+	set -- ${_FULL_LOOP_CREATE_ARGS[@]+"${_FULL_LOOP_CREATE_ARGS[@]}"}
 	gh_record_call graphql gh_create_pr 2>/dev/null || true
 	_gh_wrapper_prepare_write_args "$_gh_op" "$@" || return 1
 	set -- ${_GH_WRAPPER_TARGET_ARGS[@]+"${_GH_WRAPPER_TARGET_ARGS[@]}"}

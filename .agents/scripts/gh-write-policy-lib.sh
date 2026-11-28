@@ -34,7 +34,7 @@ _shim_validate_create_task_title() {
 	case "${_modified_args[0]:-}:${_modified_args[1]:-}" in
 	issue:create | pr:create)
 		_full_loop_prepare_create_title "${_modified_args[0]}" "${_modified_args[@]:2}" || return 1
-		_modified_args=("${_modified_args[@]:0:2}" "${_FULL_LOOP_CREATE_ARGS[@]}")
+		_modified_args=("${_modified_args[@]:0:2}" ${_FULL_LOOP_CREATE_ARGS[@]+"${_FULL_LOOP_CREATE_ARGS[@]}"})
 		;;
 	esac
 	return 0
