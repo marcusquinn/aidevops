@@ -89,7 +89,7 @@ _compose_consolidation_worker_instructions() {
    - Resolved questions, rejected ideas, or superseded decisions
    - The final agreed-upon approach
 
-2. **Compose a single coherent issue body** in the aidevops brief format (see \`~/.aidevops/agents/templates/brief-template.md\`):
+2. **Compose a single coherent issue body** in the aidevops brief format, using the sections listed below (no template file read is needed):
    - \`## What\` — the deliverable
    - \`## Why\` — the problem and rationale
    - \`## How\` — approach with explicit file paths and line references
@@ -105,24 +105,20 @@ _compose_consolidation_worker_instructions() {
    Start the merged body with: \`_Supersedes #${parent_num} — this issue is the consolidated spec._\`
    That marker must be a line by itself, exactly as shown (no extra text, no trailing whitespace); the dispatch gate refuses consolidated successors without it. Put any further lineage (for example "#${parent_num} itself superseded #M") on a separate line, and add one exact marker line per additional superseded issue.
 
-3. **Validate before filing the new consolidated issue.** Save the parent body (inlined or explicitly fetched) verbatim to a local file, plus a separate body file for each additional superseded issue. Validate the merged body against ALL sources; a failed check stops publication and parent closure until the merged body is repaired:
+3. **Validate before filing the new consolidated issue.** Save the parent body (inlined or explicitly fetched) verbatim with the Write tool to a worktree-relative file such as \`consolidation-parent-${parent_num}.md\`, plus a separate body file for each additional superseded issue, and save the merged body as \`consolidation-successor.md\`. Do not commit these scratch files. Validate the merged body against ALL sources; a failed check stops publication and parent closure until the merged body is repaired.
+
+**Headless command policy (GH#40663):** every line in the bash blocks below is one complete command; run each as its own single-line Bash call. Run framework helpers by bare name (they are on the worker PATH), never as \`~/...\` or \`\$HOME/...\` paths, and use no shell variables: replace every \`<NEW_NUM>\` and \`<THIS_ISSUE>\` placeholder with the literal issue number before running the command.
+
+Repeat \`--parent N --source <file>\` for each additional superseded issue:
 
 \`\`\`bash
-python3 ~/.aidevops/agents/scripts/consolidation-contract-validator.py \\
-  --parent ${parent_num} \\
-  --source "<file containing the verbatim parent body>" \\
-  --successor "<file containing the merged body from step 2>"
-# Repeat --source for each additional superseded issue body.
-# Repeat --parent for each additional superseded issue number.
+consolidation-contract-validator.py --parent ${parent_num} --source consolidation-parent-${parent_num}.md --successor consolidation-successor.md
 \`\`\`
 
 The validator must pass before running the signed creation command below. It checks the exact marker line for every \`--parent\`, verbatim secret lines and prerequisite paragraphs, wildcard scope preservation, and EDIT-to-NEW regressions. Also run \`pre-dispatch-validator-helper.sh scope-check\` on the merged body for ordinary scope syntax validation.
 
 \`\`\`bash
-~/.aidevops/agents/scripts/gh-write-helper.sh issue create --repo "${repo_slug}" \\
-  --title "consolidated: <concise description derived from the merged spec>" \\
-  --label "consolidated,origin:worker,auto-dispatch,${successor_status},<copy relevant labels from parent, excluding all status:* labels, needs-consolidation, consolidation-task, and origin:interactive>" \\
-  --body-file "<file containing the merged body from step 2>"
+gh-write-helper.sh issue create --repo "${repo_slug}" --title "consolidated: <concise description derived from the merged spec>" --label "consolidated,origin:worker,auto-dispatch,${successor_status},<copy relevant labels from parent, excluding all status:* labels, needs-consolidation, consolidation-task, and origin:interactive>" --body-file consolidation-successor.md
 \`\`\`
 
 **Tier (t19356):** copy the parent's \`tier:*\` label only when a maintainer set it. If the parent's tier was raised by a \`Cascade Tier Escalation\` comment, use the tier from before that escalation. Escalation is evidence about the parent's failed run, not about the consolidated spec, so the successor must earn \`tier:thinking\` through its own repeated failures.
@@ -131,30 +127,27 @@ The validator must pass before running the signed creation command below. It che
 
 **Dispatch handoff:** \`auto-dispatch\` and \`${successor_status}\` are also mandatory. Keep exactly one \`status:*\` label on the successor: \`${successor_status}\` — ${status_rationale} The consolidated successor marker and this explicit handoff must both be present before \`_has_consolidated_label\` permits implementation dispatch; the fill-floor enumerator also needs the available status, and the pre-claim gate holds a \`status:blocked\` successor until its blocker is released.
 
-   Capture the new issue number as \$NEW_NUM.
+   Record the new issue number; it replaces \`<NEW_NUM>\` in the commands below.
 
 4. **Close every superseded parent and verify each handoff.** Run all five commands below for #${parent_num}, then repeat them for every additional issue passed as \`--parent\` in step 3, substituting that issue number in every command (including dependency repointing and the state check). Every command must succeed:
 
+The fourth command repoints open dependants' blockedBy edges and Blocked-by lines at the successor (GH#35130). The fifth re-reads the parent (GH#37600) and must print exactly: \`closed not_planned\`.
+
 \`\`\`bash
-gh issue comment ${parent_num} --repo "${repo_slug}" \\
-  --body "Superseded by #\$NEW_NUM. The merged spec is inlined on the new issue — continue discussion there."
-gh issue edit ${parent_num} --repo "${repo_slug}" \\
-  --add-label "consolidated" --remove-label "needs-consolidation"
+gh issue comment ${parent_num} --repo "${repo_slug}" --body "Superseded by #<NEW_NUM>. The merged spec is inlined on the new issue — continue discussion there."
+gh issue edit ${parent_num} --repo "${repo_slug}" --add-label "consolidated" --remove-label "needs-consolidation"
 gh issue close ${parent_num} --repo "${repo_slug}" --reason "not planned"
-# Repoint open dependants' blockedBy edges and Blocked-by lines at the successor (GH#35130):
-~/.aidevops/agents/scripts/dependency-supersession-repoint-helper.sh repoint "${repo_slug}" ${parent_num} \$NEW_NUM
-# Re-read the parent (GH#37600); this must print exactly: closed not_planned
+dependency-supersession-repoint-helper.sh repoint "${repo_slug}" ${parent_num} <NEW_NUM>
 gh api "repos/${repo_slug}/issues/${parent_num}" --jq '.state + " " + (.state_reason // "")'
 \`\`\`
 
    **Handoff verification (GH#37600):** a parent that still reads \`open\` keeps the \`consolidated\` label while the dispatch gate rejects it, so it consumes dispatch attempts every cycle. If any command above fails or refuses the write (for example a worker target-scope guard on a non-target issue), or any parent re-read is not \`closed not_planned\`, this task has FAILED: do not run step 5 and do not report success. Leave this consolidation task open, record the parent number, the failing command and its output in one comment here, and exit \`BLOCKED\`. Report a reopen observed after your close as evidence, with its event time; do not guess its cause.
 
-5. **Close this consolidation-task issue** only after every parent passed the step 4 verification, with a summary comment:
+5. **Close this consolidation-task issue** only after every parent passed the step 4 verification, with a summary comment. \`<THIS_ISSUE>\` is the number of the consolidation-task issue you were dispatched on:
 
 \`\`\`bash
-gh issue comment \$THIS_ISSUE --repo "${repo_slug}" \\
-  --body "Consolidation complete. Parent: #${parent_num} → New: #\$NEW_NUM. Contributors @-mentioned: ${authors_line}."
-gh issue close \$THIS_ISSUE --repo "${repo_slug}" --reason "completed"
+gh issue comment <THIS_ISSUE> --repo "${repo_slug}" --body "Consolidation complete. Parent: #${parent_num} → New: #<NEW_NUM>. Contributors @-mentioned: ${authors_line}."
+gh issue close <THIS_ISSUE> --repo "${repo_slug}" --reason "completed"
 \`\`\`
 
 ## Constraints

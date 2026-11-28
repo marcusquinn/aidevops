@@ -348,9 +348,18 @@ test_child_body_contains_parent_content_and_authors() {
 		failmsg="${failmsg} | consolidated successor instructions omit available handoff or parent status exclusion"
 	fi
 	if ! printf '%s' "$body" | grep -qF -- 'gh-write-helper.sh issue create --repo "owner/repo"' ||
-		! printf '%s' "$body" | grep -qF -- '--body-file "<file containing the merged body from step 2>"'; then
+		! grep -qF -- '--body-file consolidation-successor.md' <<<"$body"; then
 		failures=$((failures + 1))
 		failmsg="${failmsg} | successor creation omits signed wrapper or body-file"
+	fi
+	# GH#40663: fenced bash blocks must pass the headless command policy:
+	# no home-path commands, no shell-variable expansion, and one complete
+	# command per line (no continuations or comment lines).
+	local bash_blocks
+	bash_blocks=$(printf '%s\n' "$body" | awk '/^```bash$/{inb=1; next} /^```$/{inb=0} inb')
+	if [[ -z "$bash_blocks" ]] || grep -qE '[~]/|\$[A-Za-z_{(]|\\$|^[[:space:]]*#' <<<"$bash_blocks"; then
+		failures=$((failures + 1))
+		failmsg="${failmsg} | brief bash block uses a home path, shell variable, or multi-line command"
 	fi
 	if ! printf '%s' "$body" | grep -qF -- "Use \`EDIT:\` when the path already exists on the default branch" ||
 		! printf '%s' "$body" | grep -qF -- 'A stale checkout or failed API lookup is not proof of absence.'; then
@@ -360,7 +369,7 @@ test_child_body_contains_parent_content_and_authors() {
 	if ! printf '%s' "$body" | grep -qF -- "copy verbatim every line matching \`^requires-secrets:\`" ||
 		! printf '%s' "$body" | grep -qF -- 'Preserve every wildcard scope entry verbatim from every superseded issue' ||
 		! printf '%s' "$body" | grep -qF -- 'consolidation-contract-validator.py' ||
-		! printf '%s' "$body" | grep -qF -- 'Repeat --source for each additional superseded issue body.'; then
+		! grep -qF -- 'for each additional superseded issue:' <<<"$body"; then
 		failures=$((failures + 1))
 		failmsg="${failmsg} | successor contract preservation or pre-publication validation missing"
 	fi

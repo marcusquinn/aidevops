@@ -186,6 +186,9 @@ _set_script_permissions_and_report() {
 
 	chmod +x "$target_dir/scripts/"*.sh 2>/dev/null || true
 	find "$target_dir/scripts" -mindepth 2 -name "*.sh" -exec chmod +x {} + 2>/dev/null || true
+	# GH#40663: Python entry points that headless worker briefs run by bare
+	# name on PATH (a literal home path would need a maintainer permission).
+	chmod +x "$target_dir/scripts/consolidation-contract-validator.py" 2>/dev/null || true
 
 	local agent_count script_count
 	agent_count=$(find "$target_dir" -name "*.md" -type f | wc -l | tr -d ' ')
