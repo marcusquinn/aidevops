@@ -58,6 +58,7 @@ print_result() {
 # Write a minimal `gh` stub that serves:
 #   - gh issue view --json labels → returns labels CSV from GH_ISSUE_VIEW_LABELS
 #   - gh issue list               → returns GH_ISSUE_LIST_CHILD_JSON (dedup check)
+#   - gh api open issues/graphql  → no dependencies or native relationships
 #   - gh api repos/.../comments   → returns GH_API_COMMENTS_JSON
 _write_gh_stub() {
 	mkdir -p "${TEST_ROOT}/bin"
@@ -109,6 +110,24 @@ if [[ "$cmd1" == "issue" && "$cmd2" == "list" ]]; then
 fi
 
 if [[ "$cmd1" == "api" ]]; then
+	# GH#40668: keep protection reads separate from the comments fixture.
+	# These default-threshold cases model an issue with no inbound links.
+	if [[ "$cmd2" == *'/issues?state=open&per_page=100' ]]; then
+		printf '%s\n' '[]'
+		exit 0
+	fi
+	if [[ "$cmd2" == "graphql" ]]; then
+		jq_filter="."
+		while [[ $# -gt 0 ]]; do
+			if [[ "$1" == "--jq" ]]; then
+				jq_filter="$2"
+				break
+			fi
+			shift
+		done
+		printf '%s\n' '{"data":{"repository":{"issue":{"blocking":{"totalCount":0},"blockedBy":{"totalCount":0},"subIssues":{"totalCount":0},"parent":null}}}}' | jq -r "$jq_filter"
+		exit 0
+	fi
 	printf '%s\n' "${GH_API_COMMENTS_JSON:-[]}"
 	exit 0
 fi
