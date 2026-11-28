@@ -10,6 +10,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.294] - 2026-11-28
+
+### Added
+
+- expire runner-local source-host exclusions (#40671)
+
+### Fixed
+
+- protect dependency targets and recovery notes from consolidation (#40670)
+- resolve superseded cancelled check suites by newest named check run (#40672)
+- make consolidation task brief commands pass command policy (#40673)
+- narrow homoglyph HIGH matches (GH#40666) (#40667)
+- bound worker device access (GH#40602) (#40603)
+- repair shell suite bootstrap fixtures for GH#40661 (#40662)
+- count consecutive no_work failures, not cumulative fast-fail total (#40659)
+
 ## [3.39.293] - 2026-11-28
 
 ### Changed
