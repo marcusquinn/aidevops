@@ -360,10 +360,11 @@ _dep_graph_build_repo_data() {
 #######################################
 build_dependency_graph_cache() {
 	local cache_file="${DEP_GRAPH_CACHE_FILE:-}"
-	local ttl_secs="$DEP_GRAPH_CACHE_TTL_SECS"
 
 	# No cache path configured: nothing to write (callers use live resolution)
 	[[ -n "$cache_file" ]] || return 1
+
+	local ttl_secs="$DEP_GRAPH_CACHE_TTL_SECS"
 
 	# Skip rebuild if cache is fresh
 	if [[ -f "$cache_file" && "${PULSE_DEP_GRAPH_FORCE_REBUILD:-0}" != "1" ]]; then
