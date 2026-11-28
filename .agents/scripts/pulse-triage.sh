@@ -226,15 +226,9 @@ _issue_needs_consolidation() {
 		return 1
 	fi
 
-	# Count substantive comments (>MIN_CHARS, not from bots or dispatch machinery).
-	# Only human-authored scope-changing comments should count. Operational
-	# comments (dispatch claims, kill notices, crash reports, stale recovery,
-	# triage reviews, provenance metadata) are noise — workers generate dozens
-	# of these on issues that fail repeatedly, falsely triggering consolidation.
-	# Classification and child composition must use one predicate. A duplicated
-	# filter previously let new operational comment shapes count here while a
-	# different set was inlined into the child.
-
+	# Only human-authored scope-changing comments count; operational noise
+	# (claims, kills, recovery, triage, provenance) is filtered. Classification
+	# and child composition share one predicate (_consolidation_filter_substantive_comments).
 	if [[ "$substantive_count" -ge "$ISSUE_CONSOLIDATION_COMMENT_THRESHOLD" ]]; then
 		return 0
 	fi
