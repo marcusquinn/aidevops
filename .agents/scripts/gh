@@ -974,6 +974,10 @@ _shim_normalize_dispatch_labels
 
 _shim_normalize_pr_create_origin
 
+if ! _shim_validate_create_task_title; then
+	exit 1
+fi
+
 if ! _shim_block_pr_create_without_linked_issue_if_needed; then
 	exit 1
 fi

@@ -27,6 +27,19 @@ fi
 # shellcheck source=./gh-closing-reference-lib.sh
 source "${_SHIM_DIR}/gh-closing-reference-lib.sh"
 
+# shellcheck source=./full-loop-helper-subject.sh
+source "${_SHIM_DIR}/full-loop-helper-subject.sh"
+
+_shim_validate_create_task_title() {
+	case "${_modified_args[0]:-}:${_modified_args[1]:-}" in
+	issue:create | pr:create)
+		_full_loop_prepare_create_title "${_modified_args[0]}" "${_modified_args[@]:2}" || return 1
+		_modified_args=("${_modified_args[@]:0:2}" "${_FULL_LOOP_CREATE_ARGS[@]}")
+		;;
+	esac
+	return 0
+}
+
 _shim_validate_pr_closing_keywords() {
 	case "${_modified_args[0]:-}:${_modified_args[1]:-}" in
 	pr:create | pr:edit | pr:merge)
