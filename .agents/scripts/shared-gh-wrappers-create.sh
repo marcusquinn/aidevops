@@ -1432,15 +1432,20 @@ _gh_create_pr_enforce_origin_postcondition() {
 	return "$_GH_PR_CREATE_PARTIAL_RC"
 }
 
+# Buffer streamed bodies before deriving a task prefix from linked issues.
+_gh_create_pr_prepare_title() {
+	if ! _gh_wrapper_normalize_stdin_body_file "$@"; then
+		_gh_edit_audit_rejection "gh pr create" "$_GH_EDIT_REJECTION_REASON" "$@"
+		return 1
+	fi
+	_full_loop_prepare_create_title pr ${_GH_WRAPPER_BODY_FILE_ARGS[@]+"${_GH_WRAPPER_BODY_FILE_ARGS[@]}"} || return 1
+	return 0
+}
+
 gh_create_pr() {
 	local _gh_op="gh pr create"
 	_gh_wrapper_enter_cleanup_scope
-	if ! _gh_wrapper_normalize_stdin_body_file "$@"; then
-		_gh_edit_audit_rejection "$_gh_op" "$_GH_EDIT_REJECTION_REASON" "$@"
-		return 1
-	fi
-	set -- ${_GH_WRAPPER_BODY_FILE_ARGS[@]+"${_GH_WRAPPER_BODY_FILE_ARGS[@]}"}
-	_full_loop_prepare_create_title pr "$@" || return 1
+	_gh_create_pr_prepare_title "$@" || return 1
 	set -- ${_FULL_LOOP_CREATE_ARGS[@]+"${_FULL_LOOP_CREATE_ARGS[@]}"}
 	gh_record_call graphql gh_create_pr 2>/dev/null || true
 	_gh_wrapper_prepare_write_args "$_gh_op" "$@" || return 1
