@@ -192,9 +192,6 @@ _issue_needs_consolidation() {
 		return 1
 	fi
 
-	# GH#40668: dependency targets, linked and exempt issues are never superseded.
-	_consolidation_apply_protection "$issue_number" "$repo_slug" "$issue_labels" && return 1
-
 	# t1982: Skip if an open consolidation-task child already references this
 	# parent (double-dispatch race). The child will supersede this parent, so
 	# the pending flag also keeps an implementation worker off it (#35605).
@@ -202,6 +199,9 @@ _issue_needs_consolidation() {
 		_CONSOLIDATION_CHILD_PENDING=1
 		return 1
 	fi
+	# GH#40668: protect linked/exempt issues without bypassing child ownership.
+	_consolidation_apply_protection "$issue_number" "$repo_slug" "$issue_labels" && return 1
+
 	# If already labeled, re-evaluate with the current (tighter) filter.
 	# If the issue no longer triggers, auto-clear the label so it becomes
 	# dispatchable without manual intervention. This handles the case where
