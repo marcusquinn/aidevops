@@ -53,6 +53,7 @@ expect_failure _shim_validate_create_task_title
 
 eval "$(sed -n '/^gh_create_pr()/,/^}/p; /^gh_create_issue()/,/^}/p' "$SCRIPTS_DIR/shared-gh-wrappers-create.sh")"
 _gh_wrapper_enter_cleanup_scope() { return 0; }
+_gh_wrapper_normalize_stdin_body_file() { _GH_WRAPPER_BODY_FILE_ARGS=("$@"); return 0; }
 gh_record_call() { return 0; }
 captured=()
 _gh_wrapper_prepare_write_args() { captured=("$@"); return 1; }
