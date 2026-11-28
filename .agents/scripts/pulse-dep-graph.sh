@@ -359,8 +359,11 @@ _dep_graph_build_repo_data() {
 # Returns: 0 complete/fresh, 124 resumable deadline yield, 1 build/write failure.
 #######################################
 build_dependency_graph_cache() {
-	local cache_file="$DEP_GRAPH_CACHE_FILE"
+	local cache_file="${DEP_GRAPH_CACHE_FILE:-}"
 	local ttl_secs="$DEP_GRAPH_CACHE_TTL_SECS"
+
+	# No cache path configured: nothing to write (callers use live resolution)
+	[[ -n "$cache_file" ]] || return 1
 
 	# Skip rebuild if cache is fresh
 	if [[ -f "$cache_file" && "${PULSE_DEP_GRAPH_FORCE_REBUILD:-0}" != "1" ]]; then
@@ -1000,7 +1003,7 @@ _refresh_graph_repo() {
 # Returns: 0 always (non-fatal)
 #######################################
 refresh_blocked_status_from_graph() {
-	local cache_file="$DEP_GRAPH_CACHE_FILE"
+	local cache_file="${DEP_GRAPH_CACHE_FILE:-}"
 	# GH#38275: count successful writes at mutation sites, independently of later
 	# reads/repairs or helper return status (census refetch gate).
 	DEP_GRAPH_REFRESH_CHANGED_COUNT=0
@@ -1311,7 +1314,7 @@ query($owner:String!,$name:String!,$number:Int!) {
 #######################################
 _blocked_by_load_cache() {
 	local repo_slug="$1"
-	local cache_file="$DEP_GRAPH_CACHE_FILE"
+	local cache_file="${DEP_GRAPH_CACHE_FILE:-}"
 
 	[[ -f "$cache_file" ]] || {
 		printf '%s' "$DEP_CACHE_EMPTY_JSON"
