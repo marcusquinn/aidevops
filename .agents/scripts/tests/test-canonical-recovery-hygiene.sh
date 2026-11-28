@@ -330,6 +330,46 @@ else
 	fail "clean-probe gc.log removal incorrect: $clean_apply"
 fi
 
+# GH#40682: pack churn above gc.autoPackLimit recommends incremental maintenance
+# (never full auto-gc), and overlapping repacks are reported as CONCURRENT_GC.
+IM_REPO="${ROOT}/im-repo"
+init_repo "$IM_REPO"
+for im_i in 1 2 3; do
+	printf 'c%s\n' "$im_i" >>"${IM_REPO}/README.md"
+	"$GIT" -C "$IM_REPO" commit -q -am "c${im_i}"
+	"$GIT" -C "$IM_REPO" repack -q
+done
+"$GIT" -C "$IM_REPO" config gc.autoPackLimit 2
+IM_WT="${ROOT}/im-linked"
+"$GIT" -C "$IM_REPO" worktree add -q "$IM_WT" -b feature/im-linked
+IM_PIDS=""
+for im_i in 1 2; do
+	(
+		cd "$IM_WT" || exit 1
+		exec "${ROOT}/fakebin/git-repack" -c 'for ((i = 0; i < 120; i++)); do sleep 1; done'
+	) &
+	IM_PIDS="${IM_PIDS} $!"
+done
+sleep 1
+im_output=$(CGH_LARGE_PACK_KIB=0 run_helper maintenance-gc --repo "$IM_REPO")
+for im_pid in $IM_PIDS; do
+	kill "$im_pid" 2>/dev/null
+	wait "$im_pid" 2>/dev/null
+done
+if [[ "$im_output" == *"INCREMENTAL_MAINTENANCE=recommended"* &&
+	"$im_output" == *"INCREMENTAL_MAINTENANCE_CONFIG=gc.auto=0 maintenance.strategy=incremental"* &&
+	"$im_output" == *"CONCURRENT_GC=2"* && "$im_output" == *"CONCURRENT_GC_HINT="* ]]; then
+	pass "maintenance-gc recommends incremental maintenance and reports CONCURRENT_GC"
+else
+	fail "incremental maintenance / CONCURRENT_GC report incorrect: $im_output"
+fi
+im_small=$(run_helper maintenance-gc --repo "$IM_REPO")
+if [[ "$im_small" == *"PACK_HINT="* && "$im_small" != *"INCREMENTAL_MAINTENANCE="* ]]; then
+	pass "small non-partial canonical gets no incremental recommendation"
+else
+	fail "small canonical recommendation incorrect: $im_small"
+fi
+
 # The helper is the sanctioned path; direct canonical gc stays blocked.
 printf '{"initialized_repos":[{"path":"%s"}]}\n' "$REPO" >"${ROOT}/repos.json"
 export AIDEVOPS_REPOS_FILE="${ROOT}/repos.json"
