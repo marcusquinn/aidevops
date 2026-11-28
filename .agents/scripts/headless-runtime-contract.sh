@@ -185,17 +185,8 @@ account failures (runner_capability_unmet), or permission guards
 A redirect to a working page is not an access refusal: when the open question is
 one a named person can answer (programme identity, retirement, the canonical
 site), use input_required with its owner and question instead.
-For an observed runner-local source-host HTTP 429 (or host-level 403), stop at
-the first refusal; never change method, network route or retry denied reads.
-Before releasing the issue, run `bash ~/.aidevops/agents/scripts/runner-source-cooldown-helper.sh record "$WORKER_REPO_SLUG" "$WORKER_ISSUE_NUMBER" <hostname-only> <429-or-403> [retry-after-seconds]`
-(aidevops source workers use `.agents/scripts/runner-source-cooldown-helper.sh`).
-This records private local evidence and excludes only this runner for this issue
-for 24 hours by default (explicit Retry-After: 1-604800 seconds). Preserve the
-checkpoint and report the refusal; transient rate limits are not a global
-source_access_blocked or permission_required hold. Do not emit a new blocker
-class. Other eligible runners remain eligible through normal claim gates; this
-does not authorize routing around a source's restrictions. See
-`reference/cross-runner-coordination.md` "Source-host cooldowns".
+For an observed runner-local source-host HTTP 429/403, stop at the first refusal, preserve the checkpoint and record a private expiring exclusion before release: `bash ~/.aidevops/agents/scripts/runner-source-cooldown-helper.sh record "$WORKER_REPO_SLUG" "$WORKER_ISSUE_NUMBER" <hostname-only> <429-or-403> [retry-after-seconds]` (aidevops source workers use `.agents/scripts/runner-source-cooldown-helper.sh`).
+See `reference/cross-runner-coordination.md` "Source-host cooldowns": default 24h, explicit Retry-After 1-604800 seconds; never switch method/network route, retry denied reads or bypass source restrictions. Transient rate limits are not global source_access_blocked or permission_required holds; report the refusal without inventing a blocker class.
 A tool absent from PATH is not yet proof it is uninstalled (GH#34110). First
 check only what the repository declares: `.aidevops.json` `.verify` commands and
 a worktree-local `.venv/bin/<tool>`; never scan host directories or install.
