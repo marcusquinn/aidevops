@@ -75,6 +75,10 @@ _full_loop_prepare_create_title() {
 					break
 				fi
 				issue="$candidate"
+			elif [[ "$line" =~ ^[[:space:]]*([Rr]esolves|[Cc]loses|[Ff]ixes|[Ff]or|[Rr]ef)([[:space:]]|:) && "$line" == *"#"[1-9]* ]]; then
+				# Unsupported reference-bearing line (e.g. multiple refs): ambiguous.
+				issue="ambiguous"
+				break
 			fi
 		done <<<"$body"
 		if normalized=$(_full_loop_normalize_subject "$title" "$issue"); then

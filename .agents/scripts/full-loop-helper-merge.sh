@@ -343,6 +343,7 @@ _merge_linked_issue_numbers() {
 	local pr_number="$1"
 	local repo="$2"
 	local pr_json="${3:-}"
+	local authoritative_only="${4:-}"
 	local issue_numbers=""
 
 	if [[ -z "$pr_json" ]]; then
@@ -360,6 +361,11 @@ _merge_linked_issue_numbers() {
 		| .number // empty') || return 1
 	if printf '%s' "$pr_json" | jq -e '(.closingIssuesReferences | length) > 0' >/dev/null 2>&1; then
 		printf '%s\n' "$issue_numbers" | grep -E '^[0-9]+$' | sort -u || true
+		return 0
+	fi
+
+	# Title repair must not trust body text (fenced examples, quoted prose).
+	if [[ "$authoritative_only" == "authoritative" ]]; then
 		return 0
 	fi
 
@@ -718,7 +724,7 @@ _merge_resolve_squash_subject() {
 	}
 	subject=$(printf '%s\n' "$pr_json" | jq -r '.title // empty') || return 1
 	if ! _full_loop_valid_squash_subject "$subject"; then
-		linked_issue=$(_merge_linked_issue_numbers "$pr_number" "$repo") || return 1
+		linked_issue=$(_merge_linked_issue_numbers "$pr_number" "$repo" "" authoritative) || return 1
 		if ! repaired_subject=$(_full_loop_normalize_subject "$subject" "$linked_issue"); then
 			print_error "PR #${pr_number} title is not a valid squash subject; refusing merge"
 			print_error "Use GH#<linked issue>: or a conventional title before retrying."
