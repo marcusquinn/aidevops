@@ -144,11 +144,20 @@ issue-create)
 	printf '%s\n' "${GH_ISSUE_CREATE_URL:-https://github.com/owner/repo/issues/999}"
 	;;
 api-user) printf '%s\n' "${GH_SELF_LOGIN:-testuser}" ;;
+api-graphql)
+	[[ "${GH_GRAPH_FAIL:-0}" == "1" ]] && exit 1
+	_stub_parse_args "$@"
+	graph_json='{"data":{"repository":{"issue":{"blocking":{"totalCount":0},"blockedBy":{"totalCount":0},"subIssues":{"totalCount":0},"parent":null}}}}'
+	_stub_emit "${GH_GRAPH_JSON:-$graph_json}" "$JQ"
+	;;
 api-*)
 	# Lock-marker reads carry a jq filter naming the consolidation-lock
 	# marker; they must see no competing runner rather than the comments.
 	_stub_parse_args "$@"
-	if [[ "$JQ" == *consolidation-lock* ]]; then
+	if [[ "$2" == *'/issues?state=open&per_page=100' ]]; then
+		[[ "${GH_ISSUE_LIST_FAIL:-0}" == "1" ]] && exit 1
+		printf '%s\n' "${GH_OPEN_PAGES_JSON:-[${GH_ISSUE_LIST_CHILD_JSON:-[]}]}"
+	elif [[ "$JQ" == *consolidation-lock* ]]; then
 		_stub_emit "${GH_LOCK_MARKERS_JSON:-[]}" "$JQ"
 	else
 		printf '%s\n' "${GH_API_COMMENTS_JSON:-[]}"
@@ -257,6 +266,7 @@ teardown_gh_stub() {
 	unset GH_ISSUE_VIEW_TITLE GH_ISSUE_VIEW_BODY GH_ISSUE_VIEW_LABELS GH_ISSUE_VIEW_STATE_JSON GH_ISSUE_VIEW_STATE_FAIL GH_ISSUE_META_JSON
 	unset GH_API_COMMENTS_JSON GH_ISSUE_LIST_CHILD_JSON GH_ISSUE_LIST_CHILD_CLOSED_JSON GH_ISSUE_CREATE_URL
 	unset GH_ISSUE_LIST_FAIL
+	unset GH_GRAPH_FAIL GH_GRAPH_JSON GH_OPEN_PAGES_JSON
 	unset GH_ISSUE_META_FAIL
 	unset GH_PR_LIST_RESOLVING_JSON
 	unset GH_ISSUE_CREATE_ERROR _CONSOLIDATION_SOURCE_FINGERPRINT
@@ -915,10 +925,12 @@ test_dependency_target_is_not_consolidated() {
 	setup_gh_stub
 	GH_ISSUE_VIEW_LABELS="bug,tier:standard,needs-consolidation"
 	GH_API_COMMENTS_JSON=$(fixture_two_substantive_comments)
-	GH_ISSUE_LIST_CHILD_JSON='[{"number": 77, "body": "Part 9.\n\n**Blocked by:** #123, #124"}]'
+	GH_ISSUE_LIST_CHILD_JSON="[]"
+	GH_OPEN_PAGES_JSON=$(jq -nc '[[range(500) | {number:(1000 + .),body:"unrelated"}], [{number:77, body:"Part 9.\n\n**Blocked by:** #123, #124"}]]')
 	GH_ISSUE_LIST_CHILD_CLOSED_JSON="[]"
 	export GH_ISSUE_VIEW_LABELS GH_API_COMMENTS_JSON
-	export GH_ISSUE_LIST_CHILD_JSON="$GH_ISSUE_LIST_CHILD_JSON" GH_ISSUE_LIST_CHILD_CLOSED_JSON
+	export GH_ISSUE_LIST_CHILD_JSON GH_ISSUE_LIST_CHILD_CLOSED_JSON
+	export GH_OPEN_PAGES_JSON
 
 	local failmsg=""
 	if _issue_needs_consolidation 123 "owner/repo"; then
@@ -931,6 +943,44 @@ test_dependency_target_is_not_consolidated() {
 	if _consolidation_protected_reason 12 "owner/repo" "bug" >/dev/null; then
 		failmsg="${failmsg} | #12 wrongly protected by a #123 reference"
 	fi
+	local reason="" relation
+	GH_OPEN_PAGES_JSON='[[]]'
+	for relation in blocking blockedBy subIssues parent; do
+		GH_GRAPH_JSON=$(jq -nc --arg relation "$relation" '
+			{blocking:{totalCount:0}, blockedBy:{totalCount:0}, subIssues:{totalCount:0}, parent:null}
+			| .[$relation] = (if $relation == "parent" then {number:42} else {totalCount:1} end)
+			| {data:{repository:{issue:.}}}')
+		export GH_GRAPH_JSON
+		if ! _consolidation_protected_reason 123 "owner/repo" "bug" >/dev/null; then
+			failmsg="${failmsg} | native $relation did not protect issue"
+		fi
+	done
+	GH_GRAPH_FAIL=1
+	export GH_GRAPH_FAIL
+	reason=$(_consolidation_protected_reason 123 "owner/repo" "bug") || failmsg="${failmsg} | graph failure allowed consolidation"
+	[[ "$reason" == *unavailable* ]] || failmsg="${failmsg} | missing graph failure reason"
+	unset GH_GRAPH_FAIL
+	GH_GRAPH_JSON='{"data":{"repository":{"issue":null}}}'
+	if ! _consolidation_protected_reason 123 "owner/repo" "bug" >/dev/null; then
+		failmsg="${failmsg} | null native response allowed consolidation"
+	fi
+	unset GH_GRAPH_JSON
+	GH_OPEN_PAGES_JSON='not-json'
+	if ! _consolidation_protected_reason 123 "owner/repo" "bug" >/dev/null; then
+		failmsg="${failmsg} | malformed pages allowed consolidation"
+	fi
+	GH_ISSUE_LIST_FAIL=1
+	export GH_ISSUE_LIST_FAIL
+	if ! _consolidation_protected_reason 123 "owner/repo" "bug" >/dev/null; then
+		failmsg="${failmsg} | failed pagination allowed consolidation"
+	fi
+	unset GH_ISSUE_LIST_FAIL
+	GH_ISSUE_LIST_CHILD_JSON='[{"number":99}]'
+	GH_ISSUE_VIEW_LABELS="bug,no-consolidation"
+	if _issue_needs_consolidation 123 "owner/repo"; then
+		failmsg="${failmsg} | protected parent with child consolidated"
+	fi
+	[[ "$_CONSOLIDATION_CHILD_PENDING" == 1 ]] || failmsg="${failmsg} | protected parent lost pending-child flag"
 
 	if [[ -z "$failmsg" ]]; then
 		print_result "GH#40668: dependency target is never consolidated" 0

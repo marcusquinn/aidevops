@@ -1208,8 +1208,7 @@ _consolidation_resolving_pr_exists() {
 # edges, sub-issue/parent links and externally tracked references.
 # Args: $1=issue_number $2=repo_slug $3=comma-separated labels
 # Returns: 0 and prints a reason when protected; 1 when consolidation may run.
-# Body-scan failure fails closed (protected); the native-graph query is best
-# effort because the body scan is the dispatch-visible dependency source.
+# Incomplete body or native-graph reads fail closed (protected).
 #######################################
 _consolidation_protected_reason() {
 	local issue_number="$1"
@@ -1222,15 +1221,19 @@ _consolidation_protected_reason() {
 	fi
 
 	local open_json="" dependents=0
-	if ! open_json=$(gh issue list --repo "$repo_slug" --state open --limit 500 \
-		--json number,body 2>/dev/null); then
+	if ! open_json=$(gh api "repos/${repo_slug}/issues?state=open&per_page=100" \
+		--paginate --slurp 2>/dev/null); then
 		printf 'open-issue dependency scan unavailable'
 		return 0
 	fi
-	dependents=$(printf '%s' "$open_json" | jq --arg n "$issue_number" '
-		[.[]? | select((.number | tostring) != $n)
+	if ! dependents=$(printf '%s' "$open_json" | jq -e --arg n "$issue_number" '
+		if ([., .[]] | all(.[]; type == "array") | not) then error("invalid pages") else
+		[.[][] | select(has("pull_request") | not) | select((.number | tostring) != $n)
 			| select((.body // "") | test("(?i)(blocked[ -]?by|depends[ -]on)[^\\n]*#" + $n + "\\b"))
-		] | length' 2>/dev/null) || dependents=0
+		] | length end' 2>/dev/null); then
+		printf 'open-issue dependency scan unavailable'
+		return 0
+	fi
 	if [[ "$dependents" =~ ^[0-9]+$ && "$dependents" -gt 0 ]]; then
 		printf 'dependency target of %s open issue(s)' "$dependents"
 		return 0
@@ -1238,11 +1241,15 @@ _consolidation_protected_reason() {
 
 	local owner="${repo_slug%%/*}" name="${repo_slug#*/}" graph_count=0 gql=""
 	[[ "$issue_number" =~ ^[0-9]+$ && "$owner" =~ ^[A-Za-z0-9_.-]+$ && "$name" =~ ^[A-Za-z0-9_.-]+$ ]] || return 1
-	gql="query{repository(owner:\"${owner}\",name:\"${name}\"){issue(number:${issue_number}){blocking(first:1){totalCount} subIssues(first:1){totalCount} parent{number}}}}"
-	graph_count=$(gh api graphql -f query="$gql" \
-		--jq '.data.repository.issue | ((.blocking.totalCount // 0) + (.subIssues.totalCount // 0) + (if .parent then 1 else 0 end))' 2>/dev/null) || graph_count=0
+	gql="query{repository(owner:\"${owner}\",name:\"${name}\"){issue(number:${issue_number}){blocking(first:1){totalCount} blockedBy(first:1){totalCount} subIssues(first:1){totalCount} parent{number}}}}"
+	if ! graph_count=$(gh api graphql -f query="$gql" \
+		--jq '.data.repository.issue | if ([.blocking.totalCount, .blockedBy.totalCount, .subIssues.totalCount] | all(.[]; type == "number")) then (.blocking.totalCount + .blockedBy.totalCount + .subIssues.totalCount + (if .parent then 1 else 0 end)) else error("native relationships unavailable") end' 2>/dev/null) \
+		|| [[ ! "$graph_count" =~ ^[0-9]+$ ]]; then
+		printf 'native relationship scan unavailable'
+		return 0
+	fi
 	if [[ "$graph_count" =~ ^[0-9]+$ && "$graph_count" -gt 0 ]]; then
-		printf 'native blocking, sub-issue or parent link'
+		printf 'native blocking, blocked-by, sub-issue or parent link'
 		return 0
 	fi
 	return 1
