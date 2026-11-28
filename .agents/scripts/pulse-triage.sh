@@ -192,16 +192,12 @@ _issue_needs_consolidation() {
 		return 1
 	fi
 
-	# GH#40668: never supersede dependency targets, issues with native
-	# sub-issue/parent/blocking links, or repo-exempted (`no-consolidation`)
-	# issues. A successor would orphan those references.
+	# GH#40668: dependency targets, linked and exempt issues are never superseded.
 	_consolidation_apply_protection "$issue_number" "$repo_slug" "$issue_labels" && return 1
 
 	# t1982: Skip if an open consolidation-task child already references this
-	# parent. Prevents double-dispatch during the race window between the
-	# child being created and _reevaluate_consolidation_labels re-checking.
-	# The child will supersede this parent, so the pending flag also keeps
-	# an implementation worker off the parent until it does (#35605).
+	# parent (double-dispatch race). The child will supersede this parent, so
+	# the pending flag also keeps an implementation worker off it (#35605).
 	if _consolidation_child_exists "$issue_number" "$repo_slug"; then
 		_CONSOLIDATION_CHILD_PENDING=1
 		return 1
