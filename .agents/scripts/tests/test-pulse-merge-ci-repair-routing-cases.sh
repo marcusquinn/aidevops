@@ -222,8 +222,7 @@ define_process_helper() {
 	local fn_src="" process_stage_src="" repair_helper_src="" review_gate_src=""
 	define_ci_drift_helpers
 	define_review_gate_stubs || return 1
-	review_gate_src=$(extract_function _review_routing_deferred_for_owner_or_head "$MERGE_SCRIPT")
-	review_gate_src+=$'\n'$(extract_function _handle_changes_requested_review_gate "$MERGE_SCRIPT")
+	review_gate_src=$(extract_function _review_routing_deferred_for_owner_or_head "$MERGE_SCRIPT"; extract_function _handle_changes_requested_review_gate "$MERGE_SCRIPT")
 	repair_helper_src=$(extract_function _handle_review_blocked_ci_repair "$PROCESS_SCRIPT")
 	process_stage_src=$(extract_process_stage_functions "$MERGE_SCRIPT")
 	fn_src=$(extract_function _process_single_ready_pr "$MERGE_SCRIPT")

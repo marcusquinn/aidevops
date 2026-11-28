@@ -683,6 +683,35 @@ _review_feedback_preserve_linkage() {
 #
 # Output: markdown section on stdout.
 #######################################
+_review_feedback_claim_defers_route() {
+	local pr_number="$1"
+	local repo_slug="$2"
+	local linked_issue="$3"
+
+	declare -F _feedback_route_owner_allows >/dev/null 2>&1 || return 0
+	_feedback_route_owner_allows "$linked_issue" "$repo_slug" && return 0
+	echo "[pulse-wrapper] _dispatch_pr_fix_worker: review routing deferred: linked issue #${linked_issue} interactively claimed (PR #${pr_number} in ${repo_slug})" >>"$LOGFILE"
+	return "${PULSE_FEEDBACK_ROUTE_DEFERRED_RC:-75}"
+}
+
+# Ensure the idempotency + origin labels exist on the repo (idempotent,
+# --force, swallowed failures). quality-feedback-helper.sh also creates
+# source:review-feedback — redundant creation is harmless.
+_review_feedback_ensure_route_labels() {
+	local repo_slug="$1"
+
+	_feedback_route_gh_write label create "review-routed-to-issue" --repo "$repo_slug" --color "D93F0B" \
+		--description "Worker PR with CHANGES_REQUESTED routed to linked issue for re-dispatch (t2093)" \
+		--force >/dev/null 2>&1 || true
+	_feedback_route_gh_write label create "source:review-feedback" --repo "$repo_slug" --color "C2E0C6" \
+		--description "Issue carries review feedback routed from a closed worker PR" \
+		--force >/dev/null 2>&1 || true
+	_feedback_route_gh_write label create "$PULSE_REVIEW_REPAIR_SOURCE_LABEL" --repo "$repo_slug" --color "C2E0C6" \
+		--description "Verified head-bound PR review repair" \
+		--force >/dev/null 2>&1 || true
+	return 0
+}
+
 _dispatch_pr_fix_worker() {
 	local pr_number="$1"
 	local repo_slug="$2"
@@ -711,24 +740,8 @@ _dispatch_pr_fix_worker() {
 
 	# GH#40691: an active interactive claim owns the linked issue; defer before
 	# any label, body or PR write so routing never rewrites claimed work.
-	if declare -F _feedback_route_owner_allows >/dev/null 2>&1 \
-		&& ! _feedback_route_owner_allows "$linked_issue" "$repo_slug"; then
-		echo "[pulse-wrapper] _dispatch_pr_fix_worker: review routing deferred: linked issue #${linked_issue} interactively claimed (PR #${pr_number} in ${repo_slug})" >>"$LOGFILE"
-		return "${PULSE_FEEDBACK_ROUTE_DEFERRED_RC:-75}"
-	fi
-
-	# Ensure the idempotency + origin labels exist on the repo (idempotent,
-	# --force, swallowed failures). quality-feedback-helper.sh also creates
-	# source:review-feedback — redundant creation is harmless.
-	_feedback_route_gh_write label create "review-routed-to-issue" --repo "$repo_slug" --color "D93F0B" \
-		--description "Worker PR with CHANGES_REQUESTED routed to linked issue for re-dispatch (t2093)" \
-		--force >/dev/null 2>&1 || true
-	_feedback_route_gh_write label create "source:review-feedback" --repo "$repo_slug" --color "C2E0C6" \
-		--description "Issue carries review feedback routed from a closed worker PR" \
-		--force >/dev/null 2>&1 || true
-	_feedback_route_gh_write label create "$PULSE_REVIEW_REPAIR_SOURCE_LABEL" --repo "$repo_slug" --color "C2E0C6" \
-		--description "Verified head-bound PR review repair" \
-		--force >/dev/null 2>&1 || true
+	_review_feedback_claim_defers_route "$pr_number" "$repo_slug" "$linked_issue" || return $?
+	_review_feedback_ensure_route_labels "$repo_slug"
 
 	if ! _review_feedback_fetch_evidence "$pr_number" "$repo_slug"; then
 		return "${PULSE_FEEDBACK_ROUTE_DEFERRED_RC:-75}"

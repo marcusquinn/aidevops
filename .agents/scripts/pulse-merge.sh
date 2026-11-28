@@ -497,7 +497,7 @@ _handle_changes_requested_review_gate() {
 	local _cr_pr_labels=""
 	local _changes_requested="${PULSE_REVIEW_DECISION_CHANGES_REQUESTED:-CHANGES_REQUESTED}"
 	local _ci_repair_only="${PULSE_REVIEW_GATE_MODE_CI_REPAIR_ONLY:-ci-repair-only}"
-	local _route_after_converged_body_review=0
+	local _route_after_converged_body_review=0 review_route_rc=0
 
 	if [[ -n "$dismissed_dest_var" && "$dismissed_dest_var" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
 		printf -v "$dismissed_dest_var" '%s' "0"
@@ -540,12 +540,8 @@ _handle_changes_requested_review_gate() {
 	# A cosmetic override never clears a trusted human change request (t2179).
 	[[ "$_cr_label_list" != *",coderabbit-nits-ok,"* ]] || return 1
 
-	# GH#40691: never route (close PR, rewrite issue) while the linked issue is
-	# interactively claimed, or while every blocking review predates the head
-	# (a newer push awaits re-review). Both preserve the PR and skip the merge.
-	if _review_routing_deferred_for_owner_or_head "$pr_number" "$repo_slug" "$linked_issue" "$active_requests"; then
-		return 1
-	fi
+	# GH#40691: preserve the PR while the issue is claimed or a newer head awaits re-review.
+	_review_routing_deferred_for_owner_or_head "$pr_number" "$repo_slug" "$linked_issue" "$active_requests" && return 1
 
 	# Optional policy override (GH#26535): by default CHANGES_REQUESTED worker
 	# PRs keep the historical fast-routing behaviour below. Operators who prefer
@@ -581,9 +577,7 @@ _handle_changes_requested_review_gate() {
 			|| "$_route_after_converged_body_review" -eq 1 ]] || return 1
 	fi
 
-	# If remediation is unavailable or fails to dispatch, route worker-authored
-	# PRs for fix dispatch and skip the merge (t2203: consolidated in helper).
-	local review_route_rc=0
+	# Remediation unavailable or not dispatched: route worker PRs to fix dispatch (t2203).
 	_route_pr_to_fix_worker "$pr_number" "$repo_slug" "$linked_issue" "review" "$_cr_pr_labels" || review_route_rc=$?
 	if [[ "$review_route_rc" -eq "${PULSE_FEEDBACK_ROUTE_DEFERRED_RC:-75}" ]]; then
 		echo "[pulse-wrapper] Merge pass: review feedback finalization deferred for PR #${pr_number} in ${repo_slug}; preserving retryable route state" >>"$LOGFILE"
