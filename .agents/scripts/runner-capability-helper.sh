@@ -26,6 +26,13 @@ _runner_capability_check_fresh_logged() {
 	local repo_path="$1" issue_number="$2" repo_slug="$3"
 	local capability_meta_json=""
 	local reason=""
+	# GH#40669: source refusals expire independently of capability fingerprints.
+	# Never import these into the generic capability cooldown (a longer hold).
+	if [[ -d "${HOME}/.aidevops/logs/dispatch-source-cooldown" ]] &&
+		reason=$(bash "${BASH_SOURCE[0]%/*}/runner-source-cooldown-helper.sh" check "$repo_slug" "$issue_number"); then
+		_runner_capability_log_deferral "$issue_number" "$repo_slug" "$reason" source_cooldown
+		return 1
+	fi
 	# GH#40180: a host whose IPC services are down cannot run any worker, so
 	# check it before any repo or per-issue read. Cached, so repeat calls are free.
 	if ! reason=$(_runner_capability_host_ipc_verdict 2>&3); then
