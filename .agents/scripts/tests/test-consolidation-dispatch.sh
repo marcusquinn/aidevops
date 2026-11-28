@@ -942,6 +942,44 @@ test_dependency_target_is_not_consolidated() {
 	if _consolidation_protected_reason 12 "owner/repo" "bug" >/dev/null; then
 		failmsg="${failmsg} | #12 wrongly protected by a #123 reference"
 	fi
+	local reason="" relation
+	GH_OPEN_ISSUES_JSON='[]'
+	for relation in blocking blockedBy subIssues parent; do
+		GH_GRAPH_JSON=$(jq -nc --arg relation "$relation" '
+			{blocking:{totalCount:0}, blockedBy:{totalCount:0}, subIssues:{totalCount:0}, parent:null}
+			| .[$relation] = (if $relation == "parent" then {number:42} else {totalCount:1} end)
+			| {data:{repository:{issue:.}}}')
+		export GH_GRAPH_JSON
+		if ! _consolidation_protected_reason 123 "owner/repo" "bug" >/dev/null; then
+			failmsg="${failmsg} | native $relation did not protect issue"
+		fi
+	done
+	GH_GRAPH_FAIL=1
+	export GH_GRAPH_FAIL
+	reason=$(_consolidation_protected_reason 123 "owner/repo" "bug") || failmsg="${failmsg} | graph failure allowed consolidation"
+	[[ "$reason" == *unavailable* ]] || failmsg="${failmsg} | missing graph failure reason"
+	unset GH_GRAPH_FAIL
+	GH_GRAPH_JSON=$(jq -n '{data:{repository:{issue:null}}}')
+	if ! _consolidation_protected_reason 123 "owner/repo" "bug" >/dev/null; then
+		failmsg="${failmsg} | null native response allowed consolidation"
+	fi
+	unset GH_GRAPH_JSON
+	GH_OPEN_ISSUES_JSON='not-json'
+	if ! _consolidation_protected_reason 123 "owner/repo" "bug" >/dev/null; then
+		failmsg="${failmsg} | malformed pages allowed consolidation"
+	fi
+	GH_OPEN_ISSUES_FAIL=1
+	export GH_OPEN_ISSUES_FAIL
+	if ! _consolidation_protected_reason 123 "owner/repo" "bug" >/dev/null; then
+		failmsg="${failmsg} | failed pagination allowed consolidation"
+	fi
+	unset GH_OPEN_ISSUES_FAIL
+	GH_ISSUE_LIST_CHILD_JSON=$(jq -n '[{number:99}]')
+	GH_ISSUE_VIEW_LABELS="bug,no-consolidation"
+	if _issue_needs_consolidation 123 "owner/repo"; then
+		failmsg="${failmsg} | protected parent with child consolidated"
+	fi
+	[[ "$_CONSOLIDATION_CHILD_PENDING" == 1 ]] || failmsg="${failmsg} | protected parent lost pending-child flag"
 
 	if [[ -z "$failmsg" ]]; then
 		print_result "GH#40668: dependency target is never consolidated" 0
