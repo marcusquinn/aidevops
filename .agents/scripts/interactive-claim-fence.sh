@@ -118,7 +118,9 @@ _icf_worktree_contained_in_candidate() {
 	local worktree_head="$2"
 	local candidate_head="$3"
 	local porcelain=""
+	local current_head=""
 	[[ "$candidate_head" =~ ^[0-9a-f]{40}$ ]] || return 1
+	# Fast path: a dirty worktree is never contained, so skip any fetch.
 	porcelain=$(git -C "$worktree_path" status --porcelain 2>/dev/null) || return 1
 	[[ -z "$porcelain" ]] || return 1
 	if ! git -C "$worktree_path" cat-file -e "${candidate_head}^{commit}" 2>/dev/null; then
@@ -130,7 +132,15 @@ _icf_worktree_contained_in_candidate() {
 			git -C "$worktree_path" fetch --quiet --no-tags --no-write-fetch-head origin "$candidate_head" >/dev/null 2>&1 </dev/null || return 1
 		git -C "$worktree_path" cat-file -e "${candidate_head}^{commit}" 2>/dev/null || return 1
 	fi
-	git -C "$worktree_path" merge-base --is-ancestor "$worktree_head" "$candidate_head" 2>/dev/null || return 1
+	# Decide on owner state read now, after any fetch: a commit or edit made by
+	# the live owner since the caller read HEAD is not in the candidate, so a
+	# moved HEAD or dirty tree is not contained. Residual window: the two local
+	# git reads below and merge-base; not closable without locking the owner.
+	porcelain=$(git -C "$worktree_path" status --porcelain 2>/dev/null) || return 1
+	[[ -z "$porcelain" ]] || return 1
+	current_head=$(git -C "$worktree_path" rev-parse HEAD 2>/dev/null) || return 1
+	[[ "$current_head" == "$worktree_head" ]] || return 1
+	git -C "$worktree_path" merge-base --is-ancestor "$current_head" "$candidate_head" 2>/dev/null || return 1
 	return 0
 }
 

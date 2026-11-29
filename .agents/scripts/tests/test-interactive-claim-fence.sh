@@ -90,6 +90,13 @@ if _interactive_claim_fence_blocks_merge 30147 owner/repo "$TAKEOVER_HEAD"; then
 else
 	fail "worktree commit absent from the candidate still blocks"
 fi
+# The owner committed after the caller read HEAD: that stale HEAD is contained
+# in the candidate, but containment must decide on the owner's current state.
+if _icf_worktree_contained_in_candidate "$WORKTREE" "$WORKTREE_HEAD" "$TAKEOVER_HEAD"; then
+	fail "owner commit after the HEAD read is not treated as contained"
+else
+	pass "owner commit after the HEAD read is not treated as contained"
+fi
 
 # A takeover pushed from another runner is absent locally: one bounded fetch
 # by SHA proves containment without writing a ref or FETCH_HEAD.
