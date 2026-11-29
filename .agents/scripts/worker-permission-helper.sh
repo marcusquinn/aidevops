@@ -169,7 +169,7 @@ permission_capture_is_temp_write_recovery() {
 		def system_bin:
 			test("^/(usr/)?s?bin(/[*]{1,2})?$");
 		def pseudo_fs:
-			test("^/(dev|proc)(/[^/]+)*$") and (unsafe | not);
+			test("^/(dev|proc)(/[^/]+)*/?$") and (unsafe | not);
 		def ephemeral:
 			(test("(^|/)(tmp|temp)(/|$)") and (test("/node_modules(/|$)") | not) and (unsafe | not))
 			or system_bin
