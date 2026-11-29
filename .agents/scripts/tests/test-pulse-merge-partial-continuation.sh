@@ -595,7 +595,9 @@ merged_lease_case() {
 # GH#40762: a worker's own merged partial PR releases its never-terminated lease.
 test_merged_worker_pr_releases_live_lease() {
 	local ref="feature/auto-20261108-155943-gh501" merged="2026-11-08T16:10:00Z" young="" later=""
-	young=$(command date -u -d "@$((TEST_NOW - 100))" +%Y-%m-%dT%H:%M:%SZ)
+	local young_epoch=$((TEST_NOW - 100))
+	young=$(command date -u -d "@${young_epoch}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) ||
+		young=$(command date -u -r "${young_epoch}" +%Y-%m-%dT%H:%M:%SZ)
 	merged_lease_case "$ref" "$merged" runner1
 	_pm_restore_partial_continuation 900 "$SLUG" "" "origin:worker"
 	assert_status_call "501 ${SLUG} available --remove-assignee runner1 --add-label auto-dispatch" \
