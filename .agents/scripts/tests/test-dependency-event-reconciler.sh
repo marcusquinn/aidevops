@@ -473,6 +473,10 @@ TEST_CIRCUIT_ETP=0
 _etp_saved_defs=$(declare -f terminal_blocker_observation_hold_active terminal_blocker_fetch_issue terminal_blocker_fetch_trusted_comments)
 terminal_blocker_observation_hold_active() {
 	[[ "$TEST_CIRCUIT_ETP" != 2 ]] || return 2
+	if [[ "$TEST_CIRCUIT_ETP" == 3 ]]; then
+		printf 'TERMINAL_BLOCKER_DATED_HOLD recheck_after_epoch=4102444800\n'
+		return 0
+	fi
 	[[ "$TEST_CIRCUIT_ETP" == 1 ]] || return 1
 	printf 'TERMINAL_BLOCKER_OBSERVATION_HOLD reason=external_trigger_pending task_revision=r1\n'
 	return 0
@@ -482,6 +486,10 @@ terminal_blocker_fetch_issue() {
 	return 0
 }
 terminal_blocker_fetch_trusted_comments() {
+	if [[ "$TEST_CIRCUIT_ETP" == 3 ]]; then
+		jq -nc --arg f "$ETP_FP" '[{id:1,author_association:"OWNER",created_at:"2026-11-10T10:00:00Z",body:("<!-- aidevops:terminal-blocker-observation revision=aaaaaaaaaaaaaaaaaaaaaaaa blocker=" + $f + " -->")}]'
+		return 0
+	fi
 	printf '[]\n'
 	return 0
 }
@@ -494,6 +502,8 @@ EDIT_COUNT=0 REREAD_LABELS="status:blocked,needs-dependency" TEST_CIRCUIT_ETP=0
 assert_eq 1 "$(run_reconcile)" "inactive circuit hold still releases a closed reference"
 EDIT_COUNT=0 REREAD_LABELS="status:blocked,needs-dependency" TEST_CIRCUIT_ETP=2
 assert_eq 0 "$(run_reconcile)" "indeterminate circuit revision keeps the hold instead of releasing"
+EDIT_COUNT=0 REREAD_LABELS="status:blocked,needs-dependency" TEST_CIRCUIT_ETP=3
+assert_eq 0 "$(run_reconcile)" "dated external_trigger_pending hold is identified from the observation and keeps the hold"
 # Restore the production definitions replaced by the fixtures above.
 eval "$_etp_saved_defs"
 unset _etp_saved_defs

@@ -600,7 +600,15 @@ _der_circuit_etp_hold_active() {
 	# rc 2: the current revision is unavailable (API error); keep the hold and
 	# retry next pass rather than release on indeterminate evidence.
 	[[ "$rc" != 2 ]] || return 0
-	[[ "$rc" == 0 && "$summary" == *"reason=external_trigger_pending"* ]]
+	[[ "$rc" == 0 ]] || return 1
+	[[ "$summary" != *"reason=external_trigger_pending"* ]] || return 0
+	# A dated hold (future "Recheck after") reports no reason; read the class
+	# from the latest observation's fingerprint instead.
+	[[ "$summary" == TERMINAL_BLOCKER_DATED_HOLD* ]] || return 1
+	local observation="" fingerprint=""
+	observation=$(TERMINAL_BLOCKER_SELF_LOGIN="$self" _terminal_blocker_latest_marker "$circuit_comments" "$_TBC_OBSERVATION_MARKER revision=") || return 1
+	fingerprint=$(jq -r '.body | capture("blocker=(?<b>[a-f0-9]{24}) -->").b // empty' <<<"$observation" 2>/dev/null) || return 1
+	[[ "$(_terminal_blocker_reason "$fingerprint")" == external_trigger_pending ]]
 	return $?
 }
 
