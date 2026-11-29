@@ -944,6 +944,18 @@ _summary_declares_partial_self() {
 	return 0
 }
 
+# Explain a _summary_declares_partial_self refusal by its matched form.
+# Arguments: issue_number. Reads _SUMMARY_PARTIAL_SELF_REASON.
+_print_summary_partial_self_error() {
+	local issue_number="$1"
+	if [[ "${_SUMMARY_PARTIAL_SELF_REASON:-}" == "checkpoint" ]]; then
+		print_error "Summary declares a checkpoint (partial work) but commit-and-pr would emit a closing keyword and close issue #${issue_number}. Finish the remaining criteria and describe the completed work, or open the checkpoint with --keep-issue-open (For #${issue_number}); unmet verification must not be lost on merge." >&2
+		return 0
+	fi
+	print_error "Summary references 'For/Ref #${issue_number}' (partial PR) but commit-and-pr would emit a closing keyword and close the issue. Remove the self-reference if the work is complete (closure is intended), or finish the remaining criteria; unmet verification must not be lost on merge." >&2
+	return 0
+}
+
 # Build the PR body string and print it to stdout.
 # Arguments: issue_number, summary_what, summary_testing, files_changed,
 #            sig_footer, closing_keyword (default: Resolves), requested_risk,
