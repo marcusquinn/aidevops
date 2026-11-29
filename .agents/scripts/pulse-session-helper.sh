@@ -215,16 +215,82 @@ is_scheduler_installed() {
 }
 
 #######################################
-# Get the install command for the pulse scheduler
-# Returns: the appropriate install command string
+# Check one scheduler entry on this runner: a launchd label on macOS, or an
+# enabled systemd user timer or tagged cron line on Linux.
+# Args: $1=launchd label, $2=systemd unit (no .timer suffix), $3=cron tag
+# Returns: 0 if installed, 1 if not
+#######################################
+_is_scheduler_entry_installed() {
+	local launchd_label="$1"
+	local systemd_unit="$2"
+	local cron_tag="$3"
+	case "$(uname -s)" in
+	Darwin)
+		if launchctl list 2>/dev/null | grep -F "$launchd_label" >/dev/null; then
+			return 0
+		fi
+		return 1
+		;;
+	*)
+		if command -v systemctl >/dev/null 2>&1 &&
+			systemctl --user is-enabled "${systemd_unit}.timer" >/dev/null 2>&1; then
+			return 0
+		fi
+		if crontab -l 2>/dev/null | grep -F "$cron_tag" >/dev/null; then
+			return 0
+		fi
+		return 1
+		;;
+	esac
+}
+
+#######################################
+# GH#40744: list pulse-dependent schedulers missing on this runner. Setup
+# removes them while the pulse is session-stopped, and the pulse scheduler
+# check (GH#5085) does not cover them.
+# Outputs: one missing scheduler name per line
+#######################################
+get_missing_pulse_dependent_schedulers() {
+	if ! _is_scheduler_entry_installed "sh.aidevops.pulse-watchdog" \
+		"aidevops-pulse-watchdog" "aidevops: pulse-watchdog"; then
+		printf '%s\n' "pulse watchdog"
+	fi
+	if ! _is_scheduler_entry_installed "com.aidevops.aidevops-stats-wrapper" \
+		"aidevops-stats-wrapper" "aidevops: stats-wrapper"; then
+		printf '%s\n' "stats wrapper (health dashboards)"
+	fi
+	return 0
+}
+
+#######################################
+# Get the install command for the pulse scheduler and its dependents.
+# GH#40744: the scoped pulse stage installs the pulse plus watchdog,
+# stats-wrapper and failure miner without a full setup run.
+# Returns: the install command string
 #######################################
 get_scheduler_install_cmd() {
-	local setup_script="${SCRIPT_DIR}/../../setup.sh"
-	if [[ -f "$setup_script" ]]; then
-		echo "$setup_script"
-	else
-		echo "aidevops update"
-	fi
+	echo "aidevops setup --scope pulse"
+	return 0
+}
+
+#######################################
+# GH#40744: warn when the pulse scheduler is installed but its dependents are
+# not (typically removed during a session stop).
+# Args: $1=install command
+#######################################
+_warn_missing_pulse_dependents() {
+	local install_cmd="$1"
+	local missing="" name=""
+	missing=$(get_missing_pulse_dependent_schedulers)
+	[[ -n "$missing" ]] || return 0
+	echo ""
+	print_warning "Pulse-dependent schedulers not installed:"
+	while IFS= read -r name; do
+		echo "    - ${name}"
+	done <<<"$missing"
+	echo "  Restore them with:"
+	echo "    ${install_cmd}"
+	echo ""
 	return 0
 }
 
@@ -358,9 +424,9 @@ EOF
 	echo ""
 
 	# Warn if no scheduler entry is installed (GH#5085)
+	local install_cmd
+	install_cmd=$(get_scheduler_install_cmd)
 	if ! is_scheduler_installed; then
-		local install_cmd
-		install_cmd=$(get_scheduler_install_cmd)
 		print_warning "No ${scheduler_name} scheduler entry found — the pulse will not fire automatically"
 		echo ""
 		echo "  Install the scheduler with:"
@@ -369,6 +435,8 @@ EOF
 		echo "  Without the scheduler, the pulse only runs when manually triggered."
 	else
 		echo "  The pulse will run on the next ${scheduler_name} cycle."
+		# GH#40744: the same command restores the watchdog and stats-wrapper.
+		_warn_missing_pulse_dependents "$install_cmd"
 	fi
 
 	echo "  Stop with: aidevops pulse stop"

@@ -139,6 +139,15 @@ test_setup_stage_contract() {
 	assert_contains "pulse scope maps to setup_supervisor_pulse" "$text" "pulse | \"\$SETUP_STAGE_PULSE\") printf '%s' \"\$SETUP_STAGE_PULSE\""
 	assert_occurrence_count "pulse scoped and full setup refresh merge scheduler" "$text" \
 		'_time_step "setup_pulse_merge_routine"' 2
+	# GH#40744: full, scoped and AI-session pulse paths restore the dependents
+	# from one owner, and only after the pulse install decision succeeds.
+	assert_occurrence_count "pulse paths share the dependent-scheduler owner" "$text" \
+		$'\t_setup_pulse_dependent_schedulers\n' 3
+	# shellcheck disable=SC2016 # Match literal setup.sh expressions.
+	assert_occurrence_count "scoped and ai-session pulse restore dependents after success" "$text" \
+		$'setup_supervisor_pulse "$os" || return $?\n\t\t_setup_pulse_dependent_schedulers' 2
+	assert_occurrence_count "watchdog and stats setup have a single non-interactive owner" "$text" \
+		'_time_step "setup_pulse_watchdog" setup_pulse_watchdog' 1
 	assert_contains "gui-desktop scope maps to native app installer" "$text" "gui-desktop | gui | app | \"\$SETUP_STAGE_GUI_DESKTOP\") printf '%s' \"\$SETUP_STAGE_GUI_DESKTOP\""
 	assert_contains "ai-session scope maps to incremental setup" "$text" "ai-session | ai | \"\$SETUP_STAGE_AI_SESSION\") printf '%s' \"\$SETUP_STAGE_AI_SESSION\""
 	assert_contains "ai-session scoped stage falls back to full setup" "$text" "AI-session incremental setup unavailable or failed; falling back to full setup"
