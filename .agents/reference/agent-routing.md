@@ -70,6 +70,7 @@ set lives in `configs/worker-permission-policy.json`.
 ## Interactive subagent progress
 
 - Use subagents for independent advisory work, not the implementation critical path. Bounded browser operations through `playwright`, and native desktop operations through `macos-automator`, are an execution exception when the parent supplies target, authorization, allowed actions, stop conditions and an action/time budget; the parent still owns verification and final actions. The other default execution exception is the post-merge local standard-tier release handoff in `workflows/release.md`.
+- A delegated child never writes its parent's worktree: on `DELEGATED_CHILD_WRITE_REFUSED=true` (or any pre-edit refusal) it stops without retrying or creating a worktree and returns an exact unified diff with target paths and checks, which the parent applies after its own pre-edit check (GH#40688).
 - Dispatch at most two children in one batch and do not launch another batch until they return.
 - Prefix every delegated prompt with `[effort:simple]`, `[effort:standard]`, or `[effort:thinking]`; use the lowest tier that can reliably complete the task.
 - Use `simple` only for bounded, low-consequence advisory work with objective parent-verifiable evidence. The parent must validate the result; fluent output alone is not successful completion.
