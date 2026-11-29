@@ -696,14 +696,18 @@ _der_try_unblock() {
 	_der_labels_has "$labels" needs-dependency && unblock_args+=(--remove-label needs-dependency)
 	gh issue edit "$issue_number" --repo "$repo" "${unblock_args[@]}" >/dev/null 2>&1 || return 1
 	_DER_RESULT=unblocked
-	if [[ "$nb_release" == true ]]; then
-		# Labels first: a lost receipt leaves later observations to hold the
-		# issue, while a receipt without the release would strand it blocked.
-		if _der_post_not_before_receipt "$repo" "$issue_number" "$nb_at"; then
-			printf '[dependency-reconciler] not-before released repo=%s issue=#%s at=%s\n' "$repo" "$issue_number" "$nb_at" >&2
-		else
-			printf '[dependency-reconciler] not-before receipt failed repo=%s issue=#%s at=%s\n' "$repo" "$issue_number" "$nb_at" >&2
-		fi
+	[[ "$nb_release" != true ]] || _der_report_not_before_release "$repo" "$issue_number" "$nb_at"
+	return 0
+}
+
+# Labels first: a lost receipt leaves later observations to hold the issue,
+# while a receipt without the release would strand it blocked.
+_der_report_not_before_release() {
+	local repo="$1" issue_number="$2" nb_at="$3"
+	if _der_post_not_before_receipt "$repo" "$issue_number" "$nb_at"; then
+		printf '[dependency-reconciler] not-before released repo=%s issue=#%s at=%s\n' "$repo" "$issue_number" "$nb_at" >&2
+	else
+		printf '[dependency-reconciler] not-before receipt failed repo=%s issue=#%s at=%s\n' "$repo" "$issue_number" "$nb_at" >&2
 	fi
 	return 0
 }
