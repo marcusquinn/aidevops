@@ -31,9 +31,11 @@ Do not exclude the whole home directory, project source trees, `Documents`, `Des
 
 ## Coverage report
 
-`scan` lists each existing candidate with its Time Machine (`tmutil isexcluded`) and Backblaze (longest `bzdirfilter` prefix match in `bzinfo.xml`) status, and `--json` emits it as `coverage`. Backblaze `excluded-via-apple` means the path is covered through a Time Machine exclusion. Override the Backblaze config path with `AIDEVOPS_BACKBLAZE_BZINFO`. Scan is read-only.
+`scan` lists each existing candidate with its Time Machine (`tmutil isexcluded`) and Backblaze (longest `bzdirfilter` prefix match in `bzinfo.xml`) status, and `--json` emits it as `coverage`. Backblaze `excluded-via-apple` means the path is Time Machine-excluded and no uploads under it appear in the two newest daily upload logs; `included-uploading:N` means Backblaze uploaded N files there anyway, so add a Backblaze folder exclusion. Override the Backblaze data paths with `AIDEVOPS_BACKBLAZE_BZINFO` and `AIDEVOPS_BACKBLAZE_BZDATA`. Scan is read-only; `apply` writes Spotlight markers and sticky `tmutil addexclusion` entries only.
 
-Backblaze's "Also exclude Apple-specified exclusions" setting (`use_time_machine_excludes` in `bzinfo.xml`, reported as `backblaze.apple_exclusions`) makes Backblaze honour Time Machine exclusions. That covers project `node_modules`, which Backblaze folder rules cannot match by pattern. Recommend enabling it when it is `false`.
+Backblaze's "Also exclude Apple-specified exclusions" setting (`use_time_machine_excludes` in `bzinfo.xml`, reported as `backblaze.apple_exclusions`) honours some Time Machine exclusions, which helps with project `node_modules` that Backblaze folder rules cannot match by pattern. It is not reliable for directories whose children rotate: with it enabled, Backblaze still uploaded about 227,000 files in two days from tmutil-excluded `~/.aidevops/agents-backups/<timestamp>/`. Trust upload evidence over the setting. Recommend enabling it when it is `false`.
+
+`macos churn [--days N] [--min-files N] [--top N] [--json]` ranks directories by recent Backblaze uploads from `bzdata/bzlogs/bzreports_lastfilestransmitted/*.log` (read-only, via `scripts/backup-churn-report.py`). Rotating names such as timestamps, PIDs and hashes collapse to `*`. Each row shows Backblaze and Time Machine status. Exclude generated, cache and rotating-state rows from both tools; keep source files and `.git/objects`.
 
 Runaway `fseventsd` memory can come from high file churn combined with full backup rescans. `fseventsd` itself cannot exclude paths, so the fix is to reduce churn and exclude churn-heavy paths from FSEvents consumers. Use `sudo fs_usage -w -f filesys` to identify the top writers.
 

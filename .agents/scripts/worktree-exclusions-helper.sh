@@ -538,10 +538,13 @@ Backblaze worktree exclusion — already covered
 
 Your Backblaze is configured to inherit Time Machine exclusions
 (use_time_machine_excludes="true"). Since worktree-exclusions-helper.sh
-already runs `tmutil addexclusion` on all worktrees, Backblaze will
-automatically exclude them from backup.
+already runs `tmutil addexclusion` on each worktree, Backblaze should
+skip them.
 
-No further action needed.
+Verify with upload evidence: Backblaze has still uploaded the children of
+tmutil-excluded parents whose subdirectories rotate. If
+`optimise-indexing-backups-helper.sh macos churn` lists worktree paths, add
+a Backblaze folder exclusion for the worktree base directory.
 
 EOF
 		_we_ok "Backblaze is inheriting Time Machine exclusions — worktrees are covered"
