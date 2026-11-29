@@ -192,7 +192,7 @@ test_conventional_fallback() {
 	FIX_PUSH=false FIX_VIEWER=ADMIN FIX_CONFIG=404
 	_load
 	status=1
-	[[ "$LOAD_RC" -ne 1 ]] && status=0
+	[[ "$LOAD_RC" -eq 0 ]] && status=0
 	print_result "viewerPermission ADMIN authorises when REST permissions are all false" "$status"
 
 	FIX_PUSH=false FIX_VIEWER=READ FIX_CONFIG=404

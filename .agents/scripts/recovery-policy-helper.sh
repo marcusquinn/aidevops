@@ -149,7 +149,7 @@ recovery_policy_load() {
 	if ! printf '%s' "$metadata" | jq -e '.permissions | (.admin == true or .maintain == true or .push == true)' >/dev/null 2>&1; then
 		local viewer=""
 		viewer=$(gh repo view "$repo" --json viewerPermission --jq '.viewerPermission' 2>/dev/null) || {
-			printf 'recovery-policy: insufficient_access: REST permissions deny writes and viewerPermission is unavailable\n' >&2
+			printf 'recovery-policy: api_error: REST permissions deny writes and viewerPermission request failed\n' >&2
 			return 1
 		}
 		case "$viewer" in
