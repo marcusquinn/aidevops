@@ -774,6 +774,39 @@ decision=$(_dirty_pr_classify "$PR_USER_HELD" "test/repo" "" "someone-else")
 [[ "$decision" == "notify|hold-for-review-label" ]]
 print_result "runtime-pending hold on non-worker PR → notify" "$?" "got: $decision"
 
+# Deferred conflict route must notify and not record a conflict action/success
+_dps_recently_actioned() {
+	return 1
+}
+_dps_is_dry_run() {
+	return 1
+}
+_dps_extract_linked_issue_from_body() {
+	printf '123\n'
+	return 0
+}
+_dispatch_conflict_fix_worker() {
+	[[ "${STUB_DISPATCH_RC:-0}" -eq 0 ]] || return "$STUB_DISPATCH_RC"
+	return 0
+}
+STUB_DISPATCH_RC=75
+ACTION_LOG=""
+_dirty_pr_action_notify() {
+	ACTION_LOG="${ACTION_LOG}notify:$3;"
+	return 0
+}
+_dps_state_record_action() {
+	ACTION_LOG="${ACTION_LOG}state:$2;"
+	return 0
+}
+_dps_record_audit() {
+	ACTION_LOG="${ACTION_LOG}audit:$4;"
+	return 0
+}
+_dirty_pr_action_conflict 1200 "test/repo" "Resolves #123" "t" "worker-backed-semantic-conflict" >/dev/null
+[[ "$ACTION_LOG" == "notify:worker-backed-semantic-conflict-route-deferred;" ]]
+print_result "deferred conflict route → notify, no cooldown/ok audit" "$?" "got: $ACTION_LOG"
+
 # =============================================================================
 # Summary
 # =============================================================================

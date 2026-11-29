@@ -1252,7 +1252,15 @@ _dirty_pr_action_conflict() {
 		return 0
 	fi
 
-	_dispatch_conflict_fix_worker "$pr_number" "$repo_slug" "$linked_issue" "$pr_title" || true
+	local dispatch_rc=0
+	_dispatch_conflict_fix_worker "$pr_number" "$repo_slug" "$linked_issue" "$pr_title" || dispatch_rc=$?
+	if [[ "$dispatch_rc" -ne 0 ]]; then
+		# Deferred/failed route (e.g. hold without automation provenance): no
+		# repair worker started, so do not record a conflict action or success.
+		_dps_log "PR #$pr_number ($repo_slug): conflict routing not completed (rc=$dispatch_rc) — notifying"
+		_dirty_pr_action_notify "$pr_number" "$repo_slug" "${reason}-route-deferred"
+		return 0
+	fi
 	_dps_state_record_action "$key" "$_DIRTY_ACTION_CONFLICT"
 	_dps_record_audit "$_DIRTY_ACTION_CONFLICT" "$repo_slug" "$pr_number" "ok:$reason"
 	_dps_log "PR #$pr_number ($repo_slug): conflict feedback routed to issue #$linked_issue ($reason)"
