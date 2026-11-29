@@ -8,6 +8,20 @@ SCRIPTS_DIR="${SCRIPT_DIR}/.."
 # shellcheck source=../dependency-event-reconciler.sh
 source "${SCRIPTS_DIR}/dependency-event-reconciler.sh"
 
+# GH#40775: default circuit stubs report "hold definitely inactive" so the
+# fail-closed fetch path is not triggered by unstubbed network calls.
+terminal_blocker_observation_hold_active() {
+	return 1
+}
+terminal_blocker_fetch_issue() {
+	printf '{"body":"x"}\n'
+	return 0
+}
+terminal_blocker_fetch_trusted_comments() {
+	printf '[]\n'
+	return 0
+}
+
 PASS=0
 FAIL=0
 EDIT_COUNT=0
