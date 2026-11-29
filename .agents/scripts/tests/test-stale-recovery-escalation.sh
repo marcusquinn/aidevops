@@ -119,6 +119,16 @@ if [[ "\$1" == "api" && "\$2" == "graphql" && "\$*" == *'label0: label(name:'* ]
 	exit \$?
 fi
 
+# GH#40759: issue timeline cross-check for an empty merged-PR search.
+if [[ "\$1" == "api" && "\$2" == *"/issues/99999/timeline"* ]]; then
+	if [[ -f "${TEST_ROOT}/timeline_override.json" ]]; then
+		cat "${TEST_ROOT}/timeline_override.json"
+	else
+		printf '%s\n' '[[]]'
+	fi
+	exit 0
+fi
+
 # Public-write privacy guard target probe: the fixture repo is public.
 if [[ "\$1" == "api" && "\$2" == "repos/owner/repo" ]]; then
 	printf '%s\n' false
@@ -164,6 +174,11 @@ _write_stub_gh_pr_and_issue() {
 # gh pr list --state open ...
 # Returns open PR number if configured, empty if not
 if [[ "\$1" == "pr" && "\$2" == "list" ]]; then
+	# GH#40759: merged-PR search fixture (default: successful empty result).
+	if [[ "\$*" == *"--state merged"* && -f "${TEST_ROOT}/merged_override.json" ]]; then
+		cat "${TEST_ROOT}/merged_override.json"
+		exit 0
+	fi
 	case "${open_pr_kind}" in
 	ready) printf '%s\n' '[{"number":${open_pr_number},"closingIssuesReferences":[{"number":99999,"repository":{"name":"repo","owner":{"login":"owner"}}}],"isDraft":false,"labels":[{"name":"origin:worker"}],"statusCheckRollup":[]}]' ;;
 	ready_failed) printf '%s\n' '[{"number":${open_pr_number},"closingIssuesReferences":[{"number":99999,"repository":{"name":"repo","owner":{"login":"owner"}}}],"isDraft":false,"labels":[{"name":"origin:worker"}],"statusCheckRollup":[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"FAILURE"}]}]' ;;
@@ -641,6 +656,61 @@ else
 	print_result "Claim that reached ready counts as today" 1 "(got: '$output')"
 fi
 
+# =============================================================================
+# GH#40759 — an empty merged-PR search is cross-checked before escalation
+# =============================================================================
+
+GH40759_TICK=$'<!-- stale-recovery-tick:1 -->\n<!-- stale-recovery-checked-through:2026-01-01T00:29:00Z -->'
+# Args: $1 author association for the merge marker. Prints slurped pages.
+gh40759_pages() {
+	local association="$1"
+	lf_pages "$(lf_tick 2026-01-01T00:30:00Z "$GH40759_TICK")" \
+		"$(lf_tick 2026-01-01T00:40:00Z '<!-- PARTIAL_PARENT_CLOSEOUT:PR#900 -->' | jq -c --arg a "$association" '.author_association = $a')" \
+		"$(lf_claim stale-runner 2026-01-01T01:00:00Z t2)" "$(lf_ready stale-runner 2026-01-01T01:01:00Z t2)"
+	return 0
+}
+gh40759_no_escalation() {
+	! grep -q "STALE_ESCALATED" <<<"$output" && ! grep -q -- "--add-label status:blocked" "$GH_CALLS_FILE"
+}
+
+run_recover_with_comments "$(gh40759_pages MEMBER)"
+if grep -q "STALE_RECOVERED" <<<"$output" && gh40759_no_escalation &&
+	grep -qF '<!-- stale-recovery-progress:merged-pr -->' "$GH_CALLS_FILE" &&
+	grep -qF '<!-- stale-recovery-merged-lookup since=2026-01-01T00:29:00Z count=0 matched=0 pr=none fallback=marker:900 -->' "$GH_CALLS_FILE"; then
+	print_result "Empty merged search + trusted partial-closeout marker restarts the count" 0
+else
+	print_result "Empty merged search + trusted partial-closeout marker restarts the count" 1 "(got: '$output')"
+fi
+
+run_recover_with_comments "$(gh40759_pages NONE)"
+if grep -q "STALE_ESCALATED" <<<"$output" &&
+	grep -qF '<!-- stale-recovery-merged-lookup since=2026-01-01T00:29:00Z count=0 matched=0 pr=none fallback=none -->' "$GH_CALLS_FILE"; then
+	print_result "Untrusted marker does not credit progress; escalation records the lookup" 0
+else
+	print_result "Untrusted marker does not credit progress; escalation records the lookup" 1 "(got: '$output')"
+fi
+
+jq -nc '[[{event:"cross-referenced", source:{issue:{number:901, body:"Partial work.\nFor #99999",
+	repository:{full_name:"owner/repo"}, pull_request:{merged_at:"2026-01-01T00:45:00Z"}}}}]]' >"${TEST_ROOT}/timeline_override.json"
+run_recover_with_comments "$(gh40759_pages NONE)"
+rm -f "${TEST_ROOT}/timeline_override.json"
+if grep -q "STALE_RECOVERED" <<<"$output" && gh40759_no_escalation &&
+	grep -qF 'fallback=timeline:901 -->' "$GH_CALLS_FILE"; then
+	print_result "Empty merged search + merged timeline cross-reference restarts the count" 0
+else
+	print_result "Empty merged search + merged timeline cross-reference restarts the count" 1 "(got: '$output')"
+fi
+
+jq -nc '[{number:902, body:"For #99999", mergedAt:"2026-01-01T00:50:00Z"}]' >"${TEST_ROOT}/merged_override.json"
+run_recover_with_comments "$(gh40759_pages NONE)"
+rm -f "${TEST_ROOT}/merged_override.json"
+if grep -q "STALE_RECOVERED" <<<"$output" && gh40759_no_escalation &&
+	grep -qF 'count=1 matched=1 pr=902 fallback=none -->' "$GH_CALLS_FILE"; then
+	print_result "Matching For #N merged PR restarts the count and records the lookup" 0
+else
+	print_result "Matching For #N merged PR restarts the count and records the lookup" 1 "(got: '$output')"
+fi
+
 export PATH="$OLD_PATH"
 
 # Release accounting is independent of the status-label contract fixture above.
@@ -700,7 +770,7 @@ else
 	print_result "Final merged progress recheck prevents escalation" 1 "$result"
 fi
 
-# GH#40027: launch-failure tick accounting and the never-launched predicate.
+# Args: $1 test name, $2 actual value, $3 expected value.
 lf_check() {
 	local name="$1" got="$2" want="$3"
 	if [[ "$got" == "$want" ]]; then
@@ -710,6 +780,44 @@ lf_check() {
 	fi
 	return 0
 }
+
+# GH#40759: second-source progress checks behind an empty merged search.
+gh40759_marker_pages='[[{"created_at":"2026-01-01T00:10:00Z","author_association":"MEMBER","body":"<!-- PARTIAL_PARENT_CLOSEOUT:PR#5 -->"},{"created_at":"2026-01-01T00:40:00Z","author_association":"COLLABORATOR","body":"CLAIM_RELEASED reason=worker_merged_partial runner=r\nMERGED_PARTIAL_DELIVERY key=55:abc123"},{"created_at":"2026-01-01T00:50:00Z","author_association":"MEMBER","body":"CLAIM_RELEASED reason=worker_merged_partial_no_progress runner=r\nMERGED_PARTIAL_DELIVERY key=56:def456"},{"created_at":"2026-01-01T00:55:00Z","author_association":"NONE","body":"<!-- PARTIAL_PARENT_CLOSEOUT:PR#57 -->"}]]'
+lf_check "Trusted merged-delivery marker after the tick is progress" \
+	"$(_stale_recovery_merged_marker_pr_since "$gh40759_marker_pages" 2026-01-01T00:30:00Z)" 55
+lf_check "Merge markers before the tick are not progress" \
+	"$(_stale_recovery_merged_marker_pr_since "$gh40759_marker_pages" 2026-01-01T00:56:00Z)" ""
+lf_check "Continuation audit marker is progress" \
+	"$(_stale_recovery_merged_marker_pr_since '[[{"created_at":"2026-01-01T00:40:00Z","author_association":"OWNER","body":"<!-- aidevops:ops kind=merged-partial-continuation pr=77 -->"}]]' 2026-01-01T00:30:00Z)" 77
+lf_check "Merged search stats report count and matches" \
+	"$(gh() { printf '%s' '[{"number":7,"body":"For #42","mergedAt":"2026-01-01T00:30:00Z"},{"number":8,"body":"see #42","mergedAt":"2026-01-01T00:40:00Z"}]'; }; _stale_recovery_find_merged_pr_since 42 o/r 2026-01-01T00:00:00Z stats)" "match=7 count=2 matched=1"
+gh40759_timeline='[[{"event":"cross-referenced","source":{"issue":{"number":11,"body":"see #42","repository":{"full_name":"o/r"},"pull_request":{"merged_at":"2026-01-01T00:40:00Z"}}}},{"event":"cross-referenced","source":{"issue":{"number":12,"body":"For #42","repository":{"full_name":"x/y"},"pull_request":{"merged_at":"2026-01-01T00:41:00Z"}}}},{"event":"cross-referenced","source":{"issue":{"number":13,"body":"For #42","repository_url":"https://api.github.com/repos/o/r","pull_request":{"merged_at":null}}}},{"event":"cross-referenced","source":{"issue":{"number":14,"body":"Ref #42","repository_url":"https://api.github.com/repos/O/R","pull_request":{"merged_at":"2026-01-01T00:42:00Z"}}}}]]'
+lf_check "Timeline finds only a merged same-repo referencing PR" \
+	"$(gh() { printf '%s' "$gh40759_timeline"; }; _stale_recovery_timeline_merged_pr_since 42 o/r 2026-01-01T00:30:00Z)" 14
+if (gh() { return 1; }; _stale_recovery_progress_fallback 42 o/r 2026-01-01T00:30:00Z '[[]]'); then
+	print_result "Failed timeline read without a marker fails closed" 1
+else
+	print_result "Failed timeline read without a marker fails closed" 0
+fi
+if result=$(_stale_recovery_final_evidence_recheck() { return 0; }; _stale_recovery_find_merged_pr_since() { printf 'match= count=0 matched=0'; return 0; }
+	_stale_recovery_fetch_comments_pages() { printf '%s' "$gh40759_marker_pages"; return 0; }
+	set_issue_status() { printf MUTATED; return 0; }; _stale_recovery_escalate 42 o/r runner stale 2 2 dispatch 2026-01-01T00:30:00Z) &&
+	[[ "$result" == *"STALE_PROGRESS_PRESERVED"*"#55 found by marker"* && "$result" != *MUTATED* ]]; then
+	print_result "Final recheck credits a merge marker when the search is empty" 0
+else
+	print_result "Final recheck credits a merge marker when the search is empty" 1 "$result"
+fi
+if result=$(_stale_recovery_final_evidence_recheck() { return 0; }; _stale_recovery_find_merged_pr_since() { printf 'match= count=0 matched=0'; return 0; }
+	_stale_recovery_fetch_comments_pages() { return 0; }
+	set_issue_status() { printf MUTATED; return 0; }; _stale_recovery_escalate 42 o/r runner stale 2 2 dispatch 2026-01-01T00:30:00Z); then
+	print_result "Final recheck without readable comments preserves the assignment" 1 "$result"
+elif [[ "$result" == *STALE_RECOVERY_UNCERTAIN* && "$result" != *MUTATED* ]]; then
+	print_result "Final recheck without readable comments preserves the assignment" 0
+else
+	print_result "Final recheck without readable comments preserves the assignment" 1 "$result"
+fi
+
+# GH#40027: launch-failure tick accounting and the never-launched predicate.
 lf_check "Launch-failure ticks by one runner count once" \
 	"$(_stale_recovery_count_ticks_from_pages "$(lf_pages "$(lf_tick 2026-01-01T00:00:01Z "$LF_TICK_STALE")" \
 		"$(lf_tick 2026-01-01T00:00:02Z "$LF_TICK_STALE")")")" 1
