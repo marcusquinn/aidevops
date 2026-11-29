@@ -800,6 +800,13 @@ _gh_pr_merge_closure_check() {
 		printf 'closing keyword in prose for %s has no Resolves/Fixes/Closes declaration (GH#40026)\n' "$undeclared"
 		return 1
 	fi
+	# GH#40752: a checkpoint declares unfinished work; only For #N keeps it open.
+	local native_closing=""
+	native_closing=$(printf '%s' "$pr_json" | jq -r '[.closingIssuesReferences[].number | "#" + tostring] | join(", ")') || return 1
+	if [[ -n "$native_closing" ]] && _gh_pr_body_declares_checkpoint "$body_text" >/dev/null; then
+		printf 'body declares a checkpoint but natively closes %s (GH#40752)\n' "$native_closing"
+		return 1
+	fi
 	stripped=$(printf '%s\n' "$body_text" |
 		awk '/^[[:space:]]*(```|~~~)/ { fenced = !fenced; next } !fenced' |
 		sed -E "s/${backtick}[^${backtick}]*${backtick}//g")

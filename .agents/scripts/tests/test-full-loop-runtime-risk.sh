@@ -738,6 +738,14 @@ assert_rejected "GH#38823 Ref #<dispatched issue> in testing is refused" \
 	_summary_declares_partial_self 42 "done" "see ref #42"
 assert_accepted "GH#38823 reference to another issue is allowed" \
 	_summary_declares_partial_self 42 "Follow-up for #43" "ok"
+assert_rejected "GH#40752 checkpoint summary is refused" \
+	_summary_declares_partial_self 42 "Draft checkpoint: banner pending" "ok"
+assert_rejected "GH#40752 checkpoint line in testing is refused" \
+	_summary_declares_partial_self 42 "done" $'Unit tests pass.\nPartial checkpoint — runtime verification pending'
+_summary_declares_partial_self 42 "**Checkpoint:** remaining work" "ok" || true
+assert_contains "GH#40752 refusal names the checkpoint form" "${_SUMMARY_PARTIAL_SELF_REASON:-}" "checkpoint"
+assert_accepted "GH#40752 mid-sentence checkpoint mentions are allowed" \
+	_summary_declares_partial_self 42 "Fix the draft checkpoint unblock sweep" "checkpoint-continuation tests pass"
 
 # GH#39558: runtime-pending is the legitimate route when a runner cannot
 # exercise a Critical/High change; the PR opens held and cannot merge.
