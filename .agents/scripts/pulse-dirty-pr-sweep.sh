@@ -686,30 +686,38 @@ _DPS_HOLD_LABEL="hold-for-review"
 _dps_latest_hold_scope() {
 	local repo_slug="$1"
 	local pr_number="$2"
-	local markers="" association="" login="" scopes="" authority_rc="" markers_rc=0
+	local markers="" association="" login="" scopes="" markers_rc=0 trust_rc=0
 	markers=$(_dps_hold_scope_markers "$repo_slug" "$pr_number") || markers_rc=$?
 	[[ "$markers_rc" -eq 0 ]] || return "$markers_rc"
+	#aidevops:trust-boundary GH#40711 -- only a write-authority author's record may relax the hold notify
+	while IFS=$'\t' read -r association login scopes <&3; do
+		trust_rc=0
+		_dps_hold_author_trusted "$repo_slug" "$login" "$association" || trust_rc=$?
+		[[ "$trust_rc" -eq 1 ]] && continue
+		[[ "$trust_rc" -eq 0 ]] || return 2
+		printf '%s\n' "$scopes"
+		return 0
+	done 3<<<"$markers"
+	return 1
+}
+
+# GH#40711: repository-write authority check for a hold-scope record author.
+# Returns 0 trusted, 1 untrusted, 2 lookup failure (fails closed).
+_dps_hold_author_trusted() {
+	local repo_slug="$1"
+	local login="$2"
+	local association="$3"
 	if ! declare -F _gh_actor_has_repo_write_authority >/dev/null 2>&1; then
 		# shellcheck source=shared-gh-collaborator-permission.sh
 		# shellcheck disable=SC1091
 		source "${SCRIPT_DIR}/shared-gh-collaborator-permission.sh" 2>/dev/null || return 2
 		declare -F _gh_actor_has_repo_write_authority >/dev/null 2>&1 || return 2
 	fi
-	#aidevops:trust-boundary GH#40711 -- only a write-authority author's record may relax the hold notify
-	while IFS=$'\t' read -r association login scopes <&3; do
-		[[ "$association" == "MEMBER" ]] && association="CONTRIBUTOR"
-		authority_rc=0
-		_gh_actor_has_repo_write_authority "$repo_slug" "$login" "$association" || authority_rc=$?
-		case "$authority_rc" in
-		0)
-			printf '%s\n' "$scopes"
-			return 0
-			;;
-		1) ;;
-		*) return 2 ;;
-		esac
-	done 3<<<"$markers"
-	return 1
+	# MEMBER is org membership, which can coexist with read-only repo access:
+	# confirm the effective repository permission instead.
+	[[ "$association" == "MEMBER" ]] && association="CONTRIBUTOR"
+	_gh_actor_has_repo_write_authority "$repo_slug" "$login" "$association"
+	return $?
 }
 
 # GH#40711: print newest-first TSV (association, login, scopes) of hold-scope
