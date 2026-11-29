@@ -581,6 +581,37 @@ Time gate elapsed: the \`${ISSUE_NOT_BEFORE_MARKER}\` hold expired at ${at}. The
 	return 0
 }
 
+# GH#40775: terminal-blocker-trigger-revisit.sh restores status:blocked whenever
+# terminal_blocker_observation_hold_active reports an active hold, using the
+# circuit's authority (OWNER/MEMBER or this runner's own login) rather than this
+# pass's trusted-association filter. Ask the same predicate before releasing, so
+# the two passes cannot undo each other. Only external_trigger_pending is
+# decided here; every other class keeps its existing release path.
+# Returns 0 when an active external_trigger_pending hold exists, else 1.
+_der_circuit_etp_hold_active() {
+	local repo="$1"
+	local issue_number="$2"
+	local self="" issue_json="" circuit_comments="" summary="" rc=0
+	self=$(gh api user --jq '.login' 2>/dev/null) || self=""
+	issue_json=$(terminal_blocker_fetch_issue "$repo" "$issue_number" 2>/dev/null) || return 0
+	circuit_comments=$(terminal_blocker_fetch_trusted_comments "$issue_number" "$repo" "$self" 2>/dev/null) || return 0
+	summary=$(TERMINAL_BLOCKER_SELF_LOGIN="$self" terminal_blocker_observation_hold_active \
+		"$circuit_comments" "$issue_json" "$repo" "$issue_number" "" 2>/dev/null) || rc=$?
+	# rc 2: the current revision is unavailable (API error); keep the hold and
+	# retry next pass rather than release on indeterminate evidence.
+	[[ "$rc" != 2 ]] || return 0
+	[[ "$rc" == 0 ]] || return 1
+	[[ "$summary" != *"reason=external_trigger_pending"* ]] || return 0
+	# A dated hold (future "Recheck after") reports no reason; read the class
+	# from the latest observation's fingerprint instead.
+	[[ "$summary" == TERMINAL_BLOCKER_DATED_HOLD* ]] || return 1
+	local observation="" fingerprint=""
+	observation=$(TERMINAL_BLOCKER_SELF_LOGIN="$self" _terminal_blocker_latest_marker "$circuit_comments" "$_TBC_OBSERVATION_MARKER revision=") || return 1
+	fingerprint=$(jq -r '.body | capture("blocker=(?<b>[a-f0-9]{24}) -->").b // empty' <<<"$observation" 2>/dev/null) || return 1
+	[[ "$(_terminal_blocker_reason "$fingerprint")" == external_trigger_pending ]]
+	return $?
+}
+
 _der_try_unblock() {
 	local repo="$1"
 	local issue_number="$2"
@@ -657,6 +688,12 @@ _der_try_unblock() {
 		return 0
 	fi
 	[[ "$gate_status" -eq 0 ]] || return "$gate_status"
+	# GH#40775: one owner decides release of an external_trigger_pending hold.
+	# A closed referenced issue satisfies a dependency, not the awaited trigger.
+	if _der_circuit_etp_hold_active "$repo" "$issue_number"; then
+		_DER_RESULT=held
+		return 0
+	fi
 	labels=$(gh issue view "$issue_number" --repo "$repo" --json labels --jq '[.labels[].name] | join(",")' 2>/dev/null) || return 1
 	_der_labels_has "$labels" status:blocked || return 0
 	_der_has_active_status "$labels" && return 0
@@ -670,14 +707,18 @@ _der_try_unblock() {
 	_der_labels_has "$labels" needs-dependency && unblock_args+=(--remove-label needs-dependency)
 	gh issue edit "$issue_number" --repo "$repo" "${unblock_args[@]}" >/dev/null 2>&1 || return 1
 	_DER_RESULT=unblocked
-	if [[ "$nb_release" == true ]]; then
-		# Labels first: a lost receipt leaves later observations to hold the
-		# issue, while a receipt without the release would strand it blocked.
-		if _der_post_not_before_receipt "$repo" "$issue_number" "$nb_at"; then
-			printf '[dependency-reconciler] not-before released repo=%s issue=#%s at=%s\n' "$repo" "$issue_number" "$nb_at" >&2
-		else
-			printf '[dependency-reconciler] not-before receipt failed repo=%s issue=#%s at=%s\n' "$repo" "$issue_number" "$nb_at" >&2
-		fi
+	[[ "$nb_release" != true ]] || _der_report_not_before_release "$repo" "$issue_number" "$nb_at"
+	return 0
+}
+
+# Labels first: a lost receipt leaves later observations to hold the issue,
+# while a receipt without the release would strand it blocked.
+_der_report_not_before_release() {
+	local repo="$1" issue_number="$2" nb_at="$3"
+	if _der_post_not_before_receipt "$repo" "$issue_number" "$nb_at"; then
+		printf '[dependency-reconciler] not-before released repo=%s issue=#%s at=%s\n' "$repo" "$issue_number" "$nb_at" >&2
+	else
+		printf '[dependency-reconciler] not-before receipt failed repo=%s issue=#%s at=%s\n' "$repo" "$issue_number" "$nb_at" >&2
 	fi
 	return 0
 }

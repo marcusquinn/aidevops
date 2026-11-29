@@ -34,6 +34,17 @@ fail() {
 	return 0
 }
 
+# GH#40775: _der_try_unblock consults the terminal-blocker circuit before
+# release. These fixtures carry no observation, so the circuit reports no hold.
+terminal_blocker_fetch_issue() {
+	printf '{"body":""}\n'
+	return 0
+}
+terminal_blocker_fetch_trusted_comments() {
+	printf '[]\n'
+	return 0
+}
+
 # Deterministic gh double for the calls made by _der_try_unblock.
 gh() {
 	local args="$*"
