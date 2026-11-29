@@ -582,6 +582,42 @@ test_parent_tracker_skips_auto_dispatch() {
 	return 0
 }
 
+# Args: $1=PR head ref, $2=merged_at, $3=lease author login
+merged_lease_case() {
+	local claim="DISPATCH_CLAIM nonce=n1 runner=runner1 ts=2026-11-08T15:59:30Z max_age_s=600 session=issue-501 phase=prelaunch"
+	reset_case
+	TEST_PR_JSON=$(printf '%s' "$TEST_PR_JSON" | jq --arg ref "$1" --arg at "$2" '. + {merged_at: $at, head: {ref: $ref}}')
+	TEST_COMMENTS_JSON=$(pages "$(comment 1 MEMBER runner1 "$claim")" \
+		"$(comment 2 MEMBER "$3" "DISPATCH_LEASE phase=ready expires_at=2000003600")")
+	return 0
+}
+
+# GH#40762: a worker's own merged partial PR releases its never-terminated lease.
+test_merged_worker_pr_releases_live_lease() {
+	local ref="feature/auto-20261108-155943-gh501" merged="2026-11-08T16:10:00Z" young="" later=""
+	young=$(command date -u -d "@$((TEST_NOW - 100))" +%Y-%m-%dT%H:%M:%SZ)
+	merged_lease_case "$ref" "$merged" runner1
+	_pm_restore_partial_continuation 900 "$SLUG" "" "origin:worker"
+	assert_status_call "501 ${SLUG} available --remove-assignee runner1 --add-label auto-dispatch" \
+		"merged own worker PR + unreleased live lease: restored and runner released"
+	merged_lease_case "$ref" "$young" runner1
+	_pm_restore_partial_continuation 900 "$SLUG" "" "origin:worker"
+	assert_no_write "merge younger than grace keeps the claim"
+	merged_lease_case "feature/auto-20261108-155943-gh777" "$merged" runner1
+	_pm_restore_partial_continuation 900 "$SLUG" "" "origin:worker"
+	assert_no_write "branch not matching the claim keeps the claim"
+	merged_lease_case "$ref" "$merged" runner2
+	_pm_restore_partial_continuation 900 "$SLUG" "" "origin:worker"
+	assert_no_write "lease owned by someone other than the PR author keeps the claim"
+	for later in 'DISPATCH_CLAIM nonce=n2 runner=runner1 ts=2026-11-08T16:20:00Z session=issue-501' 'CLAIM_RELEASED reason=worker_ownership_lost runner=runner1'; do
+		merged_lease_case "$ref" "$merged" runner1
+		TEST_COMMENTS_JSON=$(printf '%s' "$TEST_COMMENTS_JSON" | jq -c --arg b "$later" '.[0] += [{id: 3, author_association: "MEMBER", user: {login: "runner1"}, created_at: "2026-10-10T10:03:00Z", body: $b}]')
+		_pm_restore_partial_continuation 900 "$SLUG" "" "origin:worker"
+		assert_no_write "newer event after the lease keeps the claim"
+	done
+	return 0
+}
+
 test_terminal_lease_proves_finished_run() {
 	reset_case
 	TEST_COMMENTS_JSON=$(pages "$(comment 1 MEMBER runner1 "Dispatching worker (deterministic).")" \
@@ -1883,6 +1919,7 @@ main() {
 	test_eligible_leaf_returns_to_queue
 	test_parent_tracker_skips_auto_dispatch
 	test_terminal_lease_proves_finished_run
+	test_merged_worker_pr_releases_live_lease
 	test_labels_fetched_when_not_supplied
 	test_live_dispatch_keeps_review
 	test_interactive_claim_keeps_review
