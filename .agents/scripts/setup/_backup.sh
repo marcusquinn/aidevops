@@ -198,7 +198,7 @@ _backup_unchanged_since_latest() {
 	leaf="$(basename "$source_path")"
 	latest=$(printf '%s\n' "$backup_base"/20*_* 2>/dev/null | LC_ALL=C sort | tail -n 1)
 	[[ -n "$latest" && -d "$latest/$leaf" ]] || return 1
-	changes=$(rsync -rcn --delete --itemize-changes "$source_path/" "$latest/$leaf/" 2>/dev/null) || return 1
+	changes=$(rsync -rlpcn --delete --itemize-changes "$source_path/" "$latest/$leaf/" 2>/dev/null) || return 1
 	[[ -z "$changes" ]] || return 1
 	return 0
 }
@@ -212,9 +212,6 @@ create_backup_with_rotation() {
 	local backup_dir=""
 	local backup_target=""
 	local rsync_status=0
-	local retention_tmp_dir=""
-	local plan_file=""
-	local candidate_count=0
 
 	[[ "$backup_name" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
 	backup_base="$HOME/.aidevops/${backup_name}-backups"
@@ -222,7 +219,8 @@ create_backup_with_rotation() {
 	backup_target="$backup_dir/$(basename "$source_path")"
 	if _backup_unchanged_since_latest "$source_path" "$backup_base"; then
 		print_info "backup skipped: unchanged since latest snapshot"
-		return 0
+		_backup_run_retention "$backup_base"
+		return $?
 	fi
 	mkdir -p "$backup_dir"
 	_backup_mark_excluded "$backup_dir"
@@ -252,6 +250,17 @@ create_backup_with_rotation() {
 	fi
 
 	print_info "Backed up to $backup_dir"
+	_backup_run_retention "$backup_base"
+	return $?
+}
+
+# Plan and apply retention for a backup base directory.
+_backup_run_retention() {
+	local backup_base="$1"
+	local retention_tmp_dir=""
+	local plan_file=""
+	local candidate_count=0
+
 	retention_tmp_dir="${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}"
 	mkdir -p "$retention_tmp_dir"
 	plan_file=$(mktemp "${retention_tmp_dir}/backup-retention.XXXXXX") || return 1
