@@ -2585,6 +2585,10 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [ ] t19437 fix(backups): rank Backblaze upload churn and stop trusting Apple-exclusion inheritance #bug ref:GH#40699
 
+- [ ] t19438 feat(diagnostics): system-wide resource hotspot report with session mapping #auto-dispatch #feat ref:GH#40703
+
+- [ ] t19439 fix(setup): stop agents-backups snapshots dominating Backblaze uploads #auto-dispatch #bug ref:GH#40704
+
 ## In Progress
 
 - [x] t18849 fix: stop .archive-verify-* scratch leaks from killed archive verification and unbounded prune #bug #type:bug #interactive tier:standard ref:GH#36468 assignee:alex-solovyev pr:#36472 logged:2026-11-02 started:2026-11-02 -> [todo/tasks/t18849-brief.md] completed:2026-11-02
