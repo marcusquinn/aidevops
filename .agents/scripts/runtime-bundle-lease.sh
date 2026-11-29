@@ -29,13 +29,13 @@ aidevops_runtime_bundle_lease_lock_acquire() {
 		if [[ "$owner_pid" =~ ^[0-9]+$ ]]; then
 			missing=0
 			if ! kill -0 "$owner_pid" 2>/dev/null && [[ ! -d "/proc/$owner_pid" ]] && ! ps -p "$owner_pid" >/dev/null 2>&1; then
-				rm -f "$lock_dir/pid"
+				rm -f "$lock_dir/pid" || return 1
 				rmdir "$lock_dir" 2>/dev/null || true
 				continue
 			fi
 		else
 			missing=$((missing + 1))
-			if [[ "$missing" -ge 2 ]]; then
+			if [[ "$missing" -ge 10 ]]; then
 				rm -f "$lock_dir/pid"
 				rmdir "$lock_dir" 2>/dev/null || true
 				missing=0
