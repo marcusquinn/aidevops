@@ -686,21 +686,9 @@ _DPS_HOLD_LABEL="hold-for-review"
 _dps_latest_hold_scope() {
 	local repo_slug="$1"
 	local pr_number="$2"
-	local re='\A<!-- ops:start[^\n]*-->\n<!-- aidevops:hold-scope scopes=(?<s>[a-z,-]+) -->(\n|\z)'
-	local events="" comments="" applied_at="" markers="" association="" login="" scopes="" authority_rc=""
-	events=$(gh api "repos/${repo_slug}/issues/${pr_number}/events" --paginate 2>/dev/null) || return 2
-	applied_at=$(printf '%s' "$events" | jq -rs --arg l "$_DPS_HOLD_LABEL" '
-		[flatten[] | select(type == "object" and .event == "labeled" and (.label.name // "") == $l)
-		 | .created_at | strings] | max // ""' 2>/dev/null) || return 2
-	[[ -n "$applied_at" ]] || return 1
-	comments=$(gh api "repos/${repo_slug}/issues/${pr_number}/comments" --paginate 2>/dev/null) || return 2
-	markers=$(printf '%s' "$comments" | jq -rs --arg re "$re" --arg since "$applied_at" '
-		flatten
-		| map(select(type == "object" and (.body | type) == "string" and (.created_at | type) == "string"
-			and .created_at >= $since and (.body | test($re))))
-		| sort_by(.created_at) | reverse | .[]
-		| [(.author_association // "NONE"), (.user.login // ""), (.body | capture($re).s)] | @tsv' 2>/dev/null) || return 2
-	[[ -n "$markers" ]] || return 1
+	local markers="" association="" login="" scopes="" authority_rc="" markers_rc=0
+	markers=$(_dps_hold_scope_markers "$repo_slug" "$pr_number") || markers_rc=$?
+	[[ "$markers_rc" -eq 0 ]] || return "$markers_rc"
 	if ! declare -F _gh_actor_has_repo_write_authority >/dev/null 2>&1; then
 		# shellcheck source=shared-gh-collaborator-permission.sh
 		# shellcheck disable=SC1091
@@ -722,6 +710,31 @@ _dps_latest_hold_scope() {
 		esac
 	done 3<<<"$markers"
 	return 1
+}
+
+# GH#40711: print newest-first TSV (association, login, scopes) of hold-scope
+# records posted after the current hold-for-review label application.
+# Returns 0 found, 1 none, 2 lookup failed.
+_dps_hold_scope_markers() {
+	local repo_slug="$1"
+	local pr_number="$2"
+	local re='\A<!-- ops:start[^\n]*-->\n<!-- aidevops:hold-scope scopes=(?<s>[a-z,-]+) -->(\n|\z)'
+	local events="" comments="" applied_at="" markers=""
+	events=$(gh api "repos/${repo_slug}/issues/${pr_number}/events" --paginate 2>/dev/null) || return 2
+	applied_at=$(printf '%s' "$events" | jq -rs --arg l "$_DPS_HOLD_LABEL" '
+		[flatten[] | select(type == "object" and .event == "labeled" and (.label.name // "") == $l)
+		 | .created_at | strings] | max // ""' 2>/dev/null) || return 2
+	[[ -n "$applied_at" ]] || return 1
+	comments=$(gh api "repos/${repo_slug}/issues/${pr_number}/comments" --paginate 2>/dev/null) || return 2
+	markers=$(printf '%s' "$comments" | jq -rs --arg re "$re" --arg since "$applied_at" '
+		flatten
+		| map(select(type == "object" and (.body | type) == "string" and (.created_at | type) == "string"
+			and .created_at >= $since and (.body | test($re))))
+		| sort_by(.created_at) | reverse | .[]
+		| [(.author_association // "NONE"), (.user.login // ""), (.body | capture($re).s)] | @tsv' 2>/dev/null) || return 2
+	[[ -n "$markers" ]] || return 1
+	printf '%s\n' "$markers"
+	return 0
 }
 
 # GH#40711: succeed only when the recorded hold scope is runtime-pending alone.
