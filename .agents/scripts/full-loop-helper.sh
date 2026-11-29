@@ -368,11 +368,16 @@ _commit_and_pr_prepare_metadata() {
 		print_info "--keep-issue-open — using 'For' keyword; issue #${issue_number} stays open after merge"
 	fi
 	# GH#38823: evaluate the FINAL keyword (after planning/parent/keep-open
-	# overrides). A worker summary declaring `For/Ref #<this issue>` contradicts
-	# a closing PR; refuse instead of silently closing the issue.
+	# overrides). A worker summary declaring `For/Ref #<this issue>` or a
+	# checkpoint (GH#40752) contradicts a closing PR; refuse instead of
+	# silently closing the issue.
 	if [[ "$worker_closing_check" -eq 1 && "$closing_keyword" != "For" && "$allow_parent_close" -eq 0 ]] &&
 		! _summary_declares_partial_self "$issue_number" "$summary_what" "$summary_testing" "${summary_decisions:-}"; then
-		print_error "Summary references 'For/Ref #${issue_number}' (partial PR) but commit-and-pr would emit a closing keyword and close the issue. Remove the self-reference if the work is complete (closure is intended), or finish the remaining criteria; unmet verification must not be lost on merge." >&2
+		if [[ "${_SUMMARY_PARTIAL_SELF_REASON:-}" == "checkpoint" ]]; then
+			print_error "Summary declares a checkpoint (partial work) but commit-and-pr would emit a closing keyword and close issue #${issue_number}. Finish the remaining criteria and describe the completed work, or open the checkpoint with --keep-issue-open (For #${issue_number}); unmet verification must not be lost on merge." >&2
+		else
+			print_error "Summary references 'For/Ref #${issue_number}' (partial PR) but commit-and-pr would emit a closing keyword and close the issue. Remove the self-reference if the work is complete (closure is intended), or finish the remaining criteria; unmet verification must not be lost on merge." >&2
+		fi
 		return 1
 	fi
 	local replacement_note=""
