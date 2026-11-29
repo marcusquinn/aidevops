@@ -2583,7 +2583,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19435 fix(release): release status runs git fetch in the canonical checkout and trips the canonical Git guard #auto-dispatch #bug ref:GH#40643 -> [todo/tasks/t19435-brief.md] pr:#40646 completed:2026-11-28
 
-- [ ] t19437 fix(backups): rank Backblaze upload churn and stop trusting Apple-exclusion inheritance #bug ref:GH#40699
+- [x] t19437 fix(backups): rank Backblaze upload churn and stop trusting Apple-exclusion inheritance #bug ref:GH#40699 pr:#40702 completed:2026-11-29
 
 - [ ] t19438 feat(diagnostics): system-wide resource hotspot report with session mapping #auto-dispatch #feat ref:GH#40703
 
