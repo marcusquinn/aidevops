@@ -18,6 +18,57 @@ _dispatch_negative_cache_path() {
 _DISPATCH_LIVE_OWNER_HOLD_REASON="worktree_live_owner_refused"
 # GH#40551: boundary-field marker on a draft block recorded for a claimed owner.
 _DISPATCH_DRAFT_OWNER_MARKER="claimed_owner"
+# GH#40728: a parent deferred behind one open consolidation child.
+_DISPATCH_CONSOLIDATION_CHILD_REASON="consolidation_child_in_flight"
+
+# GH#40728: pin the exact open consolidation child (number, updated_at, sorted
+# labels) with one bounded REST read. A closed, relabelled or edited child, or
+# any read failure, misses so the full dispatch ceremony re-evaluates it.
+_dispatch_consolidation_child_fingerprint() {
+	local repo="$1" child="$2" json="" material=""
+	[[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && "$child" =~ ^[1-9][0-9]*$ ]] || return 1
+	json=$(timeout_sec "$_DISPATCH_NEGATIVE_PR_REST_TIMEOUT_SECONDS" \
+		gh api "repos/${repo}/issues/${child}" 2>/dev/null) || return 1
+	material=$(jq -ce 'select(.state == "open" and .pull_request == null
+		and (.updated_at | strings | length > 0)
+		and ([.labels[]?.name] | index("consolidation-task")) != null)
+		| [.number, .updated_at, ([.labels[]?.name] | sort)]' <<<"$json" 2>/dev/null) || return 1
+	_dispatch_capability_fingerprint "" "$material" ""
+	return $?
+}
+
+# Exactly one open consolidation child must name this parent; a lock label or
+# recently closed child (no open child) is never cached.
+_dispatch_consolidation_child_number() {
+	local repo="$1" parent="$2" response=""
+	[[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && "$parent" =~ ^[1-9][0-9]*$ ]] || return 1
+	response=$(timeout_sec "$_DISPATCH_NEGATIVE_PR_REST_TIMEOUT_SECONDS" gh api -X GET search/issues \
+		-f q="repo:${repo} is:issue is:open label:consolidation-task in:body \"Consolidation target: #${parent}\"" \
+		-f per_page=5 2>/dev/null) || return 1
+	jq -er --arg parent "$parent" '
+		[.items[]? | select(.state == "open" and ((.body // "") | test("Consolidation target: #" + $parent + "([^0-9]|$)")))]
+		| select(length == 1) | .[0].number' <<<"$response" 2>/dev/null
+	return $?
+}
+
+# Expire first: the exact child read is the hint's only API call.
+_dispatch_consolidation_child_hint_valid() {
+	local repo="$1" child="$2" fingerprint="$3" stamp="$4" ttl="$5" now="" current=""
+	[[ -n "$fingerprint" && "$stamp" =~ ^[0-9]+$ && "$ttl" =~ ^[0-9]+$ ]] || return 1
+	now=$(date +%s)
+	((now >= stamp && now - stamp < ttl)) || return 1
+	current=$(_dispatch_consolidation_child_fingerprint "$repo" "$child") || return 1
+	[[ "$current" == "$fingerprint" ]] || return 1
+	return 0
+}
+
+_dispatch_record_consolidation_child_block() {
+	local candidate="$1" issue="$2" repo="$3" child="" fingerprint=""
+	child=$(_dispatch_consolidation_child_number "$repo" "$issue") || return 0
+	fingerprint=$(_dispatch_consolidation_child_fingerprint "$repo" "$child") || return 0
+	_dispatch_negative_cache_record "$candidate" "$_DISPATCH_CONSOLIDATION_CHILD_REASON" "$child" "$fingerprint"
+	return 0
+}
 
 # GH#33026: a live-owner hold is valid only while the exact refusing process
 # generation is alive and still owns the recorded worktree. Owner exit, PID
@@ -243,11 +294,15 @@ _dispatch_negative_cache_record() {
 	local candidate="$1" reason="$2" pr="${3:-}" fingerprint="${4:-}" owner_path="${5:-}"
 	local fields="" issue="" repo="" updated="" file="" tmp="" checkpoint_boundary="" material=""
 	if ! _dispatch_maintainer_gate_reason "$reason"; then
-		case "$reason" in dedup_active_claim | dedup_active_claim_live_owner | dedup_active_claim_durable_launch | dedup_pr_evidence | worker_draft_checkpoint_blocked | stale_draft_checkpoint | worker_draft_checkpoint_cooldown | terminal_blocker_circuit | terminal_blocker_backoff | terminal_blocker_fleet_hold | zero_attempt_backoff | "$_DISPATCH_LIVE_OWNER_HOLD_REASON") ;; *) return 0 ;; esac
+		case "$reason" in dedup_active_claim | dedup_active_claim_live_owner | dedup_active_claim_durable_launch | dedup_pr_evidence | worker_draft_checkpoint_blocked | stale_draft_checkpoint | worker_draft_checkpoint_cooldown | terminal_blocker_circuit | terminal_blocker_backoff | terminal_blocker_fleet_hold | zero_attempt_backoff | "$_DISPATCH_LIVE_OWNER_HOLD_REASON" | "$_DISPATCH_CONSOLIDATION_CHILD_REASON") ;; *) return 0 ;; esac
 	fi
 	if [[ "$reason" == "$_DISPATCH_LIVE_OWNER_HOLD_REASON" ]]; then
 		[[ "$pr" =~ ^[1-9][0-9]*$ && "$fingerprint" =~ ^[A-Za-z0-9_.:-]+$ && -n "$owner_path" ]] || return 0
 		[[ "$owner_path" != *$'\t'* && "$owner_path" != *$'\n'* ]] || return 0
+	elif [[ "$reason" == "$_DISPATCH_CONSOLIDATION_CHILD_REASON" ]]; then
+		# pr carries the child number, fingerprint its exact open revision.
+		[[ "$pr" =~ ^[1-9][0-9]*$ && "$fingerprint" =~ ^[0-9]+-[0-9]+$ ]] || return 0
+		owner_path=""
 	else
 		owner_path=""
 		fingerprint=""
@@ -378,7 +433,7 @@ _dispatch_claimed_owner_draft_hold() {
 _dispatch_negative_cache_self_validating_reason() {
 	local reason="$1"
 	case "$reason" in
-	terminal_blocker_circuit | terminal_blocker_backoff | terminal_blocker_fleet_hold | zero_attempt_backoff | worker_draft_checkpoint_blocked | stale_draft_checkpoint | worker_draft_checkpoint_cooldown | dedup_pr_evidence | "$_DISPATCH_LIVE_OWNER_HOLD_REASON")
+	terminal_blocker_circuit | terminal_blocker_backoff | terminal_blocker_fleet_hold | zero_attempt_backoff | worker_draft_checkpoint_blocked | stale_draft_checkpoint | worker_draft_checkpoint_cooldown | dedup_pr_evidence | "$_DISPATCH_LIVE_OWNER_HOLD_REASON" | "$_DISPATCH_CONSOLIDATION_CHILD_REASON")
 		return 0
 		;;
 	esac
@@ -441,7 +496,8 @@ _dispatch_negative_cache_reason_ttl() {
 		printf '%s\n' "$_DISPATCH_TERMINAL_BACKOFF_CACHE_TTL_SECONDS"
 		;;
 	dedup_pr_evidence) printf '%s\n' "$_DISPATCH_PR_EVIDENCE_CACHE_TTL_SECONDS" ;;
-	permission_grant_unverified | needs_maintainer_permissions | cost_budget_exceeded | consolidated)
+	# GH#40728: the child fingerprint is revalidated on every hit, like PR evidence.
+	permission_grant_unverified | needs_maintainer_permissions | cost_budget_exceeded | consolidated | "$_DISPATCH_CONSOLIDATION_CHILD_REASON")
 		printf '%s\n' "$_DISPATCH_MAINTAINER_GATE_CACHE_TTL_SECONDS"
 		;;
 	*) printf '%s\n' "$_DISPATCH_NEGATIVE_CACHE_TTL_SECONDS" ;;
@@ -534,6 +590,7 @@ _dispatch_negative_cache_reason() {
 	"$_DISPATCH_LIVE_OWNER_HOLD_REASON")
 		_dispatch_live_owner_hold_valid "$pr" "$fingerprint" "$owner_path" || return 1
 		;;
+	"$_DISPATCH_CONSOLIDATION_CHILD_REASON") _dispatch_consolidation_child_hint_valid "$repo" "$pr" "$fingerprint" "$stamp" "$ttl" || return 1 ;;
 	# GH#33538: material issue revisions invalidate maintainer-gate hints.
 	approval_signer_unverifiable | permission_grant_unverified | needs_maintainer_permissions | cost_budget_exceeded | consolidated) ;;
 	*) return 1 ;;
@@ -618,6 +675,12 @@ _dispatch_cache_confirmed_block() {
 			# Diagnostic only: a merged worker PR does not prove completion.
 			echo "[pulse-wrapper] Dispatch_max: #${issue} (${repo}) is OPEN with solved:worker while a live owner holds its worktree; verify remaining acceptance criteria before closing (no automatic close)" >>"$LOGFILE"
 		fi
+		return 0
+	fi
+	# GH#40728: a parent behind an in-flight consolidation child repeats the
+	# same ~18s ceremony until that child changes; pin the exact child.
+	if [[ "$lines" == *"DISPATCH_BLOCK_REASON reason=consolidated signal=${_DISPATCH_CONSOLIDATION_CHILD_REASON} "* ]]; then
+		_dispatch_record_consolidation_child_block "$candidate" "$issue" "$repo"
 		return 0
 	fi
 	# GH#33538: persist deterministic maintainer gates only from exact attempt
