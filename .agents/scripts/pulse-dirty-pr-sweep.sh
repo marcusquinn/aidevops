@@ -736,6 +736,21 @@ _dps_hold_is_runtime_pending_only() {
 	return $?
 }
 
+# GH#40711: decision for a hold-for-review PR. A worker PR held only for
+# runtime-pending still needs conflict repair (a new head is re-verified).
+# Never falls through to close: the hold protects the PR at any age.
+_dps_hold_decision() {
+	local has_worker_origin="$1"
+	local repo_slug="$2"
+	local pr_number="$3"
+	if [[ "$has_worker_origin" -eq 1 ]] && _dps_hold_is_runtime_pending_only "$repo_slug" "$pr_number"; then
+		printf '%s|worker-backed-semantic-conflict' "$_DIRTY_ACTION_CONFLICT"
+		return 0
+	fi
+	printf '%s|hold-for-review-label' "$_DIRTY_ACTION_NOTIFY"
+	return 0
+}
+
 #
 # Given a PR JSON object (from `gh pr list`), classify the action:
 #   rebase | conflict | close | notify | skip
@@ -824,14 +839,7 @@ _dirty_pr_classify() {
 		return 0
 	fi
 	if [[ "$has_hold_for_review" -eq 1 ]]; then
-		# GH#40711: a worker PR held only for runtime-pending still needs conflict
-		# repair (a new head is re-verified). Never fall through to close: the
-		# hold still protects the PR from auto-close at any age.
-		if [[ "$has_worker_origin" -eq 1 ]] && _dps_hold_is_runtime_pending_only "$_repo_slug" "$pr_number"; then
-			printf '%s|worker-backed-semantic-conflict' "$_DIRTY_ACTION_CONFLICT"
-			return 0
-		fi
-		printf '%s|hold-for-review-label' "$_DIRTY_ACTION_NOTIFY"
+		_dps_hold_decision "$has_worker_origin" "$_repo_slug" "$pr_number"
 		return 0
 	fi
 	if [[ "$has_worker_origin" -eq 1 && "$age" -le "$DIRTY_PR_CLOSE_MIN_AGE" ]]; then
