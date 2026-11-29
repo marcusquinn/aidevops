@@ -1301,7 +1301,7 @@ _pmrc_stale_pending_age() {
 	started=$(jq -er --arg name "$name" --arg maintainer "$PMRC_MAINTAINER_GATE" --arg review "$PMRC_REVIEW_BOT_GATE" '
 		[.[] | select(.name == $name and .source == "check_run" and .family != $maintainer and .family != $review)
 		| .observed_at // ""] | if length == 1 then .[0] else error("ambiguous check") end
-	' <<<"$checks_json") || return 1
+	' <<<"$checks_json" 2>/dev/null) || return 1
 	if [[ -z "$started" ]]; then
 		[[ -n "$head_sha" ]] || return 1
 		commit_json=$(_pmrc_gh_read gh api "repos/${repo_slug}/commits/${head_sha}" 2>/dev/null) || return 1
