@@ -581,6 +581,26 @@ Time gate elapsed: the \`${ISSUE_NOT_BEFORE_MARKER}\` hold expired at ${at}. The
 	return 0
 }
 
+# GH#40775: terminal-blocker-trigger-revisit.sh restores status:blocked whenever
+# terminal_blocker_observation_hold_active reports an active hold, using the
+# circuit's authority (OWNER/MEMBER or this runner's own login) rather than this
+# pass's trusted-association filter. Ask the same predicate before releasing, so
+# the two passes cannot undo each other. Only external_trigger_pending is
+# decided here; every other class keeps its existing release path.
+# Returns 0 when an active external_trigger_pending hold exists, else 1.
+_der_circuit_etp_hold_active() {
+	local repo="$1"
+	local issue_number="$2"
+	local self="" issue_json="" circuit_comments="" summary=""
+	self=$(gh api user --jq '.login' 2>/dev/null) || self=""
+	issue_json=$(terminal_blocker_fetch_issue "$repo" "$issue_number" 2>/dev/null) || return 1
+	circuit_comments=$(terminal_blocker_fetch_trusted_comments "$issue_number" "$repo" "$self" 2>/dev/null) || return 1
+	summary=$(TERMINAL_BLOCKER_SELF_LOGIN="$self" terminal_blocker_observation_hold_active \
+		"$circuit_comments" "$issue_json" "$repo" "$issue_number" "" 2>/dev/null) || return 1
+	[[ "$summary" == *"reason=external_trigger_pending"* ]]
+	return $?
+}
+
 _der_try_unblock() {
 	local repo="$1"
 	local issue_number="$2"
@@ -657,6 +677,12 @@ _der_try_unblock() {
 		return 0
 	fi
 	[[ "$gate_status" -eq 0 ]] || return "$gate_status"
+	# GH#40775: one owner decides release of an external_trigger_pending hold.
+	# A closed referenced issue satisfies a dependency, not the awaited trigger.
+	if _der_circuit_etp_hold_active "$repo" "$issue_number"; then
+		_DER_RESULT=held
+		return 0
+	fi
 	labels=$(gh issue view "$issue_number" --repo "$repo" --json labels --jq '[.labels[].name] | join(",")' 2>/dev/null) || return 1
 	_der_labels_has "$labels" status:blocked || return 0
 	_der_has_active_status "$labels" && return 0

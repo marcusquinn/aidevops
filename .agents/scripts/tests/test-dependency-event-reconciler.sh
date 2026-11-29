@@ -452,6 +452,31 @@ COMMENTS=$(jq -c --argjson retry "$TB_RETRY" '.[0] += [$retry]' <<<"$TB_ETP")
 assert_eq 0 "$(run_reconcile)" "generic retry does not satisfy external_trigger_pending"
 COMMENTS=$(jq -c --argjson retry "$TB_RETRY" '.[0] += [$retry | .body += "\n<!-- aidevops:trigger-revisit decision=trigger_met -->"]' <<<"$TB_ETP")
 assert_eq 1 "$(run_reconcile)" "trusted trigger-met retry supersedes external trigger observation"
+# GH#40775: a closed referenced issue must not release a hold the circuit (the
+# authority terminal-blocker-trigger-revisit.sh restores from) still reports as
+# an active external_trigger_pending hold; run twice to prove no label churn.
+TEST_CIRCUIT_ETP=0
+terminal_blocker_observation_hold_active() {
+	[[ "$TEST_CIRCUIT_ETP" == 1 ]] || return 1
+	printf 'TERMINAL_BLOCKER_OBSERVATION_HOLD reason=external_trigger_pending task_revision=r1\n'
+	return 0
+}
+terminal_blocker_fetch_issue() {
+	printf '{"body":"x"}\n'
+	return 0
+}
+terminal_blocker_fetch_trusted_comments() {
+	printf '[]\n'
+	return 0
+}
+SEARCH_EXTRA_LABEL="needs-dependency" COMMENTS='[[]]' EVENTS=""
+for _etp_pass in 1 2; do
+	EDIT_COUNT=0 REREAD_LABELS="status:blocked,needs-dependency" TEST_CIRCUIT_ETP=1
+	assert_eq 0 "$(run_reconcile)" "active circuit external_trigger_pending hold is not released by a closed reference (pass $_etp_pass)"
+done
+EDIT_COUNT=0 REREAD_LABELS="status:blocked,needs-dependency" TEST_CIRCUIT_ETP=0
+assert_eq 1 "$(run_reconcile)" "inactive circuit hold still releases a closed reference"
+unset -f terminal_blocker_observation_hold_active terminal_blocker_fetch_issue terminal_blocker_fetch_trusted_comments
 SEARCH_EXTRA_LABEL="" COMMENTS='[[]]' EVENTS=""
 
 # t18662: a dependant still waiting on another open blocker must not stop the
