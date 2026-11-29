@@ -216,6 +216,7 @@ canonical runtime outcomes:
 ```bash
 worker-activity-helper.sh summary --since 24h
 pulse-diagnose-helper.sh issue <N> --repo <owner/repo>
+resource-hotspots-helper.sh report [--seconds N] [--top N] [--json]  # system-wide CPU/footprint hotspots and session map; read-only
 ```
 
 Both commands read `~/.aidevops/logs/worker-progress-blockers.jsonl`.
