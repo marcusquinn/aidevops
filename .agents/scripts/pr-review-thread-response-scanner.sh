@@ -672,10 +672,14 @@ _prrts_review_thread_summary() {
 			| {thread_id: (.id // ""), is_outdated: (.isOutdated // false), comment: (.comments.nodes[0]? // {})}
 			| select(($include_human == "true") or ((.comment.author.login // "") | test($bots; "i")))
 		] as $threads
+		# GH#40716: the preview follows the fingerprint order and names each
+		# thread, so an ID is never paired with another thread by position.
+		| ($threads | sort_by((.thread_id // "") + ":" + (.comment.url // ""))) as $ordered
+		| ($ordered | map("\(.thread_id // ""): \(.comment.author.login // "bot") on \(.comment.path // "<no path>"):\(.comment.line // "?")" + (if .is_outdated then " (outdated)" else "" end))) as $previews
 		| [
 			($threads | length),
 			($threads | map((.thread_id // "") + ":" + (.comment.url // "")) | sort | join(",")),
-			($threads | map("\(.comment.author.login // "bot") on \(.comment.path // "<no path>"):\(.comment.line // "?")" + (if .is_outdated then " (outdated)" else "" end)) | unique | .[:5] | join("; "))
+			(($previews[:5] | join("; ")) + (if ($previews | length) > 5 then "; (+\(($previews | length) - 5) more)" else "" end))
 		] | @tsv
 	' 2>/dev/null) || {
 		_prrts_log "summary: jq failed for ${repo_slug}#${pr_number}"
