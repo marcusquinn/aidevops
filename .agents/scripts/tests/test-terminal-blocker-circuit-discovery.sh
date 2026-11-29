@@ -85,12 +85,21 @@ _supervisor_budget_progress_checks() {
 		rc=0
 		out=$(env BLOCKER_RECOVERY_BUDGET_SECONDS=300 BLOCKER_RECOVERY_STAGE_SECONDS=40 BLOCKER_RECOVERY_DISCOVERY_SECONDS=60 \
 			bash "${SCRIPT_DIR}/terminal-blocker-recovery-helper.sh" pending 2>"${TBR_ROOT}/err") || rc=$?
-		[[ "$rc" -eq 0 ]] || return 1
-		jq -es 'any(.[]; .issue > 109 and .repo == "owner/repo")' <<<"$out" >/dev/null || return 1
+		[[ "$rc" -eq 0 ]] || { _budget_progress_fail "supervisor pass=${pass} rc=${rc}"; return 1; }
+		jq -es 'any(.[]; .issue > 109 and .repo == "owner/repo")' <<<"$out" >/dev/null ||
+			{ _budget_progress_fail "supervisor pass=${pass} emitted no actionable entry"; return 1; }
 		for stage in seed holds unclassified; do
-			[[ "$(<"${TBR_ROOT}/err")" == *"completed stage=${stage}"* ]] || return 1
+			[[ "$(<"${TBR_ROOT}/err")" == *"completed stage=${stage}"* ]] ||
+				{ _budget_progress_fail "supervisor pass=${pass} intake=${stage} incomplete"; return 1; }
 		done
 	done
+	return 0
+}
+
+# GH#40745: name the failing assertion and keep the helper's diagnostics.
+_budget_progress_fail() {
+	local reason="$1"
+	printf 'FAIL budget progress: %s diagnostics=%s\n' "$reason" "$(cat "${TBR_ROOT}/err" 2>/dev/null)" >&2
 	return 0
 }
 
@@ -142,19 +151,24 @@ _default_budget_progress_checks() {
 		}
 	done
 	# A legitimate nine-second entry must finish rather than time out at eight.
-	[[ ! -f "${TBR_ROOT}/queue/owner--repo--100.json" ]] || return 1
-	[[ ! -f "${TBR_ROOT}/queue/zz-fixture--repo--42.json" && ! -f "${TBR_ROOT}/decisions/zz-fixture--repo--42.json" ]] || return 1
+	[[ ! -f "${TBR_ROOT}/queue/owner--repo--100.json" ]] ||
+		{ _budget_progress_fail "nine-second entry 100 still queued"; return 1; }
+	[[ ! -f "${TBR_ROOT}/queue/zz-fixture--repo--42.json" && ! -f "${TBR_ROOT}/decisions/zz-fixture--repo--42.json" ]] ||
+		{ _budget_progress_fail "legacy fixture not retired"; return 1; }
 	rc=0
 	bash "${SCRIPT_DIR}/terminal-blocker-recovery-helper.sh" pending >"${TBR_ROOT}/second" 2>"${TBR_ROOT}/err" || rc=$?
-	[[ "$rc" -eq 0 || "$rc" -eq 2 ]] || return 1
-	jq -es 'any(.[]; .issue > 109 and .repo == "owner/repo")' "${TBR_ROOT}/first" "${TBR_ROOT}/second" >/dev/null || return 1
+	[[ "$rc" -eq 0 || "$rc" -eq 2 ]] || { _budget_progress_fail "second default pass rc=${rc}"; return 1; }
+	jq -es 'any(.[]; .issue > 109 and .repo == "owner/repo")' "${TBR_ROOT}/first" "${TBR_ROOT}/second" >/dev/null ||
+		{ _budget_progress_fail "default passes emitted no actionable entry"; return 1; }
 	# Missing registry preserves queued evidence instead of treating it as stale.
 	TBR_REPOS_JSON="${TEST_ROOT}/missing-registry.json"
 	rc=0
 	_tbr_check_entry "${TBR_ROOT}/queue/owner--repo--111.json" >/dev/null || rc=$?
-	[[ "$rc" -eq 2 && -f "${TBR_ROOT}/queue/owner--repo--111.json" ]] || return 1
+	[[ "$rc" -eq 2 && -f "${TBR_ROOT}/queue/owner--repo--111.json" ]] ||
+		{ _budget_progress_fail "missing registry rc=${rc} dropped queued entry 111"; return 1; }
 	# The supervisor profile must not change the helper's non-supervisor defaults.
-	[[ "$TBR_BUDGET_SECONDS" -eq 45 && "$TBR_STAGE_SECONDS" -eq 8 ]] || return 1
+	[[ "$TBR_BUDGET_SECONDS" -eq 45 && "$TBR_STAGE_SECONDS" -eq 8 ]] ||
+		{ _budget_progress_fail "defaults budget=${TBR_BUDGET_SECONDS} stage=${TBR_STAGE_SECONDS}"; return 1; }
 	TBR_REPOS_JSON="$REPOS_JSON"
 	_supervisor_budget_progress_checks || return 1
 	return 0
