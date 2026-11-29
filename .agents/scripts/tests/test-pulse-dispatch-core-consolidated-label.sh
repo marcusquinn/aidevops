@@ -142,6 +142,24 @@ test_instructional_marker_text_does_not_bypass() {
 	return 0
 }
 
+# GH#40710: a session_cap_split continuation that inherited the parent's
+# consolidated label is a dispatchable work item, not a superseded parent.
+test_session_cap_split_marker_is_dispatchable() {
+	local ok='{"number":40711,"body":"<!-- aidevops:recovery-policy:session_cap_split:40600 -->\n\n## What\nContinue the split.","labels":[{"name":"status:available"},{"name":"consolidated"},{"name":"auto-dispatch"}]}'
+	local no_handoff='{"number":40711,"body":"<!-- aidevops:recovery-policy:session_cap_split:40600 -->","labels":[{"name":"status:available"},{"name":"consolidated"}]}'
+	# shellcheck disable=SC2016 # Literal backticks are part of the body fixture.
+	local quoted='{"number":40712,"body":"Quote: `<!-- aidevops:recovery-policy:session_cap_split:40600 -->`","labels":[{"name":"consolidated"},{"name":"auto-dispatch"}]}'
+	local strings='{"number":40713,"body":"<!-- aidevops:recovery-policy:session_cap_split:7 -->","labels":["consolidated","auto-dispatch"]}'
+	if ! _has_consolidated_label "$ok" && ! _has_consolidated_label "$strings" &&
+		_has_consolidated_label "$no_handoff" && _has_consolidated_label "$quoted"; then
+		print_result "session_cap_split marker with auto-dispatch is dispatchable" 0
+		return 0
+	fi
+	print_result "session_cap_split marker with auto-dispatch is dispatchable" 1 \
+		"Expected the split marker plus auto-dispatch to bypass; no handoff or quoted marker stays blocked"
+	return 0
+}
+
 test_partial_label_name_does_not_match() {
 	local meta='{"number":23189,"labels":[{"name":"needs-consolidation"},{"name":"consolidation-task"}]}'
 	if _has_consolidated_label "$meta"; then
@@ -422,6 +440,7 @@ main() {
 	test_auto_dispatch_parent_without_marker_remains_blocked
 	test_marker_without_auto_dispatch_remains_blocked
 	test_instructional_marker_text_does_not_bypass
+	test_session_cap_split_marker_is_dispatchable
 	test_partial_label_name_does_not_match
 	test_empty_or_invalid_meta_returns_nonzero
 	test_string_label_candidates_use_same_predicate
