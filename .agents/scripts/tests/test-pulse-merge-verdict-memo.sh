@@ -96,6 +96,50 @@ memo_file=$(_pmp_verdict_file owner/repo "$unknown_review")
 printf 'invalid json' >"$memo_file"
 if _pmp_negative_verdict_hit owner/repo "$unknown_review"; then exit 1; fi
 
+# GH#40728: a GH#38291 interactive-ownership deferral with unresolved review
+# threads is memoized; a head, label, thread or TTL change re-runs the gates.
+THREADS_TOTAL=7 THREADS_BOT=7 thread_reads=0
+_pmrc_snapshot_review_threads_clear() {
+	local repo="$1" number="$2"
+	thread_reads=$((thread_reads + 1))
+	_PMRC_LAST_REVIEW_THREAD_COUNTS="${repo}#${number}:${THREADS_TOTAL}:${THREADS_BOT}"
+	[[ "$THREADS_BOT" -gt 0 ]] || return 0
+	_PULSE_MERGE_PREFLIGHT_BLOCKER_KIND="$PMRC_BLOCKER_REVIEW_BOT_THREADS"
+	return 1
+}
+interactive=$(jq -c '.number=43 | .baseRefName="main" | .labels=[{"name":"origin:interactive"}]' <<<"$green")
+CLOCK=20000
+pr_obj="$interactive"
+_PMRC_LAST_REVIEW_THREAD_COUNTS=""
+_pmp_record_interactive_owned_verdict owner/repo 43
+if _pmp_negative_verdict_hit owner/repo "$interactive"; then exit 1; fi # no same-evaluation counts
+_PMRC_LAST_REVIEW_THREAD_COUNTS="owner/repo#42:7:7"
+_pmp_record_interactive_owned_verdict owner/repo 43
+if _pmp_negative_verdict_hit owner/repo "$interactive"; then exit 1; fi # another PR's counts
+_PMRC_LAST_REVIEW_THREAD_COUNTS="owner/repo#43:7:7"
+_pmp_record_interactive_owned_verdict owner/repo 43
+before="$evaluations" test_memo_skips=0
+_pmp_evaluate_pr_with_memo owner/repo "$interactive" test_ || true
+[[ "$evaluations" -eq "$before" && "$test_memo_skips" -eq 1 && "$thread_reads" -eq 1 ]]
+for mutation in '.headRefOid="def"' '.labels += [{"name":"origin:worker-takeover"}]' \
+	'.labels += [{"name":"hold-for-review"}]' '.labels=[]' '.updatedAt="later"'; do
+	if _pmp_negative_verdict_hit owner/repo "$(jq -c "$mutation" <<<"$interactive")"; then
+		printf 'FAIL: interactive memo survived mutation: %s\n' "$mutation"
+		exit 1
+	fi
+done
+THREADS_TOTAL=6 THREADS_BOT=6
+if _pmp_negative_verdict_hit owner/repo "$interactive"; then exit 1; fi # thread resolved
+THREADS_TOTAL=7 THREADS_BOT=0
+if _pmp_negative_verdict_hit owner/repo "$interactive"; then exit 1; fi # threads clear
+THREADS_TOTAL=7 THREADS_BOT=7
+_pmp_negative_verdict_hit owner/repo "$interactive"
+reads_before_expiry="$thread_reads"
+CLOCK=21800
+if _pmp_negative_verdict_hit owner/repo "$interactive"; then exit 1; fi # TTL expired
+[[ "$thread_reads" -eq "$reads_before_expiry" ]] # expiry costs no thread read
+CLOCK=20000
+
 # Fail-open GraphQL prefilter: no real GitHub reads in this suite.
 _pmp_apply_merge_api_deadline() { return 0; }
 _gh_with_timeout() {

@@ -224,6 +224,9 @@ _pulse_merge_review_thread_interactive_handover() {
 		return 1
 	fi
 	echo "[pulse-merge] review-thread remediation deferred for PR #${pr_number} in ${repo_slug} — origin:interactive PR still owned by an active or unverified session ${reason} (GH#38291)" >>"$LOGFILE"
+	# GH#40728: memoize the deferral so unchanged passes skip the gate stack.
+	declare -F _pmp_record_interactive_owned_verdict >/dev/null 2>&1 &&
+		_pmp_record_interactive_owned_verdict "$repo_slug" "$pr_number"
 	return 1
 }
 

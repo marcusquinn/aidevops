@@ -841,6 +841,8 @@ _pmrc_snapshot_review_threads_clear() {
 	local total_count="" bot_count="" resolution_required="" reported_cost=""
 	# Retain gemini-code-assist so unresolved historical bot threads stay typed.
 	local bot_re="coderabbitai|gemini-code-assist|augment-code|augmentcode|copilot"
+	# GH#40728: exact unresolved counts for the interactive-owned merge memo.
+	_PMRC_LAST_REVIEW_THREAD_COUNTS=""
 
 	# This fixed query has a documented/calibrated GraphQL cost of one point.
 	# Request the operation-owned cost in the same response and fail closed if
@@ -885,6 +887,7 @@ _pmrc_snapshot_review_threads_clear() {
 	') || return 1
 	IFS=$'\t' read -r total_count bot_count <<<"$counts"
 	[[ "$total_count" =~ ^[0-9]+$ && "$bot_count" =~ ^[0-9]+$ ]] || return 1
+	_PMRC_LAST_REVIEW_THREAD_COUNTS="${repo_slug}#${pr_number}:${total_count}:${bot_count}"
 	if [[ "$bot_count" -gt 0 ]]; then
 		_PULSE_MERGE_PREFLIGHT_BLOCKER_KIND="$PMRC_BLOCKER_REVIEW_BOT_THREADS"
 		aidevops_log_line "[pulse-merge] pre-merge snapshot: PR #${pr_number} in ${repo_slug} has ${bot_count} unresolved review-bot thread(s) — merge blocked until resolved or classified (GH#27137)"
