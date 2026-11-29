@@ -65,6 +65,8 @@ Setup shortcuts -- the dispatcher has already done these for you:
   and pauses your issue. For test stubs or a restricted PATH, create fixtures
   under $AIDEVOPS_TEMP_DIR and set PATH inside a worktree script built from
   variables; run it with a worktree-relative command (bash .agents/...).
+- Never redirect to /dev/null (2>/dev/null) or probe /proc in bash tool
+  commands: policy blocks redirects and the path triggers a permission pause.
 - Do NOT call aidevops-update-check.sh -- it exits immediately for headless workers.
 - Do NOT call session-rename or session-rename_sync_branch -- your session title
   is already set by the dispatcher with the issue marker and issue title first
