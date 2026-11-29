@@ -94,6 +94,9 @@ function applyProtectedChildParams(context, input, output, policy) {
   const creative = context.agentRoutingState?.inheritParentRoute?.has(domainName);
   // Preserve native explicit model/variant pins on creative executors.
   if (creative && context.agentRoutingState?.pinned?.has(domainName)) return true;
+  if (policy?.reason === "named_model" && childModelFrom(context, input) !== policy.routedModel) {
+    throw new Error(`[aidevops] Named model route unavailable: the host did not run ${policy.routedModel}. No automatic substitute is authorized.`);
+  }
   if (policy?.reason?.startsWith("browser_")
     && childModelFrom(context, input) !== policy.routedModel) {
     throw new Error("[aidevops] Browser child model changed; verify state before continuing");
@@ -110,6 +113,7 @@ function applyProtectedChildParams(context, input, output, policy) {
 
 function requestedChildVariant(context, input, policy, effort) {
   if (policy?.browserVariant) return policy.browserVariant;
+  if (policy?.reason === "named_model") return policy.namedVariant || "";
   if (policy?.reason === "specialist_advice") return context.agentRoutingState.specialistAdvisor.variant;
   if (policy?.armRouting) {
     const model = childModelFrom(context, input);
@@ -147,7 +151,10 @@ export async function routeChatParams(context, input, output) {
     const effectiveVariant = floorChildVariant(context, await effectiveChildVariant(
       context, childSession, childModel, requestedVariant, currentVariant,
     ));
-    if (policy) policy.requestedVariant = requestedVariant;
+    if (policy) {
+      policy.requestedVariant = requestedVariant;
+      policy.effectiveVariant = effectiveVariant;
+    }
     // An inherited sub-floor variant is raised even without a routed request.
     const raisedInherited = effectiveVariant && effectiveVariant !== currentVariant ? effectiveVariant : "";
     applyRequestedVariant(output, requestedVariant || raisedInherited, effectiveVariant);

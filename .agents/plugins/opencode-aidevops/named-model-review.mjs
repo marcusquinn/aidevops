@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 Marcus Quinn
+
+// Explicit named-model pin for one bounded, tool-free advisory child (GH#40771).
+// Tier routing picks a model by workload; this lets a parent (or the user via the
+// parent) say "have <provider/model> check this". It is a separate profile, never
+// a rung in the automatic ladder, and it never falls back to another model.
+
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { routingModelIdentity, routingTierForModel, routingUnavailableDetail, routingVariant, selectConnectedRoutingCandidate } from "./model-routing.mjs";
+
+export const NAMED_MODEL_REVIEW = "named-model-review";
+export const NAMED_MODEL_REASON = "named_model";
+
+const KNOWN_VARIANTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
+const REQUIRED_FIELDS = ["model", "objective", "scope", "evidence", "output"];
+
+// Existing user profiles (including disable:true) retain ownership of the name.
+// No model is set here: the plugin applies the validated pin per request.
+export function registerNamedModelReview(config, agentsDir, state) {
+  if (state && state.namedModelReview !== config.agent?.[NAMED_MODEL_REVIEW]) {
+    delete state.namedModelReview;
+  }
+  if (config.agent?.[NAMED_MODEL_REVIEW]) return 0;
+  let prompt;
+  try {
+    prompt = readFileSync(join(agentsDir, "prompts/named-model-review.md"), "utf8").trim();
+  } catch {
+    return 0; // Missing canonical guidance must not create an unbounded reviewer.
+  }
+  if (!prompt) return 0;
+  config.agent ||= {};
+  config.agent[NAMED_MODEL_REVIEW] = {
+    description: "Bounded inference-only review by an explicitly named catalogued model; requires a model field",
+    mode: "subagent",
+    prompt,
+    tools: { "*": false },
+    permission: { "*": "deny" },
+  };
+  if (state) state.namedModelReview = config.agent[NAMED_MODEL_REVIEW];
+  state?.pinned?.add(NAMED_MODEL_REVIEW);
+  return 1;
+}
+
+export function parseNamedModelRequest(text) {
+  let envelope;
+  try {
+    envelope = JSON.parse(String(text).replace(/^\[effort:(simple|standard|thinking)\]\s*/i, ""));
+  } catch {
+    throw new Error("[aidevops] Named model review requires a bounded JSON evidence envelope");
+  }
+  if (!REQUIRED_FIELDS.every((key) => typeof envelope?.[key] === "string" && envelope[key].trim())) {
+    throw new Error(`[aidevops] Named model review requires ${REQUIRED_FIELDS.join(", ")} (optional variant)`);
+  }
+  const model = envelope.model.trim();
+  const separator = model.indexOf("/");
+  if (/\s/.test(model) || separator <= 0 || separator === model.length - 1) {
+    throw new Error("[aidevops] Named model review: model must be provider/model");
+  }
+  const variant = typeof envelope.variant === "string" ? envelope.variant.trim() : "";
+  if (envelope.variant !== undefined && (!variant || !KNOWN_VARIANTS.has(variant))) {
+    throw new Error(`[aidevops] Named model review: variant must be one of ${[...KNOWN_VARIANTS].join(", ")}`);
+  }
+  return { ...envelope, model, variant };
+}
+
+function unavailable(reason) {
+  return new Error(`[aidevops] Named model route unavailable: ${reason}. No automatic substitute is authorized; report this to the user or choose a different model explicitly.`);
+}
+
+/**
+ * Validate the pin against the allowlist, provider catalogue, connection and
+ * credentials, OpenAI auth-type restrictions, local-only policy and live
+ * entitlement/rate-limit state. Throws before any inference; never substitutes.
+ * @returns {Promise<{model: string, variant: string, tier: string}>}
+ */
+export async function resolveNamedModelRoute(context, request) {
+  const { model } = request;
+  const { providerID, modelID } = routingModelIdentity(model);
+  const routing = context.modelRouting;
+  const allowed = routing?.namedModelPins;
+  if (allowed && !allowed.includes(model)) {
+    throw unavailable(`${model} is not in the routing table's named_model_pins.allowed list`);
+  }
+  const providerState = await context.resolveProviderState();
+  if (!providerState) throw unavailable(`unable to read provider state for ${model}`);
+  const provider = (Array.isArray(providerState.all) ? providerState.all : []).find((entry) => entry?.id === providerID);
+  const models = provider?.models && typeof provider.models === "object" ? provider.models : {};
+  const catalogued = Object.entries(models).some(([key, value]) => key === modelID || value?.id === modelID);
+  if (!provider || !catalogued) throw unavailable(`${model} is not in the provider catalogue`);
+  if (!(Array.isArray(providerState.connected) && providerState.connected.includes(providerID))) {
+    throw unavailable(`provider '${providerID}' is not connected`);
+  }
+  const probe = { chatgptOAuthUnsupported: routing?.chatgptOAuthUnsupported || [], tiers: { thinking: { models: [model] } } };
+  const availability = context.resolveAvailability?.() || {};
+  if (!selectConnectedRoutingCandidate(probe, "thinking", providerState, undefined, availability)) {
+    const detail = routingUnavailableDetail(probe, "thinking", availability).replace(/^: requested=\S+ /, "; ");
+    throw unavailable(`${model} is not usable for the connected account, auth type, locality policy or rate-limit state${detail}`);
+  }
+  const tier = routingTierForModel(routing, model);
+  const variant = request.variant || (tier ? routingVariant(routing, tier, model) : "");
+  return { model, variant, tier };
+}
+
+export async function routeNamedModelMessage(context, output) {
+  const message = output.message;
+  const request = parseNamedModelRequest(context.messageText(output.parts));
+  const route = await resolveNamedModelRoute(context, request);
+  message.model = routingModelIdentity(route.model);
+  // Never leak the parent's effort name onto another model (effort is not comparable).
+  message.variant = route.variant || undefined;
+  context.policies.set(message.sessionID, {
+    effort: route.tier || "thinking", reason: NAMED_MODEL_REASON, pinned: true, attempt: 1,
+    createdAt: Date.now(), routedModel: route.model, namedVariant: route.variant,
+  });
+}
+
+/** Result metadata so the parent can report exactly who reviewed. */
+export function namedModelMetadata(policy) {
+  if (policy?.reason !== NAMED_MODEL_REASON) return null;
+  return { model: policy.routedModel, variant: policy.effectiveVariant ?? policy.namedVariant ?? "" };
+}

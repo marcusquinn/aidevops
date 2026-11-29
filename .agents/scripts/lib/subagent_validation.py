@@ -18,7 +18,12 @@ from discovery_utils import parse_frontmatter
 BUILTIN_SUBAGENTS = {"general", "explore"}
 # Bounded roles supplied by the OpenCode plugin, not standalone prompt copies.
 # Other runtimes retain their existing research-only fallback.
-PLUGIN_SUBAGENTS = {"domain-focused", "domain-light", "specialist-advisor"}
+PLUGIN_SUBAGENTS = {
+    "domain-focused",
+    "domain-light",
+    "named-model-review",
+    "specialist-advisor",
+}
 # MCP activation agents the OpenCode plugin registers under a name that differs
 # from their source file stem (mcp-registry.mjs `activationAgent`; e.g.
 # ios-simulator is built from tools/mobile/ios-simulator-mcp.md) (GH#38389).

@@ -11,6 +11,7 @@ import {
 } from "./model-routing.mjs";
 import { loadDelegatedDomainKnowledge } from "./agent-loader.mjs";
 import { SPECIALIST_ADVISOR, validateSpecialistRequest } from "./specialist-advisor.mjs";
+import { NAMED_MODEL_REVIEW, routeNamedModelMessage } from "./named-model-review.mjs";
 import { loadChildSessionWithParent, routeCreativeMessage } from "./subagent-parent-routing.mjs";
 import { BROWSER_AGENT, routeBrowserDelegate } from "./browser-delegate-routing.mjs";
 import { routeChatParams } from "./subagent-effort-params.mjs";
@@ -142,6 +143,10 @@ async function routeChatMessage(context, output) {
 
   const text = context.messageText(output.parts);
   const agentName = String(message.agent ?? message.mode ?? "");
+  if (agentName === NAMED_MODEL_REVIEW && context.agentRoutingState?.namedModelReview) {
+    await routeNamedModelMessage(context, output);
+    return;
+  }
   const domainRegistry = context.agentRoutingState?.domainDelegation;
   if (domainRegistry?.profiles?.has(agentName)) {
     await routeDomainMessage(context, output, domainRegistry, agentName);

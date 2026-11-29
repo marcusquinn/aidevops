@@ -36,6 +36,15 @@ function normalizeTierConfig(value) {
   return { models, reasoning };
 }
 
+// Optional `named_model_pins.allowed`: absent/invalid means catalogue-wide pinning
+// (still bound by provider auth, auth-type and local-only checks); an array,
+// even an empty one, restricts parents to exactly those provider/model ids.
+export function normalizeNamedModelPins(value) {
+  if (!Array.isArray(value?.allowed)) return null;
+  return [...new Set(value.allowed.filter((model) => typeof model === "string"
+    && model.indexOf("/") > 0 && model.indexOf("/") < model.length - 1))];
+}
+
 export function normalizeModelRouting(value = {}) {
   const configuredOrder = Array.isArray(value?.escalation_order)
     ? value.escalation_order.filter((tier) => DEFAULT_ESCALATION_ORDER.includes(tier))
@@ -56,6 +65,7 @@ export function normalizeModelRouting(value = {}) {
       ? value.chatgpt_oauth_restrictions.openai_unsupported : []).filter((model) => typeof model === "string"),
     specialistAdvisor: normalizeSpecialistAdvisor(value.specialist_advisor),
     interactiveDefault: normalizeInteractiveDefault(value.interactive_default),
+    namedModelPins: normalizeNamedModelPins(value.named_model_pins),
     minimumReasoning: reasoningFloor(value?.settings?.minimum_reasoning),
     compactionReasoning: compactionReasoning(value?.settings?.compaction_reasoning),
   };
@@ -91,6 +101,9 @@ export function mergeModelRouting(base, override = {}) {
   merged.specialistAdvisor = Object.hasOwn(override, "specialist_advisor")
     ? normalizeSpecialistAdvisor(override.specialist_advisor)
     : base?.specialistAdvisor || null;
+  merged.namedModelPins = Object.hasOwn(override, "named_model_pins")
+    ? normalizeNamedModelPins(override.named_model_pins)
+    : base?.namedModelPins ?? null;
   for (const tier of DEFAULT_ESCALATION_ORDER) {
     merged.tiers[tier] = mergeTier(base?.tiers?.[tier], override?.tiers?.[tier]);
   }
