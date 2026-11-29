@@ -317,7 +317,7 @@ _tbr_dependency_unresolved() {
 	if [[ -n "$diag_file" ]]; then
 		LOGFILE="$diag_file" is_blocked_by_unresolved "$body" "$repo" "$issue" || rc=$?
 		if [[ "$rc" -eq 0 ]]; then
-			signal=$(grep -m1 'is_blocked_by_unresolved:' "$diag_file" | sed -E 's/^.*is_blocked_by_unresolved: #[0-9]+ //' | tr -c '[:alnum:]_=#:. ()-' ' ' | tr -s ' ' | cut -c1-200) || signal=""
+			signal=$(grep 'is_blocked_by_unresolved:' "$diag_file" | tail -n1 | sed -E 's/^.*is_blocked_by_unresolved: #[0-9]+ //' | tr -c '[:alnum:]_=#:. ()-' ' ' | tr -s ' ' | cut -c1-200) || signal=""
 		fi
 		if [[ -n "$real_log" ]]; then
 			cat "$diag_file" >>"$real_log" || true
