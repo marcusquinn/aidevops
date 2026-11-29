@@ -167,6 +167,14 @@ defers. Terminal writes compete in continuation's distributed claim consensus, r
 Closing first persists the branch/head salvage pointer on the issue; a failed pointer post leaves the draft open for retry. A failed final audit post reports `STALLED_CHECKPOINT_TERMINAL_RECORD_FAILED`, not success; the pointer is already durable.
 Signals: `terminal_action=<ready_for_merge|closed>`, `terminal_deferred=<reason>`.
 
+**Attention-only drafts (GH#40725).** Drafts whose release only ever gets an attention record
+(non-stall reasons such as `permission_required`, and `blocked` releases with no attempt to bind or
+whose approval template refuses) used to hold their issue forever, because the terminal action was
+reachable only from `dispatch-stalled`. Once the attention record for the current release is older
+than `AIDEVOPS_PCC_TERMINAL_ACTION_SECONDS`, `_pcc_attention_terminal_action` runs the same guarded
+terminal action with cause `attention_only`. Capability releases and blocked releases with a working
+approval template keep their existing routes.
+
 **Landable paused heads land at once (GH#38651).** Where `dispatch-stalled` would pause a head
 (two stalls with no higher tier, or the fuse), a draft that is already landable (the land
 criteria above) is marked ready immediately with cause `paused_landable`, without waiting for
