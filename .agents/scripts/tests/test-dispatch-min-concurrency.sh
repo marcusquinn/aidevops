@@ -1186,6 +1186,151 @@ EOF
 	return 0
 }
 
+# GH#40765: write a fake headless helper for the model_unavailable canary
+# tests. Canary call N (1-based) behaves per the comma-separated outcome list:
+# "reject" records a fresh model_unavailable failure and exits 1, "none" exits
+# 75 (no selectable model), "pass" exits 0, "stale" exits 1 without writing a
+# fresh failure. `select` prints the fallback model. Calls are counted in
+# ${fake_helper}.calls.
+write_model_unavailable_fake_helper() {
+	local fake_helper="$1" outcomes="$2" state_dir="$3"
+	printf '0\n' >"${fake_helper}.calls"
+	cat >"$fake_helper" <<EOF
+#!/usr/bin/env bash
+case "\$1" in
+select) printf 'openai/fallback-model'; exit 0 ;;
+canary) ;;
+*) exit 0 ;;
+esac
+calls=\$(<"${fake_helper}.calls")
+calls=\$((calls + 1))
+printf '%s\n' "\$calls" >"${fake_helper}.calls"
+IFS=',' read -r -a outcomes <<<"${outcomes}"
+outcome="\${outcomes[\$((calls - 1))]:-\${outcomes[\${#outcomes[@]} - 1]}}"
+case "\$outcome" in
+reject)
+	mkdir -p "${state_dir}"
+	date +%s >"${state_dir}/canary-last-fail"
+	printf 'model_unavailable\n' >"${state_dir}/canary-last-fail.reason"
+	exit 1
+	;;
+stale) exit 1 ;;
+none)
+	printf '[WARNING] tier_selection_unavailable tier=standard reasons=openai/sol=model_backoff\n' >&2
+	exit 75
+	;;
+esac
+exit 0
+EOF
+	chmod +x "$fake_helper"
+	return 0
+}
+
+test_model_unavailable_canary_without_fallback_skips_before_claim() {
+	local name="canary: model_unavailable with no same-tier fallback skips before claim under floor"
+	local fake_helper="${TEST_ROOT}/fake-mu-none.sh" worker_log="${TEST_ROOT}/worker-mu-none.log"
+	local state_dir="${HOME}/.aidevops/.agent-workspace/headless-runtime" failures="" calls=""
+	write_model_unavailable_fake_helper "$fake_helper" "reject,none" "$state_dir"
+	write_recent_ledger_evidence "in-flight"
+	HEADLESS_RUNTIME_HELPER="$fake_helper"
+	AIDEVOPS_HEADLESS_RUNTIME_DIR="$state_dir"
+	TEST_ACTIVE_WORKERS=2
+	AIDEVOPS_MIN_WORKER_CONCURRENCY=6
+	rm -rf "${state_dir}/tier-unavailable"
+	_DLW_CANARY_SOFT_BYPASS_REASON="stale"
+	_dlw_canary_preflight 301 "o/r" "$worker_log" "standard" "openai/sol" && failures+=" preflight_passed"
+	calls=$(<"${fake_helper}.calls")
+	[[ "$calls" == "2" ]] || failures+=" calls=${calls}"
+	[[ -z "${_DLW_CANARY_SOFT_BYPASS_REASON:-}" ]] || failures+=" soft_bypass=${_DLW_CANARY_SOFT_BYPASS_REASON}"
+	[[ -f "${state_dir}/tier-unavailable/standard" ]] || failures+=" no_tier_marker"
+	print_result "$name" "$([[ -z "$failures" ]] && printf 0 || printf 1)" "$failures"
+	return 0
+}
+
+test_model_unavailable_canary_uses_same_tier_fallback() {
+	local name="canary: model_unavailable falls back to a selectable same-tier model"
+	local fake_helper="${TEST_ROOT}/fake-mu-fallback.sh" worker_log="${TEST_ROOT}/worker-mu-fallback.log"
+	local state_dir="${HOME}/.aidevops/.agent-workspace/headless-runtime" failures="" calls=""
+	write_model_unavailable_fake_helper "$fake_helper" "reject,pass" "$state_dir"
+	HEADLESS_RUNTIME_HELPER="$fake_helper"
+	AIDEVOPS_HEADLESS_RUNTIME_DIR="$state_dir"
+	TEST_ACTIVE_WORKERS=2
+	AIDEVOPS_MIN_WORKER_CONCURRENCY=6
+	_DLW_AB_ROUTING_TABLE=""
+	_DLW_SELECTED_MODEL="openai/sol"
+	_DLW_CANARY_SOFT_BYPASS_REASON=""
+	_dlw_canary_preflight 302 "o/r" "$worker_log" "standard" "openai/sol" || failures+=" preflight_failed"
+	calls=$(<"${fake_helper}.calls")
+	[[ "$calls" == "2" ]] || failures+=" calls=${calls}"
+	[[ "$_DLW_SELECTED_MODEL" == "openai/fallback-model" ]] || failures+=" selected=${_DLW_SELECTED_MODEL}"
+	[[ -z "${_DLW_CANARY_SOFT_BYPASS_REASON:-}" ]] || failures+=" soft_bypass=${_DLW_CANARY_SOFT_BYPASS_REASON}"
+	print_result "$name" "$([[ -z "$failures" ]] && printf 0 || printf 1)" "$failures"
+	return 0
+}
+
+test_model_unavailable_canary_retries_are_bounded_and_never_bypass() {
+	local name="canary: persistent model_unavailable is bounded and never soft-bypassed"
+	local fake_helper="${TEST_ROOT}/fake-mu-persistent.sh" worker_log="${TEST_ROOT}/worker-mu-persistent.log"
+	local state_dir="${HOME}/.aidevops/.agent-workspace/headless-runtime" failures="" calls=""
+	write_model_unavailable_fake_helper "$fake_helper" "reject" "$state_dir"
+	write_recent_ledger_evidence "in-flight"
+	HEADLESS_RUNTIME_HELPER="$fake_helper"
+	AIDEVOPS_HEADLESS_RUNTIME_DIR="$state_dir"
+	TEST_ACTIVE_WORKERS=2
+	AIDEVOPS_MIN_WORKER_CONCURRENCY=6
+	_DLW_CANARY_SOFT_BYPASS_REASON=""
+	PULSE_CANARY_MODEL_FALLBACK_ATTEMPTS=2 _dlw_canary_preflight 303 "o/r" "$worker_log" "standard" "" && failures+=" preflight_passed"
+	calls=$(<"${fake_helper}.calls")
+	[[ "$calls" == "3" ]] || failures+=" calls=${calls}"
+	[[ -z "${_DLW_CANARY_SOFT_BYPASS_REASON:-}" ]] || failures+=" soft_bypass=${_DLW_CANARY_SOFT_BYPASS_REASON}"
+	grep -q 'Skipping #303 in o/r — canary model_unavailable' "$LOGFILE" || failures+=" no_skip_log"
+	print_result "$name" "$([[ -z "$failures" ]] && printf 0 || printf 1)" "$failures"
+	return 0
+}
+
+test_stale_model_unavailable_reason_is_not_retried_or_bypassed() {
+	local name="canary: stale model_unavailable reason triggers neither fallback nor bypass"
+	local fake_helper="${TEST_ROOT}/fake-mu-stale.sh" worker_log="${TEST_ROOT}/worker-mu-stale.log"
+	local state_dir="${HOME}/.aidevops/.agent-workspace/headless-runtime" failures="" calls=""
+	write_model_unavailable_fake_helper "$fake_helper" "stale" "$state_dir"
+	mkdir -p "$state_dir"
+	printf '%s\n' "$(($(date +%s) - 600))" >"${state_dir}/canary-last-fail"
+	printf 'model_unavailable\n' >"${state_dir}/canary-last-fail.reason"
+	write_recent_ledger_evidence "in-flight"
+	HEADLESS_RUNTIME_HELPER="$fake_helper"
+	AIDEVOPS_HEADLESS_RUNTIME_DIR="$state_dir"
+	TEST_ACTIVE_WORKERS=2
+	AIDEVOPS_MIN_WORKER_CONCURRENCY=6
+	_DLW_CANARY_SOFT_BYPASS_REASON=""
+	_dlw_canary_preflight 304 "o/r" "$worker_log" "standard" "" && failures+=" preflight_passed"
+	calls=$(<"${fake_helper}.calls")
+	[[ "$calls" == "1" ]] || failures+=" calls=${calls}"
+	[[ -z "${_DLW_CANARY_SOFT_BYPASS_REASON:-}" ]] || failures+=" soft_bypass=${_DLW_CANARY_SOFT_BYPASS_REASON}"
+	print_result "$name" "$([[ -z "$failures" ]] && printf 0 || printf 1)" "$failures"
+	return 0
+}
+
+test_canary_negative_cache_ignores_model_unavailable() {
+	# GH#40765: the shared fail-fast cache must not fail the canary of the
+	# fallback model after a model-scoped rejection of another model.
+	local name="canary: negative cache is not active for model_unavailable, still for timeout"
+	local canary_lib="${SCRIPT_DIR}/headless-runtime-canary.sh" cache_dir="${TEST_ROOT}/neg-cache" failures=""
+	mkdir -p "$cache_dir"
+	date +%s >"${cache_dir}/fail"
+	printf 'model_unavailable\n' >"${cache_dir}/fail.reason"
+	# shellcheck disable=SC2016  # Single quotes: the subshell expands $1/$2.
+	bash -c 'print_warning() { :; }; CANARY_NEGATIVE_TTL_SECONDS=600; CANARY_CONFIG_ERROR_TTL_SECONDS=600
+		source "$1"; _canary_negative_cache_is_active "$2" "$3"' \
+		bash "$canary_lib" "${cache_dir}/fail" "${cache_dir}/fail.reason" && failures+=" model_unavailable_active"
+	printf 'timeout\n' >"${cache_dir}/fail.reason"
+	# shellcheck disable=SC2016  # Single quotes: the subshell expands $1/$2.
+	bash -c 'print_warning() { :; }; CANARY_NEGATIVE_TTL_SECONDS=600; CANARY_CONFIG_ERROR_TTL_SECONDS=600
+		source "$1"; _canary_negative_cache_is_active "$2" "$3"' \
+		bash "$canary_lib" "${cache_dir}/fail" "${cache_dir}/fail.reason" || failures+=" timeout_inactive"
+	print_result "$name" "$([[ -z "$failures" ]] && printf 0 || printf 1)" "$failures"
+	return 0
+}
+
 test_soft_canary_bypass_reason_propagates_to_worker_env() {
 	local -a worker_cmd=(env)
 	_DLW_CANARY_SOFT_BYPASS_REASON="inconclusive"
@@ -1348,6 +1493,11 @@ for test_name in \
 	test_soft_canary_failure_bypasses_under_minimum_floor_without_recent_evidence \
 	test_no_selectable_model_canary_stays_hard_under_minimum_floor \
 	test_tier_unavailable_marker_defers_reachable_same_tier_candidates \
+	test_model_unavailable_canary_without_fallback_skips_before_claim \
+	test_model_unavailable_canary_uses_same_tier_fallback \
+	test_model_unavailable_canary_retries_are_bounded_and_never_bypass \
+	test_stale_model_unavailable_reason_is_not_retried_or_bypassed \
+	test_canary_negative_cache_ignores_model_unavailable \
 	test_soft_canary_bypass_reason_propagates_to_worker_env \
 	test_class_cap_value_arithmetic \
 	test_class_cap_limits_class_to_half_of_target \
