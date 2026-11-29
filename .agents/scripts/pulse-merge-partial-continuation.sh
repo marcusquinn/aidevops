@@ -301,13 +301,14 @@ _pmpc_release_owner_from_comments() {
 # dispatch claim, and the merge is older than PULSE_PARTIAL_MERGED_GRACE_SECONDS
 # (default 900), so a worker still finishing post-merge steps keeps its claim.
 # Any later claim, ownership-lost release or other event keeps the owner live.
-# Args: $1=repo slug, $2=merged PR number, $3=PR author, $4=comments JSON
+# Args: $1=repo slug, $2=merged PR number, $3=PR author, $4=comments JSON,
+#       $5=issue being released (must equal the branch's gh<N> suffix)
 # Stdout: PR author (return 0); "recheck=<epoch>" when only the merge grace
 #         is outstanding (return 1)
 # Returns: 0 when the merged PR counts as the release, 1 otherwise
 #######################################
 _pmpc_merged_lease_release_owner() {
-	local repo_slug="$1" pr_number="$2" pr_author="$3" comments_json="$4"
+	local repo_slug="$1" pr_number="$2" pr_author="$3" comments_json="$4" target_issue="$5"
 	local grace="${PULSE_PARTIAL_MERGED_GRACE_SECONDS:-900}" now_epoch="" pr_json="" fields=""
 	local merged_epoch="" head_ref="" lease_ok="" stamp="" branch_iso=""
 	[[ "$grace" =~ ^[0-9]+$ ]] || grace=900
@@ -322,7 +323,10 @@ _pmpc_merged_lease_release_owner() {
 	' 2>/dev/null) || return 1
 	IFS=$'\t' read -r merged_epoch head_ref <<<"$fields"
 	[[ "$merged_epoch" =~ ^[0-9]+$ ]] || return 1
-	[[ "$head_ref" =~ ^feature/auto-([0-9]{8})-([0-9]{6})-gh[0-9]+(-s[0-9]+)?$ ]] || return 1
+	[[ "$head_ref" =~ ^feature/auto-([0-9]{8})-([0-9]{6})-gh([0-9]+)(-s[0-9]+)?$ ]] || return 1
+	# The branch's issue must be the issue being released, not a sibling the
+	# same runner also claimed within the claim window.
+	[[ "${BASH_REMATCH[3]}" == "$target_issue" ]] || return 1
 	stamp="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
 	branch_iso="${stamp:0:4}-${stamp:4:2}-${stamp:6:2}T${stamp:8:2}:${stamp:10:2}:${stamp:12:2}Z"
 	# The newest same-author claim must be the one that created the merged
@@ -693,7 +697,7 @@ _pm_restore_partial_continuation() {
 		local lease_recheck="${runner_login#recheck=}" merged_login=""
 		[[ "$runner_login" == recheck=* ]] || lease_recheck=""
 		if [[ -n "$lease_recheck" ]]; then
-			merged_login=$(_pmpc_merged_lease_release_owner "$repo_slug" "$pr_number" "$pr_author" "$comments_json") || true
+			merged_login=$(_pmpc_merged_lease_release_owner "$repo_slug" "$pr_number" "$pr_author" "$comments_json" "$target") || true
 			if [[ "$merged_login" == recheck=* ]]; then
 				[[ "${merged_login#recheck=}" -ge "$lease_recheck" ]] || lease_recheck="${merged_login#recheck=}"
 				merged_login=""
