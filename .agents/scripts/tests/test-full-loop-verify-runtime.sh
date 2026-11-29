@@ -370,6 +370,14 @@ check "merge refuses a Verification line with no level (GH#39918)" $?
 run_verify 7 --testing "$EVIDENCE"
 [[ "$VR_RC" -eq 0 && "$(body_level)" == "runtime-verified" && "$(body_evidence)" == "$FINAL_EVIDENCE" ]] && grep -q '^edit-body' "$WRITES"
 check "a Verification line with no level and nested bullets is rewritten (GH#39918)" $?
+reset_fixture; FAKE_LABELS=""
+FAKE_BODY=$(printf '%s' "$PENDING_BODY" | sed 's/^- \*\*Verification:\*\* runtime-pending — /- **Verification:** runtime-pending: /')
+cond_rc=1
+[[ "$(body_level)" == "runtime-pending" ]] && cond_rc=0
+check "a colon-separated runtime-pending line parses its level (GH#40736)" "$cond_rc"
+run_verify 7 --testing "$EVIDENCE"
+[[ "$VR_RC" -eq 0 && "$(body_level)" == "runtime-verified" && "$(body_evidence)" == "$FINAL_EVIDENCE" ]] && grep -q '^edit-body' "$WRITES"
+check "a colon-separated runtime-pending line is rewritten (GH#40736)" $?
 
 # --- Dry run, idempotent rerun, head races ---
 reset_fixture

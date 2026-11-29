@@ -620,7 +620,10 @@ text = re.split(r"^(?:Resolves|Fixes|Closes|For|Ref) #\d+\b|^<!-- aidevops:", te
 risk = re.search(r"^- \*\*Risk level:\*\*[ \t]+(.+)$", text, re.M)
 # Any "- **" bullet ends the evidence: a hand-added "- **Notes:**" must not
 # pass as evidence. _build_pr_body renders bold bullets inside evidence plainly.
-verification = re.search(r"^- \*\*Verification:\*\*[ \t]+([\w-]+)[ \t]+—[ \t]*(.*?)(?=^- \*\*|\Z)", text, re.M | re.S)
+# GH#40736: the level is one of the known names, then an em dash, colon, or a
+# whitespace-preceded "-"/"--" (so "self-assessed-x" is not a level). Keep this
+# separator rule identical to _verify_runtime_rewrite_body.
+verification = re.search(r"^- \*\*Verification:\*\*[ \t]+((?i:runtime-verified|runtime-pending|self-assessed))(?:[ \t]*[—:]|[ \t]+--?(?!-))[ \t]*(.*?)(?=^- \*\*|\Z)", text, re.M | re.S)
 print(json.dumps({"present": bool(section), "sections": sections,
                   "risk": risk[1].strip() if risk else "",
                   "level": verification[1] if verification else "",
