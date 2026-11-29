@@ -2585,7 +2585,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19437 fix(backups): rank Backblaze upload churn and stop trusting Apple-exclusion inheritance #bug ref:GH#40699 pr:#40702 completed:2026-11-29
 
-- [ ] t19438 feat(diagnostics): system-wide resource hotspot report with session mapping #auto-dispatch #feat ref:GH#40703
+- [x] t19438 feat(diagnostics): system-wide resource hotspot report with session mapping #auto-dispatch #feat ref:GH#40703 pr:#40709 completed:2026-11-29
 
 - [x] t19439 fix(setup): stop agents-backups snapshots dominating Backblaze uploads #auto-dispatch #bug ref:GH#40704 pr:#40705 completed:2026-11-29
 
