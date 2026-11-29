@@ -270,17 +270,22 @@ _classify_commit_to_category() {
 # Arguments: text. Output: escaped text.
 _escape_changelog_html() {
 	local text="$1"
+	# Backtick runs of equal length delimit code spans (CommonMark); their
+	# contents are copied verbatim. "_" is escaped unless it sits between two
+	# alphanumerics (snake_case) or directly before "<" (TOKEN_<NAME>).
 	printf '%s\n' "$text" | awk 'BEGIN{bs=sprintf("%c",92)}
-{n=split($0,p,"`");o="";
-for(i=1;i<=n;i++){s=p[i];
-if(i%2==1){r="";L=length(s);
-for(k=1;k<=L;k++){c=substr(s,k,1);
-if(c=="<"||c=="*"){r=r bs c}
-else if(c=="_"){pv=(k>1)?substr(s,k-1,1):" ";nx=(k<L)?substr(s,k+1,1):" ";
-if((pv ~ /[ (]/ && nx ~ /[A-Za-z0-9]/) || (pv ~ /[A-Za-z0-9]/ && nx ~ /[ ).,;:!?]/)){r=r bs c}else{r=r c}}
-else{r=r c}}
-s=r}
-o=o s;if(i<n)o=o "`"}
+function runlen(s,i,  m){m=0;while(substr(s,i+m,1)=="`")m++;return m}
+{s=$0;L=length(s);o="";i=1
+while(i<=L){c=substr(s,i,1)
+if(c=="`"){n=runlen(s,i);j=i+n;f=0
+while(j<=L){if(substr(s,j,1)=="`"){m=runlen(s,j);if(m==n){f=1;break};j+=m}else j++}
+if(f){o=o substr(s,i,j+n-i);i=j+n}else{o=o substr(s,i,n);i+=n}
+continue}
+if(c=="<"||c=="*"){o=o bs c}
+else if(c=="_"){pv=(i>1)?substr(s,i-1,1):" ";nx=(i<L)?substr(s,i+1,1):" "
+if((pv ~ /[A-Za-z0-9]/ && nx ~ /[A-Za-z0-9]/)||nx=="<"){o=o c}else{o=o bs c}}
+else{o=o c}
+i++}
 print o}'
 	return 0
 }
