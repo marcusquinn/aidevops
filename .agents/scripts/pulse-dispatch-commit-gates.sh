@@ -480,7 +480,8 @@ _has_committed_to_main_cache_label() {
 #
 # Consolidated source issues are archival records and must not be dispatched
 # again. Consolidated successor specs are dispatchable only when they carry
-# both the explicit auto-dispatch handoff and the canonical body marker.
+# both the explicit auto-dispatch handoff and the canonical body marker
+# (or the leading session_cap_split recovery-policy marker, GH#40710).
 # Review/CI feedback specs remain dispatchable through their source labels.
 #
 # Shared by dispatch_with_dedup and the pre-ranking candidate filter
@@ -501,7 +502,12 @@ _has_consolidated_label() {
 		(.labels | map(.name? // .)) as $labels
 		| (
 			(($labels | index($auto_dispatch_label)) != null)
-			and ((.body // "") | test("(^|\\n)_Supersedes #[0-9]+ (—|-) this issue is the consolidated spec\\._(\\n|$)"))
+			and (
+				((.body // "") | test("(^|\\n)_Supersedes #[0-9]+ (—|-) this issue is the consolidated spec\\._(\\n|$)"))
+				# GH#40710: a session_cap_split continuation is an open work item whose
+				# parent stays open; the recovery-policy path writes this marker first.
+				or ((.body // "") | test("^\\s*<!-- aidevops:recovery-policy:session_cap_split:[0-9]+ -->"))
+			)
 		) as $dispatchable_spec
 		| (($labels | index("consolidated")) != null)
 		and (($labels | index("quality-debt")) == null)
