@@ -90,6 +90,8 @@ Do NOT use `--hotfix` for:
 
 A deploy (release, `setup.sh`, hotfix) updates `~/.aidevops/agents`, but a running OpenCode session keeps the runtime bundle it launched with, so it keeps running old scripts (for example `memory-helper.sh`). The plugin compares the launch-time `~/.aidevops/agents/VERSION` with the current file (cached, at most every 5 minutes, on tool calls) and shows one toast per session when a newer version is deployed. Restart OpenCode to pick up the fix. Helper: `.agents/plugins/opencode-aidevops/deployed-version.mjs`.
 
+OpenCode 1 and 2 register a process lease (`runtime-bundle-lease.mjs`) when they load the plugin from a managed runtime bundle. Updates retain leased bundles, including under count or size pressure. The lease is removed when the process exits; cleanup also reclaims leases of exited processes. Restart the shared OpenCode 2 service at a safe pause to pick up a new plugin; a new conversation alone does not restart it.
+
 ## Verification
 
 ```bash

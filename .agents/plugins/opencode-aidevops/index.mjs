@@ -23,8 +23,8 @@
 //   - google-proxy.mjs    — Google auth-translating proxy
 // ---------------------------------------------------------------------------
 
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
-import { basename, dirname, join, resolve } from "path";
+import { existsSync, readFileSync, realpathSync } from "fs";
+import { dirname, join, resolve } from "path";
 import { homedir } from "os";
 import { fileURLToPath } from "url";
 import { execSync } from "child_process";
@@ -130,6 +130,7 @@ import { startGoogleProxy, ensureGoogleProxyServer } from "./google-proxy.mjs";
 import { startClaudeProxy } from "./claude-proxy.mjs";
 import { isAcpServer, isHeadless } from "./proxy-lifecycle.mjs";
 import { pluginHealthProbeRequested, recordPluginHealthStage } from "./plugin-health.mjs";
+import { retainPluginBundle } from "./runtime-bundle-lease.mjs";
 import { annotateTurnTimesSafely } from "./turn-time-annotation.mjs";
 
 // Preserve the runtime-native fetch before any plugin factory installs the
@@ -166,29 +167,7 @@ recordPluginHealthStage("imported");
 
 // Keep the immutable bundle backing this process until OpenCode exits. Setup
 // also applies an age floor for sessions started before lease support existed.
-const RUNTIME_BUNDLE_LEASE = (() => {
-  if (CONVERSATION_ENVIRONMENT) return "";
-  const bundleDir = dirname(AGENTS_DIR);
-  if (basename(dirname(bundleDir)) !== "runtime-bundles") return "";
-  const lease = join(dirname(bundleDir), ".leases", basename(bundleDir), String(process.pid));
-  try {
-    mkdirSync(dirname(lease), { recursive: true });
-    writeFileSync(lease, `${AGENTS_DIR}\n`, { mode: 0o600 });
-    return lease;
-  } catch {
-    return "";
-  }
-})();
-
-if (RUNTIME_BUNDLE_LEASE) {
-  process.once("exit", () => {
-    try {
-      rmSync(RUNTIME_BUNDLE_LEASE, { force: true });
-    } catch {
-      // Dead-process lease cleanup is also performed by setup.
-    }
-  });
-}
+if (!CONVERSATION_ENVIRONMENT) retainPluginBundle(AGENTS_DIR, { warn: () => {} });
 
 // ---------------------------------------------------------------------------
 // Utility helpers

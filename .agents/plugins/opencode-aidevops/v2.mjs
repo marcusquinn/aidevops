@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { retainPluginBundle } from "./runtime-bundle-lease.mjs";
 
 import { BoundedInteractiveOperationManager } from "./bounded-interactive-operation.mjs";
 import { createOutputSandboxReader, createOutputSandboxRecorder } from "./bounded-operation-output.mjs";
@@ -345,6 +346,7 @@ export async function setupAidevopsV2(ctx) {
     debug: process.env.AIDEVOPS_PLUGIN_DEBUG === "1",
   });
   recordPluginHealthStage("imported", { runtime: "v2" });
+  retainPluginBundle(MODULE_AGENTS_DIR);
   const releaseObservability = observabilityRelease(initObservability({
     aidevopsVersion: currentAidevopsVersion(),
     runtimeVersion: hostRuntimeVersion(ctx),
