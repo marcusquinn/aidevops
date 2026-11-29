@@ -237,7 +237,7 @@ _dps_supersession_reason() {
 		return 1
 	fi
 
-	local result classification rationale
+	local result="" classification="" rationale=""
 	result=$(_psh_classify_json "$pr_obj" "$repo_path" 1 2>/dev/null) || return 1
 	classification=$(printf '%s' "$result" | jq -r '.classification // empty' 2>/dev/null) || classification=""
 	rationale=$(printf '%s' "$result" | jq -r '.rationale // empty' 2>/dev/null) || rationale=""
@@ -307,7 +307,7 @@ _dps_state_record_action() {
 # Return 0 if the PR was actioned recently enough that we should skip it.
 _dps_recently_actioned() {
 	local key="$1"
-	local now last elapsed
+	local now="" last="" elapsed=""
 	now=$(_dps_now_epoch)
 	last=$(_dps_state_last_action_epoch "$key")
 	[[ "$last" -eq 0 ]] && return 1
@@ -589,14 +589,14 @@ _dps_consider_rebase() {
 
 	# Detect the default branch dynamically to avoid `fatal: ambiguous argument
 	# 'origin/main'` on repos that use master, develop, or have no fetched HEAD.
-	local default_branch base_ref
+	local default_branch="" base_ref=""
 	if ! default_branch=$(_dps_get_default_branch "$repo_path"); then
 		_dps_log "Consider-rebase: skipping ${repo_path} — no origin/HEAD set (run 'git remote set-head origin --auto')"
 		return 0
 	fi
 	base_ref="origin/${default_branch}"
 
-	local conflicts non_planning
+	local conflicts="" non_planning=""
 	conflicts=$(_dps_conflicting_files "$repo_path" "$head_ref" "$base_ref" 2>/dev/null) || conflicts=""
 	[[ -n "$conflicts" ]] || return 0
 
@@ -687,7 +687,7 @@ _dps_latest_hold_scope() {
 	local repo_slug="$1"
 	local pr_number="$2"
 	local re='\A<!-- ops:start[^\n]*-->\n<!-- aidevops:hold-scope scopes=(?<s>[a-z,-]+) -->(\n|\z)'
-	local events comments applied_at markers association login scopes authority_rc
+	local events="" comments="" applied_at="" markers="" association="" login="" scopes="" authority_rc=""
 	events=$(gh api "repos/${repo_slug}/issues/${pr_number}/events" --paginate 2>/dev/null) || return 2
 	applied_at=$(printf '%s' "$events" | jq -rs --arg l "$_DPS_HOLD_LABEL" '
 		[flatten[] | select(type == "object" and .event == "labeled" and (.label.name // "") == $l)
@@ -773,7 +773,7 @@ _dirty_pr_classify() {
 	local repo_path="$3"
 	local self_login="$4"
 
-	local pr_number mss created updated author head_ref body skip_reason
+	local pr_number="" mss="" created="" updated="" author="" head_ref="" body="" skip_reason=""
 	pr_number=$(printf '%s' "$pr_json" | jq -r '.number // empty')
 	mss=$(printf '%s' "$pr_json" | jq -r '.mergeStateStatus // empty')
 	created=$(printf '%s' "$pr_json" | jq -r '.createdAt // empty')
@@ -791,7 +791,7 @@ _dirty_pr_classify() {
 		return 0
 	fi
 
-	local labels now created_epoch updated_epoch age
+	local labels="" now="" created_epoch="" updated_epoch="" age=""
 	labels=$(_dps_pr_labels "$pr_json")
 	now=$(_dps_now_epoch)
 	created_epoch=$(_dps_iso_to_epoch "$created")
@@ -1280,7 +1280,7 @@ _dirty_pr_action_close() {
 		linked=$(_extract_linked_issue "$pr_number" "$repo_slug" 2>/dev/null) || linked=""
 	fi
 	if [[ -n "$linked" ]]; then
-		local linked_state linked_labels
+		local linked_state="" linked_labels=""
 		linked_state=$(gh issue view "$linked" --repo "$repo_slug" --json state --jq '.state // empty' 2>/dev/null) || linked_state=""
 		linked_labels=$(gh issue view "$linked" --repo "$repo_slug" --json labels --jq '[.labels[].name] | .[]' 2>/dev/null | tr '[:upper:]' '[:lower:]') || linked_labels=""
 		if [[ "$linked_state" == "OPEN" ]] && printf '%s' "$linked_labels" | grep -x 'parent-task' >/dev/null; then
@@ -1474,7 +1474,7 @@ _dirty_pr_sweep_for_repo() {
 	local repo_path="$2"
 	local self_login="$3"
 
-	local list_json err_file
+	local list_json="" err_file=""
 	err_file=$(mktemp) || err_file=/dev/null
 	list_json=$(_dirty_pr_sweep_open_prs_graphql "$repo_slug" "$DIRTY_PR_SWEEP_BATCH_LIMIT" \
 		2>"$err_file") || list_json="[]"
@@ -1495,7 +1495,7 @@ _dirty_pr_sweep_for_repo() {
 
 	local i=0
 	while [[ "$i" -lt "$count" ]]; do
-		local pr_obj pr_number decision action reason
+		local pr_obj="" pr_number="" decision="" action="" reason=""
 		pr_obj=$(printf '%s' "$dirty_json" | jq -c ".[$i]" 2>/dev/null)
 		i=$((i + 1))
 		[[ -n "$pr_obj" ]] || continue
@@ -1691,10 +1691,10 @@ _dps_main() {
 			_dps_log "gh pr view failed (target: $repo_filter#$pr_filter)"
 			return 1
 		fi
-		local self_login repo_path
+		local self_login="" repo_path=""
 		self_login=$(gh api user --jq '.login // empty' 2>/dev/null) || self_login=""
 		repo_path=""
-		local decision action reason
+		local decision="" action="" reason=""
 		decision=$(_dirty_pr_classify "$pr_obj" "$repo_filter" "$repo_path" "$self_login")
 		action="${decision%%|*}"
 		reason="${decision#*|}"
@@ -1703,7 +1703,7 @@ _dps_main() {
 	fi
 
 	if [[ -n "$repo_filter" ]]; then
-		local self_login repo_path
+		local self_login="" repo_path=""
 		self_login=$(gh api user --jq '.login // empty' 2>/dev/null) || self_login=""
 		repo_path=""
 		_dirty_pr_sweep_for_repo "$repo_filter" "$repo_path" "$self_login"
