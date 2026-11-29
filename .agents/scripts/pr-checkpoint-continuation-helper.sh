@@ -1233,6 +1233,32 @@ _pcc_blocked_dead_route_terminal() {
 	return 0
 }
 
+#######################################
+# Already-attended blocked draft: each cycle re-checks the template (a changed
+# refusal reason gets one new record; unpaired releases never had a template),
+# then GH#40725 bounds a dead approval route with the terminal action.
+# Args: repo, issue, PR, head, release id, attempt (may be empty), comments
+#       JSON, dedup key, trusted logins JSON
+# Returns: 0 handled, 1 on post failure
+#######################################
+_pcc_blocked_posted_attention() {
+	local repo="$1" issue="$2" pr="$3" head="$4" release_id="$5" attempt="$6"
+	local comments="$7" key="$8" trusted_logins="$9" recheck_out=""
+	if [[ -n "$attempt" ]]; then
+		recheck_out=$(_pcc_refusal_recheck "$repo" "$issue" "$pr" "$head" "$release_id" "$attempt" \
+			"$key" "$comments" "$trusted_logins") || return 1
+		if [[ -n "$recheck_out" ]]; then
+			printf '%s\n' "$recheck_out"
+			return 0
+		fi
+	fi
+	_pcc_blocked_dead_route_terminal "$repo" "$issue" "$pr" "$head" "$release_id" \
+		"$attempt" "$comments" "$key" "$trusted_logins" && return 0
+	printf 'BLOCKED_CHECKPOINT_ATTENTION_EXISTS: PR #%s in %s head=%s release=%s issue=#%s\n' \
+		"$pr" "$repo" "$head" "$release_id" "$issue"
+	return 0
+}
+
 # A conservative attention outcome: neither unique remaining work nor a landed
 # replacement can be inferred from an exit reason. Do not grant continuation or
 # discard a checkpoint on that evidence alone. Reuse Pulse's existing entrypoint.
@@ -1382,7 +1408,7 @@ _pcc_blocked_attention() {
 	local pr_json="" head="" runner="" comments="" evidence="" key=""
 	local trusted_logins=""
 	local release_id="" attempt="" posted="" attempt_arg="" body="" successor="" approval_step=""
-	local recheck_out="" refusal="" refusal_token="none" refusal_detail=""
+	local refusal="" refusal_token="none" refusal_detail=""
 	[[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && "$issue" =~ ^[1-9][0-9]*$ &&
 		"$pr" =~ ^[1-9][0-9]*$ ]] || return 2
 	pr_json=$(gh pr view "$pr" --repo "$repo" --json state,isDraft,headRefOid,author) || return 1
@@ -1410,23 +1436,9 @@ _pcc_blocked_attention() {
 		return 0
 	fi
 	if [[ "$posted" == "true" ]]; then
-		# Each cycle re-checks the template: a changed refusal reason gets one
-		# new record. Unpaired releases never had a template to refuse.
-		if [[ -n "$attempt" ]]; then
-			recheck_out=$(_pcc_refusal_recheck "$repo" "$issue" "$pr" "$head" "$release_id" "$attempt" \
-				"$key" "$comments" "$trusted_logins") || return 1
-			if [[ -n "$recheck_out" ]]; then
-				printf '%s\n' "$recheck_out"
-				return 0
-			fi
-		fi
-		# GH#40725: when the revision-approval route is dead (no attempt to bind,
-		# or the template refuses), bound the hold with the terminal action.
-		_pcc_blocked_dead_route_terminal "$repo" "$issue" "$pr" "$head" "$release_id" \
-			"$attempt" "$comments" "$key" "$trusted_logins" && return 0
-		printf 'BLOCKED_CHECKPOINT_ATTENTION_EXISTS: PR #%s in %s head=%s release=%s issue=#%s\n' \
-			"$pr" "$repo" "$head" "$release_id" "$issue"
-		return 0
+		_pcc_blocked_posted_attention "$repo" "$issue" "$pr" "$head" "$release_id" \
+			"$attempt" "$comments" "$key" "$trusted_logins"
+		return $?
 	fi
 	attempt_arg="${attempt:-attempt:<ORIGINAL_ID>}"
 	# Baseline the current refusal in this record so only a later change re-posts.
