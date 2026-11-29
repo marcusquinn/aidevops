@@ -16,6 +16,14 @@ export const NAMED_MODEL_REASON = "named_model";
 const KNOWN_VARIANTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
 const REQUIRED_FIELDS = ["model", "objective", "scope", "evidence", "output"];
 
+function readNamedModelPrompt(agentsDir) {
+  try {
+    return readFileSync(join(agentsDir, "prompts/named-model-review.md"), "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
 // Existing user profiles (including disable:true) retain ownership of the name.
 // No model is set here: the plugin applies the validated pin per request.
 export function registerNamedModelReview(config, agentsDir, state) {
@@ -23,13 +31,8 @@ export function registerNamedModelReview(config, agentsDir, state) {
     delete state.namedModelReview;
   }
   if (config.agent?.[NAMED_MODEL_REVIEW]) return 0;
-  let prompt;
-  try {
-    prompt = readFileSync(join(agentsDir, "prompts/named-model-review.md"), "utf8").trim();
-  } catch {
-    return 0; // Missing canonical guidance must not create an unbounded reviewer.
-  }
-  if (!prompt) return 0;
+  const prompt = readNamedModelPrompt(agentsDir);
+  if (!prompt) return 0; // Missing canonical guidance must not create an unbounded reviewer.
   config.agent ||= {};
   config.agent[NAMED_MODEL_REVIEW] = {
     description: "Bounded inference-only review by an explicitly named catalogued model; requires a model field",

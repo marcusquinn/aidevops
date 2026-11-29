@@ -143,21 +143,24 @@ async function routeChatMessage(context, output) {
 
   const text = context.messageText(output.parts);
   const agentName = String(message.agent ?? message.mode ?? "");
-  if (agentName === NAMED_MODEL_REVIEW && context.agentRoutingState?.namedModelReview) {
-    await routeNamedModelMessage(context, output);
-    return;
-  }
-  const domainRegistry = context.agentRoutingState?.domainDelegation;
-  if (domainRegistry?.profiles?.has(agentName)) {
-    await routeDomainMessage(context, output, domainRegistry, agentName);
-    return;
-  }
-  if (context.agentRoutingState?.inheritParentRoute?.has(agentName)
-    && !context.agentRoutingState?.pinned?.has(agentName)) {
-    await routeCreativeMessage(context, output);
-    return;
-  }
+  if (await routeDelegatedMessage(context, output, agentName)) return;
   await routeTierMessage(context, output, { agentName, text, now });
+}
+
+/** Routes named-model, domain and parent-inheriting profiles; false means tier routing. */
+async function routeDelegatedMessage(context, output, agentName) {
+  const domainRegistry = context.agentRoutingState?.domainDelegation;
+  let route = null;
+  if (agentName === NAMED_MODEL_REVIEW && context.agentRoutingState?.namedModelReview) {
+    route = () => routeNamedModelMessage(context, output);
+  } else if (domainRegistry?.profiles?.has(agentName)) {
+    route = () => routeDomainMessage(context, output, domainRegistry, agentName);
+  } else if (context.agentRoutingState?.inheritParentRoute?.has(agentName)
+    && !context.agentRoutingState?.pinned?.has(agentName)) {
+    route = () => routeCreativeMessage(context, output);
+  }
+  if (route) await route();
+  return Boolean(route);
 }
 
 async function routeTierMessage(context, output, { agentName, text, now }) {
