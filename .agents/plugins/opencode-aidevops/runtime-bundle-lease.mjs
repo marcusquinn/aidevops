@@ -49,37 +49,49 @@ function dropLock(lockDir) {
   }
 }
 
+/** One atomic attempt; false while another process holds the lock. */
+function tryTakeLock(leasesRoot, lockDir) {
+  try {
+    mkdirSync(leasesRoot, { recursive: true, mode: 0o700 });
+    mkdirSync(lockDir);
+    writeFileSync(join(lockDir, "pid"), `${process.pid}\n`);
+    return true;
+  } catch (error) {
+    if (error?.code !== "EEXIST" && error?.code !== "ENOENT") throw error;
+    return false;
+  }
+}
+
+/**
+ * Reclaim a dead or ownerless lock. Returns -1 when reclaimed, otherwise the
+ * updated count of consecutive polls that found no owner PID.
+ */
+function reclaimStaleLock(lockDir, missingPolls) {
+  const owner = readLockOwner(lockDir);
+  if (owner && pidAlive(owner)) return 0;
+  if (!owner && missingPolls + 1 < LOCK_MISSING_PID_POLLS) return missingPolls + 1;
+  dropLock(lockDir);
+  return -1;
+}
+
 /** Take the lease-publication lock, or throw ETIMEDOUT within ~3 s. */
 function acquireLeaseLock(bundlesRoot) {
   const leasesRoot = join(bundlesRoot, ".leases");
   const lockDir = join(leasesRoot, ".lock.d");
-  let missing = 0;
-  for (let poll = 0; ; poll += 1) {
-    try {
-      mkdirSync(leasesRoot, { recursive: true, mode: 0o700 });
-      mkdirSync(lockDir);
-      writeFileSync(join(lockDir, "pid"), `${process.pid}\n`);
-      return lockDir;
-    } catch (error) {
-      if (error?.code !== "EEXIST" && error?.code !== "ENOENT") throw error;
+  let missingPolls = 0;
+  let waits = 0;
+  while (!tryTakeLock(leasesRoot, lockDir)) {
+    const next = reclaimStaleLock(lockDir, missingPolls);
+    missingPolls = Math.max(next, 0);
+    if (next >= 0) {
+      if (waits >= LOCK_MAX_POLLS) {
+        throw Object.assign(new Error("runtime bundle lease lock busy"), { code: "ETIMEDOUT" });
+      }
+      waits += 1;
+      Atomics.wait(sleepCell, 0, 0, LOCK_POLL_MS);
     }
-    const owner = readLockOwner(lockDir);
-    if (owner && !pidAlive(owner)) {
-      dropLock(lockDir);
-      missing = 0;
-      continue;
-    }
-    missing = owner ? 0 : missing + 1;
-    if (missing >= LOCK_MISSING_PID_POLLS) {
-      dropLock(lockDir);
-      missing = 0;
-      continue;
-    }
-    if (poll >= LOCK_MAX_POLLS) {
-      throw Object.assign(new Error("runtime bundle lease lock busy"), { code: "ETIMEDOUT" });
-    }
-    Atomics.wait(sleepCell, 0, 0, LOCK_POLL_MS);
   }
+  return lockDir;
 }
 
 function releaseLeaseLock(lockDir) {
