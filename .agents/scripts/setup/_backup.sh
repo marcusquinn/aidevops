@@ -175,6 +175,34 @@ _backup_retention_apply() {
 	return 0
 }
 
+# Mark a backup path as excluded from Time Machine, Spotlight and (via the
+# Apple exclusion xattr) Backblaze. Best effort: never fails the backup.
+_backup_mark_excluded() {
+	local target_path="$1"
+	: >"${target_path}/.metadata_never_index" 2>/dev/null || true
+	if command -v tmutil >/dev/null 2>&1; then
+		tmutil addexclusion "$target_path" >/dev/null 2>&1 || true
+	fi
+	return 0
+}
+
+# Succeeds when the newest snapshot already holds identical content for the
+# source directory (content-checksum dry run), so no new snapshot is needed.
+_backup_unchanged_since_latest() {
+	local source_path="$1"
+	local backup_base="$2"
+	local latest=""
+	local changes=""
+	local leaf=""
+	[[ -d "$source_path" ]] && command -v rsync >/dev/null 2>&1 || return 1
+	leaf="$(basename "$source_path")"
+	latest=$(printf '%s\n' "$backup_base"/20*_* 2>/dev/null | LC_ALL=C sort | tail -n 1)
+	[[ -n "$latest" && -d "$latest/$leaf" ]] || return 1
+	changes=$(rsync -rcn --delete --itemize-changes "$source_path/" "$latest/$leaf/" 2>/dev/null) || return 1
+	[[ -z "$changes" ]] || return 1
+	return 0
+}
+
 # Create a backup, compute the non-destructive plan, then apply that exact plan.
 # Usage: create_backup_with_rotation <source_path> <backup_name>
 create_backup_with_rotation() {
@@ -192,7 +220,12 @@ create_backup_with_rotation() {
 	backup_base="$HOME/.aidevops/${backup_name}-backups"
 	backup_dir="$backup_base/$(date +%Y%m%d_%H%M%S)"
 	backup_target="$backup_dir/$(basename "$source_path")"
+	if _backup_unchanged_since_latest "$source_path" "$backup_base"; then
+		print_info "backup skipped: unchanged since latest snapshot"
+		return 0
+	fi
 	mkdir -p "$backup_dir"
+	_backup_mark_excluded "$backup_dir"
 
 	if [[ -d "$source_path" ]]; then
 		mkdir -p "$backup_target"
