@@ -97,10 +97,11 @@ FETCH_CLONE="${TEST_ROOT}/fetch-clone"
 git clone --quiet --branch main "$REMOTE" "$FETCH_CLONE" >/dev/null 2>&1
 git -C "$WORKTREE" push --quiet origin HEAD:refs/heads/takeover >/dev/null 2>&1
 REMOTE_ONLY_HEAD=$(git -C "$WORKTREE" rev-parse HEAD)
-REFS_BEFORE=$(git -C "$FETCH_CLONE" for-each-ref | git hash-object --stdin)
-if _icf_worktree_contained_in_candidate "$FETCH_CLONE" "$(git -C "$FETCH_CLONE" rev-parse HEAD)" "$REMOTE_ONLY_HEAD" &&
-	[[ "$(git -C "$FETCH_CLONE" for-each-ref | git hash-object --stdin)" == "$REFS_BEFORE" ]] &&
-	[[ ! -e "$(git -C "$FETCH_CLONE" rev-parse --git-path FETCH_HEAD)" ]]; then
+REFS_BEFORE=$(git -C "$FETCH_CLONE" for-each-ref)
+if [[ -n "$REFS_BEFORE" ]] && ! git -C "$FETCH_CLONE" cat-file -e "${REMOTE_ONLY_HEAD}^{commit}" 2>/dev/null &&
+	_icf_worktree_contained_in_candidate "$FETCH_CLONE" "$(git -C "$FETCH_CLONE" rev-parse HEAD)" "$REMOTE_ONLY_HEAD" &&
+	[[ "$(git -C "$FETCH_CLONE" for-each-ref)" == "$REFS_BEFORE" ]] &&
+	[[ ! -e "${FETCH_CLONE}/.git/FETCH_HEAD" ]]; then
 	pass "remote-only candidate is fetched by SHA without writing refs"
 else
 	fail "remote-only candidate is fetched by SHA without writing refs"
