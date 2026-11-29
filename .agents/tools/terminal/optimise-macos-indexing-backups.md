@@ -37,6 +37,8 @@ Backblaze's "Also exclude Apple-specified exclusions" setting (`use_time_machine
 
 `macos churn [--days N] [--min-files N] [--top N] [--json]` ranks directories by recent Backblaze uploads from `bzdata/bzlogs/bzreports_lastfilestransmitted/*.log` (read-only, via `scripts/backup-churn-report.py`). Rotating names such as timestamps, PIDs and hashes collapse to `*`. Each row shows Backblaze and Time Machine status. Exclude generated, cache and rotating-state rows from both tools; keep source files and `.git/objects`.
 
+For system-wide offenders beyond fseventsd/Backblaze (sustained CPU, physical footprint, app groups, OpenCode session mapping, Spotlight on external volumes), run `scripts/resource-hotspots-helper.sh report` (read-only, no sudo).
+
 Runaway `fseventsd` memory can come from high file churn combined with full backup rescans. `fseventsd` itself cannot exclude paths, so the fix is to reduce churn and exclude churn-heavy paths from FSEvents consumers. Use `sudo fs_usage -w -f filesys` to identify the top writers.
 
 ## System notes
