@@ -730,6 +730,88 @@ for scenario in todo non-todo override; do
 done
 
 # =============================================================================
+# Test 12 (GH#40711): runtime-pending-only hold on a worker PR → conflict repair
+# =============================================================================
+
+PR_RP_HELD=$(mkpr 1200 "DIRTY" \
+	"$(iso_n_seconds_ago $((10 * 86400)))" \
+	"$(iso_n_seconds_ago $((5 * 86400)))" \
+	"marcusquinn" \
+	"feature/rp-held" \
+	'["origin:worker","hold-for-review"]')
+PR_USER_HELD=$(mkpr 1201 "DIRTY" \
+	"$(iso_n_seconds_ago 3600)" \
+	"$(iso_n_seconds_ago 1800)" \
+	"marcusquinn" \
+	"feature/user-held" \
+	'["origin:interactive","hold-for-review"]')
+
+_dps_latest_hold_scope() { printf '%s\n' "$STUB_HOLD_SCOPE"; return "${STUB_HOLD_RC:-0}"; }
+
+STUB_HOLD_SCOPE="runtime-pending"
+decision=$(_dirty_pr_classify "$PR_RP_HELD" "test/repo" "" "someone-else")
+hold_rc=0
+[[ "$decision" == "conflict|worker-backed-semantic-conflict" ]] || hold_rc=1
+print_result "runtime-pending-only hold + worker-origin → conflict (any age)" "$hold_rc" "got: $decision"
+
+STUB_HOLD_SCOPE="pr-only"
+decision=$(_dirty_pr_classify "$PR_RP_HELD" "test/repo" "" "someone-else")
+hold_rc=0
+[[ "$decision" == "notify|hold-for-review-label" ]] || hold_rc=1
+print_result "pr-only hold → notify hold-for-review-label" "$hold_rc" "got: $decision"
+
+STUB_HOLD_SCOPE="pr-only,runtime-pending"
+decision=$(_dirty_pr_classify "$PR_RP_HELD" "test/repo" "" "someone-else")
+hold_rc=0
+[[ "$decision" == "notify|hold-for-review-label" ]] || hold_rc=1
+print_result "mixed hold scope → notify hold-for-review-label" "$hold_rc" "got: $decision"
+
+STUB_HOLD_SCOPE="runtime-pending"
+STUB_HOLD_RC=2
+decision=$(_dirty_pr_classify "$PR_RP_HELD" "test/repo" "" "someone-else")
+hold_rc=0
+[[ "$decision" == "notify|hold-for-review-label" ]] || hold_rc=1
+print_result "hold scope lookup failure → notify (fail closed)" "$hold_rc" "got: $decision"
+STUB_HOLD_RC=0
+
+decision=$(_dirty_pr_classify "$PR_USER_HELD" "test/repo" "" "someone-else")
+[[ "$decision" == "notify|hold-for-review-label" ]]
+print_result "runtime-pending hold on non-worker PR → notify" "$?" "got: $decision"
+
+# Deferred conflict route must notify and not record a conflict action/success
+_dps_recently_actioned() {
+	return 1
+}
+_dps_is_dry_run() {
+	return 1
+}
+_dps_extract_linked_issue_from_body() {
+	printf '123\n'
+	return 0
+}
+_dispatch_conflict_fix_worker() {
+	[[ "${STUB_DISPATCH_RC:-0}" -eq 0 ]] || return "$STUB_DISPATCH_RC"
+	return 0
+}
+STUB_DISPATCH_RC=75
+ACTION_LOG=""
+_dirty_pr_action_notify() {
+	ACTION_LOG="${ACTION_LOG}notify:$3;"
+	return 0
+}
+_dps_state_record_action() {
+	ACTION_LOG="${ACTION_LOG}state:$2;"
+	return 0
+}
+_dps_record_audit() {
+	ACTION_LOG="${ACTION_LOG}audit:$4;"
+	return 0
+}
+_dirty_pr_action_conflict 1200 "test/repo" "Resolves #123" "t" "worker-backed-semantic-conflict" >/dev/null
+[[ "$ACTION_LOG" == "notify:worker-backed-semantic-conflict-route-deferred;" ]]
+print_result "deferred conflict route → notify, no cooldown/ok audit" "$?" "got: $ACTION_LOG"
+
+# =============================================================================
 # Summary
 # =============================================================================
 
