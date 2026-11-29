@@ -263,12 +263,25 @@ _classify_commit_to_category() {
 	return 0
 }
 
-# Escape "<" outside backtick code spans so commit subjects containing
-# placeholders (e.g. TOKEN_<NAME>) are not parsed as inline HTML (MD033).
+# Escape Markdown-significant characters outside backtick code spans so commit
+# subjects render literally: "<" (placeholders such as TOKEN_<NAME>, MD033),
+# "*" (bare emphasis markers, MD037) and "_" used as an emphasis opener or
+# closer (identifiers such as snake_case and TOKEN_<NAME> are left alone).
 # Arguments: text. Output: escaped text.
 _escape_changelog_html() {
 	local text="$1"
-	printf '%s\n' "$text" | awk 'BEGIN{bs=sprintf("%c",92)}{n=split($0,p,"`");o="";for(i=1;i<=n;i++){s=p[i];if(i%2==1){m=split(s,q,"<");s=q[1];for(j=2;j<=m;j++)s=s bs "<" q[j]}o=o s;if(i<n)o=o "`"}print o}'
+	printf '%s\n' "$text" | awk 'BEGIN{bs=sprintf("%c",92)}
+{n=split($0,p,"`");o="";
+for(i=1;i<=n;i++){s=p[i];
+if(i%2==1){r="";L=length(s);
+for(k=1;k<=L;k++){c=substr(s,k,1);
+if(c=="<"||c=="*"){r=r bs c}
+else if(c=="_"){pv=(k>1)?substr(s,k-1,1):" ";nx=(k<L)?substr(s,k+1,1):" ";
+if((pv ~ /[ (]/ && nx ~ /[A-Za-z0-9]/) || (pv ~ /[A-Za-z0-9]/ && nx ~ /[ ).,;:!?]/)){r=r bs c}else{r=r c}}
+else{r=r c}}
+s=r}
+o=o s;if(i<n)o=o "`"}
+print o}'
 	return 0
 }
 
