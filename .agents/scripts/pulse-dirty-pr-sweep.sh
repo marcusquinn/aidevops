@@ -677,6 +677,65 @@ _dps_skip_reason() {
 	return 1
 }
 
+_DPS_HOLD_LABEL="hold-for-review"
+
+# GH#40711: print the scope tokens of the newest hold-scope record written by a
+# repository-write author after the current hold-for-review label application
+# (same record contract as full-loop-helper-verify-runtime.sh
+# _latest_trusted_hold_scope). Returns 0 found, 1 none, 2 lookup failed.
+_dps_latest_hold_scope() {
+	local repo_slug="$1"
+	local pr_number="$2"
+	local re='\A<!-- ops:start[^\n]*-->\n<!-- aidevops:hold-scope scopes=(?<s>[a-z,-]+) -->(\n|\z)'
+	local events comments applied_at markers association login scopes authority_rc
+	events=$(gh api "repos/${repo_slug}/issues/${pr_number}/events" --paginate 2>/dev/null) || return 2
+	applied_at=$(printf '%s' "$events" | jq -rs --arg l "$_DPS_HOLD_LABEL" '
+		[flatten[] | select(type == "object" and .event == "labeled" and (.label.name // "") == $l)
+		 | .created_at | strings] | max // ""' 2>/dev/null) || return 2
+	[[ -n "$applied_at" ]] || return 1
+	comments=$(gh api "repos/${repo_slug}/issues/${pr_number}/comments" --paginate 2>/dev/null) || return 2
+	markers=$(printf '%s' "$comments" | jq -rs --arg re "$re" --arg since "$applied_at" '
+		flatten
+		| map(select(type == "object" and (.body | type) == "string" and (.created_at | type) == "string"
+			and .created_at >= $since and (.body | test($re))))
+		| sort_by(.created_at) | reverse | .[]
+		| [(.author_association // "NONE"), (.user.login // ""), (.body | capture($re).s)] | @tsv' 2>/dev/null) || return 2
+	[[ -n "$markers" ]] || return 1
+	if ! declare -F _gh_actor_has_repo_write_authority >/dev/null 2>&1; then
+		# shellcheck source=shared-gh-collaborator-permission.sh
+		# shellcheck disable=SC1091
+		source "${SCRIPT_DIR}/shared-gh-collaborator-permission.sh" 2>/dev/null || return 2
+		declare -F _gh_actor_has_repo_write_authority >/dev/null 2>&1 || return 2
+	fi
+	#aidevops:trust-boundary GH#40711 -- only a write-authority author's record may relax the hold notify
+	while IFS=$'\t' read -r association login scopes <&3; do
+		[[ "$association" == "MEMBER" ]] && association="CONTRIBUTOR"
+		authority_rc=0
+		_gh_actor_has_repo_write_authority "$repo_slug" "$login" "$association" || authority_rc=$?
+		case "$authority_rc" in
+		0)
+			printf '%s\n' "$scopes"
+			return 0
+			;;
+		1) ;;
+		*) return 2 ;;
+		esac
+	done 3<<<"$markers"
+	return 1
+}
+
+# GH#40711: succeed only when the recorded hold scope is runtime-pending alone.
+# Such a hold gates merge on runtime evidence, not further commits, so conflict
+# repair may proceed. Unknown or failed lookups keep the notify-only behaviour.
+_dps_hold_is_runtime_pending_only() {
+	local repo_slug="$1"
+	local pr_number="$2"
+	local scopes=""
+	scopes=$(_dps_latest_hold_scope "$repo_slug" "$pr_number") || return 1
+	[[ "$scopes" == "runtime-pending" ]]
+	return $?
+}
+
 #
 # Given a PR JSON object (from `gh pr list`), classify the action:
 #   rebase | conflict | close | notify | skip
@@ -727,7 +786,7 @@ _dirty_pr_classify() {
 	local has_do_not_close=0 has_parent_task=0 has_interactive=0 has_worker_origin=0 has_hold_for_review=0
 	_dps_labels_has "$labels" "do-not-close" && has_do_not_close=1
 	_dps_labels_has "$labels" "parent-task" && has_parent_task=1
-	_dps_labels_has "$labels" "hold-for-review" && has_hold_for_review=1
+	_dps_labels_has "$labels" "$_DPS_HOLD_LABEL" && has_hold_for_review=1
 	_dps_labels_has "$labels" "origin:interactive" && has_interactive=1
 	_dps_effective_worker_origin "$labels" "$has_interactive" "$body" "$_repo_slug" "$pr_number" && has_worker_origin=1
 
@@ -765,6 +824,13 @@ _dirty_pr_classify() {
 		return 0
 	fi
 	if [[ "$has_hold_for_review" -eq 1 ]]; then
+		# GH#40711: a worker PR held only for runtime-pending still needs conflict
+		# repair (a new head is re-verified). Never fall through to close: the
+		# hold still protects the PR from auto-close at any age.
+		if [[ "$has_worker_origin" -eq 1 ]] && _dps_hold_is_runtime_pending_only "$_repo_slug" "$pr_number"; then
+			printf '%s|worker-backed-semantic-conflict' "$_DIRTY_ACTION_CONFLICT"
+			return 0
+		fi
 		printf '%s|hold-for-review-label' "$_DIRTY_ACTION_NOTIFY"
 		return 0
 	fi
