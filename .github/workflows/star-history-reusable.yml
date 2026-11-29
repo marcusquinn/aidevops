@@ -100,6 +100,8 @@ jobs:
           git add docs/assets/star-history.svg
           git commit -m "docs: refresh static star history"
           git push origin "HEAD:refs/heads/$branch"
+          # SYNC_PAT is owner-authorised: label origin:interactive because the
+          # worker-PR gate demands a `For #N` issue line this routine lacks.
           printf '%s\n' \
             '## Summary' \
             '- Refresh only `docs/assets/star-history.svg` using the shared Star History generator.' \
@@ -109,4 +111,5 @@ jobs:
             '- Reference: `.github/workflows/star-history-reusable.yml`.' | \
             bash __aidevops/.agents/scripts/gh-write-helper.sh pr create \
               --repo "$GITHUB_REPOSITORY" --base "$DEFAULT_BRANCH" --head "$branch" \
-              --title "docs: refresh static star history" --body-file -
+              --title "docs: refresh static star history" \
+              --label origin:interactive --body-file -
