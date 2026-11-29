@@ -347,7 +347,7 @@ export async function setupAidevopsV2(ctx) {
   });
   recordPluginHealthStage("imported", { runtime: "v2" });
   try {
-    leasePluginBundle(MODULE_AGENTS_DIR, process.env.AIDEVOPS_RUNTIME_BUNDLES_DIR || join(HOME, ".aidevops", "runtime-bundles"));
+    leasePluginBundle(MODULE_AGENTS_DIR);
   } catch (error) {
     console.warn(`Could not retain the OpenCode plugin bundle (${error.code || "unknown error"}).`);
   }

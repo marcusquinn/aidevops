@@ -507,14 +507,6 @@ cmd_update() {
 	_AIDEVOPS_UPDATE_RECONCILE_REPO_VERIFY=false
 	_update_install_framework "$current_version" "$update_output_mode" || return 1
 	_update_finish "$skip_project_sync"
-	# A real model request consumes provider quota. Only run on opted-in hosts.
-	local probe_file="$HOME/.config/aidevops/opencode-update-probe-model"
-	if [[ -f "$probe_file" ]]; then
-		local probe_model
-		probe_model=$(<"$probe_file")
-		python3 "$INSTALL_DIR/.agents/scripts/opencode-update-probe.py" "$probe_model" || return 1
-		print_success "OpenCode shared-service model check passed ($probe_model)"
-	fi
 	return 0
 }
 
