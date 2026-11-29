@@ -397,6 +397,7 @@ export async function setupAidevopsV2(ctx) {
         managedMcpNames: getOnDemandMcpAgents().map((mcp) => mcp.name),
         managedMcpWorkspaces: mcpRuntime.workspaces,
         boundedOperationManager,
+        getSession: (sessionID) => ctx.session.get({ sessionID }),
       });
       tools.aidevops_objective_receipt = createObjectiveReceiptTool(tool, recordObjectiveDecision);
       sessionBus.addTool(tools, tool);

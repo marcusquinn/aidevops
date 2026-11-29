@@ -7,12 +7,16 @@ import { isAbsolute, join, relative, resolve, sep } from "path";
 import { runPreEditCheck } from "./pre-edit-check-process.mjs";
 import { admitToolOwner } from "./lifecycle-admission.mjs";
 import { formatPreEditCheckResult } from "./pre-edit-check-result.mjs";
+import { delegatedChildResponse } from "./pre-edit-delegated-child.mjs";
 
 const MAX_TARGET_PATHS = 32;
 const CANONICAL_RUNTIME_ALLOWED = "allowlisted-ignored-runtime-path";
 const EXTERNAL_TARGET_RESPONSE =
   "Git isolation not applicable: all explicit targetPaths resolve outside Git worktrees.\n"
   + "This result does not authorize file writes; runtime path, secret, destructive-operation, and managed-directory policies still apply.";
+const NON_WORKTREE_REMEDY =
+  "Do not retry with this workdir. workdir names the target Git worktree; to check writes outside Git, "
+  + "omit workdir (the session project directory is used) and pass absolute targetPaths.";
 
 class PreEditRequestError extends Error {}
 
@@ -143,7 +147,7 @@ function requireTargetWorktree(requestedWorkdir) {
   const targetWorkdir = resolveGitWorktree(requestedWorkdir);
   if (!targetWorkdir) {
     throw new PreEditRequestError(
-      `Pre-edit check exit 1: target workdir must resolve to an existing Git worktree\n${requestedWorkdir}`,
+      `Pre-edit check exit 1: target workdir must resolve to an existing Git worktree\n${requestedWorkdir}\n${NON_WORKTREE_REMEDY}`,
     );
   }
   return targetWorkdir;
@@ -205,9 +209,13 @@ export function resolveGitWorktree(requestedWorkdir) {
  * @param {object} z - OpenCode tool schema helpers
  * @param {string} scriptsDir - Path to scripts directory
  * @param {number} [timeoutMs=120000] - Maximum check runtime
+ * @param {object} [options]
+ * @param {(sessionID: string) => Promise<{ parentID?: string } | undefined>} [options.getSession]
+ *   Runtime session lookup used only to word an ownership refusal for a
+ *   delegated child of the owning session (GH#40688); it never admits a write.
  * @returns {object} Tool definition
  */
-export function createPreEditCheckTool(tool, z, scriptsDir, timeoutMs = 120000) {
+export function createPreEditCheckTool(tool, z, scriptsDir, timeoutMs = 120000, options = {}) {
   return tool({
     description:
       'Run the pre-edit git safety check before modifying files. Returns exit code and guidance. Args: task (optional string for loop mode), workdir (optional target Git worktree), targetPaths (optional intended write paths)',
@@ -240,7 +248,10 @@ export function createPreEditCheckTool(tool, z, scriptsDir, timeoutMs = 120000) 
           return `Pre-edit check exit 1: ${error.message}`;
         }
       }
-      return formatPreEditCheckResult(result, timeoutMs);
+      // GH#40688: the script's create_worktree/retry guidance is wrong for a
+      // delegated child of the owner; the refusal itself stays unchanged.
+      const childRefusal = await delegatedChildResponse(result, context, options.getSession);
+      return childRefusal || formatPreEditCheckResult(result, timeoutMs);
     },
   });
 }
