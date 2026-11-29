@@ -26,7 +26,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 BRIEF_HELPER="${SCRIPT_DIR}/../task-brief-helper.sh"
-CLAIM_HELPER="${SCRIPT_DIR}/../claim-task-id.sh"
+CLAIM_HELPER="${SCRIPT_DIR}/../claim-task-id-discovery.sh"
 CONF_FILE="${SCRIPT_DIR}/../../configs/self-hosting-files.conf"
 
 readonly TEST_RED='\033[0;31m'

@@ -16,7 +16,7 @@ set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit
 CLAIM_SCRIPT="${SCRIPT_DIR}/../claim-task-id.sh"
-COUNTER_LIB="${SCRIPT_DIR}/../claim-task-id-counter.sh"
+COUNTER_LIB="${SCRIPT_DIR}/../claim-task-id-counter-alloc.sh"
 
 RED=$'\033[0;31m'
 GREEN=$'\033[0;32m'

@@ -766,6 +766,9 @@ test_create_issue_reports_collision() {
 	printf '# Project TODO\n' >"${tmpdir}/TODO.md"
 	out=$(
 		# Earlier tests stub create_github_issue; restore the real one.
+		# The platform module (create_github_issue) is source-guarded; clear
+		# the guard so re-sourcing restores the real function.
+		unset _CLAIM_TASK_ID_PLATFORM_LIB_LOADED
 		# shellcheck disable=SC1090
 		source "$CLAIM_SCRIPT" 2>/dev/null
 		_try_issue_sync_delegation() { return 1; }
