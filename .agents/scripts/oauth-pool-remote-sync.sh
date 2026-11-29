@@ -123,12 +123,15 @@ _rs_control_path() {
 	local dir="${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}"
 	mkdir -p "$dir"
 	chmod 700 "$dir" 2>/dev/null || true
-	printf '%s/oauth-rs-%s.sock' "$dir" "$$"
+	# %C (ssh-expanded hash of host/user/port) shares one master per destination
+	# across all jobs and polls. Keep the dir 0700: the socket grants reuse.
+	printf '%s/oauth-rs-%%C' "$dir"
 	return 0
 }
 
 # Run the remote helper: _rs_remote <op> (stdin forwarded to the remote op).
-# ssh ControlMaster avoids sshd MaxStartups resets on rapid reconnects.
+# A persistent per-destination ControlMaster is reused by concurrent jobs and
+# later polls, avoiding sshd MaxStartups resets from parallel handshakes.
 _rs_remote() {
 	local op="$1"
 	local cp
@@ -147,11 +150,9 @@ _rs_remote() {
 	else
 		cmd="sh -c $(printf '%q' "$inner")"
 	fi
-	ssh -o BatchMode=yes -o ControlMaster=auto -o "ControlPath=${cp}" -o ControlPersist=30 \
+	ssh -o BatchMode=yes -o ControlMaster=auto -o "ControlPath=${cp}" -o ControlPersist=300 \
 		-- "$_RS_HOST" "$cmd"
-	local rc=$?
-	ssh -O exit -o "ControlPath=${cp}" -- "$_RS_HOST" >/dev/null 2>&1 || true
-	return $rc
+	return $?
 }
 
 # One pipeline per sync: local get | remote put | local put.
