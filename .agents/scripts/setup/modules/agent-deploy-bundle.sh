@@ -632,6 +632,17 @@ _runtime_bundle_numeric_limit() {
 	return 0
 }
 
+_runtime_bundle_lease_lock_available() {
+	local lease_helper=""
+	declare -F aidevops_runtime_bundle_lease_lock_acquire >/dev/null 2>&1 && return 0
+	lease_helper="${BASH_SOURCE[0]%/*}/../../runtime-bundle-lease.sh"
+	[[ -r "$lease_helper" ]] || return 1
+	# shellcheck source=/dev/null
+	source "$lease_helper" || return 1
+	declare -F aidevops_runtime_bundle_lease_lock_acquire >/dev/null 2>&1
+	return $?
+}
+
 _runtime_bundle_prune() {
 	local bundles_dir="$1"
 	local active_root="$2"
@@ -696,11 +707,20 @@ _runtime_bundle_prune() {
 			should_remove=1
 		fi
 		[[ "$should_remove" -eq 1 ]] || continue
-		# A service may have loaded this bundle while candidates were being sized.
+		# Re-check the lease and delete under the lease-publication lock so a
+		# lease published in the gap cannot be orphaned. Without the lock,
+		# skip deletion rather than risk the race.
+		_runtime_bundle_lease_lock_available || continue
+		aidevops_runtime_bundle_lease_lock_acquire "$bundles_dir" || continue
 		if _runtime_bundle_has_live_lease "$bundles_dir/.leases/${candidate_dir##*/}"; then
+			aidevops_runtime_bundle_lease_lock_release
 			continue
 		fi
-		rm -rf "$candidate_dir" || return 1
+		rm -rf "$candidate_dir" || {
+			aidevops_runtime_bundle_lease_lock_release
+			return 1
+		}
+		aidevops_runtime_bundle_lease_lock_release
 		total_count=$((total_count - 1))
 		total_bytes=$((total_bytes - bundle_bytes))
 	done < <(printf '%s' "$candidate_rows" | LC_ALL=C sort -n -k1,1)

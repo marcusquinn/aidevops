@@ -10,6 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.295] - 2026-11-29
+
+### Fixed
+
+- return patch-to-parent outcome for delegated child pre-edit refusals (#40698)
+- reroute uncredentialed compaction pins in headless workers (#40697)
+- share persistent ssh ControlMaster per destination in remote-sync (#40696)
+- defer review routing for claimed issues and stale reviews (#40692)
+- guard unset DEP_GRAPH_CACHE_FILE in pulse-dep-graph (GH#40689) (#40690)
+- preserve cross-repo dispatch blockers (#40687)
+- normalize invented task prefixes before merge (#40679)
+- recommend incremental maintenance and report concurrent gc remediation (GH#40682) (#40683)
+- label-invariant orphan repair covers needs-source-access (GH#40680) (#40681)
+- apply consolidation protection guards on terminal-breaker route (GH#40676) (#40677)
+
 ## [3.39.294] - 2026-11-28
 
 ### Added

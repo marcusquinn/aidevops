@@ -21,10 +21,15 @@ BACKBLAZE_BZINFO="${AIDEVOPS_BACKBLAZE_BZINFO:-/Library/Backblaze.bzpkg/bzdata/b
 BACKBLAZE_BZDATA="${AIDEVOPS_BACKBLAZE_BZDATA:-/Library/Backblaze.bzpkg/bzdata}"
 BACKBLAZE_STALE_HOURS="${AIDEVOPS_BACKBLAZE_STALE_HOURS:-48}"
 PLATFORM_WINDOWS="windows"
+EXCLUSION_INCLUDED="included"
 
 usage() {
 cat <<'USAGE'
-Usage: optimise-indexing-backups-helper.sh <macos|linux|windows> <scan|apply|status|reminder|health> [flags]
+Usage: optimise-indexing-backups-helper.sh <macos|linux|windows> <scan|apply|status|reminder|health|churn> [flags]
+
+churn (macOS + Backblaze): rank directories by recent Backblaze uploads, with
+Backblaze/Time Machine exclusion status. Flags: --days N (daily logs, default 2),
+--min-files N (default 1000), --top N (default 25), --json.
 
 Flags:
   --dry-run                 Recommend only (default for scan)
@@ -181,7 +186,8 @@ _candidate_paths() {
                 "${HOME}/.aidevops/cache" \
                 "${HOME}/.aidevops/logs" \
                 "${HOME}/.aidevops/locks" \
-                "${HOME}/.aidevops/agents-backups"
+                "${HOME}/.aidevops/agents-backups" \
+                "${HOME}/.aidevops/state/gh-transport"
             ;;
         linux)
             printf '%s\n' \
@@ -200,7 +206,8 @@ _candidate_paths() {
                 "${HOME}/.aidevops/.agent-workspace" \
                 "${HOME}/.aidevops/cache" \
                 "${HOME}/.aidevops/logs" \
-                "${HOME}/.aidevops/locks"
+                "${HOME}/.aidevops/locks" \
+                "${HOME}/.aidevops/state/gh-transport"
             ;;
         windows)
             printf '%s\n' \
@@ -400,9 +407,12 @@ PY
 }
 
 # Prints the last-upload epoch seconds from gmt_millis, or nothing when absent.
-# Reads only that attribute; account identifiers are never printed.
+# Reads only that attribute; account identifiers are never printed. Current
+# clients write under bzdata/bzlogs/; the bzdata/ root is the legacy location.
 _backblaze_last_upload_epoch() {
-    local file="$BACKBLAZE_BZDATA/bzreports_lastfilestransmitted/bzstat_lastfile_transmitted.xml"
+    local name="bzreports_lastfilestransmitted/bzstat_lastfile_transmitted.xml"
+    local file="$BACKBLAZE_BZDATA/bzlogs/$name"
+    [[ -r "$file" ]] || file="$BACKBLAZE_BZDATA/$name"
     [[ -r "$file" ]] || return 0
     local millis
     millis="$(grep -Eo 'gmt_millis="[0-9]+"' "$file" 2>/dev/null | sed -n '1p' | grep -Eo '[0-9]+' || true)"
@@ -630,12 +640,34 @@ _time_machine_status() {
     return 0
 }
 
+BACKBLAZE_UPLOAD_LOGS="${BACKBLAZE_BZDATA}/bzlogs/bzreports_lastfilestransmitted"
+BACKUP_CHURN_REPORT="${SCRIPT_DIR}/backup-churn-report.py"
+
+# Prints one recent Backblaze upload count per path argument (newest 2 daily
+# logs), or "-" per path when the logs or reporter are unavailable.
+_backblaze_upload_counts() {
+    local path
+    if [[ -d "$BACKBLAZE_UPLOAD_LOGS" && -r "$BACKUP_CHURN_REPORT" ]] && command -v python3 >/dev/null 2>&1 &&
+        python3 "$BACKUP_CHURN_REPORT" --logs-dir "$BACKBLAZE_UPLOAD_LOGS" --count-paths "$@" 2>/dev/null; then
+        return 0
+    fi
+    for path in "$@"; do
+        printf -- '-\n'
+    done
+    return 0
+}
+
 # Emits "path<TAB>time_machine<TAB>backblaze" for existing macOS candidates.
 # Read-only: never changes Time Machine or Backblaze configuration.
+# "excluded-via-apple" needs upload-log evidence: Backblaze's "Apple-specified
+# exclusions" setting did not stop uploads under tmutil-excluded
+# ~/.aidevops/agents-backups (GH#40655 follow-up), so observed uploads report
+# "included-uploading:N" instead.
 _macos_coverage_tsv() {
     local apple path status
     local -a paths=()
     local -a bz_statuses=()
+    local -a upload_counts=()
     apple="$(_backblaze_apple_exclusions)"
     while IFS= read -r path; do
         [[ -n "$path" && -d "$path" ]] && paths+=("$path")
@@ -649,12 +681,18 @@ _macos_coverage_tsv() {
         while IFS= read -r status; do
             bz_statuses+=("$status")
         done < <(_backblaze_path_statuses "${paths[@]}")
+        while IFS= read -r status; do
+            upload_counts+=("$status")
+        done < <(_backblaze_upload_counts "${paths[@]}")
     fi
-    local index=0 tm_status bz_status
+    local index=0 tm_status bz_status uploads
     for path in "${paths[@]}"; do
         tm_status="$(_time_machine_status "$path")"
         bz_status="${bz_statuses[$index]:-unknown}"
-        if [[ "$bz_status" == "included" && "$apple" == "true" && "$tm_status" == "excluded" ]]; then
+        uploads="${upload_counts[$index]:--}"
+        if [[ "$bz_status" == "$EXCLUSION_INCLUDED" && "$uploads" =~ ^[0-9]+$ && "$uploads" -gt 0 ]]; then
+            bz_status="${EXCLUSION_INCLUDED}-uploading:${uploads}"
+        elif [[ "$bz_status" == "$EXCLUSION_INCLUDED" && "$apple" == "true" && "$tm_status" == "excluded" ]]; then
             bz_status="excluded-via-apple"
         fi
         printf '%s\t%s\t%s\n' "$path" "$tm_status" "$bz_status"
@@ -665,13 +703,20 @@ _macos_coverage_tsv() {
 
 _emit_macos_coverage_human() {
     local apple path tm_status bz_status
+    local -a bz_missing=()
     printf '\nExclusion coverage for existing paths (tm=Time Machine, bz=Backblaze):\n'
     while IFS="$(printf '\t')" read -r path tm_status bz_status; do
         [[ -n "$path" ]] || continue
         printf '%s\n' "- ${path}: tm=${tm_status} bz=${bz_status}"
+        [[ "$bz_status" == included-uploading:* ]] && bz_missing+=("$path")
     done < <(_macos_coverage_tsv)
     apple="$(_backblaze_apple_exclusions)"
     [[ "$apple" == "not-installed" ]] && return 0
+    if [[ "${#bz_missing[@]}" -gt 0 ]]; then
+        printf '\nBackblaze is uploading these generated paths; add each in Backblaze Settings > Exclusions:\n'
+        printf -- '- %s\n' "${bz_missing[@]}"
+        printf 'Rank other hot paths with: optimise-indexing-backups-helper.sh macos churn\n'
+    fi
     printf '\nBackblaze "Also exclude Apple-specified exclusions": %s\n' "$apple"
     if [[ "$apple" == "false" ]]; then
         printf 'Recommendation: enable it in Backblaze Settings > Exclusions so Time Machine exclusions (for example node_modules) also apply to Backblaze.\n'
@@ -750,6 +795,8 @@ _emit_scan_json() {
     return 0
 }
 
+# Spotlight marker plus a sticky (no-sudo, path-moves-with-item) Time Machine
+# exclusion per candidate. Backblaze rules stay user-managed in its app.
 _apply_macos_safe() {
     local applied=0
     local path
@@ -757,6 +804,10 @@ _apply_macos_safe() {
         [[ -d "$path" && -w "$path" ]] || continue
         if [[ ! -e "$path/.metadata_never_index" ]]; then
             : >"$path/.metadata_never_index"
+            applied=$((applied + 1))
+        fi
+        if [[ "$(_time_machine_status "$path")" == "$EXCLUSION_INCLUDED" ]] &&
+            tmutil addexclusion "$path" >/dev/null 2>&1; then
             applied=$((applied + 1))
         fi
     done < <(_candidate_paths macos)
@@ -868,6 +919,37 @@ _cmd_status() {
     return 0
 }
 
+# Read-only ranking of recent Backblaze uploads by directory (macOS only).
+_cmd_churn() {
+    local platform="$1"
+    shift
+    if [[ "$platform" != "macos" ]]; then
+        print_error "churn reads Backblaze macOS upload logs; use: macos churn"
+        return 2
+    fi
+    if [[ ! -d "$BACKBLAZE_UPLOAD_LOGS" || ! -r "$BACKBLAZE_UPLOAD_LOGS" ]]; then
+        print_error "Backblaze upload logs not readable: $BACKBLAZE_UPLOAD_LOGS"
+        return 1
+    fi
+    local -a args=(--logs-dir "$BACKBLAZE_UPLOAD_LOGS" --bzinfo "$BACKBLAZE_BZINFO")
+    local arg pending=""
+    for arg in "$@"; do
+        if [[ -n "$pending" ]]; then
+            args+=("$pending" "$arg")
+            pending=""
+            continue
+        fi
+        case "$arg" in
+            --days|--min-files|--top) pending="$arg" ;;
+            --days=*|--min-files=*|--top=*|--json) args+=("$arg") ;;
+            *) print_error "unknown churn flag: $arg"; return 2 ;;
+        esac
+    done
+    [[ -z "$pending" ]] || { print_error "$pending needs a value"; return 2; }
+    python3 "$BACKUP_CHURN_REPORT" "${args[@]}" || return 1
+    return 0
+}
+
 _is_stale() {
     local platform="$1"
     local now success age limit
@@ -976,6 +1058,7 @@ main() {
         status) _cmd_status "$platform" "$@" ;;
         reminder) _cmd_reminder "$platform" "$@" ;;
         health) _cmd_health "$platform" "$@" ;;
+        churn) _cmd_churn "$platform" "$@" ;;
         help|--help) usage ;;
         *) print_error "unknown command: $command_name"; return 2 ;;
     esac

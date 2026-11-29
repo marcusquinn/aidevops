@@ -151,7 +151,7 @@ define_helpers_under_test() {
 		/^_review_feedback_has_trusted_body_change_request\(\)[[:space:]]*\{[[:space:]]*$/, /^\}[[:space:]]*$/ { print }
 	' "$FEEDBACK_SCRIPT")
 	src_changes_gate=$(awk '
-		/^_handle_changes_requested_review_gate\(\)[[:space:]]*\{[[:space:]]*$/, /^\}[[:space:]]*$/ { print }
+		/^_(handle_changes_requested_review_gate|review_routing_deferred_for_owner_or_head)\(\)[[:space:]]*\{[[:space:]]*$/, /^\}[[:space:]]*$/ { print }
 	' "$MERGE_SCRIPT")
 	if [[ -z "$src_repo_path" || -z "$src_repeat_exhausted" || -z "$src_dispatch" || -z "$src_maybe_dispatch" || -z "$src_preflight_dispatch" || -z "$src_enabled" || -z "$src_trusted_body_review" || -z "$src_changes_gate" ]]; then
 		printf 'ERROR: could not extract helpers from %s\n' "$MERGE_SCRIPT" >&2

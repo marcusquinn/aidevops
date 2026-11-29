@@ -104,6 +104,35 @@ else
 	fail "Pulse owns a bundle lease for its process lifetime"
 fi
 
+bundles_root="${HOME}/.aidevops/runtime-bundles"
+gone_bundle="${bundles_root}/bundle-gone"
+mkdir -p "$gone_bundle"
+if ! _aidevops_runtime_bundle_lease_write_locked "${gone_bundle}/agents" "${bundles_root}/.leases/bundle-gone" "${bundles_root}/.leases/bundle-gone/$$" "${bundles_root}/.leases/bundle-gone/.tmp" && \
+	[[ ! -e "${bundles_root}/.leases/bundle-gone" ]]; then
+	pass "lease writer writes no lease for a bundle without agents dir"
+else
+	fail "lease writer writes no lease for a bundle without agents dir"
+fi
+
+mkdir -p "${bundles_root}/.leases/.lock.d"
+printf '999999\n' >"${bundles_root}/.leases/.lock.d/pid"
+if aidevops_runtime_bundle_lease_lock_acquire "$bundles_root"; then
+	aidevops_runtime_bundle_lease_lock_release
+	pass "stale lease lock owner is reclaimed"
+else
+	fail "stale lease lock owner is reclaimed"
+fi
+
+mkdir -p "${bundles_root}/.leases/.lock.d"
+printf '%s\n' "$PPID" >"${bundles_root}/.leases/.lock.d/pid"
+if AIDEVOPS_RUNTIME_BUNDLE_LEASE_LOCK_WAIT_DS=3 aidevops_runtime_bundle_lease_lock_acquire "$bundles_root"; then
+	aidevops_runtime_bundle_lease_lock_release
+	fail "live lock holder blocks acquisition within bound"
+else
+	pass "live lock holder blocks acquisition within bound"
+fi
+rm -rf "${bundles_root}/.leases/.lock.d"
+
 printf '\nTests run: %s failed: %s\n' "$TESTS_RUN" "$TESTS_FAILED"
 [[ "$TESTS_FAILED" -eq 0 ]] || exit 1
 exit 0

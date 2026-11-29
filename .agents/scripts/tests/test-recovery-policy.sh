@@ -55,6 +55,11 @@ _fixture_content() {
 FIX_CONVENTIONAL=404
 gh() {
 	printf '%s\n' "$*" >>"$GH_LOG"
+	if [[ "${1:-}" == repo && "${2:-}" == view ]]; then
+		[[ -n "${FIX_VIEWER:-}" ]] || return 1
+		printf '%s\n' "$FIX_VIEWER"
+		return 0
+	fi
 	[[ "${1:-}" == api ]] || return 1
 	case "$*" in
 	"api repos/owner/repo")
@@ -183,6 +188,19 @@ test_conventional_fallback() {
 	status=1
 	[[ "$LOAD_RC" -eq 1 ]] && ! grep -q -- '/contents/' "$GH_LOG" && status=0
 	print_result "read-only access fails closed before reading the conventional document" "$status"
+
+	FIX_PUSH=false FIX_VIEWER=ADMIN FIX_CONFIG=404
+	_load
+	status=1
+	[[ "$LOAD_RC" -eq 0 ]] && status=0
+	print_result "viewerPermission ADMIN authorises when REST permissions are all false" "$status"
+
+	FIX_PUSH=false FIX_VIEWER=READ FIX_CONFIG=404
+	_load
+	status=1
+	[[ "$LOAD_RC" -eq 1 ]] && status=0
+	print_result "viewerPermission READ fails closed" "$status"
+	FIX_VIEWER=
 	FIX_PUSH=true FIX_CONVENTIONAL=404
 	return 0
 }

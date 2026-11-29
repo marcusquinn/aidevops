@@ -222,7 +222,7 @@ define_process_helper() {
 	local fn_src="" process_stage_src="" repair_helper_src="" review_gate_src=""
 	define_ci_drift_helpers
 	define_review_gate_stubs || return 1
-	review_gate_src=$(extract_function _handle_changes_requested_review_gate "$MERGE_SCRIPT")
+	review_gate_src=$(extract_function _review_routing_deferred_for_owner_or_head "$MERGE_SCRIPT"; extract_function _handle_changes_requested_review_gate "$MERGE_SCRIPT")
 	repair_helper_src=$(extract_function _handle_review_blocked_ci_repair "$PROCESS_SCRIPT")
 	process_stage_src=$(extract_process_stage_functions "$MERGE_SCRIPT")
 	fn_src=$(extract_function _process_single_ready_pr "$MERGE_SCRIPT")
@@ -928,6 +928,37 @@ test_rest_missing_review_decision_refreshes_before_ci_route() {
 		print_result "REST-missing reviewDecision refreshes before CI route" 1 "gate_calls=${GATE_CALLS}"
 	else
 		print_result "REST-missing reviewDecision refreshes before CI route" 0
+	fi
+	teardown_test_env
+	return 0
+}
+
+test_review_routing_deferred_when_blocking_review_predates_head() {
+	setup_test_env
+	define_process_helper || { print_result "defines review gate for stale-review deferral" 1 "could not extract review gate"; teardown_test_env; return 0; }
+
+	local old_sha="1111111111111111111111111111111111111111"
+	local new_sha="2222222222222222222222222222222222222222"
+	local current_head="$new_sha" rc_stale=0 rc_current=0
+	gh_pr_view() { printf '%s\n' "$current_head"; return 0; }
+	ACTIVE_CHANGE_REQUESTS_JSON="[{\"id\":1,\"state\":\"CHANGES_REQUESTED\",\"submitted_at\":\"2026-08-03T00:00:00Z\",\"commit_id\":\"${old_sha}\",\"user\":{\"login\":\"maintainer\",\"type\":\"User\"},\"author_association\":\"OWNER\"}]"
+
+	ROUTE_CALLS=0
+	_handle_changes_requested_review_gate "560" "owner/repo" "CHANGES_REQUESTED" "42" ",origin:worker," || rc_stale=$?
+	local stale_route_calls="$ROUTE_CALLS"
+
+	# Review against the current head keeps the existing routing behaviour.
+	current_head="$old_sha"
+	ROUTE_CALLS=0
+	_handle_changes_requested_review_gate "560" "owner/repo" "CHANGES_REQUESTED" "42" ",origin:worker," || rc_current=$?
+
+	if [[ "$rc_stale" -ne 1 || "$stale_route_calls" -ne 0 ]] \
+		|| ! grep -qF 'blocking review predates head' "$LOGFILE"; then
+		print_result "blocking review predating head defers routing" 1 "rc=${rc_stale}, route_calls=${stale_route_calls}"
+	elif [[ "$rc_current" -ne 1 || "$ROUTE_CALLS" -ne 1 ]]; then
+		print_result "blocking review on current head still routes" 1 "rc=${rc_current}, route_calls=${ROUTE_CALLS}"
+	else
+		print_result "blocking review predating head defers routing" 0
 	fi
 	teardown_test_env
 	return 0

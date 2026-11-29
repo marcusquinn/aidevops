@@ -537,7 +537,10 @@ _cgh_repair() {
 		fi
 	done < <(_cgh_scope_paths "$common")
 	# More than one repack on one object store wastes memory; operator may stop one.
-	[[ "$CGH_REPACK_COUNT" -gt 1 ]] && printf 'CONCURRENT_GC=%s\n' "$CGH_REPACK_COUNT"
+	if [[ "$CGH_REPACK_COUNT" -gt 1 ]]; then
+		printf 'CONCURRENT_GC=%s\n' "$CGH_REPACK_COUNT"
+		printf 'CONCURRENT_GC_HINT=stop only gc groups that do not own gc.pid and are still in pack-objects (never one deleting packs); never remove gc.pid, which makes git start another full repack; apply INCREMENTAL_MAINTENANCE first\n'
+	fi
 	printf 'STALE_LOCK_CANDIDATES=%s\nTMP_PACK_CANDIDATES=%s\nSKIPPED=%s\n' \
 		"$lock_candidates" "$tmp_candidates" "$skipped"
 	# Bytes of every scoped pack temporary, and of those kept as too young.
@@ -614,6 +617,27 @@ _cgh_run_gc() {
 	return 0
 }
 
+# GH#40682: on a large or partial-clone canonical, full auto-gc cannot converge
+# (pack churn outruns the repack and git's 12 h gc.pid staleness rule starts
+# overlapping repacks). Recommend incremental maintenance; never applied here.
+# CGH_LARGE_PACK_KIB overrides the 10 GiB threshold.
+_cgh_incremental_hint() {
+	local repo="$1"
+	local size_kib="$2"
+	local threshold="${CGH_LARGE_PACK_KIB:-10485760}"
+	local filter="" large=0
+
+	[[ "$threshold" =~ ^[0-9]+$ ]] || threshold=10485760
+	filter=$("$REAL_GIT" -C "$repo" config --get remote.origin.partialclonefilter 2>/dev/null) || filter=""
+	[[ "$size_kib" -ge "$threshold" || -n "$filter" ]] && large=1
+	[[ "$large" -eq 1 ]] || return 0
+	printf 'INCREMENTAL_MAINTENANCE=recommended\n'
+	printf 'INCREMENTAL_MAINTENANCE_CONFIG=gc.auto=0 maintenance.strategy=incremental\n'
+	printf 'INCREMENTAL_MAINTENANCE_CMD=git config gc.auto 0 && git config maintenance.strategy incremental && git maintenance register\n'
+	printf 'INCREMENTAL_MAINTENANCE_RUN=git maintenance run --task=incremental-repack --task=loose-objects\n'
+	return 0
+}
+
 # Reports pack count and size so a multi-hour repack is visible, not a hang.
 _cgh_pack_report() {
 	local repo="$1"
@@ -630,6 +654,7 @@ _cgh_pack_report() {
 	printf 'PACK_COUNT=%s\nPACK_SIZE_KIB=%s\nPACK_AUTO_LIMIT=%s\n' "$packs" "$size_kib" "$limit"
 	if [[ "$limit" -gt 0 && "$packs" -gt "$limit" ]]; then
 		printf 'PACK_HINT=pack count exceeds gc.autoPackLimit; the next gc repacks everything and may run for hours\n'
+		_cgh_incremental_hint "$repo" "$size_kib"
 	fi
 	return 0
 }

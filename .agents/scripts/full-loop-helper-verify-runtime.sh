@@ -200,8 +200,10 @@ section = re.search(r"^## Runtime Testing\s*\n(.*?)(?=^## |\Z)", body, re.M | re
 start, end = section.span(1)
 text = body[start:end]
 # An empty or unrecognised level (GH#39918) matches any Verification line.
+# GH#40736: same separator rule as _runtime_testing_metadata_from_body.
 if level in ("runtime-verified", "runtime-pending", "self-assessed"):
-    head = r"^- \*\*Verification:\*\*[ \t]+" + re.escape(level) + r"[ \t]+—[ \t]*(.*?)"
+    head = (r"^- \*\*Verification:\*\*[ \t]+(?i:" + re.escape(level) +
+            r")(?:[ \t]*[—:]|[ \t]+--?(?!-))[ \t]*(.*?)")
 else:
     head = r"^- \*\*Verification:\*\*(.*?)"
 pattern = re.compile(head +

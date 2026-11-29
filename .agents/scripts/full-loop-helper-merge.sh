@@ -343,6 +343,7 @@ _merge_linked_issue_numbers() {
 	local pr_number="$1"
 	local repo="$2"
 	local pr_json="${3:-}"
+	local authoritative_only="${4:-}"
 	local issue_numbers=""
 
 	if [[ -z "$pr_json" ]]; then
@@ -360,6 +361,11 @@ _merge_linked_issue_numbers() {
 		| .number // empty') || return 1
 	if printf '%s' "$pr_json" | jq -e '(.closingIssuesReferences | length) > 0' >/dev/null 2>&1; then
 		printf '%s\n' "$issue_numbers" | grep -E '^[0-9]+$' | sort -u || true
+		return 0
+	fi
+
+	# Title repair must not trust body text (fenced examples, quoted prose).
+	if [[ "$authoritative_only" == "authoritative" ]]; then
 		return 0
 	fi
 
@@ -657,12 +663,46 @@ _merge_resolve_conventional_type_from_commits() {
 	return 0
 }
 
+# Preserve an audit entry in the canonical summary before repairing a legacy
+# prefix. Never overwrite a foreign comment or fabricate verification evidence.
+_merge_record_subject_repair() {
+	local pr_number="$1" repo="$2" issue="$3"
+	local login="" comments="" summary="" comment_id="" body_file="" rc=0
+	local note="Title repair: replaced an invalid task prefix with GH#${issue}:; description unchanged."
+	login=$(_flm_gh_read gh api user --jq .login) || return 1
+	comments=$(_flm_gh_read gh api "repos/${repo}/issues/${pr_number}/comments?per_page=100" --paginate --slurp) || return 1
+	# A previous runner may own the canonical comment, or a raw-created legacy
+	# PR may have none. Do not make either case another permanent title stall.
+	if jq -e --arg login "$login" --arg note "$note" '
+		any(.[][]; .user.login == $login and (.body | contains($note)))' <<<"$comments" >/dev/null; then
+		return 0
+	fi
+	summary=$(jq -r --arg login "$login" '
+		[.[][] | select(.user.login == $login and (.body | contains("<!-- MERGE_SUMMARY -->")))]
+		| if length == 1 then .[0] else empty end' <<<"$comments") || return 1
+	body_file=$(mktemp "${AIDEVOPS_TEMP_DIR:-${TMPDIR:-/tmp}}/subject-repair.XXXXXXXX") || return 1
+	if [[ -n "$summary" ]]; then
+		comment_id=$(jq -er '.id' <<<"$summary") || rc=1
+		jq -r --arg note "$note" '.body + "\n\n" + $note' <<<"$summary" >"$body_file" || rc=1
+		if [[ "$rc" -eq 0 ]]; then
+			bash "${SCRIPT_DIR}/gh-write-helper.sh" pr comment-edit "$comment_id" --repo "$repo" \
+				--target "$pr_number" --body-file "$body_file" >/dev/null || rc=1
+		fi
+	else
+		printf '### Merge summary: title repair\n\n%s\n\nNo implementation or verification evidence is changed; all merge gates are rechecked.\n' "$note" >"$body_file"
+		gh_pr_comment "$pr_number" --repo "$repo" --body-file "$body_file" >/dev/null || rc=1
+	fi
+	rm -f "$body_file"
+	return "$rc"
+}
+
 # Resolve the reviewed PR title used as the explicit squash-commit subject.
 # Accepted forms match this repository's PR/commit history: a task-prefixed
 # title (tNNN:/GH#NNN:) or a Conventional Commit type with optional scope and
 # breaking marker. A task-prefixed prose title inherits a category only when
 # every reviewed PR commit carries the same authoritative conventional type.
-# Invalid titles fail before any merge mutation.
+# Legacy invented prefixes may be repaired with a single linked local issue;
+# all other invalid titles fail before any merge mutation.
 _merge_resolve_squash_subject() {
 	local pr_number="$1"
 	local repo="$2"
@@ -671,6 +711,7 @@ _merge_resolve_squash_subject() {
 	local task_body=""
 	local conventional_type=""
 	local commit_pages=""
+	local linked_issue="" repaired_subject=""
 	local conventional_ere='^(feat|fix|docs|refactor|perf|test|chore|style|build|ci|security|plan)(\([^()[:cntrl:]]+\))?!?:[[:space:]]+[^[:space:]].*$'
 	local task_ere='^(t[0-9]+|GH#[0-9]+):[[:space:]]+[^[:space:]].*$'
 
@@ -683,9 +724,19 @@ _merge_resolve_squash_subject() {
 	}
 	subject=$(printf '%s\n' "$pr_json" | jq -r '.title // empty') || return 1
 	if ! _full_loop_valid_squash_subject "$subject"; then
-		print_error "PR #${pr_number} title is not a valid squash subject; refusing merge"
-		print_error "Use a task-prefixed or conventional title before retrying."
-		return 1
+		linked_issue=$(_merge_linked_issue_numbers "$pr_number" "$repo" "" authoritative) || return 1
+		if ! repaired_subject=$(_full_loop_normalize_subject "$subject" "$linked_issue"); then
+			print_error "PR #${pr_number} title is not a valid squash subject; refusing merge"
+			print_error "Use GH#<linked issue>: or a conventional title before retrying."
+			return 1
+		fi
+		_merge_record_subject_repair "$pr_number" "$repo" "$linked_issue" || return 1
+		gh_pr_edit_safe "$pr_number" --repo "$repo" --title "$repaired_subject" >/dev/null || return 1
+		print_info "Repaired PR #${pr_number} task prefix to GH#${linked_issue}:" >&2
+		# Title metadata may be approval-bound. A repair is not authority to
+		# merge under the old approval or skip title-triggered CI/review gates.
+		_merge_pre_merge_gate_with_admission_retry "$pr_number" "$repo" >&2 || return 1
+		subject="$repaired_subject"
 	fi
 	commit_pages=$(_flm_gh_read gh api "repos/${repo}/pulls/${pr_number}/commits?per_page=100" \
 		--paginate --slurp) || {

@@ -89,6 +89,46 @@ test("caller context preserves its live runtime PID and fences other sessions", 
     assert.match(rejected, /WORKTREE_OWNERSHIP_CONFLICT=true/);
     assert.equal(owner(), `${runtime.pid}|ses_caller_fixture`);
 
+    // GH#40688: a delegated descendant of the owner is still refused, but with
+    // one terminal patch-returning outcome instead of create/retry guidance.
+    // An unrelated session keeps the unchanged script refusal.
+    const parents = { ses_child_fixture: "ses_caller_fixture", ses_grandchild_fixture: "ses_child_fixture",
+      ses_other_child_fixture: "ses_other_fixture" };
+    const lookups = [];
+    const childTool = createTools(scriptsDir, () => "", {
+      getSession: async (sessionID) => {
+        lookups.push(sessionID);
+        return { data: { id: sessionID, parentID: parents[sessionID] } };
+      },
+    }).aidevops_pre_edit_check;
+    for (const sessionID of ["ses_child_fixture", "ses_grandchild_fixture"]) {
+      const delegated = await childTool.execute({ workdir: linked, targetPaths: ["README.md"] }, { sessionID });
+      assert.match(delegated, /^Pre-edit check exit 2: STOP/);
+      assert.match(delegated, /^DELEGATED_CHILD_WRITE_REFUSED=true$/m);
+      assert.match(delegated, /^ACTION_REQUIRED=return_patch_to_parent$/m);
+      assert.match(delegated, /^WORKTREE_OWNER_SESSION=ses_caller_fixture$/m);
+      assert.match(delegated, /unified diff/);
+      assert.doesNotMatch(delegated, /create_worktree|and retry/);
+      assert.equal(owner(), `${runtime.pid}|ses_caller_fixture`, "a delegated child must never take ownership");
+    }
+    for (const sessionID of ["ses_other_fixture", "ses_other_child_fixture"]) {
+      const stranger = await childTool.execute({ workdir: linked }, { sessionID });
+      assert.match(stranger, /ACTION_REQUIRED=create_worktree/);
+      assert.doesNotMatch(stranger, /DELEGATED_CHILD_WRITE_REFUSED/);
+    }
+    const failingLookup = createTools(scriptsDir, () => "", {
+      getSession: async () => { throw new Error("lookup fixture failure"); },
+    }).aidevops_pre_edit_check;
+    const unresolved = await failingLookup.execute({ workdir: linked }, { sessionID: "ses_child_fixture" });
+    assert.match(unresolved, /WORKTREE_OWNERSHIP_CONFLICT=true/);
+    assert.doesNotMatch(unresolved, /DELEGATED_CHILD_WRITE_REFUSED|lookup fixture failure/);
+    // The owner's own check still passes and performs no ancestry lookup.
+    lookups.length = 0;
+    assert.match(await childTool.execute({ workdir: linked }, { sessionID: "ses_caller_fixture" }),
+      /Pre-edit check PASSED/);
+    assert.deepEqual(lookups, []);
+    assert.equal(owner(), `${runtime.pid}|ses_caller_fixture`);
+
     // Multiple sessions can share one OpenCode server process. Equal PID alone
     // must not let another session rewrite the existing session stamp.
     const sharedPidResult = (() => {
@@ -273,6 +313,8 @@ test("pre-edit tool validates the explicitly targeted Git worktree", async () =>
 
     const invalidResult = await preEditTool.execute({ workdir: nonGit, task: "fix fixture" });
     assert.match(invalidResult, /target workdir must resolve to an existing Git worktree/);
+    assert.match(invalidResult, /Do not retry with this workdir/);
+    assert.match(invalidResult, /omit workdir .* and pass absolute targetPaths/);
 
     const worktreesBefore = git(repo, ["worktree", "list", "--porcelain"]);
     const externalResult = await preEditTool.execute({

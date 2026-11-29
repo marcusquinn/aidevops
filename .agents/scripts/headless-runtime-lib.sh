@@ -231,6 +231,13 @@ classify_failure_reason() {
 	classification=$(_classify_trusted_provider_failure "$file_path")
 	if [[ -n "$classification" ]]; then
 		IFS=$'\t' read -r classified_reason classified_provider_type classified_status classified_source classified_pattern <<<"$classification"
+		if [[ "$classified_reason" == "local_error" ]]; then
+			# GH#40693: trusted local failures (provider_credential_missing) carry a
+			# runtime type, not a provider error.
+			_failure_runtime_error_type="$classified_provider_type"
+			classified_provider_type=""
+			classified_status=""
+		fi
 		_failure_provider_error_type="$classified_provider_type"
 		_failure_provider_status="$classified_status"
 		_failure_classification_source="$classified_source"

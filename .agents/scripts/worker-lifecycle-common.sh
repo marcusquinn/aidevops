@@ -208,11 +208,19 @@ count_active_workers() {
 check_session_count() {
 	local interactive_count=0
 
-	# Count opencode processes with a real TTY (interactive sessions).
-	# Filter both '?' (Linux) and '??' (macOS) headless TTY entries.
+	# Count distinct real TTYs running opencode/claude (interactive sessions).
+	# Filter both '?' (Linux) and '??' (macOS) headless TTY entries. Match the
+	# argv[0] basename: PATH/Homebrew installs run as bare `opencode`, which the
+	# legacy ~/.opencode/ and npm-package markers miss. Keep in sync with
+	# process-guard-helper.sh _count_interactive_sessions.
 	# t2190: ps axwwo so the awk regex isn't defeated by Linux procps truncation.
-	interactive_count=$(ps axwwo tty,command | awk '
-		/(\.(opencode|claude)|opencode-ai|claude-ai)/ && !/awk/ && $1 != "?" && $1 != "??" { count++ }
+	interactive_count=$(ps axwwo tty=,command= 2>/dev/null | awk '
+		$1 == "?" || $1 == "??" { next }
+		{ n = split($2, parts, "/"); base = parts[n] }
+		base == "awk" { next }
+		base == "opencode" || base == "claude" || $0 ~ /(\.(opencode|claude)\/|opencode-ai|claude-ai)/ {
+			if (!($1 in seen)) { seen[$1] = 1; count++ }
+		}
 		END { print count + 0 }
 	') || interactive_count=0
 

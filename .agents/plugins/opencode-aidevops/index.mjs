@@ -450,6 +450,7 @@ export async function AidevopsPlugin({ directory, client }) {
       managedMcpNames: getOnDemandMcpAgents().map((mcp) => mcp.name),
       managedMcpWorkspaces: mcpRuntime.workspaces,
       boundedOperationManager,
+      getSession: openCodeV1SessionLookup(client),
     });
     tools.aidevops_objective_receipt = createObjectiveReceiptTool(tool, recordObjectiveDecision);
     sessionBus.addTool(tools, tool);

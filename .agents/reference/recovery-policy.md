@@ -111,7 +111,10 @@ denials, trust or approval gates. Labels never authorize an action themselves.
      and PRs. Create one worker-ready split task with the declared split pattern,
      template, labels, Files Scope, reference pattern and verification. Persist
      `blocked-by` on the original issue pointing to it; do not redispatch the
-     original while that dependency is open. Reuse any existing matching split.
+      original while that dependency is open. Reuse any existing matching split.
+      Start the split body with `<!-- aidevops:recovery-policy:session_cap_split:<parent> -->`.
+      Do not copy the parent's `consolidated` (or other management) labels onto the
+      split task; apply only the declared labels plus tier/origin.
    - **`brief_authority`**: only for `files_scope_excluded`/`input_required` whose
      exact missing boundary is covered by a declared condition. Persist the
      minimal corrected canonical brief with policy revision and evidence, then

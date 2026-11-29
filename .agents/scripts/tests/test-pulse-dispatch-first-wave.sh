@@ -1078,3 +1078,22 @@ jq -e '[.[].number] == [1,4,6,2,3,5]' <<<"$ordered" >/dev/null
 [[ "$(_dispatch_order_claim_state_candidates "$backlog")" == "$backlog" ]]
 [[ "$(_dispatch_order_claim_state_candidates 'not-json')" == 'not-json' ]]
 printf 'PASS fresh-first lane orders claimed candidates after unclaimed work, no-op otherwise\n'
+
+# GH#40737: CI/conflict repair candidates lead ordinary work of the same
+# urgency at any backlog size; urgent labels still lead strictly.
+repair_scores="${TEST_ROOT}/repair-scores.jsonl"
+: >"$repair_scores"
+repair_candidates=$(jq -nc '[
+	{number:1, createdAt:"2026-01-01T00:00:00Z", labels:[{name:"bug"},{name:"tier:standard"},{name:"auto-dispatch"}]},
+	{number:2, createdAt:"2026-01-02T00:00:00Z", labels:[{name:"bug"},{name:"tier:standard"},{name:"auto-dispatch"},{name:"source:ci-feedback"}]},
+	{number:3, createdAt:"2026-01-02T00:00:00Z", labels:[{name:"bug"},{name:"tier:standard"},{name:"auto-dispatch"},{name:"source:conflict-feedback"}]},
+	{number:4, createdAt:"2026-01-02T00:00:00Z", labels:[{name:"priority:high"},{name:"tier:standard"},{name:"auto-dispatch"}]}
+]')
+_append_ranked_repo_candidates "$repair_candidates" owner/repair /tmp product 0 0 1767312000 "$repair_scores"
+repair_ranked=$(jq -sc 'sort_by([-(.priority_rank // 0), -.score, .number]) | map(.number)' "$repair_scores")
+[[ "$repair_ranked" == "[4,2,3,1]" ]] || {
+	printf 'FAIL repair ranking: got %s, want [4,2,3,1]\n' "$repair_ranked"
+	exit 1
+}
+jq -se '(map(select(.number == 2))[0].base_score) - (map(select(.number == 1))[0].base_score) == 2000' "$repair_scores" >/dev/null
+printf 'PASS CI/conflict repair candidates outrank same-urgency work; priority:high still leads\n'

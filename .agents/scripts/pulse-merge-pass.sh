@@ -1064,6 +1064,9 @@ _pmp_evaluate_pr_with_memo() {
 		_pmp_add_counter_seconds _PMP_PASS_MEMO_SKIPS 1
 		return 1
 	fi
+	# Thread counts recorded by an interactive-owned memo must come from this
+	# PR's own evaluation, never a prior PR or the memo check above.
+	_PMRC_LAST_REVIEW_THREAD_COUNTS=""
 	_pmp_evaluate_pr_with_deadline "$repo_slug" "$pr_obj" "$timing_prefix" || result=$?
 	return "$result"
 }
@@ -1078,25 +1081,70 @@ _pmp_verdict_file() {
 }
 
 _pmp_record_negative_verdict() {
-	local repo_slug="$1" pr_obj="$2" verdict="$3"
+	local repo_slug="$1" pr_obj="$2" verdict="$3" detail="${4:-}"
 	local key="" state_file="" now=0 temporary=""
-	case "$verdict" in draft | mergeable_unknown | review_unknown) ;; *) return 0 ;; esac
+	case "$verdict" in
+	draft | mergeable_unknown | review_unknown) detail="" ;;
+	# GH#40728: detail is the exact unresolved "total:bot" thread count.
+	interactive_owned) [[ "$detail" =~ ^[1-9][0-9]*:[0-9]+$ ]] || return 0 ;;
+	*) return 0 ;;
+	esac
 	key=$(_pmp_verdict_key "$repo_slug" "$pr_obj") || return 0
 	[[ "$key" =~ ^[0-9a-f]{64}$ ]] || return 0
 	state_file=$(_pmp_verdict_file "$repo_slug" "$pr_obj") || return 0
 	_pmp_now_epoch_into now
 	mkdir -p "${state_file%/*}" || return 0
 	temporary=$(mktemp "${state_file}.XXXXXX") || return 0
-	if ! jq -cn --arg key "$key" --arg verdict "$verdict" --argjson epoch "$now" \
-		'{key:$key,verdict:$verdict,epoch:$epoch}' >"$temporary" || ! mv -f "$temporary" "$state_file"; then
+	if ! jq -cn --arg key "$key" --arg verdict "$verdict" --argjson epoch "$now" --arg detail "$detail" \
+		'{key:$key,verdict:$verdict,epoch:$epoch} + (if $detail == "" then {} else {detail:$detail} end)' >"$temporary" ||
+		! mv -f "$temporary" "$state_file"; then
 		rm -f "$temporary"
 	fi
 	return 0
 }
 
+# GH#40728: record the GH#38291 interactive-ownership deferral of the PR being
+# evaluated (caller-scope pr_obj). Only a same-evaluation review-thread
+# snapshot of this exact PR supplies the thread counts; otherwise no memo.
+_pmp_record_interactive_owned_verdict() {
+	local repo_slug="$1" pr_number="$2" counts="${_PMRC_LAST_REVIEW_THREAD_COUNTS:-}" prefix=""
+	prefix="${repo_slug}#${pr_number}:"
+	[[ -n "${pr_obj:-}" && "$counts" == "$prefix"* ]] || return 0
+	jq -e --argjson number "$pr_number" '.number == $number' <<<"$pr_obj" >/dev/null 2>&1 || return 0
+	_pmp_record_negative_verdict "$repo_slug" "$pr_obj" interactive_owned "${counts#"$prefix"}"
+	return 0
+}
+
+# GH#40728: an interactive-owned memo holds only while the PR is still an
+# undrafted, unheld origin:interactive PR without worker takeover, and one
+# 1-point review-thread read still blocks on the same unresolved counts.
+_pmp_interactive_owned_labels_hold() {
+	local pr_obj="$1"
+	jq -e '([.labels[]?.name] as $names | ($names | index("origin:interactive")) != null
+		and ($names | index("origin:worker-takeover")) == null
+		and ($names | index("hold-for-review")) == null) and (.isDraft != true)' <<<"$pr_obj" >/dev/null 2>&1 || return 1
+	return 0
+}
+
+_pmp_interactive_owned_threads_unchanged() {
+	local repo_slug="$1" pr_obj="$2" detail="$3" number="" base="" blocker="" clear=1
+	[[ "$detail" =~ ^[1-9][0-9]*:[0-9]+$ ]] || return 1
+	declare -F _pmrc_snapshot_review_threads_clear >/dev/null 2>&1 || return 1
+	IFS=$'\t' read -r number base < <(jq -r '[(.number // ""), (.baseRefName // "")] | @tsv' <<<"$pr_obj") || return 1
+	[[ "$number" =~ ^[0-9]+$ && -n "$base" ]] || return 1
+	_PULSE_MERGE_PREFLIGHT_BLOCKER_KIND=""
+	_pmrc_snapshot_review_threads_clear "$repo_slug" "$number" "$base" || clear=0
+	blocker="${_PULSE_MERGE_PREFLIGHT_BLOCKER_KIND:-}"
+	_PULSE_MERGE_PREFLIGHT_BLOCKER_KIND=""
+	[[ "$clear" -eq 0 && -n "$blocker" ]] || return 1
+	[[ "$blocker" == "${PMRC_BLOCKER_REVIEW_BOT_THREADS:-}" || "$blocker" == "${PMRC_BLOCKER_REQUIRED_REVIEW_THREADS:-}" ]] || return 1
+	[[ "${_PMRC_LAST_REVIEW_THREAD_COUNTS:-}" == "${repo_slug}#${number}:${detail}" ]] || return 1
+	return 0
+}
+
 _pmp_negative_verdict_hit() {
 	local repo_slug="$1" pr_obj="$2" ttl="${AIDEVOPS_MERGE_VERDICT_TTL_S:-1800}"
-	local key="" state_file="" record="" verdict="" epoch="" now=0 age=0 number=""
+	local key="" state_file="" record="" verdict="" epoch="" now=0 age=0 number="" detail=""
 	# Due durable events require queue claim/refresh/acknowledgement, even if
 	# a stale broad-list object happens to match an earlier negative memo.
 	jq -e '._pulseDeferredRetry != true' <<<"$pr_obj" >/dev/null || return 1
@@ -1107,19 +1155,24 @@ _pmp_negative_verdict_hit() {
 	[[ "$key" =~ ^[0-9a-f]{64}$ ]] || return 1
 	record=$(jq -er --arg key "$key" 'select(.key == $key)
 		| select(.epoch | type == "number" and floor == . and . >= 0)
-		| [.verdict, .epoch] | @tsv' "$state_file" 2>/dev/null) || return 1
-	IFS=$'\t' read -r verdict epoch <<<"$record"
+		| [.verdict, .epoch, (.detail // "-")] | @tsv' "$state_file" 2>/dev/null) || return 1
+	IFS=$'\t' read -r verdict epoch detail <<<"$record"
 	# Re-check the negative condition as well as the key: even a stale or damaged
 	# memo must not park an apparently eligible PR. Never cache pass/eligible.
 	case "$verdict" in
 	draft) jq -e '.isDraft == true' <<<"$pr_obj" >/dev/null || return 1 ;;
 	mergeable_unknown) jq -e --arg unknown "${PULSE_UNKNOWN_STATE:-UNKNOWN}" '((.mergeable // "") | tostring) as $m | ($m == "" or $m == $unknown)' <<<"$pr_obj" >/dev/null || return 1 ;;
 	review_unknown) jq -e --arg unknown "${PULSE_UNKNOWN_STATE:-UNKNOWN}" '((.reviewDecision // "") | tostring) as $d | ($d == "" or $d == $unknown)' <<<"$pr_obj" >/dev/null || return 1 ;;
+	interactive_owned) _pmp_interactive_owned_labels_hold "$pr_obj" || return 1 ;;
 	*) return 1 ;;
 	esac
 	_pmp_now_epoch_into now
 	age=$((now - epoch))
 	[[ "$age" -ge 0 && "$age" -lt "$ttl" ]] || return 1
+	# Expire before the review-thread read, so a stale memo costs no API call.
+	if [[ "$verdict" == interactive_owned ]]; then
+		_pmp_interactive_owned_threads_unchanged "$repo_slug" "$pr_obj" "$detail" || return 1
+	fi
 	number=$(jq -r '.number' <<<"$pr_obj") || return 1
 	printf '[pulse-wrapper] Merge pass: PR #%s unchanged since %s (memo age %ss)\n' "$number" "$verdict" "$age" >>"$LOGFILE"
 	return 0

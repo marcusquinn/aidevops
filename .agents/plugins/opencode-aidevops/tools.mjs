@@ -260,7 +260,9 @@ export function createTools(scriptsDir, run, options = {}) {
       rotateOAuthAccount: options.imageOAuthAccountRotator,
     }),
     aidevops_memory: createMemoryTool(scriptsDir, options.memoryRun || run),
-    aidevops_pre_edit_check: createPreEditCheckTool(tool, z, scriptsDir, options.preEditTimeoutMs),
+    aidevops_pre_edit_check: createPreEditCheckTool(tool, z, scriptsDir, options.preEditTimeoutMs, {
+      getSession: options.getSession,
+    }),
     aidevops_hook_status: createHookStatusTool(tool, z, { workerWorktree: options.workerWorktree }),
     aidevops_bounded_operation: createBoundedInteractiveOperationTool(tool, z, boundedOperationManager),
   };

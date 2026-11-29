@@ -58,6 +58,9 @@ fi
 # shellcheck disable=SC1091  # resolved from this module's directory at runtime
 source "${_GH_WRAPPERS_CREATE_DIR}/shared-gh-wrappers-comment-selector.sh" || return 1
 
+# shellcheck source=full-loop-helper-subject.sh
+source "${_GH_WRAPPERS_CREATE_DIR}/full-loop-helper-subject.sh" || return 1
+
 #######################################
 # Explain why a write target could not be resolved (GH#39801).
 # Arguments: $1=operation label, $2=_gh_resolve_target_repo exit code
@@ -841,6 +844,7 @@ _gh_create_issue_retry_transient() {
 
 gh_create_issue() {
 	_gh_wrapper_enter_cleanup_scope
+	_full_loop_prepare_create_title issue "$@" || return 1
 	gh_record_call graphql gh_create_issue 2>/dev/null || true
 	_gh_wrapper_prepare_write_args "gh issue create" "$@" || return 1
 	set -- ${_GH_WRAPPER_TARGET_ARGS[@]+"${_GH_WRAPPER_TARGET_ARGS[@]}"}
@@ -1428,9 +1432,21 @@ _gh_create_pr_enforce_origin_postcondition() {
 	return "$_GH_PR_CREATE_PARTIAL_RC"
 }
 
+# Buffer streamed bodies before deriving a task prefix from linked issues.
+_gh_create_pr_prepare_title() {
+	if ! _gh_wrapper_normalize_stdin_body_file "$@"; then
+		_gh_edit_audit_rejection "gh pr create" "$_GH_EDIT_REJECTION_REASON" "$@"
+		return 1
+	fi
+	_full_loop_prepare_create_title pr ${_GH_WRAPPER_BODY_FILE_ARGS[@]+"${_GH_WRAPPER_BODY_FILE_ARGS[@]}"} || return 1
+	return 0
+}
+
 gh_create_pr() {
 	local _gh_op="gh pr create"
 	_gh_wrapper_enter_cleanup_scope
+	_gh_create_pr_prepare_title "$@" || return 1
+	set -- ${_FULL_LOOP_CREATE_ARGS[@]+"${_FULL_LOOP_CREATE_ARGS[@]}"}
 	gh_record_call graphql gh_create_pr 2>/dev/null || true
 	_gh_wrapper_prepare_write_args "$_gh_op" "$@" || return 1
 	set -- ${_GH_WRAPPER_TARGET_ARGS[@]+"${_GH_WRAPPER_TARGET_ARGS[@]}"}

@@ -209,6 +209,24 @@ else
 	fail "PR create accepts equals-form stdin and appends one signature" "rc=${pr_create_rc}"
 fi
 
+for stdin_flag in separate equals; do
+	: >"$GH_CALLS"
+	stdin_args=(--body-file -)
+	[[ "$stdin_flag" != "equals" ]] || stdin_args=(--body-file=-)
+	printf 'Streamed PR body\n\nCloses #42\n' |
+		gh_create_pr --repo test/repo --title "t14699b: fix: streamed title" \
+			"${stdin_args[@]}" >/dev/null 2>&1
+	normalized_rc=$?
+	if [[ $normalized_rc -eq 0 ]] &&
+		grep -q '^pr create .*--title GH#42: fix: streamed title' "$GH_CALLS" &&
+		grep -q 'Closes #42' "$CAPTURED_BODY" &&
+		[[ "$(grep -c '<!-- aidevops:sig -->' "$CAPTURED_BODY")" -eq 1 ]]; then
+		pass "PR create normalizes title from ${stdin_flag}-form stdin body"
+	else
+		fail "PR create normalizes title from ${stdin_flag}-form stdin body" "rc=${normalized_rc}"
+	fi
+done
+
 : >"$GH_CALLS"
 printf '' | gh_create_pr --repo test/repo --title "A substantive PR" --body-file - >/dev/null 2>&1
 empty_rc=$?

@@ -237,7 +237,7 @@ _dps_supersession_reason() {
 		return 1
 	fi
 
-	local result classification rationale
+	local result="" classification="" rationale=""
 	result=$(_psh_classify_json "$pr_obj" "$repo_path" 1 2>/dev/null) || return 1
 	classification=$(printf '%s' "$result" | jq -r '.classification // empty' 2>/dev/null) || classification=""
 	rationale=$(printf '%s' "$result" | jq -r '.rationale // empty' 2>/dev/null) || rationale=""
@@ -307,7 +307,7 @@ _dps_state_record_action() {
 # Return 0 if the PR was actioned recently enough that we should skip it.
 _dps_recently_actioned() {
 	local key="$1"
-	local now last elapsed
+	local now="" last="" elapsed=""
 	now=$(_dps_now_epoch)
 	last=$(_dps_state_last_action_epoch "$key")
 	[[ "$last" -eq 0 ]] && return 1
@@ -589,14 +589,14 @@ _dps_consider_rebase() {
 
 	# Detect the default branch dynamically to avoid `fatal: ambiguous argument
 	# 'origin/main'` on repos that use master, develop, or have no fetched HEAD.
-	local default_branch base_ref
+	local default_branch="" base_ref=""
 	if ! default_branch=$(_dps_get_default_branch "$repo_path"); then
 		_dps_log "Consider-rebase: skipping ${repo_path} — no origin/HEAD set (run 'git remote set-head origin --auto')"
 		return 0
 	fi
 	base_ref="origin/${default_branch}"
 
-	local conflicts non_planning
+	local conflicts="" non_planning=""
 	conflicts=$(_dps_conflicting_files "$repo_path" "$head_ref" "$base_ref" 2>/dev/null) || conflicts=""
 	[[ -n "$conflicts" ]] || return 0
 
@@ -677,6 +677,101 @@ _dps_skip_reason() {
 	return 1
 }
 
+_DPS_HOLD_LABEL="hold-for-review"
+
+# GH#40711: print the scope tokens of the newest hold-scope record written by a
+# repository-write author after the current hold-for-review label application
+# (same record contract as full-loop-helper-verify-runtime.sh
+# _latest_trusted_hold_scope). Returns 0 found, 1 none, 2 lookup failed.
+_dps_latest_hold_scope() {
+	local repo_slug="$1"
+	local pr_number="$2"
+	local markers="" association="" login="" scopes="" markers_rc=0 trust_rc=0
+	markers=$(_dps_hold_scope_markers "$repo_slug" "$pr_number") || markers_rc=$?
+	[[ "$markers_rc" -eq 0 ]] || return "$markers_rc"
+	#aidevops:trust-boundary GH#40711 -- only a write-authority author's record may relax the hold notify
+	while IFS=$'\t' read -r association login scopes <&3; do
+		trust_rc=0
+		_dps_hold_author_trusted "$repo_slug" "$login" "$association" || trust_rc=$?
+		[[ "$trust_rc" -eq 1 ]] && continue
+		[[ "$trust_rc" -eq 0 ]] || return 2
+		printf '%s\n' "$scopes"
+		return 0
+	done 3<<<"$markers"
+	return 1
+}
+
+# GH#40711: repository-write authority check for a hold-scope record author.
+# Returns 0 trusted, 1 untrusted, 2 lookup failure (fails closed).
+_dps_hold_author_trusted() {
+	local repo_slug="$1"
+	local login="$2"
+	local association="$3"
+	if ! declare -F _gh_actor_has_repo_write_authority >/dev/null 2>&1; then
+		# shellcheck source=shared-gh-collaborator-permission.sh
+		# shellcheck disable=SC1091
+		source "${SCRIPT_DIR}/shared-gh-collaborator-permission.sh" 2>/dev/null || return 2
+		declare -F _gh_actor_has_repo_write_authority >/dev/null 2>&1 || return 2
+	fi
+	# MEMBER is org membership, which can coexist with read-only repo access:
+	# confirm the effective repository permission instead.
+	[[ "$association" == "MEMBER" ]] && association="CONTRIBUTOR"
+	_gh_actor_has_repo_write_authority "$repo_slug" "$login" "$association"
+	return $?
+}
+
+# GH#40711: print newest-first TSV (association, login, scopes) of hold-scope
+# records posted after the current hold-for-review label application.
+# Returns 0 found, 1 none, 2 lookup failed.
+_dps_hold_scope_markers() {
+	local repo_slug="$1"
+	local pr_number="$2"
+	local re='\A<!-- ops:start[^\n]*-->\n<!-- aidevops:hold-scope scopes=(?<s>[a-z,-]+) -->(\n|\z)'
+	local events="" comments="" applied_at="" markers=""
+	events=$(gh api "repos/${repo_slug}/issues/${pr_number}/events" --paginate 2>/dev/null) || return 2
+	applied_at=$(printf '%s' "$events" | jq -rs --arg l "$_DPS_HOLD_LABEL" '
+		[flatten[] | select(type == "object" and .event == "labeled" and (.label.name // "") == $l)
+		 | .created_at | strings] | max // ""' 2>/dev/null) || return 2
+	[[ -n "$applied_at" ]] || return 1
+	comments=$(gh api "repos/${repo_slug}/issues/${pr_number}/comments" --paginate 2>/dev/null) || return 2
+	markers=$(printf '%s' "$comments" | jq -rs --arg re "$re" --arg since "$applied_at" '
+		flatten
+		| map(select(type == "object" and (.body | type) == "string" and (.created_at | type) == "string"
+			and .created_at >= $since and (.body | test($re))))
+		| sort_by(.created_at) | reverse | .[]
+		| [(.author_association // "NONE"), (.user.login // ""), (.body | capture($re).s)] | @tsv' 2>/dev/null) || return 2
+	[[ -n "$markers" ]] || return 1
+	printf '%s\n' "$markers"
+	return 0
+}
+
+# GH#40711: succeed only when the recorded hold scope is runtime-pending alone.
+# Such a hold gates merge on runtime evidence, not further commits, so conflict
+# repair may proceed. Unknown or failed lookups keep the notify-only behaviour.
+_dps_hold_is_runtime_pending_only() {
+	local repo_slug="$1"
+	local pr_number="$2"
+	local scopes=""
+	scopes=$(_dps_latest_hold_scope "$repo_slug" "$pr_number") || return 1
+	[[ "$scopes" == "runtime-pending" ]]
+	return $?
+}
+
+# GH#40711: decision for a hold-for-review PR. A worker PR held only for
+# runtime-pending still needs conflict repair (a new head is re-verified).
+# Never falls through to close: the hold protects the PR at any age.
+_dps_hold_decision() {
+	local has_worker_origin="$1"
+	local repo_slug="$2"
+	local pr_number="$3"
+	if [[ "$has_worker_origin" -eq 1 ]] && _dps_hold_is_runtime_pending_only "$repo_slug" "$pr_number"; then
+		printf '%s|worker-backed-semantic-conflict' "$_DIRTY_ACTION_CONFLICT"
+		return 0
+	fi
+	printf '%s|hold-for-review-label' "$_DIRTY_ACTION_NOTIFY"
+	return 0
+}
+
 #
 # Given a PR JSON object (from `gh pr list`), classify the action:
 #   rebase | conflict | close | notify | skip
@@ -699,7 +794,7 @@ _dirty_pr_classify() {
 	local repo_path="$3"
 	local self_login="$4"
 
-	local pr_number mss created updated author head_ref body skip_reason
+	local pr_number="" mss="" created="" updated="" author="" head_ref="" body="" skip_reason=""
 	pr_number=$(printf '%s' "$pr_json" | jq -r '.number // empty')
 	mss=$(printf '%s' "$pr_json" | jq -r '.mergeStateStatus // empty')
 	created=$(printf '%s' "$pr_json" | jq -r '.createdAt // empty')
@@ -717,7 +812,7 @@ _dirty_pr_classify() {
 		return 0
 	fi
 
-	local labels now created_epoch updated_epoch age
+	local labels="" now="" created_epoch="" updated_epoch="" age=""
 	labels=$(_dps_pr_labels "$pr_json")
 	now=$(_dps_now_epoch)
 	created_epoch=$(_dps_iso_to_epoch "$created")
@@ -727,7 +822,7 @@ _dirty_pr_classify() {
 	local has_do_not_close=0 has_parent_task=0 has_interactive=0 has_worker_origin=0 has_hold_for_review=0
 	_dps_labels_has "$labels" "do-not-close" && has_do_not_close=1
 	_dps_labels_has "$labels" "parent-task" && has_parent_task=1
-	_dps_labels_has "$labels" "hold-for-review" && has_hold_for_review=1
+	_dps_labels_has "$labels" "$_DPS_HOLD_LABEL" && has_hold_for_review=1
 	_dps_labels_has "$labels" "origin:interactive" && has_interactive=1
 	_dps_effective_worker_origin "$labels" "$has_interactive" "$body" "$_repo_slug" "$pr_number" && has_worker_origin=1
 
@@ -765,7 +860,7 @@ _dirty_pr_classify() {
 		return 0
 	fi
 	if [[ "$has_hold_for_review" -eq 1 ]]; then
-		printf '%s|hold-for-review-label' "$_DIRTY_ACTION_NOTIFY"
+		_dps_hold_decision "$has_worker_origin" "$_repo_slug" "$pr_number"
 		return 0
 	fi
 	if [[ "$has_worker_origin" -eq 1 && "$age" -le "$DIRTY_PR_CLOSE_MIN_AGE" ]]; then
@@ -1178,7 +1273,15 @@ _dirty_pr_action_conflict() {
 		return 0
 	fi
 
-	_dispatch_conflict_fix_worker "$pr_number" "$repo_slug" "$linked_issue" "$pr_title" || true
+	local dispatch_rc=0
+	_dispatch_conflict_fix_worker "$pr_number" "$repo_slug" "$linked_issue" "$pr_title" || dispatch_rc=$?
+	if [[ "$dispatch_rc" -ne 0 ]]; then
+		# Deferred/failed route (e.g. hold without automation provenance): no
+		# repair worker started, so do not record a conflict action or success.
+		_dps_log "PR #$pr_number ($repo_slug): conflict routing not completed (rc=$dispatch_rc) — notifying"
+		_dirty_pr_action_notify "$pr_number" "$repo_slug" "${reason}-route-deferred"
+		return 0
+	fi
 	_dps_state_record_action "$key" "$_DIRTY_ACTION_CONFLICT"
 	_dps_record_audit "$_DIRTY_ACTION_CONFLICT" "$repo_slug" "$pr_number" "ok:$reason"
 	_dps_log "PR #$pr_number ($repo_slug): conflict feedback routed to issue #$linked_issue ($reason)"
@@ -1206,7 +1309,7 @@ _dirty_pr_action_close() {
 		linked=$(_extract_linked_issue "$pr_number" "$repo_slug" 2>/dev/null) || linked=""
 	fi
 	if [[ -n "$linked" ]]; then
-		local linked_state linked_labels
+		local linked_state="" linked_labels=""
 		linked_state=$(gh issue view "$linked" --repo "$repo_slug" --json state --jq '.state // empty' 2>/dev/null) || linked_state=""
 		linked_labels=$(gh issue view "$linked" --repo "$repo_slug" --json labels --jq '[.labels[].name] | .[]' 2>/dev/null | tr '[:upper:]' '[:lower:]') || linked_labels=""
 		if [[ "$linked_state" == "OPEN" ]] && printf '%s' "$linked_labels" | grep -x 'parent-task' >/dev/null; then
@@ -1400,7 +1503,7 @@ _dirty_pr_sweep_for_repo() {
 	local repo_path="$2"
 	local self_login="$3"
 
-	local list_json err_file
+	local list_json="" err_file=""
 	err_file=$(mktemp) || err_file=/dev/null
 	list_json=$(_dirty_pr_sweep_open_prs_graphql "$repo_slug" "$DIRTY_PR_SWEEP_BATCH_LIMIT" \
 		2>"$err_file") || list_json="[]"
@@ -1421,7 +1524,7 @@ _dirty_pr_sweep_for_repo() {
 
 	local i=0
 	while [[ "$i" -lt "$count" ]]; do
-		local pr_obj pr_number decision action reason
+		local pr_obj="" pr_number="" decision="" action="" reason=""
 		pr_obj=$(printf '%s' "$dirty_json" | jq -c ".[$i]" 2>/dev/null)
 		i=$((i + 1))
 		[[ -n "$pr_obj" ]] || continue
@@ -1617,10 +1720,10 @@ _dps_main() {
 			_dps_log "gh pr view failed (target: $repo_filter#$pr_filter)"
 			return 1
 		fi
-		local self_login repo_path
+		local self_login="" repo_path=""
 		self_login=$(gh api user --jq '.login // empty' 2>/dev/null) || self_login=""
 		repo_path=""
-		local decision action reason
+		local decision="" action="" reason=""
 		decision=$(_dirty_pr_classify "$pr_obj" "$repo_filter" "$repo_path" "$self_login")
 		action="${decision%%|*}"
 		reason="${decision#*|}"
@@ -1629,7 +1732,7 @@ _dps_main() {
 	fi
 
 	if [[ -n "$repo_filter" ]]; then
-		local self_login repo_path
+		local self_login="" repo_path=""
 		self_login=$(gh api user --jq '.login // empty' 2>/dev/null) || self_login=""
 		repo_path=""
 		_dirty_pr_sweep_for_repo "$repo_filter" "$repo_path" "$self_login"

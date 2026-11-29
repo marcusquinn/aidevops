@@ -548,6 +548,12 @@ _finish_failed_run_result() {
 		_run_failure_reason="$failure_reason"
 		return 76
 	fi
+	if [[ "${_failure_runtime_error_type:-}" == "provider_credential_missing" ]]; then
+		# GH#40693: resuming the same (oversized) session re-runs the compaction
+		# that lacked credentials; the next attempt starts fresh instead.
+		clear_session_id "$provider" "$session_key"
+		print_warning "$selected_model run failed on a provider without credentials in this process — next attempt starts a fresh session"
+	fi
 	if [[ "$role" == "$_RUN_RESULT_ROLE_PULSE" ]]; then
 		record_provider_backoff "$provider" "$failure_reason" "$output_file" "${_RUN_RESULT_ROLE_PULSE}/${selected_model}" "$suppress_persistent_output"
 	else

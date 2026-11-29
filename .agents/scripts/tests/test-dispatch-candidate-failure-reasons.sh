@@ -528,4 +528,59 @@ printf 'PASS empty-pool active-claim hints: foreign owners cached, own/mixed/unk
 ) || exit 1
 printf 'PASS PR-evidence hints: owner-independent, issue/PR/read/TTL wake, exact single open/merged PR only\n'
 
+# GH#40728: a parent behind one open consolidation child is held until the
+# parent's material revision or the exact child (state, updated_at, labels)
+# changes, a read fails or the TTL expires. No open child: nothing cached.
+(
+	rm -f "$cache"
+	timeout_sec() { shift; "$@"; return $?; }
+	CHILD_RC=0 SEARCH_JSON='' CHILD_JSON=''
+	gh() {
+		case "$*" in
+		*search/issues*) printf '%s\n' "$SEARCH_JSON" ;;
+		*repos/example/repo/issues/900*) [[ "$CHILD_RC" == 0 ]] || return 1; printf '%s\n' "$CHILD_JSON" ;;
+		*) return 1 ;;
+		esac
+		return 0
+	}
+	parent=$(jq -c '.body = "parent body"' <<<"$candidate")
+	CHILD_JSON='{"number":900,"state":"open","updated_at":"2026-11-28T19:01:00Z","labels":[{"name":"status:blocked"},{"name":"consolidation-task"},{"name":"needs-maintainer-permissions"}]}'
+	SEARCH_JSON='{"items":[{"number":900,"state":"open","body":"## Consolidation target: #34526\n"},{"number":901,"state":"open","body":"Consolidation target: #345260"}]}'
+	ATTEMPT_REASON=consolidated
+	ATTEMPT_LINES='[dispatch_with_dedup] DISPATCH_BLOCK_REASON reason=consolidated signal=consolidation_child_in_flight issue=#34526 repo=example/repo'
+	_dispatch_cache_confirmed_block "$parent" 34526 example/repo
+	[[ "$(cut -f3,4 "$cache")" == $'consolidation_child_in_flight\t900' ]] || exit 1
+	: >"$LOGFILE"
+	for cycle in 1 2; do
+		[[ "$(_dispatch_negative_cache_reason "$parent")" == consolidation_child_in_flight ]] || exit 1
+		_dispatch_max_prefilter_cached_block "$parent" "$TEST_ROOT/outcomes" || exit 1
+	done
+	grep -q 'cross-cycle block:consolidation_child_in_flight' "$LOGFILE" || exit 1
+	changed=$(jq -c '.updatedAt = "2026-10-13T00:00:01Z" | .labels += ["retry"]' <<<"$parent")
+	if _dispatch_negative_cache_reason "$changed"; then exit 1; fi
+	base="$CHILD_JSON"
+	for change in '.updated_at = "2026-11-29T00:00:00Z"' '.state = "closed"' \
+		'.labels = [{"name":"consolidation-task"}]' '.labels = []'; do
+		CHILD_JSON=$(jq -c "$change" <<<"$base")
+		if _dispatch_negative_cache_reason "$parent"; then exit 1; fi
+	done
+	CHILD_JSON="$base"
+	CHILD_RC=1
+	if _dispatch_negative_cache_reason "$parent"; then exit 1; fi
+	CHILD_RC=0
+	[[ "$(_dispatch_negative_cache_reason "$parent")" == consolidation_child_in_flight ]] || exit 1
+	fingerprint=$(cut -f5 "$cache")
+	printf '%s\t%s\t%s\t900\t%s\t\t\t%s\t%s\n' "$(($(date +%s) - _DISPATCH_MAINTAINER_GATE_CACHE_TTL_SECONDS))" \
+		'2026-10-13T00:00:00Z' consolidation_child_in_flight "$fingerprint" "$(cut -f8 "$cache")" '2026-10-13T00:00:00Z' >"$cache"
+	if _dispatch_negative_cache_reason "$parent"; then exit 1; fi
+	# Zero or several open children (lock label, recent closure, duplicates).
+	for SEARCH_JSON in '{"items":[]}' \
+		'{"items":[{"number":900,"state":"open","body":"Consolidation target: #34526"},{"number":902,"state":"open","body":"Consolidation target: #34526"}]}'; do
+		rm -f "$cache"
+		_dispatch_cache_confirmed_block "$parent" 34526 example/repo
+		[[ ! -f "$cache" ]] || exit 1
+	done
+) || exit 1
+printf 'PASS consolidation-child hints: exact open child pinned; parent/child/read/TTL wake\n'
+
 printf 'PASS dispatch-candidate-failure-reasons\n'
