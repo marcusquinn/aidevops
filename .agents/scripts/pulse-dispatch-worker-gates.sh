@@ -538,6 +538,43 @@ _dlw_tier_unavailable_defers_candidate() {
 	return 0
 }
 
+#######################################
+# GH#40765: run the worker canary, re-running it (bounded by
+# PULSE_CANARY_MODEL_FALLBACK_ATTEMPTS, default 3) while it fails with a fresh
+# model_unavailable. Each rejection backs that model off, so the re-run's
+# selection moves to the next same-tier candidate, or exits 75/78 when none is
+# left, instead of the dispatcher claiming an issue for a doomed worker.
+# Reads the caller's _canary_cmd / _canary_env arrays (dynamic scope).
+# Args: issue number, repo slug, worker log, dispatch model tier
+# Sets: _DLW_CANARY_RC, _DLW_CANARY_LOG_OFFSET (worker_log size before the
+#       last run), _DLW_CANARY_STARTED (epoch of the last run),
+#       _DLW_CANARY_FALLBACKS (re-runs performed)
+#######################################
+_dlw_run_canary_with_model_fallback() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local worker_log="$3"
+	local dispatch_model_tier="$4"
+	local fallback_max="${PULSE_CANARY_MODEL_FALLBACK_ATTEMPTS:-3}"
+	[[ "$fallback_max" =~ ^[0-9]+$ ]] || fallback_max=3
+	_DLW_CANARY_FALLBACKS=0
+	while :; do
+		_DLW_CANARY_LOG_OFFSET=0
+		if [[ -f "$worker_log" ]]; then
+			_DLW_CANARY_LOG_OFFSET=$(wc -c <"$worker_log" 2>/dev/null | tr -d '[:space:]') || _DLW_CANARY_LOG_OFFSET=0
+			[[ "$_DLW_CANARY_LOG_OFFSET" =~ ^[0-9]+$ ]] || _DLW_CANARY_LOG_OFFSET=0
+		fi
+		_DLW_CANARY_STARTED=$(date +%s)
+		_DLW_CANARY_RC=0
+		env "${_canary_env[@]}" "${_canary_cmd[@]}" >>"$worker_log" 2>&1 || _DLW_CANARY_RC=$?
+		_dlw_canary_model_unavailable_since "$_DLW_CANARY_RC" "$_DLW_CANARY_STARTED" || break
+		[[ "$_DLW_CANARY_FALLBACKS" -lt "$fallback_max" ]] || break
+		_DLW_CANARY_FALLBACKS=$((_DLW_CANARY_FALLBACKS + 1))
+		echo "[dispatch_with_dedup] #${issue_number} in ${repo_slug}: canary model rejected as model_unavailable in tier ${dispatch_model_tier}; model backed off, retrying same-tier fallback ${_DLW_CANARY_FALLBACKS}/${fallback_max} (GH#40765)" >>"$LOGFILE"
+	done
+	return 0
+}
+
 _dlw_canary_preflight() {
 	local issue_number="$1"
 	local repo_slug="$2"
@@ -558,26 +595,10 @@ _dlw_canary_preflight() {
 		echo "[dispatch_with_dedup] #${issue_number} in ${repo_slug}: minimum worker floor active — canary still checks runtime/model health only" >>"$LOGFILE"
 	fi
 
-	local canary_rc=0 canary_log_offset=0 canary_started=0 fallback_attempts=0
-	local fallback_max="${PULSE_CANARY_MODEL_FALLBACK_ATTEMPTS:-3}"
-	[[ "$fallback_max" =~ ^[0-9]+$ ]] || fallback_max=3
-	while :; do
-		canary_log_offset=0
-		if [[ -f "$worker_log" ]]; then
-			canary_log_offset=$(wc -c <"$worker_log" 2>/dev/null | tr -d '[:space:]') || canary_log_offset=0
-			[[ "$canary_log_offset" =~ ^[0-9]+$ ]] || canary_log_offset=0
-		fi
-		canary_started=$(date +%s)
-		canary_rc=0
-		env "${_canary_env[@]}" "${_canary_cmd[@]}" >>"$worker_log" 2>&1 || canary_rc=$?
-		# GH#40765: a model_unavailable probe backed that model off. Re-run so
-		# selection moves to the next same-tier candidate (or reports 75/78
-		# when none is left) instead of claiming an issue for a doomed worker.
-		_dlw_canary_model_unavailable_since "$canary_rc" "$canary_started" || break
-		[[ "$fallback_attempts" -lt "$fallback_max" ]] || break
-		fallback_attempts=$((fallback_attempts + 1))
-		echo "[dispatch_with_dedup] #${issue_number} in ${repo_slug}: canary model rejected as model_unavailable in tier ${dispatch_model_tier}; model backed off, retrying same-tier fallback ${fallback_attempts}/${fallback_max} (GH#40765)" >>"$LOGFILE"
-	done
+	# _canary_cmd and _canary_env are read by the runner through dynamic scope.
+	_dlw_run_canary_with_model_fallback "$issue_number" "$repo_slug" "$worker_log" "$dispatch_model_tier"
+	local canary_rc="$_DLW_CANARY_RC" canary_log_offset="$_DLW_CANARY_LOG_OFFSET"
+	local canary_started="$_DLW_CANARY_STARTED" fallback_attempts="$_DLW_CANARY_FALLBACKS"
 	if [[ "$canary_rc" -ne 75 && "$canary_rc" -ne 78 ]]; then
 		# GH#40143: only 75/78 prove the tier unselectable. Clearing on any
 		# other outcome is the safe direction: candidates take the full path.
