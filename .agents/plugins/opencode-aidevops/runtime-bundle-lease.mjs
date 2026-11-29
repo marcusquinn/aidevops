@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Marcus Quinn
 
-import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
@@ -10,13 +10,97 @@ import { basename, dirname, join } from "node:path";
 // one process may call this repeatedly for the same bundle.
 const heldLeases = new Set();
 
+// Same contract as aidevops_runtime_bundle_lease_lock_acquire in
+// runtime-bundle-lease.sh: lock dir beside the per-bundle lease dirs, owner
+// PID file, dead-owner reclaim, missing-PID reclaim after 10 polls of 100 ms.
+const LOCK_POLL_MS = 100;
+const LOCK_MAX_POLLS = 30;
+const LOCK_MISSING_PID_POLLS = 10;
+const sleepCell = new Int32Array(new SharedArrayBuffer(4));
+
 function defaultBundlesDir(env = process.env) {
   return env.AIDEVOPS_RUNTIME_BUNDLES_DIR || join(homedir(), ".aidevops", "runtime-bundles");
 }
 
-function writeLease(leaseDir, leasePath, agents) {
-  mkdirSync(leaseDir, { recursive: true, mode: 0o700 });
-  writeFileSync(leasePath, `${agents}\n`, { mode: 0o600 });
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+
+function readLockOwner(lockDir) {
+  try {
+    const owner = readFileSync(join(lockDir, "pid"), "utf8").trim();
+    return /^[0-9]+$/.test(owner) ? Number(owner) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function dropLock(lockDir) {
+  rmSync(join(lockDir, "pid"), { force: true });
+  try {
+    rmdirSync(lockDir);
+  } catch {
+    // Another process reclaimed or re-took it.
+  }
+}
+
+/** Take the lease-publication lock, or throw ETIMEDOUT within ~3 s. */
+function acquireLeaseLock(bundlesRoot) {
+  const leasesRoot = join(bundlesRoot, ".leases");
+  const lockDir = join(leasesRoot, ".lock.d");
+  let missing = 0;
+  for (let poll = 0; ; poll += 1) {
+    try {
+      mkdirSync(leasesRoot, { recursive: true, mode: 0o700 });
+      mkdirSync(lockDir);
+      writeFileSync(join(lockDir, "pid"), `${process.pid}\n`);
+      return lockDir;
+    } catch (error) {
+      if (error?.code !== "EEXIST" && error?.code !== "ENOENT") throw error;
+    }
+    const owner = readLockOwner(lockDir);
+    if (owner && !pidAlive(owner)) {
+      dropLock(lockDir);
+      missing = 0;
+      continue;
+    }
+    missing = owner ? 0 : missing + 1;
+    if (missing >= LOCK_MISSING_PID_POLLS) {
+      dropLock(lockDir);
+      missing = 0;
+      continue;
+    }
+    if (poll >= LOCK_MAX_POLLS) {
+      throw Object.assign(new Error("runtime bundle lease lock busy"), { code: "ETIMEDOUT" });
+    }
+    Atomics.wait(sleepCell, 0, 0, LOCK_POLL_MS);
+  }
+}
+
+function releaseLeaseLock(lockDir) {
+  if (readLockOwner(lockDir) === process.pid) dropLock(lockDir);
+}
+
+/**
+ * Write the lease under the lock. A bundle the pruner already removed gets no
+ * lease (ENOENT), so no orphan lease can outlive its bundle.
+ */
+function writeLease(bundlesRoot, leaseDir, leasePath, agents) {
+  const lockDir = acquireLeaseLock(bundlesRoot);
+  try {
+    if (!existsSync(agents)) {
+      throw Object.assign(new Error("runtime bundle was pruned"), { code: "ENOENT" });
+    }
+    mkdirSync(leaseDir, { recursive: true, mode: 0o700 });
+    writeFileSync(leasePath, `${agents}\n`, { mode: 0o600 });
+  } finally {
+    releaseLeaseLock(lockDir);
+  }
 }
 
 /**
@@ -46,12 +130,13 @@ export function leasePluginBundle(agentsDir, { bundlesDir = defaultBundlesDir(),
   const leasePath = join(leaseDir, String(pid));
   if (heldLeases.has(leasePath)) return leasePath;
   try {
-    writeLease(leaseDir, leasePath, agents);
+    writeLease(bundlesRoot, leaseDir, leasePath, agents);
   } catch (error) {
-    // The pruner removes empty lease directories (agent-deploy-bundle.sh
-    // _runtime_bundle_has_live_lease); recreate once if it won that race.
+    // The pruner's sizing pass removes empty lease directories without the
+    // lock (agent-deploy-bundle.sh _runtime_bundle_has_live_lease); retry once
+    // if it won that race. A pruned bundle fails ENOENT again under the lock.
     if (error?.code !== "ENOENT") throw error;
-    writeLease(leaseDir, leasePath, agents);
+    writeLease(bundlesRoot, leaseDir, leasePath, agents);
   }
   heldLeases.add(leasePath);
   if (pid === process.pid) {
