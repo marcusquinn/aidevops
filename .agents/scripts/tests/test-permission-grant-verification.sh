@@ -80,7 +80,13 @@ cat >"${TEST_ROOT}/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 args="$*"
-if [[ "$args" == *"/events?"* ]]; then
+if [[ "$args" == *"/collaborators/"* ]]; then
+	[[ "${PERMISSION_GH_MODE:-success}" != "collaborators-fail" ]] || exit 75
+	printf '%s\n' "${PERMISSION_COLLABORATOR_PERMISSION:-read}"
+elif [[ "$args" == *"repos/owner/repo/issues/123 --jq"* ]]; then
+	[[ "${PERMISSION_GH_MODE:-success}" != "labels-fail" ]] || exit 75
+	printf '%s\n' "${PERMISSION_LABELS_CSV:-}"
+elif [[ "$args" == *"/events?"* ]]; then
 	printf 'event\n' >>"$PERMISSION_GH_CALLS_FILE"
 	call_count=$(wc -l <"$PERMISSION_GH_CALLS_FILE" | tr -d ' ')
 	case "${PERMISSION_GH_MODE:-success}" in
@@ -326,6 +332,165 @@ _revoke_local_permission_grant owner/repo 123 "perm-${other_digest:0:16}"
 [[ -f "$grant_path" ]]
 _revoke_local_permission_grant owner/repo 123 "$request_id"
 [[ ! -e "$grant_path" ]]
+
+# GH#40722: the hold must be enforced identically on every runner and every
+# worker-launch path. Fixture: hold label applied once (and since removed by
+# hand), latest trusted request unanswered, no signed grant or withdrawal.
+export PERMISSION_GH_MODE="success" PERMISSION_LABELS_CSV="bug"
+labeled_events='[[{"event":"labeled","label":{"name":"needs-maintainer-permissions"}}]]'
+printf '%s\n' "$labeled_events" >"$events_file"
+jq -cn --arg request "$request_comment" '[[{id: 1, author_association: "MEMBER", body: $request}]]' >"$comments_file"
+pending_comments=$(<"$comments_file")
+withdrawn_comments=$(jq -cn --arg request "$request_comment" --arg withdrawal "$withdrawal_comment" \
+	'[[{id: 1, author_association: "MEMBER", body: $request}, {id: 5, author_association: "OWNER", body: $withdrawal}]]')
+
+expect_history_blocked() {
+	local case_name="$1" expected="$2"
+	if ! _dispatch_permission_history_requires_grant 123 owner/repo; then
+		printf '%s: hold released (%s)\n' "$case_name" "${_DISPATCH_PERMISSION_VERIFY_RESULT:-}" >&2
+		exit 1
+	fi
+	[[ "$_DISPATCH_PERMISSION_VERIFY_RESULT" == "$expected" ]] || {
+		printf '%s: expected %s, got %s\n' "$case_name" "$expected" "${_DISPATCH_PERMISSION_VERIFY_RESULT:-}" >&2
+		exit 1
+	}
+	return 0
+}
+expect_history_released() {
+	local case_name="$1" expected="$2"
+	if _dispatch_permission_history_requires_grant 123 owner/repo; then
+		printf '%s: hold still blocks (%s)\n' "$case_name" "${_DISPATCH_PERMISSION_VERIFY_RESULT:-}" >&2
+		exit 1
+	fi
+	[[ "$_DISPATCH_PERMISSION_VERIFY_RESULT" == "$expected" ]] || {
+		printf '%s: expected %s, got %s\n' "$case_name" "$expected" "${_DISPATCH_PERMISSION_VERIFY_RESULT:-}" >&2
+		exit 1
+	}
+	return 0
+}
+
+expect_history_blocked "unanswered request with hand-removed label" NO_APPROVAL
+# Unexpected event-history shapes can never prove the absence of hold history.
+for bad_events in '{}' '[]' 'null' '"x"' '[{"event":"labeled"}]' '[[1]]' '[[{"event":"commented"}],5]'; do
+	printf '%s\n' "$bad_events" >"$events_file"
+	expect_history_blocked "malformed events ${bad_events}" API_ERROR
+done
+printf '%s\n' '[[{"event":"labeled","label":{"name":"Needs-Maintainer-Permissions"}}]]' >"$events_file"
+expect_history_blocked "label name case differs" NO_APPROVAL
+for clean_events in '[[]]' '[[{"event":"commented"},{"event":"labeled","label":{"name":"bug"}}]]'; do
+	printf '%s\n' "$clean_events" >"$events_file"
+	expect_history_released "no hold history ${clean_events}" ""
+done
+printf '%s\n' "$labeled_events" >"$events_file"
+
+# author_association is viewer-relative: a maintainer whose organisation
+# membership is private reads as CONTRIBUTOR to a runner outside it. Such a
+# request is attributed by the author's repository permission, never ignored.
+masked_request=$(jq -cn --arg request "$request_comment" \
+	'[[{id: 1, author_association: "CONTRIBUTOR", user: {login: "maintainer-user"}, body: $request}]]')
+printf '%s\n' "$masked_request" >"$comments_file"
+export PERMISSION_COLLABORATOR_PERMISSION=write
+expect_history_blocked "masked-association request by a writer" NO_APPROVAL
+PERMISSION_GH_MODE="collaborators-fail" expect_history_blocked "masked-association author lookup fails" API_ERROR
+export PERMISSION_COLLABORATOR_PERMISSION=read
+expect_history_released "marker comment by a non-writer is ignored" NO_REQUEST
+export PERMISSION_COLLABORATOR_PERMISSION=write
+jq -cn --arg request "$request_comment" --arg withdrawal "$withdrawal_comment" \
+	'[[{id: 1, author_association: "CONTRIBUTOR", user: {login: "maintainer-user"}, body: $request},
+	   {id: 5, author_association: "OWNER", body: $withdrawal}]]' >"$comments_file"
+expect_history_released "signed withdrawal of a masked request" WITHDRAWN
+
+# The full launch check reads live labels, then history, and logs the reason.
+export LOGFILE="${TEST_ROOT}/launch.log"
+printf '%s\n' "$pending_comments" >"$comments_file"
+: >"$LOGFILE"
+PERMISSION_LABELS_CSV="bug,needs-maintainer-permissions" _permission_hold_blocks_issue 123 owner/repo test_caller
+[[ "$_DISPATCH_PERMISSION_VERIFY_RESULT" == "LABEL_PRESENT" ]]
+grep -Fq '[test_caller] DISPATCH_BLOCK_REASON reason=needs_maintainer_permissions signal=needs-maintainer-permissions issue=#123 repo=owner/repo' "$LOGFILE"
+: >"$LOGFILE"
+_permission_hold_blocks_issue 123 owner/repo test_caller
+grep -Fq '[test_caller] DISPATCH_BLOCK_REASON reason=permission_grant_unverified signal=NO_APPROVAL issue=#123 repo=owner/repo' "$LOGFILE"
+PERMISSION_GH_MODE="labels-fail" _permission_hold_blocks_issue 123 owner/repo test_caller
+[[ "$_DISPATCH_PERMISSION_VERIFY_RESULT" == "API_ERROR" ]]
+_permission_hold_blocks_issue abc owner/repo test_caller
+[[ "$_DISPATCH_PERMISSION_VERIFY_RESULT" == "MALFORMED_TARGET" ]]
+printf '%s\n' "$withdrawn_comments" >"$comments_file"
+if _permission_hold_blocks_issue 123 owner/repo test_caller; then
+	printf 'a signed withdrawal did not release the launch check\n' >&2
+	exit 1
+fi
+printf '%s\n' "$pending_comments" >"$comments_file"
+
+# Helper resolution survives a symlinked module, and a missing helper blocks.
+mkdir -p "${TEST_ROOT}/linked" "${TEST_ROOT}/lonely"
+ln -s "${SCRIPT_DIR}/permission-history-guard.sh" "${TEST_ROOT}/linked/permission-history-guard.sh"
+resolved_helper=$(bash -c 'source "$1"; _phg_resolve_approval_helper' _ "${TEST_ROOT}/linked/permission-history-guard.sh")
+[[ "$resolved_helper" == "$(cd "$SCRIPT_DIR" && pwd -P)/approval-helper.sh" ]]
+cp "${SCRIPT_DIR}/permission-history-guard.sh" "${TEST_ROOT}/lonely/permission-history-guard.sh"
+lonely_result=$(bash -c 'source "$1"; _permission_history_requires_grant 123 owner/repo && printf "%s" "$_DISPATCH_PERMISSION_VERIFY_RESULT"' _ "${TEST_ROOT}/lonely/permission-history-guard.sh")
+[[ "$lonely_result" == "HELPER_MISSING" ]]
+
+# Every worker-launch entry point refuses the held issue and honours a signed
+# withdrawal. Fresh shells exercise each module's own guard loading.
+entry_probe() {
+	local probe="$1" comments="$2"
+	printf '%s\n' "$comments" >"$comments_file"
+	bash -c '
+		set -o pipefail
+		export LOGFILE="$2/entry.log" TRIAGE_CACHE_DIR="$2/triage-cache"
+		export ISSUE_CONSOLIDATION_COMMENT_MIN_CHARS=50 ISSUE_CONSOLIDATION_COMMENT_THRESHOLD=2
+		mkdir -p "$TRIAGE_CACHE_DIR"
+		: >"$LOGFILE"
+		case "$3" in
+		consolidation)
+			source "$1/pulse-triage.sh"
+			_consolidation_defers_for_permission_hold 123 owner/repo
+			;;
+		ci_repair)
+			source "$1/pulse-merge-feedback-ci-repair.sh"
+			_ci_repair_permission_hold_blocks 123 owner/repo
+			;;
+		continuation)
+			source "$1/pr-checkpoint-continuation-helper.sh"
+			set +e
+			_pcc_permission_hold_gate owner/repo 5 123 >"$2/pcc.out"
+			pcc_rc=$?
+			[[ "$pcc_rc" -ne 0 ]]
+			;;
+		esac
+	' _ "$SCRIPT_DIR" "$TEST_ROOT" "$probe"
+	return $?
+}
+for entry_point in consolidation ci_repair continuation; do
+	entry_probe "$entry_point" "$pending_comments" || {
+		printf '%s launch path did not refuse an unanswered permission request\n' "$entry_point" >&2
+		exit 1
+	}
+	if entry_probe "$entry_point" "$withdrawn_comments"; then
+		printf '%s launch path stayed blocked after a signed withdrawal\n' "$entry_point" >&2
+		exit 1
+	fi
+done
+entry_probe continuation "$pending_comments"
+grep -Fq 'reason=permission_grant_unverified signal=NO_APPROVAL issue=#123' "${TEST_ROOT}/pcc.out"
+
+# dispatch_with_dedup's single pre-launch chokepoint rechecks live hold state.
+(
+	launch_calls=0 release_reason=""
+	_dispatch_launch_worker() { launch_calls=$((launch_calls + 1)); return 0; }
+	_release_dispatch_claim_on_abort() { release_reason="$4"; return 0; }
+	_ds_record() { return 0; }
+	_ds_now_ns() { printf '0\n'; return 0; }
+	issue_meta_json='{}' _ds_ceremony_t0=0
+	printf '%s\n' "$pending_comments" >"$comments_file"
+	launch_rc=0
+	_dispatch_launch_checked_worker 123 owner/repo title title login /repo prompt key model || launch_rc=$?
+	[[ "$launch_rc" -eq 1 && "$launch_calls" -eq 0 && "$release_reason" == permission_grant_unverified ]]
+	printf '%s\n' "$withdrawn_comments" >"$comments_file"
+	_dispatch_launch_checked_worker 123 owner/repo title title login /repo prompt key model
+	[[ "$launch_calls" -eq 1 ]]
+)
+printf '%s\n' "$pending_comments" >"$comments_file"
 
 permission_retry_result=$(bash -c '
 	set -euo pipefail

@@ -223,6 +223,13 @@ _dsi_guard_permission_history_verified() {
 		_dsi_err "Permission-request history for issue #${issue_number} in ${repo_slug} is malformed; refusing manual worker dispatch"
 		return 1
 	}
+	# GH#40722: a non-numeric count (empty jq output) must not read as zero
+	# history: `[[ "" -gt 0 ]]` errors, which the old `|| return 0` treated as
+	# "no hold history" and let the dispatch through.
+	[[ "$labeled_count" =~ ^[0-9]+$ ]] || {
+		_dsi_err "Permission-request history for issue #${issue_number} in ${repo_slug} is unreadable; refusing manual worker dispatch"
+		return 1
+	}
 	[[ "$labeled_count" -gt 0 ]] || return 0
 	[[ -x "$_DSI_APPROVAL_HELPER" ]] || {
 		_dsi_err "Permission verification helper is unavailable; refusing manual worker dispatch"

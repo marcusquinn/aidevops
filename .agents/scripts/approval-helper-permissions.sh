@@ -168,6 +168,50 @@ _trusted_permission_comments_json() {
 	return $?
 }
 
+# GH#40722: author_association is relative to the viewer. A maintainer whose
+# organisation membership is private reads as CONTRIBUTOR/NONE to a runner token
+# outside that organisation, so the same request comment would be trusted on one
+# runner and invisible (NO_REQUEST, dispatchable) on another. Request-marker
+# comments whose association is not trusted are therefore re-attributed by the
+# author's repository permission (write, maintain or admin). A permission lookup
+# that fails returns 1, so the caller fails closed instead of ignoring the comment.
+_trusted_permission_comments_with_write_authors() {
+	local pages="$1"
+	local slug="$2"
+	local login_pattern='^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$'
+	local base candidate_logins login permission trusted_logins_json="[]"
+	base=$(_trusted_permission_comments_json "$pages") || return 1
+	candidate_logins=$(jq -r --arg marker "$PERMISSION_REQUEST_MARKER" --arg array_type "$PERMISSION_JSON_ARRAY_TYPE" '
+		(if type == $array_type and all(.[]; type == $array_type) then [.[][]?] else [.[]?] end)
+		| [ .[] | select((.body // "") | startswith($marker))
+			| select((.author_association // "") as $association
+				| ["OWNER", "MEMBER", "COLLABORATOR"] | index($association) == null)
+			| (.user.login // "") | select(length > 0) ]
+		| unique | .[]
+	' <<<"$pages") || return 1
+	if [[ -z "$candidate_logins" ]]; then
+		printf '%s' "$base"
+		return 0
+	fi
+	while IFS= read -r login; do
+		[[ "$login" =~ $login_pattern ]] || continue
+		permission=$(gh api "repos/${slug}/collaborators/${login}/permission" --jq '.permission' 2>/dev/null) || return 1
+		case "$permission" in
+		admin | maintain | write)
+			trusted_logins_json=$(jq -c --arg login "$login" '. + [$login]' <<<"$trusted_logins_json") || return 1
+			;;
+		esac
+	done <<<"$candidate_logins"
+	jq -c --argjson base "$base" --argjson logins "$trusted_logins_json" \
+		--arg marker "$PERMISSION_REQUEST_MARKER" --arg array_type "$PERMISSION_JSON_ARRAY_TYPE" '
+		(if type == $array_type and all(.[]; type == $array_type) then [.[][]?] else [.[]?] end)
+		| [ .[] | select((.body // "") | startswith($marker))
+			| select((.user.login // "") as $login | $logins | index($login) != null) ] as $rescued
+		| ($base + $rescued) | unique_by(.id)
+	' <<<"$pages"
+	return $?
+}
+
 _fetch_permission_request_json() {
 	local target_number="$1"
 	local slug="$2"
@@ -175,7 +219,7 @@ _fetch_permission_request_json() {
 	local pages comments body endpoint
 	endpoint=$(_permission_comments_endpoint "$slug" "$target_number")
 	pages=$(gh api "$endpoint" --paginate --slurp 2>/dev/null) || return 1
-	comments=$(_trusted_permission_comments_json "$pages") || return 1
+	comments=$(_trusted_permission_comments_with_write_authors "$pages" "$slug") || return 1
 	# aidevops:trust-boundary — quoted markers must not shadow real requests.
 	body=$(jq -r --arg marker "$PERMISSION_REQUEST_MARKER" --arg request "$request_id" '
 		[.[] | select((.body // "") | startswith($marker) and contains($request))]
@@ -192,7 +236,7 @@ _fetch_latest_permission_request_json() {
 	local pages comments body endpoint
 	endpoint=$(_permission_comments_endpoint "$slug" "$target_number")
 	pages=$(gh api "$endpoint" --paginate --slurp 2>/dev/null) || return 2
-	comments=$(_trusted_permission_comments_json "$pages") || return 2
+	comments=$(_trusted_permission_comments_with_write_authors "$pages" "$slug") || return 2
 	body=$(jq -r --arg marker "$PERMISSION_REQUEST_MARKER" '
 		[.[] | select((.body // "") | startswith($marker))]
 		| sort_by(.id) | last | .body // ""

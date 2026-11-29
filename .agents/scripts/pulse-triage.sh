@@ -392,6 +392,32 @@ _consolidation_post_lock_dedup_skip() {
 	return 0
 }
 
+# GH#40722: a consolidation child is fresh dispatchable work with none of the
+# parent's label history, so superseding a parent whose worker-permission hold
+# is unreleased would launder the hold. Defer on any unverified hold (live label,
+# unsigned release, unreadable state). Loads the shared guard on demand and
+# fails closed when it is unavailable. Returns 0 when consolidation must defer.
+_consolidation_defers_for_permission_hold() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local guard="${SCRIPT_DIR:-${BASH_SOURCE[0]%/*}}/permission-history-guard.sh"
+
+	if ! declare -F _permission_hold_blocks_issue >/dev/null 2>&1; then
+		# shellcheck source=permission-history-guard.sh
+		source "$guard" 2>/dev/null || true
+	fi
+	if ! declare -F _permission_hold_blocks_issue >/dev/null 2>&1; then
+		echo "[pulse-wrapper] Consolidation: permission-hold guard unavailable for #${issue_number} in ${repo_slug}; deferring dispatch (GH#40722)" >>"$LOGFILE"
+		return 0
+	fi
+	#aidevops:trust-boundary -- consolidation must not release a permission hold.
+	if _permission_hold_blocks_issue "$issue_number" "$repo_slug" "consolidation"; then
+		echo "[pulse-wrapper] Consolidation: unreleased worker-permission hold on #${issue_number} in ${repo_slug} (${_DISPATCH_PERMISSION_VERIFY_RESULT:-unknown}); deferring dispatch (GH#40722)" >>"$LOGFILE"
+		return 0
+	fi
+	return 1
+}
+
 _dispatch_issue_consolidation() {
 	local issue_number="$1"
 	local repo_slug="$2"
@@ -404,7 +430,8 @@ _dispatch_issue_consolidation() {
 	# closes the classification-to-dispatch race when an interactive session
 	# claims the issue between pulse stages; ambiguity must defer safely too.
 	if _consolidation_dispatch_defers_for_manual_hold "$issue_number" "$repo_slug" ||
-		_consolidation_dispatch_defers_for_active_ownership "$issue_number" "$repo_slug"; then
+		_consolidation_dispatch_defers_for_active_ownership "$issue_number" "$repo_slug" ||
+		_consolidation_defers_for_permission_hold "$issue_number" "$repo_slug"; then
 		return 0
 	fi
 
@@ -470,7 +497,8 @@ _dispatch_issue_consolidation() {
 	# A hold may arrive while metadata/comments are being assembled. Release
 	# only our consolidation lock; never turn the held parent into fresh work.
 	if _consolidation_dispatch_defers_for_manual_hold "$issue_number" "$repo_slug" ||
-		_consolidation_dispatch_defers_for_active_ownership "$issue_number" "$repo_slug"; then
+		_consolidation_dispatch_defers_for_active_ownership "$issue_number" "$repo_slug" ||
+		_consolidation_defers_for_permission_hold "$issue_number" "$repo_slug"; then
 		_consolidation_lock_release "$issue_number" "$repo_slug" "$self_login"
 		return 0
 	fi

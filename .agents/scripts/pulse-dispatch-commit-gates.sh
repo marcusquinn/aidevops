@@ -5,6 +5,9 @@
 [[ -n "${_PULSE_DISPATCH_COMMIT_GATES_LOADED:-}" ]] && return 0
 _PULSE_DISPATCH_COMMIT_GATES_LOADED=1
 
+# shellcheck source=permission-history-guard.sh
+source "${BASH_SOURCE[0]%/*}/permission-history-guard.sh"
+
 #######################################
 # t1894 + GH#18648: Cryptographic approval gate (ever-NMR) with
 # review-followup exemption for bot-generated cleanup issues.
@@ -621,50 +624,16 @@ _dispatch_waiting_for_maintainer_permission() {
 	return $?
 }
 
+# GH#40722: the history decision is shared with every other worker-launch path
+# (consolidation, CI repair, checkpoint continuation) through
+# permission-history-guard.sh, so no launcher re-implements it or fails open
+# differently. Exit 0 = block (grant unverified), 1 = dispatchable. Sets
+# _DISPATCH_PERMISSION_VERIFY_RESULT.
 _dispatch_permission_history_requires_grant() {
 	local issue_number="$1"
 	local repo_slug="$2"
-	local events_json="" labeled_count="" verification=""
-	local attempts="${AIDEVOPS_PERMISSION_HISTORY_ATTEMPTS:-2}"
-	local retry_delay="${AIDEVOPS_PERMISSION_HISTORY_RETRY_DELAY:-1}"
-	local attempt=1
-	_DISPATCH_PERMISSION_VERIFY_RESULT=""
-	[[ "$attempts" =~ ^[1-9][0-9]*$ ]] || attempts=2
-	[[ "$attempts" -le 3 ]] || attempts=3
-	[[ "$retry_delay" =~ $_PULSE_DISPATCH_UNSIGNED_INTEGER_PATTERN ]] || retry_delay=1
-	[[ "$retry_delay" -le 5 ]] || retry_delay=1
-	while [[ "$attempt" -le "$attempts" ]]; do
-		if events_json=$(gh api "repos/${repo_slug}/issues/${issue_number}/events?per_page=100" --paginate --slurp 2>/dev/null); then
-			break
-		fi
-		events_json=""
-		if [[ "$attempt" -lt "$attempts" ]]; then
-			sleep "$retry_delay"
-		fi
-		attempt=$((attempt + 1))
-	done
-	if [[ -z "$events_json" ]]; then
-		_DISPATCH_PERMISSION_VERIFY_RESULT="API_ERROR"
-		return 0
-	fi
-	labeled_count=$(jq '[.[][]? | select(.event == "labeled" and .label.name == "needs-maintainer-permissions")] | length' <<<"$events_json" 2>/dev/null) || {
-		_DISPATCH_PERMISSION_VERIFY_RESULT="API_ERROR"
-		return 0
-	}
-	[[ "$labeled_count" -gt 0 ]] || return 1
-	local approval_helper="${BASH_SOURCE[0]%/*}/approval-helper.sh"
-	[[ -x "$approval_helper" ]] || {
-		_DISPATCH_PERMISSION_VERIFY_RESULT="HELPER_MISSING"
-		return 0
-	}
-	verification=$($approval_helper verify-permissions issue "$issue_number" "$repo_slug" 2>/dev/null) || true
-	_DISPATCH_PERMISSION_VERIFY_RESULT="${verification:-NO_APPROVAL}"
-	[[ "$verification" == "NO_REQUEST" ]] && return 1
-	[[ "$verification" == "VERIFIED" ]] && return 1
-	# GH#33330: verify-permissions evaluates only the latest request, so a
-	# signed withdrawal releases that request alone; a newer request blocks.
-	[[ "$verification" == "WITHDRAWN" ]] && return 1
-	return 0
+	_permission_history_requires_grant "$issue_number" "$repo_slug"
+	return $?
 }
 
 #######################################
