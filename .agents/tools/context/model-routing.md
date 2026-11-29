@@ -44,7 +44,9 @@ that has credentials (stored auth, env key or provider options) and at least
 the managed 240K compaction input budget. Luna compacts by default; without
 OpenAI credentials it is skipped and Haiku 5.5 (1M context) compacts; with no usable candidate,
 compaction stays on OpenCode's parent model. An explicit compaction model or
-variant is preserved. Haiku 5.5 compactions with a prompt above 100K tokens are
+variant is preserved, except in headless workers: their scoped auth holds only
+the selected provider, so a pin on another provider is dropped with one warning
+and routed as above (GH#40693). Haiku 5.5 compactions with a prompt above 100K tokens are
 billed at its higher context tier (5x: $0.50 in, $2.50 out, $0.05 cache read;
 GH#39952), and observability cost estimates apply that tier.
 

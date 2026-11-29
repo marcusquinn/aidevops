@@ -26,6 +26,7 @@ import {
   applyCompactionRouting,
   createCompactionCredentialCheck,
   createCompactionResidencyWarning,
+  isHeadlessWorkerSandbox,
   rerouteCompactionAfterRejection,
 } from "../compaction-routing.mjs";
 import { authSignatureFromHeaders, clearModelUnavailable, isModelUnavailable, markModelUnavailable } from "../model-unavailability.mjs";
@@ -499,8 +500,37 @@ test("compaction residency warning fires once for a local parent on a cloud rout
 test("compaction preserves explicit user model and variant pins", () => {
   const routing = { tiers: { simple: { models: ["openai/gpt-6-luna"] } } };
   const config = { agent: { compaction: { model: "anthropic/pinned", variant: "high" } } };
-  assert.equal(applyCompactionRouting(config, routing), false);
+  assert.equal(applyCompactionRouting(config, routing, { workerSandbox: false, hasCredentials: () => false }), false);
   assert.deepEqual(config.agent.compaction, { model: "anthropic/pinned", variant: "high" });
+});
+
+test("headless workers re-route a compaction pin whose provider has no credentials (GH#40693)", () => {
+  assert.equal(isHeadlessWorkerSandbox({ AIDEVOPS_HEADLESS: "true", AIDEVOPS_SESSION_ORIGIN: "worker" }), true);
+  assert.equal(isHeadlessWorkerSandbox({ AIDEVOPS_HEADLESS: "true", AIDEVOPS_SESSION_ORIGIN: "interactive" }), false);
+  assert.equal(isHeadlessWorkerSandbox({ AIDEVOPS_SESSION_ORIGIN: "worker" }), false);
+  const routing = { tiers: { simple: { models: ["openai/gpt-6-luna", "xai/grok-mini"] } } };
+  const provider = { xai: { models: { "grok-mini": { limit: { input: 260000 } } } } };
+  const xaiOnly = (id) => id === "xai";
+  const logs = [];
+  const opts = { policy: null, localProviders: [], hasCredentials: xaiOnly, isUnavailable: () => false,
+    workerSandbox: true, log: (message) => logs.push(message) };
+
+  const config = { provider, agent: { compaction: { model: "openai/gpt-5.6-sol", variant: "high" } } };
+  assert.equal(applyCompactionRouting(config, routing, opts), true);
+  assert.equal(config.agent.compaction.model, "xai/grok-mini");
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /compaction pin provider "openai" has no credentials in this worker/);
+
+  // No credentialed candidate: compaction stays on the worker's own model.
+  const parent = { agent: { compaction: { model: "openai/gpt-5.6-sol" } } };
+  assert.equal(applyCompactionRouting(parent, { tiers: { simple: { models: ["openai/gpt-6-luna"] } } }, opts), false);
+  assert.deepEqual(parent.agent.compaction, {});
+
+  // A credentialed pin is kept in workers too.
+  const usable = { agent: { compaction: { model: "xai/grok-pinned" } } };
+  assert.equal(applyCompactionRouting(usable, routing, opts), false);
+  assert.equal(usable.agent.compaction.model, "xai/grok-pinned");
+  assert.equal(logs.length, 2, "one warning per released pin, none for a usable pin");
 });
 
 test("compaction skips a model rejected for the current auth and re-routes live (t18957)", () => {
@@ -523,7 +553,7 @@ test("compaction skips a model rejected for the current auth and re-routes live 
 test("compaction re-route never overrides pins and keeps the route without an alternative (t18957)", () => {
   const routing = { tiers: { simple: { models: ["openai/gpt-t18957-b"] } } };
   const pinned = { agent: { compaction: { model: "openai/gpt-t18957-b" } } };
-  assert.equal(applyCompactionRouting(pinned, routing, { isUnavailable: () => true }), false);
+  assert.equal(applyCompactionRouting(pinned, routing, { isUnavailable: () => true, workerSandbox: false }), false);
   assert.equal(rerouteCompactionAfterRejection("openai/gpt-t18957-b"), 0);
   assert.equal(pinned.agent.compaction.model, "openai/gpt-t18957-b");
   const config = { provider: { openai: { models: { "gpt-t18957-b": { limit: { input: 260000 } } } } } };

@@ -41,6 +41,10 @@ def structured_api_error(obj):
     if obj.get("type") != "error" or not isinstance(error, dict):
         return None
     error_name = error.get("name") or error.get("type")
+    if error_name == "ProviderAuthError":
+        # GH#40693: no credential for that provider in this process (for example
+        # a compaction pin outside the worker's scoped auth). Not a provider fault.
+        return {"credential_missing": True}
     data = error.get("data") if isinstance(error.get("data"), dict) else {}
     status = data.get("statusCode")
     if error_name != "APIError" or not isinstance(status, int) or isinstance(status, bool):
@@ -106,8 +110,16 @@ def collect(path):
     return trusted_chunks, structured_errors
 
 
-def emit(reason, provider_type, status, pattern):
-    print("\t".join([reason, provider_type, status, "trusted_provider", pattern]))
+def emit(reason, provider_type, status, pattern, source="trusted_provider"):
+    print("\t".join([reason, provider_type, status, source, pattern]))
+
+
+# local_error never records provider backoff; the lib maps the type field to
+# the runtime error type and discards the persisted session.
+CREDENTIAL_MISSING_RESULT = (
+    "local_error", "provider_credential_missing", "none",
+    "structured_provider_auth_error|credential_missing", "local_runtime",
+)
 
 
 CODEX_ENTITLEMENT_TEXT = "is not supported when using codex with a chatgpt account"
@@ -123,6 +135,8 @@ def structured_model_unavailable(record, details):
 
 
 def classify_structured(record):
+    if record.get("credential_missing"):
+        return CREDENTIAL_MISSING_RESULT
     status = record["status"]
     details = f"{record['message']}\n{record['body']}".lower()
     if structured_model_unavailable(record, details):
