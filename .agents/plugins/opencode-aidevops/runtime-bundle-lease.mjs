@@ -65,3 +65,19 @@ export function leasePluginBundle(agentsDir, { bundlesDir = defaultBundlesDir(),
   }
   return leasePath;
 }
+
+/**
+ * Plugin-load form of leasePluginBundle: never throws. An unleased bundle
+ * still gets setup's age floor, so a failure is only reported.
+ * @param {string} agentsDir
+ * @param {object} [opts] - leasePluginBundle options plus `warn(message)`
+ * @returns {string} the lease path, or "" when none was taken
+ */
+export function retainPluginBundle(agentsDir, { warn = (message) => console.warn(message), ...opts } = {}) {
+  try {
+    return leasePluginBundle(agentsDir, opts);
+  } catch (error) {
+    warn(`Could not retain the OpenCode plugin bundle (${error?.code || "unknown error"}).`);
+    return "";
+  }
+}

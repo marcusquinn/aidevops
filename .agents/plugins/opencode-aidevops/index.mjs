@@ -130,7 +130,7 @@ import { startGoogleProxy, ensureGoogleProxyServer } from "./google-proxy.mjs";
 import { startClaudeProxy } from "./claude-proxy.mjs";
 import { isAcpServer, isHeadless } from "./proxy-lifecycle.mjs";
 import { pluginHealthProbeRequested, recordPluginHealthStage } from "./plugin-health.mjs";
-import { leasePluginBundle } from "./runtime-bundle-lease.mjs";
+import { retainPluginBundle } from "./runtime-bundle-lease.mjs";
 import { annotateTurnTimesSafely } from "./turn-time-annotation.mjs";
 
 // Preserve the runtime-native fetch before any plugin factory installs the
@@ -167,13 +167,7 @@ recordPluginHealthStage("imported");
 
 // Keep the immutable bundle backing this process until OpenCode exits. Setup
 // also applies an age floor for sessions started before lease support existed.
-if (!CONVERSATION_ENVIRONMENT) {
-  try {
-    leasePluginBundle(AGENTS_DIR);
-  } catch {
-    // Unleased bundles still get setup's age floor.
-  }
-}
+if (!CONVERSATION_ENVIRONMENT) retainPluginBundle(AGENTS_DIR, { warn: () => {} });
 
 // ---------------------------------------------------------------------------
 // Utility helpers
