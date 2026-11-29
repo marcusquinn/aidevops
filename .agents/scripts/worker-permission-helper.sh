@@ -157,6 +157,8 @@ permission_blocker_capability_json() {
 # /usr/sbin) are owned recovery too. They come from an inline restricted PATH
 # in a bash command (GH#38523); those binaries already run via PATH, so the
 # worker is told to set PATH inside a worktree script. Nothing is granted.
+# GH#40719: bash/read on /dev/* and /proc/* pseudo-paths (usually a 2>/dev/null
+# redirect or a system probe) are owned recovery too; never for write/edit.
 permission_capture_is_temp_write_recovery() {
 	local capture_file="$1"
 	jq -e --arg perm "$PERMISSION_EXTERNAL_DIRECTORY" '
@@ -166,9 +168,12 @@ permission_capture_is_temp_write_recovery() {
 			test("(^|/)(tmp|temp|[.]cache)(/|$)") and (unsafe | not);
 		def system_bin:
 			test("^/(usr/)?s?bin(/[*]{1,2})?$");
+		def pseudo_fs:
+			test("^/dev(/[*]{1,2}|/null|/std(in|out|err)|/fd(/[0-9*]+)?)?$") or test("^/proc(/[A-Za-z0-9_*-]+){0,3}$");
 		def ephemeral:
 			(test("(^|/)(tmp|temp)(/|$)") and (test("/node_modules(/|$)") | not) and (unsafe | not))
-			or system_bin;
+			or system_bin
+			or pseudo_fs;
 		(.requests | length > 0)
 		and all(.requests[];
 			.permission == $perm
@@ -594,7 +599,7 @@ cmd_request() {
 			"$PERMISSION_EXTERNAL_DIRECTORY" "$(jq -r '.tool' <<<"$capability_json")" \
 			"$(jq -r '.risk_level' <<<"$capability_json")" "false"
 		# shellcheck disable=SC2016 # Markdown backticks are intentional literals.
-		printf '%s\n' 'Recovery: use `AIDEVOPS_TEMP_DIR` (default `$HOME/.aidevops/.agent-workspace/tmp`) for temp artifacts, and set PATH or stub directories inside a worktree script instead of naming absolute paths in bash commands. The requested path is not granted; no needs-maintainer-permissions hold applied.'
+		printf '%s\n' 'Recovery: use `AIDEVOPS_TEMP_DIR` (default `$HOME/.aidevops/.agent-workspace/tmp`) for temp artifacts, and set PATH or stub directories inside a worktree script instead of naming absolute paths in bash commands; drop shell redirects such as `2>/dev/null` and do not probe `/proc`. The requested path is not granted; no needs-maintainer-permissions hold applied.'
 		return "$PERMISSION_OWNED_RECOVERY_RC"
 	fi
 	permission="$(jq -r '.permission' <<<"$capability_json")"

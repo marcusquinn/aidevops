@@ -302,6 +302,26 @@ for non_recovery in 'write:/usr/bin/*' 'bash:/usr/local/bin/*' 'bash:/usr/bin/..
 		exit 1
 	fi
 done
+# GH#40719: /dev/* and /proc/* pseudo-paths are owned recovery for bash/read
+# (alone or mixed with temp paths); write, home-wide and credential mixes are not.
+# shellcheck disable=SC2088 # Literal tilde patterns mirror captured requests.
+for pseudo_case in 'bash:/dev/*' 'bash:/dev/null' 'bash:/proc/cpuinfo' 'read:/dev/null' \
+	'bash:/dev/*,~/.aidevops/.agent-workspace/tmp/x/*'; do
+	jq --arg t "${pseudo_case%%:*}" --arg p "${pseudo_case#*:}" '.requests[0].tool = $t | .requests[0].patterns = ($p | split(","))' \
+		"$temp_capture" >"${temp_capture}.n"
+	if ! permission_capture_is_temp_write_recovery "${temp_capture}.n"; then
+		printf 'pseudo-path request not classified as owned recovery: %s\n' "$pseudo_case" >&2
+		exit 1
+	fi
+done
+for pseudo_hold in 'write:/dev/*' 'bash:~/*' 'bash:/dev/*,~/.ssh/*' 'bash:/proc/../etc/*'; do
+	jq --arg t "${pseudo_hold%%:*}" --arg p "${pseudo_hold#*:}" '.requests[0].tool = $t | .requests[0].patterns = ($p | split(","))' \
+		"$temp_capture" >"${temp_capture}.n"
+	if permission_capture_is_temp_write_recovery "${temp_capture}.n"; then
+		printf 'pseudo-path hold case misclassified as recovery: %s\n' "$pseudo_hold" >&2
+		exit 1
+	fi
+done
 permission_record_blocker "permission_capability_true_fixture" "blocked" "permission_required" "true" \
 	123 "owner/repo" "issue-123" "perm-true" "Boolean transport fixture" \
 	"external_directory" "read" "medium" "true"
