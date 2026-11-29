@@ -184,6 +184,29 @@ test_entitlement_backoff_is_model_scoped() {
 	return 0
 }
 
+test_entitlement_backoff_stops_dispatch_when_tier_has_no_fallback() {
+	# GH#40765: once every same-tier candidate is rejected, selection and the
+	# dispatcher's canary exit 75 (before any claim) instead of re-picking the
+	# rejected model. Both rows go through record_provider_backoff, the writer
+	# the canary uses for a model_unavailable probe.
+	printf '{"openai":{"type":"api","key":"test-openai-key"}}\n' >"${HOME}/.local/share/opencode/auth.json"
+	local select_rc=0 canary_rc=0
+	bash "$HELPER_SCRIPT" backoff set openai/gpt-6.1-sol model_unavailable 3600
+	bash "$HELPER_SCRIPT" backoff set openai/gpt-6.1-terra model_unavailable 3600
+	select_model standard >/dev/null 2>&1 || select_rc=$?
+	AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST=openai AIDEVOPS_SKIP_CANARY_NEG_CACHE=1 \
+		bash "$HELPER_SCRIPT" canary --role worker --tier standard --initial-model openai/gpt-6.1-sol >/dev/null 2>&1 || canary_rc=$?
+	bash "$HELPER_SCRIPT" backoff clear openai/gpt-6.1-sol >/dev/null 2>&1 || true
+	bash "$HELPER_SCRIPT" backoff clear openai/gpt-6.1-terra >/dev/null 2>&1 || true
+	if [[ "$select_rc" -eq 75 && "$canary_rc" -eq 75 ]]; then
+		print_result "Rejected same-tier models stop selection and canary with exit 75" 0
+		return 0
+	fi
+	print_result "Rejected same-tier models stop selection and canary with exit 75" 1 \
+		"select_rc=${select_rc} canary_rc=${canary_rc}"
+	return 0
+}
+
 test_entitlement_backoff_clears_on_auth_change() {
 	printf '{"openai":{"type":"api","key":"test-openai-key"}}\n' >"${HOME}/.local/share/opencode/auth.json"
 	local before="" after=""
@@ -214,6 +237,7 @@ main_test() {
 	test_standard_alternatives_are_scoped
 	test_entitlement_rejections_classify_as_model_unavailable
 	test_entitlement_backoff_is_model_scoped
+	test_entitlement_backoff_stops_dispatch_when_tier_has_no_fallback
 	test_entitlement_backoff_clears_on_auth_change
 	teardown_test_env
 

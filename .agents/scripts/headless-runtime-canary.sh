@@ -125,6 +125,12 @@ _canary_negative_cache_is_active() {
 	neg_now=$(date +%s)
 	neg_age=$((neg_now - last_fail))
 	fail_reason=$(cat "$fail_reason_file" 2>/dev/null || echo "transient")
+	# GH#40765: model_unavailable is model-scoped and already backs off the
+	# rejected model (selection skips it). A shared fail-fast would also fail
+	# the canary of the same-tier fallback model that selection moved to.
+	if [[ "$fail_reason" == "model_unavailable" ]]; then
+		return 1
+	fi
 	# t2887/t3558: Structural failures retain a longer negative-cache TTL;
 	# CPU/load overload is intentionally not a distinct TTL class.
 	case "$fail_reason" in
