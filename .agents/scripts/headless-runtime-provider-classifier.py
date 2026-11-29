@@ -155,6 +155,14 @@ def classify_structured(record):
     return result
 
 
+# Ordered: the first matching status wins, else 500.
+SERVER_STATUS_WORDS = (
+    ("504", ("504", "gateway timeout")),
+    ("503", ("503", "service unavailable")),
+    ("502", ("502", "bad gateway")),
+)
+
+
 def classify_plaintext(text):
     quota = (
         "insufficient_quota", "insufficient quota", "quota_exceeded", "quota exceeded",
@@ -171,13 +179,7 @@ def classify_plaintext(text):
     elif re.search(r"\b403\b", text) or any(token in text for token in ("forbidden", "access_denied", "access denied")):
         result = "access_denied", "access_denied", "403", "trusted_access_denied|403|forbidden"
     elif re.search(r"\b(500|502|503|504)\b", text) or any(token in text for token in ("server_error", "internal server error", "service unavailable", "bad gateway", "gateway timeout", "connection refused", "connection reset", "overloaded")):
-        status = "500"
-        if "504" in text or "gateway timeout" in text:
-            status = "504"
-        elif "503" in text or "service unavailable" in text:
-            status = "503"
-        elif "502" in text or "bad gateway" in text:
-            status = "502"
+        status = next((code for code, words in SERVER_STATUS_WORDS if any(word in text for word in words)), "500")
         result = "provider_error", "server_error", status, "trusted_server_error|5xx|connection_failure|overloaded"
     elif re.search(r"\b401\b", text) or any(token in text for token in (
         "unauthorized", "invalid api key", "authentication failed", "token refresh failed",

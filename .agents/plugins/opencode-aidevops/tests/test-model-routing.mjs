@@ -26,9 +26,9 @@ import {
   applyCompactionRouting,
   createCompactionCredentialCheck,
   createCompactionResidencyWarning,
-  isHeadlessWorkerSandbox,
   rerouteCompactionAfterRejection,
 } from "../compaction-routing.mjs";
+import { isHeadlessWorkerSandbox } from "../compaction-worker-pin.mjs";
 import { authSignatureFromHeaders, clearModelUnavailable, isModelUnavailable, markModelUnavailable } from "../model-unavailability.mjs";
 import { poolRateLimitedUntil, rateLimitedProviders } from "../provider-rate-limits.mjs";
 

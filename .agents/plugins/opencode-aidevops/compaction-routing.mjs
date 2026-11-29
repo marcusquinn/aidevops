@@ -9,6 +9,7 @@ import { activeLocalOnlyPolicy, configuredLocalProviders, isLocalProvider } from
 import { CLAUDE_MODEL_LIMITS } from "./model-limits.mjs";
 import { routingCandidates, routingModelIdentity } from "./model-routing.mjs";
 import { compactionReasoning } from "./model-routing-variant.mjs";
+import { isHeadlessWorkerSandbox, releaseUncredentialedWorkerPin } from "./compaction-worker-pin.mjs";
 import { isModelUnavailable, openAIAuthSignature } from "./model-unavailability.mjs";
 import { readCurrentOpenAIAuth } from "./oauth-pool.mjs";
 import { optionsHaveCredentials } from "./provider-credentials.mjs";
@@ -96,28 +97,6 @@ function allowedCompactionProvider(config, policy, localProviders) {
   const local = typeof localProviders === "function" ? localProviders() : localProviders;
   if (!local?.includes(defaultProvider)) return () => true;
   return (providerID) => local.includes(providerID);
-}
-
-/** Headless aidevops worker: its auth.json holds only the selected provider. */
-export function isHeadlessWorkerSandbox(env = process.env) {
-  return Boolean(env.AIDEVOPS_HEADLESS)
-    && String(env.AIDEVOPS_SESSION_ORIGIN || "").toLowerCase() === "worker";
-}
-
-// GH#40693: a worker copies only its selected provider's credential, so a
-// global pin on another provider cannot work there. Drop that pin (worker
-// only; interactive pins are never changed) so the routing below picks a
-// credentialed model, or compaction stays on the worker's own model.
-function releaseUncredentialedWorkerPin(compaction, { workerSandbox, hasCredentials, log }) {
-  const pinned = String(compaction.model || "");
-  if (!workerSandbox || !pinned) return false;
-  const { providerID } = routingModelIdentity(pinned);
-  if (!providerID || hasCredentials(providerID)) return false;
-  delete compaction.model;
-  delete compaction.variant;
-  log?.(`[aidevops] compaction pin provider "${providerID}" has no credentials in this worker; `
-    + "routing compaction to a credentialed model");
-  return true;
 }
 
 /**
