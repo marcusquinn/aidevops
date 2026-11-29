@@ -383,10 +383,11 @@ _is_trusted_services_sync_issue_pr() {
 	jq -e --arg design "$design_file" 'all(.[] | select(.filename == $design);
 		.status == "modified" and ([.patch | strings] | length == 1) and
 		.additions == .deletions and .additions >= 1 and .additions <= 2 and
+		("\u0001" as $ph | (.patch | contains($ph) | not) and
 		((.patch | split("\n")) as $l |
-		 ($l | map(select(startswith("-")) | .[1:] | gsub("[0-9]{2,4}\\+"; "N+"))) as $rm |
-		 ($l | map(select(startswith("+")) | .[1:] | gsub("[0-9]{2,4}\\+"; "N+"))) as $ad |
-		 ($rm | length) == .additions and $rm == $ad))' <<<"$files_json" >/dev/null 2>&1 || {
+		 ($l | map(select(startswith("-")) | .[1:] | gsub("[0-9]{2,4}\\+"; $ph))) as $rm |
+		 ($l | map(select(startswith("+")) | .[1:] | gsub("[0-9]{2,4}\\+"; $ph))) as $ad |
+		 ($rm | length) == .additions and $rm == $ad)))' <<<"$files_json" >/dev/null 2>&1 || {
 		echo "[pulse-merge] worker-briefed auto-merge: PR #${pr_number} in ${repo_slug} — services-sync PR changes DESIGN.md beyond a count-only edit (GH#40723)" >>"$LOGFILE"
 		return 1
 	}
