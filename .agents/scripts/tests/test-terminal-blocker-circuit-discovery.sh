@@ -124,7 +124,10 @@ _default_budget_progress_checks() {
 		"api repos/owner/repo/issues/"*)
 			issue="${args##*/}"
 			if [[ "$issue" -le 109 ]]; then
-				if [[ "$issue" -eq 100 ]]; then sleep 9; else sleep 4; fi
+				# GH#40745: the default queue share is 23s (45s budget minus the 22s
+				# intake reserve). Slow reads total 27s, so one pass cannot finish
+				# them (rc=2 + cursor) but two passes always reach entries >109.
+				if [[ "$issue" -eq 100 ]]; then sleep 9; else sleep 2; fi
 				printf '{"state":"closed"}\n'
 			else
 				jq -c . "${TB_INTAKE_FIXTURE}/issue.json"
