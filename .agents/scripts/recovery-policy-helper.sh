@@ -138,11 +138,32 @@ recovery_policy_load() {
 	local repo="${1:-}"
 	[[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
 	local metadata="" branch="" revision="" config="" pointer="" path="" heading="" document="" rc=0
-	metadata=$(gh api "repos/${repo}") || return 1
+	metadata=$(gh api "repos/${repo}") || {
+		printf 'recovery-policy: api_error: cannot read repository metadata\n' >&2
+		return 1
+	}
 	#aidevops:trust-boundary — remote policy is authority only for a writer on
 	# this repo, and only from its committed default branch, never a PR checkout.
-	printf '%s' "$metadata" | jq -e '.permissions | (.admin == true or .maintain == true or .push == true)' >/dev/null || return 1
-	branch=$(printf '%s' "$metadata" | jq -er '.default_branch | select(type == "string" and length > 0)') || return 1
+	# REST .permissions can be all false for org private repos; fall back to the
+	# GraphQL viewerPermission, accepting only ADMIN, MAINTAIN or WRITE.
+	if ! printf '%s' "$metadata" | jq -e '.permissions | (.admin == true or .maintain == true or .push == true)' >/dev/null 2>&1; then
+		local viewer=""
+		viewer=$(gh repo view "$repo" --json viewerPermission --jq '.viewerPermission' 2>/dev/null) || {
+			printf 'recovery-policy: insufficient_access: REST permissions deny writes and viewerPermission is unavailable\n' >&2
+			return 1
+		}
+		case "$viewer" in
+		ADMIN | MAINTAIN | WRITE) ;;
+		*)
+			printf 'recovery-policy: insufficient_access: viewerPermission=%s\n' "${viewer:-none}" >&2
+			return 1
+			;;
+		esac
+	fi
+	branch=$(printf '%s' "$metadata" | jq -er '.default_branch | select(type == "string" and length > 0)') || {
+		printf 'recovery-policy: api_error: default branch missing\n' >&2
+		return 1
+	}
 	revision=$(gh api -X GET "repos/${repo}/commits" -f sha="$branch" -f per_page=1 --jq '.[0].sha') || return 1
 	[[ "$revision" =~ ^[0-9a-f]{40}$ ]] || return 1
 	config=$(_recovery_policy_file "$repo" "$revision" .aidevops.json) || rc=$?
