@@ -1198,7 +1198,11 @@ write_model_unavailable_fake_helper() {
 	cat >"$fake_helper" <<EOF
 #!/usr/bin/env bash
 case "\$1" in
-select) printf 'openai/fallback-model'; exit 0 ;;
+select)
+	[[ ! -f "${fake_helper}.select_rc" ]] || exit "\$(<"${fake_helper}.select_rc")"
+	printf 'openai/fallback-model'
+	exit 0
+	;;
 canary) ;;
 *) exit 0 ;;
 esac
@@ -1264,6 +1268,27 @@ test_model_unavailable_canary_uses_same_tier_fallback() {
 	[[ "$calls" == "2" ]] || failures+=" calls=${calls}"
 	[[ "$_DLW_SELECTED_MODEL" == "openai/fallback-model" ]] || failures+=" selected=${_DLW_SELECTED_MODEL}"
 	[[ -z "${_DLW_CANARY_SOFT_BYPASS_REASON:-}" ]] || failures+=" soft_bypass=${_DLW_CANARY_SOFT_BYPASS_REASON}"
+	print_result "$name" "$([[ -z "$failures" ]] && printf 0 || printf 1)" "$failures"
+	return 0
+}
+
+test_model_unavailable_fallback_skips_when_refresh_finds_no_candidate() {
+	# The fallback canary passed, but another process backed the fallback off
+	# before the refresh select ran: skip before the claim, keep the pick.
+	local name="canary: fallback skipped before claim when refresh select reports no candidate"
+	local fake_helper="${TEST_ROOT}/fake-mu-race.sh" worker_log="${TEST_ROOT}/worker-mu-race.log"
+	local state_dir="${HOME}/.aidevops/.agent-workspace/headless-runtime" failures=""
+	write_model_unavailable_fake_helper "$fake_helper" "reject,pass" "$state_dir"
+	printf '75\n' >"${fake_helper}.select_rc"
+	HEADLESS_RUNTIME_HELPER="$fake_helper"
+	AIDEVOPS_HEADLESS_RUNTIME_DIR="$state_dir"
+	TEST_ACTIVE_WORKERS=2
+	AIDEVOPS_MIN_WORKER_CONCURRENCY=6
+	_DLW_AB_ROUTING_TABLE=""
+	_DLW_SELECTED_MODEL="openai/sol"
+	_dlw_canary_preflight 305 "o/r" "$worker_log" "standard" "openai/sol" && failures+=" preflight_passed"
+	[[ "$_DLW_SELECTED_MODEL" == "openai/sol" ]] || failures+=" selected=${_DLW_SELECTED_MODEL}"
+	grep -q 'Skipping #305 in o/r — no selectable model in tier standard after same-tier fallback' "$LOGFILE" || failures+=" no_skip_log"
 	print_result "$name" "$([[ -z "$failures" ]] && printf 0 || printf 1)" "$failures"
 	return 0
 }
@@ -1495,6 +1520,7 @@ for test_name in \
 	test_tier_unavailable_marker_defers_reachable_same_tier_candidates \
 	test_model_unavailable_canary_without_fallback_skips_before_claim \
 	test_model_unavailable_canary_uses_same_tier_fallback \
+	test_model_unavailable_fallback_skips_when_refresh_finds_no_candidate \
 	test_model_unavailable_canary_retries_are_bounded_and_never_bypass \
 	test_stale_model_unavailable_reason_is_not_retried_or_bypassed \
 	test_canary_negative_cache_ignores_model_unavailable \
