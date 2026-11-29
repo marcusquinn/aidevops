@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.297] - 2026-11-29
+
+### Fixed
+
+- escape Markdown emphasis in generated CHANGELOG bullets (#40753)
+- silence jq ambiguous check error in stale-pending probe (#40749)
+
 ## [3.39.296] - 2026-11-29
 
 ### Added
