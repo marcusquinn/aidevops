@@ -456,7 +456,9 @@ assert_eq 1 "$(run_reconcile)" "trusted trigger-met retry supersedes external tr
 # authority terminal-blocker-trigger-revisit.sh restores from) still reports as
 # an active external_trigger_pending hold; run twice to prove no label churn.
 TEST_CIRCUIT_ETP=0
+_etp_saved_defs=$(declare -f terminal_blocker_observation_hold_active terminal_blocker_fetch_issue terminal_blocker_fetch_trusted_comments)
 terminal_blocker_observation_hold_active() {
+	[[ "$TEST_CIRCUIT_ETP" != 2 ]] || return 2
 	[[ "$TEST_CIRCUIT_ETP" == 1 ]] || return 1
 	printf 'TERMINAL_BLOCKER_OBSERVATION_HOLD reason=external_trigger_pending task_revision=r1\n'
 	return 0
@@ -476,7 +478,11 @@ for _etp_pass in 1 2; do
 done
 EDIT_COUNT=0 REREAD_LABELS="status:blocked,needs-dependency" TEST_CIRCUIT_ETP=0
 assert_eq 1 "$(run_reconcile)" "inactive circuit hold still releases a closed reference"
-unset -f terminal_blocker_observation_hold_active terminal_blocker_fetch_issue terminal_blocker_fetch_trusted_comments
+EDIT_COUNT=0 REREAD_LABELS="status:blocked,needs-dependency" TEST_CIRCUIT_ETP=2
+assert_eq 0 "$(run_reconcile)" "indeterminate circuit revision keeps the hold instead of releasing"
+# Restore the production definitions replaced by the fixtures above.
+eval "$_etp_saved_defs"
+unset _etp_saved_defs
 SEARCH_EXTRA_LABEL="" COMMENTS='[[]]' EVENTS=""
 
 # t18662: a dependant still waiting on another open blocker must not stop the
