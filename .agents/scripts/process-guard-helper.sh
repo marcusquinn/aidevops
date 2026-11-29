@@ -805,11 +805,7 @@ cmd_scan() {
 	echo ""
 	echo "--- Interactive Sessions ---"
 	local session_count
-	# t2190: ps axwwo to avoid Linux procps command truncation defeating the awk regex.
-	session_count=$(ps axwwo tty,command | awk '
-		/(\.(opencode|claude)|opencode-ai|claude-ai)/ && !/awk/ && $1 != "?" && $1 != "??" { count++ }
-		END { print count + 0 }
-	') || session_count=0
+	session_count=$(_count_interactive_sessions)
 	echo "Interactive sessions: ${session_count} (threshold: ${SESSION_COUNT_WARN})"
 	if [[ "$session_count" -gt "$SESSION_COUNT_WARN" ]]; then
 		echo "WARNING: Session count exceeds threshold. Each session uses 100-440MB + language servers."
@@ -973,15 +969,33 @@ _report_orphan_test_servers() {
 }
 
 #######################################
+# Count interactive AI sessions: distinct TTYs running an opencode/claude
+# process. Matches the argv[0] basename (Homebrew/PATH installs run as bare
+# `opencode`), plus the legacy ~/.opencode/ and npm package markers. Keep in
+# sync with worker-lifecycle-common.sh check_session_count.
+# t2190: ps axwwo avoids Linux procps command truncation.
+#######################################
+_count_interactive_sessions() {
+	local session_count
+	session_count=$(ps axwwo tty=,command= 2>/dev/null | awk '
+		$1 == "?" || $1 == "??" { next }
+		{ n = split($2, parts, "/"); base = parts[n] }
+		base == "awk" { next }
+		base == "opencode" || base == "claude" || $0 ~ /(\.(opencode|claude)\/|opencode-ai|claude-ai)/ {
+			if (!($1 in seen)) { seen[$1] = 1; count++ }
+		}
+		END { print count + 0 }
+	') || session_count=0
+	printf '%s\n' "${session_count:-0}"
+	return 0
+}
+
+#######################################
 # Report interactive session count
 #######################################
 cmd_sessions() {
 	local session_count
-	# t2190: ps axwwo to avoid Linux procps command truncation.
-	session_count=$(ps axwwo tty,command | awk '
-		/(\.(opencode|claude)|opencode-ai|claude-ai)/ && !/awk/ && $1 != "?" && $1 != "??" { count++ }
-		END { print count + 0 }
-	') || session_count=0
+	session_count=$(_count_interactive_sessions)
 
 	echo "$session_count"
 
@@ -1045,11 +1059,7 @@ cmd_status() {
 	done < <(_list_ai_processes)
 
 	local session_count
-	# t2190: ps axwwo to avoid Linux procps command truncation.
-	session_count=$(ps axwwo tty,command | awk '
-		/(\.(opencode|claude)|opencode-ai|claude-ai)/ && !/awk/ && $1 != "?" && $1 != "??" { count++ }
-		END { print count + 0 }
-	') || session_count=0
+	session_count=$(_count_interactive_sessions)
 
 	# Available memory (Linux)
 	local mem_avail_mb="unknown"

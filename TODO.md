@@ -2583,6 +2583,8 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19435 fix(release): release status runs git fetch in the canonical checkout and trips the canonical Git guard #auto-dispatch #bug ref:GH#40643 -> [todo/tasks/t19435-brief.md] pr:#40646 completed:2026-11-28
 
+- [ ] t19437 fix(backups): rank Backblaze upload churn and stop trusting Apple-exclusion inheritance #bug ref:GH#40699
+
 ## In Progress
 
 - [x] t18849 fix: stop .archive-verify-* scratch leaks from killed archive verification and unbounded prune #bug #type:bug #interactive tier:standard ref:GH#36468 assignee:alex-solovyev pr:#36472 logged:2026-11-02 started:2026-11-02 -> [todo/tasks/t18849-brief.md] completed:2026-11-02

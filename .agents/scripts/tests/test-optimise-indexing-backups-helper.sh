@@ -124,7 +124,23 @@ bz_reminder="$($HELPER macos reminder --format=toast --no-notify)"
 assert_contains "$bz_reminder" "[WARN] Backblaze backup frozen since"
 assert_contains "$bz_reminder" "private encryption key"
 assert_not_contains "$bz_reminder" "SECRET-ID"
-unset AIDEVOPS_BACKBLAZE_BZDATA
+# Current clients keep upload reports under bzdata/bzlogs/.
+rm -f "$bz/bzlogs/bztransmit/bztransmit20261108.log"
+mkdir -p "$bz/bzlogs/bzreports_lastfilestransmitted"
+mv "$bz/bzreports_lastfilestransmitted/bzstat_lastfile_transmitted.xml" "$bz/bzlogs/bzreports_lastfilestransmitted/"
+assert_contains "$($HELPER macos health)" "backblaze_health=stale:72"
+# churn collapses rotating snapshot names and drills into dominant directories.
+upload_log="$bz/bzlogs/bzreports_lastfilestransmitted/29.log"
+for snapshot in 20261128_160613 20261128_170601; do
+    printf '2026-11-29 01:17:34 -  small  - throttle x - dedup - 0 bytes - %s/.aidevops/agents-backups/%s/agents/a - b.sh\n' "$HOME" "$snapshot" >>"$upload_log"
+done
+printf '2026-11-29 01:18:00 -  small  - throttle x - dedup - 0 bytes - %s/.aidevops/state/gh-transport/conditional/%s\n' "$HOME" "003d38b99455c146ca79598ee802f236" >>"$upload_log"
+churn_json="$($HELPER macos churn --min-files 1 --json)"
+printf '%s\n' "$churn_json" | jq -e --arg home "$HOME" '.total_uploads == 3 and (.hot_paths | map(.path) | index($home + "/.aidevops/agents-backups/*")) and (.hot_paths | map(.path) | index($home + "/.aidevops/state/gh-transport/conditional"))' >/dev/null || fail "churn did not rank collapsed hot paths"
+assert_contains "$($HELPER macos churn --min-files 1)" "agents-backups/*"
+# Isolate later checks from the host's real Backblaze install.
+export AIDEVOPS_BACKBLAZE_BZDATA="$tmpdir/no-backblaze/bzdata"
+export AIDEVOPS_BACKBLAZE_BZINFO="$tmpdir/no-backblaze/bzdata/bzinfo.xml"
 
 # fseventsd runaway detection with controlled Darwin telemetry (read-only).
 fakebin="$tmpdir/fakebin"
