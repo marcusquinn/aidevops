@@ -293,6 +293,80 @@ _pmpc_release_owner_from_comments() {
 }
 
 #######################################
+# GH#40762: a worker that merged its own partial PR and exited without
+# CLAIM_RELEASED leaves a prelaunch/ready lease that only expires hours later.
+# Treat the merge as the release when every ownership signal agrees: the newest
+# trusted event is a non-terminal lease written by the merged PR's author, no
+# continuation marker exists, the PR head branch matches that author's own
+# dispatch claim, and the merge is older than PULSE_PARTIAL_MERGED_GRACE_SECONDS
+# (default 900), so a worker still finishing post-merge steps keeps its claim.
+# Any later claim, ownership-lost release or other event keeps the owner live.
+# Args: $1=repo slug, $2=merged PR number, $3=PR author, $4=comments JSON,
+#       $5=issue being released (must equal the branch's gh<N> suffix)
+# Stdout: PR author (return 0); "recheck=<epoch>" when only the merge grace
+#         is outstanding (return 1)
+# Returns: 0 when the merged PR counts as the release, 1 otherwise
+#######################################
+_pmpc_merged_lease_release_owner() {
+	local repo_slug="$1" pr_number="$2" pr_author="$3" comments_json="$4" target_issue="$5"
+	local grace="${PULSE_PARTIAL_MERGED_GRACE_SECONDS:-900}" now_epoch="" pr_json="" fields=""
+	local merged_epoch="" head_ref="" lease_ok="" stamp="" branch_iso=""
+	[[ "$grace" =~ ^[0-9]+$ ]] || grace=900
+	[[ "$pr_author" =~ ^[A-Za-z0-9-]+$ ]] || return 1
+	now_epoch=$(date +%s) || return 1
+	# #aidevops:trust-boundary — the merged PR must be the claiming runner's own
+	# worker branch; a lease alone never proves who merged.
+	pr_json=$(_pmpc_gh_read api "repos/${repo_slug}/pulls/$pr_number" 2>/dev/null) || return 1
+	fields=$(printf '%s' "$pr_json" | jq -er '
+		select(.merged == true and (.merged_at | type == "string") and (.head.ref | type == "string"))
+		| [(.merged_at | fromdateiso8601), .head.ref] | @tsv
+	' 2>/dev/null) || return 1
+	IFS=$'\t' read -r merged_epoch head_ref <<<"$fields"
+	[[ "$merged_epoch" =~ ^[0-9]+$ ]] || return 1
+	[[ "$head_ref" =~ ^feature/auto-([0-9]{8})-([0-9]{6})-gh([0-9]+)(-s[0-9]+)?$ ]] || return 1
+	# The branch's issue must be the issue being released, not a sibling the
+	# same runner also claimed within the claim window.
+	[[ "${BASH_REMATCH[3]}" == "$target_issue" ]] || return 1
+	stamp="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+	branch_iso="${stamp:0:4}-${stamp:4:2}-${stamp:6:2}T${stamp:8:2}:${stamp:10:2}:${stamp:12:2}Z"
+	# The newest same-author claim must be the one that created the merged
+	# branch, and the lease must predate the merge: a newer claim or a lease
+	# written after the merge belongs to a live later run.
+	lease_ok=$(printf '%s' "$comments_json" | jq -r --arg author "$pr_author" \
+		--arg pattern "$_PMPC_EVENT_PATTERN" --arg branch "$branch_iso" \
+		--argjson window "$_PMPC_CLAIM_BRANCH_WINDOW_S" --argjson merged "$merged_epoch" \
+		--arg marker "kind=${_PMPC_MARKER_KIND} pr=${pr_number}" "${_PMPC_COMMENTS_JQ_DEFS}"'
+		[comments[] | select(trusted)] as $trusted
+		| ($branch | fromdateiso8601) as $branch_epoch
+		| if any($trusted[]; (.body // "") | contains($marker + " ")) then false
+		else
+			[$trusted[] | select((.body // "") | test($pattern))
+				| {body: (.body // ""), login: (.user.login // ""),
+					created_at: .created_at, id: ((.id // 0) | tonumber? // 0)}] as $events
+			| [$events[] | select(.login == $author) | .body | split("\n")[] | sub("\r$"; "")
+				| select(test("^DISPATCH_CLAIM nonce=[^ ]+ "))
+				| capture(" ts=(?<ts>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)( |$)").ts
+				| fromdateiso8601] as $claim_epochs
+			| ($events | sort_by(.created_at, .id) | last) as $last
+			| ($claim_epochs | length) > 0
+				and ((($claim_epochs | max) - $branch_epoch) | if . < 0 then -. else . end) <= $window
+				and $last != null and $last.login == $author
+				and ($last.created_at | fromdateiso8601) <= $merged
+				and ($last.body | test("(^|\n)DISPATCH_LEASE phase=(prelaunch|ready) "))
+				and ($last.body | test("(^|\n)(CLAIM_RELEASED reason=|DISPATCH_CLAIM |Dispatching worker)") | not)
+		end
+	' 2>/dev/null) || return 1
+	[[ "$lease_ok" == "true" ]] || return 1
+	_pmpc_branch_claim_matches "$repo_slug" "$head_ref" "$pr_author" || return 1
+	if ((merged_epoch + grace >= now_epoch)); then
+		printf 'recheck=%s' "$((merged_epoch + grace + 1))"
+		return 1
+	fi
+	printf '%s' "$pr_author"
+	return 0
+}
+
+#######################################
 # Require every assignee to be the finished runner or the merged PR author.
 # Args: $1=issue JSON, $2=runner login, $3=PR author login (may be empty)
 # Stdout: comma-separated assignees to release (empty when unassigned)
@@ -619,9 +693,24 @@ _pm_restore_partial_continuation() {
 	if ! runner_login=$(_pmpc_release_owner_from_comments "$comments_json" "$pr_number"); then
 		# GH#39948: a lease still live at merge time later expires without a
 		# release; recheck once it leaves its grace rather than at the rotation.
-		[[ "$runner_login" != recheck=* ]] || _pmpc_mark_review_demand "$repo_slug" "${runner_login#recheck=}"
-		echo "[pulse-wrapper] Deterministic merge: kept #${target} in review after partial PR #${pr_number} — newest owner is not a finished worker run or continuation already recorded (GH#34312)" >>"$LOGFILE"
-		return 0
+		# GH#40762: the author's own merged worker PR can release it sooner.
+		local lease_recheck="${runner_login#recheck=}" merged_login=""
+		[[ "$runner_login" == recheck=* ]] || lease_recheck=""
+		if [[ -n "$lease_recheck" ]]; then
+			merged_login=$(_pmpc_merged_lease_release_owner "$repo_slug" "$pr_number" "$pr_author" "$comments_json" "$target") || true
+			if [[ "$merged_login" == recheck=* ]]; then
+				[[ "${merged_login#recheck=}" -ge "$lease_recheck" ]] || lease_recheck="${merged_login#recheck=}"
+				merged_login=""
+			fi
+		fi
+		if [[ -n "$merged_login" ]]; then
+			runner_login="$merged_login"
+			echo "[pulse-wrapper] Deterministic merge: partial PR #${pr_number} merged by its claiming worker with no CLAIM_RELEASED; treating the merge as the claim release for #${target} (GH#40762)" >>"$LOGFILE"
+		else
+			[[ -z "$lease_recheck" ]] || _pmpc_mark_review_demand "$repo_slug" "$lease_recheck"
+			echo "[pulse-wrapper] Deterministic merge: kept #${target} in review after partial PR #${pr_number} — newest owner is not a finished worker run or continuation already recorded (GH#34312)" >>"$LOGFILE"
+			return 0
+		fi
 	fi
 	if ! assignees=$(_pmpc_owned_assignees "$issue_json" "$runner_login" "$pr_author"); then
 		echo "[pulse-wrapper] Deterministic merge: kept #${target} in review after partial PR #${pr_number} — assignee is not the finished runner (GH#34312)" >>"$LOGFILE"
