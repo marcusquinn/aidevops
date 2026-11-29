@@ -10,6 +10,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.296] - 2026-11-29
+
+### Added
+
+- system-wide resource hotspot report with session mapping (t19438) (#40709)
+
+### Changed
+
+- Tests: name the failing default-budget assertion in terminal-blocker tests (#40746)
+- Performance: memoize consolidation-child dispatch deferrals and interactive-owned merge deferrals (#40743)
+- Maintenance: mark t19438 complete (pr:#40709 completed:2026-11-29) (#40712)
+- Maintenance: sync GitHub issue refs to TODO.md (#40708)
+- Maintenance: mark t19439 complete (pr:#40705 completed:2026-11-29) (#40707)
+
+### Fixed
+
+- boost CI and conflict repair candidates in dispatch ranking (#40742)
+- pair scan-pr preview entries with their thread IDs (#40741)
+- hold zero-job startup_failure behind settle window in failure miner (GH#40695) (#40738)
+- bound attention-only worker draft holds with terminal action (GH#40725) (#40740)
+- accept colon and hyphen Verification separators (#40739)
+- copy full-loop-helper-subject.sh into index test fixtures (GH#40733) (#40735)
+- label star-history refresh PR origin to pass worker identity gate (#40732)
+- accept viewerPermission when REST permissions all false (GH#40729) (#40730)
+- allow count-only DESIGN.md edits in services-sync trust (GH#40723) (#40724)
+- treat bash /dev/* and /proc/* permission captures as owned recovery (#40721)
+- bound stale lease-lock reclaim failures (#40715)
+- treat session_cap_split continuations as dispatchable specs in the consolidated gate (#40714)
+- skip unchanged agents snapshots, exclude new ones from backup (t19439) (#40705)
+- rank Backblaze upload churn and stop trusting Apple-exclusion inheritance (t19437) (#40702)
+
 ## [3.39.295] - 2026-11-29
 
 ### Fixed
