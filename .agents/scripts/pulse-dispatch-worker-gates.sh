@@ -290,11 +290,15 @@ _dlw_canary_model_unavailable_since() {
 _dlw_refresh_selected_model_after_fallback() {
 	local tier="$1"
 	local fallback_model=""
+	local select_rc=0
 	if [[ -n "${_DLW_AB_ROUTING_TABLE:-}" ]]; then
 		fallback_model=$(AIDEVOPS_MODEL_ROUTING_TABLE="$_DLW_AB_ROUTING_TABLE" \
-			"$HEADLESS_RUNTIME_HELPER" select --role worker --tier "$tier" 2>/dev/null) || fallback_model=""
+			"$HEADLESS_RUNTIME_HELPER" select --role worker --tier "$tier" 2>/dev/null) || select_rc=$?
 	else
-		fallback_model=$("$HEADLESS_RUNTIME_HELPER" select --role worker --tier "$tier" 2>/dev/null) || fallback_model=""
+		fallback_model=$("$HEADLESS_RUNTIME_HELPER" select --role worker --tier "$tier" 2>/dev/null) || select_rc=$?
+	fi
+	if [[ "$select_rc" -eq 75 || "$select_rc" -eq 78 ]]; then
+		return 75
 	fi
 	[[ -n "$fallback_model" ]] && _DLW_SELECTED_MODEL="$fallback_model"
 	return 0
@@ -605,7 +609,10 @@ _dlw_canary_preflight() {
 		_dlw_tier_unavailable_clear "$dispatch_model_tier"
 	fi
 	if [[ "$canary_rc" -eq 0 ]]; then
-		[[ "$fallback_attempts" -eq 0 ]] || _dlw_refresh_selected_model_after_fallback "$dispatch_model_tier"
+		if [[ "$fallback_attempts" -ne 0 ]] && ! _dlw_refresh_selected_model_after_fallback "$dispatch_model_tier"; then
+			echo "[dispatch_with_dedup] Skipping #${issue_number} in ${repo_slug} — no selectable model in tier ${dispatch_model_tier} after same-tier fallback; no claim or dispatch comment, will retry next cycle (GH#40765)" >>"$LOGFILE"
+			return 1
+		fi
 		return 0
 	fi
 
