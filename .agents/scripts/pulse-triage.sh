@@ -418,6 +418,18 @@ _consolidation_defers_for_permission_hold() {
 	return 1
 }
 
+# Any hold that must stop consolidation from touching the issue: a manual or
+# ownership claim, or an unreleased worker-permission request (GH#40722).
+# Args: $1=issue number, $2=repo slug. Returns 0 when dispatch must defer.
+_consolidation_dispatch_defers_any() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	_consolidation_dispatch_defers_for_manual_hold "$issue_number" "$repo_slug" && return 0
+	_consolidation_dispatch_defers_for_active_ownership "$issue_number" "$repo_slug" && return 0
+	_consolidation_defers_for_permission_hold "$issue_number" "$repo_slug" && return 0
+	return 1
+}
+
 _dispatch_issue_consolidation() {
 	local issue_number="$1"
 	local repo_slug="$2"
@@ -429,11 +441,7 @@ _dispatch_issue_consolidation() {
 	# Re-check immediately before any visible consolidation mutation. This
 	# closes the classification-to-dispatch race when an interactive session
 	# claims the issue between pulse stages; ambiguity must defer safely too.
-	if _consolidation_dispatch_defers_for_manual_hold "$issue_number" "$repo_slug" ||
-		_consolidation_dispatch_defers_for_active_ownership "$issue_number" "$repo_slug" ||
-		_consolidation_defers_for_permission_hold "$issue_number" "$repo_slug"; then
-		return 0
-	fi
+	_consolidation_dispatch_defers_any "$issue_number" "$repo_slug" && return 0
 
 	# Ensure labels exist on this repo up front. Idempotent (--force).
 	_ensure_consolidation_labels "$repo_slug"
@@ -496,9 +504,7 @@ _dispatch_issue_consolidation() {
 
 	# A hold may arrive while metadata/comments are being assembled. Release
 	# only our consolidation lock; never turn the held parent into fresh work.
-	if _consolidation_dispatch_defers_for_manual_hold "$issue_number" "$repo_slug" ||
-		_consolidation_dispatch_defers_for_active_ownership "$issue_number" "$repo_slug" ||
-		_consolidation_defers_for_permission_hold "$issue_number" "$repo_slug"; then
+	if _consolidation_dispatch_defers_any "$issue_number" "$repo_slug"; then
 		_consolidation_lock_release "$issue_number" "$repo_slug" "$self_login"
 		return 0
 	fi

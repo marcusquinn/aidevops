@@ -1032,6 +1032,19 @@ for select_case in 75:75 1:78; do
 done
 unset STUB_MODEL_SELECT_RC
 
+# GH#40722: an unreleased worker-permission hold on the linked issue refuses
+# the continuation before any claim, and is not a confirmed approval rejection.
+DISPATCH_ARGS=""
+gate_rc=0
+STUB_PERMISSION_HOLD=1 _pcc_dispatch "owner/repo" "${TEST_ROOT}/repo" "42" "123" "worker-bot" >"${TEST_ROOT}/hold-gate.out" || gate_rc=$?
+output=$(<"${TEST_ROOT}/hold-gate.out")
+if [[ "$gate_rc" -eq 1 && "$PCC_TARGET_REJECTED" -eq 2 && -z "$DISPATCH_ARGS" &&
+	"$output" == *"PR_CHECKPOINT_CONTINUATION_BLOCKED"*"reason=permission_grant_unverified signal=NO_APPROVAL issue=#123"* ]]; then
+	print_result "unreleased permission hold refuses the continuation before any claim" 0
+else
+	print_result "unreleased permission hold refuses the continuation before any claim" 1 "rc=${gate_rc} output=${output:-missing} args=${DISPATCH_ARGS:-none}"
+fi
+
 DISPATCH_RESULT="$PRRTS_RC_DISPATCH_DEFERRED"
 if output=$(_pcc_dispatch "owner/repo" "${TEST_ROOT}/repo" "42" "123" "worker-bot") &&
 	[[ "$output" == *PR_CHECKPOINT_CONTINUATION_DEDUPLICATED* ]]; then

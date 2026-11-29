@@ -1640,11 +1640,8 @@ _dispatch_ci_repair_session() {
 	local failure_fingerprint="$6"
 	local failing_checks="$7"
 	local repo_path="" helper="" state_root="" state_key="" legacy_state_key="" lease_dir="" prompt_file="" session_key="" legacy_dir="" repo_hash=""
-	local lease_action=""
+	local lease_action="" attempt="" worktree_path="" launch_payload=""
 	local max_attempts="${AIDEVOPS_CI_REPAIR_MAX_ATTEMPTS:-2}"
-	local attempt=""
-	local worktree_path=""
-	local launch_payload=""
 	local active_result=""
 	local exhausted_result=""
 	local retryable_result=""
@@ -1659,10 +1656,8 @@ _dispatch_ci_repair_session() {
 	helper="${AIDEVOPS_HEADLESS_RUNTIME_HELPER:-${_PULSE_MERGE_DIR:-${BASH_SOURCE[0]%/*}}/headless-runtime-helper.sh}"
 	[[ -n "$repo_path" && -d "$repo_path" ]] || return 1
 	[[ -x "$helper" ]] || return 1
-	# GH#40722: a repair worker is a worker launch; refuse before any lease or
-	# worktree exists when the linked issue holds an unreleased permission request.
-	_ci_repair_permission_hold_blocks "$linked_issue" "$repo_slug" && return 1
-
+	#aidevops:trust-boundary -- GH#40722: refuse before any lease or worktree exists.
+	! _ci_repair_permission_hold_blocks "$linked_issue" "$repo_slug" || return 1
 	state_root="${AIDEVOPS_CI_REPAIR_STATE_DIR:-${HOME}/.aidevops/.agent-workspace/ci-pr-repair}"
 	repo_hash=$(_ci_repair_hash_text "$repo_slug") || return 1
 	state_key="${repo_hash}-${pr_number}-${pr_head_sha}"

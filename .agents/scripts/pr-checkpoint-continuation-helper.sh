@@ -882,8 +882,7 @@ _pcc_dispatch() {
 	local title=""
 	local author=""
 	local issue_status=""
-	local now_epoch=""
-	local fingerprint=""
+	local now_epoch="" fingerprint=""
 	local dispatch_rc=0
 
 	if [[ -z "$repo_slug" || ! "$pr_number" =~ ^[0-9]+$ || ! "$linked_issue" =~ ^[0-9]+$ ||
