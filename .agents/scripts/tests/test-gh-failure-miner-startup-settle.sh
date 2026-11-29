@@ -13,6 +13,7 @@ source <(sed -n '/^select_current_workflow_failures_json()/,/^}/p' "$HELPER")
 source "${SCRIPT_DIR}/../ci-infra-signature-lib.sh"
 
 fail=0
+export GH_FAILURE_MINER_STARTUP_SETTLE_SECS=1800
 NOW=$(date -u -d '2026-11-29T04:00:00Z' +%s 2>/dev/null || date -u -j -f '%Y-%m-%dT%H:%M:%SZ' '2026-11-29T04:00:00Z' +%s)
 
 check_count() {
