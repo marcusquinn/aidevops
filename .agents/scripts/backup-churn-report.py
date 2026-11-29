@@ -16,54 +16,21 @@ Modes:
 """
 
 import argparse
+import collections
+import itertools
 import json
 import os
 import re
 import subprocess
 import sys
 
-VOLATILE_DIGITS = re.compile(r"\d{6,}")
-VOLATILE_HEX = re.compile(r"^[0-9a-fA-F]{16,}$")
-LINE_TIME = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
-
-
-def is_volatile(segment):
-    return bool(VOLATILE_DIGITS.search(segment) or VOLATILE_HEX.match(segment))
-
-
-def recent_logs(logs_dir, days):
-    try:
-        names = [n for n in os.listdir(logs_dir) if n.endswith(".log")]
-    except OSError:
-        return []
-    paths = [os.path.join(logs_dir, n) for n in names]
-    paths = [p for p in paths if os.path.isfile(p) and os.access(p, os.R_OK)]
-    paths.sort(key=os.path.getmtime, reverse=True)
-    return paths[: max(days, 1)]
-
-
-def iter_uploads(log_paths):
-    """Yield (timestamp_or_None, absolute_path) for each logged upload."""
-    for log_path in log_paths:
-        with open(log_path, "r", encoding="utf-8", errors="replace") as handle:
-            for line in handle:
-                index = line.find(" - /")
-                if index < 0:
-                    continue
-                match = LINE_TIME.match(line)
-                yield (match.group(1) if match else None), line[index + 3 :].rstrip("\n")
-
-
-def dir_key(path):
-    """Parent directory segments, truncated after the first volatile segment."""
-    segments = [s for s in os.path.dirname(path).split("/") if s]
-    key = []
-    for segment in segments:
-        if is_volatile(segment):
-            key.append("*")
-            break
-        key.append(segment)
-    return tuple(key)
+VOLATILE = re.compile(r"\d{6,}|^[0-9a-fA-F]{16,}$")
+# Optional leading timestamp; the first " - /" starts the uploaded path.
+UPLOAD_LINE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})?.*? - (/.*)$")
+BZ_FILTER = re.compile(r'<bzdirfilter\s+dir="([^"]*)"\s+whichfiles="([^"]*)"')
+TM_MARKERS = (("[Excluded]", "excluded"), ("[Included]", "included"))
+ADVICE_BZ = "uploads despite a Backblaze rule; check the rule path"
+ADVICE_TM = "Time Machine excludes it but Backblaze still uploads; add a Backblaze folder exclusion"
 
 
 class Node(object):
@@ -74,33 +41,61 @@ class Node(object):
         self.children = {}
 
 
+def recent_logs(logs_dir, days):
+    try:
+        names = os.listdir(logs_dir)
+    except OSError:
+        names = []
+    paths = [os.path.join(logs_dir, n) for n in names if n.endswith(".log")]
+    readable = [p for p in paths if os.access(p, os.R_OK)]
+    return sorted(readable, key=os.path.getmtime, reverse=True)[:days]
+
+
+def read_lines(path):
+    with open(path, "r", encoding="utf-8", errors="replace") as handle:
+        yield from handle
+
+
+def iter_uploads(log_paths):
+    """Yield (timestamp_or_None, absolute_path) for each logged upload."""
+    lines = itertools.chain.from_iterable(read_lines(p) for p in log_paths)
+    matches = (UPLOAD_LINE.match(line.rstrip("\n")) for line in lines)
+    return (m.groups() for m in matches if m)
+
+
+def dir_key(path):
+    """Parent directory segments, ending at "*" for the first volatile segment."""
+    segments = [s for s in os.path.dirname(path).split("/") if s]
+    cut = next((i for i, s in enumerate(segments) if VOLATILE.search(s)), None)
+    if cut is None:
+        return tuple(segments)
+    return tuple(segments[:cut]) + ("*",)
+
+
 def build_tree(log_paths):
     root = Node()
-    total = 0
-    first = last = None
+    stamps = set()
     for stamp, path in iter_uploads(log_paths):
-        total += 1
-        if stamp:
-            first = stamp if first is None or stamp < first else first
-            last = stamp if last is None or stamp > last else last
+        stamps.add(stamp)
+        root.count += 1
         node = root
-        node.count += 1
         for segment in dir_key(path):
             node = node.children.setdefault(segment, Node())
             node.count += 1
-    return root, total, first, last
+    stamps.discard(None)
+    return root, min(stamps, default=None), max(stamps, default=None)
 
 
 def hot_paths(node, segments, min_files, rows):
+    """Append (path, uploads, is_remainder) rows; "*" nodes are always leaves."""
     heavy = [(name, child) for name, child in node.children.items() if child.count >= min_files]
-    if (segments and segments[-1] == "*") or not heavy:
-        rows.append(("/" + "/".join(segments), node.count, False))
-        return
     for name, child in heavy:
         hot_paths(child, segments + [name], min_files, rows)
     remainder = node.count - sum(child.count for _, child in heavy)
-    if segments and remainder >= min_files:
-        rows.append(("/" + "/".join(segments), remainder, True))
+    # A leaf row covers the whole node; a drilled-down node keeps a row only
+    # for what its heavy children did not cover, and only when that is hot.
+    if not heavy or remainder >= min_files:
+        rows.append(("/" + "/".join(segments), remainder, bool(heavy)))
 
 
 def bz_filters(bzinfo):
@@ -109,102 +104,87 @@ def bz_filters(bzinfo):
             text = handle.read()
     except OSError:
         return None
-    pattern = r'<bzdirfilter\s+dir="([^"]*)"\s+whichfiles="([^"]*)"'
-    return [(m.group(1).lower(), m.group(2).lower()) for m in re.finditer(pattern, text)]
+    return [(m.group(1).lower(), m.group(2).lower()) for m in BZ_FILTER.finditer(text)]
 
 
 def bz_status(filters, path):
+    """Longest matching Backblaze directory rule wins."""
     if filters is None:
         return "unknown"
     key = path.lower().rstrip("/") + "/"
-    best = None
-    for directory, which in filters:
-        if key.startswith(directory) and (best is None or len(directory) > len(best[0])):
-            best = (directory, which)
-    return "excluded" if best is not None and best[1] == "none" else "included"
+    best = max(((len(d), w) for d, w in filters if key.startswith(d)), default=(0, ""))
+    return "excluded" if best[1] == "none" else "included"
 
 
 def tm_status(path):
-    if sys.platform != "darwin" or not os.path.exists(path):
-        return "unknown"
+    """tmutil failure (non-macOS, missing path) leaves the status unknown."""
     try:
         output = subprocess.run(
             ["tmutil", "isexcluded", path], capture_output=True, text=True, timeout=20, check=False
         ).stdout
     except (OSError, subprocess.SubprocessError):
-        return "unknown"
-    if "[Excluded]" in output:
-        return "excluded"
-    if "[Included]" in output:
-        return "included"
-    return "unknown"
+        output = ""
+    return next((status for marker, status in TM_MARKERS if marker in output), "unknown")
 
 
 def advice(bz, tm, remainder):
     if remainder:
         return ""
     if bz == "excluded":
-        return "uploads despite a Backblaze rule; check the rule path"
-    if tm == "excluded":
-        return "Time Machine excludes it but Backblaze still uploads; add a Backblaze folder exclusion"
-    return ""
+        return ADVICE_BZ
+    return ADVICE_TM if tm == "excluded" else ""
+
+
+def row_result(filters, total, path, count, remainder):
+    concrete = path[:-2] if path.endswith("/*") else path
+    bz = bz_status(filters, concrete)
+    tm = tm_status(concrete)
+    return {
+        "path": path,
+        "uploads": count,
+        "remainder": remainder,
+        "share": round(100.0 * count / total, 1),
+        "backblaze": bz,
+        "time_machine": tm,
+        "advice": advice(bz, tm, remainder),
+    }
 
 
 def count_paths(log_paths, prefixes):
     keys = [p.rstrip("/") + "/" for p in prefixes]
-    counts = [0] * len(keys)
+    unique = set(keys)
+    counts = collections.Counter()
     for _, path in iter_uploads(log_paths):
-        for index, key in enumerate(keys):
-            if path.startswith(key):
-                counts[index] += 1
-    for value in counts:
-        print(value)
+        counts.update(k for k in unique if path.startswith(k))
+    print("\n".join(str(counts[k]) for k in keys))
     return 0
 
 
-def report(args, log_paths):
-    root, total, first, last = build_tree(log_paths)
+def build_payload(args, log_paths):
+    root, first, last = build_tree(log_paths)
     rows = []
-    if total:
-        hot_paths(root, [], args.min_files, rows)
-    rows.sort(key=lambda row: row[1], reverse=True)
-    rows = rows[: args.top]
+    hot_paths(root, [], args.min_files, rows)
+    # Drop the root row: it only means no directory reached the threshold.
+    rows = sorted((r for r in rows if r[0] != "/"), key=lambda row: row[1], reverse=True)
     filters = bz_filters(args.bzinfo)
-    results = []
-    for path, count, remainder in rows:
-        concrete = path[:-2] if path.endswith("/*") else path
-        bz = bz_status(filters, concrete)
-        tm = tm_status(concrete)
-        results.append(
-            {
-                "path": path,
-                "uploads": count,
-                "remainder": remainder,
-                "share": round(100.0 * count / total, 1) if total else 0.0,
-                "backblaze": bz,
-                "time_machine": tm,
-                "advice": advice(bz, tm, remainder),
-            }
-        )
-    if args.json:
-        payload = {
-            "logs": [os.path.basename(p) for p in log_paths],
-            "total_uploads": total,
-            "first": first,
-            "last": last,
-            "min_files": args.min_files,
-            "hot_paths": results,
-        }
-        print(json.dumps(payload, indent=2))
-        return 0
+    return {
+        "logs": [os.path.basename(p) for p in log_paths],
+        "total_uploads": root.count,
+        "first": first,
+        "last": last,
+        "min_files": args.min_files,
+        "hot_paths": [row_result(filters, root.count, *row) for row in rows[: args.top]],
+    }
+
+
+def print_text(payload):
     print("Backup churn from Backblaze upload logs (read-only)")
-    print("Logs: %s" % (", ".join(os.path.basename(p) for p in log_paths) or "none"))
-    print("Uploads: %d between %s and %s" % (total, first or "?", last or "?"))
-    print("Rows: directories with >= %d uploads; '*' collapses rotating names\n" % args.min_files)
-    if not results:
+    print("Logs: %s" % (", ".join(payload["logs"]) or "none"))
+    print("Uploads: %d between %s and %s" % (payload["total_uploads"], payload["first"], payload["last"]))
+    print("Rows: directories with >= %d uploads; '*' collapses rotating names\n" % payload["min_files"])
+    if not payload["hot_paths"]:
         print("No directory reached the threshold.")
-        return 0
-    for row in results:
+    for row in payload["hot_paths"]:
         suffix = " (other files)" if row["remainder"] else ""
         print("%8d %5.1f%%  bz=%-8s tm=%-8s %s%s" % (
             row["uploads"], row["share"], row["backblaze"], row["time_machine"], row["path"], suffix))
@@ -215,22 +195,31 @@ def report(args, log_paths):
     return 0
 
 
+def positive_int(text):
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return value
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description="Rank backup churn from Backblaze upload logs")
     parser.add_argument("--logs-dir", required=True)
     parser.add_argument("--bzinfo", default="")
-    parser.add_argument("--days", type=int, default=2, help="newest N daily logs (default 2)")
-    parser.add_argument("--min-files", type=int, default=1000)
-    parser.add_argument("--top", type=int, default=25)
+    parser.add_argument("--days", type=positive_int, default=2, help="newest N daily logs (default 2)")
+    parser.add_argument("--min-files", type=positive_int, default=1000)
+    parser.add_argument("--top", type=positive_int, default=25)
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--count-paths", nargs="+", default=None)
     args = parser.parse_args(argv)
-    if args.min_files < 1 or args.top < 1 or args.days < 1:
-        parser.error("--days, --min-files and --top must be positive")
     log_paths = recent_logs(args.logs_dir, args.days)
     if args.count_paths is not None:
         return count_paths(log_paths, args.count_paths)
-    return report(args, log_paths)
+    payload = build_payload(args, log_paths)
+    if args.json:
+        print(json.dumps(payload, indent=2))
+        return 0
+    return print_text(payload)
 
 
 if __name__ == "__main__":
