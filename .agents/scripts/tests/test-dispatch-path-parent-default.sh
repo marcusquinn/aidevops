@@ -283,7 +283,7 @@ test_claim_warning_fired() {
 	stderr_out=$(AIDEVOPS_DISPATCH_PATH_FILES_CONF="${CONF_FILE}" \
 		_warn_dispatch_path_auto_dispatch 2>&1 1>/dev/null) || true
 
-	if printf '%s' "$stderr_out" | grep -q "t2821"; then
+	if grep -q "t2821" <<< "$stderr_out"; then
 		print_result "claim_warning_fired" 0
 	else
 		print_result "claim_warning_fired" 1 "Expected t2821 warning in stderr when dispatch-path + auto-dispatch"
@@ -303,7 +303,7 @@ test_claim_no_warning_no_tag() {
 	stderr_out=$(AIDEVOPS_DISPATCH_PATH_FILES_CONF="${CONF_FILE}" \
 		_warn_dispatch_path_auto_dispatch 2>&1 1>/dev/null) || true
 
-	if printf '%s' "$stderr_out" | grep -q "t2821"; then
+	if grep -q "t2821" <<< "$stderr_out"; then
 		print_result "claim_no_warning_no_tag" 1 "Should NOT warn when no dispatch-path files in title/description"
 	else
 		print_result "claim_no_warning_no_tag" 0
@@ -324,7 +324,7 @@ test_claim_bypass_env_var() {
 		AIDEVOPS_DISPATCH_PATH_FILES_CONF="${CONF_FILE}" \
 		_warn_dispatch_path_auto_dispatch 2>&1 1>/dev/null) || true
 
-	if printf '%s' "$stderr_out" | grep -q "t2821"; then
+	if grep -q "t2821" <<< "$stderr_out"; then
 		print_result "claim_bypass_env_var" 1 "AIDEVOPS_SKIP_DISPATCH_PATH_CHECK=1 should suppress warning"
 	else
 		print_result "claim_bypass_env_var" 0
