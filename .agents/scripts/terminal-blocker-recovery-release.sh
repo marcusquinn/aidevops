@@ -309,12 +309,26 @@ _tbr_dependency_unresolved() {
 	fi
 	declare -F is_blocked_by_unresolved >/dev/null 2>&1 || return 1
 	body=$(printf '%s' "$issue_json" | jq -r '.body // ""' 2>/dev/null) || body=""
-	# The dependency library appends diagnostics to the pulse log, which a
-	# standalone CLI run does not define.
-	local LOGFILE="${LOGFILE:-/dev/null}"
-	is_blocked_by_unresolved "$body" "$repo" "$issue" || return 1
-	printf 'rearm_decision issue=%s observed_rev=%s current_rev=%s reason=dependency_blocked\n' \
-		"$issue" "$observed_rev" "$current_rev" >&2
+	# GH#40757: the dependency library appends diagnostics to $LOGFILE.
+	# Capture them in a private file so the blocking reason is always
+	# recorded, then forward them to the real pulse log when one is defined.
+	local real_log="${LOGFILE:-}" diag_file="" signal="" rc=0
+	diag_file=$(mktemp "${TMPDIR:-/tmp}/tbr-dep-diag.XXXXXX") || diag_file=""
+	if [[ -n "$diag_file" ]]; then
+		LOGFILE="$diag_file" is_blocked_by_unresolved "$body" "$repo" "$issue" || rc=$?
+		if [[ "$rc" -eq 0 ]]; then
+			signal=$(grep -m1 'is_blocked_by_unresolved:' "$diag_file" | sed -E 's/^.*is_blocked_by_unresolved: #[0-9]+ //' | tr -c '[:alnum:]_=#:. ()-' ' ' | tr -s ' ' | cut -c1-200) || signal=""
+		fi
+		if [[ -n "$real_log" ]]; then
+			cat "$diag_file" >>"$real_log" || true
+		fi
+		rm -f "$diag_file"
+	else
+		LOGFILE="${real_log:-/dev/null}" is_blocked_by_unresolved "$body" "$repo" "$issue" || rc=$?
+	fi
+	[[ "$rc" -eq 0 ]] || return 1
+	printf 'rearm_decision issue=%s observed_rev=%s current_rev=%s reason=dependency_blocked signal="%s"\n' \
+		"$issue" "$observed_rev" "$current_rev" "${signal:-unrecorded}" >&2
 	return 0
 }
 
