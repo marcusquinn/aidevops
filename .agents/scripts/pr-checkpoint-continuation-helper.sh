@@ -1210,6 +1210,29 @@ _pcc_attention_terminal_action() {
 	return 0
 }
 
+#######################################
+# GH#40725: terminal action for a blocked draft whose approval route is dead
+# (no attempt to bind, or the approval template refuses). Capability releases
+# and working approval templates keep their existing routes.
+# Args: repo, issue, PR, head, release id, attempt (may be empty), comments
+#       JSON, dedup key, trusted logins JSON
+# Returns: 0 terminal action taken or recorded, 1 otherwise
+#######################################
+_pcc_blocked_dead_route_terminal() {
+	local repo="$1" issue="$2" pr="$3" head="$4" release_id="$5" attempt="$6"
+	local comments="$7" key="$8" trusted_logins="$9"
+	local refusal="" token="none" detail=""
+	_pcc_is_capability_release "$comments" "$release_id" && return 1
+	if [[ -n "$attempt" ]]; then
+		refusal=$(_pcc_refusal_token "$repo" "$pr" "$issue" "$release_id" "$attempt") || refusal=""
+		IFS=$'\t' read -r token detail <<<"$refusal"
+		[[ "$token" =~ ^[a-z][a-z0-9_]*$ && "$token" != none ]] || return 1
+	fi
+	_pcc_attention_terminal_action "$repo" "$issue" "$pr" "$head" "$release_id" \
+		"$comments" "$key" "$trusted_logins" || return 1
+	return 0
+}
+
 # A conservative attention outcome: neither unique remaining work nor a landed
 # replacement can be inferred from an exit reason. Do not grant continuation or
 # discard a checkpoint on that evidence alone. Reuse Pulse's existing entrypoint.
@@ -1399,18 +1422,8 @@ _pcc_blocked_attention() {
 		fi
 		# GH#40725: when the revision-approval route is dead (no attempt to bind,
 		# or the template refuses), bound the hold with the terminal action.
-		if ! _pcc_is_capability_release "$comments" "$release_id"; then
-			refusal_token="none"
-			if [[ -n "$attempt" ]]; then
-				refusal=$(_pcc_refusal_token "$repo" "$pr" "$issue" "$release_id" "$attempt") || refusal=""
-				IFS=$'\t' read -r refusal_token refusal_detail <<<"$refusal"
-			fi
-			if [[ -z "$attempt" || ( "$refusal_token" =~ ^[a-z][a-z0-9_]*$ && "$refusal_token" != none ) ]] &&
-				_pcc_attention_terminal_action "$repo" "$issue" "$pr" "$head" "$release_id" \
-					"$comments" "$key" "$trusted_logins"; then
-				return 0
-			fi
-		fi
+		_pcc_blocked_dead_route_terminal "$repo" "$issue" "$pr" "$head" "$release_id" \
+			"$attempt" "$comments" "$key" "$trusted_logins" && return 0
 		printf 'BLOCKED_CHECKPOINT_ATTENTION_EXISTS: PR #%s in %s head=%s release=%s issue=#%s\n' \
 			"$pr" "$repo" "$head" "$release_id" "$issue"
 		return 0
