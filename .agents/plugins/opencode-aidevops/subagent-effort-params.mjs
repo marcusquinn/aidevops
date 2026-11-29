@@ -111,16 +111,27 @@ function applyProtectedChildParams(context, input, output, policy) {
   return true;
 }
 
-function requestedChildVariant(context, input, policy, effort) {
+// Returns undefined when the policy does not pin a variant.
+function pinnedPolicyVariant(context, policy) {
   if (policy?.browserVariant) return policy.browserVariant;
   if (policy?.reason === "named_model") return policy.namedVariant || "";
   if (policy?.reason === "specialist_advice") return context.agentRoutingState.specialistAdvisor.variant;
-  if (policy?.armRouting) {
-    const model = childModelFrom(context, input);
-    if (model === policy.armModels?.[effort]?.model) return policy.armModels[effort].variant || "";
-    const variant = routingVariant(policy.armRouting, effort, model);
-    if (variant) return variant;
-  }
+  return undefined;
+}
+
+// Returns undefined when the A/B arm does not supply a variant.
+function armPolicyVariant(context, input, policy, effort) {
+  if (!policy?.armRouting) return undefined;
+  const model = childModelFrom(context, input);
+  const armModel = policy.armModels?.[effort];
+  if (model === armModel?.model) return armModel.variant || "";
+  return routingVariant(policy.armRouting, effort, model) || undefined;
+}
+
+function requestedChildVariant(context, input, policy, effort) {
+  const policyVariant = pinnedPolicyVariant(context, policy)
+    ?? armPolicyVariant(context, input, policy, effort);
+  if (policyVariant !== undefined) return policyVariant;
   return context.resolveTierReasoning(
     effort, input?.provider?.id, input?.model?.id, context.tierReasoning,
   );
