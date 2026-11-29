@@ -107,8 +107,36 @@ _icf_worktree_has_unmerged_work() {
 	return 1
 }
 
+# GH#40756: a clean owner worktree whose HEAD is an ancestor of the candidate
+# head holds nothing the candidate lacks, e.g. after a GH#38291 takeover pushed
+# a fix the idle owner has not synced. The proof is provenance-independent, so
+# no label is consulted. Any missing object or git error fails closed.
+# Args: $1=worktree path, $2=worktree HEAD, $3=candidate head SHA
+# Returns: 0 when the worktree is contained in the candidate, 1 otherwise
+_icf_worktree_contained_in_candidate() {
+	local worktree_path="$1"
+	local worktree_head="$2"
+	local candidate_head="$3"
+	local porcelain=""
+	[[ "$candidate_head" =~ ^[0-9a-f]{40}$ ]] || return 1
+	porcelain=$(git -C "$worktree_path" status --porcelain 2>/dev/null) || return 1
+	[[ -z "$porcelain" ]] || return 1
+	if ! git -C "$worktree_path" cat-file -e "${candidate_head}^{commit}" 2>/dev/null; then
+		# The takeover may have pushed from another runner: one time-bounded,
+		# non-interactive fetch (HTTPS or SSH) that writes neither a ref nor
+		# FETCH_HEAD. Without the portable timeout wrapper, keep blocking.
+		declare -F timeout_sec >/dev/null 2>&1 || return 1
+		timeout_sec "${ICF_CANDIDATE_FETCH_TIMEOUT:-30}" env GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes" \
+			git -C "$worktree_path" fetch --quiet --no-tags --no-write-fetch-head origin "$candidate_head" >/dev/null 2>&1 </dev/null || return 1
+		git -C "$worktree_path" cat-file -e "${candidate_head}^{commit}" 2>/dev/null || return 1
+	fi
+	git -C "$worktree_path" merge-base --is-ancestor "$worktree_head" "$candidate_head" 2>/dev/null || return 1
+	return 0
+}
+
 # Block only a duplicate PR. The PR whose exact head is owned by the live
-# interactive worktree remains eligible for its session's normal merge path.
+# interactive worktree remains eligible for its session's normal merge path, as
+# does a PR whose head already contains the clean worktree (GH#40756).
 _interactive_claim_fence_blocks_merge() {
 	local issue="$1"
 	local repo_slug="$2"
@@ -124,6 +152,7 @@ _interactive_claim_fence_blocks_merge() {
 	worktree_path=$(jq -r '.worktree_path // empty' "$stamp_file" 2>/dev/null) || return 0
 	worktree_head=$(git -C "$worktree_path" rev-parse HEAD 2>/dev/null) || return 0
 	[[ -n "$candidate_head" && "$candidate_head" == "$worktree_head" ]] && return 1
+	_icf_worktree_contained_in_candidate "$worktree_path" "$worktree_head" "$candidate_head" && return 1
 	_icf_worktree_has_unmerged_work "$worktree_path" || fence_rc=$?
 	[[ "$fence_rc" -eq 0 || "$fence_rc" -eq 2 ]]
 }

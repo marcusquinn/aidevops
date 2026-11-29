@@ -64,6 +64,48 @@ else
 	pass "interactive owner's exact head remains merge eligible"
 fi
 
+# GH#40756: a takeover push leaves the clean owner worktree behind the PR head.
+# The worktree then holds nothing the candidate lacks.
+printf 'takeover fix\n' >>"${WORKTREE}/fixture.txt"
+git -C "$WORKTREE" commit -am "takeover fix" >/dev/null 2>&1
+TAKEOVER_HEAD=$(git -C "$WORKTREE" rev-parse HEAD)
+git -C "$WORKTREE" reset --hard "$WORKTREE_HEAD" >/dev/null 2>&1
+if _interactive_claim_fence_blocks_merge 30147 owner/repo "$TAKEOVER_HEAD"; then
+	fail "clean worktree contained in the candidate head remains merge eligible"
+else
+	pass "clean worktree contained in the candidate head remains merge eligible"
+fi
+printf 'uncommitted\n' >>"${WORKTREE}/fixture.txt"
+if _interactive_claim_fence_blocks_merge 30147 owner/repo "$TAKEOVER_HEAD"; then
+	pass "dirty worktree still blocks a candidate that contains its HEAD"
+else
+	fail "dirty worktree still blocks a candidate that contains its HEAD"
+fi
+git -C "$WORKTREE" checkout -- fixture.txt
+printf 'divergent\n' >"${WORKTREE}/other.txt"
+git -C "$WORKTREE" add other.txt
+git -C "$WORKTREE" commit -m "divergent interactive work" >/dev/null 2>&1
+if _interactive_claim_fence_blocks_merge 30147 owner/repo "$TAKEOVER_HEAD"; then
+	pass "worktree commit absent from the candidate still blocks"
+else
+	fail "worktree commit absent from the candidate still blocks"
+fi
+
+# A takeover pushed from another runner is absent locally: one bounded fetch
+# by SHA proves containment without writing a ref or FETCH_HEAD.
+FETCH_CLONE="${TEST_ROOT}/fetch-clone"
+git clone --quiet --branch main "$REMOTE" "$FETCH_CLONE" >/dev/null 2>&1
+git -C "$WORKTREE" push --quiet origin HEAD:refs/heads/takeover >/dev/null 2>&1
+REMOTE_ONLY_HEAD=$(git -C "$WORKTREE" rev-parse HEAD)
+REFS_BEFORE=$(git -C "$FETCH_CLONE" for-each-ref | git hash-object --stdin)
+if _icf_worktree_contained_in_candidate "$FETCH_CLONE" "$(git -C "$FETCH_CLONE" rev-parse HEAD)" "$REMOTE_ONLY_HEAD" &&
+	[[ "$(git -C "$FETCH_CLONE" for-each-ref | git hash-object --stdin)" == "$REFS_BEFORE" ]] &&
+	[[ ! -e "$(git -C "$FETCH_CLONE" rev-parse --git-path FETCH_HEAD)" ]]; then
+	pass "remote-only candidate is fetched by SHA without writing refs"
+else
+	fail "remote-only candidate is fetched by SHA without writing refs"
+fi
+
 # Lock the event ordering: stale recovery must consult the local ownership fence
 # before comments, two-hour age, missing worker PID, or recovery mutation.
 STALE_FETCH_CALLED=0
