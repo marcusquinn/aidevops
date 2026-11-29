@@ -249,6 +249,7 @@ _setup_run_ai_session_incremental() {
 		_setup_noninteractive_schedulers "$os"
 	elif [[ "$_SETUP_AI_SESSION_NEEDS_PULSE" -eq 1 ]]; then
 		_time_step "$SETUP_STAGE_PULSE" setup_supervisor_pulse "$os" || return $?
+		_setup_pulse_dependent_schedulers
 	fi
 	if [[ "$_SETUP_AI_SESSION_NEEDS_GUI" -eq 1 ]]; then
 		_time_step "setup_gui_desktop_app_opt_in" _setup_offer_gui_desktop_app || return $?
@@ -306,7 +307,8 @@ _setup_run_scoped_stage() {
 		_time_step "$SETUP_STAGE_TABBY" setup_tabby
 		;;
 	"$SETUP_STAGE_PULSE")
-		_time_step "$SETUP_STAGE_PULSE" setup_supervisor_pulse "$os"
+		_time_step "$SETUP_STAGE_PULSE" setup_supervisor_pulse "$os" || return $?
+		_setup_pulse_dependent_schedulers
 		_time_step "setup_pulse_merge_routine" setup_pulse_merge_routine
 		;;
 	"$SETUP_STAGE_GUI_DESKTOP")
@@ -645,6 +647,31 @@ _setup_run_interactive() {
 	return 0
 }
 
+# Pulse-dependent schedulers follow the effective pulse state (PULSE_ENABLED):
+# installed while the pulse runs, removed while it is off or session-stopped.
+# GH#40744: single owner for the full, scoped (`--scope pulse`) and AI-session
+# pulse paths, so resuming a stopped pulse restores them. Callers must run it
+# only after setup_supervisor_pulse settles PULSE_ENABLED; a failed pulse
+# install leaves it "false" and would remove them.
+_setup_pulse_dependent_schedulers() {
+	# t2939: pulse-watchdog (independent revival mechanism). Always installed
+	# alongside the pulse — it is a no-op when pulse is disabled. Skipping the
+	# `_should_setup_noninteractive_*` guard intentionally: this is layered
+	# defense, the cost of installing it is one plist file, and the user opts
+	# in by enabling the pulse itself.
+	_time_step "setup_pulse_watchdog" setup_pulse_watchdog "${PULSE_ENABLED:-}"
+	# Stats wrapper is a pulse dependency — also install on first run when
+	# the supervisor pulse is consented (t2418, GH#20016).
+	if _should_setup_noninteractive_stats_wrapper; then
+		_time_step "setup_stats_wrapper" setup_stats_wrapper "${PULSE_ENABLED:-}"
+	fi
+	# GH#39466: the failure miner is removed with the pulse, so restore it too.
+	if _should_setup_noninteractive_failure_miner; then
+		_time_step "setup_failure_miner" setup_failure_miner "${PULSE_ENABLED:-}"
+	fi
+	return 0
+}
+
 # Post-setup steps: schedulers, final instructions, optional tool update check.
 # Non-interactive scheduler installation. Extracted from
 # `_setup_post_setup_steps` (t2903) to keep the parent under the
@@ -663,21 +690,8 @@ _setup_noninteractive_schedulers() {
 	if _should_setup_noninteractive_supervisor_pulse; then
 		_time_step "$SETUP_STAGE_PULSE" setup_supervisor_pulse "$os"
 	fi
-	# t2939: pulse-watchdog (independent revival mechanism). Always installed
-	# alongside the pulse — it is a no-op when pulse is disabled. Skipping the
-	# `_should_setup_noninteractive_*` guard intentionally: this is layered
-	# defense, the cost of installing it is one plist file, and the user opts
-	# in by enabling the pulse itself.
-	_time_step "setup_pulse_watchdog" setup_pulse_watchdog "${PULSE_ENABLED:-}"
+	_setup_pulse_dependent_schedulers
 	# Regenerate other schedulers if already installed (GH#17695 Finding B).
-	# Stats wrapper is a pulse dependency — also install on first run when
-	# the supervisor pulse is consented (t2418, GH#20016).
-	if _should_setup_noninteractive_stats_wrapper; then
-		_time_step "setup_stats_wrapper" setup_stats_wrapper "${PULSE_ENABLED:-}"
-	fi
-	if _should_setup_noninteractive_failure_miner; then
-		_time_step "setup_failure_miner" setup_failure_miner "${PULSE_ENABLED:-}"
-	fi
 	if _should_setup_noninteractive_scheduler "Process guard" "sh.aidevops.process-guard" "aidevops: process-guard" "aidevops-process-guard"; then
 		_time_step "setup_process_guard" setup_process_guard
 	fi
