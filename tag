@@ -1,0 +1,40 @@
+object 1a510306b9a9132fc625860a83ea21dea4f2b5f0
+type commit
+tag v3.39.296
+tagger marcusquinn <6428977+marcusquinn@users.noreply.github.com> 1795968659 +0000
+
+Release v3.39.296 - AI DevOps Framework
+
+Aidevops-Version: 3.39.296
+Aidevops-Efficiency-Change: true
+Aidevops-Source-PR: 40746
+Aidevops-Source-Merge: 67e51525aafcd54c012bdd35d54f587227fa4987
+Aidevops-Snapshot-Base: 2aa139f0733f2296a6c5f48d76c1e6b92d1203d7
+Aidevops-Aggregated-Source: 40702@fedae1a692b2a911b23576b5374d2ccc277e2604
+Aidevops-Aggregated-Source: 40705@2796a42c14aaf9221c75e19add6f5e302ef3afae
+Aidevops-Aggregated-Source: 40706@eb3630a20ba3dcb6449a8c04cbcaa113a75687a0
+Aidevops-Aggregated-Source: 40707@52b0e60adc02c5a1a4bb7827a3a2ae741b015dd8
+Aidevops-Aggregated-Source: 40708@79354732969cdc674569406e6aca877a3fd53de8
+Aidevops-Aggregated-Source: 40709@f73045e1459c8ec139ea2dece6fedaf8e48253c8
+Aidevops-Aggregated-Source: 40712@1db122430b1d1029d1c5d32b83033a719744300a
+Aidevops-Aggregated-Source: 40714@c736b76c1ee3a9c260cff6eaad467301c7bf1ede
+Aidevops-Aggregated-Source: 40715@e29157000cd711bcf9d49895845b4d59fb1caaee
+Aidevops-Aggregated-Source: 40717@d04c035738d2c17f83033678757cdbf3acc5e5a3
+Aidevops-Aggregated-Source: 40721@4b873f5b4d51ff4308b40514b2a82bfaf72db7a7
+Aidevops-Aggregated-Source: 40724@703d204f41a2f8c31ecbe91f8be8036d8fa30320
+Aidevops-Aggregated-Source: 40730@4141dbab0bf9718d4e4affd8375e267aebfae02d
+Aidevops-Aggregated-Source: 40732@d4cc8195e3b1a8a207edd0f05ba71aec457bbab0
+Aidevops-Aggregated-Source: 40735@427a8a804705f8d7278c95387dfc84e0e2faa7bc
+Aidevops-Aggregated-Source: 40738@0bd604097702cd276dd686b16ee53134d4b039f1
+Aidevops-Aggregated-Source: 40739@e6d65ec687613280bf9cd5368f60aeca3d62163d
+Aidevops-Aggregated-Source: 40740@ee03918533e382884f85824a10083907f4e1f9ef
+Aidevops-Aggregated-Source: 40741@e53db559f92f133000eddc4a4c556ca20a517b82
+Aidevops-Aggregated-Source: 40742@ec32567e1477381c3355ab5c3daf2bd9d6abf3a8
+Aidevops-Aggregated-Source: 40743@692dc7b6acbb3fb61e0aa269b1585a9f1fa5cc55
+Aidevops-Aggregated-Source: 40746@67e51525aafcd54c012bdd35d54f587227fa4987
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg5IliwL42sBxfqQz9UN/AwvOgBI
+tXO/S10O+PgxbPV78AAAADZ2l0AAAAAAAAAAZzaGE1MTIAAABTAAAAC3NzaC1lZDI1NTE5
+AAAAQEXbOj5YhqjTI9tcf4/1lPEPt6kur3Cn+iWQxl/88yY1saKw3SSj4QCe4b09CMpgA7
+OZZ09oRKpp85IHiOdG2Ag=
+-----END SSH SIGNATURE-----
