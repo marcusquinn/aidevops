@@ -263,12 +263,30 @@ _classify_commit_to_category() {
 	return 0
 }
 
-# Escape "<" outside backtick code spans so commit subjects containing
-# placeholders (e.g. TOKEN_<NAME>) are not parsed as inline HTML (MD033).
+# Escape Markdown-significant characters outside backtick code spans so commit
+# subjects render literally: "<" (placeholders such as TOKEN_<NAME>, MD033),
+# "*" (bare emphasis markers, MD037) and "_" used as an emphasis opener or
+# closer (identifiers such as snake_case and TOKEN_<NAME> are left alone).
 # Arguments: text. Output: escaped text.
 _escape_changelog_html() {
 	local text="$1"
-	printf '%s\n' "$text" | awk 'BEGIN{bs=sprintf("%c",92)}{n=split($0,p,"`");o="";for(i=1;i<=n;i++){s=p[i];if(i%2==1){m=split(s,q,"<");s=q[1];for(j=2;j<=m;j++)s=s bs "<" q[j]}o=o s;if(i<n)o=o "`"}print o}'
+	# Backtick runs of equal length delimit code spans (CommonMark); their
+	# contents are copied verbatim. "_" is escaped unless it sits between two
+	# alphanumerics (snake_case) or directly before "<" (TOKEN_<NAME>).
+	printf '%s\n' "$text" | awk 'BEGIN{bs=sprintf("%c",92)}
+function runlen(s,i,  m){m=0;while(substr(s,i+m,1)=="`")m++;return m}
+{s=$0;L=length(s);o="";i=1
+while(i<=L){c=substr(s,i,1)
+if(c=="`"){n=runlen(s,i);j=i+n;f=0
+while(j<=L){if(substr(s,j,1)=="`"){m=runlen(s,j);if(m==n){f=1;break};j+=m}else j++}
+if(f){o=o substr(s,i,j+n-i);i=j+n}else{o=o substr(s,i,n);i+=n}
+continue}
+if(c=="<"||c=="*"){o=o bs c}
+else if(c=="_"){pv=(i>1)?substr(s,i-1,1):" ";nx=(i<L)?substr(s,i+1,1):" "
+if((pv ~ /[A-Za-z0-9]/ && nx ~ /[A-Za-z0-9]/)||nx=="<"){o=o c}else{o=o bs c}}
+else{o=o c}
+i++}
+print o}'
 	return 0
 }
 
