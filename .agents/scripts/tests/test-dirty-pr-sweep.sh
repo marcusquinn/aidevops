@@ -750,24 +750,28 @@ _dps_latest_hold_scope() { printf '%s\n' "$STUB_HOLD_SCOPE"; return "${STUB_HOLD
 
 STUB_HOLD_SCOPE="runtime-pending"
 decision=$(_dirty_pr_classify "$PR_RP_HELD" "test/repo" "" "someone-else")
-[[ "$decision" == "conflict|worker-backed-semantic-conflict" ]]
-print_result "runtime-pending-only hold + worker-origin → conflict (any age)" "$?" "got: $decision"
+hold_rc=0
+[[ "$decision" == "conflict|worker-backed-semantic-conflict" ]] || hold_rc=1
+print_result "runtime-pending-only hold + worker-origin → conflict (any age)" "$hold_rc" "got: $decision"
 
 STUB_HOLD_SCOPE="pr-only"
 decision=$(_dirty_pr_classify "$PR_RP_HELD" "test/repo" "" "someone-else")
-[[ "$decision" == "notify|hold-for-review-label" ]]
-print_result "pr-only hold → notify hold-for-review-label" "$?" "got: $decision"
+hold_rc=0
+[[ "$decision" == "notify|hold-for-review-label" ]] || hold_rc=1
+print_result "pr-only hold → notify hold-for-review-label" "$hold_rc" "got: $decision"
 
 STUB_HOLD_SCOPE="pr-only,runtime-pending"
 decision=$(_dirty_pr_classify "$PR_RP_HELD" "test/repo" "" "someone-else")
-[[ "$decision" == "notify|hold-for-review-label" ]]
-print_result "mixed hold scope → notify hold-for-review-label" "$?" "got: $decision"
+hold_rc=0
+[[ "$decision" == "notify|hold-for-review-label" ]] || hold_rc=1
+print_result "mixed hold scope → notify hold-for-review-label" "$hold_rc" "got: $decision"
 
 STUB_HOLD_SCOPE="runtime-pending"
 STUB_HOLD_RC=2
 decision=$(_dirty_pr_classify "$PR_RP_HELD" "test/repo" "" "someone-else")
-[[ "$decision" == "notify|hold-for-review-label" ]]
-print_result "hold scope lookup failure → notify (fail closed)" "$?" "got: $decision"
+hold_rc=0
+[[ "$decision" == "notify|hold-for-review-label" ]] || hold_rc=1
+print_result "hold scope lookup failure → notify (fail closed)" "$hold_rc" "got: $decision"
 STUB_HOLD_RC=0
 
 decision=$(_dirty_pr_classify "$PR_USER_HELD" "test/repo" "" "someone-else")
