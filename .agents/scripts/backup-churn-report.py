@@ -21,9 +21,10 @@ import itertools
 import json
 import os
 import re
-import subprocess
+import subprocess  # nosec B404 -- fixed read-only tmutil query only, never a shell
 import sys
 
+TMUTIL = "/usr/bin/tmutil"
 VOLATILE = re.compile(r"\d{6,}|^[0-9a-fA-F]{16,}$")
 # Optional leading timestamp; the first " - /" starts the uploaded path.
 UPLOAD_LINE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})?.*? - (/.*)$")
@@ -119,8 +120,8 @@ def bz_status(filters, path):
 def tm_status(path):
     """tmutil failure (non-macOS, missing path) leaves the status unknown."""
     try:
-        output = subprocess.run(
-            ["tmutil", "isexcluded", path], capture_output=True, text=True, timeout=20, check=False
+        output = subprocess.run(  # nosec B603 -- absolute system tmutil, fixed read-only argv, path is data, no shell
+            [TMUTIL, "isexcluded", path], capture_output=True, text=True, timeout=20, check=False
         ).stdout
     except (OSError, subprocess.SubprocessError):
         output = ""
