@@ -145,6 +145,11 @@
 #   - claim-task-id-args.sh       config loading, arg parsing, validation
 #   - claim-task-id-platform.sh   platform/CLI detection, issue creation, labels
 #   - claim-task-id-discovery.sh  pre-claim discovery, predecessor detection
+#
+# Discovery environment settings:
+#   AIDEVOPS_CLAIM_DEDUP_DAYS      Recency window in days for merged-PR duplicate
+#                                  detection (default 14)
+#   AIDEVOPS_SKIP_PULSE_OFF_CHECK  Set to 1 to disable the pulse-off advisory
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit
 source "${SCRIPT_DIR}/shared-constants.sh"
@@ -160,23 +165,33 @@ if [[ -z "${ISSUE_SYNC_LIB_SOURCED:-}" ]] && [[ -f "${SCRIPT_DIR}/issue-sync-lib
 	ISSUE_SYNC_LIB_SOURCED=1
 fi
 
-# GH#20224: Source sub-libraries extracted from this file to reduce size.
-# shellcheck source=./claim-task-id-counter.sh
-# shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
-source "${SCRIPT_DIR}/claim-task-id-counter.sh"
-# shellcheck source=./claim-task-id-issue.sh
-# shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
-source "${SCRIPT_DIR}/claim-task-id-issue.sh"
-# GH#40777: further sub-libraries (pure move from this file).
-# shellcheck source=./claim-task-id-args.sh
-# shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
-source "${SCRIPT_DIR}/claim-task-id-args.sh"
-# shellcheck source=./claim-task-id-platform.sh
-# shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
-source "${SCRIPT_DIR}/claim-task-id-platform.sh"
-# shellcheck source=./claim-task-id-discovery.sh
-# shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
-source "${SCRIPT_DIR}/claim-task-id-discovery.sh"
+# GH#20224 / GH#40777: Source sub-libraries; fail loudly if one is missing.
+_claim_load_lib() {
+	local lib="$1"
+	local path="${SCRIPT_DIR}/${lib}"
+	if [[ ! -f "$path" ]]; then
+		printf 'claim-task-id.sh: required library not found: %s\n' "$path" >&2
+		return 1
+	fi
+	# shellcheck disable=SC1090  # sub-library resolved at runtime via $SCRIPT_DIR
+	source "$path" || {
+		printf 'claim-task-id.sh: failed to load library: %s\n' "$path" >&2
+		return 1
+	}
+	return 0
+}
+
+_claim_lib_rc=0
+for _claim_lib in claim-task-id-counter.sh claim-task-id-issue.sh \
+	claim-task-id-args.sh claim-task-id-platform.sh claim-task-id-discovery.sh; do
+	_claim_load_lib "$_claim_lib" || _claim_lib_rc=1
+done
+unset _claim_lib
+if [[ "$_claim_lib_rc" -ne 0 ]]; then
+	unset _claim_lib_rc
+	return 1 2>/dev/null || exit 1
+fi
+unset _claim_lib_rc
 
 set -euo pipefail
 

@@ -46,7 +46,7 @@ _pc_sanitize_keywords() {
 	IFS=' ' read -ra raw_tokens <<<"$sanitized"
 	local -a kw=()
 	local t
-	for t in "${raw_tokens[@]}"; do
+	for t in "${raw_tokens[@]+"${raw_tokens[@]}"}"; do
 		[[ -z "$t" || ${#t} -lt 4 ]] && continue
 		[[ "$stop" == *" ${t} "* ]] && continue
 		kw+=("$t")
