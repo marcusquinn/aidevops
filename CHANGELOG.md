@@ -10,6 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.298] - 2026-11-29
+
+### Fixed
+
+- restore pulse watchdog and stats-wrapper when the pulse resumes (#40772)
+- tolerate killpg EPERM, report auth_unavailable, classify tool errors (GH#40664) (#40665)
+- let conflict route proceed on runtime-pending-only worker holds (GH#40768) (#40770)
+- skip or fall back when canary rejects model_unavailable instead of claiming (GH#40765) (#40766)
+- release worker claim when own partial PR merges without CLAIM_RELEASED (GH#40762) (#40763)
+- rescale legacy repository overrides against current tier defaults (GH#40761) (#40764)
+- cross-check empty merged-PR lookup before t2008 stale escalation (#40760)
+- log dependency_blocked signal in blocker re-arm (GH#40757) (#40758)
+
 ## [3.39.297] - 2026-11-29
 
 ### Fixed
