@@ -837,6 +837,20 @@ undelimited_body=$'## Runtime Testing\n\n- **Risk level:** Low\n- **Verification
 assert_rejected "merge refuses a Verification line without its evidence delimiter" \
 	merge_refusal_for_body "$undelimited_body"
 
+# GH#40736: em-dash-free separators parse to the same level and evidence.
+for separator_line in "self-assessed: go test" "self-assessed - go test" "self-assessed -- go test" \
+	"self-assessed — go test" "self-assessed:go test"; do
+	separator_body=$'## Runtime Testing\n\n- **Risk level:** Low\n- **Verification:** '"${separator_line}"$'\n'
+	separator_meta=$(printf '%s' "$separator_body" | _runtime_testing_metadata_from_body)
+	assert_contains "separator '${separator_line}' parses the level" \
+		"$(printf '%s' "$separator_meta" | jq -r '.level + "|" + .evidence')" "self-assessed|go test"
+	assert_accepted "merge accepts Low '${separator_line}'" merge_refusal_for_body "$separator_body"
+done
+for bad_line in "self-assessed-x go test" "bogus — go test" "bogus: go test"; do
+	bad_body=$'## Runtime Testing\n\n- **Risk level:** Low\n- **Verification:** '"${bad_line}"$'\n'
+	assert_rejected "merge refuses unknown level '${bad_line}'" merge_refusal_for_body "$bad_body"
+done
+
 # shellcheck disable=SC2312
 eval "$(sed -n '/^_merge_check_runtime_evidence() {/,/^}/p' "${SCRIPT_DIR_TEST}/full-loop-helper-merge.sh")"
 _flm_gh_read() { return 1; }
