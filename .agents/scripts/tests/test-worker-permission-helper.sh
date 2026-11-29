@@ -306,6 +306,7 @@ done
 # (alone or mixed with temp paths); write, home-wide and credential mixes are not.
 # shellcheck disable=SC2088 # Literal tilde patterns mirror captured requests.
 for pseudo_case in 'bash:/dev/*' 'bash:/dev/null' 'bash:/proc/cpuinfo' 'read:/dev/null' \
+	'bash:/dev/tty' 'bash:/proc/sys/net/ipv4/ip_forward' \
 	'bash:/dev/*,~/.aidevops/.agent-workspace/tmp/x/*'; do
 	jq --arg t "${pseudo_case%%:*}" --arg p "${pseudo_case#*:}" '.requests[0].tool = $t | .requests[0].patterns = ($p | split(","))' \
 		"$temp_capture" >"${temp_capture}.n"
