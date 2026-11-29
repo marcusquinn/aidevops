@@ -917,17 +917,43 @@ print_result "override below the minimum is clamped to 100K" "$assertion_rc" "(r
 
 # GH#40030: a legacy-unit override (no COST_BUDGET_UNIT=full-v1) written
 # against the old 800K default must not trip on one ordinary full-usage
-# attempt. 2M legacy scales to 50M (within the 100M maximum, GH#40483).
+# attempt.
 write_fixture_comments "6515070"
 run_check_cost_budget 18105 "owner/budgeted" "standard"
 assertion_rc=1
 if [[ "$rc" -eq 1 && -z "$output" ]]; then assertion_rc=0; fi
 print_result "legacy 2M override allows a single 6.5M full-usage attempt" "$assertion_rc" "(rc=$rc output='$output')"
+# GH#40761: legacy values keep their ratio to the old flat 800K default against
+# the current tier default. 2M (2.5x) for standard is 2.5 x 40M = 100M.
 write_fixture_comments "51000000"
 run_check_cost_budget 18106 "owner/budgeted" "standard"
 assertion_rc=1
-if [[ "$rc" -eq 0 && "$output" == *"budget=50000K"* ]]; then assertion_rc=0; fi
-print_result "legacy 2M override scales 25x to 50M and trips above it" "$assertion_rc" "(rc=$rc output='$output')"
+if [[ "$rc" -eq 1 && -z "$output" ]]; then assertion_rc=0; fi
+print_result "legacy 2M standard override is 2.5x the 40M default, not a fixed 50M" "$assertion_rc" "(rc=$rc output='$output')"
+# GH#40761 regression: the observed trip. A legacy 2M thinking override was
+# scaled to 50M, below the 60M thinking default, and three median thinking
+# attempts (50.09M) tripped the breaker. It must stay a raise for thinking.
+printf '%s\n' COST_BUDGET_THINKING=2000000 >"${BUDGET_REPO}/.aidevops/dispatch-cost-budgets.conf"
+write_fixture_issue '[{"name":"tier:thinking"}]'
+write_fixture_comments "16697000,16697039,16697078"
+run_check_cost_budget 18109 "owner/budgeted" "thinking"
+assertion_rc=1
+if [[ "$rc" -eq 1 && -z "$output" ]]; then assertion_rc=0; fi
+print_result "legacy 2M thinking override no longer trips at 50.09M (below 60M default)" "$assertion_rc" "(rc=$rc output='$output')"
+# The 2.5x thinking raise (150M) is clamped to the 100M ceiling and still trips.
+write_fixture_comments "40000000,40000000,21000000"
+run_check_cost_budget 18110 "owner/budgeted" "thinking"
+assertion_rc=1
+if [[ "$rc" -eq 0 && "$output" == *"budget=100000K"* ]]; then assertion_rc=0; fi
+print_result "legacy 2M thinking override rescales to the 100M ceiling and trips above it" "$assertion_rc" "(rc=$rc output='$output')"
+# A legacy lowering keeps its ratio too: 400K (0.5x) thinking is 30M.
+printf '%s\n' COST_BUDGET_THINKING=400000 >"${BUDGET_REPO}/.aidevops/dispatch-cost-budgets.conf"
+write_fixture_comments "31000000"
+run_check_cost_budget 18111 "owner/budgeted" "thinking"
+assertion_rc=1
+if [[ "$rc" -eq 0 && "$output" == *"budget=30000K"* ]]; then assertion_rc=0; fi
+print_result "legacy 0.5x thinking override keeps its ratio (30M)" "$assertion_rc" "(rc=$rc output='$output')"
+write_fixture_issue '[{"name":"tier:standard"}]'
 # A scaled legacy value above the ceiling is still clamped (typo protection).
 printf 'COST_BUDGET_STANDARD=999999999\n' >"${BUDGET_REPO}/.aidevops/dispatch-cost-budgets.conf"
 write_fixture_comments "101000000"
