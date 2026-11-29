@@ -120,12 +120,14 @@ _rs_parse_args() {
 }
 
 _rs_control_path() {
-	local dir="${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}"
+	# Short dedicated dir: unix socket paths are limited to 104 bytes on macOS
+	# and OpenSSH appends a 17-byte temporary suffix when binding the master.
+	local dir="${HOME}/.aidevops/.rs"
 	mkdir -p "$dir"
 	chmod 700 "$dir" 2>/dev/null || true
 	# %C (ssh-expanded hash of host/user/port) shares one master per destination
 	# across all jobs and polls. Keep the dir 0700: the socket grants reuse.
-	printf '%s/oauth-rs-%%C' "$dir"
+	printf '%s/c-%%C' "$dir"
 	return 0
 }
 
