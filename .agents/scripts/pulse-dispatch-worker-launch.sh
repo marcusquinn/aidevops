@@ -1815,9 +1815,7 @@ _dispatch_launch_worker() {
 		_dlw_pre_runtime_failure "$issue_number" "$repo_slug" "$DLW_STAGE_CANARY_PREFLIGHT" 2 || return $?
 	fi
 	_ds_record "$issue_number" "$repo_slug" "$DLW_STAGE_CANARY_PREFLIGHT" "$_ds_t0"
-	# GH#40765: preflight may have moved to a same-tier fallback after the
-	# first pick was rejected as model_unavailable.
-	selected_model="${_DLW_SELECTED_MODEL:-$selected_model}"
+	selected_model="${_DLW_SELECTED_MODEL:-$selected_model}" # GH#40765: same-tier fallback after model_unavailable
 
 	_dlw_claim_slot_and_lock "$issue_number" "$repo_slug" "$self_login" || return $?
 	local worker_pid attempt_id="" attempt_started_at="" prelaunch_deadline=0
