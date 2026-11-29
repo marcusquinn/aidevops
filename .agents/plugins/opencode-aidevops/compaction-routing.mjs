@@ -9,6 +9,7 @@ import { activeLocalOnlyPolicy, configuredLocalProviders, isLocalProvider } from
 import { CLAUDE_MODEL_LIMITS } from "./model-limits.mjs";
 import { routingCandidates, routingModelIdentity } from "./model-routing.mjs";
 import { compactionReasoning } from "./model-routing-variant.mjs";
+import { isHeadlessWorkerSandbox, releaseUncredentialedWorkerPin } from "./compaction-worker-pin.mjs";
 import { isModelUnavailable, openAIAuthSignature } from "./model-unavailability.mjs";
 import { readCurrentOpenAIAuth } from "./oauth-pool.mjs";
 import { optionsHaveCredentials } from "./provider-credentials.mjs";
@@ -107,8 +108,9 @@ function allowedCompactionProvider(config, policy, localProviders) {
  * @param {object} config - OpenCode Config object (mutable)
  * @param {object} routing - resolved aidevops routing table
  * @param {object} [opts] - `policy` (local-only binding), `localProviders`
- *   (list or thunk; read only when the default model needs classifying) and
- *   `hasCredentials(providerID)` (defaults to createCompactionCredentialCheck)
+ *   (list or thunk; read only when the default model needs classifying),
+ *   `hasCredentials(providerID)` (defaults to createCompactionCredentialCheck),
+ *   `workerSandbox` (headless worker with scoped auth) and `log(message)`
  * @returns {boolean} whether a compaction route was applied
  */
 export function applyCompactionRouting(config, routing, {
@@ -116,10 +118,13 @@ export function applyCompactionRouting(config, routing, {
   localProviders = () => configuredLocalProviders(),
   hasCredentials = createCompactionCredentialCheck(config, { localProviders }),
   isUnavailable = currentAuthModelUnavailable,
+  workerSandbox = isHeadlessWorkerSandbox(),
+  log = (message) => console.warn(message),
 } = {}) {
   if (!config || !routing) return false;
   config.agent ??= {};
   const compaction = config.agent.compaction ??= {};
+  releaseUncredentialedWorkerPin(compaction, { workerSandbox, hasCredentials, log });
   if (String(compaction.model || "") || String(compaction.variant || "")) return false;
 
   const allowed = allowedCompactionProvider(config, policy, localProviders);

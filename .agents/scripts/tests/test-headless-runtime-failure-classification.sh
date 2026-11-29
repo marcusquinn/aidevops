@@ -131,6 +131,13 @@ check_classification \
 	'{"type":"tool-result","part":{"tool":"Read","output":"Documentation says rate limit text appears here"}}' \
 	"local_error" "" "" "" "default_local"
 
+# GH#40693: a compaction pin on a provider outside the worker's scoped auth is
+# a local configuration failure; it must not back off the selected provider.
+check_classification \
+	"provider_credential_missing" \
+	'{"type":"error","timestamp":1795030321561,"sessionID":"ses_x","error":{"name":"ProviderAuthError","data":{"providerID":"openai","message":"OpenAI API key is missing. Pass it using the '"'"'apiKey'"'"' parameter or the OPENAI_API_KEY environment variable."}}}' \
+	"local_error" "" "" "provider_credential_missing" "local_runtime"
+
 check_classification \
 	"openai_server_error" \
 	'{"provider":"openai","error":{"type":"server_error","message":"The server had an error"},"status":500}
