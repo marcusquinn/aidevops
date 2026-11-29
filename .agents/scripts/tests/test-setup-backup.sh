@@ -230,7 +230,32 @@ test_retention_unknown_snapshot_fails_closed() {
 	return 0
 }
 
+test_unchanged_source_skips_new_snapshot() {
+	local test_home
+	test_home="$(mktemp -d)"
+	local source_dir="${test_home}/source-tree"
+	local count=0
+	mkdir -p "$source_dir"
+	printf 'ok\n' >"${source_dir}/file.txt"
+
+	HOME="$test_home" create_backup_with_rotation "$source_dir" "agents" >/dev/null
+	sleep 1
+	HOME="$test_home" create_backup_with_rotation "$source_dir" "agents" >/dev/null
+	count=$(find "${test_home}/.aidevops/agents-backups" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
+	print_result "unchanged source skips new snapshot" "$([[ "$count" -eq 1 ]] && echo 0 || echo 1)" "snapshots=$count"
+
+	sleep 1
+	printf 'changed\n' >"${source_dir}/file.txt"
+	HOME="$test_home" create_backup_with_rotation "$source_dir" "agents" >/dev/null
+	count=$(find "${test_home}/.aidevops/agents-backups" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
+	print_result "changed source creates new snapshot" "$([[ "$count" -eq 2 ]] && echo 0 || echo 1)" "snapshots=$count"
+
+	rm -rf "$test_home"
+	return 0
+}
+
 main() {
+	test_unchanged_source_skips_new_snapshot
 	test_directory_backup_uses_basename_target
 	test_directory_backup_tolerates_rsync_vanished_entries
 	test_retention_plan_combines_limits_and_preserves_newest
