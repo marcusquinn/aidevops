@@ -49,6 +49,11 @@ _append_ranked_repo_candidates() {
 			(if ($labels | index("tier:thinking")) != null then 1200 else 0 end) -
 			(if (($labels | index("research")) != null or ($labels | index("needs-design")) != null) then 800 else 0 end) +
 			(if (($labels | index($debt_label)) != null and ($labels | index("security")) != null) then 500 else 0 end) +
+			# GH#40737: CI and conflict repair issues finish an existing PR
+			# lineage, so they lead ordinary work of the same urgency at any
+			# backlog size (the PR backlog guardrail only exempts them above
+			# its threshold). priority_rank below still keeps urgent work first.
+			(if (($labels | index("source:ci-feedback")) != null or ($labels | index("source:conflict-feedback")) != null) then 2000 else 0 end) +
 			(if ($labels | index("priority:critical")) != null then 10000
 			 elif ($labels | index("priority:high")) != null then 9000
 			 elif ($labels | index("priority:medium")) != null then 8000
