@@ -13,5 +13,6 @@ jobs:
     uses: marcusquinn/aidevops/.github/workflows/star-history-reusable.yml@main
     with:
       aidevops_ref: main
+      tracking_issue: '40731'
     secrets:
       SYNC_PAT: ${{ secrets.SYNC_PAT }}
