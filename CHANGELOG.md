@@ -10,6 +10,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.299] - 2026-11-30
+
+### Changed
+
+- Maintenance: sync GitHub issue refs to TODO.md (#40798)
+- Maintenance: sync GitHub issue refs to TODO.md (#40795)
+- Maintenance: fix dns-helper Cloudflare delete selecting the wrong same-name record (#40785)
+- Refactor: split claim-task-id.sh and counter into \<=1200-line modules (#40781)
+
+### Fixed
+
+- stop scripts silencing their own stderr after the Bash 3.2 re-exec (#40793)
+- report todo_commit_push failure reasons when no log file is set (#40796)
+- parse bare NAME=value credential lines without losing BASH_REMATCH (#40790)
+- read OpenCode 2 session_v2/session_message tables (#40786)
+- defer external_trigger_pending release to the circuit hold authority (#40779)
+
 ## [3.39.298] - 2026-11-29
 
 ### Fixed
