@@ -1425,9 +1425,9 @@ _pmp_stage_review_and_gates() {
 		return 1
 	fi
 	if [[ "$_review_gate_mode" == "$_ci_rebase_only" || "$_review_gate_mode" == "$_ci_repair_only" ]]; then
-		[[ -n "$timing_prefix" ]] && _branch_protection_start=$(_pmp_now_epoch)
+		[[ -n "$timing_prefix" ]] && _required_checks_start=$(_pmp_now_epoch)
 		_handle_review_blocked_ci_repair "$pr_number" "$repo_slug" "$pr_base_ref_name" "$pr_head_ref_oid" "$linked_issue" "$pr_labels" "$pr_updated_at" "$_review_gate_mode" || true
-		[[ -n "$timing_prefix" ]] && _pmp_add_elapsed_seconds "${timing_prefix}branch_protection_s" "$_branch_protection_start"
+		[[ -n "$timing_prefix" ]] && _pmp_add_elapsed_seconds "${timing_prefix}required_checks_s" "$_required_checks_start"
 		return 1
 	fi
 	return 10
@@ -1436,7 +1436,7 @@ _pmp_stage_review_and_gates() {
 _pmp_stage_required_checks() {
 	local required_labels="$pr_labels" ci_route_rc=0
 	local drift_names="" drift_signature="" drift_skip=0 drift_classification_unavailable=0
-	[[ -n "$timing_prefix" ]] && _branch_protection_start=$(_pmp_now_epoch)
+	[[ -n "$timing_prefix" ]] && _required_checks_start=$(_pmp_now_epoch)
 	if ! _pr_required_checks_pass "$pr_number" "$repo_slug"; then
 		if _is_trusted_dependabot_update_pr "$pr_number" "$repo_slug" "$pr_author" "$pr_head_ref_oid" \
 			&& _trusted_dependabot_non_review_checks_green "$pr_number" "$repo_slug" "$pr_obj"; then
@@ -1464,7 +1464,7 @@ _pmp_stage_required_checks() {
 				# The ledger accepts hexadecimal signatures, not literal sentinels.
 				if ! drift_signature=$(printf 'classification-unavailable\n' | shasum -a 256 | cut -d ' ' -f 1) || [[ -z "$drift_signature" ]]; then
 					echo "[pulse-merge] PR #${pr_number} in ${repo_slug}: CI-drift signature hashing (shasum) failed while classification unavailable; deferring without rebase or CI fix-worker routing (GH#37066)" >>"$LOGFILE"
-					[[ -n "$timing_prefix" ]] && _pmp_add_elapsed_seconds "${timing_prefix}branch_protection_s" "$_branch_protection_start"
+					[[ -n "$timing_prefix" ]] && _pmp_add_elapsed_seconds "${timing_prefix}required_checks_s" "$_required_checks_start"
 					return 1
 				fi
 				echo "[pulse-merge] PR #${pr_number} in ${repo_slug}: CI-drift context classification unavailable (required-context/head/REST parse failure); allowing one rebase" >>"$LOGFILE"
@@ -1481,7 +1481,7 @@ _pmp_stage_required_checks() {
 				if [[ -n "$drift_signature" ]]; then
 					_ci_drift_ledger_record "$repo_slug" "$pr_number" "$pr_head_ref_oid" "$drift_signature" || echo "[pulse-merge] CI-drift ledger write failed for PR #${pr_number}" >>"$LOGFILE"
 				fi
-				[[ -n "$timing_prefix" ]] && _pmp_add_elapsed_seconds "${timing_prefix}branch_protection_s" "$_branch_protection_start"
+				[[ -n "$timing_prefix" ]] && _pmp_add_elapsed_seconds "${timing_prefix}required_checks_s" "$_required_checks_start"
 				return 1
 			fi
 			if [[ "$drift_classification_unavailable" -eq 1 ]]; then
@@ -1490,17 +1490,22 @@ _pmp_stage_required_checks() {
 				return 1
 			fi
 			_route_pr_to_fix_worker "$pr_number" "$repo_slug" "$linked_issue" "ci" "$pr_labels" "" "$pr_updated_at" "$pr_head_ref_oid" || ci_route_rc=$?
+			# GH#40794: while a live repair owns this head, later passes memo-skip
+			# the unchanged red PR instead of re-paying this whole stage.
+			if [[ "$ci_route_rc" -eq 0 ]] && declare -F _pmp_record_ci_routed_verdict >/dev/null 2>&1; then
+				_pmp_record_ci_routed_verdict "$repo_slug" "$pr_number" "$pr_head_ref_oid" "$drift_signature"
+			fi
 			if [[ "$ci_route_rc" -eq 1 ]] && _pulse_route_dependabot_pr_to_worker_issue "$pr_number" "$repo_slug" "$pr_author" "$pr_head_ref_oid" "terminal-ci-failure"; then
 				echo "[pulse-wrapper] Merge pass: authentic Dependabot PR #${pr_number} in ${repo_slug} has terminal CI failures; routed to worker intake (GH#30351)" >>"$LOGFILE"
 			fi
 			if [[ "$ci_route_rc" -eq "${PULSE_FEEDBACK_ROUTE_DEFERRED_RC:-75}" || "$ci_route_rc" -eq "${PULSE_FEEDBACK_ROUTE_MAINTAINER_RC:-76}" ]]; then
 				echo "[pulse-wrapper] Merge pass: CI feedback route for PR #${pr_number} in ${repo_slug} remains partial; preserving the PR for retry or maintainer review" >>"$LOGFILE"
 			fi
-			[[ -n "$timing_prefix" ]] && _pmp_add_elapsed_seconds "${timing_prefix}branch_protection_s" "$_branch_protection_start"
+			[[ -n "$timing_prefix" ]] && _pmp_add_elapsed_seconds "${timing_prefix}required_checks_s" "$_required_checks_start"
 			return 1
 		fi
 	fi
-	[[ -n "$timing_prefix" ]] && _pmp_add_elapsed_seconds "${timing_prefix}branch_protection_s" "$_branch_protection_start"
+	[[ -n "$timing_prefix" ]] && _pmp_add_elapsed_seconds "${timing_prefix}required_checks_s" "$_required_checks_start"
 	return 10
 }
 
@@ -1732,7 +1737,7 @@ _process_single_ready_pr() {
 	fi
 	local pr_number="" pr_state="" pr_mergeable="" pr_review="" pr_author="" pr_title="" pr_updated_at=""
 	local pr_head_ref_oid="" pr_head_ref_name="" pr_base_ref_name="" pr_labels="" pr_is_draft="false"
-	local _mergeability_start="" _branch_protection_start="" _ruleset_start=""
+	local _mergeability_start="" _required_checks_start="" _ruleset_start=""
 	local _review_gate_mode="merge" _changes_requested="${PULSE_REVIEW_DECISION_CHANGES_REQUESTED:-CHANGES_REQUESTED}"
 	local _ci_rebase_only="${PULSE_REVIEW_GATE_MODE_CI_REBASE_ONLY:-ci-rebase-only}"
 	local _ci_repair_only="${PULSE_REVIEW_GATE_MODE_CI_REPAIR_ONLY:-ci-repair-only}"
