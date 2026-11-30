@@ -2591,6 +2591,8 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [ ] t19441 Scripts silence their own stderr after the Bash 3.2 re-exec: drop 2>/dev/null from shared-constants.sh source lines #auto-dispatch #bug ref:GH#40783
 
+- [x] t19442 credentials-lint-lib.sh: a bare NAME=value line aborts aidevops security and makes secret lint pass falsely #auto-dispatch #bug ref:GH#40788 pr:#40790 completed:2026-11-30
+
 - [ ] t19443 todo_commit_push: planning PR publication fails with exit 1 and no reason unless AIDEVOPS_LOG_FILE is set #auto-dispatch #bug ref:GH#40791
 
 ## In Progress
