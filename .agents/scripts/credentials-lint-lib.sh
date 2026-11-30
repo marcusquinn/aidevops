@@ -83,19 +83,22 @@ _cred_parse_line() {
 	local plain_re='^([A-Za-z0-9_@%+=:,./^-]|\\.|[A-Za-z0-9_@%+=:,./^-]#)*$'
 	local comment_re='^(.*[^[:space:]])[[:space:]]+#.*$'
 	local trail_re='^[[:space:]]+#.*$|^[[:space:]]*$'
-	local rest="" value=""
+	local rest="" value="" export_kw=""
 
 	_CRED_NAME=""
 	_CRED_VALUE=""
 	_CRED_REASON=""
 
 	[[ "$line" =~ $assign_re ]] || return 1
-	# A bare `NAME=value` is only treated as an assignment when NAME is plain.
-	if [[ -z "${BASH_REMATCH[1]}" && ! "${BASH_REMATCH[2]}" =~ $name_re ]]; then
-		return 1
-	fi
+	# Copy the groups first: every later =~ replaces BASH_REMATCH (GH#40788).
+	export_kw="${BASH_REMATCH[1]}"
 	_CRED_NAME="${BASH_REMATCH[2]}"
 	value="${BASH_REMATCH[3]}"
+	# A bare `NAME=value` is only treated as an assignment when NAME is plain.
+	if [[ -z "$export_kw" && ! "$_CRED_NAME" =~ $name_re ]]; then
+		_CRED_NAME=""
+		return 1
+	fi
 
 	if [[ ! "$_CRED_NAME" =~ $name_re ]]; then
 		_CRED_NAME=""
