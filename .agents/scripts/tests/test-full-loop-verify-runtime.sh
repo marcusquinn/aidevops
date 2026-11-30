@@ -117,7 +117,7 @@ reset_fixture() {
 fake_pr_json() {
 	jq -cn --arg state "$FAKE_STATE" --argjson cross "$FAKE_CROSS" --arg head "$FAKE_HEAD" \
 		--arg body "$FAKE_BODY" --arg labels "$FAKE_LABELS" --argjson closing "$FAKE_CLOSING" '{
-		state:$state, isCrossRepository:$cross, headRefOid:$head, headRefName:"feature/original", author:{login:"worker-bot"},
+		state:$state, isCrossRepository:$cross, headRefOid:$head, headRefName:"feature/original", baseRefName:"main", author:{login:"worker-bot"},
 		body:$body, labels:($labels | split(",") | map(select(. != "")) | map({name:.})),
 		closingIssuesReferences:$closing}'
 	return 0
@@ -158,6 +158,10 @@ _flm_gh_read() {
 		case "${args[2]}" in
 		*/events) printf '%s' "$FAKE_EVENTS" ;;
 		*/comments) printf '%s' "$FAKE_COMMENTS" ;;
+		*/compare/*)
+			jq -cn --arg base "$LOCAL_HEAD" --argjson files "${FAKE_COMPARE_FILES:-[]}" \
+				'{merge_base_commit:{sha:$base}, files:($files | map({filename:.}))}'
+			;;
 		*) return 1 ;;
 		esac
 		;;
@@ -450,6 +454,160 @@ reset_fixture; FAKE_BODY="$SELF_BODY"; MOVE_HEAD_ON_UNLABEL=1
 ! cmd_runtime_pending_notice 7 owner/repo --lift-completed >"$OUT" 2>&1 &&
 	[[ ",${FAKE_LABELS}," == *",hold-for-review,"* ]]
 check "legacy head race reapplies hold" $?
+
+# --- GH#40607: headless runtime-verify-high verifier and --decline ---
+HIGH_BODY=$(runtime_verifier=worker-eligible _build_pr_body "42" "Pulse route" "needs a local run" "src/pulse.sh" \
+	"<!-- aidevops:sig -->" "Resolves" "High" "runtime-pending")
+HIGH_INTERACTIVE_BODY=$(_build_pr_body "42" "Pulse route" "needs a local run" "src/pulse.sh" \
+	"<!-- aidevops:sig -->" "Resolves" "High" "runtime-pending")
+body_verifier() { printf '%s' "$FAKE_BODY" | _runtime_testing_metadata_from_body | jq -r .verifier; }
+# Pulse's lease root resolves from the passwd home; point it at the fixture.
+LEASE_ROOT="${TEST_ROOT}/ci-pr-repair"
+_verify_runtime_dispatch_state_root() { printf '%s\n' "$LEASE_ROOT"; return 0; }
+REPO_HASH=$(_verify_runtime_sha256 owner/repo)
+HIGH_KIND_HASH=$(_verify_runtime_sha256 runtime-verify-high)
+SESSION_KEY="ci-repair-${REPO_HASH}-7-${LOCAL_HEAD:0:12}"
+# Write the lease Pulse records for a dispatched session. Args: pid [status]
+# [fingerprint] [session] [pid_start].
+write_lease() {
+	local pid="$1"
+	local status="${2:-dispatched}"
+	local fingerprint="${3:-$HIGH_KIND_HASH}"
+	local session="${4:-$SESSION_KEY}"
+	local pid_start="${5:-$(ps -p "$pid" -o lstart= 2>/dev/null)}"
+	local lease_dir="${LEASE_ROOT}/${REPO_HASH}-7-${LOCAL_HEAD}"
+	rm -rf "$LEASE_ROOT"
+	mkdir -p "$lease_dir" || return 1
+	jq -n --arg head "$LOCAL_HEAD" --arg fingerprint "$fingerprint" --argjson pid "$pid" \
+		--arg pid_start "$pid_start" --arg status "$status" --arg session "$session" \
+		'{repo:"owner/repo", pr:7, head:$head, fingerprint:$fingerprint, pid:$pid,
+		pid_start:$pid_start, status:$status, session:$session}' >"${lease_dir}/state.json"
+	return $?
+}
+reset_headless() {
+	reset_fixture
+	FAKE_BODY="$HIGH_BODY"
+	FAKE_LABELS="origin:worker,hold-for-review"
+	FAKE_COMPARE_FILES='["src/pulse.sh"]'
+	HL_KIND=runtime-verify-high HL_PR=7 HL_HEAD="$LOCAL_HEAD" HL_DISPATCH="$SESSION_KEY" HL_ACTIONS=""
+	HL_WORKER_REPO=owner/repo
+	# The leased session is this test process, an ancestor of every call.
+	write_lease "$$"
+	return 0
+}
+headless_verify() {
+	HEADLESS=true WORKER_ISSUE_NUMBER=42 WORKER_REPO_SLUG="$HL_WORKER_REPO" GITHUB_ACTIONS="$HL_ACTIONS" \
+		AIDEVOPS_RUNTIME_VERIFY_KIND="$HL_KIND" AIDEVOPS_PR_REPAIR_NUMBER="$HL_PR" \
+		AIDEVOPS_PR_REPAIR_HEAD_SHA="$HL_HEAD" AIDEVOPS_RUNTIME_VERIFY_DISPATCH="$HL_DISPATCH" \
+		run_verify "$@"
+	return 0
+}
+headless_refuses() {
+	local name="$1"
+	shift
+	headless_verify "$@"
+	[[ "$VR_RC" -ne 0 ]] && no_writes
+	check "$name" $?
+	return 0
+}
+cond_rc=1
+[[ "$(printf '%s' "$HIGH_BODY" | _runtime_testing_metadata_from_body | jq -r .verifier)" == worker-eligible &&
+	"$(printf '%s' "$HIGH_INTERACTIVE_BODY" | _runtime_testing_metadata_from_body | jq -r .verifier)" == interactive ]] && cond_rc=0
+check "generated bodies record the explicit verifier, interactive by default" "$cond_rc"
+! runtime_verifier=worker-eligible _build_pr_body "42" "x" "y" "z" "<!-- aidevops:sig -->" "Resolves" "Critical" "runtime-pending" >/dev/null 2>&1
+check "Critical cannot be generated worker-eligible" $?
+reset_headless
+headless_verify 7 owner/repo --testing "$EVIDENCE"
+[[ "$VR_RC" -eq 0 && "$(body_level)" == runtime-verified && ",${FAKE_LABELS}," != *",hold-for-review,"* ]] &&
+	grep -q 'VERIFY_RUNTIME_HOLD=lifted' "$OUT" && [[ "$(body_evidence)" == *"runtime-verify-high dispatch ${HL_DISPATCH}; PR author @worker-bot"* ]]
+check "headless verifier records dispatch-bound evidence and lifts the hold" $?
+reset_headless; FAKE_BODY="$PENDING_BODY"
+headless_refuses "headless verifier refuses Critical" 7 owner/repo --testing "$EVIDENCE"
+reset_headless; FAKE_BODY="$HIGH_INTERACTIVE_BODY"
+headless_refuses "headless verifier refuses an interactive classification" 7 owner/repo --testing "$EVIDENCE"
+reset_headless; HL_KIND=""
+headless_refuses "headless caller without the dispatch kind refuses" 7 owner/repo --testing "$EVIDENCE"
+reset_headless; HL_PR=8
+headless_refuses "headless dispatch for another PR refuses" 7 owner/repo --testing "$EVIDENCE"
+reset_headless; HL_DISPATCH='bad id'
+headless_refuses "malformed dispatch id refuses" 7 owner/repo --testing "$EVIDENCE"
+reset_headless; HL_ACTIONS=true
+headless_refuses "CI is never a verifier" 7 owner/repo --testing "$EVIDENCE"
+reset_headless; FAKE_HEAD="$OTHER_HEAD"
+headless_refuses "PR head other than the dispatched head refuses" 7 owner/repo --testing "$EVIDENCE"
+reset_headless; HL_HEAD="$OTHER_HEAD"
+headless_refuses "dispatch for a head with no lease refuses" 7 owner/repo --testing "$EVIDENCE"
+reset_headless; FAKE_LABELS="hold-for-review"
+headless_refuses "PR without worker origin refuses" 7 owner/repo --testing "$EVIDENCE"
+reset_headless; FAKE_LABELS="origin:worker,hold-for-review,needs-maintainer-review"
+headless_refuses "person-owned PR refuses" 7 owner/repo --testing "$EVIDENCE"
+reset_headless; FAKE_COMMENTS="[]"
+headless_refuses "non-liftable hold refuses with nothing written" 7 owner/repo --testing "$EVIDENCE"
+reset_headless; WRITE_OK=0
+headless_refuses "headless caller without write permission refuses" 7 owner/repo --testing "$EVIDENCE"
+# The dispatch environment only names a lease; the Pulse-written lease decides.
+reset_headless; rm -rf "$LEASE_ROOT"
+headless_refuses "headless caller without a Pulse lease refuses" 7 owner/repo --testing "$EVIDENCE"
+reset_headless; rm -rf "$LEASE_ROOT"
+headless_refuses "headless caller without a Pulse lease cannot decline" 7 owner/repo --decline --testing "Tried it"
+reset_headless; HL_DISPATCH="ci-repair-abc-7-${LOCAL_HEAD:0:12}"
+headless_refuses "dispatch id that does not name this repository refuses" 7 owner/repo --testing "$EVIDENCE"
+reset_headless; write_lease "$$" dispatched "$(_verify_runtime_sha256 ci-failure)"
+headless_refuses "CI-repair lease is not a verifier lease" 7 owner/repo --testing "$EVIDENCE"
+reset_headless; write_lease "$$" preparing
+headless_refuses "lease that is not dispatched refuses" 7 owner/repo --testing "$EVIDENCE"
+reset_headless; write_lease "$$" dispatched "$HIGH_KIND_HASH" "ci-repair-other"
+headless_refuses "lease for another session refuses" 7 owner/repo --testing "$EVIDENCE"
+reset_headless; write_lease "$$" dispatched "$HIGH_KIND_HASH" "$SESSION_KEY" "Thu Jan  1 00:00:00 1970"
+headless_refuses "lease whose session is no longer live refuses" 7 owner/repo --testing "$EVIDENCE"
+reset_headless
+sleep 30 &
+sibling_pid=$!
+write_lease "$sibling_pid"
+headless_refuses "process outside the leased session refuses" 7 owner/repo --testing "$EVIDENCE"
+kill "$sibling_pid" 2>/dev/null
+wait "$sibling_pid" 2>/dev/null
+reset_headless; HL_WORKER_REPO=owner/other
+headless_refuses "worker dispatched for another repository refuses" 7 owner/repo --testing "$EVIDENCE"
+reset_headless
+headless_refuses "target repository other than the dispatched one refuses" 7 owner/other --testing "$EVIDENCE"
+# Risk is re-derived from the files at the dispatched head, not the body.
+reset_headless; FAKE_COMPARE_FILES='["src/pulse.sh","src/auth.sh"]'
+headless_verify 7 owner/repo --testing "$EVIDENCE"
+[[ "$VR_RC" -ne 0 ]] && no_writes && grep -q "re-derives to risk 'Critical'" "$OUT"
+check "files at the head that derive Critical refuse" $?
+reset_headless; FAKE_COMPARE_FILES='[]'
+headless_verify 7 owner/repo --testing "$EVIDENCE"
+[[ "$VR_RC" -ne 0 ]] && no_writes && grep -q 'Could not re-derive' "$OUT"
+check "head whose files cannot be re-derived refuses" $?
+reset_headless; FAKE_COMPARE_FILES='["src/auth.sh"]'
+headless_verify 7 owner/repo --decline --testing "The head now touches auth; a person verifies it"
+[[ "$VR_RC" -eq 0 && "$(body_verifier)" == interactive ]] && ! grep -q '^remove-label' "$WRITES"
+check "a Critical head can still be declined to a person" $?
+reset_headless
+headless_verify 7 owner/repo --decline --testing "Tried the suite; it needs a hardware token" --dry-run
+[[ "$VR_RC" -eq 0 ]] && no_writes
+check "decline dry run writes nothing" $?
+reset_headless
+headless_verify 7 owner/repo --decline --testing "Tried the suite; it needs a hardware token"
+[[ "$VR_RC" -eq 0 && "$(body_verifier)" == interactive && "$(body_level)" == runtime-pending ]] &&
+	[[ ",${FAKE_LABELS}," == *",hold-for-review,"* ]] && ! grep -q '^remove-label' "$WRITES" &&
+	grep -q '^comment$' "$WRITES" && grep -q 'VERIFY_RUNTIME_HOLD=keep' "$OUT"
+check "decline reclassifies interactive, keeps the hold and records the attempt" $?
+metadata=$(printf '%s' "$FAKE_BODY" | _runtime_testing_metadata_from_body)
+cond_rc=1
+[[ "$(jq -r .risk <<<"$metadata")" == High && "$(jq -r .sections <<<"$metadata")" == 1 && "$FAKE_BODY" == *"needs a hardware token"* ]] && cond_rc=0
+check "declined body keeps risk and one Runtime Testing section" "$cond_rc"
+: >"$WRITES"
+headless_refuses "a declined PR is no longer headlessly verifiable" 7 owner/repo --testing "$EVIDENCE"
+reset_headless; FAKE_BODY="$HIGH_INTERACTIVE_BODY"
+run_verify 7 owner/repo --decline --testing "Tried it locally"
+[[ "$VR_RC" -eq 0 ]] && no_writes
+check "interactive decline of an already-interactive PR writes nothing" $?
+reset_headless; EDIT_AT_READ=2
+headless_verify 7 owner/repo --decline --testing "Tried the suite; it needs a hardware token"
+[[ "$VR_RC" -ne 0 ]] && no_writes
+check "decline never overwrites a body edited after the read" $?
 
 # The leased local repair branch must regenerate the original PR, never a new
 # repair-branch PR or a force push. GitHub and transport remain controlled stubs.

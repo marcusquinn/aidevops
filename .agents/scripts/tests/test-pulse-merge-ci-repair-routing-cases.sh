@@ -69,6 +69,7 @@ setup_test_env() {
 cat >"${TEST_ROOT}/bin/headless-runtime-helper.sh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "${AIDEVOPS_PR_REPAIR_NUMBER:-}" "${AIDEVOPS_PR_REPAIR_HEAD_SHA:-}" "${AIDEVOPS_PR_REPAIR_HEAD_REF:-}" "${AIDEVOPS_PR_REPAIR_FINGERPRINT:-}" "${AIDEVOPS_PR_REPAIR_OWNERSHIP_MODE:-}" "${WORKER_WORKTREE_PATH:-}" "${WORKER_NO_EXIT_PUSH:-}" "${WORKER_GITHUB_LOGIN:-}" "$*" "${AIDEVOPS_HEADLESS_OUTCOME_FILE:-}" "${AIDEVOPS_HEADLESS_OUTCOME_ID:-}" >>"${GH_LOG}"
+printf '%s|%s|%s\n' "${AIDEVOPS_RUNTIME_VERIFY_KIND:-}" "${AIDEVOPS_RUNTIME_VERIFY_DISPATCH:-}" "${WORKER_REPO_SLUG:-}" >>"${GH_LOG}.verify-env"
 if [[ "$*" == *"--detach"* ]]; then
 	sleep "${TEST_WORKER_SLEEP_SECONDS:-2}" >/dev/null 2>&1 &
 	printf 'Dispatched PID: %s\n' "$!"
@@ -2003,6 +2004,74 @@ test_ci_repair_waits_for_prelock_startup_before_retry() {
 		print_result "expired startup grace permits bounded retry" 1 "expired_action=${expired_action}"
 	else
 		print_result "pre-lock startup grace blocks overlap then permits bounded retry" 0
+	fi
+	teardown_test_env
+	return 0
+}
+
+# Ask verify-runtime's dispatch validator whether a lease admits a dispatch.
+# The stub worker is this shell's child, not the verifier's ancestor, so only
+# the ancestry step is stubbed; the state root is the fixture's Pulse root.
+runtime_verify_lease_admits() {
+	local repo="$1"
+	local pr="$2"
+	local head="$3"
+	local dispatch="$4"
+	(
+		print_error() { printf '%s\n' "$1" >>"${LOGFILE}"; return 0; }
+		# shellcheck source=../full-loop-helper-verify-runtime.sh
+		source "${SCRIPT_DIR}/../full-loop-helper-verify-runtime.sh" || exit 1
+		_verify_runtime_dispatch_state_root() { printf '%s\n' "$AIDEVOPS_CI_REPAIR_STATE_DIR"; return 0; }
+		_verify_runtime_pid_is_ancestor() { return 0; }
+		_verify_runtime_dispatch_record_matches "$repo" "$pr" "$head" "$dispatch"
+	)
+	return $?
+}
+
+# GH#40607: the real launcher hands a runtime-verify-high worker its kind,
+# session and repository, and publishes the lease verify-runtime accepts. A
+# CI repair launch on the same head hands over neither, and its lease is not
+# a verifier lease.
+test_runtime_verify_launch_publishes_verifier_lease() {
+	setup_test_env
+	export TEST_WORKER_SLEEP_SECONDS="30"
+	define_feedback_helpers || { print_result "defines runtime-verify launch helpers" 1 "could not extract feedback helpers"; teardown_test_env; return 0; }
+	local repo_hash="" kind_hash="" session_key="" lease_dir="" rc=0 repair_admits=0 verify_admits=0
+	local repair_env="" verify_env="" repair_pid=""
+	repo_hash=$(_ci_repair_hash_text "owner/repo")
+	kind_hash=$(_ci_repair_hash_text "runtime-verify-high")
+	session_key=$(_ci_repair_session_key "owner/repo" "100" "$TEST_PR_HEAD_SHA")
+	lease_dir="${AIDEVOPS_CI_REPAIR_STATE_DIR}/${repo_hash}-100-${TEST_PR_HEAD_SHA}"
+	mkdir -p "$lease_dir"
+
+	_ci_repair_launch_worker "$lease_dir" "$AIDEVOPS_HEADLESS_RUNTIME_HELPER" "owner/repo" "100" "42" \
+		"$TEST_PR_HEAD_SHA" "feature/repair" "ci-fingerprint" "${TEST_ROOT}/worktrees/repair" \
+		"1" "$session_key" "${TEST_ROOT}/prompt.md" || rc=$?
+	repair_env=$(sed -n '$p' "${GH_LOG}.verify-env" 2>/dev/null)
+	runtime_verify_lease_admits "owner/repo" "100" "$TEST_PR_HEAD_SHA" "$session_key" && repair_admits=1
+	repair_pid=$(jq -r '.pid // empty' "${lease_dir}/state.json" 2>/dev/null)
+	[[ "$repair_pid" =~ ^[0-9]+$ ]] && kill "$repair_pid" 2>/dev/null
+
+	_CI_REPAIR_RUNTIME_VERIFY_KIND="runtime-verify-high" _ci_repair_launch_worker \
+		"$lease_dir" "$AIDEVOPS_HEADLESS_RUNTIME_HELPER" "owner/repo" "100" "42" \
+		"$TEST_PR_HEAD_SHA" "feature/repair" "$kind_hash" "${TEST_ROOT}/worktrees/verify" \
+		"1" "$session_key" "${TEST_ROOT}/prompt.md" || rc=$?
+	verify_env=$(sed -n '$p' "${GH_LOG}.verify-env" 2>/dev/null)
+	runtime_verify_lease_admits "owner/repo" "100" "$TEST_PR_HEAD_SHA" "$session_key" && verify_admits=1
+
+	if [[ "$rc" -ne 0 ]]; then
+		print_result "runtime-verify launch publishes the verifier lease" 1 "launch rc=${rc}, log=$(<"$LOGFILE")"
+	elif [[ "$repair_env" != "||owner/repo" || "$repair_admits" -ne 0 ]]; then
+		print_result "CI repair launch hands over no verifier identity" 1 "env=${repair_env}, admitted=${repair_admits}"
+	elif [[ "$verify_env" != "runtime-verify-high|${session_key}|owner/repo" ]]; then
+		print_result "runtime-verify launch passes kind, session and repository" 1 "env=${verify_env}"
+	elif [[ "$verify_admits" -ne 1 ]]; then
+		print_result "verify-runtime accepts the lease the launcher published" 1 "state=$(<"${lease_dir}/state.json"), log=$(<"$LOGFILE")"
+	elif runtime_verify_lease_admits "owner/other" "100" "$TEST_PR_HEAD_SHA" "$session_key" ||
+		runtime_verify_lease_admits "owner/repo" "101" "$TEST_PR_HEAD_SHA" "$session_key"; then
+		print_result "verifier lease is bound to its repository and PR" 1 "another repository or PR was admitted"
+	else
+		print_result "runtime-verify launch passes its identity and publishes the lease verify-runtime accepts" 0
 	fi
 	teardown_test_env
 	return 0
