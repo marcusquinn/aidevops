@@ -106,11 +106,12 @@ SYSTEMCTL_FAKE
 	# Host-independent: report Linux for `uname -s`, delegate everything else.
 	local real_uname
 	real_uname="$(command -v uname)"
-	{
-		printf '%s\n' '#!/usr/bin/env bash'
-		printf 'if [[ "${1:-}" == "-s" ]]; then echo Linux; exit 0; fi\n'
-		printf 'exec "%s" "$@"\n' "$real_uname"
-	} >"${fake_bin}/uname"
+	export REAL_UNAME="$real_uname"
+	cat >"${fake_bin}/uname" <<'UNAME_FAKE'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-s" ]]; then echo Linux; exit 0; fi
+exec "$REAL_UNAME" "$@"
+UNAME_FAKE
 	chmod +x "${fake_bin}/uname"
 	export PATH="${fake_bin}:$PATH"
 	return 0
