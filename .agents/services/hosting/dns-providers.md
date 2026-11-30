@@ -20,62 +20,65 @@ tools:
 
 ## Quick Reference
 
-- **Providers**: Cloudflare, Namecheap, Route 53
-- **Unified command**: `dns-helper.sh [command] [provider] [account] [domain] [args]`
-- **Configs**: `configs/{cloudflare,namecheap,route53}-dns-config.json` (copy from `.json.txt` templates)
-- **Record types**: A, AAAA, CNAME, MX, TXT, CAA, NS
+- **Helper**: `dns-helper.sh <command> <provider> [account] <domain> [args] [options]`; `dns-helper.sh help` is authoritative
+- **Cloudflare**: `records`, `add`, `delete`; token from `CLOUDFLARE_<ACCOUNT>_API_TOKEN` (secret store) or the JSON config
+- **Namecheap**: `records` (read-only); **Route 53**: AWS CLI (`aws route53`); **Spaceship**: `spaceship-helper.sh`
+- **Everything else on Cloudflare** (update, proxy, DNSSEC, export/import, bulk): `cf` CLI (`tools/api/cloudflare-cf-cli.md`) or Code Mode MCP
 - **Security**: API tokens minimal-permission, rotate 6-12 months; MFA; DNSSEC; CAA records
 
 <!-- AI-CONTEXT-END -->
 
 ## Config
 
-Each provider has a `.json.txt` template in `configs/`. Copy and customize:
+Cloudflare needs no config file when the token is in the secret store
+(`services/hosting/cloudflare.md` "Token Setup"); its JSON config is an
+optional fallback. Namecheap always needs `namecheap-dns-config.json`. Configs
+resolve from the helper's own directory: repository `configs/`
+(`~/.aidevops/configs/` when deployed), then `.agents/configs/`, or
+`DNS_HELPER_CONFIG_DIR`. Copy a `.json.txt` template and `chmod 600` it:
 
 ```bash
 cp configs/cloudflare-dns-config.json.txt configs/cloudflare-dns-config.json
-# Edit with your credentials — see template for required fields:
-#   Cloudflare: api_token, email
-#   Namecheap:  api_user, api_key, client_ip
-#   Route 53:   aws_access_key_id, aws_secret_access_key, region
+# Cloudflare: .accounts.<account>.api_token, optional .accounts.<account>.zones
+cp configs/namecheap-dns-config.json.txt configs/namecheap-dns-config.json
+# Namecheap:  .api_credentials.{api_user,api_key,client_ip} (required)
 ```
 
 ## Commands
 
-| Category | Commands |
-|----------|----------|
-| CRUD | `records`, `add`, `update`, `delete` |
-| Cloudflare | `proxy-enable`, `page-rule`, `analytics` |
-| Route 53 | `health-check`, `weighted-routing`, `geo-routing` |
-| Security | `enable-dnssec`, `test-auth`, `check-permissions` |
-| Diagnostics | `propagation-check`, `ttl-check`, `conflict-check`, `validate`, `compare` |
-| Monitoring | `monitor-resolution`, `performance-check`, `change-log`, `report` |
-| Migration | `export`, `import`, `compare` |
-| Backup | `backup`, `restore`, `schedule-backup` |
+| Command | Providers | Notes |
+|---------|-----------|-------|
+| `list` | all | Configured providers and templates |
+| `records` | cloudflare, namecheap | Cloudflare: all pages, with record IDs; `--type`, `--name`, `--json` |
+| `add` | cloudflare | A, AAAA, CNAME, MX (`--priority`), TXT (auto-quoted), NS, PTR, CAA; `--ttl`, `--proxied`, `--dry-run` |
+| `delete` | cloudflare | Exactly one record or nothing; `--type` (required unless `--id`), `--content`, `--priority`, `--dry-run` |
+
+Names: `@` or the zone itself is the apex, `www` becomes `www.<domain>`, and an
+FQDN inside the zone is used as given. `delete` never guesses: a name needs
+`--type` (or use `--id`), and when several records match it lists them,
+deletes nothing and exits 2.
 
 ## Usage
 
 ```bash
-# CRUD — dns-helper.sh [command] [provider] [account] [domain] [name] [type] [value]
+# Inspect
 dns-helper.sh records cloudflare personal example.com
-dns-helper.sh add cloudflare personal example.com www A 192.168.1.100
-dns-helper.sh update cloudflare personal example.com record-id www A 192.168.1.200
-dns-helper.sh delete cloudflare personal example.com record-id
+dns-helper.sh records cloudflare personal example.com --type MX --name @
 
-# Provider-specific
-dns-helper.sh health-check route53 production example.com https://example.com/health
-dns-helper.sh proxy-enable cloudflare personal example.com record-id
-
-# Security
-dns-helper.sh enable-dnssec cloudflare personal example.com
+# Add
+dns-helper.sh add cloudflare personal example.com www A 192.0.2.10
+dns-helper.sh add cloudflare personal example.com @ MX smtp.google.com --priority 1
+dns-helper.sh add cloudflare personal example.com @ TXT 'v=spf1 include:_spf.google.com ~all'
 dns-helper.sh add cloudflare personal example.com @ CAA "0 issue letsencrypt.org"
 
-# Migration: export → import → verify
-dns-helper.sh export namecheap personal example.com > source-dns.json
-dns-helper.sh import cloudflare personal example.com source-dns.json
-dns-helper.sh compare example.com namecheap:personal cloudflare:personal
+# Delete one record: preview by type/content/priority, then delete the ID it printed
+dns-helper.sh delete cloudflare personal example.com @ --type MX --content mx-verification.google.com --dry-run
+record_id='0123456789abcdef0123456789abcdef' # replace with an ID from the preview or `records`
+dns-helper.sh delete cloudflare personal example.com --id "$record_id"
 
-# Troubleshooting
-dns-helper.sh propagation-check example.com
-dns-helper.sh validate cloudflare personal example.com
+# Namecheap (read-only)
+dns-helper.sh records namecheap example.com
+
+# Propagation check
+dig +short MX example.com @1.1.1.1
 ```
