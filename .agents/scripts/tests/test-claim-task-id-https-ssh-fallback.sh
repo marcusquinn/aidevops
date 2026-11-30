@@ -28,6 +28,8 @@ set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit
 COUNTER_LIB="${SCRIPT_DIR}/../claim-task-id-counter.sh"
+ALLOC_LIB="${SCRIPT_DIR}/../claim-task-id-counter-alloc.sh"
+RECONCILE_LIB="${SCRIPT_DIR}/../claim-task-id-counter-reconcile.sh"
 CLAIM_SCRIPT="${SCRIPT_DIR}/../claim-task-id.sh"
 
 RED=$'\033[0;31m'
@@ -680,7 +682,7 @@ test_push_failure_classifiers() {
 		fail "$name" "authentication failure was not classified"
 		return 0
 	fi
-	if ! grep -q 'push --no-verify -q' "$COUNTER_LIB"; then
+	if ! grep -q 'push --no-verify -q' "$ALLOC_LIB"; then
 		fail "$name" "transport push does not skip duplicate pre-push hook execution"
 		return 0
 	fi
@@ -704,7 +706,7 @@ test_call_sites_use_helper() {
 	# 3 in _cas_build_and_push (push + post-conflict fetch + post-success fetch),
 	# 1 in read_remote_counter, 2 in bootstrap_remote_counter (push + post-fetch).
 	local helper_uses
-	helper_uses=$(grep -c '_run_git_with_ssh_fallback' "$COUNTER_LIB" 2>/dev/null | tr -d '[:space:]')
+	helper_uses=$(cat "$COUNTER_LIB" "$ALLOC_LIB" "$RECONCILE_LIB" 2>/dev/null | grep -c '_run_git_with_ssh_fallback' | tr -d '[:space:]')
 	if [[ -z "$helper_uses" ]] || ! [[ "$helper_uses" =~ ^[0-9]+$ ]]; then
 		helper_uses=0
 	fi
@@ -718,19 +720,19 @@ test_call_sites_use_helper() {
 	# No raw `git push "$REMOTE_NAME"` or `git fetch "$REMOTE_NAME"` should
 	# remain — they would bypass the timeout.
 	# shellcheck disable=SC2016  # grep regex literal — $REMOTE_NAME must NOT expand
-	if grep -qE 'git[[:space:]].*push[[:space:]]+"\$REMOTE_NAME"' "$COUNTER_LIB"; then
+	if grep -qE 'git[[:space:]].*push[[:space:]]+"\$REMOTE_NAME"' "$COUNTER_LIB" "$ALLOC_LIB" "$RECONCILE_LIB"; then
 		fail "$name" "raw 'git push \$REMOTE_NAME' still present in counter sub-library"
 		return 0
 	fi
 	# shellcheck disable=SC2016  # grep regex literal — $REMOTE_NAME must NOT expand
-	if grep -qE '^[^#]*git[[:space:]].*fetch[[:space:]]+(-q[[:space:]])?"\$REMOTE_NAME"' "$COUNTER_LIB"; then
+	if grep -qE '^[^#]*git[[:space:]].*fetch[[:space:]]+(-q[[:space:]])?"\$REMOTE_NAME"' "$COUNTER_LIB" "$ALLOC_LIB" "$RECONCILE_LIB"; then
 		fail "$name" "raw 'git fetch \$REMOTE_NAME' still present in counter sub-library"
 		return 0
 	fi
 	# GH#33154: counter-branch fetches must go through _cas_fetch_counter_branch,
 	# which adds --depth=1 --no-tags in the isolated context.
 	# shellcheck disable=SC2016  # grep regex literal — vars must NOT expand
-	if grep -qE 'fetch -q "\$REMOTE_NAME" "\$COUNTER_BRANCH"' "$COUNTER_LIB"; then
+	if grep -qE 'fetch -q "\$REMOTE_NAME" "\$COUNTER_BRANCH"' "$COUNTER_LIB" "$ALLOC_LIB" "$RECONCILE_LIB"; then
 		fail "$name" "unbounded counter-branch fetch present; use _cas_fetch_counter_branch (GH#33154)"
 		return 0
 	fi
