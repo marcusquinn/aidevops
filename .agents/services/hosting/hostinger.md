@@ -446,7 +446,8 @@ roots and different aliases for the same account cannot be inferred. Filtered Wo
 HTTP can make `wp core update --minor` falsely report "latest"; this workflow
 queries the release API outside WordPress and verifies the installed version,
 checksums and home/login probes. It never applies major releases or rolls back
-automatically. Remote Python 3.9+ is required. The dump uses `--single-transaction`
+automatically. Remote `python3` 3.6+ is required; the CloudLinux default
+(3.6.8 on Hostinger web hosting) is sufficient. The dump uses `--single-transaction`
 and `--no-tablespaces`, suitable for InnoDB without global table locks, but these
 flags do not guarantee that per-database grants suffice. Hostinger's GTID mode
 is not assumed: on MySQL 8.0.32+, `gtid_mode=ON` with the default
