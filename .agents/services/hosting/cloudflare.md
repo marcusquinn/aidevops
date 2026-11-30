@@ -99,7 +99,7 @@ Store each token in the secret store under its account name, and record the zone
 aidevops secret set CLOUDFLARE_PERSONAL_API_TOKEN --provider cloudflare --account cloudflare-personal --zones yourdomain.com
 ```
 
-`dns-helper.sh <command> cloudflare personal …` reads `CLOUDFLARE_PERSONAL_API_TOKEN` from `--secret NAME`, the environment or the secret store. It sends the token on curl's stdin, never argv, and finds the zone ID through the API (Zone:Read). When no token matches the account, it uses `aidevops secret owner <domain>`, but only if that names exactly one Cloudflare credential.
+`dns-helper.sh <command> cloudflare personal …` reads `CLOUDFLARE_PERSONAL_API_TOKEN` from the environment or the secret store, then the JSON config below. When neither has a token, it uses `aidevops secret owner <domain>`, but only if that names exactly one Cloudflare credential. `--secret NAME` overrides all of these: the helper reads only `NAME` (environment or secret store) and fails if it is missing, with no config or owner fallback. The token travels on curl's stdin, never argv, and the zone ID comes from the API (Zone:Read) unless the config maps it.
 
 Optional JSON fallback, for setups without the secret store. The helper resolves it from its own directory, never the caller's working directory: `configs/` at the repository root (`~/.aidevops/configs/` when deployed), then `.agents/configs/`. `DNS_HELPER_CONFIG_DIR` overrides both.
 
@@ -154,9 +154,11 @@ Success lists the zone's records with their IDs. A token or permission problem p
 # Manage staging environments
 ./.agents/scripts/dns-helper.sh add cloudflare business company.com staging A 198.51.100.50
 
-# Remove one record exactly: preview, then delete (exit 2 = several match, nothing deleted)
+# Remove one record exactly: preview (exit 2 = several match, nothing deleted),
+# then delete the previewed ID so a replacement record can never be selected
 ./.agents/scripts/dns-helper.sh delete cloudflare personal yourdomain.com @ --type MX --content mx.example.net --dry-run
-./.agents/scripts/dns-helper.sh delete cloudflare personal yourdomain.com @ --type MX --content mx.example.net
+record_id='0123456789abcdef0123456789abcdef' # replace with the ID the preview printed
+./.agents/scripts/dns-helper.sh delete cloudflare personal yourdomain.com --id "$record_id"
 ```
 
 Proxy settings, DNSSEC, record updates, import/export and bulk changes: `cf` CLI (`tools/api/cloudflare-cf-cli.md`) or Code Mode MCP.

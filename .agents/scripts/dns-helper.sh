@@ -189,8 +189,9 @@ cf_parse_args() {
 		fi
 		case "$arg" in
 		--type | --name | --content | --priority | --ttl | --proxied | --id | --secret)
-			if [[ "$i" -ge "$count" ]]; then
-				print_error "$arg needs a value"
+			# An empty value would silently drop the filter (e.g. --content "$unset").
+			if [[ "$i" -ge "$count" || -z "${argv[$i]}" ]]; then
+				print_error "$arg needs a non-empty value"
 				return 1
 			fi
 			cf_set_option "$arg" "${argv[$i]}" || return 1
@@ -218,6 +219,7 @@ cf_validate_options() {
 		print_error "Invalid --priority: use 0-65535"
 		return 1
 	fi
+	CF_OPT_PRIORITY="${CF_OPT_PRIORITY:+$((10#$CF_OPT_PRIORITY))}"
 	if [[ -n "$CF_OPT_TTL" ]] && { [[ ! "$CF_OPT_TTL" =~ ^[0-9]{1,5}$ ]] ||
 		{ ((10#$CF_OPT_TTL != 1)) && { ((10#$CF_OPT_TTL < 30)) || ((10#$CF_OPT_TTL > 86400)); }; }; }; then
 		print_error "Invalid --ttl: use 1 (automatic) or 60-86400 seconds (30 on Enterprise zones)"
@@ -239,6 +241,15 @@ cf_validate_options() {
 cf_check_usage() {
 	local action="$1"
 	local count="${#CF_POS[@]}"
+	if [[ -n "$CF_OPT_ID" && "$action" != "delete" ]]; then
+		print_error "--id is only valid with delete"
+		return 1
+	fi
+	# An ID names one record; extra filters would be silently ignored.
+	if [[ -n "$CF_OPT_ID" && -n "${CF_OPT_TYPE}${CF_OPT_CONTENT}${CF_OPT_PRIORITY}" ]]; then
+		print_error "--id selects one record; do not combine it with --type, --content or --priority"
+		return 1
+	fi
 	case "$action" in
 	list)
 		[[ "$count" -eq 2 ]] && return 0
@@ -544,39 +555,44 @@ cf_resolve_zone() {
 cf_list_records() {
 	local fqdn="${1:-}"
 	local type="${2:-}"
-	local page=1 total=1 query response records='[]'
+	local page=1 total=1 query response page_records pages=""
 	while [[ "$page" -le "$total" ]]; do
 		query="per_page=${CF_PAGE_SIZE}&page=${page}"
 		[[ -z "$fqdn" ]] || query="${query}&name=$(cf_uri "$fqdn")"
 		[[ -z "$type" ]] || query="${query}&type=${type}"
 		response=$(cf_api GET "zones/${CF_ZONE_ID}/dns_records?${query}") || return 1
-		records=$(jq -c --argjson acc "$records" '$acc + (.result // [])' <<<"$response") || return 1
+		page_records=$(jq -c '.result // []' <<<"$response") || return 1
+		pages="${pages}${page_records}"$'\n'
 		total=$(jq -r '.result_info.total_pages // 1' <<<"$response" 2>/dev/null) || total=1
 		[[ "$total" =~ ^[0-9]+$ ]] || total=1
 		page=$((page + 1))
 	done
-	printf '%s\n' "$records"
-	return 0
+	# Merge once over stdin: large zones never pass through argv.
+	jq -cs 'add // []' <<<"$pages"
+	return $?
 }
 
 # Exact selection: name/type again client-side, then content and priority.
-# TXT content matches verbatim or in its quoted form; other types ignore case,
-# quotes and a trailing dot.
+# TXT content matches verbatim or in the quoted form `add` sends (split at 255
+# characters). CAA ignores quotes and a trailing dot but keeps case (iodef URLs
+# are case-sensitive); other types also ignore case.
 cf_filter_records() {
 	local records="$1"
 	local fqdn="$2"
-	local quoted=""
+	local quoted="$CF_OPT_CONTENT"
 	if [[ -n "$CF_OPT_CONTENT" ]]; then
-		quoted=$(jq -rn --arg v "$CF_OPT_CONTENT" '$v | @json') || return 1
+		quoted=$(cf_txt_quote "$CF_OPT_CONTENT" 2>/dev/null) || quoted="$CF_OPT_CONTENT"
 	fi
 	jq -c --arg n "$fqdn" --arg t "$CF_OPT_TYPE" --arg c "$CF_OPT_CONTENT" --arg q "$quoted" \
 		--arg p "$CF_OPT_PRIORITY" '
-		def loose: ascii_downcase | gsub("\""; "") | rtrimstr(".");
+		def unquoted: gsub("\""; "") | rtrimstr(".");
+		def loose($type): if $type == "CAA" then unquoted else ascii_downcase | unquoted end;
 		map(select(
-			((.name // "") | ascii_downcase) == $n
-			and ($t == "" or .type == $t)
+			(.type // "") as $rt
+			| ((.name // "") | ascii_downcase) == $n
+			and ($t == "" or $rt == $t)
 			and ($c == "" or .content == $c or .content == $q
-				or (.type != "TXT" and ((.content // "") | loose) == ($c | loose)))
+				or ($rt != "TXT" and ((.content // "") | loose($rt)) == ($c | loose($rt))))
 			and ($p == "" or ((.priority // -1) | tostring) == $p)))' <<<"$records"
 	return $?
 }
@@ -697,7 +713,7 @@ cloudflare_dns() {
 namecheap_dns() {
 	local action="$1"
 	local domain="${2:-}"
-	local config_file api_user api_key client_ip url
+	local config_file api_user api_key client_ip url response
 	check_provider_config "$PROVIDER_NAMECHEAP" || return 1
 	config_file=$(get_provider_config "$PROVIDER_NAMECHEAP")
 	api_user=$(jq -r '.api_credentials.api_user // empty' "$config_file") || return 1
@@ -711,12 +727,25 @@ namecheap_dns() {
 		print_error "Usage: records namecheap <domain>"
 		return 1
 	fi
+	# Every value below lands in a quoted curl config line: a quote, backslash,
+	# control character or query separator could redirect the request.
+	domain=$(cf_lower "${domain%.}")
+	cf_valid_domain "$domain" || return 1
+	if [[ ! "${api_user}${api_key}${client_ip}" =~ ^[A-Za-z0-9._:-]+$ ]]; then
+		print_error "Namecheap credentials in $config_file contain unexpected characters"
+		return 1
+	fi
 	case "$action" in
 	list)
 		print_info "Listing DNS records for $domain..."
 		url="https://api.namecheap.com/xml.response?ApiUser=${api_user}&ApiKey=${api_key}&UserName=${api_user}&Command=namecheap.domains.dns.getHosts&ClientIp=${client_ip}&SLD=${domain%.*}&TLD=${domain##*.}"
 		# URL (with the API key) travels on curl's stdin config, not argv.
-		printf 'url = "%s"\n' "$url" | curl -sS --max-time 30 -K - || return 1
+		response=$(printf 'url = "%s"\n' "$url" | curl -sS --max-time 30 -K -) || return 1
+		printf '%s\n' "$response"
+		if [[ "$response" == *'Status="ERROR"'* ]]; then
+			print_error "Namecheap API returned an error (see <Errors> above)"
+			return 1
+		fi
 		;;
 	add)
 		print_warning "Namecheap requires getting all records, modifying, and setting all at once"

@@ -31,15 +31,17 @@ tools:
 ## Config
 
 Cloudflare needs no config file when the token is in the secret store
-(`services/hosting/cloudflare.md` "Token Setup"). JSON configs are optional
-fallbacks, resolved from the helper's own directory: repository `configs/`
+(`services/hosting/cloudflare.md` "Token Setup"); its JSON config is an
+optional fallback. Namecheap always needs `namecheap-dns-config.json`. Configs
+resolve from the helper's own directory: repository `configs/`
 (`~/.aidevops/configs/` when deployed), then `.agents/configs/`, or
 `DNS_HELPER_CONFIG_DIR`. Copy a `.json.txt` template and `chmod 600` it:
 
 ```bash
 cp configs/cloudflare-dns-config.json.txt configs/cloudflare-dns-config.json
 # Cloudflare: .accounts.<account>.api_token, optional .accounts.<account>.zones
-# Namecheap:  .api_credentials.{api_user,api_key,client_ip}
+cp configs/namecheap-dns-config.json.txt configs/namecheap-dns-config.json
+# Namecheap:  .api_credentials.{api_user,api_key,client_ip} (required)
 ```
 
 ## Commands
@@ -69,9 +71,10 @@ dns-helper.sh add cloudflare personal example.com @ MX smtp.google.com --priorit
 dns-helper.sh add cloudflare personal example.com @ TXT 'v=spf1 include:_spf.google.com ~all'
 dns-helper.sh add cloudflare personal example.com @ CAA "0 issue letsencrypt.org"
 
-# Delete one record: narrow by type/content/priority, or use the ID from `records`
+# Delete one record: preview by type/content/priority, then delete the ID it printed
 dns-helper.sh delete cloudflare personal example.com @ --type MX --content mx-verification.google.com --dry-run
-dns-helper.sh delete cloudflare personal example.com --id <record-id>
+record_id='0123456789abcdef0123456789abcdef' # replace with an ID from the preview or `records`
+dns-helper.sh delete cloudflare personal example.com --id "$record_id"
 
 # Namecheap (read-only)
 dns-helper.sh records namecheap example.com
