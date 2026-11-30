@@ -84,12 +84,12 @@ _pmp_add_elapsed_seconds() {
 # the parent. Stage records therefore go to a per-repo file that the parent
 # reads after each PR:
 #   @<stage> <start_epoch>                      stage started
-#   <stage>:<secs> <merge> <ruleset> <bp> <tg>  stage finished, with the
+#   <stage>:<secs> <merge> <ruleset> <rc> <tg>  stage finished, with the
 #                                               evaluator's breakdown counters
 # A deadline kill leaves the in-flight stage as an unmatched "@" record.
 #######################################
 _PMP_STAGE_TIMING_FILE="${_PMP_STAGE_TIMING_FILE:-}"
-_PMP_STAGE_COUNTERS="mergeability_s ruleset_s branch_protection_s trust_gate_s"
+_PMP_STAGE_COUNTERS="mergeability_s ruleset_s required_checks_s trust_gate_s"
 
 # Truncate (creating on first use) the stage file before a PR is evaluated.
 # Args: $1=timing prefix (empty disables attribution)
@@ -256,7 +256,7 @@ _pmp_log_repo_timing_summary() {
 	local list_s="${3:-0}"
 	local mergeability_s="${4:-0}"
 	local ruleset_s="${5:-0}"
-	local branch_protection_s="${6:-0}"
+	local required_checks_s="${6:-0}"
 	local stuck_detector_s="${7:-0}"
 	local merged="${8:-0}"
 	local closed="${9:-0}"
@@ -265,8 +265,10 @@ _pmp_log_repo_timing_summary() {
 	local list_state="${12:-complete}"
 	# GH#33307: enrichment_s + pr_s (+ list_s + stuck_detector_s) explain
 	# total_s; other_s is the remaining overhead (cache setup, sorting,
-	# duplicate consolidation, cursor I/O). mergeability/ruleset/branch
-	# protection remain a breakdown inside pr_s.
+	# duplicate consolidation, cursor I/O). mergeability/ruleset/required
+	# checks remain a breakdown inside pr_s. GH#40794: required_checks_s
+	# (formerly branch_protection_s) times the whole required-checks stage,
+	# including terminal-failure classification, CI-drift rebase and repair routing.
 	local enrichment_s="${13:-0}"
 	local pr_s="${14:-0}"
 	local slowest_pr="${15:-}"
@@ -289,6 +291,6 @@ _pmp_log_repo_timing_summary() {
 	[[ -n "$slowest_pr" ]] || slowest_pr="none"
 	[[ "$slowest_stages" =~ ^[a-z_:0-9,+]+$ ]] || slowest_stages="none"
 
-	echo "[pulse-wrapper] deterministic_merge_pass timing: repo=${repo_slug} total_s=${total_s} list_s=${list_s} list_state=${list_state} mergeability_s=${mergeability_s} ruleset_s=${ruleset_s} branch_protection_s=${branch_protection_s} stuck_detector_s=${stuck_detector_s} merged=${merged} closed=${closed} failed=${failed} prs=${pr_count} enrichment_s=${enrichment_s} pr_s=${pr_s} trust_gate_s=${trust_gate_s} other_s=${other_s} memo_skips=${memo_skips} slowest_pr=${slowest_pr} slowest_stages=${slowest_stages}" >>"$logfile"
+	echo "[pulse-wrapper] deterministic_merge_pass timing: repo=${repo_slug} total_s=${total_s} list_s=${list_s} list_state=${list_state} mergeability_s=${mergeability_s} ruleset_s=${ruleset_s} required_checks_s=${required_checks_s} stuck_detector_s=${stuck_detector_s} merged=${merged} closed=${closed} failed=${failed} prs=${pr_count} enrichment_s=${enrichment_s} pr_s=${pr_s} trust_gate_s=${trust_gate_s} other_s=${other_s} memo_skips=${memo_skips} slowest_pr=${slowest_pr} slowest_stages=${slowest_stages}" >>"$logfile"
 	return 0
 }

@@ -114,7 +114,7 @@ if [[ "$(grep -c 'deterministic_merge_pass timing: repo=' "$LOGFILE")" -ne 2 ]];
 fi
 
 for repo in owner/alpha owner/beta; do
-	if ! grep -qE "deterministic_merge_pass timing: repo=${repo} .*list_s=[0-9]+ list_state=complete .*mergeability_s=[0-9]+ .*ruleset_s=[0-9]+ .*branch_protection_s=[0-9]+ .*stuck_detector_s=[0-9]+" "$LOGFILE"; then
+	if ! grep -qE "deterministic_merge_pass timing: repo=${repo} .*list_s=[0-9]+ list_state=complete .*mergeability_s=[0-9]+ .*ruleset_s=[0-9]+ .*required_checks_s=[0-9]+ .*stuck_detector_s=[0-9]+" "$LOGFILE"; then
     printf 'FAIL: missing structured timing summary for %s\n' "$repo"
     cat "$LOGFILE"
     exit 1
@@ -130,9 +130,10 @@ done
 
 # GH#38259: breakdown counters written inside a background evaluator used to
 # be discarded with its subshell, so production logged mergeability_s=0
-# ruleset_s=0 branch_protection_s=0 trust_gate_s=0 on every pass.
+# ruleset_s=0 branch_protection_s=0 trust_gate_s=0 on every pass. GH#40794
+# renamed branch_protection_s to required_checks_s (it times the whole stage).
 background_counter_regression() {
-  local timing_prefix="bg_" bg_mergeability_s=3 bg_ruleset_s=0 bg_branch_protection_s=0 bg_trust_gate_s=0
+  local timing_prefix="bg_" bg_mergeability_s=3 bg_ruleset_s=0 bg_required_checks_s=0 bg_trust_gate_s=0
   local collected="" rc=0
   local _PMP_STAGE_TIMING_FILE=""
   declare -F _gh_run_bounded_function >/dev/null 2>&1 || return 1
@@ -158,7 +159,7 @@ fi
 # GH#38259: a stage still open when the deadline killed the evaluator is
 # attributed to that stage; nested post-merge actions report inside finalize.
 stage_collect_regression() {
-  local timing_prefix="sc_" sc_mergeability_s=2 sc_ruleset_s=0 sc_branch_protection_s=0 sc_trust_gate_s=0
+  local timing_prefix="sc_" sc_mergeability_s=2 sc_ruleset_s=0 sc_required_checks_s=0 sc_trust_gate_s=0
   local sc_pr_s=0 sc_slowest_pr="" sc_slowest_stages="" collected=""
   local _PMP_STAGE_TIMING_FILE=""
   _pmp_now_epoch() { printf '200'; return 0; }
