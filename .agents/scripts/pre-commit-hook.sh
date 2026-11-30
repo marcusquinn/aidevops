@@ -1696,20 +1696,25 @@ main_pre_commit() {
 	if [[ $total_violations -eq 0 ]]; then
 		print_success "Pre-commit checks passed."
 		return 0
-	else
-		print_error "Quality violations detected ($total_violations total)"
-		echo "" >&2
-		print_info "To fix issues automatically, run:"
-		print_info "  ./.agents/scripts/quality-fix.sh"
-		echo "" >&2
-		print_info "To check current status, run:"
-		print_info "  ./.agents/scripts/linters-local.sh"
-		echo "" >&2
-		print_info "To bypass this check (not recommended), use:"
-		print_info "  git commit --no-verify"
-
-		return 1
 	fi
+	_print_pre_commit_failure "$total_violations"
+	return 1
+}
+
+# Print the violation total and remediation hints for a rejected commit.
+_print_pre_commit_failure() {
+	local total_violations="$1"
+	print_error "Quality violations detected ($total_violations total)"
+	echo "" >&2
+	print_info "To fix issues automatically, run:"
+	print_info "  ./.agents/scripts/quality-fix.sh"
+	echo "" >&2
+	print_info "To check current status, run:"
+	print_info "  ./.agents/scripts/linters-local.sh"
+	echo "" >&2
+	print_info "To bypass this check (not recommended), use:"
+	print_info "  git commit --no-verify"
+	return 0
 }
 
 _coderabbit_cli_review_timeout() {
