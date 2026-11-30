@@ -78,12 +78,21 @@ section() {
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 SCRIPTS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)" || exit 1
+# shellcheck source=./lib/test-helpers.sh
+source "${SCRIPT_DIR}/lib/test-helpers.sh"
 HELPER="${SCRIPTS_DIR}/issue-sync-helper.sh"
 VERSION_MGMT_RELEASE="${SCRIPTS_DIR}/version-manager-release.sh"
 CLAIM_HELPER="${SCRIPTS_DIR}/claim-task-id.sh"
 HEADLESS_INVOKE="${SCRIPTS_DIR}/headless-runtime-invoke.sh"
 HEADLESS_WORKER="${SCRIPTS_DIR}/headless-runtime-worker-invocation.sh"
 WORKTREE_HELPER="${SCRIPTS_DIR}/worktree-helper.sh"
+
+# GH#40817: the routing bypass moved into a claim-task-id sub-library, so audit
+# the monolith plus every split companion instead of one hard-coded path.
+CLAIM_SOURCES=()
+while IFS= read -r _claim_source; do
+	[[ -n "$_claim_source" ]] && CLAIM_SOURCES+=("$_claim_source")
+done < <(_test_claim_task_id_sources "$SCRIPTS_DIR")
 
 for f in "$HELPER" "$CLAIM_HELPER"; do
 	if [[ ! -f "$f" ]]; then
@@ -333,21 +342,21 @@ fi
 # ============================================================
 section "6. SKIP_FRAMEWORK_ROUTING_CHECK bypass log (claim-task-id.sh)"
 
-if [[ ! -f "$CLAIM_HELPER" ]]; then
+if [[ ${#CLAIM_SOURCES[@]} -eq 0 ]]; then
 	printf '  SKIP: %s not found\n' "$CLAIM_HELPER"
 else
 	# Structural assertion: log_info call present at bypass site
-	if grep -qF "SKIP_FRAMEWORK_ROUTING_CHECK=true" "$CLAIM_HELPER" && \
-	   grep -qF "suppressing framework routing warning" "$CLAIM_HELPER"; then
+	if grep -qF "SKIP_FRAMEWORK_ROUTING_CHECK=true" "${CLAIM_SOURCES[@]}" && \
+	   grep -qF "suppressing framework routing warning" "${CLAIM_SOURCES[@]}"; then
 		pass "SKIP_FRAMEWORK_ROUTING_CHECK bypass site has log_info (structural assertion)"
 	else
 		fail "SKIP_FRAMEWORK_ROUTING_CHECK bypass site should have log_info" \
-			"grep for 'suppressing framework routing warning' in $CLAIM_HELPER failed"
+			"grep for 'suppressing framework routing warning' in claim-task-id sources failed"
 	fi
 
 	# Structural assertion: the bypass uses log_info (confirmed by grep above)
 	# and the early return is a plain `return 0` after the log call.
-	if grep -A2 "SKIP_FRAMEWORK_ROUTING_CHECK" "$CLAIM_HELPER" | grep -q "return 0"; then
+	if grep -A2 "SKIP_FRAMEWORK_ROUTING_CHECK" "${CLAIM_SOURCES[@]}" | grep -q "return 0"; then
 		pass "SKIP_FRAMEWORK_ROUTING_CHECK=true returns 0 after logging (structural)"
 	else
 		fail "SKIP_FRAMEWORK_ROUTING_CHECK=true: return 0 not found after bypass log"

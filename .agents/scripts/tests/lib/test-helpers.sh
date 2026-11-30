@@ -236,6 +236,42 @@ _test_copy_shared_deps() {
 }
 
 # -----------------------------------------------------------------------------
+# _test_claim_task_id_sources <src_dir>
+# -----------------------------------------------------------------------------
+# Echoes every file that makes up `claim-task-id.sh` (GH#40777 split it into
+# `claim-task-id-<module>.sh` sub-libraries that the monolith sources at file
+# scope). Structural tests that grep a call site or extract a function body must
+# read the whole set, not the monolith alone: a later split otherwise turns the
+# assertion into a vacuous miss (GH#40817).
+#
+# Arguments:
+#   $1 — directory containing claim-task-id.sh (typically `.agents/scripts`)
+#
+# Outputs:
+#   One absolute-or-as-given path per line: the monolith first, then every
+#   `claim-task-id-*.sh` companion in sorted order.
+#
+# Returns:
+#   0 on success, 1 when claim-task-id.sh is missing.
+# -----------------------------------------------------------------------------
+_test_claim_task_id_sources() {
+	local src_dir="$1"
+	local monolith="${src_dir}/claim-task-id.sh"
+
+	if [[ ! -f "$monolith" ]]; then
+		printf 'FAIL: claim-task-id.sh not found at %s\n' "$monolith" >&2
+		return 1
+	fi
+
+	printf '%s\n' "$monolith"
+	local lib
+	for lib in "${src_dir}"/claim-task-id-*.sh; do
+		[[ -f "$lib" ]] && printf '%s\n' "$lib"
+	done
+	return 0
+}
+
+# -----------------------------------------------------------------------------
 # _test_source_shared_deps <dest_dir>
 # -----------------------------------------------------------------------------
 # Convenience: source shared-constants.sh from <dest_dir> with error-checking.

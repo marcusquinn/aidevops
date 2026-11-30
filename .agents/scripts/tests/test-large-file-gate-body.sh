@@ -613,13 +613,21 @@ nongit_out=$(_brief_files_scope_missing_paths "$MISSING_BODY" "${REFRESH_TMP}/no
 assert_eq "missing-scope: non-git repo_path prints nothing and returns 0" "0:" "${nongit_rc}:${nongit_out}"
 
 # claim-task-id.sh: the warning never changes the interactive scope gate's status.
-CLAIM_SCRIPT="${SCRIPT_DIR_TEST}/../claim-task-id.sh"
+# GH#40817: claim-task-id.sh split into sub-libraries (GH#40777). The scope-gate
+# helpers now live in claim-task-id-args.sh, so extract from the whole set.
+# shellcheck source=./lib/test-helpers.sh
+source "${SCRIPT_DIR_TEST}/lib/test-helpers.sh"
 claim_rc=0
 claim_err=$(
 	SCRIPT_DIR="${SCRIPT_DIR_TEST}/.."
 	# shellcheck source=../shared-constants.sh
 	source "${SCRIPT_DIR}/shared-constants.sh"
-	eval "$(sed -n '/^_warn_interactive_scope_missing_paths() {/,/^}/p;/^_validate_interactive_dispatch_scope() {/,/^}/p' "$CLAIM_SCRIPT")"
+	claim_functions=""
+	while IFS= read -r claim_source; do
+		[[ -n "$claim_source" ]] || continue
+		claim_functions+="$(sed -n '/^_warn_interactive_scope_missing_paths() {/,/^}/p;/^_validate_interactive_dispatch_scope() {/,/^}/p' "$claim_source")"$'\n'
+	done < <(_test_claim_task_id_sources "$SCRIPT_DIR")
+	eval "$claim_functions"
 	detect_session_origin() { printf 'interactive\n'; }
 	NO_ISSUE=false DRY_RUN=false TASK_BRIEF_FILE="" TASK_LABELS="auto-dispatch"
 	TASK_DESCRIPTION="$MISSING_BODY" REPO_PATH="$SCOPE_REPO"

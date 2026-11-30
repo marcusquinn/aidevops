@@ -57,15 +57,16 @@ assert_rc() {
 }
 
 assert_grep() {
-	local label="$1" pattern="$2" file="$3"
+	local label="$1" pattern="$2"
+	shift 2
 	TESTS_RUN=$((TESTS_RUN + 1))
-	if grep -qE "$pattern" "$file" 2>/dev/null; then
+	if grep -qE "$pattern" "$@" 2>/dev/null; then
 		echo "${TEST_GREEN}PASS${TEST_NC}: $label"
 	else
 		TESTS_FAILED=$((TESTS_FAILED + 1))
 		echo "${TEST_RED}FAIL${TEST_NC}: $label"
 		echo "  expected pattern: $pattern"
-		echo "  in file:          $file"
+		echo "  in file(s):       $*"
 	fi
 	return 0
 }
@@ -207,6 +208,15 @@ assert_rc "13: unrelated ## headings → no markers" "1" "$?"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPOSE_LIB="$SCRIPT_DIR/issue-sync-lib-compose.sh"
 
+# GH#40817: claim-task-id.sh split into sub-libraries (GH#40777); the second
+# call site lives in claim-task-id-platform.sh, so search the whole set.
+# shellcheck source=./lib/test-helpers.sh
+source "${SCRIPT_DIR}/tests/lib/test-helpers.sh"
+CLAIM_SOURCES=()
+while IFS= read -r _claim_source; do
+	[[ -n "$_claim_source" ]] && CLAIM_SOURCES+=("$_claim_source")
+done < <(_test_claim_task_id_sources "$SCRIPT_DIR")
+
 # Helpers exist in the focused compose sub-library sourced by issue-sync-lib.sh.
 assert_grep \
 	"14: _parent_body_has_phase_markers defined in issue-sync-lib-compose.sh" \
@@ -234,14 +244,14 @@ assert_grep \
 assert_grep \
 	"18: claim-task-id create_github_issue calls _post_parent_task_no_markers_warning" \
 	'_post_parent_task_no_markers_warning "\$_slug_for_warn" "\$issue_num"' \
-	"$SCRIPT_DIR/claim-task-id.sh"
+	"${CLAIM_SOURCES[@]}"
 
 # CRITICAL: neither call site REMOVES the parent-task label (t2211 rule).
 # The warning is advisory-only — removing the label would defeat
 # dispatch-blocking.
 TESTS_RUN=$((TESTS_RUN + 1))
 if grep -qE 'remove-label.*parent-task|--remove-label[[:space:]]*parent-task' \
-	"$SCRIPT_DIR/issue-sync-helper.sh" "$SCRIPT_DIR/claim-task-id.sh" 2>/dev/null; then
+	"$SCRIPT_DIR/issue-sync-helper.sh" "${CLAIM_SOURCES[@]}" 2>/dev/null; then
 	TESTS_FAILED=$((TESTS_FAILED + 1))
 	echo "${TEST_RED}FAIL${TEST_NC}: 19: neither call site removes parent-task label (t2211)"
 	echo "  found a --remove-label parent-task incantation — this would defeat dispatch-blocking"

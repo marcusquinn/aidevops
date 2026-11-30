@@ -12,6 +12,22 @@ aidevops_mkdir_exclusive() {
 	return $?
 }
 
+# True when the invocation asks for recursive creation (`-p`/`--parents`).
+# `-p` is not a mutex, so it may always use the native implementation: a host
+# with uutils mkdir and no Python must still be able to build directories
+# (GH#40817). Arguments after `--` are operands, never flags.
+_aidevops_mkdir_requests_parents() {
+	local arg
+	for arg in "$@"; do
+		case "$arg" in
+		--) return 1 ;;
+		--parents) return 0 ;;
+		-*p*) return 0 ;;
+		esac
+	done
+	return 1
+}
+
 if [[ "$(command mkdir --version 2>/dev/null || true)" == *uutils* ]]; then
 	# Pin the executable: callers can later restrict PATH (for example no-jq
 	# bootstrap paths), but that must not lose the selected exclusive creator.
@@ -29,6 +45,13 @@ if [[ "$(command mkdir --version 2>/dev/null || true)" == *uutils* ]]; then
 		_AIDEVOPS_MKDIR_NATIVE=$(type -P mkdir || true)
 		aidevops_mkdir_exclusive() {
 			if [[ -z "$_AIDEVOPS_MKDIR_PYTHON" ]]; then
+				# GH#40817: -p is not a mutex. Delegate it to the native creator
+				# instead of fail-closing every directory build on a host that has
+				# neither gnumkdir nor python3. Exclusive creates still fail closed.
+				if [[ -n "$_AIDEVOPS_MKDIR_NATIVE" ]] && _aidevops_mkdir_requests_parents "$@"; then
+					"$_AIDEVOPS_MKDIR_NATIVE" "$@"
+					return $?
+				fi
 				printf 'mkdir: exclusive creation requires gnumkdir or python3\n' >&2
 				return 1
 			fi

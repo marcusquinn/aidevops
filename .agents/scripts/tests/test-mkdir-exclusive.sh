@@ -96,4 +96,28 @@ race plain-mkdir-negative-control 1
 	mkdir -- "$TEST_ROOT/--parents"
 	if mkdir -- "$TEST_ROOT/--parents" 2>/dev/null; then exit 1; fi
 )
+(
+	# GH#40817: a host with uutils mkdir and no gnumkdir/python3 can still use
+	# the non-mutex `-p` form; exclusive creation must stay fail-closed.
+	command() {
+		if [[ "$*" == 'mkdir --version' ]]; then
+			printf 'mkdir (uutils coreutils) fixture\n'
+			return 0
+		fi
+		if [[ "$*" == '-v gnumkdir' ]]; then return 1; fi
+		builtin command "$@"
+		return $?
+	}
+	nopy_bin="$TEST_ROOT/no-python-bin"
+	mkdir -p "$nopy_bin"
+	ln -s "$(builtin command -v mkdir)" "$nopy_bin/mkdir"
+	PATH="$nopy_bin"
+	# shellcheck source=../mkdir-exclusive.sh
+	source "$TEST_SCRIPT_DIR/../mkdir-exclusive.sh"
+	[[ "$(type -t mkdir)" == function ]]
+	mkdir -p "$TEST_ROOT/no-python/parents/child"
+	[[ -d "$TEST_ROOT/no-python/parents/child" ]]
+	if mkdir "$TEST_ROOT/no-python/exclusive" 2>/dev/null; then exit 1; fi
+	[[ ! -e "$TEST_ROOT/no-python/exclusive" ]]
+)
 printf 'PASS: mkdir compatibility and concurrent exclusivity\n'
