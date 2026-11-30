@@ -185,7 +185,7 @@ else
 		"expected rc=0, got rc=${lock_rc}"
 fi
 
-if printf '%s' "$log_content" | grep -q "clearing orphan lock"; then
+if [[ "$log_content" == *"clearing orphan lock"* ]]; then
 	pass "orphan cleanup logged (t2953 message present)"
 else
 	fail "orphan cleanup logged (t2953 message present)" \
@@ -262,7 +262,7 @@ else
 fi
 
 log_content=$(cat "$LOGFILE" 2>/dev/null || true)
-if ! printf '%s' "$log_content" | grep -q "clearing orphan lock"; then
+if [[ "$log_content" != *"clearing orphan lock"* ]]; then
 	pass "no premature orphan-cleanup log for young lockdir"
 else
 	fail "no premature orphan-cleanup log for young lockdir" \
@@ -296,7 +296,7 @@ else
 		"expected rc=0, got rc=${lock_rc}"
 fi
 
-if printf '%s' "$log_content" | grep -q "clearing stale lock"; then
+if [[ "$log_content" == *"clearing stale lock"* ]]; then
 	pass "t2421 stale-lock message logged (existing behaviour preserved)"
 else
 	fail "t2421 stale-lock message logged (existing behaviour preserved)" \
@@ -331,7 +331,7 @@ else
 fi
 
 log_content=$(cat "$LOGFILE" 2>/dev/null || true)
-if ! printf '%s' "$log_content" | grep -q "clearing"; then
+if [[ "$log_content" != *"clearing"* ]]; then
 	pass "no stale/orphan cleanup log for live-owner lockdir"
 else
 	fail "no stale/orphan cleanup log for live-owner lockdir" \
