@@ -82,6 +82,34 @@ class RetirementProcesses(unittest.TestCase):
                                  ("ValueError", "proc-observation-unavailable"))
                 self.assertEqual(details["process_observation"], observation)
 
+    def test_macos_unrelated_stat_warning_is_tolerated(self):
+        """GH#40813: a stale foreign mount must not block retirement."""
+        with tempfile.TemporaryDirectory() as raw:
+            tree = Path(raw).resolve()
+            dev = os.stat(tree).st_dev
+
+            def warning(mount, device):
+                return (b"lsof: WARNING: can't stat() smbfs file system " + mount + b"\n"
+                        b"      Output information may be incomplete.\n"
+                        b'      assuming "dev=' + format(device, "x").encode()
+                        + b'" from mount table\n')
+
+            def run(stderr):
+                result = subprocess.CompletedProcess([], 0, self.census(), stderr)
+                with patch.object(legacy_proc_macos.subprocess, "run", return_value=result):
+                    legacy_proc_macos.require_idle_macos(tree)
+
+            run(warning(b"/Volumes/.timemachine/host/share", dev + 1))
+            for stderr in (
+                warning(b"/Volumes/other", dev),
+                warning(os.fsencode(tree.parent), dev + 1),
+                warning(b"/Volumes/other", dev + 1) + b"lsof: WARNING: other\n",
+                b"lsof: WARNING: can't stat() smbfs file system /Volumes/x\n",
+            ):
+                with self.subTest(stderr=stderr):
+                    with self.assertRaises(protected_proc.ProcessCensusUnavailable):
+                        run(stderr)
+
     def test_macos_unavailable_binary_fails_closed(self):
         for error, cause in ((FileNotFoundError, "oserror"),
                              (subprocess.TimeoutExpired(["lsof"], 30), "timeout")):
