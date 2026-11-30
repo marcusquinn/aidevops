@@ -318,14 +318,14 @@ _teardown_sandbox
 # --- Test 14: routine signing failure is audit-only, not issue-runner health ---
 _setup_sandbox
 _h record-outcome no_worker_process owner/repo#1 >/dev/null 2>&1
-for routine in routine-pulse routine-maintenance routine-pulse; do
+for routine in routine-pulse routine-maintenance routine-pulse amd-review-smoke-1; do
 	_h record-outcome worker_signing_unavailable "$routine" >/dev/null 2>&1
 done
 routine_rc=0
 _h is-paused || routine_rc=$?
 counter=$(jq -r '.consecutive_zero_attempts' "$RUNNER_HEALTH_STATE_FILE")
-routine_entries=$(jq '[.last_outcomes[] | select(.issue | startswith("routine-"))] | length' "$RUNNER_HEALTH_STATE_FILE")
-if [[ "$routine_rc" -eq 1 && "$counter" -eq 1 && "$routine_entries" -eq 3 ]]; then
+routine_entries=$(jq '[.last_outcomes[] | select(.signal == "worker_signing_unavailable" and (.issue | contains("#") | not))] | length' "$RUNNER_HEALTH_STATE_FILE")
+if [[ "$routine_rc" -eq 1 && "$counter" -eq 1 && "$routine_entries" -eq 4 ]]; then
 	print_result "routine signing failures are audited without changing issue health" "PASS"
 else
 	print_result "routine signing failures are audited without changing issue health" "FAIL" \
