@@ -130,18 +130,6 @@ _todo_report_failure() {
 	return 0
 }
 
-# Destination for a failing step's own stderr: the log file when one is
-# configured, otherwise the caller's stderr (GH#40791).
-_todo_diagnostic_target() {
-	local log_target="$1"
-	if _todo_log_discarded "$log_target"; then
-		printf '%s\n' "/dev/stderr"
-		return 0
-	fi
-	printf '%s\n' "$log_target"
-	return 0
-}
-
 # good stuff — portable atomic lock using mkdir (works on macOS + Linux).
 # mkdir is atomic on all POSIX systems -- only one process succeeds.
 _todo_acquire_lock() {
@@ -806,9 +794,16 @@ _todo_commit_planning_worktree() {
 	fi
 
 	# The guard names the regressed task IDs on stderr; keep them visible.
-	local diag_target=""
-	diag_target=$(_todo_diagnostic_target "$log_target")
-	if ! _todo_guard_planning_task_regression "$worktree_path" "$changed_files" "$commit_msg" 2>>"$diag_target"; then
+	# Without a log file, inherit fd 2 rather than reopening /dev/stderr: on
+	# Linux that open fails for socket stderr, and the failed redirection would
+	# read as a guard refusal without running the guard (GH#40825).
+	local guard_rc=0
+	if _todo_log_discarded "$log_target"; then
+		_todo_guard_planning_task_regression "$worktree_path" "$changed_files" "$commit_msg" || guard_rc=$?
+	else
+		_todo_guard_planning_task_regression "$worktree_path" "$changed_files" "$commit_msg" 2>>"$log_target" || guard_rc=$?
+	fi
+	if [[ "$guard_rc" -ne 0 ]]; then
 		_todo_report_failure "$log_target" "[todo_commit_push] Planning PR fallback refused: stale snapshot would delete or un-complete unnamed tasks"
 		return 1
 	fi
