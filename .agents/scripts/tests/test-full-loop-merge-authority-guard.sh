@@ -119,6 +119,7 @@ load_functions() {
 	extract_function _commit_and_pr_validate_title
 	extract_function _parse_commit_and_pr_args
 	extract_function _validate_keep_issue_open_request
+	extract_function _issue_authorizes_partial_delivery
 	extract_function _compose_pr_title
 	extract_function _derive_pr_title_prefix
 	extract_readiness_function _full_loop_rbg_override_active

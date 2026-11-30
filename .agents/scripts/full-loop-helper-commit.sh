@@ -223,10 +223,35 @@ _validate_keep_issue_open_request() {
 		return 1
 	fi
 	if [[ "$(detect_session_origin)" != "interactive" ]]; then
+		# Workers need explicit partial-delivery authorization in the trusted brief;
+		# the PR is then opened ready (never a draft checkpoint).
+		if _issue_authorizes_partial_delivery "$issue_number" "${repo:-}"; then
+			create_ready=1
+			return 0
+		fi
 		print_error "--keep-issue-open is interactive-only; worker PRs must resolve their dispatched issue"
 		return 1
 	fi
 	return 0
+}
+
+# Trusted per-task partial-delivery authorization: an OWNER/MEMBER-authored
+# issue body containing the marker. Comments and other authors never add it.
+# Returns 0 authorized, 1 absent/untrusted/lookup failed (fail closed).
+_issue_authorizes_partial_delivery() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local marker='<!-- aidevops:completion-contract:partial-delivery/v1 -->'
+	local issue_json="" verdict=""
+	[[ "$issue_number" =~ ^[1-9][0-9]*$ && "$repo_slug" == */* ]] || return 1
+	issue_json=$(gh api "repos/${repo_slug}/issues/${issue_number}" 2>/dev/null) || return 1
+	#aidevops:trust-boundary GH#40836 -- author association gates the marker.
+	verdict=$(printf '%s' "$issue_json" | jq -r --arg marker "$marker" '
+		if (.author_association? == "OWNER" or .author_association? == "MEMBER")
+			and ((.body? // "") | tostring | contains($marker)) then "yes"
+		else "no" end' 2>/dev/null) || return 1
+	[[ "$verdict" == "yes" ]]
+	return $?
 }
 
 # Resolve the remote default branch for cross-repo commit-and-pr operations.
