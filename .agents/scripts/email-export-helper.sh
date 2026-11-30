@@ -325,7 +325,7 @@ cmd_export() {
 	local case_root
 	if [[ -n "$output_dir" ]]; then
 		case_root="$output_dir"
-		if [[ -d "$case_root" ]] && find "$case_root" -mindepth 1 -print -quit 2>/dev/null | grep -q .; then
+		if [[ -d "$case_root" && -n "$(find "$case_root" -mindepth 1 -print -quit 2>/dev/null)" ]]; then
 			print_error "Output directory must be empty: $case_root"
 			return 1
 		fi
