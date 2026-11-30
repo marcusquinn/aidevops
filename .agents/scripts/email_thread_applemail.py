@@ -42,7 +42,9 @@ def _emlx_rank(path: Path) -> int:
 def index_emlx(version_dir: Path):
     """Map message ROWID to its .emlx path, preferring full over partial."""
     found = {}
-    for path in version_dir.rglob("*.emlx"):
+    for path in sorted(version_dir.rglob("*.emlx")):
+        if "Attachments" in path.relative_to(version_dir).parts:
+            continue
         stem = path.name.split(".", 1)[0]
         if not stem.isdigit():
             continue

@@ -58,15 +58,21 @@ def parse_args():
 
 
 def collect_entries(rows, emlx, out, keep_attachments, version_dir=None):
-    seen, entries = set(), []
+    chosen, order = {}, []
     for r in rows:
         entry = load_entry(r, emlx.get(r["rid"]))
-        if entry["mid"] not in seen:
-            seen.add(entry["mid"])
-            entries.append(entry)
-            if keep_attachments and entry["att_parts"]:
+        mid = entry["mid"]
+        if mid not in chosen:
+            chosen[mid] = entry
+            order.append(mid)
+        elif chosen[mid]["body"] is None and entry["body"] is not None:
+            chosen[mid] = entry
+    entries = [chosen[m] for m in order]
+    if keep_attachments:
+        for entry in entries:
+            if entry["att_parts"]:
                 entry["att_errors"] = save_attachments(
-                    out / "attachments", r["rid"], entry["att_parts"], version_dir
+                    out / "attachments", entry["row"]["rid"], entry["att_parts"], version_dir
                 )
     return entries
 

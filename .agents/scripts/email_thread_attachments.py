@@ -23,7 +23,11 @@ def cached_attachment(version_dir, rid, fn):
 
 def iter_leaf_parts(msg):
     """Yield non-container parts at any depth; attached messages stay whole."""
-    for part in msg.iter_parts() if msg.is_multipart() else ():
+    if not msg.is_multipart():
+        if msg.get_filename() and msg.get_content_disposition() == "attachment":
+            yield msg
+        return
+    for part in msg.iter_parts():
         if part.get_content_type() == "message/rfc822":
             yield part
         elif part.is_multipart():
@@ -48,6 +52,9 @@ def _part_bytes(part):
 
 def _prepare_dest(att_root: Path, rid):
     dest = att_root / str(rid)
+    for p in (dest, *dest.parents):
+        if (p / ".git").exists():
+            raise OSError("attachment destination is inside a git work tree")
     dest.mkdir(parents=True, exist_ok=True)
     if att_root.is_symlink() or dest.is_symlink():
         raise OSError("attachment directory is a symlink")
@@ -64,13 +71,13 @@ def save_attachments(att_root: Path, rid, atts, version_dir=None):
     for idx, (fn, part) in enumerate(atts, 1):
         # idx_ prefix keeps names unique and makes "." / ".." harmless
         safe = re.sub(r"[^A-Za-z0-9._-]+", "_", fn) or "attachment"
-        data = _part_bytes(part)
-        if not data and part.get("X-Apple-Content-Length") is not None:
-            data = cached_attachment(version_dir, rid, fn)
-        if data is None:
-            errors.append(f"{fn} (message {rid}): not cached locally, not exported")
-            continue
         try:
+            data = _part_bytes(part)
+            if not data and part.get("X-Apple-Content-Length") is not None:
+                data = cached_attachment(version_dir, rid, fn)
+            if data is None:
+                errors.append(f"{fn} (message {rid}): not cached locally, not exported")
+                continue
             write_nofollow(dest / f"{idx}_{safe}", data)
         except OSError as exc:
             errors.append(f"{fn} (message {rid}): {exc}")
