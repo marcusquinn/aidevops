@@ -522,6 +522,109 @@ printf '%s\t%s\n' 150 "|402|403|" >"${PULSE_PR_BACKLOG_GUARDRAIL_STATE_DIR}/org-
 assert_eq "active guardrail sorts counted actionable PRs first" "403,401,402" "$(_pmp_sort_prs_by_backlog_priority "$sort_input" org/repo | jq -r 'map(.number) | join(",")')"
 unset PULSE_PR_BACKLOG_GUARDRAIL_STATE_DIR
 
+# GH#40794: the previous pass paused at a terminal-red PR after passing over
+# 602 while its checks ran; 602 has since gone CLEAN at the same head and is
+# promoted behind the red resume item. Evaluating the red PR costs more than
+# the whole-pass budget. The evaluator stub stands in for
+# _pmp_stage_required_checks, which records ci_routed after routing the
+# terminal failure to the live exact-head CI-repair worker. Once memoized, the
+# red resume item is skipped and the CLEAN PR merges in the same pass; a dead
+# repair worker drops the memo so normal relaunch routing runs.
+# shellcheck source=../pulse-merge-feedback.sh
+source "${SCRIPTS_DIR}/pulse-merge-feedback.sh"
+set +e
+export AIDEVOPS_MERGE_VERDICT_DIR="${TMPDIR_TEST}/merge-verdicts"
+export AIDEVOPS_CI_REPAIR_STATE_DIR="${TMPDIR_TEST}/ci-pr-repair"
+MEMO_RED_SIGNATURE=$(printf 'ci\n' | shasum -a 256 | cut -d ' ' -f 1)
+MEMO_LEASE_DIR="${AIDEVOPS_CI_REPAIR_STATE_DIR}/$(_pmp_ci_repair_repo_hash org/memo)-601-sha601"
+pulse_pr_list_get() {
+	printf '%s\n' '[{"number":601,"state":"OPEN","title":"red","isDraft":false,"labels":[],"headRefOid":"sha601","updatedAt":"2026-11-30T00:00:00Z"},{"number":602,"state":"OPEN","title":"clean","isDraft":false,"labels":[],"headRefOid":"sha602","updatedAt":"2026-11-30T00:00:00Z"}]'
+	return 0
+}
+_pmp_enrich_prs_with_mergeability() {
+	local repo_slug="$1"
+	local pr_json="$2"
+	[[ -n "$repo_slug" ]] || return 1
+	printf '%s' "$pr_json" | jq -c 'map(. + {mergeable: "MERGEABLE"})'
+	return 0
+}
+_pmp_enrich_prs_with_rest_check_status() {
+	local repo_slug="$1"
+	local pr_json="$2"
+	[[ -n "$repo_slug" ]] || return 1
+	printf '%s' "$pr_json" | jq -c 'map((if .number == 601 then "FAILURE" else "SUCCESS" end) as $c
+		| . + {statusCheckRollup: [{status: "COMPLETED", conclusion: $c, state: $c}]})'
+	return 0
+}
+_pmp_enrich_prs_with_review_decisions() {
+	local repo_slug="$1"
+	local pr_json="$2"
+	[[ -n "$repo_slug" ]] || return 1
+	printf '%s' "$pr_json" | jq -c 'map(. + {reviewDecision: "APPROVED"})'
+	return 0
+}
+_process_single_ready_pr() {
+	local repo_slug="$1"
+	local pr_obj="$2"
+	local pr_number="" state=""
+	pr_number=$(printf '%s' "$pr_obj" | jq -r '.number // empty') || pr_number=""
+	state=$(_pmp_classify_pr_backlog_state "$pr_obj" "$repo_slug")
+	PROCESSED_PRS="${PROCESSED_PRS}${pr_number}:${state} "
+	if [[ "$state" == "$_PMP_BACKLOG_SMALL_FIX_NEEDED" ]]; then
+		_pmp_record_ci_routed_verdict "$repo_slug" "$pr_number" "sha${pr_number}" "$MEMO_RED_SIGNATURE"
+		FAKE_NOW=$((FAKE_NOW + 40))
+		return 4
+	fi
+	FAKE_NOW=$((FAKE_NOW + 1))
+	return 0
+}
+write_memo_lease() {
+	local pid="$1"
+	local pid_start="$2"
+	mkdir -p "$MEMO_LEASE_DIR"
+	jq -nc --argjson pid "$pid" --arg pid_start "$pid_start" \
+		'{repo: "org/memo", pr: 601, head: "sha601", status: "dispatched", pid: $pid, pid_start: $pid_start}' >"${MEMO_LEASE_DIR}/state.json"
+	return 0
+}
+run_memo_resume_pass() {
+	local pass_rc=0
+	rm -f "$PULSE_MERGE_ENRICHMENT_CACHE_FILE" "$PULSE_MERGE_ENRICHMENT_CURSOR_FILE" "$ENRICH_PHASE_STATE" \
+		"${PULSE_MERGE_PR_CURSOR_FILE}.lane-served" "${PULSE_MERGE_PR_CURSOR_FILE}.lane-refreshed" "${PULSE_MERGE_PR_CURSOR_FILE}.lane-ci-served"
+	_pmp_write_merge_pr_cursor "$PULSE_MERGE_PR_CURSOR_FILE" org/memo 1 602 601
+	: >"$LOGFILE"
+	PROCESSED_PRS=""
+	# Distinct out-variable names: the walk's own locals shadow merged/closed/failed.
+	memo_merged=0 memo_closed=0 memo_failed=0
+	FAKE_NOW=300
+	export PULSE_MERGE_GRACEFUL_BUDGET_SECONDS=30
+	_PMP_MERGE_PASS_DEADLINE_EPOCH=$(_pmp_merge_pass_budget_deadline "$FAKE_NOW")
+	_merge_ready_prs_for_repo "org/memo" memo_merged memo_closed memo_failed pr_count "" || pass_rc=$?
+	MEMO_PASS_RESULT="${pass_rc}|${memo_merged}|${PROCESSED_PRS}"
+	return 0
+}
+memo_live_start=$(_ci_repair_process_start "$$")
+write_memo_lease "$$" "$memo_live_start"
+run_memo_resume_pass
+assert_eq "first pass after routing pays for the red resume item, then pauses before the CLEAN PR" \
+	"5|0|601:small-fix-needed " "$MEMO_PASS_RESULT"
+assert_eq "the CLEAN PR is promoted behind the red resume item" "1" \
+	"$(grep -c 'moved 1 merge-ready PR(s) and 0 CI-repair PR(s) behind resume item index=1 next_pr=601' "$LOGFILE")"
+assert_eq "routing to a live exact-head repair records ci_routed" "ci_routed" \
+	"$(jq -r '.verdict' "${AIDEVOPS_MERGE_VERDICT_DIR}/org/memo/601.json" 2>/dev/null)"
+run_memo_resume_pass
+assert_eq "memoized red resume item is skipped and the CLEAN PR merges in the same pass" \
+	"0|1|602:merge-ready " "$MEMO_PASS_RESULT"
+assert_eq "memo skip is logged" "1" "$(grep -c 'PR #601 unchanged since ci_routed' "$LOGFILE")"
+(exit 0) &
+memo_dead_pid=$!
+wait "$memo_dead_pid"
+write_memo_lease "$memo_dead_pid" "$memo_live_start"
+run_memo_resume_pass
+assert_eq "a dead repair worker drops the memo, so the red PR re-enters routing" \
+	"5|0|601:small-fix-needed " "$MEMO_PASS_RESULT"
+unset AIDEVOPS_MERGE_VERDICT_DIR AIDEVOPS_CI_REPAIR_STATE_DIR
+rm -f "$PULSE_MERGE_PR_CURSOR_FILE"
+
 # A cycle deadline earlier than the merge-pass grace budget pauses the same
 # cursor machinery before the instance lock can be reclaimed.
 # shellcheck source=../pulse-watchdog.sh
