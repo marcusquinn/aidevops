@@ -5,6 +5,12 @@
 # dbus-run-session. Token is a fake placeholder; no network credential is used.
 # Parked research artifact (GH#40806): not maintained, not a CI gate. See README.md.
 set -u
+# Linux container only (README.md): sha256sum, timeout, busctl and /proc below
+# are intentional, so their portability-scanner hits carry ignore comments.
+if [[ "$(uname)" != "Linux" ]]; then
+	printf 'probe.sh runs only inside the Ubuntu container; see README.md\n' >&2
+	exit 2
+fi
 SRC=/src/.agents/scripts
 XDG_RUNTIME_DIR="/tmp/xdg-$(id -u)"
 export XDG_RUNTIME_DIR
@@ -73,6 +79,7 @@ EOF
 if [[ "$(gh auth token 2>/dev/null)" == "$FAKE_TOKEN" ]]; then echo "gh auth token reads the keyring: yes"; else echo "gh auth token reads the keyring: NO"; fi
 
 # Recording gh shim: logs a short hash of the GH_TOKEN each call receives.
+# shell-portability: ignore next (Linux container; covers the sha256sum calls below)
 mkdir -p /tmp/bin
 cat >/tmp/bin/gh <<'EOF'
 #!/usr/bin/env bash
@@ -95,6 +102,7 @@ mon_stop
 section "B. merge routine with the locked collection (guarded)"
 rm -f "$MARKER"
 mon_start
+# shell-portability: ignore next
 out=$(timeout 60 bash "$SRC/pulse-merge-routine.sh" --repo example/repo 2>&1)
 rc=$?
 mon_stop
@@ -105,6 +113,7 @@ printf '%s\n' "$out" | grep -c 'refusing unauthenticated API access' | sed 's/^/
 
 section "B2. second run inside the backoff window"
 mon_start
+# shell-portability: ignore next
 out=$(timeout 60 bash "$SRC/pulse-merge-routine.sh" --repo example/repo 2>&1)
 rc=$?
 mon_stop
@@ -113,6 +122,7 @@ printf 'merge-routine rc=%s WARN lines=%s\n' "$rc" "$(printf '%s\n' "$out" | gre
 section "B3. pulse-wrapper cycle with the locked collection"
 rm -f "$MARKER"
 mon_start
+# shell-portability: ignore next
 timeout 120 bash "$SRC/pulse-wrapper.sh" >/tmp/pulse-wrapper.out 2>&1
 rc=$?
 mon_stop
@@ -138,6 +148,7 @@ for i in 1 2 3 4 5 6 7 8; do bash "$IB" record-cycle idle >/dev/null 2>&1; done
 date +%s >"$HOME/.aidevops/logs/pulse-wrapper-last-run.ts"
 bash "$IB" should-skip "$(date +%s)"
 mon_start
+# shell-portability: ignore next
 PULSE_SCOPE_REPOS=example/repo timeout 120 bash "$SRC/pulse-wrapper.sh" >/tmp/pulse-wrapper-b4.out 2>&1
 rc=$?
 mon_stop
@@ -156,6 +167,7 @@ sleep 600 &
 HOLDER=$!
 printf '%s\n' "$HOLDER" >"$HOME/.aidevops/logs/pulse-wrapper.lockdir/pid"
 mon_start
+# shell-portability: ignore next
 timeout 120 bash "$SRC/pulse-wrapper.sh" >/tmp/pulse-wrapper-b5.out 2>&1
 rc=$?
 mon_stop
