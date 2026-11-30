@@ -27,9 +27,7 @@
 #   - _handle_existing_lock    (acquire helper: live vs stale owner check)
 #   - acquire_instance_lock
 #   - release_instance_lock
-#   - dispatch lock (t19324): pulse_dispatch_lock_split_enabled,
-#     pulse_dispatch_lock_publish_mode, acquire_dispatch_lock,
-#     release_dispatch_lock, pulse_release_dispatch_lock_on_exit,
+#   - dispatch lock (t19324): acquire_dispatch_lock, release_dispatch_lock, pulse_release_dispatch_lock_on_exit,
 #     pulse_dispatch_lock_heartbeat, pulse_dispatch_stage_enter/leave,
 #     pulse_run_with_dispatch_lock
 #   - _pulse_exit_cleanup      (process-lifetime EXIT handler for main())
@@ -423,13 +421,12 @@ release_instance_lock() {
 #######################################
 # Dispatch lock (t19324, GH#40112; parent GH#40108)
 #
-# Split mode is the default (t19418). It gives dispatch rounds their own runner-local
-# mkdir lock beside LOCKDIR. Every dispatch round (cycle stages, cycle-final
-# drain, active-pulse and early-exit recycle fills, worker-exit refill) takes it, so one
-# round runs per runner at a time, while the worker-exit refill no longer
-# waits for the instance lock held through the cycle's maintenance stages.
-# PULSE_DISPATCH_LOCK_SPLIT=0 opts out: callers run exactly as before and this
-# lock is never created.
+# Dispatch rounds have their own runner-local mkdir lock beside LOCKDIR.
+# Every dispatch round (cycle stages, cycle-final drain, active-pulse and
+# early-exit recycle fills, worker-exit refill) takes it, so one round runs
+# per runner at a time, while the worker-exit refill no longer waits for the
+# instance lock held through the cycle's maintenance stages. There is no
+# opt-out since t19420; a leftover LOCKDIR.dispatch-mode file is ignored.
 #
 # Same primitives as the instance lock: mkdir atomicity, PID file plus
 # post-acquire verification (GH#21433), stale-owner reclaim (dead owner, PID
@@ -462,54 +459,6 @@ _pulse_dispatch_lock_resolve_self_pid() {
 
 pulse_dispatch_lockdir() {
 	printf '%s\n' "${PULSE_DISPATCH_LOCKDIR:-${LOCKDIR}.dispatch}"
-	return 0
-}
-
-# Mode published by the latest cycle (see pulse_dispatch_lock_publish_mode).
-_pulse_dispatch_lock_mode_file() {
-	printf '%s\n' "${PULSE_DISPATCH_LOCK_MODE_FILE:-${LOCKDIR}.dispatch-mode}"
-	return 0
-}
-
-#######################################
-# Return 0 when the dispatch lock split is enabled for this process.
-# A cycle reads PULSE_DISPATCH_LOCK_SPLIT. A refill-only run uses it when set,
-# otherwise the mode its latest cycle published: worker-exit observers run as
-# systemd user services on Linux and do not inherit the Pulse environment, and
-# a refill must never skip the instance lock while cycles do not take the
-# dispatch lock. Resolved once per process so a stage entered under one mode
-# is always left under the same mode.
-#######################################
-_PULSE_DISPATCH_LOCK_SPLIT_RESOLVED=""
-
-pulse_dispatch_lock_split_enabled() {
-	local mode="${PULSE_DISPATCH_LOCK_SPLIT:-}"
-	if [[ -z "$_PULSE_DISPATCH_LOCK_SPLIT_RESOLVED" ]]; then
-		if [[ -z "$mode" && "${PULSE_REFILL_ONLY:-0}" == "1" ]]; then
-			read -r mode 2>/dev/null <"$(_pulse_dispatch_lock_mode_file)" || mode=""
-		fi
-		if [[ -z "$mode" && "${PULSE_REFILL_ONLY:-0}" != "1" ]]; then
-			mode=1 # t19418 default; PULSE_DISPATCH_LOCK_SPLIT=0 opts out
-		fi
-		_PULSE_DISPATCH_LOCK_SPLIT_RESOLVED=0
-		[[ "$mode" == "1" ]] && _PULSE_DISPATCH_LOCK_SPLIT_RESOLVED=1
-	fi
-	[[ "$_PULSE_DISPATCH_LOCK_SPLIT_RESOLVED" == "1" ]]
-	return $?
-}
-
-# Publish this cycle's mode for refill-only runs. Call only while holding the
-# instance lock, before the first dispatch stage. Atomic replace.
-pulse_dispatch_lock_publish_mode() {
-	local mode=1 mode_file temporary
-	[[ -n "${LOCKDIR:-}" ]] || return 0
-	[[ "${PULSE_DISPATCH_LOCK_SPLIT:-}" == "0" ]] && mode=0
-	mode_file=$(_pulse_dispatch_lock_mode_file)
-	temporary="${mode_file}.tmp.$$"
-	if printf '%s\n' "$mode" >"$temporary" 2>/dev/null && mv -f "$temporary" "$mode_file" 2>/dev/null; then
-		return 0
-	fi
-	rm -f "$temporary" 2>/dev/null || true
 	return 0
 }
 
@@ -681,14 +630,13 @@ pulse_dispatch_lock_heartbeat() {
 }
 
 #######################################
-# Enter a dispatch stage. Flag off: always 0, nothing taken. Flag on: take
-# the dispatch lock or log the skip and return 1 (another round is already
-# dispatching on this runner). Pair every 0 with pulse_dispatch_stage_leave.
+# Enter a dispatch stage: take the dispatch lock, or log the skip and return
+# 1 (another round is already dispatching on this runner). Pair every 0 with
+# pulse_dispatch_stage_leave.
 # Arguments: $1 - stage label
 #######################################
 pulse_dispatch_stage_enter() {
 	local stage="${1:-dispatch}"
-	pulse_dispatch_lock_split_enabled || return 0
 	acquire_dispatch_lock "$stage" && return 0
 	_pulse_dispatch_lock_log "Dispatch stage ${stage} skipped: dispatch lock held by PID ${_DISPATCH_LOCK_HOLDER_PID:-unknown}, which is already dispatching (t19324)"
 	if declare -F pulse_stats_increment >/dev/null 2>&1; then
@@ -698,14 +646,13 @@ pulse_dispatch_stage_enter() {
 }
 
 pulse_dispatch_stage_leave() {
-	pulse_dispatch_lock_split_enabled || return 0
 	release_dispatch_lock
 	return 0
 }
 
 #######################################
-# Run one dispatch stage under the dispatch lock (flag on) or directly (flag
-# off). A busy lock skips the stage and returns 0.
+# Run one dispatch stage under the dispatch lock. A busy lock skips the stage
+# and returns 0.
 # Arguments: $1 - stage label; $2... - command and arguments
 # Returns: the command's status, or 0 when skipped
 #######################################

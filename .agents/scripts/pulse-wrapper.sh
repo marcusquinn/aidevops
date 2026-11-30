@@ -924,7 +924,7 @@ _pulse_pipeline_dispatch_max() {
 			fi
 		elif _pulse_cycle_budget_admits_dispatch "Dispatch_max"; then
 			# A budget-deferred round is retryable, not a set -e cycle abort.
-			# t19324: PULSE_DISPATCH_LOCK_SPLIT=1 runs it under the dispatch lock.
+			# t19324: the round runs under the dispatch lock.
 			_pulse_run_budget_priority_stage "dispatch_max" \
 				_pulse_pipeline_dispatch_round "cycle_dispatch_max" apply_dispatch_max || true
 		fi
@@ -935,10 +935,9 @@ _pulse_pipeline_dispatch_max() {
 # ---------------------------------------------------------------------------
 # _pulse_pipeline_dispatch_round (t19324, GH#40112)
 #
-# Run one cycle dispatch round under the dispatch lock when
-# PULSE_DISPATCH_LOCK_SPLIT=1 (pulse-instance-lock.sh); a round already
-# dispatching on this runner makes it skip. Flag off, or without the lock
-# module (extracted-function harnesses): run the round directly.
+# Run one cycle dispatch round under the dispatch lock (pulse-instance-lock.sh);
+# a round already dispatching on this runner makes it skip. Without the lock
+# module (extracted-function harnesses only): run the round directly.
 # Args: stage label, then the command and its arguments
 # ---------------------------------------------------------------------------
 _pulse_pipeline_dispatch_round() {
@@ -1065,8 +1064,6 @@ main() {
 		_pulse_run_routines_while_busy "lock-busy"
 		return 0
 	fi
-	# t19324: refill-only runs follow this cycle's dispatch-lock mode.
-	pulse_dispatch_lock_publish_mode || true
 	_dispatch_cleanup_stale_benign_blocks || true
 
 	# GH#22525 read routing, --canary short-circuit, session and dedup gates.
@@ -1765,6 +1762,7 @@ _pulse_drain_cycle_final_refill() {
 	local _pulse_refill_trigger="${PULSE_EVENT_REFILL_TRIGGER_FILE:-${HOME}/.aidevops/cache/pulse-event-refill.trigger}"
 	if [[ ! -f "$_pulse_refill_trigger" ]] || _pulse_cycle_budget_admits_dispatch "Event refill drain (cycle-final)"; then
 		# t19324: a refill holding the dispatch lock keeps the trigger.
+		# t19420 soak: this drain still consumed triggers left by busy refills.
 		_pulse_pipeline_dispatch_round "cycle_final_refill" pulse_event_refill_drain "cycle-final" || true
 	fi
 	return 0
