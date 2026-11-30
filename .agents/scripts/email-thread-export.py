@@ -41,10 +41,14 @@ def inside_git_worktree(path: Path) -> bool:
 
 
 def find_envelope(mail_root: Path) -> Path:
-    candidates = sorted(mail_root.glob("V*/MailData/Envelope Index"), reverse=True)
+    candidates = []
+    for path in mail_root.glob("V*/MailData/Envelope Index"):
+        match = re.fullmatch(r"V(\d+)", path.parent.parent.name)
+        if match:
+            candidates.append((int(match.group(1)), path))
     if not candidates:
         raise SystemExit(f"ERROR: no Envelope Index under {mail_root}")
-    return candidates[0]
+    return max(candidates)[1]
 
 
 def _emlx_rank(path: Path) -> int:
@@ -91,7 +95,7 @@ def build_query(address, subject, conv_id, since):
 
 
 def query_messages(db: Path, address, subject, conv_id, since):
-    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     try:
         sql, params = build_query(address, subject, conv_id, since)
@@ -116,25 +120,62 @@ def fmt_date(ts):
     return dt.datetime.fromtimestamp(ts, dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
-def save_attachments(att_root: Path, rid, atts):
-    dest = att_root / str(rid)
-    dest.mkdir(parents=True, exist_ok=True)
-    for fn, part in atts:
+def glob_escape(name):
+    return re.sub(r"([*?\[\]])", r"[\1]", name)
+
+
+def cached_attachment(version_dir, rid, fn):
+    """Find an attachment Apple Mail stored outside the .emlx (Attachments tree)."""
+    if version_dir is None or Path(fn).name != fn:
+        return None
+    for hit in version_dir.rglob(f"Attachments/{rid}/*/{glob_escape(fn)}"):
+        if hit.is_file():
+            return hit.read_bytes()
+    return None
+
+
+def save_attachments(att_root: Path, rid, atts, version_dir=None):
+    """Write attachments; return a list of error strings for those not exported."""
+    errors = []
+    try:
+        dest = att_root / str(rid)
+        dest.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return [f"{len(atts)} attachment(s) of message {rid}: {exc}"]
+    for idx, (fn, part) in enumerate(atts, 1):
         safe = re.sub(r"[^A-Za-z0-9._-]+", "_", fn) or "attachment"
-        (dest / safe).write_bytes(part.get_payload(decode=True) or b"")
+        data = part.get_payload(decode=True) or b""
+        if not data and part.get("X-Apple-Content-Length") is not None:
+            data = cached_attachment(version_dir, rid, fn)
+            if data is None:
+                errors.append(f"{fn} (message {rid}): not cached locally, not exported")
+                continue
+        try:
+            (dest / f"{idx}_{safe}").write_bytes(data)
+        except OSError as exc:
+            errors.append(f"{fn} (message {rid}): {exc}")
+    return errors
 
 
-def load_entry(row, path, att_root, keep_attachments):
+def load_entry(row, path, att_root, keep_attachments, version_dir=None):
     msg = read_emlx(path) if path else None
     mid = str((msg["Message-ID"] if msg is not None else None) or f"rowid-{row['rid']}").strip()
     text, has_body = message_text(msg) if msg is not None else ("", False)
     atts = []
     if msg is not None:
         atts = [(p.get_filename(), p) for p in msg.iter_attachments() if p.get_filename()]
+    att_errors = []
     if keep_attachments and atts:
-        save_attachments(att_root, row["rid"], atts)
+        att_errors = save_attachments(att_root, row["rid"], atts, version_dir)
     body = strip_quoted(text) if has_body else None
-    return {"row": row, "mid": mid, "path": path, "body": body, "atts": [a[0] for a in atts]}
+    return {
+        "row": row,
+        "mid": mid,
+        "path": path,
+        "body": body,
+        "atts": [a[0] for a in atts],
+        "att_errors": att_errors,
+    }
 
 
 def render_entry(n, e):
@@ -202,10 +243,12 @@ def parse_args():
     return ap.parse_args()
 
 
-def collect_entries(rows, emlx, out, keep_attachments):
+def collect_entries(rows, emlx, out, keep_attachments, version_dir=None):
     seen, entries = set(), []
     for r in rows:
-        entry = load_entry(r, emlx.get(r["rid"]), out / "attachments", keep_attachments)
+        entry = load_entry(
+            r, emlx.get(r["rid"]), out / "attachments", keep_attachments, version_dir
+        )
         if entry["mid"] not in seen:
             seen.add(entry["mid"])
             entries.append(entry)
@@ -230,12 +273,16 @@ def main() -> int:
 
     out.mkdir(parents=True, exist_ok=True)
     os.chmod(out, 0o700)
-    entries = collect_entries(rows, index_emlx(db.parent.parent), out, args.attachments)
+    version_dir = db.parent.parent
+    entries = collect_entries(rows, index_emlx(version_dir), out, args.attachments, version_dir)
     (out / "thread.md").write_text(render_thread(entries, args.address), encoding="utf-8")
     (out / "manifest.md").write_text(render_manifest(entries), encoding="utf-8")
     headers_only = sum(1 for e in entries if e["body"] is None)
     print(f"Exported {len(entries)} messages ({headers_only} headers only) to {out}")
-    return 0
+    failures = [err for e in entries for err in e["att_errors"]]
+    for err in failures:
+        print(f"WARNING: attachment not exported: {err}", file=sys.stderr)
+    return 5 if failures else 0
 
 
 if __name__ == "__main__":

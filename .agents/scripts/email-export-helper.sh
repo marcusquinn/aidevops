@@ -471,6 +471,13 @@ cmd_thread() {
 		return 1
 	fi
 
+	# Normalize ~ so python and pandoc see the same path
+	local tilde='~'
+	case "$out_dir" in
+	"$tilde") out_dir="$HOME" ;;
+	"$tilde"/*) out_dir="${HOME}/${out_dir#"$tilde"/}" ;;
+	esac
+
 	local -a py_args=(--out "$out_dir")
 	[[ -n "$address" ]] && py_args+=(--address "$address")
 	[[ -n "$subject" ]] && py_args+=(--subject "$subject")
