@@ -78,8 +78,101 @@ _launchd_is_loaded() {
 	# under set -o pipefail (t1265)
 	local output
 	output=$(launchctl list 2>/dev/null) || true
-	echo "$output" | grep -qF "$LAUNCHD_LABEL"
+	[[ "$output" == *"$LAUNCHD_LABEL"* ]]
 	return $?
+}
+
+#######################################
+# Check if the user crontab holds the auto-update marker
+# Returns: 0 if present, 1 otherwise
+#######################################
+_crontab_has_marker() {
+	local crontab_text=""
+	crontab_text=$(crontab -l 2>/dev/null) || crontab_text=""
+	[[ "$crontab_text" == *"$CRON_MARKER"* ]]
+	return $?
+}
+
+#######################################
+# Query whether the auto-update LaunchAgent job has a running process
+# Returns: 0 running (PID present), 1 loaded and idle, 2 query failed
+#######################################
+_launchd_is_running() {
+	local output=""
+	output=$(launchctl list "$LAUNCHD_LABEL" 2>/dev/null) || return 2
+	[[ "$output" =~ \"PID\"[[:space:]]*= ]] && return 0
+	return 1
+}
+
+#######################################
+# Replace the loaded plist with a validated staged copy and reload it,
+# restoring and reloading the previous plist if the new one fails to load.
+# Arguments:
+#   $1 - staged plist path (already validated)
+#   $2 - backup path holding the previous plist
+# Returns: 0 on success, 1 on failure (previous job restored when possible)
+#######################################
+_launchd_swap_plist() {
+	local staged="$1"
+	local backup="$2"
+	launchctl unload "$LAUNCHD_PLIST" 2>/dev/null || true
+	if cp "$staged" "$LAUNCHD_PLIST" && launchctl load -w "$LAUNCHD_PLIST" 2>/dev/null; then
+		return 0
+	fi
+	print_error "Failed to reload LaunchAgent with refreshed config: $LAUNCHD_LABEL"
+	if cp "$backup" "$LAUNCHD_PLIST" && launchctl load -w "$LAUNCHD_PLIST" 2>/dev/null; then
+		print_info "Restored previous LaunchAgent config ($LAUNCHD_LABEL)"
+	else
+		print_error "Rollback failed: previous LaunchAgent not reloaded; run: aidevops auto-update enable"
+	fi
+	return 1
+}
+
+#######################################
+# Handle an already-loaded LaunchAgent: no-op when identical, defer while
+# running or when the job state is unknown, otherwise rewrite and reload so
+# service-PATH fixes reach existing installs (GH#40815)
+# Arguments:
+#   $1 - desired plist content
+# Returns: 0 on success/deferred, 1 on reload failure
+#######################################
+_launchd_refresh_loaded() {
+	local new_content="$1"
+	local existing_content="" run_rc=0
+	existing_content=$(cat "$LAUNCHD_PLIST" 2>/dev/null) || existing_content=""
+	if [[ "$existing_content" == "$new_content" ]]; then
+		print_info "Auto-update LaunchAgent already installed with identical config ($LAUNCHD_LABEL)"
+		update_state "enable" "$(get_local_version)" "enabled"
+		return 0
+	fi
+	_launchd_is_running || run_rc=$?
+	if [[ "$run_rc" -ne 1 ]]; then
+		local why="state unknown"
+		[[ "$run_rc" -ne 0 ]] || why="running"
+		print_info "Auto-update LaunchAgent ${why} ($LAUNCHD_LABEL); config refresh deferred"
+		update_state "enable" "$(get_local_version)" "enabled"
+		return 0
+	fi
+	local staged="" backup="" rc=0
+	staged=$(mktemp) || return 1
+	backup=$(mktemp) || {
+		rm -f "$staged"
+		return 1
+	}
+	printf '%s\n' "$new_content" >"$staged"
+	if ! cp "$LAUNCHD_PLIST" "$backup"; then
+		rc=1
+	elif command -v plutil >/dev/null 2>&1 && ! plutil -lint -s "$staged" >/dev/null 2>&1; then
+		print_error "Refreshed LaunchAgent plist failed validation; keeping current job ($LAUNCHD_LABEL)"
+		rc=1
+	elif _launchd_swap_plist "$staged" "$backup"; then
+		print_info "Auto-update LaunchAgent config refreshed ($LAUNCHD_LABEL)"
+		update_state "enable" "$(get_local_version)" "enabled"
+	else
+		rc=1
+	fi
+	rm -f "$staged" "$backup"
+	return "$rc"
 }
 
 #######################################
@@ -142,7 +235,7 @@ _migrate_cron_to_launchd() {
 	local interval_seconds="$2"
 
 	# Check if cron entry exists
-	if ! crontab -l 2>/dev/null | grep -qF "$CRON_MARKER"; then
+	if ! _crontab_has_marker; then
 		return 0
 	fi
 
@@ -192,7 +285,9 @@ _cmd_enable_launchd() {
 	# Migrate from old label if present (t1260)
 	local old_label="com.aidevops.auto-update"
 	local old_plist="${LAUNCHD_DIR}/${old_label}.plist"
-	if launchctl list 2>/dev/null | grep -qF "$old_label"; then
+	local launchctl_listing=""
+	launchctl_listing=$(launchctl list 2>/dev/null) || launchctl_listing=""
+	if [[ "$launchctl_listing" == *"$old_label"* ]]; then
 		launchctl unload -w "$old_plist" 2>/dev/null || true
 		log_info "Unloaded old LaunchAgent: $old_label"
 	fi
@@ -217,17 +312,8 @@ _cmd_enable_launchd() {
 
 	# Skip if already loaded with identical config (avoids macOS notification)
 	if _launchd_is_loaded && [[ -f "$LAUNCHD_PLIST" ]]; then
-		local existing_content
-		existing_content=$(cat "$LAUNCHD_PLIST" 2>/dev/null) || existing_content=""
-		if [[ "$existing_content" == "$new_content" ]]; then
-			print_info "Auto-update LaunchAgent already installed with identical config ($LAUNCHD_LABEL)"
-			update_state "enable" "$(get_local_version)" "enabled"
-			return 0
-		fi
-		# Loaded but config differs — don't overwrite while running
-		print_info "Auto-update LaunchAgent already loaded ($LAUNCHD_LABEL)"
-		update_state "enable" "$(get_local_version)" "enabled"
-		return 0
+		_launchd_refresh_loaded "$new_content"
+		return $?
 	fi
 
 	echo "$new_content" >"$LAUNCHD_PLIST"
@@ -406,7 +492,7 @@ _cmd_disable_systemd() {
 	systemctl --user daemon-reload 2>/dev/null || true
 
 	# Also remove any lingering cron entry
-	if crontab -l 2>/dev/null | grep -qF "$CRON_MARKER"; then
+	if _crontab_has_marker; then
 		local temp_cron
 		temp_cron=$(mktemp)
 		crontab -l 2>/dev/null | grep -vF "$CRON_MARKER" >"$temp_cron" || true
@@ -493,19 +579,21 @@ cmd_enable() {
 		esac
 	done
 
-	# Idempotent fast-path: if the daemon is already loaded (regardless of
-	# state-file freshness), this is a no-op. setup.sh calls this on every
-	# release so the daemon self-heals — but the existing user state must
-	# survive (custom intervals, env vars). "Loaded but stalled" is also a
-	# no-op here; the caller follows up with `health-check` to surface it.
+	# Idempotent fast-path: setup.sh calls this on every release so the
+	# daemon self-heals, and the existing user state must survive (interval
+	# and env overrides are regenerated from config). A loaded cron entry is
+	# a no-op; loaded systemd units and LaunchAgents are refreshed only when
+	# the generated definition differs, so service-PATH fixes reach existing
+	# installs (GH#40815). "Loaded but stalled" is surfaced by `health-check`.
 	local loaded=0 backend
 	if [[ "$idempotent" -eq 1 ]] && _daemon_is_loaded; then
 		backend="$(_get_scheduler_backend)"
-		if [[ "$backend" != "systemd" ]]; then
+		if [[ "$backend" == "systemd" ]]; then
+			loaded=1
+		elif [[ "$backend" != "launchd" ]]; then
 			log_info "auto-update daemon already loaded (idempotent enable — no-op)"
 			return 0
 		fi
-		loaded=1
 	fi
 
 	# Read from JSONC config (handles env var > user config > defaults priority)
@@ -569,7 +657,7 @@ cmd_disable() {
 		fi
 
 		# Also remove any lingering cron entry (migration cleanup)
-		if crontab -l 2>/dev/null | grep -qF "$CRON_MARKER"; then
+		if _crontab_has_marker; then
 			local temp_cron
 			temp_cron=$(mktemp)
 			crontab -l 2>/dev/null | grep -vF "$CRON_MARKER" >"$temp_cron" || true
@@ -597,7 +685,7 @@ cmd_disable() {
 	trap 'rm -f "${temp_cron:-}"' RETURN
 
 	local had_entry=false
-	if crontab -l 2>/dev/null | grep -q "$CRON_MARKER"; then
+	if _crontab_has_marker; then
 		had_entry=true
 	fi
 
@@ -670,8 +758,6 @@ _daemon_is_loaded() {
 	fi
 
 	# cron fallback (Linux without systemctl)
-	local crontab_output
-	crontab_output=$(crontab -l 2>/dev/null) || true
-	echo "$crontab_output" | grep -qF "$CRON_MARKER"
+	_crontab_has_marker
 	return $?
 }
