@@ -38,46 +38,30 @@ def _stderr_class(stderr: bytes) -> str:
                  if any(term in text for term in terms)), "other")
 
 
-_STAT_WARNING = re.compile(rb"lsof: WARNING: can't stat\(\) \S+ file system (/.*)")
-_STAT_NOTE = b"Output information may be incomplete."
-_STAT_DEV = re.compile(rb'assuming "dev=([0-9a-fA-F]+)" from mount table')
+_STAT_BLOCK = re.compile(
+    rb"lsof: WARNING: can't stat\(\) \S+ file system (/[^\n]*)\n"
+    rb"[ \t]*Output information may be incomplete\.\n"
+    rb'[ \t]*assuming "dev=([0-9a-fA-F]+)" from mount table\n')
+
+
+def _unrelated(path: Path, device: int, block: tuple[bytes, bytes]) -> bool:
+    mount = Path(os.fsdecode(block[0]))
+    return mount != path and mount not in path.parents and int(block[1], 16) != device
 
 
 def _only_unrelated_stat_warnings(path: Path, stderr: bytes) -> bool:
-    """True when every stderr line is a stat warning for a mount unrelated to ``path``.
+    """True when stderr is only stat warnings for mounts unrelated to ``path``.
 
-    A mount is unrelated when it is not an ancestor of the candidate and its
-    ``dev=`` differs from the candidate's device. Anything else (other
-    warnings, missing dev, unreadable candidate) stays fail-closed (GH#40813).
+    Unrelated: not an ancestor of the candidate and a different ``dev=``.
+    Anything else stays fail-closed (GH#40813).
     """
     try:
-        candidate_dev = os.stat(path).st_dev
+        device = os.stat(path).st_dev
     except OSError:
         return False
-    mount = None
-    warnings = 0
-    for raw in stderr.splitlines():
-        line = raw.strip()
-        if not line:
-            continue
-        named = _STAT_WARNING.fullmatch(line)
-        device = _STAT_DEV.fullmatch(line)
-        if named:
-            if mount is not None:
-                return False  # previous warning lacked a dev= line
-            mount = Path(os.fsdecode(named.group(1)))
-            if mount == path or mount in path.parents:
-                return False
-        elif line == _STAT_NOTE and mount is not None:
-            continue
-        elif device and mount is not None:
-            if int(device.group(1), 16) == candidate_dev:
-                return False
-            mount = None
-            warnings += 1
-        else:
-            return False
-    return mount is None and warnings > 0
+    blocks = _STAT_BLOCK.findall(stderr)
+    leftover = _STAT_BLOCK.sub(b"", stderr)
+    return bool(blocks) and not leftover.strip() and all(_unrelated(path, device, b) for b in blocks)
 
 
 def require_idle_macos(path: Path) -> None:
