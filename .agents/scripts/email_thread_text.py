@@ -129,12 +129,16 @@ def read_emlx(path: Path):
 
 def message_text(msg):
     """Return (text, has_body)."""
+    found_empty = False
     for pref, conv in (("plain", str), ("html", html_to_text)):
         part = msg.get_body(preferencelist=(pref,))
         if part is None:
             continue
         try:
-            return conv(part.get_content()), True
+            text = conv(part.get_content())
         except (LookupError, ValueError, KeyError):
             continue
-    return "", False
+        if text.strip():
+            return text, True
+        found_empty = True
+    return "", found_empty

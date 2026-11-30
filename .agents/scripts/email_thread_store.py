@@ -4,6 +4,7 @@
 
 import datetime as dt
 import hashlib
+import os
 import re
 import sqlite3
 from pathlib import Path
@@ -69,8 +70,9 @@ def build_query(address, subject, conv_id, since):
         sql += " AND " + ADDRESS_SQL
         params += [address, address]
     if subject:
-        sql += " AND lower(s.subject) LIKE ?"
-        params.append(f"%{subject.lower()}%")
+        sql += " AND lower(s.subject) LIKE ? ESCAPE '\\'"
+        esc = subject.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        params.append(f"%{esc}%")
     if since:
         start = dt.datetime.strptime(since, "%Y-%m-%d").replace(tzinfo=dt.timezone.utc)
         sql += " AND COALESCE(m.date_sent, m.date_received) >= ?"
@@ -118,18 +120,43 @@ def save_attachments(att_root: Path, rid, atts, version_dir=None):
     try:
         dest = att_root / str(rid)
         dest.mkdir(parents=True, exist_ok=True)
+        if att_root.is_symlink() or dest.is_symlink():
+            raise OSError("attachment directory is a symlink")
     except OSError as exc:
         return [f"{len(atts)} attachment(s) of message {rid}: {exc}"]
     for idx, (fn, part) in enumerate(atts, 1):
+        # idx_ prefix keeps names unique and makes "." / ".." harmless
         safe = re.sub(r"[^A-Za-z0-9._-]+", "_", fn) or "attachment"
-        data = part.get_payload(decode=True) or b""
+        if part.get_content_type() == "message/rfc822":
+            inner = part.get_payload(0) if part.is_multipart() else None
+            data = inner.as_bytes() if inner is not None else b""
+        else:
+            data = part.get_payload(decode=True) or b""
         if not data and part.get("X-Apple-Content-Length") is not None:
             data = cached_attachment(version_dir, rid, fn)
             if data is None:
                 errors.append(f"{fn} (message {rid}): not cached locally, not exported")
                 continue
         try:
-            (dest / f"{idx}_{safe}").write_bytes(data)
+            write_nofollow(dest / f"{idx}_{safe}", data)
         except OSError as exc:
             errors.append(f"{fn} (message {rid}): {exc}")
     return errors
+
+
+def iter_leaf_parts(msg):
+    """Yield non-container parts at any depth; attached messages stay whole."""
+    for part in msg.iter_parts() if msg.is_multipart() else ():
+        if part.get_content_type() == "message/rfc822":
+            yield part
+        elif part.is_multipart():
+            yield from iter_leaf_parts(part)
+        else:
+            yield part
+
+
+def write_nofollow(path: Path, data: bytes):
+    """Create/truncate a regular file without following a symlink at path."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)

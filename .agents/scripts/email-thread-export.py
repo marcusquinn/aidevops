@@ -16,7 +16,14 @@ import sys
 from pathlib import Path
 
 from email_thread_render import render_manifest, render_thread
-from email_thread_store import find_envelope, index_emlx, query_messages, save_attachments
+from email_thread_store import (
+    find_envelope,
+    index_emlx,
+    iter_leaf_parts,
+    query_messages,
+    save_attachments,
+    write_nofollow,
+)
 from email_thread_text import message_text, read_emlx, strip_quoted
 
 
@@ -25,16 +32,13 @@ def inside_git_worktree(path: Path) -> bool:
     return any((p / ".git").exists() for p in (path, *path.parents))
 
 
-def load_entry(row, path, att_root, keep_attachments, version_dir=None):
+def load_entry(row, path):
     msg = read_emlx(path) if path else None
     mid = str((msg["Message-ID"] if msg is not None else None) or f"rowid-{row['rid']}").strip()
     text, has_body = message_text(msg) if msg is not None else ("", False)
     atts = []
     if msg is not None:
-        atts = [(p.get_filename(), p) for p in msg.iter_attachments() if p.get_filename()]
-    att_errors = []
-    if keep_attachments and atts:
-        att_errors = save_attachments(att_root, row["rid"], atts, version_dir)
+        atts = [(p.get_filename(), p) for p in iter_leaf_parts(msg) if p.get_filename()]
     body = strip_quoted(text) if has_body else None
     return {
         "row": row,
@@ -42,7 +46,8 @@ def load_entry(row, path, att_root, keep_attachments, version_dir=None):
         "path": path,
         "body": body,
         "atts": [a[0] for a in atts],
-        "att_errors": att_errors,
+        "att_parts": atts,
+        "att_errors": [],
     }
 
 
@@ -61,12 +66,14 @@ def parse_args():
 def collect_entries(rows, emlx, out, keep_attachments, version_dir=None):
     seen, entries = set(), []
     for r in rows:
-        entry = load_entry(
-            r, emlx.get(r["rid"]), out / "attachments", keep_attachments, version_dir
-        )
+        entry = load_entry(r, emlx.get(r["rid"]))
         if entry["mid"] not in seen:
             seen.add(entry["mid"])
             entries.append(entry)
+            if keep_attachments and entry["att_parts"]:
+                entry["att_errors"] = save_attachments(
+                    out / "attachments", r["rid"], entry["att_parts"], version_dir
+                )
     return entries
 
 
@@ -90,8 +97,12 @@ def main() -> int:
     os.chmod(out, 0o700)
     version_dir = db.parent.parent
     entries = collect_entries(rows, index_emlx(version_dir), out, args.attachments, version_dir)
-    (out / "thread.md").write_text(render_thread(entries, args.address), encoding="utf-8")
-    (out / "manifest.md").write_text(render_manifest(entries), encoding="utf-8")
+    try:
+        write_nofollow(out / "thread.md", render_thread(entries, args.address).encode("utf-8"))
+        write_nofollow(out / "manifest.md", render_manifest(entries).encode("utf-8"))
+    except OSError as exc:
+        print(f"ERROR: cannot write output (symlink or permissions): {exc}", file=sys.stderr)
+        return 6
     headers_only = sum(1 for e in entries if e["body"] is None)
     print(f"Exported {len(entries)} messages ({headers_only} headers only) to {out}")
     failures = [err for e in entries for err in e["att_errors"]]
