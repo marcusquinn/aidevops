@@ -1030,7 +1030,7 @@ _status_print_os_and_config() {
 	echo "--- Launchd ---"
 	echo ""
 	if [[ -f "${PLIST_PATH}" ]]; then
-		if launchctl list 2>/dev/null | grep -q "${LAUNCHD_LABEL}"; then
+		if grep -q "${LAUNCHD_LABEL}" <<<"$(launchctl list 2>/dev/null)"; then
 			echo "  Status: installed and loaded"
 		else
 			echo "  Status: installed but NOT loaded"
