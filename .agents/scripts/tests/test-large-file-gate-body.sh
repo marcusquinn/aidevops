@@ -612,8 +612,10 @@ nongit_rc=0
 nongit_out=$(_brief_files_scope_missing_paths "$MISSING_BODY" "${REFRESH_TMP}/not-a-repo") || nongit_rc=$?
 assert_eq "missing-scope: non-git repo_path prints nothing and returns 0" "0:" "${nongit_rc}:${nongit_out}"
 
-# claim-task-id.sh: the warning never changes the interactive scope gate's status.
-CLAIM_SCRIPT="${SCRIPT_DIR_TEST}/../claim-task-id.sh"
+# claim-task-id-args.sh: the warning never changes the interactive scope gate's
+# status. GH#40777 split claim-task-id.sh into modules; these functions live in
+# the args module, sourced by the entrypoint.
+CLAIM_SCRIPT="${SCRIPT_DIR_TEST}/../claim-task-id-args.sh"
 claim_rc=0
 claim_err=$(
 	SCRIPT_DIR="${SCRIPT_DIR_TEST}/.."
