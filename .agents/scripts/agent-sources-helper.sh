@@ -26,14 +26,22 @@ AGENTS_DIR="${AIDEVOPS_AGENTS_DIR:-${HOME}/.aidevops/agents}"
 if [[ "${AGENTS_DIR}" != /* ]]; then
 	AGENTS_DIR="${PWD}/${AGENTS_DIR}"
 fi
+# Source registration and sync are mutable reconciliation, not pinned runtime
+# reads. Never store their registry or command targets in an immutable bundle.
+# Keep unrelated explicit roots isolated for tests and custom installations.
+case "${AGENTS_DIR}" in
+"${HOME}/.aidevops/runtime-bundles/"*/agents)
+	AGENTS_DIR="${HOME}/.aidevops/agents"
+	;;
+esac
 CUSTOM_DIR="${AGENTS_DIR}/custom"
 LEGACY_CONFIG_FILE="${AGENTS_DIR}/configs/agent-sources.json"
 # Registration must survive framework deploys, which overwrite ${AGENTS_DIR}.
 # Persist under ~/.config/aidevops/ (like repos.json). An explicit
-# AIDEVOPS_AGENTS_DIR override (tests, sandboxes) keeps the legacy location.
+# nonstandard agents root (tests, sandboxes) keeps the legacy location.
 if [[ -n "${AIDEVOPS_AGENT_SOURCES_CONFIG:-}" ]]; then
 	CONFIG_FILE="${AIDEVOPS_AGENT_SOURCES_CONFIG}"
-elif [[ -n "${AIDEVOPS_AGENTS_DIR:-}" ]]; then
+elif [[ "${AGENTS_DIR}" != "${HOME}/.aidevops/agents" ]]; then
 	CONFIG_FILE="${LEGACY_CONFIG_FILE}"
 else
 	CONFIG_FILE="${HOME}/.config/aidevops/agent-sources.json"
