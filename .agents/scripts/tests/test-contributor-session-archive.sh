@@ -783,18 +783,16 @@ create_v2_session_db() {
 	return 0
 }
 
-test_opencode_v2_sessions_are_read_from_session_v2() {
-	local test_name="OpenCode 2 session_v2/session_message rows count as interactive time"
-	setup
-	# shellcheck source=../contributor-activity-helper-session.sh
-	source "$SOURCE_SESSION_LIB"
-	local active_db="${TEST_DIR}/home/.local/share/opencode/opencode.db"
-	local empty_db="${TEST_DIR}/home/.aidevops/.agent-workspace/work/opencode-interactive/project-test/opencode/opencode.db"
-	create_v2_session_db "$active_db"
-	: >"$empty_db"
-	local now_ms result=0
-	now_ms=$(python3 -c 'import time; print(int(time.time() * 1000))')
-	PYTHONPATH="${SCRIPT_DIR}/.." python3 - "$active_db" "$TEST_DIR/repo" "$now_ms" "${TEST_DIR}/mixed.db" <<'PY' || result=1
+# OpenCode 1.19 runs the V2 migrations too, so its database holds empty V2
+# tables beside the V1 rows it writes, and a session migrated into session_v2
+# keeps its V1 rows. Copies a populated V2 database, adds V1 rows, and checks
+# that every collection path reads both generations; the later copy wins.
+check_mixed_session_generations() {
+	local v2_db="$1"
+	local directory="$2"
+	local mixed_db="$3"
+	local now_ms="$4"
+	PYTHONPATH="${SCRIPT_DIR}/.." python3 - "$v2_db" "$directory" "$mixed_db" "$now_ms" <<'PY' || return 1
 import json
 import shutil
 import sqlite3
@@ -807,7 +805,64 @@ from session_time_db_roots import query_session_db_roots
 from session_time_incremental import scan_session_source
 from session_time_state import Scan
 
-db_path, directory, now, mixed_path = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3]), Path(sys.argv[4])
+v2_path, directory, mixed_path, now = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), int(sys.argv[4])
+v2_rows, ok, _ = query_session_db(v2_path, "", 0)
+assert ok and len(v2_rows) == 1
+start, completed = v2_rows[0]["machine"][0]
+
+
+def same(left, right):
+    key = lambda row: row["session_id"]
+    return json.dumps(sorted(left, key=key), sort_keys=True) == json.dumps(sorted(right, key=key), sort_keys=True)
+
+
+shutil.copyfile(v2_path, mixed_path)
+with sqlite3.connect(mixed_path) as connection:
+    connection.executescript("""
+        CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT, parent_id TEXT, directory TEXT);
+        CREATE TABLE message (session_id TEXT, data TEXT, time_created INTEGER);
+    """)
+    connection.executemany("INSERT INTO session VALUES (?, ?, NULL, ?)",
+                           [("ses_v1", "Interactive V1 chat", directory), ("ses_root", "Interactive V2 chat", directory)])
+    connection.executemany("INSERT INTO message VALUES (?, ?, ?)", [
+        ("ses_v1", json.dumps({"role": "assistant", "time": {"completed": start + 10000}}), start),
+        ("ses_v1", '{"role":"user"}', start + 30000),
+        ("ses_root", json.dumps({"role": "assistant", "time": {"completed": completed}}), start)])
+mixed, ok, skipped = query_session_db(mixed_path, "", 0)
+assert ok and skipped == 0 and sorted(row["session_id"] for row in mixed) == ["ses_root", "ses_v1"]
+assert [row for row in mixed if row["session_id"] == "ses_root"] == v2_rows
+by_root, failure, _ = query_session_db_roots(mixed_path, [directory], 0)
+assert failure is None and same(by_root[directory], mixed)
+scan = Scan(0, now + 3 * 3600000, time.monotonic() + 60, lambda: None)
+rows, ok, done, persisted = scan_session_source(mixed_path, {"rowid": 0, "sessions": {}, "skipped": 0}, scan)
+assert ok and done and persisted and same(rows, mixed)
+PY
+	return 0
+}
+
+test_opencode_v2_sessions_are_read_from_session_v2() {
+	local test_name="OpenCode 2 session_v2/session_message rows count as interactive time"
+	setup
+	# shellcheck source=../contributor-activity-helper-session.sh
+	source "$SOURCE_SESSION_LIB"
+	local active_db="${TEST_DIR}/home/.local/share/opencode/opencode.db"
+	local empty_db="${TEST_DIR}/home/.aidevops/.agent-workspace/work/opencode-interactive/project-test/opencode/opencode.db"
+	create_v2_session_db "$active_db"
+	: >"$empty_db"
+	local now_ms result=0
+	now_ms=$(python3 -c 'import time; print(int(time.time() * 1000))')
+	PYTHONPATH="${SCRIPT_DIR}/.." python3 - "$active_db" "$TEST_DIR/repo" "$now_ms" <<'PY' || result=1
+import json
+import sqlite3
+import sys
+import time
+from pathlib import Path
+
+from session_time_db import query_session_db
+from session_time_incremental import scan_session_source
+from session_time_state import Scan
+
+db_path, directory, now = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
 start = now - 3 * 3600000
 completed = start + 600000
 with sqlite3.connect(db_path) as connection:
@@ -836,44 +891,13 @@ assert ok and skipped == 0 and [row["session_id"] for row in expected] == ["ses_
 assert expected[0]["human"] == [(completed, completed + 1800000)]
 assert expected[0]["machine"] == [(start, completed)]
 
-def scan(path, entry):
-    return scan_session_source(path, entry, Scan(0, now + 3 * 3600000, time.monotonic() + 60, lambda: None))
-
-
-def same(left, right):
-    key = lambda row: row["session_id"]
-    return json.dumps(sorted(left, key=key), sort_keys=True) == json.dumps(sorted(right, key=key), sort_keys=True)
-
-
 # A V1 watermark never applies to the V2 message table; V1 state is dropped.
 entry = {"rowid": 999, "sessions": {"stale": {}}, "skipped": 3, "complete": False}
-rows, ok, done, persisted = scan(db_path, entry)
+rows, ok, done, persisted = scan_session_source(db_path, entry, Scan(0, now + 3 * 3600000, time.monotonic() + 60, lambda: None))
 assert ok and done and persisted and entry["rowid"] == 0 and entry["generations"]["opencode-v2"]["rowid"] == 5
-assert same(rows, expected)
-
-# OpenCode 1.19 runs the V2 migrations too, so its database holds empty V2
-# tables beside the V1 rows it writes, and a session migrated into session_v2
-# keeps its V1 rows. Both generations are read; the later copy wins.
-shutil.copyfile(db_path, mixed_path)
-with sqlite3.connect(mixed_path) as connection:
-    connection.executescript("""
-        CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT, parent_id TEXT, directory TEXT);
-        CREATE TABLE message (session_id TEXT, data TEXT, time_created INTEGER);
-    """)
-    connection.executemany("INSERT INTO session VALUES (?, ?, NULL, ?)",
-                           [("ses_v1", "Interactive V1 chat", directory), ("ses_root", "Interactive V2 chat", directory)])
-    connection.executemany("INSERT INTO message VALUES (?, ?, ?)", [
-        ("ses_v1", json.dumps({"role": "assistant", "time": {"completed": start + 10000}}), start),
-        ("ses_v1", '{"role":"user"}', start + 30000),
-        ("ses_root", json.dumps({"role": "assistant", "time": {"completed": completed}}), start)])
-mixed, ok, skipped = query_session_db(mixed_path, "", 0)
-assert ok and skipped == 0 and sorted(row["session_id"] for row in mixed) == ["ses_root", "ses_v1"]
-assert [row for row in mixed if row["session_id"] == "ses_root"] == expected
-by_root, failure, _ = query_session_db_roots(mixed_path, [directory], 0)
-assert failure is None and same(by_root[directory], mixed)
-rows, ok, done, persisted = scan(mixed_path, {"rowid": 0, "sessions": {}, "skipped": 0})
-assert ok and done and persisted and same(rows, mixed)
+assert json.dumps(rows, sort_keys=True) == json.dumps(expected, sort_keys=True)
 PY
+	check_mixed_session_generations "$active_db" "$TEST_DIR/repo" "${TEST_DIR}/mixed.db" "$now_ms" || result=1
 	local output
 	output=$(HOME="${TEST_DIR}/home" session_time --all-dirs --period day --format json)
 	if [[ "$result" -ne 0 ]] || ! printf '%s' "$output" | jq -e '
