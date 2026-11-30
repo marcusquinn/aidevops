@@ -728,12 +728,22 @@ _kill_worker() {
 	# then the subshell itself. pkill -P walks the process tree by PPID.
 	# GH#20681: SIGTERM → 10s grace → SIGKILL (raised from 2s to give the
 	# runtime a chance to flush buffers and release locks cleanly).
-	pkill -P "$WORKER_PID" 2>/dev/null || true
-	kill "$WORKER_PID" 2>/dev/null || true
-	sleep 10
-	# Force kill if still alive
-	pkill -9 -P "$WORKER_PID" 2>/dev/null || true
-	kill -9 "$WORKER_PID" 2>/dev/null || true
+	# #aidevops:trust-boundary (GH#40830): `pkill -P 1` would signal every
+	# launchd/init child, so the worker PID must pass the shared guard first.
+	local worker_signal_ok=0
+	if declare -F aidevops_signal_target_allowed >/dev/null 2>&1; then
+		aidevops_signal_target_allowed "$WORKER_PID" && worker_signal_ok=1
+	elif [[ "$WORKER_PID" =~ ^[1-9][0-9]*$ && "$WORKER_PID" != "1" && "$WORKER_PID" != "$$" ]]; then
+		worker_signal_ok=1
+	fi
+	if ((worker_signal_ok == 1)); then
+		pkill -P "$WORKER_PID" 2>/dev/null || true
+		kill "$WORKER_PID" 2>/dev/null || true
+		sleep 10
+		# Force kill if still alive
+		pkill -9 -P "$WORKER_PID" 2>/dev/null || true
+		kill -9 "$WORKER_PID" 2>/dev/null || true
+	fi
 
 	# Write exit code 124 (timeout convention)
 	printf '124' >"$EXIT_CODE_FILE"

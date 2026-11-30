@@ -438,6 +438,8 @@ _is_stale_bounded_operation_supervisor() {
 	local -a bundle_parts deployed_parts
 
 	[[ "$age_seconds" =~ ^[0-9]+$ && "$age_seconds" -gt 86700 ]] || return 1
+	# GH#40830: `pgrep -P 1` lists every launchd child; never treat it as childless.
+	[[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != "1" ]] || return 1
 	_is_bounded_operation_supervisor "$pid" || return 1
 	[[ "$(_get_process_parent_pid "$pid")" == "1" ]] || return 1
 	children=$(pgrep -P "$pid" 2>/dev/null) || child_status=$?
@@ -944,6 +946,8 @@ _log_runaway_kill() {
 # historical test-server attribution and whole-group cleanup.
 _terminate_runaway_pid() {
 	local pid="$1"
+	# GH#40830: pattern-matched runaways are never PID <= 1 or this guard itself.
+	[[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != "1" && "$pid" != "$$" ]] || return 0
 	kill "$pid" 2>/dev/null || true
 	sleep 1
 	if kill -0 "$pid" 2>/dev/null; then

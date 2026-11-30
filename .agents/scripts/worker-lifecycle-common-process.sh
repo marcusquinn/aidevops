@@ -160,32 +160,29 @@ _get_session_tail_evidence() {
 
 #######################################
 # Kill a process and all its children (macOS-compatible)
+# #aidevops:trust-boundary (GH#40830): the shared guard refuses PID <= 1, the
+# caller and its ancestors, and every walked node comes from one snapshot, so
+# a stale or empty PID can never expand into "every launchd child".
 # Arguments:
 #   arg1 - PID to kill
 #######################################
 _kill_tree() {
 	local pid="$1"
-	# Find all child processes recursively (bash 3.2 compatible — no mapfile)
-	local child
-	while IFS= read -r child; do
-		[[ -n "$child" ]] && _kill_tree "$child"
-	done < <(pgrep -P "$pid" 2>/dev/null || true)
-	kill "$pid" 2>/dev/null || true
+	declare -F aidevops_signal_process_tree >/dev/null 2>&1 || return 0
+	aidevops_signal_process_tree TERM "$pid"
 	return 0
 }
 
 #######################################
 # Force kill a process and all its children
+# Same guard as _kill_tree (GH#40830).
 # Arguments:
 #   arg1 - PID to kill
 #######################################
 _force_kill_tree() {
 	local pid="$1"
-	local child
-	while IFS= read -r child; do
-		[[ -n "$child" ]] && _force_kill_tree "$child"
-	done < <(pgrep -P "$pid" 2>/dev/null || true)
-	kill -9 "$pid" 2>/dev/null || true
+	declare -F aidevops_signal_process_tree >/dev/null 2>&1 || return 0
+	aidevops_signal_process_tree KILL "$pid"
 	return 0
 }
 
