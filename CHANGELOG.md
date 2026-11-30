@@ -10,6 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.302] - 2026-11-30
+
+### Changed
+
+- Maintenance: park GH#40782 Linux keyring runtime probe under todo/research (GH#40806) (#40833)
+- Refactor: use the auto-update scheduler module (#40832)
+- Documentation: hostinger origin TLS before cutover, port-80 marker proof, WP-CLI limits (#40823)
+
+### Fixed
+
+- non-issue session signing failure is audit-only (#40811)
+- read keyring Locked via Properties.GetAll to avoid gnome-keyring abort (GH#40814) (#40821)
+
 ## [3.39.301] - 2026-11-30
 
 ### Added
