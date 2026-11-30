@@ -446,8 +446,7 @@ _setup_run_non_interactive() {
 	local _pid_scan=$!
 	_setup_register_child_pid "$_pid_scan"
 
-	# Reaped PIDs leave the cleanup list so a recycled PID is never signalled
-	# by the final cleanup minutes later (GH#40830).
+	# Reaped PIDs leave the cleanup list: recycled PIDs are never signalled (GH#40830).
 	if [[ -n "$_pid_symlinks" ]]; then
 		_setup_wait_child_pid "$_pid_symlinks" || print_warning "Skill symlink creation encountered issues (non-critical)"
 	fi

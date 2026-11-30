@@ -695,6 +695,51 @@ _sandbox_group_has_verified_member() {
 	return 1
 }
 
+# Terminate the sandbox child's process group, or the direct child when no
+# owned group exists. TERM, brief grace, then KILL survivors.
+# Arguments: $1 - child PGID (may be empty), $2 - child PID (may be empty),
+#   $3 - "true" when the child PID is a verified live descendant,
+#   $4 - descendant identity snapshot file, $5 - this shell's PGID
+_sandbox_kill_owned_child() {
+	local kc_pgid="${1:-}"
+	local kc_pid="${2:-}"
+	local kc_owned="${3:-false}"
+	local kc_snapshot_file="${4:-}"
+	local kc_self_pgid="${5:-}"
+
+	if [[ -n "$kc_pgid" && -n "$kc_self_pgid" && "$kc_pgid" == "$kc_self_pgid" ]]; then
+		kc_pgid=""
+	fi
+	# #aidevops:trust-boundary (GH#40830): `kill -- -1` targets every process
+	# we may signal; only a PGID > 1 whose leader is still ours, or that has an
+	# identity-verified snapshot member, is a group this sandbox owns.
+	if [[ -n "$kc_pgid" ]]; then
+		if [[ ! "$kc_pgid" =~ ^[1-9][0-9]*$ || "$kc_pgid" == "1" ]]; then
+			kc_pgid=""
+		elif [[ "$kc_owned" != "true" ]] &&
+			! _sandbox_group_has_verified_member "$kc_pgid" "$kc_snapshot_file"; then
+			kc_pgid=""
+		fi
+	fi
+
+	if [[ -n "$kc_pgid" ]]; then
+		local kc_group_target="-${kc_pgid}"
+		# SIGTERM first — allow graceful shutdown
+		kill -- "$kc_group_target" 2>/dev/null || true
+		# Brief grace period, then SIGKILL any survivors
+		sleep 0.5
+		kill -0 -- "$kc_group_target" 2>/dev/null &&
+			kill -9 -- "$kc_group_target" 2>/dev/null || true
+	elif [[ "$kc_owned" == "true" ]]; then
+		# Fallback: setsid unavailable — kill direct child process only
+		kill "$kc_pid" 2>/dev/null || true
+		sleep 0.5
+		kill -0 "$kc_pid" 2>/dev/null &&
+			kill -9 "$kc_pid" 2>/dev/null || true
+	fi
+	return 0
+}
+
 # Kill a child process group, verified detached descendants, and its watchdog.
 # Standalone cleanup function — called explicitly on all exit paths and
 # as an EXIT trap safety net. Takes explicit arguments instead of relying
@@ -750,36 +795,8 @@ _sandbox_pgkill_cleanup() {
 
 	local cleanup_self_pgid=""
 	cleanup_self_pgid="$(ps -o pgid= -p "$$" 2>/dev/null | tr -d '[:space:]')" || true
-	if [[ -n "$cleanup_child_pgid" && -n "$cleanup_self_pgid" && "$cleanup_child_pgid" == "$cleanup_self_pgid" ]]; then
-		cleanup_child_pgid=""
-	fi
-	# `kill -- -1` targets every process we may signal; only a PGID > 1 whose
-	# leader is still ours, or that has an identity-verified snapshot member,
-	# is a group this sandbox owns.
-	if [[ -n "$cleanup_child_pgid" ]]; then
-		if [[ ! "$cleanup_child_pgid" =~ ^[1-9][0-9]*$ || "$cleanup_child_pgid" == "1" ]]; then
-			cleanup_child_pgid=""
-		elif [[ "$cleanup_child_owned" != "true" ]] &&
-			! _sandbox_group_has_verified_member "$cleanup_child_pgid" "$cleanup_snapshot_file"; then
-			cleanup_child_pgid=""
-		fi
-	fi
-
-	if [[ -n "$cleanup_child_pgid" ]]; then
-		local cleanup_group_target="-${cleanup_child_pgid}"
-		# SIGTERM first — allow graceful shutdown
-		kill -- "$cleanup_group_target" 2>/dev/null || true
-		# Brief grace period, then SIGKILL any survivors
-		sleep 0.5
-		kill -0 -- "$cleanup_group_target" 2>/dev/null &&
-			kill -9 -- "$cleanup_group_target" 2>/dev/null || true
-	elif [[ "$cleanup_child_owned" == "true" ]]; then
-		# Fallback: setsid unavailable — kill direct child process only
-		kill "$cleanup_child_pid" 2>/dev/null || true
-		sleep 0.5
-		kill -0 "$cleanup_child_pid" 2>/dev/null &&
-			kill -9 "$cleanup_child_pid" 2>/dev/null || true
-	fi
+	_sandbox_kill_owned_child "$cleanup_child_pgid" "$cleanup_child_pid" \
+		"$cleanup_child_owned" "$cleanup_snapshot_file" "$cleanup_self_pgid"
 
 	# Descendants may have escaped the original PGID with setsid/setpgid. Only
 	# signal entries whose PID, PGID, and start token still match the snapshot.
