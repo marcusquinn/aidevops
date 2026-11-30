@@ -74,8 +74,11 @@ Superseded deploy runs: if newer pushes cancel the deploy run for your merge com
 
 Wait for `postflight.yml` GH Actions workflow to complete before running locally. Only declare success if ALL workflows passed (a superseded cancelled deploy run counts when its serving-commit containment check passes).
 
-**Local**: `.agents/scripts/postflight-check.sh` — verifies CI/CD and external
-quality-gate state. It does not rescan source: targeted/affected checks belong to
+**Local**: `.agents/scripts/postflight-check.sh --tag vX.Y.Z` — verifies CI/CD
+and external quality-gate state for the exact release tag. Without `--tag` the
+script checks the current checkout HEAD and fails closed with `Exact release tag
+is required for publication evidence`, so always pass `--tag` for release
+completion. It does not rescan source: targeted/affected checks belong to
 development and PR CI, while release preflight owns any evidence-triggered broad
 gate. Use `--security-only` only for explicit diagnostics, not routine release
 completion.
