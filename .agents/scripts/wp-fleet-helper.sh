@@ -34,11 +34,8 @@ from pathlib import Path
 
 os.umask(0o077)
 request = json.loads(sys.argv[1])
-# GH#40852: CloudLinux/Hostinger default python3 is 3.6; keep the payload 3.6-compatible.
-stage = 'python-version'
-if sys.version_info < (3, 6):
-    raise RuntimeError('Remote Python 3.6+ required')
-stage = 'bootstrap'
+# GH#40852: CloudLinux/Hostinger default python3 is 3.6; keep this payload
+# 3.6-compatible. The guarded wrapper rejects older interpreters before compiling it.
 site = request['site']
 root = Path(site['wp_path']).resolve(strict=True)
 if not (root / 'wp-config.php').is_file():
@@ -257,7 +254,13 @@ def main():
                 raise ValueError('All same-host inventory web roots must be absolute paths')
             request = {'site': site, 'action': args.action, 'plan': row.get('plan'),
                        'web_roots': web_roots}
-            guarded = ('stage = "bootstrap"\ntry:\n    exec(' + repr(REMOTE) + ')\n'
+            # Check the interpreter before exec compiles REMOTE, so pre-3.6 hosts
+            # report python-version rather than a compile failure at bootstrap.
+            guarded = ('import sys\nstage = "bootstrap"\ntry:\n'
+                       '    if sys.version_info < (3, 6):\n'
+                       '        stage = "python-version"\n'
+                       '        raise RuntimeError("Remote Python 3.6+ required")\n'
+                       '    exec(' + repr(REMOTE) + ')\n'
                        'except Exception:\n    print(json.dumps({"failed_stage": stage}))\n')
             command = shlex.join(['python3', '-c', 'import json\n' + guarded, json.dumps(request)])
             result = subprocess.run(['ssh', '-oBatchMode=yes', '-oConnectTimeout=15',
