@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.305] - 2026-11-30
+
+### Fixed
+
+- clear orphan fast-fail lock with zero-byte owner.pid (#40856)
+- stub uname in scheduler dedup test for host independence (#40857)
+- run wp-fleet core-minor remote payload on Python 3.6 (#40854)
+
 ## [3.39.304] - 2026-11-30
 
 ### Changed
