@@ -106,11 +106,12 @@ if [[ -z "${TODO_COMMIT_RESULT_NOOP:-}" ]]; then
 	readonly TODO_COMMIT_RESULT_PR="pr"
 fi
 
-# True when todo_commit_push has no log file: AIDEVOPS_LOG_FILE is unset, so
-# the log target is the null device (GH#40791).
+# True when todo_commit_push has no log file: AIDEVOPS_LOG_FILE is unset or
+# empty, so the log target fell back to the null device. An explicit
+# AIDEVOPS_LOG_FILE=/dev/null is a configured opt-out and stays quiet (GH#40791).
 _todo_log_discarded() {
 	local log_target="$1"
-	if [[ "$log_target" == "/dev/null" ]]; then
+	if [[ -z "${AIDEVOPS_LOG_FILE:-}" && "$log_target" == "/dev/null" ]]; then
 		return 0
 	fi
 	return 1
