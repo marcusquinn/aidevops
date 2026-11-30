@@ -28,6 +28,7 @@ tools:
 - **OCR**: Auto-detects scanned PDFs; supports Tesseract, EasyOCR, GLM-OCR, Vision LLM
 - **Formats**: ODT, DOCX, PDF, MD, HTML, EPUB, PPTX, ODP, XLSX, ODS, RTF, CSV, TSV
 - **Report rendering**: `scripts/report-render-helper.sh render report.md --output report.html` keeps Markdown canonical and creates browser/PDF-ready HTML with sticky TOC, print CSS, source cards, and evidence badges
+- **Paged output**: structured documents follow "Paged Layout" below: no heading left at the foot of a page with three lines or fewer under it; check every page
 
 ```bash
 document-creation-helper.sh status                                    # check tools
@@ -207,6 +208,15 @@ document-creation-helper.sh create --script generate-report.py \
 ```
 
 Use programmatic creation (odfpy/python-docx) when: document structure is data-driven, no visual template exists, or batch generation with different structures.
+
+## Paged Layout
+
+Applies to structured documents rendered to pages (PDF, ODT, DOCX, printed HTML): statements, reports, proposals, submissions, manuals, and letters with sections. Letters without sections, books, and similar continuous publications are exempt; extra page breaks are unconventional there.
+
+- **No stranded headings.** If the space below a heading on its page would hold three lines of text or fewer, start that section on a new page. A heading that directly follows its parent heading moves with it.
+- **Breaks by choice.** Also start a section on a new page when that makes it easier to cite or find (the major sections of a long statement), or when the space gained lets an image print larger.
+- **Automate where the renderer allows.** A post-render pass can read heading positions from a draft PDF (`pdftotext -bbox-layout`) and insert breaks until none is stranded. In print CSS, `h2, h3 { break-after: avoid; }` with `p, li { orphans: 3; widows: 3; }` helps, but does not guarantee four lines under a heading.
+- **Check every page.** Review a contact sheet of the final render (`pdftoppm -r 30`, then `magick montage`), not only page 1. White space left by a deliberate break is fine; otherwise fix a half-empty page by resizing a figure, and avoid a last page of one or two lines.
 
 ## Tool Tiers and Routing
 

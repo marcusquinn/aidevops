@@ -195,7 +195,9 @@ Print checks:
 - Tables repeat headers, preserve captions, and avoid clipped columns.
 - Background-dependent badges have borders or labels in grayscale.
 - Long URLs/citations wrap without overflowing.
-- Chapter heroes and cards avoid orphaned headings and split controls.
+- Chapter heroes and cards avoid orphaned headings and split controls; a heading with
+  three lines or fewer of content below it on its page starts a new page instead
+  (`tools/document/document-creation.md` "Paged Layout").
 
 ## Accessibility Checks
 
