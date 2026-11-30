@@ -243,12 +243,28 @@ _todo_branch_requires_planning_pr() {
 		return 0
 	fi
 	[[ -n "$branch_name" ]] || return 1
-	command -v gh >/dev/null 2>&1 || return 1
+	# Not a GitHub origin: no GitHub protection can apply.
 	slug=$(_todo_origin_slug "$repo_path") || return 1
-	if gh api "repos/${slug}/branches/${branch_name}/protection" >/dev/null 2>&1; then
+	# Fail closed (GH#40844): from here the branch is treated as protected
+	# unless GitHub positively reports neither legacy protection nor rules.
+	command -v gh >/dev/null 2>&1 || return 0
+
+	local legacy_out="" rules_count=""
+	if legacy_out=$(gh api "repos/${slug}/branches/${branch_name}/protection" 2>&1); then
 		return 0
 	fi
-	return 1
+	case "$legacy_out" in
+	*"Branch not protected"*) ;; # definitive: no legacy protection
+	*) return 0 ;;               # API error/unknown: cannot establish
+	esac
+	# Effective rulesets (including bypassable ones) also gate direct pushes.
+	if ! rules_count=$(gh api "repos/${slug}/rules/branches/${branch_name}" --jq 'length' 2>/dev/null); then
+		return 0
+	fi
+	if [[ "$rules_count" == "0" ]]; then
+		return 1
+	fi
+	return 0
 }
 
 _todo_slugify_ref_fragment() {

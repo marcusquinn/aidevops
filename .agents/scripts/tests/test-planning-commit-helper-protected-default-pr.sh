@@ -165,6 +165,22 @@ if [[ "${1:-}" == "api" && "${2:-}" == "/repos/example/repo/issues/1" ]]; then
 	exit 0
 fi
 
+case "${2:-}" in
+repos/example/repo/branches/*/protection)
+	case "${GH_STUB_LEGACY:-unprotected}" in
+	protected) printf '{}\n'; exit 0 ;;
+	error) printf 'HTTP 502: Bad Gateway\n' >&2; exit 1 ;;
+	*) printf 'Branch not protected (HTTP 404)\n' >&2; exit 1 ;;
+	esac
+	;;
+repos/example/repo/rules/branches/*)
+	case "${GH_STUB_RULES:-0}" in
+	error) exit 1 ;;
+	*) printf '%s\n' "${GH_STUB_RULES:-0}"; exit 0 ;;
+	esac
+	;;
+esac
+
 if [[ "${1:-}" == "api" ]]; then
 	exit 1
 fi
@@ -949,6 +965,45 @@ test_socket_stderr_regression_is_refused_with_task_ids() {
 	return 0
 }
 
+# GH#40844: effective protection decision with mocked GitHub API responses.
+test_protection_decision_fails_closed() {
+	local name="protection decision fails closed (ruleset, API error, legacy, override)"
+	local tmpdir fake_bin got expected case_name legacy rules force
+	tmpdir=$(mktemp -d) || {
+		fail "$name" "mktemp failed"
+		return 0
+	}
+	fake_bin="${tmpdir}/bin"
+	write_fake_gh "$fake_bin" || return 0
+	local cases=(
+		"none:unprotected:0:0:no"
+		"ruleset-only:unprotected:2:0:yes"
+		"rules-api-error:unprotected:error:0:yes"
+		"legacy:protected:0:0:yes"
+		"legacy-api-error:error:0:0:yes"
+		"force-override:unprotected:0:1:yes"
+	)
+	local entry
+	for entry in "${cases[@]}"; do
+		IFS=: read -r case_name legacy rules force expected <<<"$entry"
+		got=$(
+			PATH="${fake_bin}:$PATH" GH_STUB_LOG="${tmpdir}/gh.log" GH_STUB_LEGACY="$legacy" \
+				GH_STUB_RULES="$rules" AIDEVOPS_PLANNING_FORCE_PR_FALLBACK="$force" \
+				AIDEVOPS_PLANNING_PR_REPO_SLUG="example/repo" \
+				bash -c 'source "$1" >/dev/null 2>&1; if _todo_branch_requires_planning_pr "$2" main; then echo yes; else echo no; fi' _ \
+				"${REPO_ROOT}/.agents/scripts/shared-todo-commit.sh" "$tmpdir"
+		)
+		if [[ "$got" != "$expected" ]]; then
+			fail "$name" "case ${case_name}: expected ${expected} got ${got}"
+			rm -rf "$tmpdir"
+			return 0
+		fi
+	done
+	pass "$name"
+	rm -rf "$tmpdir"
+	return 0
+}
+
 main() {
 	if [[ ! -x "$PLANNING_HELPER" ]]; then
 		fail "planning helper executable" "$PLANNING_HELPER missing or not executable"
@@ -970,6 +1025,7 @@ main() {
 	test_pr_unavailable_fails_before_commit
 	test_socket_stderr_additive_publication_succeeds
 	test_socket_stderr_regression_is_refused_with_task_ids
+	test_protection_decision_fails_closed
 	printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 	[[ "$FAIL" -eq 0 ]] || return 1
 	return 0
