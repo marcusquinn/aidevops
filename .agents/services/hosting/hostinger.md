@@ -75,7 +75,21 @@ Every cutover step needs the origin IP: the DNS-only A record for the first Life
 1. **Buy the plan.** If hPanel's purchase flow asks for a website, choose skip or a temporary domain, never a live domain.
 2. **Pick the datacenter, then start the first setup without a domain.** List the order's datacenters with `hostinger-helper.sh api GET '/api/hosting/v1/datacenters?order_id=<id>'` and confirm one with the owner. **The first setup fixes the account's datacenter:** `datacenter_code` is ignored once the order has a hosting account. Then run `hostinger-helper.sh api POST '/api/hosting/v1/orders/<id>/onboardings' '{"datacenter_code":"<code>"}'`. Omitting `domain` creates the hosting account on a generated temporary free subdomain, returned as `domain`. Poll `GET /api/hosting/v1/onboardings?domain=<temp-domain>` every 10–15 s until `status` is `completed`; while it is `running`, other website endpoints can return 404 or 409. A not-yet-launched site is a good first tenant. `POST /api/hosting/v1/websites` is deprecated in favour of onboardings.
 3. **Read the server IP in hPanel** (website dashboard or plan details). Do not take it from the temporary domain's public DNS (it may point at Hostinger's CDN), from `hostname -I` (empty on the host), or from the server's outgoing address.
-4. **Verify it privately.** Upload a short-lived marker file with a random name to the temporary site, check that `curl -sk --resolve <temp-domain>:443:<IP> https://<temp-domain>/<marker>` returns it, then delete the marker. Keep the IP out of notes, issues and PRs.
+4. **Verify it privately over port 80.** Upload a short-lived marker file with a random name to the temporary site. Observed 2026-11-30: `curl -sk --resolve <temp-domain>:443:<IP> https://<temp-domain>/<marker>` fails with TLS `alert internal error` (status `000`) even when `GET /api/hosting/v1/websites/<domain>/ssl/status` (path as in the API reference) says `active`, because that certificate is served by Hostinger's CDN, not the origin. Instead: `PATCH .../ssl/https-redirect/toggle {"is_enabled":false}`, run `curl --resolve <temp-domain>:80:<IP> http://<temp-domain>/<marker>` (it matched on the first try), then toggle the redirect back on and delete the marker. Keep the IP out of notes, issues and PRs.
+
+#### Origin TLS before cutover
+
+A real website with no SSL installed (`ssl/status` = `not_installed`, CDN disabled) presents no certificate at the origin: HTTPS handshakes end in `alert internal error` and `openssl s_client` shows none. Consequences behind Cloudflare:
+
+- Private pre-cutover checks with `curl -k --resolve <domain>:443:<IP>` cannot work.
+- Plain HTTP checks hit WordPress's own `301` to `https://` (`X-Redirect-By: WordPress`), also with `X-Forwarded-Proto: https` or `CF-Visitor`; use the redirect toggle above.
+- A Cloudflare **Full (not strict)** fallback during cutover returns `525`, because Full still needs a TLS handshake with the origin.
+
+Give the origin a certificate before cutover: a Cloudflare Origin CA certificate installed through hPanel custom SSL (the Hosting API has no custom-certificate endpoint for Web hosting; only Agency hosting has `CustomSslCert` resources), or an owner-approved DNS-only window for the free certificate ("Lifetime SSL behind Cloudflare").
+
+#### WP-CLI limits on shared hosting
+
+`proc_open` is in `disable_functions` on some builds, so `wp db query`, `wp db export/import` and `wp plugin delete` fail (`Cannot do 'Process::run'` / `'launch'`). See "Disabled PHP functions" for switching PHP builds; otherwise use `mysql`/`mysqldump --defaults-extra-file=...` directly. `perl` is not installed; use `php -r` or `sed`.
 
 ### Lifetime SSL behind Cloudflare
 
