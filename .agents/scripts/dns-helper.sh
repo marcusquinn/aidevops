@@ -33,7 +33,7 @@ readonly PROVIDER_ROUTE53="route53"
 
 readonly CF_USAGE_RECORDS="records cloudflare <account> <domain> [--type T] [--name N] [--json]"
 readonly CF_USAGE_ADD="add cloudflare <account> <domain> <name> <type> <value> [--ttl N] [--priority N] [--proxied true|false] [--dry-run]"
-readonly CF_USAGE_DELETE="delete cloudflare <account> <domain> <name> [--type T] [--content C] [--priority N] [--dry-run]"
+readonly CF_USAGE_DELETE="delete cloudflare <account> <domain> <name> --type T [--content C] [--priority N] [--dry-run]"
 readonly CF_USAGE_DELETE_ID="delete cloudflare <account> <domain> --id RECORD_ID [--dry-run]"
 readonly CF_SECRET_HINT_FLAGS="--provider cloudflare --account <account-ref> --zones"
 
@@ -250,7 +250,8 @@ cf_check_usage() {
 		;;
 	delete)
 		[[ -n "$CF_OPT_ID" && "$count" -eq 2 ]] && return 0
-		[[ -z "$CF_OPT_ID" && "$count" -eq 3 && -n "${CF_POS[2]}" ]] && return 0
+		# A name alone never selects a record: require --type (or --id).
+		[[ -z "$CF_OPT_ID" && "$count" -eq 3 && -n "${CF_POS[2]}" && -n "$CF_OPT_TYPE" ]] && return 0
 		print_error "Usage: $CF_USAGE_DELETE"
 		print_error "       $CF_USAGE_DELETE_ID"
 		;;
@@ -627,7 +628,7 @@ cf_cmd_delete() {
 		return 1
 	fi
 	if [[ "$count" -gt 1 ]]; then
-		print_error "$count records match; nothing deleted. Narrow with --type, --content, --priority or --id:"
+		print_error "$count records match; nothing deleted. Narrow with --content, --priority or --id:"
 		cf_print_records "$matches" >&2
 		return "$EXIT_AMBIGUOUS"
 	fi
@@ -785,8 +786,9 @@ Commands:
 Cloudflare names: '@' or the zone is the apex; 'www' becomes www.<domain>; an
 FQDN inside the zone is used as given.
 
-Delete never guesses: when several records match, it lists them, deletes
-nothing and exits 2. Narrow with --type/--content/--priority or use --id.
+Delete never guesses: it needs --type (or --id), and when several records
+match it lists them, deletes nothing and exits 2. Narrow with
+--content/--priority or use --id.
 Add record types: A, AAAA, CNAME, MX (needs --priority), TXT (quoted
 automatically), NS, PTR, CAA ('<flags> <tag> <value>'). Other types and
 broader zone operations: cf CLI (tools/api/cloudflare-cf-cli.md).

@@ -49,11 +49,12 @@ cp configs/cloudflare-dns-config.json.txt configs/cloudflare-dns-config.json
 | `list` | all | Configured providers and templates |
 | `records` | cloudflare, namecheap | Cloudflare: all pages, with record IDs; `--type`, `--name`, `--json` |
 | `add` | cloudflare | A, AAAA, CNAME, MX (`--priority`), TXT (auto-quoted), NS, PTR, CAA; `--ttl`, `--proxied`, `--dry-run` |
-| `delete` | cloudflare | Exactly one record or nothing; `--type`, `--content`, `--priority`, `--id`, `--dry-run` |
+| `delete` | cloudflare | Exactly one record or nothing; `--type` (required unless `--id`), `--content`, `--priority`, `--dry-run` |
 
 Names: `@` or the zone itself is the apex, `www` becomes `www.<domain>`, and an
-FQDN inside the zone is used as given. `delete` never guesses: when several
-records match, it lists them, deletes nothing and exits 2.
+FQDN inside the zone is used as given. `delete` never guesses: a name needs
+`--type` (or use `--id`), and when several records match it lists them,
+deletes nothing and exits 2.
 
 ## Usage
 
