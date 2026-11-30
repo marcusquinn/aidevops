@@ -21,7 +21,8 @@ const request = (extra = {}) => JSON.stringify({
   evidence: "Render A shows a gap at the seam", output: "Verdict and cited findings", ...extra,
 });
 const providers = { connected: ["anthropic", "openai"], all: [
-  { id: "anthropic", models: { "claude-fable-5-2": { id: "claude-fable-5-2" } } },
+  { id: "anthropic", models: { "claude-fable-5-2": { id: "claude-fable-5-2" },
+    "claude-opus-5-5": { id: "claude-opus-5-5" } } },
   { id: "openai", models: { "gpt-6.1-sol": { id: "gpt-6.1-sol" } } },
 ] };
 
@@ -125,6 +126,16 @@ test("host running a different model fails closed", async (t) => {
   await assert.rejects(
     hooks.chatParams({ message: output.message, provider: { id: "anthropic" }, model: { id: "claude-opus-5-5" } }, { options: {} }),
     /Named model route unavailable: the host did not run anthropic\/claude-fable-5-2/);
+});
+
+test("a same-model pin is capped at the parent before native variant options are merged", async (t) => {
+  const { hooks } = fixture(t);
+  const output = message(request({ model: "anthropic/claude-opus-5-5", variant: "max" }));
+  await hooks.chatMessage({}, output);
+  assert.equal(output.message.variant, "xhigh"); // parent runs opus at xhigh
+  const params = { options: {} };
+  await hooks.chatParams({ message: output.message, provider: { id: "anthropic" }, model: { id: "claude-opus-5-5" } }, params);
+  assert.equal(params.options.reasoningEffort, "xhigh");
 });
 
 test("a host model id containing a slash still matches its provider-qualified pin", async (t) => {

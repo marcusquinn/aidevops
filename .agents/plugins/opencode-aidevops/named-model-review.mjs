@@ -106,16 +106,32 @@ export async function resolveNamedModelRoute(context, request) {
   return { model, variant, tier };
 }
 
+// Apply the parent ceiling to a same-model pin here, before OpenCode merges the
+// variant's provider-native options, so sent options, reasoningEffort and the
+// reported variant all agree (GH#40771). Different models are not comparable.
+async function parentCappedVariant(context, sessionID, model, variant) {
+  if (!variant) return variant;
+  try {
+    const childSession = await context.getSession(context.client, sessionID);
+    const parentRoute = await context.getParentRoute(context.client, childSession);
+    if (!parentRoute.variant || parentRoute.model !== model) return variant;
+    return context.clampReasoningVariant(variant, parentRoute.variant);
+  } catch {
+    return variant; // unreadable parent metadata keeps the existing fail-open behaviour
+  }
+}
+
 export async function routeNamedModelMessage(context, output) {
   const message = output.message;
   const request = parseNamedModelRequest(context.messageText(output.parts));
   const route = await resolveNamedModelRoute(context, request);
+  const variant = await parentCappedVariant(context, message.sessionID, route.model, route.variant);
   message.model = routingModelIdentity(route.model);
   // Never leak the parent's effort name onto another model (effort is not comparable).
-  message.variant = route.variant || undefined;
+  message.variant = variant || undefined;
   context.policies.set(message.sessionID, {
     effort: route.tier || "thinking", reason: NAMED_MODEL_REASON, pinned: true, attempt: 1,
-    createdAt: Date.now(), routedModel: route.model, namedVariant: route.variant,
+    createdAt: Date.now(), routedModel: route.model, namedVariant: variant,
   });
 }
 
