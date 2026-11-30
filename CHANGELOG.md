@@ -10,6 +10,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.303] - 2026-11-30
+
+### Added
+
+- named-model-review child profile for explicitly named models (GH#40771) (#40773)
+- professional-document profile for statements, submissions and reports (GH#40845) (#40847)
+- let a worker runtime-verify High-risk, credential-free runtime-pending PRs (GH#40607) (#40835)
+
+### Changed
+
+- Maintenance: mark t19448 complete (pr:#40851 completed:2026-11-30) (#40848)
+- Maintenance: sync GitHub issue refs to TODO.md (#40849)
+- Documentation: paged layout standard for structured documents (GH#40850) (#40851)
+
+### Fixed
+
+- pin planning PR decision for inner publisher (GH#40844) (#40846)
+- persist registration and command links across updates (GH#40839) (#40841)
+
 ## [3.39.302] - 2026-11-30
 
 ### Changed
