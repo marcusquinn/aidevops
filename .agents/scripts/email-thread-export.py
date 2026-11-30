@@ -6,8 +6,8 @@ chronological, de-quoted markdown plus a manifest.
 
 The Envelope Index is opened read-only. Bodies are never printed to stdout.
 PDF rendering is done by the calling shell wrapper (pandoc).
-Helpers: email_thread_store.py (SQLite/.emlx/attachments), email_thread_text.py
-(parsing/de-quoting), email_thread_render.py (markdown).
+Helpers: email_thread_applemail.py (SQLite/.emlx), email_thread_attachments.py,
+email_thread_text.py (parsing/de-quoting), email_thread_render.py (markdown).
 """
 
 import argparse
@@ -16,14 +16,8 @@ import sys
 from pathlib import Path
 
 from email_thread_render import render_manifest, render_thread
-from email_thread_store import (
-    find_envelope,
-    index_emlx,
-    iter_leaf_parts,
-    query_messages,
-    save_attachments,
-    write_nofollow,
-)
+from email_thread_applemail import find_envelope, index_emlx, query_messages
+from email_thread_attachments import iter_leaf_parts, save_attachments, write_nofollow
 from email_thread_text import message_text, read_emlx, strip_quoted
 
 

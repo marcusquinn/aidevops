@@ -4,7 +4,7 @@
 
 import datetime as dt
 
-from email_thread_store import sha256
+from email_thread_applemail import sha256
 
 
 def fmt_date(ts):
