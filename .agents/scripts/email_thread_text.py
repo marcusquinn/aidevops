@@ -28,7 +28,7 @@ def _is_attribution(lines, i):
         joined = (line.strip() + " " + nxt).strip()
         return len(joined) < 300 and bool(WROTE_END.search(joined))
     if FROM_LINE.match(line):
-        return any(SENT_LINE.match(w) for w in lines[i + 1 : i + 6])
+        return any(SENT_LINE.match(w) for w in lines[i + 1: i + 6])
     return False
 
 
@@ -121,7 +121,7 @@ def read_emlx(path: Path):
     nl = raw.find(b"\n")
     try:
         length = int(raw[:nl].strip())
-        body = raw[nl + 1 : nl + 1 + length]
+        body = raw[nl + 1: nl + 1 + length]
     except ValueError:
         body = raw
     return email.message_from_bytes(body, policy=email.policy.default)
