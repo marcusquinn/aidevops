@@ -1,7 +1,7 @@
 ---
 name: humanise
-version: 1.1.0
-description: Default product-copy edit for natural voice, specificity, and removal of generic AI writing patterns.
+version: 1.2.0
+description: Default edit of product copy and professional documents for natural voice, specificity, calibrated claims, and removal of generic AI writing patterns.
 upstream: https://github.com/blader/humanizer
 upstream_version: 2.1.1
 mode: subagent
@@ -19,9 +19,9 @@ tools:
 <!-- SPDX-License-Identifier: MIT -->
 <!-- SPDX-FileCopyrightText: 2025-2026 Marcus Quinn -->
 
-# Humanise Product Copy
+# Humanise Product Copy and Professional Documents
 
-Default final editorial pass for product-facing copy, based on Wikipedia's "Signs of AI writing" (WikiProject AI Cleanup). Apply it after channel adaptation and batch related outputs when practical. An explicit `/humanise` request may apply it to any supplied prose.
+Default final editorial pass for product-facing copy and for professional documents written for external readers, based on Wikipedia's "Signs of AI writing" (WikiProject AI Cleanup). Apply it after channel adaptation and batch related outputs when practical. An explicit `/humanise` request may apply it to any supplied prose.
 
 ## Scope and precedence
 
@@ -33,7 +33,7 @@ Default final editorial pass for product-facing copy, based on Wikipedia's "Sign
 
 Avoiding AI patterns is half the job. Sterile, voiceless writing is as obvious as slop.
 
-**Soulless signs:** uniform sentence length, no perspective, no uncertainty, no first-person when the author has supplied one, no humour when the brand uses it, or a press-release cadence. **Fix:** Use approved opinions and trade-offs. Vary rhythm. Acknowledge real complexity. Use "I" when truthful. Be specific. Allow natural asymmetry without manufacturing errors.
+**Soulless signs:** uniform sentence length, no perspective, no uncertainty, no first-person when the author has supplied one, no humour when the brand uses it, or a press-release cadence. **Fix:** Use approved opinions and trade-offs. Vary rhythm. Acknowledge real complexity. Use the author's truthful person: "I" for an individual, "we" for a firm or team writing for a client. Be specific. Allow natural asymmetry without manufacturing errors.
 
 ### Evidence for a known voice
 
@@ -42,6 +42,18 @@ Avoiding AI patterns is half the job. Sterile, voiceless writing is as obvious a
 - Do not infer public voice from hurried prompts, punctuation, or chat formatting.
 - If a competitor could publish a sentence unchanged, add a product-specific fact, mechanism, trade-off, consequence, or approved opinion; otherwise cut it.
 - Humanise the prose, not technical facts, identifiers, links, verification steps, or intentional layout.
+
+## Professional documents
+
+Statements, submissions, proposals, client reports and formal letters are read by people who check claims and act on them: officers, committees, clients, tribunals. Confidence comes from evidence placed where the reader needs it. Apply the patterns with these adjustments:
+
+- **Observation vs inference.** State what was seen, measured or read without a hedge. Hedge only the inference, once, at the claim, with its basis ("likely, given the 1912 map"). If a cheap source would settle it, check the source instead of hedging. Word the same inference the same way everywhere; never hedge it in one section and assert it in another.
+- **Thin evidence.** Historical or anecdotal claims with few primary sources are acceptable. Say what was searched and what it showed, give the most likely reading and why, then stop. Do not add a sentence saying what the claim is not.
+- **Answer the reader's questions with facts.** Anticipating what each reader will ask or worry about is good practice: put the fact, measurement or source that answers it where the question arises. A contrast earns its place when it names an alternative the reader is actually weighing ("weighted sashes, not spiral balances"); cut contrasts that deny a reading nobody proposed (#9, #25).
+- **Own the judgment.** Professional opinion is evidence too. State it as the author's, once, with its reason ("We consider the bay the most important opening: it is the largest and nearest the street"); do not dress it as fact or hedge it away.
+- **Name the actor.** Use "we" (or the named party) for searches, surveys, decisions and judgments: "We found no record of the builder", "We considered secondary glazing and chose slimline units because…". State facts about the subject plainly, without "we".
+- **Keep deliberate repetition.** Verbatim policy tests, defined terms, unit references and labelled sections are how the reader navigates and quotes the document; #11, #14 and #15 do not apply to them.
+- **Conclusions restate findings.** Leave the author's diligence for the reader to judge (#26).
 
 ## Patterns
 
@@ -63,7 +75,7 @@ Format: **#. Name** — *trigger words* — problem — fix.
 
 **8. Copula Avoidance** — *serves as/stands as/marks/represents [a], boasts/features/offers [a]* — elaborate substitutes for "is/are/has". Use the simple form.
 
-**9. Negative Parallelisms** — *Not only...but..., It's not just about..., it's..., It's not merely...* — overused rhetorical structure. Collapse into a direct statement.
+**9. Negative Parallelisms** — *Not only...but..., It's not just about..., it's..., It's not merely...* — overused rhetorical structure. Collapse into a direct statement. Keep a contrast that names a real alternative the reader is weighing.
 
 **10. Forced Rule of Three** — ideas padded, split, or merged to make a group of three. Three is a useful default when three real points fit; use fewer or more when the substance requires it.
 
@@ -91,9 +103,15 @@ Format: **#. Name** — *trigger words* — problem — fix.
 
 **22. Filler Phrases** — "In order to" → "To". "Due to the fact that" → "Because". "At this point in time" → "Now". "In the event that" → "If". "has the ability to" → "can". "It is important to note that" → cut.
 
-**23. Excessive Hedging** — *could potentially possibly be argued, might have some effect* — over-qualifying. Use the weakest accurate hedge: "may", "likely", "suggests".
+**23. Excessive Hedging** — *could potentially possibly be argued, might have some effect; appears to… No source has yet been found… offered as…* — over-qualifying, within a phrase or stacked across sentences, often hedging an observation that needs none. Hedge the inference once with its basis, using the weakest accurate hedge: "may", "likely", "suggests".
 
 **24. Generic Positive Conclusions** — *The future looks bright, Exciting times lie ahead, continue their journey toward excellence* — vague upbeat endings. Replace with a specific next fact: what happens next, when, by whom.
+
+**25. Pre-emptive Disclaimers** — *offered as X, not as Y; This is not intended to…; To be clear, this does not…; This should not be read as…* — denies a reading the reader had not formed, usually after a hedge already did the work, and plants the idea it rejects. Delete it; if a misreading is likely, state the fact that prevents it.
+
+**26. Self-framing** — *This statement is offered as…, carefully considered, grounded in a detailed understanding, robust assessment, comprehensive review* — describes the text's own status or the author's diligence instead of the subject. State the finding; let the evidence show the care.
+
+**27. Hidden Actor** — *was considered, has been found, is offered, it was decided, it is noted* — agentless passive hides who searched, judged or decided, which weakens the claim. Name the actor ("we", the applicant, the council) when it matters to credibility; keep the passive when the actor is irrelevant.
 
 ## Example
 
@@ -104,6 +122,16 @@ Format: **#. Name** — *trigger words* — problem — fix.
 > The software update adds batch processing, keyboard shortcuts, and offline mode.
 
 Patterns hit: #1 "serves as a testament", #7 "Moreover"/"pivotal"/"evolving landscape", #10+#4 "seamless, intuitive, and powerful", #3 superficial "-ing", #9 "It's not just...it's...", #5 "Industry experts believe".
+
+### Professional document
+
+**Before:**
+> The round-headed windows of the cottages appear to share the design vocabulary of the chapel. No source has yet been found that names the builder of the cottages. The link is therefore offered as an observation of shared character, not as an attribution.
+
+**After:**
+> The cottages repeat the chapel's round-headed windows at domestic scale. Neither the listing records nor the parish archive names their builder.
+
+Patterns hit: #23 an observation hedged three times, #27 "has been found", #26 "offered as an observation", #25 "not as an attribution". The resemblance is stated as seen and the search as done, so the reader can draw the link.
 
 ## Reference
 
