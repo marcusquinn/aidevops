@@ -203,7 +203,7 @@ _trusted_permission_comments_with_write_authors() {
 		return 0
 	fi
 	while IFS= read -r login; do
-		[[ "$login" =~ $login_pattern ]] || continue
+		[[ "$login" =~ $login_pattern ]] || return 1 # cannot look up permission: fail closed
 		permission=$(gh api "repos/${slug}/collaborators/${login}/permission" --jq '.permission' 2>/dev/null) || return 1
 		case "$permission" in
 		admin | maintain | write)
