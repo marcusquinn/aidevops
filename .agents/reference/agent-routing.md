@@ -297,7 +297,7 @@ the intent ledger; do not move adjacent-domain judgment into SEO.
 
 For narrower domains such as Reports, App Stack, WordPress, Shopify, Cloudflare, Proxmox, Remotion, CalDAV, public relations, or browser/mobile work, read `reference/domain-index.md` and the relevant skill/subagent entry before defaulting to Build+. For repeatable browser operations or web data mining, route through `/auto-browse` and `.agents/workflows/auto-browse.md` so profile state, safety gates, and private/shareable artifact boundaries are handled consistently.
 
-Product-facing copy such as websites, campaigns, customer email, social posts, and marketing or introductory sections uses `content/humanise.md` by default before delivery. Ordinary replies, engineering documentation, reports, issues, and PRs use the plain-language baseline in `AGENTS.md`; do not load Humanise unless the user explicitly requests it or the passage itself is product copy. An explicit `/humanise` request remains valid for any supplied prose.
+Product-facing copy such as websites, campaigns, customer email, social posts, and marketing or introductory sections uses `content/humanise.md` by default before delivery. Professional documents for external readers (statements, submissions, proposals, client reports, formal letters) also use it, with its "Professional documents" adjustments. Ordinary replies, engineering documentation, internal reports, issues, and PRs use the plain-language baseline in `AGENTS.md`; do not load Humanise unless the user explicitly requests it or the passage itself is product copy or a professional document. An explicit `/humanise` request remains valid for any supplied prose.
 
 ## Report routing
 

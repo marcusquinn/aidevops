@@ -1,5 +1,5 @@
 ---
-description: Apply the adaptable final Humanise pass to product-facing copy
+description: Apply the adaptable final Humanise pass to product-facing copy and professional documents
 agent: Build+
 mode: subagent
 ---
@@ -7,14 +7,14 @@ mode: subagent
 <!-- SPDX-License-Identifier: MIT -->
 <!-- SPDX-FileCopyrightText: 2025-2026 Marcus Quinn -->
 
-Apply the final Humanise pass to product-facing copy. An explicit invocation may process any supplied prose.
+Apply the final Humanise pass to product-facing copy and professional documents for external readers. An explicit invocation may process any supplied prose.
 
 Text to humanise: $ARGUMENTS
 
 ## Quick Reference
 
 - **Purpose**: Preserve brand voice while removing generic AI patterns from final copy
-- **Patterns**: `content/humanise.md` (24 named patterns with triggers and fixes)
+- **Patterns**: `content/humanise.md` (27 named patterns with triggers and fixes; "Professional documents" adjusts them for statements, submissions and reports)
 - **Upstream**: [blader/humanizer](https://github.com/blader/humanizer) · `humanise-update-helper.sh check`
 
 ## Process
