@@ -1578,6 +1578,20 @@ evaluate_routines() {
 }
 
 #######################################
+# Linux Secret Service readiness for routine passes (GH#40782); macOS and
+# hosts without a keyring-backed gh token always pass. A missing helper
+# keeps the previous unguarded behaviour.
+#######################################
+_routines_keyring_ready() {
+	local helper="${SCRIPT_DIR:-}/background-keychain-helper.sh"
+	[[ -r "$helper" ]] || return 0
+	# shellcheck source=./background-keychain-helper.sh
+	source "$helper" || return 0
+	background_keyring_cycle_ready "pulse-routines" 2>>"${LOGFILE:-/dev/null}" || return 1
+	return 0
+}
+
+#######################################
 # Run evaluate_routines under the dedicated routines.lockdir (GH#35349).
 #
 # Routines are evaluated by the full cycle (backstop) and by routines-only
@@ -1593,6 +1607,10 @@ evaluate_routines_locked() {
 	local lock_dir="${ROUTINE_EVALUATOR_LOCKDIR:-${ROUTINE_STATE_FILE%/*}/routines.lockdir}"
 	local owner_file=""
 	local rc=0
+	# GH#40782: due routines call gh too. While a Linux Secret Service
+	# collection is locked, skip the pass instead of opening unlock prompts
+	# (one WARN, then the shared backoff marker suppresses re-checks).
+	_routines_keyring_ready || return 0
 	mkdir -p "${lock_dir%/*}" 2>/dev/null || true
 	if ! _routine_claim_runner_lock "$lock_dir"; then
 		echo "[pulse-wrapper] evaluate_routines: another evaluator holds ${lock_dir##*/}; skipping this pass (GH#35349)" >>"$LOGFILE"

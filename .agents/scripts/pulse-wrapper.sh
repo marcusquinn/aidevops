@@ -602,6 +602,10 @@ _pulse_run_routines_while_busy() {
 	# Diagnostic modes exercise the full path and never start routines here.
 	[[ "${PULSE_DRY_RUN:-0}${PULSE_CANARY_MODE:-0}" == "00" ]] || return 0
 	[[ ! -f "$STOP_FLAG" ]] || return 0
+	# GH#40782: the relay and routines call gh; a locked Secret Service would prompt.
+	if declare -F _pulse_keyring_gate >/dev/null 2>&1; then
+		_pulse_keyring_gate || return 0
+	fi
 	if declare -F _preflight_start_worker_bus_relay >/dev/null 2>&1; then
 		_preflight_start_worker_bus_relay || true
 	fi
@@ -1178,25 +1182,30 @@ _pulse_run_cycle_routines() {
 _pulse_run_entry_modes() {
 	# GH#40536: the detached supervisor lane takes no instance or dispatch lock.
 	_pulse_setup_supervisor_lane_mode "$@"
+	# GH#40782: each entry mode below calls gh; the keyring gate skips it
+	# (rc 0) while a Linux Secret Service collection is locked.
 	if [[ -n "${PULSE_SUPERVISOR_LANE_MODE:-}" ]]; then
+		_pw_skip_cycle=1
+		_pulse_keyring_gate || return 0
 		_pulse_run_supervisor_lane
 		_pw_skip_rc=$?
-		_pw_skip_cycle=1
 		return 0
 	fi
 	# Event refill skips preflight/LLM but keeps the main lock and dispatch gates.
 	_pulse_setup_refill_only_mode "$@"
 	if [[ "${PULSE_REFILL_ONLY:-0}" == "1" ]]; then
+		_pw_skip_cycle=1
+		_pulse_keyring_gate || return 0
 		_pulse_run_refill_only
 		_pw_skip_rc=$?
-		_pw_skip_cycle=1
 		return 0
 	fi
 	_pulse_setup_merge_only_mode "$@"
 	if [[ "${PULSE_MERGE_ONLY:-0}" == "1" ]]; then
+		_pw_skip_cycle=1
+		_pulse_keyring_gate || return 0
 		_pulse_run_merge_only
 		_pw_skip_rc=$?
-		_pw_skip_cycle=1
 		return 0
 	fi
 	# GH#35349: the pre-jitter fast-fail saw a live lock holder; this tick only
@@ -1435,6 +1444,27 @@ _pulse_configure_gh_read_routing() {
 }
 
 # ---------------------------------------------------------------------------
+# _pulse_keyring_gate (GH#40782)
+#
+# Linux only: returns 1 while a keyring-backed gh token sits in a locked
+# Secret Service collection, so the caller skips the cycle without unlock
+# prompts (one WARN in pulse.log, then the shared 10-minute backoff marker).
+# On pass, reads the token once for this process's own gh calls
+# (background_gh_token_once). macOS keeps its per-site keychain guards; hosts
+# with env or file-backed tokens always pass. A missing helper passes.
+# ---------------------------------------------------------------------------
+_pulse_keyring_gate() {
+	local helper="${SCRIPT_DIR}/background-keychain-helper.sh"
+	[[ "${PULSE_DRY_RUN:-0}" == "1" || "${PULSE_CANARY_MODE:-0}" == "1" ]] && return 0
+	[[ -r "$helper" ]] || return 0
+	# shellcheck source=./background-keychain-helper.sh
+	source "$helper" || return 0
+	background_keyring_cycle_ready "pulse-wrapper" 2>>"$LOGFILE" || return 1
+	background_gh_token_once || true
+	return 0
+}
+
+# ---------------------------------------------------------------------------
 # _pulse_cycle_entry_gates
 #
 # Post-lock gh read routing, the --canary short-circuit, cycle-state start,
@@ -1470,6 +1500,16 @@ _pulse_cycle_entry_gates() {
 	if [[ "${PULSE_DRY_RUN:-0}" != "1" ]]; then
 		_pulse_cycle_state_start
 		write_pulse_health_file || true
+	fi
+
+	# GH#40782: a locked Linux Secret Service turns every native gh call into an
+	# unlock prompt; skip the cycle before any GitHub access.
+	if ! _pulse_keyring_gate; then
+		_pulse_cycle_state_note_blocker keyring-locked pulse-wrapper secret-service || true
+		_pulse_cycle_state_finish_if_needed blocked
+		_pulse_cycle_index_record_once
+		_pw_skip_cycle=1
+		return 0
 	fi
 
 	# GH#22631: `circuit-breaker-helper.sh status` can report an overdue
