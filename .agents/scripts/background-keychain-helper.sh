@@ -175,12 +175,17 @@ _bkc_secret_service_probe() {
 		return 0
 	fi
 	# gh's keyring library reads the login collection, else the default alias.
-	# Reading the Locked property never prompts.
+	# Reading the Locked property never prompts. Use Properties.GetAll, never
+	# Properties.Get (GH#40814): as the first call on a new connection, a Get
+	# can race gnome-keyring-daemon's client registration and abort the daemon
+	# (GLib asserts on a NULL getter result), and systemd restarts it locked.
+	# GetAll skips such a property instead, so a reply without Locked is "not
+	# shown to be unlocked": retry on the next path, then fail closed.
 	for path in /org/freedesktop/secrets/collection/login /org/freedesktop/secrets/aliases/default; do
-		reply=$(_bkc_busctl get-property "$_BKC_SS_NAME" "$path" \
-			org.freedesktop.Secret.Collection Locked) || continue
-		[[ "$reply" == "b false" ]] && return 0
-		return 1
+		reply=$(_bkc_busctl call "$_BKC_SS_NAME" "$path" org.freedesktop.DBus.Properties \
+			GetAll s org.freedesktop.Secret.Collection) || continue
+		[[ "$reply" == *'"Locked" b false'* ]] && return 0
+		[[ "$reply" == *'"Locked" b true'* ]] && return 1
 	done
 	return 1
 }
