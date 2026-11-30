@@ -501,7 +501,7 @@ _ensure_node_npm_on_path() {
 	if command -v brew >/dev/null 2>&1; then
 		brew_prefix=$(brew --prefix 2>/dev/null) || brew_prefix=""
 	fi
-	for prefix in "$brew_prefix" /opt/homebrew /usr/local /home/linuxbrew/.linuxbrew; do
+	for prefix in "$brew_prefix" /opt/homebrew /usr/local; do
 		[[ -n "$prefix" && -d "$prefix" ]] || continue
 		for dir in "$prefix/bin" "$prefix"/opt/node@*/bin "$prefix/opt/node/bin"; do
 			[[ -d "$dir" && -x "$dir/node" ]] || continue
