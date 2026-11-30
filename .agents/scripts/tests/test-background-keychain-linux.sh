@@ -69,11 +69,25 @@ case "$*" in
 	else
 		printf 'as 1 "org.freedesktop.DBus"\n'
 	fi ;;
-*"get-property "*" Locked"*)
+*" org.freedesktop.DBus.Properties GetAll s org.freedesktop.Secret.Collection"*)
 	case "$mode" in
-	locked) printf 'b true\n' ;;
+	locked) printf 'a{sv} 2 "Label" s "Login" "Locked" b true\n' ;;
 	unreadable) exit 1 ;;
-	*) printf 'b false\n' ;;
+	# GH#40814: the daemon's registration race drops Locked from GetAll.
+	nolocked) printf 'a{sv} 1 "Label" s "Login"\n' ;;
+	# login exists but loses Locked; the default alias reports unlocked.
+	loginnolocked)
+		case "$*" in
+		*"/collection/login "*) printf 'a{sv} 1 "Label" s "Login"\n' ;;
+		*) printf 'a{sv} 2 "Label" s "Other" "Locked" b false\n' ;;
+		esac ;;
+	# no login collection: gh falls back to the default alias.
+	nologin)
+		case "$*" in
+		*"/collection/login "*) exit 1 ;;
+		*) printf 'a{sv} 2 "Label" s "Default" "Locked" b false\n' ;;
+		esac ;;
+	*) printf 'a{sv} 2 "Label" s "Login" "Locked" b false\n' ;;
 	esac ;;
 *) exit 1 ;;
 esac
@@ -140,6 +154,19 @@ test_gate_decisions() {
 	check "failed owner query on a reachable bus fails closed" "rc=1 warn=1 marker=present" "$(run_gate ownerfail)"
 	reset_state
 	check "unreadable Locked property fails closed" "rc=1 warn=1 marker=present" "$(run_gate unreadable)"
+	reset_state
+	check "GetAll reply without Locked retries once, then fails closed" "rc=1 warn=1 marker=present|2" \
+		"$(run_gate nolocked)|$(grep -c 'GetAll' "${TEST_ROOT}/busctl.log" || true)"
+	reset_state
+	check "login without Locked is not judged by the default alias" "rc=1 warn=1 marker=present|0" \
+		"$(run_gate loginnolocked)|$(grep -c 'aliases/default' "${TEST_ROOT}/busctl.log" || true)"
+	reset_state
+	check "missing login collection falls back to the default alias" "rc=0 warn=0 marker=absent" \
+		"$(run_gate nologin)"
+	reset_state
+	run_gate unlocked >/dev/null
+	check "the probe never sends Properties.Get" "0" \
+		"$(grep -c -e 'get-property' -e 'Properties Get ' "${TEST_ROOT}/busctl.log" || true)"
 	reset_state
 	check "env token skips the keyring probe" "rc=0 warn=0 marker=absent|0" \
 		"$(run_gate locked GH_TOKEN=placeholder-env-value)|$(grep -c . "${TEST_ROOT}/busctl.log" 2>/dev/null || printf '0')"
