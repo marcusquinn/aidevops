@@ -78,7 +78,18 @@ _launchd_is_loaded() {
 	# under set -o pipefail (t1265)
 	local output
 	output=$(launchctl list 2>/dev/null) || true
-	echo "$output" | grep -qF "$LAUNCHD_LABEL"
+	[[ "$output" == *"$LAUNCHD_LABEL"* ]]
+	return $?
+}
+
+#######################################
+# Check if the user crontab holds the auto-update marker
+# Returns: 0 if present, 1 otherwise
+#######################################
+_crontab_has_marker() {
+	local crontab_text=""
+	crontab_text=$(crontab -l 2>/dev/null) || crontab_text=""
+	[[ "$crontab_text" == *"$CRON_MARKER"* ]]
 	return $?
 }
 
@@ -185,7 +196,7 @@ _migrate_cron_to_launchd() {
 	local interval_seconds="$2"
 
 	# Check if cron entry exists
-	if ! crontab -l 2>/dev/null | grep -qF "$CRON_MARKER"; then
+	if ! _crontab_has_marker; then
 		return 0
 	fi
 
@@ -235,7 +246,9 @@ _cmd_enable_launchd() {
 	# Migrate from old label if present (t1260)
 	local old_label="com.aidevops.auto-update"
 	local old_plist="${LAUNCHD_DIR}/${old_label}.plist"
-	if launchctl list 2>/dev/null | grep -qF "$old_label"; then
+	local launchctl_listing=""
+	launchctl_listing=$(launchctl list 2>/dev/null) || launchctl_listing=""
+	if [[ "$launchctl_listing" == *"$old_label"* ]]; then
 		launchctl unload -w "$old_plist" 2>/dev/null || true
 		log_info "Unloaded old LaunchAgent: $old_label"
 	fi
@@ -440,7 +453,7 @@ _cmd_disable_systemd() {
 	systemctl --user daemon-reload 2>/dev/null || true
 
 	# Also remove any lingering cron entry
-	if crontab -l 2>/dev/null | grep -qF "$CRON_MARKER"; then
+	if _crontab_has_marker; then
 		local temp_cron
 		temp_cron=$(mktemp)
 		crontab -l 2>/dev/null | grep -vF "$CRON_MARKER" >"$temp_cron" || true
@@ -603,7 +616,7 @@ cmd_disable() {
 		fi
 
 		# Also remove any lingering cron entry (migration cleanup)
-		if crontab -l 2>/dev/null | grep -qF "$CRON_MARKER"; then
+		if _crontab_has_marker; then
 			local temp_cron
 			temp_cron=$(mktemp)
 			crontab -l 2>/dev/null | grep -vF "$CRON_MARKER" >"$temp_cron" || true
@@ -631,7 +644,7 @@ cmd_disable() {
 	trap 'rm -f "${temp_cron:-}"' RETURN
 
 	local had_entry=false
-	if crontab -l 2>/dev/null | grep -q "$CRON_MARKER"; then
+	if _crontab_has_marker; then
 		had_entry=true
 	fi
 
@@ -704,8 +717,6 @@ _daemon_is_loaded() {
 	fi
 
 	# cron fallback (Linux without systemctl)
-	local crontab_output
-	crontab_output=$(crontab -l 2>/dev/null) || true
-	echo "$crontab_output" | grep -qF "$CRON_MARKER"
+	_crontab_has_marker
 	return $?
 }
