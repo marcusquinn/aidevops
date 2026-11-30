@@ -414,6 +414,14 @@ for odd_permission in null unknown-role; do
 	PERMISSION_COLLABORATOR_PERMISSION="$odd_permission" \
 		expect_history_blocked "masked request with permission ${odd_permission}" API_ERROR
 done
+# A login that cannot be safely looked up blocks instead of being skipped;
+# EMU-style logins with an underscore are still looked up.
+jq -cn --arg request "$request_comment" \
+	'[[{id: 1, author_association: "CONTRIBUTOR", user: {login: "bad/login"}, body: $request}]]' >"$comments_file"
+expect_history_blocked "masked request with an unverifiable login" API_ERROR
+jq -cn --arg request "$request_comment" \
+	'[[{id: 1, author_association: "CONTRIBUTOR", user: {login: "maintainer_emu"}, body: $request}]]' >"$comments_file"
+expect_history_blocked "masked request by an EMU writer" NO_APPROVAL
 
 # The full launch check reads live labels, then history, and logs the reason.
 export LOGFILE="${TEST_ROOT}/launch.log"

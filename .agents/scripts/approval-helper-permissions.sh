@@ -185,7 +185,8 @@ def comment_list: if type == $array_type and all(.[]; type == $array_type) then 
 _trusted_permission_comments_with_write_authors() {
 	local pages="$1"
 	local slug="$2"
-	local login_pattern='^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$'
+	# Underscore admits Enterprise Managed User logins (name_shortcode).
+	local login_pattern='^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$'
 	local base candidate_logins login permission trusted_logins_json="[]"
 	local -a marker_args=(--arg request "$PERMISSION_REQUEST_MARKER" --arg grant "$PERMISSION_GRANT_MARKER"
 		--arg withdrawal "$PERMISSION_WITHDRAWAL_MARKER" --arg array_type "$PERMISSION_JSON_ARRAY_TYPE")
