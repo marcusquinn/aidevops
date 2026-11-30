@@ -549,6 +549,8 @@ test_dispatch_skip_handoff() {
 		[[ "${TEST_MANUAL_HOLD:-0}" == 1 ]]
 	}
 	_consolidation_dispatch_defers_for_active_ownership() { return 1; }
+	# GH#40722 hold guard is covered by test-permission-grant-verification.sh.
+	_consolidation_defers_for_permission_hold() { return 1; }
 	_ensure_consolidation_labels() { return 0; }
 	_consolidation_resolving_pr_exists() { return 1; }
 	_consolidation_child_exists() { [[ "${TEST_CHILD_EXISTS:-0}" == 1 ]]; }

@@ -1680,6 +1680,33 @@ _ci_repair_session_key() {
 }
 
 #######################################
+# GH#40722: apply the shared worker-permission hold guard to the issue a repair
+# worker would act for. Loads the guard on demand and fails closed when it is
+# unavailable or the linked issue is not a valid number.
+# Args: $1=linked issue, $2=repo slug. Returns 0 when the launch must be refused.
+#######################################
+_ci_repair_permission_hold_blocks() {
+	local linked_issue="$1"
+	local repo_slug="$2"
+	local guard="${_PULSE_MERGE_DIR:-${BASH_SOURCE[0]%/*}}/permission-history-guard.sh"
+
+	if ! declare -F _permission_hold_blocks_issue >/dev/null 2>&1; then
+		# shellcheck source=permission-history-guard.sh
+		source "$guard" 2>/dev/null || true
+	fi
+	if ! declare -F _permission_hold_blocks_issue >/dev/null 2>&1; then
+		echo "[pulse-wrapper] _dispatch_ci_repair_session: permission-hold guard unavailable for ${repo_slug} issue #${linked_issue}; launch blocked" >>"$LOGFILE"
+		return 0
+	fi
+	#aidevops:trust-boundary -- a repair worker must not outrun a permission hold.
+	if _permission_hold_blocks_issue "$linked_issue" "$repo_slug" "ci_repair"; then
+		echo "[pulse-wrapper] _dispatch_ci_repair_session: unreleased worker-permission hold on ${repo_slug} issue #${linked_issue} (${_DISPATCH_PERMISSION_VERIFY_RESULT:-unknown}); launch blocked" >>"$LOGFILE"
+		return 0
+	fi
+	return 1
+}
+
+#######################################
 # Launch one bounded repair session for a repository/PR/head tuple.
 # The state directory is the cross-pulse dedup lease. A dead worker may be
 # retried once; repeated terminal attempts take the durable fallback.
@@ -1693,11 +1720,8 @@ _dispatch_ci_repair_session() {
 	local failure_fingerprint="$6"
 	local failing_checks="$7"
 	local repo_path="" helper="" state_root="" state_key="" legacy_state_key="" lease_dir="" prompt_file="" session_key="" legacy_dir="" repo_hash=""
-	local lease_action=""
+	local lease_action="" attempt="" worktree_path="" launch_payload=""
 	local max_attempts="${AIDEVOPS_CI_REPAIR_MAX_ATTEMPTS:-2}"
-	local attempt=""
-	local worktree_path=""
-	local launch_payload=""
 	local active_result=""
 	local exhausted_result=""
 	local retryable_result=""
@@ -1712,7 +1736,8 @@ _dispatch_ci_repair_session() {
 	helper="${AIDEVOPS_HEADLESS_RUNTIME_HELPER:-${_PULSE_MERGE_DIR:-${BASH_SOURCE[0]%/*}}/headless-runtime-helper.sh}"
 	[[ -n "$repo_path" && -d "$repo_path" ]] || return 1
 	[[ -x "$helper" ]] || return 1
-
+	#aidevops:trust-boundary -- GH#40722: refuse before any lease or worktree exists.
+	! _ci_repair_permission_hold_blocks "$linked_issue" "$repo_slug" || return 1
 	state_root="${AIDEVOPS_CI_REPAIR_STATE_DIR:-${HOME}/.aidevops/.agent-workspace/ci-pr-repair}"
 	repo_hash=$(_ci_repair_hash_text "$repo_slug") || return 1
 	state_key="${repo_hash}-${pr_number}-${pr_head_sha}"

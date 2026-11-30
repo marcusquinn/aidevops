@@ -31,6 +31,8 @@ source "${SCRIPT_DIR}/pr-checkpoint-decision-resolver.sh"
 source "${SCRIPT_DIR}/pr-checkpoint-continuation-approval.sh"
 # shellcheck source=pr-checkpoint-tier-escalation.sh
 source "${SCRIPT_DIR}/pr-checkpoint-tier-escalation.sh"
+# shellcheck source=permission-history-guard.sh
+source "${SCRIPT_DIR}/permission-history-guard.sh"
 
 PCC_LINKED_ISSUE=""
 PCC_HEAD_REF=""
@@ -856,6 +858,19 @@ _pcc_model_gate() {
 	return 1
 }
 
+# GH#40722: a continuation worker is a worker launch for the linked issue, so it
+# honours the same signed-grant hold as dispatch_with_dedup before any claim or
+# ownership write. Any unverified hold, including an unreadable one, blocks.
+# Args: $1=repo slug, $2=PR number, $3=linked issue. Returns 1 when blocked.
+_pcc_permission_hold_gate() {
+	local repo_slug="$1" pr_number="$2" linked_issue="$3"
+	_permission_hold_blocks_issue "$linked_issue" "$repo_slug" "pr_checkpoint_continuation" || return 0
+	PCC_TARGET_REJECTED=2
+	printf 'PR_CHECKPOINT_CONTINUATION_BLOCKED: PR #%s in %s reason=permission_grant_unverified signal=%s issue=#%s; no claim written\n' \
+		"$pr_number" "$repo_slug" "${_DISPATCH_PERMISSION_VERIFY_RESULT:-unknown}" "$linked_issue"
+	return 1
+}
+
 _pcc_dispatch() {
 	local repo_slug="$1"
 	local repo_path="$2"
@@ -867,8 +882,7 @@ _pcc_dispatch() {
 	local title=""
 	local author=""
 	local issue_status=""
-	local now_epoch=""
-	local fingerprint=""
+	local now_epoch="" fingerprint=""
 	local dispatch_rc=0
 
 	if [[ -z "$repo_slug" || ! "$pr_number" =~ ^[0-9]+$ || ! "$linked_issue" =~ ^[0-9]+$ ||
@@ -887,6 +901,8 @@ _pcc_dispatch() {
 	# completed blocked continuation held. This does not start another worker.
 	_prrts_retry_continuation_blocker "$repo_slug" "$pr_number" "$linked_issue" || return 1
 	_pcc_model_gate "$repo_slug" "$pr_number" "$linked_issue" || return 1
+	#aidevops:trust-boundary -- GH#40722: no continuation past an unreleased hold.
+	_pcc_permission_hold_gate "$repo_slug" "$pr_number" "$linked_issue" || return 1
 	# GH#36186: the checkpoint author is the live PR author, as in
 	# _pcc_dispatch_stalled. expected_assignee stays the claim being replaced:
 	# a draft continued by a different runner leaves them unequal.

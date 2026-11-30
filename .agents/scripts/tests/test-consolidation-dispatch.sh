@@ -207,6 +207,9 @@ _setup_gh_stub_globals() {
 	# from pulse-wrapper.sh but the consolidation helpers are self-contained.
 	# shellcheck disable=SC1091
 	source "${REPO_ROOT}/.agents/scripts/pulse-triage.sh"
+	# GH#40722: the fake gh serves no events endpoint, so the shared hold guard
+	# would fail closed; it is covered by test-permission-grant-verification.sh.
+	_consolidation_defers_for_permission_hold() { return 1; }
 
 	# t2144: stub the gh_create_issue wrapper (defined in shared-constants.sh,
 	# not sourced here) so _create_consolidation_child_issue actually reaches
@@ -1618,6 +1621,35 @@ test_terminal_breaker_skips_permission_boundary() {
 	return 0
 }
 
+# GH#40722: unavailable permission-hold evidence must leave the caller's routed
+# marker unset (nonzero), while a confirmed hold is a completed skip (zero).
+test_terminal_breaker_retries_unavailable_permission_evidence() {
+	local evidence="" rc=0 result=0
+	for evidence in "$_CONSOLIDATION_EVIDENCE_UNAVAILABLE" held; do
+		setup_gh_stub
+		GH_ISSUE_VIEW_LABELS="bug,tier:standard"
+		GH_API_COMMENTS_JSON=$(fixture_two_substantive_comments | jq '[.[0]]')
+		export GH_ISSUE_VIEW_LABELS GH_API_COMMENTS_JSON
+		TEST_PERMISSION_EVIDENCE="$evidence"
+		_consolidation_defers_for_permission_hold() {
+			_CONSOLIDATION_PERMISSION_EVIDENCE="$TEST_PERMISSION_EVIDENCE"
+			return 0
+		}
+		rc=0
+		_route_terminal_breaker_to_consolidation 123 owner/repo fast-fail-hard-stop "reason=runtime" || rc=$?
+		if grep -q 'issue create' "$GH_LOG" 2>/dev/null; then
+			result=1
+		elif [[ "$evidence" != held && "$rc" -eq 0 ]] || [[ "$evidence" == held && "$rc" -ne 0 ]]; then
+			result=1
+		fi
+		teardown_gh_stub
+	done
+	_consolidation_defers_for_permission_hold() { return 1; }
+	print_result "GH#40722: unavailable permission evidence retries the terminal route; a held issue does not" "$result" \
+		"unexpected child creation or routed result"
+	return 0
+}
+
 # GH#40676: the terminal-breaker route applies the ordinary-triage protection
 # guards and never takes the consolidation lock for protected issues.
 _assert_breaker_skipped() {
@@ -2271,6 +2303,7 @@ main() {
 	test_terminal_breaker_bridge_delegates_to_dispatcher
 	test_terminal_breaker_skips_automation_only_thread
 	test_terminal_breaker_skips_permission_boundary
+	test_terminal_breaker_retries_unavailable_permission_evidence
 	test_terminal_breaker_skips_protected_issues
 	test_terminal_breaker_stale_progress_skips
 	test_worker_checkpoint_not_substantive

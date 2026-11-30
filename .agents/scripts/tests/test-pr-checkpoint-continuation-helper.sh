@@ -122,6 +122,15 @@ export PCC_HEADLESS_RUNTIME_HELPER="${TEST_ROOT}/bin/headless-runtime-helper.sh"
 
 # shellcheck source=../pr-checkpoint-continuation-helper.sh
 source "$HELPER"
+# GH#40722: the permission-hold guard reads live labels and event history, which
+# this suite's fake gh does not serve (and which fails closed by design). The
+# real guard is covered by test-permission-grant-verification.sh; fixtures pass
+# it by default and STUB_PERMISSION_HOLD=1 exercises the refusal path.
+_permission_hold_blocks_issue() {
+	[[ "${STUB_PERMISSION_HOLD:-0}" == 1 ]] || return 1
+	_DISPATCH_PERMISSION_VERIFY_RESULT="NO_APPROVAL"
+	return 0
+}
 # Fixture comments carry fixed historical dates, so keep the attention re-arm
 # window closed except in the tests that exercise it.
 ATTENTION_REARM_CLOSED=3153600000

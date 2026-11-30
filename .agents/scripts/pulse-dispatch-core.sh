@@ -1324,6 +1324,18 @@ _dispatch_launch_checked_worker() {
 	local self_login="$5" repo_path="$6" prompt="$7" session_key="$8" model_override="$9"
 	local _ds_t0=""
 
+	# GH#40722: single chokepoint before every dispatch_with_dedup worker launch.
+	# The metadata-time gate can be stale by the time dedup and scope gates have
+	# finished (batch-prefetched labels, a hold restored mid-pipeline), so re-read
+	# the live label and signed-grant history and refuse a held issue here too.
+	#aidevops:trust-boundary -- fail closed on any unreadable hold state.
+	if _permission_hold_blocks_issue "$issue_number" "$repo_slug" "dispatch_with_dedup"; then
+		echo "[dispatch_with_dedup] Dispatch blocked for #${issue_number} in ${repo_slug} at launch: permission hold unverified (${_DISPATCH_PERMISSION_VERIFY_RESULT:-unknown})" >>"$LOGFILE"
+		_release_dispatch_claim_on_abort "$issue_number" "$repo_slug" "$self_login" "permission_grant_unverified"
+		_ds_record "$issue_number" "$repo_slug" "ceremony_total" "$_ds_ceremony_t0"
+		return 1
+	fi
+
 	# All checks passed — launch the worker.
 	_ds_t0=$(_ds_now_ns)
 	local _launch_rc=0
