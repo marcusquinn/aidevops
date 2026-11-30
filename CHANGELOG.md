@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.300] - 2026-11-30
+
+### Changed
+
+- Maintenance: mark t19441 complete (pr:#40793 completed:2026-11-30) (#40800)
+
+### Fixed
+
+- memoize CI-routed terminal-red PRs while the exact-head repair is live (#40802)
+
 ## [3.39.299] - 2026-11-30
 
 ### Changed
