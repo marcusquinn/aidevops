@@ -196,7 +196,7 @@ _trusted_permission_comments_with_write_authors() {
 		| [ .[] | select(permission_marker)
 			| select((.author_association // "") as $association
 				| ["OWNER", "MEMBER", "COLLABORATOR"] | index($association) == null)
-			| (.user.login // "") | select(length > 0) ]
+			| (.user.login // "") | if length > 0 then . else "<missing-login>" end ]
 		| unique | .[]
 	' <<<"$pages") || return 1
 	if [[ -z "$candidate_logins" ]]; then

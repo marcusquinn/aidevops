@@ -71,8 +71,8 @@ jq -cn --arg request "$request_comment" --arg grant "$grant_comment" \
 	'[[
 		{id: 1, author_association: "MEMBER", body: $request},
 		{id: 2, author_association: "OWNER", body: $grant},
-		{id: 3, author_association: "CONTRIBUTOR", body: $fake_request},
-		{id: 4, author_association: "NONE", body: $fake_grant}
+		{id: 3, author_association: "CONTRIBUTOR", user: {login: "outside-user"}, body: $fake_request},
+		{id: 4, author_association: "NONE", user: {login: "outside-user"}, body: $fake_grant}
 	]]' >"$comments_file"
 jq -cn '[[{event: "labeled", label: {name: "needs-maintainer-permissions"}}]]' >"$events_file"
 
@@ -419,6 +419,11 @@ done
 jq -cn --arg request "$request_comment" \
 	'[[{id: 1, author_association: "CONTRIBUTOR", user: {login: "bad/login"}, body: $request}]]' >"$comments_file"
 expect_history_blocked "masked request with an unverifiable login" API_ERROR
+for missing_user in 'null' '{"login": ""}'; do
+	jq -cn --arg request "$request_comment" --argjson user "$missing_user" \
+		'[[{id: 1, author_association: "NONE", user: $user, body: $request}]]' >"$comments_file"
+	expect_history_blocked "masked request with user ${missing_user}" API_ERROR
+done
 jq -cn --arg request "$request_comment" \
 	'[[{id: 1, author_association: "CONTRIBUTOR", user: {login: "maintainer_emu"}, body: $request}]]' >"$comments_file"
 expect_history_blocked "masked request by an EMU writer" NO_APPROVAL
