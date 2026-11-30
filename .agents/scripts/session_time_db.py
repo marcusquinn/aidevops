@@ -7,6 +7,8 @@ import glob
 import json
 import os
 import sqlite3
+import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 from session_time_common import path_matches, safe_int
@@ -19,18 +21,51 @@ from session_time_common import path_matches, safe_int
 # booleans for safe_int). CASE keeps json_type/json_extract off invalid JSON;
 # empty or NULL data reads as "{}" as before.
 _MESSAGE_DATA = "coalesce(nullif(m.data, ''), '{}')"
-MESSAGE_FIELDS = f"""
+_MESSAGE_SHAPE = f"""
     CASE WHEN json_valid({_MESSAGE_DATA}) THEN json_type({_MESSAGE_DATA}) END,
-    CASE WHEN json_valid({_MESSAGE_DATA}) THEN json_type({_MESSAGE_DATA}, '$.time') END,
+    CASE WHEN json_valid({_MESSAGE_DATA}) THEN json_type({_MESSAGE_DATA}, '$.time') END,"""
+MESSAGE_FIELDS = f"""{_MESSAGE_SHAPE}
     CASE WHEN json_valid({_MESSAGE_DATA})
          THEN json_extract({_MESSAGE_DATA}, '$.role', '$.time.completed') END
 """
-SESSION_QUERY = f"""
-    SELECT s.id, s.title, s.directory, m.time_created, {MESSAGE_FIELDS}
-    FROM session s JOIN message m ON m.session_id=s.id
-    WHERE s.parent_id IS NULL AND m.time_created >= ?
-    ORDER BY s.id, m.time_created
+# OpenCode 2 stores the role in session_message.type, not in data (GH#40778).
+# A boolean completed reads as 0/1 here, an epoch no message interval can use.
+V2_MESSAGE_FIELDS = f"""{_MESSAGE_SHAPE}
+    CASE WHEN json_valid({_MESSAGE_DATA})
+         THEN json_array(m.type, json_extract({_MESSAGE_DATA}, '$.time.completed')) END
 """
+
+
+@dataclass(frozen=True)
+class SessionSchema:
+    """One generation of OpenCode session tables."""
+
+    name: str
+    session_table: str
+    message_table: str
+    fields: str
+    message_columns: frozenset
+    filters: tuple = ()
+
+
+# OpenCode 2 (@opencode/core 2.4.2 src/session/sql.ts) moved sessions to
+# session_v2 and messages to session_message, whose type column also holds
+# non-conversation rows (idle, system, synthetic, ...). OpenCode 1.19 runs the
+# same migrations, so it has both generations' tables but writes only V1.
+# SCHEMAS order breaks ties when one session exists in both generations.
+V2_SCHEMA = SessionSchema(
+    "opencode-v2", "session_v2", "session_message", V2_MESSAGE_FIELDS,
+    frozenset({"session_id", "type", "time_created", "data"}),
+    ("m.type IN ('user', 'assistant')",),
+)
+V1_SCHEMA = SessionSchema(
+    "opencode-v1", "session", "message", MESSAGE_FIELDS,
+    frozenset({"session_id", "time_created", "data"}),
+)
+SCHEMAS = (V2_SCHEMA, V1_SCHEMA)
+SESSION_COLUMNS = frozenset({"id", "title", "parent_id", "directory"})
+UNSUPPORTED_SCHEMA = "unsupported-session-schema"
+READ_ERROR = "session-source-read-error"
 OBS_QUERY = """
     SELECT timestamp, session_id, duration_ms, project_path FROM llm_requests
     WHERE timestamp >= ? AND duration_ms > 0
@@ -66,6 +101,67 @@ OBS_ROOT_PLAN_QUERY = """
 def readonly_connection(db_path):
     uri = db_path.resolve().as_uri() + "?mode=ro"
     return sqlite3.connect(uri, uri=True, timeout=5)
+
+
+class UnsupportedSchema(sqlite3.DatabaseError):
+    """The source has tables but no supported OpenCode session schema."""
+
+
+def table_columns(connection, table):
+    return {row[0] for row in connection.execute("SELECT name FROM pragma_table_info(?)", (table,))}
+
+
+def has_schema(connection, schema):
+    return (SESSION_COLUMNS <= table_columns(connection, schema.session_table)
+            and schema.message_columns <= table_columns(connection, schema.message_table))
+
+
+def detect_schemas(connection, db_path):
+    """Return every session generation present; () for a database without tables.
+
+    OpenCode 1.19 has empty V2 tables, OpenCode 2 keeps migrated V1 tables, and
+    a host that switches runtimes writes both, so each present generation is
+    read. Raises UnsupportedSchema when tables exist but neither generation
+    does, so a future table change reports the source instead of silently
+    contributing zero sessions (GH#40778).
+    """
+    found = tuple(schema for schema in SCHEMAS if has_schema(connection, schema))
+    if found or connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").fetchone() is None:
+        return found
+    print(f"session-time: {db_path} has no supported OpenCode session tables "
+          "(session_v2+session_message or session+message)", file=sys.stderr)
+    raise UnsupportedSchema(str(db_path))
+
+
+def merge_generations(generations):
+    """Merge per-generation session rows; the most recently active copy wins.
+
+    OpenCode 2's V1 migration copies a session into session_v2 under the same
+    ID and leaves the V1 rows, so one session can appear in both generations.
+    Generations arrive in SCHEMAS order, which keeps the first copy on ties.
+    """
+    merged = {}
+    for rows in generations:
+        for row in rows:
+            current = merged.get(row["session_id"])
+            if current is None or row["last"] > current["last"]:
+                merged[row["session_id"]] = row
+    return list(merged.values())
+
+
+def failure_reason(error):
+    return UNSUPPORTED_SCHEMA if isinstance(error, UnsupportedSchema) else READ_ERROR
+
+
+def session_query(schema, conditions, extra_columns=""):
+    """Root-session message SELECT; schema, conditions and columns are constants."""
+    where = " AND ".join(("s.parent_id IS NULL", *schema.filters, *conditions))
+    return f"""
+        SELECT s.id, s.title, s.directory, m.time_created, {schema.fields}{extra_columns}
+        FROM {schema.session_table} s JOIN {schema.message_table} m ON m.session_id=s.id
+        WHERE {where}
+        ORDER BY s.id, m.time_created
+    """  # nosec B608
 
 
 def archive_segments(directory):
@@ -160,17 +256,25 @@ def finalized_sessions(sessions):
     return list(sessions.values())
 
 
+def read_generation(connection, schema, root, since):
+    sessions, skipped = {}, 0
+    for record in connection.execute(session_query(schema, ("m.time_created >= ?",)), (since,)):
+        skipped += consume_session_record(sessions, record, root)
+    return finalized_sessions(sessions), skipped
+
+
 def query_session_db(db_path, root, since):
     note_scan(db_path)
-    sessions = {}
-    skipped = 0
+    generations, skipped = [], 0
     try:
         with readonly_connection(db_path) as connection:
-            for record in connection.execute(SESSION_QUERY, (since,)):
-                skipped += consume_session_record(sessions, record, root)
+            for schema in detect_schemas(connection, db_path):
+                rows, generation_skipped = read_generation(connection, schema, root, since)
+                generations.append(rows)
+                skipped += generation_skipped
     except (OSError, sqlite3.Error):
         return [], False, skipped
-    return finalized_sessions(sessions), True, skipped
+    return merge_generations(generations), True, skipped
 
 
 def parse_iso_ms(value):

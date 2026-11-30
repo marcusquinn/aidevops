@@ -19,11 +19,17 @@ import time
 
 from session_time_common import safe_int
 from session_time_db import (
-    MESSAGE_FIELDS,
+    SCHEMAS,
+    UNSUPPORTED_SCHEMA,
+    V1_SCHEMA,
     consume_session_record,
     db_paths,
+    detect_schemas,
+    failure_reason,
+    merge_generations,
     note_scan,
     readonly_connection,
+    session_query,
 )
 from session_time_incremental_obs import collect_observability_incremental
 from session_time_state import Scan, file_identity, load_state, save_state
@@ -31,16 +37,16 @@ from session_time_state import Scan, file_identity, load_state, save_state
 SETTLE_MS = 2 * 3600 * 1000
 SESSION_CHUNK_ROWS = 50000
 INTERNAL_KEYS = ("previous_role", "previous_completed", "previous_created")
-# MESSAGE_FIELDS is a module constant; every value is bound as a parameter.
-INC_SESSION_QUERY = f"""
-    SELECT s.id, s.title, s.directory, m.time_created, {MESSAGE_FIELDS}, m.rowid
-    FROM session s JOIN message m ON m.session_id=s.id
-    WHERE s.parent_id IS NULL AND m.rowid > ? AND m.rowid <= ? AND m.time_created >= ?
-    ORDER BY s.id, m.time_created
-"""  # nosec B608
-SESSION_REPLAY_QUERY = INC_SESSION_QUERY.replace(
-    "WHERE s.parent_id IS NULL", "WHERE s.parent_id IS NULL AND s.id = ?"
-)
+# Module constants only; every value is bound as a parameter.
+ROWID_RANGE = ("m.rowid > ?", "m.rowid <= ?", "m.time_created >= ?")
+
+
+def chunk_query(schema):
+    return session_query(schema, ROWID_RANGE, ", m.rowid")
+
+
+def replay_query(schema):
+    return session_query(schema, ("s.id = ?", *ROWID_RANGE), ", m.rowid")
 
 
 def fold_record(sessions, record):
@@ -50,8 +56,10 @@ def fold_record(sessions, record):
     return skipped
 
 
-def fold_ordered_records(connection, sessions, records, since, high):
+def fold_ordered_records(source, sessions, records, bounds):
     """Replay only sessions whose new rows precede already folded messages."""
+    connection, schema = source
+    since, high = bounds
     replay, skipped = set(), 0
     for record in records:
         created = safe_int(record[3])
@@ -63,20 +71,54 @@ def fold_ordered_records(connection, sessions, records, since, high):
         sessions.pop(session_id, None)
         # Bound replay to the same rowid snapshot and reporting window. Values
         # stay bound parameters; the SQL above is derived only from constants.
-        for record in connection.execute(SESSION_REPLAY_QUERY, (session_id, 0, high, since)):
+        for record in connection.execute(replay_query(schema), (session_id, 0, high, since)):
             fold_record(sessions, record)
     return skipped
 
 
+def generation_state(entry, schema):
+    """Watermark and session state for one table generation of a source.
+
+    V1 keeps the pre-GH#40778 entry layout so saved watermarks stay valid; a
+    rowid watermark only ever describes the message table it was read from.
+    """
+    if schema is V1_SCHEMA:
+        return entry
+    return entry.setdefault("generations", {}).setdefault(schema.name, {"rowid": 0, "sessions": {}, "skipped": 0})
+
+
+def stored_generations(entry):
+    """Stored generation states in SCHEMAS order (the merge tie-break order)."""
+    found = {V1_SCHEMA.name: entry, **entry.get("generations", {})}
+    return [found[schema.name] for schema in SCHEMAS if schema.name in found]
+
+
+def keep_generations(entry, schemas):
+    """Drop state for generations whose tables a source no longer has."""
+    names = {schema.name for schema in schemas}
+    if V1_SCHEMA.name not in names:
+        entry.update(rowid=0, sessions={}, skipped=0)
+    entry["generations"] = {name: item for name, item in entry.get("generations", {}).items() if name in names}
+
+
+def entry_rows(entry):
+    return merge_generations(public_rows(item["sessions"]) for item in stored_generations(entry))
+
+
+def entry_skipped(entry):
+    return sum(item["skipped"] for item in stored_generations(entry))
+
+
 def prune_session_entry(entry, floor):
-    kept = {}
-    for session_id, row in entry.get("sessions", {}).items():
-        if row.get("last", 0) < floor:
-            continue
-        row["human"] = [item for item in row["human"] if item[1] >= floor]
-        row["machine"] = [item for item in row["machine"] if item[1] >= floor]
-        kept[session_id] = row
-    entry["sessions"] = kept
+    for item in stored_generations(entry):
+        kept = {}
+        for session_id, row in item.get("sessions", {}).items():
+            if row.get("last", 0) < floor:
+                continue
+            row["human"] = [interval for interval in row["human"] if interval[1] >= floor]
+            row["machine"] = [interval for interval in row["machine"] if interval[1] >= floor]
+            kept[session_id] = row
+        item["sessions"] = kept
 
 
 def public_rows(sessions):
@@ -93,48 +135,60 @@ def settled_boundary(rows, high, now):
     return high
 
 
-def advance_session_chunk(connection, entry, top, scan):
+def advance_session_chunk(source, entry, top, scan):
     """Fold one rowid chunk; return the unsettled tail rows."""
+    connection, schema = source
     low = entry["rowid"]
     high = min(top, low + SESSION_CHUNK_ROWS)
-    rows = [tuple(item) for item in connection.execute(INC_SESSION_QUERY, (low, high, scan.since))]
+    rows = [tuple(item) for item in connection.execute(chunk_query(schema), (low, high, scan.since))]
     boundary = settled_boundary(rows, high, scan.now)
     settled = [record for record in rows if record[-1] <= boundary]
-    entry["skipped"] += fold_ordered_records(connection, entry["sessions"], settled, scan.since, boundary)
+    entry["skipped"] += fold_ordered_records(source, entry["sessions"], settled, (scan.since, boundary))
     entry["rowid"] = max(low, boundary)
     scan.checkpoint()
     return [record for record in rows if record[-1] > boundary], high == top
 
 
-def with_pending(connection, entry, pending, since):
+def with_pending(source, entry, pending, since):
     """Public rows: settled state plus unsettled rows folded into copies."""
     touched = {record[0] for record in pending}
     working = {sid: copy.deepcopy(row) for sid, row in entry["sessions"].items() if sid in touched}
     high = max((record[-1] for record in pending), default=entry["rowid"])
-    fold_ordered_records(connection, working, pending, since, high)
+    fold_ordered_records(source, working, pending, (since, high))
     merged = dict(entry["sessions"])
     merged.update(working)
     return public_rows(merged)
 
 
+def scan_rows(source, entry, scan):
+    """Advance one source to its current top rowid within the time budget."""
+    connection, schema = source
+    top_query = f"SELECT max(rowid) FROM {schema.message_table}"  # nosec B608
+    top = connection.execute(top_query).fetchone()[0] or 0
+    if top < entry["rowid"]:
+        entry.update(rowid=0, sessions={}, skipped=0)
+    while entry["rowid"] < top:
+        if scan.expired():
+            return public_rows(entry["sessions"]), True, False, False
+        pending, reached_top = advance_session_chunk(source, entry, top, scan)
+        if pending:
+            return with_pending(source, entry, pending, scan.since), True, reached_top, False
+    return public_rows(entry["sessions"]), True, True, True
+
+
 def scan_session_source(db_path, entry, scan):
     """Return (public rows, ok, complete scan, fully persisted)."""
     note_scan(db_path)
-    pending = []
     try:
         with readonly_connection(db_path) as connection:
-            top = connection.execute("SELECT max(rowid) FROM message").fetchone()[0] or 0
-            if top < entry["rowid"]:
-                entry.update(rowid=0, sessions={}, skipped=0)
-            while entry["rowid"] < top:
-                if scan.expired():
-                    return public_rows(entry["sessions"]), True, False, False
-                pending, reached_top = advance_session_chunk(connection, entry, top, scan)
-                if pending:
-                    return with_pending(connection, entry, pending, scan.since), True, reached_top, False
-    except (OSError, sqlite3.Error):
+            schemas = detect_schemas(connection, db_path)
+            keep_generations(entry, schemas)
+            results = [scan_rows((connection, schema), generation_state(entry, schema), scan) for schema in schemas]
+    except (OSError, sqlite3.Error) as error:
+        scan.failures.add(failure_reason(error))
         return [], False, False, False
-    return public_rows(entry["sessions"]), True, True, True
+    rows = merge_generations(result[0] for result in results)
+    return rows, True, all(result[2] for result in results), all(result[3] for result in results)
 
 
 def session_entry(state, path, scan):
@@ -151,7 +205,7 @@ def session_entry(state, path, scan):
 def source_rows(path, entry, archive, scan):
     identity = file_identity(path) if archive else None
     if archive and entry.get("complete") and entry.get("identity") == identity:
-        return public_rows(entry["sessions"]), True, True
+        return entry_rows(entry), True, True
     rows, ok, done, persisted = scan_session_source(path, entry, scan)
     if archive and ok and done and persisted:
         entry["complete"], entry["identity"] = True, identity
@@ -168,7 +222,7 @@ def collect_sessions_incremental(home, explicit, state, scan):
         rows, source_ok, source_done = source_rows(path, entry, archive, scan)
         ok = ok or source_ok
         complete = complete and source_ok and source_done
-        skipped += entry["skipped"]
+        skipped += entry_skipped(entry)
         for row in rows:
             if row["session_id"] not in seen:
                 sessions.append(row)
@@ -202,4 +256,7 @@ def collect_incremental(home, db_path, state_file, since, now):
         "obs_ok": obs_ok,
         "obs_skipped": {"": obs_skipped},
         "complete": sessions_done and obs_done,
+        # Transient read errors stay incomplete and retry; an unreadable
+        # schema never resolves by waiting, so it reports unavailable.
+        "session_failure": UNSUPPORTED_SCHEMA if UNSUPPORTED_SCHEMA in scan.failures else None,
     }
