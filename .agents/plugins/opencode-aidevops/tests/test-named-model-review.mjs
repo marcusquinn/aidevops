@@ -37,6 +37,7 @@ function fixture(t, { providerState = providers, routingTable = routing } = {}) 
   mkdirSync(join(root, "opencode"));
   writeFileSync(join(root, "opencode", "auth.json"), JSON.stringify({
     anthropic: { type: "api", key: "test-only" }, openai: { type: "api", key: "test-only" },
+    openrouter: { type: "api", key: "test-only" },
   }));
   const state = { tiers: new Map(), pinned: new Set() };
   registerAgents({ agent: {} }, agentsDir, routingTable, state);
@@ -124,6 +125,21 @@ test("host running a different model fails closed", async (t) => {
   await assert.rejects(
     hooks.chatParams({ message: output.message, provider: { id: "anthropic" }, model: { id: "claude-opus-5-5" } }, { options: {} }),
     /Named model route unavailable: the host did not run anthropic\/claude-fable-5-2/);
+});
+
+test("a host model id containing a slash still matches its provider-qualified pin", async (t) => {
+  const NESTED = "openrouter/anthropic/claude-sonnet-4";
+  const providerState = { connected: [...providers.connected, "openrouter"], all: [...providers.all,
+    { id: "openrouter", models: { "anthropic/claude-sonnet-4": { id: "anthropic/claude-sonnet-4" } } }] };
+  const { hooks } = fixture(t, { providerState });
+  const output = message(request({ model: NESTED }));
+  await hooks.chatMessage({}, output);
+  assert.deepEqual(output.message.model, { providerID: "openrouter", modelID: "anthropic/claude-sonnet-4" });
+  await hooks.chatParams({ message: output.message, provider: { id: "openrouter" },
+    model: { id: "anthropic/claude-sonnet-4" } }, { options: {} });
+  await assert.rejects(
+    hooks.chatParams({ message: output.message, provider: { id: "anthropic" }, model: { id: "claude-sonnet-4" } }, { options: {} }),
+    /the host did not run openrouter\/anthropic\/claude-sonnet-4/);
 });
 
 test("uncatalogued, disconnected, unlisted or unreadable models fail closed before inference", async (t) => {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Marcus Quinn
 
-import { routingCandidateIndex, routingTierForModel, routingVariant } from "./model-routing.mjs";
+import { routingCandidateIndex, routingModelIdentity, routingTierForModel, routingVariant } from "./model-routing.mjs";
 import { floorReasoning } from "./model-routing-variant.mjs";
 
 const KNOWN_VARIANTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
@@ -19,6 +19,17 @@ function childModelFrom(context, input) {
     providerID: input?.provider?.id ?? input?.model?.providerID,
     modelID: input?.model?.id ?? input?.model?.modelID,
   });
+}
+
+// Compare provider and model ids separately: OpenCode passes a model id that
+// may itself contain "/" (openrouter + anthropic/claude-sonnet-4), which the
+// joined identity collapses to the bare model id (GH#40771).
+function childRunsModel(context, input, model) {
+  if (childModelFrom(context, input) === model) return true;
+  const { providerID, modelID } = routingModelIdentity(model);
+  return Boolean(providerID)
+    && (input?.provider?.id ?? input?.model?.providerID) === providerID
+    && (input?.model?.id ?? input?.model?.modelID) === modelID;
 }
 
 function currentVariantFrom(context, input, output) {
@@ -94,7 +105,7 @@ function applyProtectedChildParams(context, input, output, policy) {
   const creative = context.agentRoutingState?.inheritParentRoute?.has(domainName);
   // Preserve native explicit model/variant pins on creative executors.
   if (creative && context.agentRoutingState?.pinned?.has(domainName)) return true;
-  if (policy?.reason === "named_model" && childModelFrom(context, input) !== policy.routedModel) {
+  if (policy?.reason === "named_model" && !childRunsModel(context, input, policy.routedModel)) {
     throw new Error(`[aidevops] Named model route unavailable: the host did not run ${policy.routedModel}. No automatic substitute is authorized.`);
   }
   if (policy?.reason?.startsWith("browser_")
