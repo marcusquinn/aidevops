@@ -189,6 +189,8 @@ _ff_with_lock() {
 		# that died between mkdir and owner.pid write (SIGKILL race window).
 		# When owner.pid is absent, use lockdir mtime as age proxy. The normal
 		# mkdir→printf window is microseconds; a 5s threshold provides safe margin.
+		# GH#40837: a SIGKILL between the redirect's open/truncate and the printf
+		# write leaves a zero-byte owner.pid, so remove it before rmdir (ENOTEMPTY).
 		if [[ -z "$_ff_owner_pid" ]]; then
 			local _orphan_age_threshold="" _lock_mtime="" _lock_now="" _lock_age=""
 			_orphan_age_threshold="${FAST_FAIL_LOCK_ORPHAN_AGE_SECONDS:-5}"
@@ -196,7 +198,8 @@ _ff_with_lock() {
 			_lock_now=$(date +%s)
 			_lock_age=$((_lock_now - _lock_mtime))
 			if [[ "$_lock_age" -ge "$_orphan_age_threshold" ]]; then
-				echo "[pulse-wrapper] _ff_with_lock: clearing orphan lock (no owner.pid, age=${_lock_age}s >= ${_orphan_age_threshold}s, t2953)" >>"$LOGFILE"
+				echo "[pulse-wrapper] _ff_with_lock: clearing orphan lock (empty or missing owner.pid, age=${_lock_age}s >= ${_orphan_age_threshold}s, t2953)" >>"$LOGFILE"
+				rm -f "${lock_dir}/owner.pid" 2>/dev/null || true
 				rmdir "$lock_dir" 2>/dev/null || true
 				continue
 			fi
