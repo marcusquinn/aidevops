@@ -668,6 +668,11 @@ _pulse_run_refill_only() {
 		pulse_event_refill_log "action=disabled trigger=retained source=${source_name}"
 		return 0
 	fi
+	# GH#40782: gate only a real refill (an absent trigger or disabled refill
+	# never reaches GitHub). A locked keyring retains the trigger for later.
+	if declare -F _pulse_keyring_gate >/dev/null 2>&1; then
+		_pulse_keyring_gate || return 0
+	fi
 	_pulse_event_refill_run_routines_if_busy "$source_name"
 	if _pulse_event_refill_defer_for_transition "$source_name"; then
 		return 0

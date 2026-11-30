@@ -187,6 +187,28 @@ test_token_once() {
 		bash -c 'source "$1"; set -x; background_gh_token_once; set +x; gh api /a' _ "$HELPER" 2>/dev/null
 	check "xtrace keeps the per-call keyring path" "0|1" \
 		"$(grep -c 'auth-token-read' "${TEST_ROOT}/gh.log" || true)|$(grep -c 'call plain' "${TEST_ROOT}/gh.log")"
+	reset_state
+	env -i PATH="${TEST_ROOT}/bin:/usr/bin:/bin" HOME="${TEST_ROOT}/home" \
+		XDG_CONFIG_HOME="${TEST_ROOT}/config" FAKE_ROOT="$TEST_ROOT" \
+		bash -c '
+			source "$1"
+			background_gh_token_once
+			gh pr list -R owner/repo; gh api --hostname=github.com /a
+			GH_HOST=example.ghe.com gh api /b
+			gh api --hostname example.ghe.com /c
+			gh pr list -R example.ghe.com/owner/repo
+			gh pr list --repo=https://example.ghe.com/owner/repo
+		' _ "$HELPER" 2>/dev/null
+	check "only github.com calls get the cached token" "2|4" \
+		"$(grep -c 'call injected' "${TEST_ROOT}/gh.log" || true)|$(grep -c 'call plain' "${TEST_ROOT}/gh.log" || true)"
+	reset_state
+	printf 'example.ghe.com:\n    user: example\n' >>"${TEST_ROOT}/config/gh/hosts.yml"
+	env -i PATH="${TEST_ROOT}/bin:/usr/bin:/bin" HOME="${TEST_ROOT}/home" \
+		XDG_CONFIG_HOME="${TEST_ROOT}/config" FAKE_ROOT="$TEST_ROOT" \
+		bash -c 'source "$1"; background_gh_token_once; gh api /a' _ "$HELPER" 2>/dev/null
+	check "a second gh host login skips the token cache" "0|1" \
+		"$(grep -c 'auth-token-read' "${TEST_ROOT}/gh.log" || true)|$(grep -c 'call plain' "${TEST_ROOT}/gh.log" || true)"
+	printf 'github.com:\n    user: example\n    git_protocol: https\n' >"${TEST_ROOT}/config/gh/hosts.yml"
 	return 0
 }
 

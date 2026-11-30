@@ -1195,7 +1195,7 @@ _pulse_run_entry_modes() {
 	_pulse_setup_refill_only_mode "$@"
 	if [[ "${PULSE_REFILL_ONLY:-0}" == "1" ]]; then
 		_pw_skip_cycle=1
-		_pulse_keyring_gate || return 0
+		# The keyring gate runs inside, after the no-trigger fast path.
 		_pulse_run_refill_only
 		_pw_skip_rc=$?
 		return 0

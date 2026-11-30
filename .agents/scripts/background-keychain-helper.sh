@@ -28,6 +28,7 @@
 _BKC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 _BKC_SS_NAME="org.freedesktop.secrets"
 _BKC_SS_ADVISORY_ID="gnome-keyring-session-leak"
+_BKC_GH_HOST="github.com"
 
 _bkc_uname() {
 	uname -s 2>/dev/null || printf 'unknown'
@@ -72,6 +73,57 @@ _bkc_gh_keyring_backed() {
 	local hosts_file="${GH_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/gh}/hosts.yml"
 	[[ -f "$hosts_file" ]] || return 1
 	grep -qE '^[[:space:]]*oauth_token:' "$hosts_file" 2>/dev/null && return 1
+	return 0
+}
+
+# Returns 0 when hosts.yml lists github.com and no other host. gh picks a
+# repository's host from git remotes it is logged in to, so a lone github.com
+# login keeps implicit calls on github.com.
+_bkc_gh_hosts_only_github() {
+	local hosts_file="${GH_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/gh}/hosts.yml"
+	local line="" key="" seen=0
+	[[ -r "$hosts_file" ]] || return 1
+	while IFS= read -r line || [[ -n "$line" ]]; do
+		[[ "$line" =~ ^[^[:space:]#] ]] || continue
+		key="${line%%:*}"
+		key="${key//\"/}"
+		key="${key//\'/}"
+		[[ "$key" == "$_BKC_GH_HOST" ]] || return 1
+		seen=1
+	done <"$hosts_file"
+	[[ "$seen" -eq 1 ]] || return 1
+	return 0
+}
+
+# Returns 0 when a gh call targets github.com: GH_HOST unset or github.com, and
+# no --hostname or HOST/OWNER/REPO --repo naming another host. Anything else,
+# including an unparseable host, keeps the per-call credential path.
+_bkc_gh_call_targets_github() {
+	local arg="" next="" value=""
+	[[ "${GH_HOST:-$_BKC_GH_HOST}" == "$_BKC_GH_HOST" ]] || return 1
+	for arg in "$@"; do
+		value=""
+		if [[ -n "$next" ]]; then
+			value="$arg"
+		else
+			case "$arg" in
+			--hostname | -R | --repo) next="$arg" && continue ;;
+			--hostname=*) value="${arg#--hostname=}" && next="--hostname" ;;
+			--repo=*) value="${arg#--repo=}" && next="--repo" ;;
+			-R?*) value="${arg#-R}" && next="--repo" ;;
+			*) continue ;;
+			esac
+		fi
+		if [[ "$next" == "--hostname" ]]; then
+			[[ "$value" == "$_BKC_GH_HOST" ]] || return 1
+		else
+			# HOST/OWNER/REPO (or a URL) names a host; OWNER/REPO does not.
+			value="${value#https://}"
+			value="${value#http://}"
+			[[ "$value" == */*/* && "${value%%/*}" != "$_BKC_GH_HOST" ]] && return 1
+		fi
+		next=""
+	done
 	return 0
 }
 
@@ -216,8 +268,10 @@ background_keyring_cycle_ready() {
 # variables and functions are not exported, so child processes (workers, LLM
 # sessions, helper scripts) inherit neither and keep their own token path
 # (worker-token-helper.sh, worker-sandbox-helper.sh). Never export either.
-# A per-call GH_TOKEN/GITHUB_TOKEN, a different GH_CONFIG_DIR and `gh auth ...`
-# pass through unchanged. The principal is unchanged too: it is the token gh
+# A per-call GH_TOKEN/GITHUB_TOKEN, a different GH_CONFIG_DIR, `gh auth ...` and
+# any call aimed at another host (GH_HOST, --hostname, HOST/OWNER/REPO) pass
+# through unchanged; a hosts.yml with any non-github.com login skips the
+# cache entirely. The principal is unchanged too: it is the token gh
 # would read from the keyring itself, and the Pulse App route
 # (github_auth_runtime.py app_environment) drops every GH_* variable before it
 # injects its installation token. Call only after background_keychain_gh_ready
@@ -226,6 +280,7 @@ background_keyring_cycle_ready() {
 background_gh_token_once() {
 	_bkc_is_linux || return 0
 	_bkc_gh_keyring_backed || return 0
+	_bkc_gh_hosts_only_github || return 0
 	declare -F gh >/dev/null 2>&1 && return 0
 	# xtrace would print the token; keep the per-call keyring path instead.
 	[[ "$-" == *x* ]] && return 0
@@ -238,6 +293,11 @@ background_gh_token_once() {
 	gh() {
 		if [[ "${1:-}" == "auth" || -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ||
 			"${GH_CONFIG_DIR:-}" != "${_BKC_GH_TOKEN_CONFIG_DIR:-}" || "$-" == *x* ]]; then
+			command gh "$@"
+			return $?
+		fi
+		# The token is a github.com credential; never send it to another host.
+		if ! _bkc_gh_call_targets_github "$@"; then
 			command gh "$@"
 			return $?
 		fi
