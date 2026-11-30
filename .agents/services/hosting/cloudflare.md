@@ -91,41 +91,38 @@ Zone Settings:Read - Read zone settings (optional)
 - **Zone IDs**: Domain overview > right sidebar (collect for each managed domain)
 - **Email**: Account email (used for some API calls)
 
-### 3. Configure Locally
+### 3. Store the Token
+
+Store each token in the secret store under its account name, and record the zones it holds:
+
+```bash
+aidevops secret set CLOUDFLARE_PERSONAL_API_TOKEN --provider cloudflare --account cloudflare-personal --zones yourdomain.com
+```
+
+`dns-helper.sh <command> cloudflare personal …` reads `CLOUDFLARE_PERSONAL_API_TOKEN` from `--secret NAME`, the environment or the secret store. It sends the token on curl's stdin, never argv, and finds the zone ID through the API (Zone:Read). When no token matches the account, it uses `aidevops secret owner <domain>`, but only if that names exactly one Cloudflare credential.
+
+Optional JSON fallback, for setups without the secret store. The helper resolves it from its own directory, never the caller's working directory: `configs/` at the repository root (`~/.aidevops/configs/` when deployed), then `.agents/configs/`. `DNS_HELPER_CONFIG_DIR` overrides both.
 
 ```bash
 cp configs/cloudflare-dns-config.json.txt configs/cloudflare-dns-config.json
+chmod 600 configs/cloudflare-dns-config.json
 ```
-
-Edit the config:
 
 ```json
 {
-  "providers": {
-    "cloudflare": {
-      "accounts": {
-        "personal": {
-          "api_token": "your-actual-api-token-here",
-          "email": "your-email@domain.com",
-          "account_id": "your-32-char-account-id",
-          "zones": {
-            "yourdomain.com": "your-zone-id-here",
-            "subdomain.yourdomain.com": "your-zone-id-here"
-          }
-        },
-        "business": {
-          "api_token": "business-api-token-here",
-          "email": "business@company.com",
-          "account_id": "business-32-char-account-id",
-          "zones": {
-            "company.com": "company-zone-id-here"
-          }
-        }
+  "accounts": {
+    "personal": {
+      "api_token": "YOUR_PERSONAL_CLOUDFLARE_API_TOKEN_HERE",
+      "account_id": "your-32-char-account-id",
+      "zones": {
+        "yourdomain.com": "your-32-char-zone-id"
       }
     }
   }
 }
 ```
+
+The `zones` map is optional; it saves one zone lookup per call.
 
 ## Security Best Practices
 
@@ -140,25 +137,29 @@ Edit the config:
 ## Testing
 
 ```bash
-curl -X GET "https://api.cloudflare.com/client/v4/zones" \
-  -H "Authorization: Bearer YOUR_API_TOKEN" \
-  -H "Content-Type: application/json"
+./.agents/scripts/dns-helper.sh records cloudflare personal yourdomain.com
 ```
 
-Success returns `"success": true` with your zone list.
+Success lists the zone's records with their IDs. A token or permission problem prints Cloudflare's error code and message.
 
 ## Common AI-Assisted Tasks
 
 ```bash
 # Create development subdomain
-./.agents/scripts/dns-helper.sh create-record personal dev.yourdomain.com A 192.168.1.100
+./.agents/scripts/dns-helper.sh add cloudflare personal yourdomain.com dev A 192.0.2.10
 
 # Setup SSL for local development
-./.agents/scripts/dns-helper.sh create-record personal local.yourdomain.com CNAME yourdomain.com
+./.agents/scripts/dns-helper.sh add cloudflare personal yourdomain.com local CNAME yourdomain.com
 
 # Manage staging environments
-./.agents/scripts/dns-helper.sh create-record business staging.company.com A 10.0.1.50
+./.agents/scripts/dns-helper.sh add cloudflare business company.com staging A 198.51.100.50
+
+# Remove one record exactly: preview, then delete (exit 2 = several match, nothing deleted)
+./.agents/scripts/dns-helper.sh delete cloudflare personal yourdomain.com @ --type MX --content mx.example.net --dry-run
+./.agents/scripts/dns-helper.sh delete cloudflare personal yourdomain.com @ --type MX --content mx.example.net
 ```
+
+Proxy settings, DNSSEC, record updates, import/export and bulk changes: `cf` CLI (`tools/api/cloudflare-cf-cli.md`) or Code Mode MCP.
 
 Use cases: automated DNS for dev environments, dynamic subdomains for feature branches, SSL automation, traffic routing for A/B testing, security rule management for dev APIs.
 
