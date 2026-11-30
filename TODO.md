@@ -2599,7 +2599,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19447 humanise: professional-document profile (pre-emptive disclaimers, calibrated hedging, hidden actor, firm voice) #feat ref:GH#40845 pr:#40847 completed:2026-11-30
 
-- [ ] t19448 docs: paged layout standard for structured documents (no stranded headings, breaks by choice) #feat ref:GH#40850
+- [x] t19448 docs: paged layout standard for structured documents (no stranded headings, breaks by choice) #feat ref:GH#40850 pr:#40851 completed:2026-11-30
 
 ## In Progress
 
