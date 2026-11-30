@@ -207,6 +207,9 @@ _setup_gh_stub_globals() {
 	# from pulse-wrapper.sh but the consolidation helpers are self-contained.
 	# shellcheck disable=SC1091
 	source "${REPO_ROOT}/.agents/scripts/pulse-triage.sh"
+	# GH#40722: the fake gh serves no events endpoint, so the shared hold guard
+	# would fail closed; it is covered by test-permission-grant-verification.sh.
+	_consolidation_defers_for_permission_hold() { return 1; }
 
 	# t2144: stub the gh_create_issue wrapper (defined in shared-constants.sh,
 	# not sourced here) so _create_consolidation_child_issue actually reaches
