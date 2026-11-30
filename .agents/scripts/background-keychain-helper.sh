@@ -180,12 +180,19 @@ _bkc_secret_service_probe() {
 	# can race gnome-keyring-daemon's client registration and abort the daemon
 	# (GLib asserts on a NULL getter result), and systemd restarts it locked.
 	# GetAll skips such a property instead, so a reply without Locked is "not
-	# shown to be unlocked": retry on the next path, then fail closed.
+	# shown to be unlocked". Only a failed call (collection absent) moves on to
+	# the default alias: gh uses login whenever it exists, so an existing login
+	# collection without a Locked value is retried once on a new connection and
+	# then fails closed, never judged by a different collection.
+	local attempt=""
 	for path in /org/freedesktop/secrets/collection/login /org/freedesktop/secrets/aliases/default; do
-		reply=$(_bkc_busctl call "$_BKC_SS_NAME" "$path" org.freedesktop.DBus.Properties \
-			GetAll s org.freedesktop.Secret.Collection) || continue
-		[[ "$reply" == *'"Locked" b false'* ]] && return 0
-		[[ "$reply" == *'"Locked" b true'* ]] && return 1
+		for attempt in 1 2; do
+			reply=$(_bkc_busctl call "$_BKC_SS_NAME" "$path" org.freedesktop.DBus.Properties \
+				GetAll s org.freedesktop.Secret.Collection) || continue 2
+			[[ "$reply" == *'"Locked" b false'* ]] && return 0
+			[[ "$reply" == *'"Locked" b true'* ]] && return 1
+		done
+		return 1
 	done
 	return 1
 }
