@@ -2569,7 +2569,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19428 fix(tests): checkout-order suite exits 141 from early-exit awk pipes (SIGPIPE) #auto-dispatch #bug ref:GH#40585 pr:#40589 completed:2026-11-27
 
-- [ ] t19430 feat(pulse): let a worker runtime-verify High-risk, credential-free runtime-pending PRs #auto-dispatch #feat #framework #pulse ref:GH#40607
+- [x] t19430 feat(pulse): let a worker runtime-verify High-risk, credential-free runtime-pending PRs #auto-dispatch #feat #framework #pulse ref:GH#40607 pr:#40835 completed:2026-11-30
 
 - [x] t19429 fix(profile): serve AI Model Usage from an incremental rollup; never publish fallback populations on observability timeouts #bug #interactive ref:GH#40606 assignee:marcusquinn logged:2026-11-27 started:2026-11-27 -> [todo/tasks/t19429-brief.md] pr:#40610 completed:2026-11-27
 
@@ -2595,9 +2595,9 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19443 todo_commit_push: planning PR publication fails with exit 1 and no reason unless AIDEVOPS_LOG_FILE is set #auto-dispatch #bug ref:GH#40791 pr:#40796 completed:2026-11-30
 
-- [ ] t19444 Linux credential-store runtime probe harness for keyring/Secret Service changes #feat #needs-maintainer-review ref:GH#40806
+- [-] t19444 Linux credential-store runtime probe harness for keyring/Secret Service changes #feat #needs-maintainer-review ref:GH#40806 declined:2026-11-30
 
-- [ ] t19447 humanise: professional-document profile (pre-emptive disclaimers, calibrated hedging, hidden actor, firm voice) #feat ref:GH#40845
+- [x] t19447 humanise: professional-document profile (pre-emptive disclaimers, calibrated hedging, hidden actor, firm voice) #feat ref:GH#40845 pr:#40847 completed:2026-11-30
 
 - [ ] t19448 docs: paged layout standard for structured documents (no stranded headings, breaks by choice) #feat ref:GH#40850
 
