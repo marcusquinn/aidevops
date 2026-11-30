@@ -7,6 +7,7 @@ import {
   routingModelIdentity,
   selectConnectedRoutingCandidate,
 } from "./model-routing.mjs";
+import { namedModelMetadata } from "./named-model-review.mjs";
 import { ON_DEMAND_TOOL } from "./on-demand-tools.mjs";
 import { failoverTask as entitlementFailover } from "./subagent-entitlement-failover.mjs";
 import { SubagentLifecycleTracker } from "./subagent-lifecycle-tracker.mjs";
@@ -126,6 +127,15 @@ class InteractiveSubagentEscalator {
       `${ON_DEMAND_TOOL} tool=aidevops_objective_receipt args: parent_session_id=${String(input?.sessionID || "")} objective_id=${objective.objectiveID} run_id=${objective.runID} contribution_id=opencode-child:${identity.childID}; record an explicit outcome after review.`,
     ].join("\n");
     output.output = [String(output.output || "").trim(), receipt].filter(Boolean).join("\n\n");
+  }
+
+  /** GH#40771: report the resolved named model and variant so the parent can say who reviewed. */
+  annotateNamedModel(output, identity) {
+    const named = identity.childID ? namedModelMetadata(this.context.policies.get(identity.childID)) : null;
+    if (!named) return;
+    output.metadata = { ...output.metadata, aidevopsNamedModel: { childSessionID: identity.childID, ...named } };
+    const label = `[AIDEvOps named model: model=${named.model} variant=${named.variant || "provider-default"}]`;
+    output.output = [label, String(output.output || "").trim()].filter(Boolean).join("\n\n");
   }
 
   prepareRoute(policy, tier, model) {
@@ -268,6 +278,7 @@ class InteractiveSubagentEscalator {
   async afterTool(input, output) {
     if (!TASK_TOOLS.has(safeToolName(input?.tool)) || !this.trackingEnabled()) return null;
     const identity = this.lifecycle.takeChildIdentity(input, output);
+    this.annotateNamedModel(output, identity);
     const objective = this.context.onSubagentOutcome?.objectiveContext?.(input?.sessionID);
     if (objective && identity.childID) {
       output.metadata = {

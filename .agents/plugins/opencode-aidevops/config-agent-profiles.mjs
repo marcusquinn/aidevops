@@ -14,6 +14,7 @@ import { applyOnDemandMcpToolPolicy } from "./on-demand-mcp-tool-policy.mjs";
 import { recordPluginHealthStage } from "./plugin-health.mjs";
 import { primaryDeliveryEvidence } from "./primary-delivery-evidence.mjs";
 import { registerSpecialistAdvisor, applyDailyDriverDefaults } from "./specialist-advisor.mjs";
+import { registerNamedModelReview } from "./named-model-review.mjs";
 import { resetCreativeRouting, recordCreativeRouting } from "./subagent-parent-routing.mjs";
 
 export { primaryDeliveryEvidence } from "./primary-delivery-evidence.mjs";
@@ -222,6 +223,7 @@ export function registerAgents(config, agentsDir, routing, state) {
   applyDailyDriverDefaults(config, routing);
   return injected
     + registerSpecialistAdvisor(config, agentsDir, routing, state)
+    + registerNamedModelReview(config, agentsDir, state)
     + registerDelegatedDomainProfiles(config, agentsDir, state)
     + registerOnDemandMcpAgents(config, agentsDir, routing, state)
     + registerBuiltInRoutedAgents(config, routing, state);

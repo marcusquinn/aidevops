@@ -11,6 +11,7 @@ import {
 } from "./model-routing.mjs";
 import { loadDelegatedDomainKnowledge } from "./agent-loader.mjs";
 import { SPECIALIST_ADVISOR, validateSpecialistRequest } from "./specialist-advisor.mjs";
+import { NAMED_MODEL_REVIEW, routeNamedModelMessage } from "./named-model-review.mjs";
 import { loadChildSessionWithParent, routeCreativeMessage } from "./subagent-parent-routing.mjs";
 import { BROWSER_AGENT, routeBrowserDelegate } from "./browser-delegate-routing.mjs";
 import { routeChatParams } from "./subagent-effort-params.mjs";
@@ -142,17 +143,24 @@ async function routeChatMessage(context, output) {
 
   const text = context.messageText(output.parts);
   const agentName = String(message.agent ?? message.mode ?? "");
-  const domainRegistry = context.agentRoutingState?.domainDelegation;
-  if (domainRegistry?.profiles?.has(agentName)) {
-    await routeDomainMessage(context, output, domainRegistry, agentName);
-    return;
-  }
-  if (context.agentRoutingState?.inheritParentRoute?.has(agentName)
-    && !context.agentRoutingState?.pinned?.has(agentName)) {
-    await routeCreativeMessage(context, output);
-    return;
-  }
+  if (await routeDelegatedMessage(context, output, agentName)) return;
   await routeTierMessage(context, output, { agentName, text, now });
+}
+
+/** Routes named-model, domain and parent-inheriting profiles; false means tier routing. */
+async function routeDelegatedMessage(context, output, agentName) {
+  const domainRegistry = context.agentRoutingState?.domainDelegation;
+  let route = null;
+  if (agentName === NAMED_MODEL_REVIEW && context.agentRoutingState?.namedModelReview) {
+    route = () => routeNamedModelMessage(context, output);
+  } else if (domainRegistry?.profiles?.has(agentName)) {
+    route = () => routeDomainMessage(context, output, domainRegistry, agentName);
+  } else if (context.agentRoutingState?.inheritParentRoute?.has(agentName)
+    && !context.agentRoutingState?.pinned?.has(agentName)) {
+    route = () => routeCreativeMessage(context, output);
+  }
+  if (route) await route();
+  return Boolean(route);
 }
 
 async function routeTierMessage(context, output, { agentName, text, now }) {
