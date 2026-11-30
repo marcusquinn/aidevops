@@ -730,6 +730,26 @@ signature_consumed_log_fetch() {
 	return 0
 }
 
+# Aggregator failure (GH#40812): a gate job that `needs` every other job fails with
+# only the generic "Process completed with exit code 1." signature whenever any
+# upstream job fails. When another check run in the same workflow run also failed,
+# the aggregator is a symptom of that upstream failure; clustering it would turn
+# unrelated PR-specific failures into a cross-PR systemic signature. An aggregator
+# failing alone (no other failed run in its workflow run) is still reported.
+is_aggregator_symptom_failure() {
+	local failed_runs_json="$1" run_id="$2" check_name="$3" signature="$4"
+	[[ -n "$run_id" ]] || return 1
+	local sig_lc
+	sig_lc=$(printf '%s' "$signature" | tr '[:upper:]' '[:lower:]')
+	[[ "$sig_lc" =~ process\ completed\ with\ exit\ code\ 1\.?$ ]] || return 1
+	local others
+	others=$(printf '%s\n' "$failed_runs_json" | jq --arg id "$run_id" --arg name "$check_name" '
+		[.[] | select(.name != $name)
+			| select((.details_url // "") | test("/runs/" + $id + "(/|$)"))] | length')
+	[[ "${others:-0}" -gt 0 ]] || return 1
+	return 0
+}
+
 process_failed_runs() {
 	local failed_runs_json="$1"
 	local repo_slug="$2" source_kind="$3" source_ref="$4" source_url="$5"
@@ -772,6 +792,11 @@ process_failed_runs() {
 		if [[ "$include_logs" == "true" ]] && [[ -n "$run_id" ]] && [[ "$run_logs_checked" -lt "$max_run_logs" ]] &&
 			signature_consumed_log_fetch "$signature"; then
 			run_logs_checked=$((run_logs_checked + 1))
+		fi
+
+		if is_aggregator_symptom_failure "$failed_runs_json" "$run_id" "$check_name" "$signature"; then
+			failed_index=$((failed_index + 1))
+			continue
 		fi
 
 		# Keep infrastructure state event-local. A weak match in one failed check must
