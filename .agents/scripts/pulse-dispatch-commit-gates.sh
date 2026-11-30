@@ -632,6 +632,11 @@ _dispatch_waiting_for_maintainer_permission() {
 _dispatch_permission_history_requires_grant() {
 	local issue_number="$1"
 	local repo_slug="$2"
+	# A guard that failed to load must block, not return 127 (read as dispatchable).
+	if ! declare -F _permission_history_requires_grant >/dev/null 2>&1; then
+		_DISPATCH_PERMISSION_VERIFY_RESULT="HELPER_MISSING"
+		return 0
+	fi
 	_permission_history_requires_grant "$issue_number" "$repo_slug"
 	return $?
 }

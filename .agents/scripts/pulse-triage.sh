@@ -207,8 +207,16 @@ _route_terminal_breaker_to_consolidation() {
 	fi
 
 	echo "[pulse-wrapper] Routing terminal breaker to consolidation: #${issue_number} in ${repo_slug} source=${breaker_source} detail=${breaker_detail:-none}" >>"$LOGFILE"
+	_CONSOLIDATION_PERMISSION_EVIDENCE=""
 	if ! _dispatch_issue_consolidation "$issue_number" "$repo_slug" ""; then
 		echo "[pulse-wrapper] Terminal breaker consolidation failed for #${issue_number} in ${repo_slug} source=${breaker_source}" >>"$LOGFILE"
+		return 1
+	fi
+	# GH#40722: unavailable permission evidence deferred without a child; leave
+	# the caller's routed marker unset so the route retries once evidence recovers.
+	if [[ -n "${_CONSOLIDATION_PERMISSION_EVIDENCE:-}" &&
+		"$_CONSOLIDATION_PERMISSION_EVIDENCE" == "$_CONSOLIDATION_EVIDENCE_UNAVAILABLE" ]]; then
+		echo "[pulse-wrapper] terminal breaker consolidation deferred for #${issue_number} in ${repo_slug}: permission-hold evidence unavailable (GH#40722)" >>"$LOGFILE"
 		return 1
 	fi
 	echo "[pulse-wrapper] Terminal breaker consolidation created or reused for #${issue_number} in ${repo_slug} source=${breaker_source}" >>"$LOGFILE"
@@ -397,21 +405,32 @@ _consolidation_post_lock_dedup_skip() {
 # is unreleased would launder the hold. Defer on any unverified hold (live label,
 # unsigned release, unreadable state). Loads the shared guard on demand and
 # fails closed when it is unavailable. Returns 0 when consolidation must defer.
+# Sets _CONSOLIDATION_PERMISSION_EVIDENCE to "held" (confirmed hold) or
+# "unavailable" (guard or lookup failed) so the terminal bridge can retry the
+# latter instead of recording the route as done.
+_CONSOLIDATION_EVIDENCE_UNAVAILABLE="unavailable"
 _consolidation_defers_for_permission_hold() {
 	local issue_number="$1"
 	local repo_slug="$2"
 	local guard="${SCRIPT_DIR:-${BASH_SOURCE[0]%/*}}/permission-history-guard.sh"
+	_CONSOLIDATION_PERMISSION_EVIDENCE=""
 
 	if ! declare -F _permission_hold_blocks_issue >/dev/null 2>&1; then
 		# shellcheck source=permission-history-guard.sh
 		source "$guard" 2>/dev/null || true
 	fi
 	if ! declare -F _permission_hold_blocks_issue >/dev/null 2>&1; then
+		_CONSOLIDATION_PERMISSION_EVIDENCE="$_CONSOLIDATION_EVIDENCE_UNAVAILABLE"
 		echo "[pulse-wrapper] Consolidation: permission-hold guard unavailable for #${issue_number} in ${repo_slug}; deferring dispatch (GH#40722)" >>"$LOGFILE"
+		echo "[consolidation] DISPATCH_BLOCK_REASON reason=permission_grant_unverified signal=HELPER_MISSING issue=#${issue_number} repo=${repo_slug}" >>"$LOGFILE"
 		return 0
 	fi
 	#aidevops:trust-boundary -- consolidation must not release a permission hold.
 	if _permission_hold_blocks_issue "$issue_number" "$repo_slug" "consolidation"; then
+		case "${_DISPATCH_PERMISSION_VERIFY_RESULT:-}" in
+		API_ERROR | HELPER_MISSING | MALFORMED_TARGET | "") _CONSOLIDATION_PERMISSION_EVIDENCE="$_CONSOLIDATION_EVIDENCE_UNAVAILABLE" ;;
+		*) _CONSOLIDATION_PERMISSION_EVIDENCE="held" ;;
+		esac
 		echo "[pulse-wrapper] Consolidation: unreleased worker-permission hold on #${issue_number} in ${repo_slug} (${_DISPATCH_PERMISSION_VERIFY_RESULT:-unknown}); deferring dispatch (GH#40722)" >>"$LOGFILE"
 		return 0
 	fi

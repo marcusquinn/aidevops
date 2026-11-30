@@ -399,6 +399,21 @@ jq -cn --arg request "$request_comment" --arg withdrawal "$withdrawal_comment" \
 	'[[{id: 1, author_association: "CONTRIBUTOR", user: {login: "maintainer-user"}, body: $request},
 	   {id: 5, author_association: "OWNER", body: $withdrawal}]]' >"$comments_file"
 expect_history_released "signed withdrawal of a masked request" WITHDRAWN
+# The signed decision is re-attributed the same way as the request it releases.
+jq -cn --arg request "$request_comment" --arg withdrawal "$withdrawal_comment" \
+	'[[{id: 1, author_association: "CONTRIBUTOR", user: {login: "maintainer-user"}, body: $request},
+	   {id: 5, author_association: "CONTRIBUTOR", user: {login: "maintainer-user"}, body: $withdrawal}]]' >"$comments_file"
+expect_history_released "masked signed withdrawal of a masked request" WITHDRAWN
+jq -cn --arg request "$request_comment" --arg withdrawal "$withdrawal_comment" \
+	'[[{id: 1, author_association: "MEMBER", body: $request},
+	   {id: 5, author_association: "CONTRIBUTOR", user: {login: "reader-user"}, body: $withdrawal}]]' >"$comments_file"
+PERMISSION_COLLABORATOR_PERMISSION="read" expect_history_blocked "withdrawal posted by a non-writer" NO_APPROVAL
+# An unreadable or unknown permission value cannot clear a masked request.
+printf '%s\n' "$masked_request" >"$comments_file"
+for odd_permission in null unknown-role; do
+	PERMISSION_COLLABORATOR_PERMISSION="$odd_permission" \
+		expect_history_blocked "masked request with permission ${odd_permission}" API_ERROR
+done
 
 # The full launch check reads live labels, then history, and logs the reason.
 export LOGFILE="${TEST_ROOT}/launch.log"

@@ -171,19 +171,28 @@ _trusted_permission_comments_json() {
 # GH#40722: author_association is relative to the viewer. A maintainer whose
 # organisation membership is private reads as CONTRIBUTOR/NONE to a runner token
 # outside that organisation, so the same request comment would be trusted on one
-# runner and invisible (NO_REQUEST, dispatchable) on another. Request-marker
-# comments whose association is not trusted are therefore re-attributed by the
-# author's repository permission (write, maintain or admin). A permission lookup
-# that fails returns 1, so the caller fails closed instead of ignoring the comment.
+# runner and invisible (NO_REQUEST, dispatchable) on another. Permission-marker
+# comments (requests and the signed grant/withdrawal decisions that release
+# them) whose association is not trusted are therefore re-attributed by the
+# author's repository permission (write, maintain or admin), so a masked runner
+# reaches the same verdict. A failed lookup or an unexpected permission value
+# returns 1, so the caller fails closed instead of ignoring the comment.
+# shellcheck disable=SC2016 # jq program: $vars are jq variables, not shell.
+_PERMISSION_MARKER_JQ_DEF='def permission_marker: (.body // "") as $b
+	| ($b | startswith($request)) or ($b | contains($grant)) or ($b | contains($withdrawal));
+def comment_list: if type == $array_type and all(.[]; type == $array_type) then [.[][]?] else [.[]?] end;'
+
 _trusted_permission_comments_with_write_authors() {
 	local pages="$1"
 	local slug="$2"
 	local login_pattern='^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$'
 	local base candidate_logins login permission trusted_logins_json="[]"
+	local -a marker_args=(--arg request "$PERMISSION_REQUEST_MARKER" --arg grant "$PERMISSION_GRANT_MARKER"
+		--arg withdrawal "$PERMISSION_WITHDRAWAL_MARKER" --arg array_type "$PERMISSION_JSON_ARRAY_TYPE")
 	base=$(_trusted_permission_comments_json "$pages") || return 1
-	candidate_logins=$(jq -r --arg marker "$PERMISSION_REQUEST_MARKER" --arg array_type "$PERMISSION_JSON_ARRAY_TYPE" '
-		(if type == $array_type and all(.[]; type == $array_type) then [.[][]?] else [.[]?] end)
-		| [ .[] | select((.body // "") | startswith($marker))
+	candidate_logins=$(jq -r "${marker_args[@]}" "${_PERMISSION_MARKER_JQ_DEF}"'
+		comment_list
+		| [ .[] | select(permission_marker)
 			| select((.author_association // "") as $association
 				| ["OWNER", "MEMBER", "COLLABORATOR"] | index($association) == null)
 			| (.user.login // "") | select(length > 0) ]
@@ -200,12 +209,13 @@ _trusted_permission_comments_with_write_authors() {
 		admin | maintain | write)
 			trusted_logins_json=$(jq -c --arg login "$login" '. + [$login]' <<<"$trusted_logins_json") || return 1
 			;;
+		read | triage | none) ;;
+		*) return 1 ;; # empty, null or unknown: cannot prove the author is untrusted
 		esac
 	done <<<"$candidate_logins"
-	jq -c --argjson base "$base" --argjson logins "$trusted_logins_json" \
-		--arg marker "$PERMISSION_REQUEST_MARKER" --arg array_type "$PERMISSION_JSON_ARRAY_TYPE" '
-		(if type == $array_type and all(.[]; type == $array_type) then [.[][]?] else [.[]?] end)
-		| [ .[] | select((.body // "") | startswith($marker))
+	jq -c --argjson base "$base" --argjson logins "$trusted_logins_json" "${marker_args[@]}" "${_PERMISSION_MARKER_JQ_DEF}"'
+		comment_list
+		| [ .[] | select(permission_marker)
 			| select((.user.login // "") as $login | $logins | index($login) != null) ] as $rescued
 		| ($base + $rescued) | unique_by(.id)
 	' <<<"$pages"
@@ -993,7 +1003,8 @@ _fetch_latest_permission_grant_body() {
 	local pages comments endpoint
 	endpoint=$(_permission_comments_endpoint "$slug" "$target_number")
 	pages=$(gh api "$endpoint" --paginate --slurp 2>/dev/null) || return 1
-	comments=$(_trusted_permission_comments_json "$pages") || return 1
+	# GH#40722: same masked-association re-attribution as the request lookup.
+	comments=$(_trusted_permission_comments_with_write_authors "$pages" "$slug") || return 1
 	jq -r --arg marker "$PERMISSION_GRANT_MARKER" --arg withdrawal "$PERMISSION_WITHDRAWAL_MARKER" \
 		--arg request "$request_id" '
 		[.[] | select((.body // "") | (contains($marker) or contains($withdrawal)) and contains($request))]
