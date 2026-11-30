@@ -152,8 +152,8 @@ release_exists() {
 # Distinguish GitHub quota exhaustion from permanent HTTP 403 permission errors.
 _is_github_rate_limit_error() {
 	local output="$1"
-	if printf '%s\n' "$output" | LC_ALL=C grep -qiE \
-		'api rate limit exceeded|secondary rate limit|rateLimitExceeded|rate limit exceeded for installation'; then
+	if LC_ALL=C grep -qiE \
+		'api rate limit exceeded|secondary rate limit|rateLimitExceeded|rate limit exceeded for installation' <<<"$output"; then
 		return 0
 	fi
 	return 1
@@ -164,8 +164,8 @@ _is_github_permission_error() {
 	if _is_github_rate_limit_error "$output"; then
 		return 1
 	fi
-	if printf '%s\n' "$output" | LC_ALL=C grep -qiE \
-		'HTTP 403|Resource not accessible by integration|Must have admin rights|permission denied'; then
+	if LC_ALL=C grep -qiE \
+		'HTTP 403|Resource not accessible by integration|Must have admin rights|permission denied' <<<"$output"; then
 		return 0
 	fi
 	return 1

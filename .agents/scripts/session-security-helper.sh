@@ -667,7 +667,7 @@ _test_group_signals() {
 	local context
 	context=$(cmd_get_context --session-id "$test_session" 2>/dev/null)
 	total=$((total + 1))
-	if echo "$context" | grep -q '"signal_count"'; then
+	if grep -q '"signal_count"' <<<"$context"; then
 		echo "  PASS get-context returns valid JSON with signal_count"
 		passed=$((passed + 1))
 	else
@@ -684,7 +684,7 @@ _test_group_signals() {
 	local taint_result
 	taint_result=$(cmd_check_taint --session-id "$test_session" 2>/dev/null) || true
 	total=$((total + 1))
-	if echo "$taint_result" | grep -q "TAINTED.*HIGH"; then
+	if grep -q "TAINTED.*HIGH" <<<"$taint_result"; then
 		echo "  PASS Taint check shows HIGH level"
 		passed=$((passed + 1))
 	else

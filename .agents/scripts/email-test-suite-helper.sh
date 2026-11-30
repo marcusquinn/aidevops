@@ -770,31 +770,31 @@ _check_header_auth() {
 	auth_results=$(echo "$headers" | grep -i 'Authentication-Results:' || true)
 	if [[ -n "$auth_results" ]]; then
 		echo "$auth_results" | while read -r line; do
-			if echo "$line" | grep -qi 'spf=pass'; then
+			if grep -qi 'spf=pass' <<<"$line"; then
 				print_success "SPF: PASS"
-			elif echo "$line" | grep -qi 'spf=fail'; then
+			elif grep -qi 'spf=fail' <<<"$line"; then
 				print_error "SPF: FAIL"
-			elif echo "$line" | grep -qi 'spf='; then
+			elif grep -qi 'spf=' <<<"$line"; then
 				local spf_status
 				spf_status=$(echo "$line" | grep -oiE 'spf=[a-z]+' || true)
 				print_warning "SPF: $spf_status"
 			fi
 
-			if echo "$line" | grep -qi 'dkim=pass'; then
+			if grep -qi 'dkim=pass' <<<"$line"; then
 				print_success "DKIM: PASS"
-			elif echo "$line" | grep -qi 'dkim=fail'; then
+			elif grep -qi 'dkim=fail' <<<"$line"; then
 				print_error "DKIM: FAIL"
-			elif echo "$line" | grep -qi 'dkim='; then
+			elif grep -qi 'dkim=' <<<"$line"; then
 				local dkim_status
 				dkim_status=$(echo "$line" | grep -oiE 'dkim=[a-z]+' || true)
 				print_warning "DKIM: $dkim_status"
 			fi
 
-			if echo "$line" | grep -qi 'dmarc=pass'; then
+			if grep -qi 'dmarc=pass' <<<"$line"; then
 				print_success "DMARC: PASS"
-			elif echo "$line" | grep -qi 'dmarc=fail'; then
+			elif grep -qi 'dmarc=fail' <<<"$line"; then
 				print_error "DMARC: FAIL"
-			elif echo "$line" | grep -qi 'dmarc='; then
+			elif grep -qi 'dmarc=' <<<"$line"; then
 				local dmarc_status
 				dmarc_status=$(echo "$line" | grep -oiE 'dmarc=[a-z]+' || true)
 				print_warning "DMARC: $dmarc_status"
@@ -1154,11 +1154,11 @@ test_mail_tls() {
 	tls_version=$(echo "$cert_info" | grep -i 'Protocol' | head -1 || true)
 	if [[ -n "$tls_version" ]]; then
 		echo "  $tls_version"
-		if echo "$tls_version" | grep -qi 'TLSv1.3'; then
+		if grep -qi 'TLSv1.3' <<<"$tls_version"; then
 			print_success "TLS 1.3 supported"
-		elif echo "$tls_version" | grep -qi 'TLSv1.2'; then
+		elif grep -qi 'TLSv1.2' <<<"$tls_version"; then
 			print_success "TLS 1.2 supported"
-		elif echo "$tls_version" | grep -qi 'TLSv1\b\|TLSv1.0\|TLSv1.1'; then
+		elif grep -qi 'TLSv1\b\|TLSv1.0\|TLSv1.1' <<<"$tls_version"; then
 			print_warning "Outdated TLS version - upgrade to TLS 1.2+"
 		fi
 	fi

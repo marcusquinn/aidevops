@@ -366,7 +366,7 @@ _deploy_prompt_json_instructions() {
 	if command -v jq &>/dev/null; then
 		local current
 		current=$(jq -r '.instructions // [] | .[]' "$config_file" 2>/dev/null || echo "")
-		if echo "$current" | grep -q "aidevops"; then
+		if grep -q "aidevops" <<<"$current"; then
 			_pia_log "info" "OpenCode instructions already configured"
 			return 0
 		fi
@@ -617,13 +617,13 @@ _deploy_prompt_aider() {
 		local read_line
 		read_line=$(grep '^read:' "$aider_config")
 
-		if echo "$read_line" | grep -qE '^read:[[:space:]]*$'; then
+		if grep -qE '^read:[[:space:]]*$' <<<"$read_line"; then
 			# Block format header (read: on its own line) — insert after it
 			awk -v path="$_PIA_AGENTS_MD" '
 				/^read:[[:space:]]*$/ { print; print "  - " path; next }
 				{ print }
 			' "$aider_config" >"$tmp_file"
-		elif echo "$read_line" | grep -qE '^read:[[:space:]]*\['; then
+		elif grep -qE '^read:[[:space:]]*\[' <<<"$read_line"; then
 			# Inline list format (read: [] or read: ["a","b"]) — convert to
 			# block format preserving existing entries, then append ours
 			python3 -c "
@@ -788,7 +788,7 @@ show_prompt_deployment_status() {
 				if command -v jq &>/dev/null; then
 					local instr
 					instr=$(jq -r '.instructions // [] | .[]' "${HOME}/.config/opencode/opencode.json" 2>/dev/null || echo "")
-					if echo "$instr" | grep -q "aidevops"; then
+					if grep -q "aidevops" <<<"$instr"; then
 						deployed="yes"
 					fi
 				fi
