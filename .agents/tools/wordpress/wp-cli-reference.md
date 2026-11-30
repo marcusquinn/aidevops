@@ -244,7 +244,9 @@ publisher signature. Do not automatically roll back to vulnerable core.
 
 `wp-fleet-helper.sh core-minor` provides this fallback without changing plugin
 fleet operations. It needs local Python 3.9+, SSH key/config authentication, and
-remote Python 3.9+, WP-CLI and `mysqldump`. Use a private JSON inventory (0600):
+remote `python3` 3.6+ on the non-interactive SSH `PATH`, WP-CLI and `mysqldump`.
+An older remote interpreter holds the site at stage `python-version`. Use a
+private JSON inventory (0600):
 
 ```json
 [{"ssh_host":"hosting-alias","wp_path":"/srv/www/example","backup_dir":"/srv/private/core"}]

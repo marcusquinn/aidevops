@@ -34,6 +34,11 @@ from pathlib import Path
 
 os.umask(0o077)
 request = json.loads(sys.argv[1])
+# GH#40852: CloudLinux/Hostinger default python3 is 3.6; keep the payload 3.6-compatible.
+stage = 'python-version'
+if sys.version_info < (3, 6):
+    raise RuntimeError('Remote Python 3.6+ required')
+stage = 'bootstrap'
 site = request['site']
 root = Path(site['wp_path']).resolve(strict=True)
 if not (root / 'wp-config.php').is_file():
@@ -48,9 +53,11 @@ stage = 'inspect'
 config_hash = hashlib.sha256((root / 'wp-config.php').read_bytes()).hexdigest()
 
 def wp(*args):
-    return subprocess.check_output(['wp', '--path=' + str(root), '--skip-plugins',
-                                    '--skip-themes', *args], stderr=subprocess.PIPE,
-                                   timeout=600).decode().removesuffix('\n')
+    output = subprocess.check_output(['wp', '--path=' + str(root), '--skip-plugins',
+                                      '--skip-themes', *args], stderr=subprocess.PIPE,
+                                     timeout=600).decode()
+    # Strip exactly one trailing newline, Python 3.6-compatible; values may be secrets.
+    return output[:-1] if output.endswith('\n') else output
 
 def version(value):
     if not re.fullmatch(r'[0-9]+\.[0-9]+(?:\.[0-9]+)?', value):
@@ -175,7 +182,10 @@ else:
                     if backup.stat().st_size == 0:
                         raise RuntimeError('Empty database backup')
                 except Exception:
-                    backup.unlink(missing_ok=True)
+                    try:
+                        backup.unlink()
+                    except FileNotFoundError:
+                        pass
                     raise
                 pending = journal.with_suffix('.pending')
                 pending.write_text(json.dumps({'plan': plan, 'backup': str(backup),
