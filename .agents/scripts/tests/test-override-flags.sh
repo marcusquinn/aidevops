@@ -15,7 +15,7 @@
 #   FORCE_CLOSE         — issue close bypasses evidence check (issue-sync-helper.sh)
 #   AIDEVOPS_VM_SKIP_BUMP_VERIFY — tag bypass skips bump-commit verify (version-manager-release.sh)
 #   AIDEVOPS_HEADLESS_SANDBOX_DISABLED — sandbox bypass falls back to bare exec (headless runtime modules)
-#   SKIP_FRAMEWORK_ROUTING_CHECK — routing warning bypass (claim-task-id.sh)
+#   SKIP_FRAMEWORK_ROUTING_CHECK — routing warning bypass (claim-task-id-platform.sh)
 #   FORCE_ENRICH        — enrich bypass skips content-preservation gate (issue-sync-helper.sh)
 #                         (deep coverage in test-enrich-no-data-loss.sh; log audit only here)
 #
@@ -81,6 +81,8 @@ SCRIPTS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)" || exit 1
 HELPER="${SCRIPTS_DIR}/issue-sync-helper.sh"
 VERSION_MGMT_RELEASE="${SCRIPTS_DIR}/version-manager-release.sh"
 CLAIM_HELPER="${SCRIPTS_DIR}/claim-task-id.sh"
+# GH#40777 split claim-task-id.sh into modules: the routing bypass lives here.
+CLAIM_PLATFORM="${SCRIPTS_DIR}/claim-task-id-platform.sh"
 HEADLESS_INVOKE="${SCRIPTS_DIR}/headless-runtime-invoke.sh"
 HEADLESS_WORKER="${SCRIPTS_DIR}/headless-runtime-worker-invocation.sh"
 WORKTREE_HELPER="${SCRIPTS_DIR}/worktree-helper.sh"
@@ -329,25 +331,26 @@ else
 fi
 
 # ============================================================
-# Section 6: SKIP_FRAMEWORK_ROUTING_CHECK bypass log (claim-task-id.sh)
+# Section 6: SKIP_FRAMEWORK_ROUTING_CHECK bypass log
+# (claim-task-id-platform.sh, sourced by claim-task-id.sh)
 # ============================================================
-section "6. SKIP_FRAMEWORK_ROUTING_CHECK bypass log (claim-task-id.sh)"
+section "6. SKIP_FRAMEWORK_ROUTING_CHECK bypass log (claim-task-id-platform.sh)"
 
-if [[ ! -f "$CLAIM_HELPER" ]]; then
-	printf '  SKIP: %s not found\n' "$CLAIM_HELPER"
+if [[ ! -f "$CLAIM_PLATFORM" ]]; then
+	printf '  SKIP: %s not found\n' "$CLAIM_PLATFORM"
 else
 	# Structural assertion: log_info call present at bypass site
-	if grep -qF "SKIP_FRAMEWORK_ROUTING_CHECK=true" "$CLAIM_HELPER" && \
-	   grep -qF "suppressing framework routing warning" "$CLAIM_HELPER"; then
+	if grep -qF "SKIP_FRAMEWORK_ROUTING_CHECK=true" "$CLAIM_PLATFORM" && \
+	   grep -qF "suppressing framework routing warning" "$CLAIM_PLATFORM"; then
 		pass "SKIP_FRAMEWORK_ROUTING_CHECK bypass site has log_info (structural assertion)"
 	else
 		fail "SKIP_FRAMEWORK_ROUTING_CHECK bypass site should have log_info" \
-			"grep for 'suppressing framework routing warning' in $CLAIM_HELPER failed"
+			"grep for 'suppressing framework routing warning' in $CLAIM_PLATFORM failed"
 	fi
 
 	# Structural assertion: the bypass uses log_info (confirmed by grep above)
 	# and the early return is a plain `return 0` after the log call.
-	if grep -A2 "SKIP_FRAMEWORK_ROUTING_CHECK" "$CLAIM_HELPER" | grep -q "return 0"; then
+	if grep -A2 "SKIP_FRAMEWORK_ROUTING_CHECK" "$CLAIM_PLATFORM" | grep -q "return 0"; then
 		pass "SKIP_FRAMEWORK_ROUTING_CHECK=true returns 0 after logging (structural)"
 	else
 		fail "SKIP_FRAMEWORK_ROUTING_CHECK=true: return 0 not found after bypass log"
