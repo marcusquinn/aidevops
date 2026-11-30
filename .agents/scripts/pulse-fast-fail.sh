@@ -152,6 +152,44 @@ except Exception:
 }
 
 #######################################
+# GH#40837: remove an aged orphan fast-fail lockdir (missing or zero-byte
+# owner.pid) only while holding a reaper lock, after re-checking that the
+# lockdir is still that orphan. Serialised reapers cannot delete a replacement
+# lock another contender created after an earlier reaper's removal: the
+# replacement is fresh (or has an owner.pid) and fails the re-check.
+# Arguments: $1 lock_dir, $2 orphan age threshold in seconds
+# Returns: 0 if the orphan was removed, 1 otherwise
+#######################################
+_ff_reap_orphan_lock() {
+	local lock_dir="$1"
+	local threshold="$2"
+	local reap_dir="${lock_dir}.reap"
+	local now="" mtime="" age=0 owner_raw="" removed=1
+	if ! mkdir "$reap_dir" 2>/dev/null; then
+		# Reapers hold this for milliseconds; recover one left by a killed reaper.
+		mtime=$(_file_mtime_epoch "$reap_dir")
+		now=$(date +%s)
+		age=$((now - ${mtime:-0}))
+		if [[ -d "$reap_dir" && "$age" -ge "${FAST_FAIL_LOCK_REAP_STALE_SECONDS:-30}" ]]; then
+			rmdir "$reap_dir" 2>/dev/null || true
+		fi
+		return 1
+	fi
+	if [[ -d "$lock_dir" ]]; then
+		owner_raw=$(cat "${lock_dir}/owner.pid" 2>/dev/null || true)
+		mtime=$(_file_mtime_epoch "$lock_dir")
+		now=$(date +%s)
+		age=$((now - ${mtime:-0}))
+		if [[ -z "$owner_raw" && "$age" -ge "$threshold" ]]; then
+			rm -f "${lock_dir}/owner.pid" 2>/dev/null || true
+			rmdir "$lock_dir" 2>/dev/null && removed=0
+		fi
+	fi
+	rmdir "$reap_dir" 2>/dev/null || true
+	return "$removed"
+}
+
+#######################################
 # Acquire an exclusive lock for fast-fail state read-modify-write.
 # Uses mkdir atomicity (same pattern as circuit-breaker-helper.sh).
 # Both pulse-wrapper.sh and worker-watchdog.sh write to the same
@@ -189,15 +227,18 @@ _ff_with_lock() {
 		# that died between mkdir and owner.pid write (SIGKILL race window).
 		# When owner.pid is absent, use lockdir mtime as age proxy. The normal
 		# mkdir→printf window is microseconds; a 5s threshold provides safe margin.
+		# GH#40837: a SIGKILL between the redirect's open/truncate and the printf
+		# write leaves a zero-byte owner.pid; _ff_reap_orphan_lock removes it under
+		# a reaper lock so concurrent contenders cannot delete a replacement lock.
 		if [[ -z "$_ff_owner_pid" ]]; then
 			local _orphan_age_threshold="" _lock_mtime="" _lock_now="" _lock_age=""
 			_orphan_age_threshold="${FAST_FAIL_LOCK_ORPHAN_AGE_SECONDS:-5}"
 			_lock_mtime=$(_file_mtime_epoch "$lock_dir")
 			_lock_now=$(date +%s)
 			_lock_age=$((_lock_now - _lock_mtime))
-			if [[ "$_lock_age" -ge "$_orphan_age_threshold" ]]; then
-				echo "[pulse-wrapper] _ff_with_lock: clearing orphan lock (no owner.pid, age=${_lock_age}s >= ${_orphan_age_threshold}s, t2953)" >>"$LOGFILE"
-				rmdir "$lock_dir" 2>/dev/null || true
+			if [[ "$_lock_age" -ge "$_orphan_age_threshold" ]] &&
+				_ff_reap_orphan_lock "$lock_dir" "$_orphan_age_threshold"; then
+				echo "[pulse-wrapper] _ff_with_lock: clearing orphan lock (empty or missing owner.pid, age=${_lock_age}s >= ${_orphan_age_threshold}s, t2953)" >>"$LOGFILE"
 				continue
 			fi
 		fi

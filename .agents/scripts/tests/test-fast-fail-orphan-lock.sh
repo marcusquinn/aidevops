@@ -15,8 +15,9 @@
 #   file). Manual rmdir immediately restored full dispatch. This test prevents
 #   regression of that fix.
 #
-# Tests (4):
+# Tests (5):
 #   1. Empty lockdir older than threshold → cleaned (lock acquired, rc=0)
+#   1b. Old lockdir with zero-byte owner.pid → cleaned (GH#40837)
 #   2. Empty lockdir younger than threshold → NOT cleaned (race-protection,
 #      lockdir still exists after short wait; then manually released so test
 #      exits cleanly)
@@ -184,7 +185,7 @@ else
 		"expected rc=0, got rc=${lock_rc}"
 fi
 
-if printf '%s' "$log_content" | grep -q "clearing orphan lock"; then
+if [[ "$log_content" == *"clearing orphan lock"* ]]; then
 	pass "orphan cleanup logged (t2953 message present)"
 else
 	fail "orphan cleanup logged (t2953 message present)" \
@@ -197,6 +198,41 @@ if [[ ! -d "$LOCK_DIR" ]]; then
 else
 	fail "lockdir removed after lock release" "lockdir still exists after successful _ff_with_lock"
 	rmdir "$LOCK_DIR" 2>/dev/null || true
+fi
+
+# =============================================================================
+# Test 1b — Old lockdir with zero-byte owner.pid → cleaned (GH#40837)
+# =============================================================================
+# An owner killed between the owner.pid redirect's open/truncate and its printf
+# leaves an empty file, so rmdir alone fails with ENOTEMPTY and every call spun
+# to the retry timeout.
+: >"$LOGFILE"
+rm -rf "$LOCK_DIR"
+mkdir "$LOCK_DIR"
+: >"${LOCK_DIR}/owner.pid"
+python3 -c "
+import os, time
+path = '${LOCK_DIR}'
+t = time.time() - 10
+os.utime(path, (t, t))
+" 2>/dev/null || true
+
+lock_rc=0
+_ff_with_lock true 2>/dev/null || lock_rc=$?
+log_content=$(cat "$LOGFILE" 2>/dev/null || true)
+
+if [[ "$lock_rc" -eq 0 && "$log_content" == *"clearing orphan lock"* ]]; then
+	pass "old lockdir with zero-byte owner.pid → orphan cleared, lock acquired (rc=0)"
+else
+	fail "old lockdir with zero-byte owner.pid → orphan cleared, lock acquired (rc=0)" \
+		"expected rc=0 and orphan log, got rc=${lock_rc}; log=${log_content}"
+fi
+
+if [[ ! -d "$LOCK_DIR" ]]; then
+	pass "zero-byte owner.pid lockdir removed after lock release"
+else
+	fail "zero-byte owner.pid lockdir removed after lock release" "lockdir still exists"
+	rm -rf "$LOCK_DIR"
 fi
 
 # =============================================================================
@@ -226,7 +262,7 @@ else
 fi
 
 log_content=$(cat "$LOGFILE" 2>/dev/null || true)
-if ! printf '%s' "$log_content" | grep -q "clearing orphan lock"; then
+if [[ "$log_content" != *"clearing orphan lock"* ]]; then
 	pass "no premature orphan-cleanup log for young lockdir"
 else
 	fail "no premature orphan-cleanup log for young lockdir" \
@@ -260,7 +296,7 @@ else
 		"expected rc=0, got rc=${lock_rc}"
 fi
 
-if printf '%s' "$log_content" | grep -q "clearing stale lock"; then
+if [[ "$log_content" == *"clearing stale lock"* ]]; then
 	pass "t2421 stale-lock message logged (existing behaviour preserved)"
 else
 	fail "t2421 stale-lock message logged (existing behaviour preserved)" \
@@ -295,7 +331,7 @@ else
 fi
 
 log_content=$(cat "$LOGFILE" 2>/dev/null || true)
-if ! printf '%s' "$log_content" | grep -q "clearing"; then
+if [[ "$log_content" != *"clearing"* ]]; then
 	pass "no stale/orphan cleanup log for live-owner lockdir"
 else
 	fail "no stale/orphan cleanup log for live-owner lockdir" \
