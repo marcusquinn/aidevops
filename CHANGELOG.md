@@ -10,6 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.301] - 2026-11-30
+
+### Added
+
+- add aidevops runtime-bundle prune and stale staging cleanup (#40826)
+- add Apple Mail thread export to email-export-helper (GH#40803) (#40804)
+
+### Fixed
+
+- planning guard refusal caused by /dev/stderr redirect failure on socket stderr (#40828)
+- refresh loaded auto-update LaunchAgent PATH and resolve keg-only node (GH#40815) (#40827)
+- tolerate unrelated lsof stat warnings in macOS retirement census (GH#40813) (#40822)
+- drop aggregator jobs failing only because upstream failed (GH#40812) (#40824)
+- align shell suites with claim-task-id module split and uutils mkdir (#40819)
+
 ## [3.39.300] - 2026-11-30
 
 ### Changed
