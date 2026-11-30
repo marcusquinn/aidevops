@@ -371,6 +371,49 @@ test_missing_self_pgid_avoids_group_signal() {
 	return 0
 }
 
+# GH#40830: after the sandbox child is reaped its PID may be recycled by an
+# unrelated process (e.g. a launchd-parented app). Cleanup must not signal it,
+# its descendants, or PID 1 / group 1. `kill` is shadowed for the PID-1 case
+# so the test asserts on the decision and never signals anything real.
+test_reaped_child_pid_never_signals_foreign_tree() {
+	local snapshot_file="${TEST_ROOT}/foreign.tsv"
+	local foreign_pid=""
+	local foreign_child=""
+	local foreign_child_file="${TEST_ROOT}/foreign-child.pid"
+	local signals_file="${TEST_ROOT}/foreign-signals"
+	: >"$snapshot_file"
+	# Double-fork so the "recycled" process is outside this test's tree.
+	# shellcheck disable=SC2016 # $! and $1 belong to the child shell.
+	foreign_pid="$(sh -c 'sh -c '\''sleep 30 & printf "%s\n" "$!" >"$1"; wait'\'' foreign "$1" >/dev/null 2>&1 & printf "%s" "$!"' outer "$foreign_child_file")"
+	SURVIVOR_PIDS="${SURVIVOR_PIDS} ${foreign_pid}"
+	if ! wait_for_pid_file "$foreign_child_file"; then
+		record_result "reaped child PID never signals a foreign tree" 1 "foreign child PID file missing"
+		return 0
+	fi
+	foreign_child="$(tr -d '[:space:]' <"$foreign_child_file")"
+	SURVIVOR_PIDS="${SURVIVOR_PIDS} ${foreign_child}"
+	_sandbox_pgkill_cleanup "" "" "$foreign_pid" "$snapshot_file"
+	if process_is_alive "$foreign_pid" && process_is_alive "$foreign_child"; then
+		record_result "reaped child PID never signals a foreign tree" 0
+	else
+		record_result "reaped child PID never signals a foreign tree" 1 "foreign=${foreign_pid} child=${foreign_child} was signalled"
+	fi
+
+	: >"$snapshot_file"
+	kill() {
+		printf '%s\n' "$*" >>"$signals_file"
+		return 0
+	}
+	_sandbox_pgkill_cleanup "" "1" "1" "$snapshot_file"
+	unset -f kill
+	if [[ ! -s "$signals_file" ]]; then
+		record_result "PID 1 / group 1 is never signalled by sandbox cleanup" 0
+	else
+		record_result "PID 1 / group 1 is never signalled by sandbox cleanup" 1 "signals=$(tr '\n' ';' <"$signals_file")"
+	fi
+	return 0
+}
+
 main() {
 	trap cleanup EXIT
 	trap 'cleanup; exit 130' INT
@@ -385,6 +428,7 @@ main() {
 	test_start_token_mismatch
 	test_snapshot_removed_before_grace_period
 	test_missing_self_pgid_avoids_group_signal
+	test_reaped_child_pid_never_signals_foreign_tree
 	if [[ -d /proc/self ]]; then
 		test_dead_target_identity
 	fi

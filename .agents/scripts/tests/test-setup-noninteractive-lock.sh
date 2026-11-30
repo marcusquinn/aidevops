@@ -72,6 +72,8 @@ load_lock_functions() {
 		return 1
 	fi
 
+	# shellcheck source=../process-safety-lib.sh
+	source "${REPO_ROOT}/.agents/scripts/process-safety-lib.sh"
 	eval "$helper_definition"
 	return 0
 }
@@ -511,7 +513,75 @@ test_wait_ceiling_prevents_indefinite_block() {
 	return 0
 }
 
+# GH#40830: cleanup must never signal PID 1, itself, its parent, or a live
+# process outside its tree. `kill` is shadowed so the test only records the
+# decision and never signals anything real.
+test_cleanup_never_signals_non_descendants() {
+	local output=""
+	local outsider_pid=""
+	# Double-fork: the sleep is reparented away from this test's tree, like an
+	# unrelated launchd-parented app.
+	outsider_pid=$(sh -c 'sleep 30 >/dev/null 2>&1 & echo "$!"')
+
+	output=$(
+		load_lock_functions
+		kill() {
+			printf 'SIGNALLED %s\n' "$*"
+			return 0
+		}
+		_setup_kill_pid_tree TERM 1
+		_setup_kill_pid_tree TERM "$$"
+		_setup_kill_pid_tree TERM "$PPID"
+		_setup_kill_pid_tree TERM ""
+		_setup_kill_pid_tree TERM "$outsider_pid"
+		# Stale registered PIDs (reaped long ago, possibly recycled) are not
+		# owned: only live descendants of $$ may be signalled.
+		_setup_register_child_pid 1
+		_setup_register_child_pid "$PPID"
+		_setup_register_child_pid "$outsider_pid"
+		AIDEVOPS_SETUP_CHILD_TERM_GRACE_S=0 _setup_cleanup_noninteractive_children
+		printf 'done\n'
+		return 0
+	) 2>&1 || true
+
+	local outsider_alive=false
+	kill -0 "$outsider_pid" 2>/dev/null && outsider_alive=true
+	kill "$outsider_pid" 2>/dev/null || true
+
+	if [[ "$outsider_alive" == "true" && "$output" == *"done"* &&
+		"$output" != *"SIGNALLED -TERM 1"* && "$output" != *"SIGNALLED -KILL 1"* &&
+		"$output" != *"SIGNALLED -TERM $$"* && "$output" != *"SIGNALLED -KILL $$"* &&
+		"$output" != *"SIGNALLED -TERM $PPID"* && "$output" != *"SIGNALLED -KILL $PPID"* &&
+		"$output" != *"SIGNALLED -TERM $outsider_pid"* && "$output" != *"SIGNALLED -KILL $outsider_pid"* ]]; then
+		print_result "cleanup never signals PID 1, self, parent or foreign processes" 0
+		return 0
+	fi
+	print_result "cleanup never signals PID 1, self, parent or foreign processes" 1 "output=${output} outsider=${outsider_pid} alive=${outsider_alive}"
+	return 0
+}
+
+test_reaped_child_pid_is_forgotten() {
+	local output=""
+	output=$(
+		load_lock_functions
+		sleep 0 &
+		local_pid=$!
+		_setup_register_child_pid "$local_pid"
+		_setup_wait_child_pid "$local_pid" || true
+		printf 'list=[%s]\n' "${SETUP_NONINTERACTIVE_CHILD_PIDS:-}"
+		return 0
+	) 2>&1 || true
+	if [[ "$output" == *"list=[]"* ]]; then
+		print_result "reaped setup child PID leaves the cleanup list" 0
+		return 0
+	fi
+	print_result "reaped setup child PID leaves the cleanup list" 1 "output=${output}"
+	return 0
+}
+
 main() {
+	test_cleanup_never_signals_non_descendants
+	test_reaped_child_pid_is_forgotten
 	test_blocks_concurrent_live_owner
 	test_reclaims_stale_lock
 	test_reclaims_reused_owner_pid_lock

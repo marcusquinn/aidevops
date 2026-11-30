@@ -446,10 +446,12 @@ _setup_run_non_interactive() {
 	local _pid_scan=$!
 	_setup_register_child_pid "$_pid_scan"
 
+	# Reaped PIDs leave the cleanup list so a recycled PID is never signalled
+	# by the final cleanup minutes later (GH#40830).
 	if [[ -n "$_pid_symlinks" ]]; then
-		wait "$_pid_symlinks" 2>/dev/null || print_warning "Skill symlink creation encountered issues (non-critical)"
+		_setup_wait_child_pid "$_pid_symlinks" || print_warning "Skill symlink creation encountered issues (non-critical)"
 	fi
-	wait "$_pid_scan" 2>/dev/null || print_warning "Skill security scan encountered issues (non-critical)"
+	_setup_wait_child_pid "$_pid_scan" || print_warning "Skill security scan encountered issues (non-critical)"
 
 	_time_step "inject_agents_reference" inject_agents_reference
 	# Use the bounded wrapper so a slow file-system traversal across many agent

@@ -345,6 +345,8 @@ SETUP_IMPL_MODULES_DIR="${SETUP_MODULES_DIR}/modules"
 source "${INSTALL_DIR}/.agents/scripts/runtime-bundle-verifier.sh"
 # shellcheck source=.agents/scripts/pulse-runtime-pin.sh
 source "${INSTALL_DIR}/.agents/scripts/pulse-runtime-pin.sh"
+# shellcheck source=.agents/scripts/process-safety-lib.sh
+source "${INSTALL_DIR}/.agents/scripts/process-safety-lib.sh"
 # shellcheck disable=SC1091  # Dynamic path via $SETUP_IMPL_MODULES_DIR
 source "${SETUP_IMPL_MODULES_DIR}/core.sh"
 # shellcheck disable=SC1091
@@ -716,64 +718,75 @@ _setup_pid_elapsed_seconds() {
 
 _setup_register_child_pid() {
 	local pid="$1"
-	[[ -n "$pid" ]] || return 0
+	# #aidevops:trust-boundary (GH#40830): only canonical PIDs > 1 enter the list.
+	[[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != "1" ]] || return 0
+	case " ${SETUP_NONINTERACTIVE_CHILD_PIDS:-} " in
+	*" ${pid} "*) return 0 ;;
+	esac
 	SETUP_NONINTERACTIVE_CHILD_PIDS="${SETUP_NONINTERACTIVE_CHILD_PIDS}${SETUP_NONINTERACTIVE_CHILD_PIDS:+ }${pid}"
 	return 0
 }
 
-_setup_collect_child_pids() {
-	local parent_pid="$1"
-	local child_pid=""
-	local child_pids=""
-	local current_pid="${BASHPID:-$$}"
-	child_pids=$(pgrep -P "$parent_pid" 2>/dev/null || true)
-	for child_pid in $child_pids; do
-		[[ -n "$child_pid" && "$child_pid" != "$current_pid" ]] || continue
-		printf '%s\n' "$child_pid"
-		_setup_collect_child_pids "$child_pid"
+# Drop a reaped child so a recycled PID can never be signalled later (GH#40830).
+_setup_unregister_child_pid() {
+	local pid="$1"
+	local kept="" entry=""
+	for entry in ${SETUP_NONINTERACTIVE_CHILD_PIDS:-}; do
+		[[ "$entry" == "$pid" ]] && continue
+		kept="${kept}${kept:+ }${entry}"
 	done
+	SETUP_NONINTERACTIVE_CHILD_PIDS="$kept"
 	return 0
 }
 
+# Wait for a registered background child, then forget its PID.
+_setup_wait_child_pid() {
+	local pid="$1"
+	local rc=0
+	wait "$pid" 2>/dev/null || rc=$?
+	_setup_unregister_child_pid "$pid"
+	return "$rc"
+}
+
+# Signal a setup-owned subtree. #aidevops:trust-boundary (GH#40830): the root
+# must be a live descendant of this setup run ($$) in a fresh process table;
+# PID 1, the caller and its ancestors are always refused by the shared guard.
 _setup_kill_pid_tree() {
 	local signal_name="$1"
 	local root_pid="$2"
-	local child_pid=""
-	local current_pid="${BASHPID:-$$}"
-	[[ -n "$root_pid" && "$root_pid" != "$current_pid" ]] || return 0
-	for child_pid in $(_setup_collect_child_pids "$root_pid"); do
-		kill "-${signal_name}" "$child_pid" 2>/dev/null || true
-	done
-	kill "-${signal_name}" "$root_pid" 2>/dev/null || true
+	local table="${3:-}"
+	declare -F aidevops_signal_process_tree >/dev/null 2>&1 || return 0
+	aidevops_signal_process_tree "$signal_name" "$root_pid" "$$" "$table"
 	return 0
 }
 
+# Signal only registered PIDs that are still live descendants of $$; their
+# subtrees are descendants too. Unregistered descendants (helpers that set up
+# their own background work) are also owned by this run and are included.
 _setup_cleanup_noninteractive_children() {
 	local pid=""
-	local current_pid="${BASHPID:-$$}"
+	local table=""
+	local targets=""
 	local grace_s="${AIDEVOPS_SETUP_CHILD_TERM_GRACE_S:-2}"
-	local has_live_child=false
 	[[ "$grace_s" =~ ^[0-9]+$ ]] || grace_s=2
-	for pid in $(_setup_collect_child_pids "$current_pid"); do
-		_setup_register_child_pid "$pid"
-	done
-	for pid in ${SETUP_NONINTERACTIVE_CHILD_PIDS:-}; do
-		if _setup_lock_pid_alive "$pid"; then
-			has_live_child=true
-			_setup_kill_pid_tree TERM "$pid"
-		fi
-	done
-	if [[ "$has_live_child" == "true" && "$grace_s" -gt 0 ]]; then
-		sleep "$grace_s" 2>/dev/null || true
+	declare -F aidevops_proc_descendants >/dev/null 2>&1 || return 0
+	table="$(aidevops_proc_table)"
+	targets="$(aidevops_proc_descendants "$$" "$table" | tr '\n' ' ')"
+	if [[ -n "${targets// /}" ]]; then
+		for pid in $targets; do
+			_setup_kill_pid_tree TERM "$pid" "$table"
+		done
+		((grace_s > 0)) && { sleep "$grace_s" 2>/dev/null || true; }
+		# Fresh snapshot: survivors must still descend from $$ to be killed.
+		table="$(aidevops_proc_table)"
+		for pid in $targets; do
+			_setup_kill_pid_tree KILL "$pid" "$table"
+		done
 	fi
-	for pid in ${SETUP_NONINTERACTIVE_CHILD_PIDS:-}; do
-		if _setup_lock_pid_alive "$pid"; then
-			_setup_kill_pid_tree KILL "$pid"
-		fi
-	done
 	for pid in ${SETUP_NONINTERACTIVE_CHILD_PIDS:-}; do
 		wait "$pid" 2>/dev/null || true
 	done
+	SETUP_NONINTERACTIVE_CHILD_PIDS=""
 	return 0
 }
 
@@ -795,14 +808,14 @@ _setup_run_noncritical_stage_bounded() {
 			_setup_kill_pid_tree TERM "$pid"
 			sleep "${AIDEVOPS_SETUP_CHILD_TERM_GRACE_S:-2}" 2>/dev/null || true
 			_setup_kill_pid_tree KILL "$pid"
-			wait "$pid" 2>/dev/null || true
+			_setup_wait_child_pid "$pid" || true
 			_SETUP_NONCRITICAL_STAGE_TIMED_OUT=true
 			print_warning "${stage_label} exceeded ${timeout_s}s — skipping remaining non-critical work"
 			return 0
 		fi
 		sleep 1
 	done
-	wait "$pid" 2>/dev/null || rc=$?
+	_setup_wait_child_pid "$pid" || rc=$?
 	return "$rc"
 }
 

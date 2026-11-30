@@ -93,6 +93,10 @@ unset _worker_lifecycle_common_path
 # shellcheck disable=SC1091  # sub-library resolved at runtime from this file's directory
 source "${_worker_lifecycle_common_dir}/worker-lifecycle-common-attempt.sh" || return 1
 
+# shellcheck source=./process-safety-lib.sh
+# shellcheck disable=SC1091  # sub-library resolved at runtime from this file's directory
+source "${_worker_lifecycle_common_dir}/process-safety-lib.sh" || return 1
+
 # shellcheck source=./worker-lifecycle-common-process.sh
 # shellcheck disable=SC1091  # sub-library resolved at runtime from this file's directory
 source "${_worker_lifecycle_common_dir}/worker-lifecycle-common-process.sh" || return 1
