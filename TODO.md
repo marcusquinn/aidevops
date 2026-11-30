@@ -2553,7 +2553,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19419 refactor(pulse): run the LLM supervisor on its own schedule and remove the drain-escape layers #auto-dispatch #framework #pulse #refactor ref:GH#40536 pr:#40547 completed:2026-11-27
 
-- [ ] t19420 refactor(pulse): remove shared-lock refill workarounds after the split dispatch lock soak #auto-dispatch #framework #pulse #refactor blocked-by:t19418,t19419 ref:GH#40537
+- [x] t19420 refactor(pulse): remove shared-lock refill workarounds after the split dispatch lock soak #auto-dispatch #framework #pulse #refactor blocked-by:t19418,t19419 ref:GH#40537 pr:#40787 completed:2026-11-30
 
 - [-] t19421 perf(pulse): make the cross-cycle negative cache hit so repeatedly refused candidates skip the dedup ceremony #auto-dispatch #feat #framework #pulse ref:GH#40538 declined:2026-11-27
 
@@ -2591,7 +2591,9 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [ ] t19441 Scripts silence their own stderr after the Bash 3.2 re-exec: drop 2>/dev/null from shared-constants.sh source lines #auto-dispatch #bug ref:GH#40783
 
-- [ ] t19442 credentials-lint-lib.sh: a bare NAME=value line aborts aidevops security and makes secret lint pass falsely #auto-dispatch #bug ref:GH#40788
+- [x] t19442 credentials-lint-lib.sh: a bare NAME=value line aborts aidevops security and makes secret lint pass falsely #auto-dispatch #bug ref:GH#40788 pr:#40790 completed:2026-11-30
+
+- [ ] t19443 todo_commit_push: planning PR publication fails with exit 1 and no reason unless AIDEVOPS_LOG_FILE is set #auto-dispatch #bug ref:GH#40791
 
 ## In Progress
 

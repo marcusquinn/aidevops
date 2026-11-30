@@ -754,8 +754,8 @@ _preflight_post_label_refill_wall_clock_allows() {
 }
 
 #######################################
-# t19324: run a preflight dispatch stage under the dispatch lock when
-# PULSE_DISPATCH_LOCK_SPLIT=1 (pulse-instance-lock.sh); a busy lock skips it.
+# t19324: run a preflight dispatch stage under the dispatch lock
+# (pulse-instance-lock.sh); a busy lock skips it.
 # Without the lock module (standalone sourcing) the stage runs directly.
 # Arguments: $1 - stage label; $2... - command and arguments
 #######################################
