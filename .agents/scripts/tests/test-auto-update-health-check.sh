@@ -317,17 +317,18 @@ else
 	print_result "_daemon_is_loaded helper defined" "FAIL"
 fi
 
-if grep -Fq "source \"\${SCRIPT_DIR}/auto-update-helper-scheduler.sh\"" "$HELPER"; then
+if grep -Fxq "source \"\${SCRIPT_DIR}/auto-update-helper-scheduler.sh\"" "$HELPER"; then
 	print_result "orchestrator sources scheduler library" "PASS"
 else
 	print_result "orchestrator sources scheduler library" "FAIL"
 fi
 
 while IFS= read -r scheduler_function; do
-	if grep -Fxq "$scheduler_function" "$HELPER"; then
-		print_result "scheduler owns ${scheduler_function%() *}" "FAIL" "duplicate in orchestrator"
+	scheduler_function="${scheduler_function%%(*}"
+	if grep -Eq "^[[:space:]]*(${scheduler_function}[[:space:]]*\([[:space:]]*\)|function[[:space:]]+${scheduler_function}([[:space:]]|\())" "$HELPER"; then
+		print_result "scheduler owns ${scheduler_function}" "FAIL" "duplicate in orchestrator"
 	else
-		print_result "scheduler owns ${scheduler_function%() *}" "PASS"
+		print_result "scheduler owns ${scheduler_function}" "PASS"
 	fi
 done < <(grep -E '^[a-z_]+\(\) \{' "$SCHEDULER_LIBRARY")
 
