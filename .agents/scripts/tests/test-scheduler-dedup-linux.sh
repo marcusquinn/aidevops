@@ -102,6 +102,17 @@ fi
 exit 0
 SYSTEMCTL_FAKE
 	chmod +x "${fake_bin}/systemctl"
+
+	# Host-independent: report Linux for `uname -s`, delegate everything else.
+	local real_uname
+	real_uname="$(command -v uname)"
+	export REAL_UNAME="$real_uname"
+	cat >"${fake_bin}/uname" <<'UNAME_FAKE'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-s" ]]; then echo Linux; exit 0; fi
+exec "$REAL_UNAME" "$@"
+UNAME_FAKE
+	chmod +x "${fake_bin}/uname"
 	export PATH="${fake_bin}:$PATH"
 	return 0
 }
