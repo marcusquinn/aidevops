@@ -643,6 +643,52 @@ _runtime_bundle_lease_lock_available() {
 	return $?
 }
 
+# Remove abandoned `.staging.<bundle-id>.XXXXXX` directories left by an
+# interrupted _runtime_bundle_stage. The creator PID is the last `-` field of
+# the bundle id. A directory is removed only when it is older than
+# AIDEVOPS_RUNTIME_BUNDLE_STAGING_MAX_AGE_SECONDS (default 24h) and that PID is
+# not live. Honours AIDEVOPS_RUNTIME_BUNDLE_PRUNE_DRY_RUN=1 and _VERBOSE=1.
+_runtime_bundle_prune_staging() {
+	local bundles_dir="$1"
+	local max_age=""
+	local now=""
+	local staging_dir=""
+	local staging_name=""
+	local staging_id=""
+	local creator_pid=""
+	local modified=""
+	local staging_bytes=""
+
+	max_age=$(_runtime_bundle_numeric_limit "${AIDEVOPS_RUNTIME_BUNDLE_STAGING_MAX_AGE_SECONDS:-86400}" 86400)
+	now=$(date +%s) || return 1
+	for staging_dir in "$bundles_dir"/.staging.*; do
+		[[ -d "$staging_dir" && ! -L "$staging_dir" ]] || continue
+		staging_name="${staging_dir##*/}"
+		staging_id="${staging_name#.staging.}"
+		staging_id="${staging_id%.*}"
+		creator_pid="${staging_id##*-}"
+		case "$creator_pid" in
+		'' | *[!0-9]*) continue ;;
+		esac
+		if kill -0 "$creator_pid" 2>/dev/null || [[ -d "/proc/$creator_pid" ]] || ps -p "$creator_pid" >/dev/null 2>&1; then
+			continue
+		fi
+		modified=$(_file_mtime_epoch "$staging_dir")
+		[[ "$modified" =~ ^[0-9]+$ ]] || continue
+		[[ $((now - modified)) -ge "$max_age" ]] || continue
+		staging_bytes=$(_runtime_bundle_size_bytes "$staging_dir" || printf '0')
+		if [[ "${AIDEVOPS_RUNTIME_BUNDLE_PRUNE_DRY_RUN:-0}" == "1" ]]; then
+			printf 'would remove\t%s\t%s bytes\tabandoned staging\n' "$staging_name" "$staging_bytes"
+			continue
+		fi
+		rm -rf "$staging_dir" || return 1
+		if [[ "${AIDEVOPS_RUNTIME_BUNDLE_PRUNE_VERBOSE:-0}" == "1" ]]; then
+			printf 'removed\t%s\t%s bytes\tabandoned staging\n' "$staging_name" "$staging_bytes"
+		fi
+	done
+	return 0
+}
+
 _runtime_bundle_prune() {
 	local bundles_dir="$1"
 	local active_root="$2"
@@ -707,6 +753,12 @@ _runtime_bundle_prune() {
 			should_remove=1
 		fi
 		[[ "$should_remove" -eq 1 ]] || continue
+		if [[ "${AIDEVOPS_RUNTIME_BUNDLE_PRUNE_DRY_RUN:-0}" == "1" ]]; then
+			printf 'would remove\t%s\t%s bytes\n' "${candidate_dir##*/}" "$bundle_bytes"
+			total_count=$((total_count - 1))
+			total_bytes=$((total_bytes - bundle_bytes))
+			continue
+		fi
 		# Re-check the lease and delete under the lease-publication lock so a
 		# lease published in the gap cannot be orphaned. Without the lock,
 		# skip deletion rather than risk the race.
@@ -721,10 +773,16 @@ _runtime_bundle_prune() {
 			return 1
 		}
 		aidevops_runtime_bundle_lease_lock_release
+		if [[ "${AIDEVOPS_RUNTIME_BUNDLE_PRUNE_VERBOSE:-0}" == "1" ]]; then
+			printf 'removed\t%s\t%s bytes\n' "${candidate_dir##*/}" "$bundle_bytes"
+		fi
 		total_count=$((total_count - 1))
 		total_bytes=$((total_bytes - bundle_bytes))
 	done < <(printf '%s' "$candidate_rows" | LC_ALL=C sort -n -k1,1)
-	rmdir "$bundles_dir/.leases" 2>/dev/null || true
+	if [[ "${AIDEVOPS_RUNTIME_BUNDLE_PRUNE_DRY_RUN:-0}" != "1" ]]; then
+		rmdir "$bundles_dir/.leases" 2>/dev/null || true
+	fi
+	_runtime_bundle_prune_staging "$bundles_dir" || return 1
 	return 0
 }
 
