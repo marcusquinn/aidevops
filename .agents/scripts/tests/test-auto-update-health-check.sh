@@ -14,7 +14,8 @@
 #      (>2× interval).
 #   5. `health-check` exits 1 when state file is unparseable.
 #   6. `health-check --quiet` produces no stderr output regardless of state.
-#   7. `enable --idempotent` is a no-op when daemon is already loaded.
+#   7. `enable --idempotent` exits 0 when daemon is already loaded (cron:
+#      no-op; launchd: refresh only on plist drift, GH#40815).
 #   8. `enable --idempotent` proceeds with install when daemon is not loaded.
 #   9. The dispatch case in main() routes `health-check` correctly.
 #  10. Help text mentions `health-check` and `--idempotent`.
@@ -84,6 +85,8 @@ _run_in_sandbox() {
 	local config_dir="$HOME/.aidevops/agents/configs"
 	mkdir -p "$HOME/.aidevops/cache" "$HOME/.aidevops/logs" \
 		"$HOME/.aidevops/agents/scripts" "$config_dir"
+	# Deployed-script location, so `enable` resolves its script path.
+	ln -s "$HELPER" "$HOME/.aidevops/agents/scripts/auto-update-helper.sh"
 	cp "$CONFIG_DEFAULTS_SOURCE" "$config_dir/aidevops.defaults.jsonc"
 	if [[ -r "$CONFIG_SCHEMA_SOURCE" ]]; then
 		cp "$CONFIG_SCHEMA_SOURCE" "$config_dir/aidevops-config.schema.json"
@@ -446,9 +449,10 @@ else
 fi
 rm -f /tmp/last-stderr
 
-# Test 7: enable --idempotent is no-op when loaded
-# The stubbed launchctl says loaded, so enable should print no-op message
-# and exit 0 without touching plist files.
+# Test 7: enable --idempotent succeeds when loaded
+# The stubbed launchctl says loaded. On launchd the idempotent path compares
+# the generated plist and refreshes only on drift (GH#40815); inside the
+# sandbox that writes only under the sandbox HOME and exits 0.
 rc=0
 _run_in_sandbox loaded none enable --idempotent || rc=$?
 if [[ "$rc" -eq 0 ]]; then
