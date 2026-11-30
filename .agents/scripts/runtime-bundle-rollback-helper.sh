@@ -10,6 +10,7 @@ _RUNTIME_BUNDLE_ROLLBACK_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pw
 readonly _RUNTIME_BUNDLE_VALUE_UNKNOWN="unknown"
 readonly _RUNTIME_BUNDLE_STATE_ABSENT="absent"
 readonly _RUNTIME_BUNDLE_VALUE_MISSING="missing"
+readonly _RUNTIME_BUNDLE_MSG_NO_BUNDLES="No managed runtime bundles are installed"
 _RUNTIME_BUNDLE_LAST_ERROR=""
 _RUNTIME_BUNDLE_VALIDATED_ROOT=""
 _RUNTIME_BUNDLE_VALIDATED_ID=""
@@ -734,8 +735,10 @@ Usage:
   aidevops runtime-bundle status
   aidevops runtime-bundle list
   aidevops runtime-bundle rollback --bundle-id <id> --reason <text>
+  aidevops runtime-bundle prune [--max-count N] [--max-bytes N] [--retention-days N] [--dry-run]
 
 Commands:
+  prune      Apply retention now and remove abandoned .staging.* directories
   status     Show active, previous, and retained validated runtime bundles
   list       List retained validated bundle IDs and integrity metadata
   rollback   Atomically activate one retained bundle after validation and audit
@@ -758,7 +761,7 @@ _runtime_bundle_list() {
 	local state="retained"
 
 	bundles_root=$(_runtime_bundle_managed_root) || {
-		_runtime_bundle_rollback_error "No managed runtime bundles are installed"
+		_runtime_bundle_rollback_error "$_RUNTIME_BUNDLE_MSG_NO_BUNDLES"
 		return 1
 	}
 	active_root=$(_runtime_bundle_resolve_managed_link "$(_runtime_bundle_active_link)" "$bundles_root" 2>/dev/null || true)
@@ -791,7 +794,7 @@ _runtime_bundle_status() {
 	local previous_id="none"
 
 	bundles_root=$(_runtime_bundle_managed_root) || {
-		_runtime_bundle_rollback_error "No managed runtime bundles are installed"
+		_runtime_bundle_rollback_error "$_RUNTIME_BUNDLE_MSG_NO_BUNDLES"
 		return 1
 	}
 	active_root=$(_runtime_bundle_resolve_managed_link "$(_runtime_bundle_active_link)" "$bundles_root" 2>/dev/null || true)
@@ -865,6 +868,112 @@ _runtime_bundle_rollback_command() {
 	return $?
 }
 
+_runtime_bundle_prune_load_dependencies() {
+	local scripts_dir="$_RUNTIME_BUNDLE_ROLLBACK_SCRIPT_DIR"
+	local dependency=""
+
+	if ! declare -F print_warning >/dev/null 2>&1; then
+		print_warning() {
+			local message="$1"
+			printf 'WARNING: %s\n' "$message" >&2
+			return 0
+		}
+	fi
+	for dependency in portable-stat.sh pulse-runtime-pin.sh runtime-bundle-lease.sh setup/modules/agent-deploy-bundle.sh; do
+		[[ -r "$scripts_dir/$dependency" ]] || {
+			_runtime_bundle_rollback_error "Prune dependency is unavailable: $dependency"
+			return 1
+		}
+		# shellcheck source=/dev/null
+		source "$scripts_dir/$dependency" || return 1
+	done
+	return 0
+}
+
+_runtime_bundle_prune_usage() {
+	cat <<'EOF'
+Usage:
+  aidevops runtime-bundle prune [--max-count N] [--max-bytes N]
+                                [--retention-days N] [--dry-run]
+
+Applies the activation retention policy now, under the runtime transition lock.
+The active, previous, Pulse-pinned and live-leased bundles are always kept.
+Abandoned .staging.* directories older than 24 hours whose creator PID is not
+live are removed too. Each removed (or, with --dry-run, would-be removed) entry
+is printed with its size. Defaults come from AIDEVOPS_RUNTIME_BUNDLE_* variables.
+EOF
+	return 0
+}
+
+_runtime_bundle_prune_command() {
+	local dry_run=0
+	local arg=""
+	local value=""
+	local bundles_root=""
+	local active_root=""
+	local previous_root=""
+	local prune_rc=0
+	local -a arguments=("$@")
+	local argument_count="${#arguments[@]}"
+	local argument_index=0
+
+	while [[ "$argument_index" -lt "$argument_count" ]]; do
+		arg="${arguments[$argument_index]}"
+		argument_index=$((argument_index + 1))
+		case "$arg" in
+		--max-count | --max-bytes | --retention-days)
+			if [[ "$argument_index" -ge "$argument_count" ]]; then
+				_runtime_bundle_rollback_error "$arg requires a value"
+				return 1
+			fi
+			value="${arguments[$argument_index]}"
+			argument_index=$((argument_index + 1))
+			case "$value" in
+			'' | *[!0-9]*)
+				_runtime_bundle_rollback_error "$arg requires a non-negative integer"
+				return 1
+				;;
+			esac
+			case "$arg" in
+			--max-count) export AIDEVOPS_RUNTIME_BUNDLE_MAX_COUNT="$value" ;;
+			--max-bytes) export AIDEVOPS_RUNTIME_BUNDLE_MAX_BYTES="$value" ;;
+			*) export AIDEVOPS_RUNTIME_BUNDLE_RETENTION_SECONDS="$((value * 86400))" ;;
+			esac
+			;;
+		--dry-run) dry_run=1 ;;
+		-h | --help | help)
+			_runtime_bundle_prune_usage
+			return 0
+			;;
+		*)
+			_runtime_bundle_rollback_error "Unknown prune option: $arg"
+			return 1
+			;;
+		esac
+	done
+	bundles_root=$(_runtime_bundle_managed_root) || {
+		_runtime_bundle_rollback_error "$_RUNTIME_BUNDLE_MSG_NO_BUNDLES"
+		return 1
+	}
+	_runtime_bundle_prune_load_dependencies || return 1
+	if ! aidevops_runtime_transition_lock_acquire; then
+		_runtime_bundle_rollback_error "Unable to acquire the runtime activation lock"
+		return 1
+	fi
+	active_root=$(_runtime_bundle_resolve_managed_link "$(_runtime_bundle_active_link)" "$bundles_root" 2>/dev/null || true)
+	previous_root=$(_runtime_bundle_resolve_managed_link "$(_runtime_bundle_previous_link)" "$bundles_root" 2>/dev/null || true)
+	if [[ -z "$active_root" ]]; then
+		aidevops_runtime_transition_lock_release || true
+		_runtime_bundle_rollback_error "Active runtime is not a managed bundle link; refusing to prune"
+		return 1
+	fi
+	export AIDEVOPS_RUNTIME_BUNDLE_PRUNE_VERBOSE=1
+	[[ "$dry_run" -eq 1 ]] && export AIDEVOPS_RUNTIME_BUNDLE_PRUNE_DRY_RUN=1
+	_runtime_bundle_prune "$bundles_root" "$active_root" "$previous_root" || prune_rc=$?
+	aidevops_runtime_transition_lock_release || true
+	return "$prune_rc"
+}
+
 main() {
 	local command="${1:-status}"
 	shift || true
@@ -873,6 +982,7 @@ main() {
 	status) _runtime_bundle_status "$@" ;;
 	list) _runtime_bundle_list "$@" ;;
 	rollback) _runtime_bundle_rollback_command "$@" ;;
+	prune) _runtime_bundle_prune_command "$@" ;;
 	help | -h | --help) _runtime_bundle_rollback_usage ;;
 	*)
 		_runtime_bundle_rollback_error "Unknown runtime-bundle command: $command"
