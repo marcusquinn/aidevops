@@ -94,6 +94,38 @@ _launchd_is_running() {
 }
 
 #######################################
+# Handle an already-loaded LaunchAgent: no-op when identical, defer while
+# running, otherwise rewrite and reload so service-PATH fixes land (GH#40815)
+# Arguments:
+#   $1 - desired plist content
+# Returns: 0 on success/deferred, 1 on reload failure
+#######################################
+_launchd_refresh_loaded() {
+	local new_content="$1"
+	local existing_content
+	existing_content=$(cat "$LAUNCHD_PLIST" 2>/dev/null) || existing_content=""
+	if [[ "$existing_content" == "$new_content" ]]; then
+		print_info "Auto-update LaunchAgent already installed with identical config ($LAUNCHD_LABEL)"
+		update_state "enable" "$(get_local_version)" "enabled"
+		return 0
+	fi
+	if _launchd_is_running; then
+		print_info "Auto-update LaunchAgent already loaded and running ($LAUNCHD_LABEL); config refresh deferred"
+		update_state "enable" "$(get_local_version)" "enabled"
+		return 0
+	fi
+	printf '%s\n' "$new_content" >"$LAUNCHD_PLIST"
+	launchctl unload "$LAUNCHD_PLIST" 2>/dev/null || true
+	if launchctl load -w "$LAUNCHD_PLIST" 2>/dev/null; then
+		print_info "Auto-update LaunchAgent config refreshed ($LAUNCHD_LABEL)"
+		update_state "enable" "$(get_local_version)" "enabled"
+		return 0
+	fi
+	print_error "Failed to reload LaunchAgent: $LAUNCHD_LABEL"
+	return 1
+}
+
+#######################################
 # Generate auto-update LaunchAgent plist content
 # Arguments:
 #   $1 - script_path
@@ -228,29 +260,8 @@ _cmd_enable_launchd() {
 
 	# Skip if already loaded with identical config (avoids macOS notification)
 	if _launchd_is_loaded && [[ -f "$LAUNCHD_PLIST" ]]; then
-		local existing_content
-		existing_content=$(cat "$LAUNCHD_PLIST" 2>/dev/null) || existing_content=""
-		if [[ "$existing_content" == "$new_content" ]]; then
-			print_info "Auto-update LaunchAgent already installed with identical config ($LAUNCHD_LABEL)"
-			update_state "enable" "$(get_local_version)" "enabled"
-			return 0
-		fi
-		# Loaded but config differs. Refresh when idle so service-PATH fixes
-		# reach existing installs (GH#40815); never overwrite while running.
-		if _launchd_is_running; then
-			print_info "Auto-update LaunchAgent already loaded and running ($LAUNCHD_LABEL); config refresh deferred"
-			update_state "enable" "$(get_local_version)" "enabled"
-			return 0
-		fi
-		printf '%s\n' "$new_content" >"$LAUNCHD_PLIST"
-		launchctl unload "$LAUNCHD_PLIST" 2>/dev/null || true
-		if launchctl load -w "$LAUNCHD_PLIST" 2>/dev/null; then
-			print_info "Auto-update LaunchAgent config refreshed ($LAUNCHD_LABEL)"
-			update_state "enable" "$(get_local_version)" "enabled"
-			return 0
-		fi
-		print_error "Failed to reload LaunchAgent: $LAUNCHD_LABEL"
-		return 1
+		_launchd_refresh_loaded "$new_content"
+		return $?
 	fi
 
 	echo "$new_content" >"$LAUNCHD_PLIST"

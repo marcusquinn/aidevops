@@ -488,6 +488,22 @@ NODE
 	return 1
 }
 
+# _append_node_dirs_to_path prefix
+# Appends prefix/bin and keg-only node bin dirs containing node to PATH.
+_append_node_dirs_to_path() {
+	local prefix="$1"
+	local dir=""
+	[[ -n "$prefix" && -d "$prefix" ]] || return 0
+	for dir in "$prefix/bin" "$prefix"/opt/node@*/bin "$prefix/opt/node/bin"; do
+		[[ -d "$dir" && -x "$dir/node" ]] || continue
+		case ":${PATH}:" in
+		*":${dir}:"*) ;;
+		*) PATH="${PATH:+$PATH:}${dir}" ;;
+		esac
+	done
+	return 0
+}
+
 # _ensure_node_npm_on_path
 # Background services may run with a frozen PATH lacking node (GH#40815).
 # When node or npm is unresolved, append Homebrew bin and keg-only node dirs.
@@ -497,19 +513,11 @@ _ensure_node_npm_on_path() {
 	fi
 	local brew_prefix=""
 	local prefix=""
-	local dir=""
 	if command -v brew >/dev/null 2>&1; then
 		brew_prefix=$(brew --prefix 2>/dev/null) || brew_prefix=""
 	fi
 	for prefix in "$brew_prefix" /opt/homebrew /usr/local; do
-		[[ -n "$prefix" && -d "$prefix" ]] || continue
-		for dir in "$prefix/bin" "$prefix"/opt/node@*/bin "$prefix/opt/node/bin"; do
-			[[ -d "$dir" && -x "$dir/node" ]] || continue
-			case ":${PATH}:" in
-			*":${dir}:"*) ;;
-			*) PATH="${PATH:+$PATH:}${dir}" ;;
-			esac
-		done
+		_append_node_dirs_to_path "$prefix"
 	done
 	export PATH
 	return 0
