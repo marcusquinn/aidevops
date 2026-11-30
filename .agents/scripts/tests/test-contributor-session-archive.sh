@@ -765,6 +765,156 @@ PY
 	return 0
 }
 
+# OpenCode 2 tables (GH#40778), columns from @opencode/core 2.4.2 migration
+# 20260804233008_loose_psylocke; session_v2 keeps the columns the collector reads.
+create_v2_session_db() {
+	local db_path="$1"
+	sqlite3 "$db_path" '
+		CREATE TABLE session_v2 (
+			id text PRIMARY KEY, project_id text NOT NULL, parent_id text, slug text NOT NULL,
+			directory text NOT NULL, title text, version text NOT NULL,
+			time_created integer NOT NULL, time_updated integer NOT NULL
+		);
+		CREATE TABLE session_message (
+			id text PRIMARY KEY, session_id text NOT NULL, type text NOT NULL, seq integer NOT NULL,
+			time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL
+		);
+	'
+	return 0
+}
+
+test_opencode_v2_sessions_are_read_from_session_v2() {
+	local test_name="OpenCode 2 session_v2/session_message rows count as interactive time"
+	setup
+	# shellcheck source=../contributor-activity-helper-session.sh
+	source "$SOURCE_SESSION_LIB"
+	local active_db="${TEST_DIR}/home/.local/share/opencode/opencode.db"
+	local empty_db="${TEST_DIR}/home/.aidevops/.agent-workspace/work/opencode-interactive/project-test/opencode/opencode.db"
+	create_v2_session_db "$active_db"
+	: >"$empty_db"
+	local now_ms result=0
+	now_ms=$(python3 -c 'import time; print(int(time.time() * 1000))')
+	PYTHONPATH="${SCRIPT_DIR}/.." python3 - "$active_db" "$TEST_DIR/repo" "$now_ms" "${TEST_DIR}/mixed.db" <<'PY' || result=1
+import json
+import shutil
+import sqlite3
+import sys
+import time
+from pathlib import Path
+
+from session_time_db import query_session_db
+from session_time_db_roots import query_session_db_roots
+from session_time_incremental import scan_session_source
+from session_time_state import Scan
+
+db_path, directory, now, mixed_path = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3]), Path(sys.argv[4])
+start = now - 3 * 3600000
+completed = start + 600000
+with sqlite3.connect(db_path) as connection:
+    connection.executemany(
+        "INSERT INTO session_v2 VALUES (?, 'proj', ?, 'slug', ?, ?, '2.4.2', ?, ?)",
+        [("ses_root", None, directory, "Interactive V2 chat", start, start),
+         ("ses_child", "ses_root", directory, "Subagent", start, start)],
+    )
+    # A system row between the assistant reply and the next prompt must not
+    # break the 30-minute human-attention gap; child sessions are excluded.
+    connection.executemany(
+        "INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [("msg_1", "ses_root", "user", 1, start, start, json.dumps({"time": {"created": start}})),
+         ("msg_2", "ses_root", "assistant", 2, start, completed,
+          json.dumps({"time": {"created": start, "completed": completed}, "content": []})),
+         ("msg_3", "ses_root", "system", 3, completed + 1000, completed + 1000,
+          json.dumps({"time": {"created": completed + 1000}, "text": "update"})),
+         ("msg_4", "ses_root", "user", 4, completed + 1800000, completed + 1800000,
+          json.dumps({"time": {"created": completed + 1800000}})),
+         ("msg_5", "ses_child", "assistant", 1, start, completed,
+          json.dumps({"time": {"created": start, "completed": completed}}))],
+    )
+
+expected, ok, skipped = query_session_db(db_path, "", 0)
+assert ok and skipped == 0 and [row["session_id"] for row in expected] == ["ses_root"]
+assert expected[0]["human"] == [(completed, completed + 1800000)]
+assert expected[0]["machine"] == [(start, completed)]
+
+def scan(path, entry):
+    return scan_session_source(path, entry, Scan(0, now + 3 * 3600000, time.monotonic() + 60, lambda: None))
+
+
+def same(left, right):
+    key = lambda row: row["session_id"]
+    return json.dumps(sorted(left, key=key), sort_keys=True) == json.dumps(sorted(right, key=key), sort_keys=True)
+
+
+# A V1 watermark never applies to the V2 message table; V1 state is dropped.
+entry = {"rowid": 999, "sessions": {"stale": {}}, "skipped": 3, "complete": False}
+rows, ok, done, persisted = scan(db_path, entry)
+assert ok and done and persisted and entry["rowid"] == 0 and entry["generations"]["opencode-v2"]["rowid"] == 5
+assert same(rows, expected)
+
+# OpenCode 1.19 runs the V2 migrations too, so its database holds empty V2
+# tables beside the V1 rows it writes, and a session migrated into session_v2
+# keeps its V1 rows. Both generations are read; the later copy wins.
+shutil.copyfile(db_path, mixed_path)
+with sqlite3.connect(mixed_path) as connection:
+    connection.executescript("""
+        CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT, parent_id TEXT, directory TEXT);
+        CREATE TABLE message (session_id TEXT, data TEXT, time_created INTEGER);
+    """)
+    connection.executemany("INSERT INTO session VALUES (?, ?, NULL, ?)",
+                           [("ses_v1", "Interactive V1 chat", directory), ("ses_root", "Interactive V2 chat", directory)])
+    connection.executemany("INSERT INTO message VALUES (?, ?, ?)", [
+        ("ses_v1", json.dumps({"role": "assistant", "time": {"completed": start + 10000}}), start),
+        ("ses_v1", '{"role":"user"}', start + 30000),
+        ("ses_root", json.dumps({"role": "assistant", "time": {"completed": completed}}), start)])
+mixed, ok, skipped = query_session_db(mixed_path, "", 0)
+assert ok and skipped == 0 and sorted(row["session_id"] for row in mixed) == ["ses_root", "ses_v1"]
+assert [row for row in mixed if row["session_id"] == "ses_root"] == expected
+by_root, failure, _ = query_session_db_roots(mixed_path, [directory], 0)
+assert failure is None and same(by_root[directory], mixed)
+rows, ok, done, persisted = scan(mixed_path, {"rowid": 0, "sessions": {}, "skipped": 0})
+assert ok and done and persisted and same(rows, mixed)
+PY
+	local output
+	output=$(HOME="${TEST_DIR}/home" session_time --all-dirs --period day --format json)
+	if [[ "$result" -ne 0 ]] || ! printf '%s' "$output" | jq -e '
+		.status == "ok" and .interactive_sessions == 1 and .worker_sessions == 0
+		and .interactive_human_hours == 0.5 and .interactive_machine_hours == 0.2' >/dev/null; then
+		print_result "$test_name" 1 "python_checks=${result}; ${output}"
+		teardown
+		return 0
+	fi
+	print_result "$test_name" 0
+	teardown
+	return 0
+}
+
+test_unsupported_session_schema_reports_unavailable() {
+	local test_name="an unreadable session schema reports unavailable, not ok or incomplete"
+	setup
+	# shellcheck source=../contributor-activity-helper-session.sh
+	source "$SOURCE_SESSION_LIB"
+	local active_db="${TEST_DIR}/home/.local/share/opencode/opencode.db"
+	local obs_db="${TEST_DIR}/home/.aidevops/.agent-workspace/observability/llm-requests.db"
+	# Neither session generation: the reporter's failure mode, where only the
+	# observability rows remained and the period still claimed status ok.
+	sqlite3 "$active_db" 'CREATE TABLE session_message (id text PRIMARY KEY, session_id text, type text, data text);'
+	create_observability_db "$obs_db"
+	insert_observability_fixture "$obs_db" "ses_unread" 60000 "$TEST_DIR/repo"
+	local direct profile
+	direct=$(HOME="${TEST_DIR}/home" session_time --all-dirs --period day --format json 2>/dev/null)
+	profile=$(HOME="${TEST_DIR}/home" AIDEVOPS_SESSION_TIME_STATE_FILE="${TEST_DIR}/state.json" \
+		session_time --all-dirs --period profile --format json 2>/dev/null)
+	if ! printf '%s' "$direct" | jq -e '.status == "unavailable" and .reason == "unsupported-session-schema"' >/dev/null ||
+		! printf '%s' "$profile" | jq -e '[.[] | .status] | unique == ["unavailable"]' >/dev/null; then
+		print_result "$test_name" 1 "direct=${direct}; profile=${profile}"
+		teardown
+		return 0
+	fi
+	print_result "$test_name" 0
+	teardown
+	return 0
+}
+
 main() {
 	if [[ ! -f "$SOURCE_SESSION_LIB" ]]; then
 		echo "Session library not found: ${SOURCE_SESSION_LIB}" >&2
@@ -788,6 +938,8 @@ main() {
 	test_explicit_db_is_existing_read_only_file_and_cutoff_is_safe
 	test_session_engine_sibling_modules_deploy_together
 	test_incremental_time_order_matches_full_scan
+	test_opencode_v2_sessions_are_read_from_session_v2
+	test_unsupported_session_schema_reports_unavailable
 
 	echo ""
 	echo "Tests run: ${TESTS_RUN}"

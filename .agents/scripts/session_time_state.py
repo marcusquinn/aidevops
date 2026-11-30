@@ -9,7 +9,7 @@ import json
 import os
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
@@ -25,6 +25,8 @@ class Scan:
     now: int
     deadline: float
     checkpoint: Callable[[], None]
+    # Failure reasons of session sources this run could not read.
+    failures: set = field(default_factory=set)
 
     def expired(self):
         return time.monotonic() > self.deadline
