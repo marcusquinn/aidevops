@@ -631,7 +631,9 @@ commit_planning_files() {
 		# Capture rc explicitly: under set -e a bare failing call would exit
 		# here before the failure is reported (GH#40791).
 		local publication_rc=0
-		todo_commit_push "$repo_root" "$commit_msg" "TODO.md todo/" || publication_rc=$?
+		# Pin the PR decision for this call so the inner publisher cannot
+		# re-query protection, get a different answer, and push directly.
+		AIDEVOPS_PLANNING_FORCE_PR_FALLBACK=1 todo_commit_push "$repo_root" "$commit_msg" "TODO.md todo/" || publication_rc=$?
 		if [[ "$publication_rc" -ne 0 ]]; then
 			log_error "Planning publication failed (rc=${publication_rc}); the [todo_commit_push] lines above give the reason"
 			return "$publication_rc"
