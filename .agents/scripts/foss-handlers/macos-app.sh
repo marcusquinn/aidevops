@@ -30,7 +30,7 @@ HANDLERS_DIR="$SCRIPT_DIR"
 AGENTS_SCRIPTS_DIR="$(dirname "$HANDLERS_DIR")"
 
 # shellcheck source=../shared-constants.sh
-source "${AGENTS_SCRIPTS_DIR}/shared-constants.sh" 2>/dev/null || true
+source "${AGENTS_SCRIPTS_DIR}/shared-constants.sh" || true
 
 # Fallback colours
 [[ -z "${RED+x}" ]] && RED='\033[0;31m'

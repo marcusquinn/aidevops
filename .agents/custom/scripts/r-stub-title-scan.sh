@@ -35,7 +35,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 FRAMEWORK_SCRIPTS="${HOME}/.aidevops/agents/scripts"
 if [[ -f "${FRAMEWORK_SCRIPTS}/shared-constants.sh" ]]; then
     # shellcheck source=../../scripts/shared-constants.sh
-    source "${FRAMEWORK_SCRIPTS}/shared-constants.sh" 2>/dev/null || true
+    source "${FRAMEWORK_SCRIPTS}/shared-constants.sh" || true
 fi
 
 # Fallback colours when shared-constants.sh is not loaded

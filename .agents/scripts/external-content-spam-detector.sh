@@ -58,7 +58,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)" || exit 1
 
 # shellcheck source=/dev/null
-source "${SCRIPT_DIR}/shared-constants.sh" 2>/dev/null || true
+source "${SCRIPT_DIR}/shared-constants.sh" || true
 
 # shellcheck source=/dev/null
 source "${SCRIPT_DIR}/shared-gh-wrappers.sh" 2>/dev/null || true

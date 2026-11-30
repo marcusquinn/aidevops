@@ -57,7 +57,7 @@ RUNNER_HEALTH_HELPER_DIR="${RUNNER_HEALTH_HELPER_DIR:-$(cd "$(dirname "${BASH_SO
 # shellcheck source=./shared-constants.sh
 # shellcheck disable=SC1091
 if [[ -r "${RUNNER_HEALTH_HELPER_DIR}/shared-constants.sh" ]]; then
-	source "${RUNNER_HEALTH_HELPER_DIR}/shared-constants.sh" 2>/dev/null || true
+	source "${RUNNER_HEALTH_HELPER_DIR}/shared-constants.sh" || true
 fi
 # Local fallbacks for color codes and counter helper if shared-constants didn't load.
 [[ -z "${RED+x}" ]] && RED=''

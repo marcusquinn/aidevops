@@ -33,7 +33,7 @@ set -euo pipefail
 # Source shared-constants for set_origin_label and ORIGIN_LABELS
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null
-source "${SCRIPT_DIR}/shared-constants.sh" 2>/dev/null || {
+source "${SCRIPT_DIR}/shared-constants.sh" || {
 	printf 'ERROR: cannot source shared-constants.sh\n' >&2
 	exit 1
 }

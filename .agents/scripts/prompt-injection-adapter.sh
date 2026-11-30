@@ -48,7 +48,7 @@ _PIA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)" || exit 1
 # Source shared constants for print_* functions
 if [[ -z "${_SHARED_CONSTANTS_LOADED:-}" ]]; then
 	# shellcheck source=/dev/null
-	source "${_PIA_DIR}/shared-constants.sh" 2>/dev/null || true
+	source "${_PIA_DIR}/shared-constants.sh" || true
 fi
 
 # =============================================================================
