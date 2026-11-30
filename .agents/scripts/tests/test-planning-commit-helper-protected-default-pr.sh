@@ -133,9 +133,33 @@ HOOK
 	return 0
 }
 
+# Mocked branch-protection/ruleset API (GH#40844); sourced by the fake gh.
+write_fake_gh_protection() {
+	local fake_bin="$1"
+	cat >"${fake_bin}/gh-protection.sh" <<'PROT'
+case "${2:-}" in
+repos/example/repo/branches/*/protection)
+	case "${GH_STUB_LEGACY:-unprotected}" in
+	protected) printf '{}\n'; exit 0 ;;
+	error) printf 'HTTP 502: Bad Gateway\n' >&2; exit 1 ;;
+	*) printf 'Branch not protected (HTTP 404)\n' >&2; exit 1 ;;
+	esac
+	;;
+repos/example/repo/rules/branches/*)
+	case "${GH_STUB_RULES:-0}" in
+	error) exit 1 ;;
+	*) printf '%s\n' "${GH_STUB_RULES:-0}"; exit 0 ;;
+	esac
+	;;
+esac
+PROT
+	return 0
+}
+
 write_fake_gh() {
 	local fake_bin="$1"
 	mkdir -p "$fake_bin" || return 1
+	write_fake_gh_protection "$fake_bin" || return 1
 	cat >"${fake_bin}/gh" <<'GH'
 #!/usr/bin/env bash
 set -u
@@ -165,21 +189,7 @@ if [[ "${1:-}" == "api" && "${2:-}" == "/repos/example/repo/issues/1" ]]; then
 	exit 0
 fi
 
-case "${2:-}" in
-repos/example/repo/branches/*/protection)
-	case "${GH_STUB_LEGACY:-unprotected}" in
-	protected) printf '{}\n'; exit 0 ;;
-	error) printf 'HTTP 502: Bad Gateway\n' >&2; exit 1 ;;
-	*) printf 'Branch not protected (HTTP 404)\n' >&2; exit 1 ;;
-	esac
-	;;
-repos/example/repo/rules/branches/*)
-	case "${GH_STUB_RULES:-0}" in
-	error) exit 1 ;;
-	*) printf '%s\n' "${GH_STUB_RULES:-0}"; exit 0 ;;
-	esac
-	;;
-esac
+source "$(dirname "$0")/gh-protection.sh"
 
 if [[ "${1:-}" == "api" ]]; then
 	exit 1
