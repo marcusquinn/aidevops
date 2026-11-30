@@ -501,7 +501,7 @@ test_display_link_install_is_idempotent() {
 		return 0
 	fi
 
-	if ! grep -qF "$expected_call" "$AUTO_UPDATE_SH" ||
+	if ! grep -qxF "source \"\${SCRIPT_DIR}/auto-update-helper-scheduler.sh\"" "$AUTO_UPDATE_SH" ||
 		! grep -qF "$expected_call" "$AUTO_UPDATE_SCHEDULER_SH" ||
 		! grep -qF "$expected_call" "$REPO_SYNC_SH" ||
 		! grep -qF "$expected_call" "$REPO_HEALTH_SH"; then

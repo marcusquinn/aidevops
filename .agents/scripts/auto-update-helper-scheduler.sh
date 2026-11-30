@@ -14,6 +14,8 @@
 #   - shared-constants.sh (print_error, print_info, print_success, GREEN,
 #     YELLOW, NC, get_feature_toggle, is_feature_enabled)
 #   - auto-update-helper-check.sh (get_local_version, update_state)
+#   - Orchestrator helpers: ensure_dirs, log_info, log_warn, log_error,
+#     _resolve_status_backend, _remove_auto_update_cron_duplicate
 #   - Orchestrator constants: LAUNCHD_LABEL, LAUNCHD_DIR, LAUNCHD_PLIST,
 #     SYSTEMD_SERVICE_DIR, SYSTEMD_UNIT_NAME, CRON_MARKER, LOG_FILE,
 #     DEFAULT_INTERVAL, INSTALL_DIR, SCRIPT_DIR
@@ -354,13 +356,9 @@ _render_auto_update_systemd_units() {
 		timeout_sec="${SYSTEMD_MIN_TIMEOUT_SEC:-600}"
 	fi
 
-	# shellcheck disable=SC1078,SC1079  # multi-line printf with single quotes inside a double-quoted string; ${script_path} kept inside outer double quotes for safe expansion
-	# Set WorkingDirectory to the canonical agents dir so skill writes land in
-	# ~/.aidevops/agents/ not $HOME when the unit is started by systemd (#21542).
-	local agents_dir
-	agents_dir="${AIDEVOPS_AGENTS_DIR:-$HOME/.aidevops/agents}"
 	# TimeoutStartSec = one interval, floored: a version update (setup.sh ~80-110s)
 	# or the daily skill re-import routinely exceeded the former 120s and was killed.
+	# shellcheck disable=SC1078,SC1079  # Quote the script path inside bash -lc for paths containing spaces
 	AUTO_UPDATE_SERVICE_CONTENT="[Unit]
 Description=aidevops auto-update
 After=network.target
@@ -368,9 +366,8 @@ After=network.target
 [Service]
 Type=oneshot
 KillMode=control-group
-ExecStart=/usr/bin/env bash -lc '${script_path} check'
+ExecStart=/usr/bin/env bash -lc '\"${script_path}\" check'
 $(aidevops_systemd_path_env)
-WorkingDirectory=${agents_dir}
 TimeoutStartSec=${timeout_sec}
 Nice=10
 IOSchedulingClass=idle
@@ -450,6 +447,7 @@ _cmd_enable_systemd() {
 		return $?
 	fi
 
+	_remove_auto_update_cron_duplicate
 	update_state "enable" "$(get_local_version)" "enabled"
 
 	print_success "Auto-update enabled (every ${interval} minutes)"
@@ -587,7 +585,7 @@ cmd_enable() {
 	# installs (GH#40815). "Loaded but stalled" is surfaced by `health-check`.
 	local loaded=0 backend
 	if [[ "$idempotent" -eq 1 ]] && _daemon_is_loaded; then
-		backend="$(_get_scheduler_backend)"
+		backend="$(_resolve_status_backend "$(_get_scheduler_backend)")"
 		if [[ "$backend" == "systemd" ]]; then
 			loaded=1
 		elif [[ "$backend" != "launchd" ]]; then
@@ -737,7 +735,7 @@ _print_linger_status() {
 #######################################
 _daemon_is_loaded() {
 	local backend
-	backend="$(_get_scheduler_backend)"
+	backend="$(_resolve_status_backend "$(_get_scheduler_backend)")"
 
 	if [[ "$backend" == "launchd" ]]; then
 		_launchd_is_loaded

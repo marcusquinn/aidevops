@@ -31,6 +31,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit
 AGENT_SCRIPT_DIR="${SCRIPT_DIR}/.."
 HELPER="${AGENT_SCRIPT_DIR}/auto-update-helper.sh"
+SCHEDULER_LIBRARY="${AGENT_SCRIPT_DIR}/auto-update-helper-scheduler.sh"
 CHECK_LIBRARY="${AGENT_SCRIPT_DIR}/auto-update-helper-check.sh"
 CONFIG_DEFAULTS_SOURCE="${SCRIPT_DIR}/../../configs/aidevops.defaults.jsonc"
 CONFIG_SCHEMA_SOURCE="${SCRIPT_DIR}/../../configs/aidevops-config.schema.json"
@@ -310,11 +311,26 @@ else
 	print_result "cmd_health_check function defined" "FAIL"
 fi
 
-if grep -q '^_daemon_is_loaded()' "$HELPER"; then
+if grep -q '^_daemon_is_loaded()' "$SCHEDULER_LIBRARY"; then
 	print_result "_daemon_is_loaded helper defined" "PASS"
 else
 	print_result "_daemon_is_loaded helper defined" "FAIL"
 fi
+
+if grep -Fxq "source \"\${SCRIPT_DIR}/auto-update-helper-scheduler.sh\"" "$HELPER"; then
+	print_result "orchestrator sources scheduler library" "PASS"
+else
+	print_result "orchestrator sources scheduler library" "FAIL"
+fi
+
+while IFS= read -r scheduler_function; do
+	scheduler_function="${scheduler_function%%(*}"
+	if grep -Eq "^[[:space:]]*(${scheduler_function}[[:space:]]*\([[:space:]]*\)|function[[:space:]]+${scheduler_function}([[:space:]]|\())" "$HELPER"; then
+		print_result "scheduler owns ${scheduler_function}" "FAIL" "duplicate in orchestrator"
+	else
+		print_result "scheduler owns ${scheduler_function}" "PASS"
+	fi
+done < <(grep -E '^[a-z_]+\(\) \{' "$SCHEDULER_LIBRARY")
 
 if grep -qE 'health-check\) cmd_health_check' "$HELPER"; then
 	print_result "main() dispatches health-check" "PASS"
@@ -322,7 +338,7 @@ else
 	print_result "main() dispatches health-check" "FAIL"
 fi
 
-if grep -qE -- '--idempotent' "$HELPER"; then
+if grep -qE -- '--idempotent' "$SCHEDULER_LIBRARY"; then
 	print_result "cmd_enable accepts --idempotent" "PASS"
 else
 	print_result "cmd_enable accepts --idempotent" "FAIL"
