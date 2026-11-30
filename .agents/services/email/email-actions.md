@@ -115,6 +115,18 @@ Every legal email requires a task (even if "review and decide"). Legal tasks mus
 claim-task-id.sh --repo-path ~/Git/aidevops --title "Legal: <subject>" --priority high --tag legal
 ```
 
+## Local Thread Export (Apple Mail)
+
+Quick read/print of one correspondent's conversation from the local Apple Mail store (not chain of custody; use Legal Case Files for that). Opens the Envelope Index read-only, includes sent mail, de-quotes history, lists attachments, and refuses to write inside a git work tree. Bodies are never printed to stdout.
+
+```bash
+email-export-helper.sh thread --address <addr> [--subject <text>] [--conversation-id <id>] \
+  [--since YYYY-MM-DD] [--format md|pdf|both] [--attachments] \
+  --out ~/.aidevops/.agent-workspace/work/<project>/mail/
+# Output: thread.md and/or thread.pdf (pandoc), manifest.md (Message-ID, mailbox, source file SHA256),
+#         attachments/ (with --attachments). Messages with no local body are marked "headers only".
+```
+
 ## Opportunities
 
 Qualify before acting. **High**: personalised (references your work), known company/individual. **Medium**: clear value proposition, specific ask. **Low**: generic template, no verifiable identity.
