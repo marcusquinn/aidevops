@@ -317,7 +317,7 @@ else
 	print_result "_daemon_is_loaded helper defined" "FAIL"
 fi
 
-if grep -Fq 'source "${SCRIPT_DIR}/auto-update-helper-scheduler.sh"' "$HELPER"; then
+if grep -Fq "source \"\${SCRIPT_DIR}/auto-update-helper-scheduler.sh\"" "$HELPER"; then
 	print_result "orchestrator sources scheduler library" "PASS"
 else
 	print_result "orchestrator sources scheduler library" "FAIL"
