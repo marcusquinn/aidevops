@@ -46,7 +46,7 @@ IFS=$'\n\t'
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 
 # shellcheck source=shared-constants.sh
-source "${SCRIPT_DIR}/shared-constants.sh" 2>/dev/null || true
+source "${SCRIPT_DIR}/shared-constants.sh" || true
 
 # Fallback colours if shared-constants.sh not loaded (guard against readonly re-assignment)
 [[ -z "${RED+x}" ]] && RED='\033[0;31m'
@@ -619,7 +619,7 @@ _install_cron() {
 	local cron_entry="0 3 * * 1 ${script_path} scan >> ${LOGFILE} 2>&1 # aidevops: attribution-detection"
 
 	# Check if already installed
-	if crontab -l 2>/dev/null | grep -q "attribution-detection"; then
+	if grep -q "attribution-detection" <<<"$(crontab -l 2>/dev/null || true)"; then
 		print_warning "Cron job already installed"
 		return 0
 	fi
@@ -657,7 +657,7 @@ cmd_uninstall() {
 			print_warning "Launchd job not installed"
 		fi
 	else
-		if crontab -l 2>/dev/null | grep -q "attribution-detection"; then
+		if grep -q "attribution-detection" <<<"$(crontab -l 2>/dev/null || true)"; then
 			local tmp_cron
 			tmp_cron=$(mktemp)
 			crontab -l 2>/dev/null | grep -v "attribution-detection" >"$tmp_cron" || true

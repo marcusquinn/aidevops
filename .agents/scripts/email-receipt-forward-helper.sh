@@ -34,7 +34,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit
 # shellcheck source=/dev/null
-source "${SCRIPT_DIR}/shared-constants.sh" 2>/dev/null || true
+source "${SCRIPT_DIR}/shared-constants.sh" || true
 
 init_log_file
 
@@ -365,7 +365,7 @@ check_phishing_indicators() {
 	# Check subject for phishing patterns
 	local pattern
 	for pattern in "${PHISHING_SUBJECT_PATTERNS[@]}"; do
-		if echo "$subject_lower" | grep -qE "$pattern" 2>/dev/null; then
+		if grep -qE "$pattern" <<<"$subject_lower" 2>/dev/null; then
 			flags=$((flags + 1))
 			flag_reasons="${flag_reasons}Subject matches phishing pattern '${pattern}'; "
 		fi
@@ -380,13 +380,13 @@ check_phishing_indicators() {
 	body=$(get_email_body_text "$email_file" 2>/dev/null || echo "")
 
 	# Shortened URLs are suspicious in financial emails
-	if echo "$body" | grep -qE "bit\.ly|tinyurl\.com|t\.co|goo\.gl|ow\.ly" 2>/dev/null; then
+	if grep -qE "bit\.ly|tinyurl\.com|t\.co|goo\.gl|ow\.ly" <<<"$body" 2>/dev/null; then
 		flags=$((flags + 1))
 		flag_reasons="${flag_reasons}Contains URL shorteners (suspicious in financial emails); "
 	fi
 
 	# Urgent payment language
-	if echo "$body" | grep -qiE "wire transfer|western union|moneygram|gift card|bitcoin|cryptocurrency" 2>/dev/null; then
+	if grep -qiE "wire transfer|western union|moneygram|gift card|bitcoin|cryptocurrency" <<<"$body" 2>/dev/null; then
 		flags=$((flags + 1))
 		flag_reasons="${flag_reasons}Contains high-risk payment method references; "
 	fi

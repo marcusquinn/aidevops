@@ -9,7 +9,7 @@ set -euo pipefail
 
 # Source shared constants if available
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit
-source "$SCRIPT_DIR/shared-constants.sh" 2>/dev/null || true
+source "$SCRIPT_DIR/shared-constants.sh" || true
 
 # Color codes for output (fallback if shared-constants.sh not loaded)
 [[ -z "${RED+x}" ]] && RED='\033[0;31m'

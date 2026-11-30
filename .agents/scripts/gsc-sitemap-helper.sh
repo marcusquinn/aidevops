@@ -9,7 +9,7 @@ set -euo pipefail
 
 # Source shared constants
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "${SCRIPT_DIR}/shared-constants.sh" 2>/dev/null || true
+source "${SCRIPT_DIR}/shared-constants.sh" || true
 
 # Configuration (defaults — overridden by CONFIG_FILE if present)
 readonly CONFIG_FILE="${HOME}/.config/aidevops/gsc-config.json"

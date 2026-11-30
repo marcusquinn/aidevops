@@ -77,7 +77,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)" || exit 1
 
 # shellcheck source=/dev/null
-source "${SCRIPT_DIR}/shared-constants.sh" 2>/dev/null || true
+source "${SCRIPT_DIR}/shared-constants.sh" || true
 
 # shellcheck source=/dev/null
 source "${SCRIPT_DIR}/shared-gh-wrappers.sh" 2>/dev/null || true
@@ -164,12 +164,11 @@ _priv_match_header() {
 	# Patterns are line-anchored. Use grep -E with -m1 for first match.
 	# Note: emoji 💰 is multi-byte UTF-8; grep -E handles it byte-wise.
 	local match
-	match=$(printf '%s\n' "$body" |
-		grep -E -m1 -e '^## .*Paid Bounty Contribution' \
-			-e '^### .*Paid Bounty Contribution' \
-			-e '^## .*Bounty Contribution' \
-			-e '^### .*Bounty Contribution' \
-			-e '^# Bounty Contribution' 2>/dev/null || true)
+	match=$(grep -E -m1 -e '^## .*Paid Bounty Contribution' \
+		-e '^### .*Paid Bounty Contribution' \
+		-e '^## .*Bounty Contribution' \
+		-e '^### .*Bounty Contribution' \
+		-e '^# Bounty Contribution' <<<"$body" 2>/dev/null || true)
 	# Filter to ensure the bounty-emoji or "Bounty Contribution" phrase
 	# actually anchors — grep -E above is permissive on the wildcard; the
 	# strict membership test happens in _priv_score below by re-checking
@@ -186,13 +185,13 @@ _priv_match_attribution() {
 	[[ -z "$body" ]] && return 0
 	local matches=""
 	# Each phrase grep'd individually so we can list which fired.
-	if printf '%s' "$body" | grep -q -F 'Generated via automated bounty hunter' 2>/dev/null; then
+	if grep -q -F 'Generated via automated bounty hunter' <<<"$body" 2>/dev/null; then
 		matches="${matches}Generated via automated bounty hunter"$'\n'
 	fi
-	if printf '%s' "$body" | grep -q -F 'Feishu notifications' 2>/dev/null; then
+	if grep -q -F 'Feishu notifications' <<<"$body" 2>/dev/null; then
 		matches="${matches}Feishu notifications"$'\n'
 	fi
-	if printf '%s' "$body" | grep -q -F 'Contributed via bounty system' 2>/dev/null; then
+	if grep -q -F 'Contributed via bounty system' <<<"$body" 2>/dev/null; then
 		matches="${matches}Contributed via bounty system"$'\n'
 	fi
 	# Trim trailing newline.
@@ -212,12 +211,12 @@ _priv_match_fields() {
 	# newlines in grep -E by default — keeps the match scoped to one row.
 	# carycooper777 fixtures: `| **Reward** | **$1** |` (bold value).
 	local has_reward=0 has_source=0
-	if printf '%s' "$body" | grep -qE '\*\*Reward[:|]?\*\*.{0,40}\$[0-9]+' 2>/dev/null; then
+	if grep -qE '\*\*Reward[:|]?\*\*.{0,40}\$[0-9]+' <<<"$body" 2>/dev/null; then
 		has_reward=1
 	fi
 	# Source: matches **Source** | GitHub-Paid (unbold) and **Source** | **GitHub-Bounty**
 	# (bold). carycooper777 fixtures show the value WITHOUT bold; tolerate both.
-	if printf '%s' "$body" | grep -qE '\*\*Source[:|]?\*\*.{0,40}GitHub-(Bounty|Paid)' 2>/dev/null; then
+	if grep -qE '\*\*Source[:|]?\*\*.{0,40}GitHub-(Bounty|Paid)' <<<"$body" 2>/dev/null; then
 		has_source=1
 	fi
 	if [[ "$has_reward" -eq 1 && "$has_source" -eq 1 ]]; then

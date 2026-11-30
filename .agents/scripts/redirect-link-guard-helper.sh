@@ -47,7 +47,7 @@ _REDIRECT_LINK_GUARD_LOADED=1
 _RLG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=shared-constants.sh
 # shellcheck disable=SC1091
-[[ -f "${_RLG_DIR}/shared-constants.sh" ]] && source "${_RLG_DIR}/shared-constants.sh" 2>/dev/null
+[[ -f "${_RLG_DIR}/shared-constants.sh" ]] && source "${_RLG_DIR}/shared-constants.sh"
 
 _RLG_SCANNER="${_RLG_DIR}/redirect_link_policy.py"
 _RLG_SPAM_LABEL="spam"

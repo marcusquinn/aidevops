@@ -8,7 +8,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)" || exit 1
 # shellcheck source=shared-constants.sh
 # shellcheck disable=SC1091
-source "${SCRIPT_DIR}/shared-constants.sh" 2>/dev/null || true
+source "${SCRIPT_DIR}/shared-constants.sh" || true
 # shellcheck source=ci-infra-signature-lib.sh
 source "${SCRIPT_DIR}/ci-infra-signature-lib.sh" || exit 1
 

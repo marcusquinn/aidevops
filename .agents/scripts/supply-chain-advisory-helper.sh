@@ -7,7 +7,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit
 readonly SCRIPT_DIR
 # shellcheck source=shared-constants.sh
-source "$SCRIPT_DIR/shared-constants.sh" 2>/dev/null || true
+source "$SCRIPT_DIR/shared-constants.sh" || true
 
 [[ -z "${RED+x}" ]] && RED='\033[0;31m'
 [[ -z "${GREEN+x}" ]] && GREEN='\033[0;32m'

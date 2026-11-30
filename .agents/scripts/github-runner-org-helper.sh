@@ -17,7 +17,7 @@ RUNNER_ORG_HELPER_DIR="${RUNNER_ORG_HELPER_DIR:-$(cd "$(dirname "${BASH_SOURCE[0
 # shellcheck source=./shared-constants.sh
 # shellcheck disable=SC1091
 if [[ -r "${RUNNER_ORG_HELPER_DIR}/shared-constants.sh" ]]; then
-	source "${RUNNER_ORG_HELPER_DIR}/shared-constants.sh" 2>/dev/null || true
+	source "${RUNNER_ORG_HELPER_DIR}/shared-constants.sh" || true
 fi
 
 RUNNER_ORG_SELF="${BASH_SOURCE[0]}"

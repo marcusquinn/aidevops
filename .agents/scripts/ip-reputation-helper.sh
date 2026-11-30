@@ -90,7 +90,7 @@ readonly SCRIPT_DIR
 readonly PROVIDERS_DIR="${SCRIPT_DIR}/providers"
 
 # shellcheck source=/dev/null
-source "${SCRIPT_DIR}/shared-constants.sh" 2>/dev/null || true
+source "${SCRIPT_DIR}/shared-constants.sh" || true
 
 # shellcheck source=/dev/null
 [[ -f "${HOME}/.config/aidevops/credentials.sh" ]] && source "${HOME}/.config/aidevops/credentials.sh"
