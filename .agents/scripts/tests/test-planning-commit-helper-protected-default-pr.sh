@@ -22,6 +22,19 @@ export AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT"
 unset AIDEVOPS_MANAGED_WORKTREE_RUN_UNIT AIDEVOPS_LIFECYCLE_RUNTIME_PID AIDEVOPS_LIFECYCLE_SESSION_ID
 unset AIDEVOPS_DISPATCH_LEASE_DEVICE AIDEVOPS_DISPATCH_LEASE_TOKEN AIDEVOPS_DISPATCH_LEASE_SESSION
 
+# Lifecycle state parents must be canonical (state-parent-must-be-canonical);
+# macOS TMPDIR sits behind /var -> /private/var, so resolve created directories.
+mktemp() {
+	local created=""
+	created=$(command mktemp "$@") || return 1
+	if [[ -d "$created" ]]; then
+		(cd "$created" && pwd -P) || return 1
+	else
+		printf '%s\n' "$created"
+	fi
+	return 0
+}
+
 # Public mock PRs still pass the real privacy guard with a fixture inventory.
 FIXTURE_STATE=$(mktemp -d) || exit 1
 trap 'rm -rf "$FIXTURE_STATE"' EXIT

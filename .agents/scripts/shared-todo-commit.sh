@@ -106,6 +106,42 @@ if [[ -z "${TODO_COMMIT_RESULT_NOOP:-}" ]]; then
 	readonly TODO_COMMIT_RESULT_PR="pr"
 fi
 
+# True when todo_commit_push has no log file: AIDEVOPS_LOG_FILE is unset or
+# empty, so the log target fell back to the null device. An explicit
+# AIDEVOPS_LOG_FILE=/dev/null is a configured opt-out and stays quiet (GH#40791).
+_todo_log_discarded() {
+	local log_target="$1"
+	if [[ -z "${AIDEVOPS_LOG_FILE:-}" && "$log_target" == "/dev/null" ]]; then
+		return 0
+	fi
+	return 1
+}
+
+# Record why publication stopped. todo_commit_push logs to AIDEVOPS_LOG_FILE,
+# or /dev/null when it is unset; without a log file the reason also goes to
+# stderr so interactive callers learn why publication failed (GH#40791).
+_todo_report_failure() {
+	local log_target="$1"
+	local message="$2"
+	printf '%s\n' "$message" >>"$log_target"
+	if _todo_log_discarded "$log_target"; then
+		printf '%s\n' "$message" >&2
+	fi
+	return 0
+}
+
+# Destination for a failing step's own stderr: the log file when one is
+# configured, otherwise the caller's stderr (GH#40791).
+_todo_diagnostic_target() {
+	local log_target="$1"
+	if _todo_log_discarded "$log_target"; then
+		printf '%s\n' "/dev/stderr"
+		return 0
+	fi
+	printf '%s\n' "$log_target"
+	return 0
+}
+
 # good stuff — portable atomic lock using mkdir (works on macOS + Linux).
 # mkdir is atomic on all POSIX systems -- only one process succeeds.
 _todo_acquire_lock() {
@@ -145,7 +181,7 @@ _todo_acquire_lock() {
 		waited=$((waited + 1))
 	done
 
-	echo "[todo_lock] Failed to acquire lock after ${TODO_LOCK_TIMEOUT}s" >>"$log_target"
+	_todo_report_failure "$log_target" "[todo_lock] Failed to acquire lock after ${TODO_LOCK_TIMEOUT}s"
 	return 1
 }
 
@@ -643,11 +679,11 @@ _todo_planning_pr_slug() {
 
 	local slug=""
 	if ! command -v gh >/dev/null 2>&1 || ! command -v gh_create_pr >/dev/null 2>&1; then
-		printf '%s\n' "[todo_commit_push] Planning PR fallback unavailable: gh/gh_create_pr not available" >>"$log_target"
+		_todo_report_failure "$log_target" "[todo_commit_push] Planning PR fallback unavailable: gh/gh_create_pr not available"
 		return 1
 	fi
 	slug=$(_todo_origin_slug "$repo_path") || {
-		printf '%s\n' "[todo_commit_push] Planning PR fallback unavailable: cannot resolve GitHub repo slug" >>"$log_target"
+		_todo_report_failure "$log_target" "[todo_commit_push] Planning PR fallback unavailable: cannot resolve GitHub repo slug"
 		return 1
 	}
 	printf '%s\n' "$slug"
@@ -668,7 +704,7 @@ _todo_create_planning_worktree() {
 
 	if git -C "$repo_path" remote get-url origin >/dev/null 2>&1; then
 		git -C "$repo_path" fetch -q origin "$default_branch" 2>>"$log_target" || {
-			printf '%s\n' "[todo_commit_push] Planning PR fallback failed: cannot fetch origin/${default_branch}" >>"$log_target"
+			_todo_report_failure "$log_target" "[todo_commit_push] Planning PR fallback failed: cannot fetch origin/${default_branch}"
 			return 1
 		}
 	fi
@@ -701,10 +737,15 @@ _todo_create_planning_worktree() {
 	fi
 
 	if [[ -e "$worktree_path" ]]; then
-		printf '%s\n' "[todo_commit_push] Planning PR fallback failed: worktree path already exists" >>"$log_target"
+		_todo_report_failure "$log_target" "[todo_commit_push] Planning PR fallback failed: worktree path already exists"
 		return 1
 	fi
 
+	# Capture stderr: it goes to the log, and to the caller only on failure,
+	# since git prints progress there on success (GH#40791). Without a temp
+	# file, fall back to appending straight to the log target.
+	local create_error_file="" create_rc=0
+	create_error_file=$(mktemp -t aidevops-planning-worktree-error.XXXXXX 2>/dev/null) || create_error_file=""
 	(
 		# shellcheck source=shared-worktree-create.sh
 		source "${BASH_SOURCE[0]%/*}/shared-worktree-create.sh" || exit 1
@@ -716,10 +757,18 @@ _todo_create_planning_worktree() {
 			AIDEVOPS_WORKTREE_CREATE_OWNER_PID="$$" \
 			AIDEVOPS_WORKTREE_CREATE_TASK=planning-publication \
 			worktree_create_registered "$repo_path" "$worktree_path" "origin/${default_branch}" --detach
-	) >/dev/null 2>>"$log_target" || {
-		printf '%s\n' "[todo_commit_push] Planning PR fallback failed: cannot create linked worktree" >>"$log_target"
+	) >/dev/null 2>>"${create_error_file:-$log_target}" || create_rc=$?
+	if [[ -n "$create_error_file" ]]; then
+		cat "$create_error_file" >>"$log_target"
+		if [[ "$create_rc" -ne 0 ]] && _todo_log_discarded "$log_target"; then
+			cat "$create_error_file" >&2
+		fi
+		rm -f "$create_error_file"
+	fi
+	if [[ "$create_rc" -ne 0 ]]; then
+		_todo_report_failure "$log_target" "[todo_commit_push] Planning PR fallback failed: cannot create linked worktree"
 		return 1
-	}
+	fi
 
 	_TODO_PLANNING_PR_WORKTREE="$worktree_path"
 	return 0
@@ -742,8 +791,9 @@ _todo_commit_planning_worktree() {
 	local copy_rc=0
 	_todo_copy_planning_changes_to_worktree "$repo_path" "$worktree_path" "$changed_files" "$log_target" || copy_rc=$?
 	if [[ "$copy_rc" -ne 0 ]]; then
+		# rc 2 is a conflict that _todo_planning_conflict_message already reported.
 		[[ "$copy_rc" -eq 2 ]] ||
-			printf '%s\n' "[todo_commit_push] Planning PR fallback failed: cannot copy planning changes" >>"$log_target"
+			_todo_report_failure "$log_target" "[todo_commit_push] Planning PR fallback failed: cannot copy planning changes"
 		return 1
 	fi
 
@@ -755,14 +805,17 @@ _todo_commit_planning_worktree() {
 		return 0
 	fi
 
-	if ! _todo_guard_planning_task_regression "$worktree_path" "$changed_files" "$commit_msg" 2>>"$log_target"; then
-		printf '%s\n' "[todo_commit_push] Planning PR fallback refused: stale snapshot would delete or un-complete unnamed tasks" >>"$log_target"
+	# The guard names the regressed task IDs on stderr; keep them visible.
+	local diag_target=""
+	diag_target=$(_todo_diagnostic_target "$log_target")
+	if ! _todo_guard_planning_task_regression "$worktree_path" "$changed_files" "$commit_msg" 2>>"$diag_target"; then
+		_todo_report_failure "$log_target" "[todo_commit_push] Planning PR fallback refused: stale snapshot would delete or un-complete unnamed tasks"
 		return 1
 	fi
 
 	git -C "$worktree_path" commit -m "$commit_msg" \
 		-m "Planning-Publication-ID: ${publication_id}" --no-verify >/dev/null 2>>"$log_target" || {
-		printf '%s\n' "[todo_commit_push] Planning PR fallback failed: commit failed" >>"$log_target"
+		_todo_report_failure "$log_target" "[todo_commit_push] Planning PR fallback failed: commit failed"
 		return 1
 	}
 	commit_sha=$(git -C "$worktree_path" rev-parse HEAD 2>/dev/null) || return 1
@@ -789,7 +842,7 @@ _todo_commit_planning_worktree() {
 		rm -f "$push_error_file"
 		[[ -z "$push_error" ]] || printf '%s\n' "$push_error" >&2
 		[[ -z "$push_error" ]] || printf '%s\n' "$push_error" >>"$log_target"
-		printf '%s\n' "[todo_commit_push] Planning PR fallback failed: branch push failed" >>"$log_target"
+		_todo_report_failure "$log_target" "[todo_commit_push] Planning PR fallback failed: branch push failed"
 		return 1
 	}
 	cat "$push_error_file" >>"$log_target"
@@ -842,8 +895,10 @@ _todo_open_planning_pr() {
 		pr_error=$(<"$pr_error_file") || pr_error=""
 		rm -f "$pr_error_file"
 		[[ -z "$pr_error" ]] || printf '%s\n' "$pr_error" >&2
-		[[ "$log_target" == "/dev/null" || -z "$pr_error" ]] || printf '%s\n' "$pr_error" >>"$log_target"
-		printf '%s\n' "[todo_commit_push] Planning PR fallback failed: PR creation failed" >>"$log_target"
+		if [[ -n "$pr_error" ]] && ! _todo_log_discarded "$log_target"; then
+			printf '%s\n' "$pr_error" >>"$log_target"
+		fi
+		_todo_report_failure "$log_target" "[todo_commit_push] Planning PR fallback failed: PR creation failed"
 		return 1
 	}
 	rm -f "$pr_error_file"
@@ -916,7 +971,7 @@ _todo_finalize_planning_pr() {
 				"$publication_id" "${_TODO_PLANNING_PR_BRANCH:-unknown}" >&2
 			printf '[todo_commit_push] A pre-push content block requires fixing the reported content before retrying. A guard failure that is not a content block (for example, an inventory enumeration or scan failure) can be retried after the reported environment problem is resolved.\n' >&2
 		fi
-		if [[ "$log_target" != "/dev/null" ]]; then
+		if ! _todo_log_discarded "$log_target"; then
 			printf '%s\n' "[todo_commit_push] Recovery publication=${publication_id} branch=${_TODO_PLANNING_PR_BRANCH:-} commit=${_TODO_PLANNING_PR_COMMIT:-} remote=${remote_state} pr=${pr_state} source=${source_state} worktree=${cleanup_state}" >>"$log_target"
 		fi
 	fi
@@ -943,11 +998,11 @@ _todo_create_planning_pr() {
 	fi
 	task_manifest=$(_todo_changed_task_manifest "$repo_path" "$changed_files") || manifest_rc=$?
 	if [[ "$manifest_rc" -ne 0 ]]; then
-		printf '%s\n' "[todo_commit_push] Planning PR fallback failed: changed task/issue manifest is ambiguous" >>"$log_target"
+		_todo_report_failure "$log_target" "[todo_commit_push] Planning PR fallback failed: changed task/issue manifest is ambiguous"
 		return 1
 	fi
 	publication_id=$(_todo_planning_publication_id "$repo_path" "$changed_files") || {
-		printf '%s\n' "[todo_commit_push] Planning PR fallback failed: cannot derive publication identity" >>"$log_target"
+		_todo_report_failure "$log_target" "[todo_commit_push] Planning PR fallback failed: cannot derive publication identity"
 		return 1
 	}
 
@@ -969,7 +1024,7 @@ _todo_create_planning_pr() {
 
 	if [[ "$terminal_rc" -eq 0 && "$TODO_COMMIT_PUSH_RESULT" != "$TODO_COMMIT_RESULT_NOOP" ]] &&
 		! _todo_clean_source_planning_changes "$repo_path" "$changed_files"; then
-		printf '%s\n' "[todo_commit_push] Planning PR created but source planning cleanup failed" >>"$log_target"
+		_todo_report_failure "$log_target" "[todo_commit_push] Planning PR created but source planning cleanup failed"
 		terminal_rc=1
 		source_state="modified"
 	elif [[ "$terminal_rc" -eq 0 ]]; then
@@ -1033,7 +1088,7 @@ _todo_commit_push_inner() {
 	# Detached HEAD cannot be pushed as a named branch; committing locally and
 	# pushing a stale local ref would falsely report "direct" (GH#33707).
 	if [[ -z "$current_branch" ]]; then
-		printf '%s\n' "[todo_commit_push] Detached HEAD: refusing local-only commit; publication unavailable" >>"$log_target"
+		_todo_report_failure "$log_target" "[todo_commit_push] Detached HEAD: refusing local-only commit; publication unavailable"
 		return 1
 	fi
 
@@ -1052,7 +1107,7 @@ _todo_commit_push_inner() {
 	fi
 
 	if ! git -C "$repo_path" commit -m "$commit_msg" --no-verify 2>>"$log_target"; then
-		echo "[todo_commit_push] Commit failed" >>"$log_target"
+		_todo_report_failure "$log_target" "[todo_commit_push] Commit failed"
 		return 1
 	fi
 
@@ -1085,6 +1140,6 @@ _todo_commit_push_inner() {
 		sleep $((attempt))
 	done
 
-	echo "[todo_commit_push] Failed after $TODO_MAX_RETRIES attempts" >>"$log_target"
+	_todo_report_failure "$log_target" "[todo_commit_push] Failed after $TODO_MAX_RETRIES attempts"
 	return 1
 }
