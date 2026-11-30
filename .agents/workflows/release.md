@@ -424,8 +424,9 @@ git push origin main && git push origin --tags
 
 **Postflight**: successful package publication canonically dispatches one
 exact-tag `postflight.yml` run after GitHub, npm, and Homebrew verification.
-`./.agents/scripts/postflight-check.sh` verifies terminal CI, external quality
-gates, publication, and deployment health. It does not rerun source lint/security
+`./.agents/scripts/postflight-check.sh --tag vX.Y.Z` (exact release tag; without
+`--tag` it checks the current checkout HEAD and fails closed) verifies terminal CI,
+external quality gates, publication, and deployment health. It does not rerun source lint/security
 scans already owned by development, CI, and release preflight. See
 `workflows/postflight.md`.
 
