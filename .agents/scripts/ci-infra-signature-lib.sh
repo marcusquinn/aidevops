@@ -98,3 +98,25 @@ ci_commit_status_indicates_quota_outage() {
 		<<<"$status_json" >/dev/null 2>&1 || return 1
 	return 0
 }
+
+#######################################
+# Classify a workflow run that GitHub refused to start (conclusion
+# startup_failure, no jobs, no logs) as a platform outage signature (GH#40695).
+#
+# Args:
+#   $1 - run conclusion
+#   $2 - current signature ("no_failed_log_output" or "job_not_started" qualify)
+#
+# Prints the infra signature, or the input signature unchanged.
+#######################################
+ci_classify_startup_failure_signature() {
+	local conclusion="${1:-}"
+	local signature="${2:-}"
+	if [[ "$conclusion" == "startup_failure" ]] &&
+		[[ "$signature" == "no_failed_log_output" || "$signature" == "job_not_started" ]]; then
+		printf "%s" "infra:startup_failure"
+		return 0
+	fi
+	printf "%s" "$signature"
+	return 0
+}

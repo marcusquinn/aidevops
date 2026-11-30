@@ -32,6 +32,8 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit
 # shellcheck source=shared-constants.sh
 source "${SCRIPT_DIR}/shared-constants.sh"
+# shellcheck source=process-safety-lib.sh
+source "${SCRIPT_DIR}/process-safety-lib.sh"
 set -euo pipefail
 
 LOG_PREFIX="SANDBOX"
@@ -636,7 +638,10 @@ _sandbox_snapshot_descendants() {
 	local snapshot_file="${2:-}"
 	local snapshot_mode="${3:-shared}"
 
-	[[ "$snapshot_root_pid" =~ ^[0-9]+$ && -n "$snapshot_file" ]] || return 0
+	# #aidevops:trust-boundary (GH#40830): a root of 0/1 or this shell would
+	# record every launchd/init child (or our own ancestry) as "descendants".
+	[[ "$snapshot_root_pid" =~ ^[1-9][0-9]*$ && "$snapshot_root_pid" != "1" && -n "$snapshot_file" ]] || return 0
+	[[ "$snapshot_root_pid" != "$$" && "$snapshot_root_pid" != "${BASHPID:-$$}" ]] || return 0
 	if [[ "$_SANDBOX_SNAPSHOT_SEEN_FILE" != "$snapshot_file" ]]; then
 		_SANDBOX_SNAPSHOT_SEEN=" "
 		_SANDBOX_SNAPSHOT_SEEN_FILE="$snapshot_file"
@@ -659,7 +664,8 @@ _sandbox_snapshot_identity_matches() {
 	local identity_after_comm=""
 	local -a identity_fields=()
 
-	[[ "$identity_pid" =~ ^[0-9]+$ && -n "$identity_token" ]] || return 1
+	[[ "$identity_pid" =~ ^[1-9][0-9]*$ && "$identity_pid" != "1" && -n "$identity_token" ]] || return 1
+	[[ "$identity_pgid" =~ ^[1-9][0-9]*$ && "$identity_pgid" != "1" ]] || return 1
 	if [[ -f "/proc/${identity_pid}/stat" ]]; then
 		IFS= read -r identity_stat_content <"/proc/${identity_pid}/stat" || return 1
 		identity_after_comm="${identity_stat_content##*) }"
@@ -670,6 +676,66 @@ _sandbox_snapshot_identity_matches() {
 		[[ -n "$identity_current_token" && "$identity_current_token" == "$identity_token" ]] || return 1
 		identity_current_pgid="$(ps -o pgid= -p "$identity_pid" 2>/dev/null | tr -d '[:space:]')" || return 1
 		[[ -n "$identity_current_pgid" && "$identity_current_pgid" == "$identity_pgid" ]] || return 1
+	fi
+	return 0
+}
+
+# Return 0 when a snapshot row in process group $1 still matches its recorded
+# identity, proving the group is the one this sandbox spawned (GH#40830).
+# Arguments: $1 - PGID, $2 - descendant identity snapshot file
+_sandbox_group_has_verified_member() {
+	local member_pgid="${1:-}"
+	local member_file="${2:-}"
+	local member_pid="" member_row_pgid="" member_token=""
+	[[ -n "$member_pgid" && -n "$member_file" && -f "$member_file" ]] || return 1
+	while IFS=$'\t' read -r member_pid member_row_pgid member_token; do
+		[[ "$member_row_pgid" == "$member_pgid" ]] || continue
+		_sandbox_snapshot_identity_matches "$member_pid" "$member_row_pgid" "$member_token" && return 0
+	done <"$member_file"
+	return 1
+}
+
+# Terminate the sandbox child's process group, or the direct child when no
+# owned group exists. TERM, brief grace, then KILL survivors.
+# Arguments: $1 - child PGID (may be empty), $2 - child PID (may be empty),
+#   $3 - "true" when the child PID is a verified live descendant,
+#   $4 - descendant identity snapshot file, $5 - this shell's PGID
+_sandbox_kill_owned_child() {
+	local kc_pgid="${1:-}"
+	local kc_pid="${2:-}"
+	local kc_owned="${3:-false}"
+	local kc_snapshot_file="${4:-}"
+	local kc_self_pgid="${5:-}"
+
+	if [[ -n "$kc_pgid" && -n "$kc_self_pgid" && "$kc_pgid" == "$kc_self_pgid" ]]; then
+		kc_pgid=""
+	fi
+	# #aidevops:trust-boundary (GH#40830): `kill -- -1` targets every process
+	# we may signal; only a PGID > 1 whose leader is still ours, or that has an
+	# identity-verified snapshot member, is a group this sandbox owns.
+	if [[ -n "$kc_pgid" ]]; then
+		if [[ ! "$kc_pgid" =~ ^[1-9][0-9]*$ || "$kc_pgid" == "1" ]]; then
+			kc_pgid=""
+		elif [[ "$kc_owned" != "true" ]] &&
+			! _sandbox_group_has_verified_member "$kc_pgid" "$kc_snapshot_file"; then
+			kc_pgid=""
+		fi
+	fi
+
+	if [[ -n "$kc_pgid" ]]; then
+		local kc_group_target="-${kc_pgid}"
+		# SIGTERM first — allow graceful shutdown
+		kill -- "$kc_group_target" 2>/dev/null || true
+		# Brief grace period, then SIGKILL any survivors
+		sleep 0.5
+		kill -0 -- "$kc_group_target" 2>/dev/null &&
+			kill -9 -- "$kc_group_target" 2>/dev/null || true
+	elif [[ "$kc_owned" == "true" ]]; then
+		# Fallback: setsid unavailable — kill direct child process only
+		kill "$kc_pid" 2>/dev/null || true
+		sleep 0.5
+		kill -0 "$kc_pid" 2>/dev/null &&
+			kill -9 "$kc_pid" 2>/dev/null || true
 	fi
 	return 0
 }
@@ -707,37 +773,30 @@ _sandbox_pgkill_cleanup() {
 		wait "$cleanup_watchdog_pid" 2>/dev/null || true
 	fi
 
+	# #aidevops:trust-boundary (GH#40830): never signal non-descendants. Once
+	# the child has been reaped its PID may belong to an unrelated process, so
+	# the child PID is trusted only while it is a live descendant of this shell.
+	local cleanup_child_owned=false
+	if [[ -n "$cleanup_child_pid" ]] &&
+		aidevops_pid_is_live_descendant "$cleanup_child_pid" "$$"; then
+		cleanup_child_owned=true
+	fi
+
 	# Final descendant snapshot BEFORE any signal (GH#38861). Without setsid(1)
 	# (macOS) there is no child PGID, so cleanup depends on snapshots that the
 	# poll loop only refreshes every 0.5s. A cancellation inside that window
 	# would kill the direct child first, orphan the tree to init/launchd, and
 	# leave descendants the snapshot never saw. Read the table fresh: a shared
-	# one may predate the newest descendants (GH#40332).
-	if [[ -n "$cleanup_snapshot_file" && -f "$cleanup_snapshot_file" ]]; then
+	# one may predate the newest descendants (GH#40332). Skip it for a reaped
+	# child: a recycled PID's descendants are not ours (GH#40830).
+	if [[ "$cleanup_child_owned" == "true" && -n "$cleanup_snapshot_file" && -f "$cleanup_snapshot_file" ]]; then
 		_sandbox_snapshot_descendants "$cleanup_child_pid" "$cleanup_snapshot_file" fresh
 	fi
 
 	local cleanup_self_pgid=""
 	cleanup_self_pgid="$(ps -o pgid= -p "$$" 2>/dev/null | tr -d '[:space:]')" || true
-	if [[ -n "$cleanup_child_pgid" && -n "$cleanup_self_pgid" && "$cleanup_child_pgid" == "$cleanup_self_pgid" ]]; then
-		cleanup_child_pgid=""
-	fi
-
-	if [[ -n "$cleanup_child_pgid" ]]; then
-		local cleanup_group_target="-${cleanup_child_pgid}"
-		# SIGTERM first — allow graceful shutdown
-		kill -- "$cleanup_group_target" 2>/dev/null || true
-		# Brief grace period, then SIGKILL any survivors
-		sleep 0.5
-		kill -0 -- "$cleanup_group_target" 2>/dev/null &&
-			kill -9 -- "$cleanup_group_target" 2>/dev/null || true
-	elif [[ -n "$cleanup_child_pid" ]]; then
-		# Fallback: setsid unavailable — kill direct child process only
-		kill "$cleanup_child_pid" 2>/dev/null || true
-		sleep 0.5
-		kill -0 "$cleanup_child_pid" 2>/dev/null &&
-			kill -9 "$cleanup_child_pid" 2>/dev/null || true
-	fi
+	_sandbox_kill_owned_child "$cleanup_child_pgid" "$cleanup_child_pid" \
+		"$cleanup_child_owned" "$cleanup_snapshot_file" "$cleanup_self_pgid"
 
 	# Descendants may have escaped the original PGID with setsid/setpgid. Only
 	# signal entries whose PID, PGID, and start token still match the snapshot.

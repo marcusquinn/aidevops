@@ -8,6 +8,20 @@ SCRIPTS_DIR="${SCRIPT_DIR}/.."
 # shellcheck source=../dependency-event-reconciler.sh
 source "${SCRIPTS_DIR}/dependency-event-reconciler.sh"
 
+# GH#40775: default circuit stubs report "hold definitely inactive" so the
+# fail-closed fetch path is not triggered by unstubbed network calls.
+terminal_blocker_observation_hold_active() {
+	return 1
+}
+terminal_blocker_fetch_issue() {
+	printf '{"body":"x"}\n'
+	return 0
+}
+terminal_blocker_fetch_trusted_comments() {
+	printf '[]\n'
+	return 0
+}
+
 PASS=0
 FAIL=0
 EDIT_COUNT=0
@@ -452,6 +466,47 @@ COMMENTS=$(jq -c --argjson retry "$TB_RETRY" '.[0] += [$retry]' <<<"$TB_ETP")
 assert_eq 0 "$(run_reconcile)" "generic retry does not satisfy external_trigger_pending"
 COMMENTS=$(jq -c --argjson retry "$TB_RETRY" '.[0] += [$retry | .body += "\n<!-- aidevops:trigger-revisit decision=trigger_met -->"]' <<<"$TB_ETP")
 assert_eq 1 "$(run_reconcile)" "trusted trigger-met retry supersedes external trigger observation"
+# GH#40775: a closed referenced issue must not release a hold the circuit (the
+# authority terminal-blocker-trigger-revisit.sh restores from) still reports as
+# an active external_trigger_pending hold; run twice to prove no label churn.
+TEST_CIRCUIT_ETP=0
+_etp_saved_defs=$(declare -f terminal_blocker_observation_hold_active terminal_blocker_fetch_issue terminal_blocker_fetch_trusted_comments)
+terminal_blocker_observation_hold_active() {
+	[[ "$TEST_CIRCUIT_ETP" != 2 ]] || return 2
+	if [[ "$TEST_CIRCUIT_ETP" == 3 ]]; then
+		printf 'TERMINAL_BLOCKER_DATED_HOLD recheck_after_epoch=4102444800\n'
+		return 0
+	fi
+	[[ "$TEST_CIRCUIT_ETP" == 1 ]] || return 1
+	printf 'TERMINAL_BLOCKER_OBSERVATION_HOLD reason=external_trigger_pending task_revision=r1\n'
+	return 0
+}
+terminal_blocker_fetch_issue() {
+	printf '{"body":"x"}\n'
+	return 0
+}
+terminal_blocker_fetch_trusted_comments() {
+	if [[ "$TEST_CIRCUIT_ETP" == 3 ]]; then
+		jq -nc --arg f "$ETP_FP" '[{id:1,author_association:"OWNER",created_at:"2026-11-10T10:00:00Z",body:("<!-- aidevops:terminal-blocker-observation revision=aaaaaaaaaaaaaaaaaaaaaaaa blocker=" + $f + " -->")}]'
+		return 0
+	fi
+	printf '[]\n'
+	return 0
+}
+SEARCH_EXTRA_LABEL="needs-dependency" COMMENTS='[[]]' EVENTS=""
+for _etp_pass in 1 2; do
+	EDIT_COUNT=0 REREAD_LABELS="status:blocked,needs-dependency" TEST_CIRCUIT_ETP=1
+	assert_eq 0 "$(run_reconcile)" "active circuit external_trigger_pending hold is not released by a closed reference (pass $_etp_pass)"
+done
+EDIT_COUNT=0 REREAD_LABELS="status:blocked,needs-dependency" TEST_CIRCUIT_ETP=0
+assert_eq 1 "$(run_reconcile)" "inactive circuit hold still releases a closed reference"
+EDIT_COUNT=0 REREAD_LABELS="status:blocked,needs-dependency" TEST_CIRCUIT_ETP=2
+assert_eq 0 "$(run_reconcile)" "indeterminate circuit revision keeps the hold instead of releasing"
+EDIT_COUNT=0 REREAD_LABELS="status:blocked,needs-dependency" TEST_CIRCUIT_ETP=3
+assert_eq 0 "$(run_reconcile)" "dated external_trigger_pending hold is identified from the observation and keeps the hold"
+# Restore the production definitions replaced by the fixtures above.
+eval "$_etp_saved_defs"
+unset _etp_saved_defs
 SEARCH_EXTRA_LABEL="" COMMENTS='[[]]' EVENTS=""
 
 # t18662: a dependant still waiting on another open blocker must not stop the

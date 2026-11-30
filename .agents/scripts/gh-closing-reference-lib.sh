@@ -380,6 +380,54 @@ _gh_pr_body_undeclared_closing_ref() {
 	return 0
 }
 
+# GH#40752: a body that declares itself a checkpoint (partial work) must not
+# natively close its issue. Match only a line-start declaration, optionally
+# after a list marker, bold, or the generated "**Verification:** <level> —"
+# label: "(draft |partial )?checkpoint" then ":" or a spaced dash. Mid-sentence
+# mentions ("fix the draft checkpoint sweep", "checkpoint-continuation") do not
+# match. Fenced blocks and inline code spans are ignored.
+# Args: $1=body text. Output: matched declaration. Exit: 0 found, 1 none
+_gh_pr_body_declares_checkpoint() {
+	local body_text="$1"
+	local match=""
+	match=$(printf '%s\n' "$body_text" | awk '
+		{
+			line = $0
+			sub(/^ ? ? ?/, "", line)
+			marker = substr(line, 1, 1)
+			run = 0
+			if (marker == "`" || marker == "~") {
+				while (substr(line, run + 1, 1) == marker) run++
+			}
+			suffix = substr(line, run + 1)
+			if (run >= 3) {
+				if (!fenced && (marker != "`" || index(suffix, "`") == 0)) {
+					fenced = 1
+					fence_marker = marker
+					fence_length = run
+					next
+				}
+				if (fenced && marker == fence_marker && run >= fence_length && suffix ~ /^[ \t]*$/) {
+					fenced = 0
+					next
+				}
+			}
+			if (fenced) next
+			line = tolower($0)
+			gsub(/`[^`]*`/, "", line)
+			sub(/^[ \t]+/, "", line)
+			sub(/^([-*+]|[0-9]+[.)])[ \t]+/, "", line)
+			sub(/^\*\*verification:\*\*[ \t]+[a-z-]+[ \t]+(—|–|-)[ \t]+/, "", line)
+			if (match(line, /^(\*\*|__)?((draft|partial)[ \t]+)?checkpoint(\*\*|__)?[ \t]*(:|(—|–|-)([ \t]|$))/)) {
+				print substr(line, 1, RLENGTH)
+				exit
+			}
+		}')
+	[[ -n "$match" ]] || return 1
+	printf '%s\n' "$match"
+	return 0
+}
+
 _gh_validate_pr_closing_keywords() {
 	local arg="" pending="" body_text="" has_body=0 body_file="" has_body_file=0
 	for arg in "$@"; do

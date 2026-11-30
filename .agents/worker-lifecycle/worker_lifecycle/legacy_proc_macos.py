@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import subprocess  # nosec B404 # fixed native observation command, no shell
 
 from .protected_proc import ProcessCensusUnavailable
@@ -37,6 +38,32 @@ def _stderr_class(stderr: bytes) -> str:
                  if any(term in text for term in terms)), "other")
 
 
+_STAT_BLOCK = re.compile(
+    rb"lsof: WARNING: can't stat\(\) \S+ file system (/[^\n]*)\n"
+    rb"[ \t]*Output information may be incomplete\.\n"
+    rb'[ \t]*assuming "dev=([0-9a-fA-F]+)" from mount table\n')
+
+
+def _unrelated(path: Path, device: int, block: tuple[bytes, bytes]) -> bool:
+    mount = Path(os.fsdecode(block[0]))
+    return mount != path and mount not in path.parents and int(block[1], 16) != device
+
+
+def _only_unrelated_stat_warnings(path: Path, stderr: bytes) -> bool:
+    """True when stderr is only stat warnings for mounts unrelated to ``path``.
+
+    Unrelated: not an ancestor of the candidate and a different ``dev=``.
+    Anything else stays fail-closed (GH#40813).
+    """
+    try:
+        device = os.stat(path).st_dev
+    except OSError:
+        return False
+    blocks = _STAT_BLOCK.findall(stderr)
+    leftover = _STAT_BLOCK.sub(b"", stderr)
+    return bool(blocks) and not leftover.strip() and all(_unrelated(path, device, b) for b in blocks)
+
+
 def require_idle_macos(path: Path) -> None:
     """Inspect owned processes' cwd/open files using macOS's native lsof."""
     try:
@@ -50,8 +77,8 @@ def require_idle_macos(path: Path) -> None:
         raise _unavailable("lsof-exec", "oserror") from error
     if observed.returncode != 0:
         raise _unavailable("lsof-exit", "nonzero-exit", returncode=observed.returncode)
-    if observed.stderr:
-        # Any diagnostic may mean an incomplete census; keep failing closed.
+    if observed.stderr and not _only_unrelated_stat_warnings(path, observed.stderr):
+        # Any other diagnostic may mean an incomplete census; keep failing closed.
         raise _unavailable("lsof-stderr", _stderr_class(observed.stderr))
     # NUL-delimited names preserve spaces and newlines. lsof adds a newline
     # between process/file records, not inside their fields.

@@ -20,7 +20,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 # shellcheck source=shared-constants.sh
-source "${SCRIPT_DIR}/shared-constants.sh" 2>/dev/null || {
+source "${SCRIPT_DIR}/shared-constants.sh" || {
 	# Minimal fallback if shared-constants.sh not available
 	print_info() { echo "[INFO] $*"; }
 	print_success() { echo "[SUCCESS] $*"; }

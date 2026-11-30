@@ -329,6 +329,10 @@ _pulse_check_idle_backoff_gate() {
 	elif declare -F _gh_secondary_read_ramp_phase >/dev/null 2>&1 && [[ -n "$(_gh_secondary_read_ramp_phase 2>/dev/null || true)" ]]; then
 		printf '[pulse-wrapper] Idle backoff: skipping availability probe during GitHub recovery ramp (GH#31662)\n' \
 			>>"${WRAPPER_LOGFILE:-/dev/null}"
+	elif declare -F _pulse_keyring_gate >/dev/null 2>&1 && ! _pulse_keyring_gate; then
+		# GH#40782: the probe's gh call would open a Secret Service unlock prompt.
+		printf '[pulse-wrapper] Idle backoff: skipping availability probe while the credential store is locked (GH#40782)\n' \
+			>>"${WRAPPER_LOGFILE:-/dev/null}"
 	elif _pulse_available_auto_dispatch_work_exists; then
 		AIDEVOPS_PULSE_IDLE_AVAILABLE_WORK=1 "$_ib_helper" should-skip "$_ib_last" >/dev/null 2>&1 || true
 		return 0

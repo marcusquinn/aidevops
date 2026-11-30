@@ -12,7 +12,7 @@ BROKER_HEALTH_HELPER_DIR="${BROKER_HEALTH_HELPER_DIR:-$(cd "$(dirname "${BASH_SO
 # shellcheck source=./shared-constants.sh
 # shellcheck disable=SC1091
 if [[ -r "${BROKER_HEALTH_HELPER_DIR}/shared-constants.sh" ]]; then
-	source "${BROKER_HEALTH_HELPER_DIR}/shared-constants.sh" 2>/dev/null || true
+	source "${BROKER_HEALTH_HELPER_DIR}/shared-constants.sh" || true
 fi
 
 BROKER_HEALTH_REPO="${BROKER_HEALTH_REPO:-}"

@@ -1200,6 +1200,15 @@ test_services_sync_scoped_trust() {
 	local p="services-sync:"
 	_run_services_sync_case "$p json-only diff passes" pass "$ok_title" "$ok_labels" Bot "$ok_body" "$json_file"
 	_run_services_sync_case "$p index.html + json diff passes" pass "$ok_title" "$ok_labels" Bot "$ok_body" "$both_files"
+	local design_ok='{"filename":"DESIGN.md","status":"modified","additions":1,"deletions":1,"patch":"@@ -1 +1 @@\n-across 150+ services\n+across 160+ services"}'
+	local design_bad='{"filename":"DESIGN.md","status":"modified","additions":1,"deletions":1,"patch":"@@ -1 +1 @@\n-across 150+ services\n+across 160+ tools"}'
+	local design_literal='{"filename":"DESIGN.md","status":"modified","additions":1,"deletions":1,"patch":"@@ -1 +1 @@\n-across 150+ services\n+across N+ services"}'
+	local design_nopatch='{"filename":"DESIGN.md","status":"modified","additions":1,"deletions":1}'
+	local three_base='{"filename":"data/services-sync.json","status":"modified"},{"filename":"index.html","status":"modified"}'
+	_run_services_sync_case "$p count-only DESIGN.md edit passes" pass "$ok_title" "$ok_labels" Bot "$ok_body" "[${three_base},${design_ok}]"
+	_run_services_sync_case "$p non-count DESIGN.md edit blocked" block "$ok_title" "$ok_labels" Bot "$ok_body" "[${three_base},${design_bad}]"
+	_run_services_sync_case "$p literal N+ placeholder DESIGN.md edit blocked" block "$ok_title" "$ok_labels" Bot "$ok_body" "[${three_base},${design_literal}]"
+	_run_services_sync_case "$p DESIGN.md without patch blocked" block "$ok_title" "$ok_labels" Bot "$ok_body" "[${three_base},${design_nopatch}]"
 	_run_services_sync_case "$p newline-containing filename blocked" block "$ok_title" "$ok_labels" Bot "$ok_body" \
 		'[{"filename":"index.html\ndata/services-sync.json","status":"modified"}]'
 	_run_services_sync_case "$p third file blocked" block "$ok_title" "$ok_labels" Bot "$ok_body" \

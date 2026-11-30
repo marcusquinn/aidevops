@@ -148,6 +148,62 @@ test_sync_preserves_core_layout() {
 	return 0
 }
 
+test_bundle_rotation() {
+	local old_bundle="$TEST_HOME/.aidevops/runtime-bundles/old/agents"
+	local new_bundle="$TEST_HOME/.aidevops/runtime-bundles/new/agents"
+	local stable_root="$TEST_HOME/.aidevops/agents"
+	local command_link="$TEST_HOME/.config/opencode/command/client-report.md"
+	local output=""
+	local status=0
+	mkdir -p "${old_bundle%/agents}" "$new_bundle/configs"
+	mv "$stable_root" "$old_bundle"
+	ln -s "$old_bundle" "$stable_root"
+
+	# A managed runtime pin must not select the deploy-overwritten registry.
+	# First migrate the legacy registration, then exercise add on the same root.
+	output=$(env -u AIDEVOPS_AGENT_SOURCES_CONFIG HOME="$TEST_HOME" AIDEVOPS_AGENTS_DIR="$old_bundle" \
+		bash "$stable_root/scripts/agent-sources-helper.sh" add "$TEST_HOME/private-core" 2>&1) || status=$?
+	if [[ "$status" -eq 0 && -f "$TEST_HOME/.config/aidevops/agent-sources.json" ]]; then
+		print_result "bundle pin uses persistent registry" 0
+	else
+		print_result "bundle pin uses persistent registry" 1 "$output"
+	fi
+	# Simulate setup preserving custom/ while replacing framework configs.
+	cp -R "$old_bundle/scripts" "$new_bundle/scripts"
+	cp -R "$old_bundle/custom" "$new_bundle/custom"
+	printf '{"sources":[]}\n' >"$new_bundle/configs/agent-sources.json"
+	status=0
+	output=$(env -u AIDEVOPS_AGENT_SOURCES_CONFIG HOME="$TEST_HOME" AIDEVOPS_AGENTS_DIR="$old_bundle" \
+		bash "$stable_root/scripts/agent-sources-helper.sh" sync 2>&1) || status=$?
+	if [[ "$status" -eq 0 && "$(readlink "$command_link")" == "$stable_root/custom/private-core/scripts/commands/client-report.md" ]]; then
+		print_result "pinned sync creates stable command link" 0
+	else
+		print_result "pinned sync creates stable command link" 1 "$output"
+	fi
+	rm "$stable_root"
+	ln -s "$new_bundle" "$stable_root"
+	rm -rf "${old_bundle%/agents}"
+	assert_path "command survives rotation and old bundle pruning" "$command_link"
+	status=0
+	output=$(env -u AIDEVOPS_AGENT_SOURCES_CONFIG HOME="$TEST_HOME" AIDEVOPS_AGENTS_DIR="$new_bundle" \
+		bash "$stable_root/scripts/agent-sources-helper.sh" list 2>&1) || status=$?
+	if [[ "$status" -eq 0 && "$output" == *private-core* ]]; then
+		print_result "source registration survives bundle replacement" 0
+	else
+		print_result "source registration survives bundle replacement" 1 "$output"
+	fi
+	printf '\nUpdated source content\n' >>"$TEST_HOME/private-core/.agents/scripts/commands/client-report.md"
+	status=0
+	output=$(env -u AIDEVOPS_AGENT_SOURCES_CONFIG HOME="$TEST_HOME" AIDEVOPS_AGENTS_DIR="$new_bundle" \
+		bash "$stable_root/scripts/agent-sources-helper.sh" sync 2>&1) || status=$?
+	if [[ "$status" -eq 0 ]] && cmp -s "$command_link" "$TEST_HOME/private-core/.agents/scripts/commands/client-report.md"; then
+		print_result "sync deploys updated source after rotation" 0
+	else
+		print_result "sync deploys updated source after rotation" 1 "$output"
+	fi
+	return 0
+}
+
 test_index_discovers_core_layout() {
 	local output=""
 	local status=0
@@ -172,6 +228,7 @@ main() {
 	setup
 	test_sync_preserves_core_layout
 	test_index_discovers_core_layout
+	test_bundle_rotation
 
 	echo ""
 	echo "Tests run: $TESTS_RUN"

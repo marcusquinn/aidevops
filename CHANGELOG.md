@@ -10,6 +10,112 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.302] - 2026-11-30
+
+### Changed
+
+- Maintenance: park GH#40782 Linux keyring runtime probe under todo/research (GH#40806) (#40833)
+- Refactor: use the auto-update scheduler module (#40832)
+- Documentation: hostinger origin TLS before cutover, port-80 marker proof, WP-CLI limits (#40823)
+
+### Fixed
+
+- non-issue session signing failure is audit-only (#40811)
+- read keyring Locked via Properties.GetAll to avoid gnome-keyring abort (GH#40814) (#40821)
+
+## [3.39.301] - 2026-11-30
+
+### Added
+
+- add aidevops runtime-bundle prune and stale staging cleanup (#40826)
+- add Apple Mail thread export to email-export-helper (GH#40803) (#40804)
+
+### Fixed
+
+- planning guard refusal caused by /dev/stderr redirect failure on socket stderr (#40828)
+- refresh loaded auto-update LaunchAgent PATH and resolve keg-only node (GH#40815) (#40827)
+- tolerate unrelated lsof stat warnings in macOS retirement census (GH#40813) (#40822)
+- drop aggregator jobs failing only because upstream failed (GH#40812) (#40824)
+- align shell suites with claim-task-id module split and uutils mkdir (#40819)
+
+## [3.39.300] - 2026-11-30
+
+### Changed
+
+- Maintenance: mark t19441 complete (pr:#40793 completed:2026-11-30) (#40800)
+
+### Fixed
+
+- memoize CI-routed terminal-red PRs while the exact-head repair is live (#40802)
+
+## [3.39.299] - 2026-11-30
+
+### Changed
+
+- Maintenance: sync GitHub issue refs to TODO.md (#40798)
+- Maintenance: sync GitHub issue refs to TODO.md (#40795)
+- Maintenance: fix dns-helper Cloudflare delete selecting the wrong same-name record (#40785)
+- Refactor: split claim-task-id.sh and counter into \<=1200-line modules (#40781)
+
+### Fixed
+
+- stop scripts silencing their own stderr after the Bash 3.2 re-exec (#40793)
+- report todo_commit_push failure reasons when no log file is set (#40796)
+- parse bare NAME=value credential lines without losing BASH_REMATCH (#40790)
+- read OpenCode 2 session_v2/session_message tables (#40786)
+- defer external_trigger_pending release to the circuit hold authority (#40779)
+
+## [3.39.298] - 2026-11-29
+
+### Fixed
+
+- restore pulse watchdog and stats-wrapper when the pulse resumes (#40772)
+- tolerate killpg EPERM, report auth_unavailable, classify tool errors (GH#40664) (#40665)
+- let conflict route proceed on runtime-pending-only worker holds (GH#40768) (#40770)
+- skip or fall back when canary rejects model_unavailable instead of claiming (GH#40765) (#40766)
+- release worker claim when own partial PR merges without CLAIM_RELEASED (GH#40762) (#40763)
+- rescale legacy repository overrides against current tier defaults (GH#40761) (#40764)
+- cross-check empty merged-PR lookup before t2008 stale escalation (#40760)
+- log dependency_blocked signal in blocker re-arm (GH#40757) (#40758)
+
+## [3.39.297] - 2026-11-29
+
+### Fixed
+
+- escape Markdown emphasis in generated CHANGELOG bullets (#40753)
+- silence jq ambiguous check error in stale-pending probe (#40749)
+
+## [3.39.296] - 2026-11-29
+
+### Added
+
+- system-wide resource hotspot report with session mapping (t19438) (#40709)
+
+### Changed
+
+- Tests: name the failing default-budget assertion in terminal-blocker tests (#40746)
+- Performance: memoize consolidation-child dispatch deferrals and interactive-owned merge deferrals (#40743)
+- Maintenance: mark t19438 complete (pr:#40709 completed:2026-11-29) (#40712)
+- Maintenance: sync GitHub issue refs to TODO.md (#40708)
+- Maintenance: mark t19439 complete (pr:#40705 completed:2026-11-29) (#40707)
+
+### Fixed
+
+- boost CI and conflict repair candidates in dispatch ranking (#40742)
+- pair scan-pr preview entries with their thread IDs (#40741)
+- hold zero-job startup_failure behind settle window in failure miner (GH#40695) (#40738)
+- bound attention-only worker draft holds with terminal action (GH#40725) (#40740)
+- accept colon and hyphen Verification separators (#40739)
+- copy full-loop-helper-subject.sh into index test fixtures (GH#40733) (#40735)
+- label star-history refresh PR origin to pass worker identity gate (#40732)
+- accept viewerPermission when REST permissions all false (GH#40729) (#40730)
+- allow count-only DESIGN.md edits in services-sync trust (GH#40723) (#40724)
+- treat bash /dev/* and /proc/* permission captures as owned recovery (#40721)
+- bound stale lease-lock reclaim failures (#40715)
+- treat session_cap_split continuations as dispatchable specs in the consolidated gate (#40714)
+- skip unchanged agents snapshots, exclude new ones from backup (t19439) (#40705)
+- rank Backblaze upload churn and stop trusting Apple-exclusion inheritance (t19437) (#40702)
+
 ## [3.39.295] - 2026-11-29
 
 ### Fixed

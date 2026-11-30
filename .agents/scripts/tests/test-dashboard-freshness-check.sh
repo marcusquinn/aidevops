@@ -34,6 +34,10 @@
 #  14. a closed incident with the same last_refresh is reopened, not duplicated.
 #  15. source regression: recovered stale and missing-marker alert paths share
 #      the parameterized close helper and accept a pre-fetched open issue list.
+#  16. a missing-marker body files an alert with the MISSING title.
+#  17. GH#40744: no local stats scheduler artifact → the alert names the
+#      missing scheduler instead of the rc=124 heuristic.
+#  18. GH#40744: a stats systemd timer present → the rc=124 cause is kept.
 #
 # The scanner is expected to use `command -v gh` + `gh auth status` guards
 # and to fail-open on every error path; the test sets up a self-contained
@@ -687,6 +691,36 @@ else
 	fail "missing-marker alert" \
 		"created=$created_count; calls:\n$(cat "$calls_file")"
 fi
+
+# ---------------------------------------------------------------------------
+# Test 17-18 (GH#40744): a missing stats scheduler outranks the rc=124 cause
+# ---------------------------------------------------------------------------
+echo "Testing: stale alert likely-cause selection"
+STATS_LOG_FIXTURE="${HOME_ISO}/.aidevops/logs/stats.log"
+printf '%s\n' "[stats] Health issue update stopped for test/repo (rc=124 stage=prefetch elapsed=30s timeout=120s)" >"$STATS_LOG_FIXTURE"
+STATS_TIMER_FIXTURE="${HOME_ISO}/.config/systemd/user/aidevops-stats-wrapper.timer"
+NO_CRON_ENV="crontab() { return 1; }; export -f crontab"
+
+run_scan_with_stubs "$STALE_BODY" 0 "$NO_CRON_ENV" >/dev/null
+alert_body="${TMP}/alert-body.md"
+if grep -q 'stats-wrapper scheduler not installed on this runner' "$alert_body" \
+	&& grep -q 'aidevops setup --scope pulse' "$alert_body" \
+	&& ! grep -q 'shared aggregate health deadline' "$alert_body"; then
+	pass "no stats scheduler artifact → names missing scheduler, skips rc=124 cause"
+else
+	fail "missing stats scheduler cause" "body:\n$(cat "$alert_body")"
+fi
+
+mkdir -p "$(dirname "$STATS_TIMER_FIXTURE")"
+: >"$STATS_TIMER_FIXTURE"
+run_scan_with_stubs "$STALE_BODY" 0 "$NO_CRON_ENV" >/dev/null
+if grep -q 'shared aggregate health deadline' "$alert_body" \
+	&& ! grep -q 'stats-wrapper scheduler not installed' "$alert_body"; then
+	pass "stats systemd timer present → keeps rc=124 aggregate-deadline cause"
+else
+	fail "installed stats scheduler cause" "body:\n$(cat "$alert_body")"
+fi
+rm -f "$STATS_TIMER_FIXTURE" "$STATS_LOG_FIXTURE"
 
 # ---------------------------------------------------------------------------
 # Summary

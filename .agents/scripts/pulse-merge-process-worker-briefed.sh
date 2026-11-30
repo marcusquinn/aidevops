@@ -300,15 +300,18 @@ _pm_starter_sync_issue_scope_has() {
 
 #######################################
 # Check whether a linked issue is a scheduled site services-sync brief and the
-# PR stays inside that brief's two-file scope (GH#40239).
+# PR stays inside that brief's three-file scope (GH#40239, GH#40723).
 #
 #aidevops:trust-boundary — the site repository's services-sync workflow files
 # one issue per upstream change as github-actions[bot] (author_association
 # CONTRIBUTOR), titled exactly "Sync site services list with upstream aidevops
 # (<7-hex sha>)", labelled origin:worker, with the generator marker in the
-# body. Trust is bound to that exact issue shape AND the PR diff: 1-2 changed
-# files, each exactly index.html or data/services-sync.json, no renames, every
-# filename a string. API errors, a non-array file list, a body that is not a
+# body. Trust is bound to that exact issue shape AND the PR diff: 1-3 changed
+# files, each exactly index.html, data/services-sync.json or DESIGN.md, no
+# renames, every filename a string. DESIGN.md is accepted only as a count-only
+# edit (status modified, additions == deletions <= 2, every removed line paired
+# with an added line identical after normalising NN+ count tokens; a missing or
+# truncated patch fails closed). API errors, a non-array file list, a body that is not a
 # string or a truncated list fail closed. This is deliberately NOT a general
 # github-actions[bot] exception. All other merge gates (checks, reviews,
 # review-bot, NMR) still apply. Pulse and full-loop share this predicate through
@@ -335,6 +338,7 @@ _is_trusted_services_sync_issue_pr() {
 	local head_after=""
 	local base_sha=""
 	local comparison=""
+	local design_file="DESIGN.md"
 
 	[[ "$pr_number" =~ ^[0-9]+$ && -n "$repo_slug" && -n "$issue_api" ]] || return 1
 	pr_api=$(printf 'repos/%s/pulls/%s' "$repo_slug" "$pr_number") || return 1
@@ -361,7 +365,7 @@ _is_trusted_services_sync_issue_pr() {
 	[[ "$base_sha" =~ ^[0-9a-f]{40}$ ]] || return 1
 	# The PR files endpoint is mutable, even between matching head reads
 	# (A -> B -> A). Compare immutable SHAs so scope always describes the pin.
-	# GitHub returns at most 300 comparison files; our 1-2 bound rejects that
+	# GitHub returns at most 300 comparison files; our 1-3 bound rejects that
 	# truncation limit, and the first page includes the full bounded file list.
 	files_api="repos/${repo_slug}/compare/${base_sha}...${expected_head}?per_page=1"
 	comparison=$(gh api "$files_api" 2>/dev/null) || return 1
@@ -371,14 +375,26 @@ _is_trusted_services_sync_issue_pr() {
 	# `arrays` emits nothing for non-array payloads, so the integer check fails closed.
 	file_count=$(printf '%s' "$files_json" | jq -r 'arrays | length' 2>/dev/null) || return 1
 	[[ "$file_count" =~ ^[0-9]+$ ]] || return 1
-	[[ "$file_count" -ge 1 && "$file_count" -le 2 ]] || return 1
+	[[ "$file_count" -ge 1 && "$file_count" -le 3 ]] || return 1
 	# Validate complete JSON strings before raw output can split embedded newlines.
-	jq -e --arg renamed renamed 'all(.[]; .status != $renamed and
-		(.filename == "index.html" or .filename == "data/services-sync.json"))' <<<"$files_json" >/dev/null 2>&1 || return 1
+	jq -e --arg renamed renamed --arg design "$design_file" 'all(.[]; .status != $renamed and
+		(.filename == "index.html" or .filename == "data/services-sync.json" or .filename == $design))' <<<"$files_json" >/dev/null 2>&1 || return 1
+	# DESIGN.md may only change an integration-count token (e.g. 150+ -> 160+).
+	jq -e --arg design "$design_file" 'all(.[] | select(.filename == $design);
+		.status == "modified" and ([.patch | strings] | length == 1) and
+		.additions == .deletions and .additions >= 1 and .additions <= 2 and
+		("\u0001" as $ph | (.patch | contains($ph) | not) and
+		((.patch | split("\n")) as $l |
+		 ($l | map(select(startswith("-")) | .[1:] | gsub("[0-9]{2,4}\\+"; $ph))) as $rm |
+		 ($l | map(select(startswith("+")) | .[1:] | gsub("[0-9]{2,4}\\+"; $ph))) as $ad |
+		 ($rm | length) == .additions and $rm == $ad)))' <<<"$files_json" >/dev/null 2>&1 || {
+		echo "[pulse-merge] worker-briefed auto-merge: PR #${pr_number} in ${repo_slug} — services-sync PR changes DESIGN.md beyond a count-only edit (GH#40723)" >>"$LOGFILE"
+		return 1
+	}
 
 	while IFS= read -r path; do
 		case "$path" in
-		"index.html" | "data/services-sync.json") ;;
+		"index.html" | "data/services-sync.json" | "$design_file") ;;
 		*)
 			echo "[pulse-merge] worker-briefed auto-merge: PR #${pr_number} in ${repo_slug} — services-sync PR changes out-of-scope file ${path} (GH#40239)" >>"$LOGFILE"
 			return 1

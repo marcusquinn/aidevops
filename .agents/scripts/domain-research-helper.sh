@@ -10,7 +10,7 @@ set -euo pipefail
 
 # Source shared constants if available
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit
-source "$SCRIPT_DIR/shared-constants.sh" 2>/dev/null || true
+source "$SCRIPT_DIR/shared-constants.sh" || true
 
 # THC API Configuration
 readonly THC_API_BASE="https://ip.thc.org"

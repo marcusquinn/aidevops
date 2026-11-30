@@ -209,8 +209,8 @@ run_cmd_with_timeout() {
 # invalid clocks/configuration fail open so standalone routines retain their
 # existing timeout behaviour. Pass 0 for admission checks that own a reserve.
 #
-# t19364: under PULSE_DISPATCH_LOCK_SPLIT=1 a worker-exit refill-only run holds
-# the dispatch lock (not the instance lock) for its whole drain, and the
+# t19364: a worker-exit refill-only run holds the dispatch lock (not the
+# instance lock) for its whole drain, and the
 # cycle's dispatch stages skip while it does. A fixed clock there ended most
 # rounds at the candidate admission reserve with slots free, then paid a fresh
 # census next pass. Its lease is that lock with a fresh heartbeat: candidate

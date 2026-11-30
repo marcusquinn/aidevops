@@ -628,9 +628,17 @@ commit_planning_files() {
 	local default_branch=""
 	default_branch=$(_todo_default_branch "$repo_root")
 	if _todo_branch_requires_planning_pr "$repo_root" "$default_branch"; then
-		todo_commit_push "$repo_root" "$commit_msg" "TODO.md todo/"
-		local publication_rc=$?
-		if [[ "$publication_rc" -eq 0 && "${TODO_COMMIT_PUSH_RESULT:-}" == "direct" ]]; then
+		# Capture rc explicitly: under set -e a bare failing call would exit
+		# here before the failure is reported (GH#40791).
+		local publication_rc=0
+		# Pin the PR decision for this call so the inner publisher cannot
+		# re-query protection, get a different answer, and push directly.
+		AIDEVOPS_PLANNING_FORCE_PR_FALLBACK=1 todo_commit_push "$repo_root" "$commit_msg" "TODO.md todo/" || publication_rc=$?
+		if [[ "$publication_rc" -ne 0 ]]; then
+			log_error "Planning publication failed (rc=${publication_rc}); the [todo_commit_push] lines above give the reason"
+			return "$publication_rc"
+		fi
+		if [[ "${TODO_COMMIT_PUSH_RESULT:-}" == "direct" ]]; then
 			# GH#33707: never report direct unless the remote default branch has the commit.
 			git -C "$repo_root" fetch origin "$default_branch" >/dev/null 2>&1 || true
 			if ! git -C "$repo_root" merge-base --is-ancestor HEAD "origin/${default_branch}" 2>/dev/null; then
@@ -638,9 +646,8 @@ commit_planning_files() {
 				return 1
 			fi
 		fi
-		[[ "$publication_rc" -eq 0 ]] &&
-			printf 'AIDEVOPS_PLANNING_COMMIT_RESULT=%s\n' "${TODO_COMMIT_PUSH_RESULT:-unknown}"
-		return "$publication_rc"
+		printf 'AIDEVOPS_PLANNING_COMMIT_RESULT=%s\n' "${TODO_COMMIT_PUSH_RESULT:-unknown}"
+		return 0
 	fi
 	local changed_paths=""
 	changed_paths=$(_planning_publish_changed_paths "$repo_root")

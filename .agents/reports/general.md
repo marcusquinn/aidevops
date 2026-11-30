@@ -92,6 +92,8 @@ custom agent/routine can collect, monitor, and act on the recommendations.
 ## Quality Gate
 
 - Every material claim has an inline citation or an explicit `unsupported` note.
+- Prose for client or external readers gets the `content/humanise.md` pass with
+  its "Professional documents" adjustments.
 - Recommendations are decision-ready: owner, priority, rationale, verification.
 - Markdown remains canonical; derived exports are not hand-edited.
 - Public output replaces private paths, private repo names, and local machine

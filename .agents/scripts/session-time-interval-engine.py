@@ -13,9 +13,23 @@ from pathlib import Path
 
 from session_time_aggregate import aggregate
 from session_time_common import DAY_MS, WINDOWS, completed_day_window
-from session_time_db import db_paths
+from session_time_db import READ_ERROR, UNSUPPORTED_SCHEMA, db_paths
 from session_time_db_roots import query_observability_roots, query_session_db_roots
 from session_time_incremental import collect_incremental
+
+STATUS_UNAVAILABLE = "unavailable"
+
+
+def session_failure(failures, any_read):
+    """Failure that must not publish as ok, or None (GH#40778).
+
+    An unsupported schema never fixes itself, so it always surfaces. A read
+    error surfaces only when no session source was readable: otherwise the
+    observability rows alone would publish every session as a worker.
+    """
+    if UNSUPPORTED_SCHEMA in failures:
+        return UNSUPPORTED_SCHEMA
+    return READ_ERROR if failures and not any_read else None
 
 
 def parser():
@@ -33,18 +47,22 @@ def parser():
 def collect_sessions(home, explicit, roots, since):
     sessions = {root: [] for root in roots}
     seen = {root: set() for root in roots}
-    source_ok = {root: False for root in roots}
     skipped_rows = {root: 0 for root in roots}
+    # One reason per source; None marks a source that was read.
+    failures = set()
     for db_path in db_paths(home, explicit):
-        queried, ok, skipped = query_session_db_roots(db_path, roots, since)
+        queried, failure, skipped = query_session_db_roots(db_path, roots, since)
+        failures.add(failure)
         for root in roots:
             skipped_rows[root] += skipped[root]
-            source_ok[root] = source_ok[root] or ok
             for row in queried[root]:
                 if row["session_id"] not in seen[root]:
                     sessions[root].append(row)
                     seen[root].add(row["session_id"])
-    return sessions, source_ok, skipped_rows
+    any_read = None in failures
+    failures.discard(None)
+    source_ok = {root: any_read for root in roots}
+    return sessions, source_ok, skipped_rows, session_failure(failures, any_read)
 
 
 def collect_population(args, roots, since):
@@ -53,12 +71,12 @@ def collect_population(args, roots, since):
     state_file = os.environ.get("AIDEVOPS_SESSION_TIME_STATE_FILE", "")
     if state_file and args.period == "profile" and roots == [""]:
         return collect_incremental(home, args.db_path, state_file, since, args.now_ms)
-    sessions, session_ok, skipped = collect_sessions(home, args.db_path, roots, since)
+    sessions, session_ok, skipped, failure = collect_sessions(home, args.db_path, roots, since)
     obs_rows, obs_ok, obs_skipped = query_observability_roots(home, roots, since, args.now_ms)
     return {
         "sessions": sessions, "session_ok": session_ok, "skipped": skipped,
         "obs_rows": obs_rows, "obs_ok": obs_ok, "obs_skipped": obs_skipped,
-        "complete": True,
+        "complete": True, "session_failure": failure,
     }
 
 
@@ -85,7 +103,13 @@ def aggregate_periods(periods, context, completed_days=False):
         result[period]["period_start_ms"] = since
         result[period]["period_end_ms"] = end
         result[period]["period_semantics"] = semantics
-        if not context.get("complete", True):
+        if context.get("session_failure"):
+            # A session source could not be read (GH#40778): a partial
+            # population must not publish as ok, and a schema the collector
+            # cannot read must not freeze previously published data.
+            result[period]["status"] = STATUS_UNAVAILABLE
+            result[period]["reason"] = context["session_failure"]
+        elif not context.get("complete", True):
             # Partial first build: callers keep previously published data.
             result[period]["status"] = "incomplete"
     return result
@@ -137,6 +161,7 @@ def main():
             "source_ok": population["session_ok"][root] or population["obs_ok"],
             "skipped": population["skipped"][root] + population["obs_skipped"][root],
             "complete": population["complete"],
+            "session_failure": population.get("session_failure"),
         }
         result = aggregate_periods(periods, context, args.period == "profile")
         payloads[root] = result if len(periods) > 1 else result[periods[0]]

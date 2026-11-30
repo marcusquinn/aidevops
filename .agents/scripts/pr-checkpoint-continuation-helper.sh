@@ -1196,6 +1196,85 @@ _pcc_completed_release_evidence() {
 	return $?
 }
 
+#######################################
+# GH#40725: bounded exit for an attention-only draft. Blocked and non-stall
+# releases (for example permission_required) only ever got an attention record,
+# and pr-checkpoint-terminal-action.sh was reachable solely from dispatch-stalled,
+# so the draft held its issue forever. After the terminal window measured from
+# the newest attention record for this release (or the release itself), take
+# the existing guarded terminal action (land if landable, else close keeping
+# the branch). Every eligibility gate lives in _pcc_terminal_checkpoint_action.
+# Args: $1=repo, $2=issue, $3=PR, $4=head, $5=release id, $6=comments JSON,
+#       $7=dedup key, $8=trusted logins JSON
+# Output: STALLED_CHECKPOINT_TERMINAL_* line when the action ran
+# Returns: 0 action taken or already recorded, 1 not due, deferred or skipped
+#######################################
+_pcc_attention_terminal_action() {
+	local repo="$1" issue="$2" pr="$3" head="$4" release_id="$5" comments="$6" key="$7"
+	local trusted_logins="${8:-[]}" epochs="" attention_epoch="" release_epoch=""
+	[[ "$release_id" =~ ^[1-9][0-9]*$ ]] || return 1
+	epochs=$(jq -r --arg key "${key} release=${release_id}" --argjson rid "$release_id" \
+		--argjson trusted_logins "$trusted_logins" "${_PCC_JQ_RELEASE_DEFS}"'
+		[flatten[] | select(trusted_event)] as $c
+		| ([$c[] | select(.id == $rid) | .created_at | epoch] | first // 0) as $rel
+		| ([$c[] | select((.body // "") | contains($key)) | .created_at | epoch] | max // 0) as $att
+		| [($att | tostring), ($rel | tostring)] | @tsv
+	' <<<"$comments" 2>/dev/null) || return 1
+	IFS=$'\t' read -r attention_epoch release_epoch <<<"$epochs"
+	_pcc_terminal_action_due "${attention_epoch:-0}" "${release_epoch:-0}" || return 1
+	_pcc_terminal_checkpoint_action "$repo" "$issue" "$pr" "$head" "$release_id" attention_only || return 1
+	return 0
+}
+
+#######################################
+# GH#40725: terminal action for a blocked draft whose approval route is dead
+# (no attempt to bind, or the approval template refuses). Capability releases
+# and working approval templates keep their existing routes.
+# Args: repo, issue, PR, head, release id, attempt (may be empty), comments
+#       JSON, dedup key, trusted logins JSON
+# Returns: 0 terminal action taken or recorded, 1 otherwise
+#######################################
+_pcc_blocked_dead_route_terminal() {
+	local repo="$1" issue="$2" pr="$3" head="$4" release_id="$5" attempt="$6"
+	local comments="$7" key="$8" trusted_logins="$9"
+	local refusal="" token="none" detail=""
+	_pcc_is_capability_release "$comments" "$release_id" && return 1
+	if [[ -n "$attempt" ]]; then
+		refusal=$(_pcc_refusal_token "$repo" "$pr" "$issue" "$release_id" "$attempt") || refusal=""
+		IFS=$'\t' read -r token detail <<<"$refusal"
+		[[ "$token" =~ ^[a-z][a-z0-9_]*$ && "$token" != none ]] || return 1
+	fi
+	_pcc_attention_terminal_action "$repo" "$issue" "$pr" "$head" "$release_id" \
+		"$comments" "$key" "$trusted_logins" || return 1
+	return 0
+}
+
+#######################################
+# Already-attended blocked draft: each cycle re-checks the template (a changed
+# refusal reason gets one new record; unpaired releases never had a template),
+# then GH#40725 bounds a dead approval route with the terminal action.
+# Args: repo, issue, PR, head, release id, attempt (may be empty), comments
+#       JSON, dedup key, trusted logins JSON
+# Returns: 0 handled, 1 on post failure
+#######################################
+_pcc_blocked_posted_attention() {
+	local repo="$1" issue="$2" pr="$3" head="$4" release_id="$5" attempt="$6"
+	local comments="$7" key="$8" trusted_logins="$9" recheck_out=""
+	if [[ -n "$attempt" ]]; then
+		recheck_out=$(_pcc_refusal_recheck "$repo" "$issue" "$pr" "$head" "$release_id" "$attempt" \
+			"$key" "$comments" "$trusted_logins") || return 1
+		if [[ -n "$recheck_out" ]]; then
+			printf '%s\n' "$recheck_out"
+			return 0
+		fi
+	fi
+	_pcc_blocked_dead_route_terminal "$repo" "$issue" "$pr" "$head" "$release_id" \
+		"$attempt" "$comments" "$key" "$trusted_logins" && return 0
+	printf 'BLOCKED_CHECKPOINT_ATTENTION_EXISTS: PR #%s in %s head=%s release=%s issue=#%s\n' \
+		"$pr" "$repo" "$head" "$release_id" "$issue"
+	return 0
+}
+
 # A conservative attention outcome: neither unique remaining work nor a landed
 # replacement can be inferred from an exit reason. Do not grant continuation or
 # discard a checkpoint on that evidence alone. Reuse Pulse's existing entrypoint.
@@ -1206,6 +1285,9 @@ _pcc_completed_attention() {
 	evidence=$(_pcc_completed_release_evidence "$comments" "$key" "$trusted_logins") || return 1
 	IFS=$'\t' read -r release_id reason posted <<<"$evidence"
 	if [[ "$posted" == true ]]; then
+		# GH#40725: no approval or continuation path exists for this reason.
+		_pcc_attention_terminal_action "$repo" "$issue" "$pr" "$head" "$release_id" \
+			"$comments" "$key" "$trusted_logins" && return 0
 		printf 'BLOCKED_CHECKPOINT_ATTENTION_EXISTS: PR #%s in %s head=%s release=%s issue=#%s\n' \
 			"$pr" "$repo" "$head" "$release_id" "$issue"
 		return 0
@@ -1342,7 +1424,7 @@ _pcc_blocked_attention() {
 	local pr_json="" head="" runner="" comments="" evidence="" key=""
 	local trusted_logins=""
 	local release_id="" attempt="" posted="" attempt_arg="" body="" successor="" approval_step=""
-	local recheck_out="" refusal="" refusal_token="none" refusal_detail=""
+	local refusal="" refusal_token="none" refusal_detail=""
 	[[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && "$issue" =~ ^[1-9][0-9]*$ &&
 		"$pr" =~ ^[1-9][0-9]*$ ]] || return 2
 	pr_json=$(gh pr view "$pr" --repo "$repo" --json state,isDraft,headRefOid,author) || return 1
@@ -1370,19 +1452,9 @@ _pcc_blocked_attention() {
 		return 0
 	fi
 	if [[ "$posted" == "true" ]]; then
-		# Each cycle re-checks the template: a changed refusal reason gets one
-		# new record. Unpaired releases never had a template to refuse.
-		if [[ -n "$attempt" ]]; then
-			recheck_out=$(_pcc_refusal_recheck "$repo" "$issue" "$pr" "$head" "$release_id" "$attempt" \
-				"$key" "$comments" "$trusted_logins") || return 1
-			if [[ -n "$recheck_out" ]]; then
-				printf '%s\n' "$recheck_out"
-				return 0
-			fi
-		fi
-		printf 'BLOCKED_CHECKPOINT_ATTENTION_EXISTS: PR #%s in %s head=%s release=%s issue=#%s\n' \
-			"$pr" "$repo" "$head" "$release_id" "$issue"
-		return 0
+		_pcc_blocked_posted_attention "$repo" "$issue" "$pr" "$head" "$release_id" \
+			"$attempt" "$comments" "$key" "$trusted_logins"
+		return $?
 	fi
 	attempt_arg="${attempt:-attempt:<ORIGINAL_ID>}"
 	# Baseline the current refusal in this record so only a later change re-posts.

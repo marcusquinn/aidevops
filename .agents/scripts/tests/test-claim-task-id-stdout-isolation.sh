@@ -53,7 +53,9 @@ SCRIPTS_DIR="${SCRIPT_DIR_TEST}/.."
 # under test live in claim-task-id-counter.sh.  The orchestrator
 # (claim-task-id.sh) sources this sub-library at runtime — tests inspect the
 # sub-library directly for precision.
-CLAIM_SCRIPT="${SCRIPTS_DIR}/claim-task-id-counter.sh"
+CLAIM_SCRIPT="${SCRIPTS_DIR}/claim-task-id-counter-alloc.sh"
+# _cas_fetch_counter_branch lives in the reconcile module.
+FETCH_HELPER_SCRIPT="${SCRIPTS_DIR}/claim-task-id-counter-reconcile.sh"
 
 if [[ -t 1 ]]; then
 	TEST_GREEN=$'\033[0;32m'
@@ -153,7 +155,7 @@ assert_cas_fetch_stdout_isolated() {
 	local name="$2"
 	local body fetch_body helper_calls total_fetches redirected_fetches
 	body=$(_func_body "$caller" "$CLAIM_SCRIPT" | grep -vE '^[[:space:]]*#')
-	fetch_body=$(_func_body _cas_fetch_counter_branch "$CLAIM_SCRIPT" | grep -vE '^[[:space:]]*#')
+	fetch_body=$(_func_body _cas_fetch_counter_branch "$FETCH_HELPER_SCRIPT" | grep -vE '^[[:space:]]*#')
 	helper_calls=$(printf '%s\n' "$body" | grep -cE '^[[:space:]]*(if ! )?_cas_fetch_counter_branch([[:space:]]|$)' || true)
 
 	if [[ "$helper_calls" -lt 2 ]]; then

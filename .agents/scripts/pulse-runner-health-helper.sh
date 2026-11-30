@@ -57,7 +57,7 @@ RUNNER_HEALTH_HELPER_DIR="${RUNNER_HEALTH_HELPER_DIR:-$(cd "$(dirname "${BASH_SO
 # shellcheck source=./shared-constants.sh
 # shellcheck disable=SC1091
 if [[ -r "${RUNNER_HEALTH_HELPER_DIR}/shared-constants.sh" ]]; then
-	source "${RUNNER_HEALTH_HELPER_DIR}/shared-constants.sh" 2>/dev/null || true
+	source "${RUNNER_HEALTH_HELPER_DIR}/shared-constants.sh" || true
 fi
 # Local fallbacks for color codes and counter helper if shared-constants didn't load.
 [[ -z "${RED+x}" ]] && RED=''
@@ -352,8 +352,10 @@ _rh_is_audit_only_outcome() {
 		return 0
 		;;
 	worker_signing_unavailable)
-		# Repository-qualified issue identifiers contain #; routine session IDs do not.
-		[[ "$issue" != *'#'* && "$issue" == routine-* ]] && return 0
+		# Repository-qualified issue identifiers (owner/repo#N) contain #; only
+		# issue workers prove the runner cannot launch. Routine, smoke, review and
+		# other non-issue session keys can sign from another context: audit-only.
+		[[ "$issue" != *'#'* ]] && return 0
 		;;
 	esac
 	return 1

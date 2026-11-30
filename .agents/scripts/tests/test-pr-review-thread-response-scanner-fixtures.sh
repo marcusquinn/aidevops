@@ -157,6 +157,9 @@ append_fake_gh_thread_modes() {
 		done
 		printf '%s\n' '],"pageInfo":{"hasNextPage":false}}}},"rateLimit":{"cost":1}}}'
 		;;
+	paired)
+		printf '%s\n' '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"THREAD_B","isResolved":false,"isOutdated":false,"comments":{"nodes":[{"author":{"login":"coderabbitai[bot]"},"path":"a.sh","line":1,"url":"https://example.invalid/b","updatedAt":"2026-06-03T00:00:00Z"}]}},{"id":"THREAD_A","isResolved":false,"isOutdated":false,"comments":{"nodes":[{"author":{"login":"coderabbitai[bot]"},"path":"z.sh","line":9,"url":"https://example.invalid/a","updatedAt":"2026-06-03T00:00:00Z"}]}},{"id":"THREAD_C","isResolved":false,"isOutdated":false,"comments":{"nodes":[{"author":{"login":"coderabbitai[bot]"},"path":"a.sh","line":1,"url":"https://example.invalid/c","updatedAt":"2026-06-03T00:00:00Z"}]}}],"pageInfo":{"hasNextPage":false}}}},"rateLimit":{"cost":1}}}'
+		;;
 	outdated)
 		printf '%s\n' '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"THREAD_OLD","isResolved":false,"isOutdated":true,"comments":{"nodes":[{"author":{"login":"coderabbitai[bot]"},"path":"old.sh","line":7,"url":"https://example.invalid/outdated","updatedAt":"2026-06-03T00:00:00Z"}]}}],"pageInfo":{"hasNextPage":false}}}},"rateLimit":{"cost":1}}}'
 		;;

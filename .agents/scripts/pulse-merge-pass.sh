@@ -983,15 +983,15 @@ _pmp_run_stuck_diagnostics_for_repos() {
 _pmp_log_repo_timing_rows() {
 	local primary_rows="$1"
 	local diagnostic_rows="$2"
-	local repo_slug="" total_s=0 list_s=0 mergeability_s=0 ruleset_s=0 branch_protection_s=0 list_state="complete"
+	local repo_slug="" total_s=0 list_s=0 mergeability_s=0 ruleset_s=0 required_checks_s=0 list_state="complete"
 	local merged=0 closed=0 failed=0 pr_count=0 stuck_s=0 enrichment_s=0 pr_s=0 slowest_pr="" trust_gate_s=0 slowest_stages="" memo_skips=0
 
-	while IFS='|' read -r repo_slug total_s list_s mergeability_s ruleset_s branch_protection_s merged closed failed pr_count list_state enrichment_s pr_s slowest_pr trust_gate_s slowest_stages memo_skips; do
+	while IFS='|' read -r repo_slug total_s list_s mergeability_s ruleset_s required_checks_s merged closed failed pr_count list_state enrichment_s pr_s slowest_pr trust_gate_s slowest_stages memo_skips; do
 		[[ -n "$repo_slug" ]] || continue
 		stuck_s=$(_pmp_diagnostic_seconds_for_repo "$diagnostic_rows" "$repo_slug")
 		[[ "$total_s" =~ ^[0-9]+$ ]] || total_s=0
 		total_s=$((total_s + stuck_s))
-		_pmp_log_repo_timing_summary "$repo_slug" "$total_s" "$list_s" "$mergeability_s" "$ruleset_s" "$branch_protection_s" "$stuck_s" "$merged" "$closed" "$failed" "$pr_count" "$list_state" "$enrichment_s" "$pr_s" "$slowest_pr" "$trust_gate_s" "$slowest_stages" "$memo_skips"
+		_pmp_log_repo_timing_summary "$repo_slug" "$total_s" "$list_s" "$mergeability_s" "$ruleset_s" "$required_checks_s" "$stuck_s" "$merged" "$closed" "$failed" "$pr_count" "$list_state" "$enrichment_s" "$pr_s" "$slowest_pr" "$trust_gate_s" "$slowest_stages" "$memo_skips"
 	done <<<"$primary_rows"
 	return 0
 }
@@ -1044,6 +1044,10 @@ _pmp_record_deterministic_progress_now() {
 # A memo is only a negative scheduling hint, never merge authority. Keep the
 # allowlist explicit: clock-driven repair, conflict and stale-run outcomes are
 # deliberately not recorded. Canonical JSON is hashed locally; no API reads.
+# GH#40794: ci_routed is the one repair outcome recorded, because it is not
+# clock-driven: it holds only while the exact-head CI-repair lease names a live
+# worker, so a dead or finished worker re-enters relaunch/fallback routing on
+# the next pass, and any push, check, label or review change alters the key.
 _pmp_verdict_key() {
 	local repo_slug="$1" pr_obj="$2"
 	jq -ceS --arg repo "$repo_slug" '
@@ -1064,6 +1068,9 @@ _pmp_evaluate_pr_with_memo() {
 		_pmp_add_counter_seconds _PMP_PASS_MEMO_SKIPS 1
 		return 1
 	fi
+	# Thread counts recorded by an interactive-owned memo must come from this
+	# PR's own evaluation, never a prior PR or the memo check above.
+	_PMRC_LAST_REVIEW_THREAD_COUNTS=""
 	_pmp_evaluate_pr_with_deadline "$repo_slug" "$pr_obj" "$timing_prefix" || result=$?
 	return "$result"
 }
@@ -1078,25 +1085,112 @@ _pmp_verdict_file() {
 }
 
 _pmp_record_negative_verdict() {
-	local repo_slug="$1" pr_obj="$2" verdict="$3"
+	local repo_slug="$1" pr_obj="$2" verdict="$3" detail="${4:-}"
 	local key="" state_file="" now=0 temporary=""
-	case "$verdict" in draft | mergeable_unknown | review_unknown) ;; *) return 0 ;; esac
+	case "$verdict" in
+	draft | mergeable_unknown | review_unknown) detail="" ;;
+	# GH#40728: detail is the exact unresolved "total:bot" thread count.
+	interactive_owned) [[ "$detail" =~ ^[1-9][0-9]*:[0-9]+$ ]] || return 0 ;;
+	# GH#40794: detail is the sha256 of the terminal failing required contexts.
+	ci_routed) [[ "$detail" =~ ^[0-9a-f]{64}$ ]] || return 0 ;;
+	*) return 0 ;;
+	esac
 	key=$(_pmp_verdict_key "$repo_slug" "$pr_obj") || return 0
 	[[ "$key" =~ ^[0-9a-f]{64}$ ]] || return 0
 	state_file=$(_pmp_verdict_file "$repo_slug" "$pr_obj") || return 0
 	_pmp_now_epoch_into now
 	mkdir -p "${state_file%/*}" || return 0
 	temporary=$(mktemp "${state_file}.XXXXXX") || return 0
-	if ! jq -cn --arg key "$key" --arg verdict "$verdict" --argjson epoch "$now" \
-		'{key:$key,verdict:$verdict,epoch:$epoch}' >"$temporary" || ! mv -f "$temporary" "$state_file"; then
+	if ! jq -cn --arg key "$key" --arg verdict "$verdict" --argjson epoch "$now" --arg detail "$detail" \
+		'{key:$key,verdict:$verdict,epoch:$epoch} + (if $detail == "" then {} else {detail:$detail} end)' >"$temporary" ||
+		! mv -f "$temporary" "$state_file"; then
 		rm -f "$temporary"
 	fi
 	return 0
 }
 
+# GH#40728: record the GH#38291 interactive-ownership deferral of the PR being
+# evaluated (caller-scope pr_obj). Only a same-evaluation review-thread
+# snapshot of this exact PR supplies the thread counts; otherwise no memo.
+_pmp_record_interactive_owned_verdict() {
+	local repo_slug="$1" pr_number="$2" counts="${_PMRC_LAST_REVIEW_THREAD_COUNTS:-}" prefix=""
+	prefix="${repo_slug}#${pr_number}:"
+	[[ -n "${pr_obj:-}" && "$counts" == "$prefix"* ]] || return 0
+	jq -e --argjson number "$pr_number" '.number == $number' <<<"$pr_obj" >/dev/null 2>&1 || return 0
+	_pmp_record_negative_verdict "$repo_slug" "$pr_obj" interactive_owned "${counts#"$prefix"}"
+	return 0
+}
+
+# GH#40728: an interactive-owned memo holds only while the PR is still an
+# undrafted, unheld origin:interactive PR without worker takeover, and one
+# 1-point review-thread read still blocks on the same unresolved counts.
+_pmp_interactive_owned_labels_hold() {
+	local pr_obj="$1"
+	jq -e '([.labels[]?.name] as $names | ($names | index("origin:interactive")) != null
+		and ($names | index("origin:worker-takeover")) == null
+		and ($names | index("hold-for-review")) == null) and (.isDraft != true)' <<<"$pr_obj" >/dev/null 2>&1 || return 1
+	return 0
+}
+
+_pmp_interactive_owned_threads_unchanged() {
+	local repo_slug="$1" pr_obj="$2" detail="$3" number="" base="" blocker="" clear=1
+	[[ "$detail" =~ ^[1-9][0-9]*:[0-9]+$ ]] || return 1
+	declare -F _pmrc_snapshot_review_threads_clear >/dev/null 2>&1 || return 1
+	IFS=$'\t' read -r number base < <(jq -r '[(.number // ""), (.baseRefName // "")] | @tsv' <<<"$pr_obj") || return 1
+	[[ "$number" =~ ^[0-9]+$ && -n "$base" ]] || return 1
+	_PULSE_MERGE_PREFLIGHT_BLOCKER_KIND=""
+	_pmrc_snapshot_review_threads_clear "$repo_slug" "$number" "$base" || clear=0
+	blocker="${_PULSE_MERGE_PREFLIGHT_BLOCKER_KIND:-}"
+	_PULSE_MERGE_PREFLIGHT_BLOCKER_KIND=""
+	[[ "$clear" -eq 0 && -n "$blocker" ]] || return 1
+	[[ "$blocker" == "${PMRC_BLOCKER_REVIEW_BOT_THREADS:-}" || "$blocker" == "${PMRC_BLOCKER_REQUIRED_REVIEW_THREADS:-}" ]] || return 1
+	[[ "${_PMRC_LAST_REVIEW_THREAD_COUNTS:-}" == "${repo_slug}#${number}:${detail}" ]] || return 1
+	return 0
+}
+
+# GH#40794: true only while the `<repo_hash>-<pr>-<head>` lease claimed by
+# _dispatch_ci_repair_session records a dispatched repair worker for this
+# exact head whose pid and start time are still live. Local reads only.
+_pmp_ci_repair_lease_live() {
+	local repo_slug="$1" pr_number="$2" head_sha="$3" repo_hash="" state_file="" record="" pid="" pid_start=""
+	local state_root="${AIDEVOPS_CI_REPAIR_STATE_DIR:-${HOME}/.aidevops/.agent-workspace/ci-pr-repair}"
+	[[ "$pr_number" =~ ^[1-9][0-9]*$ && "$head_sha" =~ ^[0-9A-Za-z]+$ ]] || return 1
+	declare -F _ci_repair_pid_is_live >/dev/null 2>&1 || return 1
+	declare -F _pmp_ci_repair_repo_hash >/dev/null 2>&1 || return 1
+	repo_hash=$(_pmp_ci_repair_repo_hash "$repo_slug") || return 1
+	state_file="${state_root}/${repo_hash}-${pr_number}-${head_sha}/state.json"
+	[[ -f "$state_file" ]] || return 1
+	record=$(jq -er --arg repo "$repo_slug" --arg pr "$pr_number" --arg head "$head_sha" '
+		select(.repo == $repo and ((.pr // "") | tostring) == $pr and .head == $head and .status == "dispatched")
+		| [(.pid // "" | tostring), (.pid_start // "" | tostring)] | @tsv' "$state_file" 2>/dev/null) || return 1
+	IFS=$'\t' read -r pid pid_start <<<"$record"
+	_ci_repair_pid_is_live "$pid" "$pid_start" || return 1
+	return 0
+}
+
+# GH#40794: record the routed terminal-red outcome of the PR being evaluated
+# (caller-scope pr_obj) only when the route left a live exact-head repair.
+_pmp_record_ci_routed_verdict() {
+	local repo_slug="$1" pr_number="$2" head_sha="$3" signature="$4"
+	[[ -n "${pr_obj:-}" && "$signature" =~ ^[0-9a-f]{64}$ ]] || return 0
+	jq -e --argjson number "$pr_number" --arg head "$head_sha" \
+		'.number == $number and .headRefOid == $head' <<<"$pr_obj" >/dev/null 2>&1 || return 0
+	_pmp_ci_repair_lease_live "$repo_slug" "$pr_number" "$head_sha" || return 0
+	_pmp_record_negative_verdict "$repo_slug" "$pr_obj" ci_routed "$signature"
+	return 0
+}
+
+_pmp_ci_routed_lease_holds() {
+	local repo_slug="$1" pr_obj="$2" detail="$3" number="" head=""
+	[[ "$detail" =~ ^[0-9a-f]{64}$ ]] || return 1
+	IFS=$'\t' read -r number head < <(jq -r '[(.number // ""), (.headRefOid // "")] | @tsv' <<<"$pr_obj") || return 1
+	_pmp_ci_repair_lease_live "$repo_slug" "$number" "$head" || return 1
+	return 0
+}
+
 _pmp_negative_verdict_hit() {
 	local repo_slug="$1" pr_obj="$2" ttl="${AIDEVOPS_MERGE_VERDICT_TTL_S:-1800}"
-	local key="" state_file="" record="" verdict="" epoch="" now=0 age=0 number=""
+	local key="" state_file="" record="" verdict="" epoch="" now=0 age=0 number="" detail=""
 	# Due durable events require queue claim/refresh/acknowledgement, even if
 	# a stale broad-list object happens to match an earlier negative memo.
 	jq -e '._pulseDeferredRetry != true' <<<"$pr_obj" >/dev/null || return 1
@@ -1107,19 +1201,25 @@ _pmp_negative_verdict_hit() {
 	[[ "$key" =~ ^[0-9a-f]{64}$ ]] || return 1
 	record=$(jq -er --arg key "$key" 'select(.key == $key)
 		| select(.epoch | type == "number" and floor == . and . >= 0)
-		| [.verdict, .epoch] | @tsv' "$state_file" 2>/dev/null) || return 1
-	IFS=$'\t' read -r verdict epoch <<<"$record"
+		| [.verdict, .epoch, (.detail // "-")] | @tsv' "$state_file" 2>/dev/null) || return 1
+	IFS=$'\t' read -r verdict epoch detail <<<"$record"
 	# Re-check the negative condition as well as the key: even a stale or damaged
 	# memo must not park an apparently eligible PR. Never cache pass/eligible.
 	case "$verdict" in
 	draft) jq -e '.isDraft == true' <<<"$pr_obj" >/dev/null || return 1 ;;
 	mergeable_unknown) jq -e --arg unknown "${PULSE_UNKNOWN_STATE:-UNKNOWN}" '((.mergeable // "") | tostring) as $m | ($m == "" or $m == $unknown)' <<<"$pr_obj" >/dev/null || return 1 ;;
 	review_unknown) jq -e --arg unknown "${PULSE_UNKNOWN_STATE:-UNKNOWN}" '((.reviewDecision // "") | tostring) as $d | ($d == "" or $d == $unknown)' <<<"$pr_obj" >/dev/null || return 1 ;;
+	interactive_owned) _pmp_interactive_owned_labels_hold "$pr_obj" || return 1 ;;
+	ci_routed) _pmp_ci_routed_lease_holds "$repo_slug" "$pr_obj" "$detail" || return 1 ;;
 	*) return 1 ;;
 	esac
 	_pmp_now_epoch_into now
 	age=$((now - epoch))
 	[[ "$age" -ge 0 && "$age" -lt "$ttl" ]] || return 1
+	# Expire before the review-thread read, so a stale memo costs no API call.
+	if [[ "$verdict" == interactive_owned ]]; then
+		_pmp_interactive_owned_threads_unchanged "$repo_slug" "$pr_obj" "$detail" || return 1
+	fi
 	number=$(jq -r '.number' <<<"$pr_obj") || return 1
 	printf '[pulse-wrapper] Merge pass: PR #%s unchanged since %s (memo age %ss)\n' "$number" "$verdict" "$age" >>"$LOGFILE"
 	return 0
@@ -1220,7 +1320,7 @@ _pmp_process_merge_repo_for_pass() {
 	fi
 
 	local repo_merged=0 repo_closed=0 repo_failed=0 _mr_repo_pr_count=0
-	local _mr_repo_list_s=0 _mr_repo_mergeability_s=0 _mr_repo_ruleset_s=0 _mr_repo_branch_protection_s=0 _mr_repo_list_state="complete"
+	local _mr_repo_list_s=0 _mr_repo_mergeability_s=0 _mr_repo_ruleset_s=0 _mr_repo_required_checks_s=0 _mr_repo_list_state="complete"
 	local _mr_repo_enrichment_s=0 _mr_repo_pr_s=0 _mr_repo_slowest_pr="" _mr_repo_trust_gate_s=0 _mr_repo_slowest_stages=""
 	local _mr_repo_memo_skips=0
 	local _mr_repo_start _mr_repo_total_s=0
@@ -1243,7 +1343,7 @@ _pmp_process_merge_repo_for_pass() {
 	_pmp_add_counter_var "$total_closed_var" "$repo_closed"
 	_pmp_add_counter_var "$total_failed_var" "$repo_failed"
 	_pmp_add_elapsed_seconds _mr_repo_total_s "$_mr_repo_start"
-	_PMP_LAST_REPO_TIMING_ROW="${repo_slug}|${_mr_repo_total_s}|${_mr_repo_list_s}|${_mr_repo_mergeability_s}|${_mr_repo_ruleset_s}|${_mr_repo_branch_protection_s}|${repo_merged}|${repo_closed}|${repo_failed}|${_mr_repo_pr_count}|${_mr_repo_list_state}|${_mr_repo_enrichment_s}|${_mr_repo_pr_s}|${_mr_repo_slowest_pr}|${_mr_repo_trust_gate_s}|${_mr_repo_slowest_stages}|${_mr_repo_memo_skips}"
+	_PMP_LAST_REPO_TIMING_ROW="${repo_slug}|${_mr_repo_total_s}|${_mr_repo_list_s}|${_mr_repo_mergeability_s}|${_mr_repo_ruleset_s}|${_mr_repo_required_checks_s}|${repo_merged}|${repo_closed}|${repo_failed}|${_mr_repo_pr_count}|${_mr_repo_list_state}|${_mr_repo_enrichment_s}|${_mr_repo_pr_s}|${_mr_repo_slowest_pr}|${_mr_repo_trust_gate_s}|${_mr_repo_slowest_stages}|${_mr_repo_memo_skips}"
 	if [[ "$_mr_repo_rc" -eq 5 ]]; then
 		if [[ "$_mr_slice_hit" -eq 1 && ! -f "$stop_flag" ]]; then
 			# Per-repo slice used (GH#38213): keep this repo's own PR cursor,

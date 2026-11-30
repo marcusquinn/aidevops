@@ -5,7 +5,7 @@
 # AI DevOps Framework CLI
 # Usage: aidevops <command> [options]
 #
-# Version: 3.39.295
+# Version: 3.39.302
 
 set -euo pipefail
 
@@ -1333,7 +1333,7 @@ _cmd_setup_help() {
 	printf '%s\n' "  source-access  Install/verify the signed root approval broker"
 	printf '%s\n' "  hooks     Install safety hooks only"
 	printf '%s\n' "  tabby     Sync Tabby terminal profiles only"
-	printf '%s\n' "  pulse     Install/refresh the pulse scheduler only"
+	printf '%s\n' "  pulse     Install/refresh the pulse scheduler and its dependents (watchdog, stats, failure miner)"
 	printf '%s\n' "  gui-desktop  Install native macOS aidevops.app only"
 	printf '%s\n' "  ai-session  Apply changed deploy stages; fall back to full setup if needed"
 	printf '%s\n' "  full      Run ./setup.sh --non-interactive"

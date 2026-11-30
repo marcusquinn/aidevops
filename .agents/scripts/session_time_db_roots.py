@@ -8,18 +8,20 @@ from pathlib import Path
 
 from session_time_common import path_matches
 from session_time_db import (
-    MESSAGE_FIELDS,
     OBS_PLAN_QUERY,
     OBS_QUERY,
-    SESSION_QUERY,
     append_observability,
     consume_session_record,
+    detect_schemas,
     escaped_like,
+    failure_reason,
     finalized_sessions,
+    merge_generations,
     note_scan,
     observability_interval,
     readonly_connection,
     safe_cutoff,
+    session_query,
     write_query_plan,
     write_selected_count,
 )
@@ -38,35 +40,39 @@ def root_filter(column, roots):
     return " OR ".join(clauses), params
 
 
-def session_query(roots, since):
+def roots_session_query(schema, roots, since):
     if not roots:
-        return SESSION_QUERY, (since,)
+        return session_query(schema, ("m.time_created >= ?",)), (since,)
+    # The predicate holds only placeholders; every root is a bound parameter.
     predicate, root_params = root_filter("s.directory", roots)
-    query = f"""
-        SELECT s.id, s.title, s.directory, m.time_created, {MESSAGE_FIELDS}
-        FROM session s JOIN message m ON m.session_id=s.id
-        WHERE s.parent_id IS NULL AND m.time_created >= ?
-          AND ({predicate})
-        ORDER BY s.id, m.time_created
-    """
-    return query, (since, *root_params)
+    return session_query(schema, ("m.time_created >= ?", f"({predicate})")), (since, *root_params)
+
+
+def consume_roots(source, roots, since, skipped):
+    """Return one generation's finalized sessions by root."""
+    connection, schema = source
+    sessions = {root: {} for root in roots}
+    query, params = roots_session_query(schema, [] if roots == [""] else roots, since)
+    for record in connection.execute(query, params):
+        for root in roots:
+            if path_matches(record[2], root):
+                skipped[root] += consume_session_record(sessions[root], record, root)
+    return {root: finalized_sessions(sessions[root]) for root in roots}
 
 
 def query_session_db_roots(db_path, roots, since):
+    """Return (sessions by root, failure reason or None, skipped rows by root)."""
     note_scan(db_path)
     roots = roots or [""]
-    sessions = {root: {} for root in roots}
+    generations = []
     skipped = {root: 0 for root in roots}
-    query, params = session_query([] if roots == [""] else roots, since)
     try:
         with readonly_connection(db_path) as connection:
-            for record in connection.execute(query, params):
-                for root in roots:
-                    if path_matches(record[2], root):
-                        skipped[root] += consume_session_record(sessions[root], record, root)
-    except (OSError, sqlite3.Error):
-        return {root: [] for root in roots}, False, skipped
-    return {root: finalized_sessions(sessions[root]) for root in roots}, True, skipped
+            for schema in detect_schemas(connection, db_path):
+                generations.append(consume_roots((connection, schema), roots, since, skipped))
+    except (OSError, sqlite3.Error) as error:
+        return {root: [] for root in roots}, failure_reason(error), skipped
+    return {root: merge_generations(rows[root] for rows in generations) for root in roots}, None, skipped
 
 
 def observability_query_roots(roots, cutoff):

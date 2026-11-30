@@ -51,7 +51,7 @@ fi
 
 # shellcheck source=shared-constants.sh
 # shellcheck disable=SC1091
-source "${SCRIPT_DIR}/shared-constants.sh" 2>/dev/null || true
+source "${SCRIPT_DIR}/shared-constants.sh" || true
 init_log_file 2>/dev/null || true
 
 # shared-gh-wrappers.sh was previously sourced here so `_pcr_file_advisory`

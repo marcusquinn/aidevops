@@ -1210,11 +1210,21 @@ _watchdog_kill() {
 	fi
 	# Kill child processes first (pipeline members: opencode, tee), then
 	# the subshell itself. pkill -P walks the process tree by PPID.
-	pkill -P "$worker_pid" 2>/dev/null || true
-	kill "$worker_pid" 2>/dev/null || true
-	sleep 2
-	pkill -9 -P "$worker_pid" 2>/dev/null || true
-	kill -9 "$worker_pid" 2>/dev/null || true
+	# #aidevops:trust-boundary (GH#40830): `pkill -P 1` would signal every
+	# launchd/init child, so the worker PID must pass the shared guard first.
+	local worker_signal_ok=0
+	if declare -F aidevops_signal_target_allowed >/dev/null 2>&1; then
+		aidevops_signal_target_allowed "$worker_pid" && worker_signal_ok=1
+	elif [[ "$worker_pid" =~ ^[1-9][0-9]*$ && "$worker_pid" != "1" && "$worker_pid" != "$$" ]]; then
+		worker_signal_ok=1
+	fi
+	if ((worker_signal_ok == 1)); then
+		pkill -P "$worker_pid" 2>/dev/null || true
+		kill "$worker_pid" 2>/dev/null || true
+		sleep 2
+		pkill -9 -P "$worker_pid" 2>/dev/null || true
+		kill -9 "$worker_pid" 2>/dev/null || true
+	fi
 	printf '124' >"$exit_code_file"
 	printf '\n[WATCHDOG_KILL] timestamp=%s worker_pid=%s reason="%s"\n' \
 		"$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$worker_pid" "$reason" >>"$output_file" 2>/dev/null || true

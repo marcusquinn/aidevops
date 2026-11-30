@@ -205,7 +205,6 @@ test_standalone_templates_use_control_group() {
 	local template_path=""
 	local failures=""
 	local -a templates=(
-		"auto-update-helper.sh"
 		"auto-update-helper-scheduler.sh"
 		"routine-helper.sh"
 		"repo-aidevops-health-helper.sh"
@@ -318,7 +317,8 @@ test_auto_update_idempotent_refresh() {
 		[[ "$(wc -l <"${tmpdir}/calls" | tr -d ' ')" == 1 ]] || exit 1
 		grep -qx -- '--user daemon-reload' "${tmpdir}/calls" || exit 1
 
-		# Exercise recovery in both shipped copies without a live user manager.
+		# Exercise recovery through the entrypoint and after guarded re-sourcing
+		# of its shared scheduler, without a live user manager.
 		local implementation reload_status reload_attempts fallback_calls status
 		local unit_dir="$SYSTEMD_SERVICE_DIR"
 		for implementation in standalone scheduler; do

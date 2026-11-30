@@ -115,6 +115,26 @@ test_scan_pr_can_include_human_threads_with_opt_in() {
 	return 0
 }
 
+# GH#40716: each preview entry names its thread, in fingerprint order, and
+# threads sharing author/path/line are not merged.
+test_scan_pr_preview_pairs_thread_ids_with_paths() {
+	setup_test_env
+	export STUB_THREADS_MODE="paired"
+	local output="" fingerprint="" preview=""
+	output="$($SCANNER scan-pr owner/repo 1)"
+	fingerprint=$(printf '%s\n' "$output" | cut -f3)
+	preview=$(printf '%s\n' "$output" | cut -f8)
+	local want_fp="THREAD_A:https://example.invalid/a,THREAD_B:https://example.invalid/b,THREAD_C:https://example.invalid/c"
+	local want_preview="THREAD_A: coderabbitai[bot] on z.sh:9; THREAD_B: coderabbitai[bot] on a.sh:1; THREAD_C: coderabbitai[bot] on a.sh:1"
+	if [[ "$fingerprint" == "$want_fp" && "$preview" == "$want_preview" ]]; then
+		print_result "scan-pr preview pairs each thread ID with its own path" 0
+	else
+		print_result "scan-pr preview pairs each thread ID with its own path" 1 "fingerprint=${fingerprint} preview=${preview}"
+	fi
+	teardown_test_env
+	return 0
+}
+
 test_dispatch_launches_worker_and_writes_state() {
 	setup_test_env
 	$SCANNER dispatch owner/repo "${TEST_ROOT}/repo"

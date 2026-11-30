@@ -314,13 +314,18 @@ _pmr_rest_core_progress_allows_run() {
 
 _pmr_require_gh_auth() {
 	local token=""
-	# GH#37232: never let `gh auth token` open a macOS keychain dialog from launchd.
+	# GH#37232/GH#40782: never let a background gh call open a macOS keychain
+	# dialog or a Linux Secret Service unlock prompt.
 	# shellcheck source=./background-keychain-helper.sh
 	source "${SCRIPT_DIR}/background-keychain-helper.sh"
 	if ! background_keychain_gh_ready "pulse-merge-routine"; then
-		_pmr_log WARN "macOS keychain locked or gh item missing; skipping merge cycle without prompting (re-check backoff 10m, GH#37232)"
+		_pmr_log WARN "Credential store locked or gh credential item missing; skipping merge cycle without prompting (re-check backoff 10m, GH#37232/GH#40782)"
 		return 1
 	fi
+	# GH#40782: a Linux keyring-backed token is read once for this process's
+	# own gh calls; that read is also the authentication evidence.
+	background_gh_token_once || true
+	[[ -n "${_BKC_GH_TOKEN:-}" ]] && return 0
 	if ! token=$(gh auth token 2>/dev/null) || [[ -z "$token" ]]; then
 		_pmr_log ERROR "GitHub authentication unavailable; aborting merge routine before API access to prevent unauthenticated requests"
 		printf '%s\n' 'pulse-merge-routine: GitHub authentication unavailable; refusing unauthenticated API access' >&2

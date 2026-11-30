@@ -15,7 +15,7 @@ readonly SCRIPT_DIR
 # shellcheck source=credentials-lint-lib.sh
 source "$SCRIPT_DIR/credentials-lint-lib.sh"
 credentials_load_safe "${HOME}/.config/aidevops/credentials.sh" || true
-source "$SCRIPT_DIR/shared-constants.sh" 2>/dev/null || true
+source "$SCRIPT_DIR/shared-constants.sh" || true
 readonly OUTPUT_DIR=".security-analysis"
 readonly VERSION="1.0.0"
 readonly SCAN_RESULTS_FILE=".agents/configs/configs/SKILL-SCAN-RESULTS.md"

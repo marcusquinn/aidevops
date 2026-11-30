@@ -29,7 +29,7 @@
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit
 # shellcheck source=shared-constants.sh
-source "${SCRIPT_DIR}/shared-constants.sh" 2>/dev/null || {
+source "${SCRIPT_DIR}/shared-constants.sh" || {
 	# Minimal fallbacks when shared-constants.sh is unavailable (e.g. CI)
 	RED='\033[0;31m'
 	GREEN='\033[0;32m'

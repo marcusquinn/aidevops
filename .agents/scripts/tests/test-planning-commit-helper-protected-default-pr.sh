@@ -22,6 +22,19 @@ export AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT"
 unset AIDEVOPS_MANAGED_WORKTREE_RUN_UNIT AIDEVOPS_LIFECYCLE_RUNTIME_PID AIDEVOPS_LIFECYCLE_SESSION_ID
 unset AIDEVOPS_DISPATCH_LEASE_DEVICE AIDEVOPS_DISPATCH_LEASE_TOKEN AIDEVOPS_DISPATCH_LEASE_SESSION
 
+# Lifecycle state parents must be canonical (state-parent-must-be-canonical);
+# macOS TMPDIR sits behind /var -> /private/var, so resolve created directories.
+mktemp() {
+	local created=""
+	created=$(command mktemp "$@") || return 1
+	if [[ -d "$created" ]]; then
+		(cd "$created" && pwd -P) || return 1
+	else
+		printf '%s\n' "$created"
+	fi
+	return 0
+}
+
 # Public mock PRs still pass the real privacy guard with a fixture inventory.
 FIXTURE_STATE=$(mktemp -d) || exit 1
 trap 'rm -rf "$FIXTURE_STATE"' EXIT
@@ -120,9 +133,33 @@ HOOK
 	return 0
 }
 
+# Mocked branch-protection/ruleset API (GH#40844); sourced by the fake gh.
+write_fake_gh_protection() {
+	local fake_bin="$1"
+	cat >"${fake_bin}/gh-protection.sh" <<'PROT'
+case "${2:-}" in
+repos/example/repo/branches/*/protection)
+	case "${GH_STUB_LEGACY:-unprotected}" in
+	protected) printf '{}\n'; exit 0 ;;
+	error) printf 'HTTP 502: Bad Gateway\n' >&2; exit 1 ;;
+	*) printf 'Branch not protected (HTTP 404)\n' >&2; exit 1 ;;
+	esac
+	;;
+repos/example/repo/rules/branches/*)
+	case "${GH_STUB_RULES:-0}" in
+	error) exit 1 ;;
+	*) printf '%s\n' "${GH_STUB_RULES:-0}"; exit 0 ;;
+	esac
+	;;
+esac
+PROT
+	return 0
+}
+
 write_fake_gh() {
 	local fake_bin="$1"
 	mkdir -p "$fake_bin" || return 1
+	write_fake_gh_protection "$fake_bin" || return 1
 	cat >"${fake_bin}/gh" <<'GH'
 #!/usr/bin/env bash
 set -u
@@ -151,6 +188,8 @@ if [[ "${1:-}" == "api" && "${2:-}" == "/repos/example/repo/issues/1" ]]; then
 	fi
 	exit 0
 fi
+
+source "$(dirname "$0")/gh-protection.sh"
 
 if [[ "${1:-}" == "api" ]]; then
 	exit 1
@@ -816,6 +855,165 @@ test_pr_unavailable_fails_before_commit() {
 	return 0
 }
 
+# Run a command whose fd 2 is a Unix socket (as under the OpenCode Bash tool),
+# saving everything written to it in stderr_file. Linux cannot reopen such an
+# fd through /dev/stderr, so a pathname redirect fails there (GH#40825).
+run_with_socket_stderr() {
+	local stderr_file="$1"
+	shift
+	python3 - "$stderr_file" "$@" <<'PY'
+import socket
+import subprocess
+import sys
+import threading
+
+stderr_path = sys.argv[1]
+left, right = socket.socketpair()
+chunks = []
+
+
+def drain():
+    while True:
+        data = right.recv(65536)
+        if not data:
+            return
+        chunks.append(data)
+
+
+reader = threading.Thread(target=drain, daemon=True)
+reader.start()
+process = subprocess.run(sys.argv[2:], stderr=left.fileno(), pass_fds=(left.fileno(),), check=False)
+left.close()
+reader.join(timeout=30)
+with open(stderr_path, "wb") as handle:
+    handle.write(b"".join(chunks))
+sys.exit(process.returncode)
+PY
+	return $?
+}
+
+# Forced PR fallback with no AIDEVOPS_LOG_FILE and socket stderr captured in
+# ${tmpdir}/stderr; stdout is returned to the caller.
+run_socket_stderr_pr_fallback() {
+	local tmpdir="$1"
+	local work_dir="$2"
+	local message="$3"
+	(
+		cd "$work_dir" || exit 1
+		unset AIDEVOPS_LOG_FILE
+		export PATH="${tmpdir}/bin:$PATH" GH_STUB_LOG="${tmpdir}/gh.log" GH_STUB_BODY="${tmpdir}/body" \
+			GH_STUB_HEAD="${tmpdir}/head" GH_STUB_TITLE="${tmpdir}/title" \
+			AIDEVOPS_PLANNING_FORCE_PR_FALLBACK=1 AIDEVOPS_PLANNING_PR_REPO_SLUG="example/repo"
+		run_with_socket_stderr "${tmpdir}/stderr" "$PLANNING_HELPER" "$message"
+	)
+	return $?
+}
+
+test_socket_stderr_additive_publication_succeeds() {
+	local name="socket stderr without a log file publishes an additive planning PR (GH#40825)"
+	local tmpdir work_dir output rc stderr_text
+	tmpdir=$(mktemp -d) || {
+		fail "$name" "mktemp failed"
+		return 0
+	}
+	write_fake_gh "${tmpdir}/bin" || return 0
+	work_dir=$(setup_repo "$tmpdir" true) || return 0
+	append_planning_change "$work_dir" "t2300" "2300"
+	: >"${tmpdir}/gh.log"
+	rc=0
+	output=$(run_socket_stderr_pr_fallback "$tmpdir" "$work_dir" "plan: add t2300 socket stderr") || rc=$?
+	stderr_text=$(cat "${tmpdir}/stderr" 2>/dev/null || true)
+	if [[ "$rc" -eq 0 && "$output" == *"AIDEVOPS_PLANNING_COMMIT_RESULT=pr"* &&
+		"$stderr_text" != *"No such device or address"* && "$stderr_text" != *"refused"* ]]; then
+		pass "$name"
+	else
+		fail "$name" "rc=$rc output=$output stderr=$stderr_text"
+	fi
+	rm -rf "$tmpdir"
+	return 0
+}
+
+test_socket_stderr_regression_is_refused_with_task_ids() {
+	local name="socket stderr without a log file still refuses an unnamed task deletion and names it (GH#40825)"
+	local tmpdir work_dir output rc stderr_text remote_refs
+	tmpdir=$(mktemp -d) || {
+		fail "$name" "mktemp failed"
+		return 0
+	}
+	write_fake_gh "${tmpdir}/bin" || return 0
+	work_dir=$(setup_repo "$tmpdir" false) || return 0
+	append_planning_change "$work_dir" "t2400" "2400"
+	append_planning_change "$work_dir" "t2401" "2401"
+	git -C "$work_dir" add TODO.md todo/ &&
+		git -C "$work_dir" commit -m "plan: seed open tasks" >/dev/null 2>&1 &&
+		git -C "$work_dir" push origin fixture-default >/dev/null 2>&1 || {
+		fail "$name" "task setup failed"
+		rm -rf "$tmpdir"
+		return 0
+	}
+	# A stale snapshot drops t2400 while adding an unrelated planning line.
+	grep -v ' t2400 ' "${work_dir}/TODO.md" >"${tmpdir}/TODO.md" &&
+		cp "${tmpdir}/TODO.md" "${work_dir}/TODO.md" || {
+		fail "$name" "TODO.md rewrite failed"
+		rm -rf "$tmpdir"
+		return 0
+	}
+	append_planning_change "$work_dir" "t2402" "2402"
+	: >"${tmpdir}/gh.log"
+	rc=0
+	output=$(run_socket_stderr_pr_fallback "$tmpdir" "$work_dir" "plan: add t2402 from stale snapshot") || rc=$?
+	stderr_text=$(cat "${tmpdir}/stderr" 2>/dev/null || true)
+	remote_refs=$(git --git-dir="${tmpdir}/remote.git" for-each-ref --format='%(refname)' refs/heads/planning/)
+	if [[ "$rc" -ne 0 && -z "$remote_refs" && "$stderr_text" == *"t2400"* &&
+		"$stderr_text" == *"Planning PR fallback refused"* &&
+		"$stderr_text" != *"No such device or address"* ]]; then
+		pass "$name"
+	else
+		fail "$name" "rc=$rc refs=$remote_refs output=$output stderr=$stderr_text"
+	fi
+	rm -rf "$tmpdir"
+	return 0
+}
+
+# GH#40844: effective protection decision with mocked GitHub API responses.
+test_protection_decision_fails_closed() {
+	local name="protection decision fails closed (ruleset, API error, legacy, override)"
+	local tmpdir fake_bin got expected case_name legacy rules force
+	tmpdir=$(mktemp -d) || {
+		fail "$name" "mktemp failed"
+		return 0
+	}
+	fake_bin="${tmpdir}/bin"
+	write_fake_gh "$fake_bin" || return 0
+	local cases=(
+		"none:unprotected:0:0:no"
+		"ruleset-only:unprotected:2:0:yes"
+		"rules-api-error:unprotected:error:0:yes"
+		"legacy:protected:0:0:yes"
+		"legacy-api-error:error:0:0:yes"
+		"force-override:unprotected:0:1:yes"
+	)
+	local entry
+	for entry in "${cases[@]}"; do
+		IFS=: read -r case_name legacy rules force expected <<<"$entry"
+		got=$(
+			PATH="${fake_bin}:$PATH" GH_STUB_LOG="${tmpdir}/gh.log" GH_STUB_LEGACY="$legacy" \
+				GH_STUB_RULES="$rules" AIDEVOPS_PLANNING_FORCE_PR_FALLBACK="$force" \
+				AIDEVOPS_PLANNING_PR_REPO_SLUG="example/repo" \
+				bash -c 'source "$1" >/dev/null 2>&1; if _todo_branch_requires_planning_pr "$2" main; then echo yes; else echo no; fi' _ \
+				"${REPO_ROOT}/.agents/scripts/shared-todo-commit.sh" "$tmpdir"
+		)
+		if [[ "$got" != "$expected" ]]; then
+			fail "$name" "case ${case_name}: expected ${expected} got ${got}"
+			rm -rf "$tmpdir"
+			return 0
+		fi
+	done
+	pass "$name"
+	rm -rf "$tmpdir"
+	return 0
+}
+
 main() {
 	if [[ ! -x "$PLANNING_HELPER" ]]; then
 		fail "planning helper executable" "$PLANNING_HELPER missing or not executable"
@@ -835,6 +1033,9 @@ main() {
 	test_complete_from_linked_branch 1
 	test_complete_verified_without_tty_fails_before_edit
 	test_pr_unavailable_fails_before_commit
+	test_socket_stderr_additive_publication_succeeds
+	test_socket_stderr_regression_is_refused_with_task_ids
+	test_protection_decision_fails_closed
 	printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 	[[ "$FAIL" -eq 0 ]] || return 1
 	return 0

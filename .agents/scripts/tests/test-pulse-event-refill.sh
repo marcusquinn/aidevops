@@ -226,13 +226,35 @@ test_processing_recovery_and_busy_lock() {
 	assert_file_exists "stale processing state is restored to the trigger" "$PULSE_EVENT_REFILL_TRIGGER_FILE"
 	assert_file_absent "stale processing file is consumed during recovery" "$processing_file"
 
+	local lock_calls_file="${TEST_ROOT}/busy-lock-calls.log"
+	rm -f "$lock_calls_file"
 	(
-		acquire_instance_lock() {
+		acquire_dispatch_lock() {
+			printf '%s\n' "$1" >>"$lock_calls_file"
 			return 1
+		}
+		acquire_instance_lock() {
+			printf 'instance\n' >>"$lock_calls_file"
+			return 0
 		}
 		_pulse_run_refill_only
 	)
-	assert_file_exists "busy instance lock retains refill evidence" "$PULSE_EVENT_REFILL_TRIGGER_FILE"
+	assert_file_exists "busy dispatch lock retains refill evidence" "$PULSE_EVENT_REFILL_TRIGGER_FILE"
+	assert_eq "refill-only waits only for the dispatch lock" "event_refill_drain" "$(cat "$lock_calls_file" 2>/dev/null || true)"
+	if grep -Eq 'action=lock_busy trigger=retained source=[^ ]+ lock=dispatch$' "$LOGFILE"; then
+		pass "busy dispatch lock is logged"
+	else
+		fail "busy dispatch lock is logged" "lock_busy lock=dispatch was not logged"
+	fi
+	assert_file_absent "busy dispatch lock dispatches nothing" "${HOME}/.aidevops/logs/apply.log"
+
+	# Without the lock module the refill must not dispatch unlocked.
+	(
+		unset -f acquire_dispatch_lock 2>/dev/null || true
+		_pulse_run_refill_only
+	)
+	assert_file_absent "missing dispatch lock module dispatches nothing" "${HOME}/.aidevops/logs/apply.log"
+	assert_file_exists "missing dispatch lock module retains the trigger" "$PULSE_EVENT_REFILL_TRIGGER_FILE"
 	return 0
 }
 
@@ -467,13 +489,13 @@ test_refill_only_defers_during_runtime_transition() {
 	local lock_calls_file="${TEST_ROOT}/refill-lock-calls.log"
 	rm -f "$lock_calls_file"
 	(
-		acquire_instance_lock() {
+		acquire_dispatch_lock() {
 			printf 'acquire\n' >>"$lock_calls_file"
 			return 0
 		}
 		_pulse_run_refill_only
 	)
-	assert_file_absent "transition-deferred refill never takes the instance lock" "$lock_calls_file"
+	assert_file_absent "transition-deferred refill never takes the dispatch lock" "$lock_calls_file"
 	assert_file_exists "transition-deferred refill retains the trigger" "$PULSE_EVENT_REFILL_TRIGGER_FILE"
 	assert_eq "transition-deferred refill dispatches nothing" "0" "$APPLY_CALLS"
 	rm -rf "$AIDEVOPS_RUNTIME_TRANSITION_LOCK_DIR"
@@ -542,18 +564,16 @@ test_split_refill_second_pass_gets_fresh_clock() {
 	return 0
 }
 
-# t19350 (GH#40224): cycle entry never dispatches in-process. Split-lock mode
-# wakes a detached refill with the cycle-entry source; shared-lock mode, or an
-# unavailable wake, keeps the deferral. The trigger stays for the refill.
+# t19350 (GH#40224): cycle entry never dispatches in-process. It wakes a
+# detached refill with the cycle-entry source; an unavailable wake keeps the
+# deferral. The trigger stays for the refill.
 run_cycle_entry_drain() {
-	local split_rc="$1"
-	local wake_rc="$2"
-	local wake_args="$3"
-	local refill_only="${4:-0}"
+	local wake_rc="$1"
+	local wake_args="$2"
+	local refill_only="${3:-0}"
 	(
 		# The full cycle never reaches its entry drain in refill-only mode.
 		PULSE_REFILL_ONLY="$refill_only"
-		pulse_dispatch_lock_split_enabled() { return "$split_rc"; }
 		pulse_event_refill_wake_underfilled() {
 			printf '%s\n' "$*" >>"$wake_args"
 			return "$wake_rc"
@@ -563,15 +583,15 @@ run_cycle_entry_drain() {
 	return 0
 }
 
-test_cycle_entry_wakes_detached_refill_in_split_mode() {
+test_cycle_entry_wakes_detached_refill() {
 	reset_state
 	local wake_args="${TEST_ROOT}/cycle-entry-wake.args"
 	local apply_log="${HOME}/.aidevops/logs/apply.log"
 	rm -f "$wake_args"
 	pulse_event_refill_write_trigger 621 6621
-	run_cycle_entry_drain 0 0 "$wake_args"
-	assert_eq "split cycle entry wakes one refill with its source" "cycle-entry" "$(cat "$wake_args" 2>/dev/null || true)"
-	assert_file_absent "split cycle entry never dispatches in-process" "$apply_log"
+	run_cycle_entry_drain 0 "$wake_args"
+	assert_eq "cycle entry wakes one refill with its source" "cycle-entry" "$(cat "$wake_args" 2>/dev/null || true)"
+	assert_file_absent "cycle entry never dispatches in-process" "$apply_log"
 	assert_file_exists "woken cycle entry retains the trigger for the refill" "$PULSE_EVENT_REFILL_TRIGGER_FILE"
 	if grep -q 'action=drain_completed source=cycle-entry pass=0 dispatch=woken trigger=retained' "$LOGFILE"; then
 		pass "woken cycle entry is logged"
@@ -579,24 +599,17 @@ test_cycle_entry_wakes_detached_refill_in_split_mode() {
 		fail "woken cycle entry is logged" "dispatch=woken was not logged"
 	fi
 
-	local case_spec="" split_rc="" wake_rc=""
-	for case_spec in "1:0:shared-lock" "0:1:unavailable-wake"; do
-		reset_state
-		rm -f "$wake_args"
-		split_rc="${case_spec%%:*}"
-		wake_rc="${case_spec#*:}"
-		wake_rc="${wake_rc%%:*}"
-		pulse_event_refill_write_trigger 622 6622
-		run_cycle_entry_drain "$split_rc" "$wake_rc" "$wake_args"
-		assert_file_absent "${case_spec##*:} cycle entry never dispatches in-process" "$apply_log"
-		if grep -q 'source=cycle-entry pass=0 dispatch=deferred trigger=retained' "$LOGFILE" &&
-			[[ -f "$PULSE_EVENT_REFILL_TRIGGER_FILE" ]]; then
-			pass "${case_spec##*:} cycle entry defers with the trigger retained"
-		else
-			fail "${case_spec##*:} cycle entry defers with the trigger retained" "deferral not observed"
-		fi
-		[[ "$split_rc" == "0" ]] || assert_file_absent "shared-lock cycle entry starts no wake" "$wake_args"
-	done
+	reset_state
+	rm -f "$wake_args"
+	pulse_event_refill_write_trigger 622 6622
+	run_cycle_entry_drain 1 "$wake_args"
+	assert_file_absent "unavailable-wake cycle entry never dispatches in-process" "$apply_log"
+	if grep -q 'source=cycle-entry pass=0 dispatch=deferred trigger=retained' "$LOGFILE" &&
+		[[ -f "$PULSE_EVENT_REFILL_TRIGGER_FILE" ]]; then
+		pass "unavailable-wake cycle entry defers with the trigger retained"
+	else
+		fail "unavailable-wake cycle entry defers with the trigger retained" "deferral not observed"
+	fi
 
 	# The woken --refill-only run keeps the cycle-entry source and dispatches.
 	reset_state
@@ -605,7 +618,7 @@ test_cycle_entry_wakes_detached_refill_in_split_mode() {
 	(
 		_LOCK_OWNED=false
 		_DISPATCH_LOCK_OWNED=true
-		run_cycle_entry_drain 0 0 "$wake_args" 1
+		run_cycle_entry_drain 0 "$wake_args" 1
 	)
 	assert_file_exists "woken cycle-entry refill dispatches" "$apply_log"
 	assert_file_absent "woken cycle-entry refill starts no further wake" "$wake_args"
@@ -687,7 +700,7 @@ main() {
 	test_signal_during_runtime_transition_retains_trigger
 	test_refill_only_defers_during_runtime_transition
 	test_split_refill_second_pass_gets_fresh_clock
-	test_cycle_entry_wakes_detached_refill_in_split_mode
+	test_cycle_entry_wakes_detached_refill
 	test_underfill_wake_forwards_refill_source
 	test_stale_wake_lock_is_reclaimed
 	printf '\nTests run: %s, failed: %s\n' "$TESTS_RUN" "$TESTS_FAILED"

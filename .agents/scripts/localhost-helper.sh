@@ -9,7 +9,7 @@ set -euo pipefail
 
 # Source shared constants if available
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$SCRIPT_DIR/shared-constants.sh" 2>/dev/null || true
+source "$SCRIPT_DIR/shared-constants.sh" || true
 
 # Error message constants (use shared-constants.sh if available, otherwise define locally)
 if [[ -z "${ERROR_UNKNOWN_COMMAND:-}" ]]; then

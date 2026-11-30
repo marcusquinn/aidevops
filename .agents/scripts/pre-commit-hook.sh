@@ -801,6 +801,53 @@ validate_pipe_early_exit() {
 	esac
 }
 
+# Print `file:line: text` for added, non-comment lines in a zero-context diff
+# that source shared-constants.sh with stderr sent to /dev/null.
+# Stdin: `git diff -U0` output for one file. Returns 0 always.
+_shared_constants_source_hits() {
+	local file="$1"
+	awk -v f="$file" '
+		/^@@ / {
+			split($3, plus, ",")
+			line = substr(plus[1], 2) + 0
+			hunk = 1
+			next
+		}
+		!hunk { next }
+		/^\+/ {
+			text = substr($0, 2)
+			if (text !~ /^[[:space:]]*#/ && text ~ /shared-constants\.sh"?[[:space:]]+2>\/dev\/null/) {
+				printf "%s:%d: %s\n", f, line, text
+			}
+			line++
+		}'
+	return 0
+}
+
+# ABSOLUTE gate on added lines (GH#40783): under Bash 3.2, shared-constants.sh
+# re-execs the caller with modern bash while the `2>/dev/null` on the caller's
+# shared-constants.sh source line is still active, so the whole re-executed
+# script runs with stderr discarded and every print_* message vanishes.
+# Legacy lines in touched files never block; tests are exempt.
+validate_shared_constants_source() {
+	local violations=0
+	local file="" hits=""
+	[[ $# -gt 0 ]] || return 0
+	print_info "Validating shared-constants.sh source lines (absolute, added lines)..."
+	for file in "$@"; do
+		case "$file" in
+		.agents/scripts/tests/* | */tests/test-* | test-*) continue ;;
+		esac
+		hits=$(staged_diff -U0 -- "$file" 2>/dev/null | _shared_constants_source_hits "$file")
+		if [[ -n "$hits" ]]; then
+			print_error "shared-constants.sh sourced with 2>/dev/null: the Bash 3.2 re-exec inherits silenced stderr (see the shared-constants.sh re-exec guard). Drop the redirect:"
+			printf '%s\n' "$hits" >&2
+			((++violations))
+		fi
+	done
+	return $violations
+}
+
 run_shellcheck() {
 	local violations=0
 
@@ -1642,24 +1689,32 @@ main_pre_commit() {
 	validate_pipe_early_exit "${modified_files[@]}" || ((total_violations += $?))
 	echo "" >&2
 
+	validate_shared_constants_source "${modified_files[@]}" || ((total_violations += $?))
+	echo "" >&2
+
 	# Final decision
 	if [[ $total_violations -eq 0 ]]; then
 		print_success "Pre-commit checks passed."
 		return 0
-	else
-		print_error "Quality violations detected ($total_violations total)"
-		echo "" >&2
-		print_info "To fix issues automatically, run:"
-		print_info "  ./.agents/scripts/quality-fix.sh"
-		echo "" >&2
-		print_info "To check current status, run:"
-		print_info "  ./.agents/scripts/linters-local.sh"
-		echo "" >&2
-		print_info "To bypass this check (not recommended), use:"
-		print_info "  git commit --no-verify"
-
-		return 1
 	fi
+	_print_pre_commit_failure "$total_violations"
+	return 1
+}
+
+# Print the violation total and remediation hints for a rejected commit.
+_print_pre_commit_failure() {
+	local total_violations="$1"
+	print_error "Quality violations detected ($total_violations total)"
+	echo "" >&2
+	print_info "To fix issues automatically, run:"
+	print_info "  ./.agents/scripts/quality-fix.sh"
+	echo "" >&2
+	print_info "To check current status, run:"
+	print_info "  ./.agents/scripts/linters-local.sh"
+	echo "" >&2
+	print_info "To bypass this check (not recommended), use:"
+	print_info "  git commit --no-verify"
+	return 0
 }
 
 _coderabbit_cli_review_timeout() {

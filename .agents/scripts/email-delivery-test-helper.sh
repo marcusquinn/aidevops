@@ -19,7 +19,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit
 # shellcheck source=/dev/null
-source "$SCRIPT_DIR/shared-constants.sh" 2>/dev/null || true
+source "$SCRIPT_DIR/shared-constants.sh" || true
 
 init_log_file
 
@@ -97,7 +97,7 @@ _analyze_subject_line() {
 	fi
 
 	# Dollar signs / currency
-	if echo "$subject" | grep -qiE '[$£€]|free|winner|prize|congratulations'; then
+	if grep -qiE '[$£€]|free|winner|prize|congratulations' <<<"$subject"; then
 		print_warning "Financial/prize language in subject - high spam trigger"
 		_increment_named_counter "$score_var" 15
 		_increment_named_counter "$issues_var" 1

@@ -120,6 +120,28 @@ Retention can remove an unreferenced bundle before an operator selects it, so
 `runtime-bundle list` is the authoritative eligibility inventory at execution
 time. A later successful setup or update may move the global link forward again.
 
+## Explicit Runtime Bundle Prune
+
+Retention normally runs only inside a successful activation. To apply it on
+demand, without a deploy or unrelated update work:
+
+```bash
+aidevops runtime-bundle prune --max-count 5 --dry-run
+aidevops runtime-bundle prune --max-count 5
+```
+
+Options: `--max-count N`, `--max-bytes N`, `--retention-days N`, `--dry-run`;
+unset limits use the `AIDEVOPS_RUNTIME_BUNDLE_*` values above. The command runs
+the same prune as activation under the runtime transition lock, so the active,
+previous, Pulse-pinned, and live-leased bundles are kept. It prints each removed
+(or, with `--dry-run`, would-be removed) bundle with its size.
+
+It also removes abandoned `.staging.<bundle-id>.XXXXXX` directories left by an
+interrupted stage: older than 24 hours
+(`AIDEVOPS_RUNTIME_BUNDLE_STAGING_MAX_AGE_SECONDS`) and whose creator PID, the
+last `-` field of the bundle ID, is not live. Activation applies the same
+cleanup.
+
 ## Coordinated Backup and Log Policies
 
 Setup, headless-runtime failure evidence, and Pulse remain separate storage

@@ -45,6 +45,7 @@
 #   Runtime (apps):   skipped — long-running by design
 #   Session count:    > 8 concurrent interactive sessions → warning
 #   Total aidevops:   > 8 GB aggregate RSS → warning
+#   Secret Service:   Linux only, provider > 256 MB RSS → warning (GH#40782)
 #
 # OS-level thresholds (secondary, informational only):
 #   kern.memorystatus_level: logged but NOT used for alerts (too noisy)
@@ -57,6 +58,7 @@
 #   TOOL_RUNTIME_MAX          Other tool max runtime in seconds (default: 1800)
 #   SESSION_COUNT_WARN        Interactive session warning threshold (default: 8)
 #   AGGREGATE_RSS_WARN_MB     Total aidevops RSS warning (default: 8192)
+#   KEYRING_RSS_WARN_MB       Linux Secret Service provider RSS warning (default: 256)
 #   AUTO_KILL_SHELLCHECK       Auto-kill runaway ShellCheck (default: true)
 #   MEMORY_COOLDOWN_SECS      Notification cooldown per category (default: 300)
 #   MEMORY_NOTIFY             Set to "false" to disable notifications (log only)
@@ -83,6 +85,7 @@ set -euo pipefail
 _MEMPRESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)" || exit 1
 # shellcheck source=/dev/null
 source "${_MEMPRESS_DIR}/shared-constants.sh"
+readonly _MEMPRESS_KEYRING_HELPER="${_MEMPRESS_DIR}/background-keychain-helper.sh"
 unset _MEMPRESS_DIR
 
 # --- Configuration -----------------------------------------------------------
@@ -105,6 +108,10 @@ TOOL_RUNTIME_MAX="${TOOL_RUNTIME_MAX:-1800}"            # 30 min
 # Session/aggregate thresholds
 SESSION_COUNT_WARN="${SESSION_COUNT_WARN:-8}"
 AGGREGATE_RSS_WARN_MB="${AGGREGATE_RSS_WARN_MB:-8192}" # 8 GB total
+
+# Linux Secret Service provider (GH#40782): gnome-keyring < 51.0 grows on every
+# secret read; a healthy daemon stays well under 100 MB.
+KEYRING_RSS_WARN_MB="${KEYRING_RSS_WARN_MB:-256}"
 
 # Auto-kill: ShellCheck processes are safe to kill (language server respawns them)
 readonly AUTO_KILL_SHELLCHECK="${AUTO_KILL_SHELLCHECK:-true}"
@@ -170,6 +177,7 @@ SHELLCHECK_RUNTIME_MAX=$(_validate_int SHELLCHECK_RUNTIME_MAX "$SHELLCHECK_RUNTI
 TOOL_RUNTIME_MAX=$(_validate_int TOOL_RUNTIME_MAX "$TOOL_RUNTIME_MAX" 1800 120)
 SESSION_COUNT_WARN=$(_validate_int SESSION_COUNT_WARN "$SESSION_COUNT_WARN" 8 2)
 AGGREGATE_RSS_WARN_MB=$(_validate_int AGGREGATE_RSS_WARN_MB "$AGGREGATE_RSS_WARN_MB" 8192 1024)
+KEYRING_RSS_WARN_MB=$(_validate_int KEYRING_RSS_WARN_MB "$KEYRING_RSS_WARN_MB" 256 64)
 COOLDOWN_SECS=$(_validate_int COOLDOWN_SECS "$COOLDOWN_SECS" 300 30)
 DAEMON_INTERVAL=$(_validate_int DAEMON_INTERVAL "$DAEMON_INTERVAL" 120 10)
 readonly COOLDOWN_SECS DAEMON_INTERVAL
@@ -751,6 +759,34 @@ _check_aggregate_and_os() {
 	return 0
 }
 
+# Phase 3b (Linux only, GH#40782): RSS of the Secret Service provider. It is
+# not an aidevops process, so it stays out of the per-process tool-runtime
+# path and the aggregate total. Also refreshes the gnome-keyring version
+# advisory. Appends findings to _check_findings[]; sets _check_has_warning.
+_check_secret_service_provider() {
+	local pid="" rss_kb="" rss_mb=0 name="unknown"
+	[[ "$(uname -s 2>/dev/null)" == "Linux" ]] || return 0
+	[[ -r "$_MEMPRESS_KEYRING_HELPER" ]] || return 0
+	# shellcheck source=./background-keychain-helper.sh
+	source "$_MEMPRESS_KEYRING_HELPER" || return 0
+	background_keyring_advisory || true
+	pid=$(_bkc_secret_service_pid) || pid=""
+	if [[ -z "$pid" ]]; then
+		# No session bus (cron): fall back to this user's gnome-keyring daemon.
+		pid=$(pgrep -n -u "$(id -u)" -x gnome-keyring-d 2>/dev/null) || pid=""
+	fi
+	[[ "$pid" =~ ^[1-9][0-9]*$ && -r "/proc/${pid}/status" ]] || return 0
+	rss_kb=$(awk '/^VmRSS:/ {print $2; exit}' "/proc/${pid}/status" 2>/dev/null) || rss_kb=""
+	[[ "$rss_kb" =~ ^[0-9]+$ ]] || return 0
+	rss_mb=$((rss_kb / 1024))
+	[[ -r "/proc/${pid}/comm" ]] && name=$(<"/proc/${pid}/comm")
+	if [[ "$rss_mb" -ge "$KEYRING_RSS_WARN_MB" ]]; then
+		_check_findings+=("WARNING|keyring|${pid}|Secret Service provider ${name} using ${rss_mb} MB RSS (limit: ${KEYRING_RSS_WARN_MB} MB); gnome-keyring before 51.0 leaks on every secret read, see auth-troubleshooting.md \"Linux: GNOME Keyring\"")
+		_check_has_warning=true
+	fi
+	return 0
+}
+
 # Phase 4: Log and notify for each finding; clear cooldowns on all-clear.
 # Reads _check_findings[], _check_has_critical, _check_has_warning,
 # total_rss_mb, process_count, session_count from caller scope.
@@ -765,12 +801,14 @@ _act_on_findings() {
 		if [[ -f "${STATE_DIR}/memory-pressure-rss.cooldown" ]] ||
 			[[ -f "${STATE_DIR}/memory-pressure-runtime.cooldown" ]] ||
 			[[ -f "${STATE_DIR}/memory-pressure-sessions.cooldown" ]] ||
-			[[ -f "${STATE_DIR}/memory-pressure-aggregate.cooldown" ]]; then
+			[[ -f "${STATE_DIR}/memory-pressure-aggregate.cooldown" ]] ||
+			[[ -f "${STATE_DIR}/memory-pressure-keyring.cooldown" ]]; then
 			log_msg "INFO" "All clear — ${process_count} processes, ${total_rss_mb} MB total RSS, ${session_count} sessions"
 			clear_cooldown "rss"
 			clear_cooldown "runtime"
 			clear_cooldown "sessions"
 			clear_cooldown "aggregate"
+			clear_cooldown "keyring"
 		fi
 		return 0
 	fi
@@ -844,6 +882,7 @@ do_check() {
 
 	# Phases 2+3: Aggregate and OS checks
 	_check_aggregate_and_os "$total_rss_mb" "$process_count" "$session_count"
+	_check_secret_service_provider
 
 	# Phase 4: Act on findings — capture exit code explicitly so set -e
 	# does not abort when _act_on_findings returns 1 (warning) or 2 (critical).
@@ -961,6 +1000,7 @@ _status_print_os_and_config() {
 	echo "  Tool runtime max:         $(_format_duration "$TOOL_RUNTIME_MAX")"
 	echo "  Session count warning:    ${SESSION_COUNT_WARN}"
 	echo "  Aggregate RSS warning:    ${AGGREGATE_RSS_WARN_MB} MB"
+	echo "  Keyring RSS warning:      ${KEYRING_RSS_WARN_MB} MB (Linux)"
 	echo "  Auto-kill ShellCheck:     ${AUTO_KILL_SHELLCHECK}"
 	echo "  Notification cooldown:    ${COOLDOWN_SECS}s"
 	echo "  Notifications:            ${NOTIFY_ENABLED}"
@@ -990,7 +1030,7 @@ _status_print_os_and_config() {
 	echo "--- Launchd ---"
 	echo ""
 	if [[ -f "${PLIST_PATH}" ]]; then
-		if launchctl list 2>/dev/null | grep -q "${LAUNCHD_LABEL}"; then
+		if grep -q "${LAUNCHD_LABEL}" <<<"$(launchctl list 2>/dev/null)"; then
 			echo "  Status: installed and loaded"
 		else
 			echo "  Status: installed but NOT loaded"
@@ -1251,6 +1291,7 @@ Process-level thresholds (primary):
   App runtime:      not checked (long-running by design)
   Session count:    warning >= ${SESSION_COUNT_WARN}
   Aggregate RSS:    warning >= ${AGGREGATE_RSS_WARN_MB}MB
+  Keyring RSS:      warning >= ${KEYRING_RSS_WARN_MB}MB (Linux Secret Service provider)
 
 Auto-kill (GH#2915):
   ShellCheck processes are auto-killed when they hit CRITICAL RSS (>${PROCESS_RSS_CRIT_MB}MB)
@@ -1264,6 +1305,7 @@ Environment variables:
   TOOL_RUNTIME_MAX          Other tool max runtime in seconds (default: 1800)
   SESSION_COUNT_WARN        Interactive session warning threshold (default: 8)
   AGGREGATE_RSS_WARN_MB     Total aidevops RSS warning (default: 8192)
+  KEYRING_RSS_WARN_MB       Linux Secret Service provider RSS warning (default: 256)
   AUTO_KILL_SHELLCHECK      Auto-kill runaway ShellCheck (default: true)
   MEMORY_COOLDOWN_SECS      Notification cooldown per category (default: 300)
   MEMORY_NOTIFY             Set to "false" to disable notifications

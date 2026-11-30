@@ -2486,7 +2486,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19321 fix(full-loop): commit-and-pr validators refuse .agents JS changes owned by scriptless .agents/package.json #auto-dispatch #bug ref:GH#40098 pr:#40103 completed:2026-11-23
 
-- [ ] t19322 perf(pulse): raise worker-slot occupancy by decoupling dispatch from the Pulse instance lock #feat #parent-task #priority:high ref:GH#40108
+- [x] t19322 perf(pulse): raise worker-slot occupancy by decoupling dispatch from the Pulse instance lock #feat #parent-task #priority:high ref:GH#40108 verified:2026-11-30 completed:2026-11-30
 
 - [x] t19323 feat(pulse): read-only dispatch throughput report (slot occupancy, ceremony cost, refill outcomes, supervisor cadence) #auto-dispatch #feat #priority:high ref:GH#40109 pr:#40113 completed:2026-11-24
 
@@ -2553,7 +2553,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19419 refactor(pulse): run the LLM supervisor on its own schedule and remove the drain-escape layers #auto-dispatch #framework #pulse #refactor ref:GH#40536 pr:#40547 completed:2026-11-27
 
-- [ ] t19420 refactor(pulse): remove shared-lock refill workarounds after the split dispatch lock soak #auto-dispatch #framework #pulse #refactor blocked-by:t19418,t19419 ref:GH#40537
+- [x] t19420 refactor(pulse): remove shared-lock refill workarounds after the split dispatch lock soak #auto-dispatch #framework #pulse #refactor blocked-by:t19418,t19419 ref:GH#40537 pr:#40787 completed:2026-11-30
 
 - [-] t19421 perf(pulse): make the cross-cycle negative cache hit so repeatedly refused candidates skip the dedup ceremony #auto-dispatch #feat #framework #pulse ref:GH#40538 declined:2026-11-27
 
@@ -2588,6 +2588,16 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 - [x] t19438 feat(diagnostics): system-wide resource hotspot report with session mapping #auto-dispatch #feat ref:GH#40703 pr:#40709 completed:2026-11-29
 
 - [x] t19439 fix(setup): stop agents-backups snapshots dominating Backblaze uploads #auto-dispatch #bug ref:GH#40704 pr:#40705 completed:2026-11-29
+
+- [x] t19441 Scripts silence their own stderr after the Bash 3.2 re-exec: drop 2>/dev/null from shared-constants.sh source lines #auto-dispatch #bug ref:GH#40783 pr:#40793 completed:2026-11-30
+
+- [x] t19442 credentials-lint-lib.sh: a bare NAME=value line aborts aidevops security and makes secret lint pass falsely #auto-dispatch #bug ref:GH#40788 pr:#40790 completed:2026-11-30
+
+- [x] t19443 todo_commit_push: planning PR publication fails with exit 1 and no reason unless AIDEVOPS_LOG_FILE is set #auto-dispatch #bug ref:GH#40791 pr:#40796 completed:2026-11-30
+
+- [ ] t19444 Linux credential-store runtime probe harness for keyring/Secret Service changes #feat #needs-maintainer-review ref:GH#40806
+
+- [ ] t19447 humanise: professional-document profile (pre-emptive disclaimers, calibrated hedging, hidden actor, firm voice) #feat ref:GH#40845
 
 ## In Progress
 

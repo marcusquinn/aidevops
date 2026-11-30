@@ -88,7 +88,7 @@ source "${SCRIPT_DIR}/full-loop-helper-help.sh"
 # Collapses full-loop steps 4.1-4.2.1 into a single deterministic call.
 # Workers and interactive sessions both use this — no parallel logic.
 #
-# Usage: full-loop-helper.sh commit-and-pr|create-pr --issue <N> --message <msg> [--title <title>] [--summary <what>] [--testing <how>] [--risk-level <level>] [--testing-level <level>] [--decisions <notes>] [--regression-evidence <why>] [--label <label>...] [--completion-bookkeeping --proof-pr <N> --task-id <tNNN>] [--allow-parent-close] [--keep-issue-open] [--ready] [--skip-hooks] [--no-rebase] [--base <branch>]
+# Usage: full-loop-helper.sh commit-and-pr|create-pr --issue <N> --message <msg> [--title <title>] [--summary <what>] [--testing <how>] [--risk-level <level>] [--testing-level <level>] [--runtime-verifier worker-eligible|interactive] [--decisions <notes>] [--regression-evidence <why>] [--label <label>...] [--completion-bookkeeping --proof-pr <N> --task-id <tNNN>] [--allow-parent-close] [--keep-issue-open] [--ready] [--skip-hooks] [--no-rebase] [--base <branch>]
 # --ready: create the PR non-draft (verified implementation intent); default interactive PRs are draft.
 # --base <branch>: stacked PR. Rebase onto origin/<branch> and open the PR against it
 #   (branch must exist on origin, differ from the current branch, and be an open PR head;
@@ -111,6 +111,8 @@ source "${SCRIPT_DIR}/full-loop-helper-help.sh"
 cmd_commit_and_pr() {
 	local issue_number="" commit_message="" pr_title="" summary_what="" summary_testing="" summary_decisions=""
 	local runtime_risk="" testing_level="" pr_metadata_overrides="" summary_regression=""
+	# GH#40607: caller-scoped for _build_pr_body (Verifier line of a runtime-pending body).
+	local runtime_verifier=""
 	local completion_bookkeeping=0 bookkeeping_proof_pr="" bookkeeping_task_id=""
 	local replacement_pr="" replacement_reason=""
 	local -a extra_labels=()
@@ -131,7 +133,7 @@ cmd_commit_and_pr() {
 			return 1
 		fi
 	fi
-	_validate_explicit_pr_metadata "$runtime_risk" "$testing_level" || return 1
+	_validate_explicit_pr_metadata "$runtime_risk" "$testing_level" "$runtime_verifier" || return 1
 	_validate_stack_base "$stack_base_arg" "$branch" "$repo" || return 1
 	_validate_completion_bookkeeping_request "$completion_bookkeeping" "$bookkeeping_proof_pr" \
 		"$bookkeeping_task_id" "$allow_parent_close" "$repo" \
@@ -367,12 +369,12 @@ _commit_and_pr_prepare_metadata() {
 		closing_keyword="For"
 		print_info "--keep-issue-open — using 'For' keyword; issue #${issue_number} stays open after merge"
 	fi
-	# GH#38823: evaluate the FINAL keyword (after planning/parent/keep-open
-	# overrides). A worker summary declaring `For/Ref #<this issue>` contradicts
-	# a closing PR; refuse instead of silently closing the issue.
+	# GH#38823/GH#40752: evaluate the FINAL keyword (after planning/parent/keep-open
+	# overrides). A worker summary declaring `For/Ref #<this issue>` or a checkpoint
+	# contradicts a closing PR; refuse instead of silently closing the issue.
 	if [[ "$worker_closing_check" -eq 1 && "$closing_keyword" != "For" && "$allow_parent_close" -eq 0 ]] &&
 		! _summary_declares_partial_self "$issue_number" "$summary_what" "$summary_testing" "${summary_decisions:-}"; then
-		print_error "Summary references 'For/Ref #${issue_number}' (partial PR) but commit-and-pr would emit a closing keyword and close the issue. Remove the self-reference if the work is complete (closure is intended), or finish the remaining criteria; unmet verification must not be lost on merge." >&2
+		_print_summary_partial_self_error "$issue_number"
 		return 1
 	fi
 	local replacement_note=""

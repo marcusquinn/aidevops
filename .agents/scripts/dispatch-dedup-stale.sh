@@ -258,12 +258,22 @@ _stale_recovery_latest_tick_ts_from_pages() {
 	return 0
 }
 
+_STALE_RECOVERY_LOOKUP_UNKNOWN="unknown"
+
+# A PR body line that references the issue: For/Ref/Resolves #N or slug#N.
+# shellcheck disable=SC2016 # jq program text, not shell expansion.
+_STALE_RECOVERY_JQ_REF_DEFS='
+	def refs_issue($n; $slug):
+		ascii_downcase | test("\\b(for|ref|refs|resolves|closes|fixes|close|fix|resolve):?\\s+(" + ($slug | gsub("[.]"; "[.]")) + ")?#" + $n + "\\b");
+'
+
 #######################################
 # Find a merged PR referencing the issue (For/Ref/Resolves #N) merged after
 # a timestamp. A merged partial PR is productive progress, not a no-PR stall,
 # so it must break the consecutive stale-recovery count.
-# Args: $1 = issue number, $2 = repo slug, $3 = ISO timestamp lower bound
-# Output: merged PR number or empty
+# Args: $1 = issue number, $2 = repo slug, $3 = ISO timestamp lower bound,
+#   $4 = "stats" to print "match=<pr> count=<n> matched=<m>" (GH#40759)
+# Output: merged PR number or empty (or the stats line)
 # Returns: 1 when the lookup failed or hit the result cap (incomplete), so the
 #   caller must not escalate on it; 0 on a complete search (match or none).
 #######################################
@@ -271,22 +281,151 @@ _stale_recovery_find_merged_pr_since() {
 	local issue_number="$1"
 	local repo_slug="$2"
 	local since_ts="$3"
+	local mode="${4:-}"
 	# gh paginates the search results up to GitHub's 1000-result search bound.
-	local _limit=1000 _json="" _count="" _slug_lc="" _match=""
-	[[ -n "$since_ts" ]] || return 0
+	local _limit=1000 _json="" _count="" _slug_lc="" _result="" _match="" _matched=""
+	if [[ -z "$since_ts" ]]; then
+		[[ "$mode" != "stats" ]] || printf 'match= count=skipped matched=skipped'
+		return 0
+	fi
 	_slug_lc=$(printf '%s' "$repo_slug" | tr '[:upper:]' '[:lower:]')
 	_json=$(gh pr list --repo "$repo_slug" --state merged --limit "$_limit" \
 		--search "${issue_number} in:body merged:>=${since_ts}" \
 		--json number,body,mergedAt 2>/dev/null) || return 1
 	_count=$(printf '%s' "$_json" | jq -er 'length' 2>/dev/null) || return 1
-	_match=$(printf '%s' "$_json" | jq -r \
-		--arg n "$issue_number" --arg since "$since_ts" --arg slug "$_slug_lc" '
+	_result=$(printf '%s' "$_json" | jq -r \
+		--arg n "$issue_number" --arg since "$since_ts" --arg slug "$_slug_lc" "${_STALE_RECOVERY_JQ_REF_DEFS}"'
 		[.[]? | select((.mergedAt // "") >= $since)
-			| select(.body // "" | ascii_downcase | test("\\b(for|ref|refs|resolves|closes|fixes|close|fix|resolve):?\\s+(" + ($slug | gsub("[.]"; "[.]")) + ")?#" + $n + "\\b"))]
-		| sort_by(.mergedAt) | last | .number // empty
+			| select(.body // "" | refs_issue($n; $slug))]
+		| "\(length) \(sort_by(.mergedAt) | last | .number // "")"
 	' 2>/dev/null) || return 1
+	_matched="${_result%% *}"
+	_match="${_result#* }"
+	[[ "$_matched" =~ ^[0-9]+$ ]] || return 1
 	[[ -n "$_match" || "$_count" -lt "$_limit" ]] || return 1
-	printf '%s' "$_match"
+	if [[ "$mode" == "stats" ]]; then
+		printf 'match=%s count=%s matched=%s' "$_match" "$_count" "$_matched"
+	else
+		printf '%s' "$_match"
+	fi
+	return 0
+}
+
+#######################################
+# Parse _stale_recovery_find_merged_pr_since output into globals (GH#40759).
+# Accepts the stats line or a bare PR number (legacy callers and test stubs).
+# Args: $1 = lookup output
+# Sets: _STALE_RECOVERY_LOOKUP_PR, _STALE_RECOVERY_LOOKUP_COUNT,
+#   _STALE_RECOVERY_LOOKUP_MATCHED
+#######################################
+_stale_recovery_parse_merged_lookup() {
+	local lookup="$1"
+	_STALE_RECOVERY_LOOKUP_PR=""
+	_STALE_RECOVERY_LOOKUP_COUNT="$_STALE_RECOVERY_LOOKUP_UNKNOWN"
+	_STALE_RECOVERY_LOOKUP_MATCHED="$_STALE_RECOVERY_LOOKUP_UNKNOWN"
+	if [[ "$lookup" =~ ^[0-9]+$ ]]; then
+		_STALE_RECOVERY_LOOKUP_PR="$lookup"
+		return 0
+	fi
+	[[ "$lookup" =~ (^|[[:space:]])match=([0-9]*)([[:space:]]|$) ]] && _STALE_RECOVERY_LOOKUP_PR="${BASH_REMATCH[2]}"
+	[[ "$lookup" =~ (^|[[:space:]])count=([a-z0-9]+)([[:space:]]|$) ]] && _STALE_RECOVERY_LOOKUP_COUNT="${BASH_REMATCH[2]}"
+	[[ "$lookup" =~ (^|[[:space:]])matched=([a-z0-9]+)([[:space:]]|$) ]] && _STALE_RECOVERY_LOOKUP_MATCHED="${BASH_REMATCH[2]}"
+	return 0
+}
+
+#######################################
+# GH#40759: find merge progress in trusted comment markers posted after a
+# timestamp. A merged-PR search can exit 0 with [] (rate limits, routing,
+# index lag); these markers come from the merge and worker-release paths.
+# Args: $1 = slurped comments pages JSON, $2 = ISO timestamp lower bound
+# Output: PR number from the newest marker, or empty
+#######################################
+_stale_recovery_merged_marker_pr_since() {
+	local comments_pages="$1"
+	local since_ts="$2"
+	[[ -n "$comments_pages" && -n "$since_ts" ]] || return 0
+	# shellcheck disable=SC2016 # jq program text, not shell expansion.
+	printf '%s' "$comments_pages" | jq -r --arg since "$since_ts" '
+		def text: .body // "";
+		#aidevops:trust-boundary -- only write-authorized authors can credit merge progress.
+		def trusted: any(.author_association | strings; test("^(OWNER|MEMBER|COLLABORATOR)$"));
+		def marker_pr:
+			(text | [scan("<!-- (?:PARTIAL_PARENT_CLOSEOUT|COMPLETION_CHECK):PR#([0-9]+) -->") | .[0]]
+				+ [scan("<!-- aidevops:ops kind=merged-partial-continuation pr=([0-9]+) -->") | .[0]]
+				+ (if test("worker_merged_partial_no_progress") then []
+					else [scan("(?m)^MERGED_PARTIAL_DELIVERY key=([0-9]+):") | .[0]] end))
+			| last // empty;
+		[.[] | .[]? | select(trusted and ((.created_at // "") >= $since))
+			| {created_at, id, pr: marker_pr}]
+		| sort_by(.created_at, .id) | last | .pr // empty
+	' 2>/dev/null || true
+	return 0
+}
+
+#######################################
+# GH#40759: find a merged same-repo PR that references the issue through the
+# issue timeline (cross-referenced events), independent of the search index.
+# Args: $1 = issue number, $2 = repo slug, $3 = ISO timestamp lower bound
+# Output: merged PR number or empty
+# Returns: 1 when the timeline read failed
+#######################################
+_stale_recovery_timeline_merged_pr_since() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local since_ts="$3"
+	local _slug_lc="" _pages=""
+	[[ -n "$since_ts" ]] || return 0
+	_slug_lc=$(printf '%s' "$repo_slug" | tr '[:upper:]' '[:lower:]')
+	_pages=$(gh api "repos/${repo_slug}/issues/${issue_number}/timeline?per_page=100" \
+		--paginate --slurp 2>/dev/null) || return 1
+	printf '%s' "$_pages" | jq -er --arg n "$issue_number" --arg since "$since_ts" \
+		--arg slug "$_slug_lc" "${_STALE_RECOVERY_JQ_REF_DEFS}"'
+		def repo_name: (.repository.full_name // (.repository_url // "" | sub("^.*/repos/"; ""))) | ascii_downcase;
+		[.[] | .[]? | select(.event == "cross-referenced") | .source.issue // empty
+			| select((.pull_request.merged_at // "") >= $since and (.pull_request.merged_at // "") != "")
+			| select(repo_name == $slug)
+			| select(.body // "" | refs_issue($n; $slug))]
+		| sort_by(.pull_request.merged_at) | last | (.number // "" | tostring)
+	' 2>/dev/null || return 1
+	return 0
+}
+
+#######################################
+# GH#40759: second-source merge progress check for an empty merged-PR search.
+# Args: $1 = issue number, $2 = repo slug, $3 = ISO lower bound,
+#   $4 = slurped comments pages JSON
+# Output: "<source> <pr>" (source: marker|timeline) or empty
+# Returns: 1 when no marker exists and the timeline read failed
+#######################################
+_stale_recovery_progress_fallback() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local since_ts="$3"
+	local comments_pages="$4"
+	local pr=""
+	[[ -n "$since_ts" ]] || return 0
+	pr=$(_stale_recovery_merged_marker_pr_since "$comments_pages" "$since_ts")
+	if [[ "$pr" =~ ^[0-9]+$ ]]; then
+		printf 'marker %s' "$pr"
+		return 0
+	fi
+	pr=$(_stale_recovery_timeline_merged_pr_since "$issue_number" "$repo_slug" "$since_ts") || return 1
+	[[ "$pr" =~ ^[0-9]+$ ]] || return 0
+	printf 'timeline %s' "$pr"
+	return 0
+}
+
+#######################################
+# GH#40759: diagnosable audit marker for the merged-PR lookup.
+# Args: $1 = since, $2 = fallback source/PR description (or "none")
+#######################################
+_stale_recovery_lookup_marker() {
+	local since_ts="$1"
+	local fallback="${2:-none}"
+	printf '<!-- stale-recovery-merged-lookup since=%s count=%s matched=%s pr=%s fallback=%s -->' \
+		"${since_ts:-none}" "${_STALE_RECOVERY_LOOKUP_COUNT:-$_STALE_RECOVERY_LOOKUP_UNKNOWN}" \
+		"${_STALE_RECOVERY_LOOKUP_MATCHED:-$_STALE_RECOVERY_LOOKUP_UNKNOWN}" \
+		"${_STALE_RECOVERY_LOOKUP_PR:-none}" "${fallback// /:}"
 	return 0
 }
 
@@ -667,15 +806,33 @@ _stale_recovery_escalate() {
 		printf 'STALE_RECHECK_BLOCKED: issue #%s in %s — evidence changed before escalation\n' "$issue_number" "$repo_slug"
 		return 0
 	fi
-	local merged_pr=""
-	if ! merged_pr=$(_stale_recovery_find_merged_pr_since "$issue_number" "$repo_slug" "$progress_since"); then
+	local merged_pr="" merged_lookup="" fallback="" fallback_pages="" lookup_marker=""
+	if ! merged_lookup=$(_stale_recovery_find_merged_pr_since "$issue_number" "$repo_slug" "$progress_since" stats); then
 		printf 'STALE_RECOVERY_UNCERTAIN: issue #%s in %s — final merged PR lookup incomplete; preserving assignment\n' "$issue_number" "$repo_slug"
 		return 1
 	fi
+	_stale_recovery_parse_merged_lookup "$merged_lookup"
+	merged_pr="$_STALE_RECOVERY_LOOKUP_PR"
 	if [[ -n "$merged_pr" ]]; then
 		printf 'STALE_PROGRESS_PRESERVED: issue #%s in %s — merged PR #%s appeared before escalation\n' "$issue_number" "$repo_slug" "$merged_pr"
 		return 0
 	fi
+	# GH#40759: a successful but empty search must not suspend an issue whose
+	# comment markers or timeline show a merge since the last tick.
+	if [[ -n "$progress_since" ]]; then
+		fallback_pages=$(_stale_recovery_fetch_comments_pages "$issue_number" "$repo_slug")
+		if [[ -z "$fallback_pages" ]] ||
+			! fallback=$(_stale_recovery_progress_fallback "$issue_number" "$repo_slug" "$progress_since" "$fallback_pages"); then
+			printf 'STALE_RECOVERY_UNCERTAIN: issue #%s in %s — merged PR search empty and progress cross-check failed; preserving assignment\n' "$issue_number" "$repo_slug"
+			return 1
+		fi
+		if [[ -n "$fallback" ]]; then
+			printf 'STALE_PROGRESS_PRESERVED: issue #%s in %s — merged PR #%s found by %s cross-check; merged PR search returned none\n' \
+				"$issue_number" "$repo_slug" "${fallback#* }" "${fallback%% *}"
+			return 0
+		fi
+	fi
+	lookup_marker=$(_stale_recovery_lookup_marker "$progress_since" "${fallback:-none}")
 
 	# Unassign stale workers (still needed to clean up the assignment)
 	local _esc_ifs="${IFS:-}"
@@ -705,6 +862,7 @@ _stale_recovery_escalate() {
 	gh_issue_comment "$issue_number" --repo "$repo_slug" \
 		--body "$(aidevops_ops_marker stale-recovery-escalated)"$'\n'"<!-- ops:start — workers: skip this comment, it is audit trail not implementation context -->
 <!-- stale-recovery-tick:escalated (threshold=${_threshold}) -->
+${lookup_marker}
 **Stale recovery threshold reached** (t2008)
 
 This issue has been stale-recovered **${_prior_ticks}** consecutive time(s) without producing a PR. Further automated dispatch is suspended until a human reviews the root cause.
@@ -937,7 +1095,8 @@ _stale_recovery_apply() {
 <!-- WORKER_SUPERSEDED runners=${stale_assignees} ts=${_now_ts} -->
 ${tick_marker}
 <!-- stale-recovery-checked-through:${checked_through} -->
-${_STALE_RECOVERY_MERGED_PR:+<!-- stale-recovery-progress:merged-pr -->
+${_STALE_RECOVERY_LOOKUP_MARKER:+${_STALE_RECOVERY_LOOKUP_MARKER}
+}${_STALE_RECOVERY_MERGED_PR:+<!-- stale-recovery-progress:merged-pr -->
 Merged PR #${_STALE_RECOVERY_MERGED_PR} since the previous tick counts as progress; consecutive count restarted.
 }**Stale assignment recovered** (GH#15060)
 
@@ -1039,14 +1198,28 @@ _recover_stale_assignment() {
 		return 0
 	fi
 	_STALE_RECOVERY_MERGED_PR=""
+	_STALE_RECOVERY_LOOKUP_MARKER=""
 	if [[ "$_prior_ticks" -gt 0 ]]; then
+		local _merged_lookup="" _fallback=""
 		_last_tick_ts=$(_stale_recovery_latest_tick_ts_from_pages "$_comments_pages")
-		if ! _STALE_RECOVERY_MERGED_PR=$(_stale_recovery_find_merged_pr_since "$issue_number" "$repo_slug" "$_last_tick_ts"); then
+		if ! _merged_lookup=$(_stale_recovery_find_merged_pr_since "$issue_number" "$repo_slug" "$_last_tick_ts" stats); then
 			printf 'STALE_RECOVERY_UNCERTAIN: issue #%s in %s — merged PR lookup incomplete; preserving assignment\n' \
 				"$issue_number" "$repo_slug"
 			return 1
 		fi
+		_stale_recovery_parse_merged_lookup "$_merged_lookup"
+		_STALE_RECOVERY_MERGED_PR="$_STALE_RECOVERY_LOOKUP_PR"
 		[[ "$_STALE_RECOVERY_MERGED_PR" =~ ^[0-9]+$ ]] || _STALE_RECOVERY_MERGED_PR=""
+		# GH#40759: an empty search is not proof of no progress; cross-check.
+		if [[ -z "$_STALE_RECOVERY_MERGED_PR" ]]; then
+			if ! _fallback=$(_stale_recovery_progress_fallback "$issue_number" "$repo_slug" "$_last_tick_ts" "$_comments_pages"); then
+				printf 'STALE_RECOVERY_UNCERTAIN: issue #%s in %s — merged PR search empty and timeline cross-check failed; preserving assignment\n' \
+					"$issue_number" "$repo_slug"
+				return 1
+			fi
+			[[ -z "$_fallback" ]] || _STALE_RECOVERY_MERGED_PR="${_fallback#* }"
+		fi
+		_STALE_RECOVERY_LOOKUP_MARKER=$(_stale_recovery_lookup_marker "$_last_tick_ts" "${_fallback:-none}")
 		# Merged partial PR since the previous tick = progress: restart the count.
 		[[ -z "$_STALE_RECOVERY_MERGED_PR" ]] || _prior_ticks=0
 	fi

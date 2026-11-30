@@ -84,6 +84,8 @@ _stats_run_bounded() {
 
 _stats_kill_bounded_tree() {
 	local pid="$1" child
+	# #aidevops:trust-boundary (GH#40830): never stop/kill PID <= 1 or ourselves.
+	[[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != "1" && "$pid" != "$$" && "$pid" != "${BASHPID:-$$}" ]] || return 0
 	kill -STOP "$pid" 2>/dev/null || return 0
 	while IFS= read -r child; do
 		[[ -z "$child" ]] || _stats_kill_bounded_tree "$child"

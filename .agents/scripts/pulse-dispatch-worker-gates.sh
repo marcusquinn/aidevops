@@ -242,15 +242,66 @@ _dlw_canary_last_failure_reason() {
 
 _dlw_canary_failure_is_soft() {
 	local reason="$1"
-	# GH#36698: model_unavailable stays soft (as the provider_error it was
-	# previously classified as); the canary records a model-only backoff, so
-	# the worker selector moves to the next same-tier candidate.
+	# GH#40765: model_unavailable is deliberately not soft. A bypass claimed
+	# the issue and launched a worker whose own selection then found the
+	# just-backed-off model with no same-tier fallback, so it released the
+	# claim as worker_not_launched on every cycle. _dlw_canary_preflight now
+	# retries the canary on the next same-tier candidate or skips before claim.
 	case "$reason" in
-		inconclusive | overload | provider_error | rate_limit | timeout | transient | model_unavailable)
+		inconclusive | overload | provider_error | rate_limit | timeout | transient)
 			return 0
 			;;
 	esac
 	return 1
+}
+
+#######################################
+# GH#40765: true when the canary that just ran failed because the probed model
+# is not entitled (model_unavailable). The canary records a model-only backoff
+# for that model, so the rejected candidate cannot be selected again until the
+# backoff expires. Only a failure written after this attempt started counts,
+# so a stale reason file never triggers the fallback path.
+# Args: canary exit code, epoch seconds when the canary attempt started
+# Returns: 0 when the canary failure is a fresh model_unavailable, 1 otherwise
+#######################################
+_dlw_canary_model_unavailable_since() {
+	local canary_rc="$1"
+	local started_at="$2"
+	local fail_file="" fail_epoch=""
+	[[ "$canary_rc" =~ ^[0-9]+$ && "$started_at" =~ ^[0-9]+$ ]] || return 1
+	# 0 passed; 75/78 mean selection found no candidate, not a probe rejection.
+	case "$canary_rc" in 0 | 75 | 78) return 1 ;; esac
+	[[ "$(_dlw_canary_last_failure_reason)" == "model_unavailable" ]] || return 1
+	fail_file="$(_dlw_headless_state_dir)/canary-last-fail"
+	fail_epoch=$(cat "$fail_file" 2>/dev/null || printf '%s' "0")
+	[[ "$fail_epoch" =~ ^[0-9]+$ ]] || return 1
+	[[ "$fail_epoch" -ge "$started_at" ]] || return 1
+	return 0
+}
+
+#######################################
+# GH#40765: after a canary passed on a fallback because the dispatcher's first
+# pick was rejected as model_unavailable, point the dispatch at the candidate
+# the worker will actually use (the rejected model is backed off), so the
+# dispatch comment and worker launch no longer name the unusable model.
+# Honours the A/B routing table the original pick used. Best-effort.
+# Args: dispatch model tier
+#######################################
+_dlw_refresh_selected_model_after_fallback() {
+	local tier="$1"
+	local fallback_model=""
+	local select_rc=0
+	if [[ -n "${_DLW_AB_ROUTING_TABLE:-}" ]]; then
+		fallback_model=$(AIDEVOPS_MODEL_ROUTING_TABLE="$_DLW_AB_ROUTING_TABLE" \
+			"$HEADLESS_RUNTIME_HELPER" select --role worker --tier "$tier" 2>/dev/null) || select_rc=$?
+	else
+		fallback_model=$("$HEADLESS_RUNTIME_HELPER" select --role worker --tier "$tier" 2>/dev/null) || select_rc=$?
+	fi
+	if [[ "$select_rc" -eq 75 || "$select_rc" -eq 78 ]]; then
+		return 75
+	fi
+	[[ -n "$fallback_model" ]] && _DLW_SELECTED_MODEL="$fallback_model"
+	return 0
 }
 
 _dlw_recent_worker_evidence() {
@@ -491,6 +542,43 @@ _dlw_tier_unavailable_defers_candidate() {
 	return 0
 }
 
+#######################################
+# GH#40765: run the worker canary, re-running it (bounded by
+# PULSE_CANARY_MODEL_FALLBACK_ATTEMPTS, default 3) while it fails with a fresh
+# model_unavailable. Each rejection backs that model off, so the re-run's
+# selection moves to the next same-tier candidate, or exits 75/78 when none is
+# left, instead of the dispatcher claiming an issue for a doomed worker.
+# Reads the caller's _canary_cmd / _canary_env arrays (dynamic scope).
+# Args: issue number, repo slug, worker log, dispatch model tier
+# Sets: _DLW_CANARY_RC, _DLW_CANARY_LOG_OFFSET (worker_log size before the
+#       last run), _DLW_CANARY_STARTED (epoch of the last run),
+#       _DLW_CANARY_FALLBACKS (re-runs performed)
+#######################################
+_dlw_run_canary_with_model_fallback() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local worker_log="$3"
+	local dispatch_model_tier="$4"
+	local fallback_max="${PULSE_CANARY_MODEL_FALLBACK_ATTEMPTS:-3}"
+	[[ "$fallback_max" =~ ^[0-9]+$ ]] || fallback_max=3
+	_DLW_CANARY_FALLBACKS=0
+	while :; do
+		_DLW_CANARY_LOG_OFFSET=0
+		if [[ -f "$worker_log" ]]; then
+			_DLW_CANARY_LOG_OFFSET=$(wc -c <"$worker_log" 2>/dev/null | tr -d '[:space:]') || _DLW_CANARY_LOG_OFFSET=0
+			[[ "$_DLW_CANARY_LOG_OFFSET" =~ ^[0-9]+$ ]] || _DLW_CANARY_LOG_OFFSET=0
+		fi
+		_DLW_CANARY_STARTED=$(date +%s)
+		_DLW_CANARY_RC=0
+		env "${_canary_env[@]}" "${_canary_cmd[@]}" >>"$worker_log" 2>&1 || _DLW_CANARY_RC=$?
+		_dlw_canary_model_unavailable_since "$_DLW_CANARY_RC" "$_DLW_CANARY_STARTED" || break
+		[[ "$_DLW_CANARY_FALLBACKS" -lt "$fallback_max" ]] || break
+		_DLW_CANARY_FALLBACKS=$((_DLW_CANARY_FALLBACKS + 1))
+		echo "[dispatch_with_dedup] #${issue_number} in ${repo_slug}: canary model rejected as model_unavailable in tier ${dispatch_model_tier}; model backed off, retrying same-tier fallback ${_DLW_CANARY_FALLBACKS}/${fallback_max} (GH#40765)" >>"$LOGFILE"
+	done
+	return 0
+}
+
 _dlw_canary_preflight() {
 	local issue_number="$1"
 	local repo_slug="$2"
@@ -511,18 +599,22 @@ _dlw_canary_preflight() {
 		echo "[dispatch_with_dedup] #${issue_number} in ${repo_slug}: minimum worker floor active — canary still checks runtime/model health only" >>"$LOGFILE"
 	fi
 
-	local canary_rc=0 canary_log_offset=0
-	if [[ -f "$worker_log" ]]; then
-		canary_log_offset=$(wc -c <"$worker_log" 2>/dev/null | tr -d '[:space:]') || canary_log_offset=0
-		[[ "$canary_log_offset" =~ ^[0-9]+$ ]] || canary_log_offset=0
-	fi
-	env "${_canary_env[@]}" "${_canary_cmd[@]}" >>"$worker_log" 2>&1 || canary_rc=$?
+	# _canary_cmd and _canary_env are read by the runner through dynamic scope.
+	_dlw_run_canary_with_model_fallback "$issue_number" "$repo_slug" "$worker_log" "$dispatch_model_tier"
+	local canary_rc="$_DLW_CANARY_RC" canary_log_offset="$_DLW_CANARY_LOG_OFFSET"
+	local canary_started="$_DLW_CANARY_STARTED" fallback_attempts="$_DLW_CANARY_FALLBACKS"
 	if [[ "$canary_rc" -ne 75 && "$canary_rc" -ne 78 ]]; then
 		# GH#40143: only 75/78 prove the tier unselectable. Clearing on any
 		# other outcome is the safe direction: candidates take the full path.
 		_dlw_tier_unavailable_clear "$dispatch_model_tier"
 	fi
-	[[ "$canary_rc" -ne 0 ]] || return 0
+	if [[ "$canary_rc" -eq 0 ]]; then
+		if [[ "$fallback_attempts" -ne 0 ]] && ! _dlw_refresh_selected_model_after_fallback "$dispatch_model_tier"; then
+			echo "[dispatch_with_dedup] Skipping #${issue_number} in ${repo_slug} — no selectable model in tier ${dispatch_model_tier} after same-tier fallback; no claim or dispatch comment, will retry next cycle (GH#40765)" >>"$LOGFILE"
+			return 1
+		fi
+		return 0
+	fi
 
 	if [[ "$canary_rc" -eq 75 || "$canary_rc" -eq 78 ]]; then
 		# GH#38717: no model in the dispatch tier is selectable (75 = every
@@ -542,6 +634,15 @@ _dlw_canary_preflight() {
 		_dlw_tier_unavailable_probe_higher "$dispatch_model_tier"
 		pulse_stats_increment "worker_canary_no_selectable_model_count" 2>/dev/null || true
 		echo "[dispatch_with_dedup] Skipping #${issue_number} in ${repo_slug} — no selectable model in tier ${dispatch_model_tier} (${selection_state}); will retry next cycle (GH#38717)${selection_reasons:+ [${selection_reasons}]}" >>"$LOGFILE"
+		return 1
+	fi
+
+	# GH#40765: fallback retries are exhausted and the last probe still hit a
+	# rejected model. Never bypass: skip before the claim and dispatch comment;
+	# the rejected models stay backed off and the next cycle re-selects.
+	if _dlw_canary_model_unavailable_since "$canary_rc" "$canary_started"; then
+		pulse_stats_increment "worker_canary_model_unavailable_count" 2>/dev/null || true
+		echo "[dispatch_with_dedup] Skipping #${issue_number} in ${repo_slug} — canary model_unavailable after ${fallback_attempts} same-tier fallback attempt(s) in tier ${dispatch_model_tier}; rejected models are backed off, no claim or dispatch comment, will retry next cycle (GH#40765)" >>"$LOGFILE"
 		return 1
 	fi
 

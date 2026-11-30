@@ -173,6 +173,7 @@ main_scan() {
 	test_scan_fails_closed_without_graphql_cost
 	test_scan_pr_excludes_human_threads_by_default
 	test_scan_pr_can_include_human_threads_with_opt_in
+	test_scan_pr_preview_pairs_thread_ids_with_paths
 	return 0
 }
 

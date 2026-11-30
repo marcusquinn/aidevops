@@ -738,6 +738,14 @@ assert_rejected "GH#38823 Ref #<dispatched issue> in testing is refused" \
 	_summary_declares_partial_self 42 "done" "see ref #42"
 assert_accepted "GH#38823 reference to another issue is allowed" \
 	_summary_declares_partial_self 42 "Follow-up for #43" "ok"
+assert_rejected "GH#40752 checkpoint summary is refused" \
+	_summary_declares_partial_self 42 "Draft checkpoint: banner pending" "ok"
+assert_rejected "GH#40752 checkpoint line in testing is refused" \
+	_summary_declares_partial_self 42 "done" $'Unit tests pass.\nPartial checkpoint — runtime verification pending'
+_summary_declares_partial_self 42 "**Checkpoint:** remaining work" "ok" || true
+assert_contains "GH#40752 refusal names the checkpoint form" "${_SUMMARY_PARTIAL_SELF_REASON:-}" "checkpoint"
+assert_accepted "GH#40752 mid-sentence checkpoint mentions are allowed" \
+	_summary_declares_partial_self 42 "Fix the draft checkpoint unblock sweep" "checkpoint-continuation tests pass"
 
 # GH#39558: runtime-pending is the legitimate route when a runner cannot
 # exercise a Critical/High change; the PR opens held and cannot merge.
@@ -836,6 +844,20 @@ assert_rejected "merge refuses a present section with no recognized risk" \
 undelimited_body=$'## Runtime Testing\n\n- **Risk level:** Low\n- **Verification:** runtime-pending\n'
 assert_rejected "merge refuses a Verification line without its evidence delimiter" \
 	merge_refusal_for_body "$undelimited_body"
+
+# GH#40736: em-dash-free separators parse to the same level and evidence.
+for separator_line in "self-assessed: go test" "self-assessed - go test" "self-assessed -- go test" \
+	"self-assessed — go test" "self-assessed:go test"; do
+	separator_body=$'## Runtime Testing\n\n- **Risk level:** Low\n- **Verification:** '"${separator_line}"$'\n'
+	separator_meta=$(printf '%s' "$separator_body" | _runtime_testing_metadata_from_body)
+	assert_contains "separator '${separator_line}' parses the level" \
+		"$(printf '%s' "$separator_meta" | jq -r '.level + "|" + .evidence')" "self-assessed|go test"
+	assert_accepted "merge accepts Low '${separator_line}'" merge_refusal_for_body "$separator_body"
+done
+for bad_line in "self-assessed-x go test" "bogus — go test" "bogus: go test"; do
+	bad_body=$'## Runtime Testing\n\n- **Risk level:** Low\n- **Verification:** '"${bad_line}"$'\n'
+	assert_rejected "merge refuses unknown level '${bad_line}'" merge_refusal_for_body "$bad_body"
+done
 
 # shellcheck disable=SC2312
 eval "$(sed -n '/^_merge_check_runtime_evidence() {/,/^}/p' "${SCRIPT_DIR_TEST}/full-loop-helper-merge.sh")"

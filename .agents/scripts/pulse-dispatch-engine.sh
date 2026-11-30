@@ -1181,8 +1181,8 @@ _pulse_gate_runnable_count() {
 #######################################
 #######################################
 # t19324 (GH#40112): dispatch-lock bracket for rounds that run outside the
-# instance lock (active-pulse refill, early-exit recycle fill). Flag off or
-# without the lock module (standalone sourcing): always enter, nothing taken.
+# instance lock (active-pulse refill, early-exit recycle fill). Without the
+# lock module (standalone sourcing only): always enter, nothing taken.
 # Arguments: $1 - stage label
 # Returns: 0 to run the round, 1 when another round holds the dispatch lock.
 #######################################
@@ -1265,8 +1265,8 @@ maybe_refill_underfilled_pool_during_active_pulse() {
 		echo "$now_epoch"
 		return 0
 	fi
-	# t19324: with PULSE_DISPATCH_LOCK_SPLIT=1 a busy dispatch lock means a
-	# refill is already dispatching; advance the clock and leave it to it.
+	# t19324: a busy dispatch lock means a refill is already dispatching;
+	# advance the clock and leave it to it.
 	if ! _dispatch_round_enter "active_pulse_refill"; then
 		echo "$now_epoch"
 		return 0
@@ -1669,9 +1669,9 @@ _run_early_exit_recycle_loop() {
 		fi
 		_early_exit_recycle_fill_allowed || break
 
-		# t19324: this fill runs after instance-lock release; with
-		# PULSE_DISPATCH_LOCK_SPLIT=1 it is a dispatch round like any other.
-		# A busy lock means another round is already refilling: stop here.
+		# t19324: this fill runs after instance-lock release as a dispatch
+		# round like any other. A busy lock means another round is already
+		# refilling: stop here.
 		_dispatch_round_enter "early_exit_recycle_fill" || break
 		local early_dispatched
 		early_dispatched=$(dispatch_max) || early_dispatched=0

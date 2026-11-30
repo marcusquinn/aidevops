@@ -169,6 +169,66 @@ envelope path was used, otherwise `self-review`. Unsupported runtimes report the
 limitation instead of a fictional reviewer. Risk-based independent review stays
 required where `review-core.md` requires it.
 
+### Named-model review
+
+When the user names a catalogued model for a bounded check (for example "get
+Fable to review it": `anthropic/claude-fable-5-2`, listed by `opencode models
+anthropic`), the parent never self-reviews under that name and never says child
+models cannot be chosen. Tier routing picks by workload; the named route picks by
+explicit instruction. Use it for independent advisory inference over supplied
+evidence, not for routine uncertainty.
+
+**Parent reasoning does not reach children.** A parent's effort (for example
+xhigh) never raises a child's effort on another model; only the exact same model
+is clamped to the parent's variant. A named child uses the envelope `variant`, else
+the routing table's reasoning for that model, else the provider default.
+
+**Native Task (OpenCode plugin).** Use `named-model-review` with a JSON prompt
+(optionally prefixed `[effort:*]`). `variant` is optional:
+
+```json
+{
+  "model": "anthropic/claude-fable-5-2",
+  "variant": "high",
+  "objective": "Independently check the supplied render descriptions against the brief",
+  "scope": "Only the supplied evidence; no tools, edits or delegation",
+  "evidence": "Supply the brief, observations and acceptance criteria here",
+  "output": "Return a verdict, evidence-cited findings and uncertainties in 400 words"
+}
+```
+
+The plugin validates the pin before any inference: well-formed `provider/model`,
+optional `named_model_pins.allowed` allowlist in the routing table (absent means
+catalogue-wide), provider catalogue, connected provider with usable credentials,
+`chatgpt_oauth_restrictions` for OpenAI OAuth, local-only policy, and live
+entitlement or rate-limit state. Any failure stops with `Named model route
+unavailable: <reason>`; there is no substitute model, tier fallback, capability
+escalation or provider switch, and a host that runs a different model fails
+closed. Report the failure and let the user choose. On success the result starts
+with `[AIDEvOps named model: model=<id> variant=<variant>]` and its metadata
+carries `aidevopsNamedModel` (`model`, `variant`, `childSessionID`); quote them
+when reporting who reviewed. The child is tool-free, so it cannot receive image or
+file attachments; paste text evidence or use the headless route. This profile is
+OpenCode V1 plugin-only; existing tier routing and `specialist-advisor` are
+unchanged. Restart OpenCode after upgrading.
+
+**Headless fallback (works today, attachments supported).** Run a standalone worker
+on the named model, passing files to `opencode run` via `--opencode-arg`:
+
+```bash
+headless-runtime-helper.sh run --role worker --standalone-prompt \
+  --session-key named-review-1 --dir <worktree> --title "Named-model review" \
+  --prompt-file <prompt.md> --model anthropic/claude-fable-5-2 [--variant high] \
+  --opencode-arg -f --opencode-arg <image-or-file>
+```
+
+Repeat the `-f`/`<file>` pair per attachment. `-f`/`--file` is the attachment flag
+of `opencode run --help`; `--opencode-arg` forwards it verbatim (OpenCode runtime
+only), and `--private-workload` accepts nothing but `--pure`. An explicit
+`--model` is never replaced by automatic fallback. The worker has write tools: scope the prompt to review only,
+give it a worktree it may not harm, and treat its report as advisory evidence the
+parent verifies.
+
 ### Improve efficiency during ordinary work
 
 Optimise verified completion per allowance window and human attention, not minimum
@@ -297,7 +357,7 @@ the intent ledger; do not move adjacent-domain judgment into SEO.
 
 For narrower domains such as Reports, App Stack, WordPress, Shopify, Cloudflare, Proxmox, Remotion, CalDAV, public relations, or browser/mobile work, read `reference/domain-index.md` and the relevant skill/subagent entry before defaulting to Build+. For repeatable browser operations or web data mining, route through `/auto-browse` and `.agents/workflows/auto-browse.md` so profile state, safety gates, and private/shareable artifact boundaries are handled consistently.
 
-Product-facing copy such as websites, campaigns, customer email, social posts, and marketing or introductory sections uses `content/humanise.md` by default before delivery. Ordinary replies, engineering documentation, reports, issues, and PRs use the plain-language baseline in `AGENTS.md`; do not load Humanise unless the user explicitly requests it or the passage itself is product copy. An explicit `/humanise` request remains valid for any supplied prose.
+Product-facing copy such as websites, campaigns, customer email, social posts, and marketing or introductory sections uses `content/humanise.md` by default before delivery. Professional documents for external readers (statements, submissions, proposals, client reports, formal letters) also use it, with its "Professional documents" adjustments. Ordinary replies, engineering documentation, internal reports, issues, and PRs use the plain-language baseline in `AGENTS.md`; do not load Humanise unless the user explicitly requests it or the passage itself is product copy or a professional document. An explicit `/humanise` request remains valid for any supplied prose.
 
 ## Report routing
 

@@ -71,6 +71,7 @@ subagents:
   # Built-in
   - research-only
   - specialist-advisor
+  - named-model-review
   - general
   - explore
   # Bounded OpenCode plugin roles (other runtimes retain research-only)
@@ -110,6 +111,8 @@ For Build+ delegations, mark each prompt with its lowest sufficient `[effort:*]`
 Prefer the daily-driver parent and low-effort bounded children. For evidenced
 specialist difficulty or explicit escalation requests, use `specialist-advisor`
 with supplied evidence; selection, exclusions and envelope: `reference/agent-routing.md`.
+When the user names a catalogued model for a bounded check ("get Fable to review it"),
+use `named-model-review` with a `model` field; never self-review under that name.
 
 ## Quick Reference
 

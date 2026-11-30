@@ -65,7 +65,7 @@ PEER_QUARANTINE_HELPER_DIR="${PEER_QUARANTINE_HELPER_DIR:-$(cd "$(dirname "${BAS
 # shellcheck source=./shared-constants.sh
 # shellcheck disable=SC1091
 if [[ -r "${PEER_QUARANTINE_HELPER_DIR}/shared-constants.sh" ]]; then
-	source "${PEER_QUARANTINE_HELPER_DIR}/shared-constants.sh" 2>/dev/null || true
+	source "${PEER_QUARANTINE_HELPER_DIR}/shared-constants.sh" || true
 fi
 # Local fallbacks for color codes if shared-constants didn't load.
 [[ -z "${RED+x}" ]] && RED=''

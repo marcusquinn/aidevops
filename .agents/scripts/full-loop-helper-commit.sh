@@ -99,12 +99,20 @@ source "${_FULL_LOOP_COMMIT_DIR}/full-loop-helper-commit-gates.sh"
 # shellcheck disable=SC1091  # sub-library resolved at runtime via the helper directory
 source "${_FULL_LOOP_COMMIT_DIR}/full-loop-helper-commit-continuation.sh"
 
+# Shared checkpoint-declaration predicate for the summary guard (GH#40752);
+# normally already loaded through shared-constants.sh's gh wrappers.
+if ! declare -F _gh_pr_body_declares_checkpoint >/dev/null 2>&1; then
+	# shellcheck source=./gh-closing-reference-lib.sh
+	# shellcheck disable=SC1091  # sub-library resolved at runtime via the helper directory
+	source "${_FULL_LOOP_COMMIT_DIR}/gh-closing-reference-lib.sh"
+fi
+
 # --- Argument Parsing ---
 
 # Parse commit-and-pr arguments into caller-scoped variables.
 # Expects the caller to have declared: issue_number, commit_message, pr_title,
 # summary_what, summary_testing, summary_decisions, summary_regression,
-# runtime_risk, testing_level, completion_bookkeeping, bookkeeping_proof_pr, bookkeeping_task_id,
+# runtime_risk, testing_level, runtime_verifier, completion_bookkeeping, bookkeeping_proof_pr, bookkeeping_task_id,
 # skip_rebase, extra_labels (array).
 # Returns 1 on unknown argument.
 _parse_commit_and_pr_args() {
@@ -116,7 +124,7 @@ _parse_commit_and_pr_args() {
 		arg="${args[$index]}"
 		pr_metadata_overrides="${pr_metadata_overrides:-} ${arg#--}"
 		case "$arg" in
-		--issue | --message | --title | --summary | --testing | --risk-level | --testing-level | --decisions | --regression-evidence | --label | --proof-pr | --task-id | --replace-pr | --replacement-reason | --base)
+		--issue | --message | --title | --summary | --testing | --risk-level | --testing-level | --runtime-verifier | --decisions | --regression-evidence | --label | --proof-pr | --task-id | --replace-pr | --replacement-reason | --base)
 			if [[ $((index + 1)) -ge ${#args[@]} ]]; then
 				print_error "${arg} requires a value"
 				return 1
@@ -154,6 +162,7 @@ _parse_commit_and_pr_args() {
 			testing_level="$value"
 			index=$((index + 2))
 			;;
+		--runtime-verifier) runtime_verifier="$value"; index=$((index + 2)) ;; # GH#40607
 		--decisions)
 			summary_decisions="$value"
 			index=$((index + 2))
@@ -163,14 +172,8 @@ _parse_commit_and_pr_args() {
 			extra_labels+=("$value")
 			index=$((index + 2))
 			;;
-		--proof-pr)
-			bookkeeping_proof_pr="$value"
-			index=$((index + 2))
-			;;
-		--task-id)
-			bookkeeping_task_id="$value"
-			index=$((index + 2))
-			;;
+		--proof-pr) bookkeeping_proof_pr="$value"; index=$((index + 2)) ;;
+		--task-id) bookkeeping_task_id="$value"; index=$((index + 2)) ;;
 		--replace-pr) replacement_pr="$value"; index=$((index + 2)) ;;
 		--replacement-reason) replacement_reason="$value"; index=$((index + 2)) ;;
 		--base) stack_base_arg="$value"; index=$((index + 2)) ;; # stacked PR base
@@ -909,6 +912,8 @@ _review_repair_closing_keyword() {
 # GH#38823: fail closed when a worker summary declares the dispatched issue
 # as `For`/`Ref #N` (a partial PR) while commit-and-pr would emit `Resolves #N`
 # and close it, losing unmet verification criteria. Returns 1 on contradiction.
+# GH#40752: a line-start checkpoint declaration is the same contradiction;
+# _SUMMARY_PARTIAL_SELF_REASON names which form matched.
 # Arguments: issue_number, then summary text fields. References to other
 # issues are unaffected (GH#36864 turns them into `Ref #M` under Related).
 _summary_declares_partial_self() {
@@ -916,15 +921,33 @@ _summary_declares_partial_self() {
 	shift
 	local text="" reference_number=""
 	local pattern='(^|[^[:alnum:]_])([Ff][Oo][Rr]|[Rr][Ee][Ff])[:[:space:]]+#([0-9]+)'
+	_SUMMARY_PARTIAL_SELF_REASON=""
 	for text in "$@"; do
+		if _gh_pr_body_declares_checkpoint "$text" >/dev/null; then
+			_SUMMARY_PARTIAL_SELF_REASON="checkpoint"
+			return 1
+		fi
 		while [[ "$text" =~ $pattern ]]; do
 			reference_number="${BASH_REMATCH[3]}"
 			if [[ "$reference_number" == "$issue_number" ]]; then
+				_SUMMARY_PARTIAL_SELF_REASON="for-ref"
 				return 1
 			fi
 			text="${text/"${BASH_REMATCH[0]}"/}"
 		done
 	done
+	return 0
+}
+
+# Explain a _summary_declares_partial_self refusal by its matched form.
+# Arguments: issue_number. Reads _SUMMARY_PARTIAL_SELF_REASON.
+_print_summary_partial_self_error() {
+	local issue_number="$1"
+	if [[ "${_SUMMARY_PARTIAL_SELF_REASON:-}" == "checkpoint" ]]; then
+		print_error "Summary declares a checkpoint (partial work) but commit-and-pr would emit a closing keyword and close issue #${issue_number}. Finish the remaining criteria and describe the completed work, or open the checkpoint with --keep-issue-open (For #${issue_number}); unmet verification must not be lost on merge." >&2
+		return 0
+	fi
+	print_error "Summary references 'For/Ref #${issue_number}' (partial PR) but commit-and-pr would emit a closing keyword and close the issue. Remove the self-reference if the work is complete (closure is intended), or finish the remaining criteria; unmet verification must not be lost on merge." >&2
 	return 0
 }
 
@@ -945,6 +968,7 @@ _build_pr_body() {
 	local regression_evidence="${12:-}"
 	local runtime_risk=""
 	local testing_level=""
+	local verifier_line=""
 	local related="" related_numbers=" "
 	local field="" text="" reference="" reference_number="" prefix=""
 	local reference_pattern='(^|[^[:alnum:]_])([Ff][Oo][Rr]|[Rr][Ee][Ff])[:[:space:]]+#([0-9]+)'
@@ -971,6 +995,8 @@ _build_pr_body() {
 		"$replacement_note" "$decisions" "$regression_evidence" || return 1
 	runtime_risk=$(_derive_runtime_risk "$requested_risk" "$files_changed" "$summary_what" "$base_ref") || return 1
 	testing_level=$(_resolve_runtime_testing_level "$runtime_risk" "$requested_testing_level" "$summary_testing") || return 1
+	# GH#40607: runtime_verifier is the caller-scoped --runtime-verifier value.
+	verifier_line=$(_runtime_verifier_line "$runtime_risk" "$testing_level" "${runtime_verifier:-}") || return 1
 	# GH#39558: the Runtime Testing parser ends evidence at a "- **" bullet, so
 	# render bold-label bullets inside accepted evidence as plain bullets; the
 	# merge recheck and continued PRs then read the evidence that was accepted.
@@ -1000,7 +1026,8 @@ ${decisions}
 
 - **Risk level:** ${runtime_risk}
 - **Verification:** ${testing_level} — ${summary_testing:-no additional evidence supplied}
-
+${verifier_line:+${verifier_line}
+}
 ${regression_evidence:+## Regression Evidence
 
 ${regression_evidence}
@@ -1585,6 +1612,8 @@ _inherit_pr_runtime_metadata() {
 	[[ "$override_flags" == *" risk-level "* ]] || runtime_risk=$(printf '%s' "$metadata" | jq -r '.risk')
 	[[ "$override_flags" == *" testing-level "* ]] || testing_level=$(printf '%s' "$metadata" | jq -r '.level')
 	[[ "$override_flags" == *" testing "* ]] || summary_testing=$(printf '%s' "$metadata" | jq -r '.evidence')
+	# GH#40607: an unreadable or absent classification inherits as interactive.
+	[[ "$override_flags" == *" runtime-verifier "* ]] || runtime_verifier=$(printf '%s' "$metadata" | jq -r '.verifier // ""')
 	return 0
 }
 
@@ -1631,6 +1660,16 @@ if old and new:
         replacement = re.search(pattern, new[0], re.M | re.S)
         if overrides & flags and replacement:
             text = re.sub(pattern, lambda _: replacement[0], text, flags=re.M | re.S)
+    # GH#40607: the Verifier line follows any metadata override, so a level or
+    # classification change never leaves a stale worker-eligible line behind.
+    if overrides & {'runtime-verifier', 'testing-level', 'risk-level'}:
+        line = r'^- \*\*Verifier:\*\* [^\n]*\n?'
+        replacement = re.search(line, new[0], re.M)
+        text = re.sub(line, '', text, flags=re.M)
+        anchor = re.search(r'^- \*\*Verification:\*\* .*?(?=^- \*\*|\Z)', text, re.M | re.S)
+        if replacement and anchor:
+            end = anchor.start() + len(anchor[0].rstrip('\n'))
+            text = text[:end] + '\n' + replacement[0].rstrip('\n') + text[end:]
     current = current[:old.start()] + text + current[old.end():]
 elif new:
     current = insert_section(current, new[0])

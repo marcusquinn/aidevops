@@ -8,8 +8,8 @@
 #
 # Regression tests for _parent_body_has_phase_markers() in
 # issue-sync-lib-compose.sh and the warning wiring at the two creation call
-# sites (issue-sync-helper.sh cmd_push, claim-task-id.sh create_github_issue
-# bare-fallback path).
+# sites (issue-sync-helper.sh cmd_push, claim-task-id-platform.sh
+# create_github_issue bare-fallback path).
 #
 # The function is a pure string check: exit 0 if the body carries a
 # decomposition marker the reconciler understands, exit 1 if the body has
@@ -230,18 +230,20 @@ assert_grep \
 	'_post_parent_task_no_markers_warning "\$repo" "\$_PUSH_CREATED_NUM"' \
 	"$SCRIPT_DIR/issue-sync-helper.sh"
 
-# Call site 2: claim-task-id.sh create_github_issue bare-fallback path
+# Call site 2: claim-task-id-platform.sh create_github_issue bare-fallback path.
+# GH#40777 split claim-task-id.sh into focused modules; the call lives in the
+# platform module (sourced by the entrypoint).
 assert_grep \
 	"18: claim-task-id create_github_issue calls _post_parent_task_no_markers_warning" \
 	'_post_parent_task_no_markers_warning "\$_slug_for_warn" "\$issue_num"' \
-	"$SCRIPT_DIR/claim-task-id.sh"
+	"$SCRIPT_DIR/claim-task-id-platform.sh"
 
 # CRITICAL: neither call site REMOVES the parent-task label (t2211 rule).
 # The warning is advisory-only — removing the label would defeat
 # dispatch-blocking.
 TESTS_RUN=$((TESTS_RUN + 1))
 if grep -qE 'remove-label.*parent-task|--remove-label[[:space:]]*parent-task' \
-	"$SCRIPT_DIR/issue-sync-helper.sh" "$SCRIPT_DIR/claim-task-id.sh" 2>/dev/null; then
+	"$SCRIPT_DIR/issue-sync-helper.sh" "$SCRIPT_DIR/claim-task-id-platform.sh" 2>/dev/null; then
 	TESTS_FAILED=$((TESTS_FAILED + 1))
 	echo "${TEST_RED}FAIL${TEST_NC}: 19: neither call site removes parent-task label (t2211)"
 	echo "  found a --remove-label parent-task incantation — this would defeat dispatch-blocking"

@@ -21,6 +21,20 @@ def interrupted(signum, frame):
     raise InterruptedError("probe interrupted")
 
 
+class AuthUnavailable(Exception):
+    pass
+
+
+def classify_tool_error(text):
+    # Fixed labels from known prefixes only; raw error text is never emitted.
+    text = text if isinstance(text, str) else ''
+    if text.startswith('BLOCKED by shared command policy'):
+        return 'command_policy'
+    if text.startswith('The user rejected permission'):
+        return 'permission_rejected'
+    return 'tool_error'
+
+
 def run(command, cwd, env, timeout):
     # Kill the entire owned process group, including model/MCP descendants.
     # Regular files avoid OpenCode truncating large debug output at process.exit.
@@ -40,7 +54,8 @@ def run(command, cwd, env, timeout):
             try:
                 try:
                     os.killpg(child.pid, signal.SIGKILL)
-                except ProcessLookupError:
+                except (ProcessLookupError, PermissionError):
+                    # macOS returns EPERM when the group holds only zombies.
                     pass
                 child.wait()
             finally:
@@ -53,7 +68,13 @@ def main():
         "Run trusted TSV permission probes in isolated OpenCode sessions. "
         "TSV: id<TAB>step|step. Each row gets a fresh session. "
         "Outputs are content-free: arbitrary tool input/output may contain secrets. "
-        "Only report.jsonl and sanitized probe events survive, including on failure."))
+        "Only report.jsonl and sanitized probe events survive, including on failure. "
+        "Tool errors carry error_class: command_policy, permission_rejected or tool_error. "
+        "The shared command policy rejects shell-redirection probes (for example '> /dev/tty') "
+        "before the permission broker, so they prove nothing: use operand forms "
+        "such as 'cat /dev/null' and 'cat /dev/tty'. "
+        "The sandbox never receives the shared OAuth pool (no rotation or writes); "
+        "hosts whose auth comes only from that pool report harness=auth_unavailable on HTTP 401."))
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--worktree', type=Path)
     mode.add_argument('--baseline', action='store_true')
@@ -218,6 +239,7 @@ def main():
                                   cwd, env, args.timeout)
             tools = 0
             errors = 0
+            auth_failed = False
             for line in output.splitlines():
                 try:
                     event = json.loads(line)
@@ -225,8 +247,12 @@ def main():
                     continue
                 if event.get('type') == 'error':
                     errors += 1
-                    emit({'probe': probe_id, 'session_error': safe_label(
-                        (event.get('error') or {}).get('name'))})
+                    err = event.get('error') or {}
+                    emit({'probe': probe_id, 'session_error': safe_label(err.get('name'))})
+                    err_data = err.get('data') if isinstance(err.get('data'), dict) else {}
+                    if 401 in (err.get('statusCode'), err.get('status'),
+                               err_data.get('statusCode'), err_data.get('status')):
+                        auth_failed = True
                 part = event.get('part') or {}
                 if part.get('type') != 'tool':
                     continue
@@ -236,8 +262,11 @@ def main():
                 tool_input = state.get('input') or {}
                 input_kind = ('filePath' if 'filePath' in tool_input else
                               'command' if 'command' in tool_input else 'other')
+                status = safe_label(state.get('status'))
+                extra = ({'error_class': classify_tool_error(state.get('error'))}
+                         if status == 'error' else {})
                 emit({'probe': probe_id, 'tool': safe_label(part.get('tool')),
-                      'status': safe_label(state.get('status')),
+                      'status': status, **extra,
                       'input': input_kind + ': [content suppressed]',
                       'output': '[content suppressed; {} characters]'.format(len(str(payload)))})
             emit({'probe': probe_id, 'exit_code': code, 'tool_events': tools, 'errors': errors})
@@ -253,9 +282,16 @@ def main():
                         target.write(json.dumps(record) + '\n')
                     emit(record)
                 raw_events.unlink()
+            if auth_failed:
+                raise AuthUnavailable()
             if errors or code != 0 or tools == 0:
                 raise RuntimeError('probe session failed without usable tool evidence')
         result = 0
+    except AuthUnavailable:
+        emit({'harness': 'auth_unavailable', 'http_status': 401,
+              'remediation': 'sandbox has only auth.json credentials; the shared OAuth pool is '
+                             'deliberately not exposed. Add a provider key to auth.json or probe '
+                             'with a --model whose credentials live there'})
     except (Exception, KeyboardInterrupt) as error:
         # Never echo provider errors, credentials, config, prompts or raw stderr.
         emit({'harness': 'failed', 'error_type': type(error).__name__,

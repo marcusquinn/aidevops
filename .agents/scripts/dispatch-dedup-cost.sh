@@ -53,12 +53,17 @@ _COST_REPO_BUDGET_MIN=100000
 # otherwise a repository could only ever lower a budget, never raise it.
 _COST_REPO_BUDGET_MAX=100000000
 # GH#40030: GH#39951 switched footers to full usage (cache and reasoning
-# included) and raised the install default 25x (800K -> 20M). Repository files
+# included) and replaced the flat 800K non-cache default. Repository files
 # written before then are in legacy non-cache units; read verbatim, a former
 # 2.5x-default override (2M) became a tenth of the new default and tripped on a
-# single ordinary attempt. Files without COST_BUDGET_UNIT=full-v1 are legacy and
-# are scaled by the same ratio before clamping.
-_COST_LEGACY_BUDGET_SCALE=25
+# single ordinary attempt. Files without COST_BUDGET_UNIT=full-v1 are legacy.
+# GH#40761: a fixed 25x scale (the then-flat 20M / 800K) went stale when
+# GH#40483 split the defaults by tier (thinking 60M = 75x): a legacy 2M
+# "raise" override became 50M, below the 60M thinking default, and tripped a
+# thinking task after three median attempts. Legacy values are therefore
+# multiples of this legacy flat default, rescaled against the current framework
+# default for the same key before clamping.
+_COST_LEGACY_DEFAULT_BUDGET=800000
 _COST_FULL_BUDGET_UNIT="full-v1"
 
 #######################################
@@ -84,27 +89,46 @@ _cost_repo_path_for_slug() {
 # COST_BUDGET_(SIMPLE|STANDARD|THINKING|DEFAULT)=<digits> lines are accepted,
 # and values are clamped to [_COST_REPO_BUDGET_MIN, _COST_REPO_BUDGET_MAX].
 # Values are full-usage tokens only when the file declares
-# COST_BUDGET_UNIT=full-v1; otherwise they are legacy non-cache tokens and are
-# multiplied by _COST_LEGACY_BUDGET_SCALE before clamping (GH#40030).
+# COST_BUDGET_UNIT=full-v1; otherwise they are legacy non-cache tokens written
+# against the flat _COST_LEGACY_DEFAULT_BUDGET and keep their ratio to it:
+# value * current framework default for that key / legacy default, before
+# clamping (GH#40030, GH#40761). A legacy raise therefore stays a raise for
+# every tier, and future framework recalibrations carry legacy files along.
 # Args: $1 = repo slug (owner/repo)
+#       $2..$5 = current framework SIMPLE, STANDARD, THINKING, DEFAULT budgets
 #######################################
 _cost_repo_budget_overrides() {
 	local repo_slug="$1"
-	local repo_path conf line key value
+	local base_simple="${2:-20000000}"
+	local base_standard="${3:-40000000}"
+	local base_thinking="${4:-60000000}"
+	local base_default="${5:-40000000}"
+	local repo_path conf line key value base
 	repo_path=$(_cost_repo_path_for_slug "$repo_slug")
 	[[ -n "$repo_path" ]] || return 0
 	repo_path="${repo_path/#\~/$HOME}"
 	conf="${repo_path}/.aidevops/dispatch-cost-budgets.conf"
 	[[ -f "$conf" ]] || return 0
-	local scale="$_COST_LEGACY_BUDGET_SCALE"
+	local legacy_units=1
 	if grep -qxE "COST_BUDGET_UNIT=${_COST_FULL_BUDGET_UNIT}"$'\r?' "$conf" 2>/dev/null; then
-		scale=1
+		legacy_units=0
 	fi
 	while IFS= read -r line || [[ -n "$line" ]]; do
 		line="${line%$'\r'}"
 		[[ "$line" =~ ^(COST_BUDGET_(SIMPLE|STANDARD|THINKING|DEFAULT))=([0-9]{1,9})$ ]] || continue
 		key="${BASH_REMATCH[1]}"
-		value=$((10#${BASH_REMATCH[3]} * scale))
+		value=$((10#${BASH_REMATCH[3]}))
+		if [[ "$legacy_units" -eq 1 ]]; then
+			case "${BASH_REMATCH[2]}" in
+			SIMPLE) base="$base_simple" ;;
+			STANDARD) base="$base_standard" ;;
+			THINKING) base="$base_thinking" ;;
+			*) base="$base_default" ;;
+			esac
+			# Malformed framework value: fall back to the GH#40030 flat 25x scale.
+			[[ "$base" =~ ^[0-9]{1,10}$ ]] || base=$((_COST_LEGACY_DEFAULT_BUDGET * 25))
+			value=$((value * 10#$base / _COST_LEGACY_DEFAULT_BUDGET))
+		fi
 		if [[ "$value" -lt "$_COST_REPO_BUDGET_MIN" ]]; then
 			value="$_COST_REPO_BUDGET_MIN"
 		elif [[ "$value" -gt "$_COST_REPO_BUDGET_MAX" ]]; then
@@ -148,7 +172,8 @@ _get_cost_budget_for_tier() {
 			COST_BUDGET_THINKING) COST_BUDGET_THINKING="$_value" ;;
 			COST_BUDGET_DEFAULT) COST_BUDGET_DEFAULT="$_value" ;;
 			esac
-		done < <(_cost_repo_budget_overrides "$repo_slug")
+		done < <(_cost_repo_budget_overrides "$repo_slug" "$COST_BUDGET_SIMPLE" \
+			"$COST_BUDGET_STANDARD" "$COST_BUDGET_THINKING" "$COST_BUDGET_DEFAULT")
 	fi
 
 	# Strip "tier:" prefix if present

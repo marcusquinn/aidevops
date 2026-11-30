@@ -1246,6 +1246,44 @@ _feedback_route_apply_terminal_label() {
 	return 0
 }
 
+# GH#40768: a conflict route may proceed past a worker-applied hold whose only
+# trusted scope is runtime-pending. The hold stays on the PR (the new head is
+# runtime-verified again) and no automation-hold marker is written. Any other
+# kind, scope, untrusted author or failed lookup returns 1 (caller defers).
+_feedback_route_runtime_pending_hold_bypass() {
+	local pr_number="$1"
+	local repo_slug="$2"
+	local kind="$3"
+
+	[[ "$kind" == "conflict" ]] || return 1
+	if ! declare -F _dps_hold_is_runtime_pending_only >/dev/null 2>&1; then
+		# shellcheck source=pulse-dirty-pr-sweep.sh
+		# shellcheck disable=SC1091
+		source "${SCRIPT_DIR:-.}/pulse-dirty-pr-sweep.sh" 2>/dev/null || return 1
+		declare -F _dps_hold_is_runtime_pending_only >/dev/null 2>&1 || return 1
+	fi
+	#aidevops:trust-boundary GH#40768 -- _dps_latest_hold_scope requires a write-authority record author
+	_dps_hold_is_runtime_pending_only "$repo_slug" "$pr_number"
+	return $?
+}
+
+# GH#40768: print 1 when the PR's current hold may be ignored for this route
+# (labels carry the hold and the runtime-pending-only bypass holds), else 0.
+_feedback_route_hold_ignore_flag() {
+	local kind="$1"
+	local pr_number="$2"
+	local repo_slug="$3"
+	local labels="$4"
+
+	if _feedback_route_labels_include "$labels" "$PULSE_FEEDBACK_ROUTE_HOLD_LABEL" \
+		&& _feedback_route_runtime_pending_hold_bypass "$pr_number" "$repo_slug" "$kind"; then
+		printf '1'
+		return 0
+	fi
+	printf '0'
+	return 0
+}
+
 _feedback_route_recover_automation_pr_hold() {
 	local pr_number="$1"
 	local repo_slug="$2"
@@ -1511,7 +1549,9 @@ _feedback_route_close_and_finish() {
 		snapshot=$(_feedback_route_pr_snapshot "$pr_number" "$repo_slug") || return "$PULSE_FEEDBACK_ROUTE_DEFERRED_RC"
 		IFS=$'\t' read -r pr_state current_head labels <<<"$snapshot"
 		[[ "$pr_state" == "$PULSE_FEEDBACK_ROUTE_OPEN_STATE" && "$current_head" == "$expected_head" ]] || return "$PULSE_FEEDBACK_ROUTE_DEFERRED_RC"
-		_feedback_route_labels_allow_worker_route "$labels" || return "$PULSE_FEEDBACK_ROUTE_DEFERRED_RC"
+		_feedback_route_labels_allow_worker_route "$labels" \
+			"$(_feedback_route_hold_ignore_flag "$kind" "$pr_number" "$repo_slug" "$labels")" \
+			|| return "$PULSE_FEEDBACK_ROUTE_DEFERRED_RC"
 		_feedback_route_owner_allows "$linked_issue" "$repo_slug" || return "$PULSE_FEEDBACK_ROUTE_DEFERRED_RC"
 		_feedback_route_gh_write pr close "$pr_number" --repo "$repo_slug" \
 			--comment "${close_comment}
@@ -1630,6 +1670,7 @@ _feedback_route_prepare_finalization_snapshot() {
 	local current_head=""
 	local labels=""
 	local clear_automation_hold=0
+	local keep_hold=0
 
 	_feedback_route_guard_closed_issue "$pr_number" "$repo_slug" "$linked_issue" "$kind" "$expected_head" || return $?
 	snapshot=$(_feedback_route_pr_snapshot "$pr_number" "$repo_slug") || {
@@ -1657,13 +1698,16 @@ _feedback_route_prepare_finalization_snapshot() {
 		return $?
 	fi
 	if _feedback_route_labels_include "$labels" "$PULSE_FEEDBACK_ROUTE_HOLD_LABEL"; then
-		if ! _feedback_route_recover_automation_pr_hold "$pr_number" "$repo_slug" "$linked_issue" \
+		if _feedback_route_runtime_pending_hold_bypass "$pr_number" "$repo_slug" "$kind"; then
+			keep_hold=1
+		elif ! _feedback_route_recover_automation_pr_hold "$pr_number" "$repo_slug" "$linked_issue" \
 			"$expected_head" "$kind"; then
 			_feedback_route_defer "$pr_number" "$repo_slug" "$linked_issue" \
 				"current ${kind} hold has no exact automation generation provenance; preserving maintainer hold"
 			return $?
+		else
+			clear_automation_hold=1
 		fi
-		clear_automation_hold=1
 		snapshot=$(_feedback_route_pr_snapshot "$pr_number" "$repo_slug") || {
 			_feedback_route_defer "$pr_number" "$repo_slug" "$linked_issue" \
 				"PR snapshot unavailable after exact automation hold recovery"
@@ -1676,7 +1720,7 @@ _feedback_route_prepare_finalization_snapshot() {
 			return $?
 		fi
 	fi
-	if ! _feedback_route_labels_allow_worker_route "$labels"; then
+	if ! _feedback_route_labels_allow_worker_route "$labels" "$keep_hold"; then
 		_feedback_route_defer "$pr_number" "$repo_slug" "$linked_issue" \
 			"current PR ownership labels prohibit ${kind} finalization"
 		return $?
@@ -1768,7 +1812,8 @@ _finalize_feedback_route() {
 			"${kind} route head changed after issue transition (${expected_head} to ${current_head:-unknown})"
 		return $?
 	fi
-	if ! _feedback_route_labels_allow_worker_route "$labels"; then
+	if ! _feedback_route_labels_allow_worker_route "$labels" \
+		"$(_feedback_route_hold_ignore_flag "$kind" "$pr_number" "$repo_slug" "$labels")"; then
 		_feedback_route_hold_for_maintainer "$pr_number" "$repo_slug" "$linked_issue" \
 			"PR ownership labels changed during ${kind} finalization"
 		return $?
@@ -1793,6 +1838,7 @@ _feedback_route_guard_existing_terminal_label() {
 	local completion_marker=""
 	local terminal_label=""
 	local marker_prefix="<!-- feedback-route:start:${kind}:PR${pr_number}:SHA"
+	local keep_hold=0
 
 	snapshot=$(_feedback_route_pr_snapshot "$pr_number" "$repo_slug") || {
 		_feedback_route_defer "$pr_number" "$repo_slug" "$linked_issue" "cannot inspect existing ${kind} terminal label"
@@ -1811,7 +1857,9 @@ _feedback_route_guard_existing_terminal_label() {
 		return $?
 	fi
 	if _feedback_route_labels_include "$labels" "$PULSE_FEEDBACK_ROUTE_HOLD_LABEL"; then
-		if ! _feedback_route_recover_automation_pr_hold "$pr_number" "$repo_slug" "$linked_issue" \
+		if _feedback_route_runtime_pending_hold_bypass "$pr_number" "$repo_slug" "$kind"; then
+			keep_hold=1
+		elif ! _feedback_route_recover_automation_pr_hold "$pr_number" "$repo_slug" "$linked_issue" \
 			"$current_head" "$kind"; then
 			_feedback_route_defer "$pr_number" "$repo_slug" "$linked_issue" \
 				"current ${kind} hold has no exact automation generation provenance; preserving maintainer hold"
@@ -1820,7 +1868,7 @@ _feedback_route_guard_existing_terminal_label() {
 		snapshot=$(_feedback_route_pr_snapshot "$pr_number" "$repo_slug") || return "$PULSE_FEEDBACK_ROUTE_DEFERRED_RC"
 		IFS=$'\t' read -r pr_state current_head labels <<<"$snapshot"
 	fi
-	if _feedback_route_labels_block_routing "$labels"; then
+	if _feedback_route_labels_block_routing "$labels" "$keep_hold"; then
 		_feedback_route_defer "$pr_number" "$repo_slug" "$linked_issue" \
 			"current PR ownership labels prohibit ${kind} route recovery"
 		return $?

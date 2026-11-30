@@ -47,6 +47,7 @@ setup() {
 	cp "$REPO_ROOT/.agents/scripts/privacy-guard-helper.sh" "$agents_dir/scripts/"
 	cp "$REPO_ROOT"/.agents/scripts/shared-*.sh "$agents_dir/scripts/"
 	cp "$REPO_ROOT/.agents/scripts/gh-closing-reference-lib.sh" "$agents_dir/scripts/"
+	cp "$REPO_ROOT/.agents/scripts/full-loop-helper-subject.sh" "$agents_dir/scripts/"
 	chmod +x "$agents_dir/scripts/agent-sources-helper.sh" "$agents_dir/scripts/subagent-index-helper.sh"
 
 	cat >"$agents_dir/configs/agent-sources.json" <<JSON
@@ -174,7 +175,11 @@ test_sync_without_node_fails_open() {
 
 	local cmd=""
 	local cmd_path=""
-	for cmd in bash cat cp dirname find grep jq ln mkdir readlink rm rsync sed; do
+	# python3/gnumkdir are not Node and must stay available: on hosts whose
+	# /usr/bin/mkdir is uutils (Ubuntu 25.10+), mkdir-exclusive.sh falls back to
+	# one of them to preserve exclusive-create semantics (GH#40582). Without a
+	# fallback in this fixture the sync aborts before reaching the Node check.
+	for cmd in bash cat cp dirname find grep jq ln mkdir gnumkdir python3 readlink rm rsync sed; do
 		cmd_path=$(command -v "$cmd")
 		if [[ -n "$cmd_path" ]]; then
 			ln -s "$cmd_path" "$path_without_node/$cmd"

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Marcus Quinn
 
-import { routingCandidateIndex, routingTierForModel, routingVariant } from "./model-routing.mjs";
+import { routingCandidateIndex, routingModelIdentity, routingTierForModel, routingVariant } from "./model-routing.mjs";
 import { floorReasoning } from "./model-routing-variant.mjs";
 
 const KNOWN_VARIANTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
@@ -19,6 +19,17 @@ function childModelFrom(context, input) {
     providerID: input?.provider?.id ?? input?.model?.providerID,
     modelID: input?.model?.id ?? input?.model?.modelID,
   });
+}
+
+// Compare provider and model ids separately: OpenCode passes a model id that
+// may itself contain "/" (openrouter + anthropic/claude-sonnet-4), which the
+// joined identity collapses to the bare model id (GH#40771).
+function childRunsModel(context, input, model) {
+  if (childModelFrom(context, input) === model) return true;
+  const { providerID, modelID } = routingModelIdentity(model);
+  return Boolean(providerID)
+    && (input?.provider?.id ?? input?.model?.providerID) === providerID
+    && (input?.model?.id ?? input?.model?.modelID) === modelID;
 }
 
 function currentVariantFrom(context, input, output) {
@@ -94,6 +105,9 @@ function applyProtectedChildParams(context, input, output, policy) {
   const creative = context.agentRoutingState?.inheritParentRoute?.has(domainName);
   // Preserve native explicit model/variant pins on creative executors.
   if (creative && context.agentRoutingState?.pinned?.has(domainName)) return true;
+  if (policy?.reason === "named_model" && !childRunsModel(context, input, policy.routedModel)) {
+    throw new Error(`[aidevops] Named model route unavailable: the host did not run ${policy.routedModel}. No automatic substitute is authorized.`);
+  }
   if (policy?.reason?.startsWith("browser_")
     && childModelFrom(context, input) !== policy.routedModel) {
     throw new Error("[aidevops] Browser child model changed; verify state before continuing");
@@ -108,15 +122,27 @@ function applyProtectedChildParams(context, input, output, policy) {
   return true;
 }
 
-function requestedChildVariant(context, input, policy, effort) {
+// Returns undefined when the policy does not pin a variant.
+function pinnedPolicyVariant(context, policy) {
   if (policy?.browserVariant) return policy.browserVariant;
+  if (policy?.reason === "named_model") return policy.namedVariant || "";
   if (policy?.reason === "specialist_advice") return context.agentRoutingState.specialistAdvisor.variant;
-  if (policy?.armRouting) {
-    const model = childModelFrom(context, input);
-    if (model === policy.armModels?.[effort]?.model) return policy.armModels[effort].variant || "";
-    const variant = routingVariant(policy.armRouting, effort, model);
-    if (variant) return variant;
-  }
+  return undefined;
+}
+
+// Returns undefined when the A/B arm does not supply a variant.
+function armPolicyVariant(context, input, policy, effort) {
+  if (!policy?.armRouting) return undefined;
+  const model = childModelFrom(context, input);
+  const armModel = policy.armModels?.[effort];
+  if (model === armModel?.model) return armModel.variant || "";
+  return routingVariant(policy.armRouting, effort, model) || undefined;
+}
+
+function requestedChildVariant(context, input, policy, effort) {
+  const policyVariant = pinnedPolicyVariant(context, policy)
+    ?? armPolicyVariant(context, input, policy, effort);
+  if (policyVariant !== undefined) return policyVariant;
   return context.resolveTierReasoning(
     effort, input?.provider?.id, input?.model?.id, context.tierReasoning,
   );
@@ -147,7 +173,10 @@ export async function routeChatParams(context, input, output) {
     const effectiveVariant = floorChildVariant(context, await effectiveChildVariant(
       context, childSession, childModel, requestedVariant, currentVariant,
     ));
-    if (policy) policy.requestedVariant = requestedVariant;
+    if (policy) {
+      policy.requestedVariant = requestedVariant;
+      policy.effectiveVariant = effectiveVariant;
+    }
     // An inherited sub-floor variant is raised even without a routed request.
     const raisedInherited = effectiveVariant && effectiveVariant !== currentVariant ? effectiveVariant : "";
     applyRequestedVariant(output, requestedVariant || raisedInherited, effectiveVariant);

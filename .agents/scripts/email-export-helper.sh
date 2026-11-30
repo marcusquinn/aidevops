@@ -11,6 +11,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit
 source "${SCRIPT_DIR}/shared-constants.sh"
 
 readonly EMAIL_TO_MD_SCRIPT="${SCRIPT_DIR}/email-to-markdown.py"
+readonly EMAIL_THREAD_SCRIPT="${SCRIPT_DIR}/email-thread-export.py"
 readonly MAILBOX_HELPER_SCRIPT="${SCRIPT_DIR}/email-mailbox-helper.sh"
 readonly DEFAULT_EXPORT_BASE="${HOME}/.aidevops/.agent-workspace/email-case-exports"
 
@@ -324,7 +325,7 @@ cmd_export() {
 	local case_root
 	if [[ -n "$output_dir" ]]; then
 		case_root="$output_dir"
-		if [[ -d "$case_root" ]] && find "$case_root" -mindepth 1 -print -quit 2>/dev/null | grep -q .; then
+		if [[ -d "$case_root" && -n "$(find "$case_root" -mindepth 1 -print -quit 2>/dev/null)" ]]; then
 			print_error "Output directory must be empty: $case_root"
 			return 1
 		fi
@@ -418,6 +419,83 @@ cmd_archive_folders() {
 	return 0
 }
 
+cmd_thread() {
+	local address="" subject="" conv_id="" since="" format="md" out_dir="" with_att=0
+	while [[ $# -gt 0 ]]; do
+		local opt="$1"
+		case "$opt" in
+		--address | --subject | --conversation-id | --since | --format | --out)
+			if [[ $# -lt 2 ]]; then
+				print_error "$opt requires a value"
+				return 1
+			fi
+			local val="$2"
+			case "$opt" in
+			--address) address="$val" ;;
+			--subject) subject="$val" ;;
+			--conversation-id) conv_id="$val" ;;
+			--since) since="$val" ;;
+			--format) format="$val" ;;
+			--out) out_dir="$val" ;;
+			esac
+			shift 2
+			;;
+		--attachments)
+			with_att=1
+			shift
+			;;
+		*)
+			print_error "${ERROR_UNKNOWN_COMMAND}: $opt"
+			return 1
+			;;
+		esac
+	done
+
+	if [[ -z "$address" && -z "$conv_id" ]]; then
+		print_error "thread requires --address or --conversation-id"
+		return 1
+	fi
+	if [[ -z "$out_dir" ]]; then
+		print_error "thread requires --out <private dir> (suggested: ${HOME}/.aidevops/.agent-workspace/work/<project>/mail/)"
+		return 1
+	fi
+	case "$format" in
+	md | pdf | both) ;;
+	*)
+		print_error "--format must be md, pdf or both"
+		return 1
+		;;
+	esac
+	if [[ "$format" != "md" ]] && ! command -v pandoc >/dev/null 2>&1; then
+		print_error "pandoc is required for --format pdf|both"
+		return 1
+	fi
+
+	# Normalize ~ so python and pandoc see the same path
+	local tilde='~'
+	case "$out_dir" in
+	"$tilde") out_dir="$HOME" ;;
+	"$tilde"/*) out_dir="${HOME}/${out_dir#"$tilde"/}" ;;
+	esac
+
+	local -a py_args=(--out "$out_dir")
+	[[ -n "$address" ]] && py_args+=(--address "$address")
+	[[ -n "$subject" ]] && py_args+=(--subject "$subject")
+	[[ -n "$conv_id" ]] && py_args+=(--conversation-id "$conv_id")
+	[[ -n "$since" ]] && py_args+=(--since "$since")
+	[[ "$with_att" -eq 1 ]] && py_args+=(--attachments)
+
+	python3 "$EMAIL_THREAD_SCRIPT" "${py_args[@]}" || return 1
+
+	if [[ "$format" != "md" ]]; then
+		pandoc "$out_dir/thread.md" -o "$out_dir/thread.pdf" || return 1
+		if [[ "$format" == "pdf" ]]; then
+			rm -f "$out_dir/thread.md"
+		fi
+	fi
+	return 0
+}
+
 show_help() {
 	cat <<'HELP'
 Email Export Helper - AI DevOps Framework
@@ -428,6 +506,12 @@ Commands:
   export <source_dir> <case_name> [format] [output_dir]
       Export .eml/.msg messages into legal-matter structure.
       format: pdf (default), text, markdown
+
+  thread --address <addr> [--subject <text>] [--conversation-id <id>] [--since YYYY-MM-DD]
+         [--format md|pdf|both] [--attachments] --out <private dir>
+      Export one Apple Mail conversation (both directions, de-quoted,
+      chronological) to thread.md/thread.pdf plus manifest.md. Read-only;
+      refuses to write inside a git work tree.
 
   archive-folders <account_name> <case_name> [parent_folder]
       Create IMAP archive folders (legal case).
@@ -462,6 +546,9 @@ main() {
 		local export_format="${3:-pdf}"
 		local output_dir="${4:-}"
 		cmd_export "$source_dir" "$case_name" "$export_format" "$output_dir"
+		;;
+	thread)
+		cmd_thread "$@"
 		;;
 	archive-folders)
 		local account_name="${1:-}"

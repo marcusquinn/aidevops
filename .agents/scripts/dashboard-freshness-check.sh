@@ -50,7 +50,7 @@ AIDEVOPS_PATH_PROFILE=daemon _aidevops_self="${BASH_SOURCE[0]:-$0}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)" || exit 1
 
 # shellcheck source=shared-constants.sh
-source "${SCRIPT_DIR}/shared-constants.sh" 2>/dev/null || true
+source "${SCRIPT_DIR}/shared-constants.sh" || true
 
 # Colour fallbacks if shared-constants.sh is not loaded.
 [[ -z "${RED+x}" ]] && RED='\033[0;31m'
@@ -735,6 +735,37 @@ _stats_timeout_diagnosis() {
 	return 0
 }
 
+# GH#40744: report whether this runner has a stats-wrapper scheduler artifact
+# on any backend (launchd plist, systemd user timer, tagged cron line). The
+# scan covers only this operator's dashboards, so local state is valid
+# evidence. Returns 0 when one exists, 1 when none does.
+_stats_scheduler_installed() {
+	if [[ -f "${HOME}/Library/LaunchAgents/com.aidevops.aidevops-stats-wrapper.plist" ||
+		-f "${HOME}/.config/systemd/user/aidevops-stats-wrapper.timer" ]]; then
+		return 0
+	fi
+	if command -v crontab >/dev/null 2>&1 &&
+		crontab -l 2>/dev/null | grep -F "aidevops: stats-wrapper" >/dev/null; then
+		return 0
+	fi
+	return 1
+}
+
+# Name the likely cause of a stale dashboard. A missing stats scheduler
+# outranks the rc=124 heuristic (GH#40744): with no scheduler, retained
+# budget-stop records are history, not the cause. Prints markdown or nothing.
+# Args: $1 - target slug
+_stale_dashboard_cause_diagnosis() {
+	local slug="$1"
+	if ! _stats_scheduler_installed; then
+		local bt='`'
+		printf '\n\n**Likely cause:** stats-wrapper scheduler not installed on this runner (no %scom.aidevops.aidevops-stats-wrapper.plist%s, %saidevops-stats-wrapper.timer%s or %saidevops: stats-wrapper%s cron line). Setup removes it while the pulse is off or session-stopped. Once the pulse is running, restore it with %saidevops setup --scope pulse%s.' "$bt" "$bt" "$bt" "$bt" "$bt" "$bt" "$bt" "$bt"
+		return 0
+	fi
+	_stats_timeout_diagnosis "$slug"
+	return 0
+}
+
 # Write the alert body to the given tempfile. Extracted from
 # _file_stale_alert so the parent stays under the 100-line gate in
 # complexity-regression-helper.sh. Args:
@@ -856,7 +887,7 @@ _file_stale_alert() {
 		human_age="$(_format_age "$age_secs")"
 		title="Supervisor health dashboard stale: ${human_age} (#${dash_issue})"
 		body_summary="The dashboard at #${dash_issue} last refreshed \`${iso}\` — **${human_age} ago** (threshold: ${threshold_human}). The \`stats-wrapper.sh\` scheduler is likely failing silently."
-		body_summary+="$(_stats_timeout_diagnosis "$slug")"
+		body_summary+="$(_stale_dashboard_cause_diagnosis "$slug")"
 	fi
 
 	local body_file
