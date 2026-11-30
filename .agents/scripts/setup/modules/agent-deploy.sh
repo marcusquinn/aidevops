@@ -488,6 +488,33 @@ NODE
 	return 1
 }
 
+# _ensure_node_npm_on_path
+# Background services may run with a frozen PATH lacking node (GH#40815).
+# When node or npm is unresolved, append Homebrew bin and keg-only node dirs.
+_ensure_node_npm_on_path() {
+	if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
+		return 0
+	fi
+	local brew_prefix=""
+	local prefix=""
+	local dir=""
+	if command -v brew >/dev/null 2>&1; then
+		brew_prefix=$(brew --prefix 2>/dev/null) || brew_prefix=""
+	fi
+	for prefix in "$brew_prefix" /opt/homebrew /usr/local /home/linuxbrew/.linuxbrew; do
+		[[ -n "$prefix" && -d "$prefix" ]] || continue
+		for dir in "$prefix/bin" "$prefix"/opt/node@*/bin "$prefix/opt/node/bin"; do
+			[[ -d "$dir" && -x "$dir/node" ]] || continue
+			case ":${PATH}:" in
+			*":${dir}:"*) ;;
+			*) PATH="${PATH:+$PATH:}${dir}" ;;
+			esac
+		done
+	done
+	export PATH
+	return 0
+}
+
 # _install_agent_runtime_deps target_dir
 # Installs the locked dependency set needed by deployed agent-runtime modules.
 _install_agent_runtime_deps() {
@@ -499,11 +526,15 @@ _install_agent_runtime_deps() {
 	local verify_output=""
 
 	[[ -f "$validators_module" ]] || return 0
+	_ensure_node_npm_on_path
 	if verify_output=$(_verify_agent_runtime_deps "$target_dir" 2>&1); then
 		return 0
 	fi
-	if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
-		print_error "Team-interface runtime dependencies require Node.js and npm: ${verify_output:-import failed}"
+	local missing_bins=""
+	command -v node >/dev/null 2>&1 || missing_bins="node"
+	command -v npm >/dev/null 2>&1 || missing_bins="${missing_bins:+$missing_bins and }npm"
+	if [[ -n "$missing_bins" ]]; then
+		print_error "Team-interface runtime dependencies require Node.js and npm (missing: ${missing_bins}; PATH lacks it, including Homebrew node kegs): ${verify_output:-import failed}"
 		return 1
 	fi
 	if [[ ! -f "$manifest_file" || ! -f "$lock_file" ]]; then

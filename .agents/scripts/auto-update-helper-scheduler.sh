@@ -83,6 +83,17 @@ _launchd_is_loaded() {
 }
 
 #######################################
+# Check if the auto-update LaunchAgent job currently has a running process
+# Returns: 0 if a PID is present in `launchctl list <label>`, 1 otherwise
+#######################################
+_launchd_is_running() {
+	local output
+	output=$(launchctl list "$LAUNCHD_LABEL" 2>/dev/null) || output=""
+	[[ "$output" =~ \"PID\"[[:space:]]*= ]]
+	return $?
+}
+
+#######################################
 # Generate auto-update LaunchAgent plist content
 # Arguments:
 #   $1 - script_path
@@ -224,10 +235,22 @@ _cmd_enable_launchd() {
 			update_state "enable" "$(get_local_version)" "enabled"
 			return 0
 		fi
-		# Loaded but config differs — don't overwrite while running
-		print_info "Auto-update LaunchAgent already loaded ($LAUNCHD_LABEL)"
-		update_state "enable" "$(get_local_version)" "enabled"
-		return 0
+		# Loaded but config differs. Refresh when idle so service-PATH fixes
+		# reach existing installs (GH#40815); never overwrite while running.
+		if _launchd_is_running; then
+			print_info "Auto-update LaunchAgent already loaded and running ($LAUNCHD_LABEL); config refresh deferred"
+			update_state "enable" "$(get_local_version)" "enabled"
+			return 0
+		fi
+		printf '%s\n' "$new_content" >"$LAUNCHD_PLIST"
+		launchctl unload "$LAUNCHD_PLIST" 2>/dev/null || true
+		if launchctl load -w "$LAUNCHD_PLIST" 2>/dev/null; then
+			print_info "Auto-update LaunchAgent config refreshed ($LAUNCHD_LABEL)"
+			update_state "enable" "$(get_local_version)" "enabled"
+			return 0
+		fi
+		print_error "Failed to reload LaunchAgent: $LAUNCHD_LABEL"
+		return 1
 	fi
 
 	echo "$new_content" >"$LAUNCHD_PLIST"
