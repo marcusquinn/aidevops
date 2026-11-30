@@ -14,7 +14,6 @@ import hashlib
 import os
 import re
 import sqlite3
-import subprocess
 import sys
 from pathlib import Path
 
@@ -37,19 +36,8 @@ ADDRESS_SQL = (
 
 
 def inside_git_worktree(path: Path) -> bool:
-    probe = path
-    while not probe.exists() and probe != probe.parent:
-        probe = probe.parent
-    try:
-        res = subprocess.run(
-            ["git", "-C", str(probe), "rev-parse", "--is-inside-work-tree"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except FileNotFoundError:
-        return False
-    return res.returncode == 0 and res.stdout.strip() == "true"
+    """True when path or any ancestor holds a .git entry (dir or worktree file)."""
+    return any((p / ".git").exists() for p in (path, *path.parents))
 
 
 def find_envelope(mail_root: Path) -> Path:
