@@ -350,6 +350,99 @@ test_delete_targets_single_backup() {
 	return 0
 }
 
+# GH#40957: a repository moved to a new location with a symlink left at the
+# recorded path must stay verifiable, restorable and deletable.
+test_moved_repo_behind_symlink() {
+	local old_dir="${TEST_ROOT}/moved-old/repo"
+	local new_dir="${TEST_ROOT}/moved-new/repo"
+	local backup_root="${TEST_ROOT}/moved-backups"
+	local output=""
+	local backup_id=""
+	local backup_dir=""
+	local backup_ref=""
+	local rc=0
+
+	setup_repo "$old_dir" || return 1
+	printf 'moved change\n' >>"$old_dir/README.md"
+	printf 'moved untracked\n' >"$old_dir/notes.txt"
+	output=$(AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" backup --repo "$old_dir" --operation-id moved --machine 2>/dev/null) || return 1
+	IFS='|' read -r backup_id backup_dir <<<"$output"
+	backup_ref=$(awk -F '\t' '$1 == "backup_ref" { print $2 }' "$backup_dir/manifest.tsv")
+	mkdir -p "${TEST_ROOT}/moved-new"
+	mv "$old_dir" "$new_dir" || return 1
+	ln -s "$new_dir" "$old_dir" || return 1
+
+	AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" verify --repo "$new_dir" --backup "$backup_id" >/dev/null || rc=1
+	AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" matches --repo "$old_dir" --backup "$backup_id" >/dev/null || rc=1
+	AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" clean --repo "$new_dir" --backup "$backup_id" \
+		--confirm CLEAN_VERIFIED_DIRTY_WORKTREE_BACKUP >/dev/null || rc=1
+	[[ ! -e "$new_dir/notes.txt" ]] || rc=1
+	AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" restore --repo "$new_dir" --backup "$backup_id" \
+		--confirm RESTORE_DIRTY_WORKTREE_BACKUP >/dev/null || rc=1
+	[[ "$(<"$new_dir/notes.txt")" == "moved untracked" ]] || rc=1
+
+	# A different repository is still refused, with the reason on stderr.
+	local other_dir="${TEST_ROOT}/moved-other"
+	local refusal=""
+	setup_repo "$other_dir" || return 1
+	if refusal=$(AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" verify --repo "$other_dir" --backup "$backup_id" 2>&1); then
+		rc=1
+	fi
+	[[ "$refusal" == *"failed verification"*"repo_path"* ]] || rc=1
+
+	AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" delete --backup "$backup_id" --confirm DELETE_DIRTY_WORKTREE_BACKUP >/dev/null || rc=1
+	[[ ! -d "$backup_dir" ]] || rc=1
+	"$TEST_NATIVE_GIT" -C "$new_dir" rev-parse --verify --quiet "$backup_ref" >/dev/null && rc=1
+	print_result "backup of a repo moved behind a symlink verifies, restores and deletes" "$rc" "backup_id=$backup_id"
+	return 0
+}
+
+# GH#40957: an unverifiable backup is reported and skipped; prune still
+# removes the remaining eligible backups and exits non-zero.
+test_prune_continues_past_unverifiable_backup() {
+	local repo_a="${TEST_ROOT}/aaa-prune-repo"
+	local repo_b="${TEST_ROOT}/zzz-prune-repo"
+	local backup_root="${TEST_ROOT}/prune-continue-backups"
+	local output=""
+	local id_a="" dir_a="" id_b="" dir_b="" ref_a=""
+	local prune_output=""
+	local rc=0
+
+	setup_repo "$repo_a" || return 1
+	setup_repo "$repo_b" || return 1
+	printf 'a\n' >>"$repo_a/README.md"
+	printf 'b\n' >>"$repo_b/README.md"
+	output=$(AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" backup --repo "$repo_a" --operation-id prune-a --machine 2>/dev/null) || return 1
+	IFS='|' read -r id_a dir_a <<<"$output"
+	output=$(AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" backup --repo "$repo_b" --operation-id prune-b --machine 2>/dev/null) || return 1
+	IFS='|' read -r id_b dir_b <<<"$output"
+	for id in "$id_a" "$id_b"; do
+		AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" bash "$HELPER" acknowledge \
+			--backup "$id" --confirm ACKNOWLEDGE_DIRTY_WORKTREE_BACKUP >/dev/null || rc=1
+	done
+	ref_a=$(awk -F '\t' '$1 == "backup_ref" { print $2 }' "$dir_a/manifest.tsv")
+	"$TEST_NATIVE_GIT" -C "$repo_a" update-ref -d "$ref_a" || return 1
+
+	if prune_output=$(AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" prune --force --retention-days 0 2>&1); then
+		rc=1
+	fi
+	[[ "$prune_output" == *"$id_a"*"failed verification"* ]] || rc=1
+	[[ -d "$dir_a" ]] || rc=1
+	[[ ! -d "$dir_b" ]] || rc=1
+	print_result "prune reports an unverifiable backup and still prunes the rest" "$rc" "ids=$id_a,$id_b"
+	return 0
+}
+
 main() {
 	TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/dirty-backup-test.XXXXXX") || exit 1
 	trap teardown EXIT
@@ -360,6 +453,8 @@ main() {
 	test_prune_requires_terminal_state
 	test_prune_dry_run_overrides_force
 	test_delete_targets_single_backup
+	test_moved_repo_behind_symlink
+	test_prune_continues_past_unverifiable_backup
 
 	printf '\nTests run: %s, failed: %s\n' "$TESTS_RUN" "$TESTS_FAILED"
 	[[ "$TESTS_FAILED" -eq 0 ]]

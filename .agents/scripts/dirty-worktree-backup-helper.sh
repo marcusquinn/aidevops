@@ -302,6 +302,31 @@ resolve_repo_path() {
 	return 0
 }
 
+# GH#40957: a repository moved behind a symlink keeps its old path in the
+# manifest. Accept the recorded path when it resolves to the same physical
+# repository; verify_backup_dir's ref, commit and tree checks still bind the
+# backup to that repository's object database.
+same_repo_path() {
+	local recorded_path="$1"
+	local resolved_repo="$2"
+	local recorded_resolved=""
+	[[ -n "$recorded_path" && -n "$resolved_repo" ]] || return 1
+	[[ "$recorded_path" == "$resolved_repo" ]] && return 0
+	# Manifests record absolute paths; never resolve one against the caller's cwd.
+	[[ "$recorded_path" == /* ]] || return 1
+	recorded_resolved=$(resolve_repo_path "$recorded_path" 2>/dev/null) || return 1
+	[[ "$recorded_resolved" == "$resolved_repo" ]] || return 1
+	return 0
+}
+
+# Name the failing verification check on stderr instead of failing silently.
+verify_fail() {
+	local backup_dir="$1"
+	local check="$2"
+	print_error "Backup $(basename "$backup_dir") failed verification: ${check}"
+	return 0
+}
+
 resolve_backup_dir() {
 	local backup_id="$1"
 	[[ -n "$backup_id" ]] || return 1
@@ -491,8 +516,11 @@ verify_backup_dir() {
 	local schema=""
 
 	schema=$(manifest_value "$manifest_path" schema)
-	[[ "$schema" == "$BACKUP_SCHEMA" || "$schema" == "$LEGACY_BACKUP_SCHEMA" ]] || return 1
-	[[ "$(manifest_value "$manifest_path" repo_path)" == "$repo_path" ]] || return 1
+	[[ "$schema" == "$BACKUP_SCHEMA" || "$schema" == "$LEGACY_BACKUP_SCHEMA" ]] ||
+		{ verify_fail "$backup_dir" "unsupported schema '${schema}'"; return 1; }
+	actual=$(manifest_value "$manifest_path" repo_path)
+	same_repo_path "$actual" "$repo_path" ||
+		{ verify_fail "$backup_dir" "manifest repo_path '${actual}' does not resolve to '${repo_path}'"; return 1; }
 	backup_id=$(manifest_value "$manifest_path" backup_id)
 	backup_ref=$(manifest_value "$manifest_path" backup_ref)
 	head_sha=$(manifest_value "$manifest_path" head)
@@ -501,42 +529,47 @@ verify_backup_dir() {
 	index_tree=$(manifest_value "$manifest_path" index_tree)
 	worktree_tree=$(manifest_value "$manifest_path" worktree_tree)
 	status_hash=$(manifest_value "$manifest_path" status_sha256)
-	[[ "$backup_id" == "$(basename "$backup_dir")" ]] || return 1
-	[[ "$backup_ref" == "refs/aidevops/dirty-worktree-backups/${backup_id}" ]] || return 1
+	[[ "$backup_id" == "$(basename "$backup_dir")" ]] || { verify_fail "$backup_dir" "manifest backup_id mismatch"; return 1; }
+	[[ "$backup_ref" == "refs/aidevops/dirty-worktree-backups/${backup_id}" ]] ||
+		{ verify_fail "$backup_dir" "manifest backup_ref mismatch"; return 1; }
 	for actual in "$head_sha" "$index_commit" "$worktree_commit" "$index_tree" "$worktree_tree"; do
-		[[ "$actual" =~ ^[0-9a-f]{40}$ || "$actual" =~ ^[0-9a-f]{64}$ ]] || return 1
+		[[ "$actual" =~ ^[0-9a-f]{40}$ || "$actual" =~ ^[0-9a-f]{64}$ ]] ||
+			{ verify_fail "$backup_dir" "malformed object ID in manifest"; return 1; }
 	done
-	[[ "$status_hash" =~ ^[0-9a-f]{64}$ ]] || return 1
+	[[ "$status_hash" =~ ^[0-9a-f]{64}$ ]] || { verify_fail "$backup_dir" "malformed status_sha256"; return 1; }
 	actual=$("$REAL_GIT" -C "$repo_path" rev-parse --verify "${backup_ref}^{commit}" 2>/dev/null || true)
-	[[ "$actual" == "$worktree_commit" ]] || return 1
-	actual=$("$REAL_GIT" -C "$repo_path" rev-parse "${worktree_commit}^{tree}") || return 1
-	[[ "$actual" == "$worktree_tree" ]] || return 1
-	actual=$("$REAL_GIT" -C "$repo_path" rev-parse "${worktree_commit}^1") || return 1
-	[[ "$actual" == "$index_commit" ]] || return 1
-	actual=$("$REAL_GIT" -C "$repo_path" rev-parse "${index_commit}^{tree}") || return 1
-	[[ "$actual" == "$index_tree" ]] || return 1
-	actual=$("$REAL_GIT" -C "$repo_path" rev-parse "${index_commit}^1") || return 1
-	[[ "$actual" == "$head_sha" ]] || return 1
-	actual=$(hash_file "$backup_dir/git-status.nul") || return 1
-	[[ "$actual" == "$status_hash" ]] || return 1
-	actual=$(hash_file "$backup_dir/tracked.patch") || return 1
+	[[ "$actual" == "$worktree_commit" ]] ||
+		{ verify_fail "$backup_dir" "${backup_ref} is missing or moved in ${repo_path}"; return 1; }
+	actual=$("$REAL_GIT" -C "$repo_path" rev-parse "${worktree_commit}^{tree}") || { verify_fail "$backup_dir" "worktree commit unreadable"; return 1; }
+	[[ "$actual" == "$worktree_tree" ]] || { verify_fail "$backup_dir" "worktree tree mismatch"; return 1; }
+	actual=$("$REAL_GIT" -C "$repo_path" rev-parse "${worktree_commit}^1") || { verify_fail "$backup_dir" "worktree commit parent unreadable"; return 1; }
+	[[ "$actual" == "$index_commit" ]] || { verify_fail "$backup_dir" "index commit mismatch"; return 1; }
+	actual=$("$REAL_GIT" -C "$repo_path" rev-parse "${index_commit}^{tree}") || { verify_fail "$backup_dir" "index commit unreadable"; return 1; }
+	[[ "$actual" == "$index_tree" ]] || { verify_fail "$backup_dir" "index tree mismatch"; return 1; }
+	actual=$("$REAL_GIT" -C "$repo_path" rev-parse "${index_commit}^1") || { verify_fail "$backup_dir" "index commit parent unreadable"; return 1; }
+	[[ "$actual" == "$head_sha" ]] || { verify_fail "$backup_dir" "captured HEAD mismatch"; return 1; }
+	actual=$(hash_file "$backup_dir/git-status.nul") || { verify_fail "$backup_dir" "git-status.nul unreadable"; return 1; }
+	[[ "$actual" == "$status_hash" ]] || { verify_fail "$backup_dir" "git-status.nul hash mismatch"; return 1; }
+	actual=$(hash_file "$backup_dir/tracked.patch") || { verify_fail "$backup_dir" "tracked.patch unreadable"; return 1; }
 	expected_hash=$(manifest_value "$manifest_path" tracked_patch_sha256)
-	[[ "$actual" == "$expected_hash" ]] || return 1
-	actual=$(hash_file "$backup_dir/staged.patch") || return 1
+	[[ "$actual" == "$expected_hash" ]] || { verify_fail "$backup_dir" "tracked.patch hash mismatch"; return 1; }
+	actual=$(hash_file "$backup_dir/staged.patch") || { verify_fail "$backup_dir" "staged.patch unreadable"; return 1; }
 	expected_hash=$(manifest_value "$manifest_path" staged_patch_sha256)
-	[[ "$actual" == "$expected_hash" ]] || return 1
-	actual=$(hash_file "$backup_dir"/"$UNTRACKED_LIST_NAME") || return 1
+	[[ "$actual" == "$expected_hash" ]] || { verify_fail "$backup_dir" "staged.patch hash mismatch"; return 1; }
+	actual=$(hash_file "$backup_dir"/"$UNTRACKED_LIST_NAME") || { verify_fail "$backup_dir" "${UNTRACKED_LIST_NAME} unreadable"; return 1; }
 	expected_hash=$(manifest_value "$manifest_path" untracked_list_sha256)
-	[[ "$actual" == "$expected_hash" ]] || return 1
+	[[ "$actual" == "$expected_hash" ]] || { verify_fail "$backup_dir" "${UNTRACKED_LIST_NAME} hash mismatch"; return 1; }
 	if [[ "$schema" == "$BACKUP_SCHEMA" ]]; then
-		actual=$(hash_untracked_payload "$backup_dir/untracked" "$backup_dir/$UNTRACKED_LIST_NAME") || return 1
+		actual=$(hash_untracked_payload "$backup_dir/untracked" "$backup_dir/$UNTRACKED_LIST_NAME") ||
+			{ verify_fail "$backup_dir" "untracked payload unreadable"; return 1; }
 		expected_hash=$(manifest_value "$manifest_path" untracked_payload_sha256)
-		[[ "$actual" == "$expected_hash" ]] || return 1
+		[[ "$actual" == "$expected_hash" ]] || { verify_fail "$backup_dir" "untracked payload hash mismatch"; return 1; }
 		expected_fingerprint=$(fingerprint_values "$head_sha" "$index_tree" "$worktree_tree" "$status_hash" "$expected_hash") || return 1
 	else
 		expected_fingerprint=$(legacy_fingerprint_values "$head_sha" "$index_tree" "$worktree_tree" "$status_hash") || return 1
 	fi
-	[[ "$expected_fingerprint" == "$(manifest_value "$manifest_path" fingerprint)" ]] || return 1
+	[[ "$expected_fingerprint" == "$(manifest_value "$manifest_path" fingerprint)" ]] ||
+		{ verify_fail "$backup_dir" "fingerprint mismatch"; return 1; }
 	return 0
 }
 
@@ -671,10 +704,10 @@ find_identical_untracked_backup() {
 	for candidate in "$BACKUP_ROOT"/*/; do
 		candidate="${candidate%/}"
 		[[ -f "$candidate/manifest.tsv" ]] || continue
-		[[ "$(manifest_value "$candidate/manifest.tsv" repo_path)" == "$repo_path" ]] || continue
 		state=$(manifest_value "$candidate/manifest.tsv" state)
 		[[ "$state" == "open" || "$state" == "acknowledged" ]] || continue
 		[[ "$(manifest_value "$candidate/manifest.tsv" untracked_payload_sha256)" == "$CAPTURE_UNTRACKED_HASH" ]] || continue
+		same_repo_path "$(manifest_value "$candidate/manifest.tsv" repo_path)" "$repo_path" || continue
 		[[ -s "$candidate/tracked.patch" || -s "$candidate/staged.patch" ]] && continue
 		printf '%s\n' "$candidate"
 		return 0
@@ -789,9 +822,15 @@ cmd_backup() {
 cmd_verify() {
 	parse_repo_backup_args "$@" || return 1
 	local repo_path=""
-	repo_path=$(resolve_repo_path "$PARSED_REPO_PATH") || return 1
+	repo_path=$(resolve_repo_path "$PARSED_REPO_PATH") || {
+		print_error "Repository path is not a readable directory: ${PARSED_REPO_PATH}"
+		return 1
+	}
 	local backup_dir=""
-	backup_dir=$(resolve_backup_dir "$PARSED_BACKUP_ID") || return 1
+	backup_dir=$(resolve_backup_dir "$PARSED_BACKUP_ID") || {
+		print_error "Unknown or invalid backup ID: ${PARSED_BACKUP_ID}"
+		return 1
+	}
 	verify_backup_dir "$repo_path" "$backup_dir" || return 1
 	printf 'VERIFIED_BACKUP_ID=%s\n' "$PARSED_BACKUP_ID"
 	return 0
@@ -1186,9 +1225,18 @@ remove_backup_dir() {
 	backup_ref=$(manifest_value "$manifest_path" backup_ref)
 	worktree_commit=$(manifest_value "$manifest_path" worktree_commit)
 	if [[ -n "$backup_ref" && -d "$repo_path" ]]; then
-		repo_path=$(resolve_repo_path "$repo_path") || return 1
-		verify_backup_dir "$repo_path" "$backup_dir" || return 1
-		"$REAL_GIT" -C "$repo_path" update-ref -d "$backup_ref" "$worktree_commit" || return 1
+		repo_path=$(resolve_repo_path "$repo_path") || {
+			print_error "Refusing to remove backup $(basename "$backup_dir"): cannot resolve repository ${repo_path}"
+			return 1
+		}
+		verify_backup_dir "$repo_path" "$backup_dir" || {
+			print_error "Refusing to remove backup $(basename "$backup_dir"): verification failed"
+			return 1
+		}
+		"$REAL_GIT" -C "$repo_path" update-ref -d "$backup_ref" "$worktree_commit" || {
+			print_error "Refusing to remove backup $(basename "$backup_dir"): could not delete ${backup_ref}"
+			return 1
+		}
 	fi
 	rm -rf "$backup_dir"
 	print_info "Removed backup ($reason): $(basename "$backup_dir")"
@@ -1225,6 +1273,9 @@ cmd_prune() {
 	fi
 	[[ -d "$BACKUP_ROOT" ]] || return 0
 	local backup_dir=""
+	# GH#40957: one unverifiable backup must not stop retention for the rest;
+	# keep going and report the failures once the pass completes.
+	local failed=0
 	for backup_dir in "$BACKUP_ROOT"/*; do
 		[[ -d "$backup_dir" && -f "$backup_dir/manifest.tsv" ]] || continue
 		[[ -f "$backup_dir/.keep" ]] && continue
@@ -1236,19 +1287,24 @@ cmd_prune() {
 		esac
 		local repo_slug=""
 		local pr_number=""
+		local prune_reason=""
 		repo_slug=$(manifest_value "$backup_dir/manifest.tsv" repo_slug)
 		pr_number=$(manifest_value "$backup_dir/manifest.tsv" pr)
 		if pr_is_terminal "$repo_slug" "$pr_number"; then
-			remove_backup_dir "$backup_dir" "$force" "linked PR terminal" || return 1
-			continue
+			prune_reason="linked PR terminal"
+		else
+			local age_days=""
+			age_days=$(backup_age_days "$backup_dir")
+			[[ "$age_days" -ge "$retention_days" ]] || continue
+			prune_reason="age ${age_days}d >= ${retention_days}d"
 		fi
-		local age_days=""
-		age_days=$(backup_age_days "$backup_dir")
-		if [[ "$age_days" -ge "$retention_days" ]]; then
-			remove_backup_dir "$backup_dir" "$force" "age ${age_days}d >= ${retention_days}d" || return 1
-		fi
+		remove_backup_dir "$backup_dir" "$force" "$prune_reason" || failed=$((failed + 1))
 	done
 	prune_scratch_dirs "$force" "$retention_days" || return 1
+	if [[ "$failed" -gt 0 ]]; then
+		print_warning "Prune left ${failed} eligible backup(s) in place; see the errors above"
+		return 1
+	fi
 	return 0
 }
 

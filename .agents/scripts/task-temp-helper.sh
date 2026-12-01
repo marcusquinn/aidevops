@@ -19,7 +19,9 @@ import time
 from pathlib import Path
 
 MANIFEST = '.aidevops-task-temp.json'
-EXCLUDED = {'session-checkpoints', 'locks', 'pulse', 'repository-campaigns', 'README.md'}
+# dirty-main-backups (GH#40957) may hold the only copy of preserved user work;
+# dirty-worktree-backup-helper.sh owns its retention, never the age sweep.
+EXCLUDED = {'session-checkpoints', 'locks', 'pulse', 'repository-campaigns', 'dirty-main-backups', 'README.md'}
 
 
 def identity(pid):

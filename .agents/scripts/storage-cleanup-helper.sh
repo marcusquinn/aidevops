@@ -8,6 +8,9 @@
 # routine. It orchestrates the existing owning cleaners and never deletes
 # anything itself, so every cleaner keeps its own safety gates:
 #   tmp            system-cleanup.sh (retention window, moves to Trash)
+#   dirty-backups  dirty-worktree-backup-helper.sh prune (acknowledged/restored
+#                  backups past retention or with a terminal PR; open backups
+#                  are never pruned automatically; GH#40957)
 #   worktrees      cleanup-worktrees-async-helper.sh (merged/closed, guarded)
 #   artefacts      worktree-artefact-reclaim.sh (ignored build output in idle
 #                  linked worktrees; cwd/ownership/recent-edit vetoes, Trash)
@@ -56,7 +59,8 @@ source "${SCRIPT_DIR}/shared-constants.sh"
 # shellcheck source=./worktree-paths.sh
 source "${SCRIPT_DIR}/worktree-paths.sh"
 
-readonly SC_STORES="tmp worktrees artefacts opencode observability trash gitlocks quarantine docker"
+readonly SC_STORES="tmp dirty-backups worktrees artefacts opencode observability trash gitlocks quarantine docker"
+readonly SC_DIRTY_BACKUP_HELPER="dirty-worktree-backup-helper.sh"
 readonly SC_SCHEDULE_NAME="storage-hygiene"
 readonly SC_APPLY="apply" SC_DRY_RUN="dry-run"
 SC_SIZE_TIMEOUT="${STORAGE_CLEANUP_SIZE_TIMEOUT:-30}"
@@ -96,6 +100,8 @@ _sc_store_paths() {
 	local workspace="${HOME}/.aidevops/.agent-workspace"
 	case "$store" in
 	tmp) printf '%s\n' "${AIDEVOPS_TEMP_DIR:-${workspace}/tmp}" ;;
+	# Same default as dirty-worktree-backup-helper.sh BACKUP_ROOT.
+	dirty-backups) printf '%s\n' "${AIDEVOPS_DIRTY_BACKUP_ROOT:-${workspace}/tmp/dirty-main-backups}" ;;
 	worktrees) aidevops_worktree_base_dirs ;; # Configured base, then legacy bases.
 	artefacts) ;; # Inside the worktrees total; the preview reports eligible bytes.
 	opencode)
@@ -118,6 +124,7 @@ _sc_store_cleaner() {
 	local store="$1"
 	case "$store" in
 	tmp) printf '%s\n' "system-cleanup.sh: ownerless task scratch or ${AIDEVOPS_TMP_RETENTION_DAYS:-7}-day inactive entries; Trash (Linux pressure: delete)" ;;
+	dirty-backups) printf '%s\n' "${SC_DIRTY_BACKUP_HELPER} prune: acknowledged/restored backups ${AIDEVOPS_DIRTY_BACKUP_RETENTION_DAYS:-30}+ days old or with a closed/merged PR; open backups are never pruned automatically" ;;
 	worktrees) printf '%s\n' "cleanup-worktrees-async-helper.sh: merged/closed worktrees, guarded removal" ;;
 	artefacts) printf '%s\n' "worktree-artefact-reclaim.sh: ignored build output in worktrees idle ${AIDEVOPS_WORKTREE_IDLE_DAYS:-14}+ days moves to Trash" ;;
 	opencode) printf '%s\n' "opencode-db-maintenance-helper.sh auto: VACUUM, isolated DBs, layout backups" ;;
@@ -193,6 +200,53 @@ _sc_docker_summary() {
 		sep = (n++ ? "; " : "")
 		printf "%s%s %s (reclaimable %s)", sep, tolower($1), $3, $4
 	} END { printf "\n" }'
+	return 0
+}
+
+# Prints per-state backup counts and sizes for the dirty-worktree backup store,
+# e.g. "open 3 (1.2G); acknowledged 40 (9.8G)" (GH#40957). States come from the
+# owning helper's list; sizes from one bounded du. Returns 1 on timeout.
+_sc_dirty_backups_summary() {
+	local root="" listing="" sizes="" rc=0
+	root=$(_sc_store_paths dirty-backups)
+	[[ -d "$root" ]] || { printf 'no backups\n'; return 0; }
+	listing=$(timeout_sec "$SC_SIZE_TIMEOUT" bash "${SCRIPT_DIR}/${SC_DIRTY_BACKUP_HELPER}" list 2>/dev/null) || return 1
+	sizes=$(timeout_sec "$SC_SIZE_TIMEOUT" du -sk "$root"/*/ 2>/dev/null) || rc=$?
+	[[ "$rc" -eq 124 || "$rc" -ge 128 ]] && return 1
+	# du exits non-zero for unreadable entries or an empty store; keep the
+	# totals it printed. ENVIRON avoids awk -v escape processing of the
+	# free-text reason column in the listing.
+	SC_DIRTY_LISTING="$listing" awk -F '\t' '
+		function human(kb,   i, u) {
+			split("K M G T", u, " "); i = 1
+			while (kb >= 1024 && i < 4) { kb /= 1024; i++ }
+			return sprintf(i == 1 ? "%d%s" : "%.1f%s", kb, u[i])
+		}
+		BEGIN {
+			n = split(ENVIRON["SC_DIRTY_LISTING"], rows, "\n")
+			for (r = 1; r <= n; r++) {
+				split(rows[r], f, "\t")
+				if (f[2] ~ /^state=/) state[f[1]] = substr(f[2], 7)
+			}
+		}
+		NF >= 2 {
+			path = $2; sub(/\/+$/, "", path); k = split(path, parts, "/"); id = parts[k]
+			s = (id in state && state[id] != "") ? state[id] : "unmanifested"
+			count[s]++; kib[s] += $1
+		}
+		END {
+			order = "open acknowledged restored"
+			m = split(order, names, " ")
+			for (i = 1; i <= m; i++) seen[names[i]] = 1
+			for (s in count) if (!(s in seen)) { names[++m] = s; seen[s] = 1 }
+			for (i = 1; i <= m; i++) {
+				s = names[i]
+				if (!(s in count)) continue
+				printf "%s%s %d (%s)", (out++ ? "; " : ""), s, count[s], human(kib[s])
+			}
+			if (!out) printf "no backups"
+			printf "\n"
+		}' <<<"$sizes"
 	return 0
 }
 
@@ -384,12 +438,19 @@ cmd_report() {
 			size="?"
 			timed_out=1
 		fi
+		if [[ "$store" == "tmp" && "$(_sc_store_paths dirty-backups)" == "$(_sc_store_paths tmp)"/* ]]; then
+			note=" (total includes dirty-backups, which this sweep never touches)"
+		fi
 		printf '%-14s %-9s %s%s\n' "$store" "$size" "$(_sc_store_cleaner "$store")" "$note"
 		while IFS= read -r line; do
 			if [[ -n "$line" ]]; then printf '%-14s %-9s %s\n' "" "" "$line"; fi
 		done <<<"$wt_lines"
 		if [[ "$store" == "docker" ]]; then
 			printf '%-14s %-9s %s\n' "" "" "docker system df: $(_sc_docker_summary || true)"
+		elif [[ "$store" == "dirty-backups" ]]; then
+			line=$(_sc_dirty_backups_summary) || { line="state summary timed out"; timed_out=1; }
+			printf '%-14s %-9s %s\n' "" "" "states: ${line}"
+			printf '%-14s %-9s %s\n' "" "" "review: ${SC_DIRTY_BACKUP_HELPER} list, then acknowledge --backup ID (or delete); reclaim: aidevops cleanup dirty-backups --apply"
 		fi
 	done
 	if [[ "$timed_out" -eq 1 ]]; then
@@ -532,6 +593,11 @@ _sc_dry_run_store() {
 	local store="$1" rc=0
 	case "$store" in
 	tmp) _sc_preview_tmp || rc=$? ;;
+	dirty-backups)
+		printf 'Backups by state: %s\n' "$(_sc_dirty_backups_summary || printf 'summary timed out')"
+		bash "${SCRIPT_DIR}/${SC_DIRTY_BACKUP_HELPER}" prune --dry-run || rc=$?
+		printf 'Apply removes only the backups listed above. Open backups stay until reviewed: %s list, then acknowledge or delete.\n' "$SC_DIRTY_BACKUP_HELPER"
+		;;
 	worktrees) _sc_preview_worktrees || rc=$? ;;
 	artefacts) _sc_preview_artefacts || rc=$? ;;
 	opencode)
@@ -587,6 +653,7 @@ _sc_apply_store() {
 	local store="$1" rc=0
 	case "$store" in
 	tmp) bash "${SCRIPT_DIR}/system-cleanup.sh" --force --max-seconds "$SC_TMP_MAX_SECONDS" || rc=$? ;;
+	dirty-backups) bash "${SCRIPT_DIR}/${SC_DIRTY_BACKUP_HELPER}" prune --force || rc=$? ;;
 	worktrees)
 		CLEANUP_WORKTREES_ASYNC_CADENCE_MIN=0 bash "${SCRIPT_DIR}/cleanup-worktrees-async-helper.sh" || rc=$?
 		_sc_last_worktree_outcome
