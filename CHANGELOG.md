@@ -10,6 +10,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.314] - 2026-12-01
+
+### Added
+
+- add credential-argv-check guard for curl argv secrets (GH#40949) (#40950)
+
+### Changed
+
+- Maintenance: bump hono from 4.13.19 to 4.13.21 (#40960)
+- Maintenance: bump secretlint from 13.1.0 to 14.0.1 (#40945)
+- Maintenance: sync GitHub issue refs to TODO.md (#40956)
+
+### Fixed
+
+- dirty-worktree backups survive repo moves; protect and report the backup store (#40966)
+- bump node-forge to 1.4.4 in worker-egress-srt lockfile (#40953)
+- persist compaction entitlement rejections and notify once (GH#40922) (#40940)
+- isolate fixture lifecycle identity and expose scratch errors (#40943)
+
 ## [3.39.313] - 2026-12-01
 
 ### Fixed
