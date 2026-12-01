@@ -313,12 +313,12 @@ _interactive_start_dir_matches_repo() {
 	return 1
 }
 
-# Issue number encoded in the checkout's branch (e.g. bugfix/gh123-slug), or
-# empty for detached HEAD and branches that name no issue.
+# Issue number encoded in the checkout's branch (bugfix/gh123-slug or
+# feature/gh-123-slug), or empty for detached HEAD and branches naming no issue.
 _interactive_start_branch_issue() {
 	local dir="$1"
 	local branch=""
-	local pattern='(^|[/_-])gh([0-9]+)([^0-9]|$)'
+	local pattern='(^|[/_-])gh-?([0-9]+)([^0-9]|$)'
 	branch=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR git -C "$dir" symbolic-ref --quiet --short HEAD 2>/dev/null) || return 0
 	if [[ "$branch" =~ $pattern ]]; then
 		printf '%s' "${BASH_REMATCH[2]}"
