@@ -31,13 +31,58 @@ export function mcpToolPrefix(name) {
 
 function activationAgentName(name, reservedAgents) {
   const base = mcpToolPrefix(name);
-  const agentName = /mcp$/i.test(base) ? base : `${base}-mcp`;
-  // Never fold a user MCP into a registry activation agent.
-  return reservedAgents.has(agentName) ? `${agentName}-user` : agentName;
+  const preferred = /mcp$/i.test(base) ? base : `${base}-mcp`;
+  // Never fold a user MCP into a registry or another user MCP's agent.
+  let candidate = preferred;
+  for (let n = 1; reservedAgents.has(candidate); n++) {
+    candidate = n === 1 ? `${preferred}-user` : `${preferred}-user-${n}`;
+  }
+  return candidate;
 }
 
 function isMcpEntry(entry) {
   return Boolean(entry) && typeof entry === "object" && !Array.isArray(entry);
+}
+
+/**
+ * Write a rule last in both the legacy tools map and the permission map.
+ * OpenCode converts `tools` into permissions, lets explicit `permission`
+ * entries win, and applies the last matching rule, so a deny written only to
+ * `tools`, or before a user's own allow, could be overridden.
+ */
+function setLastRule(target, pattern, enabled) {
+  target.tools ||= {};
+  delete target.tools[pattern];
+  target.tools[pattern] = enabled;
+  if (typeof target.permission === "string") target.permission = { "*": target.permission };
+  target.permission ||= {};
+  delete target.permission[pattern];
+  target.permission[pattern] = enabled ? "allow" : "deny";
+}
+
+function toolPrefixOf(mcp) {
+  return mcp.toolPattern.endsWith("*") ? mcp.toolPattern.slice(0, -1) : null;
+}
+
+/**
+ * Keep each activation agent scoped to its own MCP: a grant such as `sales_*`
+ * also matches `sales_admin_*`, so deny every other MCP's nested pattern after
+ * the grant. Registry and user MCPs share one namespace.
+ * @param {object} config
+ * @param {Array<object>} mcps - registry and user on-demand entries
+ */
+export function isolateOnDemandMcpGrants(config, mcps) {
+  for (const mcp of mcps) {
+    const agent = config.agent?.[mcp.agentName];
+    const prefix = toolPrefixOf(mcp);
+    if (!agent || !prefix) continue;
+    for (const other of mcps) {
+      const otherPrefix = toolPrefixOf(other);
+      if (otherPrefix && otherPrefix !== prefix && otherPrefix.startsWith(prefix)) {
+        setLastRule(agent, other.toolPattern, false);
+      }
+    }
+  }
 }
 
 /**
@@ -47,16 +92,21 @@ function isMcpEntry(entry) {
  * opencode.json on disk is never rewritten.
  *
  * Run after registerMcpServers() so deprecated entries are already removed.
+ * A user MCP whose tool prefix equals another MCP's (`acme.db` and `acme_db`
+ * both expose `acme_db_*`) cannot be scoped apart, so it stays disconnected
+ * without an activation agent and is reported in `collisions`.
  * @param {object} config - OpenCode Config object (mutable)
  * @param {string} [directory]
+ * @param {Array<{name: string, toolPattern: string}>} [collisions] - receives skipped MCPs
  * @returns {Array<object>} user MCP on-demand entries
  */
-export function captureUserOnDemandMcps(config, directory = process.cwd()) {
+export function captureUserOnDemandMcps(config, directory = process.cwd(), collisions = []) {
   if (!config.mcp) config.mcp = {};
-  if (!config.tools) config.tools = {};
   const registryAgents = getOnDemandMcpAgents();
   const registryNames = new Set(registryAgents.map((mcp) => mcp.name));
   const reservedAgents = new Set(registryAgents.map((mcp) => mcp.agentName));
+  const claimedPatterns = new Set(registryAgents.map((mcp) => mcp.toolPattern));
+  registryAgents.forEach((mcp) => setLastRule(config, mcp.toolPattern, false));
   const entries = [];
 
   for (const [name, entry] of Object.entries(config.mcp)) {
@@ -65,7 +115,12 @@ export function captureUserOnDemandMcps(config, directory = process.cwd()) {
     if (registryNames.has(name)) continue;
 
     const toolPattern = `${mcpToolPrefix(name)}_*`;
-    config.tools[toolPattern] = false;
+    setLastRule(config, toolPattern, false);
+    if (claimedPatterns.has(toolPattern)) {
+      collisions.push({ name, toolPattern });
+      continue;
+    }
+    claimedPatterns.add(toolPattern);
     const agentName = activationAgentName(name, reservedAgents);
     reservedAgents.add(agentName);
     const target = entry.type === "remote" ? "remote" : "local";
@@ -103,11 +158,18 @@ export function getUserOnDemandMcps(directory = process.cwd()) {
  * @returns {number} activation agents newly injected
  */
 export function applyUserOnDemandMcps(config, options) {
-  const userMcps = captureUserOnDemandMcps(config, options.directory);
+  const log = options.log || console.error;
+  const collisions = [];
+  const userMcps = captureUserOnDemandMcps(config, options.directory, collisions);
   const injected = registerUserOnDemandMcpAgents(config, options.agentsDir, userMcps, options.routing, options.state);
+  isolateOnDemandMcpGrants(config, [...getOnDemandMcpAgents(), ...userMcps]);
   if (userMcps.length) {
     const pairs = userMcps.map(({ name, agentName }) => `${name} → @${agentName}`).join(", ");
-    (options.log || console.error)(`[aidevops] User MCPs load on demand via their activation agents: ${pairs}`);
+    log(`[aidevops] User MCPs load on demand via their activation agents: ${pairs}`);
+  }
+  for (const { name, toolPattern } of collisions) {
+    log(`[aidevops] User MCP ${name} stays disconnected: its tools (${toolPattern}) collide with another MCP; `
+      + "rename it in your OpenCode config");
   }
   return injected;
 }
