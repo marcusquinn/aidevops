@@ -10,6 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.309] - 2026-12-01
+
+### Changed
+
+- Maintenance: project active permission-history holds back to labels (#40899)
+- Maintenance: sync GitHub issue refs to TODO.md (#40898)
+- Refactor: split hostinger.md into chapter files (GH#40891) (#40894)
+
+### Fixed
+
+- harden baseline reproduction per review (GH#40892) (#40895)
+- dirty_pr_sweep resumes after last completed repo via per-repo cursor (GH#40884) (#40886)
+- resolve cross-spawn to patched 7.1.2 (GH#40887) (#40889)
+- stale-recovery merged lookup bound uses claim window, never now (GH#40882) (#40885)
+
 ## [3.39.308] - 2026-12-01
 
 ### Changed
