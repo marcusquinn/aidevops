@@ -554,7 +554,7 @@ _install_scheduler_linux() {
 			print_warning "systemd enable failed for ${service_name} — falling back to cron"
 			_scheduler_prepare_cron_fallback "$service_name" || return 0
 			_install_scheduler_cron "$cron_tag" "$cron_schedule" "$exec_command" "$log_file" "$env_vars"
-			if crontab -l 2>/dev/null | grep -qF "${cron_tag}" 2>/dev/null; then
+			if crontab -l 2>/dev/null | grep -F "${cron_tag}" >/dev/null 2>&1; then
 				print_info "${success_msg} (cron fallback)"
 			else
 				print_warning "${fail_msg}"
@@ -563,7 +563,7 @@ _install_scheduler_linux() {
 	else
 		_scheduler_prepare_cron_fallback "$service_name" || return 0
 		_install_scheduler_cron "$cron_tag" "$cron_schedule" "$exec_command" "$log_file" "$env_vars"
-		if crontab -l 2>/dev/null | grep -qF "${cron_tag}" 2>/dev/null; then
+		if crontab -l 2>/dev/null | grep -F "${cron_tag}" >/dev/null 2>&1; then
 			print_info "${success_msg} (cron)"
 		else
 			print_warning "${fail_msg}"
@@ -608,7 +608,7 @@ _uninstall_scheduler() {
 		if command -v crontab >/dev/null 2>&1; then
 			local current_cron
 			current_cron=$(crontab -l 2>/dev/null) || current_cron=""
-			if [[ -n "$current_cron" ]] && echo "$current_cron" | grep -qF "${cron_tag}"; then
+			if [[ -n "$current_cron" ]] && grep -qF "${cron_tag}" <<<"$current_cron"; then
 				echo "$current_cron" | grep -vF "${cron_tag}" | crontab - 2>/dev/null || true
 				print_info "${success_msg} (cron entry removed)"
 			fi
@@ -639,7 +639,7 @@ _uninstall_pulse() {
 			print_info "Supervisor pulse disabled (systemd timer removed per config)"
 		fi
 	else
-		if crontab -l 2>/dev/null | grep -qF "pulse-wrapper"; then
+		if crontab -l 2>/dev/null | grep -F "pulse-wrapper" >/dev/null; then
 			crontab -l 2>/dev/null | grep -v 'aidevops: supervisor-pulse' | crontab - || true
 			print_info "Supervisor pulse disabled (cron entry removed per config)"
 		fi
