@@ -140,6 +140,19 @@ for `BASH_SOURCE`-relative helper resolution.
   canonical Git guard blocks the fixture's `git init`/`clone` there, and
   tests that ignore setup failures can then pass falsely. To baseline
   `main`, invoke its script path from a non-canonical cwd (GH#34511).
+- Cross-filesystem verification: to exercise `EXDEV`, hard-link or rename
+  fallbacks, put one fixture on a second device under
+  `${AIDEVOPS_TEMP_DIR:-$HOME/.aidevops/.agent-workspace/tmp}`. This is a
+  runtime-verification recipe, not a CI gate.
+  - First create the scratch dir: `mkdir -p "${AIDEVOPS_TEMP_DIR:-$HOME/.aidevops/.agent-workspace/tmp}"`,
+    then `WORK=$(mktemp -d "${AIDEVOPS_TEMP_DIR:-$HOME/.aidevops/.agent-workspace/tmp}/xdev.XXXXXX")`.
+  - macOS: `hdiutil create -size 128m -fs APFS -volname xdev -o "$WORK/x.dmg" -quiet`,
+    then `hdiutil attach "$WORK/x.dmg" -mountpoint "$WORK/mnt" -nobrowse -quiet`;
+    run `hdiutil detach "$WORK/mnt" -quiet` in the `EXIT` trap before `rm -rf "$WORK"`.
+  - Linux (rootless): use an existing tmpfs such as `/dev/shm` when its device
+    differs from the tmpdir's. If not, skip with a printed reason; never need root.
+  - Confirm the devices differ first, portably (no `stat -f`/`-c`):
+    `python3 -c 'import os,sys; print(os.stat(sys.argv[1]).st_dev)' "$path"`.
 
 ## Credential-helper isolation (GH#34511)
 
