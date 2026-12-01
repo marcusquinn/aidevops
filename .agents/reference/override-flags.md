@@ -25,6 +25,20 @@
 
 ---
 
+## JavaScript selection overrides (not safety bypasses)
+
+These operator-set overrides belong to `scripts/js-runtime-lib.sh` and are covered
+by `scripts/tests/test-js-runtime-lib.sh`. They do not bypass install security,
+change global installation ownership, or override lockfile-driven worktree setup.
+Invalid or unavailable selections return nonzero rather than silently falling back.
+See [JavaScript runtime policy](platform-support.md#javascript-runtime-policy).
+
+| Variable | Values | Scope |
+|---|---|---|
+| `AIDEVOPS_JS_RUNTIME` | `auto` (default), `bun`, `node` | Script interpreter |
+| `AIDEVOPS_JS_PM` | `auto` (default), `bun`, `npm` | Local package operations and default one-shot runner (`npm` selects npx) |
+| `AIDEVOPS_JS_RUNNER` | `auto` (default), `bun`, `npx` | One-shot runner; takes precedence over `AIDEVOPS_JS_PM` |
+
 ## High-Risk Bypass Flags (bypass safety checks on data or secrets)
 
 | Flag | Owner file(s) | Bypasses | Logged? | Floor? | Test coverage |

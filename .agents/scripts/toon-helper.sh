@@ -13,25 +13,14 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit
 source "${SCRIPT_DIR}/shared-constants.sh"
 
-# Determine package runner (bun x or npx)
-get_pkg_runner() {
-    if command -v bun &> /dev/null; then
-        echo "bun x"
-    elif command -v npx &> /dev/null; then
-        echo "npx"
-    else
-        echo ""
-    fi
-    return 0
-}
-
-PKG_RUNNER=""
+# Mixed deployments may still have the older shared-constants.sh.
+if ! declare -F js_runner_argv >/dev/null; then
+    source "${SCRIPT_DIR}/js-runtime-lib.sh"
+fi
 
 # Check if TOON CLI is available
 check_toon() {
-    PKG_RUNNER=$(get_pkg_runner)
-    
-    if [[ -z "$PKG_RUNNER" ]]; then
+    if ! js_runner_argv; then
         print_error "bun or npx is required. Install Bun (recommended):"
         echo ""
         echo "Bun:     curl -fsSL https://bun.sh/install | bash"
@@ -43,7 +32,7 @@ check_toon() {
     fi
     
     # Test TOON CLI availability
-    if ! $PKG_RUNNER @toon-format/cli --help &> /dev/null; then
+    if ! "${JS_RUNNER_ARGV[@]}" @toon-format/cli --help &> /dev/null; then
         print_warning "TOON CLI not found, will install on first use"
     fi
     
@@ -84,7 +73,7 @@ json_to_toon() {
     fi
     
     print_info "Converting JSON to TOON format..."
-    if $PKG_RUNNER @toon-format/cli "${cmd_args[@]}" "$input_file"; then
+    if "${JS_RUNNER_ARGV[@]}" @toon-format/cli "${cmd_args[@]}" "$input_file"; then
         if [[ -n "$output_file" ]]; then
             print_success "Converted to TOON: $output_file"
         else
@@ -125,7 +114,7 @@ toon_to_json() {
     fi
     
     print_info "Converting TOON to JSON format..."
-    if $PKG_RUNNER @toon-format/cli "${cmd_args[@]}" "$input_file"; then
+    if "${JS_RUNNER_ARGV[@]}" @toon-format/cli "${cmd_args[@]}" "$input_file"; then
         if [[ -n "$output_file" ]]; then
             print_success "Converted to JSON: $output_file"
         else
@@ -170,7 +159,7 @@ convert_stdin() {
     esac
     
     print_info "Converting from stdin..."
-    if $PKG_RUNNER @toon-format/cli "${cmd_args[@]}"; then
+    if "${JS_RUNNER_ARGV[@]}" @toon-format/cli "${cmd_args[@]}"; then
         print_success "Conversion completed"
         return 0
     else
@@ -260,7 +249,7 @@ compare_formats() {
 
     # Show TOON with stats
     print_info "TOON format with token statistics:"
-    $PKG_RUNNER @toon-format/cli --stats "$input_file"
+    "${JS_RUNNER_ARGV[@]}" @toon-format/cli --stats "$input_file"
 
     return 0
 }
@@ -282,7 +271,7 @@ validate_toon() {
     print_info "Validating TOON format: $input_file"
 
     # Try to decode with strict validation
-    if $PKG_RUNNER @toon-format/cli --decode "$input_file" > /dev/null 2>&1; then
+    if "${JS_RUNNER_ARGV[@]}" @toon-format/cli --decode "$input_file" > /dev/null 2>&1; then
         print_success "TOON format is valid"
         return 0
     else
@@ -299,7 +288,7 @@ show_info() {
 
     if check_toon; then
         print_info "TOON CLI version:"
-        $PKG_RUNNER @toon-format/cli --help | head -1
+        "${JS_RUNNER_ARGV[@]}" @toon-format/cli --help | sed -n '1p'
         echo ""
 
         print_info "TOON Format Benefits:"

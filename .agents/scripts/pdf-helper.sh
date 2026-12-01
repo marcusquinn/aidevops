@@ -18,24 +18,15 @@ source "${SCRIPT_DIR}/shared-constants.sh"
 
 set -euo pipefail
 
-# Check if bun or node is available
-get_runtime() {
-    if command -v bun &>/dev/null; then
-        echo "bun"
-    elif command -v node &>/dev/null; then
-        echo "node"
-    else
-        echo ""
-    fi
-    return 0
-}
+# Mixed deployments may still have the older shared-constants.sh.
+if ! declare -F js_runner_argv >/dev/null; then
+    source "${SCRIPT_DIR}/js-runtime-lib.sh"
+fi
 
 # Check if @libpdf/core is installed
 check_libpdf() {
     local runtime
-    runtime=$(get_runtime)
-    
-    if [[ -z "$runtime" ]]; then
+    if ! runtime=$(js_runtime_bin); then
         echo -e "${RED}Error:${NC} Neither bun nor node found. Install one first." >&2
         return 1
     fi
@@ -46,9 +37,7 @@ check_libpdf() {
     fi
     
     # Try to import (use ESM import for consistency)
-    if [[ "$runtime" == "bun" ]] && bun -e "import('@libpdf/core')" &>/dev/null; then
-        return 0
-    elif [[ "$runtime" == "node" ]] && node --input-type=module -e "import('@libpdf/core')" &>/dev/null; then
+    if run_script "import('@libpdf/core')" &>/dev/null; then
         return 0
     fi
     
@@ -61,12 +50,14 @@ check_libpdf() {
 run_script() {
     local script="$1"
     local runtime
-    runtime=$(get_runtime)
-    
-    if [[ "$runtime" == "bun" ]]; then
-        bun -e "$script"
+    if ! runtime=$(js_runtime_bin); then
+        echo -e "${RED}Error:${NC} Neither bun nor node found. Install one first." >&2
+        return 1
+    fi
+    if [[ "${runtime##*/}" == "bun" ]]; then
+        "$runtime" -e "$script" || return $?
     else
-        node --input-type=module -e "$script"
+        "$runtime" --input-type=module -e "$script" || return $?
     fi
     return 0
 }
@@ -259,20 +250,15 @@ for (let i = 0; i < pages.length; i++) {
 # Install @libpdf/core
 cmd_install() {
     local runtime
-    runtime=$(get_runtime)
-    
-    if [[ -z "$runtime" ]]; then
+    if ! runtime=$(js_runtime_bin); then
         echo -e "${RED}Error:${NC} Neither bun nor node found. Install one first." >&2
         return 1
     fi
     
     echo -e "${BLUE}Installing @libpdf/core...${NC}"
     
-    if [[ "$runtime" == "bun" ]]; then
-        bun add @libpdf/core
-    else
-        npm install @libpdf/core
-    fi
+    js_runner_argv install || return 1
+    "${JS_RUNNER_ARGV[@]}" @libpdf/core || return $?
     
     echo -e "${GREEN}Done!${NC}"
     return 0

@@ -20,6 +20,33 @@ here or imply that every derivative, architecture, or provider image was tested.
 | WSL2 (Ubuntu) | Full | systemd / cron | Recommended Windows path |
 | Windows (native) | Limited | — | Experimental `/optimise-windows-indexing-backups` only; use WSL2 for full support |
 
+## JavaScript runtime policy
+
+- **Published CLI / end users:** Bun is never required. `package.json` declares `engines.node >= 20`; the shipped surface is shell plus a Node.js postinstall.
+- **Global tool installs:** npm-first; Bun only when npm is absent, never after npm fails. This avoids EEXIST conflicts and duplicate global copies (#2158, `e9397e8c0a`, #25532, #39999).
+- **One-shot package runs and local script execution:** Bun-preferred with npx/Node.js fallback for speed (`3cae407f90`), selected through `scripts/js-runtime-lib.sh`, not open-coded.
+- **Repository development (`.opencode/`, `packages/`):** Bun is mandatory, not a preference: the OpenCode plugin host is a Bun process, code uses `Bun.serve`/`Bun.spawn`/`Bun.file`, tests import `bun:test`, and `package.json` pins `packageManager: bun@1.3.11`.
+
+Helpers inherit the lazy library through `shared-constants.sh`. `js_runner_argv`
+sets `JS_RUNNER_ARGV`; invoke it as `"${JS_RUNNER_ARGV[@]}"`, never a split string.
+Its default mode selects `bun x`/`npx`; `install`, `install-project` and `init`
+select local package-manager argv without making a local install global.
+`js_runtime_bin` prints an interpreter path, `js_global_install` installs tools
+npm-first with lifecycle scripts disabled, and `require_bun` rejects Node-only
+environments. Failures return nonzero; callers retain their contextual guidance.
+Detection is lazy and cached per shell; overrides are evaluated on every call.
+Paths containing spaces remain single argv elements. A Bun binary outside PATH
+at `${HOME}/.bun/bin/bun` is supported for non-interactive workers.
+
+`AIDEVOPS_JS_RUNTIME=auto|bun|node` controls interpreters;
+`AIDEVOPS_JS_PM=auto|bun|npm` controls local installs and the default runner;
+`AIDEVOPS_JS_RUNNER=auto|bun|npx` overrides only one-shot runs. Unavailable or
+invalid explicit selections fail closed. None changes npm-first global installs
+or lockfile-driven worktree installs. Existing `setup/`, development-browser and
+installation-owner repair paths remain separate; the standalone Agent-UI startup
+script intentionally embeds the policy because it cannot source the framework.
+`tests/test-js-runtime-lib.sh` ratchets remaining ad-hoc Bun detection.
+
 ## Worktree lifecycle backends
 
 Worktree creation and owner registration share `shared-worktree-create.sh`.
