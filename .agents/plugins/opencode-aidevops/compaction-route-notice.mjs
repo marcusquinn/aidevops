@@ -15,7 +15,7 @@
 // tracked config and gives that instruction once per process and model.
 // ---------------------------------------------------------------------------
 
-import { rerouteCompactionOffProvider } from "./compaction-routing.mjs";
+import { rerouteCompactionOffProvider } from "./compaction-reroute.mjs";
 
 const TOAST_DURATION_MS = 30_000;
 const notified = new Set();

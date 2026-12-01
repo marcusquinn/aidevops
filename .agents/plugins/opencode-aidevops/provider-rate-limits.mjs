@@ -54,6 +54,27 @@ export function rateLimitedProviders({
 }
 
 /**
+ * GH#40921: lazy per-decision check for an exhausted provider pool. `source`
+ * is a provider -> reset map or a thunk returning one, read at most once; an
+ * unreadable source never blocks routing.
+ * @returns {(providerID: string) => boolean}
+ */
+export function createRateLimitCheck(source = rateLimitedProviders) {
+  let limited = null;
+  const read = () => {
+    try {
+      return (typeof source === "function" ? source() : source) || {};
+    } catch {
+      return {};
+    }
+  };
+  return (providerID) => {
+    limited ??= read();
+    return Boolean(limited[providerID]);
+  };
+}
+
+/**
  * Routing availability read fresh on every decision: exhausted OAuth pools
  * plus the current OpenAI OAuth signature for entitlement rejections.
  */
