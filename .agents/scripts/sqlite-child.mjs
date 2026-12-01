@@ -58,13 +58,16 @@ function settleChildOnExit(transport, proc, pending) {
     try { proc.kill("SIGKILL"); } catch { /* already dead */ }
     pending.unshift(transport.inflightSql);
   } else {
-    if (transport.processing && transport.inflightSql && pending.length > 0) {
+    // GH#40877: fence even a lone in-flight query while its stdin is open. A
+    // child that has not yet reached it when this process exits loses its
+    // pipes and dies (startup PRAGMA output to a closed stdout), losing it.
+    if (transport.processing && transport.inflightSql && (pending.length > 0 || proc.stdin.writable)) {
       try {
         waitForInflight(proc);
       } catch (error) {
         // Do not let another writer overtake an unconfirmed query, and never
         // replay SQL already delivered to the child. Report loss explicitly.
-        console.error(`[aidevops] SQLite exit ordering failed (${pending.length} writes dropped): ${error.message}`);
+        console.error(`[aidevops] SQLite exit ordering failed (in-flight write unconfirmed, ${pending.length} queued writes dropped): ${error.message}`);
         pending.length = 0;
       }
     }
@@ -74,10 +77,10 @@ function settleChildOnExit(transport, proc, pending) {
 
 /**
  * Exit-time flush. The in-flight query was already written to the child's
- * stdin, so we end stdin WITHOUT SIGTERM: sqlite3 finishes it on EOF as an
- * independent process (no re-run, so no duplicate row). Writes never sent
- * (still queued) run once via a bounded synchronous sqlite3 call, after a
- * completion fence if the child still owns a query. Fails open on timeout.
+ * stdin, so it is never re-run (no duplicate row): a bounded completion fence
+ * waits for the child to finish it, then stdin ends WITHOUT SIGTERM. Writes
+ * never sent (still queued) run once via a bounded synchronous sqlite3 call.
+ * Fails open on timeout.
  */
 export function flushTransportOnExit(transport) {
   const pending = transport.queue.splice(0).map((query) => query.sql);

@@ -208,6 +208,12 @@ try {
   fs.writeFileSync(customRouting, "{\"tiers\":{}}\n");
   fs.symlinkSync(path.join(userStateRoot, "custom"), path.join(deployedAgentsDirectory, "custom"));
   fs.symlinkSync(path.join(userStateRoot, "draft"), path.join(deployedAgentsDirectory, "draft"));
+  // Personal commands are absolute links into custom/ (GH#40875).
+  const customCommandSource = path.join(userStateRoot, "custom/commands/personal.md");
+  const linkedCommand = path.join(fixtureCommandDirectory, "personal.md");
+  fs.mkdirSync(path.dirname(customCommandSource), {recursive: true, mode: 0o700});
+  fs.writeFileSync(customCommandSource, "Personal command.\n");
+  fs.symlinkSync(customCommandSource, linkedCommand);
   const deployedMaterialization = requireSuccess(spawnSync("python3", [
     "-c",
     [
@@ -245,12 +251,16 @@ try {
     "custom routing override was not snapshotted into the anchor",
   );
   assert.equal(fs.lstatSync(path.join(deployedRuntimeAnchor, "agents/draft")).isDirectory(), true);
+  const anchoredLinkedCommand = path.join(deployedRuntimeAnchor, "opencode-config/opencode/command/personal.md");
+  assert.equal(fs.lstatSync(anchoredLinkedCommand).isFile(), true, "linked command was not snapshotted as a file");
+  assert.equal(fs.readFileSync(anchoredLinkedCommand, "utf8"), "Personal command.\n");
   requireSuccess(
     runHelper(["verify-anchor", "--root", deployedRuntimeAnchor, "--runtime", "interactive"], {
       env: {...process.env, HOME: fixtureHome},
     }),
     "deployed runtime standalone anchor verification",
   );
+  fs.rmSync(linkedCommand);
   const injectedAnchorDependencyLink = path.join(
     deployedRuntimeAnchor,
     "agents/plugins/opencode-aidevops/node_modules",

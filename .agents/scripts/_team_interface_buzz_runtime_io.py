@@ -120,24 +120,56 @@ def hash_runtime_tree(root):
     return digest.hexdigest()
 
 
-def command_payloads(source):
-    """Read one complete regular, non-symlink OpenCode command tree."""
+def _source_command_link_is_snapshot(command_path):
+    """Return whether one source command link resolves to a regular file.
+
+    GH#40875: personal commands are absolute links into ~/.aidevops/agents/custom.
+    The anchor stores their content as regular files, so only the source side
+    follows links. Dangling links are skipped (OpenCode cannot load them either);
+    links to anything other than a regular file stay refused.
+    """
+    try:
+        target_metadata = command_path.stat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(target_metadata.st_mode):
+        raise RuntimeError("OpenCode command links must resolve to regular files")
+    return True
+
+
+def command_payloads(source, follow_file_links=False):
+    """Read one complete OpenCode command tree.
+
+    Anchored trees must hold regular non-symlink files. Source trees pass
+    follow_file_links=True to snapshot links to regular files by content.
+    """
     command_source = source / "command"
     if not command_source.exists():
         return {}
     if command_source.is_symlink() or not command_source.is_dir():
         raise RuntimeError("pinned OpenCode command root must be a non-symlink directory")
-    payloads = {}
-    for command_path in sorted(command_source.rglob("*")):
-        metadata = command_path.lstat()
-        if stat.S_ISDIR(metadata.st_mode):
-            continue
-        if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISREG(metadata.st_mode):
-            raise RuntimeError("pinned OpenCode command files must be regular non-symlink files")
-        try:
-            payloads[command_path.relative_to(command_source)] = command_path.read_text(
-                encoding="utf-8"
-            )
-        except UnicodeDecodeError as error:
-            raise RuntimeError("pinned OpenCode command files must be UTF-8 text") from error
-    return payloads
+    return {
+        command_path.relative_to(command_source): _read_command_text(command_path)
+        for command_path in sorted(command_source.rglob("*"))
+        if _command_entry_included(command_path, follow_file_links)
+    }
+
+
+def _command_entry_included(command_path, follow_file_links):
+    """Return whether one command tree entry is read; refuse unsupported entries."""
+    mode = command_path.lstat().st_mode
+    if stat.S_ISDIR(mode):
+        return False
+    if stat.S_ISREG(mode):
+        return True
+    if not (follow_file_links and stat.S_ISLNK(mode)):
+        raise RuntimeError("pinned OpenCode command files must be regular non-symlink files")
+    return _source_command_link_is_snapshot(command_path)
+
+
+def _read_command_text(command_path):
+    """Read one command file as UTF-8 text."""
+    try:
+        return command_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as error:
+        raise RuntimeError("pinned OpenCode command files must be UTF-8 text") from error

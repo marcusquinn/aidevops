@@ -14,7 +14,6 @@ from _team_interface_buzz_runtime_io import (
     canonical_payload,
     command_payloads,
     hash_file_into,
-    hash_runtime_tree,
 )
 
 
@@ -93,7 +92,13 @@ def hash_opencode_config(source):
             digest.update(b"command\0")
             hash_file_into(digest, command)
         else:
-            digest.update(hash_runtime_tree(command).encode("ascii"))
+            # Hash the snapshot the anchor stores, so linked commands (GH#40875)
+            # contribute their content rather than failing the link policy.
+            for relative, payload in command_payloads(source, follow_file_links=True).items():
+                digest.update(b"\0command/")
+                digest.update(relative.as_posix().encode("utf-8"))
+                digest.update(b"\0")
+                digest.update(payload.encode("utf-8"))
     return digest.hexdigest()
 
 
@@ -138,7 +143,7 @@ def expected_command_payloads(source, source_agents, pinned_agents):
     """Rewrite expected command payloads to the immutable agent bundle."""
     return {
         relative: replace_agents_references(payload, source_agents, pinned_agents)
-        for relative, payload in command_payloads(source).items()
+        for relative, payload in command_payloads(source, follow_file_links=True).items()
     }
 
 
