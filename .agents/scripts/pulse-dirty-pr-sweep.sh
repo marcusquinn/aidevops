@@ -366,13 +366,15 @@ _dirty_pr_sweep_cursor_write() {
 	local slug="$1"
 	mkdir -p "$(dirname "$DIRTY_PR_SWEEP_CURSOR")" 2>/dev/null || true
 	local tmp="${DIRTY_PR_SWEEP_CURSOR}.tmp.$$"
-	if printf '%s\n' "$slug" >"$tmp" 2>/dev/null; then
-		mv -f "$tmp" "$DIRTY_PR_SWEEP_CURSOR" 2>/dev/null || rm -f "$tmp"
-	else
-		rm -f "$tmp"
+	if printf '%s\n' "$slug" >"$tmp" 2>/dev/null \
+		&& mv -f "$tmp" "$DIRTY_PR_SWEEP_CURSOR" 2>/dev/null; then
+		# Clear the in-flight record only after the checkpoint is durable.
+		rm -f "$DIRTY_PR_SWEEP_INFLIGHT" 2>/dev/null || true
+		return 0
 	fi
-	rm -f "$DIRTY_PR_SWEEP_INFLIGHT" 2>/dev/null || true
-	return 0
+	rm -f "$tmp" 2>/dev/null || true
+	_dps_log "cursor checkpoint failed for ${slug} (${DIRTY_PR_SWEEP_CURSOR}) — stopping pass"
+	return 1
 }
 
 # Print the stored cursor slug, or nothing when no pass is in progress.
@@ -1698,12 +1700,12 @@ dirty_pr_sweep_all_repos() {
 		if ! declare -F repo_allows_pulse_write_actions >/dev/null 2>&1 \
 			|| ! repo_allows_pulse_write_actions "$repo_slug"; then
 			_dps_log "skipping ${repo_slug}: repo role is contributor/read-only"
-			_dirty_pr_sweep_cursor_write "$repo_slug"
+			_dirty_pr_sweep_cursor_write "$repo_slug" || { completed=0; break; }
 			continue
 		fi
 		if ! _dirty_pr_sweep_inflight_begin "$repo_slug"; then
 			_dps_log "skipping ${repo_slug}: exceeded ${DIRTY_PR_SWEEP_REPO_MAX_ATTEMPTS} unfinished attempts"
-			_dirty_pr_sweep_cursor_write "$repo_slug"
+			_dirty_pr_sweep_cursor_write "$repo_slug" || { completed=0; break; }
 			continue
 		fi
 		# Path may be missing in repos.json; try to resolve from git config.
@@ -1714,7 +1716,7 @@ dirty_pr_sweep_all_repos() {
 			repo_path="${repo_path/#\~/$HOME}"
 		fi
 		_dirty_pr_sweep_for_repo "$repo_slug" "$repo_path" "$self_login" || true
-		_dirty_pr_sweep_cursor_write "$repo_slug"
+		_dirty_pr_sweep_cursor_write "$repo_slug" || { completed=0; break; }
 		if [[ -n "${STOP_FLAG:-}" && -f "$STOP_FLAG" ]]; then
 			_dps_log "stop flag appeared mid-run — breaking"
 			completed=0
@@ -1723,7 +1725,7 @@ dirty_pr_sweep_all_repos() {
 	done <<<"$repo_rows"
 
 	if [[ "$completed" -eq 0 ]]; then
-		_dps_log "sweep interrupted: cursor kept for next run"
+		_dps_log "sweep interrupted: last-run not stamped, resumes from the cursor next run"
 		return 0
 	fi
 	_dirty_pr_sweep_cursor_reset
