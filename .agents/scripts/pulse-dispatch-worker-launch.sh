@@ -477,6 +477,9 @@ _dlw_claim_unowned_reused_worktree() {
 }
 
 DLW_LIVE_OWNER_REFUSED_REASON="worktree_live_owner_refused"
+# GH#40916: worktree-helper.sh emits this token when the repo's cached default
+# branch is gone upstream and no live default could be refreshed.
+DLW_BASE_BRANCH_MISSING_REASON="base_branch_missing_on_remote"
 
 # GH#33026: identify the live owner that refused a reused-worktree claim.
 # An identity-verified live owner is a stable state, not an infrastructure
@@ -517,6 +520,14 @@ _dlw_report_precreate_failure() {
 		pulse_stats_increment "worktree_live_owner_refused_count" 2>/dev/null || true
 		echo "[dispatch_with_dedup] WORKTREE_LIVE_OWNER_REFUSED issue=#${issue_number} repo=${repo_slug} owner_pid=${_DLW_REFUSING_OWNER_PID} owner_start=${_DLW_REFUSING_OWNER_START} action=hold_until_owner_exits_or_changes worktree=${_DLW_WORKTREE_PATH}" >>"$LOGFILE"
 		_dlw_pre_runtime_failure "$issue_number" "$repo_slug" "$DLW_LIVE_OWNER_REFUSED_REASON" 2
+		return $?
+	fi
+	# GH#40916: the repo's cached default branch was deleted upstream and no live
+	# default could be refreshed. Every candidate in the repo fails the same way.
+	if [[ -n "${DLW_BASE_BRANCH_MISSING_REASON:-}" && "${_DLW_PRECREATE_FAILURE_REASON:-}" == "$DLW_BASE_BRANCH_MISSING_REASON" ]]; then
+		pulse_stats_increment "worktree_base_branch_missing_count" 2>/dev/null || true
+		echo "[dispatch_with_dedup] BASE_BRANCH_MISSING_ON_REMOTE issue=#${issue_number} repo=${repo_slug} action=repair_canonical_default (canonical-recovery-helper.sh restore-default)" >>"$LOGFILE"
+		_dlw_pre_runtime_failure "$issue_number" "$repo_slug" "$DLW_BASE_BRANCH_MISSING_REASON" 2
 		return $?
 	fi
 	pulse_stats_increment "worktree_precreation_failed_count" 2>/dev/null || true
@@ -673,7 +684,19 @@ _dlw_precreate_worktree() {
 		# t2981: return 1 so the caller can skip dispatch instead of
 		# falling back to the canonical repo on the default branch.
 		echo "[dispatch_with_dedup] Warning: worktree pre-creation failed for #${issue_number} — dispatch will be skipped this cycle (helper_rc=${_wt_rc}, extracted: '${_path:-<empty>}', helper_reason: '$(_dlw_precreate_helper_reason "$_wt_output")', wt_helper stdout head: '${_wt_output:0:120}')" >>"$LOGFILE"
+		_dlw_tag_base_branch_missing "$_wt_output" 2>/dev/null || true
 		return 1
+	fi
+	return 0
+}
+
+# GH#40916: name a repo-wide base-branch failure instead of a generic one when
+# worktree-helper.sh output carries the base_branch_missing token.
+# Args: helper output. Sets _DLW_PRECREATE_FAILURE_REASON on a match.
+_dlw_tag_base_branch_missing() {
+	local helper_output="$1"
+	if [[ -n "${DLW_BASE_BRANCH_MISSING_REASON:-}" && "$helper_output" == *"${DLW_BASE_BRANCH_MISSING_REASON}"* ]]; then
+		_DLW_PRECREATE_FAILURE_REASON="$DLW_BASE_BRANCH_MISSING_REASON"
 	fi
 	return 0
 }

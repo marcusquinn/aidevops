@@ -130,6 +130,36 @@ _remote_show_default_branch() {
 	return 1
 }
 
+# Resolve the remote's current default branch from live sources only (GitHub
+# API, then `git remote show origin`). Cached pointers (origin/HEAD, repos.json)
+# are skipped because they can name a branch upstream has deleted (GH#40916).
+get_live_default_branch() {
+	local repo_slug=""
+	local default_branch=""
+	repo_slug=$(_origin_github_slug || true)
+	if [[ -n "$repo_slug" ]]; then
+		default_branch=$(_github_default_branch "$repo_slug" || true)
+	fi
+	if [[ -z "$default_branch" ]]; then
+		default_branch=$(_remote_show_default_branch || true)
+	fi
+	[[ -n "$default_branch" ]] || return 1
+	printf '%s\n' "$default_branch"
+	return 0
+}
+
+# Return 0 only when origin answers and confirms the branch is absent
+# (`git ls-remote --exit-code` exit 2). Network, auth or timeout failures
+# return 1 so callers keep their existing behaviour on an offline runner.
+origin_branch_confirmed_absent() {
+	local branch="$1"
+	local ls_rc=0
+	[[ -n "$branch" ]] || return 1
+	GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code --heads origin "refs/heads/${branch}" >/dev/null 2>&1 || ls_rc=$?
+	[[ "$ls_rc" -eq 2 ]] && return 0
+	return 1
+}
+
 # Get the default branch (GH#3797, GH#22037).
 # Checks remote HEAD first, then configured/API metadata before local name fallbacks.
 get_default_branch() {
@@ -138,10 +168,14 @@ get_default_branch() {
 	local remote
 	local repo_slug=""
 	default_branch=$(git symbolic-ref "refs/remotes/origin/HEAD" 2>/dev/null | sed 's@^refs/remotes/origin/@@')
-	if [[ -n "$default_branch" ]]; then
+	# A pruned fetch leaves origin/HEAD dangling when upstream deletes its target;
+	# fall through to the metadata sources instead of returning it (GH#40916).
+	if [[ -n "$default_branch" ]] &&
+		git show-ref --verify --quiet "refs/remotes/origin/${default_branch}" 2>/dev/null; then
 		echo "$default_branch"
 		return 0
 	fi
+	default_branch=""
 	for remote in $(git remote 2>/dev/null); do
 		[[ "$remote" == "origin" ]] && continue
 		default_branch=$(git symbolic-ref "refs/remotes/${remote}/HEAD" 2>/dev/null | sed "s@^refs/remotes/${remote}/@@")
@@ -232,7 +266,12 @@ _get_branch_remote() {
 # Returns 0 (true) if refs/remotes/<any>/<branch> exists, 1 otherwise.
 _branch_exists_on_any_remote() {
 	local branch="$1"
-	_remote_refs_for_branch "$branch" | grep -q .
+	local refs=""
+	# Capture instead of piping into grep -q: an early-exiting reader can SIGPIPE
+	# the producer and report a false negative under pipefail (SC2337).
+	refs=$(_remote_refs_for_branch "$branch") || refs=""
+	[[ -n "$refs" ]] && return 0
+	return 1
 }
 
 # Check if a branch was ever pushed to remote
@@ -245,7 +284,7 @@ branch_was_pushed() {
 		return 0
 	fi
 	# Has remote tracking branch on any remote (not just origin)
-	if _remote_refs_for_branch "$branch" | grep -q .; then
+	if _branch_exists_on_any_remote "$branch"; then
 		return 0
 	fi
 	return 1
@@ -281,7 +320,9 @@ check_stale_remote_branch() {
 	# Remote ref exists without a local branch — check if it's merged
 	local default_branch
 	default_branch=$(get_default_branch)
-	if git branch -r --merged "$default_branch" 2>/dev/null | grep -q "${stale_remote}/$branch$"; then
+	local merged_remote_refs=""
+	merged_remote_refs=$(git branch -r --merged "$default_branch" 2>/dev/null) || merged_remote_refs=""
+	if grep -q "${stale_remote}/$branch$" <<<"$merged_remote_refs"; then
 		echo "${stale_remote}|merged"
 	else
 		echo "${stale_remote}|unmerged"
