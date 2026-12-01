@@ -971,6 +971,11 @@ _dispatch_load_and_validate_metadata() {
 	if _dispatch_permission_history_requires_grant "$issue_number" "$repo_slug"; then
 		echo "[dispatch_with_dedup] Dispatch blocked for #${issue_number} in ${repo_slug}: permission-request history lacks a current matching signed grant (${_DISPATCH_PERMISSION_VERIFY_RESULT:-unknown})" >>"$LOGFILE"
 		echo "[dispatch_with_dedup] DISPATCH_BLOCK_REASON reason=permission_grant_unverified signal=${_DISPATCH_PERMISSION_VERIFY_RESULT:-unknown} issue=#${issue_number} repo=${repo_slug}" >>"$LOGFILE"
+		# GH#40890: the label is missing here (checked above), so /decisions
+		# cannot see the hold. Re-project it; the block stands either way.
+		if declare -F _permission_hold_restore_label >/dev/null 2>&1; then
+			_permission_hold_restore_label "$issue_number" "$repo_slug" "dispatch_with_dedup" || true
+		fi
 		return 1
 	fi
 

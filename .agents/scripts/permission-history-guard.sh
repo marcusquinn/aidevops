@@ -19,6 +19,9 @@
 #       Full check for launchers that have no label data: reads the live
 #       labels, runs the history check, and logs DISPATCH_BLOCK_REASON.
 #       Exit 0 = block the launch, 1 = launch may proceed.
+#   - _permission_hold_restore_label <issue> <slug> <caller>
+#       Re-applies the hold label when history proves an unsigned request
+#       but the label is missing (GH#40890). Never releases anything.
 #
 # Both set _DISPATCH_PERMISSION_VERIFY_RESULT. Anything unexpected (API error,
 # malformed or non-array events, non-numeric counts, missing helper, malformed
@@ -70,16 +73,23 @@ _PHG_LOGICAL_DIR="${BASH_SOURCE[0]%/*}"
 [[ "$_PHG_LOGICAL_DIR" != "${BASH_SOURCE[0]}" ]] || _PHG_LOGICAL_DIR="."
 _PHG_PHYSICAL_DIR=$(_phg_physical_dir "${BASH_SOURCE[0]}" 2>/dev/null) || _PHG_PHYSICAL_DIR=""
 
-# Locate approval-helper.sh next to this module (logical dir first, then the
+# Locate a sibling helper next to this module (logical dir first, then the
 # symlink-resolved physical dir). Prints the path; returns 1 when absent.
-_phg_resolve_approval_helper() {
+# Args: $1 - helper file name
+_phg_resolve_sibling() {
+	local helper_name="$1"
 	local candidate_dir=""
 	for candidate_dir in "$_PHG_LOGICAL_DIR" "$_PHG_PHYSICAL_DIR"; do
-		[[ -n "$candidate_dir" && -x "${candidate_dir}/approval-helper.sh" ]] || continue
-		printf '%s/approval-helper.sh' "$candidate_dir"
+		[[ -n "$candidate_dir" && -x "${candidate_dir}/${helper_name}" ]] || continue
+		printf '%s/%s' "$candidate_dir" "$helper_name"
 		return 0
 	done
 	return 1
+}
+
+_phg_resolve_approval_helper() {
+	_phg_resolve_sibling "approval-helper.sh"
+	return $?
 }
 
 # Fetch the issue event pages with a bounded retry. Prints the slurped JSON.
@@ -120,6 +130,7 @@ _permission_history_requires_grant() {
 	local repo_slug="$2"
 	local events_json="" labeled_count="" verification="" approval_helper=""
 	_DISPATCH_PERMISSION_VERIFY_RESULT=""
+	_PHG_VERIFY_OUTPUT_PRESENT=0
 	if [[ ! "$issue_number" =~ $_PHG_ISSUE_PATTERN || "$repo_slug" != */* ]]; then
 		_DISPATCH_PERMISSION_VERIFY_RESULT="$_PHG_RESULT_MALFORMED_TARGET"
 		return 0
@@ -145,12 +156,66 @@ _permission_history_requires_grant() {
 	}
 	verification=$("$approval_helper" verify-permissions issue "$issue_number" "$repo_slug" 2>/dev/null) || true
 	_DISPATCH_PERMISSION_VERIFY_RESULT="${verification:-NO_APPROVAL}"
+	# An empty verifier output still blocks as NO_APPROVAL, but it is not proof
+	# of an unsigned request; _permission_hold_restore_label keys off this.
+	[[ -n "$verification" ]] && _PHG_VERIFY_OUTPUT_PRESENT=1
 	[[ "$verification" == "NO_REQUEST" ]] && return 1
 	[[ "$verification" == "VERIFIED" ]] && return 1
 	# GH#33330: verify-permissions evaluates only the latest request, so a
 	# signed withdrawal releases that request alone; a newer request blocks.
 	[[ "$verification" == "WITHDRAWN" ]] && return 1
 	return 0
+}
+
+#######################################
+# GH#40890: project an active, unsigned hold back onto the issue. The history
+# check above blocks even when the label is gone (hand removal, a failed label
+# write, or a later request posted without one), but /decisions, batch
+# withdrawal and the blocked-status invariants all discover holds by label, so
+# a label-less hold sat on status:available indefinitely. Restoring
+# needs-maintainer-permissions + status:blocked only ever tightens the hold;
+# only the signed grant/withdrawal flow removes it.
+#
+# Call immediately after _permission_history_requires_grant returned 0. Writes
+# only for verify-permissions results that prove an unsigned request (the same
+# set the dispatch negative cache treats as durable), never for API_ERROR,
+# HELPER_MISSING or MALFORMED_TARGET, nor for an empty verifier output (which
+# blocks as NO_APPROVAL but proves nothing), and only where pulse may write.
+#
+# Known race, accepted: a signed grant landing between the history check and
+# this write leaves the label on a granted issue. That fails closed and stays
+# visible in /decisions; re-checking would double the API cost per candidate.
+#
+# Args: $1 issue number, $2 repo slug, $3 caller tag for the log line
+# Exit: 0 = label restored, 1 = not applicable or write failed
+#######################################
+_permission_hold_restore_label() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local caller="${3:-dispatch}"
+	local result="${_DISPATCH_PERMISSION_VERIFY_RESULT:-}"
+	local block_helper=""
+	local -a block_cmd=()
+	[[ "$issue_number" =~ $_PHG_ISSUE_PATTERN && "$repo_slug" == */* ]] || return 1
+	[[ "${_PHG_VERIFY_OUTPUT_PRESENT:-0}" == "1" ]] || return 1
+	case "$result" in
+	NO_APPROVAL | STALE_APPROVAL | UNTRUSTED_APPROVAL | LEGACY_APPROVAL | MALFORMED_APPROVAL) ;;
+	*) return 1 ;;
+	esac
+	declare -F repo_allows_pulse_write_actions >/dev/null 2>&1 || return 1
+	repo_allows_pulse_write_actions "$repo_slug" || return 1
+	block_helper=$(_phg_resolve_sibling "worker-permission-helper.sh") || return 1
+	block_cmd=("$block_helper" block --issue "$issue_number" --repo "$repo_slug")
+	# Bound the label write so a slow GitHub call cannot stall the dispatch loop.
+	if declare -F timeout_sec >/dev/null 2>&1; then
+		block_cmd=(timeout_sec "${AIDEVOPS_PERMISSION_RESTORE_TIMEOUT:-60}" "${block_cmd[@]}")
+	fi
+	if "${block_cmd[@]}" >/dev/null 2>&1; then
+		echo "[${caller}] permission_hold_label_restored signal=${result} issue=#${issue_number} repo=${repo_slug}" >>"${LOGFILE:-/dev/null}"
+		return 0
+	fi
+	echo "[${caller}] permission_hold_label_restore_failed signal=${result} issue=#${issue_number} repo=${repo_slug}" >>"${LOGFILE:-/dev/null}"
+	return 1
 }
 
 #######################################

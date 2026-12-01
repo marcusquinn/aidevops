@@ -52,7 +52,7 @@ def expected_permission_block_transition:
   and ((.after.labels // []) | index($permission) != null)
   and (((.delta.labels_removed // []) | length) > 0)
   and (((.delta.labels_removed // []) - [
-    "status:queued", "status:claimed", "status:in-progress", "status:in-review"
+    "status:available", "status:queued", "status:claimed", "status:in-progress", "status:in-review"
   ]) | length == 0)
   and (((.delta.labels_added // []) - [$permission, "status:blocked"]) | length == 0)
   and (.delta.title_delta_pct == 0)
