@@ -164,9 +164,8 @@ cmd_commit_and_pr() {
 		"$summary_testing" "$summary_what" "$base_ref" || return 1
 
 	local commit_full_message="" footer_non_closing=0
-	if [[ "$keep_issue_open" == "1" || "$parent_issue" == "1" ]]; then
+	_commit_footer_is_non_closing "$keep_issue_open" "$allow_parent_close" "$parent_issue" "$base_ref" &&
 		footer_non_closing=1
-	fi
 	commit_full_message=$(_commit_message_with_issue_footer "$commit_message" "$issue_number" "$footer_non_closing")
 	_stage_and_commit "$commit_full_message" || return 1
 	# GH#33253: prove an explicit --replace-pr's ancestry now, before WIP
@@ -244,6 +243,37 @@ _diff_is_planning_only() {
 		esac
 	done <<<"$paths"
 	return 0
+}
+
+# Pre-commit variant of _diff_is_planning_only: includes tracked working-tree
+# and untracked changes that the upcoming commit will contain.
+_pending_change_is_planning_only() {
+	local base_ref="$1"
+	local paths="" path="" comparison_base=""
+	comparison_base=$(_pending_runtime_comparison_base "$base_ref") || return 1
+	paths=$(git diff --no-renames --name-only "$comparison_base") || return 1
+	paths+=$'\n'$(git ls-files --others --exclude-standard) || return 1
+	paths=$(printf '%s\n' "$paths" | sed '/^$/d')
+	[[ -n "$paths" ]] || return 1
+	while IFS= read -r path; do
+		case "$path" in
+		TODO.md | todo/*.md) ;;
+		*) return 1 ;;
+		esac
+	done <<<"$paths"
+	return 0
+}
+
+# Mirrors _commit_and_pr_prepare_metadata: keep-open, parent and planning-only
+# changes never carry a closing keyword; --allow-parent-close overrides the
+# latter two. Returns 0 when the commit footer must be non-closing.
+_commit_footer_is_non_closing() {
+	local keep_open="$1" allow_close="$2" is_parent="$3" base_ref="$4"
+	[[ "$keep_open" == "1" ]] && return 0
+	[[ "$allow_close" -eq 0 ]] || return 1
+	[[ "$is_parent" == "1" ]] && return 0
+	_pending_change_is_planning_only "$base_ref" && return 0
+	return 1
 }
 
 # Validate an explicit task prefix before publishing (GH#36016). TODO proof
