@@ -467,11 +467,20 @@ _runtime_diff_has_critical_pattern() {
 	local line="" content="" executable_context="" current_path=""
 	while IFS= read -r line; do
 		case "$line" in
+		"diff --git "*)
+			current_path=""
+			continue
+			;;
+		"--- a/"*)
+			# Deleted files end with "+++ /dev/null"; keep their source path.
+			current_path="${line#--- a/}"
+			continue
+			;;
 		"+++ b/"*)
 			current_path="${line#+++ b/}"
 			continue
 			;;
-		"+++ "* | "--- "* | "diff --git "* | "index "* | "@@"*) continue ;;
+		"+++ "* | "--- "* | "index "* | "@@"*) continue ;;
 		+* | -*) content="${line:1}" ;;
 		*) continue ;;
 		esac
@@ -501,13 +510,16 @@ _runtime_path_is_yaml() {
 
 # YAML data files carry free prose in plain and block scalars (GH#40896). Apply
 # the GH#40564 prose rule there: the bare noun "session" in a multi-word value is
-# not a risk signal. Keys containing the noun, single-token values, flow
-# collections and lines with an adjacent operation on it stay Critical.
+# not a risk signal. Keys containing the noun, single-token values (ignoring a
+# trailing comment), flow collections, member access or calls on it, and
+# adjacent singular/plural operations stay Critical.
 _runtime_yaml_line_is_session_prose() {
 	local content="$1"
 	local body="" key="" value=""
 	local key_re='^(-[[:space:]]+)*([^:#[:space:]][^:#]*):([[:space:]]+(.*))?$'
 	local item_re='^(-[[:space:]]+)*(.*)$'
+	local member_re='(^|[^[:alnum:]_])sessions?[[:space:]]*(\.[[:alpha:]_]|\(|\[|->|::|=)'
+	local accessor_re='(\.|\$|->|::)sessions?([^[:alnum:]_]|$)'
 	body="${content#"${content%%[![:space:]]*}"}"
 	if [[ "$body" =~ $key_re ]]; then
 		key="${BASH_REMATCH[2]}"
@@ -517,8 +529,12 @@ _runtime_yaml_line_is_session_prose() {
 	fi
 	_runtime_context_has_session_pattern "$key" && return 1
 	_runtime_context_has_session_operation_pattern "$content" && return 1
+	_runtime_prose_has_critical_pattern "$content" && return 1
+	[[ "$content" =~ $member_re || "$content" =~ $accessor_re ]] && return 1
 	case "$value" in
 	"["* | "{"*) return 1 ;;
+	\"* | \'*) ;;
+	*) value="${value%%[[:space:]]#*}" ;;
 	esac
 	[[ "$value" =~ [^[:space:]][[:space:]]+[^[:space:]] ]] && return 0
 	return 1
