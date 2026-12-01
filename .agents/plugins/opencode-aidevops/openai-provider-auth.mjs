@@ -224,11 +224,11 @@ function markUsageLimited(account, limit) {
 // Transient rate limits never notify.
 function noteUsageLimitExhaustion(ctx, limit) {
   if (!limit.quota) return;
-  const until = poolRateLimitedUntil(getAccounts("openai"));
-  if (!until) return;
+  if (!poolRateLimitedUntil(getAccounts("openai"))) return;
+  // Only a reset the provider stated is shown; the 5-minute floor is a guess.
   import("./compaction-route-notice.mjs")
     .then(({ noteCompactionProviderExhausted }) => noteCompactionProviderExhausted({
-      client: ctx.client, providerID: "openai", resetAt: Math.max(limit.resetAt, until),
+      client: ctx.client, providerID: "openai", resetAt: limit.resetAt,
     }))
     .catch(() => {}); // Best effort: never affects the returned response.
 }
