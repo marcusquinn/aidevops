@@ -10,6 +10,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.316] - 2026-12-01
+
+### Added
+
+- hard-link unchanged untracked payload files across dirty-worktree backups (#40975)
+
+### Changed
+
+- Refactor: split full-loop merge into focused modules (#40977)
+- Maintenance: add t19466 interactive-start sibling worktree fix and t19467 cross-filesystem recipe (GH#40979, GH#40983) (#40984)
+- Maintenance: mark t19465 complete (pr:#40975 completed:2026-12-01) (#40974)
+
+### Fixed
+
+- never reuse a sibling issue's linked worktree (#40981)
+
 ## [3.39.315] - 2026-12-01
 
 ### Fixed
