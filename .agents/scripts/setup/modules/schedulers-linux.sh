@@ -126,6 +126,16 @@ _scheduler_login_command() {
 	return 0
 }
 
+# Quote one /bin/sh argument, then protect percent signs from cron's input
+# splitting (cron removes this backslash before passing the line to the shell).
+_cron_escape() {
+	local value="$1"
+	value="${value//\'/\'\\\'\'}"
+	value="${value//%/\\%}"
+	printf "'%s'" "$value"
+	return 0
+}
+
 # Build inline cron environment assignments from newline-separated KEY=VALUE pairs.
 _scheduler_cron_env_prefix() {
 	local env_vars="$1"
