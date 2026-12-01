@@ -172,12 +172,20 @@ else:
         self.write(public, 'synthetic credential', 0o644)
         link = self.home / 'linked-reference.json'
         link.symlink_to(private)
+        program = self.home / 'node'
+        self.write(program, '#!/bin/sh\n', 0o755)
         references = {
             'GOOGLE_APPLICATION_CREDENTIALS': str(private),
             'TILDE_CREDENTIALS': '~/private-reference.json',
             'PUBLIC_CREDENTIALS': str(public),
             'LINK_FILE': str(link),
-            'DIRECTORY_PATH': str(self.store),
+            'DIRECTORY_FILE': str(self.store),
+            # GH#40976: executables/directories under *_PATH are not credentials,
+            # unless the name carries a credential word.
+            'NODE_REPL_NODE_PATH': str(program),
+            'TOOL_DIR_PATH': str(self.store),
+            'SERVICE_ACCOUNT_KEY_PATH': str(public),
+            'SIGNING_KEY_PATH': str(program),
             'MISSING_CREDENTIALS': str(self.home / 'missing-reference.json'),
             'RELATIVE_CREDENTIALS': 'relative-reference.json',
             'DEMO_API_KEY': self.values[-1],
@@ -192,7 +200,9 @@ else:
         records = [json.loads(line) for line in result.stdout.splitlines()]
         literal_category = 'mcp-literal'
         expected = {'PUBLIC_CREDENTIALS': 'mcp-credential-file',
-                    'LINK_FILE': 'mcp-credential-file', 'DIRECTORY_PATH': 'mcp-credential-file',
+                    'LINK_FILE': 'mcp-credential-file', 'DIRECTORY_FILE': 'mcp-credential-file',
+                    'SERVICE_ACCOUNT_KEY_PATH': 'mcp-credential-file',
+                    'SIGNING_KEY_PATH': 'mcp-credential-file',
                     'RELATIVE_CREDENTIALS': literal_category, 'DEMO_API_KEY': literal_category,
                     'PATH_TOKEN': literal_category}
         self.assertEqual(len(records), 2 * len(expected))

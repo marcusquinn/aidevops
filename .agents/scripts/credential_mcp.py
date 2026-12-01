@@ -130,7 +130,7 @@ def mcp_entry(path, server, entry):
             continue
         for name, value in env.items():
             if is_credential_file_reference(name, value):
-                if unsafe_credential_file(value):
+                if unsafe_credential_file(name, value):
                     yield finding(path, 0, name, 'mcp-credential-file', server=server, block=block)
             elif is_mcp_literal(name, value):
                 yield finding(path, 0, name, 'mcp-literal', server=server, block=block)
@@ -141,7 +141,22 @@ def is_credential_file_reference(name, value):
             and isinstance(value, str) and (os.path.isabs(value) or value.startswith('~/')))
 
 
-def unsafe_credential_file(value):
+# GH#40976: a credential word anywhere in a *_PATH name keeps the strict check.
+CREDENTIAL_PATH_NAME = re.compile(r'(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|PASS|CREDENTIALS?)(?:_|$)')
+
+
+def program_or_location_path(name, info):
+    """A *_PATH naming an executable or directory, e.g. Codex's
+    NODE_REPL_NODE_PATH or CODEX_CLI_PATH, is not a credential file. Such
+    targets are world-readable by design, so the permission test would flag
+    every one. Names carrying a credential word stay strict."""
+    if not name.endswith('_PATH') or CREDENTIAL_PATH_NAME.search(name[:-len('_PATH')]):
+        return False
+    return stat.S_ISDIR(info.st_mode) or (
+        stat.S_ISREG(info.st_mode) and bool(info.st_mode & 0o111))
+
+
+def unsafe_credential_file(name, value):
     # Metadata only: never read the credential or include its path in findings.
     try:
         info = os.lstat(os.path.expanduser(value))
@@ -149,6 +164,8 @@ def unsafe_credential_file(value):
         return False  # A missing reference is not a secret leak.
     except (OSError, ValueError):
         return True  # Uninspectable references must not silently pass.
+    if program_or_location_path(name, info):
+        return False
     return (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
             or bool(info.st_mode & 0o077))
 
