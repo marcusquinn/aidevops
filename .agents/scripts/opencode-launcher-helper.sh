@@ -52,7 +52,7 @@ Usage: aidevops opencode [options] [--] [opencode args...]
        aidevops opencode service install|status|start|stop|enable|disable [options]
        aidevops opencode managed --dir PATH [--session ses_...]
        aidevops opencode conversation --overlay FILE --dir PATH [--dry-run]
-       aidevops opencode remote-interactive --overlay FILE --dir PATH --session-id ID [--dry-run]
+       aidevops opencode remote-interactive --overlay FILE --dir PATH --session-id ID [--reply-channel envelope|buzz-tools] [--dry-run]
        aidevops opencode server --dir PATH --port PORT [options]
        aidevops opencode attach URL --dir PATH [options]
        aidevops opencode-desktop [launch options]
@@ -92,6 +92,8 @@ Remote interactive options:
   --overlay FILE       Canonical generated remote-interactive team overlay
   --dir PATH           Registered linked worktree used for the full session
   --session-id ID      Stable per-agent isolated OpenCode data shard
+  --reply-channel CH   envelope (default; Buzz 0.5 proxy publishes) or
+                       buzz-tools (Buzz 0.7+ plugin; session has Buzz tools)
   --dry-run            Validate inputs and print a redacted fixed command
   Uses normal aidevops tools, MCPs, subagents, model routing, and compaction.
 
@@ -688,6 +690,7 @@ reject_remote_interactive_environment() {
 	for variable in \
 		AIDEVOPS_REMOTE_RUNTIME_ANCHOR \
 		AIDEVOPS_REMOTE_PROJECT_ROOT \
+		AIDEVOPS_REMOTE_REPLY_CHANNEL \
         AIDEVOPS_TEAM_INTERFACE_OVERLAY \
         OPENCODE_CONFIG \
         OPENCODE_CONFIG_CONTENT \
@@ -1977,6 +1980,7 @@ run_remote_interactive_session() {
 	local session_id="$3"
 	local opencode_binary="$4"
 	local runtime_anchor="$5"
+	local reply_channel="$6"
 	local data_dir=""
 
     data_dir=$(build_session_data_dir "buzz-${session_id}") || return 1
@@ -1993,6 +1997,7 @@ run_remote_interactive_session() {
     export AIDEVOPS_SESSION_ORIGIN=interactive
     export AIDEVOPS_REMOTE_INTERFACE=1
     export AIDEVOPS_REMOTE_PROJECT_ROOT="${canonical_dir}"
+    export AIDEVOPS_REMOTE_REPLY_CHANNEL="${reply_channel}"
     export AIDEVOPS_TEAM_INTERFACE_OVERLAY="${canonical_overlay}"
     export OPENCODE_DISABLE_AUTOUPDATE=1
     export OPENCODE_DISABLE_SHARE=1
@@ -2011,6 +2016,7 @@ cmd_remote_interactive() {
 	local opencode_binary=""
 	local runtime_anchor=""
 	local anchor_status=0
+	local reply_channel="envelope"
 
     while (($# > 0)); do
         local option="$1"
@@ -2028,6 +2034,20 @@ cmd_remote_interactive() {
         --session-id)
             [[ $# -ge 2 ]] || { print_error "${ERR_SESSION_ID_REQUIRES_VALUE}"; return 1; }
             session_id="$2"
+            shift 2
+            ;;
+        --reply-channel)
+            # GH#40868: envelope (Buzz 0.5 proxy publishes) or buzz-tools
+            # (Buzz 0.7+ plugin registers Buzz's own tools).
+            [[ $# -ge 2 ]] || { print_error "--reply-channel requires envelope or buzz-tools"; return 1; }
+            local reply_value="$2"
+            case "${reply_value}" in
+            envelope | buzz-tools) reply_channel="${reply_value}" ;;
+            *)
+                print_error "--reply-channel must be envelope or buzz-tools"
+                return 1
+                ;;
+            esac
             shift 2
             ;;
         --dry-run)
@@ -2069,15 +2089,15 @@ cmd_remote_interactive() {
 	esac
 
 	if ((dry_run == 1)); then
-		printf 'cd %q && XDG_DATA_HOME=%q XDG_CONFIG_HOME=%q AIDEVOPS_OPENCODE_ISOLATED_DB=1 AIDEVOPS_SESSION_ORIGIN=interactive AIDEVOPS_REMOTE_INTERFACE=1 AIDEVOPS_REMOTE_RUNTIME_ANCHOR=%q AIDEVOPS_REMOTE_PROJECT_ROOT=%q AIDEVOPS_TEAM_INTERFACE_OVERLAY=%q OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_SHARE=1 %q acp --cwd %q\n' \
+		printf 'cd %q && XDG_DATA_HOME=%q XDG_CONFIG_HOME=%q AIDEVOPS_OPENCODE_ISOLATED_DB=1 AIDEVOPS_SESSION_ORIGIN=interactive AIDEVOPS_REMOTE_INTERFACE=1 AIDEVOPS_REMOTE_RUNTIME_ANCHOR=%q AIDEVOPS_REMOTE_PROJECT_ROOT=%q AIDEVOPS_REMOTE_REPLY_CHANNEL=%q AIDEVOPS_TEAM_INTERFACE_OVERLAY=%q OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_SHARE=1 %q acp --cwd %q\n' \
 			"${canonical_dir}" "<persistent-buzz-agent-shard>" "${runtime_anchor:+<pinned-runtime-config>}" \
-			"${runtime_anchor:+<pinned-runtime-anchor>}" "${canonical_dir}" \
+			"${runtime_anchor:+<pinned-runtime-anchor>}" "${canonical_dir}" "${reply_channel}" \
 			"<validated-overlay:${overlay_digest}>" "${opencode_binary}" "${canonical_dir}"
 		return 0
 	fi
 
 	run_remote_interactive_session \
-		"${canonical_overlay}" "${canonical_dir}" "${session_id}" "${opencode_binary}" "$runtime_anchor"
+		"${canonical_overlay}" "${canonical_dir}" "${session_id}" "${opencode_binary}" "$runtime_anchor" "$reply_channel"
     return $?
 }
 

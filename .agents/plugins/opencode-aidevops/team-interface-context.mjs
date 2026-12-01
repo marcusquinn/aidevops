@@ -94,6 +94,16 @@ export function isRemoteInteractiveConversation(conversation) {
   return conversation?.overlay?.permission_profile === REMOTE_INTERACTIVE_PERMISSION_PROFILE;
 }
 
+const ENVELOPE_GUIDANCE = "Buzz credentials and direct publication authority are not available inside OpenCode. The ACP boundary publishes only content inside exactly one <buzz-reply>...</buzz-reply> envelope. Put only the user-facing reply inside it; text outside the envelope is discarded. Omit the envelope only for intentional silence, and never place reasoning, publication decisions, or internal notes inside it.";
+
+// GH#40868: the Buzz 0.7+ plugin registers Buzz's own tools for the session,
+// so the envelope-only rule would stop the agent from posting progress.
+const BUZZ_TOOLS_GUIDANCE = "Buzz credentials are not available inside OpenCode, but this session has Buzz's own tools (send, react, reply_in_subthread, edit) for the conversation that started the turn; Buzz already shows typing while the turn runs. Reply with the Buzz send tool. Before work likely to take more than about a minute, send one short progress note saying what you are doing, and add more only at real milestones. When a tool is denied or work is blocked, send a reply naming the blocked action instead of ending the turn silently. Text you write without a Buzz tool is posted as the fallback reply, so never write reasoning or internal notes as plain text.";
+
+function publicationGuidance(conversation) {
+  return conversation?.replyChannel === "buzz-tools" ? BUZZ_TOOLS_GUIDANCE : ENVELOPE_GUIDANCE;
+}
+
 export function conversationSystemBlock(conversation) {
   if (!conversation) return "";
   const {overlay} = conversation;
@@ -111,7 +121,7 @@ export function conversationSystemBlock(conversation) {
     isRemoteInteractiveConversation(conversation)
       ? "This is a full remote interactive aidevops session with the selected agent's normal tools, MCPs, subagents, model routing, observability, and compaction. Complete requested work as you would in an OpenCode interactive session; do not downgrade to advice-only behavior."
       : "This is a restricted read-only conversation profile.",
-    "Buzz credentials and direct publication authority are not available inside OpenCode. The ACP boundary publishes only content inside exactly one <buzz-reply>...</buzz-reply> envelope. Put only the user-facing reply inside it; text outside the envelope is discarded. Omit the envelope only for intentional silence, and never place reasoning, publication decisions, or internal notes inside it.",
+    publicationGuidance(conversation),
     "The runtime handles direct one-line human greetings in DMs before a model turn. For other simple conversational turns, answer directly and briefly without repository inspection or capability enumeration. Use tools only when the request itself requires evidence.",
     "</aidevops-team-interface-context-v1>",
   ];

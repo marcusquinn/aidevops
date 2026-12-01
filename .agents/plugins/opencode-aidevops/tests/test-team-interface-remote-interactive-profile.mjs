@@ -128,6 +128,33 @@ test("remote interactive selection preserves full configured capabilities", () =
   }
 });
 
+test("remote interactive guidance follows the launcher reply channel (GH#40868)", () => {
+  const fixture = createFixture();
+  const load = (overrides) => loadTeamInterfaceConversation(
+    {...fixture.env, ...overrides},
+    agentsDirectory,
+    {pluginEntryPath, repositoryDir: fixture.projectRoot},
+  );
+  try {
+    assert.equal(fixture.conversation.replyChannel, "envelope");
+    const plugin = load({AIDEVOPS_REMOTE_REPLY_CHANNEL: "buzz-tools"});
+    assert.equal(plugin.replyChannel, "buzz-tools");
+    const block = conversationSystemBlock(plugin);
+    assert.match(block, /Reply with the Buzz send tool/);
+    assert.match(block, /short progress note/);
+    assert.match(block, /naming the blocked action/);
+    assert.doesNotMatch(block, /direct publication authority are not available/);
+    assert.doesNotMatch(block, /<buzz-reply>/);
+    assert.match(
+      conversationSystemBlock(load({AIDEVOPS_REMOTE_REPLY_CHANNEL: "envelope"})),
+      /publishes only content inside exactly one <buzz-reply>/,
+    );
+    assert.throws(() => load({AIDEVOPS_REMOTE_REPLY_CHANNEL: "relay"}), /reply channel is unsupported/);
+  } finally {
+    fs.rmSync(fixture.root, {recursive: true, force: true});
+  }
+});
+
 test("remote interactive boundary rejects credential leakage and disabled compaction", () => {
   const fixture = createFixture();
   const load = (overrides) => loadTeamInterfaceConversation(
