@@ -2607,11 +2607,11 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19454 fix(full-loop): commit-and-pr validator must not block on test failures that reproduce on the PR base #auto-dispatch #feat ref:GH#40892 pr:#40895 completed:2026-12-01
 
-- [ ] t19460 Compaction rotates off a usage-exhausted OpenAI pool and tells the user to restart #bug #interactive ref:GH#40921 assignee:marcusquinn logged:2026-12-01 started:2026-12-01
+- [x] t19460 Compaction rotates off a usage-exhausted OpenAI pool and tells the user to restart #bug #interactive ref:GH#40921 assignee:marcusquinn pr:#40923 logged:2026-12-01 started:2026-12-01 completed:2026-12-01
 
-- [ ] t19461 Compaction entitlement rejection (t18957) cannot switch the running window and is forgotten on restart #auto-dispatch #bug ref:GH#40922 logged:2026-12-01 -> [todo/tasks/t19461-brief.md]
+- [x] t19461 Compaction entitlement rejection (t18957) cannot switch the running window and is forgotten on restart #auto-dispatch #bug ref:GH#40922 pr:#40940 logged:2026-12-01 -> [todo/tasks/t19461-brief.md] completed:2026-12-01
 
-- [ ] t19462 fix(tests): scratch-worktree fresh-base fetch fails in two worktree suites from interactive macOS sessions (error hidden) #auto-dispatch #bug ref:GH#40942
+- [x] t19462 fix(tests): scratch-worktree fresh-base fetch fails in two worktree suites from interactive macOS sessions (error hidden) #auto-dispatch #bug ref:GH#40942 pr:#40943 completed:2026-12-01
 
 ## In Progress
 
