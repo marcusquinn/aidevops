@@ -1360,6 +1360,35 @@ _worktree_refresh_origin_branch() {
 }
 
 #######################################
+# GH#40916: the cached default branch (origin/HEAD, repos.json) could not be
+# refreshed. When upstream confirms that branch no longer exists, switch to the
+# live default branch instead of refusing every worktree for the repository.
+# Network/auth failures keep the original refusal so an offline runner is not
+# misrouted. Never mutates the canonical checkout's refs.
+# Args: $1 - cached default branch that failed to refresh
+# Sets: _WORKTREE_LIVE_DEFAULT_BRANCH on success
+# Returns: 0 when a live default branch was refreshed, 1 otherwise (error on stderr)
+#######################################
+_resolve_live_default_after_refresh_failure() {
+	local cached_branch="$1"
+	local live_branch=""
+	_WORKTREE_LIVE_DEFAULT_BRANCH=""
+	if ! origin_branch_confirmed_absent "$cached_branch"; then
+		echo "Error: could not refresh origin/${cached_branch}; refusing stale worktree base" >&2
+		return 1
+	fi
+	live_branch=$(get_live_default_branch 2>/dev/null) || live_branch=""
+	if [[ -n "$live_branch" && "$live_branch" != "$cached_branch" ]] &&
+		_worktree_refresh_origin_branch "$live_branch"; then
+		echo "Warning: cached default branch origin/${cached_branch} no longer exists upstream; using live default origin/${live_branch}. Repair the canonical pointer: canonical-recovery-helper.sh restore-default --repo PATH --issue N --confirm RESTORE_CANONICAL_DEFAULT" >&2
+		_WORKTREE_LIVE_DEFAULT_BRANCH="$live_branch"
+		return 0
+	fi
+	echo "Error: base_branch_missing_on_remote: origin/${cached_branch} no longer exists upstream and no live default branch could be refreshed (live: '${live_branch:-unresolved}'); refusing stale worktree base" >&2
+	return 1
+}
+
+#######################################
 # Resolve the base ref for a new worktree branch (t2802).
 # Precedence:
 #   1. Explicit --base <ref> (or AIDEVOPS_WORKTREE_BASE env var) — caller intent wins.
@@ -1412,8 +1441,8 @@ _resolve_worktree_base_ref() {
 	if [[ -n "$default_branch" ]]; then
 		if git remote get-url origin >/dev/null 2>&1; then
 			if ! _worktree_refresh_origin_branch "$default_branch"; then
-				echo "Error: could not refresh origin/${default_branch}; refusing stale worktree base" >&2
-				return 1
+				_resolve_live_default_after_refresh_failure "$default_branch" || return 1
+				default_branch="$_WORKTREE_LIVE_DEFAULT_BRANCH"
 			fi
 		fi
 		if git rev-parse --verify --quiet "refs/remotes/origin/${default_branch}" >/dev/null 2>&1; then
