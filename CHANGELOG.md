@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.308] - 2026-12-01
+
+### Changed
+
+- Maintenance: mark t19453 complete (pr:#40881 completed:2026-12-01) (#40876)
+
+### Fixed
+
+- approval final-state check accepts concurrent status:claimed interactive claim (#40881)
+
 ## [3.39.307] - 2026-12-01
 
 ### Added
