@@ -34,6 +34,7 @@ import { createConfigHook, getAstraContextHealth, getGpt6ContextHealth } from ".
 import { createContextBudget } from "./context-budget.mjs";
 import { adaptToolDefinition } from "./tool-definition.mjs";
 import { createMcpSessionRuntime, getOnDemandMcpAgents } from "./mcp-registry.mjs";
+import { getUserOnDemandMcps } from "./user-mcp-on-demand.mjs";
 import { enforceManagedMcpArtifactPath } from "./mcp-activation-tool.mjs";
 import { normalizeMcpArtifactPaths } from "./mcp-artifact-paths.mjs";
 import { createQualityHooks } from "./quality-hooks.mjs";
@@ -448,6 +449,7 @@ export async function AidevopsPlugin({ directory, client }) {
       mcpClient: client.mcp,
       mcpDirectory: directory,
       managedMcpNames: getOnDemandMcpAgents().map((mcp) => mcp.name),
+      userMcps: () => getUserOnDemandMcps(directory),
       managedMcpWorkspaces: mcpRuntime.workspaces,
       boundedOperationManager,
       getSession: openCodeV1SessionLookup(client),

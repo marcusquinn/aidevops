@@ -159,6 +159,8 @@ Implements proven patterns from Lance Martin (LangChain), validated across Claud
 1. **Explicit activation agents** (`activationAgent`): a bounded profile can use `aidevops_mcp` to connect its registry-approved MCP. Playwright is the preferred browser implementation; Playwriter remains explicit legacy compatibility.
 2. **Per-agent permission only** (`globallyEnabled: false`): tool patterns stay hidden globally and are exposed only on the owning agent profile.
 
+**No MCP is always-on, including user-added servers** (GH#40958): every other `mcp` entry in the user's OpenCode config is set to `enabled: false` in the loaded config (never on disk), its `<name>_*` tools are denied globally, and a generated `<name>-mcp` activation subagent may connect it through `aidevops_mcp`. The config hook logs each user MCP and its agent. There is no opt-out. Covered: OpenCode V1; V2, Claude Code and Codex registration are follow-ups.
+
 Stagehand v4 follows a different bounded route: `stagehand-v4-helper.sh` pins an
 isolated local SDK, not a globally registered MCP. It is not recommended; use it
 only when the user explicitly asks to try it, after model/data/cost consent. Headless Playwright stays the
@@ -166,7 +168,7 @@ default. The v4 route does not inherit a user-selected tab's consent/profile
 boundary or replace legacy Playwriter. Decision evidence and versioned probes:
 `tools/browser/stagehand.md` and `tools/browser/browser-benchmark.md`.
 
-**How it works:** OpenCode treats `enabled: false` as disconnected, not automatic lazy loading. An explicit activation agent calls the registry-allowlisted `aidevops_mcp` tool, which uses OpenCode's MCP connect API and waits for the asynchronous status to report `connected`. An observed `failed` or `error` status gets one bounded disconnect/reconnect reset; direct API errors, authentication requirements, timeouts, and a second failed status remain terminal. The MCP tools appear on the following model step and can be disconnected when work is complete. There are no idle MCP processes or tool-schema cost in unrelated sessions. The plugin registry is authoritative; do not edit generated `opencode.json` MCP entries directly.
+**How it works:** OpenCode treats `enabled: false` as disconnected, not automatic lazy loading. An explicit activation agent calls the `aidevops_mcp` tool (allowlisted to registry and user-configured names), which uses OpenCode's MCP connect API and waits for the asynchronous status to report `connected`. An observed `failed` or `error` status gets one bounded disconnect/reconnect reset; direct API errors, authentication requirements, timeouts, and a second failed status remain terminal. The MCP tools appear on the following model step and can be disconnected when work is complete. There are no idle MCP processes or tool-schema cost in unrelated sessions. The plugin registry is authoritative; do not edit generated `opencode.json` MCP entries directly.
 
 **Adding runtime activation for an MCP requires:**
 1. `mcp-registry.mjs` — add the MCP plus an explicit `activationAgent`, `agentSource`, and `modelTier`.

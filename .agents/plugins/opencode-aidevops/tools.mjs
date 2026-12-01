@@ -275,6 +275,8 @@ export function createTools(scriptsDir, run, options = {}) {
       directory: options.mcpDirectory,
       allowedNames: options.managedMcpNames,
       activationAgents: Object.fromEntries(getOnDemandMcpAgents().map(({ name, agentName }) => [name, agentName])),
+      // GH#40958: user-configured MCPs captured by the V1 config hook.
+      ...(options.userMcps ? { userMcps: options.userMcps } : {}),
       managedWorkspaces: options.managedMcpWorkspaces,
     });
   }
