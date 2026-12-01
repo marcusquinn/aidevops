@@ -49,25 +49,19 @@ Preserve browser privacy: do not collect body dumps, full-profile exports, trace
 After ANY frontend fix, verify with actual browser rendering:
 
 ```bash
-# Start dev-browser if not running
-bash ~/.aidevops/agents/scripts/dev-browser-helper.sh start
-
-# Verify page + capture console errors
-cd ~/.aidevops/dev-browser/skills/dev-browser && bun x tsx <<'EOF'
-import { connect, waitForPageLoad } from "@/client.js";
-
-const client = await connect("http://localhost:9222");
-const page = await client.page("verify");
+# Verify page + capture console errors (v1 daemon starts automatically)
+dev-browser --headless <<'EOF'
+const page = await browser.getPage("verify");
 
 // Capture console errors
-const errors: string[] = [];
+const errors = [];
 page.on('console', msg => {
   if (msg.type() === 'error') errors.push(msg.text());
 });
 page.on('pageerror', err => errors.push(err.message));
 
 await page.goto("https://myapp.local");
-await waitForPageLoad(page);
+await page.waitForLoad();
 
 const hasError = await page.evaluate(() => {
   const body = document.body.innerText;
@@ -78,14 +72,14 @@ const hasError = await page.evaluate(() => {
 
 if (hasError) {
   console.log("ERROR DETECTED");
-  await page.screenshot({ path: "tmp/error-state.png", fullPage: true });
+  await page.shot({ name: "error-state.jpg", maxEdge: 1568 });
 } else {
   console.log("Page loaded successfully");
-  await page.screenshot({ path: "tmp/success-state.png" });
+  await page.shot({ name: "success-state.jpg", maxEdge: 1568 });
 }
 
 console.log({ url: page.url(), title: await page.title(), hasError, errors });
-await client.disconnect();
+if (hasError || errors.length) throw new Error("Browser verification failed");
 EOF
 ```
 

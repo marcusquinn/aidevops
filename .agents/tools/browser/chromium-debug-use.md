@@ -55,7 +55,7 @@ Security boundaries:
 
 - Starts the browser as a plain process: no Playwright `--enable-automation` switch or automation infobar, and `--disable-blink-features=AutomationControlled` keeps `navigator.webdriver` false (remote debugging alone sets it true).
 - Profiles persist under `~/.aidevops/.agent-workspace/browser-profiles/<name>` (`--profile NAME`, default `cdp`), so a login survives restarts. `launch` reuses a running profile and opens the URL as a new tab.
-- `--remote-debugging-port=0` picks a free port, so it never collides with `dev-browser` or another browser on 9222. The PID is recorded; `launch-stop` signals only a process whose command line still owns that profile.
+- `--remote-debugging-port=0` picks a free port, avoiding other debug browsers on 9222. The PID is recorded; `launch-stop` signals only a process whose command line still owns that profile.
 - Override the browser with `AIDEVOPS_CDP_BROWSER=/path/to/browser`; default order is Brave, Chrome, Edge, Chromium.
 - Attach from Playwright with `chromium.connectOverCDP('<BROWSER_URL>')`. Human-facing windows keep their native size; when creating a context for a person to use, pass `viewport: null`.
 - The launched instance is a second process of the same app, so AppleScript `tell application "Brave Browser"` may resolve to it. Target windows by Unix PID or CDP target (see Troubleshooting), and stop the instance when finished.
@@ -196,7 +196,7 @@ When an isolated browser renders while the user profile is blank, verify the lis
 |---------|-----|
 | `ECONNREFUSED` on `9222` | Browser was not started with the debug flag; use `launch` (free port) or pass its `BROWSER_URL` |
 | Debug flag ignored after relaunching the everyday browser | Expected: Chromium refuses remote debugging on the default profile. Use `launch` |
-| Debug port listens only on `[::1]` | `127.0.0.1:<port>` was taken (often 9222 by `dev-browser` or another instance). Stop the other owner or use `launch` |
+| Debug port listens only on `[::1]` | `127.0.0.1:<port>` was taken by another debug browser. Identify the owner before stopping it, or use `launch` |
 | New tabs crash or stay blank; `navigate` times out on `Page.enable` | The browser was updated on disk after `launch` (Brave deletes the old version). `launch-status` shows `stale`, and `launch`/`--profile` commands warn. Run `launch-stop` then `launch`; logins persist |
 | Stray tab-less instance hijacks AppleScript targeting | `launch-status` shows it as `orphan`; run `launch-stop` (or `--all`). Unknown instances: identify by PID/command line before stopping |
 | Site blocks or flags automation | Playwright-launched browsers set `navigator.webdriver`; use `launch` for user-assisted logins on bot-defended sites |
@@ -240,5 +240,5 @@ Electron embeds Chromium and can expose a CDP endpoint, but there is no universa
 
 - `tools/browser/browser-automation.md` - browser tool selection
 - `tools/browser/playwright.md` - fresh browser automation and CDP usage
-- `tools/browser/dev-browser.md` - managed persistent Chromium profile on port 9222
+- `tools/browser/dev-browser.md` - persistent Puppeteer automation with a self-managed v1 daemon (no fixed CDP port)
 - `tools/browser/chrome-devtools.md` - inspection and performance tooling over the same debug port

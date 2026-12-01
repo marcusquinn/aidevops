@@ -70,7 +70,7 @@ EXTENSION UI QA?
   Project-owned unpacked extension with existing runner → Headed Chromium persistent-context runner → extension-dev/testing.md
   No existing extension runner → Manual verification; do not create one or launch a replacement profile
 
-DEBUG/INSPECT → Chrome DevTools MCP (dev-browser :9222 or any Playwright instance)
+DEBUG/INSPECT → Chrome DevTools MCP (explicit debug endpoint or its own browser; dev-browser v1 has no fixed CDP port)
 
 ANTI-DETECT?
   Quick stealth: Chromium → stealth-patches.md | Firefox → fingerprint-profiles.md
@@ -96,7 +96,7 @@ const elements = await page.evaluate(() =>
 
 ## Historical Benchmarks (2026-01-24, macOS ARM64, headless, warm daemon — reproduce: `browser-benchmark.md`)
 
-These historical Stagehand v3 results predate v4 and are **not current routing guidance or a current v4 cost/latency comparison**. Overhead in that run: dev-browser +0.1-0.4s | agent-browser +0.5-1.5s (cold) | older Stagehand +1-5s (AI).
+These historical Stagehand v3 results predate v4 and are **not current routing guidance or a current v4 cost/latency comparison**. Dev-browser results and the historical feature matrix below describe **0.2, not v1** (version annotation added 2026-12-01). Overhead in that run: dev-browser +0.1-0.4s | agent-browser +0.5-1.5s (cold) | older Stagehand +1-5s (AI).
 
 | Test | Playwright | dev-browser | agent-browser | Crawl4AI | Stagehand v3 (historical) |
 |------|-----------|-------------|---------------|----------|-----------|
@@ -144,9 +144,9 @@ Use `chromium-debug-use` when the fastest path is to inspect a browser session t
 | Playwright | Contexts / browsers | **1.6-2.1s** (3-10 instances) | Context to full process |
 | agent-browser | `--session s1/s2/s3` | 3 sessions: 2.0s | Per-session |
 | Crawl4AI | `arun_many(urls)` | 5 pages: 3.0s (1.7x) | Shared or isolated |
-| dev-browser | `client.page("name")` | Fast | Shared profile |
+| dev-browser v1 | `browser.getPage("name")` | Persistent daemon | Shared profile per `-b NAME` and headed/headless mode |
 
-## Extensions (uBlock Origin example — Playwright/dev-browser)
+## Extensions (uBlock Origin example — Playwright)
 
 ```javascript
 const context = await chromium.launchPersistentContext('/tmp/browser-profile', {
@@ -163,7 +163,7 @@ Standalone Playwright prefers Brave for headed and headless work, with bundled C
 ## Debugging
 
 ```bash
-# Chrome DevTools MCP (dev-browser :9222 or headless)
+# Chrome DevTools MCP (explicitly launched debug browser on 9222, or its own headless browser)
 npx chrome-devtools-mcp@latest --browserUrl http://127.0.0.1:9222
 npx chrome-devtools-mcp@latest --headless
 
