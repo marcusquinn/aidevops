@@ -15,9 +15,12 @@ def numeric_suffix(name, prefix):
 
 
 def requested_name(host, value):
-    """Canonical explicit name: `10`, `010` or `oc-10` -> `oc-010`; `review` -> `oc-review`."""
+    """Canonical explicit name: `10`, `010` or `oc-10` -> `oc-010`; `review` -> `oc-review`.
+
+    An all-digit value is always a slot number, even when the prefix is numeric.
+    """
     prefix = host["sessionPrefix"]
-    suffix = value[len(prefix):] if value.startswith(prefix) else value
+    suffix = value[len(prefix):] if value.startswith(prefix) and not value.isdigit() else value
     # tmux rewrites '.' and ':' in names, so explicit names exclude them.
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", suffix):
         raise SessionError("Invalid --name; use letters, digits, dash, underscore after prefix " + prefix)

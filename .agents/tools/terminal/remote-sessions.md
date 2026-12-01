@@ -194,7 +194,8 @@ session atomically. A collision retries against fresh inventory, at most five
 times. It never silently reuses a colliding name. `new <host> --name <name>`
 creates that exact session instead, for example to recreate a closed slot.
 Numeric values (`10`, `010`, `oc-10`) normalise to the padded slot `oc-010`,
-so titles stay `A010` and `oc-10`/`oc-010` duplicates cannot coexist. Other
+so titles stay `A010` and `oc-10`/`oc-010` duplicates cannot coexist. An
+all-digit value is always a slot number, even with a numeric prefix. Other
 values become `<sessionPrefix><name>` (letters, digits, `-`, `_`). An existing
 name/slot or a concurrent creation fails without retry; use `restore` to
 attach it. `--dry-run` reports the would-be name. Local launch failure does not
