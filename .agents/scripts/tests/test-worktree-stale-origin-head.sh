@@ -147,8 +147,18 @@ _dlw_pre_runtime_failure() {
 }
 launch_script="${TEST_SCRIPTS_DIR}/pulse-dispatch-worker-launch.sh"
 eval "$(grep -E '^DLW_(LIVE_OWNER_REFUSED|BASE_BRANCH_MISSING)_REASON=' "$launch_script")"
-eval "$(awk '/^_dlw_report_precreate_failure\(\) \{/,/^}$/ { print }' "$launch_script")"
-_DLW_PRECREATE_FAILURE_REASON="${DLW_BASE_BRANCH_MISSING_REASON:-unset}"
+eval "$(awk '/^_dlw_(report_precreate_failure|tag_base_branch_missing)\(\) \{/,/^}$/ { print }' "$launch_script")"
+_DLW_PRECREATE_FAILURE_REASON=""
+_dlw_tag_base_branch_missing "Error: could not refresh origin/develop; refusing stale worktree base"
+tag_generic="${_DLW_PRECREATE_FAILURE_REASON}"
+saved_live=$(declare -f get_live_default_branch)
+get_live_default_branch() { return 1; }
+helper_err=$(_resolve_live_default_after_refresh_failure develop 2>&1 >/dev/null)
+eval "$saved_live"
+_dlw_tag_base_branch_missing "$helper_err"
+print_result "dispatch-tags-helper-base-branch-token" \
+	"$([[ -z "$tag_generic" && "$_DLW_PRECREATE_FAILURE_REASON" == "base_branch_missing_on_remote" ]] && echo 0 || echo 1)" \
+	"(generic='${tag_generic}' tagged='${_DLW_PRECREATE_FAILURE_REASON}')"
 _DLW_LAST_PRE_RUNTIME_FAILURE=""
 STUB_REQUESTED_RC=""
 _dlw_report_precreate_failure 40916 "o/r"

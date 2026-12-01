@@ -684,11 +684,19 @@ _dlw_precreate_worktree() {
 		# t2981: return 1 so the caller can skip dispatch instead of
 		# falling back to the canonical repo on the default branch.
 		echo "[dispatch_with_dedup] Warning: worktree pre-creation failed for #${issue_number} — dispatch will be skipped this cycle (helper_rc=${_wt_rc}, extracted: '${_path:-<empty>}', helper_reason: '$(_dlw_precreate_helper_reason "$_wt_output")', wt_helper stdout head: '${_wt_output:0:120}')" >>"$LOGFILE"
-		# GH#40916: name a repo-wide base-branch failure instead of a generic one.
-		if [[ -n "${DLW_BASE_BRANCH_MISSING_REASON:-}" && "$_wt_output" == *"${DLW_BASE_BRANCH_MISSING_REASON}"* ]]; then
-			_DLW_PRECREATE_FAILURE_REASON="$DLW_BASE_BRANCH_MISSING_REASON"
-		fi
+		_dlw_tag_base_branch_missing "$_wt_output" 2>/dev/null || true
 		return 1
+	fi
+	return 0
+}
+
+# GH#40916: name a repo-wide base-branch failure instead of a generic one when
+# worktree-helper.sh output carries the base_branch_missing token.
+# Args: helper output. Sets _DLW_PRECREATE_FAILURE_REASON on a match.
+_dlw_tag_base_branch_missing() {
+	local helper_output="$1"
+	if [[ -n "${DLW_BASE_BRANCH_MISSING_REASON:-}" && "$helper_output" == *"${DLW_BASE_BRANCH_MISSING_REASON}"* ]]; then
+		_DLW_PRECREATE_FAILURE_REASON="$DLW_BASE_BRANCH_MISSING_REASON"
 	fi
 	return 0
 }
