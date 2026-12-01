@@ -318,6 +318,17 @@ A repository moved to a new location with a symlink left at its recorded
 to the same physical repository. The backup ref, commits and trees must still
 match, so a different repository is refused with the reason on stderr.
 
+Consecutive backups of one repository share unchanged payload files (GH#40967).
+A capture hard-links an untracked or ignored file to the newest open or
+acknowledged backup of that repository when the earlier copy has the same path,
+bytes, size, mode and mtime on the same filesystem. Otherwise it copies, and a
+failed link never fails the capture. Backup files are never modified after
+capture, and restore always copies out, so live files never share an inode with
+a backup. Deleting or pruning one backup only drops a link count, and the
+others stay verifiable. `du` across the store counts each shared file once. The
+per-state sizes from `aidevops cleanup` charge it to the oldest backup listed,
+so pruning that backup can free less than its reported size.
+
 Orphan refs (a `refs/aidevops/dirty-worktree-backups/*` ref whose backup
 directory is gone) are invisible to `prune`/`delete`. Audit and remove them with:
 

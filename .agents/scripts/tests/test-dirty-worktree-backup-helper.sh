@@ -443,6 +443,64 @@ test_prune_continues_past_unverifiable_backup() {
 	return 0
 }
 
+file_inode() {
+	local file_path="$1"
+	python3 -c 'import os, sys; print(os.lstat(sys.argv[1]).st_ino)' "$file_path"
+	return $?
+}
+
+# GH#40967: consecutive backups share inodes for unchanged untracked files;
+# restore copies out, and deleting the older backup keeps the newer one whole.
+test_unchanged_payload_shares_inodes() {
+	local repo_dir="${TEST_ROOT}/dedup-repo"
+	local backup_root="${TEST_ROOT}/dedup-backups"
+	local output=""
+	local id_a="" dir_a="" id_b="" dir_b=""
+	local rc=0
+
+	setup_repo "$repo_dir" || return 1
+	mkdir -p "$repo_dir/work"
+	printf '\001stable\000payload\377' >"$repo_dir/work/stable.bin"
+	printf 'first\n' >"$repo_dir/work/changing.txt"
+	output=$(AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" backup --repo "$repo_dir" --operation-id dedup-a --machine 2>/dev/null) || return 1
+	IFS='|' read -r id_a dir_a <<<"$output"
+	printf 'second\n' >"$repo_dir/work/changing.txt"
+	output=$(AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" backup --repo "$repo_dir" --operation-id dedup-b --machine 2>/dev/null) || return 1
+	IFS='|' read -r id_b dir_b <<<"$output"
+	[[ -n "$id_a" && -n "$id_b" && "$id_a" != "$id_b" ]] || return 1
+
+	[[ "$(file_inode "$dir_a/untracked/work/stable.bin")" == "$(file_inode "$dir_b/untracked/work/stable.bin")" ]] || rc=1
+	[[ "$(file_inode "$dir_a/untracked/work/changing.txt")" != "$(file_inode "$dir_b/untracked/work/changing.txt")" ]] || rc=1
+	for id in "$id_a" "$id_b"; do
+		AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+			bash "$HELPER" verify --repo "$repo_dir" --backup "$id" >/dev/null 2>&1 || rc=1
+	done
+
+	AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" clean --repo "$repo_dir" --backup "$id_b" \
+		--confirm CLEAN_VERIFIED_DIRTY_WORKTREE_BACKUP >/dev/null 2>&1 || rc=1
+	[[ ! -e "$repo_dir/work/stable.bin" ]] || rc=1
+	AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" restore --repo "$repo_dir" --backup "$id_b" \
+		--confirm RESTORE_DIRTY_WORKTREE_BACKUP >/dev/null 2>&1 || rc=1
+	cmp -s "$repo_dir/work/stable.bin" "$dir_b/untracked/work/stable.bin" || rc=1
+	[[ "$(file_inode "$repo_dir/work/stable.bin")" != "$(file_inode "$dir_b/untracked/work/stable.bin")" ]] || rc=1
+
+	AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" bash "$HELPER" acknowledge \
+		--backup "$id_a" --confirm ACKNOWLEDGE_DIRTY_WORKTREE_BACKUP >/dev/null || rc=1
+	AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" delete --backup "$id_a" --confirm DELETE_DIRTY_WORKTREE_BACKUP >/dev/null 2>&1 || rc=1
+	[[ ! -d "$dir_a" ]] || rc=1
+	AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" verify --repo "$repo_dir" --backup "$id_b" >/dev/null 2>&1 || rc=1
+	cmp -s "$repo_dir/work/stable.bin" "$dir_b/untracked/work/stable.bin" || rc=1
+
+	print_result "unchanged untracked files share inodes across backups and survive deleting the older one" "$rc" "ids=$id_a,$id_b"
+	return 0
+}
+
 main() {
 	TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/dirty-backup-test.XXXXXX") || exit 1
 	trap teardown EXIT
@@ -455,6 +513,7 @@ main() {
 	test_delete_targets_single_backup
 	test_moved_repo_behind_symlink
 	test_prune_continues_past_unverifiable_backup
+	test_unchanged_payload_shares_inodes
 
 	printf '\nTests run: %s, failed: %s\n' "$TESTS_RUN" "$TESTS_FAILED"
 	[[ "$TESTS_FAILED" -eq 0 ]]
