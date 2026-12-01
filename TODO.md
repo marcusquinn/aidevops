@@ -2605,7 +2605,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19453 Approval final-state check rejects concurrent status:claimed interactive claim and re-applies needs-maintainer-review #auto-dispatch #bug ref:GH#40878 pr:#40881 completed:2026-12-01
 
-- [ ] t19454 fix(full-loop): commit-and-pr validator must not block on test failures that reproduce on the PR base #auto-dispatch #feat ref:GH#40892
+- [x] t19454 fix(full-loop): commit-and-pr validator must not block on test failures that reproduce on the PR base #auto-dispatch #feat ref:GH#40892 pr:#40895 completed:2026-12-01
 
 ## In Progress
 
