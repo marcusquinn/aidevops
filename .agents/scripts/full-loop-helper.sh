@@ -163,7 +163,12 @@ cmd_commit_and_pr() {
 	_validate_pending_runtime_metadata "$runtime_risk" "$testing_level" \
 		"$summary_testing" "$summary_what" "$base_ref" || return 1
 
-	_stage_and_commit "$commit_message" || return 1
+	local commit_full_message="" footer_non_closing=0
+	if [[ "$keep_issue_open" == "1" || "$parent_issue" == "1" ]]; then
+		footer_non_closing=1
+	fi
+	commit_full_message=$(_commit_message_with_issue_footer "$commit_message" "$issue_number" "$footer_non_closing")
+	_stage_and_commit "$commit_full_message" || return 1
 	# GH#33253: prove an explicit --replace-pr's ancestry now, before WIP
 	# finalization or rebase rewrite HEAD and defeat the final guard's ancestry
 	# check below. REPLACEMENT_PR_ANCESTRY_VALIDATED is consulted at that call.
@@ -177,7 +182,7 @@ cmd_commit_and_pr() {
 	# GH#27902: WIP commits are durable checkpoints, not publishable history.
 	# If any exist on the branch, replace the branch range with one final commit
 	# before validators inspect HEAD and before rebase/push can publish it.
-	_finalize_wip_history "$commit_message" || return 1
+	_finalize_wip_history "$commit_full_message" || return 1
 	_commit_and_pr_privacy_scan || return 1
 	# t2842: project-aware validators (auto-fix format/lint, fail-closed typecheck).
 	# Inserted between commit and push so amends apply to the same commit
