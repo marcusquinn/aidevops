@@ -207,6 +207,31 @@ printf '{"initialized_repos":[{"slug":"owner/repo","path":"%s"}]}\n' "$canonical
 assert_log_line "pre-edit cwd=${canonical_root} args=--loop-mode --issue 50 --task cross repo"
 assert_log_line "full-loop cwd=${linked_worktree} marker=1 args=start GH#50 cross repo"
 
+# GH#40979: a sibling linked worktree for another issue is never reused; pre-edit
+# runs from the main worktree. The same issue's own worktree still resumes.
+sibling_worktree="${test_root}/sibling"
+git -C "$canonical_root" worktree add -q --orphan -b bugfix/gh99-other-issue "$sibling_worktree" ||
+	fail "could not create sibling-worktree fixture"
+sibling_worktree=$(cd "$sibling_worktree" && pwd -P) || fail "could not resolve sibling fixture"
+: >"$call_log"
+sibling_output=$(
+	cd "$sibling_worktree" || exit 1
+	PRE_EDIT_MODE=valid PATH="${stub_dir}:$PATH" \
+		"$helper" --issue 52 --repo owner/repo --task "sibling start" </dev/null 2>&1
+) || fail "sibling-worktree issue start failed"
+[[ "$sibling_output" == *"current linked worktree belongs to #99"* ]] ||
+	fail "sibling-worktree redirect was not reported"
+assert_log_line "pre-edit cwd=${canonical_root} args=--loop-mode --issue 52 --task sibling start"
+assert_log_line "full-loop cwd=${linked_worktree} marker=1 args=start GH#52 sibling start"
+: >"$call_log"
+(
+	cd "$sibling_worktree" || exit 1
+	PRE_EDIT_MODE=linked-current PATH="${stub_dir}:$PATH" \
+		"$helper" --issue 99 --repo owner/repo --task "resume own" </dev/null
+) || fail "same-issue worktree resume failed"
+assert_log_line "pre-edit cwd=${sibling_worktree} args=--loop-mode --issue 99 --task resume own"
+assert_log_line "full-loop cwd=${sibling_worktree} marker=1 args=start GH#99 resume own"
+
 # Unregistered target with a non-matching cwd origin: fail before any claim.
 printf '{"initialized_repos":[]}\n' >"$repos_fixture"
 : >"$call_log"
