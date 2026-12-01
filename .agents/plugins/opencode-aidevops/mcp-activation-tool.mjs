@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { assertLocalOnlyMcp } from "./local-only-policy.mjs";
+import { resolveMcpActivationAgent } from "./user-mcp-on-demand.mjs";
 
 export { enforceManagedMcpArtifactPath } from "./mcp-artifact-path.mjs";
 
@@ -277,24 +278,12 @@ async function disconnectMcp(name, options, workspace) {
   if (workspace) cleanupManagedWorkspace(workspace);
 }
 
-/**
- * Resolve the activation agent for a registry name or for an MCP the user
- * configured themselves (GH#40958). User MCPs are read at execute time because
- * the config hook that discovers them runs after tools are created.
- * #aidevops:trust-boundary — only names already present in the user's own
- * OpenCode config are added; arbitrary commands and URLs remain rejected.
- * @returns {string|null}
- */
-function resolveActivationAgent(name, allowed, options) {
-  if (allowed.has(name)) return options.activationAgents?.[name] || name;
-  const userMcp = (options.userMcps?.() || []).find((mcp) => mcp.name === name);
-  return userMcp?.agentName || null;
-}
-
-async function executeMcpActivation(args, context, allowed, options) {
+async function executeMcpActivation(args, context, registryAgents, options) {
   const action = String(args.action || "");
   const name = String(args.name || "");
-  const expectedAgent = resolveActivationAgent(name, allowed, options);
+  // GH#40958: user MCPs are read at execute time because the config hook that
+  // discovers them runs after tools are created.
+  const expectedAgent = resolveMcpActivationAgent(registryAgents, options.userMcps, name);
   if (!expectedAgent || !["connect", "disconnect"].includes(action)) {
     return "Error: only registry-approved or user-configured MCP activation requests are allowed.";
   }
@@ -336,11 +325,9 @@ async function executeMcpActivation(args, context, allowed, options) {
  * @returns {object}
  */
 export function createMcpActivationTool(tool, z, options) {
-  const allowedNames = [...new Set(options.allowedNames || [])];
-  const allowed = new Set(allowedNames);
-  // User-configured names are only known after the config hook, so the schema
-  // stays an open string when user MCPs are supported; execute() validates.
-  const nameSchema = options.userMcps ? z.string() : z.enum(allowedNames);
+  const registryAgents = new Map((options.allowedNames || []).map((name) => [
+    name, options.activationAgents?.[name] || name,
+  ]));
 
   return tool({
     description:
@@ -348,10 +335,12 @@ export function createMcpActivationTool(tool, z, options) {
       + "Only registry-approved or user-configured servers are accepted; arbitrary commands and URLs are rejected.",
     args: {
       action: z.enum(["connect", "disconnect"]).describe("MCP lifecycle action"),
-      name: nameSchema.describe("Registry-approved or user-configured MCP server name"),
+      // User-configured names are only known after the config hook, so the
+      // schema is an open string; execute() validates against the allowlist.
+      name: z.string().describe("Registry-approved or user-configured MCP server name"),
     },
     async execute(args, context) {
-      return executeMcpActivation(args, context, allowed, options);
+      return executeMcpActivation(args, context, registryAgents, options);
     },
   });
 }

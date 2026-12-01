@@ -7,6 +7,7 @@
 // tool schemas stop riding along with every request in every session.
 
 import { resolve } from "node:path";
+import { registerUserOnDemandMcpAgents } from "./config-agent-profiles.mjs";
 import { getOnDemandMcpAgents } from "./mcp-registry.mjs";
 
 const UNTRUSTED_OUTPUT_GUIDANCE =
@@ -92,4 +93,36 @@ export function captureUserOnDemandMcps(config, directory = process.cwd()) {
  */
 export function getUserOnDemandMcps(directory = process.cwd()) {
   return userMcpsByDirectory.get(resolve(directory)) || [];
+}
+
+/**
+ * Config-hook step: disable every configured MCP, register activation agents
+ * for user MCPs, and name them in the log. Run after registerMcpServers().
+ * @param {object} config - OpenCode Config object (mutable)
+ * @param {{agentsDir: string, directory?: string, routing?: object, state?: object, log?: function}} options
+ * @returns {number} activation agents newly injected
+ */
+export function applyUserOnDemandMcps(config, options) {
+  const userMcps = captureUserOnDemandMcps(config, options.directory);
+  const injected = registerUserOnDemandMcpAgents(config, options.agentsDir, userMcps, options.routing, options.state);
+  if (userMcps.length) {
+    const pairs = userMcps.map(({ name, agentName }) => `${name} → @${agentName}`).join(", ");
+    (options.log || console.error)(`[aidevops] User MCPs load on demand via their activation agents: ${pairs}`);
+  }
+  return injected;
+}
+
+/**
+ * Activation agent for a registry name or a user-configured MCP (GH#40958).
+ * #aidevops:trust-boundary — only names already present in the user's own
+ * OpenCode config are added; arbitrary commands and URLs remain rejected.
+ * @param {Map<string, string>} registryAgents - registry name → agent
+ * @param {function} [userMcps] - returns the captured user MCP entries
+ * @param {string} name
+ * @returns {string|null}
+ */
+export function resolveMcpActivationAgent(registryAgents, userMcps, name) {
+  if (registryAgents.has(name)) return registryAgents.get(name);
+  const userMcp = (userMcps?.() || []).find((mcp) => mcp.name === name);
+  return userMcp?.agentName || null;
 }
