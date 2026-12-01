@@ -413,7 +413,7 @@ fleet_command() {
         echo "  {\"owner\": ORG, \"owner_exceptions\": {DOMAIN: OWNER},"
         echo "   \"site_repos\": {HOST: REPO}, \"ignore\": [DOMAIN]}  -- flags add to it"
         echo "Private output: ~/.aidevops/.agent-workspace/work/hostinger-fleet/"
-        echo "Details: services/hosting/hostinger.md 'Fleet inventory and drift'"
+        echo "Details: services/hosting/hostinger-fleet.md 'Fleet inventory and drift'"
         return 0
         ;;
     *)
@@ -562,7 +562,7 @@ _image_libs_vendor() {
             | select(. != null) | "\(.channels | join(",")) \(.version) \(.released_at[0:10]) is_security=\(.is_security)"' 2>/dev/null; then
         printf 'Vendor lookup unavailable (unknown OS, missing curl/jq, timeout or invalid response)\n'
     fi
-    printf 'Ghostscript: compare the installed debug-link release with Red Hat VEX; see hostinger.md: Ghostscript fix status.\n'
+    printf 'Ghostscript: compare the installed debug-link release with Red Hat VEX; see hostinger-php-audit.md: Ghostscript fix status.\n'
     return 0
 }
 
