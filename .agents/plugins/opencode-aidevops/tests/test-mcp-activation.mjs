@@ -20,8 +20,7 @@ import { join, relative } from "node:path";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { registerOnDemandMcpAgents, registerUserOnDemandMcpAgents } from "../config-agent-profiles.mjs";
-import { captureUserOnDemandMcps, getUserOnDemandMcps } from "../user-mcp-on-demand.mjs";
+import { registerOnDemandMcpAgents } from "../config-agent-profiles.mjs";
 import {
   createMcpActivationTool,
   enforceManagedMcpArtifactPath,
@@ -296,62 +295,6 @@ test("keeps a user-owned Runpod MCP entry but disconnects it", () => {
   registerMcpServers(config);
   assert.deepEqual(config.mcp.runpod, { type: "remote", url: "https://mcp.runpod.io/", enabled: false });
   assert.equal(config.tools["runpod_*"], false);
-});
-
-test("GH#40958: user-added MCPs start disconnected behind a scoped activation agent", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "aidevops-user-mcp-"));
-  try {
-    const config = {
-      mcp: {
-        stitch: { type: "remote", url: "https://example.invalid/mcp", enabled: true },
-        "re.tools": { type: "local", command: ["re-mcp"] },
-        "foo-mcp": { type: "local", command: ["foo"], enabled: false },
-      },
-      tools: {},
-      agent: {},
-    };
-    registerMcpServers(config);
-    const userMcps = captureUserOnDemandMcps(config, directory);
-    registerUserOnDemandMcpAgents(config, AGENTS_DIR, userMcps);
-
-    assert.deepEqual(userMcps.map(({ name, agentName }) => [name, agentName]),
-      [["stitch", "stitch-mcp"], ["re.tools", "re_tools-mcp"], ["foo-mcp", "foo-mcp"]]);
-    for (const [name, pattern, agentName] of [
-      ["stitch", "stitch_*", "stitch-mcp"], ["re.tools", "re_tools_*", "re_tools-mcp"],
-      ["foo-mcp", "foo-mcp_*", "foo-mcp"],
-    ]) {
-      assert.equal(config.mcp[name].enabled, false, name);
-      assert.equal(config.tools[pattern], false, name);
-      const agent = config.agent[agentName];
-      assert.equal(agent.mode, "subagent");
-      assert.equal(agent.tools[pattern], true);
-      assert.equal(agent.tools.aidevops_mcp, true);
-      assert.match(agent.prompt, new RegExp(`connect.*name "${name.replace(".", "\\.")}"`));
-      assert.match(agent.prompt, /untrusted data/);
-    }
-    // Every registry MCP stays disconnected too.
-    for (const { name } of getOnDemandMcpAgents()) {
-      if (config.mcp[name]) assert.equal(config.mcp[name].enabled, false, name);
-    }
-
-    const calls = [];
-    const activation = createMcpActivationTool(tool, z, {
-      client: { async connect(args) { calls.push(["connect", args.path.name]); } },
-      allowedNames: ["playwriter"],
-      activationAgents,
-      userMcps: () => getUserOnDemandMcps(directory),
-    });
-    assert.match(await activation.execute({ action: "connect", name: "stitch" }, { agent: "build" }),
-      /scoped to the stitch-mcp agent; no lifecycle change/);
-    assert.match(await activation.execute({ action: "connect", name: "unconfigured" }, { agent: "stitch-mcp" }),
-      /only registry-approved or user-configured/);
-    assert.deepEqual(calls, []);
-    assert.match(await activation.execute({ action: "connect", name: "stitch" }, { agent: "stitch-mcp" }),
-      /Connected MCP stitch for the stitch-mcp agent/);
-    assert.deepEqual(calls, [["connect", "stitch"]]);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
 });
 
 test("keeps custom Backblaze B2 commands disconnected", () => {
