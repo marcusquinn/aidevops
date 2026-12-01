@@ -28,6 +28,8 @@ material. All hosts default to enabled.
 aidevops tabby sessions doctor
 aidevops tabby sessions doctor alpha --remote
 aidevops tabby sessions new alpha
+aidevops tabby sessions new alpha --name 10      # recreate closed slot oc-010
+aidevops tabby sessions new alpha --name review  # named session oc-review
 aidevops tabby sessions restore
 aidevops tabby sessions restore beta --dry-run
 aidevops tabby sessions list
@@ -189,7 +191,13 @@ is a distinct error. Moving these settings into OpenSSH is preferred.
 
 `new` enumerates matching numeric names and creates the next detached tmux
 session atomically. A collision retries against fresh inventory, at most five
-times. It never silently reuses a colliding name. Local launch failure does not
+times. It never silently reuses a colliding name. `new <host> --name <name>`
+creates that exact session instead, for example to recreate a closed slot.
+Numeric values (`10`, `010`, `oc-10`) normalise to the padded slot `oc-010`,
+so titles stay `A010` and `oc-10`/`oc-010` duplicates cannot coexist. Other
+values become `<sessionPrefix><name>` (letters, digits, `-`, `_`). An existing
+name/slot or a concurrent creation fails without retry; use `restore` to
+attach it. `--dry-run` reports the would-be name. Local launch failure does not
 delete remote work: use `aidevops tabby sessions list alpha`, then `restore alpha`.
 Closing a tab disconnects SSH; remote tmux and OpenCode remain running. A remote
 reboot is different: this feature does not resurrect processes or resume stored

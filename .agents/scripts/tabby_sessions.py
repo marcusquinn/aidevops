@@ -16,7 +16,7 @@ from tabby_session_auth import authentication_slot
 from tabby_session_config import SessionError, endpoint, equivalent_aliases, load_hosts
 from tabby_session_launch import LaunchContext, check_tabby, describe_session, report, request, tabby_executable
 from tabby_session_legacy import local_legacy
-from tabby_session_remote import create, inventory
+from tabby_session_remote import create, existing_conflict, inventory, requested_name
 from tabby_session_state import state_directory
 from tabby_session_transport import attach
 
@@ -34,8 +34,13 @@ def host_action(args, host, hosts, binary):
     # authenticating tab. Never hold it while yielding/launching Tabby requests.
     with authentication_slot(args.state_dir, host, create=not (args.action == "list" or args.dry_run)):
         sessions, clients = inventory(host)
+        name = getattr(args, "name", None)
+        if name and args.dry_run:
+            conflict = existing_conflict(sessions, name, host["sessionPrefix"])
+            if conflict:
+                raise SessionError("Session " + conflict + " already exists; attach with restore " + host["id"])
         if args.action == "new" and not args.dry_run:
-            session, clients = create(host)
+            session, clients = create(host, name)
             sessions = [session]
     if args.action == "new" and not args.dry_run:
         report(host, session, "created", "detached; recover with aidevops tabby sessions restore " + host["id"])
@@ -54,7 +59,8 @@ def host_action(args, host, hosts, binary):
     if not sessions:
         print(host["id"] + "\tempty", flush=True)
     if args.action == "new" and args.dry_run:
-        print(host["id"] + "\twould-create-next-numbered-session (no mutation)")
+        target = ("would-create " + name) if name else "would-create-next-numbered-session"
+        print(host["id"] + "\t" + target + " (no mutation)")
 
 
 def doctor(args, hosts):
@@ -96,6 +102,8 @@ def parser():
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("action", choices=("new", "restore", "list", "doctor", "host", "_attach"))
     result.add_argument("host", nargs="?")
+    result.add_argument("--name", help="new: create this session instead of the next number, e.g. 10 or oc-10 -> oc-010, "
+                        "review -> oc-review (recreates a closed slot; fails if it exists)")
     result.add_argument("--dry-run", action="store_true", help="read remote inventory; create no sessions/reservations/tabs")
     result.add_argument("--remote", action="store_true", help="doctor: explicitly probe remote tmux (read-only)")
     result.add_argument("--config", default=config)
@@ -115,8 +123,13 @@ def main(argv=None):
     args.state_dir = str(Path(args.state_dir).absolute())
     if args.action in ("new", "_attach") and not args.host:
         raise SessionError("This command requires a host ID")
+    if args.name is not None and args.action != "new":
+        raise SessionError("--name is only valid with new")
     hosts = load_hosts(args.config)
     selected = load_hosts(args.config, args.host)
+    if args.name is not None:
+        # Canonicalise before any SSH probe or Tabby launch.
+        args.name = requested_name(selected[0], args.name)
     if args.action == "doctor":
         return doctor(args, selected)
     if args.remote:
