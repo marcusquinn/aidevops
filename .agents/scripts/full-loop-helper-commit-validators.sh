@@ -322,21 +322,11 @@ _validator_defer_to_required_ci() {
 	return 0
 }
 
-_run_scoped_node_checks() {
-	local pm="$1" scope="$2" t="$3" snapshot_dir="$4"
-	local package_json="package.json" scope_label="repository root"
-	local node_bin="" node_rc=0
-	node_bin=$(_project_node_bin "$PWD" "$scope") || node_rc=$?
-	[[ "$node_rc" -eq 1 ]] && return 1
-	# The selected bin takes precedence over package-manager shims that may
-	# dispatch through /usr/bin/env node; keep it local to this scoped check.
-	[[ -n "$node_bin" ]] && export PATH="${node_bin}:$PATH"
-	if [[ "$scope" != "." ]]; then
-		package_json="$scope/package.json"
-		scope_label="$scope"
-	fi
-	# A linked worktree has no ignored dependencies. Only npm lockfile scopes can
-	# be safely bootstrapped with npm ci; other managers retain their own policy.
+# A linked worktree has no ignored dependencies. Only npm lockfile scopes can
+# be safely bootstrapped with npm ci; other managers retain their own policy.
+# Args: $1=pm $2=scope $3=timeout $4=snapshot dir $5=scope label.
+_validator_install_scope_deps() {
+	local pm="$1" scope="$2" t="$3" snapshot_dir="$4" scope_label="$5"
 	if [[ "$pm" == "npm" && -f "$scope/package-lock.json" ]] &&
 		{ [[ ! -d "$scope/node_modules" || ! -f "$scope/node_modules/.package-lock.json" ]] ||
 			[[ "$scope/package-lock.json" -nt "$scope/node_modules/.package-lock.json" ]]; }; then
@@ -353,6 +343,23 @@ _run_scoped_node_checks() {
 			return 1
 		fi
 	fi
+	return 0
+}
+
+_run_scoped_node_checks() {
+	local pm="$1" scope="$2" t="$3" snapshot_dir="$4"
+	local package_json="package.json" scope_label="repository root"
+	local node_bin="" node_rc=0
+	node_bin=$(_project_node_bin "$PWD" "$scope") || node_rc=$?
+	[[ "$node_rc" -eq 1 ]] && return 1
+	# The selected bin takes precedence over package-manager shims that may
+	# dispatch through /usr/bin/env node; keep it local to this scoped check.
+	[[ -n "$node_bin" ]] && export PATH="${node_bin}:$PATH"
+	if [[ "$scope" != "." ]]; then
+		package_json="$scope/package.json"
+		scope_label="$scope"
+	fi
+	_validator_install_scope_deps "$pm" "$scope" "$t" "$snapshot_dir" "$scope_label" || return 1
 	local phase="" script_name="" check_count=0 command_rc=0 check_index=0 deferring=0 phase_timeout="" plugin_tests=0
 	for phase in format lint typecheck test; do
 		script_name=$(_validator_select_script "$package_json" "$phase") || continue
