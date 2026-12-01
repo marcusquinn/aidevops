@@ -23,6 +23,7 @@ import tabby_session_auth as authentication
 import tabby_session_config as config
 import tabby_session_launch as launch
 import tabby_session_legacy as legacy
+import tabby_session_naming as naming
 import tabby_session_protocol as protocol
 import tabby_session_remote as remote
 import tabby_session_state as state
@@ -198,6 +199,28 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(created["name"], "oc-011")
         self.assertIn("new-session -d -s oc-010", call.call_args_list[0].args[1])
         self.assertIn("new-session -d -s oc-011", call.call_args_list[1].args[1])
+
+    def test_explicit_name_canonical_slots_and_conflicts(self):
+        canonical = [naming.requested_name(host(sessionPrefix=prefix), value) for prefix, value in (
+            ("oc-", "10"), ("oc-", "oc-10"), ("oc-", "review"), ("1", "10"), ("1", "11"))]
+        # All-digit input is always a slot number, even with a numeric prefix.
+        self.assertEqual(canonical, ["oc-010", "oc-010", "oc-review", "1010", "1011"])
+        with self.assertRaises(config.SessionError):
+            naming.requested_name(host(), "a.b")  # tmux would rewrite '.'
+        with mock.patch.object(remote, "inventory", return_value=([session("oc-10")], set())), mock.patch.object(
+                remote, "remote") as call:
+            with self.assertRaisesRegex(config.SessionError, "oc-10 already exists"):
+                remote.create(host(), "oc-010")
+        call.assert_not_called()
+        gap = [session("oc-009", "$9"), session("oc-011", "$11")]
+        with mock.patch.object(remote, "inventory", side_effect=[(gap, set()), (gap + [session("oc-010", "$10")], set())]), \
+                mock.patch.object(remote, "remote", return_value="$10\n"):
+            self.assertEqual(remote.create(host(), "oc-010")[0]["name"], "oc-010")
+        with mock.patch.object(remote, "inventory", return_value=([], set())), mock.patch.object(
+                remote, "remote", side_effect=remote.CreationCollision("collision")) as call:
+            with self.assertRaisesRegex(config.SessionError, "concurrently"):
+                remote.create(host(), "oc-010")
+        self.assertEqual(call.call_count, 1)
 
     def test_creation_empty_and_retained_on_refresh_failure(self):
         with mock.patch.object(remote, "inventory", side_effect=[([], set()), config.SessionError("offline")]), mock.patch.object(
