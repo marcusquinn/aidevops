@@ -299,8 +299,24 @@ Open backups are never pruned automatically, including when a linked PR closes.
 Only explicitly acknowledged or restored evidence becomes eligible for terminal
 PR/age pruning. Use `.keep` inside a backup directory for indefinite retention.
 
+Retention belongs to this helper alone. The tmp age sweep (`task-temp-helper.sh`
+via `system-cleanup.sh`) excludes `dirty-main-backups/`, because a backup can
+hold the only copy of ignored or untracked files (GH#40957).
+`aidevops cleanup` reports the store as `dirty-backups`, with counts and sizes
+per state. `aidevops cleanup dirty-backups [--apply]` runs `prune --dry-run` or
+`prune --force`. The daily r922 storage routine (`cleanup all --apply`) runs
+the same prune. So does an `aidevops update` mirror sync, after it acknowledges
+its own sync backup.
+
 `prune --force` also removes interrupted `.capture.*` / `.verify.*` scratch
-directories older than the retention window.
+directories older than the retention window. One backup that fails
+verification does not stop the pass: prune prints the failing check, keeps
+that backup, continues with the rest, and exits 1.
+
+A repository moved to a new location with a symlink left at its recorded
+`repo_path` stays usable: verification accepts a manifest path that resolves
+to the same physical repository. The backup ref, commits and trees must still
+match, so a different repository is refused with the reason on stderr.
 
 Orphan refs (a `refs/aidevops/dirty-worktree-backups/*` ref whose backup
 directory is gone) are invisible to `prune`/`delete`. Audit and remove them with:

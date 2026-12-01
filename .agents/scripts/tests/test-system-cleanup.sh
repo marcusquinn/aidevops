@@ -152,14 +152,14 @@ class CleanupTests(unittest.TestCase):
         legacy.mkdir()
         shutil.copy(owned / MANIFEST, legacy / 'owner.lease')
         self.old(legacy)
-        for name in ('session-checkpoints', 'locks', 'pulse', 'repository-campaigns'):
+        protected = ('session-checkpoints', 'locks', 'pulse', 'repository-campaigns', 'dirty-main-backups')
+        for name in protected:
             path = self.root / name
             path.mkdir()
             self.old(path)
         self.cleanup('--force')
         self.assertTrue(legacy.exists())
-        self.assertTrue(all((self.root / name).exists() for name in
-                            ('session-checkpoints', 'locks', 'pulse', 'repository-campaigns')))
+        self.assertTrue(all((self.root / name).exists() for name in protected))
 
     def test_pressure_deletes_largest_first(self):
         if not sys.platform.startswith('linux'):
