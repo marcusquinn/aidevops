@@ -130,6 +130,17 @@ DIRTY_PR_SWEEP_BATCH_LIMIT="${DIRTY_PR_SWEEP_BATCH_LIMIT:-30}"
 DIRTY_PR_SWEEP_LAST_RUN="${DIRTY_PR_SWEEP_LAST_RUN:-${HOME}/.aidevops/logs/dirty-pr-sweep-last-run}"
 DIRTY_PR_SWEEP_STATE_FILE="${DIRTY_PR_SWEEP_STATE_FILE:-${HOME}/.aidevops/.agent-workspace/supervisor/dirty-pr-sweep-state.json}"
 
+# GH#40884: per-repo cursor so a stage timeout resumes after the last completed
+# repo instead of restarting from the first one (same shape as GH#37938).
+# The cursor holds the slug of the last repo whose sweep returned. The
+# in-flight file records the repo currently being swept plus its attempt count,
+# so one repo that alone exhausts the stage budget is skipped after
+# DIRTY_PR_SWEEP_REPO_MAX_ATTEMPTS timed-out attempts rather than pinning the
+# cursor forever.
+DIRTY_PR_SWEEP_CURSOR="${DIRTY_PR_SWEEP_CURSOR:-${DIRTY_PR_SWEEP_LAST_RUN}.cursor}"
+DIRTY_PR_SWEEP_INFLIGHT="${DIRTY_PR_SWEEP_INFLIGHT:-${DIRTY_PR_SWEEP_CURSOR}.inflight}"
+DIRTY_PR_SWEEP_REPO_MAX_ATTEMPTS="${DIRTY_PR_SWEEP_REPO_MAX_ATTEMPTS:-2}"
+
 # The audit-log-helper's event-type allowlist is closed. `operation.verify`
 # is the closest fit for "pulse took a verified deterministic action".
 # Detail keys disambiguate the op (rebase|close|notify|skip).
@@ -323,6 +334,12 @@ _dps_recently_actioned() {
 _dirty_pr_sweep_check_interval() {
 	local now_epoch
 	now_epoch=$(_dps_now_epoch)
+	# GH#40884: a cursor means a pass was interrupted mid-way; it is due now so
+	# the remaining repos are reached on the next cycle.
+	if [[ -s "$DIRTY_PR_SWEEP_CURSOR" ]]; then
+		_dps_log "interval-gate: resuming interrupted pass"
+		return 0
+	fi
 	if [[ ! -f "$DIRTY_PR_SWEEP_LAST_RUN" ]]; then
 		return 0
 	fi
@@ -341,6 +358,57 @@ _dirty_pr_sweep_check_interval() {
 _dirty_pr_sweep_mark_run() {
 	mkdir -p "$(dirname "$DIRTY_PR_SWEEP_LAST_RUN")" 2>/dev/null || true
 	_dps_now_epoch >"$DIRTY_PR_SWEEP_LAST_RUN" 2>/dev/null || true
+	return 0
+}
+
+# Persist the slug of the last repo whose sweep returned (GH#40884).
+_dirty_pr_sweep_cursor_write() {
+	local slug="$1"
+	mkdir -p "$(dirname "$DIRTY_PR_SWEEP_CURSOR")" 2>/dev/null || true
+	local tmp="${DIRTY_PR_SWEEP_CURSOR}.tmp.$$"
+	if printf '%s\n' "$slug" >"$tmp" 2>/dev/null; then
+		mv -f "$tmp" "$DIRTY_PR_SWEEP_CURSOR" 2>/dev/null || rm -f "$tmp"
+	else
+		rm -f "$tmp"
+	fi
+	rm -f "$DIRTY_PR_SWEEP_INFLIGHT" 2>/dev/null || true
+	return 0
+}
+
+# Print the stored cursor slug, or nothing when no pass is in progress.
+_dirty_pr_sweep_cursor_read() {
+	local slug=""
+	if [[ -s "$DIRTY_PR_SWEEP_CURSOR" ]]; then
+		IFS= read -r slug <"$DIRTY_PR_SWEEP_CURSOR" || true
+	fi
+	printf '%s' "$slug"
+	return 0
+}
+
+# Clear the cursor after a full pass or a forced restart.
+_dirty_pr_sweep_cursor_reset() {
+	rm -f "$DIRTY_PR_SWEEP_CURSOR" "$DIRTY_PR_SWEEP_INFLIGHT" 2>/dev/null || true
+	return 0
+}
+
+# Record an attempt on $1 before sweeping it. Return 1 when the repo has
+# already been attempted DIRTY_PR_SWEEP_REPO_MAX_ATTEMPTS times without
+# finishing (stage timeouts), so the caller skips it and advances.
+_dirty_pr_sweep_inflight_begin() {
+	local slug="$1"
+	local prev_slug="" prev_count=0 count=1
+	if [[ -s "$DIRTY_PR_SWEEP_INFLIGHT" ]]; then
+		IFS=' ' read -r prev_slug prev_count <"$DIRTY_PR_SWEEP_INFLIGHT" || true
+	fi
+	[[ "$prev_count" =~ ^[0-9]+$ ]] || prev_count=0
+	if [[ "$prev_slug" == "$slug" ]]; then
+		count=$((prev_count + 1))
+	fi
+	if [[ "$count" -gt "$DIRTY_PR_SWEEP_REPO_MAX_ATTEMPTS" ]]; then
+		return 1
+	fi
+	mkdir -p "$(dirname "$DIRTY_PR_SWEEP_INFLIGHT")" 2>/dev/null || true
+	printf '%s %s\n' "$slug" "$count" >"$DIRTY_PR_SWEEP_INFLIGHT" 2>/dev/null || true
 	return 0
 }
 
@@ -1601,11 +1669,41 @@ dirty_pr_sweep_all_repos() {
 
 	local total_rebased=0 total_closed=0 total_notified=0
 
+	local repo_rows=""
+	repo_rows=$(jq -r '.initialized_repos[] | select((.local_only // false) == false and .slug != "") | [.slug, .path] | join("|")' "$repos_json" 2>/dev/null) || repo_rows=""
+
+	# GH#40884: resume after the last completed repo when a prior pass was cut
+	# short (stage timeout or stop flag). A cursor no longer in repos.json is
+	# discarded so the pass restarts from the first repo.
+	local cursor="" resuming=0 completed=1
+	cursor=$(_dirty_pr_sweep_cursor_read)
+	if [[ -n "$cursor" ]]; then
+		# Rows are "slug|path" lines; match the slug at a line start (no pipe: SIGPIPE under pipefail).
+		if [[ $'\n'"$repo_rows" == *$'\n'"${cursor}|"* ]]; then
+			resuming=1
+			_dps_log "resuming after ${cursor}"
+		else
+			_dps_log "cursor ${cursor} not in repos.json — restarting pass"
+			_dirty_pr_sweep_cursor_reset
+		fi
+	fi
+
+	local repo_slug="" repo_path=""
 	while IFS='|' read -r repo_slug repo_path; do
 		[[ -n "$repo_slug" ]] || continue
+		if [[ "$resuming" -eq 1 ]]; then
+			[[ "$repo_slug" == "$cursor" ]] && resuming=0
+			continue
+		fi
 		if ! declare -F repo_allows_pulse_write_actions >/dev/null 2>&1 \
 			|| ! repo_allows_pulse_write_actions "$repo_slug"; then
 			_dps_log "skipping ${repo_slug}: repo role is contributor/read-only"
+			_dirty_pr_sweep_cursor_write "$repo_slug"
+			continue
+		fi
+		if ! _dirty_pr_sweep_inflight_begin "$repo_slug"; then
+			_dps_log "skipping ${repo_slug}: exceeded ${DIRTY_PR_SWEEP_REPO_MAX_ATTEMPTS} unfinished attempts"
+			_dirty_pr_sweep_cursor_write "$repo_slug"
 			continue
 		fi
 		# Path may be missing in repos.json; try to resolve from git config.
@@ -1616,12 +1714,19 @@ dirty_pr_sweep_all_repos() {
 			repo_path="${repo_path/#\~/$HOME}"
 		fi
 		_dirty_pr_sweep_for_repo "$repo_slug" "$repo_path" "$self_login" || true
+		_dirty_pr_sweep_cursor_write "$repo_slug"
 		if [[ -n "${STOP_FLAG:-}" && -f "$STOP_FLAG" ]]; then
 			_dps_log "stop flag appeared mid-run — breaking"
+			completed=0
 			break
 		fi
-	done < <(jq -r '.initialized_repos[] | select((.local_only // false) == false and .slug != "") | [.slug, .path] | join("|")' "$repos_json" 2>/dev/null)
+	done <<<"$repo_rows"
 
+	if [[ "$completed" -eq 0 ]]; then
+		_dps_log "sweep interrupted: cursor kept for next run"
+		return 0
+	fi
+	_dirty_pr_sweep_cursor_reset
 	_dirty_pr_sweep_mark_run
 	_dps_log "sweep complete: rebased=${total_rebased} closed=${total_closed} notified=${total_notified}"
 	return 0
@@ -1646,6 +1751,8 @@ Options:
 Environment:
   DRY_RUN=1                          Same as --dry-run.
   DIRTY_PR_SWEEP_INTERVAL=1800           Outer cycle gate (seconds).
+  DIRTY_PR_SWEEP_CURSOR=<last-run>.cursor  Slug of the last repo swept; an interrupted pass resumes after it (GH#40884).
+  DIRTY_PR_SWEEP_REPO_MAX_ATTEMPTS=2     Unfinished attempts before a repo is skipped for the pass.
   DIRTY_PR_SWEEP_ACTION_COOLDOWN=1800    Per-PR action cooldown (seconds).
   DIRTY_PR_REBASE_MAX_AGE=172800         Rebase ceiling for code conflicts (seconds, 48h).
   DIRTY_PR_REBASE_PLANNING_MAX_AGE=604800  Rebase ceiling for planning-only conflicts (seconds, 7d).
@@ -1709,6 +1816,7 @@ _dps_main() {
 
 	if [[ "$force" -eq 1 ]]; then
 		rm -f "$DIRTY_PR_SWEEP_LAST_RUN" 2>/dev/null || true
+		_dirty_pr_sweep_cursor_reset
 	fi
 
 	if [[ -n "$repo_filter" && -n "$pr_filter" ]]; then

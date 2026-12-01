@@ -597,6 +597,86 @@ else
 fi
 
 # =============================================================================
+# Test 9b (GH#40884): a stage timeout after repo N resumes at repo N+1
+# =============================================================================
+
+printf '%s' '{"initialized_repos":[
+	{"slug":"o/a","path":"/x/a"},
+	{"slug":"o/b","path":"/x/b"},
+	{"slug":"o/c","path":"/x/c"},
+	{"slug":"o/d","path":"/x/d"}]}' >"${HOME}/.config/aidevops/repos.json"
+rm -f "$DIRTY_PR_SWEEP_LAST_RUN"
+_dirty_pr_sweep_cursor_reset
+export DIRTY_PR_SWEEP_INTERVAL=3600
+SWEPT_LOG="${TEST_ROOT}/swept.log"
+: >"$SWEPT_LOG"
+first_rc=0
+
+# First invocation: repo o/b is killed mid-sweep (exit 124 like `timeout`).
+(
+	trap - EXIT # the sandbox cleanup trap must not fire in the simulated-timeout subshell
+	repo_allows_pulse_write_actions() { return 0; }
+	_dirty_pr_sweep_for_repo() {
+		printf '%s\n' "$1" >>"$SWEPT_LOG"
+		[[ "$1" == "o/b" && ! -f "${TEST_ROOT}/b-ok" ]] && exit 124
+		return 0
+	}
+	dirty_pr_sweep_all_repos
+) >/dev/null 2>&1 || first_rc=$?
+cursor_after_timeout=$(_dirty_pr_sweep_cursor_read)
+if [[ "$first_rc" -eq 124 && "$cursor_after_timeout" == "o/a" && ! -f "$DIRTY_PR_SWEEP_LAST_RUN" ]]; then
+	print_result "cursor: timeout keeps cursor at last completed repo, no last-run stamp" 0
+else
+	print_result "cursor: timeout keeps cursor at last completed repo, no last-run stamp" 1 "rc=${first_rc} cursor=${cursor_after_timeout}"
+fi
+
+# Second invocation: interval gate must not block, and the pass resumes after o/a
+# (o/b is retried because it never finished; a and the cursor repo are not redone).
+touch "${TEST_ROOT}/b-ok"
+: >"$SWEPT_LOG"
+(
+	trap - EXIT # the sandbox cleanup trap must not fire in the simulated-timeout subshell
+	repo_allows_pulse_write_actions() { return 0; }
+	_dirty_pr_sweep_for_repo() { printf '%s\n' "$1" >>"$SWEPT_LOG"; return 0; }
+	dirty_pr_sweep_all_repos
+) >/dev/null 2>&1
+swept_second=$(tr '\n' ' ' <"$SWEPT_LOG")
+if [[ "$swept_second" == "o/b o/c o/d " && ! -s "$DIRTY_PR_SWEEP_CURSOR" && -f "$DIRTY_PR_SWEEP_LAST_RUN" ]]; then
+	print_result "cursor: next run resumes after cursor, resets and stamps on full pass" 0
+else
+	print_result "cursor: next run resumes after cursor, resets and stamps on full pass" 1 "swept=${swept_second}"
+fi
+
+# A repo that never finishes is skipped after DIRTY_PR_SWEEP_REPO_MAX_ATTEMPTS.
+rm -f "$DIRTY_PR_SWEEP_LAST_RUN" "${TEST_ROOT}/b-ok"
+_dirty_pr_sweep_cursor_reset
+export DIRTY_PR_SWEEP_REPO_MAX_ATTEMPTS=2
+for _attempt in 1 2 3; do
+	: >"$SWEPT_LOG"
+	(
+		trap - EXIT
+		repo_allows_pulse_write_actions() { return 0; }
+		_dirty_pr_sweep_for_repo() {
+			printf '%s\n' "$1" >>"$SWEPT_LOG"
+			[[ "$1" == "o/b" ]] && exit 124
+			return 0
+		}
+		dirty_pr_sweep_all_repos
+	) >/dev/null 2>&1 || true
+done
+swept_third=$(tr '\n' ' ' <"$SWEPT_LOG")
+if [[ "$swept_third" == "o/c o/d " && ! -s "$DIRTY_PR_SWEEP_CURSOR" ]]; then
+	print_result "cursor: repo exceeding max unfinished attempts is skipped" 0
+else
+	print_result "cursor: repo exceeding max unfinished attempts is skipped" 1 "swept=${swept_third}"
+fi
+
+# Restore the empty repos.json and interval state used by later tests.
+printf '%s' '{"initialized_repos":[]}' >"${HOME}/.config/aidevops/repos.json"
+date +%s >"$DIRTY_PR_SWEEP_LAST_RUN"
+_dirty_pr_sweep_cursor_reset
+
+# =============================================================================
 # Test 10: response-metered GraphQL population read is exact and fail-closed
 # =============================================================================
 
