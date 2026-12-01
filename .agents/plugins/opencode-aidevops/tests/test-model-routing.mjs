@@ -3,7 +3,9 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -593,7 +595,7 @@ test("provider exhaustion reports the next route, the parent, or no fallback (GH
   assert.equal(stranded.agent.compaction.model, "gh40921/luna", "no alternative keeps the route");
 });
 
-test("entitlement rejection persists across processes and toasts once (GH#40922)", async () => {
+test("persisted entitlement rejection respects auth, TTL and write failures (GH#40922)", async () => {
   const dir = mkdtempSync(join(tmpdir(), "model-unavail-"));
   const previous = process.env.AIDEVOPS_MODEL_UNAVAILABILITY_FILE;
   process.env.AIDEVOPS_MODEL_UNAVAILABILITY_FILE = join(dir, "state", "model-unavailability.json");
@@ -601,21 +603,111 @@ test("entitlement rejection persists across processes and toasts once (GH#40922)
     const { persistModelUnavailable, isModelUnavailablePersisted } = await import("../model-unavailability.mjs");
     const { noteCompactionModelRejected } = await import("../compaction-route-notice.mjs");
     const model = "openai/gpt-t40922-luna";
-    assert.equal(isModelUnavailablePersisted(model, "sig-a"), false);
-    assert.equal(persistModelUnavailable(model, "sig-a", { now: 1000, ttlMs: 500 }), true);
+    const signature = authSignatureFromHeaders({ authorization: "Bearer synthetic-auth-a" });
+    const otherSignature = authSignatureFromHeaders({ authorization: "Bearer synthetic-auth-b" });
+    assert.equal(isModelUnavailablePersisted(model, signature), false);
+    assert.equal(persistModelUnavailable(model, "raw-token-must-not-be-saved"), false);
+    assert.equal(persistModelUnavailable(model, signature, { now: 1000, ttlMs: 500 }), true);
     // No in-memory record exists, so only the persisted one can apply.
-    assert.equal(isModelUnavailablePersisted(model, "sig-a", 1200), true);
-    assert.equal(isModelUnavailablePersisted(model, "sig-b", 1200), false, "other auth is unaffected");
-    assert.equal(isModelUnavailablePersisted(model, "sig-a", 1600), false, "expired after TTL");
+    assert.equal(isModelUnavailablePersisted(model, signature, 1200), true);
+    assert.equal(isModelUnavailablePersisted(model, otherSignature, 1200), false, "other auth is unaffected");
+    assert.equal(isModelUnavailablePersisted(model, signature, 1600), false, "expired after TTL");
+    const records = `${process.env.AIDEVOPS_MODEL_UNAVAILABILITY_FILE}.d`;
+    const record = join(records, readdirSync(records)[0]);
+    assert.equal(statSync(record).mode & 0o777, 0o600);
+    assert.equal(readFileSync(record, "utf8").includes("synthetic-auth-a"), false);
+    writeFileSync(record, "invalid JSON");
+    assert.equal(isModelUnavailablePersisted(model, signature, 1200), false, "corrupt state is ignored");
+    process.env.AIDEVOPS_MODEL_UNAVAILABILITY_FILE = join(dir, "blocked");
+    writeFileSync(`${process.env.AIDEVOPS_MODEL_UNAVAILABILITY_FILE}.d`, "not a directory");
+    assert.equal(persistModelUnavailable(model, signature), false);
     const toasts = [];
     const client = { tui: { showToast: async (toast) => toasts.push(toast) } };
     assert.equal(await noteCompactionModelRejected(client, model, () => false), false);
     assert.equal(await noteCompactionModelRejected(client, model), true);
     assert.equal(await noteCompactionModelRejected(client, model), false);
     assert.equal(toasts.length, 1);
+    assert.match(toasts[0].body.message, /Restart OpenCode/);
+    assert.equal(await noteCompactionModelRejected(client, `${model}-unsaved`, () => true, false), true);
+    assert.match(toasts[1].body.message, /recovery could not be saved.*Manually select/);
   } finally {
     if (previous === undefined) delete process.env.AIDEVOPS_MODEL_UNAVAILABILITY_FILE;
     else process.env.AIDEVOPS_MODEL_UNAVAILABILITY_FILE = previous;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("simultaneous processes preserve distinct entitlement rejection records (GH#40922)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "model-unavail-writers-"));
+  const file = join(dir, "rejections.json");
+  const env = { ...process.env, AIDEVOPS_MODEL_UNAVAILABILITY_FILE: file };
+  const cwd = join(import.meta.dirname, "..");
+  const run = promisify(execFile);
+  try {
+    await Promise.all(Array.from({ length: 8 }, (_, index) => run(process.execPath, ["--input-type=module", "--eval", `
+      import assert from "node:assert/strict";
+      import { persistModelUnavailable, openAIAuthSignature } from "./model-unavailability.mjs";
+      assert.equal(persistModelUnavailable("openai/concurrent-${index}", openAIAuthSignature("synthetic-${index}")), true);
+    `], { cwd, env })));
+    execFileSync(process.execPath, ["--input-type=module", "--eval", `
+      import assert from "node:assert/strict";
+      import { isModelUnavailablePersisted, openAIAuthSignature } from "./model-unavailability.mjs";
+      for (let index = 0; index < 8; index++) {
+        assert.equal(isModelUnavailablePersisted("openai/concurrent-" + index, openAIAuthSignature("synthetic-" + index)), true);
+      }
+    `], { cwd, env, stdio: "pipe" });
+    assert.equal(readdirSync(`${file}.d`).length, 8, "no partial temporary files left behind");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("installed 404 rejection toasts once and a fresh process compacts on Haiku (GH#40922)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "compaction-entitlement-runtime-"));
+  const env = { ...process.env, HOME: dir, XDG_DATA_HOME: dir,
+    AIDEVOPS_MODEL_UNAVAILABILITY_FILE: join(dir, "rejections.json") };
+  const cwd = join(import.meta.dirname, "..");
+  mkdirSync(join(dir, "opencode"));
+  writeFileSync(join(dir, "opencode", "auth.json"), JSON.stringify({
+    openai: { type: "oauth", access: "synthetic-compaction-auth", expires: Date.now() + 3600000 },
+  }));
+  const setup = String.raw`
+    import assert from "node:assert/strict";
+    import { applyCompactionRouting } from "./compaction-routing.mjs";
+    const config = { provider: { openai: { models: { "gpt-6-luna": { limit: { input: 260000 } } } } } };
+    const routing = { tiers: { simple: { models: ["openai/gpt-6-luna", "anthropic/claude-haiku-5-5"] } } };
+    applyCompactionRouting(config, routing, { policy: null, localProviders: [],
+      hasCredentials: () => true, rateLimited: () => ({}), workerSandbox: false });
+  `;
+  try {
+    execFileSync(process.execPath, ["--input-type=module", "--eval", setup + String.raw`
+      import { installOpenAIProviderFetchRotation } from "./openai-provider-auth.mjs";
+      assert.equal(config.agent.compaction.model, "openai/gpt-6-luna");
+      const toasts = [];
+      globalThis.fetch = async () => new Response(JSON.stringify({ error: { code: "model_not_found" } }), { status: 404 });
+      installOpenAIProviderFetchRotation({ tui: { showToast: async (toast) => toasts.push(toast) } });
+      for (let index = 0; index < 2; index++) {
+        const response = await fetch("https://chatgpt.com/backend-api/codex/responses", {
+          method: "POST", headers: { authorization: "Bearer synthetic-compaction-auth" },
+          body: JSON.stringify({ model: "gpt-6-luna", input: "synthetic prompt" }),
+        });
+        assert.equal(response.status, 404);
+        assert.equal((await response.json()).error.code, "model_not_found");
+      }
+      assert.equal(toasts.length, 1);
+      assert.match(toasts[0].body.message, /Restart OpenCode/);
+      assert.equal(config.agent.compaction.model, "anthropic/claude-haiku-5-5");
+    `], { cwd, env, stdio: "pipe" });
+    execFileSync(process.execPath, ["--input-type=module", "--eval", setup + String.raw`
+      assert.equal(config.agent.compaction.model, "anthropic/claude-haiku-5-5");
+    `], { cwd, env, stdio: "pipe" });
+    writeFileSync(join(dir, "opencode", "auth.json"), JSON.stringify({
+      openai: { type: "oauth", access: "synthetic-replacement-auth" },
+    }));
+    execFileSync(process.execPath, ["--input-type=module", "--eval", setup + String.raw`
+      assert.equal(config.agent.compaction.model, "openai/gpt-6-luna");
+    `], { cwd, env, stdio: "pipe" });
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
