@@ -266,7 +266,12 @@ _get_branch_remote() {
 # Returns 0 (true) if refs/remotes/<any>/<branch> exists, 1 otherwise.
 _branch_exists_on_any_remote() {
 	local branch="$1"
-	_remote_refs_for_branch "$branch" | grep -q .
+	local refs=""
+	# Capture instead of piping into grep -q: an early-exiting reader can SIGPIPE
+	# the producer and report a false negative under pipefail (SC2337).
+	refs=$(_remote_refs_for_branch "$branch") || refs=""
+	[[ -n "$refs" ]] && return 0
+	return 1
 }
 
 # Check if a branch was ever pushed to remote
@@ -279,7 +284,7 @@ branch_was_pushed() {
 		return 0
 	fi
 	# Has remote tracking branch on any remote (not just origin)
-	if _remote_refs_for_branch "$branch" | grep -q .; then
+	if _branch_exists_on_any_remote "$branch"; then
 		return 0
 	fi
 	return 1
@@ -315,7 +320,9 @@ check_stale_remote_branch() {
 	# Remote ref exists without a local branch — check if it's merged
 	local default_branch
 	default_branch=$(get_default_branch)
-	if git branch -r --merged "$default_branch" 2>/dev/null | grep -q "${stale_remote}/$branch$"; then
+	local merged_remote_refs=""
+	merged_remote_refs=$(git branch -r --merged "$default_branch" 2>/dev/null) || merged_remote_refs=""
+	if grep -q "${stale_remote}/$branch$" <<<"$merged_remote_refs"; then
 		echo "${stale_remote}|merged"
 	else
 		echo "${stale_remote}|unmerged"
