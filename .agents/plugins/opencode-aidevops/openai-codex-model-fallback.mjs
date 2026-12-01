@@ -49,11 +49,9 @@ export async function recordCodexModelRejection(response, input, init, client) {
   const persisted = persistModelUnavailable(model, signature);
   // t18957: move an auto-routed compaction model off the rejected model.
   try {
-    const { rerouteCompactionAfterRejection } = await import("./compaction-routing.mjs");
-    const rerouted = rerouteCompactionAfterRejection(model);
     // The running window keeps its copied model; a restart applies the new route.
     const { noteCompactionModelRejected } = await import("./compaction-route-notice.mjs");
-    await noteCompactionModelRejected(client, model, () => rerouted > 0, persisted);
+    await noteCompactionModelRejected({ client, model, persisted });
   } catch {
     // Best effort: a reroute failure must not break the rejected response path.
   }

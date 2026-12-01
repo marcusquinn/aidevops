@@ -41,7 +41,13 @@ export function trackAutoRouted(config, state) {
  * @returns {number} configs re-routed
  */
 export function rerouteCompactionAfterRejection(model) {
-  return rerouteMatching((candidate) => candidate === model).filter((change) => change.rerouted).length;
+  return rerouteCompactionOffModel(model).filter((change) => change.rerouted).length;
+}
+
+/** Model-scoped counterpart of rerouteCompactionOffProvider, including running-window details. */
+export function rerouteCompactionOffModel(model) {
+  if (!model) return [];
+  return rerouteMatching((candidate) => candidate === model);
 }
 
 /**

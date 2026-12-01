@@ -623,18 +623,40 @@ test("persisted entitlement rejection respects auth, TTL and write failures (GH#
     assert.equal(persistModelUnavailable(model, signature), false);
     const toasts = [];
     const client = { tui: { showToast: async (toast) => toasts.push(toast) } };
-    assert.equal(await noteCompactionModelRejected(client, model, () => false), false);
-    assert.equal(await noteCompactionModelRejected(client, model), true);
-    assert.equal(await noteCompactionModelRejected(client, model), false);
+    const reroute = () => [{ running: true, to: "anthropic/claude-haiku-5-5" }];
+    assert.equal(await noteCompactionModelRejected({ client, model, reroute: () => [] }), false);
+    assert.equal(await noteCompactionModelRejected({ client, model, reroute }), true);
+    assert.equal(await noteCompactionModelRejected({ client, model, reroute }), false);
     assert.equal(toasts.length, 1);
     assert.match(toasts[0].body.message, /Restart OpenCode/);
-    assert.equal(await noteCompactionModelRejected(client, `${model}-unsaved`, () => true, false), true);
+    assert.equal(await noteCompactionModelRejected({ client, model: `${model}-unsaved`, reroute, persisted: false }), true);
     assert.match(toasts[1].body.message, /recovery could not be saved.*Manually select/);
   } finally {
     if (previous === undefined) delete process.env.AIDEVOPS_MODEL_UNAVAILABILITY_FILE;
     else process.env.AIDEVOPS_MODEL_UNAVAILABILITY_FILE = previous;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("rejected running compaction with no alternative notifies without overriding pins (GH#40922)", async () => {
+  const { noteCompactionModelRejected } = await import("../compaction-route-notice.mjs");
+  const model = "openai/gpt-gh40922-no-fallback";
+  const routing = { tiers: { simple: { models: [model] } } };
+  const opts = { policy: null, localProviders: [], hasCredentials: () => true,
+    rateLimited: noLimits, isUnavailable: () => false, workerSandbox: false };
+  const config = { model, provider: { openai: { models: { "gpt-gh40922-no-fallback": { limit: { input: 260000 } } } } } };
+  const pinned = { agent: { compaction: { model } } };
+  assert.equal(applyCompactionRouting(pinned, routing, opts), false);
+  const toasts = [];
+  const client = { tui: { showToast: async (toast) => toasts.push(toast) } };
+  assert.equal(await noteCompactionModelRejected({ client, model }), false, "explicit pin is not tracked");
+  assert.equal(applyCompactionRouting(config, routing, opts), true);
+  assert.equal(await noteCompactionModelRejected({ client, model }), true);
+  assert.equal(await noteCompactionModelRejected({ client, model }), false);
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0].body.message, /no other configured model can compact/);
+  assert.doesNotMatch(toasts[0].body.message, /Restart OpenCode and reopen/);
+  assert.equal(pinned.agent.compaction.model, model);
 });
 
 test("simultaneous processes preserve distinct entitlement rejection records (GH#40922)", async () => {

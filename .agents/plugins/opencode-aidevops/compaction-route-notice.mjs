@@ -15,7 +15,7 @@
 // tracked config and gives that instruction once per process and model.
 // ---------------------------------------------------------------------------
 
-import { rerouteCompactionOffProvider } from "./compaction-reroute.mjs";
+import { rerouteCompactionOffModel, rerouteCompactionOffProvider } from "./compaction-reroute.mjs";
 
 const TOAST_DURATION_MS = 30_000;
 const notified = new Set();
@@ -84,24 +84,36 @@ export function noteCompactionProviderExhausted({
 // Tell the user once per rejected model and process.
 const noticed = new Set();
 
+function rejectedMessage(model, change, persisted) {
+  if (!persisted) {
+    return `${model} was rejected for this account, but restart recovery could not be saved. `
+      + "Manually select another compaction model before restarting OpenCode.";
+  }
+  if (change.noFallback) {
+    return `${model} was rejected for this account and no other configured model can compact. `
+      + "Connect another provider or manually select an available compaction model before restarting OpenCode.";
+  }
+  return `${model} was rejected for this account. OpenCode fixes the compaction model at startup. `
+    + `Restart OpenCode and reopen the session to compact on ${change.to || "the session's own model"}.`;
+}
+
 /**
  * Show a one-time restart toast when `model` was rejected for compaction.
- * @param {object} client - OpenCode client (best effort; absent client is ignored)
- * @param {string} model - rejected `provider/model`
- * @param {(model: string) => boolean} [affected] - whether compaction was routed to it
+ * @param {object} options - `client` (toast), `model` (rejected provider/model),
+ *   `persisted` (restart recovery saved), `reroute(model)` (running route details)
  * @returns {Promise<boolean>} whether a toast was shown
  */
-export async function noteCompactionModelRejected(client, model, affected = () => true, persisted = true) {
+export async function noteCompactionModelRejected({ client, model, persisted = true, reroute = rerouteCompactionOffModel } = {}) {
   const candidate = String(model || "");
-  if (!candidate || noticed.has(candidate) || !affected(candidate)) return false;
+  if (!candidate) return false;
+  const change = reroute(candidate).find((item) => item.running);
+  if (!change || noticed.has(candidate)) return false;
   if (typeof client?.tui?.showToast !== "function") return false;
   noticed.add(candidate);
   try {
     await client.tui.showToast({ body: {
       title: "Compaction model unavailable",
-      message: persisted
-        ? `${candidate} was rejected for this account. OpenCode fixes the compaction model at startup. Restart OpenCode and reopen the session to route compaction to the next available model.`
-        : `${candidate} was rejected for this account, but restart recovery could not be saved. Manually select another compaction model before restarting OpenCode.`,
+      message: rejectedMessage(candidate, change, persisted),
       variant: "warning",
       duration: TOAST_DURATION_MS,
     } });
