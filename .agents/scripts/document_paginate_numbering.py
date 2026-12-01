@@ -8,7 +8,10 @@ from xml.parsers import expat
 
 import document_paginate_odt as odt_xml
 
-ROMAN = ((1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"))
+ROMAN = (
+    (1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"),
+    (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"),
+)
 NS = {
     "text": "urn:oasis:names:tc:opendocument:xmlns:text:1.0",
     "style": "urn:oasis:names:tc:opendocument:xmlns:style:1.0",
@@ -93,7 +96,10 @@ def _outline_rules(odt):
 def _label(rules, counts, level):
     rule = rules.get(level, {})
     first = max(1, level - int(rule.get("display-levels", "1")) + 1)
-    parts = [_number(counts[n] or int(rules.get(n, {}).get("start-value", "1")), rules.get(n, {}).get("num-format", "")) for n in range(first, level + 1)]
+    parts = []
+    for n in range(first, level + 1):
+        rule = rules.get(n, {})
+        parts.append(_number(counts[n] or int(rule.get("start-value", "1")), rule.get("num-format", "")))
     return rule.get("num-prefix", "") + ".".join(p for p in parts if p) + rule.get("num-suffix", "")
 
 

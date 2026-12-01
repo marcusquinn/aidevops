@@ -147,7 +147,10 @@ def _toc_para_fixer(keys):
         label_free = re.sub(r"^\d+(?:\.\d+)*\.?\s+", "", title)
         for j in range(state["ptr"], len(keys)):
             key, page = keys[j]
-            if page is not None and key and any(t.startswith(key) or key.startswith(t[:KEY_LEN]) for t in (title, label_free)):
+            candidates = (title, label_free)
+            if page is not None and key and any(
+                t.startswith(key) or key.startswith(t[:KEY_LEN]) for t in candidates
+            ):
                 state["ptr"] = j + 1
                 new_inner = re.sub(r"\d+((?:</[^>]+>)*)$", lambda mm: str(page) + mm.group(1), inner, count=1)
                 return pm.group(1) + new_inner + "</text:p>"

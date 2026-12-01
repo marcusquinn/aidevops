@@ -110,7 +110,11 @@ def break_target(content, headings, stranded):
     """(stranded_idx, heading_idx_to_break) for the first stranded heading still unbroken."""
     for k in stranded:
         t = k
-        while t > 0 and headings[t - 1]["level"] < headings[t]["level"] and odt_xml.adjacent(content, headings[t - 1], headings[t]):
+        while (
+            t > 0
+            and headings[t - 1]["level"] < headings[t]["level"]
+            and odt_xml.adjacent(content, headings[t - 1], headings[t])
+        ):
             t -= 1
         if not odt_xml.has_break(content, headings[t]):
             return k, t
@@ -125,7 +129,10 @@ def analyse(odt, draft, args):
     stranded = find_stranded(headings, matches, pages, args.line_height or line_pitch(pages))
     if stranded and break_target(content, headings, stranded) is None:
         for k in stranded:
-            eprint("paginate: warning: heading '%s' is still stranded; no further break can be added" % headings[k]["text"])
+            eprint(
+                "paginate: warning: heading '%s' is still stranded; "
+                "no further break can be added" % headings[k]["text"]
+            )
     return content, headings, matches, break_target(content, headings, stranded)
 
 
@@ -225,9 +232,18 @@ def main():
     ap.add_argument("input", help="Markdown, ODT or DOCX file")
     ap.add_argument("--output", "-o", required=True, help="output PDF path")
     ap.add_argument("--odt-output", help="also keep the paginated ODT at this path")
-    ap.add_argument("--footer-pattern", default=DEFAULT_FOOTER, help="regex for the running footer line (default: %(default)s)")
-    ap.add_argument("--line-height", type=non_negative_float, default=0.0, help="body line pitch in pt (default: median of the draft)")
-    ap.add_argument("--max-passes", type=non_negative_int, default=12, help="maximum breaks inserted (default: 12)")
+    ap.add_argument(
+        "--footer-pattern", default=DEFAULT_FOOTER,
+        help="regex for the running footer line (default: %(default)s)",
+    )
+    ap.add_argument(
+        "--line-height", type=non_negative_float, default=0.0,
+        help="body line pitch in pt (default: median of the draft)",
+    )
+    ap.add_argument(
+        "--max-passes", type=non_negative_int, default=12,
+        help="maximum breaks inserted (default: 12)",
+    )
     return paginate(ap.parse_args())
 
 

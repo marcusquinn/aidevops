@@ -23,7 +23,10 @@ def soffice_cmd():
 
 def run_tool(cmd):
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=TOOL_TIMEOUT)  # nosec B603 - list argv, no shell, resolved executable
+        # List argv, no shell, resolved executable.
+        return subprocess.run(  # nosec B603
+            cmd, capture_output=True, text=True, timeout=TOOL_TIMEOUT
+        )
     except subprocess.TimeoutExpired as exc:
         raise SystemExit("ERROR: %s timed out after %d seconds" % (Path(cmd[0]).name, TOOL_TIMEOUT)) from exc
 
