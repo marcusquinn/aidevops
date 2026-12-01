@@ -950,7 +950,8 @@ cmd_paginate() {
 			die "Unknown paginate option: ${opt}"
 			;;
 		*)
-			[[ -z "${input}" ]] && input="${opt}"
+			[[ -z "${input}" ]] || die "Unexpected extra paginate argument: ${opt} (only one input is supported)"
+			input="${opt}"
 			shift
 			;;
 		esac

@@ -154,7 +154,25 @@ def refine(ws, draft, args):
         draft = lo_convert(odt, "pdf", ws.work, ws.profile)
 
 
-def finalise(ws, draft, content, matches):
+def numbering_is_physical(pdf, footer_pattern):
+    """False when any footer shows a page number differing from its physical index."""
+    res = run_tool(["pdftotext", "-bbox-layout", str(pdf), "-"])
+    footer = re.compile(footer_pattern)
+    for idx, chunk in enumerate(res.stdout.split("<page ")[1:], start=1):
+        for lm in LINE_RE.finditer(chunk):
+            words = re.findall(r"<word\b[^>]*>(.*?)</word>", lm.group(4), re.S)
+            text = " ".join(html.unescape(w) for w in words).strip()
+            num = re.search(r"\d+", text)
+            if footer.match(text) and num and int(num.group(0)) != idx:
+                return False
+    return True
+
+
+def finalise(ws, draft, content, matches, footer_pattern=DEFAULT_FOOTER):
+    if not numbering_is_physical(draft, footer_pattern):
+        eprint("paginate: page numbering restarts or is offset; contents page numbers left unchanged")
+        shutil.copyfile(draft, ws.output)
+        return
     page_of = {i: m[0] + 1 for i, m in enumerate(matches) if m}
     filled = odt_xml.fill_toc(content, page_of)
     if filled != content:
@@ -179,7 +197,7 @@ def paginate(args):
             eprint("paginate: no H2/H3 headings; document left unchanged")
         else:
             draft, content, matches, moved = refine(ws, draft, args)
-            finalise(ws, draft, content, matches)
+            finalise(ws, draft, content, matches, args.footer_pattern)
             eprint("paginate: %d break(s) inserted" % moved)
         if args.odt_output:
             shutil.copyfile(ws.odt, args.odt_output)
