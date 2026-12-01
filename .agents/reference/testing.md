@@ -144,6 +144,8 @@ for `BASH_SOURCE`-relative helper resolution.
   fallbacks, put one fixture on a second device under
   `${AIDEVOPS_TEMP_DIR:-$HOME/.aidevops/.agent-workspace/tmp}`. This is a
   runtime-verification recipe, not a CI gate.
+  - First create the scratch dir: `mkdir -p "${AIDEVOPS_TEMP_DIR:-$HOME/.aidevops/.agent-workspace/tmp}"`,
+    then `WORK=$(mktemp -d "${AIDEVOPS_TEMP_DIR:-$HOME/.aidevops/.agent-workspace/tmp}/xdev.XXXXXX")`.
   - macOS: `hdiutil create -size 128m -fs APFS -volname xdev -o "$WORK/x.dmg" -quiet`,
     then `hdiutil attach "$WORK/x.dmg" -mountpoint "$WORK/mnt" -nobrowse -quiet`;
     run `hdiutil detach "$WORK/mnt" -quiet` in the `EXIT` trap before `rm -rf "$WORK"`.
