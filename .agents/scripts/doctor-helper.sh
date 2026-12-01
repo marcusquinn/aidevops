@@ -87,6 +87,64 @@ resolve_path() {
 	return 0
 }
 
+# GH#40986: setup writes these regular-file artefacts itself. Path patterns
+# cannot recognise them, so doctor identifies them by their generated markers.
+AIDEVOPS_SHIM_MARKER="# aidevops:terminal-title-owner"
+AIDEVOPS_LAUNCHER_MARKER="# AI DevOps Framework CLI wrapper"
+
+# Return 0 when the first bytes of a regular file contain the given marker.
+file_has_marker() {
+	local file_path="$1"
+	local marker="$2"
+	local header=""
+
+	[[ -f "$file_path" && ! -L "$file_path" ]] || return 1
+	# C locale: native binaries are not valid text in UTF-8 locales.
+	header=$(head -c 1024 "$file_path" 2>/dev/null | LC_ALL=C tr -d '\0') || return 1
+	[[ "$header" == *"$marker"* ]] && return 0
+	return 1
+}
+
+# Return 0 for the launcher targets owned by aidevops-cli-converge-helper.sh.
+# Targets are normalised like the candidate path so equivalent spellings match.
+is_setup_launcher_path() {
+	local path="$1"
+	local global_target="${AIDEVOPS_CLI_GLOBAL_TARGET:-/usr/local/bin/aidevops}"
+	local user_target="${AIDEVOPS_CLI_USER_TARGET:-${HOME:+$HOME/.local/bin/aidevops}}"
+	local target=""
+	local home_norm=""
+
+	for target in "$global_target" "$user_target"; do
+		[[ -n "$target" && -e "$target" ]] || continue
+		[[ "$path" == "$(resolve_path "$target")" ]] && return 0
+	done
+	if [[ -n "${HOME:-}" && -d "$HOME" ]]; then
+		home_norm=$(cd "$HOME" && pwd)
+		[[ "$path" == "$home_norm"/.nvm/versions/node/*/bin/aidevops ]] && return 0
+	fi
+	return 1
+}
+
+# Resolve a PATH entry to the install it runs: follow symlinks, then follow a
+# managed aidevops shim through its literal exec target (GH#34181 contract),
+# so the shim and the install it wraps deduplicate as one install.
+resolve_install_path() {
+	local path="$1"
+	local resolved=""
+	local target=""
+
+	resolved=$(resolve_path "$path")
+	if file_has_marker "$resolved" "$AIDEVOPS_SHIM_MARKER" &&
+		declare -F aidevops_managed_shim_target >/dev/null 2>&1; then
+		target=$(aidevops_managed_shim_target "$resolved" 2>/dev/null) || target=""
+		if [[ -n "$target" && "$target" != "$resolved" ]]; then
+			resolved=$(resolve_path "$target")
+		fi
+	fi
+	echo "$resolved"
+	return 0
+}
+
 # Identify install method from a resolved binary path
 identify_method() {
 	local resolved_path="$1"
@@ -98,7 +156,9 @@ identify_method() {
 	*/.bun/*)
 		echo "bun"
 		;;
-	*/Cellar/* | */opt/homebrew/* | */usr/local/Homebrew/*)
+	# GH#40986: only Cellar/Caskroom-owned files are brew installs. A regular
+	# file elsewhere in the brew prefix survives `brew uninstall`; not brew's.
+	*/Cellar/* | */Caskroom/* | */usr/local/Homebrew/*)
 		echo "brew"
 		;;
 	*/Git/aidevops/*)
@@ -114,10 +174,31 @@ identify_method() {
 		echo "go"
 		;;
 	*)
-		echo "unknown"
+		if file_has_marker "$resolved_path" "$AIDEVOPS_SHIM_MARKER"; then
+			echo "aidevops-shim"
+		elif file_has_marker "$resolved_path" "$AIDEVOPS_LAUNCHER_MARKER"; then
+			if is_setup_launcher_path "$resolved_path"; then
+				echo "setup-launcher"
+			else
+				echo "launcher-copy"
+			fi
+		else
+			echo "unknown"
+		fi
 		;;
 	esac
 	return 0
+}
+
+# Return 0 for methods doctor must never recommend removing: setup-managed
+# launchers/shims and a deliberate development checkout on PATH.
+is_managed_method() {
+	local method="$1"
+
+	case "$method" in
+	setup-launcher | aidevops-shim | git-repo) return 0 ;;
+	esac
+	return 1
 }
 
 # Get version from a binary
@@ -157,12 +238,50 @@ find_all_locations() {
 get_preferred_method() {
 	local binary_name="$1"
 
+	# GH#40986: setup converges the CLI to a copied launcher; a git checkout is
+	# never placed on PATH by the supported install.
 	if [[ "$binary_name" == "aidevops" ]]; then
-		echo "git-repo"
+		echo "setup-launcher"
 	else
 		echo "npm"
 	fi
 	return 0
+}
+
+# Print the 1-based indices (one per line) of installs to keep: the preferred
+# method and every managed method. If none qualifies, keep the active (first)
+# install so a recommendation never removes every copy of a tool.
+select_kept_indices() {
+	local binary_name="$1"
+	local methods="$2"
+	local preferred_method=""
+	local kept=""
+	local idx=0
+	local method=""
+
+	preferred_method=$(get_preferred_method "$binary_name")
+	while IFS= read -r method; do
+		[[ -z "$method" ]] && continue
+		idx=$((idx + 1))
+		if [[ "$method" == "$preferred_method" ]] || is_managed_method "$method"; then
+			kept="${kept}${idx}"$'\n'
+		fi
+	done <<<"$methods"
+	[[ -z "$kept" ]] && kept="1"$'\n'
+	printf '%s' "$kept"
+	return 0
+}
+
+# Return 0 when an index appears in a newline-delimited index list.
+index_in_list() {
+	local idx="$1"
+	local list="$2"
+	local entry=""
+
+	while IFS= read -r entry; do
+		[[ "$entry" == "$idx" ]] && return 0
+	done <<<"$list"
+	return 1
 }
 
 # Build the remove command for a given install method and path
@@ -175,7 +294,8 @@ build_remove_cmd() {
 	case "$method" in
 	npm) echo "npm uninstall -g $binary_name" ;;
 	bun) echo "bun remove -g $binary_name" ;;
-	brew) echo "brew uninstall $binary_name" ;;
+	# GH#40986: brew autoremove would also drop jq/curl that aidevops needs.
+	brew) echo "HOMEBREW_NO_AUTOREMOVE=1 brew uninstall $binary_name" ;;
 	cargo) echo "cargo uninstall $binary_name" ;;
 	go) echo "rm $path" ;;
 	*) echo "rm $path" ;;
@@ -201,7 +321,7 @@ collect_unique_installs() {
 	while IFS= read -r loc; do
 		[[ -z "$loc" ]] && continue
 		local resolved
-		resolved=$(resolve_path "$loc")
+		resolved=$(resolve_install_path "$loc")
 		local method
 		method=$(identify_method "$resolved")
 
@@ -248,7 +368,7 @@ report_single_install() {
 	local active_version="$4"
 
 	local resolved
-	resolved=$(resolve_path "$active_path")
+	resolved=$(resolve_install_path "$active_path")
 	print_success "$binary_name: 1 install found"
 	print_detail "  ${DIM}Path:${NC}    $active_path"
 	if [[ "$active_path" != "$resolved" ]]; then
@@ -429,27 +549,31 @@ recommend_consolidation() {
 
 	print_header "Recommendation for $binary_name"
 
+	local kept_indices
+	kept_indices=$(select_kept_indices "$binary_name" "$methods")
+
 	if [[ "$active_method" == "$preferred_method" ]]; then
 		print_success "Active install uses the recommended method ($preferred_method)"
-		print_detail "  Remove the other installs to prevent future confusion:"
+	elif is_managed_method "$active_method"; then
+		print_success "Active install is aidevops-managed ($active_method)"
 	else
 		print_warning "Active install uses $active_method, but $preferred_method is recommended"
-		print_detail "  The $preferred_method install should take PATH priority."
-		print_detail "  Remove the others and ensure $preferred_method is first on PATH:"
 	fi
 
 	print_detail ""
 
 	local idx=0
+	local remove_count=0
 	while IFS= read -r method; do
 		[[ -z "$method" ]] && continue
 		idx=$((idx + 1))
 		local path
 		path=$(echo "$paths" | sed -n "${idx}p")
 
-		if [[ "$method" == "$preferred_method" ]]; then
+		if index_in_list "$idx" "$kept_indices"; then
 			print_detail "  ${GREEN}KEEP${NC}   [$method] $path"
 		else
+			remove_count=$((remove_count + 1))
 			local remove_cmd
 			remove_cmd=$(build_remove_cmd "$method" "$binary_name" "$path")
 			print_detail "  ${RED}REMOVE${NC} [$method] $path"
@@ -458,6 +582,11 @@ recommend_consolidation() {
 	done <<<"$methods"
 
 	print_detail ""
+	if [[ $remove_count -eq 0 ]]; then
+		# GH#40986: duplicate managed copies are converged by setup, not rm.
+		print_detail "  Run ${BOLD}aidevops update${NC} to refresh the aidevops-managed copies."
+		print_detail ""
+	fi
 	return 0
 }
 
@@ -486,7 +615,7 @@ execute_removal() {
 			if bun remove -g "$binary_name" 2>&1; then success=true; fi
 			;;
 		brew)
-			if brew uninstall "$binary_name" 2>&1; then success=true; fi
+			if HOMEBREW_NO_AUTOREMOVE=1 brew uninstall "$binary_name" 2>&1; then success=true; fi
 			;;
 		cargo)
 			if cargo uninstall "$binary_name" 2>&1; then success=true; fi
@@ -530,15 +659,15 @@ run_fix() {
 
 	[[ $count -le 1 ]] && return 0
 
-	local preferred_method
-	preferred_method=$(get_preferred_method "$binary_name")
+	local kept_indices
+	kept_indices=$(select_kept_indices "$binary_name" "$unique_methods")
 
 	local idx=0
 	while IFS= read -r method; do
 		[[ -z "$method" ]] && continue
 		idx=$((idx + 1))
 
-		[[ "$method" == "$preferred_method" ]] && continue
+		index_in_list "$idx" "$kept_indices" && continue
 
 		local path
 		path=$(echo "$unique_paths" | sed -n "${idx}p")
@@ -568,7 +697,7 @@ json_diagnose_binary() {
 	while IFS= read -r loc; do
 		[[ -z "$loc" ]] && continue
 		local resolved
-		resolved=$(resolve_path "$loc")
+		resolved=$(resolve_install_path "$loc")
 
 		local already_seen=false
 		while IFS= read -r seen; do
