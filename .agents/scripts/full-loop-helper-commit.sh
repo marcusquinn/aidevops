@@ -1665,7 +1665,9 @@ if keep_open_issue:
     # Remove matching closing tokens and duplicate non-closing footer lines;
     # footer recovery below installs exactly one canonical For reference.
     current = re.sub(r'\b(?:close[ds]?|fix(?:es|ed)?|resolve[ds]?)\s+#' + keep_open_issue + r'\b', '', current, flags=re.I)
-    current = re.sub(r'^(?:For|Ref) #' + keep_open_issue + r'\b[^\n]*\n?', '', current, flags=re.M | re.I)
+    # Reference-only lines are dropped; trailing prose on the same line is kept.
+    current = re.sub(r'^(?:For|Ref) #' + keep_open_issue + r'\b[ \t]*(?:\n|\Z)', '', current, flags=re.M | re.I)
+    current = re.sub(r'^(?:For|Ref) #' + keep_open_issue + r'\b[ \t]*', '', current, flags=re.M | re.I)
     generated = re.sub(r'^(?:Resolves|Fixes|Closes|For|Ref) #\d+\b[^\n]*', 'For #' + keep_open_issue, generated, flags=re.M)
 if not current.strip() or not re.search(r'^## ', generated, re.M):
     print(generated)
