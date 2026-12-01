@@ -16,7 +16,8 @@ from tabby_session_auth import authentication_slot
 from tabby_session_config import SessionError, endpoint, equivalent_aliases, load_hosts
 from tabby_session_launch import LaunchContext, check_tabby, describe_session, report, request, tabby_executable
 from tabby_session_legacy import local_legacy
-from tabby_session_remote import create, inventory, next_name, requested_name
+from tabby_session_naming import canonical_name, planned_creation
+from tabby_session_remote import create, inventory
 from tabby_session_state import state_directory
 from tabby_session_transport import attach
 
@@ -55,20 +56,6 @@ def host_action(args, host, hosts, binary):
         print(host["id"] + "\tempty", flush=True)
     if args.action == "new" and args.dry_run:
         print(host["id"] + "\t" + planned_creation(host, sessions, getattr(args, "name", None)) + " (no mutation)")
-
-
-def planned_creation(host, sessions, name):
-    """Dry-run plan; an explicit name fails on the same conflicts as a real new."""
-    return ("would-create " + next_name(host, sessions, name)) if name else "would-create-next-numbered-session"
-
-
-def canonical_name(args, selected):
-    """Validate --name before any SSH probe or Tabby launch."""
-    if args.name is None:
-        return None
-    if args.action != "new":
-        raise SessionError("--name is only valid with new")
-    return requested_name(selected[0], args.name)
 
 
 def doctor(args, hosts):

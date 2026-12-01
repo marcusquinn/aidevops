@@ -9,6 +9,7 @@ import time
 
 from tabby_session_config import SessionError, ssh_argv
 from tabby_session_errors import TransientSSHError, probe_error
+from tabby_session_naming import next_name
 from tabby_session_protocol import extract_response, framed_command
 
 
@@ -96,49 +97,6 @@ def inventory(host):
         elif line:
             raise SessionError("Unexpected tmux inventory response")
     return sorted(sessions, key=lambda s: natural_key(s["name"], host["sessionPrefix"])), clients
-
-
-def numeric_suffix(name, prefix):
-    suffix = name[len(prefix):]
-    return int(suffix) if suffix.isascii() and suffix.isdigit() else None
-
-
-def requested_name(host, value):
-    """Canonical explicit name: `10`, `010` or `oc-10` -> `oc-010`; `review` -> `oc-review`."""
-    prefix = host["sessionPrefix"]
-    suffix = value[len(prefix):] if value.startswith(prefix) else value
-    # tmux rewrites '.' and ':' in names, so explicit names exclude them.
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", suffix):
-        raise SessionError("Invalid --name; use letters, digits, dash, underscore after prefix " + prefix)
-    if suffix.isascii() and suffix.isdigit():
-        number = int(suffix)
-        if not 0 < number <= 999999999:
-            raise SessionError("Numbered --name must be between 1 and 999999999")
-        return prefix + format(number, "03d")
-    return prefix + suffix
-
-
-def existing_conflict(sessions, name, prefix):
-    number = numeric_suffix(name, prefix)
-    for session in sessions:
-        if session["name"] == name or (number is not None and numeric_suffix(session["name"], prefix) == number):
-            return session["name"]
-    return None
-
-
-def next_name(host, sessions, explicit=None):
-    """Explicit canonical name if free, else the next numbered name."""
-    prefix = host["sessionPrefix"]
-    if explicit:
-        conflict = existing_conflict(sessions, explicit, prefix)
-        if conflict:
-            raise SessionError("Session " + conflict + " already exists; attach with restore " + host["id"])
-        return explicit
-    number = max((n for n in (numeric_suffix(s["name"], prefix) for s in sessions) if n is not None),
-                 default=0) + 1
-    if number > 999999999:
-        raise SessionError("Numbered session range exhausted")
-    return prefix + format(number, "03d")
 
 
 def create_once(host, name):
