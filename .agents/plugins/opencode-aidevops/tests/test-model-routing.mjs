@@ -3,7 +3,9 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -591,4 +593,226 @@ test("provider exhaustion reports the next route, the parent, or no fallback (GH
   ]);
   assert.equal(routed.agent.compaction.model, "gh40921b/haiku");
   assert.equal(stranded.agent.compaction.model, "gh40921/luna", "no alternative keeps the route");
+});
+
+test("persisted entitlement rejection respects auth, TTL and write failures (GH#40922)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "model-unavail-"));
+  const previous = process.env.AIDEVOPS_MODEL_UNAVAILABILITY_FILE;
+  process.env.AIDEVOPS_MODEL_UNAVAILABILITY_FILE = join(dir, "state", "model-unavailability.json");
+  try {
+    const { persistModelUnavailable, isModelUnavailablePersisted } = await import("../model-unavailability.mjs");
+    const { noteCompactionModelRejected } = await import("../compaction-route-notice.mjs");
+    const model = "openai/gpt-t40922-luna";
+    const signature = authSignatureFromHeaders({ authorization: "Bearer synthetic-auth-a" });
+    const otherSignature = authSignatureFromHeaders({ authorization: "Bearer synthetic-auth-b" });
+    assert.equal(isModelUnavailablePersisted(model, signature), false);
+    assert.equal(persistModelUnavailable(model, "raw-token-must-not-be-saved"), false);
+    assert.equal(persistModelUnavailable(model, signature, { now: 1000, ttlMs: 500 }), true);
+    // No in-memory record exists, so only the persisted one can apply.
+    assert.equal(isModelUnavailablePersisted(model, signature, 1200), true);
+    assert.equal(isModelUnavailablePersisted(model, otherSignature, 1200), false, "other auth is unaffected");
+    assert.equal(isModelUnavailablePersisted(model, signature, 1600), false, "expired after TTL");
+    const records = `${process.env.AIDEVOPS_MODEL_UNAVAILABILITY_FILE}.d`;
+    const record = join(records, readdirSync(records)[0]);
+    assert.equal(statSync(record).mode & 0o777, 0o600);
+    assert.equal(readFileSync(record, "utf8").includes("synthetic-auth-a"), false);
+    writeFileSync(record, "invalid JSON");
+    assert.equal(isModelUnavailablePersisted(model, signature, 1200), false, "corrupt state is ignored");
+    process.env.AIDEVOPS_MODEL_UNAVAILABILITY_FILE = join(dir, "blocked");
+    writeFileSync(`${process.env.AIDEVOPS_MODEL_UNAVAILABILITY_FILE}.d`, "not a directory");
+    assert.equal(persistModelUnavailable(model, signature), false);
+    const toasts = [];
+    const client = { tui: { showToast: async (toast) => toasts.push(toast) } };
+    const reroute = () => [{ running: true, to: "anthropic/claude-haiku-5-5" }];
+    assert.equal(await noteCompactionModelRejected({ client, model, reroute: () => [] }), false);
+    assert.equal(await noteCompactionModelRejected({ client, model, reroute }), true);
+    assert.equal(await noteCompactionModelRejected({ client, model, reroute }), false);
+    assert.equal(toasts.length, 1);
+    assert.match(toasts[0].body.message, /Restart OpenCode/);
+    assert.equal(await noteCompactionModelRejected({ client, model: `${model}-unsaved`, reroute, persisted: false }), true);
+    assert.match(toasts[1].body.message, /recovery could not be saved.*Manually select/);
+  } finally {
+    if (previous === undefined) delete process.env.AIDEVOPS_MODEL_UNAVAILABILITY_FILE;
+    else process.env.AIDEVOPS_MODEL_UNAVAILABILITY_FILE = previous;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("rejected running compaction with no alternative notifies without overriding pins (GH#40922)", async () => {
+  const { noteCompactionModelRejected } = await import("../compaction-route-notice.mjs");
+  const model = "openai/gpt-gh40922-no-fallback";
+  const routing = { tiers: { simple: { models: [model] } } };
+  const opts = { policy: null, localProviders: [], hasCredentials: () => true,
+    rateLimited: noLimits, isUnavailable: () => false, workerSandbox: false };
+  const config = { model, provider: { openai: { models: { "gpt-gh40922-no-fallback": { limit: { input: 260000 } } } } } };
+  const pinned = { agent: { compaction: { model } } };
+  assert.equal(applyCompactionRouting(pinned, routing, opts), false);
+  const toasts = [];
+  const client = { tui: { showToast: async (toast) => toasts.push(toast) } };
+  assert.equal(await noteCompactionModelRejected({ client, model }), false, "explicit pin is not tracked");
+  assert.equal(applyCompactionRouting(config, routing, opts), true);
+  assert.equal(await noteCompactionModelRejected({ client, model }), true);
+  assert.equal(await noteCompactionModelRejected({ client, model }), false);
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0].body.message, /no other configured model can compact/);
+  assert.doesNotMatch(toasts[0].body.message, /Restart OpenCode and reopen/);
+  assert.equal(pinned.agent.compaction.model, model);
+});
+
+test("rejection notices exclude an earlier rejected parent and retry failed delivery (GH#40922)", async () => {
+  const { noteCompactionModelRejected } = await import("../compaction-route-notice.mjs");
+  const parent = "openai/gpt-gh40922-parent";
+  const model = "openai/gpt-gh40922-second";
+  const routing = { tiers: { simple: { models: [parent, model] } } };
+  const rejected = new Set([parent]);
+  const config = { model: parent, provider: { openai: { models: {
+    "gpt-gh40922-parent": { limit: { input: 260000 } },
+    "gpt-gh40922-second": { limit: { input: 260000 } },
+  } } } };
+  assert.equal(applyCompactionRouting(config, routing, { policy: null, localProviders: [],
+    hasCredentials: () => true, rateLimited: noLimits, isUnavailable: (candidate) => rejected.has(candidate),
+    workerSandbox: false }), true);
+  assert.equal(config.agent.compaction.model, model);
+  rejected.add(model);
+  const failedClient = { tui: { showToast: async () => { throw new Error("transient toast failure"); } } };
+  assert.equal(await noteCompactionModelRejected({ client: failedClient, model }), false);
+  const toasts = [];
+  const client = { tui: { showToast: async (toast) => toasts.push(toast) } };
+  assert.equal(await noteCompactionModelRejected({ client, model }), true);
+  assert.equal(await noteCompactionModelRejected({ client, model }), false);
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0].body.message, /no other configured model can compact/);
+  assert.doesNotMatch(toasts[0].body.message, /Restart OpenCode and reopen/);
+});
+
+test("an unknown parent fallback requires manual selection before restart (GH#40922)", async () => {
+  const { noteCompactionModelRejected } = await import("../compaction-route-notice.mjs");
+  const model = "openai/gpt-gh40922-unknown-parent";
+  const config = { provider: { openai: { models: {
+    "gpt-gh40922-unknown-parent": { limit: { input: 260000 } },
+  } } } };
+  assert.equal(applyCompactionRouting(config, { tiers: { simple: { models: [model] } } }, {
+    policy: null, localProviders: [], hasCredentials: () => true,
+    rateLimited: noLimits, isUnavailable: () => false, workerSandbox: false,
+  }), true);
+  const toasts = [];
+  const client = { tui: { showToast: async (toast) => toasts.push(toast) } };
+  assert.equal(await noteCompactionModelRejected({ client, model }), true);
+  assert.match(toasts[0].body.message, /fallback model is unknown.*Manually select/);
+  assert.doesNotMatch(toasts[0].body.message, /Restart OpenCode and reopen/);
+});
+
+test("resolved SDK toast errors release the claim for retry (GH#40922)", async () => {
+  const { noteCompactionModelRejected } = await import("../compaction-route-notice.mjs");
+  const { createOpencodeClient } = await import("@opencode-ai/sdk/client");
+  const model = "openai/gpt-gh40922-toast-sdk-error";
+  const reroute = () => [{ running: true, to: "anthropic/claude-haiku-5-5" }];
+  let attempts = 0;
+  // The fake fetch never accesses this URL; the SDK still requires an absolute base.
+  const client = createOpencodeClient({ baseUrl: import.meta.url, fetch: async () => {
+    attempts += 1;
+    return Response.json(attempts === 1 ? { message: "unavailable" } : true,
+      { status: attempts === 1 ? 503 : 200 });
+  } });
+  assert.equal(await noteCompactionModelRejected({ client, model, reroute }), false);
+  assert.equal(await noteCompactionModelRejected({ client, model, reroute }), true);
+  assert.equal(await noteCompactionModelRejected({ client, model, reroute }), false);
+  assert.equal(attempts, 2);
+});
+
+test("an unresponsive rejection toast has a deadline and retains its once-only claim (GH#40922)", { timeout: 5000 }, async () => {
+  const { noteCompactionModelRejected } = await import("../compaction-route-notice.mjs");
+  const model = "openai/gpt-gh40922-toast-deadline";
+  const reroute = () => [{ running: true, to: "anthropic/claude-haiku-5-5" }];
+  let signal;
+  let attempts = 0;
+  const client = { tui: { showToast: (request) => {
+    attempts += 1;
+    signal = request.signal;
+    return new Promise(() => {});
+  } } };
+  const pending = noteCompactionModelRejected({ client, model, reroute });
+  assert.equal(await noteCompactionModelRejected({ client, model, reroute }), false);
+  assert.equal(attempts, 1);
+  assert.equal(await pending, false, "the timeout releases the rejected-response path");
+  assert.equal(signal.aborted, true);
+  const toasts = [];
+  const recoveredClient = { tui: { showToast: async (toast) => toasts.push(toast) } };
+  assert.equal(await noteCompactionModelRejected({ client: recoveredClient, model, reroute }), false);
+  assert.equal(toasts.length, 0, "an already published event cannot be retracted on timeout");
+});
+
+test("simultaneous processes preserve distinct entitlement rejection records (GH#40922)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "model-unavail-writers-"));
+  const file = join(dir, "rejections.json");
+  const env = { ...process.env, AIDEVOPS_MODEL_UNAVAILABILITY_FILE: file };
+  const cwd = join(import.meta.dirname, "..");
+  const run = promisify(execFile);
+  try {
+    await Promise.all(Array.from({ length: 8 }, (_, index) => run(process.execPath, ["--input-type=module", "--eval", `
+      import assert from "node:assert/strict";
+      import { persistModelUnavailable, openAIAuthSignature } from "./model-unavailability.mjs";
+      assert.equal(persistModelUnavailable("openai/concurrent-${index}", openAIAuthSignature("synthetic-${index}")), true);
+    `], { cwd, env })));
+    execFileSync(process.execPath, ["--input-type=module", "--eval", `
+      import assert from "node:assert/strict";
+      import { isModelUnavailablePersisted, openAIAuthSignature } from "./model-unavailability.mjs";
+      for (let index = 0; index < 8; index++) {
+        assert.equal(isModelUnavailablePersisted("openai/concurrent-" + index, openAIAuthSignature("synthetic-" + index)), true);
+      }
+    `], { cwd, env, stdio: "pipe" });
+    assert.equal(readdirSync(`${file}.d`).length, 8, "no partial temporary files left behind");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("installed 404 rejection toasts once and a fresh process compacts on Haiku (GH#40922)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "compaction-entitlement-runtime-"));
+  const env = { ...process.env, HOME: dir, XDG_DATA_HOME: dir,
+    AIDEVOPS_MODEL_UNAVAILABILITY_FILE: join(dir, "rejections.json") };
+  const cwd = join(import.meta.dirname, "..");
+  mkdirSync(join(dir, "opencode"));
+  writeFileSync(join(dir, "opencode", "auth.json"), JSON.stringify({
+    openai: { type: "oauth", access: "synthetic-compaction-auth", expires: Date.now() + 3600000 },
+  }));
+  const setup = String.raw`
+    import assert from "node:assert/strict";
+    import { applyCompactionRouting } from "./compaction-routing.mjs";
+    const config = { provider: { openai: { models: { "gpt-6-luna": { limit: { input: 260000 } } } } } };
+    const routing = { tiers: { simple: { models: ["openai/gpt-6-luna", "anthropic/claude-haiku-5-5"] } } };
+    applyCompactionRouting(config, routing, { policy: null, localProviders: [],
+      hasCredentials: () => true, rateLimited: () => ({}), workerSandbox: false });
+  `;
+  try {
+    execFileSync(process.execPath, ["--input-type=module", "--eval", setup + String.raw`
+      import { installOpenAIProviderFetchRotation } from "./openai-provider-auth.mjs";
+      assert.equal(config.agent.compaction.model, "openai/gpt-6-luna");
+      const toasts = [];
+      globalThis.fetch = async () => new Response(JSON.stringify({ error: { code: "model_not_found" } }), { status: 404 });
+      installOpenAIProviderFetchRotation({ tui: { showToast: async (toast) => toasts.push(toast) } });
+      for (let index = 0; index < 2; index++) {
+        const response = await fetch("https://chatgpt.com/backend-api/codex/responses", {
+          method: "POST", headers: { authorization: "Bearer synthetic-compaction-auth" },
+          body: JSON.stringify({ model: "gpt-6-luna", input: "synthetic prompt" }),
+        });
+        assert.equal(response.status, 404);
+        assert.equal((await response.json()).error.code, "model_not_found");
+      }
+      assert.equal(toasts.length, 1);
+      assert.match(toasts[0].body.message, /Restart OpenCode/);
+      assert.equal(config.agent.compaction.model, "anthropic/claude-haiku-5-5");
+    `], { cwd, env, stdio: "pipe" });
+    execFileSync(process.execPath, ["--input-type=module", "--eval", setup + String.raw`
+      assert.equal(config.agent.compaction.model, "anthropic/claude-haiku-5-5");
+    `], { cwd, env, stdio: "pipe" });
+    writeFileSync(join(dir, "opencode", "auth.json"), JSON.stringify({
+      openai: { type: "oauth", access: "synthetic-replacement-auth" },
+    }));
+    execFileSync(process.execPath, ["--input-type=module", "--eval", setup + String.raw`
+      assert.equal(config.agent.compaction.model, "openai/gpt-6-luna");
+    `], { cwd, env, stdio: "pipe" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
