@@ -337,11 +337,36 @@ resolve_backup_dir() {
 	return 0
 }
 
+# GH#40967: newest open/acknowledged backup of the same repository, whose
+# unchanged payload files a new capture may hard-link instead of copying.
+# The glob never matches dot-prefixed .capture.*/.verify.* scratch directories.
+find_payload_link_backup() {
+	local repo_path="$1"
+	local candidate="" state="" created_at="" best="" best_created=""
+	[[ -d "$BACKUP_ROOT" ]] || return 1
+	for candidate in "$BACKUP_ROOT"/*/; do
+		candidate="${candidate%/}"
+		[[ -f "$candidate/manifest.tsv" && -d "$candidate/untracked" ]] || continue
+		state=$(manifest_value "$candidate/manifest.tsv" state)
+		[[ "$state" == "open" || "$state" == "acknowledged" ]] || continue
+		same_repo_path "$(manifest_value "$candidate/manifest.tsv" repo_path)" "$repo_path" || continue
+		created_at=$(manifest_value "$candidate/manifest.tsv" created_at)
+		[[ -z "$best" || "$created_at" > "$best_created" ]] || continue
+		best="$candidate"
+		best_created="$created_at"
+	done
+	[[ -n "$best" ]] || return 1
+	printf '%s\n' "$best"
+	return 0
+}
+
 copy_untracked_files() {
 	local repo_path="$1"
 	local backup_dir="$2"
+	local link_root="${3:-}"
 	local nul_path="$backup_dir"/"$UNTRACKED_LIST_NAME"
-	python3 - "$repo_path" "$backup_dir/untracked" "$nul_path" "$MAX_UNTRACKED_FILES" "$MAX_UNTRACKED_BYTES" 2>/dev/null <<'PY'
+	python3 - "$repo_path" "$backup_dir/untracked" "$nul_path" "$MAX_UNTRACKED_FILES" "$MAX_UNTRACKED_BYTES" "$link_root" 2>/dev/null <<'PY'
+import filecmp
 import os
 import pathlib
 import shutil
@@ -353,6 +378,37 @@ destination = pathlib.Path(sys.argv[2]).resolve()
 paths = pathlib.Path(sys.argv[3]).read_bytes().split(b"\0")
 max_files = int(sys.argv[4])
 max_bytes = int(sys.argv[5])
+link_root = pathlib.Path(sys.argv[6]).resolve() if sys.argv[6] else None
+destination_device = destination.stat().st_dev
+
+
+def link_unchanged(source, metadata, relative, target):
+    # Share an inode with the previous backup only for a byte-, size-, mode-
+    # and mtime-identical regular file on the same device. Backups are never
+    # modified after capture and restore copies out, so the shared inode stays
+    # immutable. Any doubt or OSError (EXDEV, EMLINK, EPERM) means a full copy.
+    if link_root is None:
+        return False
+    try:
+        candidate_parent = (link_root / relative.parent).resolve(strict=True)
+        if os.path.commonpath((str(link_root), str(candidate_parent))) != str(link_root):
+            return False
+        candidate = candidate_parent / relative.name
+        candidate_meta = candidate.lstat()
+        if (not stat.S_ISREG(candidate_meta.st_mode)
+                or candidate_meta.st_dev != destination_device
+                or candidate_meta.st_size != metadata.st_size
+                or candidate_meta.st_mode != metadata.st_mode
+                or candidate_meta.st_mtime_ns != metadata.st_mtime_ns):
+            return False
+        if not filecmp.cmp(source, candidate, shallow=False):
+            return False
+        os.link(candidate, target, follow_symlinks=False)
+    except (OSError, NotImplementedError):
+        return False
+    return True
+
+
 count = 0
 total = 0
 for raw in paths:
@@ -376,7 +432,7 @@ for raw in paths:
     target.parent.mkdir(parents=True, exist_ok=True)
     if source.is_symlink():
         target.symlink_to(os.readlink(source))
-    else:
+    elif not link_unchanged(source, metadata, relative, target):
         shutil.copy2(source, target, follow_symlinks=False)
 PY
 	return $?
@@ -387,6 +443,7 @@ capture_state() {
 	local capture_dir="$2"
 	local index_path=""
 	local temp_index="$capture_dir/worktree.index"
+	local link_backup=""
 
 	mkdir -p "$capture_dir/untracked"
 	CAPTURE_HEAD=$("$REAL_GIT" -C "$repo_path" rev-parse --verify 'HEAD^{commit}') || return 1
@@ -405,7 +462,8 @@ capture_state() {
 	"$REAL_GIT" -C "$repo_path" diff --binary >"$capture_dir/tracked.patch"
 	"$REAL_GIT" -C "$repo_path" diff --cached --binary >"$capture_dir/staged.patch"
 	inventory_untracked_files "$repo_path" "$capture_dir" || return 1
-	copy_untracked_files "$repo_path" "$capture_dir" || return 1
+	link_backup=$(find_payload_link_backup "$repo_path" || true)
+	copy_untracked_files "$repo_path" "$capture_dir" "${link_backup:+$link_backup/untracked}" || return 1
 	CAPTURE_UNTRACKED_HASH=$(hash_untracked_payload "$capture_dir/untracked" \
 		"$capture_dir/$UNTRACKED_LIST_NAME") || return 1
 	CAPTURE_STATUS_HASH=$(hash_file "$capture_dir/git-status.nul") || return 1
