@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.313] - 2026-12-01
+
+### Fixed
+
+- send GSC bearer token through curl stdin, not argv (#40948)
+
 ## [3.39.312] - 2026-12-01
 
 ### Changed
