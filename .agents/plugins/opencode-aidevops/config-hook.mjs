@@ -406,14 +406,14 @@ export function createConfigHook(deps) {
 
     const mcps = registerMcpServers(config, { runtime: mcpRuntime });
     // GH#40958: user-added MCPs load on demand too; none stays always-on.
-    agents += applyUserOnDemandMcps(config, {
+    const userMcpAgents = applyUserOnDemandMcps(config, {
       agentsDir, directory: repositoryDir, routing: modelRouting, state: agentRoutingState,
     });
     captureLocalOnlyMcpConfig(config.mcp, repositoryDir);
     const agentTools = applyAgentMcpTools(config);
     const directories = registerManagedDirectoryPermissions(config) + registerWorkerRuntimePermissions(config);
     const permissionGrants = registerApprovedWorkerPermissions(config, { repositoryDir });
-    agents += registerResearchOnlyAgent(config, agentsDir);
+    agents += userMcpAgents + registerResearchOnlyAgent(config, agentsDir);
     registerAgentRoutingIntent(
       agentRoutingState,
       "research-only",

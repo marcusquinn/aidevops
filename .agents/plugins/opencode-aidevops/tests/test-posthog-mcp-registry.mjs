@@ -60,6 +60,7 @@ test("PostHog is allowlisted for explicit connect and disconnect", async () => {
   const schema = { describe() { return this; } };
   const activation = createMcpActivationTool((definition) => definition, {
     enum() { return schema; },
+    string() { return schema; },
   }, {
     allowedNames: getOnDemandMcpAgents().map((entry) => entry.name),
     client: {
