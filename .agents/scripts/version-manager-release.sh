@@ -1084,6 +1084,12 @@ run_post_release_agent_sync() {
 		bash "$deploy_script" "${deploy_args[@]}" 2>&1) || sync_exit=$?
 	[[ "$transition_locked" -eq 0 ]] || _release_runtime_transition_lock
 
+	if [[ "$sync_exit" -eq 75 ]]; then
+		# Setup lock held by another in-flight deployment (e.g. auto-update):
+		# nothing to repair; defer so reconcile can verify the no-op later.
+		print_info "Post-release deployment deferred: a concurrent setup deployment holds the lock; rerun aidevops release reconcile after it finishes: $sync_output"
+		return 76
+	fi
 	if [[ "$sync_exit" -ne 0 && "$sync_exit" -ne 2 ]]; then
 		print_error "Post-release aidevops deployment or CLI convergence failed: $sync_output"
 		return 1
