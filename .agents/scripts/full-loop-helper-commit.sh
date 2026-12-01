@@ -541,6 +541,25 @@ _check_ignored_source_references() (
 	return 0
 )
 
+# Append the linked-issue footer to a single-line commit message so the
+# task-id guard sees linked-issue proof (GH#40969). Leaves messages that already
+# reference the issue in a footer untouched.
+# Args: $1=message $2=issue number $3=1 for non-closing (For), else Resolves
+_commit_message_with_issue_footer() {
+	local message="$1"
+	local issue="$2"
+	local non_closing="${3:-0}"
+	local keyword="Resolves"
+	[[ "$non_closing" == "1" ]] && keyword="For"
+	if [[ ! "$issue" =~ ^[1-9][0-9]*$ ]] ||
+		grep -Eiq "^(resolves|closes|fixes|ref|for) #${issue}\$" <<<"$message"; then
+		printf '%s' "$message"
+		return 0
+	fi
+	printf '%s\n\n%s #%s' "$message" "$keyword" "$issue"
+	return 0
+}
+
 # Stage product changes and commit with the given message.
 # Skips commit if nothing staged but commits exist ahead of the remote default branch.
 # Returns 1 on failure.

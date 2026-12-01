@@ -362,11 +362,11 @@ test_orchestrator_validates_replacement_ancestry_before_finalization() {
 	local orchestrator="${SCRIPT_DIR}/full-loop-helper.sh"
 	local stage_line="" validate_line="" finalize_line=""
 	# shellcheck disable=SC2016
-	stage_line=$(grep -n '_stage_and_commit "\$commit_message"' "$orchestrator" | cut -d: -f1)
+	stage_line=$(grep -n '_stage_and_commit "\$commit_full_message"' "$orchestrator" | cut -d: -f1)
 	# shellcheck disable=SC2016
 	validate_line=$(grep -n '_validate_replacement_pr_ancestry "\$issue_number"' "$orchestrator" | cut -d: -f1)
 	# shellcheck disable=SC2016
-	finalize_line=$(grep -n '_finalize_wip_history "\$commit_message"' "$orchestrator" | cut -d: -f1)
+	finalize_line=$(grep -n '_finalize_wip_history "\$commit_full_message"' "$orchestrator" | cut -d: -f1)
 	if [[ "$stage_line" =~ ^[0-9]+$ && "$validate_line" =~ ^[0-9]+$ && "$finalize_line" =~ ^[0-9]+$ &&
 		"$stage_line" -lt "$validate_line" && "$validate_line" -lt "$finalize_line" ]]; then
 		print_result 'GH#33253: replacement ancestry is validated before WIP finalization rewrites HEAD' 0
@@ -382,9 +382,9 @@ test_orchestrator_finalizes_before_validation() {
 	local stage_line="" finalize_line="" validators_line=""
 	# Literal caller variable names are the integration contract under test.
 	# shellcheck disable=SC2016
-	stage_line=$(grep -n '_stage_and_commit "\$commit_message"' "$orchestrator" | cut -d: -f1)
+	stage_line=$(grep -n '_stage_and_commit "\$commit_full_message"' "$orchestrator" | cut -d: -f1)
 	# shellcheck disable=SC2016
-	finalize_line=$(grep -n '_finalize_wip_history "\$commit_message"' "$orchestrator" | cut -d: -f1)
+	finalize_line=$(grep -n '_finalize_wip_history "\$commit_full_message"' "$orchestrator" | cut -d: -f1)
 	# shellcheck disable=SC2016
 	validators_line=$(grep -n '_run_project_validators "\$skip_hooks"' "$orchestrator" | cut -d: -f1)
 	if [[ "$stage_line" =~ ^[0-9]+$ && "$finalize_line" =~ ^[0-9]+$ && "$validators_line" =~ ^[0-9]+$ &&
