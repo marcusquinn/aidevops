@@ -2003,6 +2003,7 @@ cmd_help() {
 	printf "Usage: %s <command> [options]\n\n" "${SCRIPT_NAME}"
 	printf '%b\n' "${BOLD}Commands:${NC}"
 	printf "  convert           Convert between document formats\n"
+	printf "  paginate          Render md/odt/docx to PDF, breaking pages before stranded headings\n"
 	printf "  forensics         Audit/repair mirrored and rotated PDF scans\n"
 	printf "  import-emails     Batch import .eml directory or mbox file to markdown\n"
 	printf "  create            Create a document from a template + data\n"
@@ -2022,6 +2023,7 @@ cmd_help() {
 	printf "  %s convert report.pdf --to odt\n" "${SCRIPT_NAME}"
 	printf "  %s convert letter.odt --to pdf\n" "${SCRIPT_NAME}"
 	printf "  %s convert notes.md --to docx\n" "${SCRIPT_NAME}"
+	printf "  %s paginate statement.md --output statement.pdf\n" "${SCRIPT_NAME}"
 	printf "  %s convert email.eml --to md\n" "${SCRIPT_NAME}"
 	printf "  %s convert message.msg --to md\n" "${SCRIPT_NAME}"
 	printf "  %s import-emails ~/Mail/inbox/ --output ./imported\n" "${SCRIPT_NAME}"
@@ -2063,6 +2065,7 @@ main() {
 
 	case "${cmd}" in
 	convert) cmd_convert "$@" ;;
+	paginate) cmd_paginate "$@" ;;
 	forensics | audit) cmd_document_forensics "$@" ;;
 	import-emails) cmd_import_emails "$@" ;;
 	generate-manifest) cmd_generate_manifest "$@" ;;
