@@ -58,6 +58,10 @@ export SUPERVISOR_DIR
 # Pin repo so _cb_resolve_repo_slug doesn't shell out to `gh repo view`.
 export SUPERVISOR_CIRCUIT_BREAKER_REPO="marcusquinn/aidevops"
 
+# GH#40869: macOS has no XDG_RUNTIME_DIR; the body must compose without it on
+# every CI platform, not only where the variable happens to be unset.
+unset XDG_RUNTIME_DIR
+
 # =============================================================================
 # Stub harness — fake `gh` CLI that logs all invocations and returns a
 # deterministic issue URL on `gh issue create`.
