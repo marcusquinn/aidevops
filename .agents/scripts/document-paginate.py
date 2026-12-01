@@ -21,90 +21,22 @@ import math
 import re
 import shutil
 import statistics
-import subprocess
 import sys
 import tempfile
+from collections import namedtuple
 from pathlib import Path
 
+import document_paginate_numbering as numbering
 import document_paginate_odt as odt_xml
+from document_paginate_tools import eprint, lo_convert, run_tool, to_odt
 
 DEFAULT_FOOTER = r"^Page \d+ of \d+$"
 DOT_LEADER = re.compile(r"(?:\.\s?){3,}\s*\d+\s*$")
 LINE_RE = re.compile(r'<line xMin="([\d.]+)" yMin="([\d.]+)" xMax="[\d.]+" yMax="([\d.]+)">(.*?)</line>', re.S)
 KEY_LEN = odt_xml.KEY_LEN
-TOOL_TIMEOUT = 300
 
-
-def eprint(msg):
-    print(msg, file=sys.stderr)
-
-
-# --------------------------------------------------------------------------
-# External tools
-# --------------------------------------------------------------------------
-
-
-def soffice_cmd():
-    found = shutil.which("soffice") or shutil.which("libreoffice")
-    if not found:
-        raise SystemExit("ERROR: LibreOffice (soffice) not found")
-    return found
-
-
-def run_tool(cmd):
-    try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=TOOL_TIMEOUT)
-    except subprocess.TimeoutExpired as exc:
-        raise SystemExit("ERROR: %s timed out after %d seconds" % (Path(cmd[0]).name, TOOL_TIMEOUT)) from exc
-
-
-def lo_convert(src, fmt, outdir, profile):
-    cmd = [
-        soffice_cmd(),
-        "--headless",
-        "-env:UserInstallation=" + Path(profile).resolve().as_uri(),
-        "--convert-to",
-        fmt,
-        "--outdir",
-        str(outdir),
-        str(src),
-    ]
-    res = run_tool(cmd)
-    out = Path(outdir) / (Path(src).stem + "." + fmt)
-    if res.returncode != 0 or not out.is_file():
-        raise SystemExit("ERROR: LibreOffice conversion to %s failed: %s" % (fmt, res.stderr.strip()))
-    return out
-
-
-def run_pandoc(src, dest):
-    if not shutil.which("pandoc"):
-        raise SystemExit("ERROR: pandoc required for Markdown input")
-    res = run_tool(["pandoc", str(src), "-o", str(dest)])
-    if res.returncode != 0:
-        raise SystemExit("ERROR: pandoc failed: " + res.stderr.strip())
-
-
-def docx_to_odt(src, dest, work, profile):
-    tmp = work / "in"
-    tmp.mkdir()
-    local = tmp / ("doc" + src.suffix.lower())
-    shutil.copyfile(src, local)
-    shutil.move(str(lo_convert(local, "odt", tmp, profile)), dest)
-
-
-def to_odt(src, work, profile):
-    """Return a working ODT copy of the input (md, odt or docx)."""
-    ext = src.suffix.lower().lstrip(".")
-    dest = work / "doc.odt"
-    if ext in ("md", "markdown"):
-        run_pandoc(src, dest)
-    elif ext == "odt":
-        shutil.copyfile(src, dest)
-    elif ext in ("docx", "doc"):
-        docx_to_odt(src, dest, work, profile)
-    else:
-        raise SystemExit("ERROR: unsupported input type: ." + ext + " (use md, odt or docx)")
-    return dest
+# Per-run paths: working ODT, scratch dir, LibreOffice profile, output PDF.
+Workspace = namedtuple("Workspace", "odt work profile output")
 
 
 # --------------------------------------------------------------------------
@@ -158,10 +90,9 @@ def heading_line(text, label):
     return line[len(prefix):] if prefix and line.startswith(prefix) else line
 
 
-def find_line(key, flat, pages, ptr, label=""):
-    for k in range(ptr, len(flat)):
-        p, i = flat[k]
-        ln = heading_line(pages[p][i][2], label)
+def find_line(key, texts, ptr, label=""):
+    for k in range(ptr, len(texts)):
+        ln = heading_line(texts[k], label)
         if key and (ln.startswith(key) or (len(ln) >= 4 and key.startswith(ln))):
             return k
     return None
@@ -171,11 +102,12 @@ def match_headings(headings, pages):
     """Match headings in order to the next line starting with their text.
     Returns (page, first_idx, last_idx) or None per heading."""
     flat = [(p, i) for p, lines in enumerate(pages) if lines for i in range(len(lines))]
+    texts = [pages[p][i][2] for p, i in flat]
     ptr = 0
     out = []
     for h in headings:
         label = h.get("label", "")
-        k = find_line(h["text"][:KEY_LEN], flat, pages, ptr, label)
+        k = find_line(h["text"][:KEY_LEN], texts, ptr, label)
         if k is None:
             out.append(None)
             continue
@@ -230,7 +162,7 @@ def break_target(content, headings, stranded):
 
 def analyse(odt, draft, args):
     content = odt_xml.read_content(odt)
-    headings = odt_xml.numbered_headings(odt, content)
+    headings = numbering.numbered_headings(odt, content)
     pages = pdf_pages(draft, args.footer_pattern)
     matches = match_headings(headings, pages)
     stranded = find_stranded(headings, matches, pages, args.line_height or line_pitch(pages))
@@ -246,8 +178,9 @@ def describe_move(npass, headings, target):
     return "paginate: pass %d: page break before '%s'%s" % (npass, headings[t]["text"], suffix)
 
 
-def refine(odt, draft, work, profile, args):
+def refine(ws, draft, args):
     """Insert breaks until no heading is stranded. Returns (draft, content, matches, moved)."""
+    odt = ws.odt
     moved = 0
     counter = odt_xml.break_counter(odt_xml.read_content(odt))
     while True:
@@ -261,17 +194,17 @@ def refine(odt, draft, work, profile, args):
         counter += 1
         eprint(describe_move(moved, headings, target))
         odt_xml.write_content(odt, odt_xml.add_break(content, headings[target[1]], counter))
-        draft = lo_convert(odt, "pdf", work, profile)
+        draft = lo_convert(odt, "pdf", ws.work, ws.profile)
 
 
-def finalise(odt, draft, content, matches, out_pdf, profile, work):
+def finalise(ws, draft, content, matches):
     page_of = {i: m[0] + 1 for i, m in enumerate(matches) if m}
     filled = odt_xml.fill_toc(content, page_of)
     if filled != content:
-        odt_xml.write_content(odt, filled)
-        draft = lo_convert(odt, "pdf", work, profile)
+        odt_xml.write_content(ws.odt, filled)
+        draft = lo_convert(ws.odt, "pdf", ws.work, ws.profile)
         eprint("paginate: contents page numbers updated")
-    shutil.copyfile(draft, out_pdf)
+    shutil.copyfile(draft, ws.output)
 
 
 def paginate(args):
@@ -281,18 +214,18 @@ def paginate(args):
     work = Path(tempfile.mkdtemp(prefix="doc-paginate-"))
     try:
         profile = work / "profile"
-        odt = to_odt(src, work, profile)
-        draft = lo_convert(odt, "pdf", work, profile)
-        headings = odt_xml.list_headings(odt_xml.read_content(odt))
+        ws = Workspace(to_odt(src, work, profile), work, profile, args.output)
+        draft = lo_convert(ws.odt, "pdf", work, profile)
+        headings = odt_xml.list_headings(odt_xml.read_content(ws.odt))
         if not any(h["level"] in (2, 3) for h in headings):
             shutil.copyfile(draft, args.output)
             eprint("paginate: no H2/H3 headings; document left unchanged")
         else:
-            draft, content, matches, moved = refine(odt, draft, work, profile, args)
-            finalise(odt, draft, content, matches, args.output, profile, work)
+            draft, content, matches, moved = refine(ws, draft, args)
+            finalise(ws, draft, content, matches)
             eprint("paginate: %d break(s) inserted" % moved)
         if args.odt_output:
-            shutil.copyfile(odt, args.odt_output)
+            shutil.copyfile(ws.odt, args.odt_output)
         return 0
     finally:
         shutil.rmtree(work, ignore_errors=True)

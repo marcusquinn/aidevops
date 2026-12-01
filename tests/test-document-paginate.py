@@ -66,7 +66,7 @@ class PaginateTests(unittest.TestCase):
 
                 args = argparse.Namespace(footer_pattern=pg.DEFAULT_FOOTER, line_height=15, max_passes=12)
                 with patch.object(pg, "pdf_pages", side_effect=geometry), patch.object(pg, "lo_convert", return_value=Path(tmp) / "doc.pdf"), contextlib.redirect_stderr(io.StringIO()):
-                    _, content, _, moved = pg.refine(path, Path(tmp) / "doc.pdf", Path(tmp), Path(tmp) / "profile", args)
+                    _, content, _, moved = pg.refine(pg.Workspace(path, Path(tmp), Path(tmp) / "profile", None), Path(tmp) / "doc.pdf", args)
                     self.assertEqual(moved, 2)
                     headings = odt.list_headings(content)
                     self.assertTrue(all(odt.has_break(content, h) for h in headings[1:]))
@@ -91,12 +91,12 @@ class PaginateTests(unittest.TestCase):
         pages = [[(10, 20, "Chapter"), (30, 40, "Body"), (600, 615, "Introduction")], [(10, 25, "Section continues")]]
         args = argparse.Namespace(footer_pattern=pg.DEFAULT_FOOTER, line_height=15)
         output = io.StringIO()
-        with patch.object(odt, "read_content", return_value=content), patch.object(odt, "numbered_headings", return_value=headings), patch.object(pg, "pdf_pages", return_value=pages), contextlib.redirect_stderr(output):
+        with patch.object(odt, "read_content", return_value=content), patch.object(pg.numbering, "numbered_headings", return_value=headings), patch.object(pg, "pdf_pages", return_value=pages), contextlib.redirect_stderr(output):
             self.assertIsNone(pg.analyse(None, None, args)[3])
         self.assertIn("heading 'introduction' is still stranded", output.getvalue())
 
     def test_timeout_and_argument_validation(self):
-        with patch.object(pg.subprocess, "run", side_effect=subprocess.TimeoutExpired("soffice", 300)) as run:
+        with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("soffice", 300)) as run:
             with self.assertRaisesRegex(SystemExit, "soffice timed out"):
                 pg.run_tool(["soffice", "--headless"])
             self.assertEqual(run.call_args.kwargs["timeout"], 300)
@@ -147,7 +147,7 @@ class PaginateTests(unittest.TestCase):
                     with contextlib.redirect_stderr(log):
                         self.assertEqual(pg.paginate(args), 0)
                     self.assertIn("1 break(s) inserted", log.getvalue())
-                    headings = odt.numbered_headings(work / "final.odt", odt.read_content(work / "final.odt"))
+                    headings = pg.numbering.numbered_headings(work / "final.odt", odt.read_content(work / "final.odt"))
                     pages = pg.pdf_pages(work / "final.pdf", pg.DEFAULT_FOOTER)
                     matches = pg.match_headings(headings, pages)
                     self.assertEqual(matches[0][0:2], (1, 0))
