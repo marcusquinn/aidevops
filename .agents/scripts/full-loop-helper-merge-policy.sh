@@ -11,19 +11,13 @@
 # Dependencies: full-loop-helper-merge.sh and its transport/message libraries;
 # shared-constants.sh for diagnostics and GitHub write wrappers.
 
-# Apply strict mode only when executed directly (not when sourced)
-[[ "${BASH_SOURCE[0]}" == "${0}" ]] && set -euo pipefail
-
 # Include guard
 [[ -n "${_FULL_LOOP_MERGE_POLICY_LIB_LOADED:-}" ]] && return 0
 _FULL_LOOP_MERGE_POLICY_LIB_LOADED=1
 
 # Defensive SCRIPT_DIR fallback
 if [[ -z "${SCRIPT_DIR:-}" ]]; then
-	_lib_path="${BASH_SOURCE[0]%/*}"
-	[[ "$_lib_path" == "${BASH_SOURCE[0]}" ]] && _lib_path="."
-	SCRIPT_DIR="$(cd "$_lib_path" && pwd)"
-	unset _lib_path
+	SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fi
 
 _merge_is_headless_session() {
