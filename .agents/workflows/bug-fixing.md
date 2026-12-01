@@ -52,7 +52,7 @@ Do not run a full-repository gate for generic completion evidence. Broaden only
 when the fix changes shared config, root tooling, the dependency graph,
 cross-package contracts, or release infrastructure.
 
-**Frontend bugs (CRITICAL):** HTTP 200 does NOT verify frontend fixes — server returns 200 even when React crashes client-side. Use browser screenshot via `dev-browser-helper.sh start`. See `tools/ui/frontend-debugging.md`.
+**Frontend bugs (CRITICAL):** HTTP 200 does NOT verify frontend fixes — server returns 200 even when React crashes client-side. Use the dev-browser v1 CLI with `page.shot({ maxEdge: 1568 })` for viewport evidence; its daemon starts automatically. See `tools/ui/frontend-debugging.md` for navigation and console verification.
 
 ## 4. Commit and Document
 

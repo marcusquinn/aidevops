@@ -96,7 +96,7 @@ const elements = await page.evaluate(() =>
 
 ## Historical Benchmarks (2026-01-24, macOS ARM64, headless, warm daemon — reproduce: `browser-benchmark.md`)
 
-These historical Stagehand v3 results predate v4 and are **not current routing guidance or a current v4 cost/latency comparison**. Overhead in that run: dev-browser +0.1-0.4s | agent-browser +0.5-1.5s (cold) | older Stagehand +1-5s (AI).
+These historical Stagehand v3 results predate v4 and are **not current routing guidance or a current v4 cost/latency comparison**. Dev-browser results and the historical feature matrix below describe **0.2, not v1** (version annotation added 2026-12-01). Overhead in that run: dev-browser +0.1-0.4s | agent-browser +0.5-1.5s (cold) | older Stagehand +1-5s (AI).
 
 | Test | Playwright | dev-browser | agent-browser | Crawl4AI | Stagehand v3 (historical) |
 |------|-----------|-------------|---------------|----------|-----------|
