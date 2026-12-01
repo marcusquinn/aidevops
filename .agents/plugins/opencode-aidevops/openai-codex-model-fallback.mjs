@@ -35,18 +35,25 @@ async function isModelRejection(response) {
 // auth and return the original response unchanged. Same-tier failover happens
 // at routing level (GH#36698), never by swapping in a hardcoded slug here.
 // SSE, transport, auth, quota and policy failures are neither recorded nor retried.
-export async function recordCodexModelRejection(response, input, init) {
+export async function recordCodexModelRejection(response, input, init, client) {
   const { headersFrom, isCodexBackendRequest, safeToken } = await import("./openai-codex-request.mjs");
   if (!isCodexBackendRequest(input) || !await isModelRejection(response)) return response;
   // Read and parse the original body only after a definite model rejection.
   const original = await codexFallbackBody(input, init);
   if (!original) return response;
-  const { authSignatureFromHeaders, markModelUnavailable } = await import("./model-unavailability.mjs");
-  markModelUnavailable(`openai/${original.model}`, authSignatureFromHeaders(headersFrom(input, init)));
+  const { authSignatureFromHeaders, markModelUnavailable, persistModelUnavailable } = await import("./model-unavailability.mjs");
+  const model = `openai/${original.model}`;
+  const signature = authSignatureFromHeaders(headersFrom(input, init));
+  markModelUnavailable(model, signature);
+  // GH#40922: persist so a restarted process does not route to the model again.
+  persistModelUnavailable(model, signature);
   // t18957: move an auto-routed compaction model off the rejected model.
   try {
     const { rerouteCompactionAfterRejection } = await import("./compaction-routing.mjs");
-    rerouteCompactionAfterRejection(`openai/${original.model}`);
+    const rerouted = rerouteCompactionAfterRejection(model);
+    // The running window keeps its copied model; a restart applies the new route.
+    const { noteCompactionModelRejected } = await import("./compaction-route-notice.mjs");
+    await noteCompactionModelRejected(client, model, () => rerouted > 0);
   } catch {
     // Best effort: a reroute failure must not break the rejected response path.
   }

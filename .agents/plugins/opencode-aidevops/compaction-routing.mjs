@@ -10,7 +10,7 @@ import { CLAUDE_MODEL_LIMITS } from "./model-limits.mjs";
 import { routingCandidates, routingModelIdentity } from "./model-routing.mjs";
 import { compactionReasoning } from "./model-routing-variant.mjs";
 import { isHeadlessWorkerSandbox, releaseUncredentialedWorkerPin } from "./compaction-worker-pin.mjs";
-import { isModelUnavailable, openAIAuthSignature } from "./model-unavailability.mjs";
+import { isModelUnavailablePersisted, openAIAuthSignature } from "./model-unavailability.mjs";
 import { readCurrentOpenAIAuth } from "./oauth-pool.mjs";
 import { optionsHaveCredentials } from "./provider-credentials.mjs";
 
@@ -155,7 +155,8 @@ function trackAutoRouted(config, state) {
 function currentAuthModelUnavailable(model) {
   const auth = readCurrentOpenAIAuth();
   if (auth?.type !== "oauth" || !auth.access) return false;
-  return isModelUnavailable(model, openAIAuthSignature(auth.access));
+  // GH#40922: also honour rejections persisted by an earlier process.
+  return isModelUnavailablePersisted(model, openAIAuthSignature(auth.access));
 }
 
 // Configs whose compaction model was chosen here (never explicit pins).
