@@ -1030,6 +1030,12 @@ has_dispatch_comment() {
 		"${ISSUE_META_JSON:-}" "$repo_slug" "$issue_number" "${DISPATCH_REPO_PATH:-}"; then
 		return 0
 	fi
+	# Not held: spend any pending one-launch exemption for this runner.
+	# Fail closed if storage cannot record it; the next evaluation may retry.
+	if ! terminal_blocker_untried_commit; then
+		printf 'has_dispatch_comment: untried-launch stamp persistence failed; holding dispatch\n' >&2
+		return 0
+	fi
 	# GH#38957: after a permission_required re-arm, the releasing login yields
 	# first claim to peers for a bounded grace period. Dispatch only: recovery
 	# also calls terminal_blocker_circuit_active and must not see it as a hold.

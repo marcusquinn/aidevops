@@ -177,6 +177,48 @@ $fragment" '[{author_association:"OWNER",author:"maintainer",body:$body,created_
 	return 0
 }
 
+# A probe=falsified fleet hold lets a runner with no observation on this
+# revision launch once; runners with an observation, or a spent stamp, stay held.
+test_untried_runner_fleet_exemption() {
+	local status=0
+	if ! (
+		local brief='{"title":"Check tools","body":"### Files Scope\n- tool.sh"}'
+		local revision="" fingerprint="" comments="" out=""
+		HOME="$TEST_ROOT/untried-home"
+		mkdir -p "$HOME"
+		revision=$(terminal_blocker_task_revision "$brief" owner/repo 42 "$TEST_ROOT" runner_capability_unmet)
+		fingerprint=$(_terminal_blocker_hash 'v2:runner_capability_unmet')
+		comments=$(jq -nc --arg r "$revision" --arg f "$fingerprint" '
+			["alpha","beta","gamma"] | to_entries | map({id:(.key+1),author:.value,author_association:"MEMBER",
+			created_at:("2026-10-27T10:00:0"+(.key|tostring)+"Z"),body:("CLAIM_RELEASED reason=blocked runner="+.value+" ts=now\n<!-- aidevops:terminal-blocker-observation revision="+$r+" blocker="+$f+" -->")})')
+		_terminal_blocker_fleet_ready() { return 0; }
+		_terminal_blocker_fleet_dashboard() { printf '99\n'; return 0; }
+		terminal_blocker_fetch_trusted_comments() { printf '[]\n'; return 0; }
+		gh() { return 1; }
+		# A login with an observation stays held.
+		out=$(TERMINAL_BLOCKER_SELF_LOGIN=alpha terminal_blocker_fleet_hold_active "$comments" "$brief" owner/repo 42 "$TEST_ROOT") || exit 1
+		[[ "$out" == *probe=falsified* ]] || exit 1
+		# Failing readiness keeps an untried login held and leaves no stamp.
+		_terminal_blocker_fleet_ready() { return 1; }
+		TERMINAL_BLOCKER_SELF_LOGIN='delta' terminal_blocker_fleet_hold_active "$comments" "$brief" owner/repo 42 "$TEST_ROOT" >/dev/null || exit 1
+		_terminal_blocker_fleet_ready() { return 0; }
+		# Evaluation alone never spends the exemption.
+		TERMINAL_BLOCKER_SELF_LOGIN='delta' terminal_blocker_fleet_hold_active "$comments" "$brief" owner/repo 42 "$TEST_ROOT" >/dev/null && exit 1
+		TERMINAL_BLOCKER_SELF_LOGIN='delta' terminal_blocker_fleet_hold_active "$comments" "$brief" owner/repo 42 "$TEST_ROOT" >/dev/null && exit 1
+		# Committing the launch spends it, per runner login.
+		terminal_blocker_untried_commit
+		# A second attempt, even after its own observation lands, stays held.
+		TERMINAL_BLOCKER_SELF_LOGIN='delta' terminal_blocker_fleet_hold_active "$comments" "$brief" owner/repo 42 "$TEST_ROOT" >/dev/null || exit 1
+		comments=$(jq -c --arg r "$revision" --arg f "$fingerprint" '. + [{id:9,author:"delta",author_association:"MEMBER",created_at:"2026-10-27T11:00:00Z",body:("CLAIM_RELEASED reason=blocked runner=delta ts=now\n<!-- aidevops:terminal-blocker-observation revision="+$r+" blocker="+$f+" -->")}]' <<<"$comments")
+		TERMINAL_BLOCKER_SELF_LOGIN='delta' terminal_blocker_fleet_hold_active "$comments" "$brief" owner/repo 42 "$TEST_ROOT" >/dev/null || exit 1
+		# An unidentified runner never qualifies.
+		TERMINAL_BLOCKER_SELF_LOGIN='' terminal_blocker_fleet_hold_active "$comments" "$brief" owner/repo 42 "$TEST_ROOT" >/dev/null || exit 1
+		exit 0
+	); then status=1; fi
+	print_result "probe=falsified hold lets an untried runner launch once and keeps observed runners held" "$status"
+	return 0
+}
+
 # GH#35090 replay: a later lease/label write bumps updatedAt, and App-routed
 # private-org reads report the runner's own comments as CONTRIBUTOR/NONE. The
 # live gate must re-import its own observation; another login's comment cools
