@@ -744,18 +744,21 @@ _approval_verify_issue_state() {
 		_print_error "Approval state verification failed: auto-dispatch is missing on #$target_number"
 		return 1
 	fi
-	# Pulse may claim the issue as soon as auto-dispatch becomes visible. Accept
-	# only the initial available state or its two forward worker states here;
+	# Pulse may claim the issue as soon as auto-dispatch becomes visible, and a
+	# maintainer's "approved, full-loop now" interactive start claims it within
+	# seconds (GH#40878). Accept only the initial available state, its two
+	# forward worker states, or the interactive status:claimed state here;
 	# continuity verification still authenticates every timeline mutation.
 	if ! printf '%s' "$issue_json" | jq -e \
 		--arg available "$_APPROVAL_AVAILABLE_LABEL" \
 		--arg queued "$_APPROVAL_QUEUED_LABEL" \
+		--arg claimed "status:claimed" \
 		--arg in_progress "$_APPROVAL_IN_PROGRESS_LABEL" '
 			[(.labels // [])[].name] as $labels |
-			[$available, $queued, "status:claimed", $in_progress, "status:in-review", "status:done", "status:blocked"] as $core |
+			[$available, $queued, $claimed, $in_progress, "status:in-review", "status:done", "status:blocked"] as $core |
 			[$labels[] | select(. as $label | $core | index($label) != null)] as $current |
 			($current | length) == 1 and
-			([$available, $queued, $in_progress] | index($current[0]) != null)
+			([$available, $queued, $claimed, $in_progress] | index($current[0]) != null)
 		' >/dev/null 2>&1; then
 		_print_error "Approval state verification failed: no dispatchable or active status is present on #$target_number"
 		return 1
