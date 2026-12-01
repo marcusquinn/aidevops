@@ -67,7 +67,8 @@ function needsReroute(state, current, affected) {
 
 function rerouteMatching(affected) {
   const changes = [];
-  for (const [config, state] of [...autoRouted]) {
+  // Snapshot: re-routing re-inserts entries, which a live Map iterator would revisit.
+  for (const [config, state] of Array.from(autoRouted.entries())) {
     const current = config.agent?.compaction?.model;
     if (!needsReroute(state, current, affected)) continue;
     const routable = current === state.model && affected(current);
