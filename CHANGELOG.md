@@ -10,6 +10,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.312] - 2026-12-01
+
+### Changed
+
+- Maintenance: bump actions group with 3 updates (Supersedes #40929) (#40934)
+- Maintenance: bump @types/bun from 1.4.4 to 1.4.5 (#40935)
+
+### Fixed
+
+- protect recovery publication from aggregate starvation and HUP (#40941)
+- rotate off a usage-exhausted OpenAI pool (t19460) (#40923)
+
 ## [3.39.311] - 2026-12-01
 
 ### Changed
