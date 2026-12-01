@@ -277,6 +277,45 @@ _stale_recovery_progress_since() {
 	return 0
 }
 
+#######################################
+# Merged-PR progress check for the stale-recovery counter (GH#40759, GH#40882).
+# Args: $1 = issue number, $2 = repo slug, $3 = lookup lower bound,
+#   $4 = slurped comments pages JSON
+# Sets: _STALE_RECOVERY_MERGED_PR, _STALE_RECOVERY_LOOKUP_MARKER
+# Returns: 1 when evidence is incomplete (caller must preserve the assignment)
+#######################################
+_stale_recovery_check_merged_progress() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local since_ts="$3"
+	local comments_pages="$4"
+	local _merged_lookup="" _fallback=""
+	if [[ -z "$since_ts" ]]; then
+		printf 'STALE_RECOVERY_UNCERTAIN: issue #%s in %s — no tick or claim timestamp for merged PR lookup; preserving assignment\n' \
+			"$issue_number" "$repo_slug"
+		return 1
+	fi
+	if ! _merged_lookup=$(_stale_recovery_find_merged_pr_since "$issue_number" "$repo_slug" "$since_ts" stats); then
+		printf 'STALE_RECOVERY_UNCERTAIN: issue #%s in %s — merged PR lookup incomplete; preserving assignment\n' \
+			"$issue_number" "$repo_slug"
+		return 1
+	fi
+	_stale_recovery_parse_merged_lookup "$_merged_lookup"
+	_STALE_RECOVERY_MERGED_PR="$_STALE_RECOVERY_LOOKUP_PR"
+	[[ "$_STALE_RECOVERY_MERGED_PR" =~ ^[0-9]+$ ]] || _STALE_RECOVERY_MERGED_PR=""
+	# GH#40759: an empty search is not proof of no progress; cross-check.
+	if [[ -z "$_STALE_RECOVERY_MERGED_PR" ]]; then
+		if ! _fallback=$(_stale_recovery_progress_fallback "$issue_number" "$repo_slug" "$since_ts" "$comments_pages"); then
+			printf 'STALE_RECOVERY_UNCERTAIN: issue #%s in %s — merged PR search empty and timeline cross-check failed; preserving assignment\n' \
+				"$issue_number" "$repo_slug"
+			return 1
+		fi
+		[[ -z "$_fallback" ]] || _STALE_RECOVERY_MERGED_PR="${_fallback#* }"
+	fi
+	_STALE_RECOVERY_LOOKUP_MARKER=$(_stale_recovery_lookup_marker "$since_ts" "${_fallback:-none}")
+	return 0
+}
+
 _STALE_RECOVERY_LOOKUP_UNKNOWN="unknown"
 
 # A PR body line that references the issue: For/Ref/Resolves #N or slug#N.
@@ -1218,36 +1257,10 @@ _recover_stale_assignment() {
 	fi
 	_STALE_RECOVERY_MERGED_PR=""
 	_STALE_RECOVERY_LOOKUP_MARKER=""
+	# GH#40882: lower bound = earlier of last tick and latest claim, never now.
+	_last_tick_ts=$(_stale_recovery_progress_since "$(_stale_recovery_latest_tick_ts_from_pages "$_comments_pages")" "$_latest_dispatch_ts")
 	if [[ "$_prior_ticks" -gt 0 ]]; then
-		local _merged_lookup="" _fallback=""
-		_last_tick_ts=$(_stale_recovery_latest_tick_ts_from_pages "$_comments_pages")
-		# GH#40882: the lower bound is the earlier of the last tick and the
-		# latest claim, so a PR merged inside the claim window stays visible.
-		# Never default to "now"; an unknown bound preserves the assignment.
-		_last_tick_ts=$(_stale_recovery_progress_since "$_last_tick_ts" "$_latest_dispatch_ts")
-		if [[ -z "$_last_tick_ts" ]]; then
-			printf 'STALE_RECOVERY_UNCERTAIN: issue #%s in %s — no tick or claim timestamp for merged PR lookup; preserving assignment\n' \
-				"$issue_number" "$repo_slug"
-			return 1
-		fi
-		if ! _merged_lookup=$(_stale_recovery_find_merged_pr_since "$issue_number" "$repo_slug" "$_last_tick_ts" stats); then
-			printf 'STALE_RECOVERY_UNCERTAIN: issue #%s in %s — merged PR lookup incomplete; preserving assignment\n' \
-				"$issue_number" "$repo_slug"
-			return 1
-		fi
-		_stale_recovery_parse_merged_lookup "$_merged_lookup"
-		_STALE_RECOVERY_MERGED_PR="$_STALE_RECOVERY_LOOKUP_PR"
-		[[ "$_STALE_RECOVERY_MERGED_PR" =~ ^[0-9]+$ ]] || _STALE_RECOVERY_MERGED_PR=""
-		# GH#40759: an empty search is not proof of no progress; cross-check.
-		if [[ -z "$_STALE_RECOVERY_MERGED_PR" ]]; then
-			if ! _fallback=$(_stale_recovery_progress_fallback "$issue_number" "$repo_slug" "$_last_tick_ts" "$_comments_pages"); then
-				printf 'STALE_RECOVERY_UNCERTAIN: issue #%s in %s — merged PR search empty and timeline cross-check failed; preserving assignment\n' \
-					"$issue_number" "$repo_slug"
-				return 1
-			fi
-			[[ -z "$_fallback" ]] || _STALE_RECOVERY_MERGED_PR="${_fallback#* }"
-		fi
-		_STALE_RECOVERY_LOOKUP_MARKER=$(_stale_recovery_lookup_marker "$_last_tick_ts" "${_fallback:-none}")
+		_stale_recovery_check_merged_progress "$issue_number" "$repo_slug" "$_last_tick_ts" "$_comments_pages" || return 1
 		# Merged partial PR since the previous tick = progress: restart the count.
 		[[ -z "$_STALE_RECOVERY_MERGED_PR" ]] || _prior_ticks=0
 	fi
@@ -1261,9 +1274,6 @@ _recover_stale_assignment() {
 	fi
 	if [[ "$_next_tick" -ge "$_threshold" ]]; then
 		# GH#40882: never use "now" as the final lookup bound.
-		if [[ -z "$_last_tick_ts" ]]; then
-			_last_tick_ts=$(_stale_recovery_progress_since "$(_stale_recovery_latest_tick_ts_from_pages "$_comments_pages")" "$_latest_dispatch_ts")
-		fi
 		if [[ -z "$_last_tick_ts" ]]; then
 			printf 'STALE_RECOVERY_UNCERTAIN: issue #%s in %s — no tick or claim timestamp for final merged PR lookup; preserving assignment\n' \
 				"$issue_number" "$repo_slug"
