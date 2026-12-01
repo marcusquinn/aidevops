@@ -148,20 +148,28 @@ def command_payloads(source, follow_file_links=False):
         return {}
     if command_source.is_symlink() or not command_source.is_dir():
         raise RuntimeError("pinned OpenCode command root must be a non-symlink directory")
-    payloads = {}
-    for command_path in sorted(command_source.rglob("*")):
-        metadata = command_path.lstat()
-        if stat.S_ISDIR(metadata.st_mode):
-            continue
-        if stat.S_ISLNK(metadata.st_mode) and follow_file_links:
-            if not _source_command_link_is_snapshot(command_path):
-                continue
-        elif stat.S_ISLNK(metadata.st_mode) or not stat.S_ISREG(metadata.st_mode):
-            raise RuntimeError("pinned OpenCode command files must be regular non-symlink files")
-        try:
-            payloads[command_path.relative_to(command_source)] = command_path.read_text(
-                encoding="utf-8"
-            )
-        except UnicodeDecodeError as error:
-            raise RuntimeError("pinned OpenCode command files must be UTF-8 text") from error
-    return payloads
+    return {
+        command_path.relative_to(command_source): _read_command_text(command_path)
+        for command_path in sorted(command_source.rglob("*"))
+        if _command_entry_included(command_path, follow_file_links)
+    }
+
+
+def _command_entry_included(command_path, follow_file_links):
+    """Return whether one command tree entry is read; refuse unsupported entries."""
+    mode = command_path.lstat().st_mode
+    if stat.S_ISDIR(mode):
+        return False
+    if stat.S_ISREG(mode):
+        return True
+    if not (follow_file_links and stat.S_ISLNK(mode)):
+        raise RuntimeError("pinned OpenCode command files must be regular non-symlink files")
+    return _source_command_link_is_snapshot(command_path)
+
+
+def _read_command_text(command_path):
+    """Read one command file as UTF-8 text."""
+    try:
+        return command_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as error:
+        raise RuntimeError("pinned OpenCode command files must be UTF-8 text") from error
