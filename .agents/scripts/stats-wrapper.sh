@@ -242,6 +242,10 @@ _stats_wrapper_run_work() {
 
 _stats_wrapper_run_with_timeout() {
 	local start_epoch="" now="" elapsed="" child_pid="" gh_deadline_epoch=""
+	# Scheduler/session hangups are not cancellation. Ignore before forking so
+	# the work shell AND external commands inherit immunity (a caught HUP trap
+	# would be reset in children). TERM/KILL and the hard ceiling are unchanged.
+	trap '' HUP
 	start_epoch=$(date +%s)
 	# Leave enough time for the outer process-tree cleanup while ensuring every
 	# nested gh wrapper—including shell-function writes—shares this invocation's

@@ -656,6 +656,31 @@ _health_recovery_slug() {
 	return 0
 }
 
+# Publish recovery before optional aggregate caches. At 36h (or no successful
+# refresh yet), give it the first full budget, not the framework's remainder.
+# Attempts are already persisted before work, so interruption resumes rotation
+# without falsely advancing the successful-refresh marker.
+_health_publication_first_entries() {
+	local entries="$1" runner="$2" first recovery="" epoch attempted times
+	first="${entries%%$'\n'*}"
+	if [[ -n "${_HEALTH_RECOVERY_SLUG:-}" ]]; then
+		while IFS='|' read -r slug path; do
+			[[ "$slug" == "$_HEALTH_RECOVERY_SLUG" ]] && recovery="$slug|$path"
+		done <<<"$entries"
+	fi
+	if [[ -n "$recovery" ]]; then
+		times=$(_health_repo_times "$_HEALTH_RECOVERY_SLUG" "$runner")
+		read -r epoch attempted <<<"$times"
+		if [[ "$epoch" -eq 0 || "$(($(date +%s) - epoch))" -ge 129600 ]]; then
+			printf '%s\n%s\n' "$recovery" "$first"
+			return 0
+		fi
+	fi
+	printf '%s\n' "$first"
+	[[ -z "$recovery" ]] || printf '%s\n' "$recovery"
+	return 0
+}
+
 _refresh_health_repo_bounded() {
 	local slug="$1" cache repo_timeout result=0 stage="unknown" started
 	cache=$(_health_schedule_cache_file "$slug" "$_HEALTH_SCHEDULE_RUNNER")
@@ -909,15 +934,22 @@ _update_health_issues_with_session_cache() {
 
 	local refresh_start_epoch
 	refresh_start_epoch=$(date +%s)
-	local priority_slug="" priority_updated=0 updated=0 deferred=0 failed=0 update_ec=0
-	priority_slug=$(_refresh_priority_health_issue "$repo_entries") || update_ec=$?
-	if [[ "$update_ec" -eq 0 ]]; then
-		[[ -n "$priority_slug" ]] && priority_updated=1
-	elif [[ "$update_ec" -eq 75 || "$update_ec" -eq 124 ]]; then
-		deferred=$((deferred + 1))
-	else
-		failed=$((failed + 1))
-	fi
+	local priority_slug="${repo_entries%%|*}" updated=0 deferred=0 failed=0 update_ec=0
+	local first_entries slug path
+	first_entries=$(_health_publication_first_entries "$repo_entries" "$routine_runner_user")
+	while IFS='|' read -r slug path; do
+		update_ec=0
+		if [[ "$slug" == "$priority_slug" ]]; then
+			_refresh_priority_health_issue "$repo_entries" >/dev/null || update_ec=$?
+		else
+			_refresh_health_repo_bounded "$slug" "$path" "" "" "" || update_ec=$?
+		fi
+		case "$update_ec" in
+		0) updated=$((updated + 1)) ;;
+		75 | 124) deferred=$((deferred + 1)) ;;
+		*) failed=$((failed + 1)) ;;
+		esac
+	done <<<"$first_entries"
 	if ! _health_dashboard_optional_work_has_budget "$refresh_start_epoch"; then
 		echo "[stats] Health dashboard optional cross-repo work skipped after priority refresh exhausted its time budget" >>"$LOGFILE"
 		if [[ "$failed" -gt 0 ]]; then
@@ -948,7 +980,7 @@ _update_health_issues_with_session_cache() {
 
 	while IFS='|' read -r slug path; do
 		[[ -z "$slug" ]] && continue
-		[[ "$slug" == "${priority_slug:-}" ]] && continue
+		[[ "$slug" == "$priority_slug" || "$slug" == "${_HEALTH_RECOVERY_SLUG:-}" ]] && continue
 		if ! _health_dashboard_optional_work_has_budget "$refresh_start_epoch"; then
 			echo "[stats] Health dashboard repository pass deferred: reserved quality/cleanup budget" >>"$LOGFILE"
 			break
@@ -968,7 +1000,6 @@ _update_health_issues_with_session_cache() {
 		updated=$((updated + 1))
 	done <<<"$repo_entries"
 
-	[[ "$priority_updated" -eq 1 ]] && updated=$((updated + 1))
 	if [[ "$updated" -gt 0 ]]; then
 		echo "[stats] Health issues: updated $updated repo(s)" >>"$LOGFILE"
 	fi
