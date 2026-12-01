@@ -10,6 +10,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.311] - 2026-12-01
+
+### Changed
+
+- Tests: cover post-login nvm activation and cron transport (#40918)
+
+### Fixed
+
+- recover from stale origin/HEAD naming a deleted branch (GH#40916) (#40924)
+- exclude draft-PR failures from the systemic count (#40920)
+- t19458 port dev-browser integration to upstream v1 (#40913) (#40915)
+- let untried runner launch once through probe=falsified fleet hold (#40910)
+- declare suite-timeout budget for test-full-loop-merge.sh (#40905)
+
 ## [3.39.310] - 2026-12-01
 
 ### Changed
