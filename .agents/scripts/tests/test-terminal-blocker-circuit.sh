@@ -1947,6 +1947,7 @@ main() {
 	test_terminal_evidence_retention
 	test_affected_host_reproduction_alias
 	test_runner_capability_class
+	test_untried_runner_fleet_exemption
 	test_push_policy_timeout_checkpoint
 	test_normalized_blocker_fingerprint
 	test_worker_contract_reason_protocol

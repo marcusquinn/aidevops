@@ -162,6 +162,10 @@ Maintainers answer owner decisions in one place: `/decisions`
 newest question and kind (kinds: helper header). Question-less holds are AI-side gaps.
 Answers it posts carry `<!-- aidevops:maintainer-decision -->`.
 
+A `probe=falsified` fleet hold lets a runner that authored no observation on the
+current task revision make one launch (runner-local stamp); runners with an
+observation stay held.
+
 Blocked-exit labels (GH#34775, GH#34846): the runtime releases a known-class
 `BLOCKED` exit as `status:blocked`, and the release comment's `Projected
 state:` names that label. Runner-local classes (`runner_capability_unmet`

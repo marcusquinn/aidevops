@@ -1552,6 +1552,25 @@ _terminal_blocker_fleet_existing() {
 	return 0
 }
 
+# Returns 0 (and consumes a runner-local stamp) when this runner authored no
+# observation for the revision and has not already used its one launch. An
+# unidentifiable runner never qualifies. Dispatch-only; grants nothing.
+_terminal_blocker_untried_launch() {
+	local observations="$1" repo="$2" issue="$3" revision="$4"
+	local self_login="" stamp="" dir=""
+	self_login=$(_terminal_blocker_self_login)
+	[[ -n "$self_login" ]] || return 1
+	[[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && "$issue" =~ ^[1-9][0-9]*$ ]] || return 1
+	[[ "$revision" =~ ^[A-Za-z0-9]+$ ]] || return 1
+	jq -e --arg self "$self_login" 'any(.[]; .runner == $self) | not' <<<"$observations" >/dev/null 2>&1 || return 1
+	dir="${HOME}/.aidevops/logs/terminal-blocker-untried"
+	stamp="${dir}/${repo%%/*}--${repo##*/}--${issue}--${revision}"
+	[[ ! -e "$stamp" && ! -L "$stamp" ]] || return 1
+	mkdir -p "$dir" 2>/dev/null || return 1
+	printf '%s\n' "$(date +%s)" >"$stamp" 2>/dev/null || return 1
+	return 0
+}
+
 terminal_blocker_fleet_hold_active() {
 	local comments="$1" brief="$2" repo="$3" issue="$4" path="$5"
 	local fingerprint=""
@@ -1578,6 +1597,10 @@ terminal_blocker_fleet_hold_active() {
 	if [[ "$(jq -r '.post // 0' <<<"$falsified")" -gt 0 ]]; then
 		retry=$(_terminal_blocker_latest_retry_comment "$original") || retry=""
 		_terminal_blocker_retry_after "$retry" "$(jq -c '.latest' <<<"$falsified")" && return 1
+		# A per-address capability failure is runner-local: let a runner with no
+		# observation on this revision make one launch. Its own failure then
+		# holds it like every other runner.
+		_terminal_blocker_untried_launch "$observations" "$repo" "$issue" "$revision" && return 1
 		printf 'TERMINAL_BLOCKER_FLEET_HOLD task_revision=%s probe=falsified wake=brief_or_retry\n' "$revision"
 		return 0
 	fi
