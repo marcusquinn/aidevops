@@ -765,12 +765,30 @@ output=$(PATH="${fake_bin}:$PATH" HOME="${home_dir}" AIDEVOPS_WORK_DIR="${remote
     "${HELPER}" remote-interactive --overlay "${remote_interactive_overlay}" \
     --dir "${launch_dir}" --session-id test-host-build-plus --dry-run 2>&1)
 if [[ "${output}" == *"AIDEVOPS_REMOTE_INTERFACE=1"* ]] \
+    && [[ "${output}" == *"AIDEVOPS_REMOTE_REPLY_CHANNEL=envelope"* ]] \
     && [[ "${output}" == *"validated-overlay:sha256:"* ]] \
     && [[ "${output}" != *"${remote_interactive_overlay}"* ]] \
     && directory_is_empty "${remote_dry_run_work_dir}"; then
     _pass "remote interactive dry-run is redacted and non-mutating"
 else
     _fail "remote interactive dry-run output unexpected: ${output}"
+fi
+
+# GH#40868: the Buzz 0.7+ plugin path selects buzz-tools guidance.
+output=$(PATH="${fake_bin}:$PATH" HOME="${home_dir}" AIDEVOPS_WORK_DIR="${remote_dry_run_work_dir}" \
+    "${HELPER}" remote-interactive --overlay "${remote_interactive_overlay}" \
+    --dir "${launch_dir}" --session-id test-host-build-plus --reply-channel buzz-tools --dry-run 2>&1)
+invalid_channel_status=0
+invalid_output=$(PATH="${fake_bin}:$PATH" HOME="${home_dir}" AIDEVOPS_WORK_DIR="${remote_dry_run_work_dir}" \
+    "${HELPER}" remote-interactive --overlay "${remote_interactive_overlay}" \
+    --dir "${launch_dir}" --session-id test-host-build-plus --reply-channel relay --dry-run 2>&1) \
+    || invalid_channel_status=$?
+if [[ "${output}" == *"AIDEVOPS_REMOTE_REPLY_CHANNEL=buzz-tools"* ]] \
+    && [[ "${invalid_channel_status}" != "0" ]] \
+    && [[ "${invalid_output}" == *"--reply-channel must be envelope or buzz-tools"* ]]; then
+    _pass "remote interactive launcher passes only a supported reply channel"
+else
+    _fail "remote interactive reply channel handling unexpected: ${output} / ${invalid_output}"
 fi
 
 if output=$(PATH="${fake_bin}:$PATH" HOME="${home_dir}" AIDEVOPS_WORK_DIR="${remote_work_dir}" \

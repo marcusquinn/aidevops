@@ -23,6 +23,8 @@ const FORBIDDEN_ENVIRONMENT = [
   "OPENCODE_MODEL",
   "OPENCODE_PURE",
 ];
+export const REPLY_CHANNEL_ENV = "AIDEVOPS_REMOTE_REPLY_CHANNEL";
+const REPLY_CHANNELS = new Set(["envelope", "buzz-tools"]);
 
 function requireDirectory(directoryPath, label) {
   if (!isAbsolute(directoryPath || "")) {
@@ -119,5 +121,18 @@ export function validateRemoteInteractiveRuntimeBoundary(
   requireDirectory(env?.XDG_DATA_HOME, "remote interactive XDG data root");
   validateRuntimeAnchor(env, agentsDir);
   validatePinnedPlugin(agentsDir, pluginEntryPath);
-  return {projectRoot: repositoryRoot};
+  return {projectRoot: repositoryRoot, replyChannel: remoteReplyChannel(env)};
+}
+
+/** How the session's replies reach Buzz (GH#40868). `envelope`: the Buzz 0.5
+ * ACP proxy publishes one `<buzz-reply>` at turn end. `buzz-tools`: the Buzz
+ * 0.7+ plugin gives the session Buzz's own tools (send, react, ...). The
+ * launcher sets it from its own argument and refuses an inherited value; it
+ * only selects instructions and grants nothing. */
+function remoteReplyChannel(env) {
+  const value = env?.[REPLY_CHANNEL_ENV] || "envelope";
+  if (!REPLY_CHANNELS.has(value)) {
+    throw new ConversationOverlayError("invalid_environment", "remote interactive reply channel is unsupported");
+  }
+  return value;
 }

@@ -921,7 +921,8 @@ cmd_acp() {
 		"$launcher" remote-interactive \
 		--overlay "${runtime_dir}/overlay.json" \
 		--dir "$worktree_root" \
-		--session-id "${host_slug}-${agent_slug}-plugin" || rc=$?
+		--session-id "${host_slug}-${agent_slug}-plugin" \
+		--reply-channel buzz-tools || rc=$?
 	return "$rc"
 }
 
