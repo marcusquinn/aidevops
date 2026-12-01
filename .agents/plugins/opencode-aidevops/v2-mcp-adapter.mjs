@@ -41,7 +41,8 @@ export function toV2McpConfig(config) {
   };
 }
 
-function statusMap(servers) {
+function statusMap(response) {
+  const servers = response?.data ?? response;
   if (!Array.isArray(servers)) return servers || {};
   return Object.fromEntries(servers.map((server) => [server.name, server.status]));
 }
@@ -59,6 +60,9 @@ export function createV2McpRuntime(ctx, workspaceDir, options = {}) {
   const registryNames = new Set(registry.map(({ name }) => name));
   const registryPatterns = new Set(registry.map(({ toolPattern }) => toolPattern));
   const overlaps = (a, b) => a && b && (a.startsWith(b.slice(0, -1)) || b.startsWith(a.slice(0, -1)));
+  let userSignature = "";
+  let refresh = Promise.resolve();
+  let disposed = false;
 
   async function addTransform(callback) {
     const registration = await ctx.mcp.transform(callback);
@@ -69,14 +73,20 @@ export function createV2McpRuntime(ctx, workspaceDir, options = {}) {
   async function initialize() {
     const config = { mcp: definitions, tools: toolPolicy };
     registerMcpServers(config, { runtime });
+    const managedToolPolicy = { ...toolPolicy };
     await addTransform((editor) => {
       const resolved = {};
       const previous = new Map(userMcps);
-      for (const mcp of userMcps.values()) delete toolPolicy[mcp.toolPattern];
+      for (const pattern of Object.keys(toolPolicy)) delete toolPolicy[pattern];
+      Object.assign(toolPolicy, managedToolPolicy);
       userMcps.clear();
       // MCPEditor.list() returns [name, config] tuples, not runtime Server rows.
       for (const [name, server] of editor.list()) {
-        if (registryNames.has(name)) continue;
+        if (registryNames.has(name)) {
+          editor.update(name, (draft) => { draft.disabled = true; });
+          resolved[name] = server;
+          continue;
+        }
         const toolPattern = `${name.replace(/[^a-zA-Z0-9_-]/g, "_")}_*`;
         const agentName = name.endsWith("mcp") ? name : `${name}-mcp`;
         const prior = previous.get(name);
@@ -115,6 +125,16 @@ export function createV2McpRuntime(ctx, workspaceDir, options = {}) {
         }
       }
       captureLocalOnlyMcpConfig(resolved, options.repositoryDir);
+      const signature = JSON.stringify([...userMcps.values()]
+        .map(({ name, namespaceConflict }) => [name, namespaceConflict]).sort());
+      if (signature !== userSignature) {
+        userSignature = signature;
+        // Transform callbacks are synchronous. Refresh agent identities after
+        // this draft commits, only when membership or namespace safety changed.
+        refresh = refresh.then(() => !disposed && options.onUserMcpsChanged?.()).catch(() => {
+          console.warn("[aidevops] MCP activation-agent refresh failed; unavailable servers remain disabled");
+        });
+      }
     });
   }
 
@@ -124,6 +144,7 @@ export function createV2McpRuntime(ctx, workspaceDir, options = {}) {
     }
     disabledOverrides.set(name, disabled);
     await ctx.mcp.reload();
+    await refresh;
     return {};
   }
 
@@ -131,11 +152,14 @@ export function createV2McpRuntime(ctx, workspaceDir, options = {}) {
     connect: ({ path }) => setDisabled(path.name, false),
     disconnect: ({ path }) => setDisabled(path.name, true),
     async status() {
+      await refresh;
       return { data: statusMap(await ctx.mcp.list()) };
     },
   };
 
   async function dispose() {
+    disposed = true;
+    await refresh;
     for (const registration of registrations.reverse()) {
       await registration.dispose().catch(() => {});
     }

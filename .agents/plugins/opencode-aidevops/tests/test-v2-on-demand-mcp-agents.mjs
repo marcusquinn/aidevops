@@ -104,6 +104,7 @@ test("V2 configured MCPs start disabled, activate only as their agent and track 
   let transformed;
   let transform;
   let reloads = 0;
+  let host;
   const apply = () => {
     transformed = new Map(structuredClone([...configured]));
     transform({
@@ -115,15 +116,17 @@ test("V2 configured MCPs start disabled, activate only as their agent and track 
   const runtime = createV2McpRuntime({ mcp: {
     async transform(callback) { transform = callback; apply(); return { async dispose() {} }; },
     async reload() { reloads++; apply(); },
-    async list() { return [...transformed].map(([name, value]) => ({ name, status: { status: value.disabled ? "disabled" : "connected" } })); },
-  } }, process.cwd());
+    async list() { return { data: [...transformed].map(([name, value]) => ({ name, status: { status: value.disabled ? "disabled" : "connected" } })) }; },
+  } }, process.cwd(), { onUserMcpsChanged() {
+    host = editor([{ id: "general", permissions: [] }, { id: "build", permissions: [] }]);
+    registerV2OnDemandMcpAgents(host, { agentsDir: AGENTS_DIR, toolPolicy: runtime.toolPolicy(), userMcps: runtime.userMcps });
+  } });
   await runtime.initialize();
+  await runtime.client.status();
   // Use the existing activation factory's schema seam, without host packages.
   const schema = { describe() { return this; } };
   const tool = Object.assign((definition) => definition, { schema: { enum: () => schema, string: () => schema } });
   const activation = createV2McpActivationTool(tool, runtime, process.cwd());
-  const host = editor([{ id: "general", permissions: [] }, { id: "build", permissions: [] }]);
-  registerV2OnDemandMcpAgents(host, { agentsDir: AGENTS_DIR, toolPolicy: runtime.toolPolicy(), userMcps: runtime.userMcps });
   assert.equal(transformed.get("custom.server").disabled, true);
   assert.ok(host.get("another-mcp"));
   assert.equal(effect(host.get("build"), "custom_server_query"), "deny");
@@ -140,11 +143,15 @@ test("V2 configured MCPs start disabled, activate only as their agent and track 
   assert.match(await activation.execute({ action: "connect", name: "unknown" }, { agent: "unknown-mcp" }), /Error:/);
   configured.delete("custom.server");
   apply();
+  await runtime.client.status();
   assert.equal(runtime.userMcps.has("custom.server"), false);
   assert.match(await activation.execute(args, { agent: "custom.server-mcp" }), /Error:/);
   configured.set("custom.server", { type: "remote", url: "https://example.invalid/mcp" });
   apply();
+  await runtime.client.status();
   assert.equal(transformed.get("custom.server").disabled, true);
+  assert.ok(host.get("custom.server-mcp"));
+  assert.match(await activation.execute(args, { agent: "custom.server-mcp" }), /^Connected/);
   await runtime.dispose();
 });
 

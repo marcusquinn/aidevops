@@ -362,7 +362,10 @@ export async function setupAidevopsV2(ctx) {
     pluginEntryPath: PLUGIN_ENTRY_PATH,
     repositoryDir: directory,
   });
-  const mcpRuntime = createV2McpRuntime(ctx, WORKSPACE_DIR, { repositoryDir: directory });
+  const mcpRuntime = createV2McpRuntime(ctx, WORKSPACE_DIR, {
+    repositoryDir: directory,
+    onUserMcpsChanged: () => ctx.agent.reload?.(),
+  });
   let boundedOperationManager;
   let stopEvents;
   let dbActivityHeartbeat;
@@ -370,9 +373,7 @@ export async function setupAidevopsV2(ctx) {
   let providerAuth;
   try {
     await mcpRuntime.initialize();
-    // Resolve the MCP transform before agent generation, even on hosts that
-    // register transforms lazily. Every configured server is disabled first.
-    await ctx.mcp.list();
+    await mcpRuntime.client.status();
     const client = createCompatibilityClient(ctx, mcpRuntime.client);
     boundedOperationManager = new BoundedInteractiveOperationManager({
       projectRoot: directory,
