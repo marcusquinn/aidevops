@@ -336,10 +336,11 @@ setup_localwp_mcp() {
 }
 
 _setup_browser_tools_dev_browser() {
+	local tool="dev-browser"
 	# An installed release binary needs neither Node nor npm at runtime.
 	if ! command -v dev-browser &>/dev/null && ! command -v npm &>/dev/null; then
-		print_skip "dev-browser (install Node.js with npm, then rerun setup)"
-		setup_track_deferred "dev-browser" "Install Node.js with npm, then run dev-browser-helper.sh setup"
+		print_skip "$tool" "npm is unavailable" "Install Node.js with npm, then rerun setup"
+		setup_track_deferred "$tool" "Install Node.js with npm, then run dev-browser-helper.sh setup"
 		return 0
 	fi
 
@@ -353,7 +354,7 @@ _setup_browser_tools_dev_browser() {
 	else
 		print_warning "dev-browser setup failed:"
 		printf '%s\n' "$dev_browser_output"
-		setup_track_deferred "dev-browser" "Run dev-browser-helper.sh setup; check npm global PATH and npm rebuild -g dev-browser"
+		setup_track_deferred "$tool" "Run dev-browser-helper.sh setup; check npm global PATH and npm rebuild -g dev-browser"
 	fi
 	return 0
 }

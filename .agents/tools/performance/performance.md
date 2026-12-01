@@ -176,8 +176,9 @@ Delivery design: `tools/runtime/node-server-admin.md` "Proxied object storage". 
 
 ```bash
 ~/.aidevops/agents/scripts/pagespeed-helper.sh audit https://example.com  # Quick audit
-dev-browser chrome --port 9222                                        # Dedicated debug profile (v1)
-npx chrome-devtools-mcp@latest --browserUrl http://127.0.0.1:9222         # Connect to that explicit endpoint
+dev-browser chrome                                                   # Dedicated debug profile (v1); selects a free port
+# Verify the reported browser/profile, then replace the quoted placeholder:
+npx chrome-devtools-mcp@latest --browserUrl '<endpoint reported by dev-browser chrome>'
 ```
 
 CI/CD (GitHub Actions):
