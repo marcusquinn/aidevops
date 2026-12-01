@@ -411,7 +411,7 @@ _runtime_line_without_complete_literals() {
 
 		case "$character" in
 		"'")
-			# A quote between two letters is an apostrophe (session's, don't),
+			# A quote between two letters is an apostrophe (it's, don't),
 			# not a literal opener (GH#40896). Keeping it as plain text never
 			# hides content, so classification stays fail-closed.
 			if [[ "$index" -gt 0 && "${line:$((index - 1)):1}" == [[:alpha:]] &&
@@ -501,8 +501,8 @@ _runtime_path_is_yaml() {
 
 # YAML data files carry free prose in plain and block scalars (GH#40896). Apply
 # the GH#40564 prose rule there: the bare noun "session" in a multi-word value is
-# not a risk signal. Session-named keys, single-token values, flow collections
-# and lines with an adjacent session operation stay Critical.
+# not a risk signal. Keys containing the noun, single-token values, flow
+# collections and lines with an adjacent operation on it stay Critical.
 _runtime_yaml_line_is_session_prose() {
 	local content="$1"
 	local body="" key="" value=""
