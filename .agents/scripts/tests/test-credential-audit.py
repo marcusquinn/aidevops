@@ -174,6 +174,10 @@ else:
         link.symlink_to(private)
         program = self.home / 'node'
         self.write(program, '#!/bin/sh\n', 0o755)
+        program_link = self.home / 'node-link'
+        program_link.symlink_to(program)
+        store_link = self.home / 'store-link'
+        store_link.symlink_to(self.store)
         references = {
             'GOOGLE_APPLICATION_CREDENTIALS': str(private),
             'TILDE_CREDENTIALS': '~/private-reference.json',
@@ -186,6 +190,11 @@ else:
             'TOOL_DIR_PATH': str(self.store),
             'SERVICE_ACCOUNT_KEY_PATH': str(public),
             'SIGNING_KEY_PATH': str(program),
+            # Package-manager bins are symlinks: the exemption follows them,
+            # but a credential-word name stays strict even through a link.
+            'CODEX_CLI_PATH': str(program_link),
+            'SKY_CUA_SERVICE_PATH': str(store_link),
+            'DEPLOY_TOKEN_PATH': str(program_link),
             'MISSING_CREDENTIALS': str(self.home / 'missing-reference.json'),
             'RELATIVE_CREDENTIALS': 'relative-reference.json',
             'DEMO_API_KEY': self.values[-1],
@@ -203,6 +212,7 @@ else:
                     'LINK_FILE': 'mcp-credential-file', 'DIRECTORY_FILE': 'mcp-credential-file',
                     'SERVICE_ACCOUNT_KEY_PATH': 'mcp-credential-file',
                     'SIGNING_KEY_PATH': 'mcp-credential-file',
+                    'DEPLOY_TOKEN_PATH': 'mcp-credential-file',
                     'RELATIVE_CREDENTIALS': literal_category, 'DEMO_API_KEY': literal_category,
                     'PATH_TOKEN': literal_category}
         self.assertEqual(len(records), 2 * len(expected))
