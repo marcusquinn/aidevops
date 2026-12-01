@@ -438,6 +438,8 @@ grep -Fq '[test_caller] DISPATCH_BLOCK_REASON reason=needs_maintainer_permission
 : >"$LOGFILE"
 _permission_hold_blocks_issue 123 owner/repo test_caller
 grep -Fq '[test_caller] DISPATCH_BLOCK_REASON reason=permission_grant_unverified signal=NO_APPROVAL issue=#123 repo=owner/repo' "$LOGFILE"
+# GH#40890: a real verifier answer marks the result as proof for label restore.
+[[ "${_PHG_VERIFY_OUTPUT_PRESENT:-0}" == "1" ]]
 PERMISSION_GH_MODE="labels-fail" _permission_hold_blocks_issue 123 owner/repo test_caller
 [[ "$_DISPATCH_PERMISSION_VERIFY_RESULT" == "API_ERROR" ]]
 _permission_hold_blocks_issue abc owner/repo test_caller
@@ -469,23 +471,24 @@ exit "${RESTORE_HELPER_RC:-0}"
 STUB
 chmod +x "${TEST_ROOT}/restore/worker-permission-helper.sh"
 restore_probe() {
-	local result="$1" writable="$2"
+	local result="$1" writable="$2" output_present="${3:-1}"
 	bash -c '
 		source "$1"
 		pulse_writable="$3"
 		repo_allows_pulse_write_actions() { [[ "$pulse_writable" == true ]]; }
 		_DISPATCH_PERMISSION_VERIFY_RESULT="$2"
+		_PHG_VERIFY_OUTPUT_PRESENT="$4"
 		_permission_hold_restore_label 123 owner/repo restore_test
-	' _ "${TEST_ROOT}/restore/permission-history-guard.sh" "$result" "$writable"
+	' _ "${TEST_ROOT}/restore/permission-history-guard.sh" "$result" "$writable" "$output_present"
 	return $?
 }
 export RESTORE_CALLS_FILE="${TEST_ROOT}/restore-calls" LOGFILE="${TEST_ROOT}/restore.log"
 : >"$RESTORE_CALLS_FILE"
 : >"$LOGFILE"
-for definite in NO_APPROVAL STALE_APPROVAL; do
+for definite in NO_APPROVAL UNTRUSTED_APPROVAL LEGACY_APPROVAL MALFORMED_APPROVAL STALE_APPROVAL; do
 	restore_probe "$definite" true
 done
-[[ "$(wc -l <"$RESTORE_CALLS_FILE" | tr -d ' ')" -eq 2 ]]
+[[ "$(wc -l <"$RESTORE_CALLS_FILE" | tr -d ' ')" -eq 5 ]]
 grep -Fxq 'block --issue 123 --repo owner/repo' "$RESTORE_CALLS_FILE"
 grep -Fq '[restore_test] permission_hold_label_restored signal=STALE_APPROVAL issue=#123 repo=owner/repo' "$LOGFILE"
 : >"$RESTORE_CALLS_FILE"
@@ -497,6 +500,11 @@ for uncertain in API_ERROR HELPER_MISSING MALFORMED_TARGET VERIFIED WITHDRAWN NO
 done
 if restore_probe NO_APPROVAL false; then
 	printf 'label restore ran on a repo that disallows pulse writes\n' >&2
+	exit 1
+fi
+# An empty verifier output blocks as NO_APPROVAL but is not proof: no write.
+if restore_probe NO_APPROVAL true 0; then
+	printf 'label restore ran for an empty verifier output\n' >&2
 	exit 1
 fi
 [[ ! -s "$RESTORE_CALLS_FILE" ]]
