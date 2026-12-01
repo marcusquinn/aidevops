@@ -3,7 +3,7 @@
 """External-tool wrappers for document-paginate.py (soffice, pandoc, input conversion)."""
 
 import shutil
-import subprocess
+import subprocess  # nosec B404 - fixed argv lists, no shell
 import sys
 from pathlib import Path
 
@@ -23,7 +23,7 @@ def soffice_cmd():
 
 def run_tool(cmd):
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=TOOL_TIMEOUT)
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=TOOL_TIMEOUT)  # nosec B603 - list argv, no shell, resolved executable
     except subprocess.TimeoutExpired as exc:
         raise SystemExit("ERROR: %s timed out after %d seconds" % (Path(cmd[0]).name, TOOL_TIMEOUT)) from exc
 
@@ -50,9 +50,10 @@ def lo_convert(src, fmt, outdir, profile):
 
 
 def run_pandoc(src, dest):
-    if not shutil.which("pandoc"):
+    pandoc = shutil.which("pandoc")
+    if not pandoc:
         raise SystemExit("ERROR: pandoc required for Markdown input")
-    res = run_tool(["pandoc", str(src), "-o", str(dest)])
+    res = run_tool([pandoc, str(src), "-o", str(dest)])
     if res.returncode != 0:
         raise SystemExit("ERROR: pandoc failed: " + res.stderr.strip())
 
