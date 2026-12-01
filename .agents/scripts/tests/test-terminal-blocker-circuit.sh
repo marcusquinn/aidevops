@@ -548,6 +548,17 @@ test_input_required_owner_class() {
 	terminal_blocker_capture_output "$output" || status=1
 	[[ "$(_terminal_blocker_reason "$AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT")" == unknown ]] || status=1
 	_terminal_blocker_input_owner "$(_terminal_blocker_hash 'v2:target_code_blocker')" >/dev/null && status=1
+	# GH#40861: Markdown hard breaks and CRLF ends are formatting, not value.
+	local padded=""
+	for padded in '  ' '\t' "\\\\" '\r'; do
+		printf '{"type":"text","text":"BLOCKED: padded\\nTERMINAL_BLOCKER_REASON=input_required%s\\nTERMINAL_BLOCKER_INPUT_OWNER=maintainer%s\\nTERMINAL_BLOCKER_QUESTION=Which region should be used?%s"}\n' \
+			"$padded" "$padded" "$padded" >"$output"
+		terminal_blocker_capture_output "$output" || status=1
+		[[ "$(_terminal_blocker_input_owner "$AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT")" == maintainer ]] || status=1
+		[[ "$AIDEVOPS_TERMINAL_BLOCKER_QUESTION" == 'Which region should be used?' ]] || status=1
+	done
+	printf '%s\n' '{"type":"text","text":"BLOCKED: x\nTERMINAL_BLOCKER_REASON=runner_capability_unmet  \nTERMINAL_BLOCKER_MISSING_SECRETS=FIRST_NAME, SECOND_NAME\t"}' >"$output"
+	[[ "$(_terminal_blocker_capture_json "$output" false '' | jq -c '[.reason, .missing_secrets]')" == '["runner_capability_unmet",["FIRST_NAME","SECOND_NAME"]]' ]] || status=1
 	# t19386: a login owner maps to a role only through verified repository
 	# permission; lower or unreadable permission stays unknown without a question.
 	export DISPATCH_REPO_SLUG="owner/repo"
