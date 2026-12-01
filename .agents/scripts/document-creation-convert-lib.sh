@@ -923,3 +923,62 @@ convert_email() {
 
 	return 0
 }
+
+# Stranded-heading pagination ("Paged Layout" in tools/document/document-creation.md):
+# Markdown/ODT/DOCX -> PDF with a page break before each heading left at the foot
+# of a page. Logic lives in document-paginate.py.
+cmd_paginate() {
+	local input=""
+	local output=""
+	local py_args=()
+
+	while [[ $# -gt 0 ]]; do
+		local opt="$1"
+		local val="${2:-}"
+		case "${opt}" in
+		--output | -o)
+			[[ $# -ge 2 ]] || die "Paginate option ${opt} requires a value"
+			output="${val}"
+			shift 2
+			;;
+		--footer-pattern | --line-height | --max-passes | --odt-output)
+			[[ $# -ge 2 ]] || die "Paginate option ${opt} requires a value"
+			py_args+=("${opt}" "${val}")
+			shift 2
+			;;
+		-*)
+			die "Unknown paginate option: ${opt}"
+			;;
+		*)
+			[[ -z "${input}" ]] || die "Unexpected extra paginate argument: ${opt} (only one input is supported)"
+			input="${opt}"
+			shift
+			;;
+		esac
+	done
+
+	if [[ -z "${input}" ]]; then
+		die "Usage: paginate <input.md|odt|docx> [--output <file.pdf>] [--footer-pattern <regex>] [--line-height <pt>] [--max-passes <n>] [--odt-output <file.odt>]"
+	fi
+	if [[ ! -f "${input}" ]]; then
+		die "Input file not found: ${input}"
+	fi
+	[[ -z "${output}" ]] && output="${input%.*}.pdf"
+
+	if ! has_cmd soffice && ! has_cmd libreoffice; then
+		die "LibreOffice required for paginate. Run: install --full"
+	fi
+	if ! has_cmd pdftotext; then
+		die "pdftotext (poppler) required for paginate. Run: install --tool poppler"
+	fi
+
+	log_info "Paginating: $(basename "${input}") -> $(basename "${output}")"
+	python3 "${SCRIPT_DIR}/document-paginate.py" "${input}" --output "${output}" ${py_args[@]+"${py_args[@]}"} ||
+		die "Pagination failed"
+
+	local size
+	size=$(human_filesize "${output}")
+	_log_created "${output}" "${size}"
+
+	return 0
+}

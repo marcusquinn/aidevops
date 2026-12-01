@@ -151,7 +151,7 @@ has_python_pkg() {
 # Check if Reader-LM is available via Ollama
 has_reader_lm() {
 	if has_cmd ollama; then
-		ollama list 2>/dev/null | grep -q "reader-lm"
+		grep -q "reader-lm" <<<"$(ollama list 2>/dev/null)"
 		return $?
 	fi
 	return 1
@@ -164,7 +164,7 @@ has_rolm_ocr() {
 	if command -v curl &>/dev/null; then
 		local response
 		response=$(curl -s http://localhost:8000/v1/models 2>/dev/null || echo "")
-		if [[ -n "$response" ]] && echo "$response" | grep -q "rolm"; then
+		if [[ -n "$response" ]] && grep -q "rolm" <<<"$response"; then
 			return 0
 		fi
 	fi
@@ -338,7 +338,7 @@ select_ocr_provider() {
 		printf 'tesseract'
 	elif has_python_pkg easyocr 2>/dev/null; then
 		printf 'easyocr'
-	elif has_cmd ollama && ollama list 2>/dev/null | grep -q "glm-ocr"; then
+	elif has_cmd ollama && grep -q "glm-ocr" <<<"$(ollama list 2>/dev/null)"; then
 		printf 'glm-ocr'
 	else
 		die "No OCR tool available. Run: install --ocr"
@@ -554,7 +554,7 @@ cmd_status() {
 	else
 		log_info "EasyOCR - not installed (pip install easyocr)"
 	fi
-	if has_cmd ollama && ollama list 2>/dev/null | grep -q "glm-ocr"; then
+	if has_cmd ollama && grep -q "glm-ocr" <<<"$(ollama list 2>/dev/null)"; then
 		log_ok "GLM-OCR (local AI via Ollama)"
 	else
 		log_info "GLM-OCR - not installed (ollama pull glm-ocr)"
@@ -1804,7 +1804,7 @@ cmd_pageindex() {
 	# Detect Ollama availability for LLM summaries
 	local use_ollama=false
 	if has_cmd ollama; then
-		if ollama list 2>/dev/null | grep -q "${ollama_model%%:*}"; then
+		if grep -q "${ollama_model%%:*}" <<<"$(ollama list 2>/dev/null)"; then
 			use_ollama=true
 			log_info "Ollama available — using ${ollama_model} for section summaries"
 		else
@@ -2003,6 +2003,7 @@ cmd_help() {
 	printf "Usage: %s <command> [options]\n\n" "${SCRIPT_NAME}"
 	printf '%b\n' "${BOLD}Commands:${NC}"
 	printf "  convert           Convert between document formats\n"
+	printf "  paginate          Render md/odt/docx to PDF, breaking pages before stranded headings\n"
 	printf "  forensics         Audit/repair mirrored and rotated PDF scans\n"
 	printf "  import-emails     Batch import .eml directory or mbox file to markdown\n"
 	printf "  create            Create a document from a template + data\n"
@@ -2022,6 +2023,7 @@ cmd_help() {
 	printf "  %s convert report.pdf --to odt\n" "${SCRIPT_NAME}"
 	printf "  %s convert letter.odt --to pdf\n" "${SCRIPT_NAME}"
 	printf "  %s convert notes.md --to docx\n" "${SCRIPT_NAME}"
+	printf "  %s paginate statement.md --output statement.pdf\n" "${SCRIPT_NAME}"
 	printf "  %s convert email.eml --to md\n" "${SCRIPT_NAME}"
 	printf "  %s convert message.msg --to md\n" "${SCRIPT_NAME}"
 	printf "  %s import-emails ~/Mail/inbox/ --output ./imported\n" "${SCRIPT_NAME}"
@@ -2063,6 +2065,7 @@ main() {
 
 	case "${cmd}" in
 	convert) cmd_convert "$@" ;;
+	paginate) cmd_paginate "$@" ;;
 	forensics | audit) cmd_document_forensics "$@" ;;
 	import-emails) cmd_import_emails "$@" ;;
 	generate-manifest) cmd_generate_manifest "$@" ;;
