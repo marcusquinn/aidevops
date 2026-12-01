@@ -74,57 +74,10 @@ get_access_token() {
 
 # Resolve the quota project required by user Application Default Credentials.
 # Static tokens take precedence over ADC unless an explicit override is set.
+# Shared with gsc-inspect-helper.sh via gsc-auth-lib.sh (GH#40919).
 resolve_quota_project() {
     source "$CONFIG_DIR/credentials.sh" 2>/dev/null || true
-
-    local quota_project="${GSC_QUOTA_PROJECT:-}"
-    if [[ -n "$quota_project" ]]; then
-        if [[ "$quota_project" == *$'\r'* ]] || [[ "$quota_project" == *$'\n'* ]]; then
-            print_error "GSC_QUOTA_PROJECT contains invalid newline characters"
-            return 1
-        fi
-        printf '%s\n' "$quota_project"
-        return 0
-    fi
-
-    if [[ -n "${GSC_ACCESS_TOKEN:-}" ]]; then
-        return 0
-    fi
-
-    local cred_file
-    cred_file=$(_gsc_credential_file)
-    if [[ -z "$cred_file" || ! -f "$cred_file" ]]; then
-        return 0
-    fi
-
-    local credential_type
-    credential_type=$(jq -r '.type // empty' "$cred_file" 2>/dev/null) || {
-        print_error "Unable to read GOOGLE_APPLICATION_CREDENTIALS as JSON"
-        return 1
-    }
-
-    if [[ "$credential_type" != "authorized_user" ]]; then
-        return 0
-    fi
-
-    quota_project=$(jq -r '.quota_project_id // empty' "$cred_file" 2>/dev/null) || {
-        print_error "Unable to read quota_project_id from GOOGLE_APPLICATION_CREDENTIALS"
-        return 1
-    }
-
-    if [[ -z "$quota_project" ]]; then
-        print_error "User ADC is missing a quota project"
-        print_error "Run: gcloud auth application-default set-quota-project <project>"
-        print_error "Or set GSC_QUOTA_PROJECT in ~/.config/aidevops/credentials.sh"
-        return 1
-    fi
-
-    if [[ "$quota_project" == *$'\r'* ]] || [[ "$quota_project" == *$'\n'* ]]; then
-        print_error "ADC quota_project_id contains invalid newline characters"
-        return 1
-    fi
-
-    printf '%s\n' "$quota_project"
+    gsc_resolve_quota_project || return 1
     return 0
 }
 

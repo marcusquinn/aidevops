@@ -80,7 +80,7 @@ subagents:
 - **Decision handoff**: `/marketing-decisions` and `workflows/marketing-decisions.md` join imported SEO/GEO evidence to bounded matching, link-review, disposition, visibility, and report proposals. They are offline and non-mutating; provider readiness and action approval remain separate.
 - **Prospecting Reddit SEO**: `/prospecting` routes private, evidence-linked community and SERP observations to `marketing-sales/prospecting.md`; it does not scrape, post, message, or claim ranking outcomes.
 - **Media/debug**: `image-seo` (alt text, Moondream) | `upscale` | `moondream` | `rich-results` (browser automation) | `debug-opengraph` | `debug-favicon`
-- **Export**: `data-export` (GSC, Bing, Ahrefs, DataForSEO → TOON) | `gsc-sitemaps` (Playwright submission)
+- **Export**: `data-export` (GSC, Bing, Ahrefs, DataForSEO → TOON) | `gsc-sitemaps` (Playwright submission) | `gsc-inspect-helper.sh` (read-only GSC sites, sitemaps, URL Inspection without the MCP; `google-search-console.md`)
 
 **Content analysis** ([SEO Machine](https://github.com/TheCraigHewitt/seomachine)): `seo-content-analyzer.py {analyze|readability|keywords|quality|intent} <file|query> [--keyword "kw"]`
 
