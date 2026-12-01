@@ -55,6 +55,7 @@ source "${SCRIPTS_DIR}/full-loop-helper-risk.sh"
 
 eval "$(extract_function "$COMMIT_HELPER" _parse_commit_and_pr_args)"
 eval "$(extract_function "$COMMIT_HELPER" _validate_keep_issue_open_request)"
+eval "$(extract_function "$COMMIT_HELPER" _issue_authorizes_partial_delivery)"
 eval "$(extract_function "$BOOKKEEPING_HELPER" _validate_completion_bookkeeping_request)"
 eval "$(extract_function "$BOOKKEEPING_HELPER" _completion_bookkeeping_body_has_reference)"
 eval "$(extract_function "$BOOKKEEPING_HELPER" _completion_bookkeeping_body_has_closing_reference)"
@@ -155,6 +156,10 @@ gh() {
 		return 0
 	fi
 	if [[ "$area" == "api" ]]; then
+		if [[ "${TEST_PARTIAL_AUTH:-0}" == "1" && "${1:-}" == repos/*/issues/42 ]]; then
+			jq -cn '{author_association:"OWNER",body:"brief\n<!-- aidevops:completion-contract:partial-delivery/v1 -->"}'
+			return 0
+		fi
 		if [[ "$TEST_PROOF_LOOKUP" == "fail" ]]; then
 			return 1
 		fi
@@ -743,6 +748,49 @@ test_keep_issue_open() {
 			fail "--keep-issue-open refuses ${case_args} before mutation" "rc=${rc}"
 		fi
 	done
+	# GH#40836: a worker with trusted partial-delivery authorization opens a ready For #N PR.
+	# The validator runs standalone (the harness lacks worker-only PR helpers).
+	reset_case
+	TEST_SESSION_ORIGIN="worker"
+	TEST_PARTIAL_AUTH=1
+	local keep_issue_open=1 allow_parent_close=0 completion_bookkeeping=0 create_ready=0
+	local issue_number=42 repo="owner/repo"
+	local WORKER_ISSUE_NUMBER=42 WORKER_REPO_SLUG="owner/repo"
+	rc=0
+	_validate_keep_issue_open_request >/dev/null || rc=$?
+	if [[ "$rc" -eq 0 && "$create_ready" -eq 1 ]]; then
+		pass "authorized worker --keep-issue-open is accepted and forces a ready PR"
+	else
+		fail "authorized worker --keep-issue-open is accepted and forces a ready PR" "rc=${rc} ready=${create_ready}"
+	fi
+	local dispatch_case=""
+	for dispatch_case in wrong-issue wrong-repo missing-issue missing-repo; do
+		WORKER_ISSUE_NUMBER=42 WORKER_REPO_SLUG="owner/repo"
+		case "$dispatch_case" in
+		wrong-issue) WORKER_ISSUE_NUMBER=41 ;;
+		wrong-repo) WORKER_REPO_SLUG="other/repo" ;;
+		missing-issue) WORKER_ISSUE_NUMBER="" ;;
+		missing-repo) WORKER_REPO_SLUG="" ;;
+		esac
+		create_ready=0
+		rc=0
+		_validate_keep_issue_open_request >/dev/null || rc=$?
+		if [[ "$rc" -ne 0 && "$create_ready" -eq 0 ]]; then
+			pass "authorized keep-open refuses dispatch ${dispatch_case}"
+		else
+			fail "authorized keep-open refuses dispatch ${dispatch_case}" "rc=${rc}"
+		fi
+	done
+	WORKER_ISSUE_NUMBER=42 WORKER_REPO_SLUG="owner/repo"
+	TEST_PARTIAL_AUTH=0
+	create_ready=0
+	rc=0
+	_validate_keep_issue_open_request >/dev/null || rc=$?
+	if [[ "$rc" -ne 0 && "$create_ready" -eq 0 ]]; then
+		pass "unauthorized worker --keep-issue-open is still refused"
+	else
+		fail "unauthorized worker --keep-issue-open is still refused" "rc=${rc}"
+	fi
 	return 0
 }
 
