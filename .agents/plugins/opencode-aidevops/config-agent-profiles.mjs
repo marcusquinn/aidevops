@@ -202,6 +202,31 @@ export function registerOnDemandMcpAgents(config, agentsDir, routing, state) {
   return injected;
 }
 
+/**
+ * GH#40958: give each user-configured MCP the same scoped activation agent as
+ * registry MCPs. Run after captureUserOnDemandMcps() has disabled them.
+ * @param {object} config
+ * @param {string} agentsDir
+ * @param {Array<object>} userMcps - entries from captureUserOnDemandMcps()
+ * @param {object} [routing]
+ * @param {object} [state]
+ * @returns {number}
+ */
+export function registerUserOnDemandMcpAgents(config, agentsDir, userMcps, routing, state) {
+  if (!config.agent) config.agent = {};
+  if (!config.tools) config.tools = {};
+  config.tools[MCP_ACTIVATION_TOOL] = false;
+
+  let injected = 0;
+  for (const mcp of userMcps) {
+    if (ensureOnDemandMcpAgent(config, mcp, agentsDir)) injected++;
+    if (routing && state) {
+      registerAgentRoutingIntent(state, mcp.agentName, config.agent[mcp.agentName], mcp.modelTier, routing);
+    }
+  }
+  return injected;
+}
+
 export function registerAgents(config, agentsDir, routing, state) {
   if (process.env.AIDEVOPS_PLUGIN_HEALTH_PROBE_FILE) {
     recordPluginHealthStage("primary_delivery", primaryDeliveryEvidence(config, agentsDir));

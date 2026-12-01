@@ -23,7 +23,9 @@ import {
   registerAgentRoutingIntent,
   registerAgents,
   registerResearchOnlyAgent,
+  registerUserOnDemandMcpAgents,
 } from "./config-agent-profiles.mjs";
+import { captureUserOnDemandMcps } from "./user-mcp-on-demand.mjs";
 import {
   enforcePublicTriageIsolation,
   enforceTeamInterfaceConversationIsolation,
@@ -347,6 +349,16 @@ function logConfigSummary(counts) {
 }
 
 /**
+ * Name the user MCPs that now load on demand (GH#40958).
+ * @param {Array<{name: string, agentName: string}>} userMcps
+ */
+function logUserOnDemandMcps(userMcps) {
+  if (!userMcps.length) return;
+  const pairs = userMcps.map(({ name, agentName }) => `${name} → @${agentName}`).join(", ");
+  console.error(`[aidevops] User MCPs load on demand via their activation agents: ${pairs}`);
+}
+
+/**
  * Check OpenCode/plugin version drift without blocking startup.
  * @param {string} pluginDir
  */
@@ -404,6 +416,10 @@ export function createConfigHook(deps) {
     ensureAgentGuard(config, workspaceDir);
 
     const mcps = registerMcpServers(config, { runtime: mcpRuntime });
+    // GH#40958: user-added MCPs load on demand too; none stays always-on.
+    const userMcps = captureUserOnDemandMcps(config, repositoryDir);
+    agents += registerUserOnDemandMcpAgents(config, agentsDir, userMcps, modelRouting, agentRoutingState);
+    logUserOnDemandMcps(userMcps);
     captureLocalOnlyMcpConfig(config.mcp, repositoryDir);
     const agentTools = applyAgentMcpTools(config);
     const directories = registerManagedDirectoryPermissions(config) + registerWorkerRuntimePermissions(config);
