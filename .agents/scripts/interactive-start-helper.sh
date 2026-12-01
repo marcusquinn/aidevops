@@ -313,13 +313,56 @@ _interactive_start_dir_matches_repo() {
 	return 1
 }
 
+# Issue number encoded in the checkout's branch (bugfix/gh123-slug or
+# feature/gh-123-slug), or empty for detached HEAD and branches naming no issue.
+_interactive_start_branch_issue() {
+	local dir="$1"
+	local branch=""
+	local pattern='(^|[/_-])gh-?([0-9]+)([^0-9]|$)'
+	branch=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR git -C "$dir" symbolic-ref --quiet --short HEAD 2>/dev/null) || return 0
+	if [[ "$branch" =~ $pattern ]]; then
+		printf '%s' "${BASH_REMATCH[2]}"
+	fi
+	return 0
+}
+
+# Physical path of the main (canonical) worktree of the repository at $1.
+_interactive_start_main_worktree() {
+	local dir="$1"
+	local line=""
+	local main_path=""
+	while IFS= read -r line; do
+		[[ "$line" == "worktree "* ]] && main_path="${line#worktree }"
+		break
+	done < <(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR git -C "$dir" worktree list --porcelain 2>/dev/null)
+	[[ -n "$main_path" && -d "$main_path" ]] || return 1
+	(cd "$main_path" 2>/dev/null && pwd -P)
+	return $?
+}
+
 # Print the directory where pre-edit must run for --repo: the current checkout
-# when it belongs to that repo, else the registered local path.
+# when it belongs to that repo, else the registered local path. A linked
+# worktree whose branch belongs to a different issue is never reused for this
+# issue (GH#40979): pre-edit runs from the main worktree so it creates or
+# selects the worktree for this issue.
 _interactive_start_resolve_work_dir() {
 	local repo_slug="$1"
-	local top="" target=""
+	local issue="$2"
+	local top="" target="" branch_issue="" main_worktree="" top_resolved=""
 	top=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR git rev-parse --show-toplevel 2>/dev/null) || top=""
 	if [[ -n "$top" ]] && _interactive_start_dir_matches_repo "$top" "$repo_slug"; then
+		branch_issue=$(_interactive_start_branch_issue "$top")
+		if [[ -n "$branch_issue" && "$branch_issue" != "$issue" ]]; then
+			main_worktree=$(_interactive_start_main_worktree "$top") || main_worktree=""
+			top_resolved=$(cd "$top" 2>/dev/null && pwd -P) || top_resolved="$top"
+			if [[ -n "$main_worktree" && "$main_worktree" != "$top_resolved" ]] &&
+				_interactive_start_dir_matches_repo "$main_worktree" "$repo_slug"; then
+				printf 'INFO: current linked worktree belongs to #%s; starting #%s from %s\n' \
+					"$branch_issue" "$issue" "$main_worktree" >&2
+				printf '%s' "$main_worktree"
+				return 0
+			fi
+		fi
 		printf '%s' "$PWD"
 		return 0
 	fi
@@ -361,7 +404,7 @@ main() {
 	fi
 	_interactive_start_probe_session_location "$_INTERACTIVE_START_REPO" || return 1
 	local work_dir=""
-	work_dir=$(_interactive_start_resolve_work_dir "$_INTERACTIVE_START_REPO") || return 1
+	work_dir=$(_interactive_start_resolve_work_dir "$_INTERACTIVE_START_REPO" "$_INTERACTIVE_START_ISSUE") || return 1
 	if [[ -n "${_INTERACTIVE_START_SOURCE_PATHS[*]:-}" ]]; then
 		_interactive_start_prepare_sources "$work_dir"
 		return $?
