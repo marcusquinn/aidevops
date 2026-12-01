@@ -119,7 +119,6 @@ cmd_commit_and_pr() {
 	local allow_parent_close=0 keep_issue_open=0 create_ready=0 skip_hooks=0 skip_rebase=0 stack_base_arg=""
 
 	_parse_commit_and_pr_args "$@" || return 1
-	_validate_keep_issue_open_request || return 1
 
 	# Missing inputs report usage (GH#39377); the title is then rejected before any
 	# repo read, staging, rebase or publication (GH#33949).
@@ -127,6 +126,8 @@ cmd_commit_and_pr() {
 	_commit_and_pr_validate_title || return 1
 	local repo="" branch="" base_branch="" base_ref=""
 	_validate_commit_and_pr_inputs "$issue_number" "$commit_message" || return 1
+	# GH#40836: needs the resolved repo for worker partial-delivery authorization.
+	_validate_keep_issue_open_request || return 1
 	if [[ -n "$replacement_pr" || -n "$replacement_reason" ]]; then
 		if [[ ! "$replacement_pr" =~ ^[1-9][0-9]*$ || ${#replacement_reason} -lt 20 ]]; then
 			print_error "Explicit replacement requires --replace-pr N and --replacement-reason with at least 20 characters"

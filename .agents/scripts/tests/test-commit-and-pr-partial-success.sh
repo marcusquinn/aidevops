@@ -1124,6 +1124,34 @@ for footer_body in "stale body" $'stale body\n\nResolves #42' $'stale body\n\n<!
 	fi
 done
 
+# Keep-open continuation must remove stale closing intent, not preserve it.
+keep_issue_open=1 issue_number=42
+pr_metadata_overrides=""
+REMOTE_PR_BODY="$curated_body"
+keep_open_generated="${generated_body/Resolves #42/For #42}"
+_reconcile_recovered_pr_metadata 999 owner/repo 'updated title' "$keep_open_generated"
+keep_open_expected="${curated_body/old.sh/new.sh}"
+keep_open_expected="${keep_open_expected/Resolves #42/For #42}"
+if [[ "$REMOTE_PR_BODY" == "$keep_open_expected" ]]; then
+	pass "keep-open continuation replaces matching closing reference and preserves curated body"
+else
+	fail "keep-open continuation replaces matching closing reference and preserves curated body"
+fi
+merged_body=$(_merge_existing_pr_body "$REMOTE_PR_BODY" "$keep_open_generated" "" 42)
+if [[ "$merged_body" == "$REMOTE_PR_BODY" ]]; then
+	pass "keep-open continuation preserves fresh non-closing body idempotently"
+else
+	fail "keep-open continuation preserves fresh non-closing body idempotently"
+fi
+for conflicting_reference in 'Resolves #43' 'For #43' 'Fixes other/repo#42'; do
+	if _merge_existing_pr_body "${curated_body/Resolves #42/$conflicting_reference}" "$keep_open_generated" "" 42; then
+		fail "keep-open continuation refuses ${conflicting_reference}"
+	else
+		pass "keep-open continuation refuses ${conflicting_reference}"
+	fi
+done
+keep_issue_open=0
+
 # =============================================================================
 # Summary
 # =============================================================================
