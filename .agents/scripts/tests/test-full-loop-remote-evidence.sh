@@ -429,4 +429,57 @@ for mode in readiness-cooldown readiness-ramp readiness-local readiness-timeout 
 	printf 'PASS readiness preserves typed failure: %s\n' "$mode"
 done
 
+# GH#40991: review-thread and closure-metadata reads refused by the read ramp
+# are deferrals, not bot findings or missing metadata; genuine failures keep
+# their original messages.
+cat >"${ROOT}/runner-ramp-gates.sh" <<RUNNER
+#!/usr/bin/env bash
+set -uo pipefail
+SCRIPT_DIR='${ROOT}/helpers'
+print_error() { printf 'ERROR %s\n' "\$*"; return 0; }
+print_info() { printf 'INFO %s\n' "\$*"; return 0; }
+print_warning() { return 0; }
+print_success() { return 0; }
+source '${SCRIPTS_DIR}/full-loop-helper-commit.sh'
+source '${SCRIPTS_DIR}/full-loop-helper-merge-policy.sh'
+ramp='[gh-cooldown] read-ramp active=true phase=cooldown-recovery budget_per_minute=60 action=defer'
+review_thread_gate_unresolved_bot_count() {
+	[[ "\${RAMP_MODE:-}" == ramp ]] && printf '%s\n' "\$ramp" >&2
+	[[ "\${RAMP_MODE:-}" == genuine ]] && printf '%s\n' 'HTTP 503: service unavailable' >&2
+	return 75
+}
+_flm_gh_read() {
+	[[ "\${RAMP_MODE:-}" == ramp ]] && printf '%s\n' "\$ramp" >&2
+	[[ "\${RAMP_MODE:-}" == genuine ]] && printf '%s\n' 'HTTP 503: service unavailable' >&2
+	return 75
+}
+FULL_LOOP_PRE_MERGE_BLOCKER_KIND=""
+case "\$1" in
+	thread) _full_loop_enforce_review_thread_gate 1 test/repo || _merge_report_pre_merge_gate_failure ;;
+	closure) _merge_check_closure_metadata 1 test/repo || true ;;
+esac
+printf 'KIND=%s\n' "\$FULL_LOOP_PRE_MERGE_BLOCKER_KIND"
+RUNNER
+for gate in thread closure; do
+	ramp_out=$(RAMP_MODE=ramp bash "${ROOT}/runner-ramp-gates.sh" "$gate" 2>&1)
+	if [[ "$ramp_out" != *'Merge deferred by GitHub read admission'* ||
+		"$ramp_out" == *'unable to verify review-bot threads'* ||
+		"$ramp_out" == *'closing-reference metadata unavailable'* ||
+		"$ramp_out" == *'Address bot findings'* ]]; then
+		printf 'FAIL read-ramp deferral misclassified for %s gate: %s\n' "$gate" "$ramp_out"
+		exit 1
+	fi
+	[[ "$gate" != thread || "$ramp_out" == *'KIND=github-api-read-deferred'* ]] || {
+		printf 'FAIL thread gate blocker kind lost: %s\n' "$ramp_out"
+		exit 1
+	}
+	genuine_out=$(RAMP_MODE=genuine bash "${ROOT}/runner-ramp-gates.sh" "$gate" 2>&1)
+	if [[ "$genuine_out" == *'Merge deferred'* ||
+		("$genuine_out" != *'unable to verify review-bot threads'* && "$genuine_out" != *'closing-reference metadata unavailable'*) ]]; then
+		printf 'FAIL genuine read failure lost its message for %s gate: %s\n' "$gate" "$genuine_out"
+		exit 1
+	fi
+	printf 'PASS read-ramp deferral classified for %s gate\n' "$gate"
+done
+
 exit 0

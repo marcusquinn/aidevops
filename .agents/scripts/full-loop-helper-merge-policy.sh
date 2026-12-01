@@ -280,10 +280,14 @@ _merge_pre_merge_gate_once() {
 	local pr_number="$1"
 	local repo="$2"
 	cmd_pre_merge_gate "$pr_number" "$repo" && return 0
-	if [[ "${FULL_LOOP_PRE_MERGE_BLOCKER_KIND:-}" == github-api-read-deferred &&
-		"${FULL_LOOP_PRE_MERGE_BLOCKER_DETAIL:-}" =~ ^[0-9]{1,10}([.][0-9]+)?$ ]]; then
-		printf '[gh-transport] error_kind=github-api-read-deferred attempted=false deferred_by=local_admission retry_at=%s\n' \
-			"$FULL_LOOP_PRE_MERGE_BLOCKER_DETAIL" >&2
+	if [[ "${FULL_LOOP_PRE_MERGE_BLOCKER_KIND:-}" == github-api-read-deferred ]]; then
+		if [[ "${FULL_LOOP_PRE_MERGE_BLOCKER_DETAIL:-}" =~ ^[0-9]{1,10}([.][0-9]+)?$ ]]; then
+			printf '[gh-transport] error_kind=github-api-read-deferred attempted=false deferred_by=local_admission retry_at=%s\n' \
+				"$FULL_LOOP_PRE_MERGE_BLOCKER_DETAIL" >&2
+		elif [[ -z "${FULL_LOOP_PRE_MERGE_BLOCKER_DETAIL:-}" ]]; then
+			# Read-ramp deferral has no deadline; the shared retry uses a fixed wait.
+			printf '[gh-cooldown] read-ramp active=true action=defer\n' >&2
+		fi
 	fi
 	return 1
 }
@@ -532,14 +536,37 @@ _merge_worker_briefed_gate_pinned() {
 	return 0
 }
 
+# Read closing-reference metadata into FULL_LOOP_MERGE_CLOSURE_READ. On failure,
+# a local cooldown/read-ramp deferral is reported as "Merge deferred"; any other
+# failure keeps the closing-reference-unavailable error. Both return 1.
+_merge_read_closing_metadata() {
+	local pr_number="$1" repo="$2"
+	local err_file="" diagnostics="" rc=0
+	FULL_LOOP_MERGE_CLOSURE_READ=""
+	err_file=$(mktemp "${TMPDIR:-/tmp}/aidevops-closure-read.XXXXXX") || return 1
+	FULL_LOOP_MERGE_CLOSURE_READ=$(_flm_gh_read gh pr view "$pr_number" --repo "$repo" --json body,closingIssuesReferences 2>"$err_file") || rc=$?
+	diagnostics=$(<"$err_file")
+	rm -f "$err_file"
+	[[ "$rc" -ne 0 ]] || return 0
+	FULL_LOOP_MERGE_CLOSURE_READ=""
+	FULL_LOOP_PRE_MERGE_BLOCKER_KIND=""
+	FULL_LOOP_PRE_MERGE_BLOCKER_DETAIL=""
+	if declare -F _full_loop_classify_gh_read_failure >/dev/null 2>&1 &&
+		_full_loop_classify_gh_read_failure "$diagnostics"; then
+		_merge_report_pre_merge_gate_failure
+		return 1
+	fi
+	[[ -z "$diagnostics" ]] || printf '%s\n' "$diagnostics" >&2
+	print_error "Merge blocked for PR #${pr_number}: closing-reference metadata unavailable"
+	return 1
+}
+
 # GH#36174: enforce the creation-time closure invariant for existing PRs too.
 _merge_check_closure_metadata() {
 	local pr_number="$1" repo="$2"
 	local closure_json="" closure_reason=""
-	closure_json=$(_flm_gh_read gh pr view "$pr_number" --repo "$repo" --json body,closingIssuesReferences) || {
-		print_error "Merge blocked for PR #${pr_number}: closing-reference metadata unavailable"
-		return 1
-	}
+	_merge_read_closing_metadata "$pr_number" "$repo" || return 1
+	closure_json="$FULL_LOOP_MERGE_CLOSURE_READ"
 	if ! closure_reason=$(_gh_pr_merge_closure_check "$closure_json" "$repo"); then
 		print_error "Merge blocked for PR #${pr_number}: ${closure_reason}"
 		return 1
@@ -563,10 +590,8 @@ _merge_check_parent_task_keywords() {
 		return 1
 	fi
 	if [[ -z "$metadata" ]]; then
-		metadata=$(_flm_gh_read gh pr view "$pr_number" --repo "$repo" --json body,closingIssuesReferences) || {
-			print_error "Merge blocked for PR #${pr_number}: closing-reference metadata unavailable"
-			return 1
-		}
+		_merge_read_closing_metadata "$pr_number" "$repo" || return 1
+		metadata="$FULL_LOOP_MERGE_CLOSURE_READ"
 	fi
 	refs=$(printf '%s' "$metadata" | jq -r '
 		if ([.body // "" | strings] | length) != 1 or ([.closingIssuesReferences | arrays] | length) != 1 then error("invalid metadata") else

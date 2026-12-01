@@ -326,6 +326,36 @@ _full_loop_pr_readiness_json_graphql() {
 	return 0
 }
 
+# Classify GitHub read diagnostics as a local deferral (cooldown, read ramp or
+# local admission) so callers report "retry later" instead of a gate failure.
+# Sets the pre-merge blocker kind/detail and required-check evidence on a match.
+# Genuine failures (HTTP errors, quota, timeouts) return 1 and stay fail-closed.
+# Args: diagnostics. Returns: 0 = deferral classified, 1 = not a deferral.
+_full_loop_classify_gh_read_failure() {
+	local diagnostics="${1:-}"
+	if _full_loop_local_admission_evidence "$diagnostics"; then
+		return 0
+	elif [[ "$diagnostics" == *'error_kind=github-api-cooldown'* ||
+		"$diagnostics" == *'[gh-cooldown] secondary-rate-limit active=true'* ||
+		"$diagnostics" == *'[gh-cooldown] primary-'*' active=true'* ]]; then
+		FULL_LOOP_PRE_MERGE_BLOCKER_KIND="$_FULL_LOOP_ERROR_COOLDOWN"
+		FULL_LOOP_REQUIRED_CHECKS_ERROR_EVIDENCE="$FULL_LOOP_PRE_MERGE_BLOCKER_KIND"
+		FULL_LOOP_REQUIRED_CHECKS_ERROR_DETAIL="GitHub API cooldown is active"
+		if [[ "$diagnostics" =~ expires_at=([0-9]+) ]]; then
+			FULL_LOOP_PRE_MERGE_BLOCKER_DETAIL="${BASH_REMATCH[1]}"
+			FULL_LOOP_REQUIRED_CHECKS_ERROR_DETAIL+=" until epoch ${BASH_REMATCH[1]}"
+		fi
+		return 0
+	elif [[ "$diagnostics" == *'[gh-cooldown] read-ramp active=true'* ||
+		"$diagnostics" == *'error_kind=github-api-read-deferred'* ]]; then
+		FULL_LOOP_PRE_MERGE_BLOCKER_KIND="$_FULL_LOOP_ERROR_READ_DEFERRED"
+		FULL_LOOP_REQUIRED_CHECKS_ERROR_EVIDENCE="$FULL_LOOP_PRE_MERGE_BLOCKER_KIND"
+		FULL_LOOP_REQUIRED_CHECKS_ERROR_DETAIL="GitHub API read capacity is deferred (recovery/admission)"
+		return 0
+	fi
+	return 1
+}
+
 # Capture at the caller boundary: command substitution cannot propagate blocker
 # globals. Keep transport evidence distinct without replaying a readiness read.
 _full_loop_read_pr_readiness() {
@@ -341,23 +371,8 @@ _full_loop_read_pr_readiness() {
 	[[ "$read_rc" -ne 0 ]] || return 0
 	FULL_LOOP_REQUIRED_CHECKS_ERROR_EVIDENCE="readiness-unavailable"
 	FULL_LOOP_REQUIRED_CHECKS_ERROR_DETAIL="PR readiness read failed (exit ${read_rc})"
-	if _full_loop_local_admission_evidence "$diagnostics"; then
-		: # Existing typed local-admission evidence owns the reason and deadline.
-	elif [[ "$diagnostics" == *'error_kind=github-api-cooldown'* ||
-		"$diagnostics" == *'[gh-cooldown] secondary-rate-limit active=true'* ||
-		"$diagnostics" == *'[gh-cooldown] primary-'*' active=true'* ]]; then
-		FULL_LOOP_PRE_MERGE_BLOCKER_KIND="$_FULL_LOOP_ERROR_COOLDOWN"
-		FULL_LOOP_REQUIRED_CHECKS_ERROR_EVIDENCE="$FULL_LOOP_PRE_MERGE_BLOCKER_KIND"
-		FULL_LOOP_REQUIRED_CHECKS_ERROR_DETAIL="GitHub API cooldown is active"
-		if [[ "$diagnostics" =~ expires_at=([0-9]+) ]]; then
-			FULL_LOOP_PRE_MERGE_BLOCKER_DETAIL="${BASH_REMATCH[1]}"
-			FULL_LOOP_REQUIRED_CHECKS_ERROR_DETAIL+=" until epoch ${BASH_REMATCH[1]}"
-		fi
-	elif [[ "$diagnostics" == *'[gh-cooldown] read-ramp active=true'* ||
-		"$diagnostics" == *'error_kind=github-api-read-deferred'* ]]; then
-		FULL_LOOP_PRE_MERGE_BLOCKER_KIND="$_FULL_LOOP_ERROR_READ_DEFERRED"
-		FULL_LOOP_REQUIRED_CHECKS_ERROR_EVIDENCE="$FULL_LOOP_PRE_MERGE_BLOCKER_KIND"
-		FULL_LOOP_REQUIRED_CHECKS_ERROR_DETAIL="GitHub API read capacity is deferred (recovery/admission)"
+	if _full_loop_classify_gh_read_failure "$diagnostics"; then
+		: # Cooldown or read deferral owns the reason and deadline.
 	elif [[ "$read_rc" -eq 124 ]]; then
 		FULL_LOOP_REQUIRED_CHECKS_ERROR_EVIDENCE="readiness-timeout"
 		FULL_LOOP_REQUIRED_CHECKS_ERROR_DETAIL="PR readiness read timed out; evidence remains unknown"
@@ -636,8 +651,19 @@ _full_loop_verify_pr_readiness() {
 _full_loop_enforce_review_thread_gate() {
 	local pr_number="$1"
 	local repo="$2"
-	local thread_count="" thread_msg="" thread_hint=""
-	if ! thread_count=$(review_thread_gate_unresolved_bot_count "$repo" "$pr_number"); then
+	local thread_count="" thread_msg="" thread_hint="" err_file="" diagnostics="" read_rc=0
+	err_file=$(mktemp "${TMPDIR:-/tmp}/aidevops-thread-gate.XXXXXX") || return 1
+	thread_count=$(review_thread_gate_unresolved_bot_count "$repo" "$pr_number" 2>"$err_file") || read_rc=$?
+	diagnostics=$(<"$err_file")
+	rm -f "$err_file"
+	if [[ "$read_rc" -ne 0 ]]; then
+		FULL_LOOP_PRE_MERGE_BLOCKER_KIND=""
+		FULL_LOOP_PRE_MERGE_BLOCKER_DETAIL=""
+		# A local deferral is not a bot finding: the caller reports "Merge deferred".
+		if _full_loop_classify_gh_read_failure "$diagnostics"; then
+			return 1
+		fi
+		[[ -z "$diagnostics" ]] || printf '%s\n' "$diagnostics" >&2
 		thread_msg="Merge blocked: unable to verify review-bot threads for PR #${pr_number} (GH#27137)"
 	elif [[ "$thread_count" -gt 0 ]]; then
 		thread_msg="Merge blocked: ${thread_count} unresolved review-bot thread(s) (GH#27137) on PR #${pr_number}; resolve or classify them first"

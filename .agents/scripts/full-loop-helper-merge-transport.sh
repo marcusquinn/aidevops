@@ -112,21 +112,32 @@ _merge_with_admission_retry() {
 			return "$rc"
 		fi
 		# Match the transport record, not unrelated text that mentions pacing.
-		if [[ "$diagnostics" != *"error_kind=github-api-read-deferred attempted=false deferred_by=local_admission retry_at="* ]]; then
+		if [[ "$diagnostics" == *"error_kind=github-api-read-deferred attempted=false deferred_by=local_admission retry_at="* ]]; then
+			retry_at="${diagnostics##*deferred_by=local_admission retry_at=}"
+			retry_at="${retry_at%%[[:space:]]*}"
+			[[ "$retry_at" =~ ^[0-9]{1,10}([.][0-9]+)?$ ]] || break
+			if [[ "$_FULL_LOOP_ADMISSION_DEADLINE" -eq 0 ]]; then
+				_FULL_LOOP_ADMISSION_DEADLINE=$((SECONDS + budget))
+			fi
+			now=$(date +%s) || break
+			round_up=0
+			[[ ! "$retry_at" =~ [.][0-9]*[1-9] ]] || round_up=1
+			wait_seconds=$((10#${retry_at%%.*} + round_up - now))
+			[[ "$wait_seconds" -gt 0 ]] || wait_seconds=1
+		elif [[ "$diagnostics" == *"[gh-cooldown] read-ramp active=true"* && "$diagnostics" == *"action=defer"* ]]; then
+			# The ramp record carries no retry_at: wait out the current minute
+			# bucket, capped by the shared deadline.
+			retry_at=""
+			if [[ "$_FULL_LOOP_ADMISSION_DEADLINE" -eq 0 ]]; then
+				_FULL_LOOP_ADMISSION_DEADLINE=$((SECONDS + budget))
+			fi
+			now=$(date +%s) || break
+			wait_seconds=$((60 - now % 60))
+			[[ "$wait_seconds" -le $((_FULL_LOOP_ADMISSION_DEADLINE - SECONDS)) ]] || wait_seconds=$((_FULL_LOOP_ADMISSION_DEADLINE - SECONDS))
+		else
 			break
 		fi
-		retry_at="${diagnostics##*deferred_by=local_admission retry_at=}"
-		retry_at="${retry_at%%[[:space:]]*}"
-		[[ "$retry_at" =~ ^[0-9]{1,10}([.][0-9]+)?$ ]] || break
-		if [[ "$_FULL_LOOP_ADMISSION_DEADLINE" -eq 0 ]]; then
-			_FULL_LOOP_ADMISSION_DEADLINE=$((SECONDS + budget))
-		fi
-		now=$(date +%s) || break
-		round_up=0
-		[[ ! "$retry_at" =~ [.][0-9]*[1-9] ]] || round_up=1
-		wait_seconds=$((10#${retry_at%%.*} + round_up - now))
-		[[ "$wait_seconds" -gt 0 ]] || wait_seconds=1
-		[[ "$attempts" -lt 3 && "$wait_seconds" -le $((_FULL_LOOP_ADMISSION_DEADLINE - SECONDS)) ]] || break
+		[[ "$attempts" -lt 3 && "$wait_seconds" -gt 0 && "$wait_seconds" -le $((_FULL_LOOP_ADMISSION_DEADLINE - SECONDS)) ]] || break
 		print_info "Local GitHub read admission: waiting ${wait_seconds}s (${budget}s recovery budget, retry $((attempts + 1))/3)" >&2
 		sleep "$wait_seconds" || break
 		[[ "$SECONDS" -lt "$_FULL_LOOP_ADMISSION_DEADLINE" ]] || break
