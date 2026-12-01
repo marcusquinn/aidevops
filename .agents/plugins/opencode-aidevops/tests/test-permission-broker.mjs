@@ -416,7 +416,7 @@ test("remote interactive sessions read registered checkouts only (GH#40866)", as
   };
   const remote = make(true);
 
-  for (const tool of ["read", "grep", "glob", "list"]) {
+  for (const tool of ["read", "glob", "list"]) {
     assert.deepEqual(await ask(remote, `repo-${tool}`, tool, [`${repo}/src/*`]), { reply: "once", hook: "allow" });
   }
   assert.match(readFileSync(blockerLog, "utf8"), /permission_remote_repository_read_allowed/);
@@ -425,6 +425,8 @@ test("remote interactive sessions read registered checkouts only (GH#40866)", as
     ["write", "write", [`${repo}/src/*`]],
     ["edit", "edit", [`${repo}/*`]],
     ["bash", "bash", [`${repo}/*`]],
+    // Directory grep returns descendant content (e.g. .env) the path checks miss.
+    ["grep", "grep", [`${repo}/*`]],
     ["unregistered", "read", [`${other}/*`]],
     ["root-entry", "read", ["/etc/*"]],
     ["git-dir", "read", [`${repo}/.git/*`]],

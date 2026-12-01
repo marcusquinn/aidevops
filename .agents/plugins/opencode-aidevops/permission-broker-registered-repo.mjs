@@ -37,7 +37,11 @@ function registeredRootSet(paths) {
 // GH#40866 #aidevops:trust-boundary: a remote-interactive (Buzz) session may
 // read, never write, inside registered checkouts. Git internals stay gated
 // (remote URLs can embed tokens), and so does everything the broker forbids.
+// grep stays gated: a directory search returns content from descendants
+// (e.g. a checkout's .env) that the path checks never see.
 export function isRegisteredRepositoryRead(context, raw, forbiddenPattern, repositoryPaths) {
+  const callID = raw?.tool?.callID || raw?.callID || "";
+  if (context.toolCalls.get(callID)?.tool === "grep") return false;
   const forbidden = { test: (value) => forbiddenPattern.test(value) || value.split("/").includes(".git") };
   return isReadOnlyRequestWithin(context, raw, forbidden, registeredRootSet(repositoryPaths));
 }

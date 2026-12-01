@@ -358,8 +358,11 @@ function recordUpdate(runtime, params) {
   const kind = update.sessionUpdate;
   if (kind === "agent_message_chunk") keepText(session, update.content?.text);
   // A tool that completed was allowed after all (GH#40866).
-  if (kind === "tool_call_update" && update.status === "completed")
+  // Remember it: its decline can still arrive within the grace window.
+  if (kind === "tool_call_update" && update.status === "completed") {
     session.declined.delete(String(update.toolCallId));
+    session.completed.add(String(update.toolCallId));
+  }
   if (runtime.active === session) showStep(session, kind, update);
 }
 
@@ -374,6 +377,7 @@ function recordDecline(runtime, params) {
     .filter((path) => typeof path === "string");
   const title = typeof call.title === "string" && call.title ? call.title : call.kind || "a tool";
   const label = [String(title).slice(0, 120), ...paths.slice(0, 2)].join(" · ");
+  if (call.toolCallId != null && session.completed.has(String(call.toolCallId))) return;
   session.declined.set(String(call.toolCallId ?? session.declined.size), label);
 }
 
@@ -403,6 +407,7 @@ function resetTurn(session) {
   session.updates = 0;
   session.lastStep = "";
   session.declined = new Map();
+  session.completed = new Set();
 }
 
 /** Asks OpenCode to stop the agent's running turn for this delivery. */
@@ -572,6 +577,7 @@ class Runner {
       updates: 0,
       lastStep: "",
       declined: new Map(),
+      completed: new Set(),
       conversation,
       handle: delivery.agent,
       delivery,
