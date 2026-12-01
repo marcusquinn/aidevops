@@ -27,6 +27,7 @@ tools:
 - **Config**: `~/.config/aidevops/gsc-config.json`
 - **Profile**: `~/.aidevops/.agent-workspace/chrome-gsc-profile/`
 - **Screenshots**: `~/.aidevops/.agent-workspace/gsc-screenshots/` (verification)
+- **API status (read-only, no browser)**: `gsc-inspect-helper.sh sitemaps sc-domain:example.com` (see `google-search-console.md`)
 
 **Commands**:
 

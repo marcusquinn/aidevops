@@ -1,5 +1,5 @@
 ---
-description: Google Search Console via MCP (gsc_* tools) with curl fallback
+description: Google Search Console via MCP (gsc_* tools) or the read-only gsc-inspect-helper.sh CLI
 mode: subagent
 tools:
   read: true
@@ -21,8 +21,8 @@ tools:
 
 | | |
 |---|---|
-| **Access** | MCP `gsc_*` tools (primary), curl + OAuth2 (fallback) |
-| **API** | `https://searchconsole.googleapis.com/v1/` |
+| **Access** | MCP `gsc_*` tools (`gsc` agent only), `gsc-inspect-helper.sh` read-only CLI (any agent or runtime) |
+| **API** | `https://searchconsole.googleapis.com/` (`webmasters/v3/…`, `v1/urlInspection/index:inspect`) |
 | **Auth** | Keyless gcloud ADC (service-account impersonation, preferred) or `~/.config/aidevops/gsc-credentials.json` (JSON key, `chmod 600`) |
 | **Metrics** | clicks, impressions, ctr, position |
 | **Dimensions** | query, page, country, device, searchAppearance |
@@ -70,7 +70,7 @@ Google Workspace "Google Cloud session control" can expire ADC and return "Reaut
 
 ## MCP Configuration
 
-> `@anthropic/google-search-console-mcp` is internal/unreleased. If unavailable via npm, use curl fallback or check with aidevops maintainer.
+> `@anthropic/google-search-console-mcp` is internal/unreleased. If unavailable via npm, use the read-only CLI below or check with aidevops maintainer.
 
 ```json
 {
@@ -84,35 +84,17 @@ Google Workspace "Google Cloud session control" can expire ADC and return "Reaut
 }
 ```
 
-## curl Fallback
+## CLI Without the MCP (read-only)
 
-Requires `pip install PyJWT requests`.
+The `gsc` MCP is scoped to the `gsc` agent and can also submit or delete sitemaps. Build+, headless workers and runtimes without the MCP use `gsc-inspect-helper.sh`. It resolves the credentials in Setup, requests only the `webmasters.readonly` scope, sends `x-goog-user-project` for user ADC (`quota_project_id` or `GSC_QUOTA_PROJECT`), and passes the token to curl on stdin, never argv.
 
 ```bash
-ACCESS_TOKEN=$(python3 -c "
-import json, time, jwt, requests
-creds = json.load(open('$HOME/.config/aidevops/gsc-credentials.json'))
-now = int(time.time())
-payload = {'iss': creds['client_email'], 'scope': 'https://www.googleapis.com/auth/webmasters.readonly',
-           'aud': creds['token_uri'], 'iat': now, 'exp': now + 3600}
-signed = jwt.encode(payload, creds['private_key'], algorithm='RS256')
-r = requests.post(creds['token_uri'], data={'grant_type': 'urn:ietf:params:oauth:grant-type:jwt-bearer', 'assertion': signed})
-print(r.json()['access_token'])
-")
-
-# List sites
-curl -s "https://searchconsole.googleapis.com/v1/sites" -H "Authorization: Bearer $ACCESS_TOKEN"
-
-# Search analytics
-curl -s -X POST "https://searchconsole.googleapis.com/v1/sites/https%3A%2F%2Fexample.com/searchAnalytics/query" \
-  -H "Authorization: Bearer $ACCESS_TOKEN" -H "Content-Type: application/json" \
-  -d '{"startDate": "2025-01-01", "endDate": "2025-01-20", "dimensions": ["query", "page"], "rowLimit": 25}'
-
-# Inspect URL (submit for indexing: indexing.googleapis.com/v3/urlNotifications:publish)
-curl -s -X POST "https://searchconsole.googleapis.com/v1/urlInspection/index:inspect" \
-  -H "Authorization: Bearer $ACCESS_TOKEN" -H "Content-Type: application/json" \
-  -d '{"inspectionUrl": "https://example.com/page", "siteUrl": "https://example.com"}'
+gsc-inspect-helper.sh sites                            # siteUrl, permissionLevel
+gsc-inspect-helper.sh sitemaps sc-domain:example.com   # path, lastSubmitted, lastDownloaded, isPending, warnings, errors, contents
+gsc-inspect-helper.sh inspect sc-domain:example.com https://example.com/ https://example.com/about
 ```
+
+Each command prints one JSON object per line. `inspect` adds `verdict`, `coverageState`, `robotsTxtState`, `pageFetchState`, `googleCanonical`, `userCanonical`, `lastCrawlTime`, `crawledAs` and `referringUrls` to each `inspectionUrl`. A failed URL prints an `error` line, the remaining URLs continue, and the command exits 1. Missing credentials and API errors exit 1 with the reason on stderr. Search Analytics exports: `seo-export-gsc.sh` (`seo/data-export.md`).
 
 ## New Property Setup
 
