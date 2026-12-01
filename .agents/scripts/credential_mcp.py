@@ -12,6 +12,7 @@ from pathlib import Path
 
 from credential_literals import SECRET_NAME, finding, read_source
 from credential_process import run
+from credential_program_path import program_or_location_path
 
 
 def migrate_outscraper(path, scripts, confirm):
@@ -137,8 +138,10 @@ def mcp_entry(path, server, entry):
 
 
 def is_credential_file_reference(name, value):
+    # GH#40976: program/directory *_PATH values are not credential files.
     return (name.endswith(('_CREDENTIALS', '_FILE', '_PATH'))
-            and isinstance(value, str) and (os.path.isabs(value) or value.startswith('~/')))
+            and isinstance(value, str) and (os.path.isabs(value) or value.startswith('~/'))
+            and not program_or_location_path(name, value))
 
 
 def unsafe_credential_file(value):
