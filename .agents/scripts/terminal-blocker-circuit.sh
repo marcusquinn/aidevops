@@ -255,25 +255,35 @@ blocked = marker.search(candidate) or (classifier is not None and classifier.sea
 if not blocked and sys.argv[2] != 'true':
     raise SystemExit(1)
 
-reasons = re.findall(r"^TERMINAL_BLOCKER_REASON=(.*)$", candidate, re.M)
+# GH#40861: Markdown hard breaks (trailing spaces/tab or "\"), and CRLF line
+# ends, are formatting rather than value. Strip them from every field before
+# exact allowlist validation; unknown classes and roles still stay unknown.
+def field(name):
+    found = re.findall(r'^TERMINAL_BLOCKER_' + name + r'=(.*)$', candidate, re.M)
+    return [re.sub(r'[ \t\r]*\\?[ \t\r]*$', '', value) for value in found]
+
+def secret_names(name):
+    return [value for value in field(name) if re.fullmatch(r'[A-Z0-9_, ]+', value)]
+
+reasons = field('REASON')
 allowed = {'missing_files_scope', 'files_scope_excluded', 'target_code_blocker', 'external_trigger_pending', 'permission_required', 'source_access_blocked', 'push_policy_timeout', 'network_policy_timeout', 'runner_capability_unmet', 'resource_contended'}
 input_owners = {'user', 'contributor', 'maintainer', 'admin'}
 reason = reasons[0] if len(reasons) == 1 else 'unknown'
 def emit(value, ask_owner='', ask_login=''):
     # Only explicit name declarations from final assistant text, never values
     # or tool output. Bounded and validated before any public projection.
-    declarations = re.findall(r'^TERMINAL_BLOCKER_MISSING_SECRETS=([A-Z0-9_, ]+)$', candidate, re.M)
+    declarations = secret_names('MISSING_SECRETS')
     names = re.split(r'[, ]+', declarations[0]) if len(declarations) == 1 else []
     if len(names) > 32 or not all(re.fullmatch(r'[A-Z][A-Z0-9_]{0,127}', n) for n in names):
         names = []
-    rejected = re.findall(r'^TERMINAL_BLOCKER_REJECTED_SECRETS=([A-Z0-9_, ]+)$', candidate, re.M)
+    rejected = secret_names('REJECTED_SECRETS')
     rejected_names = re.split(r'[, ]+', rejected[0]) if len(rejected) == 1 else []
     if (value != 'runner_capability_unmet' or len(rejected_names) > 32
             or not all(re.fullmatch(r'[A-Z][A-Z0-9_]{0,127}', n) for n in rejected_names)):
         rejected_names = []
     # Only an explicit public question (GH#36760)/trigger (GH#38353) line; never dossier or tool text.
     def public_line(name, eligible):
-        found = re.findall(r'^TERMINAL_BLOCKER_' + name + r'=(.*)$', candidate, re.M)
+        found = field(name)
         line = found[0] if eligible and len(found) == 1 else ''
         return line if 0 < len(line) <= 500 else ''
     print(json.dumps({'reason': value, 'explicit_reason': bool(reasons), 'declared_reasons': reasons, 'ask_owner': ask_owner,
@@ -283,14 +293,14 @@ def emit(value, ask_owner='', ask_login=''):
                      'missing_secrets': sorted(set(names)), 'rejected_secrets': sorted(set(rejected_names)),
                       'detail': candidate[:16000], 'detail_truncated': len(candidate) > 16000}))
 
-owners = re.findall(r"^TERMINAL_BLOCKER_INPUT_OWNER=(.*)$", candidate, re.M)
+owners = field('INPUT_OWNER')
 owner = owners[0] if len(owners) == 1 and owners[0] in input_owners else ''
 # t19386: a single owner that is a GitHub login rather than a role is only a
 # candidate; terminal_blocker_capture_output maps it through verified repository
 # permission, and everything else stays unclassified.
 login_match = re.fullmatch(r'@?([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))', owners[0].strip()) if len(owners) == 1 and not owner else None
 login = login_match.group(1) if login_match else ''
-# A malformed role word (for example trailing whitespace) is not a login.
+# A malformed role word (for example different case or leading whitespace) is not a login.
 if login.lower() in input_owners:
     login = ''
 
