@@ -662,6 +662,7 @@ _health_recovery_slug() {
 # without falsely advancing the successful-refresh marker.
 _health_publication_first_entries() {
 	local entries="$1" runner="$2" first recovery="" epoch attempted times
+	local slug path
 	first="${entries%%$'\n'*}"
 	if [[ -n "${_HEALTH_RECOVERY_SLUG:-}" ]]; then
 		while IFS='|' read -r slug path; do
@@ -678,6 +679,28 @@ _health_publication_first_entries() {
 	fi
 	printf '%s\n' "$first"
 	[[ -z "$recovery" ]] || printf '%s\n' "$recovery"
+	return 0
+}
+
+# Output the publication counts for the caller's final summary.
+_refresh_health_first_dashboards() {
+	local entries="$1" runner="$2" first_entries slug path result
+	local priority_slug="${entries%%|*}" updated=0 deferred=0 failed=0
+	first_entries=$(_health_publication_first_entries "$entries" "$runner")
+	while IFS='|' read -r slug path; do
+		result=0
+		if [[ "$slug" == "$priority_slug" ]]; then
+			_refresh_priority_health_issue "$entries" >/dev/null || result=$?
+		else
+			_refresh_health_repo_bounded "$slug" "$path" "" "" "" >/dev/null || result=$?
+		fi
+		case "$result" in
+		0) updated=$((updated + 1)) ;;
+		75 | 124) deferred=$((deferred + 1)) ;;
+		*) failed=$((failed + 1)) ;;
+		esac
+	done <<<"$first_entries"
+	printf '%s %s %s\n' "$updated" "$deferred" "$failed"
 	return 0
 }
 
@@ -935,21 +958,8 @@ _update_health_issues_with_session_cache() {
 	local refresh_start_epoch
 	refresh_start_epoch=$(date +%s)
 	local priority_slug="${repo_entries%%|*}" updated=0 deferred=0 failed=0 update_ec=0
-	local first_entries slug path
-	first_entries=$(_health_publication_first_entries "$repo_entries" "$routine_runner_user")
-	while IFS='|' read -r slug path; do
-		update_ec=0
-		if [[ "$slug" == "$priority_slug" ]]; then
-			_refresh_priority_health_issue "$repo_entries" >/dev/null || update_ec=$?
-		else
-			_refresh_health_repo_bounded "$slug" "$path" "" "" "" || update_ec=$?
-		fi
-		case "$update_ec" in
-		0) updated=$((updated + 1)) ;;
-		75 | 124) deferred=$((deferred + 1)) ;;
-		*) failed=$((failed + 1)) ;;
-		esac
-	done <<<"$first_entries"
+	local slug path
+	read -r updated deferred failed <<<"$(_refresh_health_first_dashboards "$repo_entries" "$routine_runner_user")"
 	if ! _health_dashboard_optional_work_has_budget "$refresh_start_epoch"; then
 		echo "[stats] Health dashboard optional cross-repo work skipped after priority refresh exhausted its time budget" >>"$LOGFILE"
 		if [[ "$failed" -gt 0 ]]; then
