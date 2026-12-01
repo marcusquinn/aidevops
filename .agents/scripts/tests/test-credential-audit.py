@@ -208,11 +208,12 @@ else:
         self.assertEqual(result.returncode, 0, result.stderr)
         records = [json.loads(line) for line in result.stdout.splitlines()]
         literal_category = 'mcp-literal'
-        expected = {'PUBLIC_CREDENTIALS': 'mcp-credential-file',
-                    'LINK_FILE': 'mcp-credential-file', 'DIRECTORY_FILE': 'mcp-credential-file',
-                    'SERVICE_ACCOUNT_KEY_PATH': 'mcp-credential-file',
-                    'SIGNING_KEY_PATH': 'mcp-credential-file',
-                    'DEPLOY_TOKEN_PATH': 'mcp-credential-file',
+        file_category = 'mcp-credential-file'
+        expected = {'PUBLIC_CREDENTIALS': file_category,
+                    'LINK_FILE': file_category, 'DIRECTORY_FILE': file_category,
+                    'SERVICE_ACCOUNT_KEY_PATH': file_category,
+                    'SIGNING_KEY_PATH': file_category,
+                    'DEPLOY_TOKEN_PATH': file_category,
                     'RELATIVE_CREDENTIALS': literal_category, 'DEMO_API_KEY': literal_category,
                     'PATH_TOKEN': literal_category}
         self.assertEqual(len(records), 2 * len(expected))
