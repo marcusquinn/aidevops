@@ -592,3 +592,30 @@ test("provider exhaustion reports the next route, the parent, or no fallback (GH
   assert.equal(routed.agent.compaction.model, "gh40921b/haiku");
   assert.equal(stranded.agent.compaction.model, "gh40921/luna", "no alternative keeps the route");
 });
+
+test("entitlement rejection persists across processes and toasts once (GH#40922)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "model-unavail-"));
+  const previous = process.env.AIDEVOPS_MODEL_UNAVAILABILITY_FILE;
+  process.env.AIDEVOPS_MODEL_UNAVAILABILITY_FILE = join(dir, "state", "model-unavailability.json");
+  try {
+    const { persistModelUnavailable, isModelUnavailablePersisted } = await import("../model-unavailability.mjs");
+    const { noteCompactionModelRejected } = await import("../compaction-route-notice.mjs");
+    const model = "openai/gpt-t40922-luna";
+    assert.equal(isModelUnavailablePersisted(model, "sig-a"), false);
+    assert.equal(persistModelUnavailable(model, "sig-a", { now: 1000, ttlMs: 500 }), true);
+    // No in-memory record exists, so only the persisted one can apply.
+    assert.equal(isModelUnavailablePersisted(model, "sig-a", 1200), true);
+    assert.equal(isModelUnavailablePersisted(model, "sig-b", 1200), false, "other auth is unaffected");
+    assert.equal(isModelUnavailablePersisted(model, "sig-a", 1600), false, "expired after TTL");
+    const toasts = [];
+    const client = { tui: { showToast: async (toast) => toasts.push(toast) } };
+    assert.equal(await noteCompactionModelRejected(client, model, () => false), false);
+    assert.equal(await noteCompactionModelRejected(client, model), true);
+    assert.equal(await noteCompactionModelRejected(client, model), false);
+    assert.equal(toasts.length, 1);
+  } finally {
+    if (previous === undefined) delete process.env.AIDEVOPS_MODEL_UNAVAILABILITY_FILE;
+    else process.env.AIDEVOPS_MODEL_UNAVAILABILITY_FILE = previous;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

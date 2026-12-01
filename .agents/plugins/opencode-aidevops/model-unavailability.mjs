@@ -2,6 +2,9 @@
 // SPDX-FileCopyrightText: 2026 Marcus Quinn
 
 import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 
 // GH#36698: process-scoped record of definite model-entitlement rejections,
 // keyed by `provider/model` plus an opaque auth signature. A re-login or token
@@ -58,6 +61,61 @@ export function isModelUnavailable(model, authSignature = "", now = Date.now()) 
     return false;
   }
   return true;
+}
+
+// GH#40922: definite rejections are also persisted so a restarted OpenCode
+// process does not route compaction to the rejected model again. Records hold
+// only `provider/model`, the SHA-256 auth signature and an expiry; no tokens.
+function persistedPath() {
+  return process.env.AIDEVOPS_MODEL_UNAVAILABILITY_FILE
+    || join(homedir(), ".aidevops", ".agent-workspace", "state", "model-unavailability.json");
+}
+
+function readPersisted(now) {
+  try {
+    const parsed = JSON.parse(readFileSync(persistedPath(), "utf8"));
+    const records = parsed && typeof parsed === "object" && parsed.records && typeof parsed.records === "object"
+      ? parsed.records : {};
+    return Object.fromEntries(Object.entries(records)
+      .filter(([, expiresAt]) => Number.isFinite(expiresAt) && expiresAt > now));
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Persist one rejection (atomic write, best effort). Expired records are pruned.
+ * @returns {boolean} whether the record was written
+ */
+export function persistModelUnavailable(model, authSignature, { ttlMs = DEFAULT_TTL_MS, now = Date.now() } = {}) {
+  const candidate = String(model || "");
+  const signature = String(authSignature || "");
+  if (!candidate || !signature) return false;
+  const path = persistedPath();
+  const temp = `${path}.${process.pid}.tmp`;
+  try {
+    const records = readPersisted(now);
+    delete records[`${candidate}\0${signature}`];
+    records[`${candidate}\0${signature}`] = now + Math.max(0, Number(ttlMs) || DEFAULT_TTL_MS);
+    const keys = Object.keys(records);
+    for (const key of keys.slice(0, Math.max(0, keys.length - MAX_RECORDS))) delete records[key];
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(temp, JSON.stringify({ version: 1, records }), { mode: 0o600 });
+    renameSync(temp, path);
+    return true;
+  } catch {
+    try { unlinkSync(temp); } catch { /* temp file may not exist */ }
+    return false;
+  }
+}
+
+/** Check the in-memory and persisted stores for a rejection by this credential signature. */
+export function isModelUnavailablePersisted(model, authSignature = "", now = Date.now()) {
+  if (isModelUnavailable(model, authSignature, now)) return true;
+  const candidate = String(model || "");
+  const signature = String(authSignature || "");
+  if (!candidate || !signature) return false;
+  return Boolean(readPersisted(now)[`${candidate}\0${signature}`]);
 }
 
 /** Remove one model and credential pair from the unavailability store. */

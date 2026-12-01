@@ -238,7 +238,7 @@ async function handleOpenAIProviderFetch({ client, originalFetch, input, init })
     ctx.response = await recordCodexModelRejection(ctx.response, retryInput, extendRequestInit(init, {
       headers: headersFrom(prepared.input, firstInit),
       ...(originalBody === undefined ? {} : { body: originalBody }),
-    }));
+    }), ctx.client);
     if (await isOpenAIUsageLimitResponse(ctx.response)) return await handleOpenAIUsageLimit(ctx);
     if (await isOpenAIAuthFailureResponse(ctx.response)) return await handleOpenAIAuthFailure(ctx);
     return ctx.response;
