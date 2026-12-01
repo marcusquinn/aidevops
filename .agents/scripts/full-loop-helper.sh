@@ -164,7 +164,8 @@ cmd_commit_and_pr() {
 		"$summary_testing" "$summary_what" "$base_ref" || return 1
 
 	local commit_full_message="" footer_non_closing=0
-	_commit_footer_is_non_closing "$keep_issue_open" "$allow_parent_close" "$parent_issue" "$base_ref" &&
+	_commit_footer_is_non_closing "$keep_issue_open" "$allow_parent_close" "$parent_issue" "$base_ref" \
+		"$issue_number" "$repo" "${completion_bookkeeping:-0}" &&
 		footer_non_closing=1
 	commit_full_message=$(_commit_message_with_issue_footer "$commit_message" "$issue_number" "$footer_non_closing")
 	_stage_and_commit "$commit_full_message" || return 1
@@ -252,7 +253,11 @@ _pending_change_is_planning_only() {
 	local paths="" path="" comparison_base=""
 	comparison_base=$(_pending_runtime_comparison_base "$base_ref") || return 1
 	paths=$(git diff --no-renames --name-only "$comparison_base") || return 1
-	paths+=$'\n'$(git ls-files --others --exclude-standard) || return 1
+	local repo_root="" untracked=""
+	repo_root=$(git rev-parse --show-toplevel) || return 1
+	# Root-scoped: plain ls-files is cwd-relative and cwd-limited.
+	untracked=$(git -C "$repo_root" ls-files --others --exclude-standard) || return 1
+	paths+=$'\n'"$untracked"
 	paths=$(printf '%s\n' "$paths" | sed '/^$/d')
 	[[ -n "$paths" ]] || return 1
 	while IFS= read -r path; do
@@ -269,9 +274,16 @@ _pending_change_is_planning_only() {
 # latter two. Returns 0 when the commit footer must be non-closing.
 _commit_footer_is_non_closing() {
 	local keep_open="$1" allow_close="$2" is_parent="$3" base_ref="$4"
+	local issue="${5:-}" slug="${6:-}" bookkeeping="${7:-0}"
 	[[ "$keep_open" == "1" ]] && return 0
 	[[ "$allow_close" -eq 0 ]] || return 1
 	[[ "$is_parent" == "1" ]] && return 0
+	# Same receipt the PR body honours for worker review repairs.
+	local origin=""
+	origin=$(session_origin_label)
+	if [[ -n "$issue" && "$bookkeeping" -eq 0 && "$origin" == "${origin%%:*}:worker" ]]; then
+		[[ "$(_review_repair_closing_keyword "$issue" "$slug")" == "For" ]] && return 0
+	fi
 	_pending_change_is_planning_only "$base_ref" && return 0
 	return 1
 }
