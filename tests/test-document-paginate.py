@@ -183,9 +183,12 @@ class PaginateTests(unittest.TestCase):
 
 
     def test_shell_missing_values(self):
+        bash = shutil.which("bash")
+        self.assertIsNotNone(bash, "bash is required for shell option regressions")
+        bash = str(Path(bash).resolve())
         script = 'source "$1"; die() { printf "%s\\n" "$*"; exit 1; }; shift; cmd_paginate "$@"'
         for option in ("--output", "-o", "--footer-pattern", "--line-height", "--max-passes", "--odt-output"):
-            result = subprocess.run(["bash", "-c", script, "test", str(SCRIPTS / "document-creation-convert-lib.sh"), option], capture_output=True, text=True, timeout=10)
+            result = subprocess.run([bash, "-c", script, "test", str(SCRIPTS / "document-creation-convert-lib.sh"), option], capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 1)
             self.assertIn(option + " requires a value", result.stdout)
 
