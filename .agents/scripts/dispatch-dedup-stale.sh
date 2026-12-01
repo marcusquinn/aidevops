@@ -258,6 +258,25 @@ _stale_recovery_latest_tick_ts_from_pages() {
 	return 0
 }
 
+#######################################
+# GH#40882: merged-PR lookup lower bound = the earlier non-empty of the last
+# tick timestamp and the latest claim timestamp (ISO-8601 UTC sorts lexically).
+# Args: $1 = last tick ts (may be empty), $2 = latest dispatch ts (may be empty)
+# Output: ISO timestamp or empty when both are unknown
+#######################################
+_stale_recovery_progress_since() {
+	local tick_ts="${1:-}"
+	local dispatch_ts="${2:-}"
+	if [[ -z "$tick_ts" ]]; then
+		printf '%s' "$dispatch_ts"
+	elif [[ -z "$dispatch_ts" || "$tick_ts" < "$dispatch_ts" ]]; then
+		printf '%s' "$tick_ts"
+	else
+		printf '%s' "$dispatch_ts"
+	fi
+	return 0
+}
+
 _STALE_RECOVERY_LOOKUP_UNKNOWN="unknown"
 
 # A PR body line that references the issue: For/Ref/Resolves #N or slug#N.
@@ -1202,6 +1221,15 @@ _recover_stale_assignment() {
 	if [[ "$_prior_ticks" -gt 0 ]]; then
 		local _merged_lookup="" _fallback=""
 		_last_tick_ts=$(_stale_recovery_latest_tick_ts_from_pages "$_comments_pages")
+		# GH#40882: the lower bound is the earlier of the last tick and the
+		# latest claim, so a PR merged inside the claim window stays visible.
+		# Never default to "now"; an unknown bound preserves the assignment.
+		_last_tick_ts=$(_stale_recovery_progress_since "$_last_tick_ts" "$_latest_dispatch_ts")
+		if [[ -z "$_last_tick_ts" ]]; then
+			printf 'STALE_RECOVERY_UNCERTAIN: issue #%s in %s — no tick or claim timestamp for merged PR lookup; preserving assignment\n' \
+				"$issue_number" "$repo_slug"
+			return 1
+		fi
 		if ! _merged_lookup=$(_stale_recovery_find_merged_pr_since "$issue_number" "$repo_slug" "$_last_tick_ts" stats); then
 			printf 'STALE_RECOVERY_UNCERTAIN: issue #%s in %s — merged PR lookup incomplete; preserving assignment\n' \
 				"$issue_number" "$repo_slug"
@@ -1232,7 +1260,16 @@ _recover_stale_assignment() {
 		_next_tick="$_prior_ticks"
 	fi
 	if [[ "$_next_tick" -ge "$_threshold" ]]; then
-		_stale_recovery_escalate "$issue_number" "$repo_slug" "$stale_assignees" "$reason" "$_threshold" "$_next_tick" "$_latest_dispatch_ts" "${_last_tick_ts:-$_checked_through}" || return 1
+		# GH#40882: never use "now" as the final lookup bound.
+		if [[ -z "$_last_tick_ts" ]]; then
+			_last_tick_ts=$(_stale_recovery_progress_since "$(_stale_recovery_latest_tick_ts_from_pages "$_comments_pages")" "$_latest_dispatch_ts")
+		fi
+		if [[ -z "$_last_tick_ts" ]]; then
+			printf 'STALE_RECOVERY_UNCERTAIN: issue #%s in %s — no tick or claim timestamp for final merged PR lookup; preserving assignment\n' \
+				"$issue_number" "$repo_slug"
+			return 1
+		fi
+		_stale_recovery_escalate "$issue_number" "$repo_slug" "$stale_assignees" "$reason" "$_threshold" "$_next_tick" "$_latest_dispatch_ts" "$_last_tick_ts" || return 1
 		return 0
 	fi
 	# ── End stale-recovery escalation check ──────────────────────────────
