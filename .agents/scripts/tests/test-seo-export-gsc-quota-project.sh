@@ -31,6 +31,8 @@ gcloud() {
 
 curl() {
 	printf '%s\n' "$*" >>"$REQUEST_LOG"
+	# Drain the piped header like real curl -H @- so the writer never races SIGPIPE.
+	[[ -t 0 ]] || cat >/dev/null
 	if [[ "$CURL_EXIT_CODE" -ne 0 ]]; then
 		printf 'simulated curl failure\n' >&2
 		return "$CURL_EXIT_CODE"
@@ -105,6 +107,7 @@ printf '%s\n' '{"type":"authorized_user","quota_project_id":"quota-project-123"}
 run_export
 assert_contains "user ADC sends quota project" "$REQUEST_LOG" "x-goog-user-project: quota-project-123"
 assert_contains "ADC token requests GSC scope" "$GCLOUD_LOG" "--scopes=https://www.googleapis.com/auth/webmasters.readonly"
+assert_not_contains "bearer token stays out of curl argv" "$REQUEST_LOG" "Authorization: Bearer"
 
 reset_case
 unset GOOGLE_APPLICATION_CREDENTIALS

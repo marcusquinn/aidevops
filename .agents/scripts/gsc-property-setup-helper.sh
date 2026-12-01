@@ -73,10 +73,11 @@ _gsc_setup_call() {
 	fi
 	local token
 	token=$(_gsc_setup_token) || return 1
-	local -a args=(-sS -X "$method" "$url" -H "Authorization: Bearer $token" -H "Content-Type: application/json" -w '\n%{http_code}')
+	# The bearer token reaches curl on stdin, never argv (GH#40938).
+	local -a args=(-sS -X "$method" "$url" -H @- -H "Content-Type: application/json" -w '\n%{http_code}')
 	[[ -n "$body" ]] && args+=(-d "$body")
 	local out code
-	out=$(curl "${args[@]}") || return 1
+	out=$(printf 'Authorization: Bearer %s\n' "$token" | curl "${args[@]}") || return 1
 	code="${out##*$'\n'}"
 	out="${out%$'\n'*}"
 	if [[ "$code" != 2* ]]; then
