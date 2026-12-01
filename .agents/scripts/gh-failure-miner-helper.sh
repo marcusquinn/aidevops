@@ -906,6 +906,24 @@ fetch_repo_level_runs_json() {
 	return 0
 }
 
+# GH#40902: a pull_request_target run carries no draft flag, so look up the
+# open PRs for its head (owner:branch). Returns 0 only when an open draft PR is
+# confirmed; lookup failures keep the run (existing behaviour).
+# Args: repo slug, run JSON
+workflow_run_from_open_draft_pr() {
+	local repo_slug="$1" run_json="$2"
+	local head_ref="" draft_count=""
+	head_ref=$(printf '%s\n' "$run_json" | jq -r '
+		if .event == "pull_request_target" and (.head_branch // "") != "" and (.head_repository.owner.login // "") != ""
+		then "\(.head_repository.owner.login):\(.head_branch)" | @uri else empty end' 2>/dev/null) || head_ref=""
+	[[ -n "$head_ref" ]] || return 1
+	# NOSONAR - $repo_slug is a validated owner/repo slug; $head_ref is URI-encoded
+	draft_count=$(gh api "repos/${repo_slug}/pulls?state=open&head=${head_ref}&per_page=10" \
+		--jq '[.[] | select(.draft == true)] | length' 2>/dev/null) || draft_count=""
+	[[ "$draft_count" =~ ^[1-9][0-9]*$ ]] && return 0
+	return 1
+}
+
 # Emit workflow-run events for one repo. Prints the updated run_logs_checked count.
 emit_workflow_run_events() {
 	local repo_slug="$1" since_iso="$2" include_logs="$3"
@@ -936,6 +954,8 @@ emit_workflow_run_events() {
 		completed_at=$(printf '%s\n' "$run_json" | jq -r '.updated_at // empty')
 		head_sha=$(printf '%s\n' "$run_json" | jq -r '.head_sha // empty')
 		[[ -n "$run_id" ]] || continue
+		# GH#40902: draft-PR failures must not form systemic clusters here either.
+		workflow_run_from_open_draft_pr "$repo_slug" "$run_json" && continue
 
 		local signature
 		signature=$(resolve_check_signature '{}' "$run_id" "$repo_slug" "$include_logs" "$run_logs_checked" "$max_run_logs")
