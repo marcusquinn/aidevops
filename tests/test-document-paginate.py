@@ -8,7 +8,7 @@ import contextlib
 import importlib.util
 import io
 import shutil
-import subprocess
+import subprocess  # nosec B404
 import sys
 import tempfile
 import unittest
@@ -174,7 +174,7 @@ class PaginateTests(unittest.TestCase):
                 pg.run_tool(["soffice", "--headless"])
             self.assertEqual(run.call_args.kwargs["timeout"], 300)
         for flag, value in (("--max-passes", "-1"), ("--max-passes", "1.5"), ("--line-height", "-1"), ("--line-height", "nan"), ("--line-height", "inf")):
-            result = subprocess.run([sys.executable, str(SCRIPTS / "document-paginate.py"), "unused.odt", "-o", "unused.pdf", flag, value], capture_output=True, text=True, timeout=10)
+            result = subprocess.run([sys.executable, str(SCRIPTS / "document-paginate.py"), "unused.odt", "-o", "unused.pdf", flag, value], capture_output=True, text=True, timeout=10)  # nosec B603
             self.assertEqual(result.returncode, 2)
             self.assertIn(flag, result.stderr)
             self.assertNotIn("Traceback", result.stderr)
@@ -188,7 +188,7 @@ class PaginateTests(unittest.TestCase):
         bash = str(Path(bash).resolve())
         script = 'source "$1"; die() { printf "%s\\n" "$*"; exit 1; }; shift; cmd_paginate "$@"'
         for option in ("--output", "-o", "--footer-pattern", "--line-height", "--max-passes", "--odt-output"):
-            result = subprocess.run([bash, "-c", script, "test", str(SCRIPTS / "document-creation-convert-lib.sh"), option], capture_output=True, text=True, timeout=10)
+            result = subprocess.run([bash, "-c", script, "test", str(SCRIPTS / "document-creation-convert-lib.sh"), option], capture_output=True, text=True, timeout=10)  # nosec B603
             self.assertEqual(result.returncode, 1)
             self.assertIn(option + " requires a value", result.stdout)
 
