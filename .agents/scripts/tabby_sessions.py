@@ -16,7 +16,7 @@ from tabby_session_auth import authentication_slot
 from tabby_session_config import SessionError, endpoint, equivalent_aliases, load_hosts
 from tabby_session_launch import LaunchContext, check_tabby, describe_session, report, request, tabby_executable
 from tabby_session_legacy import local_legacy
-from tabby_session_remote import create, existing_conflict, inventory, requested_name
+from tabby_session_remote import create, inventory, next_name, requested_name
 from tabby_session_state import state_directory
 from tabby_session_transport import attach
 
@@ -34,13 +34,8 @@ def host_action(args, host, hosts, binary):
     # authenticating tab. Never hold it while yielding/launching Tabby requests.
     with authentication_slot(args.state_dir, host, create=not (args.action == "list" or args.dry_run)):
         sessions, clients = inventory(host)
-        name = getattr(args, "name", None)
-        if name and args.dry_run:
-            conflict = existing_conflict(sessions, name, host["sessionPrefix"])
-            if conflict:
-                raise SessionError("Session " + conflict + " already exists; attach with restore " + host["id"])
         if args.action == "new" and not args.dry_run:
-            session, clients = create(host, name)
+            session, clients = create(host, getattr(args, "name", None))
             sessions = [session]
     if args.action == "new" and not args.dry_run:
         report(host, session, "created", "detached; recover with aidevops tabby sessions restore " + host["id"])
@@ -59,8 +54,21 @@ def host_action(args, host, hosts, binary):
     if not sessions:
         print(host["id"] + "\tempty", flush=True)
     if args.action == "new" and args.dry_run:
-        target = ("would-create " + name) if name else "would-create-next-numbered-session"
-        print(host["id"] + "\t" + target + " (no mutation)")
+        print(host["id"] + "\t" + planned_creation(host, sessions, getattr(args, "name", None)) + " (no mutation)")
+
+
+def planned_creation(host, sessions, name):
+    """Dry-run plan; an explicit name fails on the same conflicts as a real new."""
+    return ("would-create " + next_name(host, sessions, name)) if name else "would-create-next-numbered-session"
+
+
+def canonical_name(args, selected):
+    """Validate --name before any SSH probe or Tabby launch."""
+    if args.name is None:
+        return None
+    if args.action != "new":
+        raise SessionError("--name is only valid with new")
+    return requested_name(selected[0], args.name)
 
 
 def doctor(args, hosts):
@@ -123,13 +131,9 @@ def main(argv=None):
     args.state_dir = str(Path(args.state_dir).absolute())
     if args.action in ("new", "_attach") and not args.host:
         raise SessionError("This command requires a host ID")
-    if args.name is not None and args.action != "new":
-        raise SessionError("--name is only valid with new")
     hosts = load_hosts(args.config)
     selected = load_hosts(args.config, args.host)
-    if args.name is not None:
-        # Canonicalise before any SSH probe or Tabby launch.
-        args.name = requested_name(selected[0], args.name)
+    args.name = canonical_name(args, selected)
     if args.action == "doctor":
         return doctor(args, selected)
     if args.remote:
