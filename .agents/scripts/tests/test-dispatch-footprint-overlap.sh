@@ -299,8 +299,14 @@ cat >"${TEST_BIN}/gh" <<'MOCK_GH'
 [[ -z "${MOCK_GH_CALL_LOG:-}" ]] || printf '%s\n' "$*" >>"$MOCK_GH_CALL_LOG"
 # t18668: any issue other than blocker #401 is a candidate whose body is read
 # because production candidate snapshots carry none.
-if [[ "${1:-}" == "pr" && "${2:-}" == "list" && -n "${MOCK_DEFER_PRS:-}" ]]; then
-	printf '%s\n' "$MOCK_DEFER_PRS"
+if [[ "${1:-}" == "pr" && "${2:-}" == "list" ]]; then
+	if [[ -n "${MOCK_DEFER_PRS:-}" ]]; then
+		printf '%s\n' "$MOCK_DEFER_PRS"
+	else
+		# GH#40873: by default an open PR still references in-review blocker
+		# #401 through a non-closing For line, so #401 keeps its brief paths.
+		printf '%s\n' '[{"number":899,"headRefName":"feature/fixture","body":"For #401","files":[{"path":"docs/unrelated.md"}]}]'
+	fi
 	exit 0
 fi
 if [[ "${1:-}" == "issue" && "${2:-}" == "view" && "${3:-}" != "401" ]]; then
@@ -582,13 +588,29 @@ scope_case() {
 	return 0
 }
 scope_case "in-review: linked PR narrows reservation to changed files" "$LINKED_PR" "status:in-review" 0 yes no
-scope_case "in-review: no linked PR keeps brief paths" '[]' "status:in-review" 0 yes yes
+# GH#40873: a complete PR list with no reference to the issue releases it.
+scope_case "in-review: no open PR reference releases reservation" '[]' "status:in-review" 0 no no
 scope_case "in-review: failed PR read keeps brief paths" "$LINKED_PR" "status:in-review" 1 yes yes
+scope_case "in-review: failed empty PR read keeps brief paths" '[]' "status:in-review" 1 yes yes
+FULL_PAGE_PRS=$(jq -cn '[range(100) | {number: (1000 + .), headRefName: "feature/other", body: "", files: [{path: "x.sh"}]}]')
+scope_case "in-review: full 100-PR page without a reference keeps brief paths" "$FULL_PAGE_PRS" "status:in-review" 0 yes yes
+FOR_REF_PR='[{"number":951,"headRefName":"feature/interactive-fix","body":"For #420","files":[{"path":"scripts/a.sh"}]}]'
+scope_case "in-review: non-closing For reference keeps brief paths" "$FOR_REF_PR" "status:in-review" 0 yes yes
+URL_REF_PR='[{"number":952,"headRefName":"feature/other","body":"Ref https://github.com/test/repo/issues/420","files":[{"path":"scripts/a.sh"}]}]'
+scope_case "in-review: issue URL reference keeps brief paths" "$URL_REF_PR" "status:in-review" 0 yes yes
+OTHER_REF_PR='[{"number":953,"headRefName":"feature/other","body":"Resolves #4201","files":[{"path":"scripts/a.sh"}]}]'
+scope_case "in-review: reference to a different issue number releases reservation" "$OTHER_REF_PR" "status:in-review" 0 no no
 scope_case "in-progress: linked PR keeps brief paths" "$LINKED_PR" "status:in-progress" 0 yes yes
+scope_case "in-progress: no open PR keeps brief paths" '[]' "status:in-progress" 0 yes yes
 if grep -q 'event=footprint_pr_scoped issue=#420 repo=test/repo pr=#950 files=1' "$LOGFILE"; then
 	print_result "in-review: narrowing is logged" 0
 else
 	print_result "in-review: narrowing is logged" 1
+fi
+if grep -q 'event=footprint_stale_in_review issue=#420 repo=test/repo' "$LOGFILE"; then
+	print_result "in-review: stale release is logged" 0
+else
+	print_result "in-review: stale release is logged" 1
 fi
 unset MOCK_SCOPE_PRS MOCK_SCOPE_LABEL MOCK_PR_FAIL AIDEVOPS_DISPATCH_LEDGER_DIR
 PATH="$OLD_PATH"
@@ -869,6 +891,16 @@ if _footprint_defer_should_suppress "513" "test/repo" "$snapshot_json"; then
 	print_result "durable defer: PR-scoped in-review blocker stays suppressed" 0
 else
 	print_result "durable defer: PR-scoped in-review blocker stays suppressed" 1 "(state=$(_footprint_defer_status_json "513" "test/repo"))"
+fi
+
+# (e) GH#40873: in-review blocker that no open PR references wakes released.
+export MOCK_DEFER_PRS='[]'
+_footprint_defer_record_overlap "514" "test/repo" "$defer_cand_files" \
+	".agents/scripts/pulse-wrapper.sh|401" "401" ".agents/scripts/pulse-wrapper.sh"
+if ! _footprint_defer_should_suppress "514" "test/repo" "$snapshot_json" && [[ "$(_defer_wake_of 514)" == "blocker_review_released" ]]; then
+	print_result "durable defer: unreferenced in-review blocker wakes review-released" 0
+else
+	print_result "durable defer: unreferenced in-review blocker wakes review-released" 1 "(state=$(_footprint_defer_status_json "514" "test/repo"))"
 fi
 unset MOCK_BLOCKER_LABEL MOCK_BLOCKER_EXTRA_LABEL MOCK_DEFER_PRS AIDEVOPS_DISPATCH_LEDGER_DIR
 PATH="$OLD_PATH"

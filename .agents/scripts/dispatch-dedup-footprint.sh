@@ -89,6 +89,10 @@ _FOOTPRINT_CACHE_TTL=30
 _FOOTPRINT_OPEN_PRS_MEMO_ACTIVE=0
 _FOOTPRINT_OPEN_PRS_REPO=""
 _FOOTPRINT_OPEN_PRS_JSON=""
+# GH#40873: whether the memoised list is a complete, trusted open-PR set.
+_FOOTPRINT_OPEN_PRS_MEMO_COMPLETE=0
+# One page of open PRs; a full page may be truncated, so it is never complete.
+_FOOTPRINT_OPEN_PRS_LIMIT=100
 
 #######################################
 # Compute a portable SHA-256 digest for text.
@@ -300,17 +304,22 @@ _footprint_defer_candidate_body() {
 # shared by _footprint_refresh_inflight_cache and the durable defer wake rule
 # (GH#40634): parent-task reserves nothing; a claimed issue needs
 # implementation evidence (GH#36817); an in-review, non-claimed issue with a
-# linked open PR reserves that PR's files (GH#40406). Call in the current
-# shell (never command substitution) so the GH#38055 open-PR memo survives.
+# linked open PR reserves that PR's files (GH#40406), and one that no open PR
+# references at all, per a complete PR list, reserves nothing (GH#40873).
+# Call in the current shell (never command substitution) so the GH#38055
+# open-PR memo survives. Sets _FOOTPRINT_LIVE_PATHS_RELEASE to "review" when
+# the GH#40873 rule released the reservation, otherwise "".
 # Args: $1 repo, $2 number, $3 is_parent, $4 is_claimed, $5 is_in_review,
 #       $6 body (base64), $7 result var name (paths, empty when none)
 #######################################
+_FOOTPRINT_LIVE_PATHS_RELEASE=""
 _footprint_issue_live_paths() {
 	local repo_slug="$1" num="$2" is_parent_task="$3" is_claimed="$4"
 	local is_in_review="$5" body_b64="$6" result_var="$7"
 	# Locals use an _flp_ prefix so they never shadow the caller's result_var.
 	local _flp_body="" _flp_paths="" _flp_scoped="" _flp_prs=""
 	printf -v "$result_var" '%s' ""
+	_FOOTPRINT_LIVE_PATHS_RELEASE=""
 	[[ "$is_parent_task" == "true" ]] && return 0
 	if [[ "$is_claimed" == "true" ]] &&
 		! _footprint_claimed_coordinator_has_evidence "$repo_slug" "$num"; then
@@ -322,9 +331,16 @@ _footprint_issue_live_paths() {
 	[[ -n "$_flp_body" ]] || return 0
 	_flp_paths=$(_footprint_extract_paths "$_flp_body")
 	# An in-review issue with a linked open PR reserves the files that PR
-	# changes; any uncertainty keeps the declared brief paths.
+	# changes; one that no open PR references (a closed-unmerged PR, or a
+	# merged For #N handoff left open) holds nothing; any uncertainty keeps
+	# the declared brief paths.
 	if [[ "$is_in_review" == true && "$is_claimed" != true ]]; then
 		_footprint_load_open_prs "$repo_slug"
+		if [[ -n "$_flp_paths" ]] && _footprint_open_prs_prove_unreferenced "$num"; then
+			_FOOTPRINT_LIVE_PATHS_RELEASE="review"
+			_footprint_coordinator_log "event=footprint_stale_in_review issue=#${num} repo=${repo_slug}"
+			return 0
+		fi
 		_flp_scoped=$(_footprint_pr_scoped_paths "$num")
 		if [[ -n "$_flp_scoped" ]]; then
 			_flp_prs=$(printf '%s\n' "$_flp_scoped" | sed -n '1p')
@@ -345,9 +361,10 @@ _footprint_issue_live_paths() {
 # holds the recorded footprint. Uses the same per-issue rule as
 # _footprint_refresh_inflight_cache (_footprint_issue_live_paths): a blocker
 # that no longer reserves a footprint (parent-task, or claimed without
-# implementation evidence) wakes with blocker_coordinator_released; a changed
-# footprint hash wakes with blocker_footprint_changed; an unchanged one stays
-# suppressed (GH#40634).
+# implementation evidence) wakes with blocker_coordinator_released; an
+# in-review blocker that no open PR references wakes with
+# blocker_review_released (GH#40873); a changed footprint hash wakes with
+# blocker_footprint_changed; an unchanged one stays suppressed (GH#40634).
 # Args: $1 = blocker issue JSON, $2 = defer state JSON
 #######################################
 _footprint_defer_blocker_wake_reason() {
@@ -375,7 +392,11 @@ _footprint_defer_blocker_wake_reason() {
 	num=$(printf '%s' "$state_json" | jq -r '.blocking_issue // ""')
 	_footprint_issue_live_paths "$repo_slug" "$num" "$is_parent" "$is_claimed" "$is_in_review" "$body_b64" blocker_paths
 	if [[ -z "$blocker_paths" ]]; then
-		printf 'blocker_coordinator_released\n'
+		if [[ "$_FOOTPRINT_LIVE_PATHS_RELEASE" == "review" ]]; then
+			printf 'blocker_review_released\n'
+		else
+			printf 'blocker_coordinator_released\n'
+		fi
 		return 0
 	fi
 	blocker_hash=$(_footprint_hash_text "$(printf '%s\n' "$blocker_paths" | sort -u)") || blocker_hash=""
@@ -925,34 +946,70 @@ _footprint_coordinator_log() {
 # Load the open-PR list (number, branch, body, changed files) for a repo into
 # _FOOTPRINT_OPEN_PRS_RESULT. GH#38055: during a cache rebuild the list is
 # memoised so one read serves every consumer; a failed read is reused as "[]"
-# for that rebuild only. Called in the current shell (never via command
-# substitution) so memo writes persist.
+# for that rebuild only. GH#40873: _FOOTPRINT_OPEN_PRS_COMPLETE is 1 only when
+# the read succeeded, parsed as an array, and is shorter than one page, so
+# callers can tell "no open PRs" from a failed or truncated read. Called in
+# the current shell (never via command substitution) so memo writes persist.
 # Args: $1 = repo_slug
 #######################################
 _FOOTPRINT_OPEN_PRS_RESULT=""
-# jq definition shared by every "PR linked to issue" test: branch name with a
-# gh<N> boundary, or a closing keyword referencing #<N> in the body.
+_FOOTPRINT_OPEN_PRS_COMPLETE=0
+# jq definitions shared by every "PR linked to issue" test. pr_links_issue:
+# branch name with a gh<N> boundary, or a closing keyword referencing #<N> in
+# the body. pr_references_issue (GH#40873) is deliberately broader: any #<N>
+# or /issues/<N> mention (For/Ref included), used only to prove that no open
+# PR could still own an issue's files.
 # shellcheck disable=SC2016 # jq source, not shell expansion.
-_FOOTPRINT_PR_LINK_JQ='def pr_links_issue($n):
-	((.headRefName // "") | test("gh" + $n + "([^0-9]|$)")) or
-	((.body // "") | test("(close[sd]?|fix(e[sd])?|resolve[sd]?)[ \t]*#" + $n + "([^0-9]|$)"; "i"));
+_FOOTPRINT_PR_LINK_JQ='def issue_end: "([^0-9]|$)";
+def pr_links_issue($n):
+	((.headRefName // "") | test("gh" + $n + issue_end)) or
+	((.body // "") | test("(close[sd]?|fix(e[sd])?|resolve[sd]?)[ \t]*#" + $n + issue_end; "i"));
+def pr_references_issue($n):
+	pr_links_issue($n) or
+	((.body // "") | test("(#|/issues/)" + $n + issue_end));
 '
 _footprint_load_open_prs() {
 	local repo_slug="$1"
-	local prs=""
+	local prs="" complete=0
 	if [[ -n "$_FOOTPRINT_OPEN_PRS_REPO" && "$_FOOTPRINT_OPEN_PRS_REPO" == "$repo_slug" ]]; then
 		prs="$_FOOTPRINT_OPEN_PRS_JSON"
+		complete="${_FOOTPRINT_OPEN_PRS_MEMO_COMPLETE:-0}"
 	else
-		prs=$(gh pr list --repo "$repo_slug" --state open \
-			--json number,headRefName,body,files --limit 100 2>/dev/null) || prs=""
+		if prs=$(gh pr list --repo "$repo_slug" --state open \
+			--json number,headRefName,body,files --limit "$_FOOTPRINT_OPEN_PRS_LIMIT" 2>/dev/null); then
+			printf '%s' "$prs" | jq -e --argjson cap "$_FOOTPRINT_OPEN_PRS_LIMIT" \
+				'type == "array" and length < $cap' >/dev/null 2>&1 && complete=1
+		else
+			prs=""
+		fi
 		[[ -n "$prs" ]] || prs="[]"
 		if [[ "${_FOOTPRINT_OPEN_PRS_MEMO_ACTIVE:-0}" == "1" ]]; then
 			_FOOTPRINT_OPEN_PRS_REPO="$repo_slug"
 			_FOOTPRINT_OPEN_PRS_JSON="$prs"
+			_FOOTPRINT_OPEN_PRS_MEMO_COMPLETE="$complete"
 		fi
 	fi
 	[[ -n "$prs" ]] || prs="[]"
 	_FOOTPRINT_OPEN_PRS_RESULT="$prs"
+	_FOOTPRINT_OPEN_PRS_COMPLETE="$complete"
+	return 0
+}
+
+#######################################
+# GH#40873: succeed only when the loaded open-PR list is complete and no open
+# PR references the issue at all. Any read failure, truncation or reference
+# (including a non-closing For/Ref) is not proof, so the caller keeps its
+# reservation.
+# Args: $1 = issue_number; reads _FOOTPRINT_OPEN_PRS_RESULT/_COMPLETE
+# Exit: 0 = proven unreferenced, 1 = referenced or unknown
+#######################################
+_footprint_open_prs_prove_unreferenced() {
+	local issue_number="$1"
+	local refs=""
+	[[ "${_FOOTPRINT_OPEN_PRS_COMPLETE:-0}" == "1" && "$issue_number" =~ ^[0-9]+$ ]] || return 1
+	refs=$(printf '%s' "$_FOOTPRINT_OPEN_PRS_RESULT" | jq -r --arg n "$issue_number" "${_FOOTPRINT_PR_LINK_JQ}"'
+		[.[] | select(pr_references_issue($n))] | length' 2>/dev/null) || return 1
+	[[ "$refs" == "0" ]] || return 1
 	return 0
 }
 
@@ -1124,6 +1181,7 @@ _footprint_refresh_inflight_cache() {
 	_FOOTPRINT_OPEN_PRS_MEMO_ACTIVE=1
 	_FOOTPRINT_OPEN_PRS_REPO=""
 	_FOOTPRINT_OPEN_PRS_JSON=""
+	_FOOTPRINT_OPEN_PRS_MEMO_COMPLETE=0
 	while IFS=$'\t' read -r num is_parent_task is_claimed is_in_review body_b64; do
 		[[ -n "$num" ]] || continue
 		_footprint_issue_live_paths "$repo_slug" "$num" "$is_parent_task" "$is_claimed" "$is_in_review" "$body_b64" paths
@@ -1137,6 +1195,7 @@ _footprint_refresh_inflight_cache() {
 	_FOOTPRINT_OPEN_PRS_MEMO_ACTIVE=0
 	_FOOTPRINT_OPEN_PRS_REPO=""
 	_FOOTPRINT_OPEN_PRS_JSON=""
+	_FOOTPRINT_OPEN_PRS_MEMO_COMPLETE=0
 
 	# Store in cache
 	_FOOTPRINT_CACHE_REPO="$repo_slug"
