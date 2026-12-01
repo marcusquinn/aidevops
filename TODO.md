@@ -2601,9 +2601,9 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19448 docs: paged layout standard for structured documents (no stranded headings, breaks by choice) #feat ref:GH#40850 pr:#40851 completed:2026-11-30
 
-- [ ] t19449 feat: automatic stranded-heading page breaks in document-creation-helper.sh PDF conversion #auto-dispatch #feat ref:GH#40863
+- [x] t19449 feat: automatic stranded-heading page breaks in document-creation-helper.sh PDF conversion #auto-dispatch #feat ref:GH#40863 pr:#40865 completed:2026-12-01
 
-- [ ] t19453 Approval final-state check rejects concurrent status:claimed interactive claim and re-applies needs-maintainer-review #auto-dispatch #bug ref:GH#40878
+- [x] t19453 Approval final-state check rejects concurrent status:claimed interactive claim and re-applies needs-maintainer-review #auto-dispatch #bug ref:GH#40878 pr:#40881 completed:2026-12-01
 
 ## In Progress
 
