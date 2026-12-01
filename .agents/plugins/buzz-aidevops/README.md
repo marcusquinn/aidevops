@@ -111,10 +111,12 @@ How a turn runs:
   that it was cancelled. If OpenCode has not ended the turn a minute later (for
   example a stalled model request), the plugin restarts that agent's
   `aidevops buzz acp` process, so later messages still run.
-- OpenCode permission prompts are declined. The aidevops remote-interactive
-  profile already allows ordinary tools and asks only for actions that need a
-  person at the computer, which nobody can approve from Buzz. (Buzz's bundled
-  harnesses allow instead.)
+- Reads (`read`, `grep`, `glob`, `list`) inside repositories registered in
+  `repos.json` run without a prompt, except Git internals and credential
+  files. Every other OpenCode permission prompt is declined, because nobody at
+  the computer can approve it from Buzz and a chat reply is never an approval.
+  The agent then replies with what it was blocked from, so a turn never ends
+  silently. (Buzz's bundled harnesses allow instead.)
 
 ## Set up a community
 

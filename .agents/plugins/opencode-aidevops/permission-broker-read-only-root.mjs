@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 
 // Home-relative toolchain roots workers may read (never write) without a
 // maintainer. Extend deliberately; the broker's forbidden pattern still applies.
@@ -92,15 +92,56 @@ function patternAllowed(pattern, rootSet, realTarget, forbiddenPattern) {
   return !realTarget || within(realTarget, rootSet.realRoots);
 }
 
-export function isReadOnlyRootRead(context, raw, forbiddenPattern) {
+function readOnlyRequestWithin(context, raw, forbiddenPattern, rootSet) {
   const permission = raw?.permission || raw?.type || "";
   const callID = raw?.tool?.callID || raw?.callID || "";
   if (permission !== "external_directory") return false;
   if (!READ_ONLY_TOOLS.has(context.toolCalls.get(callID)?.tool)) return false;
+  if (rootSet.roots.length === 0) return false;
   const realTarget = resolveTarget(context, raw, callID, forbiddenPattern);
   if (realTarget === null) return false;
   const patterns = toPatternList(raw);
   if (patterns.length === 0 || patterns.length > 20) return false;
-  const rootSet = buildRoots(context.home);
   return patterns.every((pattern) => patternAllowed(pattern, rootSet, realTarget, forbiddenPattern));
+}
+
+export function isReadOnlyRootRead(context, raw, forbiddenPattern) {
+  return readOnlyRequestWithin(context, raw, forbiddenPattern, buildRoots(context.home));
+}
+
+// Absolute checkout paths registered in repos.json (`initialized_repos[].path`).
+// An unreadable or malformed file yields no roots, so callers keep the ask.
+export function registeredRepositoryPaths(reposFile, home) {
+  let config;
+  try {
+    config = JSON.parse(readFileSync(reposFile, "utf8"));
+  } catch {
+    return [];
+  }
+  const entries = Array.isArray(config?.initialized_repos) ? config.initialized_repos : [];
+  return entries
+    .map((entry) => (typeof entry?.path === "string" ? entry.path.replace(/^~(?=\/|$)/, home) : ""))
+    .filter((path) => path.startsWith("/"));
+}
+
+// Registered roots resolve fully: the owner declared the checkout, wherever
+// it lives. The filesystem root and unresolvable paths never become roots.
+function registeredRootSet(paths) {
+  const rootSet = { roots: [], realRoots: [] };
+  for (const path of paths) {
+    const root = normalizeAbsolute(path);
+    const real = root && !hasParentSegment(root) ? resolveReal(root) : "";
+    if (!real) continue;
+    rootSet.roots.push(root);
+    rootSet.realRoots.push(real);
+  }
+  return rootSet;
+}
+
+// GH#40866 #aidevops:trust-boundary: a remote-interactive (Buzz) session may
+// read, never write, inside registered checkouts. Git internals stay gated
+// (remote URLs can embed tokens), and so does everything the broker forbids.
+export function isRegisteredRepositoryRead(context, raw, forbiddenPattern, repositoryPaths) {
+  const forbidden = { test: (value) => forbiddenPattern.test(value) || value.split("/").includes(".git") };
+  return readOnlyRequestWithin(context, raw, forbidden, registeredRootSet(repositoryPaths));
 }

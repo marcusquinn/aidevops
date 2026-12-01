@@ -8,7 +8,12 @@ import { homedir } from "os";
 import { recordPermissionBlocker } from "./permission-broker-blocker-log.mjs";
 import { isUnauditedRuntimeRead, recordedDeviceTargets } from "./permission-broker-runtime-read.mjs";
 import { impossibleExternalRead as classifyImpossibleRead, rejectImpossibleToolRead } from "./permission-broker-read-target.mjs";
-import { isReadOnlyRootRead, resolvedRiskTargets } from "./permission-broker-read-only-root.mjs";
+import {
+  isReadOnlyRootRead,
+  isRegisteredRepositoryRead,
+  registeredRepositoryPaths,
+  resolvedRiskTargets,
+} from "./permission-broker-read-only-root.mjs";
 import { isDesignedPollDoomLoop, recordDesignedPollAllow } from "./permission-broker-designed-poll.mjs";
 
 const REQUEST_SCHEMA = "aidevops-permission-capture/v1";
@@ -108,8 +113,8 @@ function normalizePatterns(input, options) {
     .filter(Boolean))].slice(0, 20);
 }
 
-function recordPermissionToolCall(toolCalls, isHeadless, home, input, output) {
-  if (!isHeadless()) return;
+function recordPermissionToolCall(toolCalls, isBrokered, home, input, output) {
+  if (!isBrokered()) return;
   const callID = input?.callID || input?.callId;
   if (!callID) return;
   const args = output?.args || input?.args || {};
@@ -127,7 +132,7 @@ function impossibleExternalRead(context, raw) {
   return classifyImpossibleRead(context, raw, FORBIDDEN_PATTERN);
 }
 
-function recordReadOnlyRootAllow(context, raw) {
+function recordReadOnlyRootAllow(context, raw, reason = "read_only_root") {
   const patterns = normalizePatterns(raw?.patterns ?? raw?.pattern, { home: context.home });
   const callID = raw?.tool?.callID || raw?.callID || "";
   recordPermissionBlocker({
@@ -136,13 +141,13 @@ function recordReadOnlyRootAllow(context, raw) {
     blockerLogPath: context.blockerLogPath,
     capture: null,
     request: {
-      request_id: `read-only-root-${createHash("sha256").update(`${callID}\n${patterns.join("\n")}`).digest("hex").slice(0, 16)}`,
+      request_id: `${reason.replaceAll("_", "-")}-${createHash("sha256").update(`${callID}\n${patterns.join("\n")}`).digest("hex").slice(0, 16)}`,
       permission: "external_directory",
       tool: context.toolCalls.get(callID)?.tool || "",
       risk: { level: "low", grantable: true },
     },
-    event: "permission_read_only_root_allowed",
-    reason: "read_only_root",
+    event: `permission_${reason}_allowed`,
+    reason,
     detail: `Auto-allowed read-only access: ${patterns.join(", ").slice(0, 200)}`,
     status: "allowed",
     blocking: false,
@@ -235,10 +240,26 @@ function onceAllowance(context, request) {
   return null;
 }
 
+// GH#40866 #aidevops:trust-boundary: the only allowance for remote-interactive
+// (Buzz) sessions, which nobody at the computer can answer. Every other ask is
+// left untouched: the Buzz plugin declines it and reports the blocked action.
+function isRemoteRepositoryRead(context, request) {
+  if (context.isHeadless() || !context.isRemoteInteractive()) return false;
+  const paths = registeredRepositoryPaths(context.reposFile, context.home);
+  return isRegisteredRepositoryRead(context, request, FORBIDDEN_PATTERN, paths);
+}
+
 async function handlePermissionEvent(context, input) {
   const { client, isHeadless, toolCalls, loggedEvents, home, blockerLogPath } = context;
   const event = input?.event;
-  if (!isHeadless() || event?.type !== "permission.asked") return;
+  if (event?.type !== "permission.asked") return;
+  if (isRemoteRepositoryRead(context, event.properties)) {
+    if (await replyPermissionRequest(client, event.properties, "once")) {
+      recordReadOnlyRootAllow(context, event.properties, "remote_repository_read");
+    }
+    return;
+  }
+  if (!isHeadless()) return;
   const request = event.properties || {};
   if (impossibleExternalRead(context, request)) {
     await replyPermissionRequest(client, request, "reject");
@@ -255,6 +276,11 @@ async function handlePermissionEvent(context, input) {
 
 function handlePermissionAsk(context, input, output) {
   const { isHeadless, toolCalls, loggedEvents, home, blockerLogPath } = context;
+  if (isRemoteRepositoryRead(context, input)) {
+    output.status = "allow";
+    recordReadOnlyRootAllow(context, input, "remote_repository_read");
+    return;
+  }
   if (!isHeadless()) return;
   const impossible = impossibleExternalRead(context, input);
   if (impossible) {
@@ -275,8 +301,10 @@ function handlePermissionAsk(context, input, output) {
 export function createPermissionBroker({
   client,
   isHeadless,
+  isRemoteInteractive = () => false,
   home = homedir(),
   dataHome = process.env.XDG_DATA_HOME || "",
+  reposFile = process.env.AIDEVOPS_REPOS_JSON || join(home, ".config", "aidevops", "repos.json"),
   blockerLogPath = undefined,
 }) {
   const toolCalls = new Map();
@@ -284,15 +312,18 @@ export function createPermissionBroker({
   const context = {
     client,
     isHeadless,
+    isRemoteInteractive,
     toolCalls,
     loggedEvents,
     home,
     dataHome: dataHome || join(home, ".local", "share"),
+    reposFile,
     blockerLogPath,
   };
+  const isBrokered = () => isHeadless() || isRemoteInteractive();
   return {
     recordToolCall: (input, output) => {
-      recordPermissionToolCall(toolCalls, isHeadless, home, input, output);
+      recordPermissionToolCall(toolCalls, isBrokered, home, input, output);
       rejectImpossibleToolRead(context, input, FORBIDDEN_PATTERN);
     },
     handleEvent: (input) => handlePermissionEvent(context, input),

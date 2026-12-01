@@ -453,7 +453,8 @@ export async function setupAidevopsV2(ctx) {
       // fallback, so the plugin block stays the greeting source (GH#32444, GH#32498).
       greetingEnabled,
     });
-    const permissionBroker = createPermissionBroker({ isHeadless });
+    const remoteInteractive = isRemoteInteractiveConversation(conversation);
+    const permissionBroker = createPermissionBroker({ isHeadless, isRemoteInteractive: () => remoteInteractive });
     providerAuth = createV2ProviderAuthRuntime();
     // Terminal title status is owned by the V2 TUI entrypoint (v2-plugin/tui.mjs):
     // this service process has no reliable terminal and must not write titles.
