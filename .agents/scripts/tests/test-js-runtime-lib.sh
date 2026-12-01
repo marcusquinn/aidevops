@@ -7,7 +7,8 @@ TEST_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPTS_DIR="${TEST_SCRIPT_DIR%/tests}"
 TEST_ROOT=$(mktemp -d)
 trap 'rm -rf "$TEST_ROOT"' EXIT
-RG_BIN=$(command -v rg)
+RG_BIN=$(command -v rg || true)
+GREP_BIN=$(command -v grep)
 BASH_BIN="$BASH"
 ORIGINAL_PATH="$PATH"
 # shellcheck source=../js-runtime-lib.sh
@@ -166,11 +167,18 @@ check_ratchet() {
 	local baseline=5
 	local pattern='command -v '"bun"
 	local status=0
-	matches=$("$RG_BIN" -c -F "$pattern" "$root" -g '*.sh' \
-		-g '!js-runtime-lib.sh' -g '!dev-browser-helper.sh' -g '!**/setup/**') || status=$?
+	if [[ -n "$RG_BIN" ]]; then
+		matches=$("$RG_BIN" -c -F "$pattern" "$root" -g '*.sh' \
+			-g '!js-runtime-lib.sh' -g '!dev-browser-helper.sh' -g '!**/setup/**') || status=$?
+	else
+		# Minimal hosted runners need not install ripgrep to run shell suites.
+		matches=$("$GREP_BIN" -R -c -F --include='*.sh' --exclude=js-runtime-lib.sh \
+			--exclude=dev-browser-helper.sh --exclude-dir=setup "$pattern" "$root") || status=$?
+	fi
 	[[ "$status" -le 1 ]] || return 1
 	while IFS=: read -r path count; do
 		[[ -n "$path" ]] || continue
+		[[ "$count" -gt 0 ]] || continue
 		# Each grandfathered script has one match; agno's is generated code only.
 		case "${path#"$root"/}" in
 		worktree-helper-add.sh | tool-version-check.sh | agno-setup.sh | opencode-runtime-switch-helper.sh | generate-runtime-config.sh)
@@ -189,10 +197,12 @@ check_ratchet() {
 
 test_ratchet() {
 	check_ratchet "$SCRIPTS_DIR"
+	RG_BIN='' check_ratchet "$SCRIPTS_DIR"
 	PATH="$ORIGINAL_PATH"
 	mkdir -p "$TEST_ROOT/ratchet"
 	printf '%s\n' 'if command -v '"bun; then :; fi" >"$TEST_ROOT/ratchet/injected.sh"
 	if check_ratchet "$TEST_ROOT/ratchet"; then return 1; fi
+	if RG_BIN='' check_ratchet "$TEST_ROOT/ratchet"; then return 1; fi
 	return 0
 }
 
@@ -200,6 +210,7 @@ test_shared_constants() {
 	source "${SCRIPTS_DIR}/shared-constants.sh"
 	source "${SCRIPTS_DIR}/shared-constants.sh"
 	[[ -z "${_AIDEVOPS_JS_DETECTED+x}" ]]
+	fixture 'bun node npm npx'
 	js_runner_argv
 	[[ -x "${JS_RUNNER_ARGV[0]}" ]]
 	AIDEVOPS_JS_RUNNER=npx js_runner_argv
