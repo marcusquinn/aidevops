@@ -333,6 +333,10 @@ _commit_and_pr_prepare_metadata() {
 	if [[ -n "${FULL_LOOP_VALIDATOR_FLAKY:-}" ]]; then
 		summary_testing="${summary_testing}${summary_testing:+; }flaky plugin tests (failed in the full suite, passed on serialized rerun; not blocking): ${FULL_LOOP_VALIDATOR_FLAKY}"
 	fi
+	# GH#40892: test files that fail on the PR base too are named with its SHA.
+	if [[ -n "${FULL_LOOP_VALIDATOR_PREEXISTING:-}" ]]; then
+		summary_testing="${summary_testing}${summary_testing:+; }test failures pre-existing on the PR base (not caused by this change; not blocking): ${FULL_LOOP_VALIDATOR_PREEXISTING}"
+	fi
 	files_changed=$(git diff --name-only "$comparison_base" HEAD) || return 1
 	files_changed=$(printf '%s' "$files_changed" | tr '\n' ',' | sed 's/,/, /g')
 	pr_body=$(_build_pr_body "$issue_number" "$summary_what" "$summary_testing" "$files_changed" "" "$closing_keyword" "$runtime_risk" "$testing_level" "$comparison_base") || return 1

@@ -237,6 +237,8 @@ FULL_LOOP_VALIDATOR_DEFERRALS=""
 # GH#40322: plugin tests that failed in the full suite and then passed on a
 # serialized rerun. Set and read the same way as the deferrals above.
 FULL_LOOP_VALIDATOR_FLAKY=""
+# GH#40892: failed test files that also fail on the PR base commit.
+FULL_LOOP_VALIDATOR_PREEXISTING=""
 
 # Print the PR base branch's required status-check contexts, one per line.
 # One lookup per validator run, shared by scope subshells via snapshot_dir.
@@ -399,6 +401,12 @@ _run_scoped_node_checks() {
 				"$snapshot_dir" "$check_index" "$pm run $script_name ($scope_label)"; then
 				continue
 			fi
+			# GH#40892: a test failure that also reproduces on the PR base is not
+			# caused by this change; remote CI remains the required gate.
+			if [[ "$phase" == "test" ]] && _validator_baseline_reproduces "$scope" "$phase_timeout" \
+				"$snapshot_dir" "$check_index" "$pm run $script_name ($scope_label)" "$pm"; then
+				continue
+			fi
 			print_error "[validators] CHECK FAILED (exit ${command_rc}): $pm run $script_name ($scope_label)"
 			_validator_print_failure_log "${snapshot_dir}/command-${check_index}.log"
 			return 1
@@ -540,6 +548,114 @@ _validator_failed_plugin_tests() {
 	return 0
 }
 
+# GH#40892: write the failed test files (relative to the scope) named in a Node
+# spec log, one per line. Returns 1 unless 1-10 existing files are named.
+# Args: $1=scope $2=log $3=output file.
+_validator_failed_test_files() {
+	local scope="$1" log_file="$2" out_file="$3"
+	local raw="" value="" abs_scope="" real_scope="" count=0
+	abs_scope=$(cd "$scope" && pwd) || return 1
+	real_scope=$(cd "$scope" && pwd -P) || return 1
+	: >"$out_file" || return 1
+	raw=$(awk '
+		/^[[:space:]]*✖ [^ ]+\.(mjs|cjs|js|ts) \(/ { v = $0; sub(/^[[:space:]]*✖ /, "", v); sub(/ \(.*$/, "", v); print v; next }
+		/^test at / { v = $0; sub(/^test at /, "", v); sub(/:[0-9]+:[0-9]+$/, "", v); print v }
+	' "$log_file") || return 1
+	while IFS= read -r value; do
+		[[ -n "$value" ]] || continue
+		value="${value#file://}"
+		value="${value#"${real_scope}"/}"
+		value="${value#"${abs_scope}"/}"
+		[[ "$value" != /* && "$value" != *..* && -f "${scope}/${value}" ]] || return 1
+		printf '%s\n' "$value" >>"$out_file"
+	done <<<"$raw"
+	awk '!seen[$0]++' "$out_file" >"${out_file}.unique" || return 1
+	mv "${out_file}.unique" "$out_file" || return 1
+	count=$(awk 'END { print NR }' "$out_file") || return 1
+	[[ "$count" -ge 1 && "$count" -le 10 ]] || return 1
+	return 0
+}
+
+# Print the first error-looking line of a log, for head/base comparison.
+_validator_failure_headline() {
+	local log_file="$1" line=""
+	line=$(grep -m 1 -E '(Error( \[[A-Z_]+\])?:|^[[:space:]]*(not ok [0-9]+|✖) )' "$log_file" 2>/dev/null) || line="(no headline)"
+	printf '%s\n' "${line#"${line%%[![:space:]]*}"}"
+	return 0
+}
+
+# GH#40892: rerun the failed test files at the PR base in a disposable detached
+# worktree. When every file also fails there, record it as pre-existing and
+# return 0 (not blocking). Any file that passes on base, is missing there, is
+# edited by this change, or a base timeout/setup error returns 1 (block).
+# Args: $1=scope $2=timeout $3=snapshot dir $4=check index $5=label $6=pm.
+_validator_baseline_reproduces() {
+	local scope="$1" t="$2" snapshot_dir="$3" check_index="$4" command_label="$5" pm="$6"
+	local files_file="${snapshot_dir}/preexisting-files-${check_index}"
+	local base_branch="" base_sha="" short_sha="" base_dir="${snapshot_dir}/base-${check_index}"
+	local file="" base_log="" rc=0 result=1 names="" added=0
+	local -a files=()
+	if ! _validator_failed_test_files "$scope" "${snapshot_dir}/command-${check_index}.log" "$files_file"; then
+		print_info "[validators] failure is not attributable to at most 10 named test files; not checking the PR base"
+		return 1
+	fi
+	while IFS= read -r file; do files+=("$file"); done <"$files_file"
+	base_branch=$(_resolve_pr_base_branch origin 2>/dev/null) || base_branch=""
+	[[ -n "$base_branch" ]] || return 1
+	base_sha=$(git merge-base HEAD "origin/${base_branch}" 2>/dev/null) || return 1
+	short_sha=$(git rev-parse --short "$base_sha" 2>/dev/null) || return 1
+	# A PR that edits a failing test must make it pass.
+	for file in "${files[@]}"; do
+		if [[ -n "$(git diff --name-only "$base_sha" -- "${scope}/${file}" 2>/dev/null)" ]]; then
+			print_info "[validators] failed test is modified by this change (${file}); blocking"
+			return 1
+		fi
+	done
+	if ! git worktree add --detach "$base_dir" "$base_sha" >"${snapshot_dir}/base-add-${check_index}.log" 2>&1; then
+		git worktree prune >/dev/null 2>&1
+		return 1
+	fi
+	print_info "[validators] rerunning ${#files[@]} failed test file(s) on PR base ${short_sha}"
+	result=0
+	if [[ "$pm" == "npm" && -f "${base_dir}/${scope}/package-lock.json" ]]; then
+		(
+			cd "${base_dir}/${scope}" || exit 1
+			timeout_sec "$t" npm ci --ignore-scripts --no-audit --no-fund
+		) >"${snapshot_dir}/base-install-${check_index}.log" 2>&1 || result=1
+	fi
+	if [[ "$result" -eq 0 ]]; then
+		for file in "${files[@]}"; do
+			if [[ ! -f "${base_dir}/${scope}/${file}" ]]; then
+				result=1
+				break
+			fi
+			base_log="${snapshot_dir}/base-run-${check_index}-$((added + 1)).log"
+			added=$((added + 1))
+			rc=0
+			(
+				cd "${base_dir}/${scope}" || exit 1
+				timeout_sec "$t" node --test --test-concurrency=1 --test-reporter=spec "$file"
+			) >"$base_log" 2>&1 || rc=$?
+			# Only a genuine test failure reproduces; timeout, pass or tool errors block.
+			if [[ "$rc" -eq 0 || "$rc" -eq 124 ]]; then
+				result=1
+				break
+			fi
+			print_info "[validators] base ${short_sha} failure for ${file}: $(_validator_failure_headline "$base_log")"
+			print_info "[validators] head failure headline: $(_validator_failure_headline "${snapshot_dir}/command-${check_index}.log")"
+			names="${names}${names:+, }${file} (pre-existing on ${short_sha})"
+		done
+	fi
+	git worktree remove --force "$base_dir" >/dev/null 2>&1 || rm -rf "$base_dir"
+	git worktree prune >/dev/null 2>&1
+	if [[ "$result" -ne 0 ]]; then
+		return 1
+	fi
+	print_warning "[validators] PRE-EXISTING (not blocking): failed on PR base ${short_sha} too: ${names}"
+	printf '%s: %s\n' "$command_label" "$names" >>"${snapshot_dir}/preexisting" || return 1
+	return 0
+}
+
 # Escape a test name for Node's --test-name-pattern, which builds a RegExp.
 _validator_regex_escape() {
 	local text="$1"
@@ -630,6 +746,7 @@ _run_project_validators() {
 	local skip_hooks="${1:-0}"
 	FULL_LOOP_VALIDATOR_DEFERRALS=""
 	FULL_LOOP_VALIDATOR_FLAKY=""
+	FULL_LOOP_VALIDATOR_PREEXISTING=""
 	# _validators_should_run returns 0 when validators should run, 1 otherwise.
 	if ! _validators_should_run "$skip_hooks"; then
 		return 0
@@ -693,7 +810,11 @@ _run_project_validators() {
 	done <<<"$scopes"
 	FULL_LOOP_VALIDATOR_DEFERRALS=$(_validator_join_records "${snapshot_dir}/deferred")
 	FULL_LOOP_VALIDATOR_FLAKY=$(_validator_join_records "${snapshot_dir}/flaky")
+	FULL_LOOP_VALIDATOR_PREEXISTING=$(_validator_join_records "${snapshot_dir}/preexisting")
 	rm -rf "$snapshot_dir"
+	if [[ -n "$FULL_LOOP_VALIDATOR_PREEXISTING" ]]; then
+		print_warning "[validators] test failures also present on the PR base (not blocking): ${FULL_LOOP_VALIDATOR_PREEXISTING}"
+	fi
 	if [[ -n "$FULL_LOOP_VALIDATOR_FLAKY" ]]; then
 		print_warning "[validators] flaky plugin tests passed on serialized rerun (not blocking): ${FULL_LOOP_VALIDATOR_FLAKY}"
 	fi
