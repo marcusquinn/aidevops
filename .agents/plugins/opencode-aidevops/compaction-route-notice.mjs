@@ -94,15 +94,20 @@ function rejectedMessage(model, change, persisted) {
     return `${model} was rejected for this account and no other configured model can compact. `
       + "Connect another provider or manually select an available compaction model before restarting OpenCode.";
   }
+  if (!change.to) {
+    return `${model} was rejected for this account and the session's fallback model is unknown. `
+      + "Manually select an available compaction model before restarting OpenCode.";
+  }
   return `${model} was rejected for this account. OpenCode fixes the compaction model at startup. `
-    + `Restart OpenCode and reopen the session to compact on ${change.to || "the session's own model"}.`;
+    + `Restart OpenCode and reopen the session to compact on ${change.to}.`;
 }
 
 /**
  * Show a one-time restart toast when `model` was rejected for compaction.
  * @param {object} options - `client` (toast), `model` (rejected provider/model),
  *   `persisted` (restart recovery saved), `reroute(model)` (running route details)
- * @returns {Promise<boolean>} whether a toast was shown
+ * @returns {Promise<boolean>} whether toast delivery was confirmed; a timeout
+ *   retains the claim because the event may already have been published
  */
 export async function noteCompactionModelRejected({ client, model, persisted = true, reroute = rerouteCompactionOffModel } = {}) {
   const candidate = String(model || "");
@@ -112,10 +117,12 @@ export async function noteCompactionModelRejected({ client, model, persisted = t
   if (typeof client?.tui?.showToast !== "function") return false;
   noticed.add(candidate);
   const controller = new AbortController();
+  let timedOut = false;
   let timer;
   try {
     const timeout = new Promise((_, reject) => {
       timer = setTimeout(() => {
+        timedOut = true;
         controller.abort();
         reject(new Error("Compaction notice request timed out"));
       }, TOAST_REQUEST_TIMEOUT_MS);
@@ -126,10 +133,12 @@ export async function noteCompactionModelRejected({ client, model, persisted = t
       variant: "warning",
       duration: TOAST_DURATION_MS,
     } });
-    await Promise.race([request, timeout]);
+    const result = await Promise.race([request, timeout]);
+    if (result?.error !== undefined) throw result.error;
     return true;
   } catch {
-    noticed.delete(candidate); // Keep concurrent calls deduplicated, but retry a failed delivery.
+    // Retry confirmed failures, not ambiguous timeouts: abort cannot retract an event.
+    if (!timedOut) noticed.delete(candidate);
     return false;
   } finally {
     clearTimeout(timer);

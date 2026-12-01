@@ -685,7 +685,42 @@ test("rejection notices exclude an earlier rejected parent and retry failed deli
   assert.doesNotMatch(toasts[0].body.message, /Restart OpenCode and reopen/);
 });
 
-test("an unresponsive rejection toast has a deadline and keeps concurrent attempts deduplicated (GH#40922)", { timeout: 5000 }, async () => {
+test("an unknown parent fallback requires manual selection before restart (GH#40922)", async () => {
+  const { noteCompactionModelRejected } = await import("../compaction-route-notice.mjs");
+  const model = "openai/gpt-gh40922-unknown-parent";
+  const config = { provider: { openai: { models: {
+    "gpt-gh40922-unknown-parent": { limit: { input: 260000 } },
+  } } } };
+  assert.equal(applyCompactionRouting(config, { tiers: { simple: { models: [model] } } }, {
+    policy: null, localProviders: [], hasCredentials: () => true,
+    rateLimited: noLimits, isUnavailable: () => false, workerSandbox: false,
+  }), true);
+  const toasts = [];
+  const client = { tui: { showToast: async (toast) => toasts.push(toast) } };
+  assert.equal(await noteCompactionModelRejected({ client, model }), true);
+  assert.match(toasts[0].body.message, /fallback model is unknown.*Manually select/);
+  assert.doesNotMatch(toasts[0].body.message, /Restart OpenCode and reopen/);
+});
+
+test("resolved SDK toast errors release the claim for retry (GH#40922)", async () => {
+  const { noteCompactionModelRejected } = await import("../compaction-route-notice.mjs");
+  const { createOpencodeClient } = await import("@opencode-ai/sdk/client");
+  const model = "openai/gpt-gh40922-toast-sdk-error";
+  const reroute = () => [{ running: true, to: "anthropic/claude-haiku-5-5" }];
+  let attempts = 0;
+  // The fake fetch never accesses this URL; the SDK still requires an absolute base.
+  const client = createOpencodeClient({ baseUrl: import.meta.url, fetch: async () => {
+    attempts += 1;
+    return Response.json(attempts === 1 ? { message: "unavailable" } : true,
+      { status: attempts === 1 ? 503 : 200 });
+  } });
+  assert.equal(await noteCompactionModelRejected({ client, model, reroute }), false);
+  assert.equal(await noteCompactionModelRejected({ client, model, reroute }), true);
+  assert.equal(await noteCompactionModelRejected({ client, model, reroute }), false);
+  assert.equal(attempts, 2);
+});
+
+test("an unresponsive rejection toast has a deadline and retains its once-only claim (GH#40922)", { timeout: 5000 }, async () => {
   const { noteCompactionModelRejected } = await import("../compaction-route-notice.mjs");
   const model = "openai/gpt-gh40922-toast-deadline";
   const reroute = () => [{ running: true, to: "anthropic/claude-haiku-5-5" }];
@@ -703,9 +738,8 @@ test("an unresponsive rejection toast has a deadline and keeps concurrent attemp
   assert.equal(signal.aborted, true);
   const toasts = [];
   const recoveredClient = { tui: { showToast: async (toast) => toasts.push(toast) } };
-  assert.equal(await noteCompactionModelRejected({ client: recoveredClient, model, reroute }), true);
   assert.equal(await noteCompactionModelRejected({ client: recoveredClient, model, reroute }), false);
-  assert.equal(toasts.length, 1);
+  assert.equal(toasts.length, 0, "an already published event cannot be retracted on timeout");
 });
 
 test("simultaneous processes preserve distinct entitlement rejection records (GH#40922)", async () => {
