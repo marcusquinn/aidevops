@@ -2619,9 +2619,9 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19465 dirty-worktree-backup-helper: hard-link unchanged untracked payload files across consecutive backups #auto-dispatch #feat ref:GH#40967 pr:#40975 completed:2026-12-01
 
-- [ ] t19466 fix(interactive-start): starting an issue from a sibling issue's linked worktree reuses that worktree #auto-dispatch #bug ref:GH#40979 assignee:marcusquinn logged:2026-12-01 started:2026-12-01 -> [todo/tasks/t19466-brief.md]
+- [x] t19466 fix(interactive-start): starting an issue from a sibling issue's linked worktree reuses that worktree #auto-dispatch #bug ref:GH#40979 assignee:marcusquinn logged:2026-12-01 started:2026-12-01 -> [todo/tasks/t19466-brief.md] pr:#40981 completed:2026-12-01
 
-- [ ] t19467 docs(testing): add a disposable cross-filesystem verification recipe (hdiutil APFS image / rootless Linux) #auto-dispatch #documentation ref:GH#40983 logged:2026-12-01 -> [todo/tasks/t19467-brief.md]
+- [x] t19467 docs(testing): add a disposable cross-filesystem verification recipe (hdiutil APFS image / rootless Linux) #auto-dispatch #documentation ref:GH#40983 logged:2026-12-01 -> [todo/tasks/t19467-brief.md] pr:#40985 completed:2026-12-01
 
 ## In Progress
 
