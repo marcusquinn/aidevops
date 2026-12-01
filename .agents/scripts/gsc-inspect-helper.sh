@@ -155,7 +155,7 @@ cmd_inspect() {
 			resp=""
 		fi
 		jq -nc --arg u "$url" --arg r "$resp" \
-			'{inspectionUrl: $u, error: (($r | fromjson? | .error | objects | {code, status, message}) // "request failed")}'
+			'{inspectionUrl: $u, error: (($r | fromjson? | objects | .error | objects | {code, status, message}) // "request failed")}'
 		failed=1
 	done
 	if [[ "$failed" -ne 0 ]]; then
