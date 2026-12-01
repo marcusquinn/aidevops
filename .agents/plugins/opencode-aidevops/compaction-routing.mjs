@@ -13,6 +13,7 @@ import { isHeadlessWorkerSandbox, releaseUncredentialedWorkerPin } from "./compa
 import { isModelUnavailable, openAIAuthSignature } from "./model-unavailability.mjs";
 import { readCurrentOpenAIAuth } from "./oauth-pool.mjs";
 import { optionsHaveCredentials } from "./provider-credentials.mjs";
+import { rateLimitedProviders } from "./provider-rate-limits.mjs";
 
 // Fixed compaction effort (GH#36169) lives in compaction-effort.mjs.
 
@@ -103,13 +104,15 @@ function allowedCompactionProvider(config, policy, localProviders) {
  * Route unpinned OpenCode compaction summaries to the first simple-tier
  * candidate that has usable credentials, can accept the full managed
  * compaction input, and is allowed by local-provider residency. Unusable
- * candidates are skipped (no OpenAI credentials: Luna -> Haiku 5.5); with no
+ * candidates are skipped (no OpenAI credentials, or every pooled OpenAI
+ * account usage-limited: Luna -> Haiku 5.5); with no
  * fitting candidate compaction stays on the parent model.
  * @param {object} config - OpenCode Config object (mutable)
  * @param {object} routing - resolved aidevops routing table
  * @param {object} [opts] - `policy` (local-only binding), `localProviders`
  *   (list or thunk; read only when the default model needs classifying),
  *   `hasCredentials(providerID)` (defaults to createCompactionCredentialCheck),
+ *   `rateLimited()` (provider -> reset map; defaults to rateLimitedProviders),
  *   `workerSandbox` (headless worker with scoped auth) and `log(message)`
  * @returns {boolean} whether a compaction route was applied
  */
@@ -118,6 +121,7 @@ export function applyCompactionRouting(config, routing, {
   localProviders = () => configuredLocalProviders(),
   hasCredentials = createCompactionCredentialCheck(config, { localProviders }),
   isUnavailable = currentAuthModelUnavailable,
+  rateLimited = rateLimitedProviders,
   workerSandbox = isHeadlessWorkerSandbox(),
   log = (message) => console.warn(message),
 } = {}) {
@@ -128,24 +132,52 @@ export function applyCompactionRouting(config, routing, {
   if (String(compaction.model || "") || String(compaction.variant || "")) return false;
 
   const allowed = allowedCompactionProvider(config, policy, localProviders);
+  const exhausted = poolExhaustionCheck(rateLimited);
   const usable = (model) => {
     const { providerID } = routingModelIdentity(model);
     // t18957: isUnavailable skips a definite entitlement rejection for the current auth.
     return allowed(providerID) && hasCredentials(providerID) && !isUnavailable(model)
-      && inputLimit(config, model) >= DEFAULT_COMPACTION_TARGET;
+      && !exhausted(providerID) && inputLimit(config, model) >= DEFAULT_COMPACTION_TARGET;
   };
   const model = routingCandidates(routing, "simple").find(usable);
   if (!model) return false;
   compaction.model = model;
   // Informational: OpenCode ignores it for compaction; chat.params applies it.
   compaction.variant = compactionReasoning(routing.compactionReasoning);
-  trackAutoRouted(config, { routing, opts: { policy, localProviders, hasCredentials, isUnavailable }, model });
+  trackAutoRouted(config, {
+    routing,
+    opts: { policy, localProviders, hasCredentials, isUnavailable, rateLimited },
+    model,
+  });
   return true;
 }
 
+// GH#40921: an OAuth pool whose every account is usage-limited until a
+// recorded reset cannot compact. Skip it like an uncredentialed provider, so a
+// new OpenCode process compacts on the next candidate (Luna -> Haiku 5.5) and
+// returns to the first one once the reset passes. Read at most once per call.
+function poolExhaustionCheck(rateLimited) {
+  let limited = null;
+  return (providerID) => {
+    if (limited === null) {
+      try {
+        limited = (typeof rateLimited === "function" ? rateLimited() : rateLimited) || {};
+      } catch {
+        limited = {}; // Advisory: an unreadable pool never blocks routing.
+      }
+    }
+    return Boolean(limited[providerID]);
+  };
+}
+
+// `effective` is the first model routed for a config object. OpenCode copies
+// agent.compaction.model into its per-instance Agent state once (GH#40921),
+// so later re-routes only reach a new instance; `effective` is what this
+// window actually compacts on.
 function trackAutoRouted(config, state) {
+  const effective = autoRouted.get(config)?.effective || state.model;
   autoRouted.delete(config);
-  autoRouted.set(config, state);
+  autoRouted.set(config, { ...state, effective });
   while (autoRouted.size > MAX_TRACKED_CONFIGS) autoRouted.delete(autoRouted.keys().next().value);
 }
 
@@ -169,19 +201,44 @@ const MAX_TRACKED_CONFIGS = 8;
  * @returns {number} configs re-routed
  */
 export function rerouteCompactionAfterRejection(model) {
-  const matching = [...autoRouted].filter(([config, state]) =>
-    state.model === model && config.agent?.compaction?.model === model);
-  return matching.filter(([config, state]) => rerouteOne(config, state, model)).length;
+  return rerouteMatching((candidate) => candidate === model).filter((change) => change.rerouted).length;
 }
 
-function rerouteOne(config, state, model) {
+/**
+ * GH#40921: after a usage limit leaves no pooled account of `providerID` able
+ * to serve, re-route every auto-selected compaction model on that provider.
+ * The re-route reaches only a new OpenCode instance; `running` marks configs
+ * whose window still compacts on the exhausted provider.
+ * @returns {Array<{ from: string, to: string, rerouted: boolean, running: boolean }>}
+ *   `from` is the window's effective model; `to` is the route a new instance
+ *   gets ("" when none fits, so compaction would use the parent model)
+ */
+export function rerouteCompactionOffProvider(providerID) {
+  if (!providerID) return [];
+  return rerouteMatching((candidate) => routingModelIdentity(candidate).providerID === providerID);
+}
+
+function rerouteMatching(affected) {
+  const changes = [];
+  for (const [config, state] of [...autoRouted]) {
+    const running = affected(state.effective);
+    const current = config.agent?.compaction?.model;
+    if (!running && !(affected(state.model) && current === state.model)) continue;
+    const rerouted = current === state.model && affected(current) && rerouteOne(config, state, affected);
+    const next = String(config.agent?.compaction?.model || "");
+    changes.push({ from: state.effective, to: affected(next) ? "" : next, rerouted, running });
+  }
+  return changes;
+}
+
+function rerouteOne(config, state, affected) {
   const compaction = config.agent.compaction;
   const previous = { ...compaction };
   delete compaction.model;
   delete compaction.variant;
-  // The request that was rejected is authoritative even if the stored auth
-  // signature cannot be read back identically.
-  const isUnavailable = (candidate) => candidate === model || state.opts.isUnavailable(candidate);
+  // The failed request is authoritative even if the stored auth signature or
+  // pool state cannot be read back identically.
+  const isUnavailable = (candidate) => affected(candidate) || state.opts.isUnavailable(candidate);
   if (applyCompactionRouting(config, state.routing, { ...state.opts, isUnavailable })) return true;
   // No fitting alternative: keep the previous route rather than none.
   Object.assign(compaction, previous);

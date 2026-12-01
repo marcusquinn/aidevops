@@ -102,6 +102,92 @@ test("detects OpenAI usage-limit responses", async () => {
   assert.equal(await isOpenAIUsageLimitResponse(new Response("ok", { status: 200 })), false);
 });
 
+test("sizes usage-limit cooldowns from the ChatGPT reset and separates quota from rate limits (GH#40921)", async () => {
+  const { openAIUsageLimitInfo } = await loadModule();
+  const now = 1_800_000_000_000;
+  const json = (error, status = 429) => new Response(JSON.stringify({ error }), {
+    status, headers: { "content-type": "application/json" },
+  });
+  const reset = now / 1000 + 3 * 3600;
+  assert.deepEqual(await openAIUsageLimitInfo(json({ type: "usage_limit_reached", resets_at: reset }), now),
+    { quota: true, cooldownMs: 3 * 3600_000, resetAt: now + 3 * 3600_000 });
+  // Untyped JSON text, relative reset, and the 8-day cap.
+  assert.deepEqual(await openAIUsageLimitInfo(new Response(JSON.stringify({ error: {
+    type: "usage_limit_reached", resets_in_seconds: 30 * 24 * 3600,
+  } }), { status: 429 }), now), { quota: true, cooldownMs: 8 * 24 * 3600_000, resetAt: now + 8 * 24 * 3600_000 });
+  const transient = await openAIUsageLimitInfo(json({ code: "rate_limit_exceeded", message: "Rate limit reached" }), now);
+  assert.deepEqual(transient, { quota: false, cooldownMs: 300_000, resetAt: 0 });
+  assert.equal((await openAIUsageLimitInfo(new Response("usage limit", { status: 429 }), now)).quota, true);
+});
+
+test("an exhausted single-account pool moves compaction off OpenAI and notifies once (GH#40921)", () => {
+  runProviderScript("openai-compaction-quota-", String.raw`
+    import assert from "node:assert/strict";
+    import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+    import { join } from "node:path";
+
+    const home = process.env.HOME;
+    mkdirSync(join(home, ".aidevops"), { recursive: true });
+    const poolPath = join(home, ".aidevops", "oauth-pool.json");
+    writeFileSync(poolPath, JSON.stringify({ openai: [{
+      email: "only@example.com", access: "only-token", refresh: "only-refresh",
+      expires: Date.now() + 3600_000, status: "active", cooldownUntil: 0,
+    }] }));
+    const authDir = join(process.env.XDG_DATA_HOME, "opencode");
+    mkdirSync(authDir, { recursive: true });
+    writeFileSync(join(authDir, "auth.json"), JSON.stringify({
+      openai: { type: "oauth", access: "only-token", refresh: "only-refresh", expires: Date.now() + 3600_000 },
+    }));
+
+    const { applyCompactionRouting } = await import("./compaction-routing.mjs");
+    const routing = { tiers: { simple: { models: ["openai/gpt-6-luna", "anthropic/claude-haiku-5-5"] } } };
+    const provider = { openai: { models: { "gpt-6-luna": { limit: { input: 260000 } } } } };
+    const opts = { policy: null, localProviders: [], hasCredentials: () => true, isUnavailable: () => false, workerSandbox: false };
+    const running = { provider };
+    assert.equal(applyCompactionRouting(running, routing, opts), true);
+    assert.equal(running.agent.compaction.model, "openai/gpt-6-luna");
+
+    const resetAt = Math.floor(Date.now() / 1000) + 2 * 3600;
+    const toasts = [];
+    const logs = [];
+    console.error = (...args) => logs.push(args.map(String).join(" "));
+    globalThis.fetch = async () => new Response(JSON.stringify({ error: {
+      type: "usage_limit_reached", message: "The usage limit has been reached", resets_at: resetAt,
+    } }), { status: 429, headers: { "content-type": "application/json" } });
+    const { installOpenAIProviderFetchRotation } = await import("./openai-provider-auth.mjs?quota=" + Math.random());
+    installOpenAIProviderFetchRotation({
+      auth: { set: async () => ({}) },
+      tui: { showToast: async ({ body }) => { toasts.push(body); } },
+    });
+    const request = () => fetch("https://chatgpt.com/backend-api/codex/responses", {
+      method: "POST", headers: { authorization: "Bearer only-token" },
+      body: JSON.stringify({ model: "gpt-6-luna", input: "summarize" }),
+    });
+    assert.equal((await request()).status, 429);
+    for (let i = 0; i < 100 && toasts.length === 0; i += 1) await new Promise((r) => setTimeout(r, 10));
+
+    const account = JSON.parse(readFileSync(poolPath, "utf-8")).openai[0];
+    assert.equal(account.status, "rate-limited");
+    assert.ok(Math.abs(account.cooldownUntil - resetAt * 1000) < 5000, "cooldown follows resets_at");
+    assert.equal(toasts.length, 1);
+    assert.equal(toasts[0].variant, "warning");
+    assert.match(toasts[0].message, /openai\/gpt-6-luna hit its usage limit/);
+    assert.match(toasts[0].message, /Restart OpenCode and reopen the session to compact on anthropic\/claude-haiku-5-5/);
+    assert.equal(running.agent.compaction.model, "anthropic/claude-haiku-5-5", "tracked config re-routed");
+    assert.ok(logs.some((line) => line.includes("compaction: openai/gpt-6-luna usage-limited")));
+
+    // A new instance reads the exhausted pool and starts on Haiku.
+    const fresh = { provider };
+    assert.equal(applyCompactionRouting(fresh, routing, opts), true);
+    assert.equal(fresh.agent.compaction.model, "anthropic/claude-haiku-5-5");
+
+    // Notified once per window model.
+    assert.equal((await request()).status, 429);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(toasts.length, 1);
+  `);
+});
+
 test("describes the Platform API probe accurately for ChatGPT OAuth", () => {
   assert.equal(interpretOpenAIValidityStatus(200), "OK");
   assert.match(interpretOpenAIValidityStatus(401), /force refresh/);

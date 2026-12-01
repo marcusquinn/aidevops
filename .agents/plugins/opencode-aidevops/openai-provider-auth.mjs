@@ -44,6 +44,7 @@ import {
   zstdCompressorKind,
 } from "./openai-codex-request.mjs";
 import { parseRetryAfterValue } from "./provider-auth-pool-recovery.mjs";
+import { poolRateLimitedUntil } from "./provider-rate-limits.mjs";
 import { recordCodexModelRejection } from "./openai-codex-model-fallback.mjs";
 
 export { isOpenAITokenRefreshRequest } from "./openai-auth-refresh-recovery.mjs";
@@ -58,6 +59,9 @@ export {
 } from "./openai-codex-request.mjs";
 
 const DEFAULT_OPENAI_COOLDOWN_MS = 300_000;
+const MAX_USAGE_RESET_MS = 8 * 24 * 60 * 60 * 1000;
+// Plan or billing exhaustion; plain rate-limit wording is transient.
+const QUOTA_MARKERS = ["usage_limit_reached", "usage limit", "usage_not_included", "insufficient_quota", "quota"];
 const USAGE_LIMIT_MARKERS = [
   "usage limit",
   "rate limit",
@@ -95,6 +99,39 @@ async function readOpenAIErrorPayload(response) {
     if (contentType.includes("application/json")) return await cloned.json();
     return { error: { message: await cloned.text() } };
   } catch { return null; }
+}
+
+// A JSON body sent without a JSON content type arrives as message text.
+function usageLimitError(payload) {
+  const error = payload?.error ?? payload ?? {};
+  if (typeof error === "string") return { message: error };
+  if (typeof error.message !== "string" || error.type || error.code) return error;
+  try {
+    const parsed = JSON.parse(error.message);
+    const inner = parsed?.error ?? parsed;
+    if (inner && typeof inner === "object") return { ...inner, message: inner.message ?? error.message };
+  } catch { /* plain-text body */ }
+  return error;
+}
+
+/**
+ * GH#40921: classify a usage-limit response and size its pool cooldown.
+ * ChatGPT `usage_limit_reached` bodies carry the real reset (`resets_at`
+ * epoch seconds, or `resets_in_seconds`); without it an account exhausted for
+ * hours looked usable again after the 5-minute floor. Capped at 8 days.
+ * `quota` separates plan/billing exhaustion from transient rate limits.
+ * @returns {Promise<{ quota: boolean, cooldownMs: number, resetAt: number }>}
+ */
+export async function openAIUsageLimitInfo(response, now = Date.now()) {
+  const error = usageLimitError(await readOpenAIErrorPayload(response));
+  const text = [error.type, error.code, error.message].map((value) => String(value || "").toLowerCase());
+  const quota = text.some((value) => QUOTA_MARKERS.some((marker) => value.includes(marker)));
+  const resetsAt = Number(error.resets_at) * 1000;
+  const resetsIn = Number(error.resets_in_seconds) * 1000;
+  const reset = resetsAt > now ? resetsAt : (resetsIn > 0 ? now + resetsIn : 0);
+  const bodyMs = reset ? Math.min(reset - now, MAX_USAGE_RESET_MS) : 0;
+  const cooldownMs = Math.max(parseRetryAfterMs(response), bodyMs);
+  return { quota, cooldownMs, resetAt: bodyMs ? now + bodyMs : 0 };
 }
 
 export async function isOpenAIUsageLimitResponse(response) {
@@ -173,20 +210,49 @@ function retryOpenAIRequest(ctx, account, kind) {
   return recordAttempt(ctx.attempts, kind, () => ctx.originalFetch(buildRetryRequest(ctx.retryInput), retryInit));
 }
 
+function markUsageLimited(account, limit) {
+  patchAccount("openai", account.email, {
+    status: "rate-limited",
+    cooldownUntil: Date.now() + limit.cooldownMs,
+    lastUsed: new Date().toISOString(),
+  });
+}
+
+// GH#40921: a quota exhaustion that leaves no pooled OpenAI account able to
+// serve also strands an auto-routed compaction model on OpenAI. Re-route it
+// for the next instance and tell the user once (compaction-route-notice.mjs).
+// Transient rate limits never notify.
+function noteUsageLimitExhaustion(ctx, limit) {
+  if (!limit.quota) return;
+  const until = poolRateLimitedUntil(getAccounts("openai"));
+  if (!until) return;
+  import("./compaction-route-notice.mjs")
+    .then(({ noteCompactionProviderExhausted }) => noteCompactionProviderExhausted({
+      client: ctx.client, providerID: "openai", resetAt: Math.max(limit.resetAt, until),
+    }))
+    .catch(() => {}); // Best effort: never affects the returned response.
+}
+
 async function handleOpenAIUsageLimit(ctx) {
   const { client, input, init, response } = ctx;
+  const limit = await openAIUsageLimitInfo(response);
   const current = resolveOpenAIAccount(extractBearerToken(input, init));
   if (!current) return response;
   const currentEmail = current?.email || "unknown";
-  patchAccount("openai", current.email, {
-    status: "rate-limited",
-    cooldownUntil: Date.now() + parseRetryAfterMs(response),
-    lastUsed: new Date().toISOString(),
-  });
+  markUsageLimited(current, limit);
   console.error(`[aidevops] OpenAI provider: usage/rate limit for ${currentEmail} — rotating pool account`);
   const rotated = await rotateOpenAIPoolToken(client, current?.email);
-  if (!rotated?.access) return response;
-  return retryOpenAIRequest(ctx, rotated, "usage-rotate");
+  if (!rotated?.access) {
+    noteUsageLimitExhaustion(ctx, limit);
+    return response;
+  }
+  const retry = await retryOpenAIRequest(ctx, rotated, "usage-rotate");
+  if (!await isOpenAIUsageLimitResponse(retry)) return retry;
+  // The rotated account is limited too: record it so routing sees the pool state.
+  const retryLimit = await openAIUsageLimitInfo(retry);
+  markUsageLimited(rotated, retryLimit);
+  noteUsageLimitExhaustion(ctx, retryLimit);
+  return retry;
 }
 
 // Adopt the pool account in the provider, then retry. On adoption failure keep

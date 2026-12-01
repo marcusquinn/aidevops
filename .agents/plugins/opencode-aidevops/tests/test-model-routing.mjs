@@ -332,19 +332,21 @@ test("agent routing metadata defers tier selection while preserving explicit mod
 });
 
 const credentialed = () => true;
+// The default reads the real OAuth pool; tests pin it (GH#40921).
+const noLimits = () => ({});
 
 test("compaction uses the simple route only when its input budget fits the managed target", () => {
   const routing = { tiers: { simple: { models: ["openai/gpt-6-luna"], reasoning: { openai: "low" } } } };
   const config = { provider: { openai: { models: {
     "gpt-6-luna": { limit: { input: 260000, output: 128000, context: 388000 } },
   } } } };
-  assert.equal(applyCompactionRouting(config, routing, { hasCredentials: credentialed }), true);
+  assert.equal(applyCompactionRouting(config, routing, { rateLimited: noLimits, hasCredentials: credentialed }), true);
   assert.deepEqual(config.agent.compaction, { model: "openai/gpt-6-luna", variant: "high" });
 
   const tooSmall = { provider: { openai: { models: {
     "gpt-6-luna": { limit: { input: 239999 } },
   } } } };
-  assert.equal(applyCompactionRouting(tooSmall, routing, { hasCredentials: credentialed }), false);
+  assert.equal(applyCompactionRouting(tooSmall, routing, { rateLimited: noLimits, hasCredentials: credentialed }), false);
   assert.deepEqual(tooSmall.agent.compaction, {});
 });
 
@@ -357,7 +359,7 @@ test("compaction skips a too-small first simple candidate for the next that fits
     anthropic: { models: { "claude-haiku-4-5": { limit: { context: 200000, output: 32000 } } } },
     openai: { models: { "gpt-6-luna": { limit: { input: 260000, output: 128000, context: 388000 } } } },
   } };
-  assert.equal(applyCompactionRouting(config, routing, { hasCredentials: credentialed }), true);
+  assert.equal(applyCompactionRouting(config, routing, { rateLimited: noLimits, hasCredentials: credentialed }), true);
   assert.equal(config.agent.compaction.model, "openai/gpt-6-luna");
 });
 
@@ -370,22 +372,22 @@ test("compaction without OpenAI credentials falls back to catalog Haiku 5.5, the
   const env = {};
   const anthropicOnly = config();
   const check = createCompactionCredentialCheck(anthropicOnly, { env, authProviders: new Set(["anthropic"]), localProviders: [] });
-  assert.equal(applyCompactionRouting(anthropicOnly, routing, { hasCredentials: check }), true);
+  assert.equal(applyCompactionRouting(anthropicOnly, routing, { rateLimited: noLimits, hasCredentials: check }), true);
   assert.deepEqual(anthropicOnly.agent.compaction, { model: "anthropic/claude-haiku-5-5", variant: "xhigh" });
 
   const none = config();
   const noCredentials = createCompactionCredentialCheck(none, { env, authProviders: new Set(), localProviders: [] });
-  assert.equal(applyCompactionRouting(none, routing, { hasCredentials: noCredentials }), false);
+  assert.equal(applyCompactionRouting(none, routing, { rateLimited: noLimits, hasCredentials: noCredentials }), false);
   assert.deepEqual(none.agent.compaction, {});
 
   const keyed = config();
   const envCheck = createCompactionCredentialCheck(keyed, { env: { OPENAI_API_KEY: "x" }, authProviders: new Set(), localProviders: [] });
-  assert.equal(applyCompactionRouting(keyed, routing, { hasCredentials: envCheck }), true);
+  assert.equal(applyCompactionRouting(keyed, routing, { rateLimited: noLimits, hasCredentials: envCheck }), true);
   assert.equal(keyed.agent.compaction.model, "openai/gpt-6-luna");
 
   const disabled = { ...config(), disabled_providers: ["openai"] };
   const disabledCheck = createCompactionCredentialCheck(disabled, { env, authProviders: new Set(["openai", "anthropic"]), localProviders: [] });
-  assert.equal(applyCompactionRouting(disabled, routing, { hasCredentials: disabledCheck }), true);
+  assert.equal(applyCompactionRouting(disabled, routing, { rateLimited: noLimits, hasCredentials: disabledCheck }), true);
   assert.equal(disabled.agent.compaction.model, "anthropic/claude-haiku-5-5");
 });
 
@@ -456,7 +458,7 @@ test("compaction routing keeps local sessions local (GH#35893)", () => {
   });
   const bound = { bound: true, localProviders: ["ollama"] };
 
-  const opts = (extra) => ({ hasCredentials: credentialed, ...extra });
+  const opts = (extra) => ({ rateLimited: noLimits, hasCredentials: credentialed, ...extra });
   const boundLocal = { provider: provider() };
   assert.equal(applyCompactionRouting(boundLocal, routing, opts({ policy: bound })), true);
   assert.equal(boundLocal.agent.compaction.model, "ollama/qwen-big");
@@ -512,7 +514,7 @@ test("headless workers re-route a compaction pin whose provider has no credentia
   const provider = { xai: { models: { "grok-mini": { limit: { input: 260000 } } } } };
   const xaiOnly = (id) => id === "xai";
   const logs = [];
-  const opts = { policy: null, localProviders: [], hasCredentials: xaiOnly, isUnavailable: () => false,
+  const opts = { policy: null, localProviders: [], rateLimited: noLimits, hasCredentials: xaiOnly, isUnavailable: () => false,
     workerSandbox: true, log: (message) => logs.push(message) };
 
   const config = { provider, agent: { compaction: { model: "openai/gpt-5.6-sol", variant: "high" } } };
@@ -538,7 +540,7 @@ test("compaction skips a model rejected for the current auth and re-routes live 
   const routing = { tiers: { simple: { models: ["openai/gpt-t18957-a", "anthropic/claude-haiku-5-5"] } } };
   const config = { provider: { openai: { models: { "gpt-t18957-a": { limit: { input: 260000 } } } } } };
   const rejected = new Set();
-  const opts = { policy: null, localProviders: [], hasCredentials: () => true, isUnavailable: (m) => rejected.has(m) };
+  const opts = { policy: null, localProviders: [], rateLimited: noLimits, hasCredentials: () => true, isUnavailable: (m) => rejected.has(m) };
   assert.equal(applyCompactionRouting(config, routing, opts), true);
   assert.equal(config.agent.compaction.model, "openai/gpt-t18957-a");
   rejected.add("openai/gpt-t18957-a");
@@ -558,7 +560,7 @@ test("compaction re-route never overrides pins and keeps the route without an al
   assert.equal(pinned.agent.compaction.model, "openai/gpt-t18957-b");
   const config = { provider: { openai: { models: { "gpt-t18957-b": { limit: { input: 260000 } } } } } };
   let down = false;
-  const opts = { policy: null, localProviders: [], hasCredentials: () => true, isUnavailable: () => down };
+  const opts = { policy: null, localProviders: [], rateLimited: noLimits, hasCredentials: () => true, isUnavailable: () => down };
   assert.equal(applyCompactionRouting(config, routing, opts), true);
   down = true;
   assert.equal(rerouteCompactionAfterRejection("openai/gpt-t18957-b"), 0);
