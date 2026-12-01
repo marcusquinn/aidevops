@@ -453,14 +453,22 @@ resolve_source_from_subject() {
 	if [[ -n "$pr_number" ]]; then
 		local pr_json
 		pr_json=$(gh api "repos/${repo_slug}/pulls/${pr_number}" 2>/dev/null || printf '{}')
-		local head_sha pr_state
+		local head_sha pr_state pr_draft
 		head_sha=$(printf '%s\n' "$pr_json" | jq -r '.head.sha // empty')
 		pr_state=$(printf '%s\n' "$pr_json" | jq -r '.state // empty')
+		pr_draft=$(printf '%s\n' "$pr_json" | jq -r '.draft // false')
 		# A notification can remain unread after its PR was superseded, closed, or
 		# merged. Mining that stale check cannot identify a currently actionable
 		# systemic failure and can combine several abandoned iterations into a
 		# false cluster (GH#30197).
 		if [[ "$pr_state" != "open" ]] || [[ -z "$head_sha" ]]; then
+			return 1
+		fi
+		# Draft PRs are unfinished by definition, and repositories may require a
+		# gate that fails every draft. Their failures are PR state, not shared CI
+		# breakage; real systemic failures still surface on ready PRs and
+		# default-branch runs (GH#40902).
+		if [[ "$pr_draft" == "true" ]]; then
 			return 1
 		fi
 		printf '%s\n' "pr|#${pr_number}|https://github.com/${repo_slug}/pull/${pr_number}|${pr_number}||${head_sha}"
