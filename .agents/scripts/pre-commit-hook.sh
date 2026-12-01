@@ -801,6 +801,39 @@ validate_pipe_early_exit() {
 	esac
 }
 
+# Run CI's diff-scoped credential-argv check: added lines that put a bearer
+# token or API key into curl argv (visible in the process list). Same base and
+# skip semantics as validate_pipe_early_exit.
+validate_credential_argv() {
+	local checker="${SCRIPT_DIR}/credential-argv-check.sh"
+	local base="${AIDEVOPS_PRE_COMMIT_BASE:-HEAD}"
+	local output="" rc=0
+	[[ $# -gt 0 ]] || return 0
+	if [[ ! -r "$checker" ]]; then
+		print_warning "credential-argv-check.sh not found beside the hook — skipping credential argv validation"
+		return 0
+	fi
+	if ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null; then
+		print_info "No ${base} commit to diff against — skipping credential argv validation"
+		return 0
+	fi
+	print_info "Validating credentials in curl argv on added lines (absolute)..."
+	output=$(bash "$checker" --scan-files --staged --diff-base "$base" "$@" 2>&1) || rc=$?
+	case "$rc" in
+	0) return 0 ;;
+	1)
+		print_error "Credential(s) in curl argv on added lines (CI credential-argv-check fails the same way):"
+		printf '%s\n' "$output" >&2
+		return 1
+		;;
+	*)
+		print_warning "credential-argv-check.sh exited ${rc}; credential argv validation skipped:"
+		printf '%s\n' "$output" >&2
+		return 0
+		;;
+	esac
+}
+
 # Print `file:line: text` for added, non-comment lines in a zero-context diff
 # that source shared-constants.sh with stderr sent to /dev/null.
 # Stdin: `git diff -U0` output for one file. Returns 0 always.
@@ -1687,6 +1720,9 @@ main_pre_commit() {
 	echo "" >&2
 
 	validate_pipe_early_exit "${modified_files[@]}" || ((total_violations += $?))
+	echo "" >&2
+
+	validate_credential_argv "${modified_files[@]}" || ((total_violations += $?))
 	echo "" >&2
 
 	validate_shared_constants_source "${modified_files[@]}" || ((total_violations += $?))
