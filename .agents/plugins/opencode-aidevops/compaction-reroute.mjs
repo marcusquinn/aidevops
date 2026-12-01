@@ -80,14 +80,16 @@ function rerouteMatching(affected) {
     const routable = current === state.model && affected(current);
     const rerouted = routable && rerouteOne(config, state, affected);
     const next = String(config.agent?.compaction?.model || "");
-    changes.push({ from: state.effective, ...fallbackFor(config, next, affected), rerouted, running: affected(state.effective) });
+    // A different model may also have an earlier rejection for the current auth.
+    const unavailable = (candidate) => affected(candidate) || state.opts.isUnavailable(candidate);
+    changes.push({ from: state.effective, ...fallbackFor(config, next, unavailable), rerouted, running: affected(state.effective) });
   }
   return changes;
 }
 
 // Where a new instance compacts: the new route, else the default parent model
 // (OpenCode compacts on the parent when no route fits). `noFallback` marks a
-// parent on the affected provider, where a restart cannot help.
+// unavailable parent, where a restart cannot help.
 function fallbackFor(config, next, affected) {
   if (next && !affected(next)) return { to: next, noFallback: false };
   const parent = String(config.model || "");

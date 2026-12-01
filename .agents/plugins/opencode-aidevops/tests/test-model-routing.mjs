@@ -659,6 +659,32 @@ test("rejected running compaction with no alternative notifies without overridin
   assert.equal(pinned.agent.compaction.model, model);
 });
 
+test("rejection notices exclude an earlier rejected parent and retry failed delivery (GH#40922)", async () => {
+  const { noteCompactionModelRejected } = await import("../compaction-route-notice.mjs");
+  const parent = "openai/gpt-gh40922-parent";
+  const model = "openai/gpt-gh40922-second";
+  const routing = { tiers: { simple: { models: [parent, model] } } };
+  const rejected = new Set([parent]);
+  const config = { model: parent, provider: { openai: { models: {
+    "gpt-gh40922-parent": { limit: { input: 260000 } },
+    "gpt-gh40922-second": { limit: { input: 260000 } },
+  } } } };
+  assert.equal(applyCompactionRouting(config, routing, { policy: null, localProviders: [],
+    hasCredentials: () => true, rateLimited: noLimits, isUnavailable: (candidate) => rejected.has(candidate),
+    workerSandbox: false }), true);
+  assert.equal(config.agent.compaction.model, model);
+  rejected.add(model);
+  const failedClient = { tui: { showToast: async () => { throw new Error("transient toast failure"); } } };
+  assert.equal(await noteCompactionModelRejected({ client: failedClient, model }), false);
+  const toasts = [];
+  const client = { tui: { showToast: async (toast) => toasts.push(toast) } };
+  assert.equal(await noteCompactionModelRejected({ client, model }), true);
+  assert.equal(await noteCompactionModelRejected({ client, model }), false);
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0].body.message, /no other configured model can compact/);
+  assert.doesNotMatch(toasts[0].body.message, /Restart OpenCode and reopen/);
+});
+
 test("simultaneous processes preserve distinct entitlement rejection records (GH#40922)", async () => {
   const dir = mkdtempSync(join(tmpdir(), "model-unavail-writers-"));
   const file = join(dir, "rejections.json");

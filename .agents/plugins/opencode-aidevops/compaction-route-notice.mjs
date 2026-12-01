@@ -119,6 +119,7 @@ export async function noteCompactionModelRejected({ client, model, persisted = t
     } });
     return true;
   } catch {
+    noticed.delete(candidate); // Keep concurrent calls deduplicated, but retry a failed delivery.
     return false;
   }
 }
