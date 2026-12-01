@@ -199,11 +199,11 @@ test_untried_runner_fleet_exemption() {
 		out=$(TERMINAL_BLOCKER_SELF_LOGIN=alpha terminal_blocker_fleet_hold_active "$comments" "$brief" owner/repo 42 "$TEST_ROOT") || exit 1
 		[[ "$out" == *probe=falsified* ]] || exit 1
 		# An untried login passes exactly once.
-		TERMINAL_BLOCKER_SELF_LOGIN=delta terminal_blocker_fleet_hold_active "$comments" "$brief" owner/repo 42 "$TEST_ROOT" >/dev/null && exit 1
+		TERMINAL_BLOCKER_SELF_LOGIN='delta' terminal_blocker_fleet_hold_active "$comments" "$brief" owner/repo 42 "$TEST_ROOT" >/dev/null && exit 1
 		# A second attempt, even after its own observation lands, stays held.
-		TERMINAL_BLOCKER_SELF_LOGIN=delta terminal_blocker_fleet_hold_active "$comments" "$brief" owner/repo 42 "$TEST_ROOT" >/dev/null || exit 1
+		TERMINAL_BLOCKER_SELF_LOGIN='delta' terminal_blocker_fleet_hold_active "$comments" "$brief" owner/repo 42 "$TEST_ROOT" >/dev/null || exit 1
 		comments=$(jq -c --arg r "$revision" --arg f "$fingerprint" '. + [{id:9,author:"delta",author_association:"MEMBER",created_at:"2026-10-27T11:00:00Z",body:("CLAIM_RELEASED reason=blocked runner=delta ts=now\n<!-- aidevops:terminal-blocker-observation revision="+$r+" blocker="+$f+" -->")}]' <<<"$comments")
-		TERMINAL_BLOCKER_SELF_LOGIN=delta terminal_blocker_fleet_hold_active "$comments" "$brief" owner/repo 42 "$TEST_ROOT" >/dev/null || exit 1
+		TERMINAL_BLOCKER_SELF_LOGIN='delta' terminal_blocker_fleet_hold_active "$comments" "$brief" owner/repo 42 "$TEST_ROOT" >/dev/null || exit 1
 		# An unidentified runner never qualifies.
 		TERMINAL_BLOCKER_SELF_LOGIN='' terminal_blocker_fleet_hold_active "$comments" "$brief" owner/repo 42 "$TEST_ROOT" >/dev/null || exit 1
 		exit 0
