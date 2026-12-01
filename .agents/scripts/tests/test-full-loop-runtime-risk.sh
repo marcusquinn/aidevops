@@ -330,6 +330,50 @@ for app_test_path in config/settings/test.yml deploy/test.yaml blueprints/app/ne
 	assert_contains "look-alike ${app_test_path} keeps Critical" "<$app_test_risk>" "<Critical>"
 done
 
+# GH#40896: apostrophes are not literal openers, and the bare noun "session" in
+# YAML prose is not Critical; session keys, tokens and operations still are.
+apostrophe_context=$(_runtime_line_without_complete_literals "don't touch 'session' here")
+assert_contains "apostrophe does not open a literal" "<$apostrophe_context>" "<don't touch  here>"
+YAML_REPO="${TEST_ROOT}/yaml-repo"
+mkdir -p "${YAML_REPO}/data"
+"$TEST_NATIVE_GIT" -C "$YAML_REPO" init -q
+"$TEST_NATIVE_GIT" -C "$YAML_REPO" config user.name "Runtime Risk Test"
+"$TEST_NATIVE_GIT" -C "$YAML_REPO" config user.email "runtime-risk@example.invalid"
+printf 'items:\n  - name: fixture\n' >"${YAML_REPO}/data/catalog.yaml"
+"$TEST_NATIVE_GIT" -C "$YAML_REPO" add -A
+"$TEST_NATIVE_GIT" -C "$YAML_REPO" -c commit.gpgSign=false commit -qm "fixture: catalog base"
+yaml_base=$("$TEST_NATIVE_GIT" -C "$YAML_REPO" rev-parse HEAD)
+yaml_prose_lines=(
+	"    notes: Downloaded by t1 through the discovery browser session's download command."
+	"      Downloaded by t1 through the discovery browser session's download command."
+	"    notes: \"Captured in the browser session's export.\""
+)
+for yaml_line in "${yaml_prose_lines[@]}"; do
+	printf 'items:\n  - name: fixture\n%s\n' "$yaml_line" >"${YAML_REPO}/data/catalog.yaml"
+	yaml_risk=$(cd "$YAML_REPO" && _derive_runtime_risk "" "data/catalog.yaml" "Add catalog notes" "$yaml_base" "WORKTREE")
+	assert_contains "YAML session prose is not Critical: ${yaml_line}" "<$yaml_risk>" "<Medium>"
+done
+yaml_critical_lines=("    session: enabled" "    - session" "    run: session.destroy()" "    notes: destroy session after export"
+	"    scopes: [session, profile]" "    notes: destroy sessions after export" "    run: await session.destroy(); cleanup"
+	"    run: req.session = null" "    scope: session # required scope")
+for yaml_line in "${yaml_critical_lines[@]}"; do
+	printf 'items:\n  - name: fixture\n%s\n' "$yaml_line" >"${YAML_REPO}/data/catalog.yaml"
+	yaml_risk=$(cd "$YAML_REPO" && _derive_runtime_risk "" "data/catalog.yaml" "Add catalog notes" "$yaml_base" "WORKTREE")
+	assert_contains "YAML session config stays Critical: ${yaml_line}" "<$yaml_risk>" "<Critical>"
+done
+printf 'session.destroy();\n// the browser session'"'"'s download command\n' >"${YAML_REPO}/data/app.js"
+yaml_code_risk=$(cd "$YAML_REPO" && _derive_runtime_risk "" "data/app.js" "Add catalog notes" "$yaml_base" "WORKTREE")
+assert_contains "session code outside YAML stays Critical" "<$yaml_code_risk>" "<Critical>"
+# A deleted runtime file after a YAML diff must not inherit the YAML path.
+printf 'log(note, session);\n' >"${YAML_REPO}/src-deleted.js"
+"$TEST_NATIVE_GIT" -C "$YAML_REPO" add -A
+"$TEST_NATIVE_GIT" -C "$YAML_REPO" -c commit.gpgSign=false commit -qm "fixture: runtime file"
+yaml_delete_base=$("$TEST_NATIVE_GIT" -C "$YAML_REPO" rev-parse HEAD)
+printf 'items:\n  - name: fixture\n    notes: Captured in the browser session export.\n' >"${YAML_REPO}/data/catalog.yaml"
+rm -f "${YAML_REPO}/src-deleted.js"
+yaml_delete_context=$(cd "$YAML_REPO" && _runtime_diff_output "$yaml_delete_base" "WORKTREE" "data/catalog.yaml,src-deleted.js" | tr '[:upper:]' '[:lower:]')
+assert_accepted "deleted runtime file after YAML diff stays Critical" _runtime_diff_has_critical_pattern "$yaml_delete_context"
+
 # GH#35709: runtime-owned leftovers must match product staging exclusions.
 RUNTIME_STATE_REPO="${TEST_ROOT}/runtime-state-repo"
 mkdir -p "${RUNTIME_STATE_REPO}/todo/x" "${RUNTIME_STATE_REPO}/.agents/loop-state/nested"

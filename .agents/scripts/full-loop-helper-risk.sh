@@ -410,7 +410,17 @@ _runtime_line_without_complete_literals() {
 		fi
 
 		case "$character" in
-		"'") mode="single" ;;
+		"'")
+			# A quote between two letters is an apostrophe (it's, don't),
+			# not a literal opener (GH#40896). Keeping it as plain text never
+			# hides content, so classification stays fail-closed.
+			if [[ "$index" -gt 0 && "${line:$((index - 1)):1}" == [[:alpha:]] &&
+				"${line:$((index + 1)):1}" == [[:alpha:]] ]]; then
+				output+="$character"
+			else
+				mode="single"
+			fi
+			;;
 		'"') mode="double" ;;
 		'`') mode="backtick" ;;
 		"/")
@@ -454,20 +464,79 @@ _runtime_context_has_session_operation_pattern() {
 # complete literals that have no adjacent executable session operation.
 _runtime_diff_has_critical_pattern() {
 	local context="$1"
-	local line="" content="" executable_context=""
+	local line="" content="" executable_context="" current_path=""
 	while IFS= read -r line; do
 		case "$line" in
-		"+++ "* | "--- "* | "diff --git "* | "index "* | "@@"*) continue ;;
+		"diff --git "*)
+			current_path=""
+			continue
+			;;
+		"--- a/"*)
+			# Deleted files end with "+++ /dev/null"; keep their source path.
+			current_path="${line#--- a/}"
+			continue
+			;;
+		"+++ b/"*)
+			current_path="${line#+++ b/}"
+			continue
+			;;
+		"+++ "* | "--- "* | "index "* | "@@"*) continue ;;
 		+* | -*) content="${line:1}" ;;
 		*) continue ;;
 		esac
 		_runtime_context_has_non_session_critical_pattern "$content" && return 0
 		if _runtime_context_has_session_pattern "$content"; then
 			executable_context=$(_runtime_line_without_complete_literals "$content") || return 0
-			_runtime_context_has_session_pattern "$executable_context" && return 0
-			_runtime_context_has_session_operation_pattern "$executable_context" && return 0
+			if _runtime_context_has_session_pattern "$executable_context" ||
+				_runtime_context_has_session_operation_pattern "$executable_context"; then
+				if _runtime_path_is_yaml "$current_path" &&
+					_runtime_yaml_line_is_session_prose "$content"; then
+					continue
+				fi
+				return 0
+			fi
 		fi
 	done <<<"$context"
+	return 1
+}
+
+_runtime_path_is_yaml() {
+	local path="$1"
+	case "$path" in
+	*.yml | *.yaml) return 0 ;;
+	esac
+	return 1
+}
+
+# YAML data files carry free prose in plain and block scalars (GH#40896). Apply
+# the GH#40564 prose rule there: the bare noun "session" in a multi-word value is
+# not a risk signal. Keys containing the noun, single-token values (ignoring a
+# trailing comment), flow collections, member access or calls on it, and
+# adjacent singular/plural operations stay Critical.
+_runtime_yaml_line_is_session_prose() {
+	local content="$1"
+	local body="" key="" value=""
+	local key_re='^(-[[:space:]]+)*([^:#[:space:]][^:#]*):([[:space:]]+(.*))?$'
+	local item_re='^(-[[:space:]]+)*(.*)$'
+	local member_re='(^|[^[:alnum:]_])sessions?[[:space:]]*(\.[[:alpha:]_]|\(|\[|->|::|=)'
+	local accessor_re='(\.|\$|->|::)sessions?([^[:alnum:]_]|$)'
+	body="${content#"${content%%[![:space:]]*}"}"
+	if [[ "$body" =~ $key_re ]]; then
+		key="${BASH_REMATCH[2]}"
+		value="${BASH_REMATCH[4]}"
+	elif [[ "$body" =~ $item_re ]]; then
+		value="${BASH_REMATCH[2]}"
+	fi
+	_runtime_context_has_session_pattern "$key" && return 1
+	_runtime_context_has_session_operation_pattern "$content" && return 1
+	_runtime_prose_has_critical_pattern "$content" && return 1
+	[[ "$content" =~ $member_re || "$content" =~ $accessor_re ]] && return 1
+	case "$value" in
+	"["* | "{"*) return 1 ;;
+	\"* | \'*) ;;
+	*) value="${value%%[[:space:]]#*}" ;;
+	esac
+	[[ "$value" =~ [^[:space:]][[:space:]]+[^[:space:]] ]] && return 0
 	return 1
 }
 
