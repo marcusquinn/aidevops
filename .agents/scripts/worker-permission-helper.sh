@@ -478,6 +478,7 @@ permission_apply_block() {
 		if gh_issue_edit_safe "$issue_number" --repo "$repo_slug" \
 			--add-label "needs-maintainer-permissions" \
 			--add-label "status:blocked" \
+			--remove-label "status:available" \
 			--remove-label "status:queued" \
 			--remove-label "status:claimed" \
 			--remove-label "status:in-progress" \
