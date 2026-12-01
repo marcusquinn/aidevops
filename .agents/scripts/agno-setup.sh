@@ -12,6 +12,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit
 source "${SCRIPT_DIR}/shared-constants.sh"
 
+# Mixed deployments may still have the older shared-constants.sh.
+if ! declare -F js_runner_argv >/dev/null; then
+	source "${SCRIPT_DIR}/js-runtime-lib.sh"
+fi
+
 # Configuration
 AGNO_DIR="$HOME/.aidevops/agno"
 AGENT_UI_DIR="$HOME/.aidevops/agent-ui"
@@ -36,11 +41,17 @@ check_prerequisites() {
 	fi
 
 	# Check for Bun (preferred) or Node.js
-	if command -v bun &>/dev/null; then
-		print_success "Bun $(bun --version) found (preferred)"
-	elif command -v node &>/dev/null; then
+	local runtime
+	if ! runtime=$(js_runtime_bin); then
+		print_error "Bun or Node.js is required"
+		print_info "Install Bun: curl -fsSL https://bun.sh/install | bash"
+		return 1
+	fi
+	if [[ "${runtime##*/}" == bun ]]; then
+		print_success "Bun $("$runtime" --version) found (preferred)"
+	else
 		local node_version
-		node_version=$(node --version 2>/dev/null | cut -d'v' -f2 | cut -d'.' -f1)
+		node_version=$("$runtime" --version 2>/dev/null | cut -d'v' -f2 | cut -d'.' -f1)
 		if [[ -z "$node_version" ]] || ! [[ "$node_version" =~ ^[0-9]+$ ]]; then
 			print_error "Could not determine Node.js version"
 			return 1
@@ -54,10 +65,6 @@ check_prerequisites() {
 			return 1
 		fi
 		print_info "Node.js found (install Bun for faster setup: curl -fsSL https://bun.sh/install | bash)"
-	else
-		print_error "Bun or Node.js is required"
-		print_info "Install Bun: curl -fsSL https://bun.sh/install | bash"
-		return 1
 	fi
 
 	print_success "All prerequisites met"
@@ -478,20 +485,12 @@ setup_agent_ui() {
 	# Check if already initialized
 	if [[ ! -f "package.json" ]]; then
 		print_info "Creating Agent-UI project..."
-		if command -v bun &>/dev/null; then
-			bun x create-agent-ui@latest . --yes
-		else
-			# NOSONAR - npm scripts required for project scaffolding
-			npx create-agent-ui@latest . --yes
-		fi
+		js_runner_argv || return 1
+		"${JS_RUNNER_ARGV[@]}" create-agent-ui@latest . --yes || return $?
 	else
 		print_info "Agent-UI already initialized, updating dependencies..."
-		if command -v bun &>/dev/null; then
-			bun install
-		else
-			# NOSONAR - npm scripts required for native dependencies
-			npm install
-		fi
+		js_runner_argv install-project || return 1
+		"${JS_RUNNER_ARGV[@]}" || return $?
 	fi
 
 	# Create configuration
@@ -510,6 +509,8 @@ EOF
 	cat >start_agent_ui.sh <<'EOF'
 #!/bin/bash
 cd "$(dirname "$0")"
+# Standalone generated script: no framework library dependency.
+# Policy: .agents/reference/platform-support.md#javascript-runtime-policy
 if command -v bun &> /dev/null; then
     bun run dev
 else

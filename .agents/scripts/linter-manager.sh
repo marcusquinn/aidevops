@@ -13,6 +13,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit
 source "${SCRIPT_DIR}/shared-constants.sh"
 
+# Mixed deployments may still have the older shared-constants.sh.
+if ! declare -F js_runner_argv >/dev/null; then
+	source "${SCRIPT_DIR}/js-runtime-lib.sh"
+fi
+
 # Common constants
 print_header() {
 	local message="$1"
@@ -21,16 +26,11 @@ print_header() {
 	return 0
 }
 
-# Install global npm package (prefers Bun if available)
+# Install global npm package (npm-first; Bun only when npm is absent)
 install_npm_global() {
 	local packages=("$@")
-	if command -v bun &>/dev/null; then
-		bun install -g "${packages[@]}" &>/dev/null
-	elif command -v npm &>/dev/null; then
-		npm install -g --ignore-scripts "${packages[@]}" &>/dev/null
-	else
-		return 1
-	fi
+	js_global_install "${packages[@]}" &>/dev/null || return $?
+	return 0
 }
 
 # Detect scripted/interpreted languages (Python, JS, CSS, Shell, Docker, YAML, PHP, Ruby)

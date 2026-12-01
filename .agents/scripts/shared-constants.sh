@@ -26,6 +26,12 @@ source "${_SC_SELF%/*}/runtime-env.sh"
 # shellcheck source=mkdir-exclusive.sh
 source "${_SC_SELF%/*}/mkdir-exclusive.sh"
 
+# Lazy accessors only: sourcing must not discover or execute JavaScript tools.
+if [[ -z "${_AIDEVOPS_JS_RUNTIME_LIB_LOADED:-}" && -f "${_SC_SELF%/*}/js-runtime-lib.sh" ]]; then
+	# shellcheck source=js-runtime-lib.sh
+	source "${_SC_SELF%/*}/js-runtime-lib.sh"
+fi
+
 # =============================================================================
 # GH#18950 (t2087): Bash 3.2 → bash 4+ runtime re-exec self-heal guard.
 # =============================================================================

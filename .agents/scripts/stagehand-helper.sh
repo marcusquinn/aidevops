@@ -11,6 +11,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/shared-constants.sh"
 
+# Mixed deployments may still have the older shared-constants.sh.
+if ! declare -F js_runner_argv >/dev/null; then
+    source "${SCRIPT_DIR}/js-runtime-lib.sh"
+fi
+
 # Print functions
 # Stagehand-specific constants
 readonly STAGEHAND_CONFIG_DIR="${HOME}/.aidevops/stagehand"
@@ -40,19 +45,19 @@ install_stagehand() {
     print_info "Installing Stagehand AI Browser Automation Framework..."
     
     # Check for Bun (preferred) or Node.js
-    local use_bun=false
-    if command -v bun &> /dev/null; then
-        use_bun=true
-        print_success "Using Bun $(bun --version)"
-    elif command -v node &> /dev/null; then
+    local runtime
+    if ! runtime=$(js_runtime_bin); then
+        print_error "Bun or Node.js is required. Install Bun: curl -fsSL https://bun.sh/install | bash"
+        return 1
+    fi
+    if [[ "${runtime##*/}" == bun ]]; then
+        print_success "Using Bun $("$runtime" --version)"
+    else
         if ! command -v npm &> /dev/null; then
             print_error "npm is required but not installed. Please install npm or Bun."
             return 1
         fi
         print_info "Using Node.js (install Bun for faster setup: curl -fsSL https://bun.sh/install | bash)"
-    else
-        print_error "Bun or Node.js is required. Install Bun: curl -fsSL https://bun.sh/install | bash"
-        return 1
     fi
     
     # Create project directory
@@ -62,31 +67,20 @@ install_stagehand() {
     if [[ ! -f "${STAGEHAND_CONFIG_DIR}/package.json" ]]; then
         print_info "Initializing project..."
         cd "$STAGEHAND_CONFIG_DIR" || return 1
-        if [[ "$use_bun" == "true" ]]; then
-            bun init -y > /dev/null 2>&1
-        else
-            npm init -y > /dev/null 2>&1
-        fi
+        js_runner_argv init || return 1
+        "${JS_RUNNER_ARGV[@]}" -y > /dev/null 2>&1 || return $?
     fi
     
     # Install Stagehand
     print_info "Installing @browserbasehq/stagehand..."
     cd "$STAGEHAND_CONFIG_DIR" || return 1
-    if [[ "$use_bun" == "true" ]]; then
-        bun add @browserbasehq/stagehand
-    else
-        # NOSONAR - npm scripts required for Playwright browser automation binaries
-        npm install @browserbasehq/stagehand
-    fi
+    # Local dependencies retain lifecycle scripts for Playwright binaries.
+    js_runner_argv install || return 1
+    "${JS_RUNNER_ARGV[@]}" @browserbasehq/stagehand || return $?
     
     # Install additional dependencies for better functionality
     print_info "Installing additional dependencies..."
-    if [[ "$use_bun" == "true" ]]; then
-        bun add zod dotenv
-    else
-        # NOSONAR - npm scripts required for dependency compilation
-        npm install zod dotenv
-    fi
+    "${JS_RUNNER_ARGV[@]}" zod dotenv || return $?
     
     print_success "Stagehand installation completed"
     return 0

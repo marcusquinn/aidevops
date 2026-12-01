@@ -14,6 +14,11 @@ if [[ -f "${SCRIPT_DIR}/shared-constants.sh" ]]; then
     source "${SCRIPT_DIR}/shared-constants.sh"
 fi
 
+# Mixed deployments may still have the older shared-constants.sh.
+if ! declare -F js_runner_argv >/dev/null; then
+    source "${SCRIPT_DIR}/js-runtime-lib.sh"
+fi
+
 # Constants
 readonly HIGGSFIELD_DIR="${SCRIPT_DIR}/higgsfield"
 readonly AUTOMATOR="${HIGGSFIELD_DIR}/playwright-automator.mjs"
@@ -31,21 +36,25 @@ fi
 # Check dependencies
 check_deps() {
     local missing=0
+    local runtime=""
 
-    if ! command -v node &>/dev/null && ! command -v bun &>/dev/null; then
+    if ! runtime=$(js_runtime_bin); then
         print_error "Node.js or Bun is required"
-        missing=1
+        return 1
     fi
 
     # Check for playwright in the higgsfield directory (where package.json lives)
-    if ! (cd "${HIGGSFIELD_DIR}" && node -e "require('playwright')" 2>/dev/null) && \
-       ! (cd "${HIGGSFIELD_DIR}" && bun -e "import 'playwright'" 2>/dev/null); then
+    if ! (cd "${HIGGSFIELD_DIR}" && "$runtime" -e "require('playwright')" 2>/dev/null); then
         print_warning "Playwright not found, installing..."
-        if command -v bun &>/dev/null; then
-            (cd "${HIGGSFIELD_DIR}" && bun install playwright 2>/dev/null) || \
-            (cd "${HIGGSFIELD_DIR}" && npm install playwright 2>/dev/null)
-        else
-            (cd "${HIGGSFIELD_DIR}" && npm install playwright 2>/dev/null)
+        js_runner_argv install || return 1
+        if ! (cd "${HIGGSFIELD_DIR}" && "${JS_RUNNER_ARGV[@]}" playwright 2>/dev/null); then
+            # Preserve the local-install retry, but respect explicit overrides.
+            if [[ "${JS_RUNNER_ARGV[0]##*/}" == bun && "${AIDEVOPS_JS_PM:-auto}" == auto ]]; then
+                AIDEVOPS_JS_PM=npm js_runner_argv install || return 1
+                (cd "${HIGGSFIELD_DIR}" && "${JS_RUNNER_ARGV[@]}" playwright 2>/dev/null) || missing=1
+            else
+                missing=1
+            fi
         fi
     fi
 
@@ -54,10 +63,8 @@ check_deps() {
 
 # Run the automator script (from HIGGSFIELD_DIR for correct module resolution)
 run_automator() {
-    local runner="node"
-    if command -v bun &>/dev/null; then
-        runner="bun"
-    fi
+    local runner
+    runner=$(js_runtime_bin) || return 1
 
     (cd "${HIGGSFIELD_DIR}" && "${runner}" "${AUTOMATOR}" "$@")
     return $?
@@ -70,14 +77,14 @@ setup() {
     mkdir -p "${STATE_DIR}"
 
     # Check for playwright (in HIGGSFIELD_DIR where package.json lives)
-    if ! (cd "${HIGGSFIELD_DIR}" && node -e "require('playwright')" 2>/dev/null); then
+    local runtime
+    runtime=$(js_runtime_bin) || return 1
+    if ! (cd "${HIGGSFIELD_DIR}" && "$runtime" -e "require('playwright')" 2>/dev/null); then
         print_info "Installing Playwright..."
-        if command -v bun &>/dev/null; then
-            (cd "${HIGGSFIELD_DIR}" && bun install playwright)
-        else
-            (cd "${HIGGSFIELD_DIR}" && npm install playwright)
-        fi
-        (cd "${HIGGSFIELD_DIR}" && npx playwright install chromium 2>/dev/null) || true
+        js_runner_argv install || return 1
+        (cd "${HIGGSFIELD_DIR}" && "${JS_RUNNER_ARGV[@]}" playwright) || return $?
+        js_runner_argv || return 1
+        (cd "${HIGGSFIELD_DIR}" && "${JS_RUNNER_ARGV[@]}" playwright install chromium 2>/dev/null) || true
     fi
 
     # Check credentials: env, credentials.sh, or gopass aidevops/NAME (GH#34892)
