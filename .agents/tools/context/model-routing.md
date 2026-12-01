@@ -50,6 +50,16 @@ and routed as above (GH#40693). Haiku 5.5 compactions with a prompt above 100K t
 billed at its higher context tier (5x: $0.50 in, $2.50 out, $0.05 cache read;
 GH#39952), and observability cost estimates apply that tier.
 
+A provider whose OAuth pool has no account left to serve it (every account
+usage-limited) is skipped like an uncredentialed one. The pool cooldown
+follows ChatGPT's `usage_limit_reached` `resets_at`, so Luna is used again
+once that reset time passes (GH#40921). OpenCode reads the compaction model
+only at startup, so a window that is already running cannot switch. When an
+OpenAI usage limit exhausts the pool mid-session, the plugin shows one toast:
+restart OpenCode and reopen the session to compact on the next candidate.
+Until then, a session at the compaction threshold retries compaction on every
+turn and makes no progress.
+
 OpenCode builds compaction options from the parent message's variant and
 ignores `agent.compaction.variant`, so the plugin `chat.params` hook applies a
 fixed compaction effort, raising or lowering it via the compaction model's own

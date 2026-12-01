@@ -13,6 +13,11 @@ import { isHeadlessWorkerSandbox, releaseUncredentialedWorkerPin } from "./compa
 import { isModelUnavailable, openAIAuthSignature } from "./model-unavailability.mjs";
 import { readCurrentOpenAIAuth } from "./oauth-pool.mjs";
 import { optionsHaveCredentials } from "./provider-credentials.mjs";
+import { createRateLimitCheck, rateLimitedProviders } from "./provider-rate-limits.mjs";
+import { trackAutoRouted } from "./compaction-reroute.mjs";
+
+// Re-routing of tracked auto routes (t18957, GH#40921) lives in compaction-reroute.mjs.
+export { rerouteCompactionAfterRejection, rerouteCompactionOffProvider } from "./compaction-reroute.mjs";
 
 // Fixed compaction effort (GH#36169) lives in compaction-effort.mjs.
 
@@ -103,13 +108,15 @@ function allowedCompactionProvider(config, policy, localProviders) {
  * Route unpinned OpenCode compaction summaries to the first simple-tier
  * candidate that has usable credentials, can accept the full managed
  * compaction input, and is allowed by local-provider residency. Unusable
- * candidates are skipped (no OpenAI credentials: Luna -> Haiku 5.5); with no
+ * candidates are skipped (no OpenAI credentials, or every pooled OpenAI
+ * account usage-limited: Luna -> Haiku 5.5); with no
  * fitting candidate compaction stays on the parent model.
  * @param {object} config - OpenCode Config object (mutable)
  * @param {object} routing - resolved aidevops routing table
  * @param {object} [opts] - `policy` (local-only binding), `localProviders`
  *   (list or thunk; read only when the default model needs classifying),
  *   `hasCredentials(providerID)` (defaults to createCompactionCredentialCheck),
+ *   `rateLimited()` (provider -> reset map; defaults to rateLimitedProviders),
  *   `workerSandbox` (headless worker with scoped auth) and `log(message)`
  * @returns {boolean} whether a compaction route was applied
  */
@@ -118,6 +125,7 @@ export function applyCompactionRouting(config, routing, {
   localProviders = () => configuredLocalProviders(),
   hasCredentials = createCompactionCredentialCheck(config, { localProviders }),
   isUnavailable = currentAuthModelUnavailable,
+  rateLimited = rateLimitedProviders,
   workerSandbox = isHeadlessWorkerSandbox(),
   log = (message) => console.warn(message),
 } = {}) {
@@ -127,26 +135,41 @@ export function applyCompactionRouting(config, routing, {
   releaseUncredentialedWorkerPin(compaction, { workerSandbox, hasCredentials, log });
   if (String(compaction.model || "") || String(compaction.variant || "")) return false;
 
-  const allowed = allowedCompactionProvider(config, policy, localProviders);
-  const usable = (model) => {
-    const { providerID } = routingModelIdentity(model);
-    // t18957: isUnavailable skips a definite entitlement rejection for the current auth.
-    return allowed(providerID) && hasCredentials(providerID) && !isUnavailable(model)
-      && inputLimit(config, model) >= DEFAULT_COMPACTION_TARGET;
-  };
+  const usable = compactionCandidateCheck(config, {
+    allowed: allowedCompactionProvider(config, policy, localProviders),
+    hasCredentials,
+    isUnavailable,
+    // GH#40921: a fully usage-limited OAuth pool is skipped like a missing
+    // credential until its recorded reset passes.
+    exhausted: createRateLimitCheck(rateLimited),
+  });
   const model = routingCandidates(routing, "simple").find(usable);
   if (!model) return false;
   compaction.model = model;
   // Informational: OpenCode ignores it for compaction; chat.params applies it.
   compaction.variant = compactionReasoning(routing.compactionReasoning);
-  trackAutoRouted(config, { routing, opts: { policy, localProviders, hasCredentials, isUnavailable }, model });
+  trackAutoRouted(config, {
+    routing,
+    opts: { policy, localProviders, hasCredentials, isUnavailable, rateLimited },
+    model,
+    apply: applyCompactionRouting,
+  });
   return true;
 }
 
-function trackAutoRouted(config, state) {
-  autoRouted.delete(config);
-  autoRouted.set(config, state);
-  while (autoRouted.size > MAX_TRACKED_CONFIGS) autoRouted.delete(autoRouted.keys().next().value);
+// t18957: isUnavailable skips a definite entitlement rejection for the current auth.
+function compactionCandidateCheck(config, { allowed, hasCredentials, isUnavailable, exhausted }) {
+  const checks = [
+    (model, providerID) => allowed(providerID),
+    (model, providerID) => hasCredentials(providerID),
+    (model) => !isUnavailable(model),
+    (model, providerID) => !exhausted(providerID),
+    (model) => inputLimit(config, model) >= DEFAULT_COMPACTION_TARGET,
+  ];
+  return (model) => {
+    const { providerID } = routingModelIdentity(model);
+    return checks.every((check) => check(model, providerID));
+  };
 }
 
 // t18957: only definite rejections (GH#36698 records) are consulted, keyed by
@@ -156,37 +179,6 @@ function currentAuthModelUnavailable(model) {
   const auth = readCurrentOpenAIAuth();
   if (auth?.type !== "oauth" || !auth.access) return false;
   return isModelUnavailable(model, openAIAuthSignature(auth.access));
-}
-
-// Configs whose compaction model was chosen here (never explicit pins).
-const autoRouted = new Map();
-const MAX_TRACKED_CONFIGS = 8;
-
-/**
- * After a definite entitlement rejection of `model`, re-route any config whose
- * auto-selected compaction model it was onto the next fitting candidate.
- * Explicit pins are never in `autoRouted`, so they are untouched.
- * @returns {number} configs re-routed
- */
-export function rerouteCompactionAfterRejection(model) {
-  const matching = [...autoRouted].filter(([config, state]) =>
-    state.model === model && config.agent?.compaction?.model === model);
-  return matching.filter(([config, state]) => rerouteOne(config, state, model)).length;
-}
-
-function rerouteOne(config, state, model) {
-  const compaction = config.agent.compaction;
-  const previous = { ...compaction };
-  delete compaction.model;
-  delete compaction.variant;
-  // The request that was rejected is authoritative even if the stored auth
-  // signature cannot be read back identically.
-  const isUnavailable = (candidate) => candidate === model || state.opts.isUnavailable(candidate);
-  if (applyCompactionRouting(config, state.routing, { ...state.opts, isUnavailable })) return true;
-  // No fitting alternative: keep the previous route rather than none.
-  Object.assign(compaction, previous);
-  autoRouted.set(config, state);
-  return false;
 }
 
 export function compactionAgent(input) {

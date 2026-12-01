@@ -43,10 +43,17 @@ import {
   safeToken,
   zstdCompressorKind,
 } from "./openai-codex-request.mjs";
-import { parseRetryAfterValue } from "./provider-auth-pool-recovery.mjs";
+import {
+  isOpenAIUsageLimitResponse,
+  markUsageLimited,
+  noteUsageLimitExhaustion,
+  openAIUsageLimitInfo,
+  readOpenAIErrorPayload,
+} from "./openai-usage-limit.mjs";
 import { recordCodexModelRejection } from "./openai-codex-model-fallback.mjs";
 
 export { isOpenAITokenRefreshRequest } from "./openai-auth-refresh-recovery.mjs";
+export { isOpenAIUsageLimitResponse, openAIUsageLimitInfo, parseRetryAfterMs } from "./openai-usage-limit.mjs";
 export {
   codexRequestCompressionEnabled,
   compressCodexRequestBody,
@@ -57,15 +64,6 @@ export {
   zstdCompressorKind,
 } from "./openai-codex-request.mjs";
 
-const DEFAULT_OPENAI_COOLDOWN_MS = 300_000;
-const USAGE_LIMIT_MARKERS = [
-  "usage limit",
-  "rate limit",
-  "too many requests",
-  "quota",
-  "insufficient_quota",
-  "rate_limit_exceeded",
-];
 const AUTH_FAILURE_MARKERS = [
   "authentication token is expired",
   "access token has expired",
@@ -81,31 +79,6 @@ const AUTH_FAILURE_MARKERS = [
 ];
 
 let installed = false;
-
-export function parseRetryAfterMs(response) {
-  const raw = response.headers?.get?.("retry-after");
-  const parsed = raw ? parseRetryAfterValue(raw) : null;
-  return Math.max(parsed ?? DEFAULT_OPENAI_COOLDOWN_MS, DEFAULT_OPENAI_COOLDOWN_MS);
-}
-
-async function readOpenAIErrorPayload(response) {
-  try {
-    const cloned = response.clone();
-    const contentType = cloned.headers?.get?.("content-type") || "";
-    if (contentType.includes("application/json")) return await cloned.json();
-    return { error: { message: await cloned.text() } };
-  } catch { return null; }
-}
-
-export async function isOpenAIUsageLimitResponse(response) {
-  if (response.status === 429) return true;
-  if (![400, 403].includes(response.status)) return false;
-  const payload = await readOpenAIErrorPayload(response);
-  const error = payload?.error || payload;
-  const code = String(error?.code || error?.type || "").toLowerCase();
-  const message = String(error?.message || "").toLowerCase();
-  return [code, message].some((text) => USAGE_LIMIT_MARKERS.some((marker) => text.includes(marker)));
-}
 
 export async function isOpenAIAuthFailureResponse(response) {
   if (response.status === 401) return true;
@@ -173,20 +146,28 @@ function retryOpenAIRequest(ctx, account, kind) {
   return recordAttempt(ctx.attempts, kind, () => ctx.originalFetch(buildRetryRequest(ctx.retryInput), retryInit));
 }
 
+// GH#40921: cooldowns follow the stated reset; an exhausted pool re-routes
+// compaction and notifies once (openai-usage-limit.mjs).
 async function handleOpenAIUsageLimit(ctx) {
   const { client, input, init, response } = ctx;
+  const limit = await openAIUsageLimitInfo(response);
   const current = resolveOpenAIAccount(extractBearerToken(input, init));
   if (!current) return response;
   const currentEmail = current?.email || "unknown";
-  patchAccount("openai", current.email, {
-    status: "rate-limited",
-    cooldownUntil: Date.now() + parseRetryAfterMs(response),
-    lastUsed: new Date().toISOString(),
-  });
+  markUsageLimited(current, limit);
   console.error(`[aidevops] OpenAI provider: usage/rate limit for ${currentEmail} — rotating pool account`);
   const rotated = await rotateOpenAIPoolToken(client, current?.email);
-  if (!rotated?.access) return response;
-  return retryOpenAIRequest(ctx, rotated, "usage-rotate");
+  if (!rotated?.access) {
+    noteUsageLimitExhaustion(client, limit);
+    return response;
+  }
+  const retry = await retryOpenAIRequest(ctx, rotated, "usage-rotate");
+  if (!await isOpenAIUsageLimitResponse(retry)) return retry;
+  // The rotated account is limited too: record it so routing sees the pool state.
+  const retryLimit = await openAIUsageLimitInfo(retry);
+  markUsageLimited(rotated, retryLimit);
+  noteUsageLimitExhaustion(client, retryLimit);
+  return retry;
 }
 
 // Adopt the pool account in the provider, then retry. On adoption failure keep
