@@ -17,6 +17,7 @@ Usage: document-paginate.py INPUT --output OUT.pdf [options]
 
 import argparse
 import html
+import math
 import re
 import shutil
 import statistics
@@ -31,6 +32,7 @@ DEFAULT_FOOTER = r"^Page \d+ of \d+$"
 DOT_LEADER = re.compile(r"(?:\.\s?){3,}\s*\d+\s*$")
 LINE_RE = re.compile(r'<line xMin="([\d.]+)" yMin="([\d.]+)" xMax="[\d.]+" yMax="([\d.]+)">(.*?)</line>', re.S)
 KEY_LEN = odt_xml.KEY_LEN
+TOOL_TIMEOUT = 300
 
 
 def eprint(msg):
@@ -49,6 +51,13 @@ def soffice_cmd():
     return found
 
 
+def run_tool(cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=TOOL_TIMEOUT)
+    except subprocess.TimeoutExpired as exc:
+        raise SystemExit("ERROR: %s timed out after %d seconds" % (Path(cmd[0]).name, TOOL_TIMEOUT)) from exc
+
+
 def lo_convert(src, fmt, outdir, profile):
     cmd = [
         soffice_cmd(),
@@ -60,7 +69,7 @@ def lo_convert(src, fmt, outdir, profile):
         str(outdir),
         str(src),
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    res = run_tool(cmd)
     out = Path(outdir) / (Path(src).stem + "." + fmt)
     if res.returncode != 0 or not out.is_file():
         raise SystemExit("ERROR: LibreOffice conversion to %s failed: %s" % (fmt, res.stderr.strip()))
@@ -70,7 +79,7 @@ def lo_convert(src, fmt, outdir, profile):
 def run_pandoc(src, dest):
     if not shutil.which("pandoc"):
         raise SystemExit("ERROR: pandoc required for Markdown input")
-    res = subprocess.run(["pandoc", str(src), "-o", str(dest)], capture_output=True, text=True)
+    res = run_tool(["pandoc", str(src), "-o", str(dest)])
     if res.returncode != 0:
         raise SystemExit("ERROR: pandoc failed: " + res.stderr.strip())
 
@@ -118,7 +127,7 @@ def parse_page(chunk, footer):
 
 
 def pdf_pages(pdf, footer_pattern):
-    res = subprocess.run(["pdftotext", "-bbox-layout", str(pdf), "-"], capture_output=True, text=True)
+    res = run_tool(["pdftotext", "-bbox-layout", str(pdf), "-"])
     if res.returncode != 0:
         raise SystemExit("ERROR: pdftotext failed: " + res.stderr.strip())
     footer = re.compile(footer_pattern)
@@ -133,20 +142,26 @@ def line_pitch(pages):
     return statistics.median(diffs) if diffs else 15.5
 
 
-def heading_extent(heading_text, lines, first):
+def heading_extent(heading_text, lines, first, label=""):
     """Index of the last line of a (possibly wrapped) heading starting at `first`."""
     last = first
-    acc = odt_xml.norm(lines[first][2])
+    acc = heading_line(lines[first][2], label)
     while len(acc) < len(heading_text) and last + 1 < len(lines) and last - first < 3 and heading_text.startswith(acc):
         last += 1
         acc = odt_xml.norm(acc + " " + lines[last][2])
     return last
 
 
-def find_line(key, flat, pages, ptr):
+def heading_line(text, label):
+    line = odt_xml.norm(text)
+    prefix = odt_xml.norm(label) + " " if label else ""
+    return line[len(prefix):] if prefix and line.startswith(prefix) else line
+
+
+def find_line(key, flat, pages, ptr, label=""):
     for k in range(ptr, len(flat)):
         p, i = flat[k]
-        ln = odt_xml.norm(pages[p][i][2])
+        ln = heading_line(pages[p][i][2], label)
         if key and (ln.startswith(key) or (len(ln) >= 4 and key.startswith(ln))):
             return k
     return None
@@ -159,12 +174,13 @@ def match_headings(headings, pages):
     ptr = 0
     out = []
     for h in headings:
-        k = find_line(h["text"][:KEY_LEN], flat, pages, ptr)
+        label = h.get("label", "")
+        k = find_line(h["text"][:KEY_LEN], flat, pages, ptr, label)
         if k is None:
             out.append(None)
             continue
         p, i = flat[k]
-        out.append((p, i, heading_extent(h["text"], pages[p], i)))
+        out.append((p, i, heading_extent(h["text"], pages[p], i, label)))
         ptr = k + 1
     return out
 
@@ -214,10 +230,13 @@ def break_target(content, headings, stranded):
 
 def analyse(odt, draft, args):
     content = odt_xml.read_content(odt)
-    headings = odt_xml.list_headings(content)
+    headings = odt_xml.numbered_headings(odt, content)
     pages = pdf_pages(draft, args.footer_pattern)
     matches = match_headings(headings, pages)
     stranded = find_stranded(headings, matches, pages, args.line_height or line_pitch(pages))
+    if stranded and break_target(content, headings, stranded) is None:
+        for k in stranded:
+            eprint("paginate: warning: heading '%s' is still stranded; no further break can be added" % headings[k]["text"])
     return content, headings, matches, break_target(content, headings, stranded)
 
 
@@ -230,6 +249,7 @@ def describe_move(npass, headings, target):
 def refine(odt, draft, work, profile, args):
     """Insert breaks until no heading is stranded. Returns (draft, content, matches, moved)."""
     moved = 0
+    counter = odt_xml.break_counter(odt_xml.read_content(odt))
     while True:
         content, headings, matches, target = analyse(odt, draft, args)
         if target is None:
@@ -238,8 +258,9 @@ def refine(odt, draft, work, profile, args):
             eprint("paginate: reached %d passes; stopping" % args.max_passes)
             return draft, content, matches, moved
         moved += 1
+        counter += 1
         eprint(describe_move(moved, headings, target))
-        odt_xml.write_content(odt, odt_xml.add_break(content, headings[target[1]], moved))
+        odt_xml.write_content(odt, odt_xml.add_break(content, headings[target[1]], counter))
         draft = lo_convert(odt, "pdf", work, profile)
 
 
@@ -277,14 +298,28 @@ def paginate(args):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def non_negative_int(value):
+    number = int(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError("must be >= 0")
+    return number
+
+
+def non_negative_float(value):
+    number = float(value)
+    if not math.isfinite(number) or number < 0:
+        raise argparse.ArgumentTypeError("must be finite and >= 0")
+    return number
+
+
 def main():
     ap = argparse.ArgumentParser(description="Insert page breaks before stranded H2/H3 headings")
     ap.add_argument("input", help="Markdown, ODT or DOCX file")
     ap.add_argument("--output", "-o", required=True, help="output PDF path")
     ap.add_argument("--odt-output", help="also keep the paginated ODT at this path")
     ap.add_argument("--footer-pattern", default=DEFAULT_FOOTER, help="regex for the running footer line (default: %(default)s)")
-    ap.add_argument("--line-height", type=float, default=0.0, help="body line pitch in pt (default: median of the draft)")
-    ap.add_argument("--max-passes", type=int, default=12, help="maximum breaks inserted (default: 12)")
+    ap.add_argument("--line-height", type=non_negative_float, default=0.0, help="body line pitch in pt (default: median of the draft)")
+    ap.add_argument("--max-passes", type=non_negative_int, default=12, help="maximum breaks inserted (default: 12)")
     return paginate(ap.parse_args())
 
 

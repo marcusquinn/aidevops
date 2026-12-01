@@ -937,10 +937,12 @@ cmd_paginate() {
 		local val="${2:-}"
 		case "${opt}" in
 		--output | -o)
+			[[ $# -ge 2 ]] || die "Paginate option ${opt} requires a value"
 			output="${val}"
 			shift 2
 			;;
 		--footer-pattern | --line-height | --max-passes | --odt-output)
+			[[ $# -ge 2 ]] || die "Paginate option ${opt} requires a value"
 			py_args+=("${opt}" "${val}")
 			shift 2
 			;;
@@ -963,10 +965,10 @@ cmd_paginate() {
 	[[ -z "${output}" ]] && output="${input%.*}.pdf"
 
 	if ! has_cmd soffice && ! has_cmd libreoffice; then
-		die "LibreOffice required for paginate. Run: install --standard"
+		die "LibreOffice required for paginate. Run: install --full"
 	fi
 	if ! has_cmd pdftotext; then
-		die "pdftotext (poppler) required for paginate. Run: install --standard"
+		die "pdftotext (poppler) required for paginate. Run: install --tool poppler"
 	fi
 
 	log_info "Paginating: $(basename "${input}") -> $(basename "${output}")"

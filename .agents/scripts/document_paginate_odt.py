@@ -5,6 +5,7 @@
 import html
 import re
 import zipfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 KEY_LEN = 28
@@ -54,6 +55,71 @@ def list_headings(content):
     toc_spans = [m.span() for m in TOC_RE.finditer(content)]
     entries = [_heading_entry(m) for m in HEADING_RE.finditer(content)]
     return [e for e in entries if e["level"] <= 3 and not any(a <= e["start"] < b for a, b in toc_spans)]
+
+
+def _number(value, fmt):
+    if fmt == "1":
+        return str(value)
+    if fmt in ("a", "A"):
+        result = ""
+        while value > 0:
+            value, digit = divmod(value - 1, 26)
+            result = chr(ord("a") + digit) + result
+        return result.upper() if fmt == "A" else result
+    if fmt in ("i", "I"):
+        result = ""
+        for n, letters in ((1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")):
+            count, value = divmod(value, n)
+            result += letters * count
+        return result.lower() if fmt == "i" else result
+    return ""
+
+
+def _advance_outline(counts, level, attrs, rule):
+    start = re.search(r'text:start-value="(\d+)"', attrs)
+    if start:
+        counts[level] = int(start.group(1))
+    elif 'text:restart-numbering="true"' in attrs or not counts[level]:
+        counts[level] = int(rule.get("start-value", "1"))
+    else:
+        counts[level] += 1
+    counts[level + 1:] = [0] * (10 - level)
+
+
+def numbered_headings(odt, content):
+    """Attach each heading's own outline label, not a generic numeric prefix."""
+    headings = list_headings(content)
+    with zipfile.ZipFile(odt) as archive:
+        if "styles.xml" not in archive.namelist():
+            return headings
+        root = ET.fromstring(archive.read("styles.xml"))
+    ns = {
+        "text": "urn:oasis:names:tc:opendocument:xmlns:text:1.0",
+        "style": "urn:oasis:names:tc:opendocument:xmlns:style:1.0",
+    }
+    rules = {}
+    for rule in root.findall(".//text:outline-style/text:outline-level-style", ns):
+        attrs = {key.rsplit("}", 1)[-1]: value for key, value in rule.attrib.items()}
+        rules[int(attrs["level"])] = attrs
+    counts = [0] * 11
+    for heading in headings:
+        level = heading["level"]
+        attrs = HEADING_RE.match(content, heading["start"]).group(1)
+        if 'text:is-list-header="true"' in attrs:
+            continue
+        rule = rules.get(level, {})
+        _advance_outline(counts, level, attrs, rule)
+        if not rule.get("num-format"):
+            continue
+        first = max(1, level - int(rule.get("display-levels", "1")) + 1)
+        parts = [_number(counts[n] or int(rules.get(n, {}).get("start-value", "1")), rules.get(n, {}).get("num-format", "")) for n in range(first, level + 1)]
+        heading["label"] = rule.get("num-prefix", "") + ".".join(p for p in parts if p) + rule.get("num-suffix", "")
+    return headings
+
+
+def break_counter(content):
+    suffixes = re.findall(r'style:name="%s(\d+)"' % re.escape(BREAK_PREFIX), content)
+    return max((int(value) for value in suffixes), default=0)
 
 
 def adjacent(content, prev, cur):
