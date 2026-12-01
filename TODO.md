@@ -2619,6 +2619,10 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19465 dirty-worktree-backup-helper: hard-link unchanged untracked payload files across consecutive backups #auto-dispatch #feat ref:GH#40967 pr:#40975 completed:2026-12-01
 
+- [ ] t19466 fix(interactive-start): starting an issue from a sibling issue's linked worktree reuses that worktree #auto-dispatch #bug ref:GH#40979 assignee:marcusquinn logged:2026-12-01 started:2026-12-01 -> [todo/tasks/t19466-brief.md]
+
+- [ ] t19467 docs(testing): add a disposable cross-filesystem verification recipe (hdiutil APFS image / rootless Linux) #auto-dispatch #documentation ref:GH#40983 logged:2026-12-01 -> [todo/tasks/t19467-brief.md]
+
 ## In Progress
 
 - [x] t18849 fix: stop .archive-verify-* scratch leaks from killed archive verification and unbounded prune #bug #type:bug #interactive tier:standard ref:GH#36468 assignee:alex-solovyev pr:#36472 logged:2026-11-02 started:2026-11-02 -> [todo/tasks/t18849-brief.md] completed:2026-11-02
