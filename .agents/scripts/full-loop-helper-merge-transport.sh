@@ -126,18 +126,17 @@ _merge_with_admission_retry() {
 			[[ "$wait_seconds" -gt 0 ]] || wait_seconds=1
 		elif [[ "$diagnostics" == *"[gh-cooldown] read-ramp active=true"* && "$diagnostics" == *"action=defer"* ]]; then
 			# The ramp record carries no retry_at: wait out the current minute
-			# bucket, capped by the shared deadline.
+			# bucket only if the shared deadline leaves time for another attempt.
 			retry_at=""
 			if [[ "$_FULL_LOOP_ADMISSION_DEADLINE" -eq 0 ]]; then
 				_FULL_LOOP_ADMISSION_DEADLINE=$((SECONDS + budget))
 			fi
 			now=$(date +%s) || break
 			wait_seconds=$((60 - now % 60))
-			[[ "$wait_seconds" -le $((_FULL_LOOP_ADMISSION_DEADLINE - SECONDS)) ]] || wait_seconds=$((_FULL_LOOP_ADMISSION_DEADLINE - SECONDS))
 		else
 			break
 		fi
-		[[ "$attempts" -lt 3 && "$wait_seconds" -gt 0 && "$wait_seconds" -le $((_FULL_LOOP_ADMISSION_DEADLINE - SECONDS)) ]] || break
+		[[ "$attempts" -lt 3 && "$wait_seconds" -gt 0 && "$wait_seconds" -lt $((_FULL_LOOP_ADMISSION_DEADLINE - SECONDS)) ]] || break
 		print_info "Local GitHub read admission: waiting ${wait_seconds}s (${budget}s recovery budget, retry $((attempts + 1))/3)" >&2
 		sleep "$wait_seconds" || break
 		[[ "$SECONDS" -lt "$_FULL_LOOP_ADMISSION_DEADLINE" ]] || break

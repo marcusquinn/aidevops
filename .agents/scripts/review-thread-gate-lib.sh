@@ -42,7 +42,7 @@ review_thread_gate_unresolved_bot_count() {
 				}
 			}
 		}
-	' 2>/dev/null) || return 1
+	') || return 1
 	[[ -n "$response" ]] || return 1
 	printf '%s' "$response" | jq -e 'try (.data.repository.pullRequest != null) catch false' >/dev/null 2>&1 || return 1
 	has_next=$(printf '%s' "$response" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage // false') || return 1

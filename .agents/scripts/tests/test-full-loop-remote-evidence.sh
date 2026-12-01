@@ -265,10 +265,10 @@ RUNNER
 	chmod +x "$runner"
 	if [[ "$output_mode" == "visible" ]]; then
 		GH_TEST_MODE="$mode" REVIEW_GATE_TEST_RESULT="${REVIEW_GATE_TEST_RESULT:-PASS}" \
-			PATH="${ROOT}/bin:/opt/homebrew/bin:/usr/bin:/bin" bash "$runner"
+			PATH="${ROOT}/bin:$PATH" bash "$runner"
 	else
 		GH_TEST_MODE="$mode" REVIEW_GATE_TEST_RESULT="${REVIEW_GATE_TEST_RESULT:-PASS}" \
-			PATH="${ROOT}/bin:/opt/homebrew/bin:/usr/bin:/bin" bash "$runner" >/dev/null 2>&1
+			PATH="${ROOT}/bin:$PATH" bash "$runner" >/dev/null 2>&1
 	fi
 	return $?
 }
@@ -442,12 +442,8 @@ print_warning() { return 0; }
 print_success() { return 0; }
 source '${SCRIPTS_DIR}/full-loop-helper-commit.sh'
 source '${SCRIPTS_DIR}/full-loop-helper-merge-policy.sh'
+source '${SCRIPTS_DIR}/review-thread-gate-lib.sh'
 ramp='[gh-cooldown] read-ramp active=true phase=cooldown-recovery budget_per_minute=60 action=defer'
-review_thread_gate_unresolved_bot_count() {
-	[[ "\${RAMP_MODE:-}" == ramp ]] && printf '%s\n' "\$ramp" >&2
-	[[ "\${RAMP_MODE:-}" == genuine ]] && printf '%s\n' 'HTTP 503: service unavailable' >&2
-	return 75
-}
 _flm_gh_read() {
 	[[ "\${RAMP_MODE:-}" == ramp ]] && printf '%s\n' "\$ramp" >&2
 	[[ "\${RAMP_MODE:-}" == genuine ]] && printf '%s\n' 'HTTP 503: service unavailable' >&2
@@ -461,7 +457,7 @@ esac
 printf 'KIND=%s\n' "\$FULL_LOOP_PRE_MERGE_BLOCKER_KIND"
 RUNNER
 for gate in thread closure; do
-	ramp_out=$(RAMP_MODE=ramp bash "${ROOT}/runner-ramp-gates.sh" "$gate" 2>&1)
+	ramp_out=$(PATH="${ROOT}/bin:$PATH" GH_TEST_MODE=readiness-ramp RAMP_MODE=ramp bash "${ROOT}/runner-ramp-gates.sh" "$gate" 2>&1)
 	if [[ "$ramp_out" != *'Merge deferred by GitHub read admission'* ||
 		"$ramp_out" == *'unable to verify review-bot threads'* ||
 		"$ramp_out" == *'closing-reference metadata unavailable'* ||
@@ -473,7 +469,7 @@ for gate in thread closure; do
 		printf 'FAIL thread gate blocker kind lost: %s\n' "$ramp_out"
 		exit 1
 	}
-	genuine_out=$(RAMP_MODE=genuine bash "${ROOT}/runner-ramp-gates.sh" "$gate" 2>&1)
+	genuine_out=$(PATH="${ROOT}/bin:$PATH" GH_TEST_MODE=readiness-api-error RAMP_MODE=genuine bash "${ROOT}/runner-ramp-gates.sh" "$gate" 2>&1)
 	if [[ "$genuine_out" == *'Merge deferred'* ||
 		("$genuine_out" != *'unable to verify review-bot threads'* && "$genuine_out" != *'closing-reference metadata unavailable'*) ]]; then
 		printf 'FAIL genuine read failure lost its message for %s gate: %s\n' "$gate" "$genuine_out"
@@ -481,5 +477,43 @@ for gate in thread closure; do
 	fi
 	printf 'PASS read-ramp deferral classified for %s gate\n' "$gate"
 done
+
+# Do not sleep to a boundary at/beyond the deadline; keep earlier retries.
+cat >"${ROOT}/runner-ramp-deadline.sh" <<RUNNER
+#!/usr/bin/env bash
+set -uo pipefail
+source '${SCRIPTS_DIR}/full-loop-helper-merge-transport.sh'
+print_info() { printf '%s\n' "\$*"; return 0; }
+date() { printf '%s\n' "\$TEST_NOW"; return 0; }
+sleep() { printf 'SLEPT\n' >&2; return 0; }
+gate() {
+	if [[ -f '${ROOT}/retried' ]]; then
+		printf 'RETRIED\n'
+		return 0
+	fi
+	touch '${ROOT}/retried'
+	printf '%s\n' '[gh-cooldown] read-ramp active=true action=defer' >&2
+	return 75
+}
+AIDEVOPS_MERGE_ADMISSION_BUDGET_SECONDS=10
+_merge_with_admission_retry gate
+RUNNER
+for now in 1 50 59; do
+	rm -f "${ROOT}/retried"
+	deadline_rc=0
+	deadline_out=$(TEST_NOW="$now" bash "${ROOT}/runner-ramp-deadline.sh" 2>&1) || deadline_rc=$?
+	if [[ "$now" == 59 ]]; then
+		[[ "$deadline_rc" -eq 0 && "$deadline_out" == *SLEPT* && "$deadline_out" == *RETRIED* ]] || {
+			printf 'FAIL boundary before deadline did not retry: %s\n' "$deadline_out"
+			exit 1
+		}
+	else
+		[[ "$deadline_rc" -eq 75 && "$deadline_out" != *SLEPT* && "$deadline_out" != *RETRIED* ]] || {
+			printf 'FAIL boundary at/beyond deadline did not return immediately: %s\n' "$deadline_out"
+			exit 1
+		}
+	fi
+done
+printf 'PASS read-ramp deadline preserves only useful waits\n'
 
 exit 0
