@@ -10,6 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.307] - 2026-12-01
+
+### Added
+
+- stranded-heading page breaks via document-creation-helper.sh paginate (t19449) (#40865)
+
+### Fixed
+
+- snapshot linked OpenCode commands into pinned runtime anchors; fix lost in-flight SQLite exit writes (GH#40877) (#40879)
+- release footprint reservation for in-review issues no open PR references (#40880)
+- report declined permissions and allow registered-repo reads in remote sessions (#40874)
+- plugin sessions get Buzz-tools publication guidance (#40872)
+
 ## [3.39.306] - 2026-12-01
 
 ### Added
