@@ -246,7 +246,7 @@ test_priority_dashboard_precedes_optional_cross_repo_work() {
 		in_production { print }
 		in_production && /^}$/ { exit }
 	' "$dashboard_script")
-	priority_line=$(printf '%s\n' "$production_snippet" | grep -nE "^[[:space:]]*(if[[:space:]]+)?priority_slug=[\$]\(_refresh_priority_health_issue \"[\$]repo_entries\"\)" | sed -n '1p' | cut -d: -f1)
+	priority_line=$(awk '/_refresh_health_first_dashboards / { print NR; exit }' <<<"$production_snippet")
 	cache_line=$(printf '%s\n' "$production_snippet" | grep -nE '^[[:space:]]*_refresh_health_aggregate_caches ' | sed -n '1p' | cut -d: -f1) || cache_line=""
 	if [[ -n "$priority_line" && -n "$cache_line" && "$priority_line" -lt "$cache_line" ]]; then
 		print_result "priority dashboard refresh precedes optional cross-repo work" 0
@@ -258,21 +258,27 @@ test_priority_dashboard_precedes_optional_cross_repo_work() {
 }
 
 test_priority_failure_continues_remaining_repos() {
-	local production_snippet
+	local production_snippet first_pass_snippet
 	production_snippet=$(awk '
 		/^_update_health_issues_with_session_cache\(\) \{/ { in_production=1 }
 		in_production { print }
 		in_production && /^}$/ { exit }
+	' "$HEALTH_DASHBOARD_SCRIPT")
+	first_pass_snippet=$(awk '
+		/^_refresh_health_first_dashboards\(\) \{/ { in_first_pass=1 }
+		in_first_pass { print }
+		in_first_pass && /^}$/ { exit }
 	' "$HEALTH_DASHBOARD_SCRIPT")
 	if printf '%s' "$production_snippet" | grep -qE 'priority_slug=[\$]\(_refresh_priority_health_issue "[\$]repo_entries"\)[[:space:]]*\|\|[[:space:]]*return 1'; then
 		print_result "priority dashboard failure does not abort remaining repos" 1 \
 			"Priority refresh still returns before the best-effort repository loop"
 		return 0
 	fi
-	if printf '%s' "$production_snippet" | grep -qE '^[[:space:]]*priority_slug=[\$]\(_refresh_priority_health_issue "[\$]repo_entries"\)[[:space:]]*\|\|[[:space:]]*update_ec=[\$][?]' &&
-		printf '%s' "$production_snippet" | grep -qE 'update_ec" -eq 75 \|\| "[\$]update_ec" -eq 124' &&
-		printf '%s' "$production_snippet" | grep -qF "failed=\$((failed + 1))" &&
-		printf '%s' "$production_snippet" | grep -qE '^[[:space:]]*while IFS='; then
+	if grep -qF '_refresh_priority_health_issue "$entries" >/dev/null || result=$?' <<<"$first_pass_snippet" &&
+		grep -qF '75 | 124) deferred=$((deferred + 1))' <<<"$first_pass_snippet" &&
+		grep -qF '*) failed=$((failed + 1))' <<<"$first_pass_snippet" &&
+		grep -qF 'read -r updated deferred failed' <<<"$production_snippet" &&
+		grep -qE '^[[:space:]]*while IFS=' <<<"$production_snippet"; then
 		print_result "priority dashboard failure does not abort remaining repos" 0
 		return 0
 	fi

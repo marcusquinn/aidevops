@@ -42,7 +42,7 @@ STATS_PIDFILE="\$1/stats.pid"
 STATS_LOGFILE="\$1/stats.log"
 HARNESS_TEMP_DIR="\$1"
 case "$mode" in
-deadline | function-timeout | work-health-failure | work-healthy) STATS_TIMEOUT=60 ;;
+deadline | hup | function-timeout | work-health-failure | work-healthy) STATS_TIMEOUT=60 ;;
 *) STATS_TIMEOUT=1 ;;
 esac
 if [[ "$mode" != "work-health-failure" && "$mode" != "work-healthy" ]]; then
@@ -57,6 +57,12 @@ if [[ "$mode" != "work-health-failure" && "$mode" != "work-healthy" ]]; then
 			;;
 		deadline)
 			printf '%s\n' "\${AIDEVOPS_GH_DEADLINE_EPOCH:-}" >"\$HARNESS_TEMP_DIR/gh-deadline"
+			return 0
+			;;
+		hup)
+			# Cover the waiting wrapper, its work shell, and an exec child.
+			kill -HUP "\$\$" "\$BASHPID"
+			bash -c 'kill -HUP "\$\$"; printf survived' >"\$HARNESS_TEMP_DIR/hup"
 			return 0
 			;;
 		function-timeout)
@@ -161,6 +167,20 @@ test_cleanup_preserves_successor_pidfile() {
 		pass "EXIT cleanup preserves a successor PID file"
 	else
 		fail "EXIT cleanup preserves a successor PID file" "cleanup removed a foreign PID file"
+	fi
+	rm -rf "$temp_dir"
+	return 0
+}
+
+test_hup_survives_in_wrapper_and_descendants() {
+	local temp_dir rc
+	temp_dir=$(run_harness hup) || return 1
+	rc=$(<"$temp_dir/rc")
+	if [[ "$rc" -eq 0 && "$(<"$temp_dir/hup")" == survived ]] &&
+		[[ ! -f "$temp_dir/stats.pid" ]] && ! grep -q 'HEALTH-DASHBOARD-FAIL' "$temp_dir/stats.log"; then
+		pass "HUP leaves the wrapper, work shell and external command running"
+	else
+		fail "HUP leaves the wrapper, work shell and external command running" "rc=$rc"
 	fi
 	rm -rf "$temp_dir"
 	return 0
@@ -680,6 +700,58 @@ test_health_priority_backoff() {
 	return 0
 }
 
+test_recovery_publication_precedes_aggregate_work() {
+	local batch_home
+	batch_home=$(mktemp -d "${TMPDIR:-/tmp}/stats-health-first.XXXXXX") || return 1
+	if (
+		export HOME="$batch_home" LOGFILE="$batch_home/stats.log"
+		local scripts="${SCRIPT_DIR}/.." SCRIPT_DIR="${SCRIPT_DIR}/.."
+		source "$scripts/shared-constants.sh"
+		source "$scripts/worker-lifecycle-common.sh"
+		source "$scripts/stats-functions.sh"
+		local entries=$'owner/p|/p\nowner/aged|/aged\nowner/fresh|/fresh'
+		local STATS_OPTIONAL_WORK_RESERVE_SECONDS=0 STATS_HEALTH_AGGREGATE_TIMEOUT=1
+		local AIDEVOPS_GH_DEADLINE_EPOCH cache now age calls
+		gh() { return 0; }
+		aidevops_repo_state_current_user() { printf tester; return 0; }
+		_health_routine_repo_entries() { printf '%s\n' "$entries"; return 0; }
+		_update_health_issue_for_repo() {
+			local slug="$1" cache
+			printf '%s\n' "$slug" >>"$HOME/calls"
+			cache=$(_health_schedule_cache_file "$slug" tester)
+			_record_health_issue_refresh_state "$cache" active
+			return 0
+		}
+		_refresh_worker_success_rates_cache() { printf 'aggregate\n' >>"$HOME/calls"; sleep 30; return 0; }
+		_refresh_person_stats_cache() { return 0; }
+		_health_summaries_json() { printf '{}'; return 0; }
+		mkdir -p "$HOME/.aidevops/logs"
+		cache=$(_health_schedule_cache_file owner/aged tester)
+		for age in 129600 108000; do
+			now=$(date +%s)
+			printf 'active|%s\n' "$((now - age))" >"${cache}.refresh-state"
+			# A recent failed attempt must not conceal the old success.
+			printf '%s\n' "$now" >"${cache}.attempt"
+			printf '' >"$HOME/calls"
+			AIDEVOPS_GH_DEADLINE_EPOCH=$((now + 20))
+			update_health_issues || exit 1
+			calls=$(<"$HOME/calls")
+			if [[ "$age" -eq 129600 ]]; then
+				[[ "$calls" == $'owner/aged\nowner/p\naggregate\nowner/fresh' ]] || exit 2
+			else
+				[[ "$calls" == $'owner/p\nowner/aged\naggregate\nowner/fresh' ]] || exit 3
+			fi
+			[[ "$(<"${cache}.refresh-state")" == active\|* ]] || exit 4
+		done
+	); then
+		pass "36h recovery publishes first, 30h after priority, both before slow aggregates exactly once"
+	else
+		fail "recovery publication precedes aggregate work" "fixture exit=$?"
+	fi
+	rm -rf "$batch_home"
+	return 0
+}
+
 test_health_dashboard_reserves_publication_time_from_history() {
 	if (
 		local scripts="${SCRIPT_DIR}/.."
@@ -737,6 +809,7 @@ _test_stats_preflight_deadlines() {
 main_test() {
 	test_timeout_kills_work_and_cleans_pidfile
 	test_normal_completion_cleans_pidfile
+	test_hup_survives_in_wrapper_and_descendants
 	test_cleanup_preserves_successor_pidfile
 	test_stats_child_receives_aggregate_gh_deadline
 	test_function_write_times_out_before_outer_ceiling
@@ -749,6 +822,7 @@ main_test() {
 	test_idle_dashboard_lookup
 	test_health_recovery_lane_candidates
 	test_health_priority_backoff
+	test_recovery_publication_precedes_aggregate_work
 	test_health_dashboard_reserves_publication_time_from_history
 	printf '\nRan %s tests, %s failed.\n' "$TESTS_RUN" "$TESTS_FAILED"
 	[[ "$TESTS_FAILED" -eq 0 ]]
