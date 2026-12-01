@@ -903,6 +903,9 @@ for bad_line in "self-assessed-x go test" "bogus — go test" "bogus: go test"; 
 	assert_rejected "merge refuses unknown level '${bad_line}'" merge_refusal_for_body "$bad_body"
 done
 
+# GH#40972: runtime evidence and waiver functions moved into this policy module.
+# shellcheck source=../full-loop-helper-merge-policy.sh
+source "${SCRIPT_DIR_TEST}/full-loop-helper-merge-policy.sh"
 # shellcheck disable=SC2312
 eval "$(sed -n '/^_merge_check_runtime_evidence() {/,/^}/p' "${SCRIPT_DIR_TEST}/full-loop-helper-merge.sh")"
 _flm_gh_read() { return 1; }

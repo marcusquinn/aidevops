@@ -63,6 +63,9 @@ captured=()
 expect_failure gh_create_issue --title 't14699b: fix: x'
 [[ "${#captured[@]}" -eq 0 ]]
 
+# GH#40972: subject functions now live in the sourced message module.
+# shellcheck source=../full-loop-helper-merge-message.sh
+source "$SCRIPTS_DIR/full-loop-helper-merge-message.sh"
 eval "$(sed -n '/^_merge_resolve_squash_subject()/,/^}/p; /^_merge_record_subject_repair()/,/^}/p' "$SCRIPTS_DIR/full-loop-helper-merge.sh")"
 print_info() { printf '%s\n' "$*" >&2; return 0; }
 print_error() { printf '%s\n' "$*" >&2; return 0; }

@@ -14,6 +14,9 @@ trap 'rm -rf "$TEST_ROOT"' EXIT
 LOGFILE="${TEST_ROOT}/pulse.log"
 FIXTURE="" ROUTES=0 REVIEWS=0 READ_FAIL=0 LAST_ERROR=""
 
+# GH#40972: load moved closure policy before installing the existing stubs.
+# shellcheck source=../full-loop-helper-merge-policy.sh
+source "${SCRIPT_DIR}/full-loop-helper-merge-policy.sh"
 # Match the existing merge-pass harness: load only the function under test.
 eval "$(awk '/^_check_pr_merge_gates\(\)/ { capture=1 } capture { print } capture && /^}/ { exit }' "${SCRIPT_DIR}/pulse-merge.sh")"
 eval "$(awk '/^_merge_check_closure_metadata\(\)/ { capture=1 } capture { print } capture && /^}/ { exit }' "${SCRIPT_DIR}/full-loop-helper-merge.sh")"
