@@ -30,15 +30,22 @@ function resetLabel(resetAt, now) {
 
 /**
  * Build the user-facing notice for an exhausted compaction route.
- * @param {{ from: string, to: string, resetAt?: number, now?: number }} change
+ * @param {{ from: string, to: string, noFallback?: boolean, resetAt?: number, now?: number }} change
  * @returns {{ title: string, message: string }}
  */
-export function compactionExhaustedNotice({ from, to, resetAt = 0, now = Date.now() }) {
+export function compactionExhaustedNotice({ from, to, noFallback = false, resetAt = 0, now = Date.now() }) {
   const until = resetLabel(resetAt, now);
+  const cause = `${from} hit its usage limit${until ? ` (resets ${until})` : ""} and no other account can serve it. `;
+  if (noFallback) {
+    return {
+      title: "Compaction model out of usage",
+      message: `${cause}No other configured model can compact, so compaction keeps failing until the limit resets. `
+        + "Connect another provider, such as Anthropic, or wait for the reset.",
+    };
+  }
   return {
     title: "Compaction model out of usage",
-    message: `${from} hit its usage limit${until ? ` (resets ${until})` : ""} and no other account can serve it. `
-      + "OpenCode fixes the compaction model at startup, so compaction keeps failing in this window. "
+    message: `${cause}OpenCode fixes the compaction model at startup, so compaction keeps failing in this window. `
       + `Restart OpenCode and reopen the session to compact on ${to || "the session's own model"}.`,
   };
 }
@@ -63,7 +70,7 @@ export function noteCompactionProviderExhausted({
   notified.add(change.from);
   const notice = compactionExhaustedNotice({ ...change, resetAt, now });
   log(`[aidevops] compaction: ${change.from} usage-limited with no pooled account left; `
-    + `restart OpenCode to compact on ${change.to || "the parent model"}`);
+    + (change.noFallback ? "no fallback model is available" : `restart OpenCode to compact on ${change.to || "the parent model"}`));
   if (typeof client?.tui?.showToast === "function") {
     Promise.resolve()
       .then(() => client.tui.showToast({ body: { ...notice, variant: "warning", duration: TOAST_DURATION_MS } }))

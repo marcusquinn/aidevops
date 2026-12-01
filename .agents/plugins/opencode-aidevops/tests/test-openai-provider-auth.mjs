@@ -111,13 +111,27 @@ test("sizes usage-limit cooldowns from the ChatGPT reset and separates quota fro
   const reset = now / 1000 + 3 * 3600;
   assert.deepEqual(await openAIUsageLimitInfo(json({ type: "usage_limit_reached", resets_at: reset }), now),
     { quota: true, cooldownMs: 3 * 3600_000, resetAt: now + 3 * 3600_000 });
-  // Untyped JSON text, relative reset, and the 8-day cap.
+  // Untyped JSON text, relative reset: the cooldown is capped at 8 days, the
+  // stated reset is reported as stated.
   assert.deepEqual(await openAIUsageLimitInfo(new Response(JSON.stringify({ error: {
     type: "usage_limit_reached", resets_in_seconds: 30 * 24 * 3600,
-  } }), { status: 429 }), now), { quota: true, cooldownMs: 8 * 24 * 3600_000, resetAt: now + 8 * 24 * 3600_000 });
+  } }), { status: 429 }), now), { quota: true, cooldownMs: 8 * 24 * 3600_000, resetAt: now + 30 * 24 * 3600_000 });
   const transient = await openAIUsageLimitInfo(json({ code: "rate_limit_exceeded", message: "Rate limit reached" }), now);
   assert.deepEqual(transient, { quota: false, cooldownMs: 300_000, resetAt: 0 });
+  // A transient code wins over "quota" wording in its message.
+  assert.equal((await openAIUsageLimitInfo(json({
+    code: "rate_limit_exceeded", message: "Per-minute request quota exceeded",
+  }), now)).quota, false);
   assert.equal((await openAIUsageLimitInfo(new Response("usage limit", { status: 429 }), now)).quota, true);
+});
+
+test("compaction exhaustion notice offers restart only when a usable model exists (GH#40921)", async () => {
+  const { compactionExhaustedNotice } = await import("../compaction-route-notice.mjs");
+  const routed = compactionExhaustedNotice({ from: "openai/gpt-6-luna", to: "anthropic/claude-haiku-5-5" });
+  assert.match(routed.message, /Restart OpenCode and reopen the session to compact on anthropic\/claude-haiku-5-5/);
+  const stranded = compactionExhaustedNotice({ from: "openai/gpt-6-luna", to: "", noFallback: true });
+  assert.doesNotMatch(stranded.message, /Restart OpenCode/);
+  assert.match(stranded.message, /Connect another provider/);
 });
 
 test("an exhausted single-account pool moves compaction off OpenAI and notifies once (GH#40921)", () => {
@@ -169,9 +183,10 @@ test("an exhausted single-account pool moves compaction off OpenAI and notifies 
     const account = JSON.parse(readFileSync(poolPath, "utf-8")).openai[0];
     assert.equal(account.status, "rate-limited");
     assert.ok(Math.abs(account.cooldownUntil - resetAt * 1000) < 5000, "cooldown follows resets_at");
+    assert.equal(account.usageResetAt, resetAt * 1000, "stated reset kept beside the cooldown");
     assert.equal(toasts.length, 1);
     assert.equal(toasts[0].variant, "warning");
-    assert.match(toasts[0].message, /openai\/gpt-6-luna hit its usage limit/);
+    assert.match(toasts[0].message, /openai\/gpt-6-luna hit its usage limit \(resets /);
     assert.match(toasts[0].message, /Restart OpenCode and reopen the session to compact on anthropic\/claude-haiku-5-5/);
     assert.equal(running.agent.compaction.model, "anthropic/claude-haiku-5-5", "tracked config re-routed");
     assert.ok(logs.some((line) => line.includes("compaction: openai/gpt-6-luna usage-limited")));

@@ -27,6 +27,7 @@ import {
   createCompactionCredentialCheck,
   createCompactionResidencyWarning,
   rerouteCompactionAfterRejection,
+  rerouteCompactionOffProvider,
 } from "../compaction-routing.mjs";
 import { isHeadlessWorkerSandbox } from "../compaction-worker-pin.mjs";
 import { authSignatureFromHeaders, clearModelUnavailable, isModelUnavailable, markModelUnavailable } from "../model-unavailability.mjs";
@@ -565,4 +566,29 @@ test("compaction re-route never overrides pins and keeps the route without an al
   down = true;
   assert.equal(rerouteCompactionAfterRejection("openai/gpt-t18957-b"), 0);
   assert.equal(config.agent.compaction.model, "openai/gpt-t18957-b");
+});
+
+test("provider exhaustion reports the next route, the parent, or no fallback (GH#40921)", () => {
+  // Unique provider IDs: re-routing tracks every auto-routed config in the process.
+  const limit = { limit: { input: 260000 } };
+  const provider = { gh40921: { models: { luna: limit } }, gh40921b: { models: { haiku: limit } } };
+  const opts = { policy: null, localProviders: [], rateLimited: noLimits, hasCredentials: () => true, isUnavailable: () => false };
+  const both = { tiers: { simple: { models: ["gh40921/luna", "gh40921b/haiku"] } } };
+  const routed = { provider };
+  assert.equal(applyCompactionRouting(routed, both, opts), true);
+  const only = { tiers: { simple: { models: ["gh40921/luna"] } } };
+  const parentElsewhere = { provider, model: "gh40921b/sonnet" };
+  const stranded = { provider, model: "gh40921/sol" };
+  assert.equal(applyCompactionRouting(parentElsewhere, only, opts), true);
+  assert.equal(applyCompactionRouting(stranded, only, opts), true);
+
+  const changes = rerouteCompactionOffProvider("gh40921");
+  const summary = changes.map(({ from, to, noFallback, running }) => ({ from, to, noFallback, running }));
+  assert.deepEqual(summary, [
+    { from: "gh40921/luna", to: "gh40921b/haiku", noFallback: false, running: true },
+    { from: "gh40921/luna", to: "gh40921b/sonnet", noFallback: false, running: true },
+    { from: "gh40921/luna", to: "", noFallback: true, running: true },
+  ]);
+  assert.equal(routed.agent.compaction.model, "gh40921b/haiku");
+  assert.equal(stranded.agent.compaction.model, "gh40921/luna", "no alternative keeps the route");
 });

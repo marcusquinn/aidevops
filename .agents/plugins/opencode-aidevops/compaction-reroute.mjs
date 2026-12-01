@@ -49,9 +49,9 @@ export function rerouteCompactionAfterRejection(model) {
  * to serve, re-route every auto-selected compaction model on that provider.
  * The re-route reaches only a new OpenCode instance; `running` marks configs
  * whose window still compacts on the exhausted provider.
- * @returns {Array<{ from: string, to: string, rerouted: boolean, running: boolean }>}
- *   `from` is the window's effective model; `to` is the route a new instance
- *   gets ("" when none fits, so compaction would use the parent model)
+ * @returns {Array<{ from: string, to: string, noFallback: boolean, rerouted: boolean, running: boolean }>}
+ *   `from` is the window's effective model; `to` is where a new instance
+ *   compacts ("" when unknown or none); `noFallback` means nothing usable
  */
 export function rerouteCompactionOffProvider(providerID) {
   if (!providerID) return [];
@@ -74,9 +74,19 @@ function rerouteMatching(affected) {
     const routable = current === state.model && affected(current);
     const rerouted = routable && rerouteOne(config, state, affected);
     const next = String(config.agent?.compaction?.model || "");
-    changes.push({ from: state.effective, to: affected(next) ? "" : next, rerouted, running: affected(state.effective) });
+    changes.push({ from: state.effective, ...fallbackFor(config, next, affected), rerouted, running: affected(state.effective) });
   }
   return changes;
+}
+
+// Where a new instance compacts: the new route, else the default parent model
+// (OpenCode compacts on the parent when no route fits). `noFallback` marks a
+// parent on the affected provider, where a restart cannot help.
+function fallbackFor(config, next, affected) {
+  if (next && !affected(next)) return { to: next, noFallback: false };
+  const parent = String(config.model || "");
+  if (!parent) return { to: "", noFallback: false };
+  return affected(parent) ? { to: "", noFallback: true } : { to: parent, noFallback: false };
 }
 
 function rerouteOne(config, state, affected) {

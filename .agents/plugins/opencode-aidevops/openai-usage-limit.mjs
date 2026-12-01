@@ -20,8 +20,11 @@ import { poolRateLimitedUntil } from "./provider-rate-limits.mjs";
 
 const DEFAULT_OPENAI_COOLDOWN_MS = 300_000;
 const MAX_USAGE_RESET_MS = 8 * 24 * 60 * 60 * 1000;
-// Plan or billing exhaustion; plain rate-limit wording is transient.
-const QUOTA_MARKERS = ["usage_limit_reached", "usage limit", "usage_not_included", "insufficient_quota", "quota"];
+// Plan or billing exhaustion. Error codes decide first: an explicit transient
+// code stays transient even when its message mentions a "quota".
+const QUOTA_CODES = ["usage_limit_reached", "usage_not_included", "insufficient_quota"];
+const TRANSIENT_CODES = ["rate_limit_exceeded", "rate_limit"];
+const QUOTA_MESSAGE_MARKERS = ["usage limit", "quota"];
 const USAGE_LIMIT_MARKERS = [
   "usage limit",
   "rate limit",
@@ -73,20 +76,29 @@ function statedResetAt(error, now) {
   return resetsIn > 0 ? now + resetsIn : 0;
 }
 
+function includesAny(values, markers) {
+  return values.some((value) => markers.some((marker) => value.includes(marker)));
+}
+
+function isQuotaExhaustion(error) {
+  const codes = [error.type, error.code].map((value) => String(value || "").toLowerCase());
+  if (includesAny(codes, QUOTA_CODES)) return true;
+  if (includesAny(codes, TRANSIENT_CODES)) return false;
+  return includesAny([String(error.message || "").toLowerCase()], QUOTA_MESSAGE_MARKERS);
+}
+
 /**
- * Classify a usage-limit response and size its pool cooldown. Capped at
- * 8 days. `quota` separates plan/billing exhaustion from transient rate
- * limits; `resetAt` is 0 unless the provider stated a reset.
+ * Classify a usage-limit response and size its pool cooldown (capped at
+ * 8 days). `quota` separates plan/billing exhaustion from transient rate
+ * limits; `resetAt` is the provider-stated reset, uncapped, or 0.
  * @returns {Promise<{ quota: boolean, cooldownMs: number, resetAt: number }>}
  */
 export async function openAIUsageLimitInfo(response, now = Date.now()) {
   const error = usageLimitError(await readOpenAIErrorPayload(response));
-  const text = [error.type, error.code, error.message].map((value) => String(value || "").toLowerCase());
-  const quota = text.some((value) => QUOTA_MARKERS.some((marker) => value.includes(marker)));
-  const reset = statedResetAt(error, now);
-  const bodyMs = reset ? Math.min(reset - now, MAX_USAGE_RESET_MS) : 0;
+  const resetAt = statedResetAt(error, now);
+  const bodyMs = resetAt ? Math.min(resetAt - now, MAX_USAGE_RESET_MS) : 0;
   const cooldownMs = Math.max(parseRetryAfterMs(response), bodyMs);
-  return { quota, cooldownMs, resetAt: bodyMs ? now + bodyMs : 0 };
+  return { quota: isQuotaExhaustion(error), cooldownMs, resetAt };
 }
 
 export async function isOpenAIUsageLimitResponse(response) {
@@ -99,25 +111,37 @@ export async function isOpenAIUsageLimitResponse(response) {
   return [code, message].some((text) => USAGE_LIMIT_MARKERS.some((marker) => text.includes(marker)));
 }
 
+// `usageResetAt` keeps the provider-stated reset (0 when none was stated)
+// beside the capped cooldown, so the notice never shows a guessed time.
 export function markUsageLimited(account, limit) {
   patchAccount("openai", account.email, {
     status: "rate-limited",
     cooldownUntil: Date.now() + limit.cooldownMs,
+    usageResetAt: limit.resetAt || 0,
     lastUsed: new Date().toISOString(),
   });
+}
+
+// The pool serves again when its earliest cooldown ends. Show that account's
+// stated reset; when its cooldown was a guess, show none.
+function poolStatedReset(accounts, until) {
+  const first = accounts.find((account) => Number(account?.cooldownUntil) === until);
+  return Number(first?.usageResetAt) || 0;
 }
 
 /**
  * After a quota exhaustion leaves no pooled OpenAI account able to serve,
  * re-route auto-selected compaction and notify once. Transient rate limits
- * never notify; only a reset the provider stated is shown.
+ * never notify.
  */
 export function noteUsageLimitExhaustion(client, limit) {
   if (!limit.quota) return;
-  if (!poolRateLimitedUntil(getAccounts("openai"))) return;
+  const accounts = getAccounts("openai");
+  const until = poolRateLimitedUntil(accounts);
+  if (!until) return;
   import("./compaction-route-notice.mjs")
     .then(({ noteCompactionProviderExhausted }) => noteCompactionProviderExhausted({
-      client, providerID: "openai", resetAt: limit.resetAt,
+      client, providerID: "openai", resetAt: poolStatedReset(accounts, until),
     }))
     .catch(() => {}); // Best effort: never affects the returned response.
 }
