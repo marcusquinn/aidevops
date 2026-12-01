@@ -11,6 +11,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MERGE_SCRIPT="${SCRIPT_DIR}/../full-loop-helper-merge.sh"
 # shellcheck source=../full-loop-helper-subject.sh
 source "${SCRIPT_DIR}/../full-loop-helper-subject.sh"
+# GH#40972: load moved subject and policy functions before extracting the rest.
+# shellcheck source=../full-loop-helper-merge-message.sh
+source "${SCRIPT_DIR}/../full-loop-helper-merge-message.sh"
+# shellcheck source=../full-loop-helper-merge-policy.sh
+source "${SCRIPT_DIR}/../full-loop-helper-merge-policy.sh"
 # Authority gates moved from full-loop-helper-merge.sh to this module (GH#30748).
 MERGE_AUTHORITY_SCRIPT="${SCRIPT_DIR}/../full-loop-helper-merge-authority.sh"
 # REST fallback and transport revalidation moved to this module (GH#36968).
