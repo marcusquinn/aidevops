@@ -39,8 +39,11 @@ def lo_convert(src, fmt, outdir, profile):
         str(outdir),
         str(src),
     ]
-    res = run_tool(cmd)
     out = Path(outdir) / (Path(src).stem + "." + fmt)
+    if out.resolve() == Path(src).resolve():
+        raise SystemExit("ERROR: conversion output would overwrite its input")
+    out.unlink(missing_ok=True)
+    res = run_tool(cmd)
     if res.returncode != 0 or not out.is_file():
         raise SystemExit("ERROR: LibreOffice conversion to %s failed: %s" % (fmt, res.stderr.strip()))
     return out

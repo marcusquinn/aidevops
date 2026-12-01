@@ -21,7 +21,8 @@ def norm(text):
 
 
 def strip_tags(raw):
-    return html.unescape(re.sub(r"<[^>]+>", "", raw.replace("<text:tab/>", " ")))
+    spaced = re.sub(r"<text:(?:tab|s|line-break)(?=[\s/>])[^>]*>", " ", raw)
+    return html.unescape(re.sub(r"<[^>]+>", "", spaced))
 
 
 def read_content(odt):

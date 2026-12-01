@@ -28,12 +28,12 @@ from pathlib import Path
 
 import document_paginate_numbering as numbering
 import document_paginate_odt as odt_xml
+from document_paginate_matching import match_headings, strip_running_headers
 from document_paginate_tools import eprint, lo_convert, run_tool, to_odt
 
 DEFAULT_FOOTER = r"^Page \d+ of \d+$"
 DOT_LEADER = re.compile(r"(?:\.\s?){3,}\s*\d+\s*$")
 LINE_RE = re.compile(r'<line xMin="([\d.]+)" yMin="([\d.]+)" xMax="[\d.]+" yMax="([\d.]+)">(.*?)</line>', re.S)
-KEY_LEN = odt_xml.KEY_LEN
 
 # Per-run paths: working ODT, scratch dir, LibreOffice profile, output PDF.
 Workspace = namedtuple("Workspace", "odt work profile output")
@@ -72,49 +72,6 @@ def line_pitch(pages):
         ys = [t[0] for t in lines or []]
         diffs.extend(b - a for a, b in zip(ys, ys[1:]) if 2 < b - a < 40)
     return statistics.median(diffs) if diffs else 15.5
-
-
-def heading_extent(heading_text, lines, first, label=""):
-    """Index of the last line of a (possibly wrapped) heading starting at `first`."""
-    last = first
-    acc = heading_line(lines[first][2], label)
-    while len(acc) < len(heading_text) and last + 1 < len(lines) and last - first < 3 and heading_text.startswith(acc):
-        last += 1
-        acc = odt_xml.norm(acc + " " + lines[last][2])
-    return last
-
-
-def heading_line(text, label):
-    line = odt_xml.norm(text)
-    prefix = odt_xml.norm(label) + " " if label else ""
-    return line[len(prefix):] if prefix and line.startswith(prefix) else line
-
-
-def find_line(key, texts, ptr, label=""):
-    for k in range(ptr, len(texts)):
-        ln = heading_line(texts[k], label)
-        if key and (ln.startswith(key) or (len(ln) >= 4 and key.startswith(ln))):
-            return k
-    return None
-
-
-def match_headings(headings, pages):
-    """Match headings in order to the next line starting with their text.
-    Returns (page, first_idx, last_idx) or None per heading."""
-    flat = [(p, i) for p, lines in enumerate(pages) if lines for i in range(len(lines))]
-    texts = [pages[p][i][2] for p, i in flat]
-    ptr = 0
-    out = []
-    for h in headings:
-        label = h.get("label", "")
-        k = find_line(h["text"][:KEY_LEN], texts, ptr, label)
-        if k is None:
-            out.append(None)
-            continue
-        p, i = flat[k]
-        out.append((p, i, heading_extent(h["text"], pages[p], i, label)))
-        ptr = k + 1
-    return out
 
 
 def section_continues(k, headings, matches, last_page):
@@ -163,7 +120,7 @@ def break_target(content, headings, stranded):
 def analyse(odt, draft, args):
     content = odt_xml.read_content(odt)
     headings = numbering.numbered_headings(odt, content)
-    pages = pdf_pages(draft, args.footer_pattern)
+    pages = strip_running_headers(pdf_pages(draft, args.footer_pattern), headings)
     matches = match_headings(headings, pages)
     stranded = find_stranded(headings, matches, pages, args.line_height or line_pitch(pages))
     if stranded and break_target(content, headings, stranded) is None:

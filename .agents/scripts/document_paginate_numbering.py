@@ -4,7 +4,7 @@
 
 import re
 import zipfile
-import xml.etree.ElementTree as ET
+from xml.parsers import expat
 
 import document_paginate_odt as odt_xml
 
@@ -52,17 +52,42 @@ def _advance_outline(counts, level, attrs, rule):
     counts[level + 1:] = [0] * (10 - level)
 
 
+def _reject_xml_declaration(*_args):
+    raise ValueError("DTD and entity declarations are not allowed in ODT styles")
+
+
+def _parse_outline_rules(data):
+    """Read only outline rules; reject DTDs/entities before any expansion."""
+    rules = {}
+    stack = []
+    outline = NS["text"] + "}outline-style"
+    level_style = NS["text"] + "}outline-level-style"
+
+    def start(name, attrs):
+        if name == level_style and stack and stack[-1] == outline:
+            attrs = {key.rsplit("}", 1)[-1]: value for key, value in attrs.items()}
+            rules[int(attrs["level"])] = attrs
+        stack.append(name)
+
+    parser = expat.ParserCreate(namespace_separator="}")
+    parser.StartDoctypeDeclHandler = _reject_xml_declaration
+    parser.EntityDeclHandler = _reject_xml_declaration
+    parser.ExternalEntityRefHandler = _reject_xml_declaration
+    parser.StartElementHandler = start
+    parser.EndElementHandler = lambda _name: stack.pop()
+    try:
+        parser.Parse(data, True)
+    except (ValueError, expat.ExpatError) as exc:
+        raise SystemExit("ERROR: unsafe or invalid ODT styles.xml: %s" % exc) from exc
+    return rules
+
+
 def _outline_rules(odt):
     """Outline level rules from styles.xml, or None when the file has none."""
     with zipfile.ZipFile(odt) as archive:
         if "styles.xml" not in archive.namelist():
             return None
-        root = ET.fromstring(archive.read("styles.xml"))
-    rules = {}
-    for rule in root.findall(".//text:outline-style/text:outline-level-style", NS):
-        attrs = {key.rsplit("}", 1)[-1]: value for key, value in rule.attrib.items()}
-        rules[int(attrs["level"])] = attrs
-    return rules
+        return _parse_outline_rules(archive.read("styles.xml"))
 
 
 def _label(rules, counts, level):
