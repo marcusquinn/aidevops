@@ -38,7 +38,10 @@ git config user.email t@example.com
 git config user.name t
 mkdir tests
 printf 'import test from "node:test";\ntest("x", () => { throw new Error("boom"); });\n' >tests/broken.mjs
-printf 'import test from "node:test";\ntest("y", () => {});\n' >tests/good.mjs
+printf 'export const v = 1;\n' >lib.mjs
+printf 'import test from "node:test";\nimport assert from "node:assert";\nimport { v } from "../lib.mjs";\ntest("dep", () => { assert.equal(v, 1); });\n' >tests/dep.mjs
+printf "{\"name\":\"t\",\"version\":\"1.0.0\",\"scripts\":{\"test\":\"node --test tests/*.mjs\"}}\n" >package.json
+printf "{\"name\":\"t\",\"version\":\"1.0.0\",\"lockfileVersion\":3,\"requires\":true,\"packages\":{\"\":{\"name\":\"t\",\"version\":\"1.0.0\"}}}\n" >package-lock.json
 git add -A && git commit -q -m base
 git update-ref refs/remotes/origin/main HEAD
 
@@ -47,8 +50,8 @@ run_case() {
 	mkdir -p "$snap"
 	before=$(git worktree list | wc -l)
 	node --test --test-reporter=spec "$file" >"${snap}/command-1.log" 2>&1
-	printf '✖ %s (1ms)\n' "$file" >>"${snap}/command-1.log"
-	_validator_baseline_reproduces . 60 "$snap" 1 "label" npm 2>/dev/null || rc=$?
+	[[ -z "${3:-}" ]] || printf 'ℹ fail 2\n' >>"${snap}/command-1.log"
+	_validator_baseline_reproduces . 60 "$snap" 1 "label" npm test 2>/dev/null || rc=$?
 	after=$(git worktree list | wc -l)
 	[[ "$before" == "$after" ]] || { printf 'FAIL %s: worktree leaked\n' "$name"; fails=$((fails + 1)); }
 	return "$rc"
@@ -63,8 +66,20 @@ else
 	fails=$((fails + 1))
 fi
 
-run_case passes-on-base tests/good.mjs
+run_case unnamed tests/broken.mjs extra
 rc=$?
+if [[ "$rc" -ne 0 ]]; then
+	printf 'PASS unattributed extra failure blocks\n'
+else
+	printf 'FAIL unattributed extra failure blocks\n'
+	fails=$((fails + 1))
+fi
+
+# Regress a dependency at head only (uncommitted): dep.mjs passes on base, so it must block.
+printf 'export const v = 2;\n' >lib.mjs
+run_case passes-on-base tests/dep.mjs
+rc=$?
+git checkout -q lib.mjs
 if [[ "$rc" -ne 0 ]]; then
 	printf 'PASS failure that passes on base blocks\n'
 else

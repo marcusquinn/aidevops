@@ -411,7 +411,7 @@ _run_scoped_node_checks() {
 			# GH#40892: a test failure that also reproduces on the PR base is not
 			# caused by this change; remote CI remains the required gate.
 			if [[ "$phase" == "test" ]] && _validator_baseline_reproduces "$scope" "$phase_timeout" \
-				"$snapshot_dir" "$check_index" "$pm run $script_name ($scope_label)" "$pm"; then
+				"$snapshot_dir" "$check_index" "$pm run $script_name ($scope_label)" "$pm" "$script_name"; then
 				continue
 			fi
 			print_error "[validators] CHECK FAILED (exit ${command_rc}): $pm run $script_name ($scope_label)"
@@ -560,15 +560,37 @@ _validator_failed_plugin_tests() {
 # Args: $1=scope $2=log $3=output file.
 _validator_failed_test_files() {
 	local scope="$1" log_file="$2" out_file="$3"
-	local raw="" value="" abs_scope="" real_scope="" count=0
+	local raw="" kind="" value="" abs_scope="" real_scope="" count=0
+	local section_names=0 section_locs=0 top_files=0 fail_total=0 expected=0
 	abs_scope=$(cd "$scope" && pwd) || return 1
 	real_scope=$(cd "$scope" && pwd -P) || return 1
 	: >"$out_file" || return 1
+	# S = reported fail count, N/F = failing-section names/locations, T = top-level file failures.
 	raw=$(awk '
-		/^[[:space:]]*✖ [^ ]+\.(mjs|cjs|js|ts) \(/ { v = $0; sub(/^[[:space:]]*✖ /, "", v); sub(/ \(.*$/, "", v); print v; next }
-		/^test at / { v = $0; sub(/^test at /, "", v); sub(/:[0-9]+:[0-9]+$/, "", v); print v }
+		/^[[:space:]]*ℹ fail [0-9]+/ { v = $0; sub(/^[[:space:]]*ℹ fail /, "", v); print "S\t" v; next }
+		/✖ failing tests:/ { section = 1; next }
+		section && /^test at / { v = $0; sub(/^test at /, "", v); sub(/:[0-9]+:[0-9]+$/, "", v); print "F\t" v; next }
+		section && /^✖ / { print "N\t-"; next }
+		!section && /^[[:space:]]*✖ [^ ]+\.(mjs|cjs|js|ts) \(/ { v = $0; sub(/^[[:space:]]*✖ /, "", v); sub(/ \(.*$/, "", v); print "T\t" v }
 	' "$log_file") || return 1
-	while IFS= read -r value; do
+	# Every reported failure must be attributed to a file; unnamed ones block.
+	while IFS=$'\t' read -r kind value; do
+		case "$kind" in
+		S) fail_total="$value" ;;
+		N) section_names=$((section_names + 1)) ;;
+		F) section_locs=$((section_locs + 1)) ;;
+		T) top_files=$((top_files + 1)) ;;
+		esac
+	done <<<"$raw"
+	if [[ "$section_locs" -gt 0 ]]; then
+		expected="$section_locs"
+		[[ "$section_names" -eq "$section_locs" ]] || return 1
+	else
+		expected="$top_files"
+	fi
+	[[ "$fail_total" -ge 1 && "$fail_total" -eq "$expected" ]] || return 1
+	while IFS=$'\t' read -r kind value; do
+		[[ "$kind" == F || ( "$section_locs" -eq 0 && "$kind" == T ) ]] || continue
 		[[ -n "$value" ]] || continue
 		value="${value#file://}"
 		value="${value#"${real_scope}"/}"
@@ -591,13 +613,58 @@ _validator_failure_headline() {
 	return 0
 }
 
+# Remove the disposable base worktree and its Git registration.
+_validator_remove_base_worktree() {
+	local base_dir="$1"
+	git worktree remove --force "$base_dir" >/dev/null 2>&1 || rm -rf "$base_dir"
+	git worktree prune >/dev/null 2>&1
+	return 0
+}
+
+# True when the package's test script is a plain `node --test` invocation.
+# Args: $1=package.json $2=script name.
+_validator_test_script_reproducible() {
+	local package_json="$1" script_name="$2" cmd=""
+	cmd=$(jq -r --arg s "$script_name" '.scripts[$s] // ""' "$package_json" 2>/dev/null) || return 1
+	# shellcheck disable=SC2016
+	cmd="${cmd//'${AIDEVOPS_PLUGIN_TEST_CONCURRENCY:+--test-concurrency=$AIDEVOPS_PLUGIN_TEST_CONCURRENCY}'/}"
+	case "$cmd" in
+	"node --test"*) ;;
+	*) return 1 ;;
+	esac
+	case "$cmd" in
+	*--import* | *--require* | *" -r "* | *--loader* | *--env-file* | *NODE_OPTIONS* | *"&"* | *";"* | *"|"* | *"<"* | *">"* | *'$'* | *'`'*) return 1 ;;
+	esac
+	return 0
+}
+
+# Install locked dependencies at the base for npm only: in the scope when it
+# has a lockfile, else at the repository root. Anything else blocks (return 1).
+# Args: $1=pm $2=base dir $3=scope $4=timeout $5=log file.
+_validator_install_base_deps() {
+	local pm="$1" base_dir="$2" scope="$3" t="$4" log_file="$5" dir=""
+	[[ "$pm" == "npm" ]] || return 1
+	if [[ -f "${base_dir}/${scope}/package-lock.json" ]]; then
+		dir="${base_dir}/${scope}"
+	elif [[ -f "${base_dir}/package-lock.json" ]]; then
+		dir="$base_dir"
+	else
+		return 1
+	fi
+	(
+		cd "$dir" || exit 1
+		timeout_sec "$t" npm ci --ignore-scripts --no-audit --no-fund
+	) >"$log_file" 2>&1 || return 1
+	return 0
+}
+
 # GH#40892: rerun the failed test files at the PR base in a disposable detached
 # worktree. When every file also fails there, record it as pre-existing and
 # return 0 (not blocking). Any file that passes on base, is missing there, is
 # edited by this change, or a base timeout/setup error returns 1 (block).
-# Args: $1=scope $2=timeout $3=snapshot dir $4=check index $5=label $6=pm.
+# Args: $1=scope $2=timeout $3=snapshot dir $4=check index $5=label $6=pm $7=script.
 _validator_baseline_reproduces() {
-	local scope="$1" t="$2" snapshot_dir="$3" check_index="$4" command_label="$5" pm="$6"
+	local scope="$1" t="$2" snapshot_dir="$3" check_index="$4" command_label="$5" pm="$6" script_name="$7"
 	local files_file="${snapshot_dir}/preexisting-files-${check_index}"
 	local base_branch="" base_sha="" short_sha="" base_dir="${snapshot_dir}/base-${check_index}"
 	local file="" base_log="" rc=0 result=1 names="" added=0
@@ -618,24 +685,22 @@ _validator_baseline_reproduces() {
 			return 1
 		fi
 	done
-	if ! git worktree add --detach "$base_dir" "$base_sha" >"${snapshot_dir}/base-add-${check_index}.log" 2>&1; then
-		git worktree prune >/dev/null 2>&1
+	# Only a plain `node --test` script can be reproduced file by file; any
+	# preload, loader, env file or shell logic in the runner could differ.
+	if ! _validator_test_script_reproducible "${scope}/package.json" "$script_name"; then
+		print_info "[validators] test script is not a plain node --test run; not checking the PR base"
 		return 1
 	fi
-	print_info "[validators] rerunning ${#files[@]} failed test file(s) on PR base ${short_sha}"
-	result=0
-	if [[ "$pm" == "npm" && -f "${base_dir}/${scope}/package-lock.json" ]]; then
-		(
-			cd "${base_dir}/${scope}" || exit 1
-			timeout_sec "$t" npm ci --ignore-scripts --no-audit --no-fund
-		) >"${snapshot_dir}/base-install-${check_index}.log" 2>&1 || result=1
-	fi
-	if [[ "$result" -eq 0 ]]; then
+	local previous_traps=""
+	previous_traps=$(trap -p INT TERM HUP)
+	# shellcheck disable=SC2064
+	trap "_validator_remove_base_worktree '${base_dir}'; exit 130" INT TERM HUP
+	if git worktree add --detach "$base_dir" "$base_sha" >"${snapshot_dir}/base-add-${check_index}.log" 2>&1; then
+		print_info "[validators] rerunning ${#files[@]} failed test file(s) on PR base ${short_sha}"
+		result=0
+		_validator_install_base_deps "$pm" "$base_dir" "$scope" "$t" "${snapshot_dir}/base-install-${check_index}.log" || result=1
 		for file in "${files[@]}"; do
-			if [[ ! -f "${base_dir}/${scope}/${file}" ]]; then
-				result=1
-				break
-			fi
+			[[ "$result" -eq 0 && -f "${base_dir}/${scope}/${file}" ]] || { result=1; break; }
 			base_log="${snapshot_dir}/base-run-${check_index}-$((added + 1)).log"
 			added=$((added + 1))
 			rc=0
@@ -643,8 +708,8 @@ _validator_baseline_reproduces() {
 				cd "${base_dir}/${scope}" || exit 1
 				timeout_sec "$t" node --test --test-concurrency=1 --test-reporter=spec "$file"
 			) >"$base_log" 2>&1 || rc=$?
-			# Only a genuine test failure reproduces; timeout, pass or tool errors block.
-			if [[ "$rc" -eq 0 || "$rc" -eq 124 ]]; then
+			# Only exit 1 is a failed test; pass, timeout, launch and signal errors block.
+			if [[ "$rc" -ne 1 ]]; then
 				result=1
 				break
 			fi
@@ -653,8 +718,9 @@ _validator_baseline_reproduces() {
 			names="${names}${names:+, }${file} (pre-existing on ${short_sha})"
 		done
 	fi
-	git worktree remove --force "$base_dir" >/dev/null 2>&1 || rm -rf "$base_dir"
-	git worktree prune >/dev/null 2>&1
+	_validator_remove_base_worktree "$base_dir"
+	trap - INT TERM HUP
+	[[ -z "$previous_traps" ]] || eval "$previous_traps"
 	if [[ "$result" -ne 0 ]]; then
 		return 1
 	fi
