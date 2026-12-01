@@ -36,7 +36,7 @@ mcp:
 
 | Flag | Use case |
 |------|----------|
-| `--browserUrl http://127.0.0.1:9222` | dev-browser (port 9222) |
+| `--browserUrl http://127.0.0.1:9222` | Explicitly debug-enabled Chrome on that port (not the default dev-browser v1 daemon) |
 | `--wsEndpoint ws://127.0.0.1:9222/devtools/browser/<id>` | WebSocket direct |
 | `--headless` | Launch own Chrome (headless) |
 | `--isolated` | Temp profile, auto-cleaned |

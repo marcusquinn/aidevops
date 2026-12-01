@@ -1,5 +1,5 @@
 ---
-description: Stateful browser automation with persistent Playwright server
+description: Persistent Chrome automation with the dev-browser v1 CLI and Puppeteer script API
 mode: subagent
 tools:
   read: true
@@ -21,171 +21,106 @@ tools:
 
 ## Quick Reference
 
-- **Purpose**: Stateful browser automation with persistent page state AND browser profile
-- **Runtime**: Bun + Playwright (pages survive script executions)
-- **Server**: `~/.aidevops/dev-browser/server.sh` (port 9222)
-- **Profile**: `~/.aidevops/dev-browser/skills/dev-browser/profiles/browser-data/`
-- **Install**: `bash ~/.aidevops/agents/scripts/dev-browser-helper.sh setup`
-- **Benchmarks**: 14% faster, 39% cheaper, 43% fewer turns than Playwright MCP
-- **Performance**: navigate 1.4s, form fill 1.3s, extraction 1.1s (+-0.02s)
-- **Chrome DevTools MCP**: `npx chrome-devtools-mcp@latest --browserUrl http://127.0.0.1:9222`
+- **Purpose**: Persistent named pages and Chrome profiles for repeatable workflows
+- **Runtime**: v1 release binary embeds Bun and Puppeteer; no standalone Bun or Node required after installation
+- **Install**: `bash ~/.aidevops/agents/scripts/dev-browser-helper.sh setup` (npm + Node needed only to install)
+- **State**: `~/.dev-browser/v1`; profiles under `browsers/NAME/profile` (headed) or `profile-headless`
+- **Lifecycle**: `dev-browser status`, `pages`, `browsers`, `stop [NAME]`; daemon starts automatically on script execution
+- **API**: `browser.getPage("main")`, `page.snapshot()`, `page.click("ref/e6")`, `page.shot()`
+- **Help**: `dev-browser --help` is the authoritative installed-version guide
 
-| Use | Don't Use |
-|-----|-----------|
-| Local dev servers, multi-step workflows | Interactive access to selected tabs from YOUR browser → Playwright Extension |
-| Stay logged in across sessions | Parallel isolated sessions → Playwright direct |
-| Source code access for selectors | Complex AI-native automation → browser-use |
+Use for local dev servers, multi-step workflows and persistent logins. Use standalone Playwright for isolated cross-browser tests. For interactive existing tabs, choose via `tools/browser/browser-automation.md` first.
 
 <!-- AI-CONTEXT-END -->
 
 ## Security
 
-> **Screenshot size limit (session-crashing)**: NEVER use `fullPage: true` for AI vision review — full-page captures can exceed 8000px (Anthropic hard-rejects images >8000px). Use viewport-sized screenshots for AI. For human review: `magick tmp/full.png -resize "1568x1568>" tmp/full-resized.png`. See `reference/screenshot-limits.md`.
+Scripts run in a fresh `node:vm` context, **not a security sandbox**. Run only trusted scripts; do not dump private page content or credentials.
+
+**Screenshot size limit (session-crashing):** never use `fullPage: true` for AI vision review. Full-page captures can exceed the 8000px provider hard limit. Use `await page.shot({ maxEdge: 1568 })` for viewport-sized, downscaled images; inspect its returned path with Read. Keep `maxEdge` at or below 1568. For human-only full captures, resize before sharing with AI. See `reference/screenshot-limits.md`.
 
 ## Setup
 
 ```bash
-bash ~/.aidevops/agents/scripts/dev-browser-helper.sh setup          # Install (Bun + deps)
-bash ~/.aidevops/agents/scripts/dev-browser-helper.sh start          # Start (reuses profile)
-bash ~/.aidevops/agents/scripts/dev-browser-helper.sh start-headless # Start headless
-bash ~/.aidevops/agents/scripts/dev-browser-helper.sh start-clean    # Start with fresh profile
-bash ~/.aidevops/agents/scripts/dev-browser-helper.sh status         # Check status
-bash ~/.aidevops/agents/scripts/dev-browser-helper.sh profile        # View profile details
-bash ~/.aidevops/agents/scripts/dev-browser-helper.sh reset-profile  # Delete all browser data
-bash ~/.aidevops/agents/scripts/dev-browser-helper.sh stop           # Stop server
+bash ~/.aidevops/agents/scripts/dev-browser-helper.sh setup
+dev-browser --version
+dev-browser status
+dev-browser install                 # only if Chrome is missing or snap-packaged
+dev-browser install-skill --agents   # optional bundled skill for local discovery
 ```
+
+The helper installs the v1 npm major (`dev-browser@1`), not an unpinned Git clone. macOS and glibc Linux are supported upstream; Windows and musl Linux are not. Without npm/Node, setup defers with install guidance; an already installed binary does not need them. Optional helper flags: `setup --install-chrome --install-skill`.
+
+The old `~/.aidevops/dev-browser` checkout, old Claude skill copies and existing Bun PATH additions are left untouched on every run. Old 0.2 profiles/scripts are incompatible; no automatic deletion or profile migration is attempted. Install the upstream skill explicitly to the desired location (`--agents`, `--claude` or `--codex`). Repository development still requires Bun. Manual package rollback: `npm uninstall -g dev-browser`.
 
 ## Usage Pattern
 
-Start the server, then execute scripts via `bun x tsx` heredoc. All scripts run from `~/.aidevops/dev-browser/skills/dev-browser`.
-
-**Script template** (every script follows this structure):
+Run JavaScript directly through the CLI; no imports, working-directory change, explicit server start or disconnect is needed. Top-level await works; the last expression is returned.
 
 ```bash
-cd ~/.aidevops/dev-browser/skills/dev-browser && bun x tsx <<'EOF'
-import { connect, waitForPageLoad } from "@/client.js";
-const client = await connect("http://localhost:9222");
-const page = await client.page("main");  // pages persist by name
-
-// ... your operations here ...
-
+dev-browser --headless <<'EOF'
+const page = await browser.getPage("main");
+await page.goto("https://example.com");
 console.log({ title: await page.title(), url: page.url() });
-await client.disconnect();
+await page.snapshot({ interactive: true });
 EOF
 ```
 
-**Key principles:**
+Equivalent entry points: `dev-browser -e 'code'` or `dev-browser run FILE`. Headed is the default; `--headless` is suitable for unattended work. Named tabs persist across calls, so resume with `getPage` rather than navigating again. Do not run concurrent scripts on the same named page.
 
-1. **Small scripts**: each does ONE thing
-2. **Evaluate state**: always log state at the end
-3. **Use page names**: `"main"`, `"checkout"`, `"login"` — pages persist by name across script executions
-4. **Disconnect to exit**: `await client.disconnect()` at the end
-5. **Plain JS in evaluate**: no TypeScript inside `page.evaluate()`
+## Look → Act → Verify
 
-## Element Discovery
+1. Look: `await page.snapshot({ interactive: true })` returns an accessibility tree with refs such as `e6`.
+2. Act on a ref actually observed: `await page.click("ref/e6")` or `await page.fill("ref/e7", "text")`.
+3. Verify with URL/title, a tracked incremental snapshot, or a viewport screenshot only if needed.
 
-Three approaches (all use the script template above — only the operations block differs):
-
-**ARIA Snapshot** (unknown page structure):
-
-```typescript
-const snapshot = await client.getAISnapshot("main");
-console.log(snapshot); // returns elements with refs: e1, e2, ...
+```javascript
+const page = await browser.getPage("main");
+console.log((await page.snapshot({ interactive: true, track: "main" })).full);
+// After inspecting the snapshot, use its actual refs in a subsequent call.
 ```
 
-**Interact with snapshot refs:**
-
-```typescript
-const element = await client.selectSnapshotRef("main", "e5");
-await element.click();
-await waitForPageLoad(page);
+```javascript
+const page = await browser.getPage("main");
+await page.click("ref/e6"); // replace with an observed ref
+await page.waitForLoad();
+console.log(page.url());
+(await page.snapshot({ interactive: true, track: "main" })).incremental;
 ```
 
-**Source code selectors** (when you have access to the codebase):
-
-```typescript
-await page.click('[data-testid="submit-button"]');
-await page.fill('input[name="email"]', 'test@example.com');
-```
+Re-snapshot after navigation or a major DOM change; refs from the previous document are stale. `page.ref("e6")` returns a Puppeteer ElementHandle. Known CSS selectors also work. Actions do not implicitly wait: use a bounded `page.waitForSelector(selector, { visible: true, timeout: 3000 })` first when necessary.
 
 ## Common Operations
 
-All examples below show only the operations block — wrap in the script template above.
-
-**Navigate and screenshot:**
-
-```typescript
-await page.goto("http://localhost:3000/dashboard");
-await waitForPageLoad(page);
-await page.screenshot({ path: "tmp/dashboard.png" }); // viewport-sized (safe for AI)
-// await page.screenshot({ path: "tmp/full.png", fullPage: true }); // resize before AI vision
-```
-
-**Fill form and submit:**
-
-```typescript
-await page.fill('input[name="username"]', 'testuser');
-await page.fill('input[name="password"]', 'testpass');
+```javascript
+await page.fill('input[name="email"]', 'test@example.com');
 await page.click('button[type="submit"]');
-await waitForPageLoad(page);
-console.log({ url: page.url(), title: await page.title() });
+await page.waitForLoad();
+console.log(await page.$eval('h1', el => el.textContent));
+console.log(await page.$$eval('.item', els => els.map(el => el.textContent)));
+(await page.shot({ name: "verification.jpg", maxEdge: 1568 })).path;
 ```
 
-**Extract data:**
+`page.evaluate()` accepts plain browser JavaScript, not TypeScript or script-global closures. `saveFile(name, data)` and `readFile(name)` are restricted to the v1 temporary directory. Page console errors are reported by the CLI automatically.
 
-```typescript
-const heading = await page.textContent('h1');
-const items = await page.$$eval('.item', els => els.map(e => e.textContent));
-console.log({ heading, items });
-```
+## Profiles and Browser Selection
 
-**Multi-page workflow** — use the same page name across separate script executions to maintain session state (cookies, localStorage):
+`dev-browser -b work -e 'await browser.listPages()'` uses a separate durable profile. Headed and headless instances have separate profiles and cookies. Use a new `-b NAME` for a clean workflow instead of deleting existing data. Launched browsers idle-close after 30 minutes by default; profiles remain on disk.
 
-```bash
-# Script 1: Login (page name "app")
-# ... page = await client.page("app"); await page.goto(".../login"); fill + submit ...
-
-# Script 2: Navigate (same "app" page — still logged in!)
-# ... page = await client.page("app"); await page.goto(".../settings"); ...
-```
-
-## Custom Browser Engine
-
-Set `BROWSER_EXECUTABLE` before starting:
-
-```bash
-# Brave (built-in ad/tracker blocking), Edge (enterprise SSO, Azure AD), or Chrome
-BROWSER_EXECUTABLE="/Applications/Brave Browser.app/Contents/MacOS/Brave Browser" \
-  bash ~/.aidevops/agents/scripts/dev-browser-helper.sh start
-```
-
-If the server doesn't expose `executablePath`, use Playwright direct with `launchPersistentContext` for persistent profile + custom browser.
-
-**Extensions** (e.g. uBlock Origin): Start headed (`start`, not `start-headless`), install from Chrome Web Store — persists in profile. Alternative: Brave Shields provides equivalent blocking without extensions.
-
-## Comparison with Other Browser Tools
-
-Stagehand is not recommended; use it only when the user explicitly asks to try it.
-
-| Feature | Dev-Browser | Chromium Debug Use | Playwright Extension | Playwright MCP | Stagehand |
-|---------|-------------|--------------------|----------------------|----------------|-----------|
-| **State** | Persistent aidevops profile | Existing live browser profile | Selected existing tabs | Fresh each call | Fresh |
-| **Speed** | Fast (batched) | Fast for live-session reuse | Browser-dependent | Slow (round-trips) | Medium |
-| **Context** | Low | Very low | Playwright MCP tools | High (17+ tools) | Low |
-| **Approach** | Scripts | CDP attach to current browser | MCP/CLI extension mode | Tool calls | Natural language |
-| **Best for** | Dev testing and managed persistent automation | Inspect first, then choose the right automation path | Existing sessions with selected-tab consent | Cross-browser | Not recommended; explicit user request only |
-| **Requires** | Bun + server | Debug-enabled Chromium browser | Official extension | Nothing | API key |
-
-Use `chromium-debug-use` (`launch` for a logged-in session in Brave/Chrome without automation flags) when you need a real live session. Switch to dev-browser when that investigation turns into a repeatable workflow that should keep its own persistent state under aidevops control.
+Set `DEV_BROWSER_CHROME` to a supported Chrome-family executable if needed. For user-assisted login, `dev-browser chrome` launches a dedicated debug profile; subsequent scripts use `dev-browser --connect`. This is explicit attach, not a fixed port exposed by the default daemon. Attached browsers remain user-owned; never stop unrelated sessions.
 
 ## Troubleshooting
 
-| Problem | Fix |
-|---------|-----|
-| Server not running | `dev-browser-helper.sh status` then `start` |
-| Port 9222 in use | `lsof -nP -iTCP:9222 -sTCP:LISTEN`, confirm the owner by PID/command line, stop only that verified owner, then `restart`. A browser that lost the port race may listen on `[::1]` only |
-| Bun not found | `curl -fsSL https://bun.sh/install \| bash` then `source ~/.bashrc` |
-| Debug current state | Take a screenshot: `await page.screenshot({ path: "tmp/debug.png" })` |
+| Problem | Recovery |
+|---------|----------|
+| CLI not on PATH | Check npm's global bin PATH, then rerun the helper |
+| Package installed but binary missing | `npm rebuild -g dev-browser`; pnpm users: `pnpm approve-builds -g dev-browser`; Bun users: `bun pm -g trust dev-browser` |
+| Private download mirror | Set `DEV_BROWSER_DOWNLOAD_BASE`; `DEV_BROWSER_SKIP_DOWNLOAD=1` requires a separately provisioned binary |
+| Chrome missing or Ubuntu snap Chromium fails | `dev-browser install` or set `DEV_BROWSER_CHROME` to a non-snap browser |
+| Daemon trouble | `dev-browser status` shows diagnostics; stop only owned browsers with `dev-browser stop NAME`, then retry |
+| Retired helper command | The helper prints its v1 replacement; use the CLI directly |
+
+Historical 0.2 benchmark figures are not v1 measurements. See `browser-benchmark-scripts-02-dev-browser.md` for the archived comparison.
 
 ## Resources
 

@@ -3,6 +3,8 @@
 
 # dev-browser Benchmark Scripts
 
+> **Historical 0.2 only (marked 2026-12-01):** this archived Playwright/client API script does not run on dev-browser v1. Its measurements must not be presented as v1 performance. For current Puppeteer/CLI usage see `dev-browser.md`; no replacement v1 benchmark has been measured here.
+
 Same tests as Playwright, adapted for persistent Chrome via CDP: `connect("http://localhost:9222")` instead of `chromium.launch()`, `waitForPageLoad(page)` after every `goto()`, `client.disconnect()` for cleanup, no per-run `page.close()`, multiStep omits title assertion.
 
 ```typescript

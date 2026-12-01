@@ -49,4 +49,4 @@ The user wants the agent to use their logged-in session, or to inspect or lightl
 .agents/scripts/chromium-debug-use-helper.sh --profile cdp screenshot <target> /tmp/page.png
 ```
 
-Without `--profile` or an explicit endpoint, commands try `http://127.0.0.1:9222` first (for example `dev-browser`), then the first live launched profile found; discovery order is not guaranteed. Explicit endpoints are tried before port 9222. After `launch`, pass `--profile NAME` (default `cdp`) or `--browser-url http://127.0.0.1:<port>` to every page command; replace `cdp` in the examples when using another profile name.
+Without `--profile` or an explicit endpoint, commands try `http://127.0.0.1:9222` first (an explicitly debug-enabled browser, not the default dev-browser v1 daemon), then the first live launched profile found; discovery order is not guaranteed. Explicit endpoints are tried before port 9222. After `launch`, pass `--profile NAME` (default `cdp`) or `--browser-url http://127.0.0.1:<port>` to every page command; replace `cdp` in the examples when using another profile name.

@@ -44,7 +44,7 @@ Stagehand is not recommended; it is available only when the user explicitly asks
 | Tool | Scope | Setup |
 |------|-------|-------|
 | Playwright | Full | `npm init -y && npm i playwright` in `~/.aidevops/playwright-bench/` |
-| dev-browser | Full | `dev-browser-helper.sh setup` (server: `dev-browser-helper.sh start-headless`) |
+| dev-browser 0.2 (historical) | Full | Archived client scripts only; current v1 uses `dev-browser-helper.sh setup` then `dev-browser --headless run FILE` with the Puppeteer API |
 | agent-browser | Full | `agent-browser-helper.sh setup` (first run slower — discard or note) |
 | Crawl4AI | Navigate + extract only | `python3 -m venv ~/.aidevops/crawl4ai-venv && pip install crawl4ai` |
 | Stagehand v3 (historical script) | Full (AI-dependent latency) | Existing `bench-stagehand.mjs` targets the older SDK; keep its result separate from v4. |
@@ -224,7 +224,7 @@ node bench-playwright.mjs | tee results-playwright.json
 bash bench-agent-browser.sh | tee results-agent-browser.txt
 source ~/.aidevops/crawl4ai-venv/bin/activate && python bench-crawl4ai.py | tee results-crawl4ai.json
 OPENAI_API_KEY=... node bench-stagehand.mjs | tee results-stagehand.json
-# dev-browser: bun x tsx ~/.aidevops/dev-browser/skills/dev-browser/bench.ts | tee ~/results-dev-browser.json
+# dev-browser: archived 0.2 script only; port to the v1 Puppeteer API before rerunning (see dev-browser.md)
 ```
 
 ## Updating Documentation
