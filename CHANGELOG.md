@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.315] - 2026-12-01
+
+### Fixed
+
+- load every MCP on demand, including user-added servers (#40964)
+
 ## [3.39.314] - 2026-12-01
 
 ### Added
