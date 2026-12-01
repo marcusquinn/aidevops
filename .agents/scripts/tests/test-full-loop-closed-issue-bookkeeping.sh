@@ -755,6 +755,7 @@ test_keep_issue_open() {
 	TEST_PARTIAL_AUTH=1
 	local keep_issue_open=1 allow_parent_close=0 completion_bookkeeping=0 create_ready=0
 	local issue_number=42 repo="owner/repo"
+	local WORKER_ISSUE_NUMBER=42 WORKER_REPO_SLUG="owner/repo"
 	rc=0
 	_validate_keep_issue_open_request >/dev/null || rc=$?
 	if [[ "$rc" -eq 0 && "$create_ready" -eq 1 ]]; then
@@ -762,6 +763,25 @@ test_keep_issue_open() {
 	else
 		fail "authorized worker --keep-issue-open is accepted and forces a ready PR" "rc=${rc} ready=${create_ready}"
 	fi
+	local dispatch_case=""
+	for dispatch_case in wrong-issue wrong-repo missing-issue missing-repo; do
+		WORKER_ISSUE_NUMBER=42 WORKER_REPO_SLUG="owner/repo"
+		case "$dispatch_case" in
+		wrong-issue) WORKER_ISSUE_NUMBER=41 ;;
+		wrong-repo) WORKER_REPO_SLUG="other/repo" ;;
+		missing-issue) WORKER_ISSUE_NUMBER="" ;;
+		missing-repo) WORKER_REPO_SLUG="" ;;
+		esac
+		create_ready=0
+		rc=0
+		_validate_keep_issue_open_request >/dev/null || rc=$?
+		if [[ "$rc" -ne 0 && "$create_ready" -eq 0 ]]; then
+			pass "authorized keep-open refuses dispatch ${dispatch_case}"
+		else
+			fail "authorized keep-open refuses dispatch ${dispatch_case}" "rc=${rc}"
+		fi
+	done
+	WORKER_ISSUE_NUMBER=42 WORKER_REPO_SLUG="owner/repo"
 	TEST_PARTIAL_AUTH=0
 	create_ready=0
 	rc=0

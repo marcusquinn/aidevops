@@ -214,8 +214,8 @@ _parse_commit_and_pr_args() {
 
 # GH#36598: --keep-issue-open links a long-running issue with `For #N` so merge
 # leaves it open and skips the issue status:in-review handoff. It is
-# interactive-only (a worker PR that leaves its dispatched issue open would be
-# redispatched) and contradicts parent-close and bookkeeping closing intent.
+# interactive-only unless the dispatched brief authorizes partial delivery,
+# and contradicts parent-close and bookkeeping closing intent.
 _validate_keep_issue_open_request() {
 	[[ "$keep_issue_open" -eq 1 ]] || return 0
 	if [[ "$allow_parent_close" -eq 1 || "$completion_bookkeeping" -eq 1 ]]; then
@@ -225,6 +225,10 @@ _validate_keep_issue_open_request() {
 	if [[ "$(detect_session_origin)" != "interactive" ]]; then
 		# Workers need explicit partial-delivery authorization in the trusted brief;
 		# the PR is then opened ready (never a draft checkpoint).
+		if [[ -z "${WORKER_ISSUE_NUMBER:-}" || -z "${WORKER_REPO_SLUG:-}" || "$issue_number" != "${WORKER_ISSUE_NUMBER:-}" || "${repo:-}" != "${WORKER_REPO_SLUG:-}" ]]; then
+			print_error "--keep-issue-open must target the dispatched issue and repository"
+			return 1
+		fi
 		if _issue_authorizes_partial_delivery "$issue_number" "${repo:-}"; then
 			create_ready=1
 			return 0
@@ -1648,9 +1652,21 @@ _merge_existing_pr_body() {
 	local current_body="$1"
 	local generated_body="$2"
 	local overrides="${3:-}"
-	python3 - "$current_body" "$generated_body" "$overrides" <<'PY'
+	local keep_open_issue="${4:-}"
+	python3 - "$current_body" "$generated_body" "$overrides" "$keep_open_issue" <<'PY'
 import re, sys
 current, generated, overrides = sys.argv[1], sys.argv[2], set(sys.argv[3].split())
+keep_open_issue = sys.argv[4]
+if keep_open_issue:
+    references = r'\b(?:close[ds]?|fix(?:es|ed)?|resolve[ds]?|for|ref)\s+(?:([\w.-]+/[\w.-]+))?#(\d+)\b'
+    for match in re.finditer(references, current, re.I):
+        if match[1] or match[2] != keep_open_issue:
+            sys.exit('Cannot reconcile keep-open intent with conflicting issue references')
+    # Remove matching closing tokens and duplicate non-closing footer lines;
+    # footer recovery below installs exactly one canonical For reference.
+    current = re.sub(r'\b(?:close[ds]?|fix(?:es|ed)?|resolve[ds]?)\s+#' + keep_open_issue + r'\b', '', current, flags=re.I)
+    current = re.sub(r'^(?:For|Ref) #' + keep_open_issue + r'\b[^\n]*\n?', '', current, flags=re.M | re.I)
+    generated = re.sub(r'^(?:Resolves|Fixes|Closes|For|Ref) #\d+\b[^\n]*', 'For #' + keep_open_issue, generated, flags=re.M)
 if not current.strip() or not re.search(r'^## ', generated, re.M):
     print(generated)
     sys.exit(0)
@@ -1745,6 +1761,7 @@ _reconcile_recovered_pr_metadata() {
 	local current_title=""
 	local current_body=""
 	local metadata=""
+	local keep_open_issue=""
 
 	metadata=$(_read_pr_metadata_json "$repo" "$pr_number" 2>/dev/null) || {
 		print_error "Could not read recovered PR #${pr_number} title/body for metadata reconciliation"
@@ -1752,7 +1769,11 @@ _reconcile_recovered_pr_metadata() {
 	}
 	current_title=$(jq -r '.title' <<<"$metadata") || return 1
 	current_body=$(jq -r '.body // ""' <<<"$metadata") || return 1
-	generated_body=$(_merge_existing_pr_body "$current_body" "$generated_body" "${pr_metadata_overrides:-}") || return 1
+	if [[ "${keep_issue_open:-0}" -eq 1 ]]; then
+		keep_open_issue="${issue_number:-}"
+		[[ "$keep_open_issue" =~ ^[1-9][0-9]*$ ]] || return 1
+	fi
+	generated_body=$(_merge_existing_pr_body "$current_body" "$generated_body" "${pr_metadata_overrides:-}" "$keep_open_issue") || return 1
 	if [[ "$current_title" == "$generated_title" && "$current_body" == "$generated_body" ]]; then
 		print_info "Recovered PR #${pr_number} metadata already matches the generated head"
 		return 0
