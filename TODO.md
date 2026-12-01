@@ -2613,6 +2613,10 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19462 fix(tests): scratch-worktree fresh-base fetch fails in two worktree suites from interactive macOS sessions (error hidden) #auto-dispatch #bug ref:GH#40942 pr:#40943 completed:2026-12-01
 
+- [ ] t19463 fix(mcp): load every MCP on demand, including user-added servers #auto-dispatch #bug ref:GH#40958 assignee:marcusquinn logged:2026-12-01 started:2026-12-01 -> [todo/tasks/t19463-brief.md]
+
+- [ ] t19464 fix(mcp): load user-added MCPs on demand in OpenCode V2 and Codex #auto-dispatch #bug ref:GH#40962 logged:2026-12-01 -> [todo/tasks/t19464-brief.md]
+
 - [ ] t19465 dirty-worktree-backup-helper: hard-link unchanged untracked payload files across consecutive backups #auto-dispatch #feat ref:GH#40967
 
 ## In Progress

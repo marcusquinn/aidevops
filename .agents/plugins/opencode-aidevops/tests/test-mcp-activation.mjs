@@ -66,7 +66,7 @@ test("leaves artifact links through a symlink escape unchanged", (t) => {
 const TEST_DIR = fileURLToPath(new URL(".", import.meta.url));
 const AGENTS_DIR = join(TEST_DIR, "../../..");
 const schemaNode = { describe() { return this; } };
-const z = { enum() { return schemaNode; } };
+const z = { enum() { return schemaNode; }, string() { return schemaNode; } };
 const activationAgents = Object.fromEntries(getOnDemandMcpAgents().map(({ name, agentName }) => [name, agentName]));
 const tool = (definition) => ({
   ...definition,
@@ -986,7 +986,7 @@ test("connects and disconnects only registry-approved MCP names", async () => {
 
   assert.match(
     await activation.execute({ action: "connect", name: "unknown" }),
-    /only registry-approved/,
+    /only registry-approved or user-configured/,
   );
   assert.equal(calls.length, 0);
   assert.match(

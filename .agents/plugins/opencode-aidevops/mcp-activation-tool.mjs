@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { assertLocalOnlyMcp } from "./local-only-policy.mjs";
+import { resolveMcpActivationAgent } from "./user-mcp-on-demand.mjs";
 
 export { enforceManagedMcpArtifactPath } from "./mcp-artifact-path.mjs";
 
@@ -277,14 +278,16 @@ async function disconnectMcp(name, options, workspace) {
   if (workspace) cleanupManagedWorkspace(workspace);
 }
 
-async function executeMcpActivation(args, context, allowed, options) {
+async function executeMcpActivation(args, context, registryAgents, options) {
   const action = String(args.action || "");
   const name = String(args.name || "");
-  if (!allowed.has(name) || !["connect", "disconnect"].includes(action)) {
-    return "Error: only registry-approved MCP activation requests are allowed.";
+  // GH#40958: user MCPs are read at execute time because the config hook that
+  // discovers them runs after tools are created.
+  const expectedAgent = resolveMcpActivationAgent(registryAgents, options.userMcps, name);
+  if (!expectedAgent || !["connect", "disconnect"].includes(action)) {
+    return "Error: only registry-approved or user-configured MCP activation requests are allowed.";
   }
 
-  const expectedAgent = options.activationAgents?.[name] || name;
   // OpenCode v1.18.32 supplies the executing agent in the trusted tool context.
   // A literal @mention is only text and cannot change this identity or its tools.
   if (context?.agent !== expectedAgent) {
@@ -318,23 +321,26 @@ async function executeMcpActivation(args, context, allowed, options) {
  * Create the bounded MCP activation tool.
  * @param {function} tool
  * @param {object} z
- * @param {{client: object, directory?: string, allowedNames: string[], activationAgents?: object, managedWorkspaces?: object, env?: object, connectTimeoutMs?: number, pollIntervalMs?: number, pause?: function}} options
+ * @param {{client: object, directory?: string, allowedNames: string[], activationAgents?: object, userMcps?: function, managedWorkspaces?: object, env?: object, connectTimeoutMs?: number, pollIntervalMs?: number, pause?: function}} options
  * @returns {object}
  */
 export function createMcpActivationTool(tool, z, options) {
-  const allowedNames = [...new Set(options.allowedNames || [])];
-  const allowed = new Set(allowedNames);
+  const registryAgents = new Map((options.allowedNames || []).map((name) => [
+    name, options.activationAgents?.[name] || name,
+  ]));
 
   return tool({
     description:
-      "Connect or disconnect an aidevops-managed MCP server on demand. "
-      + "Only registry-approved servers are accepted; arbitrary commands and URLs are rejected.",
+      "Connect or disconnect an MCP server on demand from its activation agent. "
+      + "Only registry-approved or user-configured servers are accepted; arbitrary commands and URLs are rejected.",
     args: {
       action: z.enum(["connect", "disconnect"]).describe("MCP lifecycle action"),
-      name: z.enum(allowedNames).describe("Registry-approved MCP server name"),
+      // User-configured names are only known after the config hook, so the
+      // schema is an open string; execute() validates against the allowlist.
+      name: z.string().describe("Registry-approved or user-configured MCP server name"),
     },
     async execute(args, context) {
-      return executeMcpActivation(args, context, allowed, options);
+      return executeMcpActivation(args, context, registryAgents, options);
     },
   });
 }
