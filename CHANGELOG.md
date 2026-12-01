@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.306] - 2026-12-01
+
+### Added
+
+- allow worker --keep-issue-open with partial-delivery authorization (#40842)
+
+### Fixed
+
+- escape literal $XDG_RUNTIME_DIR in investigation body (#40870)
+- normalise trailing whitespace on TERMINAL_BLOCKER\_\* lines (#40867)
+
 ## [3.39.305] - 2026-11-30
 
 ### Fixed
