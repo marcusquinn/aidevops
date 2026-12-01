@@ -685,6 +685,29 @@ test("rejection notices exclude an earlier rejected parent and retry failed deli
   assert.doesNotMatch(toasts[0].body.message, /Restart OpenCode and reopen/);
 });
 
+test("an unresponsive rejection toast has a deadline and keeps concurrent attempts deduplicated (GH#40922)", { timeout: 5000 }, async () => {
+  const { noteCompactionModelRejected } = await import("../compaction-route-notice.mjs");
+  const model = "openai/gpt-gh40922-toast-deadline";
+  const reroute = () => [{ running: true, to: "anthropic/claude-haiku-5-5" }];
+  let signal;
+  let attempts = 0;
+  const client = { tui: { showToast: (request) => {
+    attempts += 1;
+    signal = request.signal;
+    return new Promise(() => {});
+  } } };
+  const pending = noteCompactionModelRejected({ client, model, reroute });
+  assert.equal(await noteCompactionModelRejected({ client, model, reroute }), false);
+  assert.equal(attempts, 1);
+  assert.equal(await pending, false, "the timeout releases the rejected-response path");
+  assert.equal(signal.aborted, true);
+  const toasts = [];
+  const recoveredClient = { tui: { showToast: async (toast) => toasts.push(toast) } };
+  assert.equal(await noteCompactionModelRejected({ client: recoveredClient, model, reroute }), true);
+  assert.equal(await noteCompactionModelRejected({ client: recoveredClient, model, reroute }), false);
+  assert.equal(toasts.length, 1);
+});
+
 test("simultaneous processes preserve distinct entitlement rejection records (GH#40922)", async () => {
   const dir = mkdtempSync(join(tmpdir(), "model-unavail-writers-"));
   const file = join(dir, "rejections.json");

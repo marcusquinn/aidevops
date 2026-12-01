@@ -18,6 +18,7 @@
 import { rerouteCompactionOffModel, rerouteCompactionOffProvider } from "./compaction-reroute.mjs";
 
 const TOAST_DURATION_MS = 30_000;
+const TOAST_REQUEST_TIMEOUT_MS = 1000;
 const notified = new Set();
 
 function resetLabel(resetAt, now) {
@@ -110,16 +111,27 @@ export async function noteCompactionModelRejected({ client, model, persisted = t
   if (!change || noticed.has(candidate)) return false;
   if (typeof client?.tui?.showToast !== "function") return false;
   noticed.add(candidate);
+  const controller = new AbortController();
+  let timer;
   try {
-    await client.tui.showToast({ body: {
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error("Compaction notice request timed out"));
+      }, TOAST_REQUEST_TIMEOUT_MS);
+    });
+    const request = client.tui.showToast({ signal: controller.signal, body: {
       title: "Compaction model unavailable",
       message: rejectedMessage(candidate, change, persisted),
       variant: "warning",
       duration: TOAST_DURATION_MS,
     } });
+    await Promise.race([request, timeout]);
     return true;
   } catch {
     noticed.delete(candidate); // Keep concurrent calls deduplicated, but retry a failed delivery.
     return false;
+  } finally {
+    clearTimeout(timer);
   }
 }
