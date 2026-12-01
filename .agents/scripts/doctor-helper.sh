@@ -249,11 +249,14 @@ get_preferred_method() {
 }
 
 # Print the 1-based indices (one per line) of installs to keep: the preferred
-# method and every managed method. If none qualifies, keep the active (first)
-# install so a recommendation never removes every copy of a tool.
+# method, every managed method, and every install a managed shim wraps
+# (shim_flags line = 1; removing it would leave the shim exec'ing a deleted
+# binary). If none qualifies, keep the active (first) install so a
+# recommendation never removes every copy of a tool.
 select_kept_indices() {
 	local binary_name="$1"
 	local methods="$2"
+	local shim_flags="$3"
 	local preferred_method=""
 	local kept=""
 	local idx=0
@@ -263,7 +266,8 @@ select_kept_indices() {
 	while IFS= read -r method; do
 		[[ -z "$method" ]] && continue
 		idx=$((idx + 1))
-		if [[ "$method" == "$preferred_method" ]] || is_managed_method "$method"; then
+		if [[ "$method" == "$preferred_method" ]] || is_managed_method "$method" ||
+			[[ "$(echo "$shim_flags" | sed -n "${idx}p")" == "1" ]]; then
 			kept="${kept}${idx}"$'\n'
 		fi
 	done <<<"$methods"
@@ -272,16 +276,40 @@ select_kept_indices() {
 	return 0
 }
 
-# Return 0 when an index appears in a newline-delimited index list.
-index_in_list() {
-	local idx="$1"
+# Return 0 when a line appears in a newline-delimited list.
+line_in_list() {
+	local needle="$1"
 	local list="$2"
 	local entry=""
 
 	while IFS= read -r entry; do
-		[[ "$entry" == "$idx" ]] && return 0
+		[[ "$entry" == "$needle" ]] && return 0
 	done <<<"$list"
 	return 1
+}
+
+# Print "<prefix><TAB><package>" for an npm global install, derived from its
+# resolved path (<prefix>/lib/node_modules/<package>/...). Return 1 otherwise.
+# GH#40986: scoping the uninstall to the row's own prefix and package keeps
+# `npm uninstall -g` from hitting another prefix (or the wrong package name,
+# e.g. opencode is published as opencode-ai).
+npm_install_identity() {
+	local resolved="$1"
+	local prefix=""
+	local rest=""
+	local package=""
+
+	[[ "$resolved" == */lib/node_modules/* ]] || return 1
+	prefix="${resolved%%/lib/node_modules/*}"
+	rest="${resolved#*/lib/node_modules/}"
+	package="${rest%%/*}"
+	if [[ "$package" == @* ]]; then
+		rest="${rest#*/}"
+		package="${package}/${rest%%/*}"
+	fi
+	[[ -n "$prefix" && -n "$package" ]] || return 1
+	printf '%s\t%s\n' "$prefix" "$package"
+	return 0
 }
 
 # Build the remove command for a given install method and path
@@ -290,9 +318,18 @@ build_remove_cmd() {
 	local method="$1"
 	local binary_name="$2"
 	local path="$3"
+	local resolved="${4:-$3}"
+	local identity=""
+	local tab=$'\t'
 
 	case "$method" in
-	npm) echo "npm uninstall -g $binary_name" ;;
+	npm)
+		if identity=$(npm_install_identity "$resolved"); then
+			echo "npm uninstall -g --prefix '${identity%%"$tab"*}' ${identity#*"$tab"}"
+		else
+			echo "npm uninstall -g $binary_name"
+		fi
+		;;
 	bun) echo "bun remove -g $binary_name" ;;
 	# GH#40986: brew autoremove would also drop jq/curl that aidevops needs.
 	brew) echo "HOMEBREW_NO_AUTOREMOVE=1 brew uninstall $binary_name" ;;
@@ -304,8 +341,9 @@ build_remove_cmd() {
 }
 
 # Collect unique (deduplicated) install locations for a binary.
-# Outputs four newline-delimited variables to stdout as a block:
-#   UNIQUE_PATHS, UNIQUE_RESOLVED, UNIQUE_METHODS, UNIQUE_VERSIONS
+# Outputs five newline-delimited variables to stdout as a block:
+#   UNIQUE_PATHS, UNIQUE_RESOLVED, UNIQUE_METHODS, UNIQUE_VERSIONS,
+#   UNIQUE_SHIM_WRAPPED (1 when any PATH location is a managed shim for it)
 # Each block is separated by a sentinel line "---".
 # Callers parse with: read_collect_output <var> <block_index>
 collect_unique_installs() {
@@ -313,10 +351,12 @@ collect_unique_installs() {
 	local locations_raw="$2"
 
 	local seen_resolved=""
+	local shim_targets=""
 	local unique_paths=""
 	local unique_resolved=""
 	local unique_methods=""
 	local unique_versions=""
+	local unique_shim_wrapped=""
 
 	while IFS= read -r loc; do
 		[[ -z "$loc" ]] && continue
@@ -324,6 +364,12 @@ collect_unique_installs() {
 		resolved=$(resolve_install_path "$loc")
 		local method
 		method=$(identify_method "$resolved")
+
+		# resolve_install_path only diverges from a plain symlink walk when it
+		# followed a managed shim; record that target before deduplication.
+		if [[ "$resolved" != "$(resolve_path "$loc")" ]]; then
+			shim_targets="${shim_targets}${resolved}"$'\n'
+		fi
 
 		# Skip already-seen resolved paths
 		local already_seen=false
@@ -347,7 +393,17 @@ collect_unique_installs() {
 		unique_versions="${unique_versions}${version}"$'\n'
 	done <<<"$locations_raw"
 
-	# Output as four blocks separated by sentinel
+	local entry=""
+	while IFS= read -r entry; do
+		[[ -z "$entry" ]] && continue
+		if line_in_list "$entry" "$shim_targets"; then
+			unique_shim_wrapped="${unique_shim_wrapped}1"$'\n'
+		else
+			unique_shim_wrapped="${unique_shim_wrapped}0"$'\n'
+		fi
+	done <<<"$unique_resolved"
+
+	# Output as five blocks separated by sentinel
 	printf '%s' "$unique_paths"
 	printf '%s\n' "---"
 	printf '%s' "$unique_resolved"
@@ -355,6 +411,8 @@ collect_unique_installs() {
 	printf '%s' "$unique_methods"
 	printf '%s\n' "---"
 	printf '%s' "$unique_versions"
+	printf '%s\n' "---"
+	printf '%s' "$unique_shim_wrapped"
 	return 0
 }
 
@@ -506,6 +564,8 @@ diagnose_binary() {
 	unique_resolved=$(echo "$collected" | awk 'BEGIN{b=0} /^---$/{b++;next} b==1{print}')
 	unique_methods=$(echo "$collected" | awk 'BEGIN{b=0} /^---$/{b++;next} b==2{print}')
 	unique_versions=$(echo "$collected" | awk 'BEGIN{b=0} /^---$/{b++;next} b==3{print}')
+	local unique_shim_wrapped
+	unique_shim_wrapped=$(echo "$collected" | awk 'BEGIN{b=0} /^---$/{b++;next} b==4{print}')
 
 	local location_count=0
 	while IFS= read -r loc; do
@@ -531,7 +591,8 @@ diagnose_binary() {
 	report_conflict_installs "$binary_name" "$location_count" \
 		"$unique_paths" "$unique_resolved" "$unique_methods" "$unique_versions"
 
-	recommend_consolidation "$binary_name" "$unique_paths" "$unique_methods" "$active_path" "$active_method"
+	recommend_consolidation "$binary_name" "$unique_paths" "$unique_methods" "$active_path" "$active_method" \
+		"$unique_resolved" "$unique_shim_wrapped"
 
 	return 0
 }
@@ -543,6 +604,8 @@ recommend_consolidation() {
 	local methods="$3"
 	local active_path="$4"
 	local active_method="$5"
+	local resolved_list="$6"
+	local shim_flags="$7"
 
 	local preferred_method
 	preferred_method=$(get_preferred_method "$binary_name")
@@ -550,12 +613,14 @@ recommend_consolidation() {
 	print_header "Recommendation for $binary_name"
 
 	local kept_indices
-	kept_indices=$(select_kept_indices "$binary_name" "$methods")
+	kept_indices=$(select_kept_indices "$binary_name" "$methods" "$shim_flags")
 
 	if [[ "$active_method" == "$preferred_method" ]]; then
 		print_success "Active install uses the recommended method ($preferred_method)"
 	elif is_managed_method "$active_method"; then
 		print_success "Active install is aidevops-managed ($active_method)"
+	elif [[ "$(echo "$shim_flags" | sed -n '1p')" == "1" ]]; then
+		print_success "Active install is the target of the aidevops-managed shim ($active_method)"
 	else
 		print_warning "Active install uses $active_method, but $preferred_method is recommended"
 	fi
@@ -569,13 +634,15 @@ recommend_consolidation() {
 		idx=$((idx + 1))
 		local path
 		path=$(echo "$paths" | sed -n "${idx}p")
+		local resolved
+		resolved=$(echo "$resolved_list" | sed -n "${idx}p")
 
-		if index_in_list "$idx" "$kept_indices"; then
+		if line_in_list "$idx" "$kept_indices"; then
 			print_detail "  ${GREEN}KEEP${NC}   [$method] $path"
 		else
 			remove_count=$((remove_count + 1))
 			local remove_cmd
-			remove_cmd=$(build_remove_cmd "$method" "$binary_name" "$path")
+			remove_cmd=$(build_remove_cmd "$method" "$binary_name" "$path" "$resolved")
 			print_detail "  ${RED}REMOVE${NC} [$method] $path"
 			print_detail "         ${DIM}Run: $remove_cmd${NC}"
 		fi
@@ -583,7 +650,8 @@ recommend_consolidation() {
 
 	print_detail ""
 	if [[ $remove_count -eq 0 ]]; then
-		# GH#40986: duplicate managed copies are converged by setup, not rm.
+		# GH#40986: managed copies and shim targets are converged by setup, not rm.
+		print_detail "  No safe removal: each copy is preferred, aidevops-managed, or a managed shim's target."
 		print_detail "  Run ${BOLD}aidevops update${NC} to refresh the aidevops-managed copies."
 		print_detail ""
 	fi
@@ -595,21 +663,31 @@ execute_removal() {
 	local binary_name="$1"
 	local method="$2"
 	local path="$3"
+	local resolved="${4:-$3}"
+	local identity=""
+	local tab=$'\t'
 
 	local remove_cmd
-	remove_cmd=$(build_remove_cmd "$method" "$binary_name" "$path")
+	remove_cmd=$(build_remove_cmd "$method" "$binary_name" "$path" "$resolved")
 
 	echo ""
 	echo -e "${YELLOW}Remove $binary_name [$method] at $path?${NC}"
 	echo -e "  Command: $remove_cmd"
 	echo -n "  Proceed? [y/N] "
-	read -r confirm
+	local confirm=""
+	# EOF/no terminal answer means "No", never an errexit abort mid-fix.
+	read -r confirm || confirm=""
 	if [[ "$confirm" =~ ^[Yy]$ ]]; then
 		echo -e "  ${BLUE}Running:${NC} $remove_cmd"
 		local success=false
 		case "$method" in
 		npm)
-			if npm uninstall -g "$binary_name" 2>&1; then success=true; fi
+			# Same prefix/package as the displayed command (build_remove_cmd).
+			if identity=$(npm_install_identity "$resolved"); then
+				if npm uninstall -g --prefix "${identity%%"$tab"*}" "${identity#*"$tab"}" 2>&1; then success=true; fi
+			elif npm uninstall -g "$binary_name" 2>&1; then
+				success=true
+			fi
 			;;
 		bun)
 			if bun remove -g "$binary_name" 2>&1; then success=true; fi
@@ -647,9 +725,11 @@ run_fix() {
 	local collected
 	collected=$(collect_unique_installs "$binary_name" "$locations_raw")
 
-	local unique_paths unique_methods
+	local unique_paths unique_resolved unique_methods unique_shim_wrapped
 	unique_paths=$(echo "$collected" | awk 'BEGIN{b=0} /^---$/{b++;next} b==0{print}')
+	unique_resolved=$(echo "$collected" | awk 'BEGIN{b=0} /^---$/{b++;next} b==1{print}')
 	unique_methods=$(echo "$collected" | awk 'BEGIN{b=0} /^---$/{b++;next} b==2{print}')
+	unique_shim_wrapped=$(echo "$collected" | awk 'BEGIN{b=0} /^---$/{b++;next} b==4{print}')
 
 	local count=0
 	while IFS= read -r loc; do
@@ -660,19 +740,22 @@ run_fix() {
 	[[ $count -le 1 ]] && return 0
 
 	local kept_indices
-	kept_indices=$(select_kept_indices "$binary_name" "$unique_methods")
+	kept_indices=$(select_kept_indices "$binary_name" "$unique_methods" "$unique_shim_wrapped")
 
+	# GH#40986: iterate on fd 3 so execute_removal's confirmation reads the
+	# user's terminal, not the next line of this method list.
 	local idx=0
-	while IFS= read -r method; do
+	while IFS= read -r method <&3; do
 		[[ -z "$method" ]] && continue
 		idx=$((idx + 1))
 
-		index_in_list "$idx" "$kept_indices" && continue
+		line_in_list "$idx" "$kept_indices" && continue
 
-		local path
+		local path resolved
 		path=$(echo "$unique_paths" | sed -n "${idx}p")
-		execute_removal "$binary_name" "$method" "$path"
-	done <<<"$unique_methods"
+		resolved=$(echo "$unique_resolved" | sed -n "${idx}p")
+		execute_removal "$binary_name" "$method" "$path" "$resolved"
+	done 3<<<"$unique_methods"
 
 	return 0
 }
