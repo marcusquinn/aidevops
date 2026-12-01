@@ -56,7 +56,7 @@ import { createSchemaGatedTools } from "./tool-schema.mjs";
 import { createTtsrHooks, isPluginGreetingEnabled } from "./ttsr.mjs";
 import { createRootSessionGreetingGate } from "./root-session-greeting-gate.mjs";
 import { isAcpServer, isHeadless } from "./proxy-lifecycle.mjs";
-import { createV2McpRuntime } from "./v2-mcp-adapter.mjs";
+import { createV2McpActivationTool, createV2McpRuntime } from "./v2-mcp-adapter.mjs";
 import {
   loadV2PrimaryProfiles,
   registerV2ManagedDirectoryPermissions,
@@ -370,6 +370,9 @@ export async function setupAidevopsV2(ctx) {
   let providerAuth;
   try {
     await mcpRuntime.initialize();
+    // Resolve the MCP transform before agent generation, even on hosts that
+    // register transforms lazily. Every configured server is disabled first.
+    await ctx.mcp.list();
     const client = createCompatibilityClient(ctx, mcpRuntime.client);
     boundedOperationManager = new BoundedInteractiveOperationManager({
       projectRoot: directory,
@@ -398,9 +401,13 @@ export async function setupAidevopsV2(ctx) {
         mcpDirectory: directory,
         managedMcpNames: getOnDemandMcpAgents().map((mcp) => mcp.name),
         managedMcpWorkspaces: mcpRuntime.workspaces,
+        userMcps: mcpRuntime.userMcps,
         boundedOperationManager,
         getSession: (sessionID) => ctx.session.get({ sessionID }),
       });
+      // V2 needs a live allowlist as MCP transforms rerun on reload. This uses
+      // the shared factory without depending on the concurrent V1 migration.
+      tools.aidevops_mcp = createV2McpActivationTool(tool, mcpRuntime, directory);
       tools.aidevops_objective_receipt = createObjectiveReceiptTool(tool, recordObjectiveDecision);
       sessionBus.addTool(tools, tool);
       return tools;
@@ -465,7 +472,6 @@ export async function setupAidevopsV2(ctx) {
       join(AGENTS_DIR, "custom", "configs", "model-routing-table.json"),
       join(AGENTS_DIR, "configs", "model-routing-table.json"),
     ]);
-    const mcpToolPolicy = mcpRuntime.toolPolicy();
     await register(registrations, ctx.agent.transform((editor) => {
       registerV2PrimaryProfiles(editor, primaryProfiles);
       registerV2SubagentProfiles(editor, { agentsDir: AGENTS_DIR, routing: modelRouting });
@@ -473,7 +479,9 @@ export async function setupAidevopsV2(ctx) {
       // before MCP agents so they inherit it from `general` (GH#35170).
       if (!isRestrictedConversation(conversation)) registerV2ManagedDirectoryPermissions(editor);
       // After primaries so every registered agent receives the MCP denies (GH#34219).
-      registerV2OnDemandMcpAgents(editor, { agentsDir: AGENTS_DIR, toolPolicy: mcpToolPolicy });
+      registerV2OnDemandMcpAgents(editor, {
+        agentsDir: AGENTS_DIR, toolPolicy: mcpRuntime.toolPolicy(), userMcps: mcpRuntime.userMcps,
+      });
     }));
     const budget = readV2ContextBudget();
     if (budget && typeof ctx.catalog?.transform === "function") await register(registrations, ctx.catalog.transform((editor) => {
