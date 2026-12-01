@@ -92,7 +92,8 @@ function patternAllowed(pattern, rootSet, realTarget, forbiddenPattern) {
   return !realTarget || within(realTarget, rootSet.realRoots);
 }
 
-export function isReadOnlyRootRead(context, raw, forbiddenPattern) {
+// Shared by the toolchain-root and registered-repository (GH#40866) allowances.
+export function isReadOnlyRequestWithin(context, raw, forbiddenPattern, rootSet) {
   const permission = raw?.permission || raw?.type || "";
   const callID = raw?.tool?.callID || raw?.callID || "";
   if (permission !== "external_directory") return false;
@@ -101,6 +102,9 @@ export function isReadOnlyRootRead(context, raw, forbiddenPattern) {
   if (realTarget === null) return false;
   const patterns = toPatternList(raw);
   if (patterns.length === 0 || patterns.length > 20) return false;
-  const rootSet = buildRoots(context.home);
   return patterns.every((pattern) => patternAllowed(pattern, rootSet, realTarget, forbiddenPattern));
+}
+
+export function isReadOnlyRootRead(context, raw, forbiddenPattern) {
+  return isReadOnlyRequestWithin(context, raw, forbiddenPattern, buildRoots(context.home));
 }

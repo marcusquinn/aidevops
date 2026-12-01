@@ -9,6 +9,7 @@ import { recordPermissionBlocker } from "./permission-broker-blocker-log.mjs";
 import { isUnauditedRuntimeRead, recordedDeviceTargets } from "./permission-broker-runtime-read.mjs";
 import { impossibleExternalRead as classifyImpossibleRead, rejectImpossibleToolRead } from "./permission-broker-read-target.mjs";
 import { isReadOnlyRootRead, resolvedRiskTargets } from "./permission-broker-read-only-root.mjs";
+import { createRemoteRepositoryAllowance } from "./permission-broker-registered-repo.mjs";
 import { isDesignedPollDoomLoop, recordDesignedPollAllow } from "./permission-broker-designed-poll.mjs";
 
 const REQUEST_SCHEMA = "aidevops-permission-capture/v1";
@@ -108,8 +109,8 @@ function normalizePatterns(input, options) {
     .filter(Boolean))].slice(0, 20);
 }
 
-function recordPermissionToolCall(toolCalls, isHeadless, home, input, output) {
-  if (!isHeadless()) return;
+function recordPermissionToolCall(toolCalls, isBrokered, home, input, output) {
+  if (!isBrokered()) return;
   const callID = input?.callID || input?.callId;
   if (!callID) return;
   const args = output?.args || input?.args || {};
@@ -127,7 +128,7 @@ function impossibleExternalRead(context, raw) {
   return classifyImpossibleRead(context, raw, FORBIDDEN_PATTERN);
 }
 
-function recordReadOnlyRootAllow(context, raw) {
+function recordReadOnlyRootAllow(context, raw, reason = "read_only_root") {
   const patterns = normalizePatterns(raw?.patterns ?? raw?.pattern, { home: context.home });
   const callID = raw?.tool?.callID || raw?.callID || "";
   recordPermissionBlocker({
@@ -136,13 +137,13 @@ function recordReadOnlyRootAllow(context, raw) {
     blockerLogPath: context.blockerLogPath,
     capture: null,
     request: {
-      request_id: `read-only-root-${createHash("sha256").update(`${callID}\n${patterns.join("\n")}`).digest("hex").slice(0, 16)}`,
+      request_id: `${reason.replaceAll("_", "-")}-${createHash("sha256").update(`${callID}\n${patterns.join("\n")}`).digest("hex").slice(0, 16)}`,
       permission: "external_directory",
       tool: context.toolCalls.get(callID)?.tool || "",
       risk: { level: "low", grantable: true },
     },
-    event: "permission_read_only_root_allowed",
-    reason: "read_only_root",
+    event: `permission_${reason}_allowed`,
+    reason,
     detail: `Auto-allowed read-only access: ${patterns.join(", ").slice(0, 200)}`,
     status: "allowed",
     blocking: false,
@@ -235,6 +236,14 @@ function onceAllowance(context, request) {
   return null;
 }
 
+// GH#40866 #aidevops:trust-boundary: the only allowance for remote-interactive
+// (Buzz) sessions; see permission-broker-registered-repo.mjs.
+const remoteRepository = createRemoteRepositoryAllowance({
+  forbiddenPattern: FORBIDDEN_PATTERN,
+  reply: replyPermissionRequest,
+  recordAllow: (context, request) => recordReadOnlyRootAllow(context, request, "remote_repository_read"),
+});
+
 async function handlePermissionEvent(context, input) {
   const { client, isHeadless, toolCalls, loggedEvents, home, blockerLogPath } = context;
   const event = input?.event;
@@ -275,8 +284,10 @@ function handlePermissionAsk(context, input, output) {
 export function createPermissionBroker({
   client,
   isHeadless,
+  isRemoteInteractive = () => false,
   home = homedir(),
   dataHome = process.env.XDG_DATA_HOME || "",
+  reposFile = "",
   blockerLogPath = undefined,
 }) {
   const toolCalls = new Map();
@@ -284,18 +295,21 @@ export function createPermissionBroker({
   const context = {
     client,
     isHeadless,
+    isRemoteInteractive,
     toolCalls,
     loggedEvents,
     home,
     dataHome: dataHome || join(home, ".local", "share"),
+    reposFile,
     blockerLogPath,
   };
+  const isBrokered = () => isHeadless() || isRemoteInteractive();
   return {
     recordToolCall: (input, output) => {
-      recordPermissionToolCall(toolCalls, isHeadless, home, input, output);
+      recordPermissionToolCall(toolCalls, isBrokered, home, input, output);
       rejectImpossibleToolRead(context, input, FORBIDDEN_PATTERN);
     },
-    handleEvent: (input) => handlePermissionEvent(context, input),
-    permissionAsk: (input, output) => handlePermissionAsk(context, input, output),
+    handleEvent: (input) => remoteRepository.handleEvent(context, input, handlePermissionEvent),
+    permissionAsk: (input, output) => remoteRepository.permissionAsk(context, input, output, handlePermissionAsk),
   };
 }

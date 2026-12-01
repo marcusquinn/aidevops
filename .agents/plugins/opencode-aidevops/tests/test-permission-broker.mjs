@@ -387,6 +387,64 @@ test("headless workers auto-allow read-only toolchain roots but never writes or 
   rmSync(root, { recursive: true, force: true });
 });
 
+test("remote interactive sessions read registered checkouts only (GH#40866)", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "aidevops-permission-broker-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, "Git", "project");
+  const other = join(root, "Git", "unregistered");
+  for (const directory of [join(repo, ".git"), join(repo, "src"), other]) mkdirSync(directory, { recursive: true });
+  symlinkSync(other, join(repo, "src", "escape"));
+  const reposFile = join(root, "repos.json");
+  // Home-relative entry (expanded by the broker) plus a filesystem-root entry.
+  const homeRelative = `~${repo.slice(root.length)}`;
+  writeFileSync(reposFile, JSON.stringify({ initialized_repos: [{ path: homeRelative }, { path: "/" }] }));
+  const blockerLog = join(root, "blockers.jsonl");
+  const replies = [];
+  const make = (remote, headless = false) => createPermissionBroker({
+    client: { postSessionIdPermissionsPermissionId: async (value) => replies.push(value) },
+    isHeadless: () => headless, isRemoteInteractive: () => remote, home: root, reposFile, blockerLogPath: blockerLog,
+  });
+  const ask = async (broker, id, tool, patterns, target = "") => {
+    broker.recordToolCall({ tool, callID: id }, { args: target ? { filePath: target } : {} });
+    const before = replies.length;
+    await broker.handleEvent({ event: { type: "permission.asked", properties: {
+      id, sessionID: "remote", permission: "external_directory", patterns, tool: { callID: id },
+    } } });
+    const output = { status: "ask" };
+    broker.permissionAsk({ type: "external_directory", patterns, callID: id }, output);
+    return { reply: replies.length > before ? replies.at(-1).body.response : "none", hook: output.status };
+  };
+  const remote = make(true);
+
+  for (const tool of ["read", "glob", "list"]) {
+    assert.deepEqual(await ask(remote, `repo-${tool}`, tool, [`${repo}/src/*`]), { reply: "once", hook: "allow" });
+  }
+  assert.match(readFileSync(blockerLog, "utf8"), /permission_remote_repository_read_allowed/);
+
+  for (const [id, tool, patterns, target] of [
+    ["write", "write", [`${repo}/src/*`]],
+    ["edit", "edit", [`${repo}/*`]],
+    ["bash", "bash", [`${repo}/*`]],
+    // Directory grep returns descendant content (e.g. .env) the path checks miss.
+    ["grep", "grep", [`${repo}/*`]],
+    ["unregistered", "read", [`${other}/*`]],
+    ["root-entry", "read", ["/etc/*"]],
+    ["git-dir", "read", [`${repo}/.git/*`]],
+    ["git-target", "read", [`${repo}/*`], `${repo}/.git/config`],
+    ["dotenv", "read", [`${repo}/.env`]],
+    ["parent", "read", [`${repo}/../unregistered/*`]],
+    ["symlink", "read", [`${repo}/src/escape/*`]],
+    ["mixed", "read", [`${repo}/src/*`, `${other}/*`]],
+  ]) {
+    assert.deepEqual(await ask(remote, `deny-${id}`, tool, patterns, target), { reply: "none", hook: "ask" }, id);
+  }
+
+  // Ordinary interactive sessions are untouched; headless keeps its own policy.
+  assert.deepEqual(await ask(make(false), "tui-read", "read", [`${repo}/src/*`]), { reply: "none", hook: "ask" });
+  writeFileSync(reposFile, "{");
+  assert.deepEqual(await ask(remote, "bad-repos", "read", [`${repo}/src/*`]), { reply: "none", hook: "ask" });
+});
+
 test("tool-output read approval failure falls back to capture and rejection", async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "aidevops-permission-broker-")));
   const dataHome = join(root, "xdg-data");

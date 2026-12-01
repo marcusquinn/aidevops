@@ -13,7 +13,7 @@
 export const inject = ["react", "settingsCards", "host", "agents"];
 
 // Bump only when plugin files change; Buzz revisions are content hashes.
-const PLUGIN_VERSION = "1.3.1";
+const PLUGIN_VERSION = "1.3.2";
 const TYPE_ID = "aidevops";
 /** An empty project folder means the aidevops repository registered on this
  * computer: the launcher resolves it from `repos.json`. Agents for a project
@@ -38,6 +38,10 @@ const IDLE_STOP_MS = 30 * 60_000;
 const TURN_TIMEOUT_MS = 30 * 60_000;
 /** How long OpenCode gets to end an overdue turn after `session/cancel`. */
 const CANCEL_GRACE_MS = 60_000;
+/** Lets the aidevops plugin inside OpenCode answer a prompt it allows first. */
+const PERMISSION_GRACE_MS = 1_000;
+/** Blocked actions listed in one reply. */
+const DECLINED_LIMIT = 5;
 const STDERR_LIMIT = 4_000;
 const WRITTEN_LIMIT = 64_000;
 const REPLY_LIMIT = 16_000;
@@ -101,10 +105,12 @@ function replyText(written) {
   return text.trim().slice(0, REPLY_LIMIT);
 }
 
-/** Declines a permission prompt. The aidevops remote-interactive profile
- * already allows ordinary tools; it asks only for actions that need a person
- * at the computer (such as bounded operations), and nobody can answer here.
- * Unlike Buzz's bundled harnesses, which allow, this keeps those gates. */
+/** Declines a permission prompt: nobody at the computer can answer it from
+ * Buzz, and a chat message is never an approval. Unlike Buzz's bundled
+ * harnesses, which allow, this keeps those gates. The aidevops plugin inside
+ * OpenCode allows reads in registered repositories itself (GH#40866); the
+ * same prompt also reaches Buzz, so the decline waits PERMISSION_GRACE_MS and
+ * OpenCode ignores it once that allowance has answered. */
 function deny(params) {
   const options = Array.isArray(params?.options) ? params.options : [];
   const option = options.find((item) => item?.kind === "reject_once");
@@ -115,9 +121,10 @@ function deny(params) {
 
 /** One `aidevops buzz acp` process, driven over line-delimited JSON-RPC. */
 class Acp {
-  constructor(process, onUpdate) {
+  constructor(process, onUpdate, onDecline) {
     this.process = process;
     this.onUpdate = onUpdate;
+    this.onDecline = onDecline;
     this.calls = new Map();
     this.requests = 0;
     this.buffer = "";
@@ -133,7 +140,7 @@ class Acp {
     });
   }
 
-  static async start(spawn, args, onUpdate) {
+  static async start(spawn, args, onUpdate, onDecline) {
     // Output can arrive before the client exists; keep it until then.
     const early = { acp: undefined, out: [], errors: [] };
     const process = await spawn("acp", {
@@ -148,7 +155,7 @@ class Acp {
           )
         : error;
     });
-    const acp = new Acp(process, onUpdate);
+    const acp = new Acp(process, onUpdate, onDecline);
     early.acp = acp;
     for (const data of early.errors) acp.readError(data);
     for (const data of early.out) acp.read(data);
@@ -272,15 +279,22 @@ class Acp {
       if (method === "session/update") this.onUpdate(message.params ?? {});
       return;
     }
-    const reply =
-      method === "session/request_permission"
-        ? { jsonrpc: "2.0", id, result: { outcome: deny(message.params) } }
-        : {
-            jsonrpc: "2.0",
-            id,
-            error: { code: -32601, message: `Buzz does not handle ${method}` },
-          };
-    void this.write(reply).catch(() => undefined);
+    if (method === "session/request_permission") {
+      const params = message.params ?? {};
+      this.onDecline(params);
+      setTimeout(() => {
+        if (!this.alive) return;
+        void this.write({ jsonrpc: "2.0", id, result: { outcome: deny(params) } }).catch(
+          () => undefined,
+        );
+      }, PERMISSION_GRACE_MS);
+      return;
+    }
+    void this.write({
+      jsonrpc: "2.0",
+      id,
+      error: { code: -32601, message: `Buzz does not handle ${method}` },
+    }).catch(() => undefined);
   }
 }
 
@@ -343,7 +357,41 @@ function recordUpdate(runtime, params) {
   session.updates += 1;
   const kind = update.sessionUpdate;
   if (kind === "agent_message_chunk") keepText(session, update.content?.text);
+  // A tool that completed was allowed after all (GH#40866).
+  // Remember it: its decline can still arrive within the grace window.
+  if (kind === "tool_call_update" && update.status === "completed") {
+    session.declined.delete(String(update.toolCallId));
+    session.completed.add(String(update.toolCallId));
+  }
   if (runtime.active === session) showStep(session, kind, update);
+}
+
+/** Notes a permission prompt the plugin declines, for the turn's blocked
+ * reply (GH#40866): its title and the paths it names. */
+function recordDecline(runtime, params) {
+  const session = runtime.byId.get(String(params.sessionId));
+  const call = params.toolCall;
+  if (!session || !call || typeof call !== "object") return;
+  const paths = (Array.isArray(call.locations) ? call.locations : [])
+    .map((location) => location?.path)
+    .filter((path) => typeof path === "string");
+  const title = typeof call.title === "string" && call.title ? call.title : call.kind || "a tool";
+  const label = [String(title).slice(0, 120), ...paths.slice(0, 2)].join(" · ");
+  if (call.toolCallId != null && session.completed.has(String(call.toolCallId))) return;
+  session.declined.set(String(call.toolCallId ?? session.declined.size), label);
+}
+
+/** The reply that names what this turn was not allowed to do, or "". */
+function declinedText(session) {
+  const labels = [...(session?.declined?.values() ?? [])];
+  if (!labels.length) return "";
+  const shown = labels.slice(0, DECLINED_LIMIT).map((label) => `- ${label}`);
+  if (labels.length > DECLINED_LIMIT) shown.push(`- and ${labels.length - DECLINED_LIMIT} more`);
+  return [
+    "I was blocked from:",
+    ...shown,
+    "Nobody can approve these from Buzz, and a chat reply cannot approve them. Run them from an aidevops session on this computer, or ask me to keep the work inside my worktree.",
+  ].join("\n");
 }
 
 /** Whether a Buzz tools call answered where people see it. */
@@ -358,6 +406,8 @@ function resetTurn(session) {
   session.written = "";
   session.updates = 0;
   session.lastStep = "";
+  session.declined = new Map();
+  session.completed = new Set();
 }
 
 /** Asks OpenCode to stop the agent's running turn for this delivery. */
@@ -480,6 +530,7 @@ class Runner {
       this.host.spawn.bind(this.host),
       ["--member", config.member, ...(config.project ? ["--project", config.project] : [])],
       (params) => recordUpdate(runtime, params),
+      (params) => recordDecline(runtime, params),
     );
     runtime.acp = acp;
     runtime.launch = launch;
@@ -525,6 +576,8 @@ class Runner {
       written: "",
       updates: 0,
       lastStep: "",
+      declined: new Map(),
+      completed: new Set(),
       conversation,
       handle: delivery.agent,
       delivery,
@@ -564,6 +617,7 @@ class Runner {
       return { ok: true, stopped: true };
     }
     resetTurn(session);
+    job.session = session;
     runtime.active = session;
     control.session = session;
     const lead = session.lead;
@@ -595,20 +649,37 @@ class Runner {
   /** The turn's result once OpenCode answered `session/prompt`; posts the
    * agent's written reply when it did not answer with a Buzz tool. */
   async finish(job, session, answer) {
-    if (answer?.stopReason === "cancelled") return { ok: true, stopped: true };
+    const blocked = declinedText(session);
+    if (answer?.stopReason === "cancelled") {
+      if (blocked && !job.control.stopped) await this.reportBlocked(job, blocked);
+      return { ok: true, stopped: true };
+    }
     const text = replyText(session.written);
     if (!session.acted && text) await this.kit.reply(job.delivery.agent, job.conversation, text);
+    if (blocked) await this.reportBlocked(job, blocked);
     if (answer?.stopReason === "refusal")
       return { ok: false, error: "The model refused the request" };
     return { ok: true };
   }
 
+  /** Always says what a turn was blocked from, even after a written reply:
+   * a declined prompt can end the turn before the agent says anything. */
+  reportBlocked(job, text) {
+    return this.kit
+      .reply(job.delivery.agent, job.conversation, text, { notifyOwner: true })
+      .catch(() => undefined);
+  }
+
   async fail(job, error) {
     const message = errorMessage(error);
+    const blocked = declinedText(job.session);
     await this.kit
-      .reply(job.delivery.agent, job.conversation, `I couldn't finish that: ${message}`, {
-        notifyOwner: true,
-      })
+      .reply(
+        job.delivery.agent,
+        job.conversation,
+        `I couldn't finish that: ${message}${blocked ? `\n\n${blocked}` : ""}`,
+        { notifyOwner: true },
+      )
       .catch(() => undefined);
     return { ok: false, error: message };
   }
