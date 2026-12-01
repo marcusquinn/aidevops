@@ -818,7 +818,7 @@ validate_credential_argv() {
 		return 0
 	fi
 	print_info "Validating credentials in curl argv on added lines (absolute)..."
-	output=$(bash "$checker" --scan-files --diff-base "$base" "$@" 2>&1) || rc=$?
+	output=$(bash "$checker" --scan-files --staged --diff-base "$base" "$@" 2>&1) || rc=$?
 	case "$rc" in
 	0) return 0 ;;
 	1)

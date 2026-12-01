@@ -70,6 +70,46 @@ curl -H "Authorization: Bearer $token" "$u" # aidevops:allow-argv-credential
 EOF
 expect "rejects opt-out without reason" 1 "$TMP/noreason.sh"
 
+cat >"$TMP/mixed.sh" <<'EOF'
+curl -H @- -H "Authorization: Bearer $token" "$url"
+EOF
+expect "flags unsafe header beside -H @-" 1 "$TMP/mixed.sh"
+
+cat >"$TMP/apikey.sh" <<'EOF'
+curl -H "X-API-Key: $key" "$url"
+EOF
+expect "flags X-API-Key header" 1 "$TMP/apikey.sh"
+
+cat >"$TMP/data.sh" <<'EOF'
+curl --data "api_key=$key" "$url"
+EOF
+expect "flags credential data argument" 1 "$TMP/data.sh"
+
+cat >"$TMP/cont.sh" <<'EOF'
+curl -sS \
+  -u "$user:$secret" \
+  "$url"
+EOF
+expect "flags -u on continuation line" 1 "$TMP/cont.sh"
+if [[ "$LAST_OUT" != *"cont.sh:2:"* ]]; then
+	printf 'FAIL: continuation finding lacks physical line\n%s\n' "$LAST_OUT"
+	FAILED=$((FAILED + 1))
+fi
+
+cat >"$TMP/urlmarker.sh" <<'EOF'
+curl -H "Authorization: Bearer $token" "$url/aidevops:allow-argv-credential"
+EOF
+expect "marker inside URL is not an opt-out" 1 "$TMP/urlmarker.sh"
+
+RC=0
+LAST_OUT=$(bash "$CHECK" --scan-files --diff-base no-such-ref-xyz "$TMP/good.sh" 2>&1) || RC=$?
+if [[ "$RC" -eq 2 ]]; then
+	printf 'PASS: unknown diff base is a usage error\n'
+else
+	printf 'FAIL: unknown diff base not rejected\n%s\n' "$LAST_OUT"
+	FAILED=$((FAILED + 1))
+fi
+
 mkdir -p "$TMP/tests"
 cp "$TMP/bad.sh" "$TMP/tests/fixture.sh"
 expect "skips files under tests/" 0 "$TMP/tests/fixture.sh"
@@ -92,7 +132,9 @@ else
 	FAILED=$((FAILED + 1))
 fi
 cat "$TMP/bad.sh" >>"$REPO/legacy.sh"
-if ! LAST_OUT=$(cd "$REPO" && bash "$CHECK" --scan-files --diff-base HEAD legacy.sh 2>&1); then
+RC=0
+LAST_OUT=$(cd "$REPO" && bash "$CHECK" --scan-files --diff-base HEAD legacy.sh 2>&1) || RC=$?
+if [[ "$RC" -eq 1 ]]; then
 	printf 'PASS: added line judged with --diff-base\n'
 else
 	printf 'FAIL: added line not flagged\n%s\n' "$LAST_OUT"

@@ -17,7 +17,7 @@
 #   # aidevops:allow-argv-credential <reason>
 #
 # Usage:
-#   credential-argv-check.sh --scan-files [--diff-base <ref>] <file1> <file2> ...
+#   credential-argv-check.sh --scan-files [--staged] [--diff-base <ref>] <file1> <file2> ...
 #   credential-argv-check.sh --all          # inventory of current sites, exit 0
 #   credential-argv-check.sh --fix-hint
 #   credential-argv-check.sh --help
@@ -37,10 +37,15 @@ set -uo pipefail
 SCRIPT_NAME=$(basename "$0")
 
 # Awk ERE fragments; bracket expressions avoid backslash handling in awk -v.
-readonly HEADER_RE='(Authorization|authorization)[[:space:]]*:[[:space:]]*[^"'"'"']*[$]'
+# Header/data patterns run against the lower-cased line.
+readonly HEADER_RE='(-h|--header)[[:space:]]*["'"'"'][^"'"'"']*(authorization|api[-_]?key|auth[-_]?token|private-token|access[-_]?token)[^"'"'"']*:[^"'"'"']*[$]'
+readonly DATA_RE='(-d|--data|--data-raw|--data-binary|--data-urlencode|-f|--form)[[:space:]]+["'"'"']?[^[:space:]"'"'"']*(api[-_]?key|token|secret|password|passwd)[^[:space:]"'"'"']*=[^[:space:]"'"'"']*[$]'
 readonly USER_RE='(^|[[:space:]])(-u|--user)[[:space:]]+["'"'"']?[^[:space:]"'"'"']*:[$]'
 readonly USER_RE2='(^|[[:space:]])(-u|--user)[[:space:]]+["'"'"']?[$][^[:space:]"'"'"']*:'
-readonly OPTOUT_RE='aidevops:allow-argv-credential'
+# Opt-out is honoured only inside a shell comment.
+readonly OPTOUT_RE='(^|[[:space:]])#[[:space:]]*aidevops:allow-argv-credential'
+
+STAGED=0
 
 log() {
 	local _msg="$1"
@@ -60,10 +65,15 @@ usage() {
 }
 
 # _added_lines <base> <file> — print space-delimited added line numbers.
+# Returns 1 when the diff cannot be obtained.
 _added_lines() {
 	local _base="$1"
 	local _file="$2"
-	git diff -U0 --no-color "$_base" -- "$_file" 2>/dev/null | awk '
+	local _diff
+	local -a _flags=(-U0 --no-color)
+	[[ "$STAGED" -eq 1 ]] && _flags+=(--cached)
+	_diff=$(git diff "${_flags[@]}" "$_base" -- "$_file") || return 1
+	printf '%s\n' "$_diff" | awk '
 		/^@@ / {
 			plus = $(2 + 1); sub(/^\+/, "", plus)
 			n = split(plus, a, ",")
@@ -82,14 +92,25 @@ _is_test_path() {
 	return 1
 }
 
+# _file_content <file> — print the judged content (index copy in staged mode).
+_file_content() {
+	local _file="$1"
+	if [[ "$STAGED" -eq 1 ]]; then
+		git show ":${_file}"
+		return $?
+	fi
+	cat -- "$_file"
+	return $?
+}
+
 # scan_file <file> [base] — print "file:line: message: <content>" findings.
-# Returns 1 if any finding, else 0.
+# Returns 1 if any finding, 2 if the diff or content cannot be read, else 0.
 scan_file() {
 	local _file="$1"
 	local _base="${2:-}"
 	local _added="ALL"
 
-	if [[ ! -f "$_file" ]]; then
+	if [[ "$STAGED" -eq 0 && ! -f "$_file" ]]; then
 		log "File not found: $_file"
 		return 0
 	fi
@@ -97,25 +118,42 @@ scan_file() {
 		return 0
 	fi
 	if [[ -n "$_base" ]]; then
-		_added=$(_added_lines "$_base" "$_file")
+		_added=$(_added_lines "$_base" "$_file") || {
+			log "Cannot diff $_file against $_base"
+			return 2
+		}
 		[[ -n "$_added" ]] || return 0
 	fi
 
-	local _out
-	_out=$(awk -v file="$_file" -v added=" ${_added} " \
-		-v hdr_re="$HEADER_RE" -v u_re="$USER_RE" -v u_re2="$USER_RE2" \
-		-v opt_re="$OPTOUT_RE" '
+	local _content _out
+	_content=$(_file_content "$_file") || {
+		log "Cannot read $_file"
+		return 2
+	}
+	_out=$(printf '%s\n' "$_content" | awk -v file="$_file" -v added=" ${_added} " \
+		-v hdr_re="$HEADER_RE" -v data_re="$DATA_RE" \
+		-v u_re="$USER_RE" -v u_re2="$USER_RE2" -v opt_re="$OPTOUT_RE" '
 		{ lines[NR] = $0 }
 		END {
+			# Logical command id per physical line (backslash continuation).
+			cmd = 0; cont = 0
+			for (i = 1; i <= NR; i++) {
+				if (!cont) { cmd++; ctx[cmd] = 0 }
+				id[i] = cmd
+				if (tolower(lines[i]) ~ /curl/) ctx[cmd] = 1
+				cont = (lines[i] ~ /[\\][[:space:]]*$/) ? 1 : 0
+			}
 			for (i = 1; i <= NR; i++) {
 				l = lines[i]
 				if (l ~ /^[[:space:]]*#/) continue
 				if (added != " ALL " && index(added, " " i " ") == 0) continue
+				low = tolower(l)
 				hit = 0
-				if (l ~ hdr_re && l ~ /(-H|--header)[[:space:]]*["'"'"']/ && l !~ /-H[[:space:]]+@-/) hit = 1
-				if (l ~ /curl/ && (l ~ u_re || l ~ u_re2)) hit = 1
+				# Arguments are matched individually: a stdin header
+				# (-H @-) or -K - on the same line exempts nothing.
+				if (low ~ hdr_re) hit = 1
+				if (ctx[id[i]] && (low ~ data_re || l ~ u_re || l ~ u_re2)) hit = 1
 				if (!hit) continue
-				if (l ~ /(-K|--config)[[:space:]]+-/) continue
 				if (match(l, opt_re)) {
 					reason = substr(l, RSTART + RLENGTH)
 					gsub(/[[:space:]]/, "", reason)
@@ -127,7 +165,7 @@ scan_file() {
 				sub(/^[[:space:]]+/, "", l)
 				printf "%s:%d: credential in curl argv: %s\n", file, i, l
 			}
-		}' "$_file")
+		}')
 
 	if [[ -n "$_out" ]]; then
 		printf '%s\n' "$_out"
@@ -155,7 +193,7 @@ _scan_list() {
 	shift
 	local _total=0
 	local _files=0
-	local _file _output _count
+	local _file _output _count _rc _err=0
 
 	for _file in "$@"; do
 		case "$_file" in
@@ -163,6 +201,8 @@ _scan_list() {
 		*) continue ;;
 		esac
 		_output=$(scan_file "$_file" "$_base")
+		_rc=$?
+		[[ "$_rc" -eq 2 ]] && _err=1
 		if [[ -n "$_output" ]]; then
 			printf '%s\n' "$_output"
 			_count=$(printf '%s\n' "$_output" | wc -l | tr -d ' ')
@@ -172,6 +212,9 @@ _scan_list() {
 	done
 
 	_print_summary "$_total" "$_files"
+	if [[ "$_err" -eq 1 ]]; then
+		return 2
+	fi
 	if [[ "$_total" -gt 0 ]]; then
 		return 1
 	fi
@@ -181,13 +224,18 @@ _scan_list() {
 cmd_scan_files() {
 	local -a _args=("$@")
 	local _base=""
+	if [[ "${_args[0]:-}" == "--staged" ]]; then
+		STAGED=1
+		_args=("${_args[@]:1}")
+	fi
 	if [[ "${_args[0]:-}" == "--diff-base" ]]; then
 		[[ ${#_args[@]} -ge 2 ]] || die "--diff-base requires a ref"
 		_base="${_args[1]}"
 		_args=("${_args[@]:2}")
+		git rev-parse --verify --quiet "${_base}^{commit}" >/dev/null || die "Unknown --diff-base ref: $_base"
 	fi
 	if [[ ${#_args[@]} -eq 0 ]]; then
-		die "No files specified. Usage: $SCRIPT_NAME --scan-files [--diff-base <ref>] <file1> ..."
+		die "No files specified. Usage: $SCRIPT_NAME --scan-files [--staged] [--diff-base <ref>] <file1> ..."
 	fi
 	_scan_list "$_base" "${_args[@]}"
 	return $?
