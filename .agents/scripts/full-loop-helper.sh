@@ -301,6 +301,24 @@ _commit_and_pr_platform_evidence_preflight() {
 	return $?
 }
 
+# Disclose validator outcomes that did not block, with the evidence they replaced.
+_append_validator_testing_notes() {
+	# GH#40064: a local validator timeout deferred to a required CI check; that
+	# check still gates merge.
+	if [[ -n "${FULL_LOOP_VALIDATOR_DEFERRALS:-}" ]]; then
+		summary_testing="${summary_testing}${summary_testing:+; }local validators deferred to required CI after a host-load timeout: ${FULL_LOOP_VALIDATOR_DEFERRALS}"
+	fi
+	# GH#40322: plugin tests the validator did not block on are named.
+	if [[ -n "${FULL_LOOP_VALIDATOR_FLAKY:-}" ]]; then
+		summary_testing="${summary_testing}${summary_testing:+; }flaky plugin tests (failed in the full suite, passed on serialized rerun; not blocking): ${FULL_LOOP_VALIDATOR_FLAKY}"
+	fi
+	# GH#40892: test files that fail on the PR base too are named with its SHA.
+	if [[ -n "${FULL_LOOP_VALIDATOR_PREEXISTING:-}" ]]; then
+		summary_testing="${summary_testing}${summary_testing:+; }test failures pre-existing on the PR base (not caused by this change; not blocking): ${FULL_LOOP_VALIDATOR_PREEXISTING}"
+	fi
+	return 0
+}
+
 # Derive final-diff metadata after rebase but before any remote mutation.
 # Invalid risk/testing evidence must not leave a pushed orphan branch.
 _commit_and_pr_prepare_metadata() {
@@ -324,15 +342,7 @@ _commit_and_pr_prepare_metadata() {
 	if [[ -n "$macos_evidence" ]]; then
 		summary_testing="${summary_testing}${summary_testing:+; }${macos_evidence}"
 	fi
-	# GH#40064: a local validator timeout deferred to a required CI check is
-	# disclosed with the evidence it replaced; that check still gates merge.
-	if [[ -n "${FULL_LOOP_VALIDATOR_DEFERRALS:-}" ]]; then
-		summary_testing="${summary_testing}${summary_testing:+; }local validators deferred to required CI after a host-load timeout: ${FULL_LOOP_VALIDATOR_DEFERRALS}"
-	fi
-	# GH#40322: plugin tests the validator did not block on are named.
-	if [[ -n "${FULL_LOOP_VALIDATOR_FLAKY:-}" ]]; then
-		summary_testing="${summary_testing}${summary_testing:+; }flaky plugin tests (failed in the full suite, passed on serialized rerun; not blocking): ${FULL_LOOP_VALIDATOR_FLAKY}"
-	fi
+	_append_validator_testing_notes
 	files_changed=$(git diff --name-only "$comparison_base" HEAD) || return 1
 	files_changed=$(printf '%s' "$files_changed" | tr '\n' ',' | sed 's/,/, /g')
 	pr_body=$(_build_pr_body "$issue_number" "$summary_what" "$summary_testing" "$files_changed" "" "$closing_keyword" "$runtime_risk" "$testing_level" "$comparison_base") || return 1
