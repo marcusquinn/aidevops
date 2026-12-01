@@ -96,7 +96,7 @@ gsc_request() {
         -sS
         -X POST
         "https://searchconsole.googleapis.com/webmasters/v3/$endpoint"
-        -H "Authorization: Bearer $token"
+        -H @-
         -H "Content-Type: application/json"
         -d "$data"
     )
@@ -104,7 +104,8 @@ gsc_request() {
         curl_args+=(-H "x-goog-user-project: $quota_project")
     fi
 
-    if ! curl "${curl_args[@]}"; then
+    # The bearer token reaches curl on stdin, never argv (GH#40938).
+    if ! printf 'Authorization: Bearer %s\n' "$token" | curl "${curl_args[@]}"; then
         return 1
     fi
     return 0
