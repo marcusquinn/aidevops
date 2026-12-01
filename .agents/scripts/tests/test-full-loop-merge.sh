@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
+# aidevops:suite-timeout=600
 # Regression suite for merge transport, readiness, and prospective TODO safety.
 # Shared harness and merge cases live in the cases module; planning cases keep
 # checkout-free publication and isolated prospective-merge fixtures together.
