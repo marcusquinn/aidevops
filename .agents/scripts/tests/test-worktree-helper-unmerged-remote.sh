@@ -121,6 +121,10 @@ mkdir -p "$WORKTREE_BASE"
 export AIDEVOPS_WORKTREE_BASE_DIR="$WORKTREE_BASE"
 export AIDEVOPS_SKIP_AUTO_CLAIM=1
 export HOME="${TEST_ROOT}/home"
+# Fixture repositories do not belong to the launching app's runtime session.
+# Keep lifecycle guards enabled, but enroll independently in private state.
+unset AIDEVOPS_LIFECYCLE_RUNTIME_PID AIDEVOPS_LIFECYCLE_SESSION_ID
+export AIDEVOPS_LIFECYCLE_STATE_DIR="${TEST_ROOT}/lifecycle"
 mkdir -p "${HOME}/.aidevops/logs"
 
 HELPER_CLI="${TEST_SCRIPTS_DIR}/worktree-helper.sh"

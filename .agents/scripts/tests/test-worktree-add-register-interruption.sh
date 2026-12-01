@@ -23,6 +23,10 @@ WORKTREES="${ROOT}/worktrees"
 BIN="${ROOT}/bin"
 HOME="${ROOT}/home"
 export HOME AIDEVOPS_WORKTREE_BASE_DIR="$WORKTREES"
+# Fixture repositories do not belong to the launching app's runtime session.
+# Keep lifecycle guards enabled, but enroll independently in private state.
+unset AIDEVOPS_LIFECYCLE_RUNTIME_PID AIDEVOPS_LIFECYCLE_SESSION_ID
+export AIDEVOPS_LIFECYCLE_STATE_DIR="${ROOT}/lifecycle"
 export AIDEVOPS_FULL_LOOP_CLEANUP_DIR="${ROOT}/cleanup-receipts"
 export AIDEVOPS_CLEANUP_LOG="${ROOT}/cleanup.log"
 REGISTRY_DB="${HOME}/.aidevops/.agent-workspace/worktree-registry.db"

@@ -1344,7 +1344,7 @@ _worktree_refresh_origin_branch() {
 	if [[ -z "$fetch_cwd" ]]; then
 		local base_dir="${AIDEVOPS_WORKTREE_BASE_DIR:-${HOME}/Git/_worktrees}"
 		if ! _ds_substage_run precreate.scratch_add scratch_worktree_add "$current_root" "$base_dir" fetch HEAD; then
-			print_warning "Could not create an owned scratch worktree for the fresh-base fetch."
+			print_warning "Could not create an owned scratch worktree for the fresh-base fetch.${SCRATCH_WORKTREE_CREATE_ERROR:+$'\n'}${SCRATCH_WORKTREE_CREATE_ERROR:-}"
 			return 1
 		fi
 		bootstrap_path="$SCRATCH_WORKTREE_PATH"

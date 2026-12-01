@@ -45,6 +45,7 @@ _SCRATCH_WT_FETCH_STAGE_CONTEXT="context"
 _SCRATCH_WT_FETCH_STAGE_FETCH="fetch"
 SCRATCH_WORKTREE_PATH=""
 SCRATCH_WORKTREE_REASON=""
+SCRATCH_WORKTREE_CREATE_ERROR=""
 SCRATCH_WORKTREE_FETCH_FAILURE=""
 
 # Inherited repository selectors take precedence over `git -C`. This sourced
@@ -180,7 +181,7 @@ _scratch_wt_unlock_and_remove() {
 #######################################
 # Create a locked, owner-attributed detached scratch worktree.
 # Arguments: $1 repo path, $2 base dir, $3 label, $4 commit-ish (default HEAD)
-# Sets: SCRATCH_WORKTREE_PATH, SCRATCH_WORKTREE_REASON
+# Sets: SCRATCH_WORKTREE_PATH, SCRATCH_WORKTREE_REASON; CREATE_ERROR on failure
 # Returns: 0 on success, 1 on failure (nothing left behind by this call)
 #######################################
 scratch_worktree_add() {
@@ -189,8 +190,10 @@ scratch_worktree_add() {
 	local label="$3"
 	local commitish="${4:-HEAD}"
 	local safe_label="" repo_name="" started="" scratch_path="" reason=""
+	local create_output="" fallback_output=""
 	SCRATCH_WORKTREE_PATH=""
 	SCRATCH_WORKTREE_REASON=""
+	SCRATCH_WORKTREE_CREATE_ERROR=""
 	[[ -n "$repo_path" && -n "$base_dir" && -n "$label" ]] || return 1
 	safe_label=$(_scratch_wt_sanitize "$label")
 	repo_name=$(_scratch_wt_sanitize "$(basename "$repo_path")")
@@ -204,18 +207,24 @@ scratch_worktree_add() {
 	source "${BASH_SOURCE[0]%/*}/shared-worktree-create.sh" || return 1
 	local AIDEVOPS_WORKTREE_CREATE_OWNER_PID="$$"
 	local AIDEVOPS_WORKTREE_CREATE_SESSION="$reason"
-	if ! _scratch_wt_create "$repo_path" "$scratch_path" "$commitish" \
-		-q --detach --lock --reason "$reason" >/dev/null 2>&1; then
+	if ! create_output=$(_scratch_wt_create "$repo_path" "$scratch_path" "$commitish" \
+		-q --detach --lock --reason "$reason" 2>&1); then
+		SCRATCH_WORKTREE_CREATE_ERROR="$create_output"
 		# Git < 2.36 lacks `add --reason`: create, then lock before any use.
 		[[ ! -e "$scratch_path" ]] || return 1
-		_scratch_wt_create "$repo_path" "$scratch_path" "$commitish" -q --detach >/dev/null 2>&1 || return 1
-		if ! _scratch_wt_git -C "$scratch_path" worktree lock --reason "$reason" "$scratch_path" >/dev/null 2>&1; then
+		if ! fallback_output=$(_scratch_wt_create "$repo_path" "$scratch_path" "$commitish" -q --detach 2>&1); then
+			SCRATCH_WORKTREE_CREATE_ERROR="${create_output}${create_output:+$'\n'}${fallback_output}"
+			return 1
+		fi
+		if ! create_output=$(_scratch_wt_git -C "$scratch_path" worktree lock --reason "$reason" "$scratch_path" 2>&1); then
+			SCRATCH_WORKTREE_CREATE_ERROR="$create_output"
 			_scratch_wt_git -C "$scratch_path" worktree remove "$scratch_path" >/dev/null 2>&1 || true
 			return 1
 		fi
 	fi
 	SCRATCH_WORKTREE_PATH="$scratch_path"
 	SCRATCH_WORKTREE_REASON="$reason"
+	SCRATCH_WORKTREE_CREATE_ERROR=""
 	return 0
 }
 
