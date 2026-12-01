@@ -738,10 +738,75 @@ test_cleanup_transient_failure_falls_back_once() {
 	return 0
 }
 
+# GH#40917: exercise the real generators, not a copied unit template.
+test_scheduler_node_login_prologue() {
+	local tmpdir="" unit="" cron="" command="" escaped="" result="" rc=0
+	tmpdir=$(mktemp -d)
+	(
+		export HOME="${tmpdir}/home"
+		systemctl() { return 0; }
+		crontab() {
+			[[ "${1:-}" != -l ]] || return 0
+			command cat
+			return 0
+		}
+		_install_scheduler_systemd fixture 'command -v node' 60 "${tmpdir}/log" '' false false '' 60
+		_install_scheduler_cron fixture '* * * * *' 'command -v node' "${tmpdir}/log" ''
+	) >"${tmpdir}/cron"
+	unit=$(<"${tmpdir}/home/.config/systemd/user/fixture.service")
+	cron=$(<"${tmpdir}/cron")
+	# shellcheck disable=SC2016
+	[[ "$unit" == *'$$NVM_DIR/nvm.sh'* && "$unit" == *'$$HOME/.nvm'* ]] || rc=1
+	[[ "$unit" == *'nvm use --silent default; fi; command -v node'* ]] || rc=1
+	[[ "$cron" == *'nvm use --silent default; fi; command -v node'* && "$cron" != *$'\n'* ]] || rc=1
+	command=$(_scheduler_login_command 'command -v node')
+	[[ "$command" != *'PATH='* ]] || rc=1
+	# Cron consumes escaped percent signs before /bin/sh consumes quoting.
+	# shellcheck disable=SC2016
+	command='printf "%s" "a single '\''quote $HOME 100%"'
+	escaped=$(_cron_escape "$command")
+	[[ "$escaped" == *'\%'* ]] || rc=1
+	escaped="${escaped//\\%/%}"
+	result=$(sh -c "printf '%s' $escaped")
+	[[ "$result" == "$command" ]] || rc=1
+	rm -rf "$tmpdir"
+	print_result "scheduler login prologue survives systemd and cron transport without rebaking PATH" "$rc"
+	return 0
+}
+
+test_scheduler_node_default_is_live() {
+	local tmpdir="" command="" result="" version="" rc=0
+	tmpdir=$(mktemp -d)
+	mkdir -p "${tmpdir}/home/.nvm/first" "${tmpdir}/home/.nvm/second"
+	# Expand fixture variables only when the scheduled shell sources nvm.sh.
+	# shellcheck disable=SC2016
+	printf '%s\n' 'nvm() { PATH="$NVM_DIR/$(<"$NVM_DIR/alias"):$PATH"; export PATH; return 0; }' >"${tmpdir}/home/.nvm/nvm.sh"
+	for version in first second; do
+		printf '#!/bin/sh\nexit 0\n' >"${tmpdir}/home/.nvm/${version}/node"
+		chmod +x "${tmpdir}/home/.nvm/${version}/node"
+	done
+	command=$(_scheduler_login_command 'command -v node')
+	for version in first second; do
+		printf '%s\n' "$version" >"${tmpdir}/home/.nvm/alias"
+		result=$(HOME="${tmpdir}/home" NVM_DIR="" bash -c "$command")
+		[[ "$result" == "${tmpdir}/home/.nvm/${version}/node" ]] || rc=1
+	done
+	# No nvm means the post-profile PATH is left byte-for-byte unchanged.
+	# shellcheck disable=SC2016
+	command=$(_scheduler_login_command 'printf "%s" "$PATH"')
+	result=$(NVM_DIR="${tmpdir}/missing" bash -c "$command")
+	[[ "$result" == "$PATH" ]] || rc=1
+	rm -rf "$tmpdir"
+	print_result "scheduler resolves changed nvm default at runtime and preserves PATH without nvm" "$rc"
+	return 0
+}
+
 # --- Main ---
 
 main() {
 	printf 'Running systemd unit generation tests...\n\n'
+	test_scheduler_node_login_prologue
+	test_scheduler_node_default_is_live
 	test_real_scheduler_units_verify
 	test_standalone_templates_use_control_group
 	test_autoupdate_unit_timeout_floor

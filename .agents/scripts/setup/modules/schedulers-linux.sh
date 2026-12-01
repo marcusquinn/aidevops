@@ -114,6 +114,28 @@ _scheduler_service_path() {
 	return 0
 }
 
+# Compose before transport escaping: login profiles can replace the baked PATH.
+# Resolve nvm at execution time, not setup time, and explicitly select default
+# even when the profile already activated another version or the cwd has .nvmrc.
+# No nvm installation means no PATH change; never restore the stale baked PATH.
+_scheduler_login_command() {
+	local exec_command="$1"
+	# Expand these variables in the scheduled login shell, not during setup.
+	# shellcheck disable=SC2016
+	printf '%s %s' 'if [[ -f "${NVM_DIR:-$HOME/.nvm}/nvm.sh" ]]; then export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"; . "$NVM_DIR/nvm.sh" --no-use && nvm use --silent default; fi;' "$exec_command"
+	return 0
+}
+
+# Quote one /bin/sh argument, then protect percent signs from cron's input
+# splitting (cron removes this backslash before passing the line to the shell).
+_cron_escape() {
+	local value="$1"
+	value="${value//\'/\'\\\'\'}"
+	value="${value//%/\\%}"
+	printf "'%s'" "$value"
+	return 0
+}
+
 # Build inline cron environment assignments from newline-separated KEY=VALUE pairs.
 _scheduler_cron_env_prefix() {
 	local env_vars="$1"
@@ -159,6 +181,11 @@ _install_scheduler_systemd() {
 	local service_dir="$HOME/.config/systemd/user"
 	local service_file="${service_dir}/${service_name}.service"
 	local timer_file="${service_dir}/${service_name}.timer"
+	local login_command
+	login_command=$(_scheduler_login_command "$exec_command")
+	# ExecStart expands dollars itself, before bash sees the command. Escape
+	# them for systemd as well as quoting the complete shell argument below.
+	login_command="${login_command//\$/\$\$}"
 
 	mkdir -p "$service_dir"
 
@@ -198,7 +225,7 @@ After=network.target
 [Service]
 Type=oneshot
 KillMode=control-group
-ExecStart=/usr/bin/env bash -lc $(_systemd_escape "$exec_command")
+ExecStart=/usr/bin/env bash -lc $(_systemd_escape "$login_command")
 TimeoutStartSec=${timeout_sec}
 ${_service_extra}${_env_lines}StandardOutput=append:${log_file}
 StandardError=append:${log_file}
@@ -251,7 +278,7 @@ _install_scheduler_cron() {
 	if [[ $'\n'"$env_vars" != *$'\n'PATH=* ]]; then
 		_env_prefix+="PATH=$(_cron_escape "$(_scheduler_service_path)") "
 	fi
-	_cron_exec=$(_cron_escape "$exec_command")
+	_cron_exec=$(_cron_escape "$(_scheduler_login_command "$exec_command")")
 	_cron_log=$(_cron_escape "$log_file")
 
 	(
@@ -527,7 +554,7 @@ _install_scheduler_linux() {
 			print_warning "systemd enable failed for ${service_name} — falling back to cron"
 			_scheduler_prepare_cron_fallback "$service_name" || return 0
 			_install_scheduler_cron "$cron_tag" "$cron_schedule" "$exec_command" "$log_file" "$env_vars"
-			if crontab -l 2>/dev/null | grep -qF "${cron_tag}" 2>/dev/null; then
+			if crontab -l 2>/dev/null | grep -F "${cron_tag}" >/dev/null 2>&1; then
 				print_info "${success_msg} (cron fallback)"
 			else
 				print_warning "${fail_msg}"
@@ -536,7 +563,7 @@ _install_scheduler_linux() {
 	else
 		_scheduler_prepare_cron_fallback "$service_name" || return 0
 		_install_scheduler_cron "$cron_tag" "$cron_schedule" "$exec_command" "$log_file" "$env_vars"
-		if crontab -l 2>/dev/null | grep -qF "${cron_tag}" 2>/dev/null; then
+		if crontab -l 2>/dev/null | grep -F "${cron_tag}" >/dev/null 2>&1; then
 			print_info "${success_msg} (cron)"
 		else
 			print_warning "${fail_msg}"
@@ -581,7 +608,7 @@ _uninstall_scheduler() {
 		if command -v crontab >/dev/null 2>&1; then
 			local current_cron
 			current_cron=$(crontab -l 2>/dev/null) || current_cron=""
-			if [[ -n "$current_cron" ]] && echo "$current_cron" | grep -qF "${cron_tag}"; then
+			if [[ -n "$current_cron" ]] && grep -qF "${cron_tag}" <<<"$current_cron"; then
 				echo "$current_cron" | grep -vF "${cron_tag}" | crontab - 2>/dev/null || true
 				print_info "${success_msg} (cron entry removed)"
 			fi
@@ -612,7 +639,7 @@ _uninstall_pulse() {
 			print_info "Supervisor pulse disabled (systemd timer removed per config)"
 		fi
 	else
-		if crontab -l 2>/dev/null | grep -qF "pulse-wrapper"; then
+		if crontab -l 2>/dev/null | grep -F "pulse-wrapper" >/dev/null; then
 			crontab -l 2>/dev/null | grep -v 'aidevops: supervisor-pulse' | crontab - || true
 			print_info "Supervisor pulse disabled (cron entry removed per config)"
 		fi
