@@ -335,67 +335,25 @@ setup_localwp_mcp() {
 	return 0
 }
 
-_setup_browser_tools_install_bun() {
-	# Install Bun and add it to all shell rc files. Sets has_bun in caller scope.
-	print_info "Installing Bun (required for dev-browser)..."
-	if ! verified_install "Bun" "https://bun.sh/install"; then
-		print_warning "Bun installation failed - dev-browser will need manual setup"
-		return 0
-	fi
-
-	# Source the updated PATH
-	export BUN_INSTALL="$HOME/.bun"
-	export PATH="$BUN_INSTALL/bin:$PATH"
-	if ! command -v bun &>/dev/null; then
-		return 0
-	fi
-
-	print_success "Bun installed: $(bun --version)"
-
-	# Bun's installer may only write to the running shell's rc file.
-	# Ensure Bun PATH is in all shell rc files for cross-shell compat.
-	# shellcheck disable=SC2016 # written to rc files; must expand at shell startup, not now
-	local bun_path_line='export BUN_INSTALL="$HOME/.bun"'
-	# shellcheck disable=SC2016 # written to rc files; must expand at shell startup, not now
-	local bun_export_line='export PATH="$BUN_INSTALL/bin:$PATH"'
-	local bun_rc
-	while IFS= read -r bun_rc; do
-		[[ -z "$bun_rc" ]] && continue
-		[[ ! -f "$bun_rc" ]] && touch "$bun_rc"
-		if ! grep -q '\.bun' "$bun_rc" 2>/dev/null; then
-			{
-				echo ""
-				echo "# Bun (added by aidevops setup)"
-				echo "$bun_path_line"
-				echo "$bun_export_line"
-			} >>"$bun_rc"
-			print_info "Added Bun to PATH in $bun_rc"
-		fi
-	done < <(get_all_shell_rcs)
-	return 0
-}
-
 _setup_browser_tools_dev_browser() {
-	# Install dev-browser (stateful browser automation) using Bun.
-	local dev_browser_dir="$HOME/.aidevops/dev-browser"
-
-	if [[ -d "${dev_browser_dir}/skills/dev-browser" ]]; then
-		print_success "dev-browser already installed"
+	# An installed release binary needs neither Node nor npm at runtime.
+	if ! command -v dev-browser &>/dev/null && ! command -v npm &>/dev/null; then
+		print_skip "dev-browser (install Node.js with npm, then rerun setup)"
+		setup_track_deferred "dev-browser" "Install Node.js with npm, then run dev-browser-helper.sh setup"
 		return 0
 	fi
 
 	print_info "Installing dev-browser (stateful browser automation)..."
+	local helper="${INSTALL_DIR:-.}/.agents/scripts/dev-browser-helper.sh"
+	[[ -f "$helper" ]] || helper="$HOME/.aidevops/agents/scripts/dev-browser-helper.sh"
 	local dev_browser_output
-	if dev_browser_output=$(bash "$HOME/.aidevops/agents/scripts/dev-browser-helper.sh" setup 2>&1); then
-		print_success "dev-browser installed"
-		print_info "Start server with: bash ~/.aidevops/agents/scripts/dev-browser-helper.sh start"
+	if dev_browser_output=$(bash "$helper" setup 2>&1); then
+		printf '%s\n' "$dev_browser_output"
+		setup_track_configured "dev-browser v1 CLI"
 	else
 		print_warning "dev-browser setup failed:"
-		# Show last few lines of error output for debugging
-		echo "$dev_browser_output" | tail -5 | sed 's/^/  /'
-		echo ""
-		print_info "Run manually to see full output:"
-		print_info "  bash ~/.aidevops/agents/scripts/dev-browser-helper.sh setup"
+		printf '%s\n' "$dev_browser_output"
+		setup_track_deferred "dev-browser" "Run dev-browser-helper.sh setup; check npm global PATH and npm rebuild -g dev-browser"
 	fi
 	return 0
 }
@@ -508,28 +466,15 @@ setup_opencode_browse() {
 setup_browser_tools() {
 	print_info "Setting up browser automation tools..."
 
-	local has_bun=false
 	local has_node=false
-
-	# Check Bun
-	if command -v bun &>/dev/null; then
-		has_bun=true
-		print_success "Bun $(bun --version) found"
-	fi
 
 	# Check Node.js (for Playwright)
 	if command -v node &>/dev/null; then
 		has_node=true
 	fi
 
-	# Install Bun if not present (required for dev-browser)
-	if [[ "$has_bun" == "false" ]]; then
-		_setup_browser_tools_install_bun
-		command -v bun &>/dev/null && has_bun=true
-	fi
-
-	# Setup dev-browser if Bun is available
-	[[ "$has_bun" == "true" ]] && _setup_browser_tools_dev_browser
+	# dev-browser embeds its runtime; defer cleanly without an install manager.
+	_setup_browser_tools_dev_browser
 
 	# Playwright MCP (cross-browser testing automation)
 	[[ "$has_node" == "true" ]] && _setup_browser_tools_playwright
