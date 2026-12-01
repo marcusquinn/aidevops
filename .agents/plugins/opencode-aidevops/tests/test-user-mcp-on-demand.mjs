@@ -77,3 +77,36 @@ test("GH#40958: aidevops_mcp connects a user MCP only from its activation agent"
     /Connected MCP stitch for the stitch-mcp agent/);
   assert.deepEqual(calls, ["stitch"]);
 });
+
+test("GH#40958: activation grants never reach another MCP and user allows cannot re-enable tools", () => {
+  const directory = "/nonexistent/gh40958-isolation";
+  const logs = [];
+  const local = (command) => ({ type: "local", command: [command] });
+  const config = {
+    mcp: {
+      sales: local("s"), sales_admin: local("sa"), "acme.db": local("a"), acme_db: local("b"),
+      foo: local("f"), "foo-mcp": local("fm"),
+    },
+    permission: { "sales_*": "allow", "*": "allow" },
+    agent: {},
+  };
+  registerMcpServers(config);
+  applyUserOnDemandMcps(config, { agentsDir: AGENTS_DIR, directory, log: (line) => logs.push(line) });
+  const keys = Object.keys(config.permission);
+
+  assert.equal(config.permission["sales_*"], "deny");
+  assert.ok(keys.indexOf("sales_*") > keys.indexOf("*"), "global deny must be the last matching rule");
+  const sales = Object.keys(config.agent["sales-mcp"].permission);
+  assert.equal(config.agent["sales-mcp"].permission["sales_admin_*"], "deny");
+  assert.ok(sales.indexOf("sales_admin_*") > sales.indexOf("sales_*"));
+  assert.equal(config.agent["sales_admin-mcp"].permission["sales_admin_*"], "allow");
+  assert.equal(config.agent["sales_admin-mcp"].permission["sales_*"], undefined);
+
+  assert.deepEqual(getUserOnDemandMcps(directory).map(({ name, agentName }) => [name, agentName]), [
+    ["sales", "sales-mcp"], ["sales_admin", "sales_admin-mcp"], ["acme.db", "acme_db-mcp"],
+    ["foo", "foo-mcp"], ["foo-mcp", "foo-mcp-user"],
+  ]);
+  assert.equal(config.mcp.acme_db.enabled, false);
+  assert.equal(config.agent["acme_db-mcp-user"], undefined);
+  assert.match(logs.at(-1), /User MCP acme_db stays disconnected: its tools \(acme_db_\*\) collide/);
+});
