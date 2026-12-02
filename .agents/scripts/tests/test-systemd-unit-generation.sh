@@ -810,6 +810,7 @@ test_standalone_node_login_prologue() {
 	local tmpdir="" generator="" service_file="" unit="" line="" command="" result="" rc=0
 	tmpdir=$(mktemp -d)
 	for generator in auto-update repo-sync repo-aidevops-health worker-watchdog routine; do
+		rc=0
 		local home_dir="${tmpdir}/${generator} space%"
 		local script_path="${home_dir}/fixture script.sh"
 		mkdir -p "$home_dir/.nvm/bin" "$home_dir/.aidevops/agents/scripts"
