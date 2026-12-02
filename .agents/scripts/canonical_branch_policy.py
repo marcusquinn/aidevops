@@ -174,7 +174,18 @@ def _origin_default_branch(
     remote_prefix = f"{remote_name}/"
     if branch.startswith(remote_prefix):
         branch = branch[len(remote_prefix) :]
-    return (branch, f"{remote_name}-head") if branch else ("", "")
+    if not branch:
+        return "", ""
+    # GH#41108: a cached origin/HEAD that outlived a remote default-branch
+    # rename points at a pruned tracking ref; never return it as canonical.
+    tracking_ref = f"refs/remotes/{remote_name}/{branch}^{{commit}}"
+    if not git_output(Path(repo_root), "rev-parse", "--verify", "--quiet", tracking_ref):
+        raise RuntimeError(
+            f"canonical {remote_name}/HEAD is dangling: {branch}; follow the remote "
+            "default with: canonical-recovery-helper.sh follow-default --repo PATH "
+            "--issue N --confirm FOLLOW_CANONICAL_DEFAULT"
+        )
+    return branch, f"{remote_name}-head"
 
 
 def _valid_branch(repo_root: str, branch: str, git_output: GitOutput) -> bool:
