@@ -98,6 +98,12 @@ _finalize_wip_history() {
 			print_info "Preserving published WIP history; no squash or reset."
 			if _is_wip_commit_message "$(git log -1 --format=%s)"; then
 				git commit --allow-empty -m "$commit_message" || return 1
+				local final_subject=""
+				final_subject=$(git log -1 --format=%s) || return 1
+				if _is_wip_commit_message "$final_subject"; then
+					print_error "Final commit hook produced another WIP subject; preserving published history and the new commit."
+					return 1
+				fi
 			fi
 			return 0
 		fi

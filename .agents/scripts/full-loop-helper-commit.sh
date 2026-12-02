@@ -689,11 +689,12 @@ _rebase_for_push() {
 				return 1
 			fi
 			;;
-		own-rewrite | unknown)
-			print_error "Cannot safely integrate branch '${branch}' (${remote_state}); preserve the published head and reconcile without rewriting history."
-			return 1
+		foreign)
+			# Leave refusal/replacement decisions to _push_branch without
+			# transplanting any previously published local ancestors.
+			print_warning "Preserving diverged history for branch '${branch}'; deferring to push refusal/replacement policy."
 			;;
-		*)
+		absent)
 			print_info "Rebasing unpublished work onto ${base_ref}..."
 			if ! git rebase --autostash "$base_ref" 2>/dev/null; then
 				git rebase --abort 2>/dev/null || true
@@ -709,6 +710,10 @@ _rebase_for_push() {
 				print_error "Resolve the conflicts, then drop the retained entry with 'git stash drop' (see 'git stash list')."
 				return 1
 			fi
+			;;
+		*)
+			print_error "Cannot safely integrate branch '${branch}' (${remote_state}); preserve the published head and reconcile without rewriting history."
+			return 1
 			;;
 		esac
 	fi

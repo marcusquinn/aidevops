@@ -147,6 +147,64 @@ else
 	fail "continued worker draft becomes ready at the exact preserved pushed head" "$(cat "$LOG")"
 fi
 
+# A successful message hook must not turn a published finalization back into WIP.
+(
+	git checkout -q -b subject-hook-test || exit 1
+	git commit -q --allow-empty -m 'wip: published subject checkpoint' || exit 1
+	git push -q origin subject-hook-test || exit 1
+	checkpoint=$(git rev-parse HEAD)
+	mkdir "${TMP}/subject-hooks" || exit 1
+	printf '%s\n' '#!/bin/sh' 'printf "wip: checkpoint\n" >"$1"' >"${TMP}/subject-hooks/commit-msg"
+	chmod +x "${TMP}/subject-hooks/commit-msg"
+	git config core.hooksPath "${TMP}/subject-hooks"
+	: >"$LOG"
+	rc=0
+	_finalize_wip_history 'fix: finish subject checkpoint' || rc=$?
+	if [[ "$rc" -ne 0 && "$(git log -1 --format=%s)" == 'wip: checkpoint' &&
+		"$(git rev-parse HEAD^)" == "$checkpoint" && "$(remote_sha subject-hook-test)" == "$checkpoint" ]] &&
+		! grep -Eq '^git (reset|rebase|push )' "$LOG"; then
+		exit 0
+	fi
+	exit 1
+)
+rc=$?
+git config core.hooksPath /dev/null
+git checkout -q "$BR"
+if [[ "$rc" -eq 0 ]]; then
+	pass "published finalization rejects a hook-produced WIP subject without resetting history"
+else
+	fail "published finalization rejects a hook-produced WIP subject without resetting history" "$(cat "$LOG")"
+fi
+
+# Shared checkpoint P with local P-L, remote P-R and an advanced base must not
+# be rebased merely because R was never a tip in this clone's branch reflog.
+git checkout -q -b foreign-history-test
+git push -q origin foreign-history-test
+shared_checkpoint=$(git rev-parse HEAD)
+git clone -q -b foreign-history-test "${TMP}/origin.git" "${TMP}/diverged"
+git -C "${TMP}/diverged" config user.email o@example.invalid
+git -C "${TMP}/diverged" config user.name o
+git -C "${TMP}/diverged" commit -q --allow-empty -m 'fix: remote continuation'
+git -C "${TMP}/diverged" push -q origin foreign-history-test
+diverged_remote=$(remote_sha foreign-history-test)
+git commit -q --allow-empty -m 'fix: local continuation'
+local_continuation=$(git rev-parse HEAD)
+git checkout -q main
+git commit -q --allow-empty -m 'fix: advance base for foreign history'
+git push -q origin main
+git checkout -q foreign-history-test
+: >"$LOG"
+if [[ "$(_classify_remote_branch foreign-history-test)" == "foreign ${diverged_remote}" ]] &&
+	_rebase_for_push foreign-history-test 0 &&
+	[[ "$(git rev-parse HEAD)" == "$local_continuation" && "$(remote_sha foreign-history-test)" == "$diverged_remote" ]] &&
+	git merge-base --is-ancestor "$shared_checkpoint" HEAD &&
+	! grep -Eq '^git (rebase|reset|push )' "$LOG"; then
+	pass "foreign continuation with advanced base preserves local and published ancestry"
+else
+	fail "foreign continuation with advanced base preserves local and published ancestry" "$(cat "$LOG")"
+fi
+git checkout -q "$BR"
+
 # 3. Foreign divergence (another clone pushed unrelated history) → preserved.
 git clone -q "${TMP}/origin.git" "${TMP}/other"
 (cd "${TMP}/other" && git config user.email o@example.invalid && git config user.name o &&
