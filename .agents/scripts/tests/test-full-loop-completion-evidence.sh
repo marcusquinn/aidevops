@@ -659,7 +659,7 @@ repo = scripts.parent.parent
 workflow = yaml.safe_load((repo / '.github/workflows/release-verify-reusable.yml').read_text())
 step = next(s for s in workflow['jobs']['verify']['steps'] if s.get('name', '').startswith('Verify release,'))
 sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
-env = dict(os.environ, GH_REPO='testorg/manual', TAG='v3.0.0', RELEASE_ID='123',
+env = dict(os.environ, GH_REPO='testorg/manual', TAG='v3.0.0', RELEASE_ID='123', SOURCE_ONLY='false',
            GITHUB_SHA=sha, COMPLETION_PR_MERGE_SHA=sha)
 for mode, expected, success in [('valid', 'plugin.zip', True), ('valid', '', True),
                                ('valid', 'missing.zip', False), ('draft-release', '', False),
@@ -668,6 +668,11 @@ for mode, expected, success in [('valid', 'plugin.zip', True), ('valid', '', Tru
     result = subprocess.run(['bash', '-c', step['run']], env=dict(env, COMPLETION_RELEASE_MODE=mode,
                             EXPECTED_ASSETS=expected), capture_output=True, text=True)
     assert (result.returncode == 0) == success, (mode, expected, result.stderr)
+for mode, source_only, success in [('no-assets', 'true', True), ('no-assets', 'false', False),
+                                   ('draft-release', 'true', False), ('wrong-tag-commit', 'true', False)]:
+    result = subprocess.run(['bash', '-c', step['run']], env=dict(env, COMPLETION_RELEASE_MODE=mode,
+                            EXPECTED_ASSETS='', SOURCE_ONLY=source_only), capture_output=True, text=True)
+    assert (result.returncode == 0) == success, (mode, source_only, result.stderr)
 print('PASS actual workflow shell verifies exact tag and uploaded assets, rejects invalid publication')
 
 home = root / 'workflow-home'
