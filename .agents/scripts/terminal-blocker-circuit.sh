@@ -665,6 +665,41 @@ terminal_blocker_task_revision() {
 	return $?
 }
 
+# GH#41082: resolve hold-shaped observation authors by verified repository
+# permission (admin/maintain/write) when association is not trusted. Lookup
+# errors and unknown logins leave the comment untouched (fail closed).
+_terminal_blocker_promote_permitted_holds() {
+	local input="$1"
+	local repo="$2"
+	local raw="" login="" permission=""
+	raw=$(printf '%s' "$input" | jq -c 'flatten') || return 1
+	while IFS= read -r login; do
+		permission=$(_terminal_blocker_collaborator_permission "$login" "$repo") || continue
+		case "$permission" in
+		admin | maintain | write)
+			raw=$(printf '%s' "$raw" | jq -c --arg login "$login" --argjson trusted_set "$_TBC_TRUSTED_ASSOCIATIONS" '
+				map(if (.user.login // "") == $login and (.author_association as $a | $trusted_set | index($a) | not)
+					then .author_association = $trusted_set[2] else . end)') || return 1
+			;;
+		esac
+	done < <(printf '%s' "$raw" | jq -r --argjson trusted_set "$_TBC_TRUSTED_ASSOCIATIONS" '
+		[.[] | select(.author_association as $a | $trusted_set | index($a) | not)
+		| select((.body // "") | test("aidevops:terminal-blocker-(observation|circuit) "))
+		| (.user.login // "")] | unique[]')
+	printf '%s' "$raw"
+	return 0
+}
+
+# GH#41082: verified repository permission for a login; any lookup error
+# returns non-zero so callers fail closed.
+_terminal_blocker_collaborator_permission() {
+	local login="$1"
+	local repo="$2"
+	[[ "$login" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?$ ]] || return 1
+	gh api "repos/${repo}/collaborators/${login}/permission" --jq '.permission' 2>/dev/null
+	return $?
+}
+
 # Optional $3: this runner's authenticated login. Its own comments are kept
 # whatever association GitHub reports (see the observation epoch below).
 terminal_blocker_fetch_trusted_comments() {
@@ -674,6 +709,14 @@ terminal_blocker_fetch_trusted_comments() {
 	local raw=""
 	[[ "$self_login" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?$ ]] || self_login=""
 	raw=$(terminal_blocker_fetch_comments "$repo_slug" "$issue_number") || return 1
+	# GH#41082 #aidevops:trust-boundary — keep-only release checks
+	# (TERMINAL_BLOCKER_HOLD_TRUSTED=true) promote hold-shaped comments from
+	# authors with verified write permission to COLLABORATOR, because private
+	# org members report CONTRIBUTOR. Retry directives need OWNER/MEMBER, so
+	# this can only keep a hold, never clear one.
+	if [[ "${TERMINAL_BLOCKER_HOLD_TRUSTED:-}" == true ]]; then
+		raw=$(_terminal_blocker_promote_permitted_holds "$raw" "$repo_slug") || return 1
+	fi
 	printf '%s' "$raw" | jq -c --arg self "$self_login" --argjson trusted_set "$_TBC_TRUSTED_ASSOCIATIONS" '
 		def trusted: . as $a | $trusted_set | index($a) != null;
 		[(if type == "array" and ((.[0]? | type) == "array") then .[] else . end)[]
@@ -719,7 +762,7 @@ terminal_blocker_fetch_capability_comments() {
 		# permission. Check each distinct later claimant once; errors never lift.
 		while IFS= read -r login; do
 			[[ "$login" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?$ ]] || continue
-			permission=$(gh api "repos/${repo}/collaborators/${login}/permission" --jq '.permission' 2>/dev/null) || continue
+			permission=$(_terminal_blocker_collaborator_permission "$login" "$repo") || continue
 			case "$permission" in
 			admin | maintain | write)
 				authorized=$(jq -c --arg login "$login" '. + [$login]' <<<"$authorized") || return 1
@@ -1417,7 +1460,7 @@ _terminal_blocker_fleet_authorize() {
 	# can write. Verify actual repository permission before fleet aggregation.
 	while IFS= read -r login; do
 		[[ "$login" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?$ ]] || continue
-		permission=$(gh api "repos/${repo}/collaborators/${login}/permission" --jq '.permission' 2>/dev/null) || continue
+		permission=$(_terminal_blocker_collaborator_permission "$login" "$repo") || continue
 		case "$permission" in
 		admin | maintain | write)
 			comments=$(jq -c --arg login "$login" 'map(if (.author // .user.login // "") == $login then .author_association="MEMBER" else . end)' <<<"$comments") || return 1

@@ -603,6 +603,48 @@ test_peer_runner_observation_holds_release() {
 	return 0
 }
 
+# GH#41082: observations authored as CONTRIBUTOR (private org membership) keep
+# the release-side hold only when the author has verified write permission.
+test_contributor_observation_permission_holds_release() {
+	local status=0
+	if ! (
+		unset _TERMINAL_BLOCKER_CIRCUIT_LOADED
+		# shellcheck source=../terminal-blocker-circuit.sh
+		source "${SCRIPT_DIR}/terminal-blocker-circuit.sh"
+		# shellcheck source=../terminal-blocker-recovery-helper.sh
+		source "${SCRIPT_DIR}/terminal-blocker-recovery-helper.sh"
+		local issue='{"title":"Fix helper","body":"original","labels":[{"name":"status:blocked"}]}'
+		local revision="" fingerprint="" fixture_raw="" comments="" out="" rc=0
+		_terminal_blocker_dependency_signature() { printf '%s\n' '{"nodes":[],"truncated":false}'; return 0; }
+		fingerprint=$(_terminal_blocker_hash v2:external_trigger_pending)
+		revision=$(terminal_blocker_task_revision "$issue" owner/repo 42 '' external_trigger_pending) || exit 1
+		fixture_raw=$(jq -nc --arg r "$revision" --arg f "$fingerprint" \
+			'[[{id:10,body:("<!-- aidevops:terminal-blocker-observation revision="+$r+" blocker="+$f+" -->"),user:{login:"runner-b"},author_association:"CONTRIBUTOR",created_at:"2026-10-30T11:00:00Z"}]]')
+		terminal_blocker_fetch_comments() { printf '%s\n' "$fixture_raw"; return 0; }
+		gh() {
+			[[ "$*" == 'api repos/owner/repo/collaborators/runner-b/permission --jq .permission' ]] || return 1
+			printf '%s\n' "$perm"
+			return 0
+		}
+		local perm=write
+		comments=$(TERMINAL_BLOCKER_HOLD_TRUSTED=true terminal_blocker_fetch_trusted_comments 42 owner/repo runner-a) || exit 1
+		out=$(TERMINAL_BLOCKER_HOLD_TRUSTED=true TERMINAL_BLOCKER_SELF_LOGIN=runner-a terminal_blocker_observation_hold_active "$comments" "$issue" owner/repo 42 '') || exit 1
+		[[ "$out" == *'reason=external_trigger_pending'* ]] || exit 1
+		# Read-only permission, or no keep-only mode, never keeps the hold.
+		perm=read
+		comments=$(TERMINAL_BLOCKER_HOLD_TRUSTED=true terminal_blocker_fetch_trusted_comments 42 owner/repo runner-a) || exit 1
+		[[ "$comments" == '[]' ]] || exit 1
+		perm=write
+		comments=$(terminal_blocker_fetch_trusted_comments 42 owner/repo runner-a) || exit 1
+		[[ "$comments" == '[]' ]] || exit 1
+		exit 0
+	); then
+		status=1
+	fi
+	print_result "CONTRIBUTOR observation with write permission keeps release-side hold" "$status"
+	return 0
+}
+
 test_mechanical_rearm_scheduler() {
 	local status=0
 	if ! (
