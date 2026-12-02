@@ -86,6 +86,8 @@ test("GH#41121: eligible primaries can delegate to user MCP activation agents", 
       "Build+": { mode: "primary", permission: { task: { "*": "deny", general: "allow", "slack-mcp": "deny" } } },
       Research: { mode: "primary", permission: { task: { "*": "deny", "research-only": "allow" } } },
       Locked: { mode: "primary", permission: { task: "deny" } },
+      Shadowed: { mode: "primary", permission: { task: { general: "allow", "*": "deny" } } },
+      Wildcard: { mode: "primary", permission: { task: { "*": "deny", "gen*": "allow" } } },
       helper: { mode: "subagent", permission: { task: { "*": "deny", general: "allow" } } },
     },
   };
@@ -100,6 +102,8 @@ test("GH#41121: eligible primaries can delegate to user MCP activation agents", 
   assert.equal(build["acme_db-mcp-user"], undefined, "collision-skipped MCPs get no grant");
   assert.equal(config.agent.Research.permission.task["slack-mcp"], undefined);
   assert.equal(config.agent.Locked.permission.task, "deny");
+  assert.equal(config.agent.Shadowed.permission.task["slack-mcp"], undefined, "a later '*' deny overrides general");
+  assert.equal(config.agent.Wildcard.permission.task["slack-mcp"], "allow", "a wildcard allow covers general");
   assert.equal(config.agent.helper.permission.task["slack-mcp"], undefined);
 });
 

@@ -86,19 +86,36 @@ export function isolateOnDemandMcpGrants(config, mcps) {
 }
 
 /**
+ * Effective action of an ordered permission map for one name: OpenCode applies
+ * the last matching rule, where `*` matches any run of characters and `?` one.
+ * @param {object} rules
+ * @param {string} name
+ * @returns {string|undefined}
+ */
+function lastMatchingAction(rules, name) {
+  let action;
+  for (const [pattern, value] of Object.entries(rules)) {
+    const source = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+    if (new RegExp(`^${source}$`).test(name)) action = value;
+  }
+  return action;
+}
+
+/**
  * GH#41121: let primary agents delegate to user MCP activation agents.
  * Primary Task allowlists are written at setup from static frontmatter, so
  * runtime-discovered user MCP agents are otherwise hidden by `"*": "deny"`.
- * Only primaries that may already delegate to the write-capable `general`
- * agent are widened; restricted primaries keep their curated lists. The grant
- * is written last so it wins over the deny under last-match-wins evaluation.
+ * Only primaries whose ordered Task rules already allow the write-capable
+ * `general` agent are widened; restricted primaries keep their curated lists.
+ * The grant is written last so it wins over the deny under last-match-wins.
  * @param {object} config
  * @param {Array<object>} userMcps - entries from captureUserOnDemandMcps()
  */
 export function grantPrimaryTaskDelegation(config, userMcps) {
   const primaries = Object.values(config.agent || {}).filter((profile) => {
     const task = profile?.mode !== "subagent" && profile?.permission?.task;
-    return task && typeof task === "object" && !Array.isArray(task) && task.general === "allow";
+    return task && typeof task === "object" && !Array.isArray(task)
+      && lastMatchingAction(task, "general") === "allow";
   });
   for (const { agentName } of userMcps) {
     for (const { permission } of primaries) {
