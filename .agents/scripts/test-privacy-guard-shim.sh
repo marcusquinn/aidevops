@@ -226,7 +226,6 @@ cp "${SCRIPT_DIR}/gh-write-policy-lib.sh" "$PATH_DIR/gh-write-policy-lib.sh"
 cp "${SCRIPT_DIR}/full-loop-helper-subject.sh" "$PATH_DIR/full-loop-helper-subject.sh"
 cp "${SCRIPT_DIR}/managed-label-provisioning-lib.sh" "$PATH_DIR/managed-label-provisioning-lib.sh"
 cp "${SCRIPT_DIR}/gh-closing-reference-lib.sh" "$PATH_DIR/gh-closing-reference-lib.sh"
-cp "${SCRIPT_DIR}/full-loop-helper-subject.sh" "$PATH_DIR/full-loop-helper-subject.sh"
 chmod +x "$PATH_DIR/gh"
 
 # Co-locate the helper alongside the shim so the shim's helper-lookup finds it
