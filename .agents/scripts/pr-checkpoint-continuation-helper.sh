@@ -2160,6 +2160,21 @@ _pcc_pr_rest_commits() {
 # Returns: 0 dispatched, deduplicated or attention recorded; 1 not applicable
 #          or failed; 2 invalid arguments
 #######################################
+# GH#41043: wait even on the first shared-contention release. Classification
+# uses the structured record, not arbitrary prose; callers already validate
+# trust, ownership and fuses. Returns 0 only while contention is cooling down.
+_pcc_contention_cooling_down() {
+	local repo="$1" pr="$2" release_id="$3" release_epoch="$4" comments="$5" trusted_logins="$6"
+	if jq -e --argjson id "$release_id" --argjson trusted_logins "$trusted_logins" "${_PCC_JQ_RELEASE_DEFS}"'
+		any(flatten[]; .id == $id and contention_release)
+	' <<<"$comments" >/dev/null && ! _pcc_attention_rearm_allowed "$release_epoch"; then
+		printf 'STALLED_CHECKPOINT_CONTINUATION_SKIPPED: PR #%s in %s release=%s reason=resource_contended rearm_window_pending\n' \
+			"$pr" "$repo" "$release_id"
+		return 0
+	fi
+	return 1
+}
+
 _pcc_dispatch_stalled() {
 	local repo="$1" path="$2" issue="$3" pr="$4" login="$5"
 	local runner=""
@@ -2235,16 +2250,7 @@ _pcc_dispatch_stalled() {
 		_pcc_stalled_rearm_or_block "$repo" "$issue" "$pr" "$head" "$release_id" "$stalls" "$pr_releases" \
 			"${attention_epoch:-0}" "$release_epoch" "$comments" "$head_date" "$login" "$progress" "$nonprogress" || return 0
 	fi
-	# GH#41043: do not hammer a live shared lock immediately after release.
-	# Even the first contention continuation waits the configured re-arm window;
-	# subsequent stalls still pass through the per-head and per-PR fuses above.
-	if jq -e --argjson id "$release_id" --argjson trusted_logins "$trusted_logins" "${_PCC_JQ_RELEASE_DEFS}"'
-		any(flatten[]; .id == $id and contention_release)
-	' <<<"$comments" >/dev/null && ! _pcc_attention_rearm_allowed "$release_epoch"; then
-		printf 'STALLED_CHECKPOINT_CONTINUATION_SKIPPED: PR #%s in %s release=%s reason=resource_contended rearm_window_pending\n' \
-			"$pr" "$repo" "$release_id"
-		return 0
-	fi
+	_pcc_contention_cooling_down "$repo" "$pr" "$release_id" "$release_epoch" "$comments" "$trusted_logins" && return 0
 	_pcc_runner_fenced "$repo" "$issue" "$pr" "$head" "$comments" "$head_date" "$release_id" "$login" "$trusted_logins" && return 1
 	printf 'STALE_PR_CONTINUATION: issue #%s in %s — PR #%s preserved for exact-head continuation assignee=%s release=%s reason=%s\n' \
 		"$issue" "$repo" "$pr" "$runner" "$release_id" "$reason"
