@@ -111,8 +111,7 @@ if [[ "${1:-}" == "api" && "${2:-}" == "graphql" ]]; then
 						nodes: ($nodes | map(. as $pr | {
 							__typename: "PullRequest",
 							number: $pr.number,
-							title: ($pr.title // null),
-							body: ($pr.body // null),
+							title: ($pr.title // null), body: ($pr.body // null),
 							isDraft: ($pr.isDraft // false),
 							reviewDecision: ($pr.reviewDecision // null),
 							mergeStateStatus: ($pr.mergeStateStatus // null),
@@ -120,8 +119,7 @@ if [[ "${1:-}" == "api" && "${2:-}" == "graphql" ]]; then
 							changedFiles: ($pr.changedFiles // 0),
 							isCrossRepository: ($pr.isCrossRepository // false),
 							headRefName: ($pr.headRefName // ""),
-							createdAt: ($pr.createdAt // null),
-							author: ($pr.author // null),
+							createdAt: ($pr.createdAt // null), author: ($pr.author // null),
 							closingIssuesReferences: {nodes: ($pr.closingIssuesReferences // closing_refs($pr.body))},
 							files: {
 								nodes: ($pr.files // []),
@@ -214,11 +212,9 @@ if [[ "${1:-}" == "api" ]]; then
 		*) events_path="$1"; shift ;;
 		esac
 	done
-	# GH#41084: slurped issue comments (pages) from GH_ISSUE_COMMENTS_JSON.
 	if [[ "$events_path" =~ ^repos/[^/]+/[^/]+/issues/[0-9]+/comments ]]; then
 		[[ -n "${GH_ISSUE_COMMENTS_JSON:-}" ]] || exit 1
-		printf '%s' "$GH_ISSUE_COMMENTS_JSON"
-		exit 0
+		printf '%s' "$GH_ISSUE_COMMENTS_JSON"; exit 0
 	fi
 	if [[ "$events_path" =~ ^repos/[^/]+/[^/]+/issues/[0-9]+/events ]]; then
 		[[ "${GH_ISSUE_EVENTS_FAIL:-0}" == "1" ]] && exit 1
