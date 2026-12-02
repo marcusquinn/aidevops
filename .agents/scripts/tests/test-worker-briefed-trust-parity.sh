@@ -648,14 +648,17 @@ ROUTINE_PIN_STATUS=ahead
 _GH_PR_IDENTITY_ORIGIN=origin:worker
 _gh_validate_pr_worker_identity '<!-- aidevops:routine-pr:badges-sync -->' --repo owner/repo
 _gh_validate_pr_worker_identity '<!-- aidevops:routine-pr:sync-workflows -->' --repo owner/repo
+_gh_validate_pr_worker_identity $'<!-- aidevops:routine-pr:repository-metrics -->\n## Repository metrics publication' --repo owner/repo
 for body in '<!-- aidevops:routine-pr:unknown -->' '<!-- aidevops:routine-pr:sync-workflows -->
 <!-- aidevops:routine-pr:badges-sync -->' \
 	$'<!-- aidevops:routine-pr:badges-sync -->\n<!-- aidevops:routine-pr:unknown -->' \
+	$'<!-- aidevops:routine-pr:repository-metrics -->\n<!-- aidevops:routine-pr:badges-sync -->' \
+	'<!-- aidevops:repository-metrics-pr -->' \
 	'<!-- aidevops:routine-pr:badges-sync --><!-- aidevops:routine-pr:unknown -->'; do
 	if _gh_validate_pr_worker_identity "$body" --repo owner/repo; then exit 1; fi
 done
 unset _GH_PR_IDENTITY_ORIGIN
-printf 'PASS worker identity accepts the badges/sync-workflows markers only, not unknown or multiple policies\n'
+printf 'PASS worker identity accepts the badges/sync-workflows/repository-metrics markers only, not unknown or multiple policies\n'
 
 # Retirement uses the existing helper, with no GitHub writes or new harness.
 bash -s -- "$SCRIPT_DIR" "$TEST_ROOT" <<'RETIRE_TEST'

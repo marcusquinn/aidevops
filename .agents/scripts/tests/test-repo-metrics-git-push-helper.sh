@@ -92,6 +92,13 @@ gh_pr_list() {
 
 gh_create_pr() {
 	printf 'attempt\n' >>"${PR_STATE}-attempts"
+	# GH#41099: the stub replaces only the API call. The production body still
+	# passes the real worker PR-body guard that gh_create_pr applies.
+	_GH_PR_IDENTITY_ORIGIN=origin:worker _gh_validate_pr_closing_keywords "$@" || return 1
+	if [[ "$API_MODE" == refused ]]; then
+		printf '[SAFETY] fixture body refusal; keep one standalone For #N line\n' >&2
+		return 1
+	fi
 	if [[ "$API_MODE" == disabled && "${GH_TOKEN:-}" != fixture-pat-token ]]; then
 		printf 'GitHub Actions is not permitted to create pull requests\n' >&2
 		return 1
@@ -217,6 +224,19 @@ AIDEVOPS_METRICS_PR_TOKEN=fixture-pat-token
 publish
 assert 'disabled Actions PR creation uses bounded PAT fallback' test -f "$PR_STATE"
 assert 'PAT fallback does not mutate protected main' test "$(git --git-dir="$REMOTE" rev-parse main)" = "$(git -C "$WORK" rev-parse HEAD)"
+
+fixture refused
+protect
+artifacts 1
+API_MODE=refused
+AIDEVOPS_METRICS_PR_TOKEN=fixture-pat-token
+if publish >"${TEST_TMP}/refused.log" 2>&1; then
+	printf 'FAIL a wrapper body refusal must fail\n' >&2
+	exit 1
+fi
+assert 'body refusal reports the wrapper reason' grep -q 'wrapper refused it (fixture body refusal' "${TEST_TMP}/refused.log"
+assert 'body refusal is not blamed on permissions' test "$(grep -c 'pull-requests: write' "${TEST_TMP}/refused.log")" = 0
+assert 'body refusal skips the token-independent PAT retry' test "$(wc -l <"${PR_STATE}-attempts" | tr -d ' ')" = 1
 
 fixture partial
 protect
