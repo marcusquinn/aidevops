@@ -774,6 +774,78 @@ test_scheduler_node_login_prologue() {
 	return 0
 }
 
+# Render each standalone implementation in an isolated HOME, with no live
+# systemctl calls. Re-running these installers also replaces existing units.
+render_standalone_login_unit() (
+	local home_dir="$1"
+	local generator="$2"
+	local script_path="$3"
+	export HOME="$home_dir"
+	mkdir -p "$HOME/.config/systemd/user"
+	systemctl() { return 0; }
+	export -f systemctl
+	case "$generator" in
+	auto-update)
+		source "${REPO_SCRIPTS_DIR}/auto-update-helper.sh" help >/dev/null
+		_render_auto_update_systemd_units "$script_path" 60
+		printf '%s' "$AUTO_UPDATE_SERVICE_CONTENT" >"$HOME/.config/systemd/user/test.service"
+		;;
+	repo-sync|repo-aidevops-health)
+		source "${REPO_SCRIPTS_DIR}/${generator}-helper.sh" help >/dev/null
+		_enable_systemd "$script_path" 60 >/dev/null
+		;;
+	worker-watchdog)
+		source "${REPO_SCRIPTS_DIR}/worker-watchdog.sh"
+		_install_systemd "$script_path" >/dev/null
+		;;
+	routine)
+		bash "${REPO_SCRIPTS_DIR}/routine-helper.sh" install-systemd --name test \
+			--schedule '0 9 * * *' --dir "$HOME" --prompt test >/dev/null
+		;;
+	esac
+	return 0
+)
+
+test_standalone_node_login_prologue() {
+	local tmpdir="" generator="" service_file="" unit="" line="" command="" result="" rc=0
+	tmpdir=$(mktemp -d)
+	for generator in auto-update repo-sync repo-aidevops-health worker-watchdog routine; do
+		local home_dir="${tmpdir}/${generator} space%"
+		local script_path="${home_dir}/fixture script.sh"
+		mkdir -p "$home_dir/.nvm/bin" "$home_dir/.aidevops/agents/scripts"
+		# Only the nvm fixture supplies node, after the login profile has run.
+		# shellcheck disable=SC2016
+		printf '%s\n' 'nvm() { PATH="$NVM_DIR/bin:$PATH"; export PATH; return 0; }' >"$home_dir/.nvm/nvm.sh"
+		printf '#!/bin/sh\nprintf "fixture-node\\n"\n' >"$home_dir/.nvm/bin/node"
+		printf '#!/usr/bin/env bash\nnode\n' >"$script_path"
+		chmod +x "$script_path" "$home_dir/.nvm/bin/node"
+		cp "$script_path" "$home_dir/.aidevops/agents/scripts/headless-runtime-helper.sh"
+		render_standalone_login_unit "$home_dir" "$generator" "$script_path"
+		for service_file in "$home_dir/.config/systemd/user/"*.service; do
+			unit=$(<"$service_file")
+			# shellcheck disable=SC2016
+			[[ "$unit" == *'$$NVM_DIR/nvm.sh'* && "$unit" == *'$$HOME/.nvm'* ]] || rc=1
+			[[ "$unit" == *'nvm use --silent default; fi;'* && "$unit" == *'Environment="PATH='* ]] || rc=1
+			if systemd_analyze_available; then
+				systemd-analyze verify "$service_file" || rc=1
+			fi
+			line=$(grep '^ExecStart=' "$service_file")
+			command="${line#ExecStart=/usr/bin/env bash -lc }"
+			# Undo the shared helper's systemd transport, not shell evaluation.
+			command="${command:1:${#command}-2}"
+			command="${command//\\\"/\"}"
+			command="${command//\\\\/\\}"
+			command="${command//%%/%}"
+			command="${command//\$\$/\$}"
+			result=$(NVM_DIR="$home_dir/.nvm" bash -lc "$command")
+			[[ "$result" == fixture-node ]] || rc=1
+		done
+		print_result "${generator} unit activates nvm after login with systemd-safe quoting" "$rc"
+	done
+	rm -rf "$tmpdir"
+	return 0
+}
+
 test_scheduler_node_default_is_live() {
 	local tmpdir="" command="" result="" version="" rc=0
 	tmpdir=$(mktemp -d)
@@ -806,6 +878,7 @@ test_scheduler_node_default_is_live() {
 main() {
 	printf 'Running systemd unit generation tests...\n\n'
 	test_scheduler_node_login_prologue
+	test_standalone_node_login_prologue
 	test_scheduler_node_default_is_live
 	test_real_scheduler_units_verify
 	test_standalone_templates_use_control_group
