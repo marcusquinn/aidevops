@@ -13,7 +13,7 @@
 export const inject = ["react", "settingsCards", "host", "agents"];
 
 // Bump only when plugin files change; Buzz revisions are content hashes.
-const PLUGIN_VERSION = "1.3.2";
+const PLUGIN_VERSION = "1.3.3";
 const TYPE_ID = "aidevops";
 /** An empty project folder means the aidevops repository registered on this
  * computer: the launcher resolves it from `repos.json`. Agents for a project
@@ -98,7 +98,8 @@ function basename(path) {
 }
 
 /** The agent's reply when it wrote one instead of calling a Buzz tool: the
- * last `<buzz-reply>` block when the aidevops runtime used one, else all. */
+ * last `<buzz-reply>` block when the aidevops runtime used one, else all. An
+ * empty last block is an intentional no-reply (README "How a turn runs"). */
 function replyText(written) {
   const tagged = [...written.matchAll(/<buzz-reply>([\s\S]*?)<\/buzz-reply>/g)];
   const text = tagged.length ? tagged[tagged.length - 1][1] : written;

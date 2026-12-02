@@ -103,6 +103,25 @@ else
 	fail "script reference without private basename" "rc=$rc out=$out"
 fi
 
+# GH#41065: redaction uses the scanner's forms and boundaries, so a redacted
+# body passes the scan and a longer public sibling name is left intact.
+printf 'repo\t%s\n' 'synthetic-org/foo-private' 'synthetic-org/aidevops' >"$TMP/sibling-entities.tsv"
+sibling_body='Repo synthetic-org/foo-private and bare foo-private foo-private; public synthetic-org/foo-private-config.
+<!-- aidevops:sig --> ships with aidevops'
+out=$(privacy_scan_public_text "$sibling_body" "$TMP/sibling-entities.tsv")
+rc=$?
+redacted=$(privacy_redact_public_text "$sibling_body" "$TMP/sibling-entities.tsv")
+redacted_out=$(privacy_scan_public_text "$redacted" "$TMP/sibling-entities.tsv")
+redacted_rc=$?
+expected_body='Repo [private-repo] and bare [private-repo] [private-repo]; public synthetic-org/foo-private-config.
+<!-- aidevops:sig --> ships with [private-repo]'
+if [[ "$rc" -eq 1 && "$out" == *'[private-repo]'* && "$redacted_rc" -eq 0 && -z "$redacted_out" &&
+	"$redacted" == "$expected_body" ]]; then
+	pass "redacted sibling references pass the scan and keep longer public names"
+else
+	fail "redaction and scan agree on sibling references" "rc=$rc redacted_rc=$redacted_rc out=$redacted_out redacted=$redacted"
+fi
+
 out=$(privacy_scan_secret_material_text "Worker guidance: edit .agents/scripts/$ALLOWED_BASENAME" 2>"$TMP/allow-path.err")
 rc=$?
 err=$(<"$TMP/allow-path.err")

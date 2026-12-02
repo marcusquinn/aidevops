@@ -60,19 +60,30 @@ _commit_and_pr_privacy_scan() {
 # GH#39770: scan one PR text input with the public-write guard, naming the flag
 # (never the matched material) on a block. $1=flag name, $2=text, $3=repo slug.
 _commit_and_pr_scan_text_input() {
-	local flag="$1" text="$2" repo="$3" err="" labels=""
+	local flag="$1" text="$2" repo="$3" err="" labels="" cause=""
 	[[ -n "$text" ]] || return 0
 	if err=$(privacy_guard_public_write "$repo" "$text" 2>&1 >/dev/null); then
 		return 0
 	fi
-	# Keep only bracketed category labels such as [local-path]; drop any matched text.
-	labels=$(printf '%s' "$err" | rg -o '\[(local-path|secret[^]]*|[a-z-]+)\]' | rg -v '^\[privacy-guard\]$|^\[BLOCK\]$' | sort -u | paste -sd, - 2>/dev/null) || labels=""
 	if [[ "$err" == *"contains private material"* ]]; then
+		# Keep only bracketed category labels such as [local-path]; drop any matched text.
+		labels=$(printf '%s' "$err" | rg -o '\[(local-path|secret[^]]*|[a-z-]+)\]' | rg -v '^\[privacy-guard\]$|^\[BLOCK\]$' | sort -u | paste -sd, - 2>/dev/null) || labels=""
 		printf '[privacy-guard][BLOCK] %s contains private material%s\n' "$flag" "${labels:+: ${labels}}" >&2
-	else
-		printf '[privacy-guard][BLOCK] %s could not be verified by the privacy guard\n' "$flag" >&2
+		printf '  Remove the private material from %s and rerun; nothing was validated or pushed.\n' "$flag" >&2
+		return 1
 	fi
-	printf '  Remove the private material from %s and rerun; nothing was validated or pushed.\n' "$flag" >&2
+	# GH#41066: any other failure has no finding. Forward the guard's fixed
+	# cause line (it never carries matched text) so a GitHub lookup timeout is
+	# not read as a policy block or a runner capability gap.
+	cause=$(printf '%s\n' "$err" | rg -o '^\[privacy-guard\]\[BLOCK\] (Public-write target|Private entity) .*$') || cause=""
+	cause="${cause%%$'\n'*}"
+	cause="${cause#\[privacy-guard\]\[BLOCK\] }"
+	printf '[privacy-guard][BLOCK] %s could not be verified by the privacy guard%s\n' "$flag" "${cause:+: ${cause}}" >&2
+	if [[ "$cause" == *"could not be established"* ]]; then
+		printf '  Not a private-material finding: GitHub did not confirm the target repository visibility. Retry when GitHub is reachable; nothing was validated or pushed.\n' >&2
+	else
+		printf '  Not a private-material finding; resolve the guard error and rerun. Nothing was validated or pushed.\n' >&2
+	fi
 	return 1
 }
 

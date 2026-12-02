@@ -48,7 +48,7 @@ If deps missing, offer: `yt-dlp-helper.sh install`
 | `--no-archive` | Allow re-downloading already-fetched videos |
 | `--no-sponsorblock` | Keep sponsor segments |
 | `--no-metadata` | Skip metadata/thumbnail embedding |
-| `--sub-langs <langs>` | Subtitle languages (default: `en`, use `all` for all) |
+| `--sub-langs <langs>` | Subtitle languages (default: `en`, use `all` for all). Automatic subtitles use the original-speech `<lang>-orig` track, never a machine translation; `transcript` tries uploader captions first |
 
 ## Examples
 

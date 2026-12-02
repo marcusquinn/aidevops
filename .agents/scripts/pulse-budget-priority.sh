@@ -298,6 +298,8 @@ _pulse_should_defer_budget_priority_stage() {
 # Background, fail-open: it never blocks the stage or changes its return code.
 # A failed run frees the 6h stamp and leaves a .failed stamp, so the next
 # attempt waits only the retry interval (default 30 min) instead of 6h.
+# GH#41100: a run stopped by TERM/HUP (e.g. its caller's systemd unit
+# ending) is a failed run too; the advise CLI exits cleanly on those signals.
 #######################################
 _pulse_github_app_advise_maybe() {
 	local state_dir="${AIDEVOPS_STATE_DIR:-$HOME/.aidevops/state}"
@@ -331,6 +333,9 @@ _pulse_github_app_advise_maybe() {
 	touch "$stamp" 2>/dev/null || return 0
 	# Mark the failure before freeing the 6h stamp, so no window has neither.
 	(
+		# Without a trap the default disposition kills this subshell before the
+		# failure branch; bash runs the trap once the foreground Python exits.
+		trap 'touch "$failed_stamp" && rm -f "$stamp"; exit 143' TERM HUP
 		if AIDEVOPS_REPOS_CONFIG="$repos_config" python3 "$helper" advise --write-advisory >/dev/null 2>&1 </dev/null; then
 			rm -f "$failed_stamp"
 		else

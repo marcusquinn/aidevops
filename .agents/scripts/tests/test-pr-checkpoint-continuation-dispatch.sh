@@ -238,6 +238,8 @@ test_diagnostic_tooling_profile() (
 	[[ "$(_prrts_append_headless_contract)" == 1 ]] || return 1
 	prompt_file=$(_prrts_write_prompt_file owner/repo "$repo" 42 title 0 fingerprint preview) || return 1
 	[[ "$(<"$prompt_file")" == *"Work only in the supplied linked worktree"* ]] || return 1
+	# GH#41051: the recovery bundle must sit under the worker-writable temp root.
+	[[ "$(<"$prompt_file")" == *"Recovery bundle for this repository and attempt: ${HOME}/.aidevops/.agent-workspace/tmp/pr-checkpoint-continuation/"* ]] || return 1
 	STUB_PR_JSON=$(valid_pr_json)
 	STUB_ISSUE_JSON=$(valid_issue_json '[{"name":"status:available"}]')
 	_pr_checkpoint_revised_target() {

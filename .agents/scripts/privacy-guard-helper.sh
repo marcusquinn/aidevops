@@ -27,7 +27,9 @@
 # Cache: ~/.aidevops/cache/repo-privacy.json (TTL 10m)
 # Repos: ~/.config/aidevops/repos.json
 
-set -u
+# nounset only when executed directly: as a sourced library it would leak into
+# every caller's shell, and under zsh it breaks 0-based array reads (GH#41138).
+[[ "${BASH_SOURCE[0]:-}" == "${0:-}" ]] && set -u
 # Do NOT set -e here — callers may source this file and we don't want our
 # early returns to abort their scripts unexpectedly.
 
@@ -355,6 +357,86 @@ privacy_enumerate_private_entities() {
 }
 
 #######################################
+# Emit the literal match forms for one inventory entity, most specific first:
+# the full value, then the bare basename of a slug-shaped repo value at or
+# above PRIVACY_BARE_BASENAME_MIN_LEN. The scanner and the redactor both use
+# these forms, so redacted text always passes the scan (GH#41065).
+# Arguments: $1=class $2=value
+# Output: lines of "<aidevops-marker-exempt 0|1>\t<literal>"
+#######################################
+_privacy_entity_match_forms() {
+	local class="$1"
+	local value="$2"
+	local basename="${value##*/}"
+	local marker_exempt=0
+
+	printf '0\t%s\n' "$value"
+	[[ "$class" == "repo" && "$basename" != "$value" ]] || return 0
+	[[ ${#basename} -ge "$PRIVACY_BARE_BASENAME_MIN_LEN" ]] || return 0
+	# Framework signature markers are not references to a repo named aidevops.
+	[[ "$basename" == "aidevops" ]] && marker_exempt=1
+	printf '%s\t%s\n' "$marker_exempt" "$basename"
+	return 0
+}
+
+#######################################
+# Build the boundary-anchored regex for one literal match form. A side is
+# anchored only when the literal's edge is [A-Za-z0-9-], so `owner/foo` no
+# longer matches inside `owner/foo-config`; other edges keep substring
+# strictness. Mode `ere` is for grep/git grep; mode `perl` returns the same
+# pattern with a captured left boundary and a lookahead right boundary, so a
+# global substitution redacts adjacent occurrences.
+# Arguments: $1=literal $2=ere|perl
+#######################################
+_privacy_entity_form_regex() {
+	local literal="$1"
+	local mode="$2"
+	local escaped left="" right=""
+	local boundary='[^a-zA-Z0-9-]'
+
+	escaped=$(printf '%s' "$literal" | sed -E 's/[][(){}.^$*+?|\\]/\\&/g') || return 1
+	[[ "$literal" =~ ^[a-zA-Z0-9-] ]] && left="(^|${boundary})"
+	[[ "$literal" =~ [a-zA-Z0-9-]$ ]] && right="(${boundary}|\$)"
+	if [[ "$mode" == "perl" ]]; then
+		[[ -z "$left" ]] && left="()"
+		[[ -n "$right" ]] && right="(?=${boundary}|\$)"
+	fi
+	printf '%s%s%s' "$left" "$escaped" "$right"
+	return 0
+}
+
+#######################################
+# Swap framework signature markers so matching the aidevops basename ignores
+# them. Mode `scan` blanks them; `mask` and `unmask` round-trip them through
+# control-character sentinels for redaction.
+# Arguments: $1=text $2=scan|mask|unmask
+#######################################
+_privacy_swap_aidevops_markers() {
+	local text="$1"
+	local mode="$2"
+	local sig='<!-- aidevops:sig -->'
+	local qlty='<!-- aidevops:skipped-check:qlty-out-of-credits -->'
+	local sentinel=$'\x1e'
+	case "$mode" in
+	scan)
+		text="${text//"$sig"/ }"
+		text="${text//"$qlty"/ }"
+		;;
+	mask)
+		text="${text//"$sig"/${sentinel}1${sentinel}}"
+		text="${text//"$qlty"/${sentinel}2${sentinel}}"
+		;;
+	unmask)
+		text="${text//"${sentinel}1${sentinel}"/$sig}"
+		text="${text//"${sentinel}2${sentinel}"/$qlty}"
+		;;
+	*) return 1 ;;
+	esac
+	printf '%s' "$text"
+	return 0
+}
+
+#######################################
 # Scan text with a tagged entity inventory without emitting matched values.
 # Arguments:
 #   $1 - text content
@@ -371,7 +453,7 @@ privacy_scan_public_text() {
 	local target_repo="${4:-}"
 	local public_tree="${5:-}"
 	local tree_repo="${6:-.}"
-	local hits=0 class value secret_hits path_hits basename escaped scan_text
+	local hits=0 class value secret_hits path_hits marker_exempt literal pattern scan_text
 
 	[[ -f "$entities_file" ]] || return 2
 	[[ -z "$text" ]] && return 0
@@ -391,30 +473,20 @@ privacy_scan_public_text() {
 	fi
 	while IFS=$'\t' read -r class value || [[ -n "$class" ]]; do
 		[[ -z "$class" || -z "$value" ]] && continue
-		if [[ "$text" == *"$value"* ]]; then
-			if [[ -n "$public_tree" ]] && git -C "$tree_repo" grep -Iq -F -e "$value" "$public_tree" -- 2>/dev/null; then
-				continue
+		# The first matching form decides: a hit, or a verified-public exemption.
+		while IFS=$'\t' read -r marker_exempt literal; do
+			[[ "$text" == *"$literal"* ]] || continue
+			scan_text="$text"
+			[[ "$marker_exempt" == 1 ]] && scan_text=$(_privacy_swap_aidevops_markers "$scan_text" scan)
+			pattern=$(_privacy_entity_form_regex "$literal" ere) || return 2
+			LC_ALL=C grep -qE -e "$pattern" <<<"$scan_text" || continue
+			if [[ -n "$public_tree" ]] && LC_ALL=C git -C "$tree_repo" grep -Iq -E -e "$pattern" "$public_tree" -- 2>/dev/null; then
+				break
 			fi
 			printf '[private-%s]\n' "$class"
 			hits=$((hits + 1))
-		elif [[ "$class" == "repo" ]]; then
-			basename="${value##*/}"
-			if [[ ${#basename} -ge "$PRIVACY_BARE_BASENAME_MIN_LEN" ]]; then
-				scan_text="$text"
-				if [[ "$basename" == "aidevops" ]]; then
-					scan_text="${scan_text//<!-- aidevops:sig -->/ }"
-					scan_text="${scan_text//<!-- aidevops:skipped-check:qlty-out-of-credits -->/ }"
-				fi
-				escaped=$(printf '%s' "$basename" | sed -E 's/[][(){}.^$*+?|\\]/\\&/g')
-				if printf '%s' "$scan_text" | grep -qE "(^|[^a-zA-Z0-9-])${escaped}([^a-zA-Z0-9-]|$)"; then
-					if [[ -n "$public_tree" ]] && git -C "$tree_repo" grep -Iq -E -e "(^|[^a-zA-Z0-9-])${escaped}([^a-zA-Z0-9-]|$)" "$public_tree" -- 2>/dev/null; then
-						continue
-					fi
-					printf '[private-repo]\n'
-					hits=$((hits + 1))
-				fi
-			fi
-		fi
+			break
+		done < <(_privacy_entity_match_forms "$class" "$value")
 	done <"$entities_file"
 	[[ "$hits" -gt 0 ]] && return 1
 	return 0
@@ -502,18 +574,42 @@ privacy_filter_slug_hits_by_public_tree() {
 }
 
 #######################################
-# Redact tagged private entities in locally previewed text.
+# Replace one boundary-anchored literal form with its generic label.
+# Arguments: $1=text $2=literal $3=label
+#######################################
+_privacy_redact_entity_form() {
+	local text="$1"
+	local literal="$2"
+	local label="$3"
+	local pattern
+
+	pattern=$(_privacy_entity_form_regex "$literal" perl) || return 1
+	# shellcheck disable=SC2016  # Perl reads the pattern and label from its environment
+	printf '%s' "$text" | PRIVACY_REDACT_PATTERN="$pattern" PRIVACY_REDACT_LABEL="$label" \
+		LC_ALL=C perl -0777 -pe 'BEGIN { $re = qr/$ENV{PRIVACY_REDACT_PATTERN}/m; $label = $ENV{PRIVACY_REDACT_LABEL}; } s/$re/$1$label/g' ||
+		return 1
+	return 0
+}
+
+#######################################
+# Redact tagged private entities in locally previewed text with the scanner's
+# match forms and boundaries, so the redacted text passes the same scan.
 # Arguments: $1=text $2=entity inventory $3=optional public target slug
 #######################################
 privacy_redact_public_text() {
 	local text="$1"
 	local entities_file="$2"
-	local class value redacted="$text"
+	local class value marker_exempt literal redacted="$text"
 	[[ -f "$entities_file" ]] || return 1
 	redacted=$(privacy_redact_local_paths "$redacted" "${3:-}") || return 1
 	while IFS=$'\t' read -r class value || [[ -n "$class" ]]; do
 		[[ -z "$class" || -z "$value" ]] && continue
-		redacted="${redacted//"$value"/[private-${class}]}"
+		while IFS=$'\t' read -r marker_exempt literal; do
+			[[ "$redacted" == *"$literal"* ]] || continue
+			[[ "$marker_exempt" == 1 ]] && redacted=$(_privacy_swap_aidevops_markers "$redacted" mask)
+			redacted=$(_privacy_redact_entity_form "$redacted" "$literal" "[private-${class}]") || return 1
+			[[ "$marker_exempt" == 1 ]] && redacted=$(_privacy_swap_aidevops_markers "$redacted" unmask)
+		done < <(_privacy_entity_match_forms "$class" "$value")
 	done <"$entities_file"
 	printf '%s' "$redacted"
 	return 0

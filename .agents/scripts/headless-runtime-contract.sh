@@ -315,6 +315,14 @@ implementation from the issue body already supplied by the dispatcher and local
 repo state. Commit safe local changes before waiting/retrying PR creation. Exit
 BLOCKED only when the required remaining operation is GraphQL-only and the reset
 time exceeds the safe worker runtime budget.
+A GitHub API or git transport failure is transient (GH#41066): a timeout,
+connection reset, DNS failure, HTTP 5xx, or a privacy-guard "could not be
+verified" result that reports no private material. Retry in bounded waits
+(sleep <= 240s) with status output before each wait. If it outlasts the safe
+runtime budget, commit local work and exit BLOCKED with no
+TERMINAL_BLOCKER_REASON line, so it stays unknown with bounded backoff. Never
+classify it as runner_capability_unmet, permission_required or
+source_access_blocked.
 
 Pre-exit self-check -- MANDATORY:
 Before ending your session, verify ALL of these:

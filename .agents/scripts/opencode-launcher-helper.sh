@@ -466,23 +466,77 @@ tabby_resume_args() {
     return 0
 }
 
+# GH#41081: a TUI killed by a signal (e.g. SIGBUS) cannot undo the xterm modes
+# it enabled, so every mouse movement is typed into the shell as `35;126;60M`.
+# save_terminal_settings prints `stty -g` for the terminal on stdin (empty when
+# there is none); restore_terminal_after_tui_signal <status> <saved> turns off
+# mouse tracking, bracketed paste and the alternate screen, shows the cursor
+# and restores those settings when <status> is 128+signal.
+save_terminal_settings() {
+    [[ -t 0 ]] || return 0
+    stty -g 2>/dev/null || true
+    return 0
+}
+
+restore_terminal_after_tui_signal() {
+    local status="$1"
+    local saved_stty="$2"
+    local signal_name=""
+
+    ((status >= 128)) || return 0
+    [[ -t 1 ]] || return 0
+    printf '\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l\033[?2004l\033[?1049l\033[?25h'
+    if [[ -n "${saved_stty}" && -t 0 ]]; then
+        stty "${saved_stty}" 2>/dev/null || true
+    fi
+    signal_name=$(kill -l "$((status - 128))" 2>/dev/null) || signal_name="$((status - 128))"
+    printf 'OpenCode exited on signal %s; terminal modes restored. Run reset if the terminal still misbehaves.\n' "${signal_name}" >&2
+    return 0
+}
+
+# run_opencode_tui <opencode-args...> — never returns. Off a terminal, exec
+# OpenCode as before. On a terminal, run it as a foreground child so the
+# terminal can be restored after a signal death, then exit with its status.
+run_opencode_tui() {
+    local saved_stty=""
+    local status=0
+
+    if [[ ! -t 0 || ! -t 1 ]]; then
+        exec opencode "$@"
+        return 1
+    fi
+    saved_stty=$(save_terminal_settings)
+    # Survive an INT/TERM sent to the whole process group long enough to
+    # restore the terminal. Handlers (unlike ignores) reset on exec, so
+    # OpenCode itself keeps the default signal behaviour.
+    trap ':' INT TERM
+    opencode "$@" || status=$?
+    trap - INT TERM
+    restore_terminal_after_tui_signal "${status}" "${saved_stty}"
+    exit "${status}"
+}
+
 run_tabby_tui_with_maintenance_resume() {
     local launch_dir="$1"
     shift
     local -a tui_args=("$@")
     local hold_file=""
     local session=""
+    local saved_stty=""
+    local status=0
 
     hold_file=$(tabby_maintenance_hold_file)
+    saved_stty=$(save_terminal_settings)
     while :; do
         # A TERM aimed at the TUI's process group must not end this launcher,
         # or Tabby closes the tab. A handler (unlike an ignore) resets on exec,
         # so OpenCode itself still receives the default TERM behaviour.
         trap ':' TERM
-        if ! opencode ${tui_args[@]+"${tui_args[@]}"}; then
-            : # Preserve the existing profile behavior: leave a shell open after any TUI exit.
-        fi
+        status=0
+        # Any TUI exit still leaves a shell open (existing profile behaviour).
+        opencode ${tui_args[@]+"${tui_args[@]}"} || status=$?
         trap - TERM
+        restore_terminal_after_tui_signal "${status}" "${saved_stty}"
         session=$(await_tabby_maintenance_release "${hold_file}") || break
         cd "${launch_dir}" || return 1
         tabby_resume_args ${tui_args[@]+"${tui_args[@]}"}
@@ -545,7 +599,7 @@ run_isolated_tui() {
         exec "${login_shell}" -l
         return 1
     fi
-    exec opencode "${opencode_args[@]}"
+    run_opencode_tui ${opencode_args[@]+"${opencode_args[@]}"}
     return 1
 }
 
@@ -1542,7 +1596,7 @@ cmd_attach() {
     validate_server_health "${normalized_url}" || return 1
     cd "${launch_dir}" || return 1
     unset XDG_DATA_HOME AIDEVOPS_OPENCODE_ISOLATED_DB AIDEVOPS_OPENCODE_SERVER_OWNER
-    exec opencode "${attach_args[@]}"
+    run_opencode_tui "${attach_args[@]}"
     return 1
 }
 
@@ -1588,7 +1642,7 @@ run_shared_tui() {
         return 0
     fi
     cd "${launch_dir}" || return 1
-    exec opencode "$@"
+    run_opencode_tui "$@"
     return 1
 }
 

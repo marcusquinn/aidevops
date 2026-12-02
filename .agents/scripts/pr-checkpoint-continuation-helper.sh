@@ -513,7 +513,7 @@ _prrts_write_prompt_file() {
 	local _thread_count="$5"
 	local _fingerprint="$6"
 	local _preview="$7"
-	local prompt_file="" recovery_dir="" safe_slug="" safe_title=""
+	local prompt_file="" recovery_root="" recovery_dir="" safe_slug="" safe_title=""
 	local scanner_path="${HOME}/.aidevops/agents/scripts/pr-review-thread-response-scanner.sh"
 	local ownership_helper="${HOME}/.aidevops/agents/scripts/dispatch-claim-helper.sh"
 	local repair_number_ref="\$AIDEVOPS_PR_REPAIR_NUMBER"
@@ -536,7 +536,11 @@ _prrts_write_prompt_file() {
 		printf '%s\n' "$prompt_file"
 		return 0
 	fi
-	recovery_dir=$(mktemp -d "${STATE_DIR}/${safe_slug}-${pr_number}-recovery.XXXXXXXX") || return 1
+	# GH#41051: workers may write only their worktree and the managed temp root
+	# granted by config-worker-runtime-permissions.mjs, so the bundle lives there.
+	recovery_root="${HOME}/.aidevops/.agent-workspace/tmp/pr-checkpoint-continuation"
+	mkdir -p "$recovery_root" || return 1
+	recovery_dir=$(mktemp -d "${recovery_root}/${safe_slug}-${pr_number}-recovery.XXXXXXXX") || return 1
 	durability_push="$(_prrts_durability_text push "aidevops-durability/pr-${pr_number}-${recovery_dir##*.}")"
 	durability_cleanup="$(_prrts_durability_text cleanup "aidevops-durability/pr-${pr_number}-${recovery_dir##*.}")"
 	_prrts_prompt_header "$repo_slug" "$pr_number" "$worktree_path" "$safe_title" >"$prompt_file"

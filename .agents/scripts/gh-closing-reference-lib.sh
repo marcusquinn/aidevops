@@ -4,28 +4,33 @@
 # Shared PR-description and explicit merge-message validation (GH#36797),
 # plus the repository-target resolution shared with the gh shim (GH#39801).
 
-# Used by both the standalone gh shim and the safe-edit wrappers.
+# Used by both the standalone gh shim and the safe-edit wrappers. Iterates the
+# positional parameters rather than indexing an array: zsh arrays are 1-based,
+# so a 0-based index skipped the first argument and failed under nounset
+# (GH#41138).
 _gh_extract_repo_from_args() {
-	local i=0
-	local -a args=("$@")
-	while [[ $i -lt ${#args[@]} ]]; do
-		case "${args[i]}" in
-		--repo | -R)
-			if [[ -n "${args[i + 1]:-}" && "${args[i + 1]}" != -* ]]; then
-				printf '%s\n' "${args[i + 1]}"
+	local arg=""
+	local want_value=0
+	for arg in "$@"; do
+		if [[ "$want_value" -eq 1 ]]; then
+			if [[ -n "$arg" && "$arg" != -* ]]; then
+				printf '%s\n' "$arg"
 			fi
 			return 0
+		fi
+		case "$arg" in
+		--repo | -R)
+			want_value=1
 			;;
 		--repo=*)
-			printf '%s\n' "${args[i]#--repo=}"
+			printf '%s\n' "${arg#--repo=}"
 			return 0
 			;;
 		-R?*)
-			printf '%s\n' "${args[i]#-R}"
+			printf '%s\n' "${arg#-R}"
 			return 0
 			;;
 		esac
-		i=$((i + 1))
 	done
 	return 0
 }
@@ -642,9 +647,12 @@ _gh_validate_pr_worker_identity() {
 	# Syntax only: the live merge boundary verifies author, branch and exact diff.
 	# Unknown or multiple markers cannot replace an issue identity (GH#39793:
 	# sync-workflows joins badges-sync once the gate re-renders it byte-exactly).
+	# GH#41099: the repository-metrics PR is creation-only; merge-side trust
+	# (routine-pr-scope-lib.sh) deliberately does not admit it.
 	if [[ -z "$issues" ]] &&
 		[[ "$body_text" == *'<!-- aidevops:routine-pr:badges-sync -->'* ||
-		"$body_text" == *'<!-- aidevops:routine-pr:sync-workflows -->'* ]] &&
+		"$body_text" == *'<!-- aidevops:routine-pr:sync-workflows -->'* ||
+		"$body_text" == *'<!-- aidevops:routine-pr:repository-metrics -->'* ]] &&
 		[[ "$(printf '%s' "$body_text" | grep -o 'aidevops:routine-pr:' | grep -c .)" == 1 ]]; then
 		return 0
 	fi

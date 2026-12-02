@@ -64,7 +64,7 @@ Configurable via `~/.config/yt-dlp/config`:
 | SponsorBlock | Remove sponsors | `--no-sponsorblock` |
 | Download archive | `~/.config/yt-dlp/archive.txt` | `--no-archive` |
 | Rate limiting | 1-5s sleep between downloads | `--no-sleep` |
-| Subtitles | Auto-generated English (SRT) | `--sub-langs all` |
+| Subtitles | Original-speech auto-generated English, `en-orig` (SRT) | `--sub-langs all` |
 
 ## Common Workflows
 
@@ -117,7 +117,7 @@ yt-dlp-helper.sh video "https://www.youtube.com/watch?v=dQw4w9WgXcQ" --output-di
 --embed-thumbnail
 --embed-chapters
 --embed-subs
---sub-langs en
+--sub-langs en-orig
 --write-auto-subs
 --convert-subs srt
 --write-info-json
@@ -144,11 +144,28 @@ Categories: `sponsor`, `intro`, `outro`, `selfpromo`, `preview`, `filler`, `inte
 ## Subtitle/Transcript Options
 
 ```bash
---write-auto-subs --sub-langs en --convert-subs srt   # Auto-generated English (default)
---write-subs --sub-langs all                           # All available languages
---write-subs --sub-langs "en,es,fr"                   # Specific languages
---embed-subs                                           # Embed into video file
+--write-auto-subs --sub-langs en-orig --convert-subs srt  # Original-speech auto English (default)
+--write-subs --sub-langs all                              # All available languages
+--write-subs --sub-langs "en,es,fr"                      # Specific languages
+--embed-subs                                              # Embed into video file
 ```
+
+YouTube lists a video's original-speech automatic captions as `<lang>-orig`.
+The plain automatic `<lang>` track can be a machine translation, and YouTube
+answers translated tracks with HTTP 429. So the helper never requests it by
+default:
+
+- `video`, `playlist` and `channel` request automatic subtitles as
+  `<lang>-orig` (`en-US` becomes `en-orig`).
+- `transcript` tries uploader captions first (`en` also matches regional
+  tracks such as `en-US`), then `<lang>-orig` for languages still missing.
+- `--sub-langs all`, `-pattern` discards and codes already ending in `-orig`
+  are passed through unchanged.
+- yt-dlp appends `--sub-langs` to a config file's value, so the helper starts
+  each selection with `-all` to drop languages the config file adds.
+
+`youtube-transcript.py` follows the same order before falling back to local
+ASR.
 
 ## Local File Conversion
 

@@ -5,6 +5,7 @@
 import argparse
 import json
 from pathlib import Path
+import signal
 import subprocess
 import sys
 
@@ -107,7 +108,16 @@ def main():
     return describe(args, registry_path, config_path)
 
 
+def _exit_on_signal(signum, _frame):
+    """Unwind via SystemExit so context managers (TemporaryDirectory) clean up."""
+    sys.exit(128 + signum)
+
+
 if __name__ == "__main__":
+    # GH#41100: a caller's systemd unit ending sends TERM to its whole cgroup.
+    # The default disposition skips cleanup and leaks the usage report scratch.
+    for _signal in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(_signal, _exit_on_signal)
     try:
         sys.exit(main())
     except (AuthError, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
