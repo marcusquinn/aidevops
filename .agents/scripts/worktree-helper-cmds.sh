@@ -89,7 +89,9 @@ cmd_list() {
 					local merged_marker=""
 					local default_branch
 					default_branch=$(get_default_branch)
-					if [[ -n "$worktree_branch" ]] && git branch --merged "$default_branch" 2>/dev/null | grep -q "^\s*$worktree_branch$"; then
+					local merged_branches=""
+					merged_branches=$(git branch --merged "$default_branch" 2>/dev/null || true)
+					if [[ -n "$worktree_branch" ]] && grep -q "^\s*$worktree_branch$" <<<"$merged_branches"; then
 						merged_marker=" ${YELLOW}(merged)${NC}"
 					fi
 
