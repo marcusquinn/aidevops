@@ -613,11 +613,29 @@ _rh_capability_burst() {
 }
 
 #######################################
+# Match the GitHub/config subset of non-private worker dispatch passthrough
+# (headless-runtime-lib.sh:build_sandbox_passthrough_csv). Enumerate exported
+# names only: never put credential values in probe argv or diagnostics.
+#######################################
+_rh_github_probe_passthrough() {
+	local name="" names=""
+	while IFS= read -r name; do
+		case "$name" in
+		GH_* | GITHUB_* | XDG_*) names="${names:+${names},}${name}" ;;
+		esac
+	done < <(compgen -e)
+	printf '%s' "$names"
+	return 0
+}
+
+#######################################
 # Prove this runner can still do what every worker does first: call gh
 # through the aidevops shim. is-paused runs inside pulse, whose PATH is the
 # worker launch PATH, so the probe sees the same shim generations a worker
 # would. GET /rate_limit costs no quota. RUNNER_HEALTH_PROBE_CMD replaces the
-# probe in tests. Stdout: failed check name. Returns 0 healthy, 1 failed.
+# gh read in tests, including inside the dispatch sandbox. Also prove that
+# Seatbelt workers can read their own process start identity (GH#41061).
+# Stdout: failed check name. Returns 0 healthy, 1 failed.
 #######################################
 _rh_self_probe() {
 	local -a probe=(gh api rate_limit --jq '.resources.core.remaining')
@@ -631,9 +649,39 @@ _rh_self_probe() {
 	else
 		output=$("${probe[@]}" 2>/dev/null) || output=""
 	fi
-	[[ "$output" =~ ^[0-9]+$ ]] && return 0
-	printf '%s\n' "$check"
-	return 1
+	if [[ ! "$output" =~ ^[0-9]+$ ]]; then
+		printf '%s\n' "$check"
+		return 1
+	fi
+	local sandbox_helper="${RUNNER_HEALTH_HELPER_DIR}/sandbox-exec-helper.sh"
+	# Reuse dispatch's platform/nesting decision and profile, not a second
+	# copy that could silently drift from the worker launch boundary.
+	local sandbox_status=0
+	bash "$sandbox_helper" dispatch-sandbox-needed 2>/dev/null || sandbox_status=$?
+	case "$sandbox_status" in
+	0) ;; # Dispatch would apply Seatbelt: exercise that boundary below.
+	1) return 0 ;; # No Seatbelt backend, or already nested.
+	*)
+		printf 'sandbox_dispatch\n'
+		return 1
+		;;
+	esac
+	# Preserve worker GitHub auth/config across the cleared-env boundary.
+	local passthrough=""
+	passthrough=$(_rh_github_probe_passthrough)
+	output=$(bash "$sandbox_helper" run --timeout "$RUNNER_HEALTH_PROBE_TIMEOUT_SECS" \
+		--passthrough "$passthrough" -- "${probe[@]}" 2>/dev/null) || output=""
+	if [[ ! "$output" =~ ^[0-9]+$ ]]; then
+		printf 'sandbox_%s\n' "$check"
+		return 1
+	fi
+	output=$(bash "$sandbox_helper" run --timeout "$RUNNER_HEALTH_PROBE_TIMEOUT_SECS" -- \
+		sh "${RUNNER_HEALTH_HELPER_DIR}/runner-health-probe-identity.sh" 2>/dev/null) || output=""
+	if [[ ! "$output" =~ [0-9]{2}:[0-9]{2}:[0-9]{2} ]]; then
+		printf 'sandbox_ps_identity\n'
+		return 1
+	fi
+	return 0
 }
 
 #######################################
@@ -716,12 +764,13 @@ _rh_capability_recovered() {
 	local probed_ts=""
 	probed_ts=$(_rh_get_field '.capability_burst.last_probed_event_ts')
 	[[ "$probed_ts" =~ ^[0-9]+$ ]] || probed_ts=0
-	if _rh_self_probe >/dev/null; then
+	local failed_check=""
+	if failed_check=$(_rh_self_probe); then
 		_rh_record_probe "$probed_ts" "$now_epoch" "passed"
 		_rh_auto_resume "auto resume after capability probe passed" || return 1
 		return 0
 	fi
-	_rh_record_probe "$probed_ts" "$now_epoch" "failed:recheck"
+	_rh_record_probe "$probed_ts" "$now_epoch" "failed:${failed_check}"
 	return 1
 }
 

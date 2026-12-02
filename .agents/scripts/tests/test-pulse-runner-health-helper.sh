@@ -592,6 +592,166 @@ else
 fi
 _rh_burst_teardown
 
+# GH#41061: simulate the dispatch boundary independently of host Seatbelt.
+# The normal probe succeeds; only the identity read inside dispatch fails.
+_rh_sandbox_probe_setup() {
+	_rh_burst_setup "11 12 13"
+	export RUNNER_HEALTH_HELPER_DIR="$SANDBOX/helpers"
+	mkdir -p "$RUNNER_HEALTH_HELPER_DIR"
+	cp "$AGENT_SCRIPT_DIR/runner-health-probe-identity.sh" "$RUNNER_HEALTH_HELPER_DIR/"
+	cat >"$RUNNER_HEALTH_HELPER_DIR/sandbox-exec-helper.sh" <<'FIXTURE'
+#!/usr/bin/env bash
+set -eu
+root="${BASH_SOURCE[0]%/*}"
+if [[ "$1" == dispatch-sandbox-needed ]]; then
+	[[ ! -f "$root/decision-fail" ]] || exit 127
+	[[ ! -f "$root/skip" ]]
+	exit $?
+fi
+[[ "$1" == run && "$2" == --timeout && "$3" == 20 ]] || exit 99
+shift 3
+env_args=()
+if [[ "$1" == --passthrough ]]; then
+	IFS=, read -r -a names <<<"$2"
+	for name in ${names[@]+"${names[@]}"}; do
+		case "$name" in
+		GH_* | GITHUB_* | XDG_*) env_args+=("$name=${!name}") ;;
+		*) exit 98 ;;
+		esac
+	done
+	shift 2
+fi
+[[ "$1" == -- ]] || exit 97
+shift
+printf '%s\n' "$*" >>"$root/calls"
+if [[ "$1" == sh ]]; then
+	[[ ! -f "$root/identity-fail" ]] || exit 126
+	exec "$@"
+fi
+[[ ! -f "$root/gh-fail" ]] || exit 126
+exec env -i "PATH=$PATH" "HOME=$HOME" ${env_args[@]+"${env_args[@]}"} "$@"
+FIXTURE
+	return 0
+}
+
+_rh_sandbox_probe_setup
+touch "$RUNNER_HEALTH_HELPER_DIR/identity-fail"
+rc=0
+RUNNER_HEALTH_PROBE_CMD="$SANDBOX/probe-pass" _h is-paused || rc=$?
+reason=$(jq -r '.circuit_breaker.reason' "$RUNNER_HEALTH_STATE_FILE")
+result=$(jq -r '.capability_burst.last_probe_result' "$RUNNER_HEALTH_STATE_FILE")
+if [[ "$rc" -eq 0 && "$reason" == "capability_burst probe=sandbox_ps_identity "* && "$result" == failed:sandbox_ps_identity ]] &&
+	grep -q sandbox_ps_identity "$RUNNER_HEALTH_ADVISORY_FILE"; then
+	print_result "plain probe passes but sandbox identity failure trips burst and names advisory check" "PASS"
+else
+	print_result "plain probe passes but sandbox identity failure trips burst and names advisory check" "FAIL" "rc=$rc reason=$reason result=$result"
+fi
+rc=0
+RUNNER_HEALTH_TEST_NOW="2026-11-18T08:41:00Z" RUNNER_HEALTH_PROBE_CMD="$SANDBOX/probe-pass" _h is-paused || rc=$?
+result=$(jq -r '.capability_burst.last_probe_result' "$RUNNER_HEALTH_STATE_FILE")
+if [[ "$rc" -eq 0 && "$result" == failed:sandbox_ps_identity ]]; then
+	print_result "recovery cannot clear a sandbox-only fault and retains the failed check" "PASS"
+else
+	print_result "recovery cannot clear a sandbox-only fault and retains the failed check" "FAIL" "rc=$rc result=$result"
+fi
+rm "$RUNNER_HEALTH_HELPER_DIR/identity-fail"
+rc=0
+RUNNER_HEALTH_TEST_NOW="2026-11-18T08:52:00Z" RUNNER_HEALTH_PROBE_CMD="$SANDBOX/probe-pass" _h is-paused || rc=$?
+if [[ "$rc" -eq 1 ]]; then
+	print_result "restored sandbox identity read lets the burst breaker recover" "PASS"
+else
+	print_result "restored sandbox identity read lets the burst breaker recover" "FAIL" "rc=$rc"
+fi
+unset RUNNER_HEALTH_HELPER_DIR
+_rh_burst_teardown
+
+_rh_sandbox_probe_setup
+touch "$RUNNER_HEALTH_HELPER_DIR/gh-fail"
+rc=0
+RUNNER_HEALTH_PROBE_CMD="$SANDBOX/probe-pass" _h is-paused || rc=$?
+result=$(jq -r '.capability_burst.last_probe_result' "$RUNNER_HEALTH_STATE_FILE")
+if [[ "$rc" -eq 0 && "$result" == failed:sandbox_probe_cmd ]]; then
+	print_result "sandboxed gh test seam failure is distinct from the plain probe" "PASS"
+else
+	print_result "sandboxed gh test seam failure is distinct from the plain probe" "FAIL" "rc=$rc result=$result"
+fi
+unset RUNNER_HEALTH_HELPER_DIR
+_rh_burst_teardown
+
+_rh_sandbox_probe_setup
+touch "$RUNNER_HEALTH_HELPER_DIR/skip" "$RUNNER_HEALTH_HELPER_DIR/identity-fail"
+rc=0
+RUNNER_HEALTH_PROBE_CMD="$SANDBOX/probe-pass" _h is-paused || rc=$?
+if [[ "$rc" -eq 1 && ! -f "$RUNNER_HEALTH_HELPER_DIR/calls" ]]; then
+	print_result "non-Seatbelt or nested dispatch skips sandboxed probes" "PASS"
+else
+	print_result "non-Seatbelt or nested dispatch skips sandboxed probes" "FAIL" "rc=$rc"
+fi
+unset RUNNER_HEALTH_HELPER_DIR
+_rh_burst_teardown
+
+_rh_sandbox_probe_setup
+touch "$RUNNER_HEALTH_HELPER_DIR/decision-fail"
+rc=0
+RUNNER_HEALTH_PROBE_CMD="$SANDBOX/probe-pass" _h is-paused || rc=$?
+result=$(jq -r '.capability_burst.last_probe_result' "$RUNNER_HEALTH_STATE_FILE")
+if [[ "$rc" -eq 0 && "$result" == failed:sandbox_dispatch ]]; then
+	print_result "dispatch decision launch errors are not mistaken for a healthy skip" "PASS"
+else
+	print_result "dispatch decision launch errors are not mistaken for a healthy skip" "FAIL" "rc=$rc result=$result"
+fi
+unset RUNNER_HEALTH_HELPER_DIR
+_rh_burst_teardown
+
+# Environment-only gh authentication and a non-default config directory must
+# survive the sandbox's clean environment, as on a non-private worker.
+_rh_sandbox_probe_setup
+cat >"$SANDBOX/probe-auth" <<'FIXTURE'
+#!/usr/bin/env bash
+[[ "${GH_RUNNER_HEALTH_TEST:-}" == gh-probe-sentinel &&
+   "${GITHUB_RUNNER_HEALTH_TEST:-}" == github-probe-sentinel &&
+   "${XDG_CONFIG_HOME:-}" == */gh-config ]] || exit 1
+printf '4999\n'
+FIXTURE
+chmod +x "$SANDBOX/probe-auth"
+rc=0
+GH_RUNNER_HEALTH_TEST=gh-probe-sentinel GITHUB_RUNNER_HEALTH_TEST=github-probe-sentinel \
+	XDG_CONFIG_HOME="$SANDBOX/gh-config" RUNNER_HEALTH_PROBE_UNRELATED=not-forwarded \
+	RUNNER_HEALTH_PROBE_CMD="$SANDBOX/probe-auth" _h is-paused || rc=$?
+result=$(jq -r '.capability_burst.last_probe_result' "$RUNNER_HEALTH_STATE_FILE")
+if [[ "$rc" -eq 1 && "$result" == passed ]]; then
+	print_result "sandbox gh probe preserves worker authentication/config names without unrelated env" "PASS"
+else
+	print_result "sandbox gh probe preserves worker authentication/config names without unrelated env" "FAIL" "rc=$rc result=$result"
+fi
+unset RUNNER_HEALTH_HELPER_DIR
+_rh_burst_teardown
+
+# Exercise the real shared decision without requiring macOS. A shell function
+# emulates the availability/nesting response of the platform binary only.
+rc=0
+(
+	source "$AGENT_SCRIPT_DIR/sandbox-exec-helper.sh"
+	sandbox-exec() { return 0; }
+	_sandbox_dispatch_uses_seatbelt
+) || rc=$?
+if [[ "$rc" -eq 0 ]]; then
+	print_result "real dispatch decision requests Seatbelt when a profile can apply" "PASS"
+else
+	print_result "real dispatch decision requests Seatbelt when a profile can apply" "FAIL" "rc=$rc"
+fi
+rc=0
+(
+	source "$AGENT_SCRIPT_DIR/sandbox-exec-helper.sh"
+	sandbox-exec() { return 1; }
+	_sandbox_dispatch_uses_seatbelt
+) || rc=$?
+if [[ "$rc" -eq 1 ]]; then
+	print_result "real dispatch decision skips nested Seatbelt" "PASS"
+else
+	print_result "real dispatch decision skips nested Seatbelt" "FAIL" "rc=$rc"
+fi
+
 echo ""
 echo "Tests run: $TESTS_RUN, failed: $TESTS_FAILED"
 [[ "$TESTS_FAILED" -eq 0 ]] && exit 0 || exit 1
