@@ -5,7 +5,9 @@
 
 from functools import partial
 from pathlib import Path
+import re
 import shutil
+import sys
 
 
 GENERATED_PLUGIN_DEPENDENCIES = Path("plugins/opencode-aidevops/node_modules")
@@ -40,6 +42,39 @@ def copy_user_state_snapshots(source_agents, destination):
         if not target.is_dir():
             continue
         shutil.copytree(target, Path(destination) / name, symlinks=True, ignore=TRANSIENT_AGENT_IGNORE)
+
+
+FILE_REFERENCE = re.compile(r"\{file:([^}]+)\}")
+
+
+def missing_prompt_file(prompt, pinned_agents, staged_agents):
+    """Return the first pinned {file:} prompt path absent from the staged tree."""
+    prefix = str(pinned_agents) + "/"
+    for reference in FILE_REFERENCE.findall(prompt):
+        relative = reference[len(prefix):]
+        if reference.startswith(prefix) and not (Path(staged_agents) / relative).is_file():
+            return relative
+    return None
+
+
+def drop_unsatisfiable_agent_prompts(config, pinned_agents, staged_agents):
+    """Drop agent entries whose {file:} prompt is absent from the pinned tree.
+
+    OpenCode rejects the whole config for one missing file reference, so
+    deployed-only private agents are removed with a named warning (GH#41018).
+    """
+    agents = config.get("agent")
+    for name in list(agents if isinstance(agents, dict) else ()):
+        prompt = agents[name].get("prompt") if isinstance(agents[name], dict) else None
+        missing = missing_prompt_file(prompt, pinned_agents, staged_agents) if isinstance(prompt, str) else None
+        if missing:
+            print(
+                f"warning: dropping agent '{name}' from pinned Buzz config: "
+                f"prompt file '{missing}' is absent from the pinned agents tree",
+                file=sys.stderr,
+            )
+            del agents[name]
+    return config
 
 
 def snapshot_user_state_file_links(source_agents, destination):

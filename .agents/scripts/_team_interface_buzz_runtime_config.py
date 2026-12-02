@@ -7,8 +7,8 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import sys
 
+from _team_interface_buzz_runtime_agents import drop_unsatisfiable_agent_prompts
 from _team_interface_buzz_runtime_io import (
     RuntimeError,
     atomic_write,
@@ -124,39 +124,6 @@ def replace_agents_references(value, source_agents, pinned_agents):
             for key, item in value.items()
         }
     return value
-
-
-FILE_REFERENCE = re.compile(r"\{file:([^}]+)\}")
-
-
-def drop_unsatisfiable_agent_prompts(config, pinned_agents, staged_agents):
-    """Drop agent entries whose {file:} prompt is absent from the pinned tree.
-
-    OpenCode rejects the whole config for one missing file reference, so
-    deployed-only private agents are removed with a named warning (GH#41018).
-    """
-    agents = config.get("agent")
-    if not isinstance(agents, dict):
-        return config
-    pinned = str(pinned_agents)
-    for name in list(agents):
-        entry = agents[name]
-        prompt = entry.get("prompt") if isinstance(entry, dict) else None
-        if not isinstance(prompt, str):
-            continue
-        for reference in FILE_REFERENCE.findall(prompt):
-            if not reference.startswith(pinned + "/"):
-                continue
-            relative = reference[len(pinned) + 1:]
-            if not (Path(staged_agents) / relative).is_file():
-                print(
-                    f"warning: dropping agent '{name}' from pinned Buzz config: "
-                    f"prompt file '{relative}' is absent from the pinned agents tree",
-                    file=sys.stderr,
-                )
-                del agents[name]
-                break
-    return config
 
 
 def pinned_opencode_config(source, source_agents, pinned_agents, staged_agents=None):
