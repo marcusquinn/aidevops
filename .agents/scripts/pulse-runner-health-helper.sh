@@ -650,7 +650,17 @@ _rh_self_probe() {
 		return 1
 		;;
 	esac
-	output=$(bash "$sandbox_helper" run --timeout "$RUNNER_HEALTH_PROBE_TIMEOUT_SECS" -- "${probe[@]}" 2>/dev/null) || output=""
+	# Match workers: keep GitHub auth/config env (GH_*, GITHUB_*, XDG_*) across
+	# the cleared-env sandbox boundary so the probe does not false-fail.
+	local passthrough_csv="" env_name
+	while IFS='=' read -r env_name _; do
+		case "$env_name" in
+		GH_* | GITHUB_* | XDG_*) passthrough_csv+="${passthrough_csv:+,}${env_name}" ;;
+		esac
+	done < <(env)
+	local -a passthrough_args=()
+	[[ -n "$passthrough_csv" ]] && passthrough_args=(--passthrough "$passthrough_csv")
+	output=$(bash "$sandbox_helper" run "${passthrough_args[@]+"${passthrough_args[@]}"}" --timeout "$RUNNER_HEALTH_PROBE_TIMEOUT_SECS" -- "${probe[@]}" 2>/dev/null) || output=""
 	if [[ ! "$output" =~ ^[0-9]+$ ]]; then
 		printf 'sandbox_%s\n' "$check"
 		return 1
