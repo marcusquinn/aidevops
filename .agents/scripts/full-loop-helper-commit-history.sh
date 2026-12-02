@@ -103,6 +103,14 @@ _finalize_wip_history() {
 		fi
 	fi
 
+	_squash_unpublished_wip_history "$commit_message" "$base_ref" "$base_oid" || return 1
+	return 0
+}
+
+# Only _finalize_wip_history's unpublished branch path may call this reset.
+# Args: $1=message $2=base ref $3=snapshotted base object
+_squash_unpublished_wip_history() {
+	local commit_message="$1" base_ref="$2" base_oid="$3"
 	# The exact-base ancestry proof protects the soft reset below. Non-WIP
 	# history does not need rewriting, so let the normal rebase stage integrate
 	# a concurrently advanced base instead of rejecting safe base drift here.
