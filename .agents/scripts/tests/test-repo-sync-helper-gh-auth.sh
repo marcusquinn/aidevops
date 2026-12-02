@@ -4,6 +4,13 @@
 
 set -euo pipefail
 
+# Hermetic Git config: runner-exported GIT_CONFIG_COUNT/KEY_n/VALUE_n is an
+# inherited config override that the canonical Git guard rejects.
+while IFS= read -r _git_config_var; do
+	unset "$_git_config_var"
+done < <(compgen -v | grep -E '^GIT_CONFIG_(COUNT|KEY_[0-9]+|VALUE_[0-9]+|PARAMETERS)$' || true)
+unset _git_config_var
+
 # Resolve native Git once from the system default PATH (portable to non-FHS
 # hosts such as NixOS); fixtures must bypass the aidevops git wrapper.
 TEST_NATIVE_GIT=$(command -p -v git) || {
@@ -111,12 +118,26 @@ run_canonical_guard_case() {
 	"$TEST_NATIVE_GIT" -C "$repo" fetch -q origin main
 	printf '{"git_parent_dirs":["%s"]}\n' "${tmp_dir}/parent" >"${tmp_dir}/home/.config/aidevops/repos.json"
 
+	# System PATH: native tool directories first so the helper's tools resolve
+	# on non-FHS hosts (NixOS has no bash/jq/python3 in /usr/bin), then the
+	# conventional roots. The aidevops shim dir is excluded.
+	local sys_path="${TEST_NATIVE_GIT%/*}" tool tool_path tool_dir
+	for tool in bash jq python3 env; do
+		tool_path=$(type -P "$tool") || continue
+		tool_dir="${tool_path%/*}"
+		case ":${sys_path}:" in
+		*":${tool_dir}:"*) ;;
+		*) sys_path="${sys_path}:${tool_dir}" ;;
+		esac
+	done
+	sys_path="${sys_path}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"
+
 	local before
 	before=$("$TEST_NATIVE_GIT" -C "$repo" show-ref)
 	local rc=0
 	env \
 		HOME="${tmp_dir}/home" \
-		PATH="${tmp_dir}/bin:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin" \
+		PATH="${tmp_dir}/bin:${sys_path}" \
 		FAKE_GH_LOG="${tmp_dir}/gh.log" \
 		"$HELPER" check >"${tmp_dir}/stdout.log" 2>"${tmp_dir}/stderr.log" || rc=$?
 	local after
@@ -137,7 +158,7 @@ run_canonical_guard_case() {
 	printf 'untracked\n' >"${repo}/untracked.txt"
 	before=$(canonical_snapshot "$repo")
 	env HOME="${tmp_dir}/home" \
-		PATH="${tmp_dir}/bin:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin" \
+		PATH="${tmp_dir}/bin:${sys_path}" \
 		FAKE_GH_LOG="${tmp_dir}/gh.log" \
 		"$HELPER" check >"${tmp_dir}/dirty-stdout.log" 2>"${tmp_dir}/dirty-stderr.log" || rc=$?
 	after=$(canonical_snapshot "$repo")
