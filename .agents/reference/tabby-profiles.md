@@ -115,7 +115,9 @@ out.
 (`opencode-session-restart-helper.sh`) stops idle TUIs. Under `--tabby-shell`
 the TUI is a child of the launcher, so the helper writes a hold file named
 after the launcher PID (`opencode-session-restart/tabby-holds/<pid>`) before
-the stop. The launcher waits in the same tab and, once `resume` releases the
+the stop. The launcher also runs plain terminal TUIs as children, to restore
+the terminal after a crash, so the helper writes a hold only for sessions
+with a Tabby recovery marker. The launcher waits in the same tab and, once `resume` releases the
 hold, reopens `opencode --session <id>`, keeping the tab's profile name,
 colour and position. Ctrl-C while waiting leaves a shell instead.
 
