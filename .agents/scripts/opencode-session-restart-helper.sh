@@ -650,8 +650,9 @@ _adopt_continue_session() {
 }
 
 # _tabby_launcher_pid <pid> — print the parent PID when the TUI runs as a
-# child of opencode-launcher-helper.sh, which only happens in Tabby
-# (--tabby-shell) mode; every other launch path execs OpenCode directly.
+# child of opencode-launcher-helper.sh. Since GH#41081 the launcher also
+# supervises plain terminal launches to restore the terminal after a crash, so
+# callers must also require the session's Tabby recovery marker.
 _tabby_launcher_pid() {
 	local pid="$1"
 	local ppid=""
@@ -719,7 +720,8 @@ _stop_one() {
 	# in the same tab, keeping its profile name and colour (bare TTYs cannot).
 	# A launcher without hold support (or a failed hold write) leaves a shell
 	# in the tab, so resume reopens the session in a new profile tab instead.
-	if [[ "$kind" == tty && "$sid" =~ ^ses_ ]] && launcher=$(_tabby_launcher_pid "$pid"); then
+	if [[ "$kind" == tty && "$sid" =~ ^ses_ && -f "${RESTART_TABBY_RECOVERY_DIR}/${sid}/recovery.json" ]] &&
+		launcher=$(_tabby_launcher_pid "$pid"); then
 		kind=tabby
 		target="$launcher"
 		if ! { _tabby_launcher_holds "$launcher" && _tabby_write_hold "$launcher" "$sid" hold; }; then
