@@ -10,6 +10,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.318] - 2026-12-02
+
+### Changed
+
+- Documentation: document fd-3 pattern for interactive read in while-read loops (#41013)
+- Maintenance: mark t19468 complete (pr:#40994 completed:2026-12-01) (#41000)
+
+### Fixed
+
+- sync private agent sources in incremental/scoped deploys and prune stale prompt refs (#41011)
+- raise adaptive-thinking output budget and auto-continue reasoning-exhausted turns (#41009)
+- address review on blocked-release recovery (GH#41004) (#41006)
+- repair consolidation permission-history fixture (GH#40997) (#41003)
+
 ## [3.39.317] - 2026-12-02
 
 ### Changed
