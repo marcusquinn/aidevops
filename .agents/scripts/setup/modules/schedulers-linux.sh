@@ -30,6 +30,10 @@
 [[ -n "${_SCHEDULERS_LINUX_LIB_LOADED:-}" ]] && return 0
 _SCHEDULERS_LINUX_LIB_LOADED=1
 
+# Also support callers that source this sub-library without the orchestrator.
+# shellcheck source=../../runtime-env.sh
+AIDEVOPS_RUNTIME_ENV_LIBRARY_ONLY=1 source "${BASH_SOURCE[0]%/*}/../../runtime-env.sh"
+
 # SCRIPT_DIR fallback — needed when sourced from test harnesses that don't set it.
 if [[ -z "${SCRIPT_DIR:-}" ]]; then
 	_sched_linux_lib_path="${BASH_SOURCE[0]%/*}"
@@ -114,18 +118,6 @@ _scheduler_service_path() {
 	return 0
 }
 
-# Compose before transport escaping: login profiles can replace the baked PATH.
-# Resolve nvm at execution time, not setup time, and explicitly select default
-# even when the profile already activated another version or the cwd has .nvmrc.
-# No nvm installation means no PATH change; never restore the stale baked PATH.
-_scheduler_login_command() {
-	local exec_command="$1"
-	# Expand these variables in the scheduled login shell, not during setup.
-	# shellcheck disable=SC2016
-	printf '%s %s' 'if [[ -f "${NVM_DIR:-$HOME/.nvm}/nvm.sh" ]]; then export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"; . "$NVM_DIR/nvm.sh" --no-use && nvm use --silent default; fi;' "$exec_command"
-	return 0
-}
-
 # Quote one /bin/sh argument, then protect percent signs from cron's input
 # splitting (cron removes this backslash before passing the line to the shell).
 _cron_escape() {
@@ -181,11 +173,6 @@ _install_scheduler_systemd() {
 	local service_dir="$HOME/.config/systemd/user"
 	local service_file="${service_dir}/${service_name}.service"
 	local timer_file="${service_dir}/${service_name}.timer"
-	local login_command
-	login_command=$(_scheduler_login_command "$exec_command")
-	# ExecStart expands dollars itself, before bash sees the command. Escape
-	# them for systemd as well as quoting the complete shell argument below.
-	login_command="${login_command//\$/\$\$}"
 
 	mkdir -p "$service_dir"
 
@@ -225,7 +212,7 @@ After=network.target
 [Service]
 Type=oneshot
 KillMode=control-group
-ExecStart=/usr/bin/env bash -lc $(_systemd_escape "$login_command")
+ExecStart=/usr/bin/env bash -lc $(aidevops_systemd_login_exec "$exec_command")
 TimeoutStartSec=${timeout_sec}
 ${_service_extra}${_env_lines}StandardOutput=append:${log_file}
 StandardError=append:${log_file}
