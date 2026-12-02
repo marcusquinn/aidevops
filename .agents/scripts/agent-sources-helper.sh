@@ -472,6 +472,22 @@ cleanup_broken_command_symlinks() {
 		done < <(find "${dir}" -maxdepth 3 -type l 2>/dev/null)
 	done
 
+	# GH#41057: primary-agent root links carried into a new bundle dangle once
+	# their private source is removed; sweep only custom/ and draft/ targets.
+	if [[ -d "${AGENTS_DIR}" ]]; then
+		for link in "${AGENTS_DIR}"/*.md; do
+			[[ -L "${link}" && ! -e "${link}" ]] || continue
+			target="$(readlink "${link}" 2>/dev/null || echo '?')"
+			case "${target}" in
+			*/custom/* | */draft/* | custom/* | draft/*) ;;
+			*) continue ;;
+			esac
+			info "  Removed broken primary-agent link: ${link##*/} -> ${target}"
+			rm -f "${link}"
+			((++removed))
+		done
+	fi
+
 	if [[ ${removed} -gt 0 ]]; then
 		success "Removed ${removed} broken OpenCode runtime symlink(s)"
 	fi
