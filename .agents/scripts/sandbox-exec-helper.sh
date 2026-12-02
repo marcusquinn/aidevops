@@ -1683,6 +1683,24 @@ _sandbox_prepare_worker_egress() {
 #   $7 - worker ID
 # Remaining args: env_args elements followed by "--" followed by cmd_args elements.
 # Caller passes: "${env_args[@]}" "--" "${cmd_args[@]}"
+_sandbox_already_sandboxed() {
+	# A trivial profile fails to apply when a Seatbelt profile is already active.
+	if sandbox-exec -p '(version 1)(allow default)' true >/dev/null 2>&1; then
+		return 1
+	fi
+	return 0
+}
+
+# True only when the marker is set AND a loopback connect is denied by policy
+# (EPERM) rather than refused (ECONNREFUSED). Never trusts the marker alone.
+_sandbox_outer_blocks_network() {
+	[[ "${AIDEVOPS_SANDBOX_NET_BLOCKED:-}" == "1" ]] || return 1
+	local probe_out
+	probe_out=$(bash -c 'exec 3<>/dev/tcp/127.0.0.1/9' 2>&1) || true
+	[[ "$probe_out" == *"Operation not permitted"* ]] || return 1
+	return 0
+}
+
 _sandbox_run_dispatch() {
 	local block_network="$1"
 	local timeout_secs="$2"
@@ -1723,6 +1741,11 @@ _sandbox_run_dispatch() {
 	fi
 	d_cmd_args=(${WORKER_LIFECYCLE_PREFIX[@]+"${WORKER_LIFECYCLE_PREFIX[@]}"} "${d_cmd_args[@]}")
 
+	# Marker for nested runs; trusted only after _sandbox_outer_blocks_network probes it.
+	if [[ "$block_network" == true ]] && [[ "${#d_env_args[@]}" -gt 0 ]]; then
+		d_env_args+=("AIDEVOPS_SANDBOX_NET_BLOCKED=1")
+	fi
+
 	local -a d_exec_args=()
 	if [[ -n "$egress_backend_path" ]]; then
 		d_exec_args=("$egress_backend_path" run --policy "$egress_policy_file" --worker-id "$dispatch_worker_id" -- "${d_env_args[@]}" "${d_cmd_args[@]}")
@@ -1730,10 +1753,25 @@ _sandbox_run_dispatch() {
 		d_exec_args=("${d_env_args[@]}" "${d_cmd_args[@]}")
 	fi
 
-	if [[ "$block_network" == true ]] && command -v sandbox-exec &>/dev/null; then
-		# macOS seatbelt: deny network access.
-		# sandbox-exec accepts program + args directly (no shell wrapper needed).
-		local seatbelt_profile="(version 1)(allow default)(deny network*)"
+	if command -v sandbox-exec &>/dev/null; then
+		# macOS seatbelt (GH#41037): every dispatch gets signal containment;
+		# network denial is added only for --block-network. Verified profile
+		# syntax on macOS 26: (deny signal)(allow signal (target same-sandbox)).
+		if _sandbox_already_sandboxed; then
+			# Seatbelt cannot nest (sandbox_apply: Operation not permitted).
+			# Reuse outer containment; network blocking must be proven, never assumed.
+			if [[ "$block_network" == true ]] && ! _sandbox_outer_blocks_network; then
+				log_sandbox "$SANDBOX_ERROR_LEVEL" "Network blocking requested inside a sandbox that does not verifiably deny network"
+				return 126
+			fi
+			_sandbox_exec_with_pgkill "$timeout_secs" "$stdout_file" "$stderr_file" \
+				"${d_exec_args[@]}" || dispatch_exit=$?
+			return "$dispatch_exit"
+		fi
+		local seatbelt_profile="(version 1)(allow default)(deny signal)(allow signal (target same-sandbox))"
+		if [[ "$block_network" == true ]]; then
+			seatbelt_profile="${seatbelt_profile}(deny network*)"
+		fi
 		_sandbox_exec_with_pgkill "$timeout_secs" "$stdout_file" "$stderr_file" \
 			sandbox-exec -p "$seatbelt_profile" \
 			"${d_exec_args[@]}" || dispatch_exit=$?
