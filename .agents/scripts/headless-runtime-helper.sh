@@ -656,8 +656,8 @@ _worker_post_pr_handoff_confirmed() {
 	local session_key="$1"
 	local work_dir="$2"
 	local repo_slug="${DISPATCH_REPO_SLUG:-}"
-	local branch_name
-	local local_head
+	local branch_name=""
+	local local_head=""
 	local issue_number=""
 	_WORKER_POST_PR_HANDOFF_STATE="rejected"
 
