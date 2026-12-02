@@ -593,15 +593,18 @@ EOF
 #######################################
 _rh_capability_burst() {
 	local now_epoch="$1"
-	local repo="${2:-}" issue="${3:-}"
+	local repo="${2:-}" issue="${3:-}" mode="${4:-count}"
 	if [[ ! -r "$RUNNER_HEALTH_BLOCKER_LOG" ]]; then
 		printf '0\t0\n'
 		return 0
 	fi
 	tail -n 500 "$RUNNER_HEALTH_BLOCKER_LOG" 2>/dev/null |
 		jq -nRr --argjson now "$now_epoch" \
-			--arg repo "$repo" --arg issue "$issue" \
+			--arg repo "$repo" --arg issue "$issue" --arg mode "$mode" \
+			--argjson threshold "$RUNNER_HEALTH_CAPABILITY_BURST_MAX" \
 			--argjson window "$RUNNER_HEALTH_CAPABILITY_BURST_WINDOW_SECS" '
+			def issue_count: map("\(.repo_slug)#\(.issue_number | tostring)") | unique | length;
+			def valid_fingerprint: type == "string" and . != "";
 			[inputs | fromjson? | select(type == "object")
 				| {event, reason, ts, repo_slug, issue_number, blocker_fingerprint}
 				| select(.event == "terminal_blocker_captured"
@@ -609,12 +612,37 @@ _rh_capability_burst() {
 					and (.ts | type) == "number" and .ts <= $now and .ts > ($now - $window)
 					and (.repo_slug | type) == "string" and .repo_slug != ""
 					and (.issue_number | tostring | test("^[1-9][0-9]*$")))]
-			| if $repo != "" then
+			| if $mode == "members" then
+				group_by(.blocker_fingerprint)
+				| map(select((.[0].blocker_fingerprint | valid_fingerprint) and issue_count >= $threshold))
+				| flatten | unique_by([.repo_slug, .issue_number])
+				| .[] | [.repo_slug, .issue_number] | @tsv
+			  else
+			  (if $repo != "" then
 				(map(select(.repo_slug == $repo and (.issue_number | tostring) == $issue)) | sort_by(.ts) | last | .blocker_fingerprint) as $fp
-				| map(select(($fp | type) == "string" and $fp != "" and .blocker_fingerprint == $fp))
-			  else . end
-			| [(map("\(.repo_slug)#\(.issue_number | tostring)") | unique | length), (map(.ts) | max // 0)]
-			| @tsv' 2>/dev/null || printf '0\t0\n'
+				| map(select(($fp | valid_fingerprint) and .blocker_fingerprint == $fp))
+			  else . end)
+			| [issue_count, (map(.ts) | max // 0)]
+			| @tsv end' 2>/dev/null || printf '0\t0\n'
+	return 0
+}
+
+# Preserve early holds before the breaker synchronously updates the framework.
+# Only query-qualified members are stamped, with the pre-update deployment;
+# unrelated issue holds cannot acquire membership from a later deployment.
+_rh_preserve_capability_burst() {
+	local now_epoch="$1" identity="" repo="" issue="" file="" tmp=""
+	identity=$(_rh_read_token_file "$RUNNER_HEALTH_DEPLOYED_SHA_FILE")
+	[[ "$identity" =~ ^[A-Za-z0-9._-]+$ ]] || return 0
+	while IFS=$'\t' read -r repo issue; do
+		[[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && "$issue" =~ ^[1-9][0-9]*$ ]] || continue
+		file="${HOME}/.aidevops/logs/dispatch-capability-cooldown/${repo%%/*}--${repo##*/}--${issue}.burst-${identity}"
+		mkdir -p "${file%/*}" || continue
+		tmp=$(mktemp "${file}.XXXXXX") || continue
+		if ! { printf '%s\n' "$identity" >"$tmp" && mv -f "$tmp" "$file"; }; then
+			rm -f "$tmp"
+		fi
+	done < <(_rh_capability_burst "$now_epoch" '' '' members)
 	return 0
 }
 
@@ -767,6 +795,7 @@ _rh_check_capability_burst() {
 	_rh_record_probe "$latest" "$now_epoch" "failed:${failed_check}"
 	reason="capability_burst probe=${failed_check} distinct_issues=${count} window_secs=${RUNNER_HEALTH_CAPABILITY_BURST_WINDOW_SECS}"
 	printf '[pulse-runner-health] %s\n' "$reason" 2>/dev/null >>"$RUNNER_HEALTH_PULSE_LOG" || true
+	_rh_preserve_capability_burst "$now_epoch"
 	_rh_trip_breaker "runner" "$reason"
 	return 0
 }

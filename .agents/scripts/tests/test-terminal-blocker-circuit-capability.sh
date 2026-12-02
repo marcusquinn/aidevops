@@ -315,10 +315,11 @@ _capability_cooldown_framework_cases() {
 	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' || return 1
 	[[ "$(cut -f6 "$cooldown_dir/owner--repo--42")" == 0 ]] || return 1
 	printf '{"event":"terminal_blocker_captured","reason":"runner_capability_unmet","ts":%s,"repo_slug":"owner/repo","issue_number":45,"blocker_fingerprint":"same"}\n' "$epoch" >>"$AIDEVOPS_WORKER_BLOCKER_LOG_FILE"
-	# The early hold is promoted using shared burst evidence, but an unchanged
-	# deployed identity still holds it. A peer login cannot consume its release.
-	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' || return 1
-	[[ "$(cut -f5,6 "$cooldown_dir/owner--repo--42")" == $'framework-b\t1' ]] || return 1
+	# Runner-health preserves membership before updating, without rechecking the
+	# early hold first. A different-fingerprint issue is not stamped.
+	bash -c 'source "$1"; _rh_preserve_capability_burst "$(date +%s)"' _ "${SCRIPT_DIR}/pulse-runner-health-helper.sh" || return 1
+	[[ "$(cut -f5,6 "$cooldown_dir/owner--repo--42")" == $'framework-b\t0' ]] || return 1
+	[[ -f "$cooldown_dir/owner--repo--42.burst-framework-b" && ! -f "$cooldown_dir/owner--repo--44.burst-framework-b" ]] || return 1
 	printf 'framework-c\n' >"$RUNNER_HEALTH_DEPLOYED_SHA_FILE"
 	login=runner-two
 	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' && return 1

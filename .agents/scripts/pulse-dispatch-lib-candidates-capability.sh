@@ -77,7 +77,7 @@ _dispatch_capability_cooldown_active() {
 	local issue="$1" repo="$2" fingerprint="$3"
 	local file="" stamp="" cached="" signal="" now=""
 	local owner='' self="${4:-}"
-	local deployed='' burst=0 current='' observed_burst=0 record='' release_file=''
+	local deployed='' burst=0 current='' observed_burst=0 record='' release_file='' burst_deployed='' tmp=''
 	[[ "$_DISPATCH_CAPABILITY_COOLDOWN_TTL_SECONDS" -gt 0 ]] || return 1
 	file=$(_dispatch_capability_cooldown_path "$issue" "$repo") || return 1
 	[[ -f "$file" && ! -L "$file" ]] || return 1
@@ -100,18 +100,30 @@ _dispatch_capability_cooldown_active() {
 		[[ "$self" == "$owner" ]] || return 1
 	fi
 	if [[ "$signal" == worker_observation && -n "$owner" && -n "$deployed" && "$deployed" != unknown ]]; then
+		if [[ "$deployed" =~ ^[A-Za-z0-9._-]+$ && -f "${file}.burst-${deployed}" && ! -L "${file}.burst-${deployed}" ]]; then
+			IFS= read -r burst_deployed <"${file}.burst-${deployed}" || true
+			[[ "$burst_deployed" != "$deployed" ]] || burst=1
+		fi
 		IFS=$'\t' read -r current observed_burst < <(bash "${BASH_SOURCE[0]%/*}/pulse-runner-health-helper.sh" capability-evidence "$repo" "$issue") || return 0
 		# Early observations can precede the threshold. Promote their membership
 		# while the same deployment is still installed, never across deployments.
 		if [[ "$burst" != 1 && "$observed_burst" == 1 && "$current" == "$deployed" ]]; then
 			burst=1
-			printf '%s\t%s\t%s\t%s\t%s\t1\n' "$stamp" "$cached" "$signal" "$owner" "$deployed" >"$file" || return 0
+			tmp=$(mktemp "${file}.XXXXXX") || return 0
+			if ! { printf '%s\t%s\t%s\t%s\t%s\t1\n' "$stamp" "$cached" "$signal" "$owner" "$deployed" >"$tmp" && mv -f "$tmp" "$file"; }; then
+				rm -f "$tmp"
+				return 0
+			fi
 		fi
 		if [[ "$burst" == 1 && -n "$current" && "$current" != unknown && "$current" != "$deployed" ]]; then
 			# Persist the login-bound observation cutoff before removing the hold.
 			# Failure to persist must leave the hold intact, not recreate it later.
 			release_file="${file}.framework-release.$(_dispatch_capability_fingerprint "$owner" '' '')"
-			printf '%s\t%s\n' "$owner" "$now" >"$release_file" || return 0
+			tmp=$(mktemp "${release_file}.XXXXXX") || return 0
+			if ! { printf '%s\t%s\n' "$owner" "$now" >"$tmp" && mv -f "$tmp" "$release_file"; }; then
+				rm -f "$tmp"
+				return 0
+			fi
 			rm -f "$file" || return 0
 			echo "[pulse-wrapper] Dispatch_max: #${issue} (${repo}) capability hold released: framework changed after burst" >>"$LOGFILE"
 			_dispatch_stats_increment "dispatch_candidate_capability_framework_released"
