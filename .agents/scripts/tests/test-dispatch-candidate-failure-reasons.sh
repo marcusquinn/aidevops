@@ -408,6 +408,27 @@ changed=$(jq -c '.updatedAt = "2026-10-13T00:00:01Z"' <<<"$capability_candidate"
 [[ "$(_dispatch_filter_capability_cooled_candidates example/repo '' "[$changed]")" != '[]' ]]
 printf 'PASS existing runner-capability cooldown remains independent\n'
 
+# GH#41068: pre-ranking releases burst holds once and counts the release.
+(
+	gh() { printf 'self-runner\n'; return 0; }
+	export RUNNER_HEALTH_DEPLOYED_SHA_FILE="$TEST_ROOT/framework-sha"
+	export AIDEVOPS_WORKER_BLOCKER_LOG_FILE="$TEST_ROOT/framework-blockers.jsonl"
+	export AIDEVOPS_RUNNER_CAPABILITY_BURST_MAX=2
+	printf 'deploy-a\n' >"$RUNNER_HEALTH_DEPLOYED_SHA_FILE"
+	epoch=$(date +%s)
+	for n in 33743 33744; do
+		printf '{"event":"terminal_blocker_captured","reason":"runner_capability_unmet","ts":%s,"repo_slug":"example/repo","issue_number":%s,"blocker_fingerprint":"shared"}\n' "$epoch" "$n" >>"$AIDEVOPS_WORKER_BLOCKER_LOG_FILE"
+	done
+	_dispatch_capability_cooldown_record "$capability_candidate" 'DISPATCH_BLOCK_REASON reason=runner_capability_unmet signal=worker_observation cooldown=eligible' "$epoch" self-runner
+	[[ "$(_dispatch_filter_capability_cooled_candidates example/repo '' "[$capability_candidate]")" == '[]' ]] || exit 1
+	printf 'deploy-b\n' >"$RUNNER_HEALTH_DEPLOYED_SHA_FILE"
+	_dispatch_stats_increment() { printf '%s\n' "$1" >>"$TEST_ROOT/framework-stats"; return 0; }
+	[[ "$(_dispatch_filter_capability_cooled_candidates example/repo '' "[$capability_candidate]")" != '[]' ]] || exit 1
+	[[ "$(_dispatch_filter_capability_cooled_candidates example/repo '' "[$capability_candidate]")" != '[]' ]] || exit 1
+	[[ "$(grep -c '^dispatch_candidate_capability_framework_released$' "$TEST_ROOT/framework-stats")" == 1 ]] || exit 1
+) || exit 1
+printf 'PASS burst deployment release reaches pre-ranking once with pulse statistics\n'
+
 # Production snapshots omit isDraft: fall back to the exact-PR REST fingerprint.
 (
 	STUB_DIR="$TEST_ROOT/prefetch-stub"

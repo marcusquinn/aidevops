@@ -1292,6 +1292,12 @@ _pmp_stage_parse_and_validate() {
 	# GH#24634: refresh REST-first UNKNOWN state before conflict handling.
 	[[ "$pr_mergeable" != UNKNOWN && -n "$pr_mergeable" ]] || _pmp_refresh_unknown_mergeable_state_into pr_mergeable "$pr_number" "$repo_slug" "$pr_mergeable"
 	_pmp_review_decision_is_unknown "$pr_review" && _pmp_refresh_unknown_review_decision_into pr_review "$pr_number" "$repo_slug" "$pr_review"
+	# GH#41083: retire a worker PR whose diff became empty after its content
+	# merged elsewhere, before stale checks or conflict routing can strand it.
+	if [[ "$pr_mergeable" != CONFLICTING ]] && declare -F _worker_briefed_retire_empty_base_merged_pr >/dev/null 2>&1 \
+		&& _worker_briefed_retire_empty_base_merged_pr "$pr_number" "$repo_slug" "$pr_labels" "$pr_head_ref_oid"; then
+		return 1
+	fi
 	return 10
 }
 

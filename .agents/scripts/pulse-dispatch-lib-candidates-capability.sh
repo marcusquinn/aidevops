@@ -77,10 +77,12 @@ _dispatch_capability_cooldown_active() {
 	local issue="$1" repo="$2" fingerprint="$3"
 	local file="" stamp="" cached="" signal="" now=""
 	local owner='' self="${4:-}"
+	local deployed='' burst=0 current='' observed_burst=0 record='' release_file='' burst_deployed='' tmp=''
 	[[ "$_DISPATCH_CAPABILITY_COOLDOWN_TTL_SECONDS" -gt 0 ]] || return 1
 	file=$(_dispatch_capability_cooldown_path "$issue" "$repo") || return 1
 	[[ -f "$file" && ! -L "$file" ]] || return 1
-	IFS=$'\t' read -r stamp cached signal owner <"$file" || return 1
+	IFS= read -r record <"$file" || return 1
+	IFS=$'\034' read -r stamp cached signal owner deployed burst <<<"${record//$'\t'/$'\034'}"
 	now=$(date +%s)
 	# GH#37752: a record imported from this runner's own release observation
 	# is bound to the brief revision, not a clock; the TTL only bounds
@@ -97,6 +99,37 @@ _dispatch_capability_cooldown_active() {
 		[[ -n "$self" ]] || self=$(gh api user --jq '.login' 2>/dev/null) || return 1
 		[[ "$self" == "$owner" ]] || return 1
 	fi
+	if [[ "$signal" == worker_observation && -n "$owner" && -n "$deployed" && "$deployed" != unknown ]]; then
+		if [[ "$deployed" =~ ^[A-Za-z0-9._-]+$ && -f "${file}.burst-${deployed}" && ! -L "${file}.burst-${deployed}" ]]; then
+			IFS= read -r burst_deployed <"${file}.burst-${deployed}" || true
+			[[ "$burst_deployed" != "$deployed" ]] || burst=1
+		fi
+		IFS=$'\t' read -r current observed_burst < <(bash "${BASH_SOURCE[0]%/*}/pulse-runner-health-helper.sh" capability-evidence "$repo" "$issue") || return 0
+		# Early observations can precede the threshold. Promote their membership
+		# while the same deployment is still installed, never across deployments.
+		if [[ "$burst" != 1 && "$observed_burst" == 1 && "$current" == "$deployed" ]]; then
+			burst=1
+			tmp=$(mktemp "${file}.XXXXXX") || return 0
+			if ! { printf '%s\t%s\t%s\t%s\t%s\t1\n' "$stamp" "$cached" "$signal" "$owner" "$deployed" >"$tmp" && mv -f "$tmp" "$file"; }; then
+				rm -f "$tmp"
+				return 0
+			fi
+		fi
+		if [[ "$burst" == 1 && -n "$current" && "$current" != unknown && "$current" != "$deployed" ]]; then
+			# Persist the login-bound observation cutoff before removing the hold.
+			# Failure to persist must leave the hold intact, not recreate it later.
+			release_file="${file}.framework-release.$(_dispatch_capability_fingerprint "$owner" '' '')"
+			tmp=$(mktemp "${release_file}.XXXXXX") || return 0
+			if ! { printf '%s\t%s\n' "$owner" "$now" >"$tmp" && mv -f "$tmp" "$release_file"; }; then
+				rm -f "$tmp"
+				return 0
+			fi
+			rm -f "$file" || return 0
+			echo "[pulse-wrapper] Dispatch_max: #${issue} (${repo}) capability hold released: framework changed after burst" >>"$LOGFILE"
+			_dispatch_stats_increment "dispatch_candidate_capability_framework_released"
+			return 1
+		fi
+	fi
 	return 0
 }
 
@@ -109,6 +142,7 @@ _dispatch_capability_cooldown_record() {
 	local owner="${4:-}"
 	local fields="" issue="" repo="" repo_path="" signal="" file="" tmp=""
 	local updated='' classes='' fingerprint='' config_fp=''
+	local deployed=unknown burst=0
 	[[ "$_DISPATCH_CAPABILITY_COOLDOWN_TTL_SECONDS" -gt 0 && -n "$candidate" ]] || return 0
 	[[ "$recent_lines" =~ DISPATCH_BLOCK_REASON\ reason=runner_capability_unmet\ signal=([a-z_]+)\ cooldown=eligible ]] || return 0
 	signal="${BASH_REMATCH[1]}"
@@ -120,10 +154,13 @@ _dispatch_capability_cooldown_record() {
 	file=$(_dispatch_capability_cooldown_path "$issue" "$repo") || return 0
 	config_fp=$(_dispatch_capability_config_fingerprint "$repo_path") || return 0
 	fingerprint=$(_dispatch_capability_fingerprint "$updated" "$classes" "$config_fp") || return 0
+	if [[ "$signal" == worker_observation ]]; then
+		IFS=$'\t' read -r deployed burst < <(bash "${BASH_SOURCE[0]%/*}/pulse-runner-health-helper.sh" capability-evidence "$repo" "$issue") || true
+	fi
 	mkdir -p "${file%/*}" 2>/dev/null || return 0
 	tmp=$(mktemp "${file}.XXXXXX") || return 0
 	chmod 600 "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
-	if printf '%s\t%s\t%s\t%s\n' "$stamp" "$fingerprint" "$signal" "$owner" >"$tmp" && mv -f "$tmp" "$file"; then
+	if printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$stamp" "$fingerprint" "$signal" "$owner" "$deployed" "$burst" >"$tmp" && mv -f "$tmp" "$file"; then
 		# GH#37752: a fresh local verdict anchors the capability it was made under.
 		# Preserve any capability-change cutoff until a newer observation replaces
 		# it. If the inputs changed since the anchor (the observation import was
@@ -154,7 +191,16 @@ _dispatch_capability_cooldown_record() {
 _dispatch_capability_anchor_unchanged() {
 	local issue="$1" repo="$2" repo_path="$3" stamp="$4"
 	local file="" anchor="" current="" saved="" changed_at=""
+	local owner="${5:-}" released_owner='' released_at=0 release_file=''
 	file=$(_dispatch_capability_cooldown_path "$issue" "$repo") || return 0
+	# Separate login cutoffs survive another login's subsequent release.
+	release_file="${file}.framework-release.$(_dispatch_capability_fingerprint "$owner" '' '')"
+	if [[ -f "$release_file" && ! -L "$release_file" ]]; then
+		IFS=$'\t' read -r released_owner released_at <"$release_file" || true
+		if [[ -n "$owner" && "$owner" == "$released_owner" && "$released_at" =~ ^[0-9]+$ ]] && ((stamp <= released_at)); then
+			return 1
+		fi
+	fi
 	anchor="${file}.capability"
 	current=$(_dispatch_capability_config_fingerprint "$repo_path") || return 0
 	mkdir -p "${file%/*}" 2>/dev/null || return 0
@@ -202,7 +248,7 @@ _dispatch_capability_cooldown_from_observation() {
 	# GH#37752: the observation holds until the brief revision changes or a
 	# trusted retry follows (both checked by the epoch helper), or this
 	# runner's capability inputs change. The anchor remembers those inputs.
-	_dispatch_capability_anchor_unchanged "$issue" "$repo" "$(jq -r '.repo_path // ""' <<<"$candidate" 2>/dev/null)" "$stamp" || return 0
+	_dispatch_capability_anchor_unchanged "$issue" "$repo" "$(jq -r '.repo_path // ""' <<<"$candidate" 2>/dev/null)" "$stamp" "$self" || return 0
 	_dispatch_capability_cooldown_record "$candidate" \
 		'DISPATCH_BLOCK_REASON reason=runner_capability_unmet signal=worker_observation cooldown=eligible' "$stamp" "$self"
 	return 0

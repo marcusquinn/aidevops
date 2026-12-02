@@ -290,6 +290,73 @@ _capability_cooldown_peer_claim_cases() {
 	return 0
 }
 
+# GH#41068: exercise the real runner-health query and live import gate together.
+_capability_cooldown_framework_cases() {
+	local cooldown_dir="$HOME/.aidevops/logs/dispatch-capability-cooldown"
+	local saved_comments="$fixture_comments" epoch="" n=0 before=0 after=0
+	export RUNNER_HEALTH_DEPLOYED_SHA_FILE="$TEST_ROOT/deployed-sha"
+	export AIDEVOPS_WORKER_BLOCKER_LOG_FILE="$TEST_ROOT/burst-blockers.jsonl"
+	export AIDEVOPS_RUNNER_CAPABILITY_BURST_MAX=3
+	epoch=$(date +%s)
+	printf 'framework-a\n' >"$RUNNER_HEALTH_DEPLOYED_SHA_FILE"
+	: >"$AIDEVOPS_WORKER_BLOCKER_LOG_FILE"
+	rm -rf "$cooldown_dir"
+	# No burst: even a changed deployment must keep the observation held.
+	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' || return 1
+	printf 'framework-b\n' >"$RUNNER_HEALTH_DEPLOYED_SHA_FILE"
+	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' || return 1
+	[[ "$(cut -f5,6 "$cooldown_dir/owner--repo--42")" == $'framework-a\t0' ]] || return 1
+	rm -rf "$cooldown_dir"
+	# Repeated issues and a different fingerprint must not meet the threshold.
+	for n in 42 42 43; do
+		printf '{"event":"terminal_blocker_captured","reason":"runner_capability_unmet","ts":%s,"repo_slug":"owner/repo","issue_number":%s,"blocker_fingerprint":"same"}\n' "$epoch" "$n" >>"$AIDEVOPS_WORKER_BLOCKER_LOG_FILE"
+	done
+	printf '{"event":"terminal_blocker_captured","reason":"runner_capability_unmet","ts":%s,"repo_slug":"owner/repo","issue_number":44,"blocker_fingerprint":"other"}\n' "$epoch" >>"$AIDEVOPS_WORKER_BLOCKER_LOG_FILE"
+	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' || return 1
+	[[ "$(cut -f6 "$cooldown_dir/owner--repo--42")" == 0 ]] || return 1
+	printf '{"event":"terminal_blocker_captured","reason":"runner_capability_unmet","ts":%s,"repo_slug":"owner/repo","issue_number":45,"blocker_fingerprint":"same"}\n' "$epoch" >>"$AIDEVOPS_WORKER_BLOCKER_LOG_FILE"
+	# Runner-health preserves membership before updating, without rechecking the
+	# early hold first. A different-fingerprint issue is not stamped.
+	bash -c 'source "$1"; _rh_preserve_capability_burst "$(date +%s)"' _ "${SCRIPT_DIR}/pulse-runner-health-helper.sh" || return 1
+	[[ "$(cut -f5,6 "$cooldown_dir/owner--repo--42")" == $'framework-b\t0' ]] || return 1
+	[[ -f "$cooldown_dir/owner--repo--42.burst-framework-b" && ! -f "$cooldown_dir/owner--repo--44.burst-framework-b" ]] || return 1
+	printf 'framework-c\n' >"$RUNNER_HEALTH_DEPLOYED_SHA_FILE"
+	login=runner-two
+	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' && return 1
+	[[ -f "$cooldown_dir/owner--repo--42" ]] || return 1
+	login=runner-one
+	before=$(rg -c 'capability hold released: framework changed after burst' "$LOGFILE" || true)
+	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' && return 1
+	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' && return 1
+	[[ ! -f "$cooldown_dir/owner--repo--42" ]] || return 1
+	after=$(rg -c 'capability hold released: framework changed after burst' "$LOGFILE" || true)
+	[[ "$after" -eq $((${before:-0} + 1)) ]] || return 1
+	# Sequential releases in a shared HOME must retain both login cutoffs.
+	login=runner-two
+	fixture_comments=$(jq -c 'map(.user.login="runner-two" | .author="runner-two")' <<<"$saved_comments")
+	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' || return 1
+	printf 'framework-next\n' >"$RUNNER_HEALTH_DEPLOYED_SHA_FILE"
+	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' && return 1
+	login=runner-one
+	fixture_comments="$saved_comments"
+	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' && return 1
+	# Disabling burst detection and missing deployment identity stay conservative.
+	rm -rf "$cooldown_dir"
+	AIDEVOPS_RUNNER_CAPABILITY_BURST_MAX=0
+	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' || return 1
+	[[ "$(cut -f6 "$cooldown_dir/owner--repo--42")" == 0 ]] || return 1
+	rm -rf "$cooldown_dir"
+	rm -f "$RUNNER_HEALTH_DEPLOYED_SHA_FILE"
+	AIDEVOPS_RUNNER_CAPABILITY_BURST_MAX=3
+	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' || return 1
+	printf 'framework-d\n' >"$RUNNER_HEALTH_DEPLOYED_SHA_FILE"
+	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' || return 1
+	rm -rf "$cooldown_dir"
+	fixture_comments="$saved_comments"
+	unset RUNNER_HEALTH_DEPLOYED_SHA_FILE AIDEVOPS_WORKER_BLOCKER_LOG_FILE AIDEVOPS_RUNNER_CAPABILITY_BURST_MAX
+	return 0
+}
+
 # GH#37752 capability-anchor cases. Runs inside test_worker_capability_cooldown's
 # subshell with a fresh HOME and uses its candidate, fixture_comments (recent
 # observation on entry; left recent on return) and gh stub through dynamic scope.
@@ -413,6 +480,7 @@ test_worker_capability_cooldown() {
 			"$changed" "$fixture_issue" owner/repo 42 >/dev/null || exit 1
 		HOME="$TEST_ROOT/other-runner"
 		[[ "$(_dispatch_filter_capability_cooled_candidates owner/repo '' "[$candidate]")" == "[$candidate]" ]] || exit 1
+		_capability_cooldown_framework_cases || exit 1
 		_capability_cooldown_anchor_cases || exit 1
 		fixture_comments=$(jq -c 'map(.created_at="2999-01-01T00:00:00Z")' <<<"$fixture_comments")
 		_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' && exit 1
