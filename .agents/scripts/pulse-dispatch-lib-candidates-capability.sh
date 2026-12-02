@@ -77,7 +77,7 @@ _dispatch_capability_cooldown_active() {
 	local issue="$1" repo="$2" fingerprint="$3"
 	local file="" stamp="" cached="" signal="" now=""
 	local owner='' self="${4:-}"
-	local deployed='' burst=0 current='' observed_burst=0 record=''
+	local deployed='' burst=0 current='' observed_burst=0 record='' release_file=''
 	[[ "$_DISPATCH_CAPABILITY_COOLDOWN_TTL_SECONDS" -gt 0 ]] || return 1
 	file=$(_dispatch_capability_cooldown_path "$issue" "$repo") || return 1
 	[[ -f "$file" && ! -L "$file" ]] || return 1
@@ -110,7 +110,8 @@ _dispatch_capability_cooldown_active() {
 		if [[ "$burst" == 1 && -n "$current" && "$current" != unknown && "$current" != "$deployed" ]]; then
 			# Persist the login-bound observation cutoff before removing the hold.
 			# Failure to persist must leave the hold intact, not recreate it later.
-			printf '%s\t%s\n' "$owner" "$now" >"${file}.framework-release" || return 0
+			release_file="${file}.framework-release.$(_dispatch_capability_fingerprint "$owner" '' '')"
+			printf '%s\t%s\n' "$owner" "$now" >"$release_file" || return 0
 			rm -f "$file" || return 0
 			echo "[pulse-wrapper] Dispatch_max: #${issue} (${repo}) capability hold released: framework changed after burst" >>"$LOGFILE"
 			_dispatch_stats_increment "dispatch_candidate_capability_framework_released"
@@ -178,10 +179,12 @@ _dispatch_capability_cooldown_record() {
 _dispatch_capability_anchor_unchanged() {
 	local issue="$1" repo="$2" repo_path="$3" stamp="$4"
 	local file="" anchor="" current="" saved="" changed_at=""
-	local owner="${5:-}" released_owner='' released_at=0
+	local owner="${5:-}" released_owner='' released_at=0 release_file=''
 	file=$(_dispatch_capability_cooldown_path "$issue" "$repo") || return 0
-	if [[ -f "${file}.framework-release" && ! -L "${file}.framework-release" ]]; then
-		IFS=$'\t' read -r released_owner released_at <"${file}.framework-release" || true
+	# Separate login cutoffs survive another login's subsequent release.
+	release_file="${file}.framework-release.$(_dispatch_capability_fingerprint "$owner" '' '')"
+	if [[ -f "$release_file" && ! -L "$release_file" ]]; then
+		IFS=$'\t' read -r released_owner released_at <"$release_file" || true
 		if [[ -n "$owner" && "$owner" == "$released_owner" && "$released_at" =~ ^[0-9]+$ ]] && ((stamp <= released_at)); then
 			return 1
 		fi

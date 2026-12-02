@@ -330,6 +330,15 @@ _capability_cooldown_framework_cases() {
 	[[ ! -f "$cooldown_dir/owner--repo--42" ]] || return 1
 	after=$(rg -c 'capability hold released: framework changed after burst' "$LOGFILE" || true)
 	[[ "$after" -eq $((${before:-0} + 1)) ]] || return 1
+	# Sequential releases in a shared HOME must retain both login cutoffs.
+	login=runner-two
+	fixture_comments=$(jq -c 'map(.user.login="runner-two" | .author="runner-two")' <<<"$saved_comments")
+	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' || return 1
+	printf 'framework-next\n' >"$RUNNER_HEALTH_DEPLOYED_SHA_FILE"
+	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' && return 1
+	login=runner-one
+	fixture_comments="$saved_comments"
+	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' && return 1
 	# Disabling burst detection and missing deployment identity stay conservative.
 	rm -rf "$cooldown_dir"
 	AIDEVOPS_RUNNER_CAPABILITY_BURST_MAX=0
