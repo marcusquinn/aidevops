@@ -53,13 +53,24 @@ set +e
 # publication:pending must survive enrich until default-branch reconciliation
 # validates its canonical TODO/brief mapping and removes the hold last.
 for lbl in "no-auto-dispatch" "publication:pending" "no-takeover" "consolidation-in-progress" \
-	"coderabbit-nits-ok" "ratchet-bump" "new-file-smell-ok"; do
+	"coderabbit-nits-ok" "ratchet-bump" "new-file-smell-ok" \
+	"needs-ai-recovery" "needs-dependency" "needs-maintainer-input" "needs-source-access"; do
 	if _is_protected_label "$lbl"; then
 		print_result "_is_protected_label protects '$lbl'" 0
 	else
 		print_result "_is_protected_label protects '$lbl'" 1 "(expected return 0 — label should be protected)"
 	fi
 done
+
+# GH#41103: companions stay protected when the shared array is not loaded.
+if (
+	unset BLOCKED_OWNED_COMPANION_LABELS
+	_is_protected_label "needs-maintainer-input"
+); then
+	print_result "_is_protected_label protects companions without shared array" 0
+else
+	print_result "_is_protected_label protects companions without shared array" 1 "(fallback list missing)"
+fi
 
 # Prefix-protected namespaces must still work
 for lbl in "status:in-review" "status:claimed" "status:in-progress" \
