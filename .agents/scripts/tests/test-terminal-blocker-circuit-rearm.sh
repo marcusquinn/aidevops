@@ -614,7 +614,7 @@ test_contributor_observation_permission_holds_release() {
 		# shellcheck source=../terminal-blocker-recovery-helper.sh
 		source "${SCRIPT_DIR}/terminal-blocker-recovery-helper.sh"
 		local issue='{"title":"Fix helper","body":"original","labels":[{"name":"status:blocked"}]}'
-		local revision="" fingerprint="" fixture_raw="" comments="" out="" rc=0
+		local revision="" fingerprint="" fixture_raw="" comments="" out="" perm=write
 		_terminal_blocker_dependency_signature() { printf '%s\n' '{"nodes":[],"truncated":false}'; return 0; }
 		fingerprint=$(_terminal_blocker_hash v2:external_trigger_pending)
 		revision=$(terminal_blocker_task_revision "$issue" owner/repo 42 '' external_trigger_pending) || exit 1
@@ -626,7 +626,6 @@ test_contributor_observation_permission_holds_release() {
 			printf '%s\n' "$perm"
 			return 0
 		}
-		local perm=write
 		comments=$(TERMINAL_BLOCKER_HOLD_TRUSTED=true terminal_blocker_fetch_trusted_comments 42 owner/repo runner-a) || exit 1
 		out=$(TERMINAL_BLOCKER_HOLD_TRUSTED=true TERMINAL_BLOCKER_SELF_LOGIN=runner-a terminal_blocker_observation_hold_active "$comments" "$issue" owner/repo 42 '') || exit 1
 		[[ "$out" == *'reason=external_trigger_pending'* ]] || exit 1
