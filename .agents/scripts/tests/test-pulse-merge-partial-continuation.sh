@@ -461,11 +461,12 @@ test_unlabeled_worker_provenance() {
 	TEST_PR_LABELS="tier:standard"
 	TEST_PR_JSON=$(printf '%s' "$TEST_PR_JSON" | jq '. + {body: "<!-- aidevops:origin:worker -->", head: {ref: "feature/auto-20261108-155943-gh501"}}')
 	TEST_PERMISSION="read"
-	_pm_restore_partial_continuation 900 "$SLUG" "" "" 501
+	# Merge-time guard stays silent; periodic attention is tested separately.
+	_pm_restore_partial_continuation 900 "$SLUG" "" ""
 	assert_no_write "untrusted worker marker cannot release issue"
 	TEST_PERMISSION="write"
 	TEST_PR_JSON=$(printf '%s' "$TEST_PR_JSON" | jq '.head.ref = "feature/other"')
-	_pm_restore_partial_continuation 900 "$SLUG" "" "" 501
+	_pm_restore_partial_continuation 900 "$SLUG" "" ""
 	assert_no_write "worker marker without worker branch cannot release issue"
 	return 0
 }
@@ -490,20 +491,20 @@ test_claim_matched_worker_provenance() {
 	_pm_restore_partial_continuation 900 "$SLUG" "" "" 501
 	assert_status_call "501 ${SLUG} available --remove-assignee runner1 --add-label auto-dispatch" "claim-matched marker-less worker returns to queue"
 	claim_case runner2 "${good//runner1/runner2}"
-	_pm_restore_partial_continuation 900 "$SLUG" "" "" 501
+	_pm_restore_partial_continuation 900 "$SLUG" "" ""
 	assert_no_write "claim from a different login is refused"
 	claim_case runner1 "${good//session=issue-501/session=issue-777}"
-	_pm_restore_partial_continuation 900 "$SLUG" "" "" 501
+	_pm_restore_partial_continuation 900 "$SLUG" "" ""
 	assert_no_write "claim for a different session is refused"
 	claim_case runner1 "$good" "feature/auto-20261108-155943-gh777"
-	_pm_restore_partial_continuation 900 "$SLUG" "" "" 501
+	_pm_restore_partial_continuation 900 "$SLUG" "" ""
 	assert_no_write "claim on a different issue than the branch is refused"
 	claim_case runner1 "${good//15:59:30Z/15:48:30Z}"
-	_pm_restore_partial_continuation 900 "$SLUG" "" "" 501
+	_pm_restore_partial_continuation 900 "$SLUG" "" ""
 	assert_no_write "claim more than 10 minutes from the branch is refused"
 	claim_case runner1 "$good"
 	TEST_PERMISSION="read"
-	_pm_restore_partial_continuation 900 "$SLUG" "" "" 501
+	_pm_restore_partial_continuation 900 "$SLUG" "" ""
 	assert_no_write "claim-matched author without write access is refused"
 	return 0
 }
@@ -593,6 +594,48 @@ merged_lease_case() {
 }
 
 # GH#40762: a worker's own merged partial PR releases its never-terminated lease.
+test_periodic_unlabeled_partial() {
+	local scenario="" marker="kind=partial-continuation-attention pr=900 "
+	for scenario in expired live open unproven repeated untrusted hold; do
+		merged_lease_case "feature/auto-20261108-155943-gh501" "2026-11-08T16:10:00Z" runner1
+		TEST_PR_LABELS="tier:standard"
+		TEST_PR_JSON=$(printf '%s' "$TEST_PR_JSON" | jq '.body = "For #501"')
+		TEST_COMMENTS_JSON=$(printf '%s' "$TEST_COMMENTS_JSON" | jq '.[0][1].body = "DISPATCH_LEASE phase=ready expires_at=1"')
+		case "$scenario" in
+		live)
+			TEST_COMMENTS_JSON=$(printf '%s' "$TEST_COMMENTS_JSON" | jq '.[0][1].body = "DISPATCH_LEASE phase=ready expires_at=2000003600"')
+			# The merge is still within its own grace; GH#40762 cannot release it.
+			TEST_PR_JSON=$(printf '%s' "$TEST_PR_JSON" | jq '.merged_at = "2099-01-01T00:00:00Z"')
+			;;
+		open) TEST_OPEN_PRS='[{"number":901,"body":"For #501"}]' ;;
+		unproven | repeated | untrusted | hold)
+			TEST_PR_JSON=$(printf '%s' "$TEST_PR_JSON" | jq '.head.ref = "feature/auto-20261108-140000-gh501"')
+			case "$scenario" in
+			repeated | untrusted)
+				local association="MEMBER"
+				[[ "$scenario" != untrusted ]] || association="NONE"
+				TEST_COMMENTS_JSON=$(printf '%s' "$TEST_COMMENTS_JSON" | jq --argjson c "$(comment 3 "$association" runner1 "<!-- aidevops:ops ${marker}-->")" '.[0] += [$c]')
+				;;
+			hold) TEST_ISSUE_JSON=$(issue_json "status:in-review,hold-for-review" runner1) ;;
+			esac
+			;;
+		esac
+		_pmpc_revisit_in_review_issue "$SLUG" 501
+		case "$scenario" in
+		expired)
+			assert_status_call "501 ${SLUG} available --remove-assignee runner1 --add-label auto-dispatch" \
+				"periodic unlabeled claim + expired lease restores continuation"
+			;;
+		unproven | untrusted)
+			assert_comment_contains "$marker" "periodic unproven provenance records attention ($scenario)"
+			[[ ! -s "$STATUS_LOG" ]] && pass "attention preserves lifecycle labels and assignee ($scenario)" || fail "attention preserves lifecycle labels and assignee ($scenario)"
+			;;
+		*) assert_no_write "periodic unlabeled $scenario: preserves review without duplicate attention" ;;
+		esac
+	done
+	return 0
+}
+
 test_merged_worker_pr_releases_live_lease() {
 	local ref="feature/auto-20261108-155943-gh501" merged="2026-11-08T16:10:00Z" young="" later=""
 	local young_epoch=$((TEST_NOW - 100))
@@ -1921,6 +1964,7 @@ main() {
 	test_eligible_leaf_returns_to_queue
 	test_parent_tracker_skips_auto_dispatch
 	test_terminal_lease_proves_finished_run
+	test_periodic_unlabeled_partial
 	test_merged_worker_pr_releases_live_lease
 	test_labels_fetched_when_not_supplied
 	test_live_dispatch_keeps_review
