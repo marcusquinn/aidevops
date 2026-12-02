@@ -668,6 +668,11 @@ for mode, expected, success in [('valid', 'plugin.zip', True), ('valid', '', Tru
     result = subprocess.run(['bash', '-c', step['run']], env=dict(env, COMPLETION_RELEASE_MODE=mode,
                             EXPECTED_ASSETS=expected), capture_output=True, text=True)
     assert (result.returncode == 0) == success, (mode, expected, result.stderr)
+for mode, source_only, success in [('no-assets', 'true', True), ('no-assets', 'false', False),
+                                   ('draft-release', 'true', False), ('wrong-tag-commit', 'true', False)]:
+    result = subprocess.run(['bash', '-c', step['run']], env=dict(env, COMPLETION_RELEASE_MODE=mode,
+                            EXPECTED_ASSETS='', SOURCE_ONLY=source_only), capture_output=True, text=True)
+    assert (result.returncode == 0) == success, (mode, source_only, result.stderr)
 print('PASS actual workflow shell verifies exact tag and uploaded assets, rejects invalid publication')
 
 home = root / 'workflow-home'

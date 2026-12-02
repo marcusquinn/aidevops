@@ -53,7 +53,7 @@ jobs:
           fi
           test "$sha" = "$GITHUB_SHA"
           release=$(gh api "repos/$GH_REPO/releases/$RELEASE_ID")
-          jq -e --arg tag "$TAG" --arg expected "$EXPECTED_ASSETS" --arg source_only "$SOURCE_ONLY" '
+          jq -e --arg tag "$TAG" --arg expected "$EXPECTED_ASSETS" --arg source_only "${SOURCE_ONLY:-false}" '
             (.assets | map(.name)) as $names
             | ($expected | split("\n") | map(select(length > 0))) as $wanted
             | ($source_only == "true") as $src
