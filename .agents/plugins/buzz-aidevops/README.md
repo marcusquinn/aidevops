@@ -103,6 +103,12 @@ How a turn runs:
   runs with everything the agent has not seen yet.
 - The agent replies with Buzz's `send` tool. If it only writes text, the plugin
   posts that text as its reply.
+- To end a turn without a reply, the agent makes no `send` call and ends its
+  written text with an empty `<buzz-reply></buzz-reply>` block. The plugin posts
+  the last `<buzz-reply>` block instead of all the text, so an empty one posts
+  nothing. Use this for scheduled or Attention work whose expected result is no
+  output, for example by stating it in the timer prompt. A non-empty block is
+  still posted, and declined-permission reports are still sent.
 - Session-bus messages (`aidevops_sessions`) reach the agent on its next Buzz
   turn and never wake it. Its sends carry a `chat:` origin and never wake local
   sessions.
