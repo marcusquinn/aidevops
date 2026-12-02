@@ -382,7 +382,7 @@ _ddpr_fetch_open_snapshot() {
 					nodes {
 						number title body isDraft createdAt headRefOid updatedAt
 						reviewDecision mergeStateStatus mergeable changedFiles
-						isCrossRepository headRefName
+						isCrossRepository headRefName author { login }
 						closingIssuesReferences(first: 100) {
 							nodes { number repository { name owner { login } } }
 							pageInfo { hasNextPage }
@@ -525,8 +525,8 @@ _ddpr_graphql_open_siblings() {
 					__typename
 					... on PullRequest {
 						number title body isDraft reviewDecision
-						mergeStateStatus mergeable changedFiles
-						isCrossRepository headRefName
+						mergeStateStatus mergeable changedFiles createdAt
+						isCrossRepository headRefName author { login }
 						closingIssuesReferences(first: 10) {
 							nodes { number repository { name owner { login } } }
 						}
@@ -579,6 +579,8 @@ _ddpr_graphql_open_siblings() {
 			changedFiles,
 			isCrossRepository,
 			headRefName,
+			createdAt: (.createdAt // ""),
+			author: {login: (.author.login? // "")},
 			closingIssuesReferences: (.closingIssuesReferences.nodes // []),
 			files: (.files.nodes // []),
 			filesTruncated: .files.pageInfo.hasNextPage,
@@ -752,6 +754,47 @@ _ddpr_graphql_open_commits() {
 }
 
 #######################################
+# GH#41084: attempt windows proven by trusted, unedited dispatch coordination.
+#
+#aidevops:trust-boundary — only OWNER/MEMBER/COLLABORATOR comments whose body
+# was never edited count. Each DISPATCH_CLAIM/DISPATCH_LEASE lease_token yields
+# {login, start, end}: start is the earliest comment time, end the terminal
+# lease time or, without one, the latest expires_at. Unparseable times, a
+# missing expiry and ambiguous shapes yield no window (fail closed).
+#
+# Args: $1 = issue number, $2 = repo slug
+# Output: JSON array of {login,start,end} epoch windows
+# Returns: 0 on success; the lookup rc otherwise
+#######################################
+_ddpr_attempt_windows() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local pages="" rc=0
+	pages=$(_ddpr_bounded_gh_read gh api --paginate --slurp \
+		"repos/${repo_slug}/issues/${issue_number}/comments?per_page=100" 2>/dev/null) || rc=$?
+	[[ "$rc" -eq 0 ]] || return "$rc"
+	printf '%s' "$pages" | jq -ce '
+		def field($n): first(capture("(^|[[:space:]])" + $n + "=(?<v>[^[:space:]]+)") | .v) // "";
+		def epoch: try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch null;
+		[.[] | if type == "array" then .[] else . end | objects
+			| select(((.author_association // "") | test("^(OWNER|MEMBER|COLLABORATOR)$")) and
+				((.updated_at // .created_at) == .created_at) and ((.user.login // "") != "")) as $c
+			| ($c.body // "" | split("\n")[]
+				| select(startswith("DISPATCH_CLAIM nonce=") or startswith("DISPATCH_LEASE phase="))) as $line
+			| ($line | field("lease_token")) as $token
+			| ($c.created_at | epoch) as $at
+			| select($token != "" and $at != null)
+			| {login: $c.user.login, token: $token, at: $at,
+				terminal: ($line | startswith("DISPATCH_LEASE phase=terminal ")),
+				expires: ((($line | field("expires_at")) | tonumber? // 0))}]
+		| group_by([.login, .token])
+		| map({login: .[0].login, start: (map(.at) | min),
+			end: (([.[] | select(.terminal) | .at] | min) // (map(.expires) | max))})
+		| map(select(.end >= .start))' 2>/dev/null || return "$_DDPR_LOOKUP_RC_RESPONSE_INVALID"
+	return 0
+}
+
+#######################################
 # Classify reference-matched open drafts for has_open_pr Check 0.
 #
 #aidevops:trust-boundary — GH#38124: an unprotected same-repository worker
@@ -766,7 +809,14 @@ _ddpr_graphql_open_commits() {
 # hold-for-review is `held`: still a plain block, but layer 4 may ask the
 # re-arm route whether a trusted receipt answered the runner's own hold.
 #
-# Args: $1 = issue number, $2 = sibling JSON, $3 = title pattern, $4 = body pattern
+# GH#41084: a same-repository draft with no origin:* label is treated as worker
+# owned only when `windows` (_ddpr_attempt_windows) proves it: PR author is the
+# runner that posted a trusted unedited lease for this issue, createdAt falls in
+# that attempt window, and the head ref carries this issue's dispatch identity.
+# Anything else stays `protected`.
+#
+# Args: $1 = issue number, $2 = sibling JSON, $3 = title pattern, $4 = body pattern,
+#       $5 = optional attempt windows JSON (default [])
 # Output: `unlinked|PR|reason` rows, then at most one `block|PR|worker|held|protected`
 #######################################
 _ddpr_classify_sibling_drafts() {
@@ -774,8 +824,10 @@ _ddpr_classify_sibling_drafts() {
 	local pr_json="$2"
 	local title_pattern="$3"
 	local body_pattern="$4"
+	local windows="${5:-[]}"
 	printf '%s' "$pr_json" | jq -r \
 		--argjson issue "$issue_number" \
+		--argjson windows "$windows" \
 		--arg title_pattern "$title_pattern" \
 		--arg body_pattern "$body_pattern" \
 		--arg seed_marker "<!-- aidevops:seed-pr issue=${issue_number} -->" \
@@ -783,6 +835,16 @@ _ddpr_classify_sibling_drafts() {
 		--arg hold "$_PCTL_HOLD_LABEL" \
 		"${_PR_CHECKPOINT_FOR_LINK_JQ_DEFS}"'
 		def names: [.labels[]?.name];
+		#aidevops:trust-boundary — GH#41084: provenance comes from trusted lease
+		# comments (author, unedited, window) matched to PR author, creation time
+		# and the dispatch head ref; never from the PR body or title.
+		def attempt_proven:
+			(.isDraft == true) and (.isCrossRepository == false) and
+			(names | any(startswith("origin:")) | not) and
+			((.author.login? // "") as $author |
+				((.createdAt // "") | try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch null) as $created |
+				$author != "" and $created != null and checkpoint_dispatch_identity == $issue and
+				any($windows[]; .login == $author and $created >= .start and $created <= .end));
 		# GH#39908: a pulse-handed-over interactive draft (origin:worker-takeover)
 		# is a worker checkpoint, matching checkpoint_protected.
 		def dedup_protected: checkpoint_interactive_handed_over as $handed_over | names | any(
@@ -812,6 +874,7 @@ _ddpr_classify_sibling_drafts() {
 				(.isDraft == true) and (seed_for_issue | not) and
 				(((.title // "") | test($title_pattern; "i")) or ((.body // "") | test($body_pattern; "i")))
 			) |
+			(if attempt_proven then .labels = ((.labels // []) + [{name: "origin:worker"}]) else . end) |
 			if worker_checkpoint then
 				if linked_worker_checkpoint then
 					{number, kind: "worker"}
@@ -864,8 +927,13 @@ _has_open_pr_check_healthy_sibling() {
 	# checkpoint. Applying the label already requires triage access; the worker
 	# launch path re-checks author trust and same-repository heads.
 	local draft_rows="" draft_row="" unlinked_reason=""
+	local attempt_windows="[]"
+	if printf '%s' "$pr_json" | jq -e 'any(.[]; .isDraft == true and .isCrossRepository == false and
+		((.labels // []) | map(.name) | any(startswith("origin:")) | not))' >/dev/null 2>&1; then
+		attempt_windows=$(_ddpr_attempt_windows "$issue_number" "$repo_slug") || attempt_windows="[]"
+	fi
 	draft_rows=$(_ddpr_classify_sibling_drafts "$issue_number" "$pr_json" \
-		"$title_ref_pattern" "$body_ref_pattern") || draft_rows=""
+		"$title_ref_pattern" "$body_ref_pattern" "$attempt_windows") || draft_rows=""
 	draft_pr=""
 	while IFS= read -r draft_row; do
 		case "$draft_row" in
