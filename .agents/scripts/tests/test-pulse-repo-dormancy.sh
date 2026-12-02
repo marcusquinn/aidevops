@@ -24,6 +24,8 @@ COMMITS_ETAG='"commits-1"'
 PRS='[]'
 ISSUES='[{"number":1,"labels":[{"name":"persistent"}],"assignees":[]}]'
 API_ERROR=0
+GRAPHQL_ERROR=0
+NEWEST_OPEN=1
 RESPONSE_BODY='[]'
 date() {
 	local arg="${1:-}"
@@ -36,6 +38,15 @@ gh() {
 		case "$arg" in repos/*) endpoint="$arg" ;; 'If-None-Match: '*) conditional="${arg#*: }" ;; esac
 	done
 	[[ "$API_ERROR" == 0 ]] || return 1
+	if [[ "${2:-}" == graphql ]]; then
+		[[ "$GRAPHQL_ERROR" == 0 ]] || return 1
+		if [[ -n "$NEWEST_OPEN" ]]; then
+			printf '{"data":{"repository":{"issues":{"nodes":[{"number":%s}]}}}}\n' "$NEWEST_OPEN"
+		else
+			printf '%s\n' '{"data":{"repository":{"issues":{"nodes":[]}}}}'
+		fi
+		return 0
+	fi
 	case "$endpoint" in
 	*/pulls\?*) printf '%s\n' "$PRS"; return 0 ;;
 	*/issues\?*) etag="$ISSUES_ETAG" ;;
@@ -120,6 +131,25 @@ assert 'recovery repo has no dormant state' test ! -e "$PULSE_DORMANCY_DIR/owner
 ISSUES='[{"number":1,"labels":[{"name":"persistent"}],"assignees":[]}]'
 list_dispatchable_issue_candidates_json owner/truncated 1 >/dev/null
 assert 'bounded/truncated scan cannot prove absence' test ! -e "$PULSE_DORMANCY_DIR/owner--truncated.json"
+
+# GH#41106: a lagging REST list that misses the newest open issue cannot prove absence.
+NEWEST_OPEN=5
+assert 'stale snapshot missing the newest open issue does not enter dormancy' empty_candidate_scan owner/stale
+assert 'stale snapshot repo has no dormant state' test ! -e "$PULSE_DORMANCY_DIR/owner--stale.json"
+assert 'stale snapshot refusal is logged' grep -q 'repo=owner/stale reason=entry_unverified' "$LOGFILE"
+NEWEST_OPEN=1
+GRAPHQL_ERROR=1
+assert 'unverifiable newest-issue read fails open' empty_candidate_scan owner/unverified
+assert 'unverifiable repo has no dormant state' test ! -e "$PULSE_DORMANCY_DIR/owner--unverified.json"
+GRAPHQL_ERROR=0
+assert 'matching newest-issue read allows dormancy' empty_candidate_scan owner/stale
+assert 'verified snapshot enters dormancy' test -e "$PULSE_DORMANCY_DIR/owner--stale.json"
+NEWEST_OPEN=''
+ISSUES='[]'
+assert 'repo without open issues can sleep' empty_candidate_scan owner/empty
+assert 'empty repo enters dormancy' test -e "$PULSE_DORMANCY_DIR/owner--empty.json"
+NEWEST_OPEN=1
+ISSUES='[{"number":1,"labels":[{"name":"persistent"}],"assignees":[]}]'
 
 printf '%s\n' '{"session_key":"worker","repo_slug":"owner/local","status":"checkpointed"}' >"$TEST_DIR/dispatch-ledger.jsonl"
 assert 'local ledger checkpoint without an open issue/PR prevents dormancy' empty_candidate_scan owner/local
