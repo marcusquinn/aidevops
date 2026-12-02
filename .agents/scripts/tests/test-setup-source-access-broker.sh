@@ -10,6 +10,14 @@ SOURCE_ACCESS_MODULE="${REPO_ROOT}/.agents/scripts/setup/modules/source-access.s
 TEST_DIR="$(mktemp -d "${TMPDIR:-/tmp}/aidevops-source-access-setup.XXXXXX")"
 trap 'rm -rf "$TEST_DIR"' EXIT
 
+# Hermetic Git config: inherited GIT_CONFIG_COUNT/KEY_n/VALUE_n (for example a
+# runner's signing setup) outranks the fixture repo's user.signingkey, so the
+# fixture tag would be signed by the wrong key.
+while IFS= read -r _git_config_var; do
+	unset "$_git_config_var"
+done < <(compgen -v | grep -E '^GIT_CONFIG_(COUNT|KEY_[0-9]+|VALUE_[0-9]+|PARAMETERS)$' || true)
+unset _git_config_var
+
 print_info() { return 0; }
 print_success() { return 0; }
 print_warning() {

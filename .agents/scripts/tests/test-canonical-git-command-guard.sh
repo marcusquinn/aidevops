@@ -21,6 +21,14 @@ SNAPSHOT_REPO="${TEST_ROOT}/snapshot.git"
 TESTS=0
 FAILURES=0
 
+# Hermetic Git config: runners (for example headless workers with signing
+# setup) export GIT_CONFIG_COUNT/KEY_n/VALUE_n, which the guard treats as an
+# inherited config override and which outranks fixture repo config.
+while IFS= read -r _git_config_var; do
+	unset "$_git_config_var"
+done < <(compgen -v | grep -E '^GIT_CONFIG_(COUNT|KEY_[0-9]+|VALUE_[0-9]+|PARAMETERS)$' || true)
+unset _git_config_var
+
 # Native Git and a minimal system PATH from the caller's PATH, so the fixture
 # also runs where git/bash/python3 are not in /usr/bin (no FHS layout).
 # The resolver skips aidevops Git shims that may lead the caller's PATH.
