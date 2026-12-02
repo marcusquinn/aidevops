@@ -500,6 +500,12 @@ test_verification_environment_alias() {
 	printf '%s\n' '{"type":"text","text":"BLOCKED: unknown\nTERMINAL_BLOCKER_REASON=some_other_environment_problem"}' >"$output"
 	terminal_blocker_capture_output "$output" || status=1
 	[[ "$(_terminal_blocker_reason "$AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT")" == unknown ]] || status=1
+	# GH#41066: the contract routes transient GitHub transport faults to no
+	# reason line; such prose must stay unknown (bounded backoff, no cooldown).
+	printf '%s\n' '{"type":"text","text":"BLOCKED: GitHub API unreachable (i/o timeout); --summary could not be verified by the privacy guard"}' >"$output"
+	terminal_blocker_capture_output "$output" || status=1
+	[[ "$(_terminal_blocker_reason "$AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT")" == unknown ]] || status=1
+	[[ "${AIDEVOPS_TERMINAL_BLOCKER_EXPLICIT_REASON:-}" == false ]] || status=1
 	print_result "only exact allowlisted environment alias becomes runner capability" "$status"
 	return 0
 }

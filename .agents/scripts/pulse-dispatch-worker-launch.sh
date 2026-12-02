@@ -526,7 +526,7 @@ _dlw_report_precreate_failure() {
 	# default could be refreshed. Every candidate in the repo fails the same way.
 	if [[ -n "${DLW_BASE_BRANCH_MISSING_REASON:-}" && "${_DLW_PRECREATE_FAILURE_REASON:-}" == "$DLW_BASE_BRANCH_MISSING_REASON" ]]; then
 		pulse_stats_increment "worktree_base_branch_missing_count" 2>/dev/null || true
-		echo "[dispatch_with_dedup] BASE_BRANCH_MISSING_ON_REMOTE issue=#${issue_number} repo=${repo_slug} action=repair_canonical_default (canonical-recovery-helper.sh restore-default)" >>"$LOGFILE"
+		echo "[dispatch_with_dedup] BASE_BRANCH_MISSING_ON_REMOTE issue=#${issue_number} repo=${repo_slug} action=repair_canonical_default (canonical-recovery-helper.sh follow-default)" >>"$LOGFILE"
 		_dlw_pre_runtime_failure "$issue_number" "$repo_slug" "$DLW_BASE_BRANCH_MISSING_REASON" 2
 		return $?
 	fi

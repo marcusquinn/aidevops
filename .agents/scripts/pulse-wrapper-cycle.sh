@@ -125,6 +125,11 @@ _pulse_refresh_should_skip_repo() {
 		echo "[pulse-wrapper] _pulse_refresh_repo: refresh skipped: noncanonical or missing upstream for ${repo_path} — no origin/HEAD set" >>"$LOGFILE"
 		return 0
 	fi
+	if ! git -C "$repo_path" rev-parse --verify --quiet "refs/remotes/origin/${default_branch}^{commit}" >/dev/null 2>&1; then
+		_pulse_refresh_default_moved_advisory "$repo_path" "$default_branch" moved
+		return 0
+	fi
+	_pulse_refresh_default_moved_advisory "$repo_path" "$default_branch" ok
 
 	current_branch=$(git -C "$repo_path" symbolic-ref --quiet --short HEAD 2>/dev/null) || current_branch=""
 	if [[ -z "$current_branch" ]]; then
@@ -367,6 +372,59 @@ _pulse_refresh_tip_objects_advisory() {
 		"      --issue <N> --confirm SYNCHRONIZE_CANONICAL_MIRROR" \
 		"" \
 		"  Clears automatically after the next successful fetch." \
+		>"${advisory_file}.tmp.$$" 2>/dev/null || return 0
+	mv "${advisory_file}.tmp.$$" "$advisory_file" 2>/dev/null || rm -f "${advisory_file}.tmp.$$" 2>/dev/null
+	return 0
+}
+
+#######################################
+# GH#41108: origin/HEAD outlived a remote default-branch rename. Pulse keeps
+# human canonical checkouts diagnostic-only, so it names the audited repair
+# once per TTL (log) and in a local advisory instead of logging every cycle.
+# Arguments: repo_path, default_branch, outcome ("ok" or "moved")
+# Returns: 0 always (best-effort diagnostics)
+#######################################
+_pulse_refresh_default_moved_advisory() {
+	local repo_path="$1"
+	local default_branch="$2"
+	local outcome="$3"
+	local key="" safe_basename="" state_dir="" stamp_file="" advisory_dir="" advisory_file=""
+	local now_epoch=0 last_epoch=0 ttl="${PULSE_DEFAULT_MOVED_LOG_TTL_SECONDS:-3600}"
+
+	key=$(_pulse_tip_object_key "$repo_path" "$repo_path") || return 0
+	safe_basename="${key%-*}"
+	state_dir="${PULSE_TIP_OBJECTS_STATE_DIR:-${HOME}/.aidevops/.agent-workspace/supervisor}"
+	advisory_dir="${PULSE_CANONICAL_RECOVERY_ADVISORY_DIR:-${HOME}/.aidevops/advisories}"
+	stamp_file="${state_dir}/canonical-default-moved-${key}.logged"
+	advisory_file="${advisory_dir}/canonical-default-moved-${key}.advisory"
+
+	if [[ "$outcome" == "ok" ]]; then
+		[[ -e "$stamp_file" || -e "$advisory_file" ]] || return 0
+		rm -f "$stamp_file" "$advisory_file" 2>/dev/null || true
+		return 0
+	fi
+	mkdir -p "$state_dir" 2>/dev/null || return 0
+	now_epoch=$(date +%s)
+	if [[ -f "$stamp_file" ]]; then
+		last_epoch=$(tr -cd '0-9' <"$stamp_file" 2>/dev/null) || last_epoch=0
+	fi
+	[[ "$last_epoch" =~ ^[0-9]+$ ]] || last_epoch=0
+	[[ $((now_epoch - last_epoch)) -ge "$ttl" ]] || return 0
+	printf '%s\n' "$now_epoch" >"$stamp_file" 2>/dev/null || true
+	echo "[pulse-wrapper] _pulse_refresh_repo: canonical_default_branch_moved for ${repo_path} — origin/HEAD -> origin/${default_branch}, which no longer exists; repair: canonical-recovery-helper.sh follow-default --repo ${repo_path} --issue <N> --confirm FOLLOW_CANONICAL_DEFAULT" >>"$LOGFILE"
+	mkdir -p "$advisory_dir" 2>/dev/null || return 0
+	printf '%s\n' \
+		"[CANONICAL DIAGNOSTIC] ${safe_basename}: remote default branch moved; dispatch is deferred" \
+		"" \
+		"  origin/HEAD still points at origin/${default_branch}, which the remote no" \
+		"  longer has, so pulse refresh and the large-file gate skip this canonical" \
+		"  checkout every cycle. Follow the remote default (audited; refuses a dirty" \
+		"  checkout and a default change that is not a rename):" \
+		"" \
+		"    canonical-recovery-helper.sh follow-default --repo <canonical-checkout> \\" \
+		"      --issue <N> --confirm FOLLOW_CANONICAL_DEFAULT" \
+		"" \
+		"  Clears automatically once origin/HEAD resolves." \
 		>"${advisory_file}.tmp.$$" 2>/dev/null || return 0
 	mv "${advisory_file}.tmp.$$" "$advisory_file" 2>/dev/null || rm -f "${advisory_file}.tmp.$$" 2>/dev/null
 	return 0

@@ -10,6 +10,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.325] - 2026-12-02
+
+### Added
+
+- re-sync humanise.md with upstream humanizer v4.0.0 (#41117)
+
+### Fixed
+
+- canonical recovery follows a remote default-branch rename (#41137)
+- activate nvm after login in all systemd generators (#41119)
+- harden tabby session tests and lease open under load (GH#41129) (#41140)
+- update test-memory-mail semantic scoped-filter assertions (GH#41135) (#41141)
+- make three shell suites hermetic on non-FHS runners with exported git config (#41133)
+- stop gh wrapper nounset leak and fix --repo extraction under zsh (#41142)
+- fix memory recall returning nothing for multi-word queries (#41136)
+- fix tabby temporary-inventory detection on macOS (#41132)
+- fix zsh source path for mkdir-exclusive.sh (#41128)
+- verify dormancy entry against a live newest-open-issue probe (#41130)
+- protect blocked-owned companion labels from enrich reconcile (#41127)
+- classify transient GitHub transport and privacy-verification faults as transient, not capability blockers (#41116)
+- align privacy-guard redaction with the scanner's match forms and boundaries (#41115)
+- keep PR checkpoint continuation recovery bundles under the worker-writable temp root (#41113)
+- restore terminal modes after the OpenCode TUI dies by a signal (#41112)
+- prefer original-language YouTube captions over auto-translated tracks (#41105)
+
 ## [3.39.324] - 2026-12-02
 
 ### Changed

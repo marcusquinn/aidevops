@@ -212,6 +212,16 @@ _is_protected_label() {
 	case "$lbl" in
 	status:* | origin:* | tier:* | source:*) return 0 ;;
 	esac
+	# GH#41103: blocked-owned companions belong to the blocked lifecycle, not to
+	# TODO tags. Derive from the shared set (shared-gh-wrappers-status.sh) so the
+	# enrich and invariant-reconcile lists cannot drift; the exact-match list
+	# below keeps the same names when the shared array is not loaded.
+	if [[ -n "${BLOCKED_OWNED_COMPANION_LABELS+x}" ]]; then
+		local companion=""
+		for companion in "${BLOCKED_OWNED_COMPANION_LABELS[@]}"; do
+			[[ "$lbl" == "$companion" ]] && return 0
+		done
+	fi
 	# Exact-match protected labels
 	# GH#19856: added no-auto-dispatch and no-takeover — these are coordination
 	# signals set by explicit user/session action and must survive enrich.
@@ -221,6 +231,7 @@ _is_protected_label() {
 		already-fixed | "good first issue" | "help wanted" | \
 	parent-task | meta | auto-dispatch | publication:pending | no-auto-dispatch | no-takeover | \
 		hold-for-review | needs-credentials | needs-source-access | \
+		needs-ai-recovery | needs-dependency | needs-maintainer-input | \
 		consolidation-in-progress | coderabbit-nits-ok | ratchet-bump | \
 		new-file-smell-ok)
 		return 0

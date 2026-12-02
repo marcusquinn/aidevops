@@ -1521,7 +1521,7 @@ _resolve_live_default_after_refresh_failure() {
 	live_branch=$(get_live_default_branch 2>/dev/null) || live_branch=""
 	if [[ -n "$live_branch" && "$live_branch" != "$cached_branch" ]] &&
 		_worktree_refresh_origin_branch "$live_branch"; then
-		echo "Warning: cached default branch origin/${cached_branch} no longer exists upstream; using live default origin/${live_branch}. Repair the canonical pointer: canonical-recovery-helper.sh restore-default --repo PATH --issue N --confirm RESTORE_CANONICAL_DEFAULT" >&2
+		echo "Warning: cached default branch origin/${cached_branch} no longer exists upstream; using live default origin/${live_branch}. Repair the canonical pointer: canonical-recovery-helper.sh follow-default --repo PATH --issue N --confirm FOLLOW_CANONICAL_DEFAULT" >&2
 		_WORKTREE_LIVE_DEFAULT_BRANCH="$live_branch"
 		return 0
 	fi

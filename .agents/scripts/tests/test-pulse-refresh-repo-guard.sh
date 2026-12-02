@@ -189,6 +189,35 @@ test_refresh_uses_explicit_default_branch_for_drift_diagnostic() {
 	return 0
 }
 
+# GH#41108: origin/HEAD outlived a remote default-branch rename.
+test_refresh_reports_moved_default_once_per_ttl() {
+	local clone_dir=""
+	local advisory_glob_count=0
+	clone_dir=$(setup_drifted_canonical_repo)
+	git -C "$clone_dir" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/dev
+	local advisory_dir="${HOME}/.aidevops/advisories"
+	local cycle=""
+	true >"$LOGFILE"
+	for cycle in 1 2; do
+		_PULSE_REFRESHED_THIS_CYCLE=()
+		_pulse_refresh_repo "$clone_dir"
+	done
+	advisory_glob_count=$(find "$advisory_dir" -name 'canonical-default-moved-*.advisory' 2>/dev/null | wc -l | tr -d ' ')
+	local rc=1
+	if [[ "$(grep -c "canonical_default_branch_moved" "$LOGFILE")" == "1" ]] &&
+		grep -Fq "follow-default --repo ${clone_dir}" "$LOGFILE" &&
+		! grep -Fq "upstream is not configured" "$LOGFILE" &&
+		[[ "$advisory_glob_count" == "1" ]]; then
+		git -C "$clone_dir" remote set-head origin main >/dev/null 2>&1
+		_PULSE_REFRESHED_THIS_CYCLE=()
+		_pulse_refresh_repo "$clone_dir"
+		advisory_glob_count=$(find "$advisory_dir" -name 'canonical-default-moved-*.advisory' 2>/dev/null | wc -l | tr -d ' ')
+		[[ "$advisory_glob_count" == "0" ]] && rc=0
+	fi
+	print_result "dangling origin/HEAD is reported once per TTL and clears after follow" "$rc" "$(tr '\n' ' ' <"$LOGFILE")"
+	return 0
+}
+
 main() {
 	setup_sandbox
 	trap teardown_sandbox EXIT
@@ -201,6 +230,7 @@ main() {
 	test_refresh_distinguishes_unverifiable_upstream
 	test_refresh_logs_missing_upstream_only_for_exit_two
 	test_refresh_uses_explicit_default_branch_for_drift_diagnostic
+	test_refresh_reports_moved_default_once_per_ttl
 	printf 'Tests run: %d\nTests failed: %d\n' "$TESTS_RUN" "$TESTS_FAILED"
 	if [[ "$TESTS_FAILED" -gt 0 ]]; then
 		return 1

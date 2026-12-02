@@ -418,6 +418,31 @@ else
 fi
 
 # =============================================================================
+# Test 12 (GH#41138): sourcing the wrappers under zsh must not turn on nounset
+# in the caller, and _gh_extract_repo_from_args must find --repo in every form,
+# including as the first argument (zsh arrays are 1-based).
+# =============================================================================
+if ! command -v zsh >/dev/null 2>&1; then
+	skip "12: zsh caller keeps its options and resolves --repo" "zsh not installed"
+else
+	zsh_repo_out=$(zsh -c "
+source '${WRAPPERS_FILE}' 2>/dev/null
+[[ -o nounset ]] && print -r -- 'nounset-leaked'
+print -r -- \"\$(_gh_extract_repo_from_args 5 --repo a/b --body x)\"
+print -r -- \"\$(_gh_extract_repo_from_args -R c/d)\"
+print -r -- \"\$(_gh_extract_repo_from_args --repo=e/f)\"
+print -r -- \"\$(_gh_extract_repo_from_args 5 -Rg/h)\"
+" 2>&1) || true
+	zsh_repo_expected=$(printf 'a/b\nc/d\ne/f\ng/h')
+	if [[ "$zsh_repo_out" == "$zsh_repo_expected" ]]; then
+		pass "12: zsh caller keeps its options and resolves --repo"
+	else
+		fail "12: zsh caller keeps its options and resolves --repo" \
+			"output: $(printf '%q' "$zsh_repo_out")"
+	fi
+fi
+
+# =============================================================================
 # Summary
 # =============================================================================
 printf '\n'
