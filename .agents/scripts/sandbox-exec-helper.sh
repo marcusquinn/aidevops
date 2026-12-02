@@ -1768,7 +1768,12 @@ _sandbox_run_dispatch() {
 				"${d_exec_args[@]}" || dispatch_exit=$?
 			return "$dispatch_exit"
 		fi
-		local seatbelt_profile="(version 1)(allow default)(deny signal)(allow signal (target same-sandbox))"
+		# GH#41059: Seatbelt refuses to exec setuid binaries, and /bin/ps is
+		# setuid root. The OpenCode plugin proves its runtime owner with
+		# `ps -o lstart=`; without it every worker tool call fails with
+		# runtime-owner-unresolved. ps only reads the process table and cannot
+		# deliver signals, so running it outside the sandbox keeps containment.
+		local seatbelt_profile="(version 1)(allow default)(deny signal)(allow signal (target same-sandbox))(allow process-exec (literal \"/bin/ps\") (with no-sandbox))"
 		if [[ "$block_network" == true ]]; then
 			seatbelt_profile="${seatbelt_profile}(deny network*)"
 		fi
