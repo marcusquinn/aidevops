@@ -623,6 +623,28 @@ _pmpc_project_available() {
 	return 0
 }
 
+# GH#41044: record unproven provenance once after the periodic ownership guards.
+# Args: $1=repo, $2=issue, $3=merged PR, $4=readable issue comments
+# No lifecycle writes: an attention record cannot substitute for provenance.
+_pmpc_post_provenance_attention() {
+	local repo_slug="$1" target="$2" pr_number="$3" comments_json="$4"
+	local marker="kind=partial-continuation-attention pr=${pr_number} " present="" body=""
+	present=$(printf '%s' "$comments_json" | jq -r --arg marker "$marker" "${_PMPC_COMMENTS_JQ_DEFS}"'
+		any(comments[] | select(trusted); (.body // "") | contains($marker))
+	' 2>/dev/null) || return 1
+	[[ "$present" != true ]] || return 0
+	[[ "$present" == false ]] || return 1
+	body="<!-- ops:start -->
+<!-- aidevops:ops ${marker}-->
+Partial-continuation attention: merged non-closing PR #${pr_number} targets this in-review issue, its latest worker ownership has ended and no other open PR owns it, but worker provenance for the unlabeled PR could not be verified. No status, assignment or dispatch labels were changed. Verify the PR author's repository write access and branch-matched dispatch claim before restoring continuation; the periodic reconciliation will retry those checks.
+<!-- ops:end -->"
+	if ! gh_issue_comment "$target" --repo "$repo_slug" --body "$body" >/dev/null 2>&1; then
+		echo "[pulse-wrapper] Partial continuation: attention record failed for #${target} PR #${pr_number} (GH#41044)" >>"$LOGFILE"
+		return 1
+	fi
+	return 0
+}
+
 #######################################
 # Return a worker's merged non-closing partial target to the dispatch queue.
 #
@@ -645,7 +667,7 @@ _pm_restore_partial_continuation() {
 	local expected_target="${5:-}"
 	local closing="" target="" issue_api="" issue_json="" scope="" comments_json=""
 	local runner_login="" pr_author="" assignees="" parent_has_dispatch=0 body_rc=0
-	local unproven_origin=0 attention_marker="" attention_present="" attention_body=""
+	local unproven_origin=0
 
 	[[ -z "$linked_issue" && "$pr_number" =~ ^[0-9]+$ && "$repo_slug" == */* ]] || return 0
 	if [[ -z "$pr_labels" ]]; then
@@ -655,14 +677,10 @@ _pm_restore_partial_continuation() {
 	if [[ ",${pr_labels}," != *",origin:worker,"* && ",${pr_labels}," != *",origin:worker-takeover,"* ]]; then
 		# Conflicting origins are not missing provenance and must not be overridden.
 		[[ ",$pr_labels," != *",origin:"* ]] || return 0
-		if _pmpc_unlabeled_worker_provenance "$repo_slug" "$pr_number"; then
+		_pmpc_unlabeled_worker_provenance "$repo_slug" "$pr_number" || unproven_origin=1
+		[[ "$unproven_origin" == 0 || -n "$expected_target" ]] || return 0
+		if [[ "$unproven_origin" == 0 ]]; then
 			echo "[pulse-wrapper] Deterministic merge: PR #${pr_number} has no origin label; accepted verified worker provenance (branch, marker or claim, write-access author) for partial continuation (GH#37204)" >>"$LOGFILE"
-		else
-			# GH#41044: periodic reconciliation must not silently strand an
-			# externally merged partial. Check ownership before recording attention;
-			# this does not authorize projecting unproven work back to the queue.
-			[[ -n "$expected_target" ]] || return 0
-			unproven_origin=1
 		fi
 	fi
 	# An empty caller target can also mean the upstream closing-target read
@@ -731,18 +749,7 @@ _pm_restore_partial_continuation() {
 	if [[ "$unproven_origin" == 1 ]]; then
 		# #aidevops:trust-boundary — missing provenance permits an attention
 		# record only, never status, assignment or dispatch-label changes.
-		attention_marker="kind=partial-continuation-attention pr=${pr_number} "
-		attention_present=$(printf '%s' "$comments_json" | jq -r --arg marker "$attention_marker" "${_PMPC_COMMENTS_JQ_DEFS}"'
-			any(comments[] | select(trusted); (.body // "") | contains($marker))
-		' 2>/dev/null) || return 0
-		[[ "$attention_present" == false ]] || return 0
-		attention_body="<!-- ops:start -->
-<!-- aidevops:ops ${attention_marker}-->
-Partial-continuation attention: merged non-closing PR #${pr_number} targets this in-review issue, its latest worker ownership has ended and no other open PR owns it, but worker provenance for the unlabeled PR could not be verified. No status, assignment or dispatch labels were changed. Verify the PR author's repository write access and branch-matched dispatch claim before restoring continuation; the periodic reconciliation will retry those checks.
-<!-- ops:end -->"
-		if ! gh_issue_comment "$target" --repo "$repo_slug" --body "$attention_body" >/dev/null 2>&1; then
-			echo "[pulse-wrapper] Partial continuation: attention record failed for #${target} PR #${pr_number} (GH#41044)" >>"$LOGFILE"
-		fi
+		_pmpc_post_provenance_attention "$repo_slug" "$target" "$pr_number" "$comments_json" || true
 		return 0
 	fi
 	if [[ "$scope" == "parent" ]] && _pmpc_issue_has_label "$issue_json" "auto-dispatch"; then
