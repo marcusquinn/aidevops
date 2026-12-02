@@ -154,7 +154,7 @@ fi
 	git push -q origin subject-hook-test || exit 1
 	checkpoint=$(git rev-parse HEAD)
 	mkdir "${TMP}/subject-hooks" || exit 1
-	printf '%s\n' '#!/bin/sh' 'printf "wip: checkpoint\n" >"$1"' >"${TMP}/subject-hooks/commit-msg"
+	printf '%s\n' '#!/bin/sh' "printf \"wip: checkpoint\n\" >\"\$1\"" >"${TMP}/subject-hooks/commit-msg"
 	chmod +x "${TMP}/subject-hooks/commit-msg"
 	git config core.hooksPath "${TMP}/subject-hooks"
 	: >"$LOG"
