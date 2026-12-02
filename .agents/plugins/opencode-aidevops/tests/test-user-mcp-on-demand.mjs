@@ -78,6 +78,31 @@ test("GH#40958: aidevops_mcp connects a user MCP only from its activation agent"
   assert.deepEqual(calls, ["stitch"]);
 });
 
+test("GH#41121: eligible primaries can delegate to user MCP activation agents", () => {
+  const local = (command) => ({ type: "local", command: [command] });
+  const config = {
+    mcp: { slack: { type: "remote", url: "https://example.invalid/mcp" }, "acme.db": local("a"), acme_db: local("b") },
+    agent: {
+      "Build+": { mode: "primary", permission: { task: { "*": "deny", general: "allow", "slack-mcp": "deny" } } },
+      Research: { mode: "primary", permission: { task: { "*": "deny", "research-only": "allow" } } },
+      Locked: { mode: "primary", permission: { task: "deny" } },
+      helper: { mode: "subagent", permission: { task: { "*": "deny", general: "allow" } } },
+    },
+  };
+  registerMcpServers(config);
+  applyUserOnDemandMcps(config, { agentsDir: AGENTS_DIR, directory: "/nonexistent/gh41121", log: () => {} });
+
+  const build = config.agent["Build+"].permission.task;
+  assert.equal(build["slack-mcp"], "allow");
+  assert.equal(build["acme_db-mcp"], "allow");
+  assert.equal(Object.keys(build).at(-1), "acme_db-mcp", "grants must follow the wildcard deny");
+  assert.ok(Object.keys(build).indexOf("slack-mcp") > Object.keys(build).indexOf("*"));
+  assert.equal(build["acme_db-mcp-user"], undefined, "collision-skipped MCPs get no grant");
+  assert.equal(config.agent.Research.permission.task["slack-mcp"], undefined);
+  assert.equal(config.agent.Locked.permission.task, "deny");
+  assert.equal(config.agent.helper.permission.task["slack-mcp"], undefined);
+});
+
 test("GH#40958: activation grants never reach another MCP and user allows cannot re-enable tools", () => {
   const directory = "/nonexistent/gh40958-isolation";
   const logs = [];

@@ -292,8 +292,9 @@ async function executeMcpActivation(args, context, registryAgents, options) {
   // A literal @mention is only text and cannot change this identity or its tools.
   if (context?.agent !== expectedAgent) {
     return `Error: MCP ${name} is scoped to the ${expectedAgent} agent; no lifecycle change was made. `
-      + `Select @${expectedAgent} from OpenCode autocomplete to create a structured agent mention; `
-      + `pasting the text @${expectedAgent} into another agent does not switch agents or grant tools.`;
+      + `Delegate the ${name} work with the Task tool using subagent_type "${expectedAgent}" when that type is listed; `
+      + `otherwise ask the user to select @${expectedAgent} from OpenCode autocomplete to create a structured agent mention. `
+      + `Pasting the text @${expectedAgent} into another agent does not switch agents or grant tools.`;
   }
 
   if (typeof options.client?.[action] !== "function") {

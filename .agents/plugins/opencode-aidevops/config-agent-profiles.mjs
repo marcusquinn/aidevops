@@ -203,8 +203,34 @@ export function registerOnDemandMcpAgents(config, agentsDir, routing, state) {
 }
 
 /**
+ * GH#41121: let primary agents delegate to user MCP activation agents.
+ * Primary Task allowlists are written at setup from static frontmatter, so
+ * runtime-discovered user MCP agents are otherwise hidden by `"*": "deny"`.
+ * Only primaries that may already delegate to the write-capable `general`
+ * agent are widened; restricted primaries keep their curated lists. The grant
+ * is written last so it wins over the deny under last-match-wins evaluation.
+ * @param {object} config
+ * @param {string} agentName - user MCP activation agent
+ * @returns {number} primary agents granted
+ */
+function grantPrimaryTaskDelegation(config, agentName) {
+  let granted = 0;
+  for (const profile of Object.values(config.agent || {})) {
+    if (!profile || profile.mode === "subagent") continue;
+    const task = profile.permission?.task;
+    if (!task || typeof task !== "object" || Array.isArray(task)) continue;
+    if (task.general !== "allow") continue;
+    delete task[agentName];
+    task[agentName] = "allow";
+    granted++;
+  }
+  return granted;
+}
+
+/**
  * GH#40958: give each user-configured MCP the same scoped activation agent as
  * registry MCPs. Run after captureUserOnDemandMcps() has disabled them.
+ * GH#41121: also make each agent Task-delegable from eligible primaries.
  * @param {object} config
  * @param {string} agentsDir
  * @param {Array<object>} userMcps - entries from captureUserOnDemandMcps()
@@ -220,6 +246,7 @@ export function registerUserOnDemandMcpAgents(config, agentsDir, userMcps, routi
   let injected = 0;
   for (const mcp of userMcps) {
     if (ensureOnDemandMcpAgent(config, mcp, agentsDir)) injected++;
+    grantPrimaryTaskDelegation(config, mcp.agentName);
     if (routing && state) {
       registerAgentRoutingIntent(state, mcp.agentName, config.agent[mcp.agentName], mcp.modelTier, routing);
     }
