@@ -8,10 +8,10 @@
 _FULL_LOOP_RELEASE_RECONCILE_LIFECYCLE_LOADED=1
 
 if [[ -z "${SCRIPT_DIR:-}" ]]; then
-	_full_loop_reconcile_lifecycle_path="${BASH_SOURCE[0]%/*}"
-	[[ "$_full_loop_reconcile_lifecycle_path" == "${BASH_SOURCE[0]}" ]] && _full_loop_reconcile_lifecycle_path="."
-	SCRIPT_DIR="$(cd "$_full_loop_reconcile_lifecycle_path" && pwd)"
-	unset _full_loop_reconcile_lifecycle_path
+	_lib_path="${BASH_SOURCE[0]%/*}"
+	[[ "$_lib_path" == "${BASH_SOURCE[0]}" ]] && _lib_path="."
+	SCRIPT_DIR="$(cd "$_lib_path" && pwd)"
+	unset _lib_path
 fi
 
 _full_loop_release_expected_homebrew_formula() {

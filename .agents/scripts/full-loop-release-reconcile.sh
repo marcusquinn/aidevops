@@ -7,10 +7,10 @@
 _FULL_LOOP_RELEASE_RECONCILE_LOADED=1
 
 if [[ -z "${SCRIPT_DIR:-}" ]]; then
-	_full_loop_reconcile_path="${BASH_SOURCE[0]%/*}"
-	[[ "$_full_loop_reconcile_path" == "${BASH_SOURCE[0]}" ]] && _full_loop_reconcile_path="."
-	SCRIPT_DIR="$(cd "$_full_loop_reconcile_path" && pwd)"
-	unset _full_loop_reconcile_path
+	_lib_path="${BASH_SOURCE[0]%/*}"
+	[[ "$_lib_path" == "${BASH_SOURCE[0]}" ]] && _lib_path="."
+	SCRIPT_DIR="$(cd "$_lib_path" && pwd)"
+	unset _lib_path
 fi
 
 _FULL_LOOP_RELEASE_FOUND_TAG=""
