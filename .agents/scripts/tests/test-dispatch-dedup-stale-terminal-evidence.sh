@@ -219,7 +219,9 @@ COMMENTS_JSON='[[
   {"created_at":"2026-05-04T12:43:16Z","author_association":"OWNER","body":"DISPATCH_CLAIM nonce=fresh runner=runner ts=2026-05-04T12:43:16Z"},
   {"created_at":"2026-05-04T12:50:05Z","author_association":"OWNER","body":"'"$BLOCKED_BODY"'"}
 ]]'
-blocked_output=$(_recover_stale_assignment 3978 owner/repo runner "dispatch PID not running")
+blocked_out_file="${TMP_HOME}/blocked-out.log"
+_recover_stale_assignment 3978 owner/repo runner "dispatch PID not running" >"$blocked_out_file"
+blocked_output=$(<"$blocked_out_file")
 if [[ "$RECOVERED" -eq 0 && "$ESCALATED" -eq 0 && "$blocked_output" == *"STALE_BLOCKED_RELEASE_APPLIED"* ]] &&
 	grep -q ' blocked ' "$STATUS_CALLS" && grep -q -- '--add-label needs-maintainer-review' "$STATUS_CALLS"; then
 	pass "newer blocked release applies status:blocked instead of available"

@@ -1087,13 +1087,20 @@ _This is the stale-recovery dependency re-check for GH#23932._
 _stale_recovery_blocked_release_from_pages() {
 	local comments_pages="$1"
 	local since_ts="${2:-}"
-	local result=""
+	local repo_slug="${3:-}"
+	local result="" flat="" perm_authors="[]"
 	[[ -n "$since_ts" && -n "$comments_pages" ]] || return 1
-	result=$(printf '%s' "$comments_pages" | jq -r --arg since "$since_ts" '
+	if [[ -n "$repo_slug" ]]; then
+		flat=$(printf '%s' "$comments_pages" | jq -c '[.[] | .[]?]' 2>/dev/null) || return 1
+		perm_authors=$(_claim_permission_trusted_authors "$flat" "$repo_slug") || perm_authors="[]"
+		[[ -n "$perm_authors" ]] || perm_authors="[]"
+	fi
+	result=$(printf '%s' "$comments_pages" | jq -r --arg since "$since_ts" --argjson perm "$perm_authors" '
 		[
 			.[] | .[]?
 			| select((.created_at // "") > $since)
-			| select((.author_association // "") as $a | ["OWNER", "MEMBER", "COLLABORATOR"] | index($a) != null)
+			| select(((.author_association // "") as $a | ["OWNER", "MEMBER", "COLLABORATOR"] | index($a) != null)
+				or ((.author // .user.login // "") as $l | $perm | index($l) != null))
 			| select((.body // "") | test("(^|\\n)CLAIM_RELEASED reason="))
 		] | sort_by(.created_at) | last // empty
 		| .body
@@ -1133,6 +1140,15 @@ _stale_recovery_apply_blocked_release() {
 
 	if ! _stale_recovery_final_evidence_recheck "$issue_number" "$repo_slug" "$expected_dispatch_ts"; then
 		printf 'STALE_RECHECK_BLOCKED: issue #%s in %s — evidence changed before blocked-release takeover\n' "$issue_number" "$repo_slug"
+		return 0
+	fi
+	# Re-run the newest-release selection on a fresh snapshot: a newer release
+	# may have changed the outcome. Leave state untouched for the next sweep.
+	local fresh_pages="" fresh_label=""
+	fresh_pages=$(_stale_recovery_fetch_comments_pages "$issue_number" "$repo_slug")
+	if ! fresh_label=$(_stale_recovery_blocked_release_from_pages "$fresh_pages" "$expected_dispatch_ts" "$repo_slug") ||
+		[[ "$fresh_label" != "$needs_label" ]]; then
+		printf 'STALE_RECHECK_BLOCKED: issue #%s in %s — blocked release changed before takeover\n' "$issue_number" "$repo_slug"
 		return 0
 	fi
 	if ! set_issue_status "$issue_number" "$repo_slug" "$_DDS_STATUS_BLOCKED" "${recov_extra[@]}"; then
@@ -1348,7 +1364,7 @@ _recover_stale_assignment() {
 	fi
 	# GH#41004: a newer trusted blocked release wins over reset-to-available.
 	local _blocked_needs_label=""
-	if _blocked_needs_label=$(_stale_recovery_blocked_release_from_pages "$_comments_pages" "$_latest_dispatch_ts"); then
+	if _blocked_needs_label=$(_stale_recovery_blocked_release_from_pages "$_comments_pages" "$_latest_dispatch_ts" "$repo_slug"); then
 		_stale_recovery_apply_blocked_release "$issue_number" "$repo_slug" "$stale_assignees" \
 			"$reason" "$_latest_dispatch_ts" "$_blocked_needs_label" || return 1
 		return 0
