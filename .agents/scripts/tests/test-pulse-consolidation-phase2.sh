@@ -507,7 +507,15 @@ issue-list)
 	esac ;;
 pr-list) printf '[]\n' ;;
 issue-create) printf 'https://github.com/owner/repo/issues/9999\n' ;;
-api-*) printf '[]\n' ;;
+api-*)
+	case "${2:-}" in
+	# GH#40997: --paginate --slurp returns pages, including one empty page
+	# when no permission-hold events exist. [] is invalid history evidence.
+	repos/owner/repo/issues/123/events\?per_page=100) printf '[[]]\n' ;;
+	# The live-label lookup uses --jq to return a comma-separated string.
+	repos/owner/repo/issues/123) printf '\n' ;;
+	*) printf '[]\n' ;;
+	esac ;;
 issue-edit | issue-comment | label-create | issue-close) ;;
 *) ;;
 esac
