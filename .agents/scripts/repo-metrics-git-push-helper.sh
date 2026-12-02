@@ -51,20 +51,39 @@ metrics_pr_create() {
 	return $?
 }
 
+# Print the wrapper's first [SAFETY] refusal reason from a captured stderr file.
+# Returns 0 with the reason, or 1 when creation failed for another reason.
+metrics_pr_refusal() {
+	local err_file="$1"
+	local line=""
+	[[ -f "$err_file" ]] || return 1
+	while IFS= read -r line || [[ -n "$line" ]]; do
+		if [[ "$line" == '[SAFETY] '* ]]; then
+			printf '%s\n' "${line#'[SAFETY] '}"
+			return 0
+		fi
+	done <"$err_file"
+	return 1
+}
+
 metrics_ensure_pr() {
 	local repo="$1"
 	local base="$2"
 	local state_dir="$3"
 	local existing=""
+	local refusal=""
 	local fallback_token="${AIDEVOPS_METRICS_PR_TOKEN:-}"
 	local body_file="${state_dir}/metrics-pr.md"
+	local err_file="${state_dir}/metrics-pr-create.err"
 	existing=$(metrics_pr_lookup "$repo" "$base") || return 1
 	if [[ -n "$existing" ]]; then
 		printf '::notice::Updated deterministic metrics PR %s (awaiting normal review/checks and merge)\n' "$existing"
 		return 0
 	fi
+	# GH#41099: exactly one routine-pr marker gives this issue-less worker PR its
+	# identity in the PR-body guard (gh-closing-reference-lib.sh).
 	cat >"$body_file" <<EOF
-<!-- aidevops:repository-metrics-pr -->
+<!-- aidevops:routine-pr:repository-metrics -->
 ## Repository metrics publication
 
 Publishes generated metrics through one deterministic PR because the default
@@ -78,15 +97,24 @@ queued, not merged. GITHUB_TOKEN-created PR events can suppress Actions triggers
 use the repository's authorized check-trigger mechanism before merging, never
 bypass required checks. No automatic approval or merge is requested.
 EOF
-	if ! existing=$(metrics_pr_create "$repo" "$base" "$body_file"); then
+	if ! existing=$(metrics_pr_create "$repo" "$base" "$body_file" 2>"$err_file"); then
+		cat "$err_file" >&2
+		refusal=$(metrics_pr_refusal "$err_file") || refusal=""
 		# Recover an API partial success or concurrent creator before using a PAT.
 		existing=$(metrics_pr_lookup "$repo" "$base") || return 1
-		if [[ -z "$existing" && -n "$fallback_token" && "$fallback_token" != "${GH_TOKEN:-}" ]]; then
+		# A body refusal is token-independent: another token cannot fix it.
+		if [[ -z "$existing" && -z "$refusal" && -n "$fallback_token" && "$fallback_token" != "${GH_TOKEN:-}" ]]; then
 			printf '::notice::Job token could not create the metrics PR; retrying once with SYNC_PAT PR API fallback\n'
-			if ! existing=$(metrics_pr_create "$repo" "$base" "$body_file" "$fallback_token"); then
+			if ! existing=$(metrics_pr_create "$repo" "$base" "$body_file" "$fallback_token" 2>"$err_file"); then
+				cat "$err_file" >&2
+				refusal=$(metrics_pr_refusal "$err_file") || refusal=""
 				existing=$(metrics_pr_lookup "$repo" "$base") || return 1
 			fi
 		fi
+	fi
+	if [[ -z "$existing" && -n "$refusal" ]]; then
+		printf '::error::Cannot create metrics PR: the aidevops PR wrapper refused it (%s). This is not a token or permission problem; report it as a framework defect.\n' "$refusal" >&2
+		return 1
 	fi
 	if [[ -z "$existing" ]]; then
 		printf '::error::Cannot create metrics PR: verify caller/job pull-requests: write and Actions "Allow GitHub Actions to create and approve pull requests". If that setting is disabled, configure per-repo SYNC_PAT with Contents and Pull requests: read/write for the PR API fallback; it does not bypass branch protection.\n' >&2
