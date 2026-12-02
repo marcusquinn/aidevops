@@ -126,6 +126,10 @@ source "${SCRIPT_DIR}/worktree-helper-add.sh"
 # shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
 source "${SCRIPT_DIR}/worktree-helper-cmds.sh"
 
+# shellcheck source=./worktree-helper-initializing.sh
+# shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
+source "${SCRIPT_DIR}/worktree-helper-initializing.sh"
+
 # =============================================================================
 # Clean Command sub-library (worktree-clean-lib.sh)
 # =============================================================================
@@ -232,6 +236,9 @@ main() {
 		;;
 	recovery)
 		cmd_recovery "$@"
+		;;
+	recover-initializing)
+		cmd_recover_initializing "$@"
 		;;
 	registry | reg)
 		cmd_registry "$@"

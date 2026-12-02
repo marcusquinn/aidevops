@@ -835,6 +835,11 @@ COMMANDS
                            detects squash merges via gh pr list.
                           Skips worktrees owned by other active sessions (t189)
 
+  recover-initializing <path>
+                         Archive then remove a worktree left `locked initializing`
+                         by an interrupted add. Refuses other lock reasons, fresh
+                         locks, live owners and unverified archives.
+
   recovery               Read-only inventory of current and legacy recoverable
                          worktree archives. Attributed and unknown buckets remain
                          protected for manual review; this command never deletes.

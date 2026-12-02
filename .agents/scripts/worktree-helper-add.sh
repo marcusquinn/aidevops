@@ -2017,7 +2017,11 @@ cmd_add() {
 	fi
 
 	# Create worktree (existing branch → simple checkout; new branch → base-ref dance).
-	_ds_substage_run precreate.create_worktree _cmd_add_create_worktree "$branch" "$path" "$explicit_base" "$explicit_issue" || return 1
+	if ! _ds_substage_run precreate.create_worktree _cmd_add_create_worktree "$branch" "$path" "$explicit_base" "$explicit_issue"; then
+		# GH#41088: an interrupted checkout leaves `locked initializing`; name the recovery.
+		worktree_report_initializing_lock "$(get_repo_root)" "$path" || true
+		return 1
+	fi
 	_cmd_add_register_created_generation "$branch" "$path" "$explicit_issue" || return 1
 	path="$_ADD_CANONICAL_PATH"
 
