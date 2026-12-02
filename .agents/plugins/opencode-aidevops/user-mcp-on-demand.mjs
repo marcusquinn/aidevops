@@ -86,6 +86,29 @@ export function isolateOnDemandMcpGrants(config, mcps) {
 }
 
 /**
+ * GH#41121: let primary agents delegate to user MCP activation agents.
+ * Primary Task allowlists are written at setup from static frontmatter, so
+ * runtime-discovered user MCP agents are otherwise hidden by `"*": "deny"`.
+ * Only primaries that may already delegate to the write-capable `general`
+ * agent are widened; restricted primaries keep their curated lists. The grant
+ * is written last so it wins over the deny under last-match-wins evaluation.
+ * @param {object} config
+ * @param {Array<object>} userMcps - entries from captureUserOnDemandMcps()
+ */
+export function grantPrimaryTaskDelegation(config, userMcps) {
+  const primaries = Object.values(config.agent || {}).filter((profile) => {
+    const task = profile?.mode !== "subagent" && profile?.permission?.task;
+    return task && typeof task === "object" && !Array.isArray(task) && task.general === "allow";
+  });
+  for (const { agentName } of userMcps) {
+    for (const { permission } of primaries) {
+      delete permission.task[agentName];
+      permission.task[agentName] = "allow";
+    }
+  }
+}
+
+/**
  * Force every configured MCP to start disconnected, and describe the user
  * MCPs (those without a registry activation agent) as on-demand entries in the
  * same shape as getOnDemandMcpAgents(). Mutates only the loaded config object;
@@ -162,6 +185,7 @@ export function applyUserOnDemandMcps(config, options) {
   const collisions = [];
   const userMcps = captureUserOnDemandMcps(config, options.directory, collisions);
   const injected = registerUserOnDemandMcpAgents(config, options.agentsDir, userMcps, options.routing, options.state);
+  grantPrimaryTaskDelegation(config, userMcps);
   isolateOnDemandMcpGrants(config, [...getOnDemandMcpAgents(), ...userMcps]);
   if (userMcps.length) {
     const pairs = userMcps.map(({ name, agentName }) => `${name} → @${agentName}`).join(", ");
