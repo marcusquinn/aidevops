@@ -135,7 +135,9 @@ class ReasoningLengthContinue {
   // Why the pending continuation must not be sent, or "" when it may.
   async skipReason(sessionID, state, messageID) {
     if (!await this.isRoot(sessionID, state)) return "not_root";
-    if (await liveStatus(this.client, this.directory, sessionID) !== "idle") return "not_idle";
+    // liveStatus returns "" when the lookup failed; that stop stays unresolved.
+    const status = await liveStatus(this.client, this.directory, sessionID);
+    if (status !== "idle") return status ? "not_idle" : "status_unknown";
     const messages = unwrap(await this.client.session.messages({
       path: { id: sessionID },
       query: { limit: RECENT_MESSAGE_LIMIT },
@@ -150,26 +152,35 @@ class ReasoningLengthContinue {
     this.log("INFO", `[length-continue] skipped reason=${reason} session=${hash}`);
     // The diagnostics toast defers to this module, so a stop it cannot
     // resume must still be visible rather than silent.
-    if (!UNRESOLVED_SKIP_REASONS.has(reason)) return;
-    await this.toast({
-      title: TOAST_TITLE,
-      message: "The model spent its whole output budget on reasoning and stopped. Automatic continuation was not possible; send \"continue\" to resume.",
-      variant: "warning",
-    });
+    if (UNRESOLVED_SKIP_REASONS.has(reason)) {
+      await this.toast({
+        title: TOAST_TITLE,
+        message: "The model spent its whole output budget on reasoning and stopped. Automatic continuation was not possible; send \"continue\" to resume.",
+        variant: "warning",
+      });
+    }
+    return false;
   }
 
   async fire(sessionID, messageID) {
     const state = this.sessions.get(sessionID);
     if (state?.pending?.messageID !== messageID) return false;
-    state.pending = null;
     const settings = lengthContinueSettings(this.env);
-    if (!settings.enabled || this.isHeadless() || typeof this.client?.session?.messages !== "function") return false;
-    const reason = await this.skipReason(sessionID, state, messageID).catch(() => "lookup_failed");
-    const hash = sessionHash(sessionID);
-    if (reason) {
-      await this.reportSkip(reason, hash);
+    if (!settings.enabled || this.isHeadless()) {
+      state.pending = null;
       return false;
     }
+    // Missing client methods throw inside the lookups and resolve to lookup_failed.
+    const reason = await this.skipReason(sessionID, state, messageID).catch(() => "lookup_failed");
+    // Keep the entry pending during the lookups: a user message (or a newer
+    // stop) that arrived meanwhile cancelled it, and nothing may be sent.
+    if (state.pending?.messageID !== messageID) return false;
+    state.pending = null;
+    return reason ? this.reportSkip(reason, sessionHash(sessionID)) : this.dispatch(sessionID, state, settings);
+  }
+
+  async dispatch(sessionID, state, settings) {
+    const hash = sessionHash(sessionID);
     const now = this.now();
     state.sent = state.sent.filter((at) => now - at < HOUR_MS);
     if (state.sent.length >= settings.maxPerHour) return this.giveUp(state, hash, settings);
@@ -178,7 +189,6 @@ class ReasoningLengthContinue {
   }
 
   async send(sessionID, state, hash, settings, now) {
-    if (typeof this.client?.session?.promptAsync !== "function") return false;
     const { request } = state;
     const body = {
       parts: [{ type: "text", text: LENGTH_CONTINUE_TEXT, synthetic: true }],
@@ -193,7 +203,7 @@ class ReasoningLengthContinue {
     } catch (error) {
       state.ownPromptPending = false;
       this.log("WARN", `[length-continue] prompt failed session=${hash}: ${error?.name || "Error"}`);
-      return false;
+      return this.reportSkip("prompt_failed", hash);
     }
     state.sent.push(now);
     const count = state.sent.length;

@@ -49,7 +49,7 @@ test("the raise stays inside the model output limit and the window headroom", ()
   assert.equal(reasoningOutputTokens({ AIDEVOPS_REASONING_OUTPUT_TOKENS: "off" }), 0);
 });
 
-function continueFixture({ env = {}, parentID = "", status = "idle", parts = [] } = {}) {
+function continueFixture({ env = {}, parentID = "", status = "idle", parts = [], onStatus = null, promptError = false } = {}) {
   let now = 1_000_000;
   const timers = [];
   const prompts = [];
@@ -60,9 +60,17 @@ function continueFixture({ env = {}, parentID = "", status = "idle", parts = [] 
   const client = {
     session: {
       get: async () => ({ data: { id: "s1", parentID } }),
-      status: async () => ({ data: status === "idle" ? {} : { s1: { type: status } } }),
+      status: async () => {
+        if (onStatus) await onStatus();
+        if (status === "error") throw new Error("status unavailable");
+        return { data: status === "idle" ? {} : { s1: { type: status } } };
+      },
       messages: async () => ({ data: messages }),
-      promptAsync: async (request) => { prompts.push(request); return { data: true }; },
+      promptAsync: async (request) => {
+        if (promptError) throw new Error("prompt rejected");
+        prompts.push(request);
+        return { data: true };
+      },
     },
     tui: { showToast: async (toast) => { toasts.push(toast); } },
   };
@@ -136,4 +144,23 @@ test("no continuation for visible output, a new user message, a busy, child or d
   }
   assert.equal(isEmptyOutput([{ type: "tool", state: { status: "completed" } }]), false);
   assert.equal(isEmptyOutput([{ type: "tool", state: { status: "error" } }, { type: "text", text: "x", synthetic: true }]), true);
+});
+
+test("a user message during the pre-send lookups cancels the continuation", async () => {
+  let f = null;
+  f = continueFixture({ onStatus: async () => { await f.user("u2"); } });
+  await f.stop("a1");
+  await f.flush();
+  assert.equal(f.prompts.length, 0);
+  assert.equal(f.toasts.length, 0);
+});
+
+test("a failed status lookup or prompt still warns instead of stopping silently", async () => {
+  for (const options of [{ status: "error" }, { promptError: true }]) {
+    const f = continueFixture(options);
+    await f.stop("a1");
+    await f.flush();
+    assert.equal(f.prompts.length, 0, JSON.stringify(options));
+    assert.equal(f.toasts.at(-1)?.body.variant, "warning", JSON.stringify(options));
+  }
 });

@@ -8,7 +8,9 @@ const MAX_PER_HOUR_LIMIT = 20;
 const DISABLED_VALUES = new Set(["0", "false", "off", "no"]);
 
 /** Skips where the session is still stopped and nothing else will resume it. */
-export const UNRESOLVED_SKIP_REASONS = new Set(["identity_unknown", "lookup_failed", "messages_unavailable"]);
+export const UNRESOLVED_SKIP_REASONS = new Set([
+  "identity_unknown", "lookup_failed", "messages_unavailable", "prompt_failed", "status_unknown",
+]);
 
 export const LENGTH_CONTINUE_TEXT = [
   "AIDEVOPS OUTPUT-BUDGET CONTINUE.",

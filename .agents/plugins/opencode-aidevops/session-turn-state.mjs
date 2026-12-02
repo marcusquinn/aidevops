@@ -137,10 +137,12 @@ function rememberOutput(state, messageID) {
 
 function updateToolPart(state, part) {
   state.toolSeen = true;
-  rememberOutput(state, String(part.messageID || ""));
+  const status = String(part.state?.status || "").toLowerCase();
+  // Same evidence as isEmptyOutput(): only a completed tool is output, so a
+  // length stop after an errored tool is still continued and its toast owned there.
+  if (status === "completed") rememberOutput(state, String(part.messageID || ""));
   const callID = String(part.callID || part.id || "");
   if (!callID) return;
-  const status = String(part.state?.status || "").toLowerCase();
   if (ACTIVE_TOOL_STATES.has(status)) {
     state.activeTools.set(callID, safeToolName(part.tool));
     capMap(state.activeTools, MAX_TRACKED_IDS);
