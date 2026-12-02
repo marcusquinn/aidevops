@@ -604,26 +604,6 @@ test_review_shape_enforces_exact_contract() {
 		details="${details} word_limit=${reason:-<empty>}"
 	fi
 
-	local pipe_cell=""
-	pipe_cell="${valid_review/| Reproducible | Yes | Documented |/| Reproducible | Yes | run \`a \\| b\` and a\\|b |}"
-	reason=$(_triage_review_shape_failure_reason "$pipe_cell" "issue")
-	if [[ -n "$reason" ]]; then
-		ok=1
-		details="${details} escaped_or_code_pipe=${reason}"
-	fi
-	pipe_cell="${valid_review/| Reproducible | Yes | Documented |/| Reproducible | Yes | a | b |}"
-	reason=$(_triage_review_shape_failure_reason "$pipe_cell" "issue")
-	if [[ "$reason" != "invalid-review-shape" ]]; then
-		ok=1
-		details="${details} raw_pipe=${reason:-<empty>}"
-	fi
-	pipe_cell="${valid_review/| Reproducible | Yes | Documented |/| Reproducible | Yes | run \`a | b\` |}"
-	reason=$(_triage_review_shape_failure_reason "$pipe_cell" "issue")
-	if [[ "$reason" != "invalid-review-shape" ]]; then
-		ok=1
-		details="${details} raw_code_pipe=${reason:-<empty>}"
-	fi
-
 	reason=$(_triage_review_shape_failure_reason "$valid_pr_review" "issue")
 	if [[ "$reason" != "invalid-review-shape" ]]; then
 		ok=1
@@ -637,6 +617,47 @@ test_review_shape_enforces_exact_contract() {
 
 	print_result "review shape enforces exact bounded recommendation contract" "$ok" "$details"
 	teardown_test_env
+}
+
+test_review_shape_pipe_handling() {
+	setup_test_env
+	load_helpers_under_test
+	local valid_review=""
+	valid_review=$(_valid_review_text)
+	local ok=0
+	local details=""
+	local reason=""
+	local pipe_cell=""
+
+	local orig_row='| Reproducible | Yes | Documented |'
+	# shellcheck disable=SC2016 # Markdown backticks are literal fixture text.
+	local escaped_row='| Reproducible | Yes | run `a \| b` and a\|b |'
+	local raw_row='| Reproducible | Yes | a | b |'
+	# shellcheck disable=SC2016 # Markdown backticks are literal fixture text.
+	local raw_code_row='| Reproducible | Yes | run `a | b` |'
+
+	pipe_cell="${valid_review/"$orig_row"/"$escaped_row"}"
+	reason=$(_triage_review_shape_failure_reason "$pipe_cell" "issue")
+	if [[ -n "$reason" ]]; then
+		ok=1
+		details="escaped_pipe=${reason}"
+	fi
+	pipe_cell="${valid_review/"$orig_row"/"$raw_row"}"
+	reason=$(_triage_review_shape_failure_reason "$pipe_cell" "issue")
+	if [[ "$reason" != "invalid-review-shape" ]]; then
+		ok=1
+		details="${details} raw_pipe=${reason:-<empty>}"
+	fi
+	pipe_cell="${valid_review/"$orig_row"/"$raw_code_row"}"
+	reason=$(_triage_review_shape_failure_reason "$pipe_cell" "issue")
+	if [[ "$reason" != "invalid-review-shape" ]]; then
+		ok=1
+		details="${details} raw_code_pipe=${reason:-<empty>}"
+	fi
+
+	print_result "review shape requires escaped pipes in Notes cells" "$ok" "$details"
+	teardown_test_env
+	return 0
 }
 
 test_dispatch_accepts_clean_review_in_json() {
@@ -1435,6 +1456,7 @@ main() {
 	test_extract_plain_text_fallback
 	test_extract_concats_multiple_text_events
 	test_review_shape_enforces_exact_contract
+	test_review_shape_pipe_handling
 	test_dispatch_accepts_clean_review_in_json
 	test_recommendation_labels_map_exact_decisions
 	test_recommendation_label_provisioning_uses_bounded_rest_routes
