@@ -24,7 +24,7 @@ tools:
 - **Purpose**: uptime and TLS-certificate monitoring for every site, with a public status page per site.
 - **Policy**: one updown.io account monitors every site. Each site gets its own status page on a subdomain of its live domain, `status.<domain>`. Do not create an updown account per site.
 - **Custom domain = two DNS records, no updown.io screen**: `status.<domain>` `CNAME page.updown.io` and `_updown.status.<domain>` `TXT "updown-page=p/<page-token>"`. The TXT record attaches the domain to the page; the whole setup is automatable.
-- **Helper**: `updown-helper.sh` — `list`, `json`, `add`, `update`, `delete`, `metrics`, `recipients`, `status-page list|add|update|delete|domain`. Full flags: `updown-helper.sh help`.
+- **Helper**: `updown-helper.sh` — `list`, `json`, `add`, `update`, `delete`, `metrics`, `downtimes`, `recipients`, `status-page list|add|update|delete|domain`. Full flags: `updown-helper.sh help`.
 - **Credentials**: `aidevops secret set UPDOWN_API_KEY` (the read-write key from updown.io settings). The helper sends it as an `X-API-KEY` header on curl's stdin, never in arguments or URLs.
 - **Defaults**: new checks are private and hourly. Public visibility comes from the site's status page, which lists private checks too.
 - **Not in the API**: account settings, including domain-expiration reminders (off by default). Set them in the updown.io UI. When a step seems UI-only, read the screen first in the user's signed-in browser (`tools/browser/opencode-browse.md`): that is how the custom-domain screen turned out to list only DNS records.
@@ -103,11 +103,18 @@ A status page lists its checks whether or not they are published, so keep checks
 | `update <token> <flags>` | Send only the given fields (`PUT /api/checks/<token>`); adds `--private`. `--recipient` replaces the selection. The URL is never copied from a read, so basic-auth credentials in it are not erased |
 | `list` / `json` | Token, URL, alias and status / raw JSON |
 | `delete <token>` / `metrics <token>` | Delete a check / last month's metrics |
+| `downtimes <token> [--results] [--limit N]` | Read-only: newest N downtimes (default 10, max 100), one line each: start, end, duration, partial, error. `--results` adds a line per probe that updown kept around the start (`down`) and the recovery (`up`), up to five each: time, node, status, code, error, IPv4/IPv6 result, server time (ms) and `cf-ray`. Response bodies are never printed |
 | `recipients` | Alert recipient ids for `--recipient` |
 | `status-page list\|add\|update\|delete` | Manage status pages (`/api/status_pages`) |
 | `status-page domain <page-token> <host>` | Read-only: print the page's two DNS records for `host`, then check them and `https://host/` |
 
 Invalid flag values exit 1 before any API call.
+
+## Investigating a downtime
+
+1. `updown-helper.sh downtimes <check-token>` gives the window and updown's error.
+2. `updown-helper.sh downtimes <check-token> --results --limit 1` shows how each probe failed. A sequence such as 521 → 522 → 525 → 200 means Cloudflare reached no working origin, then recovered. A `cf-ray` value finds the request in Cloudflare's logs.
+3. Compare the window with origin evidence: last boot (`who -b`, `uptime`), web-server and PHP error logs, and the host's status page or incident history. A boot time inside the window points to a host reboot.
 
 ## Handover
 

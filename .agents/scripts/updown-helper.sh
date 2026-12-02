@@ -449,6 +449,81 @@ get_metrics() {
 	return 0
 }
 
+# One line per downtime, newest first. --results adds one line per probe from
+# the requests updown kept around the downtime. Probe lines carry request and
+# response metadata only: response bodies can be large and hold page content.
+# shellcheck disable=SC2016 # jq program; $limit, $results and $phase are jq variables.
+readonly DOWNTIMES_JQ='
+def v: if . == null or . == "" then "-" else tostring end;
+def ms: if type == "number" then (. + 0.5 | floor) else . end | v;
+def probe($phase):
+	"  \($phase)\t\(.request.sent_at | v)\tnode=\(.request.node | v)"
+	+ "\tstatus=\(.status | v)\tcode=\(.response.code | v)"
+	+ "\terror=\(.response.error | v)"
+	+ "\tipv4=\(.response.IPv4.error // .response.IPv4.code | v)"
+	+ "\tipv6=\(.response.IPv6.error // .response.IPv6.code | v)"
+	+ "\tserver_ms=\(.response.timings.server | ms)"
+	+ "\tcf-ray=\(.response.received_headers["cf-ray"] | v)";
+.[:$limit][]
+| "\(.started_at | v)\t\(.ended_at // "ongoing" | v)"
+	+ "\tduration=\(.duration | if . == null then "ongoing" else "\(.)s" end)"
+	+ "\tpartial=\(.partial | v)\terror=\(.error | v)",
+	(if $results then
+		((.down_results // [])[] | probe("down")),
+		((.up_results // [])[] | probe("up"))
+	else empty end)'
+
+get_downtimes() {
+	local token="${1:-}"
+	if [[ $# -gt 0 ]]; then
+		shift
+	fi
+	local results=false
+	local limit=10
+
+	while [[ $# -gt 0 ]]; do
+		local flag="$1"
+		local value="${2:-}"
+		case "$flag" in
+		--results)
+			results=true
+			shift
+			;;
+		--limit)
+			require_flag_value "$flag" "$#" "$value" || return 1
+			limit="$value"
+			shift 2
+			;;
+		*)
+			print_error "Unknown downtimes option: $flag (use --results or --limit N)"
+			return 1
+			;;
+		esac
+	done
+
+	validate_token "$token" "$KIND_CHECK" || return 1
+	# One API page holds the newest 100 downtimes.
+	if ! [[ "$limit" =~ ^[0-9]+$ && "$limit" -ge 1 && "$limit" -le 100 ]]; then
+		print_error "--limit needs a whole number from 1 to 100, got: $limit"
+		return 1
+	fi
+
+	local endpoint="/checks/$token/downtimes"
+	if [[ "$results" == "true" ]]; then
+		endpoint="${endpoint}?results=true"
+	fi
+
+	local response
+	response=$(execute_request "GET" "$endpoint") || return 1
+	if [[ "$(echo "$response" | jq 'length')" == "0" ]]; then
+		echo "No downtimes for $token"
+		return 0
+	fi
+	echo "$response" | jq -r --argjson limit "$limit" --argjson results "$results" \
+		"$DOWNTIMES_JQ" || return 1
+	return 0
+}
+
 list_recipients() {
 	local response
 	response=$(execute_request "GET" "/recipients") || return 1
@@ -772,6 +847,11 @@ Checks:
   update <token> <flags>        Change only the fields given by flags
   delete <token>                Delete a check
   metrics <token>               Show a check's metrics for the last month (JSON)
+  downtimes <token> [--results] [--limit N]
+                                Show the newest N downtimes (default 10, max 100):
+                                start, end, duration, partial, error. --results adds one
+                                line per probe (time, node, codes, errors, server
+                                ms, cf-ray); response bodies are never printed
 
 Check flags (add and update):
   --alias NAME                  Human-readable name
@@ -844,6 +924,9 @@ main() {
 		;;
 	"metrics")
 		get_metrics "$@" || rc=$?
+		;;
+	"downtimes")
+		get_downtimes "$@" || rc=$?
 		;;
 	"recipients")
 		list_recipients || rc=$?
