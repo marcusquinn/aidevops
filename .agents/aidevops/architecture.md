@@ -159,7 +159,7 @@ Implements proven patterns from Lance Martin (LangChain), validated across Claud
 1. **Explicit activation agents** (`activationAgent`): a bounded profile can use `aidevops_mcp` to connect its registry-approved MCP. Playwright is the preferred browser implementation; Playwriter remains explicit legacy compatibility.
 2. **Per-agent permission only** (`globallyEnabled: false`): tool patterns stay hidden globally and are exposed only on the owning agent profile.
 
-**No MCP is always-on, including user-added servers** (GH#40958): every other `mcp` entry in the user's OpenCode config is set to `enabled: false` in the loaded config (never on disk), its `<name>_*` tools are denied globally, and a generated `<name>-mcp` activation subagent may connect it through `aidevops_mcp`. The config hook logs each user MCP and its agent. There is no opt-out. Covered: OpenCode V1; V2, Claude Code and Codex registration are follow-ups.
+**No MCP is always-on, including user-added servers** (GH#40958): every other `mcp` entry in the user's OpenCode config is set to `enabled: false` in the loaded config (never on disk), its `<name>_*` tools are denied globally, and a generated `<name>-mcp` activation subagent may connect it through `aidevops_mcp`. Primary agents whose Task allowlist already permits `general` (including Build+) may delegate to that subagent (GH#41121); restricted primaries keep their curated lists. The config hook logs each user MCP and its agent. There is no opt-out. Covered: OpenCode V1; V2, Claude Code and Codex registration are follow-ups.
 
 Stagehand v4 follows a different bounded route: `stagehand-v4-helper.sh` pins an
 isolated local SDK, not a globally registered MCP. It is not recommended; use it

@@ -85,7 +85,7 @@ test("plain-text Playwriter mention in another agent never changes MCP lifecycle
   });
   assert.match(
     await activation.execute({ action: "connect", name: "playwriter" }, { agent: "SEO" }),
-    /no lifecycle change.*Select @playwriter from OpenCode autocomplete.*pasting the text/,
+    /no lifecycle change.*Task tool using subagent_type "playwriter".*select @playwriter from OpenCode autocomplete.*Pasting the text/,
   );
   assert.match(
     await activation.execute({ action: "disconnect", name: "playwriter" }, { agent: "SEO" }),
