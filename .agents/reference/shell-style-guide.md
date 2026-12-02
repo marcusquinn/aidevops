@@ -696,6 +696,26 @@ Any non-empty result requires triage:
 
 PR #21797 (t3058) — `worker-activity-watchdog.sh` defer-marker writes to `$OUTPUT_FILE` silently neutered `STALL_TIMEOUT` for any CPU-busy worker. The bug shipped undetected for ~1 year because the failure mode was structural invisibility — the timeout simply never fired, and no test exercised the marker-write path with a co-located stall monitor. Regression test pinning the contract: `tests/test-watchdog-no-false-kill.sh` Test 4b. Anti-pattern audit pass: t3071.
 
+## Interactive prompts inside here-string/pipe loops (GH#40986)
+
+A `read` prompt inside `while read ... done <<<"$list"` (or `< file`, or a pipe) reads from the loop's input, not the terminal. The prompt consumes the next list item, so the user's answer is never seen. Under `set -e`, `read` returning 1 at EOF can also abort the script.
+
+```bash
+# Banned: confirm receives the next $methods line, not the user's answer
+while IFS= read -r method; do
+	read -r confirm
+done <<<"$methods"
+
+# Required: loop reads on fd 3; prompt keeps stdin (terminal). EOF means "No"
+while IFS= read -r method <&3; do
+	read -r confirm || confirm=""
+done 3<<<"$methods"
+```
+
+Alternatives: collect items into an array first, then prompt in a `for` loop. Always use `read -r x || x=""` so EOF is treated as "No".
+
+Originating incident: GH#40986 (PR #40996), `doctor-helper.sh` `run_fix()` silently skipped every removal. Audit (GH#41008): `rg -n "read -r (confirm|answer|reply|response)" .agents/scripts/` found no other prompt inside a stdin-fed loop.
+
 ## Related
 
 - **Originating incident**: PR #18728, GH#18702 (primary), GH#18693 (cascade)
