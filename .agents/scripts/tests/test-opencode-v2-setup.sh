@@ -132,6 +132,28 @@ SHIM
 exit 0
 SHIM
 )
+
+# GH#41007: the update check's background setup scrub must drop the opencode2
+# shim's profile together with its foreign OPENCODE_CONFIG, so the shared
+# config falls back to the installed global major (V1 stub above).
+eval "$(sed -n '/^_scrub_inherited_opencode_session_env() {/,/^}/p' \
+	"$REPO_ROOT/.agents/scripts/aidevops-update-check.sh")"
+scrubbed_profile=$(
+	export AIDEVOPS_OPENCODE_PROFILE=v2 OPENCODE_CONFIG="$SANDBOX/isolated-opencode.json" \
+		OPENCODE_CONFIG_DIR="$SANDBOX"
+	_scrub_inherited_opencode_session_env
+	[[ -z "${OPENCODE_CONFIG:-}${OPENCODE_CONFIG_DIR:-}" ]] || exit 1
+	PATH="$SANDBOX/bin:$PATH" python3 "$REPO_ROOT/.agents/scripts/opencode-runtime-profile.py" shared 2>/dev/null
+)
+[[ "$scrubbed_profile" == "v1" ]] ||
+	{ printf 'update-check scrub kept the isolated opencode2 profile: %s\n' "$scrubbed_profile" >&2; exit 1; }
+explicit_profile=$(
+	export AIDEVOPS_OPENCODE_PROFILE=v2
+	_scrub_inherited_opencode_session_env
+	printf '%s' "${AIDEVOPS_OPENCODE_PROFILE:-}"
+)
+[[ "$explicit_profile" == "v2" ]] ||
+	{ printf 'update-check scrub dropped an explicit profile\n' >&2; exit 1; }
 isolated_pool="$SANDBOX/isolated-oauth-pool.json"
 resolved_pool=$(AIDEVOPS_OAUTH_POOL_FILE="$isolated_pool" node --input-type=module -e \
 	'import(process.argv[1]).then((module) => process.stdout.write(module.POOL_FILE))' \

@@ -618,6 +618,34 @@ _in_isolated_runtime_session() {
 }
 
 # -----------------------------------------------------------------------------
+# _scrub_inherited_opencode_session_env: run in a background setup subshell.
+# GH#33046: an inherited per-process OPENCODE_CONFIG/OPENCODE_CONFIG_DIR must
+# never become setup's write target. GH#41007: a foreign OPENCODE_CONFIG is also
+# the only evidence that AIDEVOPS_OPENCODE_PROFILE came from an isolated runtime
+# session (the opencode2 shim), so drop that profile with it. Same rule as
+# shared_config_profile() in opencode-runtime-profile.py; a profile exported
+# without a foreign OPENCODE_CONFIG stays an explicit operator choice.
+# -----------------------------------------------------------------------------
+_scrub_inherited_opencode_session_env() {
+	local session_config="${OPENCODE_CONFIG:-}"
+	local shared_config="${HOME}/.config/opencode/opencode.json"
+	local session_real="" shared_real=""
+	if [[ -n "${AIDEVOPS_OPENCODE_PROFILE:-}" && -n "$session_config" ]]; then
+		session_real=$(python3 -c 'import os, sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' \
+			"$session_config" 2>/dev/null) || session_real=""
+		shared_real=$(python3 -c 'import os, sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' \
+			"$shared_config" 2>/dev/null) || shared_real=""
+		session_config="${session_config/#\~/$HOME}"
+		if [[ -z "$session_real" || "$session_real" != "$shared_real" ]] &&
+			[[ "$session_config" != "$shared_config" && ! "$session_config" -ef "$shared_config" ]]; then
+			unset AIDEVOPS_OPENCODE_PROFILE
+		fi
+	fi
+	unset OPENCODE_CONFIG OPENCODE_CONFIG_DIR
+	return 0
+}
+
+# -----------------------------------------------------------------------------
 # _check_hotfix_available: poll for hotfix-v* tags newer than the deployed version.
 # Uses a shorter interval (5 minutes) than the regular update check (~24h).
 # Reads auto_hotfix_accept from ~/.aidevops/configs/auto-hotfix.conf.
@@ -657,7 +685,7 @@ _hotfix_auto_apply() {
 		# GH#33046: the greeting runs this check inside whatever OpenCode
 		# process started the session, including another tool's sandboxed
 		# child. Its per-process config must never become setup's write target.
-		unset OPENCODE_CONFIG OPENCODE_CONFIG_DIR
+		_scrub_inherited_opencode_session_env
 		cd "$framework_repo" || exit 1
 		git pull --ff-only origin main >/dev/null 2>&1
 		if [[ -x "$setup_script" ]]; then
@@ -850,7 +878,7 @@ _check_script_drift() {
 	# never holds the parent's stdout FD open for synchronous callers.
 	# GH#33046: never pass an inherited per-process OpenCode config to setup.
 	(
-		unset OPENCODE_CONFIG OPENCODE_CONFIG_DIR
+		_scrub_inherited_opencode_session_env
 		bash "$setup_script" --stage ai-session || bash "$setup_script" --non-interactive
 	) >/dev/null 2>&1 &
 
