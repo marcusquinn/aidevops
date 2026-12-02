@@ -281,7 +281,9 @@ def materialize_pinned_runtime(profile):
             f"v{PINNED_RUNTIME_SCHEMA_VERSION}-{agents_digest[:16]}-{config_digest[:16]}"
         )
         pinned_agents = root / "agents"
-        expected_config = pinned_opencode_config(source_config, source_agents, pinned_agents)
+        expected_config = pinned_opencode_config(
+            source_config, source_agents, pinned_agents, staging / "agents"
+        )
         expected_commands = expected_command_payloads(source_config, source_agents, pinned_agents)
         expectation = {
             "commands": expected_commands,
