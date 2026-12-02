@@ -545,7 +545,10 @@ _worker_briefed_issue_read() {
 	}
 	WORKER_BRIEFED_READ_OUT=$(gh api "$issue_api" --jq "$jq_filter" 2>"$err_file") || read_rc=$?
 	if [[ "$read_rc" -eq 75 ]]; then
-		retry_at=$(sed -n 's/.*retry_at=\([^ ]*\).*/\1/p;T;q' "$err_file")
+		retry_at=$(sed -n '/retry_at=/ {
+			s/.*retry_at=\([^ ]*\).*/\1/p
+			q
+		}' "$err_file")
 		[[ -z "$retry_at" || "$retry_at" == unknown ]] || suffix=" retry_at=${retry_at}"
 		WORKER_BRIEFED_TRUST_REASON="linked issue metadata deferred: GitHub API read deferred (rate budget); retry after reset${suffix} (t2449)"
 		rm -f "$err_file"
