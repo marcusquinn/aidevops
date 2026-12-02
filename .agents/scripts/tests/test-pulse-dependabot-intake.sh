@@ -549,7 +549,7 @@ test_policy_only_replacement_preserves_source() {
 
 	rm -f "${TEST_ROOT}/create-args" "${TEST_ROOT}/pr-close-args"
 	OPEN_ISSUES_JSON="[]"
-	CLOSED_ISSUES_JSON='[{"number":42,"body":"<!-- aidevops:dependabot-pr-intake repo=owner/repo pr=30038 -->","labels":[{"name":"origin:worker"},{"name":"status:done"},{"name":"solved:worker"}]}]'
+	CLOSED_ISSUES_JSON='[{"number":42,"body":"<!-- aidevops:dependabot-pr-intake repo=owner/repo pr=30038 -->\n<!-- aidevops:dependabot-intake-head head=head-current -->","labels":[{"name":"origin:worker"},{"name":"status:done"},{"name":"solved:worker"}]}]'
 	AUTHENTIC=1
 	PR_LABELS=""
 	PR_FINAL_JSON='{"state":"OPEN","headRefOid":"head-current","baseRefOid":"base-current","baseRefName":"main","labels":[]}'
@@ -561,6 +561,36 @@ test_policy_only_replacement_preserves_source() {
 		"replacement #99 lacks verified dependency-content coverage; preserving source"
 	BASE_TREE_JSON='{"truncated":false,"tree":[{"path":"package.json","type":"blob","mode":"100644","sha":"manifest-updated"},{"path":"bun.lock","type":"blob","mode":"100644","sha":"lock-updated"}]}'
 	CLOSED_ISSUES_JSON="[]"
+	SUPERSEDING_PR=""
+	return 0
+}
+
+test_retargeted_head_creates_fresh_intake_once() {
+	local route_rc=0
+	local create_count=0
+
+	rm -f "${TEST_ROOT}/create-args" "${TEST_ROOT}/pr-close-args" "${TEST_ROOT}/created-body"
+	OPEN_ISSUES_JSON="[]"
+	CLOSED_ISSUES_JSON='[{"number":42,"body":"<!-- aidevops:dependabot-pr-intake repo=owner/repo pr=30038 -->\n<!-- aidevops:dependabot-intake-head head=head-old -->","labels":[{"name":"origin:worker"},{"name":"status:done"},{"name":"solved:worker"}]}]'
+	AUTHENTIC=1
+	PR_LABELS=""
+	PR_FINAL_JSON='{"state":"OPEN","headRefOid":"head-current","baseRefOid":"base-current","baseRefName":"main","labels":[]}'
+	BASE_TREE_JSON='{"truncated":false,"tree":[{"path":"package.json","type":"blob","mode":"100644","sha":"manifest-old"},{"path":"bun.lock","type":"blob","mode":"100644","sha":"lock-old"}]}'
+	SUPERSEDING_PR="99"
+	_pulse_route_dependabot_pr_to_worker_issue "30038" "owner/repo" "app/dependabot" "head-current" "policy-ineligible" || route_rc=$?
+	[[ "$route_rc" -eq 0 && -e "${TEST_ROOT}/create-args" && ! -e "${TEST_ROOT}/pr-close-args" ]] || return 1
+	assert_file_contains "fresh intake binds the new head" "${TEST_ROOT}/created-body" \
+		"<!-- aidevops:dependabot-intake-head head=head-current -->"
+	assert_file_contains "retarget is diagnosed" "$LOGFILE" "was for head head-old, not current head head-current; creating fresh intake"
+	# Next pass: the open intake owns the head, so no second intake is created.
+	rm -f "${TEST_ROOT}/create-args"
+	OPEN_ISSUES_JSON='[{"number":43,"url":"https://github.com/owner/repo/issues/43","body":"<!-- aidevops:dependabot-pr-intake repo=owner/repo pr=30038 -->","labels":[{"name":"origin:worker"},{"name":"dependencies"}],"assignees":[]}]'
+	_pulse_route_dependabot_pr_to_worker_issue "30038" "owner/repo" "app/dependabot" "head-current" "policy-ineligible" || route_rc=$?
+	[[ ! -e "${TEST_ROOT}/create-args" ]] || create_count=1
+	[[ "$create_count" -eq 0 ]] || return 1
+	BASE_TREE_JSON='{"truncated":false,"tree":[{"path":"package.json","type":"blob","mode":"100644","sha":"manifest-updated"},{"path":"bun.lock","type":"blob","mode":"100644","sha":"lock-updated"}]}'
+	CLOSED_ISSUES_JSON="[]"
+	OPEN_ISSUES_JSON="[]"
 	SUPERSEDING_PR=""
 	return 0
 }
@@ -601,7 +631,7 @@ test_mode_mismatch_preserves_source() {
 	local route_rc=0
 
 	rm -f "${TEST_ROOT}/pr-close-args"
-	CLOSED_ISSUES_JSON='[{"number":42,"body":"<!-- aidevops:dependabot-pr-intake repo=owner/repo pr=30038 -->","labels":[{"name":"origin:worker"},{"name":"status:done"},{"name":"solved:worker"}]}]'
+	CLOSED_ISSUES_JSON='[{"number":42,"body":"<!-- aidevops:dependabot-pr-intake repo=owner/repo pr=30038 -->\n<!-- aidevops:dependabot-intake-head head=head-current -->","labels":[{"name":"origin:worker"},{"name":"status:done"},{"name":"solved:worker"}]}]'
 	BASE_TREE_JSON='{"truncated":false,"tree":[{"path":"package.json","type":"blob","mode":"100755","sha":"manifest-updated"},{"path":"bun.lock","type":"blob","mode":"100644","sha":"lock-updated"}]}'
 	SUPERSEDING_PR="99"
 	_pulse_route_dependabot_pr_to_worker_issue "30038" "owner/repo" "app/dependabot" "head-current" "policy-ineligible" || route_rc=$?
@@ -911,6 +941,7 @@ main() {
 	test_preserves_explicit_maintainer_hold
 	test_closes_policy_held_source_after_verified_replacement
 	test_policy_only_replacement_preserves_source
+	test_retargeted_head_creates_fresh_intake_once
 	test_unavailable_coverage_evidence_preserves_source
 	test_malformed_coverage_snapshot_preserves_source
 	test_mode_mismatch_preserves_source
