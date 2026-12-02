@@ -414,6 +414,55 @@ test_reaped_child_pid_never_signals_foreign_tree() {
 	return 0
 }
 
+# GH#41029: torn shared process-table rows (`1 3763 S Tue ...`) once made PID 1
+# a "descendant", and cleanup TERMed every app on the host. A corrupt table
+# must record nothing, impossible descendants must reject the walk, and a
+# snapshot holding any impossible row must be discarded before signalling.
+test_corrupt_process_table_never_widens_snapshot() {
+	local table_file="${TEST_ROOT}/torn.tbl"
+	local snapshot_file="${TEST_ROOT}/torn-snapshot.tsv"
+	local signals_file="${TEST_ROOT}/torn-signals"
+	local rows=""
+	local rows_status=0
+	printf '%s\n' '#ts=1' \
+		' 5000   900  5000 Ss   Wed Dec  2 03:15:39 2026' \
+		' 5001  5000  5000 S    Wed Dec  2 03:15:40 2026' \
+		'     1  5001 S    Tue Dec  1 16:27:02 2026' \
+		' 3763     1  3763 S    Tue Dec  1 16:27:02 2026' >"$table_file"
+	rows="$(_sandbox_descendant_rows 5000 "Wed Dec 2 03:15:39 2026" "$table_file" 2>/dev/null)" || rows_status=$?
+	if [[ "$rows_status" -eq 3 && -z "$rows" ]]; then
+		record_result "torn process-table row rejects the whole read" 0
+	else
+		record_result "torn process-table row rejects the whole read" 1 "status=${rows_status} rows=${rows}"
+	fi
+
+	rows_status=0
+	printf '%s\n' '#ts=1' \
+		' 5000   900  5000 Ss   Wed Dec  2 03:15:39 2026' \
+		' 5001  5000  5000 S    Wed Dec  2 03:15:40 2026' \
+		' 3763  5001  3763 S    Tue Dec  1 16:27:02 2026' >"$table_file"
+	rows="$(_sandbox_descendant_rows 5000 "Wed Dec 2 03:15:39 2026" "$table_file" 2>/dev/null)" || rows_status=$?
+	if [[ "$rows_status" -eq 5 && -z "$rows" ]]; then
+		record_result "descendant older than the sandbox child rejects the walk" 0
+	else
+		record_result "descendant older than the sandbox child rejects the walk" 1 "status=${rows_status} rows=${rows}"
+	fi
+
+	printf '5001\t5000\tWed Dec 2 03:15:40 2026\n1\tS\tDec 1 16:27:02 2026\n3763\t3763\tTue Dec 1 16:27:02 2026\n' >"$snapshot_file"
+	kill() {
+		printf '%s\n' "$*" >>"$signals_file"
+		return 0
+	}
+	_sandbox_pgkill_cleanup "" "" "" "$snapshot_file" "Wed Dec 2 03:15:39 2026" 2>/dev/null
+	unset -f kill
+	if [[ ! -s "$signals_file" && ! -e "$snapshot_file" ]]; then
+		record_result "snapshot with impossible rows is discarded before signalling" 0
+	else
+		record_result "snapshot with impossible rows is discarded before signalling" 1 "signals=$(tr '\n' ';' <"$signals_file" 2>/dev/null)"
+	fi
+	return 0
+}
+
 main() {
 	trap cleanup EXIT
 	trap 'cleanup; exit 130' INT
@@ -429,6 +478,7 @@ main() {
 	test_snapshot_removed_before_grace_period
 	test_missing_self_pgid_avoids_group_signal
 	test_reaped_child_pid_never_signals_foreign_tree
+	test_corrupt_process_table_never_widens_snapshot
 	if [[ -d /proc/self ]]; then
 		test_dead_target_identity
 	fi
