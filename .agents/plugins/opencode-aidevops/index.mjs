@@ -71,6 +71,8 @@ import { createSessionRecoveryMarkerHandler } from "./session-recovery-marker.mj
 import { createSessionStallRecovery } from "./session-stall-recovery.mjs";
 import { createSessionTurnDiagnostics } from "./session-turn-diagnostics.mjs";
 import { createOutputLimitNotice } from "./session-turn-state.mjs";
+import { createReasoningLengthContinue } from "./reasoning-length-continue.mjs";
+import { createReasoningOutputBudget } from "./reasoning-output-budget.mjs";
 import { stampCommandPrompt } from "./tui-prompts.mjs";
 import { installDbActivityHeartbeat } from "./db-activity-heartbeat.mjs";
 import { createSessionBusHooks, remoteBusContext } from "./session-bus-plugin.mjs";
@@ -554,6 +556,8 @@ export async function AidevopsPlugin({ directory, client }) {
   // Duplicate AGENTS.md Read reminders (GH#32444); OpenCode 1 only.
   const instructionReminders = createInstructionReminderCompactor();
   const outputLimitNotice = createOutputLimitNotice();
+  // GH#41002: output room for adaptive thinking at high effort.
+  const reasoningOutputBudget = createReasoningOutputBudget({ log: qualityLog });
 
   // TTSR hooks
   const {
@@ -707,6 +711,13 @@ export async function AidevopsPlugin({ directory, client }) {
     isHeadless,
     log: qualityLog,
   });
+  // GH#41002: resume a root session whose step spent its output on reasoning.
+  const reasoningLengthContinue = createReasoningLengthContinue({
+    client,
+    directory,
+    isHeadless,
+    log: qualityLog,
+  });
   // GH#35517: busy/idle heartbeat consumed by the OpenCode DB archive idle gate.
   const dbActivityHeartbeat = installDbActivityHeartbeat();
 
@@ -779,6 +790,8 @@ export async function AidevopsPlugin({ directory, client }) {
       );
       // GH#32934/GH#36169: last, so no earlier hook can change compaction effort.
       applyCompactionEffort(input, output, modelRouting, { log: qualityLog });
+      // GH#41002: after every effort change; skips compaction requests.
+      reasoningOutputBudget.apply(input, output);
       return applied;
     },
 
@@ -856,6 +869,7 @@ export async function AidevopsPlugin({ directory, client }) {
         Promise.resolve(sessionStallRecovery.handleEvent(input)),
         sessionTurnDiagnostics.handleEvent(input).catch((err) => debugEventError("turn diagnostics", err)),
         providerOverloadRetry.handleEvent(input).catch((err) => debugEventError("provider overload retry", err)),
+        reasoningLengthContinue.handleEvent(input).catch((err) => debugEventError("length continue", err)),
         Promise.resolve().then(() => dbActivityHeartbeat.handleEvent(input)).catch((err) => debugEventError("db activity heartbeat", err)),
         sessionBus.handleEvent(input),
         greetingHandler(input).catch((err) => debugEventError("greeting handler", err)),
