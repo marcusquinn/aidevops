@@ -946,6 +946,126 @@ _Closed by deterministic merge pass stale non-closing PR retirement (GH#39213)._
 }
 
 #######################################
+# Name the most recent merged PR that references an issue (best effort), so an
+# empty-diff retirement comment can point at the PR carrying the content.
+# Args: $1=repo_slug, $2=issue number, $3=PR number to exclude
+# Stdout: merged PR number, or nothing when none is found
+# Returns: 0 always
+#######################################
+_worker_briefed_find_merged_pr_for_issue() {
+	local repo_slug="$1"
+	local issue_number="$2"
+	local exclude_pr="$3"
+	local pattern="" found=""
+	[[ "$issue_number" =~ ^[1-9][0-9]*$ && "$exclude_pr" =~ ^[1-9][0-9]*$ ]] || return 0
+	pattern="(^|[^[:alnum:]_])((close[sd]?|fix(e[sd])?|resolve[sd]?|for|refs?):?[[:space:]]+#${issue_number}|GH#${issue_number})([^0-9]|$)"
+	found=$(gh pr list --repo "$repo_slug" --state merged --search "#${issue_number} in:body" --limit 20 \
+		--json number,body,mergedAt 2>/dev/null |
+		jq -r --arg p "$pattern" --argjson ex "$exclude_pr" \
+			'[.[] | select(.number != $ex and ((.body // "") | test($p; "i")))] | sort_by(.mergedAt) | reverse | .[0].number // empty' 2>/dev/null) || found=""
+	if [[ "$found" =~ ^[1-9][0-9]*$ ]]; then
+		printf '%s\n' "$found"
+	fi
+	return 0
+}
+
+#######################################
+# Label gate for empty-diff retirement (GH#41083): a worker-origin PR with no
+# hold, interactive, opt-out or follow-up label.
+# Args: $1=PR labels (csv)
+# Returns: 0=eligible, 1=not eligible
+#######################################
+_worker_briefed_empty_diff_labels_eligible() {
+	local labels_csv="${1:-}"
+	case ",${labels_csv}," in
+	*,origin:interactive,* | *,hold-for-review,* | *,no-auto-dispatch,* | *,needs-maintainer-review,* | *,do-not-close,* | *,intentional-follow-up,* | *,follow-up,*) return 1 ;;
+	*,origin:worker,* | *,origin:worker-takeover,*) return 0 ;;
+	esac
+	return 1
+}
+
+#######################################
+# Close an open worker PR that GitHub reports with zero changed files after its
+# head merged (or is already contained in) the current base (GH#41083). Its
+# content is already in the base, so it can never add value, yet an open
+# orphan-recovery or conflict-repaired PR keeps its still-open issue held by the
+# dispatch PR-evidence dedup layer. Unlike GH#39213 this does not need the
+# linked issue to be completed: the issue stays open for any remaining work.
+# Fail closed: any API error, draft, protected or non-worker PR, non-empty or
+# unreadable file list, head not tied to the base, or a head that moves between
+# reads leaves the PR open.
+#
+#aidevops:trust-boundary — closes only on head-bound evidence read twice, and
+# never a hold, interactive, cross-repository or protected-label PR.
+#
+# Args: $1=pr_number, $2=repo_slug, $3=PR labels (csv),
+#       $4=expected head sha (optional; pinned by the merge pass)
+# Returns: 0=PR closed, 1=not retired
+#######################################
+_worker_briefed_retire_empty_base_merged_pr() {
+	local pr_number="$1"
+	local repo_slug="$2"
+	local labels_csv="${3:-}"
+	local expected_head="${4:-}"
+	local pr_api="" api_root="" pr_tsv="" state="" draft="" changed="" head_before="" head_now=""
+	local base_ref="" same_repo="" live_labels="" files_len="" compare_tsv="" behind="" ahead=""
+	local body="" work_issues="" work_issue="" carrier_pr="" carrier_text=""
+	[[ "${DRY_RUN:-0}" != "1" ]] || return 1
+	[[ "$pr_number" =~ ^[1-9][0-9]*$ && "$repo_slug" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || return 1
+	# The merge-pass snapshot only avoids API reads for non-worker PRs; the
+	# live labels read below decide, so a hold added since the snapshot wins.
+	_worker_briefed_empty_diff_labels_eligible "$labels_csv" || return 1
+	api_root="repos/${repo_slug}"
+	pr_api="${api_root}/pulls/${pr_number}"
+	pr_tsv=$(gh api "$pr_api" --jq '[.state, (.draft | tostring), (.changed_files | tostring), (.head.sha // ""), (.base.ref // ""), ((.head.repo.full_name // "") == (.base.repo.full_name // "x") | tostring), ([.labels[]?.name] | join(","))] | @tsv' 2>/dev/null) || return 1
+	IFS=$'\t' read -r state draft changed head_before base_ref same_repo live_labels <<<"$pr_tsv"
+	[[ "$state" == "open" && "$draft" == false && "$changed" == 0 && "$same_repo" == true ]] || return 1
+	_worker_briefed_empty_diff_labels_eligible "$live_labels" || return 1
+	[[ "$head_before" =~ ^[0-9a-f]{40}$ && "$base_ref" =~ ^[A-Za-z0-9._/-]+$ ]] || return 1
+	if [[ -n "$expected_head" && "$head_before" != "$expected_head" ]]; then
+		return 1
+	fi
+	# A reported count alone can lag the diff: require the file list to be empty too.
+	files_len=$(gh api "${pr_api}/files?per_page=1" --jq 'length' 2>/dev/null) || return 1
+	[[ "$files_len" == "0" ]] || return 1
+	# The head must be tied to the base: it contains the current base tip (a merge
+	# of the base) or every commit on it is already in the base.
+	compare_tsv=$(gh api "${api_root}/compare/${base_ref}...${head_before}" \
+		--jq '[(.behind_by | tostring), (.ahead_by | tostring)] | @tsv' 2>/dev/null) || return 1
+	IFS=$'\t' read -r behind ahead <<<"$compare_tsv"
+	[[ "$behind" =~ ^[0-9]+$ && "$ahead" =~ ^[0-9]+$ ]] || return 1
+	[[ "$behind" -eq 0 || "$ahead" -eq 0 ]] || return 1
+
+	# Name the PR carrying the content when the single linked work issue is clear.
+	body=$(gh api "$pr_api" --jq '.body // ""' 2>/dev/null) || body=""
+	work_issues=$(printf '%s' "$body" | grep -ioE '(^|[^[:alnum:]_])(for|refs?|resolves|closes|fixes)[[:space:]]+#[0-9]+' | grep -oE '[0-9]+' | sort -u) || work_issues=""
+	if [[ -n "$work_issues" && "$work_issues" != *$'\n'* ]]; then
+		work_issue="$work_issues"
+		carrier_pr=$(_worker_briefed_find_merged_pr_for_issue "$repo_slug" "$work_issue" "$pr_number")
+	fi
+	if [[ -n "$carrier_pr" ]]; then
+		carrier_text=" Merged PR #${carrier_pr} for issue #${work_issue} carries that content."
+	fi
+
+	# Re-read the head immediately before closing; a push in between keeps it open.
+	head_now=$(gh api "$pr_api" --jq '.head.sha // ""' 2>/dev/null) || return 1
+	[[ "$head_now" == "$head_before" ]] || return 1
+
+	if gh pr close "$pr_number" --repo "$repo_slug" \
+		--comment "Closing (empty-diff): GitHub reports no changed files for this PR at head ${head_before:0:12}, and that head already contains \`${base_ref}\` (or is contained in it), so its content is already in \`${base_ref}\`.${carrier_text} An open PR with no diff only holds its issue through PR evidence and can never merge. The linked issue is not closed by this action and stays open for any remaining work. Reopen if this was closed in error.
+
+_Closed by deterministic merge pass empty-diff retirement (GH#41083)._" \
+		>/dev/null 2>&1; then
+		if declare -F _pulse_merge_invalidate_pr_list_cache >/dev/null 2>&1; then
+			_pulse_merge_invalidate_pr_list_cache "$repo_slug" "closed empty-diff PR #${pr_number}"
+		fi
+		echo "[pulse-merge] worker-briefed: closed PR #${pr_number} in ${repo_slug} (empty-diff) head ${head_before:0:12} contained in ${base_ref}${carrier_pr:+; content carried by PR #${carrier_pr}} (GH#41083)" >>"${LOGFILE:-/dev/null}"
+		return 0
+	fi
+	return 1
+}
+
+#######################################
 # Post one idempotent PR comment and add a discoverable label for a PR whose
 # non-closing reference points at a not-open issue. Comment is keyed by marker
 # and deduped against existing PR comments; it never grants merge authority.
