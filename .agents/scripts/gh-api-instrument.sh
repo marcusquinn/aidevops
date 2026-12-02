@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
+# GH#41125: bash names a sourced file in BASH_SOURCE; zsh names it in $0.
+_GH_API_INSTRUMENT_SELF="${BASH_SOURCE[0]:-$0}"
 # shellcheck source=mkdir-exclusive.sh
-source "${BASH_SOURCE[0]%/*}/mkdir-exclusive.sh"
+source "${_GH_API_INSTRUMENT_SELF%/*}/mkdir-exclusive.sh"
+unset _GH_API_INSTRUMENT_SELF
 
 # =============================================================================
 # gh-api-instrument.sh -- Lightweight gh API call instrumentation (t2902)
