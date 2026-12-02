@@ -89,7 +89,9 @@ cmd_list() {
 					local merged_marker=""
 					local default_branch
 					default_branch=$(get_default_branch)
-					if [[ -n "$worktree_branch" ]] && git branch --merged "$default_branch" 2>/dev/null | grep -q "^\s*$worktree_branch$"; then
+					local merged_branches=""
+					merged_branches=$(git branch --merged "$default_branch" 2>/dev/null || true)
+					if [[ -n "$worktree_branch" ]] && grep -q "^\s*$worktree_branch$" <<<"$merged_branches"; then
 						merged_marker=" ${YELLOW}(merged)${NC}"
 					fi
 
@@ -834,6 +836,11 @@ COMMANDS
                            confirmed merged (dirty state = abandoned WIP). Also
                            detects squash merges via gh pr list.
                           Skips worktrees owned by other active sessions (t189)
+
+  recover-initializing <path>
+                         Archive then remove a worktree left `locked initializing`
+                         by an interrupted add. Refuses other lock reasons, fresh
+                         locks, live owners and unverified archives.
 
   recovery               Read-only inventory of current and legacy recoverable
                          worktree archives. Attributed and unknown buckets remain
