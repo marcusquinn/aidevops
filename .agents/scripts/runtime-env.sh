@@ -113,6 +113,32 @@ aidevops_systemd_path_env() {
 	return 0
 }
 
+# Compose before transport escaping: login profiles can replace the baked PATH.
+# Resolve nvm at execution time, not setup time, and explicitly select default
+# even when the profile already activated another version or the cwd has .nvmrc.
+# No nvm installation means no PATH change; never restore the stale baked PATH.
+_scheduler_login_command() {
+	local exec_command="$1"
+	# Expand these variables in the scheduled login shell, not during setup.
+	# shellcheck disable=SC2016
+	printf '%s %s' 'if [[ -f "${NVM_DIR:-$HOME/.nvm}/nvm.sh" ]]; then export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"; . "$NVM_DIR/nvm.sh" --no-use && nvm use --silent default; fi;' "$exec_command"
+	return 0
+}
+
+# Emit one complete bash -lc argument for ExecStart: protect runtime dollars
+# from systemd expansion, then quote backslashes, specifiers and double quotes.
+aidevops_systemd_login_exec() {
+	local exec_command="$1"
+	local value=""
+	value=$(_scheduler_login_command "$exec_command")
+	value="${value//\$/\$\$}"
+	value="${value//\\/\\\\}"
+	value="${value//%/%%}"
+	value="${value//\"/\\\"}"
+	printf '"%s"' "$value"
+	return 0
+}
+
 # Backward-compatible name used by launchd plist generators.
 aidevops_launchd_sanitized_path() {
 	aidevops_service_path "$@"
