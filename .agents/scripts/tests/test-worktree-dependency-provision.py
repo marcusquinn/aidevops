@@ -28,6 +28,7 @@ class ProvisionTests(unittest.TestCase):
     def setUp(self):
         previous_umask = os.umask(0o022)
         self.addCleanup(os.umask, previous_umask)
+        self.hoisted_mode, self.pnpm_bin = "1", None
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
@@ -62,8 +63,7 @@ class ProvisionTests(unittest.TestCase):
     def validate(self):
         return provision.identity(self.repo, self.wt, Path("."))
 
-    def run_restore(self, owner="current", exact="true", root="auto", budget="67108864", interactive=False,
-                    hoisted="1", pnpm_bin=None):
+    def run_restore(self, owner="current", exact="true", root="auto", budget="67108864", interactive=False):
         # All ownership and controller inputs are fixtures; never use the live registry.
         script = r'''
 source "$1/worktree-helper-add.sh"
@@ -89,9 +89,9 @@ fi
                "WORKTREE_NODE_MODULES_RESTORE_ROOT_ENABLED": root,
                "WORKTREE_NODE_MODULES_RESTORE_ENABLED": "1",
                "WORKTREE_NODE_MODULES_RESTORE_MAX_BYTES": budget,
-               "WORKTREE_NODE_MODULES_RESTORE_HOISTED": hoisted}
-        if pnpm_bin:
-            env["PATH"] = f"{pnpm_bin}{os.pathsep}{env['PATH']}"
+               "WORKTREE_NODE_MODULES_RESTORE_HOISTED": self.hoisted_mode}
+        if self.pnpm_bin:
+            env["PATH"] = f"{self.pnpm_bin}{os.pathsep}{env['PATH']}"
         # Fixed shell program above; all parameters are isolated fixture paths.
         # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
         subprocess.run(  # nosec B603 -- resolved Bash, fixed fixture program and fixture-only argv.
@@ -363,7 +363,8 @@ fi
              str(self.repo), str(self.wt), ".", "--workspace-list"], capture_output=True, text=True)
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stderr, "dependency-provision-rejected reason=unsupported-node-linker-hoisted\n")
-        self.run_restore(interactive=True, hoisted="0")  # kill switch keeps t19381 behaviour
+        self.hoisted_mode = "0"  # kill switch keeps t19381 behaviour
+        self.run_restore(interactive=True)
         log = (self.root / "restore.log").read_text()
         self.assertNotIn("outcome=provisioned", log)
         self.assertNotIn("incomplete-package-inventory", log)
@@ -388,7 +389,8 @@ fi
     @unittest.skipUnless(sys.platform == "darwin", "APFS clonefile(2) requires macOS")
     def test_hoisted_workspace_is_provisioned_by_directory_clone(self):
         bin_dir = self.make_hoisted()
-        self.run_restore(interactive=True, pnpm_bin=str(bin_dir))
+        self.pnpm_bin = str(bin_dir)
+        self.run_restore(interactive=True)
         log = (self.root / "restore.log").read_text()
         self.assertIn("package=. outcome=provisioned elapsed_seconds=", log)
         self.assertEqual((self.wt / "node_modules/example/index.js").read_text(), "export const fixture = 1;\n")
@@ -401,7 +403,8 @@ fi
     @unittest.skipUnless(sys.platform == "darwin", "APFS clonefile(2) requires macOS")
     def test_hoisted_reconcile_failure_removes_clone(self):
         bin_dir = self.make_hoisted(pnpm_exit=1)
-        self.run_restore(interactive=True, pnpm_bin=str(bin_dir))
+        self.pnpm_bin = str(bin_dir)
+        self.run_restore(interactive=True)
         log = (self.root / "restore.log").read_text()
         self.assertIn("hoisted-reconcile-failed", log)
         self.assertNotIn("outcome=provisioned", log)
@@ -413,7 +416,8 @@ fi
     def test_hoisted_lock_mismatch_leaves_nothing_behind(self):
         bin_dir = self.make_hoisted()
         (self.wt / "pnpm-lock.yaml").write_text("different")
-        self.run_restore(interactive=True, pnpm_bin=str(bin_dir))
+        self.pnpm_bin = str(bin_dir)
+        self.run_restore(interactive=True)
         self.assertIn("stale-lock-identity", (self.root / "restore.log").read_text())
         self.assertFalse((self.wt / "node_modules").exists())
         self.assertEqual(list(self.wt.glob(".aidevops-deps-*")), [])
