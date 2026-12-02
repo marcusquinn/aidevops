@@ -49,12 +49,31 @@ def state_key(endpoint_id, session):
 class Lease:
     def __init__(self, directory, key, create=True):
         flags = os.O_RDWR | os.O_NOFOLLOW | (os.O_CREAT if create else 0)
-        self.fd = os.open(key + ".lock", flags, 0o600, dir_fd=directory)
+        self.fd = self._open(directory, key + ".lock", flags, create)
         info = os.fstat(self.fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_nlink != 1:
             os.close(self.fd)
             raise SessionError("Unsafe attachment lock")
         self.held = False
+
+    @staticmethod
+    def _open(directory, name, flags, create):
+        """Open the lock inode; O_CREAT cannot legitimately see ENOENT in a live directory.
+
+        Concurrent create/open in one directory can return a transient ENOENT on
+        some filesystems (observed on macOS under load). Retry only while the
+        directory descriptor is still linked; a removed directory (st_nlink 0)
+        or a read-only open (absent lock means "missing") fails immediately.
+        """
+        attempt = 0
+        while True:
+            try:
+                return os.open(name, flags, 0o600, dir_fd=directory)
+            except FileNotFoundError:
+                attempt += 1
+                if not create or attempt >= 20 or os.fstat(directory).st_nlink == 0:
+                    raise
+                time.sleep(0.005 * attempt)
 
     def acquire(self):
         try:

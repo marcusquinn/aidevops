@@ -258,7 +258,10 @@ class RemoteTests(unittest.TestCase):
             "mux_client_request_session: session request failed: Session open refused by peer")]
         with mock.patch.object(remote, "INVENTORY", "printf '%s' " + shlex.quote(payload)), mock.patch.object(
                 remote.subprocess, "run", side_effect=recovered) as probe, mock.patch.object(
-                remote.time, "sleep") as sleep:
+                remote, "time", mock.Mock(sleep=mock.Mock())) as fake_time:
+            # remote.time is replaced, not time.sleep globally: subprocess polls
+            # a slow child with time.sleep, which would pollute the recorded calls.
+            sleep = fake_time.sleep
             sessions, clients = remote.inventory(host())
             self.assertEqual(len(sessions), 20)
             self.assertEqual(clients, set())
@@ -522,6 +525,10 @@ class OrchestrationTests(unittest.TestCase):
             connect.assert_not_called()
 
 
+# Hang guard only: every wait is released by observed state, never by elapsed time.
+DEADLOCK_GUARD = 60
+
+
 class AuthenticationTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -556,7 +563,7 @@ class AuthenticationTests(unittest.TestCase):
             except BlockingIOError:
                 # Signal only after the kernel rejects an actual competing
                 # acquisition, not merely after the worker starts running.
-                attempts.wait(timeout=5)
+                attempts.wait(timeout=DEADLOCK_GUARD)
             return flock(fd, operation)
 
         patch = mock.patch.object(authentication.fcntl, "flock", side_effect=observed_flock)
@@ -576,15 +583,15 @@ class AuthenticationTests(unittest.TestCase):
             with authentication.authentication_slot(self.path, host()) as authenticated:
                 future = pool.submit(next_handshake)
                 try:
-                    self.assertTrue(contending.wait(2), "next handshake never contended for the lock")
+                    self.assertTrue(contending.wait(DEADLOCK_GUARD), "next handshake never contended for the lock")
                     self.assertFalse(entered.is_set())
                 finally:
                     authenticated()
-                self.assertTrue(entered.wait(2))
+                self.assertTrue(entered.wait(DEADLOCK_GUARD))
                 # This first session's context is still alive; only its handshake
                 # lock has been released. Repeated acknowledgement is harmless.
                 authenticated()
-            future.result(timeout=2)
+            future.result(timeout=DEADLOCK_GUARD)
 
     def test_failed_handshake_releases_lock_without_removing_inode(self):
         with self.assertRaisesRegex(RuntimeError, "failed handshake"):
@@ -602,7 +609,7 @@ class AuthenticationTests(unittest.TestCase):
         counts = dict(pending=0, peak=0, connected=0)
 
         def connect(_number):
-            start.wait(timeout=5)
+            start.wait(timeout=DEADLOCK_GUARD)
             with authentication.authentication_slot(self.path, host()) as ready:
                 with mutex:
                     counts["pending"] += 1
@@ -610,14 +617,14 @@ class AuthenticationTests(unittest.TestCase):
                 # Hold the first handshake until every other tab has actually
                 # tried and failed to acquire its lock. No scheduler-speed or
                 # simulated handshake-duration assumption is needed.
-                self.assertTrue(all_contending.wait(5), "not all other tabs contended for the lock")
+                self.assertTrue(all_contending.wait(DEADLOCK_GUARD), "not all other tabs contended for the lock")
                 with mutex:
                     counts["pending"] -= 1
                     counts["connected"] += 1
                 ready()
                 # All connected contexts must remain alive until the last
                 # handshake has been acknowledged.
-                connected.wait(timeout=5)
+                connected.wait(timeout=DEADLOCK_GUARD)
 
         with ThreadPoolExecutor(max_workers=20) as pool:
             list(pool.map(connect, range(20)))
