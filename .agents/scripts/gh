@@ -792,7 +792,7 @@ _shim_privacy_edit_issue_path() {
 # fetch of the target itself; any fetch failure keeps the full body scan.
 _shim_privacy_collect_blob() {
 	local _titles="" _body="" _bf="" _kv="" _part="" _kind="" _idx=0
-	local _issue_path="" _baseline="" _new=""
+	local _issue_path="" _baseline="" _new="" _full_body="" _host_ok=1 _h=0
 	while [[ $_idx -lt ${#_modified_args[@]} ]]; do
 		_part="" _kind=""
 		case "${_modified_args[$_idx]}" in
@@ -839,15 +839,25 @@ _shim_privacy_collect_blob() {
 		esac
 		_idx=$((_idx + 1))
 	done
-	if [[ -n "$_body" ]] &&
+	_full_body="$_body"
+	# The baseline is read from github.com (the scanned target). A write bound
+	# to another --hostname keeps the full scan.
+	for ((_h = 0; _h < ${#_modified_args[@]}; _h++)); do
+		case "${_modified_args[$_h]}" in
+		--hostname) [[ "${_modified_args[_h + 1]:-}" == "github.com" ]] || _host_ok=0 ;;
+		--hostname=*) [[ "${_modified_args[$_h]#--hostname=}" == "github.com" ]] || _host_ok=0 ;;
+		esac
+	done
+	if [[ -n "$_body" && $_host_ok -eq 1 ]] &&
 		_issue_path=$(_shim_privacy_edit_issue_path "${target_url#https://github.com/}") &&
-		_baseline=$("$REAL_GH" api "$_issue_path" --jq '.body // ""' 2>/dev/null) &&
+		_baseline=$("$REAL_GH" api "$_issue_path" --hostname github.com --jq '.body // ""' 2>/dev/null) &&
 		_new=$(_gh_guard_new_body_lines "$_body" "$_baseline"); then
 		_body="$_new"
 	fi
 	# Every collected part ends in a newline, so a title cannot fuse with the
 	# first scanned body line.
 	_blob="${_titles}${_body}"
+	_secret_blob="${_titles}${_full_body}"
 	return 0
 }
 
@@ -892,11 +902,11 @@ _shim_privacy_scan() {
 	# egress scan runs before private-slug enumeration so it remains active even
 	# when the user has no private repos configured. A body edit scans only
 	# lines the live public body lacks (GH#41040).
-	local _blob=""
+	local _blob="" _secret_blob=""
 	_shim_privacy_collect_blob
 
 	local _secret_hits
-	_secret_hits=$(privacy_scan_secret_material_text "$_blob")
+	_secret_hits=$(privacy_scan_secret_material_text "$_secret_blob")
 	local _secret_scan_rc=$?
 	if [[ $_secret_scan_rc -eq 1 ]]; then
 		printf '\n[aidevops][privacy-scan][BLOCK] Write to public %s contains secret/private-key material:\n\n' "$target_url" >&2

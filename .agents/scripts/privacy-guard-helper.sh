@@ -369,19 +369,21 @@ privacy_scan_public_text() {
 	local target_repo="${4:-}"
 	local public_tree="${5:-}"
 	local tree_repo="${6:-.}"
+	# Optional full submitted text for the secret scan; $1 may be baseline-filtered.
+	local secret_text="${7-$1}"
 	local hits=0 class value secret_hits path_hits basename escaped scan_text
 
 	[[ -f "$entities_file" ]] || return 2
-	[[ -z "$text" ]] && return 0
+	[[ -z "$text" && -z "$secret_text" ]] && return 0
 	path_hits=$(privacy_scan_local_paths "$text" "$target_repo")
 	case $? in
 	1) printf '%s\n' '[local-path]'; hits=$((hits + 1)) ;;
 	2) return 2 ;;
 	esac
 	if [[ -n "$aidevops_script_basenames_provided" ]]; then
-		secret_hits=$(privacy_scan_secret_material_text "$text" "$aidevops_script_basenames")
+		secret_hits=$(privacy_scan_secret_material_text "$secret_text" "$aidevops_script_basenames")
 	else
-		secret_hits=$(privacy_scan_secret_material_text "$text")
+		secret_hits=$(privacy_scan_secret_material_text "$secret_text")
 	fi
 	if [[ $? -eq 1 ]]; then
 		printf '%s\n' "$secret_hits"
@@ -569,6 +571,7 @@ privacy_redact_local_paths() {
 privacy_guard_public_write() {
 	local repo="$1"
 	local text="$2"
+	local secret_text="${3-$2}"
 	local target_status entities_file hits scan_rc public_tree="" tree_repo="" tree_result=""
 
 	if [[ -z "$repo" || ! "$repo" =~ ^[^/[:space:]]+/[^/[:space:]]+$ ]]; then
@@ -598,7 +601,7 @@ privacy_guard_public_write() {
 	if [[ -n "$tree_result" ]]; then
 		IFS=$'\t' read -r tree_repo public_tree <<<"$tree_result"
 	fi
-	hits=$(privacy_scan_public_text "$text" "$entities_file" "$(_privacy_aidevops_script_reference_basenames)" "$repo" "$public_tree" "${tree_repo:-.}")
+	hits=$(privacy_scan_public_text "$text" "$entities_file" "$(_privacy_aidevops_script_reference_basenames)" "$repo" "$public_tree" "${tree_repo:-.}" "$secret_text")
 	scan_rc=$?
 	rm -f "$entities_file"
 	if [[ "$scan_rc" -eq 1 ]]; then

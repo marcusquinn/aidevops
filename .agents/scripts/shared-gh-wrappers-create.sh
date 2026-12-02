@@ -174,7 +174,7 @@ _gh_guard_public_write_args() {
 	# #aidevops:trust-boundary — only _gh_guard_load_body_baseline may set the
 	# baseline, from its own write-time fetch. Never seed it from a caller's
 	# copy of the body: that copy can hold text a maintainer has since removed.
-	local scope="full" new_lines=""
+	local scope="full" new_lines="" full_body="$body_text"
 	if [[ "${_GH_GUARD_BASELINE_SET:-0}" == "1" && -n "$body_text" ]] &&
 		new_lines="$(_gh_guard_new_body_lines "$body_text" "${_GH_GUARD_BASELINE_BODY:-}")"; then
 		body_text="$new_lines"
@@ -182,8 +182,10 @@ _gh_guard_public_write_args() {
 	fi
 	# Keep a separator: filtering can drop the body's leading newline, and a
 	# title fused to the first new line would hide a private basename.
+	local full_text="${text}"$'\n'"${full_body}"
 	text+=$'\n'"$body_text"
-	if ! privacy_guard_public_write "$repo" "$text"; then
+	# Secret material is always scanned on the complete submitted body.
+	if ! privacy_guard_public_write "$repo" "$text" "$full_text"; then
 		_gh_edit_audit_rejection "public write" "privacy guard blocked write (scope=${scope})" --repo "$repo"
 		return 1
 	fi
