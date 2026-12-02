@@ -67,17 +67,37 @@ mem() {
 	bash "$MEMORY_SCRIPT" "$@" 2>&1
 }
 
-assert_scoped_recall_rejected() {
+# --auto-only/--manual-only/--shared are still rejected by semantic/hybrid recall.
+assert_semantic_unsupported_filter_rejected() {
 	local label="$1"
 	shift
 	local output=""
 	local rc=0
 	output=$(mem recall --query "scoped semantic leak marker" "$@") || rc=$?
-	if [[ "$rc" -ne 0 && "$output" == *"does not support scoped filters"* &&
+	if [[ "$rc" -ne 0 && "$output" == *"does not support --auto-only, --manual-only, or --shared"* &&
 		"$output" != *"must-not-leak"* ]]; then
 		pass "$label"
 	else
 		fail "$label" "rc=$rc output=$output"
+	fi
+	return 0
+}
+
+# --type/--project/--entity/--max-age-days are passed through to semantic recall:
+# not rejected as unsupported, scoped-out content never leaks, and without
+# embeddings dependencies the command exits gracefully with "Missing dependencies".
+assert_semantic_scoped_filter_applied() {
+	local label="$1"
+	shift
+	local output=""
+	local rc=0
+	output=$(mem recall --query "scoped semantic leak marker" "$@") || rc=$?
+	if [[ "$output" == *"does not support"* || "$output" == *"must-not-leak"* ]]; then
+		fail "$label" "rc=$rc output=$output"
+	elif [[ "$rc" -ne 0 && "$output" != *"Missing dependencies"* ]]; then
+		fail "$label" "rc=$rc output=$output"
+	else
+		pass "$label"
 	fi
 	return 0
 }
@@ -719,20 +739,20 @@ else
 	pass "memory recall --hybrid flag accepted"
 fi
 
-# Scoped semantic/hybrid queries must fail closed until the embedding path can
-# apply the same project/type/entity/age filters as keyword recall.
+# Semantic/hybrid recall applies --type/--project/--entity/--max-age-days via
+# _recall_semantic and rejects the keyword-only --auto-only/--manual-only/--shared.
 mem store --content "scoped semantic leak marker must-not-leak" --type WORKING_SOLUTION --tags "scope-test" >/dev/null
 entity_output=$(AIDEVOPS_MEMORY_DIR="$AIDEVOPS_MEMORY_DIR" "$ENTITY_SCRIPT" create --name "Semantic Scope Test" --type person 2>&1)
 entity_id=$(printf '%s\n' "$entity_output" | sed -n 's/.*\(ent_[a-zA-Z0-9_]*\).*/\1/p' | tail -1)
 
 for semantic_mode in --semantic --hybrid; do
-	assert_scoped_recall_rejected "$semantic_mode rejects --type" "$semantic_mode" --type WORKING_SOLUTION
-	assert_scoped_recall_rejected "$semantic_mode rejects --max-age-days" "$semantic_mode" --max-age-days 30
-	assert_scoped_recall_rejected "$semantic_mode rejects --project" "$semantic_mode" --project sample-project
-	assert_scoped_recall_rejected "$semantic_mode rejects --entity" "$semantic_mode" --entity "$entity_id"
-	assert_scoped_recall_rejected "$semantic_mode rejects --auto-only" "$semantic_mode" --auto-only
-	assert_scoped_recall_rejected "$semantic_mode rejects --manual-only" "$semantic_mode" --manual-only
-	assert_scoped_recall_rejected "$semantic_mode rejects --shared" "$semantic_mode" --shared
+	assert_semantic_scoped_filter_applied "$semantic_mode applies --type" "$semantic_mode" --type WORKING_SOLUTION
+	assert_semantic_scoped_filter_applied "$semantic_mode applies --max-age-days" "$semantic_mode" --max-age-days 30
+	assert_semantic_scoped_filter_applied "$semantic_mode applies --project" "$semantic_mode" --project sample-project
+	assert_semantic_scoped_filter_applied "$semantic_mode applies --entity" "$semantic_mode" --entity "$entity_id"
+	assert_semantic_unsupported_filter_rejected "$semantic_mode rejects --auto-only" "$semantic_mode" --auto-only
+	assert_semantic_unsupported_filter_rejected "$semantic_mode rejects --manual-only" "$semantic_mode" --manual-only
+	assert_semantic_unsupported_filter_rejected "$semantic_mode rejects --shared" "$semantic_mode" --shared
 done
 
 for incompatible_mode in --semantic --hybrid --shared; do
