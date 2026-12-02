@@ -10,6 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.317] - 2026-12-02
+
+### Changed
+
+- Maintenance: mark t19466 complete (pr:#40981 completed:2026-12-01) (#40987)
+
+### Fixed
+
+- stop flagging executable/directory \*\_PATH MCP env references (#40999)
+- recognise setup-managed launchers and never recommend removing every install (#40996)
+- defer post-release deploy on setup-lock contention (t19468) (#40994)
+- append linked-issue footer to commit-and-pr commits (#40973)
+
 ## [3.39.316] - 2026-12-01
 
 ### Added
