@@ -5,6 +5,7 @@
 import argparse
 import json
 import os
+import tempfile
 from pathlib import Path
 
 from tabby_session_config import SessionError, identifier, validate_host
@@ -86,7 +87,12 @@ def check_args(args):
 
 
 def temporary(path):
-    roots = [Path("/tmp"), Path("/var/tmp"), Path("/private/tmp")]  # nosec B108 - refusing these paths, not creating temp files
+    # GH#41126: compare both spellings of every path. macOS TMPDIR sits under
+    # /var, a symlink to /private/var, so one unresolved side never matches.
+    roots = [Path("/tmp"), Path("/var/tmp"), Path("/private/tmp"),  # nosec B108 - refusing these paths, not creating temp files
+             Path(tempfile.gettempdir())]
     if os.environ.get("TMPDIR"):
-        roots.append(Path(os.environ["TMPDIR"]).absolute())
-    return any(root == path or root in path.parents for root in roots)
+        roots.append(Path(os.environ["TMPDIR"]))
+    roots = {form for root in roots for form in (root.absolute(), Path(os.path.realpath(root)))}
+    paths = {Path(path).absolute(), Path(os.path.realpath(path))}
+    return any(root == item or root in item.parents for root in roots for item in paths)
