@@ -484,6 +484,8 @@ _SANDBOX_AWK_START_KEY='
 		if (f[3] !~ /^[0-9][0-9]?$/ || f[5] !~ /^[0-9][0-9][0-9][0-9]$/) return ""
 		if (f[4] !~ /^[0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/) return ""
 		split(f[4], t, ":")
+		# Field ranges only; ps never prints a real row outside them.
+		if (f[3] + 0 < 1 || f[3] + 0 > 31 || t[1] + 0 > 23 || t[2] + 0 > 59 || t[3] + 0 > 60) return ""
 		return sprintf("L%04d%02d%02d%02d%02d%02d", f[5], (mon + 2) / 3, f[3], t[1], t[2], t[3])
 	}
 '
@@ -573,6 +575,9 @@ _sandbox_descendant_rows() {
 # cleanup falls back to the owned process group. Loud by design.
 # #aidevops:trust-boundary (GH#41029)
 # Arguments: $1 - snapshot file, $2 - child start token (may be empty)
+# Returns 0 when the snapshot may be used (or is absent), 1 when it was
+# rejected. Rejection does not depend on removing the file: the caller must
+# drop the path, so a file that survives a failed `rm` is never read.
 _sandbox_snapshot_sanitize() {
 	local san_file="$1"
 	local san_floor="${2:-}"
@@ -594,7 +599,7 @@ _sandbox_snapshot_sanitize() {
 	[[ "$san_rejected" == "0" ]] && return 0
 	log_sandbox "WARN" "GH#41029: descendant snapshot failed validation (${san_rejected:-unreadable} impossible rows: malformed, PID/PGID <= 1, or started before the sandbox child); signalling no snapshot PIDs"
 	rm -f "$san_file" 2>/dev/null || true
-	return 0
+	return 1
 }
 
 # Set _SANDBOX_PS_TABLE_AGE_US to the age in microseconds of a table file's
@@ -931,7 +936,9 @@ _sandbox_pgkill_cleanup() {
 	# #aidevops:trust-boundary (GH#41029): every consumer below (group
 	# ownership proof and per-PID signals) reads only rows that could be
 	# descendants: well formed, PID/PGID > 1, not started before the child.
-	_sandbox_snapshot_sanitize "$cleanup_snapshot_file" "$cleanup_child_start"
+	# A rejected snapshot is dropped here even if its removal failed.
+	_sandbox_snapshot_sanitize "$cleanup_snapshot_file" "$cleanup_child_start" ||
+		cleanup_snapshot_file=""
 
 	local cleanup_self_pgid=""
 	cleanup_self_pgid="$(ps -o pgid= -p "$$" 2>/dev/null | tr -d '[:space:]')" || true

@@ -448,17 +448,61 @@ test_corrupt_process_table_never_widens_snapshot() {
 		record_result "descendant older than the sandbox child rejects the walk" 1 "status=${rows_status} rows=${rows}"
 	fi
 
-	printf '5001\t5000\tWed Dec 2 03:15:40 2026\n1\tS\tDec 1 16:27:02 2026\n3763\t3763\tTue Dec 1 16:27:02 2026\n' >"$snapshot_file"
+	# Every snapshot row passes the live identity check and `kill` only
+	# records, so only the sanitizer can stop a signal. The clean snapshot is
+	# the positive control: it must be signalled.
+	local clean_rows=$'5001\t5000\tWed Dec 2 03:15:40 2026\n'
+	local corrupt_rows=$'5001\t5000\tWed Dec 2 03:15:40 2026\n1\tS\tDec 1 16:27:02 2026\n3763\t3763\tTue Dec 1 16:27:02 2026\n'
+	local saved_identity_fn=""
+	saved_identity_fn="$(declare -f _sandbox_snapshot_identity_matches)"
+	_sandbox_snapshot_identity_matches() { return 0; }
 	kill() {
 		printf '%s\n' "$*" >>"$signals_file"
 		return 0
 	}
+	printf '%s' "$clean_rows" >"$snapshot_file"
+	: >"$signals_file"
 	_sandbox_pgkill_cleanup "" "" "" "$snapshot_file" "Wed Dec 2 03:15:39 2026" 2>/dev/null
-	unset -f kill
-	if [[ ! -s "$signals_file" && ! -e "$snapshot_file" ]]; then
+	local clean_signals=""
+	clean_signals="$(tr '\n' ';' <"$signals_file")"
+
+	printf '%s' "$corrupt_rows" >"$snapshot_file"
+	: >"$signals_file"
+	_sandbox_pgkill_cleanup "" "" "" "$snapshot_file" "Wed Dec 2 03:15:39 2026" 2>/dev/null
+	local corrupt_signals=""
+	corrupt_signals="$(tr '\n' ';' <"$signals_file")"
+	local corrupt_removed=false
+	[[ -e "$snapshot_file" ]] || corrupt_removed=true
+
+	# A rejected snapshot that cannot be removed must still never be read.
+	printf '%s' "$corrupt_rows" >"$snapshot_file"
+	: >"$signals_file"
+	rm() { return 1; }
+	_sandbox_pgkill_cleanup "" "" "" "$snapshot_file" "Wed Dec 2 03:15:39 2026" 2>/dev/null
+	unset -f rm
+	local stuck_signals=""
+	stuck_signals="$(tr '\n' ';' <"$signals_file")"
+	unset -f kill _sandbox_snapshot_identity_matches
+	# Restore the real identity check for later tests.
+	eval "$saved_identity_fn"
+
+	if [[ "$clean_signals" == *"5001"* && -z "$corrupt_signals" && "$corrupt_removed" == "true" && -z "$stuck_signals" ]]; then
 		record_result "snapshot with impossible rows is discarded before signalling" 0
 	else
-		record_result "snapshot with impossible rows is discarded before signalling" 1 "signals=$(tr '\n' ';' <"$signals_file" 2>/dev/null)"
+		record_result "snapshot with impossible rows is discarded before signalling" 1 \
+			"clean=${clean_signals} corrupt=${corrupt_signals} removed=${corrupt_removed} unremovable=${stuck_signals}"
+	fi
+
+	# Field ranges: a well-shaped but impossible date or clock is not a start.
+	rows_status=0
+	printf '%s\n' '#ts=1' \
+		' 5000   900  5000 Ss   Wed Dec  2 03:15:39 2026' \
+		' 5001  5000  5000 S    Wed Dec 32 03:15:40 2026' >"$table_file"
+	rows="$(_sandbox_descendant_rows 5000 "Wed Dec 2 03:15:39 2026" "$table_file" 2>/dev/null)" || rows_status=$?
+	if [[ "$rows_status" -eq 3 && -z "$rows" ]]; then
+		record_result "impossible start date rejects the whole read" 0
+	else
+		record_result "impossible start date rejects the whole read" 1 "status=${rows_status} rows=${rows}"
 	fi
 	return 0
 }
@@ -468,9 +512,13 @@ main() {
 	trap 'cleanup; exit 130' INT
 	trap 'cleanup; exit 143' TERM
 	trap 'cleanup; exit 129' HUP
+	# Synthetic rows and a `kill` stub only: no setsid needed (GH#41029).
+	test_corrupt_process_table_never_widens_snapshot
 	if ! command -v setsid >/dev/null 2>&1; then
 		printf 'SKIP setsid is required for nested process-group fixture\n'
-		return 0
+		printf 'Tests run: %d\nFailures: %d\n' "$TESTS_RUN" "$TESTS_FAILED"
+		[[ "$TESTS_FAILED" -eq 0 ]]
+		return $?
 	fi
 	test_timeout_cleanup
 	test_normal_exit_and_unrelated_process
@@ -478,7 +526,6 @@ main() {
 	test_snapshot_removed_before_grace_period
 	test_missing_self_pgid_avoids_group_signal
 	test_reaped_child_pid_never_signals_foreign_tree
-	test_corrupt_process_table_never_widens_snapshot
 	if [[ -d /proc/self ]]; then
 		test_dead_target_identity
 	fi
