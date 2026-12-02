@@ -136,7 +136,7 @@ _merge_with_admission_retry() {
 		else
 			break
 		fi
-		[[ "$attempts" -lt 3 && "$wait_seconds" -gt 0 && "$wait_seconds" -lt $((_FULL_LOOP_ADMISSION_DEADLINE - SECONDS)) ]] || break
+		[[ "$attempts" -lt 3 && "$wait_seconds" -gt 0 && "$wait_seconds" -le $((_FULL_LOOP_ADMISSION_DEADLINE - SECONDS)) ]] || break
 		print_info "Local GitHub read admission: waiting ${wait_seconds}s (${budget}s recovery budget, retry $((attempts + 1))/3)" >&2
 		sleep "$wait_seconds" || break
 		[[ "$SECONDS" -lt "$_FULL_LOOP_ADMISSION_DEADLINE" ]] || break
