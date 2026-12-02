@@ -1335,8 +1335,9 @@ for unborn_dirty_kind in ignored-collision ignored-noncollision hidden-untracked
 		fi
 		unborn_dirty_output=""
 		unborn_dirty_rc=0
+		# Bash 3.2 treats an empty array as unbound under set -u (GH#41036).
 		unborn_dirty_output=$(AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" bash "$HELPER" \
-			"$unborn_dirty_cmd" --repo "$UNBORN_REPO" "${unborn_dirty_args[@]}" --issue 36326 \
+			"$unborn_dirty_cmd" --repo "$UNBORN_REPO" ${unborn_dirty_args[@]+"${unborn_dirty_args[@]}"} --issue 36326 \
 			--confirm "$unborn_dirty_confirm" 2>&1) || unborn_dirty_rc=$?
 		if [[ "$unborn_dirty_rc" -ne 0 ]] &&
 			[[ "$unborn_dirty_output" == *"BLOCKED: unborn canonical worktree is not clean"* ]] &&
