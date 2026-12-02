@@ -786,8 +786,14 @@ _isc_cmd_unlock() {
 		fi
 	fi
 
-	if set_issue_status "$issue" "$slug" "available" ${extra_flags[@]+"${extra_flags[@]}"} >/dev/null 2>&1; then
-		_isc_info "unlock: #$issue → status:available"
+	# GH#41153: a closed issue keeps status:done, as in release (GH#21805).
+	local target_status="available"
+	if _isc_issue_is_closed "$issue" "$slug"; then
+		target_status="done"
+	fi
+
+	if set_issue_status "$issue" "$slug" "$target_status" ${extra_flags[@]+"${extra_flags[@]}"} >/dev/null 2>&1; then
+		_isc_info "unlock: #$issue → status:${target_status}"
 	else
 		_isc_warn "unlock: status transition failed on #$issue"
 	fi
