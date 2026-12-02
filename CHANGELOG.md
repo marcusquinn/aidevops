@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.326] - 2026-12-02
+
+### Fixed
+
+- keep status:done when unlock runs on a closed issue (GH#41153) (#41155)
+- quote systemd HOME assignment (GH#41124) (#41147)
+- scan only newly added body lines in issue edit privacy guard (GH#41040) (#41111)
+
 ## [3.39.325] - 2026-12-02
 
 ### Added
