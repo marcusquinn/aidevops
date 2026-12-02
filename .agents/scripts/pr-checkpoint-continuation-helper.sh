@@ -2309,12 +2309,13 @@ _pcc_issue_assignee_count() {
 # and enforce exact assignee/hold/claim gates. 3 means not a contention release.
 _pcc_assigned_contention_route() {
 	local repo="$1" path="$2" pr="$3" issue="$4" expected="$5" login="$6"
-	local comments="" trusted_logins="" contention=""
+	local comments="" trusted_logins="" contention="" session=""
 	comments=$(_pcc_issue_comments "$repo" "$issue") || return 1
 	trusted_logins=$(_pr_checkpoint_trusted_logins "$comments" "$repo") || return 1
-	contention=$(jq -r --argjson trusted_logins "$trusted_logins" "${_PCC_JQ_RELEASE_DEFS}"'
+	session=$(_pcc_session_key "$repo" "$pr") || return 1
+	contention=$(jq -r --argjson trusted_logins "$trusted_logins" --arg session "$session" "${_PCC_JQ_RELEASE_DEFS}${_PCC_JQ_LAUNCH_DEFS}"'
 		[flatten[] | select(trusted_event)] | sort_by(.id) as $c |
-		([$c[] | select(ownership($c))] | last) as $latest |
+		([$c[] | select(ownership($c) and (unlaunched_episode($c) | not))] | last) as $latest |
 		($latest != null and ($latest | contention_release))
 	' <<<"$comments") || return 1
 	[[ "$contention" == true ]] || return 3

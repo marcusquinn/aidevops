@@ -144,6 +144,9 @@ terminal lease is ignored, GH#33839), Pulse routes the draft by release reason:
   through these same window and fuse checks; it retains the caller's exact expected
   assignee and the normal transfer/claim fence, rather than treating an assigned
   issue as released. A fresh read must still prove contention on that route.
+  Circuit-mode releases repeat the structured contention reason instead of relying
+  on an earlier observation. Same-session continuation episodes that never launched
+  remain transparent to both entrypoints, so they cannot bypass the per-PR fuse.
 - **Every other reason except `blocked`** (for example `capability_limit`): `blocked-attention`
   posts one `BLOCKED_CHECKPOINT_ATTENTION` per PR head. It grants no approval, launches no
   worker and changes no assignment. Releases from another trusted runner are accepted when

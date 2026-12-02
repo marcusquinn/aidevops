@@ -6,6 +6,17 @@
 
 # GH#41043: keep the focused regression before the historical long-running
 # launch/re-arm cases so bounded suite output preserves acceptance evidence.
+contention_circuit_comments() (
+	local reason="$1" comments="$2" release="" body="" fingerprint=""
+	# shellcheck source=../terminal-blocker-circuit.sh
+	source "${TEST_SCRIPT_DIR}/../terminal-blocker-circuit.sh"
+	release=$(jq -r 'flatten[] | select(.id == 21) | .body | split("\n")[] | select(startswith("CLAIM_RELEASED "))' <<<"$comments") || return 1
+	fingerprint=$(_terminal_blocker_hash "v2:${reason}") || return 1
+	body=$(terminal_blocker_circuit_comment "$release" 111111111111111111111111 "$fingerprint") || return 1
+	jq -c --arg body "$body" 'map(map(if .id == 21 then .body = $body else . end))' <<<"$comments"
+	return $?
+)
+
 test_contention_checkpoint() (
 	local reason="$1" comments="" output="" output_file="${TEST_ROOT}/contention-output"
 	local mode="${2:-released}"
@@ -29,6 +40,7 @@ test_contention_checkpoint() (
 	comments="$(blocked_comments | jq -c --arg reason "$reason" 'map(map(if .id == 21 then
 		.body += ("\nTerminal blocker: reason=" + $reason + " owner=runner-recovery task=123 attempt=a1.")
 		else . end))')"
+	[[ "$mode" != circuit ]] || comments=$(contention_circuit_comments "$reason" "$comments") || return 1
 	STUB_COMMENTS_JSON="$comments"
 	DISPATCH_ARGS=""
 	PCC_ALLOW_RELEASED=false
@@ -80,6 +92,14 @@ test_contention_checkpoint() (
 	[[ -z "$DISPATCH_ARGS" ]] || return 1
 	# The existing per-PR fuse also applies to the newly admitted class.
 	STUB_COMMENTS_JSON="$comments"
+	if [[ "$mode" == assigned ]]; then
+		# Same-session failed launches are transparent to both entrypoint selectors.
+		STUB_COMMENTS_JSON=$(jq -c --arg session "$(_pcc_session_key owner/repo 42)" 'map(. + [
+			{id:30,created_at:"2026-09-30T14:00:00Z",author_association:"OWNER",user:{login:"other-runner"},
+			body:("DISPATCH_CLAIM nonce=failed runner=other-runner session="+$session)},
+			{id:31,created_at:"2026-09-30T14:01:00Z",author_association:"OWNER",user:{login:"other-runner"},
+			body:("CLAIM_RELEASED reason=worker_not_launched runner=other-runner session="+$session)}])' <<<"$comments") || return 1
+	fi
 	_PCC_MAX_PR_RELEASES=1
 	printf '[]' >"$STUB_CLAIM_FILE"
 	PCC_ALLOW_RELEASED=false
@@ -96,10 +116,17 @@ for terminal_reason in resource_contended permission_required input_required ext
 	fi
 done
 if test_contention_checkpoint resource_contended assigned; then
-	print_result "assigned public dispatch enforces contention window, disabled retry and per-PR fuse" 0
+	print_result "assigned public dispatch enforces window, disabled retry and per-PR fuse after failed launch" 0
 else
-	print_result "assigned public dispatch enforces contention window, disabled retry and per-PR fuse" 1
+	print_result "assigned public dispatch enforces window, disabled retry and per-PR fuse after failed launch" 1
 fi
+for terminal_reason in resource_contended permission_required; do
+	if test_contention_checkpoint "$terminal_reason" circuit; then
+		print_result "circuit release preserves contention routing and terminal approval: ${terminal_reason}" 0
+	else
+		print_result "circuit release preserves contention routing and terminal approval: ${terminal_reason}" 1
+	fi
+done
 
 # t18869: an attended draft is re-checked each cycle; one new record per changed
 # template refusal reason, none when the reason is unchanged.
