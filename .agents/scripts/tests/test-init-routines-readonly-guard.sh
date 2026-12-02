@@ -480,6 +480,53 @@ TODO
 	return 0
 }
 
+test_republication_preserves_init_managed_files() {
+	local tmp_dir=""
+	tmp_dir=$(mktemp -d)
+	local remote_repo="${tmp_dir}/remote.git"
+	local canonical_repo="${tmp_dir}/mirror"
+	local editor="${tmp_dir}/editor"
+	create_remote_fixture "$remote_repo" "$canonical_repo"
+
+	# shellcheck disable=SC1090
+	source "$INIT_ROUTINES"
+	_publish_routines_scaffold "$canonical_repo" >/dev/null
+	local seeded=0 file=""
+	for file in AGENTS.md README.md .gitignore; do
+		git --git-dir="$remote_repo" cat-file -e "main:${file}" 2>/dev/null || seeded=1
+	done
+
+	# Simulate `aidevops init` adding managed sections to the seeded files.
+	git clone -q "$remote_repo" "$editor"
+	configure_test_git_identity "$editor"
+	printf '\n## Search targets\n' >>"${editor}/AGENTS.md"
+	printf '\n<!-- aidevops:badges:start -->\n<!-- aidevops:badges:end -->\n' >>"${editor}/README.md"
+	printf '\n# aidevops:runtime-artifacts\n.env\n' >>"${editor}/.gitignore"
+	git -C "$editor" commit -qam "init managed sections"
+	git -C "$editor" push -q origin main
+	local before=""
+	before=$(git --git-dir="$remote_repo" rev-parse main)
+
+	_publish_routines_scaffold "$canonical_repo" >/dev/null
+	local after="" kept=0 agents_md="" readme_md="" gitignore=""
+	after=$(git --git-dir="$remote_repo" rev-parse main)
+	agents_md=$(git --git-dir="$remote_repo" show main:AGENTS.md 2>/dev/null || true)
+	readme_md=$(git --git-dir="$remote_repo" show main:README.md 2>/dev/null || true)
+	gitignore=$(git --git-dir="$remote_repo" show main:.gitignore 2>/dev/null || true)
+	[[ $'\n'"$agents_md"$'\n' == *$'\n## Search targets\n'* &&
+		$'\n'"$readme_md"$'\n' == *$'\n<!-- aidevops:badges:start -->\n'* &&
+		$'\n'"$gitignore"$'\n' == *$'\n.env\n'* ]] || kept=1
+	rm -rf "$tmp_dir"
+
+	if [[ "$seeded" -eq 0 && "$kept" -eq 0 && "$before" == "$after" ]]; then
+		print_result "re-publication preserves init-managed AGENTS.md/README.md/.gitignore without a new commit (GH#41023)" 0
+		return 0
+	fi
+	print_result "re-publication preserves init-managed AGENTS.md/README.md/.gitignore without a new commit (GH#41023)" 1 \
+		"seeded=${seeded} kept=${kept} new_commit=$([[ "$before" == "$after" ]] && printf no || printf yes)"
+	return 0
+}
+
 test_existing_routine_refreshes_metadata_without_metrics_mutation() {
 	local tmp_dir=""
 	tmp_dir=$(mktemp -d)
@@ -531,6 +578,7 @@ main() {
 	test_isolated_publication_refuses_push_conflict
 	test_first_clone_initialization_remains_functional
 	test_scaffold_refresh_preserves_user_owned_sections
+	test_republication_preserves_init_managed_files
 	test_existing_routine_refreshes_metadata_without_metrics_mutation
 
 	printf '\nRan %s tests, %s failed\n' "$TESTS_RUN" "$TESTS_FAILED"
