@@ -970,6 +970,21 @@ _worker_briefed_find_merged_pr_for_issue() {
 }
 
 #######################################
+# Label gate for empty-diff retirement (GH#41083): a worker-origin PR with no
+# hold, interactive, opt-out or follow-up label.
+# Args: $1=PR labels (csv)
+# Returns: 0=eligible, 1=not eligible
+#######################################
+_worker_briefed_empty_diff_labels_eligible() {
+	local labels_csv="${1:-}"
+	case ",${labels_csv}," in
+	*,origin:interactive,* | *,hold-for-review,* | *,no-auto-dispatch,* | *,needs-maintainer-review,* | *,do-not-close,* | *,intentional-follow-up,* | *,follow-up,*) return 1 ;;
+	*,origin:worker,* | *,origin:worker-takeover,*) return 0 ;;
+	esac
+	return 1
+}
+
+#######################################
 # Close an open worker PR that GitHub reports with zero changed files after its
 # head merged (or is already contained in) the current base (GH#41083). Its
 # content is already in the base, so it can never add value, yet an open
@@ -993,20 +1008,19 @@ _worker_briefed_retire_empty_base_merged_pr() {
 	local labels_csv="${3:-}"
 	local expected_head="${4:-}"
 	local pr_api="" api_root="" pr_tsv="" state="" draft="" changed="" head_before="" head_now=""
-	local base_ref="" same_repo="" files_len="" compare_tsv="" behind="" ahead=""
+	local base_ref="" same_repo="" live_labels="" files_len="" compare_tsv="" behind="" ahead=""
 	local body="" work_issues="" work_issue="" carrier_pr="" carrier_text=""
 	[[ "${DRY_RUN:-0}" != "1" ]] || return 1
 	[[ "$pr_number" =~ ^[1-9][0-9]*$ && "$repo_slug" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || return 1
-	case ",${labels_csv}," in
-	*,origin:interactive,* | *,hold-for-review,* | *,no-auto-dispatch,* | *,needs-maintainer-review,* | *,do-not-close,* | *,intentional-follow-up,* | *,follow-up,*) return 1 ;;
-	*,origin:worker,* | *,origin:worker-takeover,*) ;;
-	*) return 1 ;;
-	esac
+	# The merge-pass snapshot only avoids API reads for non-worker PRs; the
+	# live labels read below decide, so a hold added since the snapshot wins.
+	_worker_briefed_empty_diff_labels_eligible "$labels_csv" || return 1
 	api_root="repos/${repo_slug}"
 	pr_api="${api_root}/pulls/${pr_number}"
-	pr_tsv=$(gh api "$pr_api" --jq '[.state, (.draft | tostring), (.changed_files | tostring), (.head.sha // ""), (.base.ref // ""), ((.head.repo.full_name // "") == (.base.repo.full_name // "x") | tostring)] | @tsv' 2>/dev/null) || return 1
-	IFS=$'\t' read -r state draft changed head_before base_ref same_repo <<<"$pr_tsv"
+	pr_tsv=$(gh api "$pr_api" --jq '[.state, (.draft | tostring), (.changed_files | tostring), (.head.sha // ""), (.base.ref // ""), ((.head.repo.full_name // "") == (.base.repo.full_name // "x") | tostring), ([.labels[]?.name] | join(","))] | @tsv' 2>/dev/null) || return 1
+	IFS=$'\t' read -r state draft changed head_before base_ref same_repo live_labels <<<"$pr_tsv"
 	[[ "$state" == "open" && "$draft" == false && "$changed" == 0 && "$same_repo" == true ]] || return 1
+	_worker_briefed_empty_diff_labels_eligible "$live_labels" || return 1
 	[[ "$head_before" =~ ^[0-9a-f]{40}$ && "$base_ref" =~ ^[A-Za-z0-9._/-]+$ ]] || return 1
 	if [[ -n "$expected_head" && "$head_before" != "$expected_head" ]]; then
 		return 1

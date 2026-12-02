@@ -1030,7 +1030,12 @@ _has_open_pr_check_open_commits() {
 			((.files | type) == "array") and (.filesTruncated == false) and
 			((.changedFiles // 0) > 0) and (([.files[]?.path] | length) == .changedFiles) and
 			([.files[]?.path] | all(.[]; type == "string" and test("^(TODO\\.md$|todo/)")));
-		[.[] | select(((.isDraft // false) | not) and (planning_publication | not) and (
+		# GH#41083: zero changed files with a complete (empty) file list means the
+		# content already reached the base; the PR is not work evidence.
+		def empty_diff:
+			((.changedFiles | type) == "number") and (.changedFiles == 0) and
+			(((.files // []) | length) == 0) and ((.filesTruncated // false) | not);
+		[.[] | select(((.isDraft // false) | not) and (planning_publication | not) and (empty_diff | not) and (
 			((.title // "") | test($tp)) or
 			any((.commits // [])[]?; ((.messageHeadline // "") | test($cp; "i")))
 		))

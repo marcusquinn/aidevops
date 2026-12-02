@@ -14,6 +14,7 @@ export LOGFILE="${TEST_ROOT}/log"
 
 eval "$(awk '
 	/^_worker_briefed_find_merged_pr_for_issue\(\) \{/,/^\}$/ { print }
+	/^_worker_briefed_empty_diff_labels_eligible\(\) \{/,/^\}$/ { print }
 	/^_worker_briefed_retire_empty_base_merged_pr\(\) \{/,/^\}$/ { print }
 ' "$TARGET")"
 
@@ -61,7 +62,8 @@ gh() {
 fail() { printf 'FAIL %s\n' "$1"; exit 1; }
 
 reset_case() {
-	PR_TSV=$'open\tfalse\t0\t'"${H1}"$'\tmain\ttrue'
+	LIVE_LABELS="origin:worker-takeover"
+	PR_TSV=$'open\tfalse\t0\t'"${H1}"$'\tmain\ttrue\t'"${LIVE_LABELS}"
 	PR_BODY=$'Orphan recovery.\n\nFor #77\n\n<!-- aidevops:orphan-recovery worker_local_branch_unpushed session=x -->'
 	FILES_LEN="0"
 	COMPARE_TSV=$'0\t3'
@@ -92,13 +94,13 @@ _worker_briefed_retire_empty_base_merged_pr 9 test/repo "$LABELS" "$H1" || fail 
 printf 'PASS head already contained in base closes\n'
 
 reset_case
-PR_TSV=$'open\tfalse\t2\t'"${H1}"$'\tmain\ttrue'
+PR_TSV=$'open\tfalse\t2\t'"${H1}"$'\tmain\ttrue\t'"${LIVE_LABELS}"
 _worker_briefed_retire_empty_base_merged_pr 9 test/repo "$LABELS" "$H1" && fail "non-empty diff must stay open"
 [[ "$CLOSES" -eq 0 ]] || fail "non-empty diff closed"
 printf 'PASS non-empty diff unaffected\n'
 
 reset_case
-PR_TSV=$'open\tfalse\tnull\t'"${H1}"$'\tmain\ttrue'
+PR_TSV=$'open\tfalse\tnull\t'"${H1}"$'\tmain\ttrue\t'"${LIVE_LABELS}"
 _worker_briefed_retire_empty_base_merged_pr 9 test/repo "$LABELS" "$H1" && fail "unknown change count must stay open"
 printf 'PASS unknown change count kept open\n'
 
@@ -113,7 +115,7 @@ _worker_briefed_retire_empty_base_merged_pr 9 test/repo "$LABELS" "$H1" && fail 
 printf 'PASS head unrelated to base kept open\n'
 
 reset_case
-PR_TSV=$'open\ttrue\t0\t'"${H1}"$'\tmain\ttrue'
+PR_TSV=$'open\ttrue\t0\t'"${H1}"$'\tmain\ttrue\t'"${LIVE_LABELS}"
 _worker_briefed_retire_empty_base_merged_pr 9 test/repo "$LABELS" "$H1" && fail "draft must stay open"
 printf 'PASS draft kept open\n'
 
@@ -123,6 +125,14 @@ _worker_briefed_retire_empty_base_merged_pr 9 test/repo "origin:interactive" "$H
 _worker_briefed_retire_empty_base_merged_pr 9 test/repo "" "$H1" && fail "unlabelled PR must stay open"
 [[ "$CLOSES" -eq 0 ]] || fail "protected PR closed"
 printf 'PASS held, interactive and non-worker PRs kept open\n'
+
+reset_case
+# A hold added after the merge-pass snapshot is read from the live PR and wins.
+LIVE_LABELS="origin:worker-takeover,hold-for-review"
+PR_TSV=$'open\tfalse\t0\t'"${H1}"$'\tmain\ttrue\t'"${LIVE_LABELS}"
+_worker_briefed_retire_empty_base_merged_pr 9 test/repo "$LABELS" "$H1" && fail "live hold must keep the PR open"
+[[ "$CLOSES" -eq 0 ]] || fail "live-held PR closed"
+printf 'PASS hold added after the snapshot keeps the PR open\n'
 
 reset_case
 _worker_briefed_retire_empty_base_merged_pr 9 test/repo "$LABELS" "$H2" && fail "head differing from pinned head must stay open"
