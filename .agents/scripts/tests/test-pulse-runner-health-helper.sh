@@ -613,7 +613,7 @@ shift 3
 env_args=()
 if [[ "$1" == --passthrough ]]; then
 	IFS=, read -r -a names <<<"$2"
-	for name in "${names[@]}"; do
+	for name in ${names[@]+"${names[@]}"}; do
 		case "$name" in
 		GH_* | GITHUB_* | XDG_*) env_args+=("$name=${!name}") ;;
 		*) exit 98 ;;
