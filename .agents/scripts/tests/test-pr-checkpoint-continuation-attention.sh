@@ -453,6 +453,9 @@ PCC_ALLOW_RELEASED=false
 # state from the other attention/fuse cases above.
 test_contention_checkpoint() (
 	local reason="$1" comments="" output="" output_file="${TEST_ROOT}/contention-output"
+	local STUB_POST_DIR="${TEST_ROOT}/posts-contention-${reason}"
+	export STUB_POST_DIR
+	mkdir -p "$STUB_POST_DIR"
 	date() {
 		if [[ "${1:-}" == +%s ]]; then
 			printf '%s\n' "$PCC_TEST_NOW"
