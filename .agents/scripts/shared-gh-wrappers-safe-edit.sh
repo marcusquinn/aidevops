@@ -97,36 +97,8 @@ _gh_edit_audit_rejection() {
 # Captures before/after state + anomaly signals. Fail-open: audit errors
 # never block the main operation.
 
-#######################################
-# Extract the first positional argument (issue/PR number) from a gh arg list.
-# Positional = first arg that does not start with "-".
-# Output: number string on stdout, or empty if none found.
-#######################################
-_gh_extract_number_from_args() {
-	local arg
-	local skip_next=0
-	for arg in "$@"; do
-		if [[ "$skip_next" -eq 1 ]]; then
-			skip_next=0
-			continue
-		fi
-		case "$arg" in
-		--repo | -R | --title | -t | --body | -b | --body-file | -F | --base | -B | --milestone | -m | --add-label | --remove-label | --add-assignee | --remove-assignee | --add-reviewer | --remove-reviewer | --add-project | --remove-project | --label | -l | --assignee | -a | --comment | -c | --reason | -r)
-			# Separate-value flag: its value is not the positional number.
-			skip_next=1
-			;;
-		-*)
-			continue
-			;;
-		*)
-			echo "$arg"
-			return 0
-			;;
-		esac
-	done
-	echo ""
-	return 0
-}
+# _gh_extract_number_from_args lives in gh-closing-reference-lib.sh (sourced
+# below), shared with the gh shim's edit-baseline privacy scan (GH#41040).
 
 #######################################
 # Fetch issue state as JSON for the audit log.

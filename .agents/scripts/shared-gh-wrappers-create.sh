@@ -180,7 +180,9 @@ _gh_guard_public_write_args() {
 		body_text="$new_lines"
 		scope="new-lines"
 	fi
-	text+="$body_text"
+	# Keep a separator: filtering can drop the body's leading newline, and a
+	# title fused to the first new line would hide a private basename.
+	text+=$'\n'"$body_text"
 	if ! privacy_guard_public_write "$repo" "$text"; then
 		_gh_edit_audit_rejection "public write" "privacy guard blocked write (scope=${scope})" --repo "$repo"
 		return 1
@@ -188,28 +190,8 @@ _gh_guard_public_write_args() {
 	return 0
 }
 
-#######################################
-# GH#41040: print the lines of a submitted body that the baseline body does
-# not contain verbatim. Trailing CRs are ignored on both sides, so a body
-# fetched with CRLF endings still matches the same text sent with LF.
-# Arguments: $1=submitted body, $2=baseline body
-#######################################
-_gh_guard_new_body_lines() {
-	local body="$1"
-	local baseline="$2"
-	_GH_GUARD_AWK_BASELINE="$baseline" awk '
-		BEGIN {
-			n = split(ENVIRON["_GH_GUARD_AWK_BASELINE"], lines, "\n")
-			for (i = 1; i <= n; i++) {
-				sub(/\r$/, "", lines[i])
-				seen[lines[i]] = 1
-			}
-		}
-		{ sub(/\r$/, "") }
-		!($0 in seen)
-	' <<<"$body" || return 1
-	return 0
-}
+# _gh_guard_new_body_lines lives in gh-closing-reference-lib.sh, shared with
+# the gh shim so both layers apply one edit-baseline policy (GH#41040).
 
 # t2436: Extract the tNNN task ID from a --title "tNNN: ..." argument.
 # Also accepts an explicit --todo-task-id tNNN flag (callers that know the ID).

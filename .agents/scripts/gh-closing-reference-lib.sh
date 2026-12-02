@@ -656,3 +656,59 @@ _gh_validate_pr_worker_identity() {
 	fi
 	return 0
 }
+
+#######################################
+# Extract the first positional argument (issue/PR number) from a gh arg list.
+# Positional = first arg that does not start with "-". Shared by the safe-edit
+# wrappers and the gh shim's edit-baseline privacy scan (GH#41040).
+# Output: number string on stdout, or empty if none found.
+#######################################
+_gh_extract_number_from_args() {
+	local arg
+	local skip_next=0
+	for arg in "$@"; do
+		if [[ "$skip_next" -eq 1 ]]; then
+			skip_next=0
+			continue
+		fi
+		case "$arg" in
+		--repo | -R | --title | -t | --body | -b | --body-file | -F | --base | -B | --milestone | -m | --add-label | --remove-label | --add-assignee | --remove-assignee | --add-reviewer | --remove-reviewer | --add-project | --remove-project | --label | -l | --assignee | -a | --comment | -c | --reason | -r)
+			# Separate-value flag: its value is not the positional number.
+			skip_next=1
+			;;
+		-*)
+			continue
+			;;
+		*)
+			echo "$arg"
+			return 0
+			;;
+		esac
+	done
+	echo ""
+	return 0
+}
+
+#######################################
+# GH#41040: print the lines of a submitted body that the baseline body does
+# not contain verbatim. Trailing CRs are ignored on both sides, so a body
+# fetched with CRLF endings still matches the same text sent with LF. Shared by
+# the wrapper privacy guard and the gh shim so both apply one edit policy.
+# Arguments: $1=submitted body, $2=baseline body
+#######################################
+_gh_guard_new_body_lines() {
+	local body="$1"
+	local baseline="$2"
+	_GH_GUARD_AWK_BASELINE="$baseline" awk '
+		BEGIN {
+			n = split(ENVIRON["_GH_GUARD_AWK_BASELINE"], lines, "\n")
+			for (i = 1; i <= n; i++) {
+				sub(/\r$/, "", lines[i])
+				seen[lines[i]] = 1
+			}
+		}
+		{ sub(/\r$/, "") }
+		!($0 in seen)
+	' <<<"$body" || return 1
+	return 0
+}

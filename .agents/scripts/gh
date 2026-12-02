@@ -743,6 +743,114 @@ _shim_privacy_target_candidates() {
 	return 0
 }
 
+# _shim_privacy_edit_issue_path <OWNER/REPO>
+# Prints the REST issue path whose live body is the baseline for a body edit
+# of the public target: `issue edit N`, `pr edit N`, or `api -X PATCH
+# repos/OWNER/REPO/(issues|pulls)/N` (the wrapper REST fallback). Fails for
+# any other write, a non-numeric target, or a path naming another repo.
+_shim_privacy_edit_issue_path() {
+	local _slug="$1" _num="" _method="" _path="" _i=0 _a=""
+	case "${_modified_args[0]:-} ${_modified_args[1]:-}" in
+	"issue edit" | "pr edit")
+		_num="$(_gh_extract_number_from_args "${_modified_args[@]:2}")"
+		;;
+	api\ *)
+		while [[ $_i -lt ${#_modified_args[@]} ]]; do
+			_a="${_modified_args[$_i]}"
+			case "$_a" in
+			-X | --method)
+				_method="${_modified_args[_i + 1]:-}"
+				_i=$((_i + 2))
+				continue
+				;;
+			-X*) _method="${_a#-X}" ;;
+			--method=*) _method="${_a#--method=}" ;;
+			-f | --field | -F | --raw-field | --jq | -q | -H | --header | --input | --template | -t | --cache | --hostname | --preview | -p)
+				_i=$((_i + 2))
+				continue
+				;;
+			/repos/* | repos/*) [[ -n "$_path" ]] || _path="${_a#/}" ;;
+			esac
+			_i=$((_i + 1))
+		done
+		[[ "$_method" == "PATCH" && "$_path" =~ ^repos/([^/]+/[^/]+)/(issues|pulls)/([0-9]+)$ ]] || return 1
+		[[ "${BASH_REMATCH[1]}" == "$_slug" ]] || return 1
+		_num="${BASH_REMATCH[3]}"
+		;;
+	*) return 1 ;;
+	esac
+	[[ "$_num" =~ ^[0-9]+$ ]] || return 1
+	printf 'repos/%s/issues/%s\n' "$_slug" "$_num"
+	return 0
+}
+
+# _shim_privacy_collect_blob
+# Sets the caller's _blob to the title and body text of _modified_args for
+# the public target_url. GH#41040: a body edit keeps only lines its live public
+# body lacks, matching the wrapper guard. Titles stay fully scanned.
+# #aidevops:trust-boundary — the baseline comes only from this write-time
+# fetch of the target itself; any fetch failure keeps the full body scan.
+_shim_privacy_collect_blob() {
+	local _titles="" _body="" _bf="" _kv="" _part="" _kind="" _idx=0
+	local _issue_path="" _baseline="" _new=""
+	while [[ $_idx -lt ${#_modified_args[@]} ]]; do
+		_part="" _kind=""
+		case "${_modified_args[$_idx]}" in
+		--body | --title)
+			_kind="${_modified_args[$_idx]#--}"
+			_part="${_modified_args[_idx + 1]:-}"
+			_idx=$((_idx + 1))
+			;;
+		--body=*) _kind=body _part="${_modified_args[$_idx]#--body=}" ;;
+		--title=*) _kind=title _part="${_modified_args[$_idx]#--title=}" ;;
+		--body-file | --body-file=*)
+			if [[ "${_modified_args[$_idx]}" == --body-file ]]; then
+				_bf="${_modified_args[_idx + 1]:-}"
+				_idx=$((_idx + 1))
+			else
+				_bf="${_modified_args[$_idx]#--body-file=}"
+			fi
+			[[ -n "$_bf" && -f "$_bf" ]] && _kind=body _part="$(<"$_bf")"
+			;;
+		-f | --field | -F | --raw-field | -f* | -F* | --field=* | --raw-field=*)
+			case "${_modified_args[$_idx]}" in
+			-f | --field | -F | --raw-field)
+				_kv="${_modified_args[_idx + 1]:-}"
+				_idx=$((_idx + 1))
+				;;
+			-f*) _kv="${_modified_args[$_idx]#-f}" ;;
+			-F*) _kv="${_modified_args[$_idx]#-F}" ;;
+			--field=*) _kv="${_modified_args[$_idx]#--field=}" ;;
+			--raw-field=*) _kv="${_modified_args[$_idx]#--raw-field=}" ;;
+			esac
+			case "$_kv" in
+			body=@*)
+				_bf="${_kv#body=@}"
+				[[ -f "$_bf" ]] && _kind=body _part="$(<"$_bf")"
+				;;
+			body=*) _kind=body _part="${_kv#body=}" ;;
+			title=*) _kind=title _part="${_kv#title=}" ;;
+			esac
+			;;
+		esac
+		case "$_kind" in
+		body) _body+="$_part"$'\n' ;;
+		title) _titles+="$_part"$'\n' ;;
+		esac
+		_idx=$((_idx + 1))
+	done
+	if [[ -n "$_body" ]] &&
+		_issue_path=$(_shim_privacy_edit_issue_path "${target_url#https://github.com/}") &&
+		_baseline=$("$REAL_GH" api "$_issue_path" --jq '.body // ""' 2>/dev/null) &&
+		_new=$(_gh_guard_new_body_lines "$_body" "$_baseline"); then
+		_body="$_new"
+	fi
+	# Every collected part ends in a newline, so a title cannot fuse with the
+	# first scanned body line.
+	_blob="${_titles}${_body}"
+	return 0
+}
+
 # _shim_privacy_scan
 # Returns 0 to allow exec, 1 to block (caller should print no extra
 # message — this function emits its own mentoring error to stderr).
@@ -782,65 +890,10 @@ _shim_privacy_scan() {
 	# Build content blob from --body / --body-file / --title args plus
 	# `-f body=...` / `-F body=@...` forms used by gh api. Secret-material
 	# egress scan runs before private-slug enumeration so it remains active even
-	# when the user has no private repos configured.
-	local _blob="" _bf _kv
-	_idx=0
-	while [[ $_idx -lt ${#_modified_args[@]} ]]; do
-		case "${_modified_args[$_idx]}" in
-		--body)
-			_blob+="${_modified_args[_idx + 1]:-}"$'\n'
-			_idx=$((_idx + 2))
-			continue
-			;;
-		--body=*) _blob+="${_modified_args[$_idx]#--body=}"$'\n' ;;
-		--body-file)
-			_bf="${_modified_args[_idx + 1]:-}"
-			[[ -n "$_bf" && -f "$_bf" ]] && _blob+="$(<"$_bf")"$'\n'
-			_idx=$((_idx + 2))
-			continue
-			;;
-		--body-file=*)
-			_bf="${_modified_args[$_idx]#--body-file=}"
-			[[ -n "$_bf" && -f "$_bf" ]] && _blob+="$(<"$_bf")"$'\n'
-			;;
-		--title)
-			_blob+="${_modified_args[_idx + 1]:-}"$'\n'
-			_idx=$((_idx + 2))
-			continue
-			;;
-		--title=*) _blob+="${_modified_args[$_idx]#--title=}"$'\n' ;;
-		-f | --field | -F | --raw-field)
-			_kv="${_modified_args[_idx + 1]:-}"
-			case "$_kv" in
-			body=@*)
-				_bf="${_kv#body=@}"
-				[[ -f "$_bf" ]] && _blob+="$(<"$_bf")"$'\n'
-				;;
-			body=*) _blob+="${_kv#body=}"$'\n' ;;
-			title=*) _blob+="${_kv#title=}"$'\n' ;;
-			esac
-			_idx=$((_idx + 2))
-			continue
-			;;
-		-f* | -F* | --field=* | --raw-field=*)
-			case "${_modified_args[$_idx]}" in
-			-f*) _kv="${_modified_args[$_idx]#-f}" ;;
-			-F*) _kv="${_modified_args[$_idx]#-F}" ;;
-			--field=*) _kv="${_modified_args[$_idx]#--field=}" ;;
-			--raw-field=*) _kv="${_modified_args[$_idx]#--raw-field=}" ;;
-			esac
-			case "$_kv" in
-			body=@*)
-				_bf="${_kv#body=@}"
-				[[ -f "$_bf" ]] && _blob+="$(<"$_bf")"$'\n'
-				;;
-			body=*) _blob+="${_kv#body=}"$'\n' ;;
-			title=*) _blob+="${_kv#title=}"$'\n' ;;
-			esac
-			;;
-		esac
-		_idx=$((_idx + 1))
-	done
+	# when the user has no private repos configured. A body edit scans only
+	# lines the live public body lacks (GH#41040).
+	local _blob=""
+	_shim_privacy_collect_blob
 
 	local _secret_hits
 	_secret_hits=$(privacy_scan_secret_material_text "$_blob")
@@ -860,66 +913,6 @@ _shim_privacy_scan() {
 		rm -f "$_slugs_file"
 		return 0
 	fi
-	# Build content blob from --body / --body-file / --title args plus
-	# `-f body=...` / `-F body=@...` forms used by gh api.
-	_blob=""
-	_idx=0
-	while [[ $_idx -lt ${#_modified_args[@]} ]]; do
-		case "${_modified_args[$_idx]}" in
-		--body)
-			_blob+="${_modified_args[_idx + 1]:-}"$'\n'
-			_idx=$((_idx + 2))
-			continue
-			;;
-		--body=*) _blob+="${_modified_args[$_idx]#--body=}"$'\n' ;;
-		--body-file)
-			_bf="${_modified_args[_idx + 1]:-}"
-			[[ -n "$_bf" && -f "$_bf" ]] && _blob+="$(<"$_bf")"$'\n'
-			_idx=$((_idx + 2))
-			continue
-			;;
-		--body-file=*)
-			_bf="${_modified_args[$_idx]#--body-file=}"
-			[[ -n "$_bf" && -f "$_bf" ]] && _blob+="$(<"$_bf")"$'\n'
-			;;
-		--title)
-			_blob+="${_modified_args[_idx + 1]:-}"$'\n'
-			_idx=$((_idx + 2))
-			continue
-			;;
-		--title=*) _blob+="${_modified_args[$_idx]#--title=}"$'\n' ;;
-		-f | --field | -F | --raw-field)
-			_kv="${_modified_args[_idx + 1]:-}"
-			case "$_kv" in
-			body=@*)
-				_bf="${_kv#body=@}"
-				[[ -f "$_bf" ]] && _blob+="$(<"$_bf")"$'\n'
-				;;
-			body=*) _blob+="${_kv#body=}"$'\n' ;;
-			title=*) _blob+="${_kv#title=}"$'\n' ;;
-			esac
-			_idx=$((_idx + 2))
-			continue
-			;;
-		-f* | -F* | --field=* | --raw-field=*)
-			case "${_modified_args[$_idx]}" in
-			-f*) _kv="${_modified_args[$_idx]#-f}" ;;
-			-F*) _kv="${_modified_args[$_idx]#-F}" ;;
-			--field=*) _kv="${_modified_args[$_idx]#--field=}" ;;
-			--raw-field=*) _kv="${_modified_args[$_idx]#--raw-field=}" ;;
-			esac
-			case "$_kv" in
-			body=@*)
-				_bf="${_kv#body=@}"
-				[[ -f "$_bf" ]] && _blob+="$(<"$_bf")"$'\n'
-				;;
-			body=*) _blob+="${_kv#body=}"$'\n' ;;
-			title=*) _blob+="${_kv#title=}"$'\n' ;;
-			esac
-			;;
-		esac
-		_idx=$((_idx + 1))
-	done
 
 	if [[ -z "$_blob" ]]; then
 		rm -f "$_slugs_file"

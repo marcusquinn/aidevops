@@ -225,6 +225,7 @@ cp "${SCRIPT_DIR}/gh-api-guards-lib.sh" "$PATH_DIR/gh-api-guards-lib.sh"
 cp "${SCRIPT_DIR}/gh-write-policy-lib.sh" "$PATH_DIR/gh-write-policy-lib.sh"
 cp "${SCRIPT_DIR}/managed-label-provisioning-lib.sh" "$PATH_DIR/managed-label-provisioning-lib.sh"
 cp "${SCRIPT_DIR}/gh-closing-reference-lib.sh" "$PATH_DIR/gh-closing-reference-lib.sh"
+cp "${SCRIPT_DIR}/full-loop-helper-subject.sh" "$PATH_DIR/full-loop-helper-subject.sh"
 chmod +x "$PATH_DIR/gh"
 
 # Co-locate the helper alongside the shim so the shim's helper-lookup finds it
@@ -251,10 +252,15 @@ REST_RATE_LIMIT_FILE="${TMP}/rest-rate-limited"
 REQUIRE_RAW_FIELDS_FILE="${TMP}/require-raw-graphql-fields"
 PUBLIC_COMMIT_FILE="${TMP}/public-commit"
 LIVE_VISIBILITY_FILE="${TMP}/live-visibility"
+EDIT_BASELINE_FILE="${TMP}/edit-baseline-body"
 cat >"$REAL_GH_DIR/gh" <<STUB
 #!/usr/bin/env bash
 if [[ "\${1:-}" == "pr" && "\${2:-}" == "view" ]]; then
 	printf '%s\n' '["origin:interactive"]'
+	exit 0
+fi
+if [[ "\${1:-}" == "api" && "\${2:-}" == repos/*/issues/* && -f '$EDIT_BASELINE_FILE' ]]; then
+	cat '$EDIT_BASELINE_FILE'
 	exit 0
 fi
 if [[ "\${1:-}" == "api" && "\${2:-}" == repos/*/commits\?per_page=1 ]]; then
@@ -672,6 +678,46 @@ if [[ "$rc" -eq 1 ]] && [[ ! -f "$RECORD_FILE" ]]; then
 else
 	fail "expected rc=1 for issue edit leak. rc=$rc out='$out'"
 fi
+
+# -- Test 2.11a-d (GH#41040): body edits scan only lines the live public body
+# lacks, so appending to a body with an existing private reference is allowed
+# while a newly added private reference still blocks.
+printf '%s\n' 'Existing note on acme/longprivate' '' 'Status: open' >"$EDIT_BASELINE_FILE"
+append_body=$'Existing note on acme/longprivate\n\nStatus: open\nAppended clean line'
+rm -f "$RECORD_FILE"
+out=$(run_shim "$PATH_DIR" issue edit 456 --repo marcusquinn/aidevops --body "$append_body" 2>&1)
+rc=$?
+if [[ "$rc" -eq 0 ]] && [[ -f "$RECORD_FILE" ]]; then
+	pass "issue edit appending to existing private reference → allowed"
+else
+	fail "expected rc=0 for baseline-filtered issue edit. rc=$rc out='$out'"
+fi
+rm -f "$RECORD_FILE"
+out=$(run_shim "$PATH_DIR" pr edit 123 --repo marcusquinn/aidevops --title "Clean title" --body "$append_body" 2>&1)
+rc=$?
+if [[ "$rc" -eq 0 ]] && [[ -f "$RECORD_FILE" ]]; then
+	pass "pr edit appending to existing private reference → allowed"
+else
+	fail "expected rc=0 for baseline-filtered pr edit. rc=$rc out='$out'"
+fi
+printf '%s' "$append_body" >"$TMP/append-body.md"
+rm -f "$RECORD_FILE"
+out=$(run_shim "$PATH_DIR" api -X PATCH repos/marcusquinn/aidevops/issues/456 -F "body=@$TMP/append-body.md" 2>&1)
+rc=$?
+if [[ "$rc" -eq 0 ]] && [[ -f "$RECORD_FILE" ]]; then
+	pass "REST fallback PATCH appending to existing private reference → allowed"
+else
+	fail "expected rc=0 for baseline-filtered REST PATCH. rc=$rc out='$out'"
+fi
+rm -f "$RECORD_FILE"
+out=$(run_shim "$PATH_DIR" issue edit 456 --repo marcusquinn/aidevops --body "${append_body}"$'\nNew mention of acme/longprivate' 2>&1)
+rc=$?
+if [[ "$rc" -eq 1 ]] && [[ ! -f "$RECORD_FILE" ]]; then
+	pass "issue edit adding a new private reference line → BLOCKED"
+else
+	fail "expected rc=1 for new private line in issue edit. rc=$rc out='$out'"
+fi
+rm -f "$EDIT_BASELINE_FILE"
 
 # -- Test 2.12: local path in body → BLOCKED with generic hit
 rm -f "$RECORD_FILE"
