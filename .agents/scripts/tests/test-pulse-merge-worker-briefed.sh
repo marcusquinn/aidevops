@@ -222,6 +222,7 @@ define_helpers_under_test() {
 	src_worker_briefed+=$'\n'$(awk '
 		/^_PM_PLANNING_CHECKPOINT_MAX_FILES=/ { print }
 		/^_worker_briefed_pr_is_planning_checkpoint\(\) \{/,/^\}$/ { print }
+		/^_worker_briefed_issue_read\(\) \{/,/^\}$/ { print }
 		/^_worker_briefed_link_kind\(\) \{/,/^\}$/ { print }
 		/^_worker_briefed_trust_check\(\) \{/,/^\}$/ { print }
 		/^_worker_briefed_pr_eligible\(\) \{/,/^\}$/ { print }
