@@ -26,55 +26,23 @@
 
 import { liveStatus, sessionParentID } from "./provider-overload-client.mjs";
 import { requestIdentity, sessionHash } from "./provider-overload-policy.mjs";
+import {
+  LENGTH_CONTINUE_TEXT, UNRESOLVED_SKIP_REASONS, isLengthStop, latestMessageSkipReason,
+  lengthContinueSettings, sessionIDFrom,
+} from "./reasoning-length-policy.mjs";
 
-const DEFAULT_MAX_PER_HOUR = 3;
-const MAX_PER_HOUR_LIMIT = 20;
+export { LENGTH_CONTINUE_TEXT, isEmptyOutput, lengthContinueEnabled, lengthContinueSettings } from "./reasoning-length-policy.mjs";
+
 const HOUR_MS = 60 * 60_000;
 const DEFAULT_DELAY_MS = 2_000;
 const RECENT_MESSAGE_LIMIT = 20;
 const MAX_SESSIONS = 64;
 const MAX_TRACKED_MESSAGES = 32;
 const TOAST_DURATION_MS = 15_000;
-const DISABLED_VALUES = new Set(["0", "false", "off", "no"]);
-// Skips where the session is still stopped and nothing else will resume it.
-const UNRESOLVED_SKIP_REASONS = new Set(["identity_unknown", "lookup_failed", "messages_unavailable"]);
-
-export const LENGTH_CONTINUE_TEXT = [
-  "AIDEVOPS OUTPUT-BUDGET CONTINUE.",
-  "Your previous step used its whole output budget on reasoning and produced no text or tool call, so the turn stopped.",
-  "Continue the task now: take the next concrete step with a tool call, and keep reasoning brief.",
-  "Do not repeat side effects that already completed; check current state first if unsure.",
-].join("\n");
-
-/** Resolve settings from the environment on every use. */
-export function lengthContinueSettings(env = process.env) {
-  const flag = String(env?.AIDEVOPS_LENGTH_CONTINUE ?? "").trim().toLowerCase();
-  const parsed = Number.parseInt(String(env?.AIDEVOPS_LENGTH_CONTINUE_MAX_PER_HOUR ?? ""), 10);
-  const maxPerHour = Number.isSafeInteger(parsed) && parsed > 0 ? Math.min(parsed, MAX_PER_HOUR_LIMIT) : DEFAULT_MAX_PER_HOUR;
-  return { enabled: !DISABLED_VALUES.has(flag), maxPerHour };
-}
-
-/** True when this runtime continues reasoning-exhausted steps itself. */
-export function lengthContinueEnabled(env = process.env) {
-  return lengthContinueSettings(env).enabled;
-}
+const TOAST_TITLE = "Output budget exhausted";
 
 function unwrap(response) {
   return response?.data ?? response;
-}
-
-function sessionIDFrom(event) {
-  const properties = event?.properties || {};
-  return String([properties.sessionID, properties.info?.sessionID, properties.info?.id].find(Boolean) || "");
-}
-
-/** True when a stored message's parts hold no visible text and no completed tool. */
-export function isEmptyOutput(parts) {
-  if (!Array.isArray(parts)) return false;
-  return !parts.some((part) => {
-    if (part?.type === "text") return part.synthetic !== true && Boolean(String(part.text || "").trim());
-    return part?.type === "tool" && part.state?.status === "completed";
-  });
 }
 
 function rememberCapped(set, value, limit) {
@@ -127,20 +95,23 @@ class ReasoningLengthContinue {
   }
 
   updateMessage(sessionID, info) {
-    if (info.role === "user") {
-      const state = this.sessions.get(sessionID);
-      if (!state || state.handled.has(`user:${info.id}`)) return;
-      rememberCapped(state.handled, `user:${info.id}`, MAX_TRACKED_MESSAGES);
-      // Re-published older messages (summary/diff updates) are not new input;
-      // fire() also re-checks that the stopped message is still the latest.
-      if (Number(info.time?.created) < Number(state.pending?.at)) return;
-      if (state.ownPromptPending) state.ownPromptPending = false;
-      else this.cancel(sessionID);
-      return;
-    }
-    if (info.role !== "assistant" || info.finish !== "length" || info.error || !info.time?.completed) return;
-    // Compaction summaries have their own overflow handling.
-    if (info.summary === true || info.mode === "compaction" || info.agent === "compaction") return;
+    if (info.role === "user") this.noteUserMessage(sessionID, info);
+    else if (isLengthStop(info)) this.schedule(sessionID, info);
+  }
+
+  noteUserMessage(sessionID, info) {
+    const state = this.sessions.get(sessionID);
+    const key = `user:${info.id}`;
+    if (!state || state.handled.has(key)) return;
+    rememberCapped(state.handled, key, MAX_TRACKED_MESSAGES);
+    // Re-published older messages (summary/diff updates) are not new input;
+    // fire() also re-checks that the stopped message is still the latest.
+    if (Number(info.time?.created) < Number(state.pending?.at)) return;
+    if (state.ownPromptPending) state.ownPromptPending = false;
+    else this.cancel(sessionID);
+  }
+
+  schedule(sessionID, info) {
     if (!lengthContinueSettings(this.env).enabled) return;
     const state = this.stateFor(sessionID);
     const messageID = String(info.id || "");
@@ -169,12 +140,22 @@ class ReasoningLengthContinue {
       path: { id: sessionID },
       query: { limit: RECENT_MESSAGE_LIMIT },
     }));
-    if (!Array.isArray(messages)) return "messages_unavailable";
-    const last = messages.at(-1);
-    if (last?.info?.id !== messageID) return "superseded";
-    if (!isEmptyOutput(last.parts)) return "has_output";
+    const reason = latestMessageSkipReason(messages, messageID);
+    if (reason) return reason;
     state.request = requestIdentity(messages.findLast((message) => message?.info?.role === "user")?.info);
     return state.request ? "" : "identity_unknown";
+  }
+
+  async reportSkip(reason, hash) {
+    this.log("INFO", `[length-continue] skipped reason=${reason} session=${hash}`);
+    // The diagnostics toast defers to this module, so a stop it cannot
+    // resume must still be visible rather than silent.
+    if (!UNRESOLVED_SKIP_REASONS.has(reason)) return;
+    await this.toast({
+      title: TOAST_TITLE,
+      message: "The model spent its whole output budget on reasoning and stopped. Automatic continuation was not possible; send \"continue\" to resume.",
+      variant: "warning",
+    });
   }
 
   async fire(sessionID, messageID) {
@@ -186,16 +167,7 @@ class ReasoningLengthContinue {
     const reason = await this.skipReason(sessionID, state, messageID).catch(() => "lookup_failed");
     const hash = sessionHash(sessionID);
     if (reason) {
-      this.log("INFO", `[length-continue] skipped reason=${reason} session=${hash}`);
-      // The diagnostics toast defers to this module, so a stop it cannot
-      // resume must still be visible rather than silent.
-      if (UNRESOLVED_SKIP_REASONS.has(reason)) {
-        await this.toast({
-          title: "Output budget exhausted",
-          message: "The model spent its whole output budget on reasoning and stopped. Automatic continuation was not possible; send \"continue\" to resume.",
-          variant: "warning",
-        });
-      }
+      await this.reportSkip(reason, hash);
       return false;
     }
     const now = this.now();
@@ -227,7 +199,7 @@ class ReasoningLengthContinue {
     const count = state.sent.length;
     this.log("INFO", `[length-continue] resumed count=${count}/${settings.maxPerHour} session=${hash}`);
     await this.toast({
-      title: "Output budget exhausted",
+      title: TOAST_TITLE,
       message: `The model spent its whole output budget on reasoning and stopped silently. Continuing automatically (${count}/${settings.maxPerHour} this hour).`,
       variant: "info",
     });
@@ -239,7 +211,7 @@ class ReasoningLengthContinue {
     state.gaveUp = true;
     this.log("WARN", `[length-continue] limit reached max_per_hour=${settings.maxPerHour} session=${hash}`);
     await this.toast({
-      title: "Output budget exhausted",
+      title: TOAST_TITLE,
       message: `The model stopped again after spending its output budget on reasoning. Automatic continuation is paused after ${settings.maxPerHour} this hour; send "continue" or lower the reasoning effort.`,
       variant: "warning",
     });
