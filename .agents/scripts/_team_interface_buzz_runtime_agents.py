@@ -42,6 +42,26 @@ def copy_user_state_snapshots(source_agents, destination):
         shutil.copytree(target, Path(destination) / name, symlinks=True, ignore=TRANSIENT_AGENT_IGNORE)
 
 
+def snapshot_user_state_file_links(source_agents, destination):
+    """Replace top-level file links into custom/draft with regular file copies."""
+    source_agents = Path(source_agents)
+    roots = []
+    for name in USER_STATE_LINKS:
+        root = (source_agents / name).resolve(strict=False)
+        if root.is_dir():
+            roots.append(root)
+    for entry in source_agents.iterdir():
+        if not entry.is_symlink() or entry.name in USER_STATE_LINKS:
+            continue
+        target = entry.resolve(strict=False)
+        if not target.is_file() or not any(root in target.parents for root in roots):
+            continue
+        copied = Path(destination) / entry.name
+        if copied.is_symlink() or copied.exists():
+            copied.unlink()
+        shutil.copy2(target, copied)
+
+
 def copy_pinned_agents(source_agents, destination):
     """Copy one agent tree without its generated external dependency link."""
     shutil.copytree(
@@ -51,3 +71,4 @@ def copy_pinned_agents(source_agents, destination):
         ignore=partial(pinned_agents_copy_ignore, source_agents),
     )
     copy_user_state_snapshots(source_agents, destination)
+    snapshot_user_state_file_links(source_agents, destination)

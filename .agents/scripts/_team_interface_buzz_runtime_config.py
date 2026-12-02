@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import sys
 
 from _team_interface_buzz_runtime_io import (
     RuntimeError,
@@ -125,11 +126,46 @@ def replace_agents_references(value, source_agents, pinned_agents):
     return value
 
 
-def pinned_opencode_config(source, source_agents, pinned_agents):
+FILE_REFERENCE = re.compile(r"\{file:([^}]+)\}")
+
+
+def drop_unsatisfiable_agent_prompts(config, pinned_agents, staged_agents):
+    """Drop agent entries whose {file:} prompt is absent from the pinned tree.
+
+    OpenCode rejects the whole config for one missing file reference, so
+    deployed-only private agents are removed with a named warning (GH#41018).
+    """
+    agents = config.get("agent")
+    if not isinstance(agents, dict):
+        return config
+    pinned = str(pinned_agents)
+    for name in list(agents):
+        entry = agents[name]
+        prompt = entry.get("prompt") if isinstance(entry, dict) else None
+        if not isinstance(prompt, str):
+            continue
+        for reference in FILE_REFERENCE.findall(prompt):
+            if not reference.startswith(pinned + "/"):
+                continue
+            relative = reference[len(pinned) + 1:]
+            if not (Path(staged_agents) / relative).is_file():
+                print(
+                    f"warning: dropping agent '{name}' from pinned Buzz config: "
+                    f"prompt file '{relative}' is absent from the pinned agents tree",
+                    file=sys.stderr,
+                )
+                del agents[name]
+                break
+    return config
+
+
+def pinned_opencode_config(source, source_agents, pinned_agents, staged_agents=None):
     """Build the expected secret-negative OpenCode config for one anchor."""
     config = replace_agents_references(
         load_sanitized_opencode_config(source), source_agents, pinned_agents
     )
+    if staged_agents is not None:
+        drop_unsatisfiable_agent_prompts(config, pinned_agents, staged_agents)
     source_plugin = source_agents / "plugins" / "opencode-aidevops" / "index.mjs"
     if source_plugin.is_symlink() or not source_plugin.is_file():
         raise RuntimeError("pinned aidevops OpenCode plugin is unavailable")
