@@ -194,4 +194,38 @@ else
 	failures=$((failures + 1))
 fi
 
+# GH#41040: with a baseline, only body lines absent from it reach the guard.
+: >"$CALLS_FILE"
+_GH_GUARD_BASELINE_SET=1
+_GH_GUARD_BASELINE_BODY=$'existing private-ref line\nsecond line'
+if _gh_guard_public_write_args -R public/repo --title "T" \
+	--body $'existing private-ref line\nsecond line\nappended section' &&
+	grep -Fq 'appended section' "$CALLS_FILE" &&
+	! grep -Fq 'private-ref' "$CALLS_FILE"; then
+	printf 'PASS: append-only edit scans only new lines\n'
+else
+	printf 'FAIL: append-only edit scans only new lines\n'
+	failures=$((failures + 1))
+fi
+
+: >"$CALLS_FILE"
+if _gh_guard_public_write_args -R public/repo \
+	--body $'existing private-ref line\nnew private-name leak' &&
+	grep -Fq 'new private-name leak' "$CALLS_FILE"; then
+	printf 'PASS: new lines still reach the guard\n'
+else
+	printf 'FAIL: new lines still reach the guard\n'
+	failures=$((failures + 1))
+fi
+
+: >"$CALLS_FILE"
+_GH_GUARD_BASELINE_SET=0
+if _gh_guard_public_write_args -R public/repo --body $'existing private-ref line' &&
+	grep -Fq 'private-ref' "$CALLS_FILE"; then
+	printf 'PASS: no baseline keeps full scan\n'
+else
+	printf 'FAIL: no baseline keeps full scan\n'
+	failures=$((failures + 1))
+fi
+
 exit "$failures"

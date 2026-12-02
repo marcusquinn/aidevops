@@ -132,7 +132,7 @@ _gh_wrapper_prepare_write_args() {
 # Private targets remain untouched; unknown targets fail closed.
 #######################################
 _gh_guard_public_write_args() {
-	local repo="" text="" expect="" arg body_file rc=0
+	local repo="" text="" body_text="" expect="" arg body_file rc=0
 	_gh_resolve_target_repo "$@" || rc=$?
 	if [[ "$rc" -ne 0 ]]; then
 		_gh_target_repo_block "public write" "$rc"
@@ -144,10 +144,11 @@ _gh_guard_public_write_args() {
 			case "$expect" in
 			repo) ;;
 			text) text+=$'\n'"$arg" ;;
+			body) body_text+=$'\n'"$arg" ;;
 			body-file)
 				body_file="$arg"
 				[[ -r "$body_file" ]] || return 1
-				text+=$'\n'"$(<"$body_file")"
+				body_text+=$'\n'"$(<"$body_file")"
 				;;
 			esac
 			expect=""
@@ -155,16 +156,24 @@ _gh_guard_public_write_args() {
 		fi
 		case "$arg" in
 		--repo | -R) expect="repo" ;;
-		--title | -t | --body | -b | --comment | -c) expect="text" ;;
-		--title=* | --body=* | --comment=* | -c=*) text+=$'\n'"${arg#*=}" ;;
+		--title | -t | --comment | -c) expect="text" ;;
+		--body | -b) expect="body" ;;
+		--title=* | --comment=* | -c=*) text+=$'\n'"${arg#*=}" ;;
+		--body=*) body_text+=$'\n'"${arg#*=}" ;;
 		--body-file | -F) expect="body-file" ;;
 		--body-file=*)
 			body_file="${arg#--body-file=}"
 			[[ -r "$body_file" ]] || return 1
-			text+=$'\n'"$(<"$body_file")"
+			body_text+=$'\n'"$(<"$body_file")"
 			;;
 		esac
 	done
+	# GH#41040: append-only edits scan only lines not already in the public
+	# body. Callers set the baseline; unset means a full scan.
+	if [[ "${_GH_GUARD_BASELINE_SET:-0}" == "1" && -n "$body_text" ]]; then
+		body_text="$(printf '%s\n' "$body_text" | grep -Fvx -f <(printf '%s\n' "${_GH_GUARD_BASELINE_BODY:-}") || true)"
+	fi
+	text+="$body_text"
 	if ! privacy_guard_public_write "$repo" "$text"; then
 		_gh_edit_audit_rejection "public write" "privacy guard blocked write" --repo "$repo"
 		return 1

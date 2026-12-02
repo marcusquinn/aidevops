@@ -716,6 +716,19 @@ _gh_issue_edit_has_label_deltas() {
 }
 
 #######################################
+# True when the gh issue edit args carry a --body/--body-file value.
+#######################################
+_gh_edit_args_have_body() {
+	local _a
+	for _a in "$@"; do
+		case "$_a" in
+		--body | -b | --body=* | --body-file | -F | --body-file=*) return 0 ;;
+		esac
+	done
+	return 1
+}
+
+#######################################
 # gh_issue_edit_safe — drop-in replacement for gh issue edit.
 # Validates --title/--body before delegating. Rejects empty/stub values.
 # Records an audit event to gh-audit.log on success.
@@ -737,12 +750,27 @@ gh_issue_edit_safe() {
 	fi
 	_gh_wrapper_pin_target_repo "$_gh_op" "$@" || return 1
 	set -- "${_GH_WRAPPER_TARGET_ARGS[@]}"
-	if ! _gh_guard_public_write_args "$@"; then
-		return 1
-	fi
 	local _num _repo _before _after
 	_num="$(_gh_extract_number_from_args "$@")"
 	_repo="$(_gh_extract_repo_from_args "$@")"
+	# GH#41040: scan only body lines not already public. A failed fetch keeps
+	# the full scan (fail closed).
+	_GH_GUARD_BASELINE_SET=0
+	_GH_GUARD_BASELINE_BODY=""
+	if _gh_edit_args_have_body "$@" && [[ -n "$_num" && -n "$_repo" ]]; then
+		if _GH_GUARD_BASELINE_BODY="$(gh issue view "$_num" --repo "$_repo" --json body --jq '.body // ""')"; then
+			_GH_GUARD_BASELINE_SET=1
+		else
+			_GH_GUARD_BASELINE_BODY=""
+		fi
+	fi
+	local _guard_rc=0
+	_gh_guard_public_write_args "$@" || _guard_rc=$?
+	_GH_GUARD_BASELINE_SET=0
+	_GH_GUARD_BASELINE_BODY=""
+	if [[ "$_guard_rc" -ne 0 ]]; then
+		return 1
+	fi
 	_before="$(_gh_audit_fetch_issue_state_json "$_num" "$_repo")"
 	gh issue edit "$@"
 	local _exit=$?
