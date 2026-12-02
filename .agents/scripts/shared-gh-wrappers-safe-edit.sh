@@ -704,8 +704,9 @@ _gh_edit_args_have_body() {
 # GH#41040: load the live body of the public issue/PR being edited, so the
 # guard scans only submitted lines that are not already public. REST keeps
 # GraphQL free, and issues/<N> also serves PR bodies. Private targets are
-# skipped because the guard passes them unscanned. Any failure leaves the
-# baseline unset, so the guard keeps the full scan (fail closed).
+# skipped because the guard passes them unscanned. The read is bound to
+# github.com and skipped when GH_HOST points the write elsewhere. Any failure
+# leaves the baseline unset, so the guard keeps the full scan (fail closed).
 # Arguments: gh edit argv, after repo pinning
 # Sets: _GH_GUARD_BASELINE_SET, _GH_GUARD_BASELINE_BODY
 #######################################
@@ -714,12 +715,13 @@ _gh_guard_load_body_baseline() {
 	_GH_GUARD_BASELINE_SET=0
 	_GH_GUARD_BASELINE_BODY=""
 	_gh_edit_args_have_body "$@" || return 0
+	[[ -z "${GH_HOST:-}" || "${GH_HOST}" == "github.com" ]] || return 0
 	num="$(_gh_extract_number_from_args "$@")"
 	repo="$(_gh_extract_repo_from_args "$@")"
 	[[ "$num" =~ ^[0-9]+$ && "$repo" =~ ^[^/[:space:]]+/[^/[:space:]]+$ ]] || return 0
 	command -v privacy_is_target_public >/dev/null 2>&1 || return 0
 	privacy_is_target_public "https://github.com/${repo}.git" || return 0
-	body="$(_rest_api_call read gh api "repos/${repo}/issues/${num}" --jq '.body // ""' 2>/dev/null)" || return 0
+	body="$(_rest_api_call read gh api "repos/${repo}/issues/${num}" --hostname github.com --jq '.body // ""' 2>/dev/null)" || return 0
 	_GH_GUARD_BASELINE_BODY="$body"
 	_GH_GUARD_BASELINE_SET=1
 	return 0

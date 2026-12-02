@@ -717,6 +717,30 @@ if [[ "$rc" -eq 1 ]] && [[ ! -f "$RECORD_FILE" ]]; then
 else
 	fail "expected rc=1 for new private line in issue edit. rc=$rc out='$out'"
 fi
+# 2.11e: a write that may reach another host keeps the full scan.
+rm -f "$RECORD_FILE"
+export GH_HOST=ghe.example.com
+out=$(run_shim "$PATH_DIR" issue edit 456 --repo marcusquinn/aidevops --body "$append_body" 2>&1)
+rc=$?
+unset GH_HOST
+if [[ "$rc" -eq 1 ]] && [[ ! -f "$RECORD_FILE" ]]; then
+	pass "issue edit under a non-github.com GH_HOST keeps the full scan"
+else
+	fail "expected rc=1 for GH_HOST full scan. rc=$rc out='$out'"
+fi
+# 2.11f: unchanged PEM delimiters cannot hide new key lines. The fixture is
+# split so this source never holds a literal PEM header.
+pem_begin="-----BEGIN ""PRIVATE KEY-----"
+pem_end="-----END ""PRIVATE KEY-----"
+printf '%s\n' "$pem_begin" '<redacted>' "$pem_end" >"$EDIT_BASELINE_FILE"
+rm -f "$RECORD_FILE"
+out=$(run_shim "$PATH_DIR" issue edit 456 --repo marcusquinn/aidevops --body "${pem_begin}"$'\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n'"${pem_end}" 2>&1)
+rc=$?
+if [[ "$rc" -eq 1 ]] && [[ ! -f "$RECORD_FILE" ]] && [[ "$out" == *'private-key PEM block'* ]]; then
+	pass "issue edit filling an existing PEM block → BLOCKED on the complete body"
+else
+	fail "expected rc=1 + PEM hit for filled PEM block. rc=$rc out='$out'"
+fi
 rm -f "$EDIT_BASELINE_FILE"
 
 # -- Test 2.12: local path in body → BLOCKED with generic hit

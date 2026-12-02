@@ -747,9 +747,12 @@ _shim_privacy_target_candidates() {
 # Prints the REST issue path whose live body is the baseline for a body edit
 # of the public target: `issue edit N`, `pr edit N`, or `api -X PATCH
 # repos/OWNER/REPO/(issues|pulls)/N` (the wrapper REST fallback). Fails for
-# any other write, a non-numeric target, or a path naming another repo.
+# any other write, a non-numeric target, a path naming another repo, or a
+# write that may reach a host other than github.com (GH_HOST or --hostname),
+# because the baseline is read from github.com.
 _shim_privacy_edit_issue_path() {
-	local _slug="$1" _num="" _method="" _path="" _i=0 _a=""
+	local _slug="$1" _num="" _method="" _path="" _host="github.com" _i=0 _a=""
+	[[ -z "${GH_HOST:-}" || "${GH_HOST}" == "github.com" ]] || return 1
 	case "${_modified_args[0]:-} ${_modified_args[1]:-}" in
 	"issue edit" | "pr edit")
 		_num="$(_gh_extract_number_from_args "${_modified_args[@]:2}")"
@@ -765,7 +768,13 @@ _shim_privacy_edit_issue_path() {
 				;;
 			-X*) _method="${_a#-X}" ;;
 			--method=*) _method="${_a#--method=}" ;;
-			-f | --field | -F | --raw-field | --jq | -q | -H | --header | --input | --template | -t | --cache | --hostname | --preview | -p)
+			--hostname)
+				_host="${_modified_args[_i + 1]:-}"
+				_i=$((_i + 2))
+				continue
+				;;
+			--hostname=*) _host="${_a#--hostname=}" ;;
+			-f | --field | -F | --raw-field | --jq | -q | -H | --header | --input | --template | -t | --cache | --preview | -p)
 				_i=$((_i + 2))
 				continue
 				;;
@@ -773,6 +782,7 @@ _shim_privacy_edit_issue_path() {
 			esac
 			_i=$((_i + 1))
 		done
+		[[ "$_host" == "github.com" ]] || return 1
 		[[ "$_method" == "PATCH" && "$_path" =~ ^repos/([^/]+/[^/]+)/(issues|pulls)/([0-9]+)$ ]] || return 1
 		[[ "${BASH_REMATCH[1]}" == "$_slug" ]] || return 1
 		_num="${BASH_REMATCH[3]}"
@@ -785,11 +795,14 @@ _shim_privacy_edit_issue_path() {
 }
 
 # _shim_privacy_collect_blob
-# Sets the caller's _blob to the title and body text of _modified_args for
-# the public target_url. GH#41040: a body edit keeps only lines its live public
-# body lacks, matching the wrapper guard. Titles stay fully scanned.
+# Sets the caller's _blob to the complete title and body text of
+# _modified_args for the public target_url, and _new_blob to the text the
+# private-reference scan needs. GH#41040: for a body edit, _new_blob keeps
+# only lines the live public body lacks, matching the wrapper guard; titles
+# stay fully scanned. Secret material is scanned on _blob, so unchanged PEM
+# delimiters cannot hide new key lines between them.
 # #aidevops:trust-boundary — the baseline comes only from this write-time
-# fetch of the target itself; any fetch failure keeps the full body scan.
+# github.com fetch of the target itself; any failure keeps the full scan.
 _shim_privacy_collect_blob() {
 	local _titles="" _body="" _bf="" _kv="" _part="" _kind="" _idx=0
 	local _issue_path="" _baseline="" _new=""
@@ -839,15 +852,16 @@ _shim_privacy_collect_blob() {
 		esac
 		_idx=$((_idx + 1))
 	done
-	if [[ -n "$_body" ]] &&
-		_issue_path=$(_shim_privacy_edit_issue_path "${target_url#https://github.com/}") &&
-		_baseline=$("$REAL_GH" api "$_issue_path" --jq '.body // ""' 2>/dev/null) &&
-		_new=$(_gh_guard_new_body_lines "$_body" "$_baseline"); then
-		_body="$_new"
-	fi
 	# Every collected part ends in a newline, so a title cannot fuse with the
 	# first scanned body line.
 	_blob="${_titles}${_body}"
+	_new_blob="$_blob"
+	if [[ -n "$_body" ]] &&
+		_issue_path=$(_shim_privacy_edit_issue_path "${target_url#https://github.com/}") &&
+		_baseline=$("$REAL_GH" api "$_issue_path" --hostname github.com --jq '.body // ""' 2>/dev/null) &&
+		_new=$(_gh_guard_new_body_lines "$_body" "$_baseline"); then
+		_new_blob="${_titles}${_new}"
+	fi
 	return 0
 }
 
@@ -890,9 +904,10 @@ _shim_privacy_scan() {
 	# Build content blob from --body / --body-file / --title args plus
 	# `-f body=...` / `-F body=@...` forms used by gh api. Secret-material
 	# egress scan runs before private-slug enumeration so it remains active even
-	# when the user has no private repos configured. A body edit scans only
-	# lines the live public body lacks (GH#41040).
-	local _blob=""
+	# when the user has no private repos configured and always covers the
+	# complete body. For a body edit, the private-slug scan covers only lines
+	# the live public body lacks (GH#41040).
+	local _blob="" _new_blob=""
 	_shim_privacy_collect_blob
 
 	local _secret_hits
@@ -914,13 +929,13 @@ _shim_privacy_scan() {
 		return 0
 	fi
 
-	if [[ -z "$_blob" ]]; then
+	if [[ -z "$_new_blob" ]]; then
 		rm -f "$_slugs_file"
 		return 0
 	fi
 
 	local _hits
-	_hits=$(privacy_scan_text "$_blob" "$_slugs_file")
+	_hits=$(privacy_scan_text "$_new_blob" "$_slugs_file")
 	local _scan_rc=$?
 	rm -f "$_slugs_file"
 

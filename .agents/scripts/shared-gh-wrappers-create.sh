@@ -170,12 +170,15 @@ _gh_guard_public_write_args() {
 	done
 	# GH#41040: a body edit scans only lines its live public body does not
 	# already contain; titles and comments stay fully scanned. Unset means a
-	# full scan.
+	# full scan. Filtering applies only when the complete text is free of
+	# secret material, so unchanged PEM delimiters cannot hide new key lines;
+	# otherwise the full scan below blocks with the standard diagnostic.
 	# #aidevops:trust-boundary — only _gh_guard_load_body_baseline may set the
 	# baseline, from its own write-time fetch. Never seed it from a caller's
 	# copy of the body: that copy can hold text a maintainer has since removed.
 	local scope="full" new_lines=""
 	if [[ "${_GH_GUARD_BASELINE_SET:-0}" == "1" && -n "$body_text" ]] &&
+		privacy_scan_secret_material_text "$text"$'\n'"$body_text" >/dev/null 2>&1 &&
 		new_lines="$(_gh_guard_new_body_lines "$body_text" "${_GH_GUARD_BASELINE_BODY:-}")"; then
 		body_text="$new_lines"
 		scope="new-lines"

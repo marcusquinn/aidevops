@@ -263,4 +263,41 @@ else
 	failures=$((failures + 1))
 fi
 
+: >"$CALLS_FILE"
+GH_HOST=ghe.example.com _gh_guard_load_body_baseline 7 --repo public/repo --body "x"
+if [[ "$_GH_GUARD_BASELINE_SET" == "0" ]] && ! grep -Fq '<rest-read>' "$CALLS_FILE"; then
+	printf 'PASS: a non-github.com GH_HOST skips the body fetch\n'
+else
+	printf 'FAIL: a non-github.com GH_HOST skips the body fetch\n'
+	failures=$((failures + 1))
+fi
+
+: >"$CALLS_FILE"
+_gh_guard_load_body_baseline 7 --repo public/repo --body "x"
+if grep -Fq 'repos/public/repo/issues/7 --hostname github.com' "$CALLS_FILE"; then
+	printf 'PASS: the body fetch is bound to github.com\n'
+else
+	printf 'FAIL: the body fetch is bound to github.com\n'
+	failures=$((failures + 1))
+fi
+
+# GH#41040: secret material is checked on the complete body, so filling a PEM
+# block whose delimiters are already public sends the full body to the guard.
+# The fixture is split so this source never holds a literal PEM header.
+pem_begin="-----BEGIN ""PRIVATE KEY-----"
+pem_end="-----END ""PRIVATE KEY-----"
+: >"$CALLS_FILE"
+_GH_GUARD_BASELINE_SET=1
+_GH_GUARD_BASELINE_BODY="${pem_begin}"$'\n<redacted>\n'"${pem_end}"
+if _gh_guard_public_write_args -R public/repo \
+	--body "${pem_begin}"$'\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n'"${pem_end}" &&
+	grep -Fq -e "$pem_begin" "$CALLS_FILE"; then
+	printf 'PASS: secret material keeps the full body scan\n'
+else
+	printf 'FAIL: secret material keeps the full body scan\n'
+	failures=$((failures + 1))
+fi
+_GH_GUARD_BASELINE_SET=0
+_GH_GUARD_BASELINE_BODY=""
+
 exit "$failures"

@@ -136,16 +136,18 @@ privacy_is_target_public() {
 	# REST /user and reports an authenticated token as "invalid" when that REST
 	# resource is rate-limited. Query the required property directly, then fall
 	# back to GraphQL because its quota is independent from REST core quota.
+	# Both probes name github.com, the only host this function parses, so an
+	# ambient GH_HOST cannot answer (or cache) for a different repository.
 	local is_private owner repo graphql_query
 	owner="${slug%%/*}"
 	repo="${slug#*/}"
 	# shellcheck disable=SC2016 # GraphQL variables must reach gh literally.
 	graphql_query='query($owner:String!,$name:String!){repository(owner:$owner,name:$name){isPrivate}}'
-	if ! is_private=$("$gh_bin" api "repos/${slug}" --jq '.private | tostring' 2>/dev/null); then
+	if ! is_private=$("$gh_bin" api "repos/${slug}" --jq '.private | tostring' --hostname github.com 2>/dev/null); then
 		is_private=$("$gh_bin" api graphql \
 			-f "query=${graphql_query}" \
 			-f "owner=${owner}" -f "name=${repo}" \
-			--jq '.data.repository.isPrivate | tostring' 2>/dev/null) || {
+			--jq '.data.repository.isPrivate | tostring' --hostname github.com 2>/dev/null) || {
 			privacy_log WARN "gh REST and GraphQL privacy probes failed for $slug — fail-open"
 			return 2
 		}
