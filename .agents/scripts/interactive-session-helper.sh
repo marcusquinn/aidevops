@@ -435,8 +435,6 @@ USAGE:
       you intend to implement the issue yourself instead of letting a
       worker pick it up.
 
-  interactive-session-helper.sh claim-pr <pr> <slug>  Adopt a worker PR: set origin:interactive (GH#41148)
-
   interactive-session-helper.sh release <issue> <slug> [--unassign]
       Transition status:in-review → status:available, delete stamp.
       Idempotent. --unassign also removes self from assignees.
