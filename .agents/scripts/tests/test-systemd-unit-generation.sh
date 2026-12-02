@@ -791,6 +791,7 @@ render_standalone_login_unit() (
 		printf '%s' "$AUTO_UPDATE_SERVICE_CONTENT" >"$HOME/.config/systemd/user/test.service"
 		;;
 	repo-sync|repo-aidevops-health)
+		# shellcheck source=/dev/null
 		source "${REPO_SCRIPTS_DIR}/${generator}-helper.sh" help >/dev/null
 		_enable_systemd "$script_path" 60 >/dev/null
 		;;
@@ -838,7 +839,7 @@ test_standalone_node_login_prologue() {
 			command="${command//\\\\/\\}"
 			command="${command//%%/%}"
 			command="${command//\$\$/\$}"
-			result=$(NVM_DIR="$home_dir/.nvm" bash -lc "$command")
+			result=$(HOME="$home_dir" NVM_DIR="$home_dir/.nvm" bash -lc "$command")
 			[[ "$result" == fixture-node ]] || rc=1
 		done
 		print_result "${generator} unit activates nvm after login with systemd-safe quoting" "$rc"
