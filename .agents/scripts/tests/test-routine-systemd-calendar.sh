@@ -125,6 +125,49 @@ test_execstart_uses_systemd_quoting() {
 	return 0
 }
 
+test_home_uses_systemd_quoting() {
+	_save_cleanup_scope
+	trap '_run_cleanups' RETURN
+	local tmp_root=""
+	tmp_root=$(mktemp -d)
+	push_cleanup "rm -rf \"${tmp_root}\""
+	local tmp_home="${tmp_root}/routine space%"
+	local service_file="${tmp_home}/.config/systemd/user/sh.aidevops.routine-test.service"
+	local output=""
+	output=$(HOME="$tmp_home" "$ROUTINE_HELPER" install-systemd \
+		--name test --schedule '0 9 * * *' --dir "$tmp_home" \
+		--prompt 'test prompt' 2>&1)
+
+	local home_assignment=""
+	home_assignment=$(grep '^Environment=HOME=' "$service_file")
+	if [[ "$home_assignment" == "Environment=HOME=\"${tmp_root}/routine space%%\"" ]]; then
+		print_result "HOME preserves spaces and escapes percent specifiers" 0
+	else
+		print_result "HOME preserves spaces and escapes percent specifiers" 1 "$home_assignment"
+	fi
+
+	if grep -Fxq "StandardOutput=append:${tmp_home}/.aidevops/logs/routine-test.log" "$service_file" &&
+		grep -Fxq "StandardError=append:${tmp_home}/.aidevops/logs/routine-test.log" "$service_file"; then
+		print_result "log directives remain bare" 0
+	else
+		print_result "log directives remain bare" 1
+	fi
+
+	if command -v systemd-analyze >/dev/null 2>&1; then
+		# Other host-dependent diagnostics (for example a missing /usr/bin/env)
+		# must not hide an invalid HOME assignment from the real unit parser.
+		output=$(systemd-analyze verify "$service_file" 2>&1) || true
+		if [[ "$output" != *"Invalid environment assignment"* ]]; then
+			print_result "systemd accepts special-character HOME assignment" 0
+		else
+			print_result "systemd accepts special-character HOME assignment" 1 "$output"
+		fi
+	else
+		printf 'SKIP systemd-analyze unavailable; checked generated HOME assignment\n'
+	fi
+	return 0
+}
+
 test_service_uses_control_group_cleanup() {
 	local tmp_home=""
 	local service_file=""
@@ -196,6 +239,7 @@ main() {
 	test_numeric_weekday_keeps_prefix
 	test_step_minutes_supported
 	test_execstart_uses_systemd_quoting
+	test_home_uses_systemd_quoting
 	test_service_uses_control_group_cleanup
 	test_daily_expression_supported
 	test_pulse_step_minutes_supported
