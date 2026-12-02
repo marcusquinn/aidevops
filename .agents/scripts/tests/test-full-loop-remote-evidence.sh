@@ -478,14 +478,14 @@ for gate in thread closure; do
 	printf 'PASS read-ramp deferral classified for %s gate\n' "$gate"
 done
 
-# Do not sleep to a boundary at/beyond the deadline; keep earlier retries.
+# Bound waits by the deadline; only earlier boundaries permit another attempt.
 cat >"${ROOT}/runner-ramp-deadline.sh" <<RUNNER
 #!/usr/bin/env bash
 set -uo pipefail
 source '${SCRIPTS_DIR}/full-loop-helper-merge-transport.sh'
 print_info() { printf '%s\n' "\$*"; return 0; }
 date() { printf '%s\n' "\$TEST_NOW"; return 0; }
-sleep() { printf 'SLEPT\n' >&2; return 0; }
+sleep() { local duration="\$1"; SECONDS=\$((SECONDS + duration)); printf 'SLEPT\n' >&2; return 0; }
 gate() {
 	if [[ -f '${ROOT}/retried' ]]; then
 		printf 'RETRIED\n'
@@ -507,6 +507,12 @@ for now in 1 50 59; do
 			printf 'FAIL boundary before deadline did not retry: %s\n' "$deadline_out"
 			exit 1
 		}
+	elif [[ "$now" == 50 ]]; then
+		# The shared admission wait is inclusive, but no retry runs at expiry.
+		[[ "$deadline_rc" -eq 75 && "$deadline_out" == *SLEPT* && "$deadline_out" != *RETRIED* ]] || {
+			printf 'FAIL inclusive deadline wait retried after expiry: %s\n' "$deadline_out"
+			exit 1
+		}
 	else
 		[[ "$deadline_rc" -eq 75 && "$deadline_out" != *SLEPT* && "$deadline_out" != *RETRIED* ]] || {
 			printf 'FAIL boundary at/beyond deadline did not return immediately: %s\n' "$deadline_out"
@@ -515,5 +521,61 @@ for now in 1 50 59; do
 	fi
 done
 printf 'PASS read-ramp deadline preserves only useful waits\n'
+
+# A process logs its first ramp refusal only. Subsequent silent exit-75
+# refusals must retain that evidence without masking success or real failures.
+cat >"${ROOT}/runner-ramp-repeat.sh" <<RUNNER
+#!/usr/bin/env bash
+set -uo pipefail
+source '${SCRIPTS_DIR}/full-loop-helper-merge-transport.sh'
+source '${SCRIPTS_DIR}/shared-gh-secondary-cooldown.sh'
+print_info() { return 0; }
+date() { printf '59\n'; return 0; }
+sleep() { return 0; }
+AIDEVOPS_GH_READ_RAMP_BUDGET=60
+_GH_SECONDARY_COOLDOWN_LOGGED_RAMP=1
+calls=0
+gate() {
+	calls=\$((calls + 1))
+	if [[ "\$calls" -eq 1 ]]; then
+		_gh_secondary_read_ramp_log_deferred fixture
+		return 75
+	fi
+	case "\$REPEAT_MODE" in
+		silent) _gh_secondary_read_ramp_log_deferred fixture; return 75 ;;
+		success) printf 'SUCCESS\n'; return 0 ;;
+		error) printf 'HTTP 503\n' >&2; return 1 ;;
+		empty-error) return 1 ;;
+	esac
+	return 1
+}
+AIDEVOPS_MERGE_ADMISSION_BUDGET_SECONDS=10
+repeat_rc=0
+_merge_with_admission_retry gate || repeat_rc=\$?
+# Recovery must not reset the caller's ordinary per-process suppression.
+[[ "\$_GH_SECONDARY_COOLDOWN_LOGGED_RAMP" -eq 1 ]] || exit 99
+exit "\$repeat_rc"
+RUNNER
+for repeat_mode in silent success error empty-error; do
+	repeat_rc=0
+	repeat_out=$(REPEAT_MODE="$repeat_mode" bash "${ROOT}/runner-ramp-repeat.sh" 2>&1) || repeat_rc=$?
+	if [[ "$repeat_mode" == silent ]]; then
+		[[ "$repeat_rc" -eq 75 && "$repeat_out" == *'read-ramp active=true'* ]] || {
+			printf 'FAIL repeated ramp refusal lost evidence: %s\n' "$repeat_out"
+			exit 1
+		}
+	else
+		[[ "$repeat_out" != *'read-ramp active=true'* ]] || {
+			printf 'FAIL stale ramp evidence masked %s: %s\n' "$repeat_mode" "$repeat_out"
+			exit 1
+		}
+		if [[ "$repeat_mode" == success ]]; then
+			[[ "$repeat_rc" -eq 0 && "$repeat_out" == *SUCCESS* ]] || exit 1
+		else
+			[[ "$repeat_rc" -eq 1 ]] || exit 1
+		fi
+	fi
+done
+printf 'PASS repeated ramp refusals preserve evidence without masking other outcomes\n'
 
 exit 0

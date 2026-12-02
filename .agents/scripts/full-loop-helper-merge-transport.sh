@@ -89,6 +89,9 @@ _merge_with_admission_retry() {
 	local _FULL_LOOP_ADMISSION_ACTIVE=1
 	local _FULL_LOOP_ADMISSION_DEADLINE=0
 	local attempts=0 rc=0 diagnostics="" retry_at="" now="" wait_seconds=0 round_up=0
+	# Scope ramp-log suppression to each captured attempt, leaving the caller's
+	# ordinary per-process suppression unchanged after recovery returns.
+	local _GH_SECONDARY_COOLDOWN_LOGGED_RAMP=0
 	local err_file="" out_file=""
 	err_file=$(mktemp "${TMPDIR:-/tmp}/merge-admission-error.XXXXXX") || return 1
 	out_file=$(mktemp "${TMPDIR:-/tmp}/merge-admission-output.XXXXXX") || {
@@ -97,6 +100,7 @@ _merge_with_admission_retry() {
 	}
 	while :; do
 		rc=0
+		_GH_SECONDARY_COOLDOWN_LOGGED_RAMP=0
 		"$@" >"$out_file" 2>"$err_file" || rc=$?
 		diagnostics=$(<"$err_file")
 		if [[ "$rc" -eq 0 ]]; then
