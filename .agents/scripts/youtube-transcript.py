@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 LANGUAGE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$|^all$")
+REGIONAL = re.compile(r"^([A-Za-z]{2,3})-(?:[A-Za-z]{2}|\d{3})$")
 TIMING = re.compile(
     r"(?P<start>\d{2}:\d{2}:\d{2}[,.]\d{3})\s*-->\s*"
     r"(?P<end>\d{2}:\d{2}:\d{2}[,.]\d{3})"
@@ -67,18 +68,43 @@ def captions(path):
     return segments
 
 
+def caption_attempts(language):
+    """yt-dlp subtitle selections in order: uploader captions, then the
+    original-speech automatic track (<lang>-orig). The plain automatic <lang>
+    track can be a machine translation (tlang), which YouTube throttles with
+    HTTP 429, so it is never requested unless the caller asks for "all".
+    A yt-dlp config file can enable both kinds and add languages (yt-dlp
+    appends --sub-langs to it): --no-write-* and a leading -all reset that."""
+    uploader_only = ["--write-subs", "--no-write-auto-subs", "--sub-langs"]
+    automatic_only = ["--write-auto-subs", "--no-write-subs", "--sub-langs"]
+    if language == "all":
+        return [["--write-subs", "--write-auto-subs", "--sub-langs", "-all,all"]]
+    if language.endswith("-orig"):
+        return [[*automatic_only, "-all," + language]]
+    # A bare code also matches regional uploader tracks such as en-US;
+    # automatic tracks carry no region, so en-US maps to en-orig.
+    uploader = language if "-" in language else f"{language},{language}-.+"
+    automatic = REGIONAL.sub(r"\1", language) + "-orig"
+    return [[*uploader_only, "-all," + uploader], [*automatic_only, "-all," + automatic]]
+
+
 def local_captions(url, language, temp):
-    command = [
-        "yt-dlp", "--no-playlist", "--skip-download", "--write-subs",
-        "--write-auto-subs", "--sub-langs", language, "--sub-format", "vtt/srt",
-        "-o", str(temp / "%(id)s.%(ext)s"), url,
-    ]
-    result = subprocess.run(command, capture_output=True, text=True, check=False)
-    for path in sorted([*temp.glob("*.vtt"), *temp.glob("*.srt")]):
-        segments = captions(path)
-        if segments:
-            return segments
-    print("No usable captions: " + result.stderr[-500:], file=sys.stderr)
+    errors = []
+    for index, selection in enumerate(caption_attempts(language)):
+        attempt = temp / f"captions-{index}"
+        attempt.mkdir()
+        command = [
+            "yt-dlp", "--no-playlist", "--skip-download", *selection,
+            "--sub-format", "vtt/srt", "-o", str(attempt / "%(id)s.%(ext)s"), url,
+        ]
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        for path in sorted([*attempt.glob("*.vtt"), *attempt.glob("*.srt")]):
+            segments = captions(path)
+            if segments:
+                return segments
+        if result.stderr.strip():
+            errors.append(result.stderr[-500:])
+    print("No usable captions: " + " | ".join(errors)[-1000:], file=sys.stderr)
     return None
 
 
