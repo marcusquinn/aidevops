@@ -2,7 +2,7 @@
 
 Incremental and scoped agent deploys activate a new immutable runtime bundle at `~/.aidevops/agents` but never re-run the private agent-source sync. The root symlinks for primary agents (`~/.aidevops/agents/<name>.md` → `custom/<source>/<name>/<name>.md`) vanish, while the regenerated `~/.config/opencode/opencode.json` still contains `"prompt": "{file:~/.aidevops/agents/<name>.md}"`. OpenCode then refuses to start in every repo:
 
-```
+```text
 Configuration is invalid at ~/.config/opencode/opencode.json: bad file reference: "{file:~/.aidevops/agents/<name>.md}" ~/.aidevops/agents/<name>.md does not exist
 ```
 
