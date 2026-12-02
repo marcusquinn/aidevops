@@ -640,9 +640,16 @@ _rh_self_probe() {
 	local sandbox_helper="${RUNNER_HEALTH_HELPER_DIR}/sandbox-exec-helper.sh"
 	# Reuse dispatch's platform/nesting decision and profile, not a second
 	# copy that could silently drift from the worker launch boundary.
-	if ! bash "$sandbox_helper" dispatch-sandbox-needed 2>/dev/null; then
-		return 0
-	fi
+	local sandbox_status=0
+	bash "$sandbox_helper" dispatch-sandbox-needed 2>/dev/null || sandbox_status=$?
+	case "$sandbox_status" in
+	0) ;; # Dispatch would apply Seatbelt: exercise that boundary below.
+	1) return 0 ;; # No Seatbelt backend, or already nested.
+	*)
+		printf 'sandbox_dispatch\n'
+		return 1
+		;;
+	esac
 	output=$(bash "$sandbox_helper" run --timeout "$RUNNER_HEALTH_PROBE_TIMEOUT_SECS" -- "${probe[@]}" 2>/dev/null) || output=""
 	if [[ ! "$output" =~ ^[0-9]+$ ]]; then
 		printf 'sandbox_%s\n' "$check"

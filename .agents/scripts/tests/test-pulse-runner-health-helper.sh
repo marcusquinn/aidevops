@@ -604,7 +604,7 @@ _rh_sandbox_probe_setup() {
 set -eu
 root="${BASH_SOURCE[0]%/*}"
 if [[ "$1" == dispatch-sandbox-needed ]]; then
-
+	[[ ! -f "$root/decision-fail" ]] || exit 127
 	[[ ! -f "$root/skip" ]]
 	exit $?
 fi
@@ -676,6 +676,44 @@ else
 fi
 unset RUNNER_HEALTH_HELPER_DIR
 _rh_burst_teardown
+
+_rh_sandbox_probe_setup
+touch "$RUNNER_HEALTH_HELPER_DIR/decision-fail"
+rc=0
+RUNNER_HEALTH_PROBE_CMD="$SANDBOX/probe-pass" _h is-paused || rc=$?
+result=$(jq -r '.capability_burst.last_probe_result' "$RUNNER_HEALTH_STATE_FILE")
+if [[ "$rc" -eq 0 && "$result" == failed:sandbox_dispatch ]]; then
+	print_result "dispatch decision launch errors are not mistaken for a healthy skip" "PASS"
+else
+	print_result "dispatch decision launch errors are not mistaken for a healthy skip" "FAIL" "rc=$rc result=$result"
+fi
+unset RUNNER_HEALTH_HELPER_DIR
+_rh_burst_teardown
+
+# Exercise the real shared decision without requiring macOS. A shell function
+# emulates the availability/nesting response of the platform binary only.
+rc=0
+(
+	source "$AGENT_SCRIPT_DIR/sandbox-exec-helper.sh"
+	sandbox-exec() { return 0; }
+	_sandbox_dispatch_uses_seatbelt
+) || rc=$?
+if [[ "$rc" -eq 0 ]]; then
+	print_result "real dispatch decision requests Seatbelt when a profile can apply" "PASS"
+else
+	print_result "real dispatch decision requests Seatbelt when a profile can apply" "FAIL" "rc=$rc"
+fi
+rc=0
+(
+	source "$AGENT_SCRIPT_DIR/sandbox-exec-helper.sh"
+	sandbox-exec() { return 1; }
+	_sandbox_dispatch_uses_seatbelt
+) || rc=$?
+if [[ "$rc" -eq 1 ]]; then
+	print_result "real dispatch decision skips nested Seatbelt" "PASS"
+else
+	print_result "real dispatch decision skips nested Seatbelt" "FAIL" "rc=$rc"
+fi
 
 echo ""
 echo "Tests run: $TESTS_RUN, failed: $TESTS_FAILED"

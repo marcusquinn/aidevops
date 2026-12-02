@@ -2193,6 +2193,7 @@ sandbox-exec-helper.sh — Lightweight execution sandbox
 
 Commands:
   run command [args...]      Execute command in sandboxed environment
+  dispatch-sandbox-needed    Exit 0 if dispatch would apply Seatbelt, 1 otherwise
   audit [--last N]           Show recent sandboxed executions
   config --show              Show sandbox configuration
   help                       Show this help
