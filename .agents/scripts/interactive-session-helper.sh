@@ -435,10 +435,7 @@ USAGE:
       you intend to implement the issue yourself instead of letting a
       worker pick it up.
 
-  interactive-session-helper.sh claim-pr <pr> <slug>
-      Adopt an open same-repo PR (e.g. an origin:worker PR you are pushing
-      follow-ups to): set origin:interactive so review-thread workers on any
-      runner defer (GH#41148). Idempotent; needs maintainer access.
+  interactive-session-helper.sh claim-pr <pr> <slug>  Adopt a worker PR: set origin:interactive (GH#41148)
 
   interactive-session-helper.sh release <issue> <slug> [--unassign]
       Transition status:in-review → status:available, delete stamp.
