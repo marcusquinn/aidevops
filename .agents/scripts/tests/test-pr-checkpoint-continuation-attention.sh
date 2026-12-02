@@ -42,6 +42,13 @@ test_contention_checkpoint() (
 		return 0
 	fi
 	! _pcc_blocked_release_evidence "$comments" worker-bot key >/dev/null || return 1
+	# An edited release must fail closed, not fall back to assigned legacy dispatch.
+	if [[ "$mode" == assigned ]]; then
+		STUB_COMMENTS_JSON=$(jq -c 'map(map(if .id == 21 then .updated_at = "2026-09-30T01:20:00Z" else . end))' <<<"$comments")
+		! _pcc_dispatch_command owner/repo "${TEST_ROOT}/repo" 42 123 worker-bot current-runner >"$output_file" || return 1
+		[[ -z "$DISPATCH_ARGS" ]] || return 1
+		STUB_COMMENTS_JSON="$comments"
+	fi
 	# One second before the release's 12h window: no dispatch or approval.
 	local release_epoch=""
 	release_epoch=$(jq -r 'flatten[] | select(.id == 21) | .created_at | fromdateiso8601' <<<"$comments")

@@ -2315,7 +2315,7 @@ _pcc_assigned_contention_route() {
 	contention=$(jq -r --argjson trusted_logins "$trusted_logins" "${_PCC_JQ_RELEASE_DEFS}"'
 		[flatten[] | select(trusted_event)] | sort_by(.id) as $c |
 		([$c[] | select(ownership($c))] | last) as $latest |
-		($latest != null and ($latest | unedited and contention_release))
+		($latest != null and ($latest | contention_release))
 	' <<<"$comments") || return 1
 	[[ "$contention" == true ]] || return 3
 	_pcc_dispatch_stalled "$repo" "$path" "$issue" "$pr" "$login" "$expected"
