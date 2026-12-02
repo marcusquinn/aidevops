@@ -56,6 +56,18 @@ get_upstream_version() {
 	return 0
 }
 
+# Read a skill version from YAML frontmatter: a top-level `version:` or a
+# nested key such as `metadata.version`, where upstream moved it in v4.0.0.
+_frontmatter_version() {
+	local file="$1"
+	local version=""
+	version=$(awk 'NR == 1 { if ($0 != "---") exit; next }
+		$0 == "---" { exit }
+		/^[[:space:]]*version:/ { sub(/^[[:space:]]*version:[[:space:]]*/, ""); gsub(/["\047]/, ""); print; exit }' "$file") || version=""
+	printf '%s\n' "${version:-unknown}"
+	return 0
+}
+
 # Fetch upstream SKILL.md
 fetch_upstream() {
 	mkdir -p "$CACHE_DIR"
@@ -65,6 +77,8 @@ fetch_upstream() {
 		local cache_age
 		cache_age=$(($(date +%s) - $(_file_mtime_epoch "$CACHE_FILE")))
 		if [[ $cache_age -lt $CACHE_TTL ]]; then
+			# Re-derive so a version recorded by an older parser self-corrects.
+			_frontmatter_version "$CACHE_FILE" >"$CACHE_VERSION_FILE"
 			echo "Using cached upstream ($((cache_age / 60)) minutes old)"
 			return 0
 		fi
@@ -74,7 +88,7 @@ fetch_upstream() {
 	if curl -fsSL "$UPSTREAM_RAW" -o "$CACHE_FILE"; then
 		# Extract version from fetched file
 		local version
-		version=$(grep -E '^version:' "$CACHE_FILE" | head -1 | sed 's/version:[[:space:]]*//' | tr -d '"'"'" || echo "unknown")
+		version=$(_frontmatter_version "$CACHE_FILE")
 		echo "$version" >"$CACHE_VERSION_FILE"
 		echo -e "${GREEN}Fetched upstream version: ${version}${NC}"
 		return 0
