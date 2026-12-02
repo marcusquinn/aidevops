@@ -260,9 +260,12 @@ TEMPLATEEOF
 # _write_agents_md <path>
 # Creates AGENTS.md with worker routing protection.
 # Prevents workers from editing generated files in the wrong repo.
+# Seed only (GH#41023): `aidevops init` co-manages sections of an existing
+# AGENTS.md, so re-scaffolds must never overwrite it.
 # ---------------------------------------------------------------------------
 _write_agents_md() {
 	local repo_path="$1"
+	[[ -e "${repo_path}/AGENTS.md" ]] && return 0
 	cat >"${repo_path}/AGENTS.md" <<'AGENTSEOF'
 # aidevops-routines — Worker Instructions
 
@@ -348,9 +351,12 @@ COEOF
 # ---------------------------------------------------------------------------
 # _write_readme <path>
 # Creates README.md with repo overview and structure documentation.
+# Seed only (GH#41023): `aidevops init` manages badge/readme blocks in an
+# existing README.md, so re-scaffolds must never overwrite it.
 # ---------------------------------------------------------------------------
 _write_readme() {
 	local repo_path="$1"
+	[[ -e "${repo_path}/README.md" ]] && return 0
 	cat >"${repo_path}/README.md" <<'READMEEOF'
 # aidevops-routines
 
@@ -418,8 +424,10 @@ scaffold_repo() {
 	_write_codeowners "$repo_path"
 	_write_readme "$repo_path"
 
-	# .gitignore
-	cat >"${repo_path}/.gitignore" <<'GITIGNOREEOF'
+	# .gitignore — seed only (GH#41023): `aidevops init` adds managed blocks
+	# (including secret-file patterns) that a re-scaffold must not remove.
+	if [[ ! -e "${repo_path}/.gitignore" ]]; then
+		cat >"${repo_path}/.gitignore" <<'GITIGNOREEOF'
 # OS
 .DS_Store
 Thumbs.db
@@ -434,6 +442,7 @@ Thumbs.db
 *.log
 tmp/
 GITIGNOREEOF
+	fi
 
 	_write_issue_template "$repo_path"
 
