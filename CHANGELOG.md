@@ -10,6 +10,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.324] - 2026-12-02
+
+### Changed
+
+- Tests: split pipe-handling cases to keep test function under complexity limit (#41098)
+- Maintenance: bump secretlint from 14.0.1 to 14.1.0 (Supersedes #40928) (#41097)
+
+### Fixed
+
+- stop supervisor lane killing the advisory job and leaking /tmp snapshots (#41110)
+- admit repository-metrics routine PR in worker identity guard (#41109)
+- create fresh Dependabot intake when PR is retargeted to a new head (GH#41092) (#41094)
+- keep external_trigger_pending hold for CONTRIBUTOR observations with write permission (GH#41082) (#41090)
+- add guarded recover-initializing for interrupted worktree add (GH#41088) (#41091)
+- classify unlabeled worker draft by trusted lease provenance in dispatch dedup (GH#41084) (#41089)
+- retire empty-diff worker PRs and stop treating them as PR evidence (GH#41083) (#41087)
+- release burst capability holds after framework deploy (GH#41068) (#41080)
+- bound hoisted reconcile portably, clean partial trees, probe clone support in tests (#41075)
+
 ## [3.39.323] - 2026-12-02
 
 ### Fixed
