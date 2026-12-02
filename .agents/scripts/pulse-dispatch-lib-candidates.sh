@@ -12,10 +12,7 @@ _PULSE_DISPATCH_CANDIDATES_LIB_LOADED=1
 # Match issue-sync-lib.sh for direct sourcing without a caller-owned SCRIPT_DIR.
 # Sibling imports still use BASH_SOURCE so an inherited SCRIPT_DIR cannot redirect them.
 if [[ -z "${SCRIPT_DIR:-}" ]]; then
-	_lib_path="${BASH_SOURCE[0]%/*}"
-	[[ "$_lib_path" == "${BASH_SOURCE[0]}" ]] && _lib_path="."
-	SCRIPT_DIR="$(cd "$_lib_path" && pwd)"
-	unset _lib_path
+	SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fi
 
 # shellcheck source=terminal-blocker-circuit.sh
