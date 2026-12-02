@@ -461,7 +461,7 @@ After=network.target
 Type=oneshot
 KillMode=control-group
 ExecStart=/usr/bin/env bash -lc $(aidevops_systemd_login_exec "$command")
-Environment=HOME=${HOME}
+Environment=HOME=$(_systemd_escape "$HOME")
 $(aidevops_systemd_path_env)
 StandardOutput=append:${log_file}
 StandardError=append:${log_file}
