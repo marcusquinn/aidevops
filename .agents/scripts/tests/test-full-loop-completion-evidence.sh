@@ -659,7 +659,7 @@ repo = scripts.parent.parent
 workflow = yaml.safe_load((repo / '.github/workflows/release-verify-reusable.yml').read_text())
 step = next(s for s in workflow['jobs']['verify']['steps'] if s.get('name', '').startswith('Verify release,'))
 sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
-env = dict(os.environ, GH_REPO='testorg/manual', TAG='v3.0.0', RELEASE_ID='123',
+env = dict(os.environ, GH_REPO='testorg/manual', TAG='v3.0.0', RELEASE_ID='123', SOURCE_ONLY='false',
            GITHUB_SHA=sha, COMPLETION_PR_MERGE_SHA=sha)
 for mode, expected, success in [('valid', 'plugin.zip', True), ('valid', '', True),
                                ('valid', 'missing.zip', False), ('draft-release', '', False),
