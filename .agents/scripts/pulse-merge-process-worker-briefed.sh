@@ -523,6 +523,48 @@ _worker_briefed_pr_is_planning_checkpoint() {
 }
 
 #######################################
+# Read the linked issue through `gh api`, keeping a GitHub API read deferral
+# (gh shim rc=75, REST budget/cooldown) distinct from a missing or unreadable
+# issue. A deferral means retry after reset, never absence (see
+# shared-gh-primary-cooldown.sh "Deferral, not absence"). The trust decision
+# is unchanged: every failure, including a deferral, returns 1 and never
+# merges. Sets WORKER_BRIEFED_READ_OUT on success and
+# WORKER_BRIEFED_TRUST_REASON on failure.
+# Args: $1=issue API path, $2=jq filter, $3=reason for a non-deferral failure
+# Returns: 0=read ok, 1=failed or deferred
+#######################################
+_worker_briefed_issue_read() {
+	local issue_api="$1"
+	local jq_filter="$2"
+	local failure_reason="$3"
+	local err_file="" read_rc=0 retry_at="" suffix=""
+	WORKER_BRIEFED_READ_OUT=""
+	err_file=$(mktemp "${TMPDIR:-/tmp}/worker-briefed-read.XXXXXX") || {
+		WORKER_BRIEFED_TRUST_REASON="$failure_reason"
+		return 1
+	}
+	WORKER_BRIEFED_READ_OUT=$(gh api "$issue_api" --jq "$jq_filter" 2>"$err_file") || read_rc=$?
+	if [[ "$read_rc" -eq 75 ]]; then
+		retry_at=$(sed -n '/retry_at=/ {
+			s/.*retry_at=\([^ ]*\).*/\1/p
+			q
+		}' "$err_file")
+		[[ -z "$retry_at" || "$retry_at" == unknown ]] || suffix=" retry_at=${retry_at}"
+		WORKER_BRIEFED_TRUST_REASON="linked issue metadata deferred: GitHub API read deferred (rate budget); retry after reset${suffix} (t2449)"
+		rm -f "$err_file"
+		WORKER_BRIEFED_READ_OUT=""
+		return 1
+	fi
+	rm -f "$err_file"
+	if [[ "$read_rc" -ne 0 ]]; then
+		WORKER_BRIEFED_TRUST_REASON="$failure_reason"
+		WORKER_BRIEFED_READ_OUT=""
+		return 1
+	fi
+	return 0
+}
+
+#######################################
 # Classify how a worker PR links its issue (GH#33999). Sets
 # WORKER_BRIEFED_LINK_KIND to "closing" for a closing-keyword link (unchanged
 # behaviour). For a For/Ref-only association
@@ -556,8 +598,10 @@ _worker_briefed_link_kind() {
 		WORKER_BRIEFED_LINK_KIND="closing"
 		return 0
 	fi
-	if ! state_labels=$(gh api "${issue_api}" --jq '[.state // "", ([.labels[].name] | join(","))] | @tsv' 2>/dev/null) ||
-		[[ "$state_labels" != *$'\t'* ]]; then
+	_worker_briefed_issue_read "$issue_api" '[.state // "", ([.labels[].name] | join(","))] | @tsv' \
+		"linked issue metadata unavailable: issue #${linked_issue} state/labels lookup failed (t2449)" || return 1
+	state_labels="$WORKER_BRIEFED_READ_OUT"
+	if [[ "$state_labels" != *$'\t'* ]]; then
 		WORKER_BRIEFED_TRUST_REASON="linked issue metadata unavailable: issue #${linked_issue} state/labels lookup failed (t2449)"
 		return 1
 	fi
@@ -651,9 +695,10 @@ _worker_briefed_trust_check() {
 	_issue_api=$(_pm_issue_api "$repo_slug" "$linked_issue")
 	# Fetch author_association and user.login in one API call (t3062 needs login).
 	local _issue_meta
-	WORKER_BRIEFED_TRUST_REASON="linked issue metadata unavailable: issue #${linked_issue} author lookup failed (t2449)"
-	_issue_meta=$(gh api "${_issue_api}" \
-		--jq 'select(.pull_request == null) | [.author_association // "", .user.login // ""] | @tsv' 2>/dev/null) || return 1
+	_worker_briefed_issue_read "$_issue_api" \
+		'select(.pull_request == null) | [.author_association // "", .user.login // ""] | @tsv' \
+		"linked issue metadata unavailable: issue #${linked_issue} author lookup failed (t2449)" || return 1
+	_issue_meta="$WORKER_BRIEFED_READ_OUT"
 	# Explicit body references must resolve to an actual local issue, not a PR
 	# sharing the repository number space or unavailable metadata.
 	if [[ -z "${_issue_meta//[[:space:]]/}" ]]; then
@@ -1193,6 +1238,12 @@ _merge_worker_briefed_trust_gate() (
 		[[ "$permission" == "true" ]]; then
 		print_warning "Explicit interactive --admin overrides t2449: ${reason}"
 		return 0
+	fi
+	if [[ "$reason" == "linked issue metadata deferred:"* ]]; then
+		# Retryable: the trust decision is unchanged (no merge), but this is a
+		# rate-budget deferral, not a permanent trust failure.
+		print_warning "Merge deferred by t2449 (retryable, not a trust failure): ${reason}"
+		return 1
 	fi
 	print_error "Merge blocked by t2449: ${reason}"
 	return 1
