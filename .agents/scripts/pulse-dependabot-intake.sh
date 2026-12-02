@@ -177,23 +177,37 @@ Closing this generated intake as a duplicate of #${canonical_number}. Both issue
 	return 0
 }
 
+#
+# GH#41092: Dependabot can retarget the same PR to a newer head after an intake
+# completed. Prefer the completed intake recorded for the current head, else the
+# newest. Prints "<number>\t<recorded-head>" (head from the head marker or the
+# legacy "Observed head" line; empty when unrecorded).
 _pulse_dependabot_completed_intake_issue() {
 	local pr_number="$1"
 	local repo_slug="$2"
 	local marker="$3"
+	local expected_head_sha="${4:-}"
 	local issues_json="[]"
 
 	issues_json=$(gh_issue_list --repo "$repo_slug" --state closed \
 		--search "${_PULSE_INTAKE_BOT_NAME:-Dependabot} PR #${pr_number} in:title" --limit 20 \
 		--json number,body,labels 2>/dev/null) || return 1
-	printf '%s' "$issues_json" | jq -r --arg marker "$marker" '
+	printf '%s' "$issues_json" | jq -r --arg marker "$marker" --arg head "$expected_head_sha" '
 		[.[]
 			 | select((.body // "") | contains($marker))
 			 | ([.labels[]?.name // ""] | unique) as $labels
 			 | select(($labels | index("origin:worker")) != null)
 			 | select(($labels | index("status:done")) != null)
-			 | select(($labels | index("solved:worker")) != null)]
-		| .[0].number // ""' 2>/dev/null
+			 | select(($labels | index("solved:worker")) != null)
+			 | {number: .number, head: (
+				((.body // "") | capture("aidevops:dependabot-intake-head head=(?<h>[A-Za-z0-9_-]+) -->").h)
+				// ((.body // "") | capture("Observed head: `(?<h>[A-Za-z0-9_-]+)`").h)
+				// "")}] as $m
+		| if ($m | length) == 0 then ""
+		  else (([$m[] | select($head != "" and .head == $head)] | .[0])
+				// ($m | sort_by(-.number) | .[0]))
+			| "\(.number)\t\(.head)"
+		  end' 2>/dev/null
 	return $?
 }
 
@@ -287,6 +301,8 @@ _pulse_dependabot_close_superseded_source_pr() {
 	local expected_head_sha="$3"
 	local marker="$4"
 	local intake_issue=""
+	local intake_row=""
+	local intake_head=""
 	local superseding_pr=""
 	local final_json=""
 	local final_state=""
@@ -301,8 +317,12 @@ _pulse_dependabot_close_superseded_source_pr() {
 	_PULSE_DEPENDABOT_SUPERSESSION_COVERAGE_REASON=""
 	_PULSE_DEPENDABOT_SUPERSESSION_BASE_HEAD=""
 	_PULSE_DEPENDABOT_SUPERSESSION_BASE_REF=""
-	intake_issue=$(_pulse_dependabot_completed_intake_issue "$pr_number" "$repo_slug" "$marker") || return 2
+	_PULSE_DEPENDABOT_COMPLETED_INTAKE_HEAD=""
+	intake_row=$(_pulse_dependabot_completed_intake_issue \
+		"$pr_number" "$repo_slug" "$marker" "$expected_head_sha") || return 2
+	IFS=$'\t' read -r intake_issue intake_head <<<"$intake_row"
 	[[ "$intake_issue" =~ ^[0-9]+$ ]] || return 1
+	_PULSE_DEPENDABOT_COMPLETED_INTAKE_HEAD="${intake_head:-}"
 	_PULSE_DEPENDABOT_COMPLETED_INTAKE_ISSUE="$intake_issue"
 	declare -F _psh_find_merged_closer_for_closed_issue >/dev/null 2>&1 || return 2
 	declare -F gh_pr_close_safe >/dev/null 2>&1 || return 2
@@ -409,6 +429,17 @@ _pulse_dependabot_preflight_route() {
 		reconcile_rc=$?
 	fi
 	[[ "$reconcile_rc" -eq 1 ]] && return 0
+	# GH#41092: Dependabot retargeted this PR after the intake completed. The
+	# default branch does not cover the current head (base-entry-mismatch) and the
+	# completed intake was recorded for a different head (or a legacy intake
+	# recorded none), so it cannot cover this head: create a fresh intake. The
+	# open-intake marker check prevents duplicates on later same-head passes.
+	if [[ "${_PULSE_DEPENDABOT_COMPLETED_INTAKE_ISSUE:-}" =~ ^[0-9]+$ &&
+		"${_PULSE_DEPENDABOT_SUPERSESSION_COVERAGE_REASON:-}" == "base-entry-mismatch" &&
+		"${_PULSE_DEPENDABOT_COMPLETED_INTAKE_HEAD:-}" != "$expected_head_sha" ]]; then
+		echo "[pulse-dependabot-intake] PR #${pr_number} in ${repo_slug}: completed intake #${_PULSE_DEPENDABOT_COMPLETED_INTAKE_ISSUE} was for head ${_PULSE_DEPENDABOT_COMPLETED_INTAKE_HEAD:-unrecorded}, not current head ${expected_head_sha}; creating fresh intake" >>"$LOGFILE"
+		return 0
+	fi
 	if [[ "${_PULSE_DEPENDABOT_COMPLETED_INTAKE_ISSUE:-}" =~ ^[0-9]+$ ]]; then
 		if [[ "${_PULSE_DEPENDABOT_SUPERSEDING_PR:-}" =~ ^[0-9]+$ ]]; then
 			echo "[pulse-dependabot-intake] PR #${pr_number} in ${repo_slug}: completed intake #${_PULSE_DEPENDABOT_COMPLETED_INTAKE_ISSUE} replacement #${_PULSE_DEPENDABOT_SUPERSEDING_PR} lacks verified dependency-content coverage; preserving source without duplicate intake" >>"$LOGFILE"
@@ -493,6 +524,7 @@ _pulse_dependabot_intake_body() {
 		closed as superseded, or explicitly held before completing this issue.
 
 		${marker}
+		<!-- aidevops:dependabot-intake-head head=${head_sha} -->
 	EOF
 	return 0
 }
