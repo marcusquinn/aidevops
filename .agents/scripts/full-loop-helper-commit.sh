@@ -1713,7 +1713,19 @@ for name, flag in [('Files Changed', None), ('Summary', 'summary'), ('Decisions'
             current = insert_section(current, new[0])
 
 old, new = section(current, 'Runtime Testing'), section(generated, 'Runtime Testing')
-if old and new:
+if new and {'risk-level', 'testing-level', 'testing'} <= overrides:
+    # Explicit final evidence supersedes draft prose as well as generated bullets.
+    # Remove every old runtime section (inheritance already rejects ambiguity
+    # without these overrides), preserving adjacent human sections and footers.
+    position = old.start() if old else None
+    while old:
+        current = current[:old.start()] + current[old.end():]
+        old = section(current, 'Runtime Testing')
+    if position is None:
+        current = insert_section(current, new[0])
+    else:
+        current = current[:position] + new[0] + current[position:]
+elif old and new:
     # The runtime section can also contain the closing reference and signature:
     # replace only the requested metadata lines, never that trailing content.
     text = old[0]

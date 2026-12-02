@@ -1075,6 +1075,31 @@ else
 	fail "explicit runtime arguments take precedence over inherited evidence"
 fi
 
+# GH#41053: final explicit evidence replaces custom draft prose before readiness.
+final_runtime_body="${generated_body/Low/High}"
+final_runtime_body="${final_runtime_body/self-assessed — new evidence/runtime-verified — exercised final CLI}"
+custom_draft=$'## Summary\n\nHuman summary\n\n## Runtime Testing\n\nRisk: High (checkpoint state machine). Runtime verification in progress...\n- **Verification:** self-assessed — draft only\n\n## Operator Notes\n\nPreserve human notes\n\nResolves #42\n\n<!-- aidevops:sig -->\nexisting footer'
+for draft_body in "$custom_draft" "${custom_draft/## Operator Notes/$'## Runtime Testing\n\nDuplicate stale draft\n\n## Operator Notes'}"; do
+	REMOTE_PR_BODY="$draft_body"
+	pr_metadata_overrides="risk-level testing-level testing"
+	_reconcile_recovered_pr_metadata 999 owner/repo 'updated title' "$final_runtime_body"
+	metadata=$(printf '%s' "$REMOTE_PR_BODY" | _runtime_testing_metadata_from_body)
+	if [[ "$(printf '%s' "$metadata" | jq -r '[.sections, .risk, .level, .evidence] | @tsv')" == $'1\tHigh\truntime-verified\texercised final CLI' &&
+		"$REMOTE_PR_BODY" != *"draft"* && "$REMOTE_PR_BODY" != *"in progress"* &&
+		"$REMOTE_PR_BODY" == *"Human summary"* && "$REMOTE_PR_BODY" == *"Preserve human notes"* &&
+		"$REMOTE_PR_BODY" == *"Resolves #42"* && "$REMOTE_PR_BODY" == *"existing footer"* ]]; then
+		pass "explicit final evidence: canonical parsed runtime metadata replaces draft prose"
+	else
+		fail "explicit final evidence: canonical parsed runtime metadata replaces draft prose" "$metadata"
+	fi
+	remerged_body=$(_merge_existing_pr_body "$REMOTE_PR_BODY" "$final_runtime_body" "$pr_metadata_overrides")
+	if [[ "$remerged_body" == "$REMOTE_PR_BODY" ]]; then
+		pass "explicit final evidence: reconciliation is idempotent"
+	else
+		fail "explicit final evidence: reconciliation is idempotent"
+	fi
+done
+
 # Assigned review regressions: multiline fields, curated separators, empty
 # overrides, and independently missing footer components.
 pr_metadata_overrides=""
