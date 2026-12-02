@@ -199,6 +199,55 @@ else
 	fail "terminal evidence remains compatible with threshold escalation" "ESCALATED=${ESCALATED} RECOVERED=${RECOVERED}"
 fi
 
+# GH#41004: a trusted blocked release with a lost label write is applied.
+STATUS_CALLS="${TMP_HOME}/status-calls.log"
+: >"$STATUS_CALLS"
+set_issue_status() {
+	printf '%s\n' "$*" >>"$STATUS_CALLS"
+	return 0
+}
+_stale_recovery_final_evidence_recheck() { return 0; }
+_stale_recovery_verify_transition() { return 0; }
+aidevops_ops_marker() { printf "<!-- ops:%s -->" "$1"; return 0; }
+
+# shellcheck disable=SC2016 # literal Markdown backticks in the fixture
+BLOCKED_BODY='CLAIM_RELEASED reason=blocked runner=runner ts=2026-05-04T12:50:00Z\n<!-- aidevops:terminal-blocker-observation revision=0123456789abcdef blocker=0123456789abcdef -->\n\nTerminal blocker: reason=input_required owner=admin task=3978 attempt=0123456789abcdef.\nProjected state: status:blocked.\nUnblock label: `needs-maintainer-review`. Answer in the issue.\n'
+ESCALATED=0
+RECOVERED=0
+OPEN_PR_STATE=""
+COMMENTS_JSON='[[
+  {"created_at":"2026-05-04T12:43:16Z","author_association":"OWNER","body":"DISPATCH_CLAIM nonce=fresh runner=runner ts=2026-05-04T12:43:16Z"},
+  {"created_at":"2026-05-04T12:50:05Z","author_association":"OWNER","body":"'"$BLOCKED_BODY"'"}
+]]'
+blocked_output=$(_recover_stale_assignment 3978 owner/repo runner "dispatch PID not running")
+if [[ "$RECOVERED" -eq 0 && "$ESCALATED" -eq 0 && "$blocked_output" == *"STALE_BLOCKED_RELEASE_APPLIED"* ]] &&
+	grep -q ' blocked ' "$STATUS_CALLS" && grep -q -- '--add-label needs-maintainer-review' "$STATUS_CALLS"; then
+	pass "newer blocked release applies status:blocked instead of available"
+else
+	fail "newer blocked release applies status:blocked instead of available" \
+		"RECOVERED=${RECOVERED} output=${blocked_output} calls=$(<"$STATUS_CALLS")"
+fi
+
+# Untrusted author or an available projection keeps the normal recovery.
+RECOVERED=0
+COMMENTS_JSON='[[
+  {"created_at":"2026-05-04T12:43:16Z","author_association":"OWNER","body":"DISPATCH_CLAIM nonce=fresh runner=runner ts=2026-05-04T12:43:16Z"},
+  {"created_at":"2026-05-04T12:50:05Z","author_association":"NONE","body":"'"$BLOCKED_BODY"'"}
+]]'
+_recover_stale_assignment 3978 owner/repo runner "dispatch PID not running" >/dev/null
+untrusted_recovered="$RECOVERED"
+RECOVERED=0
+COMMENTS_JSON='[[
+  {"created_at":"2026-05-04T12:43:16Z","author_association":"OWNER","body":"DISPATCH_CLAIM nonce=fresh runner=runner ts=2026-05-04T12:43:16Z"},
+  {"created_at":"2026-05-04T12:50:05Z","author_association":"OWNER","body":"CLAIM_RELEASED reason=blocked runner=runner\n<!-- aidevops:terminal-blocker-observation revision=0123456789abcdef blocker=0123456789abcdef -->\nProjected state: status:available.\n"}
+]]'
+_recover_stale_assignment 3978 owner/repo runner "dispatch PID not running" >/dev/null
+if [[ "$untrusted_recovered" -eq 1 && "$RECOVERED" -eq 1 ]]; then
+	pass "untrusted or available-projecting release keeps normal recovery"
+else
+	fail "untrusted or available-projecting release keeps normal recovery" "untrusted=${untrusted_recovered} available=${RECOVERED}"
+fi
+
 printf '\nTests run: %s failed: %s\n' "$TESTS_RUN" "$TESTS_FAILED"
 [[ "$TESTS_FAILED" -eq 0 ]] || exit 1
 exit 0
