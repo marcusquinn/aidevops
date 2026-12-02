@@ -1740,44 +1740,105 @@ _dispatch_filter_consolidated_candidates() {
 }
 
 #######################################
+# GH#41025: runner-local snapshot of the candidates the pre-ranking filters
+# held back, so pulse-check counts only work this dispatcher would attempt.
+# pulse-check-queue-scan.py reads it read-only and ignores stale snapshots.
+#######################################
+_dispatch_candidate_holds_dir() {
+	printf '%s/.aidevops/logs/dispatch-candidate-holds\n' "$HOME"
+	return 0
+}
+
+_dispatch_candidate_holds_file() {
+	local repo="$1"
+	[[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || return 1
+	printf '%s/%s--%s.json\n' "$(_dispatch_candidate_holds_dir)" "${repo%%/*}" "${repo##*/}"
+	return 0
+}
+
+# Prints the candidate issue numbers as a compact JSON array ([] on error).
+_dispatch_candidate_numbers() {
+	local candidates_json="$1" numbers=""
+	numbers=$(jq -c '[.[]? | .number? | numbers]' <<<"${candidates_json:-[]}" 2>/dev/null) || numbers='[]'
+	printf '%s\n' "${numbers:-[]}"
+	return 0
+}
+
+# Atomically writes the held issue numbers per reason. Each stage's holds are
+# its input numbers minus its output numbers. Best effort: callers ignore
+# failure, and a missing or stale snapshot makes pulse-check count every
+# candidate as eligible (fail open).
+# Arguments: snapshot file, then number arrays at entry, after the
+# consolidated filter, after the checkpoint filter, and after the capability
+# filter.
+_dispatch_candidate_holds_record() {
+	local file="$1" entry="$2" consolidated="$3" checkpoint="$4" final="$5"
+	local tmp="" now=""
+	[[ -n "$file" ]] || return 1
+	now=$(date +%s)
+	mkdir -p "${file%/*}" 2>/dev/null || return 1
+	tmp=$(mktemp "${file}.XXXXXX" 2>/dev/null) || return 1
+	if ! jq -n --argjson now "$now" --argjson entry "${entry:-[]}" \
+		--argjson consolidated "${consolidated:-[]}" --argjson checkpoint "${checkpoint:-[]}" \
+		--argjson final "${final:-[]}" \
+		'{schema: "aidevops-dispatch-candidate-holds/v1", stored_at: $now,
+			consolidation_hold: ($entry - $consolidated),
+			checkpoint_cooldown: ($consolidated - $checkpoint),
+			capability_cooldown: ($checkpoint - $final)}' >"$tmp" 2>/dev/null ||
+		! mv -f "$tmp" "$file" 2>/dev/null; then
+		rm -f "$tmp" 2>/dev/null || true
+		return 1
+	fi
+	return 0
+}
+
+#######################################
 # Enumeration filter: drop this repository's cooled-down candidates before
 # ranking, so a repository whose candidates are all cooled down is not the
 # first wave's "first nonempty" repository (GH#33647). Fails open: any
 # parse or state error returns the input unchanged.
 #
-# Arguments: repo slug, repo path, candidates JSON array
+# Arguments: repo slug, repo path, candidates JSON array, optional holds
+#   snapshot file (GH#41025; only the full census scan passes it)
 # Stdout: filtered JSON array
 #######################################
 _dispatch_filter_capability_cooled_candidates() {
-	local repo_slug="$1" repo_path="$2" candidates_json="$3"
+	local repo_slug="$1" repo_path="$2" candidates_json="$3" holds_file="${4:-}"
 	local dir="" config_fp="" rows="" issue="" skipped="" filtered=""
 	local updated='' classes='' fingerprint=''
+	local entry_numbers='' consolidated_numbers='' checkpoint_numbers=''
+	[[ -z "$holds_file" ]] || entry_numbers=$(_dispatch_candidate_numbers "$candidates_json")
 	# Keep the engine's existing pre-ranking filter entrypoint for every reason.
 	candidates_json=$(_dispatch_filter_consolidated_candidates "$repo_slug" "$candidates_json")
+	[[ -z "$holds_file" ]] || consolidated_numbers=$(_dispatch_candidate_numbers "$candidates_json")
 	candidates_json=$(_dispatch_filter_checkpoint_cooled_candidates "$repo_slug" "$candidates_json")
+	[[ -z "$holds_file" ]] || checkpoint_numbers=$(_dispatch_candidate_numbers "$candidates_json")
+	filtered="$candidates_json"
 	dir=$(_dispatch_capability_cooldown_dir)
-	if [[ "$_DISPATCH_CAPABILITY_COOLDOWN_TTL_SECONDS" -eq 0 || ! -d "$dir" ||
-		! "$repo_slug" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] ||
-		! compgen -G "${dir}/${repo_slug%%/*}--${repo_slug##*/}--*" >/dev/null 2>&1; then
-		printf '%s\n' "$candidates_json"
-		return 0
+	if [[ "$_DISPATCH_CAPABILITY_COOLDOWN_TTL_SECONDS" -ne 0 && -d "$dir" &&
+		"$repo_slug" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] &&
+		compgen -G "${dir}/${repo_slug%%/*}--${repo_slug##*/}--*" >/dev/null 2>&1; then
+		config_fp=$(_dispatch_capability_config_fingerprint "$repo_path")
+		rows=$(jq -r ".[] | ${_DISPATCH_CAPABILITY_FIELDS_JQ}" <<<"$candidates_json" 2>/dev/null) || rows=""
+		while IFS=$'\t' read -r issue updated classes; do
+			[[ "$issue" =~ ^[0-9]+$ && "$updated" =~ ^[0-9TZ:.-]+$ ]] || continue
+			fingerprint=$(_dispatch_capability_fingerprint "$updated" "$classes" "$config_fp") || continue
+			_dispatch_capability_cooldown_active "$issue" "$repo_slug" "$fingerprint" || continue
+			skipped="${skipped:+${skipped},}${issue}"
+		done <<<"$rows"
+		if [[ -z "$skipped" ]] || ! filtered=$(jq -c --arg skipped "$skipped" \
+			'($skipped | split(",") | map(tonumber)) as $cooled | map(select((.number as $n | $cooled | index($n)) == null))' \
+			<<<"$candidates_json" 2>/dev/null); then
+			filtered="$candidates_json"
+		else
+			echo "[pulse-wrapper] Dispatch enumeration: ${repo_slug} runner_capability_unmet cooldown skipped #${skipped//,/ #} (requirements unchanged; ttl=${_DISPATCH_CAPABILITY_COOLDOWN_TTL_SECONDS}s)" >>"$LOGFILE"
+			_dispatch_stats_increment "dispatch_candidate_capability_cooldown_filtered"
+		fi
 	fi
-	config_fp=$(_dispatch_capability_config_fingerprint "$repo_path")
-	rows=$(jq -r ".[] | ${_DISPATCH_CAPABILITY_FIELDS_JQ}" <<<"$candidates_json" 2>/dev/null) || rows=""
-	while IFS=$'\t' read -r issue updated classes; do
-		[[ "$issue" =~ ^[0-9]+$ && "$updated" =~ ^[0-9TZ:.-]+$ ]] || continue
-		fingerprint=$(_dispatch_capability_fingerprint "$updated" "$classes" "$config_fp") || continue
-		_dispatch_capability_cooldown_active "$issue" "$repo_slug" "$fingerprint" || continue
-		skipped="${skipped:+${skipped},}${issue}"
-	done <<<"$rows"
-	if [[ -z "$skipped" ]] || ! filtered=$(jq -c --arg skipped "$skipped" \
-		'($skipped | split(",") | map(tonumber)) as $cooled | map(select((.number as $n | $cooled | index($n)) == null))' \
-		<<<"$candidates_json" 2>/dev/null); then
-		printf '%s\n' "$candidates_json"
-		return 0
+	if [[ -n "$holds_file" ]]; then
+		_dispatch_candidate_holds_record "$holds_file" "$entry_numbers" "$consolidated_numbers" \
+			"$checkpoint_numbers" "$(_dispatch_candidate_numbers "$filtered")" || true
 	fi
-	echo "[pulse-wrapper] Dispatch enumeration: ${repo_slug} runner_capability_unmet cooldown skipped #${skipped//,/ #} (requirements unchanged; ttl=${_DISPATCH_CAPABILITY_COOLDOWN_TTL_SECONDS}s)" >>"$LOGFILE"
-	_dispatch_stats_increment "dispatch_candidate_capability_cooldown_filtered"
 	printf '%s\n' "$filtered"
 	return 0
 }

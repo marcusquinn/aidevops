@@ -20,6 +20,7 @@ from typing import Any, Optional
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import pulse_check_checkpoints as checkpoint_scan
 import pulse_check_dependencies as dependency_scan
+import pulse_check_dispatch_holds as dispatch_holds
 import pulse_check_progress as progress_scan
 
 AGGREGATE_KEY = "aggregate"
@@ -73,6 +74,9 @@ def _empty_aggregate() -> dict[str, int]:
         "available_unassigned": 0,
         "eligible_available_unassigned": 0,
         "excluded_persistent_dashboard": 0,
+        "excluded_consolidation_hold": 0,
+        "excluded_checkpoint_cooldown": 0,
+        "excluded_capability_cooldown": 0,
         "available_old": 0,
         "no_durable_progress_hour": 0,
         "no_durable_progress_owned": 0,
@@ -220,6 +224,7 @@ def _count_issue(
     issue: dict[str, Any],
     now: dt.datetime,
     old_minutes: int,
+    dispatch_hold: str = "",
 ) -> bool:
     labels = _issue_labels(issue)
     assigned = bool(issue.get("assignees"))
@@ -264,6 +269,10 @@ def _count_issue(
         available_candidate and excluded_persistent_dashboard
     )
     available = available_candidate and not excluded_persistent_dashboard
+    if available and dispatch_hold:
+        # GH#41025: the dispatcher deliberately skips this candidate.
+        aggregate[f"excluded_{dispatch_hold}"] += 1
+        available = False
     if available:
         aggregate["available_unassigned"] += 1
         aggregate["eligible_available_unassigned"] += int(has_tier and has_status)
@@ -298,8 +307,9 @@ def _scan_repo(
         )
         aggregate[GH_ERRORS_KEY] += int(scan_error and within_budget)
         aggregate["dependency_unknown"] += int(scan_error)
+    holds = dispatch_holds.load(slug, int(now.timestamp()))
     repo_available = sum(
-        int(_count_issue(aggregate, issue, now, old_minutes))
+        int(_count_issue(aggregate, issue, now, old_minutes, holds.get(issue.get("number"), "")))
         for issue in issues
     )
     aggregate["repos_with_available"] += int(repo_available > 0)
