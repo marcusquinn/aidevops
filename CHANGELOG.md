@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.327] - 2026-12-02
+
+### Changed
+
+- CI: bound Framework Validation shard jobs with timeout-minutes (#41157)
+
 ## [3.39.326] - 2026-12-02
 
 ### Fixed
