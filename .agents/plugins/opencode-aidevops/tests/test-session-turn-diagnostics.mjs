@@ -101,6 +101,32 @@ test("a turn that ends without visible text reports an unknown-cause no_response
   assertNoReplay(f);
 });
 
+// GH#41002: a reasoning-only length finish has a known cause; the automatic
+// continuation owns its toast unless AIDEVOPS_LENGTH_CONTINUE=0.
+test("a reasoning-only length finish is output_limit, toasted only when auto-continue is off", async () => {
+  const previous = process.env.AIDEVOPS_LENGTH_CONTINUE;
+  try {
+    for (const [flag, toasts] of [["", 0], ["0", 1]]) {
+      process.env.AIDEVOPS_LENGTH_CONTINUE = flag;
+      const f = fixture();
+      await f.startTurn();
+      await f.diagnostics.handleEvent(event("message.part.updated", {
+        part: { sessionID: ROOT, messageID: "msg_asst_1", type: "reasoning", text: SENTINEL },
+      }));
+      await f.send("message.updated", { info: { id: "msg_asst_1", sessionID: ROOT, role: "assistant", finish: "length" } });
+      await f.endTurn();
+      assert.match(f.logs.join("\n"), /outcome=output_limit/);
+      assert.equal(f.toasts.length, toasts);
+      if (toasts) assert.match(f.toasts[0].body.message, /whole output budget on reasoning/);
+      assertContentFree(f);
+      assertNoReplay(f);
+    }
+  } finally {
+    if (previous === undefined) delete process.env.AIDEVOPS_LENGTH_CONTINUE;
+    else process.env.AIDEVOPS_LENGTH_CONTINUE = previous;
+  }
+});
+
 test("a model step that only calls tools and stops is still a missing reply", async () => {
   const f = fixture();
   await f.startTurn();

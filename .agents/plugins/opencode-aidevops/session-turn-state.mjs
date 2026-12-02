@@ -40,12 +40,16 @@ export function initialState() {
     activeTools: new Map(),
     error: null,
     lastActivityAt: 0,
+    lengthEmpty: false,
+    lengthFinish: false,
     notified: new Set(),
+    outputMessageIDs: new Set(),
     parentID: null,
     pendingPermissionIDs: new Set(),
     status: "",
     stepSeen: false,
-    textPartIDs: new Set(),
+    // Text part ID -> assistant message ID.
+    textPartIDs: new Map(),
     textSeen: false,
     toolSeen: false,
     turnActive: false,
@@ -63,9 +67,12 @@ function newTurn(state, now) {
   state.textSeen = false;
   state.stepSeen = false;
   state.toolSeen = false;
+  state.lengthFinish = false;
+  state.lengthEmpty = false;
   state.error = null;
   state.activeTools.clear();
   state.textPartIDs.clear();
+  state.outputMessageIDs.clear();
   state.notified.clear();
 }
 
@@ -112,15 +119,30 @@ function updateMessage(state, event, now) {
   } else if (info.role === "assistant") {
     const classified = classifyError(info.error);
     if (classified) state.error = classified;
+    // GH#41002: the step hit the request output cap (finish "length");
+    // with no text or tool part, the whole budget went on reasoning.
+    if (info.finish === "length") {
+      state.lengthFinish = true;
+      state.lengthEmpty = !state.outputMessageIDs.has(String(info.id || ""));
+    }
   }
   return false;
 }
 
+function rememberOutput(state, messageID) {
+  if (!messageID) return;
+  state.outputMessageIDs.add(messageID);
+  capSet(state.outputMessageIDs, MAX_TRACKED_IDS);
+}
+
 function updateToolPart(state, part) {
   state.toolSeen = true;
+  const status = String(part.state?.status || "").toLowerCase();
+  // Same evidence as isEmptyOutput(): only a completed tool is output, so a
+  // length stop after an errored tool is still continued and its toast owned there.
+  if (status === "completed") rememberOutput(state, String(part.messageID || ""));
   const callID = String(part.callID || part.id || "");
   if (!callID) return;
-  const status = String(part.state?.status || "").toLowerCase();
   if (ACTIVE_TOOL_STATES.has(status)) {
     state.activeTools.set(callID, safeToolName(part.tool));
     capMap(state.activeTools, MAX_TRACKED_IDS);
@@ -136,11 +158,15 @@ function isAssistantText(state, part) {
 
 function updateTextPart(state, part) {
   if (!isAssistantText(state, part)) return;
+  const messageID = String(part.messageID || "");
   if (part.id) {
-    state.textPartIDs.add(String(part.id));
-    capSet(state.textPartIDs, MAX_TRACKED_IDS);
+    state.textPartIDs.set(String(part.id), messageID);
+    capMap(state.textPartIDs, MAX_TRACKED_IDS);
   }
-  if (typeof part.text === "string" && part.text.trim()) state.textSeen = true;
+  if (typeof part.text === "string" && part.text.trim()) {
+    state.textSeen = true;
+    rememberOutput(state, messageID);
+  }
 }
 
 const PART_HANDLERS = new Map([
@@ -160,8 +186,12 @@ function updatePart(state, event) {
 // announced earlier with empty text. Only known assistant text parts count.
 function updateDelta(state, event) {
   const { partID, delta } = event.properties || {};
-  if (!state.textPartIDs.has(String(partID || ""))) return false;
-  if (typeof delta === "string" && delta.trim()) state.textSeen = true;
+  const key = String(partID || "");
+  if (!state.textPartIDs.has(key)) return false;
+  if (typeof delta === "string" && delta.trim()) {
+    state.textSeen = true;
+    rememberOutput(state, state.textPartIDs.get(key));
+  }
   return false;
 }
 
@@ -198,6 +228,7 @@ export {
   EMPTY_TOOL_NOTE,
   EMPTY_TURN_NOTE,
   OUTPUT_LIMIT_NOTE,
+  REASONING_LIMIT_NOTE,
   createOutputLimitNotice,
 } from "./output-limit-notice.mjs";
 

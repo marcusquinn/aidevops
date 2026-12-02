@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createOutputLimitNotice, OUTPUT_LIMIT_NOTE, EMPTY_TURN_NOTE, EMPTY_TOOL_NOTE, EMPTY_TOOL_ERROR_NOTE } from "../session-turn-state.mjs";
+import { createOutputLimitNotice, OUTPUT_LIMIT_NOTE, REASONING_LIMIT_NOTE, EMPTY_TURN_NOTE, EMPTY_TOOL_NOTE, EMPTY_TOOL_ERROR_NOTE } from "../session-turn-state.mjs";
 
 const updated = (info) => ({ type: "message.updated", properties: { info } });
 
@@ -27,15 +27,27 @@ test("delta-only text is content; reasoning deltas are not", () => {
 test("finish=length yields one note on the next transform only", () => {
   const notice = createOutputLimitNotice();
   notice.observe(updated({ id: "m1", sessionID: "s1", role: "assistant", finish: "length" }));
-  assert.equal(notice.take("s1"), OUTPUT_LIMIT_NOTE);
+  assert.equal(notice.take("s1"), REASONING_LIMIT_NOTE);
   assert.equal(notice.take("s1"), "");
+});
+
+// GH#41002: an empty length step spent its budget on reasoning; a step with
+// a tool part had its tool call cut off.
+test("finish=length separates reasoning exhaustion from a discarded tool call", () => {
+  const notice = createOutputLimitNotice();
+  notice.observe({ type: "message.part.updated", properties: { part: { id: "r1", messageID: "m1", sessionID: "s1", type: "reasoning", text: "x" } } });
+  notice.observe(updated({ id: "m1", sessionID: "s1", role: "assistant", finish: "length" }));
+  assert.equal(notice.take("s1"), REASONING_LIMIT_NOTE);
+  notice.observe({ type: "message.part.updated", properties: { part: { id: "p2", messageID: "m2", sessionID: "s1", type: "tool", state: { status: "running", input: { a: 1 } } } } });
+  notice.observe(updated({ id: "m2", sessionID: "s1", role: "assistant", finish: "length" }));
+  assert.equal(notice.take("s1"), OUTPUT_LIMIT_NOTE);
 });
 
 test("repeated updates of the same message do not re-arm the note", () => {
   const notice = createOutputLimitNotice();
   const event = updated({ id: "m1", sessionID: "s1", role: "assistant", finish: "length" });
   notice.observe(event);
-  assert.equal(notice.take("s1"), OUTPUT_LIMIT_NOTE);
+  assert.equal(notice.take("s1"), REASONING_LIMIT_NOTE);
   notice.observe(event);
   assert.equal(notice.take("s1"), "");
 });
@@ -82,5 +94,5 @@ test("other finishes, roles and sessions are ignored", () => {
   notice.observe({ type: "session.idle", properties: { sessionID: "s1" } });
   notice.observe(updated({ id: "m3", sessionID: "s2", role: "assistant", finish: "length" }));
   assert.equal(notice.take("s1"), "");
-  assert.equal(notice.take("s2"), OUTPUT_LIMIT_NOTE);
+  assert.equal(notice.take("s2"), REASONING_LIMIT_NOTE);
 });
