@@ -49,6 +49,8 @@ source "${SCRIPT_DIR}/version-manager-protected-main.sh"
 # shellcheck source=./full-loop-release-worktree-lib.sh
 source "${SCRIPT_DIR}/full-loop-release-worktree-lib.sh"
 
+# Explicit parent reloads must also restore lifecycle functions replaced by callers.
+unset _FULL_LOOP_RELEASE_RECONCILE_LIFECYCLE_LOADED
 # shellcheck source=./full-loop-release-reconcile-lifecycle.sh
 # shellcheck disable=SC1091 # Sibling library resolved at runtime via SCRIPT_DIR
 source "${SCRIPT_DIR}/full-loop-release-reconcile-lifecycle.sh"
