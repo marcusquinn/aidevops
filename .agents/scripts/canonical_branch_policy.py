@@ -158,6 +158,20 @@ def _registered_branch(repo_root: str, git_output: GitOutput) -> tuple[str, str]
     return "", ""
 
 
+def _remote_has_tracking_refs(
+    repo_root: str, remote_name: str, git_output: GitOutput
+) -> bool:
+    """Return whether the remote has any fetched branch besides its HEAD symref."""
+    refs = git_output(
+        Path(repo_root),
+        "for-each-ref",
+        "--format=%(refname)",
+        f"refs/remotes/{remote_name}/",
+    )
+    head_ref = f"refs/remotes/{remote_name}/HEAD"
+    return any(ref and ref != head_ref for ref in refs.splitlines())
+
+
 def _origin_default_branch(
     repo_root: str, git_output: GitOutput
 ) -> tuple[str, str]:
@@ -174,7 +188,22 @@ def _origin_default_branch(
     remote_prefix = f"{remote_name}/"
     if branch.startswith(remote_prefix):
         branch = branch[len(remote_prefix) :]
-    return (branch, f"{remote_name}-head") if branch else ("", "")
+    if not branch:
+        return "", ""
+    # GH#41108: a cached origin/HEAD that outlived a remote default-branch
+    # rename points at a pruned tracking ref; never return it as canonical.
+    # A remote with no fetched tracking refs yet is not dangling: its next
+    # fetch materialises the target, so keep the pre-fetch resolution.
+    tracking_ref = f"refs/remotes/{remote_name}/{branch}^{{commit}}"
+    if not git_output(
+        Path(repo_root), "rev-parse", "--verify", "--quiet", tracking_ref
+    ) and _remote_has_tracking_refs(repo_root, remote_name, git_output):
+        raise RuntimeError(
+            f"canonical {remote_name}/HEAD is dangling: {branch}; follow the remote "
+            "default with: canonical-recovery-helper.sh follow-default --repo PATH "
+            "--issue N --confirm FOLLOW_CANONICAL_DEFAULT"
+        )
+    return branch, f"{remote_name}-head"
 
 
 def _valid_branch(repo_root: str, branch: str, git_output: GitOutput) -> bool:

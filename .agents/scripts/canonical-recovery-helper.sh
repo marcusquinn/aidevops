@@ -21,6 +21,8 @@ PRUNE_MISSING_WORKTREES_CMD="prune-missing-worktrees"
 FOLLOW_TRANSFER_CMD="follow-transfer"
 CLEAR_STALE_REBASE_CMD="clear-stale-rebase"
 CLEAR_ABANDONED_REBASE_CMD="clear-abandoned-rebase"
+FOLLOW_DEFAULT_CMD="follow-default"
+RESTORE_DEFAULT_CMD="restore-default"
 AIDEVOPS_UPDATE_REASON="aidevops-update"
 #aidevops:trust-boundary
 # Framework maintenance pins its upstream identity here instead of trusting a
@@ -52,6 +54,9 @@ source "${SCRIPT_DIR}/canonical-recovery-hygiene.sh"
 # shellcheck source=./worker-lifecycle-state.sh
 # shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
 source "${SCRIPT_DIR}/worker-lifecycle-state.sh"
+# shellcheck source=./canonical-recovery-follow-default.sh
+# shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
+source "${SCRIPT_DIR}/canonical-recovery-follow-default.sh"
 
 
 usage() {
@@ -59,6 +64,7 @@ usage() {
 		'Usage:' \
 		"  canonical-recovery-helper.sh ${LOCAL_FAST_FORWARD_CMD} --repo PATH --from-branch BRANCH --task tNNN --confirm FAST_FORWARD_LOCAL_CANONICAL" \
 		'  canonical-recovery-helper.sh restore-default --repo PATH --issue N --confirm RESTORE_CANONICAL_DEFAULT' \
+		"  canonical-recovery-helper.sh ${FOLLOW_DEFAULT_CMD} --repo PATH --issue N --confirm FOLLOW_CANONICAL_DEFAULT" \
 		"  canonical-recovery-helper.sh ${CLEAR_STALE_REBASE_CMD} --repo PATH --issue N --confirm CLEAR_CONVERGED_STALE_REBASE" \
 		"  canonical-recovery-helper.sh ${CLEAR_ABANDONED_REBASE_CMD} --repo PATH --issue N --confirm CLEAR_ABANDONED_STALE_REBASE" \
 		"  canonical-recovery-helper.sh ${FAST_FORWARD_CMD} --repo PATH --branch BRANCH --issue N --confirm FAST_FORWARD_CANONICAL_BRANCH" \
@@ -255,6 +261,13 @@ done
 case "$cmd" in
 restore-default)
 	expected_confirmation="RESTORE_CANONICAL_DEFAULT"
+	[[ -z "$expected_branch" ]] || {
+		usage
+		exit 2
+	}
+	;;
+"$FOLLOW_DEFAULT_CMD")
+	expected_confirmation="FOLLOW_CANONICAL_DEFAULT"
 	[[ -z "$expected_branch" ]] || {
 		usage
 		exit 2
@@ -593,6 +606,13 @@ except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
 PY
 	exit 0
 fi
+if [[ "$cmd" == "$FOLLOW_DEFAULT_CMD" ]]; then
+	# GH#41108: re-point <remote>/HEAD first, then reuse restore-default so the
+	# switch keeps its occupied-branch, preservation and verification rules.
+	crfd_follow_default "$repo_path" "$canonical_remote" "$audit_reference" \
+		"${common_dir}/aidevops-canonical-recovery.lock" || exit 1
+	cmd="$RESTORE_DEFAULT_CMD"
+fi
 policy_helper="${SCRIPT_DIR}/canonical-write-policy-helper.py"
 [[ -f "$policy_helper" ]] || {
 	printf 'BLOCKED: canonical branch policy helper is unavailable\n' >&2
@@ -607,7 +627,7 @@ target_branch_source=$(AIDEVOPS_CANONICAL_REMOTE="$canonical_remote" \
 	exit 1
 }
 
-if [[ "$cmd" != "restore-default" && "$cmd" != "$CLEAR_STALE_REBASE_CMD" &&
+if [[ "$cmd" != "$RESTORE_DEFAULT_CMD" && "$cmd" != "$CLEAR_STALE_REBASE_CMD" &&
 	"$cmd" != "$CLEAR_ABANDONED_REBASE_CMD" ]]; then
 	current_branch=$("$REAL_GIT" -C "$repo_path" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
 	[[ -n "$current_branch" ]] || {
@@ -884,7 +904,7 @@ fi
 # Local edits are kept too: they are the machine-local state being migrated.
 config_preserve_dir=""
 if [[ "$local_state" == "$LOCAL_STATE_BORN" &&
-	("$cmd" == "$SYNC_MIRROR_CMD" || "$cmd" == "$FAST_FORWARD_CMD" || "$cmd" == "restore-default") ]]; then
+	("$cmd" == "$SYNC_MIRROR_CMD" || "$cmd" == "$FAST_FORWARD_CMD" || "$cmd" == "$RESTORE_DEFAULT_CMD") ]]; then
 	config_old_sha=$("$REAL_GIT" -C "$repo_path" rev-parse --verify "$HEAD_COMMIT_EXPR") || {
 		printf 'BLOCKED: canonical HEAD cannot be resolved\n' >&2
 		exit 1
