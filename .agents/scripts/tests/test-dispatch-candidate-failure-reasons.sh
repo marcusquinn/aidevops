@@ -425,7 +425,7 @@ printf 'PASS existing runner-capability cooldown remains independent\n'
 	_dispatch_stats_increment() { printf '%s\n' "$1" >>"$TEST_ROOT/framework-stats"; return 0; }
 	[[ "$(_dispatch_filter_capability_cooled_candidates example/repo '' "[$capability_candidate]")" != '[]' ]] || exit 1
 	[[ "$(_dispatch_filter_capability_cooled_candidates example/repo '' "[$capability_candidate]")" != '[]' ]] || exit 1
-	[[ "$(rg -c '^dispatch_candidate_capability_framework_released$' "$TEST_ROOT/framework-stats")" == 1 ]] || exit 1
+	[[ "$(grep -c '^dispatch_candidate_capability_framework_released$' "$TEST_ROOT/framework-stats")" == 1 ]] || exit 1
 ) || exit 1
 printf 'PASS burst deployment release reaches pre-ranking once with pulse statistics\n'
 
