@@ -502,11 +502,13 @@ get_downtimes() {
 	done
 
 	validate_token "$token" "$KIND_CHECK" || return 1
-	# One API page holds the newest 100 downtimes.
-	if ! [[ "$limit" =~ ^[0-9]+$ && "$limit" -ge 1 && "$limit" -le 100 ]]; then
+	# One API page holds the newest 100 downtimes. Force base 10 so a
+	# zero-padded value such as 08 is not read as octal.
+	if ! [[ "$limit" =~ ^[0-9]{1,3}$ ]] || ((10#$limit < 1 || 10#$limit > 100)); then
 		print_error "--limit needs a whole number from 1 to 100, got: $limit"
 		return 1
 	fi
+	limit=$((10#$limit))
 
 	local endpoint="/checks/$token/downtimes"
 	if [[ "$results" == "true" ]]; then
