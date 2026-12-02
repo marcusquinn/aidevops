@@ -635,6 +635,7 @@ _handle_ownership_conflict() {
 	local o_session="$3"
 	local o_created="$4"
 
+	echo "WORKTREE_OWNER_MATCH_FAILED=${_HEADLESS_OWNER_MATCH_FAILED:-origin}"
 	if [[ ! -t 0 ]] || [[ "${FULL_LOOP_HEADLESS:-false}" == "true" ]] || [[ "$LOOP_MODE" == "true" ]]; then
 		echo -e "${RED}BLOCKED${NC}: linked worktree is owned by another active session/process"
 		echo "WORKTREE_OWNERSHIP_CONFLICT=true"
@@ -677,25 +678,44 @@ _headless_wrapper_owner_matches() {
 	local proof_task="${AIDEVOPS_WORKTREE_OWNER_TASK:-}"
 	local proof_path="${AIDEVOPS_WORKTREE_OWNER_PATH:-}"
 
+	_HEADLESS_OWNER_MATCH_FAILED="origin"
 	[[ "${AIDEVOPS_SESSION_ORIGIN:-}" == "worker" ]] || return 1
+	_HEADLESS_OWNER_MATCH_FAILED="headless"
 	[[ "${AIDEVOPS_HEADLESS:-}" == "true" || "${AIDEVOPS_HEADLESS:-}" == "1" ]] || return 1
+	_HEADLESS_OWNER_MATCH_FAILED="pid"
 	[[ "$proof_pid" =~ ^[0-9]+$ && "$owner_pid" == "$proof_pid" ]] || return 1
+	_HEADLESS_OWNER_MATCH_FAILED="session"
 	[[ -n "$proof_session" && "$owner_session" == "$proof_session" ]] || return 1
+	_HEADLESS_OWNER_MATCH_FAILED=task
 	[[ -n "$proof_task" && "$owner_task" == "$proof_task" ]] || return 1
+	_HEADLESS_OWNER_MATCH_FAILED="path"
 	[[ -n "$proof_path" ]] || return 1
 	[[ "$(_wt_normalize_path "$wt_path")" == "$(_wt_normalize_path "$proof_path")" ]] || return 1
-	kill -0 "$owner_pid" 2>/dev/null || return 1
+	_HEADLESS_OWNER_MATCH_FAILED="liveness"
+	# Dispatch Seatbelt denies signals (including kill -0) to the launcher
+	# outside the sandbox. GH#41059 permits read-only ps there instead. A
+	# successful process lookup is not authority: ancestry is still mandatory.
+	if ! kill -0 "$owner_pid" 2>/dev/null; then
+		local live_pid=""
+		live_pid=$(ps -o pid= -p "$owner_pid" 2>/dev/null | tr -d '[:space:]') || return 1
+		[[ "$live_pid" == "$owner_pid" ]] || return 1
+	fi
 
 	local current_pid="$$"
 	local parent_pid=""
 	local depth=0
 	while [[ "$current_pid" =~ ^[0-9]+$ && "$current_pid" -gt 1 && "$depth" -lt 64 ]]; do
-		[[ "$current_pid" == "$owner_pid" ]] && return 0
-		parent_pid=$(_get_proc_ppid "$current_pid")
+		if [[ "$current_pid" == "$owner_pid" ]]; then
+			_HEADLESS_OWNER_MATCH_FAILED=""
+			return 0
+		fi
+		_HEADLESS_OWNER_MATCH_FAILED="ancestry_ppid_unreadable"
+		parent_pid=$(_get_proc_ppid "$current_pid") || return 1
 		[[ "$parent_pid" =~ ^[0-9]+$ && "$parent_pid" -gt 0 && "$parent_pid" != "$current_pid" ]] || return 1
 		current_pid="$parent_pid"
 		depth=$((depth + 1))
 	done
+	_HEADLESS_OWNER_MATCH_FAILED="ancestry"
 	return 1
 }
 

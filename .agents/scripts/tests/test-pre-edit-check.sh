@@ -81,10 +81,14 @@ run_helper() {
 	shift
 	(
 		cd "$target_dir" || exit 1
+		local -a helper_command=("$HELPER")
+		if [[ "${PRE_EDIT_TEST_SEATBELT:-false}" == true ]]; then
+			helper_command=(sandbox-exec -p '(version 1)(allow default)(deny signal)(allow signal (target same-sandbox))(allow process-exec (literal "/bin/ps") (with no-sandbox))' "$HELPER")
+		fi
 		AIDEVOPS_WORKTREE_BASE_DIR="$TEST_WORKTREE_BASE" \
 			WORKTREE_REGISTRY_DIR="$TEST_REGISTRY_DIR" \
 			WORKTREE_REGISTRY_DB="$TEST_REGISTRY_DB" \
-			"$HELPER" "$@"
+			"${helper_command[@]}" "$@"
 	)
 	return $?
 }
@@ -295,30 +299,39 @@ test_headless_wrapper_owner_proof_fails_closed() {
 	local proof_session=""
 	local proof_task=""
 	local proof_path=""
+	local proof_origin=""
+	local proof_headless=""
+	local expected_reason=""
 	local output=""
 	local exit_code=0
-	for proof_case in missing mismatched-session mismatched-task mismatched-path non-ancestor-pid; do
+	for proof_case in origin headless missing mismatched-session mismatched-task missing-path mismatched-path non-ancestor-pid; do
+		proof_origin="worker"
+		proof_headless="true"
 		proof_pid="$$"
 		proof_session="issue-28426"
 		proof_task="28426"
 		proof_path="$worktree_path"
 		case "$proof_case" in
-		missing) proof_pid="" ;;
-		mismatched-session) proof_session="issue-99999" ;;
-		mismatched-task) proof_task="99999" ;;
-		mismatched-path) proof_path="$TEST_ROOT" ;;
-		non-ancestor-pid) proof_pid="1" ;;
+		origin) proof_origin="interactive"; expected_reason="origin" ;;
+		headless) proof_headless="false"; expected_reason="headless" ;;
+		missing) proof_pid=""; expected_reason="pid" ;;
+		mismatched-session) proof_session="issue-99999"; expected_reason="session" ;;
+		mismatched-task) proof_task="99999"; expected_reason="task" ;;
+		missing-path) proof_path=""; expected_reason="path" ;;
+		mismatched-path) proof_path="$TEST_ROOT"; expected_reason="path" ;;
+		non-ancestor-pid) proof_pid="1"; expected_reason="pid" ;;
 		esac
 
 		output=""
 		exit_code=0
-		output=$(AIDEVOPS_SESSION_ORIGIN=worker AIDEVOPS_HEADLESS=true \
+		output=$(AIDEVOPS_SESSION_ORIGIN="$proof_origin" AIDEVOPS_HEADLESS="$proof_headless" \
 			AIDEVOPS_WORKTREE_OWNER_PID="$proof_pid" \
 			AIDEVOPS_WORKTREE_OWNER_SESSION="$proof_session" \
 			AIDEVOPS_WORKTREE_OWNER_TASK="$proof_task" \
 			AIDEVOPS_WORKTREE_OWNER_PATH="$proof_path" \
 			PRE_EDIT_OWNER_PID="$BASHPID" run_helper "$worktree_path" 2>&1) || exit_code=$?
-		if [[ "$exit_code" -eq 2 && "$output" == *"WORKTREE_OWNERSHIP_CONFLICT=true"* ]]; then
+		if [[ "$exit_code" -eq 2 && "$output" == *"WORKTREE_OWNERSHIP_CONFLICT=true"* &&
+			"$output" == *"WORKTREE_OWNER_MATCH_FAILED=$expected_reason"* ]]; then
 			print_result "headless wrapper proof fails closed: ${proof_case}" 0
 		else
 			print_result "headless wrapper proof fails closed: ${proof_case}" 1 "exit=${exit_code} output=${output}"
@@ -355,12 +368,58 @@ test_rejects_forged_proof_for_unrelated_live_owner() {
 	kill "$unrelated_pid" >/dev/null 2>&1 || true
 	wait "$unrelated_pid" 2>/dev/null || true
 
-	if [[ "$exit_code" -eq 2 && "$output" == *"WORKTREE_OWNERSHIP_CONFLICT=true"* ]]; then
+	if [[ "$exit_code" -eq 2 && "$output" == *"WORKTREE_OWNERSHIP_CONFLICT=true"* &&
+		"$output" == *"WORKTREE_OWNER_MATCH_FAILED=ancestry"* ]]; then
 		print_result "rejects copied proof for unrelated live owner process: ${owner_session}" 0
 		return 0
 	fi
 
 	print_result "rejects copied proof for unrelated live owner process: ${owner_session}" 1 "exit=${exit_code} output=${output}"
+	return 0
+}
+
+# Exercise failures that cannot reliably be induced through the registry (which
+# reclaims dead owners before the proof), without adding production test hooks.
+test_wrapper_liveness_and_ancestry_failures() {
+	local proof_case=""
+	local result=""
+	for proof_case in denied-signal liveness ancestry_ppid_unreadable ancestry; do
+		result=$(
+			eval "$(sed -n '/^_headless_wrapper_owner_matches() {$/,/^}$/p' "$HELPER")"
+			_wt_normalize_path() { printf '%s' "$1"; return 0; }
+			kill() { return 1; }
+			ps() {
+				[[ "$proof_case" != liveness ]] || return 1
+				printf '%s\n' "$AIDEVOPS_WORKTREE_OWNER_PID"
+				return 0
+			}
+			_get_proc_ppid() {
+				case "$proof_case" in
+				ancestry_ppid_unreadable) return 1 ;;
+				ancestry) printf '1\n' ;;
+				*) printf '%s\n' "$AIDEVOPS_WORKTREE_OWNER_PID" ;;
+				esac
+				return 0
+			}
+			AIDEVOPS_SESSION_ORIGIN=worker
+			AIDEVOPS_HEADLESS=true
+			AIDEVOPS_WORKTREE_OWNER_PID="$PPID"
+			AIDEVOPS_WORKTREE_OWNER_SESSION=issue-28426
+			AIDEVOPS_WORKTREE_OWNER_TASK=28426
+			AIDEVOPS_WORKTREE_OWNER_PATH="$TEST_ROOT"
+			if _headless_wrapper_owner_matches "$TEST_ROOT" "$PPID" issue-28426 28426; then
+				printf 'accepted:%s' "$_HEADLESS_OWNER_MATCH_FAILED"
+			else
+				printf 'rejected:%s' "$_HEADLESS_OWNER_MATCH_FAILED"
+			fi
+		)
+		if [[ "$proof_case" == denied-signal && "$result" == accepted: ]] ||
+			[[ "$proof_case" != denied-signal && "$result" == "rejected:$proof_case" ]]; then
+			print_result "wrapper process proof: $proof_case" 0
+		else
+			print_result "wrapper process proof: $proof_case" 1 "$result"
+		fi
+	done
 	return 0
 }
 
@@ -689,6 +748,13 @@ main() {
 	test_headless_wrapper_owner_proof_fails_closed
 	test_rejects_forged_proof_for_unrelated_live_owner
 	test_rejects_forged_proof_for_unrelated_live_owner "manual-cli-28426-1790835194"
+	test_wrapper_liveness_and_ancestry_failures
+	if [[ "$(uname -s)" == Darwin ]] && command -v sandbox-exec >/dev/null 2>&1; then
+		PRE_EDIT_TEST_SEATBELT=true test_allows_headless_child_of_exact_wrapper_owner "seatbelt-28426"
+		PRE_EDIT_TEST_SEATBELT=true test_rejects_forged_proof_for_unrelated_live_owner "seatbelt-28426"
+	else
+		printf 'SKIP native dispatch Seatbelt ownership checks (requires macOS)\n'
+	fi
 	test_allows_same_opencode_session_pid_rollover
 	test_headless_planning_path_requires_worktree
 	test_interactive_allowlisted_path_still_requires_worktree
