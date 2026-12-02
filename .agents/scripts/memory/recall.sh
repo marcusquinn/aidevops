@@ -225,7 +225,24 @@ _recall_build_extra_filters() {
 }
 
 #######################################
+# Return whether a lowercase word is a recall stopword (GH#41120).
+# Usage: _recall_is_stopword <lowercase_word>
+#######################################
+_recall_is_stopword() {
+	local word="$1"
+	case "$word" in
+	a | an | and | are | as | at | be | by | for | from | how | i | in | is | it | of | on | or | that | the | this | to | was | what | when | where | which | who | why | with)
+		return 0
+		;;
+	esac
+	return 1
+}
+
+#######################################
 # Build FTS5 parameterised query string
+# Tokens are quoted and joined with OR so a memory matching any keyword is a
+# candidate; bm25() ranks memories matching more/rarer terms first (GH#41120).
+# Stopwords are dropped unless the query consists only of stopwords.
 # Usage: _recall_build_fts_param <query>
 # Outputs: param_query string safe for .param set
 #######################################
@@ -234,17 +251,28 @@ _recall_build_fts_param() {
 	# Strip backslashes — not valid FTS5 syntax
 	local query_clean="${query//\\/  }"
 	local tokenised_query=""
-	local token
+	local all_tokens_query=""
+	local token lower_word quoted_phrase
 	set -f # Disable globbing during tokenization (SC2086)
 	for token in $query_clean; do
 		token="${token//\"/\"\"}"
-		if [[ -n "$tokenised_query" ]]; then
-			tokenised_query="$tokenised_query \"$token\""
+		[[ -n "$token" ]] || continue
+		quoted_phrase="\"${token}\""
+		if [[ -n "$all_tokens_query" ]]; then
+			all_tokens_query="$all_tokens_query OR $quoted_phrase"
 		else
-			tokenised_query="\"$token\""
+			all_tokens_query="$quoted_phrase"
+		fi
+		lower_word=$(printf '%s' "$token" | tr '[:upper:]' '[:lower:]')
+		_recall_is_stopword "$lower_word" && continue
+		if [[ -n "$tokenised_query" ]]; then
+			tokenised_query="$tokenised_query OR $quoted_phrase"
+		else
+			tokenised_query="$quoted_phrase"
 		fi
 	done
 	set +f # Re-enable globbing
+	[[ -n "$tokenised_query" ]] || tokenised_query="$all_tokens_query"
 	# Build SQL single-quoted literal, then escape for dot-command double-quoted arg (GH#5678)
 	printf "'%s'" "$(printf '%s' "$tokenised_query" | sed "s/'/''/g")" | sed 's/\\/\\\\/g; s/"/\\"/g'
 	return 0

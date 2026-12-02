@@ -431,10 +431,26 @@ PYEOF
 _write_python_hybrid_fts5() {
 	cat >>"$PYTHON_SCRIPT" <<'PYEOF'
 
+# Mirrors _recall_is_stopword in memory/recall.sh (GH#41120).
+_RECALL_STOPWORDS = frozenset((
+    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "how", "i",
+    "in", "is", "it", "of", "on", "or", "that", "the", "this", "to", "was",
+    "what", "when", "where", "which", "who", "why", "with",
+))
+
+
+def _hybrid_fts5_query(query: str) -> str:
+    """Quote each word and join with OR, matching keyword recall (GH#41120)."""
+    words = query.replace("\\", " ").split()
+    kept = [w for w in words if w.lower() not in _RECALL_STOPWORDS] or words
+    return " OR ".join('"' + w.replace('"', '""') + '"' for w in kept)
+
+
 def _hybrid_fts5_search(mem_conn, query: str, semantic_limit: int) -> list:
     """Return FTS5 BM25 candidates as [(memory_id, score)]. Falls back to [] on error."""
-    escaped_query = query.replace('"', '""')
-    fts_query = f'"{escaped_query}"'
+    fts_query = _hybrid_fts5_query(query)
+    if not fts_query:
+        return []
 
     try:
         fts_rows = mem_conn.execute(
