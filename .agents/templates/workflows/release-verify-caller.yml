@@ -15,4 +15,5 @@ jobs:
     uses: marcusquinn/aidevops/.github/workflows/release-verify-reusable.yml@main
     with:
       expected-assets: ${{ vars.RELEASE_VERIFY_ASSETS || '' }}
+      source-only: ${{ vars.RELEASE_VERIFY_SOURCE_ONLY == 'true' }}
       preflight: ${{ vars.RELEASE_VERIFY_PREFLIGHT || '' }}

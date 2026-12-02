@@ -366,7 +366,11 @@ The caller runs on `release: published`, checks out the exact tag commit, requir
 uploaded non-empty assets, and never builds, tags or uploads. Configure repository
 variable `RELEASE_VERIFY_ASSETS` with exact asset names (one per line), and optional
 `RELEASE_VERIFY_PREFLIGHT` with the repository's verification-only command. Empty
-asset configuration requires at least one asset. Publish with all assets attached;
+asset configuration requires at least one asset, unless the repository has no build
+artefacts (agent packs, docs, git-consumed libraries): set variable
+`RELEASE_VERIFY_SOURCE_ONLY=true` to accept a published release with zero assets. The
+draft, tag-equals-target-commit and preflight checks still apply; without the variable
+an empty asset list fails closed. Publish with all assets attached;
 a later upload does not retrigger the published event (rerun verification instead).
 
 After the caller succeeds, record the version-bump/source PR first, then each
