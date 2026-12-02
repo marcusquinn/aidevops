@@ -27,7 +27,9 @@
 # Cache: ~/.aidevops/cache/repo-privacy.json (TTL 10m)
 # Repos: ~/.config/aidevops/repos.json
 
-set -u
+# nounset only when executed directly: as a sourced library it would leak into
+# every caller's shell, and under zsh it breaks 0-based array reads (GH#41138).
+[[ "${BASH_SOURCE[0]:-}" == "${0:-}" ]] && set -u
 # Do NOT set -e here — callers may source this file and we don't want our
 # early returns to abort their scripts unexpectedly.
 
