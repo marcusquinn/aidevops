@@ -604,6 +604,20 @@ test_review_shape_enforces_exact_contract() {
 		details="${details} word_limit=${reason:-<empty>}"
 	fi
 
+	local pipe_cell=""
+	pipe_cell="${valid_review/| Reproducible | Yes | Documented |/| Reproducible | Yes | run \`a | b\` and a\\|b |}"
+	reason=$(_triage_review_shape_failure_reason "$pipe_cell" "issue")
+	if [[ -n "$reason" ]]; then
+		ok=1
+		details="${details} escaped_or_code_pipe=${reason}"
+	fi
+	pipe_cell="${valid_review/| Reproducible | Yes | Documented |/| Reproducible | Yes | a | b |}"
+	reason=$(_triage_review_shape_failure_reason "$pipe_cell" "issue")
+	if [[ "$reason" != "invalid-review-shape" ]]; then
+		ok=1
+		details="${details} raw_pipe=${reason:-<empty>}"
+	fi
+
 	reason=$(_triage_review_shape_failure_reason "$valid_pr_review" "issue")
 	if [[ "$reason" != "invalid-review-shape" ]]; then
 		ok=1
