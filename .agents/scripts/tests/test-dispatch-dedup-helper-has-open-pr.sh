@@ -111,8 +111,7 @@ if [[ "${1:-}" == "api" && "${2:-}" == "graphql" ]]; then
 						nodes: ($nodes | map(. as $pr | {
 							__typename: "PullRequest",
 							number: $pr.number,
-							title: ($pr.title // null),
-							body: ($pr.body // null),
+							title: ($pr.title // null), body: ($pr.body // null),
 							isDraft: ($pr.isDraft // false),
 							reviewDecision: ($pr.reviewDecision // null),
 							mergeStateStatus: ($pr.mergeStateStatus // null),
@@ -120,6 +119,7 @@ if [[ "${1:-}" == "api" && "${2:-}" == "graphql" ]]; then
 							changedFiles: $pr.changedFiles,
 							isCrossRepository: ($pr.isCrossRepository // false),
 							headRefName: ($pr.headRefName // ""),
+							createdAt: ($pr.createdAt // null), author: ($pr.author // null),
 							closingIssuesReferences: {nodes: ($pr.closingIssuesReferences // closing_refs($pr.body))},
 							files: {
 								nodes: ($pr.files // []),
@@ -210,10 +210,14 @@ if [[ "${1:-}" == "api" ]]; then
 	while [[ $# -gt 0 ]]; do
 		case "$1" in
 		--jq) events_jq="${2:-.}"; shift 2 ;;
-		--paginate) shift ;;
+		--paginate | --slurp) shift ;;
 		*) events_path="$1"; shift ;;
 		esac
 	done
+	if [[ "$events_path" =~ ^repos/[^/]+/[^/]+/issues/[0-9]+/comments ]]; then
+		[[ -n "${GH_ISSUE_COMMENTS_JSON:-}" ]] || exit 1
+		printf '%s' "$GH_ISSUE_COMMENTS_JSON"; exit 0
+	fi
 	if [[ "$events_path" =~ ^repos/[^/]+/[^/]+/issues/[0-9]+/events ]]; then
 		[[ "${GH_ISSUE_EVENTS_FAIL:-0}" == "1" ]] && exit 1
 		printf '%s' "${GH_ISSUE_EVENTS_JSON:-[]}" | jq -r "$events_jq"
@@ -688,6 +692,54 @@ test_has_open_pr_worker_draft_routes_follow_continuation() {
 	set_gh_fixtures "marcusquinn/aidevops|open|#18793|[${ambiguous}]"$'\n'"marcusquinn/aidevops|open|#18794|[${ambiguous}]"
 	_assert_worker_draft_route "unproven ambiguous draft does not block its first target" 18793 unlinked:ambiguous
 	_assert_worker_draft_route "unproven ambiguous draft does not block its second target" 18794 unlinked:ambiguous
+	return 0
+}
+
+# GH#41084: an unlabeled draft is worker-owned only when a trusted unedited
+# lease window, PR author and dispatch head ref prove it.
+# Args: $1=label, $2=author, $3=createdAt, $4=comment updated_at, $5=checkpoint|protected
+_assert_unlabeled_draft_provenance() {
+	local label="$1" author="$2" created="$3" updated="$4" expected="$5"
+	local branch="${6:-feature/auto-20261202-100000-gh18950}"
+	local expires="" output="" rc=0 kind="protected"
+	expires=$(jq -rn '"2026-12-02T10:30:00Z" | fromdateiso8601')
+	GH_ISSUE_COMMENTS_JSON=$(jq -cn --arg exp "$expires" --arg upd "$updated" '[[
+		{id:1,node_id:"IC_1",user:{login:"runner-a"},author_association:"MEMBER",
+		 created_at:"2026-12-02T10:00:00Z",updated_at:$upd,
+		 body:("DISPATCH_LEASE phase=prelaunch lease_token=tok1 device=d session=issue-18950 expires_at=" + $exp + " ts=x attempt_id=a")}
+	]]')
+	export GH_ISSUE_COMMENTS_JSON
+	local pr
+	pr=$(jq -cn --arg author "$author" --arg created "$created" --arg branch "$branch" \
+		'{number:18950,title:"Worker checkpoint",body:"For #18950",isDraft:true,labels:[],
+		  headRefName:$branch,createdAt:$created,author:{login:$author}}')
+	set_gh_fixtures "marcusquinn/aidevops|open|#18950|[${pr}]"
+	output=$("$HELPER_SCRIPT" has-open-pr 18950 marcusquinn/aidevops 'unlabeled draft provenance') || rc=$?
+	[[ "$output" == WORKER_DRAFT_CHECKPOINT:* ]] && kind="checkpoint"
+	unset GH_ISSUE_COMMENTS_JSON
+	if [[ "$rc" -eq 0 && "$kind" == "$expected" &&
+		("$expected" == checkpoint || "$output" == "draft PR #18950 is a durable checkpoint"*) ]]; then
+		print_result "$label" 0
+	else
+		print_result "$label" 1 "rc=${rc} kind=${kind}: ${output}"
+	fi
+	return 0
+}
+
+test_has_open_pr_classifies_unlabeled_draft_by_lease_provenance() {
+	local ts="2026-12-02T10:00:00Z"
+	_assert_unlabeled_draft_provenance "unlabeled draft inside the runner lease window is a worker checkpoint" \
+		runner-a "2026-12-02T10:10:00Z" "$ts" checkpoint
+	_assert_unlabeled_draft_provenance "unlabeled draft by another author stays protected" \
+		someone-else "2026-12-02T10:10:00Z" "$ts" protected
+	_assert_unlabeled_draft_provenance "unlabeled draft created outside the lease window stays protected" \
+		runner-a "2026-12-02T11:00:00Z" "$ts" protected
+	_assert_unlabeled_draft_provenance "edited lease comment gives no provenance" \
+		runner-a "2026-12-02T10:10:00Z" "2026-12-02T10:05:00Z" protected
+	_assert_unlabeled_draft_provenance "unlabeled draft on a non-dispatch branch stays protected" \
+		runner-a "2026-12-02T10:10:00Z" "$ts" protected "manual/gh18950"
+	_assert_unlabeled_draft_provenance "unlabeled draft on a branch predating the lease stays protected" \
+		runner-a "2026-12-02T10:10:00Z" "$ts" protected "feature/auto-20261201-100000-gh18950"
 	return 0
 }
 
@@ -1617,6 +1669,7 @@ main() {
 	test_has_open_pr_marks_worker_draft_for_stale_routing
 	test_has_open_pr_inline_for_matches_continuation_predicate
 	test_has_open_pr_worker_draft_routes_follow_continuation
+	test_has_open_pr_classifies_unlabeled_draft_by_lease_provenance
 	test_has_open_pr_keeps_protected_draft_unroutable
 	test_has_open_pr_reports_self_held_worker_draft
 	test_has_open_pr_ignores_seed_draft_only_for_its_issue
