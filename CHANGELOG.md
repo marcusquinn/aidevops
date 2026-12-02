@@ -10,6 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.321] - 2026-12-02
+
+### Changed
+
+- Tests: guard empty unborn_dirty_args expansion for Bash 3.2 (#41039)
+
+### Fixed
+
+- load shared-constants before argv parsing and side effects (#41035)
+- exclude dispatcher-held candidates from underfill availability (#41031)
+- drop inherited opencode2 profile with its foreign OPENCODE_CONFIG (#41033)
+- seed AGENTS.md, README.md and .gitignore only when absent (#41032)
+
 ## [3.39.320] - 2026-12-02
 
 ### Changed
