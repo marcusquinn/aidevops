@@ -357,21 +357,17 @@ branch, 60-minute default expiry, fails open on API errors):
    `aidevops release owner OWNER/REPO TAG --session ID`; when the Release run and update
    test finish, `aidevops release owner-notify OWNER/REPO TAG` sends the session-bus notice.
 
-Publication still requires explicit release authority and follows the repository's
-own process. For GitHub repos with Actions enabled, opt into read-only evidence
-before publishing: `aidevops sync-workflows --repo OWNER/REPO --workflow
-release-verify --install-missing --apply`. Init offers this command; it does not
-publish or silently enable it. Gitea/Forgejo callers are currently unsupported.
-The caller runs on `release: published`, checks out the exact tag commit, requires
-uploaded non-empty assets, and never builds, tags or uploads. Configure repository
-variable `RELEASE_VERIFY_ASSETS` with exact asset names (one per line), and optional
-`RELEASE_VERIFY_PREFLIGHT` with the repository's verification-only command. Empty
-asset configuration requires at least one asset, unless the repository has no build
-artefacts (agent packs, docs, git-consumed libraries): set variable
-`RELEASE_VERIFY_SOURCE_ONLY=true` to accept a published release with zero assets. The
-draft, tag-equals-target-commit and preflight checks still apply; without the variable
-an empty asset list fails closed. Publish with all assets attached;
-a later upload does not retrigger the published event (rerun verification instead).
+Publication still requires explicit release authority. For GitHub repos with Actions,
+opt into read-only evidence before publishing: `aidevops sync-workflows --repo
+OWNER/REPO --workflow release-verify --install-missing --apply` (never publishes;
+Gitea/Forgejo unsupported). The caller runs on `release: published`, checks out the
+exact tag commit, and never builds, tags or uploads. Set variable
+`RELEASE_VERIFY_ASSETS` (exact names, one per line; empty requires at least one
+asset) and optional `RELEASE_VERIFY_PREFLIGHT`. Source-only repos (agent packs, docs,
+git-consumed libraries) set `RELEASE_VERIFY_SOURCE_ONLY=true` to accept zero assets;
+draft, tag-commit and preflight checks still apply, and without it an empty release
+fails closed. Publish with all assets attached; a later upload does not retrigger the
+published event (rerun verification instead).
 
 After the caller succeeds, record the version-bump/source PR first, then each
 included feature PR:
