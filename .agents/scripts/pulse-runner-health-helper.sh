@@ -613,6 +613,22 @@ _rh_capability_burst() {
 }
 
 #######################################
+# Match the GitHub/config subset of non-private worker dispatch passthrough
+# (headless-runtime-lib.sh:build_sandbox_passthrough_csv). Enumerate exported
+# names only: never put credential values in probe argv or diagnostics.
+#######################################
+_rh_github_probe_passthrough() {
+	local name="" names=""
+	while IFS= read -r name; do
+		case "$name" in
+		GH_* | GITHUB_* | XDG_*) names="${names:+${names},}${name}" ;;
+		esac
+	done < <(compgen -e)
+	printf '%s' "$names"
+	return 0
+}
+
+#######################################
 # Prove this runner can still do what every worker does first: call gh
 # through the aidevops shim. is-paused runs inside pulse, whose PATH is the
 # worker launch PATH, so the probe sees the same shim generations a worker
@@ -650,7 +666,10 @@ _rh_self_probe() {
 		return 1
 		;;
 	esac
-	output=$(bash "$sandbox_helper" run --timeout "$RUNNER_HEALTH_PROBE_TIMEOUT_SECS" -- "${probe[@]}" 2>/dev/null) || output=""
+	local passthrough=""
+	passthrough=$(_rh_github_probe_passthrough)
+	output=$(bash "$sandbox_helper" run --timeout "$RUNNER_HEALTH_PROBE_TIMEOUT_SECS" \
+		--passthrough "$passthrough" -- "${probe[@]}" 2>/dev/null) || output=""
 	if [[ ! "$output" =~ ^[0-9]+$ ]]; then
 		printf 'sandbox_%s\n' "$check"
 		return 1
