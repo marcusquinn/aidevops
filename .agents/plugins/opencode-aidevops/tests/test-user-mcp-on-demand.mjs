@@ -139,3 +139,33 @@ test("GH#40958: activation grants never reach another MCP and user allows cannot
   assert.equal(config.agent["acme_db-mcp-user"], undefined);
   assert.match(logs.at(-1), /User MCP acme_db stays disconnected: its tools \(acme_db_\*\) collide/);
 });
+
+test("GH#41146: user MCP activation agents never adopt non-subagent profiles", () => {
+  const directory = "/nonexistent/gh41146";
+  const remote = { type: "remote", url: "https://example.invalid/mcp" };
+  const primary = { mode: "primary", prompt: "unrelated", permission: { edit: "allow" } };
+  const config = {
+    mcp: { slack: { ...remote }, jira: { ...remote }, notion: { ...remote } },
+    agent: {
+      "slack-mcp": structuredClone(primary),
+      "jira-mcp": { prompt: "no mode means all" },
+      "notion-mcp": { mode: "subagent", model: "custom/model" },
+      "Build+": { mode: "primary", permission: { task: { "*": "deny", general: "allow" } } },
+    },
+  };
+  registerMcpServers(config);
+  applyUserOnDemandMcps(config, { agentsDir: AGENTS_DIR, directory, log: () => {} });
+
+  assert.deepEqual(getUserOnDemandMcps(directory).map(({ name, agentName }) => [name, agentName]), [
+    ["slack", "slack-mcp-user"], ["jira", "jira-mcp-user"], ["notion", "notion-mcp"],
+  ]);
+  assert.deepEqual(config.agent["slack-mcp"], primary, "an existing primary stays unchanged");
+  const task = config.agent["Build+"].permission.task;
+  assert.equal(task["slack-mcp"], undefined, "Task delegation never targets the unrelated primary");
+  assert.equal(task["slack-mcp-user"], "allow");
+  assert.equal(task["notion-mcp"], "allow");
+  assert.deepEqual(config.agent["jira-mcp"], { prompt: "no mode means all" });
+  assert.equal(config.agent["slack-mcp-user"].tools["slack_*"], true);
+  assert.equal(config.agent["notion-mcp"].model, "custom/model", "subagent customizations are still adopted");
+  assert.equal(config.agent["notion-mcp"].tools["notion_*"], true);
+});
