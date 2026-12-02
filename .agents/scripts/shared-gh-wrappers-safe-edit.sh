@@ -97,36 +97,8 @@ _gh_edit_audit_rejection() {
 # Captures before/after state + anomaly signals. Fail-open: audit errors
 # never block the main operation.
 
-#######################################
-# Extract the first positional argument (issue/PR number) from a gh arg list.
-# Positional = first arg that does not start with "-".
-# Output: number string on stdout, or empty if none found.
-#######################################
-_gh_extract_number_from_args() {
-	local arg
-	local skip_next=0
-	for arg in "$@"; do
-		if [[ "$skip_next" -eq 1 ]]; then
-			skip_next=0
-			continue
-		fi
-		case "$arg" in
-		--repo | -R | --title | -t | --body | -b | --body-file | -F | --base | -B | --milestone | -m | --add-label | --remove-label | --add-assignee | --remove-assignee | --add-reviewer | --remove-reviewer | --add-project | --remove-project | --label | -l | --assignee | -a | --comment | -c | --reason | -r)
-			# Separate-value flag: its value is not the positional number.
-			skip_next=1
-			;;
-		-*)
-			continue
-			;;
-		*)
-			echo "$arg"
-			return 0
-			;;
-		esac
-	done
-	echo ""
-	return 0
-}
+# _gh_extract_number_from_args lives in gh-closing-reference-lib.sh (sourced
+# below), shared with the gh shim's edit-baseline privacy scan (GH#41040).
 
 #######################################
 # Fetch issue state as JSON for the audit log.
@@ -716,6 +688,62 @@ _gh_issue_edit_has_label_deltas() {
 }
 
 #######################################
+# True when the gh issue edit args carry a --body/--body-file value.
+#######################################
+_gh_edit_args_have_body() {
+	local _a
+	for _a in "$@"; do
+		case "$_a" in
+		--body | -b | --body=* | --body-file | -F | --body-file=*) return 0 ;;
+		esac
+	done
+	return 1
+}
+
+#######################################
+# GH#41040: load the live body of the public issue/PR being edited, so the
+# guard scans only submitted lines that are not already public. REST keeps
+# GraphQL free, and issues/<N> also serves PR bodies. Private targets are
+# skipped because the guard passes them unscanned. The read is bound to
+# github.com and skipped when GH_HOST points the write elsewhere. Any failure
+# leaves the baseline unset, so the guard keeps the full scan (fail closed).
+# Arguments: gh edit argv, after repo pinning
+# Sets: _GH_GUARD_BASELINE_SET, _GH_GUARD_BASELINE_BODY
+#######################################
+_gh_guard_load_body_baseline() {
+	local num="" repo="" body=""
+	_GH_GUARD_BASELINE_SET=0
+	_GH_GUARD_BASELINE_BODY=""
+	_gh_edit_args_have_body "$@" || return 0
+	[[ -z "${GH_HOST:-}" || "${GH_HOST}" == "github.com" ]] || return 0
+	num="$(_gh_extract_number_from_args "$@")"
+	repo="$(_gh_extract_repo_from_args "$@")"
+	[[ "$num" =~ ^[0-9]+$ && "$repo" =~ ^[^/[:space:]]+/[^/[:space:]]+$ ]] || return 0
+	command -v privacy_is_target_public >/dev/null 2>&1 || return 0
+	privacy_is_target_public "https://github.com/${repo}.git" || return 0
+	body="$(_rest_api_call read gh api "repos/${repo}/issues/${num}" --hostname github.com --jq '.body // ""' 2>/dev/null)" || return 0
+	_GH_GUARD_BASELINE_BODY="$body"
+	_GH_GUARD_BASELINE_SET=1
+	return 0
+}
+
+#######################################
+# GH#41040: privacy-guard an issue/PR edit. Body lines that the live public
+# body already contains are not new disclosure; titles stay fully scanned.
+# The baseline is cleared whatever the outcome.
+# Arguments: gh edit argv, after repo pinning
+# Returns: the guard's status
+#######################################
+_gh_guard_public_edit_args() {
+	local rc=0
+	_gh_guard_load_body_baseline "$@"
+	_gh_guard_public_write_args "$@" || rc=$?
+	_GH_GUARD_BASELINE_SET=0
+	_GH_GUARD_BASELINE_BODY=""
+	return "$rc"
+}
+
+#######################################
 # gh_issue_edit_safe — drop-in replacement for gh issue edit.
 # Validates --title/--body before delegating. Rejects empty/stub values.
 # Records an audit event to gh-audit.log on success.
@@ -737,7 +765,7 @@ gh_issue_edit_safe() {
 	fi
 	_gh_wrapper_pin_target_repo "$_gh_op" "$@" || return 1
 	set -- "${_GH_WRAPPER_TARGET_ARGS[@]}"
-	if ! _gh_guard_public_write_args "$@"; then
+	if ! _gh_guard_public_edit_args "$@"; then
 		return 1
 	fi
 	local _num _repo _before _after
@@ -941,7 +969,7 @@ gh_pr_edit_safe() {
 		_gh_edit_audit_rejection "$_gh_op" "$_GH_EDIT_REJECTION_REASON" "$@"
 		return 1
 	fi
-	if ! _gh_guard_public_write_args "$@"; then
+	if ! _gh_guard_public_edit_args "$@"; then
 		return 1
 	fi
 	local _num _repo _before _after

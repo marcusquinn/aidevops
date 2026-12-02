@@ -132,7 +132,7 @@ _gh_wrapper_prepare_write_args() {
 # Private targets remain untouched; unknown targets fail closed.
 #######################################
 _gh_guard_public_write_args() {
-	local repo="" text="" expect="" arg body_file rc=0
+	local repo="" text="" body_text="" expect="" arg body_file rc=0
 	_gh_resolve_target_repo "$@" || rc=$?
 	if [[ "$rc" -ne 0 ]]; then
 		_gh_target_repo_block "public write" "$rc"
@@ -144,10 +144,11 @@ _gh_guard_public_write_args() {
 			case "$expect" in
 			repo) ;;
 			text) text+=$'\n'"$arg" ;;
+			body) body_text+=$'\n'"$arg" ;;
 			body-file)
 				body_file="$arg"
 				[[ -r "$body_file" ]] || return 1
-				text+=$'\n'"$(<"$body_file")"
+				body_text+=$'\n'"$(<"$body_file")"
 				;;
 			esac
 			expect=""
@@ -155,22 +156,45 @@ _gh_guard_public_write_args() {
 		fi
 		case "$arg" in
 		--repo | -R) expect="repo" ;;
-		--title | -t | --body | -b | --comment | -c) expect="text" ;;
-		--title=* | --body=* | --comment=* | -c=*) text+=$'\n'"${arg#*=}" ;;
+		--title | -t | --comment | -c) expect="text" ;;
+		--body | -b) expect="body" ;;
+		--title=* | --comment=* | -c=*) text+=$'\n'"${arg#*=}" ;;
+		--body=*) body_text+=$'\n'"${arg#*=}" ;;
 		--body-file | -F) expect="body-file" ;;
 		--body-file=*)
 			body_file="${arg#--body-file=}"
 			[[ -r "$body_file" ]] || return 1
-			text+=$'\n'"$(<"$body_file")"
+			body_text+=$'\n'"$(<"$body_file")"
 			;;
 		esac
 	done
+	# GH#41040: a body edit scans only lines its live public body does not
+	# already contain; titles and comments stay fully scanned. Unset means a
+	# full scan. Filtering applies only when the complete text is free of
+	# secret material, so unchanged PEM delimiters cannot hide new key lines;
+	# otherwise the full scan below blocks with the standard diagnostic.
+	# #aidevops:trust-boundary — only _gh_guard_load_body_baseline may set the
+	# baseline, from its own write-time fetch. Never seed it from a caller's
+	# copy of the body: that copy can hold text a maintainer has since removed.
+	local scope="full" new_lines=""
+	if [[ "${_GH_GUARD_BASELINE_SET:-0}" == "1" && -n "$body_text" ]] &&
+		privacy_scan_secret_material_text "$text"$'\n'"$body_text" >/dev/null 2>&1 &&
+		new_lines="$(_gh_guard_new_body_lines "$body_text" "${_GH_GUARD_BASELINE_BODY:-}")"; then
+		body_text="$new_lines"
+		scope="new-lines"
+	fi
+	# Keep a separator: filtering can drop the body's leading newline, and a
+	# title fused to the first new line would hide a private basename.
+	text+=$'\n'"$body_text"
 	if ! privacy_guard_public_write "$repo" "$text"; then
-		_gh_edit_audit_rejection "public write" "privacy guard blocked write" --repo "$repo"
+		_gh_edit_audit_rejection "public write" "privacy guard blocked write (scope=${scope})" --repo "$repo"
 		return 1
 	fi
 	return 0
 }
+
+# _gh_guard_new_body_lines lives in gh-closing-reference-lib.sh, shared with
+# the gh shim so both layers apply one edit-baseline policy (GH#41040).
 
 # t2436: Extract the tNNN task ID from a --title "tNNN: ..." argument.
 # Also accepts an explicit --todo-task-id tNNN flag (callers that know the ID).

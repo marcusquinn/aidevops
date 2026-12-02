@@ -252,10 +252,15 @@ REST_RATE_LIMIT_FILE="${TMP}/rest-rate-limited"
 REQUIRE_RAW_FIELDS_FILE="${TMP}/require-raw-graphql-fields"
 PUBLIC_COMMIT_FILE="${TMP}/public-commit"
 LIVE_VISIBILITY_FILE="${TMP}/live-visibility"
+EDIT_BASELINE_FILE="${TMP}/edit-baseline-body"
 cat >"$REAL_GH_DIR/gh" <<STUB
 #!/usr/bin/env bash
 if [[ "\${1:-}" == "pr" && "\${2:-}" == "view" ]]; then
 	printf '%s\n' '["origin:interactive"]'
+	exit 0
+fi
+if [[ "\${1:-}" == "api" && "\${2:-}" == repos/*/issues/* && -f '$EDIT_BASELINE_FILE' ]]; then
+	cat '$EDIT_BASELINE_FILE'
 	exit 0
 fi
 if [[ "\${1:-}" == "api" && "\${2:-}" == repos/*/commits\?per_page=1 ]]; then
@@ -673,6 +678,70 @@ if [[ "$rc" -eq 1 ]] && [[ ! -f "$RECORD_FILE" ]]; then
 else
 	fail "expected rc=1 for issue edit leak. rc=$rc out='$out'"
 fi
+
+# -- Test 2.11a-d (GH#41040): body edits scan only lines the live public body
+# lacks, so appending to a body with an existing private reference is allowed
+# while a newly added private reference still blocks.
+printf '%s\n' 'Existing note on acme/longprivate' '' 'Status: open' >"$EDIT_BASELINE_FILE"
+append_body=$'Existing note on acme/longprivate\n\nStatus: open\nAppended clean line'
+rm -f "$RECORD_FILE"
+out=$(run_shim "$PATH_DIR" issue edit 456 --repo marcusquinn/aidevops --body "$append_body" 2>&1)
+rc=$?
+if [[ "$rc" -eq 0 ]] && [[ -f "$RECORD_FILE" ]]; then
+	pass "issue edit appending to existing private reference → allowed"
+else
+	fail "expected rc=0 for baseline-filtered issue edit. rc=$rc out='$out'"
+fi
+rm -f "$RECORD_FILE"
+out=$(run_shim "$PATH_DIR" pr edit 123 --repo marcusquinn/aidevops --title "Clean title" --body "$append_body" 2>&1)
+rc=$?
+if [[ "$rc" -eq 0 ]] && [[ -f "$RECORD_FILE" ]]; then
+	pass "pr edit appending to existing private reference → allowed"
+else
+	fail "expected rc=0 for baseline-filtered pr edit. rc=$rc out='$out'"
+fi
+printf '%s' "$append_body" >"$TMP/append-body.md"
+rm -f "$RECORD_FILE"
+out=$(run_shim "$PATH_DIR" api -X PATCH repos/marcusquinn/aidevops/issues/456 -F "body=@$TMP/append-body.md" 2>&1)
+rc=$?
+if [[ "$rc" -eq 0 ]] && [[ -f "$RECORD_FILE" ]]; then
+	pass "REST fallback PATCH appending to existing private reference → allowed"
+else
+	fail "expected rc=0 for baseline-filtered REST PATCH. rc=$rc out='$out'"
+fi
+rm -f "$RECORD_FILE"
+out=$(run_shim "$PATH_DIR" issue edit 456 --repo marcusquinn/aidevops --body "${append_body}"$'\nNew mention of acme/longprivate' 2>&1)
+rc=$?
+if [[ "$rc" -eq 1 ]] && [[ ! -f "$RECORD_FILE" ]]; then
+	pass "issue edit adding a new private reference line → BLOCKED"
+else
+	fail "expected rc=1 for new private line in issue edit. rc=$rc out='$out'"
+fi
+# 2.11e: a write that may reach another host keeps the full scan.
+rm -f "$RECORD_FILE"
+export GH_HOST=ghe.example.com
+out=$(run_shim "$PATH_DIR" issue edit 456 --repo marcusquinn/aidevops --body "$append_body" 2>&1)
+rc=$?
+unset GH_HOST
+if [[ "$rc" -eq 1 ]] && [[ ! -f "$RECORD_FILE" ]]; then
+	pass "issue edit under a non-github.com GH_HOST keeps the full scan"
+else
+	fail "expected rc=1 for GH_HOST full scan. rc=$rc out='$out'"
+fi
+# 2.11f: unchanged PEM delimiters cannot hide new key lines. The fixture is
+# split so this source never holds a literal PEM header.
+pem_begin="-----BEGIN ""PRIVATE KEY-----"
+pem_end="-----END ""PRIVATE KEY-----"
+printf '%s\n' "$pem_begin" '<redacted>' "$pem_end" >"$EDIT_BASELINE_FILE"
+rm -f "$RECORD_FILE"
+out=$(run_shim "$PATH_DIR" issue edit 456 --repo marcusquinn/aidevops --body "${pem_begin}"$'\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n'"${pem_end}" 2>&1)
+rc=$?
+if [[ "$rc" -eq 1 ]] && [[ ! -f "$RECORD_FILE" ]] && [[ "$out" == *'private-key PEM block'* ]]; then
+	pass "issue edit filling an existing PEM block → BLOCKED on the complete body"
+else
+	fail "expected rc=1 + PEM hit for filled PEM block. rc=$rc out='$out'"
+fi
+rm -f "$EDIT_BASELINE_FILE"
 
 # -- Test 2.12: local path in body → BLOCKED with generic hit
 rm -f "$RECORD_FILE"

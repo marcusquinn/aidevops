@@ -87,7 +87,7 @@ gh() {
 	if [[ "$*" == "pr edit "* && "${TEST_PR_EDIT_FAIL:-0}" == 1 ]]; then
 		return 1
 	fi
-	if [[ "$*" == "api repos/test/repo --jq .private | tostring" ]]; then
+	if [[ "$*" == "api repos/test/repo --jq .private | tostring --hostname github.com" ]]; then
 		printf 'false\n'
 		return 0
 	fi
