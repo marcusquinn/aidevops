@@ -135,6 +135,9 @@ export function grantPrimaryTaskDelegation(config, userMcps) {
  * A user MCP whose tool prefix equals another MCP's (`acme.db` and `acme_db`
  * both expose `acme_db_*`) cannot be scoped apart, so it stays disconnected
  * without an activation agent and is reported in `collisions`.
+ * GH#41146: an existing subagent profile named like the activation agent is
+ * adopted as its customization; any other existing profile (primary, `all` or
+ * no mode) is reserved, so its prompt and permissions never gain MCP access.
  * @param {object} config - OpenCode Config object (mutable)
  * @param {string} [directory]
  * @param {Array<{name: string, toolPattern: string}>} [collisions] - receives skipped MCPs
@@ -144,7 +147,10 @@ export function captureUserOnDemandMcps(config, directory = process.cwd(), colli
   if (!config.mcp) config.mcp = {};
   const registryAgents = getOnDemandMcpAgents();
   const registryNames = new Set(registryAgents.map((mcp) => mcp.name));
-  const reservedAgents = new Set(registryAgents.map((mcp) => mcp.agentName));
+  const nonSubagents = Object.entries(config.agent || {})
+    .filter(([, profile]) => profile?.mode !== "subagent")
+    .map(([agentName]) => agentName);
+  const reservedAgents = new Set([...registryAgents.map((mcp) => mcp.agentName), ...nonSubagents]);
   const claimedPatterns = new Set(registryAgents.map((mcp) => mcp.toolPattern));
   registryAgents.forEach((mcp) => setLastRule(config, mcp.toolPattern, false));
   const entries = [];
