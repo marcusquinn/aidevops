@@ -125,6 +125,10 @@ _PCC_JQ_RELEASE_DEFS='
 	def is_release: startswith("CLAIM_RELEASED ");
 	def release_reason: ([body_lines | select(is_release)] | first // "") | field("reason");
 	def blocked_release: release_reason == "blocked";
+	# GH#41043: the structured release classification, never free-form action
+	# text, identifies transient contention. Other terminal reasons fail closed.
+	def contention_release: blocked_release and any(body_lines;
+		startswith("Terminal blocker: reason=resource_contended "));
 	def episode_start($c; $rid):
 		[$c[] | select(.id < $rid and any(body_lines; startswith("DISPATCH_CLAIM "))) | .id] | max // -1;
 	def episode_attempt($c; $rid; $runner):
@@ -1134,7 +1138,7 @@ _pcc_blocked_release_evidence() {
 		# GH#35920: no `as` binding after `and`; jq 1.8 would bind the whole
 		# conjunction (a boolean) to the variable instead of the release line.
 		def blocked_by_runner:
-			unedited and login == $runner and
+			unedited and login == $runner and (contention_release | not) and
 			([body_lines | select(is_release)] | first // ""
 				| field("reason") == "blocked" and field("runner") == $runner);
 		def episode_attempt($c; $rid):
@@ -1540,7 +1544,7 @@ _PCC_JQ_LAUNCH_DEFS='
 # shellcheck disable=SC2016 # jq program text, not shell expansion.
 _PCC_JQ_STALL_DEFS='
 	def capability_release: blocked_release and any(body_lines; startswith($capability));
-	def stall_release: (release_reason | (length > 0 and test($pattern))) or capability_release;
+	def stall_release: (release_reason | (length > 0 and test($pattern))) or capability_release or contention_release;
 	# GH#38358: a release inside a transparent never-launched episode is
 	# counted once, by $failed_launches, not again as a stall.
 	def counted_stall($c): stall_release and (unlaunched_episode($c) | not);
@@ -2156,8 +2160,30 @@ _pcc_pr_rest_commits() {
 # Returns: 0 dispatched, deduplicated or attention recorded; 1 not applicable
 #          or failed; 2 invalid arguments
 #######################################
+# GH#41043: wait even on the first shared-contention release. Classification
+# uses the structured record, not arbitrary prose; callers already validate
+# trust, ownership and fuses. Returns 0 only while contention is cooling down.
+_pcc_is_contention_release() {
+	local comments="$1" release_id="$2" trusted_logins="$3"
+	jq -e --argjson id "$release_id" --argjson trusted_logins "$trusted_logins" "${_PCC_JQ_RELEASE_DEFS}"'
+		any(flatten[]; .id == $id and contention_release)
+	' <<<"$comments" >/dev/null
+	return $?
+}
+
+_pcc_contention_cooling_down() {
+	local repo="$1" pr="$2" release_id="$3" release_epoch="$4" comments="$5" trusted_logins="$6"
+	if _pcc_is_contention_release "$comments" "$release_id" "$trusted_logins" && ! _pcc_attention_rearm_allowed "$release_epoch"; then
+		printf 'STALLED_CHECKPOINT_CONTINUATION_SKIPPED: PR #%s in %s release=%s reason=resource_contended rearm_window_pending\n' \
+			"$pr" "$repo" "$release_id"
+		return 0
+	fi
+	return 1
+}
+
 _pcc_dispatch_stalled() {
 	local repo="$1" path="$2" issue="$3" pr="$4" login="$5"
+	local assigned_owner="${6:-}"
 	local runner=""
 	local pr_json="" head="" head_date="" pr_created="" assignees="" comments="" evidence="" key=""
 	local trusted_logins=""
@@ -2182,7 +2208,7 @@ _pcc_dispatch_stalled() {
 		last | strings | select(length > 0)' <<<"$pr_json") || return 1
 	pr_created=$(jq -r '.createdAt // "" | strings' <<<"$pr_json") || pr_created=""
 	assignees=$(_pcc_issue_assignee_count "$repo" "$issue") || return 1
-	if [[ "$assignees" != 0 ]]; then
+	if [[ "$assignees" != 0 && -z "$assigned_owner" ]]; then
 		# Assigned drafts belong to stale-assignment recovery (Layer 6).
 		printf 'STALLED_CHECKPOINT_CONTINUATION_SKIPPED: issue #%s in %s is assigned\n' "$issue" "$repo"
 		return 1
@@ -2202,6 +2228,7 @@ _pcc_dispatch_stalled() {
 		release_epoch attempt progress nonprogress approval_release <<<"$evidence"
 	approval_release="${approval_release:-$release_id}"
 	[[ "$release_id" =~ ^[1-9][0-9]*$ && "$stalls" =~ ^[0-9]+$ ]] || return 1
+	[[ -z "$assigned_owner" ]] || _pcc_is_contention_release "$comments" "$release_id" "$trusted_logins" || return 1
 	[[ "$pr_releases" =~ ^[0-9]+$ ]] || pr_releases=0
 	[[ "$progress" =~ ^[0-9]+$ && "$nonprogress" =~ ^[0-9]+$ ]] || return 1
 	pr_releases=$((progress + nonprogress))
@@ -2231,12 +2258,14 @@ _pcc_dispatch_stalled() {
 		_pcc_stalled_rearm_or_block "$repo" "$issue" "$pr" "$head" "$release_id" "$stalls" "$pr_releases" \
 			"${attention_epoch:-0}" "$release_epoch" "$comments" "$head_date" "$login" "$progress" "$nonprogress" || return 0
 	fi
+	_pcc_contention_cooling_down "$repo" "$pr" "$release_id" "$release_epoch" "$comments" "$trusted_logins" && return 0
 	_pcc_runner_fenced "$repo" "$issue" "$pr" "$head" "$comments" "$head_date" "$release_id" "$login" "$trusted_logins" && return 1
 	printf 'STALE_PR_CONTINUATION: issue #%s in %s — PR #%s preserved for exact-head continuation assignee=%s release=%s reason=%s\n' \
 		"$issue" "$repo" "$pr" "$runner" "$release_id" "$reason"
-	PCC_ALLOW_RELEASED=true
+	PCC_ALLOW_RELEASED=false
+	[[ "$assignees" != 0 ]] || PCC_ALLOW_RELEASED=true
 	local dispatch_rc=0
-	_pcc_dispatch "$repo" "$path" "$pr" "$issue" "$runner" "$login" || dispatch_rc=$?
+	_pcc_dispatch "$repo" "$path" "$pr" "$issue" "${assigned_owner:-$runner}" "$login" || dispatch_rc=$?
 	if [[ "$dispatch_rc" -ne 0 && "$PCC_TARGET_REJECTED" == 1 ]] &&
 		_pcc_comments_have_revision_approval "$comments" "$trusted_logins"; then
 		_pcc_approved_revision_attention "$repo" "$issue" "$pr" "$head" "$release_id" \
@@ -2275,9 +2304,28 @@ _pcc_issue_assignee_count() {
 # Args: repo slug, repo path, PR, issue, expected assignee, authenticated login
 # Returns: _pcc_dispatch / _pcc_dispatch_stalled exit status
 #######################################
+# The assigned legacy entrypoint must not skip contention's window or fuse.
+# Read current trusted ownership, then let the same stalled route re-read it
+# and enforce exact assignee/hold/claim gates. 3 means not a contention release.
+_pcc_assigned_contention_route() {
+	local repo="$1" path="$2" pr="$3" issue="$4" expected="$5" login="$6"
+	local comments="" trusted_logins="" contention="" session=""
+	comments=$(_pcc_issue_comments "$repo" "$issue") || return 1
+	trusted_logins=$(_pr_checkpoint_trusted_logins "$comments" "$repo") || return 1
+	session=$(_pcc_session_key "$repo" "$pr") || return 1
+	contention=$(jq -r --argjson trusted_logins "$trusted_logins" --arg session "$session" "${_PCC_JQ_RELEASE_DEFS}${_PCC_JQ_LAUNCH_DEFS}"'
+		[flatten[] | select(trusted_event)] | sort_by(.id) as $c |
+		([$c[] | select(ownership($c) and (unlaunched_episode($c) | not))] | last) as $latest |
+		($latest != null and ($latest | contention_release))
+	' <<<"$comments") || return 1
+	[[ "$contention" == true ]] || return 3
+	_pcc_dispatch_stalled "$repo" "$path" "$issue" "$pr" "$login" "$expected"
+	return $?
+}
+
 _pcc_dispatch_command() {
 	local repo="$1" path="$2" pr="$3" issue="$4" expected="$5" login="${6:-$5}"
-	local assignees=""
+	local assignees="" route_rc=0
 	if [[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && "$issue" =~ ^[1-9][0-9]*$ &&
 		"$pr" =~ ^[1-9][0-9]*$ && -d "$path" ]] && _pcc_login_is_safe "$login"; then
 		assignees=$(_pcc_issue_assignee_count "$repo" "$issue" 2>/dev/null) || assignees=""
@@ -2287,6 +2335,8 @@ _pcc_dispatch_command() {
 			_pcc_dispatch_stalled "$repo" "$path" "$issue" "$pr" "$login"
 			return $?
 		fi
+		_pcc_assigned_contention_route "$repo" "$path" "$pr" "$issue" "$expected" "$login" || route_rc=$?
+		[[ "$route_rc" -eq 3 ]] || return "$route_rc"
 	fi
 	_pcc_dispatch "$repo" "$path" "$pr" "$issue" "$expected" "$login"
 	return $?

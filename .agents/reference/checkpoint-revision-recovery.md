@@ -131,6 +131,22 @@ terminal lease is ignored, GH#33839), Pulse routes the draft by release reason:
   Capability releases retain single-stall grouping. `STALLED_CHECKPOINT_REARM_BLOCKED` reports
   `progress_releases`, `nonprogress_releases` and `pr_releases`.
 - **Runner capability** (`blocked` with `runner_capability_unmet`, GH#34758): a capable runner continues the head.
+- **Shared resource contention** (`blocked` with the structured terminal reason
+  `resource_contended`, GH#41043): use `dispatch-stalled`, not blocked approval or
+  attention-only terminal action. The first continuation waits
+  `AIDEVOPS_PCC_ATTENTION_REARM_SECONDS` after release (default 12h; `0` disables).
+  Existing exact-head claims, subsequent stall windows and per-PR fuses still apply;
+  each contention release counts separately, unlike capability grouping. No brief
+  edit or revision-bound approval is needed. This matches the blocker writer's
+  “no person needs to act” instruction; the continuation must still acquire every
+  lock and respect publication guards. Free-form wording does not grant this route.
+  The public `dispatch` entrypoint also routes assigned contention checkpoints
+  through these same window and fuse checks; it retains the caller's exact expected
+  assignee and the normal transfer/claim fence, rather than treating an assigned
+  issue as released. A fresh read must still prove contention on that route.
+  Circuit-mode releases repeat the structured contention reason instead of relying
+  on an earlier observation. Same-session continuation episodes that never launched
+  remain transparent to both entrypoints, so they cannot bypass the per-PR fuse.
 - **Every other reason except `blocked`** (for example `capability_limit`): `blocked-attention`
   posts one `BLOCKED_CHECKPOINT_ATTENTION` per PR head. It grants no approval, launches no
   worker and changes no assignment. Releases from another trusted runner are accepted when
@@ -140,7 +156,7 @@ A head carries at most one attention record: an existing blocked-checkpoint reco
 head also deduplicates the stall record. The release projection leaves an open draft's issue
 `status:available`, so the continuation target fence accepts it, except for the
 terminal-blocker classes (`blocked`, `push_policy_timeout`, `network_policy_timeout`), which
-project `status:blocked` unless the blocker is `runner_capability_unmet`. Existing
+project `status:blocked` unless the blocker is `runner_capability_unmet` or `resource_contended`. Existing
 `status:blocked`, brief holds and protected labels are preserved, and
 `WORKER_DRAFT_CHECKPOINT` keeps blocking ordinary redispatch.
 
@@ -173,7 +189,9 @@ whose approval template refuses) used to hold their issue forever, because the t
 reachable only from `dispatch-stalled`. Once the attention record for the current release is older
 than `AIDEVOPS_PCC_TERMINAL_ACTION_SECONDS`, `_pcc_attention_terminal_action` runs the same guarded
 terminal action with cause `attention_only`. Capability releases and blocked releases with a working
-approval template keep their existing routes.
+approval template keep their existing routes. Structured `resource_contended` releases
+instead use the bounded stall route above, so a working approval template cannot
+strand transient contention behind a manual approval.
 
 **Landable paused heads land at once (GH#38651).** Where `dispatch-stalled` would pause a head
 (two stalls with no higher tier, or the fuse), a draft that is already landable (the land

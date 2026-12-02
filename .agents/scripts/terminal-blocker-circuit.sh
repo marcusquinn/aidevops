@@ -1332,6 +1332,7 @@ terminal_blocker_circuit_comment() {
 	local task_revision="$2"
 	local blocker_fingerprint="$3"
 	local reason="" question="" latest="" summary='See the preceding recovery observation.'
+	local disposition='Automatic redispatch is held for the repeated known blocker.'
 	reason=$(_terminal_blocker_reason "$blocker_fingerprint")
 	[[ "$reason" != "$_TBC_RUNNER_CAPABILITY" && "$reason" != "$_TBC_UNKNOWN" ]] || return 1
 	# GH#39291: an answer posted as a comment leaves the input_required revision
@@ -1346,12 +1347,17 @@ terminal_blocker_circuit_comment() {
 		# Concurrent attempts may publish a later deadline on a circuit rather
 		# than a first observation. Other runners must see that timestamp too.
 		latest=$(_terminal_blocker_recovery "$blocker_fingerprint" circuit status:blocked) || latest=""
+	elif [[ "$reason" == resource_contended ]]; then
+		# Every release must carry its own structured contention classification;
+		# a circuit must not hide a retryable release behind a prior observation.
+		latest=$(_terminal_blocker_recovery "$blocker_fingerprint" circuit status:available) || latest=""
+		disposition='Shared contention remains eligible for bounded checkpoint continuation; no person needs to act.'
 	fi
 	[[ -z "$latest" ]] || summary=$'The latest attempt\'s request follows.\n\n'"$latest"
-	printf '<!-- ops:start — workers: skip this comment, it is audit trail not implementation context -->\n%s\n<!-- %s revision=%s blocker=%s -->\nTERMINAL_BLOCKER_CIRCUIT active=true observations=2 task_revision=%s blocker=%s\n\nAutomatic redispatch is held for the repeated known blocker. %s\n\nAn OWNER/MEMBER can retry without deleting history by posting %s as a standalone line. Relevant revisions re-arm code/brief blockers, but never permission blockers. Retry schedules verification only and grants no access.\n<!-- ops:end -->\n' \
+	printf '<!-- ops:start — workers: skip this comment, it is audit trail not implementation context -->\n%s\n<!-- %s revision=%s blocker=%s -->\nTERMINAL_BLOCKER_CIRCUIT active=true observations=2 task_revision=%s blocker=%s\n\n%s %s\n\nAn OWNER/MEMBER can retry without deleting history by posting %s as a standalone line. Relevant revisions re-arm code/brief blockers, but never permission blockers. Retry schedules verification only and grants no access.\n<!-- ops:end -->\n' \
 		"$machine_readable_release" "$_TBC_CIRCUIT_MARKER" "$task_revision" \
 		"$blocker_fingerprint" "$task_revision" "$blocker_fingerprint" \
-		"$summary" "$_TBC_RETRY_MARKER"
+		"$disposition" "$summary" "$_TBC_RETRY_MARKER"
 	return 0
 }
 
