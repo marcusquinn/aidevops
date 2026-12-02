@@ -784,9 +784,14 @@ _terminal_blocker_latest_marker() {
 	self_login=$(_terminal_blocker_self_login)
 	# aidevops:trust-boundary — a deterministic marker is not a signature.
 	# OWNER/MEMBER (or this runner's own login, GH#33025) open holds; only
-	# OWNER/MEMBER retry directives clear them.
+	# OWNER/MEMBER retry directives clear them. GH#41038: a release-side check
+	# (TERMINAL_BLOCKER_HOLD_TRUSTED=true) also honours COLLABORATOR-authored
+	# observations, since a peer runner's hold is otherwise invisible and the
+	# check can only keep an issue blocked, never release or dispatch it.
+	local hold_associations="$_TBC_AUTHORITATIVE_ASSOCIATIONS"
+	[[ "${TERMINAL_BLOCKER_HOLD_TRUSTED:-}" != true ]] || hold_associations="$_TBC_TRUSTED_ASSOCIATIONS"
 	printf '%s' "$comments_json" | jq -c --arg marker "$marker" --arg self "$self_login" \
-		--argjson authoritative "$_TBC_AUTHORITATIVE_ASSOCIATIONS" "${_TBC_ORDER_JQ}${_TBC_HOLD_EVIDENCE_JQ}"'
+		--argjson authoritative "$hold_associations" "${_TBC_ORDER_JQ}${_TBC_HOLD_EVIDENCE_JQ}"'
 		[.[] | select(hold_evidence($authoritative; $self))
 		| select((.body // "") | contains($marker))]
 		| sort_by(.created_at, (comment_id // 9007199254740992), .body) | last // empty
@@ -1142,8 +1147,17 @@ terminal_blocker_observation_hold_active() {
 	local repo_path="$5"
 	local fingerprint=""
 	local observation="" marker="" observed_revision="" reason="" retry="" current_revision=""
+	local authoritative_status=0
 	terminal_blocker_dated_hold_active "$comments_json" && return 0
 	terminal_blocker_session_cap_hold_active "$issue_json" "$repo_slug" "$issue_number" && return 0
+	# Release-side peer evidence may add a hold, never suppress an existing
+	# authoritative one with a newer observation of an obsolete revision.
+	if [[ "${TERMINAL_BLOCKER_HOLD_TRUSTED:-}" == true ]]; then
+		TERMINAL_BLOCKER_HOLD_TRUSTED=false terminal_blocker_observation_hold_active \
+			"$comments_json" "$issue_json" "$repo_slug" "$issue_number" "$repo_path" && return 0
+		authoritative_status=$?
+		[[ "$authoritative_status" -eq 1 ]] || return "$authoritative_status"
+	fi
 	observation=$(_terminal_blocker_latest_marker "$comments_json" "$_TBC_OBSERVATION_MARKER revision=") || observation=""
 	[[ -n "$observation" ]] || return 1
 	marker=$(printf '%s' "$observation" | jq -r --arg marker "$_TBC_OBSERVATION_MARKER" '

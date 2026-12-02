@@ -557,6 +557,52 @@ test_rearm_waits_for_blocked_by_dependency() {
 	return 0
 }
 
+# GH#41038: an external_trigger_pending observation authored by a peer runner
+# (COLLABORATOR) is invisible to another runner's authoritative check, so its
+# label-only release flapped. The release-side check must still see the hold.
+test_peer_runner_observation_holds_release() {
+	local status=0
+	if ! (
+		# shellcheck source=../terminal-blocker-recovery-helper.sh
+		source "${SCRIPT_DIR}/terminal-blocker-recovery-helper.sh"
+		local issue='{"title":"Fix helper","body":"original","labels":[{"name":"status:blocked"}]}'
+		local revision="" fingerprint="" comments="" out="" rc=0
+		_terminal_blocker_dependency_signature() { printf '%s\n' '{"nodes":[],"truncated":false}'; return 0; }
+		fingerprint=$(_terminal_blocker_hash v2:external_trigger_pending)
+		revision=$(terminal_blocker_task_revision "$issue" owner/repo 42 '' external_trigger_pending) || exit 1
+		comments=$(jq -nc --arg r "$revision" --arg f "$fingerprint" \
+			'[{id:10,body:("<!-- aidevops:terminal-blocker-observation revision="+$r+" blocker="+$f+" -->"),author:"runner-b",author_association:"COLLABORATOR",created_at:"2026-10-30T11:00:00Z"}]')
+		# Default (authoritative-only) view on runner A: no hold is seen.
+		rc=0
+		TERMINAL_BLOCKER_SELF_LOGIN=runner-a terminal_blocker_observation_hold_active "$comments" "$issue" owner/repo 42 '' >/dev/null || rc=$?
+		[[ "$rc" -eq 1 ]] || exit 1
+		# Release-side view keeps the hold and names the class.
+		out=$(TERMINAL_BLOCKER_HOLD_TRUSTED=true TERMINAL_BLOCKER_SELF_LOGIN=runner-a terminal_blocker_observation_hold_active "$comments" "$issue" owner/repo 42 '') || exit 1
+		[[ "$out" == *'reason=external_trigger_pending'* ]] || exit 1
+		# A changed brief still re-arms the hold.
+		rc=0
+		TERMINAL_BLOCKER_HOLD_TRUSTED=true TERMINAL_BLOCKER_SELF_LOGIN=runner-a terminal_blocker_observation_hold_active "$comments" '{"title":"Fix helper","body":"edited"}' owner/repo 42 '' >/dev/null || rc=$?
+		[[ "$rc" -eq 1 ]] || exit 1
+		# A newer stale peer observation must not mask a current OWNER hold.
+		comments=$(jq -c --arg f "$(_terminal_blocker_hash v2:missing_files_scope)" '
+			.[0].author_association = "OWNER"
+			| . + [{id:11,body:("<!-- aidevops:terminal-blocker-observation revision=000000000000000000000000 blocker="+$f+" -->"),author:"runner-c",author_association:"COLLABORATOR",created_at:"2026-10-30T12:00:00Z"}]
+		' <<<"$comments") || exit 1
+		out=$(TERMINAL_BLOCKER_HOLD_TRUSTED=true TERMINAL_BLOCKER_SELF_LOGIN=runner-a terminal_blocker_observation_hold_active "$comments" "$issue" owner/repo 42 '') || exit 1
+		[[ "$out" == *'reason=external_trigger_pending'* ]] || exit 1
+		# The independent authoritative hold still honours an OWNER retry.
+		comments=$(jq -c '. + [{id:12,body:"terminal-blocker-circuit:retry",author_association:"OWNER",created_at:"2026-10-30T13:00:00Z"}]' <<<"$comments") || exit 1
+		rc=0
+		TERMINAL_BLOCKER_HOLD_TRUSTED=true TERMINAL_BLOCKER_SELF_LOGIN=runner-a terminal_blocker_observation_hold_active "$comments" "$issue" owner/repo 42 '' >/dev/null || rc=$?
+		[[ "$rc" -eq 1 ]] || exit 1
+		exit 0
+	); then
+		status=1
+	fi
+	print_result "peer runner external_trigger_pending observation keeps the release-side hold" "$status"
+	return 0
+}
+
 test_mechanical_rearm_scheduler() {
 	local status=0
 	if ! (

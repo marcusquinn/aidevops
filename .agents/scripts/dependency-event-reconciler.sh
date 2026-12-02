@@ -595,7 +595,8 @@ _der_circuit_etp_hold_active() {
 	self=$(gh api user --jq '.login' 2>/dev/null) || self=""
 	issue_json=$(terminal_blocker_fetch_issue "$repo" "$issue_number" 2>/dev/null) || return 0
 	circuit_comments=$(terminal_blocker_fetch_trusted_comments "$issue_number" "$repo" "$self" 2>/dev/null) || return 0
-	summary=$(TERMINAL_BLOCKER_SELF_LOGIN="$self" terminal_blocker_observation_hold_active \
+	# GH#41038: a peer runner's (COLLABORATOR) observation must still hold.
+	summary=$(TERMINAL_BLOCKER_HOLD_TRUSTED=true TERMINAL_BLOCKER_SELF_LOGIN="$self" terminal_blocker_observation_hold_active \
 		"$circuit_comments" "$issue_json" "$repo" "$issue_number" "" 2>/dev/null) || rc=$?
 	# rc 2: the current revision is unavailable (API error); keep the hold and
 	# retry next pass rather than release on indeterminate evidence.
@@ -606,7 +607,7 @@ _der_circuit_etp_hold_active() {
 	# from the latest observation's fingerprint instead.
 	[[ "$summary" == TERMINAL_BLOCKER_DATED_HOLD* ]] || return 1
 	local observation="" fingerprint=""
-	observation=$(TERMINAL_BLOCKER_SELF_LOGIN="$self" _terminal_blocker_latest_marker "$circuit_comments" "$_TBC_OBSERVATION_MARKER revision=") || return 1
+	observation=$(TERMINAL_BLOCKER_HOLD_TRUSTED=true TERMINAL_BLOCKER_SELF_LOGIN="$self" _terminal_blocker_latest_marker "$circuit_comments" "$_TBC_OBSERVATION_MARKER revision=") || return 1
 	fingerprint=$(jq -r '.body | capture("blocker=(?<b>[a-f0-9]{24}) -->").b // empty' <<<"$observation" 2>/dev/null) || return 1
 	[[ "$(_terminal_blocker_reason "$fingerprint")" == external_trigger_pending ]]
 	return $?
