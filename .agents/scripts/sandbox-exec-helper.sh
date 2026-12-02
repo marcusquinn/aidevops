@@ -1691,6 +1691,13 @@ _sandbox_already_sandboxed() {
 	return 0
 }
 
+# Shared dispatch/probe decision: Seatbelt is macOS-only and cannot nest.
+_sandbox_dispatch_uses_seatbelt() {
+	command -v sandbox-exec >/dev/null 2>&1 || return 1
+	_sandbox_already_sandboxed && return 1
+	return 0
+}
+
 # True only when the marker is set AND a loopback connect is denied by policy
 # (EPERM) rather than refused (ECONNREFUSED). Never trusts the marker alone.
 _sandbox_outer_blocks_network() {
@@ -1757,7 +1764,7 @@ _sandbox_run_dispatch() {
 		# macOS seatbelt (GH#41037): every dispatch gets signal containment;
 		# network denial is added only for --block-network. Verified profile
 		# syntax on macOS 26: (deny signal)(allow signal (target same-sandbox)).
-		if _sandbox_already_sandboxed; then
+		if ! _sandbox_dispatch_uses_seatbelt; then
 			# Seatbelt cannot nest (sandbox_apply: Operation not permitted).
 			# Reuse outer containment; network blocking must be proven, never assumed.
 			if [[ "$block_network" == true ]] && ! _sandbox_outer_blocks_network; then
@@ -2249,6 +2256,7 @@ main() {
 
 	case "$cmd" in
 	run) sandbox_run "$@" || status=$? ;;
+	dispatch-sandbox-needed) _sandbox_dispatch_uses_seatbelt || status=$? ;;
 	audit) sandbox_audit "$@" || status=$? ;;
 	config) sandbox_config "$@" || status=$? ;;
 	help) sandbox_help || status=$? ;;
