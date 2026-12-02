@@ -594,7 +594,7 @@ _der_circuit_etp_hold_active() {
 	local self="" issue_json="" circuit_comments="" summary="" rc=0
 	self=$(gh api user --jq '.login' 2>/dev/null) || self=""
 	issue_json=$(terminal_blocker_fetch_issue "$repo" "$issue_number" 2>/dev/null) || return 0
-	circuit_comments=$(terminal_blocker_fetch_trusted_comments "$issue_number" "$repo" "$self" 2>/dev/null) || return 0
+	circuit_comments=$(TERMINAL_BLOCKER_HOLD_TRUSTED=true terminal_blocker_fetch_trusted_comments "$issue_number" "$repo" "$self" 2>/dev/null) || return 0
 	# GH#41038: a peer runner's (COLLABORATOR) observation must still hold.
 	summary=$(TERMINAL_BLOCKER_HOLD_TRUSTED=true TERMINAL_BLOCKER_SELF_LOGIN="$self" terminal_blocker_observation_hold_active \
 		"$circuit_comments" "$issue_json" "$repo" "$issue_number" "" 2>/dev/null) || rc=$?
@@ -695,6 +695,7 @@ _der_try_unblock() {
 		_DER_RESULT=held
 		return 0
 	fi
+	printf 'dependency-event-reconciler: releasing status:blocked on %s#%s (no active external_trigger_pending hold)\n' "$repo" "$issue_number" >&2
 	labels=$(gh issue view "$issue_number" --repo "$repo" --json labels --jq '[.labels[].name] | join(",")' 2>/dev/null) || return 1
 	_der_labels_has "$labels" status:blocked || return 0
 	_der_has_active_status "$labels" && return 0
