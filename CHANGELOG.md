@@ -10,6 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.322] - 2026-12-02
+
+### Fixed
+
+- let Seatbelt dispatch exec setuid /bin/ps so workers resolve their runtime owner (#41060)
+- carry private primary-agent links into staged bundle before activation (#41058)
+- resume transient resource contention (#41047)
+- regenerate final runtime metadata (GH#41053) (#41055)
+- isolate worker fixtures and reject empty handoffs (GH#41048) (#41049)
+- peer-runner external_trigger_pending observation keeps reconciler hold (#41042)
+- reconcile unlabeled merged partial continuations (#41046)
+- contain macOS worker signal delivery (GH#41037) (#41045)
+
 ## [3.39.321] - 2026-12-02
 
 ### Changed
