@@ -265,10 +265,10 @@ RUNNER
 	chmod +x "$runner"
 	if [[ "$output_mode" == "visible" ]]; then
 		GH_TEST_MODE="$mode" REVIEW_GATE_TEST_RESULT="${REVIEW_GATE_TEST_RESULT:-PASS}" \
-			PATH="${ROOT}/bin:/opt/homebrew/bin:/usr/bin:/bin" bash "$runner"
+			PATH="${ROOT}/bin:$PATH" bash "$runner"
 	else
 		GH_TEST_MODE="$mode" REVIEW_GATE_TEST_RESULT="${REVIEW_GATE_TEST_RESULT:-PASS}" \
-			PATH="${ROOT}/bin:/opt/homebrew/bin:/usr/bin:/bin" bash "$runner" >/dev/null 2>&1
+			PATH="${ROOT}/bin:$PATH" bash "$runner" >/dev/null 2>&1
 	fi
 	return $?
 }
@@ -428,5 +428,154 @@ for mode in readiness-cooldown readiness-ramp readiness-local readiness-timeout 
 	}
 	printf 'PASS readiness preserves typed failure: %s\n' "$mode"
 done
+
+# GH#40991: review-thread and closure-metadata reads refused by the read ramp
+# are deferrals, not bot findings or missing metadata; genuine failures keep
+# their original messages.
+cat >"${ROOT}/runner-ramp-gates.sh" <<RUNNER
+#!/usr/bin/env bash
+set -uo pipefail
+SCRIPT_DIR='${ROOT}/helpers'
+print_error() { printf 'ERROR %s\n' "\$*"; return 0; }
+print_info() { printf 'INFO %s\n' "\$*"; return 0; }
+print_warning() { return 0; }
+print_success() { return 0; }
+source '${SCRIPTS_DIR}/full-loop-helper-commit.sh'
+source '${SCRIPTS_DIR}/full-loop-helper-merge-policy.sh'
+source '${SCRIPTS_DIR}/review-thread-gate-lib.sh'
+ramp='[gh-cooldown] read-ramp active=true phase=cooldown-recovery budget_per_minute=60 action=defer'
+_flm_gh_read() {
+	[[ "\${RAMP_MODE:-}" == ramp ]] && printf '%s\n' "\$ramp" >&2
+	[[ "\${RAMP_MODE:-}" == genuine ]] && printf '%s\n' 'HTTP 503: service unavailable' >&2
+	return 75
+}
+FULL_LOOP_PRE_MERGE_BLOCKER_KIND=""
+case "\$1" in
+	thread) _full_loop_enforce_review_thread_gate 1 test/repo || _merge_report_pre_merge_gate_failure ;;
+	closure) _merge_check_closure_metadata 1 test/repo || true ;;
+esac
+printf 'KIND=%s\n' "\$FULL_LOOP_PRE_MERGE_BLOCKER_KIND"
+RUNNER
+for gate in thread closure; do
+	ramp_out=$(PATH="${ROOT}/bin:$PATH" GH_TEST_MODE=readiness-ramp RAMP_MODE=ramp bash "${ROOT}/runner-ramp-gates.sh" "$gate" 2>&1)
+	if [[ "$ramp_out" != *'Merge deferred by GitHub read admission'* ||
+		"$ramp_out" == *'unable to verify review-bot threads'* ||
+		"$ramp_out" == *'closing-reference metadata unavailable'* ||
+		"$ramp_out" == *'Address bot findings'* ]]; then
+		printf 'FAIL read-ramp deferral misclassified for %s gate: %s\n' "$gate" "$ramp_out"
+		exit 1
+	fi
+	[[ "$gate" != thread || "$ramp_out" == *'KIND=github-api-read-deferred'* ]] || {
+		printf 'FAIL thread gate blocker kind lost: %s\n' "$ramp_out"
+		exit 1
+	}
+	genuine_out=$(PATH="${ROOT}/bin:$PATH" GH_TEST_MODE=readiness-api-error RAMP_MODE=genuine bash "${ROOT}/runner-ramp-gates.sh" "$gate" 2>&1)
+	if [[ "$genuine_out" == *'Merge deferred'* ||
+		("$genuine_out" != *'unable to verify review-bot threads'* && "$genuine_out" != *'closing-reference metadata unavailable'*) ]]; then
+		printf 'FAIL genuine read failure lost its message for %s gate: %s\n' "$gate" "$genuine_out"
+		exit 1
+	fi
+	printf 'PASS read-ramp deferral classified for %s gate\n' "$gate"
+done
+
+# Bound waits by the deadline; only earlier boundaries permit another attempt.
+cat >"${ROOT}/runner-ramp-deadline.sh" <<RUNNER
+#!/usr/bin/env bash
+set -uo pipefail
+source '${SCRIPTS_DIR}/full-loop-helper-merge-transport.sh'
+print_info() { printf '%s\n' "\$*"; return 0; }
+date() { printf '%s\n' "\$TEST_NOW"; return 0; }
+sleep() { local duration="\$1"; SECONDS=\$((SECONDS + duration)); printf 'SLEPT\n' >&2; return 0; }
+gate() {
+	if [[ -f '${ROOT}/retried' ]]; then
+		printf 'RETRIED\n'
+		return 0
+	fi
+	touch '${ROOT}/retried'
+	printf '%s\n' '[gh-cooldown] read-ramp active=true action=defer' >&2
+	return 75
+}
+AIDEVOPS_MERGE_ADMISSION_BUDGET_SECONDS=10
+_merge_with_admission_retry gate
+RUNNER
+for now in 1 50 59; do
+	rm -f "${ROOT}/retried"
+	deadline_rc=0
+	deadline_out=$(TEST_NOW="$now" bash "${ROOT}/runner-ramp-deadline.sh" 2>&1) || deadline_rc=$?
+	if [[ "$now" == 59 ]]; then
+		[[ "$deadline_rc" -eq 0 && "$deadline_out" == *SLEPT* && "$deadline_out" == *RETRIED* ]] || {
+			printf 'FAIL boundary before deadline did not retry: %s\n' "$deadline_out"
+			exit 1
+		}
+	elif [[ "$now" == 50 ]]; then
+		# The shared admission wait is inclusive, but no retry runs at expiry.
+		[[ "$deadline_rc" -eq 75 && "$deadline_out" == *SLEPT* && "$deadline_out" != *RETRIED* ]] || {
+			printf 'FAIL inclusive deadline wait retried after expiry: %s\n' "$deadline_out"
+			exit 1
+		}
+	else
+		[[ "$deadline_rc" -eq 75 && "$deadline_out" != *SLEPT* && "$deadline_out" != *RETRIED* ]] || {
+			printf 'FAIL boundary at/beyond deadline did not return immediately: %s\n' "$deadline_out"
+			exit 1
+		}
+	fi
+done
+printf 'PASS read-ramp deadline preserves only useful waits\n'
+
+# A process logs its first ramp refusal only. Subsequent silent exit-75
+# refusals must retain that evidence without masking success or real failures.
+cat >"${ROOT}/runner-ramp-repeat.sh" <<RUNNER
+#!/usr/bin/env bash
+set -uo pipefail
+source '${SCRIPTS_DIR}/full-loop-helper-merge-transport.sh'
+source '${SCRIPTS_DIR}/shared-gh-secondary-cooldown.sh'
+print_info() { return 0; }
+date() { printf '59\n'; return 0; }
+sleep() { return 0; }
+AIDEVOPS_GH_READ_RAMP_BUDGET=60
+_GH_SECONDARY_COOLDOWN_LOGGED_RAMP=1
+calls=0
+gate() {
+	calls=\$((calls + 1))
+	if [[ "\$calls" -eq 1 ]]; then
+		_gh_secondary_read_ramp_log_deferred fixture
+		return 75
+	fi
+	case "\$REPEAT_MODE" in
+		silent) _gh_secondary_read_ramp_log_deferred fixture; return 75 ;;
+		success) printf 'SUCCESS\n'; return 0 ;;
+		error) printf 'HTTP 503\n' >&2; return 1 ;;
+		empty-error) return 1 ;;
+	esac
+	return 1
+}
+AIDEVOPS_MERGE_ADMISSION_BUDGET_SECONDS=10
+repeat_rc=0
+_merge_with_admission_retry gate || repeat_rc=\$?
+# Recovery must not reset the caller's ordinary per-process suppression.
+[[ "\$_GH_SECONDARY_COOLDOWN_LOGGED_RAMP" -eq 1 ]] || exit 99
+exit "\$repeat_rc"
+RUNNER
+for repeat_mode in silent success error empty-error; do
+	repeat_rc=0
+	repeat_out=$(REPEAT_MODE="$repeat_mode" bash "${ROOT}/runner-ramp-repeat.sh" 2>&1) || repeat_rc=$?
+	if [[ "$repeat_mode" == silent ]]; then
+		[[ "$repeat_rc" -eq 75 && "$repeat_out" == *'read-ramp active=true'* ]] || {
+			printf 'FAIL repeated ramp refusal lost evidence: %s\n' "$repeat_out"
+			exit 1
+		}
+	else
+		[[ "$repeat_out" != *'read-ramp active=true'* ]] || {
+			printf 'FAIL stale ramp evidence masked %s: %s\n' "$repeat_mode" "$repeat_out"
+			exit 1
+		}
+		if [[ "$repeat_mode" == success ]]; then
+			[[ "$repeat_rc" -eq 0 && "$repeat_out" == *SUCCESS* ]] || exit 1
+		else
+			[[ "$repeat_rc" -eq 1 ]] || exit 1
+		fi
+	fi
+done
+printf 'PASS repeated ramp refusals preserve evidence without masking other outcomes\n'
 
 exit 0

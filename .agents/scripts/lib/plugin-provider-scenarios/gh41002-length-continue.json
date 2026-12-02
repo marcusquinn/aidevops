@@ -1,0 +1,23 @@
+{
+  "description": "GH#41002: an adaptive-thinking xhigh step spends its whole output budget on reasoning and finishes 'length' with no text. Head plugin: 64000 max_tokens and one synthetic continuation; a user follow-up inside the continuation delay suppresses it. The deployed baseline before PR #41009 fails these expectations (32000, silent stop).",
+  "model": "claude-fable-5-2",
+  "agent": "build",
+  "variant": "xhigh",
+  "limits": { "context": 1000000, "output": 128000 },
+  "markers": { "continuation": "AIDEVOPS OUTPUT-BUDGET CONTINUE" },
+  "sessions": [
+    {
+      "name": "length-stop",
+      "prompt": "Scripted scenario: do the long task.",
+      "steps": ["length", "text:RECOVERED"],
+      "expect": { "requests": 2, "max_tokens": 64000, "markers": { "continuation": 1 }, "last_text": "RECOVERED" }
+    },
+    {
+      "name": "user-follow-up",
+      "prompt": "Scripted scenario: do the long task.",
+      "steps": ["length", "text:USER-ANSWERED"],
+      "followups": [{ "after_first_request_ms": 500, "text": "Scripted scenario: user follow-up arrives quickly." }],
+      "expect": { "requests": 2, "markers": { "continuation": 0 }, "last_text": "USER-ANSWERED" }
+    }
+  ]
+}

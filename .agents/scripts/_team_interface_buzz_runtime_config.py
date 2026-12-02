@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 
+from _team_interface_buzz_runtime_agents import drop_unsatisfiable_agent_prompts
 from _team_interface_buzz_runtime_io import (
     RuntimeError,
     atomic_write,
@@ -125,11 +126,13 @@ def replace_agents_references(value, source_agents, pinned_agents):
     return value
 
 
-def pinned_opencode_config(source, source_agents, pinned_agents):
+def pinned_opencode_config(source, source_agents, pinned_agents, staged_agents=None):
     """Build the expected secret-negative OpenCode config for one anchor."""
     config = replace_agents_references(
         load_sanitized_opencode_config(source), source_agents, pinned_agents
     )
+    if staged_agents is not None:
+        drop_unsatisfiable_agent_prompts(config, pinned_agents, staged_agents)
     source_plugin = source_agents / "plugins" / "opencode-aidevops" / "index.mjs"
     if source_plugin.is_symlink() or not source_plugin.is_file():
         raise RuntimeError("pinned aidevops OpenCode plugin is unavailable")
