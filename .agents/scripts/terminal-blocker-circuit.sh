@@ -784,9 +784,14 @@ _terminal_blocker_latest_marker() {
 	self_login=$(_terminal_blocker_self_login)
 	# aidevops:trust-boundary — a deterministic marker is not a signature.
 	# OWNER/MEMBER (or this runner's own login, GH#33025) open holds; only
-	# OWNER/MEMBER retry directives clear them.
+	# OWNER/MEMBER retry directives clear them. GH#41038: a release-side check
+	# (TERMINAL_BLOCKER_HOLD_TRUSTED=true) also honours COLLABORATOR-authored
+	# observations, since a peer runner's hold is otherwise invisible and the
+	# check can only keep an issue blocked, never release or dispatch it.
+	local hold_associations="$_TBC_AUTHORITATIVE_ASSOCIATIONS"
+	[[ "${TERMINAL_BLOCKER_HOLD_TRUSTED:-}" != true ]] || hold_associations="$_TBC_TRUSTED_ASSOCIATIONS"
 	printf '%s' "$comments_json" | jq -c --arg marker "$marker" --arg self "$self_login" \
-		--argjson authoritative "$_TBC_AUTHORITATIVE_ASSOCIATIONS" "${_TBC_ORDER_JQ}${_TBC_HOLD_EVIDENCE_JQ}"'
+		--argjson authoritative "$hold_associations" "${_TBC_ORDER_JQ}${_TBC_HOLD_EVIDENCE_JQ}"'
 		[.[] | select(hold_evidence($authoritative; $self))
 		| select((.body // "") | contains($marker))]
 		| sort_by(.created_at, (comment_id // 9007199254740992), .body) | last // empty
