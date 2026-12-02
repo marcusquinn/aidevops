@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.323] - 2026-12-02
+
+### Fixed
+
+- guard empty probe passthrough on Bash 3.2 (GH#41061) (#41064)
+- preserve published commit-and-pr history (GH#41052) (#41056)
+
 ## [3.39.322] - 2026-12-02
 
 ### Fixed
