@@ -266,6 +266,47 @@ _isc_normalize_owned_pr() {
 	return 0
 }
 
+# GH#41148: record that a live interactive session adopted an open PR (typically
+# an origin:worker PR) so review-thread response workers on other runners defer
+# via the GitHub-visible origin:interactive label. Same-repo, open PRs only; the
+# caller must have maintainer-equivalent access. Never touches fork PRs.
+_isc_cmd_claim_pr() {
+	local pr="${1:-}" slug="${2:-}"
+	local user="" meta="" labels=""
+	if [[ ! "$pr" =~ ^[0-9]+$ || -z "$slug" ]]; then
+		_isc_err "usage: claim-pr <pr_number> <owner/repo>"
+		return 2
+	fi
+	user=$(_isc_current_user)
+	#aidevops:trust-boundary — adoption changes dispatch ownership; require
+	# confirmed maintainer-equivalent access.
+	_isc_can_manage_issue_state "$slug" "$user" || {
+		_isc_warn "claim-pr: no confirmed maintainer access to ${slug}; skipping"
+		return 0
+	}
+	meta=$(gh pr view "$pr" --repo "$slug" \
+		--json state,isCrossRepository,labels 2>/dev/null) || {
+		_isc_warn "claim-pr: cannot read PR #${pr}; skipping"
+		return 0
+	}
+	if ! jq -e '.state == "OPEN" and .isCrossRepository == false' <<<"$meta" >/dev/null; then
+		_isc_info "claim-pr: PR #${pr} is not an open same-repo PR; nothing to do"
+		return 0
+	fi
+	labels=$(jq -r '[.labels[].name] | join(",")' <<<"$meta")
+	if [[ ",${labels}," == *,origin:interactive,* && ",${labels}," != *,origin:worker-takeover,* ]]; then
+		_isc_info "claim-pr: PR #${pr} already owned by an interactive session"
+		return 0
+	fi
+	set_origin_label "$pr" "$slug" interactive --pr \
+		--remove-label origin:worker-takeover >/dev/null || {
+		_isc_warn "claim-pr: failed to set origin:interactive on PR #${pr}"
+		return 0
+	}
+	_isc_info "claim-pr: PR #${pr} adopted (origin:interactive); review-thread workers will defer"
+	return 0
+}
+
 # Compatibility label probe used by release paths and focused regression tests.
 # Claim acquisition intentionally uses the richer ownership metadata above.
 _isc_has_claimed() {
@@ -394,6 +435,11 @@ USAGE:
       you intend to implement the issue yourself instead of letting a
       worker pick it up.
 
+  interactive-session-helper.sh claim-pr <pr> <slug>
+      Adopt an open same-repo PR (e.g. an origin:worker PR you are pushing
+      follow-ups to): set origin:interactive so review-thread workers on any
+      runner defer (GH#41148). Idempotent; needs maintainer access.
+
   interactive-session-helper.sh release <issue> <slug> [--unassign]
       Transition status:in-review → status:available, delete stamp.
       Idempotent. --unassign also removes self from assignees.
@@ -504,6 +550,9 @@ main() {
 			source "${SCRIPT_DIR}/pulse-repo-dormancy.sh"
 			pulse_repo_wake "${2:-}" interactive_claim || true
 		fi
+		;;
+	claim-pr)
+		_isc_cmd_claim_pr "$@" || rc=$?
 		;;
 	lockdown)
 		_isc_cmd_lockdown "$@" || rc=$?
