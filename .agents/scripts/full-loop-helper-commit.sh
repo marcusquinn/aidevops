@@ -646,7 +646,7 @@ _check_and_handle_shallow_clone() {
 	fi
 }
 
-# Rebase onto the detected origin default branch without mutating the remote.
+# Integrate the default branch without rewriting a published branch (GH#41052).
 # Args: $1=branch $2=skip_rebase (0|1, optional, default 0)
 # Returns 1 on rebase conflict.
 _rebase_for_push() {
@@ -666,26 +666,50 @@ _rebase_for_push() {
 			return 1
 		fi
 	else
-		print_info "Rebasing onto ${base_ref}..."
 		if ! git fetch origin "$base_branch" --quiet 2>/dev/null; then
 			print_warning "git fetch origin ${base_branch} failed — proceeding with current state"
 		fi
 		# GH#21900: detect shallow clone before rebase to avoid add/add conflict cascade.
 		_check_and_handle_shallow_clone || return 1
-		if ! git rebase --autostash "$base_ref" 2>/dev/null; then
-			git rebase --abort 2>/dev/null || true
-			print_error "Rebase conflict/abort while rebasing onto ${base_ref}."
-			print_error "After inspecting the branch and confirming a PR without rebase is safe, retry:"
-			print_error "  full-loop-helper.sh commit-and-pr ... --no-rebase"
-			print_error "Do not fall back to raw inline 'gh pr create --body ...'; keep the wrapper path."
+		local classification="" remote_state=""
+		classification=$(_classify_remote_branch "$branch")
+		remote_state="${classification%% *}"
+		case "$remote_state" in
+		same | fast-forward)
+			_ensure_no_in_progress_integration || return 1
+			if [[ -n "$(git status --porcelain)" ]]; then
+				print_error "Refusing published-branch integration with uncommitted changes."
+				return 1
+			fi
+			print_info "Merging ${base_ref} to preserve published commits..."
+			if ! git merge --no-edit "$base_ref"; then
+				git merge --abort 2>/dev/null || true
+				print_error "Merge failed; published history is unchanged. Resolve the base integration without rewriting history, then retry."
+				return 1
+			fi
+			;;
+		own-rewrite | unknown)
+			print_error "Cannot safely integrate branch '${branch}' (${remote_state}); preserve the published head and reconcile without rewriting history."
 			return 1
-		fi
-		# Autostash restoration can conflict without failing the rebase.
-		if [[ -n "$(git diff --name-only --diff-filter=U 2>/dev/null)" ]]; then
-			print_error "Rebase succeeded but restoring autostashed changes left unmerged files."
-			print_error "Resolve the conflicts, then drop the retained entry with 'git stash drop' (see 'git stash list')."
-			return 1
-		fi
+			;;
+		*)
+			print_info "Rebasing unpublished work onto ${base_ref}..."
+			if ! git rebase --autostash "$base_ref" 2>/dev/null; then
+				git rebase --abort 2>/dev/null || true
+				print_error "Rebase conflict/abort while rebasing onto ${base_ref}."
+				print_error "After inspecting the branch and confirming a PR without rebase is safe, retry:"
+				print_error "  full-loop-helper.sh commit-and-pr ... --no-rebase"
+				print_error "Do not fall back to raw inline 'gh pr create --body ...'; keep the wrapper path."
+				return 1
+			fi
+			# Autostash restoration can conflict without failing the rebase.
+			if [[ -n "$(git diff --name-only --diff-filter=U 2>/dev/null)" ]]; then
+				print_error "Rebase succeeded but restoring autostashed changes left unmerged files."
+				print_error "Resolve the conflicts, then drop the retained entry with 'git stash drop' (see 'git stash list')."
+				return 1
+			fi
+			;;
+		esac
 	fi
 
 	# t2229 Layer 3: auto-reset .task-counter if rebase picked up a stale value.
@@ -805,9 +829,8 @@ _pr_head_ref_for_repo() {
 #       $4=explicitly authorized --replace-pr number (optional)
 # Sets FULL_LOOP_PUSHED_BRANCH to the branch actually published.
 #
-# GH#33381: never overwrite history that is not ours. The remote ref is
-# classified first; our own (fast-forward or reflog-proven rewrite) history is
-# replaced only with an explicit lease on the observed SHA. A diverged foreign
+# GH#41052: reflog ownership is not force-push authorization. All transports
+# are ordinary pushes; Git rejects non-fast-forward races. A diverged foreign
 # remote branch is preserved untouched and this work is published under a
 # collision-free "<branch>-rN" name instead — unless that remote branch backs
 # an open PR, which must be continued or replaced explicitly.
@@ -817,15 +840,18 @@ _push_branch() {
 	local repo="${3:-}" replacement_pr="${4:-}"
 	FULL_LOOP_PUSHED_BRANCH=""
 
-	local classification="" remote_state="" remote_sha="" lease_arg=""
+	local classification="" remote_state="" remote_sha=""
 	classification=$(_classify_remote_branch "$branch")
 	remote_state="${classification%% *}"
 	remote_sha="${classification#* }"
 	[[ "${AIDEVOPS_RUNTIME_PENDING_COMPLETION:-0}" != 1 || ( "$skip_hooks" == 0 && ( "$remote_state" == same || "$remote_state" == fast-forward ) ) ]] || return 1
 
 	case "$remote_state" in
-	absent) lease_arg="--force-with-lease=${branch}:" ;;
-	same | fast-forward | own-rewrite) lease_arg="--force-with-lease=${branch}:${remote_sha}" ;;
+	absent | same | fast-forward) ;;
+	own-rewrite)
+		print_error "Refusing to overwrite published history for '${branch}'; reflog ownership does not authorize a force-push."
+		return 1
+		;;
 	foreign)
 		local open_pr=""
 		if [[ -n "$repo" ]]; then
@@ -851,9 +877,11 @@ _push_branch() {
 		}
 		print_info "Publishing this work as replacement branch '${replacement}'"
 		branch="$replacement"
-		lease_arg="--force-with-lease=${branch}:"
 		;;
-	*) lease_arg="" ;;
+	*)
+		print_error "Cannot verify remote branch '${branch}'; nothing was pushed."
+		return 1
+		;;
 	esac
 
 	print_info "Pushing to origin/${branch}..."
@@ -868,9 +896,7 @@ _push_branch() {
 	local _push_args=(-u origin "$branch")
 	if [[ "${AIDEVOPS_RUNTIME_PENDING_COMPLETION:-0}" == 1 ]]; then
 		[[ "$(_runtime_completion_target_branch "$repo" "$(git branch --show-current)")" == "$branch" ]] || return 1
-		_push_args=(-u origin "$(git rev-parse HEAD):refs/heads/${branch}" "$lease_arg")
-	else
-		[[ -n "$lease_arg" ]] && _push_args+=("$lease_arg")
+		_push_args=(-u origin "$(git rev-parse HEAD):refs/heads/${branch}")
 	fi
 	[[ "$skip_hooks" == "1" ]] && _push_args+=(--no-verify)
 

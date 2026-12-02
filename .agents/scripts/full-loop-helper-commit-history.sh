@@ -84,6 +84,25 @@ _finalize_wip_history() {
 		return 0
 	fi
 
+	# GH#41052: a draft checkpoint is already published work. Preserve every
+	# commit, even if its subject is WIP; the PR is squashed only at merge time.
+	local branch="" classification="" remote_state=""
+	branch=$(git branch --show-current) || return 1
+	if [[ -n "$branch" ]]; then
+		classification=$(_classify_remote_branch "$branch")
+		remote_state="${classification%% *}"
+		if [[ "$remote_state" == "unknown" ]]; then
+			print_error "Cannot verify remote history before WIP finalization."
+			return 1
+		elif [[ "$remote_state" != "absent" ]]; then
+			print_info "Preserving published WIP history; no squash or reset."
+			if _is_wip_commit_message "$(git log -1 --format=%s)"; then
+				git commit --allow-empty -m "$commit_message" || return 1
+			fi
+			return 0
+		fi
+	fi
+
 	# The exact-base ancestry proof protects the soft reset below. Non-WIP
 	# history does not need rewriting, so let the normal rebase stage integrate
 	# a concurrently advanced base instead of rejecting safe base drift here.

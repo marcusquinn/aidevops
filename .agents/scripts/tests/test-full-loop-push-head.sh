@@ -5,8 +5,8 @@
 # test-full-loop-push-head.sh — GH#33381 regression guard.
 #
 # Uses a real local bare origin to verify that _push_branch:
-#   1. pushes a new branch with an explicit absent-ref lease;
-#   2. rewrites its own history (rebase) with a lease on the observed SHA;
+#   1. pushes new and fast-forward branches without a force transport;
+#   2. refuses even reflog-proven rewrites without changing the published head;
 #   3. preserves a diverged foreign remote branch untouched and publishes the
 #      work under "<branch>-r2", recording it in FULL_LOOP_PUSHED_BRANCH;
 #   4. refuses (pushes nothing) when the foreign branch backs an open PR that
@@ -49,10 +49,20 @@ gh() {
 	return 0
 }
 
-for fn in _classify_remote_branch _replacement_branch_name _push_branch; do
-	# shellcheck disable=SC2312
-	eval "$(sed -n "/^${fn}() {/,/^}/p" "${SCRIPTS_DIR}/full-loop-helper-commit.sh")"
-done
+# shellcheck source=../full-loop-helper-commit.sh
+source "${SCRIPTS_DIR}/full-loop-helper-commit.sh"
+NATIVE_GIT=$(command -p -v git) || exit 1
+git() {
+	printf 'git %s\n' "$*" >>"$LOG"
+	"$NATIVE_GIT" "$@" || return 1
+	return 0
+}
+# Keep the production timeout call observable through the git function stub.
+timeout() {
+	shift
+	"$@" || return 1
+	return 0
+}
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 git init -q --bare "${TMP}/origin.git"
@@ -67,24 +77,53 @@ git push -q origin main
 BR="feature/gh33381"
 remote_sha() { git ls-remote --heads origin "refs/heads/$1" | awk '{print $1}'; return 0; }
 
-# 1. New branch → absent lease.
+# 1. New branch → ordinary push.
 git checkout -q -b "$BR"
 git commit -q --allow-empty -m one
 : >"$LOG"
 if _push_branch "$BR" 0 "owner/repo" && [[ "$(remote_sha "$BR")" == "$(git rev-parse HEAD)" ]] &&
-	[[ "$FULL_LOOP_PUSHED_BRANCH" == "$BR" ]]; then
+	[[ "$FULL_LOOP_PUSHED_BRANCH" == "$BR" ]] && ! grep -q -- '--force' "$LOG"; then
 	pass "absent remote: branch published under its own name"
 else
 	fail "absent remote: branch published under its own name" "$(cat "$LOG")"
 fi
 
-# 2. Own rewrite (amend) → explicit-SHA lease, overwrite allowed.
+# 2. Own rewrite (amend) → no implicit authority from reflog ownership.
+published_sha=$(remote_sha "$BR")
 git commit -q --amend --allow-empty -m one-amended
 : >"$LOG"
-if _push_branch "$BR" 0 "owner/repo" && [[ "$(remote_sha "$BR")" == "$(git rev-parse HEAD)" ]]; then
-	pass "own rewrite: reflog-proven history is replaced with a lease"
+if ! _push_branch "$BR" 0 "owner/repo" && [[ "$(remote_sha "$BR")" == "$published_sha" ]] &&
+	! grep -q '^git push ' "$LOG"; then
+	pass "own rewrite: reflog ownership never authorizes replacing published history"
 else
-	fail "own rewrite: reflog-proven history is replaced with a lease" "$(cat "$LOG")"
+	fail "own rewrite: reflog ownership never authorizes replacing published history" "$(cat "$LOG")"
+fi
+
+# Restore the published checkpoint, then advance the base independently.
+git reset -q --hard "$published_sha"
+git checkout -q main
+printf 'upstream\n' >upstream.txt
+git add upstream.txt
+git commit -qm 'fix: advance base'
+git push -q origin main
+git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+git checkout -q "$BR"
+printf 'feature\n' >feature.txt
+git add feature.txt
+git commit -qm 'wip: published checkpoint'
+git push -q origin "$BR"
+checkpoint=$(git rev-parse HEAD)
+: >"$LOG"
+if _finalize_wip_history 'fix: finish published checkpoint' && _rebase_for_push "$BR" 0 &&
+	_push_branch "$BR" 0 "owner/repo" &&
+	git merge-base --is-ancestor "$published_sha" HEAD &&
+	git merge-base --is-ancestor "$checkpoint" HEAD &&
+	git merge-base --is-ancestor origin/main HEAD &&
+	[[ "$(remote_sha "$BR")" == "$(git rev-parse HEAD)" && -f upstream.txt && -f feature.txt ]] &&
+	! grep -Eq '^git (rebase|reset|push .*--force)' "$LOG"; then
+	pass "published WIP with advanced base preserves all commits and pushes the exact merged head without force"
+else
+	fail "published WIP with advanced base preserves all commits and pushes the exact merged head without force" "$(cat "$LOG")"
 fi
 
 # 3. Foreign divergence (another clone pushed unrelated history) → preserved.
