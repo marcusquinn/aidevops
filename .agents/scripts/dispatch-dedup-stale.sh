@@ -1076,6 +1076,113 @@ _This is the stale-recovery dependency re-check for GH#23932._
 }
 
 #######################################
+# Detect a trusted blocked release newer than the latest dispatch marker whose
+# status:blocked label write was lost (GH#41004). Only the newest trusted
+# CLAIM_RELEASED comment decides; runner-local classes project
+# status:available and keep the normal recovery path.
+# Args: $1 = slurped comments pages JSON, $2 = latest dispatch timestamp
+# Output: matching needs-* label, or "-" when the observation names none
+# Returns: 0 if a blocked release applies, 1 otherwise
+#######################################
+_stale_recovery_blocked_release_from_pages() {
+	local comments_pages="$1"
+	local since_ts="${2:-}"
+	local repo_slug="${3:-}"
+	local result="" flat="" perm_authors="[]"
+	[[ -n "$since_ts" && -n "$comments_pages" ]] || return 1
+	if [[ -n "$repo_slug" ]]; then
+		flat=$(printf '%s' "$comments_pages" | jq -c '[.[] | .[]?]' 2>/dev/null) || return 1
+		perm_authors=$(_claim_permission_trusted_authors "$flat" "$repo_slug") || perm_authors="[]"
+		[[ -n "$perm_authors" ]] || perm_authors="[]"
+	fi
+	result=$(printf '%s' "$comments_pages" | jq -r --arg since "$since_ts" --argjson perm "$perm_authors" '
+		[
+			.[] | .[]?
+			| select((.created_at // "") > $since)
+			| select(((.author_association // "") as $a | ["OWNER", "MEMBER", "COLLABORATOR"] | index($a) != null)
+				or ((.author // .user.login // "") as $l | $perm | index($l) != null))
+			| select((.body // "") | test("(^|\\n)CLAIM_RELEASED reason="))
+		] | sort_by(.created_at) | last // empty
+		| .body
+		| select(test("(^|\\n)CLAIM_RELEASED reason=blocked( |\\n)")
+			and test("<!-- aidevops:terminal-blocker-observation ")
+			and test("(^|\\n)Projected state: status:blocked\\."))
+		| (capture("(^|\\n)Unblock label: `(?<l>needs-[a-z-]{1,40})`").l // "-")
+	' 2>/dev/null) || return 1
+	[[ -n "$result" ]] || return 1
+	printf '%s\n' "$result"
+	return 0
+}
+
+#######################################
+# Apply the projected blocked state of a trusted blocked release instead of
+# resetting to status:available. Unassigns stale users and audits the reason.
+# Args: issue, slug, stale assignees, reason, expected dispatch ts, needs label
+#######################################
+_stale_recovery_apply_blocked_release() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local stale_assignees="$3"
+	local reason="$4"
+	local expected_dispatch_ts="$5"
+	local needs_label="${6:--}"
+
+	local saved_ifs="${IFS:-}"
+	local -a assignee_arr=()
+	IFS=',' read -ra assignee_arr <<<"$stale_assignees"
+	IFS="$saved_ifs"
+	local -a recov_extra=()
+	local assignee
+	for assignee in "${assignee_arr[@]}"; do
+		[[ -n "$assignee" ]] && recov_extra+=(--remove-assignee "$assignee")
+	done
+	[[ "$needs_label" =~ ^needs-[a-z-]{1,40}$ ]] && recov_extra+=(--add-label "$needs_label")
+
+	if ! _stale_recovery_final_evidence_recheck "$issue_number" "$repo_slug" "$expected_dispatch_ts"; then
+		printf 'STALE_RECHECK_BLOCKED: issue #%s in %s — evidence changed before blocked-release takeover\n' "$issue_number" "$repo_slug"
+		return 0
+	fi
+	# Re-run the newest-release selection on a fresh snapshot: a newer release
+	# may have changed the outcome. Leave state untouched for the next sweep.
+	local fresh_pages="" fresh_label=""
+	fresh_pages=$(_stale_recovery_fetch_comments_pages "$issue_number" "$repo_slug")
+	if ! fresh_label=$(_stale_recovery_blocked_release_from_pages "$fresh_pages" "$expected_dispatch_ts" "$repo_slug") ||
+		[[ "$fresh_label" != "$needs_label" ]]; then
+		printf 'STALE_RECHECK_BLOCKED: issue #%s in %s — blocked release changed before takeover\n' "$issue_number" "$repo_slug"
+		return 0
+	fi
+	if ! set_issue_status "$issue_number" "$repo_slug" "$_DDS_STATUS_BLOCKED" "${recov_extra[@]}"; then
+		printf 'STALE_RECOVERY_UNCERTAIN: issue #%s in %s — blocked transition failed\n' "$issue_number" "$repo_slug"
+		return 1
+	fi
+	if ! _stale_recovery_verify_transition "$issue_number" "$repo_slug" "$_DDS_STATUS_BLOCKED" "$stale_assignees"; then
+		printf 'STALE_RECOVERY_UNCERTAIN: issue #%s in %s — blocked transition verification failed\n' "$issue_number" "$repo_slug"
+		return 1
+	fi
+
+	local _now_ts=""
+	_now_ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	gh_issue_comment "$issue_number" --repo "$repo_slug" \
+		--body "$(aidevops_ops_marker stale-recovery-tick)"$'\n'"<!-- ops:start — workers: skip this comment, it is audit trail not implementation context -->
+<!-- WORKER_SUPERSEDED runners=${stale_assignees} ts=${_now_ts} -->
+<!-- stale-recovery-blocked-release -->
+**Stale assignment recovered, blocked release applied** (GH#41004)
+
+Previously assigned to: ${stale_assignees}
+Reason: ${reason}
+Threshold: ${STALE_ASSIGNMENT_THRESHOLD_SECONDS}s
+
+The worker's newest trusted release was \`CLAIM_RELEASED reason=blocked\` projecting \`status:blocked\`, but the label write never landed. Applied \`status:blocked\` instead of \`status:available\` so the known terminal blocker is not redispatched.
+
+_This is the stale-recovery check for lost blocked-release label writes (GH#41004)._
+<!-- ops:end -->" 2>/dev/null || true
+
+	printf 'STALE_BLOCKED_RELEASE_APPLIED: issue #%s in %s — unassigned %s and applied status:blocked (%s)\n' \
+		"$issue_number" "$repo_slug" "$stale_assignees" "$reason"
+	return 0
+}
+
+#######################################
 # Apply normal stale recovery: unassign stale users, transition to
 # status:available, post the audit comment with WORKER_SUPERSEDED marker.
 #
@@ -1253,6 +1360,13 @@ _recover_stale_assignment() {
 		fi
 		printf 'STALE_PROGRESS_PRESERVED: issue #%s in %s — open PR #%s is durable progress\n' \
 			"$issue_number" "$repo_slug" "$_open_pr_number"
+		return 0
+	fi
+	# GH#41004: a newer trusted blocked release wins over reset-to-available.
+	local _blocked_needs_label=""
+	if _blocked_needs_label=$(_stale_recovery_blocked_release_from_pages "$_comments_pages" "$_latest_dispatch_ts" "$repo_slug"); then
+		_stale_recovery_apply_blocked_release "$issue_number" "$repo_slug" "$stale_assignees" \
+			"$reason" "$_latest_dispatch_ts" "$_blocked_needs_label" || return 1
 		return 0
 	fi
 	_STALE_RECOVERY_MERGED_PR=""

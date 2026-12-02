@@ -370,6 +370,18 @@ aidevops_opencode_install_owner() {
 	return $?
 }
 
+# GH#40986: print the install a managed OpenCode shim execs, using the same
+# never-executed, depth-bounded GH#34181 resolution as the owner probe. Prints
+# the original path when it is not a managed shim or the chain is unresolvable.
+aidevops_managed_shim_target() {
+	local shim_path="$1"
+	local payload
+	payload=$(aidevops_opencode_owner_payload) || return 1
+	# shellcheck disable=SC2016  # Single quotes intentional: bash -c payload
+	AIDEVOPS_OPENCODE_BIN="$shim_path" bash -c "${payload}"'printf "%s\n" "$r"'
+	return $?
+}
+
 # GH#35942: print the owner of the resolved Claude Code CLI so routine tool
 # maintenance checks and upgrades through one channel (GH#34252 pattern):
 # brew-cask:<cask>, native (self-updating installer), npm, or none.
