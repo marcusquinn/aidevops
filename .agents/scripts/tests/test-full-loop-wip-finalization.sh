@@ -59,6 +59,12 @@ source "${SCRIPT_DIR}/full-loop-helper-commit.sh"
 
 GIT_BIN="${AIDEVOPS_TEST_GIT_BIN:-${TEST_NATIVE_GIT}}"
 git() {
+	# These unpublished-history fixtures use origin='.' only to fetch the base.
+	# A self-remote is not their publication model; real remote coverage lives in
+	# test-full-loop-push-head.sh.
+	if [[ "${1:-}" == ls-remote && "${2:-}" == --heads ]]; then
+		return 0
+	fi
 	"$GIT_BIN" "$@"
 	return $?
 }

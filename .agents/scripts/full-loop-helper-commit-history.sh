@@ -84,6 +84,39 @@ _finalize_wip_history() {
 		return 0
 	fi
 
+	# GH#41052: a draft checkpoint is already published work. Preserve every
+	# commit, even if its subject is WIP; the PR is squashed only at merge time.
+	local branch="" classification="" remote_state=""
+	branch=$(git branch --show-current) || return 1
+	if [[ -n "$branch" ]]; then
+		classification=$(_classify_remote_branch "$branch")
+		remote_state="${classification%% *}"
+		if [[ "$remote_state" == "unknown" ]]; then
+			print_error "Cannot verify remote history before WIP finalization."
+			return 1
+		elif [[ "$remote_state" != "absent" ]]; then
+			print_info "Preserving published WIP history; no squash or reset."
+			if _is_wip_commit_message "$(git log -1 --format=%s)"; then
+				git commit --allow-empty -m "$commit_message" || return 1
+				local final_subject=""
+				final_subject=$(git log -1 --format=%s) || return 1
+				if _is_wip_commit_message "$final_subject"; then
+					print_error "Final commit hook produced another WIP subject; preserving published history and the new commit."
+					return 1
+				fi
+			fi
+			return 0
+		fi
+	fi
+
+	_squash_unpublished_wip_history "$commit_message" "$base_ref" "$base_oid" || return 1
+	return 0
+}
+
+# Only _finalize_wip_history's unpublished branch path may call this reset.
+# Args: $1=message $2=base ref $3=snapshotted base object
+_squash_unpublished_wip_history() {
+	local commit_message="$1" base_ref="$2" base_oid="$3"
 	# The exact-base ancestry proof protects the soft reset below. Non-WIP
 	# history does not need rewriting, so let the normal rebase stage integrate
 	# a concurrently advanced base instead of rejecting safe base drift here.
