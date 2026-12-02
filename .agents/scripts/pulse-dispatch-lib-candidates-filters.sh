@@ -100,35 +100,6 @@ _dispatch_skip_for_dirty_worktree_recovery() {
 }
 
 #######################################
-# Skip candidates that are benignly blocked by current assignment/block state.
-#
-# Arguments:
-#   $1 - issue number
-#   $2 - repo slug
-# Returns:
-#   0 - candidate is skippable
-#   1 - candidate should continue through skip checks
-#######################################
-_dispatch_skip_for_benign_block() {
-	local issue_number="$1"
-	local repo_slug="$2"
-
-	local benign_block_reason=""
-	if _dispatch_claim_cache_hit "$issue_number" "$repo_slug"; then
-		_DISPATCH_CANDIDATE_ELIGIBILITY="$_DISPATCH_ELIGIBILITY_INELIGIBLE"
-		_dispatch_stats_increment "dispatch_claim_cache_hit"
-		return 0
-	fi
-	if benign_block_reason=$(_dispatch_benign_blocked_candidate_reason "$issue_number" "$repo_slug"); then
-		_DISPATCH_CANDIDATE_ELIGIBILITY="$_DISPATCH_ELIGIBILITY_INELIGIBLE"
-		echo "[pulse-wrapper] Dispatch_max: skipping #${issue_number} (${repo_slug}) — skip:already_assigned blocked:${benign_block_reason} from current pulse cycle" >>"$LOGFILE"
-		_dispatch_stats_increment "dispatch_candidate_blocked_${benign_block_reason}"
-		return 0
-	fi
-	return 1
-}
-
-#######################################
 # Skip a candidate covered by an unchanged durable footprint-overlap defer.
 # State errors and wake conditions fall through to the authoritative live gate.
 # Arguments: issue number, repo slug, prefetched candidate JSON
@@ -254,89 +225,6 @@ _dispatch_skip_for_backoff() {
 			echo "[pulse-wrapper] Dispatch_max: backoff check error for #${issue_number} — proceeding (fail-open)" >>"$LOGFILE"
 		fi
 	fi
-	return 1
-}
-
-#######################################
-# Skip candidates whose issue body is empty, placeholder, or explicitly lacks
-# worker-ready implementation context.
-#
-# Arguments:
-#   $1 - issue number
-#   $2 - repo slug
-# Returns:
-#   0 - candidate is skippable
-#   1 - candidate should continue through dispatch
-#######################################
-_dispatch_skip_for_issue_body() {
-	local issue_number="$1"
-	local repo_slug="$2"
-
-	# t1899/t1937: Skip issues with placeholder/empty bodies — dispatching a
-	# worker to an undescribed issue wastes a session. Use REST here instead of
-	# `gh issue view --json body`: this pre-dedup fast-fail runs once per
-	# candidate, so a GraphQL-backed CLI read can drain the shared GraphQL budget
-	# before workers ever launch.
-	local issue_body="" body_read_rc=0
-	declare -F gh_record_call >/dev/null 2>&1 && gh_record_call rest "pulse-dispatch-lib.sh" || true
-	issue_body=$(gh api "repos/${repo_slug}/issues/${issue_number}" --jq '.body // ""' 2>/dev/null) || body_read_rc=$?
-	if [[ "$body_read_rc" -ne 0 ]]; then
-		echo "[pulse-wrapper] Dispatch_max: skipping #${issue_number} (${repo_slug}) — DISPATCH_BLOCK_REASON reason=issue_body_evidence_unavailable exit_code=${body_read_rc}" >>"$LOGFILE"
-		_dispatch_stats_increment "dispatch_candidate_blocked_issue_body_evidence_unavailable"
-		return 0
-	fi
-	pulse_dispatch_debug_log "#${issue_number}: body length=${#issue_body}"
-	if [[ -z "$issue_body" || "$issue_body" == "Task created via claim-task-id.sh" ]]; then
-		echo "[pulse-wrapper] Dispatch_max: skipping #${issue_number} (${repo_slug}) — placeholder/empty issue body, needs enrichment before dispatch" >>"$LOGFILE"
-		_dispatch_stats_increment "dispatch_candidate_skipped_empty_body"
-		return 0
-	fi
-	if [[ "$issue_body" == *"no description provided — enrich before dispatch"* ]]; then
-		echo "[pulse-wrapper] Dispatch_max: skipping #${issue_number} (${repo_slug}) — claim-task-id.sh stub body, needs enrichment before dispatch" >>"$LOGFILE"
-		_dispatch_stats_increment "dispatch_candidate_skipped_empty_body"
-		return 0
-	fi
-	if _dispatch_issue_body_missing_worker_context "$issue_body"; then
-		echo "[pulse-wrapper] Dispatch_max: skipping #${issue_number} (${repo_slug}) — missing Worker Guidance/How implementation context, needs enrichment before dispatch" >>"$LOGFILE"
-		_dispatch_stats_increment "dispatch_candidate_skipped_missing_worker_context"
-		return 0
-	fi
-	return 1
-}
-
-#######################################
-# Detect issue bodies that explicitly say implementation context is missing and
-# would therefore deterministically make /full-loop stop with BLOCKED before
-# implementation. Do not reject every body that lacks Worker Guidance here:
-# dispatch_with_dedup has a later brief-enrichment layer that can repair older
-# issue bodies when a local task brief exists.
-#
-# Arguments:
-#   $1 - issue body
-# Returns:
-#   0 - body is missing worker implementation context
-#   1 - body appears dispatchable
-#######################################
-_dispatch_issue_body_missing_worker_context() {
-	local issue_body="$1"
-
-	if [[ -z "$issue_body" ]]; then
-		return 0
-	fi
-	case "$issue_body" in
-	*"needs enrichment before dispatch"* | *"Needs enrichment before dispatch"* | \
-		*"missing Worker Guidance/How implementation context"* | \
-		*"Missing Worker Guidance/How implementation context"* | \
-		*"needs implementation context before dispatch"* | \
-		*"Needs implementation context before dispatch"* | \
-		*"no implementation details provided"* | \
-		*"No implementation details provided"* | \
-		*"no implementation details for a worker"* | \
-		*"No implementation details for a worker"* | \
-		*"no worker guidance provided"* | *"No worker guidance provided"*)
-		return 0
-		;;
-	esac
 	return 1
 }
 

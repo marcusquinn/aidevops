@@ -547,6 +547,193 @@ source "${BASH_SOURCE[0]%/*}/pulse-dispatch-lib-candidates-capability.sh"
 # shellcheck disable=SC1091  # sibling library resolved from the source file
 source "${BASH_SOURCE[0]%/*}/pulse-dispatch-lib-candidates-state.sh"
 
+# These definitions remain in the original file because existing regression
+# suites inspect their source directly, rather than sourcing the public entrypoint.
+#######################################
+# Skip candidates that are benignly blocked by current assignment/block state.
+#
+# Arguments:
+#   $1 - issue number
+#   $2 - repo slug
+# Returns:
+#   0 - candidate is skippable
+#   1 - candidate should continue through skip checks
+#######################################
+_dispatch_skip_for_benign_block() {
+	local issue_number="$1"
+	local repo_slug="$2"
+
+	local benign_block_reason=""
+	if _dispatch_claim_cache_hit "$issue_number" "$repo_slug"; then
+		_DISPATCH_CANDIDATE_ELIGIBILITY="$_DISPATCH_ELIGIBILITY_INELIGIBLE"
+		_dispatch_stats_increment "dispatch_claim_cache_hit"
+		return 0
+	fi
+	if benign_block_reason=$(_dispatch_benign_blocked_candidate_reason "$issue_number" "$repo_slug"); then
+		_DISPATCH_CANDIDATE_ELIGIBILITY="$_DISPATCH_ELIGIBILITY_INELIGIBLE"
+		echo "[pulse-wrapper] Dispatch_max: skipping #${issue_number} (${repo_slug}) — skip:already_assigned blocked:${benign_block_reason} from current pulse cycle" >>"$LOGFILE"
+		_dispatch_stats_increment "dispatch_candidate_blocked_${benign_block_reason}"
+		return 0
+	fi
+	return 1
+}
+
+#######################################
+# Skip candidates whose issue body is empty, placeholder, or explicitly lacks
+# worker-ready implementation context.
+#
+# Arguments:
+#   $1 - issue number
+#   $2 - repo slug
+# Returns:
+#   0 - candidate is skippable
+#   1 - candidate should continue through dispatch
+#######################################
+_dispatch_skip_for_issue_body() {
+	local issue_number="$1"
+	local repo_slug="$2"
+
+	# t1899/t1937: Skip issues with placeholder/empty bodies — dispatching a
+	# worker to an undescribed issue wastes a session. Use REST here instead of
+	# `gh issue view --json body`: this pre-dedup fast-fail runs once per
+	# candidate, so a GraphQL-backed CLI read can drain the shared GraphQL budget
+	# before workers ever launch.
+	local issue_body="" body_read_rc=0
+	declare -F gh_record_call >/dev/null 2>&1 && gh_record_call rest "pulse-dispatch-lib.sh" || true
+	issue_body=$(gh api "repos/${repo_slug}/issues/${issue_number}" --jq '.body // ""' 2>/dev/null) || body_read_rc=$?
+	if [[ "$body_read_rc" -ne 0 ]]; then
+		echo "[pulse-wrapper] Dispatch_max: skipping #${issue_number} (${repo_slug}) — DISPATCH_BLOCK_REASON reason=issue_body_evidence_unavailable exit_code=${body_read_rc}" >>"$LOGFILE"
+		_dispatch_stats_increment "dispatch_candidate_blocked_issue_body_evidence_unavailable"
+		return 0
+	fi
+	pulse_dispatch_debug_log "#${issue_number}: body length=${#issue_body}"
+	if [[ -z "$issue_body" || "$issue_body" == "Task created via claim-task-id.sh" ]]; then
+		echo "[pulse-wrapper] Dispatch_max: skipping #${issue_number} (${repo_slug}) — placeholder/empty issue body, needs enrichment before dispatch" >>"$LOGFILE"
+		_dispatch_stats_increment "dispatch_candidate_skipped_empty_body"
+		return 0
+	fi
+	if [[ "$issue_body" == *"no description provided — enrich before dispatch"* ]]; then
+		echo "[pulse-wrapper] Dispatch_max: skipping #${issue_number} (${repo_slug}) — claim-task-id.sh stub body, needs enrichment before dispatch" >>"$LOGFILE"
+		_dispatch_stats_increment "dispatch_candidate_skipped_empty_body"
+		return 0
+	fi
+	if _dispatch_issue_body_missing_worker_context "$issue_body"; then
+		echo "[pulse-wrapper] Dispatch_max: skipping #${issue_number} (${repo_slug}) — missing Worker Guidance/How implementation context, needs enrichment before dispatch" >>"$LOGFILE"
+		_dispatch_stats_increment "dispatch_candidate_skipped_missing_worker_context"
+		return 0
+	fi
+	return 1
+}
+
+#######################################
+# Detect issue bodies that explicitly say implementation context is missing and
+# would therefore deterministically make /full-loop stop with BLOCKED before
+# implementation. Do not reject every body that lacks Worker Guidance here:
+# dispatch_with_dedup has a later brief-enrichment layer that can repair older
+# issue bodies when a local task brief exists.
+#
+# Arguments:
+#   $1 - issue body
+# Returns:
+#   0 - body is missing worker implementation context
+#   1 - body appears dispatchable
+#######################################
+_dispatch_issue_body_missing_worker_context() {
+	local issue_body="$1"
+
+	if [[ -z "$issue_body" ]]; then
+		return 0
+	fi
+	case "$issue_body" in
+	*"needs enrichment before dispatch"* | *"Needs enrichment before dispatch"* | \
+		*"missing Worker Guidance/How implementation context"* | \
+		*"Missing Worker Guidance/How implementation context"* | \
+		*"needs implementation context before dispatch"* | \
+		*"Needs implementation context before dispatch"* | \
+		*"no implementation details provided"* | \
+		*"No implementation details provided"* | \
+		*"no implementation details for a worker"* | \
+		*"No implementation details for a worker"* | \
+		*"no worker guidance provided"* | *"No worker guidance provided"*)
+		return 0
+		;;
+	esac
+	return 1
+}
+
+#######################################
+# Record a non-zero dispatch_with_dedup outcome for one candidate.
+#
+# Arguments:
+#   $1 - issue number
+#   $2 - repo slug
+#   $3 - dispatch_with_dedup return code
+#   $4 - optional ranked candidate JSON (enables the GH#33743 cooldown record)
+# Returns: 0 always (caller handles the skip/continue decision).
+#######################################
+_dispatch_record_nonzero_dispatch_result() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local dispatch_rc="$3"
+	local candidate_json="${4:-}"
+	local recent_lines=""
+	# Attempt-local write receipt: eligibility alone does not prove persistence.
+	_DISPATCH_CHECKPOINT_COOLDOWN_RECORDED=0
+
+	recent_lines=$(_dispatch_candidate_recent_lines "$issue_number" "$repo_slug") || recent_lines=""
+	echo "[pulse-wrapper] Dispatch_max: skipping #${issue_number} (${repo_slug}) — dispatch_with_dedup returned rc=${dispatch_rc}" >>"$LOGFILE"
+	if [[ "$recent_lines" == *"worker_launch_rc_"* ]]; then
+		echo "[pulse-wrapper] Dispatch_max: #${issue_number} (${repo_slug}) launch failed before validation" >>"$LOGFILE"
+		_dispatch_stats_increment "dispatch_worker_launch_failed"
+		_dispatch_stats_increment_candidate_failed "launch_error"
+		return 0
+	fi
+	if [[ "$dispatch_rc" -eq 2 ]]; then
+		if [[ "$recent_lines" == *"blocked_by_native_lookup_unavailable"* ]]; then
+			echo "[pulse-wrapper] Dispatch_max: #${issue_number} (${repo_slug}) pre-launch failure reason=blocked_by_native_lookup_unavailable" >>"$LOGFILE"
+			_dispatch_stats_increment_candidate_failed "blocked_by_native_lookup_unavailable"
+			return 0
+		fi
+		# GH#33524: transient metadata failure; the candidate retries next cycle.
+		if [[ "$recent_lines" == *"reason=issue_metadata_unavailable signal=transient"* ]]; then
+			echo "[pulse-wrapper] Dispatch_max: #${issue_number} (${repo_slug}) pre-launch failure reason=issue_metadata_unavailable transient=true" >>"$LOGFILE"
+			_dispatch_stats_increment_candidate_failed "issue_metadata_unavailable"
+			return 0
+		fi
+		_dispatch_stats_increment "dispatch_candidate_noop"
+		return 0
+	fi
+
+	local failure_reason
+	failure_reason=$(_dispatch_candidate_failure_reason "$issue_number" "$repo_slug" "$dispatch_rc" "$recent_lines")
+	if _dispatch_candidate_benign_block_reason "$failure_reason"; then
+		_DISPATCH_CANDIDATE_ELIGIBILITY="$_DISPATCH_ELIGIBILITY_INELIGIBLE"
+		_dispatch_mark_benign_blocked_candidate "$issue_number" "$repo_slug" "$failure_reason"
+		case "$failure_reason" in
+		dedup_active_claim | dedup_active_claim_durable_launch) _dispatch_claim_cache_record "$issue_number" "$repo_slug" "$recent_lines" ;;
+		esac
+		echo "[pulse-wrapper] Dispatch_max: #${issue_number} (${repo_slug}) blocked:${failure_reason} benign dispatch block" >>"$LOGFILE"
+		_dispatch_stats_increment "dispatch_candidate_blocked_${failure_reason}"
+		if [[ "$failure_reason" == dedup_active_claim || "$failure_reason" == worker_draft_checkpoint_blocked ]] && _dispatch_checkpoint_cooldown_eligible "$recent_lines"; then
+			local checkpoint_pr="" checkpoint_pattern='WORKER_DRAFT_CHECKPOINT: draft PR #([1-9][0-9]*)'
+			if [[ "$recent_lines" =~ $checkpoint_pattern ]]; then
+				checkpoint_pr="${BASH_REMATCH[1]}"
+				_dispatch_negative_cache_record "$candidate_json" worker_draft_checkpoint_cooldown "$checkpoint_pr"
+			fi
+		fi
+		[[ "$failure_reason" != blocked_by_unresolved ]] ||
+			_dispatch_normalize_dependency_blocked_candidate "$issue_number" "$repo_slug" "$recent_lines"
+		return 0
+	fi
+
+	echo "[pulse-wrapper] Dispatch_max: #${issue_number} (${repo_slug}) pre-launch failure stage=dispatch_with_dedup rc=${dispatch_rc} reason=${failure_reason}" >>"$LOGFILE"
+	_dispatch_stats_increment_candidate_failed "$failure_reason"
+	if [[ "$failure_reason" == runner_capability_unmet ]]; then
+		_dispatch_capability_cooldown_record "$candidate_json" "$recent_lines"
+	fi
+	return 0
+}
+
 #######################################
 # Process a single dispatch candidate: extract fields, skip if ineligible,
 # dispatch via dispatch_with_dedup, verify worker launch, and track the
