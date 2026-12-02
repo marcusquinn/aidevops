@@ -593,22 +593,44 @@ EOF
 #######################################
 _rh_capability_burst() {
 	local now_epoch="$1"
+	local repo="${2:-}" issue="${3:-}"
 	if [[ ! -r "$RUNNER_HEALTH_BLOCKER_LOG" ]]; then
 		printf '0\t0\n'
 		return 0
 	fi
 	tail -n 500 "$RUNNER_HEALTH_BLOCKER_LOG" 2>/dev/null |
 		jq -nRr --argjson now "$now_epoch" \
+			--arg repo "$repo" --arg issue "$issue" \
 			--argjson window "$RUNNER_HEALTH_CAPABILITY_BURST_WINDOW_SECS" '
 			[inputs | fromjson? | select(type == "object")
-				| {event, reason, ts, repo_slug, issue_number}
+				| {event, reason, ts, repo_slug, issue_number, blocker_fingerprint}
 				| select(.event == "terminal_blocker_captured"
 					and .reason == "runner_capability_unmet"
 					and (.ts | type) == "number" and .ts <= $now and .ts > ($now - $window)
 					and (.repo_slug | type) == "string" and .repo_slug != ""
 					and (.issue_number | tostring | test("^[1-9][0-9]*$")))]
+			| if $repo != "" then
+				(map(select(.repo_slug == $repo and (.issue_number | tostring) == $issue)) | sort_by(.ts) | last | .blocker_fingerprint) as $fp
+				| map(select(($fp | type) == "string" and $fp != "" and .blocker_fingerprint == $fp))
+			  else . end
 			| [(map("\(.repo_slug)#\(.issue_number | tostring)") | unique | length), (map(.ts) | max // 0)]
 			| @tsv' 2>/dev/null || printf '0\t0\n'
+	return 0
+}
+
+# Read-only dispatch interface: retain one deployed identity source and one
+# burst query. The target must itself be in the same-fingerprint burst.
+cmd_capability_evidence() {
+	local repo="$1" issue="$2" identity="" count=0 latest=0 burst=0
+	identity=$(_rh_read_token_file "$RUNNER_HEALTH_DEPLOYED_SHA_FILE")
+	if [[ "$RUNNER_HEALTH_CAPABILITY_BURST_MAX" =~ ^[1-9][0-9]*$ &&
+		"$RUNNER_HEALTH_CAPABILITY_BURST_WINDOW_SECS" =~ ^[1-9][0-9]*$ ]]; then
+		IFS=$'\t' read -r count latest <<<"$(_rh_capability_burst "$(date +%s)" "$repo" "$issue")"
+		if [[ "$count" =~ ^[0-9]+$ ]] && ((count >= RUNNER_HEALTH_CAPABILITY_BURST_MAX)); then
+			burst=1
+		fi
+	fi
+	printf '%s\t%s\n' "${identity:-unknown}" "$burst"
 	return 0
 }
 
@@ -1287,6 +1309,7 @@ main() {
 	local cmd="${1:-help}"
 	shift || true
 	case "$cmd" in
+	capability-evidence) cmd_capability_evidence "$@" ;;
 	record-outcome) cmd_record_outcome "$@" ;;
 	is-paused) cmd_is_paused ;;
 	pause) cmd_pause "$@" ;;
