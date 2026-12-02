@@ -145,6 +145,39 @@ pulse_repo_scan_allowed() {
 	return 0
 }
 
+# GH#41106: a REST list index can lag behind newly created issues, and the
+# issues ETag validator reads the same lagging surface. Before claiming absence,
+# read the newest open issue through GraphQL (one point query) and require the
+# snapshot to contain it. Prints the number, or "" when the repo has no open
+# issues. Returns 1 when the answer is unknown.
+_pulse_dormancy_newest_open_issue() {
+	local slug="$1" owner="" name="" response="" newest=""
+	owner="${slug%%/*}"
+	name="${slug#*/}"
+	# shellcheck disable=SC2016 # GraphQL variables, not shell expansion.
+	local query='query($owner:String!,$name:String!){repository(owner:$owner,name:$name){issues(first:1,states:OPEN,orderBy:{field:CREATED_AT,direction:DESC}){nodes{number}}}}'
+	local args=(api graphql -f "query=${query}" -f "owner=${owner}" -f "name=${name}")
+	if declare -F _gh_with_timeout >/dev/null 2>&1; then
+		response=$(_gh_with_timeout read gh "${args[@]}" 2>/dev/null) || return 1
+	else
+		response=$(gh "${args[@]}" 2>/dev/null) || return 1
+	fi
+	newest=$(jq -er '.data.repository.issues.nodes | if length == 0 then "" else (.[0].number | tostring) end' \
+		<<<"$response" 2>/dev/null) || return 1
+	[[ -z "$newest" || "$newest" =~ ^[1-9][0-9]*$ ]] || return 1
+	printf '%s' "$newest"
+	return 0
+}
+
+# Return 0 only when the snapshot provably includes the newest open issue.
+_pulse_dormancy_snapshot_current() {
+	local slug="$1" issues="$2" newest=""
+	newest=$(_pulse_dormancy_newest_open_issue "$slug") || return 1
+	[[ -n "$newest" ]] || return 0
+	jq -e --argjson newest "$newest" 'any(.[]; .number == $newest)' <<<"$issues" >/dev/null 2>&1 || return 1
+	return 0
+}
+
 pulse_repo_dormancy_observe_candidates() {
 	local slug="$1" issues="$2" candidates="$3" succeeded="$4" limit="$5" complete=0
 	if [[ "$succeeded" == 1 ]] && jq -e --argjson limit "$limit" 'length < $limit' <<<"$issues" >/dev/null 2>&1; then
@@ -173,6 +206,11 @@ pulse_repo_dormancy_observe() {
 		prs=$(gh api "repos/${slug}/pulls?state=open&per_page=1" 2>/dev/null) || return 0
 	fi
 	jq -e 'type == "array" and length == 0' <<<"$prs" >/dev/null 2>&1 || return 0
+	# GH#41106: a stale or unverifiable snapshot cannot prove absence.
+	if ! _pulse_dormancy_snapshot_current "$slug" "$issues"; then
+		_pulse_dormancy_record "$slug" entry_unverified
+		return 0
+	fi
 	prefix=$(_pulse_dormancy_prefix "$slug") || return 0
 	tmp=$(mktemp "${prefix}.state.XXXXXX") || return 0
 	if jq -n --argjson entered "$(date +%s)" --arg wake "${PULSE_DORMANCY_WAKE:-}" \
