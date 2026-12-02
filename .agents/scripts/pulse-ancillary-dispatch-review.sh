@@ -597,6 +597,10 @@ import sys
 lines = [line for line in sys.stdin.read().splitlines() if line]
 item_kind = sys.argv[1]
 
+# Notes cell: no raw pipes (even inside code spans); escaped pipes (\|) are allowed.
+# Alternatives are non-overlapping (backslash is only consumed with a following pipe or alone), so matching stays linear.
+NOTE = r"(?:\\\||[^|\n\\]|\\(?!\|))+"
+
 def exact(value):
     return lambda line: line == value
 
@@ -609,20 +613,20 @@ issue = [
     exact("### Issue Validation"),
     exact("| Check | Status | Notes |"),
     exact("|-------|--------|-------|"),
-    pattern(r"\| Reproducible \| (Yes|No|Unclear) \| [^|\n]+ \|"),
-    pattern(r"\| Not duplicate \| (Yes|No) \| [^|\n]+ \|"),
-    pattern(r"\| Actual bug \| (Yes|No) \| [^|\n]+ \|"),
-    pattern(r"\| In scope \| (Yes|No) \| [^|\n]+ \|"),
+    pattern(r"\| Reproducible \| (Yes|No|Unclear) \| " + NOTE + r" \|"),
+    pattern(r"\| Not duplicate \| (Yes|No) \| " + NOTE + r" \|"),
+    pattern(r"\| Actual bug \| (Yes|No) \| " + NOTE + r" \|"),
+    pattern(r"\| In scope \| (Yes|No) \| " + NOTE + r" \|"),
     pattern(r"\*\*Root Cause:\*\* .+"),
 ]
 solution = [
     exact("### Solution Evaluation (PR only — omit section for issues)"),
     exact("| Criterion | Assessment | Notes |"),
     exact("|-----------|------------|-------|"),
-    pattern(r"\| Simplicity \| (Good|Needs Work) \| [^|\n]+ \|"),
-    pattern(r"\| Correctness \| (Good|Needs Work) \| [^|\n]+ \|"),
-    pattern(r"\| Completeness \| (Good|Needs Work) \| [^|\n]+ \|"),
-    pattern(r"\| Security \| (Good|Concern) \| [^|\n]+ \|"),
+    pattern(r"\| Simplicity \| (Good|Needs Work) \| " + NOTE + r" \|"),
+    pattern(r"\| Correctness \| (Good|Needs Work) \| " + NOTE + r" \|"),
+    pattern(r"\| Completeness \| (Good|Needs Work) \| " + NOTE + r" \|"),
+    pattern(r"\| Security \| (Good|Concern) \| " + NOTE + r" \|"),
 ]
 scope = [
     exact("### Scope & Recommendation"),
