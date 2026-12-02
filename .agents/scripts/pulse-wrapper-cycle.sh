@@ -989,8 +989,11 @@ _pulse_run_supervisor_lane() {
 	if declare -F _pulse_set_graphql_budget_priority >/dev/null 2>&1; then
 		_pulse_set_graphql_budget_priority || true
 	fi
+	# GH#41100: quiet exports the budget gates only. The ~30s background advisory
+	# refresh belongs to the main cycle; a short transient lane unit would stop
+	# its cgroup mid-run and leak the report snapshot.
 	if declare -F _pulse_set_rest_core_budget_priority >/dev/null 2>&1; then
-		_pulse_set_rest_core_budget_priority || true
+		_pulse_set_rest_core_budget_priority quiet || true
 	fi
 	supervisor_age=$(_pulse_supervisor_last_attempt_age) || supervisor_age="n/a"
 	echo "[pulse-wrapper] Supervisor lane: mode=${mode} source=${wake_source} pid=$$ evaluating (GH#40536, last_attempt_age_s=${supervisor_age})" >>"$LOGFILE"

@@ -1240,7 +1240,7 @@ gh_aggregate_calls() {
 _GH_TEMP_SWEEP_REMOVED=0
 gh_sweep_orphan_temps() {
 	local force="${1:-}"
-	local temp_dir="" stamp="" now="" last="" uid="" files="" dirs=""
+	local temp_dir="" stamp="" now="" last="" uid="" files="" dirs="" usage_dirs=""
 	local min_age="${AIDEVOPS_GH_TEMP_SWEEP_MIN_AGE_MINUTES:-1440}"
 	local interval="${AIDEVOPS_GH_TEMP_SWEEP_INTERVAL_SECONDS:-3600}"
 	_GH_TEMP_SWEEP_REMOVED=0
@@ -1270,7 +1270,35 @@ gh_sweep_orphan_temps() {
 	dirs="${dirs//[[:space:]]/}"
 	[[ "$files" =~ ^[0-9]+$ ]] || files=0
 	[[ "$dirs" =~ ^[0-9]+$ ]] || dirs=0
-	_GH_TEMP_SWEEP_REMOVED=$((files + dirs))
+	usage_dirs=$(_gh_sweep_auth_usage_dirs "$uid") || usage_dirs=0
+	[[ "$usage_dirs" =~ ^[0-9]+$ ]] || usage_dirs=0
+	_GH_TEMP_SWEEP_REMOVED=$((files + dirs + usage_dirs))
+	return 0
+}
+
+# GH#41100: an advise run killed before Python could clean up (releases before
+# this fix) leaves its TemporaryDirectory holding a full gh-api-calls.log
+# snapshot, which on tmpfs /tmp pins RAM until reboot. The report subprocess
+# times out at 120s, so a directory untouched for the age floor has no live
+# owner. Exact Python mkdtemp names, this user only, never symlinks.
+_gh_sweep_auth_usage_dirs() {
+	local uid="$1"
+	local usage_age="${AIDEVOPS_GH_AUTH_USAGE_SWEEP_MIN_AGE_MINUTES:-60}"
+	local root="" seen="|" removed="" count=0
+	[[ "$uid" =~ ^[0-9]+$ ]] || return 1
+	[[ "$usage_age" =~ ^[1-9][0-9]*$ ]] || usage_age=60
+	for root in "${TMPDIR:-/tmp}" /tmp; do
+		root="${root%/}"
+		[[ -n "$root" && -d "$root" && ! -L "$root" ]] || continue
+		[[ "$seen" != *"|${root}|"* ]] || continue
+		seen="${seen}${root}|"
+		removed=$({ find "$root" -mindepth 1 -maxdepth 1 -name 'pulse-auth-usage-????????' \
+			-type d -uid "$uid" -mmin "+${usage_age}" -print -exec rm -rf -- {} + 2>/dev/null || true; } | wc -l)
+		removed="${removed//[[:space:]]/}"
+		[[ "$removed" =~ ^[0-9]+$ ]] || removed=0
+		count=$((count + removed))
+	done
+	printf '%s\n' "$count"
 	return 0
 }
 
