@@ -104,6 +104,10 @@ git() {
 	fetch | rebase | push | commit)
 		return 0
 		;;
+	ls-remote)
+		# This fixture models unpublished work; never query the caller's remote.
+		return 0
+		;;
 	rev-parse)
 		if [[ "$*" == "--show-toplevel" ]]; then
 			printf '%s\n' "$TEST_ROOT"
