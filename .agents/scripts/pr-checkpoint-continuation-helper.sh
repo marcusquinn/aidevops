@@ -125,6 +125,10 @@ _PCC_JQ_RELEASE_DEFS='
 	def is_release: startswith("CLAIM_RELEASED ");
 	def release_reason: ([body_lines | select(is_release)] | first // "") | field("reason");
 	def blocked_release: release_reason == "blocked";
+	# GH#41043: the structured release classification, never free-form action
+	# text, identifies transient contention. Other terminal reasons fail closed.
+	def contention_release: blocked_release and any(body_lines;
+		startswith("Terminal blocker: reason=resource_contended "));
 	def episode_start($c; $rid):
 		[$c[] | select(.id < $rid and any(body_lines; startswith("DISPATCH_CLAIM "))) | .id] | max // -1;
 	def episode_attempt($c; $rid; $runner):
@@ -1134,7 +1138,7 @@ _pcc_blocked_release_evidence() {
 		# GH#35920: no `as` binding after `and`; jq 1.8 would bind the whole
 		# conjunction (a boolean) to the variable instead of the release line.
 		def blocked_by_runner:
-			unedited and login == $runner and
+			unedited and login == $runner and (contention_release | not) and
 			([body_lines | select(is_release)] | first // ""
 				| field("reason") == "blocked" and field("runner") == $runner);
 		def episode_attempt($c; $rid):
@@ -1540,7 +1544,7 @@ _PCC_JQ_LAUNCH_DEFS='
 # shellcheck disable=SC2016 # jq program text, not shell expansion.
 _PCC_JQ_STALL_DEFS='
 	def capability_release: blocked_release and any(body_lines; startswith($capability));
-	def stall_release: (release_reason | (length > 0 and test($pattern))) or capability_release;
+	def stall_release: (release_reason | (length > 0 and test($pattern))) or capability_release or contention_release;
 	# GH#38358: a release inside a transparent never-launched episode is
 	# counted once, by $failed_launches, not again as a stall.
 	def counted_stall($c): stall_release and (unlaunched_episode($c) | not);
@@ -2230,6 +2234,16 @@ _pcc_dispatch_stalled() {
 		fi
 		_pcc_stalled_rearm_or_block "$repo" "$issue" "$pr" "$head" "$release_id" "$stalls" "$pr_releases" \
 			"${attention_epoch:-0}" "$release_epoch" "$comments" "$head_date" "$login" "$progress" "$nonprogress" || return 0
+	fi
+	# GH#41043: do not hammer a live shared lock immediately after release.
+	# Even the first contention continuation waits the configured re-arm window;
+	# subsequent stalls still pass through the per-head and per-PR fuses above.
+	if jq -e --argjson id "$release_id" --argjson trusted_logins "$trusted_logins" "${_PCC_JQ_RELEASE_DEFS}"'
+		any(flatten[]; .id == $id and contention_release)
+	' <<<"$comments" >/dev/null && ! _pcc_attention_rearm_allowed "$release_epoch"; then
+		printf 'STALLED_CHECKPOINT_CONTINUATION_SKIPPED: PR #%s in %s release=%s reason=resource_contended rearm_window_pending\n' \
+			"$pr" "$repo" "$release_id"
+		return 0
 	fi
 	_pcc_runner_fenced "$repo" "$issue" "$pr" "$head" "$comments" "$head_date" "$release_id" "$login" "$trusted_logins" && return 1
 	printf 'STALE_PR_CONTINUATION: issue #%s in %s — PR #%s preserved for exact-head continuation assignee=%s release=%s reason=%s\n' \

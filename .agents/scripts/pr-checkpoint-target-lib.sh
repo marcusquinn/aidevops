@@ -497,8 +497,8 @@ _pr_checkpoint_issue_metadata_is_eligible() {
 	[[ "$linked_issue" =~ ^[1-9][0-9]*$ ]] || return 1
 	# A blocked release requires the revised envelope regardless of provenance.
 	# It must not fall back to legacy eligibility by dropping origin:interactive.
-	# GH#34758: the runner-local capability class is the one exception: it needs
-	# a capable runner rather than a brief change. GH#35883: that also holds
+	# GH#34758/GH#41043: runner-local capability and transient shared contention
+	# need a capable runner or bounded retry rather than a brief change. That holds
 	# after the released-issue continuation claims the issue. The successor's
 	# worker fence runs with the issue assigned to it while the capability
 	# release is still the newest coordination event, so an exception limited to
@@ -511,7 +511,7 @@ _pr_checkpoint_issue_metadata_is_eligible() {
 		pctl_approval_owns_scheduling($ttl) or
 		(pctl_newest_coordination_body |
 			test("(^|\\n)CLAIM_RELEASED reason=blocked ") and
-			(test("(^|\\n)Terminal blocker: reason=runner_capability_unmet ") | not))
+			(test("(^|\\n)Terminal blocker: reason=(runner_capability_unmet|resource_contended) ") | not))
 	' <<<"$comments_json" >/dev/null 2>&1; then
 		return 1
 	fi
