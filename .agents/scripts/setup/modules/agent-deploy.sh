@@ -1285,7 +1285,7 @@ _carry_forward_private_agent_links() {
 		*) continue ;;
 		esac
 		[[ -e "$link" ]] || continue
-		ln -s "$resolved" "$dest" || true
+		ln -s "$resolved" "$dest" || return 1
 	done
 	return 0
 }
@@ -1311,7 +1311,7 @@ deploy_aidevops_agents() {
 	else
 		_runtime_bundle_stage "$repo_dir" "$source_dir" "$target_dir" "$plugins_file" || return $?
 	fi
-	_carry_forward_private_agent_links "$target_dir" "$_AIDEVOPS_STAGED_BUNDLE_DIR/agents"
+	_carry_forward_private_agent_links "$target_dir" "$_AIDEVOPS_STAGED_BUNDLE_DIR/agents" || return 1
 	_runtime_bundle_activate "$target_dir" "$_AIDEVOPS_STAGED_BUNDLE_DIR" || return $?
 	_verify_agents_deploy_or_restore "$source_dir" "$target_dir" || return 1
 	pin_aidevops_active_runtime_bundle_root || {
