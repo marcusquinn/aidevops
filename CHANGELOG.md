@@ -10,6 +10,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.320] - 2026-12-02
+
+### Changed
+
+- Maintenance: sync GitHub issue refs to TODO.md (#41027)
+- Maintenance: promote OpenCode v2 pin to 2.4.3 after passing canary (GH#41022) (#41024)
+- Maintenance: mark t19469 complete (pr:#41011 completed:2026-12-02) (#41015)
+
+### Fixed
+
+- torn shared ps-table rows can no longer make cleanup SIGTERM every macOS app (#41030)
+
 ## [3.39.319] - 2026-12-02
 
 ### Added
