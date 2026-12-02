@@ -607,19 +607,18 @@ _hoisted_discard() {
 _hoisted_reconcile() {
 	local wt_path="$1"
 	local timeout_s="${WORKTREE_NODE_MODULES_RESTORE_HOISTED_TIMEOUT_S:-180}"
-	local timeout_cmd=""
+	local repo_root="$2"
+	local validator="${BASH_SOURCE[0]%/*}/worktree-dependency-provision.py"
 	[[ "$timeout_s" =~ ^[0-9]+$ ]] || timeout_s=180
-	command -v pnpm >/dev/null 2>&1 || return 1
-	if command -v timeout >/dev/null 2>&1; then
-		timeout_cmd="timeout"
-	elif command -v gtimeout >/dev/null 2>&1; then
-		timeout_cmd="gtimeout"
-	fi
-	if [[ -n "$timeout_cmd" ]]; then
-		(cd "$wt_path" && "$timeout_cmd" "$timeout_s" pnpm install --frozen-lockfile --prefer-offline --ignore-scripts >/dev/null 2>&1) || return 1
-	else
-		(cd "$wt_path" && pnpm install --frozen-lockfile --prefer-offline --ignore-scripts >/dev/null 2>&1) || return 1
-	fi
+	# The validator bounds pnpm portably (macOS has no timeout(1) by default).
+	python3 "$validator" "$repo_root" "$wt_path" . --hoisted-reconcile "$timeout_s" >/dev/null 2>&1 || return 1
+	return 0
+}
+
+# GH#41072: list node_modules directories already present in the worktree.
+_hoisted_modules_snapshot() {
+	local wt_path="$1"
+	find "$wt_path" -maxdepth 4 -name node_modules -type d -prune 2>/dev/null | sort
 	return 0
 }
 
@@ -632,10 +631,10 @@ _restore_worktree_hoisted_workspace() {
 	local repo_root="$2"
 	local owner_contract="${3:-}"
 	local validator="${BASH_SOURCE[0]%/*}/worktree-dependency-provision.py"
-	local started=$SECONDS out="" line="" reason="" clone="" relative="" owner_fields=""
+	local started=$SECONDS out="" line="" reason="" clone="" relative="" owner_fields="" owner_changed="owner-contract-changed"
 	local -a published=() clones=() relatives=()
 	if ! owner_fields=$(_hoisted_owner_prove "$wt_path" "$owner_contract"); then
-		reason="owner-contract-changed"
+		reason="$owner_changed"
 		printf 'dependency-provision-rejected reason=%s\n' "$reason" >&2
 		_restore_worktree_node_modules_record "$wt_path" rejected "$reason"
 		printf 'Dependency workspace restore package=. outcome=rejected elapsed_seconds=%s\n' "$((SECONDS - started))"
@@ -658,9 +657,10 @@ _restore_worktree_hoisted_workspace() {
 		printf 'Dependency workspace restore package=. outcome=rejected elapsed_seconds=%s\n' "$((SECONDS - started))"
 		return 0
 	fi
-	local i=0
+	local i=0 before_modules="" dir=""
+	before_modules=$(_hoisted_modules_snapshot "$wt_path")
 	if [[ "$(_hoisted_owner_prove "$wt_path" "$owner_contract" 2>/dev/null)" != "$owner_fields" ]]; then
-		reason="owner-contract-changed"
+		reason="$owner_changed"
 	else
 		for ((i = 0; i < ${#clones[@]}; i++)); do
 			clone="${clones[$i]}"
@@ -673,11 +673,18 @@ _restore_worktree_hoisted_workspace() {
 			fi
 		done
 	fi
-	if [[ -z "$reason" ]] && ! _hoisted_reconcile "$wt_path"; then
+	if [[ -z "$reason" ]] && ! _hoisted_reconcile "$wt_path" "$repo_root"; then
 		reason="hoisted-reconcile-failed"
+	fi
+	if [[ -z "$reason" && "$(_hoisted_owner_prove "$wt_path" "$owner_contract" 2>/dev/null)" != "$owner_fields" ]]; then
+		reason="$owner_changed"
 	fi
 	if [[ -n "$reason" ]]; then
 		printf 'dependency-provision-rejected reason=%s\n' "$reason" >&2
+		# A failed install may have created partial trees that were never published.
+		while IFS= read -r dir; do
+			[[ -n "$dir" ]] && ! grep -Fxq -- "$dir" <<<"$before_modules" && published+=("$dir")
+		done < <(_hoisted_modules_snapshot "$wt_path")
 		_hoisted_discard "$wt_path" ${published[@]+"${published[@]}"}
 		_restore_worktree_node_modules_record "$wt_path" rejected "$reason"
 		printf 'Dependency workspace restore package=. outcome=rejected elapsed_seconds=%s\n' "$((SECONDS - started))"

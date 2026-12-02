@@ -386,8 +386,18 @@ fi
         pnpm.chmod(0o755)
         return bin_dir
 
-    @unittest.skipUnless(sys.platform == "darwin", "APFS clonefile(2) requires macOS")
+    def require_clonefile(self):
+        """Skip when the fixture filesystem cannot directory-clone (non-macOS or non-APFS TMPDIR)."""
+        import _worktree_dependency_hoisted_clone as hoisted_clone
+        probe = self.root / "clone-probe"
+        probe.mkdir()
+        try:
+            hoisted_clone.clone_directory(probe, self.root / "clone-probe-copy")
+        except provision.Rejected:
+            self.skipTest("directory clonefile(2) unsupported on this platform or filesystem")
+
     def test_hoisted_workspace_is_provisioned_by_directory_clone(self):
+        self.require_clonefile()
         bin_dir = self.make_hoisted()
         self.pnpm_bin = str(bin_dir)
         self.run_restore(interactive=True)
@@ -400,8 +410,8 @@ fi
         (self.wt / "node_modules/example/index.js").write_text("changed")
         self.assertEqual((self.modules / "example/index.js").read_text(), "export const fixture = 1;\n")
 
-    @unittest.skipUnless(sys.platform == "darwin", "APFS clonefile(2) requires macOS")
     def test_hoisted_reconcile_failure_removes_clone(self):
+        self.require_clonefile()
         bin_dir = self.make_hoisted(pnpm_exit=1)
         self.pnpm_bin = str(bin_dir)
         self.run_restore(interactive=True)
@@ -412,8 +422,8 @@ fi
         self.assertFalse((self.wt / "packages/one/node_modules").exists())
         self.assertTrue((self.modules / "example/index.js").exists())
 
-    @unittest.skipUnless(sys.platform == "darwin", "APFS clonefile(2) requires macOS")
     def test_hoisted_lock_mismatch_leaves_nothing_behind(self):
+        self.require_clonefile()
         bin_dir = self.make_hoisted()
         (self.wt / "pnpm-lock.yaml").write_text("different")
         self.pnpm_bin = str(bin_dir)

@@ -3,7 +3,8 @@
 # SPDX-FileCopyrightText: 2026 Marcus Quinn
 """Validate and copy bounded dependency snapshots for the controller restore path.
 
-No installs, permission changes, ownership transfers or worker resumes occur here.
+No permission changes, ownership transfers or worker resumes occur here. The only
+install is the bounded frozen pnpm reconciliation of a cloned hoisted tree (GH#41072).
 Callers must hold their existing restore lock and own the destination.
 """
 
@@ -13,7 +14,10 @@ import errno
 import os
 from pathlib import Path
 import re
-from subprocess import SubprocessError  # nosec B404 -- exception type only, no process execution.
+import shutil
+import signal
+import subprocess  # nosec B404 -- bounded fixed pnpm reconciliation only, never a shell.
+from subprocess import SubprocessError
 import sys
 
 from _worktree_dependency_identity import (Rejected, contained_path, identity, open_directory,
@@ -62,7 +66,28 @@ def parse_args():
     parser.add_argument("--hoisted-check", action="store_true", help="Print hoisted or isolated for a pnpm workspace (GH#41072)")
     parser.add_argument("--hoisted-stage", action="store_true", help="APFS-clone hoisted node_modules into private staging")
     parser.add_argument("--hoisted-publish", help="Atomically promote one staged hoisted clone without replacement")
+    parser.add_argument("--hoisted-reconcile", type=int, metavar="SECONDS",
+                        help="Run bounded pnpm install --frozen-lockfile in the worktree")
     return parser.parse_args()
+
+
+def reconcile_hoisted(worktree, timeout):
+    """Bounded frozen pnpm reconciliation; kills the whole process group on timeout."""
+    pnpm = shutil.which("pnpm")
+    if pnpm is None or not 0 < timeout <= 3600:
+        raise Rejected("hoisted-reconcile-failed")
+    command = [pnpm, "install", "--frozen-lockfile", "--prefer-offline", "--ignore-scripts"]
+    proc = subprocess.Popen(  # nosec B603 -- resolved pnpm, fixed arguments, no shell.
+        command, cwd=worktree, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        code = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        raise Rejected("hoisted-reconcile-failed") from None
+    if code != 0:
+        raise Rejected("hoisted-reconcile-failed")
 
 
 def run_hoisted(args):
@@ -70,8 +95,11 @@ def run_hoisted(args):
     from _worktree_dependency_hoisted_clone import stage_clones, workspace_is_hoisted
     if args.hoisted_check:
         return "hoisted" if workspace_is_hoisted(args.repo, args.worktree) else "isolated"
+    if args.hoisted_reconcile:
+        reconcile_hoisted(contained_path(args.worktree), args.hoisted_reconcile)
+        return "reconciled"
     if args.hoisted_publish:
-        repo, worktree = repository_identity(args.repo, args.worktree)
+        _, worktree = repository_identity(args.repo, args.worktree)
         publish(contained_path(args.hoisted_publish), worktree, Path(args.relative))
         return "published"
     worktree = contained_path(args.worktree)
@@ -100,7 +128,7 @@ def copy_destination(args):
 def run(args):
     if not 0 < args.max_bytes <= 64 * 1024 * 1024 or not 0 < args.max_entries <= 20000:
         raise Rejected("invalid-budget")
-    if args.hoisted_check or args.hoisted_stage or args.hoisted_publish:
+    if args.hoisted_check or args.hoisted_stage or args.hoisted_publish or args.hoisted_reconcile:
         return run_hoisted(args)
     if args.workspace_list:
         repo, worktree = repository_identity(args.repo, args.worktree)
