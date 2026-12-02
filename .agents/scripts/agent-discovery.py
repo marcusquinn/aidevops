@@ -13,8 +13,9 @@ from discovery_utils import atomic_json_write
 from agent_config import (
     discover_primary_agents, validate_subagent_refs,
     apply_disabled_agents, sort_key, display_to_filename,
-    managed_external_directories, prune_missing_prompt_agents,
+    managed_external_directories,
 )
+from agent_prompt_refs import prune_missing_prompt_agents
 from opencode_operator_agents import extend_opencode_operator_subagents
 from subagent_validation import PLUGIN_ACTIVATION_SUBAGENTS
 from mcp_config import (

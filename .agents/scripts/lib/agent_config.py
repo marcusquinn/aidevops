@@ -313,38 +313,6 @@ def discover_primary_agents(agents_dir):
     return primary_agents, sorted_agents, subagent_filtered_count
 
 
-MANAGED_PROMPT_PREFIX = "{file:~/.aidevops/agents/"
-
-
-def prune_missing_prompt_agents(agents, agents_dir):
-    """Drop agent entries whose managed prompt file does not resolve (GH#41001).
-
-    Generators merge the previous ``agent`` map, so an entry for a private
-    primary agent survives after its symlink leaves the runtime bundle. OpenCode
-    rejects the whole config on one bad ``{file:...}`` reference and then fails
-    to start in every repository; dropping the entry keeps startup working
-    until the next agent-source sync restores it. Returns the removed names.
-    """
-    removed = []
-    if not isinstance(agents, dict):
-        return removed
-    for name, agent in list(agents.items()):
-        if not isinstance(agent, dict):
-            continue
-        for key in ("prompt", "system"):
-            ref = agent.get(key)
-            if not (isinstance(ref, str) and ref.startswith(MANAGED_PROMPT_PREFIX) and ref.endswith("}")):
-                continue
-            if not os.path.exists(os.path.join(agents_dir, ref[len(MANAGED_PROMPT_PREFIX):-1])):
-                del agents[name]
-                removed.append(name)
-                break
-    for name in removed:
-        print(f"  Warning: dropped agent '{name}': its prompt file is missing from {agents_dir} "
-              "(run: agent-sources-helper.sh sync)", file=sys.stderr)
-    return removed
-
-
 # Re-export subagent validation for backward compatibility
 from subagent_validation import validate_subagent_refs  # noqa: F401
 
