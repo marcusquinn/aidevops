@@ -150,6 +150,7 @@ test("GH#41146: user MCP activation agents never adopt non-subagent profiles", (
       "slack-mcp": structuredClone(primary),
       "jira-mcp": { prompt: "no mode means all" },
       "notion-mcp": { mode: "subagent", model: "custom/model" },
+      "Build+": { mode: "primary", permission: { task: { "*": "deny", general: "allow" } } },
     },
   };
   registerMcpServers(config);
@@ -159,6 +160,10 @@ test("GH#41146: user MCP activation agents never adopt non-subagent profiles", (
     ["slack", "slack-mcp-user"], ["jira", "jira-mcp-user"], ["notion", "notion-mcp"],
   ]);
   assert.deepEqual(config.agent["slack-mcp"], primary, "an existing primary stays unchanged");
+  const task = config.agent["Build+"].permission.task;
+  assert.equal(task["slack-mcp"], undefined, "Task delegation never targets the unrelated primary");
+  assert.equal(task["slack-mcp-user"], "allow");
+  assert.equal(task["notion-mcp"], "allow");
   assert.deepEqual(config.agent["jira-mcp"], { prompt: "no mode means all" });
   assert.equal(config.agent["slack-mcp-user"].tools["slack_*"], true);
   assert.equal(config.agent["notion-mcp"].model, "custom/model", "subagent customizations are still adopted");
