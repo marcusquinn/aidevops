@@ -17,6 +17,12 @@ export const OUTPUT_LIMIT_NOTE =
   "Your previous response hit the configured output-token limit and its tool call was discarded; " +
   "nothing was written. Write large files in sections of under ~120 lines (Write, then Edit appends).";
 
+// GH#41002: a "length" finish with no text and no tool call means the whole
+// output budget went on reasoning (adaptive thinking at high effort).
+export const REASONING_LIMIT_NOTE =
+  "Your previous step spent its whole output budget on reasoning and produced no text or tool call, so nothing happened. " +
+  "Keep reasoning brief: decide the next concrete step and make the tool call; split large problems into smaller steps.";
+
 export const EMPTY_TURN_NOTE =
   "Your previous response ended with no visible text and no completed tool call (the output budget may have gone on reasoning). " +
   "Plan in smaller steps, state what you will do, then act; write files in sections of under ~120 lines.";
@@ -48,9 +54,11 @@ function emptyToolNote(state) {
   return isAbortedTool(state) ? EMPTY_TOOL_NOTE : EMPTY_TOOL_ERROR_NOTE;
 }
 
-function finishNote(info, hasContent) {
+const LIMIT_NOTES = new Set([OUTPUT_LIMIT_NOTE, REASONING_LIMIT_NOTE]);
+
+function finishNote(info, hasContent, hasTool) {
   if (info.role !== "assistant" || !info.finish) return "";
-  if (info.finish === "length") return OUTPUT_LIMIT_NOTE;
+  if (info.finish === "length") return hasContent || hasTool ? OUTPUT_LIMIT_NOTE : REASONING_LIMIT_NOTE;
   return info.finish === "tool-calls" || hasContent ? "" : EMPTY_TURN_NOTE;
 }
 
@@ -58,13 +66,14 @@ function createTracker() {
   const pending = new Map();
   const seen = new Set();
   const content = new Set();
+  const tools = new Set();
   const textParts = new Map();
   const flag = (sessionID, key, note) => {
     if (!sessionID || seen.has(key)) return;
     seen.add(key);
     capSet(seen, TRACK_LIMIT);
     // An explicit output-limit finish outranks a pending fallback notice.
-    if (!pending.has(sessionID) || note === OUTPUT_LIMIT_NOTE) pending.set(sessionID, note);
+    if (!pending.has(sessionID) || LIMIT_NOTES.has(note)) pending.set(sessionID, note);
   };
   const rememberTextPart = (part, messageID) => {
     if (part.type !== "text" || !part.id) return;
@@ -83,14 +92,17 @@ function createTracker() {
       const messageID = String(part.messageID || "");
       rememberTextPart(part, messageID);
       if (isUsefulPart(part)) content.add(messageID);
+      if (part.type === "tool") tools.add(messageID);
       const note = part.type === "tool" ? emptyToolNote(part.state) : "";
       const sessionID = String(part.sessionID || "");
       if (note) flag(sessionID, `${sessionID}:tool:${part.id || messageID}`, note);
       capSet(content, TRACK_LIMIT);
+      capSet(tools, TRACK_LIMIT);
     },
     message(info) {
       const sessionID = String(info.sessionID || "");
-      const note = finishNote(info, content.has(String(info.id || "")));
+      const id = String(info.id || "");
+      const note = finishNote(info, content.has(id), tools.has(id));
       if (note) flag(sessionID, `${sessionID}:${info.id || ""}`, note);
     },
   };

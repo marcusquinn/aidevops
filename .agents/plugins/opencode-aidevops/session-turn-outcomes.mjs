@@ -6,6 +6,7 @@
 
 import { normalizeProviderError } from "./provider-error-diagnostics.mjs";
 import { isProviderOverloadError, overloadRetryEnabled } from "./provider-overload-policy.mjs";
+import { lengthContinueEnabled } from "./reasoning-length-continue.mjs";
 
 const KNOWN_ERROR_NAMES = new Set([
   "APIError",
@@ -45,6 +46,8 @@ export function classifyError(error) {
 }
 
 function endedOutcome(state) {
+  // GH#41002: finish "length" ends the turn even after earlier visible text.
+  if (state.lengthFinish) return "output_limit";
   if (state.textSeen) return "answered";
   // A user shell command (`!cmd`) runs a tool without a model step; its
   // output is the visible reply.
@@ -81,7 +84,9 @@ const NOT_RETRIED = "Nothing was retried automatically.";
 const MESSAGES = {
   no_response: () => `The assistant turn ended without a visible reply. Metadata shows no provider error, cancellation, or pending permission, so the cause is unknown. ${NOT_RETRIED} Ask for status or resend.`,
   provider_error: (state) => `The provider request failed (${providerDetail(state.error)}), so the reply is missing or incomplete. ${NOT_RETRIED} Resend or switch model when ready.`,
-  output_limit: () => "The reply stopped at the model output limit. Ask the assistant to continue from where it stopped.",
+  output_limit: (state) => state.lengthEmpty
+    ? `The model spent its whole output budget on reasoning and stopped without a reply or tool call. ${NOT_RETRIED} Send "continue", or lower the reasoning effort.`
+    : "The reply stopped at the model output limit. Ask the assistant to continue from where it stopped.",
   runtime_error: (state) => `The turn ended with a runtime error (${state.error?.name || "unknown"}), so the reply is missing or incomplete. ${NOT_RETRIED}`,
   permission_wait: (_state, idleMs) => `Waiting ${minutes(idleMs)}m for a permission reply. The session is paused, not stuck; answer the permission prompt to continue.`,
   tool_wait: (state, idleMs) => `A ${[...state.activeTools.values()].at(-1)} tool call has run for ${minutes(idleMs)}m with no other activity. The session is waiting on the tool, not the model.`,
@@ -114,5 +119,7 @@ export function shouldNotify(outcome, state, env = process.env) {
   if (outcome === "provider_error" && EXPLAINED_ELSEWHERE.has(state.error?.classification)) return false;
   // An overload that is retried automatically must not claim "Nothing was retried".
   if (state.error?.overloaded && overloadRetryEnabled(env)) return false;
+  // GH#41002: reasoning-length-continue.mjs resumes these and owns the toast.
+  if (outcome === "output_limit" && state.lengthEmpty && lengthContinueEnabled(env)) return false;
   return !state.notified.has(outcome);
 }
