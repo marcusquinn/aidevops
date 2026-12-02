@@ -765,6 +765,15 @@ main() {
 	HOME="$TEST_ROOT/home"
 	export HOME
 	mkdir -p "$HOME/.aidevops/logs" "$TEST_ROOT/runtime-bundles"
+	# HOME does not isolate a live systemd user bus. These fixtures own their
+	# processes and must never discover or start the host's Pulse service.
+	mkdir -p "$TEST_ROOT/fake-bin"
+	cat >"$TEST_ROOT/fake-bin/systemctl" <<'SH'
+#!/usr/bin/env bash
+exit 1
+SH
+	chmod +x "$TEST_ROOT/fake-bin/systemctl"
+	export PATH="$TEST_ROOT/fake-bin:$PATH"
 	stale_root="$TEST_ROOT/runtime-bundles/bundle-a"
 	active_root="$TEST_ROOT/runtime-bundles/bundle-b"
 	write_runtime_bundle "$stale_root" "bundle-a"

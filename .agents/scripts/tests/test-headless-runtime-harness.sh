@@ -71,6 +71,12 @@ setup_test_env() {
 	unset AIDEVOPS_WORKSPACE_DIR AIDEVOPS_TEMP_DIR AIDEVOPS_WORKER_PREWARM_DIR \
 		AIDEVOPS_LIFECYCLE_RUNTIME_PID AIDEVOPS_LIFECYCLE_SESSION_ID \
 		AIDEVOPS_LIFECYCLE_WORKTREE AIDEVOPS_MANAGED_WORKTREE
+	# Recovery validates the authoritative issue against the branch name. A real
+	# dispatch identity must not override fixture issue numbers or emit terminal
+	# lease events for the worker that is running this suite (GH#41048).
+	unset WORKER_ISSUE_NUMBER WORKER_REPO_SLUG WORKER_TARGET_BRANCH \
+		AIDEVOPS_DISPATCH_LEASE_TOKEN AIDEVOPS_DISPATCH_LEASE_DEVICE \
+		AIDEVOPS_DISPATCH_LEASE_SESSION
 	mkdir -p "${HOME}/.aidevops/logs"
 	set +e
 	# shellcheck source=/dev/null
