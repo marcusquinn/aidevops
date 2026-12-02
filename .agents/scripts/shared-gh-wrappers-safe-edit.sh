@@ -729,6 +729,47 @@ _gh_edit_args_have_body() {
 }
 
 #######################################
+# GH#41040: load the live body of the public issue/PR being edited, so the
+# guard scans only submitted lines that are not already public. REST keeps
+# GraphQL free, and issues/<N> also serves PR bodies. Private targets are
+# skipped because the guard passes them unscanned. Any failure leaves the
+# baseline unset, so the guard keeps the full scan (fail closed).
+# Arguments: gh edit argv, after repo pinning
+# Sets: _GH_GUARD_BASELINE_SET, _GH_GUARD_BASELINE_BODY
+#######################################
+_gh_guard_load_body_baseline() {
+	local num="" repo="" body=""
+	_GH_GUARD_BASELINE_SET=0
+	_GH_GUARD_BASELINE_BODY=""
+	_gh_edit_args_have_body "$@" || return 0
+	num="$(_gh_extract_number_from_args "$@")"
+	repo="$(_gh_extract_repo_from_args "$@")"
+	[[ "$num" =~ ^[0-9]+$ && "$repo" =~ ^[^/[:space:]]+/[^/[:space:]]+$ ]] || return 0
+	command -v privacy_is_target_public >/dev/null 2>&1 || return 0
+	privacy_is_target_public "https://github.com/${repo}.git" || return 0
+	body="$(_rest_api_call read gh api "repos/${repo}/issues/${num}" --jq '.body // ""' 2>/dev/null)" || return 0
+	_GH_GUARD_BASELINE_BODY="$body"
+	_GH_GUARD_BASELINE_SET=1
+	return 0
+}
+
+#######################################
+# GH#41040: privacy-guard an issue/PR edit. Body lines that the live public
+# body already contains are not new disclosure; titles stay fully scanned.
+# The baseline is cleared whatever the outcome.
+# Arguments: gh edit argv, after repo pinning
+# Returns: the guard's status
+#######################################
+_gh_guard_public_edit_args() {
+	local rc=0
+	_gh_guard_load_body_baseline "$@"
+	_gh_guard_public_write_args "$@" || rc=$?
+	_GH_GUARD_BASELINE_SET=0
+	_GH_GUARD_BASELINE_BODY=""
+	return "$rc"
+}
+
+#######################################
 # gh_issue_edit_safe — drop-in replacement for gh issue edit.
 # Validates --title/--body before delegating. Rejects empty/stub values.
 # Records an audit event to gh-audit.log on success.
@@ -750,27 +791,12 @@ gh_issue_edit_safe() {
 	fi
 	_gh_wrapper_pin_target_repo "$_gh_op" "$@" || return 1
 	set -- "${_GH_WRAPPER_TARGET_ARGS[@]}"
+	if ! _gh_guard_public_edit_args "$@"; then
+		return 1
+	fi
 	local _num _repo _before _after
 	_num="$(_gh_extract_number_from_args "$@")"
 	_repo="$(_gh_extract_repo_from_args "$@")"
-	# GH#41040: scan only body lines not already public. A failed fetch keeps
-	# the full scan (fail closed).
-	_GH_GUARD_BASELINE_SET=0
-	_GH_GUARD_BASELINE_BODY=""
-	if _gh_edit_args_have_body "$@" && [[ -n "$_num" && -n "$_repo" ]]; then
-		if _GH_GUARD_BASELINE_BODY="$(gh issue view "$_num" --repo "$_repo" --json body --jq '.body // ""')"; then
-			_GH_GUARD_BASELINE_SET=1
-		else
-			_GH_GUARD_BASELINE_BODY=""
-		fi
-	fi
-	local _guard_rc=0
-	_gh_guard_public_write_args "$@" || _guard_rc=$?
-	_GH_GUARD_BASELINE_SET=0
-	_GH_GUARD_BASELINE_BODY=""
-	if [[ "$_guard_rc" -ne 0 ]]; then
-		return 1
-	fi
 	_before="$(_gh_audit_fetch_issue_state_json "$_num" "$_repo")"
 	gh issue edit "$@"
 	local _exit=$?
@@ -969,7 +995,7 @@ gh_pr_edit_safe() {
 		_gh_edit_audit_rejection "$_gh_op" "$_GH_EDIT_REJECTION_REASON" "$@"
 		return 1
 	fi
-	if ! _gh_guard_public_write_args "$@"; then
+	if ! _gh_guard_public_edit_args "$@"; then
 		return 1
 	fi
 	local _num _repo _before _after

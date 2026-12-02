@@ -228,4 +228,39 @@ else
 	failures=$((failures + 1))
 fi
 
+# GH#41040: edits fetch the live body over REST, for public targets only, and
+# CRLF in the live body still matches the same lines sent with LF.
+privacy_is_target_public() {
+	[[ "$1" == *"/public/repo.git" ]] && return 0
+	return 1
+}
+_rest_api_call() {
+	shift
+	printf '<rest-read> %s\n' "$*" >>"$CALLS_FILE"
+	printf 'existing private-ref line\r\nsecond line\n'
+	return 0
+}
+
+: >"$CALLS_FILE"
+if _gh_guard_public_edit_args 7 --repo public/repo --body $'existing private-ref line\nsecond line\nappended' &&
+	grep -Fq 'repos/public/repo/issues/7' "$CALLS_FILE" &&
+	grep -Fq 'appended' "$CALLS_FILE" && ! grep -Fq 'private-ref' "$CALLS_FILE" &&
+	[[ "$_GH_GUARD_BASELINE_SET" == "0" && -z "$_GH_GUARD_BASELINE_BODY" ]]; then
+	printf 'PASS: edit scans only lines missing from the live body, then clears it\n'
+else
+	printf 'FAIL: edit scans only lines missing from the live body, then clears it\n'
+	failures=$((failures + 1))
+fi
+
+: >"$CALLS_FILE"
+_gh_guard_load_body_baseline 7 --repo private/repo --body "x"
+private_set="$_GH_GUARD_BASELINE_SET"
+_gh_guard_load_body_baseline 7 --repo public/repo --title "x"
+if [[ "$private_set" == "0" && "$_GH_GUARD_BASELINE_SET" == "0" ]] && ! grep -Fq '<rest-read>' "$CALLS_FILE"; then
+	printf 'PASS: private targets and title-only edits skip the body fetch\n'
+else
+	printf 'FAIL: private targets and title-only edits skip the body fetch\n'
+	failures=$((failures + 1))
+fi
+
 exit "$failures"

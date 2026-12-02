@@ -168,16 +168,46 @@ _gh_guard_public_write_args() {
 			;;
 		esac
 	done
-	# GH#41040: append-only edits scan only lines not already in the public
-	# body. Callers set the baseline; unset means a full scan.
-	if [[ "${_GH_GUARD_BASELINE_SET:-0}" == "1" && -n "$body_text" ]]; then
-		body_text="$(printf '%s\n' "$body_text" | grep -Fvx -f <(printf '%s\n' "${_GH_GUARD_BASELINE_BODY:-}") || true)"
+	# GH#41040: a body edit scans only lines its live public body does not
+	# already contain; titles and comments stay fully scanned. Unset means a
+	# full scan.
+	# #aidevops:trust-boundary — only _gh_guard_load_body_baseline may set the
+	# baseline, from its own write-time fetch. Never seed it from a caller's
+	# copy of the body: that copy can hold text a maintainer has since removed.
+	local scope="full" new_lines=""
+	if [[ "${_GH_GUARD_BASELINE_SET:-0}" == "1" && -n "$body_text" ]] &&
+		new_lines="$(_gh_guard_new_body_lines "$body_text" "${_GH_GUARD_BASELINE_BODY:-}")"; then
+		body_text="$new_lines"
+		scope="new-lines"
 	fi
 	text+="$body_text"
 	if ! privacy_guard_public_write "$repo" "$text"; then
-		_gh_edit_audit_rejection "public write" "privacy guard blocked write" --repo "$repo"
+		_gh_edit_audit_rejection "public write" "privacy guard blocked write (scope=${scope})" --repo "$repo"
 		return 1
 	fi
+	return 0
+}
+
+#######################################
+# GH#41040: print the lines of a submitted body that the baseline body does
+# not contain verbatim. Trailing CRs are ignored on both sides, so a body
+# fetched with CRLF endings still matches the same text sent with LF.
+# Arguments: $1=submitted body, $2=baseline body
+#######################################
+_gh_guard_new_body_lines() {
+	local body="$1"
+	local baseline="$2"
+	_GH_GUARD_AWK_BASELINE="$baseline" awk '
+		BEGIN {
+			n = split(ENVIRON["_GH_GUARD_AWK_BASELINE"], lines, "\n")
+			for (i = 1; i <= n; i++) {
+				sub(/\r$/, "", lines[i])
+				seen[lines[i]] = 1
+			}
+		}
+		{ sub(/\r$/, "") }
+		!($0 in seen)
+	' <<<"$body" || return 1
 	return 0
 }
 
