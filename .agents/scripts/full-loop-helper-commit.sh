@@ -683,8 +683,9 @@ _rebase_for_push() {
 			fi
 			print_info "Merging ${base_ref} to preserve published commits..."
 			if ! git merge --no-edit "$base_ref"; then
-				git merge --abort 2>/dev/null || true
-				print_error "Merge failed; published history is unchanged. Resolve the base integration without rewriting history, then retry."
+				# Keep conflicts and hook-produced edits recoverable; aborting can
+				# discard tracked changes made by a rejecting merge/commit hook.
+				print_error "Merge failed; published history is unchanged. Merge state and working changes are retained. Resolve and commit the merge without rewriting history, then retry."
 				return 1
 			fi
 			;;

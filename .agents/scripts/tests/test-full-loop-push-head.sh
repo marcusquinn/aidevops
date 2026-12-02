@@ -45,6 +45,10 @@ print_warning() { printf '[WARN] %s\n' "$*" >>"$LOG"; return 0; }
 OPEN_PR_NUMBER=""
 gh() {
 	printf 'gh %s\n' "$*" >>"$LOG"
+	if [[ "$*" == 'api repos/owner/repo/pulls/77 --jq .draft' ]]; then
+		printf 'true\n'
+		return 0
+	fi
 	[[ -n "$OPEN_PR_NUMBER" ]] && printf '%s\n' "$OPEN_PR_NUMBER"
 	return 0
 }
@@ -126,6 +130,23 @@ else
 	fail "published WIP with advanced base preserves all commits and pushes the exact merged head without force" "$(cat "$LOG")"
 fi
 
+# Exercise the existing continuation boundary with the real pushed-head proof;
+# only unrelated metadata APIs and the GitHub transport are stubbed.
+: >"$LOG"
+continued_pr=$(
+	_reconcile_pr_origin_label() { return 0; }
+	_reconcile_recovered_pr_metadata() { return 0; }
+	_retarget_continuation_pr_base() { return 0; }
+	_gh_with_timeout() { shift; "$@" || return 1; return 0; }
+	_create_or_continue_pr 77 owner/repo 'fix: complete published work' 'Resolves #42' origin:worker
+)
+if [[ "$continued_pr" == 77 ]] && grep -q '^gh pr ready 77 --repo owner/repo$' "$LOG" &&
+	[[ "$(remote_sha "$BR")" == "$(git rev-parse HEAD)" ]]; then
+	pass "continued worker draft becomes ready at the exact preserved pushed head"
+else
+	fail "continued worker draft becomes ready at the exact preserved pushed head" "$(cat "$LOG")"
+fi
+
 # 3. Foreign divergence (another clone pushed unrelated history) → preserved.
 git clone -q "${TMP}/origin.git" "${TMP}/other"
 (cd "${TMP}/other" && git config user.email o@example.invalid && git config user.name o &&
@@ -173,6 +194,35 @@ if [[ "$bare_rc" -ne 0 && "$bare_out" != *"CANONICAL_SYNC_NEXT"* ]] &&
 	pass "bare common dir: reported as not applicable, no false sync failure"
 else
 	fail "bare common dir: reported as not applicable, no false sync failure" "rc=${bare_rc}; out=${bare_out}; $(cat "$LOG")"
+fi
+
+# A rejecting merge hook may edit tracked files. Retain its output and merge
+# state instead of aborting and silently discarding that work.
+git checkout -q -b hook-test main
+printf 'original\n' >hook-output.txt
+git add hook-output.txt
+git commit -qm 'fix: hook branch'
+git push -q origin hook-test
+hook_head=$(git rev-parse HEAD)
+git checkout -q main
+printf 'new base\n' >hook-base.txt
+git add hook-base.txt
+git commit -qm 'fix: advance base for hook test'
+git push -q origin main
+git checkout -q hook-test
+mkdir "${TMP}/hooks"
+printf '%s\n' '#!/bin/sh' 'printf "hook edit\n" >hook-output.txt' 'exit 1' >"${TMP}/hooks/pre-merge-commit"
+chmod +x "${TMP}/hooks/pre-merge-commit"
+git config core.hooksPath "${TMP}/hooks"
+: >"$LOG"
+rc=0
+_rebase_for_push hook-test 0 || rc=$?
+if [[ "$rc" -ne 0 && "$(git rev-parse HEAD)" == "$hook_head" && "$(remote_sha hook-test)" == "$hook_head" &&
+	"$(cat hook-output.txt)" == 'hook edit' && -e "$(git rev-parse --git-path MERGE_HEAD)" ]] &&
+	! grep -Eq '^git (merge --abort|push |rebase|reset)' "$LOG"; then
+	pass "failed merge hook preserves published ancestry, hook edits and recoverable merge state"
+else
+	fail "failed merge hook preserves published ancestry, hook edits and recoverable merge state" "$(cat "$LOG")"
 fi
 
 printf '\n%d/%d passed\n' "$((TESTS_RUN - TESTS_FAILED))" "$TESTS_RUN"
