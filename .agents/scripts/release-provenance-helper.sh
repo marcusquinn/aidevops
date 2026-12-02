@@ -810,10 +810,19 @@ _release_provenance_verify() {
 	_release_provenance_verify_local_tag "$tag_name" || return 1
 	_release_provenance_load_trailers "$tag_name" || return 1
 
-	git fetch origin "$branch_name" --quiet 2>/dev/null || {
-		_release_provenance_error "cannot refresh origin/${branch_name}"
-		return 1
-	}
+	if [[ "${AIDEVOPS_RELEASE_PROVENANCE_READ_ONLY:-0}" == "1" ]]; then
+		# Read-only status: never fetch or update refs; verify against the
+		# existing remote-tracking ref and fail closed when it is absent.
+		git rev-parse --verify --quiet "refs/remotes/origin/${branch_name}^{commit}" >/dev/null || {
+			_release_provenance_error "read-only verification needs existing origin/${branch_name}"
+			return 1
+		}
+	else
+		git fetch origin "$branch_name" --quiet 2>/dev/null || {
+			_release_provenance_error "cannot refresh origin/${branch_name}"
+			return 1
+		}
+	fi
 	if [[ "$verification_scope" == "$_RELEASE_PROVENANCE_SCOPE_REMOTE" ]] &&
 		! git merge-base --is-ancestor "$_RELEASE_PROVENANCE_TAG_COMMIT" "origin/${branch_name}" 2>/dev/null; then
 		_release_provenance_error "release tag commit is not reachable from origin/${branch_name}"

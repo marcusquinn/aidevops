@@ -169,7 +169,9 @@ _full_loop_release_run_verifier() {
 	_full_loop_release_select_verifier || return 1
 	(
 		cd "$_FULL_LOOP_RELEASE_PATH" || exit 1
-		bash "$_FULL_LOOP_RELEASE_VERIFIER" "$subcommand" --tag "$tag_name" --repo "$repo" >/dev/null
+		# Read-only status must not fetch; the verifier then uses existing origin refs.
+		AIDEVOPS_RELEASE_PROVENANCE_READ_ONLY="${_FULL_LOOP_RELEASE_READ_ONLY:-0}" \
+			bash "$_FULL_LOOP_RELEASE_VERIFIER" "$subcommand" --tag "$tag_name" --repo "$repo" >/dev/null
 	) || verify_rc=$?
 	if [[ -n "$_FULL_LOOP_RELEASE_VERIFIER_TREE" ]]; then
 		_full_loop_release_remove_worktree "$_FULL_LOOP_RELEASE_VERIFIER_TREE" release-verifier-done >/dev/null 2>&1 || true
