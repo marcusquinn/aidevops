@@ -473,6 +473,8 @@ jobs:
     needs: detect-scope
     if: needs.detect-scope.outputs.substantive == 'true'
     runs-on: ubuntu-latest
+    # GH#41156: shards finish in under 5 minutes; bound hung runners.
+    timeout-minutes: 20
 
     steps:
     - name: Checkout code
@@ -693,6 +695,7 @@ jobs:
     needs: detect-scope
     if: needs.detect-scope.outputs.substantive == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
     - name: Checkout code
@@ -711,6 +714,7 @@ jobs:
     needs: detect-scope
     if: needs.detect-scope.outputs.substantive == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
     - name: Checkout code
@@ -753,6 +757,7 @@ jobs:
     needs: detect-scope
     if: needs.detect-scope.outputs.substantive == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
     - name: Checkout code
