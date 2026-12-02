@@ -947,6 +947,13 @@ _ddpr_match_ready_sibling() {
 			((.filesTruncated // false) | not) and
 			($changed > 0) and ($returned == $changed) and
 			([.files[]?.path] | all(.[]; test("^(TODO\\.md$|todo/)")));
+		# GH#41083: GitHub reports zero changed files and an empty file list, so
+		# the PR carries nothing the base lacks (content merged elsewhere). It is
+		# not work evidence; the merge pass retires it. A missing or non-numeric
+		# count never qualifies, so partial metadata keeps the PR owning.
+		def empty_diff:
+			((.changedFiles | type) == "number") and (.changedFiles == 0) and
+			(((.files // []) | length) == 0) and ((.filesTruncated // false) | not);
 		def healthy_sibling:
 			(((.mergeStateStatus // "") | test($blocked_pattern) | not)) and
 			(
@@ -965,7 +972,8 @@ _ddpr_match_ready_sibling() {
 				(.isDraft // false | not) and
 				((.reviewDecision // "") != "CHANGES_REQUESTED") and
 				(((.title // "") | test($title_pattern; "i")) or ((.body // "") | test($body_pattern; "i"))) and
-				(complete_planning_only_scope | not)
+				(complete_planning_only_scope | not) and
+				(empty_diff | not)
 			)
 			| if healthy_sibling then "\(.number)|healthy"
 			elif recovery_checkpoint then "\(.number)|recovery"

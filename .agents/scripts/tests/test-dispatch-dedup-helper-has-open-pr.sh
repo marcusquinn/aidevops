@@ -117,7 +117,7 @@ if [[ "${1:-}" == "api" && "${2:-}" == "graphql" ]]; then
 							reviewDecision: ($pr.reviewDecision // null),
 							mergeStateStatus: ($pr.mergeStateStatus // null),
 							mergeable: ($pr.mergeable // null),
-							changedFiles: ($pr.changedFiles // 0),
+							changedFiles: $pr.changedFiles,
 							isCrossRepository: ($pr.isCrossRepository // false),
 							headRefName: ($pr.headRefName // ""),
 							closingIssuesReferences: {nodes: ($pr.closingIssuesReferences // closing_refs($pr.body))},
@@ -1120,6 +1120,47 @@ test_has_open_pr_blocks_pending_recovery_sibling() {
 	return 0
 }
 
+# GH#41083: a ready orphan-recovery or healthy PR that GitHub reports with zero
+# changed files carries nothing the base lacks, so it must not hold its open
+# issue. A non-empty diff, or one with missing change metadata, still holds it.
+test_has_open_pr_ignores_empty_diff_sibling() {
+	local marker='\n\n<!-- aidevops:orphan-recovery worker_local_branch_unpushed session=issue-41083 -->'
+	local case_name changed files expected label rc output
+	for case_name in empty-recovery empty-healthy nonempty-recovery unknown-recovery; do
+		changed=0
+		files='[]'
+		expected=1
+		label="empty-diff recovery PR does not hold the issue"
+		case "$case_name" in
+		empty-healthy) label="empty-diff healthy PR does not hold the issue" ;;
+		nonempty-recovery)
+			changed=1
+			files='[{"path":"src/a.ts"}]'
+			expected=0
+			label="non-empty recovery PR still holds the issue"
+			;;
+		unknown-recovery)
+			changed=null
+			expected=0
+			label="recovery PR with unknown change count still holds the issue"
+			;;
+		esac
+		if [[ "$case_name" == empty-healthy ]]; then
+			set_gh_fixtures "marcusquinn/aidevops|open|#41083|[{\"number\":41084,\"title\":\"Phase work\",\"body\":\"For #41083\",\"isDraft\":false,\"reviewDecision\":\"APPROVED\",\"mergeStateStatus\":\"CLEAN\",\"changedFiles\":${changed},\"files\":${files}}]"
+		else
+			set_gh_fixtures "marcusquinn/aidevops|open|#41083|[{\"number\":41084,\"title\":\"GH#41083: chore: auto-recover orphaned worker branch\",\"body\":\"Orphan recovery PR.\\n\\nFor #41083${marker}\",\"isDraft\":false,\"reviewDecision\":\"REVIEW_REQUIRED\",\"mergeStateStatus\":\"BLOCKED\",\"changedFiles\":${changed},\"files\":${files},\"labels\":[{\"name\":\"origin:worker-takeover\"}]}]"
+		fi
+		rc=0
+		output=$("$HELPER_SCRIPT" has-open-pr 41083 marcusquinn/aidevops 'empty diff regression' 2>&1) || rc=$?
+		if [[ "$rc" -eq "$expected" ]]; then
+			print_result "has-open-pr ${label}" 0
+		else
+			print_result "has-open-pr ${label}" 1 "Expected rc=${expected}, got rc=${rc}: ${output}"
+		fi
+	done
+	return 0
+}
+
 test_has_open_pr_ignores_embedded_bare_sibling_reference() {
 	# Check 0 must require a leading boundary for every issue-reference
 	# alternative, including bare GH#N/#N forms. Without that boundary, an
@@ -1562,6 +1603,7 @@ main() {
 	test_has_open_pr_blocks_behind_healthy_sibling
 	test_has_open_pr_allows_when_no_healthy_sibling
 	test_has_open_pr_blocks_pending_recovery_sibling
+	test_has_open_pr_ignores_empty_diff_sibling
 	test_has_open_pr_ignores_embedded_bare_sibling_reference
 	test_has_open_pr_ignores_adjacent_issue_number_sibling_reference
 	test_has_open_pr_blocks_superseded_consolidated_issue
