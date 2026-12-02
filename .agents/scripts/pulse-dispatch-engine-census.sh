@@ -775,15 +775,22 @@ _dispatch_census_parallelism() {
 #   per-repo limit, dependency normalization mode.
 _dispatch_census_scan_repo() {
 	local prefix="$1" repo_slug="$2" repo_path="$3" base="$4" remaining="$5" limit="$6" mode="$7"
-	local candidates="" rc=0
+	local candidates="" rc=0 holds_file=""
 	printf '0\n' >"${prefix}.complete"
 	candidates=$(_dispatch_census_enumerate_repo "$repo_slug" "$repo_path" "$base" "$remaining" \
 		"$limit" "$mode" "${prefix}.complete") || rc=$?
+	# GH#41025: this full scan publishes the pre-ranking holds for pulse-check.
+	if declare -F _dispatch_candidate_holds_file >/dev/null 2>&1; then
+		holds_file=$(_dispatch_candidate_holds_file "$repo_slug") || holds_file=""
+	fi
 	# GH#33743: drop unchanged runner_capability_unmet candidates before
 	# they count toward the first-wave candidate target.
 	if declare -F _dispatch_filter_capability_cooled_candidates >/dev/null 2>&1 &&
 		[[ -n "$candidates" && "$candidates" != "[]" ]]; then
-		candidates=$(_dispatch_filter_capability_cooled_candidates "$repo_slug" "$repo_path" "$candidates")
+		candidates=$(_dispatch_filter_capability_cooled_candidates "$repo_slug" "$repo_path" "$candidates" "$holds_file")
+	elif [[ -n "$holds_file" && "$rc" -eq 0 ]]; then
+		# A clean empty scan holds nothing; clear any earlier snapshot.
+		_dispatch_candidate_holds_record "$holds_file" '[]' '[]' '[]' '[]' || true
 	fi
 	printf '%s\n' "${candidates:-[]}" >"${prefix}.json"
 	printf '%s\n' "$rc" >"${prefix}.rc"

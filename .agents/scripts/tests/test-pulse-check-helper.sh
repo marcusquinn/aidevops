@@ -398,6 +398,7 @@ COMMON_ENV=(
 	"AIDEVOPS_GH_SECONDARY_COOLDOWN_FILE=${TEST_ROOT}/secondary-cooldown.json"
 	"AIDEVOPS_GH_SECONDARY_COOLDOWN_EVENTS_FILE=${TEST_ROOT}/secondary-events.jsonl"
 	"AIDEVOPS_GH_READ_RAMP_STATE_FILE=${TEST_ROOT}/read-ramp.state"
+	"PULSE_CHECK_DISPATCH_HOLDS_DIR=${TEST_ROOT}/dispatch-holds"
 )
 
 printf '%s=== pulse-check-helper.sh tests ===%s\n' "$TEST_BLUE" "$TEST_NC"
@@ -630,6 +631,20 @@ assert_eq "persistent quality dashboard is excluded from eligible queue depth" "
 assert_eq "persistent quality dashboard exclusion is reported separately" "1" "$(printf '%s' "$PERSISTENT_DASHBOARD_OUT" | jq -r '.summary.auto_dispatch_excluded_persistent_dashboard')"
 assert_not_contains "persistent quality dashboard cannot trigger worker-retention underfill" "pulse-underfilled-auto-dispatch-queue" "$PERSISTENT_DASHBOARD_OUT"
 assert_not_contains "persistent quality dashboard JSON omits private issue title" "private quality dashboard" "$PERSISTENT_DASHBOARD_OUT"
+
+# GH#41025: dispatcher pre-ranking holds are not runnable availability.
+BASE_HOLDS_OUT=$(env "${COMMON_ENV[@]}" "$HELPER" json 2>&1)
+mkdir -p "$TEST_ROOT/dispatch-holds"
+jq -n --argjson now "$(date +%s)" '{schema:"aidevops-dispatch-candidate-holds/v1",stored_at:$now,consolidation_hold:[2],checkpoint_cooldown:[],capability_cooldown:[1,99]}' >"$TEST_ROOT/dispatch-holds/private--repo-one.json"
+HOLDS_OUT=$(env "${COMMON_ENV[@]}" "$HELPER" json 2>&1)
+assert_eq "capability cooldown hold is reported separately" "1" "$(jq -r '.summary.auto_dispatch_excluded_capability_cooldown' <<<"$HOLDS_OUT")"
+assert_eq "consolidation hold is reported separately" "1" "$(jq -r '.summary.auto_dispatch_excluded_consolidation_hold' <<<"$HOLDS_OUT")"
+assert_eq "dispatcher holds leave runnable availability" "$(($(jq -r '.queue.available_unassigned' <<<"$BASE_HOLDS_OUT") - 2))" "$(jq -r '.queue.available_unassigned' <<<"$HOLDS_OUT")"
+jq '.stored_at = 1' "$TEST_ROOT/dispatch-holds/private--repo-one.json" >"$TEST_ROOT/dispatch-holds/stale.json"
+mv "$TEST_ROOT/dispatch-holds/stale.json" "$TEST_ROOT/dispatch-holds/private--repo-one.json"
+STALE_HOLDS_OUT=$(env "${COMMON_ENV[@]}" "$HELPER" json 2>&1)
+assert_eq "stale dispatcher holds fail open" "$(jq -r '.queue.available_unassigned' <<<"$BASE_HOLDS_OUT")" "$(jq -r '.queue.available_unassigned' <<<"$STALE_HOLDS_OUT")"
+rm -rf "$TEST_ROOT/dispatch-holds"
 
 cat >"${TEST_ROOT}/current-state-active.sh" <<'SH'
 #!/usr/bin/env bash

@@ -54,6 +54,10 @@ EXPLICIT_HOLD_LABELS = frozenset({
     "status:blocked",
 })
 PERSISTENT_DASHBOARD_LABELS = frozenset({"persistent", "quality-review"})
+# GH#41025: the dispatcher's pre-ranking holds, published per repository by
+# _dispatch_candidate_holds_record in pulse-dispatch-lib-candidates.sh.
+DISPATCH_HOLDS_SCHEMA = "aidevops-dispatch-candidate-holds/v1"
+DISPATCH_HOLD_REASONS = ("consolidation_hold", "checkpoint_cooldown", "capability_cooldown")
 
 
 def _int_from_env(name: str, default: int) -> int:
@@ -73,6 +77,9 @@ def _empty_aggregate() -> dict[str, int]:
         "available_unassigned": 0,
         "eligible_available_unassigned": 0,
         "excluded_persistent_dashboard": 0,
+        "excluded_consolidation_hold": 0,
+        "excluded_checkpoint_cooldown": 0,
+        "excluded_capability_cooldown": 0,
         "available_old": 0,
         "no_durable_progress_hour": 0,
         "no_durable_progress_owned": 0,
@@ -215,11 +222,55 @@ def _dependency_inconsistent(slug: str, issue: dict[str, Any]) -> bool:
     return inconsistent
 
 
+def _dispatch_holds_dir() -> pathlib.Path:
+    configured = os.environ.get("PULSE_CHECK_DISPATCH_HOLDS_DIR", "")
+    if configured:
+        return pathlib.Path(configured)
+    return pathlib.Path.home() / ".aidevops" / "logs" / "dispatch-candidate-holds"
+
+
+def _load_dispatch_holds(slug: str, now: dt.datetime) -> dict[int, str]:
+    """Map issue number to the dispatcher hold reason; empty when unknown.
+
+    A missing, malformed, future-dated or stale snapshot holds nothing, so every
+    candidate stays eligible (fail open).
+    """
+    if not _valid_repo_slug(slug):
+        return {}
+    owner, repo = slug.split("/", 1)
+    path = _dispatch_holds_dir() / f"{owner}--{repo}.json"
+    try:
+        if path.is_symlink():
+            return {}
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict) or data.get("schema") != DISPATCH_HOLDS_SCHEMA:
+        return {}
+    stored_at = data.get("stored_at")
+    if not isinstance(stored_at, int) or isinstance(stored_at, bool):
+        return {}
+    age = int(now.timestamp()) - stored_at
+    max_age = _int_from_env("PULSE_CHECK_DISPATCH_HOLD_MAX_AGE_SECONDS", 3600)
+    if age < -60 or age > max_age:
+        return {}
+    holds: dict[int, str] = {}
+    for reason in DISPATCH_HOLD_REASONS:
+        numbers = data.get(reason)
+        if not isinstance(numbers, list):
+            continue
+        for number in numbers:
+            if isinstance(number, int) and not isinstance(number, bool):
+                holds.setdefault(number, reason)
+    return holds
+
+
 def _count_issue(
     aggregate: dict[str, int],
     issue: dict[str, Any],
     now: dt.datetime,
     old_minutes: int,
+    dispatch_hold: str = "",
 ) -> bool:
     labels = _issue_labels(issue)
     assigned = bool(issue.get("assignees"))
@@ -264,6 +315,10 @@ def _count_issue(
         available_candidate and excluded_persistent_dashboard
     )
     available = available_candidate and not excluded_persistent_dashboard
+    if available and dispatch_hold in DISPATCH_HOLD_REASONS:
+        # GH#41025: the dispatcher deliberately skips this candidate.
+        aggregate[f"excluded_{dispatch_hold}"] += 1
+        available = False
     if available:
         aggregate["available_unassigned"] += 1
         aggregate["eligible_available_unassigned"] += int(has_tier and has_status)
@@ -298,8 +353,10 @@ def _scan_repo(
         )
         aggregate[GH_ERRORS_KEY] += int(scan_error and within_budget)
         aggregate["dependency_unknown"] += int(scan_error)
+    holds = _load_dispatch_holds(slug, now)
     repo_available = sum(
-        int(_count_issue(aggregate, issue, now, old_minutes))
+        int(_count_issue(aggregate, issue, now, old_minutes,
+                         holds.get(issue.get("number"), "") if isinstance(issue.get("number"), int) else ""))
         for issue in issues
     )
     aggregate["repos_with_available"] += int(repo_available > 0)

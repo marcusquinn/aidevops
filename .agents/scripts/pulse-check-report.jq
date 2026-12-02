@@ -41,6 +41,9 @@ end) as $max_workers |
 ($queue.aggregate.available_unassigned // 0 | number_or_zero) as $available_issues |
 ($queue.aggregate.eligible_available_unassigned // $queue.aggregate.available_unassigned // 0 | number_or_zero) as $eligible_issues |
 ($queue.aggregate.excluded_persistent_dashboard // 0 | number_or_zero) as $excluded_persistent_dashboard |
+($queue.aggregate.excluded_capability_cooldown // 0 | number_or_zero) as $excluded_capability_cooldown |
+($queue.aggregate.excluded_consolidation_hold // 0 | number_or_zero) as $excluded_consolidation_hold |
+($queue.aggregate.excluded_checkpoint_cooldown // 0 | number_or_zero) as $excluded_checkpoint_cooldown |
 ($queue.aggregate.available_old // 0 | number_or_zero) as $old_available |
 ($queue.aggregate.dependency_inconsistent_available // 0 | number_or_zero) as $dependency_inconsistent |
 ($queue.aggregate.needs_tier // 0 | number_or_zero) as $needs_tier |
@@ -135,6 +138,9 @@ end) as $max_workers |
     auto_dispatch_available_unassigned: (if $queue.aggregate.available_unassigned == null then null else $available_issues end),
     auto_dispatch_eligible_available_unassigned: (if $queue.aggregate.available_unassigned == null then null else $eligible_issues end),
     auto_dispatch_excluded_persistent_dashboard: $excluded_persistent_dashboard,
+    auto_dispatch_excluded_capability_cooldown: $excluded_capability_cooldown,
+    auto_dispatch_excluded_consolidation_hold: $excluded_consolidation_hold,
+    auto_dispatch_excluded_checkpoint_cooldown: $excluded_checkpoint_cooldown,
     auto_dispatch_available_old: $old_available,
     auto_dispatch_dependency_inconsistent_available: $dependency_inconsistent,
     auto_dispatch_repos_with_available: ($queue.aggregate.repos_with_available // 0),
@@ -333,6 +339,9 @@ end) as $max_workers |
           ("active_workers=" + ($active_workers | tostring) + "/" + ($max_workers | tostring)),
           ("eligible_available_unassigned_auto_dispatch=" + ($eligible_issues | tostring)),
           ("excluded_persistent_dashboard=" + ($excluded_persistent_dashboard | tostring)),
+          ("excluded_capability_cooldown=" + ($excluded_capability_cooldown | tostring)),
+          ("excluded_consolidation_hold=" + ($excluded_consolidation_hold | tostring)),
+          ("excluded_checkpoint_cooldown=" + ($excluded_checkpoint_cooldown | tostring)),
           ("available_older_than_threshold=" + ($old_available | tostring)),
           "dispatch_alive=true",
           ("dispatch_stage_events=" + (($current.dispatch_stage_events // 0) | tostring)),
@@ -363,6 +372,9 @@ end) as $max_workers |
           ("assigned_or_in_flight=" + (($queue.aggregate.assigned // $queue.aggregate.assigned_in_flight // 0) | tostring)),
           ("blocked_explicit_hold=" + (($queue.aggregate.blocked_explicit_hold // $queue.aggregate.blocked_labels // 0) | tostring)),
           ("excluded_persistent_dashboard=" + ($excluded_persistent_dashboard | tostring)),
+          ("excluded_capability_cooldown=" + ($excluded_capability_cooldown | tostring)),
+          ("excluded_consolidation_hold=" + ($excluded_consolidation_hold | tostring)),
+          ("excluded_checkpoint_cooldown=" + ($excluded_checkpoint_cooldown | tostring)),
           ("needs_maintainer_review=" + (($queue.aggregate.nmr // 0) | tostring)),
           ("missing_tier=" + ($needs_tier | tostring)),
           ("missing_status=" + ($needs_status | tostring))
