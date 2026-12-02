@@ -614,7 +614,7 @@ test_contributor_observation_permission_holds_release() {
 		# shellcheck source=../terminal-blocker-recovery-helper.sh
 		source "${SCRIPT_DIR}/terminal-blocker-recovery-helper.sh"
 		local issue='{"title":"Fix helper","body":"original","labels":[{"name":"status:blocked"}]}'
-		local revision="" fingerprint="" fixture_raw="" comments="" out="" perm=write
+		local revision="" fingerprint="" fixture_raw="" comments="" out="" perm="write"
 		_terminal_blocker_dependency_signature() { printf '%s\n' '{"nodes":[],"truncated":false}'; return 0; }
 		fingerprint=$(_terminal_blocker_hash v2:external_trigger_pending)
 		revision=$(terminal_blocker_task_revision "$issue" owner/repo 42 '' external_trigger_pending) || exit 1
@@ -630,10 +630,10 @@ test_contributor_observation_permission_holds_release() {
 		out=$(TERMINAL_BLOCKER_HOLD_TRUSTED=true TERMINAL_BLOCKER_SELF_LOGIN=runner-a terminal_blocker_observation_hold_active "$comments" "$issue" owner/repo 42 '') || exit 1
 		[[ "$out" == *'reason=external_trigger_pending'* ]] || exit 1
 		# Read-only permission, or no keep-only mode, never keeps the hold.
-		perm=read
+		perm="read"
 		comments=$(TERMINAL_BLOCKER_HOLD_TRUSTED=true terminal_blocker_fetch_trusted_comments 42 owner/repo runner-a) || exit 1
 		[[ "$comments" == '[]' ]] || exit 1
-		perm=write
+		perm="write"
 		comments=$(terminal_blocker_fetch_trusted_comments 42 owner/repo runner-a) || exit 1
 		[[ "$comments" == '[]' ]] || exit 1
 		exit 0
