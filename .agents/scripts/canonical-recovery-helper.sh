@@ -5,6 +5,12 @@
 set -euo pipefail
 # Supports: sync-mirror --repo PATH --reason aidevops-update
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
+# GH#41020: load before argv parsing, locks or side effects. Its Bash 3.2
+# guard may re-exec this script under modern bash; that is only safe while
+# "$@" is still the full original argv and no lock or EXIT trap exists.
+# shellcheck source=./shared-constants.sh
+# shellcheck disable=SC1091  # resolved at runtime via $SCRIPT_DIR
+source "${SCRIPT_DIR}/shared-constants.sh"
 FAST_FORWARD_CMD="fast-forward-current"
 SYNC_MIRROR_CMD="sync-mirror"
 LOCAL_FAST_FORWARD_CMD="fast-forward-local"
@@ -959,8 +965,7 @@ if [[ "$cmd" == "$SYNC_MIRROR_CMD" || "$cmd" == "$FAST_FORWARD_CMD" ]]; then
 	fi
 
 	if [[ "$cmd" == "$SYNC_MIRROR_CMD" ]]; then
-		# shellcheck source=shared-constants.sh
-		source "${SCRIPT_DIR}/shared-constants.sh"
+		# shared-constants.sh is loaded at startup (GH#41020).
 		if ! declare -F remove_canonical_worktree_owner >/dev/null 2>&1 ||
 			! remove_canonical_worktree_owner "$repo_path"; then
 			printf 'BLOCKED: invalid canonical ownership could not be cleared safely\n' >&2

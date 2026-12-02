@@ -480,8 +480,8 @@ fast_forward_local() {
 	backup_dir="$FFL_BACKUP_DIR"
 	edits_tree="$FFL_EDITS_TREE"
 
-	# shellcheck source=shared-constants.sh
-	source "${SCRIPT_DIR}/shared-constants.sh"
+	# The caller loads shared-constants.sh at startup (GH#41020); sourcing it
+	# here could re-exec under Bash 3.2 after preservation with the wrong argv.
 	if declare -F remove_canonical_worktree_owner >/dev/null 2>&1; then
 		remove_canonical_worktree_owner "$repo" || { ffl_block "invalid canonical ownership could not be cleared safely"; return 1; }
 	fi
