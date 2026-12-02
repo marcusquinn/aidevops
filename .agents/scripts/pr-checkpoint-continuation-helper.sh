@@ -2312,9 +2312,10 @@ _pcc_assigned_contention_route() {
 	local comments="" trusted_logins="" contention=""
 	comments=$(_pcc_issue_comments "$repo" "$issue") || return 1
 	trusted_logins=$(_pr_checkpoint_trusted_logins "$comments" "$repo") || return 1
-	contention=$(jq -r --argjson trusted_logins "$trusted_logins" "${_PCC_JQ_RELEASE_DEFS}"'
+	contention=$(jq -r --argjson trusted_logins "$trusted_logins" --arg session "$(_pcc_session_key "$repo" "$pr")" \
+		"${_PCC_JQ_RELEASE_DEFS}${_PCC_JQ_LAUNCH_DEFS}"'
 		[flatten[] | select(trusted_event)] | sort_by(.id) as $c |
-		([$c[] | select(ownership($c))] | last) as $latest |
+		([$c[] | select(ownership($c) and (unlaunched_episode($c) | not))] | last) as $latest |
 		($latest != null and ($latest | contention_release))
 	' <<<"$comments") || return 1
 	[[ "$contention" == true ]] || return 3

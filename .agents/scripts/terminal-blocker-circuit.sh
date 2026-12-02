@@ -1348,6 +1348,9 @@ terminal_blocker_circuit_comment() {
 		latest=$(_terminal_blocker_recovery "$blocker_fingerprint" circuit status:blocked) || latest=""
 	fi
 	[[ -z "$latest" ]] || summary=$'The latest attempt\'s request follows.\n\n'"$latest"
+	# GH#41043: a repeated contention release must carry the structured
+	# classification the continuation route reads; other reasons add nothing.
+	[[ "$reason" != resource_contended ]] || machine_readable_release+=$'\n'"Terminal blocker: reason=resource_contended owner=${_TBC_RUNNER_RECOVERY_OWNER}."
 	printf '<!-- ops:start — workers: skip this comment, it is audit trail not implementation context -->\n%s\n<!-- %s revision=%s blocker=%s -->\nTERMINAL_BLOCKER_CIRCUIT active=true observations=2 task_revision=%s blocker=%s\n\nAutomatic redispatch is held for the repeated known blocker. %s\n\nAn OWNER/MEMBER can retry without deleting history by posting %s as a standalone line. Relevant revisions re-arm code/brief blockers, but never permission blockers. Retry schedules verification only and grants no access.\n<!-- ops:end -->\n' \
 		"$machine_readable_release" "$_TBC_CIRCUIT_MARKER" "$task_revision" \
 		"$blocker_fingerprint" "$task_revision" "$blocker_fingerprint" \
