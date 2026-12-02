@@ -186,8 +186,41 @@ _setup_ensure_opencode_db_schedulers() {
 # GH#41001: every agent deploy activates a new runtime bundle that lacks the
 # private primary-agent symlinks until this runs; generated OpenCode config that
 # references a missing prompt file stops OpenCode starting in every repository.
+# A failed sync leaves a pending marker so the next run retries it, including
+# the unchanged-SHA path. sync_agent_sources stays exit-0 for the full path.
+_setup_agent_sources_pending_file() {
+	printf '%s\n' "$HOME/.aidevops/.agent-sources-sync-pending"
+	return 0
+}
+
+_setup_sync_agent_sources_checked() {
+	local helper_script="${HOME}/.aidevops/agents/scripts/agent-sources-helper.sh"
+	[[ -f "$helper_script" ]] || return 0
+	bash "$helper_script" sync || return 1
+	return 0
+}
+
 _setup_sync_agent_sources_step() {
-	_time_step "sync_agent_sources" sync_agent_sources
+	local marker
+	marker="$(_setup_agent_sources_pending_file)"
+	if _time_step "sync_agent_sources" _setup_sync_agent_sources_checked; then
+		rm -f "$marker"
+		return 0
+	fi
+	touch "$marker" 2>/dev/null || true
+	print_warning "Private agent-source sync failed; the next setup run retries it (or run: agent-sources-helper.sh sync)"
+	return 0
+}
+
+# Unchanged-SHA runs retry a failed sync, then regenerate config so restored agents return.
+_setup_retry_pending_agent_sources_sync() {
+	local marker
+	marker="$(_setup_agent_sources_pending_file)"
+	[[ -f "$marker" ]] || return 0
+	print_info "Retrying the pending private agent-source sync"
+	_setup_sync_agent_sources_step
+	[[ -f "$marker" ]] && return 0
+	_time_step "$SETUP_STAGE_RUNTIME_CONFIG" _setup_reconcile_runtime_config || return $?
 	return 0
 }
 
@@ -219,6 +252,7 @@ _setup_run_ai_session_incremental() {
 
 	if [[ "$deployed_sha" == "$current_sha" ]]; then
 		print_success "AI-session setup: deployed SHA already matches current checkout"
+		_setup_retry_pending_agent_sources_sync || return $?
 		_setup_ensure_opencode_db_schedulers
 		_time_step "$SETUP_STAGE_TABBY" setup_tabby
 		_setup_ai_session_verify_deploy "$current_sha" || return $?
@@ -298,6 +332,8 @@ _setup_run_scoped_stage() {
 		_time_step "$SETUP_STAGE_OPENCODE_SERVICE" setup_opencode_service
 		_time_step "$SETUP_STAGE_HOTFIX_CONFIG" _deploy_hotfix_config
 		_setup_sync_agent_sources_step
+		# Regenerate config so agents restored by the sync are not left pruned.
+		_time_step "$SETUP_STAGE_RUNTIME_CONFIG" _setup_reconcile_runtime_config || return $?
 		;;
 	"$SETUP_STAGE_RUNTIME_CONFIG")
 		_time_step "$SETUP_STAGE_RUNTIME_CONFIG" _setup_reconcile_runtime_config
