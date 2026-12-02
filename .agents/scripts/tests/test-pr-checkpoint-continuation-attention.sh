@@ -4,6 +4,79 @@
 # Sourced by test-pr-checkpoint-continuation-helper.sh; relies on its fixtures.
 # shellcheck disable=SC2154  # fixtures and variables are defined by sibling modules
 
+# GH#41043: keep the focused regression before the historical long-running
+# launch/re-arm cases so bounded suite output preserves acceptance evidence.
+test_contention_checkpoint() (
+	local reason="$1" comments="" output="" output_file="${TEST_ROOT}/contention-output"
+	local RELEASED_ISSUE_JSON='{"number":123,"body":"Preserve checkpoint scope","state":"open","labels":[{"name":"status:available"}],"assignees":[]}'
+	local STUB_POST_DIR="${TEST_ROOT}/posts-contention-${reason}"
+	export STUB_POST_DIR
+	mkdir -p "$STUB_POST_DIR"
+	date() {
+		if [[ "${1:-}" == +%s ]]; then
+			printf '%s\n' "$PCC_TEST_NOW"
+			return 0
+		fi
+		command date "$@"
+		return $?
+	}
+	STUB_ISSUE_JSON="$RELEASED_ISSUE_JSON"
+	STUB_PR_JSON="$(valid_pr_json 'Resolves #123' '' '' | jq -c '. + {
+		createdAt:"2026-09-29T23:00:00Z", commits:[{oid:.headRefOid,
+		committedDate:"2026-09-30T00:30:00Z"}]}')"
+	comments="$(blocked_comments | jq -c --arg reason "$reason" 'map(map(if .id == 21 then
+		.body += ("\nTerminal blocker: reason=" + $reason + " owner=runner-recovery task=123 attempt=a1.")
+		else . end))')"
+	STUB_COMMENTS_JSON="$comments"
+	DISPATCH_ARGS=""
+	_PCC_TERMINAL_ACTION_SECONDS=0
+	_PCC_LAND_PAUSED_CHECKPOINTS=0
+	local PCC_TEST_NOW=1790773800
+	_PCC_ATTENTION_REARM_SECONDS=43200
+	if [[ "$reason" != resource_contended ]]; then
+		_pcc_blocked_release_evidence "$comments" worker-bot key >/dev/null || return 1
+		! _pcc_stall_release_evidence "$comments" '2026-09-30T00:30:00Z' key >/dev/null || return 1
+		return 0
+	fi
+	! _pcc_blocked_release_evidence "$comments" worker-bot key >/dev/null || return 1
+	# One second before the release's 12h window: no dispatch or approval.
+	local release_epoch=""
+	release_epoch=$(jq -r 'flatten[] | select(.id == 21) | .created_at | fromdateiso8601' <<<"$comments")
+	PCC_TEST_NOW=$((release_epoch + 43199))
+	output=$(_pcc_dispatch_stalled owner/repo "${TEST_ROOT}/repo" 123 42 current-runner) || return 1
+	[[ "$output" == *reason=resource_contended*rearm_window_pending* ]] || return 1
+	# Run without command substitution to inspect the actual dispatch arguments.
+	PCC_TEST_NOW=$((release_epoch + 43200))
+	printf '[]' >"$STUB_CLAIM_FILE"
+	_pcc_dispatch_stalled owner/repo "${TEST_ROOT}/repo" 123 42 current-runner >"$output_file" || return 1
+	output="$(<"$output_file")"
+	[[ "$output" == *PR_CHECKPOINT_CONTINUATION_DISPATCHED* &&
+		"$DISPATCH_ARGS" == *"continue-pr worker/issue-123 ${blocked_head} worker-bot"* ]] || return 1
+	# A winning claim prevents a second runner taking the same window.
+	STUB_ISSUE_JSON="$RELEASED_ISSUE_JSON"
+	STUB_COMMENTS_JSON=$(jq -c 'map(. + [{id:40,created_at:"2026-09-30T14:00:00Z",
+		author_association:"OWNER",user:{login:"current-runner"},
+		body:"DISPATCH_CLAIM nonce=n2 runner=current-runner"}])' <<<"$comments")
+	DISPATCH_ARGS=""
+	_pcc_dispatch_stalled owner/repo "${TEST_ROOT}/repo" 123 42 other-runner >"$output_file" || true
+	[[ -z "$DISPATCH_ARGS" ]] || return 1
+	# The existing per-PR fuse also applies to the newly admitted class.
+	STUB_COMMENTS_JSON="$comments"
+	_PCC_MAX_PR_RELEASES=1
+	printf '[]' >"$STUB_CLAIM_FILE"
+	_pcc_dispatch_stalled owner/repo "${TEST_ROOT}/repo" 123 42 current-runner >"$output_file" || return 1
+	output="$(<"$output_file")"
+	[[ "$output" == *STALLED_CHECKPOINT_ATTENTION_POSTED* && -z "$DISPATCH_ARGS" ]] || return 1
+	return 0
+)
+for terminal_reason in resource_contended permission_required input_required external_trigger_pending source_access_blocked target_code_blocker files_scope_excluded unknown; do
+	if test_contention_checkpoint "$terminal_reason"; then
+		print_result "contention window, exact-head claim and fuse; terminal approval preserved: ${terminal_reason}" 0
+	else
+		print_result "contention window, exact-head claim and fuse; terminal approval preserved: ${terminal_reason}" 1
+	fi
+done
+
 # t18869: an attended draft is re-checked each cycle; one new record per changed
 # template refusal reason, none when the reason is unchanged.
 test_refusal_reason_change() (
@@ -448,79 +521,6 @@ DISPATCH_RESULT=0
 STATUS_CALLS=""
 PCC_ALLOW_RELEASED=false
 
-# GH#41043: contention uses the real stalled dispatch entrypoint, not an
-# approval template, and waits even on its first continuation. Isolate fixture
-# state from the other attention/fuse cases above.
-test_contention_checkpoint() (
-	local reason="$1" comments="" output="" output_file="${TEST_ROOT}/contention-output"
-	local STUB_POST_DIR="${TEST_ROOT}/posts-contention-${reason}"
-	export STUB_POST_DIR
-	mkdir -p "$STUB_POST_DIR"
-	date() {
-		if [[ "${1:-}" == +%s ]]; then
-			printf '%s\n' "$PCC_TEST_NOW"
-			return 0
-		fi
-		command date "$@"
-		return $?
-	}
-	STUB_ISSUE_JSON="$RELEASED_ISSUE_JSON"
-	STUB_PR_JSON="$(valid_pr_json 'Resolves #123' '' '' | jq -c '. + {
-		createdAt:"2026-09-29T23:00:00Z", commits:[{oid:.headRefOid,
-		committedDate:"2026-09-30T00:30:00Z"}]}')"
-	comments="$(blocked_comments | jq -c --arg reason "$reason" 'map(map(if .id == 21 then
-		.body += ("\nTerminal blocker: reason=" + $reason + " owner=runner-recovery task=123 attempt=a1.")
-		else . end))')"
-	STUB_COMMENTS_JSON="$comments"
-	DISPATCH_ARGS=""
-	_PCC_TERMINAL_ACTION_SECONDS=0
-	_PCC_LAND_PAUSED_CHECKPOINTS=0
-	# Keep both edges of the window deterministic.
-	local PCC_TEST_NOW=1790773800
-	_PCC_ATTENTION_REARM_SECONDS=43200
-	if [[ "$reason" != resource_contended ]]; then
-		_pcc_blocked_release_evidence "$comments" worker-bot key >/dev/null || return 1
-		! _pcc_stall_release_evidence "$comments" '2026-09-30T00:30:00Z' key >/dev/null || return 1
-		return 0
-	fi
-	! _pcc_blocked_release_evidence "$comments" worker-bot key >/dev/null || return 1
-	# One second before the release's 12h window: no dispatch or approval.
-	local release_epoch=""
-	release_epoch=$(jq -r 'flatten[] | select(.id == 21) | .created_at | fromdateiso8601' <<<"$comments")
-	PCC_TEST_NOW=$((release_epoch + 43199))
-	output=$(_pcc_dispatch_stalled owner/repo "${TEST_ROOT}/repo" 123 42 current-runner) || return 1
-	[[ "$output" == *reason=resource_contended*rearm_window_pending* ]] || return 1
-	# Run without command substitution to inspect the actual dispatch arguments.
-	PCC_TEST_NOW=$((release_epoch + 43200))
-	printf '[]' >"$STUB_CLAIM_FILE"
-	_pcc_dispatch_stalled owner/repo "${TEST_ROOT}/repo" 123 42 current-runner >"$output_file" || return 1
-	output="$(<"$output_file")"
-	[[ "$output" == *PR_CHECKPOINT_CONTINUATION_DISPATCHED* &&
-		"$DISPATCH_ARGS" == *"continue-pr worker/issue-123 ${blocked_head} worker-bot"* ]] || return 1
-	# A winning claim prevents a second runner taking the same window.
-	STUB_ISSUE_JSON="$RELEASED_ISSUE_JSON"
-	STUB_COMMENTS_JSON=$(jq -c 'map(. + [{id:40,created_at:"2026-09-30T14:00:00Z",
-		author_association:"OWNER",user:{login:"current-runner"},
-		body:"DISPATCH_CLAIM nonce=n2 runner=current-runner"}])' <<<"$comments")
-	DISPATCH_ARGS=""
-	_pcc_dispatch_stalled owner/repo "${TEST_ROOT}/repo" 123 42 other-runner >"$output_file" || true
-	[[ -z "$DISPATCH_ARGS" ]] || return 1
-	# The existing per-PR fuse also applies to the newly admitted class.
-	STUB_COMMENTS_JSON="$comments"
-	_PCC_MAX_PR_RELEASES=1
-	printf '[]' >"$STUB_CLAIM_FILE"
-	_pcc_dispatch_stalled owner/repo "${TEST_ROOT}/repo" 123 42 current-runner >"$output_file" || return 1
-	output="$(<"$output_file")"
-	[[ "$output" == *STALLED_CHECKPOINT_ATTENTION_POSTED* && -z "$DISPATCH_ARGS" ]] || return 1
-	return 0
-)
-for terminal_reason in resource_contended permission_required input_required external_trigger_pending source_access_blocked target_code_blocker files_scope_excluded unknown; do
-	if test_contention_checkpoint "$terminal_reason"; then
-		print_result "contention window, exact-head claim and fuse; terminal approval preserved: ${terminal_reason}" 0
-	else
-		print_result "contention window, exact-head claim and fuse; terminal approval preserved: ${terminal_reason}" 1
-	fi
-done
 output_file="${TEST_ROOT}/expired-dispatch-output"
 _pcc_dispatch_stalled owner/repo "${TEST_ROOT}/repo" 123 42 current-runner >"$output_file" || true
 output="$(<"$output_file")"
