@@ -649,8 +649,8 @@ git() {
 }
 : >"$WRITES"
 _push_branch feature/original 0 owner/repo
-grep -qx "push -u origin ${LOCAL_HEAD}:refs/heads/feature/original" "$WRITES"
-check "completion pushes the ancestry-proven exact head without force" $?
+grep -qxF "push -u origin ${LOCAL_HEAD}:refs/heads/feature/original" "$WRITES"
+check "completion uses an ordinary push of the ancestry-proven head to the original branch" $?
 FAKE_LABELS='origin:worker,hold-for-review,no-takeover'
 : >"$WRITES"
 ! _push_branch feature/original 0 owner/repo && no_writes

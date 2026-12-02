@@ -87,10 +87,6 @@ git() {
 		# This synthetic repo has no ignored payloads; never inspect the caller's checkout.
 		return 0
 		;;
-	ls-remote)
-		# This unpublished synthetic branch has no remote ref (GH#41052).
-		return 0
-		;;
 	diff)
 		if [[ "$*" == "--cached --quiet" ]]; then
 			return 0
@@ -106,6 +102,10 @@ git() {
 		return 0
 		;;
 	fetch | rebase | push | commit)
+		return 0
+		;;
+	ls-remote)
+		# This fixture models unpublished work; never query the caller's remote.
 		return 0
 		;;
 	rev-parse)

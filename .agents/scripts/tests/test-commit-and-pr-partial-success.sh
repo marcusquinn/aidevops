@@ -827,7 +827,7 @@ fi
 
 if ! grep -q "git rebase" "$STUB_LOG" 2>/dev/null &&
 	grep -q "git rev-list --count origin/develop..HEAD" "$STUB_LOG" 2>/dev/null &&
-	grep -qx 'git push -u origin feature/t2767-test' "$STUB_LOG" 2>/dev/null; then
+	grep -qxF "git push -u origin feature/t2767-test" "$STUB_LOG" 2>/dev/null; then
 	pass "no-rebase recovery: skips rebase and pushes via wrapper path"
 else
 	fail "no-rebase recovery: skips rebase and pushes via wrapper path" \
