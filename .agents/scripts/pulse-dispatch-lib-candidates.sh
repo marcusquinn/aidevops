@@ -2,9 +2,21 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 # Extracted from pulse-dispatch-lib.sh; source the orchestrator, not this file.
+# Candidate orchestrator: filters, cycle timing, capability and pre-ranking state
+# live in guarded sibling modules. Keep prepasses, credential admission, timeout
+# execution and model/checkpoint admission here for existing source-path contracts.
 [[ "${BASH_SOURCE[0]}" == "${0}" ]] && set -euo pipefail
 [[ -n "${_PULSE_DISPATCH_CANDIDATES_LIB_LOADED:-}" ]] && return 0
 _PULSE_DISPATCH_CANDIDATES_LIB_LOADED=1
+
+# Match issue-sync-lib.sh for direct sourcing without a caller-owned SCRIPT_DIR.
+# Sibling imports still use BASH_SOURCE so an inherited SCRIPT_DIR cannot redirect them.
+if [[ -z "${SCRIPT_DIR:-}" ]]; then
+	_lib_path="${BASH_SOURCE[0]%/*}"
+	[[ "$_lib_path" == "${BASH_SOURCE[0]}" ]] && _lib_path="."
+	SCRIPT_DIR="$(cd "$_lib_path" && pwd)"
+	unset _lib_path
+fi
 
 # shellcheck source=terminal-blocker-circuit.sh
 source "${BASH_SOURCE[0]%/*}/terminal-blocker-circuit.sh"
