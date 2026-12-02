@@ -203,6 +203,86 @@ parse_options() {
 	return 0
 }
 
+# YouTube lists a video's original-speech automatic captions as <lang>-orig.
+# The plain automatic <lang> track can be a machine translation (tlang), which
+# YouTube throttles with HTTP 429 (GH#41085). These map a --sub-langs value to
+# the automatic (<lang>-orig) and uploader (<lang> plus regional variants)
+# selections. A list containing "all", "-pattern" discards and codes already
+# ending in -orig are kept as given. yt-dlp appends --sub-langs to any value
+# from a config file (the one `config` writes sets en), so each selection
+# starts with -all, which clears the inherited languages.
+readonly SUB_LANGS_RESET="-all"
+
+sub_langs_has_all() {
+	local langs="$1"
+	[[ ",$langs," == *,all,* ]]
+	return $?
+}
+
+auto_sub_langs() {
+	local langs="$1"
+	if sub_langs_has_all "$langs"; then
+		printf '%s,%s\n' "$SUB_LANGS_RESET" "$langs"
+		return 0
+	fi
+	local -a entries=()
+	local entry
+	local mapped="$SUB_LANGS_RESET"
+	IFS=',' read -r -a entries <<<"$langs"
+	for entry in ${entries[@]+"${entries[@]}"}; do
+		[[ -n "$entry" ]] || continue
+		if [[ "$entry" != -* && "$entry" != *-orig ]]; then
+			# Automatic tracks carry no region: en-US maps to en-orig.
+			if [[ "$entry" =~ ^([A-Za-z]{2,3})-([A-Za-z]{2}|[0-9]{3})$ ]]; then
+				entry="${BASH_REMATCH[1]}"
+			fi
+			entry="${entry}-orig"
+		fi
+		mapped="${mapped:+$mapped,}$entry"
+	done
+	printf '%s\n' "$mapped"
+	return 0
+}
+
+uploader_sub_langs() {
+	local langs="$1"
+	local -a entries=()
+	local entry
+	local mapped="$SUB_LANGS_RESET"
+	IFS=',' read -r -a entries <<<"$langs"
+	for entry in ${entries[@]+"${entries[@]}"}; do
+		[[ -n "$entry" ]] || continue
+		mapped="${mapped:+$mapped,}$entry"
+		# A bare code also matches regional uploader tracks such as en-US.
+		if [[ "$entry" =~ ^[A-Za-z]{2,3}$ ]]; then
+			mapped="${mapped},${entry}-.+"
+		fi
+	done
+	printf '%s\n' "$mapped"
+	return 0
+}
+
+# Prints the --sub-langs entries with no subtitle file in the directory yet.
+missing_sub_langs() {
+	local dir="$1"
+	local langs="$2"
+	local -a entries=()
+	local entry
+	local missing=""
+	IFS=',' read -r -a entries <<<"$langs"
+	for entry in ${entries[@]+"${entries[@]}"}; do
+		[[ -n "$entry" && "$entry" != -* ]] || continue
+		if ! compgen -G "$dir/*.${entry}.srt" >/dev/null &&
+			! compgen -G "$dir/*.${entry}-*.srt" >/dev/null &&
+			! compgen -G "$dir/*.${entry}.vtt" >/dev/null &&
+			! compgen -G "$dir/*.${entry}-*.vtt" >/dev/null; then
+			missing="${missing:+$missing,}$entry"
+		fi
+	done
+	printf '%s\n' "$missing"
+	return 0
+}
+
 # Resolve format string from shorthand
 resolve_format() {
 	local format="$1"
@@ -316,7 +396,7 @@ download_video() {
 		-f "$format" \
 		-o "$output_dir/%(title)s.%(ext)s" \
 		--write-auto-subs \
-		--sub-langs "$SUB_LANGS" \
+		--sub-langs "$(auto_sub_langs "$SUB_LANGS")" \
 		--convert-subs srt \
 		--embed-subs \
 		"${COMMON_ARGS[@]}" \
@@ -410,7 +490,7 @@ download_playlist() {
 		-f "$format" \
 		-o "$output_dir/%(playlist_index)03d - %(title)s.%(ext)s" \
 		--write-auto-subs \
-		--sub-langs "$SUB_LANGS" \
+		--sub-langs "$(auto_sub_langs "$SUB_LANGS")" \
 		--convert-subs srt \
 		--embed-subs \
 		--yes-playlist \
@@ -454,7 +534,7 @@ download_channel() {
 		-f "$format" \
 		-o "$output_dir/%(upload_date)s - %(title)s.%(ext)s" \
 		--write-auto-subs \
-		--sub-langs "$SUB_LANGS" \
+		--sub-langs "$(auto_sub_langs "$SUB_LANGS")" \
 		--convert-subs srt \
 		--embed-subs \
 		--yes-playlist \
@@ -496,18 +576,35 @@ download_transcript() {
 		extra_transcript_args+=(--write-info-json)
 	fi
 
-	yt-dlp \
-		--skip-download \
-		--write-auto-subs \
-		--write-subs \
-		--sub-langs "$SUB_LANGS" \
-		--convert-subs srt \
-		-o "$output_dir/%(title)s.%(ext)s" \
-		"${extra_transcript_args[@]}" \
-		"${EXTRA_ARGS[@]}" \
-		"$url"
+	local -a transcript_args=(
+		--skip-download
+		--convert-subs srt
+		-o "$output_dir/%(title)s.%(ext)s"
+		${extra_transcript_args[@]+"${extra_transcript_args[@]}"}
+		${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
+	)
 
-	local exit_code=$?
+	local exit_code=0
+	if sub_langs_has_all "$SUB_LANGS"; then
+		yt-dlp --write-subs --write-auto-subs --sub-langs "$SUB_LANGS_RESET,$SUB_LANGS" \
+			"${transcript_args[@]}" "$url" || exit_code=$?
+	else
+		# Uploader captions first, then the original-speech automatic track for
+		# languages still missing. --no-write-* overrides a yt-dlp config file.
+		yt-dlp --write-subs --no-write-auto-subs \
+			--sub-langs "$(uploader_sub_langs "$SUB_LANGS")" \
+			"${transcript_args[@]}" "$url" || exit_code=$?
+		local missing
+		missing=$(missing_sub_langs "$output_dir" "$SUB_LANGS")
+		if [[ -n "$missing" ]]; then
+			print_info "No uploader captions for: $missing; trying original-speech automatic captions"
+			exit_code=0
+			yt-dlp --write-auto-subs --no-write-subs \
+				--sub-langs "$(auto_sub_langs "$missing")" \
+				"${transcript_args[@]}" "$url" || exit_code=$?
+		fi
+	fi
+
 	if [[ $exit_code -eq 0 ]]; then
 		print_success "Transcript downloaded to: $output_dir"
 		# Show downloaded files
@@ -874,9 +971,10 @@ generate_config() {
 --embed-thumbnail
 --embed-chapters
 
-# Subtitles
+# Subtitles: en-orig is the original-speech automatic track. Plain "en" can be
+# a machine translation, which YouTube throttles with HTTP 429.
 --embed-subs
---sub-langs en
+--sub-langs en-orig
 --write-auto-subs
 --convert-subs srt
 
@@ -979,6 +1077,9 @@ Options:
   --no-info-json        Skip writing info JSON file
   --no-sleep            Disable rate-limiting sleep between downloads
   --sub-langs <langs>   Subtitle languages (default: en). Use "all" for all.
+                        Automatic subtitles use the original-speech track
+                        (<lang>-orig), never a machine translation; transcript
+                        tries uploader captions first.
 
 Examples:
   yt-dlp-helper.sh video "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
