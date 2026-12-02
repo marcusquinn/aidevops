@@ -2627,7 +2627,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19469 fix(setup): incremental/scoped agent deploys drop agent-source primary symlinks, OpenCode refuses to start #bug #interactive #priority:high ref:GH#41001 assignee:marcusquinn logged:2026-12-01 started:2026-12-02 -> [todo/tasks/t19469-brief.md] pr:#41011 completed:2026-12-02
 
-- [ ] t19470 fix(opencode-plugin): adaptive-thinking steps exhaust 32K output on reasoning and silently stop interactive sessions #bug #interactive #priority:high ref:GH#41002 assignee:marcusquinn logged:2026-12-01 started:2026-12-02 -> [todo/tasks/t19470-brief.md]
+- [x] t19470 fix(opencode-plugin): adaptive-thinking steps exhaust 32K output on reasoning and silently stop interactive sessions #bug #interactive #priority:high ref:GH#41002 assignee:marcusquinn pr:#41009 logged:2026-12-01 started:2026-12-02 -> [todo/tasks/t19470-brief.md] completed:2026-12-02
 
 ## In Progress
 
