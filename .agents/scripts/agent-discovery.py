@@ -13,7 +13,7 @@ from discovery_utils import atomic_json_write
 from agent_config import (
     discover_primary_agents, validate_subagent_refs,
     apply_disabled_agents, sort_key, display_to_filename,
-    managed_external_directories,
+    managed_external_directories, prune_missing_prompt_agents,
 )
 from opencode_operator_agents import extend_opencode_operator_subagents
 from subagent_validation import PLUGIN_ACTIVATION_SUBAGENTS
@@ -266,6 +266,7 @@ def _update_opencode_agents(config, sorted_agents_local, primary_agents_local):
         }
         converted = {name: _agent_to_v2(agent) for name, agent in sorted_agents_local.items()}
         config['agents'] = {**existing, **converted}
+        prune_missing_prompt_agents(config['agents'], agents_dir)
     else:
         existing = config.pop('agent', config.pop('agents', {}))
         existing = {
@@ -279,6 +280,7 @@ def _update_opencode_agents(config, sorted_agents_local, primary_agents_local):
             for name, agent in sorted_agents_local.items()
         }
         config['agent'] = {**existing, **converted}
+        prune_missing_prompt_agents(config['agent'], agents_dir)
     config['default_agent'] = "Build+"
 
 

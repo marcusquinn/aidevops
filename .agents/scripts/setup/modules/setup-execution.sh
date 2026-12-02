@@ -183,6 +183,14 @@ _setup_ensure_opencode_db_schedulers() {
 	return 0
 }
 
+# GH#41001: every agent deploy activates a new runtime bundle that lacks the
+# private primary-agent symlinks until this runs; generated OpenCode config that
+# references a missing prompt file stops OpenCode starting in every repository.
+_setup_sync_agent_sources_step() {
+	_time_step "sync_agent_sources" sync_agent_sources
+	return 0
+}
+
 _setup_run_ai_session_incremental() {
 	local os="$1"
 	local stamp_file="$HOME/.aidevops/.deployed-sha"
@@ -233,6 +241,7 @@ _setup_run_ai_session_incremental() {
 		_time_step "$SETUP_STAGE_OPENCODE_PLUGINS" setup_opencode_runtime_plugins || return $?
 		_time_step "$SETUP_STAGE_OPENCODE_SERVICE" setup_opencode_service
 		_time_step "$SETUP_STAGE_HOTFIX_CONFIG" _deploy_hotfix_config || return $?
+		_setup_sync_agent_sources_step
 		_time_step "$SETUP_STAGE_RUNTIME_CONFIG" _setup_reconcile_runtime_config || return $?
 	fi
 	if [[ "$_SETUP_AI_SESSION_NEEDS_CLI" -eq 1 ]]; then
@@ -288,6 +297,7 @@ _setup_run_scoped_stage() {
 		_time_step "$SETUP_STAGE_OPENCODE_PLUGINS" setup_opencode_runtime_plugins
 		_time_step "$SETUP_STAGE_OPENCODE_SERVICE" setup_opencode_service
 		_time_step "$SETUP_STAGE_HOTFIX_CONFIG" _deploy_hotfix_config
+		_setup_sync_agent_sources_step
 		;;
 	"$SETUP_STAGE_RUNTIME_CONFIG")
 		_time_step "$SETUP_STAGE_RUNTIME_CONFIG" _setup_reconcile_runtime_config

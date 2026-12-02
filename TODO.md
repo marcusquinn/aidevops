@@ -2625,6 +2625,10 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [ ] t19468 fix(release): classify post-release deploy setup-lock contention (exit 75) as deferred, not PARTIAL RELEASE SUCCESS failure #auto-dispatch #bug ref:GH#40992 logged:2026-12-01 -> [todo/tasks/t19468-brief.md]
 
+- [ ] t19469 fix(setup): incremental/scoped agent deploys drop agent-source primary symlinks, OpenCode refuses to start #bug #interactive #priority:high ref:GH#41001 assignee:marcusquinn logged:2026-12-01 started:2026-12-02 -> [todo/tasks/t19469-brief.md]
+
+- [ ] t19470 fix(opencode-plugin): adaptive-thinking steps exhaust 32K output on reasoning and silently stop interactive sessions #bug #interactive #priority:high ref:GH#41002 assignee:marcusquinn logged:2026-12-01 started:2026-12-02 -> [todo/tasks/t19470-brief.md]
+
 ## In Progress
 
 - [x] t18849 fix: stop .archive-verify-* scratch leaks from killed archive verification and unbounded prune #bug #type:bug #interactive tier:standard ref:GH#36468 assignee:alex-solovyev pr:#36472 logged:2026-11-02 started:2026-11-02 -> [todo/tasks/t18849-brief.md] completed:2026-11-02
