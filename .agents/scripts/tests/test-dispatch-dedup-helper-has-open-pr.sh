@@ -698,6 +698,7 @@ test_has_open_pr_worker_draft_routes_follow_continuation() {
 # Args: $1=label, $2=author, $3=createdAt, $4=comment updated_at, $5=checkpoint|protected
 _assert_unlabeled_draft_provenance() {
 	local label="$1" author="$2" created="$3" updated="$4" expected="$5"
+	local branch="${6:-feature/auto-20261202-100000-gh18950}"
 	local expires="" output="" rc=0 kind="protected"
 	expires=$(jq -rn '"2026-12-02T10:30:00Z" | fromdateiso8601')
 	GH_ISSUE_COMMENTS_JSON=$(jq -cn --arg exp "$expires" --arg upd "$updated" '[[
@@ -707,9 +708,9 @@ _assert_unlabeled_draft_provenance() {
 	]]')
 	export GH_ISSUE_COMMENTS_JSON
 	local pr
-	pr=$(jq -cn --arg author "$author" --arg created "$created" \
+	pr=$(jq -cn --arg author "$author" --arg created "$created" --arg branch "$branch" \
 		'{number:18950,title:"Worker checkpoint",body:"For #18950",isDraft:true,labels:[],
-		  headRefName:"feature/auto-20261202-100000-gh18950",createdAt:$created,author:{login:$author}}')
+		  headRefName:$branch,createdAt:$created,author:{login:$author}}')
 	set_gh_fixtures "marcusquinn/aidevops|open|#18950|[${pr}]"
 	output=$("$HELPER_SCRIPT" has-open-pr 18950 marcusquinn/aidevops 'unlabeled draft provenance') || rc=$?
 	[[ "$output" == WORKER_DRAFT_CHECKPOINT:* ]] && kind="checkpoint"
@@ -733,6 +734,10 @@ test_has_open_pr_classifies_unlabeled_draft_by_lease_provenance() {
 		runner-a "2026-12-02T11:00:00Z" "$ts" protected
 	_assert_unlabeled_draft_provenance "edited lease comment gives no provenance" \
 		runner-a "2026-12-02T10:10:00Z" "2026-12-02T10:05:00Z" protected
+	_assert_unlabeled_draft_provenance "unlabeled draft on a non-dispatch branch stays protected" \
+		runner-a "2026-12-02T10:10:00Z" "$ts" protected "manual/gh18950"
+	_assert_unlabeled_draft_provenance "unlabeled draft on a branch predating the lease stays protected" \
+		runner-a "2026-12-02T10:10:00Z" "$ts" protected "feature/auto-20261201-100000-gh18950"
 	return 0
 }
 

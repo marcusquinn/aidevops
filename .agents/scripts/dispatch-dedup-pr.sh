@@ -773,6 +773,9 @@ _ddpr_attempt_windows() {
 	pages=$(_ddpr_bounded_gh_read gh api --paginate --slurp \
 		"repos/${repo_slug}/issues/${issue_number}/comments?per_page=100" 2>/dev/null) || rc=$?
 	[[ "$rc" -eq 0 ]] || return "$rc"
+	# Minimizing finished-attempt comments bumps updated_at without a body edit;
+	# only an explicit lastEditedAt:null clears that, other edits keep the fence.
+	pages=$(_pr_checkpoint_normalise_hidden_unedited "$pages") || return "$_DDPR_LOOKUP_RC_RESPONSE_INVALID"
 	printf '%s' "$pages" | jq -ce '
 		def field($n): first(capture("(^|[[:space:]])" + $n + "=(?<v>[^[:space:]]+)") | .v) // "";
 		def epoch: try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch null;
@@ -843,8 +846,15 @@ _ddpr_classify_sibling_drafts() {
 			(names | any(startswith("origin:")) | not) and
 			((.author.login? // "") as $author |
 				((.createdAt // "") | try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch null) as $created |
-				$author != "" and $created != null and checkpoint_dispatch_identity == $issue and
-				any($windows[]; .login == $author and $created >= .start and $created <= .end));
+				# The dispatch branch embeds its UTC start time and issue; it must belong
+				# to this issue and begin shortly before or inside the proven window.
+				(([(.headRefName // "") | capture("^feature/auto-(?<d>[0-9]{8})-(?<t>[0-9]{6})-gh(?<n>[1-9][0-9]*)(?:-r[0-9]+)?$")] | first) as $br |
+					if $br == null or ($br.n | tonumber) != $issue then null
+					else (($br.d[0:4] + "-" + $br.d[4:6] + "-" + $br.d[6:8] + "T" +
+						$br.t[0:2] + ":" + $br.t[2:4] + ":" + $br.t[4:6] + "Z") | try fromdateiso8601 catch null) end) as $branch_at |
+				$author != "" and $created != null and $branch_at != null and
+				any($windows[]; .login == $author and $created >= .start and $created <= .end and
+					$branch_at >= (.start - 600) and $branch_at <= .end));
 		# GH#39908: a pulse-handed-over interactive draft (origin:worker-takeover)
 		# is a worker checkpoint, matching checkpoint_protected.
 		def dedup_protected: checkpoint_interactive_handed_over as $handed_over | names | any(
