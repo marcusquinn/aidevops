@@ -605,7 +605,7 @@ test_review_shape_enforces_exact_contract() {
 	fi
 
 	local pipe_cell=""
-	pipe_cell="${valid_review/| Reproducible | Yes | Documented |/| Reproducible | Yes | run \`a | b\` and a\\|b |}"
+	pipe_cell="${valid_review/| Reproducible | Yes | Documented |/| Reproducible | Yes | run \`a \\| b\` and a\\|b |}"
 	reason=$(_triage_review_shape_failure_reason "$pipe_cell" "issue")
 	if [[ -n "$reason" ]]; then
 		ok=1
@@ -616,6 +616,12 @@ test_review_shape_enforces_exact_contract() {
 	if [[ "$reason" != "invalid-review-shape" ]]; then
 		ok=1
 		details="${details} raw_pipe=${reason:-<empty>}"
+	fi
+	pipe_cell="${valid_review/| Reproducible | Yes | Documented |/| Reproducible | Yes | run \`a | b\` |}"
+	reason=$(_triage_review_shape_failure_reason "$pipe_cell" "issue")
+	if [[ "$reason" != "invalid-review-shape" ]]; then
+		ok=1
+		details="${details} raw_code_pipe=${reason:-<empty>}"
 	fi
 
 	reason=$(_triage_review_shape_failure_reason "$valid_pr_review" "issue")

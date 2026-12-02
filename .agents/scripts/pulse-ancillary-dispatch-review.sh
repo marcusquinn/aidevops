@@ -597,8 +597,9 @@ import sys
 lines = [line for line in sys.stdin.read().splitlines() if line]
 item_kind = sys.argv[1]
 
-# Notes cell: no raw pipes, except escaped pipes (\|) or pipes inside backtick code spans.
-NOTE = r"(?:`[^`\n]*`|\\\||[^|\n])+"
+# Notes cell: no raw pipes (even inside code spans); escaped pipes (\|) are allowed.
+# Alternatives are non-overlapping (backslash is only consumed with a following pipe or alone), so matching stays linear.
+NOTE = r"(?:\\\||[^|\n\\]|\\(?!\|))+"
 
 def exact(value):
     return lambda line: line == value
