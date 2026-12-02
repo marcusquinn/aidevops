@@ -168,7 +168,7 @@ section "Memory: Store and Recall"
 
 # Test: store returns success
 store_output=$(mem store --content "Bash arrays need declare -a with indexed arrays" --type "CODEBASE_PATTERN" --tags "bash,arrays")
-if echo "$store_output" | grep -qi "stored\|ok\|success"; then
+if grep -qi "stored\|ok\|success" <<<"$store_output"; then
 	pass "memory store reports success"
 else
 	fail "memory store output unexpected" "$store_output"
@@ -176,7 +176,7 @@ fi
 
 # Test: recall finds stored content
 recall_output=$(mem recall --query "bash arrays")
-if echo "$recall_output" | grep -qi "arrays\|bash"; then
+if grep -qi "arrays\|bash" <<<"$recall_output"; then
 	pass "memory recall finds stored content by keyword"
 else
 	fail "memory recall did not find stored content" "$recall_output"
@@ -185,7 +185,7 @@ fi
 # Test: recall with type filter
 mem store --content "User prefers dark mode in terminal" --type "USER_PREFERENCE" --tags "ui,terminal" >/dev/null
 recall_typed=$(mem recall --query "dark mode" --type "USER_PREFERENCE")
-if echo "$recall_typed" | grep -qi "dark mode"; then
+if grep -qi "dark mode" <<<"$recall_typed"; then
 	pass "memory recall with --type filter works"
 else
 	fail "memory recall with --type filter failed" "$recall_typed"
@@ -194,7 +194,7 @@ fi
 # Test: FTS5 hyphenated query (t139 regression)
 mem store --content "Fixed pre-commit hook for shellcheck" --type "WORKING_SOLUTION" --tags "pre-commit,shellcheck" >/dev/null
 recall_hyphen=$(mem recall --query "pre-commit hook" 2>&1)
-if echo "$recall_hyphen" | grep -qiE "error.*column|fts5.*syntax"; then
+if grep -qiE "error.*column|fts5.*syntax" <<<"$recall_hyphen"; then
 	fail "FTS5 hyphenated query causes error (t139 regression)" "$recall_hyphen"
 else
 	pass "FTS5 hyphenated query works without error (t139)"
@@ -216,7 +216,7 @@ fi
 section "Memory: Stats"
 
 stats_output=$(mem stats)
-if echo "$stats_output" | grep -qiE "total|memories|entries|count"; then
+if grep -qiE "total|memories|entries|count" <<<"$stats_output"; then
 	pass "memory stats produces output"
 else
 	fail "memory stats output unexpected" "$stats_output"
@@ -231,7 +231,7 @@ original_id=$(echo "$original_output" | grep -oE 'mem_[a-z0-9_]+' | head -1 || t
 if [[ -n "$original_id" ]]; then
 	# Store an update that supersedes the original
 	update_output=$(mem store --content "Favorite color is now green" --type "USER_PREFERENCE" --tags "preference" --supersedes "$original_id" --relation updates 2>&1 || true)
-	if echo "$update_output" | grep -qi "stored\|ok\|success"; then
+	if grep -qi "stored\|ok\|success" <<<"$update_output"; then
 		pass "Relational versioning: store with --supersedes works"
 	else
 		# May not support --supersedes flag yet, that's OK
@@ -245,7 +245,7 @@ section "Memory: Namespace Isolation"
 
 # Store in a namespace
 ns_output=$(mem --namespace test-runner store --content "Runner-specific config" --type "TOOL_CONFIG" --tags "runner" 2>&1)
-if echo "$ns_output" | grep -qi "stored\|ok\|success"; then
+if grep -qi "stored\|ok\|success" <<<"$ns_output"; then
 	pass "Namespace store works"
 
 	# Verify namespace directory created
@@ -257,7 +257,7 @@ if echo "$ns_output" | grep -qi "stored\|ok\|success"; then
 
 	# Recall from namespace
 	ns_recall=$(mem --namespace test-runner recall --query "runner config" 2>&1)
-	if echo "$ns_recall" | grep -qi "runner\|config"; then
+	if grep -qi "runner\|config" <<<"$ns_recall"; then
 		pass "Namespace recall finds namespace-specific content"
 	else
 		fail "Namespace recall failed" "$ns_recall"
@@ -268,7 +268,7 @@ fi
 
 # Invalid namespace name
 invalid_ns=$(mem --namespace "invalid namespace!" store --content "test" --type "CONTEXT" 2>&1 || true)
-if echo "$invalid_ns" | grep -qi "invalid"; then
+if grep -qi "invalid" <<<"$invalid_ns"; then
 	pass "Invalid namespace name rejected"
 else
 	fail "Invalid namespace name was not rejected"
@@ -278,7 +278,7 @@ section "Memory: Prune"
 
 # Prune with dry-run (should not delete anything)
 prune_output=$(mem prune --dry-run 2>&1 || true)
-if echo "$prune_output" | grep -qiE "prune|would|dry|entries|0"; then
+if grep -qiE "prune|would|dry|entries|0" <<<"$prune_output"; then
 	pass "memory prune --dry-run works"
 else
 	skip "memory prune --dry-run output unexpected" "$prune_output"
@@ -287,7 +287,7 @@ fi
 section "Memory: Help"
 
 help_output=$(mem help 2>&1)
-if echo "$help_output" | grep -qiE "usage|store|recall|memory|COMMANDS"; then
+if grep -qiE "usage|store|recall|memory|COMMANDS" <<<"$help_output"; then
 	pass "memory help shows usage information"
 else
 	fail "memory help output unexpected" "$(echo "$help_output" | head -3)"
@@ -301,7 +301,7 @@ first_store=$(mem store --content "$dedup_content" --type "WORKING_SOLUTION" --t
 first_id=$(echo "$first_store" | grep -oE 'mem_[a-z0-9_]+' | head -1 || true)
 
 second_store=$(mem store --content "$dedup_content" --type "WORKING_SOLUTION" --tags "dedup-test")
-if echo "$second_store" | grep -qi "duplicate"; then
+if grep -qi "duplicate" <<<"$second_store"; then
 	pass "Exact duplicate detected on store"
 else
 	fail "Exact duplicate not detected on store" "$second_store"
@@ -317,7 +317,7 @@ fi
 
 # Test: near-duplicate (different case/punctuation) is detected
 near_dup_store=$(mem store --content "Exact Duplicate Test Content For Deduplication!" --type "WORKING_SOLUTION" --tags "near-dedup" 2>&1)
-if echo "$near_dup_store" | grep -qi "duplicate"; then
+if grep -qi "duplicate" <<<"$near_dup_store"; then
 	pass "Near-duplicate (case/punctuation) detected on store"
 else
 	fail "Near-duplicate not detected on store" "$near_dup_store"
@@ -325,7 +325,7 @@ fi
 
 # Test: different content is NOT flagged as duplicate
 unique_store=$(mem store --content "Completely unique content that should not match anything" --type "CONTEXT" --tags "unique-test")
-if echo "$unique_store" | grep -qi "stored\|ok\|success"; then
+if grep -qi "stored\|ok\|success" <<<"$unique_store"; then
 	pass "Unique content stored successfully (not flagged as duplicate)"
 else
 	fail "Unique content was incorrectly flagged" "$unique_store"
@@ -334,7 +334,7 @@ fi
 # Test: relational updates bypass dedup check
 if [[ -n "$first_id" ]]; then
 	relational_store=$(mem store --content "$dedup_content" --type "WORKING_SOLUTION" --supersedes "$first_id" --relation updates 2>&1)
-	if echo "$relational_store" | grep -qi "stored\|ok\|success"; then
+	if grep -qi "stored\|ok\|success" <<<"$relational_store"; then
 		pass "Relational update bypasses dedup check"
 	else
 		fail "Relational update was blocked by dedup" "$relational_store"
@@ -352,7 +352,7 @@ mem_db "INSERT INTO learnings (id, session_id, content, type, tags, confidence, 
 
 # Test: dedup --dry-run shows duplicates without removing
 dedup_dry=$(mem dedup --dry-run 2>&1)
-if echo "$dedup_dry" | grep -qiE "dry.run|would remove|duplicate"; then
+if grep -qiE "dry.run|would remove|duplicate" <<<"$dedup_dry"; then
 	pass "dedup --dry-run reports duplicates"
 else
 	fail "dedup --dry-run output unexpected" "$dedup_dry"
@@ -368,7 +368,7 @@ fi
 
 # Test: dedup actually removes duplicates
 dedup_output=$(mem dedup 2>&1)
-if echo "$dedup_output" | grep -qiE "removed|duplicates|no duplicates"; then
+if grep -qiE "removed|duplicates|no duplicates" <<<"$dedup_output"; then
 	pass "dedup command executes successfully"
 else
 	fail "dedup command output unexpected" "$dedup_output"
@@ -386,7 +386,7 @@ fi
 mem_db "INSERT INTO learnings (id, session_id, content, type, tags, confidence, created_at, event_date, project_path, source) VALUES ('mem_exact_001', 'test', 'Exact only test', 'CONTEXT', 'exact', 'medium', datetime('now'), datetime('now'), '/test', 'manual');"
 mem_db "INSERT INTO learnings (id, session_id, content, type, tags, confidence, created_at, event_date, project_path, source) VALUES ('mem_exact_002', 'test', 'Exact only test', 'CONTEXT', 'exact2', 'medium', datetime('now'), datetime('now'), '/test', 'manual');"
 dedup_exact=$(mem dedup --exact-only 2>&1)
-if echo "$dedup_exact" | grep -qiE "removed|duplicates|no duplicates"; then
+if grep -qiE "removed|duplicates|no duplicates" <<<"$dedup_exact"; then
 	pass "dedup --exact-only executes successfully"
 else
 	fail "dedup --exact-only output unexpected" "$dedup_exact"
@@ -396,7 +396,7 @@ section "Memory: Validate (Enhanced)"
 
 # Validate should report on duplicates
 validate_output=$(mem validate 2>&1)
-if echo "$validate_output" | grep -qiE "validation|stale|duplicate|size"; then
+if grep -qiE "validation|stale|duplicate|size" <<<"$validate_output"; then
 	pass "validate produces comprehensive report"
 else
 	fail "validate output missing expected sections" "$validate_output"
@@ -420,7 +420,7 @@ rm -f "$AIDEVOPS_MEMORY_DIR/.last_auto_prune"
 
 # Store something to trigger auto-prune
 auto_prune_store=$(mem store --content "Trigger auto-prune by storing new content" --type "CONTEXT" --tags "auto-prune-trigger" 2>&1)
-if echo "$auto_prune_store" | grep -qi "stored\|ok\|success\|auto-pruned\|prune"; then
+if grep -qi "stored\|ok\|success\|auto-pruned\|prune" <<<"$auto_prune_store"; then
 	pass "Store with auto-prune trigger succeeds"
 else
 	fail "Store with auto-prune trigger failed" "$auto_prune_store"
@@ -445,13 +445,13 @@ fi
 section "Memory: Help (dedup listed)"
 
 help_dedup=$(mem help 2>&1)
-if echo "$help_dedup" | grep -qi "dedup"; then
+if grep -qi "dedup" <<<"$help_dedup"; then
 	pass "Help text includes dedup command"
 else
 	fail "Help text missing dedup command"
 fi
 
-if echo "$help_dedup" | grep -qi "auto-prun"; then
+if grep -qi "auto-prun" <<<"$help_dedup"; then
 	pass "Help text mentions auto-pruning"
 else
 	fail "Help text missing auto-pruning info"
@@ -483,7 +483,7 @@ section "Mail: Agent Registration"
 
 # Register an agent
 reg_output=$(mail_cmd register --agent "test-agent-1" --role "worker" 2>&1)
-if echo "$reg_output" | grep -qiE "register|success|ok"; then
+if grep -qiE "register|success|ok" <<<"$reg_output"; then
 	pass "Agent registration works"
 else
 	fail "Agent registration failed" "$(echo "$reg_output" | head -3)"
@@ -494,7 +494,7 @@ mail_cmd register --agent "test-agent-2" --role "orchestrator" >/dev/null 2>&1
 
 # List agents
 agents_output=$(mail_cmd agents 2>&1)
-if echo "$agents_output" | grep -q "test-agent-1"; then
+if grep -q "test-agent-1" <<<"$agents_output"; then
 	pass "Registered agent appears in agent list"
 else
 	fail "Registered agent not in list" "$agents_output"
@@ -504,7 +504,7 @@ section "Mail: Send and Receive"
 
 # Send a message
 send_output=$(mail_cmd send --from "test-agent-1" --to "test-agent-2" --type "task_dispatch" --payload "Please process task t001" 2>&1)
-if echo "$send_output" | grep -qiE "sent|success|ok|msg-"; then
+if grep -qiE "sent|success|ok|msg-" <<<"$send_output"; then
 	pass "mail send works"
 else
 	fail "mail send failed" "$(echo "$send_output" | head -3)"
@@ -512,7 +512,7 @@ fi
 
 # Check inbox
 check_output=$(mail_cmd check --agent "test-agent-2" 2>&1)
-if echo "$check_output" | grep -qiE "1|unread|message"; then
+if grep -qiE "1|unread|message" <<<"$check_output"; then
 	pass "mail check shows unread messages"
 else
 	fail "mail check did not show unread messages" "$check_output"
@@ -523,7 +523,7 @@ fi
 msg_id=$(mail_db "SELECT id FROM messages WHERE to_agent = 'test-agent-2' LIMIT 1;" 2>/dev/null || echo "")
 if [[ -n "$msg_id" ]]; then
 	read_output=$(mail_cmd read "$msg_id" 2>&1)
-	if echo "$read_output" | grep -qiE "task t001|process|payload"; then
+	if grep -qiE "task t001|process|payload" <<<"$read_output"; then
 		pass "mail read shows message content"
 	else
 		fail "mail read did not show content" "$(echo "$read_output" | head -3)"
@@ -544,7 +544,7 @@ section "Mail: Archive"
 
 if [[ -n "$msg_id" ]]; then
 	archive_output=$(mail_cmd archive "$msg_id" 2>&1)
-	if echo "$archive_output" | grep -qiE "archived|success|ok"; then
+	if grep -qiE "archived|success|ok" <<<"$archive_output"; then
 		pass "mail archive works"
 	else
 		fail "mail archive failed" "$(echo "$archive_output" | head -3)"
@@ -564,7 +564,7 @@ section "Mail: Message Types"
 # Test all valid message types
 for msg_type in task_dispatch status_report discovery request broadcast; do
 	type_output=$(mail_cmd send --from "test-agent-1" --to "test-agent-2" --type "$msg_type" --payload "Test $msg_type" 2>&1)
-	if echo "$type_output" | grep -qiE "sent|success|ok|msg-"; then
+	if grep -qiE "sent|success|ok|msg-" <<<"$type_output"; then
 		pass "mail send type=$msg_type"
 	else
 		fail "mail send type=$msg_type failed" "$(echo "$type_output" | head -3)"
@@ -573,7 +573,7 @@ done
 
 # Test invalid message type
 invalid_type_output=$(mail_cmd send --from "test-agent-1" --to "test-agent-2" --type "invalid_type" --payload "Test" 2>&1 || true)
-if echo "$invalid_type_output" | grep -qiE "invalid|error|constraint"; then
+if grep -qiE "invalid|error|constraint" <<<"$invalid_type_output"; then
 	pass "Invalid message type rejected"
 else
 	fail "Invalid message type was not rejected" "$invalid_type_output"
@@ -583,7 +583,7 @@ section "Mail: Priority"
 
 # Send with priority
 priority_output=$(mail_cmd send --from "test-agent-1" --to "test-agent-2" --type "request" --priority "high" --payload "Urgent request" 2>&1)
-if echo "$priority_output" | grep -qiE "sent|success|ok|msg-"; then
+if grep -qiE "sent|success|ok|msg-" <<<"$priority_output"; then
 	pass "mail send with --priority works"
 else
 	fail "mail send with --priority failed" "$(echo "$priority_output" | head -3)"
@@ -592,7 +592,7 @@ fi
 section "Mail: Status"
 
 status_output=$(mail_cmd status 2>&1)
-if echo "$status_output" | grep -qiE "message|agent|total|unread|mail"; then
+if grep -qiE "message|agent|total|unread|mail" <<<"$status_output"; then
 	pass "mail status produces summary"
 else
 	fail "mail status output unexpected" "$status_output"
@@ -601,7 +601,7 @@ fi
 section "Mail: Deregister"
 
 dereg_output=$(mail_cmd deregister --agent "test-agent-1" 2>&1)
-if echo "$dereg_output" | grep -qiE "deregister|removed|success|ok|inactive"; then
+if grep -qiE "deregister|removed|success|ok|inactive" <<<"$dereg_output"; then
 	pass "Agent deregistration works"
 else
 	fail "Agent deregistration failed" "$(echo "$dereg_output" | head -3)"
@@ -610,7 +610,7 @@ fi
 section "Mail: Prune"
 
 prune_mail_output=$(mail_cmd prune 2>&1 || true)
-if echo "$prune_mail_output" | grep -qiE "prune|storage|archived|messages|0"; then
+if grep -qiE "prune|storage|archived|messages|0" <<<"$prune_mail_output"; then
 	pass "mail prune works"
 else
 	skip "mail prune output unexpected" "$prune_mail_output"
@@ -620,7 +620,7 @@ section "Mail: Help"
 
 # mail-helper.sh doesn't have a cmd_help but main() should show usage on unknown command
 help_mail=$(mail_cmd help 2>&1 || true)
-if echo "$help_mail" | grep -qiE "usage|send|check|read|mail|commands"; then
+if grep -qiE "usage|send|check|read|mail|commands" <<<"$help_mail"; then
 	pass "mail help shows usage information"
 else
 	fail "mail help output unexpected" "$(echo "$help_mail" | head -3)"
@@ -641,7 +641,7 @@ section "Embeddings: Help and CLI"
 
 # Test: help command works
 emb_help=$(emb help 2>&1)
-if echo "$emb_help" | grep -qiE "provider|setup|search|hybrid"; then
+if grep -qiE "provider|setup|search|hybrid" <<<"$emb_help"; then
 	pass "embeddings help shows provider and hybrid info"
 else
 	fail "embeddings help missing expected content" "$(echo "$emb_help" | head -3)"
@@ -651,7 +651,7 @@ section "Embeddings: Provider Configuration"
 
 # Test: provider command shows default
 emb_provider=$(emb provider 2>&1)
-if echo "$emb_provider" | grep -qiE "local|current"; then
+if grep -qiE "local|current" <<<"$emb_provider"; then
 	pass "embeddings provider shows default (local)"
 else
 	fail "embeddings provider output unexpected" "$emb_provider"
@@ -663,7 +663,7 @@ echo "provider=openai" >"$AIDEVOPS_MEMORY_DIR/.embeddings-config"
 echo "configured_at=2025-01-01T00:00:00Z" >>"$AIDEVOPS_MEMORY_DIR/.embeddings-config"
 
 emb_provider_openai=$(emb provider 2>&1)
-if echo "$emb_provider_openai" | grep -qiE "openai"; then
+if grep -qiE "openai" <<<"$emb_provider_openai"; then
 	pass "embeddings provider reads openai from config"
 else
 	fail "embeddings provider did not read openai config" "$emb_provider_openai"
@@ -672,7 +672,7 @@ fi
 # Test: provider switch back to local
 echo "provider=local" >"$AIDEVOPS_MEMORY_DIR/.embeddings-config"
 emb_provider_local=$(emb provider 2>&1)
-if echo "$emb_provider_local" | grep -qiE "local"; then
+if grep -qiE "local" <<<"$emb_provider_local"; then
 	pass "embeddings provider reads local from config"
 else
 	fail "embeddings provider did not read local config" "$emb_provider_local"
@@ -680,7 +680,7 @@ fi
 
 # Test: invalid provider rejected
 emb_invalid=$(emb provider "invalid" 2>&1 || true)
-if echo "$emb_invalid" | grep -qiE "invalid|error"; then
+if grep -qiE "invalid|error" <<<"$emb_invalid"; then
 	pass "embeddings rejects invalid provider"
 else
 	fail "embeddings did not reject invalid provider" "$emb_invalid"
@@ -691,7 +691,7 @@ section "Embeddings: Status Without Index"
 # Test: status works when no index exists
 rm -f "$AIDEVOPS_MEMORY_DIR/embeddings.db"
 emb_status=$(emb status 2>&1)
-if echo "$emb_status" | grep -qiE "not created|setup"; then
+if grep -qiE "not created|setup" <<<"$emb_status"; then
 	pass "embeddings status reports no index"
 else
 	fail "embeddings status output unexpected" "$emb_status"
@@ -721,7 +721,7 @@ section "Embeddings: Graceful Degradation"
 
 # Test: search fails gracefully when no index
 emb_search_noindex=$(emb search "test query" 2>&1 || true)
-if echo "$emb_search_noindex" | grep -qiE "not found|setup|missing|error"; then
+if grep -qiE "not found|setup|missing|error" <<<"$emb_search_noindex"; then
 	pass "search fails gracefully when no index"
 else
 	fail "search did not fail gracefully" "$emb_search_noindex"
@@ -732,7 +732,7 @@ section "Embeddings: Memory Helper --hybrid Flag"
 # Test: --hybrid flag is accepted by memory-helper.sh recall
 # (will fail gracefully since no embeddings are set up, but should not crash)
 hybrid_output=$(mem recall --query "test" --hybrid 2>&1 || true)
-if echo "$hybrid_output" | grep -qiE "not available|setup|error|not found"; then
+if grep -qiE "not available|setup|error|not found" <<<"$hybrid_output"; then
 	pass "memory recall --hybrid fails gracefully without embeddings"
 else
 	# It might also succeed if embeddings happen to be available
