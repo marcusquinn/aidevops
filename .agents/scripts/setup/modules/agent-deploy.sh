@@ -1264,6 +1264,32 @@ _deploy_stable_buzz_plugin() {
 	return 0
 }
 
+# GH#41057: carry private primary-agent root links (<name>.md -> custom/... or
+# draft/...) from the active tree into the staged bundle so activation is atomic
+# for existing agents. New/renamed agents are still added by the post-activation
+# sync. Never overrides a file the staged bundle ships.
+_carry_forward_private_agent_links() {
+	local active_dir="$1"
+	local staged_dir="$2"
+	local link="" name="" dest="" resolved=""
+
+	[[ -d "$active_dir" && -d "$staged_dir" ]] || return 0
+	for link in "$active_dir"/*.md; do
+		[[ -L "$link" ]] || continue
+		name="${link##*/}"
+		dest="$staged_dir/$name"
+		[[ -e "$dest" || -L "$dest" ]] && continue
+		resolved=$(readlink "$link") || continue
+		case "$resolved" in
+		*/custom/* | */draft/* | custom/* | draft/*) ;;
+		*) continue ;;
+		esac
+		[[ -e "$link" ]] || continue
+		ln -s "$resolved" "$dest" || true
+	done
+	return 0
+}
+
 deploy_aidevops_agents() {
 	print_info "Deploying aidevops agents to ~/.aidevops/agents/..."
 
@@ -1285,6 +1311,7 @@ deploy_aidevops_agents() {
 	else
 		_runtime_bundle_stage "$repo_dir" "$source_dir" "$target_dir" "$plugins_file" || return $?
 	fi
+	_carry_forward_private_agent_links "$target_dir" "$_AIDEVOPS_STAGED_BUNDLE_DIR/agents"
 	_runtime_bundle_activate "$target_dir" "$_AIDEVOPS_STAGED_BUNDLE_DIR" || return $?
 	_verify_agents_deploy_or_restore "$source_dir" "$target_dir" || return 1
 	pin_aidevops_active_runtime_bundle_root || {
