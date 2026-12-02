@@ -1147,8 +1147,17 @@ terminal_blocker_observation_hold_active() {
 	local repo_path="$5"
 	local fingerprint=""
 	local observation="" marker="" observed_revision="" reason="" retry="" current_revision=""
+	local authoritative_status=0
 	terminal_blocker_dated_hold_active "$comments_json" && return 0
 	terminal_blocker_session_cap_hold_active "$issue_json" "$repo_slug" "$issue_number" && return 0
+	# Release-side peer evidence may add a hold, never suppress an existing
+	# authoritative one with a newer observation of an obsolete revision.
+	if [[ "${TERMINAL_BLOCKER_HOLD_TRUSTED:-}" == true ]]; then
+		TERMINAL_BLOCKER_HOLD_TRUSTED=false terminal_blocker_observation_hold_active \
+			"$comments_json" "$issue_json" "$repo_slug" "$issue_number" "$repo_path" && return 0
+		authoritative_status=$?
+		[[ "$authoritative_status" -eq 1 ]] || return "$authoritative_status"
+	fi
 	observation=$(_terminal_blocker_latest_marker "$comments_json" "$_TBC_OBSERVATION_MARKER revision=") || observation=""
 	[[ -n "$observation" ]] || return 1
 	marker=$(printf '%s' "$observation" | jq -r --arg marker "$_TBC_OBSERVATION_MARKER" '
