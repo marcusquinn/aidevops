@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 # Candidate cycle budgets and enumeration timing; sourced by the candidates library.
-[[ "${BASH_SOURCE[0]}" == "${0}" ]] && set -euo pipefail
 [[ -n "${_PULSE_DISPATCH_CANDIDATES_TIMING_LIB_LOADED:-}" ]] && return 0
 _PULSE_DISPATCH_CANDIDATES_TIMING_LIB_LOADED=1
 
