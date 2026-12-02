@@ -666,6 +666,7 @@ _rh_self_probe() {
 		return 1
 		;;
 	esac
+	# Preserve worker GitHub auth/config across the cleared-env boundary.
 	local passthrough=""
 	passthrough=$(_rh_github_probe_passthrough)
 	output=$(bash "$sandbox_helper" run --timeout "$RUNNER_HEALTH_PROBE_TIMEOUT_SECS" \
