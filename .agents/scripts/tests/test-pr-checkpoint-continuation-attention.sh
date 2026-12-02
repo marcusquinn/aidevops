@@ -8,8 +8,10 @@
 # launch/re-arm cases so bounded suite output preserves acceptance evidence.
 test_contention_checkpoint() (
 	local reason="$1" comments="" output="" output_file="${TEST_ROOT}/contention-output"
+	local mode="${2:-released}"
 	local RELEASED_ISSUE_JSON='{"number":123,"body":"Preserve checkpoint scope","state":"open","labels":[{"name":"status:available"}],"assignees":[]}'
-	local STUB_POST_DIR="${TEST_ROOT}/posts-contention-${reason}"
+	[[ "$mode" != assigned ]] || RELEASED_ISSUE_JSON="$(valid_issue_json)"
+	local STUB_POST_DIR="${TEST_ROOT}/posts-contention-${reason}-${mode}"
 	export STUB_POST_DIR
 	mkdir -p "$STUB_POST_DIR"
 	date() {
@@ -29,6 +31,7 @@ test_contention_checkpoint() (
 		else . end))')"
 	STUB_COMMENTS_JSON="$comments"
 	DISPATCH_ARGS=""
+	PCC_ALLOW_RELEASED=false
 	_PCC_TERMINAL_ACTION_SECONDS=0
 	_PCC_LAND_PAUSED_CHECKPOINTS=0
 	local PCC_TEST_NOW=1790773800
@@ -43,12 +46,16 @@ test_contention_checkpoint() (
 	local release_epoch=""
 	release_epoch=$(jq -r 'flatten[] | select(.id == 21) | .created_at | fromdateiso8601' <<<"$comments")
 	PCC_TEST_NOW=$((release_epoch + 43199))
-	output=$(_pcc_dispatch_stalled owner/repo "${TEST_ROOT}/repo" 123 42 current-runner) || return 1
+	output=$(_pcc_dispatch_command owner/repo "${TEST_ROOT}/repo" 42 123 worker-bot current-runner) || return 1
 	[[ "$output" == *reason=resource_contended*rearm_window_pending* ]] || return 1
+	_PCC_ATTENTION_REARM_SECONDS=0
+	output=$(_pcc_dispatch_command owner/repo "${TEST_ROOT}/repo" 42 123 worker-bot current-runner) || return 1
+	[[ "$output" == *rearm_window_pending* && -z "$DISPATCH_ARGS" ]] || return 1
+	_PCC_ATTENTION_REARM_SECONDS=43200
 	# Run without command substitution to inspect the actual dispatch arguments.
 	PCC_TEST_NOW=$((release_epoch + 43200))
 	printf '[]' >"$STUB_CLAIM_FILE"
-	_pcc_dispatch_stalled owner/repo "${TEST_ROOT}/repo" 123 42 current-runner >"$output_file" || return 1
+	_pcc_dispatch_command owner/repo "${TEST_ROOT}/repo" 42 123 worker-bot current-runner >"$output_file" || return 1
 	output="$(<"$output_file")"
 	[[ "$output" == *PR_CHECKPOINT_CONTINUATION_DISPATCHED* &&
 		"$DISPATCH_ARGS" == *"continue-pr worker/issue-123 ${blocked_head} worker-bot"* ]] || return 1
@@ -58,13 +65,14 @@ test_contention_checkpoint() (
 		author_association:"OWNER",user:{login:"current-runner"},
 		body:"DISPATCH_CLAIM nonce=n2 runner=current-runner"}])' <<<"$comments")
 	DISPATCH_ARGS=""
-	_pcc_dispatch_stalled owner/repo "${TEST_ROOT}/repo" 123 42 other-runner >"$output_file" || true
+	_pcc_dispatch_stalled owner/repo "${TEST_ROOT}/repo" 123 42 other-runner worker-bot >"$output_file" || true
 	[[ -z "$DISPATCH_ARGS" ]] || return 1
 	# The existing per-PR fuse also applies to the newly admitted class.
 	STUB_COMMENTS_JSON="$comments"
 	_PCC_MAX_PR_RELEASES=1
 	printf '[]' >"$STUB_CLAIM_FILE"
-	_pcc_dispatch_stalled owner/repo "${TEST_ROOT}/repo" 123 42 current-runner >"$output_file" || return 1
+	PCC_ALLOW_RELEASED=false
+	_pcc_dispatch_command owner/repo "${TEST_ROOT}/repo" 42 123 worker-bot current-runner >"$output_file" || return 1
 	output="$(<"$output_file")"
 	[[ "$output" == *STALLED_CHECKPOINT_ATTENTION_POSTED* && -z "$DISPATCH_ARGS" ]] || return 1
 	return 0
@@ -76,6 +84,11 @@ for terminal_reason in resource_contended permission_required input_required ext
 		print_result "contention window, exact-head claim and fuse; terminal approval preserved: ${terminal_reason}" 1
 	fi
 done
+if test_contention_checkpoint resource_contended assigned; then
+	print_result "assigned public dispatch enforces contention window, disabled retry and per-PR fuse" 0
+else
+	print_result "assigned public dispatch enforces contention window, disabled retry and per-PR fuse" 1
+fi
 
 # t18869: an attended draft is re-checked each cycle; one new record per changed
 # template refusal reason, none when the reason is unchanged.

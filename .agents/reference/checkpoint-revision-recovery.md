@@ -140,6 +140,10 @@ terminal lease is ignored, GH#33839), Pulse routes the draft by release reason:
   edit or revision-bound approval is needed. This matches the blocker writer's
   “no person needs to act” instruction; the continuation must still acquire every
   lock and respect publication guards. Free-form wording does not grant this route.
+  The public `dispatch` entrypoint also routes assigned contention checkpoints
+  through these same window and fuse checks; it retains the caller's exact expected
+  assignee and the normal transfer/claim fence, rather than treating an assigned
+  issue as released. A fresh read must still prove contention on that route.
 - **Every other reason except `blocked`** (for example `capability_limit`): `blocked-attention`
   posts one `BLOCKED_CHECKPOINT_ATTENTION` per PR head. It grants no approval, launches no
   worker and changes no assignment. Releases from another trusted runner are accepted when
