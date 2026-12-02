@@ -20,16 +20,23 @@ HOISTED_WORKSPACE_SETTING = re.compile(
 HOISTED_NPMRC_SETTING = re.compile(rb"^[ \t]*node-linker[ \t]*=[ \t]*['\"]?hoisted['\"]?[ \t]*\r?$", re.MULTILINE)
 
 
-def reject_hoisted_linker(roots, read_bytes, workspace_config=b""):
-    """Fail fast with a named reason when pnpm is configured for node-linker=hoisted.
+def is_hoisted_linker(roots, read_bytes, workspace_config=b""):
+    """Return True when pnpm is configured for node-linker=hoisted (GH#41072).
 
     read_bytes is the caller's contained, budgeted reader (identity.regular_bytes).
     """
     if HOISTED_WORKSPACE_SETTING.search(workspace_config):
-        raise Rejected("unsupported-node-linker-hoisted")
+        return True
     for root in dict.fromkeys(roots):
         npmrc = Path(root) / ".npmrc"
         # A symlinked .npmrc is not read here; the existing checks still decide.
         if (npmrc.is_file() and not npmrc.is_symlink()
                 and HOISTED_NPMRC_SETTING.search(read_bytes(npmrc))):
-            raise Rejected("unsupported-node-linker-hoisted")
+            return True
+    return False
+
+
+def reject_hoisted_linker(roots, read_bytes, workspace_config=b""):
+    """Fail fast with a named reason for the isolated-layout validator."""
+    if is_hoisted_linker(roots, read_bytes, workspace_config):
+        raise Rejected("unsupported-node-linker-hoisted")

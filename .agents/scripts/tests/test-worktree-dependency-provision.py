@@ -62,7 +62,8 @@ class ProvisionTests(unittest.TestCase):
     def validate(self):
         return provision.identity(self.repo, self.wt, Path("."))
 
-    def run_restore(self, owner="current", exact="true", root="auto", budget="67108864", interactive=False):
+    def run_restore(self, owner="current", exact="true", root="auto", budget="67108864", interactive=False,
+                    hoisted="1", pnpm_bin=None):
         # All ownership and controller inputs are fixtures; never use the live registry.
         script = r'''
 source "$1/worktree-helper-add.sh"
@@ -87,7 +88,10 @@ fi
                "LOGFILE": str(self.root / "restore.log"), "AIDEVOPS_WORKSPACE_DIR": str(self.root),
                "WORKTREE_NODE_MODULES_RESTORE_ROOT_ENABLED": root,
                "WORKTREE_NODE_MODULES_RESTORE_ENABLED": "1",
-               "WORKTREE_NODE_MODULES_RESTORE_MAX_BYTES": budget}
+               "WORKTREE_NODE_MODULES_RESTORE_MAX_BYTES": budget,
+               "WORKTREE_NODE_MODULES_RESTORE_HOISTED": hoisted}
+        if pnpm_bin:
+            env["PATH"] = f"{pnpm_bin}{os.pathsep}{env['PATH']}"
         # Fixed shell program above; all parameters are isolated fixture paths.
         # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
         subprocess.run(  # nosec B603 -- resolved Bash, fixed fixture program and fixture-only argv.
@@ -359,11 +363,70 @@ fi
              str(self.repo), str(self.wt), ".", "--workspace-list"], capture_output=True, text=True)
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stderr, "dependency-provision-rejected reason=unsupported-node-linker-hoisted\n")
-        self.run_restore(interactive=True)
+        self.run_restore(interactive=True, hoisted="0")  # kill switch keeps t19381 behaviour
         log = (self.root / "restore.log").read_text()
         self.assertNotIn("outcome=provisioned", log)
         self.assertNotIn("incomplete-package-inventory", log)
+        self.assertIn("unsupported-node-linker-hoisted", log)
         self.assertFalse((self.wt / "node_modules").exists())
+
+    def make_hoisted(self, pnpm_exit=0):
+        self.make_workspace()
+        for parent in (self.repo, self.wt):
+            config = parent / "pnpm-workspace.yaml"
+            config.write_text(config.read_text() + "nodeLinker: hoisted\n")
+        (self.modules / ".modules.yaml").write_text("layoutVersion: 5\n")
+        (self.modules / ".cache").mkdir()
+        (self.modules / ".cache" / "tool").write_text("cache")
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        pnpm = bin_dir / "pnpm"
+        pnpm.write_text(f"#!/bin/sh\nexit {pnpm_exit}\n")
+        pnpm.chmod(0o755)
+        return bin_dir
+
+    @unittest.skipUnless(sys.platform == "darwin", "APFS clonefile(2) requires macOS")
+    def test_hoisted_workspace_is_provisioned_by_directory_clone(self):
+        bin_dir = self.make_hoisted()
+        self.run_restore(interactive=True, pnpm_bin=str(bin_dir))
+        log = (self.root / "restore.log").read_text()
+        self.assertIn("package=. outcome=provisioned elapsed_seconds=", log)
+        self.assertEqual((self.wt / "node_modules/example/index.js").read_text(), "export const fixture = 1;\n")
+        self.assertFalse((self.wt / "node_modules/.cache").exists())
+        self.assertTrue((self.wt / "packages/one/node_modules/example").is_symlink())
+        self.assertEqual(list(self.wt.glob(".aidevops-deps-*")), [])
+        (self.wt / "node_modules/example/index.js").write_text("changed")
+        self.assertEqual((self.modules / "example/index.js").read_text(), "export const fixture = 1;\n")
+
+    @unittest.skipUnless(sys.platform == "darwin", "APFS clonefile(2) requires macOS")
+    def test_hoisted_reconcile_failure_removes_clone(self):
+        bin_dir = self.make_hoisted(pnpm_exit=1)
+        self.run_restore(interactive=True, pnpm_bin=str(bin_dir))
+        log = (self.root / "restore.log").read_text()
+        self.assertIn("hoisted-reconcile-failed", log)
+        self.assertNotIn("outcome=provisioned", log)
+        self.assertFalse((self.wt / "node_modules").exists())
+        self.assertFalse((self.wt / "packages/one/node_modules").exists())
+        self.assertTrue((self.modules / "example/index.js").exists())
+
+    @unittest.skipUnless(sys.platform == "darwin", "APFS clonefile(2) requires macOS")
+    def test_hoisted_lock_mismatch_leaves_nothing_behind(self):
+        bin_dir = self.make_hoisted()
+        (self.wt / "pnpm-lock.yaml").write_text("different")
+        self.run_restore(interactive=True, pnpm_bin=str(bin_dir))
+        self.assertIn("stale-lock-identity", (self.root / "restore.log").read_text())
+        self.assertFalse((self.wt / "node_modules").exists())
+        self.assertEqual(list(self.wt.glob(".aidevops-deps-*")), [])
+
+    def test_hoisted_clone_unsupported_off_darwin(self):
+        from unittest.mock import patch
+        import _worktree_dependency_hoisted_clone as hoisted_clone
+        self.make_hoisted()
+        with patch.object(hoisted_clone.sys, "platform", "linux"):
+            with self.assertRaisesRegex(provision.Rejected, "hoisted-clone-unsupported"):
+                hoisted_clone.stage_clones(self.repo, self.wt)
+        self.assertFalse((self.wt / "node_modules").exists())
+        self.assertEqual(list(self.wt.glob(".aidevops-deps-*")), [])
 
     def test_hoisted_npmrc_is_refused_for_single_package_pnpm(self):
         self.make_pnpm()

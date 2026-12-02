@@ -154,12 +154,16 @@ def identity(repo, worktree, relative):
     return modules, inventory
 
 
-def workspace_identity(repo, worktree):
-    """Accept block-list workspace globs, failing closed on unsupported YAML."""
+def workspace_identity(repo, worktree, allow_hoisted=False):
+    """Accept block-list workspace globs, failing closed on unsupported YAML.
+
+    allow_hoisted (GH#41072) skips the hoisted refusal for the directory-clone path.
+    """
     config = regular_bytes(repo / "pnpm-workspace.yaml")
     if config != regular_bytes(worktree / "pnpm-workspace.yaml"):
         raise Rejected("stale-workspace-identity")
-    reject_hoisted_linker((repo,), regular_bytes, workspace_config=config)
+    if not allow_hoisted:
+        reject_hoisted_linker((repo,), regular_bytes, workspace_config=config)
     name, lock = matching_lock(repo, worktree)
     if name != "pnpm-lock.yaml" or regular_bytes(repo / "node_modules/.pnpm/lock.yaml") != lock:
         raise Rejected("stale-installed-lock")

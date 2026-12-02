@@ -59,7 +59,23 @@ def parse_args():
     parser.add_argument("--max-bytes", type=int, default=64 * 1024 * 1024)
     parser.add_argument("--max-entries", type=int, default=20000)
     parser.add_argument("--workspace-list", action="store_true", help="Validate root identity and list pnpm members")
+    parser.add_argument("--hoisted-check", action="store_true", help="Print hoisted or isolated for a pnpm workspace (GH#41072)")
+    parser.add_argument("--hoisted-stage", action="store_true", help="APFS-clone hoisted node_modules into private staging")
+    parser.add_argument("--hoisted-publish", help="Atomically promote one staged hoisted clone without replacement")
     return parser.parse_args()
+
+
+def run_hoisted(args):
+    """Hoisted directory-clone modes; imported lazily so other modes are unchanged."""
+    from _worktree_dependency_hoisted_clone import stage_clones, workspace_is_hoisted
+    if args.hoisted_check:
+        return "hoisted" if workspace_is_hoisted(args.repo, args.worktree) else "isolated"
+    if args.hoisted_publish:
+        repo, worktree = repository_identity(args.repo, args.worktree)
+        publish(contained_path(args.hoisted_publish), worktree, Path(args.relative))
+        return "published"
+    worktree = contained_path(args.worktree)
+    return "\n".join(f"{clone}\t{relative}" for clone, relative in stage_clones(args.repo, worktree))
 
 
 def staging_root(args, modules):
@@ -84,6 +100,8 @@ def copy_destination(args):
 def run(args):
     if not 0 < args.max_bytes <= 64 * 1024 * 1024 or not 0 < args.max_entries <= 20000:
         raise Rejected("invalid-budget")
+    if args.hoisted_check or args.hoisted_stage or args.hoisted_publish:
+        return run_hoisted(args)
     if args.workspace_list:
         repo, worktree = repository_identity(args.repo, args.worktree)
         members, _ = workspace_identity(repo, worktree)

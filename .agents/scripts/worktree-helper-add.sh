@@ -560,6 +560,135 @@ _restore_worktree_node_modules_one() {
 	return 1
 }
 
+# GH#41072: prove the registered owner may write to this worktree; prints the
+# owner snapshot fields (pid|session|batch|task|created) on success.
+# Args: $1=worktree path, $2=optional expected contract.
+_hoisted_owner_prove() {
+	local wt_path="$1"
+	local expected_contract="${2:-}"
+	local owner="" owner_pid="" owner_session="" owner_batch="" owner_task="" owner_created="" owner_start="" otuple=""
+	declare -F check_worktree_owner_snapshot >/dev/null 2>&1 || return 1
+	declare -F worktree_has_exact_owner_contract >/dev/null 2>&1 || return 1
+	owner=$(check_worktree_owner_snapshot "$wt_path") || return 1
+	IFS='|' read -r owner_pid owner_session owner_batch owner_task owner_created owner_start <<<"$owner"
+	otuple="${owner_pid}|${owner_session}|${owner_batch}|${owner_task}|${owner_created}"
+	if [[ -n "$expected_contract" ]]; then
+		declare -F worktree_has_exact_owner_generation >/dev/null 2>&1 || return 1
+		[[ "$otuple" == "$expected_contract" && -n "$owner_start" && -n "$owner_created" ]] || return 1
+	else
+		[[ "$owner_pid" == "$$" && -n "$owner_start" && -n "$owner_created" ]] || return 1
+	fi
+	_provision_worktree_owner_still_exact "$wt_path" "$otuple" "$expected_contract" || return 1
+	printf '%s\n' "$otuple"
+	return 0
+}
+
+# GH#41072: remove hoisted trees this restore published or staged.
+# Args: $1=worktree path, remaining args = published node_modules dirs.
+_hoisted_discard() {
+	local wt_path="$1"
+	shift
+	local dir="" stage=""
+	for dir in "$@"; do
+		[[ -d "$dir" && ! -L "$dir" ]] || continue
+		if declare -F trash_path >/dev/null 2>&1; then
+			trash_path "$dir" >/dev/null 2>&1 || rm -rf -- "$dir"
+		else
+			rm -rf -- "$dir"
+		fi
+	done
+	for stage in "$wt_path"/.aidevops-deps-*; do
+		[[ -d "$stage" && ! -L "$stage" ]] && rm -rf -- "$stage"
+	done
+	return 0
+}
+
+# GH#41072: bounded frozen pnpm reconciliation of a cloned hoisted tree.
+_hoisted_reconcile() {
+	local wt_path="$1"
+	local timeout_s="${WORKTREE_NODE_MODULES_RESTORE_HOISTED_TIMEOUT_S:-180}"
+	local timeout_cmd=""
+	[[ "$timeout_s" =~ ^[0-9]+$ ]] || timeout_s=180
+	command -v pnpm >/dev/null 2>&1 || return 1
+	if command -v timeout >/dev/null 2>&1; then
+		timeout_cmd="timeout"
+	elif command -v gtimeout >/dev/null 2>&1; then
+		timeout_cmd="gtimeout"
+	fi
+	if [[ -n "$timeout_cmd" ]]; then
+		(cd "$wt_path" && "$timeout_cmd" "$timeout_s" pnpm install --frozen-lockfile --prefer-offline --ignore-scripts >/dev/null 2>&1) || return 1
+	else
+		(cd "$wt_path" && pnpm install --frozen-lockfile --prefer-offline --ignore-scripts >/dev/null 2>&1) || return 1
+	fi
+	return 0
+}
+
+# GH#41072: provision a pnpm hoisted workspace by APFS directory clone, then
+# reconcile with pnpm. Always returns 0 once the layout was recognised as
+# hoisted, so the isolated-layout fallback cannot overwrite the recorded reason.
+# Args: $1=worktree path, $2=canonical repo root, $3=optional owner contract.
+_restore_worktree_hoisted_workspace() {
+	local wt_path="$1"
+	local repo_root="$2"
+	local owner_contract="${3:-}"
+	local validator="${BASH_SOURCE[0]%/*}/worktree-dependency-provision.py"
+	local started=$SECONDS out="" line="" reason="" clone="" relative="" owner_fields=""
+	local -a published=() clones=() relatives=()
+	if ! owner_fields=$(_hoisted_owner_prove "$wt_path" "$owner_contract"); then
+		reason="owner-contract-changed"
+		printf 'dependency-provision-rejected reason=%s\n' "$reason" >&2
+		_restore_worktree_node_modules_record "$wt_path" rejected "$reason"
+		printf 'Dependency workspace restore package=. outcome=rejected elapsed_seconds=%s\n' "$((SECONDS - started))"
+		return 0
+	fi
+	out=$(python3 "$validator" "$repo_root" "$wt_path" . --hoisted-stage 2>&1) || reason="stage-failed"
+	while IFS= read -r line; do
+		if [[ "$line" =~ dependency-provision-rejected\ reason=([a-z0-9-]+) ]]; then
+			reason="${BASH_REMATCH[1]}"
+			printf '%s\n' "$line" >&2
+		elif [[ "$line" == *$'\t'* ]]; then
+			clones+=("${line%%$'\t'*}")
+			relatives+=("${line#*$'\t'}")
+		fi
+	done <<<"$out"
+	if [[ -n "$reason" || "${#clones[@]}" -eq 0 ]]; then
+		[[ -n "$reason" ]] || reason="stage-failed"
+		_hoisted_discard "$wt_path"
+		_restore_worktree_node_modules_record "$wt_path" rejected "$reason"
+		printf 'Dependency workspace restore package=. outcome=rejected elapsed_seconds=%s\n' "$((SECONDS - started))"
+		return 0
+	fi
+	local i=0
+	if [[ "$(_hoisted_owner_prove "$wt_path" "$owner_contract" 2>/dev/null)" != "$owner_fields" ]]; then
+		reason="owner-contract-changed"
+	else
+		for ((i = 0; i < ${#clones[@]}; i++)); do
+			clone="${clones[$i]}"
+			relative="${relatives[$i]}"
+			if python3 "$validator" "$repo_root" "$wt_path" "$relative" --hoisted-publish "$clone" >/dev/null 2>&1; then
+				published+=("${wt_path}/${relative}/node_modules")
+			else
+				reason="atomic-promotion-refused"
+				break
+			fi
+		done
+	fi
+	if [[ -z "$reason" ]] && ! _hoisted_reconcile "$wt_path"; then
+		reason="hoisted-reconcile-failed"
+	fi
+	if [[ -n "$reason" ]]; then
+		printf 'dependency-provision-rejected reason=%s\n' "$reason" >&2
+		_hoisted_discard "$wt_path" ${published[@]+"${published[@]}"}
+		_restore_worktree_node_modules_record "$wt_path" rejected "$reason"
+		printf 'Dependency workspace restore package=. outcome=rejected elapsed_seconds=%s\n' "$((SECONDS - started))"
+		return 0
+	fi
+	_hoisted_discard "$wt_path"
+	_restore_worktree_node_modules_record "$wt_path" provisioned
+	printf 'Dependency workspace restore package=. outcome=provisioned elapsed_seconds=%s\n' "$((SECONDS - started))"
+	return 0
+}
+
 # Workspace members share one root lock rather than package-local lockfiles.
 # Return 1 on identity rejection so callers retain their existing fallback path.
 _restore_worktree_pnpm_workspace() {
@@ -570,6 +699,11 @@ _restore_worktree_pnpm_workspace() {
 	local members="" relative="" provision_relative="" started=0 elapsed=0 outcome=""
 	[[ -f "${repo_root}/pnpm-workspace.yaml" && -f "${repo_root}/pnpm-lock.yaml" ]] || return 1
 	[[ "${WORKTREE_NODE_MODULES_RESTORE_ROOT_ENABLED:-auto}" != "0" ]] || return 1
+	if [[ "${WORKTREE_NODE_MODULES_RESTORE_HOISTED:-1}" != "0" ]] &&
+		[[ "$(python3 "$validator" "$repo_root" "$wt_path" . --hoisted-check 2>/dev/null)" == "hoisted" ]]; then
+		_restore_worktree_hoisted_workspace "$wt_path" "$repo_root" "$owner_contract"
+		return 0
+	fi
 	started=$SECONDS
 	if ! members=$(python3 "$validator" "$repo_root" "$wt_path" . --workspace-list); then
 		elapsed=$((SECONDS - started))
