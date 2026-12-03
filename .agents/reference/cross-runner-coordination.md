@@ -490,14 +490,25 @@ treat the other runner's workers as self-assignments and allow double-dispatch.*
 
 ### 5.5 Scope Control
 
-Prevent one runner from dispatching on all repos when only a subset is intended:
+Pulse derives its scope from the local registry: every `pulse: true` entry is
+in scope, and a `PULSE_SCOPE_REPOS` value in `pulse.env` is overwritten with
+that list. To keep a repo on one runner only, set it per host in
+`~/.config/aidevops/repos.json` on every runner that must not dispatch it:
 
-```bash
-# In ~/.config/aidevops/pulse.env or shared-constants.sh:
-export PULSE_SCOPE_REPOS="marcusquinn/aidevops marcusquinn/some-other-repo"
+```json
+{
+  "slug": "marcusquinn/some-other-repo",
+  "pulse": false,
+  "pulse_elsewhere": true
+}
 ```
 
-Empty or unset means all `pulse: true` repos are in scope.
+`pulse_elsewhere` (GH#41193) tells the onboarding audit and `claim-task-id.sh`
+that the repo is dispatched by another runner, so they do not suggest
+`aidevops repos pulse on`, which would cause the double dispatch §5.4 warns
+about. It is an operator declaration: if the other runner stops, its open
+`auto-dispatch` issues are stranded silently, so remove the marker when that
+runner retires.
 
 ### 5.6 Pulse Window
 
