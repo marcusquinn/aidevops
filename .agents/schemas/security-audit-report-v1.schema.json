@@ -24,6 +24,19 @@
     "overall_assessment": {"enum": ["Excellent", "Strong", "Good", "Needs Work", "Critical Issues"]},
     "findings": {"type": "array", "items": {"$ref": "#/$defs/finding"}},
     "hardening_notes": {"type": "array", "items": {"$ref": "#/$defs/hardeningNote"}},
+    "category_results": {
+      "description": "Optional per-category result from the Markdown Category Results section. Shows what was checked, not exhaustive coverage.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["category", "result"],
+        "properties": {
+          "category": {"$ref": "#/$defs/category"},
+          "result": {"enum": ["PASS", "FAIL", "WARN", "SKIP"]}
+        }
+      }
+    },
     "stage_outcomes": {
       "type": "object",
       "additionalProperties": false,
@@ -75,7 +88,7 @@
     "evidence": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["principal", "entrypoint", "propagation", "sink", "controls", "impact", "impact_basis"],
+      "description": "Evidence chain. Complete for confirmed findings; known fields only for needs_validation.",
       "properties": {
         "principal": {"type": "string", "minLength": 1},
         "entrypoint": {"type": "string", "minLength": 1},
@@ -123,7 +136,10 @@
       "allOf": [
         {
           "if": {"properties": {"disposition": {"const": "confirmed"}}, "required": ["disposition"]},
-          "then": {"required": ["severity", "evidence", "remediation", "verification"]}
+          "then": {
+            "required": ["severity", "evidence", "remediation", "verification"],
+            "properties": {"evidence": {"required": ["principal", "entrypoint", "propagation", "sink", "controls", "impact", "impact_basis"]}}
+          }
         },
         {
           "if": {"properties": {"disposition": {"const": "needs_validation"}}, "required": ["disposition"]},
@@ -204,6 +220,10 @@
           "location": ".github/workflows/release.yml:9",
           "category": "github-actions"
         }
+      ],
+      "category_results": [
+        {"category": "github-actions", "result": "FAIL"},
+        {"category": "dependencies", "result": "SKIP"}
       ],
       "stage_outcomes": {
         "scanners": [
