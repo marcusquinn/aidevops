@@ -28,6 +28,9 @@ SCRIPT_DIR="$(cd "$_smp_dir" && pwd)"
 # Source shared-constants.sh for portable stat functions
 # shellcheck source=shared-constants.sh
 [[ -f "${SCRIPT_DIR}/shared-constants.sh" ]] && source "${SCRIPT_DIR}/shared-constants.sh"
+# GH#41134: launcher-started interactive sessions live in per-project stores.
+# shellcheck source=opencode-db-inventory-lib.sh
+source "${SCRIPT_DIR}/opencode-db-inventory-lib.sh"
 MINER_DIR="${SESSION_MINER_MINER_DIR:-${HOME}/.aidevops/.agent-workspace/session-miner}"
 # Shipped with aidevops; copied to workspace on first run
 EXTRACTOR_SRC="${SESSION_MINER_EXTRACTOR_SRC:-${SCRIPT_DIR}/session-miner/extract.py}"
@@ -104,6 +107,9 @@ state_write() {
 	local watermark="$5"
 	local fingerprints_json="$6"
 	local mark_success="$7"
+	# GH#41134: {source_watermarks_ms: {<db path>: ms}, stores: {...}} on success.
+	local stores_json="${8:-}"
+	[[ -n "$stores_json" ]] || stores_json='{}'
 	local now=0 existing='{}' tmp_file=""
 	now=$(now_epoch)
 	existing=$(state_existing_json) || existing='{}'
@@ -118,6 +124,7 @@ state_write() {
 		--argjson duration "$duration_seconds" \
 		--argjson counts "$counts_json" \
 		--argjson fingerprints "$fingerprints_json" \
+		--argjson stores "$stores_json" \
 		--argjson mark_success "$mark_success" '
 		.schema_version = 1
 		| .status = $status
@@ -129,6 +136,10 @@ state_write() {
 		| if $mark_success then
 			.last_success_epoch = $now
 			| if ($watermark | test("^[0-9]+$")) then .source_watermark_ms = ($watermark | tonumber) else . end
+			| if ($stores | has("source_watermarks_ms")) then
+				.source_watermarks_ms = ((.source_watermarks_ms // {}) + $stores.source_watermarks_ms)
+			  else . end
+			| if ($stores | has("stores")) then .stores = $stores.stores else . end
 		  else . end
 		| .schedule = {
 			interval_seconds: $interval,
@@ -162,6 +173,8 @@ state_status_json() {
 			stale: (($now - (.last_success_epoch // 0)) > ($interval * 2))
 		}
 		| .source_watermark_ms = (.source_watermark_ms // null)
+		| .source_watermarks_ms = (.source_watermarks_ms // {})
+		| .stores = (.stores // null)
 		| .duration_seconds = (.duration_seconds // 0)
 		| .counts = (.counts // {})
 		| .error_class = (.error_class // null)
@@ -177,11 +190,12 @@ print_status() {
 	if [[ "$json_output" == true ]]; then
 		printf '%s\n' "$health"
 	else
-		printf 'session-miner: %s; due=%s; last_success=%s; watermark_ms=%s; error=%s\n' \
+		printf 'session-miner: %s; due=%s; last_success=%s; watermark_ms=%s; stores=%s; error=%s\n' \
 			"$(printf '%s' "$health" | jq -r '.status')" \
 			"$(printf '%s' "$health" | jq -r '.schedule.due')" \
 			"$(printf '%s' "$health" | jq -r '.freshness.last_success_epoch // "never"')" \
 			"$(printf '%s' "$health" | jq -r '.source_watermark_ms // "none"')" \
+			"$(printf '%s' "$health" | jq -r 'if .stores then "\(.stores.mined)/\(.stores.total) mined, \(.stores.failed) failed" else "none" end')" \
 			"$(printf '%s' "$health" | jq -r '.error_class // "none"')"
 	fi
 	return 0
@@ -271,6 +285,46 @@ detect_db() {
 
 	log_error "No session database found"
 	return 1
+}
+
+# store_key <db> — stable watermark key: the DB path with its directory resolved.
+store_key() {
+	local db_path="$1"
+	local dir="${db_path%/*}"
+	[[ "$dir" != "$db_path" ]] || dir="."
+	dir=$(cd "$dir" 2>/dev/null && pwd -P) || dir="${db_path%/*}"
+	printf '%s/%s' "$dir" "${db_path##*/}"
+	return 0
+}
+
+# store_since <key> <primary> <fallback> — a store's own watermark. The legacy
+# scalar belongs to the primary store; a store seen for the first time starts
+# at <fallback> (the primary's previous watermark) so the first run after
+# upgrade does not mine every historical session at once.
+store_since() {
+	local key="$1"
+	local primary="$2"
+	local fallback="$3"
+	local value=""
+	value=$(state_existing_json | jq -r --arg key "$key" --argjson primary "$primary" '
+		(.source_watermarks_ms // {})[$key]
+		// (if $primary then .source_watermark_ms else null end)
+		// empty
+	') || value=""
+	[[ -n "$value" ]] || value="$fallback"
+	printf '%s' "$value"
+	return 0
+}
+
+# counts_add <a> <b> — sum signal counts; actuation is counted once per run.
+counts_add() {
+	local left="$1"
+	local right="$2"
+	jq -cn --argjson a "$left" --argjson b "$right" '
+		(($a | keys) + ($b | keys) | unique | map(select(. != "actuated")))
+		| map({key: ., value: (($a[.] // 0) + ($b[.] // 0))}) | from_entries
+	'
+	return $?
 }
 
 count_new_sessions() {
@@ -780,6 +834,15 @@ PY
 	return $?
 }
 
+# add_store_counts <counts> — add one store's signal counts to the run total.
+add_store_counts() {
+	local counts="$1"
+	local total="${_total_counts:-}"
+	[[ -n "$total" ]] || total='{}'
+	_total_counts=$(counts_add "$total" "$counts") || return 1
+	return 0
+}
+
 # --- Main helpers ---
 
 parse_since_ms() {
@@ -924,6 +987,7 @@ validate_compressed_metadata() {
 run_pipeline() {
 	local db_path="$1"
 	local since_ms="$2"
+	local primary="${3:-true}"
 	_pipeline_error_class=""
 	if ! python3 "$EXTRACTOR" --help 2>&1 | grep -q -- '--since-ms'; then
 		log_error "Extractor does not expose the required --since-ms capability"
@@ -931,12 +995,23 @@ run_pipeline() {
 		return 1
 	fi
 
-	local run_ts
-	run_ts=$(date +%Y%m%d_%H%M%S)
-	_output_dir=$(mktemp -d "${MINER_DIR}/pulse_${run_ts}.XXXXXX") || {
-		_pipeline_error_class="output_directory_failed"
-		return 1
-	}
+	# One pulse_* directory per run; per-project stores nest inside it so
+	# cleanup_old_pulses retention still counts runs, not stores.
+	if [[ -z "${_run_dir:-}" ]]; then
+		local run_ts
+		run_ts=$(date +%Y%m%d_%H%M%S)
+		_run_dir=$(mktemp -d "${MINER_DIR}/pulse_${run_ts}.XXXXXX") || {
+			_run_dir=""
+			_pipeline_error_class="output_directory_failed"
+			return 1
+		}
+		_output_dir="$_run_dir"
+	else
+		_output_dir=$(mktemp -d "${_run_dir}/store.XXXXXX") || {
+			_pipeline_error_class="output_directory_failed"
+			return 1
+		}
+	fi
 
 	local extract_output
 	extract_output=$(run_extraction "$db_path" "$_output_dir" "$since_ms" 2>&1) || {
@@ -960,9 +1035,11 @@ run_pipeline() {
 	}
 
 	_compressed_file="${_output_dir}/compressed_signals.json"
-	_feedback_actions_file="${MINER_DIR}/feedback_actions.json"
-	_feedback_report_file="${MINER_DIR}/feedback_actions.md"
-	_feedback_metrics_file="${MINER_DIR}/feedback_metrics.json"
+	local feedback_dir="$MINER_DIR"
+	[[ "$primary" == true ]] || feedback_dir="$_output_dir"
+	_feedback_actions_file="${feedback_dir}/feedback_actions.json"
+	_feedback_report_file="${feedback_dir}/feedback_actions.md"
+	_feedback_metrics_file="${feedback_dir}/feedback_metrics.json"
 
 	if [[ ! -f "${_compressed_file}" ]]; then
 		log_error "Compressed signals file not produced at ${_compressed_file}"
@@ -1018,16 +1095,18 @@ output_results() {
 	return 0
 }
 
+# _actuation_fingerprints and _actuation_status accumulate across the stores of
+# one run (initialised in main), so a later store never re-files a candidate an
+# earlier store already actuated (GH#41134).
 run_actuation() {
 	local since_ms="$1"
-	_actuation_fingerprints='[]'
-	_actuation_status="healthy"
 	[[ "$_create_issues" == true ]] || return 0
 	[[ "$_dry_run" != true ]] || return 0
 	[[ -x "$ACTUATION_HELPER" && -f "$REPOS_JSON" ]] || return 1
 
 	local known_fingerprints='[]'
-	known_fingerprints=$(state_existing_json | jq -c '.fingerprints // []') || known_fingerprints='[]'
+	known_fingerprints=$(state_existing_json | jq -c --argjson run "$_actuation_fingerprints" \
+		'(.fingerprints // []) + $run | unique') || known_fingerprints='[]'
 	local framework_entry='{}' framework_path="" framework_slug="" framework_signals="" result="" receipts='[]'
 	framework_entry=$(jq -c '
 		[.initialized_repos[]? | select(.slug == "marcusquinn/aidevops" and .role == "maintainer")]
@@ -1138,55 +1217,114 @@ main() {
 		record_failed_run database_unavailable "$started_epoch"
 		return 1
 	}
-	_db_path="${db_path}"
 	log_info "Using database: ${db_path}"
 
-	validate_db_size "${db_path}" || {
-		[[ "$_dry_run" == true ]] || state_write healthy "" 0 '{"steerage":0,"errors":0,"instruction_candidates":0,"actuated":0}' keep '[]' true
-		return 0
-	}
-
-	local since_ms="$_since_override_ms"
-	if [[ -z "$since_ms" ]]; then
-		since_ms=$(state_existing_json | jq -r '.source_watermark_ms // empty') || since_ms=""
-	fi
-	_counts_json=""
-	_new_watermark_ms=""
+	_run_dir=""
 	_actuation_fingerprints='[]'
 	_actuation_status="healthy"
+	_store_watermarks='{}'
+	_total_counts=""
+	_primary_watermark=""
+	_stores_total=0
+	_stores_mined=0
+	_stores_failed=0
+	local primary_since=""
+	primary_since=$(store_since "$(store_key "$db_path")" true "")
 
-	# Run extraction + compression pipeline
-	run_pipeline "$db_path" "$since_ms" || {
-		record_failed_run "${_pipeline_error_class:-pipeline_failed}" "$started_epoch"
+	# The shared (or --db) store keeps its historical failure semantics.
+	if ! mine_store "$db_path" true "$primary_since"; then
+		local status=failed
+		[[ "$_store_error_class" != actuation_deferred ]] || status=deferred
+		record_failed_run "$_store_error_class" "$started_epoch" "$status"
 		return 1
-	}
-	local replayed_interval=false
-	if [[ -n "$since_ms" && "$_new_watermark_ms" == "$since_ms" ]]; then
-		replayed_interval=true
-		_counts_json=$(state_existing_json | jq -c '.counts // {}') || _counts_json='{}'
 	fi
-
-	# Generate local reports before any network write.
-	output_results "${_dry_run}" || {
-		record_failed_run report_generation_failed "$started_epoch"
-		return 1
-	}
-	if [[ "$replayed_interval" != true ]] && ! run_actuation "$since_ms"; then
-		record_failed_run actuation_deferred "$started_epoch" deferred
-		return 1
+	# GH#41134: without --db, also mine each per-project interactive store. A
+	# failing store keeps its own watermark and is retried next run.
+	if [[ -z "$_db_override" ]]; then
+		local store=""
+		while IFS= read -r -d '' store; do
+			[[ ! "$store" -ef "$db_path" ]] || continue
+			if ! mine_store "$store" false "$primary_since"; then
+				_stores_failed=$((_stores_failed + 1))
+				log_error "Store ${store} skipped (${_store_error_class}); its watermark is unchanged"
+			fi
+		done < <(opencode_db_inventory "$db_path")
 	fi
 
 	if [[ "$_dry_run" != true ]]; then
-		local ended_epoch=0 duration=0 watermark="$_new_watermark_ms"
+		local ended_epoch=0 duration=0 watermark="$_primary_watermark" counts="$_total_counts" stores_json='{}'
 		ended_epoch=$(now_epoch)
 		duration=$((ended_epoch - started_epoch))
 		[[ "$duration" -ge 0 ]] || duration=0
-		[[ -n "$watermark" ]] || watermark="$since_ms"
-		state_write "$_actuation_status" "" "$duration" "$_counts_json" "$watermark" "$_actuation_fingerprints" true || return 1
+		[[ -n "$watermark" ]] || watermark=keep
+		if [[ -z "$counts" ]]; then
+			# Every store replayed an already-mined interval: keep reported counts.
+			counts=$(state_existing_json | jq -c '.counts // {}') || counts='{}'
+		else
+			counts=$(printf '%s' "$counts" | jq -c --argjson fingerprints "$_actuation_fingerprints" \
+				'.actuated = ($fingerprints | length)') || return 1
+		fi
+		stores_json=$(jq -cn --argjson watermarks "$_store_watermarks" \
+			--argjson total "$_stores_total" --argjson mined "$_stores_mined" --argjson failed "$_stores_failed" \
+			'{source_watermarks_ms: $watermarks, stores: {total: $total, mined: $mined, failed: $failed}}') || return 1
+		state_write "$_actuation_status" "" "$duration" "$counts" "$watermark" "$_actuation_fingerprints" true "$stores_json" || return 1
 	fi
 
 	cleanup_old_pulses
 
+	return 0
+}
+
+# mine_store <db> <primary> <fallback_since> — extract, report and actuate one
+# store. Repo-scoped extraction and redaction run per store, unchanged. Its
+# watermark is recorded only after its extraction validated and its actuation
+# succeeded. Sets _store_error_class on failure.
+mine_store() {
+	local db_path="$1"
+	local primary="$2"
+	local fallback_since="$3"
+	local key="" since_ms="" watermark="" replayed=false
+	_store_error_class=""
+	_stores_total=$((_stores_total + 1))
+	key=$(store_key "$db_path")
+	if ! validate_db_size "$db_path"; then
+		add_store_counts '{"steerage":0,"errors":0,"instruction_candidates":0}' || return 1
+		return 0
+	fi
+	since_ms="$_since_override_ms"
+	[[ -n "$since_ms" ]] || since_ms=$(store_since "$key" "$primary" "$fallback_since")
+	_db_path="$db_path"
+	_counts_json=""
+	_new_watermark_ms=""
+	[[ "$primary" == true ]] || log_info "Mining interactive store: ${db_path}"
+
+	run_pipeline "$db_path" "$since_ms" "$primary" || {
+		_store_error_class="${_pipeline_error_class:-pipeline_failed}"
+		return 1
+	}
+	[[ -z "$since_ms" || "$_new_watermark_ms" != "$since_ms" ]] || replayed=true
+
+	# Generate local reports before any network write.
+	output_results "${_dry_run}" || {
+		_store_error_class=report_generation_failed
+		return 1
+	}
+	if [[ "$replayed" != true ]]; then
+		run_actuation "$since_ms" || {
+			_store_error_class=actuation_deferred
+			return 1
+		}
+		add_store_counts "$_counts_json" || return 1
+	fi
+
+	watermark="$_new_watermark_ms"
+	[[ -n "$watermark" ]] || watermark="$since_ms"
+	if [[ "$watermark" =~ ^[0-9]+$ ]]; then
+		_store_watermarks=$(printf '%s' "$_store_watermarks" | jq -c --arg key "$key" --argjson value "$watermark" \
+			'. + {($key): $value}') || return 1
+	fi
+	[[ "$primary" != true ]] || _primary_watermark="$watermark"
+	_stores_mined=$((_stores_mined + 1))
 	return 0
 }
 
