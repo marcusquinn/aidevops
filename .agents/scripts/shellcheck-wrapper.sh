@@ -62,7 +62,7 @@ set -uo pipefail
 # invokes the other, creating an infinite fork loop where every process hits the
 # 120s watchdog timeout. The env var breaks the cycle: if we're already inside
 # a wrapper, skip the search and run the real binary directly.
-if [[ "${_SHELLCHECK_WRAPPER_ACTIVE:-}" == "1" ]]; then
+if [[ "${_SHELLCHECK_WRAPPER_ACTIVE:-}" == "1" && "${1:-}" != "--print-real-path" ]]; then
 	echo "shellcheck-wrapper: ERROR: recursive invocation detected — cannot find real shellcheck" >&2
 	exit 1
 fi
@@ -355,6 +355,13 @@ _start_watchdog() {
 # --- Main ---
 # Entry point: find real shellcheck, filter args, check rate limit, run with watchdog
 main() {
+	# --print-real-path: print the real ShellCheck binary this wrapper would run
+	# (used by tool-version-check.sh to classify ownership through the shim).
+	if [[ "${1:-}" == "--print-real-path" ]]; then
+		_find_real_shellcheck
+		exit $?
+	fi
+
 	local real_shellcheck
 	real_shellcheck="$(_find_real_shellcheck)" || exit 1
 
