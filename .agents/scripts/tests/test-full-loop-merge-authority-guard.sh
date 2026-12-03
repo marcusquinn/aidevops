@@ -1419,8 +1419,59 @@ test_squash_subject_commit_pages() (
 	return 0
 )
 
+# t2449: a gh read deferral (rc=75) must not be reported as an author lookup
+# failure; other failures keep their reason. Both still deny (return 1).
+test_worker_briefed_read_deferral() (
+	local fn_file="${TEST_ROOT}/worker-briefed-read-fn.sh"
+	awk '
+      index($0, "_worker_briefed_issue_read() {") == 1 { capture = 1 }
+      capture { print }
+      capture && $0 == "}" { exit }
+    ' "${SCRIPT_DIR}/../pulse-merge-process-worker-briefed.sh" >"$fn_file"
+	# shellcheck disable=SC1090
+	source "$fn_file"
+	local stub_rc=0 rc=0
+	gh() {
+		if [[ "$stub_rc" -eq 75 ]]; then
+			printf '[gh-transport] error_kind=github-api-read-deferred attempted=false deferred_by=primary_cooldown retry_at=2026-12-03T00:00:00Z resource=core\n' >&2
+		fi
+		[[ "$stub_rc" -eq 0 ]] && printf 'MEMBER\tuser\n'
+		return "$stub_rc"
+	}
+	local fail_reason="linked issue metadata unavailable: issue #1 author lookup failed (t2449)"
+
+	stub_rc=75 rc=0
+	_worker_briefed_issue_read "repos/o/r/issues/1" '.' "$fail_reason" || rc=$?
+	if [[ "$rc" -eq 1 && "$WORKER_BRIEFED_TRUST_REASON" == *deferred* &&
+		"$WORKER_BRIEFED_TRUST_REASON" == *"retry_at=2026-12-03T00:00:00Z"* &&
+		"$WORKER_BRIEFED_TRUST_REASON" != *"author lookup failed"* ]]; then
+		print_result "rc=75 issue read reports deferral and denies" 0
+	else
+		print_result "rc=75 issue read reports deferral and denies" 1 "rc=${rc} reason=${WORKER_BRIEFED_TRUST_REASON:-}"
+	fi
+
+	stub_rc=1 rc=0
+	_worker_briefed_issue_read "repos/o/r/issues/1" '.' "$fail_reason" || rc=$?
+	if [[ "$rc" -eq 1 && "$WORKER_BRIEFED_TRUST_REASON" == "$fail_reason" ]]; then
+		print_result "rc=1 issue read keeps author lookup failure reason" 0
+	else
+		print_result "rc=1 issue read keeps author lookup failure reason" 1 "rc=${rc} reason=${WORKER_BRIEFED_TRUST_REASON:-}"
+	fi
+
+	stub_rc=0 rc=0
+	_worker_briefed_issue_read "repos/o/r/issues/1" '.' "$fail_reason" || rc=$?
+	if [[ "$rc" -eq 0 && "$WORKER_BRIEFED_READ_OUT" == $'MEMBER\tuser' ]]; then
+		print_result "successful issue read returns metadata" 0
+	else
+		print_result "successful issue read returns metadata" 1 "rc=${rc}"
+	fi
+	[[ "$TESTS_FAILED" -eq 0 ]] || return 1
+	return 0
+)
+
 main() {
 	load_functions
+	test_worker_briefed_read_deferral || return 1
 	test_squash_subject_commit_pages || return 1
 	test_squash_subject_contract || return 1
 	test_slow_gate_admission_reads
