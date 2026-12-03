@@ -93,7 +93,7 @@ _launchd_has_agent() {
 	local label="$1"
 	local output
 	output=$(launchctl list 2>/dev/null) || true
-	echo "$output" | grep -qF "$label"
+	grep -qF -- "$label" <<<"$output"
 	return $?
 }
 
@@ -343,7 +343,7 @@ _scheduler_detect_installed() {
 			fi
 		fi
 		installed=true
-	elif crontab -l 2>/dev/null | grep -qF "$cron_marker"; then
+	elif grep -qF -- "$cron_marker" <<<"$(crontab -l 2>/dev/null)"; then
 		if [[ "$PLATFORM_MACOS" == "true" ]] && [[ -n "$migrate_script" ]] && [[ -x "$migrate_script" ]]; then
 			if bash "$migrate_script" "$migrate_arg" >/dev/null 2>&1; then
 				print_info "$scheduler_name migrated from cron to launchd"
