@@ -549,21 +549,36 @@ fast_forward_local() {
 	fi
 
 	if [[ -n "$backup_id" ]]; then
-		if ! ffl_reapply_edits "$repo" "$old_sha" "$new_sha" "$edits_tree"; then
-			"$REAL_GIT" -C "$repo" read-tree --reset -u "$new_sha" || true
-			project_config_reinstate "$repo" "$config_preserve_dir" || true
-			printf 'FAST_FORWARDED_LOCAL_CANONICAL=true\nNEW_SHA=%s\n' "$new_sha"
-			printf 'BLOCKED: preserved edits conflict with the new tip; they remain in backup %s\n' "$backup_id" >&2
-			return 1
-		fi
-		local restore_rc=0
-		restore_untracked_noclobber "$repo" "$backup_dir" || restore_rc=$?
-		[[ "$restore_rc" -eq 0 || "$restore_rc" -eq 3 ]] ||
-			{ ffl_block "preserved untracked files could not be restored (backup ${backup_id})"; return 1; }
+		ffl_restore_backup "$repo" "$old_sha" "$new_sha" "$backup_id" "$backup_dir" "$edits_tree" \
+			"$config_preserve_dir" || return 1
 	fi
 	project_config_reinstate "$repo" "$config_preserve_dir" || true
 	ffl_finish "$repo" "$local_ref" "$default_branch" "$old_sha" "$new_sha" "$backup_id" "$audit" "$audit_file"
 	return $?
+}
+
+# Re-apply preserved tracked edits and untracked files after a verified
+# fast-forward. On a conflict, the edits stay in the backup.
+ffl_restore_backup() {
+	local repo="$1"
+	local old_sha="$2"
+	local new_sha="$3"
+	local backup_id="$4"
+	local backup_dir="$5"
+	local edits_tree="$6"
+	local config_preserve_dir="$7"
+	local restore_rc=0
+	if ! ffl_reapply_edits "$repo" "$old_sha" "$new_sha" "$edits_tree"; then
+		"$REAL_GIT" -C "$repo" read-tree --reset -u "$new_sha" || true
+		project_config_reinstate "$repo" "$config_preserve_dir" || true
+		printf 'FAST_FORWARDED_LOCAL_CANONICAL=true\nNEW_SHA=%s\n' "$new_sha"
+		printf 'BLOCKED: preserved edits conflict with the new tip; they remain in backup %s\n' "$backup_id" >&2
+		return 1
+	fi
+	restore_untracked_noclobber "$repo" "$backup_dir" || restore_rc=$?
+	[[ "$restore_rc" -eq 0 || "$restore_rc" -eq 3 ]] ||
+		{ ffl_block "preserved untracked files could not be restored (backup ${backup_id})"; return 1; }
+	return 0
 }
 
 # GH#41158: initialize a verified-clean unborn default branch to the source tip
