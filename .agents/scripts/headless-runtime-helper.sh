@@ -1291,6 +1291,13 @@ main() {
 		cmd_opencode_lockfile_drift "$@"
 		return $?
 	fi
+	if [[ "$command" == "retry-verification" ]]; then
+		# Reuse loaded terminal predicates without starting another worker.
+		# shellcheck source=./headless-runtime-verification-retry.sh
+		source "${SCRIPT_DIR}/headless-runtime-verification-retry.sh"
+		_hrv_drain
+		return $?
+	fi
 	init_state_db
 	case "$command" in
 	select)

@@ -689,6 +689,36 @@ _pr_less_rejection_fixture_evidence() {
 	printf 'process exit 0\n' >"$_metric_excerpt_candidate"
 	_finish_run_attempt_result || rc=$?
 	printf 'rc=%s reason=%s\n' "$rc" "${_HRW_PR_LESS_REJECTION:-}"
+	if [[ "$shape" == deferred_rc75 || "$shape" == deferred_403 ]]; then
+		# Exercise the scheduled consumer using the real terminal predicates and
+		# existing GitHub fixtures, rather than treating a marker as acceptance.
+		# shellcheck source=../headless-runtime-verification-retry.sh
+		source "${HELPER_SCRIPT%/*}/headless-runtime-verification-retry.sh"
+		local marker="${AIDEVOPS_VERIFICATION_DEFERRED_DIR}/owner_repo-issue-456-fixture.json"
+		local before="" after=""
+		before=$(jq -c . "$marker")
+		# Even otherwise-valid evidence cannot accept a different local head.
+		local mismatch="${TEST_ROOT}/mismatched-verification.json"
+		jq '.head = ("f" * 40)' "$marker" >"$mismatch"
+		if _hrv_retry_one "$mismatch"; then return 1; fi
+		jq -e '.verified != true' "$mismatch" >/dev/null || return 1
+		_hrv_drain
+		after=$(jq -c . "$marker")
+		[[ "$before" == "$after" ]] || return 1
+		shape=no_candidate
+		_hrv_drain
+		[[ "$(jq -c . "$marker")" == "$before" ]] || return 1
+		shape=valid_closing
+		_hrv_drain
+		jq -e --arg head "$fixture_head" --arg branch "$fixture_branch" \
+			'.verified == true and .attempt_id == "fixture"
+			and .attempt_started_at == "1792929600000000000"
+			and .head == $head and .branch == $branch' "$marker" >/dev/null || return 1
+		before=$(jq -c . "$marker")
+		_hrv_drain
+		[[ "$(jq -c . "$marker")" == "$before" ]] || return 1
+		printf 'retry=deferred-retained,rejection-retained,verified,idempotent\n'
+	fi
 	return 0
 }
 
@@ -716,7 +746,8 @@ test_pr_less_rejection_evidence() {
 		if [[ "$expected" == deferred ]]; then
 			# Deferral is neither success nor failure: no 77, no continuation.
 			[[ "$evidence" == *'metric=verification_deferred|0|completion_verification_deferred|github_rate_limit_deferral'* &&
-				"$evidence" == *'rc=0 reason='* && "$evidence" != *'rc=77'* ]] && result=0
+				"$evidence" == *'rc=0 reason='* && "$evidence" != *'rc=77'* &&
+				"$evidence" == *'retry=deferred-retained,rejection-retained,verified,idempotent'* ]] && result=0
 		elif [[ "$expected" == success ]]; then
 			[[ "$evidence" == *'metric=success|0|'* && "$evidence" == *'rc=0 reason=' && "$evidence" != *pr_less_completion_rejected* ]] && result=0
 		elif [[ "$evidence" == *"metric=premature_exit|77|pr_less_completion_rejected|${expected}"* &&

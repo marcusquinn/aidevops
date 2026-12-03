@@ -179,6 +179,7 @@ _plc_finish() {
 	if [[ -n "${_HRW_VERIFICATION_DEFERRED:-}" ]]; then
 		# Deferral is not rejection: keep the closed issue and leave a marker so
 		# the proof is re-run after the GitHub budget resets.
+		local DISPATCH_REPO_SLUG="$repo"
 		_hrw_record_verification_deferred "$session" "$workdir"
 		printf 'PR_LESS_COMPLETION=deferred contract=%s issue=%s reason=github_rate_limit_deferral\n' "$contract" "$issue"
 		return 1
