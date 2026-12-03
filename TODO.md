@@ -2629,7 +2629,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19470 fix(opencode-plugin): adaptive-thinking steps exhaust 32K output on reasoning and silently stop interactive sessions #bug #interactive #priority:high ref:GH#41002 assignee:marcusquinn pr:#41009 logged:2026-12-01 started:2026-12-02 -> [todo/tasks/t19470-brief.md] completed:2026-12-02
 
-- [ ] t19482 fix(release): release status signature verification runs git fetch in the canonical checkout #auto-dispatch #bug ref:GH#41151
+- [x] t19482 fix(release): release status signature verification runs git fetch in the canonical checkout #auto-dispatch #bug ref:GH#41151 pr:#41165 completed:2026-12-02
 
 ## In Progress
 

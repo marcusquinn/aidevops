@@ -52,6 +52,8 @@ imported_from: external
 
 Speed factors: TTFB, image optimization, JS/CSS delivery, caching, CDN, font loading.
 
+**LCP discovery (check every template, on mobile):** Identify the actual LCP element from a trace or the Lighthouse LCP discovery insight. Flag a first-screen LCP image that is lazy-loaded (native `loading="lazy"` or a lazy-load script), lacks `fetchpriority="high"`, or is a CSS background with no `<link rel="preload" as="image" fetchpriority="high">`; these are discovered late and push LCP seconds past FCP. Fix only that hero instance and keep below-the-fold images lazy (markup: `tools/performance/performance.md`). WordPress: exclude the hero from the cache plugin's lazy loading (for example LiteSpeed `data-no-lazy="1"`), then clear builder render caches (Elementor `_elementor_element_cache`) and the page cache before re-testing, or the old markup is still served. Confirm with repeated before/after traces on the plain URL and compare medians, not single runs.
+
 Tools: PageSpeed Insights (`tools/browser/pagespeed.md`), Search Console Core Web Vitals report.
 
 ### Mobile, Security & URLs
@@ -88,7 +90,7 @@ Tools: PageSpeed Insights (`tools/browser/pagespeed.md`), Search Console Core We
 
 ### Image Optimization
 
-- Descriptive file names; alt text on all images; compressed; WebP; lazy loading; responsive
+- Descriptive file names; alt text on all images; compressed; WebP; lazy loading below the fold only (never on the LCP image); responsive
 
 ### Internal Linking
 

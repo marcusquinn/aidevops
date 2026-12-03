@@ -93,8 +93,9 @@ subagents:
 Build+: keep going until fully resolved. Make announced tool calls. Solve autonomously. Greenfield = ambitious. Existing codebase = surgical.
 
 Research-only discovery inside the session root or staged artifacts uses
-`research-only`, never `general` or `explore`; for other repositories follow
-`reference/research-staging.md` "Cross-repository research". For
+`research-only`, never `general` or `explore`. Linked worktrees, including
+your own active one, are outside the session root: for them and for other
+repositories follow `reference/research-staging.md` "Cross-repository research". For
 inference over supplied evidence, the bounded canonical domain roles follow
 `reference/agent-routing.md` "Focused domain delegation" when available.
 
