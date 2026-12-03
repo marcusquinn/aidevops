@@ -198,6 +198,9 @@ crl_acquire() { mkdir "$1" 2>/dev/null; return $?; }
 crl_release() { rmdir "$1" 2>/dev/null; return 0; }
 export AIDEVOPS_CANONICAL_RECOVERY_AUDIT_FILE="${TEST_ROOT}/audit.log"
 shadow_sha=$(git rev-parse refs/heads/origin/main)
+# A symbolic shadow aimed at a real branch must never delete through to it.
+git symbolic-ref refs/heads/origin/sym refs/heads/main
+main_sha_before=$(git rev-parse refs/heads/main)
 out=$(SCRIPT_DIR="$RECOVERY_SCRIPTS" csr_remove_contained_shadows "$CLONE" origin GH-41208 \
 	"${TEST_ROOT}/recovery.lock" 2>&1)
 rc=$?
@@ -207,10 +210,13 @@ print_result "shadow-recovery-removes-contained-refuses-others" \
 		"$out" == *"REFUSED: refs/heads/origin/feature is untracked"* &&
 		"$out" == *"REFUSED: refs/tags/origin/v1 is tag"* &&
 		"$audit" == *"ref=refs/heads/origin/main"* && "$audit" == *"sha=${shadow_sha}"* &&
-		"$audit" == *"upstream_merge="* ]] &&
+		"$audit" == *"upstream_merge="* && "$audit" == *"tracking_sha="* &&
+		"$out" == *"REFUSED: refs/heads/origin/sym is symbolic"* ]] &&
 		! git show-ref --verify --quiet refs/heads/origin/main &&
 		git show-ref --verify --quiet refs/heads/origin/feature &&
+		[[ "$(git rev-parse refs/heads/main)" == "$main_sha_before" ]] &&
 		git show-ref --verify --quiet refs/tags/origin/v1 && echo 0 || echo 1)" "(rc=${rc} out='${out}')"
+git symbolic-ref --delete refs/heads/origin/sym
 git branch -D --quiet origin/feature
 git tag -d origin/v1 >/dev/null
 git checkout --quiet main 2>/dev/null || git checkout --quiet -B main refs/remotes/origin/main

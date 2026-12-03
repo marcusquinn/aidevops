@@ -19,7 +19,8 @@
 #     Read-only. Prints "<refname>\t<sha>\t<status>" per shadowing ref, where
 #     status is contained (branch fully contained in its remote-tracking
 #     counterpart), diverged (has commits the counterpart lacks), untracked
-#     (no counterpart) or tag. Returns 1 only when refs cannot be enumerated.
+#     (no counterpart), symbolic (symref; never removed) or tag. Returns 1
+#     only when refs cannot be enumerated.
 #   csr_report_shadowing_refs REPO [REMOTE] [LOG_PREFIX]
 #     Read-only diagnostic, one CANONICAL_REF_SHADOWED line per ref on stdout.
 #     Returns 0 when shadows were reported, 1 when there are none.
@@ -44,17 +45,24 @@ csr_list_shadowing_refs() {
 	local repo="$1"
 	local remote="${2:-origin}"
 	local refs=""
-	local refname="" sha="" name="" status="" tracking=""
+	local refname="" sha="" symref="" name="" status="" tracking=""
 
-	refs=$(_csr_git -C "$repo" for-each-ref --format='%(refname)%09%(objectname)' \
+	refs=$(_csr_git -C "$repo" for-each-ref --format='%(refname)%09%(objectname)%09%(symref)' \
 		"refs/heads/${remote}" "refs/tags/${remote}" 2>/dev/null) || return 1
 	[[ -n "$refs" ]] || return 0
-	while IFS=$'\t' read -r refname sha; do
+	while IFS=$'\t' read -r refname sha symref; do
 		case "$refname" in
 		"refs/tags/${remote}/"*)
 			status="tag"
 			;;
 		"refs/heads/${remote}/"*)
+			# A symbolic shadow resolves to another branch's SHA; deleting
+			# through it could remove that branch, so never classify it as
+			# contained.
+			if [[ -n "$symref" ]]; then
+				printf '%s\t%s\t%s\n' "$refname" "$sha" "symbolic"
+				continue
+			fi
 			name="${refname#"refs/heads/${remote}/"}"
 			tracking="refs/remotes/${remote}/${name}"
 			if ! _csr_git -C "$repo" show-ref --verify --quiet "$tracking"; then
@@ -137,10 +145,18 @@ _csr_remove_one() {
 	local audit_file="$7"
 	local branch_name="${refname#refs/heads/}"
 	local tracking="refs/remotes/${remote}/${refname#"refs/heads/${remote}/"}"
-	local upstream_remote="" upstream_merge=""
+	local upstream_remote="" upstream_merge="" tracking_sha=""
 
 	if _csr_branch_checked_out "$repo" "$refname"; then
 		printf 'REFUSED: %s is checked out in a worktree; switch that worktree first\n' "$refname" >&2
+		return 1
+	fi
+	# Pin the containment proof to one tracking SHA; the delete transaction
+	# below verifies it is unchanged (a concurrent fetch --prune may move it).
+	tracking_sha=$(_csr_git -C "$repo" rev-parse --verify --quiet "${tracking}^{commit}" 2>/dev/null) || tracking_sha=""
+	if [[ -z "$tracking_sha" ]] ||
+		! _csr_git -C "$repo" merge-base --is-ancestor "$sha" "$tracking_sha" 2>/dev/null; then
+		printf 'REFUSED: %s is no longer contained in %s; nothing removed\n' "$refname" "$tracking" >&2
 		return 1
 	fi
 	upstream_remote=$(_csr_git -C "$repo" config --get "branch.${branch_name}.remote" 2>/dev/null) || upstream_remote=""
@@ -150,21 +166,29 @@ _csr_remove_one() {
 		--detail "reference=${audit_reference}" --detail "repo=${repo}" \
 		--detail "operation=remove-shadow-ref" --detail "ref=${refname}" \
 		--detail "sha=${sha}" --detail "tracking=${tracking}" \
+		--detail "tracking_sha=${tracking_sha}" \
 		--detail "upstream_remote=${upstream_remote:-none}" \
 		--detail "upstream_merge=${upstream_merge:-none}" >/dev/null || {
 		printf 'BLOCKED: recovery audit record could not be written\n' >&2
 		return 2
 	}
-	# Compare-and-delete: refuses if the ref moved since it was verified.
-	_csr_git -C "$repo" update-ref -d "$refname" "$sha" || {
-		printf 'REFUSED: %s changed during verification; nothing removed\n' "$refname" >&2
+	# One atomic, non-dereferencing transaction: delete the shadow only if it
+	# still has the verified SHA AND the tracking ref still has the SHA that
+	# proved containment.
+	printf 'verify %s %s\ndelete %s %s\n' "$tracking" "$tracking_sha" "$refname" "$sha" |
+		_csr_git -C "$repo" update-ref --no-deref --stdin || {
+		printf 'REFUSED: %s or %s changed during verification; nothing removed\n' "$refname" "$tracking" >&2
 		return 1
 	}
 	# update-ref does not guard checkout state; undo if a worktree took the
 	# branch between the check and the delete.
 	if _csr_branch_checked_out "$repo" "$refname"; then
-		_csr_git -C "$repo" update-ref "$refname" "$sha" "" >/dev/null 2>&1 || true
-		printf 'REFUSED: %s was checked out during removal; restored at %s\n' "$refname" "$sha" >&2
+		if _csr_git -C "$repo" update-ref --no-deref "$refname" "$sha" "" >/dev/null 2>&1; then
+			printf 'REFUSED: %s was checked out during removal; restored at %s\n' "$refname" "$sha" >&2
+		else
+			printf 'ERROR: %s was checked out during removal and could NOT be restored; audited SHA %s; recover with: git -C %s branch %s %s\n' \
+				"$refname" "$sha" "$repo" "$branch_name" "$sha" >&2
+		fi
 		return 1
 	fi
 	_csr_git -C "$repo" config --remove-section "branch.${branch_name}" >/dev/null 2>&1 || true

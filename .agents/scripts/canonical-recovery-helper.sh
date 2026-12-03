@@ -490,8 +490,16 @@ if [[ "$cmd" == "$REMOVE_SHADOW_REFS_CMD" ]]; then
 	shadow_lock="${common_dir}/aidevops-canonical-recovery.lock"
 	trap 'crl_release "$shadow_lock"' EXIT
 	trap 'exit 143' TERM
-	csr_remove_contained_shadows "$repo_path" "$canonical_remote" "$audit_reference" "$shadow_lock"
-	exit $?
+	# The CANONICAL_REF_SHADOWED diagnostics and the default-branch resolvers
+	# inspect origin/*; clean that namespace, plus the registered remote's
+	# when it is not origin (fork checkouts), so the advertised command always
+	# acts on what was reported.
+	shadow_rc=0
+	csr_remove_contained_shadows "$repo_path" origin "$audit_reference" "$shadow_lock" || shadow_rc=$?
+	if [[ "$canonical_remote" != "origin" ]]; then
+		csr_remove_contained_shadows "$repo_path" "$canonical_remote" "$audit_reference" "$shadow_lock" || shadow_rc=$?
+	fi
+	exit "$shadow_rc"
 fi
 if [[ "$cmd" == "$FOLLOW_TRANSFER_CMD" ]]; then
 	[[ "$canonical_remote" == "origin" ]] || {

@@ -366,8 +366,15 @@ _dlw_prepare_existing_worktree() {
 	# GH#41208: full refname; a local refs/heads/origin/<branch> would win the
 	# short name and reset the reused worktree to the stale shadow commit.
 	local main_ref="refs/remotes/origin/${main_branch}"
-	local ahead_count=""
-	ahead_count=$(git -C "$existing_path" rev-list --count "${main_ref}..HEAD" 2>/dev/null || true)
+	# Pin one commit for both the ahead check and the reset; a concurrent
+	# fetch from another worktree can move the shared tracking ref between them.
+	local main_oid="" ahead_count=""
+	main_oid=$(git -C "$existing_path" rev-parse --verify --quiet "${main_ref}^{commit}" 2>/dev/null || true)
+	if [[ -z "$main_oid" ]]; then
+		echo "[dispatch_with_dedup] Preserving existing worktree because ${main_ref} is unresolvable: ${existing_path}" >>"$LOGFILE"
+		return 0
+	fi
+	ahead_count=$(git -C "$existing_path" rev-list --count "${main_oid}..HEAD" 2>/dev/null || true)
 	if [[ ! "$ahead_count" =~ ^[0-9]+$ ]]; then
 		echo "[dispatch_with_dedup] Preserving existing worktree because ahead state is unverified: ${existing_path}" >>"$LOGFILE"
 		return 0
@@ -381,7 +388,7 @@ _dlw_prepare_existing_worktree() {
 	# (or from the trusted seed head, GH#34233).
 	git -C "$existing_path" checkout -- . 2>/dev/null || true
 	git -C "$existing_path" clean -fd 2>/dev/null || true
-	git -C "$existing_path" reset --hard "${_DLW_SEED_OID:-$main_ref}" 2>/dev/null || true
+	git -C "$existing_path" reset --hard "${_DLW_SEED_OID:-$main_oid}" 2>/dev/null || true
 	return 0
 }
 
