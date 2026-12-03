@@ -612,6 +612,60 @@ if grep -q 'event=footprint_stale_in_review issue=#420 repo=test/repo' "$LOGFILE
 else
 	print_result "in-review: stale release is logged" 1
 fi
+
+# GH#41177: a candidate that declares it replaces every open PR backing an
+# in-review blocker's reservation is not deferred by that reservation; any
+# other candidate touching the same files still is.
+_FOOTPRINT_RESERVATION_DIR="${TEST_ROOT}/replacement-reservations"
+TWO_LINKED_PRS='[{"number":950,"headRefName":"feature/auto-gh420","body":"","files":[{"path":"scripts/a.sh"}]},{"number":954,"headRefName":"feature/auto-gh420-r1","body":"","files":[{"path":"scripts/a.sh"}]}]'
+replacement_case() {
+	local name="$1" prs="$2" candidate="$3" declaration="$4" want_rc="$5"
+	local body="" rc=0 signal=""
+	# shellcheck disable=SC2016 # Markdown backticks are literal fixture content.
+	body=$(printf '## Files to Modify\n- `EDIT: scripts/a.sh`\n\n%s\n' "$declaration")
+	export MOCK_SCOPE_PRS="$prs" MOCK_SCOPE_LABEL="status:in-review" MOCK_PR_FAIL=0
+	_FOOTPRINT_CACHE_REPO=""
+	_FOOTPRINT_CACHE_DATA=""
+	_FOOTPRINT_CACHE_EPOCH=0
+	_footprint_check_overlap "$candidate" "test/repo" "$body" signal || rc=$?
+	footprint_release_reservation "test/repo" "$candidate" 0
+	if [[ "$rc" -eq "$want_rc" ]]; then
+		print_result "$name" 0
+	else
+		print_result "$name" 1 "(rc=${rc}, signal=${signal})"
+	fi
+	return 0
+}
+# shellcheck disable=SC2016 # Markdown backticks are literal fixture content.
+replacement_case "replacement: --replace-pr naming the blocker's PR is not deferred" "$LINKED_PR" 960 \
+	'Close the held PR with `full-loop-helper.sh commit-and-pr --replace-pr 950`.' 1
+replacement_case "replacement: \"replaces the held PR #N\" is not deferred" "$LINKED_PR" 961 \
+	'This task replaces the held worker PR #950.' 1
+replacement_case "replacement: candidate naming no PR is still deferred" "$LINKED_PR" 962 \
+	'Resolves #420 after review.' 0
+# shellcheck disable=SC2016 # Markdown backticks are literal fixture content.
+replacement_case "replacement: placeholder --replace-pr N is still deferred" "$LINKED_PR" 963 \
+	'Use `--replace-pr N` when replacing a PR.' 0
+replacement_case "replacement: naming an unrelated PR is still deferred" "$LINKED_PR" 964 \
+	'Replaces PR #999.' 0
+replacement_case "replacement: naming one of two linked PRs is still deferred" "$TWO_LINKED_PRS" 965 \
+	'Replaces PR #950.' 0
+# shellcheck disable=SC2016 # Markdown backticks are literal fixture content.
+replacement_case "replacement: naming every linked PR is not deferred" "$TWO_LINKED_PRS" 966 \
+	'Replaces PR #950 and supersedes it; also `--replace-pr 954`.' 1
+if grep -q 'event=footprint_replacement_exempt issue=#960 blocker=#420 repo=test/repo pr=#950' "$LOGFILE"; then
+	print_result "replacement: exemption is logged" 0
+else
+	print_result "replacement: exemption is logged" 1
+fi
+_FOOTPRINT_CACHE_PR_SCOPES='420|950\n421|951\n'
+invalidate_footprint_cache_for_issue 420
+if [[ "$(printf '%b' "$_FOOTPRINT_CACHE_PR_SCOPES")" == "421|951" ]]; then
+	print_result "replacement: cache invalidation drops the issue's PR scope" 0
+else
+	print_result "replacement: cache invalidation drops the issue's PR scope" 1 "(got: ${_FOOTPRINT_CACHE_PR_SCOPES})"
+fi
+_FOOTPRINT_CACHE_PR_SCOPES=""
 unset MOCK_SCOPE_PRS MOCK_SCOPE_LABEL MOCK_PR_FAIL AIDEVOPS_DISPATCH_LEDGER_DIR
 PATH="$OLD_PATH"
 
@@ -901,6 +955,18 @@ if ! _footprint_defer_should_suppress "514" "test/repo" "$snapshot_json" && [[ "
 	print_result "durable defer: unreferenced in-review blocker wakes review-released" 0
 else
 	print_result "durable defer: unreferenced in-review blocker wakes review-released" 1 "(state=$(_footprint_defer_status_json "514" "test/repo"))"
+fi
+
+# (f) GH#41177: a deferred candidate that declares it replaces the in-review
+# blocker's only linked PR wakes; (d) is the control without a declaration.
+export MOCK_DEFER_PRS='[{"number":901,"headRefName":"feature/y","body":"Resolves #401","files":[{"path":".agents/scripts/other-scoped.sh"}]}]'
+replacing_json=$(jq -cn --arg body "${candidate_body}"$'\n\nReplaces the held PR #901.' '{body:$body,labels:[{"name":"auto-dispatch"}]}')
+_footprint_defer_record_overlap "515" "test/repo" "$defer_cand_files" \
+	".agents/scripts/other-scoped.sh|401" "401" ".agents/scripts/other-scoped.sh"
+if ! _footprint_defer_should_suppress "515" "test/repo" "$replacing_json" && [[ "$(_defer_wake_of 515)" == "blocker_replaced_by_candidate" ]]; then
+	print_result "durable defer: candidate replacing the blocker's PR wakes" 0
+else
+	print_result "durable defer: candidate replacing the blocker's PR wakes" 1 "(state=$(_footprint_defer_status_json "515" "test/repo"))"
 fi
 unset MOCK_BLOCKER_LABEL MOCK_BLOCKER_EXTRA_LABEL MOCK_DEFER_PRS AIDEVOPS_DISPATCH_LEDGER_DIR
 PATH="$OLD_PATH"

@@ -43,6 +43,10 @@ _DISPATCH_DEDUP_FOOTPRINT_LOADED=1
 _FOOTPRINT_CACHE_REPO=""
 _FOOTPRINT_CACHE_DATA=""
 _FOOTPRINT_CACHE_EPOCH=0
+# GH#41177: "issue|pr1,pr2" rows for cached in-review issues whose reservation
+# comes only from linked open PRs, so a candidate that declares it replaces
+# every one of those PRs is not deferred behind them.
+_FOOTPRINT_CACHE_PR_SCOPES=""
 
 # Cross-cycle defer state. The live overlap check remains authoritative; this
 # state only suppresses unchanged reconsideration until a bounded wake event.
@@ -308,11 +312,14 @@ _footprint_defer_candidate_body() {
 # references at all, per a complete PR list, reserves nothing (GH#40873).
 # Call in the current shell (never command substitution) so the GH#38055
 # open-PR memo survives. Sets _FOOTPRINT_LIVE_PATHS_RELEASE to "review" when
-# the GH#40873 rule released the reservation, otherwise "".
+# the GH#40873 rule released the reservation, otherwise "". Sets
+# _FOOTPRINT_LIVE_PATHS_SCOPE_PRS to the comma-joined linked PR numbers when
+# the reservation is exactly those PRs' changed files (GH#41177), otherwise "".
 # Args: $1 repo, $2 number, $3 is_parent, $4 is_claimed, $5 is_in_review,
 #       $6 body (base64), $7 result var name (paths, empty when none)
 #######################################
 _FOOTPRINT_LIVE_PATHS_RELEASE=""
+_FOOTPRINT_LIVE_PATHS_SCOPE_PRS=""
 _footprint_issue_live_paths() {
 	local repo_slug="$1" num="$2" is_parent_task="$3" is_claimed="$4"
 	local is_in_review="$5" body_b64="$6" result_var="$7"
@@ -320,6 +327,7 @@ _footprint_issue_live_paths() {
 	local _flp_body="" _flp_paths="" _flp_scoped="" _flp_prs=""
 	printf -v "$result_var" '%s' ""
 	_FOOTPRINT_LIVE_PATHS_RELEASE=""
+	_FOOTPRINT_LIVE_PATHS_SCOPE_PRS=""
 	[[ "$is_parent_task" == "true" ]] && return 0
 	if [[ "$is_claimed" == "true" ]] &&
 		! _footprint_claimed_coordinator_has_evidence "$repo_slug" "$num"; then
@@ -346,6 +354,7 @@ _footprint_issue_live_paths() {
 			_flp_prs=$(printf '%s\n' "$_flp_scoped" | sed -n '1p')
 			_flp_paths=$(printf '%s\n' "$_flp_scoped" | sed '1d')
 			if [[ -n "$_flp_paths" ]]; then
+				_FOOTPRINT_LIVE_PATHS_SCOPE_PRS="$_flp_prs"
 				_footprint_coordinator_log "event=footprint_pr_scoped issue=#${num} repo=${repo_slug} pr=#${_flp_prs//,/,#} files=$(printf '%s\n' "$_flp_paths" | grep -c .)"
 			else
 				_flp_paths=$(_footprint_extract_paths "$_flp_body")
@@ -357,19 +366,77 @@ _footprint_issue_live_paths() {
 }
 
 #######################################
+# GH#41177: print the PR numbers a candidate body declares it replaces, one
+# per line. Only explicit numeric declarations count: `--replace-pr 123`
+# (the full-loop flag the replacement worker uses) or "replaces PR #123"
+# with up to three words between ("replaces the held worker PR #123").
+# Placeholders such as `--replace-pr N` and bare issue references
+# (`Resolves #N`) never match.
+# Args: $1 = candidate body
+#######################################
+_footprint_candidate_replaced_prs() {
+	local body="$1"
+	[[ -n "$body" ]] || return 0
+	printf '%s\n' "$body" |
+		grep -oiE -- '--replace-pr[[:space:]=]+#?[0-9]+|replac(e|es|ing)[[:space:]]+([a-z-]+[[:space:]]+){0,3}(pr|pull request)[[:space:]]*#?[0-9]+' 2>/dev/null |
+		grep -oE '[0-9]+$' | sort -u || true
+	return 0
+}
+
+#######################################
+# GH#41177: succeed only when every PR in a blocker's comma-joined scope is
+# declared replaced by the candidate. A blocker with several linked PRs keeps
+# its reservation until the candidate names all of them.
+# Args: $1 = comma-joined scope PRs, $2 = replaced PR numbers (newline list)
+# Exit: 0 all replaced, 1 otherwise (including empty input)
+#######################################
+_footprint_prs_all_replaced() {
+	local scope_prs="$1" replaced="$2" pr=""
+	[[ -n "$scope_prs" && -n "$replaced" ]] || return 1
+	while IFS= read -r pr; do
+		[[ "$pr" =~ ^[0-9]+$ ]] || return 1
+		[[ $'\n'"${replaced}"$'\n' == *$'\n'"${pr}"$'\n'* ]] || return 1
+	done <<<"$(printf '%s\n' "$scope_prs" | tr ',' '\n')"
+	return 0
+}
+
+#######################################
+# GH#41177: print the cached blocker issues whose PR-scoped reservation the
+# candidate replaces outright, one per line. Reads _FOOTPRINT_CACHE_PR_SCOPES.
+# Args: $1 = candidate body
+#######################################
+_footprint_replacement_exempt_blockers() {
+	local body="$1" replaced="" row="" blocker="" scope_prs=""
+	[[ -n "$_FOOTPRINT_CACHE_PR_SCOPES" ]] || return 0
+	replaced=$(_footprint_candidate_replaced_prs "$body")
+	[[ -n "$replaced" ]] || return 0
+	while IFS= read -r row; do
+		[[ "$row" == *'|'* ]] || continue
+		blocker="${row%%|*}"
+		scope_prs="${row#*|}"
+		_footprint_prs_all_replaced "$scope_prs" "$replaced" && printf '%s|%s\n' "$blocker" "$scope_prs"
+	done <<<"$(printf '%b' "$_FOOTPRINT_CACHE_PR_SCOPES")"
+	return 0
+}
+
+#######################################
 # Print the wake reason for a refreshed blocker, or nothing while it still
 # holds the recorded footprint. Uses the same per-issue rule as
 # _footprint_refresh_inflight_cache (_footprint_issue_live_paths): a blocker
 # that no longer reserves a footprint (parent-task, or claimed without
 # implementation evidence) wakes with blocker_coordinator_released; an
 # in-review blocker that no open PR references wakes with
-# blocker_review_released (GH#40873); a changed footprint hash wakes with
-# blocker_footprint_changed; an unchanged one stays suppressed (GH#40634).
-# Args: $1 = blocker issue JSON, $2 = defer state JSON
+# blocker_review_released (GH#40873); an in-review blocker whose linked PRs
+# the candidate declares it replaces wakes with blocker_replaced_by_candidate
+# (GH#41177); a changed footprint hash wakes with blocker_footprint_changed;
+# an unchanged one stays suppressed (GH#40634).
+# Args: $1 = blocker issue JSON, $2 = defer state JSON,
+#       $3 = candidate body (optional)
 #######################################
 _footprint_defer_blocker_wake_reason() {
 	local blocker_json="$1"
 	local state_json="$2"
+	local candidate_body="${3:-}"
 	local blocker_paths="" blocker_hash="" flags="" repo_slug="" num=""
 	local is_parent="" is_claimed="" is_in_review="" body_b64=""
 	if ! printf '%s' "$blocker_json" | jq -e '
@@ -397,6 +464,11 @@ _footprint_defer_blocker_wake_reason() {
 		else
 			printf 'blocker_coordinator_released\n'
 		fi
+		return 0
+	fi
+	if [[ -n "$_FOOTPRINT_LIVE_PATHS_SCOPE_PRS" && -n "$candidate_body" ]] &&
+		_footprint_prs_all_replaced "$_FOOTPRINT_LIVE_PATHS_SCOPE_PRS" "$(_footprint_candidate_replaced_prs "$candidate_body")"; then
+		printf 'blocker_replaced_by_candidate\n'
 		return 0
 	fi
 	blocker_hash=$(_footprint_hash_text "$(printf '%s\n' "$blocker_paths" | sort -u)") || blocker_hash=""
@@ -458,7 +530,7 @@ _footprint_defer_should_suppress() {
 		blocker_json=$(gh issue view "$blocking_issue" --repo "$repo_slug" --json number,state,labels,body 2>/dev/null) || blocker_json=""
 	fi
 	if [[ -n "$blocker_json" ]]; then
-		wake_reason=$(_footprint_defer_blocker_wake_reason "$blocker_json" "$state_json")
+		wake_reason=$(_footprint_defer_blocker_wake_reason "$blocker_json" "$state_json" "$candidate_body")
 		if [[ -n "$wake_reason" ]]; then
 			_footprint_defer_wake "$state_path" "$state_json" "$wake_reason" || true
 			return 1
@@ -1176,7 +1248,7 @@ _footprint_refresh_inflight_cache() {
 			((.body // "") | tostring | @base64)]
 		| @tsv' 2>/dev/null) || issue_rows=""
 
-	local cache_data=""
+	local cache_data="" scope_data=""
 	local num="" is_parent_task="" is_claimed="" is_in_review="" body_b64="" paths="" p=""
 	_FOOTPRINT_OPEN_PRS_MEMO_ACTIVE=1
 	_FOOTPRINT_OPEN_PRS_REPO=""
@@ -1186,6 +1258,8 @@ _footprint_refresh_inflight_cache() {
 		[[ -n "$num" ]] || continue
 		_footprint_issue_live_paths "$repo_slug" "$num" "$is_parent_task" "$is_claimed" "$is_in_review" "$body_b64" paths
 		if [[ -n "$paths" ]]; then
+			[[ -z "$_FOOTPRINT_LIVE_PATHS_SCOPE_PRS" ]] ||
+				scope_data="${scope_data}${num}|${_FOOTPRINT_LIVE_PATHS_SCOPE_PRS}\n"
 			while IFS= read -r p; do
 				[[ -n "$p" ]] || continue
 				cache_data="${cache_data}${p}|${num}\n"
@@ -1200,6 +1274,7 @@ _footprint_refresh_inflight_cache() {
 	# Store in cache
 	_FOOTPRINT_CACHE_REPO="$repo_slug"
 	_FOOTPRINT_CACHE_DATA="$cache_data"
+	_FOOTPRINT_CACHE_PR_SCOPES="$scope_data"
 	_FOOTPRINT_CACHE_EPOCH="$now_epoch"
 	return 0
 }
@@ -1277,6 +1352,20 @@ _footprint_check_overlap() {
 	# non-overlapping candidates do not exhaust the bounded lock wait.
 	repo_low_info=$(_footprint_repo_low_info_basenames "$repo_slug")
 	live_issues=$(printf '%s\n' "$inflight_data" | awk -F '|' 'NF > 1 { print $NF }' | sort -u)
+	# GH#41177: a candidate that declares it replaces every open PR an
+	# in-review blocker is reserved by must not wait for those PRs to close,
+	# because only the candidate's worker closes them. live_issues keeps the
+	# blocker so its stale same-cycle reservation is still superseded.
+	if [[ "$_FOOTPRINT_CACHE_REPO" == "$repo_slug" ]]; then
+		local exempt_row="" exempt_issue=""
+		while IFS= read -r exempt_row; do
+			[[ -n "$exempt_row" ]] || continue
+			exempt_issue="${exempt_row%%|*}"
+			[[ "$exempt_issue" =~ ^[0-9]+$ && "$exempt_issue" != "$issue_number" ]] || continue
+			inflight_data=$(printf '%s\n' "$inflight_data" | grep -v "|${exempt_issue}$" | grep -v '^$' || true)
+			_footprint_coordinator_log "event=footprint_replacement_exempt issue=#${issue_number} blocker=#${exempt_issue} repo=${repo_slug} pr=#${exempt_row#*|}"
+		done <<<"$(_footprint_replacement_exempt_blockers "$issue_body")"
+	fi
 	if repo_key=$(_footprint_reservation_repo_key "$repo_slug") && _footprint_reservation_prepare_dir; then
 		lock_wait_ms=$(_footprint_now_ms)
 		if ! lock_dir=$(_footprint_reservation_lock "$repo_key"); then
@@ -1352,6 +1441,15 @@ invalidate_footprint_cache_for_issue() {
 			_new_cache_data="${_new_cache_data}${_cache_entry}\n"
 		done <<<"$(printf '%b' "$_FOOTPRINT_CACHE_DATA")"
 		_FOOTPRINT_CACHE_DATA="$_new_cache_data"
+	fi
+	if [[ -n "$_FOOTPRINT_CACHE_PR_SCOPES" ]]; then
+		_new_cache_data=""
+		while IFS= read -r _cache_entry; do
+			[[ -n "$_cache_entry" ]] || continue
+			[[ "${_cache_entry%%|*}" == "$issue_num" ]] && continue
+			_new_cache_data="${_new_cache_data}${_cache_entry}\n"
+		done <<<"$(printf '%b' "$_FOOTPRINT_CACHE_PR_SCOPES")"
+		_FOOTPRINT_CACHE_PR_SCOPES="$_new_cache_data"
 	fi
 
 	# Wake any durable record where this issue is either candidate or blocker.
