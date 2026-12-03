@@ -55,9 +55,12 @@ linked worktree or another repository:
 1. Search it directly from the primary session (`rg`/`git -C <repo> grep`,
    then targeted Read).
 2. To delegate bounded analysis, stage regular files or a
-   `review-evidence-helper.sh bundle` output (`--stage <task>` for a linked
-   worktree's changes) into a task child here and pass that path, or pass
-   excerpts to `ai-research` via `files`.
+   `review-evidence-helper.sh bundle` output into a task child here and pass
+   that path, or pass excerpts to `ai-research` via `files`. For a linked
+   worktree's changes, run `review-evidence-helper.sh bundle local --stage <task>`
+   with that worktree as the working directory: the helper resolves its
+   repository from the current directory, so a run from the canonical
+   checkout bundles the wrong tree.
 3. For a whole-repository audit, run it from a session rooted in that
    repository.
 
