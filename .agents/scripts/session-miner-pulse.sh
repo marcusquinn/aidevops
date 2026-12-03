@@ -991,7 +991,9 @@ run_pipeline() {
 	local since_ms="$2"
 	local primary="${3:-true}"
 	_pipeline_error_class=""
-	if ! python3 "$EXTRACTOR" --help 2>&1 | grep -q -- '--since-ms'; then
+	local extractor_help=""
+	extractor_help=$(python3 "$EXTRACTOR" --help 2>&1) || extractor_help=""
+	if ! grep -q -- '--since-ms' <<<"$extractor_help"; then
 		log_error "Extractor does not expose the required --since-ms capability"
 		_pipeline_error_class="extractor_capability_missing"
 		return 1
