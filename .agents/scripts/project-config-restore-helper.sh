@@ -7,7 +7,7 @@ set -euo pipefail
 umask 077
 
 usage() {
-	printf '%s\n' 'Usage: aidevops project-config restore <registered-slug> [--backup FILE | --init-backup] [--apply]' \
+	printf '%s\n' 'Usage: aidevops project-config restore <registered-slug|local-only-path> [--backup FILE | --init-backup] [--apply]' \
 		'       aidevops project-config set validator_timeout_seconds <positive-integer>' \
 		'Preview by default. --apply requires an attached terminal and typing the registered path.' \
 		'--init-backup restores the copy saved by aidevops init in a linked worktree; it needs no terminal.' \
@@ -41,14 +41,17 @@ done
 command -v jq >/dev/null || { printf 'jq is required\n' >&2; exit 1; }
 registry="${AIDEVOPS_REPOS_FILE:-${HOME}/.config/aidevops/repos.json}"
 [[ -f "$registry" && ! -L "$registry" ]] || { printf 'Missing or unsafe registry\n' >&2; exit 1; }
-count=$(jq -er --arg slug "$selector" '[.initialized_repos[]? | select(.slug == $slug)] | length' "$registry") || exit 1
-[[ "$count" == 1 ]] || { printf 'Expected exactly one registered slug\n' >&2; exit 1; }
+# GH#41158: a local_only registration has no slug and is selected by its exact
+# absolute path; a path never selects a remote-backed registration.
+pick='def pick(s): if (s | startswith("/")) then (.path == s and .local_only == true) else .slug == s end;'
+count=$(jq -er --arg slug "$selector" "$pick"' [.initialized_repos[]? | select(pick($slug))] | length' "$registry") || exit 1
+[[ "$count" == 1 ]] || { printf 'Expected exactly one registered slug or local-only path\n' >&2; exit 1; }
 # GH#39025: routines and profile repositories intentionally have no project config.
-if jq -e --arg slug "$selector" '.initialized_repos[] | select(.slug == $slug) | .priority == "profile" or .purpose == "routines"' "$registry" >/dev/null; then
+if jq -e --arg slug "$selector" "$pick"' .initialized_repos[] | select(pick($slug)) | .priority == "profile" or .purpose == "routines"' "$registry" >/dev/null; then
 	printf '%s intentionally has no project config (routines or profile repository)\n' "$selector" >&2
 	exit 1
 fi
-repo=$(jq -er --arg slug "$selector" '.initialized_repos[] | select(.slug == $slug) | .path | select(type == "string" and length > 0)' "$registry") || exit 1
+repo=$(jq -er --arg slug "$selector" "$pick"' .initialized_repos[] | select(pick($slug)) | .path | select(type == "string" and length > 0)' "$registry") || exit 1
 registry_digest=$(cksum <"$registry") || exit 1
 [[ "$repo" == /* && -d "$repo" && ! -L "$repo" ]] || { printf 'Unsafe registered path\n' >&2; exit 1; }
 real_repo=$(cd "$repo" && pwd -P) || exit 1
@@ -71,7 +74,7 @@ if [[ -n "$remote" ]]; then
 	*) printf 'Registered slug does not match repository origin\n' >&2; exit 1 ;;
 	esac
 else
-	jq -e --arg slug "$selector" '.initialized_repos[] | select(.slug == $slug) | .local_only == true' "$registry" >/dev/null || { printf 'Missing origin on non-local registration\n' >&2; exit 1; }
+	jq -e --arg slug "$selector" "$pick"' .initialized_repos[] | select(pick($slug)) | .local_only == true' "$registry" >/dev/null || { printf 'Missing origin on non-local registration\n' >&2; exit 1; }
 fi
 target="$repo/.aidevops.json"
 [[ ! -L "$target" ]] || { printf 'Config symlink refused\n' >&2; exit 1; }
@@ -116,12 +119,12 @@ else
 	# Only names explicitly present in the registration can be restored as true.
 	# Missing feature names remain absent, not false; unknown labels fail closed.
 	# GH#40096: legacy registrations may hold underscore spellings (`git_workflow`).
-	features=$(jq -ec --arg slug "$selector" '
-		.initialized_repos[] | select(.slug == $slug) | (.features // []) |
+	features=$(jq -ec --arg slug "$selector" "$pick"'
+		.initialized_repos[] | select(pick($slug)) | (.features // []) |
 		if type != "array" or any(.[]; type != "string" or (gsub("_"; "-") | IN("planning","git-workflow","code-quality","time-tracking","database","beads","sops","security","deployment-context","wordpress-context") | not)) then error("unknown feature")
 		else reduce .[] as $f ({}; . + {($f | gsub("-"; "_")): true}) end
 	' "$registry") || { printf 'Unknown or malformed registry features; use a verified backup\n' >&2; exit 1; }
-	scope=$(jq -er --arg slug "$selector" '.initialized_repos[] | select(.slug == $slug) | .init_scope | select(. == "minimal" or . == "standard" or . == "public")' "$registry") || { printf 'Unknown init_scope; use a verified backup\n' >&2; exit 1; }
+	scope=$(jq -er --arg slug "$selector" "$pick"' .initialized_repos[] | select(pick($slug)) | .init_scope | select(. == "minimal" or . == "standard" or . == "public")' "$registry") || { printf 'Unknown init_scope; use a verified backup\n' >&2; exit 1; }
 	version_file="$script_dir/../../VERSION"
 	[[ -f "$version_file" ]] || version_file="$script_dir/../VERSION"
 	[[ -f "$version_file" ]] || { printf 'Framework version unavailable\n' >&2; exit 1; }

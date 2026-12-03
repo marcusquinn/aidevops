@@ -124,6 +124,10 @@ def create_worktree(
     deletion authority. Existing directories cannot acquire this provenance.
     """
     repo, path, ref, options = spec.repository, spec.path, spec.ref, spec.options
+    # GH#41158: only an orphan branch (unborn canonical default) has no base;
+    # an empty ref must never let `worktree add` inherit the canonical HEAD.
+    if not ref and "--orphan" not in options:
+        raise ValueError("worktree-ref-required")
     if not isinstance(session_id, str) or not 0 < len(session_id) <= 256:
         raise ValueError("invalid-session-identity")
     if not path.is_absolute() or path.parent.resolve(strict=True) != path.parent:
@@ -147,7 +151,7 @@ def create_worktree(
         with _created_directory(path) as original, DirectoryHandle(path) as directory:
             subprocess.run(  # nosec B603 # caller's native Git options, no shell
                 [git, "-C", str(repo), *checkout, "worktree", "add", *options,
-                 "--", str(path), ref],
+                 "--", str(path), *([ref] if ref else [])],
                 env=environment, capture_output=True, check=True, timeout=120,
             )
             if (not _matches_created(path, original)

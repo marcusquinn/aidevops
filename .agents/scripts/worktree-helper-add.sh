@@ -1602,6 +1602,39 @@ _resolve_worktree_base_ref() {
 	return 0
 }
 
+# GH#41158: true when the repository has no remotes and HEAD symbolically
+# targets an absent main, master or init.defaultBranch ref.
+_cmd_add_default_is_unborn() {
+	local head_branch=""
+	local configured_default=""
+	[[ -z "$(git remote 2>/dev/null)" ]] || return 1
+	head_branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null) || return 1
+	configured_default=$(git config --get init.defaultBranch 2>/dev/null || true)
+	[[ "$head_branch" == "main" || "$head_branch" == "master" ||
+		(-n "$configured_default" && "$head_branch" == "$configured_default") ]] || return 1
+	git rev-parse --verify --quiet "refs/heads/${head_branch}" >/dev/null 2>&1 && return 1
+	git rev-parse --verify --quiet HEAD >/dev/null 2>&1 && return 1
+	return 0
+}
+
+# `git worktree add --orphan` requires Git 2.42 or newer.
+_cmd_add_git_supports_orphan() {
+	local version=""
+	local major=0
+	local minor=0
+	version=$(git --version 2>/dev/null | awk '{ print $3 }')
+	major="${version%%.*}"
+	minor="${version#*.}"
+	minor="${minor%%.*}"
+	if [[ "$major" =~ ^[0-9]+$ && "$minor" =~ ^[0-9]+$ ]] &&
+		{ [[ "$major" -gt 2 ]] || [[ "$major" -eq 2 && "$minor" -ge 42 ]]; }; then
+		return 0
+	fi
+	echo -e "${RED}Error: the default branch is unborn and Git ${version:-unknown} lacks 'worktree add --orphan' (needs 2.42+).${NC}" >&2
+	echo "Upgrade Git, then rerun: aidevops worktree add <branch>" >&2
+	return 1
+}
+
 # Create the underlying git worktree for cmd_add (extracted t2802 to keep
 # cmd_add under 100 lines per the function-complexity gate). Handles both
 # existing-branch checkout and new-branch creation with explicit base ref.
@@ -1672,6 +1705,16 @@ _cmd_add_create_worktree() {
 		return 0
 	fi
 
+	# GH#41158: a brand-new local-only repository has no commit to base on.
+	# Start the first branch as an orphan; canonical-recovery-helper.sh
+	# fast-forward-local then initializes the unborn default branch.
+	if [[ -z "$_explicit_base" ]] && _cmd_add_default_is_unborn; then
+		_cmd_add_git_supports_orphan || return 1
+		echo -e "${BLUE}Default branch is unborn; creating orphan branch '$_branch'...${NC}"
+		worktree_create_registered . "$_path" "" --orphan -b "$_branch" || return 1
+		return 0
+	fi
+
 	echo -e "${RED}Error: could not resolve a safe worktree base.${NC}" >&2
 	echo "Fetch origin/<default>, or pass an explicit immutable commit SHA with --base." >&2
 	return 1
@@ -1693,6 +1736,11 @@ _cmd_add_reconcile_cleanup_generation() {
 	local reconcile_status=0
 
 	declare -F full_loop_supersede_cleaned_receipts_for_recreated_worktree >/dev/null 2>&1 || return 0
+	# GH#41158: an orphan branch has no HEAD commit to record. Nothing needs
+	# superseding when no cleanup receipt names this path; otherwise fail closed.
+	if _cmd_add_worktree_is_unborn_orphan "$path" "$branch" && _cmd_add_path_has_no_receipts "$path"; then
+		return 0
+	fi
 	head_sha=$(git -C "$path" rev-parse --verify HEAD 2>/dev/null) || {
 		print_warning "Cleanup-receipt reconciliation refused: could not resolve HEAD of the new worktree at ${path}."
 		printf 'AIDEVOPS_WORKTREE_LIFECYCLE_DISPOSITION=RECONCILIATION_FAILED branch=%s head=unknown reason=head_unresolved\n' \
@@ -1714,6 +1762,36 @@ _cmd_add_reconcile_cleanup_generation() {
 	printf 'AIDEVOPS_WORKTREE_LIFECYCLE_DISPOSITION=RECONCILIATION_FAILED branch=%s head=%s status=%s\n' \
 		"$branch" "$head_sha" "$reconcile_status" >&2
 	return 1
+}
+
+# GH#41158: true when the worktree's HEAD targets refs/heads/<branch> and that
+# ref does not exist yet (fresh `worktree add --orphan`).
+_cmd_add_worktree_is_unborn_orphan() {
+	local path="$1"
+	local branch="$2"
+	[[ "$(git -C "$path" symbolic-ref --quiet HEAD 2>/dev/null)" == "refs/heads/${branch}" ]] || return 1
+	git -C "$path" rev-parse --verify --quiet "refs/heads/${branch}" >/dev/null 2>&1 && return 1
+	return 0
+}
+
+# True only when the receipt scan positively reports no receipt for the path.
+_cmd_add_path_has_no_receipts() {
+	local path="$1"
+	local receipt_dir=""
+	local scan_output=""
+	local receipt_file_count=""
+	local matched_count=""
+	declare -F _full_loop_recreated_receipt_scan >/dev/null 2>&1 || return 1
+	receipt_dir=$(_full_loop_cleanup_receipt_dir) || return 1
+	[[ -d "$receipt_dir" ]] || return 0
+	scan_output=$(_full_loop_recreated_receipt_scan "$receipt_dir" "$path") || return 1
+	{
+		IFS= read -r receipt_file_count
+		IFS= read -r matched_count
+	} <<<"$scan_output"
+	[[ "$receipt_file_count" =~ ^[0-9]+$ && "$matched_count" =~ ^[0-9]+$ ]] || return 1
+	[[ "$receipt_file_count" -eq 0 || "$matched_count" -eq 0 ]] || return 1
+	return 0
 }
 
 _cmd_add_created_registration_contract() {

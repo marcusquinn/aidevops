@@ -317,9 +317,37 @@ ffl_reapply_edits() {
 FFL_DEFAULT_BRANCH=""
 FFL_OLD_SHA=""
 FFL_NEW_SHA=""
+FFL_LOCAL_STATE=""
+FFL_EMPTY_TREE=""
 FFL_BACKUP_ID=""
 FFL_BACKUP_DIR=""
 FFL_EDITS_TREE=""
+
+# GH#41158: a brand-new local-only repository has an unborn default branch.
+# Accept it under the same preconditions as the GH#36289 remote path: the ref
+# is absent, HEAD symbolically targets it, the worktree (including ignored and
+# untracked files) is clean, and the index writes the empty tree. Sets
+# FFL_EMPTY_TREE. Any commit is a fast-forward from an unborn branch.
+ffl_validate_unborn() {
+	local repo="$1"
+	local local_ref="$2"
+	local head_ref=""
+	local unborn_status=""
+	local empty_tree=""
+	local_ref_is_absent "$repo" "$local_ref" || { ffl_block "local ${local_ref} exists but is not a valid commit"; return 1; }
+	head_ref=$("$REAL_GIT" -C "$repo" symbolic-ref --quiet HEAD 2>/dev/null || true)
+	[[ "$head_ref" == "$local_ref" ]] || { ffl_block "unborn canonical HEAD does not target ${local_ref}"; return 1; }
+	unborn_status=$("$REAL_GIT" -C "$repo" status --porcelain=v1 --ignored --untracked-files=all) ||
+		{ ffl_block "unborn canonical worktree status cannot be read safely"; return 1; }
+	[[ -z "$unborn_status" ]] || { ffl_block "unborn canonical worktree is not clean"; return 1; }
+	empty_tree=$("$REAL_GIT" -C "$repo" write-tree) || { ffl_block "unborn canonical empty index cannot be verified"; return 1; }
+	"$REAL_GIT" -C "$repo" cat-file -e "${empty_tree}^{tree}" ||
+		{ ffl_block "unborn canonical empty tree cannot be resolved"; return 1; }
+	[[ -z "$("$REAL_GIT" -C "$repo" ls-tree "$empty_tree")" ]] ||
+		{ ffl_block "unborn canonical index is not empty"; return 1; }
+	FFL_EMPTY_TREE="$empty_tree"
+	return 0
+}
 
 # Validate a local fast-forward request. Returns 0 when eligible, 1 when
 # blocked, 2 when the default branch already equals the source tip.
@@ -360,8 +388,13 @@ ffl_validate() {
 	done
 	old_sha=$("$REAL_GIT" -C "$repo" rev-parse --verify "${local_ref}^{commit}" 2>/dev/null || true)
 	new_sha=$("$REAL_GIT" -C "$repo" rev-parse --verify "${from_ref}^{commit}" 2>/dev/null || true)
-	[[ -n "$old_sha" ]] || { ffl_block "local ${default_branch} tip cannot be resolved"; return 1; }
 	[[ -n "$new_sha" ]] || { ffl_block "source branch ${from_branch} cannot be resolved"; return 1; }
+	FFL_LOCAL_STATE="$LOCAL_STATE_BORN"
+	FFL_EMPTY_TREE=""
+	if [[ -z "$old_sha" ]]; then
+		ffl_validate_unborn "$repo" "$local_ref" || return 1
+		FFL_LOCAL_STATE="$LOCAL_STATE_UNBORN"
+	fi
 	while IFS= read -r line; do
 		case "$line" in
 		worktree\ *) occupied_path="${line#worktree }" ;;
@@ -376,7 +409,8 @@ ffl_validate() {
 	done < <("$REAL_GIT" -C "$repo" worktree list --porcelain)
 	[[ "$from_linked" == "$BOOLEAN_TRUE" ]] ||
 		{ ffl_block "source branch ${from_branch} is not checked out in a linked worktree"; return 1; }
-	"$REAL_GIT" -C "$repo" merge-base --is-ancestor "$old_sha" "$new_sha" ||
+	[[ "$FFL_LOCAL_STATE" == "$LOCAL_STATE_UNBORN" ]] ||
+		"$REAL_GIT" -C "$repo" merge-base --is-ancestor "$old_sha" "$new_sha" ||
 		{ ffl_block "source branch ${from_branch} is not a pure fast-forward of ${default_branch}"; return 1; }
 	FFL_DEFAULT_BRANCH="$default_branch"
 	FFL_OLD_SHA="$old_sha"
@@ -463,15 +497,18 @@ fast_forward_local() {
 	trap 'exit 143' TERM
 
 	# GH#35659: three-way re-apply cannot keep edits to an untracked config.
-	project_config_untrack_preserve "$repo" "$old_sha" "$new_sha" "$task_id" false || return 1
-	config_preserve_dir="$PCU_DIR"
+	# An unborn branch has no tracked config to untrack (GH#41158).
+	if [[ "$FFL_LOCAL_STATE" != "$LOCAL_STATE_UNBORN" ]]; then
+		project_config_untrack_preserve "$repo" "$old_sha" "$new_sha" "$task_id" false || return 1
+		config_preserve_dir="$PCU_DIR"
+	fi
 
 	AUDIT_LOG_FILE="$audit_file" "$audit" verify --quiet || { ffl_block "audit chain verification failed"; return 1; }
 	AUDIT_LOG_FILE="$audit_file" AUDIT_QUIET=true "$audit" log operation.verify \
 		"Canonical local fast-forward authorized" \
 		--detail "task=${task_id}" --detail "repo=${repo}" --detail "operation=${LOCAL_FAST_FORWARD_CMD}" \
 		--detail "target=${default_branch}" --detail "from_branch=${from_branch}" \
-		--detail "old_sha=${old_sha}" --detail "new_sha=${new_sha}" \
+		--detail "old_sha=${old_sha:-unborn}" --detail "new_sha=${new_sha}" \
 		--detail "project_config_preservation=${config_preserve_dir:-none}" >/dev/null ||
 		{ ffl_block "recovery audit record could not be written"; return 1; }
 
@@ -486,6 +523,11 @@ fast_forward_local() {
 		remove_canonical_worktree_owner "$repo" || { ffl_block "invalid canonical ownership could not be cleared safely"; return 1; }
 	fi
 	[[ -z "$("$REAL_GIT" -C "$repo" status --porcelain)" ]] || { ffl_block "canonical worktree remains dirty after preservation"; return 1; }
+	if [[ "$FFL_LOCAL_STATE" == "$LOCAL_STATE_UNBORN" ]]; then
+		ffl_apply_unborn "$repo" "$local_ref" "$new_sha" "$FFL_EMPTY_TREE" "$task_id" || return 1
+		ffl_finish "$repo" "$local_ref" "$default_branch" "unborn" "$new_sha" "" "$audit" "$audit_file"
+		return $?
+	fi
 	"$REAL_GIT" -C "$repo" read-tree --dry-run -u -m "$old_sha" "$new_sha" ||
 		{ ffl_block "canonical worktree cannot be updated"; return 1; }
 	"$REAL_GIT" -C "$repo" update-ref -m "aidevops canonical local fast-forward for task ${task_id}" \
@@ -519,9 +561,60 @@ fast_forward_local() {
 		[[ "$restore_rc" -eq 0 || "$restore_rc" -eq 3 ]] ||
 			{ ffl_block "preserved untracked files could not be restored (backup ${backup_id})"; return 1; }
 	fi
+	project_config_reinstate "$repo" "$config_preserve_dir" || true
+	ffl_finish "$repo" "$local_ref" "$default_branch" "$old_sha" "$new_sha" "$backup_id" "$audit" "$audit_file"
+	return $?
+}
+
+# GH#41158: initialize a verified-clean unborn default branch to the source tip
+# with a zero-OID compare-and-swap; on worktree failure, delete the ref and
+# restore the empty tree (same primitives as the GH#36289 remote path).
+ffl_apply_unborn() {
+	local repo="$1"
+	local local_ref="$2"
+	local new_sha="$3"
+	local empty_tree="$4"
+	local task_id="$5"
+	local null_oid="${new_sha//?/0}"
+	verify_initial_local_state "$repo" "$local_ref" "$LOCAL_STATE_UNBORN" "" ||
+		{ ffl_block "unborn canonical state changed before fast-forward"; return 1; }
+	[[ -z "$("$REAL_GIT" -C "$repo" status --porcelain=v1 --ignored --untracked-files=all)" ]] ||
+		{ ffl_block "unborn canonical worktree is not clean"; return 1; }
+	"$REAL_GIT" -C "$repo" read-tree --dry-run -u -m "$new_sha" ||
+		{ ffl_block "canonical worktree cannot be updated"; return 1; }
+	"$REAL_GIT" -C "$repo" update-ref -m "aidevops canonical local fast-forward for task ${task_id}" \
+		"$local_ref" "$new_sha" "$null_oid" || { ffl_block "canonical local ref changed during fast-forward"; return 1; }
+	if ! "$REAL_GIT" -C "$repo" read-tree -u -m "$new_sha"; then
+		if ! rollback_local_ref "$repo" "$local_ref" "$LOCAL_STATE_UNBORN" "" "$new_sha" \
+			"aidevops canonical local fast-forward rollback for task ${task_id}" ||
+			! restore_unborn_worktree "$repo" "$new_sha" "$empty_tree" ||
+			! verify_initial_local_state "$repo" "$local_ref" "$LOCAL_STATE_UNBORN" ""; then
+			printf 'CRITICAL: local fast-forward failed and the unborn state could not be restored\n' >&2
+			return 1
+		fi
+		ffl_block "canonical worktree update failed; unborn ref restored"
+		return 1
+	fi
+	if [[ "$("$REAL_GIT" -C "$repo" rev-parse HEAD)" != "$new_sha" ||
+		"$("$REAL_GIT" -C "$repo" symbolic-ref --quiet HEAD)" != "$local_ref" ]]; then
+		printf 'CRITICAL: canonical branch or HEAD changed during local fast-forward\n' >&2
+		return 1
+	fi
+	return 0
+}
+
+# Verify the default ref and audit chain, then print the machine-readable result.
+ffl_finish() {
+	local repo="$1"
+	local local_ref="$2"
+	local default_branch="$3"
+	local old_sha="$4"
+	local new_sha="$5"
+	local backup_id="$6"
+	local audit="$7"
+	local audit_file="$8"
 	[[ "$("$REAL_GIT" -C "$repo" rev-parse --verify "${local_ref}^{commit}")" == "$new_sha" ]] ||
 		{ ffl_block "default ref does not match the source tip after fast-forward"; return 1; }
-	project_config_reinstate "$repo" "$config_preserve_dir" || true
 	AUDIT_LOG_FILE="$audit_file" "$audit" verify --quiet || { ffl_block "audit chain verification failed after fast-forward"; return 1; }
 	printf 'FAST_FORWARDED_LOCAL_CANONICAL=true\nOLD_SHA=%s\nNEW_SHA=%s\nCANONICAL_BRANCH=%s\nBACKUP_ID=%s\n' \
 		"$old_sha" "$new_sha" "$default_branch" "${backup_id:-none}"

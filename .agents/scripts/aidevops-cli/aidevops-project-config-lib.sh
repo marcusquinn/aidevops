@@ -226,6 +226,15 @@ _project_config_backup_dir() {
 
 _project_config_backup_file() {
 	local slug="$1"
+	local digest=""
+	# GH#41158: a local-only registration has no slug; key it by its absolute
+	# canonical path. "path_<sha256>" never matches the slug glob "*--*.json".
+	if [[ "$slug" == /* ]]; then
+		digest=$(printf '%s' "$slug" | { sha256sum 2>/dev/null || shasum -a 256; } | awk '{ print $1 }')
+		[[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+		printf '%s/path_%s.json' "$(_project_config_backup_dir)" "$digest"
+		return 0
+	fi
 	# Owners have no consecutive hyphens, so the first "--" separates the parts.
 	[[ "$slug" =~ ^[A-Za-z0-9]+(-[A-Za-z0-9]+)*/[A-Za-z0-9._-]+$ ]] || return 1
 	[[ "${slug#*/}" != "." && "${slug#*/}" != ".." ]] || return 1
@@ -252,17 +261,21 @@ _project_config_save_init_backup() {
 # Restore one saved init config through the restore helper's guards. The
 # canonical config, when present, stays the source of truth and is never
 # overwritten; the copy is then redundant and removed.
+# Selector: a registered slug, or (GH#41158) the absolute path of a local_only
+# registration. Shared with project-config-restore-helper.sh.
+PROJECT_CONFIG_PICK_JQ='def pick(s): if (s | startswith("/")) then (.path == s and .local_only == true) else .slug == s end;'
+
 _project_config_materialise_one() {
 	local registry="$1" helper="$2" backup="$3" slug="$4"
 	local count="" repo="" target="" reason=""
-	count=$(jq -r --arg slug "$slug" '[.initialized_repos[]? | select(.slug == $slug)] | length' "$registry" 2>/dev/null) || return 0
+	count=$(jq -r --arg slug "$slug" "${PROJECT_CONFIG_PICK_JQ}"' [.initialized_repos[]? | select(pick($slug))] | length' "$registry" 2>/dev/null) || return 0
 	if [[ "$count" == "0" ]]; then
 		rm -f "$backup"
 		print_info "Removed saved init config for unregistered $slug"
 		return 0
 	fi
 	[[ "$count" == "1" ]] || return 0
-	repo=$(jq -r --arg slug "$slug" '.initialized_repos[] | select(.slug == $slug) | .path // empty' "$registry" 2>/dev/null) || return 0
+	repo=$(jq -r --arg slug "$slug" "${PROJECT_CONFIG_PICK_JQ}"' .initialized_repos[] | select(pick($slug)) | .path // empty' "$registry" 2>/dev/null) || return 0
 	[[ -n "$repo" && -d "$repo" ]] || return 0
 	target="${repo}/.aidevops.json"
 	if [[ -L "$target" ]]; then
@@ -295,5 +308,22 @@ _project_config_materialise_init_backups() {
 		[[ "$(_project_config_backup_file "$slug")" == "$backup" ]] || continue
 		_project_config_materialise_one "$registry" "$helper" "$backup" "$slug"
 	done
+	_project_config_materialise_path_backups "$registry" "$helper" "$backup_dir"
+	return 0
+}
+
+# GH#41158: path-keyed backups belong to local_only registrations. A backup
+# whose path no longer matches any such registration is left in place, because
+# the registry may be mid-update; it is harmless and user-owned.
+_project_config_materialise_path_backups() {
+	local registry="$1" helper="$2" backup_dir="$3"
+	local backup="" path=""
+	while IFS= read -r path; do
+		[[ "$path" == /* ]] || continue
+		backup=$(_project_config_backup_file "$path") || continue
+		[[ -f "$backup" && ! -L "$backup" ]] || continue
+		[[ "${backup%/*}" == "$backup_dir" ]] || continue
+		_project_config_materialise_one "$registry" "$helper" "$backup" "$path"
+	done < <(jq -r '.initialized_repos[]? | select(.local_only == true and (.slug // "") == "") | .path // empty' "$registry" 2>/dev/null)
 	return 0
 }
