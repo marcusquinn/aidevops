@@ -343,21 +343,22 @@ count_new_sessions() {
 # read-only probe proves the store has nothing newer than <since_ms>, so the
 # full extraction (a scan of every part/message row) can be skipped. Sessions
 # and messages are checked exactly (session is small; message has a
-# (session_id, time_created) index) with an hour of slack, because parts can be
-# written up to ~70 s after both. Parts have no time index, so the newest 1000
-# by rowid (insertion order) are checked. Any doubt or error means "changed".
+# (session_id, time_created) index). Parts can be written after both their
+# session and message timestamps but have no time index, so the newest 1000 by
+# rowid (insertion order) are checked. Any doubt or error means "changed".
+# No look-back slack: a mined store's watermark is its newest record, so slack
+# would always see that record and the store would never be skipped again.
 # Vault-managed history is never probed: the extractor's Vault gate decides.
 store_unchanged_since() {
 	local db_path="$1"
 	local since_ms="$2"
-	local slack_ms=3600000 bound=0 changed=""
+	local changed=""
 	[[ "$since_ms" =~ ^[0-9]+$ ]] || return 1
 	[[ -z "${AIDEVOPS_VAULT_MANAGED_SESSION_HISTORY+x}" ]] || return 1
 	command -v sqlite3 >/dev/null 2>&1 || return 1
-	bound=$((since_ms > slack_ms ? since_ms - slack_ms : 0))
 	changed=$(sqlite3 -readonly "$db_path" "SELECT
-		EXISTS(SELECT 1 FROM session WHERE time_updated > ${bound})
-		OR EXISTS(SELECT 1 FROM message WHERE time_created > ${bound})
+		EXISTS(SELECT 1 FROM session WHERE time_updated > ${since_ms})
+		OR EXISTS(SELECT 1 FROM message WHERE time_created > ${since_ms})
 		OR EXISTS(SELECT 1 FROM (SELECT time_created FROM part ORDER BY rowid DESC LIMIT 1000)
 			WHERE time_created > ${since_ms});" 2>/dev/null) || return 1
 	[[ "$changed" == 0 ]] || return 1
