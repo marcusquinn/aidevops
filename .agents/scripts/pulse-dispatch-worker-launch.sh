@@ -263,6 +263,7 @@ _dlw_publish_queued_ownership() {
 # Create per-issue worker log files with a shared fallback symlink (GH#14483).
 # The primary log is namespaced by repo_slug + issue_number; the fallback is
 # a plain `pulse-{issue}.log` symlink in the same per-user pulse temp dir.
+# Creates only the log and symlink; stale-temp sweeps run per cycle (GH#41202).
 #
 # Arguments: repo_slug, issue_number
 # Stdout: absolute path to the primary worker log
@@ -271,7 +272,9 @@ _dlw_setup_worker_log() {
 	local repo_slug="$1"
 	local issue_number="$2"
 	local worker_log="" worker_log_fallback=""
-	aidevops_pulse_tmp_cleanup "${AIDEVOPS_PULSE_TMP_MAX_AGE_MINUTES:-2880}" || true
+	# GH#41202: no temp sweeps here. Parallel launch candidates each ran the
+	# unbounded global sweeps and one hang stalled the whole dispatch round.
+	# aidevops_pulse_tmp_cleanup_throttled runs once per pulse cycle instead.
 	worker_log=$(aidevops_pulse_worker_log_path "$repo_slug" "$issue_number") || return 1
 	worker_log_fallback=$(aidevops_pulse_worker_log_fallback_path "$issue_number") || return 1
 	rm -f "$worker_log" "$worker_log_fallback"
