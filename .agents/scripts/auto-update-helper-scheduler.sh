@@ -85,6 +85,30 @@ _launchd_is_loaded() {
 }
 
 #######################################
+# GH#41204: is the auto-update job registered in the live GUI domain?
+# `launchctl list` (above) is fine for cleanup decisions, but on a headless
+# Mac it can match a job that no domain will ever run, so health/status use
+# this stricter check.
+# Returns: 0 if registered, 1 otherwise
+#######################################
+_launchd_is_running_in_domain() {
+	launchd_label_registered "$LAUNCHD_LABEL"
+	return $?
+}
+
+#######################################
+# GH#41204: print the headless-domain advisory and an error.
+#######################################
+_launchd_print_domain_unavailable() {
+	local line
+	while IFS= read -r line; do
+		print_warning "$line"
+	done < <(launchd_domain_advisory)
+	print_error "Auto-update LaunchAgent not loaded: $(launchd_domain_unavailable_reason)"
+	return 0
+}
+
+#######################################
 # Check if the user crontab holds the auto-update marker
 # Returns: 0 if present, 1 otherwise
 #######################################
@@ -284,6 +308,12 @@ _cmd_enable_launchd() {
 	local interval="$2"
 	local interval_seconds=$((interval * 60))
 
+	# GH#41204: without a GUI domain a legacy load "succeeds" but never runs.
+	if ! launchd_domain_available; then
+		_launchd_print_domain_unavailable
+		return 1
+	fi
+
 	# Migrate from old label if present (t1260)
 	local old_label="com.aidevops.auto-update"
 	local old_plist="${LAUNCHD_DIR}/${old_label}.plist"
@@ -320,7 +350,7 @@ _cmd_enable_launchd() {
 
 	echo "$new_content" >"$LAUNCHD_PLIST"
 
-	if launchctl load -w "$LAUNCHD_PLIST" 2>/dev/null; then
+	if launchd_run_capture load -w "$LAUNCHD_PLIST" && _launchd_is_running_in_domain; then
 		update_state "enable" "$(get_local_version)" "enabled"
 		print_success "Auto-update enabled (every ${interval} minutes)"
 		echo ""
@@ -333,7 +363,8 @@ _cmd_enable_launchd() {
 		echo "  Disable with: aidevops auto-update disable"
 		echo "  Check now:    aidevops auto-update check"
 	else
-		print_error "Failed to load LaunchAgent: $LAUNCHD_LABEL"
+		print_error "Failed to load LaunchAgent: $LAUNCHD_LABEL (not registered in $(launchd_domain))"
+		[[ -n "$LAUNCHD_LAST_STDERR" ]] && print_error "launchctl: $LAUNCHD_LAST_STDERR"
 		return 1
 	fi
 	return 0
@@ -738,7 +769,7 @@ _daemon_is_loaded() {
 	backend="$(_resolve_status_backend "$(_get_scheduler_backend)")"
 
 	if [[ "$backend" == "launchd" ]]; then
-		_launchd_is_loaded
+		_launchd_is_running_in_domain
 		return $?
 	fi
 

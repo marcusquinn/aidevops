@@ -31,6 +31,14 @@ if [[ -z "${SCRIPT_DIR:-}" ]]; then
 	unset _lib_path
 fi
 
+# GH#41204: shared launchd domain resolver (gui/<uid> probe + registration check)
+# shellcheck source=../launchd-domain-lib.sh
+source "${BASH_SOURCE[0]%/*}/../launchd-domain-lib.sh"
+
+# Last launchctl error captured by _launchd_load_agent (printed on failure).
+_LAUNCHD_LAST_ERROR=""
+_LAUNCHD_DOMAIN_ADVISORY_SHOWN=""
+
 # Ensure the crontab has a single PATH= line at the top with the current $PATH.
 # Individual cron entries must NOT set inline PATH= — it overrides the global one
 # and hardcodes system-specific paths (nvm, bun, cargo, etc.). This function
@@ -92,7 +100,7 @@ _launchd_has_agent() {
 _launchd_agent_state() {
 	local label="$1"
 	local state=""
-	state=$(launchctl print "gui/$(id -u)/${label}" 2>/dev/null | awk -F'= ' '/state =/ { print $2; exit }' || true)
+	state=$(launchctl print "$(launchd_domain)/${label}" 2>/dev/null | awk -F'= ' '/state =/ { print $2; exit }' || true)
 	printf '%s\n' "$state"
 	return 0
 }
@@ -100,7 +108,7 @@ _launchd_agent_state() {
 _launchd_agent_pid() {
 	local label="$1"
 	local pid=""
-	pid=$(launchctl print "gui/$(id -u)/${label}" 2>/dev/null | awk -F'= ' '/pid =/ { print $2; exit }' || true)
+	pid=$(launchctl print "$(launchd_domain)/${label}" 2>/dev/null | awk -F'= ' '/pid =/ { print $2; exit }' || true)
 	printf '%s\n' "$pid"
 	return 0
 }
@@ -118,11 +126,14 @@ _launchd_bootout_bootstrap() {
 	local label="$1"
 	local plist_path="$2"
 	local domain
-	domain="gui/$(id -u)"
+	domain=$(launchd_domain)
 
 	launchctl bootout "${domain}/${label}" 2>/dev/null || true
-	launchctl bootstrap "$domain" "$plist_path" 2>/dev/null
-	return $?
+	if launchd_run_capture bootstrap "$domain" "$plist_path"; then
+		return 0
+	fi
+	_LAUNCHD_LAST_ERROR="bootstrap ${domain}: ${LAUNCHD_LAST_STDERR:-no error text}"
+	return 1
 }
 
 _launchd_recover_xpcproxy_if_stuck() {
@@ -145,7 +156,7 @@ _launchd_recover_xpcproxy_if_stuck() {
 		return 1
 	fi
 	local domain
-	domain="gui/$(id -u)"
+	domain=$(launchd_domain)
 	launchctl kickstart -k "${domain}/${label}" 2>/dev/null || true
 
 	local attempts interval attempt
@@ -176,26 +187,62 @@ _launchd_recover_xpcproxy_if_stuck() {
 	return 1
 }
 
+# GH#41204: print the headless-domain advisory once per setup run, plus the
+# per-label failure, instead of reporting a silent success.
+_launchd_report_domain_unavailable() {
+	local label="$1"
+	local line
+	if [[ -z "$_LAUNCHD_DOMAIN_ADVISORY_SHOWN" ]]; then
+		_LAUNCHD_DOMAIN_ADVISORY_SHOWN=1
+		while IFS= read -r line; do
+			print_warning "$line"
+		done < <(launchd_domain_advisory)
+	fi
+	print_warning "LaunchAgent $label not loaded: $(launchd_domain_unavailable_reason)"
+	return 0
+}
+
+_launchd_report_load_failure() {
+	local label="$1"
+	local plist_path="$2"
+	print_warning "LaunchAgent $label is not registered in $(launchd_domain) after load/bootstrap (plist: $plist_path)"
+	if [[ -n "$_LAUNCHD_LAST_ERROR" ]]; then
+		print_warning "launchctl: $_LAUNCHD_LAST_ERROR"
+	fi
+	return 0
+}
+
+# Load a LaunchAgent and verify it is registered in the live GUI domain.
+# A legacy `launchctl load` exit 0 is not proof: on a headless Mac it can
+# succeed without registering the job anywhere that runs (GH#41204).
 _launchd_load_agent() {
 	local label="$1"
 	local plist_path="$2"
+	_LAUNCHD_LAST_ERROR=""
 
-	if launchctl load "$plist_path" 2>/dev/null; then
+	if ! launchd_domain_available; then
+		_launchd_report_domain_unavailable "$label"
+		return 1
+	fi
+
+	if launchd_run_capture load "$plist_path" && launchd_label_registered "$label"; then
 		_launchd_recover_xpcproxy_if_stuck "$label" "$plist_path" || return 1
 		return 0
 	fi
+	[[ -n "$LAUNCHD_LAST_STDERR" ]] && _LAUNCHD_LAST_ERROR="load: $LAUNCHD_LAST_STDERR"
 
-	if _launchd_bootout_bootstrap "$label" "$plist_path"; then
+	if _launchd_bootout_bootstrap "$label" "$plist_path" && launchd_label_registered "$label"; then
 		_launchd_recover_xpcproxy_if_stuck "$label" "$plist_path" || return 1
 		return 0
 	fi
 	# GH#39772: one settle-and-retry; a plist rewrite can leave the service
 	# unregistered momentarily, and nothing re-checks until the next setup.
 	sleep "${AIDEVOPS_LAUNCHD_LOAD_RETRY_SECONDS:-2}"
-	if _launchd_bootout_bootstrap "$label" "$plist_path" && _launchd_has_agent "$label"; then
+	if _launchd_bootout_bootstrap "$label" "$plist_path" && launchd_label_registered "$label"; then
 		_launchd_recover_xpcproxy_if_stuck "$label" "$plist_path" || return 1
 		return 0
 	fi
+	_launchd_report_load_failure "$label" "$plist_path"
 	return 1
 }
 
@@ -203,7 +250,7 @@ _launchd_kickstart_and_recover() {
 	local label="$1"
 	local plist_path="$2"
 	local domain
-	domain="gui/$(id -u)"
+	domain=$(launchd_domain)
 
 	launchctl kickstart -k "${domain}/${label}" 2>/dev/null || return 1
 	_launchd_recover_xpcproxy_if_stuck "$label" "$plist_path"
@@ -224,8 +271,9 @@ _launchd_install_if_changed() {
 		local existing_content
 		existing_content=$(cat "$plist_path")
 		if [[ "$existing_content" == "$new_content" ]]; then
-			# Ensure it's loaded even if content unchanged
-			if ! _launchd_has_agent "$label"; then
+			# Ensure it's registered in the live GUI domain even if content
+			# unchanged; `launchctl list` alone can match a job no domain runs.
+			if ! launchd_label_registered "$label"; then
 				_launchd_load_agent "$label" "$plist_path" || return 1
 			else
 				_launchd_recover_xpcproxy_if_stuck "$label" "$plist_path" || return 1

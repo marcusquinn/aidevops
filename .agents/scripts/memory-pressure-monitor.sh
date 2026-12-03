@@ -1231,9 +1231,9 @@ cmd_install() {
 EOF
 
 	# Load the plist
-	launchctl bootout "gui/$(id -u)" "${PLIST_PATH}" 2>/dev/null || true
+	launchctl bootout "$(launchd_domain)" "${PLIST_PATH}" 2>/dev/null || true
 	# shell-portability: ignore next — memory-pressure-monitor is macOS-only (launchd)
-	launchctl bootstrap "gui/$(id -u)" "${PLIST_PATH}"
+	launchctl bootstrap "$(launchd_domain)" "${PLIST_PATH}"
 
 	echo "Installed and loaded: ${LAUNCHD_LABEL}"
 	echo "Plist: ${PLIST_PATH}"
@@ -1245,7 +1245,7 @@ EOF
 # Remove launchd plist and clean up state files
 cmd_uninstall() {
 	if [[ -f "${PLIST_PATH}" ]]; then
-		launchctl bootout "gui/$(id -u)" "${PLIST_PATH}" 2>/dev/null || true
+		launchctl bootout "$(launchd_domain)" "${PLIST_PATH}" 2>/dev/null || true
 		rm -f "${PLIST_PATH}"
 		echo "Uninstalled: ${LAUNCHD_LABEL}"
 	else

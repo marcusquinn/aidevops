@@ -22,6 +22,12 @@ if [[ -n "${_OAUTH_POOL_REMOTE_SYNC_LOADED:-}" ]]; then
 fi
 _OAUTH_POOL_REMOTE_SYNC_LOADED=1
 
+# GH#41204: shared launchd domain resolver.
+if [[ -z "${_AIDEVOPS_LAUNCHD_DOMAIN_LIB_LOADED:-}" ]]; then
+	# shellcheck source=./launchd-domain-lib.sh
+	source "${BASH_SOURCE[0]%/*}/launchd-domain-lib.sh"
+fi
+
 _RS_HOST=""
 _RS_USER=""
 _RS_PROVIDER="anthropic"
@@ -316,9 +322,9 @@ _rs_scheduler_toggle() {
 	if [[ "$(uname -s)" == "Darwin" ]]; then
 		local plist="$HOME/Library/LaunchAgents/${_RS_LABEL}.${slug}.plist"
 		if [[ "$action" == "enable" ]]; then
-			launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null || launchctl load "$plist"
+			launchctl bootstrap "$(launchd_domain)" "$plist" 2>/dev/null || launchctl load "$plist"
 		else
-			launchctl bootout "gui/$(id -u)" "$plist" 2>/dev/null || launchctl unload "$plist" 2>/dev/null || true
+			launchctl bootout "$(launchd_domain)" "$plist" 2>/dev/null || launchctl unload "$plist" 2>/dev/null || true
 		fi
 		return 0
 	fi

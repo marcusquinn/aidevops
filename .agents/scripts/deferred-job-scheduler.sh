@@ -8,6 +8,12 @@ if [[ -n "${_AIDEVOPS_DEFERRED_JOB_SCHEDULER_LOADED:-}" ]]; then
 fi
 _AIDEVOPS_DEFERRED_JOB_SCHEDULER_LOADED=1
 
+# GH#41204: shared launchd domain resolver.
+if [[ -z "${_AIDEVOPS_LAUNCHD_DOMAIN_LIB_LOADED:-}" ]]; then
+	# shellcheck source=./launchd-domain-lib.sh
+	source "${BASH_SOURCE[0]%/*}/launchd-domain-lib.sh"
+fi
+
 _DJ_SCHEDULER_LABEL="sh.aidevops.deferred-jobs"
 _DJ_SYSTEMD_NAME="aidevops-deferred-jobs"
 _DJ_CRON_MARKER="aidevops: deferred-jobs"
@@ -197,7 +203,7 @@ _dj_install_launchd() {
 	local plist_dir="${HOME}/Library/LaunchAgents"
 	local plist_file="${plist_dir}/${_DJ_SCHEDULER_LABEL}.plist"
 	local domain=""
-	domain="gui/$(id -u)"
+	domain=$(launchd_domain)
 	mkdir -p "$plist_dir"
 	_dj_render_launchd >"$plist_file"
 	chmod 600 "$plist_file"
@@ -281,7 +287,7 @@ cmd_install_scheduler() {
 _dj_uninstall_launchd() {
 	local plist_file="${HOME}/Library/LaunchAgents/${_DJ_SCHEDULER_LABEL}.plist"
 	local domain=""
-	domain="gui/$(id -u)"
+	domain=$(launchd_domain)
 	if command -v launchctl >/dev/null 2>&1; then
 		launchctl bootout "${domain}/${_DJ_SCHEDULER_LABEL}" 2>/dev/null || true
 		launchctl unload "$plist_file" 2>/dev/null || true

@@ -109,6 +109,11 @@ if [[ -r "$_PULSE_RUNTIME_PIN_HELPER" ]]; then
 		esac
 	fi
 fi
+# GH#41204: shared launchd domain resolver.
+if [[ -z "${_AIDEVOPS_LAUNCHD_DOMAIN_LIB_LOADED:-}" && -r "${_PULSE_BOOTSTRAP_SCRIPT_DIR}/launchd-domain-lib.sh" ]]; then
+	# shellcheck source=./launchd-domain-lib.sh
+	source "${_PULSE_BOOTSTRAP_SCRIPT_DIR}/launchd-domain-lib.sh"
+fi
 unset _PULSE_BOOTSTRAP_SCRIPT_DIR _PULSE_RUNTIME_PIN_HELPER _PULSE_PINNED_ROOT _PULSE_PIN_RC
 _PULSE_SCRIPT="${_PULSE_AGENTS_DIR}/scripts/pulse-wrapper.sh"
 _PULSE_LOG="${HOME}/.aidevops/logs/pulse-wrapper.log"
@@ -289,7 +294,7 @@ _pulse_launchd_supervisor_disabled() {
 	[[ -n "$os_name" ]] || os_name=$(uname -s 2>/dev/null || printf 'unknown')
 	[[ "$os_name" == "Darwin" ]] || return 1
 	command -v launchctl >/dev/null 2>&1 || return 1
-	disabled_state=$(launchctl print-disabled "gui/$(id -u)" 2>/dev/null) || return 1
+	disabled_state=$(launchctl print-disabled "$(launchd_domain)" 2>/dev/null) || return 1
 	while IFS= read -r disabled_line; do
 		# launchctl uses boolean or named states depending on macOS version.
 		# Match the complete label, not a watchdog/sidecar sharing its prefix.
@@ -309,7 +314,7 @@ _pulse_launchd_supervisor_present() {
 	[[ "$os_name" == "Darwin" ]] || return 1
 	command -v launchctl >/dev/null 2>&1 || return 1
 	[[ -f "$pulse_plist" ]] && return 0
-	launchctl print "gui/$(id -u)/${pulse_label}" >/dev/null 2>&1 || return 1
+	launchctl print "$(launchd_domain)/${pulse_label}" >/dev/null 2>&1 || return 1
 	return 0
 }
 
@@ -322,7 +327,7 @@ _pulse_launchd_supervisor_loaded() {
 	[[ -n "$os_name" ]] || os_name=$(uname -s 2>/dev/null || printf 'unknown')
 	[[ "$os_name" == "Darwin" ]] || return 1
 	command -v launchctl >/dev/null 2>&1 || return 1
-	launchctl print "gui/$(id -u)/${pulse_label}" >/dev/null 2>&1 || return 1
+	launchctl print "$(launchd_domain)/${pulse_label}" >/dev/null 2>&1 || return 1
 	return 0
 }
 
@@ -372,7 +377,7 @@ _pulse_start_managed() {
 		_pl_err "systemd accepted the Pulse start but no new activated-bundle process appeared"
 		return 1
 	fi
-	launchd_target="gui/$(id -u)/${pulse_label}"
+	launchd_target="$(launchd_domain)/${pulse_label}"
 	if _pulse_launchd_supervisor_present; then
 		_pl_info "Requesting Pulse restart from launchd supervisor ${pulse_label}"
 		# KeepAlive may already have replaced the process stopped by reconciliation.
