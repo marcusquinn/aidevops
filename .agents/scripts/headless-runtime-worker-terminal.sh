@@ -85,6 +85,66 @@ _worker_external_terminal_complete() {
 	return 1
 }
 
+# Separate a GitHub read deferral from absent evidence. A rate-budget refusal
+# (shim rc 75, HTTP 403/429 rate-limit text, or an open core cooldown) says
+# nothing about the object, so it must never be recorded as a missing proof.
+# Sets _HRW_VERIFICATION_DEFERRED=1 on deferral and returns the response in
+# _HRW_GH_READ_OUT (never via command substitution, which would lose the flag).
+# Args: $@ = arguments for `gh api`
+_hrw_gh_api_read() {
+	local err_file="" rc=0
+	err_file=$(mktemp) || return 1
+	_HRW_GH_READ_OUT=""
+	_HRW_GH_READ_OUT=$(gh api "$@" 2>"$err_file") || rc=$?
+	[[ "$rc" -eq 0 ]] || _hrw_gh_read_classify_failure "$rc" "$err_file"
+	rm -f "$err_file"
+	return "$rc"
+}
+
+# Flag a failed read as deferred when it reports a rate-budget refusal.
+# Args: $1 = gh exit status, $2 = file holding the captured stderr
+_hrw_gh_read_classify_failure() {
+	local rc="$1" err_file="$2" err=""
+	err=$(head -c 4096 "$err_file")
+	case "$rc|$err" in
+	75\|* | *error_kind=github-api-read-deferred* | *"API rate limit"* | *"rate limit exceeded"* | *"secondary rate limit"* | *"HTTP 429"*)
+		_HRW_VERIFICATION_DEFERRED=1
+		return 0
+		;;
+	esac
+	if declare -F _gh_primary_cooldown_active >/dev/null 2>&1 && _gh_primary_cooldown_active core; then
+		_HRW_VERIFICATION_DEFERRED=1
+	fi
+	return 0
+}
+
+# Persist enough context for a later re-run of the same terminal proof. The
+# deferred state is never promoted to success without a later successful read.
+_hrw_record_verification_deferred() {
+	local session_key="$1" work_dir="$2"
+	local dir="${AIDEVOPS_VERIFICATION_DEFERRED_DIR:-${HOME}/.aidevops/.agent-workspace/verification-deferred}"
+	local head="" branch="" file="" tmp="" key="" issue_number=""
+	head=$(git -C "$work_dir" rev-parse HEAD 2>/dev/null) || head=""
+	branch=$(git -C "$work_dir" branch --show-current 2>/dev/null) || branch=""
+	issue_number=$(_hrw_issue_number_for_session "$session_key") || issue_number=""
+	mkdir -p "$dir" 2>/dev/null || return 0
+	key="${DISPATCH_REPO_SLUG:-}-${session_key}-${AIDEVOPS_ATTEMPT_ID:-}"
+	file="${dir}/${key//[^A-Za-z0-9_.-]/_}.json"
+	tmp=$(mktemp "${dir}/.verification.XXXXXX") || return 0
+	jq -n --arg session "$session_key" --arg repo "${DISPATCH_REPO_SLUG:-}" \
+		--arg attempt "${AIDEVOPS_ATTEMPT_ID:-}" --arg worktree "$work_dir" \
+		--arg issue "$issue_number" \
+		--arg started "${AIDEVOPS_ATTEMPT_STARTED_AT:-}" \
+		--arg runtime_session "${discovered_session:-${_HRW_OWN_MERGED_RUNTIME_SESSION:-}}" \
+		--arg branch "$branch" --arg head "$head" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+		'{session:$session,repo:$repo,issue_number:$issue,attempt_id:$attempt,attempt_started_at:$started,
+		  runtime_session:$runtime_session,worktree:$worktree,branch:$branch,head:$head,
+		  deferred_at:$at,reason:"github_rate_limit_deferral"}' \
+		>"$tmp" 2>/dev/null && mv -f "$tmp" "$file"
+	rm -f "$tmp"
+	return 0
+}
+
 # GH#35629: own squash merges need exact PR-head proof, not ancestry against
 # the default tip. Keep this separate from the stricter PR-less contract.
 # A finalized guarded receipt binds delivery to this session and attempt window.
@@ -130,7 +190,8 @@ _hrw_merged_terminal_complete() {
 	[[ "$context" == "${_HRW_OWN_MERGED_VERIFIED_CONTEXT:-}" ]] && return 0
 	started="${AIDEVOPS_ATTEMPT_STARTED_AT:0:10}"
 	local issue_json handoff pr_number pr_json receipt
-	issue_json=$(gh api "repos/${repo_slug}/issues/${issue_number}" 2>/dev/null) || return 1
+	_hrw_gh_api_read "repos/${repo_slug}/issues/${issue_number}" || return 1
+	issue_json="$_HRW_GH_READ_OUT"
 	jq -e --arg closed closed --arg completed completed \
 		'.state == $closed and .state_reason == $completed and .pull_request == null' \
 		<<<"$issue_json" >/dev/null 2>&1 || return 1
@@ -248,7 +309,11 @@ _hrw_pr_less_terminal_complete() {
 	local issue_json=""
 	_HRW_SCOPED_DELIVERY_RECEIPT=""
 	_HRW_PR_LESS_REJECTION="issue_evidence_unavailable"
-	issue_json=$(gh api "repos/${repo_slug}/issues/${issue_number}" 2>/dev/null) || return 1
+	if ! _hrw_gh_api_read "repos/${repo_slug}/issues/${issue_number}"; then
+		[[ -z "${_HRW_VERIFICATION_DEFERRED:-}" ]] || _HRW_PR_LESS_REJECTION="issue_evidence_deferred"
+		return 1
+	fi
+	issue_json="$_HRW_GH_READ_OUT"
 	# Detect the shape before closure/trust checks: neither an open issue nor a
 	# spoofed author may fall back to a bare completion token after rejection.
 	if jq -e '.body // "" | startswith("## Unactioned Review Feedback\n")' \
@@ -256,7 +321,12 @@ _hrw_pr_less_terminal_complete() {
 		_HRW_REVIEW_TRIAGE_CANDIDATE=1
 	fi
 	_HRW_PR_LESS_REJECTION="issue_not_closed"
-	jq -e '.state == "closed"' <<<"$issue_json" >/dev/null 2>&1 || return 1
+	if ! jq -e '.state == "closed"' <<<"$issue_json" >/dev/null 2>&1; then
+		# A successful read that shows the issue open is definitive; it outranks
+		# any rate-limit deferral recorded by an earlier failed read.
+		_HRW_VERIFICATION_DEFERRED=""
+		return 1
+	fi
 	if _hrw_data_only_terminal_complete "$session_key" "$work_dir" "$issue_number" "$repo_slug" "$issue_json" ||
 		_hrw_report_only_terminal_complete "$session_key" "$work_dir" "$issue_number" "$repo_slug" "$issue_json" ||
 		_hrw_consolidation_terminal_complete "$session_key" "$work_dir" "$issue_number" "$repo_slug" "$issue_json" ||

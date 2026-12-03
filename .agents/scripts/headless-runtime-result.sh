@@ -226,6 +226,7 @@ _run_result_classify_lifecycle_refusal() {
 # Objective proof complements, rather than broadens, model marker parsing.
 _run_result_terminal_completion_confirmed() {
 	_HRW_PR_LESS_REJECTION=""
+	_HRW_VERIFICATION_DEFERRED=""
 	if [[ "${_run_classification_source:-}" == "pr_less_completion_rejected" ]]; then
 		_run_classification_source=""
 		_run_classification_pattern=""
@@ -258,7 +259,8 @@ _run_result_terminal_completion_confirmed() {
 	# A triage receipt cannot be replaced by a model's completion token. Keep the
 	# existing implementation marker path for other outcomes and merged receipts.
 	if [[ -z "${_HRW_REVIEW_TRIAGE_CANDIDATE:-}" &&
-		"${_HRW_PR_LESS_REJECTION:-}" != issue_evidence_unavailable ]] && output_has_completion_signal "$output_file"; then
+		"${_HRW_PR_LESS_REJECTION:-}" != issue_evidence_unavailable &&
+		-z "${_HRW_VERIFICATION_DEFERRED:-}" ]] && output_has_completion_signal "$output_file"; then
 		return 0
 	fi
 	if [[ -n "${_HRW_PR_LESS_REJECTION:-}" ]]; then
@@ -299,6 +301,18 @@ _run_result_flag_unchanged_continuation() {
 # own-PR handoff (GH#38303), otherwise 77 so the attempt loop continues it.
 _run_result_classify_incomplete_issue_exit() {
 	_run_result_reconcile_signal_less_handoff && return 0
+	# A rate-budget deferral is not missing evidence: never resume a possibly
+	# finished session or count it as a failure. The proof stays unverified.
+	if [[ -n "${_HRW_VERIFICATION_DEFERRED:-}" ]]; then
+		_run_result_label="verification_deferred"
+		_run_failure_reason="verification_deferred"
+		_run_classification_source="completion_verification_deferred"
+		_run_classification_pattern="github_rate_limit_deferral"
+		_hrw_record_verification_deferred "$session_key" "${work_dir:-}"
+		rm -f "$output_file"
+		print_warning "$selected_model completion proof deferred by GitHub rate budget session=${session_key} (no continuation; marker recorded, proof remains unverified until re-checked)"
+		return 0
+	fi
 	_log_empty_result_gaps "$output_file" "$selected_model" "$session_key"
 	_run_result_label="premature_exit"
 	rm -f "$output_file"

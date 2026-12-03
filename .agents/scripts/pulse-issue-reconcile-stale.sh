@@ -1064,6 +1064,9 @@ _normalize_claim_recovery_every_run() {
 	start=$SECONDS
 	_normalize_stale_close_pending_checkpoint_leases || true
 	_normalize_deferred_claim_releases || true
+	# GH#41170: a closed issue must not strand an unread terminal proof. Run
+	# the bounded consumer even though closed issues are absent from dispatch.
+	timeout 120 bash "${BASH_SOURCE[0]%/*}/headless-runtime-helper.sh" retry-verification >>"$LOGFILE" 2>&1 || true
 	_normalize_stale_log_timing "substage:normalize/claim_release_drains" "$start"
 	return "$coverage_rc"
 }

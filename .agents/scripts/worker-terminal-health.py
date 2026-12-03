@@ -12,7 +12,7 @@ from collections import defaultdict, deque
 
 
 KNOWN_OUTCOMES = {'success', 'failed', 'deferred', 'escalated'}
-NOOP_RESULTS = {'worker_noop', 'no_work', 'noop'}
+NOOP_RESULTS = {'worker_noop', 'no_work', 'noop', 'verification_deferred'}
 RATE_LIMIT_RESULTS = {'rate_limit', 'rate_limit_fast'}
 PROVIDER_5XX = {'500', '502', '503', '504'}
 # t19351: task outcomes that fewer concurrent workers cannot prevent. The
