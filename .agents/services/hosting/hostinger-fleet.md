@@ -1,5 +1,5 @@
 ---
-description: Hostinger fleet inventory, drift, provisioning and WordPress detection
+description: Hostinger fleet inventory, drift, provisioning, WordPress detection and validation
 mode: subagent
 tools:
   read: true
@@ -19,7 +19,11 @@ Chapter of `hostinger.md` (parent index). Section headings are unchanged.
 
 ### Detect copied or restored WordPress sites
 
-hPanel can report `website_type: other` and omit WordPress tools/WP Admin until a detection scan runs. `hostinger-helper.sh wordpress-detect example.com` resolves the account from the exact website, queues the non-destructive, idempotent `POST /api/hosting/v1/accounts/{username}/wordpress/installations/detect`, then polls `GET /api/hosting/v1/wordpress/installations` filtered by account/domain. This scans the **whole account**, not only that domain; it does not install, import or overwrite WordPress. Stdout contains only matching `id`, `domain`, `is_valid` metadata (the API's `valid` field is normalised to `is_valid`). An existing installation may return immediately; that is not proof the new scan finished. Polling stops after 12 checks spaced 5 seconds apart, with each request limited to 10 seconds; timeout/API errors exit nonzero. If absent, inspect hPanel or query again with `api`; never reinstall as a fallback.
+hPanel can report `website_type: other` and omit WordPress tools/WP Admin until a detection scan runs. `hostinger-helper.sh wordpress-detect example.com` resolves the account from the exact website, queues the non-destructive, idempotent `POST /api/hosting/v1/accounts/{username}/wordpress/installations/detect`, then polls `GET /api/hosting/v1/wordpress/installations` filtered by account/domain. This scans the **whole account**, not only that domain; it does not install, import or overwrite WordPress. Stdout contains only matching `id`, `domain`, `is_valid` metadata (the API's `valid` field is normalised to `is_valid`). An existing installation may return immediately; that is not proof the new scan finished. Polling stops after 12 checks spaced 5 seconds apart, with each request limited to 10 seconds; timeout/API errors exit nonzero. If absent, inspect hPanel or query again with `api`; never reinstall as a fallback. Detection never re-validates an installation that is already recorded, so a stale `is_valid: false` survives repeated runs.
+
+### Re-validate a WordPress installation
+
+When hPanel shows "critical error found on your site" with an empty WordPress → Updates screen, or `wordpress-detect` keeps printing `is_valid: false` after the cause is fixed, run `hostinger-helper.sh wordpress-validate example.com`. It resolves the account and the recorded installation ids for that exact domain (all of them, if several share it), sends `POST /api/hosting/v1/accounts/{username}/wordpress/installations/check-is-valid` with `{"software_ids":[...],"force":true}` (`force` skips the validation cache), then re-reads `GET /api/hosting/v1/wordpress/installations` and prints only the saved `id`, `domain`, `is_valid` and `validation_error`. Exit `0` means every installation is valid, `3` means at least one is still invalid (read `validation_error`), and `1` means an API or lookup error, or no recorded installation (run `wordpress-detect` first). Requests are bounded: a 5-second connect limit and a 60-second limit per request, because the forced check runs WP-CLI on the server. The call only re-checks; it does not install, repair or overwrite anything. A common cause on sites migrated from Cloudways is in `hostinger.md` "Troubleshooting".
 
 ### Fleet inventory and drift
 

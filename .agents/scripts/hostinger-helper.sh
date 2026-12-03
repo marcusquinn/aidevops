@@ -253,7 +253,10 @@ api_call() {
     endpoint="${endpoint#/}"
     local -a curl_args=(-sS -K - -X "$method" -H "Accept: application/json")
     if [[ "${HOSTINGER_API_BOUNDED:-}" == "1" ]]; then
-        curl_args+=(--fail --connect-timeout 5 --max-time 10)
+        # Bounded commands may allow a longer request (e.g. server-side validation).
+        local max_time="${HOSTINGER_API_MAX_TIME:-10}"
+        [[ "$max_time" =~ ^[1-9][0-9]{0,2}$ ]] || max_time=10
+        curl_args+=(--fail --connect-timeout 5 --max-time "$max_time")
     fi
     if [[ -n "$body" ]]; then
         curl_args+=(-H "Content-Type: application/json" --data-binary "$body")
@@ -289,26 +292,24 @@ ssl_status() {
     return 0
 }
 
-# Queue a non-destructive account scan, then print only matching installation metadata.
-wordpress_detect() {
-    local domain="${1:-}"
-    local encoded_domain
-    local websites
-    local username
-    local encoded_username
-    local response
-    local installations
-    local attempt
-    # Export through secret-store re-execution too; raw api/ssl-status stay unchanged.
-    local -x HOSTINGER_API_BOUNDED=1
-
+# Print the lowercased DOMAIN after validating it as a hostname for COMMAND.
+_hostinger_wp_domain() {
+    local command="$1"
+    local domain="${2:-}"
     if [[ -z "$domain" || ! "$domain" =~ ^[[:alnum:]]([[:alnum:].-]*[[:alnum:]])?$ || "$domain" == *..* ]]; then
-        print_error "Usage: wordpress-detect DOMAIN (hostname only)" >&2
+        print_error "Usage: $command DOMAIN (hostname only)" >&2
         return 1
     fi
+    printf '%s\n' "$domain" | tr '[:upper:]' '[:lower:]'
+    return 0
+}
 
-    domain=$(printf '%s' "$domain" | tr '[:upper:]' '[:lower:]')
-    encoded_domain=$(jq -rn --arg domain "$domain" '$domain | @uri') || return 1
+# Print the URI-encoded hosting username of the one website exactly matching DOMAIN.
+_hostinger_wp_account() {
+    local domain="$1"
+    local encoded_domain="$2"
+    local websites
+    local username
     websites=$(api_call GET "api/hosting/v1/websites?domain=$encoded_domain") || return 1
     if ! username=$(printf '%s' "$websites" | jq -er --arg domain "$domain" '
         [.data[] | select((.domain | ascii_downcase) == $domain)]
@@ -317,19 +318,48 @@ wordpress_detect() {
         print_error "Could not resolve a unique hosting account for: $domain" >&2
         return 1
     fi
-    encoded_username=$(jq -rn --arg username "$username" '$username | @uri') || return 1
+    jq -rn --arg username "$username" '$username | @uri'
+    return $?
+}
+
+# Print recorded installations for DOMAIN as a JSON array of
+# {id, domain, is_valid, validation_error}; the API's `valid` becomes `is_valid`.
+_hostinger_wp_installations() {
+    local encoded_username="$1"
+    local domain="$2"
+    local encoded_domain="$3"
+    local response
+    response=$(api_call GET "api/hosting/v1/wordpress/installations?username=$encoded_username&domain=$encoded_domain&ownership=all") || return 1
+    printf '%s' "$response" | jq -ce --arg domain "$domain" '
+        (if type == "array" then . else .data end)
+        | if type != "array" then error("Expected installations array") else . end
+        | [.[] | select((.domain | ascii_downcase) == $domain)
+            | {id, domain, is_valid: (if has("is_valid") then .is_valid else .valid end),
+               validation_error: (.validation_error // null)}]'
+    return $?
+}
+
+# Queue a non-destructive account scan, then print only matching installation metadata.
+# Detection never re-validates a record that already exists: use wordpress-validate.
+wordpress_detect() {
+    local domain
+    local encoded_domain
+    local encoded_username
+    local installations
+    local attempt
+    # Export through secret-store re-execution too; raw api/ssl-status stay unchanged.
+    local -x HOSTINGER_API_BOUNDED=1
+
+    domain=$(_hostinger_wp_domain wordpress-detect "${1:-}") || return 1
+    encoded_domain=$(jq -rn --arg domain "$domain" '$domain | @uri') || return 1
+    encoded_username=$(_hostinger_wp_account "$domain" "$encoded_domain") || return 1
     api_call POST "api/hosting/v1/accounts/$encoded_username/wordpress/installations/detect" >/dev/null || return 1
 
     for ((attempt = 1; attempt <= 12; attempt++)); do
-        response=$(api_call GET "api/hosting/v1/wordpress/installations?username=$encoded_username&domain=$encoded_domain&ownership=all") || return 1
-        installations=$(printf '%s' "$response" | jq -ce --arg domain "$domain" '
-            (if type == "array" then . else .data end)
-            | if type != "array" then error("Expected installations array") else . end
-            | [.[] | select((.domain | ascii_downcase) == $domain)
-                | {id, domain, is_valid: (if has("is_valid") then .is_valid else .valid end)}]') || return 1
+        installations=$(_hostinger_wp_installations "$encoded_username" "$domain" "$encoded_domain") || return 1
         if [[ "$installations" != "[]" ]]; then
-            printf '%s\n' "$installations"
-            return 0
+            printf '%s\n' "$installations" | jq -c 'map({id, domain, is_valid})'
+            return $?
         fi
         if ((attempt < 12)); then
             sleep 5
@@ -337,6 +367,43 @@ wordpress_detect() {
     done
     print_error "Detection queued but no installation found within 12 checks; inspect hPanel or use api to check again (do not reinstall)." >&2
     return 1
+}
+
+# Force a fresh server-side validation of the domain's recorded installations,
+# then print the saved records. Exit 0 all valid, 3 any still invalid, 1 error.
+wordpress_validate() {
+    local domain
+    local encoded_domain
+    local encoded_username
+    local installations
+    local body
+    local result
+    local -x HOSTINGER_API_BOUNDED=1
+    # A forced check runs WP-CLI on the server; allow longer than the 10 s default.
+    local -x HOSTINGER_API_MAX_TIME=60
+
+    domain=$(_hostinger_wp_domain wordpress-validate "${1:-}") || return 1
+    encoded_domain=$(jq -rn --arg domain "$domain" '$domain | @uri') || return 1
+    encoded_username=$(_hostinger_wp_account "$domain" "$encoded_domain") || return 1
+    installations=$(_hostinger_wp_installations "$encoded_username" "$domain" "$encoded_domain") || return 1
+    if [[ "$installations" == "[]" ]]; then
+        print_error "No WordPress installation recorded for: $domain; run wordpress-detect first (do not reinstall)." >&2
+        return 1
+    fi
+
+    body=$(printf '%s' "$installations" | jq -c '{software_ids: map(.id | tostring), force: true}') || return 1
+    api_call POST "api/hosting/v1/accounts/$encoded_username/wordpress/installations/check-is-valid" "$body" >/dev/null || return 1
+
+    result=$(_hostinger_wp_installations "$encoded_username" "$domain" "$encoded_domain") || return 1
+    if [[ "$result" == "[]" ]]; then
+        print_error "Installation record disappeared after validation for: $domain; inspect hPanel." >&2
+        return 1
+    fi
+    printf '%s\n' "$result"
+    if printf '%s' "$result" | jq -e 'all(.[]; .is_valid == true)' >/dev/null; then
+        return 0
+    fi
+    return 3
 }
 
 # Read-only fleet inventory, onboarding plan and drift check (hosting_fleet.py).
@@ -1279,6 +1346,9 @@ hostinger_help() {
     echo "  api [METHOD] ENDPOINT [JSON] - Hostinger API call (token from secret store)"
     echo "  ssl-status DOMAIN - Read-only SSL status (resolves hosting username)"
     echo "  wordpress-detect DOMAIN - Scan account for WordPress; bounded installation lookup"
+    echo "                    (never re-validates an existing record; use wordpress-validate)"
+    echo "  wordpress-validate DOMAIN - Force a fresh validity check of recorded installs"
+    echo "                    Exit 0 all valid, 3 any still invalid, 1 error"
     echo "  fleet [cmd]       - Read-only fleet inventory, plan and drift ('fleet help')"
     echo "  cron [cmd]        - hPanel cron list/create/delete/output via API ('cron help')"
     echo "  subdomain-ssl NAME.APEX --zone-token-secret SECRET [--apply] - SSL for a new multisite child behind Cloudflare ('subdomain-ssl help')"
@@ -1288,7 +1358,7 @@ hostinger_help() {
     echo "                      Exit 0 ok, 10 refused-client, 11 refused-origin, 12 site-error, 13 inconclusive"
     echo "  help                 - $HELP_SHOW_MESSAGE"
     echo ""
-    echo "API token (api, ssl-status, wordpress-detect, fleet inventory, cron):"
+    echo "API token (api, ssl-status, wordpress-detect, wordpress-validate, fleet inventory, cron):"
     echo "  aidevops secret set HOSTINGER_<ACCOUNT>_API_TOKEN --provider hostinger --account REF"
     echo "  aidevops secret default hostinger HOSTINGER_<ACCOUNT>_API_TOKEN"
     echo "  HOSTINGER_SECRET_NAME=HOSTINGER_<OTHER>_API_TOKEN $0 api ...  # second login"
@@ -1339,6 +1409,10 @@ main() {
         ;;
     "wordpress-detect")
         wordpress_detect "$param2"
+        return $?
+        ;;
+    "wordpress-validate")
+        wordpress_validate "$param2"
         return $?
         ;;
     "fleet")

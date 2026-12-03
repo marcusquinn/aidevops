@@ -73,9 +73,8 @@ The account name comes from `ssh <alias> whoami` and the token is injected from 
 Detailed procedures live in chapter files (progressive disclosure; read when the task matches):
 
 - **DNS cutover and SSL** (`hostinger-ssl-cutover.md`): "New plan: get the server IP before DNS cutover", "Origin TLS before cutover", "Lifetime SSL behind Cloudflare", "Subdomain multisite behind Cloudflare without a wildcard" (`hostinger-helper.sh subdomain-ssl`).
-- **Fleet and WordPress detection** (`hostinger-fleet.md`): "Detect copied or restored WordPress sites", "Fleet inventory and drift" (`hostinger-helper.sh fleet`).
+- **Fleet and WordPress detection** (`hostinger-fleet.md`): "Detect copied or restored WordPress sites" (`wordpress-detect`), "Re-validate a WordPress installation" (`wordpress-validate`), "Fleet inventory and drift" (`hostinger-helper.sh fleet`).
 - **PHP runtime and audit** (`hostinger-php-audit.md`): "PHP runtime" (CA trust stores, security releases, per-site PHP version, `ssl-status`), "Read-only audit notes" (image libraries, disabled functions, linked libraries).
-
 
 ### WordPress multisite cron and update readiness
 
@@ -188,7 +187,7 @@ Take `{username}` from the website list response inside the same command; tool o
 
 ### Legacy Hostinger helper
 
-`api`, `ssl-status`, `wordpress-detect`, `fleet inventory` and `cron` need no config file: they inject the token from the secret store. Store it under an account-specific name and declare it the Hostinger default (a bare `HOSTINGER_API_TOKEN` name breaks the naming rule in `tools/credentials/credential-inventory.md`):
+`api`, `ssl-status`, `wordpress-detect`, `wordpress-validate`, `fleet inventory` and `cron` need no config file: they inject the token from the secret store. Store it under an account-specific name and declare it the Hostinger default (a bare `HOSTINGER_API_TOKEN` name breaks the naming rule in `tools/credentials/credential-inventory.md`):
 
 ```bash
 aidevops secret set HOSTINGER_<ACCOUNT>_API_TOKEN --provider hostinger --account REF
@@ -305,6 +304,7 @@ This bypasses uninstall hooks, preserving saved data rather than asking the plug
 - **Release ZIP updates**: `scp` the ZIP once to the account, run `wp --path="$WP" plugin install ~/plugin.zip --force` per intended site, verify the update, then remove the uploaded ZIP.
 - **PHAR autoloader warnings**: `include(...vendor/composer/../psr/container/...): Failed to open stream` can be WP-CLI autoloader noise with plugins shipping prefixed vendors (observed with Kadence Pro 1.2.5), not proof of a broken install. Check the plugin's `vendor/vendor-prefixed/` files and the site's `error_log`, and verify site behavior before attempting a repair.
 - **SQL queries**: `wp db query` fails with `Cannot do 'Process::run'`; use `global $wpdb;` inside `wp eval` instead. `wp db size` still works.
+- **Sites migrated from Cloudways flagged invalid**: Cloudways keeps the 8 salt defines in `wp-salt.php` and loads them from `wp-config.php` with a relative `require('wp-salt.php');`. WP-CLI runs `wp-config.php` through `eval` (it rewrites only `__FILE__`/`__DIR__`), so that relative `require` resolves only from the current folder. Hostinger's validator runs WP-CLI with `--path` from another folder, so the installation is recorded `is_valid: false` with `validation_error` "wp-cli plugin list: Command unexpectedly terminated without error message", and hPanel shows "critical error found on your site" with an empty WordPress → Updates screen. Visitors and tools that `cd` into the site are unaffected. Reproduce from the account home: `wp --path=domains/<domain>/public_html plugin list` exits `255` with no output, while the same command inside `public_html` exits `0`. Fix: replace the `require` line with the 8 defines, values unchanged (sessions and salt-encrypted data keep working), move `wp-salt.php` out of the web root, then run `hostinger-helper.sh wordpress-validate <domain>` (see `hostinger-fleet.md`). For Cloudways migrations, do this during the copy. `wp core verify-checksums` warns "File should not exist: wp-salt.php"; never rename or delete the file before the defines are inlined, as that takes the site down. `require __DIR__ . '/wp-salt.php';` is only a stopgap: it leaves the file and the warning in place.
 
 ### Database backups without WP-CLI
 
