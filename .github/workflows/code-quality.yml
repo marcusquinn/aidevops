@@ -271,7 +271,7 @@ jobs:
     # with legacy warning-level findings (e.g. SC2337) merged green and then
     # failed the next release. Keep this severity in sync with the preflight.
     - name: ShellCheck changed files at release-preflight severity (warning)
-      if: needs.detect-scope.outputs.shell == 'true' && github.event_name == 'pull_request'
+      if: github.event_name == 'pull_request'
       env:
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
