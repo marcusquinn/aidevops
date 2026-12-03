@@ -107,7 +107,12 @@ EOF
 	else
 		cat >"$stub_dir/launchctl" <<'EOF'
 #!/usr/bin/env bash
-# Stub: empty list (no aidevops label).
+# Stub: empty list (no aidevops label). GH#41204: health checks verify
+# registration with `launchctl print gui/<uid>/<label>`, which real launchd
+# answers with 113 when the service is absent.
+if [[ "$1" == "print" && "$2" == */*/* ]]; then
+	exit 113
+fi
 exit 0
 EOF
 	fi
@@ -346,7 +351,7 @@ fi
 
 if grep -q 'health-check' "$HELPER" && grep -q 'idempotent' "$HELPER"; then
 	# Help text mentions both
-	if "$HELPER" help 2>&1 | grep -q 'health-check'; then
+	if grep -q 'health-check' <<<"$("$HELPER" help 2>&1)"; then
 		print_result "help text mentions health-check" "PASS"
 	else
 		print_result "help text mentions health-check" "FAIL"

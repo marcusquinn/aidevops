@@ -997,7 +997,13 @@ _install_authorized_pulse_launchd() {
 	local pulse_plist_content="$3"
 	local domain
 	command -v launchctl >/dev/null 2>&1 || return 1
-	domain="gui/$(id -u)"
+	domain=$(launchd_domain)
+	# GH#41204: no GUI domain (headless Mac) — say so instead of failing on
+	# an opaque enable/bootstrap error.
+	if ! launchd_domain_available; then
+		_launchd_report_domain_unavailable "$pulse_label"
+		return 1
+	fi
 
 	if ! launchctl enable "${domain}/${pulse_label}"; then
 		print_error "Failed to enable Pulse LaunchAgent ${domain}/${pulse_label}; inspect launchctl print-disabled ${domain}"

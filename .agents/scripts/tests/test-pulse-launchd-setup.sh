@@ -22,6 +22,9 @@ setup_fixture() {
 	# shellcheck source=../pulse-lifecycle-helper.sh
 	source "$TEST_REPO_ROOT/.agents/scripts/pulse-lifecycle-helper.sh"
 	NON_INTERACTIVE=true
+	# GH#41204: the stubbed launchctl has no domain-level `print`; force the
+	# GUI-domain probe so tests exercise registration, not domain detection.
+	export AIDEVOPS_LAUNCHD_DOMAIN_AVAILABLE=1
 	AIDEVOPS_PULSE_OS_NAME=Darwin
 	TEST_LABEL=com.aidevops.aidevops-supervisor-pulse
 	TEST_CONSENT=true
@@ -199,6 +202,32 @@ test_failure_does_not_report_enabled() {
 	! grep -Eq 'Supervisor pulse (enabled|updated)' "$HOME/setup-output"
 }
 
+# GH#41204: headless Mac (no gui/<uid> domain) must fail loudly, never mutate
+# launchd state, and never report the pulse as enabled.
+test_no_gui_domain_fails_loud() {
+	AIDEVOPS_LAUNCHD_DOMAIN_AVAILABLE=0
+	TEST_DISABLED=false
+	if setup_supervisor_pulse Darwin >"$HOME/setup-output" 2>&1; then return 1; fi
+	[[ "$PULSE_ENABLED" == false && "$TEST_LOADED" == false ]] || return 1
+	grep -q 'no launchd GUI domain for uid' "$HOME/setup-output" || return 1
+	grep -q 'has no GUI (Aqua) login session' "$HOME/setup-output" || return 1
+	! grep -Eq '^(enable|load|bootstrap)$' "$TEST_EVENTS"
+}
+
+# GH#41204: a legacy load that exits 0 without registering the job must not be
+# reported as success; the bootstrap error is surfaced instead.
+test_shared_loader_verifies_registration() {
+	TEST_DISABLED=false
+	TEST_LOAD_NOOP=true
+	TEST_BOOTSTRAP_NOOP=true
+	AIDEVOPS_LAUNCHD_LOAD_RETRY_SECONDS=0
+	if _launchd_load_agent "$TEST_LABEL" "$TEST_PLIST" >"$HOME/load-output" 2>&1; then return 1; fi
+	grep -q "is not registered in gui/" "$HOME/load-output" || return 1
+	TEST_BOOTSTRAP_NOOP=false
+	_launchd_load_agent "$TEST_LABEL" "$TEST_PLIST" >"$HOME/load-output" 2>&1 || return 1
+	[[ "$TEST_LOADED" == true ]]
+}
+
 test_reconcile_respects_stop() {
 	touch "$HOME/.aidevops/logs/pulse-session.stop"
 	_PULSE_AGENTS_DIR="$TEST_REPO_ROOT/.agents"
@@ -243,7 +272,8 @@ main() {
 		test_repeat_preserves_timing test_load_noop_bootstraps test_enable_failure \
 		test_bootstrap_failure_retry test_bootstrap_noop_fails test_consent_false \
 		test_consent_false_cleanup test_stop_wins test_disabled_parser \
-		test_failure_does_not_report_enabled test_reconcile_respects_stop \
+		test_failure_does_not_report_enabled test_no_gui_domain_fails_loud \
+		test_shared_loader_verifies_registration test_reconcile_respects_stop \
 		test_template_hash_covers_runtime_env; do
 		TESTS_RUN=$((TESTS_RUN + 1))
 		if output=$(setup_fixture && "$test_name"); then

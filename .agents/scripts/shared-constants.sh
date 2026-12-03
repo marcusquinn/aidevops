@@ -32,6 +32,12 @@ if [[ -z "${_AIDEVOPS_JS_RUNTIME_LIB_LOADED:-}" && -f "${_SC_SELF%/*}/js-runtime
 	source "${_SC_SELF%/*}/js-runtime-lib.sh"
 fi
 
+# GH#41204: launchd domain resolver (pure functions; no launchctl at source time).
+if [[ -z "${_AIDEVOPS_LAUNCHD_DOMAIN_LIB_LOADED:-}" && -f "${_SC_SELF%/*}/launchd-domain-lib.sh" ]]; then
+	# shellcheck source=launchd-domain-lib.sh
+	source "${_SC_SELF%/*}/launchd-domain-lib.sh"
+fi
+
 # =============================================================================
 # GH#18950 (t2087): Bash 3.2 → bash 4+ runtime re-exec self-heal guard.
 # =============================================================================

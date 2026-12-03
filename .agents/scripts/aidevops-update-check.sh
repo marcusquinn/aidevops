@@ -263,7 +263,9 @@ _build_output_line() {
 # -----------------------------------------------------------------------------
 _is_auto_update_active() {
 	local launchd_label="com.aidevops.aidevops-auto-update"
-	if launchctl list "$launchd_label" &>/dev/null; then
+	# GH#41204: require registration in the live GUI domain; `launchctl list`
+	# can report a job that no domain will ever run on a headless Mac.
+	if [[ "$(uname)" == "Darwin" ]] && launchd_label_registered "$launchd_label"; then
 		return 0
 	fi
 	if crontab -l 2>/dev/null | grep -q 'aidevops-auto-update'; then
@@ -1136,10 +1138,15 @@ _check_pulse_health() {
 		# Check if launchd job exists but isn't running (macOS only)
 		if [[ "$(uname)" == "Darwin" ]]; then
 			local plist_label="com.aidevops.aidevops-supervisor-pulse"
-			local launchd_state=""
-			launchd_state=$(launchctl print "gui/$(id -u)/${plist_label}" 2>/dev/null | grep "state =" | awk '{print $NF}') || launchd_state=""
-			if [[ "$launchd_state" == "not" || "$launchd_state" == "" ]]; then
-				hint=" Run: launchctl kickstart gui/\$(id -u)/${plist_label}"
+			local launchd_state="" launchd_domain_target=""
+			launchd_domain_target=$(launchd_domain)
+			if ! launchd_domain_available; then
+				hint=" Scheduler NOT RUNNING ($(launchd_domain_unavailable_reason)); log in to this account once, then run: aidevops update"
+			else
+				launchd_state=$(launchctl print "${launchd_domain_target}/${plist_label}" 2>/dev/null | grep "state =" | awk '{print $NF}') || launchd_state=""
+				if [[ "$launchd_state" == "not" || "$launchd_state" == "" ]]; then
+					hint=" Run: launchctl kickstart ${launchd_domain_target}/${plist_label}"
+				fi
 			fi
 		fi
 		echo "Pulse stalled: last health update ${age_mins}m ago.${hint}"

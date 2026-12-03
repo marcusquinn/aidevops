@@ -48,13 +48,21 @@ _cmd_status_scheduler() {
 
 	if [[ "$backend" == "launchd" ]]; then
 		# macOS: show LaunchAgent status
-		if _launchd_is_loaded; then
+		echo -e "  Scheduler: launchd (macOS LaunchAgent)"
+		if ! launchd_domain_available; then
+			# GH#41204: headless Mac — a plist or `launchctl list` entry is not a running job.
+			echo -e "  Status:    ${RED}NOT RUNNING${NC} ($(launchd_domain_unavailable_reason))"
+			echo "  Label:     $LAUNCHD_LABEL"
+			if [[ -f "$LAUNCHD_PLIST" ]]; then
+				echo "  Plist:     $LAUNCHD_PLIST (installed, but no launchd domain runs it)"
+			fi
+			echo "  Fix:       log in to this account once (console or Screen Sharing), then: aidevops update"
+		elif _launchd_is_running_in_domain; then
 			local launchctl_info
 			launchctl_info=$(launchctl list 2>/dev/null | grep -F "$LAUNCHD_LABEL" || true)
 			local pid exit_code interval
 			pid=$(echo "$launchctl_info" | awk '{print $1}')
 			exit_code=$(echo "$launchctl_info" | awk '{print $2}')
-			echo -e "  Scheduler: launchd (macOS LaunchAgent)"
 			echo -e "  Status:    ${GREEN}loaded${NC}"
 			echo "  Label:     $LAUNCHD_LABEL"
 			echo "  PID:       ${pid:--}"
@@ -67,7 +75,6 @@ _cmd_status_scheduler() {
 				echo "  Plist:     $LAUNCHD_PLIST"
 			fi
 		else
-			echo -e "  Scheduler: launchd (macOS LaunchAgent)"
 			echo -e "  Status:    ${YELLOW}not loaded${NC}"
 			if [[ -f "$LAUNCHD_PLIST" ]]; then
 				echo "  Plist:     $LAUNCHD_PLIST (exists but not loaded)"

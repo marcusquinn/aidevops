@@ -166,7 +166,7 @@ repair_legacy_dashboard_launchd() {
 	if routine_enabled "$DASHBOARD_ROUTINE_ID" || [[ ! -e "$plist" ]]; then
 		return 0
 	fi
-	domain="gui/$(id -u)"
+	domain=$(launchd_domain)
 	launchctl bootout "${domain}/${LEGACY_DASHBOARD_LABEL}" >/dev/null 2>&1 || true
 	launchctl unload "$plist" >/dev/null 2>&1 || true
 	safe_move_or_remove "$plist"

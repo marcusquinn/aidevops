@@ -508,9 +508,9 @@ _install_launchd() {
 </plist>
 EOF
 
-	launchctl bootout "gui/$(id -u)" "${PLIST_PATH}" 2>/dev/null || true
+	launchctl bootout "$(launchd_domain)" "${PLIST_PATH}" 2>/dev/null || true
 	# shell-portability: ignore next — worker-watchdog macOS launchd installer (GH#18787)
-	launchctl bootstrap "gui/$(id -u)" "${PLIST_PATH}"
+	launchctl bootstrap "$(launchd_domain)" "${PLIST_PATH}"
 
 	echo "Installed and loaded: ${LAUNCHD_LABEL}"
 	echo "Plist: ${PLIST_PATH}"
@@ -623,7 +623,7 @@ cmd_uninstall() {
 
 	if [[ "$backend" == "launchd" ]]; then
 		if [[ -f "${PLIST_PATH}" ]]; then
-			launchctl bootout "gui/$(id -u)" "${PLIST_PATH}" 2>/dev/null || true
+			launchctl bootout "$(launchd_domain)" "${PLIST_PATH}" 2>/dev/null || true
 			rm -f "${PLIST_PATH}"
 			echo "Uninstalled: ${LAUNCHD_LABEL}"
 		else

@@ -2911,7 +2911,7 @@ cleanup_legacy_dashboard_launchagent() {
 		fi
 
 		local domain
-		domain="gui/$(id -u)"
+		domain=$(launchd_domain)
 		launchctl bootout "${domain}/${label}" >/dev/null 2>&1 || true
 		launchctl unload "$plist" >/dev/null 2>&1 || true
 		mv "$plist" "${plist}.disabled-$(date -u +%Y%m%d%H%M%S)" 2>/dev/null || rm -f "$plist"
