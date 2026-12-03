@@ -2021,6 +2021,13 @@ parse_common_options() {
 		esac
 	done
 
+	finalize_common_options
+	return $?
+}
+
+# Validate parsed options, resolve the repository allowlist and select the
+# GitHub auth consumer.
+finalize_common_options() {
 	require_positive_integer "--since-hours" "$SINCE_HOURS" || return 1
 	require_positive_integer "--limit" "$LIMIT" || return 1
 	require_positive_integer "--max-run-logs" "$MAX_RUN_LOGS" || return 1
