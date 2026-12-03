@@ -743,7 +743,7 @@ risk = re.search(r"^- \*\*Risk level:\*\*[ \t]+(.+)$", text, re.M)
 # GH#40736: the level is one of the known names, then an em dash, colon, or a
 # whitespace-preceded "-"/"--" (so "self-assessed-x" is not a level). Keep this
 # separator rule identical to _verify_runtime_rewrite_body.
-verification = re.search(r"^- \*\*Verification:\*\*[ \t]+((?i:runtime-verified|runtime-pending|self-assessed))(?:[ \t]*[—:]|[ \t]+--?(?!-))[ \t]*(.*?)(?=^- \*\*|\Z)", text, re.M | re.S)
+verification = re.search(r"^- \*\*Verification:\*\*[ \t]+((?i:runtime-verified|runtime-pending|self-assessed))(?:[ \t]*[—:]|\.(?=\s|\Z)|[ \t]+--?(?!-))[ \t]*(.*?)(?=^- \*\*|\Z)", text, re.M | re.S)
 # GH#40607 #aidevops:trust-boundary: exactly one generated Verifier line
 # classifies who may verify a runtime-pending body; a missing, repeated or
 # unknown line reads as "" (interactive). Body text is only a claim: the
