@@ -177,8 +177,11 @@ _find_real_shellcheck() {
 		fi
 	done <<<"$PATH"
 
-	# Last resort: common locations without .real suffix
-	for loc in /opt/homebrew/bin/shellcheck /usr/local/bin/shellcheck /usr/bin/shellcheck; do
+	# Last resort: common locations without .real suffix. GH#41235: Homebrew's
+	# version-independent keg links survive upgrades that leave a legacy .real
+	# symlink dangling and a wrapper copy occupying the bin directory entry.
+	for loc in /opt/homebrew/bin/shellcheck /usr/local/bin/shellcheck /usr/bin/shellcheck \
+		/opt/homebrew/opt/shellcheck/bin/shellcheck /usr/local/opt/shellcheck/bin/shellcheck; do
 		if [[ -x "$loc" ]]; then
 			local resolved
 			resolved="$(realpath "$loc" 2>/dev/null || readlink -f "$loc" 2>/dev/null || echo "$loc")"
