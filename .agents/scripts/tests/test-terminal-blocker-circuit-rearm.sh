@@ -21,12 +21,10 @@ test_target_code_receipt_before_release() {
 		local live_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa api_fail=0
 		local fixture='{"state":"open","title":"Fix helper","body":"unchanged brief","labels":[{"name":"status:blocked"},{"name":"needs-ai-recovery"}]}'
 		local fixture_comments='[]' revision='' fingerprint='' rc=0 receipts=0 projections=0
-		local fail_receipt=1 fail_projection=0 receipt_body='' newer_event=0 reblock_at='2026-10-30T11:00:00Z' unlabel_at='' available_at=''
+		local fail_receipt=1 fail_projection=0 receipt_body='' newer_event=0 reblock_at='2026-10-30T11:00:00Z' 
 		gh() {
 			if [[ "$*" == 'api repos/owner/repo/issues/42/events?per_page=100 --paginate --slurp' ]]; then
-				jq -nc --arg at "$reblock_at" --arg un "$unlabel_at" --arg av "$available_at" '[[{event:"labeled",label:{name:"status:blocked"},created_at:$at}]
-					+ (if $un == "" then [] else [{event:"unlabeled",label:{name:"status:blocked"},created_at:$un}] end)
-					+ (if $av == "" then [] else [{event:"labeled",label:{name:"status:available"},created_at:$av}] end)]'
+				jq -nc --arg at "$reblock_at" '[[{event:"labeled",label:{name:"status:blocked"},created_at:$at}]]'
 				return 0
 			fi
 			[[ "$*" == 'api repos/owner/repo/commits?per_page=1 --jq .[0].sha' && "$api_fail" == 0 ]] || return 1
@@ -93,36 +91,50 @@ test_target_code_receipt_before_release() {
 		[[ "$projections" == 2 && "$receipts" == 1 ]] || exit 1
 		_tbr_release_circuit_hold owner/repo 42 "$fixture" "$fixture_comments" || exit 1
 		[[ "$projections" == 2 && "$receipts" == 1 ]] || exit 1
-		# GH#41223: unlabel (interrupted projection) then a heal label with no new
-		# observation is not a newer hold: the release completes.
-		fixture='{"state":"open","title":"Fix helper","body":"unchanged brief","labels":[{"name":"status:blocked"},{"name":"needs-ai-recovery"}]}'
-		reblock_at='2026-10-30T12:30:00Z' unlabel_at='2026-10-30T12:00:06Z' rc=0
-		_tbr_release_circuit_hold owner/repo 42 "$fixture" "$fixture_comments" 2>"${TEST_ROOT}/heal.err" || rc=$?
-		[[ "$rc" == 0 && "$projections" == 3 && "$receipts" == 1 ]] || exit 1
-		! grep -q 'reason=reblocked_after_receipt' "${TEST_ROOT}/heal.err" || exit 1
-		# A new observation after the receipt is still a newer hold.
-		local receipt_marker=''
-		receipt_marker=$(jq -r '[.[] | select(.id == 20)][0].body | split("\n")[0]' <<<"$fixture_comments")
-		local obs_comments=''
-		obs_comments=$(jq -c '. + [{id:40,body:"<!-- aidevops:terminal-blocker-observation revision=x blocker=y -->",author_association:"MEMBER",created_at:"2026-10-30T12:20:00Z"}]' <<<"$fixture_comments")
-		rc=0
-		_tbr_reblocked_after_receipt owner/repo 42 "$obs_comments" "$receipt_marker" || rc=$?
-		[[ "$rc" == 0 ]] || exit 1
-		# Without an observation the heal pattern is not a newer hold.
-		rc=0
-		_tbr_reblocked_after_receipt owner/repo 42 "$fixture_comments" "$receipt_marker" || rc=$?
-		[[ "$rc" == 1 ]] || exit 1
-		# An unobserved re-block after a completed release (status:available was
-		# labeled after the receipt) is still a newer hold.
-		available_at='2026-10-30T12:00:07Z' rc=0
-		_tbr_reblocked_after_receipt owner/repo 42 "$fixture_comments" "$receipt_marker" || rc=$?
-		[[ "$rc" == 0 ]] || exit 1
-		available_at=''
 		api_fail=1
 		terminal_blocker_task_revision "$fixture" owner/repo 42 "$TEST_ROOT" target_code_blocker && exit 1
 		exit 0
 	); then status=1; fi
 	print_result "live target-code fix publishes revision_changed before release and repairs interrupted projection" "$status"
+	return 0
+}
+
+# GH#41223: the GH#39710 heal (unlabel, then relabel status:blocked with no new
+# hold record) is not a newer hold; observations and post-release re-blocks are.
+test_reblock_guard_ignores_interrupted_release_heal() {
+	local status=0
+	if ! (
+		source "${SCRIPT_DIR}/terminal-blocker-circuit.sh"
+		source "${SCRIPT_DIR}/terminal-blocker-recovery-helper.sh"
+		local unlabel_at='' available_at='' rc=0
+		local marker='<!-- aidevops:terminal-blocker-rearmed key=abc -->'
+		local comments='[{"id":20,"body":"<!-- aidevops:terminal-blocker-rearmed key=abc -->","created_at":"2026-10-30T12:00:00Z"}]'
+		local obs='[{"id":20,"body":"<!-- aidevops:terminal-blocker-rearmed key=abc -->","created_at":"2026-10-30T12:00:00Z"},{"id":40,"body":"<!-- aidevops:terminal-blocker-observation revision=x blocker=y -->","created_at":"2026-10-30T12:20:00Z"}]'
+		gh() {
+			jq -nc --arg un "$unlabel_at" --arg av "$available_at" '[[{event:"labeled",label:{name:"status:blocked"},created_at:"2026-10-30T12:30:00Z"}]
+				+ (if $un == "" then [] else [{event:"unlabeled",label:{name:"status:blocked"},created_at:$un}] end)
+				+ (if $av == "" then [] else [{event:"labeled",label:{name:"status:available"},created_at:$av}] end)]'
+			return 0
+		}
+		# Unlabel then heal label, no observation: not a newer hold.
+		unlabel_at='2026-10-30T12:00:06Z'
+		_tbr_reblocked_after_receipt owner/repo 42 "$comments" "$marker" || rc=$?
+		[[ "$rc" == 1 ]] || exit 1
+		# A newer observation is a newer hold.
+		rc=0
+		_tbr_reblocked_after_receipt owner/repo 42 "$obs" "$marker" || rc=$?
+		[[ "$rc" == 0 ]] || exit 1
+		# An unobserved re-block after a completed release is a newer hold.
+		available_at='2026-10-30T12:00:07Z' rc=0
+		_tbr_reblocked_after_receipt owner/repo 42 "$comments" "$marker" || rc=$?
+		[[ "$rc" == 0 ]] || exit 1
+		# A label with no unlabel since the receipt is a newer hold.
+		unlabel_at='' available_at='' rc=0
+		_tbr_reblocked_after_receipt owner/repo 42 "$comments" "$marker" || rc=$?
+		[[ "$rc" == 0 ]] || exit 1
+		exit 0
+	); then status=1; fi
+	print_result "reblock guard treats interrupted-release heal as no newer hold, real holds as newer" "$status"
 	return 0
 }
 
