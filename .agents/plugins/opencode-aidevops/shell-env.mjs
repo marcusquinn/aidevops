@@ -10,6 +10,7 @@ import { existsSync, readFileSync } from "fs";
 import { isAbsolute, join } from "path";
 import { managedCliPath, runtimePath } from "./runtime-path.mjs";
 import { projectLocalOnlyShellEnvironment } from "./local-only-shell-policy.mjs";
+import { projectWorkerLineage, shellSessionOrigin } from "./shell-env-worker.mjs";
 
 /**
  * Read a file if it exists, or return empty string.
@@ -131,37 +132,6 @@ export function createSessionModelStore(maxEntries = 128) {
   return store;
 }
 
-/**
- * Env vars that mark a shell as headless worker context. Shell commands run by
- * an interactive OpenCode TUI may inherit stale worker-origin env from a parent
- * process; the plugin must stamp the intended session origin explicitly so
- * issue/PR creation helpers do not mislabel maintainer-directed work.
- */
-const HEADLESS_ENV_VARS = [
-  "FULL_LOOP_HEADLESS",
-  "AIDEVOPS_HEADLESS",
-  "OPENCODE_HEADLESS",
-  "GITHUB_ACTIONS",
-];
-
-const WORKTREE_OWNER_ENV_VARS = [
-  "AIDEVOPS_HEADLESS",
-  "AIDEVOPS_WORKTREE_OWNER_PID",
-  "AIDEVOPS_WORKTREE_OWNER_SESSION",
-  "AIDEVOPS_WORKTREE_OWNER_TASK",
-  "AIDEVOPS_WORKTREE_OWNER_PATH",
-];
-
-const WORKER_LINEAGE_ENV_VARS = [
-  "AIDEVOPS_WORKER_ID",
-  "AIDEVOPS_PARENT_WORKER_ID",
-  "AIDEVOPS_ROOT_WORKER_ID",
-  "AIDEVOPS_CORRELATION_ID",
-  "AIDEVOPS_CAUSATION_ID",
-  "AIDEVOPS_PARENT_EVENT_ID",
-  "AIDEVOPS_ROOT_EVENT_ID",
-];
-
 const OTEL_ENV_VARS = [
   "OTEL_EXPORTER_OTLP_ENDPOINT",
   "OTEL_EXPORTER_OTLP_HEADERS",
@@ -169,26 +139,6 @@ const OTEL_ENV_VARS = [
   "OTEL_SERVICE_NAME",
   "OTEL_RESOURCE_ATTRIBUTES",
 ];
-
-/**
- * @param {string | undefined} value
- * @returns {boolean}
- */
-function isTruthyEnv(value) {
-  return !!value && value !== "0" && value !== "false";
-}
-
-/**
- * Determine the origin label intent for shell subprocesses.
- * @param {object} env
- * @returns {"worker" | "interactive"}
- */
-function shellSessionOrigin(env) {
-  const headless = HEADLESS_ENV_VARS.some((key) =>
-    isTruthyEnv(env?.[key]) || isTruthyEnv(process.env[key]),
-  );
-  return headless ? "worker" : "interactive";
-}
 
 /**
  * Worker prepare selects a project-compatible Node (GH#32815) and exports its
@@ -216,28 +166,6 @@ function prependFrameworkPaths(env, scriptsDir, agentsDir) {
   const toolPath = [...preferredPaths, ...pathParts].join(":");
   const cliPath = shellSessionOrigin(env) === "worker" ? managedCliPath(toolPath) : "";
   env.PATH = [toolPath, cliPath].filter(Boolean).join(":");
-}
-
-function projectWorkerLineage(env) {
-  const sessionOrigin = shellSessionOrigin(env);
-  env.AIDEVOPS_SESSION_ORIGIN = sessionOrigin;
-  // OpenCode's login-shell snapshot can omit the wrapper's ownership proof.
-  // Use only the runtime's tuple, never stale shell values or inferred identity.
-  // pre-edit-check still validates the registry row and live wrapper ancestry.
-  for (const key of WORKTREE_OWNER_ENV_VARS) {
-    if (sessionOrigin === "worker" && process.env[key]) {
-      env[key] = process.env[key];
-    } else {
-      delete env[key];
-    }
-  }
-  for (const key of WORKER_LINEAGE_ENV_VARS) {
-    if (sessionOrigin !== "worker") {
-      delete env[key];
-    } else if (!env[key] && process.env[key]) {
-      env[key] = process.env[key];
-    }
-  }
 }
 
 function resolveVersion({ activeAgentsDir, agentsDir, precomputedVersion }) {
