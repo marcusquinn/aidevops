@@ -2033,6 +2033,13 @@ parse_common_options() {
 
 	REPO_ALLOWLIST=$(resolve_repo_allowlist "$REPO_ALLOWLIST" "$USE_PULSE_REPOS" "$REPOS_JSON_PATH")
 
+	# GH#41145: --pulse-repos is the scheduled, Pulse-adjacent mode. Its reads
+	# use the repository App resolver like Pulse; writes keep existing auth, and
+	# interactive runs without --pulse-repos are unchanged.
+	if [[ "$USE_PULSE_REPOS" == "true" && -z "${AIDEVOPS_GITHUB_AUTH_CONSUMER:-}" ]]; then
+		export AIDEVOPS_GITHUB_AUTH_CONSUMER=pulse
+	fi
+
 	return 0
 }
 

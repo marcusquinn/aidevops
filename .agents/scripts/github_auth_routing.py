@@ -37,11 +37,16 @@ def repository(args):
         fields = option_values(args, "--field", "-F") + option_values(args, "--raw-field", "-f")
         owners = [value[6:] for value in fields if value.startswith("owner=")]
         names = [value[5:] for value in fields if value.startswith("name=")]
-        if api_endpoint(args).strip("/") == "graphql" and owners and names:
+        graphql = api_endpoint(args).strip("/") == "graphql"
+        if graphql and owners and names:
             candidates.extend(owner + "/" + name for owner in owners for name in names)
         for field in fields:
-            if field.startswith("q="):
-                candidates.extend(re.findall(r"(?:^|\s)repo:([^\s]+)", field[2:]))
+            key, _, value = field.partition("=")
+            # GH#41145: GraphQL search passes its qualifiers in a variable such
+            # as queryString. The query document is excluded, where `repo:` can
+            # be a field alias rather than a search qualifier.
+            if key == "q" or (graphql and key != "query"):
+                candidates.extend(re.findall(r"(?:^|\s)repo:([^\s]+)", value))
     normalized = {candidate.lower() for candidate in candidates}
     if len(normalized) != 1 or not all(valid_slug(value) for value in normalized):
         raise AuthError("Pulse App reads require one explicit repository (--repo, REST path or AIDEVOPS_PULSE_REPO)")

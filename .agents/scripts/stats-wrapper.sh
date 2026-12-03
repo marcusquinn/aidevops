@@ -348,6 +348,11 @@ main() {
 		return 0
 	fi
 
+	# GH#41145: this scheduled Pulse-adjacent process routes its GitHub reads
+	# through the repository App resolver, as pulse-wrapper-config.sh does for
+	# Pulse. Unscoped or unbound reads and all writes keep existing auth.
+	export AIDEVOPS_GITHUB_AUTH_CONSUMER=pulse
+
 	echo "$$ $(date +%s)" >"$STATS_PIDFILE"
 
 	# t2418 Phase B: trap handler defined at file scope — see

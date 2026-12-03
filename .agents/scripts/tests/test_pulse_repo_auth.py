@@ -167,6 +167,23 @@ class RepositoryAuthTests(unittest.TestCase):
         self.assertEqual(auth.operation(["api", "graphql", "-f", "query=query { viewer { login } } mutation { delete }"]), "unknown")
         self.assertFalse(auth.valid_slug("../repo"))
 
+    def test_graphql_search_variable_scopes_one_repository(self):
+        # GH#41145: dispatch-dedup passes `repo:R` in a queryString variable.
+        query = "query=query($queryString: String!) { search(query: $queryString, type: ISSUE) { issueCount } }"
+        command = ["api", "graphql", "-f", query, "-f", "queryString=repo:owner/repo is:pr is:open"]
+        self.assertEqual(auth.operation(command), "read")
+        self.assertEqual(auth.repository(command), "owner/repo")
+        with self.assertRaises(backend.AuthError):
+            auth.repository(["api", "graphql", "-f", query,
+                             "-f", "queryString=repo:owner/repo repo:owner/legacy is:pr"])
+        with patch.dict(os.environ, {"AIDEVOPS_PULSE_REPO": "other/repo"}):
+            with self.assertRaises(backend.AuthError):
+                auth.repository(command)
+        # A `repo:` alias in the query document is not a search qualifier.
+        aliased = ["api", "graphql", "-F", "owner=owner", "-F", "name=repo",
+                   "-f", "query=query { repo:repository(owner: $owner, name: $name) { id } }"]
+        self.assertEqual(auth.repository(aliased), "owner/repo")
+
     def test_duplicate_registry_and_write_permissions_rejected(self):
         self.data["initialized_repos"].append(self.data["initialized_repos"][0].copy())
         with self.assertRaises(backend.AuthError):
