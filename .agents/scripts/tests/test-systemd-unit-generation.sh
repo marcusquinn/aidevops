@@ -381,7 +381,7 @@ StandardOutput=\"append:${log_file}\"
 
 	rm -rf "$tmpdir"
 
-	if echo "$output" | grep -q "Failed to parse output specifier"; then
+	if grep -q "Failed to parse output specifier" <<<"$output"; then
 		print_result "quoted StandardOutput= fails systemd-analyze verify" 0
 	else
 		print_result "quoted StandardOutput= fails systemd-analyze verify" 1 \
@@ -410,7 +410,7 @@ StandardOutput=append:${log_file}
 
 	rm -rf "$tmpdir"
 
-	if echo "$output" | grep -q "Failed to parse output specifier"; then
+	if grep -q "Failed to parse output specifier" <<<"$output"; then
 		print_result "bare StandardOutput= passes systemd-analyze verify" 1 \
 			"Unexpected parse failure: $output"
 	else
@@ -432,7 +432,7 @@ test_scheduler_unit_passes_verify() {
 
 	rm -rf "$tmpdir"
 
-	if echo "$output" | grep -q "Failed to parse output specifier"; then
+	if grep -q "Failed to parse output specifier" <<<"$output"; then
 		print_result "scheduler generator: StandardOutput= passes verify" 1 \
 			"Parse failure in generated unit: $output"
 	else
@@ -454,7 +454,7 @@ test_autoupdate_unit_passes_verify() {
 
 	rm -rf "$tmpdir"
 
-	if echo "$output" | grep -q "Failed to parse output specifier"; then
+	if grep -q "Failed to parse output specifier" <<<"$output"; then
 		print_result "auto-update generator: StandardOutput= passes verify" 1 \
 			"Parse failure in generated unit: $output"
 	else
@@ -476,7 +476,7 @@ test_reposync_unit_passes_verify() {
 
 	rm -rf "$tmpdir"
 
-	if echo "$output" | grep -q "Failed to parse output specifier"; then
+	if grep -q "Failed to parse output specifier" <<<"$output"; then
 		print_result "repo-sync generator: StandardOutput= passes verify" 1 \
 			"Parse failure in generated unit: $output"
 	else
@@ -505,7 +505,7 @@ test_supervisor_pulse_unit_uses_control_group_kill() {
 
 	rm -rf "$tmpdir"
 
-	if echo "$output" | grep -q "Failed to parse"; then
+	if grep -q "Failed to parse" <<<"$output"; then
 		print_result "supervisor pulse unit verifies with control-group kill" 1 \
 			"Parse failure in generated unit: $output"
 	elif [[ "$kill_mode" != "KillMode=control-group" || -z "$timeout_stop" || -z "$sigkill" ]]; then

@@ -25,8 +25,8 @@ _brief_is_operational_consolidation() {
 	local labels_csv="${2:-}"
 
 	[[ ",${labels_csv}," == *",consolidation-task,"* ]] || return 1
-	printf '%s\n' "$issue_body" | grep -Eq '^## Consolidation target: #[0-9]+[[:space:]]*$' || return 1
-	printf '%s\n' "$issue_body" | grep -Fq '**No PR is required.** This is an operational task.' || return 1
+	grep -Eq '^## Consolidation target: #[0-9]+[[:space:]]*$' <<<"$issue_body" || return 1
+	grep -Fq -- '**No PR is required.** This is an operational task.' <<<"$issue_body" || return 1
 	return 0
 }
 
@@ -37,14 +37,15 @@ _brief_requires_files_scope() {
 	if [[ "$auto_dispatch" == "1" ]]; then
 		# Only an explicit planning declaration exempts an interactive brief;
 		# incidental prose mentioning planning-only behavior is not an exemption.
-		printf '%s\n' "$issue_body" | grep -Eqi '^[[:space:]]*(#{1,3}[[:space:]]*)?(planning-only|pure planning|brief-only|no code changes)(:|[[:space:]]*$)' && return 1
+		grep -Eqi '^[[:space:]]*(#{1,3}[[:space:]]*)?(planning-only|pure planning|brief-only|no code changes)(:|[[:space:]]*$)' <<<"$issue_body" && return 1
 		return 0
 	fi
-	if printf '%s' "$issue_body" | grep -Eqi 'planning-only|pure planning|brief-only|no code changes'; then
+	if grep -Eqi 'planning-only|pure planning|brief-only|no code changes' <<<"$issue_body"; then
 		return 1
 	fi
-	printf '%s' "$issue_body" | grep -qE \
-		'<!-- aidevops:generator=[a-z0-9_-]+[^>]* cited_file=[^ >]+|<!-- aidevops:dependabot-pr-intake[[:space:]]'
+	grep -qE \
+		'<!-- aidevops:generator=[a-z0-9_-]+[^>]* cited_file=[^ >]+|<!-- aidevops:dependabot-pr-intake[[:space:]]' \
+		<<<"$issue_body"
 	return $?
 }
 
@@ -72,8 +73,8 @@ _brief_files_scope_has_path() {
 	[[ -n "$scope_section" ]] || return 1
 	# Preserve the existing literal-path contract before considering glob entries.
 	# shellcheck disable=SC2016 # literal regular expression anchors
-	if printf '%s\n' "$scope_section" |
-		grep -qE '^[[:space:]]*-[[:space:]]*((EDIT|NEW):[[:space:]]*)?`?[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*`?[[:space:]]*$'; then
+	if grep -qE '^[[:space:]]*-[[:space:]]*((EDIT|NEW):[[:space:]]*)?`?[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*`?[[:space:]]*$' \
+		<<<"$scope_section"; then
 		return 0
 	fi
 
