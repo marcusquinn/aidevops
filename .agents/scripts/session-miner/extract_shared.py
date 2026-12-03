@@ -38,6 +38,21 @@ def time_scope_clause(since_ms: Optional[int], column: str) -> str:
     return f" AND {column} > :since_ms"
 
 
+def session_scope_clause(since_ms: Optional[int], column: str = "s.id") -> str:
+    """Prune inactive sessions before scanning their indexed messages or parts.
+
+    Keep the exact time_scope_clause as well. Session updates can lag part
+    writes, so allow one hour of slack, matching the pulse unchanged-store
+    probe's bound. With no watermark, preserve the full-history query.
+    """
+    if since_ms is None:
+        return ""
+    return (
+        f" AND {column} IN (SELECT id FROM session"
+        " WHERE time_updated >= :since_ms - 3600000)"
+    )
+
+
 def extraction_scope_params(repo_dir: Optional[str], since_ms: Optional[int]) -> dict[str, Any]:
     """Return the combined repository and high-water query parameters."""
     params: dict[str, Any] = repo_scope_params(repo_dir)

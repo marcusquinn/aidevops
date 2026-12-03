@@ -13,6 +13,7 @@ from extract_shared import (
     extraction_scope_params,
     repo_scope_clause,
     sanitize_path,
+    session_scope_clause,
     time_scope_clause,
 )
 
@@ -228,6 +229,7 @@ def extract_steerage(
     WHERE json_extract(m.data, '$.role') = 'user'
     """
     query += repo_scope_clause(repo_dir)
+    query += session_scope_clause(since_ms, "m.session_id")
     query += time_scope_clause(since_ms, "m.time_created")
     query += "\n    ORDER BY m.time_created ASC\n    "
     if limit:
