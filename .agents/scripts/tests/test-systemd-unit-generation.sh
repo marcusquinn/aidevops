@@ -342,8 +342,10 @@ test_auto_update_idempotent_refresh() {
 			cmd_enable --idempotent || exit 1
 			[[ "$reload_attempts" -eq 2 ]] || exit 1
 			reload_status=1
-			_cmd_enable_systemd "$HOME/.aidevops/agents/scripts/auto-update-helper.sh" 17 || exit 1
-			[[ "$fallback_calls" -eq 1 ]] || exit 1
+			# GH#41251: reload failure on a systemd host fails; no cron fallback.
+			status=0
+			_cmd_enable_systemd "$HOME/.aidevops/agents/scripts/auto-update-helper.sh" 17 || status=$?
+			[[ "$status" -ne 0 && "$fallback_calls" -eq 0 ]] || exit 1
 			# A unit-directory error must fail rather than claim cron recovery.
 			mv "$unit_dir" "${unit_dir}.saved" || exit 1
 			printf 'not a directory\n' >"$unit_dir"
@@ -351,7 +353,7 @@ test_auto_update_idempotent_refresh() {
 			_cmd_enable_systemd "$HOME/.aidevops/agents/scripts/auto-update-helper.sh" 17 || status=$?
 			rm -f "$unit_dir"
 			mv "${unit_dir}.saved" "$unit_dir" || exit 1
-			[[ "$status" -eq 1 && "$fallback_calls" -eq 1 ]] || exit 1
+			[[ "$status" -eq 1 && "$fallback_calls" -eq 0 ]] || exit 1
 		done
 	) || rc=1
 	rm -rf "$tmpdir"

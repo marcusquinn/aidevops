@@ -168,8 +168,8 @@ get_scheduler_name() {
 	Darwin) echo "launchd" ;;
 	*)
 		# Detect systemd user services (GH#17369)
-		if command -v systemctl >/dev/null 2>&1 &&
-			systemctl --user status >/dev/null 2>&1; then
+		# Host-based check, same as aidevops_systemd_host in platform-detect.sh
+		if [[ -d /run/systemd/system ]]; then
 			echo "systemd"
 		else
 			echo "cron"

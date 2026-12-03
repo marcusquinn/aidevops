@@ -1044,10 +1044,9 @@ _cmd_status_state() {
 
 #######################################
 # Resolve the scheduler backend for status output (GH#37751).
-# platform-detect.sh falls back to "cron" when `systemctl --user status`
-# exits non-zero (degraded user manager, minimal env), even though enable
-# installed a working systemd user timer. If the detected backend is cron
-# but the timer unit is installed, report systemd instead.
+# Detection is now host-based (/run/systemd/system, GH#41251); this remains
+# as a safety net: if the detected backend is cron but the timer unit is
+# installed, report systemd instead.
 # Args: $1 = detected backend
 # Returns: backend name on stdout
 #######################################

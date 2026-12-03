@@ -229,7 +229,7 @@ Pulse and scheduled tasks run as LaunchAgents in `~/Library/LaunchAgents/`.
 
 ### Linux — systemd user services (preferred)
 
-When `systemctl --user status` succeeds, aidevops installs systemd user timers. Preferred over cron: supports `Restart=on-failure`, journal logging, and dependency ordering.
+When the host runs systemd (`/run/systemd/system` exists, the `sd_booted()` check; `aidevops_systemd_host` in `platform-detect.sh`), aidevops installs systemd user timers. Detection never depends on the exit code of `systemctl --user status`. If `systemctl --user enable` fails on a systemd host, the command prints systemctl's error and exits non-zero; it does not fall back to cron. Cron is used only on hosts without `/run/systemd/system`. `AIDEVOPS_SCHEDULER` overrides detection. Systemd is preferred over cron: supports `Restart=on-failure`, journal logging, and dependency ordering.
 
 - Service files: `~/.config/systemd/user/aidevops-*.{service,timer}`
 - List: `systemctl --user list-timers | grep aidevops`

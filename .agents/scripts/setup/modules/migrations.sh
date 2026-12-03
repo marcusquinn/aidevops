@@ -2812,7 +2812,8 @@ migrate_cron_to_systemd() {
 	if [[ "$(uname -s)" == "$MIGRATION_PLATFORM_DARWIN" ]]; then
 		return 0
 	fi
-	if ! command -v systemctl >/dev/null 2>&1 || ! systemctl --user status >/dev/null 2>&1; then
+	# Host-based check, same as aidevops_systemd_host in platform-detect.sh
+	if [[ ! -d /run/systemd/system ]]; then
 		return 0
 	fi
 
@@ -2920,7 +2921,7 @@ cleanup_legacy_dashboard_launchagent() {
 	Linux)
 		local user_systemd_dir="$HOME/.config/systemd/user"
 		local has_systemd=0
-		if command -v systemctl >/dev/null && systemctl --user status >/dev/null 2>&1; then
+		if [[ -d /run/systemd/system ]]; then # aidevops_systemd_host
 			has_systemd=1
 		fi
 		local removed=0

@@ -121,6 +121,9 @@ _get_scheduler_backend() {
 		echo "$AIDEVOPS_SCHEDULER"
 	elif [[ "$(uname)" == "Darwin" ]]; then
 		echo "launchd"
+	elif [[ -d /run/systemd/system ]]; then
+		# Host-based check, same as aidevops_systemd_host in platform-detect.sh
+		echo "systemd"
 	else
 		echo "cron"
 	fi
@@ -879,11 +882,10 @@ Persistent=true
 WantedBy=timers.target
 " >"$timer_file"
 
-	systemctl --user daemon-reload 2>/dev/null || true
-	if ! systemctl --user enable --now "${SYSTEMD_UNIT_NAME}.timer" 2>/dev/null; then
-		print_error "Failed to enable systemd timer — falling back to cron" >&2
-		_enable_cron "$script_path" "$interval"
-		return $?
+	systemctl --user daemon-reload || true
+	if ! systemctl --user enable --now "${SYSTEMD_UNIT_NAME}.timer"; then
+		print_error "Failed to enable systemd timer (systemctl error above); not falling back to cron on a systemd host" >&2
+		return 1
 	fi
 
 	update_state_action "enable" "enabled"

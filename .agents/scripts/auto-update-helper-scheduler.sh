@@ -465,17 +465,15 @@ _cmd_enable_systemd() {
 	local refresh_status=0
 	_refresh_auto_update_systemd_units "$script_path" "$interval" 1 || refresh_status=$?
 	if [[ "$refresh_status" -eq 2 ]]; then
-		print_error "Failed to reload systemd user manager — falling back to cron" >&2
-		_cmd_enable_cron "$script_path" "$interval"
-		return $?
+		print_error "Failed to reload systemd user manager; not falling back to cron on a systemd host" >&2
+		return 1
 	elif [[ "$refresh_status" -ne 0 ]]; then
 		return 1
 	fi
 
-	if ! systemctl --user enable --now "${SYSTEMD_UNIT_NAME}.timer" 2>/dev/null; then
-		print_error "Failed to enable systemd timer — falling back to cron" >&2
-		_cmd_enable_cron "$script_path" "$interval"
-		return $?
+	if ! systemctl --user enable --now "${SYSTEMD_UNIT_NAME}.timer"; then
+		print_error "Failed to enable systemd timer (systemctl error above); not falling back to cron on a systemd host" >&2
+		return 1
 	fi
 
 	_remove_auto_update_cron_duplicate
