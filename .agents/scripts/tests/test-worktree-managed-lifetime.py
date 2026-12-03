@@ -215,6 +215,58 @@ class LifetimeTests(unittest.TestCase):
                          (2, "aidevops-worker-fixture", MODULE.BACKEND))
         self.assertEqual(launch["provenance"]["entrypoint"], "pulse")
 
+    # GH#41191: a reboot can renumber st_dev while inodes and Git dirs persist.
+    OLD_BOOT = "11111111-1111-1111-1111-111111111111"
+    NEW_BOOT = "22222222-2222-2222-2222-222222222222"
+
+    def rebooted_record(self):
+        identity = {"path": "/fixture", "source_inode": "2048:1223015", "admin": "/repo/.git/worktrees/f",
+                    "admin_inode": "2048:1076716", "common": "/repo/.git"}
+        record = dict(self.record(), generation="g" * 32, task={"issue": "12", "repo": "owner/repo"},
+                      identity=identity)
+        record["launches"][0]["boot_id"] = self.OLD_BOOT
+        return record
+
+    def renumbered(self, record, **changes):
+        observed = dict(record["identity"], source_inode="2064:1223015", admin_inode="2064:1076716")
+        observed.update(changes)
+        return observed
+
+    def test_reboot_renumbered_device_rebinds_identity(self):
+        record = self.rebooted_record()
+        observed = self.renumbered(record)
+        with patch.object(MODULE, "identity", return_value=observed), \
+                patch.object(MODULE, "boot_id", return_value=self.NEW_BOOT), patch("builtins.print") as printed:
+            MODULE.inspect_record(record, Path("/fixture"), "match", ["12", "owner/repo"])
+            printed.assert_called_with(f"{'g' * 32} exact")
+            self.assertEqual(record["identity"], observed)
+            self.assertEqual(record["identity_rebinds"][0]["from"]["source_inode"], "2048:1223015")
+            # cleanup-ready evaluates the ended boot instead of raising.
+            MODULE.inspect_record(record, Path("/fixture"), "cleanup-ready", [])
+        self.assertEqual(record["state"], "sealed")
+        MODULE.proof(record, "2064:1223015", fresh=False)
+
+    def test_identity_rebind_fails_closed_outside_reboot_device_change(self):
+        cases = {
+            "inode changed": (lambda record: self.renumbered(record, source_inode="2064:1223016"), self.NEW_BOOT),
+            "same boot": (self.renumbered, self.OLD_BOOT),
+            "admin moved": (lambda record: self.renumbered(record, admin="/other/.git/worktrees/f"), self.NEW_BOOT),
+        }
+        for name, (observe, current_boot) in cases.items():
+            record = self.rebooted_record()
+            with self.subTest(name), patch.object(MODULE, "identity", return_value=observe(record)), \
+                    patch.object(MODULE, "boot_id", return_value=current_boot), \
+                    self.assertRaisesRegex(ValueError, "worktree generation changed"):
+                MODULE.verify_identity(record, Path("/fixture"))
+            self.assertEqual(record["identity"]["source_inode"], "2048:1223015")
+            self.assertNotIn("identity_rebinds", record)
+        for change in ({"state": "sealed"}, {"archive_operation": {}}):
+            record = dict(self.rebooted_record(), **change)
+            with self.subTest(change), patch.object(MODULE, "identity", return_value=self.renumbered(record)), \
+                    patch.object(MODULE, "boot_id", return_value=self.NEW_BOOT), \
+                    self.assertRaisesRegex(ValueError, "worktree generation changed"):
+                MODULE.verify_identity(record, Path("/fixture"))
+
     @unittest.skipUnless(os.environ.get("AIDEVOPS_TEST_SYSTEMD") == "1", "explicit native systemd test")
     def test_native_child_lifetime_and_guard(self):
         base = Path(os.environ.get("AIDEVOPS_TEMP_DIR", str(Path.home() / ".aidevops/.agent-workspace/tmp")))

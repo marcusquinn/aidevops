@@ -434,7 +434,9 @@ def register(connection, path, pid, session, creating=False):
         if record.get("manager") != MANAGER:
             return  # Pulse's admission and systemd receipt contract stays separate.
         require(record["state"] != "sealed", "worktree admission sealed")
-        require(record["identity"] == identity(Path(path)), "worktree generation changed")
+        # GH#41191: re-bind only a reboot-renumbered device; else refuse.
+        from worktree_lifetime_rebind import require_identity
+        require_identity(record, identity(Path(path)))
     else:
         record = {"schema": 1, "manager": MANAGER, "generation": uuid.uuid4().hex,
                   "identity": identity(Path(path)), "state": "running", "launches": [],
