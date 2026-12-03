@@ -45,10 +45,10 @@ fi
 # --- Functions ---
 
 # Check if systemd user services are available on this Linux system.
-# Returns 0 if systemd --user is functional, 1 otherwise.
+# Host-based (see aidevops_systemd_host in platform-detect.sh): /run/systemd/system
+# exists. Not a `systemctl --user status` probe, whose exit code is unstable.
 _systemd_user_available() {
-	command -v systemctl >/dev/null 2>&1 || return 1
-	systemctl --user status >/dev/null 2>&1 || return 1
+	[[ "$(uname -s)" == "Linux" && -d /run/systemd/system ]] || return 1
 	return 0
 }
 
@@ -538,14 +538,9 @@ _install_scheduler_linux() {
 			# to prevent dual-execution (GH#17695 Finding A)
 			_reconcile_linux_scheduler_duplicate "$service_name" "$cron_tag" "$cron_tag"
 		else
-			print_warning "systemd enable failed for ${service_name} — falling back to cron"
-			_scheduler_prepare_cron_fallback "$service_name" || return 0
-			_install_scheduler_cron "$cron_tag" "$cron_schedule" "$exec_command" "$log_file" "$env_vars"
-			if crontab -l 2>/dev/null | grep -F "${cron_tag}" >/dev/null 2>&1; then
-				print_info "${success_msg} (cron fallback)"
-			else
-				print_warning "${fail_msg}"
-			fi
+			# systemd host: never fall back to cron (it may not exist).
+			print_error "systemd enable failed for ${service_name}; check 'systemctl --user' output above"
+			return 1
 		fi
 	else
 		_scheduler_prepare_cron_fallback "$service_name" || return 0

@@ -214,8 +214,8 @@ _dj_install_launchd() {
 }
 
 _dj_systemd_available() {
-	command -v systemctl >/dev/null 2>&1 || return 1
-	systemctl --user status >/dev/null 2>&1 || return 1
+	# Host-based check, same as aidevops_systemd_host in platform-detect.sh
+	[[ "$(uname -s)" == "Linux" && -d /run/systemd/system ]] || return 1
 	return 0
 }
 

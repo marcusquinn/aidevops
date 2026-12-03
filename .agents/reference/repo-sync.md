@@ -7,7 +7,7 @@ Daily read-only drift report for repos in configured parent dirs. It never fetch
 
 **CLI**: `aidevops repo-sync [enable|disable|status|check|dirs|config|logs]` — `check` for immediate one-shot.
 
-**Scheduler**: macOS launchd (`~/Library/LaunchAgents/sh.aidevops.repo-sync.plist`); Linux systemd user timer, falling back to cron (daily 3am).
+**Scheduler**: macOS launchd (`~/Library/LaunchAgents/sh.aidevops.repo-sync.plist`); Linux systemd user timer on systemd hosts (enable failures are reported, never replaced by cron), cron (daily 3am) only on hosts without `/run/systemd/system`.
 
 **Disable**: `aidevops repo-sync disable` (removes the scheduler) or `AIDEVOPS_REPO_SYNC=false` (skips each check). `aidevops config set orchestration.repo_sync false` only stops `setup.sh` from installing the scheduler; it does not stop an installed one. Interval: `AIDEVOPS_REPO_SYNC_INTERVAL=1440` (minutes, default daily).
 

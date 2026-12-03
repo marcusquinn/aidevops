@@ -17,6 +17,10 @@
 #   AIDEVOPS_FILE_SEARCH      — preferred file search command
 #   AIDEVOPS_PKG_INSTALL      — package install command prefix (e.g. "brew install")
 #
+# Exported function:
+#   aidevops_systemd_host     — returns 0 when the host's init system is systemd
+#                               (/run/systemd/system exists; same check as sd_booted)
+#
 # Part of t1748: Linux/WSL2 platform support
 
 # Shell safety baseline (guard against sourcing in strict-mode scripts)
@@ -32,9 +36,21 @@ _detect_linux_platform() {
 	return 0
 }
 
+# Return 0 when this host runs systemd as its init system.
+# Mirrors sd_booted(3): checks that /run/systemd/system exists (created very
+# early in boot). Deliberately NOT `systemctl --user status` — its exit code is
+# unstable (observed SIGPIPE/141 on a healthy user manager) and one failure must
+# not switch the backend to cron, which may not exist on the host. Also NOT
+# `systemctl is-system-running`, which returns non-zero when any unit failed.
+aidevops_systemd_host() {
+	[[ "$(uname -s 2>/dev/null)" == "Linux" ]] || return 1
+	[[ -d /run/systemd/system ]] || return 1
+	return 0
+}
+
 _detect_linux_scheduler() {
-	# Scheduler: prefer systemd user services; fall back to cron
-	if command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
+	# Scheduler: systemd user services on a systemd host; cron only without one
+	if aidevops_systemd_host; then
 		AIDEVOPS_SCHEDULER="systemd"
 	else
 		AIDEVOPS_SCHEDULER="cron"
