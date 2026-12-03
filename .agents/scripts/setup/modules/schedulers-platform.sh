@@ -921,7 +921,7 @@ setup_opencode_db_maintenance() {
 		# Windows in quantity.
 		return 0
 	else
-		# Linux / WSL: prefer systemd user timer, fall back to cron.
+		# Linux / WSL: systemd user timer on systemd hosts; cron only without systemd.
 		# Weekly Sunday local time — cron: `${minute} ${hour} * * 0`; systemd OnCalendar
 		# ensures wall-clock firing even across suspends/reboots.
 		_install_scheduler_linux \

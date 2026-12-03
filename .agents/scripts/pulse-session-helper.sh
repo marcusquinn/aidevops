@@ -35,6 +35,10 @@ source "${SCRIPT_DIR}/worker-lifecycle-common.sh"
 # shellcheck source=./setup/modules/schedulers-pulse.sh
 source "${SCRIPT_DIR}/setup/modules/schedulers-pulse.sh"
 
+# Load the shared host gate without overwriting scheduler overrides.
+# shellcheck source=./platform-detect.sh
+AIDEVOPS_PLATFORM_LIBRARY_ONLY=1 source "${SCRIPT_DIR}/platform-detect.sh"
+
 # Configuration
 readonly SESSION_FLAG="${HOME}/.aidevops/logs/pulse-session.flag"
 readonly STOP_FLAG="${HOME}/.aidevops/logs/pulse-session.stop"
@@ -167,9 +171,7 @@ get_scheduler_name() {
 	case "$os_type" in
 	Darwin) echo "launchd" ;;
 	*)
-		# Detect systemd user services (GH#17369)
-		# Host-based check, same as aidevops_systemd_host in platform-detect.sh
-		if [[ -d /run/systemd/system ]]; then
+		if aidevops_systemd_host; then
 			echo "systemd"
 		else
 			echo "cron"

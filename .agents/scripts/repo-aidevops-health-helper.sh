@@ -1279,7 +1279,10 @@ Persistent=true
 WantedBy=timers.target
 " >"$timer_file"
 
-	systemctl --user daemon-reload || true
+	if ! systemctl --user daemon-reload; then
+		print_error "Failed to reload systemd user manager; not falling back to cron on a systemd host" >&2
+		return 1
+	fi
 	if ! systemctl --user enable --now "${SYSTEMD_UNIT_NAME}.timer"; then
 		print_error "Failed to enable systemd timer (systemctl error above); not falling back to cron on a systemd host" >&2
 		return 1
