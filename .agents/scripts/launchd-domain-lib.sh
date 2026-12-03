@@ -104,6 +104,6 @@ launchd_domain_advisory() {
 		"aidevops LaunchAgents (auto-update, repo sync, pulse, DB maintenance) cannot run until it exists." \
 		"Fix: log in to this account once at the console or via Screen Sharing (enable automatic login" \
 		"for an always-on headless Mac), then re-run: aidevops update" \
-		"Headless system-domain LaunchDaemon support is tracked separately (GH#41204 follow-up)."
+		"Opt-in headless system-domain LaunchDaemon support is tracked in GH#41252."
 	return 0
 }
