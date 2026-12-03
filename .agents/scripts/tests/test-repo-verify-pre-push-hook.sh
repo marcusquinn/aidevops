@@ -137,12 +137,36 @@ _run_hook() {
 		env -u FULL_LOOP_HEADLESS -u AIDEVOPS_HEADLESS -u OPENCODE_HEADLESS \
 			-u AIDEVOPS_PREPUSH_AUTOFIX -u AIDEVOPS_PREPUSH_REPO_VERIFY \
 			-u AIDEVOPS_PREPUSH_REPO_VERIFY_DEBUG -u GITHUB_ACTIONS \
-			PATH="/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin" $@ bash "$HOOK" <<<"$_stdin_data"
+			PATH="${HOOK_PATH:-/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin}" $@ bash "$HOOK" <<<"$_stdin_data"
 	) 2>"$_err"
 	_ec=$?
 	printf '%s\n' "$_ec"
 	cat "$_err"
 	rm -f "$_err"
+	return 0
+}
+
+# Build a PATH dir mirroring the default tool dirs but unable to resolve the
+# given binaries (GH#41287), so "manager absent" fixtures are hermetic on hosts
+# with bun in /opt/homebrew/bin or /usr/local/bin. Stdout: dir (caller removes).
+_mk_path_without() {
+	local _dir _src _f _name _skip _s
+	_dir=$(mktemp -d -t aidevops-prepush-test-path.XXXXXX)
+	# Lowest-priority dir first; later dirs overwrite earlier links.
+	for _src in /opt/homebrew/bin /usr/local/bin /bin /usr/bin /run/current-system/sw/bin; do
+		[[ -d "$_src" ]] || continue
+		for _f in "$_src"/*; do
+			[[ -f "$_f" && -x "$_f" ]] || continue
+			_name="${_f##*/}"
+			_skip=0
+			for _s in "$@"; do
+				[[ "$_name" == "$_s" ]] && _skip=1
+			done
+			[[ "$_skip" -eq 1 ]] && continue
+			ln -sf "$_f" "$_dir/$_name"
+		done
+	done
+	printf '%s\n' "$_dir"
 	return 0
 }
 
@@ -369,6 +393,8 @@ JSON
 # default branch CI runs the identical command; otherwise still blocks.
 {
 	repo=$(_mk_repo)
+	nobun_path=$(_mk_path_without bun bunx)
+	export HOOK_PATH="$nobun_path"
 	cat >"$repo/.aidevops.json" <<'JSON'
 { "verify": { "typecheck": "echo 'bun: command not found' >&2; false" } }
 JSON
@@ -397,7 +423,8 @@ JSON
 	out=$(_run_hook "$repo" AIDEVOPS_PREPUSH_AUTOFIX=0)
 	ec=$(printf '%s' "$out" | head -n 1)
 	assert_eq '13b5. real type error → exit 1' '1' "$ec"
-	rm -rf "$repo"
+	unset HOOK_PATH
+	rm -rf "$repo" "$nobun_path"
 }
 
 # Test 13d: GH#34094 — npm lint whose eslint binary or flat-config plugin is
