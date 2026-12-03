@@ -171,11 +171,9 @@ get_scheduler_name() {
 	case "$os_type" in
 	Darwin) echo "launchd" ;;
 	*)
-		if aidevops_systemd_host; then
-			echo "systemd"
-		else
-			echo "cron"
-		fi
+		# Effective backend, honouring AIDEVOPS_SCHEDULER (GH#41262). Display
+		# only: is_scheduler_installed checks both backends regardless.
+		aidevops_scheduler_backend
 		;;
 	esac
 	return 0

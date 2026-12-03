@@ -229,11 +229,29 @@ Pulse and scheduled tasks run as LaunchAgents in `~/Library/LaunchAgents/`.
 
 ### Linux — systemd user services (preferred)
 
-When the host runs systemd (`/run/systemd/system` exists, the `sd_booted()` check; `aidevops_systemd_host` in `platform-detect.sh`), aidevops installs systemd user timers. Detection never depends on the exit code of `systemctl --user status`. If `systemctl --user enable` fails on a systemd host, the command prints systemctl's error and exits non-zero; it does not fall back to cron. Cron is used only on hosts without `/run/systemd/system`. `AIDEVOPS_SCHEDULER` overrides detection. Systemd is preferred over cron: supports `Restart=on-failure`, journal logging, and dependency ordering.
+When the host runs systemd (`/run/systemd/system` exists, the `sd_booted()` check; `aidevops_systemd_host` in `platform-detect.sh`), aidevops installs systemd user timers. Detection never depends on the exit code of `systemctl --user status`. If `systemctl --user enable` fails on a systemd host, the command prints systemctl's error and exits non-zero; it does not fall back to cron. Cron is used only on hosts without `/run/systemd/system`, or when the operator sets `AIDEVOPS_SCHEDULER=cron` (below). Systemd is preferred over cron: supports `Restart=on-failure`, journal logging, and dependency ordering.
 
 - Service files: `~/.config/systemd/user/aidevops-*.{service,timer}`
 - List: `systemctl --user list-timers | grep aidevops`
 - Disable pulse: `systemctl --user disable --now aidevops-supervisor-pulse.timer`
+
+#### Scheduler override (`AIDEVOPS_SCHEDULER`)
+
+One resolver, `aidevops_scheduler_backend` / `aidevops_use_systemd` in `platform-detect.sh`, applies the override for every Linux install/enable decision. Sourcing `platform-detect.sh` also keeps an explicit value; `AIDEVOPS_SCHEDULER_DETECTED` always holds the host-detected backend.
+
+| Requested on Linux | Result |
+|--------------------|--------|
+| unset, or equal to the host backend | host backend (`systemd` when `/run/systemd/system` exists, else `cron`) |
+| `cron` on a systemd host | honoured: cron entries are installed, and a timer left by an earlier systemd install is removed so one backend stays active |
+| `systemd` on a host without systemd | refused with a stderr diagnostic; the host backend (`cron`) is used |
+| anything else (`launchd`, typos) | refused with a stderr diagnostic; the host backend is used |
+
+- Cron may be absent (for example NixOS). With `cron` selected and no `crontab`, setup, deferred jobs, auto-update, repo-sync and repo-aidevops-health print an error naming the missing `crontab` and install nothing. They never report success and never substitute the other backend. Unset `AIDEVOPS_SCHEDULER` or install cron.
+- A failed `systemctl --user enable` is reported and never retried as cron, with or without an override.
+- Paths that follow the host instead of the override, because they only remove: `setup.sh` scheduler uninstall (`_uninstall_scheduler`, `_uninstall_pulse`), `cleanup_legacy_dashboard_launchagent` and the legacy pulse-merge-routine unit removal.
+- `migrate_cron_to_systemd` only removes cron entries that have a matching timer. With `AIDEVOPS_SCHEDULER=cron` it skips, without writing its once-only marker, so it still runs after the override is unset.
+- macOS (`launchd`), Windows and unknown platforms have one backend; an override there is reported and ignored.
+- `repo-sync`, `repo-aidevops-health` and `auto-update` status commands use an explicit value as given; their install and disable paths remove the other backend's leftovers.
 
 ### Linux — cron (fallback)
 

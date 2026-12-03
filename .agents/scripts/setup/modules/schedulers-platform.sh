@@ -419,7 +419,8 @@ _install_pulse_merge_routine_linux() {
 	local pmr_timeout_sec="660"
 
 	# One-time migration: remove legacy systemd/cron entry for aidevops-pulse-merge-routine.
-	if _systemd_user_available 2>/dev/null; then
+	# Removal follows the host, not AIDEVOPS_SCHEDULER (GH#41262)
+	if _systemd_host_available 2>/dev/null; then
 		systemctl --user disable --now "aidevops-pulse-merge-routine.timer" 2>/dev/null || true
 		rm -f "$HOME/.config/systemd/user/aidevops-pulse-merge-routine.service" 2>/dev/null || true
 		rm -f "$HOME/.config/systemd/user/aidevops-pulse-merge-routine.timer" 2>/dev/null || true
