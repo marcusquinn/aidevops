@@ -2637,7 +2637,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19487 security-audit: JSON schema for security findings and audit reports #auto-dispatch #enhancement #interactive tier:standard ~2h ref:GH#41212 pr:#41215 logged:2026-12-03 -> [todo/tasks/t19487-brief.md] completed:2026-12-03
 
-- [ ] t19488 security-audit: import getsentry gha-security-review skill (Apache-2.0) and wire it into /security-audit #auto-dispatch #enhancement #interactive tier:standard ~2h ref:GH#41213 logged:2026-12-03 -> [todo/tasks/t19488-brief.md]
+- [x] t19488 security-audit: import getsentry gha-security-review skill (Apache-2.0) and wire it into /security-audit #auto-dispatch #enhancement #interactive tier:standard ~2h ref:GH#41213 logged:2026-12-03 -> [todo/tasks/t19488-brief.md] pr:#41220 completed:2026-12-03
 
 ## In Progress
 
