@@ -94,3 +94,54 @@ if [[ "$remote_out" != *"sync-mirror"* ]]; then
 	exit 1
 fi
 printf 'PASS local fast-forward refuses repositories with a remote and points to sync-mirror\n'
+
+# GH#41158: a brand-new repository with an unborn default branch is initialized
+# from an orphan linked-worktree branch; dirty unborn state is refused in place.
+UNBORN_REPO="${ROOT}/unborn"
+UNBORN_WT="${ROOT}/unborn-wt"
+mkdir -p "$UNBORN_REPO"
+"$GIT" -C "$UNBORN_REPO" init -q -b main
+"$GIT" -C "$UNBORN_REPO" config user.name Test
+"$GIT" -C "$UNBORN_REPO" config user.email test@example.invalid
+"$GIT" -C "$UNBORN_REPO" config commit.gpgsign false
+if ! "$GIT" -C "$UNBORN_REPO" worktree add -q --orphan -b feature/first "$UNBORN_WT" 2>/dev/null; then
+	printf 'SKIP unborn local fast-forward: Git lacks worktree add --orphan (needs 2.42+)\n'
+	exit 0
+fi
+printf 'first\n' >"${UNBORN_WT}/first.txt"
+"$GIT" -C "$UNBORN_WT" add first.txt
+"$GIT" -C "$UNBORN_WT" commit -q -m first
+UNBORN_TIP=$("$GIT" -C "$UNBORN_WT" rev-parse HEAD)
+run_unborn_ff() {
+	AIDEVOPS_REAL_GIT_BIN=$GIT AIDEVOPS_DIRTY_BACKUP_ROOT="$LOCAL_BACKUPS" \
+		bash "$HELPER" fast-forward-local --repo "$UNBORN_REPO" --from-branch feature/first \
+		--task t2 --confirm FAST_FORWARD_LOCAL_CANONICAL 2>&1 || return 1
+	return 0
+}
+printf 'keep\n' >"${UNBORN_REPO}/stray.txt"
+unborn_out=$(run_unborn_ff) && {
+	printf 'FAIL unborn local fast-forward accepted a dirty canonical\n'
+	exit 1
+}
+if [[ "$unborn_out" != *"unborn canonical worktree is not clean"* ]] ||
+	"$GIT" -C "$UNBORN_REPO" rev-parse --verify --quiet refs/heads/main >/dev/null ||
+	[[ "$(<"${UNBORN_REPO}/stray.txt")" != "keep" ]]; then
+	printf 'FAIL unborn dirty refusal changed state: %s\n' "$unborn_out"
+	exit 1
+fi
+printf 'PASS unborn local fast-forward refuses dirty state and leaves it in place\n'
+rm -f "${UNBORN_REPO}/stray.txt"
+unborn_out=$(run_unborn_ff) || {
+	printf 'FAIL unborn local fast-forward failed: %s\n' "$unborn_out"
+	exit 1
+}
+if [[ "$unborn_out" == *"OLD_SHA=unborn"* ]] &&
+	[[ "$("$GIT" -C "$UNBORN_REPO" rev-parse refs/heads/main)" == "$UNBORN_TIP" ]] &&
+	[[ "$("$GIT" -C "$UNBORN_REPO" symbolic-ref HEAD)" == "refs/heads/main" ]] &&
+	[[ "$(<"${UNBORN_REPO}/first.txt")" == "first" ]] &&
+	[[ -z "$("$GIT" -C "$UNBORN_REPO" status --porcelain --ignored)" ]]; then
+	printf 'PASS unborn local fast-forward initializes main from the orphan branch tip\n'
+else
+	printf 'FAIL unborn local fast-forward result incorrect: %s\n' "$unborn_out"
+	exit 1
+fi

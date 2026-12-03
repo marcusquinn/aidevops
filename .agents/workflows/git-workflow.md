@@ -113,7 +113,7 @@ Non-git artifacts (`.venv/`, `node_modules/`, `dist/`, `.env`) don't transfer be
 | In feature/bugfix/refactor linked worktree | Continue only if owned by this session; otherwise create a fresh safe linked worktree |
 | Issue URL pasted | Parse and create an appropriate safe linked worktree (see Issue URL Handling) |
 | Non-owner repo | Fork workflow — see `pr.md` |
-| New empty repo | `git init && git checkout -b main`; suggest `release/0.1.0` (new), `release/1.0.0` (MVP), or `release/X.Y.Z` (existing) |
+| New empty repo | `git init -b main` (no commits in the canonical) → `worktree-helper.sh add <branch>` (orphan branch on an unborn default; Git 2.42+) → commit there → `canonical-recovery-helper.sh fast-forward-local --repo PATH --from-branch <branch> --task tNNN --confirm FAST_FORWARD_LOCAL_CANONICAL` (GH#41158). Suggest `release/0.1.0` (new), `release/1.0.0` (MVP), or `release/X.Y.Z` (existing) |
 
 ## Time Tracking
 

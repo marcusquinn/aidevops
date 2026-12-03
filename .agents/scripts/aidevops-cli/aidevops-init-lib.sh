@@ -1828,6 +1828,11 @@ _init_save_config_backup() {
 	canonical=$(cd "$canonical" 2>/dev/null && pwd -P) || canonical=""
 	if [[ -n "$canonical" ]] && command -v jq >/dev/null 2>&1; then
 		slug=$(jq -r --arg path "$canonical" '.initialized_repos[]? | select(.path == $path) | .slug // empty' "$REPOS_FILE" 2>/dev/null | head -n 1)
+		# GH#41158: a local-only registration has no slug; key it by path.
+		if [[ -z "$slug" ]] && jq -e --arg path "$canonical" \
+			'any(.initialized_repos[]?; .path == $path and .local_only == true)' "$REPOS_FILE" >/dev/null 2>&1; then
+			slug="$canonical"
+		fi
 	fi
 	if [[ -z "$slug" ]]; then
 		print_warning ".aidevops.json exists only in this worktree; copy it to the canonical checkout after the PR merges"
