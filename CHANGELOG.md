@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.331] - 2026-12-03
+
+### Fixed
+
+- clear ShellCheck 0.12 SC2337 release-preflight warnings in 9 changed scripts (#41270)
+- resolve default branch and worktree bases with full refnames; diagnose and recover shadowing local refs (#41245)
+- GH#41204 resolve launchd domain, verify registration, report NOT RUNNING when headless (#41259)
+- setup repairs legacy shellcheck-wrapper copies shadowing Homebrew binary (t19496) (#41256)
+- use full refnames for remaining short origin/\<branch> consumers (GH#41243) (#41254)
+
 ## [3.39.330] - 2026-12-03
 
 ### Added
