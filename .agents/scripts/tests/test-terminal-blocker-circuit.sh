@@ -1980,6 +1980,7 @@ main() {
 	test_first_observation_scope_hold_releases_on_revision
 	test_cross_runner_rearm_receipt
 	test_target_code_receipt_before_release
+	test_reblock_guard_ignores_interrupted_release_heal
 	test_legacy_hold_requires_bound_retry
 	test_unknown_hold_rearms_on_trusted_retry
 	test_retry_only_observation_recovery
