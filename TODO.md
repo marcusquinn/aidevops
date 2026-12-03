@@ -110,7 +110,13 @@ Tasks with no open blockers - ready to work on. Use `/ready` to refresh this lis
 <!--TOON:ready[0]{id,desc,owner,tags,est,logged}:
 -->
 
-- [ ] t19498 Linux scheduler detection must read the host, not one systemctl --user status call #auto-dispatch #priority:high #type:bug tier:standard ref:GH#41251 logged:2026-12-03 -> [todo/tasks/t19498-brief.md]
+- [ ] t19500 Follow-up to PR #41257: scheduler enable failure can abort setup.sh, and the shared systemd host check is unused #auto-dispatch #priority:high #type:bug tier:standard ref:GH#41260 logged:2026-12-03 -> [todo/tasks/t19500-brief.md]
+
+- [ ] t19501 Pre-push typecheck blocks instead of deferring when the JS package manager itself is absent #auto-dispatch #priority:medium #type:bug tier:standard ref:GH#41261 logged:2026-12-03 -> [todo/tasks/t19501-brief.md]
+
+- [ ] t19502 AIDEVOPS_SCHEDULER overrides the backend only in three helpers, not in setup, migrations, pulse or deferred jobs #auto-dispatch #priority:medium #type:bug tier:thinking ref:GH#41262 logged:2026-12-03 -> [todo/tasks/t19502-brief.md]
+
+- [x] t19498 Linux scheduler detection must read the host, not one systemctl --user status call #auto-dispatch #priority:high #type:bug tier:standard ref:GH#41251 logged:2026-12-03 -> [todo/tasks/t19498-brief.md] pr:#41257 completed:2026-12-03
 
 - [x] t18798 fix(plugin): stop denying all compound shell commands in every session (v3.39.87 regression) #bug #priority:critical ref:GH#36017 assignee:marcusquinn started:2026-10-30 logged:2026-10-30 -> [todo/tasks/t18798-brief.md] pr:#36018 completed:2026-10-30
 
