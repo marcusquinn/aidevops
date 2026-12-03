@@ -41,6 +41,13 @@ Pulse cycle (every 3 min, configurable)
     → On failure: CLAIM_RELEASED posted, issue available for re-dispatch
 ```
 
+A Linux managed worktree whose user-systemd unit was unloaded in the same boot
+without a release receipt (user-manager restart or manual `reset-failed`)
+self-recovers on its next reuse or cleanup when the cgroup, owner process and
+path census are empty (GH#41144). Do not use `reset-failed` as a recovery
+step. Evidence classes: `reference/worktree-registry.md` "Managed Linux
+lifetime contract".
+
 ### Preserved worktree ownership transfer
 
 Reusing an issue worktree does not make its current registry owner stale. Fresh

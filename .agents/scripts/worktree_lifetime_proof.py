@@ -5,6 +5,7 @@
 
 import worktree_lifetime_idle as idle_policy
 import worktree_lifetime_owner as owner_lifetime
+import worktree_lifetime_unloaded as unloaded
 
 
 def require(condition, reason):
@@ -56,6 +57,11 @@ def proof(record, source_inode, *, fresh):
             # are valid and differ and the bound invocation matches.
             require(owner_lifetime.previous_boot_receipt_valid(launch, snapshot),
                     "invalid previous-boot receipt")
+            continue
+        if snapshot.get("group") == unloaded.UNLOADED_GROUP:
+            # GH#41144: a same-boot unit proven gone, bound to this generation.
+            require(unloaded.receipt_valid(launch, snapshot, record["identity"]),
+                    "invalid unloaded-unit receipt")
             continue
         require(snapshot.get("MainPID") == "0" and not snapshot.get("Job"), "receipt has pending work")
         require(snapshot.get("ExitType") == "cgroup" and snapshot.get("RemainAfterExit") == "yes"

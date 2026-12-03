@@ -22,6 +22,7 @@ sys.path.insert(0, str(SCRIPTS))
 import worktree_lifetime_owner as owner
 import worktree_lifetime_proof as proof
 import worktree_lifetime_release_receipt as release_receipt
+import worktree_lifetime_unloaded as unloaded
 
 SPEC = importlib.util.spec_from_file_location("lifetime", SCRIPTS / "worktree-managed-lifetime.py")
 lifetime = importlib.util.module_from_spec(SPEC)
@@ -465,6 +466,122 @@ class OwnerEvidenceTests(unittest.TestCase):
                 owner.drain_unit(candidate, lambda: self.OLD_BOOT, self.collected, presence,
                                  lambda unit, inv, receipt=receipt: receipt)
             self.assertNotIn("quiescence", candidate)
+
+    # GH#41144: a same-boot unit unloaded without a release receipt.
+    WORKTREE = {"path": "/worktree", "source_inode": "fixture-inode"}
+
+    @staticmethod
+    def gone(_unit):
+        return {"LoadState": "not-found"}
+
+    def unloaded_launch(self, **changes):
+        launch = {"boot_id": self.OLD_BOOT, "unit": "aidevops-worker-fixture",
+                  "invocation": "a" * 32, "cgroup": "/gh41144-absent.service"}
+        launch.update(changes)
+        return launch
+
+    def census_samples(self, **changes):
+        now = time.time()
+        sample = {"status": "available", "boot_id": self.OLD_BOOT, "uid": os.getuid(),
+                  "references": 0, "uncertain": 0}
+        return [dict(sample, observed_at=now - 4), {**sample, "observed_at": now - 2, **changes}]
+
+    def drain_unloaded(self, launch, presence=None, samples=None, identity=WORKTREE):
+        import worktree_lifetime_quiescence as quiescence
+        import worktree_process_snapshot as census
+        with patch.object(census, "path_census", side_effect=samples or self.census_samples()), \
+                patch.object(quiescence.time, "sleep"):
+            unloaded.drain_unit_with_census(launch, (identity, None), lambda: self.OLD_BOOT,
+                                            self.collected, (presence or self.gone, lambda unit, inv: None))
+
+    def unloaded_record(self, launch):
+        return {"state": "sealed", "sealed_at": time.time(), "identity": dict(self.WORKTREE),
+                "launches": [launch]}
+
+    def test_unloaded_same_boot_unit_drains_and_proves(self):
+        launch = self.unloaded_launch()
+        self.drain_unloaded(launch)
+        receipt = launch["quiescence"]
+        self.assertEqual(receipt["group"], unloaded.UNLOADED_GROUP)
+        self.assertEqual(receipt["InvocationID"], "a" * 32)
+        self.assertNotIn("ActiveState", receipt)  # never a synthesized systemd sample
+        proof.proof(self.unloaded_record(launch), "fixture-inode", fresh=False)
+        # An owner launch whose recorded leader is gone qualifies too.
+        owner_launch = self.unloaded_launch(owner_pid=4242, owner_start="77")
+        with patch.object(owner, "recorded_process_status", return_value={"status": "pid-absent"}):
+            self.drain_unloaded(owner_launch)
+        self.assertIn("quiescence", owner_launch)
+
+    def test_unloaded_unit_fails_closed_without_positive_evidence(self):
+        def unreadable(_unit):
+            raise subprocess.CalledProcessError(1, "systemctl")
+
+        reloads = iter(({"LoadState": "not-found"}, {"LoadState": "loaded"}))
+        cases = (("loaded", {"presence": lambda _: {"LoadState": "loaded"}}),
+                 ("masked", {"presence": lambda _: {"LoadState": "masked"}}),
+                 ("systemctl error", {"presence": unreadable}),
+                 ("reloaded", {"presence": lambda _: next(reloads)}),
+                 ("active census", {"samples": self.census_samples(references=1)}),
+                 ("short census interval", {"samples": self.census_samples(observed_at=time.time() - 3)}),
+                 ("no worktree identity", {"identity": None}))
+        for name, options in cases:
+            launch = self.unloaded_launch()
+            with self.subTest(name), self.assertRaises(ValueError):
+                self.drain_unloaded(launch, **options)
+            self.assertNotIn("quiescence", launch)
+        for changes in ({"invocation": None}, {"invocation": "first"}):
+            launch = self.unloaded_launch(**changes)
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.drain_unloaded(launch)
+            self.assertNotIn("quiescence", launch)
+        launch = self.unloaded_launch()
+        with patch.object(owner, "require_cgroup_drained", side_effect=ValueError("cgroup remains populated")), \
+                self.assertRaisesRegex(ValueError, "populated"):
+            self.drain_unloaded(launch)
+        launch = self.unloaded_launch(owner_pid=4242, owner_start="77")
+        with patch.object(owner, "recorded_process_status", return_value={"status": "same-process-alive"}), \
+                self.assertRaisesRegex(ValueError, "owner process"):
+            self.drain_unloaded(launch)
+        self.assertNotIn("quiescence", launch)
+
+    def test_forged_unloaded_receipts_refuse(self):
+        launch = self.unloaded_launch()
+        self.drain_unloaded(launch)
+        receipt = launch["quiescence"]
+        samples = receipt["samples"]
+        forgeries = (dict(receipt, observed_boot=self.NEW_BOOT),
+                     dict(receipt, InvocationID="b" * 32),
+                     dict(receipt, worktree_identity=dict(self.WORKTREE, source_inode="other")),
+                     dict(receipt, samples=[samples[0], dict(samples[1], references=1)]),
+                     dict(receipt, samples=samples[:1]),
+                     dict(receipt, observed_at=time.time() + 3600),
+                     dict(receipt, observed_at=samples[0]["observed_at"]))
+        for forged in forgeries:
+            with self.subTest(forged=forged), self.assertRaises(ValueError):
+                proof.proof(self.unloaded_record(dict(launch, quiescence=forged)), "fixture-inode",
+                            fresh=False)
+        other = dict(self.unloaded_record(launch), identity={"path": "/other", "source_inode": "fixture-inode"})
+        with self.assertRaises(ValueError):
+            proof.proof(other, "fixture-inode", fresh=False)
+
+    def test_pulse_seal_recovers_unloaded_unit_without_release_row(self):
+        launch = self.unloaded_launch()
+        record = {"manager": "pulse", "state": "running", "identity": dict(self.WORKTREE),
+                  "launches": [launch]}
+        import worktree_lifetime_quiescence as quiescence
+        import worktree_process_snapshot as census
+        with patch.object(lifetime, "boot_id", return_value=self.OLD_BOOT), \
+                patch.object(lifetime, "unit_snapshot", side_effect=ValueError("unit evidence unavailable")), \
+                patch.object(release_receipt, "unit_presence", side_effect=self.gone), \
+                patch.object(release_receipt, "read", return_value=None), \
+                patch.object(release_receipt, "commit") as commit, \
+                patch.object(census, "path_census", side_effect=self.census_samples()), \
+                patch.object(quiescence.time, "sleep"):
+            lifetime.seal(record)
+        commit.assert_not_called()
+        self.assertEqual(record["state"], "sealed")
+        self.assertEqual(launch["quiescence"]["group"], unloaded.UNLOADED_GROUP)
+        proof.proof(record, "fixture-inode", fresh=False)
 
     def test_live_descendants_refuse_even_after_parent_exit(self):
         launch = {"boot_id": "boot", "unit": "aidevops-worker-fixture", "invocation": "first"}
