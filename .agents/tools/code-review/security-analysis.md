@@ -25,7 +25,7 @@ mcp:
 ## Quick Reference
 
 - **Helper**: `.agents/scripts/security-helper.sh`
-- **Commands**: `analyze [diff|staged|branch|full]` | `scan-deps [path]` | `history [commits]` | `skill-scan` | `vt-scan [status|file|url|domain|skill] [target]` | `ferret` | `report [--format=sarif]`
+- **Commands**: `analyze [diff|staged|branch|full]` | `scan-deps [path]` | `history [commits]` | `skill-scan` | `vt-scan [status|file|url|domain|skill] [target]` | `ferret` | `report [--format=sarif]` | `scanners [install|status|run]`
 - **Workflow**: pre-commit (`analyze staged`) → PR review (`analyze branch`) → weekly (`analyze full`) → post-dep-change (`scan-deps`)
 - **Output**: `.security-analysis/` — `SECURITY_REPORT.md`, `security-report.json`, `security-report.sarif`
 - **Severity**: critical > high > medium > low > info; assigned only to `confirmed` records after independent verification (see below)
@@ -63,6 +63,8 @@ Report scanner availability and failures, investigation coverage, verification a
 ## Integrations
 
 **OSV-Scanner** (deps): npm/Yarn/pnpm, pip, Go, Cargo, Composer, Maven/Gradle. [Docs](https://github.com/google/osv-scanner) | [OSV DB](https://osv.dev/)
+
+**gitleaks** (secrets incl. git history), **trivy** (vuln, misconfig, secrets, Dockerfile/IaC), **zizmor** (GitHub Actions): pinned, SHA-256-verified releases pinned in `.agents/configs/security-scanners.conf`; `security-helper.sh scanners install all` then `scanners run all <path>`. gitleaks always runs with `--redact`.
 
 **VirusTotal**: SHA256 hash lookup (70+ AV engines), domain/URL scanning. Rate-limited (16s/request, max 8/skill scan). Verdicts: SAFE/MALICIOUS/SUSPICIOUS/UNKNOWN. Does not block imports (Cisco Skill Scanner is the gate). API key: `aidevops secret set VIRUSTOTAL_MARCUSQUINN`. [API v3](https://docs.virustotal.com/reference/overview)
 

@@ -54,6 +54,7 @@ Commands:
   report [format]           Generate comprehensive security report
                             Formats: text (default), json, sarif
   install [tool]            Install security tools
+  scanners <sub> [args]     Pinned gitleaks/trivy/zizmor/osv-scanner: install|status|run
   help                      Show this help message
 
 Examples:
@@ -1202,6 +1203,9 @@ main() {
 		;;
 	install)
 		cmd_install "$@"
+		;;
+	scanners)
+		"$SCRIPT_DIR/security-scanners-helper.sh" "$@"
 		;;
 	help | --help | -h)
 		print_usage

@@ -26,7 +26,7 @@ mcp:
 
 - **Command**: `/security-audit <repo-url>`
 - **Workspace**: `~/.aidevops/.agent-workspace/tmp/security-audit/`
-- **Tools**: `security-helper.sh scan-deps` (OSV-Scanner), `secretlint-helper.sh` (credentials), `prompt-guard-helper.sh` (injection). See `tools/security/prompt-injection-defender.md`.
+- **Tools**: `security-helper.sh scan-deps` (OSV-Scanner), `security-helper.sh scanners run all <path>` (pinned gitleaks/trivy/zizmor/osv-scanner; install first with `scanners install all`), `secretlint-helper.sh` (credentials), `prompt-guard-helper.sh` (injection). See `tools/security/prompt-injection-defender.md`.
 - **Cleanup**: Always remove cloned repos after audit
 
 **Audit categories** (run all applicable, parallelize independent scans):
@@ -67,6 +67,8 @@ fd -e sh -e rs -e js -e ts -e py -e go --max-depth 3 2>/dev/null | head -5
 
 ### 2.1 Secrets & Hardcoded Credentials (Always)
 
+History-aware: `security-helper.sh scanners run gitleaks <path>` (pinned, always `--redact`; JSON in `.security-analysis/scanners/gitleaks.json`). Never print secret values.
+
 ```bash
 npx secretlint "**/*" --secretlintrc '{"rules":[{"id":"@secretlint/secretlint-rule-preset-recommend"}]}' 2>/dev/null || true
 rg -in '(api[_-]?key|api[_-]?secret|access[_-]?token|auth[_-]?token|secret[_-]?key|private[_-]?key|password\s*=|passwd\s*=|credentials)' \
@@ -94,6 +96,8 @@ Cargo: `cargo audit` | npm: `npm audit --json` | pip: `pip audit -r requirements
 
 ### 2.4 GitHub Actions Supply Chain (`.github/workflows/` present)
 
+Analyser: `security-helper.sh scanners run zizmor <path>` (pinned, offline; JSON in `.security-analysis/scanners/zizmor.json`). Regexes below are the fallback.
+
 ```bash
 rg -n 'uses:\s+[^#]+@(v\d|main|master|latest)' --glob '*.{yml,yaml}' -g '.github/**'  # Unpinned (hardening)
 rg -L '^permissions:' --glob '*.{yml,yaml}' -g '.github/**'                             # Missing permissions (hardening)
@@ -103,6 +107,8 @@ rg -on 'uses:\s+([^/]+/[^@]+)@' --glob '*.{yml,yaml}' -g '.github/**' -r '$1' | 
 ```
 
 ### 2.5 Docker Security (`Dockerfile` present)
+
+Misconfiguration/IaC: `security-helper.sh scanners run trivy <path>` (pinned; vuln, misconfig and secret scanners; JSON in `.security-analysis/scanners/trivy.json`; needs network for its vulnerability DB).
 
 ```bash
 rg -n '^USER |^FROM |^COPY --chown' Dockerfile* docker/Dockerfile* 2>/dev/null
