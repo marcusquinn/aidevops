@@ -103,11 +103,14 @@ _brief_files_scope_missing_paths() {
 	local declared_new=$'\n' reported=$'\n'
 
 	git -C "$repo_path" rev-parse --git-dir >/dev/null 2>&1 || return 0
-	default_ref=$(git -C "$repo_path" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null) || default_ref=""
+	# GH#41243: full refnames so a stray local `origin/<branch>` cannot shadow the
+	# remote-tracking default branch (`--short` would print `remotes/origin/<b>`).
+	default_ref=$(git -C "$repo_path" symbolic-ref -q refs/remotes/origin/HEAD 2>/dev/null) || default_ref=""
+	[[ "$default_ref" == refs/remotes/origin/* ]] || default_ref=""
 	if [[ -z "$default_ref" ]]; then
 		default_ref="HEAD"
-		if git -C "$repo_path" rev-parse -q --verify 'origin/main^{commit}' >/dev/null 2>&1; then
-			default_ref="origin/main"
+		if git -C "$repo_path" rev-parse -q --verify 'refs/remotes/origin/main^{commit}' >/dev/null 2>&1; then
+			default_ref="refs/remotes/origin/main"
 		fi
 	fi
 	scope_section=$(_brief_files_scope_section "$issue_body")

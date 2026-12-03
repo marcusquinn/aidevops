@@ -80,10 +80,15 @@ def attribution(source, observed):
         repo = match.group(1)
     # Do not pick the first feature branch: cleanup may delete it immediately.
     # Use the integration ref, or the canonical branch for local-only repositories.
+    # GH#41243: read the full refname; `--short` is ambiguous under a local origin/<b> branch.
+    remote_prefix = "refs/remotes/origin/"
     try:
-        base = os.fsdecode(git(source, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").strip())
-        base = base.removeprefix("origin/")
+        base = os.fsdecode(git(source, "symbolic-ref", "refs/remotes/origin/HEAD").strip())
     except subprocess.CalledProcessError:
+        base = ""
+    if base.startswith(remote_prefix):
+        base = base.removeprefix(remote_prefix)
+    else:
         base = os.fsdecode(git(Path(observed["common"]), "symbolic-ref", "--short", "HEAD").strip())
     require(bool(base), "producer:base-attribution-unavailable")
     return repo, base

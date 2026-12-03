@@ -13,8 +13,11 @@ _pc_progress_repo_jobs() {
 	# Match the legacy cleanup's live-remote identity, not a possibly stale slug
 	# in repos.json. The candidate's existing guards still validate removability.
 	slug=$(git -C "$repo" remote get-url origin 2>/dev/null | sed 's|.*github.com[:/]||;s|\.git$||') || slug=""
-	main_branch=$(git -C "$repo" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null) || main_branch=origin/main
-	main_branch="${main_branch#origin/}"
+	# GH#41243: full refname, so a shadowing local `origin/<branch>` cannot leak
+	# `remotes/origin/<branch>` into the job records.
+	main_branch=$(git -C "$repo" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null) || main_branch=""
+	[[ "$main_branch" == refs/remotes/origin/* ]] || main_branch="refs/remotes/origin/main"
+	main_branch="${main_branch#refs/remotes/origin/}"
 	inventory=$(git -C "$repo" worktree list --porcelain -z | jq -Rsc '
 		split("\u0000\u0000") | map(split("\u0000") | {
 		path: (map(select(startswith("worktree ")) | ltrimstr("worktree "))[0] // ""),

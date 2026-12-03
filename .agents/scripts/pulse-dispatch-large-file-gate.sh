@@ -532,8 +532,11 @@ _large_file_gate_repo_matches_remote_default() {
 	_LFG_FRESHNESS_DEFER_CAUSE="canonical branch or remote default commit is unverifiable"
 
 	[[ -n "$repo_path" ]] || return 1
-	default_branch=$(git -C "$repo_path" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || return 1
-	default_branch="${default_branch#origin/}"
+	# GH#41243: read the full refname. `--short` prints `remotes/origin/<b>` when a
+	# stray local `refs/heads/origin/<b>` makes the short name ambiguous.
+	default_branch=$(git -C "$repo_path" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null) || return 1
+	[[ "$default_branch" == refs/remotes/origin/* ]] || return 1
+	default_branch="${default_branch#refs/remotes/origin/}"
 	[[ -n "$default_branch" ]] || return 1
 	current_branch=$(git -C "$repo_path" symbolic-ref --quiet --short HEAD 2>/dev/null) || return 1
 	[[ "$current_branch" == "$default_branch" ]] || return 1
