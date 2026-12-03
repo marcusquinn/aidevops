@@ -269,6 +269,10 @@ JSON
   *"issue edit"*)
     echo "\$*" >> "${EDIT_LOG}"
     ;;
+  "api "*)
+    # GH#41190: no dispatch lease comments on these issues.
+    echo '[[]]'
+    ;;
   *)
     exit 1
     ;;

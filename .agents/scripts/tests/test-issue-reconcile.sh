@@ -230,6 +230,10 @@ if [[ "\$1" == "issue" && "\$2" == "list" ]]; then
     echo '[{"number":43,"updatedAt":"2020-01-01T00:00:00Z","labels":[{"name":"origin:interactive"},{"name":"status:in-progress"}]}]'
     exit 0
 fi
+if [[ "\$1" == "api" ]]; then
+    echo '[[]]'
+    exit 0
+fi
 if [[ "\$1" == "issue" && "\$2" == "edit" ]]; then
     echo "\$*" >> "${GH_EDIT_ARGS_FILE}"
     exit 0
@@ -252,6 +256,10 @@ if [[ "\$1" == "issue" && "\$2" == "list" ]]; then
     echo '[{"number":44,"updatedAt":"2020-01-01T00:00:00Z","labels":[{"name":"origin:interactive"},{"name":"status:claimed"}]}]'
     exit 0
 fi
+if [[ "\$1" == "api" ]]; then
+    echo '[[]]'
+    exit 0
+fi
 if [[ "\$1" == "issue" && "\$2" == "edit" ]]; then
     echo "\$*" >> "${GH_EDIT_ARGS_FILE}"
     exit 0
@@ -267,6 +275,65 @@ if [[ -f "$GH_EDIT_ARGS_FILE" ]] && grep -q -- "--add-label status:available" "$
 else
 	print_result "stampless release resets claimed issue to status:available (GH#39584)" 1 \
 		"(edit args: $(cat "$GH_EDIT_ARGS_FILE" 2>/dev/null || echo 'file missing'))"
+fi
+
+# GH#41190: a live pulse-dispatched worker owns a stampless in-progress issue.
+cat >"${STUB_DIR}/gh" <<STUB
+#!/usr/bin/env bash
+if [[ "\$1" == "issue" && "\$2" == "list" ]]; then
+    echo '[{"number":45,"updatedAt":"2020-01-01T00:00:00Z","labels":[{"name":"origin:interactive"},{"name":"status:in-progress"}]}]'
+    exit 0
+fi
+if [[ "\$1" == "api" ]]; then
+    echo '[[]]'
+    exit 0
+fi
+if [[ "\$1" == "issue" && "\$2" == "edit" ]]; then
+    echo "\$*" >> "${GH_EDIT_ARGS_FILE}"
+    exit 0
+fi
+exit 1
+STUB
+has_worker_for_repo_issue() {
+	local issue_number="$1" repo_slug="$2"
+	[[ "$issue_number" == "45" && "$repo_slug" == "owner/testrepo" ]]
+	return $?
+}
+rm -f "$GH_EDIT_ARGS_FILE"
+_normalize_unassign_stampless_interactive "testrunner" "$REPOS_JSON" "$(date +%s)" "86400"
+unset -f has_worker_for_repo_issue
+if [[ ! -f "$GH_EDIT_ARGS_FILE" ]]; then
+	print_result "GH#41190: stampless release skips issue with a live headless worker" 0
+else
+	print_result "GH#41190: stampless release skips issue with a live headless worker" 1 \
+		"(edit args: $(cat "$GH_EDIT_ARGS_FILE"))"
+fi
+
+# GH#41190: a live trusted dispatch lease owns the issue (worker on another device).
+LEASE_EXPIRES=$(($(date +%s) + 3600))
+cat >"${STUB_DIR}/gh" <<STUB
+#!/usr/bin/env bash
+if [[ "\$1" == "issue" && "\$2" == "list" ]]; then
+    echo '[{"number":46,"updatedAt":"2020-01-01T00:00:00Z","labels":[{"name":"origin:interactive"},{"name":"status:in-progress"}]}]'
+    exit 0
+fi
+if [[ "\$1" == "api" ]]; then
+    echo '[[{"id":1,"created_at":"2026-12-03T02:10:00Z","author_association":"OWNER","user":{"login":"testrunner"},"body":"DISPATCH_LEASE phase=ready lease_token=tok1 expires_at=${LEASE_EXPIRES}"}]]'
+    exit 0
+fi
+if [[ "\$1" == "issue" && "\$2" == "edit" ]]; then
+    echo "\$*" >> "${GH_EDIT_ARGS_FILE}"
+    exit 0
+fi
+exit 1
+STUB
+rm -f "$GH_EDIT_ARGS_FILE"
+_normalize_unassign_stampless_interactive "testrunner" "$REPOS_JSON" "$(date +%s)" "86400"
+if [[ ! -f "$GH_EDIT_ARGS_FILE" ]]; then
+	print_result "GH#41190: stampless release skips issue with a live dispatch lease" 0
+else
+	print_result "GH#41190: stampless release skips issue with a live dispatch lease" 1 \
+		"(edit args: $(cat "$GH_EDIT_ARGS_FILE"))"
 fi
 
 # =============================================================================
@@ -342,6 +409,10 @@ cat >"${STUB_DIR}/gh" <<STUB
 #!/usr/bin/env bash
 if [[ "\$1" == "issue" && "\$2" == "list" ]]; then
     echo '[{"number":555,"updatedAt":"2020-01-01T00:00:00Z"}]'
+    exit 0
+fi
+if [[ "\$1" == "api" ]]; then
+    echo '[[]]'
     exit 0
 fi
 if [[ "\$1" == "issue" && "\$2" == "edit" ]]; then
