@@ -139,6 +139,10 @@ def _maintenance_guidance(reason: str, recovery_helper: str) -> str:
             "For registrations whose worktree path no longer exists, run "
             f"{recovery_helper} prune-missing-worktrees --repo PATH "
             "--confirm PRUNE_MISSING_WORKTREES. "
+            "For interrupted creation locked as initializing, run "
+            f"{shlex.quote(str(SCRIPT_DIR / 'worktree-helper.sh'))} "
+            "recover-initializing PATH (checks lock age, live processes and "
+            "recovery archive before removal). "
         )
     if not any(f"'git {name}'" in reason for name in MAINTENANCE_SUBCOMMANDS):
         return ""

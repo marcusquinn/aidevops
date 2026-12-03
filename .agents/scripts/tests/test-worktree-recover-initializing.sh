@@ -7,6 +7,14 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 HELPER="${SCRIPT_DIR}/../worktree-helper.sh"
+# Resolve fixture Git before activating the guard for recovery subprocesses.
+# shellcheck source=../runtime-env.sh
+AIDEVOPS_RUNTIME_ENV_LIBRARY_ONLY=1 source "${SCRIPT_DIR}/../runtime-env.sh"
+NATIVE_GIT=$(aidevops_resolve_native_git) || exit 1
+git() {
+	"$NATIVE_GIT" "$@"
+	return $?
+}
 ROOT=$(mktemp -d)
 trap 'rm -rf "$ROOT"' EXIT
 CANONICAL="${ROOT}/canonical"
@@ -36,6 +44,10 @@ git -C "$CANONICAL" config user.email test@example.invalid
 printf 'seed\n' >"${CANONICAL}/file.txt"
 git -C "$CANONICAL" add file.txt
 git -C "$CANONICAL" commit -q -m seed
+LINKED="${ROOT}/linked"
+git -C "$CANONICAL" worktree add -q -b caller "$LINKED"
+export AIDEVOPS_REPOS_FILE="${ROOT}/repos.json"
+printf '{"initialized_repos":[{"path":"%s"}]}\n' "$CANONICAL" >"$AIDEVOPS_REPOS_FILE"
 
 make_locked() {
 	local name="$1" reason="$2" age="$3"
@@ -51,7 +63,8 @@ make_locked() {
 }
 
 run_recover() {
-	(cd "$CANONICAL" && bash "$HELPER" recover-initializing "$1") || return 1
+	local target="$1"
+	(cd "$LINKED" && PATH="${SCRIPT_DIR}/..:${PATH}" bash "$HELPER" recover-initializing "$target") || return 1
 	return 0
 }
 
@@ -72,6 +85,18 @@ fi
 check "fresh worktree preserved" test -d "$fresh"
 
 stale=$(make_locked stale initializing 3600)
+guard_output=""
+if guard_output=$("${SCRIPT_DIR}/../git" -C "$LINKED" worktree unlock "$stale" 2>&1); then
+	check "direct unlock remains guard-blocked" false
+else
+	check "direct unlock remains guard-blocked" test "$?" -eq 42
+fi
+check "guard names sanctioned initializing recovery" test "${guard_output#*recover-initializing PATH}" != "$guard_output"
+if "${SCRIPT_DIR}/../git" -C "$LINKED" worktree remove --force "$stale" >/dev/null 2>&1; then
+	check "plain forced remove cannot remove locked registration" false
+else
+	check "plain forced remove cannot remove locked registration" test -d "$stale"
+fi
 out=$(run_recover "$stale" 2>&1) || {
 	printf '%s\n' "$out"
 	check "recovers a stale initializing worktree" false
@@ -82,6 +107,11 @@ archive=$(printf '%s\n' "$out" | sed -n 's/^Recovery archive: //p')
 check "archive exists" test -n "$archive" -a -e "$archive"
 
 check "stale admin dir gone" test ! -e "${CANONICAL}/.git/worktrees/wt-stale"
+if "${SCRIPT_DIR}/../git" -C "$LINKED" worktree prune >/dev/null 2>&1; then
+	check "direct prune remains guard-blocked after recovery" false
+else
+	check "direct prune remains guard-blocked after recovery" test "$?" -eq 42
+fi
 
 if [[ "$FAILURES" -gt 0 ]]; then
 	printf '%s failure(s)\n' "$FAILURES"

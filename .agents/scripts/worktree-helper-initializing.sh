@@ -177,28 +177,34 @@ cmd_recover_initializing() {
 	# any locked worktree, so unlock, then archive; on archive failure restore the
 	# exact lock and preserve the source. Nothing is removed before the archive
 	# is verified.
-	git -C "$repo" worktree unlock "$target" || return 1
+	# Like canonical-recovery-helper.sh, use resolved native Git only for this
+	# sanctioned mutation sequence. Do not exempt the caller or alter its PATH.
+	local native_git=""
+	# shellcheck source=runtime-env.sh
+	AIDEVOPS_RUNTIME_ENV_LIBRARY_ONLY=1 source "${BASH_SOURCE[0]%/*}/runtime-env.sh" || return 1
+	native_git=$(aidevops_resolve_native_git) || return 1
+	"$native_git" -C "$repo" worktree unlock "$target" || return 1
 	if [[ -e "$target" || -L "$target" ]]; then
 		if ! archive_worktree_path_recoverably "$target" "${SCRIPT_NAME:-worktree-helper.sh}" \
 			"recover-initializing"; then
-			git -C "$repo" worktree lock --reason "$_WT_INIT_LOCK_REASON" "$target" || true
+			"$native_git" -C "$repo" worktree lock --reason "$_WT_INIT_LOCK_REASON" "$target" || true
 			printf 'recover-initializing refused: recovery archive could not be captured; source preserved\n' >&2
 			return 1
 		fi
 		archive="${WORKTREE_RECOVERABLE_ARCHIVE_PATH:-}"
 		if [[ -z "$archive" || ! -e "$archive" ]]; then
-			git -C "$repo" worktree lock --reason "$_WT_INIT_LOCK_REASON" "$target" || true
+			"$native_git" -C "$repo" worktree lock --reason "$_WT_INIT_LOCK_REASON" "$target" || true
 			printf 'recover-initializing refused: recovery archive not verified; source preserved\n' >&2
 			return 1
 		fi
 		printf 'Recovery archive: %s\n' "$archive"
 	fi
-	git -C "$repo" worktree remove --force "$target" 2>/dev/null || true
+	"$native_git" -C "$repo" worktree remove --force "$target" 2>/dev/null || true
 	# A partial checkout can leave a directory Git declines to remove.
 	if [[ -d "$target" && ! -L "$target" ]]; then
 		rm -rf -- "$target" || return 1
 	fi
-	git -C "$repo" worktree prune || return 1
+	"$native_git" -C "$repo" worktree prune || return 1
 	if _wt_init_lock_reason "$repo" "$target" >/dev/null || [[ -e "$target" || -e "$admin" ]]; then
 		printf 'recover-initializing failed: registration or directory remains for %s\n' "$target" >&2
 		return 1
