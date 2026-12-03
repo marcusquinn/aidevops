@@ -77,7 +77,7 @@ DFS_AUTH=$(printf '%s:%s' "$DATAFORSEO_API_LOGIN" "$DATAFORSEO_API_PASSWORD" | b
 
 ## Diagnose failed requests
 
-Use this before resubmitting work or answering a DataForSEO warning email (for example "40401 Task Not Found error detected in your API requests"). `POST /v3/{api}/errors` lists the account's failed requests for one API (`serp`, `dataforseo_labs`, `business_data`, ...) from the last 7 days. Request fields: `limit` (1-1000, default 1000), `offset`, `filtered_function` (a `function` value from the response, or a `postback_url`/`pingback_url`), and `datetime_from`/`datetime_to` (UTC, `2026-12-03 16:40:00 +00:00`). Each record in `.tasks[0].result[]` has `id`, `datetime`, `function`, `error_code`, `error_message` and `http_code`. Requests have been observed at `cost: 0`; the command prints `cost`, so confirm it before repeating the call.
+Use this before resubmitting work or answering a DataForSEO warning email (for example "40401 Task Not Found error detected in your API requests"). `POST /v3/{api}/errors` lists the account's failed requests for one API (`serp`, `dataforseo_labs`, `business_data`, ...) from the last 7 days. Request fields: `limit` (1-1000, default 1000), `offset`, `filtered_function` (a `function` value from the response, or a `postback_url`/`pingback_url`), and `datetime_from`/`datetime_to` (UTC, `2026-12-03 16:40:00 +00:00`). Each record in `.tasks[0].result[]` has `id`, `datetime`, `function`, `error_code`, `error_message` and `http_code`. It returned `cost: 0` when tested (2026-12-03); the command prints `cost`, so check that it is still 0.
 
 ```bash
 aidevops secret DATAFORSEO_API_LOGIN DATAFORSEO_API_PASSWORD -- bash -c \
