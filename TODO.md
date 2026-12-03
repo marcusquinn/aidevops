@@ -2639,6 +2639,16 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19488 security-audit: import getsentry gha-security-review skill (Apache-2.0) and wire it into /security-audit #auto-dispatch #enhancement #interactive tier:standard ~2h ref:GH#41213 logged:2026-12-03 -> [todo/tasks/t19488-brief.md] pr:#41220 completed:2026-12-03
 
+- [ ] t19489 PQC audit Phase 1: read-only deployment cryptographic inventory and threat model (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41227
+
+- [ ] t19490 PQC audit Phase 2: strengthen present-day security (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41228
+
+- [ ] t19491 PQC audit Phase 3: protect long-lived confidential data with ML-KEM hybrid envelopes (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41229
+
+- [ ] t19492 PQC audit Phase 4: protect approvals and software updates with ML-DSA signatures (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41230
+
+- [ ] t19493 PQC audit Phase 5: external constraints and lower-priority cleanup (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41231
+
 ## In Progress
 
 - [x] t18849 fix: stop .archive-verify-* scratch leaks from killed archive verification and unbounded prune #bug #type:bug #interactive tier:standard ref:GH#36468 assignee:alex-solovyev pr:#36472 logged:2026-11-02 started:2026-11-02 -> [todo/tasks/t18849-brief.md] completed:2026-11-02
