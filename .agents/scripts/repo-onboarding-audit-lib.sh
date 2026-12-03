@@ -59,12 +59,14 @@ _onboarding_config_gap() {
 
 _onboarding_one() {
 	local entry="$1" mode="$2" dry="$3" now="$4" days="$5"
-	local slug path pulse initialized epoch recent=0 blocked=0 issues label gaps=""
+	local slug path pulse elsewhere initialized epoch recent=0 blocked=0 issues label gaps=""
 	slug=$(jq -r '.slug // empty' <<<"$entry")
 	path=$(jq -r '.path // empty' <<<"$entry")
+	pulse=$(jq -r '.pulse == true' <<<"$entry")
 	# GH#41193: pulse_elsewhere declares that another runner dispatches this
-	# repo, so Pulse off here is intentional and not a stranded-work gap.
-	pulse=$(jq -r '.pulse == true or .pulse_elsewhere == true' <<<"$entry")
+	# repo. It suppresses only the Pulse-off gap; candidate selection and the
+	# config/label checks still apply.
+	elsewhere=$(jq -r '.pulse_elsewhere == true' <<<"$entry")
 	initialized=$(jq -r '.initialized // empty' <<<"$entry")
 	[[ -n "$slug" && -d "$path" ]] || return 0
 	epoch=$(jq -nr --arg d "$initialized" 'try ($d | fromdateiso8601) catch 0')
@@ -85,7 +87,7 @@ _onboarding_one() {
 	fi
 	label=$(_onboarding_label "$slug")
 	if [[ "$label" == unknown ]]; then _ONBOARD_UNKNOWN=$((_ONBOARD_UNKNOWN + 1)); return 0; fi
-	if [[ "$pulse" != true && ( "$recent" == 1 || "$blocked" == 1 ) ]]; then gaps+="Pulse off: aidevops repos pulse on $slug\n"; fi
+	if [[ "$pulse" != true && "$elsewhere" != true && ( "$recent" == 1 || "$blocked" == 1 ) ]]; then gaps+="Pulse off: aidevops repos pulse on $slug\n"; fi
 	if [[ ! -f "$path/.aidevops.json" ]] && ! _onboarding_configless "$entry"; then gaps+=$(_onboarding_config_gap "$entry" "$slug" "$path"); fi
 	if [[ "$label" == missing ]]; then gaps+="Missing label: label-sync-helper.sh sync --repo $slug\n"; fi
 	if [[ -n "$gaps" ]]; then _ONBOARD_ADVISORIES=$((_ONBOARD_ADVISORIES + 1)); else _ONBOARD_CLEAN=$((_ONBOARD_CLEAN + 1)); fi

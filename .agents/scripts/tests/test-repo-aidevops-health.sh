@@ -310,7 +310,9 @@ assert_contains "recent repository records label gap" "$(<"$HOME/.aidevops/advis
 assert_equal "old unblocked repository has no advisory" "$(test -e "$HOME/.aidevops/advisories/repo-onboarding-org-old.advisory" && printf yes || printf no)" "no"
 assert_equal "old blocked repository has advisory" "$(test -e "$HOME/.aidevops/advisories/repo-onboarding-org-blocked.advisory" && printf yes || printf no)" "yes"
 # GH#41193: another runner dispatches pulse_elsewhere repos.
-assert_equal "blocked repository dispatched elsewhere has no advisory" "$(test -e "$HOME/.aidevops/advisories/repo-onboarding-org-blocked-elsewhere.advisory" && printf yes || printf no)" "no"
+assert_equal "blocked repository dispatched elsewhere omits pulse gap" "$(grep -c 'Pulse off' "$HOME/.aidevops/advisories/repo-onboarding-org-blocked-elsewhere.advisory")" "0"
+assert_contains "blocked repository dispatched elsewhere keeps config gap" "$(<"$HOME/.aidevops/advisories/repo-onboarding-org-blocked-elsewhere.advisory")" "Missing config"
+assert_contains "blocked repository dispatched elsewhere keeps label gap" "$(<"$HOME/.aidevops/advisories/repo-onboarding-org-blocked-elsewhere.advisory")" "Missing label"
 assert_equal "recent repository dispatched elsewhere omits pulse gap" "$(grep -c 'Pulse off' "$HOME/.aidevops/advisories/repo-onboarding-org-recent-elsewhere.advisory")" "0"
 assert_contains "recent repository dispatched elsewhere keeps config gap" "$(<"$HOME/.aidevops/advisories/repo-onboarding-org-recent-elsewhere.advisory")" "Missing config"
 assert_equal "unknown GitHub state preserves advisory" "$(<"$HOME/.aidevops/advisories/repo-onboarding-org-unknown.advisory")" "previous"
