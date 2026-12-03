@@ -191,3 +191,25 @@ def filing_block(text: str, state_file):
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text("1")
     return FILING_REASON
+
+
+# GH#41122: shared wording with session-continuation-ask.mjs ASK_STEERING.
+ASK_REASON = (
+    "You asked the user while {count} todo(s) are still open, so answer any fact "
+    "or context ask yourself with available tools, files or accounts, or confirm "
+    "it needs authority, taste, a secret or a human-only action and name the "
+    "sources you checked, then stop."
+)
+
+
+def ask_block(open_count: int, reports_blocker: bool, state_file):
+    """GH#41122: a question or What next ask is the cheapest legal stop while
+    todos are open, so steer it once per session (`.ask` marker) to answer the
+    ask itself or confirm it is a genuine human ask. Blocker reports keep their
+    exemption; later asks in the session pass."""
+    marker = state_file.with_suffix(".ask")
+    if not open_count or reports_blocker or marker.exists():
+        return None
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("1")
+    return ASK_REASON.format(count=open_count)
