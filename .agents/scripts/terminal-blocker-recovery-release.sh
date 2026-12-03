@@ -471,7 +471,8 @@ _tbr_reblocked_after_receipt() {
 		def blocked: select(.label.name == "status:blocked");
 		if (type == $pt and all(.[]; type == $pt)) | not then "invalid"
 		elif ([.[][] | select(.event == $ev) | blocked | select((.created_at // "") > $at)] | length) >
-			([.[][] | select(.event == "unlabeled") | blocked | select((.created_at // "") >= $at)] | length) then "yes"
+			(if any(.[][]; .event == $ev and .label.name == "status:available" and (.created_at // "") >= $at) then 0
+			else [.[][] | select(.event == "unlabeled") | blocked | select((.created_at // "") >= $at)] | length end) then "yes"
 		elif any(.[][]; .event == $ev and .label.name == "status:blocked" and (.created_at // "") == $at) then "ambiguous"
 		else "no" end' 2>/dev/null) || return 2
 	case "$verdict" in
