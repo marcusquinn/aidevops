@@ -682,8 +682,12 @@ if [[ "$cmd" == "$REPAIR_UPSTREAM_CMD" ]]; then
 		printf 'BLOCKED: origin/%s does not exist locally; fetch origin first\n' "$target_branch" >&2
 		exit 1
 	}
-	previous_upstream=$("$REAL_GIT" -C "$repo_path" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)
-	if [[ "$previous_upstream" == "origin/${target_branch}" ]]; then
+	# GH#41243: compare full refnames. `--abbrev-ref` prints `remotes/origin/<b>`
+	# when a stray local `origin/<b>` branch makes the short name ambiguous,
+	# which reads as a false mismatch. `refs/heads/origin/<b>` stays a mismatch.
+	previous_upstream_ref=$("$REAL_GIT" -C "$repo_path" rev-parse --symbolic-full-name '@{u}' 2>/dev/null || true)
+	previous_upstream="${previous_upstream_ref#refs/remotes/}"
+	if [[ "$previous_upstream_ref" == "$repair_remote_ref" ]]; then
 		printf 'VERIFIED: %s already tracks origin/%s\n' "$target_branch" "$target_branch"
 		exit 0
 	fi
@@ -706,7 +710,7 @@ if [[ "$cmd" == "$REPAIR_UPSTREAM_CMD" ]]; then
 		printf 'BLOCKED: recovery audit record could not be written\n' >&2
 		exit 1
 	}
-	"$REAL_GIT" -C "$repo_path" branch --set-upstream-to="origin/${target_branch}" "$target_branch" >/dev/null || {
+	"$REAL_GIT" -C "$repo_path" branch --set-upstream-to="$repair_remote_ref" "$target_branch" >/dev/null || {
 		printf 'BLOCKED: upstream could not be set\n' >&2
 		exit 1
 	}

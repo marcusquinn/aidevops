@@ -112,8 +112,10 @@ aidevops_pr_base_resolve() {
 		[[ -n "$base_branch" ]] && source="remote-default"
 	fi
 	if [[ -z "$base_branch" && -n "$work_dir" ]]; then
-		base_branch=$(git -C "$work_dir" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || base_branch=""
-		base_branch="${base_branch#origin/}"
+		# GH#41243: full refname; `--short` is ambiguous under a local `origin/<b>`.
+		base_branch=$(git -C "$work_dir" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null) || base_branch=""
+		[[ "$base_branch" == refs/remotes/origin/* ]] || base_branch=""
+		base_branch="${base_branch#refs/remotes/origin/}"
 		[[ -n "$base_branch" ]] && source="origin-head"
 	fi
 	if [[ -z "$base_branch" ]]; then

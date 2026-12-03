@@ -136,7 +136,7 @@ git() {
 	case "$*" in
 	*"rev-parse --git-dir") printf '.git\n' ;;
 	*"remote get-url origin") printf 'git@github.com:owner/live.git\n' ;;
-	*"symbolic-ref --short refs/remotes/origin/HEAD") printf 'origin/trunk\n' ;;
+	*"symbolic-ref --quiet refs/remotes/origin/HEAD") printf 'refs/remotes/origin/trunk\n' ;;
 	*"worktree list --porcelain -z") printf 'worktree /canonical\0HEAD abc\0branch refs/heads/trunk\0\0worktree /linked path\0HEAD def\0detached\0\0' ;;
 	*) return 1 ;;
 	esac

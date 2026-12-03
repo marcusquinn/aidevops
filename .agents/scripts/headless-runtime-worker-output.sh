@@ -36,9 +36,13 @@ _hrw_resolve_default_branch() {
 	local work_dir="$1"
 	local default_branch=""
 
-	default_branch=$(git -C "$work_dir" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)
-	if [[ "$default_branch" == origin/* ]]; then
-		default_branch="${default_branch#origin/}"
+	# GH#41243: full refname; `--short` prints `remotes/origin/<b>` under a local
+	# `origin/<b>` shadow branch, which the old prefix strip left unchanged.
+	default_branch=$(git -C "$work_dir" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)
+	if [[ "$default_branch" == refs/remotes/origin/* ]]; then
+		default_branch="${default_branch#refs/remotes/origin/}"
+	else
+		default_branch=""
 	fi
 
 	if [[ -z "$default_branch" ]]; then
@@ -72,7 +76,7 @@ _hrw_worker_base_commit_state() {
 
 	default_branch=$(_hrw_resolve_default_branch "$work_dir")
 	[[ -z "$default_branch" ]] && default_branch="${DISPATCH_REPO_DEFAULT_BRANCH:-main}"
-	if commit_count=$(git -C "$work_dir" rev-list --count "origin/${default_branch}..${_HRW_GIT_HEAD}" 2>/dev/null) && \
+	if commit_count=$(git -C "$work_dir" rev-list --count "refs/remotes/origin/${default_branch}..${_HRW_GIT_HEAD}" 2>/dev/null) && \
 		[[ "$commit_count" =~ ^[0-9]+$ ]]; then
 		printf '%s|%s' "$default_branch" "$commit_count"
 	else

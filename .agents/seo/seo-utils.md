@@ -127,6 +127,7 @@ HTTP mode (`http://localhost:19515/mcp`, `Authorization: Bearer <token>`) exists
 - **Tools say to open SEO Utils**: the stdio server is running but the app is not; open it with the MCP server enabled, then retry.
 - **Server not running**: confirm a valid licence, MCP access (Settings → MCP Server → Refresh after purchase), and that port 19515 is free.
 - **Calls stop after 60 s**: the active config entry lacks `timeout`; add `"timeout": 900000`.
+- **DataForSEO "40401 Task Not Found" warning email, or a GMB/organic run that finished with gaps**: often DataForSEO refused a submission batch (HTTP 500 / 50000) and the app later polled that batch's task IDs. Use only local reads: `list_tables` and `describe_table` for the DataForSEO run and task tables (currently `dfs_task_runs` and `dfs_post_tasks`; app internals that can change between releases), then `query_database` for the run's `status` and `last_error`, and for its tasks grouped by `submission_batch_id, state, provider_status`. Confirm with `seo/dataforseo.md` "Diagnose failed requests". Re-running the tracker spends credits, so follow "Write and spend safety". The gappy snapshot skews trend charts: exclude or label it when reporting.
 
 ## Official sources
 

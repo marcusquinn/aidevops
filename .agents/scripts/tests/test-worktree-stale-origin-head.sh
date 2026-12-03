@@ -250,7 +250,7 @@ print_result "dispatch-reports-base-branch-missing" \
 		grep -q 'BASE_BRANCH_MISSING_ON_REMOTE issue=#40916' "$LOGFILE" && echo 0 || echo 1)" \
 	"(requested_rc=${STUB_REQUESTED_RC} reason='${_DLW_LAST_PRE_RUNTIME_FAILURE}')"
 
-# 8. GH#41208: shadowing refs get the repo-wide reason, logged once per repo.
+# GH#41208: shadowing refs get the repo-wide reason, logged once per repo.
 _DLW_PRECREATE_FAILURE_REASON=""
 _dlw_tag_base_branch_missing "fatal: ambiguous object name: 'origin/main'
 [worktree-helper] CANONICAL_REF_SHADOWED repo=/r ref=refs/heads/origin/main"
@@ -265,6 +265,169 @@ print_result "dispatch-reports-shadowed-refs-once-per-repo" \
 source "${TEST_SCRIPTS_DIR}/worker-lifecycle-common-escalation-gate.sh" >/dev/null 2>&1 || true
 print_result "shadowed-refs-excluded-from-per-issue-fast-fail" \
 	"$(_worker_failure_reason_is_launch_preflight "worker_launch_rc_2:canonical_ref_shadowed" && echo 0 || echo 1)"
+
+# --- GH#41243: remaining short origin/<branch> consumers ----------------------
+# A stray local branch named origin/main (behind the remote-tracking ref) makes
+# the short name `origin/main` ambiguous: `symbolic-ref --short` prints
+# `remotes/origin/main` and a bare `origin/main` revision resolves the local
+# shadow. Each converted consumer must still resolve the remote-tracking state.
+ORIGIN2="${TEST_ROOT}/origin2.git"
+SHADOW="${TEST_ROOT}/shadow"
+git init --quiet --bare --initial-branch=main "$ORIGIN2"
+git clone --quiet "$ORIGIN2" "$SHADOW" 2>/dev/null
+cd "$SHADOW" || exit 1
+git checkout --quiet -b main 2>/dev/null
+printf 'base\n' >TODO.md
+git add TODO.md
+git commit --quiet -m base
+SHADOW_BASE_SHA=$(git rev-parse HEAD)
+git push --quiet origin HEAD:main
+git checkout --quiet -b feature
+printf 'feature\n' >TODO.md
+git commit --quiet -am feature
+git checkout --quiet main
+printf 'main change\n' >TODO.md
+printf 'tip\n' >tip-only.txt
+git add tip-only.txt
+git commit --quiet -am "main change"
+git push --quiet origin main
+git fetch --quiet origin
+git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+git worktree add --quiet "${TEST_ROOT}/shadow-wt" feature
+git update-ref refs/heads/origin/main "$SHADOW_BASE_SHA"
+
+shadow_tip=$(git rev-parse refs/remotes/origin/main)
+resolved_short=$(git rev-parse origin/main 2>/dev/null)
+print_result "fixture-local-origin-main-shadows-short-name" \
+	"$([[ "$resolved_short" == "$SHADOW_BASE_SHA" && "$shadow_tip" != "$SHADOW_BASE_SHA" ]] && echo 0 || echo 1)" \
+	"(short='${resolved_short}' tracking='${shadow_tip}')"
+
+# Extract one function body from a script without sourcing its dependencies.
+extract_fn() {
+	local file="$1" name="$2"
+	awk -v pat="^${name}\\\\(\\\\) \\\\{" '$0 ~ pat { p = 1 } p { print } p && /^}$/ { exit }' "$file"
+	return 0
+}
+
+# 8. Large-file gate freshness check names the real default branch.
+eval "$(extract_fn "${TEST_SCRIPTS_DIR}/pulse-dispatch-large-file-gate.sh" _large_file_gate_repo_matches_remote_default)"
+_large_file_gate_targets_match_remote_default() { return 1; }
+_large_file_gate_repo_matches_remote_default "$SHADOW" ""
+rc=$?
+print_result "large-file-gate-default-branch-ignores-shadow" \
+	"$([[ "$rc" -eq 0 ]] && echo 0 || echo 1)" "(rc=${rc})"
+
+# 9. Cleanup job records carry the plain default branch, not remotes/origin/*.
+eval "$(extract_fn "${TEST_SCRIPTS_DIR}/pulse-cleanup-progress.sh" _pc_progress_repo_jobs)"
+jobs_out=$(_pc_progress_repo_jobs "$SHADOW" 2>/dev/null)
+orphan_main=$(jq -sr '[.[] | select(.[0] == "orphan")][0][5] // ""' <<<"$jobs_out" 2>/dev/null)
+print_result "cleanup-progress-default-branch-ignores-shadow" \
+	"$([[ "$orphan_main" == "main" ]] && echo 0 || echo 1)" "(got '${orphan_main}')"
+
+# 10. Dirty-PR sweep resolves the default branch and measures the conflict
+#     against the remote-tracking tip (the shadow predates the TODO.md conflict).
+eval "$(extract_fn "${TEST_SCRIPTS_DIR}/pulse-dirty-pr-sweep.sh" _dps_get_default_branch)"
+eval "$(extract_fn "${TEST_SCRIPTS_DIR}/pulse-dirty-pr-sweep.sh" _dps_conflicting_files)"
+eval "$(extract_fn "${TEST_SCRIPTS_DIR}/pulse-dirty-pr-sweep.sh" _dps_consider_rebase)"
+_DIRTY_ACTION_REBASE="rebase"
+DIRTY_PR_REBASE_PLANNING_MAX_AGE=100000
+_dps_log() { return 0; }
+dps_branch=$(_dps_get_default_branch "$SHADOW" 2>/dev/null)
+print_result "dirty-pr-sweep-default-branch-ignores-shadow" \
+	"$([[ "$dps_branch" == "main" ]] && echo 0 || echo 1)" "(got '${dps_branch}')"
+dps_action=$(_dps_consider_rebase 10 1 0 "$SHADOW" feature 2>/dev/null)
+print_result "dirty-pr-sweep-conflict-uses-remote-tracking-base" \
+	"$([[ "$dps_action" == "rebase|planning-only-conflict" ]] && echo 0 || echo 1)" "(got '${dps_action}')"
+
+# 11. Worker output guard counts commits beyond the remote-tracking tip, not the
+#     stale shadow (HEAD equals the tip, so the count is 0; the shadow says 1).
+eval "$(extract_fn "${TEST_SCRIPTS_DIR}/headless-runtime-worker-output.sh" _hrw_resolve_default_branch)"
+eval "$(extract_fn "${TEST_SCRIPTS_DIR}/headless-runtime-worker-output.sh" _hrw_worker_base_commit_state)"
+_HRW_GIT_HEAD="HEAD"
+hrw_state=$(_hrw_worker_base_commit_state "$SHADOW" 2>/dev/null)
+print_result "worker-output-base-commit-count-ignores-shadow" \
+	"$([[ "$hrw_state" == "main|0" ]] && echo 0 || echo 1)" "(got '${hrw_state}')"
+
+# 12. PR base resolution from origin/HEAD yields the plain branch name.
+unset AIDEVOPS_PR_BASE_BRANCH WORKER_PR_BASE_BRANCH DISPATCH_REPO_PR_BASE_BRANCH
+# shellcheck source=../shared-pr-base.sh
+source "${TEST_SCRIPTS_DIR}/shared-pr-base.sh" || exit 1
+pr_base=$(aidevops_pr_base_resolve "" "$SHADOW" 2>/dev/null)
+print_result "pr-base-origin-head-ignores-shadow" \
+	"$([[ "$pr_base" == "main origin-head" ]] && echo 0 || echo 1)" "(got '${pr_base}')"
+
+# 13. Watchdog WIP-push base is the full remote-tracking ref.
+eval "$(extract_fn "${TEST_SCRIPTS_DIR}/worker-activity-watchdog.sh" _wip_push_base_ref)"
+wip_base=$(_wip_push_base_ref "$SHADOW" 2>/dev/null)
+wip_ahead=$(git rev-list --count "${wip_base}..HEAD" 2>/dev/null)
+print_result "watchdog-wip-base-ignores-shadow" \
+	"$([[ "$wip_base" == "refs/remotes/origin/main" && "$wip_ahead" == "0" ]] && echo 0 || echo 1)" \
+	"(base='${wip_base}' ahead='${wip_ahead}')"
+
+# 14. Brief Files Scope check reads the default branch, with or without origin/HEAD.
+# shellcheck source=../pre-dispatch-validator-lib-brief-scope.sh
+source "${TEST_SCRIPTS_DIR}/pre-dispatch-validator-lib-brief-scope.sh" || exit 1
+set +e
+scope_body=$'### Files Scope\n\n- `tip-only.txt`\n'
+scope_missing=$(_brief_files_scope_missing_paths "$scope_body" "$SHADOW" 2>/dev/null)
+print_result "brief-scope-origin-head-ignores-shadow" \
+	"$([[ -z "$scope_missing" ]] && echo 0 || echo 1)" "(missing='${scope_missing}')"
+git symbolic-ref --delete refs/remotes/origin/HEAD
+scope_missing=$(_brief_files_scope_missing_paths "$scope_body" "$SHADOW" 2>/dev/null)
+git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+print_result "brief-scope-fallback-ignores-shadow" \
+	"$([[ -z "$scope_missing" ]] && echo 0 || echo 1)" "(missing='${scope_missing}')"
+
+# 15. Archive provenance and recovery attribution record the plain branch name.
+eval "$(extract_fn "${TEST_SCRIPTS_DIR}/worktree-archive-helper.sh" resolve_default_branch)"
+archive_default_result=$(resolve_default_branch "$SHADOW" "fallback" 2>/dev/null)
+print_result "archive-default-branch-ignores-shadow" \
+	"$([[ "$archive_default_result" == "main" ]] && echo 0 || echo 1)" "(got '${archive_default_result}')"
+attribution_result=$(PYTHONPATH="$TEST_SCRIPTS_DIR" python3 -c '
+import sys
+from pathlib import Path
+import worktree_recovery_producer as p
+repo, base = p.attribution(Path(sys.argv[1]), {"common": sys.argv[2]})
+print(base)
+' "$SHADOW" "${SHADOW}/.git" 2>/dev/null)
+print_result "recovery-attribution-ignores-shadow" \
+	"$([[ "$attribution_result" == "main" ]] && echo 0 || echo 1)" "(got '${attribution_result}')"
+
+# 16. repair-upstream compares and sets the full remote-tracking refname.
+#     The helper's branch-policy resolver is covered by GH#41208, so run the
+#     helper end to end without the shadow, then pin the git semantics it relies
+#     on with the shadow present.
+printf '{"initialized_repos":[{"path":"%s","slug":"owner/repo"}]}\n' "$SHADOW" >"$REPOS_JSON"
+recovery_helper="${TEST_SCRIPTS_DIR}/canonical-recovery-helper.sh"
+git update-ref -d refs/heads/origin/main
+git branch --unset-upstream main
+repair_out=$(bash "$recovery_helper" repair-upstream --repo "$SHADOW" --issue 41243 \
+	--confirm REPAIR_CANONICAL_UPSTREAM 2>&1)
+repair_remote=$(git config branch.main.remote)
+repair_merge=$(git config branch.main.merge)
+print_result "repair-upstream-sets-remote-tracking-upstream" \
+	"$([[ "$repair_out" == *"REPAIRED: main"* && "$repair_remote" == "origin" && "$repair_merge" == "refs/heads/main" ]] && echo 0 || echo 1)" \
+	"(remote='${repair_remote}' merge='${repair_merge}' out='${repair_out}')"
+repair_again=$(bash "$recovery_helper" repair-upstream --repo "$SHADOW" --issue 41243 \
+	--confirm REPAIR_CANONICAL_UPSTREAM 2>&1)
+print_result "repair-upstream-recognises-existing-upstream" \
+	"$([[ "$repair_again" == *"VERIFIED: main already tracks"* ]] && echo 0 || echo 1)" "(out='${repair_again}')"
+git update-ref refs/heads/origin/main "$SHADOW_BASE_SHA"
+full_upstream=$(git rev-parse --symbolic-full-name '@{u}' 2>/dev/null)
+abbrev_upstream=$(git rev-parse --abbrev-ref '@{u}' 2>/dev/null)
+print_result "shadow-upstream-full-name-stays-remote-tracking" \
+	"$([[ "$full_upstream" == "refs/remotes/origin/main" && "$abbrev_upstream" == "remotes/origin/main" ]] && echo 0 || echo 1)" \
+	"(full='${full_upstream}' abbrev='${abbrev_upstream}')"
+git branch --unset-upstream main
+git branch --quiet --set-upstream-to=refs/remotes/origin/main main
+full_set_rc=$?
+git branch --unset-upstream main
+git branch --quiet --set-upstream-to=origin/main main 2>/dev/null
+short_set_rc=$?
+git branch --quiet --set-upstream-to=refs/remotes/origin/main main
+print_result "set-upstream-full-refname-bypasses-shadow" \
+	"$([[ "$full_set_rc" -eq 0 && "$short_set_rc" -ne 0 ]] && echo 0 || echo 1)" \
+	"(full_rc=${full_set_rc} short_rc=${short_set_rc})"
 
 printf '\nTests run: %s, failed: %s\n' "$TESTS_RUN" "$TESTS_FAILED"
 [[ "$TESTS_FAILED" -eq 0 ]] || exit 1

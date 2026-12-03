@@ -213,9 +213,12 @@ _dps_now_epoch() {
 _dps_get_default_branch() {
 	local repo_path="$1"
 	local default_ref
-	default_ref=$(git -C "$repo_path" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null) || return 1
+	# GH#41243: full refname; `--short` is ambiguous under a local `origin/<b>`.
+	default_ref=$(git -C "$repo_path" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null) || return 1
+	[[ "$default_ref" == refs/remotes/origin/* ]] || return 1
+	default_ref="${default_ref#refs/remotes/origin/}"
 	[[ -n "$default_ref" ]] || return 1
-	printf '%s\n' "${default_ref#origin/}"
+	printf '%s\n' "$default_ref"
 	return 0
 }
 
@@ -428,7 +431,7 @@ _dirty_pr_sweep_inflight_begin() {
 # Args:
 #   $1 - repo_path (absolute path to a git checkout)
 #   $2 - branch (PR head branch name, e.g. "feature/foo")
-#   $3 - base_ref (usually "origin/main")
+#   $3 - base_ref (full refname, usually "refs/remotes/origin/main")
 #
 # Exit codes:
 #   0 - command ran (stdout may be empty = no conflicts)
@@ -664,7 +667,7 @@ _dps_consider_rebase() {
 		_dps_log "Consider-rebase: skipping ${repo_path} — no origin/HEAD set (run 'git remote set-head origin --auto')"
 		return 0
 	fi
-	base_ref="origin/${default_branch}"
+	base_ref="refs/remotes/origin/${default_branch}"
 
 	local conflicts="" non_planning=""
 	conflicts=$(_dps_conflicting_files "$repo_path" "$head_ref" "$base_ref" 2>/dev/null) || conflicts=""
@@ -1067,7 +1070,7 @@ _dps_rebase_in_ephemeral() {
 		# shellcheck source=shared-worktree-create.sh
 		source "${BASH_SOURCE[0]%/*}/shared-worktree-create.sh" || exit 1
 		AIDEVOPS_WORKTREE_CREATE_RESERVED_PATH="$ephemeral" worktree_create_registered \
-			"$repo_path" "$ephemeral" "origin/${head_ref}" -b "$ephemeral_branch"
+			"$repo_path" "$ephemeral" "refs/remotes/origin/${head_ref}" -b "$ephemeral_branch"
 	) >/dev/null; then
 		_dps_log "PR #$pr_number ($repo_slug): worktree add failed — skipping rebase"
 		rmdir "$ephemeral" 2>/dev/null || true
@@ -1123,7 +1126,7 @@ _dps_rebase_and_push() {
 	if attributes_file=$(mktemp -t "dirty-pr-sweep-attributes.XXXXXX") &&
 		printf '/TODO.md merge=union\n' >"$attributes_file" &&
 		[[ "$(git -c core.attributesFile="$attributes_file" -C "$ephemeral" check-attr merge -- TODO.md)" == "TODO.md: merge: union" ]] &&
-		git -c core.attributesFile="$attributes_file" -C "$ephemeral" rebase "origin/${default_branch}" >/dev/null 2>&1; then
+		git -c core.attributesFile="$attributes_file" -C "$ephemeral" rebase "refs/remotes/origin/${default_branch}" >/dev/null 2>&1; then
 		rebase_ok=0
 	fi
 	[[ -z "$attributes_file" ]] || rm -f "$attributes_file"
@@ -1146,7 +1149,7 @@ _dps_rebase_and_push() {
 		esac
 	fi
 	# Force-push with lease so we never clobber a human-pushed commit.
-	if ! git -C "$ephemeral" push --force-with-lease=refs/heads/"$head_ref":origin/"$head_ref" \
+	if ! git -C "$ephemeral" push --force-with-lease=refs/heads/"$head_ref":refs/remotes/origin/"$head_ref" \
 		origin "HEAD:refs/heads/${head_ref}" >/dev/null 2>&1; then
 		_dps_log "PR #$pr_number ($repo_slug): force-push failed — possibly clobber protected"
 		return 1
@@ -1447,7 +1450,7 @@ _dirty_pr_action_notify() {
 Reason: \`${reason}\`
 
 Options:
-- Rebase manually: \`git fetch origin && git rebase origin/\$(git symbolic-ref --short refs/remotes/origin/HEAD | sed 's|origin/||')\`, then resolve any conflicts before continuing.
+- Rebase manually: \`git fetch origin && git rebase \$(git symbolic-ref refs/remotes/origin/HEAD)\`, then resolve any conflicts before continuing.
 - Close as superseded: \`gh pr close ${pr_number} --delete-branch\`.
 - Opt out of future sweeps: add the \`do-not-close\` label.
 
