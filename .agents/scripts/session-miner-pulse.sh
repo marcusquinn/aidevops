@@ -1265,9 +1265,26 @@ mine_interactive_stores() {
 		[[ ! "$store" -ef "$db_path" ]] || continue
 		if ! mine_store "$store" false "$primary_since"; then
 			_stores_failed=$((_stores_failed + 1))
+			pin_store_boundary "$store" "$primary_since"
 			log_error "Store ${store} skipped (${_store_error_class}); its watermark is unchanged"
 		fi
 	done < <(opencode_db_inventory "$db_path")
+	return 0
+}
+
+# pin_store_boundary <db> <fallback_since> — after a failed attempt, record the
+# boundary the store was mined from. A saved watermark is re-recorded as is; a
+# new store pins its first fallback so a later, advanced primary watermark does
+# not skip the interval it never finished mining.
+pin_store_boundary() {
+	local db_path="$1"
+	local fallback_since="$2"
+	local key="" boundary=""
+	key=$(store_key "$db_path")
+	boundary=$(store_since "$key" false "$fallback_since")
+	[[ "$boundary" =~ ^[0-9]+$ ]] || return 0
+	_store_watermarks=$(printf '%s' "$_store_watermarks" | jq -c --arg key "$key" --argjson value "$boundary" \
+		'. + {($key): $value}') || return 1
 	return 0
 }
 
