@@ -10,6 +10,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.330] - 2026-12-03
+
+### Added
+
+- import getsentry gha-security-review skill (Apache-2.0) (#41220)
+- pinned checksum-verified gitleaks, trivy, zizmor, osv-scanner (#41219)
+- security-audit JSON report schema (t19487) (#41215)
+
+### Changed
+
+- Maintenance: record held PQC audit phase trackers for parent 41209 (#41232)
+- Maintenance: mark t19488 complete (pr:#41220 completed:2026-12-03) (#41222)
+- Maintenance: mark t19486 complete (pr:#41219 completed:2026-12-03) (#41217)
+- Maintenance: sync GitHub issue refs to TODO.md (#41218)
+- Maintenance: sync GitHub issue refs to TODO.md (#41206)
+- Performance: prune inactive sessions in miner extraction (GH#41198) (#41199)
+
+### Fixed
+
+- clear ShellCheck 0.12 release-preflight warnings (SC2337, SC2115) (#41240)
+- shellcheck-wrapper finds the Homebrew opt keg binary after an upgrade (#41236)
+- add pulse_elsewhere registry marker for repos another runner dispatches (#41234)
+- re-bind managed worktree identity after reboot device renumbering (#41238)
+- skip stampless interactive auto-release while a worker or dispatch lease owns the issue (#41233)
+- order same-second observations by id (GH#41223) (#41225)
+- propagate headless wrapper ownership to tool shells (#41224)
+- accept period after Runtime Testing verification level (GH#41210) (#41216)
+- keep ownerless young cleanup lock, isolate test interval (GH#41202) (#41203)
+
 ## [3.39.329] - 2026-12-03
 
 ### Fixed
