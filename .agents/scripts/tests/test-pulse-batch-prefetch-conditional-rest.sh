@@ -736,6 +736,14 @@ test_concurrent_refreshes_share_canonical_transport() {
 test_collection_invalidation_is_narrow_and_refreshable() {
 	setup_env
 	seed_cache
+	# Test collection isolation with fresh snapshots, not stale-cache rejection.
+	local now="" cache_file=""
+	now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	for cache_file in "$PULSE_BATCH_PREFETCH_CACHE_DIR/issues-owner__repo.json" \
+		"$PULSE_BATCH_PREFETCH_CACHE_DIR/prs-owner__repo.json"; do
+		jq --arg ts "$now" '.timestamp = $ts | .fetched_at = $ts' "$cache_file" >"$TEST_ROOT/restamp.json"
+		mv "$TEST_ROOT/restamp.json" "$cache_file"
+	done
 	local invalidation_generation=""
 	invalidation_generation=$("$HELPER" invalidate-collection --kind issues --slug owner/repo) || invalidation_generation=""
 	local prs_snapshot=""

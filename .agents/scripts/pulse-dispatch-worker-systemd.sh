@@ -147,6 +147,7 @@ _dlw_classify_reuse_candidate() {
 # the largest dispatcher-side precreate_worktree residual under load.
 _dlw_select_issue_worktree() {
 	local repo_path="$1" issue_number="$2" repo_slug="${3:-}"
+	local merged_partial="${4:-}"
 	local line="" wt_path="" wt_branch="" class="" count=0 unknown=0 sealed=0 sealed_snapshot="" listing=""
 	_DLW_REUSE_PATH="" _DLW_REUSE_BRANCH="" _DLW_REUSE_GENERATION="" _DLW_REUSE_REFUSAL=""
 	if ! listing=$(git -C "$repo_path" worktree list --porcelain 2>/dev/null); then
@@ -179,6 +180,13 @@ _dlw_select_issue_worktree() {
 		if declare -F _dlw_reuse_head_rejected >/dev/null 2>&1 &&
 			_dlw_reuse_head_rejected "$wt_path" "$wt_branch" "$repo_slug"; then
 			echo "[dispatch_worker_launch] WORKTREE_REUSE_REJECTED_HEAD issue=#${issue_number} pr=#${_DLW_REJECTED_HEAD_PR} class=${class%% *} action=fresh_branch_from_default" >>"${LOGFILE:-/dev/null}"
+			continue
+		fi
+		# GH#41294: exclude the confirmed delivered generation before counting,
+		# so preserving it cannot make a newer unfinished checkpoint ambiguous.
+		if declare -F _dlw_reuse_head_delivered >/dev/null 2>&1 &&
+			_dlw_reuse_head_delivered "$wt_path" "$wt_branch" "$merged_partial"; then
+			echo "[dispatch_worker_launch] WORKTREE_REUSE_MERGED_PARTIAL issue=#${issue_number} branch=${wt_branch} action=fresh_branch_from_base" >>"${LOGFILE:-/dev/null}"
 			continue
 		fi
 		count=$((count + 1))
