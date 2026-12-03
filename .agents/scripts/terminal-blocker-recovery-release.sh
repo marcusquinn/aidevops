@@ -459,8 +459,10 @@ _tbr_reblocked_after_receipt() {
 	[[ -n "$receipt_at" ]] || return 2
 	events=$(gh api "repos/${repo}/issues/${issue}/events?per_page=100" --paginate --slurp 2>/dev/null) || return 2
 	# GH#41223: a newer observation comment is always a newer hold.
-	if printf '%s' "$comments" | jq -e --arg at "$receipt_at" --arg m "${_TBC_OBSERVATION_MARKER:-aidevops:terminal-blocker-observation}" '
-		any(.[]; ((.body // "") | contains($m)) and ((.created_at // "") > $at))' >/dev/null 2>&1; then
+	# Same-second observations order by comment id, as the release decision does.
+	if printf '%s' "$comments" | jq -e --arg at "$receipt_at" --arg marker "$receipt" --arg m "${_TBC_OBSERVATION_MARKER:-aidevops:terminal-blocker-observation}" '
+		([.[] | select(((.body // "") | contains($marker)) and (.created_at // "") == $at) | .id // 0] | min // 0) as $rid
+		| any(.[]; ((.body // "") | contains($m)) and (((.created_at // "") > $at) or ((.created_at // "") == $at and (.id // 0) > $rid)))' >/dev/null 2>&1; then
 		return 0
 	fi
 	local page_type='array' added_event='labeled'

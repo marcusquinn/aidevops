@@ -124,6 +124,11 @@ test_reblock_guard_ignores_interrupted_release_heal() {
 		rc=0
 		_tbr_reblocked_after_receipt owner/repo 42 "$obs" "$marker" || rc=$?
 		[[ "$rc" == 0 ]] || exit 1
+		# A same-second observation with a larger comment id is a newer hold.
+		local same_second='[{"id":20,"body":"<!-- aidevops:terminal-blocker-rearmed key=abc -->","created_at":"2026-10-30T12:00:00Z"},{"id":41,"body":"<!-- aidevops:terminal-blocker-observation revision=x blocker=y -->","created_at":"2026-10-30T12:00:00Z"}]'
+		rc=0
+		_tbr_reblocked_after_receipt owner/repo 42 "$same_second" "$marker" || rc=$?
+		[[ "$rc" == 0 ]] || exit 1
 		# An unobserved re-block after a completed release is a newer hold.
 		available_at='2026-10-30T12:00:07Z' rc=0
 		_tbr_reblocked_after_receipt owner/repo 42 "$comments" "$marker" || rc=$?
