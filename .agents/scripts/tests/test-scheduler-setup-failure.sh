@@ -26,7 +26,7 @@ printf 'PASS: shared host-gate libraries preserve caller platform state and over
 # This also makes the regression executable on non-systemd hosts and macOS.
 aidevops_systemd_host() { return 0; }
 enable_calls=0
-cron_calls=0
+cron_writes="$HOME/cron-writes"
 errors=""
 systemctl() {
 	local user_arg="$1"
@@ -41,7 +41,12 @@ systemctl() {
 	return 0
 }
 crontab() {
-	cron_calls=$((cron_calls + 1))
+	local action="${1:-}"
+	# Successful timer installs may read cron to reconcile old duplicates.
+	# Record mutations on disk so pipeline subshells cannot hide a fallback.
+	if [[ "$action" != -l ]]; then
+		printf '%s\n' "$action" >>"$cron_writes"
+	fi
 	return 1
 }
 print_info() { return 0; }
@@ -57,15 +62,20 @@ install_fixture() {
 	return 0
 }
 
+# Prove the forbidden-write observation survives a pipeline subshell.
+printf 'fixture\n' | crontab - || true
+[[ -s "$cron_writes" ]]
+rm -f "$cron_writes"
+
 # Bare calls deliberately retain errexit. A return 1 from the first dispatcher
 # aborts this process before the second timer can be installed.
 install_fixture first
 install_fixture second
-[[ "$enable_calls" -eq 2 && "$cron_calls" -eq 0 ]]
+[[ "$enable_calls" -eq 2 && ! -e "$cron_writes" ]]
 [[ "$errors" == *'Failed first — systemd enable failed for first'* ]]
 [[ "$errors" == *'systemctl --user status first.timer'* ]]
 [[ -f "$HOME/.config/systemd/user/second.timer" ]]
-printf 'PASS: failed enable reports unit diagnosis, continues strict-mode setup and never calls cron\n'
+printf 'PASS: failed enable reports unit diagnosis, continues strict-mode setup and never installs cron\n'
 
 _detect_linux_scheduler
 [[ "$AIDEVOPS_SCHEDULER" == systemd ]]
