@@ -174,35 +174,38 @@ test("flag on narrows the allow to this repo's worktrees and denies prefix colli
     const worktree = join(home, "wt", "foo-feature");
     execFileSync("git", ["-C", foo, "worktree", "add", "-q", "--detach", worktree, "HEAD"]);
     const reposFile = join(home, "repos.json");
+    // Home-relative registrations exercise `~` expansion.
+    const homeRelative = (name) => `~/${join("Git", name)}`;
     writeFileSync(reposFile, JSON.stringify({
       initialized_repos: [
-        { path: "~/Git/foo", isolate_external_reads: true },
-        { path: "~/Git/foo-bar" },
-        { path: "~/Git/other" },
+        { path: homeRelative("foo"), isolate_external_reads: true },
+        { path: homeRelative("foo-bar") },
+        { path: homeRelative("other") },
       ],
     }));
-    const env = { AIDEVOPS_REPOS_JSON: reposFile };
+    const base = join(home, "wt");
+    const env = { AIDEVOPS_REPOS_JSON: reposFile, AIDEVOPS_WORKTREE_BASE_DIR: base };
 
     // Resolved from a linked worktree, as a worker session would be.
     const isolation = resolveExternalReadIsolation(worktree, env, home);
     assert.deepEqual(isolation, { worktreeName: "foo", collidingNames: ["foo-bar"] });
 
     const config = {
-      permission: { external_directory: { "*": "ask", "~/Git/_worktrees/**": "allow" } },
+      permission: { external_directory: { "*": "ask", [`${base}/**`]: "allow" } },
       agent: { "Build+": { permission: { external_directory: "ask" } } },
     };
     registerManagedDirectoryPermissions(config, env, { repositoryDir: worktree, home });
     for (const target of [config, config.agent["Build+"]]) {
       const rules = target.permission.external_directory;
-      assert.equal(rules["~/Git/_worktrees"], undefined);
-      assert.equal(rules["~/Git/_worktrees/**"], undefined);
-      assert.equal(rules["~/Git/_worktrees/foo-*"], "allow");
-      assert.equal(rules["~/Git/_worktrees/foo-*/**"], "allow");
-      assert.equal(rules["~/Git/_worktrees/foo-bar-*"], "deny");
-      assert.equal(rules["~/Git/_worktrees/foo-bar-*/**"], "deny");
+      assert.equal(rules[base], undefined);
+      assert.equal(rules[`${base}/**`], undefined);
+      assert.equal(rules[`${base}/foo-*`], "allow");
+      assert.equal(rules[`${base}/foo-*/**`], "allow");
+      assert.equal(rules[`${base}/foo-bar-*`], "deny");
+      assert.equal(rules[`${base}/foo-bar-*/**`], "deny");
       assert.equal(rules["~/.aidevops/**"], "allow");
       const keys = Object.keys(rules);
-      assert.ok(keys.indexOf("~/Git/_worktrees/foo-bar-*/**") > keys.indexOf("~/Git/_worktrees/foo-*/**"));
+      assert.ok(keys.indexOf(`${base}/foo-bar-*/**`) > keys.indexOf(`${base}/foo-*/**`));
       assert.equal(keys.some((key) => key.includes("other")), false);
     }
     // Idempotent on a second pass.
@@ -216,7 +219,7 @@ test("unregistered or unresolvable repositories keep the default", () => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "aidevops-isolation-")));
   try {
     const reposFile = join(home, "repos.json");
-    writeFileSync(reposFile, JSON.stringify({ initialized_repos: [{ path: "~/Git/foo", isolate_external_reads: true }] }));
+    writeFileSync(reposFile, JSON.stringify({ initialized_repos: [{ path: join(home, "Git", "foo"), isolate_external_reads: true }] }));
     assert.equal(resolveExternalReadIsolation(home, { AIDEVOPS_REPOS_JSON: reposFile }, home), null);
     assert.equal(resolveExternalReadIsolation(undefined, { AIDEVOPS_REPOS_JSON: reposFile }, home), null);
     assert.equal(resolveExternalReadIsolation(home, { AIDEVOPS_REPOS_JSON: join(home, "missing.json") }, home), null);
@@ -226,7 +229,8 @@ test("unregistered or unresolvable repositories keep the default", () => {
 });
 
 test("owner-nested clones use the owner-repo worktree name", () => {
-  assert.equal(repoWorktreeName("/h/Git/Example-Org/Service", {}, "/h"), "example-org-service");
-  assert.equal(repoWorktreeName("/h/Git/project", {}, "/h"), "project");
+  const gitDir = join("/h", "Git");
+  assert.equal(repoWorktreeName(join(gitDir, "Example-Org", "Service"), {}, "/h"), "example-org-service");
+  assert.equal(repoWorktreeName(join(gitDir, "project"), {}, "/h"), "project");
   assert.equal(repoWorktreeName("/srv/src/a/b/c", { git_parent_dirs: ["/srv/src"] }, "/h"), "c");
 });
