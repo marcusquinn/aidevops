@@ -142,7 +142,7 @@ _remove_auto_update_cron_duplicate() {
 	command -v crontab >/dev/null 2>&1 || return 0
 	current_cron=$(crontab -l 2>/dev/null) || current_cron=""
 	[[ -n "$current_cron" ]] || return 0
-	printf '%s\n' "$current_cron" | grep -qF "$CRON_MARKER" || return 0
+	grep -qF -- "$CRON_MARKER" <<<"$current_cron" || return 0
 
 	filtered_cron=$(printf '%s\n' "$current_cron" | grep -vF "$CRON_MARKER" || true)
 	if [[ -n "$filtered_cron" ]]; then
@@ -863,6 +863,49 @@ cmd_check() {
 }
 
 #######################################
+# Print the launchd (macOS LaunchAgent) scheduler status block
+#######################################
+_cmd_status_launchd() {
+	echo -e "  Scheduler: launchd (macOS LaunchAgent)"
+	if ! launchd_domain_available; then
+		# GH#41204: headless Mac — a plist or `launchctl list` entry is not a running job.
+		echo -e "  Status:    ${RED}NOT RUNNING${NC} ($(launchd_domain_unavailable_reason))"
+		echo "  Label:     $LAUNCHD_LABEL"
+		if [[ -f "$LAUNCHD_PLIST" ]]; then
+			echo "  Plist:     $LAUNCHD_PLIST (installed, but no launchd domain runs it)"
+		fi
+		echo "  Fix:       log in to this account once (console or Screen Sharing), then: aidevops update"
+	elif _launchd_is_running_in_domain; then
+		local launchctl_info
+		launchctl_info=$(launchctl list 2>/dev/null | grep -F "$LAUNCHD_LABEL" || true)
+		local pid exit_code interval
+		pid=$(echo "$launchctl_info" | awk '{print $1}')
+		exit_code=$(echo "$launchctl_info" | awk '{print $2}')
+		echo -e "  Status:    ${GREEN}loaded${NC}"
+		echo "  Label:     $LAUNCHD_LABEL"
+		echo "  PID:       ${pid:--}"
+		echo "  Last exit: ${exit_code:--}"
+		if [[ -f "$LAUNCHD_PLIST" ]]; then
+			interval=$(grep -A1 'StartInterval' "$LAUNCHD_PLIST" 2>/dev/null | grep integer | grep -oE '[0-9]+' || true)
+			if [[ -n "$interval" ]]; then
+				echo "  Interval:  every ${interval}s"
+			fi
+			echo "  Plist:     $LAUNCHD_PLIST"
+		fi
+	else
+		echo -e "  Status:    ${YELLOW}not loaded${NC}"
+		if [[ -f "$LAUNCHD_PLIST" ]]; then
+			echo "  Plist:     $LAUNCHD_PLIST (exists but not loaded)"
+		fi
+	fi
+	# Also check for any lingering cron entry
+	if grep -q -- "$CRON_MARKER" <<<"$(crontab -l 2>/dev/null)"; then
+		echo -e "  ${YELLOW}Note: legacy cron entry found — run 'aidevops auto-update disable && enable' to migrate${NC}"
+	fi
+	return 0
+}
+
+#######################################
 # Print scheduler section of status output (launchd, systemd, or cron)
 # Args: $1 = backend ("launchd", "systemd", or "cron")
 #######################################
@@ -870,43 +913,7 @@ _cmd_status_scheduler() {
 	local backend="$1"
 
 	if [[ "$backend" == "launchd" ]]; then
-		# macOS: show LaunchAgent status
-		echo -e "  Scheduler: launchd (macOS LaunchAgent)"
-		if ! launchd_domain_available; then
-			# GH#41204: headless Mac — a plist or `launchctl list` entry is not a running job.
-			echo -e "  Status:    ${RED}NOT RUNNING${NC} ($(launchd_domain_unavailable_reason))"
-			echo "  Label:     $LAUNCHD_LABEL"
-			if [[ -f "$LAUNCHD_PLIST" ]]; then
-				echo "  Plist:     $LAUNCHD_PLIST (installed, but no launchd domain runs it)"
-			fi
-			echo "  Fix:       log in to this account once (console or Screen Sharing), then: aidevops update"
-		elif _launchd_is_running_in_domain; then
-			local launchctl_info
-			launchctl_info=$(launchctl list 2>/dev/null | grep -F "$LAUNCHD_LABEL" || true)
-			local pid exit_code interval
-			pid=$(echo "$launchctl_info" | awk '{print $1}')
-			exit_code=$(echo "$launchctl_info" | awk '{print $2}')
-			echo -e "  Status:    ${GREEN}loaded${NC}"
-			echo "  Label:     $LAUNCHD_LABEL"
-			echo "  PID:       ${pid:--}"
-			echo "  Last exit: ${exit_code:--}"
-			if [[ -f "$LAUNCHD_PLIST" ]]; then
-				interval=$(grep -A1 'StartInterval' "$LAUNCHD_PLIST" 2>/dev/null | grep integer | grep -oE '[0-9]+' || true)
-				if [[ -n "$interval" ]]; then
-					echo "  Interval:  every ${interval}s"
-				fi
-				echo "  Plist:     $LAUNCHD_PLIST"
-			fi
-		else
-			echo -e "  Status:    ${YELLOW}not loaded${NC}"
-			if [[ -f "$LAUNCHD_PLIST" ]]; then
-				echo "  Plist:     $LAUNCHD_PLIST (exists but not loaded)"
-			fi
-		fi
-		# Also check for any lingering cron entry
-		if crontab -l 2>/dev/null | grep -q "$CRON_MARKER"; then
-			echo -e "  ${YELLOW}Note: legacy cron entry found — run 'aidevops auto-update disable && enable' to migrate${NC}"
-		fi
+		_cmd_status_launchd
 	elif [[ "$backend" != "cron" ]]; then
 		# Linux: show systemd user timer status (backend is "systemd" or future variant)
 		if ! command -v systemctl &>/dev/null; then
@@ -950,12 +957,12 @@ _cmd_status_scheduler() {
 			_print_linger_status
 		fi
 		# Also check for any lingering cron entry
-		if crontab -l 2>/dev/null | grep -q "$CRON_MARKER"; then
+		if grep -q -- "$CRON_MARKER" <<<"$(crontab -l 2>/dev/null)"; then
 			echo -e "  ${YELLOW}Note: legacy cron entry found — run 'aidevops auto-update disable && enable' to migrate${NC}"
 		fi
 	else
 		# Linux: show cron status
-		if crontab -l 2>/dev/null | grep -q "$CRON_MARKER"; then
+		if grep -q -- "$CRON_MARKER" <<<"$(crontab -l 2>/dev/null)"; then
 			local cron_entry
 			cron_entry=$(crontab -l 2>/dev/null | grep "$CRON_MARKER")
 			echo -e "  Scheduler: cron"
