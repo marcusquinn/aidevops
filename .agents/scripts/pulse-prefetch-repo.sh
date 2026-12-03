@@ -58,8 +58,12 @@ _prefetch_single_repo_idle_skip() {
 	else
 		_cached_last="$_PREFETCH_UNKNOWN"
 	fi
-	echo "> **State cache hit** — fingerprint unchanged since \`${_cached_last}\`."
-	echo "> No open issues or PRs have been updated since then."
+	local _snap_fetched_at=""
+	if [[ -n "$prs_snapshot" ]]; then
+		_snap_fetched_at=$(printf '%s' "$prs_snapshot" | jq -r '.fetched_at // empty' 2>/dev/null) || _snap_fetched_at=""
+	fi
+	echo "> **State cache hit** — snapshot unchanged since \`${_cached_last}\` (snapshot fetched_at: \`${_snap_fetched_at:-$_PREFETCH_UNKNOWN}\`)."
+	echo "> No updates were seen in that snapshot; this is not a live idle-repo check."
 	echo "> LLM may skip deep analysis of this repo this cycle."
 	echo ""
 
