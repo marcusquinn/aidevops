@@ -122,7 +122,9 @@ def boot_id() -> str:
 
 
 def verify_identity(record: dict, path: Path) -> None:
-    require(record["identity"] == identity(path), "worktree generation changed")
+    # GH#41191: a reboot may renumber st_dev; re-bind only that proven case.
+    import worktree_lifetime_rebind as rebind
+    rebind.require_identity(record, identity(path), boot_id)
 
 
 def enroll(connection: sqlite3.Connection, path: Path) -> None:
