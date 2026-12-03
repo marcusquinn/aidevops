@@ -1290,6 +1290,20 @@ _carry_forward_private_agent_links() {
 	return 0
 }
 
+# Keep module-only callers working without setup.sh's timing infrastructure.
+# Execute in this shell: staging and activation publish state for later steps.
+_time_agent_deploy_step() {
+	local step="$1"
+	shift
+	local step_rc=0
+	if declare -F _time_step >/dev/null 2>&1; then
+		_time_step "deploy_aidevops_agents/$step" "$step" "$@" || step_rc=$?
+	else
+		"$step" "$@" || step_rc=$?
+	fi
+	return "$step_rc"
+}
+
 deploy_aidevops_agents() {
 	print_info "Deploying aidevops agents to ~/.aidevops/agents/..."
 
@@ -1300,33 +1314,33 @@ deploy_aidevops_agents() {
 	local target_dir="$HOME/.aidevops/agents"
 	local plugins_file="$HOME/.config/aidevops/plugins.json"
 
-	_validate_agent_source_dir "$source_dir" || return 1
-	_collect_deploy_agent_plugin_namespaces "$plugins_file"
-	_prepare_agents_deploy_target "$repo_dir" "$source_dir" "$target_dir"
+	_time_agent_deploy_step _validate_agent_source_dir "$source_dir" || return 1
+	_time_agent_deploy_step _collect_deploy_agent_plugin_namespaces "$plugins_file"
+	_time_agent_deploy_step _prepare_agents_deploy_target "$repo_dir" "$source_dir" "$target_dir"
 	# Bash 3.2 with nounset treats an empty array expansion as unbound. Avoid
 	# expanding it when no plugin namespaces are configured.
 	if [[ ${#_deploy_agent_plugin_namespaces[@]} -gt 0 ]]; then
-		_runtime_bundle_stage "$repo_dir" "$source_dir" "$target_dir" "$plugins_file" \
+		_time_agent_deploy_step _runtime_bundle_stage "$repo_dir" "$source_dir" "$target_dir" "$plugins_file" \
 			"${_deploy_agent_plugin_namespaces[@]}" || return $?
 	else
-		_runtime_bundle_stage "$repo_dir" "$source_dir" "$target_dir" "$plugins_file" || return $?
+		_time_agent_deploy_step _runtime_bundle_stage "$repo_dir" "$source_dir" "$target_dir" "$plugins_file" || return $?
 	fi
-	_carry_forward_private_agent_links "$target_dir" "$_AIDEVOPS_STAGED_BUNDLE_DIR/agents" || return 1
-	_runtime_bundle_activate "$target_dir" "$_AIDEVOPS_STAGED_BUNDLE_DIR" || return $?
-	_verify_agents_deploy_or_restore "$source_dir" "$target_dir" || return 1
-	pin_aidevops_active_runtime_bundle_root || {
+	_time_agent_deploy_step _carry_forward_private_agent_links "$target_dir" "$_AIDEVOPS_STAGED_BUNDLE_DIR/agents" || return 1
+	_time_agent_deploy_step _runtime_bundle_activate "$target_dir" "$_AIDEVOPS_STAGED_BUNDLE_DIR" || return $?
+	_time_agent_deploy_step _verify_agents_deploy_or_restore "$source_dir" "$target_dir" || return 1
+	_time_agent_deploy_step pin_aidevops_active_runtime_bundle_root || {
 		print_error "Unable to bind setup to the activated runtime bundle"
 		return 1
 	}
 
 	print_success "Deployed agents to $target_dir"
-	_deploy_stable_buzz_plugin "$source_dir" ||
+	_time_agent_deploy_step _deploy_stable_buzz_plugin "$source_dir" ||
 		print_warning "Failed to update stable Buzz plugin folder (~/.aidevops/plugins/buzz-aidevops)"
-	_install_canonical_git_guard_shim "$target_dir" || return 1
-	_sync_agent_bin_shims "$target_dir" || return 1
+	_time_agent_deploy_step _install_canonical_git_guard_shim "$target_dir" || return 1
+	_time_agent_deploy_step _sync_agent_bin_shims "$target_dir" || return 1
 
-	_write_deployed_agents_sha "$repo_dir"
-	_restart_opencode_v2_service_after_deploy
+	_time_agent_deploy_step _write_deployed_agents_sha "$repo_dir"
+	_time_agent_deploy_step _restart_opencode_v2_service_after_deploy
 
 	return 0
 }
