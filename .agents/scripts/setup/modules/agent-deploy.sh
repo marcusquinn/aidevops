@@ -519,7 +519,36 @@ _ensure_node_npm_on_path() {
 	for prefix in "$brew_prefix" /opt/homebrew /usr/local; do
 		_append_node_dirs_to_path "$prefix"
 	done
+	if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+		_append_nvm_default_node_to_path
+	fi
 	export PATH
+	return 0
+}
+
+# _append_nvm_default_node_to_path
+# Resolves nvm's `default` Node at execution time (mirrors runtime-env.sh
+# _scheduler_login_command, GH#41248) and appends its bin dir to PATH.
+# PATH is unchanged when nvm is absent or resolution fails. Always returns 0.
+_append_nvm_default_node_to_path() {
+	local nvm_dir="${NVM_DIR:-$HOME/.nvm}"
+	local node_path=""
+	local node_bin_dir=""
+	[[ -f "$nvm_dir/nvm.sh" ]] || return 0
+	# nvm.sh is not nounset/errexit safe; resolve in an isolated subshell.
+	node_path=$(
+		set +eu
+		export NVM_DIR="$nvm_dir"
+		# shellcheck source=/dev/null
+		. "$nvm_dir/nvm.sh" --no-use >/dev/null 2>&1
+		nvm which default 2>/dev/null | tail -n 1
+	) || node_path=""
+	[[ -n "$node_path" && -x "$node_path" ]] || return 0
+	node_bin_dir="${node_path%/*}"
+	case ":${PATH}:" in
+	*":${node_bin_dir}:"*) ;;
+	*) PATH="${PATH:+$PATH:}${node_bin_dir}" ;;
+	esac
 	return 0
 }
 

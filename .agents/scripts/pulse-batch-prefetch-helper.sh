@@ -115,6 +115,9 @@ REPOS_JSON="${REPOS_JSON:-${HOME}/.config/aidevops/repos.json}"
 BATCH_CACHE_DIR="${PULSE_BATCH_PREFETCH_CACHE_DIR:-${HOME}/.aidevops/logs/batch-prefetch}"
 PULSE_BATCH_PREFETCH_ENABLED="${PULSE_BATCH_PREFETCH_ENABLED:-1}"
 PULSE_PREFETCH_FULL_SWEEP_INTERVAL="${PULSE_PREFETCH_FULL_SWEEP_INTERVAL:-14400}"
+# Max age (seconds) of a canonical snapshot that read-snapshot serves for
+# state-cache hits; stops "no updates" banners replaying hours-old data.
+PULSE_PREFETCH_SNAPSHOT_MAX_AGE="${PULSE_PREFETCH_SNAPSHOT_MAX_AGE:-900}"
 # GH#33074: an events-ETag 304 may keep an owner's snapshots unrefreshed only
 # while they are younger than this. Org event feeds omit private-repo activity,
 # so an unbounded skip froze private-org snapshots for weeks. 900s matches the
@@ -1433,6 +1436,7 @@ _cmd_read_cache() {
 _cmd_read_snapshot() {
 	local kind=""
 	local slug=""
+	local max_age=""
 	local _args=("$@")
 	local _i=0
 	while [[ $_i -lt ${#_args[@]} ]]; do
@@ -1445,9 +1449,15 @@ _cmd_read_snapshot() {
 			slug="${_args[$_i+1]:-}"
 			_i=$((_i + 2))
 			;;
+		--max-age)
+			max_age="${_args[$_i+1]:-}"
+			_i=$((_i + 2))
+			;;
 		*) _i=$((_i + 1)) ;;
 		esac
 	done
+	[[ "$max_age" =~ ^[0-9]+$ ]] || max_age="$PULSE_PREFETCH_SNAPSHOT_MAX_AGE"
+	max_age=$((10#$max_age))
 
 	local projection=""
 	projection=$(_snapshot_projection "$kind") || {
@@ -1459,7 +1469,9 @@ _cmd_read_snapshot() {
 		return 1
 	}
 
-	if ! _resolve_cache_snapshot "$kind" "$slug"; then
+	# GH#41279: a snapshot older than the pulse cadence is not proof of an idle
+	# repo; treat it as stale so callers refresh live instead of replaying it.
+	if ! _resolve_cache_snapshot "$kind" "$slug" "$max_age"; then
 		_emit_cache_state "$_CACHE_SNAPSHOT_STATE" "$kind" "$slug"
 		return 1
 	fi
