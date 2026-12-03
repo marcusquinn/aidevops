@@ -184,23 +184,25 @@ test_merged_partial_selection() {
 		}
 		local saved_script_dir="$SCRIPT_DIR"
 		SCRIPT_DIR="${saved_script_dir}/.."
-		_dlw_precreate_worktree 26635 "$repo_dir"
-		[[ "$action" == create ]] || printf 'merged_tree_reused\n'
-		candidate="$dirty_dir"
-		_dlw_precreate_worktree 26635 "$repo_dir"
-		[[ "$action" == resume ]] || printf 'dirty_checkpoint_abandoned\n'
-		candidate="$dirty_dir" candidate_branch="feature/new-gh26635" include_retired=1
-		_dlw_precreate_worktree 26635 "$repo_dir"
-		[[ "$action" == resume ]] || printf 'new_checkpoint_abandoned\n'
-		candidate="$repo_dir" candidate_branch="feature/gh26635" receipt_author="NONE" include_retired=0
-		_dlw_precreate_worktree 26635 "$repo_dir"
-		[[ "$action" == resume ]] || printf 'outsider_receipt_trusted\n'
-		receipt_author="MEMBER" merged=false
-		_dlw_precreate_worktree 26635 "$repo_dir"
-		[[ "$action" == resume ]] || printf 'unmerged_pr_retired\n'
-		merged=true head="1111111111111111111111111111111111111111"
-		_dlw_precreate_worktree 26635 "$repo_dir"
-		[[ "$action" == resume ]] || printf 'post_merge_commits_abandoned\n'
+		local case_rc=0
+		action="" case_rc=0
+		_dlw_precreate_worktree 26635 "$repo_dir" || case_rc=$?
+		[[ "$action" == create && "$case_rc" == 0 ]] || printf 'merged_tree_reused\n'
+		candidate="$dirty_dir" action="" case_rc=0
+		_dlw_precreate_worktree 26635 "$repo_dir" || case_rc=$?
+		[[ "$action" == resume && "$case_rc" == 0 ]] || printf 'dirty_checkpoint_abandoned\n'
+		candidate="$dirty_dir" candidate_branch="feature/new-gh26635" include_retired=1 action="" case_rc=0
+		_dlw_precreate_worktree 26635 "$repo_dir" || case_rc=$?
+		[[ "$action" == resume && "$case_rc" == 0 ]] || printf 'new_checkpoint_abandoned\n'
+		candidate="$repo_dir" candidate_branch="feature/gh26635" receipt_author="NONE" include_retired=0 action="" case_rc=0
+		_dlw_precreate_worktree 26635 "$repo_dir" || case_rc=$?
+		[[ "$action" == resume && "$case_rc" == 0 ]] || printf 'outsider_receipt_trusted\n'
+		receipt_author="MEMBER" merged=false action="" case_rc=0
+		_dlw_precreate_worktree 26635 "$repo_dir" || case_rc=$?
+		[[ "$action" == resume && "$case_rc" == 0 ]] || printf 'unmerged_pr_retired\n'
+		merged=true head="1111111111111111111111111111111111111111" action="" case_rc=0
+		_dlw_precreate_worktree 26635 "$repo_dir" || case_rc=$?
+		[[ "$action" == resume && "$case_rc" == 0 ]] || printf 'post_merge_commits_abandoned\n'
 		fixture_select_rc=2 action=""
 		local rc=0
 		_dlw_precreate_worktree 26635 "$repo_dir" || rc=$?

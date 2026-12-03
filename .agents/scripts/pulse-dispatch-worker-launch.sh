@@ -620,21 +620,25 @@ _dlw_resume_existing_worktree() {
 # its merge and exact source repository before its branch is retired from reuse.
 _dlw_merged_partial_branch() {
 	local issue_number="$1" repo_slug="$2"
-	local comments="" pr_number="" pr_json=""
+	local comments="" pr_numbers="" pr_number="" pr_json="" pair=""
 	[[ "$repo_slug" == */* ]] || return 1
 	comments=$(gh api --paginate --slurp "repos/${repo_slug}/issues/${issue_number}/comments?per_page=100" 2>/dev/null) || return 1
-	pr_number=$(printf '%s' "$comments" | jq -r '
+	# Every delivered generation is excluded, not only the newest receipt.
+	pr_numbers=$(printf '%s' "$comments" | jq -r '
 		flatten | map(select(.author_association | . == "OWNER" or . == "MEMBER" or . == "COLLABORATOR"))
-		| sort_by(.created_at, .id) | reverse
-		| [.[] | (.body // "") | capture("<!-- aidevops:ops kind=merged-partial-continuation pr=(?<pr>[0-9]+)(?: | -->)").pr][0] // empty
+		| [.[] | (.body // "") | capture("<!-- aidevops:ops kind=merged-partial-continuation pr=(?<pr>[0-9]+)(?: | -->)"; "g").pr]
+		| unique | .[]
 	') || return 1
-	[[ "$pr_number" =~ ^[1-9][0-9]*$ ]] || return 1
-	pr_json=$(gh api "repos/${repo_slug}/pulls/${pr_number}" 2>/dev/null) || return 1
-	printf '%s' "$pr_json" | jq -er --arg repo "$repo_slug" '
-		select(.merged == true and .head.repo.full_name == $repo and .base.repo.full_name == $repo)
-		| select(.head.ref | type == "string" and length > 0)
-		| select(.head.sha | test("^[0-9a-f]{40}$")) | [.head.ref, .head.sha] | @tsv
-	' || return 1
+	while IFS= read -r pr_number; do
+		[[ "$pr_number" =~ ^[1-9][0-9]*$ ]] || continue
+		pr_json=$(gh api "repos/${repo_slug}/pulls/${pr_number}" 2>/dev/null) || continue
+		pair=$(printf '%s' "$pr_json" | jq -er --arg repo "$repo_slug" '
+			select(.merged == true and .head.repo.full_name == $repo and .base.repo.full_name == $repo)
+			| select(.head.ref | type == "string" and length > 0)
+			| select(.head.sha | test("^[0-9a-f]{40}$")) | [.head.ref, .head.sha] | @tsv
+		') || continue
+		printf '%s\n' "$pair"
+	done <<<"$pr_numbers"
 	return 0
 }
 
@@ -660,9 +664,14 @@ _dlw_select_continuation_worktree() {
 _dlw_reuse_head_delivered() {
 	local worktree_path="$1" branch="$2" merged_partial="$3"
 	local candidate_head="" candidate_status=""
-	[[ -n "$merged_partial" && "$merged_partial" == "$branch"$'\t'* ]] || return 1
+	local pair="" matched=0
+	[[ -n "$merged_partial" ]] || return 1
 	candidate_head=$(git -C "$worktree_path" rev-parse HEAD 2>/dev/null) || return 1
-	[[ "$candidate_head" == "${merged_partial#*$'\t'}" ]] || return 1
+	while IFS= read -r pair; do
+		[[ "$pair" == "$branch"$'\t'* ]] || continue
+		[[ "$candidate_head" == "${pair#*$'\t'}" ]] && matched=1
+	done <<<"$merged_partial"
+	[[ "$matched" -eq 1 ]] || return 1
 	candidate_status=$(git -C "$worktree_path" status --porcelain --untracked-files=all 2>/dev/null) || return 1
 	[[ -z "$candidate_status" ]] || return 1
 	return 0
@@ -686,6 +695,8 @@ _dlw_precreate_worktree() {
 	_dlw_select_continuation_worktree "$issue_number" "$repo_path" "${repo_slug:-}" || _select_rc=$?
 	if [[ "$_select_rc" -eq 0 ]]; then
 		_DLW_WORKTREE_GENERATION="$_DLW_REUSE_GENERATION"
+		# Keep the session fence on reused continuation branches too.
+		[[ -z "$merged_partial_branch" ]] || _DLW_PARTIAL_CONTINUATION_BRANCH="$_DLW_REUSE_BRANCH"
 		_dlw_resume_existing_worktree "$issue_number" "$repo_path" "$_DLW_REUSE_PATH" "$_DLW_REUSE_BRANCH"
 		return $?
 	fi
