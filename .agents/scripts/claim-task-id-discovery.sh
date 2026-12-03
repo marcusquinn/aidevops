@@ -461,12 +461,14 @@ _warn_pulse_off_auto_dispatch() {
 	local slug="" state=""
 	slug=$(_extract_github_slug "$REPO_PATH" "$REMOTE_NAME")
 	[[ "$slug" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 0
-	# state: on | off | unregistered
+	# state: on | elsewhere | off | unregistered
+	# GH#41193: pulse_elsewhere means another runner dispatches the repo.
 	state=$(jq -r --arg s "$slug" '
 		[.initialized_repos[]? | select(((.slug // "") | ascii_downcase) == ($s | ascii_downcase))][0]
-		| if . == null then "unregistered" elif .pulse == true then "on" else "off" end' \
+		| if . == null then "unregistered" elif .pulse == true then "on"
+		  elif .pulse_elsewhere == true then "elsewhere" else "off" end' \
 		"$repos_file" 2>/dev/null) || return 0
-	[[ -z "$state" || "$state" == "on" ]] && return 0
+	[[ -z "$state" || "$state" == "on" || "$state" == "elsewhere" ]] && return 0
 	local reason="Pulse is off for ${slug}"
 	local enable_hint="Or enable dispatch for the repo:"
 	if [[ "$state" == "unregistered" ]]; then
@@ -476,6 +478,7 @@ _warn_pulse_off_auto_dispatch() {
 	log_warn "${reason} on this host: unless another runner pulses it, no worker will pick up this auto-dispatch issue."
 	log_warn "  Implement it now: interactive-start-helper.sh --issue <N> --repo ${slug} --task \"...\" --auto-dispatch"
 	log_warn "  ${enable_hint} aidevops repos pulse on ${slug}"
+	[[ "$state" == "off" ]] && log_warn "  If another runner dispatches it, add \"pulse_elsewhere\": true to its repos.json entry to silence this."
 	_CLAIM_PULSE_OFF_WARNED=1
 	return 0
 }

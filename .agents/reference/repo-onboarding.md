@@ -43,6 +43,8 @@ they need no `.aidevops.json`. The Pulse and label steps still apply.
    New registrations default to Pulse on, except local-only and profile
    repositories, but older or hand-edited entries may not. Fix with
    `aidevops repos maintenance on <slug>`, then `aidevops repos pulse on <slug>`.
+   If another runner dispatches the repo, keep `pulse: false` and add
+   `"pulse_elsewhere": true` instead (`reference/cross-runner-coordination.md` §5.5).
 3. **Labels:** if init warned, run `label-sync-helper.sh sync --repo <slug>`.
    Confirm with `gh label list --repo <slug> --search auto-dispatch`.
 4. **Managed workflows:** these are opt-in, and Pulse works without them. Run

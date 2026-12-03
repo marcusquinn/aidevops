@@ -62,7 +62,9 @@ _onboarding_one() {
 	local slug path pulse initialized epoch recent=0 blocked=0 issues label gaps=""
 	slug=$(jq -r '.slug // empty' <<<"$entry")
 	path=$(jq -r '.path // empty' <<<"$entry")
-	pulse=$(jq -r '.pulse == true' <<<"$entry")
+	# GH#41193: pulse_elsewhere declares that another runner dispatches this
+	# repo, so Pulse off here is intentional and not a stranded-work gap.
+	pulse=$(jq -r '.pulse == true or .pulse_elsewhere == true' <<<"$entry")
 	initialized=$(jq -r '.initialized // empty' <<<"$entry")
 	[[ -n "$slug" && -d "$path" ]] || return 0
 	epoch=$(jq -nr --arg d "$initialized" 'try ($d | fromdateiso8601) catch 0')

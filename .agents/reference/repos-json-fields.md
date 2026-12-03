@@ -10,6 +10,7 @@ Config file: `~/.config/aidevops/repos.json`. Structure: `{"initialized_repos": 
 |-------|------|-------------|
 | `slug` | string | `owner/repo` — ALWAYS use this for `gh` commands, never guess org names |
 | `pulse` | bool | `true` = active development, tasks, issues. `false` = no task management |
+| `pulse_elsewhere` | bool | Only meaningful with `pulse` not `true`: another runner dispatches this repo. The onboarding audit skips its Pulse-off gap and `claim-task-id.sh` skips its pulse-off warning; label and config gaps still report. Pulse, dispatch and scope never read it. A stale marker (the other runner stopped) hides genuinely stranded work, so remove it when that runner retires. See `reference/cross-runner-coordination.md` §5.5 |
 | `maintenance` | bool | Missing/`true` = include in recurring cross-repo maintenance. `false` = keep registered but omit from routine API scans, workflow/badge rollout, and Pulse. |
 | `actions` | string | Missing/`"available"` = normal remote CI. `"unavailable"` = run configured local checks from the start; full-loop requires trusted exact-head local evidence instead of polling Actions. |
 | `actions_reason` | string | Optional operator explanation for unavailable Actions, for example billing or spending blocked. Not a classifier or authority grant. |
