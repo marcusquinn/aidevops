@@ -140,6 +140,22 @@ resolve_base_sha() {
 	return 0
 }
 
+# Print the remote default branch name, or the fallback when origin/HEAD is unset.
+# GH#41243: read the full refname; `--short` prints `remotes/origin/<b>` under a
+# stray local `origin/<b>` branch and would record that as the default branch.
+resolve_default_branch() {
+	local worktree="$1"
+	local fallback="$2"
+	local head_ref=""
+	head_ref=$(git -C "$worktree" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)
+	if [[ "$head_ref" == refs/remotes/origin/* && -n "${head_ref#refs/remotes/origin/}" ]]; then
+		printf '%s\n' "${head_ref#refs/remotes/origin/}"
+	else
+		printf '%s\n' "$fallback"
+	fi
+	return 0
+}
+
 # Print a one-line JSON fingerprint of the recoverable source state: HEAD,
 # branch, unstaged and staged binary diffs, and every untracked path with its
 # type and content (GH#34943). Compact archives record it so removal can
@@ -607,9 +623,7 @@ archive_worktree() {
 	base_sha=$(resolve_base_sha "$worktree" "$base_branch" "$base_sha") || { die "cannot resolve base SHA"; return 1; }
 	head_sha=$(git -C "$worktree" rev-parse HEAD) || return 1
 	branch=$(git -C "$worktree" symbolic-ref --short -q HEAD 2>/dev/null || printf 'detached')
-	default_branch=$(git -C "$worktree" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)
-	default_branch=${default_branch#origin/}
-	[[ -n "$default_branch" ]] || default_branch="$base_branch"
+	default_branch=$(resolve_default_branch "$worktree" "$base_branch")
 	remote_state=$(archive_remote_state "$worktree" "$head_sha" "$base_sha" "$admin_dir") || return 1
 	# GH#38394: a published head's remote branch is deleted by the merge flow, so
 	# --bundle-commits carries the commits and depends only on the base.

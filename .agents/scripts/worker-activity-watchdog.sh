@@ -587,7 +587,7 @@ _output_has_ci_wait() {
 # first ref that exists locally.
 #
 # Args: $1 = work_dir
-# Outputs: ref (e.g. origin/develop)
+# Outputs: full ref (e.g. refs/remotes/origin/develop)
 # Returns: 0 resolved, 1 no usable ref
 #######################################
 _wip_push_base_ref() {
@@ -597,8 +597,11 @@ _wip_push_base_ref() {
 	if declare -F aidevops_pr_base_branch >/dev/null 2>&1; then
 		base_branch=$(aidevops_pr_base_branch "$repo_slug" "$work_dir" 2>/dev/null) || base_branch=""
 	fi
-	origin_head=$(git -C "$work_dir" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || origin_head=""
-	for candidate in ${base_branch:+"origin/${base_branch}"} ${origin_head:+"$origin_head"} origin/main origin/master; do
+	# GH#41243: full refnames throughout; a short `origin/<b>` resolves a stray
+	# local branch of that name ahead of the remote-tracking ref.
+	origin_head=$(git -C "$work_dir" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null) || origin_head=""
+	[[ "$origin_head" == refs/remotes/origin/* ]] || origin_head=""
+	for candidate in ${base_branch:+"refs/remotes/origin/${base_branch}"} ${origin_head:+"$origin_head"} refs/remotes/origin/main refs/remotes/origin/master; do
 		if git -C "$work_dir" rev-parse --verify --quiet "${candidate}^{commit}" >/dev/null 2>&1; then
 			printf '%s' "$candidate"
 			return 0
@@ -642,7 +645,7 @@ _push_wip_before_kill() {
 	local base_ref=""
 	base_ref=$(_wip_push_base_ref "$work_dir") || return 0
 	# Never push the integration branch itself (e.g. a worker left on develop).
-	[[ "$branch_name" == "${base_ref#origin/}" ]] && return 0
+	[[ "$branch_name" == "${base_ref#refs/remotes/origin/}" ]] && return 0
 	local ahead_count=0
 	ahead_count=$(git -C "$work_dir" rev-list --count "${base_ref}..HEAD" 2>/dev/null || true)
 	[[ "$ahead_count" =~ ^[0-9]+$ ]] || ahead_count=0
