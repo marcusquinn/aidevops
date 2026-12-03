@@ -383,6 +383,61 @@ _emit_typecheck_deferred_to_ci() {
 	return 0
 }
 
+# Name the package manager the project declares via its tracked lockfile
+# (same evidence as _js_install_command and repo-verify-config-lib.sh).
+_js_declared_manager() {
+	if [[ -f "$REPO_ROOT/bun.lock" || -f "$REPO_ROOT/bun.lockb" ]]; then
+		printf 'bun'
+	elif [[ -f "$REPO_ROOT/pnpm-lock.yaml" ]]; then
+		printf 'pnpm'
+	elif [[ -f "$REPO_ROOT/yarn.lock" ]]; then
+		printf 'yarn'
+	else
+		printf 'npm'
+	fi
+	return 0
+}
+
+# GH#35871 extended: the dependency predicate above only recognises an absent
+# `tsc`. When the project's package-manager binary itself is absent, the dev
+# dependencies cannot even be installed, so this is runner capability for the
+# same reason. The binary must be genuinely absent (`command -v`), not merely
+# named in the log. Callers MUST AND this with _typecheck_enforced_by_ci so the
+# deferral only applies when CI runs the identical command. Log content is only
+# pattern-matched, never executed.
+_typecheck_missing_js_package_manager() {
+	local log_file="$1"
+	local manager=""
+	[[ -f "$REPO_ROOT/package.json" && -f "$log_file" ]] || return 1
+	manager=$(_js_declared_manager)
+	command -v "$manager" >/dev/null 2>&1 && return 1
+	grep -Eiq "((^|[^[:alnum:]_])${manager}([^[:alnum:]_]|\$).*(command not found|not found)|(command not found|not found).*(^|[^[:alnum:]_])${manager}([^[:alnum:]_]|\$))" \
+		"$log_file" 2>/dev/null || return 1
+	return 0
+}
+
+_emit_typecheck_package_manager_deferred_to_ci() {
+	local manager=""
+	manager=$(_js_declared_manager)
+	_log WARN "typecheck could not start: package manager '${manager}' is not installed on this runner"
+	_log WARN "deferring '${VERIFY_TYPECHECK}' to the default branch CI job that runs it; the PR cannot merge until it passes"
+	_log WARN "to verify locally first: $(_js_install_command) && ${VERIFY_TYPECHECK}"
+	return 0
+}
+
+_emit_missing_js_package_manager() {
+	local manager=""
+	manager=$(_js_declared_manager)
+	_log BLOCK "typecheck could not start: package manager '${manager}' is not installed and default branch CI does not run '${VERIFY_TYPECHECK}'"
+	printf '\n' >&2
+	printf '  Resolution:\n' >&2
+	printf '    1. Install %s, then run: %s\n' "$manager" "$(_js_install_command)" >&2
+	printf '    2. Re-run: %s\n' "$VERIFY_TYPECHECK" >&2
+	printf '    3. git push (re-runs repo verification)\n' >&2
+	printf '\n' >&2
+	return 0
+}
+
 # GH#34094: a declared JavaScript lint command that cannot start (linter binary
 # absent, or a flat-config plugin/package unresolvable) is unavailable tooling,
 # not a demonstrated source defect. Log content is only pattern-matched, never
@@ -632,8 +687,14 @@ main() {
 			if _typecheck_missing_bun_dev_dependencies "${LAST_FAIL_LOG:-}" &&
 				_typecheck_enforced_by_ci "$VERIFY_TYPECHECK"; then
 				_emit_typecheck_deferred_to_ci
+			elif _typecheck_missing_js_package_manager "${LAST_FAIL_LOG:-}" &&
+				_typecheck_enforced_by_ci "$VERIFY_TYPECHECK"; then
+				_emit_typecheck_package_manager_deferred_to_ci
 			elif _typecheck_missing_bun_dev_dependencies "${LAST_FAIL_LOG:-}"; then
 				_emit_missing_bun_dev_dependencies
+				overall=1
+			elif _typecheck_missing_js_package_manager "${LAST_FAIL_LOG:-}"; then
+				_emit_missing_js_package_manager
 				overall=1
 			elif _check_failed_on_missing_python_tooling 'typecheck' "$VERIFY_TYPECHECK"; then
 				overall=1

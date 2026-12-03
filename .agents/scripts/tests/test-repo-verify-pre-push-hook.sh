@@ -20,6 +20,7 @@
 #  11. defaults conf: Cargo.toml triggers RUST_CARGO toolchain (cargo fmt --check)
 #  12. typecheck failure NEVER auto-fixes — exit 1 even with AUTOFIX=1
 #  13. Missing bun-installed tsc is diagnosed as missing dev dependencies
+# 13b1. Missing package manager binary defers only when CI runs the command (GH#41261)
 # 13d. Missing npm lint tooling/plugins vs a real lint violation (GH#34094)
 # 13m. Missing Python tooling (ruff/pytest) vs a real Ruff violation (GH#34110)
 # 13v. Inferred Ruff defaults resolve the project .venv (GH#34163)
@@ -361,6 +362,41 @@ JSON
 	assert_eq '13. missing tsc → exit 1' '1' "$ec"
 	assert_contains '13b. missing tsc → dependency diagnosis' 'missing JavaScript dev dependencies' "$stderr"
 	assert_contains '13c. missing tsc → exact remediation' 'Run: bun install' "$stderr"
+	rm -rf "$repo"
+}
+
+# Test 13b1: missing package manager binary (GH#41261) — defers only when the
+# default branch CI runs the identical command; otherwise still blocks.
+{
+	repo=$(_mk_repo)
+	cat >"$repo/.aidevops.json" <<'JSON'
+{ "verify": { "typecheck": "echo 'bun: command not found' >&2; false" } }
+JSON
+	printf '{ "name": "fixture" }\n' >"$repo/package.json"
+	printf '{}\n' >"$repo/bun.lock"
+	(cd "$repo" && "$TEST_NATIVE_GIT" add . && "$TEST_NATIVE_GIT" commit -q -m 'add bun-absent fixture')
+	out=$(_run_hook "$repo" AIDEVOPS_PREPUSH_AUTOFIX=0)
+	ec=$(printf '%s' "$out" | head -n 1)
+	stderr=$(printf '%s' "$out" | tail -n +2)
+	assert_eq '13b1. missing bun, CI does not run command → exit 1' '1' "$ec"
+	assert_contains '13b2. missing bun, no CI → remediation names manager' "package manager 'bun' is not installed" "$stderr"
+
+	mkdir -p "$repo/.github/workflows"
+	printf 'jobs:\n  t:\n    steps:\n      - run: echo '"'"'bun: command not found'"'"' >&2; false\n' >"$repo/.github/workflows/ci.yml"
+	(cd "$repo" && "$TEST_NATIVE_GIT" add . && "$TEST_NATIVE_GIT" commit -q -m 'add workflow' &&
+		"$TEST_NATIVE_GIT" update-ref refs/remotes/origin/main HEAD)
+	out=$(_run_hook "$repo" AIDEVOPS_PREPUSH_AUTOFIX=0)
+	ec=$(printf '%s' "$out" | head -n 1)
+	stderr=$(printf '%s' "$out" | tail -n +2)
+	assert_eq '13b3. missing bun, CI runs command → exit 0 (deferred)' '0' "$ec"
+	assert_contains '13b4. missing bun, CI runs command → deferral warning' 'deferring' "$stderr"
+
+	# A genuine type error that does not look like a missing manager still blocks.
+	printf '{ "verify": { "typecheck": "echo error TS2322 >&2; false" } }\n' >"$repo/.aidevops.json"
+	(cd "$repo" && "$TEST_NATIVE_GIT" add . && "$TEST_NATIVE_GIT" commit -q -m 'real failure')
+	out=$(_run_hook "$repo" AIDEVOPS_PREPUSH_AUTOFIX=0)
+	ec=$(printf '%s' "$out" | head -n 1)
+	assert_eq '13b5. real type error → exit 1' '1' "$ec"
 	rm -rf "$repo"
 }
 
