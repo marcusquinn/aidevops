@@ -802,8 +802,12 @@ _migrate_mailbox_if_needed() {
 	local aidevops_workspace_dir="${AIDEVOPS_WORKSPACE_DIR:-$HOME/.aidevops/.agent-workspace}"
 	local mail_dir="${AIDEVOPS_MAIL_DIR:-${aidevops_workspace_dir}/mail}"
 	local mail_script="$target_dir/scripts/mail-helper.sh"
+	local first_toon=""
 
-	if [[ -x "$mail_script" ]] && find "$mail_dir" -name "*.toon" 2>/dev/null | grep -q .; then
+	[[ -x "$mail_script" ]] || return 0
+	# GH#41299: -print -quit avoids the SC2337 pipefail race of `find | grep -q`.
+	first_toon=$(find "$mail_dir" -name "*.toon" -print -quit 2>/dev/null) || first_toon=""
+	if [[ -n "$first_toon" ]]; then
 		if "$mail_script" migrate; then
 			print_success "Mailbox migration complete"
 		else
