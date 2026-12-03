@@ -137,6 +137,20 @@ export function isPathBlockerYield(text) {
   return reportsBlocker(normalized);
 }
 
+// GH#41122: a handback (question, human dependency or What next ask) that
+// reports no blocker. With todos open it gets one steer per session.
+export function isUserAskYield(text) {
+  const normalized = withoutCode(text);
+  return handsBackToUser(normalized) && !reportsBlocker(normalized);
+}
+
+// Ported from session_continuation_stop.py USER_STOP_RE; keep in sync.
+const USER_STOP_RE = /^\s*(?:please\s+)?(?:stop|pause|halt|abort|cancel|wait|hold on|enough)\b|\b(?:stop|pause) (?:here|now|there|working|for now)\b|\b(?:that's|that is) (?:all|enough)\b|\b(?:don't|do not) (?:continue|proceed|keep going)\b|\blet'?s (?:stop|pause)\b/i;
+
+export function isUserStopRequest(text) {
+  return USER_STOP_RE.test(String(text || ""));
+}
+
 // GH#35121: a closeout yield that asks the user for nothing. Uncommitted
 // session-owned edits contradict such a closeout (reference/session.md
 // Capture Check), so the guard verifies live Git state before accepting it.

@@ -17,7 +17,9 @@ Allow the stop (print nothing, exit 0) when any of these hold:
   - the latest user message asks to stop/pause
   - no TodoWrite state, or every todo is completed/cancelled
   - the final assistant message asks the user a question, names a human
-    dependency, or lists a What next "Needed from you" ask (GH#34123)
+    dependency, or lists a What next "Needed from you" ask (GH#34123); with
+    todos open and no blocker report, the first such stop per session is
+    blocked once to answer or justify the ask (GH#41122)
   - the final assistant message reports a blocker and at most one todo is open
     (with 2+ open todos the blocker pauses only its own path: GH#33888)
   - any input/transcript parse error (fail-open)
@@ -78,6 +80,13 @@ NEGATED_BLOCKER_RE = re.compile(
 # GH#34123: the What next field (reference/session.md) that lists user asks.
 NEEDED_FROM_YOU_RE = re.compile(r"Needed from you:[*_\s]*([^\n]*)", re.IGNORECASE)
 NO_ASK_RE = re.compile(r"^(?:none|nothing|n/a)\b", re.IGNORECASE)
+# GH#41122: shared wording with session-continuation-guard.mjs ASK_STEERING.
+ASK_REASON = (
+    "You asked the user while {count} todo(s) are still open, so answer any fact "
+    "or context ask yourself with available tools, files or accounts, or confirm "
+    "it needs authority, taste, a secret or a human-only action and name the "
+    "sources you checked, then stop."
+)
 CODE_FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
 CODE_SPAN_RE = re.compile(r"`[^`]*`")
 
@@ -204,6 +213,21 @@ def _hands_back_to_user(text: str, open_count: int) -> bool:
     return open_count <= 1 and _reports_blocker(text)
 
 
+def _ask_block(open_todos: list, final_text: str, session_id: str):
+    """GH#41122: a question or What next ask is the cheapest legal stop while
+    todos are open, so steer it once per session (`.ask` marker) to answer the
+    ask itself or confirm it is a genuine human ask. Blocker reports keep their
+    exemption; later asks in the session pass."""
+    if not open_todos or _reports_blocker(final_text):
+        return None
+    marker = _state_file(session_id).with_suffix(".ask")
+    if marker.exists():
+        return None
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("1")
+    return ASK_REASON.format(count=len(open_todos))
+
+
 def _stop_reason(state: dict, final_text: str, cwd: str, session_id: str):
     """Block reason for open todos, or (GH#35121) for an unasked closeout that
     leaves session-edited files uncommitted once every todo is terminal."""
@@ -212,7 +236,7 @@ def _stop_reason(state: dict, final_text: str, cwd: str, session_id: str):
     if filing:
         return filing
     if _hands_back_to_user(final_text, len(open_todos)):
-        return None
+        return _ask_block(open_todos, final_text, session_id)
     if open_todos:
         return _block_reason(open_todos, final_text)
     return capture and capture.capture_block(state["edits"], _without_code(final_text), cwd)
