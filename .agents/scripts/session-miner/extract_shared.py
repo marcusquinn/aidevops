@@ -47,8 +47,11 @@ def session_scope_clause(since_ms: Optional[int], column: str = "s.id") -> str:
     """
     if since_ms is None:
         return ""
+    if column not in ("s.id", "p.session_id", "m.session_id"):
+        raise ValueError("Unsupported session-scope column")
+    # Only the allowlisted SQL identifier is interpolated; the watermark is bound.
     return (
-        f" AND {column} IN (SELECT id FROM session"
+        f" AND {column} IN (SELECT id FROM session"  # nosec B608
         " WHERE time_updated >= :since_ms - 3600000)"
     )
 
