@@ -38,6 +38,27 @@ def time_scope_clause(since_ms: Optional[int], column: str) -> str:
     return f" AND {column} > :since_ms"
 
 
+def session_scope_clause(since_ms: Optional[int], column: str = "s.id") -> str:
+    """Prune inactive sessions before scanning their indexed messages or parts.
+
+    Keep the exact time_scope_clause as well. Child writes can occur after
+    their parent session's last update, with no guaranteed maximum lag, so
+    include sessions with recent messages or parts regardless of parent time.
+    With no watermark, preserve the full-history query.
+    """
+    if since_ms is None:
+        return ""
+    if column not in ("s.id", "p.session_id", "m.session_id"):
+        raise ValueError("Unsupported session-scope column")
+    # Only the allowlisted SQL identifier is interpolated; the watermark is bound.
+    return (
+        f" AND {column} IN (SELECT id FROM session"  # nosec B608
+        " WHERE time_updated >= :since_ms"
+        " UNION SELECT session_id FROM message WHERE time_created > :since_ms"
+        " UNION SELECT session_id FROM part WHERE time_created > :since_ms)"
+    )
+
+
 def extraction_scope_params(repo_dir: Optional[str], since_ms: Optional[int]) -> dict[str, Any]:
     """Return the combined repository and high-water query parameters."""
     params: dict[str, Any] = repo_scope_params(repo_dir)

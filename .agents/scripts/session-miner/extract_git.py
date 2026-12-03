@@ -14,7 +14,13 @@ import sys
 from datetime import datetime
 from typing import Optional
 
-from extract_shared import extraction_scope_params, repo_scope_clause, sanitize_path, time_scope_clause
+from extract_shared import (
+    extraction_scope_params,
+    repo_scope_clause,
+    sanitize_path,
+    session_scope_clause,
+    time_scope_clause,
+)
 
 
 def _git_executable() -> str | None:
@@ -190,6 +196,7 @@ def extract_git_correlation(
     WHERE s.directory IS NOT NULL AND s.directory != ''
     """
     query += repo_scope_clause(repo_dir)
+    query += session_scope_clause(since_ms)
     query += time_scope_clause(since_ms, "s.time_updated")
     query += """
     GROUP BY s.id
