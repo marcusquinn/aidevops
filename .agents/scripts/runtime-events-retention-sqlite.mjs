@@ -4,6 +4,7 @@
 /** Bounded SQLite execution and sanitized stage diagnostics for retention. */
 
 import { execFileSync } from "node:child_process";
+import { ensureRetentionCandidateIndex, initialiseRuntimeEventStore } from "./runtime-events-store.mjs";
 
 const SQLITE_OUTPUT_MAX_BYTES = 256 * 1024 * 1024;
 
@@ -56,6 +57,24 @@ export function retentionStages(options) {
       }
     },
   };
+}
+
+/** Initialise the store and the retention candidate index under the stage budget. */
+export function initialiseRetentionStore(dbPath, stages, timeoutMs) {
+  let failure;
+  const executeSync = (sql, requestedMs = 0) => {
+    try {
+      // The one-off index build may exceed the 30 s per-stage cap.
+      const maxMs = Math.max(30000, requestedMs);
+      return stages.run("initialise_sqlite", (remaining) => sqlite(dbPath, sql, { timeoutMs: Math.min(maxMs, timeoutMs, remaining) }), { maxMs });
+    } catch (error) {
+      failure = error;
+      throw error;
+    }
+  };
+  if (!initialiseRuntimeEventStore(dbPath, { executeSync })) throw failure || new Error("runtime-event store is unavailable");
+  // Retention requires the candidate index; a timeout here retries next run.
+  if (!ensureRetentionCandidateIndex({ executeSync })) throw failure || new Error("runtime-event retention index is unavailable");
 }
 
 export function sqliteRows(dbPath, sql, options = {}) {
