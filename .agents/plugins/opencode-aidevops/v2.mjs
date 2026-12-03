@@ -471,7 +471,9 @@ export async function setupAidevopsV2(ctx) {
       registerV2SubagentProfiles(editor, { agentsDir: AGENTS_DIR, routing: modelRouting });
       // V1 managed-directory parity, including its read-only conversation exclusion;
       // before MCP agents so they inherit it from `general` (GH#35170).
-      if (!isRestrictedConversation(conversation)) registerV2ManagedDirectoryPermissions(editor);
+      if (!isRestrictedConversation(conversation)) {
+        registerV2ManagedDirectoryPermissions(editor, process.env, undefined, { repositoryDir: directory });
+      }
       // After primaries so every registered agent receives the MCP denies (GH#34219).
       registerV2OnDemandMcpAgents(editor, { agentsDir: AGENTS_DIR, toolPolicy: mcpToolPolicy });
     }));

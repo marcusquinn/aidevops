@@ -7,6 +7,7 @@ import { appendFileSync, realpathSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { execFileSync } from "child_process";
+import { resolveExternalReadIsolation } from "./external-read-isolation.mjs";
 import {
   applyRemoteInteractiveAgentSelection,
   conversationPermissions,
@@ -14,6 +15,8 @@ import {
   isRestrictedConversation,
   restrictedConversationAgentMap,
 } from "./team-interface-context.mjs";
+
+export { repoWorktreeName, resolveExternalReadIsolation } from "./external-read-isolation.mjs";
 
 const tempDirectories = new Set();
 
@@ -62,23 +65,43 @@ function runtimeManagedExternalDirectories(env) {
   return promptDir ? [promptDir, `${promptDir}/**`] : [];
 }
 
-export function managedExternalDirectories(env = process.env) {
+function managedWorktreeBase(env) {
   const isConfigured = Object.hasOwn(env, "AIDEVOPS_WORKTREE_BASE_DIR");
   const configured = env.AIDEVOPS_WORKTREE_BASE_DIR;
   const worktreeBase = isConfigured ? configured.replace(/\/+$/, "") : "~/Git/_worktrees";
   if (isConfigured && (!worktreeBase.startsWith("/") || worktreeBase === "/")) {
     throw new TypeError("AIDEVOPS_WORKTREE_BASE_DIR must be a non-root absolute path");
   }
+  return worktreeBase;
+}
+
+// GH#41159: with isolation, only this repository's `<name>-*` worktrees are
+// allowed instead of the whole worktree base. Default behaviour is unchanged.
+export function managedExternalDirectories(env = process.env, isolation = null) {
+  const worktreeBase = managedWorktreeBase(env);
+  const worktreeRules = isolation
+    ? [`${worktreeBase}/${isolation.worktreeName}-*`, `${worktreeBase}/${isolation.worktreeName}-*/**`]
+    : [worktreeBase, `${worktreeBase}/**`];
   return [
     ...STABLE_MANAGED_EXTERNAL_DIRECTORIES,
-    worktreeBase,
-    `${worktreeBase}/**`,
+    ...worktreeRules,
     ...runtimeManagedExternalDirectories(env),
     ...[...tempDirectories].sort().flatMap((path) => [path, `${path}/**`]),
   ];
 }
 
-function addManagedDirectoryRules(target, env) {
+// Deny rules that close the `<name>-*` prefix collision: worktrees of another
+// registered repository whose worktree name starts with `<name>-`.
+export function isolatedExternalDirectoryDenies(env = process.env, isolation = null) {
+  if (!isolation) return [];
+  const worktreeBase = managedWorktreeBase(env);
+  return isolation.collidingNames.flatMap((name) => [
+    `${worktreeBase}/${name}-*`,
+    `${worktreeBase}/${name}-*/**`,
+  ]);
+}
+
+function addManagedDirectoryRules(target, env, isolation = null) {
   if (typeof target.permission === "string") {
     const defaultPermission = target.permission;
     target.permission = {
@@ -95,27 +118,40 @@ function addManagedDirectoryRules(target, env) {
   const rules = typeof existing === "string"
     ? { "*": existing }
     : { ...existing };
-  const configuredWorktreeBase = managedExternalDirectories(env)[STABLE_MANAGED_EXTERNAL_DIRECTORIES.length];
+  const configuredWorktreeBase = managedWorktreeBase(env);
   if (configuredWorktreeBase !== "~/Git/_worktrees") {
     delete rules["~/Git/_worktrees"];
     delete rules["~/Git/_worktrees/**"];
   }
+  if (isolation) {
+    // An isolated repository must not keep a whole-base allow from user config.
+    delete rules[configuredWorktreeBase];
+    delete rules[`${configuredWorktreeBase}/**`];
+  }
   let count = 0;
-  for (const path of managedExternalDirectories(env)) {
-    if (rules[path] !== "allow") count++;
+  const managedRules = [
+    ...managedExternalDirectories(env, isolation).map((path) => [path, "allow"]),
+    ...isolatedExternalDirectoryDenies(env, isolation).map((path) => [path, "deny"]),
+  ];
+  for (const [path, action] of managedRules) {
+    if (rules[path] !== action) count++;
     // OpenCode uses the last matching rule, so managed exceptions must follow
-    // broad user defaults such as `"*": "ask"`.
+    // broad user defaults such as `"*": "ask"`, and collision denies must
+    // follow the `<name>-*` allow.
     delete rules[path];
-    rules[path] = "allow";
+    rules[path] = action;
   }
   target.permission.external_directory = rules;
   return count;
 }
 
-export function registerManagedDirectoryPermissions(config, env = process.env) {
-  let count = addManagedDirectoryRules(config, env);
+export function registerManagedDirectoryPermissions(config, env = process.env, options = {}) {
+  const isolation = options.isolation !== undefined
+    ? options.isolation
+    : resolveExternalReadIsolation(options.repositoryDir, env, options.home);
+  let count = addManagedDirectoryRules(config, env, isolation);
   for (const agent of Object.values(config.agent || {})) {
-    count += addManagedDirectoryRules(agent, env);
+    count += addManagedDirectoryRules(agent, env, isolation);
   }
   return count;
 }

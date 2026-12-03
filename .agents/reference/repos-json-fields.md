@@ -24,6 +24,7 @@ Config file: `~/.config/aidevops/repos.json`. Structure: `{"initialized_repos": 
 | `agent_source` | bool | `true` = repo is a managed private agent source pack; `aidevops init` seeds core-style agent structure and `aidevops update` refreshes framework-owned organization templates |
 | `purpose` | string | Optional purpose-built repository marker. `"routines"` = created by `init-routines`; like `priority: "profile"`, it needs no `.aidevops.json`, so the onboarding audit skips the Missing-config gap and `project-config restore` refuses it. |
 | `features` | array | Enabled registration capabilities. `"code-quality"` activates lint policy migration and repo-verify hook rollout unless `.aidevops.json` explicitly opts out. |
+| `isolate_external_reads` | bool | Opt-in (exactly `true`). OpenCode sessions rooted in this repo or its worktrees allow only `<worktree base>/<repo>-*` instead of the whole worktree base, and deny other registered repos whose worktree names start with `<repo>-`. Managed config, headless prompt and temp directories stay allowed. A tool-permission boundary only, not an OS sandbox. Cross-repo work started from this repo loses access to other repos' worktrees. If the repo cannot be resolved, the default applies. |
 
 ### GitHub Actions availability
 
