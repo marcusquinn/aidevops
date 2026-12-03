@@ -17,6 +17,8 @@ from pulse_gh_policy import api_endpoint, operation, option_values
 
 SLUG = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 APP = "app"
+# GraphQL variables that carry search(query: ...) qualifiers in framework callers.
+GRAPHQL_SEARCH_VARIABLES = frozenset({"q", "queryString", "search", "searchQuery"})
 # Existing-auth reasons for non-read operations.
 REASONS = {"write": "write", "local": "local", "account": "account", "unknown": "unclassified"}
 
@@ -37,11 +39,17 @@ def repository(args):
         fields = option_values(args, "--field", "-F") + option_values(args, "--raw-field", "-f")
         owners = [value[6:] for value in fields if value.startswith("owner=")]
         names = [value[5:] for value in fields if value.startswith("name=")]
-        if api_endpoint(args).strip("/") == "graphql" and owners and names:
+        graphql = api_endpoint(args).strip("/") == "graphql"
+        if graphql and owners and names:
             candidates.extend(owner + "/" + name for owner in owners for name in names)
         for field in fields:
-            if field.startswith("q="):
-                candidates.extend(re.findall(r"(?:^|\s)repo:([^\s]+)", field[2:]))
+            key, _, value = field.partition("=")
+            # GH#41145: GraphQL search passes its qualifiers in a search
+            # variable such as queryString. Only those carry search scope: the
+            # query document can alias a field `repo:` and free-text filters
+            # (for example a label name) can contain `repo:` text.
+            if key == "q" or (graphql and key in GRAPHQL_SEARCH_VARIABLES):
+                candidates.extend(re.findall(r"(?:^|\s)repo:([^\s]+)", value))
     normalized = {candidate.lower() for candidate in candidates}
     if len(normalized) != 1 or not all(valid_slug(value) for value in normalized):
         raise AuthError("Pulse App reads require one explicit repository (--repo, REST path or AIDEVOPS_PULSE_REPO)")

@@ -21,6 +21,7 @@ import github_app_auth as backend
 import pulse_auth_usage as usage
 import pulse_repo_auth as auth
 import github_auth_cli as cli
+import github_auth_config as config
 import github_auth_migration as migration
 import github_auth_runtime as runtime
 from github_auth_policy import policy
@@ -166,6 +167,38 @@ class RepositoryAuthTests(unittest.TestCase):
         self.assertEqual(auth.operation(command + ["-f", "query=mutation { delete }"]), "unknown")
         self.assertEqual(auth.operation(["api", "graphql", "-f", "query=query { viewer { login } } mutation { delete }"]), "unknown")
         self.assertFalse(auth.valid_slug("../repo"))
+
+    def test_graphql_search_variable_scopes_one_repository(self):
+        # GH#41145: dispatch-dedup passes `repo:R` in a queryString variable.
+        query = "query=query($queryString: String!) { search(query: $queryString, type: ISSUE) { issueCount } }"
+        command = ["api", "graphql", "-f", query, "-f", "queryString=repo:owner/repo is:pr is:open"]
+        self.assertEqual(auth.operation(command), "read")
+        self.assertEqual(auth.repository(command), "owner/repo")
+        with self.assertRaises(backend.AuthError):
+            auth.repository(["api", "graphql", "-f", query,
+                             "-f", "queryString=repo:owner/repo repo:owner/legacy is:pr"])
+        with patch.dict(os.environ, {"AIDEVOPS_PULSE_REPO": "other/repo"}):
+            with self.assertRaises(backend.AuthError):
+                auth.repository(command)
+        # A `repo:` alias in the query document is not a search qualifier.
+        aliased = ["api", "graphql", "-F", "owner=owner", "-F", "name=repo",
+                   "-f", "query=query { repo:repository(owner: $owner, name: $name) { id } }"]
+        self.assertEqual(auth.repository(aliased), "owner/repo")
+        # Free-text filter variables such as a label name are not search scope.
+        labelled = ["api", "graphql", "-F", "owner=owner", "-F", "name=repo",
+                    "-f", "label=needs repo:owner/other",
+                    "-f", "query=query($owner: String!, $name: String!, $label: String!) "
+                          "{ repository(owner: $owner, name: $name) { label(name: $label) { id } } }"]
+        self.assertEqual(auth.repository(labelled), "owner/repo")
+
+    def test_malformed_registry_names_the_registry(self):
+        # A corrupt registry fails closed (it carries write policies) but says so.
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "repos.json"
+            path.write_text("{not json", encoding="utf-8")
+            path.chmod(0o600)
+            with self.assertRaisesRegex(backend.AuthError, "Invalid repository registry"):
+                config.registry(path)
 
     def test_duplicate_registry_and_write_permissions_rejected(self):
         self.data["initialized_repos"].append(self.data["initialized_repos"][0].copy())

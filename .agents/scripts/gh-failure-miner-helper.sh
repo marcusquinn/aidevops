@@ -2021,6 +2021,13 @@ parse_common_options() {
 		esac
 	done
 
+	finalize_common_options
+	return $?
+}
+
+# Validate parsed options, resolve the repository allowlist and select the
+# GitHub auth consumer.
+finalize_common_options() {
 	require_positive_integer "--since-hours" "$SINCE_HOURS" || return 1
 	require_positive_integer "--limit" "$LIMIT" || return 1
 	require_positive_integer "--max-run-logs" "$MAX_RUN_LOGS" || return 1
@@ -2032,6 +2039,13 @@ parse_common_options() {
 	fi
 
 	REPO_ALLOWLIST=$(resolve_repo_allowlist "$REPO_ALLOWLIST" "$USE_PULSE_REPOS" "$REPOS_JSON_PATH")
+
+	# GH#41145: --pulse-repos is the scheduled, Pulse-adjacent mode. Its reads
+	# use the repository App resolver like Pulse; writes keep existing auth, and
+	# interactive runs without --pulse-repos are unchanged.
+	if [[ "$USE_PULSE_REPOS" == "true" && -z "${AIDEVOPS_GITHUB_AUTH_CONSUMER:-}" ]]; then
+		export AIDEVOPS_GITHUB_AUTH_CONSUMER=pulse
+	fi
 
 	return 0
 }
