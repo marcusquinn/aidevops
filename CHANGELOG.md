@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.329] - 2026-12-03
+
+### Fixed
+
+- skip session-miner extraction for stores with no new data (#41200)
+- clear two red shell suites on main (GH#41195) (#41197)
+- repair shell suite main-health regressions (GH#41194) (#41196)
+- session miner reads per-project interactive stores (#41184)
+- explain invalid secret names (GH#41186) (#41189)
+
 ## [3.39.328] - 2026-12-03
 
 ### Changed
