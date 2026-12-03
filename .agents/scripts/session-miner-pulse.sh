@@ -1240,43 +1240,54 @@ main() {
 		record_failed_run "$_store_error_class" "$started_epoch" "$status"
 		return 1
 	fi
-	# GH#41134: without --db, also mine each per-project interactive store. A
-	# failing store keeps its own watermark and is retried next run.
-	if [[ -z "$_db_override" ]] && ! declare -F opencode_db_inventory >/dev/null; then
-		_stores_failed=$((_stores_failed + 1))
-		log_error "opencode-db-inventory-lib.sh not found in ${SCRIPT_DIR}; per-project stores were not mined"
-	elif [[ -z "$_db_override" ]]; then
-		local store=""
-		while IFS= read -r -d '' store; do
-			[[ ! "$store" -ef "$db_path" ]] || continue
-			if ! mine_store "$store" false "$primary_since"; then
-				_stores_failed=$((_stores_failed + 1))
-				log_error "Store ${store} skipped (${_store_error_class}); its watermark is unchanged"
-			fi
-		done < <(opencode_db_inventory "$db_path")
-	fi
-
-	if [[ "$_dry_run" != true ]]; then
-		local ended_epoch=0 duration=0 watermark="$_primary_watermark" counts="$_total_counts" stores_json='{}'
-		ended_epoch=$(now_epoch)
-		duration=$((ended_epoch - started_epoch))
-		[[ "$duration" -ge 0 ]] || duration=0
-		[[ -n "$watermark" ]] || watermark=keep
-		if [[ -z "$counts" ]]; then
-			# Every store replayed an already-mined interval: keep reported counts.
-			counts=$(state_existing_json | jq -c '.counts // {}') || counts='{}'
-		else
-			counts=$(printf '%s' "$counts" | jq -c --argjson fingerprints "$_actuation_fingerprints" \
-				'.actuated = ($fingerprints | length)') || return 1
-		fi
-		stores_json=$(jq -cn --argjson watermarks "$_store_watermarks" \
-			--argjson total "$_stores_total" --argjson mined "$_stores_mined" --argjson failed "$_stores_failed" \
-			'{source_watermarks_ms: $watermarks, stores: {total: $total, mined: $mined, failed: $failed}}') || return 1
-		state_write "$_actuation_status" "" "$duration" "$counts" "$watermark" "$_actuation_fingerprints" true "$stores_json" || return 1
-	fi
+	[[ -n "$_db_override" ]] || mine_interactive_stores "$db_path" "$primary_since"
+	[[ "$_dry_run" == true ]] || write_run_state "$started_epoch" || return 1
 
 	cleanup_old_pulses
 
+	return 0
+}
+
+# GH#41134: also mine each per-project interactive store beside the primary
+# <db>. A failing store keeps its own watermark and is retried next run.
+mine_interactive_stores() {
+	local db_path="$1"
+	local primary_since="$2"
+	local store=""
+	if ! declare -F opencode_db_inventory >/dev/null; then
+		_stores_failed=$((_stores_failed + 1))
+		log_error "opencode-db-inventory-lib.sh not found in ${SCRIPT_DIR}; per-project stores were not mined"
+		return 0
+	fi
+	while IFS= read -r -d '' store; do
+		[[ ! "$store" -ef "$db_path" ]] || continue
+		if ! mine_store "$store" false "$primary_since"; then
+			_stores_failed=$((_stores_failed + 1))
+			log_error "Store ${store} skipped (${_store_error_class}); its watermark is unchanged"
+		fi
+	done < <(opencode_db_inventory "$db_path")
+	return 0
+}
+
+# write_run_state <started_epoch> — persist the completed run across all stores.
+write_run_state() {
+	local started_epoch="$1"
+	local ended_epoch=0 duration=0 watermark="$_primary_watermark" counts="$_total_counts" stores_json='{}'
+	ended_epoch=$(now_epoch)
+	duration=$((ended_epoch - started_epoch))
+	[[ "$duration" -ge 0 ]] || duration=0
+	[[ -n "$watermark" ]] || watermark=keep
+	if [[ -z "$counts" ]]; then
+		# Every store replayed an already-mined interval: keep reported counts.
+		counts=$(state_existing_json | jq -c '.counts // {}') || counts='{}'
+	else
+		counts=$(printf '%s' "$counts" | jq -c --argjson fingerprints "$_actuation_fingerprints" \
+			'.actuated = ($fingerprints | length)') || return 1
+	fi
+	stores_json=$(jq -cn --argjson watermarks "$_store_watermarks" \
+		--argjson total "$_stores_total" --argjson mined "$_stores_mined" --argjson failed "$_stores_failed" \
+		'{source_watermarks_ms: $watermarks, stores: {total: $total, mined: $mined, failed: $failed}}') || return 1
+	state_write "$_actuation_status" "" "$duration" "$counts" "$watermark" "$_actuation_fingerprints" true "$stores_json" || return 1
 	return 0
 }
 
