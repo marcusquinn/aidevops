@@ -339,6 +339,31 @@ count_new_sessions() {
 	return 0
 }
 
+# store_unchanged_since <db> <since_ms> — GH#41185: succeed only when a cheap
+# read-only probe proves the store has nothing newer than <since_ms>, so the
+# full extraction (a scan of every part/message row) can be skipped. Sessions
+# and messages are checked exactly (session is small; message has a
+# (session_id, time_created) index) with an hour of slack, because parts can be
+# written up to ~70 s after both. Parts have no time index, so the newest 1000
+# by rowid (insertion order) are checked. Any doubt or error means "changed".
+# Vault-managed history is never probed: the extractor's Vault gate decides.
+store_unchanged_since() {
+	local db_path="$1"
+	local since_ms="$2"
+	local slack_ms=3600000 bound=0 changed=""
+	[[ "$since_ms" =~ ^[0-9]+$ ]] || return 1
+	[[ -z "${AIDEVOPS_VAULT_MANAGED_SESSION_HISTORY+x}" ]] || return 1
+	command -v sqlite3 >/dev/null 2>&1 || return 1
+	bound=$((since_ms > slack_ms ? since_ms - slack_ms : 0))
+	changed=$(sqlite3 -readonly "$db_path" "SELECT
+		EXISTS(SELECT 1 FROM session WHERE time_updated > ${bound})
+		OR EXISTS(SELECT 1 FROM message WHERE time_created > ${bound})
+		OR EXISTS(SELECT 1 FROM (SELECT time_created FROM part ORDER BY rowid DESC LIMIT 1000)
+			WHERE time_created > ${since_ms});" 2>/dev/null) || return 1
+	[[ "$changed" == 0 ]] || return 1
+	return 0
+}
+
 run_extraction() {
 	local db_path="$1"
 	local output_dir="$2"
@@ -1333,19 +1358,23 @@ mine_store() {
 	_db_path="$db_path"
 	_counts_json=""
 	_new_watermark_ms=""
-	[[ "$primary" == true ]] || log_info "Mining interactive store: ${db_path}"
-
-	run_pipeline "$db_path" "$since_ms" "$primary" || {
-		_store_error_class="${_pipeline_error_class:-pipeline_failed}"
-		return 1
-	}
-	[[ -z "$since_ms" || "$_new_watermark_ms" != "$since_ms" ]] || replayed=true
-
-	# Generate local reports before any network write.
-	output_results "${_dry_run}" || {
-		_store_error_class=report_generation_failed
-		return 1
-	}
+	if store_unchanged_since "$db_path" "$since_ms"; then
+		# Same outcome as a replayed interval, without the full scan.
+		log_info "No new data in ${db_path} since ${since_ms}; extraction skipped"
+		replayed=true
+	else
+		[[ "$primary" == true ]] || log_info "Mining interactive store: ${db_path}"
+		run_pipeline "$db_path" "$since_ms" "$primary" || {
+			_store_error_class="${_pipeline_error_class:-pipeline_failed}"
+			return 1
+		}
+		[[ -z "$since_ms" || "$_new_watermark_ms" != "$since_ms" ]] || replayed=true
+		# Generate local reports before any network write.
+		output_results "${_dry_run}" || {
+			_store_error_class=report_generation_failed
+			return 1
+		}
+	fi
 	if [[ "$replayed" != true ]]; then
 		run_actuation "$since_ms" || {
 			_store_error_class=actuation_deferred
