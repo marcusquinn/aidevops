@@ -1003,6 +1003,7 @@ _dedup_layer7_claim_lock() {
 	_claim_comment_id=""
 	_claim_lease_token=""
 	_claim_lease_device=""
+	_DEDUP_LAYER7_BLOCK_REASON=""
 	if [[ -x "$dedup_helper" ]] && [[ "$issue_number" =~ ^[0-9]+$ ]]; then
 		if [[ ! -x "$claim_helper" ]]; then
 			echo "[pulse-wrapper] Dedup: claim helper unavailable — blocking dispatch (fail-closed)" >>"$LOGFILE"
@@ -1046,6 +1047,12 @@ _dedup_layer7_claim_lock() {
 		_ds_record "$issue_number" "$repo_slug" "claim_consensus" "$_claim_started_ns"
 		echo "$claim_output" >>"$LOGFILE"
 		if [[ "$claim_exit" -eq 1 ]]; then
+			# GH#41242: a local interactive-ownership block is not a lost race.
+			if [[ "$claim_output" == *"CLAIM_BLOCKED: live_interactive_owner"* ]]; then
+				_DEDUP_LAYER7_BLOCK_REASON="live_interactive_owner"
+				echo "[pulse-wrapper] Dedup: claim blocked for #${issue_number} in ${repo_slug} — live_interactive_owner (local interactive claim stamp owns the issue)" >>"$LOGFILE"
+				return 0
+			fi
 			echo "[pulse-wrapper] Dedup: claim lost for #${issue_number} in ${repo_slug} — another runner claimed first (GH#11086)" >>"$LOGFILE"
 			return 0
 		fi

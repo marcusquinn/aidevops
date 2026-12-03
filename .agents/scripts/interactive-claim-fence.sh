@@ -57,6 +57,29 @@ _icf_stamp_owner_is_live() {
 	return 1
 }
 
+# GH#41242: the worktree registry deletes a dead owner's row after its cooldown
+# and replaces recycled owners, so a missing or different registry owner is not
+# ownership evidence by itself. Only an unreadable registry, or a different
+# registry owner that is not conclusively absent, keeps the claim ambiguous.
+# Args: $1=worktree path, $2=stamp PID
+# Returns: 0 when stamp liveness decides, 2 when ownership stays ambiguous
+_icf_registry_defers_to_stamp() {
+	local worktree_path="$1"
+	local stamp_pid="$2"
+	local owner_info=""
+	local owner_rc=0
+	local registry_pid=""
+	owner_info=$(check_worktree_owner "$worktree_path" 2>/dev/null) || owner_rc=$?
+	[[ "$owner_rc" -eq 1 ]] && return 0
+	[[ "$owner_rc" -eq 0 ]] || return 2
+	registry_pid=${owner_info%%|*}
+	[[ "$registry_pid" =~ ^[1-9][0-9]*$ ]] || return 2
+	[[ "$registry_pid" == "$stamp_pid" ]] && return 0
+	declare -F _wt_pid_is_definitely_absent >/dev/null 2>&1 || return 2
+	_wt_pid_is_definitely_absent "$registry_pid" && return 0
+	return 2
+}
+
 # Exit 0: verified live owner. Exit 1: absent or proven dead. Exit 2: matching
 # ownership evidence exists but cannot be disproved safely.
 _interactive_claim_fence_status() {
@@ -66,8 +89,6 @@ _interactive_claim_fence_status() {
 	local worktree_path=""
 	local worktree_slug=""
 	local stamp_pid=""
-	local owner_info=""
-	local registry_pid=""
 	[[ "$issue" =~ ^[1-9][0-9]*$ && "$repo_slug" =~ ^[^/]+/[^/]+$ ]] || return 2
 	stamp_file=$(_icf_stamp_path "$issue" "$repo_slug")
 	[[ -f "$stamp_file" ]] || return 1
@@ -78,9 +99,8 @@ _interactive_claim_fence_status() {
 	worktree_slug=$(_icf_worktree_repo_slug "$worktree_path") || return 2
 	[[ "$worktree_slug" == "$repo_slug" ]] || return 2
 	stamp_pid=$(jq -r '.pid // empty' "$stamp_file" 2>/dev/null) || return 2
-	owner_info=$(check_worktree_owner "$worktree_path" 2>/dev/null) || return 2
-	registry_pid=${owner_info%%|*}
-	[[ "$registry_pid" =~ ^[1-9][0-9]*$ && "$registry_pid" == "$stamp_pid" ]] || return 2
+	[[ "$stamp_pid" =~ ^[1-9][0-9]*$ ]] || return 2
+	_icf_registry_defers_to_stamp "$worktree_path" "$stamp_pid" || return 2
 	_icf_stamp_owner_is_live "$stamp_file"
 	return $?
 }
