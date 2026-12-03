@@ -2633,7 +2633,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19485 perf: session-miner extraction scans whole part table for changed stores #auto-dispatch #performance ref:GH#41198 pr:#41199 completed:2026-12-03
 
-- [ ] t19486 security-audit: pinned checksum-verified gitleaks, trivy, zizmor and osv-scanner #auto-dispatch #enhancement #interactive tier:standard ~3h ref:GH#41211 logged:2026-12-03 -> [todo/tasks/t19486-brief.md]
+- [x] t19486 security-audit: pinned checksum-verified gitleaks, trivy, zizmor and osv-scanner #auto-dispatch #enhancement #interactive tier:standard ~3h ref:GH#41211 logged:2026-12-03 -> [todo/tasks/t19486-brief.md] pr:#41219 completed:2026-12-03
 
 - [x] t19487 security-audit: JSON schema for security findings and audit reports #auto-dispatch #enhancement #interactive tier:standard ~2h ref:GH#41212 pr:#41215 logged:2026-12-03 -> [todo/tasks/t19487-brief.md] completed:2026-12-03
 
