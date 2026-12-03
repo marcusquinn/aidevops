@@ -12,7 +12,7 @@
 #   - Building systemd Environment= and cron env prefix lines
 #   - Generic systemd timer installation
 #   - Generic cron entry installation
-#   - Linux dispatcher (systemd preferred, cron fallback)
+#   - Linux dispatcher (systemd hosts use timers; other hosts use cron)
 #   - Generic scheduler uninstall (launchd/systemd/cron)
 #   - Supervisor pulse uninstall
 #
@@ -34,6 +34,10 @@ _SCHEDULERS_LINUX_LIB_LOADED=1
 # shellcheck source=../../runtime-env.sh
 AIDEVOPS_RUNTIME_ENV_LIBRARY_ONLY=1 source "${BASH_SOURCE[0]%/*}/../../runtime-env.sh"
 
+# Load the shared host gate without changing setup's platform variables.
+# shellcheck source=../../platform-detect.sh
+AIDEVOPS_PLATFORM_LIBRARY_ONLY=1 source "${BASH_SOURCE[0]%/*}/../../platform-detect.sh"
+
 # SCRIPT_DIR fallback — needed when sourced from test harnesses that don't set it.
 if [[ -z "${SCRIPT_DIR:-}" ]]; then
 	_sched_linux_lib_path="${BASH_SOURCE[0]%/*}"
@@ -45,10 +49,9 @@ fi
 # --- Functions ---
 
 # Check if systemd user services are available on this Linux system.
-# Host-based (see aidevops_systemd_host in platform-detect.sh): /run/systemd/system
-# exists. Not a `systemctl --user status` probe, whose exit code is unstable.
+# Delegate to the shared host check, not an unstable user-manager status probe.
 _systemd_user_available() {
-	[[ "$(uname -s)" == "Linux" && -d /run/systemd/system ]] || return 1
+	aidevops_systemd_host || return 1
 	return 0
 }
 
@@ -159,7 +162,7 @@ _scheduler_cron_env_prefix() {
 #   $7 = low_priority    ("true" or "false")
 #   $8 = on_calendar     (optional systemd OnCalendar spec)
 #   $9 = timeout_sec     (optional TimeoutStartSec; defaults to interval_sec)
-# Returns 0 on success, 1 if systemd enable fails (caller should fall back to cron).
+# Returns 0 on success, 1 if systemd enable fails (caller reports; no cron fallback).
 _install_scheduler_systemd() {
 	local service_name="$1"
 	local exec_command="$2"
@@ -491,7 +494,7 @@ _reconcile_linux_scheduler_duplicates() {
 	return 0
 }
 
-# Dispatcher: install a scheduler on Linux, preferring systemd over cron.
+# Dispatcher: use systemd on systemd hosts, cron only on non-systemd hosts.
 # Args:
 #   $1 = service_name   (systemd service name, e.g. "aidevops-stats-wrapper")
 #   $2 = cron_tag       (comment tag for cron line, e.g. "aidevops: stats-wrapper")
@@ -538,9 +541,10 @@ _install_scheduler_linux() {
 			# to prevent dual-execution (GH#17695 Finding A)
 			_reconcile_linux_scheduler_duplicate "$service_name" "$cron_tag" "$cron_tag"
 		else
-			# systemd host: never fall back to cron (it may not exist).
-			print_error "systemd enable failed for ${service_name}; check 'systemctl --user' output above"
-			return 1
+			# Report and continue the setup batch, even under set -e. Never
+			# fall back to cron on a systemd host (cron may not exist).
+			print_error "${fail_msg} — systemd enable failed for ${service_name}"
+			print_error "  diagnose with: systemctl --user status ${service_name}.timer"
 		fi
 	else
 		_scheduler_prepare_cron_fallback "$service_name" || return 0

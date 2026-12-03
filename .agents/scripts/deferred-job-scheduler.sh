@@ -8,6 +8,10 @@ if [[ -n "${_AIDEVOPS_DEFERRED_JOB_SCHEDULER_LOADED:-}" ]]; then
 fi
 _AIDEVOPS_DEFERRED_JOB_SCHEDULER_LOADED=1
 
+# Load the shared host gate without overwriting scheduler overrides.
+# shellcheck source=./platform-detect.sh
+AIDEVOPS_PLATFORM_LIBRARY_ONLY=1 source "${BASH_SOURCE[0]%/*}/platform-detect.sh"
+
 # GH#41204: shared launchd domain resolver.
 if [[ -z "${_AIDEVOPS_LAUNCHD_DOMAIN_LIB_LOADED:-}" ]]; then
 	# shellcheck source=./launchd-domain-lib.sh
@@ -220,8 +224,7 @@ _dj_install_launchd() {
 }
 
 _dj_systemd_available() {
-	# Host-based check, same as aidevops_systemd_host in platform-detect.sh
-	[[ "$(uname -s)" == "Linux" && -d /run/systemd/system ]] || return 1
+	aidevops_systemd_host || return 1
 	return 0
 }
 

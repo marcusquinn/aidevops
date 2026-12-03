@@ -122,7 +122,9 @@ _get_scheduler_backend() {
 	elif [[ "$(uname)" == "Darwin" ]]; then
 		echo "launchd"
 	elif [[ -d /run/systemd/system ]]; then
-		# Host-based check, same as aidevops_systemd_host in platform-detect.sh
+		# Standalone/mixed-version fallback only: platform-detect.sh is absent,
+		# so aidevops_systemd_host cannot be loaded here. Normal installs use it
+		# through platform-detect.sh's scheduler detection above.
 		echo "systemd"
 	else
 		echo "cron"
@@ -882,7 +884,10 @@ Persistent=true
 WantedBy=timers.target
 " >"$timer_file"
 
-	systemctl --user daemon-reload || true
+	if ! systemctl --user daemon-reload; then
+		print_error "Failed to reload systemd user manager; not falling back to cron on a systemd host" >&2
+		return 1
+	fi
 	if ! systemctl --user enable --now "${SYSTEMD_UNIT_NAME}.timer"; then
 		print_error "Failed to enable systemd timer (systemctl error above); not falling back to cron on a systemd host" >&2
 		return 1

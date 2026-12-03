@@ -17,9 +17,11 @@
 #   AIDEVOPS_FILE_SEARCH      — preferred file search command
 #   AIDEVOPS_PKG_INSTALL      — package install command prefix (e.g. "brew install")
 #
-# Exported function:
+# Function available to sourcing callers:
 #   aidevops_systemd_host     — returns 0 when the host's init system is systemd
 #                               (/run/systemd/system exists; same check as sd_booted)
+# Set AIDEVOPS_PLATFORM_LIBRARY_ONLY=1 when sourcing to load functions without
+# running detection or overwriting the caller's AIDEVOPS_* variables/overrides.
 #
 # Part of t1748: Linux/WSL2 platform support
 
@@ -205,8 +207,10 @@ _aidevops_detect_platform() {
 	return 0
 }
 
-# Run detection immediately on source
-_aidevops_detect_platform
+# Run detection immediately unless the caller only needs the shared functions.
+if [[ "${AIDEVOPS_PLATFORM_LIBRARY_ONLY:-0}" != "1" ]]; then
+	_aidevops_detect_platform
+fi
 
 # Clipboard helper: copy stdin to clipboard (platform-agnostic)
 # Usage: echo "text" | aidevops_clipboard_copy

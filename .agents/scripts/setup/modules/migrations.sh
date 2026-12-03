@@ -12,6 +12,10 @@ trap 'rc=$?; echo "[ERROR] ${BASH_SOURCE[0]}:${LINENO} exit $rc" >&2' ERR
 shopt -s inherit_errexit 2>/dev/null || true
 MIGRATION_PLATFORM_DARWIN="Darwin"
 
+# Load host detection functions without overwriting setup's platform variables.
+# shellcheck source=../../platform-detect.sh
+AIDEVOPS_PLATFORM_LIBRARY_ONLY=1 source "${BASH_SOURCE[0]%/*}/../../platform-detect.sh"
+
 _legacy_temp_artifact_is_active() {
 	local path="$1"
 	local basename="${path##*/}"
@@ -2812,8 +2816,7 @@ migrate_cron_to_systemd() {
 	if [[ "$(uname -s)" == "$MIGRATION_PLATFORM_DARWIN" ]]; then
 		return 0
 	fi
-	# Host-based check, same as aidevops_systemd_host in platform-detect.sh
-	if [[ ! -d /run/systemd/system ]]; then
+	if ! aidevops_systemd_host; then
 		return 0
 	fi
 
@@ -2921,7 +2924,8 @@ cleanup_legacy_dashboard_launchagent() {
 	Linux)
 		local user_systemd_dir="$HOME/.config/systemd/user"
 		local has_systemd=0
-		if [[ -d /run/systemd/system ]]; then # aidevops_systemd_host
+		# Shared host gate checks /run/systemd/system, not user-manager health.
+		if aidevops_systemd_host; then
 			has_systemd=1
 		fi
 		local removed=0
