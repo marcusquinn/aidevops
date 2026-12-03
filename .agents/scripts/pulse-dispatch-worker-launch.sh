@@ -644,26 +644,27 @@ _dlw_select_continuation_worktree() {
 	local issue_number="$1" repo_path="$2" repo_slug="$3"
 	_DLW_LAUNCH_ENTRYPOINT="pulse" _DLW_LAUNCH_TRIGGER="scheduled" _DLW_LAUNCH_TRIGGER_EVIDENCE="pulse-cycle"
 	_DLW_LAUNCH_TASK="$issue_number" _DLW_LAUNCH_REPO="$repo_slug"
-	local select_rc=0 merged_partial="" merged_head="" candidate_head="" candidate_status=""
-	_dlw_select_issue_worktree "$repo_path" "$issue_number" "$repo_slug" || select_rc=$?
+	local select_rc=0 merged_partial=""
+	merged_partial=$(_dlw_merged_partial_branch "$issue_number" "$repo_slug") || merged_partial=""
+	merged_partial_branch="${merged_partial%%$'\t'*}"
+	_dlw_select_issue_worktree "$repo_path" "$issue_number" "$repo_slug" "$merged_partial" || select_rc=$?
 	if [[ "$select_rc" -ne 0 && "$select_rc" -ne 1 ]]; then
 		_DLW_PRECREATE_FAILURE_REASON="$_DLW_REUSE_REFUSAL"
 		return 2
 	fi
-	merged_partial=$(_dlw_merged_partial_branch "$issue_number" "$repo_slug") || merged_partial=""
-	merged_partial_branch="${merged_partial%%$'\t'*}"
-	merged_head="${merged_partial#*$'\t'}"
-	[[ "$select_rc" -eq 0 ]] || return 1
-	if [[ -n "$merged_partial_branch" && "$_DLW_REUSE_BRANCH" == "$merged_partial_branch" ]]; then
-		candidate_head=$(git -C "$_DLW_REUSE_PATH" rev-parse HEAD 2>/dev/null) || return 0
-		candidate_status=$(git -C "$_DLW_REUSE_PATH" status --porcelain --untracked-files=all 2>/dev/null) || return 0
-		# Preserve post-merge edits/commits as a resumable checkpoint, not a
-		# retired generation, even when they are on the old branch name.
-		if [[ "$candidate_head" == "$merged_head" && -z "$candidate_status" ]]; then
-			echo "[dispatch_with_dedup] Starting fresh partial continuation for #${issue_number}; preserving merged branch ${merged_partial_branch}" >>"$LOGFILE"
-			return 1
-		fi
-	fi
+	return "$select_rc"
+}
+
+# Only exclude an unchanged, clean delivered head. Never abandon post-merge
+# edits/commits, or turn missing Git evidence into permission to retire a tree.
+_dlw_reuse_head_delivered() {
+	local worktree_path="$1" branch="$2" merged_partial="$3"
+	local candidate_head="" candidate_status=""
+	[[ -n "$merged_partial" && "$merged_partial" == "$branch"$'\t'* ]] || return 1
+	candidate_head=$(git -C "$worktree_path" rev-parse HEAD 2>/dev/null) || return 1
+	[[ "$candidate_head" == "${merged_partial#*$'\t'}" ]] || return 1
+	candidate_status=$(git -C "$worktree_path" status --porcelain --untracked-files=all 2>/dev/null) || return 1
+	[[ -z "$candidate_status" ]] || return 1
 	return 0
 }
 
