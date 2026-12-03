@@ -86,14 +86,14 @@ _crfd_apply() {
 	# restore-default switches to an existing local branch; create it at the
 	# verified tip when the rename left none (a new ref, nothing overwritten).
 	if ! "$REAL_GIT" -C "$repo" show-ref --verify --quiet "refs/heads/${new_branch}"; then
-		"$REAL_GIT" -C "$repo" branch --quiet --track "$new_branch" "${remote}/${new_branch}" || {
+		"$REAL_GIT" -C "$repo" branch --quiet --track "$new_branch" "$tracking_ref" || {
 			printf 'BLOCKED: local %s could not be created from %s/%s\n' "$new_branch" "$remote" "$new_branch" >&2
 			return 1
 		}
 	fi
 	upstream=$("$REAL_GIT" -C "$repo" rev-parse --abbrev-ref --symbolic-full-name "${new_branch}@{u}" 2>/dev/null || true)
 	if [[ -z "$upstream" ]]; then
-		"$REAL_GIT" -C "$repo" branch --quiet --set-upstream-to="${remote}/${new_branch}" "$new_branch" || {
+		"$REAL_GIT" -C "$repo" branch --quiet --set-upstream-to="$tracking_ref" "$new_branch" || {
 			printf 'BLOCKED: %s upstream could not be set\n' "$new_branch" >&2
 			return 1
 		}
@@ -112,8 +112,10 @@ crfd_follow_default() {
 	local ls_rc=0
 	local apply_rc=0
 
-	old_branch=$("$REAL_GIT" -C "$repo" symbolic-ref --quiet --short "refs/remotes/${remote}/HEAD" 2>/dev/null || true)
-	old_branch="${old_branch#"${remote}/"}"
+	# GH#41208: full refname; --short is ambiguous under a local <remote>/* ref.
+	old_branch=$("$REAL_GIT" -C "$repo" symbolic-ref --quiet "refs/remotes/${remote}/HEAD" 2>/dev/null || true)
+	[[ "$old_branch" == "refs/remotes/${remote}/"?* ]] || old_branch=""
+	old_branch="${old_branch#"refs/remotes/${remote}/"}"
 	new_branch=$(_crfd_advertised_default "$repo" "$remote") || {
 		printf 'BLOCKED: %s does not advertise a verifiable default branch\n' "$remote" >&2
 		return 1

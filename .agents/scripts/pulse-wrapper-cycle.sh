@@ -102,8 +102,10 @@ _pulse_refresh_default_branch() {
 	if declare -F _get_default_branch_for_repo >/dev/null 2>&1; then
 		default_branch=$(_get_default_branch_for_repo "$repo_path" 2>/dev/null) || default_branch=""
 	else
-		default_branch=$(git -C "$repo_path" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null) || default_branch=""
-		default_branch="${default_branch#origin/}"
+		# GH#41208: full refname; --short is ambiguous under a local origin/* ref.
+		default_branch=$(git -C "$repo_path" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null) || default_branch=""
+		[[ "$default_branch" == refs/remotes/origin/?* ]] || default_branch=""
+		default_branch="${default_branch#refs/remotes/origin/}"
 	fi
 
 	[[ -n "$default_branch" ]] || return 1

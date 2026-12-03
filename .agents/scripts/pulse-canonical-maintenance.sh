@@ -40,6 +40,11 @@ if [[ -n "$_PULSE_CM_SCRIPT_DIR" && -f "$_PULSE_CM_SCRIPT_DIR/canonical-guard-he
 	# shellcheck source=/dev/null
 	source "$_PULSE_CM_SCRIPT_DIR/canonical-guard-helper.sh"
 fi
+# GH#41208: read-only shadowing-ref diagnostic (fail open when absent).
+if [[ -n "$_PULSE_CM_SCRIPT_DIR" && -f "$_PULSE_CM_SCRIPT_DIR/canonical-shadow-refs.sh" ]]; then
+	# shellcheck source=/dev/null
+	source "$_PULSE_CM_SCRIPT_DIR/canonical-shadow-refs.sh"
+fi
 unset _PULSE_CM_SCRIPT_DIR
 
 # ---------------------------------------------------------------------------
@@ -151,9 +156,11 @@ _canonical_maintenance_operation_timeout() {
 _get_default_branch_for_repo() {
 	local repo_path="$1"
 	local default_ref
-	default_ref=$(git -C "$repo_path" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null) || return 1
-	[[ -n "$default_ref" ]] || return 1
-	printf '%s\n' "${default_ref#origin/}"
+	# GH#41208: never use --short. A local ref named origin/<branch> makes the
+	# short form "remotes/origin/<branch>"; the full refname is unambiguous.
+	default_ref=$(git -C "$repo_path" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null) || return 1
+	[[ "$default_ref" == refs/remotes/origin/?* ]] || return 1
+	printf '%s\n' "${default_ref#refs/remotes/origin/}"
 	return 0
 }
 
@@ -349,6 +356,12 @@ _canonical_fast_forward() {
 		[[ ! -d "$repo_path/.git" ]] && continue
 		if [[ "$dry_run" -eq 0 && "$started_epoch" -gt 0 ]] && _canonical_maintenance_checkpoint_has_repo diagnostic "$repo_path"; then
 			continue
+		fi
+		# GH#41208: report local refs that shadow origin/* before any skip;
+		# they break short-name resolution even on a dirty or busy checkout.
+		if declare -F csr_report_shadowing_refs >/dev/null 2>&1; then
+			csr_report_shadowing_refs "$repo_path" origin "[pulse-canonical-maintenance]" \
+				>>"${LOGFILE:-/dev/null}" || true
 		fi
 		operation_timeout="$CANONICAL_MAINTENANCE_TIMEOUT"
 		if [[ "$dry_run" -eq 0 && "$started_epoch" -gt 0 ]] && ! operation_timeout=$(_canonical_maintenance_operation_timeout "$started_epoch"); then

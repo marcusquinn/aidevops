@@ -297,6 +297,8 @@ _worker_failure_reason_is_launch_preflight() {
 	worker_worktree_live_owner | \
 	worktree_live_owner_refused | \
 	*":worktree_live_owner_refused" | \
+	canonical_ref_shadowed | \
+	*":canonical_ref_shadowed" | \
 	worker_worktree_continuation_* | \
 	worker_worktree_owner_concurrent_mutation | \
 	worker_runtime_not_invoked | \
