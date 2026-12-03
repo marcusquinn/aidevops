@@ -725,16 +725,46 @@ _approval_current_github_login() {
 	return 0
 }
 
+# Count core workflow status labels on an issue JSON document.
+_approval_issue_core_status_count() {
+	local issue_json="$1"
+	printf '%s' "$issue_json" | jq -r '
+		["status:available", "status:queued", "status:claimed", "status:in-progress",
+		 "status:in-review", "status:done", "status:blocked"] as $core |
+		[(.labels // [])[].name | select(. as $label | $core | index($label) != null)] | length
+	' 2>/dev/null
+	return $?
+}
+
 _approval_verify_issue_state() {
 	local target_number="$1"
 	local slug="$2"
 	local gh_user="$3"
 	local issue_json=""
+	local status_count=""
+	local attempt=1
+	local max_attempts="${AIDEVOPS_APPROVAL_STATUS_SETTLE_ATTEMPTS:-3}"
+	local settle_seconds="${AIDEVOPS_APPROVAL_STATUS_SETTLE_SECONDS:-2}"
 
-	issue_json=$(_approval_fetch_issue_json "$target_number" "$slug") || {
-		_print_error "Approval state verification failed: could not read issue #$target_number via REST"
-		return 1
-	}
+	[[ "$max_attempts" =~ ^[1-9]$ ]] || max_attempts=3
+	[[ "$settle_seconds" =~ ^[0-9]$ ]] || settle_seconds=2
+	# A concurrent status swap (e.g. the interactive claim removing
+	# status:available before adding status:claimed, GH#41274) is two label
+	# writes; a read between them shows no core status. Re-read only that
+	# transient state; every other check below still fails on the first read.
+	while :; do
+		issue_json=$(_approval_fetch_issue_json "$target_number" "$slug") || {
+			_print_error "Approval state verification failed: could not read issue #$target_number via REST"
+			return 1
+		}
+		status_count=$(_approval_issue_core_status_count "$issue_json") || status_count=""
+		if [[ "$status_count" == "0" && "$attempt" -lt "$max_attempts" ]]; then
+			attempt=$((attempt + 1))
+			sleep "$settle_seconds"
+			continue
+		fi
+		break
+	done
 
 	if ! printf '%s' "$issue_json" | jq -e --arg label "$_APPROVAL_NMR_LABEL" '(.labels // []) | any(.name == $label) | not' >/dev/null 2>&1; then
 		_print_error "Approval state verification failed: needs-maintainer-review is still present on #$target_number"
