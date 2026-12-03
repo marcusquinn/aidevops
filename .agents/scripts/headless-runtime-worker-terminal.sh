@@ -107,7 +107,7 @@ _hrw_gh_read_classify_failure() {
 	local rc="$1" err_file="$2" err=""
 	err=$(head -c 4096 "$err_file")
 	case "$rc|$err" in
-	75\|* | *error_kind=github-api-read-deferred* | *"API rate limit"* | *"rate limit exceeded"* | *"HTTP 429"*)
+	75\|* | *error_kind=github-api-read-deferred* | *"API rate limit"* | *"rate limit exceeded"* | *"secondary rate limit"* | *"HTTP 429"*)
 		_HRW_VERIFICATION_DEFERRED=1
 		return 0
 		;;
