@@ -185,7 +185,7 @@ function isTruthyEnv(value) {
  */
 function shellSessionOrigin(env) {
   const headless = HEADLESS_ENV_VARS.some((key) =>
-    isTruthyEnv(env?.[key] || process.env[key]),
+    isTruthyEnv(env?.[key]) || isTruthyEnv(process.env[key]),
   );
   return headless ? "worker" : "interactive";
 }

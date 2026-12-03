@@ -200,28 +200,32 @@ async function withCleanHeadlessProcessEnv(fn) {
   }
 }
 
-test("worker shell subprocess receives the runtime ownership proof, replacing stale shell values (GH#41221)", async () => {
-  await withCleanHeadlessProcessEnv(async () => {
-    const proof = {
-      AIDEVOPS_HEADLESS: "true",
-      AIDEVOPS_WORKTREE_OWNER_PID: String(process.pid),
-      AIDEVOPS_WORKTREE_OWNER_SESSION: "issue-41221",
-      AIDEVOPS_WORKTREE_OWNER_TASK: "41221",
-      AIDEVOPS_WORKTREE_OWNER_PATH: process.cwd(),
-    };
-    Object.assign(process.env, proof);
-    const output = { env: Object.fromEntries(Object.keys(proof).map((key) => [key, "stale"])) };
-    await makeHook()({}, output);
-    assert.equal(output.env.AIDEVOPS_SESSION_ORIGIN, "worker");
-    for (const [key, value] of Object.entries(proof)) assert.equal(output.env[key], value);
-    const child = spawnSync(process.execPath, ["-e", "console.log(JSON.stringify(process.env))"], {
-      env: output.env, encoding: "utf8",
+for (const snapshot of [undefined, "stale", "false", "0"]) {
+  test(`worker shell subprocess receives runtime ownership proof with snapshot ${snapshot} (GH#41221)`, async () => {
+    await withCleanHeadlessProcessEnv(async () => {
+      const proof = {
+        AIDEVOPS_HEADLESS: "true",
+        AIDEVOPS_WORKTREE_OWNER_PID: String(process.pid),
+        AIDEVOPS_WORKTREE_OWNER_SESSION: "issue-41221",
+        AIDEVOPS_WORKTREE_OWNER_TASK: "41221",
+        AIDEVOPS_WORKTREE_OWNER_PATH: process.cwd(),
+      };
+      Object.assign(process.env, proof);
+      const output = { env: snapshot === undefined ? {} : Object.fromEntries(
+        Object.keys(proof).map((key) => [key, key === "AIDEVOPS_HEADLESS" ? snapshot : "stale"]),
+      ) };
+      await makeHook()({}, output);
+      assert.equal(output.env.AIDEVOPS_SESSION_ORIGIN, "worker");
+      for (const [key, value] of Object.entries(proof)) assert.equal(output.env[key], value);
+      const child = spawnSync(process.execPath, ["-e", "console.log(JSON.stringify(process.env))"], {
+        env: output.env, encoding: "utf8",
+      });
+      assert.equal(child.status, 0, child.stderr);
+      const received = JSON.parse(child.stdout);
+      for (const [key, value] of Object.entries(proof)) assert.equal(received[key], value);
     });
-    assert.equal(child.status, 0, child.stderr);
-    const received = JSON.parse(child.stdout);
-    for (const [key, value] of Object.entries(proof)) assert.equal(received[key], value);
   });
-});
+}
 
 test("worker shell cannot fill missing runtime ownership proof from stale shell values", async () => {
   await withCleanHeadlessProcessEnv(async () => {
