@@ -75,6 +75,26 @@ Inside an injected shell, build the header once:
 DFS_AUTH=$(printf '%s:%s' "$DATAFORSEO_API_LOGIN" "$DATAFORSEO_API_PASSWORD" | base64 | tr -d '\n')
 ```
 
+## Diagnose failed requests
+
+Use this before resubmitting work or answering a DataForSEO warning email (for example "40401 Task Not Found error detected in your API requests"). `POST /v3/{api}/errors` lists the account's failed requests for one API (`serp`, `dataforseo_labs`, `business_data`, ...) from the last 7 days. Request fields: `limit` (1-1000, default 1000), `offset`, `filtered_function` (a `function` value from the response, or a `postback_url`/`pingback_url`), and `datetime_from`/`datetime_to` (UTC, `2026-12-03 16:40:00 +00:00`). Each record in `.tasks[0].result[]` has `id`, `datetime`, `function`, `error_code`, `error_message` and `http_code`. Requests have been observed at `cost: 0`; the command prints `cost`, so confirm it before repeating the call.
+
+```bash
+aidevops secret DATAFORSEO_API_LOGIN DATAFORSEO_API_PASSWORD -- bash -c \
+  'curl -s -u "$DATAFORSEO_API_LOGIN:$DATAFORSEO_API_PASSWORD" \
+     -H "Content-Type: application/json" -d "[{\"limit\": 1000}]" \
+     https://api.dataforseo.com/v3/serp/errors \
+   | jq "{status_code, cost, errors: ([.tasks[0].result[]?] | group_by([.function, .error_code])
+         | map({function: .[0].function, error_code: .[0].error_code, error_message: .[0].error_message,
+                count: length, first: (map(.datetime) | min), last: (map(.datetime) | max)}))}"'
+```
+
+Reading the summary (code meanings: free `GET /v3/appendix/errors`):
+
+- **`task_post` 50000 (HTTP 500) followed by `task_get` 40401 on the same `id`s**: the submission was refused, so those tasks were never created even though the response carried IDs. Stop polling them; resubmit the failed batch after spend approval.
+- **40602 Task In Queue**: normal while a standard-queue task waits; poll later.
+- **40401 without an earlier `task_post` failure**: the client is polling an ID that its `task_post` response did not mark `20100`; check how it stores and reuses task IDs.
+
 ## API Examples
 
 All examples assume `DFS_AUTH` from the injected shell above. Each live call is billed.
@@ -145,7 +165,7 @@ Split task arrays into batches of at most 100 tasks per `task_post` request (147
 
 Standard queue vs live:
 
-- **Standard queue** (`task_post`, then `tasks_ready` and `task_get`, or `postback_url`/`pingback_url`): the cheaper default for scheduled grids. Fetch the `endpoint_advanced` returned by `tasks_ready`, or `/v3/serp/google/maps/task_get/advanced/{id}`, for the Maps fields above and `check_url`. When using `postback_url`, set `postback_data: "advanced"`; a `pingback_url` notification still requires fetching the advanced result. `priority` 1 (default) is normal; `priority` 2 is high and carries an extra charge.
+- **Standard queue** (`task_post`, then `tasks_ready` and `task_get`, or `postback_url`/`pingback_url`): the cheaper default for scheduled grids. Fetch the `endpoint_advanced` returned by `tasks_ready`, or `/v3/serp/google/maps/task_get/advanced/{id}`, for the Maps fields above and `check_url`. When using `postback_url`, set `postback_data: "advanced"`; a `pingback_url` notification still requires fetching the advanced result. `priority` 1 (default) is normal; `priority` 2 is high and carries an extra charge. Poll only tasks whose own `status_code` in the `task_post` response is `20100` (Task Created). Treat any other code, or an error for the whole request such as HTTP 500 / 50000, as a failed submission even when an `id` is present; polling it returns 40401 and triggers DataForSEO warning emails (see "Diagnose failed requests").
 - **Live** (`/v3/serp/google/maps/live/advanced`): results in the response, one task per call, at the live price. Use for a small spot check, not full grids.
 
 Verify before use: current per-task prices and queue turnaround on the pricing page, and the live and `task_post` parameter lists, at <https://docs.dataforseo.com/v3/serp/google/maps/task_post/> and <https://docs.dataforseo.com/v3/serp/google/maps/live/advanced/>. After approval, submit one planned grid task and check it against the returned `check_url` before submitting the rest; reuse its result as that grid point rather than billing it twice. If using a separate live spot check or repeating a task, include that additional billed cost in the total before approval. Posting a task incurs its charge.
