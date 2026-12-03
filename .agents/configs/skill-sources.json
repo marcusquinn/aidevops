@@ -380,6 +380,17 @@
       "last_checked": "2026-10-01T10:42:45Z",
       "merge_strategy": "added",
       "notes": "Upstream-tracked video editing skill used by tools/video/video-editor.md for raw footage editing workflows"
+    },
+    {
+      "name": "sentry-gha-security-review",
+      "upstream_url": "https://github.com/getsentry/skills",
+      "upstream_commit": "a582c51ee29d0f35e6ac321340796f77d43da733",
+      "local_path": ".agents/tools/security/sentry-gha-security-review-skill.md",
+      "format_detected": "skill-md-nested",
+      "imported_at": "2026-12-03T00:00:00Z",
+      "last_checked": "2026-12-03T00:00:00Z",
+      "merge_strategy": "added",
+      "notes": "getsentry/skills skills/gha-security-review, Apache-2.0 (LICENSE in sentry-gha-security-review-skill/). Review verdicts: SKILL.md and 9 references accepted; prompt-guard flags only illustrative attacker payloads (curl|bash, dig exfil) in defensive docs. Modified: reference paths adjusted, SPDX header added, runner-infrastructure.md example path generalised to RUNNER_WORKSPACE. security-review intentionally not imported: CC BY-SA 4.0 (OWASP-derived)."
     }
   ]
 }
