@@ -615,6 +615,37 @@ _pr_less_rejection_fixture_gh() {
 	return 0
 }
 
+# Exercise replay with the parent fixture's real predicates and GitHub stubs.
+_pr_less_deferred_retry_evidence() {
+	local shape="$1" fixture_head="$2" fixture_branch="$3"
+	# shellcheck source=../headless-runtime-verification-retry.sh
+	source "${HELPER_SCRIPT%/*}/headless-runtime-verification-retry.sh"
+	local marker="${AIDEVOPS_VERIFICATION_DEFERRED_DIR}/owner_repo-issue-456-fixture.json"
+	local before="" after="" mismatch="${TEST_ROOT}/mismatched-verification.json"
+	before=$(jq -c . "$marker")
+	# Even otherwise-valid evidence cannot accept a different local head.
+	jq '.head = ("f" * 40)' "$marker" >"$mismatch"
+	if _hrv_retry_one "$mismatch"; then return 1; fi
+	jq -e '.verified != true' "$mismatch" >/dev/null || return 1
+	_hrv_drain
+	after=$(jq -c . "$marker")
+	[[ "$before" == "$after" ]] || return 1
+	shape=no_candidate
+	_hrv_drain
+	[[ "$(jq -c . "$marker")" == "$before" ]] || return 1
+	shape=valid_closing
+	_hrv_drain
+	jq -e --arg head "$fixture_head" --arg branch "$fixture_branch" \
+		'.verified == true and .attempt_id == "fixture"
+		and .attempt_started_at == "1792929600000000000"
+		and .head == $head and .branch == $branch' "$marker" >/dev/null || return 1
+	before=$(jq -c . "$marker")
+	_hrv_drain
+	[[ "$(jq -c . "$marker")" == "$before" ]] || return 1
+	printf 'retry=deferred-retained,rejection-retained,verified,idempotent\n'
+	return 0
+}
+
 # Keep the case-based fixture outside command substitution for Bash 3.2 parsing.
 _pr_less_rejection_fixture_evidence() {
 	local shape="$1"
@@ -690,34 +721,7 @@ _pr_less_rejection_fixture_evidence() {
 	_finish_run_attempt_result || rc=$?
 	printf 'rc=%s reason=%s\n' "$rc" "${_HRW_PR_LESS_REJECTION:-}"
 	if [[ "$shape" == deferred_rc75 || "$shape" == deferred_403 ]]; then
-		# Exercise the scheduled consumer using the real terminal predicates and
-		# existing GitHub fixtures, rather than treating a marker as acceptance.
-		# shellcheck source=../headless-runtime-verification-retry.sh
-		source "${HELPER_SCRIPT%/*}/headless-runtime-verification-retry.sh"
-		local marker="${AIDEVOPS_VERIFICATION_DEFERRED_DIR}/owner_repo-issue-456-fixture.json"
-		local before="" after=""
-		before=$(jq -c . "$marker")
-		# Even otherwise-valid evidence cannot accept a different local head.
-		local mismatch="${TEST_ROOT}/mismatched-verification.json"
-		jq '.head = ("f" * 40)' "$marker" >"$mismatch"
-		if _hrv_retry_one "$mismatch"; then return 1; fi
-		jq -e '.verified != true' "$mismatch" >/dev/null || return 1
-		_hrv_drain
-		after=$(jq -c . "$marker")
-		[[ "$before" == "$after" ]] || return 1
-		shape=no_candidate
-		_hrv_drain
-		[[ "$(jq -c . "$marker")" == "$before" ]] || return 1
-		shape=valid_closing
-		_hrv_drain
-		jq -e --arg head "$fixture_head" --arg branch "$fixture_branch" \
-			'.verified == true and .attempt_id == "fixture"
-			and .attempt_started_at == "1792929600000000000"
-			and .head == $head and .branch == $branch' "$marker" >/dev/null || return 1
-		before=$(jq -c . "$marker")
-		_hrv_drain
-		[[ "$(jq -c . "$marker")" == "$before" ]] || return 1
-		printf 'retry=deferred-retained,rejection-retained,verified,idempotent\n'
+		_pr_less_deferred_retry_evidence "$shape" "$fixture_head" "$fixture_branch" || return 1
 	fi
 	return 0
 }
