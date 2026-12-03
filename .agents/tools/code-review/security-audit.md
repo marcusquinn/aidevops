@@ -167,6 +167,16 @@ rg -l '(codeql|snyk|trivy|grype|osv-scanner|semgrep)' --glob '*.{yml,yaml}' -g '
 ls SECURITY.md .github/SECURITY.md 2>/dev/null
 ```
 
+## 2a. Optional Skill-Assisted Review
+
+- For 2.4 (GitHub Actions), load `tools/security/sentry-gha-security-review-skill.md` (Apache-2.0, imported).
+- Optional locally installed third-party skills, by role:
+  - `audit-context-building`: build context before the hunt.
+  - `insecure-defaults` and `security-review`: checklists during the hunt.
+  - `fp-check`: alongside Independent Verification.
+  - `variant-analysis`: after a confirmed finding.
+- Use these only if present in the runtime's skill list; never fetch or vendor them (licences may be incompatible). Findings still follow §4.
+
 ## 3. Security Architecture Assessment
 
 Review: auth model (API keys/OAuth/JWT/session), authorization (RBAC/ABAC), input validation, error handling (no internal detail leakage), logging (no sensitive data), encryption (TLS enforced, data at rest).
