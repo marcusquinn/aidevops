@@ -585,6 +585,11 @@ _pr_less_rejection_fixture_gh() {
 			printf 'protected API detail\n' >&2
 			return 1
 		}
+		[[ "$shape" != deferred_rc75 ]] || return 75
+		[[ "$shape" != deferred_403 ]] || {
+			printf 'gh: API rate limit exceeded for user ID 1. (HTTP 403)\n' >&2
+			return 1
+		}
 		printf '%s\n' '{"state":"closed","state_reason":"completed","author_association":"OWNER","updated_at":"fixture","body":"Already delivered by #42"}'
 		;;
 	"pr list"*)
@@ -610,6 +615,37 @@ _pr_less_rejection_fixture_gh() {
 	return 0
 }
 
+# Exercise replay with the parent fixture's real predicates and GitHub stubs.
+_pr_less_deferred_retry_evidence() {
+	local shape="$1" fixture_head="$2" fixture_branch="$3"
+	# shellcheck source=../headless-runtime-verification-retry.sh
+	source "${HELPER_SCRIPT%/*}/headless-runtime-verification-retry.sh"
+	local marker="${AIDEVOPS_VERIFICATION_DEFERRED_DIR}/owner_repo-issue-456-fixture.json"
+	local before="" after="" mismatch="${TEST_ROOT}/mismatched-verification.json"
+	before=$(jq -c . "$marker")
+	# Even otherwise-valid evidence cannot accept a different local head.
+	jq '.head = ("f" * 40)' "$marker" >"$mismatch"
+	if _hrv_retry_one "$mismatch"; then return 1; fi
+	jq -e '.verified != true' "$mismatch" >/dev/null || return 1
+	_hrv_drain
+	after=$(jq -c . "$marker")
+	[[ "$before" == "$after" ]] || return 1
+	shape=no_candidate
+	_hrv_drain
+	[[ "$(jq -c . "$marker")" == "$before" ]] || return 1
+	shape=valid_closing
+	_hrv_drain
+	jq -e --arg head "$fixture_head" --arg branch "$fixture_branch" \
+		'.verified == true and .attempt_id == "fixture"
+		and .attempt_started_at == "1792929600000000000"
+		and .head == $head and .branch == $branch' "$marker" >/dev/null || return 1
+	before=$(jq -c . "$marker")
+	_hrv_drain
+	[[ "$(jq -c . "$marker")" == "$before" ]] || return 1
+	printf 'retry=deferred-retained,rejection-retained,verified,idempotent\n'
+	return 0
+}
+
 # Keep the case-based fixture outside command substitution for Bash 3.2 parsing.
 _pr_less_rejection_fixture_evidence() {
 	local shape="$1"
@@ -621,6 +657,7 @@ _pr_less_rejection_fixture_evidence() {
 	local _metric_kill_reason=natural _metric_session_id="" _metric_output_file=""
 	local _metric_excerpt_candidate="${TEST_ROOT}/rejection-excerpt" resource_sampler_pid=""
 	local _run_failure_reason=""
+	local AIDEVOPS_VERIFICATION_DEFERRED_DIR="${TEST_ROOT}/deferred-${shape}"
 	local exit_code=0 start_ms=0 end_ms=0 duration_ms=0 rc=0 fixture_head fixture_branch fixture_blob
 	_setup_test_git_repo "$work_dir" 0
 	fixture_head=$(git -C "$work_dir" rev-parse HEAD)
@@ -683,6 +720,9 @@ _pr_less_rejection_fixture_evidence() {
 	printf 'process exit 0\n' >"$_metric_excerpt_candidate"
 	_finish_run_attempt_result || rc=$?
 	printf 'rc=%s reason=%s\n' "$rc" "${_HRW_PR_LESS_REJECTION:-}"
+	if [[ "$shape" == deferred_rc75 || "$shape" == deferred_403 ]]; then
+		_pr_less_deferred_retry_evidence "$shape" "$fixture_head" "$fixture_branch" || return 1
+	fi
 	return 0
 }
 
@@ -690,8 +730,9 @@ _pr_less_rejection_fixture_evidence() {
 # candidate discovery separately from receipt validation, through final metrics.
 test_pr_less_rejection_evidence() {
 	local shape expected evidence result
-	for shape in no_candidate issue_api search_api candidate_api missing_attempt missing_receipt invalid_receipt stale_receipt multiple_candidates dirty ahead blob_mismatch valid_scope valid_closing; do
+	for shape in no_candidate issue_api deferred_rc75 deferred_403 search_api candidate_api missing_attempt missing_receipt invalid_receipt stale_receipt multiple_candidates dirty ahead blob_mismatch valid_scope valid_closing; do
 		case "$shape" in
+		deferred_rc75 | deferred_403) expected=deferred ;;
 		no_candidate) expected=no_merged_pr_candidate ;;
 		issue_api) expected=issue_evidence_unavailable ;;
 		search_api) expected=candidate_discovery_unavailable ;;
@@ -706,7 +747,12 @@ test_pr_less_rejection_evidence() {
 		esac
 		evidence=$(_pr_less_rejection_fixture_evidence "$shape")
 		result=1
-		if [[ "$expected" == success ]]; then
+		if [[ "$expected" == deferred ]]; then
+			# Deferral is neither success nor failure: no 77, no continuation.
+			[[ "$evidence" == *'metric=verification_deferred|0|completion_verification_deferred|github_rate_limit_deferral'* &&
+				"$evidence" == *'rc=0 reason='* && "$evidence" != *'rc=77'* &&
+				"$evidence" == *'retry=deferred-retained,rejection-retained,verified,idempotent'* ]] && result=0
+		elif [[ "$expected" == success ]]; then
 			[[ "$evidence" == *'metric=success|0|'* && "$evidence" == *'rc=0 reason=' && "$evidence" != *pr_less_completion_rejected* ]] && result=0
 		elif [[ "$evidence" == *"metric=premature_exit|77|pr_less_completion_rejected|${expected}"* &&
 			"$evidence" == *"cause=premature_exit "* && "$evidence" == *"classification_pattern=${expected}"* &&

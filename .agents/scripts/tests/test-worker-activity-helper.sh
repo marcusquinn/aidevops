@@ -796,6 +796,12 @@ FUTURE_METRICS="$FIXTURE_DIR/future-health.jsonl"
 } >"$FUTURE_METRICS"
 assert_eq "8m: pulse capacity and pressure ignore future successes and failures" "1 0 0 0 0 0" \
 	"$(python3 "$SCRIPT_DIR/worker-terminal-health.py" "$FUTURE_METRICS" "$OBJECTIVE_EVIDENCE" 3600 2000)"
+DEFERRED_METRICS="$FIXTURE_DIR/deferred-health.jsonl"
+printf '{"ts":%d,"role":"worker","result":"verification_deferred","exit_code":0,"failure_reason":"verification_deferred"}\n' "$NOW" >"$DEFERRED_METRICS"
+assert_eq "8m2: deferred verification counts as neither success nor failure" "0 0 0 0 0 0" \
+	"$(python3 "$SCRIPT_DIR/worker-terminal-health.py" "$DEFERRED_METRICS" "$OBJECTIVE_EVIDENCE" 3600 2000)"
+assert_eq "8m3: deferred verification is neutral in capacity-pressure mode" "0 0 0 0 0 0" \
+	"$(python3 "$SCRIPT_DIR/worker-terminal-health.py" "$DEFERRED_METRICS" "$OBJECTIVE_EVIDENCE" 3600 2000 --capacity-pressure)"
 ISSUE_FUTURE=$(bash -c 'source "$1"; _UNKNOWN=unknown; _BOOL_FALSE=false; _issue_attempt_summary_json 9 "$2"' \
 	_ "$SCRIPT_DIR/pulse-diagnose-issue.sh" "$METRICS")
 assert_eq "8n: issue diagnosis excludes the year-2100 attempt" "0" \

@@ -140,15 +140,17 @@ _plc_bind_receipt() {
 # Run the runtime's own acceptance predicate against fresh forge state.
 _plc_verify() {
 	local contract="$1" repo="$2" issue="$3" workdir="$4"
-	local attempt=1 issue_json=""
+	local attempt=1 issue_json="" session="issue-${issue}"
 	while ((attempt <= PLC_VERIFY_ATTEMPTS)); do
 		_HRW_PR_LESS_REJECTION="issue_evidence_unavailable"
 		_HRW_PR_LESS_OPTED_REJECTION=""
-		if issue_json=$(gh api "repos/${repo}/issues/${issue}" 2>/dev/null); then
+		_HRW_VERIFICATION_DEFERRED=""
+		if _hrw_gh_api_read "repos/${repo}/issues/${issue}"; then
+			issue_json="$_HRW_GH_READ_OUT"
 			if [[ "$contract" == "$PLC_REPORT_ONLY" ]]; then
-				_hrw_report_only_terminal_complete "issue-${issue}" "$workdir" "$issue" "$repo" "$issue_json" >&2 && return 0
+				_hrw_report_only_terminal_complete "$session" "$workdir" "$issue" "$repo" "$issue_json" >&2 && return 0
 			else
-				WORKER_ISSUE_NUMBER="$issue" _hrw_data_only_terminal_complete "issue-${issue}" "$workdir" "$issue" "$repo" "$issue_json" >&2 && return 0
+				WORKER_ISSUE_NUMBER="$issue" _hrw_data_only_terminal_complete "$session" "$workdir" "$issue" "$repo" "$issue_json" >&2 && return 0
 			fi
 		fi
 		((attempt < PLC_VERIFY_ATTEMPTS)) && sleep "$PLC_VERIFY_DELAY"
@@ -160,6 +162,7 @@ _plc_verify() {
 _plc_finish() {
 	local contract="$1" repo="$2" issue="$3" workdir="$4" body_file="$5" evidence="$6"
 	local markers="" opt_marker="" receipt_marker="" comment_id="" evidence_url="" reason=""
+	local session="issue-${issue}"
 	markers=$(_plc_markers "$contract") || { _plc_fail 2 "unknown contract ${contract}"; return 2; }
 	IFS=$'\t' read -r opt_marker receipt_marker <<<"$markers"
 	_plc_preflight "$contract" "$repo" "$issue" "$workdir" "$opt_marker" || return 2
@@ -172,6 +175,14 @@ _plc_finish() {
 	if _plc_verify "$contract" "$repo" "$issue" "$workdir"; then
 		printf 'PR_LESS_COMPLETION=verified contract=%s issue=%s evidence_url=%s\n' "$contract" "$issue" "$evidence_url"
 		return 0
+	fi
+	if [[ -n "${_HRW_VERIFICATION_DEFERRED:-}" ]]; then
+		# Deferral is not rejection: keep the closed issue and leave a marker so
+		# the proof is re-run after the GitHub budget resets.
+		local DISPATCH_REPO_SLUG="$repo"
+		_hrw_record_verification_deferred "$session" "$workdir"
+		printf 'PR_LESS_COMPLETION=deferred contract=%s issue=%s reason=github_rate_limit_deferral\n' "$contract" "$issue"
+		return 1
 	fi
 	reason="${_HRW_PR_LESS_OPTED_REJECTION:-${_HRW_PR_LESS_REJECTION:-unknown}}"
 	gh issue reopen "$issue" --repo "$repo" >&2 || _plc_fail 0 "reopening #${issue} failed; reopen it before repairing"
