@@ -29,8 +29,10 @@ SCRIPT_DIR="$(cd "$_smp_dir" && pwd)"
 # shellcheck source=shared-constants.sh
 [[ -f "${SCRIPT_DIR}/shared-constants.sh" ]] && source "${SCRIPT_DIR}/shared-constants.sh"
 # GH#41134: launcher-started interactive sessions live in per-project stores.
+# Guarded like shared-constants.sh so function-only loads (tests sourcing via
+# process substitution) still work; mine_all_stores reports a missing library.
 # shellcheck source=opencode-db-inventory-lib.sh
-source "${SCRIPT_DIR}/opencode-db-inventory-lib.sh"
+[[ -f "${SCRIPT_DIR}/opencode-db-inventory-lib.sh" ]] && source "${SCRIPT_DIR}/opencode-db-inventory-lib.sh"
 MINER_DIR="${SESSION_MINER_MINER_DIR:-${HOME}/.aidevops/.agent-workspace/session-miner}"
 # Shipped with aidevops; copied to workspace on first run
 EXTRACTOR_SRC="${SESSION_MINER_EXTRACTOR_SRC:-${SCRIPT_DIR}/session-miner/extract.py}"
@@ -1240,7 +1242,10 @@ main() {
 	fi
 	# GH#41134: without --db, also mine each per-project interactive store. A
 	# failing store keeps its own watermark and is retried next run.
-	if [[ -z "$_db_override" ]]; then
+	if [[ -z "$_db_override" ]] && ! declare -F opencode_db_inventory >/dev/null; then
+		_stores_failed=$((_stores_failed + 1))
+		log_error "opencode-db-inventory-lib.sh not found in ${SCRIPT_DIR}; per-project stores were not mined"
+	elif [[ -z "$_db_override" ]]; then
 		local store=""
 		while IFS= read -r -d '' store; do
 			[[ ! "$store" -ef "$db_path" ]] || continue
