@@ -61,6 +61,9 @@ unset -f _resolve_script_path
 source "${SCRIPT_DIR}/shared-constants.sh"
 # shellcheck source=aidevops-cli/repo-discovery-lib.sh
 source "${SCRIPT_DIR}/aidevops-cli/repo-discovery-lib.sh"
+# Shared scheduler helpers only; keeps the caller's AIDEVOPS_SCHEDULER override intact
+# shellcheck source=platform-detect.sh
+AIDEVOPS_PLATFORM_LIBRARY_ONLY=1 source "${SCRIPT_DIR}/platform-detect.sh"
 # shellcheck source=aidevops-cli/aidevops-project-config-lib.sh
 source "${SCRIPT_DIR}/aidevops-cli/aidevops-project-config-lib.sh"
 # shellcheck source=repo-onboarding-audit-lib.sh
@@ -126,6 +129,8 @@ ensure_dirs() {
 #######################################
 # Detect scheduler backend for current platform
 # Sources platform-detect.sh for accurate detection (GH#17695 Finding C).
+# An explicit AIDEVOPS_SCHEDULER wins and is used as-is here (GH#41262); the
+# shared resolver (aidevops_scheduler_backend) validates it for install decisions.
 # Returns: "launchd" on macOS, "systemd" or "cron" on Linux
 #######################################
 _get_scheduler_backend() {
@@ -1373,6 +1378,13 @@ _enable_cron() {
 	fi
 	local cron_line="$cron_expr $script_path check >> $LOG_FILE 2>&1 $CRON_MARKER"
 
+	# cron was selected (no systemd, or AIDEVOPS_SCHEDULER=cron): say so when it
+	# is absent instead of reporting a scheduler that was never installed (GH#41262)
+	if ! command -v crontab >/dev/null 2>&1; then
+		print_error "cron backend selected but crontab is not installed; install cron or unset AIDEVOPS_SCHEDULER"
+		return 1
+	fi
+
 	local temp_cron
 	temp_cron=$(mktemp)
 	trap 'rm -f "${temp_cron:-}"' RETURN
@@ -1381,6 +1393,8 @@ _enable_cron() {
 	echo "$cron_line" >>"$temp_cron"
 	crontab "$temp_cron"
 	rm -f "$temp_cron"
+	# One active backend: drop a timer left by an earlier systemd install
+	aidevops_systemd_timer_remove "$SYSTEMD_UNIT_NAME"
 
 	update_state_action "enable" "enabled"
 
@@ -1501,6 +1515,8 @@ cmd_disable() {
 	crontab -l 2>/dev/null | grep -v "$CRON_MARKER" >"$temp_cron" || true
 	crontab "$temp_cron"
 	rm -f "$temp_cron"
+	# Disable also removes a timer left by an earlier systemd install (GH#41262)
+	aidevops_systemd_timer_remove "$SYSTEMD_UNIT_NAME"
 
 	if [[ "$had_entry" == "true" ]]; then
 		update_state_action "disable" "disabled"

@@ -223,8 +223,9 @@ _dj_install_launchd() {
 	return 0
 }
 
+# Install decision: shared resolver (host gate + AIDEVOPS_SCHEDULER, GH#41262).
 _dj_systemd_available() {
-	aidevops_systemd_host || return 1
+	aidevops_use_systemd || return 1
 	return 0
 }
 
@@ -249,7 +250,7 @@ _dj_install_cron() {
 	local current=""
 	local entry=""
 	command -v crontab >/dev/null 2>&1 || {
-		printf 'ERROR: no supported scheduler backend found\n' >&2
+		printf 'ERROR: cron backend selected but crontab is not installed; install cron or unset AIDEVOPS_SCHEDULER\n' >&2
 		return 1
 	}
 	current=$(crontab -l 2>/dev/null || true)
@@ -259,6 +260,11 @@ _dj_install_cron() {
 		printf '%s\n' "$current"
 		printf '%s\n' "$entry"
 	} | crontab -
+	# One active backend: an earlier systemd install must not keep running
+	# beside the cron entry now chosen (GH#41262)
+	if aidevops_systemd_host; then
+		_dj_uninstall_systemd || true
+	fi
 	printf 'Installed deferred-job scheduler: cron\n'
 	return 0
 }
@@ -277,7 +283,14 @@ cmd_install_scheduler() {
 	fi
 	case "$backend" in
 	launchd) _dj_install_launchd ;;
-	systemd) _dj_install_systemd || _dj_install_cron ;;
+	systemd)
+		# Never substitute cron for a failed systemd enable (GH#41251, GH#41262)
+		if ! _dj_install_systemd; then
+			printf 'ERROR: systemd enable failed for %s.timer; diagnose with: systemctl --user status %s.timer\n' \
+				"$_DJ_SYSTEMD_NAME" "$_DJ_SYSTEMD_NAME" >&2
+			return 1
+		fi
+		;;
 	cron) _dj_install_cron ;;
 	*)
 		printf 'ERROR: unsupported deferred scheduler backend: %s\n' "$backend" >&2

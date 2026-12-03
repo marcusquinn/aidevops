@@ -2819,6 +2819,14 @@ migrate_cron_to_systemd() {
 	if ! aidevops_systemd_host; then
 		return 0
 	fi
+	# AIDEVOPS_SCHEDULER=cron on a systemd host (GH#41262): this migration only
+	# ever removes cron entries, which would contradict the operator's choice.
+	# Skip without writing the marker so it still runs once the override is unset.
+	# Every other migration and removal path follows the host, not the override.
+	if ! aidevops_use_systemd; then
+		print_info "Skipping cron-to-systemd migration: AIDEVOPS_SCHEDULER=cron selects cron on this systemd host"
+		return 0
+	fi
 
 	# Versioned migration marker — bump version when new entries are added so
 	# existing systems re-run the migration (GH#17861: added auto-update + repo-sync).
@@ -2925,6 +2933,9 @@ cleanup_legacy_dashboard_launchagent() {
 		local user_systemd_dir="$HOME/.config/systemd/user"
 		local has_systemd=0
 		# Shared host gate checks /run/systemd/system, not user-manager health.
+		# Deliberately ignores AIDEVOPS_SCHEDULER (GH#41262): this removes stale
+		# units of an unmanaged service whichever backend the operator chose, and
+		# the gate only decides whether systemctl may be called.
 		if aidevops_systemd_host; then
 			has_systemd=1
 		fi
