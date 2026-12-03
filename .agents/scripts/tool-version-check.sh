@@ -1029,9 +1029,12 @@ _tool_is_nix_managed() {
 	# ask the wrapper which real binary it runs so both agree on ownership.
 	if [[ "$cmd" == "shellcheck" && "$resolved" == */shellcheck-wrapper.sh && -f "$resolved" ]]; then
 		local real=""
-		real=$(bash "$resolved" --print-real-path 2>/dev/null) || return 1
-		[[ "$real" == /* ]] || return 1
+		# Query the shim path users run so shim-dir shellcheck.real is honoured.
+		real=$(bash "$binary" --print-real-path 2>/dev/null) || return 1
+		[[ -n "$real" ]] || return 1
+		# Canonicalize first so relative overrides (./nix-shellcheck) resolve.
 		resolved=$(readlink -f "$real" 2>/dev/null || realpath "$real" 2>/dev/null || printf '%s' "$real")
+		[[ "$resolved" == /* ]] || return 1
 	fi
 	if [[ "$resolved" == /nix/store/* ]]; then
 		return 0
