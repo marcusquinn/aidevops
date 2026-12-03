@@ -219,7 +219,7 @@ _aidevops_pulse_tmp_cleanup_stamp_fresh() {
 	local interval="$3"
 	local last=""
 	[[ "$interval" -gt 0 && -f "$stamp" ]] || return 1
-	read -r last <"$stamp" 2>/dev/null || last=""
+	[[ -r "$stamp" ]] && { read -r last <"$stamp" || last=""; }
 	[[ "$last" =~ ^[0-9]+$ && "$now" -ge "$last" && $((now - last)) -lt "$interval" ]] || return 1
 	return 0
 }
@@ -234,7 +234,7 @@ aidevops_pulse_tmp_cleanup_throttled() {
 	local max_age_minutes="${1:-2880}"
 	local interval="${AIDEVOPS_PULSE_TMP_CLEANUP_INTERVAL_SECONDS:-300}"
 	local lock_ttl="${AIDEVOPS_PULSE_TMP_CLEANUP_LOCK_TTL_MINUTES:-30}"
-	local root="" stamp="" lock="" now="" owner="" attempt=0
+	local root="" stamp="" lock="" now="" owner="" attempt=0 expired=0
 	[[ "$interval" =~ ^[0-9]+$ ]] || interval=300
 	[[ "$lock_ttl" =~ ^[1-9][0-9]*$ ]] || lock_ttl=30
 	root=$(aidevops_pulse_tmp_root) || return 0
@@ -250,11 +250,15 @@ aidevops_pulse_tmp_cleanup_throttled() {
 		attempt=$((attempt + 1))
 		[[ "$attempt" -le 1 ]] || return 0
 		owner=""
-		read -r owner <"${lock}/pid" 2>/dev/null || owner=""
-		# A live owner within the TTL holds the lock: skip, never wait.
-		if [[ "$owner" =~ ^[1-9][0-9]*$ ]] && kill -0 "$owner" 2>/dev/null &&
-			[[ -z "$(find "$lock" -maxdepth 0 -mmin "+${lock_ttl}" 2>/dev/null)" ]]; then
-			return 0
+		[[ -r "${lock}/pid" ]] && { read -r owner <"${lock}/pid" || owner=""; }
+		expired=0
+		[[ -n "$(find "$lock" -maxdepth 0 -mmin "+${lock_ttl}" 2>/dev/null)" ]] && expired=1
+		# Reclaim only a lock whose owner is confirmed dead or that outlived the
+		# TTL. A lock with no readable owner may be mid-creation (mkdir done, pid
+		# not yet written), so it holds until the TTL: skip, never wait.
+		if [[ "$expired" -eq 0 ]]; then
+			[[ "$owner" =~ ^[1-9][0-9]*$ ]] || return 0
+			kill -0 "$owner" 2>/dev/null && return 0
 		fi
 		rm -rf "$lock" 2>/dev/null || return 0
 	done

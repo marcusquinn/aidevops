@@ -160,12 +160,20 @@ test_cleanup_throttled_interval_and_lock() {
 	local root=""
 	root=$(aidevops_pulse_tmp_root)
 	local probe="${root}/pulse-throttle-probe.log"
+	# Isolate from an operator-exported interval; this test process is its own
+	# scope, and the zero-interval case below overrides it per call.
+	export AIDEVOPS_PULSE_TMP_CLEANUP_INTERVAL_SECONDS=300
 	rm -rf "${root}/.tmp-cleanup.lock" "${root}/.tmp-cleanup.stamp"
 	: >"$probe"
 	touch -t 202601010000 "$probe"
 	# A live lock owner makes the call a no-op.
 	mkdir "${root}/.tmp-cleanup.lock"
 	printf '%s\n' "$$" >"${root}/.tmp-cleanup.lock/pid"
+	aidevops_pulse_tmp_cleanup_throttled 60
+	[[ -e "$probe" ]] || return 1
+	[[ -d "${root}/.tmp-cleanup.lock" ]] || return 1
+	# A young lock with no owner PID yet (mid-creation) is never displaced.
+	rm -f "${root}/.tmp-cleanup.lock/pid"
 	aidevops_pulse_tmp_cleanup_throttled 60
 	[[ -e "$probe" ]] || return 1
 	[[ -d "${root}/.tmp-cleanup.lock" ]] || return 1
