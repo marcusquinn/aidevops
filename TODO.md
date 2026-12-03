@@ -2661,7 +2661,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [ ] t19499 GH#41204 phase 2: opt-in headless macOS LaunchDaemon (UserName) schedulers when gui/<uid> is unavailable #feat ref:GH#41252
 
-- [ ] t19505 fix: PR CI ShellCheck severity diverges from release preflight, so warnings block releases after merge #auto-dispatch #bug ref:GH#41271
+- [x] t19505 fix: PR CI ShellCheck severity diverges from release preflight, so warnings block releases after merge #auto-dispatch #bug ref:GH#41271 pr:#41276 completed:2026-12-03
 
 - [ ] t19508 fix: repo-verify pre-push tests 13b2-13b4 fail when bun is installed on host #auto-dispatch #bug ref:GH#41287
 
