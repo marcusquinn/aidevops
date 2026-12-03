@@ -12,10 +12,8 @@ from collections import defaultdict, deque
 
 
 KNOWN_OUTCOMES = {'success', 'failed', 'deferred', 'escalated'}
-NOOP_RESULTS = {'worker_noop', 'no_work', 'noop'}
+NOOP_RESULTS = {'worker_noop', 'no_work', 'noop', 'verification_deferred'}
 RATE_LIMIT_RESULTS = {'rate_limit', 'rate_limit_fast'}
-# Completion proof deferred by a GitHub rate budget: neither success nor failure.
-DEFERRED_RESULTS = {'verification_deferred'}
 PROVIDER_5XX = {'500', '502', '503', '504'}
 # t19351: task outcomes that fewer concurrent workers cannot prevent. The
 # capacity cap (--capacity-pressure) ignores them; guardrails and pacing do not.
@@ -115,8 +113,6 @@ def provider_signals(item, result):
 
 def terminal_counts(item, outcomes, result):
     """Return reconciled generic success and failure counts."""
-    if result in DEFERRED_RESULTS:
-        return 0, 0
     outcome = matching_outcome(item, outcomes)
     effective = str(outcome.get('effective_outcome') or '') if outcome else ''
     if effective == 'success':
