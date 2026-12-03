@@ -312,7 +312,12 @@ _hrw_pr_less_terminal_complete() {
 		_HRW_REVIEW_TRIAGE_CANDIDATE=1
 	fi
 	_HRW_PR_LESS_REJECTION="issue_not_closed"
-	jq -e '.state == "closed"' <<<"$issue_json" >/dev/null 2>&1 || return 1
+	if ! jq -e '.state == "closed"' <<<"$issue_json" >/dev/null 2>&1; then
+		# A successful read that shows the issue open is definitive; it outranks
+		# any rate-limit deferral recorded by an earlier failed read.
+		_HRW_VERIFICATION_DEFERRED=""
+		return 1
+	fi
 	if _hrw_data_only_terminal_complete "$session_key" "$work_dir" "$issue_number" "$repo_slug" "$issue_json" ||
 		_hrw_report_only_terminal_complete "$session_key" "$work_dir" "$issue_number" "$repo_slug" "$issue_json" ||
 		_hrw_consolidation_terminal_complete "$session_key" "$work_dir" "$issue_number" "$repo_slug" "$issue_json" ||
