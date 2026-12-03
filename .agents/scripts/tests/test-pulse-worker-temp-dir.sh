@@ -142,6 +142,50 @@ test_cleanup_sweeps_stale_research_staging() {
 	return 0
 }
 
+# GH#41202: worker launch must not run the temp sweeps; the per-cycle wrapper
+# is interval-stamped and single-flight.
+test_worker_log_setup_does_not_sweep() {
+	local root=""
+	root=$(aidevops_pulse_tmp_root)
+	local old_log="${root}/pulse-launch-sweep-probe.log"
+	: >"$old_log"
+	touch -t 202601010000 "$old_log"
+	_dlw_setup_worker_log "owner/repo" "12346" >/dev/null
+	[[ -e "$old_log" ]] || return 1
+	rm -f "$old_log"
+	return 0
+}
+
+test_cleanup_throttled_interval_and_lock() {
+	local root=""
+	root=$(aidevops_pulse_tmp_root)
+	local probe="${root}/pulse-throttle-probe.log"
+	rm -rf "${root}/.tmp-cleanup.lock" "${root}/.tmp-cleanup.stamp"
+	: >"$probe"
+	touch -t 202601010000 "$probe"
+	# A live lock owner makes the call a no-op.
+	mkdir "${root}/.tmp-cleanup.lock"
+	printf '%s\n' "$$" >"${root}/.tmp-cleanup.lock/pid"
+	aidevops_pulse_tmp_cleanup_throttled 60
+	[[ -e "$probe" ]] || return 1
+	[[ -d "${root}/.tmp-cleanup.lock" ]] || return 1
+	# A dead owner is reclaimed and the sweep runs, releasing the lock.
+	printf '%s\n' "999999" >"${root}/.tmp-cleanup.lock/pid"
+	aidevops_pulse_tmp_cleanup_throttled 60
+	[[ ! -e "$probe" ]] || return 1
+	[[ ! -e "${root}/.tmp-cleanup.lock" ]] || return 1
+	[[ -s "${root}/.tmp-cleanup.stamp" ]] || return 1
+	# A fresh stamp skips the sweep.
+	: >"$probe"
+	touch -t 202601010000 "$probe"
+	aidevops_pulse_tmp_cleanup_throttled 60
+	[[ -e "$probe" ]] || return 1
+	# Interval 0 sweeps on every call.
+	AIDEVOPS_PULSE_TMP_CLEANUP_INTERVAL_SECONDS=0 aidevops_pulse_tmp_cleanup_throttled 60
+	[[ ! -e "$probe" ]] || return 1
+	return 0
+}
+
 main() {
 	setup
 	if test_fallback_home_workspace; then record "fallback home pulse tmp" 0; else record "fallback home pulse tmp" 1; fi
@@ -151,6 +195,8 @@ main() {
 	if test_cleanup_removes_only_old_pulse_logs; then record "cleanup removes old pulse logs" 0; else record "cleanup removes old pulse logs" 1; fi
 	if test_cleanup_sweeps_stale_todo_sync_workspace; then record "cleanup sweeps stale TODO-sync workspaces" 0; else record "cleanup sweeps stale TODO-sync workspaces" 1; fi
 	if test_cleanup_sweeps_stale_research_staging; then record "cleanup sweeps stale research-staging children" 0; else record "cleanup sweeps stale research-staging children" 1; fi
+	if test_worker_log_setup_does_not_sweep; then record "worker log setup does not sweep temp dirs" 0; else record "worker log setup does not sweep temp dirs" 1; fi
+	if test_cleanup_throttled_interval_and_lock; then record "throttled cleanup honours interval stamp and lock" 0; else record "throttled cleanup honours interval stamp and lock" 1; fi
 	teardown
 	printf '\nPassed: %s, Failed: %s\n' "$PASS" "$FAIL"
 	[[ "$FAIL" -eq 0 ]] || return 1

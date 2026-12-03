@@ -993,6 +993,16 @@ _pulse_pipeline_maintenance_stages() {
 			bash "$_dfc_script" scan || true
 	fi
 
+	# GH#41202: temp-dir sweeps run here, after dispatch, once per cycle. They
+	# used to run in every worker launch (_dlw_setup_worker_log), where six
+	# parallel candidates stalled on one hung sweep for 600s each. The helper is
+	# interval-stamped and single-flight, so a short cycle or a peer makes this
+	# a no-op; per-sweep timings land in dispatch-stages.tsv as cleanup.*.
+	if declare -F aidevops_pulse_tmp_cleanup_throttled >/dev/null 2>&1; then
+		run_stage_with_timeout "pulse_tmp_cleanup" "$PRE_RUN_STAGE_TIMEOUT" \
+			aidevops_pulse_tmp_cleanup_throttled "${AIDEVOPS_PULSE_TMP_MAX_AGE_MINUTES:-2880}" || true
+	fi
+
 	return 0
 }
 
