@@ -42,6 +42,8 @@ _worker_headless_contract_setup_text() {
 This is a HEADLESS worker session. No user is present. No user input is available.
 You must drive autonomously to completion or an evidence-backed BLOCKED outcome.
 
+Partial-delivery continuations (`partial-delivery/v1`, `kind=merged-partial-continuation`): continue the first unfinished ledger row from the refreshed base; no net diff on a previously merged branch is not a blocker. The issue's own `status:in-progress` claim label and earlier finished work-log entries are not concurrent ownership: only an unexpired foreign `DISPATCH_LEASE` (different runner/device) establishes that owner; preserve all enforced process/worktree ownership guards.
+
 Setup shortcuts -- the dispatcher has already done these for you:
 - Your worktree is pre-created. $WORKER_WORKTREE_PATH contains the path. You are
   already in a safe linked worktree. Do NOT call pre-edit-check.sh,

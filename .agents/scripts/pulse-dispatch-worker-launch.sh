@@ -616,10 +616,32 @@ _dlw_resume_existing_worktree() {
 	return 0
 }
 
+# A trusted partial-merge receipt nominates a PR; GitHub must still confirm
+# its merge and exact source repository before its branch is retired from reuse.
+_dlw_merged_partial_branch() {
+	local issue_number="$1" repo_slug="$2"
+	local comments="" pr_number="" pr_json=""
+	[[ "$repo_slug" == */* ]] || return 1
+	comments=$(gh api --paginate --slurp "repos/${repo_slug}/issues/${issue_number}/comments?per_page=100" 2>/dev/null) || return 1
+	pr_number=$(printf '%s' "$comments" | jq -r '
+		flatten | map(select(.author_association | . == "OWNER" or . == "MEMBER" or . == "COLLABORATOR"))
+		| sort_by(.created_at, .id) | reverse
+		| [.[] | (.body // "") | capture("<!-- aidevops:ops kind=merged-partial-continuation pr=(?<pr>[0-9]+)(?: | -->)").pr][0] // empty
+	') || return 1
+	[[ "$pr_number" =~ ^[1-9][0-9]*$ ]] || return 1
+	pr_json=$(gh api "repos/${repo_slug}/pulls/${pr_number}" 2>/dev/null) || return 1
+	printf '%s' "$pr_json" | jq -er --arg repo "$repo_slug" '
+		select(.merged == true and .head.repo.full_name == $repo and .base.repo.full_name == $repo)
+		| .head.ref | select(type == "string" and length > 0)
+	' || return 1
+	return 0
+}
+
 _dlw_precreate_worktree() {
 	local issue_number="$1"
 	local repo_path="$2"
 	_dlw_reset_precreated_worktree_state
+	_DLW_PARTIAL_CONTINUATION_BRANCH=""
 	local _precreate_session="dispatch-precreate-${issue_number}"
 
 	local _wt_helper="${SCRIPT_DIR}/worktree-helper.sh"
@@ -634,10 +656,19 @@ _dlw_precreate_worktree() {
 	_DLW_LAUNCH_TASK="$issue_number" _DLW_LAUNCH_REPO="${repo_slug:-}"
 	local _select_rc=0
 	_dlw_select_issue_worktree "$repo_path" "$issue_number" "${repo_slug:-}" || _select_rc=$?
-	if [[ "$_select_rc" -eq 0 ]]; then
+	# Do not erase/reset a merged generation: leave it for guarded cleanup and
+	# create from the already refreshed seed. A newer unfinished branch remains
+	# resumable even while the old receipt is still present on the issue.
+	local merged_partial_branch=""
+	merged_partial_branch=$(_dlw_merged_partial_branch "$issue_number" "${repo_slug:-}") || merged_partial_branch=""
+	if [[ "$_select_rc" -eq 0 && "$_DLW_REUSE_BRANCH" != "$merged_partial_branch" ]]; then
 		_DLW_WORKTREE_GENERATION="$_DLW_REUSE_GENERATION"
 		_dlw_resume_existing_worktree "$issue_number" "$repo_path" "$_DLW_REUSE_PATH" "$_DLW_REUSE_BRANCH"
 		return $?
+	fi
+	if [[ "$_select_rc" -eq 0 && -n "$merged_partial_branch" ]]; then
+		echo "[dispatch_with_dedup] Starting fresh partial continuation for #${issue_number}; preserving merged branch ${merged_partial_branch}" >>"$LOGFILE"
+		_select_rc=1
 	fi
 	[[ "$_select_rc" -eq 1 ]] || { _DLW_PRECREATE_FAILURE_REASON="$_DLW_REUSE_REFUSAL"; return 1; }
 
@@ -688,6 +719,9 @@ _dlw_precreate_worktree() {
 	if [[ "$_wt_rc" -eq 0 && -n "$_path" && -d "$_path" ]]; then
 		_DLW_WORKTREE_PATH="$_path"
 		_DLW_WORKTREE_BRANCH="$_branch"
+		if [[ -n "$merged_partial_branch" ]]; then
+			_DLW_PARTIAL_CONTINUATION_BRANCH="$_branch"
+		fi
 		# Reject before dispatcher registration; the real helper has already
 		# registered ownership, so compensate that exact attempt (GH#35828).
 		if [[ -n "$_managed_create" ]]; then
@@ -1658,6 +1692,7 @@ _dlw_nohup_launch() {
 		AIDEVOPS_DISPATCH_LEASE_DEVICE="${_claim_lease_device:-}"
 		AIDEVOPS_DISPATCH_TIER="$dispatch_model_tier"
 		AIDEVOPS_DISPATCH_MODEL="$selected_model"
+		AIDEVOPS_PARTIAL_CONTINUATION_BRANCH="${_DLW_PARTIAL_CONTINUATION_BRANCH:-}"
 	)
 	_dlw_append_model_ab_env
 	_dlw_append_node_tool_env "$worker_worktree_path"
