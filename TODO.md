@@ -2633,6 +2633,12 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19485 perf: session-miner extraction scans whole part table for changed stores #auto-dispatch #performance ref:GH#41198 pr:#41199 completed:2026-12-03
 
+- [ ] t19486 security-audit: pinned checksum-verified gitleaks, trivy, zizmor and osv-scanner #auto-dispatch #enhancement #interactive tier:standard ~3h ref:GH#41211 logged:2026-12-03 -> [todo/tasks/t19486-brief.md]
+
+- [ ] t19487 security-audit: JSON schema for security findings and audit reports #auto-dispatch #enhancement #interactive tier:standard ~2h ref:GH#41212 logged:2026-12-03 -> [todo/tasks/t19487-brief.md]
+
+- [ ] t19488 security-audit: import getsentry gha-security-review skill (Apache-2.0) and wire it into /security-audit #auto-dispatch #enhancement #interactive tier:standard ~2h ref:GH#41213 logged:2026-12-03 -> [todo/tasks/t19488-brief.md]
+
 ## In Progress
 
 - [x] t18849 fix: stop .archive-verify-* scratch leaks from killed archive verification and unbounded prune #bug #type:bug #interactive tier:standard ref:GH#36468 assignee:alex-solovyev pr:#36472 logged:2026-11-02 started:2026-11-02 -> [todo/tasks/t18849-brief.md] completed:2026-11-02
