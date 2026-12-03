@@ -41,9 +41,10 @@ def time_scope_clause(since_ms: Optional[int], column: str) -> str:
 def session_scope_clause(since_ms: Optional[int], column: str = "s.id") -> str:
     """Prune inactive sessions before scanning their indexed messages or parts.
 
-    Keep the exact time_scope_clause as well. Session updates can lag part
-    writes, so allow one hour of slack, matching the pulse unchanged-store
-    probe's bound. With no watermark, preserve the full-history query.
+    Keep the exact time_scope_clause as well. Child writes can occur after
+    their parent session's last update, with no guaranteed maximum lag, so
+    include sessions with recent messages or parts regardless of parent time.
+    With no watermark, preserve the full-history query.
     """
     if since_ms is None:
         return ""
@@ -52,7 +53,9 @@ def session_scope_clause(since_ms: Optional[int], column: str = "s.id") -> str:
     # Only the allowlisted SQL identifier is interpolated; the watermark is bound.
     return (
         f" AND {column} IN (SELECT id FROM session"  # nosec B608
-        " WHERE time_updated >= :since_ms - 3600000)"
+        " WHERE time_updated >= :since_ms"
+        " UNION SELECT session_id FROM message WHERE time_created > :since_ms"
+        " UNION SELECT session_id FROM part WHERE time_created > :since_ms)"
     )
 
 

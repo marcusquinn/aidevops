@@ -45,6 +45,8 @@ INSERT INTO message VALUES ('m-target-new', 's-target', '{"role":"user","modelID
 INSERT INTO part VALUES ('p-target', 's-target', 'm-target', '{"type":"text","text":"Always use target repo scoped insights for contributor reports."}', 1100);
 INSERT INTO part VALUES ('p-other', 's-other', 'm-other', '{"type":"text","text":"Always use unrelated other project insights for contributor reports."}', 3100);
 INSERT INTO part VALUES ('p-target-new', 's-target', 'm-target-new', '{"type":"text","text":"Always use newly observed target repo insights for contributor reports."}', 2100);
+-- Recent children must survive even when parent updates lag by over an hour.
+UPDATE session SET time_updated = -7200000;
 SQL
 
 python3 "${REPO_ROOT}/.agents/scripts/session-miner/extract.py" \
