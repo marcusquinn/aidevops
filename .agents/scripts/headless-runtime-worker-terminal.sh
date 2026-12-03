@@ -92,25 +92,29 @@ _worker_external_terminal_complete() {
 # _HRW_GH_READ_OUT (never via command substitution, which would lose the flag).
 # Args: $@ = arguments for `gh api`
 _hrw_gh_api_read() {
-	local err_file="" out="" rc=0 err=""
+	local err_file="" rc=0
 	err_file=$(mktemp) || return 1
 	_HRW_GH_READ_OUT=""
-	out=$(gh api "$@" 2>"$err_file") || rc=$?
-	if [[ "$rc" -ne 0 ]]; then
-		err=$(head -c 4096 "$err_file")
-		if [[ "$rc" -eq 75 ]] ||
-			[[ "$err" == *"error_kind=github-api-read-deferred"* ]] ||
-			[[ "$err" == *"API rate limit"* ]] ||
-			[[ "$err" == *"rate limit exceeded"* ]] ||
-			[[ "$err" == *"HTTP 429"* ]] ||
-			{ declare -F _gh_primary_cooldown_active >/dev/null 2>&1 && _gh_primary_cooldown_active core; }; then
-			_HRW_VERIFICATION_DEFERRED=1
-		fi
-		rm -f "$err_file"
-		return "$rc"
-	fi
+	_HRW_GH_READ_OUT=$(gh api "$@" 2>"$err_file") || rc=$?
+	[[ "$rc" -eq 0 ]] || _hrw_gh_read_classify_failure "$rc" "$err_file"
 	rm -f "$err_file"
-	_HRW_GH_READ_OUT="$out"
+	return "$rc"
+}
+
+# Flag a failed read as deferred when it reports a rate-budget refusal.
+# Args: $1 = gh exit status, $2 = file holding the captured stderr
+_hrw_gh_read_classify_failure() {
+	local rc="$1" err_file="$2" err=""
+	err=$(head -c 4096 "$err_file")
+	case "$rc|$err" in
+	75\|* | *error_kind=github-api-read-deferred* | *"API rate limit"* | *"rate limit exceeded"* | *"HTTP 429"*)
+		_HRW_VERIFICATION_DEFERRED=1
+		return 0
+		;;
+	esac
+	if declare -F _gh_primary_cooldown_active >/dev/null 2>&1 && _gh_primary_cooldown_active core; then
+		_HRW_VERIFICATION_DEFERRED=1
+	fi
 	return 0
 }
 
