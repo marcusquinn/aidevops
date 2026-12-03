@@ -178,7 +178,9 @@ def extract_error_stats(
         FROM part p
         JOIN session s ON p.session_id = s.id
         WHERE json_extract(p.data, '$.type') = 'tool'
-    """ + repo_scope_clause(repo_dir) + session_scope_clause(since_ms, "p.session_id") + time_scope_clause(since_ms, "p.time_created") + """
+    """ + repo_scope_clause(repo_dir)
+        + session_scope_clause(since_ms, "p.session_id")
+        + time_scope_clause(since_ms, "p.time_created") + """
         GROUP BY tool
         ORDER BY total DESC
     """, params).fetchall()
@@ -198,7 +200,9 @@ def extract_error_stats(
         JOIN session s ON p.session_id = s.id
         WHERE json_extract(p.data, '$.type') = 'tool'
           AND json_extract(p.data, '$.state.status') = 'error'
-    """ + repo_scope_clause(repo_dir) + session_scope_clause(since_ms, "p.session_id") + time_scope_clause(since_ms, "p.time_created"), params).fetchall()
+    """ + repo_scope_clause(repo_dir)
+        + session_scope_clause(since_ms, "p.session_id")
+        + time_scope_clause(since_ms, "p.time_created"), params).fetchall()
     category_counts = defaultdict(int)
     for row in error_rows:
         category_counts[classify_error(row["err"] or "")] += 1
@@ -209,7 +213,9 @@ def extract_error_stats(
         FROM message m
         JOIN session s ON m.session_id = s.id
         WHERE json_extract(m.data, '$.role') = 'assistant'
-    """ + repo_scope_clause(repo_dir) + session_scope_clause(since_ms, "m.session_id") + time_scope_clause(since_ms, "m.time_created") + """
+    """ + repo_scope_clause(repo_dir)
+        + session_scope_clause(since_ms, "m.session_id")
+        + time_scope_clause(since_ms, "m.time_created") + """
         GROUP BY model
         ORDER BY cnt DESC
         LIMIT 10
@@ -222,7 +228,9 @@ def extract_error_stats(
                MAX(time_created) as latest
         FROM session s
         WHERE 1 = 1
-    """ + repo_scope_clause(repo_dir) + session_scope_clause(since_ms) + time_scope_clause(since_ms, "s.time_updated"), params).fetchone()
+    """ + repo_scope_clause(repo_dir)
+        + session_scope_clause(since_ms)
+        + time_scope_clause(since_ms, "s.time_updated"), params).fetchone()
     stats["sessions"] = {
         "total": session_row["cnt"],
         "earliest": session_row["earliest"],
