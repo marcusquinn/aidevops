@@ -4,9 +4,8 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
-import { correctOpenTodoAsk, dropAskForUserStop, markAskDelivered } from "./session-continuation-ask.mjs";
+import { correctUserAsk, dropUndeliveredAsk, markSteeringDelivered } from "./session-continuation-ask.mjs";
 import { addEditedPaths, captureCheck, defaultDirtyEdits } from "./session-continuation-capture.mjs";
-import { correctFilingPermissionAsk, markFilingDelivered } from "./session-continuation-filing.mjs";
 import {
   detectLoop,
   emptyLoopState,
@@ -276,9 +275,7 @@ function completeText(state, input, output) {
   const result = correctTodoYield(state, input, output);
   if (result.corrected) return result;
   const queue = (kind, text) => queueSteering(state, input, kind, text);
-  const filing = correctFilingPermissionAsk(state, scopeFor(state, input), output, queue);
-  if (filing.corrected) return filing;
-  const ask = correctOpenTodoAsk(state, scopeFor(state, input), output, queue);
+  const ask = correctUserAsk(state, scopeFor(state, input), output, queue);
   return ask.corrected ? ask : correctUncapturedCloseout(state, input, output);
 }
 
@@ -309,14 +306,13 @@ function deliverSteering(state, input, output) {
   const pending = key ? state.steering.get(key) : null;
   if (!pending) return { injected: false };
   state.steering.delete(key);
-  if (pending.kind === "ask" && dropAskForUserStop(messages)) return { injected: false };
+  if (dropUndeliveredAsk(pending, messages)) return { injected: false };
   const id = `continuation-steering-${Date.now()}`;
   messages.push({
     info: { id, sessionID: key, role: "user", time: { created: Date.now() }, parentID: "" },
     parts: [{ id: `${id}-part`, sessionID: key, messageID: id, type: "text", text: pending.text, synthetic: true }],
   });
-  if (pending.kind === "filing") markFilingDelivered(state, scopeFor(state, { sessionID: key }));
-  if (pending.kind === "ask") markAskDelivered(state, scopeFor(state, { sessionID: key }));
+  markSteeringDelivered(pending.kind, state, scopeFor(state, { sessionID: key }));
   return { injected: true, kind: pending.kind, text: pending.text };
 }
 
