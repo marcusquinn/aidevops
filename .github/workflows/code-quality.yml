@@ -236,6 +236,8 @@ jobs:
     steps:
     - name: Checkout code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        fetch-depth: 0
 
     - name: ShellCheck (cross-platform)
       if: needs.detect-scope.outputs.shell == 'true'
@@ -261,6 +263,42 @@ jobs:
         echo ""
         echo "${failed} script(s) failed ShellCheck on ${{ matrix.os }}"
         exit 1
+
+    # t19505 (GH#41271): the release preflight
+    # (.agents/scripts/version-manager-preflight.sh, _run_shellcheck_on_changed_files)
+    # runs `shellcheck --severity=warning` on the WHOLE content of every changed
+    # *.sh file. The full-repo gate above is `-S error`, so a PR touching a file
+    # with legacy warning-level findings (e.g. SC2337) merged green and then
+    # failed the next release. Keep this severity in sync with the preflight.
+    - name: ShellCheck changed files at release-preflight severity (warning)
+      if: needs.detect-scope.outputs.shell == 'true' && github.event_name == 'pull_request'
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: |
+        set -euo pipefail
+        merge_base=$(git merge-base "${HEAD_SHA}" "${BASE_SHA}")
+        changed=$(git diff --name-only --diff-filter=d "${merge_base}" "${HEAD_SHA}" -- '*.sh' || true)
+        if [ -z "$changed" ]; then
+          echo "No changed shell files."
+          exit 0
+        fi
+        report="${RUNNER_TEMP}/shellcheck-warning-report.txt"
+        : > "$report"
+        count=0
+        while IFS= read -r f; do
+          [ -f "$f" ] || continue
+          count=$((count + 1))
+          shellcheck --severity=warning -f gcc "$f" >> "$report" 2>&1 || true
+        done <<<"$changed"
+        echo "Checked ${count} changed shell file(s) at --severity=warning"
+        if [ -s "$report" ]; then
+          cat "$report"
+          echo ""
+          echo "::error::Changed shell files have warning-level ShellCheck findings that the release preflight (shellcheck --severity=warning) rejects. Fix them in this PR."
+          exit 1
+        fi
+        echo "Changed shell files passed ShellCheck at warning severity"
 
     - name: Bash 3.2 syntax validation (pinned bash:3.2 container)
       if: needs.detect-scope.outputs.shell == 'true'
