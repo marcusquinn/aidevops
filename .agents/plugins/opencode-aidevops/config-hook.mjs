@@ -411,7 +411,8 @@ export function createConfigHook(deps) {
     });
     captureLocalOnlyMcpConfig(config.mcp, repositoryDir);
     const agentTools = applyAgentMcpTools(config);
-    const directories = registerManagedDirectoryPermissions(config) + registerWorkerRuntimePermissions(config);
+    const directories = registerManagedDirectoryPermissions(config, process.env, { repositoryDir }) +
+      registerWorkerRuntimePermissions(config);
     const permissionGrants = registerApprovedWorkerPermissions(config, { repositoryDir });
     agents += userMcpAgents + registerResearchOnlyAgent(config, agentsDir);
     registerAgentRoutingIntent(

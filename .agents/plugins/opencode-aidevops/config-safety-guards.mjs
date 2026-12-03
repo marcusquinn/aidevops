@@ -3,9 +3,9 @@
 
 // Managed-directory, agent-availability, and public-triage capability guards.
 
-import { appendFileSync, realpathSync } from "fs";
-import { tmpdir } from "os";
-import { join } from "path";
+import { appendFileSync, readFileSync, realpathSync } from "fs";
+import { homedir, tmpdir } from "os";
+import { basename, dirname, join } from "path";
 import { execFileSync } from "child_process";
 import {
   applyRemoteInteractiveAgentSelection,
@@ -62,23 +62,122 @@ function runtimeManagedExternalDirectories(env) {
   return promptDir ? [promptDir, `${promptDir}/**`] : [];
 }
 
-export function managedExternalDirectories(env = process.env) {
+function managedWorktreeBase(env) {
   const isConfigured = Object.hasOwn(env, "AIDEVOPS_WORKTREE_BASE_DIR");
   const configured = env.AIDEVOPS_WORKTREE_BASE_DIR;
   const worktreeBase = isConfigured ? configured.replace(/\/+$/, "") : "~/Git/_worktrees";
   if (isConfigured && (!worktreeBase.startsWith("/") || worktreeBase === "/")) {
     throw new TypeError("AIDEVOPS_WORKTREE_BASE_DIR must be a non-root absolute path");
   }
+  return worktreeBase;
+}
+
+// GH#41159: with isolation, only this repository's `<name>-*` worktrees are
+// allowed instead of the whole worktree base. Default behaviour is unchanged.
+export function managedExternalDirectories(env = process.env, isolation = null) {
+  const worktreeBase = managedWorktreeBase(env);
+  const worktreeRules = isolation
+    ? [`${worktreeBase}/${isolation.worktreeName}-*`, `${worktreeBase}/${isolation.worktreeName}-*/**`]
+    : [worktreeBase, `${worktreeBase}/**`];
   return [
     ...STABLE_MANAGED_EXTERNAL_DIRECTORIES,
-    worktreeBase,
-    `${worktreeBase}/**`,
+    ...worktreeRules,
     ...runtimeManagedExternalDirectories(env),
     ...[...tempDirectories].sort().flatMap((path) => [path, `${path}/**`]),
   ];
 }
 
-function addManagedDirectoryRules(target, env) {
+// Deny rules that close the `<name>-*` prefix collision: worktrees of another
+// registered repository whose worktree name starts with `<name>-`.
+export function isolatedExternalDirectoryDenies(env = process.env, isolation = null) {
+  if (!isolation) return [];
+  const worktreeBase = managedWorktreeBase(env);
+  return isolation.collidingNames.flatMap((name) => [
+    `${worktreeBase}/${name}-*`,
+    `${worktreeBase}/${name}-*/**`,
+  ]);
+}
+
+const SAFE_WORKTREE_NAME = /^[a-z0-9][a-z0-9._-]*$/;
+
+function expandHome(path, home) {
+  if (path === "~") return home;
+  return path.startsWith("~/") ? join(home, path.slice(2)) : path;
+}
+
+function resolvedPath(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path.replace(/\/+$/, "");
+  }
+}
+
+// Mirrors aidevops_repo_worktree_name (.agents/scripts/worktree-paths.sh):
+// `<owner>-<repo>` for an owner-nested clone under a Git parent directory,
+// otherwise the checkout basename; always lowercase.
+export function repoWorktreeName(canonicalRoot, reposConfig, home = homedir()) {
+  const parents = [
+    ...(Array.isArray(reposConfig?.git_parent_dirs) ? reposConfig.git_parent_dirs : []),
+    join(home, "Git"),
+  ].filter((parent) => typeof parent === "string" && parent);
+  let relative = "";
+  for (const parent of parents) {
+    const parentDir = expandHome(parent, home).replace(/\/+$/, "");
+    if (canonicalRoot.startsWith(`${parentDir}/`)) {
+      relative = canonicalRoot.slice(parentDir.length + 1);
+      break;
+    }
+  }
+  const segments = relative.split("/");
+  const name = segments.length === 2 ? segments.join("-") : basename(canonicalRoot);
+  return name.toLowerCase();
+}
+
+function canonicalRootFor(repositoryDir) {
+  try {
+    const commonDir = execFileSync(
+      "git",
+      ["-C", repositoryDir, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 },
+    ).trim();
+    return commonDir ? resolvedPath(dirname(commonDir)) : "";
+  } catch {
+    return "";
+  }
+}
+
+// GH#41159: opt-in per repository via repos.json `initialized_repos[]`
+// `isolate_external_reads: true` (a registry a worktree cannot edit). Returns
+// null, keeping the default all-worktrees allow, whenever the session's
+// repository, its registration or the flag cannot be resolved.
+export function resolveExternalReadIsolation(repositoryDir, env = process.env, home = homedir()) {
+  if (typeof repositoryDir !== "string" || !repositoryDir) return null;
+  const reposFile = env.AIDEVOPS_REPOS_JSON || join(home, ".config", "aidevops", "repos.json");
+  let reposConfig;
+  try {
+    reposConfig = JSON.parse(readFileSync(reposFile, "utf8"));
+  } catch {
+    return null;
+  }
+  const entries = Array.isArray(reposConfig?.initialized_repos)
+    ? reposConfig.initialized_repos.filter((entry) => typeof entry?.path === "string" && entry.path)
+    : [];
+  const canonicalRoot = canonicalRootFor(repositoryDir);
+  if (!canonicalRoot) return null;
+  const registered = entries.map((entry) => ({ entry, root: resolvedPath(expandHome(entry.path, home)) }));
+  const own = registered.find(({ root }) => root === canonicalRoot);
+  if (own?.entry.isolate_external_reads !== true) return null;
+  const worktreeName = repoWorktreeName(canonicalRoot, reposConfig, home);
+  if (!SAFE_WORKTREE_NAME.test(worktreeName)) return null;
+  const collidingNames = [...new Set(registered
+    .filter(({ root }) => root !== canonicalRoot)
+    .map(({ root }) => repoWorktreeName(root, reposConfig, home))
+    .filter((name) => SAFE_WORKTREE_NAME.test(name) && name.startsWith(`${worktreeName}-`)))].sort();
+  return { worktreeName, collidingNames };
+}
+
+function addManagedDirectoryRules(target, env, isolation = null) {
   if (typeof target.permission === "string") {
     const defaultPermission = target.permission;
     target.permission = {
@@ -95,27 +194,40 @@ function addManagedDirectoryRules(target, env) {
   const rules = typeof existing === "string"
     ? { "*": existing }
     : { ...existing };
-  const configuredWorktreeBase = managedExternalDirectories(env)[STABLE_MANAGED_EXTERNAL_DIRECTORIES.length];
+  const configuredWorktreeBase = managedWorktreeBase(env);
   if (configuredWorktreeBase !== "~/Git/_worktrees") {
     delete rules["~/Git/_worktrees"];
     delete rules["~/Git/_worktrees/**"];
   }
+  if (isolation) {
+    // An isolated repository must not keep a whole-base allow from user config.
+    delete rules[configuredWorktreeBase];
+    delete rules[`${configuredWorktreeBase}/**`];
+  }
   let count = 0;
-  for (const path of managedExternalDirectories(env)) {
-    if (rules[path] !== "allow") count++;
+  const managedRules = [
+    ...managedExternalDirectories(env, isolation).map((path) => [path, "allow"]),
+    ...isolatedExternalDirectoryDenies(env, isolation).map((path) => [path, "deny"]),
+  ];
+  for (const [path, action] of managedRules) {
+    if (rules[path] !== action) count++;
     // OpenCode uses the last matching rule, so managed exceptions must follow
-    // broad user defaults such as `"*": "ask"`.
+    // broad user defaults such as `"*": "ask"`, and collision denies must
+    // follow the `<name>-*` allow.
     delete rules[path];
-    rules[path] = "allow";
+    rules[path] = action;
   }
   target.permission.external_directory = rules;
   return count;
 }
 
-export function registerManagedDirectoryPermissions(config, env = process.env) {
-  let count = addManagedDirectoryRules(config, env);
+export function registerManagedDirectoryPermissions(config, env = process.env, options = {}) {
+  const isolation = options.isolation !== undefined
+    ? options.isolation
+    : resolveExternalReadIsolation(options.repositoryDir, env, options.home);
+  let count = addManagedDirectoryRules(config, env, isolation);
   for (const agent of Object.values(config.agent || {})) {
-    count += addManagedDirectoryRules(agent, env);
+    count += addManagedDirectoryRules(agent, env, isolation);
   }
   return count;
 }

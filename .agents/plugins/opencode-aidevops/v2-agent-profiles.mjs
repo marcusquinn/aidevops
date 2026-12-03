@@ -4,7 +4,11 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { managedExternalDirectories } from "./config-safety-guards.mjs";
+import {
+  isolatedExternalDirectoryDenies,
+  managedExternalDirectories,
+  resolveExternalReadIsolation,
+} from "./config-safety-guards.mjs";
 
 const SOURCE = /^([A-Za-z0-9 +.-]+),([a-z0-9-]+\.md),([^\n]*?),((?:simple|standard|thinking))(?:,|$)/;
 // Host releases differ (shell/bash, subagent/task); rules for unused aliases never match.
@@ -95,10 +99,18 @@ export function registerV2PrimaryProfiles(editor, profiles) {
  * otherwise send every headless read of deployed workflows to the broker
  * (GH#35170). Read/edit/write fencing remains per-action.
  */
-export function registerV2ManagedDirectoryPermissions(editor, env = process.env, home = homedir()) {
-  const resources = managedExternalDirectories(env)
-    .map((path) => (path === "~" || path.startsWith("~/") ? `${home}${path.slice(1)}` : path));
-  const rules = resources.map((resource) => ({ action: "external_directory", resource, effect: "allow" }));
+export function registerV2ManagedDirectoryPermissions(editor, env = process.env, home = homedir(), options = {}) {
+  const isolation = options.isolation !== undefined
+    ? options.isolation
+    : resolveExternalReadIsolation(options.repositoryDir, env, home);
+  const expand = (path) => (path === "~" || path.startsWith("~/") ? `${home}${path.slice(1)}` : path);
+  // GH#41159: collision denies follow the allows (last matching rule wins).
+  const rules = [
+    ...managedExternalDirectories(env, isolation)
+      .map((path) => ({ action: "external_directory", resource: expand(path), effect: "allow" })),
+    ...isolatedExternalDirectoryDenies(env, isolation)
+      .map((path) => ({ action: "external_directory", resource: expand(path), effect: "deny" })),
+  ];
   let updated = 0;
   for (const agent of editor.list()) {
     editor.update(agent.id, (draft) => draft.permissions.push(...rules.map((rule) => ({ ...rule }))));

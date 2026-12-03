@@ -4,10 +4,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { managedExternalDirectories, registerManagedDirectoryPermissions } from "../config-hook.mjs";
+import { repoWorktreeName, resolveExternalReadIsolation } from "../config-safety-guards.mjs";
 
 const tempDirectories = new Set();
 function addTempDirectory(path) {
@@ -140,4 +142,91 @@ test("adds managed rules to per-agent permissions that override top-level defaul
     ...managedRules,
   });
   assert.deepEqual(config.agent.review.permission.external_directory, managedRules);
+});
+
+// GH#41159: per-repository opt-in narrowing of the worktree-base allow.
+function initialCommit(path) {
+  execFileSync("git", ["-C", path, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "init"]);
+}
+
+test("flag off keeps the whole worktree base allowed", () => {
+  for (const flag of [undefined, false, "true"]) {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "aidevops-isolation-")));
+    const foo = join(home, "Git", "foo");
+    mkdirSync(foo, { recursive: true });
+    execFileSync("git", ["init", "-q", foo]);
+    const reposFile = join(home, "repos.json");
+    writeFileSync(reposFile, JSON.stringify({ initialized_repos: [{ path: foo, isolate_external_reads: flag }] }));
+    assert.equal(resolveExternalReadIsolation(foo, { AIDEVOPS_REPOS_JSON: reposFile }, home), null);
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("flag on narrows the allow to this repo's worktrees and denies prefix collisions", () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "aidevops-isolation-")));
+  try {
+    const foo = join(home, "Git", "foo");
+    for (const name of ["foo", "foo-bar", "other"]) {
+      mkdirSync(join(home, "Git", name), { recursive: true });
+      execFileSync("git", ["init", "-q", join(home, "Git", name)]);
+    }
+    initialCommit(foo);
+    const worktree = join(home, "wt", "foo-feature");
+    execFileSync("git", ["-C", foo, "worktree", "add", "-q", "--detach", worktree, "HEAD"]);
+    const reposFile = join(home, "repos.json");
+    writeFileSync(reposFile, JSON.stringify({
+      initialized_repos: [
+        { path: "~/Git/foo", isolate_external_reads: true },
+        { path: "~/Git/foo-bar" },
+        { path: "~/Git/other" },
+      ],
+    }));
+    const env = { AIDEVOPS_REPOS_JSON: reposFile };
+
+    // Resolved from a linked worktree, as a worker session would be.
+    const isolation = resolveExternalReadIsolation(worktree, env, home);
+    assert.deepEqual(isolation, { worktreeName: "foo", collidingNames: ["foo-bar"] });
+
+    const config = {
+      permission: { external_directory: { "*": "ask", "~/Git/_worktrees/**": "allow" } },
+      agent: { "Build+": { permission: { external_directory: "ask" } } },
+    };
+    registerManagedDirectoryPermissions(config, env, { repositoryDir: worktree, home });
+    for (const target of [config, config.agent["Build+"]]) {
+      const rules = target.permission.external_directory;
+      assert.equal(rules["~/Git/_worktrees"], undefined);
+      assert.equal(rules["~/Git/_worktrees/**"], undefined);
+      assert.equal(rules["~/Git/_worktrees/foo-*"], "allow");
+      assert.equal(rules["~/Git/_worktrees/foo-*/**"], "allow");
+      assert.equal(rules["~/Git/_worktrees/foo-bar-*"], "deny");
+      assert.equal(rules["~/Git/_worktrees/foo-bar-*/**"], "deny");
+      assert.equal(rules["~/.aidevops/**"], "allow");
+      const keys = Object.keys(rules);
+      assert.ok(keys.indexOf("~/Git/_worktrees/foo-bar-*/**") > keys.indexOf("~/Git/_worktrees/foo-*/**"));
+      assert.equal(keys.some((key) => key.includes("other")), false);
+    }
+    // Idempotent on a second pass.
+    assert.equal(registerManagedDirectoryPermissions(config, env, { repositoryDir: worktree, home }), 0);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("unregistered or unresolvable repositories keep the default", () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "aidevops-isolation-")));
+  try {
+    const reposFile = join(home, "repos.json");
+    writeFileSync(reposFile, JSON.stringify({ initialized_repos: [{ path: "~/Git/foo", isolate_external_reads: true }] }));
+    assert.equal(resolveExternalReadIsolation(home, { AIDEVOPS_REPOS_JSON: reposFile }, home), null);
+    assert.equal(resolveExternalReadIsolation(undefined, { AIDEVOPS_REPOS_JSON: reposFile }, home), null);
+    assert.equal(resolveExternalReadIsolation(home, { AIDEVOPS_REPOS_JSON: join(home, "missing.json") }, home), null);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("owner-nested clones use the owner-repo worktree name", () => {
+  assert.equal(repoWorktreeName("/h/Git/Example-Org/Service", {}, "/h"), "example-org-service");
+  assert.equal(repoWorktreeName("/h/Git/project", {}, "/h"), "project");
+  assert.equal(repoWorktreeName("/srv/src/a/b/c", { git_parent_dirs: ["/srv/src"] }, "/h"), "c");
 });
