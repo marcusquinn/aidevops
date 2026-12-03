@@ -2631,7 +2631,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19482 fix(release): release status signature verification runs git fetch in the canonical checkout #auto-dispatch #bug ref:GH#41151 pr:#41165 completed:2026-12-02
 
-- [ ] t19485 perf: session-miner extraction scans whole part table for changed stores #auto-dispatch #performance ref:GH#41198
+- [x] t19485 perf: session-miner extraction scans whole part table for changed stores #auto-dispatch #performance ref:GH#41198 pr:#41199 completed:2026-12-03
 
 ## In Progress
 
