@@ -486,6 +486,7 @@ export async function AidevopsPlugin({ directory, client }) {
   const continuationGuard = createSessionContinuationGuard({
     repository: directory,
     checkpointHelper: join(SCRIPTS_DIR, "session-checkpoint-helper.sh"),
+    askSteering: !isHeadless(), // GH#41122: interactive-only
   });
   const sessionModels = createSessionModelStore();
   const sourceAccessRuntime = createSourceAccessRuntime({

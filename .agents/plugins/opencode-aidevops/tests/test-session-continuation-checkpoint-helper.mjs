@@ -182,6 +182,27 @@ fi
     assert.equal(blockerGuard.completeText({ sessionID: `filing-${name}` }, { text: askWith(ask) }).filing, true, `${name} remains filing-only`);
   }
 
+  // GH#41122: a question with open todos and no blocker report is steered
+  // once per session; the allowance is consumed on delivery. A user stop drops
+  // the steer, and headless sessions are never steered.
+  const question = "The hook is written. Should I also update the docs?";
+  writeTodos("ask", mixedTodos, "ask-todos");
+  assert.equal(blockerGuard.completeText({ sessionID: "ask" }, { text: question }).ask, true, "question with open todos is steered");
+  const askCall = request("ask");
+  assert.equal(blockerGuard.injectSteering({ sessionID: "ask" }, askCall).kind, "ask");
+  assert.match(askCall.messages.at(-1).parts[0].text, /name the sources you checked/);
+  assert.equal(blockerGuard.completeText({ sessionID: "ask" }, { text: question }).corrected, false, "second question in the session passes");
+  assert.equal(blockerGuard.completeText({ sessionID: "ask-none" }, { text: question }).corrected, false, "question without todos passes");
+  writeTodos("ask-stop", mixedTodos, "ask-stop-todos");
+  assert.equal(blockerGuard.completeText({ sessionID: "ask-stop" }, { text: question }).ask, true);
+  const stopCall = { messages: [{ info: { id: "u2", sessionID: "ask-stop", role: "user" }, parts: [{ type: "text", text: "stop here for now" }] }] };
+  assert.equal(blockerGuard.injectSteering({ sessionID: "ask-stop" }, stopCall).injected, false, "user stop drops the ask steer");
+  assert.equal(stopCall.messages.length, 1, "dropped steer adds no message");
+  const headlessGuard = createSessionContinuationGuard({ repository, checkpointAdapter: { load: () => null }, askSteering: false });
+  headlessGuard.beforeTool({ sessionID: "ask-headless", tool: "todowrite", callID: "h1" }, { args: { todos: mixedTodos } });
+  headlessGuard.afterTool({ sessionID: "ask-headless", tool: "todowrite", callID: "h1" }, { output: "ok", metadata: { status: "completed" } });
+  assert.equal(headlessGuard.completeText({ sessionID: "ask-headless" }, { text: question }).corrected, false, "headless question is not steered");
+
   // GH#35121: a closeout that asks for nothing while files this session
   // edited remain uncommitted is steered toward the Capture Check, across
   // every touched repository. Read-only sessions, asks, committed edits and

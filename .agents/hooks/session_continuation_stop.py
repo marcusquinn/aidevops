@@ -17,7 +17,9 @@ Allow the stop (print nothing, exit 0) when any of these hold:
   - the latest user message asks to stop/pause
   - no TodoWrite state, or every todo is completed/cancelled
   - the final assistant message asks the user a question, names a human
-    dependency, or lists a What next "Needed from you" ask (GH#34123)
+    dependency, or lists a What next "Needed from you" ask (GH#34123); with
+    todos open and no blocker report, the first such stop per session is
+    blocked once to answer or justify the ask (GH#41122)
   - the final assistant message reports a blocker and at most one todo is open
     (with 2+ open todos the blocker pauses only its own path: GH#33888)
   - any input/transcript parse error (fail-open)
@@ -212,7 +214,9 @@ def _stop_reason(state: dict, final_text: str, cwd: str, session_id: str):
     if filing:
         return filing
     if _hands_back_to_user(final_text, len(open_todos)):
-        return None
+        # GH#41122: steer the first open-todo ask once (session_capture_check).
+        return capture and capture.ask_block(
+            len(open_todos), _reports_blocker(final_text), _state_file(session_id))
     if open_todos:
         return _block_reason(open_todos, final_text)
     return capture and capture.capture_block(state["edits"], _without_code(final_text), cwd)

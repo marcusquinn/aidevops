@@ -85,7 +85,10 @@ Rules:
   consequential ambiguity, an unknown secret, or a human-only physical/account
   action. Before listing an ask, apply the test: "Can I do this with my tools
   and existing authority, safely and reversibly?" If yes, do it now and report
-  the result instead of asking. Never ask the user to run a command, deploy,
+  the result instead of asking. An ask for a fact or for context the agent
+  cannot access names the sources it already checked (tool, file or account);
+  if it cannot name any, it has not earned the ask, so look it up first
+  (GH#41122). Never ask the user to run a command, deploy,
   file an issue, add a follow-up, or check something the agent can do; never
   ask "shall I…?" about safe in-scope work. Decide scope/policy questions the
   repo already answers (for example the test policy) instead of asking.
@@ -379,7 +382,7 @@ Omit empty fields rather than inventing state.
 - Continuation prompt: `session-checkpoint-helper.sh continuation`
 - Checkpoint after each task, before large operations, and after PR creation or merge.
 - Runtime delivery: `.agents/plugins/opencode-aidevops/compaction.mjs`. Full workflow: `workflows/session-manager.md` "Compaction Resilience".
-- Keep-going guard: OpenCode uses `session-continuation-guard.mjs`; Claude Code uses the `Stop` hook `hooks/session_continuation_stop.py`, which blocks an interactive stop (max 2 per session) while TodoWrite items are open, unless the final message asks a question, names a human dependency, lists a What next `Needed from you` ask, or reports a blocker with at most one todo open, the user asked to stop, or the session is headless. With 2+ open todos, both runtimes treat a reported blocker as pausing only its own path and steer to the next unblocked todo. Negated mentions (`no blocker`, `not blocked`) and code spans are not blocker reports.
+- Keep-going guard: OpenCode uses `session-continuation-guard.mjs`; Claude Code uses the `Stop` hook `hooks/session_continuation_stop.py`, which blocks an interactive stop (max 2 per session) while TodoWrite items are open, unless the final message asks a question, names a human dependency, lists a What next `Needed from you` ask, or reports a blocker with at most one todo open, the user asked to stop, or the session is headless. GH#41122: a question, human dependency or `Needed from you` ask (without a blocker report) while todos are open is steered once per session, within the same cap, to answer the ask with available tools or confirm it needs authority, taste, a secret or a human-only action and name the sources checked, then stop; later asks pass. OpenCode delivers that steer on the next model call; Claude Code blocks the stop. With 2+ open todos, both runtimes treat a reported blocker as pausing only its own path and steer to the next unblocked todo. Negated mentions (`no blocker`, `not blocked`) and code spans are not blocker reports.
 - Repetition guard (OpenCode, GH#35968): a bounded per-session window detects tool-call cycles of period 1-4. A cycle with failures repeated 3 times saves a recovery checkpoint and appends a correction; an all-success cycle repeated 5 times with identical output only appends steering. A new edit or a todo change resets the window; `aidevops_bounded_operation` status/output polling is exempt.
 - Capture guard (GH#35121): when no todo is open and a closeout (What next block or completion claim) asks for nothing, both runtimes run `git status` on the files this session's edit tools changed and steer once to the Capture Check if any remain uncommitted. Bash-originated edits and unrelated dirty files are not tracked; the guard never commits.
 - Steering is model-only: plugin `experimental.text.complete` hooks never modify the rendered assistant text. OpenCode queues continuation steering and delivers it once as a synthetic message on the next model call, the same channel TTSR corrections use; Claude Code uses the Stop hook `reason` (GH#34123).

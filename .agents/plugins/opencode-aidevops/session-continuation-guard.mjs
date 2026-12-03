@@ -4,8 +4,8 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
+import { correctUserAsk, dropUndeliveredAsk, markSteeringDelivered } from "./session-continuation-ask.mjs";
 import { addEditedPaths, captureCheck, defaultDirtyEdits } from "./session-continuation-capture.mjs";
-import { correctFilingPermissionAsk, markFilingDelivered } from "./session-continuation-filing.mjs";
 import {
   detectLoop,
   emptyLoopState,
@@ -274,8 +274,9 @@ function correctUncapturedCloseout(state, input, output) {
 function completeText(state, input, output) {
   const result = correctTodoYield(state, input, output);
   if (result.corrected) return result;
-  const filing = correctFilingPermissionAsk(state, scopeFor(state, input), output, (kind, text) => queueSteering(state, input, kind, text));
-  return filing.corrected ? filing : correctUncapturedCloseout(state, input, output);
+  const queue = (kind, text) => queueSteering(state, input, kind, text);
+  const ask = correctUserAsk(state, scopeFor(state, input), output, queue);
+  return ask.corrected ? ask : correctUncapturedCloseout(state, input, output);
 }
 
 function correctTodoYield(state, input, output) {
@@ -305,12 +306,13 @@ function deliverSteering(state, input, output) {
   const pending = key ? state.steering.get(key) : null;
   if (!pending) return { injected: false };
   state.steering.delete(key);
+  if (dropUndeliveredAsk(pending, messages)) return { injected: false };
   const id = `continuation-steering-${Date.now()}`;
   messages.push({
     info: { id, sessionID: key, role: "user", time: { created: Date.now() }, parentID: "" },
     parts: [{ id: `${id}-part`, sessionID: key, messageID: id, type: "text", text: pending.text, synthetic: true }],
   });
-  if (pending.kind === "filing") markFilingDelivered(state, scopeFor(state, { sessionID: key }));
+  markSteeringDelivered(pending.kind, state, scopeFor(state, { sessionID: key }));
   return { injected: true, kind: pending.kind, text: pending.text };
 }
 
@@ -356,6 +358,8 @@ export function createSessionContinuationGuard(options = {}) {
     edits: new Map(),
     captureSteered: new Map(),
     filingSteered: new Set(),
+    askSteered: new Set(),
+    askSteering: options.askSteering !== false,
     dirtyEdits: options.dirtyEdits || defaultDirtyEdits,
   };
 

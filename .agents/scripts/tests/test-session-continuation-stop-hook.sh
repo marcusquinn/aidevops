@@ -122,8 +122,24 @@ test_hook_decisions() {
 	expect_allow "AIDEVOPS_STOP_HOOK_DISABLE=1 override → allow" "$(run_hook s-disable "$t")"
 	EXTRA_ENV=()
 
+	# GH#41122: a question with open todos is steered once per session, then allowed.
 	write_transcript "$t" "Implement the stop hook" "pending" "Should I also update the docs?"
-	expect_allow "final message asks a question → allow" "$(run_hook s-question "$t")"
+	local asked
+	asked=$(run_hook s-question "$t")
+	if [[ "$asked" == *'"decision": "block"'* && "$asked" == *"name the sources you checked"* ]]; then
+		print_result "question with open todos → one ask steer" 0
+	else
+		print_result "question with open todos → one ask steer" 1 "got: ${asked:-<empty>}"
+	fi
+	expect_allow "second question in the session → allow" "$(run_hook s-question "$t")"
+	write_transcript "$t" "Implement the stop hook" "none" "Should I also update the docs?"
+	expect_allow "question with no todos → allow" "$(run_hook s-question-none "$t")"
+	EXTRA_ENV=(FULL_LOOP_HEADLESS=1)
+	write_transcript "$t" "Implement the stop hook" "pending" "Should I also update the docs?"
+	expect_allow "headless question with open todos → allow" "$(run_hook s-question-headless "$t")"
+	EXTRA_ENV=()
+	write_transcript "$t" "stop here for now" "pending" "Should I also update the docs?"
+	expect_allow "user stop then question with open todos → allow" "$(run_hook s-question-userstop "$t")"
 	write_transcript "$t" "Implement the stop hook" "pending" "BLOCKED: missing credentials for the API."
 	expect_allow "final message reports a blocker → allow" "$(run_hook s-blocker "$t")"
 	# GH#33888: with 2+ open todos a blocker pauses only its own path.
