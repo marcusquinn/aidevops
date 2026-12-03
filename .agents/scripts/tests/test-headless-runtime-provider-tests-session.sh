@@ -278,6 +278,19 @@ test_prepare_attempt_skips_resume_for_merged_recorded_head() {
 					printf 'resume_lost head=%s cmd=%s\n' "${head:-<none>}" "$text"
 			fi
 		done
+		# GH#41294: fence legacy/other-branch sessions, not this branch's retry.
+		export AIDEVOPS_PARTIAL_CONTINUATION_BRANCH="feature/new-gh77"
+		local recorded_branch=""
+		for recorded_branch in "" "feature/gh77" "feature/new-gh77"; do
+			store_session_id anthropic "issue-77" "ses_prior" "anthropic/claude-sonnet-5-5" "$open_head" "$recorded_branch"
+			text=$(_prepare_cmd_text)
+			if [[ "$recorded_branch" == feature/new-gh77 ]]; then
+				[[ "$text" == *"--session ses_prior --continue"* ]] || printf 'continuation_retry_lost\n'
+			else
+				[[ "$text" != *--session* && "$text" != *--continue* ]] || printf 'stale_partial_session_resumed\n'
+			fi
+		done
+		unset AIDEVOPS_PARTIAL_CONTINUATION_BRANCH
 		clear_session_id_all_providers "issue-77"
 		# Older state DBs gain the head columns without losing rows.
 		local legacy_db="${TEST_ROOT}/gh38982-legacy.db"

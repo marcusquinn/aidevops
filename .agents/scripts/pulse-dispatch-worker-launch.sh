@@ -616,11 +616,72 @@ _dlw_resume_existing_worktree() {
 	return 0
 }
 
+# A trusted partial-merge receipt nominates a PR; GitHub must still confirm
+# its merge and exact source repository before its branch is retired from reuse.
+_dlw_merged_partial_branch() {
+	local issue_number="$1" repo_slug="$2"
+	local comments="" pr_numbers="" pr_number="" pr_json="" pair=""
+	[[ "$repo_slug" == */* ]] || return 1
+	comments=$(gh api --paginate --slurp "repos/${repo_slug}/issues/${issue_number}/comments?per_page=100" 2>/dev/null) || return 1
+	# Every delivered generation is excluded, not only the newest receipt.
+	pr_numbers=$(printf '%s' "$comments" | jq -r '
+		flatten | map(select(.author_association | . == "OWNER" or . == "MEMBER" or . == "COLLABORATOR"))
+		| [.[] | (.body // "") | capture("<!-- aidevops:ops kind=merged-partial-continuation pr=(?<pr>[0-9]+)(?: | -->)"; "g").pr]
+		| unique | .[]
+	') || return 1
+	while IFS= read -r pr_number; do
+		[[ "$pr_number" =~ ^[1-9][0-9]*$ ]] || continue
+		pr_json=$(gh api "repos/${repo_slug}/pulls/${pr_number}" 2>/dev/null) || continue
+		pair=$(printf '%s' "$pr_json" | jq -er --arg repo "$repo_slug" '
+			select(.merged == true and .head.repo.full_name == $repo and .base.repo.full_name == $repo)
+			| select(.head.ref | type == "string" and length > 0)
+			| select(.head.sha | test("^[0-9a-f]{40}$")) | [.head.ref, .head.sha] | @tsv
+		') || continue
+		printf '%s\n' "$pair"
+	done <<<"$pr_numbers"
+	return 0
+}
+
+# Returns 0 to resume, 1 to create, 2 for a selector refusal. The caller's
+# merged_partial_branch carries the verified receipt into new-session setup.
+_dlw_select_continuation_worktree() {
+	local issue_number="$1" repo_path="$2" repo_slug="$3"
+	_DLW_LAUNCH_ENTRYPOINT="pulse" _DLW_LAUNCH_TRIGGER="scheduled" _DLW_LAUNCH_TRIGGER_EVIDENCE="pulse-cycle"
+	_DLW_LAUNCH_TASK="$issue_number" _DLW_LAUNCH_REPO="$repo_slug"
+	local select_rc=0 merged_partial=""
+	merged_partial=$(_dlw_merged_partial_branch "$issue_number" "$repo_slug") || merged_partial=""
+	merged_partial_branch="${merged_partial%%$'\t'*}"
+	_dlw_select_issue_worktree "$repo_path" "$issue_number" "$repo_slug" "$merged_partial" || select_rc=$?
+	if [[ "$select_rc" -ne 0 && "$select_rc" -ne 1 ]]; then
+		_DLW_PRECREATE_FAILURE_REASON="$_DLW_REUSE_REFUSAL"
+		return 2
+	fi
+	return "$select_rc"
+}
+
+# Only exclude an unchanged, clean delivered head. Never abandon post-merge
+# edits/commits, or turn missing Git evidence into permission to retire a tree.
+_dlw_reuse_head_delivered() {
+	local worktree_path="$1" branch="$2" merged_partial="$3"
+	local candidate_head="" candidate_status=""
+	local pair="" matched=0
+	[[ -n "$merged_partial" ]] || return 1
+	candidate_head=$(git -C "$worktree_path" rev-parse HEAD 2>/dev/null) || return 1
+	while IFS= read -r pair; do
+		[[ "$pair" == "$branch"$'\t'* ]] || continue
+		[[ "$candidate_head" == "${pair#*$'\t'}" ]] && matched=1
+	done <<<"$merged_partial"
+	[[ "$matched" -eq 1 ]] || return 1
+	candidate_status=$(git -C "$worktree_path" status --porcelain --untracked-files=all 2>/dev/null) || return 1
+	[[ -z "$candidate_status" ]] || return 1
+	return 0
+}
+
 _dlw_precreate_worktree() {
 	local issue_number="$1"
 	local repo_path="$2"
 	_dlw_reset_precreated_worktree_state
-	local _precreate_session="dispatch-precreate-${issue_number}"
+	_DLW_PARTIAL_CONTINUATION_BRANCH=""
 
 	local _wt_helper="${SCRIPT_DIR}/worktree-helper.sh"
 	if [[ ! -x "$_wt_helper" || ! -d "$repo_path" ]]; then
@@ -630,17 +691,24 @@ _dlw_precreate_worktree() {
 	# --- Reuse check (GH#19042): branch gh<N>/gh-<N> nominates candidates; the
 	# shared selector requires exact enrolled task identity and refuses
 	# ambiguity instead of first-match (GH#35295). Pulse provenance is automatic.
-	_DLW_LAUNCH_ENTRYPOINT="pulse" _DLW_LAUNCH_TRIGGER="scheduled" _DLW_LAUNCH_TRIGGER_EVIDENCE="pulse-cycle"
-	_DLW_LAUNCH_TASK="$issue_number" _DLW_LAUNCH_REPO="${repo_slug:-}"
-	local _select_rc=0
-	_dlw_select_issue_worktree "$repo_path" "$issue_number" "${repo_slug:-}" || _select_rc=$?
+	local _select_rc=0 merged_partial_branch=""
+	_dlw_select_continuation_worktree "$issue_number" "$repo_path" "${repo_slug:-}" || _select_rc=$?
 	if [[ "$_select_rc" -eq 0 ]]; then
 		_DLW_WORKTREE_GENERATION="$_DLW_REUSE_GENERATION"
+		# Keep the session fence on reused continuation branches too.
+		[[ -z "$merged_partial_branch" ]] || _DLW_PARTIAL_CONTINUATION_BRANCH="$_DLW_REUSE_BRANCH"
 		_dlw_resume_existing_worktree "$issue_number" "$repo_path" "$_DLW_REUSE_PATH" "$_DLW_REUSE_BRANCH"
 		return $?
 	fi
-	[[ "$_select_rc" -eq 1 ]] || { _DLW_PRECREATE_FAILURE_REASON="$_DLW_REUSE_REFUSAL"; return 1; }
+	[[ "$_select_rc" -eq 1 ]] || return 1
+	_dlw_create_continuation_worktree "$issue_number" "$repo_path" "$merged_partial_branch"
+	return $?
+}
 
+_dlw_create_continuation_worktree() {
+	local issue_number="$1" repo_path="$2" merged_partial_branch="$3"
+	local _precreate_session="dispatch-precreate-${issue_number}"
+	local _wt_helper="${SCRIPT_DIR}/worktree-helper.sh"
 	# --- Create new worktree with issue-linked branch name ---
 	# Format: feature/auto-YYYYMMDD-HHMMSS-gh<N>
 	# The -gh<N> suffix enables:
@@ -688,6 +756,9 @@ _dlw_precreate_worktree() {
 	if [[ "$_wt_rc" -eq 0 && -n "$_path" && -d "$_path" ]]; then
 		_DLW_WORKTREE_PATH="$_path"
 		_DLW_WORKTREE_BRANCH="$_branch"
+		if [[ -n "$merged_partial_branch" ]]; then
+			_DLW_PARTIAL_CONTINUATION_BRANCH="$_branch"
+		fi
 		# Reject before dispatcher registration; the real helper has already
 		# registered ownership, so compensate that exact attempt (GH#35828).
 		if [[ -n "$_managed_create" ]]; then
@@ -1658,6 +1729,7 @@ _dlw_nohup_launch() {
 		AIDEVOPS_DISPATCH_LEASE_DEVICE="${_claim_lease_device:-}"
 		AIDEVOPS_DISPATCH_TIER="$dispatch_model_tier"
 		AIDEVOPS_DISPATCH_MODEL="$selected_model"
+		AIDEVOPS_PARTIAL_CONTINUATION_BRANCH="${_DLW_PARTIAL_CONTINUATION_BRANCH:-}"
 	)
 	_dlw_append_model_ab_env
 	_dlw_append_node_tool_env "$worker_worktree_path"

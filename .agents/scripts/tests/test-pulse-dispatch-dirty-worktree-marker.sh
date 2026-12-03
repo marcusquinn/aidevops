@@ -145,6 +145,76 @@ test_marker_without_runner_key_stays_blocked() {
 	return 0
 }
 
+# Exercise the real continuation selector against clean and dirty Git trees.
+test_merged_partial_selection() {
+	local repo_dir="$1" dirty_dir="$2" failures=""
+	if ! failures=$(
+		local repo_slug="owner/repo" receipt_author="MEMBER" merged=true fixture_select_rc=0
+		local head="" candidate="$repo_dir" candidate_branch="feature/gh26635" action="" include_retired=0
+		head=$("$TEST_NATIVE_GIT" -C "$repo_dir" rev-parse HEAD)
+		gh() {
+			local args="$*"
+			if [[ "$args" == *'/pulls/900'* ]]; then
+				jq -cn --argjson merged "$merged" --arg sha "$head" \
+					'{merged:$merged,head:{ref:"feature/gh26635",sha:$sha,repo:{full_name:"owner/repo"}},base:{repo:{full_name:"owner/repo"}}}'
+			else
+				jq -cn --arg author "$receipt_author" \
+					'[[{id:1,created_at:"2026-12-01T00:00:00Z",author_association:$author,body:"<!-- aidevops:ops kind=merged-partial-continuation pr=900 -->"}]]'
+			fi
+			return 0
+		}
+		git() {
+			local args="$*"
+			if [[ "$args" == *'worktree list --porcelain'* ]]; then
+				printf 'worktree %s\nbranch refs/heads/%s\n' "$candidate" "$candidate_branch"
+				[[ "$include_retired" == 0 ]] || printf 'worktree %s\nbranch refs/heads/feature/gh26635\n' "$repo_dir"
+			else
+				"$TEST_NATIVE_GIT" "$@"
+			fi
+			return 0
+		}
+		_dlw_classify_reuse_candidate() { [[ "$fixture_select_rc" == 0 ]] || return 1; printf 'legacy\n'; return 0; }
+		_dlw_reuse_head_rejected() { return 1; }
+		_dlw_resume_existing_worktree() { action="resume"; return 0; }
+		_dlw_create_continuation_worktree() {
+			local issue="$1" path="$2" merged_branch="$3"
+			[[ "$issue" == 26635 && "$path" == "$repo_dir" && "$merged_branch" == feature/gh26635 ]] || printf 'bad_create_args\n'
+			action="create"
+			return 0
+		}
+		local saved_script_dir="$SCRIPT_DIR"
+		SCRIPT_DIR="${saved_script_dir}/.."
+		local case_rc=0
+		action="" case_rc=0
+		_dlw_precreate_worktree 26635 "$repo_dir" || case_rc=$?
+		[[ "$action" == create && "$case_rc" == 0 ]] || printf 'merged_tree_reused\n'
+		candidate="$dirty_dir" action="" case_rc=0
+		_dlw_precreate_worktree 26635 "$repo_dir" || case_rc=$?
+		[[ "$action" == resume && "$case_rc" == 0 ]] || printf 'dirty_checkpoint_abandoned\n'
+		candidate="$dirty_dir" candidate_branch="feature/new-gh26635" include_retired=1 action="" case_rc=0
+		_dlw_precreate_worktree 26635 "$repo_dir" || case_rc=$?
+		[[ "$action" == resume && "$case_rc" == 0 ]] || printf 'new_checkpoint_abandoned\n'
+		candidate="$repo_dir" candidate_branch="feature/gh26635" receipt_author="NONE" include_retired=0 action="" case_rc=0
+		_dlw_precreate_worktree 26635 "$repo_dir" || case_rc=$?
+		[[ "$action" == resume && "$case_rc" == 0 ]] || printf 'outsider_receipt_trusted\n'
+		receipt_author="MEMBER" merged=false action="" case_rc=0
+		_dlw_precreate_worktree 26635 "$repo_dir" || case_rc=$?
+		[[ "$action" == resume && "$case_rc" == 0 ]] || printf 'unmerged_pr_retired\n'
+		merged=true head="1111111111111111111111111111111111111111" action="" case_rc=0
+		_dlw_precreate_worktree 26635 "$repo_dir" || case_rc=$?
+		[[ "$action" == resume && "$case_rc" == 0 ]] || printf 'post_merge_commits_abandoned\n'
+		fixture_select_rc=2 action=""
+		local rc=0
+		_dlw_precreate_worktree 26635 "$repo_dir" || rc=$?
+		[[ "$rc" == 1 && -z "$action" && "$_DLW_PRECREATE_FAILURE_REASON" == worktree_reuse_evidence_unavailable ]] || printf 'selector_refusal_bypassed\n'
+	) || [[ -n "$failures" ]]; then
+		print_result "merged partial starts fresh; checkpoints and selector guards survive" 1 "$failures"
+		return 0
+	fi
+	print_result "merged partial starts fresh; checkpoints and selector guards survive" 0
+	return 0
+}
+
 test_dirty_worktree_reuse_preserves_edits() {
 	git() { "$TEST_NATIVE_GIT" "$@"; }
 	local fixture_root=""
@@ -190,6 +260,7 @@ test_dirty_worktree_reuse_preserves_edits() {
 	local result=0
 	[[ "$_DLW_WORKTREE_REUSED" == "1" && "$_DLW_WORKTREE_PATH" == "$worktree_dir" && "$status_after" == "$status_before" ]] || result=1
 	print_result "same-runner worktree reuse preserves staged, unstaged, and untracked edits" "$result" "before='${status_before}' after='${status_after}' reused=${_DLW_WORKTREE_REUSED}"
+	test_merged_partial_selection "$repo_dir" "$worktree_dir"
 	rm -rf "$fixture_root"
 	if [[ "$had_registry_db" -eq 1 ]]; then
 		export WORKTREE_REGISTRY_DB="$saved_registry_db"
