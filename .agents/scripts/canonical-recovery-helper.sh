@@ -22,6 +22,7 @@ FOLLOW_TRANSFER_CMD="follow-transfer"
 CLEAR_STALE_REBASE_CMD="clear-stale-rebase"
 CLEAR_ABANDONED_REBASE_CMD="clear-abandoned-rebase"
 FOLLOW_DEFAULT_CMD="follow-default"
+REMOVE_SHADOW_REFS_CMD="remove-shadow-refs"
 RESTORE_DEFAULT_CMD="restore-default"
 AIDEVOPS_UPDATE_REASON="aidevops-update"
 #aidevops:trust-boundary
@@ -57,6 +58,9 @@ source "${SCRIPT_DIR}/worker-lifecycle-state.sh"
 # shellcheck source=./canonical-recovery-follow-default.sh
 # shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
 source "${SCRIPT_DIR}/canonical-recovery-follow-default.sh"
+# shellcheck source=./canonical-shadow-refs.sh
+# shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
+source "${SCRIPT_DIR}/canonical-shadow-refs.sh"
 
 
 usage() {
@@ -65,6 +69,7 @@ usage() {
 		"  canonical-recovery-helper.sh ${LOCAL_FAST_FORWARD_CMD} --repo PATH --from-branch BRANCH --task tNNN --confirm FAST_FORWARD_LOCAL_CANONICAL" \
 		'  canonical-recovery-helper.sh restore-default --repo PATH --issue N --confirm RESTORE_CANONICAL_DEFAULT' \
 		"  canonical-recovery-helper.sh ${FOLLOW_DEFAULT_CMD} --repo PATH --issue N --confirm FOLLOW_CANONICAL_DEFAULT" \
+		"  canonical-recovery-helper.sh ${REMOVE_SHADOW_REFS_CMD} --repo PATH --issue N --confirm REMOVE_SHADOWING_REFS" \
 		"  canonical-recovery-helper.sh ${CLEAR_STALE_REBASE_CMD} --repo PATH --issue N --confirm CLEAR_CONVERGED_STALE_REBASE" \
 		"  canonical-recovery-helper.sh ${CLEAR_ABANDONED_REBASE_CMD} --repo PATH --issue N --confirm CLEAR_ABANDONED_STALE_REBASE" \
 		"  canonical-recovery-helper.sh ${FAST_FORWARD_CMD} --repo PATH --branch BRANCH --issue N --confirm FAST_FORWARD_CANONICAL_BRANCH" \
@@ -273,6 +278,13 @@ restore-default)
 		exit 2
 	}
 	;;
+"$REMOVE_SHADOW_REFS_CMD")
+	expected_confirmation="REMOVE_SHADOWING_REFS"
+	[[ -z "$expected_branch" ]] || {
+		usage
+		exit 2
+	}
+	;;
 "$CLEAR_STALE_REBASE_CMD")
 	expected_confirmation="CLEAR_CONVERGED_STALE_REBASE"
 	[[ -z "$expected_branch" ]] || {
@@ -423,7 +435,8 @@ if [[ "$cmd" == "$FAST_FORWARD_CMD" ]]; then
 		printf 'BLOCKED: canonical worktree is not clean\n' >&2
 		exit 1
 	}
-elif [[ "$cmd" != "$SYNC_MIRROR_CMD" && "$cmd" != "$VERIFY_BOOTSTRAP_CMD" ]] &&
+elif [[ "$cmd" != "$SYNC_MIRROR_CMD" && "$cmd" != "$VERIFY_BOOTSTRAP_CMD" &&
+	"$cmd" != "$REMOVE_SHADOW_REFS_CMD" ]] &&
 	[[ -n "$("$REAL_GIT" -C "$repo_path" status --porcelain)" ]]; then
 	printf 'BLOCKED: canonical worktree is not clean\n' >&2
 	exit 1
@@ -469,6 +482,16 @@ if [[ "$cmd" == "$VERIFY_BOOTSTRAP_CMD" ]]; then
 	audit_bootstrap_identity "$repo_path" "$expected_slug" "$canonical_remote" || exit 1
 	printf 'VERIFIED: canonical bootstrap identity %s via remote %s\n' "$expected_slug" "$canonical_remote"
 	exit 0
+fi
+if [[ "$cmd" == "$REMOVE_SHADOW_REFS_CMD" ]]; then
+	# GH#41208: delete local branches named <remote>/* that make short
+	# remote-tracking names ambiguous, only when fully contained upstream.
+	# Never touches HEAD, the index or tracked files, so a dirty tree is allowed.
+	shadow_lock="${common_dir}/aidevops-canonical-recovery.lock"
+	trap 'crl_release "$shadow_lock"' EXIT
+	trap 'exit 143' TERM
+	csr_remove_contained_shadows "$repo_path" "$canonical_remote" "$audit_reference" "$shadow_lock"
+	exit $?
 fi
 if [[ "$cmd" == "$FOLLOW_TRANSFER_CMD" ]]; then
 	[[ "$canonical_remote" == "origin" ]] || {

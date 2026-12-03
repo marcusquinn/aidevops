@@ -176,18 +176,19 @@ def _origin_default_branch(
     repo_root: str, git_output: GitOutput
 ) -> tuple[str, str]:
     remote_name = os.environ.get("AIDEVOPS_CANONICAL_REMOTE", "origin")
-    branch = _normalise_branch(
-        git_output(
-            Path(repo_root),
-            "symbolic-ref",
-            "--quiet",
-            "--short",
-            f"refs/remotes/{remote_name}/HEAD",
-        )
+    # GH#41208: read the full refname. With --short, a local ref named
+    # <remote>/<branch> turns the answer into "remotes/<remote>/<branch>".
+    head_target = git_output(
+        Path(repo_root),
+        "symbolic-ref",
+        "--quiet",
+        f"refs/remotes/{remote_name}/HEAD",
     )
-    remote_prefix = f"{remote_name}/"
-    if branch.startswith(remote_prefix):
-        branch = branch[len(remote_prefix) :]
+    head_target = head_target.strip() if isinstance(head_target, str) else ""
+    remote_prefix = f"refs/remotes/{remote_name}/"
+    if not head_target.startswith(remote_prefix):
+        return "", ""
+    branch = head_target[len(remote_prefix) :]
     if not branch:
         return "", ""
     # GH#41108: a cached origin/HEAD that outlived a remote default-branch

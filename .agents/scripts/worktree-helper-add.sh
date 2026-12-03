@@ -1565,8 +1565,10 @@ _resolve_worktree_base_ref() {
 				return 1
 			fi
 		fi
-		local requested_sha=""
-		requested_sha=$(git rev-parse --verify "${requested_base}^{commit}" 2>/dev/null || true)
+		local requested_sha="" requested_rev="$requested_base"
+		# GH#41208: a local refs/heads/origin/* would win short-name lookup.
+		[[ "$requested_base" == origin/* ]] && requested_rev="refs/remotes/${requested_base}"
+		requested_sha=$(git rev-parse --verify "${requested_rev}^{commit}" 2>/dev/null || true)
 		if [[ -z "$requested_sha" ]]; then
 			echo "Error: explicit worktree base is not a resolvable commit: ${requested_base}" >&2
 			return 1
@@ -1586,19 +1588,42 @@ _resolve_worktree_base_ref() {
 				default_branch="$_WORKTREE_LIVE_DEFAULT_BRANCH"
 			fi
 		fi
+		# GH#41208: emit full refnames. A stray local refs/heads/origin/<branch>
+		# makes the short "origin/<branch>" ambiguous to `git worktree add`.
 		if git rev-parse --verify --quiet "refs/remotes/origin/${default_branch}" >/dev/null 2>&1; then
-			printf 'origin/%s' "$default_branch"
+			printf 'refs/remotes/origin/%s' "$default_branch"
 			return 0
 		fi
 		# 3. Local default (no origin tracking — e.g. first push pending, local-only repo).
 		if git rev-parse --verify --quiet "refs/heads/${default_branch}" >/dev/null 2>&1; then
-			printf '%s' "$default_branch"
+			printf 'refs/heads/%s' "$default_branch"
 			return 0
 		fi
 	fi
 
 	# 4. No safe base resolved — caller fails closed.
 	printf ''
+	return 0
+}
+
+# GH#41208: after a failed creation whose start point Git reports as
+# ambiguous, name the local refs that shadow origin/* on stderr. Dispatch keys
+# the repo-wide canonical_ref_shadowed reason on the CANONICAL_REF_SHADOWED
+# token. Other failures (disk, hooks, registry) are never tagged.
+_cmd_add_report_shadowing_refs() {
+	local start_point="$1"
+	local lib="${BASH_SOURCE[0]%/*}/canonical-shadow-refs.sh"
+	local top="" resolve_err=""
+	# No --quiet: it suppresses the "refname ... is ambiguous" warning.
+	resolve_err=$(git rev-parse --verify "${start_point}^{commit}" 2>&1 >/dev/null) || true
+	[[ "$resolve_err" == *"is ambiguous"* ]] || return 0
+	if ! declare -F csr_report_shadowing_refs >/dev/null 2>&1; then
+		[[ -f "$lib" ]] || return 0
+		# shellcheck source=./canonical-shadow-refs.sh
+		source "$lib" || return 0
+	fi
+	top=$(git rev-parse --show-toplevel 2>/dev/null) || return 0
+	csr_report_shadowing_refs "$top" origin "[worktree-helper]" >&2 || true
 	return 0
 }
 
@@ -1701,7 +1726,10 @@ _cmd_add_create_worktree() {
 	_base_ref=$(_resolve_worktree_base_ref "$_explicit_base") || return 1
 	if [[ -n "$_base_ref" ]]; then
 		echo -e "${BLUE}Creating worktree with new branch '$_branch' based on '$_base_ref'...${NC}"
-		worktree_create_registered . "$_path" "$_base_ref" -b "$_branch" || return 1
+		if ! worktree_create_registered . "$_path" "$_base_ref" -b "$_branch"; then
+			_cmd_add_report_shadowing_refs "$_base_ref"
+			return 1
+		fi
 		return 0
 	fi
 

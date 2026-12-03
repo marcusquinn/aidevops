@@ -126,7 +126,7 @@ print_result "unreachable-origin-keeps-refusal" \
 base=$(_resolve_worktree_base_ref "" 2>/dev/null)
 rc=$?
 print_result "resolve-worktree-base-ref-dangling-head" \
-	"$([[ "$rc" -eq 0 && "$base" == "origin/main" ]] && echo 0 || echo 1)" "(rc=${rc} base='${base}')"
+	"$([[ "$rc" -eq 0 && "$base" == "refs/remotes/origin/main" ]] && echo 0 || echo 1)" "(rc=${rc} base='${base}')"
 
 # 6b. End-to-end with a stale cached default (repos.json/API cache naming the
 #     deleted branch): the refresh fails, absence is confirmed, origin/main wins.
@@ -136,7 +136,84 @@ base=$(_resolve_worktree_base_ref "" 2>/dev/null)
 rc=$?
 eval "$saved_default"
 print_result "resolve-worktree-base-ref-stale-cached-default" \
-	"$([[ "$rc" -eq 0 && "$base" == "origin/main" ]] && echo 0 || echo 1)" "(rc=${rc} base='${base}')"
+	"$([[ "$rc" -eq 0 && "$base" == "refs/remotes/origin/main" ]] && echo 0 || echo 1)" "(rc=${rc} base='${base}')"
+
+# 6c. GH#41208: a local refs/heads/origin/main (behind the remote) shadows the
+#     short name. The resolved base must still create a worktree on the
+#     remote-tracking commit, and explicit origin/* bases must not resolve to
+#     the local shadow.
+git commit --quiet --allow-empty -m second
+git push --quiet origin HEAD:main
+git fetch --quiet origin
+git branch origin/main HEAD~1
+remote_sha=$(git rev-parse refs/remotes/origin/main)
+base=$(_resolve_worktree_base_ref "" 2>/dev/null)
+git worktree add --quiet -b shadow-test "${TEST_ROOT}/wt-shadow" "$base" >/dev/null 2>&1
+rc=$?
+wt_sha=$(git -C "${TEST_ROOT}/wt-shadow" rev-parse HEAD 2>/dev/null)
+print_result "shadowed-base-creates-worktree-on-remote-commit" \
+	"$([[ "$rc" -eq 0 && "$wt_sha" == "$remote_sha" ]] && echo 0 || echo 1)" "(rc=${rc} base='${base}')"
+explicit=$(_resolve_worktree_base_ref "origin/main" 2>/dev/null)
+print_result "shadowed-explicit-base-resolves-remote-commit" \
+	"$([[ "$explicit" == "$remote_sha" ]] && echo 0 || echo 1)" "(got '${explicit}')"
+
+# 6c2. The creation-failure token is emitted only for a genuinely ambiguous
+#      start point, never for an unambiguous one (other failure causes).
+tagged=$(_cmd_add_report_shadowing_refs origin/main 2>&1)
+untagged=$(_cmd_add_report_shadowing_refs refs/remotes/origin/main 2>&1)
+print_result "shadow-token-only-for-ambiguous-start-point" \
+	"$([[ "$tagged" == *"CANONICAL_REF_SHADOWED"* && -z "$untagged" ]] && echo 0 || echo 1)" \
+	"(tagged='${tagged}' untagged='${untagged}')"
+
+# 6d. Diagnostic names the shadow, its containment and the recovery action.
+# shellcheck source=../canonical-shadow-refs.sh
+source "${TEST_SCRIPTS_DIR}/canonical-shadow-refs.sh" || exit 1
+report=$(csr_report_shadowing_refs "$CLONE" origin "[t]")
+print_result "shadow-report-names-contained-ref" \
+	"$([[ "$report" == *"CANONICAL_REF_SHADOWED"* && "$report" == *"ref=refs/heads/origin/main"* &&
+		"$report" == *"status=contained"* && "$report" == *"remove-shadow-refs"* ]] && echo 0 || echo 1)" \
+	"(report='${report}')"
+git branch diverged-src HEAD
+git -C "$CLONE" checkout --quiet diverged-src
+git commit --quiet --allow-empty -m unique
+git branch origin/feature HEAD
+git tag origin/v1 HEAD
+git checkout --quiet --detach refs/remotes/origin/main
+listing=$(csr_list_shadowing_refs "$CLONE" origin)
+print_result "shadow-list-classifies-untracked-and-tag" \
+	"$([[ "$listing" == *$'refs/heads/origin/feature\t'*$'\tuntracked'* &&
+		"$listing" == *$'refs/tags/origin/v1\t'*$'\ttag'* ]] && echo 0 || echo 1)" "(listing='${listing}')"
+
+# 6e. Recovery removes only contained branches, audits first, refuses the rest.
+RECOVERY_SCRIPTS="${TEST_ROOT}/scripts"
+mkdir -p "$RECOVERY_SCRIPTS"
+cat >"${RECOVERY_SCRIPTS}/audit-log-helper.sh" <<'SH'
+#!/usr/bin/env bash
+[[ "${1:-}" == verify ]] && exit 0
+printf '%s\n' "$*" >>"${AUDIT_LOG_FILE:?}"
+exit 0
+SH
+chmod +x "${RECOVERY_SCRIPTS}/audit-log-helper.sh"
+crl_acquire() { mkdir "$1" 2>/dev/null; return $?; }
+crl_release() { rmdir "$1" 2>/dev/null; return 0; }
+export AIDEVOPS_CANONICAL_RECOVERY_AUDIT_FILE="${TEST_ROOT}/audit.log"
+shadow_sha=$(git rev-parse refs/heads/origin/main)
+out=$(SCRIPT_DIR="$RECOVERY_SCRIPTS" csr_remove_contained_shadows "$CLONE" origin GH-41208 \
+	"${TEST_ROOT}/recovery.lock" 2>&1)
+rc=$?
+audit=$(<"${TEST_ROOT}/audit.log")
+print_result "shadow-recovery-removes-contained-refuses-others" \
+	"$([[ "$rc" -ne 0 && "$out" == *"REMOVED: refs/heads/origin/main"* &&
+		"$out" == *"REFUSED: refs/heads/origin/feature is untracked"* &&
+		"$out" == *"REFUSED: refs/tags/origin/v1 is tag"* &&
+		"$audit" == *"ref=refs/heads/origin/main"* && "$audit" == *"sha=${shadow_sha}"* &&
+		"$audit" == *"upstream_merge="* ]] &&
+		! git show-ref --verify --quiet refs/heads/origin/main &&
+		git show-ref --verify --quiet refs/heads/origin/feature &&
+		git show-ref --verify --quiet refs/tags/origin/v1 && echo 0 || echo 1)" "(rc=${rc} out='${out}')"
+git branch -D --quiet origin/feature
+git tag -d origin/v1 >/dev/null
+git checkout --quiet main 2>/dev/null || git checkout --quiet -B main refs/remotes/origin/main
 
 # 7. Dispatch names the repo-wide cause rather than a generic precreate failure.
 pulse_stats_increment() { return 0; }
@@ -146,7 +223,7 @@ _dlw_pre_runtime_failure() {
 	return 0
 }
 launch_script="${TEST_SCRIPTS_DIR}/pulse-dispatch-worker-launch.sh"
-eval "$(grep -E '^DLW_(LIVE_OWNER_REFUSED|BASE_BRANCH_MISSING)_REASON=' "$launch_script")"
+eval "$(grep -E '^DLW_(LIVE_OWNER_REFUSED|BASE_BRANCH_MISSING|CANONICAL_REF_SHADOWED)_REASON=' "$launch_script")"
 eval "$(awk '/^_dlw_(report_precreate_failure|tag_base_branch_missing)\(\) \{/,/^}$/ { print }' "$launch_script")"
 _DLW_PRECREATE_FAILURE_REASON=""
 _dlw_tag_base_branch_missing "Error: could not refresh origin/develop; refusing stale worktree base"
@@ -166,6 +243,22 @@ print_result "dispatch-reports-base-branch-missing" \
 	"$([[ "$STUB_REQUESTED_RC" == "2" && "$_DLW_LAST_PRE_RUNTIME_FAILURE" == "base_branch_missing_on_remote" ]] &&
 		grep -q 'BASE_BRANCH_MISSING_ON_REMOTE issue=#40916' "$LOGFILE" && echo 0 || echo 1)" \
 	"(requested_rc=${STUB_REQUESTED_RC} reason='${_DLW_LAST_PRE_RUNTIME_FAILURE}')"
+
+# 8. GH#41208: shadowing refs get the repo-wide reason, logged once per repo.
+_DLW_PRECREATE_FAILURE_REASON=""
+_dlw_tag_base_branch_missing "fatal: ambiguous object name: 'origin/main'
+[worktree-helper] CANONICAL_REF_SHADOWED repo=/r ref=refs/heads/origin/main"
+_dlw_report_precreate_failure 1 "o/r"
+_DLW_PRECREATE_FAILURE_REASON="canonical_ref_shadowed"
+_dlw_report_precreate_failure 2 "o/r"
+shadow_lines=$(grep -c 'CANONICAL_REF_SHADOWED issue=' "$LOGFILE")
+print_result "dispatch-reports-shadowed-refs-once-per-repo" \
+	"$([[ "$_DLW_LAST_PRE_RUNTIME_FAILURE" == "canonical_ref_shadowed" && "$shadow_lines" == "1" ]] && echo 0 || echo 1)" \
+	"(reason='${_DLW_LAST_PRE_RUNTIME_FAILURE}' lines=${shadow_lines})"
+# shellcheck source=../worker-lifecycle-common-escalation-gate.sh
+source "${TEST_SCRIPTS_DIR}/worker-lifecycle-common-escalation-gate.sh" >/dev/null 2>&1 || true
+print_result "shadowed-refs-excluded-from-per-issue-fast-fail" \
+	"$(_worker_failure_reason_is_launch_preflight "worker_launch_rc_2:canonical_ref_shadowed" && echo 0 || echo 1)"
 
 printf '\nTests run: %s, failed: %s\n' "$TESTS_RUN" "$TESTS_FAILED"
 [[ "$TESTS_FAILED" -eq 0 ]] || exit 1

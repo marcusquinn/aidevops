@@ -363,8 +363,11 @@ _dlw_prepare_existing_worktree() {
 	local main_branch=""
 	main_branch=$(git -C "$repo_path" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|refs/remotes/origin/||' || true)
 	main_branch="${main_branch:-main}"
+	# GH#41208: full refname; a local refs/heads/origin/<branch> would win the
+	# short name and reset the reused worktree to the stale shadow commit.
+	local main_ref="refs/remotes/origin/${main_branch}"
 	local ahead_count=""
-	ahead_count=$(git -C "$existing_path" rev-list --count "origin/${main_branch}..HEAD" 2>/dev/null || true)
+	ahead_count=$(git -C "$existing_path" rev-list --count "${main_ref}..HEAD" 2>/dev/null || true)
 	if [[ ! "$ahead_count" =~ ^[0-9]+$ ]]; then
 		echo "[dispatch_with_dedup] Preserving existing worktree because ahead state is unverified: ${existing_path}" >>"$LOGFILE"
 		return 0
@@ -378,7 +381,7 @@ _dlw_prepare_existing_worktree() {
 	# (or from the trusted seed head, GH#34233).
 	git -C "$existing_path" checkout -- . 2>/dev/null || true
 	git -C "$existing_path" clean -fd 2>/dev/null || true
-	git -C "$existing_path" reset --hard "${_DLW_SEED_OID:-origin/${main_branch}}" 2>/dev/null || true
+	git -C "$existing_path" reset --hard "${_DLW_SEED_OID:-$main_ref}" 2>/dev/null || true
 	return 0
 }
 
@@ -483,6 +486,10 @@ DLW_LIVE_OWNER_REFUSED_REASON="worktree_live_owner_refused"
 # GH#40916: worktree-helper.sh emits this token when the repo's cached default
 # branch is gone upstream and no live default could be refreshed.
 DLW_BASE_BRANCH_MISSING_REASON="base_branch_missing_on_remote"
+# GH#41208: a local ref such as refs/heads/origin/main shadows the remote
+# tracking ref on the canonical checkout. Repo-wide, never issue-specific.
+DLW_CANONICAL_REF_SHADOWED_REASON="canonical_ref_shadowed"
+_DLW_SHADOW_REPORTED_REPOS=""
 
 # GH#33026: identify the live owner that refused a reused-worktree claim.
 # An identity-verified live owner is a stable state, not an infrastructure
@@ -531,6 +538,17 @@ _dlw_report_precreate_failure() {
 		pulse_stats_increment "worktree_base_branch_missing_count" 2>/dev/null || true
 		echo "[dispatch_with_dedup] BASE_BRANCH_MISSING_ON_REMOTE issue=#${issue_number} repo=${repo_slug} action=repair_canonical_default (canonical-recovery-helper.sh follow-default)" >>"$LOGFILE"
 		_dlw_pre_runtime_failure "$issue_number" "$repo_slug" "$DLW_BASE_BRANCH_MISSING_REASON" 2
+		return $?
+	fi
+	# GH#41208: shadowing local refs break every candidate in the repo. Log the
+	# repair action once per repo per process (pulse cycle), not per issue.
+	if [[ -n "${DLW_CANONICAL_REF_SHADOWED_REASON:-}" && "${_DLW_PRECREATE_FAILURE_REASON:-}" == "$DLW_CANONICAL_REF_SHADOWED_REASON" ]]; then
+		pulse_stats_increment "canonical_ref_shadowed_count" 2>/dev/null || true
+		if [[ " ${_DLW_SHADOW_REPORTED_REPOS:-} " != *" ${repo_slug} "* ]]; then
+			_DLW_SHADOW_REPORTED_REPOS="${_DLW_SHADOW_REPORTED_REPOS:-} ${repo_slug}"
+			echo "[dispatch_with_dedup] CANONICAL_REF_SHADOWED issue=#${issue_number} repo=${repo_slug} scope=repo action=repair_canonical_refs (canonical-recovery-helper.sh remove-shadow-refs --repo PATH --issue N --confirm REMOVE_SHADOWING_REFS)" >>"$LOGFILE"
+		fi
+		_dlw_pre_runtime_failure "$issue_number" "$repo_slug" "$DLW_CANONICAL_REF_SHADOWED_REASON" 2
 		return $?
 	fi
 	pulse_stats_increment "worktree_precreation_failed_count" 2>/dev/null || true
@@ -700,6 +718,11 @@ _dlw_tag_base_branch_missing() {
 	local helper_output="$1"
 	if [[ -n "${DLW_BASE_BRANCH_MISSING_REASON:-}" && "$helper_output" == *"${DLW_BASE_BRANCH_MISSING_REASON}"* ]]; then
 		_DLW_PRECREATE_FAILURE_REASON="$DLW_BASE_BRANCH_MISSING_REASON"
+		return 0
+	fi
+	# GH#41208: worktree-helper.sh reports shadowing refs after a failed add.
+	if [[ -n "${DLW_CANONICAL_REF_SHADOWED_REASON:-}" && "$helper_output" == *"CANONICAL_REF_SHADOWED"* ]]; then
+		_DLW_PRECREATE_FAILURE_REASON="$DLW_CANONICAL_REF_SHADOWED_REASON"
 	fi
 	return 0
 }
