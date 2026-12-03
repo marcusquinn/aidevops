@@ -25,7 +25,11 @@ def paths():
 def registry(path):
     if not path.exists() and not path.is_symlink():
         return {"initialized_repos": []}
-    value = json.loads(private_read(path))
+    try:
+        value = json.loads(private_read(path))
+    except ValueError:
+        # Fail closed (the registry carries write policies) but say why.
+        raise AuthError(f"Invalid repository registry: {path} is not valid JSON") from None
     if (not isinstance(value, dict) or not isinstance(value.get("initialized_repos"), list)
             or not all(isinstance(entry, dict) for entry in value["initialized_repos"])):
         raise AuthError("Invalid repository registry")

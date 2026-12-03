@@ -17,6 +17,8 @@ from pulse_gh_policy import api_endpoint, operation, option_values
 
 SLUG = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 APP = "app"
+# GraphQL variables that carry search(query: ...) qualifiers in framework callers.
+GRAPHQL_SEARCH_VARIABLES = frozenset({"q", "queryString", "search", "searchQuery"})
 # Existing-auth reasons for non-read operations.
 REASONS = {"write": "write", "local": "local", "account": "account", "unknown": "unclassified"}
 
@@ -42,10 +44,11 @@ def repository(args):
             candidates.extend(owner + "/" + name for owner in owners for name in names)
         for field in fields:
             key, _, value = field.partition("=")
-            # GH#41145: GraphQL search passes its qualifiers in a variable such
-            # as queryString. The query document is excluded, where `repo:` can
-            # be a field alias rather than a search qualifier.
-            if key == "q" or (graphql and key != "query"):
+            # GH#41145: GraphQL search passes its qualifiers in a search
+            # variable such as queryString. Only those carry search scope: the
+            # query document can alias a field `repo:` and free-text filters
+            # (for example a label name) can contain `repo:` text.
+            if key == "q" or (graphql and key in GRAPHQL_SEARCH_VARIABLES):
                 candidates.extend(re.findall(r"(?:^|\s)repo:([^\s]+)", value))
     normalized = {candidate.lower() for candidate in candidates}
     if len(normalized) != 1 or not all(valid_slug(value) for value in normalized):
