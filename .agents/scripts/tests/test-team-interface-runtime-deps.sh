@@ -77,6 +77,41 @@ NODE
 	return 0
 }
 
+# GH#41248: nvm-only Node resolves via nvm default; no nvm leaves PATH unchanged.
+test_nvm_resolution() {
+	local fake_home="$TEST_ROOT/nvm-home"
+	local node_dir="$fake_home/.nvm/versions/node/v99.0.0/bin"
+	local saved_path="$PATH"
+	local saved_nvm_dir="${NVM_DIR-}"
+	mkdir -p "$node_dir"
+	printf '#!/bin/sh\nexit 0\n' >"$node_dir/node"
+	cp "$node_dir/node" "$node_dir/npm"
+	chmod +x "$node_dir/node" "$node_dir/npm"
+	cat >"$fake_home/.nvm/nvm.sh" <<EOF
+nvm() { [ "\$1" = which ] && printf '%s\n' "$node_dir/node"; return 0; }
+EOF
+	export NVM_DIR="$fake_home/.nvm"
+	PATH="$saved_path"
+	_append_nvm_default_node_to_path
+	[[ "$PATH" == "$saved_path:$node_dir" ]] || {
+		PATH="$saved_path"
+		fail "nvm default node bin was not appended to PATH"
+	}
+	PATH="$saved_path"
+	NVM_DIR="$fake_home/absent"
+	_append_nvm_default_node_to_path || {
+		PATH="$saved_path"
+		fail "absent nvm returned non-zero"
+	}
+	[[ "$PATH" == "$saved_path" ]] || {
+		PATH="$saved_path"
+		fail "PATH changed without nvm"
+	}
+	PATH="$saved_path"
+	if [[ -n "$saved_nvm_dir" ]]; then NVM_DIR="$saved_nvm_dir"; else unset NVM_DIR; fi
+	return 0
+}
+
 main() {
 	local activation_gate="_install_agent_runtime_deps \"\$target_dir\" || return 1"
 	mkdir -p "$TEMP_ROOT"
@@ -101,6 +136,8 @@ main() {
 		fail "runtime bundle activation does not enforce dependency verification"
 	grep -qF -- 'npm ci --omit=dev --ignore-scripts' "$AGENT_DEPLOY" ||
 		fail "agent runtime dependency installation permits package lifecycle scripts"
+	test_nvm_resolution
+
 	printf 'PASS: team-interface runtime dependencies are pinned and activation-gated\n'
 	return 0
 }
