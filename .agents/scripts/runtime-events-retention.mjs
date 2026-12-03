@@ -20,6 +20,7 @@ import {
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isDirectEntrypoint } from "./entrypoint-guard.mjs";
 import {
+  ensureRetentionCandidateIndex,
   initialiseRuntimeEventStore,
   resolveRuntimeEventsDbPath,
 } from "./runtime-events-store.mjs";
@@ -334,20 +335,21 @@ export function archiveRuntimeEvents(options = {}) {
   if (options.apply) {
     stages.run("initialise_store", (timeoutMs) => {
       let failure;
-      const initialized = initialiseRuntimeEventStore(dbPath, {
-        executeSync: (sql, requestedMs = 0) => {
-          try {
-            // Recompute the remaining budget for each initialization query;
-            // the one-off index build may exceed the 30 s per-stage cap.
-            const maxMs = Math.max(30000, requestedMs);
-            return stages.run("initialise_sqlite", (remaining) => sqlite(dbPath, sql, { timeoutMs: Math.min(maxMs, timeoutMs, remaining) }), { maxMs });
-          } catch (error) {
-            failure = error;
-            throw error;
-          }
-        },
-      });
+      const executeSync = (sql, requestedMs = 0) => {
+        try {
+          // Recompute the remaining budget for each initialization query;
+          // the one-off index build may exceed the 30 s per-stage cap.
+          const maxMs = Math.max(30000, requestedMs);
+          return stages.run("initialise_sqlite", (remaining) => sqlite(dbPath, sql, { timeoutMs: Math.min(maxMs, timeoutMs, remaining) }), { maxMs });
+        } catch (error) {
+          failure = error;
+          throw error;
+        }
+      };
+      const initialized = initialiseRuntimeEventStore(dbPath, { executeSync });
       if (!initialized) throw failure || new Error("runtime-event store is unavailable");
+      // Retention requires the candidate index; a timeout here retries next run.
+      if (!ensureRetentionCandidateIndex({ executeSync })) throw failure || new Error("runtime-event retention index is unavailable");
     }, { maxMs: 600000 });
   }
   const selectedRows = stages.run("select_candidates", (timeoutMs) => candidateRows(dbPath, cutoffAt, maxRows + 1, { readonly: !options.apply, timeoutMs }));
