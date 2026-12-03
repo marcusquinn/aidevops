@@ -1257,7 +1257,7 @@ mine_interactive_stores() {
 	local primary_since="$2"
 	local store=""
 	if ! declare -F opencode_db_inventory >/dev/null; then
-		_stores_failed=$((_stores_failed + 1))
+		# No store was attempted, so store totals stay unchanged.
 		log_error "opencode-db-inventory-lib.sh not found in ${SCRIPT_DIR}; per-project stores were not mined"
 		return 0
 	fi
@@ -1275,13 +1275,15 @@ mine_interactive_stores() {
 # pin_store_boundary <db> <fallback_since> — after a failed attempt, record the
 # boundary the store was mined from. A saved watermark is re-recorded as is; a
 # new store pins its first fallback so a later, advanced primary watermark does
-# not skip the interval it never finished mining.
+# not skip the interval it never finished mining. An unbounded first attempt
+# pins 0, which stays unbounded (every timestamp is newer).
 pin_store_boundary() {
 	local db_path="$1"
 	local fallback_since="$2"
 	local key="" boundary=""
 	key=$(store_key "$db_path")
 	boundary=$(store_since "$key" false "$fallback_since")
+	[[ -n "$boundary" ]] || boundary=0
 	[[ "$boundary" =~ ^[0-9]+$ ]] || return 0
 	_store_watermarks=$(printf '%s' "$_store_watermarks" | jq -c --arg key "$key" --argjson value "$boundary" \
 		'. + {($key): $value}') || return 1
