@@ -144,6 +144,14 @@ const HEADLESS_ENV_VARS = [
   "GITHUB_ACTIONS",
 ];
 
+const WORKTREE_OWNER_ENV_VARS = [
+  "AIDEVOPS_HEADLESS",
+  "AIDEVOPS_WORKTREE_OWNER_PID",
+  "AIDEVOPS_WORKTREE_OWNER_SESSION",
+  "AIDEVOPS_WORKTREE_OWNER_TASK",
+  "AIDEVOPS_WORKTREE_OWNER_PATH",
+];
+
 const WORKER_LINEAGE_ENV_VARS = [
   "AIDEVOPS_WORKER_ID",
   "AIDEVOPS_PARENT_WORKER_ID",
@@ -213,6 +221,16 @@ function prependFrameworkPaths(env, scriptsDir, agentsDir) {
 function projectWorkerLineage(env) {
   const sessionOrigin = shellSessionOrigin(env);
   env.AIDEVOPS_SESSION_ORIGIN = sessionOrigin;
+  // OpenCode's login-shell snapshot can omit the wrapper's ownership proof.
+  // Use only the runtime's tuple, never stale shell values or inferred identity.
+  // pre-edit-check still validates the registry row and live wrapper ancestry.
+  for (const key of WORKTREE_OWNER_ENV_VARS) {
+    if (sessionOrigin === "worker" && process.env[key]) {
+      env[key] = process.env[key];
+    } else {
+      delete env[key];
+    }
+  }
   for (const key of WORKER_LINEAGE_ENV_VARS) {
     if (sessionOrigin !== "worker") {
       delete env[key];

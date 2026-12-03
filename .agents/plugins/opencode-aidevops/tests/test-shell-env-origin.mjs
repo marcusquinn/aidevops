@@ -183,7 +183,11 @@ function makeHookForAgentsDirAndVersion(agentsDir, version) {
 }
 
 async function withCleanHeadlessProcessEnv(fn) {
-  const keys = ["FULL_LOOP_HEADLESS", "AIDEVOPS_HEADLESS", "OPENCODE_HEADLESS", "GITHUB_ACTIONS"];
+  const keys = [
+    "FULL_LOOP_HEADLESS", "AIDEVOPS_HEADLESS", "OPENCODE_HEADLESS", "GITHUB_ACTIONS",
+    "AIDEVOPS_WORKTREE_OWNER_PID", "AIDEVOPS_WORKTREE_OWNER_SESSION",
+    "AIDEVOPS_WORKTREE_OWNER_TASK", "AIDEVOPS_WORKTREE_OWNER_PATH",
+  ];
   const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   try {
     for (const key of keys) delete process.env[key];
@@ -195,6 +199,44 @@ async function withCleanHeadlessProcessEnv(fn) {
     }
   }
 }
+
+test("worker shell subprocess receives the runtime ownership proof, replacing stale shell values (GH#41221)", async () => {
+  await withCleanHeadlessProcessEnv(async () => {
+    const proof = {
+      AIDEVOPS_HEADLESS: "true",
+      AIDEVOPS_WORKTREE_OWNER_PID: String(process.pid),
+      AIDEVOPS_WORKTREE_OWNER_SESSION: "issue-41221",
+      AIDEVOPS_WORKTREE_OWNER_TASK: "41221",
+      AIDEVOPS_WORKTREE_OWNER_PATH: process.cwd(),
+    };
+    Object.assign(process.env, proof);
+    const output = { env: Object.fromEntries(Object.keys(proof).map((key) => [key, "stale"])) };
+    await makeHook()({}, output);
+    assert.equal(output.env.AIDEVOPS_SESSION_ORIGIN, "worker");
+    for (const [key, value] of Object.entries(proof)) assert.equal(output.env[key], value);
+    const child = spawnSync(process.execPath, ["-e", "console.log(JSON.stringify(process.env))"], {
+      env: output.env, encoding: "utf8",
+    });
+    assert.equal(child.status, 0, child.stderr);
+    const received = JSON.parse(child.stdout);
+    for (const [key, value] of Object.entries(proof)) assert.equal(received[key], value);
+  });
+});
+
+test("worker shell cannot fill missing runtime ownership proof from stale shell values", async () => {
+  await withCleanHeadlessProcessEnv(async () => {
+    process.env.AIDEVOPS_HEADLESS = "1";
+    const output = { env: {
+      AIDEVOPS_WORKTREE_OWNER_PID: "123",
+      AIDEVOPS_WORKTREE_OWNER_SESSION: "issue-other",
+      AIDEVOPS_WORKTREE_OWNER_TASK: "123",
+      AIDEVOPS_WORKTREE_OWNER_PATH: process.cwd(),
+    } };
+    await makeHook()({}, output);
+    assert.equal(output.env.AIDEVOPS_HEADLESS, "1");
+    assert.ok(!Object.keys(output.env).some((key) => key.startsWith("AIDEVOPS_WORKTREE_OWNER_")));
+  });
+});
 
 test("interactive OpenCode shell overrides stale worker origin", async () => {
   await withCleanHeadlessProcessEnv(async () => {
@@ -210,12 +252,17 @@ test("interactive OpenCode shell overrides stale worker origin", async () => {
         AIDEVOPS_CAUSATION_ID: "event:stale",
         AIDEVOPS_PARENT_EVENT_ID: "event:stale",
         AIDEVOPS_ROOT_EVENT_ID: "event:stale-root",
+        AIDEVOPS_WORKTREE_OWNER_PID: "123",
+        AIDEVOPS_WORKTREE_OWNER_SESSION: "issue-stale",
+        AIDEVOPS_WORKTREE_OWNER_TASK: "123",
+        AIDEVOPS_WORKTREE_OWNER_PATH: process.cwd(),
       },
     };
 
     await hook({ sessionID: "interactive-session" }, output);
 
     assert.equal(output.env.AIDEVOPS_SESSION_ORIGIN, "interactive");
+    assert.ok(!Object.keys(output.env).some((key) => key.startsWith("AIDEVOPS_WORKTREE_OWNER_")));
     for (const key of Object.keys(output.env).filter((key) => /WORKER_ID|EVENT_ID|CORRELATION_ID|CAUSATION_ID/.test(key))) {
       assert.fail(`interactive shell retained stale lineage key ${key}`);
     }
