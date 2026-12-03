@@ -10,6 +10,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.328] - 2026-12-03
+
+### Changed
+
+- Documentation: seo-audit LCP hero discovery check (#41172)
+- Maintenance: mark t19482 complete (pr:#41165 completed:2026-12-02) (#41167)
+
+### Fixed
+
+- exempt declared PR replacements from in-review footprint reservation (#41188)
+- steer once on question-stop with open todos (#41183)
+- route scheduled stats and miner gh reads via Pulse auth resolver (#41181)
+- restore sanctioned initializing worktree recovery (GH#41180) (#41182)
+- same-boot unloaded-unit quiescence evidence (#41179)
+- defer worker completion proof on GitHub rate-limit instead of premature_exit (#41170) (#41173)
+- failure-miner cross-event supersession and scheduled-rule body (#41174)
+- route research-only away from linked worktrees (#41171)
+- report GitHub read deferral distinctly in t2449 trust check (#41169)
+- skip git fetch in read-only release status verification (t19482) (#41165)
+
 ## [3.39.327] - 2026-12-02
 
 ### Changed
