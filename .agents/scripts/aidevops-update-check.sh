@@ -268,7 +268,7 @@ _is_auto_update_active() {
 	if [[ "$(uname)" == "Darwin" ]] && launchd_label_registered "$launchd_label"; then
 		return 0
 	fi
-	if crontab -l 2>/dev/null | grep -q 'aidevops-auto-update'; then
+	if grep -q 'aidevops-auto-update' <<<"$(crontab -l 2>/dev/null)"; then
 		return 0
 	fi
 	return 1

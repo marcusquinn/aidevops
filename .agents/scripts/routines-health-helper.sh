@@ -113,7 +113,7 @@ script_version() {
 
 launchd_label_loaded() {
 	local label="$1"
-	launchctl list 2>/dev/null | grep -qF "$label"
+	grep -qF -- "$label" <<<"$(launchctl list 2>/dev/null)"
 	return $?
 }
 

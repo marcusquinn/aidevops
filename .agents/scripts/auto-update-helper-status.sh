@@ -81,7 +81,7 @@ _cmd_status_scheduler() {
 			fi
 		fi
 		# Also check for any lingering cron entry
-		if crontab -l 2>/dev/null | grep -q "$CRON_MARKER"; then
+		if grep -q -- "$CRON_MARKER" <<<"$(crontab -l 2>/dev/null)"; then
 			echo -e "  ${YELLOW}Note: legacy cron entry found — run 'aidevops auto-update disable && enable' to migrate${NC}"
 		fi
 	elif [[ "$backend" != "cron" ]]; then
@@ -123,12 +123,12 @@ _cmd_status_scheduler() {
 			_print_linger_status
 		fi
 		# Also check for any lingering cron entry
-		if crontab -l 2>/dev/null | grep -q "$CRON_MARKER"; then
+		if grep -q -- "$CRON_MARKER" <<<"$(crontab -l 2>/dev/null)"; then
 			echo -e "  ${YELLOW}Note: legacy cron entry found — run 'aidevops auto-update disable && enable' to migrate${NC}"
 		fi
 	else
 		# Linux: show cron status
-		if crontab -l 2>/dev/null | grep -q "$CRON_MARKER"; then
+		if grep -q -- "$CRON_MARKER" <<<"$(crontab -l 2>/dev/null)"; then
 			local cron_entry
 			cron_entry=$(crontab -l 2>/dev/null | grep "$CRON_MARKER")
 			echo -e "  Scheduler: cron"

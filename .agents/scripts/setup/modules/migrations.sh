@@ -2343,7 +2343,7 @@ migrate_orphaned_supervisor() {
 	#    Strategy: remove old entries; setup.sh will install the new one if pulse is enabled
 	local current_crontab
 	current_crontab=$(crontab -l 2>/dev/null) || current_crontab=""
-	if echo "$current_crontab" | grep -qF "supervisor-helper.sh"; then
+	if grep -qF "supervisor-helper.sh" <<<"$current_crontab"; then
 		# Remove all cron lines referencing supervisor-helper.sh
 		local new_crontab
 		new_crontab=$(echo "$current_crontab" | grep -v "supervisor-helper.sh")
@@ -2866,7 +2866,7 @@ aidevops-repo-sync"
 		timer_name=$(echo "$systemd_timers" | sed -n "$((i + 1))p")
 		i=$((i + 1))
 		# Only remove cron entry if the corresponding systemd timer is active
-		if echo "$new_cron" | grep -qF "$marker" &&
+		if grep -qF -- "$marker" <<<"$new_cron" &&
 			systemctl --user is-enabled "${timer_name}.timer" >/dev/null 2>&1; then
 			new_cron=$(echo "$new_cron" | grep -vF "$marker")
 			migrated=$((migrated + 1))

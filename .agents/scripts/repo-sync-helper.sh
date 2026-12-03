@@ -139,7 +139,7 @@ _launchd_is_loaded() {
 	# under set -o pipefail (t1265)
 	local output
 	output=$(launchctl list 2>/dev/null) || true
-	echo "$output" | grep -qF "$LAUNCHD_LABEL"
+	grep -qF -- "$LAUNCHD_LABEL" <<<"$output"
 	return $?
 }
 
@@ -783,7 +783,7 @@ _enable_launchd() {
 	# Capture output first to avoid SIGPIPE (141) under set -o pipefail (t3270)
 	local launchctl_list
 	launchctl_list=$(launchctl list 2>/dev/null) || true
-	if echo "$launchctl_list" | grep -qF "$old_label"; then
+	if grep -qF -- "$old_label" <<<"$launchctl_list"; then
 		launchctl unload -w "$old_plist" 2>/dev/null || true
 		log_info "Unloaded old LaunchAgent: $old_label"
 	fi
@@ -926,7 +926,7 @@ _disable_systemd() {
 	systemctl --user daemon-reload 2>/dev/null || true
 
 	# Also remove any lingering cron entry
-	if crontab -l 2>/dev/null | grep -qF "$CRON_MARKER"; then
+	if grep -qF -- "$CRON_MARKER" <<<"$(crontab -l 2>/dev/null)"; then
 		local temp_cron
 		temp_cron=$(mktemp)
 		crontab -l 2>/dev/null | grep -vF "$CRON_MARKER" >"$temp_cron" || true
@@ -1057,7 +1057,7 @@ cmd_disable() {
 		# Capture output first to avoid SIGPIPE (141) under set -o pipefail (t3270)
 		local launchctl_list_disable
 		launchctl_list_disable=$(launchctl list 2>/dev/null) || true
-		if echo "$launchctl_list_disable" | grep -qF "$old_label"; then
+		if grep -qF -- "$old_label" <<<"$launchctl_list_disable"; then
 			launchctl unload -w "$old_plist" 2>/dev/null || true
 			had_entry=true
 		fi
@@ -1067,7 +1067,7 @@ cmd_disable() {
 		fi
 
 		# Also remove any lingering cron entry
-		if crontab -l 2>/dev/null | grep -qF "$CRON_MARKER"; then
+		if grep -qF -- "$CRON_MARKER" <<<"$(crontab -l 2>/dev/null)"; then
 			local temp_cron
 			temp_cron=$(mktemp)
 			crontab -l 2>/dev/null | grep -vF "$CRON_MARKER" >"$temp_cron" || true
@@ -1094,7 +1094,7 @@ cmd_disable() {
 	trap 'rm -f "${temp_cron:-}"' RETURN
 
 	local had_entry=false
-	if crontab -l 2>/dev/null | grep -q "$CRON_MARKER"; then
+	if grep -q -- "$CRON_MARKER" <<<"$(crontab -l 2>/dev/null)"; then
 		had_entry=true
 	fi
 
@@ -1233,7 +1233,7 @@ cmd_status() {
 	elif [[ "$backend" == "$SYSTEMD_BACKEND" ]]; then
 		_status_systemd
 	else
-		if crontab -l 2>/dev/null | grep -q "$CRON_MARKER"; then
+		if grep -q -- "$CRON_MARKER" <<<"$(crontab -l 2>/dev/null)"; then
 			local cron_entry
 			cron_entry=$(crontab -l 2>/dev/null | grep "$CRON_MARKER")
 			echo -e "  Scheduler: cron"
