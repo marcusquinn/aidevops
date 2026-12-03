@@ -741,7 +741,18 @@ print_secret_input_guidance() {
 validate_set_name() {
 	local name="$1"
 	if [[ ! "$name" =~ ^[A-Z_][A-Z0-9_]*$ ]]; then
-		print_error "Secret name must be a valid environment variable name"
+		if [[ "$name" =~ ^[0-9] ]]; then
+			# Sanitize the suffix too, so mixed failures still suggest a valid name.
+			print_error "Secret name cannot start with a digit (environment variable rule). Try: SECRET_${name//[^A-Z0-9_]/_}"
+		elif [[ "$name" == *[^A-Z0-9_]* ]]; then
+			local invalid_chars="${name//[A-Z0-9_]/}"
+			printf -v invalid_chars '%q' "$invalid_chars"
+			# print_error uses echo -e; preserve the escaped, terminal-safe text.
+			invalid_chars="${invalid_chars//\\/\\\\}"
+			print_error "Secret name may only contain A-Z, 0-9 and _ (found: '$invalid_chars')"
+		else
+			print_error "Secret name must be a valid environment variable name"
+		fi
 		return 1
 	fi
 	if [[ "$SET_BACKEND" == systemd-creds && ! "$name" =~ ^[A-Z][A-Z0-9_]*$ ]]; then
