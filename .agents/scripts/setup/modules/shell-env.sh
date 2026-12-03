@@ -954,9 +954,95 @@ _shellcheck_wrapper_report_results() {
 	return 0
 }
 
+# Legacy repair (t19496): older setup runs replaced the Homebrew shellcheck with
+# a copy of shellcheck-wrapper.sh and moved the real binary to shellcheck.real.
+# After a brew upgrade, shellcheck.real dangles and the stale copy shadows the
+# real binary. Semantics mirror _is_wrapper_copy in shellcheck-wrapper.sh.
+_shellcheck_legacy_is_script() {
+	local candidate="$1"
+	local header=""
+	[[ -f "$candidate" ]] || return 1
+	IFS= read -r -n 2 header <"$candidate" 2>/dev/null || [[ -n "$header" ]] || return 1
+	[[ "$header" == "#!" ]]
+}
+
+_shellcheck_legacy_is_wrapper_copy() {
+	local candidate="$1"
+	[[ -f "$candidate" && ! -L "$candidate" ]] || return 1
+	_shellcheck_legacy_is_script "$candidate" || return 1
+	grep -q 'shellcheck-wrapper' "$candidate" 2>/dev/null
+}
+
+# Copy (preserving symlinks) into ~/.aidevops/recovery/. Prints nothing; returns 1 on failure.
+_shellcheck_legacy_backup() {
+	local source_path="$1"
+	local recovery_dir="$HOME/.aidevops/recovery"
+	local stamp
+	stamp=$(date +%Y%m%d-%H%M%S)
+	mkdir -p "$recovery_dir" || return 1
+	cp -P "$source_path" "$recovery_dir/$(basename "$source_path").${stamp}.bak" || return 1
+	return 0
+}
+
+# Echo the Homebrew-owned real shellcheck binary path, or return 1.
+_shellcheck_legacy_brew_binary() {
+	command -v brew >/dev/null 2>&1 || return 1
+	local prefix
+	prefix=$(brew --prefix shellcheck 2>/dev/null) || return 1
+	[[ -n "$prefix" ]] || return 1
+	local real_bin="$prefix/bin/shellcheck"
+	[[ -x "$real_bin" ]] || return 1
+	_shellcheck_legacy_is_script "$real_bin" && return 1
+	printf '%s' "$real_bin"
+	return 0
+}
+
+_shellcheck_legacy_repair_dir() {
+	local bin_dir="$1"
+	local copy_path="$bin_dir/shellcheck"
+	local real_link="$bin_dir/shellcheck.real"
+
+	# Dangling shellcheck.real symlink: back up, then remove.
+	if [[ -L "$real_link" && ! -e "$real_link" ]]; then
+		if _shellcheck_legacy_backup "$real_link" && rm -f "$real_link"; then
+			print_info "Removed dangling $real_link (backup in ~/.aidevops/recovery/)"
+		else
+			print_warning "Could not remove dangling $real_link; remove it manually"
+		fi
+	fi
+
+	_shellcheck_legacy_is_wrapper_copy "$copy_path" || return 0
+
+	if _shellcheck_legacy_brew_binary >/dev/null; then
+		if _shellcheck_legacy_backup "$copy_path" && brew link --overwrite shellcheck >/dev/null 2>&1; then
+			print_success "Repaired legacy ShellCheck wrapper copy at $copy_path (backup in ~/.aidevops/recovery/)"
+		else
+			print_warning "Legacy ShellCheck wrapper copy at $copy_path could not be repaired automatically"
+			print_info "Run: brew link --overwrite shellcheck"
+		fi
+	else
+		print_warning "Legacy ShellCheck wrapper copy found at $copy_path shadows the real binary"
+		print_info "Repair manually: rm '$copy_path' && brew reinstall shellcheck (or brew link --overwrite shellcheck)"
+	fi
+	return 0
+}
+
+# Space-separated override of Homebrew bin dirs via SHELLCHECK_LEGACY_BIN_DIRS (testing).
+_shellcheck_legacy_repair() {
+	local dirs="${SHELLCHECK_LEGACY_BIN_DIRS:-/opt/homebrew/bin /usr/local/bin}"
+	local dir
+	for dir in $dirs; do
+		[[ -d "$dir" ]] || continue
+		_shellcheck_legacy_repair_dir "$dir"
+	done
+	return 0
+}
+
 setup_shellcheck_wrapper() {
 	local wrapper_path="$HOME/.aidevops/agents/scripts/shellcheck-wrapper.sh"
 
+	# Repair before verify: a legacy copy can make the wrapper's verification fail.
+	_shellcheck_legacy_repair
 	_shellcheck_wrapper_verify "$wrapper_path" || return 0
 	# Keep the original executable on PATH for the wrapper's real-binary lookup.
 	# Never replace it, even when writable: package ownership is not permission
