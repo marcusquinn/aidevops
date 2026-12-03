@@ -870,6 +870,49 @@ _normalize_reap_dead_stamps() {
 }
 
 #######################################
+# GH#41190: a pulse-dispatched worker never writes an interactive-claims
+# stamp, so "no stamp" alone does not prove that nobody owns an
+# origin:interactive issue. Apply the stale pass's liveness evidence before
+# the stampless release mutates it: a local worker process
+# (has_worker_for_repo_issue) or a live trusted DISPATCH_CLAIM/DISPATCH_LEASE
+# (_normalize_stale_has_live_lease). Unreadable lease evidence fails closed.
+# Args: $1 issue number, $2 slug, $3 now epoch, $4 runner login
+# Returns: 0 = owned or unverifiable (skip release), 1 = no live owner
+#######################################
+_normalize_stampless_has_live_owner() {
+	local issue_num="$1"
+	local slug="$2"
+	local now_epoch="$3"
+	local runner_user="$4"
+	local comments="" lease_rc=0
+
+	if declare -F has_worker_for_repo_issue >/dev/null 2>&1 &&
+		has_worker_for_repo_issue "$issue_num" "$slug"; then
+		echo "[pulse-wrapper] Stampless interactive auto-release: skip #${issue_num} in ${slug} — live headless worker" >>"$LOGFILE"
+		return 0
+	fi
+	if ! declare -F _normalize_stale_issue_comments >/dev/null 2>&1 ||
+		! declare -F _normalize_stale_has_live_lease >/dev/null 2>&1; then
+		echo "[pulse-wrapper] Stampless interactive auto-release: skip #${issue_num} in ${slug} — lease helpers unavailable" >>"$LOGFILE"
+		return 0
+	fi
+	if ! comments=$(_normalize_stale_issue_comments "$slug" "$issue_num"); then
+		echo "[pulse-wrapper] Stampless interactive auto-release: skip #${issue_num} in ${slug} — cannot read dispatch lease evidence" >>"$LOGFILE"
+		return 0
+	fi
+	_normalize_stale_has_live_lease "$comments" "$now_epoch" "$runner_user" || lease_rc=$?
+	if [[ "$lease_rc" -eq 0 ]]; then
+		echo "[pulse-wrapper] Stampless interactive auto-release: skip #${issue_num} in ${slug} — live dispatch lease" >>"$LOGFILE"
+		return 0
+	fi
+	if [[ "$lease_rc" -ne 1 ]]; then
+		echo "[pulse-wrapper] Stampless interactive auto-release: skip #${issue_num} in ${slug} — dispatch lease evidence unreadable" >>"$LOGFILE"
+		return 0
+	fi
+	return 1
+}
+
+#######################################
 # (t2148) Auto-recover stampless origin:interactive claims.
 #
 # Closes the leak described on GH#19380: issues created during an
@@ -885,6 +928,7 @@ _normalize_reap_dead_stamps() {
 #   - runner_user assigned
 #   - no matching stamp file in $HOME/.aidevops/.agent-workspace/interactive-claims/
 #   - updatedAt older than age_threshold_seconds
+#   - no live headless worker or dispatch lease (GH#41190)
 #
 # Action: unassign runner_user. Leaves `origin:interactive` label intact
 # (it's historical fact about creation, not a live claim signal once
@@ -968,6 +1012,11 @@ _normalize_unassign_stampless_interactive() {
 			if [[ -f "$stamp" ]]; then
 				# Stamped claims are handled once per pulse by the direct bounded
 				# reaper. This pass remains strictly for stampless candidates.
+				continue
+			fi
+
+			# GH#41190: dispatched workers own the issue without a stamp.
+			if _normalize_stampless_has_live_owner "$issue_num" "$slug" "$now_epoch" "$runner_user"; then
 				continue
 			fi
 
