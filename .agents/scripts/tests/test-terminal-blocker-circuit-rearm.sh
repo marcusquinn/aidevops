@@ -21,10 +21,11 @@ test_target_code_receipt_before_release() {
 		local live_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa api_fail=0
 		local fixture='{"state":"open","title":"Fix helper","body":"unchanged brief","labels":[{"name":"status:blocked"},{"name":"needs-ai-recovery"}]}'
 		local fixture_comments='[]' revision='' fingerprint='' rc=0 receipts=0 projections=0
-		local fail_receipt=1 fail_projection=0 receipt_body='' newer_event=0 reblock_at='2026-10-30T11:00:00Z'
+		local fail_receipt=1 fail_projection=0 receipt_body='' newer_event=0 reblock_at='2026-10-30T11:00:00Z' unlabel_at=''
 		gh() {
 			if [[ "$*" == 'api repos/owner/repo/issues/42/events?per_page=100 --paginate --slurp' ]]; then
-				jq -nc --arg at "$reblock_at" '[[{event:"labeled",label:{name:"status:blocked"},created_at:$at}]]'
+				jq -nc --arg at "$reblock_at" --arg un "$unlabel_at" '[[{event:"labeled",label:{name:"status:blocked"},created_at:$at}]
+					+ (if $un == "" then [] else [{event:"unlabeled",label:{name:"status:blocked"},created_at:$un}] end)]'
 				return 0
 			fi
 			[[ "$*" == 'api repos/owner/repo/commits?per_page=1 --jq .[0].sha' && "$api_fail" == 0 ]] || return 1
@@ -91,6 +92,19 @@ test_target_code_receipt_before_release() {
 		[[ "$projections" == 2 && "$receipts" == 1 ]] || exit 1
 		_tbr_release_circuit_hold owner/repo 42 "$fixture" "$fixture_comments" || exit 1
 		[[ "$projections" == 2 && "$receipts" == 1 ]] || exit 1
+		# GH#41223: unlabel (interrupted projection) then a heal label with no new
+		# observation is not a newer hold: the release completes.
+		fixture='{"state":"open","title":"Fix helper","body":"unchanged brief","labels":[{"name":"status:blocked"},{"name":"needs-ai-recovery"}]}'
+		reblock_at='2026-10-30T12:30:00Z' unlabel_at='2026-10-30T12:00:06Z' rc=0
+		_tbr_release_circuit_hold owner/repo 42 "$fixture" "$fixture_comments" 2>"${TEST_ROOT}/heal.err" || rc=$?
+		[[ "$rc" == 0 && "$projections" == 3 && "$receipts" == 1 ]] || exit 1
+		! grep -q 'reason=reblocked_after_receipt' "${TEST_ROOT}/heal.err" || exit 1
+		# A new observation after the receipt is still a newer hold.
+		fixture='{"state":"open","title":"Fix helper","body":"unchanged brief","labels":[{"name":"status:blocked"},{"name":"needs-ai-recovery"}]}'
+		fixture_comments=$(jq -c '. + [{id:40,body:"<!-- aidevops:terminal-blocker-observation revision=x blocker=y -->",author_association:"MEMBER",created_at:"2026-10-30T12:20:00Z"}]' <<<"$fixture_comments")
+		rc=0
+		_tbr_release_circuit_hold owner/repo 42 "$fixture" "$fixture_comments" 2>"${TEST_ROOT}/obs.err" || rc=$?
+		[[ "$projections" == 3 ]] || exit 1
 		api_fail=1
 		terminal_blocker_task_revision "$fixture" owner/repo 42 "$TEST_ROOT" target_code_blocker && exit 1
 		exit 0

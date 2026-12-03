@@ -458,10 +458,20 @@ _tbr_reblocked_after_receipt() {
 	' 2>/dev/null) || return 2
 	[[ -n "$receipt_at" ]] || return 2
 	events=$(gh api "repos/${repo}/issues/${issue}/events?per_page=100" --paginate --slurp 2>/dev/null) || return 2
+	# GH#41223: a newer observation comment is always a newer hold.
+	if printf '%s' "$comments" | jq -e --arg at "$receipt_at" --arg m "${_TBC_OBSERVATION_MARKER:-aidevops:terminal-blocker-observation}" '
+		any(.[]; ((.body // "") | contains($m)) and ((.created_at // "") > $at))' >/dev/null 2>&1; then
+		return 0
+	fi
 	local page_type='array' added_event='labeled'
+	# GH#41223: the GH#39710 heal re-adds status:blocked after the interrupted
+	# projection removed it (an unlabel at/after the receipt). Each such unlabel
+	# offsets one post-receipt label; only a surplus label is a newer hold.
 	verdict=$(printf '%s' "$events" | jq -r --arg at "$receipt_at" --arg pt "$page_type" --arg ev "$added_event" '
+		def blocked: select(.label.name == "status:blocked");
 		if (type == $pt and all(.[]; type == $pt)) | not then "invalid"
-		elif any(.[][]; .event == $ev and .label.name == "status:blocked" and (.created_at // "") > $at) then "yes"
+		elif ([.[][] | select(.event == $ev) | blocked | select((.created_at // "") > $at)] | length) >
+			([.[][] | select(.event == "unlabeled") | blocked | select((.created_at // "") >= $at)] | length) then "yes"
 		elif any(.[][]; .event == $ev and .label.name == "status:blocked" and (.created_at // "") == $at) then "ambiguous"
 		else "no" end' 2>/dev/null) || return 2
 	case "$verdict" in
