@@ -10,7 +10,8 @@
 #
 # Exported variables:
 #   AIDEVOPS_PLATFORM         — macos | linux | wsl2 | windows-native
-#   AIDEVOPS_SCHEDULER        — launchd | systemd | cron
+#   AIDEVOPS_SCHEDULER        — launchd | systemd | cron (effective backend)
+#   AIDEVOPS_SCHEDULER_DETECTED — backend detected from the host, ignoring any override
 #   AIDEVOPS_CLIPBOARD_COPY   — command to copy stdin to clipboard
 #   AIDEVOPS_CLIPBOARD_PASTE  — command to paste clipboard to stdout
 #   AIDEVOPS_OPEN_CMD         — command to open a URL or file
@@ -20,6 +21,14 @@
 # Function available to sourcing callers:
 #   aidevops_systemd_host     — returns 0 when the host's init system is systemd
 #                               (/run/systemd/system exists; same check as sd_booted)
+#   aidevops_scheduler_backend — prints the effective backend (honours AIDEVOPS_SCHEDULER)
+#   aidevops_use_systemd      — returns 0 when the effective backend is systemd
+#
+# AIDEVOPS_SCHEDULER override (Linux): an explicit value set before sourcing
+# survives detection. "cron" is honoured on a systemd host; "systemd" on a
+# non-systemd host and unknown values are refused with a stderr diagnostic and the
+# host backend is used. Other platforms have one backend and ignore the override
+# with a diagnostic. See reference/platform-support.md "Scheduler override".
 # Set AIDEVOPS_PLATFORM_LIBRARY_ONLY=1 when sourcing to load functions without
 # running detection or overwriting the caller's AIDEVOPS_* variables/overrides.
 #
@@ -51,12 +60,123 @@ aidevops_systemd_host() {
 }
 
 _detect_linux_scheduler() {
-	# Scheduler: systemd user services on a systemd host; cron only without one
+	# Scheduler: systemd user services on a systemd host; cron only without one.
+	# This is pure host detection; an operator override is applied afterwards by
+	# _aidevops_apply_scheduler_override (and aidevops_scheduler_backend).
 	if aidevops_systemd_host; then
 		AIDEVOPS_SCHEDULER="systemd"
 	else
 		AIDEVOPS_SCHEDULER="cron"
 	fi
+	return 0
+}
+
+# Resolve the Linux scheduler backend from an optional operator request.
+# Single resolution point for AIDEVOPS_SCHEDULER (GH#41262):
+#   - empty or equal to the host's backend: the host backend
+#   - "cron" on a systemd host: honoured (cron may be absent; installers must
+#     say so — this never installs or probes anything)
+#   - "systemd" on a non-systemd host, or any other value: refused with a reason,
+#     the host backend is used
+# Sets _AIDEVOPS_SCHEDULER_RESOLVED (systemd|cron) and _AIDEVOPS_SCHEDULER_REFUSAL
+# (empty unless a request was refused). Never touches AIDEVOPS_* variables.
+# Args: $1=requested backend (may be empty)
+_aidevops_resolve_linux_scheduler() {
+	local requested="${1:-}"
+	local detected=cron
+	aidevops_systemd_host && detected=systemd
+	_AIDEVOPS_SCHEDULER_RESOLVED="$detected"
+	_AIDEVOPS_SCHEDULER_REFUSAL=""
+	case "$requested" in
+	"" | "$detected") ;;
+	cron)
+		_AIDEVOPS_SCHEDULER_RESOLVED=cron
+		;;
+	systemd)
+		_AIDEVOPS_SCHEDULER_REFUSAL="AIDEVOPS_SCHEDULER=systemd ignored: this host is not booted with systemd (/run/systemd/system is missing); using ${detected}"
+		;;
+	*)
+		_AIDEVOPS_SCHEDULER_REFUSAL="AIDEVOPS_SCHEDULER=${requested} ignored: unsupported on Linux (use systemd or cron); using ${detected}"
+		;;
+	esac
+	return 0
+}
+
+# Print a refused-override diagnostic once per process (stderr).
+_aidevops_warn_scheduler_refusal() {
+	[[ -n "${_AIDEVOPS_SCHEDULER_REFUSAL:-}" ]] || return 0
+	[[ "${_AIDEVOPS_SCHEDULER_REFUSAL_WARNED:-}" != "$_AIDEVOPS_SCHEDULER_REFUSAL" ]] || return 0
+	_AIDEVOPS_SCHEDULER_REFUSAL_WARNED="$_AIDEVOPS_SCHEDULER_REFUSAL"
+	printf '[platform-detect] %s\n' "$_AIDEVOPS_SCHEDULER_REFUSAL" >&2
+	return 0
+}
+
+# Effective scheduler backend for install/enable decisions.
+# Prints launchd (macOS), systemd|cron (Linux, honouring AIDEVOPS_SCHEDULER per
+# _aidevops_resolve_linux_scheduler), or cron (other platforms).
+aidevops_scheduler_backend() {
+	case "$(uname -s 2>/dev/null)" in
+	Darwin)
+		printf 'launchd\n'
+		;;
+	Linux)
+		_aidevops_resolve_linux_scheduler "${AIDEVOPS_SCHEDULER:-}"
+		_aidevops_warn_scheduler_refusal
+		printf '%s\n' "$_AIDEVOPS_SCHEDULER_RESOLVED"
+		;;
+	*)
+		printf 'cron\n'
+		;;
+	esac
+	return 0
+}
+
+# Return 0 when the effective backend is systemd user timers. Unlike
+# aidevops_systemd_host this honours an explicit AIDEVOPS_SCHEDULER=cron, so use
+# it for install/enable decisions and use aidevops_systemd_host for removal and
+# migration work that must follow what the host actually runs.
+aidevops_use_systemd() {
+	[[ "$(uname -s 2>/dev/null)" == "Linux" ]] || return 1
+	_aidevops_resolve_linux_scheduler "${AIDEVOPS_SCHEDULER:-}"
+	_aidevops_warn_scheduler_refusal
+	[[ "$_AIDEVOPS_SCHEDULER_RESOLVED" == systemd ]] || return 1
+	return 0
+}
+
+# Remove a systemd user timer/service pair when its unit files exist; no-op
+# otherwise. Call after installing a cron entry so a timer left by an earlier
+# backend choice cannot run beside it (one active backend, GH#41262).
+# Args: $1=unit name without .timer/.service suffix
+aidevops_systemd_timer_remove() {
+	local unit="$1"
+	local unit_dir="${HOME}/.config/systemd/user"
+	[[ -e "${unit_dir}/${unit}.timer" || -e "${unit_dir}/${unit}.service" ]] || return 0
+	if aidevops_systemd_host && command -v systemctl >/dev/null 2>&1; then
+		systemctl --user disable --now "${unit}.timer" >/dev/null 2>&1 || true
+	fi
+	rm -f "${unit_dir}/${unit}.timer" "${unit_dir}/${unit}.service"
+	if aidevops_systemd_host && command -v systemctl >/dev/null 2>&1; then
+		systemctl --user daemon-reload >/dev/null 2>&1 || true
+	fi
+	return 0
+}
+
+# Apply an explicit AIDEVOPS_SCHEDULER captured before detection ran, so that
+# sourcing never discards the operator's choice. Detection is still reported in
+# AIDEVOPS_SCHEDULER_DETECTED. Platforms other than Linux have one backend and
+# keep their detected value (the request is reported, not applied).
+# Args: $1=requested backend (may be empty)
+_aidevops_apply_scheduler_override() {
+	local requested="${1:-}"
+	[[ -n "$requested" && "$requested" != "$AIDEVOPS_SCHEDULER" ]] || return 0
+	if [[ "$AIDEVOPS_PLATFORM" == "linux" || "$AIDEVOPS_PLATFORM" == "wsl2" ]]; then
+		_aidevops_resolve_linux_scheduler "$requested"
+		AIDEVOPS_SCHEDULER="$_AIDEVOPS_SCHEDULER_RESOLVED"
+		_aidevops_warn_scheduler_refusal
+		return 0
+	fi
+	printf '[platform-detect] AIDEVOPS_SCHEDULER=%s ignored: only Linux hosts support a scheduler override; using %s\n' \
+		"$requested" "$AIDEVOPS_SCHEDULER" >&2
 	return 0
 }
 
@@ -178,6 +298,8 @@ _detect_unknown() {
 _aidevops_detect_platform() {
 	local _kernel
 	_kernel="$(uname -s 2>/dev/null || echo "unknown")"
+	# Capture an explicit operator choice before detection assigns the variable
+	local _requested_scheduler="${AIDEVOPS_SCHEDULER:-}"
 
 	case "$_kernel" in
 	Darwin)
@@ -199,8 +321,10 @@ _aidevops_detect_platform() {
 		;;
 	esac
 
-	# Record the detected value so consumers can tell detection from an explicit override
+	# Record the detected value so consumers can tell detection from an explicit
+	# override, then re-apply the operator's choice (GH#41262)
 	AIDEVOPS_SCHEDULER_DETECTED="$AIDEVOPS_SCHEDULER"
+	_aidevops_apply_scheduler_override "$_requested_scheduler"
 	export AIDEVOPS_PLATFORM AIDEVOPS_SCHEDULER AIDEVOPS_SCHEDULER_DETECTED
 	export AIDEVOPS_CLIPBOARD_COPY AIDEVOPS_CLIPBOARD_PASTE
 	export AIDEVOPS_OPEN_CMD AIDEVOPS_FILE_SEARCH AIDEVOPS_PKG_INSTALL

@@ -110,11 +110,11 @@ Tasks with no open blockers - ready to work on. Use `/ready` to refresh this lis
 <!--TOON:ready[0]{id,desc,owner,tags,est,logged}:
 -->
 
-- [ ] t19500 Follow-up to PR #41257: scheduler enable failure can abort setup.sh, and the shared systemd host check is unused #auto-dispatch #priority:high #type:bug tier:standard ref:GH#41260 logged:2026-12-03 -> [todo/tasks/t19500-brief.md]
+- [x] t19500 Follow-up to PR #41257: scheduler enable failure can abort setup.sh, and the shared systemd host check is unused #auto-dispatch #priority:high #type:bug tier:standard ref:GH#41260 logged:2026-12-03 -> [todo/tasks/t19500-brief.md] pr:#41269 completed:2026-12-03
 
-- [ ] t19501 Pre-push typecheck blocks instead of deferring when the JS package manager itself is absent #auto-dispatch #priority:medium #type:bug tier:standard ref:GH#41261 logged:2026-12-03 -> [todo/tasks/t19501-brief.md]
+- [x] t19501 Pre-push typecheck blocks instead of deferring when the JS package manager itself is absent #auto-dispatch #priority:medium #type:bug tier:standard ref:GH#41261 pr:#41265 logged:2026-12-03 -> [todo/tasks/t19501-brief.md] completed:2026-12-03
 
-- [ ] t19502 AIDEVOPS_SCHEDULER overrides the backend only in three helpers, not in setup, migrations, pulse or deferred jobs #auto-dispatch #priority:medium #type:bug tier:thinking ref:GH#41262 logged:2026-12-03 -> [todo/tasks/t19502-brief.md]
+- [x] t19502 AIDEVOPS_SCHEDULER overrides the backend only in three helpers, not in setup, migrations, pulse or deferred jobs #auto-dispatch #priority:medium #type:bug tier:thinking ref:GH#41262 logged:2026-12-03 -> [todo/tasks/t19502-brief.md] pr:#41289 completed:2026-12-03
 
 - [x] t19498 Linux scheduler detection must read the host, not one systemctl --user status call #auto-dispatch #priority:high #type:bug tier:standard ref:GH#41251 logged:2026-12-03 -> [todo/tasks/t19498-brief.md] pr:#41257 completed:2026-12-03
 
@@ -2647,7 +2647,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19488 security-audit: import getsentry gha-security-review skill (Apache-2.0) and wire it into /security-audit #auto-dispatch #enhancement #interactive tier:standard ~2h ref:GH#41213 logged:2026-12-03 -> [todo/tasks/t19488-brief.md] pr:#41220 completed:2026-12-03
 
-- [ ] t19489 PQC audit Phase 1: read-only deployment cryptographic inventory and threat model (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41227
+- [x] t19489 PQC audit Phase 1: read-only deployment cryptographic inventory and threat model (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41227 verified:2026-12-03 completed:2026-12-03
 
 - [ ] t19490 PQC audit Phase 2: strengthen present-day security (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41228
 
@@ -2657,11 +2657,15 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [ ] t19493 PQC audit Phase 5: external constraints and lower-priority cleanup (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41231
 
-- [ ] t19497 Convert remaining short origin/<branch> consumers to full refnames (GH#41208 follow-up) #auto-dispatch #bug ref:GH#41243
+- [x] t19497 Convert remaining short origin/<branch> consumers to full refnames (GH#41208 follow-up) #auto-dispatch #bug ref:GH#41243 pr:#41254 completed:2026-12-03
 
 - [ ] t19499 GH#41204 phase 2: opt-in headless macOS LaunchDaemon (UserName) schedulers when gui/<uid> is unavailable #feat ref:GH#41252
 
-- [ ] t19505 fix: PR CI ShellCheck severity diverges from release preflight, so warnings block releases after merge #auto-dispatch #bug ref:GH#41271
+- [x] t19505 fix: PR CI ShellCheck severity diverges from release preflight, so warnings block releases after merge #auto-dispatch #bug ref:GH#41271 pr:#41276 completed:2026-12-03
+
+- [x] t19508 fix: repo-verify pre-push tests 13b2-13b4 fail when bun is installed on host #auto-dispatch #bug ref:GH#41287 pr:#41290 completed:2026-12-03
+
+- [ ] t19507 fix: test fixtures omit launchd-domain-lib.sh, blocking release PR import-check #bug ref:GH#41284
 
 ## In Progress
 

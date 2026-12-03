@@ -48,9 +48,19 @@ fi
 
 # --- Functions ---
 
-# Check if systemd user services are available on this Linux system.
-# Delegate to the shared host check, not an unstable user-manager status probe.
+# Install/enable decision: should this scheduler use systemd user timers?
+# Delegates to the shared resolver, which applies the host gate (not an unstable
+# user-manager status probe) and honours an explicit AIDEVOPS_SCHEDULER=cron
+# (GH#41262). Use _systemd_host_available for removal, which must follow the host.
 _systemd_user_available() {
+	aidevops_use_systemd || return 1
+	return 0
+}
+
+# Removal/inspection decision: does this host run systemd? Deliberately ignores
+# AIDEVOPS_SCHEDULER so uninstall and migration clean up timers that exist even
+# when the operator has chosen cron.
+_systemd_host_available() {
 	aidevops_systemd_host || return 1
 	return 0
 }
@@ -547,6 +557,14 @@ _install_scheduler_linux() {
 			print_error "  diagnose with: systemctl --user status ${service_name}.timer"
 		fi
 	else
+		# cron backend: host without systemd, or AIDEVOPS_SCHEDULER=cron (GH#41262).
+		# Say so when cron is absent rather than reporting a scheduler that was
+		# never installed; never substitute systemd for the requested backend.
+		if ! command -v crontab >/dev/null 2>&1; then
+			print_error "${fail_msg} — cron backend selected for ${service_name} but crontab is not installed"
+			print_error "  install cron, or unset AIDEVOPS_SCHEDULER to use the host's systemd timers"
+			return 0
+		fi
 		_scheduler_prepare_cron_fallback "$service_name" || return 0
 		_install_scheduler_cron "$cron_tag" "$cron_schedule" "$exec_command" "$log_file" "$env_vars"
 		if crontab -l 2>/dev/null | grep -F "${cron_tag}" >/dev/null 2>&1; then
@@ -584,7 +602,8 @@ _uninstall_scheduler() {
 		# Check and remove from ALL backends sequentially, not just the first
 		# match. Prevents orphan entries when migrating between systemd and cron
 		# (GH#17695 Finding A).
-		if _systemd_user_available && systemctl --user is-enabled "${systemd_name}.timer" >/dev/null 2>&1; then
+		# Removal follows the host, never AIDEVOPS_SCHEDULER (GH#41262)
+		if _systemd_host_available && systemctl --user is-enabled "${systemd_name}.timer" >/dev/null 2>&1; then
 			systemctl --user disable --now "${systemd_name}.timer" 2>/dev/null || true
 			rm -f "$HOME/.config/systemd/user/${systemd_name}.service"
 			rm -f "$HOME/.config/systemd/user/${systemd_name}.timer"
@@ -615,17 +634,21 @@ _uninstall_pulse() {
 			pkill -f 'Supervisor Pulse' 2>/dev/null || true
 			print_info "Supervisor pulse disabled (launchd agent removed per config)"
 		fi
-	elif _systemd_user_available; then
+	else
+		# Remove from every backend the host has, so a timer or cron entry left by
+		# a previous AIDEVOPS_SCHEDULER choice cannot keep the pulse running
+		# (GH#41262). Removal follows the host, not the override.
 		local service_name="aidevops-supervisor-pulse"
-		if systemctl --user is-enabled "${service_name}.timer" >/dev/null 2>&1; then
+		if _systemd_host_available &&
+			systemctl --user is-enabled "${service_name}.timer" >/dev/null 2>&1; then
 			systemctl --user disable --now "${service_name}.timer" 2>/dev/null || true
 			rm -f "$HOME/.config/systemd/user/${service_name}.service"
 			rm -f "$HOME/.config/systemd/user/${service_name}.timer"
 			systemctl --user daemon-reload 2>/dev/null || true
 			print_info "Supervisor pulse disabled (systemd timer removed per config)"
 		fi
-	else
-		if crontab -l 2>/dev/null | grep -F "pulse-wrapper" >/dev/null; then
+		if command -v crontab >/dev/null 2>&1 &&
+			crontab -l 2>/dev/null | grep -F "pulse-wrapper" >/dev/null; then
 			crontab -l 2>/dev/null | grep -v 'aidevops: supervisor-pulse' | crontab - || true
 			print_info "Supervisor pulse disabled (cron entry removed per config)"
 		fi

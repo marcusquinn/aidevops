@@ -163,6 +163,21 @@ function migrateRuntimeEventSchema(executeSync) {
   return migrated && runtimeEventSchemaReady(executeSync);
 }
 
+export const RETENTION_INDEX_BUILD_TIMEOUT_MS = 600000;
+
+/**
+ * Build the partial index retention uses to select unprotected rows by id.
+ * Kept out of core initialisation so a slow build on a multi-GB store never
+ * blocks ingestion or queries; retention requires it and retries on timeout.
+ */
+export function ensureRetentionCandidateIndex({ executeSync = sqliteExecSync } = {}) {
+  return executeSync(
+    "CREATE INDEX IF NOT EXISTS idx_runtime_events_retention_candidates " +
+    "ON runtime_events(id, occurred_at) WHERE state_version IS NULL;",
+    RETENTION_INDEX_BUILD_TIMEOUT_MS,
+  ) !== null;
+}
+
 /** Initialise the runtime-event table and migrate the two worker-lineage columns. */
 export function initialiseRuntimeEventStore(dbPath = resolveRuntimeEventsDbPath(), { executeSync = sqliteExecSync } = {}) {
   let initialized = false;

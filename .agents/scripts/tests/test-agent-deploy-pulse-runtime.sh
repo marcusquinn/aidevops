@@ -89,6 +89,9 @@ write_runtime_bundle() {
 		"$bundle_root/agents/scripts/portable-stat.sh"
 	cp "$REPO_ROOT/.agents/scripts/mkdir-exclusive.sh" \
 		"$bundle_root/agents/scripts/mkdir-exclusive.sh"
+	# GH#41204: launchd service control resolves its domain through this lib.
+	cp "$REPO_ROOT/.agents/scripts/launchd-domain-lib.sh" \
+		"$bundle_root/agents/scripts/launchd-domain-lib.sh"
 	cp "$REPO_ROOT/.agents/scripts/setup/modules/agent-runtime.sh" \
 		"$bundle_root/agents/scripts/setup/modules/agent-runtime.sh"
 	# PULSE_FIXTURE_MERGE_PID_FILE makes the cycle spawn an in-cycle merge

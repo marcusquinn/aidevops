@@ -302,6 +302,43 @@ test_incomplete_and_incompatible_pairs_miss() {
 	return 0
 }
 
+test_snapshot_age_limits() {
+	local now_epoch="" timestamp="" snapshot=""
+	now_epoch=$(date -u +%s)
+	timestamp=$(jq -nr --argjson epoch "$((now_epoch - 750))" '$epoch | todateiso8601')
+	write_snapshot issues "$ISSUE_ITEMS" true generation-age "$_PREFETCH_ISSUES_PROJECTION" "$timestamp"
+	if "$PULSE_BATCH_PREFETCH_HELPER" read-snapshot --kind issues --slug owner/repo --max-age 01000 >/dev/null; then
+		print_result "leading-zero max age is interpreted as decimal" 0
+	else
+		print_result "leading-zero max age is interpreted as decimal" 1
+	fi
+	if PULSE_PREFETCH_SNAPSHOT_MAX_AGE=01000 "$PULSE_BATCH_PREFETCH_HELPER" read-snapshot \
+		--kind issues --slug owner/repo --max-age invalid >/dev/null; then
+		print_result "invalid max age falls back to the decimal environment limit" 0
+	else
+		print_result "invalid max age falls back to the decimal environment limit" 1
+	fi
+
+	timestamp=$(jq -nr --argjson epoch "$((now_epoch - 1200))" '$epoch | todateiso8601')
+	write_snapshot issues "$ISSUE_ITEMS" true generation-recovery "$_PREFETCH_ISSUES_PROJECTION" "$timestamp"
+	if PULSE_PREFETCH_SNAPSHOT_MAX_AGE=900 "$PULSE_BATCH_PREFETCH_HELPER" read-snapshot \
+		--kind issues --slug owner/repo >/dev/null; then
+		print_result "idle snapshot reads retain the 900-second default" 1
+	else
+		print_result "idle snapshot reads retain the 900-second default" 0
+	fi
+	# shellcheck source=../pulse-repo-meta.sh
+	source "$SCRIPTS_DIR/pulse-repo-meta.sh"
+	if snapshot=$(PULSE_DISPATCH_CANDIDATE_CACHE_MAX_AGE_SECONDS=1800 \
+		_pulse_candidate_cached_issue_snapshot_json owner/repo) \
+		&& [[ "$(printf '%s' "$snapshot" | jq -r '.[0].number')" == "3" ]]; then
+		print_result "dispatch recovery forwards its longer configured age limit" 0
+	else
+		print_result "dispatch recovery forwards its longer configured age limit" 1
+	fi
+	return 0
+}
+
 test_bodyless_issue_snapshots_miss() {
 	local bodyless_items=""
 	local nonstring_items=""
@@ -365,6 +402,7 @@ test_complete_empty_pair_is_authoritative
 test_single_repo_cycle_threads_one_snapshot_pair
 test_local_eviction_invalidates_completeness
 test_incomplete_and_incompatible_pairs_miss
+test_snapshot_age_limits
 test_bodyless_issue_snapshots_miss
 test_cache_entry_records_snapshot_contract
 test_rest_first_prefetch_avoids_unattributed_review_search

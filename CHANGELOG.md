@@ -10,6 +10,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.332] - 2026-12-03
+
+### Added
+
+- wordpress-validate re-checks stale WordPress validity; document Cloudways wp-salt.php cause (#41273)
+
+### Changed
+
+- Maintenance: sync GitHub issue refs to TODO.md (#41298)
+- Maintenance: mark t19502 complete (pr:#41289 completed:2026-12-03) (#41282)
+- Refactor: move retention store init out of retention.mjs to avoid file-complexity regression (GH#41266) (#41291)
+
+### Fixed
+
+- avoid SC2337 pipefail race in agent-deploy mailbox check (#41300)
+- see through aidevops shim for Nix-managed ShellCheck (#41292)
+- fresh partial-delivery continuation sessions and branches (GH#41294) (#41296)
+- resolve nvm default Node in agent deployment (GH#41248) (#41293)
+- stop stale canonical snapshot from rendering as idle cache hit (#41280)
+- run changed-file ShellCheck at warning severity in PR CI (t19505) (#41276)
+- honour AIDEVOPS_SCHEDULER through one shared resolver (GH#41262) (#41289)
+- oauth-pool rotation probe fixture copies launchd-domain-lib.sh (#41286)
+- make repo-verify pre-push tests 13b hermetic when bun is installed (GH#41287) (#41290)
+- re-read transient zero-status during concurrent interactive claim (#41277)
+- dead interactive claim stamps no longer block dispatch forever after registry prune (#41275)
+- continue setup and share host detection (GH#41260) (#41269)
+- defer typecheck to CI when JS package manager is absent (GH#41261) (#41265)
+
+## [3.39.331] - 2026-12-03
+
+### Fixed
+
+- clear ShellCheck 0.12 SC2337 release-preflight warnings in 9 changed scripts (#41270)
+- resolve default branch and worktree bases with full refnames; diagnose and recover shadowing local refs (#41245)
+- GH#41204 resolve launchd domain, verify registration, report NOT RUNNING when headless (#41259)
+- setup repairs legacy shellcheck-wrapper copies shadowing Homebrew binary (t19496) (#41256)
+- use full refnames for remaining short origin/\<branch> consumers (GH#41243) (#41254)
+
 ## [3.39.330] - 2026-12-03
 
 ### Added

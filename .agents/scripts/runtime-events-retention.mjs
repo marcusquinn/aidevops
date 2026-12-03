@@ -19,17 +19,14 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isDirectEntrypoint } from "./entrypoint-guard.mjs";
-import {
-  initialiseRuntimeEventStore,
-  resolveRuntimeEventsDbPath,
-} from "./runtime-events-store.mjs";
+import { resolveRuntimeEventsDbPath } from "./runtime-events-store.mjs";
 import { runRetentionCommand } from "./runtime-events-retention-cli.mjs";
 import { buildRuntimeEventRetentionInventory } from "./runtime-events-retention-inventory.mjs";
 import { runRuntimeEventMaintenance } from "./runtime-events-retention-maintenance.mjs";
 import { isProtectedRuntimeEvent } from "./runtime-events-retention-policy.mjs";
 import { verifyArchiveArtifacts } from "./runtime-events-retention-verification.mjs";
 import { reclaimAfterArchive } from "./runtime-events-retention-space.mjs";
-import { retentionStages, sqlite, sqliteRows } from "./runtime-events-retention-sqlite.mjs";
+import { initialiseRetentionStore, retentionStages, sqlite, sqliteRows } from "./runtime-events-retention-sqlite.mjs";
 import { canonicalizeSqliteDbPath, sqlEscape } from "./sqlite-process.mjs";
 
 export { isProtectedRuntimeEvent };
@@ -332,21 +329,7 @@ export function archiveRuntimeEvents(options = {}) {
     });
   }
   if (options.apply) {
-    stages.run("initialise_store", (timeoutMs) => {
-      let failure;
-      const initialized = initialiseRuntimeEventStore(dbPath, {
-        executeSync: (sql) => {
-          try {
-            // Recompute the remaining budget for each initialization query.
-            return stages.run("initialise_sqlite", (remaining) => sqlite(dbPath, sql, { timeoutMs: Math.min(timeoutMs, remaining) }));
-          } catch (error) {
-            failure = error;
-            throw error;
-          }
-        },
-      });
-      if (!initialized) throw failure || new Error("runtime-event store is unavailable");
-    });
+    stages.run("initialise_store", (timeoutMs) => initialiseRetentionStore(dbPath, stages, timeoutMs), { maxMs: 600000 });
   }
   const selectedRows = stages.run("select_candidates", (timeoutMs) => candidateRows(dbPath, cutoffAt, maxRows + 1, { readonly: !options.apply, timeoutMs }));
   const moreCandidates = selectedRows.length > maxRows;

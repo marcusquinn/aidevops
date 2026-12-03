@@ -21,6 +21,8 @@ source "$TEST_SCRIPTS_DIR/setup/modules/schedulers-linux.sh"
 source "$TEST_SCRIPTS_DIR/deferred-job-scheduler.sh"
 [[ "$AIDEVOPS_SCHEDULER" == cron && "$AIDEVOPS_PLATFORM" == sentinel && "$AIDEVOPS_CLIPBOARD_COPY" == sentinel ]]
 printf 'PASS: shared host-gate libraries preserve caller platform state and overrides\n'
+# The checks below exercise host-only behaviour; override cases follow at the end.
+unset AIDEVOPS_SCHEDULER
 
 # Override only host identity and external tools, never the setup dispatcher.
 # This also makes the regression executable on non-systemd hosts and macOS.
@@ -89,3 +91,59 @@ if _systemd_user_available || _dj_systemd_available; then
 	exit 1
 fi
 printf 'PASS: detection, setup and deferred-job decisions follow the shared host gate\n'
+
+# GH#41262: an explicit AIDEVOPS_SCHEDULER is honoured or refused with a reason
+# at every install decision, and removal paths keep following the host.
+aidevops_systemd_host() { return 0; }
+AIDEVOPS_SCHEDULER=cron
+[[ "$(aidevops_scheduler_backend)" == cron ]]
+if aidevops_use_systemd || _systemd_user_available || _dj_systemd_available; then
+	printf 'FAIL: AIDEVOPS_SCHEDULER=cron ignored by an install decision\n' >&2
+	exit 1
+fi
+_systemd_host_available
+AIDEVOPS_SCHEDULER=systemd
+[[ "$(aidevops_scheduler_backend)" == systemd ]]
+_systemd_user_available
+aidevops_systemd_host() { return 1; }
+refusal_out="$(aidevops_scheduler_backend 2>&1 >/dev/null)"
+[[ "$refusal_out" == *'AIDEVOPS_SCHEDULER=systemd ignored'* ]]
+[[ "$(aidevops_scheduler_backend 2>/dev/null)" == cron ]]
+AIDEVOPS_SCHEDULER=launchd
+refusal_out="$(aidevops_scheduler_backend 2>&1 >/dev/null)"
+[[ "$refusal_out" == *'unsupported on Linux'* ]]
+[[ "$(aidevops_scheduler_backend 2>/dev/null)" == cron ]]
+unset AIDEVOPS_SCHEDULER
+printf 'PASS: install decisions honour or refuse AIDEVOPS_SCHEDULER with a diagnostic\n'
+
+# Sourcing keeps an explicit value and still reports detection separately.
+(
+	unset -f aidevops_systemd_host
+	AIDEVOPS_SCHEDULER=cron
+	# shellcheck source=../platform-detect.sh
+	source "$TEST_SCRIPTS_DIR/platform-detect.sh"
+	[[ "$AIDEVOPS_SCHEDULER" == cron ]]
+	if aidevops_systemd_host; then
+		[[ "$AIDEVOPS_SCHEDULER_DETECTED" == systemd ]]
+	else
+		[[ "$AIDEVOPS_SCHEDULER_DETECTED" == cron ]]
+	fi
+)
+printf 'PASS: sourcing platform-detect.sh preserves an explicit AIDEVOPS_SCHEDULER\n'
+
+# cron selected without crontab: report it, install nothing, never use systemd.
+aidevops_systemd_host() { return 0; }
+AIDEVOPS_SCHEDULER=cron
+errors=""
+enable_calls=0
+(
+	unset -f crontab
+	uname() { printf 'Linux\n'; }
+	# shellcheck disable=SC2123  # intentionally hide every external crontab
+	PATH="$HOME/no-such-bin"
+	install_fixture third
+	[[ "$errors" == *'crontab is not installed'* ]]
+	[[ "$enable_calls" -eq 0 ]]
+)
+unset AIDEVOPS_SCHEDULER
+printf 'PASS: cron selected without crontab reports the cause and does not substitute systemd\n'

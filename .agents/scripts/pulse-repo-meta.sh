@@ -305,7 +305,7 @@ _pulse_candidate_cached_issue_snapshot_json() {
 		now_epoch=$(date -u +%s 2>/dev/null) || return 1
 	fi
 	[[ "$now_epoch" =~ ^[0-9]+$ ]] || return 1
-	snapshot=$("$helper" read-snapshot --kind issues --slug "$repo_slug" 2>/dev/null) || return 1
+	snapshot=$("$helper" read-snapshot --kind issues --slug "$repo_slug" --max-age "$max_age" 2>/dev/null) || return 1
 	items=$(printf '%s' "$snapshot" | jq -ce \
 		--argjson now "$now_epoch" --argjson max_age "$max_age" '
 		select(.complete == true) |

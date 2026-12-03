@@ -253,6 +253,15 @@ _prepare_run_attempt_command() {
 		clear_session_id "$provider" "$session_key"
 	else
 		persisted_session=$(get_session_id "$provider" "$session_key")
+		local continuation_branch="${AIDEVOPS_PARTIAL_CONTINUATION_BRANCH:-}" recorded_head=""
+		if [[ -n "$persisted_session" && -n "$continuation_branch" ]]; then
+			recorded_head=$(get_session_head "$provider" "$session_key") || recorded_head=""
+			if [[ "${recorded_head#*$'\t'}" != "$continuation_branch" ]]; then
+				print_info "[lifecycle] persisted_session_skipped session=${session_key} reason=merged_partial_continuation branch=${continuation_branch}"
+				clear_session_id "$provider" "$session_key"
+				persisted_session=""
+			fi
+		fi
 		if [[ -n "$persisted_session" ]] && _persisted_session_head_merged "$provider" "$session_key"; then
 			print_info "[lifecycle] persisted_session_skipped session=${session_key} reason=prior_head_merged"
 			clear_session_id "$provider" "$session_key"

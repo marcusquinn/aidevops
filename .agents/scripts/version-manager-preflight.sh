@@ -307,6 +307,9 @@ _run_shellcheck_on_changed_files() {
 			# watchdog kill on large scripts (the wrapper caps RSS at
 			# 1 GB per invocation). Per-file runs keep each process
 			# within the limit.
+			# Severity must match the PR CI step "ShellCheck changed files at
+			# release-preflight severity" in .github/workflows/code-quality.yml
+			# (t19505, GH#41271).
 			local sc_errors=0
 			local sc_file=""
 			for sc_file in "${changed_shell_files[@]}"; do
