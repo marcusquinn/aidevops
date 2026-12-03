@@ -1457,6 +1457,7 @@ _cmd_read_snapshot() {
 		esac
 	done
 	[[ "$max_age" =~ ^[0-9]+$ ]] || max_age="$PULSE_PREFETCH_SNAPSHOT_MAX_AGE"
+	max_age=$((10#$max_age))
 
 	local projection=""
 	projection=$(_snapshot_projection "$kind") || {
