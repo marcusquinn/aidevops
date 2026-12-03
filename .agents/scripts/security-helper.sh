@@ -224,7 +224,7 @@ cmd_status() {
 	if [[ -x "$vt_helper" ]]; then
 		local vt_output=""
 		vt_output=$("$vt_helper" status 2>/dev/null || true)
-		if echo "$vt_output" | grep -q "API key configured"; then
+		if grep -q "API key configured" <<<"$vt_output"; then
 			print_status "VirusTotal" "true" "API key configured"
 		else
 			print_status "VirusTotal" "false" "(helper installed, API key missing)"
@@ -421,7 +421,7 @@ cmd_history() {
 		diff_content=$(git show "$commit" --format="" 2>/dev/null || echo "")
 
 		# Quick pattern matching for common security issues (word boundaries to reduce false positives)
-		if echo "$diff_content" | grep -qiE '\b(password|secret|api[_-]?key|token|credential)s?\b' 2>/dev/null; then
+		if grep -qiE '\b(password|secret|api[_-]?key|token|credential)s?\b' <<<"$diff_content" 2>/dev/null; then
 			issues_found=$((issues_found + 1))
 			echo ""
 			echo -e "${YELLOW}[POTENTIAL] ${short_hash}: ${commit_msg}${NC}"
@@ -808,7 +808,7 @@ _skill_scan_all() {
 
 	# Advisory: run VirusTotal scan if available.
 	local vt_helper="${SCRIPT_DIR}/virustotal-helper.sh"
-	if [[ -x "$vt_helper" ]] && "$vt_helper" status 2>/dev/null | grep -q "API key configured"; then
+	if [[ -x "$vt_helper" ]] && grep -q "API key configured" < <("$vt_helper" status 2>/dev/null); then
 		_skill_scan_advisory_vt "$vt_helper" "$agents_dir" "$skill_sources"
 	fi
 

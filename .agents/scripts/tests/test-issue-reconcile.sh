@@ -344,9 +344,9 @@ _normalize_clear_status_labels "99" "owner/testrepo" "testrunner"
 
 if [[ -f "$GH_EDIT_ARGS_FILE" ]]; then
 	EDIT_ARGS=$(cat "$GH_EDIT_ARGS_FILE")
-	if echo "$EDIT_ARGS" | grep -q -- "--remove-assignee testrunner" &&
-		echo "$EDIT_ARGS" | grep -q -- "--remove-label status:queued" &&
-		echo "$EDIT_ARGS" | grep -q -- "--add-label status:available"; then
+	if grep -q -- "--remove-assignee testrunner" <<<"$EDIT_ARGS" &&
+		grep -q -- "--remove-label status:queued" <<<"$EDIT_ARGS" &&
+		grep -q -- "--add-label status:available" <<<"$EDIT_ARGS"; then
 		print_result "_normalize_clear_status_labels calls gh with correct flags" 0
 	else
 		print_result "_normalize_clear_status_labels calls gh with correct flags" 1 \

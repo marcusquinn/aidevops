@@ -74,7 +74,7 @@ assert "target repo scoped insights" in payload, payload
 assert "unrelated other project insights" not in payload, payload
 PY
 
-rm -f "${OUTPUT_DIR}"/*
+rm -f "${OUTPUT_DIR:?}"/*
 
 python3 "${REPO_ROOT}/.agents/scripts/session-miner/extract.py" \
 	--db "${DB_PATH}" \
