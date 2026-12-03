@@ -110,7 +110,7 @@ Tasks with no open blockers - ready to work on. Use `/ready` to refresh this lis
 <!--TOON:ready[0]{id,desc,owner,tags,est,logged}:
 -->
 
-- [ ] t19498 Linux scheduler detection must read the host, not one systemctl --user status call #auto-dispatch #priority:high #type:bug tier:standard ref:GH#41251 logged:2026-12-03 -> [todo/tasks/t19498-brief.md]
+- [x] t19498 Linux scheduler detection must read the host, not one systemctl --user status call #auto-dispatch #priority:high #type:bug tier:standard ref:GH#41251 logged:2026-12-03 -> [todo/tasks/t19498-brief.md] pr:#41257 completed:2026-12-03
 
 - [x] t18798 fix(plugin): stop denying all compound shell commands in every session (v3.39.87 regression) #bug #priority:critical ref:GH#36017 assignee:marcusquinn started:2026-10-30 logged:2026-10-30 -> [todo/tasks/t18798-brief.md] pr:#36018 completed:2026-10-30
 
@@ -2651,7 +2651,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [ ] t19493 PQC audit Phase 5: external constraints and lower-priority cleanup (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41231
 
-- [ ] t19497 Convert remaining short origin/<branch> consumers to full refnames (GH#41208 follow-up) #auto-dispatch #bug ref:GH#41243
+- [x] t19497 Convert remaining short origin/<branch> consumers to full refnames (GH#41208 follow-up) #auto-dispatch #bug ref:GH#41243 pr:#41254 completed:2026-12-03
 
 - [ ] t19499 GH#41204 phase 2: opt-in headless macOS LaunchDaemon (UserName) schedulers when gui/<uid> is unavailable #feat ref:GH#41252
 
