@@ -335,10 +335,12 @@ export function archiveRuntimeEvents(options = {}) {
     stages.run("initialise_store", (timeoutMs) => {
       let failure;
       const initialized = initialiseRuntimeEventStore(dbPath, {
-        executeSync: (sql) => {
+        executeSync: (sql, requestedMs = 0) => {
           try {
-            // Recompute the remaining budget for each initialization query.
-            return stages.run("initialise_sqlite", (remaining) => sqlite(dbPath, sql, { timeoutMs: Math.min(timeoutMs, remaining) }));
+            // Recompute the remaining budget for each initialization query;
+            // the one-off index build may exceed the 30 s per-stage cap.
+            const maxMs = Math.max(30000, requestedMs);
+            return stages.run("initialise_sqlite", (remaining) => sqlite(dbPath, sql, { timeoutMs: Math.min(maxMs, timeoutMs, remaining) }), { maxMs });
           } catch (error) {
             failure = error;
             throw error;
@@ -346,7 +348,7 @@ export function archiveRuntimeEvents(options = {}) {
         },
       });
       if (!initialized) throw failure || new Error("runtime-event store is unavailable");
-    });
+    }, { maxMs: 600000 });
   }
   const selectedRows = stages.run("select_candidates", (timeoutMs) => candidateRows(dbPath, cutoffAt, maxRows + 1, { readonly: !options.apply, timeoutMs }));
   const moreCandidates = selectedRows.length > maxRows;

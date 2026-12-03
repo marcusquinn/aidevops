@@ -35,12 +35,12 @@ export function retentionStages(options) {
   let partitionId;
   return {
     setPartition: (value) => { partitionId = value; },
-    run(stage, action) {
+    run(stage, action, { maxMs = 30000 } = {}) {
       const started = performance.now();
       try {
         const remaining = Math.ceil(deadline - started);
         if (remaining <= 0) throw Object.assign(new Error(), { code: "ETIMEDOUT" });
-        return action(Math.min(30000, remaining));
+        return action(Math.min(maxMs, remaining));
       } catch (error) {
         if (error?.retentionStage) throw error;
         const kind = error?.code === "ETIMEDOUT" ? "timeout"

@@ -127,7 +127,7 @@ function runtimeEventSchemaReady(executeSync = sqliteExecSync) {
       'runtime_events_reject_update', 'runtime_events_reject_delete',
       'runtime_event_archives_reject_update', 'runtime_event_archives_reject_delete',
       'runtime_event_archives', 'idx_runtime_events_subject_state_version',
-      'idx_runtime_events_worker_lineage'
+      'idx_runtime_events_worker_lineage', 'idx_runtime_events_retention_candidates'
     );
   `, { executeSync });
   const names = new Set(objects.map((row) => row.name));
@@ -136,6 +136,7 @@ function runtimeEventSchemaReady(executeSync = sqliteExecSync) {
     "runtime_event_archives_reject_update", "runtime_event_archives_reject_delete",
     "runtime_event_archives",
     "idx_runtime_events_subject_state_version", "idx_runtime_events_worker_lineage",
+    "idx_runtime_events_retention_candidates",
   ].every((name) => names.has(name));
 }
 
@@ -150,6 +151,8 @@ function addWorkerLineageColumns(executeSync) {
   return migrated;
 }
 
+const RETENTION_INDEX_BUILD_TIMEOUT_MS = 600000;
+
 function migrateRuntimeEventSchema(executeSync) {
   let migrated = executeSync(RUNTIME_EVENTS_SCHEMA_SQL, 15000) !== null;
   if (migrated) migrated = addWorkerLineageColumns(executeSync);
@@ -158,6 +161,16 @@ function migrateRuntimeEventSchema(executeSync) {
       "CREATE INDEX IF NOT EXISTS idx_runtime_events_worker_lineage " +
       "ON runtime_events(root_worker_id, parent_worker_id, worker_id, id);",
       15000,
+    ) !== null;
+  }
+  // Retention selects unprotected rows by id; without this partial index the
+  // query scans every protected state row first. Building it on a multi-GB
+  // store can take minutes, so it gets its own larger budget.
+  if (migrated) {
+    migrated = executeSync(
+      "CREATE INDEX IF NOT EXISTS idx_runtime_events_retention_candidates " +
+      "ON runtime_events(id, occurred_at) WHERE state_version IS NULL;",
+      RETENTION_INDEX_BUILD_TIMEOUT_MS,
     ) !== null;
   }
   return migrated && runtimeEventSchemaReady(executeSync);
