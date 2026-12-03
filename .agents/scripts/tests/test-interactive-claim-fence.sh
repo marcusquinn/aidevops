@@ -137,5 +137,56 @@ else
 	pass "proven-dead local interactive owner remains recoverable"
 fi
 
+# GH#41242: the registry deletes a dead owner's row after its cooldown, so a
+# missing row must defer to stamp liveness instead of failing closed forever.
+# Fixture knobs: registry lookup rc (0 row, 1 absent, 2 error), live stamp PID,
+# and whether the different registry PID is conclusively absent.
+MOCK_REGISTRY_RC=1
+MOCK_LIVE_PID=""
+MOCK_REGISTRY_ABSENT=0
+check_worktree_owner() {
+	[[ "$MOCK_REGISTRY_RC" -eq 0 ]] || return "$MOCK_REGISTRY_RC"
+	printf '5151|other-session||30147|2026-12-03T10:00:00Z\n'
+	return 0
+}
+_is_process_alive_and_matches() {
+	[[ -n "$MOCK_LIVE_PID" && "$1" == "$MOCK_LIVE_PID" ]] || return 1
+	return 0
+}
+_wt_pid_is_definitely_absent() {
+	[[ "$MOCK_REGISTRY_ABSENT" -eq 1 ]] || return 1
+	return 0
+}
+if _interactive_claim_fence_blocks_dispatch 30147 owner/repo; then
+	fail "dead owner without a registry row remains dispatch-blocking"
+else
+	pass "dead owner without a registry row is recoverable"
+fi
+MOCK_LIVE_PID=4242
+if _interactive_claim_fence_blocks_dispatch 30147 owner/repo; then
+	pass "live owner without a registry row still blocks dispatch"
+else
+	fail "live owner without a registry row still blocks dispatch"
+fi
+MOCK_LIVE_PID=""
+MOCK_REGISTRY_RC=2
+if _interactive_claim_fence_blocks_dispatch 30147 owner/repo; then
+	pass "unreadable registry fails closed"
+else
+	fail "unreadable registry fails closed"
+fi
+MOCK_REGISTRY_RC=0
+if _interactive_claim_fence_blocks_dispatch 30147 owner/repo; then
+	pass "different possibly-live registry owner fails closed"
+else
+	fail "different possibly-live registry owner fails closed"
+fi
+MOCK_REGISTRY_ABSENT=1
+if _interactive_claim_fence_blocks_dispatch 30147 owner/repo; then
+	fail "different absent registry owner remains dispatch-blocking"
+else
+	pass "different absent registry owner defers to the dead stamp"
+fi
+
 printf '\n%s tests, %s failures\n' "$TESTS_RUN" "$TESTS_FAILED"
 [[ "$TESTS_FAILED" -eq 0 ]]

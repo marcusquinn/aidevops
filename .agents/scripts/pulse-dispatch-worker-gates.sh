@@ -405,8 +405,10 @@ _dlw_claim_slot_and_lock() {
 		fi
 		return "${_DISPATCH_CYCLE_BUDGET_DEFER_RC:-75}"
 	fi
+	_DEDUP_LAYER7_BLOCK_REASON=""
 	if ! _dlw_claim_lock_after_canary "$issue_number" "$repo_slug" "$self_login"; then
-		_dlw_pre_runtime_failure "$issue_number" "$repo_slug" "claim_lock_failed" 2 || return $?
+		# GH#41242: name a local interactive-ownership block, not a lock failure.
+		_dlw_pre_runtime_failure "$issue_number" "$repo_slug" "${_DEDUP_LAYER7_BLOCK_REASON:-claim_lock_failed}" 2 || return $?
 	fi
 	return 0
 }

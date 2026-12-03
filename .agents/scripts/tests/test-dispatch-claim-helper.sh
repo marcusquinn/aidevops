@@ -586,6 +586,47 @@ EOF
 }
 
 #######################################
+# Test (GH#41242): a blocking interactive-ownership fence stops the claim
+# before any DISPATCH_CLAIM is posted, so no post/revoke churn occurs.
+#######################################
+test_claim_fence_blocks_before_post() {
+	local tmp_dir=""
+	tmp_dir=$(mktemp -d)
+	local mock_path=""
+	mock_path=$(create_mock_gh "$tmp_dir")
+	local guard_helper="${tmp_dir}/assignment-guard.sh"
+	printf '#!/usr/bin/env bash\nexit 1\n' >"$guard_helper"
+	chmod +x "$guard_helper"
+	mkdir -p "${tmp_dir}/claims"
+	# A stamp whose worktree is missing cannot be disproved: the fence blocks.
+	jq -n '{issue:42,slug:"owner/repo",worktree_path:"/nonexistent/gh41242",pid:4242}' \
+		>"${tmp_dir}/claims/owner-repo-42.json"
+	local output=""
+	local exit_code=0
+
+	set +e
+	output=$(PATH="${mock_path}:$PATH" \
+		MOCK_GH_STATE_DIR="$tmp_dir" \
+		CLAIM_STAMP_DIR="${tmp_dir}/claims" \
+		DISPATCH_ASSIGNMENT_GUARD_HELPER="$guard_helper" \
+		AIDEVOPS_FORCE_CLAIM_ASSIGNMENT_GUARD=1 \
+		DISPATCH_CLAIM_WINDOW=0 \
+		"$CLAIM_HELPER" claim 42 owner/repo mockrunner 2>&1)
+	exit_code=$?
+	set -e
+
+	if [[ "$exit_code" -eq 1 && "$output" == *"CLAIM_BLOCKED: live_interactive_owner"* &&
+		"$output" != *"CLAIM_REVOKED"* && ! -f "${tmp_dir}/post_attempts.txt" ]]; then
+		print_result "interactive fence blocks before a claim is posted" 0
+	else
+		print_result "interactive fence blocks before a claim is posted" 1 \
+			"exit=${exit_code} posted=$([[ -f "${tmp_dir}/post_attempts.txt" ]] && printf yes || printf no) output=${output}"
+	fi
+	rm -rf "$tmp_dir"
+	return 0
+}
+
+#######################################
 # Test: runtime ownership verification accepts only the expected worker state
 # and fails closed after an interactive takeover or metadata failure.
 #######################################
@@ -1886,6 +1927,7 @@ main() {
 	test_unknown_command
 	test_dedup_claim_routing
 	test_claim_revoked_after_consensus_takeover
+	test_claim_fence_blocks_before_post
 	test_worker_runtime_ownership_verification
 	test_pr_repair_target_verification
 	test_pr_checkpoint_target_verification

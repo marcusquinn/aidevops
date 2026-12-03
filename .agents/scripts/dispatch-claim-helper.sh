@@ -758,6 +758,22 @@ _dch_pre_claim_assignment_check() {
 }
 
 #######################################
+# Local interactive-ownership fence shared by the pre- and post-consensus
+# guards. Prints the CLAIM_BLOCKED line that pulse dispatch classifies.
+# Args: $1 = issue number, $2 = repo slug
+# Returns: 0 when a live or unprovable interactive owner blocks, 1 otherwise
+#######################################
+_dch_interactive_fence_blocks() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	declare -F _interactive_claim_fence_blocks_dispatch >/dev/null 2>&1 || return 1
+	_interactive_claim_fence_blocks_dispatch "$issue_number" "$repo_slug" || return 1
+	printf 'CLAIM_BLOCKED: live_interactive_owner issue=#%s repo=%s\n' \
+		"$issue_number" "$repo_slug"
+	return 0
+}
+
+#######################################
 # Fail-closed guard before posting a DISPATCH_CLAIM.
 # Args:
 #   $1 = issue number
@@ -778,6 +794,10 @@ _guard_no_active_assignment_before_claim() {
 	if [[ "${AIDEVOPS_TEST_MODE:-}" == "1" && -z "${AIDEVOPS_FORCE_CLAIM_ASSIGNMENT_GUARD:-}" ]]; then
 		return 0
 	fi
+	# GH#41242: is-assigned never reaches the fence for an unassigned issue, so
+	# without this local check every cycle posted a claim the post-consensus
+	# guard then revoked.
+	_dch_interactive_fence_blocks "$issue_number" "$repo_slug" && return 1
 
 	local dedup_helper="${DISPATCH_ASSIGNMENT_GUARD_HELPER:-${DISPATCH_CLAIM_HELPER_DIR}/dispatch-dedup-helper.sh}"
 	if [[ ! -x "$dedup_helper" ]]; then
@@ -810,12 +830,7 @@ _guard_no_active_assignment_read_only() {
 	local repo_slug="$2"
 	local runner="$3"
 	local skip_cost_budget="${4:-0}"
-	if declare -F _interactive_claim_fence_blocks_dispatch >/dev/null 2>&1 &&
-		_interactive_claim_fence_blocks_dispatch "$issue_number" "$repo_slug"; then
-		printf 'CLAIM_BLOCKED: live_interactive_owner issue=#%s repo=%s\n' \
-			"$issue_number" "$repo_slug"
-		return 1
-	fi
+	_dch_interactive_fence_blocks "$issue_number" "$repo_slug" && return 1
 	local dedup_helper="${DISPATCH_ASSIGNMENT_GUARD_HELPER:-${DISPATCH_CLAIM_HELPER_DIR}/dispatch-dedup-helper.sh}"
 	if [[ ! -x "$dedup_helper" ]]; then
 		printf 'CLAIM_BLOCKED: assignment_guard_unavailable issue=#%s repo=%s helper=%s\n' \
