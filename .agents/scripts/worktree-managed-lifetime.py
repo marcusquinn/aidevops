@@ -168,7 +168,8 @@ def drain(launch: dict, worktree_identity: dict | None = None) -> None:
         # their path census; without it the reuse check always refuses.
         owner_lifetime.drain(launch, worktree_identity)
         return
-    owner_lifetime.drain_unit(launch, boot_id, unit_snapshot)
+    from worktree_lifetime_unloaded import drain_unit_with_census
+    drain_unit_with_census(launch, (worktree_identity, None), boot_id, unit_snapshot)
 
 
 def seal(record: dict) -> None:

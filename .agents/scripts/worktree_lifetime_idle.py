@@ -78,7 +78,7 @@ def quiescence(record, boot_id, drain, seal):
             owner_lifetime.drain(launch, record["identity"], census_cache)
             continue
         if launch["invocation"] is not None:
-            drain(launch)
+            drain(launch, record["identity"])
         elif launch.get("admission_cancelled") is not True:
             raise ValueError("unresolved admission")
     seal(record)

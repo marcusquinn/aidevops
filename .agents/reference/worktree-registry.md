@@ -99,8 +99,18 @@ content, publication and retention guards are not bypassed.
 This is a **cooperative** contract: managed workers must not transfer work or
 worktree access to an external service, container, separate systemd unit, or
 another shell outside their cgroup. Creation skips automatic external preview
-services. Arbitrary external same-user processes are not proven absent. Missing
-units or reboot before recording quiescence remain unknown. Retained exited units
+services. Arbitrary external same-user processes are not proven absent.
+
+A bound launch has four quiescence evidence classes: a drained snapshot of its
+loaded unit, a durable release receipt (GH#39702), an ended-boot receipt, and,
+for a same-boot unit unloaded without a receipt (a user-manager restart or a
+manual `reset-failed`), a `unit-unloaded-same-boot` receipt (GH#41144). That
+last class needs a successful `systemctl --user show` reporting
+`LoadState=not-found`, an absent or unpopulated recorded cgroup, a gone recorded
+owner process and two empty path censuses of the worktree generation. Any
+systemctl error, other load state or live process still refuses, so such a
+worktree self-recovers on the next reuse or cleanup. `reset-failed` is not a
+recovery tool: it discards the unit result and quiescence fields. Retained exited units
 are not automatically stopped by name: systemd has no invocation-conditional
 stop, and a check followed by stop could target a replacement. They contain no
 remaining worker processes; automatic unit-object retirement is not implemented.
