@@ -214,6 +214,15 @@ A hardening gap becomes a vulnerability only when a candidate is traced through 
 - **Verification**: `confirmed` records that passed the independent refutation pass, or `self-review` if none was available
 - **Blockers**: anything that leaves the audit partial (missing tool, budget, unreachable config)
 
+### Machine-readable output
+
+Alongside the Markdown report, write a JSON report to `~/.aidevops/.agent-workspace/work/security-audit/<repo-name>-<short-sha>.json`. This is outside the clone, so it survives cleanup in section 5. Re-running at the same SHA overwrites the same path.
+
+- Schema: `.agents/schemas/security-audit-report-v1.schema.json` (deployed to `~/.aidevops/agents/schemas/`).
+- Validate before reporting the audit complete. Report a validation failure as a blocker; never drop it silently.
+- Markdown stays the human report; JSON mirrors it, record for record.
+- Cite secret locations only; never put raw secret values in either report.
+
 Methodology note: dispositions, impact-based severity, fresh-context verification and separate stage reporting are adapted from Cloudflare's [security-audit-skill](https://github.com/cloudflare/security-audit-skill) (MIT). No text or code is copied.
 
 ## 5. Cleanup
@@ -223,6 +232,8 @@ rm -rf "$CLONE_DIR"
 ```
 
 ## Report Template
+
+JSON form of this report: see "Machine-readable output" in section 4.
 
 ````markdown
 ## Security Audit Report: {repo-name}

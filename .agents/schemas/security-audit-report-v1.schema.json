@@ -1,0 +1,222 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:aidevops:security-audit-report:v1",
+  "title": "Security Audit Report v1",
+  "description": "Machine-readable /security-audit report: findings with dispositions, hardening notes and per-stage outcomes. Mirrors the Markdown report record for record. Never include raw secret values; cite the location only.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "target", "completeness", "overall_assessment", "findings", "hardening_notes", "stage_outcomes"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "source_ref", "dirty", "audit_date", "languages"],
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "source_ref": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "dirty": {"type": "boolean"},
+        "audit_date": {"type": "string", "format": "date"},
+        "languages": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "completeness": {"enum": ["complete", "partial"]},
+    "overall_assessment": {"enum": ["Excellent", "Strong", "Good", "Needs Work", "Critical Issues"]},
+    "findings": {"type": "array", "items": {"$ref": "#/$defs/finding"}},
+    "hardening_notes": {"type": "array", "items": {"$ref": "#/$defs/hardeningNote"}},
+    "stage_outcomes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scanners", "investigation", "verification", "blockers"],
+      "properties": {
+        "scanners": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["tool", "status"],
+            "properties": {
+              "tool": {"type": "string", "minLength": 1},
+              "version": {"type": "string"},
+              "status": {"enum": ["ran", "unavailable", "failed"]},
+              "output_ref": {"type": "string"}
+            }
+          }
+        },
+        "investigation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["traced", "not_reached"],
+          "properties": {
+            "traced": {"type": "integer", "minimum": 0},
+            "not_reached": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["candidate", "reason"],
+                "properties": {
+                  "candidate": {"type": "string", "minLength": 1},
+                  "reason": {"type": "string", "minLength": 1}
+                }
+              }
+            }
+          }
+        },
+        "verification": {"enum": ["independent", "self-review", "none"]},
+        "blockers": {"type": "array", "items": {"type": "string"}}
+      }
+    }
+  },
+  "$defs": {
+    "category": {
+      "enum": ["secrets", "dependencies", "unsafe-code", "github-actions", "docker", "shell", "cors", "auth-rate-limiting", "insecure-http", "prompt-injection", "security-automation", "other"]
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["principal", "entrypoint", "propagation", "sink", "controls", "impact", "impact_basis"],
+      "properties": {
+        "principal": {"type": "string", "minLength": 1},
+        "entrypoint": {"type": "string", "minLength": 1},
+        "propagation": {"type": "array", "items": {"type": "string"}},
+        "sink": {"type": "string", "minLength": 1},
+        "controls": {"type": "string", "minLength": 1},
+        "impact": {"type": "string", "minLength": 1},
+        "impact_basis": {"const": "static-only"}
+      }
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "category", "disposition", "location"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^F-[0-9]{3,}$"},
+        "title": {"type": "string", "minLength": 1},
+        "category": {"$ref": "#/$defs/category"},
+        "disposition": {"enum": ["confirmed", "needs_validation", "rejected"]},
+        "location": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["file"],
+          "properties": {
+            "file": {"type": "string", "minLength": 1},
+            "line": {"type": "integer", "minimum": 1}
+          }
+        },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tool"],
+          "properties": {
+            "tool": {"type": "string", "minLength": 1},
+            "rule_id": {"type": "string"}
+          }
+        },
+        "evidence": {"$ref": "#/$defs/evidence"},
+        "remediation": {"type": "string", "minLength": 1},
+        "severity": {"enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"]},
+        "verification": {"enum": ["fresh-context advisory", "self-review"]},
+        "missing_fact": {"type": "string", "minLength": 1},
+        "rejection_reason": {"type": "string", "minLength": 1}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"disposition": {"const": "confirmed"}}, "required": ["disposition"]},
+          "then": {"required": ["severity", "evidence", "remediation", "verification"]}
+        },
+        {
+          "if": {"properties": {"disposition": {"const": "needs_validation"}}, "required": ["disposition"]},
+          "then": {"required": ["missing_fact"], "not": {"required": ["severity"]}}
+        },
+        {
+          "if": {"properties": {"disposition": {"const": "rejected"}}, "required": ["disposition"]},
+          "then": {"required": ["rejection_reason"], "not": {"required": ["severity"]}}
+        }
+      ]
+    },
+    "hardeningNote": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["priority", "note", "location", "category"],
+      "properties": {
+        "priority": {"enum": ["High", "Medium", "Low"]},
+        "note": {"type": "string", "minLength": 1},
+        "location": {"type": "string", "minLength": 1},
+        "category": {"$ref": "#/$defs/category"}
+      }
+    }
+  },
+  "examples": [
+    {
+      "schema_version": 1,
+      "target": {
+        "repository": "example/app",
+        "source_ref": "0123456789abcdef0123456789abcdef01234567",
+        "dirty": false,
+        "audit_date": "2026-12-03",
+        "languages": ["TypeScript", "Shell"]
+      },
+      "completeness": "partial",
+      "overall_assessment": "Needs Work",
+      "findings": [
+        {
+          "id": "F-001",
+          "title": "pull_request_target workflow runs PR-controlled script with write token",
+          "category": "github-actions",
+          "disposition": "confirmed",
+          "location": {"file": ".github/workflows/ci.yml", "line": 14},
+          "source": {"tool": "zizmor", "rule_id": "dangerous-triggers"},
+          "evidence": {
+            "principal": "external PR author",
+            "entrypoint": ".github/workflows/ci.yml:3 pull_request_target trigger",
+            "propagation": [".github/workflows/ci.yml:10 checkout of PR head", ".github/workflows/ci.yml:14 run: ./scripts/build.sh"],
+            "sink": "shell execution with GITHUB_TOKEN write scope",
+            "controls": "No approval gate or permissions restriction on the path",
+            "impact": "Repository write access via attacker-controlled build script",
+            "impact_basis": "static-only"
+          },
+          "remediation": "Use pull_request, or split untrusted build from privileged job with permissions: read-all.",
+          "severity": "HIGH",
+          "verification": "fresh-context advisory"
+        },
+        {
+          "id": "F-002",
+          "title": "Admin route may lack auth middleware",
+          "category": "auth-rate-limiting",
+          "disposition": "needs_validation",
+          "location": {"file": "src/routes/admin.ts", "line": 22},
+          "missing_fact": "Is /admin mounted behind the auth middleware in production config?"
+        },
+        {
+          "id": "F-003",
+          "title": "Shell injection in test helper",
+          "category": "shell",
+          "disposition": "rejected",
+          "location": {"file": "tests/helper.sh", "line": 5},
+          "rejection_reason": "Test-only script, input is a hardcoded constant."
+        }
+      ],
+      "hardening_notes": [
+        {
+          "priority": "High",
+          "note": "Third-party action pinned to a tag, not a commit SHA",
+          "location": ".github/workflows/release.yml:9",
+          "category": "github-actions"
+        }
+      ],
+      "stage_outcomes": {
+        "scanners": [
+          {"tool": "zizmor", "version": "1.0.0", "status": "ran", "output_ref": "zizmor.json"},
+          {"tool": "osv-scanner", "status": "unavailable"}
+        ],
+        "investigation": {
+          "traced": 3,
+          "not_reached": [{"candidate": "src/legacy/", "reason": "budget exhausted"}]
+        },
+        "verification": "independent",
+        "blockers": ["osv-scanner unavailable; dependency audit not performed"]
+      }
+    }
+  ]
+}
