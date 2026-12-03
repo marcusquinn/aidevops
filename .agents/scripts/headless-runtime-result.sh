@@ -310,7 +310,7 @@ _run_result_classify_incomplete_issue_exit() {
 		_run_classification_pattern="github_rate_limit_deferral"
 		_hrw_record_verification_deferred "$session_key" "${work_dir:-}"
 		rm -f "$output_file"
-		print_warning "$selected_model completion proof deferred by GitHub rate budget session=${session_key} (no continuation; re-verify after reset)"
+		print_warning "$selected_model completion proof deferred by GitHub rate budget session=${session_key} (no continuation; marker recorded, proof remains unverified until re-checked)"
 		return 0
 	fi
 	_log_empty_result_gaps "$output_file" "$selected_model" "$session_key"
