@@ -139,6 +139,10 @@ def require_cgroup_drained(cgroup):
         require(not directory.exists(), "cgroup evidence unavailable")
 
 
+class UnitNotLoaded(ValueError):
+    """Same-boot unit evidence is unreadable and no release receipt applies."""
+
+
 def drain_unit(launch, boot_reader=boot_id, snapshot_reader=unit_snapshot, presence_reader=None,
                release_reader=None):
     current_boot = boot_reader()
@@ -147,12 +151,13 @@ def drain_unit(launch, boot_reader=boot_id, snapshot_reader=unit_snapshot, prese
         return
     try:
         snapshot = snapshot_reader(launch["unit"])
-    except (ValueError, subprocess.SubprocessError):
+    except (ValueError, subprocess.SubprocessError) as error:
         # GH#39702: a unit released after a durable receipt is no longer loaded.
         from worktree_lifetime_release_receipt import drain_released
         if drain_released(launch, current_boot, boot_reader, presence_reader, release_reader):
             return
-        raise
+        # GH#41144: callers holding a worktree census may still prove quiescence.
+        raise UnitNotLoaded(str(error) or "unit evidence unavailable") from error
     require(snapshot.get("InvocationID") == launch["invocation"], "invocation changed")
     require(snapshot.get("MainPID") == "0" and not snapshot.get("Job"), "unit still has work")
     require((snapshot.get("ActiveState"), snapshot.get("SubState")) in DRAINED_STATES,
@@ -267,7 +272,8 @@ def drain(launch, worktree_identity=None, census_cache=None):
         return
     require(launch.get("completion_evidence") == "systemd-cgroup-v1",
             "owner has no managed descendant-completion contract")
-    drain_unit(launch)
+    from worktree_lifetime_unloaded import drain_unit_with_census
+    drain_unit_with_census(launch, (worktree_identity, census_cache))
 
 
 def require_admission_observed(record):
