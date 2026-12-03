@@ -457,10 +457,15 @@ _tbr_reblocked_after_receipt() {
 		[.[] | select((.body // "") | contains($marker)) | .created_at // empty] | min // ""
 	' 2>/dev/null) || return 2
 	[[ -n "$receipt_at" ]] || return 2
+	local receipt_id=""
+	receipt_id=$(printf '%s' "$comments" | jq -r --arg marker "$receipt" --arg at "$receipt_at" '
+		[.[] | select(((.body // "") | contains($marker)) and .created_at == $at) | (.id | tonumber? // 0)] | min // 0
+	' 2>/dev/null) || receipt_id=0
 	events=$(gh api "repos/${repo}/issues/${issue}/events?per_page=100" --paginate --slurp 2>/dev/null) || return 2
 	# GH#41223: a newer observation comment is always a newer hold.
-	if printf '%s' "$comments" | jq -e --arg at "$receipt_at" --arg m "${_TBC_OBSERVATION_MARKER:-aidevops:terminal-blocker-observation}" '
-		any(.[]; ((.body // "") | contains($m)) and ((.created_at // "") > $at))' >/dev/null 2>&1; then
+	if printf '%s' "$comments" | jq -e --arg at "$receipt_at" --argjson rid "${receipt_id:-0}" --arg m "${_TBC_OBSERVATION_MARKER:-aidevops:terminal-blocker-observation}" '
+		any(.[]; ((.body // "") | contains($m)) and (((.created_at // "") > $at)
+			or ((.created_at // "") == $at and ((.id | tonumber? // 0) > $rid))))' >/dev/null 2>&1; then
 		return 0
 	fi
 	local page_type='array' added_event='labeled'
