@@ -42,6 +42,10 @@ readonly JQ_ISSUE_BODY_SHARED_DEFS='
 				) | join("; ")) +
 				(if (($example.annotations // []) | length) > 3 then "; ..." else "" end)
 			else "" end;
+		def failed_jobs_line($example):
+			if (($example.failed_jobs // []) | length) > 0 then
+				"\n  failed jobs: " + (($example.failed_jobs // []) | .[0:8] | map("`" + . + "`") | join(", "))
+			else "" end;
 		def codefactor_fix_guidance:
 			"- CodeFactor is an external advisory/static-analysis check. GitHub Actions logs usually only show `failure:codefactor.io`; the file, line, and rule are GitHub check-run annotations (listed as `reported findings` in Evidence when the miner fetched them).\n" +
 			"- Read all annotations for the exact failed check run. A native check-run link in Evidence (`https://github.com/<owner>/<repo>/runs/<check-run-id>`, with no `/actions/` segment) ends with its id, and `gh api --paginate \"repos/<owner>/<repo>/check-runs/<check-run-id>/annotations?per_page=100\" --jq \"map({path, start_line, title, message})\"` reads every annotation page.\n" +
@@ -599,6 +603,7 @@ emit_event_json() {
 	local infra_reason="${16:-}"
 	local affected_paths_json="${17:-[]}"
 	local annotations_json="${18:-[]}"
+	local failed_jobs_json="${19:-[]}"
 
 	local pr_url=""
 	if [[ -n "$pr_number" ]]; then
@@ -625,6 +630,7 @@ emit_event_json() {
 		--arg infra_reason "$infra_reason" \
 		--argjson affected_paths "$affected_paths_json" \
 		--argjson annotations "$annotations_json" \
+		--argjson failed_jobs "$failed_jobs_json" \
 		'{
 			repo: $repo,
 			source_kind: $source_kind,
@@ -644,7 +650,8 @@ emit_event_json() {
 			is_infra: $is_infra,
 			infra_reason: (if $infra_reason == "" then null else $infra_reason end),
 			affected_paths: $affected_paths,
-			annotations: $annotations
+			annotations: $annotations,
+			failed_jobs: $failed_jobs
 		}'
 	return 0
 }
@@ -924,6 +931,60 @@ workflow_run_from_open_draft_pr() {
 	return 1
 }
 
+# Names of the jobs that failed in a workflow run, as a JSON array ([] when the
+# lookup fails or the run never started a job).
+fetch_run_failed_job_names_json() {
+	local repo_slug="$1" run_id="$2"
+	local names=""
+	# NOSONAR - $repo_slug is a validated owner/repo slug; $run_id is numeric
+	names=$(gh api "repos/${repo_slug}/actions/runs/${run_id}/jobs?per_page=100" \
+		--jq '[.jobs[]? | select((.conclusion // "") | test("^(failure|timed_out)$")) | .name] | unique' 2>/dev/null) || names=""
+	printf '%s\n' "$names" | jq -ce 'if type == "array" then . else empty end' 2>/dev/null || printf '%s\n' '[]'
+	return 0
+}
+
+# Newest successful run of the same workflow on the default branch from a
+# different event, created after the failed run. Prints its id or nothing.
+# Args: runs payload ({workflow_runs:[...]}), failed run JSON, default branch
+later_cross_event_success_run_id() {
+	local runs_json="$1" run_json="$2" default_branch="$3"
+	printf '%s\n' "$runs_json" | jq -r --argjson run "$run_json" --arg default_branch "$default_branch" --arg ok success '
+		[(.workflow_runs // [])[]
+			| select(.status == "completed" and .conclusion == $ok)
+			| select(.workflow_id == $run.workflow_id and .event != $run.event)
+			| select((.head_branch // "") == $default_branch)
+			| select((.created_at // "") > ($run.created_at // ""))]
+		| sort_by(.created_at) | last | .id // empty' 2>/dev/null || true
+	return 0
+}
+
+# GH#41163: select_current_workflow_failures_json groups by workflow+event, so a
+# green push run never clears a failed schedule run of the same workflow. A
+# failure is superseded when a later run of that workflow on the default branch
+# (any event) ran every job that failed and each concluded success. Matching by
+# job keeps a schedule-only job (skipped on push) from being cleared by an
+# unrelated green run. Costs one jobs call, only when a later success exists.
+# Args: repo slug, runs payload, newest failed run JSON, default branch,
+#       JSON array of that run's failed job names
+workflow_failure_superseded_cross_event() {
+	local repo_slug="$1" runs_json="$2" run_json="$3" default_branch="$4"
+	local failed_jobs_json="$5"
+	local head_branch="" failed_count="" later_run_id="" later_ok=""
+
+	head_branch=$(printf '%s\n' "$run_json" | jq -r '.head_branch // ""' 2>/dev/null) || head_branch=""
+	[[ "$head_branch" == "$default_branch" ]] || return 1
+	failed_count=$(printf '%s\n' "$failed_jobs_json" | jq 'length' 2>/dev/null) || failed_count=""
+	[[ "$failed_count" =~ ^[1-9][0-9]*$ ]] || return 1
+	later_run_id=$(later_cross_event_success_run_id "$runs_json" "$run_json" "$default_branch")
+	[[ "$later_run_id" =~ ^[0-9]+$ ]] || return 1
+	# NOSONAR - $repo_slug is a validated owner/repo slug; $later_run_id is numeric
+	later_ok=$(gh api "repos/${repo_slug}/actions/runs/${later_run_id}/jobs?per_page=100" \
+		--jq '[.jobs[]? | {name, conclusion}]' 2>/dev/null) || return 1
+	printf '%s\n' "$later_ok" | jq -e --argjson failed "$failed_jobs_json" --arg ok success \
+		'. as $jobs | type == "array" and all($failed[]; . as $name | any($jobs[]; .name == $name and .conclusion == $ok))' >/dev/null 2>&1 && return 0
+	return 1
+}
+
 # Emit workflow-run events for one repo. Prints the updated run_logs_checked count.
 emit_workflow_run_events() {
 	local repo_slug="$1" since_iso="$2" include_logs="$3"
@@ -939,13 +1000,14 @@ emit_workflow_run_events() {
 	failed_json=$(select_current_workflow_failures_json "$runs_json" "$default_branch" 2>/dev/null || printf '[]')
 
 	local count index=0
+	local current_group="" group_superseded="false"
 	count=$(printf '%s\n' "$failed_json" | jq "$JQ_COUNT")
 	while [[ "$index" -lt "$count" ]]; do
 		local run_json
 		run_json=$(printf '%s\n' "$failed_json" | jq -c ".[${index}]")
 		index=$((index + 1))
 
-		local run_id name event conclusion html_url completed_at head_sha
+		local run_id name event conclusion html_url completed_at head_sha workflow_path group_key
 		run_id=$(printf '%s\n' "$run_json" | jq -r '.id // empty')
 		name=$(printf '%s\n' "$run_json" | jq -r '.name // "unknown-workflow"')
 		event=$(printf '%s\n' "$run_json" | jq -r '.event // "none"')
@@ -953,7 +1015,27 @@ emit_workflow_run_events() {
 		html_url=$(printf '%s\n' "$run_json" | jq -r '.html_url // empty')
 		completed_at=$(printf '%s\n' "$run_json" | jq -r '.updated_at // empty')
 		head_sha=$(printf '%s\n' "$run_json" | jq -r '.head_sha // empty')
+		workflow_path=$(printf '%s\n' "$run_json" | jq -r '.path // empty | sub("@.*$"; "")')
+		group_key=$(printf '%s\n' "$run_json" | jq -r '"\(.workflow_id // "")|\(.event // "")"')
 		[[ -n "$run_id" ]] || continue
+
+		# Runs arrive grouped by workflow+event, newest first. Only the newest
+		# failed run of a group is resolved for job names and cross-event
+		# supersession (GH#41163); older runs in the group share the verdict.
+		local failed_jobs_json="[]"
+		if [[ "$group_key" != "$current_group" ]]; then
+			current_group="$group_key"
+			group_superseded="false"
+			failed_jobs_json=$(fetch_run_failed_job_names_json "$repo_slug" "$run_id")
+			if workflow_failure_superseded_cross_event "$repo_slug" "$runs_json" "$run_json" "$default_branch" "$failed_jobs_json"; then
+				group_superseded="true"
+			fi
+		fi
+		[[ "$group_superseded" == "true" ]] && continue
+		local workflow_paths_json="[]"
+		if [[ -n "$workflow_path" ]]; then
+			workflow_paths_json=$(jq -cn --arg path "$workflow_path" '[$path]')
+		fi
 		# GH#40902: draft-PR failures must not form systemic clusters here either.
 		workflow_run_from_open_draft_pr "$repo_slug" "$run_json" && continue
 
@@ -976,7 +1058,7 @@ emit_workflow_run_events() {
 			"" "$head_sha" "$name" "$conclusion" \
 			"$run_id" "$html_url" "$html_url" "$completed_at" \
 			"$signature" "" "$is_infra" "$infra_reason" \
-			"[]" "[]" >>"$event_file"
+			"$workflow_paths_json" "[]" "$failed_jobs_json" >>"$event_file"
 	done
 
 	printf '%s' "$run_logs_checked"
@@ -1175,7 +1257,7 @@ render_issue_body_markdown() {
 			 count: length,
 			 repos: (map(.repo) | unique),
 			 sources: (map(.repo + "|" + .source_kind + "|" + .source_ref) | unique),
-				 examples: (.[0:5] | map({repo, source_kind, source_ref, source_url, run_url, details_url, conclusion, affected_paths, annotations}))
+				 examples: (.[0:5] | map({repo, source_kind, source_ref, source_url, run_url, details_url, conclusion, affected_paths, annotations, failed_jobs}))
 		   })
 		 | sort_by(-.count)
 		 | .[0]) as $top
@@ -1196,6 +1278,7 @@ render_issue_body_markdown() {
 			  (if .source_url != null then " - " + .source_url else "" end) +
 			  (if .run_url != null then " - " + .run_url else "" end) +
 			  (if .details_url != null then " - " + .details_url else "" end) +
+			  failed_jobs_line(.) +
 			  affected_paths_line(.) +
 			  annotations_line(.)
 			) | join("\n")) + "\n\n" +
@@ -1221,7 +1304,7 @@ build_repo_clusters_json() {
 		is_infra: (any(.[]; .is_infra == true)),
 		infra_reasons: (map(.infra_reason // empty) | unique),
 		sources: (map(.source_kind + ":" + .source_ref) | unique),
-		examples: (.[0:5] | map({source_kind, source_ref, source_url, run_url, details_url, conclusion, affected_paths, annotations}))
+		examples: (.[0:5] | map({source_kind, source_ref, source_url, run_url, details_url, conclusion, affected_paths, annotations, failed_jobs}))
 	}] | sort_by(-.count)'
 	return 0
 }
@@ -1358,22 +1441,35 @@ build_systemic_issue_body() {
 				"3. Run `.agents/scripts/pulse-unbound-var-check.sh --scan-files <changed pulse scripts>` plus `shellcheck` on the changed shell files before opening a PR.\n"
 			else
 				"- Fix the workflow/check at the source, then rerun failed checks on affected PRs.\n" +
-				"- Add a regression guard for this signature in pulse routine outputs.\n"
+				"- Add a regression guard for this signature in pulse routine outputs.\n" +
+				"- For workflow-run evidence, start from the `failed jobs` and the workflow file under `affected files`; that file and the scripts its failed jobs call are the files scope.\n" +
+				"- If a later run on the default branch already passes the same jobs, or the failure is confined to findings the repo already tracks, close this issue as already satisfied with that run or tracker linked.\n"
 			end;
+		((.scheduled // false) and (.count < $threshold)) as $scheduled_rule |
 		"## Summary\n" +
 		"- Pattern: `" + .check_name + "`\n" +
 		"- Error signature: `" + .signature + "`\n" +
 		"- Scope: this repo\n" +
 		"- Events observed: " + (.count|tostring) + "\n" +
-		"- Systemic threshold: " + ($threshold|tostring) + "\n\n" +
+		(if $scheduled_rule then
+			"- Systemic rule: newest scheduled run still failed (GH#39472; one scheduled event per window, threshold " + ($threshold|tostring) + " does not apply)\n\n"
+		else
+			"- Systemic threshold: " + ($threshold|tostring) + "\n\n"
+		end) +
 		"## Why this looks systemic\n" +
-		"- The same check/signature failed repeatedly within the notification window.\n" +
-		"- This suggests a shared workflow/tooling defect rather than a PR-specific code problem.\n\n" +
+		(if $scheduled_rule then
+			"- The newest scheduled run of this workflow failed and no later run on the default branch passed the same jobs.\n" +
+			"- A scheduled run has no PR to repair it, so the failure persists until the workflow or its inputs are fixed.\n\n"
+		else
+			"- The same check/signature failed repeatedly within the notification window.\n" +
+			"- This suggests a shared workflow/tooling defect rather than a PR-specific code problem.\n\n"
+		end) +
 		"## Evidence\n" +
 		(.examples | map("- " + .source_kind + ":" + .source_ref + " (" + .conclusion + ")" +
 		  (if .source_url != null then " - " + .source_url else "" end) +
 		  (if .run_url != null then " - " + .run_url else "" end) +
 		  (if .details_url != null then " - " + .details_url else "" end) +
+		  failed_jobs_line(.) +
 		  affected_paths_line(.) +
 		  annotations_line(.)
 		) | join("\n")) + "\n\n" +
