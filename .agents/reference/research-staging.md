@@ -46,13 +46,21 @@ capabilities remain unavailable.
 
 `research-only` cannot read registered repositories or linked worktrees
 outside the session root; this is intentional (GH#28703) and must not be
-widened per repository. For read-only discovery in another repository:
+widened per repository. This includes the primary's own active linked
+worktree of the same repository: an interactive session rooted in the
+canonical checkout that works in `<worktree base>/<repo>-<slug>` cannot hand
+that worktree to `research-only` (GH#41164). For read-only discovery in a
+linked worktree or another repository:
 
 1. Search it directly from the primary session (`rg`/`git -C <repo> grep`,
    then targeted Read).
 2. To delegate bounded analysis, stage regular files or a
    `review-evidence-helper.sh bundle` output into a task child here and pass
-   that path, or pass excerpts to `ai-research` via `files`.
+   that path, or pass excerpts to `ai-research` via `files`. For a linked
+   worktree's changes, run `review-evidence-helper.sh bundle local --stage <task>`
+   with that worktree as the working directory: the helper resolves its
+   repository from the current directory, so a run from the canonical
+   checkout bundles the wrong tree.
 3. For a whole-repository audit, run it from a session rooted in that
    repository.
 
