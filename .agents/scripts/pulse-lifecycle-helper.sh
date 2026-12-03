@@ -314,7 +314,22 @@ _pulse_launchd_supervisor_present() {
 	[[ "$os_name" == "Darwin" ]] || return 1
 	command -v launchctl >/dev/null 2>&1 || return 1
 	[[ -f "$pulse_plist" ]] && return 0
-	launchctl print "$(launchd_domain)/${pulse_label}" >/dev/null 2>&1 || return 1
+	if declare -F launchd_daemon_twin_installed >/dev/null 2>&1 && launchd_daemon_twin_installed "$pulse_label"; then
+		return 0
+	fi
+	launchd_label_active "$pulse_label" || return 1
+	return 0
+}
+
+# Print the launchd target that owns the pulse label: the system domain when a
+# headless daemon twin is registered, else the GUI domain.
+_pulse_launchd_target() {
+	local pulse_label="$1"
+	if declare -F launchd_daemon_registered >/dev/null 2>&1 && ! launchd_label_registered "$pulse_label" && launchd_daemon_registered "$pulse_label"; then
+		launchd_daemon_target "$pulse_label"
+		return 0
+	fi
+	printf '%s/%s\n' "$(launchd_domain)" "$pulse_label"
 	return 0
 }
 
@@ -327,7 +342,7 @@ _pulse_launchd_supervisor_loaded() {
 	[[ -n "$os_name" ]] || os_name=$(uname -s 2>/dev/null || printf 'unknown')
 	[[ "$os_name" == "Darwin" ]] || return 1
 	command -v launchctl >/dev/null 2>&1 || return 1
-	launchctl print "$(launchd_domain)/${pulse_label}" >/dev/null 2>&1 || return 1
+	launchd_label_active "$pulse_label" || return 1
 	return 0
 }
 
@@ -377,14 +392,21 @@ _pulse_start_managed() {
 		_pl_err "systemd accepted the Pulse start but no new activated-bundle process appeared"
 		return 1
 	fi
-	launchd_target="$(launchd_domain)/${pulse_label}"
+	launchd_target=$(_pulse_launchd_target "$pulse_label")
 	if _pulse_launchd_supervisor_present; then
 		_pl_info "Requesting Pulse restart from launchd supervisor ${pulse_label}"
 		# KeepAlive may already have replaced the process stopped by reconciliation.
 		# Snapshot again immediately before kickstart so only a process created by
 		# this managed replacement can satisfy the activation proof below.
 		baseline_pids=$(_pulse_pids)
-		if ! launchctl kickstart -k "$launchd_target" >/dev/null 2>&1; then
+		local kickstart_rc=0
+		if [[ "$launchd_target" == system/* ]]; then
+			# System-domain daemon twin: kickstart needs root (sudo -n, never prompts here).
+			sudo -n launchctl kickstart -k "$launchd_target" >/dev/null 2>&1 || kickstart_rc=$?
+		else
+			launchctl kickstart -k "$launchd_target" >/dev/null 2>&1 || kickstart_rc=$?
+		fi
+		if [[ "$kickstart_rc" -ne 0 ]]; then
 			_pl_err "launchd could not restart Pulse; refusing an unmanaged fallback"
 			return 1
 		fi

@@ -92,9 +92,25 @@ ${filtered}"
 _launchd_has_agent() {
 	local label="$1"
 	local output
+	# GH#41252: an installed daemon twin counts as the scheduler being present
+	launchd_daemon_twin_installed "$label" && return 0
 	output=$(launchctl list 2>/dev/null) || true
 	grep -qF -- "$label" <<<"$output"
 	return $?
+}
+
+# GH#41252: remove the system LaunchDaemon twin of <label> (uninstall/disable).
+# Warns with the manual command when sudo is not permitted; never fatal.
+_launchd_remove_daemon_twin() {
+	local label="$1"
+	if ! launchd_daemon_twin_installed "$label" && ! launchd_daemon_registered "$label"; then
+		return 0
+	fi
+	if ! launchd_daemon_remove "$label"; then
+		print_warning "${LAUNCHD_DAEMON_LAST_ERROR:-LaunchDaemon ${label} was not removed}"
+		return 1
+	fi
+	return 0
 }
 
 _launchd_agent_state() {
@@ -212,6 +228,36 @@ _launchd_report_load_failure() {
 	return 0
 }
 
+# GH#41252: install the system LaunchDaemon twin of an on-disk LaunchAgent
+# plist, then retire the agent copy. Needs the explicit headless opt-in.
+_launchd_adopt_daemon_twin() {
+	local label="$1"
+	local plist_path="$2"
+	if launchd_daemon_install "$label" "$plist_path"; then
+		launchd_agent_retire "$label" "$plist_path"
+		return 0
+	fi
+	_LAUNCHD_LAST_ERROR="daemon twin: ${LAUNCHD_DAEMON_LAST_ERROR:-unknown error}"
+	print_warning "LaunchDaemon ${label} not installed: ${LAUNCHD_DAEMON_LAST_ERROR:-unknown error}"
+	return 1
+}
+
+# GH#41252: install the daemon twin straight from plist content. No
+# ~/Library/LaunchAgents copy is written: it would load at the next GUI login
+# and run beside the daemon.
+_launchd_install_daemon_twin_content() {
+	local label="$1"
+	local plist_path="$2"
+	local new_content="$3"
+	_LAUNCHD_LAST_ERROR=""
+	if launchd_daemon_install_content "$label" "$new_content" "$plist_path"; then
+		return 0
+	fi
+	_LAUNCHD_LAST_ERROR="daemon twin: ${LAUNCHD_DAEMON_LAST_ERROR:-unknown error}"
+	print_warning "LaunchDaemon ${label} not installed: ${LAUNCHD_DAEMON_LAST_ERROR:-unknown error}"
+	return 1
+}
+
 # Load a LaunchAgent and verify it is registered in the live GUI domain.
 # A legacy `launchctl load` exit 0 is not proof: on a headless Mac it can
 # succeed without registering the job anywhere that runs (GH#41204).
@@ -219,6 +265,13 @@ _launchd_load_agent() {
 	local label="$1"
 	local plist_path="$2"
 	_LAUNCHD_LAST_ERROR=""
+
+	# GH#41252: a daemon twin (installed, or opted in on a headless Mac)
+	# replaces the LaunchAgent so the job never runs twice.
+	if launchd_daemon_mode "$label"; then
+		_launchd_adopt_daemon_twin "$label" "$plist_path"
+		return $?
+	fi
 
 	if ! launchd_domain_available; then
 		_launchd_report_domain_unavailable "$label"
@@ -265,6 +318,13 @@ _launchd_install_if_changed() {
 	local label="$1"
 	local plist_path="$2"
 	local new_content="$3"
+
+	# GH#41252: daemon twin installed (or opted in on a headless Mac) — skip
+	# the LaunchAgent entirely so the job does not run twice.
+	if launchd_daemon_mode "$label"; then
+		_launchd_install_daemon_twin_content "$label" "$plist_path" "$new_content"
+		return $?
+	fi
 
 	# Compare with existing plist — skip reload if identical
 	if [[ -f "$plist_path" ]]; then

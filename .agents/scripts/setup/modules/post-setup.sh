@@ -11,6 +11,29 @@ IFS=$'\n\t'
 trap 'rc=$?; echo "[ERROR] ${BASH_SOURCE[0]}:${LINENO} exit $rc" >&2' ERR
 shopt -s inherit_errexit 2>/dev/null || true
 
+# GH#41252: macOS accounts without a GUI login session (SSH-only) cannot run
+# LaunchAgents. Ask once, interactively, whether to install the schedulers as
+# system LaunchDaemons that run as this user (needs sudo); the answer is
+# exported so every scheduler installed by this run follows it. Non-interactive
+# runs never prompt and never call sudo: they only print the opt-in flag.
+# Desktop accounts (GUI domain present) are untouched.
+_resolve_headless_launchd_optin() {
+	[[ "$(uname -s)" == "Darwin" ]] || return 0
+	declare -F launchd_domain_available >/dev/null 2>&1 || return 0
+	if launchd_domain_available; then
+		return 0
+	fi
+	if launchd_headless_daemons_enabled; then
+		return 0
+	fi
+	if [[ -z "${AIDEVOPS_LAUNCHD_HEADLESS_DAEMONS:-}" ]]; then
+		echo "[INFO] macOS: no GUI login session, so LaunchAgent schedulers cannot run." >&2
+		echo "[INFO]   Opt in to system LaunchDaemons that run as $USER (uses sudo):" >&2
+		echo "[INFO]   AIDEVOPS_LAUNCHD_HEADLESS_DAEMONS=1 aidevops update" >&2
+	fi
+	return 0
+}
+
 # Enable auto-update if not already enabled.
 # Check both launchd (macOS) and cron (Linux) for existing installation.
 # Respects config: aidevops config set updates.auto_update false
@@ -19,6 +42,8 @@ setup_auto_update() {
 	if ! [[ -x "$auto_update_script" ]] || ! is_feature_enabled auto_update 2>/dev/null; then
 		return 0
 	fi
+
+	_resolve_headless_launchd_optin
 
 	local _auto_update_installed=false
 	if _scheduler_detect_installed \

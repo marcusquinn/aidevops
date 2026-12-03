@@ -48,6 +48,14 @@ _cmd_status_scheduler() {
 
 	if [[ "$backend" == "launchd" ]]; then
 		# macOS: show LaunchAgent status
+		if launchd_daemon_registered "$LAUNCHD_LABEL"; then
+			# GH#41252: headless Mac running the job as a system LaunchDaemon twin.
+			echo -e "  Scheduler: launchd (macOS system LaunchDaemon)"
+			echo -e "  Status:    ${GREEN}$(launchd_daemon_status_text "$LAUNCHD_LABEL")${NC}"
+			printf '  Label:     %s\n' "$LAUNCHD_LABEL"
+			echo "  Plist:     $(launchd_daemon_plist_path "$LAUNCHD_LABEL")"
+			return 0
+		fi
 		echo -e "  Scheduler: launchd (macOS LaunchAgent)"
 		if ! launchd_domain_available; then
 			# GH#41204: headless Mac — a plist or `launchctl list` entry is not a running job.
@@ -57,6 +65,7 @@ _cmd_status_scheduler() {
 				echo "  Plist:     $LAUNCHD_PLIST (installed, but no launchd domain runs it)"
 			fi
 			echo "  Fix:       log in to this account once (console or Screen Sharing), then: aidevops update"
+			echo "  Or:        AIDEVOPS_LAUNCHD_HEADLESS_DAEMONS=1 aidevops update  (opt-in system LaunchDaemon, needs sudo)"
 		elif _launchd_is_running_in_domain; then
 			local launchctl_info
 			launchctl_info=$(launchctl list 2>/dev/null | grep -F "$LAUNCHD_LABEL" || true)
