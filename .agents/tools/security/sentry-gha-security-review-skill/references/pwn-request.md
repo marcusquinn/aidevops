@@ -192,7 +192,7 @@ jobs:
 
 ## Exploitation Scenario Template
 
-```
+```text
 ATTACK: Pwn Request via [Vector]
 ENTRY: Attacker forks the repo and opens a PR
 PAYLOAD: Modified [file] containing [malicious code]

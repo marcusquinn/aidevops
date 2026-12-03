@@ -206,7 +206,7 @@ echo $GITHUB_TOKEN > token.txt
 
 ## Exploitation Scenario Template
 
-```
+```text
 ATTACK: Credential Escalation via [vector]
 ENTRY: [How attacker triggers the workflow]
 CREDENTIAL: [Which credential is accessible — PAT, GITHUB_TOKEN, cloud key]
