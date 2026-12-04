@@ -950,11 +950,36 @@ test_prospective_cache() {
 	print_result "prospective cache: cold/warm/delta negotiation, no lazy fetch, pruning-safe snapshot" "$rc" "output=$output"
 	[[ "$rc" -ne 0 ]] || printf '%s\n' "$output"
 
-	# GH#41345: the cache fetch must see the caller's real gh config dir even
-	# though HOME/XDG_CONFIG_HOME are emptied, or private repos cannot authenticate.
-	# A keyring-stored token also needs the real HOME, which only the gh
-	# credential helper receives; Git itself keeps the empty context homes.
+	test_prospective_cache_credentials "$fixture_dir" "$remote_url"
+
 	rc=0
+	output=$(AIDEVOPS_TEST_CACHE_FETCH_FAIL=1 run_prospective_todo_guard \
+		"$fixture_dir" "$base_sha" "$head_sha" live "$remote_url" testorg/testrepo \
+		"$fixture_dir" "${TEST_ROOT}/prospective-git-probe") || rc=$?
+	print_result "prospective cache: failed refresh falls back to full-fetch verdict" "$rc" "output=$output"
+
+	rc=0
+	mkdir -p "${cache_repo}.lock" || return 1
+	output=$(run_prospective_todo_guard "$fixture_dir" "$base_sha" "$head_sha" live "$remote_url") || rc=$?
+	rmdir "${cache_repo}.lock" || return 1
+	print_result "prospective cache: held lock falls back to full-fetch verdict" "$rc" "output=$output"
+
+	rc=0
+	# A broken object store must not prevent a guard from using the ordinary
+	# fetch path, nor leave an alternate pointing at unavailable objects.
+	rm -rf "${cache_repo}/objects/pack"
+	output=$(run_prospective_todo_guard "$fixture_dir" "$base_sha" "$head_sha" live "$remote_url") || rc=$?
+	print_result "prospective cache: corrupt cache falls back to full-fetch verdict" "$rc" "output=$output"
+	return 0
+}
+
+# GH#41345: the cache fetch must see the caller's real gh config dir even
+# though HOME/XDG_CONFIG_HOME are emptied, or private repos cannot authenticate.
+# A keyring-stored token also needs the real HOME, which only the gh
+# credential helper receives; Git itself keeps the empty context homes.
+test_prospective_cache_credentials() {
+	local fixture_dir="$1" remote_url="$2"
+	local output="" rc=0
 	output=$(
 		source "${SCRIPT_DIR}/../shared-constants.sh"
 		source "${SCRIPT_DIR}/../full-loop-helper-merge-prospective.sh"
@@ -981,25 +1006,6 @@ test_prospective_cache() {
 		[[ "$fetch_lines" == *'credential.helper=!HOME="$_MERGE_PROSPECTIVE_CREDENTIAL_HOME" gh auth git-credential'* ]] || exit 1
 	) || rc=$?
 	print_result "prospective cache: fetch keeps the real gh config dir" "$rc" "output=$output"
-
-	rc=0
-	output=$(AIDEVOPS_TEST_CACHE_FETCH_FAIL=1 run_prospective_todo_guard \
-		"$fixture_dir" "$base_sha" "$head_sha" live "$remote_url" testorg/testrepo \
-		"$fixture_dir" "${TEST_ROOT}/prospective-git-probe") || rc=$?
-	print_result "prospective cache: failed refresh falls back to full-fetch verdict" "$rc" "output=$output"
-
-	rc=0
-	mkdir -p "${cache_repo}.lock" || return 1
-	output=$(run_prospective_todo_guard "$fixture_dir" "$base_sha" "$head_sha" live "$remote_url") || rc=$?
-	rmdir "${cache_repo}.lock" || return 1
-	print_result "prospective cache: held lock falls back to full-fetch verdict" "$rc" "output=$output"
-
-	rc=0
-	# A broken object store must not prevent a guard from using the ordinary
-	# fetch path, nor leave an alternate pointing at unavailable objects.
-	rm -rf "${cache_repo}/objects/pack"
-	output=$(run_prospective_todo_guard "$fixture_dir" "$base_sha" "$head_sha" live "$remote_url") || rc=$?
-	print_result "prospective cache: corrupt cache falls back to full-fetch verdict" "$rc" "output=$output"
 	return 0
 }
 
