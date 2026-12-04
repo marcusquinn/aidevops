@@ -19,6 +19,7 @@ from worker_lifecycle import interrupted_removal, never_owned, pull_requests, re
 from worker_lifecycle.admission import AdmissionClosed, AdmissionRegistry
 from worker_lifecycle.cleanup import cleanup_pass, cleanup_worktree
 from worker_lifecycle.never_owned import reclaim_unowned, retire_enrolled_only
+from worker_lifecycle.owner_reconcile import reconcile_owner_runs
 from worker_lifecycle.cleanup_plan import (
     enrolled_only_event_id, never_owned_authorized, prepare_cleanup,
 )
@@ -785,6 +786,55 @@ class RetirementContract(unittest.TestCase):
         self.assertEqual((report["retired"], report["failed"]), (1, 0), report)
         self.assertEqual(list(self.root.glob(".lifecycle-retire-*")), [])
         self.assertNotIn(".lifecycle-retire-", self.git("worktree", "list", "--porcelain"))
+
+    def test_reconcile_owner_runs_ends_dead_owner_and_keeps_live_owner(self):
+        """GH#41374: only a vanished process ends a run row; a live owner stays."""
+        self.create()
+        generation = GenerationEnrollment(self.store).inspect(self.target)
+        states = [row["state"] for row in retirement._runs(self.store, generation)]
+        self.assertNotIn("ended", states)
+        self.assertEqual(reconcile_owner_runs(self.store, generation), 0)
+        self.assertEqual(
+            {row["state"] for row in retirement._runs(self.store, generation)}, {"ended"})
+        live = self.root / "live-worktree"
+        create_worktree(
+            self.store, WorktreeSpec(self.repo, live, "HEAD", ("--detach",)),
+            os.getpid(), "live-owner",
+        )
+        live_generation = GenerationEnrollment(self.store).inspect(live)
+        self.assertEqual(reconcile_owner_runs(self.store, live_generation), 1)
+
+    def test_reuse_status_reports_private_container_tree_as_excluded(self):
+        """GH#41374: a relocated tree is a stable `excluded` answer, not an error."""
+        from worker_lifecycle import launch_state
+        from worker_lifecycle.reuse_exclusion import reuse_status_or_excluded
+
+        self.create()
+        self.interrupt_after_move()
+        plan = retirement._event(
+            self.store, retirement._event_id(self.generation, "planned"),
+        )
+        private = Path(plan["container"]) / "tree"
+        with self.assertRaisesRegex(StoreConflict, "generation-directory-mismatch"):
+            launch_state.reuse_status(self.store.directory, private)
+        status = reuse_status_or_excluded(self.store.directory, private)
+        self.assertEqual(status["reuse"], "excluded")
+        self.assertFalse(status["cleanup_authorized"])
+
+    def test_reuse_status_keeps_other_admission_refusals_as_errors(self):
+        from worker_lifecycle.reuse_exclusion import reuse_status_or_excluded
+
+        def refuse(*_):
+            raise AdmissionClosed("reuse-admission-evidence-unavailable")
+
+        with self.assertRaisesRegex(AdmissionClosed, "evidence-unavailable"):
+            reuse_status_or_excluded(self.store.directory, self.root, refuse)
+
+        def closed(*_):
+            raise AdmissionClosed("generation-not-open")
+
+        status = reuse_status_or_excluded(self.store.directory, self.root, closed)
+        self.assertEqual(status["reuse"], "excluded")
 
     def test_partial_remove_keeps_data_written_before_removal_was_journaled(self):
         self.create()
