@@ -159,6 +159,8 @@ source "${SCRIPT_DIR}/headless-runtime-provider.sh"
 
 # --- Section 4: Output Parsing ---
 
+_HR_OPENCODE_RUNTIME_SOURCE="opencode_runtime"
+
 _classify_trusted_provider_failure() {
 	local file_path="$1"
 	local classifier="${SCRIPT_DIR}/headless-runtime-provider-classifier.py"
@@ -166,6 +168,46 @@ _classify_trusted_provider_failure() {
 		return 0
 	fi
 	return 1
+}
+
+# Only top-level OpenCode error events establish a statement interruption.
+# Tool output/docs can quote the same text; a generic server wrapper alone is
+# inconclusive. Keep provider attribution in the canonical provider classifier.
+_output_has_opencode_statement_failure() {
+	local file_path="$1"
+	python3 - "$file_path" <<'PY'
+import json
+import sys
+
+statement_failure = False
+try:
+    with open(sys.argv[1], errors="replace") as stream:
+        for line in stream:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            if event.get('type') != "error":
+                statement_failure = False
+                continue
+            error = event.get("error")
+            if not isinstance(error, dict):
+                statement_failure = False
+                continue
+            data = error.get("data")
+            message = data.get("message") if isinstance(data, dict) else None
+            if error.get("name") == "UnknownError" and message == "Failed to execute statement":
+                statement_failure = True
+            elif not (error.get("name") == "UnknownError" and message ==
+                      "Unexpected server error. Check server logs for details."):
+                statement_failure = False
+except OSError:
+    sys.exit(1)
+sys.exit(0 if statement_failure else 1)
+PY
+	return $?
 }
 
 _read_failure_output_lowercase() {
@@ -194,11 +236,11 @@ _emit_local_runtime_failure() {
 _classify_local_runtime_failure() {
 	local lowered="$1"
 	if [[ "$lowered" == *"sqliteerror: disk i/o error"* ]] || [[ "$lowered" == *"sqlite_error"* && "$lowered" == *"disk i/o"* ]]; then
-		_emit_local_runtime_failure "opencode_sqlite_io" "opencode_runtime" "sqlite_disk_io"
+		_emit_local_runtime_failure "opencode_sqlite_io" "$_HR_OPENCODE_RUNTIME_SOURCE" "sqlite_disk_io"
 		return 0
 	fi
 	if [[ "$lowered" == *"failed to list snapshot files"* ]] || { [[ "$lowered" == *"fatal: not a git repository"* ]] && [[ "$lowered" == *"snapshot"* ]]; }; then
-		_emit_local_runtime_failure "opencode_snapshot_git" "opencode_runtime" "snapshot_git_failure"
+		_emit_local_runtime_failure "opencode_snapshot_git" "$_HR_OPENCODE_RUNTIME_SOURCE" "snapshot_git_failure"
 		return 0
 	fi
 	if [[ "$lowered" == *"spawn"* && "$lowered" == *"enoent"* ]] || [[ "$lowered" == *"command not found"* ]] || [[ "$lowered" == *"no such file or directory"* && "$lowered" == *"opencode"* ]]; then
@@ -251,6 +293,10 @@ classify_failure_reason() {
 	if _classify_local_runtime_failure "$lowered"; then
 		return 0
 	fi
+	if _output_has_opencode_statement_failure "$file_path"; then
+		_emit_local_runtime_failure "opencode_statement_failure" "$_HR_OPENCODE_RUNTIME_SOURCE" "structured_statement_failure"
+		return 0
+	fi
 	# Provider/rate-limit/auth/server classification intentionally uses only
 	# trusted chunks above. Generic tool output, file reads, docs, and skill
 	# content can mention provider failures and must not trigger backoff.
@@ -268,7 +314,10 @@ service_interruption_continue_candidate() {
 	local session_id="$4"
 	: "${5:-}"
 
-	if [[ "$failure_reason" == "provider_error" || "$failure_reason" == "auth_error" ]]; then
+	# GH#41341: reuse the bounded same-session interruption path, not provider
+	# backoff or an unbounded retry of every local DB/configuration failure.
+	if [[ "$failure_reason" == "provider_error" || "$failure_reason" == "auth_error" ]] ||
+		[[ "$failure_reason" == "local_error" && "${_failure_runtime_error_type:-}" == "opencode_statement_failure" ]]; then
 		if [[ "$activity_detected" == "1" || -n "$session_id" ]]; then
 			return 0
 		fi
