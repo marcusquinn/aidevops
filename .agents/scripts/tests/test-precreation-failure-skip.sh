@@ -1310,7 +1310,7 @@ test_sealed_generation_recovery() (
 	export AIDEVOPS_DISPATCH_SEALED_HOLD_DIR="$sandbox/holds"
 	local LOGFILE="$sandbox/diagnostic.log" reuse_class="sealed" removal_allowed=1
 	local PATH="$SCRIPT_DIR:$PATH"
-	export PATH SEALED_TEST_PRS='[[]]' SEALED_TEST_UPSTREAM_PRS='[[]]'
+	export PATH SEALED_TEST_PRS='[[]]' SEALED_TEST_UPSTREAM_PRS='[[]]' SEALED_TEST_CLOSED='[[]]'
 	# The lifecycle PR lookup invokes gh as a process, not a shell function.
 	cat >"$SCRIPT_DIR/gh" <<'SEALED_GH'
 #!/usr/bin/env bash
@@ -1318,6 +1318,7 @@ case "$*" in
 "api repos/owner/repo") printf '%s\n' '{"fork":true,"parent":{"full_name":"owner/upstream"},"source":{"full_name":"owner/upstream"}}' ;;
 "api --paginate --slurp repos/owner/repo/pulls?state=open&per_page=100") printf '%s\n' "$SEALED_TEST_PRS" ;;
 "api --paginate --slurp repos/owner/upstream/pulls?state=open&per_page=100") printf '%s\n' "$SEALED_TEST_UPSTREAM_PRS" ;;
+"api --paginate --slurp repos/owner/"*"/pulls?state=closed&head=owner:"*"&per_page=100") printf '%s\n' "$SEALED_TEST_CLOSED" ;;
 *) exit 1 ;;
 esac
 SEALED_GH
@@ -1387,6 +1388,60 @@ SEALED_HELPER
 	_dlw_is_ignored_runtime_artifact '!! .opencode/node_modules/' || return 1
 	_dlw_retire_empty_sealed "$sandbox/opencode" feature/opencode-gh37806 "$repo_slug" || return 1
 	[[ ! -d "$sandbox/opencode" && "$(tr '\n' ' ' <"$SEALED_TEST_CALLS")" == 'remove ' ]] || return 1
+	# GH#41350: regenerable ignored dependency/build caches are noise; untracked
+	# entries, bare files and other ignored paths (.env*) stay dirty.
+	local noise=""
+	for noise in '!! node_modules/' '!! packages/x/node_modules/' '!! apps/web/node_modules/pkg/index.js' \
+		'!! .turbo/' '!! apps/web/.next/' '!! apps/extension/.wxt/' '!! apps/web/.source/' \
+		'!! apps/web/playwright-report/' '!! apps/web/test-results/' '!! .husky/_/'; do
+		_dlw_is_ignored_runtime_artifact "$noise" || return 1
+	done
+	for noise in '?? node_modules/' '?? packages/x/node_modules/' '!! node_modules' '!! .env.local' \
+		'!! src/not_node_modules/' '!! .husky/pre-commit' '!! scratch/output.txt'; do
+		_dlw_is_ignored_runtime_artifact "$noise" && return 1
+	done
+	# A merged PR's exact HEAD is published even though a squash merge leaves
+	# the branch ahead of the default. Only a provable exact match retires it.
+	local merged=""
+	merged=$(printf 'merged\n' | GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.invalid git -C "$sandbox/repo" commit-tree "$tree" -p "$initial") || return 1
+	git -C "$sandbox/repo" worktree add -q -b feature/merged-gh37806 "$sandbox/merged" "$merged" || return 1
+	printf 'node_modules/\n.env.local\n' >>"$sandbox/repo/.git/info/exclude" || return 1
+	mkdir -p "$sandbox/merged/node_modules/pkg" "$sandbox/merged/packages/x/node_modules" || return 1
+	printf 'module\n' >"$sandbox/merged/node_modules/pkg/index.js"
+	printf 'module\n' >"$sandbox/merged/packages/x/node_modules/index.js"
+	: >"$SEALED_TEST_CALLS"
+	local merged_pr="[[{\"merged_at\":\"2026-01-01T00:00:00Z\",\"head\":{\"sha\":\"$merged\",\"ref\":\"feature/merged-gh37806\",\"repo\":{\"full_name\":\"owner/repo\"}}}]]"
+	# Lookup failure, no PR, unmerged closed PR, other SHA, other head repo: hold.
+	SEALED_TEST_CLOSED='invalid'
+	_dlw_retire_empty_sealed "$sandbox/merged" feature/merged-gh37806 "$repo_slug" && return 1
+	[[ "$_DLW_SEALED_REASON" == unpublished_commits && -d "$sandbox/merged" && ! -s "$SEALED_TEST_CALLS" ]] || return 1
+	SEALED_TEST_CLOSED='[[]]'
+	_dlw_retire_empty_sealed "$sandbox/merged" feature/merged-gh37806 "$repo_slug" && return 1
+	[[ "$_DLW_SEALED_REASON" == unpublished_commits && -d "$sandbox/merged" && ! -s "$SEALED_TEST_CALLS" ]] || return 1
+	SEALED_TEST_CLOSED="${merged_pr/\"merged_at\":\"2026-01-01T00:00:00Z\"/\"merged_at\":null}"
+	_dlw_retire_empty_sealed "$sandbox/merged" feature/merged-gh37806 "$repo_slug" && return 1
+	[[ "$_DLW_SEALED_REASON" == unpublished_commits && -d "$sandbox/merged" && ! -s "$SEALED_TEST_CALLS" ]] || return 1
+	SEALED_TEST_CLOSED="${merged_pr/\"sha\":\"$merged\"/\"sha\":\"other\"}"
+	_dlw_retire_empty_sealed "$sandbox/merged" feature/merged-gh37806 "$repo_slug" && return 1
+	[[ "$_DLW_SEALED_REASON" == unpublished_commits && -d "$sandbox/merged" && ! -s "$SEALED_TEST_CALLS" ]] || return 1
+	SEALED_TEST_CLOSED="${merged_pr/\"full_name\":\"owner\/repo\"/\"full_name\":\"other\/repo\"}"
+	_dlw_retire_empty_sealed "$sandbox/merged" feature/merged-gh37806 "$repo_slug" && return 1
+	[[ "$_DLW_SEALED_REASON" == unpublished_commits && -d "$sandbox/merged" && ! -s "$SEALED_TEST_CALLS" ]] || return 1
+	# An ignored non-cache file keeps even a merged tree dirty.
+	SEALED_TEST_CLOSED="$merged_pr"
+	printf 'SECRET=x\n' >"$sandbox/merged/.env.local"
+	_dlw_retire_empty_sealed "$sandbox/merged" feature/merged-gh37806 "$repo_slug" && return 1
+	[[ "$_DLW_SEALED_REASON" == dirty && -d "$sandbox/merged" && ! -s "$SEALED_TEST_CALLS" ]] || return 1
+	rm "$sandbox/merged/.env.local"
+	# An open PR still protects a merged-head tree (existing check follows).
+	SEALED_TEST_PRS='[[{"head":{"sha":"other","ref":"feature/merged-gh37806","repo":{"full_name":"owner/repo"}}}]]'
+	_dlw_retire_empty_sealed "$sandbox/merged" feature/merged-gh37806 "$repo_slug" && return 1
+	[[ "$_DLW_SEALED_REASON" == open_pr && -d "$sandbox/merged" && ! -s "$SEALED_TEST_CALLS" ]] || return 1
+	SEALED_TEST_PRS='[[]]'
+	_dlw_retire_empty_sealed "$sandbox/merged" feature/merged-gh37806 "$repo_slug" || return 1
+	[[ ! -d "$sandbox/merged" && "$(tr '\n' ' ' <"$SEALED_TEST_CALLS")" == 'remove ' ]] || return 1
+	grep -q 'reason=retired_merged_head' "$LOGFILE" || return 1
+	SEALED_TEST_CLOSED='[[]]'
 	# Recreate a sealed checkpoint with a real unpublished commit.
 	ahead=$(printf 'checkpoint\n' | GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.invalid git -C "$sandbox/repo" commit-tree "$tree" -p "$initial") || return 1
 	# Git retains missing worktrees. They must not poison another tree's hold.
@@ -1497,6 +1552,7 @@ test_sealed_evidence_fences() (
 		worktree) printf 'worktree %s\nHEAD abc\nbranch refs/heads/feature/gh37806\n' "$TMP" ;;
 		rev-parse) [[ "${4:-}" != --verify ]] || return 1; printf 'abc\n' ;;
 		status) printf '?? valuable\n' ;;
+		-c) [[ "${5:-}" == status ]] || return 1; printf '?? valuable\n' ;;
 		hash-object) command -p git hash-object --stdin; return $? ;;
 		*) return 1 ;;
 		esac
