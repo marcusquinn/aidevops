@@ -325,30 +325,6 @@ def execute_operation(store: LifecycleRegistry, args: argparse.Namespace) -> Map
     return reconcile(store, args.limit) if args.operation == "reconcile" else store.summary()
 
 
-# Stable refusals meaning "this tree is not the open generation bound to its path".
-_EXCLUDED_REUSE_REASONS = frozenset({"generation-not-open", "generation-directory-mismatch"})
-
-
-def _reuse_status_or_excluded(
-    check: Callable[[Path, Path], dict[str, object]], state_dir: Path, worktree: Path,
-) -> dict[str, object]:
-    """Report a tree whose generation is not open at its own path as excluded.
-
-    A private retirement container (`git worktree move` relocates the tree away
-    from the path its marker binds) or a closed or unregistered generation can never
-    be reused. That is a stable answer, not an evidence gap: failing the preflight
-    made the dispatcher refuse the whole launch and re-queue the issue every cycle
-    (GH#41374). Every other refusal stays an error, so unknown evidence still blocks.
-    """
-    try:
-        return check(state_dir, worktree)
-    except StoreConflict as error:
-        if str(error) not in _EXCLUDED_REUSE_REASONS:
-            raise
-        reason = str(error)
-    return {"reuse": "excluded", "reason": reason, "cleanup_authorized": False}
-
-
 def main() -> int:
     args = argument_parser().parse_args()
     result: Mapping[str, object]
@@ -359,9 +335,9 @@ def main() -> int:
         elif args.operation == "upgrade":
             result = upgrade_registry(LifecycleRegistry(args.state_dir), args.backup_dir)
         elif args.operation == "reuse-status":
-            from .launch_state import reuse_status
+            from .reuse_exclusion import reuse_status_or_excluded
 
-            result = _reuse_status_or_excluded(reuse_status, args.state_dir, args.path)
+            result = reuse_status_or_excluded(args.state_dir, args.path)
         else:
             if (args.operation in ("enroll", "admit-session", "create-worktree")
                     and args.initialize):

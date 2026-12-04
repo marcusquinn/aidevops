@@ -19,7 +19,7 @@ import tempfile
 from uuid import UUID
 
 from .archive_path import validate_archive_path
-from .cleanup_plan import _refresh_runs, _runs, never_owned_authorized, prepare_cleanup
+from .cleanup_plan import _runs, never_owned_authorized, prepare_cleanup
 from .directory_handle import DirectoryHandle
 from .filesystem import validate_private_path as _private
 from .interrupted_removal import (
@@ -34,9 +34,7 @@ from .preservation import (
     SCRIPTS, _run, _snapshot, inherit_operation_lock, preserve_wip, verify_preservation,
 )
 from .recovery import prepare_retirement, recovery_evidence
-from .process import ObservationUnavailable
 from .retirement_locks import event_id as _event_id, lock_exclusive_named
-from .runtime import adapter_for, require_ready
 from .storage import LifecycleRegistry, StoreConflict
 
 
@@ -256,34 +254,10 @@ def _validate_owner_evidence(store: LifecycleRegistry, generation: str) -> None:
             raise StoreConflict("retirement-owner-evidence-changed")
 
 
-def reconcile_owner_runs(store: LifecycleRegistry, generation: str) -> int:
-    """Observe a generation's unfinished admitted runs; return how many remain.
-
-    Observe-only (GH#41374): a run becomes `ended` solely because its recorded
-    process identity is gone. A live or unobservable owner is left untouched, so a
-    killed owner's unfinished teardown stops stranding a staged retirement while a
-    running owner still blocks it. Best effort: an unavailable process census never
-    turns a resumable retirement into a failure here.
-    """
-    try:
-        adapter = adapter_for(store.installation_id())
-        require_ready(adapter)
-        rows = [row for row in _runs(store, generation)
-                if row["admitted"] and row["state"] != "ended"]
-        if rows:
-            _refresh_runs(store, rows, adapter)
-    except (ObservationUnavailable, StoreConflict, OSError):
-        pass
-    return sum(1 for row in _runs(store, generation)
-               if row["admitted"] and row["state"] != "ended")
-
-
 def _finish(
     store: LifecycleRegistry, path: Path, generation: str, plan: dict, root: Path,
 ) -> dict[str, object]:
     receipt = _preserved(store, plan, root)
-    if _event(store, _event_id(generation, "retired")) is None:
-        reconcile_owner_runs(store, generation)
     result: dict[str, object] = {
         "generation_id": generation, "status": "retired",
         "archive": receipt["archive"], "common_repository_required": True,

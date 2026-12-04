@@ -13,8 +13,9 @@ from uuid import UUID, uuid5
 from . import legacy_cleanup
 from .legacy_discovery import containers, managed_root
 from .legacy_options import advance, queue, retained_outcome
+from .owner_reconcile import reconcile_owner_runs
 from .process import ObservationUnavailable
-from .retirement import ArchiveTarget, reconcile_owner_runs, retire_worktree
+from .retirement import ArchiveTarget, retire_worktree
 
 # Bounded per-pass staging sweep: enough to drain residue without one pass
 # spending its whole budget on a single large private tree.
