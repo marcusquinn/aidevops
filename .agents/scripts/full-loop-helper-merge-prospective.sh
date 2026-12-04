@@ -216,6 +216,9 @@ _merge_try_prospective_cache() (
 	local cache_key="" pack="" tip="" size_kb=""
 	[[ -n "${HOME:-}" && "$HOME" == /* ]] || return 1
 	_merge_validate_target_remote_url "$target_repo" "$remote_url" || return 1
+	# Repository names may contain dots, but never path traversal components.
+	[[ "$target_repo" != ../* && "$target_repo" != ./* &&
+		"$target_repo" != */.. && "$target_repo" != */. ]] || return 1
 	cache_key=$(printf '%s' "$target_repo" | tr '[:upper:]' '[:lower:]') || return 1
 	cache_root="${HOME}/.aidevops/.agent-workspace/cache/prospective/${GH_HOST:-github.com}"
 	cache_repo="${cache_root}/${cache_key}.git"
@@ -260,7 +263,10 @@ _merge_try_prospective_cache() (
 	done
 	# Publish the alternate only after the snapshot is complete. A local ref
 	# makes fetch negotiation advertise cached history, not just object lookup.
-	printf '%s\n' "${context_root}/cache-objects" >"${object_repo}/objects/info/alternates" || return 1
+	printf '%s\n' "${context_root}/cache-objects" >"${object_repo}/objects/info/alternates" || {
+		rm -f "${object_repo}/objects/info/alternates"
+		return 1
+	}
 	if ! _merge_run_repository_isolated_git "$real_git" -C "$object_repo" \
 		update-ref refs/heads/cache-base "$tip"; then
 		rm -f "${object_repo}/objects/info/alternates"
