@@ -118,7 +118,11 @@ after_checksum=$(fixture_checksum)
 
 [[ "$(printf '%s' "$report" | jq -r '.schema_version')" == "2" ]] || fail "schema version missing"
 [[ "$(printf '%s' "$report" | jq -r '.read_only')" == "true" ]] || fail "read-only marker missing"
-[[ "$(printf '%s' "$report" | jq '.stores | length')" == "27" ]] || fail "expected explicit producer, metrics retention and split OpenCode stores"
+expected_stores=27
+if [[ "$(uname -s)" == Linux ]]; then
+	expected_stores=28 # Linux reports redirected project Trash separately.
+fi
+[[ "$(printf '%s' "$report" | jq '.stores | length')" == "$expected_stores" ]] || fail "expected explicit producer, metrics retention and split OpenCode stores"
 printf '%s' "$report" | jq -e '
 	[.stores[] | select(.store_id == "repo-layout-migrations" or .store_id == "opencode-interactive" or
 	 .store_id == "workspace-tmp" or .store_id == "worktree-base" or .store_id == "opencode-db-backups") |

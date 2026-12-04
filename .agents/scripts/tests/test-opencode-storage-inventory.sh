@@ -50,11 +50,20 @@ printf 'legacy-format\n' >"$data_root/storage/session.json"
 printf 'tool-output\n' >"$data_root/tool/output.bin"
 printf 'future-format\n' >"$data_root/future-format-v2/blob.bin"
 
+isolated_root="$TEST_ROOT/opencode-interactive"
+trash="$isolated_root/project-fixture-123/Trash"
+mkdir -p "$trash/files" "$trash/info"
+printf 'isolated-data\n' >"$isolated_root/project-fixture-123/opencode.db"
+printf 'TRASH_PRIVATE_SENTINEL\n' >"$trash/files/TRASH_PRIVATE_SENTINEL"
+printf 'unknown-date\n' >"$trash/files/unknown"
+printf '[Trash Info]\nDeletionDate=2025-01-02T03:04:05\n' >"$trash/info/TRASH_PRIVATE_SENTINEL.trashinfo"
+
 fixture_checksum() {
 	cksum "$active_db" "$archive_db" \
 		"$data_root/storage/session.json" \
 		"$data_root/tool/output.bin" \
-		"$data_root/future-format-v2/blob.bin"
+		"$data_root/future-format-v2/blob.bin" \
+		"$trash/files/TRASH_PRIVATE_SENTINEL" "$trash/files/unknown"
 	return 0
 }
 
@@ -64,6 +73,7 @@ chmod +x "$idle_holder"
 
 before_checksum=$(fixture_checksum)
 report=$(AIDEVOPS_OPENCODE_DATA_DIR="$data_root" \
+	OPENCODE_INTERACTIVE_ROOT="$isolated_root" \
 	AIDEVOPS_STORAGE_LSOF_COMMAND="$idle_holder" \
 	AIDEVOPS_STORAGE_WAL_SAMPLE_DELAY_SECONDS=0 \
 	bash "$HELPER" json)
@@ -79,6 +89,20 @@ after_checksum=$(fixture_checksum)
 [[ "$(printf '%s' "$report" | jq -r '.stores[] | select(.store_id == "opencode-tool-output") | [.owner,.safety_class,(.unknown_bytes > 0)] | @tsv')" == $'unknown\tunknown\ttrue' ]] || fail "tool output was not fail-closed unknown"
 [[ "$(printf '%s' "$report" | jq -r '.stores[] | select(.store_id == "opencode-unclassified") | [.owner,.safety_class,(.unknown_bytes > 0)] | @tsv')" == $'unknown\tunknown\ttrue' ]] || fail "future format was not reported as unclassified"
 [[ "$(printf '%s' "$report" | jq '[.stores[] | select(.store_id | startswith("opencode-")) | .reclaimable_bytes] | add')" == "0" ]] || fail "OpenCode storage exposed generic cleanup candidates"
+
+if [[ "$(uname -s)" == Linux ]]; then
+	isolated_total=$(du -sk "$isolated_root" | cut -f1)
+	trash_total=$(du -sk "$trash" | cut -f1)
+	jq -e --argjson total "$((isolated_total * 1024))" --argjson trash "$((trash_total * 1024))" '
+		(.stores[] | select(.store_id == "opencode-interactive") | .protected_bytes == ($total - $trash)) and
+		(.stores[] | select(.store_id == "opencode-isolated-trash") |
+		 .protected_bytes == $trash and .reclaimable_bytes == 0 and .entry_count == 2 and
+		 .unknown_deletion_dates == 1 and .oldest_deletion_date == "2025-01-02T03:04:05")
+	' <<<"$report" >/dev/null || fail "redirected Trash was not separately accounted and protected"
+	[[ "$report" != *TRASH_PRIVATE_SENTINEL* ]] || fail "inventory exposed a private Trash entry name"
+else
+	jq -e 'all(.stores[]; .store_id != "opencode-isolated-trash")' <<<"$report" >/dev/null || fail "Linux Trash record appeared on another platform"
+fi
 
 active_holder="$TEST_ROOT/active-holder"
 printf '%s\n' '#!/usr/bin/env bash' 'printf "999\n"' 'exit 0' >"$active_holder"

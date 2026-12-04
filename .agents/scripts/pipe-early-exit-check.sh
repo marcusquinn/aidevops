@@ -45,6 +45,10 @@ readonly PIPEFAIL_RE='^[[:space:]]*set[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*(-[a-
 readonly LIB_GUARD_RE='^[[][[][[:space:]]+-n[[:space:]]+"[$][{]_[A-Za-z0-9_]+_LOADED(:-)?[}]"[[:space:]]+[]][]][[:space:]]*&&[[:space:]]*return'
 readonly GREP_RE='(^|[^|])[|][[:space:]]*(e|f)?grep[[:space:]]+(-[-a-zA-Z0-9=]+[[:space:]]+)*(-[a-zA-Z]*q[a-zA-Z]*|--quiet|--silent|-m[[:space:]]*1|--max-count[= ]1)([[:space:]]|$)'
 readonly HEAD_RE='(^|[^|])[|][[:space:]]*head([[:space:]]|$|[)])'
+# Piped awk whose quoted program calls exit (e.g. `| awk '/x/ { print NR; exit }'`)
+# closes the pipe on first match just like grep -q (GH#41373). A shell `exit`
+# after the closing quote is outside the program and does not match.
+readonly AWK_EXIT_RE="(^|[^|])[|][[:space:]]*[gm]?awk[[:space:]][^']*['][^']*[^a-zA-Z0-9_]exit([^a-zA-Z0-9_'][^']*)?[']"
 
 log() {
 	local _msg="$1"
@@ -110,7 +114,7 @@ scan_file() {
 	local _out
 	_out=$(awk -v file="$_file" -v added=" ${_added} " \
 		-v pf_re="$PIPEFAIL_RE" -v lib_re="$LIB_GUARD_RE" \
-		-v grep_re="$GREP_RE" -v head_re="$HEAD_RE" '
+		-v grep_re="$GREP_RE" -v head_re="$HEAD_RE" -v awk_exit_re="$AWK_EXIT_RE" '
 		{ lines[NR] = $0 }
 		/^[[:space:]]*#/ { next }
 		$0 ~ pf_re || $0 ~ lib_re { pf = 1 }
@@ -120,7 +124,7 @@ scan_file() {
 				l = lines[i]
 				if (l ~ /^[[:space:]]*#/) continue
 				if (added != " ALL " && index(added, " " i " ") == 0) continue
-				if (l ~ grep_re || l ~ head_re) {
+				if (l ~ grep_re || l ~ head_re || l ~ awk_exit_re) {
 					sub(/^[[:space:]]+/, "", l)
 					printf "%s:%d: early-exit pipe under pipefail: %s\n", file, i, l
 				}

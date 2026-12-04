@@ -588,9 +588,10 @@ test_stale_route_runs_before_protected_precheck() {
 	' "$MERGE_SCRIPT")
 
 	local precheck_pos close_pos route_pos
-	precheck_pos=$(printf '%s\n' "$block" | awk '/_close_conflicting_pr_skip_protected_precheck/ { print NR; exit }')
-	close_pos=$(printf '%s\n' "$block" | awk '/^[[:space:]]*_close_conflicting_pr "/ { print NR; exit }')
-	route_pos=$(printf '%s\n' "$block" | awk '/_route_pr_to_fix_worker/ { print NR; exit }')
+	# Here-strings: a piped `awk ... exit` SIGPIPEs printf under pipefail (GH#41373).
+	precheck_pos=$(awk '/_close_conflicting_pr_skip_protected_precheck/ { print NR; exit }' <<<"$block")
+	close_pos=$(awk '/^[[:space:]]*_close_conflicting_pr "/ { print NR; exit }' <<<"$block")
+	route_pos=$(awk '/_route_pr_to_fix_worker/ { print NR; exit }' <<<"$block")
 
 	if [[ -z "$precheck_pos" || -z "$close_pos" || -z "$route_pos" ]]; then
 		print_result "stale route runs before protected PR precheck" 1 \
@@ -634,8 +635,8 @@ test_unknown_mergeable_refreshed_before_conflict_handler() {
 		/^_pmp_stage_handle_conflict\(\) \{/,/^}$/ { print }
 	' "$MERGE_SCRIPT")
 
-	refresh_pos=$(printf '%s\n' "$function_src" | awk '/GH#24634/ { print NR; exit }')
-	conflict_pos=$(printf '%s\n' "$function_src" | awk '/\[\[ "\$pr_mergeable" == "CONFLICTING"/ { print NR; exit }')
+	refresh_pos=$(awk '/GH#24634/ { print NR; exit }' <<<"$function_src")
+	conflict_pos=$(awk '/\[\[ "\$pr_mergeable" == "CONFLICTING"/ { print NR; exit }' <<<"$function_src")
 
 	if [[ -z "$refresh_pos" || -z "$conflict_pos" ]]; then
 		print_result "UNKNOWN mergeable refresh precedes CONFLICTING branch" 1 \
@@ -679,9 +680,9 @@ test_ci_rebase_update_branch_has_active_check_guard() {
 		in_fn && /^}$/ { exit }
 	' "$PROCESS_SCRIPT")
 
-	terminal_pos=$(printf '%s\n' "$helper_src" | awk '/_check_required_checks_has_terminal_failure/ { print NR; exit }')
-	guard_pos=$(printf '%s\n' "$helper_src" | awk '/_check_required_checks_have_pending_or_in_progress/ { print NR; exit }')
-	update_pos=$(printf '%s\n' "$helper_src" | awk '/_ub_output=\$\(_pmp_update_branch_rest/ { print NR; exit }')
+	terminal_pos=$(awk '/_check_required_checks_has_terminal_failure/ { print NR; exit }' <<<"$helper_src")
+	guard_pos=$(awk '/_check_required_checks_have_pending_or_in_progress/ { print NR; exit }' <<<"$helper_src")
+	update_pos=$(awk '/_ub_output=\$\(_pmp_update_branch_rest/ { print NR; exit }' <<<"$helper_src")
 
 	if [[ -z "$terminal_pos" || -z "$guard_pos" || -z "$update_pos" ]]; then
 		print_result "CI-drift update-branch checks current-head required state first" 1 \
