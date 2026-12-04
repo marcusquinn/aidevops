@@ -396,6 +396,7 @@ _merge_fetch_partial_objects() {
 	local stderr_file="${object_repo}/fetch.stderr"
 	local timeout_secs="${AIDEVOPS_PROSPECTIVE_FETCH_TIMEOUT:-300}"
 	local rc=0
+	local attempt=0
 	[[ "$timeout_secs" =~ ^[1-9][0-9]*$ ]] || timeout_secs=300
 	_merge_enable_prospective_promisor "$real_git" "$object_repo" || {
 		print_error "Merge blocked: unable to configure the bounded prospective fetch"
@@ -406,11 +407,23 @@ _merge_fetch_partial_objects() {
 	# GCM, URL-scoped entries) before the gh helper -- the principal that pinned
 	# the PR refs; GH_TOKEN wins when set -- is installed. OS helpers therefore
 	# never receive get/store/erase, and no Git configuration is persisted.
-	_merge_run_bounded_isolated_git "$timeout_secs" "$stdin_file" "$real_git" \
-		-c credential.helper= -c 'credential.helper=!gh auth git-credential' \
-		-c core.askPass= -C "$object_repo" \
-		fetch --quiet --no-tags --recurse-submodules=no --filter=blob:none "$@" \
-		2>"$stderr_file" || rc=$?
+	# A transient gh/keychain credential read can fail under pulse load (GH#41332).
+	# Retry authentication once, not arbitrary transport errors or deadlines. Each
+	# attempt reopens stdin and stderr and retains the same isolation and bound.
+	for attempt in 1 2; do
+		rc=0
+		_merge_run_bounded_isolated_git "$timeout_secs" "$stdin_file" "$real_git" \
+			-c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+			-c core.askPass= -C "$object_repo" \
+			fetch --quiet --no-tags --recurse-submodules=no --filter=blob:none "$@" \
+			2>"$stderr_file" || rc=$?
+		[[ "$rc" -ne 0 && "$attempt" -eq 1 ]] || break
+		[[ "$rc" -ne 124 && "$rc" -ne 137 && "$rc" -ne 143 ]] || break
+		grep -qiE 'could not read (username|password)|terminal prompts disabled|authentication failed' \
+			"$stderr_file" 2>/dev/null || break
+		print_info "Prospective fetch authentication failed transiently; retrying once"
+		sleep 1
+	done
 	_merge_disable_prospective_promisor "$real_git" "$object_repo" || {
 		print_error "Merge blocked: unable to disable implicit object transfer after the bounded prospective fetch"
 		return 1
