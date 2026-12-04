@@ -146,7 +146,7 @@ _approval_continuity_label_replay_matches() {
 _approval_continuity_reconciled_labels_match() {
 	local signed="$1" snapshot="$2" rows="$3" label=""
 	for label in auto-dispatch needs-maintainer-permissions needs-maintainer-review "$_APPROVAL_PERSISTENT_LABEL" \
-		status:available status:queued status:claimed status:in-progress status:in-review status:done status:blocked; do
+		status:available status:queued status:claimed status:in-progress status:in-review status:done status:blocked needs-dependency; do
 		_approval_continuity_label_replay_matches "$signed" "$snapshot" "$rows" "$label" || return 1
 	done
 	return 0
@@ -169,6 +169,11 @@ _approval_continuity_lifecycle_change_allowed() {
 	# so a removal (revocation path) stales the signature.
 	# GH#38279: origin:/source: provenance labels from trusted redispatch
 	# transitions may be added or removed; they never widen scope.
+	# GH#41394: needs-dependency is the companion of status:blocked, set and
+	# cleared by the framework's dependency pass (and by approval's own
+	# status:available handoff). It only gates dispatch; it never widens scope.
+	# no-auto-dispatch stays outside this allowlist: its interchange with
+	# auto-dispatch is written by a bot actor that continuity does not authorize.
 	jq -e --argjson signed "$signed_lifecycle" --argjson self_hosting "$self_hosting" \
 		--arg observability "$_APPROVAL_OBSERVABILITY_LABEL" \
 		--arg persistent "$_APPROVAL_PERSISTENT_LABEL" \
@@ -176,7 +181,7 @@ _approval_continuity_lifecycle_change_allowed() {
 		--argjson tiers '["tier:simple","tier:standard","tier:thinking"]' '
 		def tier_label: . as $label | $tiers | index($label) != null;
 		def provenance_label: . as $label | $provenance | index($label) != null;
-		def allowed_label: . == "needs-maintainer-review" or . == "needs-maintainer-permissions" or . == "auto-dispatch" or . == "status:available" or . == "status:queued" or . == "status:claimed" or . == "status:in-progress" or . == "status:in-review" or . == "status:done" or . == "status:blocked" or . == $observability or tier_label or provenance_label;
+		def allowed_label: . == "needs-maintainer-review" or . == "needs-maintainer-permissions" or . == "auto-dispatch" or . == "status:available" or . == "status:queued" or . == "status:claimed" or . == "status:in-progress" or . == "status:in-review" or . == "status:done" or . == "status:blocked" or . == "needs-dependency" or . == $observability or tier_label or provenance_label;
 		def allowed_added_label: allowed_label or . == $persistent;
 		.lifecycle as $current |
 		($current.labels | map(.name)) as $current_labels |
@@ -628,7 +633,7 @@ _approval_verify_locked_issue_continuity() {
 		renamed:title) [[ "$title_changed" -eq 1 ]] || return 1 ;;
 		labeled:"$_APPROVAL_OBSERVABILITY_LABEL" | unlabeled:"$_APPROVAL_OBSERVABILITY_LABEL") ;;
 		labeled:"$_APPROVAL_PERSISTENT_LABEL") ;; # GH#37993: add-only; unlabeled stays stale
-		assigned:* | unassigned:* | labeled:needs-maintainer-review | unlabeled:needs-maintainer-review | labeled:needs-maintainer-permissions | unlabeled:needs-maintainer-permissions | labeled:auto-dispatch | unlabeled:auto-dispatch | labeled:status:available | unlabeled:status:available | labeled:status:queued | unlabeled:status:queued | labeled:status:claimed | unlabeled:status:claimed | labeled:status:in-progress | unlabeled:status:in-progress | labeled:status:in-review | unlabeled:status:in-review | labeled:status:done | unlabeled:status:done | labeled:status:blocked | unlabeled:status:blocked | labeled:tier:simple | unlabeled:tier:simple | labeled:tier:standard | unlabeled:tier:standard | labeled:tier:thinking | unlabeled:tier:thinking) ;;
+		assigned:* | unassigned:* | labeled:needs-maintainer-review | unlabeled:needs-maintainer-review | labeled:needs-maintainer-permissions | unlabeled:needs-maintainer-permissions | labeled:auto-dispatch | unlabeled:auto-dispatch | labeled:status:available | unlabeled:status:available | labeled:status:queued | unlabeled:status:queued | labeled:status:claimed | unlabeled:status:claimed | labeled:status:in-progress | unlabeled:status:in-progress | labeled:status:in-review | unlabeled:status:in-review | labeled:status:done | unlabeled:status:done | labeled:status:blocked | unlabeled:status:blocked | labeled:needs-dependency | unlabeled:needs-dependency | labeled:tier:simple | unlabeled:tier:simple | labeled:tier:standard | unlabeled:tier:standard | labeled:tier:thinking | unlabeled:tier:thinking) ;;
 		# GH#38279: provenance toggles; the actor authorization below still applies.
 		labeled:* | unlabeled:*) _approval_continuity_is_provenance_label "$subject" || return 1 ;;
 		*) return 1 ;;
