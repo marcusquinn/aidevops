@@ -39,7 +39,7 @@ EOF
 release_lane_read() {
 	[[ "$READ_FAIL" == 0 ]] || return 1
 	_AIDEVOPS_RELEASE_LANE_JSON="$STATE"
-	_AIDEVOPS_RELEASE_LANE_HEAD="$FIRST"
+	_AIDEVOPS_RELEASE_LANE_HEAD="${READ_HEAD:-$FIRST}"
 	return 0
 }
 _release_lane_write() {
@@ -53,6 +53,7 @@ reset_case() {
 	CASE_NUMBER=$((CASE_NUMBER + 1))
 	export AIDEVOPS_FULL_LOOP_RECEIPT_DIR="$ROOT/receipts-$CASE_NUMBER"
 	WRITES=0 READ_FAIL=0 BIND_FAIL=0
+	READ_HEAD="$FIRST"
 	_AIDEVOPS_RELEASE_LANE_TOKEN=fixture
 	STATE=$(jq -cn --arg sha "$SNAPSHOT" --arg base "$BASE" \
 		'{schema_version:1,repository:"test/repo",active:true,source_pr:41,phase:"reserved",
@@ -137,3 +138,128 @@ _full_loop_release_start_new test/repo 41 patch incremental ""
 EXPECTED_ARGUMENT="41,42"
 _full_loop_release_start_new test/repo 41 patch incremental "41,42"
 printf 'PASS: start preserves explicit assertions and reuses persisted authorization on implicit retries\n'
+
+# The real acquisition/CAS path must retain an abandoned pin even when main
+# advanced. The resolver fixture represents the original isolated snapshot.
+abandon_snapshot() {
+	STATE=$(jq -c --arg head "$FIRST" '
+		.active=false | .phase="terminal" | .terminal_receipt="abandoned-prepublication"
+		| .reservation_contract="fenced-prepublication/v1"
+		| .reservation_recovery={observed_head:$head,reason:"verified-dead-executor"}
+	' <<<"$STATE")
+	WRITES=0
+	return 0
+}
+reset_abandoned() {
+	reset_case
+	capture_snapshot
+	abandon_snapshot
+	return 0
+}
+_full_loop_release_reap_with_lane() { return 0; }
+_full_loop_release_guard_existing() { return 2; }
+_full_loop_recovery_dead_preparing() { return 2; }
+_full_loop_release_resolve_persisted_intent() {
+	printf 'FAIL: snapshot retry entered legacy aggregation resolver\n' >&2
+	return 1
+}
+_release_lane_executor_capture() {
+	printf '{"host_id":"test-host","pid":123,"started_at":"new-executor"}\n'
+	return 0
+}
+_full_loop_release_run_new() {
+	[[ "$5" == "${EXPECTED_RUN_ARGUMENT-$MANIFEST}" ]] || return 1
+	capture_snapshot "$5" || return 1
+	jq -e --arg sha "$SNAPSHOT" '.active == true and .phase == "reserved"
+		and .snapshot_sha == $sha and .snapshot_manifest_bound == true
+		and .terminal_receipt == null and .executor.started_at == "new-executor"
+		and .reservation_retry.previous.terminal_receipt == "abandoned-prepublication"' <<<"$STATE" >/dev/null || return 1
+	return $?
+}
+MANIFEST="41@$FIRST,42@$SNAPSHOT"
+for assertion in "" "41,42" "$MANIFEST"; do
+	reset_abandoned
+	prior_authorization=$(_full_loop_read_release_authorization_recovery_snapshot test/repo 41)
+	_full_loop_release_start_new test/repo 41 patch incremental "$assertion"
+	[[ "$WRITES" -gt 0 && "$(_full_loop_read_release_authorization test/repo 41)" == "$MANIFEST" ]]
+	[[ "$(_full_loop_read_release_authorization_recovery_snapshot test/repo 41)" == "$prior_authorization" ]]
+done
+printf 'PASS: abandoned snapshot retry rotates executor via CAS, preserves pin and authorization audit\n'
+
+reset_case
+_full_loop_write_release_authorization_record() { return 1; }
+if capture_snapshot; then exit 1; fi
+eval "$original_writer"
+abandon_snapshot
+_full_loop_release_start_new test/repo 41 patch incremental ""
+[[ "$(_full_loop_read_release_authorization test/repo 41)" == "$MANIFEST" ]]
+_full_loop_read_release_authorization_recovery_snapshot test/repo 41 | jq -e '.expected_sources | length == 1' >/dev/null
+printf 'PASS: entrypoint resumes abandoned lane-first migration after local authorization persistence failed\n'
+
+for assertion in "" "$MANIFEST"; do
+	reset_case
+	abandon_snapshot
+	EXPECTED_RUN_ARGUMENT="$assertion"
+	_full_loop_release_start_new test/repo 41 patch incremental "$assertion"
+	[[ "$(_full_loop_read_release_authorization test/repo 41)" == "$MANIFEST" ]]
+done
+unset EXPECTED_RUN_ARGUMENT
+printf 'PASS: abandoned unbound legacy subset preserves omission and checks explicit full manifest at the pin\n'
+
+# A first capture may bind the manifest before its first local record exists.
+reset_case
+export AIDEVOPS_FULL_LOOP_RECEIPT_DIR="$ROOT/first-authorization-write"
+original_persist=$(declare -f _full_loop_persist_release_authorization)
+_full_loop_persist_release_authorization() { return 1; }
+if capture_snapshot; then exit 1; fi
+eval "$original_persist"
+abandon_snapshot
+before="$STATE"
+if _full_loop_release_start_new test/repo 41 patch incremental 41; then exit 1; fi
+[[ "$STATE" == "$before" && "$WRITES" == 0 ]]
+_full_loop_release_start_new test/repo 41 patch incremental ""
+[[ "$(_full_loop_read_release_authorization test/repo 41)" == "$MANIFEST" ]]
+printf 'PASS: absent first authorization record resumes the bound pin and still refuses incomplete assertions\n'
+
+for assertion in "41,42,43" 41 "41@$SNAPSHOT,42@$SNAPSHOT"; do
+	reset_abandoned
+	before="$STATE"
+	if _full_loop_release_start_new test/repo 41 patch incremental "$assertion"; then exit 1; fi
+	[[ "$STATE" == "$before" && "$WRITES" == 0 ]]
+done
+printf 'PASS: changed, incomplete and conflicting assertions refuse before acquisition or version/tag mutation\n'
+
+reset_abandoned
+STATE=$(jq -c '.expected_sources="99"' <<<"$STATE")
+before="$STATE"
+if _full_loop_release_start_new test/repo 41 patch incremental ""; then exit 1; fi
+[[ "$STATE" == "$before" && "$WRITES" == 0 ]]
+printf 'PASS: mismatched lane authority refuses before mutation\n'
+
+for change in '.tag="v1.2.3"' '.prepublication_recovery={}' '.reservation_recovery.observed_head="bad"' '.reservation_contract=null'; do
+	reset_abandoned
+	STATE=$(jq -c "$change" <<<"$STATE")
+	before="$STATE"
+	if release_lane_acquire test/repo 41 "$MANIFEST"; then exit 1; fi
+	[[ "$STATE" == "$before" && "$WRITES" == 0 ]]
+done
+reset_abandoned
+BIND_FAIL=1
+before="$STATE"
+if release_lane_acquire test/repo 41 "$MANIFEST"; then exit 1; fi
+[[ "$STATE" == "$before" && "$WRITES" == 0 ]]
+printf 'PASS: conflicting artifacts, invalid abandonment proof and CAS loss remain fenced\n'
+
+reset_abandoned
+_full_loop_recovery_dead_preparing() {
+	# A competing PR acquires and abandons the lane after manifest selection.
+	STATE=$(jq -c '.source_pr=99' <<<"$STATE") || return 1
+	READ_HEAD="$SNAPSHOT"
+	return 2
+}
+rc=0
+_full_loop_release_start_new test/repo 41 patch incremental "" || rc=$?
+[[ "$rc" -eq 75 && "$WRITES" == 0 ]]
+jq -e '.active == false and .source_pr == 99' <<<"$STATE" >/dev/null
+[[ "$(_full_loop_read_release_authorization test/repo 41)" == "$MANIFEST" ]]
+printf 'PASS: intervening abandoned reservation from another source refuses selected-head drift before CAS\n'
