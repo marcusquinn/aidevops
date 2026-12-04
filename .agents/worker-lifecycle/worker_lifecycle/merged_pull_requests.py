@@ -34,7 +34,9 @@ def _closed_branch_pull_requests(repository: str, owner: str, name: str) -> list
 
 def _require_valid(pr: object) -> None:
     """Reject any entry the exact-match test could misread."""
-    head = pr.get("head") if isinstance(pr, dict) else None
+    if not isinstance(pr, dict):
+        raise ValueError("invalid-closed-pr-response")
+    head = pr.get("head")
     if not isinstance(head, dict):
         raise ValueError("invalid-closed-pr-response")
     for value in (head.get("ref"), head.get("sha")):
