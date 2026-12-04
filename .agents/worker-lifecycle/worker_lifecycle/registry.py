@@ -11,7 +11,7 @@ import time
 from typing import TypedDict
 from uuid import uuid4
 
-from .admission import wait_out_contention
+from .admission import AdmissionClosed, wait_out_contention
 from .process import ObservationUnavailable, ProcessIdentity
 from .events import ingest
 from .enrollment import GenerationEnrollment
@@ -325,6 +325,25 @@ def execute_operation(store: LifecycleRegistry, args: argparse.Namespace) -> Map
     return reconcile(store, args.limit) if args.operation == "reconcile" else store.summary()
 
 
+def _reuse_status_or_excluded(
+    check: Callable[[Path, Path], dict[str, object]], state_dir: Path, worktree: Path,
+) -> dict[str, object]:
+    """Report a tree whose generation is not open at its own path as excluded.
+
+    A private retirement container (`git worktree move` relocates the tree away
+    from its registered path) or a closed or unregistered generation can never be
+    reused. That is a stable answer, not an evidence gap: failing the preflight made
+    the dispatcher refuse the whole launch and re-queue the issue every cycle
+    (GH#41374). Every other refusal stays an error, so unknown evidence still blocks.
+    """
+    try:
+        return check(state_dir, worktree)
+    except AdmissionClosed as error:
+        if str(error) != "generation-not-open":
+            raise
+    return {"reuse": "excluded", "reason": "generation-not-open", "cleanup_authorized": False}
+
+
 def main() -> int:
     args = argument_parser().parse_args()
     result: Mapping[str, object]
@@ -337,7 +356,7 @@ def main() -> int:
         elif args.operation == "reuse-status":
             from .launch_state import reuse_status
 
-            result = reuse_status(args.state_dir, args.path)
+            result = _reuse_status_or_excluded(reuse_status, args.state_dir, args.path)
         else:
             if (args.operation in ("enroll", "admit-session", "create-worktree")
                     and args.initialize):

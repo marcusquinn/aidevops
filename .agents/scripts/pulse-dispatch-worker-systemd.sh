@@ -120,6 +120,10 @@ _dlw_classify_reuse_candidate() {
 	reuse=$(jq -er '.reuse' <<<"$lifecycle" 2>/dev/null) || reuse=""
 	case "$reuse" in
 	sealed) _dlw_classify_sealed_candidate "$wt_path" "$issue_number" "$repo_slug"; return $? ;;
+	# GH#41374: a tree whose generation is not open at its own path (a private
+	# retirement container, or a closed/unregistered generation) is never
+	# reusable. Echo nothing, like a different enrolled task: not an evidence gap.
+	excluded) return 0 ;;
 	eligible) ;;
 	*)
 		_dlw_log_reuse_status_failure "$issue_number" 0 "" "reuse_status_unrecognized"
@@ -136,6 +140,25 @@ _dlw_classify_reuse_candidate() {
 	*) return 1 ;;
 	esac
 	return 0
+}
+
+# GH#41374: true when a candidate whose lifecycle evidence is unavailable is
+# nevertheless excluded from reuse by a head the launcher already retires from
+# reuse (closed-PR rejected head, or a delivered merged-partial head).
+# Args: path, branch, repo slug, issue number, merged-partial pairs.
+_dlw_reuse_candidate_excluded_unclassified() {
+	local wt_path="$1" wt_branch="$2" repo_slug="$3" issue_number="$4" merged_partial="${5:-}"
+	if declare -F _dlw_reuse_head_rejected >/dev/null 2>&1 &&
+		_dlw_reuse_head_rejected "$wt_path" "$wt_branch" "$repo_slug"; then
+		echo "[dispatch_worker_launch] WORKTREE_REUSE_REJECTED_HEAD issue=#${issue_number} pr=#${_DLW_REJECTED_HEAD_PR} class=unclassified action=fresh_branch_from_default" >>"${LOGFILE:-/dev/null}"
+		return 0
+	fi
+	if declare -F _dlw_reuse_head_delivered >/dev/null 2>&1 &&
+		_dlw_reuse_head_delivered "$wt_path" "$wt_branch" "$merged_partial"; then
+		echo "[dispatch_worker_launch] WORKTREE_REUSE_MERGED_PARTIAL issue=#${issue_number} branch=${wt_branch} action=fresh_branch_from_base" >>"${LOGFILE:-/dev/null}"
+		return 0
+	fi
+	return 1
 }
 
 # Select the single reusable worktree for an issue. Branch names only nominate
@@ -161,7 +184,22 @@ _dlw_select_issue_worktree() {
 		*) continue ;;
 		esac
 		[[ "$wt_branch" =~ gh-?${issue_number}([^0-9]|$) && -n "$wt_path" && -d "$wt_path" ]] || continue
+		# GH#41374: a private retirement container still owns its issue branch
+		# until retirement finishes. It is never a reuse candidate, and its
+		# unavailable reuse evidence must not refuse the whole launch.
+		case "$wt_path" in
+		*/.lifecycle-retire-*/* | */.legacy-retire-*/*)
+			echo "[dispatch_worker_launch] WORKTREE_REUSE_RETIRING_CONTAINER issue=#${issue_number} branch=${wt_branch} action=exclude_from_reuse" >>"${LOGFILE:-/dev/null}"
+			continue
+			;;
+		esac
 		if ! class=$(_dlw_classify_reuse_candidate "$wt_path" "$issue_number" "$repo_slug"); then
+			# GH#41374: a candidate the launcher will not reuse anyway (rejected or
+			# delivered head) needs no classification; unavailable evidence for it
+			# must not block the fresh branch.
+			if _dlw_reuse_candidate_excluded_unclassified "$wt_path" "$wt_branch" "$repo_slug" "$issue_number" "$merged_partial"; then
+				continue
+			fi
 			unknown=$((unknown + 1))
 			continue
 		fi

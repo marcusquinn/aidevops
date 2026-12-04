@@ -576,9 +576,69 @@ _dlw_report_precreate_failure() {
 		return $?
 	fi
 	pulse_stats_increment "worktree_precreation_failed_count" 2>/dev/null || true
+	# GH#41374: the same failure repeating for one issue is escalated, not re-queued silently.
+	_dlw_precreate_streak_record "$issue_number" "$repo_slug" "${_DLW_PRECREATE_FAILURE_REASON:-}"
+	if [[ "${_DLW_PRECREATE_STREAK_COUNT:-0}" -ge "$DLW_PRECREATE_STREAK_THRESHOLD" ]]; then
+		_dlw_pre_runtime_failure "$issue_number" "$repo_slug" "worktree_precreation_repeated" 2
+		return $?
+	fi
 	echo "[dispatch_with_dedup] Skipping #${issue_number} — pre-creation failed; will retry next cycle" >>"$LOGFILE"
 	_dlw_pre_runtime_failure "$issue_number" "$repo_slug" "worktree_precreation_failed" 2
 	return $?
+}
+
+# GH#41374: consecutive same-reason pre-creation failures per issue. Each retry
+# costs a dispatch claim and a slot, so a loop that repeats unchanged is surfaced
+# once, with its reason and recovery steps, and from then on reported under its own
+# reason. The streak is a private hint: unreadable state counts as a first failure.
+DLW_PRECREATE_STREAK_THRESHOLD="${AIDEVOPS_DISPATCH_PRECREATE_STREAK_THRESHOLD:-3}"
+[[ "$DLW_PRECREATE_STREAK_THRESHOLD" =~ ^[1-9][0-9]*$ ]] || DLW_PRECREATE_STREAK_THRESHOLD=3
+DLW_PRECREATE_STREAK_WINDOW_SECONDS=21600
+_DLW_PRECREATE_STREAK_COUNT=0
+
+_dlw_precreate_streak_file() {
+	local issue="$1" repo="$2"
+	[[ "$issue" =~ ^[1-9][0-9]*$ && "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || return 1
+	printf '%s/%s--%s\n' "${AIDEVOPS_DISPATCH_PRECREATE_STREAK_DIR:-${HOME}/.aidevops/logs/dispatch-precreate-streak}" "${repo%%/*}" "${repo##*/}-${issue}"
+	return 0
+}
+
+# Args: issue, repo slug, failure reason. Sets _DLW_PRECREATE_STREAK_COUNT.
+_dlw_precreate_streak_record() {
+	local issue="$1" repo="$2" reason="$3"
+	local file="" tmp="" prev_reason="" prev_count="" prev_stamp="" now="" count=1
+	_DLW_PRECREATE_STREAK_COUNT=0
+	file=$(_dlw_precreate_streak_file "$issue" "$repo") || return 0
+	[[ "$reason" =~ ^[A-Za-z0-9_.:-]+$ ]] || reason="unspecified"
+	now=$(date +%s)
+	if [[ -f "$file" && ! -L "$file" ]]; then
+		IFS='|' read -r prev_reason prev_count prev_stamp <"$file" || true
+		if [[ "$prev_reason" == "$reason" && "$prev_count" =~ ^[0-9]+$ && "$prev_stamp" =~ ^[0-9]+$ ]] &&
+			((now >= prev_stamp && now - prev_stamp < DLW_PRECREATE_STREAK_WINDOW_SECONDS)); then
+			count=$((prev_count + 1))
+		fi
+	fi
+	mkdir -p "${file%/*}" 2>/dev/null || return 0
+	tmp=$(mktemp "${file}.XXXXXX") || return 0
+	if printf '%s|%s|%s\n' "$reason" "$count" "$now" >"$tmp" && mv -f "$tmp" "$file"; then
+		_DLW_PRECREATE_STREAK_COUNT="$count"
+	else
+		rm -f "$tmp"
+		return 0
+	fi
+	if [[ "$count" -eq "$DLW_PRECREATE_STREAK_THRESHOLD" ]]; then
+		pulse_stats_increment "worktree_precreation_repeated_count" 2>/dev/null || true
+		echo "[dispatch_with_dedup] WORKTREE_PRECREATION_REPEATED issue=#${issue} repo=${repo} reason=${reason} attempts=${count} action=operator_review (inspect: git -C <repo> worktree list; worker-legacy-cleanup.py --apply sweeps interrupted .lifecycle-retire-* containers)" >>"$LOGFILE"
+	fi
+	return 0
+}
+
+# Args: issue, repo slug. Called once a worktree is ready for the issue.
+_dlw_precreate_streak_reset() {
+	local issue="$1" repo="$2" file=""
+	file=$(_dlw_precreate_streak_file "$issue" "$repo") || return 0
+	rm -f "$file" 2>/dev/null || true
+	return 0
 }
 
 _dlw_reset_precreated_worktree_state() {
@@ -629,6 +689,7 @@ _dlw_resume_existing_worktree() {
 	fi
 	_dlw_prepare_existing_worktree "$worktree_path" "$repo_path" "$has_continuation_owner"
 	_dlw_restore_worktree_deps "$worktree_path" "$repo_path"
+	_dlw_precreate_streak_reset "$issue_number" "${repo_slug:-}"
 	echo "[dispatch_with_dedup] Reusing existing worktree for #${issue_number}: ${worktree_path} (branch: ${branch})" >>"$LOGFILE"
 	return 0
 }
@@ -791,6 +852,7 @@ _dlw_create_continuation_worktree() {
 		_pc_t0=$(_ds_now_ns)
 		_dlw_restore_worktree_deps "$_DLW_WORKTREE_PATH" "$repo_path"
 		_ds_record "$issue_number" "${repo_slug:-}" "precreate.restore_deps" "$_pc_t0"
+		_dlw_precreate_streak_reset "$issue_number" "${repo_slug:-}"
 		echo "[dispatch_with_dedup] Pre-created worktree for #${issue_number}: ${_DLW_WORKTREE_PATH} (branch: ${_DLW_WORKTREE_BRANCH})" >>"$LOGFILE"
 	else
 		# GH#18671: emit the raw extracted string on failure so future
