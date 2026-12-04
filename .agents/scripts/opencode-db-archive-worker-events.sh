@@ -141,11 +141,9 @@ _archive_expire_worker_events() {
 	((batch_size > 0 && batch_bytes > 0)) || return 1
 	max_bytes="${OPENCODE_DB_EVENT_MAX_BYTES:-$DEFAULT_EVENT_MAX_BYTES}"
 	_validate_nonnegative_integer "$max_bytes" "OPENCODE_DB_EVENT_MAX_BYTES" || return 1
-	totals=$(_archive_event_totals "$size_expr") || return 1
-	read -r total_rows total_bytes <<<"$totals"
-	if ((max_bytes > 0 && total_bytes > max_bytes)); then
-		print_warning "Active-DB event payload $(format_bytes "$total_bytes") ($total_rows rows) exceeds OPENCODE_DB_EVENT_MAX_BYTES $(format_bytes "$max_bytes"); expiring least recently updated idle sessions first"
-	fi
+	# GH#41308: the full-table SUM(octet_length(data)) is informational and, on
+	# a multi-GB event table, consumed the whole budget before any batch could
+	# commit. It now runs after the batches, bounded by the leftover budget.
 	# Without a byte bound, keep the row-only batch as small as the held batch.
 	if [[ "$size_expr" == "0" ]] && ((batch_size > ARCHIVE_HELD_BATCH_SIZE)); then
 		batch_size="$ARCHIVE_HELD_BATCH_SIZE"
@@ -194,6 +192,17 @@ _archive_expire_worker_events() {
 	((timed_out)) || _archive_adapt_clear events
 	if ((timed_out)); then
 		print_warning "Event expiry timed out after $(($(date +%s) - start))s; ${total} committed; next batch limit ${_ARCHIVE_ADAPT_LIMIT} row(s) / $(format_bytes "$_ARCHIVE_ADAPT_BYTES")"
+	fi
+	now=$(date +%s)
+	remaining=$((budget - (now - start)))
+	if ((max_bytes > 0 && remaining > 2)); then
+		local totals_sql="SELECT COUNT(*) || ' ' || COALESCE(SUM(${size_expr/#0/LENGTH(CAST(data AS BLOB))}), 0) FROM event;"
+		if totals=$(_archive_worker_event_sql "$((remaining < 15 ? remaining : 15))" "$totals_sql"); then
+			read -r total_rows total_bytes <<<"$totals"
+			if [[ "$total_bytes" =~ ^[0-9]+$ ]] && ((total_bytes > max_bytes)); then
+				print_warning "Active-DB event payload $(format_bytes "$total_bytes") ($total_rows rows) still exceeds OPENCODE_DB_EVENT_MAX_BYTES $(format_bytes "$max_bytes"); next cycles continue expiring least recently updated idle sessions"
+			fi
+		fi
 	fi
 	free_after=$(sqlite3 "$ACTIVE_DB" "PRAGMA freelist_count;") || free_after="$free_before"
 	# Concurrent OpenCode writes may already reuse freed pages: a lower bound.
