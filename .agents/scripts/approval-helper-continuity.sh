@@ -12,6 +12,7 @@
 [[ -n "${_APPROVAL_HELPER_CONTINUITY_LOADED:-}" ]] && return 0
 _APPROVAL_HELPER_CONTINUITY_LOADED=1
 _APPROVAL_LABELED_EVENT="labeled"
+_APPROVAL_UNLABELED_EVENT="unlabeled"
 # Worker-observability classification (t3077); not scope-bearing.
 _APPROVAL_OBSERVABILITY_LABEL="fix-the-fixer"
 # GH#37762: dispatch hold toggled by signed permission requests/decisions.
@@ -60,6 +61,23 @@ _approval_continuity_is_repository_status_default() {
 	local actor_id="$4"
 	local actor_type="$5"
 	[[ "$event" == "$_APPROVAL_LABELED_EVENT" && "$subject" == "$_APPROVAL_AVAILABLE_LABEL" ]] || return 1
+	[[ "$actor" == "github-actions[bot]" ]] || return 1
+	[[ "$actor_id" == "$_APPROVAL_GITHUB_ACTIONS_BOT_ID" ]] || return 1
+	[[ "$actor_type" == "Bot" ]] || return 1
+	return 0
+}
+
+# GH#41400 #aidevops:trust-boundary — dependency-pass removals written by the
+# official Actions bot (sync-on-push closing a task). Removals only, and only
+# for the two labels the dependency pass clears; additions stay unauthorized.
+_approval_continuity_is_dependency_pass_removal() {
+	local event="$1"
+	local subject="$2"
+	local actor="$3"
+	local actor_id="$4"
+	local actor_type="$5"
+	[[ "$event" == "$_APPROVAL_UNLABELED_EVENT" ]] || return 1
+	[[ "$subject" == "status:blocked" || "$subject" == "needs-dependency" ]] || return 1
 	[[ "$actor" == "github-actions[bot]" ]] || return 1
 	[[ "$actor_id" == "$_APPROVAL_GITHUB_ACTIONS_BOT_ID" ]] || return 1
 	[[ "$actor_type" == "Bot" ]] || return 1
@@ -221,7 +239,7 @@ _approval_continuity_self_hosting_audit() {
 	# the normal ordered timeline replay still authenticates every mutation.
 	audits=$(_approval_snapshot_v2_comments_json "$pages" "" conversation "$issued" "$number" "$slug" self-hosting-audit) || return 2
 	actor=$(jq -er --arg string_type "$_APPROVAL_CONTINUITY_JSON_STRING" 'select(length == 1) | .[0].actor | select(type == $string_type and length > 0)' <<<"$audits") || return 1
-	jq -e --arg actor "$actor" --arg issued "$issued" --arg added "$_APPROVAL_LABELED_EVENT" --arg removed "unlabeled" \
+	jq -e --arg actor "$actor" --arg issued "$issued" --arg added "$_APPROVAL_LABELED_EVENT" --arg removed "$_APPROVAL_UNLABELED_EVENT" \
 		--argjson tiers '["tier:simple","tier:standard","tier:thinking"]' '
 		[.[][]? | select(.created_at > $issued)
 		| select((.event == $added or .event == $removed) and ((.label.name // "") | startswith("tier:")))] as $changes
@@ -647,6 +665,9 @@ _approval_verify_locked_issue_continuity() {
 			[[ "$signed_has_status" -eq 0 && "$auto_dispatch_active" -eq 1 && "$saw_status_mutation" -eq 0 && "$saw_status_default" -eq 0 ]] || return 1
 			saw_status_default=1
 			saw_status_mutation=1
+			continue
+		fi
+		if _approval_continuity_is_dependency_pass_removal "$event" "$subject" "$actor" "$actor_id" "$actor_type"; then
 			continue
 		fi
 		actor_rc=0
