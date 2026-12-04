@@ -29,6 +29,17 @@ AIDEVOPS_REMOTE_BRANCH_CLEANUP_MIN_GH_REMAINING="${AIDEVOPS_REMOTE_BRANCH_CLEANU
 AIDEVOPS_REMOTE_BRANCH_CLEANUP_MIN_GH_REMAINING="${AIDEVOPS_REMOTE_BRANCH_CLEANUP_MIN_GH_REMAINING//[!0-9]/}"
 [[ -n "$AIDEVOPS_REMOTE_BRANCH_CLEANUP_MIN_GH_REMAINING" ]] || AIDEVOPS_REMOTE_BRANCH_CLEANUP_MIN_GH_REMAINING=1000
 
+# Per-repo cap on per-branch PR head lookups (GH#41365). Background dry-runs
+# delete nothing, so repeated lookups would re-spend REST quota on the same
+# branches every cadence: default 0 keeps their spend at the bulk listing.
+# Apply mode makes progress on the backlog each run, so it gets a small budget.
+AIDEVOPS_REMOTE_BRANCH_CLEANUP_MAX_LOOKUPS="${AIDEVOPS_REMOTE_BRANCH_CLEANUP_MAX_LOOKUPS:-}"
+AIDEVOPS_REMOTE_BRANCH_CLEANUP_MAX_LOOKUPS="${AIDEVOPS_REMOTE_BRANCH_CLEANUP_MAX_LOOKUPS//[!0-9]/}"
+if [[ -z "$AIDEVOPS_REMOTE_BRANCH_CLEANUP_MAX_LOOKUPS" ]]; then
+	AIDEVOPS_REMOTE_BRANCH_CLEANUP_MAX_LOOKUPS=0
+	[[ "${AIDEVOPS_REMOTE_BRANCH_CLEANUP_APPLY:-0}" == "1" ]] && AIDEVOPS_REMOTE_BRANCH_CLEANUP_MAX_LOOKUPS=50
+fi
+
 mkdir -p "$LOG_DIR"
 
 if [[ -f "${SCRIPT_DIR}/shared-constants.sh" ]]; then
@@ -227,7 +238,7 @@ _repo_paths() {
 _run_cleanup_for_repo() {
 	local repo_path="$1"
 	local helper="${SCRIPT_DIR}/remote-branch-cleanup-helper.sh"
-	local apply_args=()
+	local apply_args=(--max-lookups "$AIDEVOPS_REMOTE_BRANCH_CLEANUP_MAX_LOOKUPS")
 
 	if [[ ! -x "$helper" ]]; then
 		printf '[cleanup-remote-branches-async] ERROR: helper not executable at %s\n' "$helper" >>"$LOGFILE"
