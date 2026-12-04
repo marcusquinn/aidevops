@@ -241,6 +241,13 @@ _merge_try_prospective_cache() (
 	# Cache commands share the temporary context's empty config homes. A cache
 	# config is regenerated, not trusted as a source of includes/hooks/remotes.
 	unset GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_GLOBAL GIT_CONFIG_PARAMETERS GIT_CONFIG_SYSTEM
+	# The gh credential helper finds its login through GH_CONFIG_DIR, then
+	# XDG_CONFIG_HOME, then HOME. Pin the real gh config before the homes are
+	# emptied so the cache fetch authenticates as the ordinary fetch does (GH#41345).
+	if [[ -z "${GH_CONFIG_DIR:-}" ]]; then
+		export GH_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/gh"
+	fi
+	export _MERGE_PROSPECTIVE_CACHE_STEP=1
 	export HOME="${context_root}/home" XDG_CONFIG_HOME="${context_root}/xdg"
 	export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1
 	if [[ ! -e "$cache_repo" ]]; then
@@ -433,10 +440,14 @@ _merge_fetch_partial_objects() {
 		return 1
 	fi
 	if [[ "$rc" -ne 0 ]]; then
-		cat "$stderr_file" >&2 2>/dev/null || true
+		[[ "${_MERGE_PROSPECTIVE_CACHE_STEP:-0}" == "1" ]] || cat "$stderr_file" >&2 2>/dev/null || true
 		if grep -qiE 'could not read (username|password)|terminal prompts disabled|authentication failed' \
 			"$stderr_file" 2>/dev/null; then
-			print_error "Merge blocked: prospective fetch could not authenticate to the target host through the gh credential helper; run 'gh auth status' (or provide GH_TOKEN) and retry"
+			if [[ "${_MERGE_PROSPECTIVE_CACHE_STEP:-0}" == "1" ]]; then
+				print_info "prospective cache unavailable; using direct fetch"
+			else
+				print_error "Merge blocked: prospective fetch could not authenticate to the target host through the gh credential helper; run 'gh auth status' (or provide GH_TOKEN) and retry"
+			fi
 		fi
 		return 1
 	fi

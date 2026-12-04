@@ -950,6 +950,27 @@ test_prospective_cache() {
 	print_result "prospective cache: cold/warm/delta negotiation, no lazy fetch, pruning-safe snapshot" "$rc" "output=$output"
 	[[ "$rc" -ne 0 ]] || printf '%s\n' "$output"
 
+	# GH#41345: the cache fetch must see the caller's real gh config dir even
+	# though HOME/XDG_CONFIG_HOME are emptied, or private repos cannot authenticate.
+	rc=0
+	output=$(
+		source "${SCRIPT_DIR}/../shared-constants.sh"
+		source "${SCRIPT_DIR}/../full-loop-helper-merge-prospective.sh"
+		_merge_validate_target_remote_url() { return 0; }
+		export HOME="${fixture_dir}/ghcfg-home"
+		unset GH_CONFIG_DIR
+		export XDG_CONFIG_HOME="${fixture_dir}/ghcfg-xdg"
+		local root="${fixture_dir}/ghcfg-context" object_repo="" seen="${fixture_dir}/ghcfg-seen"
+		local wrapper="${fixture_dir}/ghcfg-git.sh"
+		printf '#!/bin/sh\nprintf "%%s" "$GH_CONFIG_DIR" >> "%s"\nexec "%s" "$@"\n' "$seen" "$TEST_NATIVE_GIT" >"$wrapper" || exit 1
+		chmod +x "$wrapper" || exit 1
+		mkdir -p "$root" || exit 1
+		object_repo=$(_merge_create_prospective_object_context "$root" "$TEST_NATIVE_GIT") || exit 1
+		_merge_try_prospective_cache "$wrapper" "$object_repo" "$remote_url" testorg/testrepo main || exit 1
+		grep -qF "${XDG_CONFIG_HOME}/gh" "$seen" || exit 1
+	) || rc=$?
+	print_result "prospective cache: fetch keeps the real gh config dir" "$rc" "output=$output"
+
 	rc=0
 	output=$(AIDEVOPS_TEST_CACHE_FETCH_FAIL=1 run_prospective_todo_guard \
 		"$fixture_dir" "$base_sha" "$head_sha" live "$remote_url" testorg/testrepo \
