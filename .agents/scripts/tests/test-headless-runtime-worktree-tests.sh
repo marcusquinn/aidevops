@@ -10,10 +10,7 @@ _TEST_HEADLESS_RUNTIME_WORKTREE_TESTS_LOADED=1
 
 # Match the harness directory when sourced without an initialized SCRIPT_DIR.
 if [[ -z "${SCRIPT_DIR:-}" ]]; then
-	_worktree_tests_path="${BASH_SOURCE[0]%/*}"
-	[[ "$_worktree_tests_path" == "${BASH_SOURCE[0]}" ]] && _worktree_tests_path="."
-	SCRIPT_DIR="$(cd "$_worktree_tests_path" && pwd)"
-	unset _worktree_tests_path
+	SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fi
 
 # shellcheck source=./test-headless-runtime-worktree-tests-claims.sh
