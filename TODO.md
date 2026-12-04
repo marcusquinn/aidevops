@@ -110,6 +110,8 @@ Tasks with no open blockers - ready to work on. Use `/ready` to refresh this lis
 <!--TOON:ready[0]{id,desc,owner,tags,est,logged}:
 -->
 
+- [ ] t19519 worker-watchdog still picks its scheduler backend from a systemctl --user exit code #auto-dispatch #priority:medium #type:bug tier:standard ref:GH#41361 logged:2026-12-04 -> [todo/tasks/t19519-brief.md]
+
 - [x] t19500 Follow-up to PR #41257: scheduler enable failure can abort setup.sh, and the shared systemd host check is unused #auto-dispatch #priority:high #type:bug tier:standard ref:GH#41260 logged:2026-12-03 -> [todo/tasks/t19500-brief.md] pr:#41269 completed:2026-12-03
 
 - [x] t19501 Pre-push typecheck blocks instead of deferring when the JS package manager itself is absent #auto-dispatch #priority:medium #type:bug tier:standard ref:GH#41261 pr:#41265 logged:2026-12-03 -> [todo/tasks/t19501-brief.md] completed:2026-12-03
