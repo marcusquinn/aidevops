@@ -70,9 +70,12 @@ def measure(root, seconds):
         current = Path(os.fsdecode(path))
         if current == root:
             result["other_kib"] = int(size)
-        elif (current.name == "Trash" and current.parent.parent == root
-              and PROJECT.fullmatch(current.parent.name)
-              and not current.parent.is_symlink() and not current.is_symlink()):
+            continue
+        if current.name != "Trash" or current.parent.parent != root:
+            continue
+        if not PROJECT.fullmatch(current.parent.name):
+            continue
+        if not (current.parent.is_symlink() or current.is_symlink()):
             result["trash_kib"] += int(size)
             count_entries(current, deadline, result)
     # Both totals come from the same du run, including hardlink accounting.
