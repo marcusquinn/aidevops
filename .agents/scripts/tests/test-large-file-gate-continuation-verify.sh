@@ -474,7 +474,8 @@ git() {
 	case "$1" in
 	symbolic-ref)
 		if [[ "$*" == *refs/remotes/origin/HEAD* ]]; then
-			printf 'origin/main\n'
+			# GH#41243: production reads the full refname (no --short).
+			printf 'refs/remotes/origin/main\n'
 		else
 			printf '%s\n' "$fixture_branch"
 		fi
