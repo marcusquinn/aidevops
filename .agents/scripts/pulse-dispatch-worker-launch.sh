@@ -185,11 +185,14 @@ _dlw_final_assignment_guard() {
 	local guard_rc=0
 	# GH#41344: hard sub-deadline. The helper reads the whole comment thread, so
 	# a hang here used to hold the dispatch slot until the 600 s per-candidate
-	# watchdog killed it without a reason. DISPATCH_GUARD_SKIP_COST_BUDGET=1 only
-	# skips the cost gate this same attempt already passed (see cmd_guard_ownership).
+	# watchdog killed it without a reason. The cost gate is skipped only when the
+	# dedup pipeline's launch path already passed it for this claim; direct
+	# _dispatch_launch_worker callers keep it (see cmd_guard_ownership).
+	local skip_cost_budget=0
+	[[ "${_DLW_DEDUP_COST_GATE_PASSED:-0}" == "1" ]] && skip_cost_budget=1
 	guard_output=$(_dlw_run_bounded_stage "$issue_number" "$repo_slug" "final_fence_helper" \
 		"${AIDEVOPS_DISPATCH_FENCE_TIMEOUT_SECONDS:-120}" \
-		env DISPATCH_GUARD_SKIP_COST_BUDGET=1 \
+		env DISPATCH_GUARD_SKIP_COST_BUDGET="$skip_cost_budget" \
 		"$claim_helper" guard-ownership "$issue_number" "$repo_slug" "$self_login" 2>&1) || guard_rc=$?
 	if [[ "$guard_rc" -eq 0 ]]; then
 		return 0
