@@ -116,6 +116,10 @@ release_lane_read() { return 2; }
 	printf 'wrong sentinel\n' >"$adopt_active/scripts/deploy-agents-on-merge.sh"
 	if _full_loop_release_cmd_adopt_published 90 v1.2.3 >"${TEST_ROOT}/adopt-missing.log" 2>&1; then exit 1; fi
 	grep -q "aidevops update" "${TEST_ROOT}/adopt-missing.log"
+	# fixture-copy-exempt: restores the exact file this step overwrote with a
+	# wrong sentinel; the bundle's scripts dir is already a full copy of
+	# .agents/scripts (cp -R above), so no dependency list exists to maintain
+	# (t19516, GH#41328).
 	cp "$REPO_ROOT/.agents/scripts/deploy-agents-on-merge.sh" "$adopt_active/scripts/deploy-agents-on-merge.sh"
 	_full_loop_release_adoption_verify test/repo 90 v1.2.3
 	adopt_lane=$(jq '.updated_at="changed"' <<<"$adopt_lane")

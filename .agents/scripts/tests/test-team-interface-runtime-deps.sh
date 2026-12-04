@@ -48,8 +48,10 @@ prepare_fixture() {
 	mkdir -p "$target_dir/scripts" "$target_dir/schemas"
 	cp "$REPO_ROOT/.agents/package.json" "$target_dir/package.json"
 	cp "$REPO_ROOT/.agents/package-lock.json" "$target_dir/package-lock.json"
-	cp "$REPO_ROOT/.agents/scripts/team-interface-common.mjs" "$target_dir/scripts/team-interface-common.mjs"
-	cp "$REPO_ROOT/.agents/scripts/team-interface-validators.mjs" "$target_dir/scripts/team-interface-validators.mjs"
+	# t19516 (GH#41328): relative ESM imports are derived, not hand-listed.
+	bash "$REPO_ROOT/.agents/scripts/fixture-dependency-derive.sh" copy --quiet \
+		--root "$REPO_ROOT/.agents/scripts" --dest "$target_dir/scripts" \
+		team-interface-validators.mjs || return 1
 	cp -R "$REPO_ROOT/.agents/schemas/team-interface" "$target_dir/schemas/team-interface"
 	return 0
 }

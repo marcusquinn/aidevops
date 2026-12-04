@@ -41,17 +41,11 @@ setup() {
 	mkdir -p "$agents_dir/scripts" "$agents_dir/example-plugin" \
 		"$agents_dir/business" "$agents_dir/public-relations" \
 		"$agents_dir/tools/design/library/brands/example" "$config_dir"
-	cp "$REPO_ROOT/.agents/scripts/subagent-index-helper.sh" "$agents_dir/scripts/"
-	cp "$REPO_ROOT/.agents/scripts/plugin-loader-helper.sh" "$agents_dir/scripts/"
-	cp "$REPO_ROOT/.agents/scripts/plugin-source-trust-lib.sh" "$agents_dir/scripts/"
-	cp "$REPO_ROOT/.agents/scripts/managed-label-provisioning-lib.sh" "$agents_dir/scripts/"
-	cp "$REPO_ROOT/.agents/scripts/privacy-guard-helper.sh" "$agents_dir/scripts/"
-	cp "$REPO_ROOT/.agents/scripts/portable-stat.sh" "$agents_dir/scripts/"
-	cp "$REPO_ROOT/.agents/scripts/runtime-env.sh" "$agents_dir/scripts/"
-	cp "$REPO_ROOT/.agents/scripts/mkdir-exclusive.sh" "$agents_dir/scripts/"
-	cp "$REPO_ROOT"/.agents/scripts/shared-*.sh "$agents_dir/scripts/"
-	cp "$REPO_ROOT/.agents/scripts/gh-closing-reference-lib.sh" "$agents_dir/scripts/"
-	cp "$REPO_ROOT/.agents/scripts/full-loop-helper-subject.sh" "$agents_dir/scripts/"
+	# t19516 (GH#41328): derive the copy set from the real `source` graph of the
+	# entry scripts instead of hand-listing dependencies (GH#41281, GH#41284).
+	bash "$REPO_ROOT/.agents/scripts/fixture-dependency-derive.sh" copy --quiet \
+		--root "$REPO_ROOT/.agents/scripts" --dest "$agents_dir/scripts" \
+		subagent-index-helper.sh plugin-loader-helper.sh || return 1
 	chmod +x "$agents_dir/scripts/subagent-index-helper.sh" "$agents_dir/scripts/plugin-loader-helper.sh"
 
 	cat >"$agents_dir/example-plugin/plugin.json" <<'JSON'

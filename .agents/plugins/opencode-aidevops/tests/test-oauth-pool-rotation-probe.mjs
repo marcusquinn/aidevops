@@ -29,8 +29,19 @@ function fixture(t) {
   // The production probe always reads the actual sibling installation.
   for (const name of moduleNames) copyFileSync(join(plugin, name), join(runtime, name));
   symlinkSync(runtime, join(installed, "plugins/opencode-aidevops"), "dir");
-  // GH#41281: oauth-pool-remote-sync.sh sources launchd-domain-lib.sh (GH#41204).
-  for (const name of ["oauth-pool-rotation-probe.mjs", "oauth-pool-helper.sh", "oauth-pool-add.sh", "oauth-pool-manage.sh", "oauth-pool-diagnose.sh", "oauth-pool-remote-sync.sh", "launchd-domain-lib.sh"]) {
+  // t19516 (GH#41328): derive the shell copy set from the real `source` graph
+  // (GH#41281: oauth-pool-remote-sync.sh sources launchd-domain-lib.sh) instead
+  // of hand-listing it. Requires bash (not Node); a missing dependency fails
+  // with its path named. The probe is a leaf: its ./provider-auth.mjs and
+  // ./oauth-pool.mjs imports sit inside a code string it evaluates against the
+  // runtime bundle (copied above), not against the scripts directory.
+  const derived = spawnSync("bash", [
+    join(scripts, "fixture-dependency-derive.sh"), "list", "--quiet", "--root", scripts,
+    "--leaf", "oauth-pool-rotation-probe.mjs", "oauth-pool-helper.sh",
+  ], { encoding: "utf8" });
+  assert.equal(derived.status, 0, `fixture dependency derivation failed: ${derived.stderr}`);
+  for (const name of derived.stdout.split("\n").filter(Boolean)) {
+    mkdirSync(dirname(join(installed, "scripts", name)), { recursive: true });
     copyFileSync(join(scripts, name), join(installed, "scripts", name));
   }
   const home = join(root, "home");

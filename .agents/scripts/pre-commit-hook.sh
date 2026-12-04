@@ -891,6 +891,16 @@ run_shellcheck() {
 
 	print_info "Running ShellCheck validation (ratchet)..."
 
+	# Severity comes from the shared gate definition (gate "shellcheck-ratchet",
+	# t19516 GH#41328). A deployed copy without the helper keeps ShellCheck's
+	# default severity, which is what the definition declares (style).
+	local sc_severity="style" gate_severity=""
+	if [[ -f "${SCRIPT_DIR}/gate-definition-helper.sh" ]] &&
+		gate_severity=$(bash "${SCRIPT_DIR}/gate-definition-helper.sh" get shellcheck-ratchet severity 2>/dev/null) &&
+		[[ -n "$gate_severity" ]]; then
+		sc_severity="$gate_severity"
+	fi
+
 	# ShellCheck regressions are quality debt, not CVE-class — ratchet applies.
 	# New files with ANY findings still block (head_count=0 → staged_count > 0
 	# is a strict increase). Files that already carried findings on main can be
@@ -902,7 +912,7 @@ run_shellcheck() {
 
 		# Count staged-file findings (gcc format: one finding per line).
 		local staged_count head_count=0
-		staged_count=$(shellcheck -f gcc "$file" 2>/dev/null | grep -c ':[[:space:]]' || true)
+		staged_count=$(shellcheck --severity="$sc_severity" -f gcc "$file" 2>/dev/null | grep -c ':[[:space:]]' || true)
 		[[ -z "$staged_count" ]] && staged_count=0
 
 		# Count HEAD findings by materializing the content into a temp file
@@ -910,7 +920,7 @@ run_shellcheck() {
 		local head_tmp head_dir
 		if head_tmp=$(_make_head_temp "$file"); then
 			head_dir=$(dirname "$head_tmp")
-			head_count=$(shellcheck -f gcc "$head_tmp" 2>/dev/null | grep -c ':[[:space:]]' || true)
+			head_count=$(shellcheck --severity="$sc_severity" -f gcc "$head_tmp" 2>/dev/null | grep -c ':[[:space:]]' || true)
 			[[ -z "$head_count" ]] && head_count=0
 			rm -rf "$head_dir"
 		fi
@@ -918,7 +928,7 @@ run_shellcheck() {
 		if ((staged_count > head_count)); then
 			print_error "NEW ShellCheck violations in $file (new: $((staged_count - head_count)), pre-existing: $head_count)"
 			# Re-run for full-detail output so the author can fix the new findings.
-			shellcheck "$file" || true
+			shellcheck --severity="$sc_severity" "$file" || true
 			((++violations))
 		elif ((staged_count > 0)); then
 			print_warning "Pre-existing ShellCheck violations in $file: $staged_count (not blocking)"

@@ -82,18 +82,13 @@ write_runtime_bundle() {
 	local bundle_root="$1"
 	local bundle_id="$2"
 	mkdir -p "$bundle_root/agents/scripts/setup/modules"
-	cp "$REPO_ROOT/.agents/scripts/pulse-lifecycle-helper.sh" \
-		"$bundle_root/agents/scripts/pulse-lifecycle-helper.sh"
-	# The helper sources portable-stat.sh to date the async housekeeping marker.
-	cp "$REPO_ROOT/.agents/scripts/portable-stat.sh" \
-		"$bundle_root/agents/scripts/portable-stat.sh"
-	cp "$REPO_ROOT/.agents/scripts/mkdir-exclusive.sh" \
-		"$bundle_root/agents/scripts/mkdir-exclusive.sh"
-	# GH#41204: launchd service control resolves its domain through this lib.
-	cp "$REPO_ROOT/.agents/scripts/launchd-domain-lib.sh" \
-		"$bundle_root/agents/scripts/launchd-domain-lib.sh"
-	cp "$REPO_ROOT/.agents/scripts/setup/modules/agent-runtime.sh" \
-		"$bundle_root/agents/scripts/setup/modules/agent-runtime.sh"
+	# t19516 (GH#41328): the copy set is derived from the real `source` graph of
+	# these entries (portable-stat.sh, mkdir-exclusive.sh, launchd-domain-lib.sh,
+	# ...), so a new sourced dependency cannot silently break this fixture
+	# (GH#41204, GH#41281). A dependency that exists nowhere fails by name.
+	bash "$REPO_ROOT/.agents/scripts/fixture-dependency-derive.sh" copy --quiet \
+		--root "$REPO_ROOT/.agents/scripts" --dest "$bundle_root/agents/scripts" \
+		pulse-lifecycle-helper.sh setup/modules/agent-runtime.sh || return 1
 	# PULSE_FIXTURE_MERGE_PID_FILE makes the cycle spawn an in-cycle merge
 	# routine from its own bundle, like the dispatch preflight merge pass.
 	cat >"$bundle_root/agents/scripts/pulse-wrapper.sh" <<'SH'

@@ -130,6 +130,10 @@ assert_stderr_contains "Refusing unsafe cleanup path:" "unset test root refuses 
 
 mkdir -p "$FIXTURE_DIR" "$BIN_DIR" "$WORKTREE_DIR/.agents/scripts" \
 	"$WORKTREE_DIR/.agents/docs" "$WORKTREE_DIR/.agents/tests" "$WORKTREE_DIR/unrelated" || exit 1
+# fixture-copy-exempt: the helper is the single file under test and its only
+# source (shared-constants.sh) is optional and deliberately absent so the mocks
+# below own every external tool; deriving its graph would copy ~50 unrelated
+# scripts beside it and change what this fixture isolates (t19516, GH#41328).
 cp "$REPO_ROOT/.agents/scripts/autoagent-metric-helper.sh" "$HELPER" || exit 1
 chmod +x "$HELPER"
 

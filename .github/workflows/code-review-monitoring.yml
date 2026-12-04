@@ -163,12 +163,18 @@ jobs:
         errors=0
         reverted_files=""
 
+        # t19516 (GH#41328): an auto-fixed shell file must pass the same gate
+        # as a changed file in PR CI and release preflight, otherwise the
+        # auto-fix commit lands warnings that the next release rejects.
+        gate_helper=./.agents/scripts/gate-definition-helper.sh
+        shellcheck_severity=$(bash "$gate_helper" get shellcheck-changed severity)
+
         # Validate each modified file by type
         for file in $(git diff --name-only); do
           case "$file" in
             *.sh)
-              # ShellCheck validation (error severity)
-              if ! shellcheck -S error "$file" 2>/dev/null; then
+              # ShellCheck validation (shared gate definition: shellcheck-changed)
+              if ! shellcheck -S "$shellcheck_severity" "$file" 2>/dev/null; then
                 echo "FAIL: ShellCheck rejected $file"
                 git checkout -- "$file"
                 reverted_files="$reverted_files $file"

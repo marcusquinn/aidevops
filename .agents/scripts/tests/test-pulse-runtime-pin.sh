@@ -250,11 +250,17 @@ test_worker_exit_refill_uses_active_bundle_before_lock() {
 	active_root=$(write_bundle "bundle-active")
 	# Start the real wrapper from A, as an A-pinned worker does. Only its early
 	# bootstrap dependencies are needed: successful re-exec must precede leases.
-	cp "$REPO_ROOT/.agents/scripts/pulse-wrapper.sh" "$old_root/scripts/pulse-wrapper.sh"
-	cp "$REPO_ROOT/.agents/scripts/pulse-runtime-pin.sh" "$old_root/scripts/pulse-runtime-pin.sh"
-	cp "$REPO_ROOT/.agents/scripts/mkdir-exclusive.sh" "$old_root/scripts/mkdir-exclusive.sh"
-	cp "$REPO_ROOT/.agents/scripts/runtime-bundle-manifest.sh" "$old_root/scripts/runtime-bundle-manifest.sh"
-	cp "$REPO_ROOT/.agents/scripts/runtime-bundle-lease.sh" "$active_root/scripts/runtime-bundle-lease.sh"
+	# t19516 (GH#41328): pulse-wrapper.sh is a declared --leaf because this fixture
+	# deliberately provides only its bootstrap graph (its full graph would defeat
+	# the early-exec check); the bootstrap scripts and their own dependencies are
+	# derived from the real `source` graph.
+	bash "$REPO_ROOT/.agents/scripts/fixture-dependency-derive.sh" copy --quiet \
+		--root "$REPO_ROOT/.agents/scripts" --dest "$old_root/scripts" \
+		--leaf pulse-wrapper.sh \
+		pulse-runtime-pin.sh mkdir-exclusive.sh runtime-bundle-manifest.sh || fail "cannot derive the old-bundle copy set"
+	bash "$REPO_ROOT/.agents/scripts/fixture-dependency-derive.sh" copy --quiet \
+		--root "$REPO_ROOT/.agents/scripts" --dest "$active_root/scripts" \
+		runtime-bundle-lease.sh || fail "cannot derive the active-bundle copy set"
 	cat >"$active_root/scripts/pulse-wrapper.sh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail

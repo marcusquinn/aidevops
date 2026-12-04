@@ -247,6 +247,11 @@ jobs:
         # checked in parallel batches; ShellCheck resolves .shellcheckrc per
         # checked file, so batching preserves per-file results.
         echo "Running ShellCheck on ${{ matrix.os }}..."
+        # t19516 (GH#41328): severity comes from the shared gate definition
+        # (.agents/configs/gate-definitions.conf, gate shellcheck-full).
+        gate_helper=.agents/scripts/gate-definition-helper.sh
+        bash "$gate_helper" require shellcheck-full
+        full_severity=$(bash "$gate_helper" get shellcheck-full severity)
         source .agents/scripts/lint-file-discovery.sh
         lint_shell_files
         workers=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
@@ -254,7 +259,7 @@ jobs:
         file_count=$(printf '%s\n' "$LINT_SH_FILES" | sed '/^$/d' | wc -l | tr -d ' ')
         echo "Checking ${file_count} scripts with ${workers} parallel workers"
         if printf '%s\n' "$LINT_SH_FILES" | sed '/^$/d' | tr '\n' '\0' |
-          xargs -0 -n 16 -P "$workers" shellcheck -S error -f gcc > "$report" 2>&1; then
+          xargs -0 -n 16 -P "$workers" shellcheck -S "$full_severity" -f gcc > "$report" 2>&1; then
           echo "All shell scripts passed ShellCheck on ${{ matrix.os }}"
           exit 0
         fi
@@ -269,8 +274,10 @@ jobs:
     # runs `shellcheck --severity=warning` on the WHOLE content of every changed
     # *.sh file. The full-repo gate above is `-S error`, so a PR touching a file
     # with legacy warning-level findings (e.g. SC2337) merged green and then
-    # failed the next release. Keep this severity in sync with the preflight.
-    - name: ShellCheck changed files at release-preflight severity (warning)
+    # failed the next release. t19516 (GH#41328): severity is read from the
+    # shared gate definition (gate shellcheck-changed), the same definition the
+    # preflight reads; tests/test-gate-parity.sh fails if either stops doing so.
+    - name: ShellCheck changed files at release-preflight severity (shared gate definition)
       if: github.event_name == 'pull_request'
       env:
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -283,22 +290,25 @@ jobs:
           echo "No changed shell files."
           exit 0
         fi
+        gate_helper=.agents/scripts/gate-definition-helper.sh
+        bash "$gate_helper" require shellcheck-changed
+        changed_severity=$(bash "$gate_helper" get shellcheck-changed severity)
         report="${RUNNER_TEMP}/shellcheck-warning-report.txt"
         : > "$report"
         count=0
         while IFS= read -r f; do
           [ -f "$f" ] || continue
           count=$((count + 1))
-          shellcheck --severity=warning -f gcc "$f" >> "$report" 2>&1 || true
+          shellcheck --severity="$changed_severity" -f gcc "$f" >> "$report" 2>&1 || true
         done <<<"$changed"
-        echo "Checked ${count} changed shell file(s) at --severity=warning"
+        echo "Checked ${count} changed shell file(s) at --severity=${changed_severity}"
         if [ -s "$report" ]; then
           cat "$report"
           echo ""
-          echo "::error::Changed shell files have warning-level ShellCheck findings that the release preflight (shellcheck --severity=warning) rejects. Fix them in this PR."
+          echo "::error::Changed shell files have ${changed_severity}-level ShellCheck findings that the release preflight (shared gate shellcheck-changed) rejects. Fix them in this PR."
           exit 1
         fi
-        echo "Changed shell files passed ShellCheck at warning severity"
+        echo "Changed shell files passed ShellCheck at ${changed_severity} severity"
 
     - name: Bash 3.2 syntax validation (pinned bash:3.2 container)
       if: needs.detect-scope.outputs.shell == 'true'

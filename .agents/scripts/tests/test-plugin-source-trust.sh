@@ -134,10 +134,11 @@ setup_fixture() {
 	PLUGINS_FILE="$CONFIG_DIR/plugins.json"
 	HOOK_LOG="$TEST_ROOT/hook.log"
 	mkdir -p "$AGENTS_DIR/scripts" "$CONFIG_DIR" "$PLUGIN_REPO"
-	cp "$LOADER_SOURCE" "$AGENTS_DIR/scripts/plugin-loader-helper.sh"
-	cp "$REPO_ROOT/.agents/scripts/plugin-source-trust-lib.sh" "$AGENTS_DIR/scripts/"
-	cp "$REPO_ROOT/.agents/scripts/portable-stat.sh" "$AGENTS_DIR/scripts/"
-	cp "$REPO_ROOT"/.agents/scripts/shared-*.sh "$AGENTS_DIR/scripts/"
+	# t19516 (GH#41328): the loader and its trust lib, portable-stat and shared
+	# modules come from the derived `source` graph, not a hand-kept list.
+	bash "$REPO_ROOT/.agents/scripts/fixture-dependency-derive.sh" copy --quiet \
+		--root "$REPO_ROOT/.agents/scripts" --dest "$AGENTS_DIR/scripts" \
+		plugin-loader-helper.sh plugin-source-trust-lib.sh || return 1
 	chmod +x "$AGENTS_DIR/scripts/plugin-loader-helper.sh"
 	return 0
 }

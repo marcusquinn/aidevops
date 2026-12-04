@@ -307,13 +307,20 @@ _run_shellcheck_on_changed_files() {
 			# watchdog kill on large scripts (the wrapper caps RSS at
 			# 1 GB per invocation). Per-file runs keep each process
 			# within the limit.
-			# Severity must match the PR CI step "ShellCheck changed files at
-			# release-preflight severity" in .github/workflows/code-quality.yml
-			# (t19505, GH#41271).
+			# Severity comes from the shared gate definition (gate named
+			# "shellcheck-changed" in .agents/configs/gate-definitions.conf),
+			# the same source PR CI reads (t19505 GH#41271, t19516 GH#41328).
+			# An unreadable definition fails the preflight: never fall back
+			# to a literal that could drift from PR CI.
+			local sc_severity=""
+			if ! sc_severity=$(bash "${SCRIPT_DIR}/gate-definition-helper.sh" get shellcheck-changed severity); then
+				print_error "ShellCheck: cannot read the shellcheck-changed gate definition"
+				return 1
+			fi
 			local sc_errors=0
 			local sc_file=""
 			for sc_file in "${changed_shell_files[@]}"; do
-				if ! shellcheck --severity=warning "$sc_file"; then
+				if ! shellcheck --severity="$sc_severity" "$sc_file"; then
 					sc_errors=$((sc_errors + 1))
 				fi
 			done
