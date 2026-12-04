@@ -187,7 +187,7 @@ _backup_mark_excluded() {
 }
 
 # Succeeds when the newest snapshot already holds identical content for the
-# source directory (content-checksum dry run), so no new snapshot is needed.
+# source directory (size+mtime dry run), so no new snapshot is needed.
 _backup_unchanged_since_latest() {
 	local source_path="$1"
 	local backup_base="$2"
@@ -198,7 +198,9 @@ _backup_unchanged_since_latest() {
 	leaf="$(basename "$source_path")"
 	latest=$(printf '%s\n' "$backup_base"/20*_* 2>/dev/null | LC_ALL=C sort | tail -n 1)
 	[[ -n "$latest" && -d "$latest/$leaf" ]] || return 1
-	changes=$(rsync -rlpcn --delete --itemize-changes "$source_path/" "$latest/$leaf/" 2>/dev/null) || return 1
+	# Quick-check (size+mtime), not --checksum: avoids reading every file under
+	# load. An mtime-only difference merely yields a hard-linked snapshot.
+	changes=$(rsync -rlpn --delete --itemize-changes "$source_path/" "$latest/$leaf/" 2>/dev/null) || return 1
 	[[ -z "$changes" ]] || return 1
 	return 0
 }
@@ -212,6 +214,9 @@ create_backup_with_rotation() {
 	local backup_dir=""
 	local backup_target=""
 	local rsync_status=0
+	local latest_snapshot=""
+	local leaf=""
+	local -a link_args=()
 
 	[[ "$backup_name" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
 	backup_base="$HOME/.aidevops/${backup_name}-backups"
@@ -222,13 +227,20 @@ create_backup_with_rotation() {
 		_backup_run_retention "$backup_base"
 		return $?
 	fi
+	# Resolve the previous snapshot before creating the new one, so unchanged
+	# files are hard-linked instead of copied (--link-dest).
+	leaf="$(basename "$source_path")"
+	latest_snapshot=$(printf '%s\n' "$backup_base"/20*_* 2>/dev/null | LC_ALL=C sort | tail -n 1)
+	if [[ -n "$latest_snapshot" && -d "$latest_snapshot/$leaf" ]]; then
+		link_args=("--link-dest=$latest_snapshot/$leaf")
+	fi
 	mkdir -p "$backup_dir"
 	_backup_mark_excluded "$backup_dir"
 
 	if [[ -d "$source_path" ]]; then
 		mkdir -p "$backup_target"
 		if command -v rsync >/dev/null 2>&1; then
-			if rsync -a "$source_path/" "$backup_target/"; then
+			if rsync -a ${link_args[@]+"${link_args[@]}"} "$source_path/" "$backup_target/"; then
 				rsync_status=0
 			else
 				rsync_status=$?
