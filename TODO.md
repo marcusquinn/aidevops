@@ -2671,7 +2671,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19509 fix: SC2337 in agent-deploy.sh mail check blocks v3.39.332 release preflight #bug ref:GH#41299 pr:#41300 completed:2026-12-03
 
-- [ ] t19522 issue-sync drops wrapped acceptance-criteria lines when promoting them to Done when #auto-dispatch #bug ref:GH#41386
+- [x] t19522 issue-sync drops wrapped acceptance-criteria lines when promoting them to Done when #auto-dispatch #bug ref:GH#41386 pr:#41389 completed:2026-12-04
 
 ## In Progress
 
