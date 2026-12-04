@@ -171,6 +171,14 @@ export const RETENTION_INDEX_BUILD_TIMEOUT_MS = 600000;
  * blocks ingestion or queries; retention requires it and retries on timeout.
  */
 export function ensureRetentionCandidateIndex({ executeSync = sqliteExecSync } = {}) {
+  // CREATE INDEX IF NOT EXISTS takes the write lock even when the index exists,
+  // so probe read-only first: contention must surface at the prune stage.
+  const existing = executeSync(
+    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' " +
+    "AND name = 'idx_runtime_events_retention_candidates';",
+    15000,
+  );
+  if (existing !== null && Number(existing) > 0) return true;
   return executeSync(
     "CREATE INDEX IF NOT EXISTS idx_runtime_events_retention_candidates " +
     "ON runtime_events(id, occurred_at) WHERE state_version IS NULL;",
