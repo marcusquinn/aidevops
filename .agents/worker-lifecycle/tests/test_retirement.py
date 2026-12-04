@@ -920,6 +920,50 @@ class RetirementContract(unittest.TestCase):
         _helper("restore", result["archive"], "--target", str(restored), "--verification-copy")
         self.assertEqual((restored / "work.txt").read_text(), "unfinished result")
 
+    def test_explicit_cleanup_cli_resumes_missing_source_and_preserves_branch(self):
+        self.create()
+        retirement._git("-C", str(self.target), "checkout", "-b", "preserved-branch")
+        head = self.git("rev-parse", "preserved-branch")
+        self.interrupt_after_move()
+        entry = Path(__file__).resolve().parents[1] / "worker-registry.py"
+        completed = subprocess.run(  # nosec B603 # real CLI, disposable fixture
+            [sys.executable, "-E", "-s", "-B", str(entry), "--state-dir",
+             str(self.store.directory), "cleanup-worktree", "--path", str(self.target),
+             "--repos-config", str(self.cleanup_config()),
+             "--output-root", str(self.output)],
+            capture_output=True, check=True, timeout=120,
+        )
+        result = json.loads(completed.stdout)
+        self.assertEqual(result["status"], "retired", result)
+        self.assertEqual(self.git("rev-parse", "preserved-branch"), head)
+        self.assertEqual(list(self.root.glob(".lifecycle-retire-*")), [])
+        restored = self.root / "resumed-restored"
+        _helper("restore", result["archive"], "--target", str(restored), "--verification-copy")
+        self.assertEqual((restored / "work.txt").read_text(), "unfinished result")
+
+    def test_explicit_resume_keeps_repository_scope(self):
+        self.create()
+        self.interrupt_after_move()
+        result = cleanup_worktree(
+            self.store, self.cleanup_config(local_only=True), self.output, self.target,
+        )
+        self.assertEqual(result["status"], "outside-maintenance-scope")
+        self.assertTrue(list(self.root.glob(".lifecycle-retire-*/tree")))
+
+    def test_explicit_resume_does_not_select_plan_for_existing_replacement(self):
+        self.create()
+        self.interrupt_after_move()
+        self.target.mkdir()
+        (self.target / "replacement").write_text("keep")
+        with self.assertRaises((ValueError, OSError, subprocess.SubprocessError)):
+            cleanup_worktree(self.store, self.cleanup_config(), self.output, self.target)
+        self.assertEqual((self.target / "replacement").read_text(), "keep")
+        self.assertTrue(list(self.root.glob(".lifecycle-retire-*/tree")))
+
+    def test_explicit_cleanup_absence_without_plan_is_not_authorized(self):
+        with self.assertRaisesRegex(ValueError, "retirement-plan-missing"):
+            cleanup_worktree(self.store, self.cleanup_config(), self.output, self.target)
+
     def test_explicit_cleanup_still_requires_registered_nonlocal_repository(self):
         self.create()
         for settings in ({"local_only": True}, {"slug": "invalid"},

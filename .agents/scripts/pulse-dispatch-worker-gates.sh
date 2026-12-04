@@ -922,6 +922,74 @@ _dlw_prelaunch_budget_available() {
 	return 0
 }
 
+# GH#41344: exit status that _dlw_run_bounded_stage returns on a missed deadline
+# (GNU timeout convention, same as timeout_sec).
+_DLW_STAGE_TIMEOUT_RC=124
+
+#######################################
+# Seconds a single prelaunch stage may run: the smaller of its cap and what is
+# left of the fixed prelaunch deadline (set by _dlw_begin_prelaunch). A stage
+# starting with no budget left still gets one second, so the explicit stage
+# budget check, not an instant kill, reports the exhaustion.
+# Args: cap seconds (invalid values fall back to 120)
+# Stdout: bound in seconds
+#######################################
+_dlw_stage_bound_seconds() {
+	local cap="${1:-120}" remaining=0
+	[[ "$cap" =~ ^[1-9][0-9]{0,3}$ ]] || cap=120
+	if [[ "${prelaunch_deadline:-0}" =~ ^[1-9][0-9]*$ ]]; then
+		remaining=$((prelaunch_deadline - SECONDS))
+		[[ "$remaining" -ge 1 ]] || remaining=1
+		[[ "$remaining" -ge "$cap" ]] || cap="$remaining"
+	fi
+	printf '%s\n' "$cap"
+	return 0
+}
+
+#######################################
+# Run one external prelaunch command as an instrumented, deadline-bounded stage
+# (GH#41344). A comment-bloated issue made the post-lock stages stall silently
+# until the 600 s per-candidate watchdog killed the whole dispatch (rc=124, no
+# PRE_RUNTIME_FAILURE, claim lease expiring without a reason). This wrapper:
+#   - writes a stage "start" record, so a hung stage shows as start-without-
+#     complete in dispatch-stages.tsv;
+#   - bounds the command with timeout_sec at min(cap, remaining prelaunch budget);
+#   - logs one `stage=... elapsed_s=...` pulse-log line when the stage is slow
+#     (AIDEVOPS_DISPATCH_SLOW_STAGE_LOG_SECONDS, default 15) or misses its
+#     deadline, so the stalled call is attributable from pulse.log alone.
+# stdout/stderr of the command pass through untouched; the command's status is
+# returned unchanged, _DLW_STAGE_TIMEOUT_RC on a missed deadline. Callers map
+# that status to a named PRE_RUNTIME_FAILURE reason.
+# Args: issue number, repo slug, stage name, cap seconds, command and arguments
+#######################################
+_dlw_run_bounded_stage() {
+	local issue_number="$1" repo_slug="$2" stage="$3" cap="$4"
+	shift 4
+	local bound="" started_s="$SECONDS" started_ns="" rc=0 elapsed=0 slow_after=""
+	bound=$(_dlw_stage_bound_seconds "$cap")
+	if declare -F _ds_now_ns >/dev/null 2>&1 && declare -F _ds_stage_start >/dev/null 2>&1; then
+		started_ns=$(_ds_now_ns)
+		_ds_stage_start "$issue_number" "$repo_slug" "$stage" "$started_ns"
+	fi
+	if declare -F timeout_sec >/dev/null 2>&1; then
+		timeout_sec "$bound" "$@" || rc=$?
+	else
+		"$@" || rc=$?
+	fi
+	if [[ -n "$started_ns" ]] && declare -F _ds_record >/dev/null 2>&1; then
+		_ds_record "$issue_number" "$repo_slug" "$stage" "$started_ns"
+	fi
+	elapsed=$((SECONDS - started_s))
+	slow_after="${AIDEVOPS_DISPATCH_SLOW_STAGE_LOG_SECONDS:-15}"
+	[[ "$slow_after" =~ ^[0-9]+$ ]] || slow_after=15
+	if [[ "$rc" -eq "$_DLW_STAGE_TIMEOUT_RC" ]]; then
+		echo "[dispatch_with_dedup] stage=${stage} DEADLINE_EXCEEDED elapsed_s=${elapsed} bound_s=${bound} issue=${issue_number} repo=${repo_slug} (GH#41344)" >>"${LOGFILE:-/dev/null}"
+	elif [[ "$elapsed" -ge "$slow_after" ]]; then
+		echo "[dispatch_with_dedup] stage=${stage} slow elapsed_s=${elapsed} bound_s=${bound} rc=${rc} issue=${issue_number} repo=${repo_slug} (GH#41344)" >>"${LOGFILE:-/dev/null}"
+	fi
+	return "$rc"
+}
+
 _dlw_final_worker_spawn_gates() {
 	local issue_number="$1"
 	local repo_slug="$2"

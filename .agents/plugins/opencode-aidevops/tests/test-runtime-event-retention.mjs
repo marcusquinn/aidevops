@@ -112,6 +112,9 @@ test("archive is dry-run first, interruption-safe, resumable, and append-only", 
     assert.equal(dryRun.compacted_rows, 100);
     assert.equal(existsSync(archiveDir), false);
     assert.equal(Number(scalar(dbPath, "SELECT COUNT(*) FROM runtime_events;")), sourceRows);
+    // GH#41353: optional index writes must not precede a durable archive.
+    const retentionIndexCountSql = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_runtime_events_retention_candidates';";
+    assert.equal(scalar(dbPath, retentionIndexCountSql), "0", "dry-run must not build the retention index");
 
     assert.throws(() => archiveRuntimeEvents({
       apply: true,
@@ -123,6 +126,7 @@ test("archive is dry-run first, interruption-safe, resumable, and append-only", 
     }), /simulated interruption/);
     assert.equal(Number(scalar(dbPath, "SELECT COUNT(*) FROM runtime_events;")), sourceRows);
     assert.equal(Number(scalar(dbPath, "SELECT COUNT(*) FROM runtime_event_archives;")), 0);
+    assert.equal(scalar(dbPath, retentionIndexCountSql), "0", "interruption before pruning must leave the index unbuilt");
 
     const archiveName = readdirSync(archiveDir).find((name) => name.endsWith(".jsonl"));
     assert.ok(archiveName);
@@ -142,6 +146,7 @@ test("archive is dry-run first, interruption-safe, resumable, and append-only", 
     assert.equal(Number(scalar(dbPath, "SELECT COUNT(*) FROM runtime_events;")), 1);
     assert.equal(Number(scalar(dbPath, "SELECT COUNT(*) FROM runtime_event_archives;")), 1);
     assert.equal(scalar(dbPath, "SELECT event_type FROM runtime_events;"), "state.snapshot");
+    assert.equal(scalar(dbPath, retentionIndexCountSql), "1", "successful apply builds the retention index after archival");
 
     const archived = readFileSync(archivePath, "utf8");
     assert.match(archived, /worker\.completed/);

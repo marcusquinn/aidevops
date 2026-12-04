@@ -21,6 +21,7 @@ from .interrupted_removal import journaled_removals, resume_failed, resume_first
 from .permissions import FilePolicy, read_owned_file
 from .pull_requests import OpenPullRequestCache
 from .retirement import ArchiveTarget, _event, _event_id, _git, _lock, retire_worktree
+from .retirement_lookup import planned_generation
 from .storage import LifecycleRegistry, identifier
 
 # Group write is accepted only for the owner's user-private group (umask 002).
@@ -185,12 +186,19 @@ def cleanup_worktree(
 ) -> dict[str, object]:
     """Select the current generation once; never adopt or scan other candidates.
 
-    A missing/relocated source requires an explicit generation-ID retirement retry.
+    An absent source may resume its unique journaled retirement, never a new one.
     """
     if not root.is_absolute() or root.resolve() != root:
         raise ValueError("canonical-archive-root-required")
     repositories = _repositories(config, explicit=True)
-    generation = GenerationEnrollment(store).inspect_retirement(path)
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        generation = planned_generation(store, path)
+    else:
+        # Existing replacements, dangling links and damaged markers must still
+        # pass physical enrollment; they cannot select a historical generation.
+        generation = GenerationEnrollment(store).inspect_retirement(path)
     create_archive_root(root)
     validate_archive_path(root)
     return _candidate(store, repositories, root, generation, path)

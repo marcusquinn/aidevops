@@ -126,25 +126,25 @@ _ARCHIVE_LEDGER_ATTACH=0
 
 print_info() {
 	local msg="$1"
-	echo -e "\033[0;34m[INFO]\033[0m $msg"
+	printf '\033[0;34m[INFO]\033[0m [%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$msg"
 	return 0
 }
 
 print_success() {
 	local msg="$1"
-	echo -e "\033[0;32m[OK]\033[0m $msg"
+	printf '\033[0;32m[OK]\033[0m [%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$msg"
 	return 0
 }
 
 print_warning() {
 	local msg="$1"
-	echo -e "\033[1;33m[WARN]\033[0m $msg"
+	printf '\033[1;33m[WARN]\033[0m [%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$msg"
 	return 0
 }
 
 print_error() {
 	local msg="$1"
-	echo -e "\033[0;31m[ERROR]\033[0m $msg" >&2
+	printf '\033[0;31m[ERROR]\033[0m [%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$msg" >&2
 	return 0
 }
 

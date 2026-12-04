@@ -92,7 +92,7 @@ _cleanup_observation_era_worktrees() {
 	local state_dir="$1"
 	local python="$2"
 	local budget="$3"
-	local result="" retired="" retained="" skipped_nondumpable=""
+	local result="" retired="" retained="" skipped_nondumpable="" staging=""
 	if ! result=$("$python" -E -s -B "${_PULSE_CLEANUP_SCRIPT_DIR}/../worker-lifecycle/worker-legacy-cleanup.py" \
 		--state-dir "$state_dir" --repos-config "${HOME}/.config/aidevops/repos.json" \
 		--output-root "${AIDEVOPS_WORKTREE_ARCHIVE_ROOT:-${HOME}/.aidevops/recovery/archives}" \
@@ -103,6 +103,8 @@ _cleanup_observation_era_worktrees() {
 	retired=$(jq -er '.retired | numbers' <<<"$result") || return 0
 	skipped_nondumpable=$(jq -er '.skipped_nondumpable // 0 | numbers' <<<"$result") || return 0
 	retained=$(jq -c '[.results[] | select(.status == "retained")] | group_by(.reason) | map({reason: .[0].reason, count: length})' <<<"$result") || return 0
+	staging=$(jq -c '[(.staging // [])[] | {status, reason}]
+		| group_by([.status, .reason]) | map({status: .[0].status, reason: .[0].reason, count: length})' <<<"$result") || return 0
 	CLEANUP_WORKTREES_ARCHIVE_FAILED_COUNT=$(jq -er '.archive_failed | numbers' <<<"$result") || return 0
 	_cleanup_log_diagnostics "$result" || return 0
 	# Accumulate: an earlier pass in the same stage may already have retired trees,
@@ -110,7 +112,7 @@ _cleanup_observation_era_worktrees() {
 	CLEANUP_WORKTREES_REMOVED_COUNT=$((CLEANUP_WORKTREES_REMOVED_COUNT + retired))
 	CLEANUP_WORKTREES_ARCHIVED_COUNT=$((CLEANUP_WORKTREES_ARCHIVED_COUNT + retired))
 	# Only the admission pass may acknowledge completion of the scheduled run.
-	printf '[pulse-wrapper] Observation-era cleanup: retired=%s retained=%s skipped_nondumpable=%s\n' "$retired" "$retained" "$skipped_nondumpable" >>"$LOGFILE"
+	printf '[pulse-wrapper] Observation-era cleanup: retired=%s retained=%s skipped_nondumpable=%s staging=%s\n' "$retired" "$retained" "$skipped_nondumpable" "$staging" >>"$LOGFILE"
 	return 0
 }
 

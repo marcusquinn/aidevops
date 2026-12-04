@@ -173,6 +173,7 @@ _dlw_final_assignment_guard() {
 	local issue_number="$1"
 	local repo_slug="$2"
 	local self_login="$3"
+	_DLW_FENCE_FAILURE_REASON=""
 	_dlw_live_issue_open_guard "$issue_number" "$repo_slug" "$self_login" || return 1
 	local claim_helper="${SCRIPT_DIR}/dispatch-claim-helper.sh"
 	if [[ ! -x "$claim_helper" ]]; then
@@ -182,9 +183,22 @@ _dlw_final_assignment_guard() {
 
 	local guard_output=""
 	local guard_rc=0
-	guard_output=$("$claim_helper" guard-ownership "$issue_number" "$repo_slug" "$self_login" 2>&1) || guard_rc=$?
+	# GH#41344: hard sub-deadline. The helper reads the whole comment thread, so
+	# a hang here used to hold the dispatch slot until the 600 s per-candidate
+	# watchdog killed it without a reason. The cost gate is skipped only when the
+	# dedup pipeline's launch path already passed it for this claim; direct
+	# _dispatch_launch_worker callers keep it (see cmd_guard_ownership).
+	local skip_cost_budget=0
+	[[ "${_DLW_DEDUP_COST_GATE_PASSED:-0}" == "1" ]] && skip_cost_budget=1
+	guard_output=$(_dlw_run_bounded_stage "$issue_number" "$repo_slug" "final_fence_helper" \
+		"${AIDEVOPS_DISPATCH_FENCE_TIMEOUT_SECONDS:-120}" \
+		env DISPATCH_GUARD_SKIP_COST_BUDGET="$skip_cost_budget" \
+		"$claim_helper" guard-ownership "$issue_number" "$repo_slug" "$self_login" 2>&1) || guard_rc=$?
 	if [[ "$guard_rc" -eq 0 ]]; then
 		return 0
+	fi
+	if [[ "$guard_rc" -eq "$_DLW_STAGE_TIMEOUT_RC" ]]; then
+		_DLW_FENCE_FAILURE_REASON="final_ownership_fence_timeout"
 	fi
 	echo "[dispatch_with_dedup] Final ownership fence blocked #${issue_number} in ${repo_slug} before assignment (rc=${guard_rc}): ${guard_output}" >>"$LOGFILE"
 	return 1
@@ -239,9 +253,12 @@ _dlw_publish_queued_ownership() {
 	local issue_meta_json="$4"
 	local guard_started_ns="" guard_stage="final_ownership_fence"
 	guard_started_ns=$(_ds_now_ns)
+	_DLW_FENCE_FAILURE_REASON=""
 	if ! _dlw_final_assignment_guard "$issue_number" "$repo_slug" "$self_login"; then
 		_ds_record "$issue_number" "$repo_slug" "$guard_stage" "$guard_started_ns"
-		_dlw_pre_runtime_failure "$issue_number" "$repo_slug" "$guard_stage" 2
+		# GH#41344: a missed fence deadline gets its own reason; every other
+		# fence refusal keeps the established low-cardinality stage reason.
+		_dlw_pre_runtime_failure "$issue_number" "$repo_slug" "${_DLW_FENCE_FAILURE_REASON:-$guard_stage}" 2
 		return $?
 	fi
 	_ds_record "$issue_number" "$repo_slug" "$guard_stage" "$guard_started_ns"
@@ -1086,13 +1103,18 @@ _dlw_renew_prelaunch_lease() {
 		"dispatcher_prelaunch_lease_renew_start session=${session_key} pid=$$"
 	# Capture helper stderr in memory only (stdout stays discarded) so the
 	# allowlisted denial reason can be attributed; raw text is never logged.
-	claim_stderr=$(AIDEVOPS_DEVICE_ID="${_claim_lease_device:-${AIDEVOPS_DEVICE_ID:-}}" \
+	# GH#41344: the transition re-reads the claim thread, so it is bounded by the
+	# remaining prelaunch budget; a hang surfaces as helper_rc=124 reason=helper_timeout.
+	claim_stderr=$(_dlw_run_bounded_stage "$issue_number" "$repo_slug" "prelaunch_lease_helper" \
+		"${AIDEVOPS_DISPATCH_LEASE_TIMEOUT_SECONDS:-90}" \
+		env AIDEVOPS_DEVICE_ID="${_claim_lease_device:-${AIDEVOPS_DEVICE_ID:-}}" \
 		AIDEVOPS_ATTEMPT_ID="$attempt_id" \
 		"${SCRIPT_DIR}/dispatch-claim-helper.sh" transition prelaunch "$issue_number" \
 		"$repo_slug" "$_claim_lease_token" "$session_key" "$lease_ttl" \
 		2>&1 >/dev/null) || claim_rc=$?
 	if [[ "$claim_rc" -ne 0 ]]; then
 		claim_reason=$(_dlw_lease_transition_reason "$claim_stderr")
+		[[ "$claim_rc" -ne "$_DLW_STAGE_TIMEOUT_RC" ]] || claim_reason="helper_timeout"
 		claim_stderr=""
 		_dlw_append_lifecycle_log "$worker_log" "$attempt_id" \
 			"WARN dispatcher prelaunch lease renewal failed before OpenCode warm-up issue=${issue_number} repo=${repo_slug} session=${session_key} helper_rc=${claim_rc} reason=${claim_reason} pid=$$"
