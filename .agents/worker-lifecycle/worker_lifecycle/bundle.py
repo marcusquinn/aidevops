@@ -21,6 +21,8 @@ REGISTRY_SOURCES = ("__init__.py", "process.py", "runtime.py", "linux.py", "maco
                     "legacy_proc_macos.py", "protected_proc.py", "interrupted_removal.py",
                     "retirement_fence.py", "foreign_git.py", "foreign_proof.py",
                     "foreign_retirement.py", "never_owned.py",
+                    # Reuse preflight exclusion and owner-run reconciliation (GH#41374).
+                    "reuse_exclusion.py", "owner_reconcile.py",
                     # Reclaim's never-owned authorization and its readers (GH#38405).
                     "reclaim/__init__.py", "reclaim/unowned.py", "reclaim/decision.py",
                     "reclaim/host.py", "reclaim/evidence.py", "reclaim/owners.py",
