@@ -165,7 +165,7 @@ _dlw_is_ignored_runtime_artifact() {
 	case "${entry:3}" in
 	.metadata_never_index | \
 		.opencode/.gitignore | .opencode/package.json | .opencode/package-lock.json | \
-		.opencode/bun.lock | .opencode/node_modules | .opencode/node_modules/*) return 0 ;;
+		.opencode/bun.lock | .opencode/node_modules/*) return 0 ;;
 	esac
 	return 1
 }

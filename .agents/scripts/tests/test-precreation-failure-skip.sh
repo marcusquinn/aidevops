@@ -1378,6 +1378,11 @@ SEALED_HELPER
 	_dlw_retire_empty_sealed "$sandbox/opencode" feature/opencode-gh37806 "$repo_slug" && return 1
 	[[ "$_DLW_SEALED_REASON" == dirty && -d "$sandbox/opencode" && ! -s "$SEALED_TEST_CALLS" ]] || return 1
 	rm "$sandbox/opencode/.opencode/other.txt"
+	# A bare file named node_modules is not the dependency directory, and
+	# untracked entries never qualify; an empty ignored directory does.
+	_dlw_is_ignored_runtime_artifact '!! .opencode/node_modules' && return 1
+	_dlw_is_ignored_runtime_artifact '?? .opencode/package.json' && return 1
+	_dlw_is_ignored_runtime_artifact '!! .opencode/node_modules/' || return 1
 	_dlw_retire_empty_sealed "$sandbox/opencode" feature/opencode-gh37806 "$repo_slug" || return 1
 	[[ ! -d "$sandbox/opencode" && "$(tr '\n' ' ' <"$SEALED_TEST_CALLS")" == 'remove ' ]] || return 1
 	# Recreate a sealed checkpoint with a real unpublished commit.
