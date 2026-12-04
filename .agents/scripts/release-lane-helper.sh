@@ -602,12 +602,18 @@ release_lane_acquire() {
 	local repo="$1"
 	local source_pr="$2"
 	local expected_sources="$3"
+	local selected_head="${4:-}"
 	local read_rc=0 active="false" active_pr="" phase="" now="" state_json=""
 	local reclaim_rc=0
 	local abandoned_snapshot=""
 	local operation_token=""
 	_AIDEVOPS_RELEASE_LANE_RESULT=""
 	release_lane_read "$repo" || read_rc=$?
+	if [[ -n "$selected_head" ]] &&
+		[[ "$read_rc" -ne 0 || "$_AIDEVOPS_RELEASE_LANE_HEAD" != "$selected_head" ]]; then
+		printf 'Snapshot retry refused: selected reservation changed; inspect the lane and rerun the authorized command\n' >&2
+		return 75
+	fi
 	case "$read_rc" in
 	0)
 		active=$(jq -r '.active' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1

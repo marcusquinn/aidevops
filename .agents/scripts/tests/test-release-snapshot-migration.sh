@@ -39,7 +39,7 @@ EOF
 release_lane_read() {
 	[[ "$READ_FAIL" == 0 ]] || return 1
 	_AIDEVOPS_RELEASE_LANE_JSON="$STATE"
-	_AIDEVOPS_RELEASE_LANE_HEAD="$FIRST"
+	_AIDEVOPS_RELEASE_LANE_HEAD="${READ_HEAD:-$FIRST}"
 	return 0
 }
 _release_lane_write() {
@@ -53,6 +53,7 @@ reset_case() {
 	CASE_NUMBER=$((CASE_NUMBER + 1))
 	export AIDEVOPS_FULL_LOOP_RECEIPT_DIR="$ROOT/receipts-$CASE_NUMBER"
 	WRITES=0 READ_FAIL=0 BIND_FAIL=0
+	READ_HEAD="$FIRST"
 	_AIDEVOPS_RELEASE_LANE_TOKEN=fixture
 	STATE=$(jq -cn --arg sha "$SNAPSHOT" --arg base "$BASE" \
 		'{schema_version:1,repository:"test/repo",active:true,source_pr:41,phase:"reserved",
@@ -233,3 +234,17 @@ before="$STATE"
 if release_lane_acquire test/repo 41 "$MANIFEST"; then exit 1; fi
 [[ "$STATE" == "$before" && "$WRITES" == 0 ]]
 printf 'PASS: conflicting artifacts, invalid abandonment proof and CAS loss remain fenced\n'
+
+reset_abandoned
+_full_loop_recovery_dead_preparing() {
+	# A competing PR acquires and abandons the lane after manifest selection.
+	STATE=$(jq -c '.source_pr=99' <<<"$STATE") || return 1
+	READ_HEAD="$SNAPSHOT"
+	return 2
+}
+rc=0
+_full_loop_release_start_new test/repo 41 patch incremental "" || rc=$?
+[[ "$rc" -eq 75 && "$WRITES" == 0 ]]
+jq -e '.active == false and .source_pr == 99' <<<"$STATE" >/dev/null
+[[ "$(_full_loop_read_release_authorization test/repo 41)" == "$MANIFEST" ]]
+printf 'PASS: intervening abandoned reservation from another source refuses selected-head drift before CAS\n'

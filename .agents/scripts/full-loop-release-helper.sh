@@ -806,6 +806,7 @@ _full_loop_release_start_new() {
 	local existing_state_rc=0
 	local persisted_expected=""
 	local preparing_recovery_rc=0
+	local snapshot_retry_head=""
 	# GH#37339: reclaim leaked release checkouts before taking a new lane.
 	_full_loop_release_reap_with_lane "$repo" "${AIDEVOPS_RELEASE_REAP_LIMIT:-10}" || true
 	# Before history recovery or any lane write, prove this host can produce a
@@ -820,6 +821,7 @@ _full_loop_release_start_new() {
 	if persisted_expected=$(_full_loop_read_release_authorization "$repo" "$source_pr"); then
 		if _full_loop_snapshot_retry_eligible "$repo" "$source_pr"; then
 			if [[ "$(jq -r '.active' <<<"$_AIDEVOPS_RELEASE_LANE_JSON")" != "$_FULL_LOOP_RELEASE_BOOL_TRUE" ]]; then
+				snapshot_retry_head="$_AIDEVOPS_RELEASE_LANE_HEAD"
 				# Acquisition preserves the exact lane manifest and pin, never main's tip.
 				expected_sources=$(_full_loop_snapshot_abandoned_retry_manifest \
 					"$persisted_expected" "$expected_sources") || return 1
@@ -852,7 +854,7 @@ _full_loop_release_start_new() {
 		_full_loop_release_run_new "$repo" "$source_pr" "$release_type" "$deployment_scope" "$expected_sources"
 		return $?
 	fi
-	release_lane_acquire "$repo" "$source_pr" "${expected_sources:-$source_pr}" || return $?
+	release_lane_acquire "$repo" "$source_pr" "${expected_sources:-$source_pr}" "$snapshot_retry_head" || return $?
 	if [[ "$_AIDEVOPS_RELEASE_LANE_RESULT" == "adopted" ]]; then
 		printf 'Release lane already belongs to PR #%s; reconcile instead of creating another version bump\n' "$source_pr"
 		_full_loop_release_print_foreign_host_hint "$repo" "$source_pr" "$release_type"
