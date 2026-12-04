@@ -58,6 +58,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 source "${SCRIPT_DIR}/shared-constants.sh"
 # shellcheck source=./worktree-paths.sh
 source "${SCRIPT_DIR}/worktree-paths.sh"
+# shellcheck source=./disk-capacity-lib.sh
+source "${SCRIPT_DIR}/disk-capacity-lib.sh"
 
 readonly SC_STORES="tmp dirty-backups worktrees artefacts opencode observability trash gitlocks quarantine docker"
 readonly SC_DIRTY_BACKUP_HELPER="dirty-worktree-backup-helper.sh"
@@ -398,6 +400,17 @@ _sc_schedule_state() {
 # Commands
 # ---------------------------------------------------------------------------
 
+# One-line macOS local snapshot / purgeable summary (GH#41319); `unknown` when
+# it cannot be read. Read-only: the manual command is printed, never run.
+_sc_snapshots_summary() {
+	if declare -F aidevops_disk_snapshot_report_line >/dev/null 2>&1; then
+		aidevops_disk_snapshot_report_line "/" || printf 'unknown\n'
+	else
+		printf 'unknown\n'
+	fi
+	return 0
+}
+
 cmd_report() {
 	local store="" kb="" size="" note="" line="" wt_lines="" timed_out=0
 	printf 'aidevops storage report (read-only; nothing is deleted)\n\n'
@@ -453,6 +466,8 @@ cmd_report() {
 			printf '%-14s %-9s %s\n' "" "" "review: ${SC_DIRTY_BACKUP_HELPER} list, then acknowledge --backup ID (or delete); reclaim: aidevops cleanup dirty-backups --apply"
 		fi
 	done
+	# GH#41319: read-only row, not a store: `cleanup all` never touches snapshots.
+	printf '%-14s %-9s %s\n' "snapshots" "(info)" "$(_sc_snapshots_summary)"
 	if [[ "$timed_out" -eq 1 ]]; then
 		printf '\n? = sizing stopped after %ss; set STORAGE_CLEANUP_SIZE_TIMEOUT=300 for a full total.\n' "$SC_SIZE_TIMEOUT"
 	fi
