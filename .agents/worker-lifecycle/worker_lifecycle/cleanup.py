@@ -189,11 +189,12 @@ def _planned_generation(store: LifecycleRegistry, path: Path) -> str:
     matches = []
     for generation in generations:
         plan = _event(store, _event_id(generation, "planned"))
-        if (plan is not None and plan.get("type") == "retirement-planned"
-                and plan.get("source") == str(path)
-                and plan.get("generation_id") == generation
-                and isinstance(plan.get("container"), str)
-                and _event(store, _event_id(generation, "retired")) is None):
+        if plan is None:
+            continue
+        identity = (plan.get("type"), plan.get("source"), plan.get("generation_id"))
+        if all((identity == ("retirement-planned", str(path), generation),
+                isinstance(plan.get("container"), str),
+                _event(store, _event_id(generation, "retired")) is None)):
             matches.append(generation)
     if len(matches) != 1:
         raise ValueError("retirement-plan-ambiguous" if matches else "retirement-plan-missing")
