@@ -101,7 +101,7 @@ _dlw_sealed_snapshot() {
 		esac
 		[[ "$branch" =~ gh-?${issue}([^0-9]|$) && -n "$path" && -d "$path" ]] || continue
 		class=$(_dlw_classify_reuse_candidate "$path" "$issue" "$repo") || return 1
-		status=$(git -C "$path" status --porcelain --ignored --untracked-files=all) || return 1
+		status=$(git -C "$path" -c core.quotePath=false status --porcelain --ignored --untracked-files=all) || return 1
 		head=$(git -C "$path" rev-parse HEAD) || return 1
 		# Unrelated default-branch commits must not wake a protected checkpoint.
 		# Only integration of its commits changes its ahead evidence.
@@ -204,7 +204,7 @@ _dlw_retire_empty_sealed() {
 	local path="$1" branch="$2" repo="$3"
 	local status="" base="" ahead="" prs="" output="" entry="" head="" merged_head=0
 	_DLW_SEALED_REASON="evidence_unavailable"
-	status=$(git -C "$path" status --porcelain --ignored --untracked-files=all) || return 1
+	status=$(git -C "$path" -c core.quotePath=false status --porcelain --ignored --untracked-files=all) || return 1
 	while IFS= read -r entry; do
 		case "$entry" in
 		""|"?? .metadata_never_index") ;;
