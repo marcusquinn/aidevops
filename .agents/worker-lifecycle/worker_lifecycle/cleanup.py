@@ -180,17 +180,44 @@ def _candidate(
     )
 
 
+def _planned_generation(store: LifecycleRegistry, path: Path) -> str:
+    """Resolve only an unambiguous unfinished retirement at an absent source."""
+    with store.connection() as connection:
+        generations = [row["generation_id"] for row in connection.execute(
+            "SELECT generation_id FROM generations WHERE path=?", (str(path),),
+        )]
+    matches = []
+    for generation in generations:
+        plan = _event(store, _event_id(generation, "planned"))
+        if (plan is not None and plan.get("type") == "retirement-planned"
+                and plan.get("source") == str(path)
+                and plan.get("generation_id") == generation
+                and isinstance(plan.get("container"), str)
+                and _event(store, _event_id(generation, "retired")) is None):
+            matches.append(generation)
+    if len(matches) != 1:
+        raise ValueError("retirement-plan-ambiguous" if matches else "retirement-plan-missing")
+    return matches[0]
+
+
 def cleanup_worktree(
     store: LifecycleRegistry, config: Path, root: Path, path: Path,
 ) -> dict[str, object]:
     """Select the current generation once; never adopt or scan other candidates.
 
-    A missing/relocated source requires an explicit generation-ID retirement retry.
+    An absent source may resume its unique journaled retirement, never a new one.
     """
     if not root.is_absolute() or root.resolve() != root:
         raise ValueError("canonical-archive-root-required")
     repositories = _repositories(config, explicit=True)
-    generation = GenerationEnrollment(store).inspect_retirement(path)
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        generation = _planned_generation(store, path)
+    else:
+        # Existing replacements, dangling links and damaged markers must still
+        # pass physical enrollment; they cannot select a historical generation.
+        generation = GenerationEnrollment(store).inspect_retirement(path)
     create_archive_root(root)
     validate_archive_path(root)
     return _candidate(store, repositories, root, generation, path)

@@ -1031,6 +1031,43 @@ class StagingSweepContract(unittest.TestCase):
         self.assertEqual(results[0]["classification"], "terminal", results)
         self.assertEqual((container / "tree" / "keep.txt").read_text(), "keep")
 
+    def test_staging_sweep_preserves_returned_guard_reason(self):
+        from worker_lifecycle import legacy_staging
+
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        with patch.object(legacy_staging, "retire_worktree", return_value={
+                "status": "held", "reason": "fixture-guard"}):
+            results = self.sweep({})
+        self.assertEqual(results[0]["status"], "held")
+        self.assertEqual(results[0]["reason"], "fixture-guard")
+
+    def test_pulse_summary_reports_staging_status_reason_and_count(self):
+        self.staging_environment()
+        for index in range(2):
+            (self.root / f".lifecycle-retire-unknown{index}").mkdir()
+        config = self.root / ".config" / "aidevops" / "repos.json"
+        config.parent.mkdir(parents=True)
+        config.write_text(json.dumps({"initialized_repos": []}))
+        library = (Path(__file__).resolve().parents[2] / "scripts"
+                   / "pulse-cleanup-worktree-removal.sh")
+        log = self.root / "staging-pulse.log"
+        command = ('source "$1"; LOGFILE="$2"; '
+                   'CLEANUP_WORKTREES_REMOVED_COUNT=0; CLEANUP_WORKTREES_ARCHIVED_COUNT=0; '
+                   '_cleanup_observation_era_worktrees "$3" "$4" 120')
+        subprocess.run(  # nosec B603 B607 # fixed shell, disposable fixture paths
+            ["bash", "-c", command, "fixture", str(library), str(log),
+             str(self.store.directory), sys.executable],
+            cwd=self.root, capture_output=True, text=True, timeout=120, check=True,
+        )
+        summary = log.read_text().split(" staging=", 1)[1].strip()
+        self.assertEqual(json.loads(summary), [{
+            "status": "needs-operator-review", "reason": "staging-container-unjournaled",
+            "count": 2,
+        }])
+        self.assertEqual(len(list(self.root.glob(".lifecycle-retire-*"))), 2)
+
     def test_persistent_containers_do_not_starve_journaled_retirement(self):
         self.create()
         self.interrupt_after_move()
