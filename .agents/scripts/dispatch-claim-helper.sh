@@ -1109,7 +1109,15 @@ cmd_guard_ownership() {
 	fi
 	local runner=""
 	runner=$(_resolve_runner "$runner_login") || runner="unknown"
-	_guard_no_active_assignment_read_only "$issue_number" "$repo_slug" "$runner"
+	# GH#41344: the dispatcher's final ownership fence runs minutes after the
+	# same attempt's layer-6 cost gate passed. Re-running that gate here is an
+	# uncached timeline + full comment-thread aggregation (the claim and lease
+	# comments posted since bump updatedAt, so the cost cache always misses), and
+	# its cost grows with thread size. Only an explicit dispatcher opt-in skips
+	# it; every other caller keeps the budget guard.
+	local skip_cost_budget=0
+	[[ "${DISPATCH_GUARD_SKIP_COST_BUDGET:-0}" == "1" ]] && skip_cost_budget=1
+	_guard_no_active_assignment_read_only "$issue_number" "$repo_slug" "$runner" "$skip_cost_budget"
 	return $?
 }
 

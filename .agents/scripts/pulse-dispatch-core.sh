@@ -1344,6 +1344,10 @@ _dispatch_launch_checked_worker() {
 	# All checks passed — launch the worker.
 	_ds_t0=$(_ds_now_ns)
 	local _launch_rc=0
+	# GH#41344: only this path has run every dedup layer, including the cost
+	# gate, for the current claim. Dynamic scope lets the final ownership fence
+	# skip that gate here and keep it for direct _dispatch_launch_worker callers.
+	local _DLW_DEDUP_COST_GATE_PASSED=1
 	_dispatch_launch_worker \
 		"$issue_number" "$repo_slug" "$dispatch_title" "$issue_title" \
 		"$self_login" "$repo_path" "$prompt" "$session_key" \
