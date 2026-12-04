@@ -863,6 +863,24 @@ _storage_npm_cache_record() {
 	return 0
 }
 
+_storage_isolated_opencode_records() {
+	local root="$1" normal="" trash="" snapshot="" limit="$STORAGE_SIZE_TIMEOUT_TENTHS"
+	local producer="opencode-launcher" policy="opencode-db maintenance/archive (GH#35222); sessions retained"
+	if [[ "$(uname -s)" != Linux || -z "$root" ]]; then
+		_storage_emit_record "opencode-interactive" "$producer" "Isolated OpenCode databases and archives" "$root" "$STORAGE_JOINT" "$STORAGE_ACTIVE" "$policy" "$STORAGE_PROTECTED" "isolated live databases, WALs and session archives" "Use opencode-db-maintenance-helper.sh report"
+		return 0
+	fi
+	[[ "$limit" =~ ^[0-9]{1,5}$ ]] || limit=20
+	limit=$((10#$limit / 10 + 1))
+	snapshot=$(timeout_sec "$limit" python3 "${SCRIPT_DIR}/isolated-opencode-trash.py" "$root" "$limit") || snapshot='{}'
+	normal=$(jq -r 'if .other_kib == null then "null|unavailable|sizing-failed" else "\(.other_kib * 1024)|exact|" end' <<<"$snapshot")
+	trash=$(jq -r 'if .trash_kib == null then "null|unavailable|sizing-failed" else "\(.trash_kib * 1024)|exact|" end' <<<"$snapshot")
+	_storage_emit_measured_record "opencode-interactive" "$producer" "Isolated OpenCode data excluding redirected Trash" "$STORAGE_JOINT" "$STORAGE_ACTIVE" "$policy" "$STORAGE_PROTECTED" "isolated live databases, WALs and session archives" "Use opencode-db-maintenance-helper.sh report" "$normal"
+	_storage_emit_measured_record "opencode-isolated-trash" "$producer" "Isolated project XDG Trash" "$STORAGE_JOINT" "$STORAGE_RECOVERY" "report only; never automatically deleted" "$STORAGE_PROTECTED" "may contain user files" "Review the per-project Trash separate from desktop Trash" "$trash" |
+		jq -c --argjson snapshot "$snapshot" '. + {entry_count:$snapshot.entries,unknown_deletion_dates:$snapshot.unknown_dates,oldest_deletion_date:$snapshot.oldest}'
+	return 0
+}
+
 _storage_inventory_records() {
 	local home_label="~"
 	local framework_owner="$STORAGE_OWNER_FRAMEWORK"
@@ -874,7 +892,7 @@ _storage_inventory_records() {
 	local pulse_producer="$STORAGE_PRODUCER_PULSE"
 	local work_root="${AIDEVOPS_WORK_DIR:-${HOME:+$HOME/.aidevops/.agent-workspace/work}}"
 	_storage_emit_record "repo-layout-migrations" "repo-layout-migrate" "Repository layout migration evidence" "${work_root:+$work_root/repo-layout-migrations}" "$framework_owner" "$STORAGE_RECOVERY" "repo-layout migration retention (GH#35221); rollback evidence protected" "$protected_disposition" "migration recovery evidence" "Use repo-layout-migrate-helper.sh prune (dry run); never remove rollback evidence manually"
-	_storage_emit_record "opencode-interactive" "opencode-launcher" "Isolated OpenCode databases and archives" "${OPENCODE_INTERACTIVE_ROOT:-${work_root:+$work_root/opencode-interactive}}" "$STORAGE_JOINT" "$active_class" "opencode-db maintenance/archive (GH#35222); sessions retained" "$protected_disposition" "isolated live databases, WALs and session archives" "Use opencode-db-maintenance-helper.sh report and opencode-db-archive.sh archive --dry-run"
+	_storage_isolated_opencode_records "${OPENCODE_INTERACTIVE_ROOT:-${work_root:+$work_root/opencode-interactive}}"
 	_storage_emit_record "workspace-tmp" "agent-tools" "Framework temporary workspace" "${AIDEVOPS_TEMP_DIR:-${HOME:+$HOME/.aidevops/.agent-workspace/tmp}}" "$framework_owner" "mixed" "system-cleanup.sh; TUI capture lifecycle (GH#35223)" "$protected_disposition" "temporary files may have active holders" "Use system-cleanup.sh --dry-run before producer-owned cleanup"
 	# GH#35242: the base also holds protected source, so its total stays
 	# protected; worktree-artefact-reclaim.sh owns bounded per-worktree

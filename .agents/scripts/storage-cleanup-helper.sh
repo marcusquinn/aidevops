@@ -108,7 +108,7 @@ _sc_store_paths() {
 	artefacts) ;; # Inside the worktrees total; the preview reports eligible bytes.
 	opencode)
 		printf '%s\n' "${XDG_DATA_HOME:-${HOME}/.local/share}/opencode" \
-			"${workspace}/work/opencode-interactive" \
+			"${AIDEVOPS_WORK_DIR:-${workspace}/work}/opencode-interactive" \
 			"${workspace}/work/opencode-tabby-recovery" \
 			"${workspace}/work/repo-layout-migrations"
 		;;
@@ -160,10 +160,15 @@ _sc_path_kb() {
 
 # Prints total KiB for a store; returns 1 when any part could not be sized.
 _sc_store_kb() {
-	local store="$1" path="" kb="" total=0
+	local store="$1" path="" kb="" total=0 isolated_other="${2:-}"
+	local isolated_root="${AIDEVOPS_WORK_DIR:-${HOME}/.aidevops/.agent-workspace/work}/opencode-interactive"
 	while IFS= read -r path; do
 		[[ -n "$path" ]] || continue
-		kb=$(_sc_path_kb "$path") || return 1
+		if [[ "$store" == opencode && "$path" == "$isolated_root" && -n "$isolated_other" ]]; then
+			kb="$isolated_other"
+		else
+			kb=$(_sc_path_kb "$path") || return 1
+		fi
 		[[ "$kb" =~ ^[0-9]+$ ]] || return 1
 		total=$((total + kb))
 	done < <(_sc_store_paths "$store")
@@ -413,6 +418,15 @@ _sc_snapshots_summary() {
 
 cmd_report() {
 	local store="" kb="" size="" note="" line="" wt_lines="" timed_out=0
+	local isolated_json="" isolated_other="" isolated_trash="" isolated_note="" linux=0 root=""
+	if [[ "$(uname -s)" == Linux ]]; then
+		linux=1
+		root="${AIDEVOPS_WORK_DIR:-${HOME}/.aidevops/.agent-workspace/work}/opencode-interactive"
+		isolated_json=$(timeout_sec "$SC_SIZE_TIMEOUT" python3 "${SCRIPT_DIR}/isolated-opencode-trash.py" "$root" "$SC_SIZE_TIMEOUT") || isolated_json=""
+		isolated_other=$(jq -r '.other_kib' <<<"$isolated_json")
+		isolated_trash=$(jq -r '.trash_kib' <<<"$isolated_json")
+		isolated_note=$(jq -r '"\(.entries) entries, \(.unknown_dates) unknown dates, oldest \(.oldest // "unknown"); never auto-cleaned"' <<<"$isolated_json")
+	fi
 	printf 'aidevops storage report (read-only; nothing is deleted)\n\n'
 	printf '%-14s %-9s %s\n' "STORE" "SIZE" "OWNING CLEANER"
 	for store in $SC_STORES; do
@@ -445,7 +459,10 @@ cmd_report() {
 			fi
 			note=" (${SC_WT_COUNT} worktrees)"
 			[[ "$SC_WT_BASES" -gt 1 ]] && wt_lines="$SC_WT_BASE_LINES"
-		elif kb=$(_sc_store_kb "$store"); then
+		elif [[ "$store" == opencode && "$linux" -eq 1 && -z "$isolated_other" ]]; then
+			size="?"
+			timed_out=1
+		elif kb=$(_sc_store_kb "$store" "$isolated_other"); then
 			size=$(_sc_human_kb "$kb")
 		else
 			size="?"
@@ -466,6 +483,11 @@ cmd_report() {
 			printf '%-14s %-9s %s\n' "" "" "review: ${SC_DIRTY_BACKUP_HELPER} list, then acknowledge --backup ID (or delete); reclaim: aidevops cleanup dirty-backups --apply"
 		fi
 	done
+	if [[ "$linux" -eq 1 ]]; then
+		size="?"
+		[[ ! "$isolated_trash" =~ ^[0-9]+$ ]] || size=$(_sc_human_kb "$isolated_trash")
+		printf '%-14s %-9s %s\n' "isolated-trash" "$size" "${isolated_note:-unavailable; never auto-cleaned}"
+	fi
 	# GH#41319: read-only row, not a store: `cleanup all` never touches snapshots.
 	printf '%-14s %-9s %s\n' "snapshots" "(info)" "$(_sc_snapshots_summary)"
 	if [[ "$timed_out" -eq 1 ]]; then
