@@ -181,15 +181,19 @@ _rotate_log_if_oversize() {
 # one with a worktree-skipped or worktree-degraded event and no removal event;
 # its reason is the last final skip, else its degraded reason (some callers
 # return a degraded guard result without logging a final skip).
-# Args: $1 = log line count before the pass
+# GH#41391: $2 adds the registry passes' refusal decisions (reclaim and
+# observation-era, CLEANUP_WORKTREES_REFUSAL_REASONS), which log only summary
+# lines; without them a pass that refused every tree still reported refused=0.
+# Args: $1 = log line count before the pass, $2 = optional "reason:count,..."
 # Output: "<refused-count> <reason:count,... top 5 | none>"
 _skip_reason_summary() {
 	local first_line="$1"
+	local extra_reasons="${2:-}"
 	local summary=""
 
 	[[ "$first_line" =~ ^[0-9]+$ ]] || first_line=0
 	summary=$(
-		awk -v first_line="$first_line" '
+		awk -v first_line="$first_line" -v extra="$extra_reasons" '
 			NR > first_line {
 				pos = index($0, "] worktree-")
 				if (pos == 0) next
@@ -221,6 +225,19 @@ _skip_reason_summary() {
 					r = (path in final) ? final[path] : degraded[path]
 					counts[r]++
 					refused++
+				}
+				n = split(extra, entries, ",")
+				for (i = 1; i <= n; i++) {
+					sep = 0
+					for (j = length(entries[i]); j > 0; j--) {
+						if (substr(entries[i], j, 1) == ":") { sep = j; break }
+					}
+					if (sep < 2) continue
+					r = substr(entries[i], 1, sep - 1)
+					c = substr(entries[i], sep + 1)
+					if (c !~ /^[0-9]+$/ || r ~ /[[:space:],]/) continue
+					counts[r] += c
+					refused += c
 				}
 				out = ""
 				for (i = 0; i < 5; i++) {
@@ -686,6 +703,7 @@ _run_cleanup_pass() {
 	local log_first_line=0
 	local skip_reasons="none"
 	log_first_line=$(wc -l <"$LOGFILE" | tr -d '[:space:]') || log_first_line=0
+	CLEANUP_WORKTREES_REFUSAL_REASONS=""
 	cleanup_worktrees "$cleanup_budget" || rc=$?
 	if [[ "$lifecycle_only" -eq 0 ]]; then
 		_recover_interactive_capacity
@@ -714,7 +732,7 @@ _run_cleanup_pass() {
 	[[ "$archived_count" =~ ^[0-9]+$ ]] || archived_count=0
 	[[ "$archive_failed_count" =~ ^[0-9]+$ ]] || archive_failed_count=0
 	local refusal_summary="" refused_count=0
-	refusal_summary=$(_skip_reason_summary "$log_first_line") || refusal_summary="0 unavailable"
+	refusal_summary=$(_skip_reason_summary "$log_first_line" "${CLEANUP_WORKTREES_REFUSAL_REASONS:-}") || refusal_summary="0 unavailable"
 	refused_count="${refusal_summary%% *}"
 	skip_reasons="${refusal_summary#* }"
 	[[ "$refused_count" =~ ^[0-9]+$ ]] || refused_count=0
