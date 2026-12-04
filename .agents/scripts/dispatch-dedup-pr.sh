@@ -927,8 +927,12 @@ _has_open_pr_check_healthy_sibling() {
 
 	local title_ref_pattern body_ref_pattern healthy_state_pattern blocked_state_pattern
 	# Bare issue mentions in prose are context, not ownership of a sibling PR.
+	# GH#41395: that includes a bare GH#N citation in a body (for example a
+	# protected draft noting "known TypeError (GH#N)"); a body reference needs a
+	# linking keyword, optionally with an owner/repo or GH prefix. Titles keep
+	# bare GH#N/#N ownership because PR titles lead with them.
 	title_ref_pattern="([^[:alnum:]_]|^)((close[sd]?|fix(e[sd])?|resolve[sd]?|for|refs?):?[[:space:]]+([a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+)?#${issue_number}|GH#${issue_number}|#${issue_number})([^[:alnum:]_]|$)"
-	body_ref_pattern="([^[:alnum:]_]|^)((close[sd]?|fix(e[sd])?|resolve[sd]?|for|refs?):?[[:space:]]+([a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+)?#${issue_number}|GH#${issue_number})([^[:alnum:]_]|$)"
+	body_ref_pattern="([^[:alnum:]_]|^)(close[sd]?|fix(e[sd])?|resolve[sd]?|for|refs?):?[[:space:]]+([a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+|GH)?#${issue_number}([^[:alnum:]_]|$)"
 	healthy_state_pattern="^(CLEAN|HAS_HOOKS|UNSTABLE|BEHIND)$"
 	blocked_state_pattern="^(DIRTY|BLOCKED|CONFLICTING)$"
 
