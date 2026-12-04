@@ -8,13 +8,12 @@ from __future__ import annotations
 import math
 import os
 import subprocess
-import tempfile
 from pathlib import Path
 
 from native_git import real_git
+from canonical_git_scratch import is_plain_scratch
 
 from canonical_git_management import (
-    _registered_roots,
     is_managed_root,
     is_registered_common_dir,
     linked_worktree_root,
@@ -157,93 +156,8 @@ def _probe_repository_paths(
     return values[0], values[1], values[2]
 
 
-def _scratch_target(cwd: str, git_prefix: list[str]) -> Path | None:
-    """Resolve the target dir when the prefix has only `-C <path>` options."""
-    target = cwd
-    index = 0
-    while index < len(git_prefix):
-        if git_prefix[index] != "-C" or index + 1 >= len(git_prefix):
-            return None
-        target = os.path.join(target, git_prefix[index + 1])
-        index += 2
-    try:
-        resolved = Path(target).expanduser().resolve()
-    except (OSError, RuntimeError, ValueError):
-        return None
-    return resolved if resolved.is_dir() else None
-
-
-def _temp_roots() -> list[Path]:
-    names = (
-        tempfile.gettempdir(),
-        os.environ.get("TMPDIR", ""),
-        os.environ.get("AIDEVOPS_TEMP_DIR", ""),
-    )
-    roots: list[Path] = []
-    for name in names:
-        if name:
-            try:
-                roots.append(Path(name).expanduser().resolve())
-            except (OSError, RuntimeError, ValueError):
-                continue
-    return roots
-
-
-def _plain_scratch_repo(target: Path, temp_root: Path) -> bool:
-    """Whether target sits in a self-contained `.git` dir below temp_root."""
-    for directory in (target, *target.parents):
-        if directory == temp_root or not directory.is_relative_to(temp_root):
-            return False
-        dot_git = directory / ".git"
-        if dot_git.is_symlink():
-            return False
-        if dot_git.exists():
-            if not dot_git.is_dir():
-                return False  # gitdir file may point at a canonical repo
-            try:
-                config = (dot_git / "config").read_text(encoding="utf-8")
-            except (OSError, ValueError):
-                return False
-            lowered = config.lower()
-            # Redirecting settings need the real probe.
-            return not any(k in lowered for k in ("worktree", "include", "commondir"))
-    return False
-
-
-def _is_plain_scratch(cwd: str, git_prefix: list[str]) -> bool:
-    """GH#41415: classify scratch repos by path, without spawning git.
-
-    #aidevops:trust-boundary: only a plain `.git` directory below an isolated
-    temp root, outside every registered root, with no redirecting env or config.
-    Anything else falls through to the native probe, which still fails closed.
-    """
-    if any(
-        os.environ.get(name)
-        for name in (
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_COMMON_DIR",
-            "GIT_CONFIG_COUNT",
-            "GIT_CONFIG_PARAMETERS",
-            "GIT_CONFIG_GLOBAL",
-            "GIT_CONFIG_SYSTEM",
-        )
-    ):
-        return False
-    target = _scratch_target(cwd, git_prefix)
-    if target is None:
-        return False
-    registered = _registered_roots()
-    if any(
-        target == root or target.is_relative_to(root) or root.is_relative_to(target)
-        for root in registered
-    ):
-        return False
-    return any(_plain_scratch_repo(target, root) for root in _temp_roots())
-
-
 def is_canonical(real_git_path: str, cwd: str, git_prefix: list[str]) -> bool:
-    if _is_plain_scratch(cwd, git_prefix):
+    if is_plain_scratch(cwd, git_prefix):
         return False
     git_dir, common_dir, repo_root = _probe_repository_paths(
         real_git_path, cwd, git_prefix
