@@ -50,12 +50,14 @@ _full_loop_snapshot_abandoned_retry_manifest() {
 	lane_sources=$(jq -er '.expected_sources' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
 	if jq -e '.snapshot_manifest_bound == true' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" >/dev/null; then
 		reviewed="$lane_sources"
-		release_authorization_subset "$previous" "$reviewed" || {
+		if [[ -n "$previous" ]] && ! release_authorization_subset "$previous" "$reviewed"; then
 			printf 'Snapshot retry refused: lane and persisted authorization differ\n' >&2
 			return 1
-		}
+		fi
 	else
-		_full_loop_snapshot_previous_matches_lane "$previous" "$reviewed" || return 1
+		if [[ -n "$previous" ]]; then
+			_full_loop_snapshot_previous_matches_lane "$previous" "$reviewed" || return 1
+		fi
 		# A legacy subset is not the full snapshot manifest. Preserve omission;
 		# capture verifies any explicit assertion against the unchanged pin.
 		printf '%s\n' "$assertion"

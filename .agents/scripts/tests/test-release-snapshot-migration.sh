@@ -206,6 +206,21 @@ done
 unset EXPECTED_RUN_ARGUMENT
 printf 'PASS: abandoned unbound legacy subset preserves omission and checks explicit full manifest at the pin\n'
 
+# A first capture may bind the manifest before its first local record exists.
+reset_case
+export AIDEVOPS_FULL_LOOP_RECEIPT_DIR="$ROOT/first-authorization-write"
+original_persist=$(declare -f _full_loop_persist_release_authorization)
+_full_loop_persist_release_authorization() { return 1; }
+if capture_snapshot; then exit 1; fi
+eval "$original_persist"
+abandon_snapshot
+before="$STATE"
+if _full_loop_release_start_new test/repo 41 patch incremental 41; then exit 1; fi
+[[ "$STATE" == "$before" && "$WRITES" == 0 ]]
+_full_loop_release_start_new test/repo 41 patch incremental ""
+[[ "$(_full_loop_read_release_authorization test/repo 41)" == "$MANIFEST" ]]
+printf 'PASS: absent first authorization record resumes the bound pin and still refuses incomplete assertions\n'
+
 for assertion in "41,42,43" 41 "41@$SNAPSHOT,42@$SNAPSHOT"; do
 	reset_abandoned
 	before="$STATE"

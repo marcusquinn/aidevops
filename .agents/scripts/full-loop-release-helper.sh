@@ -807,6 +807,7 @@ _full_loop_release_start_new() {
 	local persisted_expected=""
 	local preparing_recovery_rc=0
 	local snapshot_retry_head=""
+	local authorization_rc=0
 	# GH#37339: reclaim leaked release checkouts before taking a new lane.
 	_full_loop_release_reap_with_lane "$repo" "${AIDEVOPS_RELEASE_REAP_LIMIT:-10}" || true
 	# Before history recovery or any lane write, prove this host can produce a
@@ -818,22 +819,22 @@ _full_loop_release_start_new() {
 	_full_loop_release_guard_competing_lane "$repo" "$source_pr" || return $?
 	# A snapshot retry must not turn an implicit legacy subset into a new exact
 	# CLI assertion. The verified capture migrates compatible prior evidence.
-	if persisted_expected=$(_full_loop_read_release_authorization "$repo" "$source_pr"); then
-		if _full_loop_snapshot_retry_eligible "$repo" "$source_pr"; then
-			if [[ "$(jq -r '.active' <<<"$_AIDEVOPS_RELEASE_LANE_JSON")" != "$_FULL_LOOP_RELEASE_BOOL_TRUE" ]]; then
-				snapshot_retry_head="$_AIDEVOPS_RELEASE_LANE_HEAD"
-				# Acquisition preserves the exact lane manifest and pin, never main's tip.
-				expected_sources=$(_full_loop_snapshot_abandoned_retry_manifest \
-					"$persisted_expected" "$expected_sources") || return 1
-			else
-				# Active retries retain the existing exact-assertion semantics.
-				expected_sources="${expected_sources:-$persisted_expected}"
-			fi
+	persisted_expected=$(_full_loop_read_release_authorization "$repo" "$source_pr") || authorization_rc=$?
+	case "$authorization_rc" in 0 | 2) ;; *) return 1 ;; esac
+	if _full_loop_snapshot_retry_eligible "$repo" "$source_pr"; then
+		if [[ "$(jq -r '.active' <<<"$_AIDEVOPS_RELEASE_LANE_JSON")" != "$_FULL_LOOP_RELEASE_BOOL_TRUE" ]]; then
+			snapshot_retry_head="$_AIDEVOPS_RELEASE_LANE_HEAD"
+			# Acquisition preserves the exact lane manifest and pin, never main's tip.
+			expected_sources=$(_full_loop_snapshot_abandoned_retry_manifest \
+				"$persisted_expected" "$expected_sources") || return 1
 		else
-			_full_loop_release_resolve_persisted_intent "$repo" "$source_pr" "$expected_sources" \
-				"$persisted_expected" "$release_type" || return $?
-			expected_sources="$_FULL_LOOP_RESERVED_RECOVERY_EXPECTED"
+			# Active retries retain the existing exact-assertion semantics.
+			expected_sources="${expected_sources:-$persisted_expected}"
 		fi
+	elif [[ "$authorization_rc" -eq 0 ]]; then
+		_full_loop_release_resolve_persisted_intent "$repo" "$source_pr" "$expected_sources" \
+			"$persisted_expected" "$release_type" || return $?
+		expected_sources="$_FULL_LOOP_RESERVED_RECOVERY_EXPECTED"
 	fi
 	_full_loop_release_guard_existing "$repo" "$source_pr" "$expected_sources" || existing_state_rc=$?
 	case "$existing_state_rc" in
