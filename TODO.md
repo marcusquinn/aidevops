@@ -2665,7 +2665,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19508 fix: repo-verify pre-push tests 13b2-13b4 fail when bun is installed on host #auto-dispatch #bug ref:GH#41287 pr:#41290 completed:2026-12-03
 
-- [ ] t19507 fix: test fixtures omit launchd-domain-lib.sh, blocking release PR import-check #bug ref:GH#41284
+- [-] t19507 fix: test fixtures omit launchd-domain-lib.sh, blocking release PR import-check #bug ref:GH#41284 cancelled:2026-12-04 cancel-reason:superseded-by-GH#41281-pr#41286
 
 ## In Progress
 
