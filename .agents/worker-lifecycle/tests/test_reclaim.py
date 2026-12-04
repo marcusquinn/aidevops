@@ -141,6 +141,75 @@ class EvidenceTests(GitFixture):
         unnamed = self.add_worktree("repo-manual")
         self.assertEqual(self.decide(path=unnamed)["reason"], "reference-unknown")
 
+    def branch_worktree(self, branch="feature/nameless"):
+        path = self.root / "repo-manual-branch"
+        git(self.canonical, "worktree", "add", "-q", "-b", branch, str(path), "HEAD")
+        return path
+
+    def head_oid(self, path):
+        return subprocess.run([GIT, "-C", str(path), "rev-parse", "HEAD"], check=True,  # nosec B603
+                              capture_output=True, text=True).stdout.strip()
+
+    def decide_branch(self, prs, path=None, branch="feature/nameless"):
+        path = path or self.branch_worktree(branch)
+        cache = {("head", branch, SLUG): prs}
+        return self.decide(path=path, cache=cache)
+
+    def pr(self, path, number=7, state="MERGED"):
+        return {"number": number, "state": state, "headRefOid": self.head_oid(path)}
+
+    def test_authorizes_a_nameless_worktree_whose_branch_merged(self):
+        path = self.branch_worktree()
+        verdict = self.decide_branch([self.pr(path)], path=path)
+        self.assertTrue(verdict["authorized"], verdict)
+        self.assertEqual(verdict["reason"], "work-finished")
+        self.assertEqual(verdict["references"], ["pr7"])
+
+    def test_branch_reference_refuses_open_closed_and_mixed(self):
+        path = self.branch_worktree()
+        for prs, reason in (
+            ([self.pr(path, state="OPEN")], "pr-7-open"),
+            ([self.pr(path, state="CLOSED")], "pr-7-closed"),
+            ([self.pr(path), self.pr(path, 8, "OPEN")], "pr-8-open"),
+        ):
+            verdict = self.decide_branch(prs, path=path)
+            self.assertFalse(verdict["authorized"], prs)
+            self.assertEqual(verdict["reason"], reason)
+
+    def test_branch_reference_refuses_head_ahead_of_the_merged_head(self):
+        path = self.branch_worktree()
+        merged = self.pr(path)
+        git(path, "config", "user.email", "fixture@example.invalid")
+        git(path, "config", "user.name", "Fixture")
+        (path / "later.txt").write_text("after merge\n", encoding="utf-8")
+        git(path, "add", "later.txt")
+        git(path, "commit", "-qm", "fixture: after merge")
+        verdict = self.decide_branch([merged], path=path)
+        self.assertFalse(verdict["authorized"])
+        self.assertEqual(verdict["reason"], "head-ahead-of-merged-pr")
+
+    def test_branch_reference_refuses_lookup_failure_and_empty_result(self):
+        path = self.branch_worktree()
+        self.assertEqual(self.decide_branch(None, path=path)["reason"],
+                         "reference-lookup-unavailable")
+        self.assertEqual(self.decide_branch([], path=path)["reason"], "reference-unknown")
+
+    def test_branch_reference_refuses_default_branch_names(self):
+        # The canonical clone already holds its own default branch checked out.
+        for branch in ("develop",):
+            path = self.root / f"repo-manual-{branch}"
+            git(self.canonical, "worktree", "add", "-q", "-b", branch, str(path), "HEAD")
+            verdict = self.decide_branch([self.pr(path)], path=path, branch=branch)
+            self.assertEqual(verdict["reason"], "reference-unknown")
+
+    def test_name_reference_skips_the_branch_lookup(self):
+        path = self.branch_worktree()
+        git(self.canonical, "worktree", "move", str(path), str(self.root / "repo-gh4242-b"))
+        verdict = self.decide(path=self.root / "repo-gh4242-b",
+                              cache={("gh", 4242, SLUG): (True, "issue-4242-closed")})
+        self.assertTrue(verdict["authorized"], verdict)
+        self.assertEqual(verdict["references"], ["gh4242"])
+
     def test_refuses_a_remote_outside_github(self):
         git(self.canonical, "config", "remote.origin.url", f"git@gitlab.example:{SLUG}.git")
         self.assertEqual(self.decide()["reason"], "repository-unknown")

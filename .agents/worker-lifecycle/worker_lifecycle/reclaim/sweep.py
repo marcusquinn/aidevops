@@ -35,7 +35,9 @@ from .decision import (
     ARCHIVE, AUTHORIZED, REFUSE, REMOVE, REMOVED, cas_verify, classify, fingerprint, record,
 )
 from .archive import stage_two
-from .evidence import evidence, prefetch, references, repository
+from .evidence import (
+    derives_references, evidence, prefetch, prefetch_branch, references, repository,
+)
 from .host import common_directory, free_bytes, remove, run
 from ..cleanup_quarantine import CleanupQuarantine
 from ..storage import LifecycleRegistry
@@ -226,12 +228,17 @@ def prefetch_references(paths: list[Path], current: Pass) -> None:
         if deferred(current.quarantine, path):
             continue
         examined += 1
-        found = references(path.name)
-        if path.is_symlink() or not found:
+        if path.is_symlink():
             continue
+        found = references(path.name)
         slug = repository(path, timeout=min(share.remaining(), 60))
-        if slug:
+        if not slug:
+            continue
+        if found:
             wanted.setdefault(slug, []).extend(found)
+        elif derives_references(path, slug):
+            prefetch_branch(path, slug, current.finished,
+                            timeout=int(min(share.remaining(), 60)))
     prefetch(wanted, current.finished, remaining=share.remaining)
 
 
