@@ -6309,3 +6309,13 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 - [x] t19404 feat(claim-task-id): warn when an auto-dispatch issue is filed in a pulse-off repo #auto-dispatch #enhancement ref:GH#40460 pr:#40531 completed:2026-11-27
 
 - [ ] t19503 perf(setup): deploy_aidevops_agents stage intermittently takes 10-38 min and holds the setup lock, timing out concurrent deploys and release reconcile #auto-dispatch #bug ref:GH#41263
+
+- [ ] t19517 External outcome classifier: one transient-vs-terminal decision and a re-arm invariant #enhancement ref:GH#41329
+
+- [ ] t19516 Gate parity and generated fixtures: one gate definition for local and CI, with generated copy sets #enhancement ref:GH#41328
+
+- [ ] t19515 Capability resolution: one layer for host and runtime capabilities, with re-derivation validation #enhancement ref:GH#41327
+
+- [ ] t19514 Ownership authority: one record and one resolver for who owns this unit of work #enhancement ref:GH#41326
+
+- [ ] t19513 Systemic design: make ownership, capability, gate and outcome state structural #enhancement #parent ref:GH#41325
