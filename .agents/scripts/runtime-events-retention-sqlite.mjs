@@ -59,7 +59,7 @@ export function retentionStages(options) {
   };
 }
 
-/** Initialise the store and the retention candidate index under the stage budget. */
+/** Validate/migrate the core store before selecting archive candidates. */
 export function initialiseRetentionStore(dbPath, stages, timeoutMs) {
   let failure;
   const executeSync = (sql, requestedMs = 0) => {
@@ -73,8 +73,15 @@ export function initialiseRetentionStore(dbPath, stages, timeoutMs) {
     }
   };
   if (!initialiseRuntimeEventStore(dbPath, { executeSync })) throw failure || new Error("runtime-event store is unavailable");
-  // Retention requires the candidate index; a timeout here retries next run.
-  if (!ensureRetentionCandidateIndex({ executeSync })) throw failure || new Error("runtime-event retention index is unavailable");
+}
+
+/** Build the optional query index only after a verified archive is durable. */
+export function initialiseRetentionIndex(dbPath, stages) {
+  const executeSync = (sql, requestedMs) => stages.run("prune_source",
+    (timeoutMs) => sqlite(dbPath, sql, { timeoutMs }), { maxMs: requestedMs });
+  // Keep the one-off build allowance; contention now preserves the archive.
+  // A failed build leaves source rows intact and retries on the next apply.
+  if (!ensureRetentionCandidateIndex({ executeSync })) throw new Error("runtime-event retention index is unavailable");
 }
 
 export function sqliteRows(dbPath, sql, options = {}) {
