@@ -295,6 +295,12 @@ assert_contains "GH#40564 non-session operand prose is not Critical" "<$noun_sto
 registry_runtime_risk=$(_derive_runtime_risk "" ".agents/configs/prompt-hook-candidates.conf,src/auth.sh" "Registry and auth change")
 assert_contains "registry beside runtime code still derives Critical" "$registry_runtime_risk" "Critical"
 
+# Keyword registry data files are search-target prose, not runtime (GH#41321).
+keywords_risk=$(_derive_runtime_risk "" "context/keywords.md,context/keywords/entities.toon,context/keywords/queries.toon,context/keywords/targets.toon" "Add billing and payment checkout credentials targets")
+assert_contains "keyword registry data derives Low despite policy terms" "<$keywords_risk>" "<Low>"
+assert_rejected "toon outside context/keywords is not Low" _runtime_path_is_low "src/billing.toon"
+assert_rejected "non-toon file in keywords dir is not Low" _runtime_path_is_low "context/keywords/sub/x.sh"
+
 # GH#38640: catalog app-test definitions (blueprints/<app>/test.yml) are Low even
 # when fixture hunks mention authorization; look-alike test.yml paths are not.
 APP_TEST_REPO="${TEST_ROOT}/app-test-repo"
