@@ -1199,7 +1199,17 @@ _worker_briefed_sync_permanent_block_marker() {
 _attempt_worker_briefed_auto_merge() {
 	local verdict_rc=0
 	_WORKER_BRIEFED_PERMANENT_BLOCK=""
-	worker_briefed_trust_verdict "$@" >/dev/null || verdict_rc=$?
+	# GH#41322: the merge pass holds its head pin only in the dynamic-scope
+	# expected_head_sha. Scoped predicates (services-sync, ...) read the pin
+	# from WORKER_BRIEFED_EXPECTED_HEAD, so pass it through when it is a
+	# 40-hex SHA. No pin keeps them failing closed.
+	# shellcheck disable=SC2154
+	local _pin="${expected_head_sha:-}"
+	if [[ "$_pin" =~ ^[0-9a-f]{40}$ ]]; then
+		WORKER_BRIEFED_EXPECTED_HEAD="$_pin" worker_briefed_trust_verdict "$@" >/dev/null || verdict_rc=$?
+	else
+		worker_briefed_trust_verdict "$@" >/dev/null || verdict_rc=$?
+	fi
 	if declare -F _worker_briefed_sync_permanent_block_marker >/dev/null 2>&1; then
 		# The merge pass pins the head in _check_pr_merge_gates (dynamic scope);
 		# the marker sync falls back to a REST head read when it is absent.

@@ -298,6 +298,26 @@ WORKER_BRIEFED_EXPECTED_HEAD="$FULL_LOOP_EXPECTED_PR_HEAD_SHA"
 expect_parity 1 'services-sync Pulse pin mismatch denied on both paths'
 unset WORKER_BRIEFED_EXPECTED_HEAD FULL_LOOP_EXPECTED_PR_HEAD_SHA
 expect_parity 1 'services-sync missing pin denied on both paths'
+# GH#41322: the merge pass holds the pin only in a dynamic-scope local.
+merge_pass_verdict() {
+	local expected_head_sha="$1" rc=0
+	_attempt_worker_briefed_auto_merge 100 owner/repo origin:worker false 42 || rc=$?
+	return "$rc"
+}
+merge_pass_rc=0
+merge_pass_verdict 0123456789abcdef0123456789abcdef01234567 || merge_pass_rc=$?
+[[ "$merge_pass_rc" == 0 ]] || {
+	printf 'FAIL services-sync merge-pass local pin allowed (rc=%s)\n' "$merge_pass_rc" >&2
+	exit 1
+}
+printf 'PASS services-sync merge-pass local pin allowed\n'
+merge_pass_rc=0
+merge_pass_verdict "" || merge_pass_rc=$?
+[[ "$merge_pass_rc" == 1 ]] || {
+	printf 'FAIL services-sync merge-pass empty pin must deny (rc=%s)\n' "$merge_pass_rc" >&2
+	exit 1
+}
+printf 'PASS services-sync merge-pass empty pin denied\n'
 _merge_worker_briefed_gate_pinned 100 owner/repo 1
 [[ "$FULL_LOOP_EXPECTED_PR_HEAD_SHA" == 0123456789abcdef0123456789abcdef01234567 ]]
 printf 'PASS services-sync scope publishes the verified head as the full-loop merge pin\n'
