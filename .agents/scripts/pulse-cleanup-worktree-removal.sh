@@ -52,6 +52,35 @@ _cleanup_log_diagnostics() {
 	return 0
 }
 
+# GH#41391: record every refusal decision of a registry pass so the async
+# outcome line (refused=, skip_reasons=, outcome=no-progress) covers the passes
+# that actually retire trees, not only the guard's worktree-* log events.
+# A path-free process_observation cause is appended (for example
+# proc-observation-unavailable/inspection-not-enabled), because the pass's own
+# environment is the only reliable evidence of whether the opt-in was active.
+# Counts are refusal decisions per pass; a tree refused by one pass and removed
+# by a later one still counts, which only matters when nothing was removed.
+# Args: $1 = pass result JSON, $2 = pass kind: reclaim (decision "refuse") or
+#       observation (status "retained")
+# Appends "reason:count,..." (all reasons) to CLEANUP_WORKTREES_REFUSAL_REASONS.
+_cleanup_note_refusals() {
+	local result="$1"
+	local kind="$2"
+	local reasons=""
+	[[ "$kind" == reclaim || "$kind" == observation ]] || return 0
+	# shellcheck disable=SC2016 # jq program text, not shell expansion.
+	reasons=$(jq -r --arg kind "$kind" '[(.results // [])[]
+		| select(if $kind == "reclaim" then .decision == "refuse" else .status == "retained" end)
+		| ((.reason // "unknown") | tostring) as $reason
+		| ((.process_observation.cause? // "") | tostring) as $cause
+		| (if $cause == "" then $reason else $reason + "/" + $cause end)
+		| gsub("[^A-Za-z0-9._/-]"; "_")]
+		| group_by(.) | map("\(.[0]):\(length)") | join(",")' <<<"$result" 2>/dev/null) || return 0
+	[[ -n "$reasons" ]] || return 0
+	CLEANUP_WORKTREES_REFUSAL_REASONS="${CLEANUP_WORKTREES_REFUSAL_REASONS:+${CLEANUP_WORKTREES_REFUSAL_REASONS},}${reasons}"
+	return 0
+}
+
 # Always-on interim pass: removes worktrees whose work is provably finished while
 # cleanup_policy.decide_cleanup still lacks a production evidence collector. It
 # supplies none of that policy's six proofs and claims no cleanup authorization;
@@ -83,6 +112,7 @@ _cleanup_reclaim_finished_worktrees() {
 		| map("\(.reason | gsub("[[:space:],:]"; "_")):\(.count)") | join(",")' <<<"$result") || reasons=""
 	CLEANUP_WORKTREES_REMOVED_COUNT=$((CLEANUP_WORKTREES_REMOVED_COUNT + removed))
 	CLEANUP_WORKTREES_ARCHIVED_COUNT=$((CLEANUP_WORKTREES_ARCHIVED_COUNT + archived))
+	_cleanup_note_refusals "$result" reclaim
 	printf '[pulse-wrapper] Finished-worktree reclaim: removed=%s archived=%s refused=%s failed=%s deferred=%s resume_after=%s reclaimed_mib=%s reasons=%s\n' \
 		"$removed" "$archived" "$refused" "$failed" "$deferred" "${resume:-none}" "$reclaimed" "${reasons:-none}" >>"$LOGFILE"
 	return 0
@@ -111,6 +141,7 @@ _cleanup_observation_era_worktrees() {
 	# and assignment here would drop its removals from the stage metrics.
 	CLEANUP_WORKTREES_REMOVED_COUNT=$((CLEANUP_WORKTREES_REMOVED_COUNT + retired))
 	CLEANUP_WORKTREES_ARCHIVED_COUNT=$((CLEANUP_WORKTREES_ARCHIVED_COUNT + retired))
+	_cleanup_note_refusals "$result" observation
 	# Only the admission pass may acknowledge completion of the scheduled run.
 	printf '[pulse-wrapper] Observation-era cleanup: retired=%s retained=%s skipped_nondumpable=%s staging=%s\n' "$retired" "$retained" "$skipped_nondumpable" "$staging" >>"$LOGFILE"
 	return 0
@@ -125,6 +156,7 @@ cleanup_worktrees() {
 	CLEANUP_WORKTREES_REMOVED_COUNT=0
 	CLEANUP_WORKTREES_ARCHIVED_COUNT=0
 	CLEANUP_WORKTREES_ARCHIVE_FAILED_COUNT=0
+	CLEANUP_WORKTREES_REFUSAL_REASONS=""
 	[[ "${AIDEVOPS_LIFECYCLE_DISABLED:-0}" != 1 ]] || return 0
 	command -v jq >/dev/null 2>&1 || return 0
 	python=$(type -P python3) || return 0
