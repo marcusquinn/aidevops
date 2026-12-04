@@ -1506,6 +1506,37 @@ test_locked_issue_continuity() {
 		assert_verify "trusted status:${lifecycle_status} transition preserves continuously locked issue approval" issue 41 VERIFIED 0
 		lifecycle_event_id=$((lifecycle_event_id + 1))
 	done
+	return 0
+}
+
+# Dependency-pass label transitions plus the remaining fail-closed mutations.
+test_locked_issue_continuity_label_transitions() {
+	# GH#41394: the dependency pass swaps status:available for status:blocked plus
+	# needs-dependency (and back, including approval's own status handoff).
+	write_locked_issue_fixture true available
+	jq '.labels |= map(select(.name != "status:available")) | .labels += [{id:12,node_id:"L_12",name:"status:blocked"},{id:13,node_id:"L_13",name:"needs-dependency"}]' "${FIXTURES}/issue-41.json" >"${FIXTURES}/issue.tmp" && mv "${FIXTURES}/issue.tmp" "${FIXTURES}/issue-41.json"
+	append_issue_timeline_event '{"id":440,"node_id":"EV_440","event":"unlabeled","created_at":"2026-01-01T00:06:00Z","actor":{"id":1,"login":"maintainer","type":"User"},"label":{"name":"status:available"}}'
+	append_issue_timeline_event '{"id":441,"node_id":"EV_441","event":"labeled","created_at":"2026-01-01T00:06:01Z","actor":{"id":1,"login":"maintainer","type":"User"},"label":{"name":"status:blocked"}}'
+	append_issue_timeline_event '{"id":442,"node_id":"EV_442","event":"labeled","created_at":"2026-01-01T00:06:02Z","actor":{"id":1,"login":"maintainer","type":"User"},"label":{"name":"needs-dependency"}}'
+	assert_verify "dependency pass available to blocked plus needs-dependency preserves approval" issue 41 VERIFIED 0
+
+	write_locked_issue_fixture true blocked needs-dependency
+	jq '.labels |= map(select(.name != "status:blocked" and .name != "needs-dependency")) | .labels += [{id:12,node_id:"L_12",name:"status:available"}]' "${FIXTURES}/issue-41.json" >"${FIXTURES}/issue.tmp" && mv "${FIXTURES}/issue.tmp" "${FIXTURES}/issue-41.json"
+	append_issue_timeline_event '{"id":443,"node_id":"EV_443","event":"unlabeled","created_at":"2026-01-01T00:06:00Z","actor":{"id":1,"login":"maintainer","type":"User"},"label":{"name":"status:blocked"}}'
+	append_issue_timeline_event '{"id":444,"node_id":"EV_444","event":"unlabeled","created_at":"2026-01-01T00:06:01Z","actor":{"id":1,"login":"maintainer","type":"User"},"label":{"name":"needs-dependency"}}'
+	append_issue_timeline_event '{"id":445,"node_id":"EV_445","event":"labeled","created_at":"2026-01-01T00:06:02Z","actor":{"id":1,"login":"maintainer","type":"User"},"label":{"name":"status:available"}}'
+	assert_verify "approval handoff clearing blocked plus needs-dependency preserves approval" issue 41 VERIFIED 0
+
+	write_locked_issue_fixture true available
+	jq '.labels += [{id:13,node_id:"L_13",name:"needs-dependency"},{id:14,node_id:"L_14",name:"security"}]' "${FIXTURES}/issue-41.json" >"${FIXTURES}/issue.tmp" && mv "${FIXTURES}/issue.tmp" "${FIXTURES}/issue-41.json"
+	append_issue_timeline_event '{"id":446,"node_id":"EV_446","event":"labeled","created_at":"2026-01-01T00:06:00Z","actor":{"id":1,"login":"maintainer","type":"User"},"label":{"name":"needs-dependency"}}'
+	append_issue_timeline_event '{"id":447,"node_id":"EV_447","event":"labeled","created_at":"2026-01-01T00:06:01Z","actor":{"id":1,"login":"maintainer","type":"User"},"label":{"name":"security"}}'
+	assert_verify "unlisted label beside needs-dependency still stales approval" issue 41 STALE_APPROVAL 4
+
+	write_locked_issue_fixture true available
+	jq '.labels += [{id:13,node_id:"L_13",name:"needs-dependency"}]' "${FIXTURES}/issue-41.json" >"${FIXTURES}/issue.tmp" && mv "${FIXTURES}/issue.tmp" "${FIXTURES}/issue-41.json"
+	append_issue_timeline_event '{"id":448,"node_id":"EV_448","event":"labeled","created_at":"2026-01-01T00:06:00Z","actor":{"id":2,"login":"contributor","type":"User"},"label":{"name":"needs-dependency"}}'
+	assert_verify "unauthorized needs-dependency actor still stales approval" issue 41 STALE_APPROVAL 4
 
 	write_locked_issue_fixture
 	jq '.labels = [{id:8,node_id:"L_8",name:"security"}]' "${FIXTURES}/issue-41.json" >"${FIXTURES}/issue.tmp" && mv "${FIXTURES}/issue.tmp" "${FIXTURES}/issue-41.json"
@@ -1714,6 +1745,7 @@ lane_dispatch_audit() {
 
 lane_locked_continuity() {
 	test_locked_issue_continuity
+	test_locked_issue_continuity_label_transitions
 	test_unanchored_lock_signature
 	test_locked_issue_trusted_comment_continuity
 	return 0
