@@ -247,6 +247,10 @@ _merge_try_prospective_cache() (
 	if [[ -z "${GH_CONFIG_DIR:-}" ]]; then
 		export GH_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/gh"
 	fi
+	# A keyring-stored gh token (macOS Keychain) is found through the real HOME,
+	# not GH_CONFIG_DIR. Git keeps the empty homes; only the gh credential helper
+	# runs with this HOME (_merge_fetch_partial_objects, GH#41345).
+	export _MERGE_PROSPECTIVE_CREDENTIAL_HOME="$HOME"
 	export _MERGE_PROSPECTIVE_CACHE_STEP=1
 	export HOME="${context_root}/home" XDG_CONFIG_HOME="${context_root}/xdg"
 	export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1
@@ -404,7 +408,20 @@ _merge_fetch_partial_objects() {
 	local timeout_secs="${AIDEVOPS_PROSPECTIVE_FETCH_TIMEOUT:-300}"
 	local rc=0
 	local attempt=0
+	# Literal on purpose: the helper's shell expands the variable at run time.
+	# shellcheck disable=SC2016
+	local credential_helper='!gh auth git-credential'
 	[[ "$timeout_secs" =~ ^[1-9][0-9]*$ ]] || timeout_secs=300
+	# Fetches by object ID (stdin) advertise no haves, as Git's own promisor
+	# lazy fetch does. Otherwise the cached cache-base ref makes the server send
+	# a thin pack whose delta bases are blobs the blob:none store never had, and
+	# index-pack fails on the missing base (GH#41345).
+	local negotiation="consecutive"
+	[[ -z "$stdin_file" ]] || negotiation="noop"
+	if [[ "${_MERGE_PROSPECTIVE_CACHE_STEP:-0}" == "1" && "${_MERGE_PROSPECTIVE_CREDENTIAL_HOME:-}" == /* ]]; then
+		# shellcheck disable=SC2016
+		credential_helper='!HOME="$_MERGE_PROSPECTIVE_CREDENTIAL_HOME" gh auth git-credential'
+	fi
 	_merge_enable_prospective_promisor "$real_git" "$object_repo" || {
 		print_error "Merge blocked: unable to configure the bounded prospective fetch"
 		return 1
@@ -420,8 +437,8 @@ _merge_fetch_partial_objects() {
 	for attempt in 1 2; do
 		rc=0
 		_merge_run_bounded_isolated_git "$timeout_secs" "$stdin_file" "$real_git" \
-			-c credential.helper= -c 'credential.helper=!gh auth git-credential' \
-			-c core.askPass= -C "$object_repo" \
+			-c credential.helper= -c "credential.helper=${credential_helper}" \
+			-c core.askPass= -c "fetch.negotiationAlgorithm=${negotiation}" -C "$object_repo" \
 			fetch --quiet --no-tags --recurse-submodules=no --filter=blob:none "$@" \
 			2>"$stderr_file" || rc=$?
 		[[ "$rc" -ne 0 && "$attempt" -eq 1 ]] || break
