@@ -751,12 +751,14 @@ SLOW_FIRST_MARKER="${TEST_ROOT}/slow-first-git.seen"
 printf '#!/usr/bin/env bash\nif [[ ! -e %q ]]; then : >%q; exec sleep 6; fi\nexec %q "$@"\n' \
 	"$SLOW_FIRST_MARKER" "$SLOW_FIRST_MARKER" "$NATIVE_GIT" >"$SLOW_FIRST_GIT"
 chmod +x "$SLOW_FIRST_GIT"
-SLOW_FIRST_RC=0
-SLOW_FIRST_OUTPUT=$(env AIDEVOPS_CANONICAL_GIT_PROBE_TIMEOUT=1 python3 "$GUARD" --cwd "$UNREGISTERED_REPO" --argv-json '["add","x"]' --real-git "$SLOW_FIRST_GIT" 2>&1) || SLOW_FIRST_RC=$?
-if [[ "$SLOW_FIRST_RC" -eq 0 && -e "$SLOW_FIRST_MARKER" ]]; then
-	pass "slow first probe is retried and allows a non-canonical scratch repo"
+# GH#41415: a plain scratch repo under a temp root is classified by path, so a
+# git that never answers is not spawned and cannot block the command.
+SCRATCH_RC=0
+SCRATCH_OUTPUT=$(env AIDEVOPS_CANONICAL_GIT_PROBE_TIMEOUT=1 python3 "$GUARD" --cwd "$UNREGISTERED_REPO" --argv-json '["add","x"]' --real-git "$SLOW_GIT" 2>&1) || SCRATCH_RC=$?
+if [[ "$SCRATCH_RC" -eq 0 ]]; then
+	pass "plain temp scratch repo is allowed without a native probe"
 else
-	fail "slow first probe is retried for a scratch repo (rc=$SLOW_FIRST_RC output=$SLOW_FIRST_OUTPUT)"
+	fail "plain temp scratch repo must skip the probe (rc=$SCRATCH_RC output=$SCRATCH_OUTPUT)"
 fi
 rm -f "$SLOW_FIRST_MARKER"
 SLOW_FIRST_RC=0
