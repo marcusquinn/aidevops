@@ -31,6 +31,22 @@ PR_MATCH=""
 PR_MATCH_NUMBER=""
 CLASSIFY_SAFE=""
 CLASSIFY_REVIEW=""
+CLASSIFY_SKIP=""
+REVIEW_NO_EVIDENCE="unmerged/no closed evidence"
+# Per-branch PR head lookups (GH#41365): budget, usage and per-call results.
+MAX_LOOKUPS=500
+LOOKUPS=0
+LOOKUP_BUDGET_HIT=0
+LOOKUP_DISABLED=0
+LOOKUP_STATUS=""
+LOOKUP_OPEN=0
+LOOKUP_MERGED_ROWS=""
+LOOKUP_CLOSED_ROWS=""
+# Merged/closed evidence authorizes deletion, so it is restricted to
+# same-repository heads and carries the head SHA and PR number for tip binding
+# (GH#36601). $slug is a jq variable bound with --arg by each caller.
+# shellcheck disable=SC2016
+SAME_REPO_PR_ROWS_JQ='select(((.head.repo.full_name // "") | ascii_downcase) == ($slug | ascii_downcase)) | [.head.ref, (.head.sha // ""), (.number | tostring)] | @tsv'
 
 usage() {
 	cat <<'EOF'
@@ -45,8 +61,14 @@ Options:
   --remote NAME         Remote to audit (default: origin)
   --apply, --delete     Delete safe candidates (default: dry-run)
   --include-closed-pr   Treat closed-without-merge PR branches as safe candidates
+  --max-lookups N       Cap per-branch PR lookups per run (default 500)
   --skip-fetch          Do not fetch/prune before scanning (tests/offline only)
   -h, --help            Show this help
+
+PR evidence first comes from the 200 most recent PRs. Branches still lacking
+evidence get one bounded per-branch PR lookup, capped by --max-lookups; rerun
+with a higher cap to continue a large backlog. A failed or skipped lookup never
+authorizes deletion.
 
 Fetch/prune runs through an isolated linked worktree because canonical
 checkouts refuse `git fetch`. --apply refuses to run when that fetch fails.
@@ -82,6 +104,14 @@ parse_args() {
 		--include-closed-pr)
 			INCLUDE_CLOSED_PR=1
 			shift
+			;;
+		--max-lookups)
+			MAX_LOOKUPS="${2:-}"
+			if [[ ! "$MAX_LOOKUPS" =~ ^[0-9]+$ ]]; then
+				print_error "--max-lookups requires a non-negative integer"
+				exit 1
+			fi
+			shift 2
 			;;
 		--skip-fetch)
 			SKIP_FETCH=1
@@ -157,10 +187,7 @@ gh_pr_branches() {
 	[[ -n "$slug" ]] || return 0
 	# Open PRs only protect branches, so a name match (including a fork head
 	# with the same ref) stays conservative. Merged/closed evidence authorizes
-	# deletion, so it is restricted to same-repository heads and carries the
-	# head SHA and PR number for tip binding (GH#36601).
-	# shellcheck disable=SC2016 # $slug is a jq variable bound with --arg below.
-	local same_repo_rows='select(((.head.repo.full_name // "") | ascii_downcase) == ($slug | ascii_downcase)) | [.head.ref, (.head.sha // ""), (.number | tostring)] | @tsv'
+	# deletion, so it uses SAME_REPO_PR_ROWS_JQ (GH#36601).
 	case "$state" in
 	open)
 		api_state="open"
@@ -168,11 +195,11 @@ gh_pr_branches() {
 		;;
 	merged)
 		api_state="closed"
-		jq_filter=".[] | select(.merged_at != null) | ${same_repo_rows}"
+		jq_filter=".[] | select(.merged_at != null) | ${SAME_REPO_PR_ROWS_JQ}"
 		;;
 	closed)
 		api_state="closed"
-		jq_filter=".[] | select(.merged_at == null) | ${same_repo_rows}"
+		jq_filter=".[] | select(.merged_at == null) | ${SAME_REPO_PR_ROWS_JQ}"
 		;;
 	*) return 0 ;;
 	esac
@@ -189,6 +216,71 @@ gh_pr_branches() {
 		[[ "$page_count" -lt 100 ]] && break
 		page=$((page + 1))
 	done
+	return 0
+}
+
+# Per-branch PR lookup for branches the 200-PR bulk window left without
+# evidence (GH#41365), mirroring local-branch-cleanup-helper.sh
+# closed_pr_lookup. Every request counts against --max-lookups. Sets
+# LOOKUP_STATUS to ok|budget|unavailable|disabled; on ok also sets LOOKUP_OPEN
+# and same-repository LOOKUP_MERGED_ROWS / LOOKUP_CLOSED_ROWS in the
+# gh_pr_branches row format. state=all lets an open PR outside the bulk open
+# window protect the branch at no extra request cost.
+pr_head_lookup() {
+	local branch="$1"
+	local slug=""
+	local encoded_head=""
+	local page=1
+	local page_json=""
+	local page_count=0
+	local open_count=0
+	local merged_rows=""
+	local closed_rows=""
+	LOOKUP_STATUS="disabled"
+	LOOKUP_OPEN=0
+	LOOKUP_MERGED_ROWS=""
+	LOOKUP_CLOSED_ROWS=""
+	[[ "${AIDEVOPS_REMOTE_BRANCH_CLEANUP_SKIP_GH:-0}" != "1" ]] || return 0
+	command -v gh >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 0
+	LOOKUP_STATUS="unavailable"
+	# One API failure stops further lookups this run instead of spending the
+	# whole budget against an unavailable or rate-limited API.
+	[[ "$LOOKUP_DISABLED" -eq 0 ]] || return 0
+	slug=$(repo_slug)
+	[[ "$slug" == */* ]] || return 0
+	encoded_head=$(printf '%s' "${slug%/*}:${branch}" | jq -sRr @uri 2>/dev/null) || return 0
+	while [[ "$page" -le 10 ]]; do
+		if [[ "$LOOKUPS" -ge "$MAX_LOOKUPS" ]]; then
+			LOOKUP_STATUS="budget"
+			LOOKUP_BUDGET_HIT=1
+			return 0
+		fi
+		LOOKUPS=$((LOOKUPS + 1))
+		if ! page_json=$(AIDEVOPS_GH_ROUTE_DECISION="remote-branch-cleanup-pr-head-lookup-rest" \
+			gh api "repos/${slug}/pulls?state=all&head=${encoded_head}&per_page=100&page=${page}" \
+			2>/dev/null); then
+			LOOKUP_DISABLED=1
+			return 0
+		fi
+		page_count=$(printf '%s' "$page_json" | jq -r 'if type == "array" then length else -1 end' 2>/dev/null) || return 0
+		[[ "$page_count" =~ ^[0-9]+$ ]] || return 0
+		open_count=$(printf '%s' "$page_json" | jq -r --arg b "$branch" \
+			'[.[] | select(.state == "open" and .head.ref == $b)] | length' 2>/dev/null) || return 0
+		[[ "$open_count" =~ ^[0-9]+$ ]] || return 0
+		[[ "$open_count" -eq 0 ]] || LOOKUP_OPEN=1
+		merged_rows=$(printf '%s' "$page_json" | jq -r --arg slug "$slug" --arg b "$branch" \
+			".[] | select(.head.ref == \$b and .merged_at != null) | ${SAME_REPO_PR_ROWS_JQ}" 2>/dev/null) || return 0
+		closed_rows=$(printf '%s' "$page_json" | jq -r --arg slug "$slug" --arg b "$branch" \
+			".[] | select(.head.ref == \$b and .state == \"closed\" and .merged_at == null) | ${SAME_REPO_PR_ROWS_JQ}" 2>/dev/null) || return 0
+		[[ -z "$merged_rows" ]] || LOOKUP_MERGED_ROWS+="${merged_rows}"$'\n'
+		[[ -z "$closed_rows" ]] || LOOKUP_CLOSED_ROWS+="${closed_rows}"$'\n'
+		if [[ "$page_count" -lt 100 ]]; then
+			LOOKUP_STATUS="ok"
+			return 0
+		fi
+		page=$((page + 1))
+	done
+	# More than 10 pages of PRs for one head is incomplete evidence.
 	return 0
 }
 
@@ -488,9 +580,70 @@ sync_default_branch_after_cleanup() {
 	return 0
 }
 
+# Apply one SHA-bound PR evidence set. kind: merged|closed. Returns 0 only when
+# it set CLASSIFY_SAFE; a differing head replaces only the no-evidence reason.
+apply_pr_evidence() {
+	local kind="$1"
+	local branch="$2"
+	local tip="$3"
+	local rows="$4"
+	local suffix=""
+	[[ -n "$rows" ]] || return 1
+	# Closed-without-merge evidence only exists under --include-closed-pr.
+	[[ "$kind" == merged ]] || suffix=" (--include-closed-pr)"
+	pr_head_evidence "$branch" "$tip" "$rows"
+	case "$PR_MATCH" in
+	sha)
+		CLASSIFY_SAFE="${kind} PR #${PR_MATCH_NUMBER} head SHA${suffix}"
+		return 0
+		;;
+	ancestor)
+		CLASSIFY_SAFE="${kind} PR #${PR_MATCH_NUMBER} head ancestor${suffix}"
+		return 0
+		;;
+	differs)
+		if [[ "$CLASSIFY_REVIEW" == "$REVIEW_NO_EVIDENCE" ]]; then
+			CLASSIFY_REVIEW="tip differs from ${kind} PR #${PR_MATCH_NUMBER} head"
+		fi
+		;;
+	esac
+	return 1
+}
+
+# Fallback for branches the bulk window left without evidence (GH#41365).
+# Budget exhaustion and lookup failures keep the branch in review.
+classify_from_head_lookup() {
+	local branch="$1"
+	local tip="$2"
+	pr_head_lookup "$branch"
+	case "$LOOKUP_STATUS" in
+	ok) ;;
+	budget)
+		CLASSIFY_REVIEW="lookup budget exhausted"
+		return 0
+		;;
+	unavailable)
+		CLASSIFY_REVIEW="PR lookup unavailable"
+		return 0
+		;;
+	*) return 0 ;;
+	esac
+	if [[ "$LOOKUP_OPEN" -eq 1 ]]; then
+		CLASSIFY_SKIP="open PR exists"
+		return 0
+	fi
+	if apply_pr_evidence merged "$branch" "$tip" "$LOOKUP_MERGED_ROWS"; then
+		return 0
+	fi
+	[[ "$INCLUDE_CLOSED_PR" == "1" ]] || return 0
+	apply_pr_evidence closed "$branch" "$tip" "$LOOKUP_CLOSED_ROWS" || true
+	return 0
+}
+
 # Classify one remote branch from SHA-bound evidence only. Sets CLASSIFY_SAFE
-# to the deletion reason, or leaves it empty with CLASSIFY_REVIEW explaining
-# why the branch needs manual review.
+# to the deletion reason, CLASSIFY_SKIP when a per-branch lookup found an open
+# PR, or leaves both empty with CLASSIFY_REVIEW explaining why the branch needs
+# manual review.
 classify_branch() {
 	local branch="$1"
 	local tip="$2"
@@ -499,7 +652,8 @@ classify_branch() {
 	local merged_prs="$5"
 	local closed_prs="$6"
 	CLASSIFY_SAFE=""
-	CLASSIFY_REVIEW="unmerged/no closed evidence"
+	CLASSIFY_SKIP=""
+	CLASSIFY_REVIEW="$REVIEW_NO_EVIDENCE"
 	if [[ -z "$tip" ]]; then
 		CLASSIFY_REVIEW="unable to resolve remote-tracking ref"
 		return 0
@@ -508,29 +662,14 @@ classify_branch() {
 		CLASSIFY_SAFE="merged to ${default}"
 		return 0
 	fi
-	pr_head_evidence "$branch" "$tip" "$merged_prs"
-	case "$PR_MATCH" in
-	sha)
-		CLASSIFY_SAFE="merged PR #${PR_MATCH_NUMBER} head SHA"
+	if apply_pr_evidence merged "$branch" "$tip" "$merged_prs"; then
 		return 0
-		;;
-	ancestor)
-		CLASSIFY_SAFE="merged PR #${PR_MATCH_NUMBER} head ancestor"
+	fi
+	if apply_pr_evidence closed "$branch" "$tip" "$closed_prs"; then
 		return 0
-		;;
-	differs) CLASSIFY_REVIEW="tip differs from merged PR #${PR_MATCH_NUMBER} head" ;;
-	esac
-	[[ -n "$closed_prs" ]] || return 0
-	pr_head_evidence "$branch" "$tip" "$closed_prs"
-	case "$PR_MATCH" in
-	sha) CLASSIFY_SAFE="closed PR #${PR_MATCH_NUMBER} head SHA (--include-closed-pr)" ;;
-	ancestor) CLASSIFY_SAFE="closed PR #${PR_MATCH_NUMBER} head ancestor (--include-closed-pr)" ;;
-	differs)
-		if [[ "$CLASSIFY_REVIEW" == "unmerged/no closed evidence" ]]; then
-			CLASSIFY_REVIEW="tip differs from closed PR #${PR_MATCH_NUMBER} head"
-		fi
-		;;
-	esac
+	fi
+	[[ "$CLASSIFY_REVIEW" == "$REVIEW_NO_EVIDENCE" ]] || return 0
+	classify_from_head_lookup "$branch" "$tip"
 	return 0
 }
 
@@ -595,7 +734,10 @@ scan_branches() {
 		tip=$(repo_git rev-parse --verify "refs/remotes/${REMOTE_NAME}/${branch}" 2>/dev/null) || tip=""
 		classify_branch "$branch" "$tip" "$default" "$default_tip" "$merged_prs" "$closed_prs"
 
-		if [[ -n "$CLASSIFY_SAFE" ]]; then
+		if [[ -n "$CLASSIFY_SKIP" ]]; then
+			print_candidate "$skip_action" "$branch" "$CLASSIFY_SKIP"
+			skip_count=$((skip_count + 1))
+		elif [[ -n "$CLASSIFY_SAFE" ]]; then
 			safe_count=$((safe_count + 1))
 			if [[ "$APPLY" == "1" ]]; then
 				delete_branch "$branch" "$tip"
@@ -609,6 +751,15 @@ scan_branches() {
 	done < <(remote_branches)
 
 	printf '\nSummary: safe=%s skipped=%s review=%s\n' "$safe_count" "$skip_count" "$review_count"
+	if [[ "$LOOKUPS" -gt 0 || "$LOOKUP_BUDGET_HIT" -eq 1 ]]; then
+		printf 'PR head lookups: used=%s max=%s\n' "$LOOKUPS" "$MAX_LOOKUPS"
+	fi
+	if [[ "$LOOKUP_BUDGET_HIT" -eq 1 ]]; then
+		printf 'Lookup budget exhausted; rerun with a higher --max-lookups to classify the remaining review branches.\n'
+	fi
+	if [[ "$LOOKUP_DISABLED" -eq 1 ]]; then
+		print_warning "PR head lookup failed; remaining branches without bulk evidence stay in review"
+	fi
 	if [[ "$APPLY" != "1" ]]; then
 		printf 'Dry-run only. Re-run with --apply to delete safe candidates.\n'
 	fi

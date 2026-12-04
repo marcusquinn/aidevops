@@ -102,8 +102,16 @@ reservation immediately with the same `abandoned-prepublication` receipt. This
 owner-only path re-reads the lane, requires the operation token and exact local
 host/PID/start identity, and uses CAS; it cannot release another live executor,
 foreign/legacy ownership, recovery state, or a concurrent `preparing` transition.
-It performs no publication or tag mutation. After successful cleanup, refresh the
-reviewed source set and retry the authorized release command without waiting.
+It performs no publication or tag mutation. After successful cleanup, retry the
+authorized same-source release command without waiting. If the abandoned lane has
+a pinned snapshot and persisted authorization, the retry preserves that snapshot,
+baseline and authorization audit even if ordinary merges have advanced `main`.
+Omit the optional expected-sources assertion or supply the original exact manifest;
+a refreshed `release sources` preview describes current `main`, not permission to
+repin the abandoned snapshot. A different manifest is refused before version/tag
+mutation. Acquisition validates the modern abandonment proof, retains the pin and
+prior receipt, and rotates executor ownership through the existing remote CAS.
+Conflicting artifacts, recovery transactions or mismatched authorization refuse.
 If an executor dies without this cleanup, the ordinary dead-owner grace still
 applies; status prints the reservation timestamp and guarded recovery command,
 not a `patch` retry that cannot resume the reserved lane.

@@ -275,7 +275,15 @@ _dashboard_public_model_access() {
 		printf '%s' "available"
 		return 0
 	fi
-	printf '%s' "unavailable"
+	# Reuse Pulse's timestamped local snapshot; never inspect pool credentials.
+	local snapshot="${HOME}/.aidevops/cache/pulse-underfill-capacity.json"
+	jq -er '
+		(.timestamp | numbers) as $timestamp | (.pool_available | numbers) as $pool
+		| select($timestamp <= now and now - $timestamp <= 900)
+		| if $pool > 0 then "available"
+		  elif $pool == 0 then "unavailable"
+		  else "unknown" end
+	' "$snapshot" 2>/dev/null || printf '%s' "$_DASHBOARD_UNKNOWN"
 	return 0
 }
 
@@ -385,7 +393,7 @@ _gather_worker_zero_diagnostics() {
 	local metrics_file="${HOME}/.aidevops/logs/headless-runtime-metrics.jsonl"
 	local dispatch_stages_file="${HOME}/.aidevops/logs/dispatch-stages.tsv"
 	local pulse_log="${LOGFILE:-${HOME}/.aidevops/logs/pulse.log}"
-	local last_worker_spawn last_spawn_failure last_stage auth_summary blocker_hint
+	local last_worker_spawn last_spawn_failure last_stage model_access blocker_hint
 	# Scope evidence to this dashboard's repository when known: the logs are
 	# shared across every managed repository, including private ones.
 	local metrics_scope="" slug_scope=""
@@ -396,7 +404,7 @@ _gather_worker_zero_diagnostics() {
 	last_worker_spawn=$(_dashboard_latest_match "$metrics_file" '"role":"worker"' "$metrics_scope")
 	last_spawn_failure=$(_dashboard_latest_match "$pulse_log" 'Launch validation failed' "$slug_scope")
 	last_stage=$(_dashboard_latest_match "$dispatch_stages_file" 'dispatch' "$slug_scope")
-	auth_summary=$(_dashboard_provider_auth_summary)
+	model_access=$(_dashboard_public_model_access "$(_dashboard_provider_auth_summary)")
 
 	blocker_hint="unknown — inspect pulse-current-state-helper.sh --window 15m"
 	if [[ "$max_workers" =~ ^[0-9]+$ && "$max_workers" -eq 0 ]]; then
@@ -405,7 +413,7 @@ _gather_worker_zero_diagnostics() {
 		blocker_hint="no eligible work visible on dashboard repo"
 	elif [[ "$last_spawn_failure" != "$_DASHBOARD_NONE" ]]; then
 		blocker_hint="worker launch failure"
-	elif [[ "$auth_summary" == *"OpenAI: missing"* && "$auth_summary" == *"Anthropic: missing"* ]]; then
+	elif [[ "$model_access" == "unavailable" ]]; then
 		blocker_hint="auth/model unavailable"
 	elif [[ "$sys_load_ratio" =~ ^[0-9]+$ && "$sys_load_ratio" -ge 90 ]]; then
 		blocker_hint="resource gate: high CPU/load"
@@ -417,7 +425,7 @@ _gather_worker_zero_diagnostics() {
 | Signal | Value |
 | --- | --- |
 | Diagnosis | ${blocker_hint} |
-| Model access | $(_dashboard_public_model_access "$auth_summary") |
+| Model access | ${model_access} |
 | Last worker run | $(_dashboard_summarise_worker_spawn "$last_worker_spawn") |
 | Last launch failure | $(_dashboard_summarise_launch_failure "$last_spawn_failure") |
 | Last dispatch stage | $(_dashboard_summarise_dispatch_stage "$last_stage") |
@@ -467,6 +475,39 @@ _render_open_pr_table() {
 	return 0
 }
 
+# Use the same read-only classification as Pulse. Scope by repository and
+# exact listed head; only render PR numbers, never raw hold text.
+_dashboard_runtime_pending_section() {
+	local repo="$1" pr_json="$2" numbers="" pr="" head="" notice="" waiting=""
+	local attempted=0 budget=0 rc=0 deadline=$((SECONDS + 20))
+	numbers=$(jq -r '[.[] | select(any(.labels[]?; .name == "hold-for-review"))
+		| select((.number | numbers) and (.headRefOid | strings | test("^[0-9a-f]{40}$")))]
+		| .[] | [.number, .headRefOid] | @tsv' <<<"$pr_json") || return 0
+	[[ -n "$numbers" ]] || return 0
+	while IFS=$'\t' read -r pr head; do
+		budget=$((deadline - SECONDS))
+		if ((attempted >= 3 || budget <= 0)); then
+			printf '\n_Additional held PRs were not classified in this refresh._\n'
+			break
+		fi
+		attempted=$((attempted + 1))
+		rc=0
+		notice=$(timeout_sec "$budget" "${BASH_SOURCE[0]%/*}/full-loop-helper.sh" runtime-pending-notice "$pr" "$repo" 2>/dev/null) || rc=$?
+		if ((rc == 124)); then
+			printf '\n_Held PR classification timed out in this refresh._\n'
+			break
+		fi
+		((rc == 0)) || continue
+		if jq -e --arg repo "$repo" --arg head "$head" --argjson pr "$pr" \
+			'.repo == $repo and .head == $head and .pr == $pr and .level == "runtime-pending" and .verifier != "worker-eligible"' \
+			<<<"$notice" >/dev/null 2>&1; then
+			waiting="${waiting}${waiting:+, }#${pr}"
+		fi
+	done <<<"$numbers"
+	[[ -z "$waiting" ]] || printf '\n**Waiting for interactive runtime verification:** %s\n' "$waiting"
+	return 0
+}
+
 _gather_health_stats() {
 	local repo_slug="$1"
 	local repo_path="$2"
@@ -477,7 +518,7 @@ _gather_health_stats() {
 	# PASS/FAIL/PENDING via REST check-suites (separate budget pool).
 	local pr_json
 	pr_json=$(gh pr list --repo "$repo_slug" --state open \
-		--json number,title,headRefName,headRefOid,updatedAt,reviewDecision \
+		--json number,title,headRefName,headRefOid,updatedAt,reviewDecision,labels \
 		--limit 100 2>/dev/null) || pr_json="[]"
 	local pr_count
 	pr_count=$(echo "$pr_json" | jq 'length')
@@ -540,7 +581,7 @@ _gather_health_stats() {
 
 	# PRs table — REST-derived check status by PR number (GH#21799).
 	local prs_md
-	prs_md=$(_render_open_pr_table "$pr_json" "$pr_checks_json")
+	prs_md=$(_render_open_pr_table "$pr_json" "$pr_checks_json"; _dashboard_runtime_pending_section "$repo_slug" "$pr_json")
 	local worker_zero_diagnostics_md
 	worker_zero_diagnostics_md=$(_gather_worker_zero_diagnostics \
 		"$worker_count" "$max_workers" "$assigned_issue_count" "$total_issue_count" \

@@ -71,6 +71,8 @@ export AIDEVOPS_TEMP_DIR="${TMP}/agent-tmp"
 mkdir -p "$AIDEVOPS_TEMP_DIR"
 
 export LOGFILE="${TMP}/test-pulse.log"
+# GH#41374: repeated-failure streaks stay in the fixture, never the operator's logs.
+export AIDEVOPS_DISPATCH_PRECREATE_STREAK_DIR="${TMP}/precreate-streaks"
 export SCRIPT_DIR="$TMP"
 export PULSE_STATS_FILE="${TMP}/pulse-stats.json"
 # Fake legacy trees must not read the operator's lifecycle registry/config.
@@ -1638,6 +1640,101 @@ if test_rejected_head_reuse_fence; then
 	pass "closed unmerged PR head is never resumed; open/merged/no-PR/unverified keep same-runner resume"
 else
 	fail "rejected-head reuse fence (GH#38355)"
+fi
+
+test_retiring_container_does_not_block_fresh_launch() (
+	# GH#41374: real Git state; only lifecycle classification is stubbed.
+	local sandbox="${TMP}/retiring-container" repo_slug="owner/repo" rc=0
+	local branch="feature/auto-20261204-081300-gh41374"
+	local LOGFILE="$sandbox/diagnostic.log" CLASSIFY_CALLS="$sandbox/classify-calls"
+	mkdir -p "$sandbox/repo" "$sandbox/.lifecycle-retire-abc123" || return 1
+	unset -f git # the file-level git stub would hide real repository state
+	unset _PULSE_DISPATCH_WORKER_SYSTEMD_LOADED
+	source "${SCRIPTS_DIR}/pulse-dispatch-worker-systemd.sh"
+	local classify_mode="unavailable"
+	_dlw_classify_reuse_candidate() {
+		printf '%s\n' "$1" >>"$CLASSIFY_CALLS"
+		case "$classify_mode" in
+		unavailable) return 1 ;;
+		excluded) return 0 ;;
+		esac
+		return 1
+	}
+	git -C "$sandbox/repo" init -q || return 1
+	local -x GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.invalid
+	git -C "$sandbox/repo" commit -q --allow-empty -m initial || return 1
+	git -C "$sandbox/repo" worktree add -q -b "$branch" "$sandbox/.lifecycle-retire-abc123/tree" || return 1
+	: >"$CLASSIFY_CALLS"
+	# The staging container is excluded before classification: no refusal, no read.
+	_dlw_select_issue_worktree "$sandbox/repo" 41374 "$repo_slug" || rc=$?
+	[[ "$rc" -eq 1 && -z "$_DLW_REUSE_REFUSAL" && -z "$_DLW_REUSE_PATH" ]] || return 1
+	[[ ! -s "$CLASSIFY_CALLS" ]] || return 1
+	grep -q 'WORKTREE_REUSE_RETIRING_CONTAINER issue=#41374' "$LOGFILE" || return 1
+	# A live tree whose evidence is unavailable still refuses; never first-match.
+	git -C "$sandbox/repo" worktree add -q -b "${branch}-live" "$sandbox/live-gh41374" || return 1
+	rc=0
+	_dlw_select_issue_worktree "$sandbox/repo" 41374 "$repo_slug" || rc=$?
+	[[ "$rc" -eq 2 && "$_DLW_REUSE_REFUSAL" == worktree_reuse_evidence_unavailable ]] || return 1
+	# A generation-excluded tree (not open at its own path) is skipped, not refused.
+	classify_mode="excluded"
+	rc=0
+	_dlw_select_issue_worktree "$sandbox/repo" 41374 "$repo_slug" || rc=$?
+	[[ "$rc" -eq 1 && -z "$_DLW_REUSE_REFUSAL" ]] || return 1
+	# A delivered merged-partial head needs no classification to be skipped.
+	classify_mode="unavailable"
+	_dlw_reuse_head_delivered() { [[ "$1" == "$sandbox/live-gh41374" ]]; return $?; }
+	rc=0
+	_dlw_select_issue_worktree "$sandbox/repo" 41374 "$repo_slug" "${branch}-live"$'\t'"deadbeef" || rc=$?
+	[[ "$rc" -eq 1 && -z "$_DLW_REUSE_REFUSAL" ]] || return 1
+	grep -q "WORKTREE_REUSE_MERGED_PARTIAL issue=#41374 branch=${branch}-live action=fresh_branch_from_base" "$LOGFILE" || return 1
+	return 0
+)
+if test_retiring_container_does_not_block_fresh_launch; then
+	pass "retiring container and closed generation are excluded from reuse; unclassifiable live trees still refuse"
+else
+	fail "retiring container / excluded generation must not block a fresh launch (GH#41374)"
+fi
+
+test_precreate_failure_streak_escalates_once() (
+	# GH#41374: the same pre-creation failure repeating for one issue escalates once.
+	local issue=41374 repo="owner/repo" streak_log="${TMP}/streak.log" file="" count=0
+	local LOGFILE="$streak_log"
+	: >"$LOGFILE"
+	rm -rf "$AIDEVOPS_DISPATCH_PRECREATE_STREAK_DIR"
+	_dlw_precreate_streak_record "$issue" "$repo" worktree_reuse_evidence_unavailable
+	_dlw_precreate_streak_record "$issue" "$repo" worktree_reuse_evidence_unavailable
+	[[ "$_DLW_PRECREATE_STREAK_COUNT" == 2 ]] || return 1
+	! grep -q WORKTREE_PRECREATION_REPEATED "$LOGFILE" || return 1
+	_dlw_precreate_streak_record "$issue" "$repo" worktree_reuse_evidence_unavailable
+	[[ "$_DLW_PRECREATE_STREAK_COUNT" == 3 ]] || return 1
+	_dlw_precreate_streak_record "$issue" "$repo" worktree_reuse_evidence_unavailable
+	count=$(grep -c 'WORKTREE_PRECREATION_REPEATED issue=#41374 repo=owner/repo reason=worktree_reuse_evidence_unavailable attempts=3' "$LOGFILE") || true
+	[[ "$count" == 1 && "$_DLW_PRECREATE_STREAK_COUNT" == 4 ]] || return 1
+	# A different reason restarts the streak; a ready worktree clears it.
+	_dlw_precreate_streak_record "$issue" "$repo" worktree_owner_unavailable
+	[[ "$_DLW_PRECREATE_STREAK_COUNT" == 1 ]] || return 1
+	file=$(_dlw_precreate_streak_file "$issue" "$repo") || return 1
+	[[ -f "$file" ]] || return 1
+	_dlw_precreate_streak_reset "$issue" "$repo"
+	[[ ! -e "$file" ]] || return 1
+	# Past the threshold the report names its own reason and still skips dispatch.
+	_DLW_PRECREATE_FAILURE_REASON=worktree_reuse_evidence_unavailable
+	_dlw_report_precreate_failure "$issue" "$repo" || true
+	_dlw_report_precreate_failure "$issue" "$repo" || true
+	_dlw_report_precreate_failure "$issue" "$repo" || true
+	[[ "$_DLW_LAST_PRE_RUNTIME_FAILURE" == worktree_precreation_repeated ]] || return 1
+	# A differently classified failure breaks the streak: later failures are not consecutive.
+	_DLW_PRECREATE_FAILURE_REASON=worktree_reuse_sealed_generation
+	_dlw_report_precreate_failure "$issue" "$repo" || true
+	_DLW_PRECREATE_FAILURE_REASON=worktree_reuse_evidence_unavailable
+	_dlw_report_precreate_failure "$issue" "$repo" || true
+	[[ "$_DLW_LAST_PRE_RUNTIME_FAILURE" == worktree_precreation_failed ]] || return 1
+	return 0
+)
+if test_precreate_failure_streak_escalates_once; then
+	pass "repeated same-reason pre-creation failure escalates once and reports under its own reason"
+else
+	fail "repeated pre-creation failure escalation (GH#41374)"
 fi
 
 # =============================================================================

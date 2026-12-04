@@ -150,6 +150,36 @@ journal owns it, is reported as `needs-operator-review` with
 `reason: staging-container-unjournaled` and is never deleted. The sweep is
 bounded to two containers per pass and does not consume the attempt limit.
 
+Before re-entering a journaled retirement, the sweep observes the generation's
+unfinished admitted runs (`reconcile_owner_runs`): a run whose recorded process
+identity is gone becomes `ended`, while a live or unobservable owner is left
+untouched. A killed owner's unfinished teardown therefore stops stranding the
+container. When the journaled retirement is still refused by a guard
+(`ValueError`, for example `retirement-owner-evidence-changed` or
+`interrupted-removal-content-changed`), the pass journals
+`retirement-staging-escalated` once and reports `status: needs-operator-review`,
+`classification: terminal`, the concrete `reason` and a `recovery` command that
+resumes the same journaled retirement (`reconcile` first for owner-evidence
+refusals, then `retire-worktree` with the plan's own path, generation, repository,
+base branch and archive root). Later passes keep retrying and report
+`already-escalated`; transient I/O, database and process-census failures stay
+`retained` and are never escalated (GH#41374). The recovery command runs every
+dirty-content, identity and idle guard; it grants no removal authority.
+
+Dispatch never reuses these containers. `worker-registry.py reuse-status` reports a
+tree whose generation is not the open one bound to its path (a relocated private
+container, or a closed or unregistered generation) as `reuse: excluded`, and the
+dispatcher's reuse selection also skips any candidate under `.lifecycle-retire-*` or
+`.legacy-retire-*` before classification. Neither refuses the launch, so the issue
+gets a fresh branch from base while the container retires. Any other unavailable
+evidence still refuses the launch, except for a candidate whose head the launcher
+already retires from reuse (closed-PR rejected head or delivered merged-partial
+head). The dispatcher also counts consecutive same-reason `worktree_precreation_failed`
+outcomes per issue (`AIDEVOPS_DISPATCH_PRECREATE_STREAK_THRESHOLD`, default 3, within
+six hours): at the threshold it logs one `WORKTREE_PRECREATION_REPEATED` line and
+reports later attempts as `worktree_precreation_repeated`; a ready worktree clears
+the streak.
+
 Preview (no filesystem or registry writes):
 
 ```bash

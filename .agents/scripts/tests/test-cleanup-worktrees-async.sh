@@ -177,6 +177,7 @@ cleanup_worktrees() {
 	printf 'MOCK_RAN\n' >>"${mock_ran_file}"
 	printf '%s\n' "\${1:-unset}" >>"${TEST_DIR}/cleanup-budget"
 	[[ ! -f "${TEST_DIR}/mock-cleanup-events" ]] || cat "${TEST_DIR}/mock-cleanup-events" >>"\$LOGFILE"
+	[[ ! -f "${TEST_DIR}/mock-refusal-reasons" ]] || CLEANUP_WORKTREES_REFUSAL_REASONS=\$(cat "${TEST_DIR}/mock-refusal-reasons")
 	return 0
 }
 STUB
@@ -756,6 +757,29 @@ test_refusal_summary_counts_reasons_and_no_progress() {
 	return 0
 }
 
+# GH#41391: refusal decisions of the registry passes (reclaim, observation-era)
+# log only summary lines, so they arrive via CLEANUP_WORKTREES_REFUSAL_REASONS
+# and must be merged into refused=/skip_reasons=; malformed entries are ignored.
+test_refusal_summary_includes_registry_pass_reasons() {
+	local cleanup_log="${TEST_DIR}/.aidevops/logs/cleanup_worktrees.log"
+	local events="${TEST_DIR}/mock-cleanup-events"
+	local reasons="${TEST_DIR}/mock-refusal-reasons"
+	local summary=""
+	rm -f "$cleanup_log"
+	printf '%s\n' "[2026-12-04T00:00:00Z] [worktree-helper.sh] worktree-skipped: /wt/d — open-pr — mode=skipped" >"$events"
+	printf '%s' 'proc-observation-unavailable/inspection-not-enabled:3,open-pr:1,bad entry:2,nocount:x,:4' >"$reasons"
+	MOCK_CLEANUP_EXIT=0 run_helper_in_isolation || true
+	summary=$(grep -F '[cleanup-worktrees-async] outcome=' "$cleanup_log" 2>/dev/null | tail -n 1) || summary=""
+	rm -f "$events" "$reasons"
+	if [[ "$summary" == *"outcome=no-progress removed=0 archived=0 archive_failed=0 refused=5 skip_reasons=proc-observation-unavailable/inspection-not-enabled:3,open-pr:2" ]]; then
+		print_result "refusal-summary: registry pass refusals count toward refused and no-progress" 0
+	else
+		print_result "refusal-summary: registry pass refusals count toward refused and no-progress" 1 \
+			"unexpected summary: ${summary:-<missing>}"
+	fi
+	return 0
+}
+
 test_missing_metadata_prune_runs_after_success() {
 	local cleanup_log="${TEST_DIR}/.aidevops/logs/cleanup_worktrees.log"
 	local metadata_prune_ran="${TEST_DIR}/metadata-prune-ran"
@@ -1076,6 +1100,7 @@ main() {
 
 	local test_case
 	for test_case in test_refusal_summary_counts_reasons_and_no_progress \
+		test_refusal_summary_includes_registry_pass_reasons \
 		test_missing_metadata_prune_runs_after_success \
 		test_missing_metadata_prune_runs_when_cleanup_skipped \
 		test_compact_retention_policy test_compact_retention_defaults_config_and_failure \

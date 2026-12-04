@@ -108,7 +108,7 @@ _sc_store_paths() {
 	artefacts) ;; # Inside the worktrees total; the preview reports eligible bytes.
 	opencode)
 		printf '%s\n' "${XDG_DATA_HOME:-${HOME}/.local/share}/opencode" \
-			"${workspace}/work/opencode-interactive" \
+			"${AIDEVOPS_WORK_DIR:-${workspace}/work}/opencode-interactive" \
 			"${workspace}/work/opencode-tabby-recovery" \
 			"${workspace}/work/repo-layout-migrations"
 		;;
@@ -160,10 +160,15 @@ _sc_path_kb() {
 
 # Prints total KiB for a store; returns 1 when any part could not be sized.
 _sc_store_kb() {
-	local store="$1" path="" kb="" total=0
+	local store="$1" path="" kb="" total=0 isolated_other="${2:-}"
+	local isolated_root="${AIDEVOPS_WORK_DIR:-${HOME}/.aidevops/.agent-workspace/work}/opencode-interactive"
 	while IFS= read -r path; do
 		[[ -n "$path" ]] || continue
-		kb=$(_sc_path_kb "$path") || return 1
+		if [[ "$store" == opencode && "$path" == "$isolated_root" && -n "$isolated_other" ]]; then
+			kb="$isolated_other"
+		else
+			kb=$(_sc_path_kb "$path") || return 1
+		fi
 		[[ "$kb" =~ ^[0-9]+$ ]] || return 1
 		total=$((total + kb))
 	done < <(_sc_store_paths "$store")
@@ -364,6 +369,7 @@ _sc_registry_repo_physicals() {
 _sc_preview_worktrees() {
 	local base="" repos="" counts="" total=0 managed=0 in_scope=0 unmanaged=0 stale=0 other=0 legacy=0
 	printf 'Linked worktrees: %s under %s%s\n' "$(_sc_worktree_count)" "$(aidevops_worktree_base_dir_configured)" "$(_sc_last_worktree_refusals)"
+	_sc_worktree_inspection_hint
 	while IFS= read -r base; do
 		[[ -n "$base" ]] || continue
 		[[ "$legacy" -eq 1 ]] || repos=$(_sc_registry_repo_physicals)
@@ -413,6 +419,15 @@ _sc_snapshots_summary() {
 
 cmd_report() {
 	local store="" kb="" size="" note="" line="" wt_lines="" timed_out=0
+	local isolated_json="" isolated_other="" isolated_trash="" isolated_note="" linux=0 root=""
+	if [[ "$(uname -s)" == Linux ]]; then
+		linux=1
+		root="${AIDEVOPS_WORK_DIR:-${HOME}/.aidevops/.agent-workspace/work}/opencode-interactive"
+		isolated_json=$(timeout_sec "$SC_SIZE_TIMEOUT" python3 "${SCRIPT_DIR}/isolated-opencode-trash.py" "$root" "$SC_SIZE_TIMEOUT") || isolated_json=""
+		isolated_other=$(jq -r '.other_kib' <<<"$isolated_json")
+		isolated_trash=$(jq -r '.trash_kib' <<<"$isolated_json")
+		isolated_note=$(jq -r '"\(.entries) entries, \(.unknown_dates) unknown dates, oldest \(.oldest // "unknown"); never auto-cleaned"' <<<"$isolated_json")
+	fi
 	printf 'aidevops storage report (read-only; nothing is deleted)\n\n'
 	printf '%-14s %-9s %s\n' "STORE" "SIZE" "OWNING CLEANER"
 	for store in $SC_STORES; do
@@ -445,7 +460,10 @@ cmd_report() {
 			fi
 			note=" (${SC_WT_COUNT} worktrees)"
 			[[ "$SC_WT_BASES" -gt 1 ]] && wt_lines="$SC_WT_BASE_LINES"
-		elif kb=$(_sc_store_kb "$store"); then
+		elif [[ "$store" == opencode && "$linux" -eq 1 && -z "$isolated_other" ]]; then
+			size="?"
+			timed_out=1
+		elif kb=$(_sc_store_kb "$store" "$isolated_other"); then
 			size=$(_sc_human_kb "$kb")
 		else
 			size="?"
@@ -466,6 +484,11 @@ cmd_report() {
 			printf '%-14s %-9s %s\n' "" "" "review: ${SC_DIRTY_BACKUP_HELPER} list, then acknowledge --backup ID (or delete); reclaim: aidevops cleanup dirty-backups --apply"
 		fi
 	done
+	if [[ "$linux" -eq 1 ]]; then
+		size="?"
+		[[ ! "$isolated_trash" =~ ^[0-9]+$ ]] || size=$(_sc_human_kb "$isolated_trash")
+		printf '%-14s %-9s %s\n' "isolated-trash" "$size" "${isolated_note:-unavailable; never auto-cleaned}"
+	fi
 	# GH#41319: read-only row, not a store: `cleanup all` never touches snapshots.
 	printf '%-14s %-9s %s\n' "snapshots" "(info)" "$(_sc_snapshots_summary)"
 	if [[ "$timed_out" -eq 1 ]]; then
@@ -653,6 +676,40 @@ _sc_last_worktree_refusals() {
 	reasons="${line##* skip_reasons=}"
 	[[ "$reasons" != "$line" ]] || reasons="unavailable"
 	printf ' (last pass: refused=%s skip_reasons=%s)' "$refused" "$reasons"
+	return 0
+}
+
+# GH#41391: on Linux, when the last pass refused trees because protected
+# same-user processes (for example the signing ssh-agent) could not be observed,
+# name the cause recorded by the pass, the root inspector's state and the
+# documented opt-in. Read-only: never runs sudo, installs or enables anything.
+_sc_worktree_inspection_hint() {
+	local log="${AIDEVOPS_LOG_DIR:-${HOME}/.aidevops/logs}/cleanup_worktrees.log" line="" reasons="" cause="" state=""
+	local installed="/usr/local/libexec/aidevops-worktree-cwd-inspect"
+	local deployed="${SCRIPT_DIR}/worktree-cwd-inspect.py"
+	[[ "$(uname -s 2>/dev/null)" == Linux && -f "$log" ]] || return 0
+	line=$(grep -F '[cleanup-worktrees-async] outcome=' "$log" 2>/dev/null | tail -n 1) || line=""
+	reasons="${line##* skip_reasons=}"
+	[[ "$reasons" != "$line" && "$reasons" == *proc-observation-unavailable* ]] || return 0
+	# NixOS disables privileged inspection by design (protected_proc._allowed).
+	! grep -Eqs '^ID="?nixos"?$' /etc/os-release || return 0
+	case "$reasons" in
+	*proc-observation-unavailable/inspection-not-enabled*)
+		cause="AIDEVOPS_PROTECTED_PROC_INSPECTION=1 was not set for the cleanup pass" ;;
+	*proc-observation-unavailable/inspector-unavailable*)
+		cause="inspection was enabled but the inspector or its sudo rule was unusable" ;;
+	*) cause="protected same-user processes could not be observed" ;;
+	esac
+	# Line 1 (the interpreter) may be adjusted at install time; compare the rest.
+	if [[ ! -e "$installed" ]]; then
+		state="is not installed"
+	elif cmp -s <(tail -n +2 "$installed" 2>/dev/null) <(tail -n +2 "$deployed" 2>/dev/null); then
+		state="matches the deployed copy"
+	else
+		state="differs from the deployed copy or is unreadable (older copies refuse --references and --census)"
+	fi
+	printf 'Worktree retirement held: %s; root inspector %s %s. Review and opt in: reference/worktree-cwd-visibility.md "Registry full-reference inspection".\n' \
+		"$cause" "$installed" "$state"
 	return 0
 }
 

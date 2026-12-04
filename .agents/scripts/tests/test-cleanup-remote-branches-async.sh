@@ -136,6 +136,12 @@ test_cold_start_dry_run() {
 	else
 		print_result "cold-start: audits current repo in dry-run mode" 1 "mock marker missing or apply flag present"
 	fi
+	# GH#41365: background dry-runs spend no per-branch PR head lookups.
+	if [[ -f "$marker_file" ]] && grep -q -- "--max-lookups 0" "$marker_file"; then
+		print_result "dry-run mode: disables per-branch PR head lookups" 0
+	else
+		print_result "dry-run mode: disables per-branch PR head lookups" 1 "--max-lookups 0 was not passed"
+	fi
 	return 0
 }
 
@@ -154,6 +160,11 @@ test_apply_requires_explicit_flag() {
 		print_result "apply mode: passes --apply only when explicitly enabled" 0
 	else
 		print_result "apply mode: passes --apply only when explicitly enabled" 1 "--apply was not passed"
+	fi
+	if [[ -f "$marker_file" ]] && grep -q -- "--max-lookups 50" "$marker_file"; then
+		print_result "apply mode: caps per-branch PR head lookups at 50 per repo" 0
+	else
+		print_result "apply mode: caps per-branch PR head lookups at 50 per repo" 1 "--max-lookups 50 was not passed"
 	fi
 	return 0
 }
