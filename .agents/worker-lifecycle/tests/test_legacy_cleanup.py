@@ -1043,6 +1043,53 @@ class StagingSweepContract(unittest.TestCase):
         self.assertEqual(results[0]["status"], "held")
         self.assertEqual(results[0]["reason"], "fixture-guard")
 
+    def test_staging_sweep_escalates_refused_container_once_with_recovery(self):
+        """GH#41374: a permanently refused retirement is reported once, never silent."""
+        from worker_lifecycle import legacy_staging
+        from worker_lifecycle.storage import StoreConflict
+
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        refusal = StoreConflict("retirement-owner-evidence-changed")
+        with patch.object(legacy_staging, "retire_worktree", side_effect=refusal):
+            first = self.sweep({})
+            second = self.sweep({})
+        self.assertEqual(first[0]["status"], "needs-operator-review", first)
+        self.assertEqual(first[0]["reason"], "retirement-owner-evidence-changed", first)
+        self.assertEqual(first[0]["classification"], "terminal", first)
+        self.assertIn("worker-registry.py", first[0]["recovery"])
+        self.assertIn(" reconcile && ", first[0]["recovery"])
+        self.assertIn("retire-worktree --path", first[0]["recovery"])
+        self.assertEqual(second[0]["status"], "already-escalated", second)
+        self.assertEqual(len(list(self.root.glob(".lifecycle-retire-*"))), 1)
+
+    def test_staging_sweep_does_not_escalate_transient_failures(self):
+        from worker_lifecycle import legacy_staging
+
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        with patch.object(legacy_staging, "retire_worktree",
+                          side_effect=OSError("fixture transient failure")):
+            results = self.sweep({})
+        self.assertEqual(results[0]["status"], "retained", results)
+        self.assertNotIn("recovery", results[0])
+
+    def test_staging_sweep_reconciles_dead_owner_before_retirement(self):
+        from worker_lifecycle import legacy_staging
+
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        generation = self.generation
+        with patch.object(legacy_staging, "reconcile_owner_runs") as reconcile, \
+                patch.object(legacy_staging, "retire_worktree",
+                             return_value={"status": "retired"}):
+            results = self.sweep({})
+        reconcile.assert_called_once_with(self.store, generation)
+        self.assertEqual(results[0]["status"], "retired", results)
+
     def test_pulse_summary_reports_staging_status_reason_and_count(self):
         self.staging_environment()
         for index in range(2):

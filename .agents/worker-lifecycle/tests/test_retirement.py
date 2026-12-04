@@ -786,6 +786,55 @@ class RetirementContract(unittest.TestCase):
         self.assertEqual(list(self.root.glob(".lifecycle-retire-*")), [])
         self.assertNotIn(".lifecycle-retire-", self.git("worktree", "list", "--porcelain"))
 
+    def test_reconcile_owner_runs_ends_dead_owner_and_keeps_live_owner(self):
+        """GH#41374: only a vanished process ends a run row; a live owner stays."""
+        self.create()
+        generation = GenerationEnrollment(self.store).inspect(self.target)
+        states = [row["state"] for row in retirement._runs(self.store, generation)]
+        self.assertNotIn("ended", states)
+        self.assertEqual(retirement.reconcile_owner_runs(self.store, generation), 0)
+        self.assertEqual(
+            {row["state"] for row in retirement._runs(self.store, generation)}, {"ended"})
+        live = self.root / "live-worktree"
+        create_worktree(
+            self.store, WorktreeSpec(self.repo, live, "HEAD", ("--detach",)),
+            os.getpid(), "live-owner",
+        )
+        live_generation = GenerationEnrollment(self.store).inspect(live)
+        self.assertEqual(retirement.reconcile_owner_runs(self.store, live_generation), 1)
+
+    def test_reuse_status_reports_private_container_tree_as_excluded(self):
+        """GH#41374: a relocated tree is a stable `excluded` answer, not an error."""
+        from worker_lifecycle import launch_state, registry
+
+        self.create()
+        self.interrupt_after_move()
+        plan = retirement._event(
+            self.store, retirement._event_id(self.generation, "planned"),
+        )
+        private = Path(plan["container"]) / "tree"
+        with self.assertRaisesRegex(StoreConflict, "generation-directory-mismatch"):
+            launch_state.reuse_status(self.store.directory, private)
+        status = registry._reuse_status_or_excluded(
+            launch_state.reuse_status, self.store.directory, private)
+        self.assertEqual(status["reuse"], "excluded")
+        self.assertFalse(status["cleanup_authorized"])
+
+    def test_reuse_status_keeps_other_admission_refusals_as_errors(self):
+        from worker_lifecycle import registry
+
+        def refuse(*_):
+            raise AdmissionClosed("reuse-admission-evidence-unavailable")
+
+        with self.assertRaisesRegex(AdmissionClosed, "evidence-unavailable"):
+            registry._reuse_status_or_excluded(refuse, self.store.directory, self.root)
+
+        def closed(*_):
+            raise AdmissionClosed("generation-not-open")
+
+        status = registry._reuse_status_or_excluded(closed, self.store.directory, self.root)
+        self.assertEqual(status["reuse"], "excluded")
+
     def test_partial_remove_keeps_data_written_before_removal_was_journaled(self):
         self.create()
         record = retirement._record

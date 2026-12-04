@@ -11,7 +11,7 @@ import time
 from typing import TypedDict
 from uuid import uuid4
 
-from .admission import AdmissionClosed, wait_out_contention
+from .admission import wait_out_contention
 from .process import ObservationUnavailable, ProcessIdentity
 from .events import ingest
 from .enrollment import GenerationEnrollment
@@ -325,23 +325,28 @@ def execute_operation(store: LifecycleRegistry, args: argparse.Namespace) -> Map
     return reconcile(store, args.limit) if args.operation == "reconcile" else store.summary()
 
 
+# Stable refusals meaning "this tree is not the open generation bound to its path".
+_EXCLUDED_REUSE_REASONS = frozenset({"generation-not-open", "generation-directory-mismatch"})
+
+
 def _reuse_status_or_excluded(
     check: Callable[[Path, Path], dict[str, object]], state_dir: Path, worktree: Path,
 ) -> dict[str, object]:
     """Report a tree whose generation is not open at its own path as excluded.
 
     A private retirement container (`git worktree move` relocates the tree away
-    from its registered path) or a closed or unregistered generation can never be
-    reused. That is a stable answer, not an evidence gap: failing the preflight made
-    the dispatcher refuse the whole launch and re-queue the issue every cycle
+    from the path its marker binds) or a closed or unregistered generation can never
+    be reused. That is a stable answer, not an evidence gap: failing the preflight
+    made the dispatcher refuse the whole launch and re-queue the issue every cycle
     (GH#41374). Every other refusal stays an error, so unknown evidence still blocks.
     """
     try:
         return check(state_dir, worktree)
-    except AdmissionClosed as error:
-        if str(error) != "generation-not-open":
+    except StoreConflict as error:
+        if str(error) not in _EXCLUDED_REUSE_REASONS:
             raise
-    return {"reuse": "excluded", "reason": "generation-not-open", "cleanup_authorized": False}
+        reason = str(error)
+    return {"reuse": "excluded", "reason": reason, "cleanup_authorized": False}
 
 
 def main() -> int:
