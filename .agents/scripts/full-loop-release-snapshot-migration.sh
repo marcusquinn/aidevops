@@ -7,6 +7,10 @@ _full_loop_snapshot_retry_eligible() {
 	local repo="$1"
 	local source_pr="$2"
 	release_lane_read "$repo" || return 1
+	if _release_lane_abandoned_snapshot_reservation "$_AIDEVOPS_RELEASE_LANE_JSON"; then
+		jq -e --argjson pr "$source_pr" '.source_pr == $pr' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" >/dev/null
+		return $?
+	fi
 	jq -e --argjson pr "$source_pr" '
 		.active == true and .source_pr == $pr and .phase == "reserved"
 		and .tag == null and .terminal_receipt == null

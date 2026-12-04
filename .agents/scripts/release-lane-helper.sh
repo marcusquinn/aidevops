@@ -604,6 +604,7 @@ release_lane_acquire() {
 	local expected_sources="$3"
 	local read_rc=0 active="false" active_pr="" phase="" now="" state_json=""
 	local reclaim_rc=0
+	local abandoned_snapshot=""
 	local operation_token=""
 	_AIDEVOPS_RELEASE_LANE_RESULT=""
 	release_lane_read "$repo" || read_rc=$?
@@ -631,6 +632,12 @@ release_lane_acquire() {
 			release_lane_owner_session_hint "$_AIDEVOPS_RELEASE_LANE_JSON"
 			return 75
 		fi
+		if [[ "$active_pr" == "$source_pr" ]] &&
+			jq -e '.snapshot_sha != null' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" >/dev/null; then
+			_release_lane_abandoned_snapshot_reservation "$_AIDEVOPS_RELEASE_LANE_JSON" || return 1
+			[[ "$(jq -r '.expected_sources' <<<"$_AIDEVOPS_RELEASE_LANE_JSON")" == "$expected_sources" ]] || return 1
+			abandoned_snapshot="$_AIDEVOPS_RELEASE_LANE_JSON"
+		fi
 		;;
 	2) _AIDEVOPS_RELEASE_LANE_HEAD="" ;;
 	*) return "$read_rc" ;;
@@ -650,6 +657,12 @@ release_lane_acquire() {
 		--argjson owner_session "$(_release_lane_owner_session_capture)" \
 		'.executor=$executor | .owner_session=$owner_session | .reservation_contract="fenced-prepublication/v1"' \
 		<<<"$state_json") || return 1
+	if [[ -n "$abandoned_snapshot" ]]; then
+		state_json=$(jq -c --argjson prior "$abandoned_snapshot" '
+			. + ($prior | {snapshot_sha,snapshot_base,snapshot_base_tag,snapshot_base_object,snapshot_manifest_bound})
+			| .reservation_retry={previous:$prior}
+		' <<<"$state_json") || return 1
+	fi
 	_release_lane_write "$repo" "$state_json" "$_AIDEVOPS_RELEASE_LANE_HEAD" || return $?
 	_AIDEVOPS_RELEASE_LANE_TOKEN="$operation_token"
 	_AIDEVOPS_RELEASE_LANE_RESULT="$_AIDEVOPS_RELEASE_LANE_RESULT_ACQUIRED"

@@ -819,6 +819,20 @@ _full_loop_release_start_new() {
 	# CLI assertion. The verified capture migrates compatible prior evidence.
 	if persisted_expected=$(_full_loop_read_release_authorization "$repo" "$source_pr"); then
 		if _full_loop_snapshot_retry_eligible "$repo" "$source_pr"; then
+			if [[ "$(jq -r '.active' <<<"$_AIDEVOPS_RELEASE_LANE_JSON")" != "$_FULL_LOOP_RELEASE_BOOL_TRUE" ]]; then
+				_full_loop_snapshot_previous_matches_lane "$persisted_expected" "$persisted_expected" || {
+					printf 'Snapshot retry refused: lane and persisted authorization differ\n' >&2
+					return 1
+				}
+				if [[ -n "$expected_sources" ]]; then
+					if [[ "$(_full_loop_recovery_resolve_lane_authorization "$expected_sources" "$persisted_expected")" != "$persisted_expected" ]]; then
+						printf 'Snapshot retry refused: assertion differs from the original reviewed snapshot manifest\n' >&2
+						return 1
+					fi
+				fi
+				# Acquisition preserves the exact lane manifest and pin, never main's tip.
+				expected_sources=$(jq -er '.expected_sources' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+			fi
 			# Reuse, but never replace, the reviewed snapshot when the retry omitted
 			# its optional assertion. Explicit assertions remain independently checked.
 			expected_sources="${expected_sources:-$persisted_expected}"
