@@ -190,7 +190,7 @@ _dlw_head_is_merged_pr() {
 	merged=$(python3 -E -s -B -c '
 import sys
 sys.path.insert(0, sys.argv[1])
-from worker_lifecycle.pull_requests import merged_head_pull_request
+from worker_lifecycle.merged_pull_requests import merged_head_pull_request
 repo, head, branch = sys.argv[2:]
 print("merged" if merged_head_pull_request(repo, head, branch) else "")
 ' "${_DLW_SYSTEMD_MODULE_DIR}/../worker-lifecycle" "$repo" "$head" "refs/heads/$branch" 2>/dev/null) || return 1
