@@ -358,7 +358,12 @@ processes. A degraded guard result logs `worktree-degraded: … — cwd-visibili
 — mode=recoverable-required`; only a final refusal logs `worktree-skipped`. The async
 summary reports `refused=N skip_reasons=<reason:count,…>` (top five per worktree)
 and `outcome=no-progress` when a pass refused candidates and removed or archived
-none; the finished-worktree reclaim line adds `reasons=`.
+none; the finished-worktree reclaim line adds `reasons=`. Since GH#41391 that
+summary also counts the reclaim and observation-era refusal decisions, with any
+path-free observation cause appended (for example
+`proc-observation-unavailable/inspection-not-enabled`). On Linux, when such a
+reason is reported, `aidevops cleanup report` names the cause, whether the root
+inspector is installed and matches the deployed copy, and the opt-in section above.
 
 With the reviewed inspector installed as above and
 `AIDEVOPS_PROTECTED_PROC_INSPECTION=1` set, any remaining uncertainty triggers one
