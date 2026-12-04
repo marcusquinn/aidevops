@@ -275,6 +275,39 @@ aidevops_disk_capacity_reclaim_hint() {
 	return 0
 }
 
+# GH#41319: read-only report line for `aidevops cleanup report`. Prints local
+# snapshot count, df available space beside macOS important-usage available
+# space (the gap is purgeable space) and the manual reclaim command. Prints
+# "unknown" off Darwin or when tmutil is missing, slow or unparseable. Reuses
+# the bounded probes above; never thins, deletes or modifies snapshots.
+aidevops_disk_snapshot_report_line() {
+	local mount_point="${1:-/}"
+	local listing="" count=0 df_kb="" df_h="" imp_h="" gap_h=""
+	if [[ "$(uname -s 2>/dev/null)" != Darwin ]] || ! command -v tmutil >/dev/null 2>&1; then
+		printf 'unknown\n'
+		return 0
+	fi
+	listing=$(_aidevops_disk_bounded 5 tmutil listlocalsnapshots "$mount_point" 2>/dev/null) || {
+		printf 'unknown\n'
+		return 0
+	}
+	count=$(printf '%s\n' "$listing" | grep -c '^com\.apple\.TimeMachine\.' 2>/dev/null) || count=0
+	[[ "$count" =~ ^[0-9]+$ ]] || count=0
+	df_kb=$(df -Pk "$mount_point" 2>/dev/null | awk 'NR==2 {print $4}')
+	[[ "$df_kb" =~ ^[0-9]+$ ]] || df_kb=""
+	aidevops_disk_important_capacity_snapshot "$mount_point"
+	[[ -n "$df_kb" ]] && df_h="$(awk -v k="$df_kb" 'BEGIN{printf "%.1fG", k/1048576}')"
+	if [[ "$AIDEVOPS_DISK_IMPORTANT_STATE" == "measured" ]]; then
+		imp_h="$(awk -v k="$AIDEVOPS_DISK_IMPORTANT_AVAILABLE_KB" 'BEGIN{printf "%.1fG", k/1048576}')"
+		if [[ -n "$df_kb" && "$AIDEVOPS_DISK_IMPORTANT_AVAILABLE_KB" -ge "$df_kb" ]]; then
+			gap_h="$(awk -v a="$AIDEVOPS_DISK_IMPORTANT_AVAILABLE_KB" -v b="$df_kb" 'BEGIN{printf "%.1fG", (a-b)/1048576}')"
+		fi
+	fi
+	printf '%s local snapshot(s); df available %s vs important-usage available %s (purgeable gap %s). Manual reclaim (user-initiated, can exceed 10 min: run in background): tmutil thinlocalsnapshots %s <bytes> 4. com.apple.os.update-* may be the active boot snapshot (not reclaimable); only update-preparation snapshots clear on install, while com.apple.TimeMachine.* snapshots are reclaimable. aidevops never thins snapshots automatically.\n' \
+		"$count" "${df_h:-unknown}" "${imp_h:-unknown}" "${gap_h:-unknown}" "$mount_point"
+	return 0
+}
+
 # Return 0 when a new worktree may be created, 1 when a threshold blocks it,
 # and 2 when capacity cannot be established. Callers fail closed on 1 or 2.
 # GH#37922: a positively exhausted quota blocks first; a binding quota adds

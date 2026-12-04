@@ -43,3 +43,5 @@ Request: $ARGUMENTS
 
 For TCC or host-app access gaps, use `/local-permissions-check`. For Spotlight,
 Time Machine, or backup exclusions, use `/optimise-macos-indexing-backups`.
+For local snapshots holding purgeable space, see the `snapshots` row of
+`aidevops cleanup report` and `reference/storage-lifecycle-store-policies.md`.
