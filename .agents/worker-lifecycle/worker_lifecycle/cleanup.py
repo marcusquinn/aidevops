@@ -21,7 +21,7 @@ from .interrupted_removal import journaled_removals, resume_failed, resume_first
 from .permissions import FilePolicy, read_owned_file
 from .pull_requests import OpenPullRequestCache
 from .retirement import ArchiveTarget, _event, _event_id, _git, _lock, retire_worktree
-from .retirement import planned_generation
+from .retirement_lookup import planned_generation
 from .storage import LifecycleRegistry, identifier
 
 # Group write is accepted only for the owner's user-private group (umask 002).
