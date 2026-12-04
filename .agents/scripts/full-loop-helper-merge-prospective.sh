@@ -105,6 +105,26 @@ _merge_validate_target_remote_url() {
 }
 
 _merge_fetch_pinned_commit_objects() {
+	local pr_number="$1" base_ref="$2" base_sha="$3" head_sha="$4"
+	local object_repo="${5:-}" remote_url="${6:-}" real_git="${7:-}" target_repo="${8:-}"
+	if [[ -n "$object_repo" && -n "$target_repo" ]] &&
+		_merge_try_prospective_cache "$real_git" "$object_repo" "$remote_url" "$target_repo" "$base_ref"; then
+		if _merge_materialize_pinned_commit_objects "$pr_number" "$base_ref" "$base_sha" "$head_sha" \
+			"$object_repo" "$remote_url" "$real_git"; then
+			return 0
+		fi
+		# A cache is only an optimisation. Missing/corrupt graph objects must
+		# retry from an empty store, never change the merge-base set or verdict.
+		print_info "Prospective cache unusable; retrying isolated full fetch" >&2
+		rm -rf "$object_repo" || return 1
+		_merge_create_prospective_object_context "${object_repo%/*}" "$real_git" >/dev/null || return 1
+	fi
+	_merge_materialize_pinned_commit_objects "$pr_number" "$base_ref" "$base_sha" "$head_sha" \
+		"$object_repo" "$remote_url" "$real_git" || return 1
+	return 0
+}
+
+_merge_materialize_pinned_commit_objects() {
 	local pr_number="$1"
 	local base_ref="$2"
 	local base_sha="$3"
@@ -184,6 +204,77 @@ _merge_fetch_pinned_commit_objects() {
 	return 0
 }
 
+# GH#41314: one commit/tree cache per pinned target, never the caller's Git
+# object directory or an environment-selected cache. Refresh is serialised;
+# contention immediately falls back rather than queueing merge workers. Each
+# guard hard-links immutable packs into its private context before releasing
+# the lock. Rotation cannot remove an active guard's objects, even on another
+# filesystem (where ln fails and the ordinary fetch path is used instead).
+_merge_try_prospective_cache() (
+	local real_git="$1" object_repo="$2" remote_url="$3" target_repo="$4" base_ref="$5"
+	local context_root="${object_repo%/*}" cache_root="" cache_repo="" lock_dir=""
+	local cache_key="" pack="" tip="" size_kb=""
+	[[ -n "${HOME:-}" && "$HOME" == /* ]] || return 1
+	_merge_validate_target_remote_url "$target_repo" "$remote_url" || return 1
+	# Repository names may contain dots, but never path traversal components.
+	[[ "$target_repo" != ../* && "$target_repo" != ./* &&
+		"$target_repo" != */.. && "$target_repo" != */. ]] || return 1
+	cache_key=$(printf '%s' "$target_repo" | tr '[:upper:]' '[:lower:]') || return 1
+	cache_root="${HOME}/.aidevops/.agent-workspace/cache/prospective/${GH_HOST:-github.com}"
+	cache_repo="${cache_root}/${cache_key}.git"
+	lock_dir="${cache_repo}.lock"
+	mkdir -p "${cache_repo%/*}" || return 1
+	mkdir "$lock_dir" 2>/dev/null || return 1
+	trap 'rmdir "$lock_dir"' EXIT
+	trap 'exit 129' HUP
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+	[[ ! -L "$cache_repo" ]] || return 1
+	# Size-bounded rotation on next use; this is outside temp/worktree cleanup.
+	if [[ -d "$cache_repo" ]]; then
+		size_kb=$(du -sk "$cache_repo" | awk '{print $1}') || return 1
+		[[ "$size_kb" =~ ^[0-9]+$ ]] || return 1
+		if [[ "$size_kb" -gt 524288 ]]; then
+			rm -rf "$cache_repo" || return 1
+		fi
+	fi
+	# Cache commands share the temporary context's empty config homes. A cache
+	# config is regenerated, not trusted as a source of includes/hooks/remotes.
+	unset GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_GLOBAL GIT_CONFIG_PARAMETERS GIT_CONFIG_SYSTEM
+	export HOME="${context_root}/home" XDG_CONFIG_HOME="${context_root}/xdg"
+	export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1
+	if [[ ! -e "$cache_repo" ]]; then
+		_merge_run_repository_isolated_git "$real_git" -c init.templateDir= \
+			init --bare --quiet "$cache_repo" || return 1
+	fi
+	[[ -d "${cache_repo}/objects/pack" && ! -L "${cache_repo}/config" &&
+		! -e "${cache_repo}/objects/info/alternates" && ! -e "${cache_repo}/shallow" &&
+		! -e "${cache_repo}/info/grafts" && ! -e "${cache_repo}/refs/replace" ]] || return 1
+	printf '[core]\n\tbare = true\n\trepositoryformatversion = 1\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n[fetch]\n\tunpackLimit = 0\n' >"${cache_repo}/config" || return 1
+	_merge_configure_prospective_remote "$real_git" "$cache_repo" "$remote_url" || return 1
+	_merge_fetch_partial_objects "$real_git" "$cache_repo" "" \
+		-- "$_MERGE_PROSPECTIVE_REMOTE" "+refs/heads/${base_ref}:refs/heads/cache-base" || return 1
+	tip=$(_merge_run_repository_isolated_git "$real_git" -C "$cache_repo" rev-parse refs/heads/cache-base) || return 1
+	_merge_is_pinned_object_id "$tip" || return 1
+	mkdir -p "${context_root}/cache-objects/pack" || return 1
+	for pack in "${cache_repo}/objects/pack/"*; do
+		[[ -f "$pack" ]] || continue
+		ln "$pack" "${context_root}/cache-objects/pack/${pack##*/}" || return 1
+	done
+	# Publish the alternate only after the snapshot is complete. A local ref
+	# makes fetch negotiation advertise cached history, not just object lookup.
+	printf '%s\n' "${context_root}/cache-objects" >"${object_repo}/objects/info/alternates" || {
+		rm -f "${object_repo}/objects/info/alternates"
+		return 1
+	}
+	if ! _merge_run_repository_isolated_git "$real_git" -C "$object_repo" \
+		update-ref refs/heads/cache-base "$tip"; then
+		rm -f "${object_repo}/objects/info/alternates"
+		return 1
+	fi
+	return 0
+)
+
 # A pinned object ID is a full lowercase SHA-1 or SHA-256 hex name; anything
 # else (abbreviated, ref-like, option-like) is never used as a fetch refspec.
 _merge_is_pinned_object_id() {
@@ -197,7 +288,7 @@ _merge_is_pinned_object_id() {
 _merge_pull_ref_was_missing() {
 	local object_repo="$1"
 	local pr_number="$2"
-	local stderr_file="${object_repo%/*}/fetch.stderr"
+	local stderr_file="${object_repo}/fetch.stderr"
 	[[ "$pr_number" =~ ^[1-9][0-9]*$ && -f "$stderr_file" ]] || return 1
 	grep -qxF "fatal: couldn't find remote ref refs/pull/${pr_number}/head" \
 		"$stderr_file" 2>/dev/null || return 1
@@ -302,7 +393,7 @@ _merge_fetch_partial_objects() {
 	local object_repo="$2"
 	local stdin_file="$3"
 	shift 3
-	local stderr_file="${object_repo%/*}/fetch.stderr"
+	local stderr_file="${object_repo}/fetch.stderr"
 	local timeout_secs="${AIDEVOPS_PROSPECTIVE_FETCH_TIMEOUT:-300}"
 	local rc=0
 	[[ "$timeout_secs" =~ ^[1-9][0-9]*$ ]] || timeout_secs=300

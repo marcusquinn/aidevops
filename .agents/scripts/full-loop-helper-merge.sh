@@ -549,7 +549,7 @@ _merge_guard_prospective_todo() (
 		return 1
 	}
 	_merge_fetch_pinned_commit_objects "$pr_number" "$base_ref" "$base_sha" "$head_sha" \
-		"$object_repo" "$remote_url" "$real_git" || {
+		"$object_repo" "$remote_url" "$real_git" "$target_repo" || {
 		print_error "Merge blocked: unable to materialize pinned PR commits for prospective TODO validation"
 		return 1
 	}

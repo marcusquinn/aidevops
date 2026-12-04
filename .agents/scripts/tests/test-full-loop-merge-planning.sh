@@ -440,6 +440,9 @@ done
 if [[ "$subcommand" == "fetch" && -n "${AIDEVOPS_TEST_FETCH_DELAY:-}" ]]; then
 	sleep "$AIDEVOPS_TEST_FETCH_DELAY"
 fi
+if [[ "$subcommand" == "fetch" && "$repo" == *"/cache/prospective/"* && -n "${AIDEVOPS_TEST_CACHE_FETCH_FAIL:-}" ]]; then
+	exit 1
+fi
 # Simulate a blob fetch that exits zero without materializing objects.
 if [[ "$subcommand" == "fetch" && -n "${AIDEVOPS_TEST_SKIP_BLOB_FETCH:-}" && " $* " == *" --stdin "* ]]; then
 	cat >/dev/null
@@ -814,6 +817,89 @@ test_prospective_todo_live_fetch_guard() {
 		"rc=$rc output=$output"
 	"$TEST_NATIVE_GIT" -C "$remote_url" update-ref refs/pull/42/head "$head_sha" || return 0
 	"$TEST_NATIVE_GIT" -C "$remote_url" update-ref -d refs/heads/pr-head-copy || return 0
+	test_prospective_cache "$fixture_dir" "$base_sha" "$head_sha" "$remote_url"
+	return 0
+}
+
+# Exercise real protocol negotiation, not a fetch stub. A separate HOME keeps
+# cache state within the fixture; the only validation override permits its
+# local bare remote in place of the production-pinned HTTPS URL.
+test_prospective_cache() {
+	local fixture_dir="$1" base_sha="$2" head_sha="$3" remote_url="$4"
+	local output="" rc=0 cache_repo="${fixture_dir}/attacker-home/.aidevops/.agent-workspace/cache/prospective/github.com/testorg/testrepo.git"
+	output=$(
+		source "${SCRIPT_DIR}/../shared-constants.sh"
+		source "${SCRIPT_DIR}/../full-loop-helper-merge-prospective.sh"
+		_merge_validate_target_remote_url() { return 0; }
+		export HOME="${fixture_dir}/cache-home"
+		local cache="${HOME}/.aidevops/.agent-workspace/cache/prospective/github.com/testorg/testrepo.git"
+		local root="${fixture_dir}/cache-context" object_repo="" cold="" warm="" advanced="" warm_seconds=0
+		local work="${remote_url%/remote.git}/work" previous="" i=0
+		previous=$("$TEST_NATIVE_GIT" -C "$work" rev-parse main) || exit 1
+		# A thousand-commit fixture makes full-history retransfers measurable
+		# without a network dependency or expensive per-commit subprocesses.
+		for ((i = 0; i < 1000; i++)); do
+			printf 'commit refs/heads/cache-benchmark\ncommitter Test <test@test.local> %s +0000\ndata 5\ncache\n' "$((1700000000 + i))"
+			[[ "$i" -ne 0 ]] || printf 'from %s\n' "$previous"
+			printf '\n'
+		done | "$TEST_NATIVE_GIT" -C "$work" fast-import --quiet || exit 1
+		"$TEST_NATIVE_GIT" -C "$work" update-ref refs/heads/main refs/heads/cache-benchmark || exit 1
+		"$TEST_NATIVE_GIT" -C "$work" push -q origin main || exit 1
+		mkdir -p "$root" || exit 1
+		object_repo=$(_merge_create_prospective_object_context "$root" "$TEST_NATIVE_GIT") || exit 1
+		_merge_try_prospective_cache "$TEST_NATIVE_GIT" "$object_repo" "$remote_url" testorg/testrepo main || exit 1
+		cold=$("$TEST_NATIVE_GIT" -C "$cache" count-objects -v | awk '$1 == "in-pack:" {print $2}')
+		_merge_prospective_store_is_lazy_fetch_free "$TEST_NATIVE_GIT" "$cache" || exit 1
+		_merge_prospective_store_is_lazy_fetch_free "$TEST_NATIVE_GIT" "$object_repo" || exit 1
+		# New private context, same cache. An unchanged warm refresh must not
+		# receive any packfile; a subsequent base commit adds just commit/tree.
+		root="${fixture_dir}/cache-warm"
+		mkdir -p "$root" || exit 1
+		object_repo=$(_merge_create_prospective_object_context "$root" "$TEST_NATIVE_GIT") || exit 1
+		SECONDS=0
+		GIT_TRACE_PACKET="${root}/packet.log" _merge_try_prospective_cache \
+			"$TEST_NATIVE_GIT" "$object_repo" "$remote_url" testorg/testrepo main || exit 1
+		warm_seconds=$SECONDS
+		warm=$("$TEST_NATIVE_GIT" -C "$cache" count-objects -v | awk '$1 == "in-pack:" {print $2}')
+		[[ "$cold" -gt 0 && "$warm" -eq "$cold" ]] || exit 1
+		! grep -q 'packfile' "${root}/packet.log" || exit 1
+		"$TEST_NATIVE_GIT" -C "${remote_url%/remote.git}/work" commit -q --allow-empty -m 'cache incremental commit' || exit 1
+		"$TEST_NATIVE_GIT" -C "${remote_url%/remote.git}/work" push -q origin main || exit 1
+		root="${fixture_dir}/cache-incremental"
+		mkdir -p "$root" || exit 1
+		object_repo=$(_merge_create_prospective_object_context "$root" "$TEST_NATIVE_GIT") || exit 1
+		_merge_try_prospective_cache "$TEST_NATIVE_GIT" "$object_repo" "$remote_url" testorg/testrepo main || exit 1
+		advanced=$("$TEST_NATIVE_GIT" -C "$cache" count-objects -v | awk '$1 == "in-pack:" {print $2}')
+		[[ "$advanced" -eq $((cold + 1)) ]] || exit 1
+		_merge_fetch_pinned_commit_objects 42 main "$base_sha" "$head_sha" \
+			"$object_repo" "$remote_url" "$TEST_NATIVE_GIT" || exit 1
+		# Snapshot objects remain usable after the persistent store is pruned.
+		rm -rf "$cache" || exit 1
+		_merge_run_config_isolated_git "$TEST_NATIVE_GIT" "$root" -C "$object_repo" \
+			merge-tree --write-tree "$base_sha" "$head_sha" >/dev/null || exit 1
+		printf 'cache objects cold=%s warm=%s incremental=%s; warm=%ss; snapshot survives pruning\n' "$cold" "$warm" "$advanced" "$warm_seconds"
+	) || rc=$?
+	print_result "prospective cache: cold/warm/delta negotiation, no lazy fetch, pruning-safe snapshot" "$rc" "output=$output"
+	[[ "$rc" -ne 0 ]] || printf '%s\n' "$output"
+
+	rc=0
+	output=$(AIDEVOPS_TEST_CACHE_FETCH_FAIL=1 run_prospective_todo_guard \
+		"$fixture_dir" "$base_sha" "$head_sha" live "$remote_url" testorg/testrepo \
+		"$fixture_dir" "${TEST_ROOT}/prospective-git-probe") || rc=$?
+	print_result "prospective cache: failed refresh falls back to full-fetch verdict" "$rc" "output=$output"
+
+	rc=0
+	mkdir -p "${cache_repo}.lock" || return 1
+	output=$(run_prospective_todo_guard "$fixture_dir" "$base_sha" "$head_sha" live "$remote_url") || rc=$?
+	rmdir "${cache_repo}.lock" || return 1
+	print_result "prospective cache: held lock falls back to full-fetch verdict" "$rc" "output=$output"
+
+	rc=0
+	# A broken object store must not prevent a guard from using the ordinary
+	# fetch path, nor leave an alternate pointing at unavailable objects.
+	rm -rf "${cache_repo}/objects/pack"
+	output=$(run_prospective_todo_guard "$fixture_dir" "$base_sha" "$head_sha" live "$remote_url") || rc=$?
+	print_result "prospective cache: corrupt cache falls back to full-fetch verdict" "$rc" "output=$output"
 	return 0
 }
 
