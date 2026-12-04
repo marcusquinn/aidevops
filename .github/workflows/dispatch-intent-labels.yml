@@ -1,0 +1,80 @@
+name: Dispatch-intent label interchange
+
+# GH#41393: auto-dispatch and no-auto-dispatch are mutually exclusive. Adding
+# one removes the other (newest wins) for every writer: the GitHub UI, REST,
+# gh without the aidevops shim, and runners on older versions. The shim applies
+# the same rule before the write (gh-write-policy-lib.sh
+# _shim_normalize_dispatch_labels); this workflow is the backstop for writes
+# that never pass through it.
+
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  issues: write
+
+concurrency:
+  # Label enforcement is not superseded head validation; preserve each event.
+  group: ${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  interchange:
+    if: github.event.label.name == 'auto-dispatch' || github.event.label.name == 'no-auto-dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Keep the newest dispatch-intent label
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          auto_label="auto-dispatch"
+          hold_label="no-auto-dispatch"
+
+          # Read current state; the event payload may already be stale.
+          labels=$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}" --jq '[.labels[].name]')
+          has_label() {
+            local wanted="$1"
+            jq -e --arg l "$wanted" 'index($l) != null' <<<"$labels" >/dev/null
+            return $?
+          }
+          if ! has_label "$auto_label" || ! has_label "$hold_label"; then
+            echo "No dispatch-intent conflict on #${ISSUE_NUMBER}"
+            exit 0
+          fi
+
+          # Newest labeled event wins. Both events from one write compute the
+          # same winner, so concurrent runs converge. A tie, or history that
+          # cannot be read, keeps the hold (same fail-safe as the shim).
+          events=""
+          if ! events=$(gh api --paginate "repos/${REPO}/issues/${ISSUE_NUMBER}/events?per_page=100" \
+            --jq '.[] | select(.event == "labeled") | select(.label.name == "auto-dispatch" or .label.name == "no-auto-dispatch") | "\(.label.name) \(.created_at)"'); then
+            echo "::warning::Could not read label history for #${ISSUE_NUMBER}; keeping ${hold_label}"
+            events=""
+          fi
+          auto_at=$(awk -v l="$auto_label" '$1 == l { print $2 }' <<<"$events" | sort | tail -n 1)
+          hold_at=$(awk -v l="$hold_label" '$1 == l { print $2 }' <<<"$events" | sort | tail -n 1)
+
+          keep="$hold_label"
+          remove="$auto_label"
+          if [[ -n "$auto_at" && "$auto_at" > "${hold_at:-}" ]]; then
+            keep="$auto_label"
+            remove="$hold_label"
+          fi
+          echo "auto-dispatch labeled at: ${auto_at:-unknown}; no-auto-dispatch labeled at: ${hold_at:-unknown}"
+
+          if gh api -X DELETE "repos/${REPO}/issues/${ISSUE_NUMBER}/labels/${remove}" >/dev/null; then
+            echo "Kept ${keep}; removed ${remove} on #${ISSUE_NUMBER}"
+            exit 0
+          fi
+          # A concurrent run may already have removed it; absence is convergence.
+          labels=$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}" --jq '[.labels[].name]')
+          if has_label "$remove"; then
+            echo "::error::Failed to remove ${remove} from #${ISSUE_NUMBER}"
+            exit 1
+          fi
+          echo "${remove} was already absent on #${ISSUE_NUMBER}; kept ${keep}"
