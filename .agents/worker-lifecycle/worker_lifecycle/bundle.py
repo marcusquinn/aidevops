@@ -26,7 +26,7 @@ REGISTRY_SOURCES = ("__init__.py", "process.py", "runtime.py", "linux.py", "maco
                     # Reclaim's never-owned authorization and its readers (GH#38405).
                     "reclaim/__init__.py", "reclaim/unowned.py", "reclaim/decision.py",
                     "reclaim/host.py", "reclaim/evidence.py", "reclaim/owners.py",
-                    "reclaim/review.py")
+                    "reclaim/review.py", "reclaim/branch.py")
 REGISTRY_TESTS = ("test_storage.py", "test_events.py", "test_launch.py", "test_admission.py",
                   "test_admitted_launch.py", "test_directory_handle.py", "test_cleanup_policy.py",
                   "test_creation.py", "test_preservation.py", "test_retirement.py",
