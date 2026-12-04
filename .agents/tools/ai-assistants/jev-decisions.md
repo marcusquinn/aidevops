@@ -44,7 +44,11 @@ with an approved model. Avoid forwarding credentials, signed asset URLs or priva
 media metadata. Image notes:
 
 - Each side must be 280-1568 px; images are never resized for you. Upscale small
-  previews (macOS `sips -Z`) and downscale large ones.
+  previews (macOS `sips -Z`) and downscale large ones. Check both sides after
+  resizing; an extreme aspect ratio (for example 200x1200) cannot satisfy both
+  limits by proportional scaling, so pad or crop it.
+- Apply JPEG EXIF orientation to the pixels before sending; metadata is stripped
+  without being applied, so a sideways image would be judged as stored.
 - Reference images by uuid. Put shared images in `state` once, not in each question.
 - A Noul answer is `answers.<id>.noul`, with no confidence field.
 - A Box question always returns a box, so pair it with a presence Noul.
