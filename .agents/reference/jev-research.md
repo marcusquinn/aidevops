@@ -15,7 +15,8 @@ data or live benchmark results belong here.
 | --- | --- |
 | [TypeSafe](https://typesafe.ai/) / [introduction](https://docs.typesafe.ai/introduction) | Structured decisions rather than prose; vendor performance claims are not our benchmarks |
 | [API](https://docs.typesafe.ai/api.md) | POST `https://api.typesafe.ai/v1/systemone`; Choice, Score and Noul |
-| [Models](https://docs.typesafe.ai/models.md) | `jev-1.13.0`; text-only; $0.042/M input, free output; 64K combined, state plus longest question at most 32K; dynamic quotas |
+| [Models](https://docs.typesafe.ai/models.md) | Revisited 2026-12-04: `jev-1.14` (released 2026-10-14) and `jev-1.13.0`; text plus images (1.14 adds Box questions); $0.042/M input with image tokens billed as input, free output; 64K combined, state plus longest question at most 32K; dynamic quotas |
+| [Images](https://docs.typesafe.ai/images) | PNG/JPEG in `state`, `instructions` and `criteria` on 1.13.0 and 1.14.0; opt-in with `TypeSafe-Danger-Zone-Images: true`; "Dreamer-ready"; 280-1568 px per side, no automatic resizing |
 | [Confidence](https://docs.typesafe.ai/confidence) | Distribution-derived confidence is distinct from probability and measured task accuracy |
 | [Known limitations](https://docs.typesafe.ai/model-jaggedness/jev-1.13.md) | Adversarial state can steer decisions; counting, dates, indirection and irrelevant context are weak points |
 | [Legal index](https://docs.typesafe.ai/legal.md) | Enterprise ZDR offered, not a default account guarantee |
@@ -59,7 +60,7 @@ through the reversible private evaluation workflow before any integration.
 - [Richelle Ji: open-model classification](https://x.com/Richelle_Ji/status/2101064292242219407?s=20)
   and [SimpleJev details](https://x.com/Richelle_Ji/status/2101068835038392329?s=20):
   inspiration for Jev-like interfaces and vision-capable base models, not evidence
-  that TypeSafe Jev supports images or released its weights.
+  that TypeSafe released Jev weights (image input is documented separately above).
 - [Will Brown: premature stopping](https://x.com/willcb/status/2101178888441516117?s=20)
   and [continuation question](https://x.com/willcb/status/2101195579204448750?s=20):
   inspiration for a bounded advisory nudge, not proof that premature stopping is
