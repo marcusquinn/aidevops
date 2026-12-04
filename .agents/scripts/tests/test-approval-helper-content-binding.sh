@@ -1506,7 +1506,11 @@ test_locked_issue_continuity() {
 		assert_verify "trusted status:${lifecycle_status} transition preserves continuously locked issue approval" issue 41 VERIFIED 0
 		lifecycle_event_id=$((lifecycle_event_id + 1))
 	done
+	return 0
+}
 
+# Dependency-pass label transitions plus the remaining fail-closed mutations.
+test_locked_issue_continuity_label_transitions() {
 	# GH#41394: the dependency pass swaps status:available for status:blocked plus
 	# needs-dependency (and back, including approval's own status handoff).
 	write_locked_issue_fixture true available
@@ -1741,6 +1745,7 @@ lane_dispatch_audit() {
 
 lane_locked_continuity() {
 	test_locked_issue_continuity
+	test_locked_issue_continuity_label_transitions
 	test_unanchored_lock_signature
 	test_locked_issue_trusted_comment_continuity
 	return 0
