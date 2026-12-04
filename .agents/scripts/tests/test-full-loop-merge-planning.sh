@@ -739,6 +739,7 @@ test_prospective_todo_live_fetch_guard() {
 	git_probe=$(create_prospective_git_probe) || return 0
 	transfer_log="${fixture_root}/transfer.log"
 	: >"$transfer_log"
+	test_prospective_fetch_auth_retry "$remote_url" "$base_sha"
 	output=$(AIDEVOPS_TEST_TRANSFER_LOG="$transfer_log" AIDEVOPS_TEST_UNRELATED_BLOBS="${fixture_root}/unrelated.blobs" \
 		run_prospective_todo_guard "$fixture_dir" "$base_sha" "$head_sha" live "$remote_url" 'testorg/testrepo' \
 		"$supervisor_workspace" "$git_probe") || rc=$?
@@ -818,6 +819,73 @@ test_prospective_todo_live_fetch_guard() {
 	"$TEST_NATIVE_GIT" -C "$remote_url" update-ref refs/pull/42/head "$head_sha" || return 0
 	"$TEST_NATIVE_GIT" -C "$remote_url" update-ref -d refs/heads/pr-head-copy || return 0
 	test_prospective_cache "$fixture_dir" "$base_sha" "$head_sha" "$remote_url"
+	return 0
+}
+
+# Exercise the real gh credential-helper routing without a network or keychain.
+# The Git adapter asks for credentials before a real local partial fetch; the
+# bounded production wrapper, stdin handling and promisor cleanup remain real.
+test_prospective_fetch_auth_retry() {
+	local remote_url="$1" base_sha="$2"
+	local root="${TEST_ROOT}/auth-retry" output="" rc=0 mode=""
+	mkdir -p "${root}/bin" || return 1
+	cat >"${root}/bin/gh" <<'GHSTUB'
+#!/usr/bin/env bash
+[[ "$*" == 'auth git-credential get' ]] || exit 1
+count=$(<"${AUTH_TEST_ROOT}/count")
+count=$((count + 1))
+printf '%s\n' "$count" >"${AUTH_TEST_ROOT}/count"
+if [[ "$AUTH_TEST_MODE" == always || "$count" -eq 1 ]]; then
+	exit 1
+fi
+printf 'username=fixture\npassword=fixture-only\n\n'
+GHSTUB
+	cat >"${root}/git-probe" <<'GITSTUB'
+#!/usr/bin/env bash
+args=()
+for arg in "$@"; do
+	[[ "$arg" != fetch ]] || break
+	args+=("$arg")
+done
+if [[ "$arg" == fetch ]]; then
+	# Preserve all production credential config; suppress fake credential output.
+	"$TEST_NATIVE_GIT" "${args[@]}" credential fill <<<'protocol=https
+host=fixture.invalid
+' >/dev/null || exit $?
+fi
+exec "$TEST_NATIVE_GIT" "$@"
+GITSTUB
+	chmod +x "${root}/bin/gh" "${root}/git-probe" || return 1
+	for mode in once always; do
+		rc=0
+		printf '0\n' >"${root}/count"
+		output=$(
+			exec 2>&1
+			source "${SCRIPT_DIR}/../shared-constants.sh"
+			source "${SCRIPT_DIR}/../full-loop-helper-merge-prospective.sh"
+			export PATH="${root}/bin:${PATH}" AUTH_TEST_ROOT="$root" AUTH_TEST_MODE="$mode"
+			local object_repo="${root}/${mode}.git" fetch_rc=0
+			"$TEST_NATIVE_GIT" init --bare -q "$object_repo" || exit 1
+			_merge_configure_prospective_remote "$TEST_NATIVE_GIT" "$object_repo" "$remote_url" || exit 1
+			printf '%s\n' "$base_sha" >"${root}/wanted"
+			_merge_fetch_partial_objects "${root}/git-probe" "$object_repo" "${root}/wanted" \
+				--stdin -- "$_MERGE_PROSPECTIVE_REMOTE" || fetch_rc=$?
+			_merge_prospective_store_is_lazy_fetch_free "$TEST_NATIVE_GIT" "$object_repo" || exit 90
+			[[ "$(<"${root}/count")" -eq 2 ]] || exit 91
+			if [[ "$mode" == once ]]; then
+				[[ "$fetch_rc" -eq 0 ]] || exit 92
+				"$TEST_NATIVE_GIT" -C "$object_repo" cat-file -e "${base_sha}^{commit}" || exit 93
+			else
+				[[ "$fetch_rc" -eq 1 ]] || exit 94
+			fi
+		) || rc=$?
+		if [[ "$mode" == once ]]; then
+			[[ "$output" != *"could not authenticate"* ]] || rc=95
+		else
+			[[ "$output" == *"prospective fetch could not authenticate to the target host through the gh credential helper"* ]] || rc=96
+		fi
+		print_result "prospective fetch: auth failure ${mode}, exactly two attempts and no lazy fetch" "$rc" "output=$output"
+	done
 	return 0
 }
 
