@@ -610,7 +610,21 @@ _compose_issue_worker_guidance() {
 			done_when=$(awk '
 				/^## Acceptance [Cc]riteria[[:space:]]*$/ { capture=1; next }
 				/^## / && capture { exit }
-				capture && /^- \[[ xX]\]/ { print }
+				!capture { next }
+				/^- \[[ xX]\]/ { if (item != "") print item; item=$0; fence=0; next }
+				item == "" { next }
+				/^[ \t]+(```|~~~)/ { fence = !fence; next }
+				fence { next }
+				/^[ \t]*$/ { next }
+				/^[ \t]/ {
+					line=$0
+					sub(/^[ \t]+/, "", line)
+					sub(/[ \t]+$/, "", line)
+					item = item " " line
+					next
+				}
+				{ print item; item="" }
+				END { if (item != "") print item }
 			' "$brief_file")
 		fi
 		if [[ -n "$done_when" ]]; then
