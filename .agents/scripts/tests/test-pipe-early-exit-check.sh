@@ -71,6 +71,21 @@ if [[ "$LAST_OUT" != *"head.sh:2:"* || "$LAST_OUT" != *"head.sh:3:"* || "$LAST_O
 	FAILED=$((FAILED + 1))
 fi
 
+# 3b. piped awk whose program exits early is flagged; plain awk and a shell
+# exit after the program are not (GH#41373)
+cat >"$TMP/awk.sh" <<'EOF'
+set -euo pipefail
+a=$(printf '%s\n' "$src" | awk '/GH#1/ { print NR; exit }')
+b=$(printf '%s\n' "$src" | awk -F: '{ print $1 }')
+printf '%s\n' "$src" | awk '{ print }' || exit 1
+c=$(awk '/GH#1/ { print NR; exit }' <<<"$src")
+EOF
+expect "flags piped awk with exit" 1 "$TMP/awk.sh"
+if [[ "$LAST_OUT" != *"awk.sh:2:"* || "$LAST_OUT" == *"awk.sh:3:"* || "$LAST_OUT" == *"awk.sh:4:"* || "$LAST_OUT" == *"awk.sh:5:"* ]]; then
+	printf 'FAIL: unexpected awk line set\n%s\n' "$LAST_OUT"
+	FAILED=$((FAILED + 1))
+fi
+
 # 4. no pipefail -> ignored
 cat >"$TMP/nopf.sh" <<'EOF'
 set -eu
