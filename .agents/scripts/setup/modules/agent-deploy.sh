@@ -376,6 +376,58 @@ _verify_deployed_core_plugin_freshness() {
 		"scripts/canonical_write_worktree_base.py"
 	)
 
+	# GH#41263: staging, activation and post-activation verification each used
+	# three Git processes per file. Under worker load the guarded Git launcher
+	# dominates this loop. Read the pinned blobs in one batch without weakening
+	# the byte-for-byte check or comparing against a moving checkout.
+	local pinned_sha="${_AIDEVOPS_STAGED_SOURCE_SHA:-}"
+	local repo_dir="${source_dir%/.agents}"
+	if [[ "$pinned_sha" =~ ^[0-9a-f]{40}$ && "$repo_dir" != "$source_dir" ]] &&
+		command -v python3 >/dev/null 2>&1 &&
+		git -C "$repo_dir" cat-file -e "${pinned_sha}^{commit}" 2>/dev/null; then
+		if python3 - "$repo_dir" "$pinned_sha" "$target_dir" "${core_plugin_files[@]}" <<'PY'; then
+import pathlib
+import subprocess
+import sys
+
+repo, revision, target, *paths = sys.argv[1:]
+requests = [f"{revision}:.agents/{path}".encode() for path in paths]
+try:
+    result = subprocess.run(
+        ["git", "-C", repo, "cat-file", "--batch"],
+        input=b"\n".join(requests) + b"\n",
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
+    )
+    offset = 0
+    for path, request in zip(paths, requests):
+        end = result.stdout.index(b"\n", offset)
+        header = result.stdout[offset:end]
+        offset = end + 1
+        if header == request + b" missing":
+            continue  # Older revisions need not ship every core file.
+        oid, kind, size = header.split()
+        if kind != b"blob":
+            raise ValueError(f"expected a blob for {path}")
+        end = offset + int(size)
+        if end >= len(result.stdout) or result.stdout[end:end + 1] != b"\n":
+            raise ValueError(f"incomplete blob for {path}")
+        deployed = pathlib.Path(target) / path
+        if not deployed.is_file():
+            raise ValueError(f"{deployed} missing after swap")
+        if deployed.read_bytes() != result.stdout[offset:end]:
+            raise ValueError(f"{deployed} is stale versus {revision[:12]}:.agents/{path}")
+        offset = end + 1
+    if offset != len(result.stdout):
+        raise ValueError("unexpected trailing Git batch output")
+except (OSError, ValueError, subprocess.SubprocessError) as error:
+    print(f"Deploy verification failed: {error}", file=sys.stderr)
+    sys.exit(1)
+PY
+			return 0
+		fi
+		return 1
+	fi
+
 	for rel_path in "${core_plugin_files[@]}"; do
 		check_rc=0
 		_core_plugin_file_check "$source_dir" "$rel_path" "$target_dir/$rel_path" || check_rc=$?
