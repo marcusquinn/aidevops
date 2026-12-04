@@ -99,11 +99,69 @@ test_nonzero_workers_skip_zero_diagnostics() {
 	return 0
 }
 
+test_pool_access_uses_fresh_capacity() {
+	local snapshot="${HOME}/.aidevops/cache/pulse-underfill-capacity.json" output="" now=""
+	export OPENCODE_AUTH_FILE="${HOME}/missing-auth.json"
+	mkdir -p "${HOME}/.aidevops/cache"
+	: >"$LOGFILE"
+	now=$(date +%s)
+	printf '{"timestamp":%s,"pool_available":1}\n' "$now" >"$snapshot"
+	output=$(_gather_worker_zero_diagnostics 0 6 1 2 20 low)
+	if [[ "$output" == *'| Model access | available |'* && "$output" != *'auth/model unavailable'* ]]; then
+		print_result "fresh OAuth capacity prevents false auth diagnosis" 0
+	else
+		print_result "fresh OAuth capacity prevents false auth diagnosis" 1 "$output"
+	fi
+	printf '{"timestamp":%s,"pool_available":0}\n' "$now" >"$snapshot"
+	output=$(_gather_worker_zero_diagnostics 0 6 1 2 20 low)
+	if [[ "$output" == *'| Model access | unavailable |'* && "$output" == *'auth/model unavailable'* ]]; then
+		print_result "zero fresh capacity and no direct credentials agree" 0
+	else
+		print_result "zero fresh capacity and no direct credentials agree" 1 "$output"
+	fi
+	printf '{"timestamp":%s,"pool_available":1}\n' "$((now - 901))" >"$snapshot"
+	output=$(_gather_worker_zero_diagnostics 0 6 1 2 20 low)
+	if [[ "$output" == *'| Model access | unknown |'* && "$output" != *'auth/model unavailable'* ]]; then
+		print_result "stale OAuth capacity is unknown" 0
+	else
+		print_result "stale OAuth capacity is unknown" 1 "$output"
+	fi
+	return 0
+}
+
+test_runtime_hold_display() {
+	local head=0123456789abcdef0123456789abcdef01234567 output="" prs=""
+	prs=$(jq -nc --arg head "$head" '[range(1;6) | {number: ., headRefOid: $head, labels: [{name:"hold-for-review"}]}]')
+	output=$(
+		timeout_sec() {
+			local pr="$4" repo="$5" verifier="interactive" reply_repo="$5"
+			[[ "$repo" == owner/repo ]] || return 1
+			if [[ "$pr" == 2 ]]; then
+				verifier="worker-eligible"
+			elif [[ "$pr" == 3 ]]; then
+				reply_repo="owner/private"
+			fi
+			jq -nc --argjson pr "$pr" --arg repo "$reply_repo" --arg head "$head" --arg verifier "$verifier" \
+				'{pr:$pr,repo:$repo,head:$head,verifier:$verifier,level:"runtime-pending",reason:"private detail"}'
+			return 0
+		}
+		_dashboard_runtime_pending_section owner/repo "$prs"
+	)
+	if [[ "$output" == *'verification:** #1'* && "$output" == *'Additional held PRs'* && "$output" != *'#2'* && "$output" != *'#3'* && "$output" != *'#4'* && "$output" != *private* ]]; then
+		print_result "runtime holds are bounded, repository-scoped and omit raw evidence" 0
+	else
+		print_result "runtime holds are bounded, repository-scoped and omit raw evidence" 1 "$output"
+	fi
+	return 0
+}
+
 main() {
 	setup_test_env
 	test_zero_worker_diagnostics_show_auth_and_launch_failure
 	test_zero_worker_diagnostics_scope_to_dashboard_repo
 	test_nonzero_workers_skip_zero_diagnostics
+	test_pool_access_uses_fresh_capacity
+	test_runtime_hold_display
 	teardown_test_env
 	printf '\nRan %s tests, %s failed.\n' "$TESTS_RUN" "$TESTS_FAILED"
 	[[ "$TESTS_FAILED" -eq 0 ]]
