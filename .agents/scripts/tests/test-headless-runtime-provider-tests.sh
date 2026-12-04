@@ -335,13 +335,18 @@ test_service_interruption_candidate_uses_separate_path() {
 		print_result "terminated tail classifies as signal termination" 1
 	fi
 
+	test_statement_interruption_uses_separate_path
+	return 0
+}
+
+test_statement_interruption_uses_separate_path() {
 	# GH#41341: exercise the production result handler, not just its predicate.
 	local statement_output="${TEST_ROOT}/statement-interruption.out"
 	local statement_error='{"type":"error","sessionID":"ses_statement","error":{"name":"UnknownError","data":{"message":"Failed to execute statement"}}}'
 	printf '%s\n' '{"type":"text","sessionID":"ses_statement","text":"editing files"}' \
 		"$statement_error" \
 		'{"type":"error","error":{"name":"UnknownError","data":{"message":"Unexpected server error. Check server logs for details.","ref":"err_fixture"}}}' >"$statement_output"
-	status=0
+	local status=0
 	_handle_run_result 1 "$statement_output" "worker" "openai" "issue-41341" "openai/gpt-5.5" || status=$?
 	if [[ "$status" -eq 81 && "$_run_result_label" == "service_interruption_continue" &&
 		"$_run_runtime_error_type" == "opencode_statement_failure" &&
