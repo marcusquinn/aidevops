@@ -575,10 +575,11 @@ marcusquinn/aidevops|open|#18779 in:body|[{"number":18906,"body":"Resolves #1877
 test_has_open_pr_distinguishes_body_mentions_from_references() {
 	local is_draft body title output rc expected
 	for is_draft in true false; do
-		for body in 'The results phase (#33653) stays open.' 'For #33653.' 'Refs: owner/repo#33653.' 'GH#33653'; do
+		for body in 'The results phase (#33653) stays open.' 'For #33653.' 'Refs: owner/repo#33653.' 'GH#33653' 'Resolves GH#33653'; do
 			title="Implement another issue"
 			expected=0
-			[[ "$body" == 'The results phase (#33653) stays open.' ]] && expected=1
+			# GH#41395: a bare GH#N body citation is prose, not a reference.
+			[[ "$body" == 'The results phase (#33653) stays open.' || "$body" == 'GH#33653' ]] && expected=1
 			# GH#38124: a worker draft blocks only when continuation can adopt it.
 			# Slug-qualified and GH#N body references are context the shared
 			# predicate rejects, so blocking on them would stall the issue.
@@ -600,6 +601,22 @@ test_has_open_pr_distinguishes_body_mentions_from_references() {
 			print_result "has-open-pr preserves bare title reference (draft=${is_draft})" 0
 		else
 			print_result "has-open-pr preserves bare title reference (draft=${is_draft})" 1
+		fi
+	done
+	# GH#41395: a protected (interactive, held) draft that only cites GH#N in
+	# prose must not hold issue N; a keyworded link still makes it a checkpoint.
+	local protected_labels='[{"name":"origin:interactive"},{"name":"hold-for-review"}]'
+	for body in 'Refs #33650. Self-test: known TypeError (GH#33653); left as known issue.|1' \
+		'Refs #33653.|0' 'For #33653|0' 'Resolves #33653.|0'; do
+		expected="${body##*|}"
+		body="${body%|*}"
+		set_gh_fixtures "marcusquinn/aidevops|open|#33653|[{\"number\":33654,\"title\":\"Implement another issue\",\"body\":\"${body}\",\"isDraft\":true,\"reviewDecision\":\"REVIEW_REQUIRED\",\"mergeStateStatus\":\"UNKNOWN\",\"labels\":${protected_labels}}]"
+		rc=0
+		output=$("$HELPER_SCRIPT" has-open-pr 33653 marcusquinn/aidevops 'protected draft body regression' 2>&1) || rc=$?
+		if [[ "$rc" -eq "$expected" ]]; then
+			print_result "has-open-pr protected draft body: ${body}" 0
+		else
+			print_result "has-open-pr protected draft body: ${body}" 1 "Expected rc=${expected}, got rc=${rc}: ${output}"
 		fi
 	done
 	return 0
