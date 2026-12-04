@@ -246,17 +246,20 @@ test_projection_and_prerank_filter_match_gate() {
 			{number:103,title:"no marker",url:"u",body:"Hand-written body.",labels:[{name:"consolidated"},{name:"auto-dispatch"}],assignees:[]},
 			{number:104,title:"plain",url:"u",body:"Plain body.",labels:[{name:"auto-dispatch"}],assignees:[]},
 			{number:105,title:"feedback",url:"u",body:"x",labels:[{name:"consolidated"},{name:"source:review-feedback"}],assignees:[]},
-			{number:106,title:"live shape",url:"u",labels:[{name:"consolidated"},{name:"auto-dispatch"}],assignees:[]}
+			{number:106,title:"live shape",url:"u",labels:[{name:"consolidated"},{name:"auto-dispatch"}],assignees:[]},
+			{number:107,title:"dashboard with stale task labels",url:"u",labels:[{name:"contributor"},{name:"source:health-dashboard"},{name:"status:available"},{name:"auto-dispatch"}],assignees:[]},
+			{number:108,title:"contribution task",url:"u",labels:["external-contributor","auto-dispatch"],assignees:[]}
 		]')
 		projected=$(_filter_dispatchable_issue_candidates_json "$raw") || exit 2
 		jq -e 'map(select(.number == 102))[0].body | test("consolidated spec")' <<<"$projected" >/dev/null || exit 3
 		jq -e 'map(select(.number == 104))[0] | has("body") | not' <<<"$projected" >/dev/null || exit 4
+		jq -e 'map(.number) | index(107) == null and index(108) != null' <<<"$projected" >/dev/null || exit 19
 		# Every excluded candidate is one the dispatch-time gate rejects.
 		for number in 101 103; do
 			_has_consolidated_label "$(jq -c --argjson n "$number" '.[] | select(.number == $n)' <<<"$raw")" || exit 5
 		done
 		filtered=$(_dispatch_filter_consolidated_candidates owner/repo "$projected")
-		[[ "$(jq -c 'map(.number)' <<<"$filtered")" == '[102,104,105,106]' ]] || exit 6
+		[[ "$(jq -c 'map(.number)' <<<"$filtered")" == '[102,104,105,106,108]' ]] || exit 6
 		jq -e 'all(.[]; has("body") | not)' <<<"$filtered" >/dev/null || exit 7
 		[[ "$(grep -c 'consolidated management-label gate skipped #101 #103' "$LOGFILE")" == 1 ]] || exit 8
 		grep -q 'CONSOLIDATED_CHECKPOINT_ATTENTION_POSTED #101 (owner/repo) draft PR #501' "$LOGFILE" || exit 9
