@@ -619,8 +619,9 @@ _filter_dispatchable_issue_candidates_json() {
 			select((((.url // "") | tostring | contains("/pull/"))) | not) |
 			select(($labels | index("status:blocked")) == null) |
 			select(([$labels[] | select(startswith("needs-"))] | length) == 0) |
-			select(($labels | index("supervisor")) == null) |
-			select(($labels | index("persistent")) == null) |
+			# The contributor role label identifies the standing dashboard, not
+			# authorship. Exclude it even when lifecycle labels have drifted.
+			select(any($labels[]; . == ("supervisor", "contributor", "persistent", "quality-review")) | not) |
 			select(($labels | index("routine-tracking")) == null) |
 			# GH#24152/GH#30928: only CI failure-miner infrastructure advisories are
 			# operational alerts. A generic infrastructure label may describe valid
@@ -675,7 +676,7 @@ _filter_dispatchable_issue_candidates_json() {
 # - exclude status:needs-info while contributor evidence is outstanding
 # - include queued/in-progress/in-review states (status labels are not blockers)
 # - include assigned issues (assignment state is resolved by dedup/claim checks)
-# - exclude supervisor/persistent telemetry issues
+# - exclude supervisor/contributor/persistent/quality-review dashboards
 #
 # Active PR/worker overlap is handled later by deterministic dedup guards.
 # This helper only answers: "should the pulse look at this issue at all?"
