@@ -92,7 +92,9 @@ opencode_archive_seal_segment() (
 	lock="${manifest}.lock"
 	until mkdir "$lock" 2>/dev/null; do
 		attempt=$((attempt + 1))
-		((attempt < 100)) || return 1
+		# Wait up to ~2 minutes: a VACUUM on a loaded runner can outlast 10s,
+		# and a premature give-up reported a false seal failure (GH#41422).
+		((attempt < 1200)) || return 1
 		sleep 0.1
 	done
 	trap '[[ -z "$pending" ]] || rm -f "$pending"; ((retry_writable == 0)) || chmod u+w "$segment"; rmdir "$lock"' EXIT
