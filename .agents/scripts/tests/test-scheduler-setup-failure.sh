@@ -147,3 +147,34 @@ enable_calls=0
 )
 unset AIDEVOPS_SCHEDULER
 printf 'PASS: cron selected without crontab reports the cause and does not substitute systemd\n'
+
+# GH#41361: worker-watchdog follows the shared resolver, never a systemctl probe.
+rm -f "$cron_writes"
+(
+	# shellcheck source=../worker-watchdog.sh
+	source "$TEST_SCRIPTS_DIR/worker-watchdog.sh"
+	aidevops_systemd_host() { return 0; }
+	unset AIDEVOPS_SCHEDULER
+	# User-manager probe flaps (141); backend must stay systemd.
+	systemctl() {
+		[[ "${2:-}" != show-environment ]] || return 141
+		return 0
+	}
+	[[ "$(_get_scheduler_backend)" == systemd ]]
+	cmd_install >/dev/null
+	[[ -f "$HOME/.config/systemd/user/aidevops-worker-watchdog.timer" && ! -e "$cron_writes" ]]
+	# Failed enable surfaces an error, returns non-zero, never writes cron.
+	systemctl() { [[ "${2:-}" != enable ]]; }
+	if cmd_install >/dev/null 2>&1; then
+		printf 'FAIL: failed systemd enable reported success\n' >&2
+		exit 1
+	fi
+	[[ ! -e "$cron_writes" ]]
+	# Host without systemd uses cron; override honoured.
+	aidevops_systemd_host() { return 1; }
+	[[ "$(_get_scheduler_backend)" == cron ]]
+	aidevops_systemd_host() { return 0; }
+	AIDEVOPS_SCHEDULER=cron
+	[[ "$(_get_scheduler_backend)" == cron ]]
+)
+printf 'PASS: worker-watchdog backend follows the shared resolver and never falls back to cron\n'
