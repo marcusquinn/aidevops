@@ -452,19 +452,26 @@ _merge_fetch_partial_objects() {
 		print_error "Merge blocked: unable to disable implicit object transfer after the bounded prospective fetch"
 		return 1
 	}
+	if [[ "$rc" -ne 0 && "${_MERGE_PROSPECTIVE_CACHE_STEP:-0}" == "1" ]]; then
+		# The cache is only an optimisation: report a failed refresh as cache
+		# unavailability, never as a merge block. Keep non-authentication Git
+		# diagnostics visible so a persistent cache fault is disclosed (GH#41345).
+		if ! grep -qiE 'could not read (username|password)|terminal prompts disabled|authentication failed' \
+			"$stderr_file" 2>/dev/null; then
+			cat "$stderr_file" >&2 2>/dev/null || true
+		fi
+		print_info "prospective cache unavailable (fetch exit ${rc}); using direct fetch"
+		return 1
+	fi
 	if [[ "$rc" -eq 124 || "$rc" -eq 137 || "$rc" -eq 143 ]]; then
 		print_error "Merge blocked: prospective object transfer exceeded ${timeout_secs}s (AIDEVOPS_PROSPECTIVE_FETCH_TIMEOUT)"
 		return 1
 	fi
 	if [[ "$rc" -ne 0 ]]; then
-		[[ "${_MERGE_PROSPECTIVE_CACHE_STEP:-0}" == "1" ]] || cat "$stderr_file" >&2 2>/dev/null || true
+		cat "$stderr_file" >&2 2>/dev/null || true
 		if grep -qiE 'could not read (username|password)|terminal prompts disabled|authentication failed' \
 			"$stderr_file" 2>/dev/null; then
-			if [[ "${_MERGE_PROSPECTIVE_CACHE_STEP:-0}" == "1" ]]; then
-				print_info "prospective cache unavailable; using direct fetch"
-			else
-				print_error "Merge blocked: prospective fetch could not authenticate to the target host through the gh credential helper; run 'gh auth status' (or provide GH_TOKEN) and retry"
-			fi
+			print_error "Merge blocked: prospective fetch could not authenticate to the target host through the gh credential helper; run 'gh auth status' (or provide GH_TOKEN) and retry"
 		fi
 		return 1
 	fi
