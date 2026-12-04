@@ -170,8 +170,13 @@ Before bulk operations:
 Before rotating:
 
 1. Take a backup: `wp db export`.
-2. Find other plugins that use the keys: `rg -l -e 'AUTH_KEY|SECURE_AUTH_KEY|LOGGED_IN_KEY|NONCE_KEY|_SALT\b|wp_salt\(|wp_hash\(' wp-content/plugins wp-content/mu-plugins`. Then check which of their options and user meta exist on this site. Add `--skip-plugins --skip-themes` to these checks.
-3. For each store that exists, choose one approach. Either re-encrypt the value, or plan to reconnect that plugin and re-enter its keys afterwards. To re-encrypt: read the value with the old keys, then encrypt it with the new keys while plugins are skipped. Swap `wp-config.php` and write the new values in a short maintenance window. Hold the cron lock during the window, and roll back if any step fails.
+2. Find other plugins that use the keys: `rg -l --no-ignore --follow -e 'AUTH_KEY|SECURE_AUTH_KEY|LOGGED_IN_KEY|NONCE_KEY|_SALT\b|wp_salt\(|wp_hash\(' wp-content/plugins wp-content/mu-plugins`. `--no-ignore` and `--follow` are needed because Git-managed sites often ignore or symlink plugin folders. Then check which of their options and user meta exist on this site. Add `--skip-plugins --skip-themes` to these checks.
+3. For each store that exists, choose one approach. Either re-encrypt the value, or plan to reconnect that plugin and re-enter its keys afterwards. To re-encrypt: read the value with the old keys, then encrypt it with the new keys while plugins are skipped. During a maintenance window, swap `wp-config.php` and write the new values. Before the swap:
+   - Stop web requests with `wp maintenance-mode activate`. It stops WordPress before plugins load. Then let in-flight requests finish.
+   - Hold the cron lock.
+   - `--skip-plugins` does not skip must-use plugins. If the inventory found one, keep it from loading, for example by moving it aside, until the new values are written.
+
+   Roll back if any step fails.
 4. Never test new keys with a scratch `wp-config.php` that points at the live database. One plugin-loading command such as `wp --path=<scratch> option get home` is enough to delete live data. Test against a separate copy of the database.
 5. Tell users that everyone must sign in again.
 
