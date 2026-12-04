@@ -613,8 +613,20 @@ _compose_issue_worker_guidance() {
 				!capture { next }
 				/^- \[[ xX]\]/ { if (item != "") print item; item=$0; fence=0; next }
 				item == "" { next }
-				/^[ \t]+(```|~~~)/ { fence = !fence; next }
-				fence { next }
+				fence {
+					s=$0; sub(/^[ \t]+/, "", s)
+					n=0
+					while (substr(s, n + 1, 1) == fchar) n++
+					if (n >= flen && substr(s, n + 1) ~ /^[ \t]*$/) fence=0
+					next
+				}
+				/^[ \t]+(```|~~~)/ {
+					s=$0; sub(/^[ \t]+/, "", s)
+					fchar=substr(s, 1, 1); flen=0
+					while (substr(s, flen + 1, 1) == fchar) flen++
+					fence=1
+					next
+				}
 				/^[ \t]*$/ { next }
 				/^[ \t]/ {
 					line=$0
