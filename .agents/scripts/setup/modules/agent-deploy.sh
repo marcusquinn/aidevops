@@ -385,7 +385,27 @@ _verify_deployed_core_plugin_freshness() {
 	if [[ "$pinned_sha" =~ ^[0-9a-f]{40}$ && "$repo_dir" != "$source_dir" ]] &&
 		command -v python3 >/dev/null 2>&1 &&
 		git -C "$repo_dir" cat-file -e "${pinned_sha}^{commit}" 2>/dev/null; then
-		if python3 - "$repo_dir" "$pinned_sha" "$target_dir" "${core_plugin_files[@]}" <<'PY'; then
+		_core_plugin_files_check_pinned "$repo_dir" "$pinned_sha" "$target_dir" "${core_plugin_files[@]}" || return 1
+		return 0
+	fi
+
+	for rel_path in "${core_plugin_files[@]}"; do
+		check_rc=0
+		_core_plugin_file_check "$source_dir" "$rel_path" "$target_dir/$rel_path" || check_rc=$?
+		[[ "$check_rc" -eq 1 ]] && return 1
+	done
+
+	return 0
+}
+
+# Compare pinned core blobs in one Git process. A batch/read error fails closed;
+# only a path explicitly absent from the pinned commit is optional.
+_core_plugin_files_check_pinned() {
+	local repo_dir="$1"
+	local pinned_sha="$2"
+	local target_dir="$3"
+	shift 3
+	if python3 - "$repo_dir" "$pinned_sha" "$target_dir" "$@" <<'PY'; then
 import pathlib
 import subprocess
 import sys
@@ -405,7 +425,7 @@ try:
         offset = end + 1
         if header == request + b" missing":
             continue  # Older revisions need not ship every core file.
-        oid, kind, size = header.split()
+        _oid, kind, size = header.split()
         if kind != b"blob":
             raise ValueError(f"expected a blob for {path}")
         end = offset + int(size)
@@ -423,18 +443,9 @@ except (OSError, ValueError, subprocess.SubprocessError) as error:
     print(f"Deploy verification failed: {error}", file=sys.stderr)
     sys.exit(1)
 PY
-			return 0
-		fi
-		return 1
+		return 0
 	fi
-
-	for rel_path in "${core_plugin_files[@]}"; do
-		check_rc=0
-		_core_plugin_file_check "$source_dir" "$rel_path" "$target_dir/$rel_path" || check_rc=$?
-		[[ "$check_rc" -eq 1 ]] && return 1
-	done
-
-	return 0
+	return 1
 }
 
 # _core_plugin_file_check source_dir rel_path target_file
