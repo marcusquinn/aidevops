@@ -1,0 +1,31 @@
+object 72b0d1a7c3a3810309a0055787fddadfde4345bc
+type commit
+tag v3.39.336
+tagger marcusquinn <6428977+marcusquinn@users.noreply.github.com> 1796411778 +0000
+
+Release v3.39.336 - AI DevOps Framework
+
+Aidevops-Version: 3.39.336
+Aidevops-Source-PR: 41410
+Aidevops-Source-Merge: 1768de7f26cbf62f90b8a0074ee1db6d8fd46d9c
+Aidevops-Snapshot-Base: 3776b04c4cc07e743ed0698c24859d80cd261139
+Aidevops-Aggregated-Source: 41382@144c86b5d06591e1a64c5225a1cf88a6ab942022
+Aidevops-Aggregated-Source: 41383@a5552a9d5a2fed9730fd7c4b80ed04e3f6108a48
+Aidevops-Aggregated-Source: 41384@0045e565e2a64d3803b2a4f0adec3bde456c97d4
+Aidevops-Aggregated-Source: 41387@37291f15f49eafaad29b78c00191896d676177ee
+Aidevops-Aggregated-Source: 41388@1d5cea3c38090e43e8c79a1e1e50e6dc1605c765
+Aidevops-Aggregated-Source: 41389@0a6d8d226567141b2ac1eab96ebee43574458ca7
+Aidevops-Aggregated-Source: 41390@a38d213b653e90793162c1351bf42e874d493d5f
+Aidevops-Aggregated-Source: 41392@be94993aff3a6d370d86cadd3d5712f826a57e16
+Aidevops-Aggregated-Source: 41396@d564977299e69d540ad4d46840d89fccfea85f81
+Aidevops-Aggregated-Source: 41397@f8c20f1837068572a7f109d4ecfda97648c0eeee
+Aidevops-Aggregated-Source: 41401@8b5850cb99bc87a06d6c527babc8fdc09e4ae60e
+Aidevops-Aggregated-Source: 41403@b57dcc78e02ac76579c63f50cb83c0674af2be61
+Aidevops-Aggregated-Source: 41404@d3aca5491efa749e583b3ae53e85e6ff0c172932
+Aidevops-Aggregated-Source: 41410@1768de7f26cbf62f90b8a0074ee1db6d8fd46d9c
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg5IliwL42sBxfqQz9UN/AwvOgBI
+tXO/S10O+PgxbPV78AAAADZ2l0AAAAAAAAAAZzaGE1MTIAAABTAAAAC3NzaC1lZDI1NTE5
+AAAAQMocmcnuxblrTAmu0tweBwoh4BTqgb1rp9B2985w4AstIK6cC6Upjz9E69YEmDm3hj
+Daje03wKPZPonrSqAlrQ4=
+-----END SSH SIGNATURE-----
