@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+import time
 
 from .host import git, run
 
@@ -25,7 +26,11 @@ def _branch(path: Path, timeout: int) -> str | None:
     """The checked-out branch; detached HEAD and default branches give none."""
     status, name = git(path, "symbolic-ref", "--short", "HEAD", timeout=timeout)
     name = name.strip()
-    return name if status == 0 and name and name.lower() not in DEFAULT_BRANCHES else None
+    # The origin's own default branch (for example ``trunk``) is excluded too.
+    _, remote = git(path, "symbolic-ref", "--short", "refs/remotes/origin/HEAD",
+                    timeout=timeout)
+    excluded = DEFAULT_BRANCHES | {remote.strip().removeprefix("origin/").lower()}
+    return name if status == 0 and name and name.lower() not in excluded else None
 
 
 def _valid(prs: object) -> bool:
@@ -52,9 +57,11 @@ def _head_prs(branch: str, slug: str, cache: dict, timeout: int) -> list[dict] |
 
 def prefetch_branch(path: Path, slug: str, cache: dict, *, timeout: int = 60) -> None:
     """Warm the branch lookup so judgement stays within the pass call budget."""
+    started = time.monotonic()
     branch = _branch(path, timeout)
-    if branch is not None:
-        _head_prs(branch, slug, cache, timeout)
+    left = timeout - int(time.monotonic() - started)
+    if branch is not None and left >= 1:
+        _head_prs(branch, slug, cache, left)
 
 
 def _contains_head(path: Path, prs: list[dict], timeout: int) -> bool:
