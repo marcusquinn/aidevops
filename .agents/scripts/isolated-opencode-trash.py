@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -52,6 +53,17 @@ def count_entries(trash, deadline, result):
                 result["oldest"] = date
 
 
+def du_rows(root, seconds):
+    executable = shutil.which("du", path="/usr/bin:/bin:/run/current-system/sw/bin")
+    if executable is None:
+        raise FileNotFoundError("du not found in trusted system locations")
+    output = subprocess.check_output(  # nosec B603 -- executable from fixed system directories; root is a literal operand.
+        [executable, "-k", "-0", "--max-depth=2", "--", str(root)],
+        stderr=subprocess.DEVNULL, timeout=seconds,
+    )
+    return output.rstrip(b"\0").split(b"\0")
+
+
 def measure(root, seconds):
     result = dict(other_kib=0, trash_kib=0, entries=0, unknown_dates=0, oldest=None)
     if not root.is_absolute() or root.is_symlink():
@@ -61,11 +73,7 @@ def measure(root, seconds):
     if not root.is_dir():
         raise ValueError("isolated storage root is not a directory")
     deadline = time.monotonic() + seconds
-    output = subprocess.check_output(
-        ["du", "-k", "-0", "--max-depth=2", "--", str(root)],
-        stderr=subprocess.DEVNULL, timeout=seconds,
-    )
-    for row in output.rstrip(b"\0").split(b"\0"):
+    for row in du_rows(root, seconds):
         size, path = row.split(b"\t", 1)
         current = Path(os.fsdecode(path))
         if current == root:
