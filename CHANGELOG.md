@@ -10,6 +10,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.336] - 2026-12-04
+
+### Changed
+
+- Tests: declare a 600s suite budget for test-pulse-cleanup-worker-owned-no-pr.sh (#41410)
+- Maintenance: mark t19523 complete (pr:#41396 completed:2026-12-04) (#41392)
+
+### Fixed
+
+- require a linking keyword for GH#N body references in has-open-pr (#41404)
+- count registry refusals in the cleanup outcome and point to the inspector opt-in (#41403)
+- accept official Actions bot dependency-pass removals (#41401)
+- interchange auto-dispatch/no-auto-dispatch for every writer; approval keeps an existing hold (#41396)
+- needs-dependency transitions no longer stale signed issue approvals (t19524) (#41397)
+- keep wrapped acceptance criteria in Done when (t19522) (#41389)
+- preserve reviewed snapshot on abandoned same-source retry (#41383)
+- reconcile dead owners, escalate stuck staging containers, exclude retiring trees from reuse (#41382)
+
 ## [3.39.335] - 2026-12-04
 
 ### Added
