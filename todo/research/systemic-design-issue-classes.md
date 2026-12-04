@@ -1,10 +1,55 @@
 # Research note: which aidevops issues were preventable by design
 
-- **Date:** 2026-12-03
+- **Date:** 2026-12-03 (updated 2026-12-04)
 - **Repo:** marcusquinn/aidevops
 - **Session:** OpenCode interactive (ai-interactive)
-- **Status:** analysis complete; briefs drafted; publication blocked on maintainer direction and on disk capacity (see Safety stop)
-- **Artifacts:** `parent-brief.md`, `child-a-ownership-authority.md`, `child-b-capability-resolution.md`, `child-c-gate-parity-and-generated-fixtures.md`, `child-d-external-outcome-classifier.md` in this directory
+- **Status:** analysis complete; parent and four children filed, reviewed and approved
+  (2026-12-04); the children keep `no-auto-dispatch` until their prerequisites are met (see
+  "Review outcome")
+- **Artifacts:** the published issue bodies (GH#41325-GH#41329) are canonical; working drafts
+  stayed outside the repository
+
+## Filed issues (2026-12-04)
+
+| Task | Issue | Class | Dispatch state |
+|---|---|---|---|
+| t19513 | GH#41325 | Parent — all four classes | `parent-task`, never dispatched |
+| t19514 | GH#41326 | A — ownership authority | `no-auto-dispatch` until prerequisites |
+| t19515 | GH#41327 | B — capability (host-fact) resolution | `no-auto-dispatch` until prerequisites |
+| t19516 | GH#41328 | C — gate parity and generated fixtures | `no-auto-dispatch` until prerequisites |
+| t19517 | GH#41329 | D — external outcome classifier | `no-auto-dispatch` until prerequisites |
+| t19518 | GH#41330 | Capacity-refusal evidence (class E: unevidenced claim) | `auto-dispatch`, worker-owned |
+
+All four children are sub-issues of GH#41325.
+
+## Review outcome (2026-12-04)
+
+The maintainer review (one `## Review:` comment per issue) recommended Approve for all five
+and set the direction for each child's open decisions; a signed approval of that review is
+the maintainer direction required by `reference/workflow-strategy.md:19`. Summary:
+
+- **Publication fix:** every wrapped acceptance criterion had been cut mid-sentence by
+  `issue-sync-lib-compose.sh:610-614`; the bodies were restored by hand and the defect filed
+  as GH#41386 (t19522).
+- **Registry ownership:** this parent adds all four `prompt-hook-candidates.conf` rows; each
+  child only updates its own row's status and enforcement when it lands.
+- **A (GH#41326):** one issue-keyed record extending the forge claim marker, with a
+  cross-host lease keyed on session/runner identity (never GitHub login, which interactive
+  sessions and workers share); refusals emit reason tokens; resolver failure falls back to
+  today's guard result with a named reason. Prerequisites: PR #41150, PR #41079.
+- **B (GH#41327):** call it host facts, owned by `platform-detect.sh`; delimit
+  `runner-capability-helper.sh` and `configs/capability-registry.json`; split the
+  runtime-parity view (35902) out; validator runs as an advisory step in
+  `code-quality.yml`. New instances found after filing: `attribution-detection-helper.sh:642-651`,
+  `auto-update-helper.sh:919`, GH#41361 / PR #41363. Prerequisites: PR #41297, PR #40965,
+  PR #41363.
+- **C (GH#41328):** a gate definition carries severity, file-set scope and tool version
+  (GH#41380: release preflight under ShellCheck 0.12.0 flagged a file outside the PR diff);
+  fixture derivation lands first, gate parity second. No prerequisite PRs.
+- **D (GH#41329):** re-arm applies only to automated holds; human-authority holds
+  (`hold-for-review`, `needs-maintainer-review`, `no-auto-dispatch`) are never auto-cleared;
+  phase 1 classifier plus completion-proof/rate-limit paths, phase 2 clearing conditions.
+  Prerequisites: PR #41079, PR #41150.
 
 ## Question
 
@@ -20,9 +65,8 @@ meaningful share of recent issues, rather than the per-instance fixes currently 
 2. Read the live issue set (21 open) and the most recent ~120 closed issues with labels.
 3. Counted volume and label families through the GitHub search API
    (`is:issue` / `is:pr` scoped, so PRs are excluded from issue counts).
-4. Ran a coarse keyword classifier over the 500 most recent issues
-   (`issue-family-scan2.sh`, kept in `~/.aidevops/.agent-workspace/tmp/`).
-   Counts overlap and are indicative only.
+4. Ran a coarse keyword classifier over the 500 most recent issues (an ad-hoc script kept
+   outside the repository). Counts overlap and are indicative only.
 5. Verified every structural claim against `HEAD` with `rg` / `git ls-files`
    before citing it.
 
@@ -133,12 +177,13 @@ about one issue in nine comes from another person's agent reporting defects in i
   agents tell users they cannot read something (41121) even though the runtime instruction
   already forbids unevidenced "cannot access" claims.
 
-## The registry that should carry these classes is empty of them
+## The registry that should carry these classes
 
 `.agents/configs/prompt-hook-candidates.conf` is the harness's own migration registry for
-"deterministic rule → hook/validator". It has ~25 entries and **none** for ownership
-resolution, capability resolution, gate parity, or transient classification — the four
-highest-volume sources of `fix-the-fixer` issues.
+"deterministic rule → hook/validator". Before GH#41325 it had ~25 entries and **none** for
+ownership resolution, capability resolution, gate parity, or transient classification — the
+four highest-volume sources of `fix-the-fixer` issues. GH#41325 adds one row per class; each
+child updates its own row when it lands.
 
 ## Open-issue mapping
 
@@ -152,8 +197,8 @@ nine are actionable. **Seven are instances of the classes above:** 41284 (C), 41
 - **40522 / 40523:** feature work, not class defects.
 - **32273 / 32523:** external upstream blockers.
 - **41263 (deploy stage 10-38 min holding the setup lock):** root cause explicitly unknown —
-  the stage logs one total with no per-step timing. Instrumentation is already in flight
-  (PR #41283), so this needs measurement before design, plus a separate lock-scope question.
+  the stage logged one total with no per-step timing. Instrumentation landed as PR #41283, so
+  this needs measurement before design, plus a separate lock-scope question.
 
 ## Requirements any strategy must meet
 
@@ -165,7 +210,7 @@ nine are actionable. **Seven are instances of the classes above:** 41284 (C), 41
    condition — 41078, 41242, 41062.
 6. Cheap: registry entry plus pointer, no new always-loaded context.
 
-## Safety stop and recovery (this session)
+## Safety stop and recovery (filing session)
 
 - **Original objective:** draft a parent-task plus four worker-ready briefs for review, and
   persist this analysis as a `todo/research/` note in a linked worktree.
@@ -173,7 +218,7 @@ nine are actionable. **Seven are instances of the classes above:** 41284 (C), 41
 - **Trigger and evidence:** `pre-edit-check` refused worktree creation —
   `Refusing to create a worktree because filesystem capacity is unsafe`;
   `df -h /System/Volumes/Data` reported 3.6Ti size with 463Mi available, falling to 308Mi;
-  minimum required is 5242880KB and a 5% floor. `~/Git/_worktrees` held 830 entries.
+  minimum required is 5242880KB and a 5% floor. The worktree base held 830 entries.
   `storage-inventory-helper.sh status` produced no output within 120s and was not retried.
 - **Measurement discrepancy:** macOS reported 727.3 GB available, of which 727.06 GB purgeable,
   while `diskutil info /System/Volumes/Data` showed 234.3 MB container free and `df` showed
@@ -181,15 +226,13 @@ nine are actionable. **Seven are instances of the classes above:** 41284 (C), 41
   snapshots. The refusal was correct by design: `.agents/scripts/disk-capacity-lib.sh:183`
   keeps the absolute minimum on raw `df` so purge latency cannot reach ENOSPC, and the refusal
   reason was `below-minimum-kb`.
-- **Completed and verified:** analysis, evidence, and all five drafts written to
-  `~/.aidevops/.agent-workspace/work/aidevops-systemic-design/`; all five passed
-  `verify-brief-helper.sh check-readiness` and `check-preflight`.
 - **Recovery:** the maintainer reclaimed space in a separate session; `df` then reported 769Gi
   available at 80% used, and a linked worktree was created for this note.
 - **Residual finding:** the refusal message omitted the measured purgeable figure, so it read as
-  "filesystem capacity is unsafe" while Finder reported hundreds of GB available. The library
-  already measures important usage (`AIDEVOPS_DISK_IMPORTANT_AVAILABLE_KB`) but
-  `aidevops_disk_capacity_reclaim_hint` prints only a snapshot count. Filed separately.
+  "filesystem capacity is unsafe" while Finder reported hundreds of GB available. Filed as
+  GH#41330 (t19518); the gate and thresholds stay unchanged.
+- **Publication gap:** the filing session committed this note on a branch it never pushed, so
+  the issues' "Read first" pointer had no target until GH#41325's plan PR.
 - **Unsafe route not to repeat:** creating a worktree or writing into the canonical checkout
   while the volume is full; running destructive reclaim (Time Machine thinning, worktree
   deletion) without explicit authority.
