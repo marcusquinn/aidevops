@@ -1348,8 +1348,8 @@ deploy_aidevops_agents() {
 	local plugins_file="$HOME/.config/aidevops/plugins.json"
 
 	_time_agent_deploy_step _validate_agent_source_dir "$source_dir" || return 1
-	_time_agent_deploy_step _collect_deploy_agent_plugin_namespaces "$plugins_file"
-	_time_agent_deploy_step _prepare_agents_deploy_target "$repo_dir" "$source_dir" "$target_dir"
+	_time_agent_deploy_step _collect_deploy_agent_plugin_namespaces "$plugins_file" || return 1
+	_time_agent_deploy_step _prepare_agents_deploy_target "$repo_dir" "$source_dir" "$target_dir" || return 1
 	# Bash 3.2 with nounset treats an empty array expansion as unbound. Avoid
 	# expanding it when no plugin namespaces are configured.
 	if [[ ${#_deploy_agent_plugin_namespaces[@]} -gt 0 ]]; then
