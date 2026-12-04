@@ -629,9 +629,10 @@ _merge_flag_runtime_metadata_gap() {
 	*"no recognized risk level"* | *"no recognized verification level"*) ;;
 	*) return 0 ;;
 	esac
-	existing=$(_flm_gh_read gh api -X GET "repos/${repo}/issues/${pr_number}/comments?per_page=100" \
-		--jq "[.[] | select(.body | contains(\"${marker}\"))] | length") || return 0
-	[[ "$existing" == "0" ]] || return 0
+	# Read every comment page; --jq runs per page, so empty output means no match.
+	existing=$(_flm_gh_read gh api -X GET --paginate "repos/${repo}/issues/${pr_number}/comments?per_page=100" \
+		--jq ".[] | select(.body | contains(\"${marker}\")) | .id") || return 0
+	[[ -z "$existing" ]] || return 0
 	body="${marker}
 ## Merge blocked: Runtime Testing metadata incomplete
 
@@ -641,6 +642,8 @@ Edit the PR body so its \`## Runtime Testing\` section has both lines (Low is ty
 
 - **Risk level:** <Low|Medium|High|Critical>
 - **Verification:** self-assessed — <commands run and observed result>
+
+For High or Critical risk, \`self-assessed\` is not enough: a verifier exercises the exact PR head, then runs \`full-loop-helper.sh verify-runtime <PR> --testing \"<evidence>\"\` to record runtime-verified evidence.
 
 The merge pass retries once the body is repaired."
 	gh_pr_comment "$pr_number" --repo "$repo" --body "$body" >/dev/null 2>&1 ||
