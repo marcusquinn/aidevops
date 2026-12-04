@@ -865,6 +865,7 @@ _storage_npm_cache_record() {
 
 _storage_isolated_opencode_records() {
 	local root="$1" normal="" trash="" snapshot="" limit="$STORAGE_SIZE_TIMEOUT_TENTHS"
+	local rc=0 sizing_error="sizing-failed"
 	local producer="opencode-launcher" policy="opencode-db maintenance/archive (GH#35222); sessions retained"
 	if [[ "$(uname -s)" != Linux || -z "$root" ]]; then
 		_storage_emit_record "opencode-interactive" "$producer" "Isolated OpenCode databases and archives" "$root" "$STORAGE_JOINT" "$STORAGE_ACTIVE" "$policy" "$STORAGE_PROTECTED" "isolated live databases, WALs and session archives" "Use opencode-db-maintenance-helper.sh report"
@@ -872,9 +873,13 @@ _storage_isolated_opencode_records() {
 	fi
 	[[ "$limit" =~ ^[0-9]{1,5}$ ]] || limit=20
 	limit=$((10#$limit / 10 + 1))
-	snapshot=$(timeout_sec "$limit" python3 "${SCRIPT_DIR}/isolated-opencode-trash.py" "$root" "$limit") || snapshot='{}'
-	normal=$(jq -r 'if .other_kib == null then "null|unavailable|sizing-failed" else "\(.other_kib * 1024)|exact|" end' <<<"$snapshot")
-	trash=$(jq -r 'if .trash_kib == null then "null|unavailable|sizing-failed" else "\(.trash_kib * 1024)|exact|" end' <<<"$snapshot")
+	snapshot=$(timeout_sec "$limit" python3 "${SCRIPT_DIR}/isolated-opencode-trash.py" "$root" "$limit") || rc=$?
+	((rc == 0)) || snapshot='{}'
+	((rc != 124)) || sizing_error="sizing-timeout"
+	# Cache matching uses the display path as well as store ID, so the split
+	# row cannot reuse a legacy total that included Trash.
+	normal=$(jq -r --arg error "$sizing_error" 'if .other_kib == null then "null|unavailable|\($error)" else "\(.other_kib * 1024)|exact|" end' <<<"$snapshot")
+	trash=$(jq -r --arg error "$sizing_error" 'if .trash_kib == null then "null|unavailable|\($error)" else "\(.trash_kib * 1024)|exact|" end' <<<"$snapshot")
 	_storage_emit_measured_record "opencode-interactive" "$producer" "Isolated OpenCode data excluding redirected Trash" "$STORAGE_JOINT" "$STORAGE_ACTIVE" "$policy" "$STORAGE_PROTECTED" "isolated live databases, WALs and session archives" "Use opencode-db-maintenance-helper.sh report" "$normal"
 	_storage_emit_measured_record "opencode-isolated-trash" "$producer" "Isolated project XDG Trash" "$STORAGE_JOINT" "$STORAGE_RECOVERY" "report only; never automatically deleted" "$STORAGE_PROTECTED" "may contain user files" "Review the per-project Trash separate from desktop Trash" "$trash" |
 		jq -c --argjson snapshot "$snapshot" '. + {entry_count:$snapshot.entries,unknown_deletion_dates:$snapshot.unknown_dates,oldest_deletion_date:$snapshot.oldest}'

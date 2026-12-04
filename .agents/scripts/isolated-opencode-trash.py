@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
-import subprocess
+import subprocess  # nosec B404 -- only used for fixed, read-only system du argv.
 import sys
 import time
 
@@ -96,6 +96,8 @@ def measure(root, seconds):
 def main():
     try:
         print(json.dumps(measure(Path(sys.argv[1]), float(sys.argv[2]))))
+    except (TimeoutError, subprocess.TimeoutExpired):
+        return 124
     except (OSError, ValueError, subprocess.SubprocessError):
         return 1
     return 0
