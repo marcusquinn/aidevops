@@ -329,31 +329,13 @@ find . -type f -perm 777
 # Hardening
 wp config set DISALLOW_FILE_EDIT true --raw
 wp config set WP_DEBUG false --raw
-# Keys/salts: never a routine step; see "Rotating keys and salts" below
+# Keys/salts (wp config shuffle-salts): never routine; plugin data can be lost.
+# Read wp-admin.md "Rotating keys and salts" first.
 
 # Spam
 wp comment delete $(wp comment list --status=spam --format=ids) --force
 wp comment list --status=hold
 ```
-
-### Rotating keys and salts
-
-`wp config shuffle-salts` signs everyone out, and it can also destroy plugin data. Some plugins encrypt stored connections with the `*_KEY`/`*_SALT` constants. After a key change they can't read those values, and some delete them on the next full WordPress load. That includes any WP-CLI command that loads plugins.
-
-| Plugin | Stored value | After a key change |
-|--------|--------------|--------------------|
-| Rank Math | option `rank_math_connect_data` | Deleted on the next load ("Unable to validate Rank Math SEO registration data"); reconnect the account |
-| Google Site Kit | option `googlesitekit_credentials`, per-user token meta (`LOGGED_IN_KEY`/`LOGGED_IN_SALT`) | Unreadable; reconnect, and its email-report cron events are dropped |
-| MainWP Child | option `mainwp_child_server` | Unreadable; reconnect the child to the dashboard |
-| Fluent Forms Pro | `_fluentform_auth_identity` (Google Sheets/Notion), stored Stripe keys | Unreadable; reconnect and re-enter the keys |
-
-Before rotating:
-
-1. Take a backup: `wp db export`.
-2. Find other plugins that use the keys: `rg -l -e 'AUTH_KEY|SECURE_AUTH_KEY|LOGGED_IN_KEY|NONCE_KEY|_SALT\b|wp_salt\(|wp_hash\(' wp-content/plugins wp-content/mu-plugins`. Then check which of their options and user meta exist on this site. Add `--skip-plugins --skip-themes` to these checks.
-3. For each store that exists, choose one approach. Either re-encrypt the value, or plan to reconnect that plugin and re-enter its keys afterwards. To re-encrypt: read the value with the old keys, then encrypt it with the new keys while plugins are skipped. Swap `wp-config.php` and write the new values in a short maintenance window. Hold the cron lock during the window, and roll back if any step fails.
-4. Never test new keys with a scratch `wp-config.php` that points at the live database. One plugin-loading command such as `wp --path=<scratch> option get home` is enough to delete live data. Test against a separate copy of the database.
-5. Tell users that everyone must sign in again.
 
 ## Site Health & Performance
 
