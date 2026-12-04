@@ -1552,6 +1552,7 @@ test_sealed_evidence_fences() (
 		worktree) printf 'worktree %s\nHEAD abc\nbranch refs/heads/feature/gh37806\n' "$TMP" ;;
 		rev-parse) [[ "${4:-}" != --verify ]] || return 1; printf 'abc\n' ;;
 		status) printf '?? valuable\n' ;;
+		-c) [[ "${5:-}" == status ]] || return 1; printf '?? valuable\n' ;;
 		hash-object) command -p git hash-object --stdin; return $? ;;
 		*) return 1 ;;
 		esac
