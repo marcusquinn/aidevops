@@ -1442,6 +1442,20 @@ Repair notes by the maintainer" "Summary after the repair commit")
 	return 0
 }
 
+assert_bot_label_removal() {
+	local name="$1"
+	local bot_id="$2"
+	local label="$3"
+	local expected_state="$4"
+	local expected_rc="$5"
+	# The signed snapshot carries the label; the current issue has it removed.
+	write_locked_issue_fixture true "" "$label"
+	jq --arg l "$label" '.labels |= map(select(.name != $l))' "${FIXTURES}/issue-41.json" >"${FIXTURES}/issue.tmp" && mv "${FIXTURES}/issue.tmp" "${FIXTURES}/issue-41.json"
+	append_issue_timeline_event "{\"id\":4401,\"node_id\":\"EV_4401\",\"event\":\"unlabeled\",\"created_at\":\"2026-01-01T00:06:00Z\",\"actor\":{\"id\":${bot_id},\"login\":\"github-actions[bot]\",\"type\":\"Bot\"},\"label\":{\"name\":\"${label}\"}}"
+	assert_verify "$name" issue 41 "$expected_state" "$expected_rc"
+	return 0
+}
+
 test_locked_issue_continuity() {
 	# Production regression from the first #30153 signature: approval-helper
 	# performed the trusted handoff, then the narrowly scoped repository workflow
@@ -1483,6 +1497,17 @@ test_locked_issue_continuity() {
 	jq '.labels += [{id:11,node_id:"L_11",name:"status:available"}]' "${FIXTURES}/issue-41.json" >"${FIXTURES}/issue.tmp" && mv "${FIXTURES}/issue.tmp" "${FIXTURES}/issue-41.json"
 	append_issue_timeline_event '{"id":430,"node_id":"EV_430","event":"labeled","created_at":"2026-01-01T00:06:00Z","actor":{"id":999,"login":"github-actions[bot]","type":"Bot"},"label":{"name":"status:available"}}'
 	assert_verify "lookalike Actions bot cannot preserve locked issue approval" issue 41 STALE_APPROVAL 4
+
+	# GH#41400: dependency-pass label removals written by the Actions bot.
+	assert_bot_label_removal "official Actions bot removal of status:blocked preserves approval" 41898282 status:blocked VERIFIED 0
+	assert_bot_label_removal "official Actions bot removal of needs-dependency preserves approval" 41898282 needs-dependency VERIFIED 0
+	assert_bot_label_removal "lookalike Actions bot removal of status:blocked stays stale" 999 status:blocked STALE_APPROVAL 4
+	assert_bot_label_removal "official Actions bot removal of unlisted label stays stale" 41898282 tier:thinking STALE_APPROVAL 4
+
+	write_locked_issue_fixture
+	jq '.labels += [{id:12,node_id:"L_12",name:"needs-dependency"}]' "${FIXTURES}/issue-41.json" >"${FIXTURES}/issue.tmp" && mv "${FIXTURES}/issue.tmp" "${FIXTURES}/issue-41.json"
+	append_issue_timeline_event '{"id":4404,"node_id":"EV_4404","event":"labeled","created_at":"2026-01-01T00:06:00Z","actor":{"id":41898282,"login":"github-actions[bot]","type":"Bot"},"label":{"name":"needs-dependency"}}'
+	assert_verify "official Actions bot dependency label addition stays stale" issue 41 STALE_APPROVAL 4
 
 	write_locked_issue_fixture
 	jq '.labels += [{id:11,node_id:"L_11",name:"status:queued"}]' "${FIXTURES}/issue-41.json" >"${FIXTURES}/issue.tmp" && mv "${FIXTURES}/issue.tmp" "${FIXTURES}/issue-41.json"
