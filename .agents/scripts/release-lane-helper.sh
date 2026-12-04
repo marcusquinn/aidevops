@@ -635,7 +635,11 @@ release_lane_acquire() {
 		if [[ "$active_pr" == "$source_pr" ]] &&
 			jq -e '.snapshot_sha != null' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" >/dev/null; then
 			_release_lane_abandoned_snapshot_reservation "$_AIDEVOPS_RELEASE_LANE_JSON" || return 1
-			[[ "$(jq -r '.expected_sources' <<<"$_AIDEVOPS_RELEASE_LANE_JSON")" == "$expected_sources" ]] || return 1
+			# An assertion rejected before capture is not a reviewed manifest.
+			# Keep its pin, but allow a corrected assertion through capture again.
+			jq -e --arg expected "$expected_sources" '
+				.snapshot_manifest_bound != true or .expected_sources == $expected
+			' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" >/dev/null || return 1
 			abandoned_snapshot="$_AIDEVOPS_RELEASE_LANE_JSON"
 		fi
 		;;
@@ -659,7 +663,7 @@ release_lane_acquire() {
 		<<<"$state_json") || return 1
 	if [[ -n "$abandoned_snapshot" ]]; then
 		state_json=$(jq -c --argjson prior "$abandoned_snapshot" '
-			. + ($prior | {snapshot_sha,snapshot_base,snapshot_base_tag,snapshot_base_object,snapshot_manifest_bound})
+			. + ($prior | {expected_sources,snapshot_sha,snapshot_base,snapshot_base_tag,snapshot_base_object,snapshot_manifest_bound})
 			| .reservation_retry={previous:$prior}
 		' <<<"$state_json") || return 1
 	fi

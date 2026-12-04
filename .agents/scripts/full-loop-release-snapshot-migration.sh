@@ -39,6 +39,37 @@ _full_loop_snapshot_previous_matches_lane() {
 	return $?
 }
 
+# Resolve only the abandoned lane's reviewed manifest, including an interrupted
+# lane-first authorization migration. This never discovers a newer main tip.
+#aidevops:trust-boundary
+_full_loop_snapshot_abandoned_retry_manifest() {
+	local previous="$1"
+	local assertion="$2"
+	local lane_sources=""
+	local reviewed="$previous"
+	lane_sources=$(jq -er '.expected_sources' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+	if jq -e '.snapshot_manifest_bound == true' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" >/dev/null; then
+		reviewed="$lane_sources"
+		release_authorization_subset "$previous" "$reviewed" || {
+			printf 'Snapshot retry refused: lane and persisted authorization differ\n' >&2
+			return 1
+		}
+	else
+		_full_loop_snapshot_previous_matches_lane "$previous" "$reviewed" || return 1
+		# A legacy subset is not the full snapshot manifest. Preserve omission;
+		# capture verifies any explicit assertion against the unchanged pin.
+		printf '%s\n' "$assertion"
+		return 0
+	fi
+	if [[ -n "$assertion" ]] &&
+		[[ "$(_full_loop_recovery_resolve_lane_authorization "$assertion" "$reviewed")" != "$reviewed" ]]; then
+		printf 'Snapshot retry refused: assertion differs from the original reviewed snapshot manifest\n' >&2
+		return 1
+	fi
+	printf '%s\n' "$lane_sources"
+	return 0
+}
+
 #aidevops:trust-boundary
 # The caller already verifies the complete immutable snapshot and any explicit
 # current CLI assertion. Widen only a compatible prior pre-publication record;
