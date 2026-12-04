@@ -187,3 +187,25 @@ target segment exists or a populated table has no session linkage, verifies
 archive-side file that changes after sealing. Segmented archive passes record
 their sessions in it; restore sets `restored_at` there, never in a sealed
 segment; re-archiving replaces the row so the newest copy wins.
+
+## macOS local snapshots and purgeable space (GH#41319)
+
+Deleting files frees little `df` space while Time Machine local snapshots still
+hold the blocks. Finder's "available" figure includes purgeable space (snapshots
+and purgeable caches) that macOS reclaims on demand, so it can far exceed `df`.
+`aidevops cleanup report` prints a read-only `snapshots` row: snapshot count, `df`
+available beside important-usage available (the gap is purgeable), and the manual
+command. It reads `unknown` off macOS or when `tmutil` is missing or slow.
+
+aidevops never thins snapshots, and `cleanup all --apply` never touches them. To
+reclaim, run it yourself (it can take over 10 minutes on a large volume, so run it
+in the background):
+
+```bash
+tmutil thinlocalsnapshots / <bytes> 4
+```
+
+`com.apple.os.update-*` is not proof of a pending update: the active boot snapshot
+of `/` may use that prefix and is not reclaimable. Only update-preparation snapshots
+clear when the update installs; Time Machine snapshots (`com.apple.TimeMachine.*`)
+are the reclaimable ones.

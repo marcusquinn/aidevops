@@ -217,5 +217,34 @@ else
 	fail "important-usage probe skipped when df meets the floor"
 fi
 
+# GH#41330: advisory-only figures on an absolute-minimum refusal; the gate
+# decision and reason token stay unchanged. The tmutil stub lists one snapshot.
+cat >"$TEST_ROOT/bin/tmutil" <<'EOF'
+#!/usr/bin/env bash
+printf 'Snapshot dates for volume:\ncom.apple.TimeMachine.2026-12-04-010101.local\n'
+EOF
+chmod +x "$TEST_ROOT/bin/tmutil"
+run_hint() {
+	local important_bytes="$1"
+	HINT_OUT=$(UNAME_S=Darwin IMPORTANT_BYTES="$important_bytes" OSASCRIPT_RC=0 \
+		DF_TOTAL_KB=2097152000 DF_AVAILABLE_KB=4194304 PATH="$TEST_ROOT/bin:$(dirname "$REAL_AWK"):/usr/bin:/bin" \
+		bash -c 'source "$1"; rc=0; aidevops_worktree_capacity_check "$2" || rc=$?; printf "RC=%s REASON=%s\n" "$rc" "$AIDEVOPS_DISK_CAPACITY_REASON"; aidevops_disk_capacity_reclaim_hint' _ "$SCRIPT_DIR/../disk-capacity-lib.sh" "$TEST_ROOT/existing")
+	return 0
+}
+run_hint 644245094400
+if [[ "$HINT_OUT" == *"RC=1 REASON=below-minimum-kb"* && "$HINT_OUT" == *"raw df available 4.0G"* &&
+	"$HINT_OUT" == *"(df plus purgeable) 600.0G"* && "$HINT_OUT" == *"1 Time Machine local snapshot(s)"* &&
+	"$HINT_OUT" == *"blocked on raw df by design"* && "$HINT_OUT" == *"never deletes backups"* ]]; then
+	pass "absolute-minimum refusal reports raw df, measured important usage and snapshots"
+else
+	fail "absolute-minimum refusal reports raw df, measured important usage and snapshots" "$HINT_OUT"
+fi
+run_hint "error"
+if [[ "$HINT_OUT" == *"RC=1 REASON=below-minimum-kb"* && "$HINT_OUT" == *"(df plus purgeable) unavailable"* ]]; then
+	pass "failed probe prints unavailable without an invented figure"
+else
+	fail "failed probe prints unavailable without an invented figure" "$HINT_OUT"
+fi
+
 printf 'Results: %s passed, %s failed\n' "$((TESTS_RUN - TESTS_FAILED))" "$TESTS_FAILED"
 [[ "$TESTS_FAILED" -eq 0 ]]

@@ -26,7 +26,7 @@ import { runRuntimeEventMaintenance } from "./runtime-events-retention-maintenan
 import { isProtectedRuntimeEvent } from "./runtime-events-retention-policy.mjs";
 import { verifyArchiveArtifacts } from "./runtime-events-retention-verification.mjs";
 import { reclaimAfterArchive } from "./runtime-events-retention-space.mjs";
-import { initialiseRetentionStore, retentionStages, sqlite, sqliteRows } from "./runtime-events-retention-sqlite.mjs";
+import { initialiseRetentionIndex, initialiseRetentionStore, retentionStages, sqlite, sqliteRows } from "./runtime-events-retention-sqlite.mjs";
 import { canonicalizeSqliteDbPath, sqlEscape } from "./sqlite-process.mjs";
 
 export { isProtectedRuntimeEvent };
@@ -361,6 +361,7 @@ export function archiveRuntimeEvents(options = {}) {
   if (options.simulateInterruption === "after_archive") {
     throw new Error("simulated interruption after verified archive");
   }
+  initialiseRetentionIndex(dbPath, stages);
   pruneVerifiedSource(dbPath, persisted.manifest, stages);
   return Object.freeze({
     ...result,

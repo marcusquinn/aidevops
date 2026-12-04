@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import subprocess
 from pathlib import Path
@@ -22,6 +23,17 @@ from canonical_git_management import (
 # Never persisted: no files, env vars or cross-process sharing.
 _PROBE_MEMO: dict[tuple[str, str, tuple[str, ...]], str] = {}
 
+# GH#41305: one fixed 5 s attempt turned transient host load into a hard block
+# of every non-read-only Git call. Retry once with a longer bounded budget; a
+# second timeout still fails closed.
+_PROBE_TIMEOUT_ENV = "AIDEVOPS_CANONICAL_GIT_PROBE_TIMEOUT"
+_PROBE_TIMEOUT_DEFAULT = 5.0
+_PROBE_TIMEOUT_MIN = 0.5
+_PROBE_TIMEOUT_MAX = 30.0
+_PROBE_RETRY_FACTOR = 4.0
+# Global options whose value is the next argv element (diagnostics only).
+_VALUED_GLOBAL_OPTIONS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})
+
 
 def reset_probe_memo() -> None:
     _PROBE_MEMO.clear()
@@ -34,22 +46,70 @@ def git_output(real_git_path: str, cwd: str, *args: str) -> str:
     return _PROBE_MEMO[key]
 
 
+def _probe_timeouts() -> tuple[float, float]:
+    """Return (first, retry) probe budgets in seconds."""
+    #aidevops:trust-boundary: the override only resizes a bounded wait. Every
+    # timeout still raises and blocks, so it can never turn a probe into an allow.
+    raw = os.environ.get(_PROBE_TIMEOUT_ENV, "").strip()
+    try:
+        first = float(raw) if raw else _PROBE_TIMEOUT_DEFAULT
+    except ValueError:
+        first = _PROBE_TIMEOUT_DEFAULT
+    if not math.isfinite(first):
+        first = _PROBE_TIMEOUT_DEFAULT
+    first = min(max(first, _PROBE_TIMEOUT_MIN), _PROBE_TIMEOUT_MAX)
+    return first, first * _PROBE_RETRY_FACTOR
+
+
+def _probe_label(cwd: str, args: tuple[str, ...]) -> str:
+    """Name the probe subcommand and target directory for diagnostics."""
+    target = cwd
+    subcommand = "?"
+    index = 0
+    while index < len(args):
+        value = args[index]
+        if value in _VALUED_GLOBAL_OPTIONS:
+            if value == "-C" and index + 1 < len(args):
+                target = os.path.join(target, args[index + 1])
+            index += 2
+            continue
+        if not value.startswith("-"):
+            subcommand = value
+            break
+        index += 1
+    return f"git {subcommand} in {target}"
+
+
+def _run_probe(
+    real_git_path: str, cwd: str, args: tuple[str, ...], timeout: float
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [real_git_path, *args],
+        cwd=cwd,
+        text=True,
+        capture_output=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
 def _git_output_uncached(real_git_path: str, cwd: str, *args: str) -> str:
     if not os.path.isdir(cwd):
         # Deleted/missing cwd: probe from "/" so absolute `git -C <path>` still
         # resolves; without -C, git finds no repository there (not canonical).
         cwd = "/"
+    first, retry = _probe_timeouts()
     try:
-        result = subprocess.run(
-            [real_git_path, *args],
-            cwd=cwd,
-            text=True,
-            capture_output=True,
-            timeout=5,
-            check=False,
-        )
+        try:
+            result = _run_probe(real_git_path, cwd, args, first)
+        except subprocess.TimeoutExpired:
+            result = _run_probe(real_git_path, cwd, args, retry)
     except subprocess.TimeoutExpired as error:
-        raise RuntimeError("native Git repository probe timed out") from error
+        # Keep the stable prefix: tests and log scans match on it.
+        raise RuntimeError(
+            "native Git repository probe timed out "
+            f"({_probe_label(cwd, args)}; waited {first:g}s, then {retry:g}s)"
+        ) from error
     except OSError as error:
         raise RuntimeError("native Git repository probe failed to start") from error
     return result.stdout.strip() if result.returncode == 0 else ""

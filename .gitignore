@@ -1,3 +1,7 @@
+# Suite-health scratch dirs (GH#41338)
+/.tmp-sh*/
+/.tmp-art/
+
 # Security - Never commit sensitive information
 # Ignore ALL .json config files (may contain credentials)
 # Templates use .json.txt extension and are safe to commit

@@ -440,6 +440,9 @@ done
 if [[ "$subcommand" == "fetch" && -n "${AIDEVOPS_TEST_FETCH_DELAY:-}" ]]; then
 	sleep "$AIDEVOPS_TEST_FETCH_DELAY"
 fi
+if [[ "$subcommand" == "fetch" && "$repo" == *"/cache/prospective/"* && -n "${AIDEVOPS_TEST_CACHE_FETCH_FAIL:-}" ]]; then
+	exit 1
+fi
 # Simulate a blob fetch that exits zero without materializing objects.
 if [[ "$subcommand" == "fetch" && -n "${AIDEVOPS_TEST_SKIP_BLOB_FETCH:-}" && " $* " == *" --stdin "* ]]; then
 	cat >/dev/null
@@ -736,6 +739,7 @@ test_prospective_todo_live_fetch_guard() {
 	git_probe=$(create_prospective_git_probe) || return 0
 	transfer_log="${fixture_root}/transfer.log"
 	: >"$transfer_log"
+	test_prospective_fetch_auth_retry "$remote_url" "$base_sha"
 	output=$(AIDEVOPS_TEST_TRANSFER_LOG="$transfer_log" AIDEVOPS_TEST_UNRELATED_BLOBS="${fixture_root}/unrelated.blobs" \
 		run_prospective_todo_guard "$fixture_dir" "$base_sha" "$head_sha" live "$remote_url" 'testorg/testrepo' \
 		"$supervisor_workspace" "$git_probe") || rc=$?
@@ -814,6 +818,194 @@ test_prospective_todo_live_fetch_guard() {
 		"rc=$rc output=$output"
 	"$TEST_NATIVE_GIT" -C "$remote_url" update-ref refs/pull/42/head "$head_sha" || return 0
 	"$TEST_NATIVE_GIT" -C "$remote_url" update-ref -d refs/heads/pr-head-copy || return 0
+	test_prospective_cache "$fixture_dir" "$base_sha" "$head_sha" "$remote_url"
+	return 0
+}
+
+# Exercise the real gh credential-helper routing without a network or keychain.
+# The Git adapter asks for credentials before a real local partial fetch; the
+# bounded production wrapper, stdin handling and promisor cleanup remain real.
+test_prospective_fetch_auth_retry() {
+	local remote_url="$1" base_sha="$2"
+	local root="${TEST_ROOT}/auth-retry" output="" rc=0 mode=""
+	mkdir -p "${root}/bin" || return 1
+	cat >"${root}/bin/gh" <<'GHSTUB'
+#!/usr/bin/env bash
+[[ "$*" == 'auth git-credential get' ]] || exit 1
+count=$(<"${AUTH_TEST_ROOT}/count")
+count=$((count + 1))
+printf '%s\n' "$count" >"${AUTH_TEST_ROOT}/count"
+if [[ "$AUTH_TEST_MODE" == always || "$count" -eq 1 ]]; then
+	exit 1
+fi
+printf 'username=fixture\npassword=fixture-only\n\n'
+GHSTUB
+	cat >"${root}/git-probe" <<'GITSTUB'
+#!/usr/bin/env bash
+args=()
+for arg in "$@"; do
+	[[ "$arg" != fetch ]] || break
+	args+=("$arg")
+done
+if [[ "$arg" == fetch ]]; then
+	# Preserve all production credential config; suppress fake credential output.
+	"$TEST_NATIVE_GIT" "${args[@]}" credential fill <<<'protocol=https
+host=fixture.invalid
+' >/dev/null || exit $?
+fi
+exec "$TEST_NATIVE_GIT" "$@"
+GITSTUB
+	chmod +x "${root}/bin/gh" "${root}/git-probe" || return 1
+	for mode in once always; do
+		rc=0
+		printf '0\n' >"${root}/count"
+		output=$(
+			exec 2>&1
+			source "${SCRIPT_DIR}/../shared-constants.sh"
+			source "${SCRIPT_DIR}/../full-loop-helper-merge-prospective.sh"
+			export PATH="${root}/bin:${PATH}" AUTH_TEST_ROOT="$root" AUTH_TEST_MODE="$mode"
+			local object_repo="${root}/${mode}.git" fetch_rc=0
+			"$TEST_NATIVE_GIT" init --bare -q "$object_repo" || exit 1
+			_merge_configure_prospective_remote "$TEST_NATIVE_GIT" "$object_repo" "$remote_url" || exit 1
+			printf '%s\n' "$base_sha" >"${root}/wanted"
+			_merge_fetch_partial_objects "${root}/git-probe" "$object_repo" "${root}/wanted" \
+				--stdin -- "$_MERGE_PROSPECTIVE_REMOTE" || fetch_rc=$?
+			_merge_prospective_store_is_lazy_fetch_free "$TEST_NATIVE_GIT" "$object_repo" || exit 90
+			[[ "$(<"${root}/count")" -eq 2 ]] || exit 91
+			if [[ "$mode" == once ]]; then
+				[[ "$fetch_rc" -eq 0 ]] || exit 92
+				"$TEST_NATIVE_GIT" -C "$object_repo" cat-file -e "${base_sha}^{commit}" || exit 93
+			else
+				[[ "$fetch_rc" -eq 1 ]] || exit 94
+			fi
+		) || rc=$?
+		if [[ "$mode" == once ]]; then
+			[[ "$output" != *"could not authenticate"* ]] || rc=95
+		else
+			[[ "$output" == *"prospective fetch could not authenticate to the target host through the gh credential helper"* ]] || rc=96
+		fi
+		print_result "prospective fetch: auth failure ${mode}, exactly two attempts and no lazy fetch" "$rc" "output=$output"
+	done
+	return 0
+}
+
+# Exercise real protocol negotiation, not a fetch stub. A separate HOME keeps
+# cache state within the fixture; the only validation override permits its
+# local bare remote in place of the production-pinned HTTPS URL.
+test_prospective_cache() {
+	local fixture_dir="$1" base_sha="$2" head_sha="$3" remote_url="$4"
+	local output="" rc=0 cache_repo="${fixture_dir}/attacker-home/.aidevops/.agent-workspace/cache/prospective/github.com/testorg/testrepo.git"
+	output=$(
+		source "${SCRIPT_DIR}/../shared-constants.sh"
+		source "${SCRIPT_DIR}/../full-loop-helper-merge-prospective.sh"
+		_merge_validate_target_remote_url() { return 0; }
+		export HOME="${fixture_dir}/cache-home"
+		local cache="${HOME}/.aidevops/.agent-workspace/cache/prospective/github.com/testorg/testrepo.git"
+		local root="${fixture_dir}/cache-context" object_repo="" cold="" warm="" advanced="" warm_seconds=0
+		local work="${remote_url%/remote.git}/work" previous="" i=0
+		previous=$("$TEST_NATIVE_GIT" -C "$work" rev-parse main) || exit 1
+		# A thousand-commit fixture makes full-history retransfers measurable
+		# without a network dependency or expensive per-commit subprocesses.
+		for ((i = 0; i < 1000; i++)); do
+			printf 'commit refs/heads/cache-benchmark\ncommitter Test <test@test.local> %s +0000\ndata 5\ncache\n' "$((1700000000 + i))"
+			[[ "$i" -ne 0 ]] || printf 'from %s\n' "$previous"
+			printf '\n'
+		done | "$TEST_NATIVE_GIT" -C "$work" fast-import --quiet || exit 1
+		"$TEST_NATIVE_GIT" -C "$work" update-ref refs/heads/main refs/heads/cache-benchmark || exit 1
+		"$TEST_NATIVE_GIT" -C "$work" push -q origin main || exit 1
+		mkdir -p "$root" || exit 1
+		object_repo=$(_merge_create_prospective_object_context "$root" "$TEST_NATIVE_GIT") || exit 1
+		_merge_try_prospective_cache "$TEST_NATIVE_GIT" "$object_repo" "$remote_url" testorg/testrepo main || exit 1
+		cold=$("$TEST_NATIVE_GIT" -C "$cache" count-objects -v | awk '$1 == "in-pack:" {print $2}')
+		_merge_prospective_store_is_lazy_fetch_free "$TEST_NATIVE_GIT" "$cache" || exit 1
+		_merge_prospective_store_is_lazy_fetch_free "$TEST_NATIVE_GIT" "$object_repo" || exit 1
+		# New private context, same cache. An unchanged warm refresh must not
+		# receive any packfile; a subsequent base commit adds just commit/tree.
+		root="${fixture_dir}/cache-warm"
+		mkdir -p "$root" || exit 1
+		object_repo=$(_merge_create_prospective_object_context "$root" "$TEST_NATIVE_GIT") || exit 1
+		SECONDS=0
+		GIT_TRACE_PACKET="${root}/packet.log" _merge_try_prospective_cache \
+			"$TEST_NATIVE_GIT" "$object_repo" "$remote_url" testorg/testrepo main || exit 1
+		warm_seconds=$SECONDS
+		warm=$("$TEST_NATIVE_GIT" -C "$cache" count-objects -v | awk '$1 == "in-pack:" {print $2}')
+		[[ "$cold" -gt 0 && "$warm" -eq "$cold" ]] || exit 1
+		! grep -q 'packfile' "${root}/packet.log" || exit 1
+		"$TEST_NATIVE_GIT" -C "${remote_url%/remote.git}/work" commit -q --allow-empty -m 'cache incremental commit' || exit 1
+		"$TEST_NATIVE_GIT" -C "${remote_url%/remote.git}/work" push -q origin main || exit 1
+		root="${fixture_dir}/cache-incremental"
+		mkdir -p "$root" || exit 1
+		object_repo=$(_merge_create_prospective_object_context "$root" "$TEST_NATIVE_GIT") || exit 1
+		_merge_try_prospective_cache "$TEST_NATIVE_GIT" "$object_repo" "$remote_url" testorg/testrepo main || exit 1
+		advanced=$("$TEST_NATIVE_GIT" -C "$cache" count-objects -v | awk '$1 == "in-pack:" {print $2}')
+		[[ "$advanced" -eq $((cold + 1)) ]] || exit 1
+		_merge_fetch_pinned_commit_objects 42 main "$base_sha" "$head_sha" \
+			"$object_repo" "$remote_url" "$TEST_NATIVE_GIT" || exit 1
+		# Snapshot objects remain usable after the persistent store is pruned.
+		rm -rf "$cache" || exit 1
+		_merge_run_config_isolated_git "$TEST_NATIVE_GIT" "$root" -C "$object_repo" \
+			merge-tree --write-tree "$base_sha" "$head_sha" >/dev/null || exit 1
+		printf 'cache objects cold=%s warm=%s incremental=%s; warm=%ss; snapshot survives pruning\n' "$cold" "$warm" "$advanced" "$warm_seconds"
+	) || rc=$?
+	print_result "prospective cache: cold/warm/delta negotiation, no lazy fetch, pruning-safe snapshot" "$rc" "output=$output"
+	[[ "$rc" -ne 0 ]] || printf '%s\n' "$output"
+
+	test_prospective_cache_credentials "$fixture_dir" "$remote_url"
+
+	rc=0
+	output=$(AIDEVOPS_TEST_CACHE_FETCH_FAIL=1 run_prospective_todo_guard \
+		"$fixture_dir" "$base_sha" "$head_sha" live "$remote_url" testorg/testrepo \
+		"$fixture_dir" "${TEST_ROOT}/prospective-git-probe") || rc=$?
+	print_result "prospective cache: failed refresh falls back to full-fetch verdict" "$rc" "output=$output"
+
+	rc=0
+	mkdir -p "${cache_repo}.lock" || return 1
+	output=$(run_prospective_todo_guard "$fixture_dir" "$base_sha" "$head_sha" live "$remote_url") || rc=$?
+	rmdir "${cache_repo}.lock" || return 1
+	print_result "prospective cache: held lock falls back to full-fetch verdict" "$rc" "output=$output"
+
+	rc=0
+	# A broken object store must not prevent a guard from using the ordinary
+	# fetch path, nor leave an alternate pointing at unavailable objects.
+	rm -rf "${cache_repo}/objects/pack"
+	output=$(run_prospective_todo_guard "$fixture_dir" "$base_sha" "$head_sha" live "$remote_url") || rc=$?
+	print_result "prospective cache: corrupt cache falls back to full-fetch verdict" "$rc" "output=$output"
+	return 0
+}
+
+# GH#41345: the cache fetch must see the caller's real gh config dir even
+# though HOME/XDG_CONFIG_HOME are emptied, or private repos cannot authenticate.
+# A keyring-stored token also needs the real HOME, which only the gh
+# credential helper receives; Git itself keeps the empty context homes.
+test_prospective_cache_credentials() {
+	local fixture_dir="$1" remote_url="$2"
+	local output="" rc=0
+	output=$(
+		source "${SCRIPT_DIR}/../shared-constants.sh"
+		source "${SCRIPT_DIR}/../full-loop-helper-merge-prospective.sh"
+		_merge_validate_target_remote_url() { return 0; }
+		export HOME="${fixture_dir}/ghcfg-home"
+		unset GH_CONFIG_DIR
+		export XDG_CONFIG_HOME="${fixture_dir}/ghcfg-xdg"
+		local root="${fixture_dir}/ghcfg-context" object_repo="" seen="${fixture_dir}/ghcfg-seen"
+		local wrapper="${fixture_dir}/ghcfg-git.sh"
+		# The wrapper must log its own run-time environment, not this shell's.
+		# shellcheck disable=SC2016
+		printf '#!/bin/sh\nprintf "%%s|%%s|%%s|%%s\\n" "$GH_CONFIG_DIR" "$HOME" "$_MERGE_PROSPECTIVE_CREDENTIAL_HOME" "$*" >> "%s"\nexec "%s" "$@"\n' "$seen" "$TEST_NATIVE_GIT" >"$wrapper" || exit 1
+		chmod +x "$wrapper" || exit 1
+		mkdir -p "$root" || exit 1
+		object_repo=$(_merge_create_prospective_object_context "$root" "$TEST_NATIVE_GIT") || exit 1
+		_merge_try_prospective_cache "$wrapper" "$object_repo" "$remote_url" testorg/testrepo main || exit 1
+		grep -qF "${XDG_CONFIG_HOME}/gh|" "$seen" || exit 1
+		# The fetch: Git runs with the empty context HOME, while the helper
+		# command reads the caller's real HOME from the exported variable.
+		local fetch_lines=""
+		fetch_lines=$(grep -F ' fetch ' "$seen") || exit 1
+		[[ "$fetch_lines" == *"|${root}/home|${fixture_dir}/ghcfg-home|"* ]] || exit 1
+		# shellcheck disable=SC2016
+		[[ "$fetch_lines" == *'credential.helper=!HOME="$_MERGE_PROSPECTIVE_CREDENTIAL_HOME" gh auth git-credential'* ]] || exit 1
+	) || rc=$?
+	print_result "prospective cache: fetch keeps the real gh config dir" "$rc" "output=$output"
 	return 0
 }
 

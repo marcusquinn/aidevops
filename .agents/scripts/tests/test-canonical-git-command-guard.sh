@@ -730,15 +730,41 @@ else
 	fail "recursive shim re-entry is blocked (rc=$REENTRY_RC output=$REENTRY_OUTPUT)"
 fi
 
+# GH#41305: a timed-out probe is retried once with 4x the budget. A probe that
+# times out twice still fails closed, and the budget floor (0.5 s) means the
+# override cannot remove the wait.
 SLOW_GIT="${TEST_ROOT}/slow-git"
-printf '#!/usr/bin/env bash\nsleep 6\n' >"$SLOW_GIT"
+printf '#!/usr/bin/env bash\nexec sleep 6\n' >"$SLOW_GIT"
 chmod +x "$SLOW_GIT"
-TIMEOUT_OUTPUT=$(python3 "$GUARD" --cwd "$REPO" --argv-json '["add","x"]' --real-git "$SLOW_GIT" 2>&1)
+TIMEOUT_OUTPUT=$(env AIDEVOPS_CANONICAL_GIT_PROBE_TIMEOUT=0 python3 "$GUARD" --cwd "$REPO" --argv-json '["add","x"]' --real-git "$SLOW_GIT" 2>&1)
 TIMEOUT_RC=$?
-if [[ "$TIMEOUT_RC" -eq 42 && "$TIMEOUT_OUTPUT" == *"native Git repository probe timed out"* && "$TIMEOUT_OUTPUT" != *"Traceback"* ]]; then
-	pass "native Git probe timeout fails closed without traceback"
+if [[ "$TIMEOUT_RC" -eq 42 && "$TIMEOUT_OUTPUT" == *"native Git repository probe timed out (git rev-parse in ${REPO}; waited 0.5s, then 2s)"* && "$TIMEOUT_OUTPUT" != *"Traceback"* ]]; then
+	pass "native Git probe timeout fails closed after one retry, naming the probe"
 else
 	fail "native Git probe timeout is bounded (rc=$TIMEOUT_RC output=$TIMEOUT_OUTPUT)"
+fi
+
+# A probe that is slow only on its first attempt classifies from the retry:
+# a non-canonical target is allowed and the canonical fixture stays blocked.
+SLOW_FIRST_GIT="${TEST_ROOT}/slow-first-git"
+SLOW_FIRST_MARKER="${TEST_ROOT}/slow-first-git.seen"
+printf '#!/usr/bin/env bash\nif [[ ! -e %q ]]; then : >%q; exec sleep 6; fi\nexec %q "$@"\n' \
+	"$SLOW_FIRST_MARKER" "$SLOW_FIRST_MARKER" "$NATIVE_GIT" >"$SLOW_FIRST_GIT"
+chmod +x "$SLOW_FIRST_GIT"
+SLOW_FIRST_RC=0
+SLOW_FIRST_OUTPUT=$(env AIDEVOPS_CANONICAL_GIT_PROBE_TIMEOUT=1 python3 "$GUARD" --cwd "$UNREGISTERED_REPO" --argv-json '["add","x"]' --real-git "$SLOW_FIRST_GIT" 2>&1) || SLOW_FIRST_RC=$?
+if [[ "$SLOW_FIRST_RC" -eq 0 && -e "$SLOW_FIRST_MARKER" ]]; then
+	pass "slow first probe is retried and allows a non-canonical scratch repo"
+else
+	fail "slow first probe is retried for a scratch repo (rc=$SLOW_FIRST_RC output=$SLOW_FIRST_OUTPUT)"
+fi
+rm -f "$SLOW_FIRST_MARKER"
+SLOW_FIRST_RC=0
+SLOW_FIRST_OUTPUT=$(env AIDEVOPS_CANONICAL_GIT_PROBE_TIMEOUT=1 python3 "$GUARD" --cwd "$REPO" --argv-json '["add","x"]' --real-git "$SLOW_FIRST_GIT" 2>&1) || SLOW_FIRST_RC=$?
+if [[ "$SLOW_FIRST_RC" -eq 42 && "$SLOW_FIRST_OUTPUT" == *"canonical worktree mutation via 'git add'"* ]]; then
+	pass "slow first probe is retried and still blocks a canonical mutation"
+else
+	fail "slow first probe keeps canonical classification (rc=$SLOW_FIRST_RC output=$SLOW_FIRST_OUTPUT)"
 fi
 
 # Read-only subcommands are allowed in every repository, so they skip the probe.

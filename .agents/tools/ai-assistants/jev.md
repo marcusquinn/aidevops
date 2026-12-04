@@ -17,9 +17,14 @@ tools:
 
 <!-- AI-CONTEXT-START -->
 
-- Jev is an optional text-only decision service, not a chat model, browser driver,
-  authority checker or replacement for the host LLM. Missing access must preserve
-  the existing approved LLM route. Never silently change provider or data policy.
+- Jev is an optional decision service with text and image input (PNG/JPEG on
+  `jev-1.13.0` and `jev-1.14.0`), not a chat model, browser driver, authority
+  checker or replacement for the host LLM. Missing access must preserve the
+  existing approved LLM route. Never silently change provider or data policy.
+- Images are opt-in per request with the header `TypeSafe-Danger-Zone-Images: true`
+  and are "Dreamer-ready": do not gate production decisions on them without an
+  evaluation. The same data approval applies: a key never authorises sending
+  private photos. Limits and recipes: [structured decisions](jev-decisions.md).
 - Use Choice for one bounded option, Score for ordered descriptive levels, and
   Noul for a yes-probability. Ask atomic questions against minimal relevant state;
   batch independent questions sharing that state. Keep arithmetic in code.

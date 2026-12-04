@@ -41,7 +41,8 @@ def _sweep_one(store, container, entry, context):
             ArchiveTarget(plan["repo"], plan["base"], Path(plan["output_root"])),
         )
         return {"path": container, "class": "lifecycle-staging",
-                "status": outcome.get("status", "retired")}
+                "status": outcome.get("status", "retired"),
+                **({"reason": outcome["reason"]} if "reason" in outcome else {})}
     if kind == "legacy-worktree-removal-planned":
         status = legacy_cleanup.retire(store, {"path": plan["source"]},
                                        repositories, adapter, options)

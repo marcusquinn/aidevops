@@ -327,9 +327,10 @@ wp user list --role=administrator
 find . -type f -perm 777
 
 # Hardening
-wp config shuffle-salts
 wp config set DISALLOW_FILE_EDIT true --raw
 wp config set WP_DEBUG false --raw
+# Keys/salts (wp config shuffle-salts): never routine; plugin data can be lost.
+# Read wp-admin.md "Rotating keys and salts" first.
 
 # Spam
 wp comment delete $(wp comment list --status=spam --format=ids) --force

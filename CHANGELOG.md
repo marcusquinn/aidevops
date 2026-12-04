@@ -10,6 +10,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.334] - 2026-12-04
+
+### Changed
+
+- Maintenance: sync ref:GH#41306 to TODO.md (#41310)
+
+### Fixed
+
+- retry timed-out canonical Git probes once and name the probe (#41316)
+
+## [3.39.333] - 2026-12-04
+
+### Changed
+
+- Maintenance: cancel as superseded by GH#41281 (PR #41286) (#41304)
+
 ## [3.39.332] - 2026-12-03
 
 ### Added

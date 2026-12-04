@@ -110,6 +110,8 @@ Tasks with no open blockers - ready to work on. Use `/ready` to refresh this lis
 <!--TOON:ready[0]{id,desc,owner,tags,est,logged}:
 -->
 
+- [ ] t19519 worker-watchdog still picks its scheduler backend from a systemctl --user exit code #auto-dispatch #priority:medium #type:bug tier:standard ref:GH#41361 logged:2026-12-04 -> [todo/tasks/t19519-brief.md]
+
 - [x] t19500 Follow-up to PR #41257: scheduler enable failure can abort setup.sh, and the shared systemd host check is unused #auto-dispatch #priority:high #type:bug tier:standard ref:GH#41260 logged:2026-12-03 -> [todo/tasks/t19500-brief.md] pr:#41269 completed:2026-12-03
 
 - [x] t19501 Pre-push typecheck blocks instead of deferring when the JS package manager itself is absent #auto-dispatch #priority:medium #type:bug tier:standard ref:GH#41261 pr:#41265 logged:2026-12-03 -> [todo/tasks/t19501-brief.md] completed:2026-12-03
@@ -2665,7 +2667,9 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19508 fix: repo-verify pre-push tests 13b2-13b4 fail when bun is installed on host #auto-dispatch #bug ref:GH#41287 pr:#41290 completed:2026-12-03
 
-- [ ] t19507 fix: test fixtures omit launchd-domain-lib.sh, blocking release PR import-check #bug ref:GH#41284
+- [-] t19507 fix: test fixtures omit launchd-domain-lib.sh, blocking release PR import-check #bug ref:GH#41284 cancelled:2026-12-04 cancel-reason:superseded-by-GH#41281-pr#41286
+
+- [x] t19509 fix: SC2337 in agent-deploy.sh mail check blocks v3.39.332 release preflight #bug ref:GH#41299 pr:#41300 completed:2026-12-03
 
 ## In Progress
 
@@ -6305,3 +6309,15 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 - [x] t19346 fix(pulse): break early in stats quarantine scan and prune the backlog #bug ref:GH#40197 pr:#40265 completed:2026-11-25
 
 - [x] t19404 feat(claim-task-id): warn when an auto-dispatch issue is filed in a pulse-off repo #auto-dispatch #enhancement ref:GH#40460 pr:#40531 completed:2026-11-27
+
+- [ ] t19503 perf(setup): deploy_aidevops_agents stage intermittently takes 10-38 min and holds the setup lock, timing out concurrent deploys and release reconcile #auto-dispatch #bug ref:GH#41263
+
+- [ ] t19517 External outcome classifier: one transient-vs-terminal decision and a re-arm invariant #enhancement ref:GH#41329
+
+- [ ] t19516 Gate parity and generated fixtures: one gate definition for local and CI, with generated copy sets #enhancement ref:GH#41328
+
+- [ ] t19515 Capability resolution: one layer for host and runtime capabilities, with re-derivation validation #enhancement ref:GH#41327
+
+- [ ] t19514 Ownership authority: one record and one resolver for who owns this unit of work #enhancement ref:GH#41326
+
+- [ ] t19513 Systemic design: make ownership, capability, gate and outcome state structural #enhancement #parent ref:GH#41325
