@@ -67,6 +67,27 @@ def _record(store: LifecycleRegistry, generation: str, phase: str, data: dict) -
         store._event(connection, _event_id(generation, phase), data)
 
 
+def planned_generation(store: LifecycleRegistry, path: Path) -> str:
+    """Resolve only an unambiguous unfinished retirement at an absent source."""
+    with store.connection() as connection:
+        generations = [row["generation_id"] for row in connection.execute(
+            "SELECT generation_id FROM generations WHERE path=?", (str(path),),
+        )]
+    matches = []
+    for generation in generations:
+        plan = _event(store, _event_id(generation, "planned"))
+        if plan is None:
+            continue
+        identity = (plan.get("type"), plan.get("source"), plan.get("generation_id"))
+        if all((identity == ("retirement-planned", str(path), generation),
+                isinstance(plan.get("container"), str),
+                _event(store, _event_id(generation, "retired")) is None)):
+            matches.append(generation)
+    if len(matches) != 1:
+        raise ValueError("retirement-plan-ambiguous" if matches else "retirement-plan-missing")
+    return matches[0]
+
+
 @contextmanager
 def _lock(store: LifecycleRegistry, generation: str) -> Iterator[None]:
     path = store.directory / f"retirement-{generation}.lock"

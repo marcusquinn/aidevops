@@ -21,6 +21,7 @@ from .interrupted_removal import journaled_removals, resume_failed, resume_first
 from .permissions import FilePolicy, read_owned_file
 from .pull_requests import OpenPullRequestCache
 from .retirement import ArchiveTarget, _event, _event_id, _git, _lock, retire_worktree
+from .retirement import planned_generation
 from .storage import LifecycleRegistry, identifier
 
 # Group write is accepted only for the owner's user-private group (umask 002).
@@ -180,27 +181,6 @@ def _candidate(
     )
 
 
-def _planned_generation(store: LifecycleRegistry, path: Path) -> str:
-    """Resolve only an unambiguous unfinished retirement at an absent source."""
-    with store.connection() as connection:
-        generations = [row["generation_id"] for row in connection.execute(
-            "SELECT generation_id FROM generations WHERE path=?", (str(path),),
-        )]
-    matches = []
-    for generation in generations:
-        plan = _event(store, _event_id(generation, "planned"))
-        if plan is None:
-            continue
-        identity = (plan.get("type"), plan.get("source"), plan.get("generation_id"))
-        if all((identity == ("retirement-planned", str(path), generation),
-                isinstance(plan.get("container"), str),
-                _event(store, _event_id(generation, "retired")) is None)):
-            matches.append(generation)
-    if len(matches) != 1:
-        raise ValueError("retirement-plan-ambiguous" if matches else "retirement-plan-missing")
-    return matches[0]
-
-
 def cleanup_worktree(
     store: LifecycleRegistry, config: Path, root: Path, path: Path,
 ) -> dict[str, object]:
@@ -214,7 +194,7 @@ def cleanup_worktree(
     try:
         path.lstat()
     except FileNotFoundError:
-        generation = _planned_generation(store, path)
+        generation = planned_generation(store, path)
     else:
         # Existing replacements, dangling links and damaged markers must still
         # pass physical enrollment; they cannot select a historical generation.
