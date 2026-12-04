@@ -40,7 +40,9 @@ def _sweep_one(store, container, entry, context):
     repositories, adapter, options = context
     if kind == "retirement-planned":
         # A dead owner's unfinished run row must not strand the staged tree (GH#41374).
-        reconcile_owner_runs(store, plan["generation_id"])
+        # A run that stays unfinished (live or unobservable owner) is transient.
+        if reconcile_owner_runs(store, plan["generation_id"]):
+            raise ObservationUnavailable("owner-run-unfinished")
         outcome = retire_worktree(
             store, Path(plan["source"]), plan["generation_id"],
             ArchiveTarget(plan["repo"], plan["base"], Path(plan["output_root"])),
@@ -63,6 +65,8 @@ STAGING_CURSOR = "legacy-staging-position"
 # Terminal escalation of a journaled container whose retirement keeps being refused.
 ESCALATED = "retirement-staging-escalated"
 OPERATOR_REVIEW = "needs-operator-review"
+# Raised for ProcessCensusUnavailable and the plain ValueError form alike.
+CENSUS_UNAVAILABLE = "proc-observation-unavailable"
 
 
 def recovery_command(store, plan, reason):
@@ -86,21 +90,25 @@ def escalate_container(store, container, entry, error, outcome):
     The journal entry only suppresses repeat escalation; the sweep keeps retrying the
     journaled retirement every pass, and nothing here grants removal authority. Only
     a guard refusal (ValueError) escalates; transient I/O, database and process
-    census failures stay `retained` (GH#41374).
+    census failures stay `retained` (GH#41374), including a failed escalation write,
+    which stays unrecorded so a later pass retries it.
     """
     kind, plan = entry
-    if (kind != "retirement-planned" or outcome.get("status") != "retained"
-            or not isinstance(error, ValueError)):
-        return None
     reason = outcome.get("reason", "unknown")
+    if (kind != "retirement-planned" or outcome.get("status") != "retained"
+            or not isinstance(error, ValueError) or reason == CENSUS_UNAVAILABLE):
+        return None
     key = str(uuid5(UUID(plan["generation_id"]), "staging-escalated:" + container))
-    with store.connection(write=True) as connection:
-        first = connection.execute(
-            "SELECT 1 FROM events WHERE event_id=?", (key,)).fetchone() is None
-        if first:
-            store._event(connection, key, {
-                "type": ESCALATED, "generation_id": plan["generation_id"],
-                "reason": reason})
+    try:
+        with store.connection(write=True) as connection:
+            first = connection.execute(
+                "SELECT 1 FROM events WHERE event_id=?", (key,)).fetchone() is None
+            if first:
+                store._event(connection, key, {
+                    "type": ESCALATED, "generation_id": plan["generation_id"],
+                    "reason": reason})
+    except sqlite3.Error:
+        return None
     return {"status": OPERATOR_REVIEW if first else "already-escalated",
             "reason": reason, "classification": "terminal",
             "recovery": recovery_command(store, plan, reason)}

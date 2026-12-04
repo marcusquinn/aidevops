@@ -547,10 +547,12 @@ _dlw_report_precreate_failure() {
 	local issue_number="$1"
 	local repo_slug="$2"
 	if [[ "${_DLW_PRECREATE_FAILURE_REASON:-}" == worktree_reuse_sealed_generation ]]; then
+		_dlw_precreate_streak_reset "$issue_number" "$repo_slug"
 		_dlw_pre_runtime_failure "$issue_number" "$repo_slug" "worktree_reuse_sealed_generation" 2
 		return $?
 	fi
 	if [[ "${_DLW_PRECREATE_FAILURE_REASON:-}" == "$DLW_LIVE_OWNER_REFUSED_REASON" ]]; then
+		_dlw_precreate_streak_reset "$issue_number" "$repo_slug"
 		pulse_stats_increment "worktree_live_owner_refused_count" 2>/dev/null || true
 		echo "[dispatch_with_dedup] WORKTREE_LIVE_OWNER_REFUSED issue=#${issue_number} repo=${repo_slug} owner_pid=${_DLW_REFUSING_OWNER_PID} owner_start=${_DLW_REFUSING_OWNER_START} action=hold_until_owner_exits_or_changes worktree=${_DLW_WORKTREE_PATH}" >>"$LOGFILE"
 		_dlw_pre_runtime_failure "$issue_number" "$repo_slug" "$DLW_LIVE_OWNER_REFUSED_REASON" 2
@@ -559,6 +561,7 @@ _dlw_report_precreate_failure() {
 	# GH#40916: the repo's cached default branch was deleted upstream and no live
 	# default could be refreshed. Every candidate in the repo fails the same way.
 	if [[ -n "${DLW_BASE_BRANCH_MISSING_REASON:-}" && "${_DLW_PRECREATE_FAILURE_REASON:-}" == "$DLW_BASE_BRANCH_MISSING_REASON" ]]; then
+		_dlw_precreate_streak_reset "$issue_number" "$repo_slug"
 		pulse_stats_increment "worktree_base_branch_missing_count" 2>/dev/null || true
 		echo "[dispatch_with_dedup] BASE_BRANCH_MISSING_ON_REMOTE issue=#${issue_number} repo=${repo_slug} action=repair_canonical_default (canonical-recovery-helper.sh follow-default)" >>"$LOGFILE"
 		_dlw_pre_runtime_failure "$issue_number" "$repo_slug" "$DLW_BASE_BRANCH_MISSING_REASON" 2
@@ -567,6 +570,7 @@ _dlw_report_precreate_failure() {
 	# GH#41208: shadowing local refs break every candidate in the repo. Log the
 	# repair action once per repo per process (pulse cycle), not per issue.
 	if [[ -n "${DLW_CANONICAL_REF_SHADOWED_REASON:-}" && "${_DLW_PRECREATE_FAILURE_REASON:-}" == "$DLW_CANONICAL_REF_SHADOWED_REASON" ]]; then
+		_dlw_precreate_streak_reset "$issue_number" "$repo_slug"
 		pulse_stats_increment "canonical_ref_shadowed_count" 2>/dev/null || true
 		if [[ " ${_DLW_SHADOW_REPORTED_REPOS:-} " != *" ${repo_slug} "* ]]; then
 			_DLW_SHADOW_REPORTED_REPOS="${_DLW_SHADOW_REPORTED_REPOS:-} ${repo_slug}"

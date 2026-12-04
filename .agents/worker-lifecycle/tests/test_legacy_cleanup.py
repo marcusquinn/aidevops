@@ -1083,12 +1083,55 @@ class StagingSweepContract(unittest.TestCase):
         self.interrupt_after_move()
         self.staging_environment()
         generation = self.generation
-        with patch.object(legacy_staging, "reconcile_owner_runs") as reconcile, \
+        with patch.object(legacy_staging, "reconcile_owner_runs",
+                          return_value=0) as reconcile, \
                 patch.object(legacy_staging, "retire_worktree",
                              return_value={"status": "retired"}):
             results = self.sweep({})
         reconcile.assert_called_once_with(self.store, generation)
         self.assertEqual(results[0]["status"], "retired", results)
+
+    def test_staging_sweep_keeps_unfinished_owner_run_retained(self):
+        """A live or unobservable owner is transient: no escalation, no retirement."""
+        from worker_lifecycle import legacy_staging
+
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        with patch.object(legacy_staging, "reconcile_owner_runs", return_value=1), \
+                patch.object(legacy_staging, "retire_worktree") as retire:
+            results = self.sweep({})
+        retire.assert_not_called()
+        self.assertEqual(results[0]["status"], "retained", results)
+        self.assertEqual(results[0]["reason"], "owner-run-unfinished", results)
+        self.assertNotIn("recovery", results[0])
+
+    def test_staging_sweep_does_not_escalate_unavailable_process_census(self):
+        from worker_lifecycle import legacy_staging
+
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        with patch.object(legacy_staging, "retire_worktree",
+                          side_effect=ValueError("proc-observation-unavailable")):
+            results = self.sweep({})
+        self.assertEqual(results[0]["status"], "retained", results)
+        self.assertNotIn("recovery", results[0])
+
+    def test_staging_sweep_retains_when_escalation_write_fails(self):
+        from worker_lifecycle import legacy_staging
+        from worker_lifecycle.storage import StoreConflict
+
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        with patch.object(legacy_staging, "retire_worktree",
+                          side_effect=StoreConflict("retirement-owner-evidence-changed")), \
+                patch.object(self.store, "_event",
+                             side_effect=sqlite3.OperationalError("database is locked")):
+            results = self.sweep({})
+        self.assertEqual(results[0]["status"], "retained", results)
+        self.assertNotIn("recovery", results[0])
 
     def test_pulse_summary_reports_staging_status_reason_and_count(self):
         self.staging_environment()

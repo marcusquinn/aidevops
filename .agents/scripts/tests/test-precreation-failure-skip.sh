@@ -1668,6 +1668,12 @@ test_precreate_failure_streak_escalates_once() (
 	_dlw_report_precreate_failure "$issue" "$repo" || true
 	_dlw_report_precreate_failure "$issue" "$repo" || true
 	[[ "$_DLW_LAST_PRE_RUNTIME_FAILURE" == worktree_precreation_repeated ]] || return 1
+	# A differently classified failure breaks the streak: later failures are not consecutive.
+	_DLW_PRECREATE_FAILURE_REASON=worktree_reuse_sealed_generation
+	_dlw_report_precreate_failure "$issue" "$repo" || true
+	_DLW_PRECREATE_FAILURE_REASON=worktree_reuse_evidence_unavailable
+	_dlw_report_precreate_failure "$issue" "$repo" || true
+	[[ "$_DLW_LAST_PRE_RUNTIME_FAILURE" == worktree_precreation_failed ]] || return 1
 	return 0
 )
 if test_precreate_failure_streak_escalates_once; then
