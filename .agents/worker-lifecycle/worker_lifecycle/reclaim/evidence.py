@@ -17,12 +17,12 @@ import json
 from pathlib import Path
 import re
 
+from .branch import derive
 from .host import git, locked, metadata_directory, nothing_to_lose, run
 from .owners import OwnerCheck
 from .review import idle_shape, unfinished
 
-__all__ = ["derives_references", "evidence", "prefetch", "prefetch_branch", "references",
-           "repository"]
+__all__ = ["derives_references", "evidence", "prefetch", "references", "repository"]
 
 # Non-consuming boundaries: adjacent references such as repo-gh42-pr9001 must both
 # be found, because one closed reference must never authorize removal while the
@@ -188,10 +188,6 @@ def _unsafe_to_remove(path: Path, owner: OwnerCheck, verdict: dict,
     return None if clean else detail
 
 
-DEFAULT_BRANCHES = frozenset({"main", "master", "develop"})
-HEAD_LIMIT = 100
-
-
 def derives_references(path: Path, slug: str) -> bool:
     """Report whether a nameless worktree may take references from its branch.
 
@@ -199,77 +195,6 @@ def derives_references(path: Path, slug: str) -> bool:
     """
     shape = idle_shape(path.name, slug)
     return not references(path.name) and not (shape and shape[0].kind is None)
-
-
-def _branch(path: Path, timeout: int) -> str | None:
-    """The checked-out branch; detached HEAD and default branches give none."""
-    status, name = git(path, "symbolic-ref", "--short", "HEAD", timeout=timeout)
-    name = name.strip()
-    return name if status == 0 and name and name.lower() not in DEFAULT_BRANCHES else None
-
-
-def _head_prs(branch: str, query: Query) -> list[dict] | None:
-    """Pull requests whose head is ``branch``, cached; None when unreadable."""
-    key = ("head", branch, query.slug)
-    if key not in query.cache:
-        status, output = run(
-            ["gh", "pr", "list", "--repo", f"github.com/{query.slug}", "--head", branch,
-             "--state", "all", "--limit", str(HEAD_LIMIT),
-             "--json", "number,state,headRefOid"], timeout=query.timeout)
-        try:
-            prs = json.loads(output) if status == 0 and output else None
-        except ValueError:
-            prs = None
-        valid = isinstance(prs, list) and len(prs) < HEAD_LIMIT and all(
-            isinstance(pr, dict) and isinstance(pr.get("number"), int)
-            and isinstance(pr.get("state"), str) for pr in prs)
-        query.cache[key] = prs if valid else None
-    return query.cache[key]
-
-
-def prefetch_branch(path: Path, slug: str, cache: dict, *, timeout: int = 60) -> None:
-    """Warm the branch lookup so judgement stays within the pass call budget."""
-    branch = _branch(path, timeout)
-    if branch is not None:
-        _head_prs(branch, Query(slug, cache, timeout))
-
-
-def _contains_head(path: Path, prs: list[dict], timeout: int) -> bool:
-    """True when the worktree HEAD is within a merged head; later commits are not."""
-    for pr in prs:
-        oid = pr.get("headRefOid")
-        if isinstance(oid, str) and re.fullmatch(r"[0-9a-f]{40,64}", oid):
-            status, _ = git(path, "merge-base", "--is-ancestor", "HEAD", oid, timeout=timeout)
-            if status == 0:
-                return True
-    return False
-
-
-def _branch_references(path: Path, query: Query,
-                       timeout: int) -> tuple[list[tuple[str, int]], str | None]:
-    """Derive references from the branch's pull requests, or name why none count.
-
-    #aidevops:trust-boundary -- this widens what authorizes archive-free removal.
-    Every pull request for the head must be MERGED, and one must contain HEAD.
-    """
-    branch = _branch(path, timeout)
-    if branch is None:
-        return [], "reference-unknown"
-    prs = _head_prs(branch, query)
-    if prs is None:
-        return [], "reference-lookup-unavailable"
-    if not prs:
-        return [], "reference-unknown"
-    found = [("pr", pr["number"]) for pr in prs]
-    for pr in prs:
-        query.cache[("pr", pr["number"], query.slug)] = (
-            pr["state"] == "MERGED", f"pr-{pr['number']}-{pr['state'].lower()}")
-    if any(pr["state"] != "MERGED" for pr in prs):
-        return found, None  # unfinished() reports the open or closed reference.
-    if not _contains_head(path, prs, timeout):
-        return found, "head-ahead-of-merged-pr"
-    return found, None
-
 
 def evidence(path: Path, owner: OwnerCheck | None, cache: dict,
              *, timeout: int = 60) -> dict:
@@ -286,8 +211,7 @@ def evidence(path: Path, owner: OwnerCheck | None, cache: dict,
     if reason is None:
         reason = _identity(path, found, verdict, timeout)
     if reason == "reference-unknown" and not found:
-        found, reason = _branch_references(
-            path, Query(verdict["repository"], cache, timeout), timeout)
+        found, reason = derive(path, verdict["repository"], cache, timeout)
         verdict["references"] = [f"{kind}{number}" for kind, number in found]
     if reason is None:
         query = Query(verdict["repository"], cache, timeout)
