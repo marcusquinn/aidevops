@@ -302,6 +302,7 @@ _worker_failure_reason_is_launch_preflight() {
 	worker_worktree_continuation_* | \
 	worker_worktree_owner_concurrent_mutation | \
 	worker_runtime_not_invoked | \
+	admission_contention | \
 	worker_signing_unavailable | \
 	worker_sensitive_temp_preflight_failed | \
 	worker_ledger_ready_failed | \

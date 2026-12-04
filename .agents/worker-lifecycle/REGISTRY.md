@@ -307,15 +307,25 @@ Unknown registration, failed bootstrap, or a marker belonging to a different
 registry refuses execution. The launcher uses `register_attempt` to commit registration and
 its initial binding together. A binding error, capacity failure or crash before
 commit leaves neither event nor projection from that attempt. Database lock waits
-are bounded (2 seconds per connection), but startup
+are bounded per connection: 15 seconds by default, set with
+`AIDEVOPS_LIFECYCLE_BUSY_TIMEOUT_SECONDS` (0-60; invalid values raise
+`invalid-busy-timeout`), so a brief writer is absorbed by SQLite itself and a stuck
+writer still fails closed (GH#41346). Startup
 latency is not zero. Initialization retries have a 2-second deadline checked between
-attempts; an in-flight SQLite wait can extend that deadline. Admission to a
+attempts; an in-flight SQLite wait can extend that deadline. The reads that precede
+admission (generation enrollment and installation id) share the admission wait
+below instead of denying on the first lock. Admission to a
 reserved generation retries only writer contention (`database-locked`) for up to
 30 seconds, `AIDEVOPS_LIFECYCLE_ADMISSION_WAIT_SECONDS` (0-300; invalid values deny).
 Each retry is the complete idempotent admission transaction: a closed generation
 still denies, and a committed earlier attempt replays without executing again.
 Each retry logs `admission-retry`; contention past the deadline exits 75 as before
-(GH#36921). The registry CLI's `enroll` and `admit-session`, and the admission
+(GH#36921). The headless runtime classifies exit 75 with an
+`admission-denied ... category=contention` line as `admission_contention`: the
+child never started, so the issue is requeued as a not-launched deferral with no
+fast-fail increment and no provider backoff. Other denials, such as
+`incomplete-or-excluded-context`, stay hard `local_error` failures (GH#41346).
+The registry CLI's `enroll` and `admit-session`, and the admission
 and provenance write after `create-worktree`'s `git worktree add`, wait under the
 same bound and variable and log `contention-retry`; contention past it still
 refuses with `database-locked` (GH#38086). The detached bounded-operation

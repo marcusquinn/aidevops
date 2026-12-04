@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from .admission import (
     AdmissionClosed, AdmissionRegistry, ContentionWait, contention_deadline,
-    within_contention_deadline,
+    wait_out_contention, within_contention_deadline,
 )
 from .directory_handle import DirectoryHandle
 from .enrollment import GenerationEnrollment
@@ -97,7 +97,10 @@ def main() -> int:
 def _run_observed(args: argparse.Namespace, command: list[str]) -> int:
     """Resolve admission first; observe only positively unreserved resources."""
     try:
-        enrollment = enrolled_generation(args.state_dir, args.worktree, args.initialize)
+        # GH#41346: a transiently busy store during lookup must not deny a launch;
+        # contention past the bounded deadline still denies (fail closed).
+        enrollment = wait_out_contention(
+            lambda: enrolled_generation(args.state_dir, args.worktree, args.initialize))
     except AdmissionClosed:
         print("[worker-lifecycle] admission-denied reason=enrolled-generation-unavailable", file=sys.stderr)
         return 75
@@ -125,10 +128,13 @@ def run_admitted(state_dir: Path, worktree: Path, run_id: str, generation_id: st
     try:
         with DirectoryHandle(worktree) as handle:
             store = LifecycleRegistry(state_dir)
+            # GH#41346: these store reads precede admission and were outside its
+            # bounded contention wait, so a briefly locked store denied the launch.
             if _has_generation_marker(worktree):
-                if GenerationEnrollment(store).resolve(worktree) != generation_id:
+                resolved = wait_out_contention(lambda: GenerationEnrollment(store).resolve(worktree))
+                if resolved != generation_id:
                     raise AdmissionClosed("physical-generation-mismatch")
-            adapter = adapter_for(store.installation_id())
+            adapter = adapter_for(wait_out_contention(store.installation_id))
             require_ready(adapter)
             identity = adapter.capture(os.getpid())
             # Transient writer contention waits within a bound; it never fails open.

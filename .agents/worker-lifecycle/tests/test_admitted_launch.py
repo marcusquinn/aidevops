@@ -1,17 +1,22 @@
 """Real native exec/denial checks using disposable state and owned subprocesses."""
 
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess  # nosec B404 # owned native processes in disposable test directories
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
+from worker_lifecycle import launch
 from worker_lifecycle.admission import AdmissionRegistry
 from worker_lifecycle.registry import reconcile
-from worker_lifecycle.storage import LifecycleRegistry
+from worker_lifecycle.storage import LifecycleRegistry, busy_timeout
 
 
 ENTRY = Path(__file__).resolve().parents[1] / "worker-launch.py"
@@ -64,21 +69,84 @@ class AdmittedLaunchContract(unittest.TestCase):
     def test_transient_writer_contention_recovers_and_executes_once(self):
         """GH#36921: a writer held past the busy timeout delays, not denies, admission."""
         self.hold_writer(3)
-        result = self.launch(env={"AIDEVOPS_LIFECYCLE_ADMISSION_WAIT_SECONDS": "30"})
+        # Pin a short busy timeout so the retry path, not one long wait, is exercised.
+        result = self.launch(env={"AIDEVOPS_LIFECYCLE_ADMISSION_WAIT_SECONDS": "30",
+                                  "AIDEVOPS_LIFECYCLE_BUSY_TIMEOUT_SECONDS": "1"})
         self.assertEqual(result.returncode, 23, result.stderr)
         self.assertEqual(self.marker.read_text(), "yes")
         self.assertIn("admission-retry reason=OperationalError code=database-locked "
                       "category=contention attempt=1", result.stderr)
         self.assertEqual(self.store.summary()["bindings"], 1)
 
+    def test_writer_released_within_busy_timeout_admits_without_retry(self):
+        """GH#41346: a writer held for less than the busy timeout is absorbed by SQLite."""
+        self.hold_writer(2)
+        result = self.launch(env={"AIDEVOPS_LIFECYCLE_ADMISSION_WAIT_SECONDS": "0",
+                                  "AIDEVOPS_LIFECYCLE_BUSY_TIMEOUT_SECONDS": "10"})
+        self.assertEqual(result.returncode, 23, result.stderr)
+        self.assertEqual(self.marker.read_text(), "yes")
+        self.assertNotIn("retry", result.stderr)
+        self.assertNotIn("admission-denied", result.stderr)
+        self.assertEqual(self.store.summary()["bindings"], 1)
+
     def test_persistent_writer_contention_fails_closed(self):
         """Contention outlasting the bounded wait denies with a sanitized reason."""
         self.hold_writer(4)
-        result = self.launch(env={"AIDEVOPS_LIFECYCLE_ADMISSION_WAIT_SECONDS": "1"})
+        result = self.launch(env={"AIDEVOPS_LIFECYCLE_ADMISSION_WAIT_SECONDS": "1",
+                                  "AIDEVOPS_LIFECYCLE_BUSY_TIMEOUT_SECONDS": "1"})
         self.assert_denied(result)
         self.assertIn("admission-denied reason=OperationalError code=database-locked "
                       "category=contention", result.stderr)
         self.assertNotIn(str(self.root), result.stderr)
+
+    def run_admitted_with_locked_installation_reads(self, failures, wait):
+        """In-process run_admitted with the first `failures` installation reads locked."""
+        real = LifecycleRegistry.installation_id
+        calls = []
+
+        def flaky(store):
+            calls.append(1)
+            if len(calls) <= failures:
+                raise sqlite3.OperationalError("database is locked")
+            return real(store)
+
+        stderr = io.StringIO()
+        with patch.object(LifecycleRegistry, "installation_id", flaky), \
+                patch.object(launch, "execute", return_value=0) as execute, \
+                patch.dict(os.environ, {"AIDEVOPS_LIFECYCLE_ADMISSION_WAIT_SECONDS": wait}), \
+                contextlib.redirect_stderr(stderr):
+            status = launch.run_admitted(
+                self.store.directory, self.root, str(uuid4()), self.generation, ["native"])
+        return status, execute, calls, stderr.getvalue()
+
+    def test_locked_store_read_before_admission_is_retried(self):
+        """GH#41346: reads that precede admission share its bounded contention wait."""
+        status, execute, calls, stderr = self.run_admitted_with_locked_installation_reads(1, "30")
+        self.assertEqual(status, 0, stderr)
+        execute.assert_called_once()
+        self.assertGreaterEqual(len(calls), 2)
+        self.assertIn("contention-retry reason=OperationalError category=contention attempt=1", stderr)
+        self.assertEqual(self.store.summary()["bindings"], 1)
+
+    def test_persistent_locked_store_read_before_admission_fails_closed(self):
+        status, execute, _, stderr = self.run_admitted_with_locked_installation_reads(10**6, "1")
+        self.assertEqual(status, 75, stderr)
+        execute.assert_not_called()
+        self.assertIn("admission-denied reason=OperationalError code=database-locked "
+                      "category=contention", stderr)
+        self.assertEqual(self.store.summary()["bindings"], 0)
+
+    def test_busy_timeout_default_and_bounds(self):
+        with patch.dict(os.environ):
+            os.environ.pop("AIDEVOPS_LIFECYCLE_BUSY_TIMEOUT_SECONDS", None)
+            self.assertEqual(busy_timeout(), 15.0)
+        for value, expected in (("0", 0.0), ("2.5", 2.5), ("60", 60.0)):
+            with patch.dict(os.environ, {"AIDEVOPS_LIFECYCLE_BUSY_TIMEOUT_SECONDS": value}):
+                self.assertEqual(busy_timeout(), expected)
+        for value in ("-1", "61", "nan", "inf", "soon", ""):
+            with patch.dict(os.environ, {"AIDEVOPS_LIFECYCLE_BUSY_TIMEOUT_SECONDS": value}):
+                with self.assertRaisesRegex(ValueError, "invalid-busy-timeout"):
+                    busy_timeout()
 
     def test_generation_closed_while_waiting_never_executes(self):
         """A close committed by the contending writer wins over the waiting admission."""

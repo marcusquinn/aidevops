@@ -21,6 +21,12 @@ from worker_lifecycle.storage import LifecycleRegistry, StoreCapacity, StoreConf
 
 class AdmissionContract(unittest.TestCase):
     def setUp(self):
+        # GH#41346: these contracts hold a writer and release it from the retry
+        # `sleep` hook, so each attempt must fail fast instead of waiting out the
+        # 15-second production busy timeout.
+        busy = patch.dict(os.environ, {"AIDEVOPS_LIFECYCLE_BUSY_TIMEOUT_SECONDS": "0.2"})
+        busy.start()
+        self.addCleanup(busy.stop)
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name).resolve()
@@ -152,8 +158,10 @@ class AdmissionContract(unittest.TestCase):
         """Contention outlasting the deadline denies without any partial admission."""
         self.blocked()
         before, pauses = self.store.summary(), []
-        with self.assertRaisesRegex(sqlite3.OperationalError, "database is locked"):
-            self.admit_waiting(str(uuid4()), deadline=0.5, sleep=pauses.append)
+        # The single attempt must outlast the 0.5 s deadline, so no retry sleeps.
+        with patch.dict(os.environ, {"AIDEVOPS_LIFECYCLE_BUSY_TIMEOUT_SECONDS": "1"}):
+            with self.assertRaisesRegex(sqlite3.OperationalError, "database is locked"):
+                self.admit_waiting(str(uuid4()), deadline=0.5, sleep=pauses.append)
         self.assertEqual(pauses, [])
         self.assertEqual(before, self.store.summary())
 

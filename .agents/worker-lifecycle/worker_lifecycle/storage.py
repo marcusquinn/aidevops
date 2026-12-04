@@ -29,6 +29,11 @@ DEFAULT_MAX_EVENTS = 100000
 LEGACY_DEFAULT_MAX_EVENTS = 10000
 ADMISSION_EVENT_NEED = 3  # admit + register + bind, committed atomically
 DEFAULT_RETENTION_SECONDS = 86400
+# SQLite busy wait per statement (GH#41346). The original 2 s denied launches when
+# many workers were admitted and retired at once on a loaded host. Still bounded,
+# so a stuck writer fails closed; admission adds its own bounded retry on top.
+DEFAULT_BUSY_TIMEOUT_SECONDS = 15.0
+MAX_BUSY_TIMEOUT_SECONDS = 60.0
 
 
 class StoreConflict(ValueError):
@@ -42,6 +47,18 @@ class StoreCapacity(ValueError):
 def identifier(value: str) -> str:
     if not isinstance(value, str) or str(UUID(value)) != value:
         raise ValueError("invalid-identifier")
+    return value
+
+
+def busy_timeout() -> float:
+    """Operator-tunable SQLite busy wait in seconds; invalid values deny, never fail open."""
+    try:
+        value = float(os.environ.get("AIDEVOPS_LIFECYCLE_BUSY_TIMEOUT_SECONDS",
+                                     DEFAULT_BUSY_TIMEOUT_SECONDS))
+    except ValueError:
+        value = -1.0
+    if not 0 <= value <= MAX_BUSY_TIMEOUT_SECONDS:  # Also rejects NaN.
+        raise ValueError("invalid-busy-timeout")
     return value
 
 
@@ -120,7 +137,8 @@ class LifecycleRegistry:
     def _connect(self) -> sqlite3.Connection:
         _private(self.directory, directory=True)
         _private(self.path)
-        connection = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=2, isolation_level=None)
+        connection = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True,
+                                     timeout=busy_timeout(), isolation_level=None)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys=ON")
         return connection
