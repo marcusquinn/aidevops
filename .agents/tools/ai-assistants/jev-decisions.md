@@ -38,8 +38,17 @@ Use embeddings/BM25 to shortlist duplicate candidates before pair classification
 do not compare every record with every other record. Ambiguous matches go to review,
 not automatic destructive merges. Preserve source rights and collection permissions.
 
-For media, OCR/caption/transcribe first with an approved model; Jev itself is
-text-only. Avoid forwarding credentials, signed asset URLs or private media metadata.
+For images, Jev can judge PNG/JPEG directly (header `TypeSafe-Danger-Zone-Images:
+true`), so captioning or OCR first is optional; for audio/video, transcribe first
+with an approved model. Avoid forwarding credentials, signed asset URLs or private
+media metadata. Image notes:
+
+- Each side must be 280-1568 px; images are never resized for you. Upscale small
+  previews (macOS `sips -Z`) and downscale large ones.
+- Reference images by uuid. Put shared images in `state` once, not in each question.
+- A Noul answer is `answers.<id>.noul`, with no confidence field.
+- A Box question always returns a box, so pair it with a presence Noul.
+- Image tokens bill as input (about 2.4-2.9k per image in one private test).
 
 ## SEO and content
 
