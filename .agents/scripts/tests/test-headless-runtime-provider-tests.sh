@@ -335,6 +335,39 @@ test_service_interruption_candidate_uses_separate_path() {
 		print_result "terminated tail classifies as signal termination" 1
 	fi
 
+	# GH#41341: exercise the production result handler, not just its predicate.
+	local statement_output="${TEST_ROOT}/statement-interruption.out"
+	local statement_error='{"type":"error","sessionID":"ses_statement","error":{"name":"UnknownError","data":{"message":"Failed to execute statement"}}}'
+	printf '%s\n' '{"type":"text","sessionID":"ses_statement","text":"editing files"}' \
+		"$statement_error" \
+		'{"type":"error","error":{"name":"UnknownError","data":{"message":"Unexpected server error. Check server logs for details.","ref":"err_fixture"}}}' >"$statement_output"
+	status=0
+	_handle_run_result 1 "$statement_output" "worker" "openai" "issue-41341" "openai/gpt-5.5" || status=$?
+	if [[ "$status" -eq 81 && "$_run_result_label" == "service_interruption_continue" &&
+		"$_run_runtime_error_type" == "opencode_statement_failure" &&
+		-z "$_run_provider_error_type" && -f "$statement_output" ]]; then
+		print_result "statement failure resumes via bounded service interruption path without provider attribution" 0
+	else
+		print_result "statement failure resumes via bounded service interruption path without provider attribution" 1 \
+			"status=$status label=$_run_result_label runtime=$_run_runtime_error_type"
+	fi
+	if ! service_interruption_continue_candidate "local_error" "1" "0" "" ""; then
+		print_result "statement failure without session or activity does not continue" 0
+	else
+		print_result "statement failure without session or activity does not continue" 1
+	fi
+	if service_interruption_continue_candidate "local_error" "1" "0" "ses_statement" ""; then
+		print_result "statement failure with session evidence can continue without text activity" 0
+	else
+		print_result "statement failure with session evidence can continue without text activity" 1
+	fi
+	_failure_runtime_error_type="opencode_sqlite_io"
+	if ! service_interruption_continue_candidate "local_error" "1" "1" "ses_statement" ""; then
+		print_result "persistent SQLite I/O failure does not consume interruption budget" 0
+	else
+		print_result "persistent SQLite I/O failure does not consume interruption budget" 1
+	fi
+
 	return 0
 }
 

@@ -202,6 +202,30 @@ fatal: not a git repository
 SQLiteError: disk I/O error' \
 	"local_error" "" "" "opencode_sqlite_io" "opencode_runtime"
 
+# GH#41341: recognize only the runtime error envelope, including its generic
+# server wrapper. Quoted tool results and unrelated local failures must not retry.
+statement_event='{"type":"error","sessionID":"ses_statement","error":{"name":"UnknownError","data":{"message":"Failed to execute statement"}}}'
+server_wrapper='{"type":"error","error":{"name":"UnknownError","data":{"message":"Unexpected server error. Check server logs for details.","ref":"err_fixture"}}}'
+check_classification "opencode_statement" "$statement_event" \
+	"local_error" "" "" "opencode_statement_failure" "opencode_runtime"
+check_classification "opencode_statement_wrapped" "$statement_event
+$server_wrapper" "local_error" "" "" "opencode_statement_failure" "opencode_runtime"
+check_classification "generic_server_wrapper" "$server_wrapper" \
+	"local_error" "" "" "" "default_local"
+check_classification "quoted_statement_tool_result" \
+	'{"type":"tool-result","part":{"output":"Failed to execute statement"}}' \
+	"local_error" "" "" "" "default_local"
+check_classification "plain_statement_text" 'Failed to execute statement' \
+	"local_error" "" "" "" "default_local"
+check_classification "statement_then_different_error" "$statement_event
+{\"type\":\"error\",\"error\":{\"name\":\"UnknownError\",\"data\":{\"message\":\"unrelated crash\"}}}" \
+	"local_error" "" "" "" "default_local"
+check_classification "statement_then_activity" "$statement_event
+{\"type\":\"text\",\"sessionID\":\"ses_statement\",\"text\":\"recovered\"}" \
+	"local_error" "" "" "" "default_local"
+check_classification "statement_with_disk_failure" "$statement_event
+SQLiteError: disk I/O error" "local_error" "" "" "opencode_sqlite_io" "opencode_runtime"
+
 check_classification \
 	"local_runtime_missing_command" \
 	'Error: spawn opencode ENOENT' \
