@@ -152,6 +152,24 @@ _dlw_sealed_hold_record() {
 	return 0
 }
 
+# Ignored runtime artifacts that never represent task work (GH#41335). OpenCode
+# installs plugin dependencies under .opencode/ in every worktree it runs in
+# (generated .gitignore, package files, node_modules). Only ignored (`!! `)
+# entries qualify; untracked entries and every other ignored path stay dirty.
+# Keep in step with the .opencode list in pulse-canonical-recovery.sh
+# `_pcr_is_metadata_noise` (which classifies untracked canonical-checkout noise).
+# Args: $1 - one `git status --porcelain --ignored` entry. Returns 0 when noise.
+_dlw_is_ignored_runtime_artifact() {
+	local entry="$1"
+	[[ "$entry" == '!! '* ]] || return 1
+	case "${entry:3}" in
+	.metadata_never_index | \
+		.opencode/.gitignore | .opencode/package.json | .opencode/package-lock.json | \
+		.opencode/bun.lock | .opencode/node_modules | .opencode/node_modules/*) return 0 ;;
+	esac
+	return 1
+}
+
 # Only empty generations qualify: even pushed task commits ahead of the default
 # are preserved. Unknown Git/GitHub evidence is never evidence of emptiness.
 _dlw_retire_empty_sealed() {
@@ -161,8 +179,8 @@ _dlw_retire_empty_sealed() {
 	status=$(git -C "$path" status --porcelain --ignored --untracked-files=all) || return 1
 	while IFS= read -r entry; do
 		case "$entry" in
-		""|"!! .metadata_never_index"|"?? .metadata_never_index") ;;
-		*) _DLW_SEALED_REASON="dirty"; return 1 ;;
+		""|"?? .metadata_never_index") ;;
+		*) _dlw_is_ignored_runtime_artifact "$entry" || { _DLW_SEALED_REASON="dirty"; return 1; } ;;
 		esac
 	done <<<"$status"
 	base=$(git -C "$path" symbolic-ref refs/remotes/origin/HEAD) || return 1

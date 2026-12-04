@@ -1357,6 +1357,29 @@ SEALED_HELPER
 	_dlw_precreate_worktree 37806 "$sandbox/repo" || return 1
 	[[ ! -d "$sandbox/sealed" && "$_DLW_WORKTREE_PATH" == "$sandbox/fresh" ]] || return 1
 	[[ "$(tr '\n' ' ' <"$SEALED_TEST_CALLS")" == 'remove add ' ]] || return 1
+	# GH#41335: ignored OpenCode plugin artifacts are runtime noise, not work.
+	# Untracked entries and any other ignored path must still hold as dirty.
+	git -C "$sandbox/repo" worktree add -q -b feature/opencode-gh37806 "$sandbox/opencode" "$initial" || return 1
+	mkdir -p "$sandbox/opencode/.opencode/node_modules/pkg" "$sandbox/opencode/.opencode/plugin" || return 1
+	printf '*\n!plugin/\n!plugin/**\n' >"$sandbox/opencode/.opencode/.gitignore"
+	printf '{}\n' >"$sandbox/opencode/.opencode/package.json"
+	printf '{}\n' >"$sandbox/opencode/.opencode/package-lock.json"
+	printf 'lock\n' >"$sandbox/opencode/.opencode/bun.lock"
+	printf 'module\n' >"$sandbox/opencode/.opencode/node_modules/pkg/index.js"
+	local opencode_status=""
+	opencode_status=$(git -C "$sandbox/opencode" status --porcelain --ignored --untracked-files=all) || return 1
+	[[ "$opencode_status" == *'!! .opencode/node_modules/pkg/index.js'* ]] || return 1
+	: >"$SEALED_TEST_CALLS"
+	printf 'work\n' >"$sandbox/opencode/.opencode/plugin/x.ts"
+	_dlw_retire_empty_sealed "$sandbox/opencode" feature/opencode-gh37806 "$repo_slug" && return 1
+	[[ "$_DLW_SEALED_REASON" == dirty && -d "$sandbox/opencode" && ! -s "$SEALED_TEST_CALLS" ]] || return 1
+	rm "$sandbox/opencode/.opencode/plugin/x.ts"
+	printf 'other\n' >"$sandbox/opencode/.opencode/other.txt"
+	_dlw_retire_empty_sealed "$sandbox/opencode" feature/opencode-gh37806 "$repo_slug" && return 1
+	[[ "$_DLW_SEALED_REASON" == dirty && -d "$sandbox/opencode" && ! -s "$SEALED_TEST_CALLS" ]] || return 1
+	rm "$sandbox/opencode/.opencode/other.txt"
+	_dlw_retire_empty_sealed "$sandbox/opencode" feature/opencode-gh37806 "$repo_slug" || return 1
+	[[ ! -d "$sandbox/opencode" && "$(tr '\n' ' ' <"$SEALED_TEST_CALLS")" == 'remove ' ]] || return 1
 	# Recreate a sealed checkpoint with a real unpublished commit.
 	ahead=$(printf 'checkpoint\n' | GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.invalid git -C "$sandbox/repo" commit-tree "$tree" -p "$initial") || return 1
 	# Git retains missing worktrees. They must not poison another tree's hold.
