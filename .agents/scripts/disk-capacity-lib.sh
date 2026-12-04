@@ -303,7 +303,7 @@ aidevops_disk_snapshot_report_line() {
 			gap_h="$(awk -v a="$AIDEVOPS_DISK_IMPORTANT_AVAILABLE_KB" -v b="$df_kb" 'BEGIN{printf "%.1fG", (a-b)/1048576}')"
 		fi
 	fi
-	printf '%s local snapshot(s); df available %s vs important-usage available %s (purgeable gap %s). Manual reclaim (user-initiated, can exceed 10 min: run in background): tmutil thinlocalsnapshots %s <bytes> 4. com.apple.os.update-* snapshots clear when the macOS update installs. aidevops never thins snapshots automatically.\n' \
+	printf '%s local snapshot(s); df available %s vs important-usage available %s (purgeable gap %s). Manual reclaim (user-initiated, can exceed 10 min: run in background): tmutil thinlocalsnapshots %s <bytes> 4. com.apple.os.update-* may be the active boot snapshot (not reclaimable); only update-preparation snapshots clear on install, while com.apple.TimeMachine.* snapshots are reclaimable. aidevops never thins snapshots automatically.\n' \
 		"$count" "${df_h:-unknown}" "${imp_h:-unknown}" "${gap_h:-unknown}" "$mount_point"
 	return 0
 }

@@ -205,5 +205,7 @@ in the background):
 tmutil thinlocalsnapshots / <bytes> 4
 ```
 
-`com.apple.os.update-*` snapshots belong to a pending macOS update and clear when
-it installs.
+`com.apple.os.update-*` is not proof of a pending update: the active boot snapshot
+of `/` may use that prefix and is not reclaimable. Only update-preparation snapshots
+clear when the update installs; Time Machine snapshots (`com.apple.TimeMachine.*`)
+are the reclaimable ones.
