@@ -94,7 +94,7 @@ case "$*" in
 *show\ *:VERSION*) printf '2.9.9\n' ;;
 *rev-parse\ refs/tags/v3.0.0*) printf '%040d\n' 0 ;;
 *rev-parse\ HEAD*) printf '%040d\n' 0 ;;
-*rev-parse\ origin/main*) printf '%040d\n' 0 ;;
+*rev-parse\ origin/main*) printf '%s\n' "${FAKE_MAIN_SHA:-0000000000000000000000000000000000000000}" ;;
 *describe\ --tags*) printf 'v2.9.9\n' ;;
 *rev-parse\ refs/tags/v2.9.9*) printf '%040d\n' 1 ;;
 *rev-parse\ --is-shallow-repository*)
@@ -222,10 +222,12 @@ command="${1:-}"
 shift || true
 source_pr=""
 expected_sources=""
+snapshot=false
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 	--source-pr) source_pr="$2"; shift 2 ;;
 	--expected-sources) expected_sources="$2"; shift 2 ;;
+	--snapshot) snapshot=true; shift ;;
 	*) shift ;;
 	esac
 done
@@ -234,6 +236,11 @@ if [[ -n "${RESOLVER_CALL_LOG:-}" ]]; then
 fi
 if [[ "${RESOLVER_MODE:-direct}" == "blocked" && "$command" == "resolve-source" ]]; then
 	exit 1
+elif [[ "${RESOLVER_MODE:-direct}" == "snapshot" ]]; then
+	# Later ordinary main merges cannot be resolved by the legacy aggregate path.
+	[[ "$snapshot" == true ]] || { printf 'current main tip is not an explicit release-aggregation PR\n' >&2; exit 1; }
+	printf '{"mode":"snapshot","requested_pr":%s,"source_pr":%s,"source_merge":"%040d","snapshot_base":"%040d","aggregated_sources":[],"expected_sources":[{"pr":%s,"merge":"%040d"}]}\n' \
+		"$source_pr" "$source_pr" 0 1 "$source_pr" 0
 elif [[ "${RESOLVER_MODE:-direct}" == "aggregate" ]]; then
 	printf '{"mode":"aggregate","requested_pr":%s,"source_pr":99,"source_merge":"%040d","aggregated_sources":[{"pr":%s,"merge":"%040d"}],"expected_sources":[{"pr":%s,"merge":"%040d"}]}\n' \
 		"$source_pr" 0 "$source_pr" 1 "$source_pr" 1
@@ -597,7 +604,10 @@ printf 'PASS persisted intent normalizes PR-only retries and rejects conflicting
 	release_signing_preflight() { return 0; }
 	_full_loop_release_guard_competing_lane() { return 0; }
 	_full_loop_read_release_authorization() { printf '%s\n' "$persisted_sources"; }
-	_full_loop_snapshot_retry_eligible() { return 0; }
+	_full_loop_snapshot_retry_eligible() {
+		_AIDEVOPS_RELEASE_LANE_JSON='{"active":true}'
+		return 0
+	}
 	_full_loop_release_guard_existing() {
 		[[ "$3" == "$persisted_sources" ]] || return 1
 		return 2
@@ -952,5 +962,46 @@ printf 'PASS competing published dead lanes finalize; uncertain and failed lanes
 	grep -qx 'args=release patch --source-pr 61 --expected-sources 61@0000000000000000000000000000000000000000' "$VM_CALL_LOG"
 )
 printf 'PASS capture mismatch releases its own reservation; immediate corrected same-source patch reaches publication without grace\n'
+
+# Persisted capture succeeded before abandonment; a later ordinary merge changes
+# origin/main but must not change the release checkout or reviewed manifest.
+(
+	trap 'printf "FAIL abandoned snapshot at line %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
+	cd "$ROOT/repo/linked-branch"
+	export PATH="$FIXTURE_PATH"
+	export GIT_CALL_LOG="$ROOT/snapshot-git.log" GH_CALL_LOG="$ROOT/gh.log" FAKE_REPO_ROOT="$ROOT/repo"
+	export FAKE_CONTROL_PARENT="$ROOT/worktrees" AIDEVOPS_WORKTREE_BASE_DIR="$ROOT/worktrees"
+	export AIDEVOPS_FULL_LOOP_REPO=marcusquinn/aidevops
+	export AIDEVOPS_FULL_LOOP_SOURCE_RESOLVER="$ROOT/source-resolver.sh"
+	export AIDEVOPS_FULL_LOOP_VERSION_MANAGER="$ROOT/version-manager.sh"
+	export AIDEVOPS_FULL_LOOP_RECEIPT_DIR="$ROOT/abandoned-snapshot-receipts"
+	export LANE_HEAD_FILE="$ROOT/abandoned-snapshot-head" LANE_STATE_FILE="$ROOT/abandoned-snapshot.json"
+	export VM_CALL_LOG="$ROOT/abandoned-snapshot-vm.log" AIDEVOPS_TRUSTED_ISSUE_PRIORITY=critical
+	export FAKE_MAIN_SHA=3333333333333333333333333333333333333333 RESOLVER_MODE=snapshot
+	source "$SCRIPT_DIR/full-loop-release-helper.sh" help >/dev/null
+	_full_loop_persist_release_authorization marcusquinn/aidevops 61 '61@0000000000000000000000000000000000000000'
+	printf '%040d\n' 4 >"$LANE_HEAD_FILE"
+	jq -cn '{schema_version:1,repository:"marcusquinn/aidevops",source_pr:61,
+		active:false,phase:"terminal",tag:null,terminal_receipt:"abandoned-prepublication",
+		updated_at:"2026-12-04T00:00:00Z",operation_token:"fixture-operation",
+		expected_sources:"61@0000000000000000000000000000000000000000",
+		snapshot_sha:"0000000000000000000000000000000000000000",
+		snapshot_base:"0000000000000000000000000000000000000001",
+		snapshot_base_tag:"v2.9.9",snapshot_base_object:"0000000000000000000000000000000000000001",
+		snapshot_manifest_bound:true,reservation_contract:"fenced-prepublication/v1",
+		reservation_recovery:{observed_head:"0000000000000000000000000000000000000004",reason:"verified-dead-executor"}}
+	' >"$LANE_STATE_FILE"
+	rc=0
+	bash "$SCRIPT_DIR/full-loop-release-helper.sh" patch 61 incremental --expected-sources 61,62 >"$ROOT/abandoned-snapshot-refused.log" 2>&1 || rc=$?
+	[[ "$rc" -eq 1 && ! -f "$VM_CALL_LOG" ]]
+	grep -q 'assertion differs from the original reviewed snapshot manifest' "$ROOT/abandoned-snapshot-refused.log" || { cat "$ROOT/abandoned-snapshot-refused.log"; exit 1; }
+	bash "$SCRIPT_DIR/full-loop-release-helper.sh" patch 61 incremental >"$ROOT/abandoned-snapshot-retry.log" 2>&1 || { cat "$ROOT/abandoned-snapshot-retry.log"; exit 1; }
+	grep -q 'release-run-resolve-source.*result=ok' "$ROOT/abandoned-snapshot-retry.log"
+	grep -qx 'args=release patch --source-pr 61 --expected-sources 61@0000000000000000000000000000000000000000' "$VM_CALL_LOG"
+	grep -q 'worktree add --detach .* 0000000000000000000000000000000000000000$' "$GIT_CALL_LOG"
+	jq -e '.snapshot_sha == "0000000000000000000000000000000000000000"
+		and .reservation_retry.previous.terminal_receipt == "abandoned-prepublication"' "$LANE_STATE_FILE" >/dev/null
+)
+printf 'PASS abandoned persisted snapshot retries after an ordinary main merge without legacy resolution or repinning\n'
 
 exit 0
