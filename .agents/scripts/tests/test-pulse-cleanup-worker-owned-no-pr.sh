@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
+# aidevops:suite-timeout=600
 #
 # Regression test for GH#23074: pulse orphan cleanup must not permanently remove
 # worker-style worktrees that have local commits and no PR while worker ownership
