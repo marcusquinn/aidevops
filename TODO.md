@@ -2675,7 +2675,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19523 Dispatch-intent labels: adding auto-dispatch or no-auto-dispatch removes the opposite for every writer; approval keeps an existing hold #bug ref:GH#41393 pr:#41396 completed:2026-12-04
 
-- [ ] t19524 Approval continuity: dependency-pass label transitions (needs-dependency) make signed issue approvals STALE #auto-dispatch #bug ref:GH#41394
+- [x] t19524 Approval continuity: dependency-pass label transitions (needs-dependency) make signed issue approvals STALE #auto-dispatch #bug ref:GH#41394 pr:#41397 completed:2026-12-04
 
 ## In Progress
 
