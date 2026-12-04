@@ -228,9 +228,20 @@ shellcheck state.sh
 ## Acceptance Criteria
 - [ ] Readers observe one complete state record.
 - [ ] Failed writes never replace valid state or regress old readers.
+- [ ] Wrapped criterion begins here
+  and continues here, ending the sentence.
+  ```yaml verify
+  command: echo YAML_SENTINEL
+  ```
+- [ ] Final single-line criterion.
 BRIEF
 
 result=$(_compose_issue_worker_guidance "base body" "$TMP/brief-schema-v2.md")
+if [[ "$result" == *"- [ ] Wrapped criterion begins here and continues here, ending the sentence."$'\n'"- [ ] Final single-line criterion."* ]] && [[ "$result" != *"YAML_SENTINEL"* ]]; then
+	pass "A4 wrapped criteria are joined and verify blocks excluded from Done when"
+else
+	fail "A4 wrapped criteria" "expected joined sentence under Done when without YAML"
+fi
 if [[ "$result" == *"## Done when"* ]] && [[ "$result" == *"<summary>Worker implementation contract</summary>"* ]] && [[ "$result" == *"## Worker Guidance"* ]] && [[ "$result" == *"### Complete Write Surface"* ]] && [[ "$result" == *"### Hazards and Compatibility"* ]] && [[ "$result" == *"### Verification Before Dispatch"* ]]; then
 	pass "A4 complete schema-v2 sections are promoted behind a reader summary"
 else
