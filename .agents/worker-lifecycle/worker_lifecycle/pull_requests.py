@@ -9,6 +9,7 @@ from collections.abc import Callable
 import json
 from pathlib import Path
 import subprocess  # nosec B404 # fixed gh argv, validated slug
+from urllib.parse import quote
 
 from .pull_requests_graphql import graphql_open_pull_requests
 from .pull_requests_graphql import valid_slug as _valid_slug
@@ -94,6 +95,55 @@ def matches_open_pull_request(prs: list, head: str, branch: str, slug: str) -> b
         if (name and pr["head"]["ref"] == name and isinstance(full_name, str)
                 and full_name.lower() == slug.lower()):
             return True
+    return False
+
+
+def _closed_branch_pull_requests(repository: str, owner: str, name: str) -> list:
+    """Require all pages of closed PRs whose head is `owner:name`."""
+    query = f"state=closed&head={owner}:{quote(name, safe='/')}&per_page=100"
+    result = subprocess.run(  # nosec B603 B607 # fixed gh argv, validated slug
+        ["gh", "api", "--paginate", "--slurp", f"repos/{repository}/pulls?{query}"],
+        check=True, capture_output=True, text=True, timeout=60,
+    )
+    pages = json.loads(result.stdout)
+    if (not isinstance(pages, list) or not pages
+            or any(not isinstance(page, list) for page in pages)):
+        raise ValueError("invalid-closed-pr-response")
+    prs = [pr for page in pages for pr in page]
+    for pr in prs:
+        if not isinstance(pr, dict) or not isinstance(pr.get("head"), dict):
+            raise ValueError("invalid-closed-pr-response")
+        for field in ("ref", "sha"):
+            value = pr["head"].get(field)
+            if not isinstance(value, str) or not value:
+                raise ValueError("invalid-closed-pr-response")
+        if pr.get("merged_at") is not None and not isinstance(pr["merged_at"], str):
+            raise ValueError("invalid-closed-pr-response")
+    return prs
+
+
+def merged_head_pull_request(slug: str, head: str, branch: str) -> bool:
+    """True only when `head` is exactly the head of a merged PR from this branch.
+
+    The branch must belong to `slug` (same head repository); the PR may be
+    listed in the repository or in its fork parent/source. A squash merge
+    leaves the branch commits ahead of the default branch, so the exact SHA
+    is the proof that the merged PR delivered this tree. Any failed or
+    malformed lookup raises: callers must hold, never retire.
+    """
+    name = branch.removeprefix("refs/heads/") if branch.startswith("refs/heads/") else ""
+    if not name or not head or not _valid_slug(slug):
+        raise ValueError("invalid-merged-head-query")
+    owner = slug.split("/", 1)[0]
+    for repository in pull_request_repositories(slug):
+        for pr in _closed_branch_pull_requests(repository, owner, name):
+            repo = pr["head"].get("repo")
+            full_name = repo.get("full_name") if isinstance(repo, dict) else None
+            if (pr.get("merged_at") and pr["head"]["sha"] == head
+                    and pr["head"]["ref"] == name
+                    and isinstance(full_name, str)
+                    and full_name.lower() == slug.lower()):
+                return True
     return False
 
 
