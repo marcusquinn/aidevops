@@ -566,7 +566,97 @@ JSON
 	return 0
 }
 
+test_registry_write_is_atomic_and_validated() {
+	local tmp_dir="" passed=0 detail=""
+	tmp_dir=$(mktemp -d)
+	local repo="${tmp_dir}/routines"
+	mkdir -p "$repo"
+	# shellcheck disable=SC1090
+	source "$INIT_ROUTINES"
+	local validator="${REPO_SCRIPTS}/pulse-routines.sh"
+
+	# 1. Brand-new repo: seeded placeholder tail, file validates.
+	_write_todo_md "$repo" >/dev/null 2>&1 || { passed=1; detail="fresh write failed"; }
+	local rc=0
+	(source "$validator" >/dev/null 2>&1 && _routine_extract_section "${repo}/TODO.md" >/dev/null) || rc=$?
+	[[ "$rc" -eq 0 ]] || { passed=1; detail="${detail} fresh file invalid rc=${rc}"; }
+	grep -Fq -- '## Tasks' "${repo}/TODO.md" || { passed=1; detail="${detail} no Tasks heading"; }
+
+	# 2. Disabled state carries over across a re-scaffold.
+	sed 's/^- \[x\] r918 /- [ ] r918 /' "${repo}/TODO.md" >"${repo}/TODO.md.new" && mv "${repo}/TODO.md.new" "${repo}/TODO.md"
+	_write_todo_md "$repo" >/dev/null 2>&1 || { passed=1; detail="${detail} rewrite failed"; }
+	grep -Fq -- '- [ ] r918 ' "${repo}/TODO.md" || { passed=1; detail="${detail} state not carried"; }
+
+	# Restrictive creation and existing modes must survive atomic replacement.
+	mkdir -p "${tmp_dir}/private"
+	(umask 077; _write_todo_md "${tmp_dir}/private") >/dev/null 2>&1 || { passed=1; detail="${detail} private creation failed"; }
+	chmod 600 "${repo}/TODO.md"
+	_write_todo_md "$repo" >/dev/null 2>&1 || { passed=1; detail="${detail} private rewrite failed"; }
+	local file="" mode=""
+	for file in "${repo}/TODO.md" "${tmp_dir}/private/TODO.md"; do
+		mode=$(stat -c '%a' "$file" 2>/dev/null) || mode=$(stat -f '%Lp' "$file")
+		[[ "$mode" == 600 ]] || { passed=1; detail="${detail} private mode changed to ${mode}"; }
+	done
+
+	# A failed tail write must propagate even when errexit is disabled by if.
+	if (
+		printf() {
+			local format="$1"
+			[[ "$format" == '\n%s\n' ]] && return 1
+			builtin printf "$@"
+			return 0
+		}
+		_write_todo_md_content "${tmp_dir}/failed-tail" '## User Routines' ''
+	) >/dev/null 2>&1; then passed=1; detail="${detail} tail failure hidden"; fi
+
+	# Unavailable validators and permission failures must preserve the target.
+	local preserved="" failure=""
+	preserved=$(cksum <"${repo}/TODO.md")
+	mkdir -p "${tmp_dir}/missing" "${tmp_dir}/broken"
+	printf 'return 1\n' >"${tmp_dir}/broken/pulse-routines.sh"
+	for failure in missing broken stat chmod; do
+		if (
+			case "$failure" in
+			missing|broken) SCRIPT_DIR="${tmp_dir}/${failure}" ;;
+			stat) stat() { return 1; } ;;
+			chmod) chmod() { return 1; } ;;
+			esac
+			_write_todo_md "$repo"
+		) >/dev/null 2>&1; then passed=1; detail="${detail} ${failure} failure published"; fi
+		[[ "$preserved" == "$(cksum <"${repo}/TODO.md")" ]] || { passed=1; detail="${detail} ${failure} changed target"; }
+	done
+
+	# 3. Generator dying mid-write leaves the original byte-identical, no temp files.
+	local before="" after=""
+	before=$(cksum <"${repo}/TODO.md")
+	_write_todo_md_content() {
+		printf '# Routines\n\n- [x] r90' >"$1"
+		return 1
+	}
+	if _write_todo_md "$repo" >/dev/null 2>&1; then passed=1; detail="${detail} interrupted write reported success"; fi
+	after=$(cksum <"${repo}/TODO.md")
+	[[ "$before" == "$after" ]] || { passed=1; detail="${detail} original modified by interrupted write"; }
+	local leaked=""
+	for leaked in "$repo"/.TODO.md.*; do
+		[[ -e "$leaked" ]] && { passed=1; detail="${detail} temp file leaked"; }
+	done
+
+	# 4. Content that fails the scheduler's validator is never published.
+	_write_todo_md_content() {
+		printf '# Routines\n\n## Core Routines (framework-managed)\n\n<!-- unterminated\n' >"$1"
+		return 0
+	}
+	if _write_todo_md "$repo" >/dev/null 2>&1; then passed=1; detail="${detail} invalid content published"; fi
+	after=$(cksum <"${repo}/TODO.md")
+	[[ "$before" == "$after" ]] || { passed=1; detail="${detail} original modified by invalid content"; }
+
+	rm -rf "$tmp_dir"
+	print_result "registry rewrite is atomic and validated before publish (t19532)" "$passed" "$detail"
+	return 0
+}
+
 main() {
+	test_registry_write_is_atomic_and_validated
 	test_init_routines_sources_after_shared_constants
 	test_common_tolerates_readonly_colors
 	test_routines_loader_isolates_errors
