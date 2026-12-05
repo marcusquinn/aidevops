@@ -646,6 +646,23 @@ _check_and_handle_shallow_clone() {
 	fi
 }
 
+# GH#41405: true when the worktree has uncommitted product changes. Full-loop
+# runtime paths (_full_loop_runtime_paths) are excluded, matching staging and
+# the PR file list. A tracked runtime marker is reported once, never untracked
+# automatically: removing it from the index belongs in a normal PR.
+_published_branch_has_product_changes() {
+	local path=""
+	local -a product_paths=(":/")
+	for path in "${_full_loop_runtime_paths[@]}"; do
+		product_paths+=(":(top,exclude,literal)${path}")
+		if git ls-files --error-unmatch -- ":(top,literal)${path}" >/dev/null 2>&1; then
+			print_warning "Runtime marker ${path} is tracked; remove it with 'git rm --cached ${path}' in a normal PR."
+		fi
+	done
+	[[ -n "$(git status --porcelain -- "${product_paths[@]}")" ]] && return 0
+	return 1
+}
+
 # Integrate the default branch without rewriting a published branch (GH#41052).
 # Args: $1=branch $2=skip_rebase (0|1, optional, default 0)
 # Returns 1 on rebase conflict.
@@ -677,7 +694,7 @@ _rebase_for_push() {
 		case "$remote_state" in
 		same | fast-forward)
 			_ensure_no_in_progress_integration || return 1
-			if [[ -n "$(git status --porcelain)" ]]; then
+			if _published_branch_has_product_changes; then
 				print_error "Refusing published-branch integration with uncommitted changes."
 				return 1
 			fi

@@ -283,6 +283,47 @@ else
 	fail "failed merge hook preserves published ancestry, hook edits and recoverable merge state" "$(cat "$LOG")"
 fi
 
+# GH#41405: a tracked, rewritten runtime marker must not block published-branch
+# integration, is never committed by it, and is named once; a modified product
+# file still blocks.
+git config core.hooksPath /dev/null
+git merge --abort 2>/dev/null || true
+git checkout -q -f main
+git checkout -q -b marker-test
+mkdir -p .agents
+printf 'old\n' >.agents/.full-loop-cleanup-deferred
+git add .agents/.full-loop-cleanup-deferred
+git commit -qm 'chore: legacy tracked marker'
+printf 'feature\n' >marker-feature.txt
+git add marker-feature.txt
+git commit -qm 'fix: marker branch work'
+git push -q origin marker-test
+git checkout -q main
+printf 'base\n' >marker-base.txt
+git add marker-base.txt
+git commit -qm 'fix: advance base for marker test'
+git push -q origin main
+git checkout -q marker-test
+printf 'rewritten by cleanup\n' >.agents/.full-loop-cleanup-deferred
+: >"$LOG"
+if _rebase_for_push marker-test 0 && git merge-base --is-ancestor origin/main HEAD &&
+	[[ "$(git show HEAD:.agents/.full-loop-cleanup-deferred)" == 'old' && -n "$(git status --porcelain -- .agents/.full-loop-cleanup-deferred)" ]] &&
+	[[ "$(grep -c 'Runtime marker .agents/.full-loop-cleanup-deferred is tracked' "$LOG")" == 1 ]]; then
+	pass "tracked runtime marker: published branch merges base, marker stays uncommitted and is named once"
+else
+	fail "tracked runtime marker: published branch merges base, marker stays uncommitted and is named once" "$(cat "$LOG")"
+fi
+printf 'dirty product\n' >>marker-feature.txt
+marker_head=$(git rev-parse HEAD)
+: >"$LOG"
+rc=0
+_rebase_for_push marker-test 0 || rc=$?
+if [[ "$rc" -ne 0 && "$(git rev-parse HEAD)" == "$marker_head" ]] && grep -q 'Refusing published-branch integration with uncommitted changes' "$LOG"; then
+	pass "modified product file still blocks published-branch integration"
+else
+	fail "modified product file still blocks published-branch integration" "rc=${rc}; $(cat "$LOG")"
+fi
+
 printf '\n%d/%d passed\n' "$((TESTS_RUN - TESTS_FAILED))" "$TESTS_RUN"
 [[ "$TESTS_FAILED" -eq 0 ]] || exit 1
 exit 0
