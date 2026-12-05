@@ -2685,6 +2685,8 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19528 issue-sync enrich replaces full issue titles with its 80-char truncation #auto-dispatch #bug ref:GH#41447 pr:#41448 completed:2026-12-05
 
+- [ ] t19552 Clear SC2120 release-preflight blockers in headless-runtime-lib and worktree-recovery-lifecycle-helper #bug ref:GH#41541
+
 - [ ] t19554 Staging sweep re-reports empty or unverifiable retirement containers every pass #auto-dispatch #bug ref:GH#41545
 
 ## In Progress
