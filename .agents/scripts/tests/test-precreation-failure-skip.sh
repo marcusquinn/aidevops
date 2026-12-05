@@ -1279,7 +1279,7 @@ fi
 # =============================================================================
 # Grep the source file for the old pattern (single quotes intentional — literal search)
 # shellcheck disable=SC2016
-if grep -q ':-\$repo_path' "${SCRIPTS_DIR}/pulse-dispatch-worker-launch.sh" 2>/dev/null; then
+if grep -q ':-\$repo_path' "${SCRIPTS_DIR}/pulse-dispatch-worker-launch.sh" "${SCRIPTS_DIR}/pulse-dispatch-worker-launch-worktree.sh" 2>/dev/null; then
 	fail "--dir fallback removed" "still found ':-\$repo_path' in source"
 else
 	pass "--dir fallback removed"
@@ -1325,7 +1325,7 @@ SEALED_GH
 	chmod +x "$SCRIPT_DIR/gh"
 	# Earlier cases deliberately replace these functions. Restore only the
 	# production entry points exercised here, following the lease fixture above.
-	eval "$(awk '/^_dlw_precreate_worktree\(\) \{/,/^}$/ { print }' "${SCRIPTS_DIR}/pulse-dispatch-worker-launch.sh")"
+	eval "$(awk '/^_dlw_precreate_worktree\(\) \{/,/^}$/ { print }' "${SCRIPTS_DIR}/pulse-dispatch-worker-launch-worktree.sh")"
 	eval "$(awk '/^dispatch_with_dedup\(\) \{/,/^}$/ { print } /^_release_dispatch_claim_on_abort\(\) \{/,/^}$/ { print }' "${SCRIPTS_DIR}/pulse-dispatch-core.sh")"
 	git() { command -p git "$@"; return $?; }
 	unset _PULSE_DISPATCH_WORKER_SYSTEMD_LOADED

@@ -26,7 +26,7 @@ RETENTION_SECONDS = 7 * 24 * 60 * 60
 MAX_BUCKETS = 10000
 FIELDS = ("format", "archive-complete", "created-at", "source-real",
           "source-inode", "source-removal-outcome", "producer", "producer-context")
-# pulse-dispatch-worker-launch.sh: _dlw_precreate_worktree generates
+# pulse-dispatch-worker-launch-worktree.sh: _dlw_create_continuation_worktree generates
 # feature/auto-$(date +%Y%m%d-%H%M%S)-gh${issue_number}; worktree-paths.sh
 # aidevops_generate_worktree_path prefixes the repo name and replaces '/' with '-'.
 PULSE_SOURCE_NAME = re.compile(r".+-feature-auto-([0-9]{8}-[0-9]{6})-gh[1-9][0-9]*")
