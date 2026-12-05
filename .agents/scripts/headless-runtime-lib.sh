@@ -258,8 +258,34 @@ _classify_local_runtime_failure() {
 	return 1
 }
 
+# GH#41346: the worker-lifecycle launcher exits 75 (EX_TEMPFAIL) with
+# `admission-denied ... category=contention` when the registry writer stayed busy
+# past its bounded wait. The child never started, so this is a transient launch
+# deferral, not a worker failure. Other denial reasons (for example
+# incomplete-or-excluded-context) carry no contention category and stay hard
+# local failures. The exit code comes from $2 when given, otherwise from the
+# runtime's own diagnostics line; the denial must be a line of its own, so tool
+# output that merely quotes the text (JSON-embedded) never matches.
+# Args: $1=lowercased output, $2=exit code (optional)
+_classify_lifecycle_admission_contention() {
+	local lowered="$1"
+	local exit_code="${2:-}"
+	if [[ -n "$exit_code" ]]; then
+		[[ "$exit_code" == "75" ]] || return 1
+	else
+		grep -Eq '^\[worker_exit_diagnostics\] exit_code=75( |$)' <<<"$lowered" || return 1
+	fi
+	grep -Eq '^[[:space:]]*\[worker-lifecycle\] admission-denied reason=[a-z0-9_.-]+( code=[a-z0-9-]+)? category=contention[[:space:]]*$' <<<"$lowered" || return 1
+	_failure_reason="admission_contention"
+	_failure_classification_source="worker_lifecycle_admission"
+	_failure_classification_pattern="admission_denied_contention"
+	printf '%s' "admission_contention"
+	return 0
+}
+
 classify_failure_reason() {
 	local file_path="$1"
+	local exit_code="${2:-}"
 	# Same-shell callers retain this reason alongside the structured fields.
 	# Keep stdout unchanged for legacy reason-only command substitutions.
 	_failure_reason="local_error"
@@ -290,6 +316,9 @@ classify_failure_reason() {
 	fi
 	local lowered
 	lowered=$(_read_failure_output_lowercase "$file_path")
+	if _classify_lifecycle_admission_contention "$lowered" "$exit_code"; then
+		return 0
+	fi
 	if _classify_local_runtime_failure "$lowered"; then
 		return 0
 	fi

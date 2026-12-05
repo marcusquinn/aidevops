@@ -246,6 +246,43 @@ check_classification \
 	'OSError: [Errno 28] No space left on device while writing worker log' \
 	"local_error" "" "" "runtime_storage_full" "local_runtime"
 
+# GH#41346: a lifecycle admission denial for registry contention (exit 75) is a
+# transient launch deferral, not a worker failure. Only the contention category
+# qualifies; every other denial stays a hard local failure.
+check_classification_with_exit() {
+	local label="$1" body="$2" exit_status="$3" expected_reason="$4"
+	local path reason_file
+	path=$(write_fixture "$label" "$body")
+	reason_file="$FIXTURE_DIR/$label.reason"
+	classify_failure_reason "$path" "$exit_status" >"$reason_file"
+	assert_eq "$label reason" "$expected_reason" "$(<"$reason_file")"
+	return 0
+}
+
+admission_denied='[worker-lifecycle] admission-denied reason=OperationalError code=database-locked category=contention'
+admission_excerpt="[SANDBOX] [INFO] Child exited 75 — captured stderr (101B)
+$admission_denied
+[WORKER_EXIT_DIAGNOSTICS] exit_code=75 model=openai/gpt-6.1 role=worker session_key=issue-41346
+[WORKER_EXIT_DIAGNOSTICS] structured exit_code=75 kill_reason=natural session_key=issue-41346
+[WORKER_EXIT_DIAGNOSTICS] classification=pending (exit_code=75)"
+check_classification "admission_contention_excerpt" "$admission_excerpt" \
+	"admission_contention" "" "" "" "worker_lifecycle_admission"
+assert_eq "admission_contention classification pattern" "admission_denied_contention" \
+	"${_failure_classification_pattern:-}"
+check_classification_with_exit "admission_contention_explicit_exit" "$admission_denied" 75 "admission_contention"
+check_classification_with_exit "admission_contention_wrong_explicit_exit" "$admission_excerpt" 1 "local_error"
+check_classification "admission_contention_without_exit_evidence" "$admission_denied" \
+	"local_error" "" "" "" "default_local"
+check_classification "admission_incomplete_context_stays_local" "[worker-lifecycle] admission-denied reason=incomplete-or-excluded-context
+[WORKER_EXIT_DIAGNOSTICS] exit_code=75 model=m role=worker session_key=issue-1" \
+	"local_error" "" "" "" "default_local"
+check_classification_with_exit "admission_entry_unavailable_stays_local" \
+	"[worker-lifecycle] admission-denied reason=entry-or-state-unavailable" 75 "local_error"
+check_classification_with_exit "admission_permission_category_stays_local" \
+	"[worker-lifecycle] admission-denied reason=OperationalError code=database-readonly category=permission" 75 "local_error"
+check_classification_with_exit "admission_quoted_in_tool_output_stays_local" \
+	'{"type":"tool-result","part":{"output":"[worker-lifecycle] admission-denied reason=OperationalError code=database-locked category=contention"}}' 75 "local_error"
+
 empty_canary_path=$(write_fixture "empty_canary" "")
 assert_eq "empty canary output is inconclusive" "inconclusive" \
 	"$(_classify_canary_failure_reason "$empty_canary_path" "1")"
@@ -284,6 +321,53 @@ assert_eq "permission request remains a maintainer gate" \
 	"$_HRFF_RETRY_CLASS_MAINTAINER_GATE" "$(_hrff_retry_class_for_reason "permission_required" "1")"
 assert_eq "unknown session-bearing failure remains remediation" \
 	"$_HRFF_RETRY_CLASS_REMEDIATION" "$(_hrff_retry_class_for_reason "context_exhausted" "1")"
+assert_eq "admission contention is retryable infrastructure without a session" \
+	"$_HRFF_RETRY_CLASS_INFRASTRUCTURE" "$(_hrff_retry_class_for_reason "admission_contention" "0")"
+assert_eq "admission contention stays infrastructure with session evidence" \
+	"$_HRFF_RETRY_CLASS_INFRASTRUCTURE" "$(_hrff_retry_class_for_reason "admission_contention" "1")"
+
+# GH#41346: a launcher deferral never reached the provider, so no model backs off.
+backoff_details=$(write_fixture "backoff_details" "$admission_denied")
+backoff_calls_file="$FIXTURE_DIR/backoff.calls"
+: >"$backoff_calls_file"
+(
+	db_query() { printf 'write\n' >>"$backoff_calls_file"; return 0; }
+	get_auth_signature() { return 0; }
+	_headless_private_workload_enabled() { return 1; }
+	parse_retry_after_seconds() { printf '0'; return 0; }
+	record_provider_backoff "openai" "admission_contention" "$backoff_details" "openai/gpt-6.1" 1
+)
+assert_eq "admission contention records no provider backoff" "0" \
+	"$(wc -l <"$backoff_calls_file" | tr -d ' ')"
+(
+	db_query() { printf 'write\n' >>"$backoff_calls_file"; return 0; }
+	get_auth_signature() { return 0; }
+	_headless_private_workload_enabled() { return 1; }
+	parse_retry_after_seconds() { printf '0'; return 0; }
+	record_provider_backoff "openai" "provider_error" "$backoff_details" "openai/gpt-6.1" 1
+)
+assert_eq "provider_error control still records provider backoff" "1" \
+	"$(wc -l <"$backoff_calls_file" | tr -d ' ')"
+
+# GH#41346: the failed-run release names a not-launched cause, and the
+# failure never counts toward the issue's fast-fail or no_work breaker.
+(
+	_HRW_REASON_NOT_LAUNCHED="worker_not_launched"
+	_HRW_RESULT_WATCHDOG_STALL_KILLED="watchdog_stall_killed"
+	_HRW_REASON_WATCHDOG_HARD_KILL_STALL="watchdog_kill:hard_kill_stall"
+	# shellcheck source=../headless-runtime-worker-finish.sh
+	source "$SCRIPT_DIR/headless-runtime-worker-finish.sh"
+	_run_failure_reason="admission_contention"
+	_run_result_label="admission_contention"
+	printf 'admission=%s\n' "$(_hrw_failed_run_release_reason)"
+	_run_failure_reason="local_error"
+	_run_result_label="local_error"
+	printf 'local=%s\n' "$(_hrw_failed_run_release_reason)"
+) >"$FIXTURE_DIR/release-reasons.txt"
+assert_eq "admission contention releases as not launched" "admission=worker_not_launched" \
+	"$(sed -n 1p "$FIXTURE_DIR/release-reasons.txt")"
+assert_eq "other local failures keep the generic release reason" "local=worker_failed" \
+	"$(sed -n 2p "$FIXTURE_DIR/release-reasons.txt")"
 
 write_retry_fixture() {
 	local name="$1"
@@ -366,6 +450,18 @@ assert_eq "enrichment_done entry is never re-flagged" "false" \
 _report_failure_to_fast_fail "issue-owner-repo-902" "worker_failed" "" >/dev/null 2>&1
 assert_eq "second failure (count 2) does not set enrichment_needed" "unset" \
 	"$(jq -r '.["owner/repo/902"].enrichment_needed // "unset"' "$FF_STATE")"
+# GH#41346: registry contention at launch never accrues a fast-fail count.
+# Production loads the launch-preflight predicate through worker-lifecycle-common.sh.
+# The gate reads _WLC_STATUS_BLOCKED, which worker-lifecycle-common.sh defines.
+_WLC_STATUS_BLOCKED="blocked"
+# shellcheck source=../worker-lifecycle-common-escalation-gate.sh
+source "$SCRIPT_DIR/worker-lifecycle-common-escalation-gate.sh"
+_report_failure_to_fast_fail "issue-owner-repo-903" "admission_contention" "" >/dev/null 2>&1
+assert_eq "admission contention is not counted as a fast-fail" "absent" \
+	"$(jq -r 'if has("owner/repo/903") then "present" else "absent" end' "$FF_STATE")"
+_report_failure_to_fast_fail "issue-owner-repo-904" "local_error" "" >/dev/null 2>&1
+assert_eq "local_error control is still counted as a fast-fail" "present" \
+	"$(jq -r 'if has("owner/repo/904") then "present" else "absent" end' "$FF_STATE")"
 unset DISPATCH_REPO_SLUG
 
 echo

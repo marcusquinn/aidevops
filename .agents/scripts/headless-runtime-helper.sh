@@ -598,6 +598,11 @@ _derive_worker_failure_evidence() {
 		launch_failure_cause="provider_access_denied"
 		next_action="switch_provider_or_check_access"
 		;;
+	admission_contention)
+		# GH#41346: transient lifecycle-registry contention at launch; not a local error.
+		launch_failure_cause="admission_contention"
+		next_action="requeue_after_registry_contention"
+		;;
 	blocked | brief_recovery)
 		launch_failure_cause="model_reported_blocker"
 		next_action="recover_brief_or_escalate_with_evidence"

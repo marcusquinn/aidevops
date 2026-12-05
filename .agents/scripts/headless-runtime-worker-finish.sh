@@ -52,6 +52,13 @@ _hrw_failed_run_release_reason() {
 		printf '%s\n' "$_HRW_REASON_WATCHDOG_HARD_KILL_STALL"
 		return 0
 	fi
+	# GH#41346: the launcher refused admission while the registry writer stayed
+	# busy, so nothing ran. Release as not-launched so the issue requeues without
+	# a failure and a checkpoint continuation keeps its exact-head approval.
+	if [[ "$failure_reason" == "admission_contention" ]]; then
+		printf '%s\n' "$_HRW_REASON_NOT_LAUNCHED"
+		return 0
+	fi
 	printf '%s\n' "worker_failed"
 	return 0
 }

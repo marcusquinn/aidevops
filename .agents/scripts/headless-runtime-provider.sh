@@ -562,6 +562,11 @@ record_provider_backoff() {
 	if [[ "$reason" == "local_error" ]]; then
 		return 0
 	fi
+	# GH#41346: a lifecycle admission deferral (registry writer busy) never
+	# reached the provider, so it must not back off a healthy model either.
+	if [[ "$reason" == "admission_contention" ]]; then
+		return 0
+	fi
 
 	# Auth errors and account quota exhaustion back off at provider level
 	# (shared credentials/account state). Rate limits and provider errors back

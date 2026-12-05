@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 import sqlite3
 import subprocess  # nosec B404 # Git exception type only
@@ -10,7 +9,9 @@ import time
 from uuid import uuid4
 
 from .admission import AdmissionClosed
+from .refusal import failure_category
 from .enrollment import GenerationEnrollment, MARKER, _git_directory
+from .launch_lookup import admitted_path
 from .runtime import adapter_for, require_ready
 from .storage import LifecycleRegistry
 
@@ -57,29 +58,8 @@ def enrolled_generation(
     """
     require_ready(adapter_for(str(uuid4())))
     store = initialize_or_open(state_dir) if initialize else LifecycleRegistry(state_dir)
-    # A declared reservation must not disappear through symlink resolution.
-    path = Path(os.path.abspath(worktree))
-    with store.connection() as connection:
-        if connection.execute("PRAGMA user_version").fetchone()[0] == 1:
-            if connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE name='generation_admissions'",
-            ).fetchone():
-                raise ValueError("schema-one-with-admission-state")
-            row = None
-        else:
-            query = (
-                "SELECT path FROM generation_admissions "
-                "WHERE path=? OR substr(?,1,length(path)+1)=path||'/' "
-                "ORDER BY (state='closed') DESC,length(path) DESC LIMIT 1"
-            )
-            declared = connection.execute(query, (str(path), str(path))).fetchone()
-            resolved = str(worktree.resolve(strict=True))
-            row = connection.execute(query, (resolved, resolved)).fetchone()
-            if declared and (row is None or declared["path"] != row["path"]):
-                raise AdmissionClosed("declared-resource-resolution-changed")
-            if row is not None:
-                path = Path(row["path"])
-    if row is None:
+    path = admitted_path(store, worktree)
+    if path is None:
         if _has_generation_marker(worktree):
             raise AdmissionClosed("marker-without-matching-registry-admission")
         return None
@@ -87,6 +67,9 @@ def enrolled_generation(
         return GenerationEnrollment(store).resolve(path), path
     except (ValueError, OSError, RuntimeError, sqlite3.Error,
             subprocess.SubprocessError) as error:
+        # GH#41346: contention must reach the caller's retry wait and keep its category.
+        if isinstance(error, sqlite3.OperationalError) and failure_category(error) == "contention":
+            raise
         raise AdmissionClosed("enrolled-generation-unavailable") from error
 
 

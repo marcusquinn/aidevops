@@ -501,7 +501,7 @@ _classify_signal_run_result() {
 		_run_result_handled_exit=78
 		return 0
 	fi
-	classify_failure_reason "$output_file" >/dev/null
+	classify_failure_reason "$output_file" "${exit_code:-}" >/dev/null
 	failure_reason="$_failure_reason"
 	return 0
 }
