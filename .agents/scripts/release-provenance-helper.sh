@@ -77,6 +77,7 @@ _release_provenance_read_json() {
 	local error_file=""
 	local error_text=""
 	local cause=""
+	local deferrals=0
 	# Shared transport budget from release-snapshot-helper.sh (GH#35434).
 	max_attempts=$(_release_gh_read_attempts)
 	error_file=$(mktemp) || {
@@ -96,7 +97,16 @@ _release_provenance_read_json() {
 			printf '%s\n' "$response"
 			return 0
 		fi
-		if [[ "$error_text" =~ HTTP[[:space:]](5[0-9][0-9]) ]]; then
+		if _release_gh_read_is_deferral "$error_text"; then
+			if _release_gh_read_defer_wait "$error_text" "$deferrals"; then
+				deferrals=$((deferrals + 1))
+				printf 'release-provenance: %s: local admission deferral; retrying after wait (%s)\n' "$purpose" "$deferrals" >&2
+				continue
+			fi
+			rm -f "$error_file"
+			_release_provenance_error "${purpose}: GitHub read deferred (exit ${status}, attempt ${attempt}; ${_RELEASE_GH_READ_DEFER_REASON}); retry after the reset: $(_release_gh_read_diagnostic "$error_text")"
+			return 1
+		elif [[ "$error_text" =~ HTTP[[:space:]](5[0-9][0-9]) ]]; then
 			cause="HTTP ${BASH_REMATCH[1]}"
 		elif [[ "$error_text" =~ (unexpected\ end\ of\ JSON\ input|invalid\ character) ]]; then
 			cause="JSON decode error"

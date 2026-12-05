@@ -15,6 +15,7 @@ REAL_GIT=$(command -p -v git 2>/dev/null || command -v git) || {
 	exit 1
 }
 ROOT=$(mktemp -d)
+ROOT=$(cd "$ROOT" && pwd -P) || exit 1
 trap 'rm -rf "$ROOT"' EXIT
 
 REMOTE="${ROOT}/remote.git"

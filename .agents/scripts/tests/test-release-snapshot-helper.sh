@@ -189,6 +189,10 @@ gh() {
 		network-once) [[ "$count" != 1 ]] || { printf '{partial'; printf '%s\n' "$NETWORK_ERROR" >&2; return 1; } ;;
 		network-always) printf '{partial'; printf '%s\n' "$NETWORK_ERROR" >&2; return 1 ;;
 		missing-native) printf '[aidevops] gh shim: native gh not found\nsecond line must not escape\n' >&2; return 127 ;;
+		defer-once) [[ "$count" != 1 ]] || { printf '[gh-transport] error_kind=github-api-read-deferred attempted=false deferred_by=local_admission retry_at=%s\n' "$(($(date +%s) + 2))" >&2; return 75; } ;;
+		defer-far) printf '[gh-transport] error_kind=github-api-read-deferred attempted=false deferred_by=local_admission retry_at=%s\n' "$(($(date +%s) + 3000))" >&2; return 75 ;;
+		defer-always) printf '[gh-transport] error_kind=github-api-read-deferred attempted=false deferred_by=local_admission retry_at=%s\n' "$(date +%s)" >&2; return 75 ;;
+		defer-sent) printf '[gh-transport] error_kind=github-api-read-deferred attempted=true retry_at=%s\n' "$(date +%s)" >&2; return 75 ;;
 		esac
 	fi
 	_gh_orig "$@"
@@ -252,6 +256,19 @@ done
 assert_reads missing-native 1 1
 grep -Fq 'exit 127, attempt 1; not retryable): [aidevops] gh shim: native gh not found' "$TEST_ROOT/read-err"
 [[ "$(wc -l <"$TEST_ROOT/read-err")" -eq 1 ]]
+
+# Local-admission deferral (GH#41543): near retry_at is waited out; far or
+# capped fails with a distinct diagnostic; attempted=true is never retried.
+RELEASE_SNAPSHOT_DEFER_JITTER=0 assert_reads defer-once 2 0
+grep -Fq 'local admission deferral; retrying' "$TEST_ROOT/read-err"
+assert_reads defer-far 1 1
+grep -Fq 'GitHub read deferred' "$TEST_ROOT/read-err"
+if grep -Fq 'not retryable' "$TEST_ROOT/read-err"; then exit 1; fi
+RELEASE_SNAPSHOT_DEFER_JITTER=0 assert_reads defer-always 4 1
+grep -Fq 'deferral cap 3 reached' "$TEST_ROOT/read-err"
+assert_reads defer-sent 1 1
+grep -Fq 'not retryable' "$TEST_ROOT/read-err"
+printf 'PASS: local admission deferrals are waited out within bound; far/capped fail as deferred\n'
 
 # The shared formatter must strip controls, redact sensitive context and bound
 # even a long first line; no subsequent stderr line is forwarded.
