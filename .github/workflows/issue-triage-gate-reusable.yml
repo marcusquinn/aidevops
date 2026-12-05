@@ -19,6 +19,11 @@ name: Issue Triage Gate (reusable)
 #     (plus a reported origin:* provenance label), loses machine-only debt,
 #     unproven origin:worker, auto-dispatch and status:available labels, and
 #     receives one welcome comment with the repo-qualified approve command.
+#   - On the framework repository only, an external issue without the
+#     `<!-- aidevops:sig -->` footer line (i.e. not posted with
+#     /log-issue-aidevops or the aidevops gh wrappers) also gets
+#     not-posted-with-aidevops, which pulse automated triage skips, and its
+#     welcome comment asks the reporter to use /log-issue-aidevops (GH#41527).
 #   - Redirect-link spam (GH#35655) still gets the labels but no comment.
 #   - `reopened` gates only issues that were never triaged (no
 #     external-contributor label), so a reopened, already-approved external
@@ -327,6 +332,29 @@ jobs:
               }
             }
 
+            // #aidevops:trust-boundary — GH#41527: the signature footer is an
+            // unauthenticated provenance hint, never authority. Its absence
+            // only labels the issue so pulse automated triage skips it (the
+            // reporter skipped /log-issue-aidevops pre-screening). NMR and
+            // external-contributor were already applied above and stay the
+            // gate; a forged footer merely restores the default welcome path.
+            // Best effort: a failure here must not undo the trust labels.
+            const isFrameworkRepo = repoSlug === process.env.AIDEVOPS_REPOSITORY;
+            const aidevopsSigned = /^<!-- aidevops:sig -->\r?$/m.test(issue.body || '');
+            const notPostedWithAidevops = isFrameworkRepo && !aidevopsSigned;
+            if (notPostedWithAidevops) {
+              try {
+                await github.rest.issues.addLabels({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: issue.number,
+                  labels: ['not-posted-with-aidevops']
+                });
+              } catch (error) {
+                core.warning(`Trust labels are applied but not-posted-with-aidevops failed: ${error.message}`);
+              }
+            }
+
             // GH#35655: redirect-link spam is closed silently by the
             // Redirect-Link Spam Guard; never thank or @-mention the author.
             if (process.env.REDIRECT_LINK_SPAM === 'true') {
@@ -335,8 +363,9 @@ jobs:
             }
 
             // Post a welcome comment. The approve command is repo-qualified so a
-            // maintainer can run it from any checkout. The /log-issue-aidevops tip
-            // only applies to issues filed against the framework repository.
+            // maintainer can run it from any checkout. The /log-issue-aidevops
+            // request and tip only apply to issues filed against the framework
+            // repository.
             const welcomeLines = [
               `Thanks for the report, @${author}.`,
               '',
@@ -345,7 +374,12 @@ jobs:
               '- **Ask for more information** if the report needs clarification',
               '- **Close** it if it\'s a duplicate or out of scope'
             ];
-            if (repoSlug === process.env.AIDEVOPS_REPOSITORY) {
+            if (notPostedWithAidevops) {
+              welcomeLines.push(
+                '',
+                '**Please post issues with aidevops.** This issue has no aidevops signature, so it is labelled `not-posted-with-aidevops` and skips automated triage. In an aidevops session, use the `/log-issue-aidevops` command (or the `log-issue-aidevops` agent) for this and future reports: it checks for duplicates, gathers diagnostics and screens the report before posting, which lets maintainers act on it quickly. To resubmit this report that way, close this issue and post it again from your session.'
+              );
+            } else if (isFrameworkRepo) {
               welcomeLines.push(
                 '',
                 '**Tip:** For faster, higher-quality issue reporting, use `/log-issue-aidevops` in your AI assistant session. It gathers diagnostics automatically and checks for duplicates.'
