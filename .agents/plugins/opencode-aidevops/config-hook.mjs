@@ -56,17 +56,23 @@ export {
 };
 
 /**
- * Shared model definition template for Claude models managed by aidevops.
+ * Shared model definition template for the claudecli (Claude CLI proxy)
+ * provider. Capabilities must match what the proxy can carry: it forwards
+ * text only (claude-proxy-context.mjs extractTextContent drops image parts)
+ * and Claude CLI runs its own tools inside the child process, so OpenCode
+ * tool calls and attachments are unsupported. Keep in sync with
+ * buildClaudeProviderModels in claude-proxy.mjs (GH#41459). For tool calling
+ * and images, use the native anthropic provider with the OAuth pool.
  * @param {object} overrides
  * @returns {object}
  */
 function claudeModelDef(overrides) {
   return {
-    attachment: true,
+    attachment: false,
     tool_call: false,
     temperature: true,
     reasoning: true,
-    modalities: { input: ["text", "image"], output: ["text"] },
+    modalities: { input: ["text"], output: ["text"] },
     cost: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
     ...overrides,
   };
