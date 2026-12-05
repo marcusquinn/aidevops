@@ -85,6 +85,26 @@ def require_managed_takeover(check, *arguments, **keywords):
     return check(*arguments, **keywords)
 
 
+def _has_remnant(item):
+    """True when a recorded git directory or its tree still exists."""
+    if "git_directory" not in item:
+        return False
+    return (os.path.lexists(Path(item["path"]) / "tree")
+            or os.path.lexists(item["git_directory"]))
+
+
+def _structural_half_removal(item, error):
+    """A missing-file failure on an unpreserved path with no checkout or remnant."""
+    if not isinstance(error, FileNotFoundError):
+        return False
+    path = item["path"]
+    if not os.path.lexists(path) or preservation_name(path):
+        return False
+    if os.path.lexists(Path(path) / ".git"):
+        return False
+    return not _has_remnant(item)
+
+
 def retained_outcome(item, error):
     """Report fields for a retained item: the concrete guard reason plus ownership.
 
@@ -94,12 +114,7 @@ def retained_outcome(item, error):
     if isinstance(error, UnresumableHalfState):
         return half_state_outcome(item, error.code)
     fields = dict(status="retained", **failure_details(error))
-    if (isinstance(error, FileNotFoundError) and os.path.lexists(item["path"])
-            and not preservation_name(item["path"])
-            and not os.path.lexists(Path(item["path"]) / ".git")
-            and not ("git_directory" in item and (
-                os.path.lexists(Path(item["path"]) / "tree")
-                or os.path.lexists(item["git_directory"])))):
+    if _structural_half_removal(item, error):
         fields.update(status=HALF_STATE_STATUS, classification="terminal")
     if item["modern"]:
         fields["ownership"] = "managed-by-current-cleanup"
