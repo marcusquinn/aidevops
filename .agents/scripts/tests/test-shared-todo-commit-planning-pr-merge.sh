@@ -67,8 +67,8 @@ printf -- '- [ ] t5 mine\n- [ ] t1 first\n- [ ] t2 second\n- [x] t3 third\n' >"$
 if run_commit "$d" "plan: add t5"; then
 	deleted=$(git -C "${d}/wt" diff --numstat origin/main HEAD -- TODO.md | cut -f2)
 	[[ "$deleted" == "0" ]] || fail "stale-base add deleted ${deleted} lines"
-	git -C "${d}/wt" show HEAD:TODO.md | grep -q 't4 newer' || fail "t4 missing after merge"
-	git -C "${d}/wt" show HEAD:TODO.md | grep -q 't5 mine' || fail "t5 missing after merge"
+	git -C "${d}/wt" show HEAD:TODO.md | grep 't4 newer' >/dev/null || fail "t4 missing after merge"
+	git -C "${d}/wt" show HEAD:TODO.md | grep 't5 mine' >/dev/null || fail "t5 missing after merge"
 else
 	fail "stale-base add was refused: $(tail -n 5 "$LOG")"
 fi
