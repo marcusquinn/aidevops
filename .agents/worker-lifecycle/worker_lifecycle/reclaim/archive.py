@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from ..storage import LifecycleRegistry
     from .sweep import Pass
 
-__all__ = ["MIN_SECONDS", "archive_root", "stage_two"]
+__all__ = ["MIN_SECONDS", "archive_root", "budget_skipped", "stage_two"]
 
 # Never start an archive the remaining pass budget cannot plausibly cover.
 MIN_SECONDS = 30
@@ -188,6 +188,12 @@ def _archive_and_remove(path: Path, verdict: dict, current: Pass, receipt: dict,
     if unrecorded is not None:
         verdict["journal"] = unrecorded
     return common
+
+
+def budget_skipped(queued: list[tuple[Path, dict]]) -> Path | None:
+    """Return the first queued tree stage 2 left unarchived for budget (GH#41398)."""
+    return next((path for path, verdict in queued
+                 if verdict.get("removal") == BUDGET_EXHAUSTED), None)
 
 
 def stage_two(queued: list[tuple[Path, dict]], current: Pass, receipt: dict) -> set[Path]:

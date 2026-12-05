@@ -34,7 +34,7 @@ import time
 from .decision import (
     ARCHIVE, AUTHORIZED, REFUSE, REMOVE, REMOVED, cas_verify, classify, fingerprint, record,
 )
-from .archive import stage_two
+from .archive import MIN_SECONDS, budget_skipped, stage_two
 from .branch import prefetch_branch
 from .evidence import derives_references, evidence, prefetch, references, repository
 from .host import common_directory, free_bytes, remove, run
@@ -42,13 +42,18 @@ from ..cleanup_quarantine import CleanupQuarantine
 from ..storage import LifecycleRegistry
 from .owners import RESIDUAL_RISK, OwnerCheck, default_state_dir, open_owners
 from .progress import (
-    deferred, listing, open_quarantine, ordered, read_cursor, remember, save_progress,
+    deferred, listing, open_quarantine, ordered, read_cursor, remember, resume_at,
+    save_progress,
 )
 from .review import idle_verifier
 
 SCHEMA = "aidevops.worktree-reclaim-finished/v1"
 # Largest fraction of the remaining pass budget reference prefetch may spend.
 PREFETCH_SHARE = 0.5
+# Seconds stage 1 leaves for stage 2 once a tree is queued for archive: the
+# archive admission floor plus slack for the judgement already in flight
+# (GH#41398). Without it a backlog lets stage 1 spend the whole pass.
+STAGE_TWO_RESERVE = MIN_SECONDS + 5
 # Re-exported for callers and tests that treat this script as the entry point.
 __all__ = ["SCHEMA", "evidence", "main", "references"]
 
@@ -182,11 +187,15 @@ def candidates(paths: list[Path], current: Pass, receipt: dict) -> Iterator[Path
     Deferred trees are skipped before the limit applies, so they cannot occupy
     it. ``resume_after`` names where the next pass starts: the last tree reached
     when the pass stopped early, or "" once the whole listing was covered.
+    Once a tree is queued for archive, judging stops while ``STAGE_TWO_RESERVE``
+    seconds remain so stage 2 can run; that voluntary stop is not exhaustion.
     """
     receipt["resume_after"] = receipt.get("cursor_start", "")
     for path in paths:
         if current.remaining() == 0:
             receipt["budget_exhausted"] = True
+            return
+        if current.queued and current.remaining() <= STAGE_TWO_RESERVE:
             return
         if current.limit and receipt["scanned"] >= current.limit:
             return
@@ -216,9 +225,15 @@ def prefetch_references(paths: list[Path], current: Pass) -> None:
 
     Prefetch gets at most ``PREFETCH_SHARE`` of the remaining budget: a stalled
     batch must not leave judgement no time to yield a tree, or the cursor would
-    never advance and the tail would starve again (GH#38376).
+    never advance and the tail would starve again (GH#38376). When the pass can
+    fund stage 2 at all, prefetch also leaves ``STAGE_TWO_RESERVE`` untouched
+    (GH#41398).
     """
-    share = replace(current, deadline=time.monotonic() + current.remaining() * PREFETCH_SHARE)
+    remaining = current.remaining()
+    seconds = remaining * PREFETCH_SHARE
+    if remaining > STAGE_TWO_RESERVE:
+        seconds = min(seconds, remaining - STAGE_TWO_RESERVE)
+    share = replace(current, deadline=time.monotonic() + seconds)
     wanted: dict[str, list[tuple[str, int]]] = {}
     examined = 0
     for path in paths:
@@ -265,6 +280,7 @@ def main() -> int:
         if common is not None:
             repositories.add(common)
     repositories |= stage_two(current.queued, current, receipt)
+    resume_at(paths, budget_skipped(current.queued), receipt)
     for common in repositories:
         run(["git", "--git-dir", str(common), "worktree", "prune"])
     receipt["reclaimed_bytes"] = reclaimed_bytes(
