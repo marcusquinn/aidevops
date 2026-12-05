@@ -10,6 +10,7 @@ import time
 from uuid import uuid4
 
 from .admission import AdmissionClosed
+from .refusal import failure_category
 from .enrollment import GenerationEnrollment, MARKER, _git_directory
 from .runtime import adapter_for, require_ready
 from .storage import LifecycleRegistry
@@ -87,6 +88,9 @@ def enrolled_generation(
         return GenerationEnrollment(store).resolve(path), path
     except (ValueError, OSError, RuntimeError, sqlite3.Error,
             subprocess.SubprocessError) as error:
+        # GH#41346: contention must reach the caller's retry wait and keep its category.
+        if isinstance(error, sqlite3.OperationalError) and failure_category(error) == "contention":
+            raise
         raise AdmissionClosed("enrolled-generation-unavailable") from error
 
 

@@ -86,6 +86,7 @@ class LifecycleRegistry:
         directory = directory.absolute()
         if directory.parent.resolve(strict=True) != directory.parent:
             raise ValueError("state-parent-must-be-canonical")
+        busy_timeout()  # Validate before any persistent state is created.
         with checked_directory(directory.parent):
             directory.mkdir(mode=0o700)
         descriptor = os.open(directory / "registry.sqlite3", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)

@@ -313,8 +313,9 @@ are bounded per connection: 15 seconds by default, set with
 writer still fails closed (GH#41346). Startup
 latency is not zero. Initialization retries have a 2-second deadline checked between
 attempts; an in-flight SQLite wait can extend that deadline. The reads that precede
-admission (generation enrollment and installation id) share the admission wait
-below instead of denying on the first lock. Admission to a
+admission (generation enrollment and installation id) each retry contention for
+their own admission-wait window instead of denying on the first lock, so the
+worst case before denial is three windows plus SQLite busy timeouts. Admission to a
 reserved generation retries only writer contention (`database-locked`) for up to
 30 seconds, `AIDEVOPS_LIFECYCLE_ADMISSION_WAIT_SECONDS` (0-300; invalid values deny).
 Each retry is the complete idempotent admission transaction: a closed generation
