@@ -70,7 +70,7 @@ Unknown at filing time: which caller performed the fetch. The investigation must
 logs and code, not assume it.
 
 Prior related fixes: #41382 (GH#41374) already excludes retiring trees from dispatch reuse, and
-#41358 (GH#41356) resumes interrupted retirement. Neither covers non-dispatch consumers that fetch,
+PR #41358 (GH#41356) resumes interrupted retirement. Neither covers non-dispatch consumers that fetch,
 gc or remove relocated trees. Further `git worktree list` consumers found in step 1 are in scope,
 though their paths are not yet known.
 
