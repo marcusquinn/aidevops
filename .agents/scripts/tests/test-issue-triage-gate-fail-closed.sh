@@ -73,7 +73,7 @@ NODE
 # the /log-issue-aidevops request; signed, trusted and downstream issues do not.
 check_unsigned_behavior() {
 	local workflow="$1"
-	if node - "$workflow" <<'NODE'
+	if node - "$workflow" <<'NODE'; then
 const fs = require('fs');
 const source = fs.readFileSync(process.argv[2], 'utf8').split('          script: |\n')[1];
 if (!source) throw new Error('workflow script not found');
@@ -115,7 +115,6 @@ async function scenario(name, {repo = 'aidevops', body = '', permission = 'read'
   console.log('PASS unsigned framework issues are labelled and asked to use /log-issue-aidevops');
 })().catch(error => { console.error(error); process.exitCode = 1; });
 NODE
-	then
 		return 0
 	fi
 	return 1
