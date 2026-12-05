@@ -583,7 +583,7 @@ test_registry_write_is_atomic_and_validated() {
 	grep -Fq -- '## Tasks' "${repo}/TODO.md" || { passed=1; detail="${detail} no Tasks heading"; }
 
 	# 2. Disabled state carries over across a re-scaffold.
-	sed -i 's/^- \[x\] r918 /- [ ] r918 /' "${repo}/TODO.md"
+	sed 's/^- \[x\] r918 /- [ ] r918 /' "${repo}/TODO.md" >"${repo}/TODO.md.new" && mv "${repo}/TODO.md.new" "${repo}/TODO.md"
 	_write_todo_md "$repo" >/dev/null 2>&1 || { passed=1; detail="${detail} rewrite failed"; }
 	grep -Fq -- '- [ ] r918 ' "${repo}/TODO.md" || { passed=1; detail="${detail} state not carried"; }
 

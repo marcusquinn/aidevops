@@ -87,11 +87,26 @@ _write_todo_md() {
 		print_error "Generated routines registry failed validation; ${target} left unchanged"
 		return 1
 	fi
+	# Keep the live file's mode (GNU/BSD stat); a new file follows the caller's umask.
+	local mode=""
 	if [[ -f "$target" ]]; then
-		chmod --reference="$target" "$tmp_file" 2>/dev/null || chmod 644 "$tmp_file"
-	else
-		chmod 644 "$tmp_file"
+		if ! declare -F _file_perms >/dev/null 2>&1; then
+			# shellcheck source=./portable-stat.sh
+			source "${SCRIPT_DIR}/portable-stat.sh" || true
+		fi
+		if declare -F _file_perms >/dev/null 2>&1; then
+			mode=$(_file_perms "$target")
+			[[ "$mode" == "000" ]] && mode=""
+		fi
 	fi
+	if [[ -z "$mode" ]]; then
+		mode=$(printf '%03o' $((0666 & ~$(umask))))
+	fi
+	chmod "$mode" "$tmp_file" || {
+		rm -f "$tmp_file"
+		print_error "Could not set mode on generated registry; ${target} left unchanged"
+		return 1
+	}
 	if ! mv -f "$tmp_file" "$target"; then
 		rm -f "$tmp_file"
 		print_error "Could not replace ${target}; left unchanged"
@@ -104,15 +119,15 @@ _write_todo_md() {
 # _validate_routines_registry <file>
 # Validates with the scheduler's own _routine_extract_section (pulse-routines.sh)
 # in a subshell so the generator can never publish a file pulse would reject.
-# Returns 1 with the cause printed when invalid; 0 when valid or when the
-# validator module cannot be loaded (warned).
+# Returns 1 with the cause printed when invalid or when the validator cannot
+# be loaded (fail closed); 0 when valid.
 # ---------------------------------------------------------------------------
 _validate_routines_registry() {
 	local file="$1"
 	local module="${SCRIPT_DIR}/pulse-routines.sh"
 	if [[ ! -f "$module" ]]; then
-		print_warning "pulse-routines.sh not found at ${module}; skipping registry validation"
-		return 0
+		print_error "pulse-routines.sh not found at ${module}; cannot validate registry"
+		return 1
 	fi
 	local rc=0
 	(
@@ -124,8 +139,8 @@ _validate_routines_registry() {
 	case "$rc" in
 	0) return 0 ;;
 	3)
-		print_warning "Could not load routines validator from ${module}; skipping registry validation"
-		return 0
+		print_error "Could not load routines validator from ${module}; cannot validate registry"
+		return 1
 		;;
 	2) print_error "Generated registry has no routines registry section (validator rc=2)" ;;
 	*) print_error "Generated registry is malformed or has duplicate/misplaced sections (validator rc=${rc})" ;;
@@ -143,7 +158,7 @@ _write_todo_md_content() {
 	local existing_states="$3"
 
 	# Header
-	cat >"$out_file" <<'TODOEOF'
+	cat >"$out_file" <<'TODOEOF' || return 1
 # Routines
 
 Recurring operational jobs. Format reference: .agents/reference/routines.md
@@ -184,7 +199,7 @@ TODOEOF
 			else
 				enabled=" "
 			fi
-			printf '%s\n' "- [${enabled}] ${rid} ${title} ${schedule}${timezone_field} ${estimate} run:${script}" >>"$out_file"
+			printf '%s\n' "- [${enabled}] ${rid} ${title} ${schedule}${timezone_field} ${estimate} run:${script}" >>"$out_file" || return 1
 		done < <(get_core_routine_entries)
 	fi
 
@@ -192,9 +207,9 @@ TODOEOF
 	# had them, so a re-scaffold never discards user edits; otherwise seed
 	# the placeholder template for a brand-new repo.
 	if [[ -n "${existing_tail}" ]]; then
-		printf "\n%s\n" "${existing_tail}" >>"$out_file"
+		printf "\n%s\n" "${existing_tail}" >>"$out_file" || return 1
 	else
-		cat >>"$out_file" <<'TODOEOF'
+		cat >>"$out_file" <<'TODOEOF' || return 1
 
 ## User Routines
 
