@@ -190,6 +190,10 @@ try {
     XDG_DATA_HOME: path.join(runtimeRoot, "data"),
     XDG_STATE_HOME: path.join(runtimeRoot, "state"),
   };
+  const debugTimeoutOverride = Number(process.env.AIDEVOPS_CANARY_ACP_TIMEOUT_MS);
+  const debugTimeoutMs = Number.isFinite(debugTimeoutOverride) && debugTimeoutOverride > 0
+    ? debugTimeoutOverride
+    : Math.max(60000, Math.ceil(os.loadavg()[0] / Math.max(1, os.cpus().length)) * 60000);
   const debugResult = spawnSync(
     "opencode",
     ["debug", "config", "--log-level", "ERROR"],
@@ -198,11 +202,24 @@ try {
       encoding: "utf8",
       env: environment,
       maxBuffer: 8 * 1024 * 1024,
-      timeout: 60000,
+      timeout: debugTimeoutMs,
     },
   );
-  assert.equal(debugResult.status, 0, debugResult.stderr);
-  const effectiveConfig = JSON.parse(debugResult.stdout);
+  const debugDiagnostics = () => JSON.stringify({
+    status: debugResult.status,
+    signal: debugResult.signal,
+    error: debugResult.error?.message,
+    stderr: String(debugResult.stderr || "").slice(-4096),
+    stdout: String(debugResult.stdout || "").slice(0, 512),
+  });
+  assert.equal(debugResult.error, undefined, `opencode debug config did not complete within ${debugTimeoutMs}ms (set AIDEVOPS_CANARY_ACP_TIMEOUT_MS to extend): ${debugDiagnostics()}`);
+  assert.equal(debugResult.status, 0, `opencode debug config failed: ${debugDiagnostics()}`);
+  let effectiveConfig;
+  try {
+    effectiveConfig = JSON.parse(debugResult.stdout);
+  } catch (error) {
+    assert.fail(`opencode debug config emitted invalid JSON (${error.message}): ${debugDiagnostics()}`);
+  }
   assert.equal(
     effectiveConfig.default_agent,
     overlay.agent.display_name,

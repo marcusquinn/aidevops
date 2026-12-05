@@ -16,6 +16,12 @@ const runtimeHelper = path.join(agentsDirectory, "scripts/team-interface-buzz-ru
 const privateTempParent = process.env.AIDEVOPS_TEMP_DIR
   || path.join(os.homedir(), ".aidevops/.agent-workspace/tmp");
 
+// Startup latency scales with host load; allow override (GH#41564).
+const acpTimeoutOverride = Number(process.env.AIDEVOPS_CANARY_ACP_TIMEOUT_MS);
+const acpResponseTimeoutMs = Number.isFinite(acpTimeoutOverride) && acpTimeoutOverride > 0
+  ? acpTimeoutOverride
+  : Math.max(60000, Math.ceil(os.loadavg()[0] / Math.max(1, os.cpus().length)) * 60000);
+
 // Child processes belong to the fixture, not the invoking runtime's registry.
 // Apply deliberate fixture overrides after filtering, without mutating the parent.
 const fixtureEnvironment = {...process.env};
@@ -83,7 +89,7 @@ async function exchangeAcpStartup({command, cwd, environment, initialize, sessio
     const timer = setTimeout(() => {
       responseWaiters.delete(id);
       rejectResponse(new Error(`ACP response ${id} timed out: ${stderr}`));
-    }, 60000);
+    }, acpResponseTimeoutMs);
     responseWaiters.set(id, (message) => {
       clearTimeout(timer);
       resolveResponse(message);
