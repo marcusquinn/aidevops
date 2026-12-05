@@ -202,6 +202,7 @@ define_function_under_test() {
 		/^_pmp_stage_admin_merge\(\) \{/,/^\}$/ { print }
 		/^_pmp_base_has_update_rule\(\) \{/,/^\}$/ { print }
 		/^_pmp_update_restricted_marker\(\) \{/,/^\}$/ { print }
+		/^_pmp_update_restriction_active\(\) \{/,/^\}$/ { print }
 		/^_pmp_stage_ruleset_fallback\(\) \{/,/^\}$/ { print }
 		/^_pmp_stage_finalize_merge\(\) \{/,/^\}$/ { print }
 		/^_process_single_ready_pr\(\) \{/,/^\}$/ { print }

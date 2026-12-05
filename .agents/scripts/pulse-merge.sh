@@ -1650,6 +1650,21 @@ _pmp_update_restricted_marker() {
 	return 0
 }
 
+# True when the head is marked restricted AND the base still has an update
+# rule; a stale marker (rule removed) is deleted. Args: slug, pr, head.
+_pmp_update_restriction_active() {
+	local slug="$1" pr="$2" head="$3"
+	local marker="" base=""
+	marker=$(_pmp_update_restricted_marker "$slug" "$pr" "$head")
+	[[ -f "$marker" ]] || return 1
+	base=$(<"$marker")
+	if _pmp_base_has_update_rule "$slug" "$base"; then
+		return 0
+	fi
+	rm -f "$marker"
+	return 1
+}
+
 _pmp_stage_ruleset_fallback() {
 	local auto_output="" auto_exit=0 direct_original=""
 	[[ $_merge_exit -ne 0 && "$merge_output" == *"Repository rule violations found"* ]] || return 10
@@ -1657,7 +1672,7 @@ _pmp_stage_ruleset_fallback() {
 		local _marker=""
 		_marker=$(_pmp_update_restricted_marker "$repo_slug" "$pr_number" "$pr_head_ref_oid")
 		if [[ ! -f "$_marker" ]]; then
-			mkdir -p "$(dirname "$_marker")" 2>/dev/null && : >"$_marker" 2>/dev/null
+			mkdir -p "$(dirname "$_marker")" 2>/dev/null && printf '%s' "$pr_base_ref_name" >"$_marker" 2>/dev/null
 			echo "[pulse-wrapper] Deterministic merge: PR #${pr_number} in ${repo_slug} classified blocked:ruleset-update-restricted for head ${pr_head_ref_oid}; base '${pr_base_ref_name}' has an update rule and a bypass actor must merge (GH#41502)" >>"$LOGFILE"
 		fi
 		return 1
