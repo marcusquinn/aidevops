@@ -528,6 +528,19 @@ _todo_merge_planning_path() {
 		return 2
 	fi
 
+	_todo_three_way_merge_planning_path "$repo_path" "$worktree_path" "$rel_path" "$log_target" "$base_sha" "$theirs_sha"
+	return $?
+}
+
+# Three-way merge helper for _todo_merge_planning_path. Returns 2 for a
+# retryable conflict, 1 for a hard failure.
+_todo_three_way_merge_planning_path() {
+	local repo_path="$1"
+	local worktree_path="$2"
+	local rel_path="$3"
+	local log_target="$4"
+	local base_sha="$5"
+	local theirs_sha="$6"
 	local tmp_dir="" merge_rc=0
 	tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/aidevops-planning-merge.XXXXXX") || return 1
 	if ! git -C "$repo_path" cat-file blob "$base_sha" >"${tmp_dir}/base" ||
