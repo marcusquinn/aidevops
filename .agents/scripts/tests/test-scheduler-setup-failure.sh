@@ -302,6 +302,13 @@ if [[ "${1:-}" == --systemd-runtime ]]; then
 			type -P true
 			return 0
 		}
+		# Only submission is under test: the inert payload never uses a repo.
+		# Do not depend on running this suite from a linked worktree.
+		_codegraph_resolve_worktree() {
+			local worktree="$1"
+			printf '%s\n' "$worktree"
+			return 0
+		}
 		_codegraph_new_lifecycle_context() {
 			AIDEVOPS_LIFECYCLE_STATE_DIR="$HOME/lifecycle"
 			AIDEVOPS_CODEGRAPH_GENERATION_ID=runtime-fixture
@@ -309,7 +316,7 @@ if [[ "${1:-}" == --systemd-runtime ]]; then
 			return 0
 		}
 		_preflight_launch_async_cleanup "$_SCRIPT_PATH" "$HOME/runtime-payload.log" offload-test
-		_codegraph_launch "$TEST_SCRIPTS_DIR/../.." "41465-$$"
+		_codegraph_launch "$HOME" "41465-$$"
 		grep -q 'cleanup started in an isolated transient user service' "$LOGFILE"
 		grep -q 'status=submitted mode=systemd' "$_CODEGRAPH_LOG_FILE"
 		if grep -q 'fallback' "$LOGFILE" "$_CODEGRAPH_LOG_FILE"; then
