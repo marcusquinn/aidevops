@@ -6339,5 +6339,3 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 - [x] t19525 worktree cleanup: remove process cwd census from the shell removal guard and its callers (#41439 part 2a) #auto-dispatch #bug #fix-the-fixer ref:GH#41443 pr:#41449 completed:2026-12-05
 
 - [ ] t19529 worktree retirement too slow to drain merged backlog: full scratch checkout per archive, fixed 120s helper timeout, coverage-gap dead end, stale .lifecycle-retire dirs #bug ref:GH#41452
-
-- [ ] t19544 feat(triage): label not-posted-with-aidevops on unsigned external framework issues, ask for /log-issue-aidevops, skip pulse triage #feat ref:GH#41527 -> [todo/tasks/t19544-brief.md]
