@@ -31,6 +31,15 @@ const pluginPath = fs.realpathSync(path.join( // nosemgrep
 const pluginUrl = pathToFileURL(pluginPath).href;
 const MAX_ACP_OUTPUT_BYTES = 64 * 1024;
 
+// Explicit env override wins; otherwise scale the base budget by 1-minute load per CPU
+// (idle hosts keep the base), capped at 10x. Installed OpenCode startup is slow under load.
+function resolveTimeoutMs(overrideName, baseMs) {
+  const override = Number(process.env[overrideName]);
+  if (Number.isFinite(override) && override > 0) return override;
+  const loadPerCpu = os.loadavg()[0] / Math.max(1, os.cpus().length);
+  return Math.round(baseMs * Math.min(10, Math.max(1, Math.ceil(loadPerCpu))));
+}
+
 async function assertHealthyAcpStartup({cwd, environment}) {
   const child = spawn("opencode", ["acp", "--cwd", cwd], {
     cwd,
@@ -190,6 +199,7 @@ try {
     XDG_DATA_HOME: path.join(runtimeRoot, "data"),
     XDG_STATE_HOME: path.join(runtimeRoot, "state"),
   };
+  const debugTimeoutMs = resolveTimeoutMs("AIDEVOPS_TEST_OPENCODE_DEBUG_TIMEOUT_MS", 60000);
   const debugResult = spawnSync(
     "opencode",
     ["debug", "config", "--log-level", "ERROR"],
@@ -198,11 +208,26 @@ try {
       encoding: "utf8",
       env: environment,
       maxBuffer: 8 * 1024 * 1024,
-      timeout: 60000,
+      timeout: debugTimeoutMs,
     },
   );
-  assert.equal(debugResult.status, 0, debugResult.stderr);
-  const effectiveConfig = JSON.parse(debugResult.stdout);
+  const debugReport = JSON.stringify({
+    status: debugResult.status,
+    signal: debugResult.signal,
+    error: debugResult.error?.message,
+    timeoutMs: debugTimeoutMs,
+    stdoutBytes: debugResult.stdout?.length ?? 0,
+    stdoutHead: debugResult.stdout?.slice(0, 500),
+    stderrTail: debugResult.stderr?.slice(-2000),
+  });
+  assert.equal(debugResult.status, 0, `opencode debug config failed: ${debugReport}`);
+  assert.ok(debugResult.stdout.trim(), `opencode debug config printed no config: ${debugReport}`);
+  let effectiveConfig;
+  try {
+    effectiveConfig = JSON.parse(debugResult.stdout);
+  } catch (error) {
+    assert.fail(`opencode debug config printed invalid JSON (${error.message}): ${debugReport}`);
+  }
   assert.equal(
     effectiveConfig.default_agent,
     overlay.agent.display_name,
