@@ -418,7 +418,8 @@ test_cli_and_setup_wiring() {
 		[[ -f "$module_file" ]] && setup_sources+=("$module_file")
 	done
 	local setup_calls=""
-	setup_calls=$(cat "${setup_sources[@]}" | grep -c 'reconcile_buzz_desktop_compatibility' || true)
+	# Count invocations only; the function definition must not satisfy the check.
+	setup_calls=$(cat "${setup_sources[@]}" | grep 'reconcile_buzz_desktop_compatibility' | grep -vc 'reconcile_buzz_desktop_compatibility()' || true)
 	if [[ "$setup_calls" -ge 2 ]]; then
 		pass "interactive setup and non-interactive update reconcile Buzz"
 	else
