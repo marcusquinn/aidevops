@@ -491,6 +491,21 @@ _todo_planning_conflict_message() {
 	return 0
 }
 
+# Copy (or delete) the caller's planning file in the worktree.
+_todo_take_caller_planning_copy() {
+	local repo_path="$1"
+	local worktree_path="$2"
+	local rel_path="$3"
+	local ours_sha="$4"
+	if [[ "$ours_sha" == "-" ]]; then
+		rm -f "${worktree_path}/${rel_path}" || return 1
+		return 0
+	fi
+	mkdir -p "${worktree_path}/$(dirname "$rel_path")" || return 1
+	cp -p "${repo_path}/${rel_path}" "${worktree_path}/${rel_path}" || return 1
+	return 0
+}
+
 # Merge one caller planning file onto the worktree's origin/<default> copy.
 # base = pinned snapshot (HEAD by default), ours = caller file, theirs = worktree.
 # Mirrors the decision table in _planning_publish_build_index. Returns 2 for a
@@ -512,13 +527,8 @@ _todo_merge_planning_path() {
 
 	if [[ "$theirs_sha" == "$base_sha" ]]; then
 		# Default branch did not move this file: take the caller's copy.
-		if [[ "$ours_sha" != "-" ]]; then
-			mkdir -p "${worktree_path}/$(dirname "$rel_path")" || return 1
-			cp -p "${repo_path}/${rel_path}" "${worktree_path}/${rel_path}" || return 1
-		else
-			rm -f "${worktree_path}/${rel_path}" || return 1
-		fi
-		return 0
+		_todo_take_caller_planning_copy "$repo_path" "$worktree_path" "$rel_path" "$ours_sha"
+		return $?
 	fi
 	if [[ "$ours_sha" == "$base_sha" || "$ours_sha" == "$theirs_sha" ]]; then
 		return 0
