@@ -34,7 +34,7 @@ Critical/High workflow PRs otherwise need `runtime-pending` plus an after-merge 
 
 - `NEW: .agents/scripts/workflow-script-probe-helper.sh`: bash wrapper (sources `shared-constants.sh`, `local var="$1"`, explicit returns). It validates arguments and calls the node module.
 - `NEW: .agents/scripts/workflow-script-probe.mjs`: the reference logic used in t19544:
-  - Split the workflow text on the line `          script: |\n`, then strip the 12-space indent.
+  - Split the workflow text at the step's `script: |` line (indented 10 spaces), then strip the 12-space indent from the block body.
   - Build `new AsyncFunction('context','github','core', script)`.
   - Load the payload from `gh api repos/{slug}/issues/{n}`, or `pulls/{n}` for the pull_request event.
   - Build `context = {repo:{owner,repo}, payload:{action, issue|pull_request}}`.
