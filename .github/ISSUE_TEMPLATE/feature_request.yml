@@ -11,7 +11,8 @@ body:
         If you're using aidevops with an AI assistant, type `/log-issue-aidevops` in your session.
         It checks for duplicates and helps structure your request.
 
-        Only use this web form if you cannot use the CLI command.
+        Only use this web form if you cannot use the CLI command. Web-form requests are labelled
+        `not-posted-with-aidevops` and wait for manual maintainer review without automated triage.
 
   - type: textarea
     id: problem

@@ -311,9 +311,12 @@ _prefetch_triage_nmr_json() {
 	fi
 	# Persistent monitoring/tracking issues are unconditional non-task blockers;
 	# NMR review and triage-failure state are inapplicable to them.
+	# GH#41527: not-posted-with-aidevops issues skipped /log-issue-aidevops
+	# pre-screening, so they wait for a maintainer instead of spending a model
+	# triage run. They keep NMR; removing the label returns them to triage.
 	if ! nmr_json=$(printf '%s' "$nmr_json" | jq -c \
-		'[.[] | select((((.labels // []) | map(.name) | index("persistent")) == null))]'); then
-		echo "[pulse-wrapper] prefetch_triage_review_status: failed to filter persistent issues for ${slug}" >>"$LOGFILE"
+		'[.[] | select(((.labels // []) | map(.name) | (index("persistent") == null and index("not-posted-with-aidevops") == null)))]'); then
+		echo "[pulse-wrapper] prefetch_triage_review_status: failed to filter persistent/unsigned issues for ${slug}" >>"$LOGFILE"
 		rm -f "$nmr_err"
 		return 1
 	fi
