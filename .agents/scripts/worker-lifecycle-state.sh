@@ -284,6 +284,7 @@ _worker_lifecycle_report_refusal() {
 		(if .process_observation then "process_observation=" + (.process_observation | tojson) else empty end),
 		(if .helper then "helper=" + (.helper | tostring | gsub("[^A-Za-z0-9 _.:-]"; "") | gsub(" "; "_")) else empty end),
 		(if .helper_returncode != null then "helper_rc=" + (.helper_returncode | tostring) else empty end),
+		(if .helper_timeout_seconds != null then "helper_timeout_s=" + (.helper_timeout_seconds | floor | tostring) else empty end),
 		(if .helper_stderr_class then "helper_stderr_class=" + (.helper_stderr_class | tostring) else empty end),
 		(if .filesystem_path then "path=" + (.filesystem_path | tostring) else empty end)]
 		| join(" ")' 2>/dev/null <<<"$result") || summary=""
@@ -326,6 +327,9 @@ _worker_lifecycle_refusal_next_step() {
 		;;
 	waiting-for-runs)
 		printf '[worker-lifecycle] next: a registered owner is still running or unconfirmed; retry after it exits (Pulse cleanup retries automatically).\n' >&2
+		;;
+	git-timeout)
+		printf '[worker-lifecycle] next: a snapshot, archive or removal step exceeded its tree-size limit under host load; the tree and any archive are retained. Retry when load is lower (Pulse cleanup retries automatically), or raise AIDEVOPS_LIFECYCLE_HELPER_TIMEOUT / AIDEVOPS_LIFECYCLE_REMOVAL_TIMEOUT (seconds, 60-3600) for this run.\n' >&2
 		;;
 	waiting-for-caller)
 		printf '[worker-lifecycle] next: this runtime is the registered owner of the worktree because one of its sessions ran commands or edits there. worktree-helper.sh remove from the owning session relinquishes the run of that session and retries once; if this remains, another session of the same runtime still owns it. Retirement then completes after that runtime exits (Pulse cleanup retries automatically); --force cannot override ownership.\n' >&2

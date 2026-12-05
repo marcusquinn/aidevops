@@ -18,7 +18,7 @@ REGISTRY_SOURCES = ("__init__.py", "process.py", "runtime.py", "linux.py", "maco
                     "cleanup.py", "bundle.py",
                     "cleanup_failure.py", "cleanup_quarantine.py", "pull_requests.py",
                     "pull_requests_graphql.py", "refusal.py", "legacy_proc.py",
-                    "interrupted_removal.py",
+                    "interrupted_removal.py", "helper_budget.py",
                     "retirement_fence.py", "foreign_git.py", "foreign_proof.py",
                     "foreign_retirement.py", "never_owned.py",
                     # Reuse preflight exclusion and owner-run reconciliation (GH#41374).

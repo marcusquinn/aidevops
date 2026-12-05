@@ -22,7 +22,7 @@ from .directory_handle import DirectoryHandle
 from .enrollment import _directory_inode
 from .filesystem import validate_private_path as _private
 from .foreign_proof import RECEIPT, prove, require_foreign_identity
-from .preservation import _helper, _retain_base, _snapshot, _verify
+from .preservation import _helper, _retain_base, _snapshot, _verify, snapshot_entries
 from .retirement import (
     ArchiveTarget, _event, _event_id, _git, _lock, _preserved, _remove_private,
 )
@@ -48,7 +48,7 @@ def _preserve(
     directory = Path(previous["archive"]) if previous else Path(_helper(
         "archive", str(path), "--repo", archive.repository, "--unattributed",
         "--reason", "unattributed-worktree", "--base-branch", archive.base_branch,
-        "--output-root", str(root),
+        "--output-root", str(root), entries=snapshot_entries(snapshot),
     ))
     manifest = _verify(directory, path, root, snapshot)
     reference = _retain_base(path, operation, manifest["base_sha"])
