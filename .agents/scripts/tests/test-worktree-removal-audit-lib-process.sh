@@ -10,53 +10,6 @@
 _TEST_WORKTREE_REMOVAL_AUDIT_PROCESS_LOADED=1
 
 # =============================================================================
-# Test 11: process-cwd helper refuses empty paths before glob-like matching
-# =============================================================================
-test_process_cwd_guard_refuses_empty_paths() {
-	unset _AUDIT_WORKTREE_REMOVAL_HELPER_LOADED 2>/dev/null || true
-	# shellcheck source=../audit-worktree-removal-helper.sh
-	source "$AUDIT_HELPER"
-
-	local rc=0
-	if _worktree_has_process_cwd "" "/tmp/example"; then
-		rc=1
-	fi
-	if _worktree_has_process_cwd "/tmp/example" ""; then
-		rc=1
-	fi
-	print_result "process_cwd_guard_refuses_empty_paths" "$rc" \
-		"Expected empty path inputs to return non-match"
-	return 0
-}
-
-# =============================================================================
-# Test 12: snapshot collection failures block removal, while an explicitly
-# supplied empty successful snapshot avoids a second platform scan.
-# =============================================================================
-test_process_cwd_snapshot_failure_is_fail_closed() {
-	local log_file="${TEST_DIR}/t12-cleanup.log"
-	local wt_path="${TEST_DIR}/snapshot-failure-wt"
-	local rc=0
-	export AIDEVOPS_CLEANUP_LOG="$log_file"
-	mkdir -p "$wt_path"
-
-	unset _AUDIT_WORKTREE_REMOVAL_HELPER_LOADED 2>/dev/null || true
-	# shellcheck source=../audit-worktree-removal-helper.sh
-	source "$AUDIT_HELPER"
-	capture_worktree_process_cwds() { return 1; }
-	if worktree_removal_guard "$wt_path" "test.sh" "manual"; then
-		rc=1
-	fi
-	assert_file_contains "$log_file" "worktree-skipped.*cwd-visibility-unusable" || rc=1
-	if ! worktree_removal_guard "$wt_path" "test.sh" "manual" ""; then
-		rc=1
-	fi
-	print_result "process_cwd_snapshot_failure_is_fail_closed" "$rc" \
-		"Expected collection failure to block and explicit empty snapshot to pass"
-	return 0
-}
-
-# =============================================================================
 # Test 13: each platform backend fails closed when it cannot publish any cwd
 # target instead of treating an empty snapshot as authoritative.
 # =============================================================================
@@ -344,9 +297,8 @@ test_proc_snapshot_recovers_protected_same_uid_cwd() {
 		_capture_worktree_proc_cwds "$proc_root"
 	) || rc=1
 	[[ "$output" == $'/visible-cwd\n/protected-cwd' ]] || rc=1
-	_worktree_cwd_snapshot_contains_path /protected-cwd /protected-cwd "$output" || rc=1
 	print_result "proc_snapshot_recovers_protected_same_uid_cwd" "$rc" \
-		"Expected inspected CWD to be captured and eligible for active-path blocking"
+		"Expected inspected CWD to be captured by the legacy provider"
 	return 0
 }
 
@@ -890,43 +842,6 @@ test_proc_snapshot_marks_same_uid_daemon_denial_degraded() {
 	[[ "$output" == "/visible-cwd" ]] || rc=1
 	print_result "proc_snapshot_marks_same_uid_daemon_denial_degraded" "$rc" \
 		"Expected same-UID daemon metadata to remain insufficient deletion evidence"
-	return 0
-}
-
-# =============================================================================
-# Degraded visibility is candidate-specific: unrelated readable CWDs require a
-# recoverable path, while any readable target inside the candidate hard-blocks.
-# =============================================================================
-test_degraded_visibility_preserves_positive_candidate_match() {
-	local log_file="${TEST_DIR}/degraded-candidate-cleanup.log"
-	local wt_path="${TEST_DIR}/degraded-candidate"
-	local guard_status=0
-	local rc=0
-	export AIDEVOPS_CLEANUP_LOG="$log_file"
-	mkdir -p "$wt_path"
-
-	if worktree_removal_guard "$wt_path" "test.sh" "manual" "/unrelated-readable-cwd" \
-		"$_WT_CWD_VISIBILITY_DEGRADED"; then
-		guard_status=0
-	else
-		guard_status=$?
-	fi
-	[[ "$guard_status" -eq "$_WT_CWD_CAPTURE_DEGRADED_RC" ]] || rc=1
-	[[ "${WORKTREE_REMOVAL_GUARD_REASON:-}" == "$_WT_CWD_REASON_DEGRADED" ]] || rc=1
-
-	if worktree_removal_guard "$wt_path" "test.sh" "manual" "$wt_path/active-shell" \
-		"$_WT_CWD_VISIBILITY_DEGRADED"; then
-		guard_status=0
-	else
-		guard_status=$?
-	fi
-	[[ "$guard_status" -eq 1 ]] || rc=1
-	[[ "${WORKTREE_REMOVAL_GUARD_REASON:-}" == "active-cwd" ]] || rc=1
-	assert_file_contains "$log_file" "worktree-degraded.*cwd-visibility-degraded.*mode=recoverable-required" || rc=1
-	assert_file_contains "$log_file" "worktree-skipped.*cwd-visibility-degraded" && rc=1
-	assert_file_contains "$log_file" "worktree-skipped.*active-cwd.*mode=skipped" || rc=1
-	print_result "degraded_visibility_preserves_positive_candidate_match" "$rc" \
-		"Expected unrelated denial to be recoverable-only and readable candidate CWD to hard-block"
 	return 0
 }
 

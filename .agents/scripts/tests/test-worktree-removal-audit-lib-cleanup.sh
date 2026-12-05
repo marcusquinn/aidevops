@@ -42,9 +42,9 @@ test_guard_refuses_current_cwd() {
 }
 
 # =============================================================================
-# Test 8: shared guard refuses another live process with cwd in worktree
+# Test 8: shared guard never infers usage from another process's cwd (GH#41439)
 # =============================================================================
-test_guard_refuses_other_process_cwd() {
+test_guard_ignores_other_process_cwd() {
 	local log_file="${TEST_DIR}/t8-cleanup.log"
 	export AIDEVOPS_CLEANUP_LOG="$log_file"
 
@@ -59,29 +59,21 @@ test_guard_refuses_other_process_cwd() {
 	sleeper_pid=$!
 
 	local rc=0
-	local attempts=0
-	while [[ "$attempts" -lt 20 ]]; do
-		(
-			unset _AUDIT_WORKTREE_REMOVAL_HELPER_LOADED 2>/dev/null || true
-			# shellcheck source=../audit-worktree-removal-helper.sh
-			source "$AUDIT_HELPER"
-			if worktree_removal_guard "$wt_path" "test.sh" "manual"; then
-				exit 1
-			fi
-		) && break
-		rc=$?
-		attempts=$((attempts + 1))
-		sleep 0.1
-	done
+	(
+		unset _AUDIT_WORKTREE_REMOVAL_HELPER_LOADED 2>/dev/null || true
+		# shellcheck source=../audit-worktree-removal-helper.sh
+		source "$AUDIT_HELPER"
+		worktree_removal_guard "$wt_path" "test.sh" "manual"
+	) || rc=$?
 
 	kill "$sleeper_pid" 2>/dev/null || true
 	wait "$sleeper_pid" 2>/dev/null || true
 
-	if [[ "$rc" -eq 0 ]]; then
-		assert_file_contains "$log_file" "worktree-skipped.*active-cwd.*mode=skipped" || rc=$?
+	if [[ -f "$log_file" ]] && assert_file_contains "$log_file" "worktree-skipped"; then
+		rc=1
 	fi
-	print_result "guard_refuses_other_process_cwd" "$rc" \
-		"Expected active-cwd skip. Log: $(cat "$log_file" 2>/dev/null)"
+	print_result "guard_ignores_other_process_cwd" "$rc" \
+		"Expected a process cwd inside the candidate not to refuse the guard. Log: $(cat "$log_file" 2>/dev/null)"
 	return 0
 }
 
@@ -102,11 +94,7 @@ test_permanent_helper_requires_registry() {
 
 	local rc=0
 	if (
-		capture_worktree_process_cwds() {
-			printf '/\n'
-			return 0
-		}
-		with_complete_cwd_snapshot remove_worktree_path_permanently \
+		remove_worktree_path_permanently \
 			"$wt_path" "test.sh" "age-eligible"
 	); then
 		rc=1
@@ -136,7 +124,7 @@ test_guard_fails_closed_on_inaccessible_candidate() {
 		unset _AUDIT_WORKTREE_REMOVAL_HELPER_LOADED 2>/dev/null || true
 		# shellcheck source=../audit-worktree-removal-helper.sh
 		source "$AUDIT_HELPER"
-		worktree_removal_guard "$wt_path" "test.sh" "manual" ""
+		worktree_removal_guard "$wt_path" "test.sh" "manual"
 	); then
 		rc=1
 	fi
@@ -279,7 +267,7 @@ RACE_GIT
 		unset _AUDIT_WORKTREE_REMOVAL_HELPER_LOADED 2>/dev/null || true
 		# shellcheck source=../audit-worktree-removal-helper.sh
 		source "$AUDIT_HELPER"
-		with_complete_cwd_snapshot remove_worktree_path_permanently \
+		remove_worktree_path_permanently \
 			"$wt_path" "test.sh" "age-eligible"
 	); then
 		rc=1
@@ -450,7 +438,7 @@ test_recoverable_archive_does_not_authorize_removal() {
 		"$trash_root"/.producer-transactions/*/journal.json >/dev/null || rc=1
 	metadata=$("$GIT_BIN" -C "$repo_path" worktree list --porcelain) || rc=1
 	printf '%s\n' "$metadata" | grep -Fx "worktree $wt_root" >/dev/null || rc=1
-	if AIDEVOPS_REAL_GIT_BIN="$GIT_BIN" with_complete_cwd_snapshot remove_archived_worktree_path \
+	if AIDEVOPS_REAL_GIT_BIN="$GIT_BIN" remove_archived_worktree_path \
 		"$wt_path" "$archive_path" "test.sh" "recoverable-test" \
 		"recovery_path=archive-first" "false" "false"; then
 		rc=1
@@ -496,7 +484,7 @@ RACE_GIT
 	wt_root=$("$GIT_BIN" -C "$wt_path" rev-parse --show-toplevel 2>/dev/null) || rc=1
 	if REAL_GIT="$GIT_BIN" RACE_MARKER="$marker_path" RACE_REPO="$repo_path" \
 		RACE_WORKTREE="$wt_path" AIDEVOPS_REAL_GIT_BIN="$wrapper_path" \
-		with_complete_cwd_snapshot remove_archived_worktree_path "$wt_path" "$archive_path" "test.sh" \
+		remove_archived_worktree_path "$wt_path" "$archive_path" "test.sh" \
 		"recoverable-test" "recovery_path=archive-first" "false" "false"; then
 		rc=1
 	fi
@@ -538,7 +526,7 @@ test_compact_archive_retains_source_and_restores_git_only() {
 	local restored="${TEST_DIR}/compact-independent-restore"
 	local rc=0
 	create_compact_removal_fixture compact-success || return 1
-	if AIDEVOPS_REAL_GIT_BIN="$GIT_BIN" with_complete_cwd_snapshot remove_archived_worktree_path \
+	if AIDEVOPS_REAL_GIT_BIN="$GIT_BIN" remove_archived_worktree_path \
 		"$wt_path" "$archive_path" test.sh compact-test "" false true; then
 		rc=1
 	fi
@@ -615,7 +603,7 @@ compact_removal_refusal_case() {
 	create_compact_removal_fixture "compact-$mode" || return 1
 	damage_compact_removal_fixture "$mode" || return 1
 	inject_compact_late_probe "$mode" || return 1
-	if AIDEVOPS_REAL_GIT_BIN="$GIT_BIN" with_complete_cwd_snapshot remove_archived_worktree_path \
+	if AIDEVOPS_REAL_GIT_BIN="$GIT_BIN" remove_archived_worktree_path \
 		"$wt_path" "$archive_path" test.sh compact-test "" false true; then
 		return 1
 	fi
@@ -658,7 +646,7 @@ test_recovery_archive_preserves_index_and_dirty_files() {
 	AIDEVOPS_REAL_GIT_BIN="$GIT_BIN" archive_worktree_path_recoverably \
 		"$wt_path" "test.sh" "dirty-archive" || rc=1
 	archive_path="$WORKTREE_RECOVERABLE_ARCHIVE_PATH"
-	if AIDEVOPS_REAL_GIT_BIN="$GIT_BIN" with_complete_cwd_snapshot remove_archived_worktree_path \
+	if AIDEVOPS_REAL_GIT_BIN="$GIT_BIN" remove_archived_worktree_path \
 		"$wt_path" "$archive_path" "test.sh" "dirty-archive" \
 		"recovery_path=archive-first" "false" "true"; then
 		rc=1
@@ -694,7 +682,7 @@ test_recovery_archive_preserves_detached_head_identity() {
 	AIDEVOPS_REAL_GIT_BIN="$GIT_BIN" archive_worktree_path_recoverably \
 		"$wt_path" "test.sh" "detached-archive" || rc=1
 	archive_path="$WORKTREE_RECOVERABLE_ARCHIVE_PATH"
-	if AIDEVOPS_REAL_GIT_BIN="$GIT_BIN" with_complete_cwd_snapshot remove_archived_worktree_path \
+	if AIDEVOPS_REAL_GIT_BIN="$GIT_BIN" remove_archived_worktree_path \
 		"$wt_path" "$archive_path" "test.sh" "detached-archive" \
 		"recovery_path=archive-first" "false" "false"; then
 		rc=1
@@ -773,7 +761,7 @@ LATE_WRITE_GIT
 	chmod +x "$wrapper_path" || rc=1
 	if REAL_GIT="$GIT_BIN" LATE_WRITE_MARKER="$marker_path" \
 		LATE_WRITE_WORKTREE="$wt_path" AIDEVOPS_REAL_GIT_BIN="$wrapper_path" \
-		with_complete_cwd_snapshot remove_archived_worktree_path "$wt_path" "$archive_path" "test.sh" \
+		remove_archived_worktree_path "$wt_path" "$archive_path" "test.sh" \
 		"late-write-test" "recovery_path=archive-first" "false" "false"; then
 		rc=1
 	fi
@@ -845,10 +833,6 @@ test_manual_cleanup_refusal_preserves_receipt_and_registration() {
 			printf '%s\n' "$repo_path"
 			return 0
 		}
-		capture_worktree_process_cwds() {
-			printf '/\n'
-			return 0
-		}
 		is_registered_canonical() { return 1; }
 		unregister_worktree() {
 			local removed_path="$1"
@@ -914,9 +898,8 @@ test_manual_cleanup_rejects_legacy_exact_head_proof() {
 			local candidate="$1"
 			local caller="$2"
 			local reason="$3"
-			WORKTREE_REMOVAL_GUARD_REASON="cwd-visibility-degraded"
 			: "$candidate" "$caller" "$reason"
-			return 2
+			return 0
 		}
 		worktree_has_changes() {
 			local candidate="$1"
@@ -984,222 +967,6 @@ test_manual_cleanup_rejects_legacy_exact_head_proof() {
 }
 
 # =============================================================================
-# A degraded cleanup lease is owned by the leaf executor PID, not the stable
-# runtime PID used by generic interactive ownership checks. Rechecks after lease
-# acquisition require the complete PID/session/task contract and fail closed if
-# that evidence is replaced, deleted, or unavailable.
-# =============================================================================
-test_manual_degraded_recheck_requires_live_exact_lease() {
-	local repo_path="${TEST_DIR}/manual-degraded-lease-repo"
-	local wt_path="${TEST_DIR}/manual-degraded-lease-worktree"
-	local registry_dir="${TEST_DIR}/manual-degraded-lease-registry"
-	local branch_name="feature/manual-degraded-lease"
-	local head_sha=""
-	local rc=0
-
-	create_git_worktree_fixture "$repo_path" "$wt_path" "$branch_name" || rc=1
-	head_sha=$("$GIT_BIN" -C "$wt_path" rev-parse --verify HEAD) || rc=1
-	if ! (
-		unset _WORKTREE_CMDS_LIB_LOADED _WORKTREE_CLEAN_LIB_LOADED \
-			_SHARED_WORKTREE_REGISTRY_LOADED 2>/dev/null || true
-		export WORKTREE_REGISTRY_DIR="$registry_dir"
-		export WORKTREE_REGISTRY_DB="${registry_dir}/worktree-registry.db"
-		# shellcheck source=../shared-worktree-registry.sh
-		source "$REGISTRY_HELPER"
-		SCRIPT_DIR="${COMMANDS_HELPER%/*}"
-		RED="" GREEN="" YELLOW="" BLUE="" NC=""
-		# shellcheck source=../worktree-helper-cmds.sh
-		source "$COMMANDS_HELPER"
-		# shellcheck source=../worktree-clean-lib.sh
-		source "$CLEAN_HELPER"
-		sleep 30 &
-		local runtime_pid=$!
-		# Expand now: Bash 3.2 runs a subshell EXIT trap after function locals
-		# are gone, so a deferred "$runtime_pid" is unbound under set -u.
-		# shellcheck disable=SC2064
-		trap "kill ${runtime_pid} 2>/dev/null || true" EXIT
-		export OPENCODE_PID="$runtime_pid"
-		worktree_has_changes() { return 1; }
-		_branch_has_active_interactive_claim() { return 1; }
-		_remove_repo_slug_for_worktree() {
-			local candidate="$1"
-			: "$candidate"
-			printf '%s\n' "example/repository"
-			return 0
-		}
-		gh_pr_list() {
-			local all_args="$*"
-			case "$all_args" in
-			*"--state merged"*)
-				printf '[{"number":42,"state":"MERGED","mergedAt":"2026-08-01T00:00:00Z","headRefName":"%s","headRefOid":"%s"}]\n' \
-					"$branch_name" "$head_sha"
-				;;
-			*"--state open"*) printf '%s\n' '[]' ;;
-			*) return 1 ;;
-			esac
-			return 0
-		}
-		export WORKTREE_REMOVAL_GUARD_REASON="cwd-visibility-degraded"
-		_clean_acquire_removal_lease "$wt_path" "$branch_name" || exit 1
-		is_worktree_owned_by_others "$wt_path" || exit 1
-		if is_worktree_owned_by_others_for_pid "$wt_path" "$$"; then
-			exit 1
-		fi
-		_remove_degraded_fallback_allowed "$wt_path" "$$" || exit 1
-
-		local registry_path=""
-		registry_path=$(_wt_registry_lookup_path "$wt_path") || exit 1
-		sqlite3 "$WORKTREE_REGISTRY_DB" "
-			UPDATE worktree_owners
-			SET owner_session = 'cleanup-replaced'
-			WHERE worktree_path = '$(_wt_sql_escape "$registry_path")';
-		" || exit 1
-		if _remove_degraded_fallback_allowed "$wt_path" "$$"; then
-			exit 1
-		fi
-
-		sqlite3 "$WORKTREE_REGISTRY_DB" "
-			DELETE FROM worktree_owners
-			WHERE worktree_path = '$(_wt_sql_escape "$registry_path")';
-		" || exit 1
-		if _remove_degraded_fallback_allowed "$wt_path" "$$"; then
-			exit 1
-		fi
-
-		WORKTREE_REGISTRY_DB="${registry_dir}/missing.db"
-		if _remove_degraded_fallback_allowed "$wt_path" "$$"; then
-			exit 1
-		fi
-		exit 0
-	); then
-		rc=1
-	fi
-	print_result "manual_degraded_recheck_requires_live_exact_lease" "$rc" \
-		"Expected post-lease checks to accept only the live exact PID/session/task contract"
-	return 0
-}
-
-test_manual_degraded_recovery_rejects_unsafe_candidates() {
-	local repo_path="${TEST_DIR}/manual-degraded-refusal-repo"
-	local wt_path="${TEST_DIR}/manual-degraded-refusal-worktree"
-	local branch_name="feature/manual-degraded-refusal"
-	local head_sha=""
-	local proof_mode="head-mismatch"
-	local rc=0
-
-	create_git_worktree_fixture "$repo_path" "$wt_path" "$branch_name" || rc=1
-	head_sha=$("$GIT_BIN" -C "$wt_path" rev-parse --verify HEAD) || rc=1
-	if ! (
-		unset _WORKTREE_CMDS_LIB_LOADED 2>/dev/null || true
-		SCRIPT_DIR="${COMMANDS_HELPER%/*}"
-		RED="" NC=""
-		# shellcheck source=../worktree-helper-cmds.sh
-		source "$COMMANDS_HELPER"
-		worktree_has_changes() { return 1; }
-		is_worktree_owned_by_others() { return 1; }
-		_branch_has_active_interactive_claim() { return 1; }
-		_remove_repo_slug_for_worktree() {
-			local candidate="$1"
-			: "$candidate"
-			printf '%s\n' "example/repository"
-			return 0
-		}
-		gh_pr_list() {
-			local all_args="$*"
-			local proof_head="$head_sha"
-			[[ "$proof_mode" != "head-mismatch" ]] || proof_head="0000000000000000000000000000000000000000"
-			case "$all_args" in
-			*"--state merged"*)
-				printf '[{"number":42,"state":"MERGED","mergedAt":"2026-08-01T00:00:00Z","headRefName":"%s","headRefOid":"%s"}]\n' \
-					"$branch_name" "$proof_head"
-				;;
-			*"--state open"*)
-				if [[ "$proof_mode" == "open-pr" ]]; then
-					printf '[{"number":43,"headRefName":"%s","headRefOid":"%s"}]\n' "$branch_name" "$head_sha"
-				else
-					printf '%s\n' '[]'
-				fi
-				;;
-			*) return 1 ;;
-			esac
-			return 0
-		}
-		WORKTREE_REMOVAL_GUARD_REASON="cwd-visibility-degraded"
-		if _remove_degraded_fallback_allowed "$wt_path"; then
-			exit 1
-		fi
-		proof_mode="open-pr"
-		if _remove_degraded_fallback_allowed "$wt_path"; then
-			exit 1
-		fi
-		printf 'dirty\n' >"${wt_path}/untracked.txt"
-		worktree_has_changes() {
-			local candidate="$1"
-			[[ -n "$("$GIT_BIN" -C "$candidate" status --porcelain 2>/dev/null)" ]]
-			return $?
-		}
-		proof_mode="valid"
-		if _remove_degraded_fallback_allowed "$wt_path"; then
-			exit 1
-		fi
-		exit 0
-	); then
-		rc=1
-	fi
-	[[ -d "$wt_path" ]] || rc=1
-	print_result "manual_degraded_recovery_rejects_unsafe_candidates" "$rc" \
-		"Expected head mismatch, open PR, and dirty state to fail closed"
-	return 0
-}
-
-# GH#34488: a local_only repo (no origin, registered in repos.json) accepts
-# local default-branch ancestry as degraded-visibility merge proof; unmerged
-# and dirty candidates still fail closed.
-test_local_only_degraded_recovery_uses_ancestry() {
-	local repo_path="${TEST_DIR}/local-only-degraded-repo"
-	local wt_path="${TEST_DIR}/local-only-degraded-worktree"
-	local branch_name="feature/local-only-degraded"
-	local repos_json="${TEST_DIR}/local-only-repos.json"
-	local rc=0
-
-	create_git_worktree_fixture "$repo_path" "$wt_path" "$branch_name" || rc=1
-	printf '{"initialized_repos":[{"path":"%s","local_only":true}]}\n' "$repo_path" >"$repos_json" || rc=1
-	if ! (
-		unset _WORKTREE_CMDS_LIB_LOADED 2>/dev/null || true
-		SCRIPT_DIR="${COMMANDS_HELPER%/*}"
-		RED="" NC=""
-		# shellcheck source=../worktree-helper-cmds.sh
-		source "$COMMANDS_HELPER"
-		export AIDEVOPS_REPOS_JSON="$repos_json"
-		worktree_has_changes() { return 1; }
-		is_worktree_owned_by_others() { return 1; }
-		_branch_has_active_interactive_claim() { return 1; }
-		WORKTREE_REMOVAL_GUARD_REASON="cwd-visibility-degraded"
-		_remove_degraded_fallback_allowed "$wt_path" || exit 1
-		[[ "$_WT_REMOVE_DEGRADED_PR" == "local-ancestry" ]] || exit 1
-		# Unmerged commit must refuse.
-		printf 'more\n' >"${wt_path}/more.txt"
-		"$GIT_BIN" -C "$wt_path" add more.txt
-		"$GIT_BIN" -C "$wt_path" commit -q -m unmerged || exit 1
-		if _remove_degraded_fallback_allowed "$wt_path"; then
-			exit 1
-		fi
-		# Unregistered repo must not use the ancestry path.
-		printf '{"initialized_repos":[]}\n' >"$repos_json"
-		"$GIT_BIN" -C "$wt_path" reset -q --hard main || exit 1
-		if _remove_degraded_fallback_allowed "$wt_path"; then
-			exit 1
-		fi
-		exit 0
-	); then
-		rc=1
-	fi
-	print_result "local_only_degraded_recovery_uses_ancestry" "$rc" \
-		"Expected local_only ancestry proof to allow only merged candidates"
-	return 0
-}
-
-# =============================================================================
 # A recoverable caller cannot rely on stale guard evidence. If a foreign lock
 # exists when archive preparation starts, source removal must not start.
 # =============================================================================
@@ -1221,10 +988,7 @@ test_recoverable_cleanup_preserves_lock_acquired_after_guard() {
 		_WTAR_WH_CALLER="test.sh"
 		# shellcheck source=../worktree-clean-lib.sh
 		source "$CLEAN_HELPER"
-		worktree_removal_guard() {
-			WORKTREE_REMOVAL_GUARD_REASON="cwd-visibility-degraded"
-			return 2
-		}
+		worktree_removal_guard() { return 0; }
 		worktree_has_changes() { return 1; }
 		_branch_has_active_interactive_claim() { return 1; }
 		_clean_has_exact_removal_lease() { return 0; }
@@ -1269,10 +1033,7 @@ test_recoverable_cleanup_preserves_lease_loss_after_archive() {
 		export AIDEVOPS_WORKTREE_TRASH_ROOT="$trash_root"
 		# shellcheck source=../worktree-clean-lib.sh
 		source "$CLEAN_HELPER"
-		worktree_removal_guard() {
-			WORKTREE_REMOVAL_GUARD_REASON="cwd-visibility-degraded"
-			return 2
-		}
+		worktree_removal_guard() { return 0; }
 		worktree_has_changes() { return 1; }
 		_branch_has_active_interactive_claim() { return 1; }
 		local lease_checks=0
@@ -1367,10 +1128,6 @@ test_permanent_helper_preserves_git_locked_worktree() {
 		unset _AUDIT_WORKTREE_REMOVAL_HELPER_LOADED 2>/dev/null || true
 		# shellcheck source=../audit-worktree-removal-helper.sh
 		source "$AUDIT_HELPER"
-		capture_worktree_process_cwds() {
-			printf '/\n'
-			return 0
-		}
 		remove_worktree_path_permanently "$wt_path" "test.sh" "age-eligible"
 	); then
 		rc=1
@@ -1403,10 +1160,6 @@ test_permanent_helper_fails_closed_on_unreadable_git_metadata() {
 		source "$AUDIT_HELPER"
 		git() {
 			return 1
-		}
-		capture_worktree_process_cwds() {
-			printf '/\n'
-			return 0
 		}
 		remove_worktree_path_permanently "$wt_path" "test.sh" "age-eligible"
 	); then
@@ -1447,10 +1200,6 @@ test_permanent_helper_fails_closed_on_ambiguous_git_metadata() {
 			esac
 			return 0
 		}
-		capture_worktree_process_cwds() {
-			printf '/\n'
-			return 0
-		}
 		remove_worktree_path_permanently "$wt_path" "test.sh" "age-eligible"
 	); then
 		rc=1
@@ -1475,7 +1224,7 @@ test_guard_allows_verified_unlocked_worktree() {
 		unset _AUDIT_WORKTREE_REMOVAL_HELPER_LOADED 2>/dev/null || true
 		# shellcheck source=../audit-worktree-removal-helper.sh
 		source "$AUDIT_HELPER"
-		worktree_removal_guard "$wt_path" "test.sh" "manual" ""
+		worktree_removal_guard "$wt_path" "test.sh" "manual"
 	); then
 		rc=1
 	fi
@@ -1516,20 +1265,25 @@ test_optional_guard_context_logged() {
 test_guard_reason_is_machine_readable() {
 	local log_file="${TEST_DIR}/t15-cleanup.log"
 	local wt_path="${TEST_DIR}/reason-wt"
+	local reason=""
 	local rc=0
 	export AIDEVOPS_CLEANUP_LOG="$log_file"
 	mkdir -p "$wt_path"
 
-	unset _AUDIT_WORKTREE_REMOVAL_HELPER_LOADED 2>/dev/null || true
-	# shellcheck source=../audit-worktree-removal-helper.sh
-	source "$AUDIT_HELPER"
-	if worktree_removal_guard "$wt_path" "test.sh" "manual" "$wt_path"; then
-		rc=1
-	fi
-	[[ "${WORKTREE_REMOVAL_GUARD_REASON:-}" == "active-cwd" ]] || rc=1
+	reason=$(
+		unset _AUDIT_WORKTREE_REMOVAL_HELPER_LOADED 2>/dev/null || true
+		# shellcheck source=../audit-worktree-removal-helper.sh
+		source "$AUDIT_HELPER"
+		cd "$wt_path" || exit 2
+		if worktree_removal_guard "$wt_path" "test.sh" "manual"; then
+			exit 1
+		fi
+		printf '%s' "${WORKTREE_REMOVAL_GUARD_REASON:-}"
+	) || rc=1
+	[[ "$reason" == "current-worktree" ]] || rc=1
 	assert_line_count "$log_file" 1 || rc=1
 	print_result "guard_reason_is_machine_readable" "$rc" \
-		"Expected active-cwd reason and exactly one audit row"
+		"Expected current-worktree reason and exactly one audit row"
 	return 0
 }
 
@@ -1560,19 +1314,18 @@ test_manual_guard_refusal_diagnostics() {
 		: "$removal_mode"
 		return 1
 	}
-	for reason in active-cwd current-worktree canonical-skip git-worktree-locked git-metadata-unreadable; do
+	for reason in current-worktree canonical-skip git-worktree-locked git-metadata-unreadable; do
 		guard_reason_to_test="$reason"
 		if _remove_validate_path "/safe/example-worktree" 2>>"$output_file"; then
 			rc=1
 		fi
 	done
-	assert_file_contains "$output_file" "Reason: active-cwd.*live process" || rc=1
 	assert_file_contains "$output_file" "Reason: current-worktree.*inside the target" || rc=1
 	assert_file_contains "$output_file" "Reason: canonical-skip.*canonical checkout" || rc=1
 	assert_file_contains "$output_file" "Reason: git-worktree-locked.*explicitly locked" || rc=1
 	assert_file_contains "$output_file" "Reason: git-metadata-unreadable.*could not prove" || rc=1
 	assert_file_contains "$output_file" "cannot bypass this protection" || rc=1
-	assert_line_count "$log_file" 5 || rc=1
+	assert_line_count "$log_file" 4 || rc=1
 	print_result "manual_guard_refusal_diagnostics" "$rc" \
 		"Expected safe diagnostics and exactly one audit row per refusal"
 	return 0

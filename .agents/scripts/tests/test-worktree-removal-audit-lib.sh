@@ -139,17 +139,6 @@ create_git_worktree_fixture() {
 	return 0
 }
 
-# Removal cases exercise their native Git/archive invariants. Give them a
-# deterministic complete snapshot so unrelated host processes cannot turn the
-# fixture into a degraded-visibility cleanup path.
-with_complete_cwd_snapshot() (
-	capture_worktree_process_cwds() {
-		printf '/\n'
-		return 0
-	}
-	"$@"
-)
-
 # shellcheck source=./test-worktree-removal-audit-events.sh
 # shellcheck disable=SC1091  # test module resolved at runtime via $SCRIPT_DIR
 source "${SCRIPT_DIR}/test-worktree-removal-audit-events.sh"
@@ -175,7 +164,7 @@ test_all_event_types
 test_should_skip_cleanup_owned_skip_logs
 test_idempotent_sourcing
 test_guard_refuses_current_cwd
-test_guard_refuses_other_process_cwd
+test_guard_ignores_other_process_cwd
 test_permanent_helper_requires_registry
 test_guard_fails_closed_on_inaccessible_candidate
 test_git_lock_parser_handles_unusual_paths_and_adjacent_blocks
@@ -197,9 +186,6 @@ test_recoverable_archive_does_not_execute_legacy_remove_wrapper
 test_removal_helpers_refuse_direct_symlink_alias
 test_manual_cleanup_refusal_preserves_receipt_and_registration
 test_manual_cleanup_rejects_legacy_exact_head_proof
-test_manual_degraded_recheck_requires_live_exact_lease
-test_manual_degraded_recovery_rejects_unsafe_candidates
-test_local_only_degraded_recovery_uses_ancestry
 test_recoverable_cleanup_preserves_lock_acquired_after_guard
 test_recoverable_cleanup_preserves_lease_loss_after_archive
 test_skill_cleanup_has_no_removal_failure_fallback
@@ -208,8 +194,6 @@ test_permanent_helper_fails_closed_on_unreadable_git_metadata
 test_permanent_helper_fails_closed_on_ambiguous_git_metadata
 test_guard_allows_verified_unlocked_worktree
 test_optional_guard_context_logged
-test_process_cwd_guard_refuses_empty_paths
-test_process_cwd_snapshot_failure_is_fail_closed
 test_snapshot_backend_requires_visible_target
 test_lsof_snapshot_visibility_states
 test_proc_snapshot_preserves_degraded_visibility
@@ -232,7 +216,6 @@ test_privileged_inspector_uid_rule
 test_proc_snapshot_rejects_failed_inspector_output
 test_proc_snapshot_skips_zombie_cwd_denial
 test_proc_snapshot_marks_same_uid_daemon_denial_degraded
-test_degraded_visibility_preserves_positive_candidate_match
 test_proc_snapshot_requires_usable_evidence_after_foreign_skips
 test_proc_snapshot_ignores_vanished_entry
 test_guard_reason_is_machine_readable
