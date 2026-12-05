@@ -111,18 +111,31 @@ def delivered_verifier(slug: str, remaining: Callable[[], int],
     """Removal-time re-check: still clean, and any unpushed commits still delivered.
 
     Pull requests are read afresh, so one opened since judgement still blocks
-    removal, and every command is bounded by the live pass budget.
+    removal, and every command is bounded by the live pass budget. The proof's
+    GitHub read can take a while, so the local state is read again after it: an
+    edit or commit landing during the lookup refuses instead of being force-removed.
     """
 
+    def state(path: Path) -> tuple[bool, str] | None:
+        budget = remaining()
+        return None if budget < 1 else nothing_to_lose(path, timeout=min(budget, 60))
+
     def verify(path: Path) -> tuple[bool, str]:
-        if remaining() < 1:
+        before = state(path)
+        if before is None:
             return False, BUDGET_EXHAUSTED
-        clean, detail = nothing_to_lose(path, timeout=min(remaining(), 60))
+        clean, detail = before
         if clean or not detail.startswith(UNPUSHED):
-            return clean, detail
+            return before
         if remaining() < 1:
             return False, BUDGET_EXHAUSTED
         proof = delivered(path, slug, {}, timeout=min(remaining(), 60))
-        return (True, proof) if proof else (False, detail)
+        if proof is None:
+            return False, detail
+        after = state(path)
+        if after is None:
+            return False, BUDGET_EXHAUSTED
+        # Still clean with the same unpushed count, or the change refuses.
+        return (True, proof) if after == before else (False, after[1])
 
     return verify

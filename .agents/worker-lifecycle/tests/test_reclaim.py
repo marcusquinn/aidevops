@@ -738,6 +738,18 @@ class DeliveredTests(GitFixture):
             git(self.canonical, "update-ref", "refs/remotes/origin/main", base)
             self.assertEqual(verify(self.tree), (False, "unpushed-commits-1"))
 
+    def test_removal_refuses_an_edit_made_during_the_lookup(self):
+        head = self.commit(self.tree, "a.txt")
+        merged = [{"number": 7, "state": "MERGED", "headRefOid": head}]
+
+        def lookup_while_editing(*arguments):
+            (self.tree / "notes.md").write_text("written mid-lookup\n", encoding="utf-8")
+            return merged
+
+        verify = delivered.delivered_verifier(SLUG, lambda: 60)
+        with mock.patch.object(delivered, "_head_prs", side_effect=lookup_while_editing):
+            self.assertEqual(verify(self.tree), (False, "uncommitted-changes"))
+
     def test_removal_recheck_stops_when_the_budget_is_spent(self):
         self.commit(self.tree, "a.txt")
         verify = delivered.delivered_verifier(SLUG, lambda: 0)
