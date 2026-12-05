@@ -370,6 +370,136 @@ TODOEOF
 # _wait_for_detached_routine_success: script routines run in a detached runner
 # since GH#32637, so evaluate_routines returns before the script finishes.
 # Poll the routine state file (bounded, ~10s) for a terminal success.
+# GH#41467: a rejected registry reports a specific cause with a line number,
+# records operator-visible state, and logs onset/reminders rather than every cycle.
+_test_registry_rejection_reporting() {
+	local tmpdir="$1"
+	local fixture="${tmpdir}/rejected-registry.md" reasons_file="${tmpdir}/rejected-reasons.txt"
+	local rc=0 reasons=""
+	printf '# Routines\n\n## Core Routines (framework-managed)\n- [x] r901 Pulse repeat:daily(@09:00)\n<!-- truncated\n' >"$fixture"
+	rc=0; _routine_extract_section "$fixture" "$reasons_file" >/dev/null || rc=$?
+	reasons=$(<"$reasons_file")
+	if [[ "$rc" -eq 1 && "$reasons" == *"missing_headings@EOF"* && "$reasons" == *"unterminated_comment@5"* ]]; then
+		pass "Case 12 (GH#41467): truncated registry reports missing headings and comment line"
+	else
+		fail "Case 12 (GH#41467): truncated registry reports missing headings and comment line" "rc=$rc reasons=$reasons"
+	fi
+
+	printf '## Routines\n\n## Ready\n\n## Routines\n' >"$fixture"
+	rc=0; _routine_extract_section "$fixture" "$reasons_file" >/dev/null || rc=$?
+	reasons=$(<"$reasons_file")
+	if [[ "$rc" -eq 1 && "$reasons" == *"duplicate_heading@5"* ]]; then
+		pass "Case 12b (GH#41467): duplicate heading reports its line"
+	else
+		fail "Case 12b (GH#41467): duplicate heading reports its line" "rc=$rc reasons=$reasons"
+	fi
+
+	printf '# Tasks\n\n- [x] r-missing Missing heading repeat:daily(@01:00)\n' >"$fixture"
+	rc=0; _routine_extract_section "$fixture" "$reasons_file" >/dev/null || rc=$?
+	reasons=$(<"$reasons_file")
+	if [[ "$rc" -eq 1 && "$reasons" == *"routine_outside_registry@3"* ]]; then
+		pass "Case 12c (GH#41467): stray routine line reports its line"
+	else
+		fail "Case 12c (GH#41467): stray routine line reports its line" "rc=$rc reasons=$reasons"
+	fi
+
+	printf '# TODO\n\n- [ ] t001 Ordinary task\n' >"$fixture"
+	rm -f "$reasons_file"
+	rc=0; _routine_extract_section "$fixture" "$reasons_file" >/dev/null || rc=$?
+	if [[ "$rc" -eq 2 && ! -e "$reasons_file" ]]; then
+		pass "Case 12d (GH#34169): absent registry still returns 2 and writes no reason"
+	else
+		fail "Case 12d (GH#34169): absent registry still returns 2 and writes no reason" "rc=$rc"
+	fi
+
+	# Onset logs once, repeats stay quiet, a changed cause logs, acceptance clears state.
+	local state_dir="${tmpdir}/reject-state" log_file="${tmpdir}/reject.log" saved_log="${LOGFILE:-}"
+	LOGFILE="$log_file"
+	: >"$log_file"
+	export ROUTINES_REGISTRY_REJECT_DIR="$state_dir"
+	printf 'missing_headings@EOF unterminated_comment@5\n' >"$reasons_file"
+	_routine_registry_rejection_record "owner/repo" "$fixture" "$reasons_file"
+	_routine_registry_rejection_record "owner/repo" "$fixture" "$reasons_file"
+	_routine_registry_rejection_record "owner/repo" "$fixture" "$reasons_file"
+	local log_lines
+	log_lines=$(wc -l <"$log_file" | tr -d ' ')
+	if [[ "$log_lines" -eq 1 ]] && grep -Eq 'owner/repo routines registry rejected.*unterminated HTML comment \(line 5\)' "$log_file" &&
+		[[ -f "${state_dir}/owner_repo.state" ]]; then
+		pass "Case 12e (GH#41467): onset logs once with cause and writes state"
+	else
+		fail "Case 12e (GH#41467): onset logs once with cause and writes state" "lines=$log_lines"
+	fi
+	printf 'duplicate_heading@9\n' >"$reasons_file"
+	_routine_registry_rejection_record "owner/repo" "$fixture" "$reasons_file"
+	log_lines=$(wc -l <"$log_file" | tr -d ' ')
+	if [[ "$log_lines" -eq 2 ]]; then
+		pass "Case 12f (GH#41467): changed cause is logged again"
+	else
+		fail "Case 12f (GH#41467): changed cause is logged again" "lines=$log_lines"
+	fi
+	ROUTINES_REGISTRY_REJECT_REMINDER_SECONDS=0 _routine_registry_rejection_record "owner/repo" "$fixture" "$reasons_file"
+	log_lines=$(wc -l <"$log_file" | tr -d ' ')
+	if [[ "$log_lines" -eq 3 ]]; then
+		pass "Case 12g (GH#41467): elapsed reminder interval logs a reminder"
+	else
+		fail "Case 12g (GH#41467): elapsed reminder interval logs a reminder" "lines=$log_lines"
+	fi
+	_routine_registry_rejection_clear "owner/repo"
+	if [[ ! -e "${state_dir}/owner_repo.state" ]]; then
+		pass "Case 12h (GH#41467): accepted registry clears rejection state"
+	else
+		fail "Case 12h (GH#41467): accepted registry clears rejection state"
+	fi
+	unset ROUTINES_REGISTRY_REJECT_DIR
+	LOGFILE="$saved_log"
+	_test_registry_review_regressions "$tmpdir"
+	return 0
+}
+
+_test_registry_review_regressions() {
+	local tmpdir="$1"
+	local fixture="${tmpdir}/review-registry.md" reasons_file="${tmpdir}/review-reasons.txt"
+	local state_dir="${tmpdir}/review-state" log_file="${tmpdir}/review.log" saved_log="${LOGFILE:-}"
+	local rc=0 reasons=""
+	LOGFILE="$log_file"
+	export ROUTINES_REGISTRY_REJECT_DIR="$state_dir"
+	printf '<!-- old\n--> <!-- new\n' >"$fixture"
+	rc=0; _routine_extract_section "$fixture" "$reasons_file" >/dev/null || rc=$?
+	reasons=$(<"$reasons_file")
+	if [[ "$rc" -eq 1 && "$reasons" == 'unterminated_comment@2' ]]; then
+		pass 'Case 12i: close-and-reopen reports the current unclosed comment line'
+	else
+		fail 'Case 12i: close-and-reopen comment line' "rc=$rc reasons=$reasons"
+	fi
+	printf '# Unexpected\n\n# Routines\n## Core Routines (framework-managed)\n## User Routines\n## Tasks\n' >"$fixture"
+	rc=0; _routine_extract_section "$fixture" "$reasons_file" >/dev/null || rc=$?
+	reasons=$(<"$reasons_file")
+	if [[ "$rc" -eq 1 && "$reasons" == 'heading_before_registry@1' ]]; then
+		pass 'Case 12j: heading before registry reports the offending heading line'
+	else
+		fail 'Case 12j: preceding heading line' "rc=$rc reasons=$reasons"
+	fi
+	if (
+		export AIDEVOPS_TEMP_DIR="${tmpdir}/fresh-reason-root"
+		[[ ! -e "$AIDEVOPS_TEMP_DIR" ]] || exit 1
+		: >"$log_file"
+		_routine_registry_section 'owner/repo' "$fixture" >/dev/null && exit 1
+		grep -q 'tokens=heading_before_registry@1' "${state_dir}/owner_repo.state" || exit 1
+		grep -q 'heading before the Routines registry (line 1)' "$log_file" || exit 1
+		printf '# Tasks\n' >"$fixture"
+		_routine_registry_section 'owner/repo' "$fixture" >/dev/null && exit 1
+		[[ ! -e "${state_dir}/owner_repo.state" ]] || exit 1
+		[[ "$(wc -l <"$log_file" | tr -d ' ')" -eq 1 ]] || exit 1
+	); then
+		pass 'Case 12k: fresh temp root preserves causes; absent registry clears state silently'
+	else
+		fail 'Case 12k: temp root and rejected-to-absent transition'
+	fi
+	unset ROUTINES_REGISTRY_REJECT_DIR
+	LOGFILE="$saved_log"
+	return 0
+}
+
 _wait_for_detached_routine_success() {
 	local state_file="$1"
 	local routine_id="$2"
@@ -1128,6 +1258,7 @@ main() {
 	_test_markdown_escaped_cron
 	_test_e2e_discovery "$tmpdir"
 	_test_canonical_section_boundaries "$tmpdir"
+	_test_registry_rejection_reporting "$tmpdir"
 	_test_supervisor_self_recursion_guard "$tmpdir"
 	_test_generated_routines_repository_contract "$tmpdir"
 	local mode="" expected=""

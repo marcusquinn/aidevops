@@ -226,7 +226,7 @@ _routine_platform_owned() {
 	r908:profile-readme-helper.sh) name=profile-readme-update ;;
 	r909:screen-time-helper.sh) name=screen-time-snapshot ;;
 	r910:aidevops-skills-sync) name=skills-sync ;;
-	r911:oauth-pool-helper.sh) name=token-refresh ;;
+	r911:oauth-pool-helper.sh) name="token-refresh" ;;
 	r913:opencode-db-maintenance-helper.sh) name=opencode-db-maintenance ;;
 	r914:repo-aidevops-health-helper.sh) name=repo-aidevops-health ;;
 	r915:pulse-check-helper.sh) name=pulse-check ;;
@@ -1031,6 +1031,7 @@ _routine_normalize_markdown_line() {
 	local current_fence_length=0
 	_RML_ACTIVE_LINE=""
 	_RML_TRIMMED_LINE=""
+	_RML_COMMENT_OPENED=0
 
 	if [[ -n "$_RML_FENCE_CHAR" ]]; then
 		leading_spaces="${line%%[! ]*}"
@@ -1063,6 +1064,7 @@ _routine_normalize_markdown_line() {
 			comment_prefix="${comment_prefix}${_RML_ACTIVE_LINE%%<!--*}"
 			_RML_ACTIVE_LINE="${_RML_ACTIVE_LINE#*<!--}"
 			_RML_IN_COMMENT=1
+			_RML_COMMENT_OPENED=1
 			continue
 		fi
 		_RML_ACTIVE_LINE="${comment_prefix}${_RML_ACTIVE_LINE}"
@@ -1110,6 +1112,9 @@ _routine_dedicated_heading_transition() {
 # controlled `# Routines` document and ordered core/user/tasks subsections.
 #
 # Arguments: $1 - path to TODO.md
+#            $2 - optional file that receives space-separated `cause@line`
+#                 entries when the registry is rejected (the call normally
+#                 runs in a subshell, so a global would be lost)
 # Output: active, non-indented lines inside the routine registry
 # Returns: 0 for one supported registry, 1 for duplicate/malformed input or
 #          routine-shaped lines outside any registry, 2 when the file simply
@@ -1117,38 +1122,51 @@ _routine_dedicated_heading_transition() {
 #######################################
 _routine_extract_section() {
 	local todo_file="$1"
+	local reason_file="${2:-}"
 	[[ -f "$todo_file" ]] || return 1
+	local normalized=0 lineno=0 reasons="" comment_line=0 fence_line=0 stray_line=0 had_fence=""
 	local line="" section_content="" section_style="" heading_transition=""
 	local dedicated_style="dedicated" project_style="project" routine_shape_re='^[-*][[:space:]]+\[[[:space:]xX]\][[:space:]]+r[^[:space:]]*[[:space:]].*repeat:'
-	local in_section=0 section_count=0 structure_error=0 dedicated_phase=0 pre_registry_heading=0 stray_routine=0
+	local in_section=0 section_count=0 structure_error=0 dedicated_phase=0 pre_registry_heading=0 pre_registry_line=0 stray_routine=0
 	_RML_ACTIVE_LINE="" _RML_TRIMMED_LINE="" _RML_FENCE_CHAR="" _RML_FENCE_LENGTH=0 _RML_IN_COMMENT=0
 
 	while IFS= read -r line || [[ -n "$line" ]]; do
-		if ! _routine_normalize_markdown_line "$line"; then
-			continue
-		fi
+		lineno=$((lineno + 1))
+		had_fence="$_RML_FENCE_CHAR"
+		_routine_normalize_markdown_line "$line" && normalized=1 || normalized=0
+		[[ "$_RML_COMMENT_OPENED" -eq 1 && "$_RML_IN_COMMENT" -eq 1 ]] && comment_line="$lineno"
+		[[ -z "$had_fence" && -n "$_RML_FENCE_CHAR" ]] && fence_line="$lineno"
+		[[ "$normalized" -eq 1 ]] || continue
 
 		if [[ "$_RML_TRIMMED_LINE" =~ ^(##|#)[[:space:]]+Routines[[:space:]]*$ ]]; then
 			section_count=$((section_count + 1))
 			if [[ -n "$section_style" ]]; then
 				structure_error=1
+				reasons="${reasons}duplicate_heading@${lineno} "
 			elif [[ "${BASH_REMATCH[1]}" == "##" ]]; then
 				section_style="$project_style"
 				in_section=1
 			else
 				section_style="$dedicated_style"
 				in_section=0
-				[[ "$pre_registry_heading" -eq 0 ]] || structure_error=1
+				if [[ "$pre_registry_heading" -ne 0 ]]; then
+					structure_error=1
+					reasons="${reasons}heading_before_registry@${pre_registry_line} "
+				fi
 			fi
 			continue
 		fi
 
 		if [[ -z "$section_style" ]] &&
 			[[ "$_RML_TRIMMED_LINE" =~ ^#[[:space:]]+ || "$_RML_TRIMMED_LINE" =~ ^##[[:space:]]+ ]]; then
+			[[ "$pre_registry_heading" -eq 1 ]] || pre_registry_line="$lineno"
 			pre_registry_heading=1
 			continue
 		fi
-		[[ -z "$section_style" && "$_RML_TRIMMED_LINE" =~ $routine_shape_re ]] && stray_routine=1
+		if [[ -z "$section_style" && "$_RML_TRIMMED_LINE" =~ $routine_shape_re ]]; then
+			[[ "$stray_routine" -eq 1 ]] || stray_line="$lineno"
+			stray_routine=1
+		fi
 
 		if [[ "$section_style" == "$dedicated_style" ]] &&
 			[[ "$_RML_TRIMMED_LINE" =~ ^#[[:space:]]+ || "$_RML_TRIMMED_LINE" =~ ^##[[:space:]]+ ]]; then
@@ -1158,6 +1176,7 @@ _routine_extract_section() {
 			else
 				structure_error=1
 				in_section=0
+				reasons="${reasons}unexpected_heading_order@${lineno} "
 			fi
 			continue
 		fi
@@ -1175,7 +1194,11 @@ _routine_extract_section() {
 
 	if [[ "$section_style" == "$dedicated_style" && "$dedicated_phase" -ne 3 ]]; then
 		structure_error=1
+		reasons="${reasons}missing_headings@EOF "
 	fi
+	[[ "$_RML_IN_COMMENT" -eq 0 ]] || reasons="${reasons}unterminated_comment@${comment_line} "
+	[[ -z "$_RML_FENCE_CHAR" ]] || reasons="${reasons}unclosed_fence@${fence_line} "
+	[[ "$stray_routine" -eq 0 ]] || reasons="${reasons}routine_outside_registry@${stray_line} "
 	# GH#34169: an absent registry is the normal state for repos without
 	# routines (the default TODO template has none). Only misplaced
 	# routine-shaped lines or ambiguous boundaries warrant a diagnostic.
@@ -1183,9 +1206,147 @@ _routine_extract_section() {
 		return 2
 	fi
 	if [[ "$section_count" -ne 1 || "$structure_error" -ne 0 || -n "$_RML_FENCE_CHAR" || "$_RML_IN_COMMENT" -ne 0 ]]; then
+		[[ -n "$reasons" ]] || reasons="no_registry_heading@EOF "
+		[[ -z "$reason_file" ]] || printf '%s\n' "${reasons% }" >"$reason_file"
 		return 1
 	fi
 	printf '%s' "$section_content"
+	return 0
+}
+
+#######################################
+# Registry rejection state (GH#41467). A rejected registry disables every
+# scheduled routine in that repo, so it is recorded as operator-visible state
+# (one file per repo, read by pulse-health.json and routines-health-helper.sh)
+# and logged on onset, on cause change, and as a bounded reminder - not on
+# every cycle.
+#######################################
+
+_routine_registry_rejection_dir() {
+	printf '%s' "${ROUTINES_REGISTRY_REJECT_DIR:-${HOME}/.aidevops/logs/routines-registry-rejected}"
+	return 0
+}
+
+_routine_registry_rejection_file() {
+	local slug="$1"
+	local safe="${slug//[^A-Za-z0-9._-]/_}"
+	printf '%s/%s.state' "$(_routine_registry_rejection_dir)" "$safe"
+	return 0
+}
+
+#######################################
+# Turn `cause@line` tokens into one readable sentence fragment.
+# Arguments: $1 - space-separated cause@line tokens
+#######################################
+_routine_registry_describe_reasons() {
+	local tokens="$1"
+	local token="" cause="" where="" text="" out=""
+	for token in $tokens; do
+		cause="${token%@*}"
+		where="${token#*@}"
+		case "$cause" in
+		duplicate_heading) text="duplicate Routines heading" ;;
+		heading_before_registry) text="heading before the Routines registry" ;;
+		unexpected_heading_order) text="unexpected heading order" ;;
+		missing_headings) text="registry ends before the expected headings (truncated?)" ;;
+		unterminated_comment) text="unterminated HTML comment" ;;
+		unclosed_fence) text="unclosed code fence" ;;
+		routine_outside_registry) text="routine line outside the registry" ;;
+		no_registry_heading) text="no Routines heading" ;;
+		*) text="$cause" ;;
+		esac
+		if [[ "$where" == "EOF" ]]; then
+			out="${out:+${out}; }${text} (at end of file)"
+		else
+			out="${out:+${out}; }${text} (line ${where})"
+		fi
+	done
+	[[ -n "$out" ]] || out="malformed routines registry"
+	printf '%s' "$out"
+	return 0
+}
+
+_routine_registry_rejection_clear() {
+	local slug="$1"
+	local mode="${2:-}"
+	local state_file
+	state_file=$(_routine_registry_rejection_file "$slug")
+	if [[ -f "$state_file" ]]; then
+		rm -f "$state_file"
+		[[ "$mode" != "quiet" ]] || return 0
+		echo "[pulse-wrapper] evaluate_routines: ${slug} routines registry accepted again" >>"${LOGFILE:-/dev/null}"
+	fi
+	return 0
+}
+
+#######################################
+# Arguments: $1 - repo slug, $2 - TODO.md path, $3 - reasons file (may be empty)
+#######################################
+_routine_registry_rejection_record() {
+	local slug="$1"
+	local todo_file="$2"
+	local reason_file="$3"
+	local tokens="" description="" state_file="" now="" first_seen="" last_logged="" prev_tokens=""
+	local interval="${ROUTINES_REGISTRY_REJECT_REMINDER_SECONDS:-21600}"
+	[[ "$interval" =~ ^[0-9]+$ ]] || interval=21600
+	[[ -n "$reason_file" && -s "$reason_file" ]] && tokens=$(<"$reason_file")
+	description=$(_routine_registry_describe_reasons "$tokens")
+	state_file=$(_routine_registry_rejection_file "$slug")
+	now=$(date +%s)
+	first_seen="$now"
+	last_logged=0
+	if [[ -f "$state_file" ]]; then
+		local key="" value=""
+		while IFS='=' read -r key value; do
+			case "$key" in
+			first_seen) first_seen="$value" ;;
+			last_logged) last_logged="$value" ;;
+			tokens) prev_tokens="$value" ;;
+			esac
+		done <"$state_file"
+	fi
+	[[ "$first_seen" =~ ^[0-9]+$ ]] || first_seen="$now"
+	[[ "$last_logged" =~ ^[0-9]+$ ]] || last_logged=0
+	if [[ "$tokens" != "$prev_tokens" || $((now - last_logged)) -ge "$interval" ]]; then
+		if [[ ! -f "$state_file" ]]; then
+			echo "[pulse-wrapper] evaluate_routines: ${slug} routines registry rejected — all routines in this repo are skipped: ${description}" >>"${LOGFILE:-/dev/null}"
+		else
+			echo "[pulse-wrapper] evaluate_routines: ${slug} routines registry still rejected since $(date -u -d "@${first_seen}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "$first_seen"): ${description}" >>"${LOGFILE:-/dev/null}"
+		fi
+		last_logged="$now"
+	fi
+	mkdir -p "$(_routine_registry_rejection_dir)" 2>/dev/null || return 0
+	printf 'slug=%s\nfile=%s\nfirst_seen=%s\nlast_logged=%s\ntokens=%s\ndescription=%s\n' \
+		"$slug" "$todo_file" "$first_seen" "$last_logged" "$tokens" "$description" >"${state_file}.tmp.$$" &&
+		mv "${state_file}.tmp.$$" "$state_file"
+	return 0
+}
+
+#######################################
+# Validate one repo's registry and print its active section. Returns 1 (and
+# prints nothing) when the repo has nothing schedulable: an absent registry is
+# silent (GH#34169); a rejected one records state and logs per the policy above.
+# Arguments: $1 - repo slug, $2 - TODO.md path
+#######################################
+_routine_registry_section() {
+	local slug="$1"
+	local todo_file="$2"
+	local section="" rc=0 reasons_file=""
+	local temp_root="${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}"
+	if [[ -d "$temp_root" ]] || mkdir -p "$temp_root" 2>/dev/null; then
+		reasons_file=$(mktemp "${temp_root}/routine-registry-reason.XXXXXX" 2>/dev/null) || reasons_file=""
+	fi
+	section=$(_routine_extract_section "$todo_file" "$reasons_file") || rc=$?
+	if [[ "$rc" -eq 1 ]]; then
+		_routine_registry_rejection_record "$slug" "$todo_file" "$reasons_file"
+	elif [[ "$rc" -eq 2 ]]; then
+		_routine_registry_rejection_clear "$slug" quiet
+	else
+		_routine_registry_rejection_clear "$slug"
+	fi
+	[[ -z "$reasons_file" ]] || rm -f "$reasons_file"
+	[[ "$rc" -eq 0 ]] || return 1
+	printf '%s' "$section"
 	return 0
 }
 
@@ -1513,15 +1674,8 @@ evaluate_routines() {
 		# Validate and buffer the complete canonical Markdown section before any
 		# routine dispatch. This prevents fenced examples, other TODO sections,
 		# and malformed/duplicate boundaries from becoming scheduler input.
-		local routine_section="" extract_rc=0
-		routine_section=$(_routine_extract_section "$todo_file") || extract_rc=$?
-		if [[ "$extract_rc" -eq 2 ]]; then
-			# No registry and no routine-shaped lines: nothing to schedule (GH#34169).
-			continue
-		elif [[ "$extract_rc" -ne 0 ]]; then
-			echo "[pulse-wrapper] evaluate_routines: ${_routine_slug} TODO.md has a duplicate or malformed routines registry, or routine lines outside it — skipping" >>"$LOGFILE"
-			continue
-		fi
+		local routine_section=""
+		routine_section=$(_routine_registry_section "$_routine_slug" "$todo_file") || continue
 
 		local line
 		while IFS= read -r line; do

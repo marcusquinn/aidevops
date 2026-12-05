@@ -138,7 +138,7 @@ a long-lived retry process.
 3. Both present → prefer `run:`
 4. Neither → try `custom/scripts/{routine_id}.sh` (e.g. `r001.sh`), else `agent:Build+`
 
-Use `run:` for scripts, exports, health checks. Use `agent:` when judgment or summarisation is needed.
+Use `run:` for scripts, exports, health checks. Use `agent:` when judgment or summarisation is needed. A rejected registry (GH#41467) disables all routines in that repo: the pulse logs the cause with line numbers on onset/change/6h reminders and keeps state in `~/.aidevops/logs/routines-registry-rejected/`; `routines-health-helper.sh check|explain` uses the same validator and fails (exit 1).
 
 Agent routines and other `headless-runtime-helper.sh run` callers keep the
 activity watchdog's liveness deferrals: a quiet worker with an open API socket,

@@ -20,6 +20,8 @@ readonly MEMORY_AUDIT_ROUTINE_ID="r920"
 readonly MEMORY_AUDIT_INTERVAL_SECONDS=86400
 readonly FORMAT_JSON="json"
 readonly PRINT_LINE_FORMAT="%s\n"
+readonly STATE_REJECTED="rejected"
+readonly STATE_UNKNOWN="unknown"
 
 MODE="check"
 OUTPUT_FORMAT="text"
@@ -83,6 +85,55 @@ count_enabled_routines() {
 		return 0
 	fi
 	grep -Ec '^[[:space:]]*-[[:space:]]*\[x\][[:space:]]+r[0-9]+' "$todo_file" 2>/dev/null || printf '0'
+	return 0
+}
+
+#######################################
+# Validate the routines registry with the scheduler's own validator
+# (_routine_extract_section in pulse-routines.sh) so health never reports
+# routines the scheduler will refuse to dispatch (GH#41467).
+# Sets REGISTRY_STATE: valid | absent | rejected | missing | unknown
+# and REGISTRY_REASON (human-readable cause with line numbers when rejected).
+#######################################
+REGISTRY_STATE="$STATE_UNKNOWN"
+REGISTRY_REASON=""
+DECLARED_ROUTINES=0
+
+evaluate_registry() {
+	local todo_file="${ROUTINES_TODO:-$ROUTINES_TODO_DEFAULT}"
+	local pulse_routines="${SCRIPT_DIR}/pulse-routines.sh"
+	local reason_file="" rc=0 tokens=""
+	REGISTRY_STATE="$STATE_UNKNOWN"
+	REGISTRY_REASON=""
+	if [[ ! -r "$todo_file" ]]; then
+		REGISTRY_STATE="missing"
+		return 0
+	fi
+	if [[ ! -r "$pulse_routines" ]]; then
+		REGISTRY_REASON="registry validation unavailable: scheduler validator is unreadable"
+		return 0
+	fi
+	mkdir -p "${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}" 2>/dev/null || true
+	reason_file="$(mktemp "${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}/routines-health-reason.XXXXXX" 2>/dev/null)" || reason_file=""
+	if [[ -z "$reason_file" ]]; then
+		REGISTRY_REASON="registry validation unavailable: cannot create temporary reasons file"
+		return 0
+	fi
+	tokens="$(bash -c 'source "$1" >/dev/null 2>&1 || exit 64; _routine_extract_section "$2" "$3" >/dev/null; r=$?; if [[ "$r" -eq 1 ]]; then _routine_registry_describe_reasons "$(cat "$3")"; fi; exit "$r"' \
+		_ "$pulse_routines" "$todo_file" "$reason_file" 2>/dev/null)" || rc=$?
+	rm -f "$reason_file"
+	case "$rc" in
+	0) REGISTRY_STATE="valid" ;;
+	2) REGISTRY_STATE="absent" ;;
+	1)
+		REGISTRY_STATE="$STATE_REJECTED"
+		REGISTRY_REASON="${tokens:-malformed routines registry}"
+		;;
+	*)
+		REGISTRY_STATE="$STATE_UNKNOWN"
+		REGISTRY_REASON="registry validation unavailable: validator exited with status ${rc}"
+		;;
+	esac
 	return 0
 }
 
@@ -221,8 +272,19 @@ emit_text_report() {
 	local memory_audit_freshness="$7"
 	local scheduler_note="$8"
 	printf 'Routine scheduler health\n'
+	if [[ "$REGISTRY_STATE" == "$STATE_REJECTED" ]]; then
+		printf -- '- FAILURE: routines registry REJECTED by the scheduler - no routine will be dispatched: %s\n' "$REGISTRY_REASON"
+	elif [[ "$REGISTRY_STATE" == "$STATE_UNKNOWN" ]]; then
+		printf -- '- FAILURE: routines registry validation unavailable: %s\n' "$REGISTRY_REASON"
+	fi
 	printf -- '- Platform: %s\n' "$platform"
-	printf -- '- Enabled routines: %s\n' "$enabled_count"
+	if [[ "$REGISTRY_STATE" == "$STATE_REJECTED" ]]; then
+		printf -- '- Enabled routines: %s (%s declared but not dispatchable)\n' "$enabled_count" "$DECLARED_ROUTINES"
+	elif [[ "$REGISTRY_STATE" == "$STATE_UNKNOWN" ]]; then
+		printf -- '- Enabled routines: %s (%s declared but not validated)\n' "$enabled_count" "$DECLARED_ROUTINES"
+	else
+		printf -- '- Enabled routines: %s\n' "$enabled_count"
+	fi
 	printf -- '- Deployed agents version: %s\n' "$deployed"
 	printf -- '- Source version: %s\n' "$source_version"
 	printf -- '- r912 dashboard routine: %s\n' "$dashboard_enabled"
@@ -241,8 +303,11 @@ emit_json_report() {
 	local memory_audit_enabled="$6"
 	local memory_audit_freshness="$7"
 	local scheduler_note="$8"
-	printf '{"platform":"%s","enabled_routines":%s,"deployed_version":"%s","source_version":"%s","r912":"%s","r920":"%s","memory_audit":"%s","scheduler":"%s"}\n' \
+	printf '{"platform":"%s","registry":"%s","registry_reason":"%s","declared_routines":%s,"enabled_routines":%s,"deployed_version":"%s","source_version":"%s","r912":"%s","r920":"%s","memory_audit":"%s","scheduler":"%s"}\n' \
 		"$(json_escape "$platform")" \
+		"$(json_escape "$REGISTRY_STATE")" \
+		"$(json_escape "$REGISTRY_REASON")" \
+		"$DECLARED_ROUTINES" \
 		"$enabled_count" \
 		"$(json_escape "$deployed")" \
 		"$(json_escape "$source_version")" \
@@ -277,6 +342,9 @@ scheduler_summary() {
 
 explain_findings() {
 	printf '\nRepair guidance\n'
+	if [[ "$REGISTRY_STATE" == "$STATE_REJECTED" ]]; then
+		printf -- "$PRINT_LINE_FORMAT" "- Fix the routines registry in TODO.md first (cause above); restore it from git history if it was truncated. repair-safe never rewrites a registry."
+	fi
 	printf -- "$PRINT_LINE_FORMAT" "- Run \`routines-health-helper.sh repair-safe\` to remove stale unmanaged dashboard scheduler units."
 	printf -- "$PRINT_LINE_FORMAT" "- Run \`./setup.sh --non-interactive\` from the canonical aidevops repo to redeploy routine schedulers."
 	printf -- "$PRINT_LINE_FORMAT" "- Inspect recent routine logs under \`~/.aidevops/logs/\` when scheduler state and TODO.md disagree."
@@ -293,16 +361,29 @@ run_report() {
 	local memory_audit_freshness
 	local scheduler_note
 	platform="$(platform_name)"
-	enabled_count="$(count_enabled_routines)"
+	evaluate_registry
+	DECLARED_ROUTINES="$(count_enabled_routines)"
+	enabled_count="$DECLARED_ROUTINES"
+	if [[ "$REGISTRY_STATE" == "$STATE_REJECTED" || "$REGISTRY_STATE" == "$STATE_UNKNOWN" ]]; then
+		enabled_count=0
+	fi
 	deployed="$(deployed_version)"
 	source_version="$(script_version)"
 	scheduler_note="$(scheduler_summary "$platform")"
 	memory_audit_freshness="$(memory_audit_freshness)"
-	if routine_enabled "$DASHBOARD_ROUTINE_ID"; then
-		dashboard_enabled="enabled"
-	fi
-	if routine_enabled "$MEMORY_AUDIT_ROUTINE_ID"; then
-		memory_audit_enabled="enabled"
+	if [[ "$REGISTRY_STATE" == "$STATE_REJECTED" ]]; then
+		dashboard_enabled="not-dispatchable (registry rejected)"
+		memory_audit_enabled="not-dispatchable (registry rejected)"
+	elif [[ "$REGISTRY_STATE" == "$STATE_UNKNOWN" ]]; then
+		dashboard_enabled="unvalidated (registry unknown)"
+		memory_audit_enabled="unvalidated (registry unknown)"
+	else
+		if routine_enabled "$DASHBOARD_ROUTINE_ID"; then
+			dashboard_enabled="enabled"
+		fi
+		if routine_enabled "$MEMORY_AUDIT_ROUTINE_ID"; then
+			memory_audit_enabled="enabled"
+		fi
 	fi
 	if [[ "$OUTPUT_FORMAT" == "$FORMAT_JSON" ]]; then
 		emit_json_report "$platform" "$enabled_count" "$deployed" "$source_version" "$dashboard_enabled" "$memory_audit_enabled" "$memory_audit_freshness" "$scheduler_note"
@@ -311,6 +392,10 @@ run_report() {
 	fi
 	if [[ "$MODE" == "explain" && "$OUTPUT_FORMAT" != "$FORMAT_JSON" ]]; then
 		explain_findings
+	fi
+	# Rejected or unvalidated registries fail check/explain (GH#41467).
+	if [[ ( "$REGISTRY_STATE" == "$STATE_REJECTED" || "$REGISTRY_STATE" == "$STATE_UNKNOWN" ) && "$MODE" != "repair-safe" ]]; then
+		return 1
 	fi
 	return 0
 }
