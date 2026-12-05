@@ -371,6 +371,33 @@ _run_result_classify_incomplete_issue_exit() {
 	return 77
 }
 
+_run_result_classify_terminal_blocked() {
+	_run_result_label="$_RUN_RESULT_BLOCKED"
+	_run_failure_reason="$_RUN_RESULT_BLOCKED"
+	_run_classification_source="$_RUN_RESULT_MODEL_BLOCKED_SIGNAL"
+	_run_classification_pattern="terminal_blocked"
+	if declare -F terminal_blocker_capture_output >/dev/null 2>&1; then
+		# Judge the final part with the pattern that classified this exit.
+		terminal_blocker_capture_output "$output_file" false "${_HEADLESS_BLOCKED_LINE_PATTERN:-}" || true
+		_run_result_classify_lifecycle_refusal || true
+		local blocker_reason=""
+		blocker_reason=$(_terminal_blocker_reason "${AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT:-}")
+		_run_result_classify_source_cooldown "$blocker_reason" &&
+			blocker_reason=$(_terminal_blocker_reason "${AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT:-}")
+		_run_result_recover_delivered_partial "$blocker_reason" && return 77
+		_run_result_reconcile_unknown_blocker "$blocker_reason" && return 0
+		case "$blocker_reason" in
+		push_policy_timeout | network_policy_timeout)
+			_run_failure_reason="$blocker_reason"
+			_run_classification_pattern="$blocker_reason"
+			;;
+		esac
+	fi
+	rm -f "$output_file"
+	print_warning "$selected_model worker reported a terminal BLOCKED state"
+	return 83
+}
+
 _handle_run_result_success_output() {
 	if _run_result_requires_task_complete && ! _private_output_has_task_complete "$output_file"; then
 		local incomplete_label="private_incomplete"
@@ -435,30 +462,8 @@ _handle_run_result_success_output() {
 			return 83
 		fi
 		if output_has_blocked_signal "$output_file"; then
-			_run_result_label="$_RUN_RESULT_BLOCKED"
-			_run_failure_reason="$_RUN_RESULT_BLOCKED"
-			_run_classification_source="$_RUN_RESULT_MODEL_BLOCKED_SIGNAL"
-			_run_classification_pattern="terminal_blocked"
-			if declare -F terminal_blocker_capture_output >/dev/null 2>&1; then
-				# Judge the final part with the pattern that classified this exit.
-				terminal_blocker_capture_output "$output_file" false "${_HEADLESS_BLOCKED_LINE_PATTERN:-}" || true
-				_run_result_classify_lifecycle_refusal || true
-				local blocker_reason=""
-				blocker_reason=$(_terminal_blocker_reason "${AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT:-}")
-				_run_result_classify_source_cooldown "$blocker_reason" &&
-					blocker_reason=$(_terminal_blocker_reason "${AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT:-}")
-				_run_result_recover_delivered_partial "$blocker_reason" && return 77
-				_run_result_reconcile_unknown_blocker "$blocker_reason" && return 0
-				case "$blocker_reason" in
-				push_policy_timeout | network_policy_timeout)
-					_run_failure_reason="$blocker_reason"
-					_run_classification_pattern="$blocker_reason"
-					;;
-				esac
-			fi
-			rm -f "$output_file"
-			print_warning "$selected_model worker reported a terminal BLOCKED state"
-			return 83
+			_run_result_classify_terminal_blocked
+			return $?
 		fi
 		if ! _run_result_terminal_completion_confirmed; then
 			_run_result_classify_incomplete_issue_exit
