@@ -837,20 +837,32 @@ HOOK
 test_reconciled_stale_checkout_publishes_adjacent_additions() {
 	local name="stale HEAD publishes adjacent TODO additions after explicit reconciliation"
 	local root="" repo="" rival="" base="" before="" remote_todo="" rc=0
-	root=$(mktemp -d) || return 1
-	setup_repo "$root" || return 1
+	root=$(mktemp -d) || {
+		fail "$name" "create fixture directory"
+		return 1
+	}
 	repo="${root}/work"
 	rival="${root}/rival"
-	git clone -q "${root}/remote.git" "$rival" || return 1
-	printf '%s\n' '- [ ] t020 remote addition ref:GH#20' >>"${rival}/TODO.md"
-	git -C "$rival" -c user.name=Test -c user.email=test@example.invalid commit -qam 'plan: remote A' || return 1
-	git -C "$rival" push -q origin main || return 1
-	git -C "$repo" fetch -q origin main || return 1
-	base=$(git -C "$repo" rev-parse FETCH_HEAD) || return 1
+	# Keep fail in the parent shell so main observes the incremented FAIL count.
+	if ! setup_repo "$root" ||
+		! git clone -q "${root}/remote.git" "$rival" ||
+		! printf '%s\n' '- [ ] t020 remote addition ref:GH#20' >>"${rival}/TODO.md" ||
+		! git -C "$rival" -c user.name=Test -c user.email=test@example.invalid commit -qam 'plan: remote A' ||
+		! git -C "$rival" push -q origin main ||
+		! git -C "$repo" fetch -q origin main ||
+		! base=$(git -C "$repo" rev-parse FETCH_HEAD); then
+		fail "$name" "prepare remote addition"
+		rm -rf "$root"
+		return 1
+	fi
 	# Reconcile bytes, not HEAD/index: retain A, then apply adjacent local B.
-	git -C "$repo" show "${base}:TODO.md" >"${repo}/TODO.md" || return 1
-	printf '%s\n' '- [ ] t021 local addition ref:GH#21' >>"${repo}/TODO.md"
-	before=$(state_digest "$repo")
+	if ! git -C "$repo" show "${base}:TODO.md" >"${repo}/TODO.md" ||
+		! printf '%s\n' '- [ ] t021 local addition ref:GH#21' >>"${repo}/TODO.md" ||
+		! before=$(state_digest "$repo"); then
+		fail "$name" "reconcile local snapshot"
+		rm -rf "$root"
+		return 1
+	fi
 	AIDEVOPS_PLANNING_BASE_SHA="$base" run_publish_with_parent "$repo" planning/reconciled main || rc=$?
 	remote_todo=$(git --git-dir="${root}/remote.git" show planning/reconciled:TODO.md) || rc=1
 	if [[ "$rc" -eq 0 && "$before" == "$(state_digest "$repo")" &&
