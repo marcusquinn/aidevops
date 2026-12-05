@@ -408,11 +408,11 @@ _dlw_resume_existing_worktree() {
 	return 0
 }
 
-# Receipts and GitHub's issue timeline nominate PRs. Neither is merge proof:
-# GitHub must confirm the merge and exact repository before excluding a head.
+# A trusted partial-merge receipt nominates a PR; GitHub must still confirm
+# its merge and exact source repository before its branch is retired from reuse.
 _dlw_merged_partial_branch() {
 	local issue_number="$1" repo_slug="$2"
-	local comments="" pr_numbers="" pr_number="" pr_json="" pair="" timeline="" linked_prs=""
+	local comments="" pr_numbers="" pr_number="" pr_json="" pair=""
 	[[ "$repo_slug" == */* ]] || return 1
 	[[ "$issue_number" =~ ^[1-9][0-9]*$ ]] || return 1
 	comments=$(gh api --paginate --slurp "repos/${repo_slug}/issues/${issue_number}/comments?per_page=100" 2>/dev/null) || comments='[]'
@@ -422,21 +422,11 @@ _dlw_merged_partial_branch() {
 		| [.[] | (.body // "") | capture("<!-- aidevops:ops kind=merged-partial-continuation pr=(?<pr>[0-9]+)(?: | -->)"; "g").pr]
 		| unique | .[]
 	') || return 1
-	# GH#41499: an older merged partial may have no continuation receipt at all.
-	# Use paginated cross-references, not search indexing or the newest receipt.
-	timeline=$(gh api --paginate --slurp "repos/${repo_slug}/issues/${issue_number}/timeline?per_page=100" 2>/dev/null) || timeline='[]'
-	linked_prs=$(printf '%s' "$timeline" | jq -r --arg repo "$repo_slug" '
-		flatten | .[] | select(.event == "cross-referenced") | .source.issue
-		| select(.pull_request != null and (.repository_url // "" | endswith("/repos/" + $repo)))
-		| .number | select(type == "number")
-	') || return 1
-	pr_numbers=$(printf '%s\n%s\n' "$pr_numbers" "$linked_prs" | sort -un)
 	while IFS= read -r pr_number; do
 		[[ "$pr_number" =~ ^[1-9][0-9]*$ ]] || continue
 		pr_json=$(gh api "repos/${repo_slug}/pulls/${pr_number}" 2>/dev/null) || continue
-		pair=$(printf '%s' "$pr_json" | jq -er --arg repo "$repo_slug" --arg issue "$issue_number" '
+		pair=$(printf '%s' "$pr_json" | jq -er --arg repo "$repo_slug" '
 			select(.merged == true and .head.repo.full_name == $repo and .base.repo.full_name == $repo)
-			| select((.body // "") | test("(?i)\\b(for|ref|close[sd]?|fix(e[sd])?|resolve[sd]?)[ :]+#" + $issue + "(?![0-9])"))
 			| select(.head.ref | type == "string" and length > 0)
 			| select(.head.sha | test("^[0-9a-f]{40}$")) | [.head.ref, .head.sha] | @tsv
 		') || continue
@@ -454,7 +444,10 @@ _dlw_select_continuation_worktree() {
 	local select_rc=0 merged_partial=""
 	merged_partial=$(_dlw_merged_partial_branch "$issue_number" "$repo_slug") || merged_partial=""
 	merged_partial_branch="${merged_partial%%$'\t'*}"
+	_DLW_DELIVERED_PARTIAL_BRANCH=""
 	_dlw_select_issue_worktree "$repo_path" "$issue_number" "$repo_slug" "$merged_partial" || select_rc=$?
+	# A receipt-free exact-head match must fence persisted sessions as well.
+	[[ -z "$_DLW_DELIVERED_PARTIAL_BRANCH" ]] || merged_partial_branch="$_DLW_DELIVERED_PARTIAL_BRANCH"
 	if [[ "$select_rc" -ne 0 && "$select_rc" -ne 1 ]]; then
 		_DLW_PRECREATE_FAILURE_REASON="$_DLW_REUSE_REFUSAL"
 		return 2
@@ -466,17 +459,29 @@ _dlw_select_continuation_worktree() {
 # edits/commits, or turn missing Git evidence into permission to retire a tree.
 _dlw_reuse_head_delivered() {
 	local worktree_path="$1" branch="$2" merged_partial="$3"
-	local candidate_head="" candidate_status=""
+	local repo_slug="${4:-}" issue_number="${5:-}"
+	local candidate_head="" candidate_status="" prs=""
 	local pair="" matched=0
-	[[ -n "$merged_partial" ]] || return 1
 	candidate_head=$(git -C "$worktree_path" rev-parse HEAD 2>/dev/null) || return 1
 	while IFS= read -r pair; do
 		[[ "$pair" == "$branch"$'\t'* ]] || continue
 		[[ "$candidate_head" == "${pair#*$'\t'}" ]] && matched=1
 	done <<<"$merged_partial"
-	[[ "$matched" -eq 1 ]] || return 1
 	candidate_status=$(git -C "$worktree_path" status --porcelain --untracked-files=all 2>/dev/null) || return 1
 	[[ -z "$candidate_status" ]] || return 1
+	if [[ "$matched" -ne 1 ]]; then
+		# GH#41499: receipts are an optimisation, not an exhaustive delivery log.
+		# Query every PR associated with this exact candidate head, including older
+		# generations. Never confuse a commit contained in a PR with its head.
+		[[ "$repo_slug" == */* && "$issue_number" =~ ^[1-9][0-9]*$ && "$candidate_head" =~ ^[0-9a-f]{40}$ ]] || return 1
+		prs=$(gh api --paginate --slurp "repos/${repo_slug}/commits/${candidate_head}/pulls?per_page=100" 2>/dev/null) || return 1
+		printf '%s' "$prs" | jq -e --arg repo "$repo_slug" --arg head "$candidate_head" --arg issue "$issue_number" '
+			flatten | any(.merged_at != null and .head.sha == $head
+				and .head.repo.full_name == $repo and .base.repo.full_name == $repo
+				and ((.body // "") | test("(?i)\\b(for|ref|close[sd]?|fix(e[sd])?|resolve[sd]?)[ :]+#" + $issue + "(?![0-9])")))
+		' >/dev/null 2>&1 || return 1
+	fi
+	_DLW_DELIVERED_PARTIAL_BRANCH="$branch"
 	return 0
 }
 

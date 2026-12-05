@@ -292,6 +292,59 @@ test_prepare_attempt_skips_resume_for_merged_recorded_head() {
 		done
 		unset AIDEVOPS_PARTIAL_CONTINUATION_BRANCH
 		clear_session_id_all_providers "issue-77"
+		# GH#41499: an unknown prose blocker on a verified delivered partial
+		# continues work, but explicit reasons, dirty checkpoints and API gaps do not.
+		(
+			local session_key="issue-77" DISPATCH_REPO_SLUG="owner/one" work_dir="$TEST_ROOT"
+			local output_file="${TEST_ROOT}/delivered-partial-output" selected_model="fixture"
+			local fixture_state="merged" fixture_dirty="" fixture_live=1 reason="unknown" explicit=false
+			local _run_result_label="" _run_failure_reason="" _run_classification_source="" _run_classification_pattern=""
+			local AIDEVOPS_PR_REPAIR_NUMBER=""
+			print_warning() { return 0; }
+			gh() {
+				[[ "$fixture_live" == 1 ]] || return 1
+				if [[ "$*" == *"commits/$merged_head/pulls?per_page=100"* ]]; then
+					if [[ "$fixture_state" == merged ]]; then
+						jq -cn --arg head "$merged_head" '[[{merged_at:"2026-12-01T00:00:00Z",body:"For #77",head:{sha:$head,repo:{full_name:"owner/one"}},base:{repo:{full_name:"owner/one"}}}]]'
+					else
+						printf '[]\n'
+					fi
+				else
+					printf '%s\n' '{"state":"open","body":"partial-delivery/v1","labels":[]}'
+				fi
+				return 0
+			}
+			git() {
+				case "$*" in
+				*'status --porcelain'*) printf '%s' "$fixture_dirty" ;;
+				*'branch --show-current'*) printf 'feature/gh77' ;;
+				*'rev-parse HEAD'*) printf '%s' "$merged_head" ;;
+				*) return 1 ;;
+				esac
+				return 0
+			}
+			local shape="" recovered=0
+			for shape in delivered explicit unsupported cooldown dirty ahead unreadable repair; do
+				fixture_state=merged fixture_dirty="" fixture_live=1 reason=unknown explicit=false AIDEVOPS_PR_REPAIR_NUMBER=""
+				case "$shape" in
+				explicit) explicit=true ;;
+				unsupported) explicit=true reason=not_a_known_reason ;;
+				cooldown) reason=runner_capability_unmet ;;
+				dirty) fixture_dirty=' M tracked' ;;
+				ahead) fixture_state=absent ;;
+				unreadable) fixture_live=0 ;;
+				repair) AIDEVOPS_PR_REPAIR_NUMBER=501 ;;
+				esac
+				AIDEVOPS_TERMINAL_BLOCKER_EXPLICIT_REASON="$explicit" AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT="fixture"
+				recovered=0
+				_run_result_recover_delivered_partial "$reason" && recovered=1
+				if [[ "$shape" == delivered ]]; then
+					[[ "$recovered" == 1 && "$_run_result_label" == premature_exit && -z "${AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT:-}" ]] || printf 'partial_recovery_missing\n'
+				else
+					[[ "$recovered" == 0 && "${AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT:-}" == fixture ]] || printf 'partial_recovery_unsafe_%s\n' "$shape"
+				fi
+			done
+		)
 		# Older state DBs gain the head columns without losing rows.
 		local legacy_db="${TEST_ROOT}/gh38982-legacy.db"
 		sqlite3 "$legacy_db" "CREATE TABLE provider_sessions (provider TEXT NOT NULL, session_key TEXT NOT NULL, session_id TEXT NOT NULL, model TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (provider, session_key)); INSERT INTO provider_sessions (provider, session_key, session_id, model) VALUES ('openai', 'owner/one#issue-9', 'ses_legacy', 'openai/gpt-5.5');"

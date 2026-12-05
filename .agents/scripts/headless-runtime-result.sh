@@ -26,6 +26,7 @@ _RUN_RESULT_RATE_LIMIT="rate_limit"
 _RUN_RESULT_BLOCKED="blocked"
 _RUN_RESULT_MODEL_BLOCKED_SIGNAL="model_blocked_signal"
 _RUN_RESULT_POST_PR_HANDOFF="post_pr_handoff"
+_RUN_RESULT_PREMATURE_EXIT="premature_exit"
 
 if [[ -z "${SCRIPT_DIR:-}" ]]; then
 	_result_lib_path="${BASH_SOURCE[0]%/*}"
@@ -115,6 +116,40 @@ _run_result_is_issue_worker() {
 		return $?
 	fi
 	return 1
+}
+
+# GH#41499: clean, already-delivered partial generations need more work, not
+# an unknown fleet-wide hold. No prose inference may override an explicit reason.
+_run_result_recover_delivered_partial() {
+	local blocker_reason="$1"
+	[[ "$blocker_reason" == unknown && "${AIDEVOPS_TERMINAL_BLOCKER_EXPLICIT_REASON:-}" == false ]] || return 1
+	[[ -z "${AIDEVOPS_PR_REPAIR_NUMBER:-}" ]] || return 1
+	local issue_number="${WORKER_ISSUE_NUMBER:-${session_key#issue-}}" repo_slug="${DISPATCH_REPO_SLUG:-}"
+	local live_issue="" dirty="" head="" prs=""
+	[[ "$issue_number" =~ ^[1-9][0-9]*$ && "$repo_slug" == */* ]] || return 1
+	live_issue=$(gh api "repos/${repo_slug}/issues/${issue_number}" 2>/dev/null) || return 1
+	jq -e '.state == "open" and .pull_request == null and ((.body // "") | contains("partial-delivery/v1"))
+		and ([.labels[]?.name] | index("status:blocked") == null)' <<<"$live_issue" >/dev/null || return 1
+	dirty=$(git -C "$work_dir" status --porcelain --untracked-files=all 2>/dev/null) || return 1
+	[[ -z "$dirty" ]] || return 1
+	head=$(git -C "$work_dir" rev-parse HEAD 2>/dev/null) || return 1
+	[[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 1
+	# A partial For/Ref PR intentionally has no closing linkage. Verify the
+	# same-repository head and issue reference, not the completion-only verifier.
+	prs=$(gh api --paginate --slurp "repos/${repo_slug}/commits/${head}/pulls?per_page=100" 2>/dev/null) || return 1
+	jq -e --arg repo "$repo_slug" --arg head "$head" --arg issue "$issue_number" '
+		flatten | any(.merged_at != null and .head.sha == $head
+			and .head.repo.full_name == $repo and .base.repo.full_name == $repo
+			and ((.body // "") | test("(?i)\\b(for|ref)[ :]+#" + $issue + "(?![0-9])")))
+	' <<<"$prs" >/dev/null 2>&1 || return 1
+	unset AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT AIDEVOPS_TERMINAL_BLOCKER_EXPLICIT_REASON
+	_run_result_label="$_RUN_RESULT_PREMATURE_EXIT"
+	_run_failure_reason=""
+	_run_classification_source="verified_delivered_partial"
+	_run_classification_pattern="merged_partial_no_delivery"
+	rm -f "$output_file"
+	print_warning "$selected_model stopped on an already merged partial head — continuing unfinished ledger work, not recording an unknown hold"
+	return 0
 }
 
 # GH#34681: never infer handoff from PR existence alone, or override an
@@ -305,7 +340,7 @@ _run_result_continuation_exited_unchanged() {
 }
 
 _run_result_flag_unchanged_continuation() {
-	_run_result_label="premature_exit"
+	_run_result_label="$_RUN_RESULT_PREMATURE_EXIT"
 	_run_classification_source="continuation_unchanged_head"
 	_run_classification_pattern="no_terminal_state_unchanged_head"
 	rm -f "$output_file"
@@ -330,7 +365,7 @@ _run_result_classify_incomplete_issue_exit() {
 		return 0
 	fi
 	_log_empty_result_gaps "$output_file" "$selected_model" "$session_key"
-	_run_result_label="premature_exit"
+	_run_result_label="$_RUN_RESULT_PREMATURE_EXIT"
 	rm -f "$output_file"
 	print_warning "$selected_model worker exited with activity but no completion signal (premature exit — will attempt continuation)"
 	return 77
@@ -412,6 +447,7 @@ _handle_run_result_success_output() {
 				blocker_reason=$(_terminal_blocker_reason "${AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT:-}")
 				_run_result_classify_source_cooldown "$blocker_reason" &&
 					blocker_reason=$(_terminal_blocker_reason "${AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT:-}")
+				_run_result_recover_delivered_partial "$blocker_reason" && return 77
 				_run_result_reconcile_unknown_blocker "$blocker_reason" && return 0
 				case "$blocker_reason" in
 				push_policy_timeout | network_policy_timeout)
