@@ -19,7 +19,7 @@ required_functions = {
     ".agents/scripts/cloudron-package-monitor-helper.sh": ["_cloudron_monitor_run"],
     ".agents/scripts/dashboard-freshness-check.sh": ["_repo_slugs_for_dashboard_scan"],
     ".agents/scripts/dependabot-alert-monitor.sh": ["_dam_list_repos"],
-    ".agents/scripts/gh-failure-miner-helper.sh": ["load_pulse_repo_allowlist"],
+    ".agents/scripts/gh-failure-miner-signature.sh": ["load_pulse_repo_allowlist"],
     ".agents/scripts/inbox-digest-routine.sh": ["main"],
     ".agents/scripts/mission-dashboard-helper.sh": ["_status_print_blockers"],
     ".agents/scripts/orchestration-efficiency-collector.sh": ["collect_audit_trails"],
