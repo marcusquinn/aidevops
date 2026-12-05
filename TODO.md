@@ -6340,4 +6340,6 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 
 - [ ] t19529 worktree retirement too slow to drain merged backlog: full scratch checkout per archive, fixed 120s helper timeout, coverage-gap dead end, stale .lifecycle-retire dirs #bug ref:GH#41452
 
-- [ ] t19544 feat(triage): label not-posted-with-aidevops on unsigned external framework issues, ask for /log-issue-aidevops, skip pulse triage #feat ref:GH#41527 -> [todo/tasks/t19544-brief.md]
+- [x] t19544 feat(triage): label not-posted-with-aidevops on unsigned external framework issues, ask for /log-issue-aidevops, skip pulse triage #feat ref:GH#41527 -> [todo/tasks/t19544-brief.md] pr:#41533 completed:2026-12-05
+
+- [ ] t19550 feat(full-loop): workflow-script-probe-helper replays github-script steps against live payloads with writes captured for runtime-verified evidence #auto-dispatch #feat ref:GH#41536 -> [todo/tasks/t19550-brief.md]
