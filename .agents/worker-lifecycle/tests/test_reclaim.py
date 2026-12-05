@@ -768,6 +768,40 @@ class ArchiveStageTests(GitFixture):
         self.assertFalse(self.archives.exists())
         self.assertTrue(self.worktree.exists())
 
+    def test_backlog_under_the_routine_budget_still_archives(self):
+        # GH#41398: a 40 s pass with more trees than it can judge. Each backlog
+        # judgement costs 5 s; without the stage-two reserve, stage 1 spends the
+        # pass and the queued archive never starts.
+        self.publish_commit_and_dirty()
+        backlog = [self.root / f"zz-backlog-{index:02d}" for index in range(12)]
+        current = reclaim.Pass(owner=StoreOwner(self.store), apply_removal=True,
+                               deadline=time.monotonic() + 40, finished=dict(self.finished))
+        original = reclaim.judge
+
+        def slow_backlog(path, pass_, receipt):
+            if path not in backlog:
+                return original(path, pass_, receipt)
+            object.__setattr__(pass_, "deadline", pass_.deadline - 5)
+            verdict = {"path": str(path), "decision": decision.REFUSE, "reason": "fixture"}
+            receipt["results"].append(verdict)
+            receipt["refused"] += 1
+            return verdict
+
+        reclaim.judge = slow_backlog
+        try:
+            receipt = reclaim.new_receipt(self.root, dry_run=False)
+            for path in reclaim.candidates([self.worktree, *backlog], current, receipt):
+                reclaim.reclaim_one(path, current, receipt)
+            archive_stage.stage_two(current.queued, current, receipt)
+        finally:
+            reclaim.judge = original
+        self.assertEqual((receipt["archived"], receipt["removed"]), (1, 1), receipt)
+        self.assertFalse(receipt["budget_exhausted"])
+        self.assertLess(receipt["scanned"], len(backlog) + 1)
+        self.assertFalse(self.worktree.exists())
+        archive = Path(receipt["results"][0]["archive"]["path"])
+        self.assertTrue((archive / "commits.bundle").is_file())
+
 
 class ProgressTests(GitFixture):
     """Scan cursor and repeat-unreadable backoff across passes (GH#38376)."""
@@ -869,6 +903,51 @@ class ProgressTests(GitFixture):
         receipt = reclaim.new_receipt(self.root, dry_run=True)
         self.assertEqual(list(reclaim.candidates([self.worktree], current, receipt)),
                          [self.worktree])
+
+    def test_queued_archive_stops_judging_at_the_stage_two_reserve(self):
+        # GH#41398: a voluntary stop for stage 2 is not budget exhaustion, and
+        # without a queued tree the same budget still judges.
+        current = reclaim.Pass(owner=None, apply_removal=False,
+                               deadline=time.monotonic() + reclaim.STAGE_TWO_RESERVE - 1)
+        receipt = reclaim.new_receipt(self.root, dry_run=True)
+        self.assertEqual(list(reclaim.candidates([self.worktree], current, receipt)),
+                         [self.worktree])
+        current.queued.append((Path("queued"), {}))
+        receipt = reclaim.new_receipt(self.root, dry_run=True)
+        self.assertEqual(list(reclaim.candidates([self.worktree], current, receipt)), [])
+        self.assertFalse(receipt["budget_exhausted"])
+
+    def test_prefetch_leaves_the_stage_two_reserve(self):
+        current = reclaim.Pass(owner=None, apply_removal=False,
+                               deadline=time.monotonic() + 40)
+        granted = []
+        original = reclaim.prefetch
+
+        def record(wanted, cache, *, remaining):
+            granted.append(remaining())
+
+        reclaim.prefetch = record
+        try:
+            reclaim.prefetch_references([self.worktree], current)
+        finally:
+            reclaim.prefetch = original
+        self.assertLessEqual(granted[0], 40 - reclaim.STAGE_TWO_RESERVE)
+
+    def test_budget_skipped_archive_is_judged_first_on_the_next_pass(self):
+        paths = [Path(name) for name in ("a", "b", "c")]
+        skipped = {"removal": archive_stage.BUDGET_EXHAUSTED}
+        receipt = {"cursor_start": "", "resume_after": "c"}
+        reclaim.resume_at_deferred_archive(paths, [(paths[1], skipped)], receipt)
+        self.assertEqual(receipt["resume_after"], "a")
+        self.assertEqual(progress.ordered(paths, receipt["resume_after"])[0].name, "b")
+        # Archived or failed trees leave the cursor alone.
+        receipt = {"cursor_start": "", "resume_after": "c"}
+        reclaim.resume_at_deferred_archive(paths, [(paths[1], {"removal": "removed"})], receipt)
+        self.assertEqual(receipt["resume_after"], "c")
+        # A pass that started with the skipped tree advances normally.
+        receipt = {"cursor_start": "", "resume_after": "c"}
+        reclaim.resume_at_deferred_archive(paths, [(paths[0], skipped)], receipt)
+        self.assertEqual(receipt["resume_after"], "c")
 
     def run_cli(self, *extra):
         result = subprocess.run(  # nosec B603
