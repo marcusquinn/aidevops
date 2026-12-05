@@ -61,6 +61,7 @@ print_result() {
 # Sandbox setup — a bare "origin" plus a clone that drives the CLI.
 # =============================================================================
 TEST_ROOT=$(mktemp -d)
+TEST_ROOT=$(cd "$TEST_ROOT" && pwd -P) || exit 1
 trap 'rm -rf "$TEST_ROOT"' EXIT
 
 ORIGIN_BARE="${TEST_ROOT}/origin.git"
@@ -134,7 +135,7 @@ HELPER_CLI="${TEST_SCRIPTS_DIR}/worktree-helper.sh"
 # =============================================================================
 WT1="${WORKTREE_BASE}/wt-x"
 rc=0
-(cd "$WORK_REPO" && bash "$HELPER_CLI" add x "$WT1" </dev/null >/dev/null 2>&1) || rc=1
+(cd "$WORK_REPO" && bash "$HELPER_CLI" add x "$WT1" </dev/null >/dev/null 2>"${TEST_ROOT}/add.err") || { rc=1; cat "${TEST_ROOT}/add.err" >&2; }
 [[ "$rc" -eq 0 ]] || print_result "cli: add x (unmerged remote) succeeds" 1 "(exit=$rc)"
 if [[ "$rc" -eq 0 ]]; then
 	head_sha=$(git -C "$WT1" rev-parse HEAD 2>/dev/null || true)
@@ -159,7 +160,7 @@ fi
 # =============================================================================
 WT2="${WORKTREE_BASE}/wt-y"
 rc=0
-(cd "$WORK_REPO" && bash "$HELPER_CLI" add y "$WT2" </dev/null >/dev/null 2>&1) || rc=1
+(cd "$WORK_REPO" && bash "$HELPER_CLI" add y "$WT2" </dev/null >/dev/null 2>"${TEST_ROOT}/add.err") || { rc=1; cat "${TEST_ROOT}/add.err" >&2; }
 [[ "$rc" -eq 0 ]] || print_result "cli: add y (merged remote) succeeds" 1 "(exit=$rc)"
 if [[ "$rc" -eq 0 ]]; then
 	head_sha=$(git -C "$WT2" rev-parse HEAD 2>/dev/null || true)
@@ -173,7 +174,7 @@ fi
 # =============================================================================
 WT3="${WORKTREE_BASE}/wt-z"
 rc=0
-(cd "$WORK_REPO" && bash "$HELPER_CLI" add feature/z-new "$WT3" </dev/null >/dev/null 2>&1) || rc=1
+(cd "$WORK_REPO" && bash "$HELPER_CLI" add feature/z-new "$WT3" </dev/null >/dev/null 2>"${TEST_ROOT}/add.err") || { rc=1; cat "${TEST_ROOT}/add.err" >&2; }
 [[ "$rc" -eq 0 ]] || print_result "cli: add feature/z-new (absent remote) succeeds" 1 "(exit=$rc)"
 if [[ "$rc" -eq 0 ]]; then
 	head_sha=$(git -C "$WT3" rev-parse HEAD 2>/dev/null || true)
@@ -187,7 +188,7 @@ fi
 # =============================================================================
 WT4="${WORKTREE_BASE}/wt-w-based"
 rc=0
-(cd "$WORK_REPO" && bash "$HELPER_CLI" add w "$WT4" --base origin/main </dev/null >/dev/null 2>&1) || rc=1
+(cd "$WORK_REPO" && bash "$HELPER_CLI" add w "$WT4" --base origin/main </dev/null >/dev/null 2>"${TEST_ROOT}/add.err") || { rc=1; cat "${TEST_ROOT}/add.err" >&2; }
 [[ "$rc" -eq 0 ]] || print_result "cli: add w --base origin/main succeeds" 1 "(exit=$rc)"
 if [[ "$rc" -eq 0 ]]; then
 	head_sha=$(git -C "$WT4" rev-parse HEAD 2>/dev/null || true)
