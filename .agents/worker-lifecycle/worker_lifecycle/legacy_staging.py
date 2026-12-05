@@ -122,7 +122,7 @@ def _verify_failure_exhausted(store, container, plan):
                     store._event(connection, key, {
                         "type": VERIFY_FAILED, "generation_id": plan["generation_id"]})
                     return index + 1 >= VERIFY_FAILURE_LIMIT
-    except (sqlite3.Error, StoreCapacity):
+    except (sqlite3.Error, StoreCapacity, OSError):
         return False
     return True
 
@@ -163,7 +163,7 @@ def escalate_container(store, container, entry, error, outcome):
                 store._event(connection, key, {
                     "type": ESCALATED, "generation_id": plan["generation_id"],
                     "reason": reason})
-    except (sqlite3.Error, StoreCapacity):
+    except (sqlite3.Error, StoreCapacity, OSError):
         return None
     return {"status": OPERATOR_REVIEW if first else "already-escalated",
             "reason": reason, "classification": "terminal",
