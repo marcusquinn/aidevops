@@ -340,8 +340,13 @@ _ensure_consolidation_labels() {
 _consolidation_lock_marker_body() {
 	local self_login="$1"
 	local iso_ts="$2"
-	printf '<!-- consolidation-lock:runner=%s ts=%s -->\n_Cross-runner advisory lock acquired for consolidation dispatch (t2151). This comment will be removed when the lock is released._' \
-		"$self_login" "$iso_ts"
+	# Optional per-acquisition token: logins are shared by every pulse process
+	# on a runner, so the token is what tells concurrent processes apart.
+	local token="${3:-}"
+	local token_part=""
+	[[ -n "$token" ]] && token_part=" token=${token}"
+	printf '<!-- consolidation-lock:runner=%s ts=%s%s -->\n_Cross-runner advisory lock acquired for consolidation dispatch (t2151). This comment will be removed when the lock is released._' \
+		"$self_login" "$iso_ts" "$token_part"
 	return 0
 }
 
@@ -354,7 +359,8 @@ _consolidation_lock_markers() {
 	gh api "repos/${repo_slug}/issues/${parent_num}/comments" --paginate \
 		--jq '[.[] | select(.body | test("^<!-- consolidation-lock:runner=[A-Za-z0-9_-]+ ts="))
 			| {id: .id, body: .body, created_at: .created_at,
-				runner: (.body | capture("^<!-- consolidation-lock:runner=(?<r>[A-Za-z0-9_-]+)") | .r)}]
+				runner: (.body | capture("^<!-- consolidation-lock:runner=(?<r>[A-Za-z0-9_-]+)") | .r),
+				token: ((.body | capture(" token=(?<t>[A-Za-z0-9_-]+) -->") | .t) // "")}]
 			| sort_by(.created_at)' 2>/dev/null || printf '[]'
 	return 0
 }
@@ -402,10 +408,14 @@ _consolidation_lock_release() {
 	markers_json=$(_consolidation_lock_markers "$parent_num" "$repo_slug")
 	[[ -n "$markers_json" ]] || markers_json="[]"
 
-	# Delete every marker that belongs to us.
+	# Delete only markers of THIS acquisition: same login and same process token
+	# (or a legacy tokenless marker of ours). A same-login marker carrying a
+	# different token belongs to a concurrent process and must survive.
+	local tok="${_CONSOLIDATION_LOCK_TOKEN:-}"
 	local self_marker_ids
 	self_marker_ids=$(printf '%s' "$markers_json" |
-		jq -r --arg me "$self_login" '.[] | select(.runner == $me) | .id' 2>/dev/null) || self_marker_ids=""
+		jq -r --arg me "$self_login" --arg tok "$tok" \
+			'.[] | select(.runner == $me and ((.token // "") == $tok or (.token // "") == "")) | .id' 2>/dev/null) || self_marker_ids=""
 	local mid
 	while IFS= read -r mid; do
 		[[ -z "$mid" ]] && continue
@@ -417,7 +427,8 @@ _consolidation_lock_release() {
 	# clear the label out from under them.
 	local other_count
 	other_count=$(printf '%s' "$markers_json" |
-		jq -r --arg me "$self_login" '[.[] | select(.runner != $me)] | length' 2>/dev/null) || other_count=0
+		jq -r --arg me "$self_login" --arg tok "$tok" \
+			'[.[] | select(.runner != $me or ((.token // "") != "" and .token != $tok))] | length' 2>/dev/null) || other_count=0
 	[[ "$other_count" =~ ^[0-9]+$ ]] || other_count=0
 	if [[ "$other_count" -eq 0 ]]; then
 		gh issue edit "$parent_num" --repo "$repo_slug" \
@@ -463,7 +474,11 @@ _consolidation_lock_acquire() {
 	local iso_ts
 	iso_ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null) || iso_ts=""
 	local marker_body
-	marker_body=$(_consolidation_lock_marker_body "$self_login" "$iso_ts")
+	# Per-acquisition token so two processes sharing one login do not both
+	# believe they are the sole holder.
+	local lock_token="p$$-${RANDOM}${RANDOM}-$(date +%s 2>/dev/null || echo 0)"
+	_CONSOLIDATION_LOCK_TOKEN="$lock_token"
+	marker_body=$(_consolidation_lock_marker_body "$self_login" "$iso_ts" "$lock_token")
 	gh_issue_comment "$parent_num" --repo "$repo_slug" \
 		--body "$marker_body" >/dev/null 2>&1 || {
 		# Comment post failed — can't tiebreak without our marker being
@@ -487,34 +502,40 @@ _consolidation_lock_acquire() {
 	markers_json=$(_consolidation_lock_markers "$parent_num" "$repo_slug")
 	[[ -n "$markers_json" ]] || markers_json="[]"
 
-	# Count distinct runners. If only one (us), we won trivially.
-	local distinct_runners
-	distinct_runners=$(printf '%s' "$markers_json" |
-		jq -r '[.[].runner] | unique | length' 2>/dev/null) || distinct_runners=0
-	[[ "$distinct_runners" =~ ^[0-9]+$ ]] || distinct_runners=0
+	# Holder key = login/token. A tokenless marker of our own login is a legacy
+	# marker of ours; tokenless markers of other logins are legacy competitors
+	# keyed by login alone. Same-login concurrent processes differ by token.
+	local holders_json
+	holders_json=$(printf '%s' "$markers_json" |
+		jq -c --arg me "$self_login" --arg tok "$lock_token" \
+			'[.[] | if ((.token // "") == "" and .runner == $me) then ($me + "/" + $tok) else (.runner + "/" + (.token // "")) end] | unique' 2>/dev/null) || holders_json="[]"
+	local self_key="${self_login}/${lock_token}"
+	local distinct_holders
+	distinct_holders=$(printf '%s' "$holders_json" | jq -r 'length' 2>/dev/null) || distinct_holders=0
+	[[ "$distinct_holders" =~ ^[0-9]+$ ]] || distinct_holders=0
 
-	if [[ "$distinct_runners" -le 1 ]]; then
-		# No competing runner — we own the lock.
+	if [[ "$distinct_holders" -le 1 ]]; then
+		# No competing holder — we own the lock.
 		echo "[pulse-wrapper] Consolidation lock: acquired by ${self_login} on #${parent_num} in ${repo_slug}" >>"$LOGFILE"
 		return 0
 	fi
 
-	# Tiebreak: lexicographically lowest login wins. Deterministic without
-	# relying on clock skew between runners.
-	local winner_login
-	winner_login=$(printf '%s' "$markers_json" |
-		jq -r '[.[].runner] | unique | sort | .[0]' 2>/dev/null) || winner_login=""
+	# Tiebreak: lexicographically lowest holder key wins. Deterministic without
+	# relying on clock skew between runners or processes.
+	local winner_key
+	winner_key=$(printf '%s' "$holders_json" | jq -r '.[0]' 2>/dev/null) || winner_key=""
 
-	if [[ "$winner_login" == "$self_login" ]]; then
-		echo "[pulse-wrapper] Consolidation lock: won tiebreaker on #${parent_num} in ${repo_slug} (self=${self_login}, competitors=$(printf '%s' "$markers_json" | jq -r '[.[].runner] | unique | join(",")' 2>/dev/null))" >>"$LOGFILE"
+	if [[ "$winner_key" == "$self_key" ]]; then
+		echo "[pulse-wrapper] Consolidation lock: won tiebreaker on #${parent_num} in ${repo_slug} (self=${self_key}, competitors=$(printf '%s' "$holders_json" | jq -r 'join(",")' 2>/dev/null))" >>"$LOGFILE"
 		return 0
 	fi
 
 	# We lost. Release our marker but leave the label (winner still needs it).
-	echo "[pulse-wrapper] Consolidation lock: lost tiebreaker on #${parent_num} in ${repo_slug} (self=${self_login}, winner=${winner_login}) — rolling back our marker" >>"$LOGFILE"
+	echo "[pulse-wrapper] Consolidation lock: lost tiebreaker on #${parent_num} in ${repo_slug} (self=${self_key}, winner=${winner_key}) — rolling back our marker" >>"$LOGFILE"
 	local self_marker_ids
 	self_marker_ids=$(printf '%s' "$markers_json" |
-		jq -r --arg me "$self_login" '.[] | select(.runner == $me) | .id' 2>/dev/null) || self_marker_ids=""
+		jq -r --arg me "$self_login" --arg tok "$lock_token" \
+			'.[] | select(.runner == $me and ((.token // "") == $tok or (.token // "") == "")) | .id' 2>/dev/null) || self_marker_ids=""
 	local mid
 	while IFS= read -r mid; do
 		[[ -z "$mid" ]] && continue
