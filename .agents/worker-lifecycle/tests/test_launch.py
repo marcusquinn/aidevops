@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess  # nosec B404 # bounded owned launcher probes only
 import sys
 import tempfile
+import time
 import unittest
 
 from worker_lifecycle.registry import reconcile
@@ -30,20 +31,26 @@ class LaunchContract(unittest.TestCase):
 
     def test_concurrent_first_launch_initializes_once(self):
         children = []
+        # One bounded budget for the entire batch, including startup, rather
+        # than a load-sensitive 15 seconds (or a full budget) for every child.
+        deadline = time.monotonic() + 120
         try:
             for _ in range(8):
                 children.append(subprocess.Popen(  # nosec B603 # owned concurrent startup probes
                     self.command("raise SystemExit(7)", initialize=True),
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
             for child in children:
-                _, stderr = child.communicate(timeout=15)
+                _, stderr = child.communicate(timeout=max(0, deadline - time.monotonic()))
                 self.assertEqual(child.returncode, 7, stderr)
                 self.assertIn("registered run=", stderr)
                 self.assertNotIn("observation-gap", stderr)
         finally:
+            # Stop every outstanding child before reaping any of them, so an
+            # earlier timeout/assertion cannot leave the remaining batch alive.
             for child in children:
                 if child.poll() is None:
                     child.kill()
+            for child in children:
                 child.communicate(timeout=5)
         summary = LifecycleRegistry(self.state).summary()
         self.assertEqual(summary["events"], 16)

@@ -32,11 +32,12 @@ from worker_lifecycle.storage import LifecycleRegistry  # noqa: E402
 
 SLUG = "fixture/repo"
 ORIGIN = f"git@github.com:{SLUG}.git"
+GIT_TIMEOUT = 60
 
 
 def git(path, *arguments):
-    subprocess.run([GIT, "-C", str(path), *arguments], check=True,  # nosec B603
-                   capture_output=True, text=True)
+    return subprocess.run([GIT, "-C", str(path), *arguments], check=True,  # nosec B603
+                          capture_output=True, text=True, timeout=GIT_TIMEOUT)
 
 
 def no_owner(path):
@@ -78,14 +79,19 @@ class GitFixture(unittest.TestCase):
     """A bare origin, a canonical clone and one finished linked worktree."""
 
     def setUp(self):
+        # Keep user signing, hooks, templates, URL rewrites and inherited Git
+        # selectors out of both fixture setup and the production probes it runs.
+        environment = {key: value for key, value in os.environ.items()
+                       if not key.startswith("GIT_")}
+        environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                           GIT_TERMINAL_PROMPT="0")
+        self.enterContext(mock.patch.dict(os.environ, environment, clear=True))
         self.root = Path(tempfile.mkdtemp(prefix="reclaim-fixture-")).resolve()
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         self.origin = self.root / "origin.git"
-        subprocess.run([GIT, "init", "--bare", "-q", str(self.origin)],  # nosec B603
-                       check=True, capture_output=True)
+        git(self.root, "init", "--bare", "-q", str(self.origin))
         self.canonical = self.root / "repo"
-        subprocess.run([GIT, "clone", "-q", str(self.origin), str(self.canonical)],  # nosec B603
-                       check=True, capture_output=True)
+        git(self.root, "clone", "-q", str(self.origin), str(self.canonical))
         git(self.canonical, "config", "user.email", "fixture@example.invalid")
         git(self.canonical, "config", "user.name", "Fixture")
         (self.canonical / "README.md").write_text("fixture\n", encoding="utf-8")
@@ -149,8 +155,7 @@ class EvidenceTests(GitFixture):
         return path
 
     def head_oid(self, path):
-        return subprocess.run([GIT, "-C", str(path), "rev-parse", "HEAD"], check=True,  # nosec B603
-                              capture_output=True, text=True).stdout.strip()
+        return git(path, "rev-parse", "HEAD").stdout.strip()
 
     def decide_branch(self, prs, path=None, branch="feature/nameless"):
         path = path or self.branch_worktree(branch)
@@ -380,9 +385,8 @@ class EvidenceTests(GitFixture):
         # --separate-git-dir gives a main checkout the same .git file shape, so only
         # registration distinguishes it from a linked worktree.
         separate = self.root / "separate-gh4242"
-        subprocess.run([GIT, "init", "-q", "--separate-git-dir",  # nosec B603
-                        str(self.root / "separate.git"), str(separate)],
-                       check=True, capture_output=True)
+        git(self.root, "init", "-q", "--separate-git-dir",
+            str(self.root / "separate.git"), str(separate))
         self.assertEqual(self.decide(path=separate)["reason"], "not-a-linked-worktree")
         removed, detail = host.remove(separate, host.nothing_to_lose, no_owner)
         self.assertFalse(removed)
@@ -437,7 +441,7 @@ class EvidenceTests(GitFixture):
             [sys.executable, "-E", "-s", "-B", str(LIFECYCLE / "worktree-reclaim.py"),
              "--base-dir", str(self.root), "--state-dir", str(self.root / "no-registry"),
              "--apply", "--budget-seconds", "30"],
-            check=True, capture_output=True, text=True)
+            check=True, capture_output=True, text=True, timeout=90)
         # An unreadable registry refuses every candidate, even with --apply.
         receipt = json.loads(result.stdout)
         self.assertEqual(receipt["owner_observation"], "unavailable")
@@ -1108,7 +1112,7 @@ class ProgressTests(GitFixture):
             [sys.executable, "-E", "-s", "-B", str(LIFECYCLE / "worktree-reclaim.py"),
              "--base-dir", str(self.root), "--state-dir", str(self.state),
              "--budget-seconds", "60", "--limit", "1", *extra],
-            check=True, capture_output=True, text=True)
+            check=True, capture_output=True, text=True, timeout=90)
         return json.loads(result.stdout)
 
     def test_limited_applied_passes_advance_through_the_listing(self):
