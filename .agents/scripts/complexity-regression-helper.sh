@@ -413,13 +413,14 @@ scan_dir_nesting_depth() {
 # read from the base commit, and a config newly tracked by the change is
 # ignored, so a push or PR cannot exempt its own new files; exclusions take
 # effect only after they merge. An untracked config (the `aidevops init`
-# default: gitignored) is operator-local and read from the working tree.
+# default: gitignored) is operator-local and read from the working tree or,
+# when a linked worktree has none, from the canonical checkout (GH#41420).
 # ---------------------------------------------------------------------------
 _load_file_size_excludes() {
 	local _root="$1"
 	local _base_sha="${2:-}"
 	local _head_sha="${3:-}"
-	local _json=""
+	local _json="" _source=".aidevops.json" _canonical_config=""
 	FILE_SIZE_EXCLUDES=""
 	[ -n "$_root" ] && [ -d "$_root" ] || return 0
 	command -v jq >/dev/null 2>&1 || return 0
@@ -435,6 +436,9 @@ _load_file_size_excludes() {
 		return 0
 	elif [ -f "$_root/.aidevops.json" ]; then
 		_json=$(<"$_root/.aidevops.json")
+	elif _canonical_config=$(_canonical_untracked_project_config "$_root"); then
+		_json=$(<"$_canonical_config") || _json=""
+		_source="canonical .aidevops.json"
 	fi
 	[ -n "$_json" ] || return 0
 
@@ -442,8 +446,42 @@ _load_file_size_excludes() {
 		.complexity? | objects | .file_size_exclude? | arrays | .[] |
 		strings | ltrimstr("./") | select(length > 0)' 2>/dev/null) || FILE_SIZE_EXCLUDES=""
 	if [ -n "$FILE_SIZE_EXCLUDES" ]; then
-		log "file-size: $(printf '%s\n' "$FILE_SIZE_EXCLUDES" | wc -l | tr -d ' ') exclude pattern(s) from .aidevops.json complexity.file_size_exclude"
+		log "file-size: $(printf '%s\n' "$FILE_SIZE_EXCLUDES" | wc -l | tr -d ' ') exclude pattern(s) from ${_source} complexity.file_size_exclude"
 	fi
+	return 0
+}
+
+# ---------------------------------------------------------------------------
+# _canonical_untracked_project_config <root>
+#
+# Print the canonical checkout's .aidevops.json path when <root> is a linked
+# worktree (GH#41420). `aidevops init` gitignores the file, so it lives only in
+# the canonical checkout, the first `git worktree list` entry; the same lookup
+# serves validator_timeout_seconds (GH#34502). Returns 1 unless that file is a
+# regular, non-symlink file the canonical index does not track, so a tracked
+# config keeps its base-commit handling above.
+# ---------------------------------------------------------------------------
+_canonical_untracked_project_config() {
+	local _root="$1"
+	local _record="" _canonical="" _root_real="" _config=""
+	while IFS= read -r _record; do
+		case "$_record" in
+		"worktree "*)
+			_canonical="${_record#worktree }"
+			break
+			;;
+		esac
+	done < <(git -c core.quotePath=false -C "$_root" worktree list --porcelain 2>/dev/null)
+	[ -n "$_canonical" ] && [ -d "$_canonical" ] || return 1
+	_root_real=$(cd "$_root" 2>/dev/null && pwd -P) || return 1
+	_canonical=$(cd "$_canonical" 2>/dev/null && pwd -P) || return 1
+	[ "$_root_real" != "$_canonical" ] || return 1
+	_config="$_canonical/.aidevops.json"
+	[ -f "$_config" ] && [ ! -L "$_config" ] || return 1
+	if git -C "$_canonical" ls-files --error-unmatch -- .aidevops.json >/dev/null 2>&1; then
+		return 1
+	fi
+	printf '%s\n' "$_config"
 	return 0
 }
 
@@ -777,7 +815,9 @@ compute_new_violations() {
 		[ -n "$_line" ] || continue
 		local _key
 		_key=$(printf '%s' "$_line" | awk -F '\t' '{print $1"\t"$2}')
-		if ! printf '%s\n' "$_base_keys" | grep -qxF "$_key"; then
+		# Here-string, not a pipe: grep -q exits on first match and pipefail would
+		# report the writer's SIGPIPE as "not in base" (SC2337).
+		if ! grep -qxF -- "$_key" <<<"$_base_keys"; then
 			printf '%s\n' "$_line" >>"$_out"
 		fi
 	done <"$_head"
