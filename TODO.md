@@ -110,6 +110,8 @@ Tasks with no open blockers - ready to work on. Use `/ready` to refresh this lis
 <!--TOON:ready[0]{id,desc,owner,tags,est,logged}:
 -->
 
+- [ ] t19539 Stop git worktree list consumers from fetching, gc-ing or removing relocated private retirement trees #type:bug tier:standard assignee:alex-solovyev ref:GH#41503 logged:2026-12-05 -> [todo/tasks/t19539-brief.md]
+
 - [ ] t19535 Write guard ignores local_only and tells operators to use a route that cannot complete #auto-dispatch #priority:medium #type:bug tier:standard ref:GH#41475 logged:2026-12-05 -> [todo/tasks/t19535-brief.md]
 
 - [x] t19519 worker-watchdog still picks its scheduler backend from a systemctl --user exit code #auto-dispatch #priority:medium #type:bug tier:standard ref:GH#41361 logged:2026-12-04 -> [todo/tasks/t19519-brief.md] pr:#41363 completed:2026-12-05
@@ -2682,6 +2684,8 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 - [x] t19524 Approval continuity: dependency-pass label transitions (needs-dependency) make signed issue approvals STALE #auto-dispatch #bug ref:GH#41394 pr:#41397 completed:2026-12-04
 
 - [x] t19528 issue-sync enrich replaces full issue titles with its 80-char truncation #auto-dispatch #bug ref:GH#41447 pr:#41448 completed:2026-12-05
+
+- [ ] t19554 Staging sweep re-reports empty or unverifiable retirement containers every pass #auto-dispatch #bug ref:GH#41545
 
 ## In Progress
 
