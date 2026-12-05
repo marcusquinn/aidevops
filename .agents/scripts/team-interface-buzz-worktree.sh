@@ -4,7 +4,7 @@
 # Resolve, protect and maintain persistent linked worktrees for host-qualified
 # Buzz main agents.
 #
-# Persistent agent homes live in their own base (default ~/Git/_worktrees-buzz)
+# Persistent agent homes live in their own base (default ${HOME}/Git/_worktrees-buzz)
 # and carry a Git worktree lock, so generic worktree cleanup never treats an
 # agent home that commits nothing as merged work (GH#41521). Buzz maintenance
 # owns their lifecycle: `status` reports drift and `maintain` repairs locks.

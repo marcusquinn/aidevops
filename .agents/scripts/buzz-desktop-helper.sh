@@ -941,7 +941,7 @@ Commands:
   reconcile   Idempotently repair structurally recognized managed drift
   acp         Run one aidevops OpenCode ACP agent for the Buzz 0.7+ aidevops plugin
               (stdout is the ACP channel; started by the plugin, not by hand)
-  worktrees   Report persistent agent homes (~/Git/_worktrees-buzz); maintain
+  worktrees   Report persistent agent homes (Git workspace _worktrees-buzz); maintain
               relocks them, --migrate moves idle legacy homes (exit 1 = attention)
 
 Buzz must be closed for apply, reconcile, or rollback. The helper never prints agent-store
