@@ -69,6 +69,58 @@ NODE
 	return 1
 }
 
+# GH#41527: unsigned external framework issues get not-posted-with-aidevops and
+# the /log-issue-aidevops request; signed, trusted and downstream issues do not.
+check_unsigned_behavior() {
+	local workflow="$1"
+	if node - "$workflow" <<'NODE'
+const fs = require('fs');
+const source = fs.readFileSync(process.argv[2], 'utf8').split('          script: |\n')[1];
+if (!source) throw new Error('workflow script not found');
+const script = source.split('\n').map(line => line.startsWith('            ') ? line.slice(12) : line).join('\n');
+const run = new (Object.getPrototypeOf(async function () {}).constructor)('context', 'github', 'core', script);
+const signed = 'Report\n\n<!-- aidevops:origin:interactive -->\n<!-- aidevops:sig -->\n---\nfooter';
+
+async function scenario(name, {repo = 'aidevops', body = '', permission = 'read', labelError = false}, expectLabel) {
+  process.env.AIDEVOPS_REPOSITORY = 'owner/aidevops';
+  const labels = [];
+  const comments = [];
+  const context = {repo: {owner: 'owner', repo}, payload: {
+    action: 'opened', issue: {number: 7, user: {login: 'author', type: 'User'},
+      author_association: 'NONE', labels: [], body}
+  }};
+  const github = {request: async () => ({data: {permission}}), rest: {issues: {
+    addLabels: async request => {
+      if (labelError && request.labels.includes('not-posted-with-aidevops')) throw new Error('quota');
+      labels.push(...request.labels);
+    },
+    createComment: async request => comments.push(request.body), removeLabel: async () => {}}}};
+  await run(context, github, {warning: () => {}, error: () => {}});
+  const labelled = labels.includes('not-posted-with-aidevops');
+  const asked = comments.some(body => body.includes('Please post issues with aidevops'));
+  const trusted = permission === 'write';
+  if (labelled !== (expectLabel && !labelError) || asked !== expectLabel ||
+      (!trusted && !labels.includes('needs-maintainer-review'))) {
+    throw new Error(`${name}: labels=${labels} asked=${asked}`);
+  }
+}
+(async () => {
+  await scenario('unsigned framework issue', {body: 'Plain web report'}, true);
+  await scenario('CRLF signed framework issue', {body: signed.replace(/\n/g, '\r\n')}, false);
+  await scenario('signed framework issue', {body: signed}, false);
+  await scenario('indented marker is not a signature', {body: 'x\n  <!-- aidevops:sig -->'}, true);
+  await scenario('downstream repository', {repo: 'other', body: 'Plain web report'}, false);
+  await scenario('trusted author', {body: 'Plain web report', permission: 'write'}, false);
+  await scenario('label failure keeps trust labels and request', {body: 'Plain web report', labelError: true}, true);
+  console.log('PASS unsigned framework issues are labelled and asked to use /log-issue-aidevops');
+})().catch(error => { console.error(error); process.exitCode = 1; });
+NODE
+	then
+		return 0
+	fi
+	return 1
+}
+
 main() {
 	local first_add="" first_create="" persistent_guard="" trusted_cleanup="" triage_labels=""
 	first_add=$(grep -n 'await github\.rest\.issues\.addLabels' "$WORKFLOW" | head -1 | cut -d: -f1)
@@ -122,6 +174,12 @@ main() {
 	if ! check_permission_behavior "$WORKFLOW"; then
 		TESTS_FAILED=$((TESTS_FAILED + 1))
 	fi
+	TESTS_RUN=$((TESTS_RUN + 1))
+	if ! check_unsigned_behavior "$WORKFLOW"; then
+		TESTS_FAILED=$((TESTS_FAILED + 1))
+	fi
+	check_pattern "Trust labels are applied but not-posted-with-aidevops failed" \
+		"unsigned-provenance label failure cannot undo the trust labels"
 	check_pattern "Run trusted-author cleanup first" \
 		"persistent bypass documents trusted cleanup ordering"
 	check_pattern "if \(!issueLabels\.has\(label\)\)" \

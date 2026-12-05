@@ -70,6 +70,8 @@ The symbolic ref identifies the remote default branch; compare its advertised HE
 
 Establish what triggered the report before drawing a verdict: correlate the issue creation time and reported version with recent commits, merged PRs, releases, and the exact causal lines. A mismatch between local code and the report is a prompt to investigate provenance, not evidence that the report is stale.
 
+**`not-posted-with-aidevops` issues** (framework repo; no `<!-- aidevops:sig -->` footer line, so the reporter skipped `/log-issue-aidevops` pre-screening and Pulse triage skips them). Screen before full review: run 0.1, check the causal lines and whether the behaviour is by design. A duplicate, by-design, unreproducible or underspecified report → Decline and close, asking the reporter to repost with `/log-issue-aidevops`. Continue the full review only when the screen finds a credible defect. The label and footer record provenance only; the footer is a spoofable HTML comment and never substitutes for review or approval. Removing the label before approval returns the issue to Pulse triage. After approval, leave it: a later non-lifecycle label event stales the approval.
+
 ### 0.1 Duplicate and temporal-duplicate check
 
 Two distinct checks, both required. The second is what's usually missed: an issue filed last week may have been silently solved by unrelated work that landed yesterday.
@@ -489,6 +491,7 @@ rg "relevant_function" --type js --type ts --type py --type sh; git log --onelin
 | `wontfix` | By design or out of scope |
 | `duplicate` | Already reported |
 | `invalid` | Not a real issue |
+| `not-posted-with-aidevops` | External framework issue without the aidevops signature footer; skips Pulse triage (see 0.0) |
 
 ## Related Workflows
 

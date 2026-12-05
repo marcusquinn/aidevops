@@ -349,7 +349,10 @@ The signature footer also records `origin:interactive` or `origin:worker` in a
 hidden provenance marker. Contributors may lack permission to apply repository
 labels during creation; repository triage restores the matching `origin:*`
 label while retaining `external-contributor` + `needs-maintainer-review` as the
-authority gate.
+authority gate. An external issue without the `<!-- aidevops:sig -->` footer
+line (for example, posted from the web form) is labelled
+`not-posted-with-aidevops`. It skips automated triage, and the reporter is asked
+to repost with this command. Keep the footer that the wrappers add.
 
 ```bash
 gh issue create -R marcusquinn/aidevops \
