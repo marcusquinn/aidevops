@@ -408,24 +408,35 @@ _dlw_resume_existing_worktree() {
 	return 0
 }
 
-# A trusted partial-merge receipt nominates a PR; GitHub must still confirm
-# its merge and exact source repository before its branch is retired from reuse.
+# Receipts and GitHub's issue timeline nominate PRs. Neither is merge proof:
+# GitHub must confirm the merge and exact repository before excluding a head.
 _dlw_merged_partial_branch() {
 	local issue_number="$1" repo_slug="$2"
-	local comments="" pr_numbers="" pr_number="" pr_json="" pair=""
+	local comments="" pr_numbers="" pr_number="" pr_json="" pair="" timeline="" linked_prs=""
 	[[ "$repo_slug" == */* ]] || return 1
-	comments=$(gh api --paginate --slurp "repos/${repo_slug}/issues/${issue_number}/comments?per_page=100" 2>/dev/null) || return 1
+	[[ "$issue_number" =~ ^[1-9][0-9]*$ ]] || return 1
+	comments=$(gh api --paginate --slurp "repos/${repo_slug}/issues/${issue_number}/comments?per_page=100" 2>/dev/null) || comments='[]'
 	# Every delivered generation is excluded, not only the newest receipt.
 	pr_numbers=$(printf '%s' "$comments" | jq -r '
 		flatten | map(select(.author_association | . == "OWNER" or . == "MEMBER" or . == "COLLABORATOR"))
 		| [.[] | (.body // "") | capture("<!-- aidevops:ops kind=merged-partial-continuation pr=(?<pr>[0-9]+)(?: | -->)"; "g").pr]
 		| unique | .[]
 	') || return 1
+	# GH#41499: an older merged partial may have no continuation receipt at all.
+	# Use paginated cross-references, not search indexing or the newest receipt.
+	timeline=$(gh api --paginate --slurp "repos/${repo_slug}/issues/${issue_number}/timeline?per_page=100" 2>/dev/null) || timeline='[]'
+	linked_prs=$(printf '%s' "$timeline" | jq -r --arg repo "$repo_slug" '
+		flatten | .[] | select(.event == "cross-referenced") | .source.issue
+		| select(.pull_request != null and (.repository_url // "" | endswith("/repos/" + $repo)))
+		| .number | select(type == "number")
+	') || return 1
+	pr_numbers=$(printf '%s\n%s\n' "$pr_numbers" "$linked_prs" | sort -un)
 	while IFS= read -r pr_number; do
 		[[ "$pr_number" =~ ^[1-9][0-9]*$ ]] || continue
 		pr_json=$(gh api "repos/${repo_slug}/pulls/${pr_number}" 2>/dev/null) || continue
-		pair=$(printf '%s' "$pr_json" | jq -er --arg repo "$repo_slug" '
+		pair=$(printf '%s' "$pr_json" | jq -er --arg repo "$repo_slug" --arg issue "$issue_number" '
 			select(.merged == true and .head.repo.full_name == $repo and .base.repo.full_name == $repo)
+			| select((.body // "") | test("(?i)\\b(for|ref|close[sd]?|fix(e[sd])?|resolve[sd]?)[ :]+#" + $issue + "(?![0-9])"))
 			| select(.head.ref | type == "string" and length > 0)
 			| select(.head.sha | test("^[0-9a-f]{40}$")) | [.head.ref, .head.sha] | @tsv
 		') || continue

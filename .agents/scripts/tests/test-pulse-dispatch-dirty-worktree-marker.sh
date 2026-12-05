@@ -149,14 +149,25 @@ test_marker_without_runner_key_stays_blocked() {
 test_merged_partial_selection() {
 	local repo_dir="$1" dirty_dir="$2" failures=""
 	if ! failures=$(
-		local repo_slug="owner/repo" receipt_author="MEMBER" merged=true fixture_select_rc=0
+		local repo_slug="owner/repo" receipt_author="MEMBER" merged=true fixture_select_rc=0 timeline_enabled=0
+		local source_repo="owner/repo" pr_body="For #26635" timeline_failure=0
 		local head="" candidate="$repo_dir" candidate_branch="feature/gh26635" action="" include_retired=0
 		head=$("$TEST_NATIVE_GIT" -C "$repo_dir" rev-parse HEAD)
 		gh() {
 			local args="$*"
 			if [[ "$args" == *'/pulls/900'* ]]; then
-				jq -cn --argjson merged "$merged" --arg sha "$head" \
-					'{merged:$merged,head:{ref:"feature/gh26635",sha:$sha,repo:{full_name:"owner/repo"}},base:{repo:{full_name:"owner/repo"}}}'
+				jq -cn --argjson merged "$merged" --arg sha "$head" --arg repo "$source_repo" --arg body "$pr_body" \
+					'{merged:$merged,body:$body,head:{ref:"feature/gh26635",sha:$sha,repo:{full_name:$repo}},base:{repo:{full_name:"owner/repo"}}}'
+			elif [[ "$args" == *'/pulls/901'* ]]; then
+				jq -cn '{merged:true,body:"For #26635",head:{ref:"feature/later-gh26635",sha:"2222222222222222222222222222222222222222",repo:{full_name:"owner/repo"}},base:{repo:{full_name:"owner/repo"}}}'
+			elif [[ "$args" == *'/timeline?'* ]]; then
+				[[ "$timeline_failure" == 0 ]] || return 1
+				if [[ "$timeline_enabled" == 1 ]]; then
+					# Separate pages, older PR has no trusted continuation receipt.
+					printf '%s\n' '[[{"event":"cross-referenced","source":{"issue":{"number":900,"repository_url":"https://api.github.com/repos/owner/repo","pull_request":{}}}}],[{"event":"cross-referenced","source":{"issue":{"number":901,"repository_url":"https://api.github.com/repos/owner/repo","pull_request":{}}}}]]'
+				else
+					printf '[]\n'
+				fi
 			else
 				jq -cn --arg author "$receipt_author" \
 					'[[{id:1,created_at:"2026-12-01T00:00:00Z",author_association:$author,body:"<!-- aidevops:ops kind=merged-partial-continuation pr=900 -->"}]]'
@@ -197,6 +208,22 @@ test_merged_partial_selection() {
 		candidate="$repo_dir" candidate_branch="feature/gh26635" receipt_author="NONE" include_retired=0 action="" case_rc=0
 		_dlw_precreate_worktree 26635 "$repo_dir" || case_rc=$?
 		[[ "$action" == resume && "$case_rc" == 0 ]] || printf 'outsider_receipt_trusted\n'
+		timeline_enabled=1 action="" case_rc=0
+		_dlw_precreate_worktree 26635 "$repo_dir" || case_rc=$?
+		[[ "$action" == create && "$case_rc" == 0 ]] || printf 'older_receipt_free_merged_tree_reused\n'
+		candidate="$dirty_dir" action="" case_rc=0
+		_dlw_precreate_worktree 26635 "$repo_dir" || case_rc=$?
+		[[ "$action" == resume && "$case_rc" == 0 ]] || printf 'receipt_free_dirty_checkpoint_abandoned\n'
+		candidate="$repo_dir" source_repo="other/repo" action="" case_rc=0
+		_dlw_precreate_worktree 26635 "$repo_dir" || case_rc=$?
+		[[ "$action" == resume && "$case_rc" == 0 ]] || printf 'foreign_head_retired\n'
+		source_repo="owner/repo" pr_body="For #266350" action="" case_rc=0
+		_dlw_precreate_worktree 26635 "$repo_dir" || case_rc=$?
+		[[ "$action" == resume && "$case_rc" == 0 ]] || printf 'different_issue_head_retired\n'
+		pr_body="For #26635" timeline_failure=1 action="" case_rc=0
+		_dlw_precreate_worktree 26635 "$repo_dir" || case_rc=$?
+		[[ "$action" == resume && "$case_rc" == 0 ]] || printf 'failed_timeline_inferred_merge\n'
+		timeline_enabled=0 timeline_failure=0
 		receipt_author="MEMBER" merged=false action="" case_rc=0
 		_dlw_precreate_worktree 26635 "$repo_dir" || case_rc=$?
 		[[ "$action" == resume && "$case_rc" == 0 ]] || printf 'unmerged_pr_retired\n'
