@@ -31,6 +31,9 @@
 _PULSE_DISPATCH_PREFLIGHT_LIB_LOADED=1
 _PREFLIGHT_CLEANUP_SYSTEMD_UNIT_SEQUENCE=0
 
+# shellcheck source=./platform-detect.sh
+AIDEVOPS_PLATFORM_LIBRARY_ONLY=1 source "${BASH_SOURCE[0]%/*}/platform-detect.sh"
+
 # --- Preflight helper functions (extracted) ---
 
 # Local Directory Services can stop resolving the logged-in account (GH#37260).
@@ -108,15 +111,14 @@ PERL
 # scans, ownership reconcile, and prefetch/scope) can be read independently.
 
 #######################################
-# Return 0 when a Linux systemd user manager can own transient cleanup
-# services outside the parent pulse cgroup (GH#29292).
+# Return 0 when the host can attempt transient cleanup services outside the
+# parent pulse cgroup. Submission failure uses the existing fallback (GH#41465).
 #######################################
 _preflight_cleanup_systemd_user_service_available() {
 	[[ "${AIDEVOPS_SKIP_SYSTEMD_CLEANUP_SERVICE:-0}" == "1" ]] && return 1
-	[[ "$(uname -s 2>/dev/null || printf '%s' unknown)" == "Linux" ]] || return 1
+	aidevops_systemd_host || return 1
 	command -v systemd-run >/dev/null 2>&1 || return 1
 	command -v systemctl >/dev/null 2>&1 || return 1
-	systemctl --user show-environment >/dev/null 2>&1 || return 1
 	return 0
 }
 
