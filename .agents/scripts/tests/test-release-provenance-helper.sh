@@ -70,6 +70,9 @@ if [[ "\${PROVENANCE_READ_TARGET:-}" == "\$target" ]]; then
 	network-once) [[ "\$count" != 1 ]] || { printf '{partial'; printf '%s\n' "\$NETWORK_ERROR" >&2; exit 1; } ;;
 	network-always) printf '{partial'; printf '%s\n' "\$NETWORK_ERROR" >&2; exit 1 ;;
 	missing-native) printf '[aidevops] gh shim: native gh not found\nsecond line must not escape\n' >&2; exit 127 ;;
+	defer-once) [[ "\$count" != 1 ]] || { printf '[gh-transport] error_kind=github-api-read-deferred attempted=false deferred_by=local_admission retry_at=%s\n' "\$((\$(date +%s) + 2))" >&2; exit 75; } ;;
+	defer-far) printf '[gh-transport] error_kind=github-api-read-deferred attempted=false deferred_by=local_admission retry_at=%s\n' "\$((\$(date +%s) + 3000))" >&2; exit 75 ;;
+	defer-sent) printf '[gh-transport] error_kind=github-api-read-deferred attempted=true retry_at=%s\n' "\$(date +%s)" >&2; exit 75 ;;
 	malformed) printf '{broken\n'; exit 0 ;;
 	multiple) printf '{}\n{}\n'; exit 0 ;;
 	mixed) printf 'false\n{}\n'; exit 0 ;;
@@ -209,6 +212,10 @@ assert_read_transport pr 5xx-always 3 1 'source PR #42 in test/repo: HTTP 503 af
 assert_read_transport pr auth 1 1 'not retryable): gh: Forbidden (HTTP 403)'
 assert_read_transport pr missing-native 1 1 'exit 127, attempt 1; not retryable): [aidevops] gh shim: native gh not found'
 [[ "$(wc -l <"${TEST_ROOT}/read-error")" -eq 2 ]]
+RELEASE_SNAPSHOT_DEFER_JITTER=0 assert_read_transport pr defer-once 2 0 'local admission deferral; retrying'
+assert_read_transport pr defer-far 1 1 'GitHub read deferred'
+if grep -Fq 'not retryable' "${TEST_ROOT}/read-error"; then exit 1; fi
+assert_read_transport pr defer-sent 1 1 'not retryable'
 assert_read_transport pr malformed 1 1 'source PR #42 in test/repo: invalid JSON object (attempt 1)'
 assert_read_transport pr multiple 1 1 'invalid JSON object (attempt 1)'
 assert_read_transport pr mixed 1 1 'invalid JSON object (attempt 1)'
