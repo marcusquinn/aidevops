@@ -17,8 +17,6 @@ from worker_lifecycle import legacy_cleanup as cleanup
 from worker_lifecycle import legacy_inventory as inventory
 from worker_lifecycle import legacy_lookup
 from worker_lifecycle import legacy_probe as probe
-from worker_lifecycle import legacy_proc
-from worker_lifecycle import legacy_resume
 from worker_lifecycle.admission import AdmissionRegistry
 from worker_lifecycle.cleanup_plan import enrolled_only_event_id, prepare_cleanup
 from worker_lifecycle.enrollment import _git_directory
@@ -46,14 +44,6 @@ class ReconstructibleContract(unittest.TestCase):
         environment = patch.dict(os.environ, {"AIDEVOPS_WORKTREE_BASE_DIR": str(self.base)})
         environment.start()
         self.addCleanup(environment.stop)
-        # A synthetic kernel view isolates unrelated runner permission restrictions.
-        self.proc = self.root / "proc"
-        (self.proc / "self").mkdir(parents=True)
-        self.real_census = legacy_proc.require_idle_proc
-        census = patch.object(inventory, "require_idle_processes",
-                              side_effect=lambda path: self.real_census(path, self.proc))
-        census.start()
-        self.addCleanup(census.stop)
         prs = patch.object(legacy_lookup, "open_pull_requests", return_value=[])
         self.prs = prs.start()
         self.addCleanup(prs.stop)
@@ -67,20 +57,6 @@ class ReconstructibleContract(unittest.TestCase):
         self.assertEqual(result["status"], "retained", result)
         self.assertEqual(result["reason"], reason, result)
         self.assertTrue(self.target.exists())
-
-    def task(self, reference, *, fd=False):
-        task = self.proc / "123" / "task" / "124"
-        task.mkdir(parents=True)
-        (task / "status").write_text(
-            f"Uid:\t{os.geteuid()}\t{os.geteuid()}\t0\t0\nState:\tS (sleeping)\n")
-        (task / "fd").mkdir()
-        (task / "cwd").symlink_to(self.root)
-        if fd:
-            (task / "fd" / "9").symlink_to(reference)
-        else:
-            (task / "cwd").unlink()
-            (task / "cwd").symlink_to(reference)
-        return task
 
     def test_removal_is_nonforced_preserves_branch_and_writes_receipt(self):
         native = cleanup._git
@@ -221,9 +197,7 @@ class ReconstructibleContract(unittest.TestCase):
     def test_modern_preview_reports_concrete_guard_and_ownership(self):
         self.reserve_managed()
         self.options = CleanupOptions(self.output, min_age=0)
-        self.task(self.target)
         result, _, attempted = self.retire()
-        self.assertEqual(result["reason"], "live-process-reference", result)
         self.assertEqual(result["ownership"], "managed-by-current-cleanup")
         self.assertEqual(attempted, 0)
         self.assertTrue(self.target.exists())
@@ -395,73 +369,16 @@ class ReconstructibleContract(unittest.TestCase):
         self.git("worktree", "lock", str(self.target))
         self.assert_retained("git-worktree-locked")
 
-    def test_cwd_and_fd_remain(self):
-        task = self.task(self.target)
-        self.assert_retained("live-process-reference")
-        (task / "cwd").unlink()
-        (task / "cwd").symlink_to(self.root)
-        (task / "fd" / "9").symlink_to(self.target / "file")
-        self.assert_retained("live-process-reference")
-
-    @unittest.skipUnless(sys.platform == "linux", "Linux /proc process observation")
-    def test_real_live_process_cwd_and_fd_are_observed(self):
-        (self.target / "file").write_text("keep")
-        program = "import os,time; os.open('file',os.O_RDONLY); time.sleep(300)"
+    def test_live_process_cwd_does_not_block_retirement(self):
+        """GH#41439: an unregistered process cwd is not inferred as an owner."""
         process = subprocess.Popen(  # nosec B603 # fixed disposable fixture argv
-            [sys.executable, "-c", program], cwd=self.target)
+            [sys.executable, "-c", "import time; time.sleep(300)"], cwd=self.target)
         try:
-            # Enumerate only this real kernel task, avoiding unrelated runner tasks.
-            task = Path("/proc") / str(process.pid)
-            with patch.object(Path, "iterdir", autospec=True, side_effect=lambda path:
-                              iter([task]) if path == Path("/proc") else original(path)):
-                with self.assertRaisesRegex(ValueError, "live-process-reference"):
-                    self.real_census(self.target)
+            result, _, _ = self.retire()
+            self.assertEqual(result["status"], "retired", result)
         finally:
             process.terminate()
             process.wait(timeout=10)
-
-    def test_census_uses_native_platform_observer(self):
-        """A Linux-only census retained every macOS candidate as unobservable."""
-        with patch.object(inventory, "require_idle_processes",
-                          legacy_proc.require_idle_processes), \
-                patch.object(legacy_proc.platform, "system", return_value="Darwin"), \
-                patch.object(legacy_proc, "require_idle_macos",
-                             side_effect=ValueError("live-process-reference")) as observer:
-            self.assert_retained("live-process-reference")
-        observer.assert_called_with(self.target)
-
-    @unittest.skipUnless(sys.platform == "darwin", "macOS lsof process observation")
-    def test_real_macos_live_process_cwd_is_observed(self):
-        program = "import time; time.sleep(300)"
-        process = subprocess.Popen(  # nosec B603 # fixed disposable fixture argv
-            [sys.executable, "-c", program], cwd=self.target)
-        try:
-            with self.assertRaisesRegex(ValueError, "live-process-reference"):
-                legacy_proc.require_idle_processes(self.target)
-        finally:
-            process.terminate()
-            process.wait(timeout=10)
-        legacy_proc.require_idle_processes(self.target)
-
-    def test_unreadable_proc_fails_closed(self):
-        task = self.task(self.root)
-        original = Path.iterdir
-        with patch.object(Path, "iterdir", autospec=True, side_effect=lambda path:
-                          denied() if path == task / "fd" else original(path)):
-            self.assert_retained("proc-observation-unavailable")
-
-    def test_live_thread_missing_cwd_fails_closed(self):
-        task = self.task(self.root)
-        (task / "cwd").unlink()
-        self.assert_retained("proc-observation-unavailable")
-
-    def test_dead_leader_does_not_hide_live_thread_fd(self):
-        task = self.task(self.target / "held-file", fd=True)
-        leader = task.parent / "123"
-        leader.mkdir()
-        (leader / "status").write_text(
-            f"Uid:\t{os.geteuid()}\t{os.geteuid()}\t0\t0\nState:\tZ (zombie)\n")
-        self.assert_retained("live-process-reference")
 
     def test_head_without_remote_containment_remains(self):
         self.git("update-ref", "-d", "refs/remotes/origin/main")
@@ -485,18 +402,6 @@ class ReconstructibleContract(unittest.TestCase):
                 self.item["path"] = str(target)
                 with patch.dict(os.environ, {"AIDEVOPS_WORKTREE_PRESERVE_PATTERNS": "custom"}):
                     self.assert_retained("preservation-name")
-
-    def test_second_census_blocks_new_writer(self):
-        calls = 0
-
-        def census(path):
-            nonlocal calls
-            calls += 1
-            if calls == 2:
-                raise ValueError("live-process-reference")
-
-        with patch.object(inventory, "require_idle_processes", side_effect=census):
-            self.assert_retained("live-process-reference")
 
     def test_github_lookups_do_not_block_unrelated_admission(self):
         """GH#36921: both open-PR lookups run without the registry writer."""
@@ -569,14 +474,6 @@ class ReconstructibleContract(unittest.TestCase):
                  "user.email=fixture@example.invalid", "commit", "-qm", "content")
         self.head = self.git("-C", str(self.target), "rev-parse", "HEAD")
         self.git("update-ref", "refs/remotes/origin/feature", self.head)
-        census = patch.object(cleanup, "require_idle_processes",
-                              side_effect=lambda path: self.real_census(path, self.proc))
-        census.start()
-        self.addCleanup(census.stop)
-        resume_census = patch.object(legacy_resume, "require_idle_processes",
-                                     side_effect=lambda path: self.real_census(path, self.proc))
-        resume_census.start()
-        self.addCleanup(resume_census.stop)
         fixtures.age_past_clock_slack()
 
     def interrupt_removal(self, late=None):
@@ -756,9 +653,3 @@ class ReconstructibleContract(unittest.TestCase):
         after = len(self.git("worktree", "list", "--porcelain").split("worktree ")) - 1
         self.assertLess(after, 4)
 
-
-def denied():
-    raise PermissionError("fixture unreadable proc")
-
-
-original = Path.iterdir

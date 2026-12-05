@@ -22,7 +22,6 @@ from .directory_handle import DirectoryHandle
 from .enrollment import _directory_inode
 from .filesystem import validate_private_path as _private
 from .foreign_proof import RECEIPT, prove, require_foreign_identity
-from .legacy_proc import require_idle_processes
 from .preservation import _helper, _retain_base, _snapshot, _verify
 from .retirement import (
     ArchiveTarget, _event, _event_id, _git, _lock, _preserved, _remove_private,
@@ -101,7 +100,6 @@ def _unchanged(path: Path, plan: dict, receipt: dict, found: dict) -> bool:
 
 
 def _relocate(store: LifecycleRegistry, path: Path, plan: dict, receipt: dict) -> None:
-    require_idle_processes(path)
     with DirectoryHandle(path) as original:
         found = foreign_marker(store, path)
         if not _unchanged(path, plan, receipt, found) or not original.matches_path():
@@ -226,7 +224,6 @@ def retire_foreign_worktree(
             if found is None:
                 raise StoreConflict("foreign-source-absent")
             proof = {**prove(path, bundle), "bundle": str(bundle or "")}
-            require_idle_processes(path)
             with DirectoryHandle(path):
                 plan = _new_plan(store, path, found, archive, proof)
         if not _plan_matches(plan, path, archive, generation):

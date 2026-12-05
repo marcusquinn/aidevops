@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from worker_lifecycle import interrupted_removal, never_owned, pull_requests, retirement
+from worker_lifecycle import interrupted_removal, pull_requests, retirement
 from worker_lifecycle.admission import AdmissionClosed, AdmissionRegistry
 from worker_lifecycle.cleanup import cleanup_pass, cleanup_worktree
 from worker_lifecycle.never_owned import reclaim_unowned, retire_enrolled_only
@@ -226,38 +226,13 @@ class RetirementContract(unittest.TestCase):
         self.assertEqual(self.retire()["status"], "retired")
         self.assertEqual((self.target / "replacement").read_text(), "keep")
 
-    def test_resume_plan_rechecks_live_source(self):
+    def test_process_cwd_in_registry_ended_tree_does_not_block_retirement(self):
+        """GH#41439: unregistered process cwd is not an owner on the registry path."""
         self.create()
-        with patch.object(retirement, "_finish", side_effect=OSError("interrupted")):
-            with self.assertRaisesRegex(OSError, "interrupted"):
-                self.retire()
         previous = Path.cwd()
         try:
-            os.chdir(self.target)
-            with self.assertRaisesRegex(ValueError, "live-process-reference"):
-                self.retire()
-            self.assertTrue(self.target.is_dir())
-        finally:
-            os.chdir(previous)
-        self.assertEqual(self.retire()["status"], "retired")
-
-    def test_resume_move_rechecks_private_tree_not_public_replacement(self):
-        self.create()
-        self.interrupt_after_move()
-        plan = retirement._event(
-            self.store, retirement._event_id(self.generation, "planned"),
-        )
-        private = Path(plan["container"]) / "tree"
-        previous = Path.cwd()
-        try:
-            os.chdir(private)
-            with self.assertRaisesRegex(ValueError, "live-process-reference"):
-                self.retire()
-            self.assertTrue(private.is_dir())
-            self.target.mkdir()
             os.chdir(self.target)
             self.assertEqual(self.retire()["status"], "retired")
-            self.assertTrue(self.target.is_dir())
         finally:
             os.chdir(previous)
 
@@ -1131,18 +1106,6 @@ class RetirementContract(unittest.TestCase):
                          ("reclaim-refused", "evidence-changed"))
         self.assertTrue((self.target / "late.txt").exists())
         self.assertEqual(self.admission_state(generation), "open")
-
-    def test_reclaim_unowned_live_process_refuses_before_authorization(self):
-        """A never-owned tree has no runs to observe, so the census gates authorization."""
-        generation = self.unowned_fixture()
-        with patch.object(never_owned, "require_idle_processes",
-                          side_effect=ValueError("live-process-reference")):
-            result = self.reclaim()
-        self.assertEqual((result["status"], result["reason"]),
-                         ("reclaim-refused", "live-process-reference"))
-        self.assertTrue(self.target.exists())
-        self.assertEqual(self.admission_state(generation), "open")
-        self.assertIsNone(retirement._event(self.store, unowned_event_id(generation)))
 
     def test_reclaim_unowned_reader_requires_recorded_facts(self):
         generation = self.unowned_fixture()

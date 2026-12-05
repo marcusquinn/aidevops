@@ -84,7 +84,7 @@ from unavailable observations. Other operating systems retain these candidates.
 GitHub PR lookups release the registry writer, because SQLite does not serialize
 GitHub state and a lookup can outlast the admission busy timeout (GH#36921).
 Under the reacquired registry writer, eligibility, the fetched GitHub PR absence,
-registered writers and the process census are checked again immediately before
+registered writers are checked again immediately before
 native `git worktree remove` **without `--force`**. Branches are never deleted. The event
 journal records the exact plan before deletion, then a
 `reconstructible-worktree-removing` start (with its validation boundary) that
@@ -93,7 +93,7 @@ commits as the writer is released for the removal, and a
 commit presence and the unchanged branch ref under the reacquired writer. A
 removal that timed out or was interrupted resumes on a later pass ahead of other
 class checks, like the private-tree path: the remaining tree must keep its
-identity, an idle census and ended registered writers, and every remaining
+identity and ended registered writers (no process census, GH#41439), and every remaining
 Git-visible path must predate the boundary (deletions only) before a forced
 removal finishes it. Any later change retains the tree as
 `interrupted-removal-content-changed`; preview reports `pending-retry`. Results identify the class; receipts

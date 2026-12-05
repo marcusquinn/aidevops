@@ -26,7 +26,6 @@ from .interrupted_removal import (
     BOUNDARY, native_timeout, removal_started, require_removable, restore_git_link,
     validation_boundary,
 )
-from .legacy_proc import require_idle_processes
 from .enrollment import (
     MARKER, _directory_inode, _git_directory, _read_marker,
 )
@@ -155,8 +154,8 @@ def _new_plan(
 def _relocate_source(
     store: LifecycleRegistry, path: Path, plan: dict, receipt: dict,
 ) -> None:
-    # Check before opening our own directory handle, including on plan retries.
-    require_idle_processes(path)
+    # No process census: registered-runs-ended plus the snapshot comparison
+    # below prove no writer and no change; unregistered writers are not owners.
     with DirectoryHandle(path) as original:
         prepared = prepare_cleanup(store, path)
         if (prepared["generation_id"] != plan["generation_id"]
@@ -217,8 +216,7 @@ def _remove_private(
     """Remove the private tree; `identity` binds it to its plan (foreign: marker bytes)."""
     target, admin = Path(plan["container"]) / "tree", Path(plan["git_directory"])
     generation = plan["generation_id"]
-    # Never census a replacement at the public path after private relocation.
-    require_idle_processes(target)
+    # Snapshot, inode, marker and deletion-only checks bind the private tree.
     started, boundary = _removal_start(store, generation), validation_boundary()
     with DirectoryHandle(target) as tree, DirectoryHandle(admin) as metadata:
         if started is not None:
@@ -328,9 +326,6 @@ def retire_worktree(
     with _lock(store, generation):
         plan = _event(store, _event_id(generation, "planned"))
         if plan is None:
-            # Census before prepare closes admission permanently; the
-            # relocation guard still re-checks after the plan is recorded.
-            require_idle_processes(path)
             prepared = prepare_retirement(store, path, generation, archive.recover)
             if prepared["status"] != "registered-runs-ended":
                 return prepared

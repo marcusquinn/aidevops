@@ -76,11 +76,7 @@ class ForeignRetirementContract(unittest.TestCase):
         )
 
     def isolate_census(self):
-        """Isolate from this host's unrelated, unreadable /proc entries."""
-        for module in (retirement, foreign_retirement):
-            patcher = patch.object(module, "require_idle_processes")
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        """Retained for call sites: foreign retirement runs no process census (GH#41439)."""
 
     def rescue(self):
         """Export, import into a fresh worktree and verify; return the bundle."""
@@ -351,9 +347,7 @@ class ForeignRetirementContract(unittest.TestCase):
         with patch.object(retirement, "_git", side_effect=interrupted):
             with self.assertRaisesRegex(OSError, "fixture interruption"):
                 self.retire()
-        # Isolate link restoration from this host's unrelated protected processes.
-        with patch.object(retirement, "require_idle_processes"):
-            result = self.retire(generation=generation)
+        result = self.retire(generation=generation)
         self.assertEqual(result["status"], "retired")
 
 

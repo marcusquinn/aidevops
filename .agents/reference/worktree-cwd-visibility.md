@@ -286,17 +286,26 @@ until the operator reviews and reinstalls the inspector. On a Linux fixture with
 
 ### Registry full-reference inspection (separate opt-in)
 
-The registry retirement observer is stricter than the legacy CWD provider: it
-checks every thread's CWD and open-file references before planning, relocating
-and removing a tree. A successful legacy CWD diagnostic or sealed legacy receipt
-is not substitute evidence. Its path-free `process_observation` refusal identifies
-the actual PID/TID, failed stage, inspector status and daemon-exemption failure.
-Do not stop an SSH session or weaken the daemon-age check merely to clear this hold.
+Registry-proven retirement (`retirement.py`) no longer runs a process census
+(GH#41439): `registered-runs-ended`, closed admission, the archive snapshot
+comparison, inode/marker binding and deletion-only removal prove no writer and no
+change, so an unrelated same-UID process such as `ssh-agent` cannot block it.
+Unregistered writers are not inferred from cwd; a write after archiving changes the
+snapshot and retains the tree.
+
+Classes with no registry run history (never-owned, legacy inventory/cleanup/resume,
+foreign) also run no process CWD or open-file census (GH#41439). Never-owned reclaim
+checks no prior binding or creation receipt, clean remote-contained Git state and
+an unchanged evidence fingerprint before closing admission. Legacy paths retain
+their age, ownership/admission, work-preservation or reconstructibility checks;
+foreign retirement requires a foreign unregistered marker and verified rescue or
+clean-pushed proof. Identity binding, snapshot comparisons and journaled removal
+remain; these paths do not provide a live-process guard.
 
 After explicit operator review and installation of the updated root-owned inspector,
 `AIDEVOPS_PROTECTED_PROC_INSPECTION=1` enables its `--references PID CANDIDATE` mode
-for the normal guarded registry operation. This flag does not install anything or
-grant privilege. The new mode is disabled by default, on NixOS and during explicit
+for explicit diagnostic callers, not lifecycle retirement. This flag does not install
+anything or grant privilege. The mode is disabled by default, on NixOS and during explicit
 maintenance. It uses only the validated fixed inspector path and resolved trusted
 sudo executable; no PATH-selected executable, interactive prompt or broad sudo fallback.
 
@@ -307,8 +316,9 @@ device/inode. It emits no CWDs, descriptor targets, arguments or environment dat
 The child arms its own two-second deadline; the caller bounds the sudo wait to three seconds.
 The caller validates the binding again. This is a fresh bounded census, not an
 atomic snapshot, future-writer exclusion, reusable lifetime proof or deletion permit.
-Unknown, partial, timed-out, mismatched or legacy-only output retains the worktree.
-The existing owner, admission, preservation and repeated retirement checks still apply.
+Unknown, partial, timed-out, mismatched or legacy-only output cannot establish that
+references are clear. This optional diagnostic does not replace the lifecycle owner,
+admission, preservation or repeated retirement checks.
 
 Existing root-owned copies are not updated by a source merge or ordinary user-space
 deployment. Review the expanded privilege scope before any operator-owned upgrade;
