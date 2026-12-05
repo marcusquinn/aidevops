@@ -2689,7 +2689,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [ ] t19554 Staging sweep re-reports empty or unverifiable retirement containers every pass #auto-dispatch #bug ref:GH#41545
 
-- [ ] t19555 privacy guard: match private entity names case-insensitively in public GitHub writes #auto-dispatch #bug #security ref:GH#41552
+- [x] t19555 privacy guard: match private entity names case-insensitively in public GitHub writes #auto-dispatch #bug #security ref:GH#41552 pr:#41554 completed:2026-12-05
 
 ## In Progress
 
@@ -6357,4 +6357,4 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
   - [ ] t19548 worktrees: opt-in macOS worktree volume outside Time Machine local snapshots, with same-volume dependency seed #performance #interactive tier:standard parent:t19545 blocked-by:t19546,t19529,t19547 ref:GH#41531 logged:2026-12-05
   - [ ] t19549 planning: monthly todo/done archive for completed TODO entries and pruning of finished-task briefs #enhancement #interactive tier:standard parent:t19545 ref:GH#41532 logged:2026-12-05
 
-- [ ] t19551 worktree-add test suites fail on macOS with state-parent-must-be-canonical (pre-existing on main) #bug #auto-dispatch tier:standard ref:GH#41540 logged:2026-12-05
+- [x] t19551 worktree-add test suites fail on macOS with state-parent-must-be-canonical (pre-existing on main) #bug #auto-dispatch tier:standard ref:GH#41540 pr:#41548 logged:2026-12-05 completed:2026-12-05
