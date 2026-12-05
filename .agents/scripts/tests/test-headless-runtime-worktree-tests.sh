@@ -13,6 +13,10 @@ if [[ -z "${SCRIPT_DIR:-}" ]]; then
 	SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fi
 
+# GH#41376: the ownership fence re-reads unknown/lost results with a backoff;
+# keep the pause out of these tests (the fence cases drive the retries directly).
+export AIDEVOPS_OWNERSHIP_FENCE_RETRY_DELAY=0
+
 # shellcheck source=./test-headless-runtime-worktree-tests-claims.sh
 # shellcheck disable=SC1091  # test module resolved at runtime via $SCRIPT_DIR
 source "${SCRIPT_DIR}/test-headless-runtime-worktree-tests-claims.sh"

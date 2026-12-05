@@ -69,6 +69,10 @@ _HRW_WORKTREE_RECLAIM_TRANSFERRED="transferred"
 _HRW_WORKTREE_RECLAIM_VACATED="vacated"
 _HRW_WORKTREE_RECLAIM_OUTCOME=""
 _HRW_REASON_OWNERSHIP_LOST="worker_ownership_lost"
+# GH#41376: the pre-model fence could not read ownership at all (persistent
+# transient failure). Distinct from a confirmed loss so the release projection
+# never assumes another owner exists.
+_HRW_REASON_OWNERSHIP_UNKNOWN="worker_ownership_unknown"
 # GH#37984: a watchdog hard-kill records no worker decision, so its release
 # must stay stall-class (watchdog_kill:*) for checkpoint approval/stall routes.
 _HRW_RESULT_WATCHDOG_STALL_KILLED="watchdog_stall_killed"
@@ -490,14 +494,18 @@ _cmd_run_finish() {
 	# (dispatch-dedup-helper.sh:1044), so this is safe — if a worker DID
 	# create a PR with Closes, the PR-based dedup signal still wins and the
 	# CLAIM_RELEASED comment is redundant operational metadata.
-	if [[ "$ledger_status" == "$_HRW_STATUS_FAIL" && "${_run_failure_reason:-}" == "$_HRW_REASON_OWNERSHIP_LOST" ]]; then
-		# Another owner took the issue after dispatch. Terminalize only this
-		# worker's lease; do not run recovery or mutate the new owner's issue state.
-		_hrw_release_dispatch_claim "$session_key" "$_HRW_REASON_OWNERSHIP_LOST"
+	if [[ "$ledger_status" == "$_HRW_STATUS_FAIL" &&
+		("${_run_failure_reason:-}" == "$_HRW_REASON_OWNERSHIP_LOST" ||
+		"${_run_failure_reason:-}" == "$_HRW_REASON_OWNERSHIP_UNKNOWN") ]]; then
+		# Another owner took the issue after dispatch (or ownership could not be
+		# read at all). Terminalize only this worker's lease; do not run recovery.
+		# The release projection re-reads the issue and only clears state this
+		# runner still solely owns (GH#41376).
+		_hrw_release_dispatch_claim "$session_key" "$_run_failure_reason"
 		_HRW_TERMINAL_OUTCOME="$_HRW_TELEMETRY_FAILED"
 		_HRW_FINAL_RUNTIME_EVENT="$_HRW_EVENT_FAILED"
 		_HRW_FINAL_RUNTIME_STATUS="$_HRW_STATUS_FAILED"
-		_HRW_FINAL_RUNTIME_CLASSIFICATION="$_HRW_REASON_OWNERSHIP_LOST"
+		_HRW_FINAL_RUNTIME_CLASSIFICATION="$_run_failure_reason"
 	elif [[ "$ledger_status" == "$_HRW_STATUS_FAIL" ]]; then
 		_hrw_finish_failed_run "$session_key" "$work_dir" "$external_terminal_confirmed"
 	elif [[ "$ledger_status" == "rate_limit_fast" ]]; then

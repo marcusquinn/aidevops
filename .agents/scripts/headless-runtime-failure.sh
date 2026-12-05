@@ -1112,6 +1112,59 @@ _hrff_revisit_merged_partial() (
 )
 
 #######################################
+# GH#41376: project the issue after a worker_ownership_lost or
+# worker_ownership_unknown release. The preserve-on-loss rule assumes another
+# owner holds the issue, so it applies only when the live state shows one
+# (another assignee, status:in-review, closed, no-auto-dispatch, or no
+# dispatch-owned status at all). When the issue still names this runner as its
+# sole assignee with an active status, nobody else will work it: release it like
+# an ordinary failed attempt so it is redispatchable immediately. An unreadable
+# issue keeps its labels but still retires this attempt's lease so dedup does
+# not wait for the full lease expiry. Returns non-zero only when a status
+# projection fails, so the caller keeps retry evidence.
+#
+# Args: $1 = issue_number, $2 = repo_slug, $3 = runner_name, $4 = reason,
+#       $5 = session_key (optional)
+#######################################
+_hrff_project_ownership_release() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local runner_name="$3"
+	local reason="$4"
+	local session_key="${5:-}"
+	local issue_json="" issue_endpoint=""
+	printf -v issue_endpoint 'repos/%s/issues/%s' "$repo_slug" "$issue_number"
+	if ! issue_json=$(gh api "$issue_endpoint" 2>/dev/null) ||
+		! jq -e 'type == "object" and (.labels | type) == "array" and (.assignees | type) == "array"' <<<"$issue_json" >/dev/null 2>&1; then
+		_hrff_emit_release_terminal_lease "$issue_number" "$repo_slug" "$session_key"
+		print_warning "Ownership of #${issue_number} unreadable after ${reason}; preserving labels and retiring this attempt's lease"
+		return 0
+	fi
+	# aidevops:trust-boundary — only a sole-assignee, still-active issue that
+	# names this runner is released; every other shape belongs to someone else.
+	if ! jq -e --arg runner "$runner_name" --arg open "$_HRFF_OPEN_ISSUE_STATE" '
+		.state == $open and .pull_request == null
+		and ([.assignees[]?.login] == [$runner])
+		and ([.labels[]?.name] as $labels
+			| (($labels | index("status:in-progress")) != null or ($labels | index("status:queued")) != null)
+			and (($labels | index("status:in-review")) == null)
+			and (($labels | index("no-auto-dispatch")) == null))
+	' <<<"$issue_json" >/dev/null 2>&1; then
+		print_info "Preserving live issue ownership for #${issue_number} after ${reason}"
+		return 0
+	fi
+	if declare -F clear_active_status_on_release >/dev/null 2>&1 &&
+		! clear_active_status_on_release "$issue_number" "$repo_slug" "$runner_name" available; then
+		print_warning "Failed to release #${issue_number} after ${reason}; retaining retry evidence"
+		return 1
+	fi
+	_hrff_emit_release_terminal_lease "$issue_number" "$repo_slug" "$session_key"
+	_unlock_issue_after_dispatch_release "$issue_number" "$repo_slug"
+	print_info "Released #${issue_number} after ${reason}: observed state still names ${runner_name} as sole owner"
+	return 0
+}
+
+#######################################
 # Project issue lifecycle state after a persisted CLAIM_RELEASED comment.
 # Reason-specific paths preserve state that authoritative handoffs already
 # projected; the default path clears active status so re-dispatch is not
@@ -1144,9 +1197,10 @@ _hrff_project_post_release_state() {
 		_hrff_project_merged_no_progress "$issue_number" "$repo_slug" "$runner_name"
 		return $?
 	fi
-	if [[ "$reason" == "${_HRW_REASON_OWNERSHIP_LOST:-worker_ownership_lost}" ]]; then
-		print_info "Preserving live issue ownership for #${issue_number} after worker ownership loss"
-		return 0
+	if [[ "$reason" == "${_HRW_REASON_OWNERSHIP_LOST:-worker_ownership_lost}" ||
+		"$reason" == "${_HRW_REASON_OWNERSHIP_UNKNOWN:-worker_ownership_unknown}" ]]; then
+		_hrff_project_ownership_release "$issue_number" "$repo_slug" "$runner_name" "$reason" "$session_key"
+		return $?
 	fi
 	if [[ "$reason" == "${_HRW_REASON_DRAFT_CHECKPOINT:-worker_draft_checkpoint}" ]]; then
 		_hrff_project_draft_checkpoint "$issue_number" "$repo_slug" "$runner_name"
@@ -1394,7 +1448,7 @@ _hrff_retry_class_for_reason() {
 	opencode_version_pin_failed | canary_failed | worker_prepare_failed | duplicate_session | \
 		worker_noop_zero_output | crash_during_startup | access_denied | auth_error | rate_limit* | provider_error | model_unavailable | \
 		startup_no_model_activity | service_interruption_exhausted | worker_runtime_not_invoked | worker_not_launched | \
-		worker_sensitive_temp_preflight_failed | worker_ownership_lost | worker_ledger_ready_failed | \
+		worker_sensitive_temp_preflight_failed | worker_ownership_lost | worker_ownership_unknown | worker_ledger_ready_failed | \
 		worker_claim_ready_transition_failed | signal_terminated_continue | watchdog_stall_killed | \
 		admission_contention)
 		printf '%s\n' "$_HRFF_RETRY_CLASS_INFRASTRUCTURE"

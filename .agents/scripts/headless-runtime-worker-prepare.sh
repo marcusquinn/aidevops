@@ -201,16 +201,122 @@ _hrw_verify_dispatch_ownership() {
 		return 1
 	fi
 
-	local ownership_output=""
-	local ownership_rc=0
-	ownership_output=$("$ownership_helper" verify-worker-ownership \
-		"$issue_number" "$repo_slug" "$runner_login" 2>&1) || ownership_rc=$?
-	if [[ "$ownership_rc" -eq 0 ]]; then
-		_hrw_ownership_log info "$ownership_output"
+	_hrw_verify_issue_worker_ownership "$ownership_helper" "$issue_number" "$repo_slug" "$runner_login"
+	return $?
+}
+
+#######################################
+# GH#41376: persist one bounded, non-secret ownership-fence line so rc 1 (lost)
+# versus rc 2 (unknown) can be told apart after the prelaunch worker's stderr is
+# gone. Appends to pulse.log (LOGFILE when the caller set it). Never fatal.
+#
+# Args: $1 = issue number, $2 = read attempt number, $3 = rc, $4 = fence output
+#######################################
+_hrw_ownership_fence_persist() {
+	local issue_number="$1"
+	local read_attempt="$2"
+	local fence_rc="$3"
+	local fence_output="$4"
+	local log_file="${LOGFILE:-${HOME}/.aidevops/logs/pulse.log}"
+	local summary=""
+	if declare -F _headless_private_workload_enabled >/dev/null 2>&1 &&
+		_headless_private_workload_enabled; then
 		return 0
 	fi
-	_hrw_ownership_log warning "worker ownership unavailable issue=${issue_number} repo=${repo_slug} runner=${runner_login} rc=${ownership_rc}: ${ownership_output}"
+	summary=$(printf '%s' "$fence_output" | tr '\n\r' '  ' | tr -d '\000-\010\013\014\016-\037' | cut -c1-600) || summary=""
+	[[ "$issue_number" =~ ^[0-9]+$ ]] || issue_number="unknown"
+	mkdir -p "${log_file%/*}" 2>/dev/null || return 0
+	printf '[%s] [ownership-fence] issue=#%s read=%s rc=%s: %s\n' \
+		"$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf unknown)" \
+		"$issue_number" "$read_attempt" "$fence_rc" "$summary" >>"$log_file" 2>/dev/null || true
+	return 0
+}
+
+#######################################
+# GH#41376: sleep between ownership re-reads. A non-numeric or zero delay
+# disables the pause (tests); the pause grows linearly with the re-read count.
+#
+# Args: $1 = re-read count already used (1-based)
+#######################################
+_hrw_ownership_fence_backoff() {
+	local reread_count="$1"
+	local delay="${AIDEVOPS_OWNERSHIP_FENCE_RETRY_DELAY:-2}"
+	[[ "$delay" =~ ^[0-9]+$ && "$reread_count" =~ ^[0-9]+$ ]] || return 0
+	[[ "$delay" -gt 0 ]] || return 0
+	sleep "$((delay * reread_count))"
+	return 0
+}
+
+#######################################
+# GH#41376: pre-model ownership fence for a plain issue worker. The helper
+# returns 0 (valid), 1 (state disagrees) or 2 (read failed). A failed read is
+# retried a bounded number of times; a disagreement is re-read once so
+# read-after-write lag right after the queued->in-progress transition cannot
+# read as a loss. A degraded read that reports unparseable state is unknown,
+# not a loss. The final class is left in _HRW_OWNERSHIP_FENCE_OUTCOME
+# (lost|unknown) for the caller's failure reason.
+#
+# Args: $1 = helper, $2 = issue, $3 = repo slug, $4 = runner login
+# Returns: 0 when ownership is valid, 1 otherwise
+#######################################
+_hrw_verify_issue_worker_ownership() {
+	local ownership_helper="$1"
+	local issue_number="$2"
+	local repo_slug="$3"
+	local runner_login="$4"
+	local unknown_retries="${AIDEVOPS_OWNERSHIP_FENCE_UNKNOWN_RETRIES:-2}"
+	local lost_rereads=1
+	local unknown_used=0 lost_used=0 read_attempt=0
+	local ownership_output="" ownership_rc=0 outcome=""
+	[[ "$unknown_retries" =~ ^[0-9]+$ ]] || unknown_retries=2
+	_HRW_OWNERSHIP_FENCE_OUTCOME=""
+
+	while true; do
+		read_attempt=$((read_attempt + 1))
+		ownership_rc=0
+		ownership_output=$("$ownership_helper" verify-worker-ownership \
+			"$issue_number" "$repo_slug" "$runner_login" 2>&1) || ownership_rc=$?
+		if [[ "$ownership_rc" -eq 0 ]]; then
+			_hrw_ownership_log info "$ownership_output"
+			return 0
+		fi
+		_hrw_ownership_fence_persist "$issue_number" "$read_attempt" "$ownership_rc" "$ownership_output"
+		if [[ "$ownership_rc" -eq 1 && "$ownership_output" != *"state=unparseable"* ]]; then
+			outcome="lost"
+			if [[ "$lost_used" -lt "$lost_rereads" ]]; then
+				lost_used=$((lost_used + 1))
+				_hrw_ownership_log info "ownership disagreement on issue=${issue_number}; re-reading before concluding loss (re-read ${lost_used}/${lost_rereads})"
+				_hrw_ownership_fence_backoff "$lost_used"
+				continue
+			fi
+		else
+			outcome="unknown"
+			if [[ "$unknown_used" -lt "$unknown_retries" ]]; then
+				unknown_used=$((unknown_used + 1))
+				_hrw_ownership_log info "ownership read unavailable on issue=${issue_number} rc=${ownership_rc}; retrying (retry ${unknown_used}/${unknown_retries})"
+				_hrw_ownership_fence_backoff "$unknown_used"
+				continue
+			fi
+		fi
+		break
+	done
+	_HRW_OWNERSHIP_FENCE_OUTCOME="$outcome"
+	_hrw_ownership_log warning "worker ownership unavailable issue=${issue_number} repo=${repo_slug} runner=${runner_login} rc=${ownership_rc} class=${outcome}: ${ownership_output}"
 	return 1
+}
+
+#######################################
+# GH#41376: print the prelaunch failure reason for the last failed fence run.
+# A persistent unknown read is distinct from a confirmed loss; anything else
+# (including stubbed fences that never set the outcome) stays a loss.
+#######################################
+_hrw_ownership_failure_reason() {
+	if [[ "${_HRW_OWNERSHIP_FENCE_OUTCOME:-}" == unknown ]]; then
+		printf '%s\n' "${_HRW_REASON_OWNERSHIP_UNKNOWN:-worker_ownership_unknown}"
+	else
+		printf '%s\n' "${_HRW_REASON_OWNERSHIP_LOST:-worker_ownership_lost}"
+	fi
+	return 0
 }
 
 _private_workload_directory_lock_key() {
@@ -427,8 +533,9 @@ _cmd_run_prepare() {
 		print_error "[lifecycle] sensitive_temp_preflight_failed role=${role} before runtime invocation"
 		return 86
 	fi
+	_HRW_OWNERSHIP_FENCE_OUTCOME=""
 	if [[ "$role" == "$_HRW_ROLE_WORKER" ]] && ! _hrw_verify_dispatch_ownership; then
-		_WORKER_PRELAUNCH_FAILURE_REASON="$_HRW_REASON_OWNERSHIP_LOST"
+		_WORKER_PRELAUNCH_FAILURE_REASON=$(_hrw_ownership_failure_reason)
 		return 1
 	fi
 
