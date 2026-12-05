@@ -211,9 +211,12 @@ test_merged_partial_selection() {
 		candidate="$repo_dir" candidate_branch="feature/gh26635" receipt_author="NONE" include_retired=0 action="" case_rc=0
 		_dlw_precreate_worktree 26635 "$repo_dir" || case_rc=$?
 		[[ "$action" == resume && "$case_rc" == 0 ]] || printf 'outsider_receipt_trusted\n'
-		exact_head_enabled=1 receipt_pr=901 receipt_author="MEMBER" action="" case_rc=0
+		exact_head_enabled=1 receipt_pr=901 receipt_author="MEMBER" pr_body=$'For\t#26635' action="" case_rc=0
 		_dlw_precreate_worktree 26635 "$repo_dir" || case_rc=$?
 		[[ "$action" == create && "$case_rc" == 0 ]] || printf 'older_receipt_free_merged_tree_reused\n'
+		pr_body="Refs #26635" action="" case_rc=0
+		_dlw_precreate_worktree 26635 "$repo_dir" || case_rc=$?
+		[[ "$action" == create && "$case_rc" == 0 ]] || printf 'refs_merged_tree_reused\n'
 		candidate="$dirty_dir" action="" case_rc=0
 		_dlw_precreate_worktree 26635 "$repo_dir" || case_rc=$?
 		[[ "$action" == resume && "$case_rc" == 0 ]] || printf 'receipt_free_dirty_checkpoint_abandoned\n'

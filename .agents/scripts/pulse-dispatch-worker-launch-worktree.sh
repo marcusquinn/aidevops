@@ -478,7 +478,7 @@ _dlw_reuse_head_delivered() {
 		printf '%s' "$prs" | jq -e --arg repo "$repo_slug" --arg head "$candidate_head" --arg issue "$issue_number" '
 			flatten | any(.merged_at != null and .head.sha == $head
 				and .head.repo.full_name == $repo and .base.repo.full_name == $repo
-				and ((.body // "") | test("(?i)\\b(for|ref|close[sd]?|fix(e[sd])?|resolve[sd]?)[ :]+#" + $issue + "(?![0-9])")))
+				and ((.body // "") | test("(?i)\\b(for|refs?|close[sd]?|fix(e[sd])?|resolve[sd]?)[[:space:]:]+#" + $issue + "(?![[:alnum:]_])")))
 		' >/dev/null 2>&1 || return 1
 	fi
 	_DLW_DELIVERED_PARTIAL_BRANCH="$branch"

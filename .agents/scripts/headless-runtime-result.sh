@@ -140,7 +140,7 @@ _run_result_recover_delivered_partial() {
 	jq -e --arg repo "$repo_slug" --arg head "$head" --arg issue "$issue_number" '
 		flatten | any(.merged_at != null and .head.sha == $head
 			and .head.repo.full_name == $repo and .base.repo.full_name == $repo
-			and ((.body // "") | test("(?i)\\b(for|ref)[ :]+#" + $issue + "(?![0-9])")))
+			and ((.body // "") | test("(?i)\\b(for|refs?)[[:space:]:]+#" + $issue + "(?![[:alnum:]_])")))
 	' <<<"$prs" >/dev/null 2>&1 || return 1
 	unset AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT AIDEVOPS_TERMINAL_BLOCKER_EXPLICIT_REASON
 	_run_result_label="$_RUN_RESULT_PREMATURE_EXIT"

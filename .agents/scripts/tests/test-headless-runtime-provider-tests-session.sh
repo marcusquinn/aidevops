@@ -231,13 +231,13 @@ _test_recover_delivered_partial() {
 		local output_file="${TEST_ROOT}/delivered-partial-output" selected_model="fixture"
 		local fixture_state="merged" fixture_dirty="" fixture_live=1 reason="unknown" explicit=false
 		local _run_result_label="" _run_failure_reason="" _run_classification_source="" _run_classification_pattern=""
-		local AIDEVOPS_PR_REPAIR_NUMBER=""
+		local AIDEVOPS_PR_REPAIR_NUMBER="" fixture_body="For #77"
 		print_warning() { return 0; }
 		gh() {
 			[[ "$fixture_live" == 1 ]] || return 1
 			if [[ "$*" == *"commits/$merged_head/pulls?per_page=100"* ]]; then
 				if [[ "$fixture_state" == merged ]]; then
-					jq -cn --arg head "$merged_head" '[[{merged_at:"2026-12-01T00:00:00Z",body:"For #77",head:{sha:$head,repo:{full_name:"owner/one"}},base:{repo:{full_name:"owner/one"}}}]]'
+					jq -cn --arg head "$merged_head" --arg body "$fixture_body" '[[{merged_at:"2026-12-01T00:00:00Z",body:$body,head:{sha:$head,repo:{full_name:"owner/one"}},base:{repo:{full_name:"owner/one"}}}]]'
 				else
 					printf '[]\n'
 				fi
@@ -255,9 +255,11 @@ _test_recover_delivered_partial() {
 			return 0
 		}
 		local shape="" recovered=0
-		for shape in delivered explicit unsupported cooldown dirty ahead unreadable repair; do
-			fixture_state=merged fixture_dirty="" fixture_live=1 reason=unknown explicit=false AIDEVOPS_PR_REPAIR_NUMBER=""
+		for shape in delivered delivered_tab delivered_refs explicit unsupported cooldown dirty ahead unreadable repair; do
+			fixture_state=merged fixture_dirty="" fixture_live=1 reason=unknown explicit=false AIDEVOPS_PR_REPAIR_NUMBER="" fixture_body="For #77"
 			case "$shape" in
+			delivered_tab) fixture_body=$'For\t#77' ;;
+			delivered_refs) fixture_body="Refs #77" ;;
 			explicit) explicit=true ;;
 			unsupported) explicit=true reason=not_a_known_reason ;;
 			cooldown) reason=runner_capability_unmet ;;
@@ -269,7 +271,7 @@ _test_recover_delivered_partial() {
 			AIDEVOPS_TERMINAL_BLOCKER_EXPLICIT_REASON="$explicit" AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT="fixture"
 			recovered=0
 			_run_result_recover_delivered_partial "$reason" && recovered=1
-			if [[ "$shape" == delivered ]]; then
+			if [[ "$shape" == delivered* ]]; then
 				[[ "$recovered" == 1 && "$_run_result_label" == premature_exit && -z "${AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT:-}" ]] || printf 'partial_recovery_missing\n'
 			else
 				[[ "$recovered" == 0 && "${AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT:-}" == fixture ]] || printf 'partial_recovery_unsafe_%s\n' "$shape"
