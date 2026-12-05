@@ -20,7 +20,7 @@ Use this subagent for `/check-routines` follow-up, routine scheduler failures, s
 
 ## Primary helper
 
-Run deterministic checks first:
+Run deterministic checks first (`aidevops check-routines [--json] [--routine <id>]` is the CLI shortcut for `check`):
 
 ```bash
 ~/.aidevops/agents/scripts/routines-health-helper.sh check
