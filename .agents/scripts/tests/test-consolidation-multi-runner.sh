@@ -385,6 +385,97 @@ test_single_runner_acquire_create_release() {
 	return 0
 }
 
+# fixture_same_login_markers <peer-token> — our (legacy tokenless) marker id=101
+# plus a concurrent same-login process marker id=102 carrying <peer-token>.
+fixture_same_login_markers() {
+	local peer_token="$1"
+	jq -n --arg t "$peer_token" '
+		[
+			{"id": 101, "body": "<!-- consolidation-lock:runner=alice ts=2026-04-16T10:00:00Z -->", "created_at": "2026-04-16T10:00:00Z", "runner": "alice", "token": ""},
+			{"id": 102, "body": "<!-- consolidation-lock:runner=alice ts=2026-04-16T10:00:01Z token=\($t) -->", "created_at": "2026-04-16T10:00:01Z", "runner": "alice", "token": $t}
+		]
+	'
+}
+
+# GH#41566: two processes sharing one login must not both own the lock.
+test_same_login_concurrent_process_yields() {
+	setup_gh_stub
+	export GH_SELF_LOGIN="alice"
+	export GH_LOCK_MARKERS_JSON
+	GH_LOCK_MARKERS_JSON=$(fixture_same_login_markers "0-peer")
+	export GH_ISSUE_VIEW_LABELS="bug,tier:standard"
+	export GH_API_COMMENTS_JSON
+	GH_API_COMMENTS_JSON=$(fixture_two_substantive_comments_t2151)
+	export GH_ISSUE_LIST_CHILD_JSON="[]"
+	export GH_ISSUE_LIST_CHILD_CLOSED_JSON="[]"
+	export GH_ISSUE_CREATE_URL="https://github.com/owner/repo/issues/SHOULD_NOT_BE_CALLED"
+
+	local rc=0
+	_dispatch_issue_consolidation 100 "owner/repo" "/tmp/fake-path" || rc=$?
+
+	local failures=0 failmsg=""
+	if grep -q 'issue create' "$GH_LOG" 2>/dev/null; then
+		failures=$((failures + 1))
+		failmsg="${failmsg} | same-login loser created a child"
+	fi
+	if grep -qE 'api -X DELETE .*/issues/comments/102' "$GH_LOG" 2>/dev/null; then
+		failures=$((failures + 1))
+		failmsg="${failmsg} | loser deleted the peer process marker (id=102)"
+	fi
+	if [[ "$rc" -ne 0 ]]; then
+		failures=$((failures + 1))
+		failmsg="${failmsg} | dispatch returned $rc"
+	fi
+
+	if [[ $failures -eq 0 ]]; then
+		print_result "GH#41566 same-login concurrent process: loser yields, no duplicate child" 0
+	else
+		print_result "GH#41566 same-login concurrent process: loser yields, no duplicate child" 1 "$failmsg"
+	fi
+	teardown_gh_stub
+	return 0
+}
+
+test_same_login_concurrent_process_wins_keeps_peer_marker() {
+	setup_gh_stub
+	export GH_SELF_LOGIN="alice"
+	export GH_LOCK_MARKERS_JSON
+	GH_LOCK_MARKERS_JSON=$(fixture_same_login_markers "zz-peer")
+	export GH_ISSUE_VIEW_TITLE="test parent"
+	export GH_ISSUE_VIEW_BODY="Parent body"
+	export GH_ISSUE_VIEW_LABELS="bug,tier:standard"
+	export GH_API_COMMENTS_JSON
+	GH_API_COMMENTS_JSON=$(fixture_two_substantive_comments_t2151)
+	export GH_ISSUE_LIST_CHILD_JSON="[]"
+	export GH_ISSUE_LIST_CHILD_CLOSED_JSON="[]"
+	export GH_ISSUE_CREATE_URL="https://github.com/owner/repo/issues/9102"
+
+	local rc=0
+	_dispatch_issue_consolidation 100 "owner/repo" "/tmp/fake-path" || rc=$?
+
+	local failures=0 failmsg=""
+	if ! grep -q 'issue create' "$GH_LOG" 2>/dev/null; then
+		failures=$((failures + 1))
+		failmsg="${failmsg} | same-login winner did not create the child"
+	fi
+	if grep -qE 'api -X DELETE .*/issues/comments/102' "$GH_LOG" 2>/dev/null; then
+		failures=$((failures + 1))
+		failmsg="${failmsg} | winner deleted the peer process marker (id=102)"
+	fi
+	if grep -qE 'issue edit .* --remove-label consolidation-in-progress' "$GH_LOG" 2>/dev/null; then
+		failures=$((failures + 1))
+		failmsg="${failmsg} | winner cleared the label under a live peer marker"
+	fi
+
+	if [[ $failures -eq 0 ]]; then
+		print_result "GH#41566 same-login concurrent process: winner keeps peer marker and label" 0
+	else
+		print_result "GH#41566 same-login concurrent process: winner keeps peer marker and label" 1 "$failmsg"
+	fi
+	teardown_gh_stub
+	return 0
+}
+
 # -------------- 2. Race tiebreaker: lexicographically lowest wins --------------
 test_race_lexicographic_tiebreaker_loser_yields() {
 	setup_gh_stub
@@ -704,6 +795,8 @@ test_post_lock_listing_blocks_duplicate_child() {
 main() {
 	test_post_lock_listing_blocks_duplicate_child
 	test_single_runner_acquire_create_release
+	test_same_login_concurrent_process_yields
+	test_same_login_concurrent_process_wins_keeps_peer_marker
 	test_race_lexicographic_tiebreaker_loser_yields
 	test_race_lexicographic_tiebreaker_winner_proceeds
 	test_lock_label_blocks_child_exists
