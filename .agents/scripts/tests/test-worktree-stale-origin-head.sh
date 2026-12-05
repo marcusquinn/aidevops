@@ -228,7 +228,7 @@ _dlw_pre_runtime_failure() {
 	STUB_REQUESTED_RC="${4:-}"
 	return 0
 }
-launch_script="${TEST_SCRIPTS_DIR}/pulse-dispatch-worker-launch.sh"
+launch_script="${TEST_SCRIPTS_DIR}/pulse-dispatch-worker-launch-worktree.sh"
 eval "$(grep -E '^DLW_(LIVE_OWNER_REFUSED|BASE_BRANCH_MISSING|CANONICAL_REF_SHADOWED)_REASON=' "$launch_script")"
 eval "$(awk '/^_dlw_(report_precreate_failure|tag_base_branch_missing)\(\) \{/,/^}$/ { print }' "$launch_script")"
 _DLW_PRECREATE_FAILURE_REASON=""

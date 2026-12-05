@@ -219,6 +219,6 @@ catches this as an explicit fatal rather than a silent wrong-directory error.
   `reference/worker-diagnostics.md:375`
 - t2899 — default-branch guard on signal 2: PR #21045
 - Headless contract: `headless-runtime-contract.sh::append_worker_headless_contract`
-- Pre-creation: `pulse-dispatch-worker-launch.sh::_dlw_precreate_worktree`
+- Pre-creation: `pulse-dispatch-worker-launch-worktree.sh::_dlw_precreate_worktree`
 - Classification: `headless-runtime-helper.sh::_worker_produced_output`
 - Orphan log emitter: `headless-runtime-helper.sh::_handle_worker_branch_orphan`

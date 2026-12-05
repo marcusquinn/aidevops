@@ -1,6 +1,6 @@
 # Legacy Pulse compaction by dispatcher naming convention
 
-The generator in `pulse-dispatch-worker-launch.sh` (`_dlw_precreate_worktree`)
+The generator in `pulse-dispatch-worker-launch-worktree.sh` (`_dlw_create_continuation_worktree`)
 creates `feature/auto-YYYYMMDD-HHMMSS-gh<N>`. `worktree-paths.sh`
 (`aidevops_generate_worktree_path` / `aidevops_branch_slug`) makes its directory
 `<repo>-feature-auto-YYYYMMDD-HHMMSS-gh<N>`. Match the whole source basename,

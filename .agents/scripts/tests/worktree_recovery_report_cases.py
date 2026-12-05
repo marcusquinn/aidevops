@@ -19,7 +19,7 @@ HELPER = Path(__file__).resolve().parents[1] / "worktree-archive-helper.sh"
 
 class RecoveryReportCases:
     def test_name_contract_uses_pulse_generator_and_worktree_slug(self):
-        producer = (HELPER.parent / "pulse-dispatch-worker-launch.sh").read_text()
+        producer = (HELPER.parent / "pulse-dispatch-worker-launch-worktree.sh").read_text()
         assignment = next(line.strip() for line in producer.splitlines()
                           if line.strip().startswith('_branch="feature/auto-'))
         command = 'issue_number=123; ' + assignment + '; source "$1"; aidevops_branch_slug "$_branch"'
