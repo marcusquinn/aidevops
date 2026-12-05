@@ -54,6 +54,7 @@ fi
 # ---------------------------------------------------------------------------
 _write_todo_md() {
 	local repo_path="$1"
+	local target="${repo_path}/TODO.md"
 	local existing_tail=""
 	local existing_states=""
 	if [[ -f "${repo_path}/TODO.md" ]]; then
@@ -68,8 +69,81 @@ _write_todo_md() {
 		existing_states=$(awk '/^## User Routines$/{exit} /^- \[( |x)\] r[0-9]+ /{rest = substr($0, 7); split(rest, f, " "); print f[1] "|" substr($0, 4, 1)}' "${repo_path}/TODO.md")
 	fi
 
+	# t19532: build the new registry in a sibling temp file and publish it with
+	# an atomic mv only after it validates, so an interrupted run or a generator
+	# bug can never leave the live registry truncated or unschedulable.
+	local tmp_file
+	tmp_file=$(mktemp "${repo_path}/.TODO.md.XXXXXX") || {
+		print_error "Cannot create temp file in ${repo_path}; TODO.md left unchanged"
+		return 1
+	}
+	if ! _write_todo_md_content "$tmp_file" "$existing_tail" "$existing_states"; then
+		rm -f "$tmp_file"
+		print_error "Failed to generate routines registry; ${target} left unchanged"
+		return 1
+	fi
+	if ! _validate_routines_registry "$tmp_file"; then
+		rm -f "$tmp_file"
+		print_error "Generated routines registry failed validation; ${target} left unchanged"
+		return 1
+	fi
+	if [[ -f "$target" ]]; then
+		chmod --reference="$target" "$tmp_file" 2>/dev/null || chmod 644 "$tmp_file"
+	else
+		chmod 644 "$tmp_file"
+	fi
+	if ! mv -f "$tmp_file" "$target"; then
+		rm -f "$tmp_file"
+		print_error "Could not replace ${target}; left unchanged"
+		return 1
+	fi
+	return 0
+}
+
+# ---------------------------------------------------------------------------
+# _validate_routines_registry <file>
+# Validates with the scheduler's own _routine_extract_section (pulse-routines.sh)
+# in a subshell so the generator can never publish a file pulse would reject.
+# Returns 1 with the cause printed when invalid; 0 when valid or when the
+# validator module cannot be loaded (warned).
+# ---------------------------------------------------------------------------
+_validate_routines_registry() {
+	local file="$1"
+	local module="${SCRIPT_DIR}/pulse-routines.sh"
+	if [[ ! -f "$module" ]]; then
+		print_warning "pulse-routines.sh not found at ${module}; skipping registry validation"
+		return 0
+	fi
+	local rc=0
+	(
+		# shellcheck disable=SC1090  # path resolved at runtime
+		source "$module" >/dev/null 2>&1 || exit 3
+		declare -F _routine_extract_section >/dev/null 2>&1 || exit 3
+		_routine_extract_section "$file" >/dev/null
+	) || rc=$?
+	case "$rc" in
+	0) return 0 ;;
+	3)
+		print_warning "Could not load routines validator from ${module}; skipping registry validation"
+		return 0
+		;;
+	2) print_error "Generated registry has no routines registry section (validator rc=2)" ;;
+	*) print_error "Generated registry is malformed or has duplicate/misplaced sections (validator rc=${rc})" ;;
+	esac
+	return 1
+}
+
+# ---------------------------------------------------------------------------
+# _write_todo_md_content <out_file> <existing_tail> <existing_states>
+# Emits the full registry document into out_file (never the live TODO.md).
+# ---------------------------------------------------------------------------
+_write_todo_md_content() {
+	local out_file="$1"
+	local existing_tail="$2"
+	local existing_states="$3"
+
 	# Header
-	cat >"${repo_path}/TODO.md" <<'TODOEOF'
+	cat >"$out_file" <<'TODOEOF'
 # Routines
 
 Recurring operational jobs. Format reference: .agents/reference/routines.md
@@ -110,7 +184,7 @@ TODOEOF
 			else
 				enabled=" "
 			fi
-			printf '%s\n' "- [${enabled}] ${rid} ${title} ${schedule}${timezone_field} ${estimate} run:${script}" >>"${repo_path}/TODO.md"
+			printf '%s\n' "- [${enabled}] ${rid} ${title} ${schedule}${timezone_field} ${estimate} run:${script}" >>"$out_file"
 		done < <(get_core_routine_entries)
 	fi
 
@@ -118,9 +192,9 @@ TODOEOF
 	# had them, so a re-scaffold never discards user edits; otherwise seed
 	# the placeholder template for a brand-new repo.
 	if [[ -n "${existing_tail}" ]]; then
-		printf "\n%s\n" "${existing_tail}" >>"${repo_path}/TODO.md"
+		printf "\n%s\n" "${existing_tail}" >>"$out_file"
 	else
-		cat >>"${repo_path}/TODO.md" <<'TODOEOF'
+		cat >>"$out_file" <<'TODOEOF'
 
 ## User Routines
 
