@@ -41,7 +41,7 @@ Observed in GPLVault Updater 5.3.x:
 - **The real test**: `gv_api_manager()->set_initials()->client_schema()` (and `schema()`) inside `wp eval`. Success means updates can flow.
 - **`401 gv_api_not_activated` (error 7105)** on client-schema while status says activated: the update service does not recognise this instance. Clear Local Settings followed by Activate takes the "Already Active" shortcut and never registers a new instance, so it cannot fix this. If the same key works for other domains from the same server, collect the evidence and contact GPLVault support.
 - **Product ID** is the subscription ID shown in `gplvault_license_status` (`api_key_expirations` → `product_id`). The `id` in `gplvault_client_schema` is the updater plugin's catalogue entry; using it returns "No licensing resources exist".
-- Compare credentials across sites by hash (for example `substr(md5($key), 0, 8)`), never by printing the key.
+- Compare credentials across sites with a keyed hash, never by printing the key or a short unsalted digest such as a truncated MD5. Generate one random comparison secret for the session, pass it to each site in an environment variable, compare the full output of `hash_hmac('sha256', $key, getenv('AIDEVOPS_KEY_CMP_SECRET'))` (for example inside `wp eval`), and discard the secret afterwards. Equal outputs mean equal keys; nothing else about the key is revealed.
 
 ## Refreshing Stale Plugins From Sibling Sites
 
