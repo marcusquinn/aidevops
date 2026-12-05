@@ -15,13 +15,6 @@ const agentsDirectory = path.join(repositoryRoot, ".agents");
 const runtimeHelper = path.join(agentsDirectory, "scripts/team-interface-buzz-runtime.py");
 const privateTempParent = process.env.AIDEVOPS_TEMP_DIR
   || path.join(os.homedir(), ".aidevops/.agent-workspace/tmp");
-// Installed OpenCode ACP startup can exceed 60s on a heavily loaded host
-// (GH#41564); allow a larger per-response budget without changing the default.
-const requestedAcpTimeout = Number.parseInt(process.env.AIDEVOPS_TEST_ACP_TIMEOUT_MS || "", 10);
-const ACP_RESPONSE_TIMEOUT_MS = Number.isInteger(requestedAcpTimeout) && requestedAcpTimeout > 0
-  ? requestedAcpTimeout
-  : 60000;
-
 // Child processes belong to the fixture, not the invoking runtime's registry.
 // Apply deliberate fixture overrides after filtering, without mutating the parent.
 const fixtureEnvironment = {...process.env};
@@ -38,6 +31,16 @@ for (const key of Object.keys(fixtureEnvironment)) {
 const nativeGitLookup = spawnSync("/bin/sh", ["-c", "command -p -v git"], {encoding: "utf8"});
 const NATIVE_GIT = nativeGitLookup.stdout.trim();
 assert.ok(nativeGitLookup.status === 0 && NATIVE_GIT, "Native Git is unavailable on the system PATH");
+
+// Explicit env override wins; otherwise scale 60s by 1-minute load per CPU (idle hosts
+// keep 60s), capped at 10x. Installed OpenCode startup is slow under load.
+function resolveAcpTimeoutMs() {
+  const override = Number(process.env.AIDEVOPS_TEST_ACP_TIMEOUT_MS);
+  if (Number.isFinite(override) && override > 0) return override;
+  const loadPerCpu = os.loadavg()[0] / Math.max(1, os.cpus().length);
+  return Math.round(60000 * Math.min(10, Math.max(1, Math.ceil(loadPerCpu))));
+}
+const acpTimeoutMs = resolveAcpTimeoutMs();
 
 function requireSuccess(result, label) {
   assert.equal(result.status, 0, `${label} failed:\n${result.stderr || result.error || "unknown error"}`);
@@ -88,8 +91,13 @@ async function exchangeAcpStartup({command, cwd, environment, initialize, sessio
     }
     const timer = setTimeout(() => {
       responseWaiters.delete(id);
-      rejectResponse(new Error(`ACP response ${id} timed out after ${ACP_RESPONSE_TIMEOUT_MS}ms: ${stderr}`));
-    }, ACP_RESPONSE_TIMEOUT_MS);
+      child.kill("SIGKILL");
+      rejectResponse(new Error(
+        `ACP response ${id} timed out after ${acpTimeoutMs}ms `
+        + `(override with AIDEVOPS_TEST_ACP_TIMEOUT_MS; loadavg=${os.loadavg()[0].toFixed(1)}, `
+        + `cpus=${os.cpus().length}); stderr tail:\n${stderr.slice(-4000)}`,
+      ));
+    }, acpTimeoutMs);
     responseWaiters.set(id, (message) => {
       clearTimeout(timer);
       resolveResponse(message);
