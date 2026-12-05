@@ -74,8 +74,9 @@ PRIVATE_TREE_CHANGED = "private-worktree-changed"
 # A container whose tree and administration are gone: the journaled retirement cannot
 # resume (GH#41545). Reported once with a recovery that fits it.
 HALF_STATE = "staging-container-half-state"
-# Archive verification that keeps failing or timing out is terminal after this many
-# consecutive passes, so a large repository cannot retry forever (GH#41545).
+# Archive verification is terminal after this many recorded failures per container
+# and generation, cumulatively across passes; intervening holds do not reset the
+# budget, so a large repository cannot retry forever (GH#41545).
 VERIFY_FAILURE_LIMIT = 3
 VERIFY_FAILED = "retirement-staging-verify-failed"
 
@@ -105,9 +106,11 @@ def recovery_command(store, plan, reason):
 
 
 def _verify_failure_exhausted(store, container, plan):
-    """Record one verification-failure pass; True once the limit is reached.
+    """Record one verification failure; True once the cumulative limit is reached.
 
-    A failed write stays unrecorded so a later pass retries it.
+    Counts are scoped to this container and generation, not a consecutive streak.
+    Non-verification passes do not reset them. A failed write stays unrecorded so
+    a later pass retries it.
     """
     try:
         with store.connection(write=True) as connection:
@@ -130,8 +133,9 @@ def escalate_container(store, container, entry, error, outcome):
     The journal entry only suppresses repeat escalation; the sweep keeps retrying the
     journaled retirement every pass, and nothing here grants removal authority. Only
     a guard refusal (ValueError), a terminal half-state (missing tree) and an archive
-    verification failing VERIFY_FAILURE_LIMIT passes escalate; transient I/O, database and process
-    census failures stay `retained` (GH#41374), including a failed escalation write,
+    verification with VERIFY_FAILURE_LIMIT cumulative recorded failures escalate;
+    transient I/O, database and process census failures stay `retained` (GH#41374),
+    including a failed escalation write,
     which stays unrecorded so a later pass retries it.
     """
     kind, plan = entry

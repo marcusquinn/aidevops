@@ -958,7 +958,7 @@ class StagingSweepContract(unittest.TestCase):
                                  for row in connection.execute("SELECT payload FROM events")))
 
     def test_staging_sweep_escalates_repeated_verification_failure_once(self):
-        """GH#41545: a verification that never finishes becomes terminal after N passes."""
+        """GH#41545: N cumulative failures escalate even with an intervening owner hold."""
         from worker_lifecycle import legacy_staging
 
         self.create()
@@ -968,7 +968,12 @@ class StagingSweepContract(unittest.TestCase):
             ["bash", "worktree-archive-helper.sh", "verify-local", "archive"], 1)
         limit = legacy_staging.VERIFY_FAILURE_LIMIT
         with patch.object(legacy_staging, "retire_worktree", side_effect=failure):
-            results = [self.sweep({})[0] for _ in range(limit + 1)]
+            results = [self.sweep({})[0]]
+            with patch.object(legacy_staging, "reconcile_owner_runs", return_value=1):
+                held = self.sweep({})[0]
+            self.assertEqual(held["status"], "retained", held)
+            self.assertEqual(held["reason"], "owner-run-unfinished", held)
+            results.extend(self.sweep({})[0] for _ in range(limit))
         for result in results[:limit - 1]:
             self.assertEqual(result["status"], "retained", result)
         self.assertEqual(results[limit - 1]["status"], "needs-operator-review", results)
