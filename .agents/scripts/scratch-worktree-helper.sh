@@ -37,6 +37,12 @@
 _SCRATCH_WORKTREE_HELPER_LOADED=1
 
 _SCRATCH_WT_LIB_DIR="${BASH_SOURCE[0]%/*}"
+# Private lifecycle retirement predicate (GH#41503); idempotent, side-effect free.
+if ! declare -F aidevops_worktree_is_private_retirement >/dev/null 2>&1 &&
+	[[ -f "${_SCRATCH_WT_LIB_DIR}/worktree-paths.sh" ]]; then
+	# shellcheck source=worktree-paths.sh
+	source "${_SCRATCH_WT_LIB_DIR}/worktree-paths.sh"
+fi
 _SCRATCH_WT_REASON_PREFIX="aidevops-scratch/v1"
 _SCRATCH_WT_CALLER="scratch-worktree-helper.sh"
 _SCRATCH_WT_MODE="scratch"
@@ -257,13 +263,26 @@ scratch_worktree_remove() {
 	return 0
 }
 
+# Succeed when PATH must never be borrowed or otherwise touched: a private
+# lifecycle retirement tree (GH#41503). Fails closed when the shared
+# predicate is unavailable, so a missing module costs a scratch worktree,
+# never a write into an archived tree.
+_scratch_wt_is_private_retirement() {
+	local wt_path="$1"
+	declare -F aidevops_worktree_is_private_retirement >/dev/null 2>&1 || return 0
+	aidevops_worktree_is_private_retirement "$wt_path" && return 0
+	return 1
+}
+
 # Return 0 when a path is a linked worktree whose Git state is readable.
 # `rev-parse` does not read the index, and a truncated sibling index fails a
-# fetch, so the probe is a lock-free status.
+# fetch, so the probe is a lock-free status. Private retirement trees are
+# never usable: a fetch there writes FETCH_HEAD and may start `gc --auto`.
 _scratch_wt_context_is_usable() {
 	local wt_path="$1"
 	local git_dir="" common_dir=""
 	[[ -n "$wt_path" && -d "$wt_path" && ! -L "$wt_path" ]] || return 1
+	! _scratch_wt_is_private_retirement "$wt_path" || return 1
 	git_dir=$(_scratch_wt_git -C "$wt_path" rev-parse --path-format=absolute --git-dir 2>/dev/null) || return 1
 	common_dir=$(_scratch_wt_git -C "$wt_path" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
 	[[ -n "$git_dir" && -n "$common_dir" && "$git_dir" != "$common_dir" ]] || return 1

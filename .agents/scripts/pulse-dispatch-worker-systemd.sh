@@ -22,6 +22,8 @@ _DLW_SYSTEMD_MODULE_DIR="${BASH_SOURCE[0]%/*}"
 _DLW_MANAGED_WORKTREE_MANAGER="pulse-cgroup-v1"
 # shellcheck source=pulse-dispatch-sealed-worktree.sh
 source "${_DLW_SYSTEMD_MODULE_DIR}/pulse-dispatch-sealed-worktree.sh"
+# shellcheck source=worktree-paths.sh
+source "${_DLW_SYSTEMD_MODULE_DIR}/worktree-paths.sh"
 
 # Shared managed-launch contract (GH#35295). Automatic Pulse and manual
 # dispatch both use these adapters; each caller keeps its own task selection,
@@ -187,12 +189,10 @@ _dlw_select_issue_worktree() {
 		# GH#41374: a private retirement container still owns its issue branch
 		# until retirement finishes. It is never a reuse candidate, and its
 		# unavailable reuse evidence must not refuse the whole launch.
-		case "$wt_path" in
-		*/.lifecycle-retire-*/* | */.legacy-retire-*/*)
+		if aidevops_worktree_is_private_retirement "$wt_path"; then
 			echo "[dispatch_worker_launch] WORKTREE_REUSE_RETIRING_CONTAINER issue=#${issue_number} branch=${wt_branch} action=exclude_from_reuse" >>"${LOGFILE:-/dev/null}"
 			continue
-			;;
-		esac
+		fi
 		if ! class=$(_dlw_classify_reuse_candidate "$wt_path" "$issue_number" "$repo_slug"); then
 			# GH#41374: a candidate the launcher will not reuse anyway (rejected or
 			# delivered head) needs no classification; unavailable evidence for it

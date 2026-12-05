@@ -68,6 +68,7 @@ _WT_GIT_REASON_LOCKED="git-worktree-locked"
 _WT_GIT_REASON_UNREADABLE="git-metadata-unreadable"
 _WT_GIT_REASON_IDENTITY_CHANGED="git-worktree-identity-changed"
 _WT_GIT_REASON_REMOVE_FAILED="git-worktree-remove-failed"
+_WT_REASON_PRIVATE_RETIREMENT="private-lifecycle-retirement"
 _WT_GIT_STATUS_FIELD_PREFIX="aidevops-git-status "
 _WT_RECOVERY_FORMAT_V1="aidevops-worktree-recovery-v1"
 _WT_RECOVERY_FORMAT_V2="aidevops-worktree-recovery-v2"
@@ -115,6 +116,16 @@ if ! source "${_WTAR_LIB_DIR}/audit-worktree-removal-recovery.sh"; then
 	printf '[audit-worktree-removal-helper] ERROR: cannot source recovery library: %s\n' \
 		"${_WTAR_LIB_DIR}/audit-worktree-removal-recovery.sh" >&2
 	unset _AUDIT_WORKTREE_REMOVAL_HELPER_LOADED _AUDIT_WORKTREE_REMOVAL_RECOVERY_LIB_LOADED
+	return 1
+fi
+# Shared private-retirement predicate for the removal fence (GH#41503).
+# shellcheck source=./worktree-paths.sh
+# shellcheck disable=SC1091  # sub-library resolved at runtime
+if ! declare -F aidevops_worktree_is_private_retirement >/dev/null 2>&1 &&
+	! source "${_WTAR_LIB_DIR}/worktree-paths.sh"; then
+	printf '[audit-worktree-removal-helper] ERROR: cannot source path policy library: %s\n' \
+		"${_WTAR_LIB_DIR}/worktree-paths.sh" >&2
+	unset _AUDIT_WORKTREE_REMOVAL_HELPER_LOADED
 	return 1
 fi
 
@@ -538,6 +549,15 @@ worktree_removal_guard() {
 	WORKTREE_REMOVAL_GUARD_REASON=""
 
 	_worktree_guard_path_is_usable "$wt_path" "$caller" || return 1
+
+	# GH#41503: only the journaled lifecycle sweep removes a private retirement
+	# tree. A foreign removal killed by its pass timeout half-deleted archived
+	# trees with no `removing` journal event.
+	if aidevops_worktree_is_private_retirement "$wt_path"; then
+		WORKTREE_REMOVAL_GUARD_REASON="$_WT_REASON_PRIVATE_RETIREMENT"
+		log_worktree_removal_event "$_WTAR_SKIPPED" "$caller" "$wt_path" "$_WT_REASON_PRIVATE_RETIREMENT" "$_WTAR_MODE_SKIPPED"
+		return 1
+	fi
 
 	if command -v is_registered_canonical >/dev/null 2>&1; then
 		if is_registered_canonical "$wt_path"; then
