@@ -37,6 +37,11 @@ if [[ "${4:-}" == --lift-completed ]]; then
 	printf 'lift\n' >>"$STUB_DIR/lifts"
 	exit 0
 fi
+if [[ "${4:-}" == --rederive-low ]]; then
+	[[ "${STUB_REDERIVE_LOW:-0}" == 1 ]] || exit 1
+	printf 'rederived\n' >>"$STUB_DIR/rederived"
+	exit 0
+fi
 jq -nc --argjson pr "$2" --arg repo "$3" --arg head "$(cat "$STUB_DIR/head")" \
 	--arg risk "${STUB_RISK:-High}" --arg level "${STUB_LEVEL:-runtime-pending}" --arg verifier "${STUB_VERIFIER:-}" \
 	'{pr: $pr, repo: $repo, head: $head, risk:$risk, level:$level, verifier:$verifier, held_since: "2026-11-21T05:00:00Z", reason: "no device available", command: "full-loop-helper.sh verify-runtime \($pr) \($repo) --testing \"<evidence>\""}'
@@ -89,6 +94,11 @@ check "lift sends one notice to the interactive session on the repo" "1" "$(sent
 check "notice targets the interactive session only" "ses_tui1" "$(<"${STUB_DIR}/sent")"
 check "notice carries the head and command" "2" "$(grep -cE -e "${HEAD_A}|verify-runtime 7 o/r --testing" "${STUB_DIR}/sent-text")"
 check "notice keeps the recorded reason intact" "1" "$(grep -cF -e 'data only): no device available' "${STUB_DIR}/sent-text")"
+
+# A successful guarded reclassification stops before verifier notification.
+STUB_RISK=Critical STUB_REDERIVE_LOW=1 _pmrp_route_held_pr 70 o/r
+check "stale Critical asks helper to re-derive Low" "rederived" "$(<"${STUB_DIR}/rederived")"
+check "re-derived Low sends no interactive notice" "1" "$(sent_count)"
 
 _pmrp_route_held_pr 7 o/r
 check "repeat cycle at the same head sends nothing" "1" "$(sent_count)"
