@@ -138,9 +138,7 @@ a long-lived retry process.
 3. Both present → prefer `run:`
 4. Neither → try `custom/scripts/{routine_id}.sh` (e.g. `r001.sh`), else `agent:Build+`
 
-Use `run:` for scripts, exports, health checks. Use `agent:` when judgment or summarisation is needed.
-
-**Rejected registry (GH#41467).** A malformed registry (truncated, duplicate heading, unclosed comment/fence, stray routine line) disables every routine in that repo. The pulse logs the cause with line numbers on onset, on cause change, and as a reminder every 6h (`ROUTINES_REGISTRY_REJECT_REMINDER_SECONDS`), and keeps per-repo state in `~/.aidevops/logs/routines-registry-rejected/` until the registry is accepted. `routines-health-helper.sh check|explain [--json]` uses the same validator, reports the rejection as the headline failure (exit 1, `enabled_routines` 0, `registry` `rejected`). A repo with no registry and no routine lines stays silent.
+Use `run:` for scripts, exports, health checks. Use `agent:` when judgment or summarisation is needed. A rejected registry (GH#41467) disables all routines in that repo: the pulse logs the cause with line numbers on onset/change/6h reminders and keeps state in `~/.aidevops/logs/routines-registry-rejected/`; `routines-health-helper.sh check|explain` uses the same validator and fails (exit 1).
 
 Agent routines and other `headless-runtime-helper.sh run` callers keep the
 activity watchdog's liveness deferrals: a quiet worker with an open API socket,

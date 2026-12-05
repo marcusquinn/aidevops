@@ -1319,6 +1319,29 @@ _routine_registry_rejection_record() {
 }
 
 #######################################
+# Validate one repo's registry and print its active section. Returns 1 (and
+# prints nothing) when the repo has nothing schedulable: an absent registry is
+# silent (GH#34169); a rejected one records state and logs per the policy above.
+# Arguments: $1 - repo slug, $2 - TODO.md path
+#######################################
+_routine_registry_section() {
+	local slug="$1"
+	local todo_file="$2"
+	local section="" rc=0 reasons_file=""
+	reasons_file=$(mktemp "${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}/routine-registry-reason.XXXXXX" 2>/dev/null) || reasons_file=""
+	section=$(_routine_extract_section "$todo_file" "$reasons_file") || rc=$?
+	if [[ "$rc" -eq 1 ]]; then
+		_routine_registry_rejection_record "$slug" "$todo_file" "$reasons_file"
+	else
+		_routine_registry_rejection_clear "$slug"
+	fi
+	[[ -z "$reasons_file" ]] || rm -f "$reasons_file"
+	[[ "$rc" -eq 0 ]] || return 1
+	printf '%s' "$section"
+	return 0
+}
+
+#######################################
 # Return success when a routine run target would invoke the supervisor that is
 # currently evaluating routines. This protects existing generated TODO files
 # that still carry the pre-GH#28544 cron-form r901 entry.
@@ -1642,21 +1665,8 @@ evaluate_routines() {
 		# Validate and buffer the complete canonical Markdown section before any
 		# routine dispatch. This prevents fenced examples, other TODO sections,
 		# and malformed/duplicate boundaries from becoming scheduler input.
-		local routine_section="" extract_rc=0 reject_reasons_file=""
-		reject_reasons_file=$(mktemp "${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}/routine-registry-reason.XXXXXX" 2>/dev/null) || reject_reasons_file=""
-		routine_section=$(_routine_extract_section "$todo_file" "$reject_reasons_file") || extract_rc=$?
-		if [[ "$extract_rc" -eq 2 ]]; then
-			# No registry and no routine-shaped lines: nothing to schedule (GH#34169).
-			_routine_registry_rejection_clear "$_routine_slug"
-			[[ -z "$reject_reasons_file" ]] || rm -f "$reject_reasons_file"
-			continue
-		elif [[ "$extract_rc" -ne 0 ]]; then
-			_routine_registry_rejection_record "$_routine_slug" "$todo_file" "$reject_reasons_file"
-			[[ -z "$reject_reasons_file" ]] || rm -f "$reject_reasons_file"
-			continue
-		fi
-		_routine_registry_rejection_clear "$_routine_slug"
-		[[ -z "$reject_reasons_file" ]] || rm -f "$reject_reasons_file"
+		local routine_section=""
+		routine_section=$(_routine_registry_section "$_routine_slug" "$todo_file") || continue
 
 		local line
 		while IFS= read -r line; do
