@@ -115,10 +115,22 @@ const copyRule = ({ action, resource, effect }) => rule(action, effect, resource
  * present receives the global denies. Operator agents with an activation name
  * keep their own settings and gain only the activation rules, as on V1.
  * @param {object} editor - V2 agent transform draft
- * @param {{agentsDir: string, toolPolicy?: object, mcps?: Array<object>}} options
+ * @param {{agentsDir: string, toolPolicy?: object, mcps?: Array<object>, userMcps?: Map}} options
  * @returns {number} Number of activation agents created
  */
-export function registerV2OnDemandMcpAgents(editor, { agentsDir, toolPolicy = {}, mcps = getOnDemandMcpAgents() }) {
+export function registerV2OnDemandMcpAgents(editor, { agentsDir, toolPolicy = {}, mcps = getOnDemandMcpAgents(), userMcps = new Map() }) {
+  const userAgents = [];
+  for (const mcp of userMcps.values()) {
+    // #aidevops:trust-boundary: never grant activation privileges to an existing
+    // operator/built-in agent, or a colliding registry activation identity.
+    mcp.activationEnabled = !mcp.namespaceConflict && !editor.get(mcp.agentName)
+      && !mcps.some((managed) => managed.agentName === mcp.agentName
+        || managed.toolPattern === mcp.toolPattern)
+      && ![...userMcps.values()].some((other) => other !== mcp
+        && (other.agentName === mcp.agentName || other.toolPattern === mcp.toolPattern));
+    if (mcp.activationEnabled) userAgents.push(mcp);
+  }
+  mcps = [...mcps, ...userAgents];
   const denies = globalMcpDenyRules(toolPolicy);
   const base = (editor.get(BASE_AGENT)?.permissions ?? []).map(copyRule);
   const operatorActivation = new Map(mcps.map((mcp) => [
