@@ -476,7 +476,9 @@ _consolidation_lock_acquire() {
 	local marker_body
 	# Per-acquisition token so two processes sharing one login do not both
 	# believe they are the sole holder.
-	local lock_token="p$$-${RANDOM}${RANDOM}-$(date +%s 2>/dev/null || echo 0)"
+	local lock_epoch lock_token
+	lock_epoch=$(date +%s 2>/dev/null) || lock_epoch=0
+	lock_token="p$$-${RANDOM}${RANDOM}-${lock_epoch}"
 	_CONSOLIDATION_LOCK_TOKEN="$lock_token"
 	marker_body=$(_consolidation_lock_marker_body "$self_login" "$iso_ts" "$lock_token")
 	gh_issue_comment "$parent_num" --repo "$repo_slug" \
