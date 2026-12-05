@@ -300,9 +300,14 @@ _handle_cmd_run_terminal_attempt() {
 		_cmd_run_return_status="$finish_status"
 		;;
 	85)
+		# GH#41376: the fence distinguishes a confirmed loss from a persistent
+		# unknown read; only the latter carries the distinct reason.
 		_run_failure_reason="$_HRW_REASON_OWNERSHIP_LOST"
-		_run_result_label="$_HRW_REASON_OWNERSHIP_LOST"
-		_hrw_record_terminal_outcome "$session_key" "$_HRW_TELEMETRY_FAILED" "$_HRW_REASON_OWNERSHIP_LOST"
+		if [[ "${_WORKER_PRELAUNCH_FAILURE_REASON:-}" == "$_HRW_REASON_OWNERSHIP_UNKNOWN" ]]; then
+			_run_failure_reason="$_HRW_REASON_OWNERSHIP_UNKNOWN"
+		fi
+		_run_result_label="$_run_failure_reason"
+		_hrw_record_terminal_outcome "$session_key" "$_HRW_TELEMETRY_FAILED" "$_run_failure_reason"
 		_cmd_run_finish "$session_key" "$_HRW_STATUS_FAIL" "$work_dir"
 		_cmd_run_disposition="$_CMD_RUN_DISPOSITION_RETURN"
 		_cmd_run_return_status=1

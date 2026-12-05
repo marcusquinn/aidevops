@@ -41,6 +41,125 @@ EOF
 	return 0
 }
 
+# GH#41376: drive the plain-issue fence with a scripted sequence of helper
+# return codes. Prints "status=<rc> calls=<n> outcome=<class> reason=<reason>".
+_run_scripted_ownership_fence() {
+	local case_name="$1"
+	local sequence="$2"
+	local seq_file="${TEST_ROOT}/fence-seq-${case_name}"
+	local calls_file="${TEST_ROOT}/fence-calls-${case_name}"
+	local helper="${TEST_ROOT}/fence-helper-${case_name}.sh"
+	printf '%s\n' "$sequence" | tr ' ' '\n' >"$seq_file"
+	: >"$calls_file"
+	cat >"$helper" <<'EOF'
+#!/usr/bin/env bash
+seq_file="${FENCE_SEQ:?}"
+printf 'call\n' >>"${FENCE_CALLS:?}"
+rc=$(head -n 1 "$seq_file")
+if [[ -z "$rc" ]]; then rc=$(<"${seq_file}.last"); else
+	tail -n +2 "$seq_file" >"${seq_file}.next" && mv "${seq_file}.next" "$seq_file"
+	printf '%s\n' "$rc" >"${seq_file}.last"
+fi
+case "$rc" in
+0) printf 'WORKER_OWNERSHIP_VALID: issue=#1 repo=o/r runner=r\n' ;;
+1) printf 'WORKER_OWNERSHIP_LOST: issue=#1 repo=o/r runner=r state={"state":"OPEN","labels":["status:in-review"],"assignees":["other"]}\n' ;;
+3) printf 'WORKER_OWNERSHIP_LOST: issue=#1 repo=o/r runner=r state=unparseable\n'; rc=1 ;;
+*) printf 'WORKER_OWNERSHIP_UNKNOWN: issue=#1 repo=o/r runner=r\n' ;;
+esac
+exit "$rc"
+EOF
+	chmod +x "$helper"
+	(
+		export HEADLESS_RUNTIME_OWNERSHIP_HELPER="$helper" FENCE_SEQ="$seq_file" FENCE_CALLS="$calls_file"
+		export WORKER_ISSUE_NUMBER="41376" WORKER_REPO_SLUG="owner/repo" WORKER_GITHUB_LOGIN="expected-runner"
+		export AIDEVOPS_OWNERSHIP_FENCE_RETRY_DELAY=0 LOGFILE="${TEST_ROOT}/fence-pulse-${case_name}.log"
+		unset DISPATCH_REPO_SLUG AIDEVOPS_PR_REPAIR_NUMBER AIDEVOPS_PR_REPAIR_LINKED_ISSUE AIDEVOPS_PR_REPAIR_OWNERSHIP_MODE 2>/dev/null || true
+		local fence_status=0
+		_HRW_OWNERSHIP_FENCE_OUTCOME=""
+		_hrw_verify_dispatch_ownership >/dev/null 2>&1 || fence_status=$?
+		printf 'status=%s calls=%s outcome=%s reason=%s\n' "$fence_status" \
+			"$(wc -l <"$calls_file" | tr -d ' ')" "${_HRW_OWNERSHIP_FENCE_OUTCOME:-none}" \
+			"$(_hrw_ownership_failure_reason)"
+	)
+	return 0
+}
+
+test_worker_runtime_ownership_fence_retries_unknown_then_proceeds() {
+	local result=""
+	result=$(_run_scripted_ownership_fence unknown-then-valid "2 0")
+	if [[ "$result" == "status=0 calls=2 outcome=none reason=worker_ownership_lost" ]]; then
+		print_result "ownership fence proceeds after one unknown read then valid" 0
+		return 0
+	fi
+	print_result "ownership fence proceeds after one unknown read then valid" 1 "result=$result"
+	return 0
+}
+
+test_worker_runtime_ownership_fence_classifies_persistent_unknown() {
+	local result="" log_file="${TEST_ROOT}/fence-pulse-unknown-persistent.log" log_text=""
+	result=$(_run_scripted_ownership_fence unknown-persistent "2")
+	log_text=$(<"$log_file")
+	if [[ "$result" == "status=1 calls=3 outcome=unknown reason=worker_ownership_unknown" &&
+		"$log_text" == *"[ownership-fence] issue=#41376 read=3 rc=2: WORKER_OWNERSHIP_UNKNOWN"* ]]; then
+		print_result "ownership fence classifies persistent unknown reads distinctly and retains the fence line" 0
+		return 0
+	fi
+	print_result "ownership fence classifies persistent unknown reads distinctly and retains the fence line" 1 \
+		"result=$result log=${log_text:-<empty>}"
+	return 0
+}
+
+test_worker_runtime_ownership_fence_rereads_loss_once() {
+	local result="" recovered="" log_file="${TEST_ROOT}/fence-pulse-lost-persistent.log" log_text=""
+	recovered=$(_run_scripted_ownership_fence lost-then-valid "1 0")
+	result=$(_run_scripted_ownership_fence lost-persistent "1")
+	log_text=$(<"$log_file")
+	if [[ "$recovered" == "status=0 calls=2 outcome=none reason=worker_ownership_lost" &&
+		"$result" == "status=1 calls=2 outcome=lost reason=worker_ownership_lost" &&
+		"$log_text" == *"read=2 rc=1: WORKER_OWNERSHIP_LOST"*"assignees"* ]]; then
+		print_result "ownership fence re-reads a loss once and retains the summary JSON" 0
+		return 0
+	fi
+	print_result "ownership fence re-reads a loss once and retains the summary JSON" 1 \
+		"recovered=$recovered result=$result log=${log_text:-<empty>}"
+	return 0
+}
+
+test_worker_runtime_ownership_fence_unparseable_state_is_unknown() {
+	local result=""
+	result=$(_run_scripted_ownership_fence unparseable "3")
+	if [[ "$result" == "status=1 calls=3 outcome=unknown reason=worker_ownership_unknown" ]]; then
+		print_result "ownership fence treats an unparseable ownership read as unknown, not lost" 0
+		return 0
+	fi
+	print_result "ownership fence treats an unparseable ownership read as unknown, not lost" 1 "result=$result"
+	return 0
+}
+
+test_worker_runtime_ownership_unknown_reason_is_classified_at_rc85() {
+	local output=""
+	output=$(
+		local attempt_exit=85 session_key="issue-41376" work_dir="$TEST_ROOT"
+		local _run_failure_reason="" _run_result_label="" _cmd_run_disposition="" _cmd_run_return_status=""
+		_hrw_record_terminal_outcome() { printf 'terminal=%s\n' "$3"; return 0; }
+		_cmd_run_finish() { printf 'finish=%s\n' "$2"; return 0; }
+		_WORKER_PRELAUNCH_FAILURE_REASON="$_HRW_REASON_OWNERSHIP_UNKNOWN"
+		_handle_cmd_run_terminal_attempt
+		printf 'unknown_reason=%s label=%s\n' "$_run_failure_reason" "$_run_result_label"
+		_WORKER_PRELAUNCH_FAILURE_REASON="$_HRW_REASON_OWNERSHIP_LOST"
+		_handle_cmd_run_terminal_attempt
+		printf 'lost_reason=%s label=%s\n' "$_run_failure_reason" "$_run_result_label"
+	)
+	if [[ "$output" == *"terminal=worker_ownership_unknown"* &&
+		"$output" == *"unknown_reason=worker_ownership_unknown label=worker_ownership_unknown"* &&
+		"$output" == *"lost_reason=worker_ownership_lost label=worker_ownership_lost"* ]]; then
+		print_result "rc 85 classification carries worker_ownership_unknown distinctly from loss" 0
+		return 0
+	fi
+	print_result "rc 85 classification carries worker_ownership_unknown distinctly from loss" 1 "output=$output"
+	return 0
+}
+
 test_direct_pr_runtime_target_fence_uses_exact_head_without_runner() {
 	local ownership_helper="${TEST_ROOT}/direct-pr-target-helper.sh"
 	local calls_file="${TEST_ROOT}/direct-pr-target-calls"

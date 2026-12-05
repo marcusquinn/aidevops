@@ -476,6 +476,66 @@ else
 	exit 1
 fi
 
+# GH#41376: an ownership release preserves state only when the live issue shows
+# a different owner; an unreadable issue keeps labels but retires the lease.
+ownership_issue_json() {
+	local state="$1" assignees_json="$2" labels_json="$3"
+	jq -nc --arg state "$state" --argjson assignees "$assignees_json" --argjson labels "$labels_json" '
+		{state:$state, assignees:($assignees | map({login:.})), labels:($labels | map({name:.}))}'
+	return 0
+}
+sole_owner_issue=$(ownership_issue_json open '["assigned-bot"]' '["status:in-progress","auto-dispatch"]')
+for ownership_reason in worker_ownership_lost worker_ownership_unknown; do
+	: >"$CALL_LOG"
+	rm -f "${TMP_HOME}/comment-attempts"
+	GH_LIVE_ISSUE="$sole_owner_issue" _release_dispatch_claim "issue-12345" "$ownership_reason" "1" "0"
+	if grep -q "CLAIM_RELEASED reason=${ownership_reason}" "$CALL_LOG" && \
+		grep -q 'CLEAR issue=12345 repo=owner/repo runner=assigned-bot draft=available' "$CALL_LOG" && \
+		grep -q "Released #12345 after ${ownership_reason}" "$CALL_LOG"; then
+		printf 'PASS %s release of a still-sole-owner issue clears active status\n' "$ownership_reason"
+	else
+		printf 'FAIL %s release left a still-sole-owner issue orphaned\n' "$ownership_reason"
+		sed 's/^/  /' "$CALL_LOG"
+		exit 1
+	fi
+done
+
+for other_owner_case in other_assignee two_assignees in_review no_auto_dispatch closed no_active_status; do
+	case "$other_owner_case" in
+	other_assignee) other_owner_issue=$(ownership_issue_json open '["another-worker"]' '["status:in-progress"]') ;;
+	two_assignees) other_owner_issue=$(ownership_issue_json open '["assigned-bot","another-worker"]' '["status:in-progress"]') ;;
+	in_review) other_owner_issue=$(ownership_issue_json open '["assigned-bot"]' '["status:in-review"]') ;;
+	no_auto_dispatch) other_owner_issue=$(ownership_issue_json open '["assigned-bot"]' '["status:in-progress","no-auto-dispatch"]') ;;
+	closed) other_owner_issue=$(ownership_issue_json closed '["assigned-bot"]' '["status:in-progress"]') ;;
+	no_active_status) other_owner_issue=$(ownership_issue_json open '["assigned-bot"]' '["status:available"]') ;;
+	esac
+	: >"$CALL_LOG"
+	rm -f "${TMP_HOME}/comment-attempts"
+	GH_LIVE_ISSUE="$other_owner_issue" _release_dispatch_claim "issue-12345" "worker_ownership_lost" "1" "0"
+	if grep -q 'CLAIM_RELEASED reason=worker_ownership_lost' "$CALL_LOG" && \
+		! grep -q '^CLEAR ' "$CALL_LOG" && ! grep -q '^UNLOCK ' "$CALL_LOG" && \
+		grep -q 'Preserving live issue ownership for #12345 after worker_ownership_lost' "$CALL_LOG"; then
+		printf 'PASS ownership-loss release preserves a different owner: %s\n' "$other_owner_case"
+	else
+		printf 'FAIL ownership-loss release changed a different owner: %s\n' "$other_owner_case"
+		sed 's/^/  /' "$CALL_LOG"
+		exit 1
+	fi
+done
+
+: >"$CALL_LOG"
+rm -f "${TMP_HOME}/comment-attempts"
+_release_dispatch_claim "issue-12345" "worker_ownership_unknown" "1" "0"
+if grep -q 'CLAIM_RELEASED reason=worker_ownership_unknown' "$CALL_LOG" && \
+	grep -q 'Ownership of #12345 unreadable after worker_ownership_unknown; preserving labels and retiring this attempt' "$CALL_LOG" && \
+	! grep -q '^CLEAR ' "$CALL_LOG" && ! grep -q '^UNLOCK ' "$CALL_LOG"; then
+	printf 'PASS unreadable ownership keeps labels and retires the attempt lease\n'
+else
+	printf 'FAIL unreadable ownership release did not retire the lease safely\n'
+	sed 's/^/  /' "$CALL_LOG"
+	exit 1
+fi
+
 : >"$CALL_LOG"
 rm -f "${TMP_HOME}/comment-attempts"
 _release_dispatch_claim "issue-12345" "worker_draft_checkpoint" "1" "0"

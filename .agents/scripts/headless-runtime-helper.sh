@@ -856,8 +856,9 @@ _execute_run_attempt() {
 	[[ "$prepare_status" -eq 0 ]] || return "$prepare_status"
 	_record_run_attempt_stage post_attempt_context_configure
 	_record_run_attempt_stage pre_attempt_ownership_verify
+	_HRW_OWNERSHIP_FENCE_OUTCOME=""
 	if [[ "$role" == "worker" ]] && ! _hrw_verify_dispatch_ownership; then
-		_WORKER_PRELAUNCH_FAILURE_REASON="$_HRW_REASON_OWNERSHIP_LOST"
+		_WORKER_PRELAUNCH_FAILURE_REASON=$(_hrw_ownership_failure_reason)
 		print_error "[lifecycle] runtime ownership fence stopped session=${session_key} before model invocation"
 		return 85
 	fi
