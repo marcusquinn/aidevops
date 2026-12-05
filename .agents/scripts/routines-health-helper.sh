@@ -110,11 +110,13 @@ evaluate_registry() {
 		return 0
 	fi
 	if [[ ! -r "$pulse_routines" ]]; then
+		REGISTRY_REASON="registry validation unavailable (pulse-routines.sh not readable)"
 		return 0
 	fi
 	mkdir -p "${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}" 2>/dev/null || true
 	reason_file="$(mktemp "${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}/routines-health-reason.XXXXXX" 2>/dev/null)" || reason_file=""
 	if [[ -z "$reason_file" ]]; then
+		REGISTRY_REASON="registry validation unavailable (temporary directory unusable)"
 		return 0
 	fi
 	tokens="$(bash -c 'source "$1" >/dev/null 2>&1 || exit 64; _routine_extract_section "$2" "$3" >/dev/null; r=$?; if [[ "$r" -eq 1 ]]; then _routine_registry_describe_reasons "$(cat "$3")"; fi; exit "$r"' \
@@ -127,7 +129,10 @@ evaluate_registry() {
 		REGISTRY_STATE="$STATE_REJECTED"
 		REGISTRY_REASON="${tokens:-malformed routines registry}"
 		;;
-	*) REGISTRY_STATE="$STATE_UNKNOWN" ;;
+	*)
+		REGISTRY_STATE="$STATE_UNKNOWN"
+		REGISTRY_REASON="registry validation failed (exit ${rc})"
+		;;
 	esac
 	return 0
 }
@@ -267,6 +272,9 @@ emit_text_report() {
 	local memory_audit_freshness="$7"
 	local scheduler_note="$8"
 	printf 'Routine scheduler health\n'
+	if [[ "$REGISTRY_STATE" == "$STATE_UNKNOWN" ]]; then
+		printf -- '- FAILURE: routines registry could not be validated: %s\n' "$REGISTRY_REASON"
+	fi
 	if [[ "$REGISTRY_STATE" == "$STATE_REJECTED" ]]; then
 		printf -- '- FAILURE: routines registry REJECTED by the scheduler - no routine will be dispatched: %s\n' "$REGISTRY_REASON"
 	fi
@@ -382,7 +390,7 @@ run_report() {
 		explain_findings
 	fi
 	# A rejected registry is a failure for check/explain (GH#41467).
-	if [[ "$REGISTRY_STATE" == "$STATE_REJECTED" && "$MODE" != "repair-safe" ]]; then
+	if [[ "$REGISTRY_STATE" == "$STATE_REJECTED" || "$REGISTRY_STATE" == "$STATE_UNKNOWN" ]] && [[ "$MODE" != "repair-safe" ]]; then
 		return 1
 	fi
 	return 0

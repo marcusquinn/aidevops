@@ -1125,7 +1125,7 @@ _routine_extract_section() {
 	local normalized=0 lineno=0 reasons="" comment_line=0 fence_line=0 stray_line=0 was_in_comment=0 had_fence=""
 	local line="" section_content="" section_style="" heading_transition=""
 	local dedicated_style="dedicated" project_style="project" routine_shape_re='^[-*][[:space:]]+\[[[:space:]xX]\][[:space:]]+r[^[:space:]]*[[:space:]].*repeat:'
-	local in_section=0 section_count=0 structure_error=0 dedicated_phase=0 pre_registry_heading=0 stray_routine=0
+	local in_section=0 section_count=0 structure_error=0 dedicated_phase=0 pre_registry_heading=0 pre_registry_line=0 stray_routine=0
 	_RML_ACTIVE_LINE="" _RML_TRIMMED_LINE="" _RML_FENCE_CHAR="" _RML_FENCE_LENGTH=0 _RML_IN_COMMENT=0
 
 	while IFS= read -r line || [[ -n "$line" ]]; do
@@ -1133,7 +1133,13 @@ _routine_extract_section() {
 		was_in_comment="$_RML_IN_COMMENT"
 		had_fence="$_RML_FENCE_CHAR"
 		_routine_normalize_markdown_line "$line" && normalized=1 || normalized=0
-		[[ "$was_in_comment" -eq 0 && "$_RML_IN_COMMENT" -eq 1 ]] && comment_line="$lineno"
+		if [[ "$_RML_IN_COMMENT" -eq 1 ]]; then
+			# Track where the still-unclosed comment opened, including a
+			# close-and-reopen on the same line (`--> <!-- ...`).
+			if [[ "$was_in_comment" -eq 0 ]] || [[ "$line" == *"-->"*"<!--"* ]]; then
+				comment_line="$lineno"
+			fi
+		fi
 		[[ -z "$had_fence" && -n "$_RML_FENCE_CHAR" ]] && fence_line="$lineno"
 		[[ "$normalized" -eq 1 ]] || continue
 
@@ -1150,7 +1156,7 @@ _routine_extract_section() {
 				in_section=0
 				if [[ "$pre_registry_heading" -ne 0 ]]; then
 					structure_error=1
-					reasons="${reasons}heading_before_registry@${lineno} "
+					reasons="${reasons}heading_before_registry@${pre_registry_line} "
 				fi
 			fi
 			continue
@@ -1158,6 +1164,7 @@ _routine_extract_section() {
 
 		if [[ -z "$section_style" ]] &&
 			[[ "$_RML_TRIMMED_LINE" =~ ^#[[:space:]]+ || "$_RML_TRIMMED_LINE" =~ ^##[[:space:]]+ ]]; then
+			[[ "$pre_registry_heading" -eq 1 ]] || pre_registry_line="$lineno"
 			pre_registry_heading=1
 			continue
 		fi
@@ -1266,10 +1273,12 @@ _routine_registry_describe_reasons() {
 
 _routine_registry_rejection_clear() {
 	local slug="$1"
+	local mode="${2:-}"
 	local state_file
 	state_file=$(_routine_registry_rejection_file "$slug")
 	if [[ -f "$state_file" ]]; then
 		rm -f "$state_file"
+		[[ "$mode" != "quiet" ]] || return 0
 		echo "[pulse-wrapper] evaluate_routines: ${slug} routines registry accepted again" >>"${LOGFILE:-/dev/null}"
 	fi
 	return 0
@@ -1328,10 +1337,13 @@ _routine_registry_section() {
 	local slug="$1"
 	local todo_file="$2"
 	local section="" rc=0 reasons_file=""
+	mkdir -p "${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}" 2>/dev/null || true
 	reasons_file=$(mktemp "${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}/routine-registry-reason.XXXXXX" 2>/dev/null) || reasons_file=""
 	section=$(_routine_extract_section "$todo_file" "$reasons_file") || rc=$?
 	if [[ "$rc" -eq 1 ]]; then
 		_routine_registry_rejection_record "$slug" "$todo_file" "$reasons_file"
+	elif [[ "$rc" -eq 2 ]]; then
+		_routine_registry_rejection_clear "$slug" quiet
 	else
 		_routine_registry_rejection_clear "$slug"
 	fi
