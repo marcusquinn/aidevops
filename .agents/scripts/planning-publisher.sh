@@ -58,7 +58,7 @@ _planning_publish_log_conflict_detail() {
 	local behind=""
 	behind=$(_planning_git -C "$repo_path" rev-list --count "HEAD..${parent_sha}" 2>/dev/null) || behind="unknown"
 	_planning_publish_log error \
-		"Merge conflict in ${path}: local edits overlap remote changes (the remote has ${behind} commit(s) not reachable from local HEAD; branches may diverge). Do not reset or move HEAD: keep local commits and staged changes. Reconcile this planning file with the remote changes, preserving both sets of edits, then retry with the original snapshot base (HEAD, or the existing AIDEVOPS_PLANNING_BASE_SHA if set); do not substitute the remote tip as the base."
+		"Merge conflict in ${path}: overlapping edits or an add/delete conflict against the snapshot base (the remote has ${behind} commit(s) not reachable from local HEAD; branches may diverge). Do not reset or move HEAD: keep local commits and staged changes. Retrying with the original snapshot base can conflict again after reconciliation. To recover, reconcile this file against an exact fetched default-branch commit, preserving remote changes and re-applying local edits, then set AIDEVOPS_PLANNING_BASE_SHA to that reconciled commit. Never substitute the remote tip without reconciling the file first. For newly created issue lines, issue-sync-helper.sh pull can instead seed them on the default branch."
 	return 0
 }
 

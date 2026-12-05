@@ -485,14 +485,14 @@ _todo_blob_or_absent() {
 _todo_planning_conflict_message() {
 	local rel_path="$1"
 	local log_target="$2"
-	local msg="[todo_commit_push] Planning PR fallback conflict: ${rel_path} changed on the default branch since this checkout's HEAD. Retryable: refresh from the default branch and re-apply the planning edit."
+	local msg="[todo_commit_push] Planning PR fallback conflict: ${rel_path} has overlapping edits or an add/delete conflict against the snapshot base. Retryable: preserve local commits and staged changes; do not reset or move HEAD. Reconcile this file against an exact fetched default-branch commit, preserving remote changes and re-applying local edits, then set AIDEVOPS_PLANNING_BASE_SHA to that reconciled commit for the retry. Retrying against the original snapshot base can conflict again, even after reconciliation. For newly created issue lines, issue-sync-helper.sh pull can instead seed them on the default branch."
 	printf '%s\n' "$msg" >&2
 	printf '%s\n' "$msg" >>"$log_target"
 	return 0
 }
 
 # Merge one caller planning file onto the worktree's origin/<default> copy.
-# base = caller HEAD blob, ours = caller working file, theirs = worktree file.
+# base = pinned snapshot (HEAD by default), ours = caller file, theirs = worktree.
 # Mirrors the decision table in _planning_publish_build_index. Returns 2 for a
 # retryable conflict, 1 for a hard failure (GH#39120).
 _todo_merge_planning_path() {
@@ -502,7 +502,9 @@ _todo_merge_planning_path() {
 	local log_target="$4"
 	local base_sha="" ours_sha="-" theirs_sha=""
 	local head_ref="HEAD:${rel_path}"
-	base_sha=$(_todo_blob_or_absent "$repo_path" "$head_ref")
+	local base_commit=""
+	base_commit=$(git -C "$repo_path" rev-parse --verify "${AIDEVOPS_PLANNING_BASE_SHA:-HEAD}^{commit}") || return 1
+	base_sha=$(_todo_blob_or_absent "$repo_path" "${base_commit}:${rel_path}")
 	theirs_sha=$(_todo_blob_or_absent "$worktree_path" "$head_ref")
 	if [[ -e "${repo_path}/${rel_path}" ]]; then
 		ours_sha=$(git -C "$repo_path" hash-object -- "$rel_path") || return 1
@@ -537,7 +539,7 @@ _todo_merge_planning_path() {
 	git merge-file -p --diff3 "${tmp_dir}/ours" "${tmp_dir}/base" "${tmp_dir}/theirs" >"${tmp_dir}/merged" 2>/dev/null || merge_rc=$?
 	if [[ "$merge_rc" -ne 0 ]]; then
 		rm -rf "$tmp_dir"
-		[[ "$merge_rc" -eq 1 ]] || return 1
+		[[ "$merge_rc" -ge 1 && "$merge_rc" -le 127 ]] || return 1
 		_todo_planning_conflict_message "$rel_path" "$log_target"
 		return 2
 	fi

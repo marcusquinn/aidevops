@@ -73,6 +73,23 @@ else
 	fail "stale-base add was refused: $(tail -n 5 "$LOG")"
 fi
 
+# A reconciled snapshot has the remote addition plus an adjacent local addition.
+# HEAD stays old: pinning the actual snapshot base must avoid a false conflict.
+d=$(setup pinned)
+base=$(git -C "${d}/caller" rev-parse origin/main)
+git -C "${d}/caller" show "${base}:TODO.md" >"${d}/caller/TODO.md"
+printf -- '- [ ] t5 adjacent local addition\n' >>"${d}/caller/TODO.md"
+before=$(git -C "${d}/caller" diff --binary | git hash-object --stdin)
+if AIDEVOPS_PLANNING_BASE_SHA="$base" run_commit "$d" "plan: add t5"; then
+	merged=$(git -C "${d}/wt" show HEAD:TODO.md)
+	[[ "$merged" == *'t4 newer'* ]] || fail "pinned merge lost remote addition"
+	[[ "$merged" == *'t5 adjacent'* ]] || fail "pinned merge lost local addition"
+else
+	fail "pinned snapshot add was refused"
+fi
+after=$(git -C "${d}/caller" diff --binary | git hash-object --stdin)
+[[ "$before" == "$after" ]] || fail "pinned merge changed caller edits"
+
 # Case 2: conflicting edit fails before push and keeps caller edits.
 d=$(setup conflict)
 printf -- '- [ ] t1 edited on main\n- [ ] t2 second\n- [x] t3 third\n- [ ] t4 newer on main\n' >"${d}/other/TODO.md"
@@ -87,6 +104,8 @@ if run_commit "$d" "plan: edit t1"; then
 fi
 grep -q 'edited by caller' "${d}/caller/TODO.md" || fail "caller edits not preserved"
 grep -q 'Retryable' "$LOG" || fail "retry message missing"
+grep -q 'overlapping edits or an add/delete conflict' "$LOG" || fail "precise conflict message missing"
+grep -q 'issue-sync-helper.sh pull' "$LOG" || fail "working seeding recovery missing"
 [[ -z "$(git -C "${d}/origin.git" branch --list planning/test)" ]] || fail "conflict pushed a branch"
 
 # Case 3: unnamed deletion refused; Case 4: named deletion allowed.
