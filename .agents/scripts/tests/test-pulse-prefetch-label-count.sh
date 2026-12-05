@@ -227,6 +227,15 @@ test_nmr_consumer() {
 		passed=1
 	fi
 	print_result "persistent NMR issues are excluded from triage output" "$passed"
+
+	passed=0
+	NMR_LIVE_JSON='[{"number":42,"title":"Review me","author":{"login":"known-user"},"createdAt":"2026-07-20T00:00:00Z","updatedAt":"2026-07-20T00:00:00Z","labels":[{"name":"needs-maintainer-review"}]},{"number":44,"title":"Unsigned report","author":{"login":"web-user"},"createdAt":"2026-07-20T00:00:00Z","updatedAt":"2026-07-20T00:00:00Z","labels":[{"name":"needs-maintainer-review"},{"name":"not-posted-with-aidevops"}]}]'
+	: >"$LIVE_CALLS_FILE"
+	output=$(prefetch_triage_review_status 'owner/repo|/repo')
+	if [[ "$output" != *"Issue #42: Review me"* || "$output" == *"Issue #44"* ]]; then
+		passed=1
+	fi
+	print_result "not-posted-with-aidevops NMR issues are excluded from triage output" "$passed"
 	return 0
 }
 

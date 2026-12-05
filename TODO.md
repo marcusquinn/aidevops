@@ -2655,6 +2655,8 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [ ] t19490 PQC audit Phase 2: strengthen present-day security (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41228
 
+- [x] t19540 PQC Phase 2 batch 1: keyed-hash credential comparison and PQ-hybrid SSH KEX guidance #auto-dispatch #enhancement #interactive tier:standard ~25m ref:GH#41505 logged:2026-12-05 -> [todo/tasks/t19540-brief.md] pr:#41507 completed:2026-12-05
+
 - [ ] t19491 PQC audit Phase 3: protect long-lived confidential data with ML-KEM hybrid envelopes (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41229
 
 - [ ] t19492 PQC audit Phase 4: protect approvals and software updates with ML-DSA signatures (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41230
@@ -2678,6 +2680,8 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 - [x] t19523 Dispatch-intent labels: adding auto-dispatch or no-auto-dispatch removes the opposite for every writer; approval keeps an existing hold #bug ref:GH#41393 pr:#41396 completed:2026-12-04
 
 - [x] t19524 Approval continuity: dependency-pass label transitions (needs-dependency) make signed issue approvals STALE #auto-dispatch #bug ref:GH#41394 pr:#41397 completed:2026-12-04
+
+- [x] t19528 issue-sync enrich replaces full issue titles with its 80-char truncation #auto-dispatch #bug ref:GH#41447 pr:#41448 completed:2026-12-05
 
 ## In Progress
 
@@ -6330,8 +6334,10 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 
 - [ ] t19513 Systemic design: make ownership, capability, gate and outcome state structural #enhancement #parent ref:GH#41325
 
-- [ ] t19527 worktree cleanup: delete process census providers, root cwd inspector and census docs (#41439 part 3, final) #auto-dispatch #bug ref:GH#41445
+- [x] t19527 worktree cleanup: delete process census providers, root cwd inspector and census docs (#41439 part 3, final) #auto-dispatch #bug ref:GH#41445 pr:#41492 completed:2026-12-05
 
 - [x] t19525 worktree cleanup: remove process cwd census from the shell removal guard and its callers (#41439 part 2a) #auto-dispatch #bug #fix-the-fixer ref:GH#41443 pr:#41449 completed:2026-12-05
 
 - [ ] t19529 worktree retirement too slow to drain merged backlog: full scratch checkout per archive, fixed 120s helper timeout, coverage-gap dead end, stale .lifecycle-retire dirs #bug ref:GH#41452
+
+- [ ] t19544 feat(triage): label not-posted-with-aidevops on unsigned external framework issues, ask for /log-issue-aidevops, skip pulse triage #feat ref:GH#41527 -> [todo/tasks/t19544-brief.md]

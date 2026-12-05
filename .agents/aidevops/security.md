@@ -52,12 +52,17 @@ ssh-keygen -p -f ~/.ssh/id_ed25519
 ```text
 Host *
     PasswordAuthentication no
-    KexAlgorithms curve25519-sha256@libssh.org,diffie-hellman-group16-sha512
+    # Hybrid post-quantum key exchange first (sntrup761x25519 needs OpenSSH 8.5+).
+    # On OpenSSH 9.9+ put mlkem768x25519-sha256 first; clients reject names that
+    # `ssh -Q kex` does not list, so never add it on older clients.
+    KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group16-sha512
     Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com
     MACs hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com
     ForwardX11 no
     ConnectTimeout 10
 ```
+
+Pinning `KexAlgorithms` replaces the client defaults. OpenSSH 10.0+ already prefers `mlkem768x25519-sha256`, so on those clients omit the line rather than pin an older list.
 
 ## Script Security
 

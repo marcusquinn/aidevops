@@ -64,9 +64,23 @@ main() {
 	assert_contains "$r916_description" 'Daily at 01:30 UTC' "r916 describes its fixed UTC schedule"
 	# shellcheck disable=SC2016  # Markdown backticks are literal expected output.
 	assert_contains "$r917_description" 'Supervisor Pulse evaluates version-controlled `repeat:weekly(sun@07:40)`' "r917 names Pulse as scheduler"
-	assert_contains "$r916_description" 'systemctl --user status sh.aidevops.pulse' "r916 exposes shared Pulse diagnostics"
+	assert_contains "$r916_description" 'systemctl --user status aidevops-supervisor-pulse.timer' "r916 exposes shared Pulse diagnostics"
+	assert_not_contains "$r916_description" 'sh.aidevops.pulse' "r916 omits nonexistent sh.aidevops.pulse unit"
 	assert_not_contains "$r916_description" 'sh.aidevops.cloudron-package-upstream' "r916 omits fictional dedicated service"
 	assert_not_contains "$r917_description" 'sh.aidevops.cloudron-package-compatibility' "r917 omits fictional dedicated service"
+
+	# GH#41509: Linux descriptions must not name macOS-style sh.aidevops.* systemd units.
+	local routine_id=""
+	local linux_description=""
+	while IFS='|' read -r routine_id _; do
+		[[ -n "$routine_id" ]] || continue
+		linux_description=$("describe_${routine_id}" linux)
+		assert_not_contains "$linux_description" 'systemctl --user status sh.aidevops.' "${routine_id} linux omits sh.aidevops systemd status unit"
+		assert_not_contains "$linux_description" 'journalctl --user -u sh.aidevops.' "${routine_id} linux omits sh.aidevops journal unit"
+		assert_not_contains "$linux_description" 'systemd `sh.aidevops.' "${routine_id} linux scheduler row omits sh.aidevops unit"
+	done <<<"$entries"
+	assert_contains "$(describe_r902 linux)" 'aidevops-auto-update.timer' "r902 linux names installed aidevops-auto-update timer"
+	assert_contains "$(describe_r904 linux)" 'Supervisor Pulse evaluates this routine' "r904 linux described as Pulse-evaluated"
 
 	(
 		# shellcheck source=../init-routines-helper.sh

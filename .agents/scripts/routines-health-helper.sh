@@ -15,6 +15,8 @@ readonly DEPLOYED_AGENTS_DIR_DEFAULT="${HOME}/.aidevops/agents"
 readonly LEGACY_DASHBOARD_LABEL="com.aidevops.dashboard"
 readonly DASHBOARD_SYSTEMD_UNIT="sh.aidevops.dashboard"
 readonly LEGACY_DASHBOARD_SYSTEMD_UNIT="aidevops-dashboard"
+# Installed by setup (schedulers-pulse.sh); same name pulse-lifecycle-helper.sh probes (GH#41500).
+readonly PULSE_SYSTEMD_UNIT="aidevops-supervisor-pulse"
 readonly DASHBOARD_ROUTINE_ID="r912"
 readonly MEMORY_AUDIT_ROUTINE_ID="r920"
 readonly MEMORY_AUDIT_INTERVAL_SECONDS=86400
@@ -329,7 +331,7 @@ scheduler_summary() {
 		fi
 		;;
 	Linux)
-		if systemd_unit_active "sh.aidevops.pulse"; then
+		if systemd_unit_active "$PULSE_SYSTEMD_UNIT"; then
 			printf 'systemd pulse active'
 		else
 			printf 'systemd pulse not active or unavailable'
