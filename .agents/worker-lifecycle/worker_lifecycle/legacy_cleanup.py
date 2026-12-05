@@ -33,7 +33,9 @@ from .legacy_resume import recover_interrupted_probe
 from .legacy_resume import restore_link, resume_reconstructible_removal
 from .legacy_probe import verify_reconstructible
 from .legacy_takeover import close_quiescent_admission
-from .preservation import _helper, _retain_base, _snapshot, verify_preservation
+from .preservation import (
+    _helper, _retain_base, _snapshot, snapshot_matches, verify_preservation,
+)
 from .process import ObservationUnavailable
 from .retirement import _git, _id, _lock
 
@@ -116,7 +118,8 @@ def finish(store, connection, operation, plan, adapter):
         unchanged(connection, plan, adapter)
         if started is None:
             boundary = validation_boundary()
-            if _snapshot(target) != plan["snapshot"]:
+            # An administration refusal is a changed private tree (GH#41503).
+            if not snapshot_matches(target, plan["snapshot"]):
                 raise ValueError("relocated-source-changed")
             # Journal removal start so an interrupted delete can resume (GH#37326).
             checkpoint(store, connection, operation, "removing",

@@ -48,6 +48,14 @@ if [[ -z "${SCRIPT_DIR:-}" ]]; then
 	SCRIPT_DIR="$(cd "$_lib_path" && pwd)"
 	unset _lib_path
 fi
+# Private lifecycle retirement predicate (GH#41503), from this library's own directory.
+if ! declare -F aidevops_worktree_is_private_retirement >/dev/null 2>&1; then
+	_wt_clean_lib_dir="${BASH_SOURCE[0]%/*}"
+	[[ "$_wt_clean_lib_dir" == "${BASH_SOURCE[0]}" ]] && _wt_clean_lib_dir="."
+	# shellcheck source=./worktree-paths.sh
+	source "${_wt_clean_lib_dir}/worktree-paths.sh" || return 1
+	unset _wt_clean_lib_dir
+fi
 
 if [[ -f "${SCRIPT_DIR}/full-loop-cleanup-receipt.sh" ]]; then
 	# shellcheck source=./full-loop-cleanup-receipt.sh
@@ -1701,8 +1709,7 @@ _clean_scan_merged() {
 			worktree_branch=""
 		fi
 	done < <(
-		git worktree list --porcelain
-		echo ""
+		_clean_removal_inventory
 	)
 
 	[[ "$found_any" == "true" ]] && return 0
@@ -1913,22 +1920,33 @@ _clean_remove_candidate_after_lease() {
 
 # Remove worktrees that are eligible for cleanup (second pass after user confirmation).
 
-# Rotate a capacity pass after the last attempted worktree. The cursor affects
-# ordering only; classification, leases and physical-removal guards still run.
+# Succeed when a porcelain record names a private lifecycle retirement tree.
+_clean_record_is_private_retirement() {
+	local record="$1"
+	local record_path="${record%%$'\n'*}"
+	[[ "$record_path" == "worktree "* ]] || return 1
+	aidevops_worktree_is_private_retirement "${record_path#worktree }" && return 0
+	return 1
+}
+
+# Every cleanup enumeration of registered worktrees. Private lifecycle
+# retirement trees are omitted: only the journaled lifecycle sweep may classify
+# or remove them (GH#41503). Rotate a capacity pass after the last attempted
+# worktree. The cursor affects ordering only; classification, leases and
+# physical-removal guards still run.
 _clean_removal_inventory() {
 	local record="" line="" saved="" start=0 index=0 offset=0
 	local records=()
-	if [[ "${_WT_CLEAN_CAPACITY_MODE:-false}" != true ]]; then
-		git worktree list --porcelain
-		printf '\n'
-		return 0
+	if [[ "${_WT_CLEAN_CAPACITY_MODE:-false}" == true && -f "$_WT_CLEAN_CAPACITY_CURSOR" ]]; then
+		IFS= read -r saved <"$_WT_CLEAN_CAPACITY_CURSOR" || true
 	fi
-	[[ ! -f "$_WT_CLEAN_CAPACITY_CURSOR" ]] || IFS= read -r saved <"$_WT_CLEAN_CAPACITY_CURSOR" || true
 	while IFS= read -r line; do
 		record="${record}${line}"$'\n'
 		if [[ -z "$line" ]]; then
-			records+=("$record")
-			[[ "$record" != "worktree ${saved}"$'\n'* ]] || start=${#records[@]}
+			if ! _clean_record_is_private_retirement "$record"; then
+				records+=("$record")
+				[[ -z "$saved" || "$record" != "worktree ${saved}"$'\n'* ]] || start=${#records[@]}
+			fi
 			record=""
 		fi
 	done < <(

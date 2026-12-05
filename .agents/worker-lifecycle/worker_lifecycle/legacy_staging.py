@@ -67,6 +67,8 @@ ESCALATED = "retirement-staging-escalated"
 OPERATOR_REVIEW = "needs-operator-review"
 # Raised for ProcessCensusUnavailable and the plain ValueError form alike.
 CENSUS_UNAVAILABLE = "proc-observation-unavailable"
+# A private tree changed outside the journal after archiving (GH#41503).
+PRIVATE_TREE_CHANGED = "private-worktree-changed"
 
 
 def recovery_command(store, plan, reason):
@@ -76,6 +78,11 @@ def recovery_command(store, plan, reason):
     steps = []
     if reason == "retirement-owner-evidence-changed":
         steps.append(f"{base} reconcile")
+    if reason == PRIVATE_TREE_CHANGED:
+        # Name the entry a foreign writer changed before any retry (GH#41503).
+        tree = shlex.quote(str(Path(plan["container"]) / "tree"))
+        steps.append("python3 -E -s -B ~/.aidevops/agents/scripts/worktree_archive_snapshot.py"
+                     f" --git-only {tree} >/dev/null")
     steps.append(
         f"{base} retire-worktree --path {shlex.quote(plan['source'])}"
         f" --generation-id {plan['generation_id']} --repo {shlex.quote(plan['repo'])}"

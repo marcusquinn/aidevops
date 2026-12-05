@@ -30,7 +30,8 @@ from .enrollment import (
     MARKER, _directory_inode, _git_directory, _read_marker,
 )
 from .preservation import (
-    SCRIPTS, _run, _snapshot, inherit_operation_lock, preserve_wip, verify_preservation,
+    SCRIPTS, _run, inherit_operation_lock, preserve_wip, snapshot_matches,
+    verify_preservation,
 )
 from .recovery import prepare_retirement, recovery_evidence
 from .retirement_locks import event_id as _event_id, lock_exclusive_named
@@ -166,7 +167,7 @@ def _relocate_source(
             if recovered != recovery_evidence(store, path, plan["generation_id"]):
                 raise StoreConflict("recovery-evidence-changed")
         if (_directory_inode(path) != plan["directory_identity"]
-                or _snapshot(path) != receipt["snapshot"]
+                or not snapshot_matches(path, receipt["snapshot"])
                 or not original.matches_path()):
             raise StoreConflict("source-changed-before-relocation")
         # No force: Git locks and unsupported moves must stop the operation.
@@ -223,8 +224,9 @@ def _remove_private(
             _restore_private_link(plan, target, admin)
         identity(store, path, plan, target, admin)
         # An interrupted delete resumes only if nothing but deletions followed.
+        # A tree changed outside the journal is a terminal refusal (GH#41503).
         require_removable(target, started,
-                          lambda: _snapshot(target) == receipt["snapshot"], _git)
+                          lambda: snapshot_matches(target, receipt["snapshot"]), _git)
         if not tree.matches_path() or not metadata.matches_path():
             raise StoreConflict("private-worktree-changed")
         if started is None:

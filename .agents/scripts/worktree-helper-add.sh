@@ -1471,6 +1471,10 @@ _worktree_refresh_origin_branch() {
 		local worktree_path=""
 		while IFS= read -r worktree_path; do
 			[[ -n "$worktree_path" && "$worktree_path" != "$current_root" && -d "$worktree_path" ]] || continue
+			# GH#41503: `git worktree list` sorts `.lifecycle-retire-*` first, so
+			# without this skip every precreation fetched (and auto-gc'd) inside
+			# an archived private retirement tree and stranded its retirement.
+			! _scratch_wt_is_private_retirement "$worktree_path" || continue
 			# `rev-parse HEAD` does not read the index. Probe with status so a
 			# truncated/corrupt sibling index cannot poison fresh-base fetches.
 			if ! GIT_OPTIONAL_LOCKS=0 _ds_substage_run precreate.sibling_status \

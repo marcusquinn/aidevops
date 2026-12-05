@@ -112,6 +112,8 @@ _prrts_fetch_exact_worker_head() {
 		"worktree "*)
 			worktree_path="${worktree_line#worktree }"
 			[[ -d "$worktree_path" ]] || continue
+			# GH#41503: never fetch inside an archived private retirement tree.
+			! _scratch_wt_is_private_retirement "$worktree_path" || continue
 			resolved_path=$(cd "$worktree_path" 2>/dev/null && pwd -P) || resolved_path=""
 			[[ -n "$resolved_path" && "$resolved_path" != "$canonical_root" ]] || continue
 			fetch_cwd="$resolved_path"
@@ -722,6 +724,11 @@ _prrts_prepare_takeover_worktree() {
 
 	owner_real=$(cd "$owner_path" 2>/dev/null && pwd -P) || owner_real="$owner_path"
 	if takeover_path="$(_prrts_worktree_path_for_branch "$repo_path" "$takeover_branch")" && [[ -d "$takeover_path" ]]; then
+		if _scratch_wt_is_private_retirement "$takeover_path"; then
+			PRRTS_WORKTREE_FAILURE_REASON="takeover_worktree_private_retirement"
+			_prrts_log "dispatch: ${repo_slug}#${pr_number} skipped — takeover branch ${takeover_branch} is held by a private lifecycle retirement tree"
+			return 1
+		fi
 		actual_head=$(git -C "$takeover_path" rev-parse HEAD 2>/dev/null) || actual_head=""
 		if [[ "$actual_head" != "$head_oid" ]]; then
 			PRRTS_WORKTREE_FAILURE_REASON="takeover_worktree_head_mismatch"
@@ -768,6 +775,13 @@ _prrts_prepare_worker_worktree() {
 			_prrts_log "dispatch: ${repo_slug}#${pr_number} skipped — PR branch ${head_ref} is checked out in the canonical repository"
 			PRRTS_WORKTREE_FAILURE_BLOCKED_BY="$PRRTS_BLOCKED_BY_CODE"
 			PRRTS_WORKTREE_FAILURE_REASON="pr_head_checked_out_in_canonical"
+			return 1
+		fi
+		if _scratch_wt_is_private_retirement "$existing_path"; then
+			# GH#41503: the lifecycle sweep owns this archived tree until it retires.
+			_prrts_log "dispatch: ${repo_slug}#${pr_number} skipped — PR branch ${head_ref} is held by a private lifecycle retirement tree"
+			PRRTS_WORKTREE_FAILURE_BLOCKED_BY="$PRRTS_BLOCKED_BY_CODE"
+			PRRTS_WORKTREE_FAILURE_REASON="pr_head_held_by_private_retirement"
 			return 1
 		fi
 		_prrts_takeover_worktree_required "$repo_slug" "$pr_number" "$existing_path" || takeover_rc=$?

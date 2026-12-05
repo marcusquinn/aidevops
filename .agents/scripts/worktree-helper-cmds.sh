@@ -123,6 +123,10 @@ _remove_show_guard_error() {
 		printf '%s\n' "Reason: current-worktree — this command is running from inside the target." >&2
 		printf '%s\n' "Recovery: change directory outside the target, then retry. --force cannot bypass this protection." >&2
 		;;
+	private-lifecycle-retirement)
+		printf '%s\n' "Reason: private-lifecycle-retirement — the target is an archived tree awaiting journaled lifecycle retirement (GH#41503)." >&2
+		printf '%s\n' "Recovery: let the Pulse staging sweep finish it, or run the recovery command it reports. --force cannot bypass this protection." >&2
+		;;
 	canonical-skip)
 		printf '%s\n' "Reason: canonical-skip — the target is a registered canonical checkout." >&2
 		printf '%s\n' "Recovery: preserve the canonical checkout and remove only an eligible linked worktree. --force cannot bypass this protection." >&2

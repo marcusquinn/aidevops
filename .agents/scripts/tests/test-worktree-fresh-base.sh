@@ -296,6 +296,44 @@ if ! grep -q "unreadable-git-state.*operation=fresh-base-fetch.*target_branch=ma
 fi
 printf 'PASS unhealthy sibling is skipped for bootstrap fetch fallback\n'
 
+# GH#41503: a relocated private retirement tree is still registered with Git,
+# but no fresh-base fetch (FETCH_HEAD, auto-gc) may run inside it. Only that
+# tree is healthy here, so selecting it would be the only way to skip bootstrap.
+PRIVATE_TREE="${WORKTREES}/.lifecycle-retire-test0001/tree"
+PRIVATE_TOUCH_MARKER="${ROOT}/private-tree-touched"
+mkdir -p "${PRIVATE_TREE%/tree}"
+"$REAL_GIT" -C "$CANONICAL" worktree add -q -b test/private-retire "$PRIVATE_TREE" main
+if ! (
+	cd "$CANONICAL" || exit 1
+	SCRIPT_DIR="$(cd "$(dirname "$ADD_HELPER")" && pwd)"
+	# shellcheck source=../worktree-helper-add.sh
+	source "$ADD_HELPER"
+	log_worktree_removal_event() { return 0; }
+	git() {
+		local first_arg="${1:-}"
+		local second_arg="${2:-}"
+		local third_arg="${3:-}"
+		if [[ "$first_arg" == "-C" && "$second_arg" == "$PRIVATE_TREE" ]]; then
+			printf '%s\n' "$third_arg" >>"$PRIVATE_TOUCH_MARKER"
+		elif [[ "$first_arg" == "-C" && "$third_arg" == "status" ]]; then
+			return 128
+		fi
+		"$REAL_GIT" "$@"
+		return $?
+	}
+	_worktree_refresh_origin_branch main
+); then
+	printf 'FAIL private retirement sibling prevented bootstrap fetch fallback\n'
+	exit 1
+fi
+if [[ -e "$PRIVATE_TOUCH_MARKER" ]]; then
+	printf 'FAIL fresh-base fetch ran git inside a private retirement tree: %s\n' "$(tr '\n' ' ' <"$PRIVATE_TOUCH_MARKER")"
+	exit 1
+fi
+"$REAL_GIT" -C "$CANONICAL" worktree remove --force "$PRIVATE_TREE"
+rmdir "${PRIVATE_TREE%/tree}"
+printf 'PASS private retirement tree is never used for fresh-base fetch\n'
+
 "$REAL_GIT" -C "$CANONICAL" remote set-url origin "${ROOT}/missing.git"
 if (cd "$CANONICAL" && "$HELPER" add test/fetch-failure >/dev/null 2>&1); then
 	printf 'FAIL worktree creation accepted an unrefreshable remote base\n'
