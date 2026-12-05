@@ -76,7 +76,6 @@ class ForeignRetirementContract(unittest.TestCase):
         )
 
     def isolate_census(self):
-        """Isolate from this host's unrelated, unreadable /proc entries."""
         """Retained for call sites: foreign retirement runs no process census (GH#41439)."""
 
     def rescue(self):

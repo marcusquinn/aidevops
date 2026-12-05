@@ -93,7 +93,8 @@ def reclaim_unowned(
 ) -> dict[str, object]:
     """Evidence-backed retirement: no operator confirmation (GH#38405).
 
-    Reclaim checks no process uses the tree and it has nothing to lose, and
+    Reclaim checks that no run was ever bound, no creation receipt exists, and
+    clean, remote-contained Git state has an unchanged evidence fingerprint. It
     journals the facts with admission closure, then retires. Any refused fact
     keeps the tree, reported as ``reclaim-refused`` with the reason. A never-owned
     tree has no recorded runs; unregistered writers are not inferred from process
