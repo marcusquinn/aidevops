@@ -38,7 +38,7 @@ Deferred ownership expires even while the owning runtime lives (GH#32528):
 interactive TUIs host many sequential full-loops for hours or days. A live
 owner's post-merge lease ends after `WORKTREE_DEFERRED_OWNER_MAX_HOURS`
 (default 4) or as soon as the same session registers a newer worktree. Expiry
-releases only the exact `post-merge-cleanup` registry claim; active-cwd,
+releases only the exact `post-merge-cleanup` registry claim;
 dirty-content, open-PR, and merge-proof guards still decide removal. On macOS
 the async cleanup helper starts under `setsid` so launchd's process-group
 teardown at pulse exit cannot kill a run midway.
@@ -47,7 +47,7 @@ Deferred ownership expires even while the owning runtime lives (GH#32528):
 interactive TUIs host many sequential full-loops for hours or days. A live
 owner's post-merge lease ends after `WORKTREE_DEFERRED_OWNER_MAX_HOURS`
 (default 4) or as soon as the same session registers a newer worktree. Expiry
-releases only the exact `post-merge-cleanup` registry claim; active-cwd,
+releases only the exact `post-merge-cleanup` registry claim;
 dirty-content, open-PR, and merge-proof guards still decide removal. On macOS
 the async cleanup helper starts under `setsid` so launchd's process-group
 teardown at pulse exit cannot kill a run midway.

@@ -215,7 +215,6 @@ source_pulse_cleanup_with_stubs() {
 	# This suite isolates branch/PR policy, not host-wide process visibility.
 	# Real degraded visibility and managed descendants are exercised by the native
 	# managed-lifetime test. Never require sudo to reach the policy under test.
-	capture_worktree_process_cwds() { return 0; }
 	# Fully initialise the fixture registry: a hand-built one with only
 	# worktree_owners lacks the creation tables that archive restore verification
 	# needs to enrol its verification copy.
@@ -1369,47 +1368,6 @@ TEST_ROOT=$(cd "$TEST_ROOT" && pwd -P) || exit 1
 export HOME="${TEST_ROOT}/home"
 export AIDEVOPS_LIFECYCLE_STATE_DIR="${TEST_ROOT}/lifecycle-state"
 mkdir -p "${HOME}/.aidevops/logs"
-# Match this suite's mocked shell CWD census in native registry subprocesses.
-# Host process visibility is tested independently by the native lifecycle suite.
-export TEST_PYTHON_BIN
-TEST_PYTHON_BIN=$(command -v python3)
-export AIDEVOPS_FIXTURE_PROC="${TEST_ROOT}/proc"
-mkdir -p "$AIDEVOPS_FIXTURE_PROC/self"
-python3() {
-	local script="${1:-}"
-	local -a options=()
-	while [[ "$script" == -B || "$script" == -E || "$script" == -s ]]; do
-		options+=("$script")
-		shift
-		script="${1:-}"
-	done
-	if [[ "$script" == */worker-registry.py ]]; then
-		"$TEST_PYTHON_BIN" "${options[@]}" -c '
-import os, runpy, sys
-from pathlib import Path
-script = sys.argv[1]
-sys.path.insert(0, str(Path(script).resolve().parent))
-from worker_lifecycle import legacy_proc
-inspect = legacy_proc.require_idle_proc
-legacy_proc.require_idle_proc = lambda path: inspect(path, Path(os.environ["AIDEVOPS_FIXTURE_PROC"]))
-sys.argv = sys.argv[1:]
-runpy.run_path(script, run_name="__main__")
-' "$@"
-	else
-		"$TEST_PYTHON_BIN" "${options[@]}" "$@"
-	fi
-	return $?
-}
-export -f python3
-# Native registry callers use type -P instead of exported shell functions.
-mkdir -p "${TEST_ROOT}/bin"
-{
-	printf '#!/usr/bin/env bash\n'
-	declare -f python3
-	printf 'python3 "$@"\n'
-} >"${TEST_ROOT}/bin/python3"
-chmod +x "${TEST_ROOT}/bin/python3"
-export PATH="${TEST_ROOT}/bin:${PATH}"
 export AIDEVOPS_REAL_GIT_BIN="$GIT_BIN"
 # Production always has an ownership registry; without one the managed
 # lifetime fence fails closed before any archive is attempted. A subshell

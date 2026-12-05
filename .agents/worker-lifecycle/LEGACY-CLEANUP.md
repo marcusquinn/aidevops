@@ -76,10 +76,8 @@ SHA retains the source. API failures never prove PR absence.
 Names containing `preserved`, `readonly`, `recovery` or `review` are retained,
 case-insensitively. `AIDEVOPS_WORKTREE_PRESERVE_PATTERNS` adds comma-separated
 literal substrings (not regular expressions); the systemd launcher forwards it.
-Every same-UID Linux thread's kernel credentials, cwd and fd table are inspected,
-including threads surviving a dead leader. An unreadable or still-live thread
-with missing observations fails closed. A vanished task/closed fd is distinguished
-from unavailable observations. Other operating systems retain these candidates.
+No process cwd or fd table is inspected (GH#41439); liveness comes only from the
+recorded process identities above.
 
 GitHub PR lookups release the registry writer, because SQLite does not serialize
 GitHub state and a lookup can outlast the admission busy timeout (GH#36921).
@@ -162,7 +160,7 @@ container. When the journaled retirement is still refused by a guard
 resumes the same journaled retirement (`reconcile` first for owner-evidence
 refusals, then `retire-worktree` with the plan's own path, generation, repository,
 base branch and archive root). Later passes keep retrying and report
-`already-escalated`; transient I/O, database and process-census failures stay
+`already-escalated`; transient I/O and database failures stay
 `retained` and are never escalated (GH#41374). The recovery command runs every
 dirty-content, identity and idle guard; it grants no removal authority.
 

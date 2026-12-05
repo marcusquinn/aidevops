@@ -455,16 +455,16 @@ class LifecycleCases(UnregisteredCases, AdministrationCases, CanonicalCases, Mer
         self.helper("restore", archive, "--target", target)
         self.assertEqual(stat.S_IMODE((target / "mixed.txt").stat().st_mode), 0o644)
 
-    def test_legacy_pulse_preflight_retains_active_source(self):
+    def test_legacy_pulse_preflight_ignores_process_cwd(self):
+        """No process census (GH#41439): a process cwd in the source never vetoes."""
         bucket = self.legacy_pulse_bucket()
         child = subprocess.Popen(  # nosec B603 -- current interpreter, constant sleep code, disposable fixture cwd
             [sys.executable, "-c", "import time; time.sleep(60)"], cwd=bucket)
         try:
-            result = self.migrate_bucket(bucket, check=False)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn(b"process-active", result.stdout)
-            self.assertFalse(self.archives.exists())
-            self.assertTrue(bucket.exists())
+            result = self.migrate_bucket(bucket)
+            migration = json.loads(result.stdout)
+            self.assertTrue(Path(migration["archive"]).is_dir())
+            self.assertNotIn(b"process-active", result.stdout)
         finally:
             child.terminate()
             child.wait(timeout=10)
@@ -491,20 +491,6 @@ class LifecycleCases(UnregisteredCases, AdministrationCases, CanonicalCases, Mer
                 db.commit()
             with self.assertRaisesRegex(ValueError, "use-existing-lifecycle"):
                 validate(identity)
-
-    def test_legacy_pulse_only_relaxes_compaction_degraded_observation(self):
-        bucket = self.legacy_pulse_bucket()
-        command = ('source "$1"; capture_worktree_process_cwds() { return "$OBSERVATION_RC"; }; '
-                   'identity=$(_worktree_recovery_plan_identity_json "$2") || exit 1; '
-                   '_worktree_recovery_plan_process_state "$identity" "$3"')
-        for observation, operation, expected in ((2, "", "unavailable"), (1, "compact-then-retire", "unavailable"),
-                                                 (2, "compact-then-retire", "clear")):
-            self.env["OBSERVATION_RC"] = str(observation)
-            with self.subTest(observation=observation, operation=operation):
-                result = self.run_command("bash", "-c", command, "legacy-fixture",
-                                          HELPER.parent / "worktree-recovery-lifecycle-helper.sh",
-                                          bucket, operation)
-                self.assertEqual(result.stdout.decode().strip(), expected)
 
     def retirement_fixture(self):
         self.git(self.repo, "remote", "add", "origin", "https://github.com/marcusquinn/aidevops.git")
@@ -874,8 +860,7 @@ class LifecycleCases(UnregisteredCases, AdministrationCases, CanonicalCases, Mer
         identity = json.loads(self.run_command(
             "bash", "-c", 'source "$1"; _worktree_recovery_plan_identity_json "$2"',
             "archive-migration-fixture", HELPER.parent / "worktree-recovery-lifecycle-helper.sh", bucket).stdout)
-        command = ('source "$1"; capture_worktree_process_cwds() { return 2; }; '
-                   '_worktree_recovery_retirement_guard "$2" archive-migration')
+        command = ('source "$1"; _worktree_recovery_retirement_guard "$2" archive-migration')
         args = ("bash", "-c", command, "archive-migration-fixture",
                 HELPER.parent / "worktree-recovery-lifecycle-helper.sh", bucket)
         self.run_command(*args, input_data=json.dumps(identity).encode())
@@ -884,16 +869,6 @@ class LifecycleCases(UnregisteredCases, AdministrationCases, CanonicalCases, Mer
                         {"format": "unrecognized"}):
             result = self.run_command(*args, input_data=json.dumps(dict(identity, **changes)).encode(), check=False)
             self.assertNotEqual(result.returncode, 0)
-        positive = command.replace('return 2;', 'printf "%s\\n" "$RETIREMENT_FIXTURE_PATH"; return 2;')
-        self.env["RETIREMENT_FIXTURE_PATH"] = str(bucket)
-        result = self.run_command("bash", "-c", positive, *args[3:],
-                                  input_data=json.dumps(identity).encode(), check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(b"process-active", result.stdout)
-        failed_observation = command.replace("return 2;", "return 1;")
-        result = self.run_command("bash", "-c", failed_observation, *args[3:],
-                                  input_data=json.dumps(identity).encode(), check=False)
-        self.assertNotEqual(result.returncode, 0)
         result = json.loads(self.retirement("compact", bucket).stdout)
         self.assertTrue(result["retired"])
         record = json.loads((bucket.parent / ".compact-migrations" / bucket.name / "retirement.json").read_text())
@@ -1001,27 +976,13 @@ class LifecycleCases(UnregisteredCases, AdministrationCases, CanonicalCases, Mer
         self.assertEqual((bucket / "new-owner").read_bytes(), b"must survive")
         self.assertFalse(target.exists())
 
-    def test_retirement_rootless_and_positive_process_guards(self):
+    def test_retirement_guard_runs_without_process_census(self):
         bucket, migration = self.retirement_fixture()
         identity = json.loads(Path(migration["receipt"]).read_text())["source"]["identity"]
-        command = ('source "$1"; capture_worktree_process_cwds() { return 2; }; '
-                   '_worktree_recovery_retirement_guard "$2"')
+        command = ('source "$1"; _worktree_recovery_retirement_guard "$2"')
         args = ("bash", "-c", command, "retirement-fixture",
                 HELPER.parent / "worktree-recovery-lifecycle-helper.sh", bucket)
         self.run_command(*args, input_data=json.dumps(identity).encode())
-        positive = command.replace('return 2;', 'printf "%s\\n" "$RETIREMENT_FIXTURE_PATH"; return 2;')
-        self.env["RETIREMENT_FIXTURE_PATH"] = str(bucket)
-        result = self.run_command("bash", "-c", positive, "retirement-fixture",
-                                  args[-2], bucket, input_data=json.dumps(identity).encode(), check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(b"process-active", result.stdout)
-        with closing(sqlite3.connect(self.env["WORKTREE_REGISTRY_DB"])) as connection:
-            connection.execute("DELETE FROM worktree_managed_lifetimes")
-            connection.commit()
-        result = self.run_command(*args, input_data=json.dumps(identity).encode(), check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(b"process-unavailable", result.stdout)
-        self.assertTrue(bucket.is_dir())
 
     def test_retirement_requires_migration_receipt(self):
         bucket = self.legacy_bucket()

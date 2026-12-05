@@ -722,17 +722,17 @@ test_refusal_summary_counts_reasons_and_no_progress() {
 	local summary=""
 	rm -f "$cleanup_log"
 	printf '%s\n' \
-		"${ts} worktree-degraded: /wt/a — cwd-visibility-degraded — mode=recoverable-required" \
+		"${ts} worktree-degraded: /wt/a — dirty-content-protect — mode=recoverable-required" \
 		"${ts} worktree-skipped: /wt/a — degraded-cwd-pr-proof-required — mode=skipped — branch=a" \
-		"${ts} worktree-degraded: /wt/b — cwd-visibility-degraded — mode=recoverable-required" \
-		"${ts} worktree-degraded: /wt/c — cwd-visibility-degraded — mode=recoverable-required" \
+		"${ts} worktree-degraded: /wt/b — dirty-content-protect — mode=recoverable-required" \
+		"${ts} worktree-degraded: /wt/c — dirty-content-protect — mode=recoverable-required" \
 		"${ts} worktree-skipped: /wt/d — open-pr — mode=skipped" \
 		"${ts} worktree-skipped: /wt/e — grace-period — mode=skipped" \
 		"${ts} worktree-skipped: /wt/e — grace-period — mode=skipped" \
 		>"$events"
 	MOCK_CLEANUP_EXIT=0 run_helper_in_isolation || true
 	summary=$(grep -F '[cleanup-worktrees-async] outcome=' "$cleanup_log" 2>/dev/null | tail -n 1) || summary=""
-	if [[ "$summary" == *"outcome=no-progress removed=0 archived=0 archive_failed=0 refused=5 skip_reasons=cwd-visibility-degraded:2,degraded-cwd-pr-proof-required:1,grace-period:1,open-pr:1" ]]; then
+	if [[ "$summary" == *"outcome=no-progress removed=0 archived=0 archive_failed=0 refused=5 skip_reasons=dirty-content-protect:2,degraded-cwd-pr-proof-required:1,grace-period:1,open-pr:1" ]]; then
 		print_result "refusal-summary: counts reasons per worktree and reports no-progress" 0
 	else
 		print_result "refusal-summary: counts reasons per worktree and reports no-progress" 1 \

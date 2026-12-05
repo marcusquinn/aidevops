@@ -12,7 +12,6 @@ worktree is unused, and a successful read is not permission to archive or delete
 | `scripts/shared-worktree-registry-owner.py` | Atomic claim and compare-and-swap transfer transactions |
 | `scripts/shared-worktree-registry-platform.py` | Path normalization, conservative PID absence and process-time comparison |
 | `scripts/worktree-owner-contract-remove.py` | Existing exact-owner transaction around native Git removal |
-| `scripts/worktree-process-policy.sh` and `worktree-process-providers.sh` | Platform selection and process observations, separate from registry queries |
 | `scripts/worktree-managed-lifetime.py` | Pulse creation provenance, user-systemd admission and durable descendant-quiescence evidence in the same SQLite database |
 | `scripts/pulse-cleanup-worktree-removal.sh` | Cleanup policy; retains its uncertainty and ownership guards |
 
@@ -278,24 +277,6 @@ owners in 13.8s; the former `/proc` scan saw 2 of the 6 live owners it was
 compared against and none the registry missed. The pass exists so the real
 collector can be designed deliberately rather than under disk pressure; running
 it accepts that risk on every host.
-
-## Process-first activity observation
-
-`worktree-lifecycle-helper.sh activity [--summary]` reads the existing lifecycle
-database and takes one Linux same-user process census after the registry read.
-It does not read dispatch-ledger, scan CWDs, inspect environments, measure disk
-usage, or count retained systemd unit objects as live workers. Known runtime
-launchers expose only their worker role and explicit worktree directory; raw
-arguments, prompts and credentials are never retained in the census or output.
-
-Positive runtime-directory or dedicated managed-cgroup matches report `active`.
-Only Pulse-enrolled generations with recorded Pulse provenance can report
-`not-observed`; generic owner observations, missing provenance, pending admission
-and unavailable evidence remain `unknown`. These states are observations, not
-permissions to seal, archive or delete. Lifecycle parent reconciliation also uses
-a batch census, then revalidates negative process evidence inside the existing
-writer transaction before recording completion. Completion history is retained;
-descendant proof and the final exclusive archive/removal checks are unchanged.
 
 ## Linux containment feasibility
 

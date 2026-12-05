@@ -98,15 +98,11 @@ test_registered_parent_worktree_moves_to_central_base() {
 
 	moved=$(_pc_relocate_registered_worktrees "$AIDEVOPS_REPOS_JSON") || rc=1
 
-	if grep -q 'cwd-visibility-degraded.*mode=recoverable-required' "$AIDEVOPS_CLEANUP_LOG" 2>/dev/null; then
-		# A shared runner can hide same-UID /proc cwd entries. The removal
-		# guard must fail closed rather than relocating without visibility.
-		[[ "$moved" == "0" && -d "$old_wt" && ! -d "$new_wt" ]] || rc=1
-	else
-		[[ "$moved" == "1" && ! -d "$old_wt" && -d "$new_wt" ]] || rc=1
-		git -C "$repo_dir" worktree list --porcelain | grep -q "worktree $new_wt" 2>/dev/null || rc=1
-		grep -q 'worktree-removed.*centralized-worktree.*mode=moved' "$AIDEVOPS_CLEANUP_LOG" 2>/dev/null || rc=1
-	fi
+	[[ "$moved" == "1" && ! -d "$old_wt" && -d "$new_wt" ]] || rc=1
+	local listing=""
+	listing=$(git -C "$repo_dir" worktree list --porcelain) || rc=1
+	[[ "$listing" == *"worktree $new_wt"* ]] || rc=1
+	grep -q 'worktree-removed.*centralized-worktree.*mode=moved' "$AIDEVOPS_CLEANUP_LOG" 2>/dev/null || rc=1
 	print_result "registered parent worktree moves to central base" "$rc" \
 		"moved=$moved log=$(cat "$AIDEVOPS_CLEANUP_LOG" 2>/dev/null)"
 	return 0

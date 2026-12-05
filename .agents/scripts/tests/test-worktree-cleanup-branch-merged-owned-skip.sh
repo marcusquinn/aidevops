@@ -165,7 +165,6 @@ source_clean_lib_with_stubs() {
 	branch_has_zero_commits_ahead() { return 1; }
 	# Fixture process-CWD evidence is complete and does not name any worktree.
 	# Do not let unrelated host processes turn removal tests into degraded-mode tests.
-	capture_worktree_process_cwds() { printf '/\n'; return 0; }
 	return 0
 }
 
@@ -1039,10 +1038,6 @@ run_dirty_race_cleanup_pass() {
 			local native_wt="$1"
 			"${AIDEVOPS_REAL_GIT_BIN:?}" worktree remove "$native_wt"
 			return $?
-		}
-		capture_worktree_process_cwds() {
-			printf '/unrelated-cwd\n'
-			return 0
 		}
 		worktree_has_changes() {
 			local candidate_path="$1"

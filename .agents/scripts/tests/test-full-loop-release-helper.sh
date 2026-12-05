@@ -252,15 +252,11 @@ exit 0
 STUB
 chmod +x "$ROOT/source-resolver.sh"
 
-# Fake Git has no worker processes. Isolate its process catalogue from host
-# /proc restrictions without changing the production fence or native tests.
+# Fake Git has no registry executor; hand the final removal to native Git.
 export RELEASE_FIXTURE_SCRIPT_DIR="$SCRIPT_DIR"
 cat >"$ROOT/process-fixture.sh" <<'STUB'
 if [[ "$0" == "$RELEASE_FIXTURE_SCRIPT_DIR/full-loop-release-helper.sh" ]]; then
 	source "$RELEASE_FIXTURE_SCRIPT_DIR/audit-worktree-removal-helper.sh"
-	capture_worktree_process_cwds() {
-		return 0
-	}
 	# The registry executor needs real Git metadata; after every fence probe
 	# passes, hand the final removal to the stubbed native Git (GH#39344).
 	_worktree_remove_with_native_git() {
@@ -273,9 +269,6 @@ export BASH_ENV="$ROOT/process-fixture.sh"
 # Sourced helper cases below run in this test shell rather than a new Bash.
 # shellcheck source=../audit-worktree-removal-helper.sh
 source "$SCRIPT_DIR/audit-worktree-removal-helper.sh"
-capture_worktree_process_cwds() {
-	return 0
-}
 _worktree_remove_with_native_git() {
 	"${AIDEVOPS_REAL_GIT_BIN:?}" worktree remove "$1" || return 1
 	return 0

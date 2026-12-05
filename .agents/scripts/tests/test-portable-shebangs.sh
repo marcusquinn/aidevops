@@ -12,21 +12,6 @@ set -euo pipefail
 
 repo_root=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
 
-# Root sudo targets keep an absolute interpreter by design: an env lookup
-# would follow the caller's PATH under sudo.
-allowed_absolute=(
-	".agents/scripts/worktree-cwd-inspect.py"
-)
-
-is_allowed() {
-	local file="$1"
-	local allowed=""
-	for allowed in "${allowed_absolute[@]}"; do
-		[[ "$file" == "$allowed" ]] && return 0
-	done
-	return 1
-}
-
 violations=0
 while IFS= read -r -d '' file; do
 	[[ -f "${repo_root}/${file}" && ! -L "${repo_root}/${file}" ]] || continue
@@ -38,7 +23,6 @@ while IFS= read -r -d '' file; do
 	'#!/'*bin/bash* | '#!/'*bin/zsh* | '#!/'*bin/python* | '#!/'*bin/node*) ;;
 	*) continue ;;
 	esac
-	is_allowed "$file" && continue
 	printf 'FAIL: %s: %s (use #!/usr/bin/env ...)\n' "$file" "$first" >&2
 	violations=$((violations + 1))
 done < <(git -C "$repo_root" ls-files -z)

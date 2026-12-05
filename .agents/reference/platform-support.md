@@ -97,7 +97,7 @@ transport on exit, including timeout signals (GH#35490). Guarded cleanup
 (`worktree-helper.sh clean` and the async all-repo pass) reclaims transports
 retained by hard kills or by earlier owner-cgroup enrollment. Reclaim requires
 an exited creator and recorded owners, no checkout or an unmodified one, and
-the usual canonical, lock and active-CWD guards. It never adopts Pulse records.
+the usual canonical and lock guards (no process cwd check). It never adopts Pulse records.
 
 ## Command lookup (PATH only)
 
@@ -114,7 +114,6 @@ without envfs) work with the same code as macOS and Ubuntu.
   processes keep their original environment.
 - **Shebangs**: `#!/usr/bin/env bash|python3` (`-S python3 -I` for isolated
   mode). `tests/test-portable-shebangs.sh` rejects new absolute interpreters.
-  Exception: root sudo targets such as `worktree-cwd-inspect.py`.
 - **Native Git**: `aidevops_resolve_native_git` walks PATH, skipping the aidevops
   Git shim, and exports `AIDEVOPS_REAL_GIT_BIN`. Python policy adapters share
   `scripts/native_git.py`. Both identify shims by a resolved sibling

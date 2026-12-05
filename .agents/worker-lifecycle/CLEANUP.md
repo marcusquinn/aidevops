@@ -148,7 +148,7 @@ ID before direct file mutations, Bash calls and bounded-operation starts. File
 tools supply explicit targets; command tools supply their working directory and
 explicit Git repository options, including repeated `git -C`. The existing shared
 command parser and Git identity probes resolve these options; no second shell
-parser or process-cwd census is introduced. Directory-changing shell builtins
+parser is introduced. Directory-changing shell builtins
 remain prohibited by the shared command policy. The helper uses the same physical
 generation and admission registry as managed launches, without legacy ownership.
 
@@ -453,8 +453,8 @@ Legacy proof, archive and force arguments cannot authorize deletion or bypass a
 missing registry. Manual removal retains branches and external resources; their
 cleanup is a separate operation, not an unverified path-based post-removal step.
 
-Protected-reference refusals report path-free PID/TID and CWD/fd diagnostics.
-[Opt-in full-reference inspection](../reference/worktree-cwd-visibility.md#registry-full-reference-inspection-separate-opt-in) has its own privilege boundary; legacy CWD/lifetime evidence is not a substitute.
+Retirement runs no process cwd or fd census and has no privileged inspector:
+[contract and operator cleanup](../reference/worktree-cwd-visibility.md).
 
 Legacy candidate selectors still exist and may hold work before the registry gate;
 this is not their removal, a Git-invocation inventory, or rollout qualification.

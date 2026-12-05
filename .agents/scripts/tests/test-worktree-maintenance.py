@@ -51,16 +51,6 @@ class MaintenanceBoundaryTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "source-owner-mismatch"):
             boundary.require_unused(Path(directory))
 
-    def test_inspector_is_disabled_for_maintenance_on_all_linux_hosts(self):
-        script = 'source "$1"; worktree_process_inspector_allowed Linux'
-        for plan, confirm in (("/plan", ""), ("", "digest"), ("/plan", "digest")):
-            env = dict(os.environ, AIDEVOPS_WORKTREE_MAINTENANCE_PLAN=plan,
-                       AIDEVOPS_WORKTREE_MAINTENANCE_CONFIRM=confirm)
-            # Static fixture text and separately passed path; resolved Bash executable.
-            result = subprocess.run([BASH, "-c", script, "fixture",  # nosec B603
-                                     str(SCRIPTS / "worktree-process-policy.sh")], env=env, check=False)
-            self.assertEqual(result.returncode, 1)
-
 
 class MaintenancePlanTests(unittest.TestCase):
     def value(self):
@@ -176,8 +166,6 @@ source "$1"
 _worktree_guard_path_is_usable() { return 0; }
 is_registered_canonical() { return 1; }
 _worktree_git_lock_state() { printf '%s' "$_WT_GIT_STATE_CLEAR"; return 0; }
-_worktree_has_process_cwd() { exit 9; }
-capture_worktree_process_cwds() { exit 9; }
 worktree_managed_lifetime_proof() { return "$PROOF_STATUS"; }
 log_worktree_removal_event() { return 0; }
 if worktree_removal_guard /fixture-candidate test maintenance; then status=0; else status=$?; fi
