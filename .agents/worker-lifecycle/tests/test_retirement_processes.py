@@ -16,23 +16,11 @@ from worker_lifecycle.cli_errors import error_details
 
 
 class RetirementProcesses(unittest.TestCase):
-    def test_retirement_boundaries_census_actual_location_before_opening_handles(self):
-        public = Path("/work/public")
-        plan = {"container": "/work/private", "git_directory": "/repo/admin",
-                "generation_id": "fixture"}
-        for boundary, expected in (
-            (retirement._relocate_source, public),
-            (retirement._remove_private, Path("/work/private/tree")),
-        ):
-            for reason in ("live-process-reference", "proc-observation-unavailable"):
-                with self.subTest(boundary=boundary.__name__, reason=reason):
-                    with patch.object(retirement, "DirectoryHandle") as handle:
-                        with patch.object(retirement, "require_idle_processes",
-                                          side_effect=ValueError(reason)) as census:
-                            with self.assertRaisesRegex(ValueError, reason):
-                                boundary(None, public, plan, {})
-                            census.assert_called_once_with(expected)
-                            handle.assert_not_called()
+    def test_registry_retirement_has_no_process_census(self):
+        """Registry-proven retirement never reads process cwd/fd tables."""
+        self.assertFalse(hasattr(retirement, "require_idle_processes"))
+        source = Path(retirement.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("require_idle_processes", source)
 
     def observe(self, output, *, code=0, stderr=b""):
         result = subprocess.CompletedProcess([], code, output, stderr)

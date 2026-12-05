@@ -284,13 +284,21 @@ until the operator reviews and reinstalls the inspector. On a Linux fixture with
 106 protected same-user processes, one pass dropped from 106 sudo calls (about
 3.9 s) to one (about 0.4 s).
 
-### Registry full-reference inspection (separate opt-in)
+### Registry full-reference inspection (legacy and no-history classes only)
 
-The registry retirement observer is stricter than the legacy CWD provider: it
-checks every thread's CWD and open-file references before planning, relocating
-and removing a tree. A successful legacy CWD diagnostic or sealed legacy receipt
-is not substitute evidence. Its path-free `process_observation` refusal identifies
-the actual PID/TID, failed stage, inspector status and daemon-exemption failure.
+Registry-proven retirement (`retirement.py`) no longer runs a process census
+(GH#41439): `registered-runs-ended`, closed admission, the archive snapshot
+comparison, inode/marker binding and deletion-only removal prove no writer and no
+change, so an unrelated same-UID process such as `ssh-agent` cannot block it.
+Unregistered writers are not inferred from cwd; a write after archiving changes the
+snapshot and retains the tree.
+
+Classes with no registry run history (never-owned, legacy inventory/cleanup/resume,
+foreign) still use the stricter full-reference observer: it checks every thread's CWD
+and open-file references before planning and relocating a tree. A successful legacy
+CWD diagnostic or sealed legacy receipt is not substitute evidence. Its path-free
+`process_observation` refusal identifies the actual PID/TID, failed stage, inspector
+status and daemon-exemption failure.
 Do not stop an SSH session or weaken the daemon-age check merely to clear this hold.
 
 After explicit operator review and installation of the updated root-owned inspector,

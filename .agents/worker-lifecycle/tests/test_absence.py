@@ -82,21 +82,6 @@ class AbsenceContract(unittest.TestCase):
         self.assertEqual(report["results"][0]["status"], "waiting-for-runs")
         self.assertTrue(self.reserved())
 
-    def test_live_tree_reference_prevents_admission_closure(self):
-        self.create()
-        self.generation = GenerationEnrollment(self.store).inspect(self.target)
-        with patch("worker_lifecycle.retirement.require_idle_processes",
-                   side_effect=ValueError("live-process-reference")) as guard:
-            report = self.cleanup()
-        guard.assert_called()
-        self.assertEqual(report["results"][0]["reason"], "live-process-reference")
-        with self.store.connection() as connection:
-            state = connection.execute(
-                "SELECT state FROM generation_admissions WHERE generation_id=?",
-                (self.generation,),
-            ).fetchone()[0]
-        self.assertEqual(state, "open")
-
     def test_unknown_owner_prevents_reconciliation(self):
         self.missing()
 
