@@ -411,14 +411,20 @@ test_cli_and_setup_wiring() {
 	else
 		fail "aidevops CLI routes the Buzz helper" "dispatch entry missing"
 	fi
+	# Setup wiring lives in setup.sh plus extracted modules (GH#22354).
+	local setup_sources=("$SETUP_FILE")
+	local module_file=""
+	for module_file in "${REPO_ROOT}"/.agents/scripts/setup/modules/*.sh; do
+		[[ -f "$module_file" ]] && setup_sources+=("$module_file")
+	done
 	local setup_calls=""
-	setup_calls=$(grep -c 'reconcile_buzz_desktop_compatibility' "$SETUP_FILE" || true)
+	setup_calls=$(cat "${setup_sources[@]}" | grep -c 'reconcile_buzz_desktop_compatibility' || true)
 	if [[ "$setup_calls" -ge 2 ]]; then
 		pass "interactive setup and non-interactive update reconcile Buzz"
 	else
 		fail "interactive setup and non-interactive update reconcile Buzz" "expected at least two setup call sites"
 	fi
-	if grep -Fq "\${INSTALL_DIR}/agents/scripts/buzz-desktop-helper.sh" "$SETUP_FILE"; then
+	if grep -Fq "\${INSTALL_DIR}/agents/scripts/buzz-desktop-helper.sh" "${setup_sources[@]}"; then
 		pass "setup invokes the deployed Buzz helper path"
 	else
 		fail "setup invokes the deployed Buzz helper path" "deployed helper path missing"
