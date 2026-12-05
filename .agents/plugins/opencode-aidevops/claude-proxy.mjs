@@ -122,7 +122,15 @@ function formatClaudeModelName(id) {
  * limit, family) is defined in exactly one place across all proxy plugins.
  */
 function buildClaudeProviderModels(models) {
-  return buildProviderModels(models, { family: "claudecli" });
+  // Text-only, no OpenCode tool calls: Claude CLI executes tools internally
+  // and the proxy drops non-text parts. Keep in sync with claudeModelDef in
+  // config-hook.mjs (GH#41459).
+  return buildProviderModels(models, {
+    family: "claudecli",
+    attachment: false,
+    toolCall: false,
+    inputModalities: ["text"],
+  });
 }
 
 /**
