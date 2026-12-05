@@ -358,6 +358,7 @@ _handle_run_result_success_output() {
 			_run_result_label="$_RUN_RESULT_BLOCKED"
 			_run_failure_reason="$_RUN_RESULT_BLOCKED"
 			_run_classification_source="live_issue_blocked_backstop"
+			_run_result_classify_source_cooldown "$(_terminal_blocker_reason "${AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT:-}")" || true
 			_run_result_classify_lifecycle_refusal || true
 			rm -f "$output_file"
 			return 83
