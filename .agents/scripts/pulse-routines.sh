@@ -226,7 +226,7 @@ _routine_platform_owned() {
 	r908:profile-readme-helper.sh) name=profile-readme-update ;;
 	r909:screen-time-helper.sh) name=screen-time-snapshot ;;
 	r910:aidevops-skills-sync) name=skills-sync ;;
-	r911:oauth-pool-helper.sh) name=token-refresh ;;
+	r911:oauth-pool-helper.sh) name="token-refresh" ;;
 	r913:opencode-db-maintenance-helper.sh) name=opencode-db-maintenance ;;
 	r914:repo-aidevops-health-helper.sh) name=repo-aidevops-health ;;
 	r915:pulse-check-helper.sh) name=pulse-check ;;

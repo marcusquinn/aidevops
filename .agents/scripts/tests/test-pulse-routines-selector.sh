@@ -423,7 +423,7 @@ _test_registry_rejection_reporting() {
 	_routine_registry_rejection_record "owner/repo" "$fixture" "$reasons_file"
 	local log_lines
 	log_lines=$(wc -l <"$log_file" | tr -d ' ')
-	if [[ "$log_lines" -eq 1 ]] && rg -q 'owner/repo routines registry rejected.*unterminated HTML comment \(line 5\)' "$log_file" &&
+	if [[ "$log_lines" -eq 1 ]] && grep -Eq 'owner/repo routines registry rejected.*unterminated HTML comment \(line 5\)' "$log_file" &&
 		[[ -f "${state_dir}/owner_repo.state" ]]; then
 		pass "Case 12e (GH#41467): onset logs once with cause and writes state"
 	else
