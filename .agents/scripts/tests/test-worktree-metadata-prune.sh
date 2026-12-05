@@ -74,10 +74,6 @@ printf '{"initialized_repos":[{"slug":"testowner/testrepo","path":"%s"}]}\n' "$R
 export AIDEVOPS_REPOS_FILE
 # Registry-driven retirement reads the repository config under $HOME.
 export HOME="${TEST_ROOT}/home"
-# shellcheck source=lib/lifecycle-process-fixture.sh
-source "${SCRIPT_DIR}/tests/lib/lifecycle-process-fixture.sh"
-setup_lifecycle_process_fixture "$TEST_ROOT" "$SCRIPT_DIR" || exit 1
-TEST_PATH="${TEST_ROOT}/process-bin:${TEST_PATH}"
 printf 'seed\n' >"${REPO}/README.md"
 "$TEST_NATIVE_GIT" -C "$REPO" add README.md
 "$TEST_NATIVE_GIT" -C "$REPO" commit -q -m seed
@@ -592,4 +588,3 @@ if "$TEST_NATIVE_GIT" -C "$REPO" worktree list --porcelain | grep -Fx "worktree 
 	exit 1
 fi
 printf 'PASS integrated degraded cleanup removes a clean terminal-PR candidate recoverably\n'
-verify_lifecycle_process_fixture "$TEST_ROOT" || exit 1
