@@ -222,12 +222,17 @@ cat >"$TEST_ROOT/bin/systemctl" <<'FAKE_SYSTEMCTL'
 case "${2:-}" in
 list-unit-files) printf 'aidevops-broken.service enabled\n' ;;
 show) printf '%s\n' "$BROKEN_UNIT_FILE" ;;
+is-active) printf 'active\n' ;;
+is-enabled) printf 'enabled\n' ;;
 esac
 FAKE_SYSTEMCTL
 chmod +x "$TEST_ROOT/bin/systemctl"
 STATUS_OUT=$(BROKEN_UNIT_FILE="$TEST_ROOT/broken.service" PATH="$TEST_ROOT/bin:$PATH" AIDEVOPS_SCHEDULER=systemd "$HELPER" status 2>&1)
 assert_contains "missing systemd script is reported" "$STATUS_OUT" "aidevops-broken.service missing program/script"
 assert_contains "systemd removal is report-only" "$STATUS_OUT" "systemctl --user disable --now aidevops-broken.service"
+# GH#41510: systemd hosts report the timer, not the cron fallback.
+assert_contains "systemd status names the timer scheduler" "$STATUS_OUT" "Scheduler: systemd user timer"
+assert_contains "systemd status reports enabled timer state" "$STATUS_OUT" "(enabled)"
 
 "$HELPER" check >/dev/null 2>&1
 assert_contains "rerun is idempotent" "$(<"$HEALTH_LOG")" "0 bumped, 3 bump-skipped, 0 bump-failed, 1 registered-config-missing, 1 missing-folder, 1 no-init"

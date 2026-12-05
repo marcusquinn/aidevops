@@ -82,6 +82,7 @@ readonly LOCK_FILE="$LOCK_DIR/repo-aidevops-health.lock"
 readonly LOG_FILE="$HOME/.aidevops/logs/repo-aidevops-health.log"
 readonly STATE_FILE="$HOME/.aidevops/cache/repo-aidevops-health-state.json"
 readonly HEALTH_SYSTEMD_BACKEND="systemd"
+readonly HEALTH_DISPLAY_NAME="Repo aidevops health"
 readonly CRON_MARKER="# aidevops-repo-aidevops-health"
 readonly DEFAULT_INTERVAL=1440
 readonly REPO_AIDEVOPS_HEALTH_SCHEDULE='daily(@03:30)'
@@ -148,6 +149,9 @@ _get_scheduler_backend() {
 		echo "$AIDEVOPS_SCHEDULER"
 	elif [[ "$(uname)" == "Darwin" ]]; then
 		echo "launchd"
+	elif [[ -d /run/systemd/system ]]; then
+		# Standalone fallback only (platform-detect.sh absent), as in repo-sync-helper.sh.
+		echo "$HEALTH_SYSTEMD_BACKEND"
 	else
 		echo "cron"
 	fi
@@ -722,11 +726,11 @@ _enable_launchd() {
 		local existing_content
 		existing_content=$(cat "$LAUNCHD_PLIST" 2>/dev/null) || existing_content=""
 		if [[ "$existing_content" == "$new_content" ]]; then
-			print_info "Repo sync LaunchAgent already installed with identical config ($LAUNCHD_LABEL)"
+			print_info "${HEALTH_DISPLAY_NAME} LaunchAgent already installed with identical config ($LAUNCHD_LABEL)"
 			update_state_action "enable" "enabled"
 			return 0
 		fi
-		print_info "Repo sync LaunchAgent already loaded ($LAUNCHD_LABEL)"
+		print_info "${HEALTH_DISPLAY_NAME} LaunchAgent already loaded ($LAUNCHD_LABEL)"
 		update_state_action "enable" "enabled"
 		return 0
 	fi
@@ -735,7 +739,7 @@ _enable_launchd() {
 
 	if launchctl load -w "$LAUNCHD_PLIST" 2>/dev/null; then
 		update_state_action "enable" "enabled"
-		print_success "Repo sync enabled (every ${interval} minutes)"
+		print_success "${HEALTH_DISPLAY_NAME} enabled (every ${interval} minutes)"
 		echo ""
 		echo "  Scheduler: launchd (macOS LaunchAgent)"
 		echo "  Label:     $LAUNCHD_LABEL"
@@ -808,7 +812,7 @@ WantedBy=timers.target
 
 	update_state_action "enable" "enabled"
 
-	print_success "Repo sync enabled (${REPO_AIDEVOPS_HEALTH_SCHEDULE})"
+	print_success "${HEALTH_DISPLAY_NAME} enabled (${REPO_AIDEVOPS_HEALTH_SCHEDULE})"
 	echo ""
 	echo "  Scheduler: systemd user timer"
 	echo "  Unit:      ${SYSTEMD_UNIT_NAME}.timer"
@@ -856,9 +860,9 @@ _disable_systemd() {
 	update_state_action "disable" "disabled"
 
 	if [[ "$had_entry" == "true" ]]; then
-		print_success "Repo sync disabled"
+		print_success "${HEALTH_DISPLAY_NAME} disabled"
 	else
-		print_info "Repo sync was not enabled"
+		print_info "${HEALTH_DISPLAY_NAME} was not enabled"
 	fi
 	return 0
 }
@@ -911,7 +915,7 @@ _enable_cron() {
 
 	update_state_action "enable" "enabled"
 
-	print_success "Repo sync enabled ($cron_desc)"
+	print_success "${HEALTH_DISPLAY_NAME} enabled ($cron_desc)"
 	echo ""
 	echo "  Schedule: $cron_expr"
 	echo "  Script:   $script_path"
@@ -1005,9 +1009,9 @@ cmd_disable() {
 
 		if [[ "$had_entry" == "true" ]]; then
 			update_state_action "disable" "disabled"
-			print_success "Repo sync disabled"
+			print_success "${HEALTH_DISPLAY_NAME} disabled"
 		else
-			print_info "Repo sync was not enabled"
+			print_info "${HEALTH_DISPLAY_NAME} was not enabled"
 		fi
 		return 0
 	elif [[ "$backend" == "$HEALTH_SYSTEMD_BACKEND" ]]; then
@@ -1033,9 +1037,9 @@ cmd_disable() {
 
 	if [[ "$had_entry" == "true" ]]; then
 		update_state_action "disable" "disabled"
-		print_success "Repo sync disabled"
+		print_success "${HEALTH_DISPLAY_NAME} disabled"
 	else
-		print_info "Repo sync was not enabled"
+		print_info "${HEALTH_DISPLAY_NAME} was not enabled"
 	fi
 	return 0
 }
