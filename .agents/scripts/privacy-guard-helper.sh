@@ -406,6 +406,17 @@ _privacy_entity_form_regex() {
 }
 
 #######################################
+# Lowercase text (Bash 3.2 safe; no ${var,,}). Used for case-insensitive
+# literal prefilters. Matching itself uses grep -i / perl /i (GH#41552).
+# Arguments: $1=text
+#######################################
+_privacy_lower() {
+	local text="$1"
+	printf '%s' "$text" | LC_ALL=C tr '[:upper:]' '[:lower:]'
+	return 0
+}
+
+#######################################
 # Swap framework signature markers so matching the aidevops basename ignores
 # them. Mode `scan` blanks them; `mask` and `unmask` round-trip them through
 # control-character sentinels for redaction.
@@ -453,10 +464,11 @@ privacy_scan_public_text() {
 	local target_repo="${4:-}"
 	local public_tree="${5:-}"
 	local tree_repo="${6:-.}"
-	local hits=0 class value secret_hits path_hits marker_exempt literal pattern scan_text
+	local hits=0 class value secret_hits path_hits marker_exempt literal pattern scan_text lower_text lower_literal
 
 	[[ -f "$entities_file" ]] || return 2
 	[[ -z "$text" ]] && return 0
+	lower_text=$(_privacy_lower "$text")
 	path_hits=$(privacy_scan_local_paths "$text" "$target_repo")
 	case $? in
 	1) printf '%s\n' '[local-path]'; hits=$((hits + 1)) ;;
@@ -475,12 +487,13 @@ privacy_scan_public_text() {
 		[[ -z "$class" || -z "$value" ]] && continue
 		# The first matching form decides: a hit, or a verified-public exemption.
 		while IFS=$'\t' read -r marker_exempt literal; do
-			[[ "$text" == *"$literal"* ]] || continue
+			lower_literal=$(_privacy_lower "$literal")
+			[[ "$lower_text" == *"$lower_literal"* ]] || continue
 			scan_text="$text"
 			[[ "$marker_exempt" == 1 ]] && scan_text=$(_privacy_swap_aidevops_markers "$scan_text" scan)
 			pattern=$(_privacy_entity_form_regex "$literal" ere) || return 2
-			LC_ALL=C grep -qE -e "$pattern" <<<"$scan_text" || continue
-			if [[ -n "$public_tree" ]] && LC_ALL=C git -C "$tree_repo" grep -Iq -E -e "$pattern" "$public_tree" -- 2>/dev/null; then
+			LC_ALL=C grep -qiE -e "$pattern" <<<"$scan_text" || continue
+			if [[ -n "$public_tree" ]] && LC_ALL=C git -C "$tree_repo" grep -Iqi -E -e "$pattern" "$public_tree" -- 2>/dev/null; then
 				break
 			fi
 			printf '[private-%s]\n' "$class"
@@ -586,7 +599,7 @@ _privacy_redact_entity_form() {
 	pattern=$(_privacy_entity_form_regex "$literal" perl) || return 1
 	# shellcheck disable=SC2016  # Perl reads the pattern and label from its environment
 	printf '%s' "$text" | PRIVACY_REDACT_PATTERN="$pattern" PRIVACY_REDACT_LABEL="$label" \
-		LC_ALL=C perl -0777 -pe 'BEGIN { $re = qr/$ENV{PRIVACY_REDACT_PATTERN}/m; $label = $ENV{PRIVACY_REDACT_LABEL}; } s/$re/$1$label/g' ||
+		LC_ALL=C perl -0777 -pe 'BEGIN { $re = qr/$ENV{PRIVACY_REDACT_PATTERN}/mi; $label = $ENV{PRIVACY_REDACT_LABEL}; } s/$re/$1$label/g' ||
 		return 1
 	return 0
 }
@@ -599,13 +612,15 @@ _privacy_redact_entity_form() {
 privacy_redact_public_text() {
 	local text="$1"
 	local entities_file="$2"
-	local class value marker_exempt literal redacted="$text"
+	local class value marker_exempt literal redacted="$text" lower_redacted lower_literal
 	[[ -f "$entities_file" ]] || return 1
 	redacted=$(privacy_redact_local_paths "$redacted" "${3:-}") || return 1
 	while IFS=$'\t' read -r class value || [[ -n "$class" ]]; do
 		[[ -z "$class" || -z "$value" ]] && continue
 		while IFS=$'\t' read -r marker_exempt literal; do
-			[[ "$redacted" == *"$literal"* ]] || continue
+			lower_redacted=$(_privacy_lower "$redacted")
+			lower_literal=$(_privacy_lower "$literal")
+			[[ "$lower_redacted" == *"$lower_literal"* ]] || continue
 			[[ "$marker_exempt" == 1 ]] && redacted=$(_privacy_swap_aidevops_markers "$redacted" mask)
 			redacted=$(_privacy_redact_entity_form "$redacted" "$literal" "[private-${class}]") || return 1
 			[[ "$marker_exempt" == 1 ]] && redacted=$(_privacy_swap_aidevops_markers "$redacted" unmask)
@@ -742,7 +757,7 @@ privacy_scan_full_slugs() {
 	full_slugs_tmp=$(mktemp) || return 2
 	grep '/' "$slugs_file" 2>/dev/null >"$full_slugs_tmp" || true
 	if [[ -s "$full_slugs_tmp" ]]; then
-		matched_full_slugs=$(printf '%s' "$text" | grep -oF -f "$full_slugs_tmp" 2>/dev/null | sort -u || true)
+		matched_full_slugs=$(printf '%s' "$text" | grep -oiF -f "$full_slugs_tmp" 2>/dev/null | sort -u || true)
 		if [[ -n "$matched_full_slugs" ]]; then
 			while IFS= read -r match; do
 				[[ -z "$match" ]] && continue
@@ -771,7 +786,10 @@ privacy_slug_already_matched() {
 	local slug="$1"
 	local matched_full_slugs="$2"
 
-	if [[ -n "$matched_full_slugs" && $'\n'"${matched_full_slugs}"$'\n' == *$'\n'"${slug}"$'\n'* ]]; then
+	local lower_matched lower_slug
+	lower_matched=$(_privacy_lower "$matched_full_slugs")
+	lower_slug=$(_privacy_lower "$slug")
+	if [[ -n "$matched_full_slugs" && $'\n'"${lower_matched}"$'\n' == *$'\n'"${lower_slug}"$'\n'* ]]; then
 		return 0
 	fi
 	return 1
@@ -830,7 +848,7 @@ privacy_scan_bare_basenames() {
 				scan_text="$framework_text"
 			fi
 			escaped_basename=$(printf '%s' "$basename" | sed -E 's/[][(){}.^$*+?|\\]/\\&/g')
-			if printf '%s' "$scan_text" | grep -qE "(^|[^a-zA-Z0-9-])${escaped_basename}([^a-zA-Z0-9-]|$)" 2>/dev/null; then
+			if printf '%s' "$scan_text" | grep -qiE "(^|[^a-zA-Z0-9-])${escaped_basename}([^a-zA-Z0-9-]|$)" 2>/dev/null; then
 				if [[ -n "$owner" ]]; then
 					printf '%s (basename of %s)\n' "$basename" "$slug"
 				else
