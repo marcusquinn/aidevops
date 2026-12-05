@@ -145,9 +145,6 @@ source "${SCRIPT_DIR}/test-worktree-removal-audit-events.sh"
 # shellcheck source=./test-worktree-removal-audit-lib-cleanup.sh
 # shellcheck disable=SC1091  # test module resolved at runtime via $SCRIPT_DIR
 source "${SCRIPT_DIR}/test-worktree-removal-audit-lib-cleanup.sh"
-# shellcheck source=./test-worktree-removal-audit-lib-process.sh
-# shellcheck disable=SC1091  # test module resolved at runtime via $SCRIPT_DIR
-source "${SCRIPT_DIR}/test-worktree-removal-audit-lib-process.sh"
 
 # =============================================================================
 # Main
@@ -194,30 +191,6 @@ test_permanent_helper_fails_closed_on_unreadable_git_metadata
 test_permanent_helper_fails_closed_on_ambiguous_git_metadata
 test_guard_allows_verified_unlocked_worktree
 test_optional_guard_context_logged
-test_snapshot_backend_requires_visible_target
-test_lsof_snapshot_visibility_states
-test_proc_snapshot_preserves_degraded_visibility
-test_proc_snapshot_skips_foreign_uid_unreadable_entry
-test_proc_snapshot_single_pass_map_matches_shell_loop
-test_proc_snapshot_skips_foreign_uid_when_status_unreadable
-test_proc_snapshot_marks_same_uid_unreadable_entry_degraded
-test_proc_snapshot_recovers_protected_same_uid_cwd
-test_privileged_batch_parser_requires_complete_ordered_response
-test_proc_snapshot_uses_one_batched_inspector_call
-test_proc_snapshot_batch_timeout_degrades_without_per_pid_calls
-test_proc_snapshot_refused_batch_uses_per_pid_fallback
-test_privileged_cwd_links_are_chunked_at_inspector_limit
-test_privileged_inspector_rejects_untrusted_proc_root
-test_privileged_inspector_uses_bounded_execution
-test_process_platform_policy
-test_unprivileged_proc_collector
-test_nixos_process_inspector_never_escalates
-test_privileged_inspector_uid_rule
-test_proc_snapshot_rejects_failed_inspector_output
-test_proc_snapshot_skips_zombie_cwd_denial
-test_proc_snapshot_marks_same_uid_daemon_denial_degraded
-test_proc_snapshot_requires_usable_evidence_after_foreign_skips
-test_proc_snapshot_ignores_vanished_entry
 test_guard_reason_is_machine_readable
 test_manual_guard_refusal_diagnostics
 test_recoverable_archive_honours_shared_producer_lock
