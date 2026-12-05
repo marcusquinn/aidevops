@@ -223,6 +223,64 @@ test_terminal_delivery_release_clears_persisted_session() {
 	return 0
 }
 
+# GH#41499: emit only failure details into the caller's existing result capture.
+_test_recover_delivered_partial() {
+	local merged_head="$1"
+	(
+		local session_key="issue-77" DISPATCH_REPO_SLUG="owner/one" work_dir="$TEST_ROOT"
+		local output_file="${TEST_ROOT}/delivered-partial-output" selected_model="fixture"
+		local fixture_state="merged" fixture_dirty="" fixture_live=1 reason="unknown" explicit=false
+		local _run_result_label="" _run_failure_reason="" _run_classification_source="" _run_classification_pattern=""
+		local AIDEVOPS_PR_REPAIR_NUMBER="" fixture_body="For #77"
+		print_warning() { return 0; }
+		gh() {
+			[[ "$fixture_live" == 1 ]] || return 1
+			if [[ "$*" == *"commits/$merged_head/pulls?per_page=100"* ]]; then
+				if [[ "$fixture_state" == merged ]]; then
+					jq -cn --arg head "$merged_head" --arg body "$fixture_body" '[[{merged_at:"2026-12-01T00:00:00Z",body:$body,head:{sha:$head,repo:{full_name:"owner/one"}},base:{repo:{full_name:"owner/one"}}}]]'
+				else
+					printf '[]\n'
+				fi
+			else
+				printf '%s\n' '{"state":"open","body":"partial-delivery/v1","labels":[]}'
+			fi
+			return 0
+		}
+		git() {
+			case "$*" in
+			*'status --porcelain'*) printf '%s' "$fixture_dirty" ;;
+			*'rev-parse HEAD'*) printf '%s' "$merged_head" ;;
+			*) return 1 ;;
+			esac
+			return 0
+		}
+		local shape="" recovered=0
+		for shape in delivered delivered_tab delivered_refs explicit unsupported cooldown dirty ahead unreadable repair; do
+			fixture_state=merged fixture_dirty="" fixture_live=1 reason=unknown explicit=false AIDEVOPS_PR_REPAIR_NUMBER="" fixture_body="For #77"
+			case "$shape" in
+			delivered_tab) fixture_body=$'For\t#77' ;;
+			delivered_refs) fixture_body="Refs #77" ;;
+			explicit) explicit=true ;;
+			unsupported) explicit=true reason=not_a_known_reason ;;
+			cooldown) reason=runner_capability_unmet ;;
+			dirty) fixture_dirty=' M tracked' ;;
+			ahead) fixture_state=absent ;;
+			unreadable) fixture_live=0 ;;
+			repair) AIDEVOPS_PR_REPAIR_NUMBER=501 ;;
+			esac
+			AIDEVOPS_TERMINAL_BLOCKER_EXPLICIT_REASON="$explicit" AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT="fixture"
+			recovered=0
+			_run_result_recover_delivered_partial "$reason" && recovered=1
+			if [[ "$shape" == delivered* ]]; then
+				[[ "$recovered" == 1 && "$_run_result_label" == premature_exit && -z "${AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT:-}" ]] || printf 'partial_recovery_missing\n'
+			else
+				[[ "$recovered" == 0 && "${AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT:-}" == fixture ]] || printf 'partial_recovery_unsafe_%s\n' "$shape"
+			fi
+		done
+	)
+	return 0
+}
+
 # GH#38982 defence in depth: a session whose recorded attempt head is the exact
 # head of a merged PR is not resumed; an unmerged, PR-less or unrecorded head
 # keeps --session/--continue. Also covers the head-column migration.
@@ -292,6 +350,7 @@ test_prepare_attempt_skips_resume_for_merged_recorded_head() {
 		done
 		unset AIDEVOPS_PARTIAL_CONTINUATION_BRANCH
 		clear_session_id_all_providers "issue-77"
+		_test_recover_delivered_partial "$merged_head"
 		# Older state DBs gain the head columns without losing rows.
 		local legacy_db="${TEST_ROOT}/gh38982-legacy.db"
 		sqlite3 "$legacy_db" "CREATE TABLE provider_sessions (provider TEXT NOT NULL, session_key TEXT NOT NULL, session_id TEXT NOT NULL, model TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (provider, session_key)); INSERT INTO provider_sessions (provider, session_key, session_id, model) VALUES ('openai', 'owner/one#issue-9', 'ses_legacy', 'openai/gpt-5.5');"
