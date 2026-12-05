@@ -64,7 +64,8 @@ main() {
 	assert_contains "$r916_description" 'Daily at 01:30 UTC' "r916 describes its fixed UTC schedule"
 	# shellcheck disable=SC2016  # Markdown backticks are literal expected output.
 	assert_contains "$r917_description" 'Supervisor Pulse evaluates version-controlled `repeat:weekly(sun@07:40)`' "r917 names Pulse as scheduler"
-	assert_contains "$r916_description" 'systemctl --user status sh.aidevops.pulse' "r916 exposes shared Pulse diagnostics"
+	assert_contains "$r916_description" 'systemctl --user status aidevops-supervisor-pulse.timer' "r916 exposes shared Pulse diagnostics"
+	assert_not_contains "$r916_description" 'sh.aidevops.pulse' "r916 omits nonexistent sh.aidevops.pulse unit"
 	assert_not_contains "$r916_description" 'sh.aidevops.cloudron-package-upstream' "r916 omits fictional dedicated service"
 	assert_not_contains "$r917_description" 'sh.aidevops.cloudron-package-compatibility' "r917 omits fictional dedicated service"
 

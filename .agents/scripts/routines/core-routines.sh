@@ -142,7 +142,7 @@ _pulse_diag_commands() {
 EOF
 	else
 		cat <<'EOF'
-- `systemctl --user status sh.aidevops.pulse` — shared Pulse service health
+- `systemctl --user status aidevops-supervisor-pulse.timer aidevops-supervisor-pulse.service` — shared Pulse scheduler health
 EOF
 	fi
 	cat <<'EOF'
@@ -198,7 +198,7 @@ and dispatches headless workers to implement them.
 | Type | script |
 | Expected duration | ~1 minute |
 | Script | \`scripts/pulse-wrapper.sh\` |
-$(_scheduler_row "$os" 120 "com.aidevops.aidevops-supervisor-pulse" "sh.aidevops.supervisor-pulse")
+$(_scheduler_row "$os" 120 "com.aidevops.aidevops-supervisor-pulse" "aidevops-supervisor-pulse")
 
 ## What it does
 
@@ -212,7 +212,7 @@ $(_scheduler_row "$os" 120 "com.aidevops.aidevops-supervisor-pulse" "sh.aidevops
 ## What to check
 
 - \`~/.aidevops/.agent-workspace/cron/pulse/\` — execution logs
-$(_diag_commands "$os" "com.aidevops.aidevops-supervisor-pulse" "sh.aidevops.supervisor-pulse")
+$(_diag_commands "$os" "com.aidevops.aidevops-supervisor-pulse" "aidevops-supervisor-pulse")
 - \`gh pr list\` across pulse repos — PRs being created by workers
 - \`routine-log-helper.sh status\` — last run metrics
 $(_platform_footnote "$os")
