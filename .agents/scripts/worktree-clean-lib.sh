@@ -2050,7 +2050,7 @@ _clean_remove_merged() {
 						continue
 					fi
 					if ! _clean_remove_candidate_after_lease "$worktree_path" "$worktree_branch" "$force_merged" "$preserve_branch" \
-						"$audit_context" "$main_wt_path" "$merge_type" "$merged_prs" "$closed_prs" "$open_prs" "$default_br"; then
+						"$audit_context" "$main_wt_path"; then
 						if [[ "$_WT_CLEAN_LAST_REMOVAL_OUTCOME" == "$_WT_CLEAN_OUTCOME_FAILED" ]]; then
 							removal_failures=$((removal_failures + 1))
 						fi
