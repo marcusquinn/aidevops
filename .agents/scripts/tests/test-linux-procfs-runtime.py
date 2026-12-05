@@ -15,7 +15,8 @@ HARNESS = SCRIPTS / "linux-procfs-runtime-check.sh"
 
 def run_harness(*args):
     bash = shutil.which("bash")
-    assert bash, "bash is required to run the harness"
+    if bash is None:
+        raise RuntimeError("bash is required to run the harness")
     return subprocess.run(  # nosec B603 - fixed local script and arguments
         [bash, str(HARNESS), *args], capture_output=True, text=True, check=False,
     )

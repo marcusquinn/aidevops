@@ -461,7 +461,9 @@ class LifecycleCases(UnregisteredCases, AdministrationCases, CanonicalCases, Mer
         child = subprocess.Popen(  # nosec B603 -- current interpreter, constant sleep code, disposable fixture cwd
             [sys.executable, "-c", "import time; time.sleep(60)"], cwd=bucket)
         try:
-            result = self.migrate_bucket(bucket, check=False)
+            result = self.migrate_bucket(bucket)
+            migration = json.loads(result.stdout)
+            self.assertTrue(Path(migration["archive"]).is_dir())
             self.assertNotIn(b"process-active", result.stdout)
         finally:
             child.terminate()
