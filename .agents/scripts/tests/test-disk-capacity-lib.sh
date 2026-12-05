@@ -246,5 +246,51 @@ else
 	fail "failed probe prints unavailable without an invented figure" "$HINT_OUT"
 fi
 
+# GH#41417: name large toolchain caches on the blocked mount, largest first,
+# without deleting them. Stubs report fixture cache dirs; the df stub places
+# every path on /test, matching the blocked mount.
+mkdir -p "$TEST_ROOT/gocache" "$TEST_ROOT/uvcache"
+head -c 65536 /dev/zero >"$TEST_ROOT/gocache/blob"
+head -c 16384 /dev/zero >"$TEST_ROOT/uvcache/blob"
+cat >"$TEST_ROOT/bin/go" <<EOF
+#!/usr/bin/env bash
+[[ "\$*" == "env GOCACHE" ]] && printf '%s\n' "$TEST_ROOT/gocache"
+exit 0
+EOF
+cat >"$TEST_ROOT/bin/uv" <<EOF
+#!/usr/bin/env bash
+[[ "\$*" == "cache dir" ]] && printf '%s\n' "$TEST_ROOT/uvcache"
+[[ "\$1" == cache && "\$2" != dir ]] && touch "$TEST_ROOT/uvcache/CLEANED"
+exit 0
+EOF
+chmod +x "$TEST_ROOT/bin/go" "$TEST_ROOT/bin/uv"
+run_cache_hint() {
+	local available_kb="$1"
+	local min_kb="$2"
+	HINT_OUT=$(AIDEVOPS_DISK_CACHE_HINT_MIN_KB="$min_kb" DF_TOTAL_KB=209715200 DF_AVAILABLE_KB="$available_kb" \
+		PATH="$TEST_ROOT/bin:$(dirname "$REAL_AWK"):/usr/bin:/bin" \
+		bash -c 'source "$1"; rc=0; aidevops_worktree_capacity_check "$2" || rc=$?; printf "RC=%s REASON=%s\n" "$rc" "$AIDEVOPS_DISK_CAPACITY_REASON"; aidevops_disk_capacity_reclaim_hint' _ "$SCRIPT_DIR/../disk-capacity-lib.sh" "$TEST_ROOT/existing")
+	return 0
+}
+run_cache_hint 4194304 1
+if [[ "$HINT_OUT" == *"RC=1 REASON=below-minimum-kb"* && "$HINT_OUT" == *"regenerable toolchain caches on /test: Go build cache"*"(go clean -cache), uv cache"*"(uv cache prune)"* &&
+	"$HINT_OUT" == *"never cleans them automatically"* && -f "$TEST_ROOT/gocache/blob" && ! -e "$TEST_ROOT/uvcache/CLEANED" ]]; then
+	pass "below-minimum refusal names toolchain caches largest first without cleaning them"
+else
+	fail "below-minimum refusal names toolchain caches largest first without cleaning them" "$HINT_OUT"
+fi
+run_cache_hint 4194304 1048576
+if [[ "$HINT_OUT" == *"RC=1 REASON=below-minimum-kb"* && "$HINT_OUT" != *"toolchain caches"* ]]; then
+	pass "caches below the size threshold are not reported"
+else
+	fail "caches below the size threshold are not reported" "$HINT_OUT"
+fi
+run_cache_hint 20971520 1
+if [[ "$HINT_OUT" == *"RC=0 REASON=available"* && "$HINT_OUT" != *"toolchain caches"* ]]; then
+	pass "no cache advisory when capacity is available"
+else
+	fail "no cache advisory when capacity is available" "$HINT_OUT"
+fi
+
 printf 'Results: %s passed, %s failed\n' "$((TESTS_RUN - TESTS_FAILED))" "$TESTS_FAILED"
 [[ "$TESTS_FAILED" -eq 0 ]]

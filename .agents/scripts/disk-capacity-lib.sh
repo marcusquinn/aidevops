@@ -260,7 +260,59 @@ _aidevops_disk_kb_to_gib() {
 	return 0
 }
 
-# GH#38026: read-only Darwin advisory for a blocked capacity check. APFS df
+# GH#41417: name large regenerable toolchain caches on the blocked mount. They
+# are external, tool-owned data (reference/storage-lifecycle.md), so this only
+# reports sizes and each tool's own clean command; it never deletes anything.
+# Probes are bounded and skipped when no bounded runner exists. Caches below
+# AIDEVOPS_DISK_CACHE_HINT_MIN_KB (default 1 GiB) are omitted, and
+# AIDEVOPS_DISK_CACHE_HINT=0 disables the probe. Prints one line or nothing.
+_aidevops_disk_toolchain_cache_hint() {
+	local mount_point="$1"
+	local min_kb="${AIDEVOPS_DISK_CACHE_HINT_MIN_KB:-1048576}"
+	local entries="" spec="" tool="" label="" clean_cmd="" dir="" kb="" cache_mount="" listed=""
+	[[ "${AIDEVOPS_DISK_CACHE_HINT:-1}" != 0 ]] || return 0
+	[[ "$min_kb" =~ ^[0-9]+$ ]] || min_kb=1048576
+	for spec in "go|Go build cache|go clean -cache" "uv|uv cache|uv cache prune" "npm|npm cache|npm cache verify"; do
+		IFS='|' read -r tool label clean_cmd <<<"$spec"
+		command -v "$tool" >/dev/null 2>&1 || continue
+		case "$tool" in
+		go) dir=$(_aidevops_disk_bounded 5 go env GOCACHE 2>/dev/null) || dir="" ;;
+		uv) dir=$(_aidevops_disk_bounded 5 uv cache dir 2>/dev/null) || dir="" ;;
+		npm) dir=$(_aidevops_disk_bounded 5 npm config get cache 2>/dev/null) || dir="" ;;
+		esac
+		[[ "$dir" == /* && "$dir" != *$'\n'* && -d "$dir" ]] || continue
+		if [[ -n "$mount_point" ]]; then
+			cache_mount=$(df -Pk "$dir" 2>/dev/null | awk 'NR == 2 { m = $6; for (i = 7; i <= NF; i++) m = m " " $i; print m }') || cache_mount=""
+			[[ "$cache_mount" == "$mount_point" ]] || continue
+		fi
+		kb=$(_aidevops_disk_bounded 15 du -sk "$dir" 2>/dev/null | awk 'NR == 1 { print $1 }') || kb=""
+		[[ "$kb" =~ ^[0-9]+$ && "$kb" -ge "$min_kb" ]] || continue
+		entries+="${kb}|${label}|${clean_cmd}"$'\n'
+	done
+	[[ -n "$entries" ]] || return 0
+	while IFS='|' read -r kb label clean_cmd; do
+		[[ -n "$kb" ]] || continue
+		listed+="${listed:+, }${label} $(_aidevops_disk_kb_to_gib "$kb") (${clean_cmd})"
+	done < <(printf '%s' "$entries" | sort -t '|' -k1,1nr)
+	printf 'Advisory: regenerable toolchain caches on %s: %s. These are tool-owned, so aidevops never cleans them automatically; run the command shown when no build is using the cache.\n' \
+		"${mount_point:-this volume}" "$listed"
+	return 0
+}
+
+# GH#38026: read-only advisory for a blocked capacity check. Prints the
+# Darwin snapshot line below, then the toolchain-cache line (GH#41417), one
+# advisory per line. Never changes the gate decision.
+aidevops_disk_capacity_reclaim_hint() {
+	case "${AIDEVOPS_DISK_CAPACITY_REASON:-}" in
+	below-minimum-kb | below-minimum-percent) ;;
+	*) return 0 ;;
+	esac
+	_aidevops_disk_snapshot_hint
+	_aidevops_disk_toolchain_cache_hint "${AIDEVOPS_DISK_FILESYSTEM_MOUNT_POINT:-}"
+	return 0
+}
+
+# GH#38026: Darwin snapshot advisory. APFS df
 # space excludes blocks held by Time Machine local snapshots, which macOS thins
 # only under acute pressure. GH#41330: prints one line with the raw df figure,
 # the measured important-usage figure (or "unavailable") and the snapshot
@@ -268,13 +320,9 @@ _aidevops_disk_kb_to_gib() {
 # only and never changes the gate decision. Prints nothing off Darwin or when
 # there is nothing to report. Never thins, deletes or modifies backups:
 # retention belongs to the backup owner.
-aidevops_disk_capacity_reclaim_hint() {
+_aidevops_disk_snapshot_hint() {
 	local mount_point="${AIDEVOPS_DISK_FILESYSTEM_MOUNT_POINT:-}"
 	local listing="" count=0 df_h="" imp_h="" snapshot_note=""
-	case "${AIDEVOPS_DISK_CAPACITY_REASON:-}" in
-	below-minimum-kb | below-minimum-percent) ;;
-	*) return 0 ;;
-	esac
 	[[ "$(uname -s 2>/dev/null)" == Darwin && -n "$mount_point" ]] || return 0
 	if command -v tmutil >/dev/null 2>&1; then
 		listing=$(_aidevops_disk_bounded 5 tmutil listlocalsnapshots "$mount_point" 2>/dev/null) || listing=""
