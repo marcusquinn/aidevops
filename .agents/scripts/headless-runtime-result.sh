@@ -223,6 +223,22 @@ _run_result_classify_lifecycle_refusal() {
 	return 0
 }
 
+# GH#41497: a blocked exit with no explicit reason, after this run recorded an
+# active runner source cooldown for this issue, is runner-local. Never replaces
+# an explicit reason such as source_access_blocked.
+_run_result_classify_source_cooldown() {
+	local blocker_reason="$1"
+	[[ "${AIDEVOPS_TERMINAL_BLOCKER_EXPLICIT_REASON:-}" == false &&
+		-z "${AIDEVOPS_TERMINAL_BLOCKER_MISSING_SECRETS:-}" &&
+		(-z "$blocker_reason" || "$blocker_reason" == unknown) &&
+		-n "${WORKER_REPO_SLUG:-}" && "${WORKER_ISSUE_NUMBER:-}" =~ ^[0-9]+$ ]] || return 1
+	bash "${SCRIPT_DIR}/runner-source-cooldown-helper.sh" check "$WORKER_REPO_SLUG" "$WORKER_ISSUE_NUMBER" >/dev/null 2>&1 || return 1
+	AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT=$(_terminal_blocker_hash 'v2:runner_capability_unmet') || return 1
+	_run_classification_source="runner_source_cooldown"
+	_run_classification_pattern="source_cooldown"
+	return 0
+}
+
 # Objective proof complements, rather than broadens, model marker parsing.
 _run_result_terminal_completion_confirmed() {
 	_HRW_PR_LESS_REJECTION=""
@@ -393,6 +409,8 @@ _handle_run_result_success_output() {
 				_run_result_classify_lifecycle_refusal || true
 				local blocker_reason=""
 				blocker_reason=$(_terminal_blocker_reason "${AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT:-}")
+				_run_result_classify_source_cooldown "$blocker_reason" &&
+					blocker_reason=$(_terminal_blocker_reason "${AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT:-}")
 				_run_result_reconcile_unknown_blocker "$blocker_reason" && return 0
 				case "$blocker_reason" in
 				push_policy_timeout | network_policy_timeout)
