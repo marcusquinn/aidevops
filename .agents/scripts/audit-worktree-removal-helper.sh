@@ -550,10 +550,17 @@ worktree_removal_guard() {
 
 	_worktree_guard_path_is_usable "$wt_path" "$caller" || return 1
 
+	local wt_path_real="$wt_path"
+	if [[ -e "$wt_path" ]]; then
+		wt_path_real=$(cd "$wt_path" 2>/dev/null && pwd -P) || wt_path_real="$wt_path"
+	fi
+
 	# GH#41503: only the journaled lifecycle sweep removes a private retirement
 	# tree. A foreign removal killed by its pass timeout half-deleted archived
-	# trees with no `removing` journal event.
-	if aidevops_worktree_is_private_retirement "$wt_path"; then
+	# trees with no `removing` journal event. Check the resolved spelling too, so
+	# a relative or symlinked path cannot bypass the fence.
+	if aidevops_worktree_is_private_retirement "$wt_path" ||
+		aidevops_worktree_is_private_retirement "$wt_path_real"; then
 		WORKTREE_REMOVAL_GUARD_REASON="$_WT_REASON_PRIVATE_RETIREMENT"
 		log_worktree_removal_event "$_WTAR_SKIPPED" "$caller" "$wt_path" "$_WT_REASON_PRIVATE_RETIREMENT" "$_WTAR_MODE_SKIPPED"
 		return 1
@@ -565,11 +572,6 @@ worktree_removal_guard() {
 			log_worktree_removal_event "$_WTAR_SKIPPED" "$caller" "$wt_path" "canonical-skip" "$_WTAR_MODE_SKIPPED"
 			return 1
 		fi
-	fi
-
-	local wt_path_real="$wt_path"
-	if [[ -e "$wt_path" ]]; then
-		wt_path_real=$(cd "$wt_path" 2>/dev/null && pwd -P) || wt_path_real="$wt_path"
 	fi
 
 	local current_dir=""
