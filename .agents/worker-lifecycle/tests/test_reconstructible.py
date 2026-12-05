@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sqlite3
 import subprocess
+import sys
 import time
 import unittest
 from unittest.mock import patch
@@ -371,7 +372,7 @@ class ReconstructibleContract(unittest.TestCase):
     def test_live_process_cwd_does_not_block_retirement(self):
         """GH#41439: an unregistered process cwd is not inferred as an owner."""
         process = subprocess.Popen(  # nosec B603 # fixed disposable fixture argv
-            ["sleep", "300"], cwd=self.target)
+            [sys.executable, "-c", "import time; time.sleep(300)"], cwd=self.target)
         try:
             result, _, _ = self.retire()
             self.assertEqual(result["status"], "retired", result)
