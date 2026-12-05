@@ -419,6 +419,19 @@ _clean_is_persistent_agent_worktree() {
 	return 1
 }
 
+# Logs an audited skip and succeeds when the worktree is a persistent agent
+# home; fails (no output) for ordinary worktrees so classification continues.
+# Args: $1=wt_path, $2=wt_branch, $3=default_branch
+_clean_skip_persistent_agent_worktree() {
+	local wt_path="$1"
+	local wt_branch="$2"
+	local default_br="$3"
+	_clean_is_persistent_agent_worktree "$wt_path" "$wt_branch" || return 1
+	log_worktree_removal_event "$_WTAR_SKIPPED" "$_WTAR_WH_CALLER" "$wt_path" "persistent-agent-worktree" "$_WT_CLEAN_MODE_SKIPPED" \
+		"branch=$wt_branch target_branch=$default_br owner_guard=persistent-agent"
+	return 0
+}
+
 # Check whether a worktree's branch has an active interactive-session claim.
 # Returns 0 (true) if an active claim exists (stamp present, PID alive),
 # 1 otherwise. Fail-OPEN: any error in branch parsing, slug derivation, or
@@ -1626,11 +1639,7 @@ _clean_classify_worktree() {
 	_WT_CLEAN_LAST_AUDIT_CONTEXT=""
 	_WT_CLEAN_LAST_PRESERVE_BRANCH="$_WT_CLEAN_BOOL_FALSE"
 
-	if _clean_is_persistent_agent_worktree "$wt_path" "$wt_branch"; then
-		log_worktree_removal_event "$_WTAR_SKIPPED" "$_WTAR_WH_CALLER" "$wt_path" "persistent-agent-worktree" "$_WT_CLEAN_MODE_SKIPPED" \
-			"branch=$wt_branch target_branch=$default_br owner_guard=persistent-agent"
-		return 0
-	fi
+	_clean_skip_persistent_agent_worktree "$wt_path" "$wt_branch" "$default_br" && return 0
 
 	if [[ "${_WT_CLEAN_CAPACITY_MODE:-false}" == true ]]; then
 		_clean_classify_capacity_worktree "$wt_path" "$wt_branch" "$default_br" "$merged_prs" "$open_prs" || true
