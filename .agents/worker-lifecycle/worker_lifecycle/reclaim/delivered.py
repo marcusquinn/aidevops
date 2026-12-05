@@ -106,8 +106,36 @@ def has_unpushed(path: Path, *, timeout: int = 60) -> bool:
     return status == 0 and count.isdigit() and count != "0"
 
 
-def delivered_verifier(slug: str, remaining: Callable[[], int],
-                       ) -> Callable[[Path], tuple[bool, str]]:
+Budget = Callable[[], int]
+
+
+def _state(path: Path, remaining: Budget) -> tuple[bool, str]:
+    """``nothing_to_lose`` bounded by the live pass budget; a spent budget refuses."""
+    budget = remaining()
+    if budget < 1:
+        return False, BUDGET_EXHAUSTED
+    return nothing_to_lose(path, timeout=min(budget, 60))
+
+
+def _fresh_proof(path: Path, slug: str, remaining: Budget) -> str | None:
+    """Prove delivery with pull requests read afresh, never from the pass cache."""
+    budget = remaining()
+    return delivered(path, slug, {}, timeout=min(budget, 60)) if budget >= 1 else None
+
+
+def _recheck(path: Path, slug: str, remaining: Budget) -> tuple[bool, str]:
+    before = _state(path, remaining)
+    if before[0] or not before[1].startswith(UNPUSHED):
+        return before
+    proof = _fresh_proof(path, slug, remaining)
+    # Read local state again after the proof: anything that landed refuses.
+    after = _state(path, remaining) if proof else before
+    if proof is None or after != before:
+        return False, after[1]
+    return True, proof
+
+
+def delivered_verifier(slug: str, remaining: Budget) -> Callable[[Path], tuple[bool, str]]:
     """Removal-time re-check: still clean, and any unpushed commits still delivered.
 
     Pull requests are read afresh, so one opened since judgement still blocks
@@ -115,27 +143,4 @@ def delivered_verifier(slug: str, remaining: Callable[[], int],
     GitHub read can take a while, so the local state is read again after it: an
     edit or commit landing during the lookup refuses instead of being force-removed.
     """
-
-    def state(path: Path) -> tuple[bool, str] | None:
-        budget = remaining()
-        return None if budget < 1 else nothing_to_lose(path, timeout=min(budget, 60))
-
-    def verify(path: Path) -> tuple[bool, str]:
-        before = state(path)
-        if before is None:
-            return False, BUDGET_EXHAUSTED
-        clean, detail = before
-        if clean or not detail.startswith(UNPUSHED):
-            return before
-        if remaining() < 1:
-            return False, BUDGET_EXHAUSTED
-        proof = delivered(path, slug, {}, timeout=min(remaining(), 60))
-        if proof is None:
-            return False, detail
-        after = state(path)
-        if after is None:
-            return False, BUDGET_EXHAUSTED
-        # Still clean with the same unpushed count, or the change refuses.
-        return (True, proof) if after == before else (False, after[1])
-
-    return verify
+    return lambda path: _recheck(path, slug, remaining)
