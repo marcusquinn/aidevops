@@ -863,6 +863,31 @@ _storage_npm_cache_record() {
 	return 0
 }
 
+# GH#41417: regenerable toolchain caches (Go build cache, uv cache) are
+# external, tool-owned data. Report them so a disk-pressure block can name the
+# real holder; never offer aidevops deletion. Emitted only when the cache dir
+# resolves (AIDEVOPS_GO_CACHE_DIR / AIDEVOPS_UV_CACHE_DIR override the probe).
+_storage_toolchain_cache_records() {
+	local spec="" store_id="" tool="" label="" override="" clean_cmd="" dir=""
+	for spec in "go-build-cache|go|Go build cache|AIDEVOPS_GO_CACHE_DIR|go clean -cache" \
+		"uv-cache|uv|uv cache|AIDEVOPS_UV_CACHE_DIR|uv cache prune"; do
+		IFS='|' read -r store_id tool label override clean_cmd <<<"$spec"
+		dir="${!override:-}"
+		if [[ -z "$dir" && -n "${HOME:-}" ]] && command -v "$tool" >/dev/null 2>&1; then
+			case "$tool" in
+			go) dir=$(timeout_sec 5 go env GOCACHE 2>/dev/null) || dir="" ;;
+			uv) dir=$(timeout_sec 5 uv cache dir 2>/dev/null) || dir="" ;;
+			esac
+		fi
+		[[ "$dir" == /* && "$dir" != *$'\n'* && -d "$dir" ]] || continue
+		_storage_emit_measured_record "$store_id" "$tool" "$label" "external" "cache" \
+			"tool-owned regenerable cache; no automatic cleanup" "$STORAGE_DISPOSITION_PROTECTED" \
+			"external owner" "Regenerable; when no build is running, the tool's own command reclaims it: ${clean_cmd}" \
+			"$(_storage_measure_path "$dir")"
+	done
+	return 0
+}
+
 _storage_isolated_opencode_records() {
 	local root="$1" normal="" trash="" snapshot="" limit="$STORAGE_SIZE_TIMEOUT_TENTHS"
 	local rc=0 sizing_error="sizing-failed"
@@ -920,6 +945,7 @@ _storage_inventory_records() {
 	_storage_emit_record "metrics-archive" "$pulse_producer" "${home_label}/.aidevops/logs/metrics-archive" "${PULSE_METRICS_ARCHIVE_DIR:-${HOME:+$HOME/.aidevops/logs/metrics-archive}}" "$framework_owner" "$archive_class" "500 MiB combined cap; oldest archives first by timestamp" "$protected_disposition" "archive already converged by producer" "Use pulse-owned rotate_pulse_log for archive pruning"
 	_storage_opencode_records
 	_storage_npm_cache_record
+	_storage_toolchain_cache_records
 	return 0
 }
 
@@ -927,7 +953,8 @@ _storage_scope() {
 	printf '%s\n' "$HOME" "${AIDEVOPS_WORK_DIR:-}" "${OPENCODE_INTERACTIVE_ROOT:-}" \
 		"${AIDEVOPS_TEMP_DIR:-}" "${AIDEVOPS_WORKTREE_BASE_DIR:-}" \
 		"${AIDEVOPS_OPENCODE_DATA_DIR:-}" "${AIDEVOPS_OPENCODE_DB_PATH:-${OPENCODE_DB_PATH:-${OPENCODE_DB:-}}}" \
-		"${AIDEVOPS_OPENCODE_ARCHIVE_DB:-${OPENCODE_ARCHIVE_DB:-}}" "${AIDEVOPS_NPM_CACHE_DIR:-}"
+		"${AIDEVOPS_OPENCODE_ARCHIVE_DB:-${OPENCODE_ARCHIVE_DB:-}}" "${AIDEVOPS_NPM_CACHE_DIR:-}" \
+		"${AIDEVOPS_GO_CACHE_DIR:-}" "${AIDEVOPS_UV_CACHE_DIR:-}"
 	return 0
 }
 
