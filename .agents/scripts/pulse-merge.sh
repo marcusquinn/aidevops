@@ -1627,9 +1627,41 @@ ${missing_output}"
 	return 10
 }
 
+#######################################
+# True when the base branch's effective rules include an `update` rule
+# (restrict updates to bypass actors). The runner is not a bypass actor, so
+# neither admin merge nor native auto-merge can ever complete (GH#41502).
+# Fails open (returns 1) when the rules cannot be read.
+# Args: $1 repo slug, $2 base branch
+#######################################
+_pmp_base_has_update_rule() {
+	local slug="$1" base="$2" rules=""
+	[[ -n "$slug" && -n "$base" ]] || return 1
+	rules=$(gh api "repos/${slug}/rules/branches/${base}" 2>/dev/null) || return 1
+	[[ -n "$rules" ]] || return 1
+	printf '%s' "$rules" | jq -e 'type == "array" and any(.[]; .type == "update")' >/dev/null 2>&1
+}
+
+# Marker path for a PR head already classified as ruleset-update-restricted.
+_pmp_update_restricted_marker() {
+	local slug="$1" pr="$2" head="$3"
+	printf '%s/ruleset-update-restricted-%s-%s-%s' \
+		"${AIDEVOPS_TEMP_DIR:-$HOME/.aidevops/.agent-workspace/tmp}" "${slug//\//_}" "$pr" "$head"
+	return 0
+}
+
 _pmp_stage_ruleset_fallback() {
 	local auto_output="" auto_exit=0 direct_original=""
 	[[ $_merge_exit -ne 0 && "$merge_output" == *"Repository rule violations found"* ]] || return 10
+	if _pmp_base_has_update_rule "$repo_slug" "${pr_base_ref_name:-}"; then
+		local _marker=""
+		_marker=$(_pmp_update_restricted_marker "$repo_slug" "$pr_number" "$pr_head_ref_oid")
+		if [[ ! -f "$_marker" ]]; then
+			mkdir -p "$(dirname "$_marker")" 2>/dev/null && : >"$_marker" 2>/dev/null
+			echo "[pulse-wrapper] Deterministic merge: PR #${pr_number} in ${repo_slug} classified blocked:ruleset-update-restricted for head ${pr_head_ref_oid}; base '${pr_base_ref_name}' has an update rule and a bypass actor must merge (GH#41502)" >>"$LOGFILE"
+		fi
+		return 1
+	fi
 	echo "[pulse-wrapper] Deterministic merge: admin merge hit repository rulesets for PR #${pr_number} in ${repo_slug}; evaluating protection-respecting fallbacks (GH#24438): ${merge_output}" >>"$LOGFILE"
 	if [[ "${_PULSE_FINAL_REQUIRES_SYNCHRONOUS_MERGE:-0}" == "1" ]]; then
 		auto_output="native auto-merge skipped: mutable external approval state requires synchronous final revalidation"

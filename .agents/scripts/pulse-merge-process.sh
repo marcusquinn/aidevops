@@ -1948,6 +1948,12 @@ _handle_existing_native_auto_merge() {
 
 	local stuck_seconds=""
 	if stuck_seconds=$(_auto_merge_stuck_seconds "$pr_number" "$repo_slug" "$pr_state"); then
+		# GH#41502: a head classified ruleset-update-restricted can never be
+		# merged by this runner; do not re-arm the admin/auto-merge cycle.
+		if declare -F _pmp_update_restricted_marker >/dev/null 2>&1 \
+			&& [[ -f "$(_pmp_update_restricted_marker "$repo_slug" "$pr_number" "$expected_head_sha")" ]]; then
+			return 0
+		fi
 		local threshold="${AIDEVOPS_PULSE_AUTO_MERGE_STUCK_SECONDS:-300}"
 		local stuck_state=""
 		stuck_state=$(printf '%s' "$pr_state" | jq -r '.mergeStateStatus // "unknown"' 2>/dev/null) || stuck_state="unknown"
