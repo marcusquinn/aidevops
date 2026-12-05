@@ -97,5 +97,27 @@ else
 	fails=$((fails + 1))
 fi
 
+# GH#41568: a chained `node --test ... && other` script still checks the base.
+git checkout -q tests/broken.mjs
+printf '{"name":"t","version":"1.0.0","scripts":{"test":"node --test tests/*.mjs && node -e 0"}}\n' >package.json
+run_case chained tests/broken.mjs
+rc=$?
+if [[ "$rc" -eq 0 ]]; then
+	printf 'PASS chained script pre-existing failure is not blocking\n'
+else
+	printf 'FAIL chained script pre-existing failure is not blocking (rc=%s)\n' "$rc"
+	fails=$((fails + 1))
+fi
+mkdir -p tests/bun
+cp tests/broken.mjs tests/bun/other.mjs
+run_case chained-later tests/bun/other.mjs
+rc=$?
+if [[ "$rc" -ne 0 ]]; then
+	printf 'PASS failure in later chained command blocks\n'
+else
+	printf 'FAIL failure in later chained command blocks\n'
+	fails=$((fails + 1))
+fi
+
 [[ "$fails" -eq 0 ]]
 exit $?

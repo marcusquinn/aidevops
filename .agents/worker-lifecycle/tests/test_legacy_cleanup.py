@@ -892,6 +892,94 @@ class StagingSweepContract(unittest.TestCase):
         self.assertEqual(results[0]["reason"], "private-worktree-changed", results)
         self.assertTrue((container / "tree" / "exposed.bin").is_file())
 
+    def test_staging_sweep_escalates_half_state_container_once(self):
+        """GH#41545: a container whose tree is gone is reported once, not every pass."""
+        from worker_lifecycle import legacy_staging
+
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        [container] = self.root.glob(".lifecycle-retire-*")
+        _git_directory(container / "tree").rename(self.root / "saved-administration")
+        (container / "tree").rename(self.root / "saved-tree")
+        with patch.object(legacy_staging, "retire_worktree",
+                          side_effect=FileNotFoundError("fixture missing source")):
+            first = self.sweep({})
+            second = self.sweep({})
+        self.assertEqual(first[0]["status"], "needs-operator-review", first)
+        self.assertEqual(first[0]["reason"], "staging-container-half-state", first)
+        self.assertEqual(first[0]["classification"], "terminal", first)
+        self.assertIn("rmdir --", first[0]["recovery"])
+        self.assertEqual(second[0]["status"], "already-escalated", second)
+
+    def test_staging_sweep_retains_missing_manifest_with_tree_present(self):
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        [manifest] = self.output.rglob("manifest.json")
+        manifest.rename(manifest.with_name("saved-manifest.json"))
+        results = self.sweep({})
+        self.assertEqual(results[0]["status"], "retained", results)
+        self.assertNotIn("recovery", results[0])
+        [container] = self.root.glob(".lifecycle-retire-*")
+        self.assertTrue((container / "tree").is_dir())
+
+    def test_staging_sweep_retains_missing_tree_with_administration_present(self):
+        from worker_lifecycle import legacy_staging
+
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        [container] = self.root.glob(".lifecycle-retire-*")
+        (container / "tree").rename(self.root / "saved-tree")
+        with patch.object(legacy_staging, "retire_worktree",
+                          side_effect=FileNotFoundError("fixture missing tree")):
+            results = self.sweep({})
+        self.assertEqual(results[0]["status"], "retained", results)
+        self.assertNotIn("recovery", results[0])
+
+    def test_staging_sweep_retains_when_verification_event_capacity_exhausted(self):
+        from worker_lifecycle import legacy_staging
+        from worker_lifecycle.storage import StoreCapacity
+
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        failure = subprocess.TimeoutExpired(
+            ["bash", "worktree-archive-helper.sh", "verify-local", "archive"], 1)
+        with patch.object(legacy_staging, "retire_worktree", side_effect=failure), \
+                patch.object(self.store, "_event", side_effect=StoreCapacity("full")):
+            results = self.sweep({})
+        self.assertEqual(results[0]["status"], "retained", results)
+        self.assertNotIn("recovery", results[0])
+        with self.store.connection() as connection:
+            self.assertFalse(any(json.loads(row["payload"]).get("type")
+                                 == legacy_staging.VERIFY_FAILED
+                                 for row in connection.execute("SELECT payload FROM events")))
+
+    def test_staging_sweep_escalates_repeated_verification_failure_once(self):
+        """GH#41545: N cumulative failures escalate even with an intervening owner hold."""
+        from worker_lifecycle import legacy_staging
+
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        failure = subprocess.TimeoutExpired(
+            ["bash", "worktree-archive-helper.sh", "verify-local", "archive"], 1)
+        limit = legacy_staging.VERIFY_FAILURE_LIMIT
+        with patch.object(legacy_staging, "retire_worktree", side_effect=failure):
+            results = [self.sweep({})[0]]
+            with patch.object(legacy_staging, "reconcile_owner_runs", return_value=1):
+                held = self.sweep({})[0]
+            self.assertEqual(held["status"], "retained", held)
+            self.assertEqual(held["reason"], "owner-run-unfinished", held)
+            results.extend(self.sweep({})[0] for _ in range(limit))
+        for result in results[:limit - 1]:
+            self.assertEqual(result["status"], "retained", result)
+        self.assertEqual(results[limit - 1]["status"], "needs-operator-review", results)
+        self.assertIn("archive-verification-failed", results[limit - 1]["reason"])
+        self.assertEqual(results[limit]["status"], "already-escalated", results)
+
     def test_staging_sweep_does_not_escalate_transient_failures(self):
         from worker_lifecycle import legacy_staging
 
@@ -948,18 +1036,19 @@ class StagingSweepContract(unittest.TestCase):
 
     def test_staging_sweep_retains_when_escalation_write_fails(self):
         from worker_lifecycle import legacy_staging
-        from worker_lifecycle.storage import StoreConflict
+        from worker_lifecycle.storage import StoreCapacity, StoreConflict
 
         self.create()
         self.interrupt_after_move()
         self.staging_environment()
-        with patch.object(legacy_staging, "retire_worktree",
-                          side_effect=StoreConflict("retirement-owner-evidence-changed")), \
-                patch.object(self.store, "_event",
-                             side_effect=sqlite3.OperationalError("database is locked")):
-            results = self.sweep({})
-        self.assertEqual(results[0]["status"], "retained", results)
-        self.assertNotIn("recovery", results[0])
+        for error in (sqlite3.OperationalError("database is locked"), StoreCapacity("full")):
+            with self.subTest(error=type(error).__name__), \
+                    patch.object(legacy_staging, "retire_worktree",
+                                 side_effect=StoreConflict("retirement-owner-evidence-changed")), \
+                    patch.object(self.store, "_event", side_effect=error):
+                results = self.sweep({})
+            self.assertEqual(results[0]["status"], "retained", results)
+            self.assertNotIn("recovery", results[0])
 
     def test_pulse_summary_reports_staging_status_reason_and_count(self):
         self.staging_environment()

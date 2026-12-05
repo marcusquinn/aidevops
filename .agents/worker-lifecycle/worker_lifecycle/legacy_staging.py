@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import shlex
 import sqlite3
@@ -16,6 +17,7 @@ from .legacy_options import advance, queue, retained_outcome
 from .owner_reconcile import reconcile_owner_runs
 from .process import ObservationUnavailable
 from .retirement import ArchiveTarget, retire_worktree
+from .storage import StoreCapacity
 
 # Bounded per-pass staging sweep: enough to drain residue without one pass
 # spending its whole budget on a single large private tree.
@@ -69,12 +71,24 @@ OPERATOR_REVIEW = "needs-operator-review"
 CENSUS_UNAVAILABLE = "proc-observation-unavailable"
 # A private tree changed outside the journal after archiving (GH#41503).
 PRIVATE_TREE_CHANGED = "private-worktree-changed"
+# A container whose tree and administration are gone: the journaled retirement cannot
+# resume (GH#41545). Reported once with a recovery that fits it.
+HALF_STATE = "staging-container-half-state"
+# Archive verification is terminal after this many recorded failures per container
+# and generation, cumulatively across passes; intervening holds do not reset the
+# budget, so a large repository cannot retry forever (GH#41545).
+VERIFY_FAILURE_LIMIT = 3
+VERIFY_FAILED = "retirement-staging-verify-failed"
 
 
 def recovery_command(store, plan, reason):
     """Operator command that resumes the journaled retirement; it is never run here."""
     registry = "~/.aidevops/agents/worker-lifecycle/worker-registry.py"
     base = f"python3 -E -s -B {registry} --state-dir {shlex.quote(str(store.directory))}"
+    if reason == HALF_STATE:
+        container = shlex.quote(plan["container"])
+        # rmdir refuses a non-empty directory, so nothing recoverable is deleted.
+        return f"rmdir -- {container} || ls -la -- {container}"
     steps = []
     if reason == "retirement-owner-evidence-changed":
         steps.append(f"{base} reconcile")
@@ -91,19 +105,54 @@ def recovery_command(store, plan, reason):
     return " && ".join(steps)
 
 
+def _verify_failure_exhausted(store, container, plan):
+    """Record one verification failure; True once the cumulative limit is reached.
+
+    Counts are scoped to this container and generation, not a consecutive streak.
+    Non-verification passes do not reset them. A failed write stays unrecorded so
+    a later pass retries it.
+    """
+    try:
+        with store.connection(write=True) as connection:
+            for index in range(VERIFY_FAILURE_LIMIT):
+                key = str(uuid5(UUID(plan["generation_id"]),
+                                f"staging-verify-failed:{container}:{index}"))
+                if connection.execute("SELECT 1 FROM events WHERE event_id=?",
+                                      (key,)).fetchone() is None:
+                    store._event(connection, key, {
+                        "type": VERIFY_FAILED, "generation_id": plan["generation_id"]})
+                    return index + 1 >= VERIFY_FAILURE_LIMIT
+    except (sqlite3.Error, StoreCapacity, OSError):
+        return False
+    return True
+
+
 def escalate_container(store, container, entry, error, outcome):
     """Report a permanently refused staged retirement once, with a recovery command.
 
     The journal entry only suppresses repeat escalation; the sweep keeps retrying the
     journaled retirement every pass, and nothing here grants removal authority. Only
-    a guard refusal (ValueError) escalates; transient I/O, database and process
-    census failures stay `retained` (GH#41374), including a failed escalation write,
+    a guard refusal (ValueError), a terminal half-state (missing tree) and an archive
+    verification with VERIFY_FAILURE_LIMIT cumulative recorded failures escalate;
+    transient I/O, database and process census failures stay `retained` (GH#41374),
+    including a failed escalation write,
     which stays unrecorded so a later pass retries it.
     """
     kind, plan = entry
     reason = outcome.get("reason", "unknown")
-    if (kind != "retirement-planned" or outcome.get("status") != "retained"
-            or not isinstance(error, ValueError) or reason == CENSUS_UNAVAILABLE):
+    if kind != "retirement-planned":
+        return None
+    if (outcome.get("status") == "needs-resume" and isinstance(error, FileNotFoundError)
+            and not os.path.lexists(Path(container) / "tree")
+            and not os.path.lexists(plan["git_directory"])):
+        reason = HALF_STATE
+    elif (outcome.get("status") == "retained" and outcome.get("archive_failure")
+          and isinstance(error, subprocess.SubprocessError)):
+        if not _verify_failure_exhausted(store, container, plan):
+            return None
+        reason = "archive-verification-failed:" + str(outcome.get("operation", "unknown"))
+    elif (outcome.get("status") != "retained" or not isinstance(error, ValueError)
+          or reason == CENSUS_UNAVAILABLE):
         return None
     key = str(uuid5(UUID(plan["generation_id"]), "staging-escalated:" + container))
     try:
@@ -114,7 +163,7 @@ def escalate_container(store, container, entry, error, outcome):
                 store._event(connection, key, {
                     "type": ESCALATED, "generation_id": plan["generation_id"],
                     "reason": reason})
-    except sqlite3.Error:
+    except (sqlite3.Error, StoreCapacity, OSError):
         return None
     return {"status": OPERATOR_REVIEW if first else "already-escalated",
             "reason": reason, "classification": "terminal",
@@ -153,7 +202,10 @@ def sweep_staging(store, repositories, adapter, options, deadline=None):
                                       (repositories, adapter, options)))
         except (ValueError, OSError, sqlite3.Error, ObservationUnavailable,
                 subprocess.SubprocessError) as error:
-            outcome = retained_outcome({"path": container, "modern": False}, error)
+            item = {"path": container, "modern": False}
+            if entry[0] == "retirement-planned":
+                item["git_directory"] = entry[1]["git_directory"]
+            outcome = retained_outcome(item, error)
             outcome = escalate_container(store, container, entry, error, outcome) or outcome
             results.append({"path": container, "class": "staging", **outcome})
     return results
