@@ -100,6 +100,19 @@ def ordered(paths: list[Path], after: str) -> list[Path]:
             + [path for path in names if path.name <= after])
 
 
+def resume_at(paths: list[Path], skipped: Path | None, receipt: dict) -> None:
+    """Point the cursor at ``skipped``, a queued tree stage 2 left for budget.
+
+    Stage 1 already moved ``resume_after`` past every tree it judged, so without
+    this a queued-but-unarchived tree waits a full rotation (GH#41398). The
+    next pass starts just after the tree before it, i.e. with that tree. A pass
+    that already started with that tree keeps the normal cursor, so one archive
+    too slow for any pass can never pin the scan in place.
+    """
+    if skipped is not None and skipped in paths and paths.index(skipped):
+        receipt["resume_after"] = paths[paths.index(skipped) - 1].name
+
+
 def listing(base_dir: Path) -> list[Path]:
     """Every directory directly under the base, the pass's candidate universe."""
     return [path for path in base_dir.iterdir() if path.is_dir()]

@@ -10,6 +10,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.337] - 2026-12-05
+
+### Added
+
+- derive references from the head branch's merged PR (#41408)
+
+### Changed
+
+- Refactor: split scratch classification (#41416)
+- Maintenance: sync GitHub issue refs to TODO.md (#41413)
+
+### Fixed
+
+- disk-pressure hint names large toolchain caches (#41432)
+- complexity guard reads canonical untracked .aidevops.json in linked worktrees (#41428)
+- published-branch dirty check honors runtime-path exclusions (#41430)
+- privacy guard resolves dangling origin/HEAD to a verified default ref (#41427)
+- paginate marker lookup and qualify High/Critical guidance (GH#41423) (#41424)
+- clear two red shell suites on main (GH#41422) (#41425)
+- retire sealed generations with merged-PR HEAD and ignored dependency caches (GH#41350) (#41351)
+
 ## [3.39.336] - 2026-12-04
 
 ### Changed

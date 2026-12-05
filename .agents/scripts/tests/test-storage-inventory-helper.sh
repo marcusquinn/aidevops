@@ -22,6 +22,7 @@ export HOME
 # Never inventory worker/host paths inherited by this fixture process.
 unset AIDEVOPS_WORK_DIR AIDEVOPS_TEMP_DIR AIDEVOPS_WORKTREE_BASE_DIR OPENCODE_INTERACTIVE_ROOT
 unset AIDEVOPS_STORAGE_STATE_DIR AIDEVOPS_OPENCODE_DATA_DIR AIDEVOPS_NPM_CACHE_DIR
+unset AIDEVOPS_GO_CACHE_DIR AIDEVOPS_UV_CACHE_DIR GOCACHE UV_CACHE_DIR XDG_CACHE_HOME
 AIDEVOPS_WORKTREE_TRASH_ROOT="$HOME/.aidevops/recovery/worktrees"
 export AIDEVOPS_WORKTREE_TRASH_ROOT
 # shellcheck source=../audit-worktree-removal-helper.sh
@@ -172,6 +173,14 @@ report=$(AIDEVOPS_NPM_CACHE_WARN_BYTES=1 bash "$HELPER" json)
 human=$(AIDEVOPS_NPM_CACHE_WARN_BYTES=1 bash "$HELPER" status)
 [[ "$human" == *"WARNING: this external cache exceeds its advisory threshold"* ]] || fail "human npm cache warning missing"
 [[ "$human" == *"npm-cache-helper.sh verify"* ]] || fail "human npm cache warning omitted npm-owned remediation"
+
+# GH#41417: toolchain caches are reported as external, protected and never reclaimable.
+mkdir -p "$TEST_ROOT/toolchain/go-build" "$TEST_ROOT/toolchain/uv"
+printf 'cache\n' >"$TEST_ROOT/toolchain/go-build/blob"
+report=$(AIDEVOPS_GO_CACHE_DIR="$TEST_ROOT/toolchain/go-build" AIDEVOPS_UV_CACHE_DIR="$TEST_ROOT/toolchain/uv" bash "$HELPER" json)
+printf '%s' "$report" | jq -e '[.stores[] | select(.store_id == "go-build-cache" or .store_id == "uv-cache") |
+	select(.owner == "external" and .reclaimable_bytes == 0 and (.next_action | contains("go clean -cache") or contains("uv cache prune")))] | length == 2' >/dev/null ||
+	fail "toolchain caches were not reported as external, non-reclaimable stores"
 
 mv "$HOME/.aidevops/runtime-bundles" "$HOME/.aidevops/runtime-bundles-real"
 ln -s "$HOME/.aidevops/runtime-bundles-real" "$HOME/.aidevops/runtime-bundles"
