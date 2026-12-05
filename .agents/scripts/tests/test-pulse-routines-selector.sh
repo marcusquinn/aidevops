@@ -450,7 +450,19 @@ _test_registry_rejection_reporting() {
 	else
 		fail "Case 12h (GH#41467): accepted registry clears rejection state"
 	fi
+	unset ROUTINES_REGISTRY_REJECT_DIR
+	LOGFILE="$saved_log"
+	_test_registry_review_regressions "$tmpdir"
+	return 0
+}
 
+_test_registry_review_regressions() {
+	local tmpdir="$1"
+	local fixture="${tmpdir}/review-registry.md" reasons_file="${tmpdir}/review-reasons.txt"
+	local state_dir="${tmpdir}/review-state" log_file="${tmpdir}/review.log" saved_log="${LOGFILE:-}"
+	local rc=0 reasons=""
+	LOGFILE="$log_file"
+	export ROUTINES_REGISTRY_REJECT_DIR="$state_dir"
 	printf '<!-- old\n--> <!-- new\n' >"$fixture"
 	rc=0; _routine_extract_section "$fixture" "$reasons_file" >/dev/null || rc=$?
 	reasons=$(<"$reasons_file")

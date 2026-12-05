@@ -1127,7 +1127,7 @@ _routine_extract_section() {
 	local normalized=0 lineno=0 reasons="" comment_line=0 fence_line=0 stray_line=0 had_fence=""
 	local line="" section_content="" section_style="" heading_transition=""
 	local dedicated_style="dedicated" project_style="project" routine_shape_re='^[-*][[:space:]]+\[[[:space:]xX]\][[:space:]]+r[^[:space:]]*[[:space:]].*repeat:'
-	local in_section=0 section_count=0 structure_error=0 dedicated_phase=0 pre_registry_heading=0 stray_routine=0
+	local in_section=0 section_count=0 structure_error=0 dedicated_phase=0 pre_registry_heading=0 pre_registry_line=0 stray_routine=0
 	_RML_ACTIVE_LINE="" _RML_TRIMMED_LINE="" _RML_FENCE_CHAR="" _RML_FENCE_LENGTH=0 _RML_IN_COMMENT=0
 
 	while IFS= read -r line || [[ -n "$line" ]]; do
@@ -1151,7 +1151,7 @@ _routine_extract_section() {
 				in_section=0
 				if [[ "$pre_registry_heading" -ne 0 ]]; then
 					structure_error=1
-					reasons="${reasons}heading_before_registry@${pre_registry_heading} "
+					reasons="${reasons}heading_before_registry@${pre_registry_line} "
 				fi
 			fi
 			continue
@@ -1159,7 +1159,8 @@ _routine_extract_section() {
 
 		if [[ -z "$section_style" ]] &&
 			[[ "$_RML_TRIMMED_LINE" =~ ^#[[:space:]]+ || "$_RML_TRIMMED_LINE" =~ ^##[[:space:]]+ ]]; then
-			[[ "$pre_registry_heading" -ne 0 ]] || pre_registry_heading="$lineno"
+			[[ "$pre_registry_heading" -eq 1 ]] || pre_registry_line="$lineno"
+			pre_registry_heading=1
 			continue
 		fi
 		if [[ -z "$section_style" && "$_RML_TRIMMED_LINE" =~ $routine_shape_re ]]; then
@@ -1267,14 +1268,13 @@ _routine_registry_describe_reasons() {
 
 _routine_registry_rejection_clear() {
 	local slug="$1"
-	local log_acceptance="${2:-1}"
+	local mode="${2:-}"
 	local state_file
 	state_file=$(_routine_registry_rejection_file "$slug")
 	if [[ -f "$state_file" ]]; then
 		rm -f "$state_file"
-		if [[ "$log_acceptance" -eq 1 ]]; then
-			echo "[pulse-wrapper] evaluate_routines: ${slug} routines registry accepted again" >>"${LOGFILE:-/dev/null}"
-		fi
+		[[ "$mode" != "quiet" ]] || return 0
+		echo "[pulse-wrapper] evaluate_routines: ${slug} routines registry accepted again" >>"${LOGFILE:-/dev/null}"
 	fi
 	return 0
 }
@@ -1339,10 +1339,10 @@ _routine_registry_section() {
 	section=$(_routine_extract_section "$todo_file" "$reasons_file") || rc=$?
 	if [[ "$rc" -eq 1 ]]; then
 		_routine_registry_rejection_record "$slug" "$todo_file" "$reasons_file"
-	elif [[ "$rc" -eq 0 ]]; then
-		_routine_registry_rejection_clear "$slug"
+	elif [[ "$rc" -eq 2 ]]; then
+		_routine_registry_rejection_clear "$slug" quiet
 	else
-		_routine_registry_rejection_clear "$slug" 0
+		_routine_registry_rejection_clear "$slug"
 	fi
 	[[ -z "$reasons_file" ]] || rm -f "$reasons_file"
 	[[ "$rc" -eq 0 ]] || return 1
