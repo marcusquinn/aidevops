@@ -156,7 +156,7 @@ _dlw_reuse_candidate_excluded_unclassified() {
 		return 0
 	fi
 	if declare -F _dlw_reuse_head_delivered >/dev/null 2>&1 &&
-		_dlw_reuse_head_delivered "$wt_path" "$wt_branch" "$merged_partial"; then
+		_dlw_reuse_head_delivered "$wt_path" "$wt_branch" "$merged_partial" "$repo_slug" "$issue_number"; then
 		echo "[dispatch_worker_launch] WORKTREE_REUSE_MERGED_PARTIAL issue=#${issue_number} branch=${wt_branch} action=fresh_branch_from_base" >>"${LOGFILE:-/dev/null}"
 		return 0
 	fi
@@ -223,7 +223,7 @@ _dlw_select_issue_worktree() {
 		# GH#41294: exclude the confirmed delivered generation before counting,
 		# so preserving it cannot make a newer unfinished checkpoint ambiguous.
 		if declare -F _dlw_reuse_head_delivered >/dev/null 2>&1 &&
-			_dlw_reuse_head_delivered "$wt_path" "$wt_branch" "$merged_partial"; then
+			_dlw_reuse_head_delivered "$wt_path" "$wt_branch" "$merged_partial" "$repo_slug" "$issue_number"; then
 			echo "[dispatch_worker_launch] WORKTREE_REUSE_MERGED_PARTIAL issue=#${issue_number} branch=${wt_branch} action=fresh_branch_from_base" >>"${LOGFILE:-/dev/null}"
 			continue
 		fi
