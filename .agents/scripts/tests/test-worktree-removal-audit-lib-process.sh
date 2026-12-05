@@ -22,6 +22,9 @@ test_snapshot_backend_requires_visible_target() {
 	if [[ -d /proc ]]; then
 		if (
 			readlink() { return 1; }
+			# Keep the provider hermetic: a host privileged inspector would
+			# otherwise resolve every hidden cwd and mask the empty result.
+			_worktree_resolve_privileged_cwd_links() { return 1; }
 			capture_worktree_process_cwds >/dev/null
 		); then
 			rc=1

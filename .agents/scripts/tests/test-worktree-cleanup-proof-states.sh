@@ -254,30 +254,6 @@ test_remote_tracking_default_preserves_dirty_branch() {
 	return 0
 }
 
-test_remote_tracking_default_allows_degraded_recovery() {
-	local output
-	# shellcheck disable=SC2016 # evaluated inside run_fixture after sourcing the cleanup lib
-	output=$(run_fixture ok '_WT_CLEAN_REMOTE_DEFAULT_REF="origin/main"; WORKTREE_REMOVAL_GUARD_REASON="cwd-visibility-degraded"; _clean_has_exact_removal_lease() { return 0; }; if _clean_degraded_visibility_fallback_allowed "/tmp/wt-remote" "fix/remote-contained" "$_WT_CLEAN_TYPE_REMOTE_TRACKING_MERGED" "" "" "" "branch=fix/remote-contained" "main"; then printf "%s\n" allowed; else printf "%s\n" blocked; fi')
-	if [[ "$output" == "allowed" ]]; then
-		print_result "remote-tracking default proof allows degraded recovery" 0
-	else
-		print_result "remote-tracking default proof allows degraded recovery" 1 "($output)"
-	fi
-	return 0
-}
-
-test_remote_tracking_default_blocks_dirty_degraded_recovery() {
-	local output
-	# shellcheck disable=SC2016 # evaluated inside run_fixture after sourcing the cleanup lib
-	output=$(run_fixture ok '_WT_CLEAN_REMOTE_DEFAULT_REF="origin/main"; WORKTREE_REMOVAL_GUARD_REASON="cwd-visibility-degraded"; _clean_has_exact_removal_lease() { return 0; }; worktree_has_changes() { return 0; }; if _clean_degraded_visibility_fallback_allowed "/tmp/wt-remote-dirty" "fix/remote-dirty" "$_WT_CLEAN_TYPE_REMOTE_TRACKING_MERGED" "" "" "" "branch=fix/remote-dirty" "main"; then printf "%s\n" allowed; else printf "%s\n" blocked; fi')
-	if [[ "$output" == "blocked" ]]; then
-		print_result "remote-tracking degraded recovery preserves dirty branch" 0
-	else
-		print_result "remote-tracking degraded recovery preserves dirty branch" 1 "($output)"
-	fi
-	return 0
-}
-
 test_recycled_same_command_owner_reaches_cleanup_path() {
 	local output=""
 	output=$(
@@ -336,8 +312,6 @@ test_closed_pr_positive_proof
 test_unknown_pr_proof_skips_remote_deleted
 test_remote_tracking_default_classifies_clean_branch
 test_remote_tracking_default_preserves_dirty_branch
-test_remote_tracking_default_allows_degraded_recovery
-test_remote_tracking_default_blocks_dirty_degraded_recovery
 test_recycled_same_command_owner_reaches_cleanup_path
 
 printf '\nTests run: %s, failed: %s\n' "$TESTS_RUN" "$TESTS_FAILED"

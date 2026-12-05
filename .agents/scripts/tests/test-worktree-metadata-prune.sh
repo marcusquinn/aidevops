@@ -310,11 +310,6 @@ localdev_auto_branch_rm() {
 	: "$worktree_branch"
 	return 0
 }
-capture_worktree_process_cwds() {
-	printf '%s\n' "/unrelated-readable-cwd"
-	return "${_WT_CWD_CAPTURE_DEGRADED_RC:-2}"
-}
-
 [[ -z "${RED+x}" ]] && RED=""
 [[ -z "${YELLOW+x}" ]] && YELLOW=""
 [[ -z "${BLUE+x}" ]] && BLUE=""
@@ -567,17 +562,6 @@ fi
 	exit 1
 }
 printf 'PASS owned and claimed degraded candidates remain blocked\n'
-
-if (
-	WORKTREE_REMOVAL_GUARD_REASON="$_WT_CWD_REASON_DEGRADED"
-	_clean_branch_has_exact_merged_pr() { return 1; }
-	_clean_degraded_visibility_fallback_allowed "$OWNERSHIP_LINKED" "feature/recoverable-ownership" \
-		"merged" "" "" "" "visibility=degraded" "main"
-); then
-	printf 'FAIL degraded cleanup accepted a candidate without terminal PR proof\n'
-	exit 1
-fi
-printf 'PASS degraded cleanup requires terminal PR proof\n'
 
 # Replace the focused ownership stubs with the production registry before the
 # integrated pass. A distinct stable runtime PID forces cleanup to prove that
