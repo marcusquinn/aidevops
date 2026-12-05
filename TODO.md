@@ -6344,8 +6344,15 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 
 - [x] t19525 worktree cleanup: remove process cwd census from the shell removal guard and its callers (#41439 part 2a) #auto-dispatch #bug #fix-the-fixer ref:GH#41443 pr:#41449 completed:2026-12-05
 
-- [ ] t19529 worktree retirement too slow to drain merged backlog: full scratch checkout per archive, fixed 120s helper timeout, coverage-gap dead end, stale .lifecycle-retire dirs #bug ref:GH#41452
-
 - [x] t19544 feat(triage): label not-posted-with-aidevops on unsigned external framework issues, ask for /log-issue-aidevops, skip pulse triage #feat ref:GH#41527 -> [todo/tasks/t19544-brief.md] pr:#41533 completed:2026-12-05
 
 - [ ] t19550 feat(full-loop): workflow-script-probe-helper replays github-script steps against live payloads with writes captured for runtime-verified evidence #auto-dispatch #feat ref:GH#41536 -> [todo/tasks/t19550-brief.md]
+
+- [ ] t19545 parent: space- and file-efficient worktree lifecycle (task-scoped checkouts, O(1) retirement, warm pools, snapshot-free placement, done archive) #parent-task #performance #interactive tier:thinking ref:GH#41528 logged:2026-12-05
+  - [x] t19546 worktrees: task-scoped sparse checkouts for declared bulk-data paths (Files Scope re-includes, fail-open) #performance #interactive tier:standard parent:t19545 ref:GH#41529 logged:2026-12-05 pr:#41539 completed:2026-12-05
+  - [ ] t19529 worktree retirement too slow to drain merged backlog; scope widened to O(1) retirement (same-filesystem trash rename + background reaper, delta-only orphan refs with 30-day expiry) #bug #interactive parent:t19545 ref:GH#41452
+  - [ ] t19547 worktrees: warm worktree pool for high-volume dispatch classes (reuse across issues) #performance #interactive tier:thinking parent:t19545 ref:GH#41530 logged:2026-12-05
+  - [ ] t19548 worktrees: opt-in macOS worktree volume outside Time Machine local snapshots, with same-volume dependency seed #performance #interactive tier:standard parent:t19545 blocked-by:t19546,t19529,t19547 ref:GH#41531 logged:2026-12-05
+  - [ ] t19549 planning: monthly todo/done archive for completed TODO entries and pruning of finished-task briefs #enhancement #interactive tier:standard parent:t19545 ref:GH#41532 logged:2026-12-05
+
+- [ ] t19551 worktree-add test suites fail on macOS with state-parent-must-be-canonical (pre-existing on main) #bug #auto-dispatch tier:standard ref:GH#41540 logged:2026-12-05
