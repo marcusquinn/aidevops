@@ -94,24 +94,30 @@ def _snapshot(path: Path) -> dict:
     ]))
 
 
-# The snapshot helper's deterministic refusal of Git administration it cannot
-# describe (for example `git_admin:unknown_entry:gc.log`).
-_ADMINISTRATION_REFUSAL = b"archive-snapshot: git_admin:"
+# The snapshot helper's deterministic refusals of a tree it can no longer describe:
+# Git administration it does not know (for example `git_admin:unknown_entry:gc.log`)
+# and untracked content beyond the archive limit (for example `node_modules/`
+# exposed when a partial foreign removal deleted the tracked `.gitignore`).
+_CHANGED_TREE_REFUSALS = (
+    b"archive-snapshot: git_admin:",
+    b"archive-snapshot: untracked payload exceeds configured limit",
+)
 
 
 def snapshot_matches(path: Path, expected: dict) -> bool:
-    """Compare a tree with its receipt snapshot; an administration refusal is a mismatch.
+    """Compare a tree with its receipt snapshot; a changed-tree refusal is a mismatch.
 
-    A foreign fetch or auto-gc inside an archived tree leaves administration
-    entries the snapshot cannot describe. That refusal is evidence the tree
-    changed, so it must reach the caller's terminal changed-tree outcome
-    instead of a retryable helper failure (GH#41503). Timeouts and unavailable
-    source evidence still raise.
+    A foreign fetch, auto-gc or interrupted removal inside an archived tree leaves
+    state the snapshot refuses to describe. That refusal is evidence the tree
+    changed, so it must reach the caller's terminal changed-tree outcome instead
+    of a retryable helper failure (GH#41503). Timeouts and unavailable source
+    evidence still raise.
     """
     try:
         return _snapshot(path) == expected
     except subprocess.CalledProcessError as error:
-        if _ADMINISTRATION_REFUSAL in os.fsencode(error.stderr or b""):
+        stderr = os.fsencode(error.stderr or b"")
+        if any(refusal in stderr for refusal in _CHANGED_TREE_REFUSALS):
             return False
         raise
 
