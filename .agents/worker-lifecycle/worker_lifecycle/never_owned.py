@@ -20,8 +20,6 @@ from .archive_path import create_archive_root, validate_archive_path
 from .cleanup import _candidate, _repositories
 from .cleanup_plan import enrolled_only_event_id
 from .enrollment import GenerationEnrollment, _git_directory
-from .legacy_proc import require_idle_processes
-from .protected_proc import ProcessCensusUnavailable
 from .reclaim.evidence import references
 from .reclaim.unowned import authorize as authorize_unowned, unowned_authorized
 from .retirement import _event, _git
@@ -98,19 +96,13 @@ def reclaim_unowned(
     Reclaim checks no process uses the tree and it has nothing to lose, and
     journals the facts with admission closure, then retires. Any refused fact
     keeps the tree, reported as ``reclaim-refused`` with the reason. A never-owned
-    tree has no recorded runs, so the process census runs before authorization,
-    not only inside retirement; retirement repeats it at the removal location.
+    tree has no recorded runs; unregistered writers are not inferred from process
+    cwd (GH#41439), and the archive snapshot comparison retains a changed tree.
     """
     generation, repositories, result = _never_owned(store, config, root, path)
     if "status" in result:
         return result
     _prepare_archive_root(root, path)
-    try:
-        require_idle_processes(path)
-    except ProcessCensusUnavailable:
-        raise  # Structured with its observation by cli_errors; admission unchanged.
-    except ValueError as error:
-        return _refused(store, generation, result, str(error))
     found = [f"{kind}{number}" for kind, number in references(path.name)]
     refusal = authorize_unowned(store, path, generation, found)
     if refusal is not None:

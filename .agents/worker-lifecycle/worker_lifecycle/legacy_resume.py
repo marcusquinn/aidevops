@@ -15,7 +15,7 @@ from .legacy_discovery import same_tree
 from .legacy_inventory import inventory
 from .legacy_probe import event_id, host_probe, interrupted_probe, operation_id, receipt
 from .legacy_probe import prepare_reconstructible_probe, verify_reconstructible
-from .legacy_proc import require_ended, require_idle_processes
+from .legacy_proc import require_ended
 from .legacy_takeover import require_managed_authority
 from .retirement import _id, _lock
 
@@ -77,8 +77,6 @@ def resume_reconstructible_removal(store, connection, item, context):
     if context.repositories is not None and plan["common"] not in context.repositories:
         raise ValueError("repository-out-of-scope")
     if os.path.lexists(source):
-        # Census before opening our own handle on the tree.
-        require_idle_processes(source)
         with DirectoryHandle(source):
             restore_link(source, plan)
             same_tree(source, plan)

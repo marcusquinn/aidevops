@@ -28,7 +28,6 @@ from .legacy_options import require_managed_takeover
 from .legacy_options import retained_outcome, unrecorded
 from .legacy_probe import checkpoint, event_id, host_probe
 from .legacy_probe import operation_id, prepare_reconstructible_probe, receipt
-from .legacy_proc import require_idle_processes
 from .legacy_resume import RECONSTRUCTIBLE_REMOVING, RemovalContext, plan_reconstructible
 from .legacy_resume import recover_interrupted_probe
 from .legacy_resume import restore_link, resume_reconstructible_removal
@@ -110,9 +109,6 @@ def finish(store, connection, operation, plan, adapter):
             raise ValueError("source-changed")
         _git("--git-dir", plan["common"], "worktree", "move", str(source), str(target))
     started = removal_started(connection, event_id(operation, "removing"))
-    if started is not None:
-        # Census before opening our own handle on the private tree.
-        require_idle_processes(target)
     with DirectoryHandle(target):
         if started is not None:
             restore_link(target, plan)

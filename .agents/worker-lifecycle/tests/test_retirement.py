@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from worker_lifecycle import interrupted_removal, never_owned, pull_requests, retirement
+from worker_lifecycle import interrupted_removal, pull_requests, retirement
 from worker_lifecycle.admission import AdmissionClosed, AdmissionRegistry
 from worker_lifecycle.cleanup import cleanup_pass, cleanup_worktree
 from worker_lifecycle.never_owned import reclaim_unowned, retire_enrolled_only
@@ -1106,18 +1106,6 @@ class RetirementContract(unittest.TestCase):
                          ("reclaim-refused", "evidence-changed"))
         self.assertTrue((self.target / "late.txt").exists())
         self.assertEqual(self.admission_state(generation), "open")
-
-    def test_reclaim_unowned_live_process_refuses_before_authorization(self):
-        """A never-owned tree has no runs to observe, so the census gates authorization."""
-        generation = self.unowned_fixture()
-        with patch.object(never_owned, "require_idle_processes",
-                          side_effect=ValueError("live-process-reference")):
-            result = self.reclaim()
-        self.assertEqual((result["status"], result["reason"]),
-                         ("reclaim-refused", "live-process-reference"))
-        self.assertTrue(self.target.exists())
-        self.assertEqual(self.admission_state(generation), "open")
-        self.assertIsNone(retirement._event(self.store, unowned_event_id(generation)))
 
     def test_reclaim_unowned_reader_requires_recorded_facts(self):
         generation = self.unowned_fixture()

@@ -422,8 +422,8 @@ Controlled-creation receipts use normal retirement. A missing creation receipt c
 use the explicit recovery-evidence path above when all bound owners are admitted and
 ended. Enrollment alone remains a coverage gap; live or uncertain owners hold the source.
 Never-owned enrolled trees (no bound run or `created-worktree`) retire via `reclaim-unowned
---path P --repos-config C --output-root R` (GH#38405). Reclaim requires an idle process
-census, nothing to lose (clean, HEAD in a remote) and an unchanged evidence fingerprint, then
+--path P --repos-config C --output-root R` (GH#38405). Reclaim requires no process census (GH#41439),
+nothing to lose (clean, HEAD in a remote) and an unchanged evidence fingerprint, then
 journals `reclaim-unowned-authorized` (owner check, git state, references, fingerprint,
 time) and closes admission in one registry transaction; a racing `admit-session` wins or
 finds admission closed. A refused fact keeps the tree with admission open (exit 0, `status:

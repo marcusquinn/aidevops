@@ -77,9 +77,7 @@ class ForeignRetirementContract(unittest.TestCase):
 
     def isolate_census(self):
         """Isolate from this host's unrelated, unreadable /proc entries."""
-        patcher = patch.object(foreign_retirement, "require_idle_processes")
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        """Retained for call sites: foreign retirement runs no process census (GH#41439)."""
 
     def rescue(self):
         """Export, import into a fresh worktree and verify; return the bundle."""
