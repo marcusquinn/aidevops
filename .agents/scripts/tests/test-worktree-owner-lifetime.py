@@ -487,12 +487,8 @@ class OwnerEvidenceTests(unittest.TestCase):
         return [dict(sample, observed_at=now - 4), {**sample, "observed_at": now - 2, **changes}]
 
     def drain_unloaded(self, launch, presence=None, samples=None, identity=WORKTREE):
-        import worktree_lifetime_quiescence as quiescence
-        import worktree_process_snapshot as census
-        with patch.object(census, "path_census", side_effect=samples or self.census_samples()), \
-                patch.object(quiescence.time, "sleep"):
-            unloaded.drain_unit_with_census(launch, (identity, None), lambda: self.OLD_BOOT,
-                                            self.collected, (presence or self.gone, lambda unit, inv: None))
+        unloaded.drain_unit_with_census(launch, (identity, None), lambda: self.OLD_BOOT,
+                                        self.collected, (presence or self.gone, lambda unit, inv: None))
 
     def unloaded_record(self, launch):
         return {"state": "sealed", "sealed_at": time.time(), "identity": dict(self.WORKTREE),
@@ -521,8 +517,6 @@ class OwnerEvidenceTests(unittest.TestCase):
                  ("masked", {"presence": lambda _: {"LoadState": "masked"}}),
                  ("systemctl error", {"presence": unreadable}),
                  ("reloaded", {"presence": lambda _: next(reloads)}),
-                 ("active census", {"samples": self.census_samples(references=1)}),
-                 ("short census interval", {"samples": self.census_samples(observed_at=time.time() - 3)}),
                  ("no worktree identity", {"identity": None}))
         for name, options in cases:
             launch = self.unloaded_launch()
@@ -548,14 +542,14 @@ class OwnerEvidenceTests(unittest.TestCase):
         launch = self.unloaded_launch()
         self.drain_unloaded(launch)
         receipt = launch["quiescence"]
-        samples = receipt["samples"]
+        self.assertNotIn("samples", receipt)
+        samples = self.census_samples()
         forgeries = (dict(receipt, observed_boot=self.NEW_BOOT),
                      dict(receipt, InvocationID="b" * 32),
                      dict(receipt, worktree_identity=dict(self.WORKTREE, source_inode="other")),
                      dict(receipt, samples=[samples[0], dict(samples[1], references=1)]),
                      dict(receipt, samples=samples[:1]),
-                     dict(receipt, observed_at=time.time() + 3600),
-                     dict(receipt, observed_at=samples[0]["observed_at"]))
+                     dict(receipt, observed_at=time.time() + 3600))
         for forged in forgeries:
             with self.subTest(forged=forged), self.assertRaises(ValueError):
                 proof.proof(self.unloaded_record(dict(launch, quiescence=forged)), "fixture-inode",
@@ -563,20 +557,19 @@ class OwnerEvidenceTests(unittest.TestCase):
         other = dict(self.unloaded_record(launch), identity={"path": "/other", "source_inode": "fixture-inode"})
         with self.assertRaises(ValueError):
             proof.proof(other, "fixture-inode", fresh=False)
+        # Receipts sealed with census samples keep validating (read-only compatibility).
+        legacy = dict(receipt, samples=samples, observed_at=time.time() - 1)
+        proof.proof(self.unloaded_record(dict(launch, quiescence=legacy)), "fixture-inode", fresh=False)
 
     def test_pulse_seal_recovers_unloaded_unit_without_release_row(self):
         launch = self.unloaded_launch()
         record = {"manager": "pulse", "state": "running", "identity": dict(self.WORKTREE),
                   "launches": [launch]}
-        import worktree_lifetime_quiescence as quiescence
-        import worktree_process_snapshot as census
         with patch.object(lifetime, "boot_id", return_value=self.OLD_BOOT), \
                 patch.object(lifetime, "unit_snapshot", side_effect=ValueError("unit evidence unavailable")), \
                 patch.object(release_receipt, "unit_presence", side_effect=self.gone), \
                 patch.object(release_receipt, "read", return_value=None), \
-                patch.object(release_receipt, "commit") as commit, \
-                patch.object(census, "path_census", side_effect=self.census_samples()), \
-                patch.object(quiescence.time, "sleep"):
+                patch.object(release_receipt, "commit") as commit:
             lifetime.seal(record)
         commit.assert_not_called()
         self.assertEqual(record["state"], "sealed")
