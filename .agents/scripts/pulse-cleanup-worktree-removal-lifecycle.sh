@@ -130,16 +130,10 @@ _pc_remove_local_commit_worktree_preserving_branch() {
 	local removal_reason="${5:-local-commits-branch-preserved}"
 	local removal_mode="${6:-branch-preserved}"
 	local compact_archive_dir="${7:-}"
-	local guard_status=0
 
 	[[ -n "$rp_age" && -n "$wt_path_age" ]] || return 1
 	worktree_managed_prepare_removal "$wt_path_age" "$wt_branch_age" || return 1
-	if worktree_removal_guard "$wt_path_age" "$_WTAR_PC_CALLER" "local-commits-branch-preserved"; then
-		guard_status=0
-	else
-		guard_status=$?
-	fi
-	[[ "$guard_status" -eq 0 || "$guard_status" -eq "$_WT_CWD_CAPTURE_DEGRADED_RC" ]] || return 1
+	worktree_removal_guard "$wt_path_age" "$_WTAR_PC_CALLER" "local-commits-branch-preserved" || return 1
 
 	# GH#34943: source stability. The compact archive was verified earlier,
 	# but a late owner may have written since; `remove --force` would discard
@@ -886,16 +880,8 @@ _pc_read_worktree_status_or_skip() {
 # Returns: 0 if worktree was removed, 1 if skipped
 #######################################
 _pc_classify_removal_visibility() {
-	local wt_path="$1" wt_branch="$2" now_epoch="$3"
-	local guard_status=0
-	worktree_removal_guard "$wt_path" "$_WTAR_PC_CALLER" "$_PC_REASON_AGE_ELIGIBLE" || guard_status=$?
-	[[ "$guard_status" -ne 0 ]] || return 0
-	[[ "$guard_status" -eq "${_WT_CWD_CAPTURE_DEGRADED_RC:-2}" ]] || return 1
-	# Classification must not seal an open-PR tree just because its worker ended.
-	if ! WORKTREE_REGISTRY_DB="${WORKTREE_REGISTRY_DB:-}" python3 "${_PULSE_CLEANUP_SCRIPT_DIR}/worktree-managed-lifetime.py" cleanup-ready "$wt_path" >/dev/null 2>&1; then
-		_pcdo_quarantine_degraded_worktree "$wt_path" "$wt_branch" "$now_epoch" || true
-		return 1
-	fi
+	local wt_path="$1"
+	worktree_removal_guard "$wt_path" "$_WTAR_PC_CALLER" "$_PC_REASON_AGE_ELIGIBLE" || return 1
 	return 0
 }
 

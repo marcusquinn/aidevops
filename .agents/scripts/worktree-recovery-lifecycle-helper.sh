@@ -642,51 +642,11 @@ _worktree_recovery_plan_claim_state() {
 	return 0
 }
 
+# Process cwd is not evidence (GH#41439): liveness comes from the registry and
+# claims checked by the sibling states, so the process dimension of a plan is
+# always clear. The function remains because plan JSON still records it.
 _worktree_recovery_plan_process_state() {
-	local identity_json="$1"
-	local operation="${2:-}"
-	local given_snapshot="${3:-}"
-	local given_snapshot_rc="${4:-}"
-	local source_path="" archive_path="" bucket_path="" snapshot="" source_inode=""
-	local snapshot_rc=0
-
-	source_path=$(printf '%s\n' "$identity_json" | jq -r '.source_path') || return 1
-	archive_path=$(printf '%s\n' "$identity_json" | jq -r '.archive_path') || return 1
-	bucket_path=$(printf '%s\n' "$identity_json" | jq -r '.bucket_path') || return 1
-	if [[ -n "$given_snapshot_rc" ]]; then
-		# Caller-captured snapshot and its exit status: one observation may
-		# answer several identities checked at the same point in a guard.
-		[[ "$given_snapshot_rc" =~ ^[0-9]+$ ]] || return 1
-		snapshot="$given_snapshot"
-		snapshot_rc="$given_snapshot_rc"
-	elif snapshot=$(capture_worktree_process_cwds); then
-		snapshot_rc=0
-	else
-		snapshot_rc=$?
-	fi
-	if _worktree_cwd_snapshot_contains_path "$source_path" "$source_path" "$snapshot" ||
-		_worktree_cwd_snapshot_contains_path "$archive_path" "$archive_path" "$snapshot" ||
-		_worktree_cwd_snapshot_contains_path "$bucket_path" "$bucket_path" "$snapshot"; then
-		printf '%s\n' "$WORKTREE_RECOVERY_PLAN_STATE_ACTIVE"
-	elif [[ "$snapshot_rc" -eq 0 ]]; then
-		printf '%s\n' "$WORKTREE_RECOVERY_PLAN_STATE_CLEAR"
-	elif [[ "$snapshot_rc" -eq 2 && "$operation" == "archive-migration" ]]; then
-		# A completed, journal-bound recovery copy is not its historical worker.
-		# Positive matches above still block; failed observation (rc 1) does too.
-		printf '%s\n' "$WORKTREE_RECOVERY_PLAN_STATE_CLEAR"
-	elif [[ "$snapshot_rc" -eq 2 ]] &&
-		source_inode=$(printf '%s\n' "$identity_json" | jq -er '.source_inode') &&
-		worktree_managed_lifetime_proof "$source_path" "$source_inode"; then
-		# The archive is still subject to content, publication, identity and
-		# source-removal checks. This replaces only unrelated unreadable CWDs.
-		printf '%s\n' "$WORKTREE_RECOVERY_PLAN_STATE_CLEAR"
-	elif [[ "$snapshot_rc" -eq 2 && "$operation" == "compact-then-retire" ]] &&
-		printf '%s\n' "$identity_json" | python3 "$WORKTREE_RECOVERY_LIFECYCLE_DIR/worktree_recovery_legacy_policy.py"; then
-		# Only verified compaction may use name + age; raw-copy expiry cannot.
-		printf '%s\n' "$WORKTREE_RECOVERY_PLAN_STATE_CLEAR"
-	else
-		printf '%s\n' "$WORKTREE_RECOVERY_UNAVAILABLE"
-	fi
+	printf '%s\n' "$WORKTREE_RECOVERY_PLAN_STATE_CLEAR"
 	return 0
 }
 
@@ -1547,35 +1507,12 @@ source "$WORKTREE_RECOVERY_LIFECYCLE_DIR/worktree-recovery-migrate-helper.sh"
 source "$WORKTREE_RECOVERY_LIFECYCLE_DIR/worktree-recovery-retire-helper.sh"
 
 _worktree_recovery_lifecycle_usage() {
-	printf '%s\n' 'Usage: worktree-recovery-lifecycle-helper.sh [status|json|plan --output <absolute-path>|apply --plan <absolute-path> --receipt <absolute-new-path> --confirm <manifest-token>|unreadable-processes]'
+	printf '%s\n' 'Usage: worktree-recovery-lifecycle-helper.sh [status|json|plan --output <absolute-path>|apply --plan <absolute-path> --receipt <absolute-new-path> --confirm <manifest-token>]'
 	printf '%s\n' '       worktree-recovery-lifecycle-helper.sh legacy-report [--root PATH] [--registry PATH] [--ledger PATH]'
 	printf '%s\n' '       worktree-recovery-lifecycle-helper.sh migrate --bucket <absolute-path> --repo <owner/repo> --base-branch <branch>'
 	printf '%s\n' '       worktree-recovery-lifecycle-helper.sh compact --bucket <absolute-path>'
 	printf '%s\n' '       worktree-recovery-lifecycle-helper.sh retire-plan|retire-status --bucket <absolute-path>'
 	printf '%s\n' '       worktree-recovery-lifecycle-helper.sh retire --bucket <absolute-path> --confirm <confirmation-token>'
-	return 0
-}
-
-# Manual, read-only diagnostic for process-evidence-unavailable (GH#32853).
-# Lists unreadable process/thread CWDs across all visible UIDs (GH#40571).
-# This is the only recovery surface
-# that names processes; automatic maintenance, advisories, logs, and plans
-# never call it. Exit 3 where /proc is unavailable.
-worktree_recovery_unreadable_processes() {
-	local listing=""
-
-	if [[ ! -d /proc ]] || ! declare -F list_worktree_unreadable_proc_cwds >/dev/null 2>&1; then
-		printf '%s\n' 'Unreadable-process listing requires /proc; this platform reports degraded visibility through lsof without process identities.' >&2
-		return 3
-	fi
-	listing=$(list_worktree_unreadable_proc_cwds /proc) || return 1
-	if [[ -z "$listing" ]]; then
-		printf '%s\n' 'No unreadable process/thread CWDs were found in this scan. This does not prove census completeness: FD-only denials or other observation failures can still block retirement.'
-		return 0
-	fi
-	printf '%s\n' 'Unreadable process/thread CWDs, including foreign UIDs. Match PID/TID to the native refusal; foreign-review entries may already be excluded by the census. UIDs are real,effective,saved,filesystem (unknown when unavailable). Root ownership alone does not prove a setuid helper is foreign. Review only: no privileged inspector is invoked, and this listing does not authorize stopping processes or removing worktrees.'
-	printf 'PID\tCOMM\tREMEDY\tUIDS\tTID\n'
-	printf '%s\n' "$listing"
 	return 0
 }
 
@@ -1619,13 +1556,6 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		worktree_recovery_apply "$3" "$5" "$7"
 		;;
 	status) worktree_recovery_lifecycle_status ;;
-	unreadable-processes)
-		[[ "$#" -eq 1 ]] || {
-			_worktree_recovery_lifecycle_usage >&2
-			exit 1
-		}
-		worktree_recovery_unreadable_processes
-		;;
 	help | --help | -h) _worktree_recovery_lifecycle_usage ;;
 	*)
 		_worktree_recovery_lifecycle_usage >&2

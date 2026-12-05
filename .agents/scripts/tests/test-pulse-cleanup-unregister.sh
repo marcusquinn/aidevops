@@ -162,7 +162,6 @@ test_orphan_removal_unregisters() {
 	# Exercise removal/unregister, not the ordinary-tree idle policy. These isolated
 	# fixtures have no external actors; native cgroup evidence has its own suite.
 	(
-		capture_worktree_process_cwds() { return 0; }
 		_pc_permanently_remove_eligible_orphan "$repo_path" "$wt_path" "feature/remove" \
 			"fixture-policy-approved" 0 "" "fixture" "fixture"
 	) || fail "policy-approved fixture was not removed"
@@ -205,80 +204,6 @@ test_locked_orphan_is_preserved() {
 # worker-lifecycle/tests/test_retirement.py
 # (test_late_write_before_relocation_preserves_source and
 # test_late_write_after_move_preserves_private_source).
-
-test_degraded_orphan_is_quarantined_with_bounded_retry() {
-	local repo_path="${TEST_ROOT}/repo-degraded"
-	local wt_path="${TEST_ROOT}/wt-degraded"
-	local guard_log="${TEST_ROOT}/degraded-guard.log"
-	local api_log="${TEST_ROOT}/degraded-api.log"
-	local state_path=""
-	local state_json=""
-	local first_now=2000000000
-	local retry_now=$((first_now + 61))
-	local metadata=""
-	local wt_root=""
-	make_repo_with_worktree "$repo_path" "$wt_path" "feature/degraded"
-	wt_root=$("$GIT_BIN" -C "$wt_path" rev-parse --show-toplevel) || fail "degraded root became unreadable"
-	export PULSE_STATE_DIR="${TEST_ROOT}/pulse-state"
-	export AIDEVOPS_DEGRADED_CWD_RETRY_INITIAL_SECONDS=60
-	export AIDEVOPS_DEGRADED_CWD_RETRY_MAX_SECONDS=120
-	export PROCESS_GUARD_LOG="$guard_log"
-	export DEGRADED_API_LOG="$api_log"
-
-	worktree_removal_guard() {
-		local candidate_path="$1"
-		local caller="$2"
-		local reason="$3"
-		: "$candidate_path" "$caller" "$reason"
-		printf 'guard\n' >>"$PROCESS_GUARD_LOG"
-		WORKTREE_REMOVAL_GUARD_REASON="cwd-visibility-degraded"
-		return 2
-	}
-	gh_pr_list() {
-		printf 'api\n' >>"$DEGRADED_API_LOG"
-		return 0
-	}
-
-	if _cleanup_single_worktree "$repo_path" "$wt_path" "feature/degraded" \
-		"$first_now" "owner/repo" "main"; then
-		fail "degraded orphan was reported as removed"
-	fi
-	state_path=$(_pcdo_quarantine_state_path "$wt_path") || fail "degraded state path was not created"
-	[[ -f "$state_path" && -d "$wt_path" ]] || fail "degraded worktree was not quarantined in place"
-	state_json=$(<"$state_path")
-	jq -e --arg path "$wt_path" --arg branch "feature/degraded" --argjson retry "$((first_now + 60))" \
-		'.path == $path and .branch == $branch and .attempt == 1 and .retry_after == $retry' \
-		<<<"$state_json" >/dev/null || fail "initial degraded quarantine state is invalid"
-	[[ "$(wc -l <"$guard_log" | tr -d ' ')" -eq 1 ]] || fail "initial process evidence was not collected once"
-	[[ ! -e "$api_log" ]] || fail "degraded quarantine performed a GitHub API query"
-
-	if _cleanup_single_worktree "$repo_path" "$wt_path" "feature/degraded" \
-		"$((first_now + 1))" "owner/repo" "main"; then
-		fail "backoff-suppressed degraded orphan was reported as removed"
-	fi
-	[[ "$(wc -l <"$guard_log" | tr -d ' ')" -eq 1 ]] || fail "backoff recollected process evidence too early"
-	[[ ! -e "$api_log" ]] || fail "backoff-suppressed quarantine performed a GitHub API query"
-
-	if _cleanup_single_worktree "$repo_path" "$wt_path" "feature/degraded" \
-		"$retry_now" "owner/repo" "main"; then
-		fail "retried degraded orphan was reported as removed"
-	fi
-	state_json=$(<"$state_path")
-	jq -e --argjson observed "$retry_now" --argjson retry "$((retry_now + 120))" \
-		'.attempt == 2 and .observed_at == $observed and .retry_after == $retry' \
-		<<<"$state_json" >/dev/null || fail "degraded retry did not persist bounded backoff"
-	[[ "$(wc -l <"$guard_log" | tr -d ' ')" -eq 2 ]] || fail "due retry did not collect fresh process evidence"
-	[[ ! -e "$api_log" ]] || fail "due degraded retry performed a GitHub API query"
-	metadata=$("$GIT_BIN" -C "$repo_path" worktree list --porcelain) || fail "degraded metadata became unreadable"
-	printf '%s\n' "$metadata" | grep -Fqx "worktree $wt_root" || fail "degraded worktree registration was removed"
-	if [[ -f "$UNREGISTER_LOG" ]] && grep -Fxq "$wt_path" "$UNREGISTER_LOG"; then
-		fail "degraded quarantine unregistered the worktree"
-	fi
-	grep -q 'degraded-cwd-in-place-quarantine.*mode=in-place-quarantine' "$AIDEVOPS_CLEANUP_LOG" ||
-		fail "degraded in-place quarantine was not audited"
-	pass "pulse cleanup quarantines degraded worktrees with bounded fresh-evidence retries"
-	return 0
-}
 
 write_kill_stub() {
 	local bin_dir="$1"
@@ -640,7 +565,6 @@ test_zombie_reaper_rejects_unverified_completion
 test_zombie_reaper_fails_closed_on_stale_or_indeterminate_evidence
 test_worker_closing_pr_fails_closed_on_truncated_or_unmetered_graphql
 test_permanent_removal_failure_has_no_git_fallback
-test_degraded_orphan_is_quarantined_with_bounded_retry
 
 verify_lifecycle_process_fixture "$TEST_ROOT" || exit 1
 exit 0

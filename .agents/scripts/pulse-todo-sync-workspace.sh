@@ -18,8 +18,6 @@ _PTSW_OWNER_START=""
 _PTSW_OWNER_CREATED=""
 _PTSW_OWNER_STATE=""
 _PTSW_LEGACY_ACTIVITY_STATE="$_PTSW_STATE_UNKNOWN"
-_PTSW_LEGACY_CWD_SNAPSHOT=""
-_PTSW_LEGACY_CWD_STATUS=1
 _PTSW_LEGACY_COMMAND_SNAPSHOT=""
 _PTSW_LEGACY_COMMAND_STATUS=1
 _PTSW_LEGACY_SNAPSHOTS_READY=0
@@ -576,17 +574,8 @@ _ptsw_process_command_snapshot() {
 }
 
 _ptsw_capture_legacy_process_snapshots() {
-	_PTSW_LEGACY_CWD_SNAPSHOT=""
-	_PTSW_LEGACY_CWD_STATUS=1
 	_PTSW_LEGACY_COMMAND_SNAPSHOT=""
 	_PTSW_LEGACY_COMMAND_STATUS=1
-	if declare -F capture_worktree_process_cwds >/dev/null 2>&1; then
-		if _PTSW_LEGACY_CWD_SNAPSHOT=$(capture_worktree_process_cwds); then
-			_PTSW_LEGACY_CWD_STATUS=0
-		else
-			_PTSW_LEGACY_CWD_STATUS=$?
-		fi
-	fi
 	if _PTSW_LEGACY_COMMAND_SNAPSHOT=$(_ptsw_process_command_snapshot); then
 		_PTSW_LEGACY_COMMAND_STATUS=0
 	else
@@ -594,17 +583,6 @@ _ptsw_capture_legacy_process_snapshots() {
 	fi
 	_PTSW_LEGACY_SNAPSHOTS_READY=1
 	return 0
-}
-
-_ptsw_cwd_snapshot_contains_workspace() {
-	local workspace_root="$1"
-	local cwd_target=""
-	while IFS= read -r cwd_target; do
-		case "$cwd_target" in
-		"$workspace_root" | "$workspace_root"/*) return 0 ;;
-		esac
-	done <<<"$_PTSW_LEGACY_CWD_SNAPSHOT"
-	return 1
 }
 
 _ptsw_command_snapshot_contains_workspace() {
@@ -622,12 +600,11 @@ _ptsw_classify_legacy_workspace_activity() {
 	local workspace_root="$1"
 	_PTSW_LEGACY_ACTIVITY_STATE="$_PTSW_STATE_UNKNOWN"
 	[[ "$_PTSW_LEGACY_SNAPSHOTS_READY" == "1" ]] || _ptsw_capture_legacy_process_snapshots
-	if _ptsw_cwd_snapshot_contains_workspace "$workspace_root" ||
-		_ptsw_command_snapshot_contains_workspace "$workspace_root"; then
+	if _ptsw_command_snapshot_contains_workspace "$workspace_root"; then
 		_PTSW_LEGACY_ACTIVITY_STATE="active"
 		return 0
 	fi
-	if [[ "$_PTSW_LEGACY_CWD_STATUS" -eq 0 && "$_PTSW_LEGACY_COMMAND_STATUS" -eq 0 ]]; then
+	if [[ "$_PTSW_LEGACY_COMMAND_STATUS" -eq 0 ]]; then
 		_PTSW_LEGACY_ACTIVITY_STATE="idle"
 	fi
 	return 0

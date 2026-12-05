@@ -60,13 +60,8 @@ _WTAR_MODE_SKIPPED="skipped"
 _WTAR_BOOL_TRUE="true"
 _WT_STATE_COMPLETE="complete"
 _WT_STATE_UNAVAILABLE="unavailable"
-_WT_CWD_VISIBILITY_COMPLETE="$_WT_STATE_COMPLETE"
-_WT_CWD_VISIBILITY_DEGRADED="degraded"
-_WT_CWD_VISIBILITY_UNUSABLE="unusable"
+# Used only by the legacy process providers, which part 3 of GH#41439 deletes.
 _WT_CWD_CAPTURE_DEGRADED_RC=2
-_WT_CWD_MATCH_UNUSABLE_RC=3
-_WT_CWD_REASON_DEGRADED="cwd-visibility-degraded"
-_WT_CWD_REASON_UNUSABLE="cwd-visibility-unusable"
 _WT_GIT_STATE_CLEAR="clear"
 _WT_GIT_STATE_LOCKED="locked"
 _WT_GIT_STATE_NOT_WORKTREE="not-worktree"
@@ -397,67 +392,6 @@ _worktree_parse_privileged_cwds() {
 # shellcheck source=worktree-process-providers.sh
 source "$(dirname "${BASH_SOURCE[0]}")/worktree-process-providers.sh"
 
-# Operator-invoked diagnostic only (GH#40571). Include foreign UIDs and private
-# thread CWDs, even when the snapshot excludes them: native retirement can have
-# different evidence. No inspector, process control, or cleanup authorization.
-# Rows: PID, sanitized COMM, review label, real/effective/saved/filesystem UIDs,
-# TID. Automatic maintenance must never call this (#31690).
-list_worktree_unreadable_proc_cwds() {
-	local proc_root="${1:-/proc}"
-
-	[[ -d "$proc_root" ]] || return 1
-	python3 "$(dirname "${BASH_SOURCE[0]}")/worktree_process_proc.py" unreadable "$proc_root"
-	return $?
-}
-
-# Return 0 when a captured cwd is inside the candidate worktree.
-_worktree_cwd_snapshot_contains_path() {
-	local wt_path="$1"
-	local wt_path_real="$2"
-	local cwd_snapshot="$3"
-	local cwd_target=""
-
-	if [[ -z "$wt_path" || -z "$wt_path_real" || -z "$cwd_snapshot" ]]; then
-		return 1
-	fi
-	while IFS= read -r cwd_target; do
-		case "$cwd_target" in
-		"$wt_path" | "$wt_path"/* | "$wt_path_real" | "$wt_path_real"/*)
-			return 0
-			;;
-		esac
-	done <<<"$cwd_snapshot"
-	return 1
-}
-
-# Return 0 when any live process has its current working directory inside the
-# candidate worktree. `pgrep -f "$path"` only sees argv; commands such as
-# linters often run with cwd inside the worktree while their argv contains no
-# path, so deletion would make them fail with getcwd/uv_cwd ENOENT.
-_worktree_has_process_cwd() {
-	local wt_path="$1"
-	local wt_path_real="$2"
-	local cwd_snapshot=""
-	local capture_status=0
-
-	if [[ -z "$wt_path" || -z "$wt_path_real" ]]; then
-		return 1
-	fi
-	if cwd_snapshot=$(capture_worktree_process_cwds); then
-		capture_status=0
-	else
-		capture_status=$?
-	fi
-	if _worktree_cwd_snapshot_contains_path "$wt_path" "$wt_path_real" "$cwd_snapshot"; then
-		return 0
-	fi
-	case "$capture_status" in
-	0) return 1 ;;
-	"$_WT_CWD_CAPTURE_DEGRADED_RC") return "$_WT_CWD_CAPTURE_DEGRADED_RC" ;;
-	*) return "$_WT_CWD_MATCH_UNUSABLE_RC" ;;
-	esac
-}
-
 # A porcelain block is complete when it describes either one bare repository or
 # one linked worktree with exactly one HEAD and one branch/detached identity.
 _worktree_git_block_is_complete() {
@@ -736,16 +670,14 @@ _worktree_guard_path_is_usable() {
 #   $1  wt_path  — absolute path candidate
 #   $2  caller   — audit caller constant
 #   $3  reason   — reason to log on skip
-#   $4  cwd_snapshot — optional newline-separated live-process cwd snapshot
-#   $5  cwd_visibility — complete, degraded, or unusable (default: complete)
 #
 # Refuses registered canonical repos, Git-locked or metadata-unreadable
-# worktrees, the caller's current working directory, and worktrees that still
-# have any live process cwd inside them. On refusal, WORKTREE_REMOVAL_GUARD_REASON
+# worktrees, and the caller's current working directory. Other processes are
+# never enumerated: liveness comes from the registry and recorded identities,
+# not from process cwd (GH#41439). On refusal, WORKTREE_REMOVAL_GUARD_REASON
 # contains the short audit reason for callers that opt into a user-facing
 # diagnostic. The guard itself remains silent.
-# Returns 0 for complete no-match, 2 for degraded no-match (recoverable path
-# required), and 1 for every hard refusal or unusable snapshot.
+# Returns 0 when allowed and 1 for every refusal.
 # =============================================================================
 worktree_managed_lifetime_proof() {
 	local wt_path="$1"
@@ -817,44 +749,12 @@ worktree_managed_prepare_removal() {
 	return 0
 }
 
-_worktree_guard_degraded_cwd() {
-	local wt_path="$1"
-	local wt_path_real="$2"
-	local caller="$3"
-	# Maintenance never enters manual degraded recovery or acquires its lease.
-	if worktree_maintenance_requested; then
-		WORKTREE_REMOVAL_GUARD_VISIBILITY="$_WT_CWD_VISIBILITY_DEGRADED"
-		WORKTREE_REMOVAL_GUARD_REASON="maintenance-cwd-visibility-degraded"
-		log_worktree_removal_event "$_WTAR_SKIPPED" "$caller" "$wt_path" \
-			"$WORKTREE_REMOVAL_GUARD_REASON" "$_WTAR_MODE_SKIPPED"
-		return 1
-	fi
-	# Only a sealed, explicitly enrolled Pulse generation can replace the
-	# unknown part of a scan. The caller checks readable positive matches first.
-	if worktree_managed_lifetime_proof "$wt_path_real"; then
-		WORKTREE_REMOVAL_GUARD_VISIBILITY="managed-lifetime"
-		return 0
-	fi
-	WORKTREE_REMOVAL_GUARD_VISIBILITY="$_WT_CWD_VISIBILITY_DEGRADED"
-	WORKTREE_REMOVAL_GUARD_REASON="$_WT_CWD_REASON_DEGRADED"
-	# Not a refusal yet (GH#39034): the caller may still take the recoverable
-	# fallback; only its final refusal logs worktree-skipped.
-	log_worktree_removal_event "$_WTAR_DEGRADED" "$caller" "$wt_path" "$_WT_CWD_REASON_DEGRADED" "recoverable-required"
-	return "$_WT_CWD_CAPTURE_DEGRADED_RC"
-}
-
 worktree_removal_guard() {
 	local wt_path="$1"
 	local caller="$2"
 	local reason="$3"
-	local cwd_snapshot="${4:-}"
-	local cwd_visibility="${5:-$_WT_CWD_VISIBILITY_COMPLETE}"
-	local cwd_snapshot_provided=0
-	local cwd_match_status=0
 	local git_lock_state=""
 	WORKTREE_REMOVAL_GUARD_REASON=""
-	WORKTREE_REMOVAL_GUARD_VISIBILITY=""
-	[[ "$#" -ge 4 ]] && cwd_snapshot_provided=1
 
 	_worktree_guard_path_is_usable "$wt_path" "$caller" || return 1
 
@@ -898,40 +798,6 @@ worktree_removal_guard() {
 		;;
 	esac
 
-	if [[ "$cwd_snapshot_provided" -eq 1 ]]; then
-		if _worktree_cwd_snapshot_contains_path "$wt_path" "$wt_path_real" "$cwd_snapshot"; then
-			cwd_match_status=0
-		else
-			case "$cwd_visibility" in
-			"$_WT_CWD_VISIBILITY_COMPLETE") cwd_match_status=1 ;;
-			"$_WT_CWD_VISIBILITY_DEGRADED") cwd_match_status="$_WT_CWD_CAPTURE_DEGRADED_RC" ;;
-			*) cwd_match_status="$_WT_CWD_MATCH_UNUSABLE_RC" ;;
-			esac
-		fi
-	elif _worktree_has_process_cwd "$wt_path" "$wt_path_real"; then
-		cwd_match_status=0
-	else
-		cwd_match_status=$?
-	fi
-
-	if [[ "$cwd_match_status" -eq 0 ]]; then
-		WORKTREE_REMOVAL_GUARD_VISIBILITY="$cwd_visibility"
-		WORKTREE_REMOVAL_GUARD_REASON="active-cwd"
-		log_worktree_removal_event "$_WTAR_SKIPPED" "$caller" "$wt_path" "active-cwd" "$_WTAR_MODE_SKIPPED"
-		return 1
-	fi
-	if [[ "$cwd_match_status" -eq "$_WT_CWD_CAPTURE_DEGRADED_RC" ]]; then
-		_worktree_guard_degraded_cwd "$wt_path" "$wt_path_real" "$caller" || return $?
-		return 0
-	fi
-	if [[ "$cwd_match_status" -eq "$_WT_CWD_MATCH_UNUSABLE_RC" ]]; then
-		WORKTREE_REMOVAL_GUARD_VISIBILITY="$_WT_CWD_VISIBILITY_UNUSABLE"
-		WORKTREE_REMOVAL_GUARD_REASON="$_WT_CWD_REASON_UNUSABLE"
-		log_worktree_removal_event "$_WTAR_SKIPPED" "$caller" "$wt_path" "$_WT_CWD_REASON_UNUSABLE" "$_WTAR_MODE_SKIPPED"
-		return 1
-	fi
-
-	WORKTREE_REMOVAL_GUARD_VISIBILITY="$_WT_CWD_VISIBILITY_COMPLETE"
 	: "$reason"
 	return 0
 }
@@ -971,18 +837,16 @@ _worktree_remove_with_native_git() {
 # Native Git remains the final authority, so a lock acquired during the archive
 # copy blocks source removal without any temporary lock-release protocol.
 # Args: $1=worktree, $2=archive, $3=caller, $4=reason, $5=context,
-#       $6=allow degraded CWD evidence, $7=allow one force
+#       $6=reserved (ignored), $7=allow one force
 remove_archived_worktree_path() {
 	local wt_path="$1"
 	local archive_path="$2"
 	local caller="$3"
 	local reason="$4"
 	local context="${5:-}"
-	local allow_degraded="${6:-false}"
 	local force_remove="${7:-false}"
 	local archive_path_real=""
 	local wt_path_real="$wt_path"
-	local guard_status=0
 
 	_worktree_recovery_archive_is_valid "$archive_path" || return 1
 	archive_path_real=$(cd "$archive_path" 2>/dev/null && pwd -P) || return 1
@@ -996,14 +860,7 @@ remove_archived_worktree_path() {
 		_worktree_log_identity_refusal "$wt_path" "$caller" "$context"
 		return 1
 	fi
-	if worktree_removal_guard "$wt_path" "$caller" "$reason"; then
-		guard_status=0
-	else
-		guard_status=$?
-	fi
-	if [[ "$guard_status" -ne 0 ]]; then
-		[[ "$allow_degraded" == "$_WTAR_BOOL_TRUE" && "$guard_status" -eq "$_WT_CWD_CAPTURE_DEGRADED_RC" ]] || return 1
-	fi
+	worktree_removal_guard "$wt_path" "$caller" "$reason" || return 1
 	_worktree_remove_with_native_git "$wt_path" "$caller" "$context" "$force_remove" "$archive_path" || return 1
 	_worktree_recovery_archive_is_valid "$archive_path" || return 1
 	_worktree_recovery_record_source_outcome "$archive_path" "$_WT_RECOVERY_OUTCOME_REMOVED" || return 1
@@ -1224,8 +1081,9 @@ prune_missing_worktree_metadata() {
 # handed-off work: it is detached and either has no checkout or an unmodified
 # one. Reclaim is therefore based on content, not on a synthetic completion
 # receipt: no Pulse-managed record is adopted, a live creator or owner keeps its
-# tree, and canonical, locked, current-directory and active-CWD guards still
-# veto. The managed record is left untouched as lifetime history.
+# tree, and canonical, locked and current-directory guards still veto. Process
+# CWDs are not inspected (GH#41439). The managed record is left untouched as
+# lifetime history.
 # =============================================================================
 _WT_TRANSPORT_NAME_PATTERN='-(local|remote)-branch-cleanup-([0-9]+)$'
 _WT_TRANSPORT_REASON="branch-cleanup-transport-reclaim"
@@ -1257,9 +1115,9 @@ _worktree_transport_owner_gone() {
 	command -v jq >/dev/null 2>&1 || return 1
 	printf '%s' "$record" | jq -e '.manager == "owner-cgroup" and .state == "running"' >/dev/null 2>&1 || return 1
 	# The recorded owner cgroup is often a long-lived session or service scope,
-	# so its population is not evidence about this tree. A descendant still
-	# using the transport (for example `git -C`) has its CWD inside it, which
-	# worktree_removal_guard vetoes.
+	# so its population is not evidence about this tree. Liveness is the exact
+	# creator and recorded owner PIDs only (GH#41439: no CWD census). Loss is
+	# bounded: reclaim also requires a detached, content-free transport.
 	while IFS= read -r owner_pid; do
 		_worktree_transport_pid_is_absent "$owner_pid" || return 1
 	done < <(printf '%s' "$record" | jq -r '.launches[]? | (.owner_pid // 0 | tostring)' 2>/dev/null)
@@ -1288,15 +1146,12 @@ _worktree_transport_is_content_free() {
 	return 0
 }
 
-# Args: $1=repository context, $2=transport path, $3=audit caller,
-#       $4=CWD snapshot, $5=CWD visibility (complete|degraded|unusable)
+# Args: $1=repository context, $2=transport path, $3=audit caller
 # Returns 0 only when the transport was removed and its path is gone.
 reclaim_branch_cleanup_transport() {
 	local repo_context="$1"
 	local wt_path="$2"
 	local caller="$3"
-	local cwd_snapshot="$4"
-	local cwd_visibility="$5"
 	local name="${wt_path##*/}"
 	local creator_pid="" wt_path_real="" real_git="" common_dir="" repo_common_dir="" git_state=""
 
@@ -1313,7 +1168,7 @@ reclaim_branch_cleanup_transport() {
 		log_worktree_removal_event "$_WTAR_SKIPPED" "$caller" "$wt_path" "transport-has-content" "$_WTAR_MODE_SKIPPED"
 		return 1
 	fi
-	worktree_removal_guard "$wt_path" "$caller" "$_WT_TRANSPORT_REASON" "$cwd_snapshot" "$cwd_visibility" || return 1
+	worktree_removal_guard "$wt_path" "$caller" "$_WT_TRANSPORT_REASON" || return 1
 	common_dir=$(_worktree_git_common_dir "$real_git" "$wt_path_real") || return 1
 	repo_common_dir=$(_worktree_git_common_dir "$real_git" "$repo_context") || return 1
 	[[ "$common_dir" == "$repo_common_dir" ]] || return 1
@@ -1342,7 +1197,7 @@ reclaim_branch_cleanup_transports() {
 	local caller="$2"
 	local limit="${3:-${AIDEVOPS_TRANSPORT_RECLAIM_MAX:-250}}"
 	local real_git="" field="" wt_path="" detached=0 first=1 candidates="" candidate=""
-	local cwd_snapshot="" cwd_status=0 cwd_visibility="$_WT_CWD_VISIBILITY_COMPLETE" reclaimed=0
+	local reclaimed=0
 
 	[[ "$limit" =~ ^[0-9]+$ ]] || limit=250
 	if [[ -z "$repo_context" || ! -d "$repo_context" ]] || ! real_git=$(_worktree_cleanup_real_git); then
@@ -1365,16 +1220,10 @@ reclaim_branch_cleanup_transports() {
 		printf '0\n'
 		return 0
 	fi
-	# One CWD snapshot per pass; each removal still rechecks Git lock state.
-	cwd_snapshot=$(capture_worktree_process_cwds) || cwd_status=$?
-	if [[ "$cwd_status" -eq "$_WT_CWD_CAPTURE_DEGRADED_RC" ]]; then
-		cwd_visibility="$_WT_CWD_VISIBILITY_DEGRADED"
-	elif [[ "$cwd_status" -ne 0 ]]; then
-		cwd_visibility="$_WT_CWD_VISIBILITY_UNUSABLE"
-	fi
+	# Each removal rechecks Git lock state.
 	while IFS= read -r candidate; do
 		[[ -n "$candidate" && "$reclaimed" -lt "$limit" ]] || continue
-		if reclaim_branch_cleanup_transport "$repo_context" "$candidate" "$caller" "$cwd_snapshot" "$cwd_visibility"; then
+		if reclaim_branch_cleanup_transport "$repo_context" "$candidate" "$caller"; then
 			reclaimed=$((reclaimed + 1))
 		fi
 	done <<<"$candidates"

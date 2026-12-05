@@ -556,7 +556,7 @@ test_automatic_maintenance_reports_unsupported_process_visibility() {
 		.unsupported_condition.blocked_archive_observations == 3 and
 		(.unsupported_condition.guidance | length) == 4 and
 		any(.unsupported_condition.guidance[]; contains("reference/worktree-cwd-visibility.md")) and
-		any(.unsupported_condition.guidance[]; contains("recovery unreadable-processes")) and
+		all(.unsupported_condition.guidance[]; contains("recovery unreadable-processes") | not) and
 		any(.unsupported_condition.guidance[]; contains("sealed generation") and contains("without root")) and
 		any(.unsupported_condition.guidance[]; contains("NixOS adapter never invokes")) and
 		all(.unsupported_condition.guidance[]; contains("stop them through") | not) and
@@ -625,10 +625,11 @@ test_automatic_maintenance_advisory_tracks_escalation() {
 	}
 	grep -qF 'worktree-helper.sh recovery plan --output <absolute-new-path>' "$advisory_path" || rc=1
 	grep -qF 'recovery unreadable-processes' "$advisory_path" && rc=1
-	# GH#32871: a process-visibility escalation names the diagnostic command.
+	# GH#41439: the process-census diagnostic command was removed, so a
+	# process-visibility escalation must not point at it.
 	AIDEVOPS_ADVISORIES_DIR="$advisory_dir" _worktree_recovery_maintenance_update_advisory \
 		"$(printf '%s\n' "$result" | jq -c '.outcome = "operator-intervention-required"')" || rc=1
-	grep -qF 'worktree-helper.sh recovery unreadable-processes' "$advisory_path" || rc=1
+	grep -qF 'recovery unreadable-processes' "$advisory_path" && rc=1
 	grep -qF 'worktree-lifecycle-helper.sh report --summary' "$advisory_path" || rc=1
 	grep -qF 'rootless managed-lifetime proof' "$advisory_path" || rc=1
 	grep -qF 'Do not stop session services or seek sudo' "$advisory_path" || rc=1
@@ -720,79 +721,6 @@ test_maintenance_help_does_not_run_maintenance() {
 	[[ -z "$(find "$home_path" -mindepth 1 -print -quit 2>/dev/null)" ]] || rc=1
 	print_result "maintenance_help_does_not_run_maintenance" "$rc" \
 		"Expected help and unknown arguments to print usage without acquiring the maintenance lock"
-	return 0
-}
-
-# GH#40571: the manual diagnostic includes foreign UIDs and private thread
-# CWDs without weakening the snapshot's foreign-UID exclusions.
-# $3 is one UID for all four Uid: fields, or four space-separated fields
-# (real effective saved filesystem) for mixed-UID processes (GH#32871).
-make_fake_proc_entry() {
-	local proc_root="$1"
-	local pid="$2"
-	local uid_fields="$3"
-	local state="$4"
-	local comm="$5"
-	local cwd_kind="$6"
-	local entry="${proc_root}/${pid}"
-	local real_uid="" effective_uid="" saved_uid="" filesystem_uid=""
-
-	read -r real_uid effective_uid saved_uid filesystem_uid <<<"$uid_fields"
-	mkdir -p "$entry" || return 1
-	printf 'Name:\t%s\nState:\t%s\nUid:\t%s\t%s\t%s\t%s\n' \
-		"$comm" "$state" "$real_uid" "${effective_uid:-$real_uid}" \
-		"${saved_uid:-$real_uid}" "${filesystem_uid:-$real_uid}" >"${entry}/status" || return 1
-	printf '%s\n' "$comm" >"${entry}/comm" || return 1
-	if [[ "$cwd_kind" == readable ]]; then
-		ln -s "$proc_root" "${entry}/cwd" || return 1
-	else
-		# A regular file makes readlink fail while the entry still exists.
-		: >"${entry}/cwd" || return 1
-	fi
-	return 0
-}
-
-test_unreadable_process_listing_matches_degraded_visibility() {
-	local proc_root="${TEST_DIR}/fake-proc"
-	local uid=''
-	local foreign_uid=''
-	local listing=''
-	local expected=''
-	local capture_rc=0
-	local rc=0
-
-	uid=$(id -u) || rc=1
-	foreign_uid=$((uid + 1))
-	make_fake_proc_entry "$proc_root" 101 "$uid" 'S (sleeping)' 'gpg-agent' unreadable || rc=1
-	make_fake_proc_entry "$proc_root" 102 "$uid" 'S (sleeping)' 'bash' readable || rc=1
-	make_fake_proc_entry "$proc_root" 103 "$uid" 'Z (zombie)' 'defunct' unreadable || rc=1
-	make_fake_proc_entry "$proc_root" 104 "$foreign_uid" 'S (sleeping)' 'sshd' unreadable || rc=1
-	make_fake_proc_entry "$proc_root" 105 "$uid" 'S (sleeping)' $'bad\033name' unreadable || rc=1
-	# GH#32871: same-user setuid-root helper (fusermount3 auto_unmount, sudo)
-	# is inspector-readable; a foreign effective UID or a root real UID is
-	# still not provably foreign, but only stopping the process clears it.
-	make_fake_proc_entry "$proc_root" 106 "$uid 0 0 0" 'S (sleeping)' 'fusermount3' unreadable || rc=1
-	make_fake_proc_entry "$proc_root" 107 "$uid $foreign_uid $foreign_uid $foreign_uid" 'S (sleeping)' 'setuid-other' unreadable || rc=1
-	make_fake_proc_entry "$proc_root" 108 "0 $uid $uid $uid" 'S (sleeping)' 'root-real' unreadable || rc=1
-	# Readable leader, unreadable private thread: report the native refusal's TID.
-	make_fake_proc_entry "$proc_root" 109 "$uid" 'S (sleeping)' 'leader' readable || rc=1
-	make_fake_proc_entry "$proc_root/109/task" 109 "$uid" 'S (sleeping)' 'leader' readable || rc=1
-	make_fake_proc_entry "$proc_root/109/task" 110 "$uid 0 0 0" 'S (sleeping)' 'sudo' unreadable || rc=1
-	listing=$(list_worktree_unreadable_proc_cwds "$proc_root") || rc=1
-	expected=$(printf '101\tgpg-agent\tunprivileged-review\t%s,%s,%s,%s\t101\n104\tsshd\tforeign-review\t%s,%s,%s,%s\t104\n105\tbadname\tunprivileged-review\t%s,%s,%s,%s\t105\n106\tfusermount3\tunprivileged-review\t%s,0,0,0\t106\n107\tsetuid-other\tunprivileged-review\t%s,%s,%s,%s\t107\n108\troot-real\tunprivileged-review\t0,%s,%s,%s\t108\n109\tsudo\tunprivileged-review\t%s,0,0,0\t110' \
-		"$uid" "$uid" "$uid" "$uid" "$foreign_uid" "$foreign_uid" "$foreign_uid" "$foreign_uid" \
-		"$uid" "$uid" "$uid" "$uid" "$uid" "$uid" "$foreign_uid" "$foreign_uid" "$foreign_uid" \
-		"$uid" "$uid" "$uid" "$uid")
-	[[ "$listing" == "$expected" ]] || {
-		printf '  listing:\n%s\n' "$listing"
-		rc=1
-	}
-	# Capture still degrades; diagnostic inclusion grants no removal authority.
-	_capture_worktree_proc_cwds "$proc_root" >/dev/null 2>&1 || capture_rc=$?
-	[[ "$capture_rc" -eq "$_WT_CWD_CAPTURE_DEGRADED_RC" ]] || rc=1
-	list_worktree_unreadable_proc_cwds "${TEST_DIR}/missing-proc" >/dev/null 2>&1 && rc=1
-	print_result "unreadable_process_listing_matches_degraded_visibility" "$rc" \
-		"Expected unreadable process/thread CWDs across UIDs, with sanitized comm and numeric identities"
 	return 0
 }
 

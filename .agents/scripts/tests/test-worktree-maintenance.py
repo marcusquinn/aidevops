@@ -168,22 +168,22 @@ worktree_managed_prepare_removal /fixture branch 3>&1
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertEqual(result.stdout, "")
 
-    def test_degraded_cwd_preserves_ordinary_statuses_and_refuses_maintenance(self):
+    def test_guard_never_consults_process_cwd_or_lifetime_proof(self):
+        # GH#41439: process cwd visibility no longer gates removal; the guard
+        # must not call the census or turn lifetime proof into a degraded mode.
         script = '''
 source "$1"
 _worktree_guard_path_is_usable() { return 0; }
 is_registered_canonical() { return 1; }
 _worktree_git_lock_state() { printf '%s' "$_WT_GIT_STATE_CLEAR"; return 0; }
-_worktree_has_process_cwd() { return 2; }
+_worktree_has_process_cwd() { exit 9; }
+capture_worktree_process_cwds() { exit 9; }
 worktree_managed_lifetime_proof() { return "$PROOF_STATUS"; }
 log_worktree_removal_event() { return 0; }
 if worktree_removal_guard /fixture-candidate test maintenance; then status=0; else status=$?; fi
-printf '%s|%s|%s' "$status" "$WORKTREE_REMOVAL_GUARD_VISIBILITY" "$WORKTREE_REMOVAL_GUARD_REASON"
+printf '%s|%s|%s' "$status" "${WORKTREE_REMOVAL_GUARD_VISIBILITY:-}" "$WORKTREE_REMOVAL_GUARD_REASON"
 '''
-        cases = (("/plan", 0, "1|degraded|maintenance-cwd-visibility-degraded"),
-                 ("/plan", 1, "1|degraded|maintenance-cwd-visibility-degraded"),
-                 ("", 0, "0|managed-lifetime|"),
-                 ("", 1, "2|degraded|cwd-visibility-degraded"))
+        cases = (("/plan", 0, "0||"), ("/plan", 1, "0||"), ("", 0, "0||"), ("", 1, "0||"))
         for plan, status, expected in cases:
             env = dict(os.environ, AIDEVOPS_WORKTREE_MAINTENANCE_PLAN=plan,
                        AIDEVOPS_WORKTREE_MAINTENANCE_CONFIRM="fixture" if plan else "",
@@ -239,6 +239,9 @@ class WorkerMaintenanceTests(unittest.TestCase):
                           "unit=aidevops-worker-fixture-1-55-66.scope\n")
         runtime.write_text(f"[INFO] [lifecycle] post_worker_prepare {common} work_dir={target}\n"
                            f"[INFO] [lifecycle] pre_runtime_launch {common}\nmodel output is not evidence\n")
+        # Evidence must not be group/world writable; do not inherit a 0002 umask.
+        launch.chmod(0o644)
+        runtime.chmod(0o644)
         return target, {"launch_log": str(launch), "runtime_log": str(runtime)}
 
     def test_only_independent_native_prefix_binds_worker_source(self):
@@ -417,7 +420,6 @@ class MaintenancePreservationTests(unittest.TestCase):
         script = '''
 set -euo pipefail
 source "$1/audit-worktree-removal-helper.sh"
-_worktree_has_process_cwd() { return 1; }
 worktree_maintenance_removal_proof() {
     printf 'checked\n' >> "$FIXTURE_PROOF_LOG"
     return "$FIXTURE_AUTHORIZED"

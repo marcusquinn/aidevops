@@ -1740,52 +1740,6 @@ _clean_merge_type_has_terminal_pr_state() {
 	return 1
 }
 
-# A degraded process snapshot can authorize only a candidate-local recoverable
-# move. Every mutable predicate is rechecked after the cleanup lease is held.
-_clean_degraded_visibility_fallback_allowed() {
-	local worktree_path="$1"
-	local worktree_branch="$2"
-	local merge_type="$3"
-	local merged_prs="$4"
-	local closed_prs="$5"
-	local open_prs="$6"
-	local audit_context="$7"
-	local default_br="$8"
-
-	[[ "${WORKTREE_REMOVAL_GUARD_REASON:-}" == "${_WT_CWD_REASON_DEGRADED:-cwd-visibility-degraded}" ]] || return 1
-	_clean_worktree_index_is_readable "$worktree_path" "$worktree_branch" "$audit_context" || return 1
-	if worktree_has_changes "$worktree_path"; then
-		log_worktree_removal_event "$_WTAR_SKIPPED" "$_WTAR_WH_CALLER" "$worktree_path" "degraded-cwd-dirty-skip" "$_WT_CLEAN_MODE_SKIPPED" "$audit_context"
-		return 1
-	fi
-	if _branch_has_active_interactive_claim "$worktree_path" "$worktree_branch"; then
-		log_worktree_removal_event "$_WTAR_SKIPPED" "$_WTAR_WH_CALLER" "$worktree_path" "active-claim" "$_WT_CLEAN_MODE_SKIPPED" "$audit_context"
-		return 1
-	fi
-	if ! _clean_has_exact_removal_lease "$worktree_path"; then
-		log_worktree_removal_event "$_WTAR_SKIPPED" "$_WTAR_WH_CALLER" "$worktree_path" "$_WT_CLEAN_REASON_OWNED_SKIP" "$_WT_CLEAN_MODE_SKIPPED" "$audit_context"
-		return 1
-	fi
-	if _clean_branch_list_contains_exact "$worktree_branch" "$open_prs"; then
-		log_worktree_removal_event "$_WTAR_SKIPPED" "$_WTAR_WH_CALLER" "$worktree_path" "open-pr" "$_WT_CLEAN_MODE_SKIPPED" "$audit_context"
-		return 1
-	fi
-	if worktree_is_in_grace_period "$worktree_path"; then
-		log_worktree_removal_event "$_WTAR_SKIPPED" "$_WTAR_WH_CALLER" "$worktree_path" "grace-period" "$_WT_CLEAN_MODE_SKIPPED" "$audit_context"
-		return 1
-	fi
-	if _clean_merge_type_has_terminal_pr_state "$merge_type" ||
-		_clean_branch_has_terminal_pr_proof "$worktree_branch" "$merged_prs" "$closed_prs"; then
-		return 0
-	fi
-	if [[ "$merge_type" == "$_WT_CLEAN_TYPE_REMOTE_TRACKING_MERGED" ]] &&
-		_clean_branch_is_remote_default_contained "$worktree_branch" "$default_br"; then
-		return 0
-	fi
-	log_worktree_removal_event "$_WTAR_SKIPPED" "$_WTAR_WH_CALLER" "$worktree_path" "degraded-cwd-pr-proof-required" "$_WT_CLEAN_MODE_SKIPPED" "$audit_context"
-	return 1
-}
-
 _clean_remove_recoverably_after_lease() {
 	local worktree_path="$1"
 	local audit_context="$2"
@@ -1862,9 +1816,7 @@ _clean_remove_classified_worktree() {
 	fi
 	if [[ "$removal_mode" == "$_WT_CLEAN_MODE_RECOVERABLE" ]]; then
 		[[ "$recovery_authorized" == "$_WT_CLEAN_BOOL_TRUE" ]] || return 1
-		if [[ "$guard_status" -ne 0 && "$guard_status" -ne "${_WT_CWD_CAPTURE_DEGRADED_RC:-2}" ]]; then
-			return 1
-		fi
+		[[ "$guard_status" -eq 0 ]] || return 1
 	elif [[ "$guard_status" -ne 0 ]]; then
 		return "$guard_status"
 	fi
@@ -1944,40 +1896,15 @@ _clean_remove_candidate_after_lease() {
 	local preserve_branch="$4"
 	local audit_context="$5"
 	local main_wt_path="$6"
-	local merge_type="$7"
-	local merged_prs="$8"
-	local closed_prs="$9"
-	local open_prs="${10}"
-	local default_br="${11}"
-	local guard_status=0
-	local removal_status=0
-	local removal_mode="$_WT_CLEAN_MODE_PERMANENT"
-	local recovery_authorized="$_WT_CLEAN_BOOL_FALSE"
 	_WT_CLEAN_LAST_REMOVAL_OUTCOME="$_WT_CLEAN_OUTCOME_SKIPPED"
 
-	if worktree_removal_guard "$worktree_path" "$_WTAR_WH_CALLER" "$_WT_CLEAN_REASON_BRANCH_MERGED"; then
-		guard_status=0
-	else
-		guard_status=$?
-	fi
-	if [[ "$guard_status" -eq "${_WT_CWD_CAPTURE_DEGRADED_RC:-2}" ]] &&
-		_clean_degraded_visibility_fallback_allowed "$worktree_path" "$worktree_branch" "$merge_type" "$merged_prs" "$closed_prs" "$open_prs" "$audit_context" "$default_br"; then
-		removal_mode="$_WT_CLEAN_MODE_RECOVERABLE"
-		recovery_authorized="$_WT_CLEAN_BOOL_TRUE"
-	elif [[ "$guard_status" -ne 0 ]]; then
+	if ! worktree_removal_guard "$worktree_path" "$_WTAR_WH_CALLER" "$_WT_CLEAN_REASON_BRANCH_MERGED"; then
 		_clean_release_removal_lease "$worktree_path" || true
 		echo -e "${YELLOW}Skipped $worktree_branch - removal guard refused path${NC}" >&2
 		return 1
 	fi
 
-	if _clean_remove_classified_worktree "$worktree_path" "$worktree_branch" "$force_merged" "$preserve_branch" "$audit_context" "$main_wt_path" "$removal_mode" "$recovery_authorized"; then
-		return 0
-	else
-		removal_status=$?
-	fi
-	if [[ "$removal_status" -eq "${_WT_CWD_CAPTURE_DEGRADED_RC:-2}" ]] &&
-		_clean_degraded_visibility_fallback_allowed "$worktree_path" "$worktree_branch" "$merge_type" "$merged_prs" "$closed_prs" "$open_prs" "$audit_context" "$default_br" &&
-		_clean_remove_classified_worktree "$worktree_path" "$worktree_branch" "$force_merged" "$preserve_branch" "$audit_context" "$main_wt_path" "$_WT_CLEAN_MODE_RECOVERABLE" "$_WT_CLEAN_BOOL_TRUE"; then
+	if _clean_remove_classified_worktree "$worktree_path" "$worktree_branch" "$force_merged" "$preserve_branch" "$audit_context" "$main_wt_path"; then
 		return 0
 	fi
 	_clean_release_removal_lease "$worktree_path" || true
@@ -2123,7 +2050,7 @@ _clean_remove_merged() {
 						continue
 					fi
 					if ! _clean_remove_candidate_after_lease "$worktree_path" "$worktree_branch" "$force_merged" "$preserve_branch" \
-						"$audit_context" "$main_wt_path" "$merge_type" "$merged_prs" "$closed_prs" "$open_prs" "$default_br"; then
+						"$audit_context" "$main_wt_path"; then
 						if [[ "$_WT_CLEAN_LAST_REMOVAL_OUTCOME" == "$_WT_CLEAN_OUTCOME_FAILED" ]]; then
 							removal_failures=$((removal_failures + 1))
 						fi

@@ -1548,8 +1548,8 @@ _worktree_recovery_maintenance_no_candidates_json() {
 			guidance:[
 				"Run the read-only recovery plan and inspect process-evidence-unavailable entries locally. See reference/worktree-cwd-visibility.md for the rootless proof contract.",
 				"Inspect saved managed-lifetime evidence first with worktree-lifecycle-helper.sh report --summary and python3 <scripts-dir>/worktree-managed-lifetime.py status <source-path>; a sealed generation matching the recorded source inode can satisfy degraded process visibility without root.",
-				"Use worktree-helper.sh recovery unreadable-processes only to diagnose the observer. Do not stop login/session services or change process permissions merely to clear this warning; the NixOS adapter never invokes the optional inspector.",
-				"Retain entries without complete process visibility or a valid managed-lifetime proof. Repair missing enrollment or finalization at the owning lifecycle transition; never fabricate or backdate a receipt. Readable CWD matches and all other removal checks still block."
+				"Do not stop login/session services or change process permissions merely to clear this warning; the NixOS adapter never invokes the optional inspector.",
+				"Retain entries without complete process visibility or a valid managed-lifetime proof. Repair missing enrollment or finalization at the owning lifecycle transition; never fabricate or backdate a receipt. All other removal checks still block."
 			]
 		} else null end),
 		escalation:(if process_visibility_intervention then {
@@ -1655,8 +1655,6 @@ _worktree_recovery_maintenance_update_advisory() {
 		(if .outcome == "operator-intervention-required"
 		then "Process visibility is incomplete and selected entries lack a valid alternative lifetime proof. Inspect saved lifecycle evidence first:\n\n" +
 			"  worktree-lifecycle-helper.sh report --summary\n\n" +
-			"The observer can be diagnosed separately with:\n\n" +
-			"  worktree-helper.sh recovery unreadable-processes\n\n" +
 			"See reference/worktree-cwd-visibility.md for rootless managed-lifetime proof. Do not stop session services or seek sudo merely to clear this warning.\n\n"
 		else "" end) +
 		"Details: reference/storage-lifecycle-worktree-recovery.md\n" +

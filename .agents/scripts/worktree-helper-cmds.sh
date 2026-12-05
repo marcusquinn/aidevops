@@ -32,10 +32,6 @@
 [[ -n "${_WORKTREE_CMDS_LIB_LOADED:-}" ]] && return 0
 _WORKTREE_CMDS_LIB_LOADED=1
 _WT_REMOVE_MODE_MANUAL="manual"
-_WT_REMOVE_DEGRADED_RECOVERY=0
-_WT_REMOVE_DEGRADED_BRANCH=""
-_WT_REMOVE_DEGRADED_PR=""
-_WT_REMOVE_DEGRADED_AUDIT_CONTEXT=""
 _WT_BOOL_TRUE="true"
 _WT_BOOL_FALSE="false"
 
@@ -123,10 +119,6 @@ _remove_show_guard_error() {
 
 	printf '%b\n' "${RED}Error: Worktree removal refused: ${path_to_remove}${NC}" >&2
 	case "$guard_reason" in
-	active-cwd)
-		printf '%s\n' "Reason: active-cwd — a live process has its current directory inside the target." >&2
-		printf '%s\n' "Recovery: close processes or terminal windows using the target, then retry. --force cannot bypass this protection." >&2
-		;;
 	current-worktree)
 		printf '%s\n' "Reason: current-worktree — this command is running from inside the target." >&2
 		printf '%s\n' "Recovery: change directory outside the target, then retry. --force cannot bypass this protection." >&2
@@ -151,10 +143,6 @@ _remove_show_guard_error() {
 		printf '%s\n' "Reason: compact-recovery-capture-failed — the recoverable archive could not be captured or verified; the source was preserved." >&2
 		printf '%s\n' "Recovery: read the capture diagnostic above or ${AIDEVOPS_CLEANUP_LOG:-${HOME}/.aidevops/logs/cleanup_worktrees.log}, resolve it, then retry. --force cannot bypass this protection." >&2
 		;;
-	cwd-visibility-degraded)
-		printf '%s\n' "Reason: cwd-visibility-degraded — targeted recovery could not prove a clean, unowned worktree merged (exact-head merged PR, or local default-branch ancestry for local_only repos)." >&2
-		printf '%s\n' "Recovery: resolve dirty, claim, ownership, open-PR, or merge-proof state and retry. --force cannot bypass live-CWD protection." >&2
-		;;
 	*)
 		printf '%s\n' "Reason: ${guard_reason:-guard-refused} — the shared safety guard did not authorize removal." >&2
 		printf '%s\n' "Recovery: inspect the cleanup audit log, resolve the safety condition, then retry." >&2
@@ -174,155 +162,6 @@ _remove_show_archive_failure() {
 	return 0
 }
 
-# Resolve the GitHub repository slug from the candidate worktree's own origin.
-# Args: $1=path_to_remove
-_remove_repo_slug_for_worktree() {
-	local path_to_remove="$1"
-	local remote_url=""
-	local owner=""
-	local repo_name=""
-
-	remote_url=$(git -C "$path_to_remove" remote get-url origin 2>/dev/null) || return 1
-	remote_url="${remote_url%.git}"
-	case "$remote_url" in
-	git@github.com:*) remote_url="${remote_url#git@github.com:}" ;;
-	https://github.com/*) remote_url="${remote_url#https://github.com/}" ;;
-	http://github.com/*) remote_url="${remote_url#http://github.com/}" ;;
-	ssh://git@github.com/*) remote_url="${remote_url#ssh://git@github.com/}" ;;
-	*) return 1 ;;
-	esac
-	owner="${remote_url%%/*}"
-	repo_name="${remote_url#*/}"
-	[[ -n "$owner" && -n "$repo_name" && "$repo_name" != */* ]] || return 1
-	printf '%s/%s\n' "$owner" "$repo_name"
-	return 0
-}
-
-# Prove that the candidate's exact current HEAD belongs to a merged PR and that
-# the same branch has no open PR. Prints the merged PR number on success.
-# Args: $1=path_to_remove, $2=branch_name, $3=expected_head_sha
-_remove_exact_head_merged_pr() {
-	local path_to_remove="$1"
-	local branch_name="$2"
-	local expected_head_sha="$3"
-	local repo_slug=""
-	local merged_json=""
-	local open_json=""
-	local pr_number=""
-	local open_count=""
-
-	command -v gh_pr_list >/dev/null 2>&1 || return 1
-	command -v jq >/dev/null 2>&1 || return 1
-	[[ "$expected_head_sha" =~ ^[0-9a-fA-F]{40,64}$ ]] || return 1
-	repo_slug=$(_remove_repo_slug_for_worktree "$path_to_remove") || return 1
-	merged_json=$(gh_pr_list --repo "$repo_slug" --state merged --head "$branch_name" --limit 100 \
-		--json number,state,mergedAt,headRefName,headRefOid 2>/dev/null) || return 1
-	pr_number=$(printf '%s' "$merged_json" | jq -r --arg branch "$branch_name" --arg head "$expected_head_sha" '
-		[.[] | select(
-			.state == "MERGED" and
-			((.mergedAt // "") | length) > 0 and
-			.headRefName == $branch and
-			.headRefOid == $head
-		)] | .[0].number // empty' 2>/dev/null) || return 1
-	[[ "$pr_number" =~ ^[1-9][0-9]*$ ]] || return 1
-
-	open_json=$(gh_pr_list --repo "$repo_slug" --state open --head "$branch_name" --limit 100 \
-		--json number,headRefName,headRefOid 2>/dev/null) || return 1
-	open_count=$(printf '%s' "$open_json" | jq -r --arg branch "$branch_name" \
-		'[.[] | select(.headRefName == $branch)] | length' 2>/dev/null) || return 1
-	[[ "$open_count" == "0" ]] || return 1
-	printf '%s\n' "$pr_number"
-	return 0
-}
-
-# Authorize only candidate-local archive-first removal when CWD visibility is
-# degraded. Every predicate is intentionally re-runnable around archive/removal.
-# Args: $1=path_to_remove, $2=optional exact cleanup-lease PID
-_remove_degraded_fallback_allowed() {
-	local path_to_remove="$1"
-	local cleanup_lease_pid="${2:-}"
-	local branch_name=""
-	local head_sha=""
-	local head_after_proof=""
-	local pr_number=""
-
-	[[ "${WORKTREE_REMOVAL_GUARD_REASON:-}" == "${_WT_CWD_REASON_DEGRADED:-cwd-visibility-degraded}" ]] || return 1
-	worktree_has_changes "$path_to_remove" && return 1
-	branch_name=$(git -C "$path_to_remove" branch --show-current 2>/dev/null) || return 1
-	[[ -n "$branch_name" ]] || return 1
-	declare -F _branch_has_active_interactive_claim >/dev/null 2>&1 || return 1
-	_branch_has_active_interactive_claim "$path_to_remove" "$branch_name" && return 1
-	if [[ -n "$cleanup_lease_pid" ]]; then
-		[[ "$cleanup_lease_pid" =~ ^[0-9]+$ ]] || return 1
-		declare -F worktree_has_exact_owner_contract >/dev/null 2>&1 || return 1
-		worktree_has_exact_owner_contract "$path_to_remove" "$cleanup_lease_pid" \
-			"cleanup:${cleanup_lease_pid}" "worktree-removal" || return 1
-	else
-		is_worktree_owned_by_others "$path_to_remove" && return 1
-	fi
-	head_sha=$(git -C "$path_to_remove" rev-parse --verify HEAD 2>/dev/null) || return 1
-	local proof_kind="merged_pr"
-	local branch_preserved="true"
-	if _remove_is_local_only_worktree "$path_to_remove"; then
-		# local_only repo (no origin): local default-branch ancestry is the proof.
-		_remove_local_only_merged_proof "$path_to_remove" "$head_sha" || return 1
-		pr_number="local-ancestry"
-		proof_kind="local_ancestry"
-		branch_preserved="false"
-	else
-		pr_number=$(_remove_exact_head_merged_pr "$path_to_remove" "$branch_name" "$head_sha") || return 1
-	fi
-	head_after_proof=$(git -C "$path_to_remove" rev-parse --verify HEAD 2>/dev/null) || return 1
-	[[ "$head_after_proof" == "$head_sha" ]] || return 1
-
-	_WT_REMOVE_DEGRADED_BRANCH="$branch_name"
-	_WT_REMOVE_DEGRADED_PR="$pr_number"
-	_WT_REMOVE_DEGRADED_AUDIT_CONTEXT="recovery_path=manual-archive-first visibility=degraded branch=${branch_name} head=${head_sha} proof=${proof_kind} merged_pr=${pr_number} branch_preserved=${branch_preserved}"
-	return 0
-}
-
-# True when the worktree's repository has no origin remote AND its canonical
-# checkout is registered `local_only: true` in repos.json.
-# Args: $1=path_to_remove
-_remove_is_local_only_worktree() {
-	local path_to_remove="$1"
-	local repos_json="${AIDEVOPS_REPOS_JSON:-${HOME}/.config/aidevops/repos.json}"
-	local porcelain=""
-	local main_worktree=""
-
-	git -C "$path_to_remove" remote get-url origin >/dev/null 2>&1 && return 1
-	[[ -f "$repos_json" ]] && command -v jq >/dev/null 2>&1 || return 1
-	porcelain=$(git -C "$path_to_remove" worktree list --porcelain 2>/dev/null) || return 1
-	main_worktree="${porcelain%%$'\n'*}"
-	main_worktree="${main_worktree#worktree }"
-	[[ -n "$main_worktree" ]] || return 1
-	jq -e --arg p "$main_worktree" \
-		'any(.initialized_repos[]?; (.path // "") == $p and (.local_only // false) == true)' \
-		"$repos_json" >/dev/null 2>&1
-	return $?
-}
-
-# Local ancestry proof for remote-less repos: HEAD must be an ancestor of the
-# primary (canonical) checkout's current local default branch.
-# Args: $1=path_to_remove, $2=head_sha
-_remove_local_only_merged_proof() {
-	local path_to_remove="$1"
-	local head_sha="$2"
-	local porcelain=""
-	local main_worktree=""
-	local default_branch=""
-
-	[[ "$head_sha" =~ ^[0-9a-fA-F]{40,64}$ ]] || return 1
-	porcelain=$(git -C "$path_to_remove" worktree list --porcelain 2>/dev/null) || return 1
-	main_worktree="${porcelain%%$'\n'*}"
-	main_worktree="${main_worktree#worktree }"
-	[[ -n "$main_worktree" && "$main_worktree" != "$path_to_remove" ]] || return 1
-	default_branch=$(git -C "$main_worktree" symbolic-ref --quiet --short HEAD 2>/dev/null) || return 1
-	[[ -n "$default_branch" ]] || return 1
-	git -C "$path_to_remove" merge-base --is-ancestor "$head_sha" "refs/heads/${default_branch}" 2>/dev/null || return 1
-	return 0
-}
-
 # Validate that a resolved worktree path is safe to remove.
 # Checks: shared non-overridable removal guard, then ownership.
 # Args: $1=path_to_remove
@@ -330,35 +169,13 @@ _remove_local_only_merged_proof() {
 _remove_validate_path() {
 	local path_to_remove="$1"
 	local guard_caller="${SCRIPT_NAME:-worktree-helper.sh}"
-	local guard_status=0
-	_WT_REMOVE_DEGRADED_RECOVERY=0
 
 	# The shared guard blocks canonical repos, Git-locked or metadata-unreadable
-	# worktrees, this shell's cwd, and every live process whose cwd is inside the
-	# target. --force may override ownership or dirty-state policy, but it must
-	# never override these preservation boundaries.
-	if worktree_removal_guard "$path_to_remove" "$guard_caller" "$_WT_REMOVE_MODE_MANUAL"; then
-		guard_status=0
-	else
-		guard_status=$?
-	fi
-	# Preserve the guard reason: fallback predicates may clobber it, and a
-	# degraded-visibility refusal must never print an empty reason.
-	local guard_reason="${WORKTREE_REMOVAL_GUARD_REASON:-}"
-	if [[ -z "$guard_reason" && "$guard_status" -eq "${_WT_CWD_CAPTURE_DEGRADED_RC:-2}" ]]; then
-		guard_reason="${_WT_CWD_REASON_DEGRADED:-cwd-visibility-degraded}"
-		WORKTREE_REMOVAL_GUARD_REASON="$guard_reason"
-	fi
-	if [[ "$guard_status" -eq "${_WT_CWD_CAPTURE_DEGRADED_RC:-2}" ]] &&
-		_remove_degraded_fallback_allowed "$path_to_remove"; then
-		_WT_REMOVE_DEGRADED_RECOVERY=1
-		if [[ "$_WT_REMOVE_DEGRADED_PR" == "local-ancestry" ]]; then
-			printf '%s\n' "Targeted recovery: local_only repo, HEAD is an ancestor of the local default branch; using archive-first removal."
-		else
-			printf '%s\n' "Targeted recovery: exact merged PR #${_WT_REMOVE_DEGRADED_PR}; using archive-first removal with branch preservation."
-		fi
-	elif [[ "$guard_status" -ne 0 ]]; then
-		_remove_show_guard_error "$path_to_remove" "${guard_reason:-${WORKTREE_REMOVAL_GUARD_REASON:-}}"
+	# worktrees and this shell's cwd. --force may override ownership or
+	# dirty-state policy, but it must never override these preservation
+	# boundaries.
+	if ! worktree_removal_guard "$path_to_remove" "$guard_caller" "$_WT_REMOVE_MODE_MANUAL"; then
+		_remove_show_guard_error "$path_to_remove" "${WORKTREE_REMOVAL_GUARD_REASON:-}"
 		return 1
 	fi
 
@@ -407,25 +224,6 @@ _remove_validate_path() {
 	return 0
 }
 
-# Clean up aidevops runtime files and execute the git worktree remove.
-# Also handles unregistration and localdev cleanup.
-# Args: $1=path_to_remove
-# Returns 0 on success, 1 on failure.
-_remove_acquire_degraded_cleanup_lease() {
-	local path_to_remove="$1"
-	if ! declare -F _clean_acquire_removal_lease >/dev/null 2>&1 ||
-		! _clean_acquire_removal_lease "$path_to_remove" "$_WT_REMOVE_DEGRADED_BRANCH"; then
-		printf '%s\n' "Cleanup stopped: the candidate-local removal lease could not be acquired." >&2
-		return 1
-	fi
-	if ! _remove_degraded_fallback_allowed "$path_to_remove" "$$"; then
-		_clean_release_removal_lease "$path_to_remove" || true
-		printf '%s\n' "Cleanup stopped: degraded-recovery evidence changed after lease acquisition." >&2
-		return 1
-	fi
-	return 0
-}
-
 _remove_finalize_post_removal() {
 	local removed_branch="$1"
 	local cleanup_receipt="$2"
@@ -464,14 +262,10 @@ _remove_cleanup_and_execute() {
 	local completed_mode="trash"
 	local recoverable_archive=""
 	local force_remove="$_WT_BOOL_FALSE"
-	local allow_degraded="$_WT_BOOL_FALSE"
-	local degraded_recovery="$_WT_BOOL_FALSE"
-	local guard_status=0
-	local cleanup_lease_acquired="$_WT_BOOL_FALSE"
 	local audit_context="recovery_path=archive-first"
 	local cleanup_receipt=""
 	repo_context=$(get_repo_root) || return 1
-	if [[ "${WORKTREE_FORCE_REMOVE:-}" == "1" && "${_WT_REMOVE_DEGRADED_RECOVERY:-0}" != "1" ]]; then
+	if [[ "${WORKTREE_FORCE_REMOVE:-}" == "1" ]]; then
 		force_remove="$_WT_BOOL_TRUE"
 	fi
 	if declare -F full_loop_cleanup_receipt_for_worktree >/dev/null 2>&1; then
@@ -482,44 +276,19 @@ _remove_cleanup_and_execute() {
 	local removed_branch=""
 	removed_branch="$(git -C "$path_to_remove" branch --show-current 2>/dev/null || echo "")"
 	# Close the validation/removal race as tightly as possible. A process may
-	# enter the worktree after cmd_remove validates it; recheck immediately
+	# claim the worktree after cmd_remove validates it; recheck immediately
 	# before the directory is moved or deregistered.
-	if worktree_removal_guard "$path_to_remove" "${SCRIPT_NAME:-worktree-helper.sh}" "$_WT_REMOVE_MODE_MANUAL"; then
-		guard_status=0
-	else
-		guard_status=$?
-	fi
-	if [[ "$guard_status" -eq "${_WT_CWD_CAPTURE_DEGRADED_RC:-2}" &&
-		"${_WT_REMOVE_DEGRADED_RECOVERY:-0}" == "1" ]] &&
-		_remove_degraded_fallback_allowed "$path_to_remove"; then
-		degraded_recovery="$_WT_BOOL_TRUE"
-		allow_degraded="$_WT_BOOL_TRUE"
-		completed_mode="recoverable-trash"
-		audit_context="$_WT_REMOVE_DEGRADED_AUDIT_CONTEXT"
-	elif [[ "$guard_status" -ne 0 ]]; then
-		if [[ -z "${WORKTREE_REMOVAL_GUARD_REASON:-}" && "$guard_status" -eq "${_WT_CWD_CAPTURE_DEGRADED_RC:-2}" ]]; then
-			WORKTREE_REMOVAL_GUARD_REASON="${_WT_CWD_REASON_DEGRADED:-cwd-visibility-degraded}"
-		fi
+	if ! worktree_removal_guard "$path_to_remove" "${SCRIPT_NAME:-worktree-helper.sh}" "$_WT_REMOVE_MODE_MANUAL"; then
 		_remove_show_guard_error "$path_to_remove" "${WORKTREE_REMOVAL_GUARD_REASON:-}"
 		return 1
 	fi
-	if [[ "$degraded_recovery" == "$_WT_BOOL_TRUE" ]]; then
-		_remove_acquire_degraded_cleanup_lease "$path_to_remove" || return 1
-		cleanup_lease_acquired="$_WT_BOOL_TRUE"
-	fi
 	if ! archive_worktree_path_recoverably "$path_to_remove" "${SCRIPT_NAME:-worktree-helper.sh}" \
 		"manual-cleanup"; then
-		[[ "$cleanup_lease_acquired" != "$_WT_BOOL_TRUE" ]] || _clean_release_removal_lease "$path_to_remove" || true
 		_remove_show_guard_error "$path_to_remove" "${WORKTREE_REMOVAL_GUARD_REASON:-}"
 		return 1
 	fi
 	recoverable_archive="$WORKTREE_RECOVERABLE_ARCHIVE_PATH"
 	printf 'Recovery archive: %s\n' "$recoverable_archive"
-	if [[ "$degraded_recovery" == "$_WT_BOOL_TRUE" ]] && ! _remove_degraded_fallback_allowed "$path_to_remove" "$$"; then
-		_clean_release_removal_lease "$path_to_remove" || true
-		printf '%s\n' "Cleanup stopped: the source remains intact and its archive was retained because merge or activity evidence changed." >&2
-		return 1
-	fi
 
 	echo -e "${BLUE}Removing worktree: $path_to_remove${NC}"
 	# Verify compact recovery first, then let native Git remove the source. A lock
@@ -527,13 +296,11 @@ _remove_cleanup_and_execute() {
 	# intact, while an interruption after it still leaves the archive.
 	if ! remove_archived_worktree_path "$path_to_remove" "$recoverable_archive" \
 		"${SCRIPT_NAME:-worktree-helper.sh}" "$_WT_REMOVE_MODE_MANUAL" \
-		"$audit_context" "$allow_degraded" "$force_remove"; then
-		[[ "$cleanup_lease_acquired" != "$_WT_BOOL_TRUE" ]] || _clean_release_removal_lease "$path_to_remove" || true
+		"$audit_context" "" "$force_remove"; then
 		_remove_show_archive_failure "$path_to_remove"
 		return 1
 	fi
 	if ! prune_missing_worktree_metadata "$repo_context" "$path_to_remove"; then
-		[[ "$cleanup_lease_acquired" != "$_WT_BOOL_TRUE" ]] || _clean_release_removal_lease "$path_to_remove" || true
 		printf '%b\n' "${YELLOW}Partial cleanup: the worktree archive is retained, but Git metadata verification failed.${NC}"
 		printf '%s\n' "Recovery: preserve the archive, resolve Git metadata permissions, then verify the exact worktree is absent from 'git worktree list --porcelain'."
 		log_worktree_removal_event "$_WTAR_SKIPPED" "$_WTAR_WH_CALLER" "$path_to_remove" "metadata-prune-failed" "partial-cleanup"
@@ -541,11 +308,7 @@ _remove_cleanup_and_execute() {
 	fi
 
 	# Unregister ownership (t189)
-	if [[ "$cleanup_lease_acquired" == "$_WT_BOOL_TRUE" ]]; then
-		_clean_release_removal_lease "$path_to_remove" || true
-	else
-		unregister_worktree "$path_to_remove"
-	fi
+	unregister_worktree "$path_to_remove"
 
 	echo -e "${GREEN}Worktree removed successfully${NC}"
 
@@ -852,10 +615,6 @@ COMMANDS
                  --confirm <manifest-token>
                          Apply only exact candidates from a supported plan after
                          locked revalidation, staging, and receipt publication.
-  recovery unreadable-processes
-                         Read-only: list same-user processes whose CWD cannot be
-                         read (PID and name) to explain
-                         process-evidence-unavailable. Requires /proc.
 
   registry [list|prune]  View or prune the ownership registry (t189, t197)
                          list: Show all registered worktrees with ownership info
@@ -1046,12 +805,6 @@ cmd_recovery() {
 	legacy-report)
 		shift
 		python3 "$SCRIPT_DIR/worktree_recovery_legacy_report.py" "$@" || return 1
-		;;
-	unreadable-processes)
-		[[ "$#" -eq 1 ]] || return 1
-		declare -F worktree_recovery_unreadable_processes >/dev/null 2>&1 || return 1
-		worktree_recovery_unreadable_processes
-		return $?
 		;;
 	*) return 1 ;;
 	esac

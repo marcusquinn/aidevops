@@ -160,7 +160,6 @@ test_fast_temp_cleanup_guards() {
 	local old_unpushed="${TEST_ROOT}/tmp.old-unpushed"
 	local old_active="${TEST_ROOT}/tmp.old-active"
 	local fresh_clean="${TEST_ROOT}/tmp.fresh-clean"
-	local snapshot_count_file="${TEST_ROOT}/snapshot-count"
 	local removed=0
 	local rc=0
 	create_repo_with_remote "$repo_path" "$remote_path" || return 1
@@ -182,16 +181,6 @@ test_fast_temp_cleanup_guards() {
 	git -C "$old_unpushed" add unique.txt || return 1
 	git -C "$old_unpushed" -c user.email=test@example.invalid -c user.name='Aidevops Test' \
 		commit -q -m 'unique detached commit' || return 1
-	capture_worktree_process_cwds() {
-		local snapshot_count=0
-		if [[ -f "$snapshot_count_file" ]]; then
-			IFS= read -r snapshot_count <"$snapshot_count_file" || snapshot_count=0
-		fi
-		snapshot_count=$((snapshot_count + 1))
-		printf '%s\n' "$snapshot_count" >"$snapshot_count_file"
-		printf '%s\n' "$old_active"
-		return 0
-	}
 
 	removed=$(cleanup_stale_temp_worktrees) || rc=1
 	[[ "$removed" == "0" ]] || rc=1
@@ -201,9 +190,8 @@ test_fast_temp_cleanup_guards() {
 	[[ -d "$old_unpushed" && -f "$old_unpushed/unique.txt" ]] || rc=1
 	[[ -d "$old_active" ]] || rc=1
 	[[ -d "$fresh_clean" ]] || rc=1
-	# Legacy selectors may inspect both candidates, but neither a clear snapshot
-	# nor remote reachability can replace registry retirement authority.
-	[[ -f "$snapshot_count_file" ]] && [[ "$(<"$snapshot_count_file")" == "2" ]] || rc=1
+	# GH#41443: no process cwd census runs; remote reachability alone cannot
+	# replace registry retirement authority.
 	git -C "$repo_path" worktree list --porcelain | grep -F "worktree $old_clean" >/dev/null || rc=1
 	[[ ! -e "$AIDEVOPS_LIFECYCLE_STATE_DIR" ]] || rc=1
 	print_result "fast cleanup preserves unregistered fixtures despite legacy eligibility" "$rc" \
@@ -217,7 +205,6 @@ test_local_only_repo_is_excluded() {
 	local repo_path="${TEST_ROOT}/repo-local"
 	local remote_path="${TEST_ROOT}/remote-local.git"
 	local wt_path="${TEST_ROOT}/tmp.local-only"
-	local capture_marker="${TEST_ROOT}/capture-called"
 	local removed=0
 	local rc=0
 	create_repo_with_remote "$repo_path" "$remote_path" || return 1
@@ -225,27 +212,21 @@ test_local_only_repo_is_excluded() {
 	age_gitfile "$wt_path/.git" 2 || return 1
 	printf '{"initialized_repos":[{"path":"%s","slug":"example/local","local_only":true}]}\n' \
 		"$repo_path" >"$AIDEVOPS_REPOS_JSON" || return 1
-	capture_worktree_process_cwds() {
-		: >"$capture_marker"
-		return 0
-	}
 
 	removed=$(cleanup_stale_temp_worktrees) || rc=1
 	[[ "$removed" == "0" ]] || rc=1
 	[[ -d "$wt_path" ]] || rc=1
-	[[ ! -e "$capture_marker" ]] || rc=1
 	print_result "fast cleanup excludes local-only repositories" "$rc" "removed=$removed"
 	return 0
 }
 
-test_cleanup_bounds_fresh_snapshots() {
+test_removal_cap_does_not_authorize_removal() {
 	teardown
 	setup_subject || return 1
 	local repo_path="${TEST_ROOT}/repo-bounded"
 	local remote_path="${TEST_ROOT}/remote-bounded.git"
 	local wt_one="${TEST_ROOT}/tmp.bound-one"
 	local wt_two="${TEST_ROOT}/tmp.bound-two"
-	local snapshot_count_file="${TEST_ROOT}/bounded-snapshot-count"
 	local remaining=0
 	local removed=0
 	local rc=0
@@ -255,49 +236,14 @@ test_cleanup_bounds_fresh_snapshots() {
 	age_gitfile "$wt_one/.git" 2 || return 1
 	age_gitfile "$wt_two/.git" 2 || return 1
 	export TEMP_WORKTREE_MAX_REMOVALS_PER_RUN=1
-	capture_worktree_process_cwds() {
-		local snapshot_count=0
-		if [[ -f "$snapshot_count_file" ]]; then
-			IFS= read -r snapshot_count <"$snapshot_count_file" || snapshot_count=0
-		fi
-		snapshot_count=$((snapshot_count + 1))
-		printf '%s\n' "$snapshot_count" >"$snapshot_count_file"
-		return 0
-	}
 
 	removed=$(cleanup_stale_temp_worktrees) || rc=1
 	[[ "$removed" == "0" ]] || rc=1
-	[[ "$(<"$snapshot_count_file")" == "2" ]] || rc=1
 	[[ -d "$wt_one" ]] && remaining=$((remaining + 1))
 	[[ -d "$wt_two" ]] && remaining=$((remaining + 1))
 	[[ "$remaining" -eq 2 ]] || rc=1
 	print_result "a removal cap does not authorize unregistered fixture removal" "$rc" \
 		"removed=$removed remaining=$remaining"
-	return 0
-}
-
-test_degraded_visibility_preserves_temp_candidate() {
-	teardown
-	setup_subject || return 1
-	local repo_path="${TEST_ROOT}/repo-degraded"
-	local remote_path="${TEST_ROOT}/remote-degraded.git"
-	local wt_path="${TEST_ROOT}/tmp.degraded-visibility"
-	local removed=0
-	local rc=0
-	create_repo_with_remote "$repo_path" "$remote_path" || return 1
-	git -C "$repo_path" worktree add -q --detach "$wt_path" origin/main || return 1
-	age_gitfile "$wt_path/.git" 2 || return 1
-	capture_worktree_process_cwds() {
-		printf '%s\n' "/unrelated-readable-cwd"
-		return "${_WT_CWD_CAPTURE_DEGRADED_RC:-2}"
-	}
-
-	removed=$(cleanup_stale_temp_worktrees) || rc=1
-	[[ "$removed" == "0" ]] || rc=1
-	[[ -d "$wt_path" ]] || rc=1
-	grep -q 'cwd-visibility-degraded' "$AIDEVOPS_CLEANUP_LOG" 2>/dev/null || rc=1
-	print_result "temp cleanup blocks degraded absence-only visibility" "$rc" \
-		"removed=$removed candidate_exists=$([[ -d "$wt_path" ]] && printf y || printf n)"
 	return 0
 }
 
@@ -546,7 +492,7 @@ test_todo_sync_legacy_markerless_migration_is_guarded() {
 	teardown
 	setup_subject || return 1
 	local old_workspace="" fresh_workspace="" active_workspace="" malformed_workspace=""
-	local cwd_capture_definition="" command_snapshot_definition=""
+	local command_snapshot_definition=""
 	local trash_path="" trash_count=0 removed=0 rc=0
 	old_workspace=$(create_legacy_todo_sync_candidate "pulse-todo-sync.LEGACY") || return 1
 	fresh_workspace=$(create_legacy_todo_sync_candidate "pulse-todo-sync.FRESH1") || return 1
@@ -558,19 +504,14 @@ test_todo_sync_legacy_markerless_migration_is_guarded() {
 	age_gitfile "$malformed_workspace" 2 || return 1
 	export PULSE_TODO_SYNC_LEGACY_MIN_AGE_SECS=12
 	export PULSE_TODO_SYNC_MAX_LEGACY_MIGRATIONS_PER_RUN=10
-	cwd_capture_definition=$(declare -f capture_worktree_process_cwds)
 	command_snapshot_definition=$(declare -f _ptsw_process_command_snapshot)
-	capture_worktree_process_cwds() {
-		printf '%s\n' "$active_workspace"
-		return 0
-	}
 	_ptsw_process_command_snapshot() {
 		printf '/safe/process\n'
+		printf 'git -C %s fetch\n' "$active_workspace"
 		return 0
 	}
 
 	removed=$(_ptsw_sweep_stale_workspaces) || rc=1
-	eval "$cwd_capture_definition"
 	eval "$command_snapshot_definition"
 	[[ "$removed" == "1" ]] || rc=1
 	[[ ! -e "$old_workspace" ]] || rc=1
@@ -595,28 +536,22 @@ test_todo_sync_legacy_markerless_migration_is_guarded() {
 test_todo_sync_legacy_markerless_migration_fails_closed() {
 	teardown
 	setup_subject || return 1
-	local workspace_root="" cwd_capture_definition="" command_snapshot_definition=""
+	local workspace_root="" command_snapshot_definition=""
 	local removed=0 rc=0
 	workspace_root=$(create_legacy_todo_sync_candidate "pulse-todo-sync.UNKNWN") || return 1
 	age_gitfile "$workspace_root" 2 || return 1
 	export PULSE_TODO_SYNC_LEGACY_MIN_AGE_SECS=12
-	cwd_capture_definition=$(declare -f capture_worktree_process_cwds)
 	command_snapshot_definition=$(declare -f _ptsw_process_command_snapshot)
-	capture_worktree_process_cwds() {
-		printf '/safe/process\n'
-		return 2
-	}
 	_ptsw_process_command_snapshot() {
 		printf '/safe/process\n'
-		return 0
+		return 1
 	}
 
 	removed=$(_ptsw_sweep_stale_workspaces) || rc=1
-	eval "$cwd_capture_definition"
 	eval "$command_snapshot_definition"
 	[[ "$removed" == "0" && -d "$workspace_root" ]] || rc=1
 	grep -q 'reason=legacy-process-visibility-unknown workspace=pulse-todo-sync.UNKNWN' "$LOGFILE" 2>/dev/null || rc=1
-	print_result "TODO-sync markerless migration fails closed on degraded process visibility" "$rc" \
+	print_result "TODO-sync markerless migration fails closed without a command snapshot" "$rc" \
 		"removed=$removed candidate_exists=$([[ -d "$workspace_root" ]] && printf y || printf n)"
 	return 0
 }
@@ -625,7 +560,7 @@ test_todo_sync_legacy_markerless_migration_is_capped() {
 	teardown
 	setup_subject || return 1
 	local first_workspace="" second_workspace=""
-	local cwd_capture_definition="" command_snapshot_definition=""
+	local command_snapshot_definition=""
 	local remaining=0 removed=0 rc=0
 	first_workspace=$(create_legacy_todo_sync_candidate "pulse-todo-sync.AAAAAA") || return 1
 	second_workspace=$(create_legacy_todo_sync_candidate "pulse-todo-sync.BBBBBB") || return 1
@@ -633,19 +568,13 @@ test_todo_sync_legacy_markerless_migration_is_capped() {
 	age_gitfile "$second_workspace" 2 || return 1
 	export PULSE_TODO_SYNC_LEGACY_MIN_AGE_SECS=12
 	export PULSE_TODO_SYNC_MAX_LEGACY_MIGRATIONS_PER_RUN=1
-	cwd_capture_definition=$(declare -f capture_worktree_process_cwds)
 	command_snapshot_definition=$(declare -f _ptsw_process_command_snapshot)
-	capture_worktree_process_cwds() {
-		printf '/safe/process\n'
-		return 0
-	}
 	_ptsw_process_command_snapshot() {
 		printf '/safe/process\n'
 		return 0
 	}
 
 	removed=$(_ptsw_sweep_stale_workspaces) || rc=1
-	eval "$cwd_capture_definition"
 	eval "$command_snapshot_definition"
 	remaining=$(count_todo_sync_candidates)
 	[[ "$removed" == "1" && "$remaining" == "1" ]] || rc=1
@@ -672,8 +601,7 @@ run_test() {
 
 run_test test_fast_temp_cleanup_guards
 run_test test_local_only_repo_is_excluded
-run_test test_cleanup_bounds_fresh_snapshots
-run_test test_degraded_visibility_preserves_temp_candidate
+run_test test_removal_cap_does_not_authorize_removal
 run_test test_cleanup_lock_race_guards
 run_test test_stale_local_main_uses_remote_default
 run_test test_path_classifier_rejects_normal_linked_worktree
