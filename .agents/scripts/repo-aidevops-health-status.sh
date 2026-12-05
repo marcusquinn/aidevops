@@ -90,18 +90,44 @@ _status_missing_scheduler_programs() {
 	return 0
 }
 
-cmd_status() {
-	ensure_dirs
+#######################################
+# Report the systemd user timer (GH#41510); a stale cron marker on a systemd
+# host is shown as residue rather than as the active scheduler.
+#######################################
+_status_systemd() {
+	local timer_unit="${SYSTEMD_UNIT_NAME}.timer"
+	local active_state="" enabled_state=""
+	echo "  Scheduler: systemd user timer"
+	echo "  Unit:      ${timer_unit}"
+	if ! command -v systemctl >/dev/null 2>&1; then
+		echo -e "  Status:    ${YELLOW}systemctl unavailable${NC}"
+		return 0
+	fi
+	active_state=$(systemctl --user is-active "$timer_unit" 2>/dev/null) || true
+	enabled_state=$(systemctl --user is-enabled "$timer_unit" 2>/dev/null) || true
+	if [[ "$active_state" == "active" ]]; then
+		echo -e "  Status:    ${GREEN}active${NC} (${enabled_state:-unknown})"
+	elif [[ ! -f "${SYSTEMD_SERVICE_DIR}/${timer_unit}" ]]; then
+		echo -e "  Status:    ${YELLOW}not installed${NC}"
+	else
+		echo -e "  Status:    ${YELLOW}${active_state:-inactive}${NC} (${enabled_state:-unknown})"
+	fi
+	if grep -qF -- "$CRON_MARKER" <<<"$(crontab -l 2>/dev/null)"; then
+		echo -e "  Residue:   ${YELLOW}stale cron entry${NC} (remove: repo-aidevops-health-helper.sh disable, then enable)"
+	fi
+	return 0
+}
 
-	local backend
-	backend="$(_get_scheduler_backend)"
-
-	echo ""
-	echo -e "${BOLD:-}Repo Sync Status${NC}"
-	echo "-----------------"
-	echo ""
-
-	if [[ "$backend" == "launchd" ]]; then
+#######################################
+# Print scheduler state for the active backend
+# Arguments:
+#   $1 - backend (systemd|launchd|cron)
+#######################################
+_status_scheduler() {
+	local backend="$1"
+	if [[ "$backend" == "$HEALTH_SYSTEMD_BACKEND" ]]; then
+		_status_systemd
+	elif [[ "$backend" == "launchd" ]]; then
 		if _launchd_is_loaded; then
 			local launchctl_info pid exit_code
 			launchctl_info=$(launchctl list 2>/dev/null | grep -F "$LAUNCHD_LABEL" || true)
@@ -134,6 +160,21 @@ cmd_status() {
 			echo -e "  Status:    ${YELLOW}disabled${NC}"
 		fi
 	fi
+	return 0
+}
+
+cmd_status() {
+	ensure_dirs
+
+	local backend
+	backend="$(_get_scheduler_backend)"
+
+	echo ""
+	echo -e "${BOLD:-}${HEALTH_DISPLAY_NAME} status${NC}"
+	echo "----------------------------"
+	echo ""
+
+	_status_scheduler "$backend"
 
 	# Show configured parent directories
 	echo ""

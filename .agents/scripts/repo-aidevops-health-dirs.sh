@@ -214,8 +214,8 @@ _cmd_config_print_dirs() {
 #######################################
 cmd_config() {
 	echo ""
-	echo "Repo Sync Configuration"
-	echo "-----------------------"
+	echo "${HEALTH_DISPLAY_NAME} configuration"
+	echo "-----------------------------------"
 	echo ""
 	echo "Config file: $CONFIG_FILE"
 	echo ""
