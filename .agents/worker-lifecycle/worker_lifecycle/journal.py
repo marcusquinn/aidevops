@@ -109,28 +109,6 @@ _RETIRED_HISTORY_QUERY_SCHEMA_ONE = (
     + _RETIRED_HISTORY_BODY
 )
 
-# Ended-run history. An admit stays online while its generation still holds an
-# admission row (enrolled, not retired): cleanup proves the tree's writers ended
-# from it (cleanup_plan._runs). Archiving it left the tree retained as
-# coverage-gap forever, with retire-enrolled-only refusing as not-enrolled-only
-# (GH#41452). Retirement deletes the admission row, so the admit then archives.
-_ENDED_RUN_HISTORY_BODY = (
-    "SELECT e.* FROM events e JOIN runs r ON r.run_id=json_extract(e.payload,'$.run_id') "
-    "WHERE r.state='ended' AND julianday(e.recorded_at)<=julianday('now',?) "
-    "AND json_extract(e.payload,'$.type') IN ('register','bind','admit','observe') "
-    "AND NOT (json_extract(e.payload,'$.type')='admit' AND EXISTS (SELECT 1 FROM "
-    "generation_admissions a WHERE a.generation_id=json_extract(e.payload,'$.generation_id'))) "
-    "AND NOT EXISTS (SELECT 1 FROM bindings own JOIN bindings peer USING(generation_id) "
-    "JOIN runs live ON live.run_id=peer.run_id WHERE own.run_id=r.run_id AND live.state='bound') "
-    "ORDER BY e.sequence LIMIT 1000"
-)
-# Fixed module literals only; no caller input reaches the SQL text.
-_ENDED_RUN_HISTORY_QUERY = _ENDED_RUN_HISTORY_BODY
-_ENDED_RUN_HISTORY_QUERY_SCHEMA_ONE = (
-    "WITH generation_admissions(generation_id, path) AS (SELECT NULL, NULL WHERE 0) "
-    + _ENDED_RUN_HISTORY_BODY
-)
-
 
 def compact(store: LifecycleRegistry, connection: sqlite3.Connection, age: int, *, apply: bool) -> dict:
     """Archive bounded batches; a rollback may leave duplicate archive evidence.
@@ -142,13 +120,17 @@ def compact(store: LifecycleRegistry, connection: sqlite3.Connection, age: int, 
     """
     if not isinstance(age, int) or isinstance(age, bool) or not 0 <= age <= 315360000:
         raise ValueError("invalid-retention-age")
+    rows = connection.execute(
+        "SELECT e.* FROM events e JOIN runs r ON r.run_id=json_extract(e.payload,'$.run_id') "
+        "WHERE r.state='ended' AND julianday(e.recorded_at)<=julianday('now',?) "
+        "AND json_extract(e.payload,'$.type') IN ('register','bind','admit','observe') "
+        "AND NOT EXISTS (SELECT 1 FROM bindings own JOIN bindings peer USING(generation_id) "
+        "JOIN runs live ON live.run_id=peer.run_id WHERE own.run_id=r.run_id AND live.state='bound') "
+        "ORDER BY e.sequence LIMIT 1000", (f"-{age} seconds",),
+    ).fetchall()
     # Schema 1 has no admission table; an empty stand-in keeps one query body.
     schema_two = connection.execute(
         "SELECT 1 FROM sqlite_master WHERE name='generation_admissions'").fetchone()
-    rows = connection.execute(
-        _ENDED_RUN_HISTORY_QUERY if schema_two else _ENDED_RUN_HISTORY_QUERY_SCHEMA_ONE,
-        (f"-{age} seconds",),
-    ).fetchall()
     rows += connection.execute(
         _RETIRED_HISTORY_QUERY if schema_two else _RETIRED_HISTORY_QUERY_SCHEMA_ONE,
         (f"-{age} seconds", f"-{age} seconds"),

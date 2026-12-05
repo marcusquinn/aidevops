@@ -242,7 +242,7 @@ class EventContract(unittest.TestCase):
         self.assertEqual(self.store.compact(apply=True)["archived_events"], 0)
         self.assertEqual(self.store.summary(), before)
 
-    def test_enrolled_admit_stays_online_and_archived_admit_is_tombstone_bound(self):
+    def test_archived_admit_of_enrolled_tree_is_recovered_only_via_tombstone(self):
         # GH#41452: an archived admit made cleanup report coverage-gap forever.
         with self.store.connection(write=True, maintenance=False) as connection:
             connection.execute("UPDATE metadata SET max_events=1000")
@@ -260,19 +260,11 @@ class EventContract(unittest.TestCase):
                 admit_id, encode({"type": "admit", "run_id": event["run_id"],
                                   "generation_id": generation, "identity": identity}),
                 "2000-01-01T00:00:00Z"))
+        # Capacity behaviour is unchanged: the enrolled tree's admit archives.
         self.store.compact(age=0, apply=True)
         with self.store.connection() as connection:
-            self.assertIsNotNone(connection.execute(
+            self.assertIsNone(connection.execute(
                 "SELECT 1 FROM events WHERE event_id=?", (admit_id,)).fetchone())
-        self.assertTrue(all(row["admitted"] for row in _runs(self.store, generation)))
-        # Retirement deletes the admission row; the admit then archives normally.
-        with self.store.connection(write=True, maintenance=False) as connection:
-            connection.execute("DELETE FROM generation_admissions WHERE generation_id=?", (generation,))
-        self.assertEqual(self.store.compact(age=0, apply=True)["archived_events"], 1)
-        # Admits archived by older releases are recovered only through their tombstone.
-        with self.store.connection(write=True, maintenance=False) as connection:
-            connection.execute("INSERT INTO generation_admissions VALUES (?,?,?)",
-                               (generation, source, "closed"))
         self.assertTrue(all(row["admitted"] for row in _runs(self.store, generation)))
         with self.store.connection(write=True, maintenance=False) as connection:
             connection.execute("UPDATE archived_event_ids SET payload_sha256=? WHERE event_id=?",

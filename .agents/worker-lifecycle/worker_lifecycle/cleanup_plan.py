@@ -42,8 +42,9 @@ def _runs(store: LifecycleRegistry, generation: str) -> list[dict]:
             event = connection.execute(
                 "SELECT payload FROM events WHERE event_id=?", (admit_id,),
             ).fetchone()
-            # Admits compacted before GH#41452 kept them online for enrolled
-            # generations live only in tombstone-bound archives.
+            # Compaction archives ended runs' admits while the tree stays
+            # enrolled; the tombstone-bound archive copy still proves admission
+            # (GH#41452: otherwise the tree is coverage-gap forever).
             raw = event["payload"] if event else archived_admit_payload(store, connection, admit_id)
             payload = json.loads(raw) if raw else {}
             admitted = _is_admitted(payload, dict(row), generation)
