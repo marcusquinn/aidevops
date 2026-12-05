@@ -147,7 +147,7 @@ def retire(store, item, repositories, adapter, options):
         if plan is None:
             current = next((row for row in inventory(connection)
                             if row["path"] == item["path"]), unrecorded(item["path"]))
-            # Source inspection (Git, /proc census) is non-destructive filesystem
+            # Source inspection (Git) is non-destructive filesystem
             # work: release the writer so bounded-operation admission is not
             # refused meanwhile. archive_source revalidates with unchanged()
             # under the reacquired writer before anything is journaled.
@@ -185,7 +185,7 @@ def take_over_managed(store, item, repositories, adapter, options):
 
     Admission cleanup owns modern generations, but a clean, pushed, idle worktree it
     never retires would otherwise stay `managed-by-current-cleanup` forever. The
-    remote-recoverable guards (clean including untracked, idle /proc census, unlocked,
+    remote-recoverable guards (clean including untracked, unlocked,
     HEAD on a remote ref, no open PR, non-forced removal, branch kept) decide; any
     unmet guard reports its concrete reason. Admission later reconciles the
     absent source through its existing source-absent path.
