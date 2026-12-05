@@ -1637,7 +1637,8 @@ ${missing_output}"
 _pmp_base_has_update_rule() {
 	local slug="$1" base="$2" rules=""
 	[[ -n "$slug" && -n "$base" ]] || return 1
-	rules=$(gh api "repos/${slug}/rules/branches/${base}" 2>/dev/null) || return 1
+	# rc 2 = rules unavailable (API failure), distinct from confirmed-absent (1)
+	rules=$(gh api "repos/${slug}/rules/branches/${base}" 2>/dev/null) || return 2
 	[[ -n "$rules" ]] || return 1
 	printf '%s' "$rules" | jq -e 'type == "array" and any(.[]; .type == "update")' >/dev/null 2>&1
 }
@@ -1658,9 +1659,10 @@ _pmp_update_restriction_active() {
 	marker=$(_pmp_update_restricted_marker "$slug" "$pr" "$head")
 	[[ -f "$marker" ]] || return 1
 	base=$(<"$marker")
-	if _pmp_base_has_update_rule "$slug" "$base"; then
-		return 0
-	fi
+	local rule_rc=0
+	_pmp_base_has_update_rule "$slug" "$base" || rule_rc=$?
+	# Unavailable rules keep the restriction; only a confirmed absence clears it.
+	[[ "$rule_rc" -eq 1 ]] || return 0
 	rm -f "$marker"
 	return 1
 }
