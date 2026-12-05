@@ -63,6 +63,31 @@ aidevops_worktree_base_dir() {
 	return 0
 }
 
+# Persistent Buzz agent homes (branch buzz/<host>/<agent>) live in their own
+# base so the generic linked-worktree scanners never enumerate them and Buzz
+# maintenance owns their lifecycle (GH#41521). It stays under the Git
+# workspace by default so the canonical write policy trusts it. Never part of
+# aidevops_worktree_base_dirs.
+aidevops_buzz_worktree_base_dir_configured() {
+	local repos_json="${AIDEVOPS_REPOS_JSON:-${HOME:-}/.config/aidevops/repos.json}"
+	local configured="${AIDEVOPS_BUZZ_WORKTREE_BASE_DIR:-}"
+	if [[ -z "$configured" && -f "$repos_json" ]] && command -v jq >/dev/null 2>&1; then
+		configured=$(jq -r '.buzz_worktree_base_dir // empty' "$repos_json" 2>/dev/null || true)
+	fi
+	if [[ -z "$configured" || "$configured" == "null" ]]; then
+		configured="~"'/Git/_worktrees-buzz'
+	fi
+	aidevops_expand_home_path "$configured"
+	return 0
+}
+
+# Succeeds when BRANCH is in the reserved persistent Buzz agent namespace.
+aidevops_is_buzz_agent_branch() {
+	local branch="$1"
+	[[ "$branch" =~ ^buzz/[a-z0-9][a-z0-9-]{0,63}/[a-z0-9][a-z0-9-]{0,63}$ ]] && return 0
+	return 1
+}
+
 # Prints the symlink-resolved path of an existing directory.
 aidevops_physical_dir() {
 	local dir="$1"

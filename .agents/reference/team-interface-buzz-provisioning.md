@@ -226,9 +226,20 @@ Quit Buzz Desktop before installing the manifest into its documented
 The project root must be an absolute, non-symlink canonical repository or linked
 worktree registered in `~/.config/aidevops/repos.json`. A canonical repository is
 the recommended trust anchor: the runtime lazily creates a persistent worktree at
-`${AIDEVOPS_WORKTREE_BASE_DIR:-~/Git/_worktrees}/<repo>-buzz-<host>-<agent>` on
-branch `buzz/<host>/<agent>`. An explicitly registered linked worktree is reused,
-which is useful for bounded testing. Use `--app-data-dir DIR` only when Buzz's
+`${AIDEVOPS_BUZZ_WORKTREE_BASE_DIR:-~/Git/_worktrees-buzz}/<repo>-buzz-<host>-<agent>`
+(or `buzz_worktree_base_dir` in `repos.json`) on branch `buzz/<host>/<agent>`. An
+explicitly registered linked worktree is reused, which is useful for bounded testing.
+
+Agent homes are kept out of the generic `_worktrees` base and carry a Git worktree
+lock, so cleanup, capacity recovery and relocation never remove or move a home that
+commits nothing (GH#41521). Cleanup also skips any `buzz/<host>/<agent>` branch.
+Buzz maintenance owns these homes: `aidevops buzz worktrees status` reports each
+home (lock, ahead/behind, dirty) and flags orphan directories, missing homes, unlocked
+homes, unpublished commits and homes still in the legacy `_worktrees` location;
+`maintain` restores missing locks; `maintain --migrate` moves legacy homes into the
+Buzz base only while no process runs inside them. Both exit 1 when anything needs
+attention. Keep the Buzz base inside the Git workspace (`~/Git`) so the canonical
+write policy trusts agent writes there. Use `--app-data-dir DIR` only when Buzz's
 app-data location is known and non-default. Installation is idempotent, refuses a
 different existing definition, and accepts `--replace` only while Buzz is stopped;
 replacement first writes a private rollback copy to `~/.aidevops/buzz-backups/`.
