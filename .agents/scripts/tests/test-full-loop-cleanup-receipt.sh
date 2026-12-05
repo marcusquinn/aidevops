@@ -826,18 +826,10 @@ printf 'PASS authorization-gap evidence remains detached from terminal cleanup r
 		"$marker_receipt" >/dev/null
 	# Finalization is not permission to delete unrelated data or locked worktrees.
 	cd "$marker_repo"
-	# Reuse the existing offline process-inventory seam. Host /proc visibility is
-	# not deterministic in restricted runners; the real guard consumes this list.
 	# shellcheck source=../worktree-helper.sh
 	source "${SCRIPT_DIR}/worktree-helper.sh" help >/dev/null
-	fixture_cwd="$marker_worktree"
-	capture_worktree_process_cwds() {
-		printf '%s\n' "$fixture_cwd"
-		return 0
-	}
 	if cmd_remove "$marker_worktree" >/dev/null 2>&1; then exit 1; fi
 	[[ -d "$marker_worktree" ]]
-	fixture_cwd="$marker_repo"
 	printf 'modified\n' >"${marker_worktree}/README.md"
 	export AIDEVOPS_WORKTREE_TRASH_ROOT="${TEST_ROOT}/marker-modified-archive"
 	if cmd_remove "$marker_worktree" >/dev/null 2>&1; then exit 1; fi

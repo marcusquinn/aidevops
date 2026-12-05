@@ -42,9 +42,6 @@ mkdir -p "$HOME/.aidevops/logs" "$HOME/.config/aidevops"
 # a clean HOME has neither, and an inherited host state dir must not leak in.
 printf '{"initialized_repos":[]}\n' >"$HOME/.config/aidevops/repos.json"
 export AIDEVOPS_LIFECYCLE_STATE_DIR="${TEST_ROOT}/lifecycle-state"
-# shellcheck source=lib/lifecycle-process-fixture.sh
-source "${TEST_SCRIPTS_DIR}/tests/lib/lifecycle-process-fixture.sh"
-setup_lifecycle_process_fixture "$TEST_ROOT" "$TEST_SCRIPTS_DIR" || exit 1
 # A clean HOME also has no ownership registry; without one, the managed-worktree
 # status check reports "unavailable" and cleanup refuses every removal.
 bash -c 'source "$1/shared-worktree-registry.sh" && _init_registry_db' _ "$TEST_SCRIPTS_DIR" ||
@@ -168,7 +165,6 @@ source_clean_lib_with_stubs() {
 	branch_has_zero_commits_ahead() { return 1; }
 	# Fixture process-CWD evidence is complete and does not name any worktree.
 	# Do not let unrelated host processes turn removal tests into degraded-mode tests.
-	capture_worktree_process_cwds() { printf '/\n'; return 0; }
 	return 0
 }
 
@@ -1043,10 +1039,6 @@ run_dirty_race_cleanup_pass() {
 			"${AIDEVOPS_REAL_GIT_BIN:?}" worktree remove "$native_wt"
 			return $?
 		}
-		capture_worktree_process_cwds() {
-			printf '/unrelated-cwd\n'
-			return 0
-		}
 		worktree_has_changes() {
 			local candidate_path="$1"
 			local candidate_status=""
@@ -1254,7 +1246,6 @@ test_closed_issue_dirty_lock_race_preserves_files
 test_closed_issue_late_edit_preserves_files
 test_force_merged_preserves_unreadable_index
 
-verify_lifecycle_process_fixture "$TEST_ROOT" || exit 1
 printf '\nResults: %d/%d passed, %d failed.\n' "$((TESTS_RUN - TESTS_FAILED))" "$TESTS_RUN" "$TESTS_FAILED"
 if [[ "$TESTS_FAILED" -gt 0 ]]; then
 	exit 1

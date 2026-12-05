@@ -69,31 +69,16 @@ lifecycle history. They support unchanged observation-only records or absent
 records, not managed generations with unresolved completion contracts. Check and
 apply use the same commands below and never pass `--force` to removal.
 
-**This is not a CWD exemption.** Full CWD visibility remains required. A matching
-active worker in the source or a child directory vetoes removal; absence from a
-worker census does not prove descendant completion. On a host with unresolved
-CWD observations, worker plans still stop with `maintenance:cwd-visibility-degraded`.
+**No process census (GH#41439).** Maintenance reads no process cwd or open-file
+tables and runs no privileged inspector. Removal is gated on registered-owner and
+recorded-process identity (`maintenance:not-legacy-running`,
+`maintenance:live-owner`), clean Git state and remote-recoverable content. A
+process merely sitting in a source is not inferred; leaving the directory is the
+session owner's responsibility. See
+[worktree-cwd-visibility.md](worktree-cwd-visibility.md).
 
-## Process evidence, not process exemptions
-
-The Linux procfs observer is reused directly without a privileged inspector.
-A readable CWD in the source or a descendant always vetoes removal. Unresolved
-processes retain the source with `maintenance:cwd-visibility-degraded`; an empty
-or unreadable snapshot is unusable. Process names, daemon roles, old PIDs and
-plan confirmation never turn an unknown CWD into proof of absence.
-
-This may retain every legacy candidate on a host with protected same-user
-processes. That is an explicit limitation, not successful cleanup. Do not ask
-for administrative access or stop sessions to change this result. Ordinary
-managed cleanup continues to use genuinely saved lifetime proof where available;
-this maintenance path does not manufacture such proof for legacy worktrees.
-
-Enrollment and registered-owner checks precede the legacy global CWD scan, so
-`maintenance:not-legacy-running` and `maintenance:live-owner` are not masked by
-unrelated denied processes. Use ordinary lifecycle cleanup for managed records:
-sealed proof, or read-only `cleanup-ready` classification before sealing, already
-handles degraded CWD visibility without exempting readable positive matches.
-Lifecycle reports expose `lifecycle.evidence_class`: `observation-only`,
+Use ordinary lifecycle cleanup for managed records: sealed proof, or read-only
+`cleanup-ready` classification before sealing. Lifecycle reports expose `lifecycle.evidence_class`: `observation-only`,
 `managed-contract-recorded`, `incomplete`, or `unrecorded`. These describe stored
 evidence, not current process liveness or deletion authorization; the original
 state and receipts remain unchanged.
@@ -115,7 +100,7 @@ Run as the same normal user, outside every candidate, with the usual GitHub
 authentication available. `check` revalidates without deletion. `apply` calls
 `worktree-helper.sh remove` without `--force`. Preparation and final native
 removal independently repeat proof; failed proof never falls through to claiming,
-sealing, missing-enrollment handling or degraded-CWD recovery.
+sealing or missing-enrollment handling.
 
 The existing archive producer verifies restoration and source fingerprints.
 Git locks, ownership and late source checks remain authoritative. Historical
