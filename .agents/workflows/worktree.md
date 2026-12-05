@@ -47,6 +47,7 @@ opencode ~/Git/_worktrees/owner-myrepo-feature-auth/  # Multiple AI sessions on 
 ```bash
 ${AIDEVOPS_DIR:-$HOME/.aidevops}/agents/scripts/worktree-helper.sh add feature/my-feature          # Auto-path: ~/Git/_worktrees/[<owner>-]<repo>-feature-my-feature; cd into printed path
 ${AIDEVOPS_DIR:-$HOME/.aidevops}/agents/scripts/worktree-helper.sh add feature/my-feature "$HOME/Git/_worktrees/<owner>-<repo>-feature-my-feature"  # Explicit central path
+${AIDEVOPS_DIR:-$HOME/.aidevops}/agents/scripts/worktree-helper.sh add feature/my-feature --sparse # Skip .aidevops/worktree-sparse.conf bulk-data dirs
 ${AIDEVOPS_DIR:-$HOME/.aidevops}/agents/scripts/worktree-helper.sh list                            # List worktrees
 ${AIDEVOPS_DIR:-$HOME/.aidevops}/agents/scripts/worktree-helper.sh status                          # Status overview
 ${AIDEVOPS_DIR:-$HOME/.aidevops}/agents/scripts/worktree-helper.sh remove feature/auth             # Removes directory, NOT the branch
@@ -67,6 +68,8 @@ in the same session; the session root need not change.
 ${AIDEVOPS_DIR:-$HOME/.aidevops}/agents/scripts/worktree-sessions.sh list   # List worktrees with matching sessions
 ${AIDEVOPS_DIR:-$HOME/.aidevops}/agents/scripts/worktree-sessions.sh open   # Interactive: select + open
 ```
+
+**Task-scoped sparse worktrees (GH#41529):** a repository with bulk generated data lists those directories, one per line, in the tracked file `.aidevops/worktree-sparse.conf`. Pulse-created worker trees then skip them except the issue's `Files Scope` paths (globs allowed). They stay full when the issue has no Files Scope, when Git is older than 2.36, when sparse setup fails, or when `AIDEVOPS_WORKTREE_SPARSE=0` is set. Pass `add --sparse` for an interactive slim tree. In a sparse tree, read other files with `git show HEAD:<path>`, and run `git sparse-checkout add <path>` before writing elsewhere, because `git add` refuses paths outside the sparse definition. A worktree added from a sparse tree inherits its patterns. Code: `scripts/worktree-sparse-lib.sh`.
 
 **Worker self-cleanup (GH#6740):** `full-loop-helper.sh merge` defers current linked-worktree removal to the pulse cleanup stage after parent runtime exit. A runtime can retain a logical `--dir` reference without an observable process cwd, so synchronous removal is unsafe. See `full-loop.md` Step 4.9 and `commands/worktree-cleanup.md`.
 
