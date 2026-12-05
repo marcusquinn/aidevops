@@ -164,7 +164,7 @@ def _act(path: Path, verdict: dict, current: Pass, receipt: dict) -> Path | None
     common = common_directory(path)
     # An idle tree was authorized for being quiet, and a delivered one for its
     # proof, so removal re-checks that too.
-    verify = (delivered_verifier(verdict["repository"], current.finished)
+    verify = (delivered_verifier(verdict["repository"], current.remaining)
               if verdict["reason"] in DELIVERED else idle_verifier(verdict["reason"]))
     removed, detail = remove(path, cas_verify(digest, verify, current.remaining), current.owner)
     verdict["removal"] = detail

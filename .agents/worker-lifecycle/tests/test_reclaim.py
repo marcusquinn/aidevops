@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 LIFECYCLE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(LIFECYCLE))
@@ -615,8 +616,8 @@ class DeliveredTests(GitFixture):
         self.store = LifecycleRegistry.initialize(self.root / "state")
         self.tree = self.root / "repo-gh4242-delivered"
         git(self.canonical, "worktree", "add", "-q", "-b", self.BRANCH, str(self.tree), "HEAD")
-        # No branch pull request by default; a cached None never reaches GitHub.
-        self.finished[("head", self.BRANCH, SLUG)] = None
+        # No branch pull request by default; a cached entry never reaches GitHub.
+        self.finished[("head", self.BRANCH, SLUG)] = []
 
     def commit(self, path, name, message=None):
         (path / name).write_text(f"{name}\n", encoding="utf-8")
@@ -680,6 +681,18 @@ class DeliveredTests(GitFixture):
 
     def test_lookup_failure_is_never_removed(self):
         self.commit(self.tree, "a.txt")
+        self.publish("a.txt")
+        self.finished[("head", self.BRANCH, SLUG)] = None
+        self.assertEqual(self.judged(), (decision.ARCHIVE, "unpushed-commits-1"))
+
+    def test_open_pull_request_blocks_patch_equivalence(self):
+        head = self.commit(self.tree, "a.txt")
+        self.publish("a.txt")
+        self.merged((head, "OPEN"))
+        self.assertEqual(self.judged(), (decision.ARCHIVE, "unpushed-commits-1"))
+
+    def test_no_commit_is_unique_without_proof(self):
+        self.commit(self.tree, "a.txt")
         self.assertEqual(self.judged(), (decision.ARCHIVE, "unpushed-commits-1"))
 
     def test_unfinished_work_is_refused_despite_delivery(self):
@@ -688,23 +701,47 @@ class DeliveredTests(GitFixture):
         self.finished[("gh", 4242, SLUG)] = (False, "issue-4242-open")
         self.assertEqual(self.judged(), (decision.REFUSE, "issue-4242-open"))
 
+    def removal_lookup(self, prs):
+        """Answer the removal-time pull request lookup, which bypasses the pass cache."""
+        return mock.patch.object(delivered, "_head_prs", return_value=prs)
+
     def test_applied_removal_journals_the_delivered_tree(self):
         self.merged((self.commit(self.tree, "a.txt"), "MERGED"))
         receipt = reclaim.new_receipt(self.root, dry_run=False)
-        reclaim.reclaim_one(self.tree, self.a_pass(), receipt)
+        with self.removal_lookup(self.finished[("head", self.BRANCH, SLUG)]):
+            reclaim.reclaim_one(self.tree, self.a_pass(), receipt)
         verdict = receipt["results"][0]
         self.assertEqual(verdict["removal"], "removed", verdict)
         self.assertFalse(self.tree.exists())
         self.assertEqual(self.reclaim_events(), [decision.AUTHORIZED, decision.REMOVED])
 
+    def test_removal_rereads_pull_requests_opened_since_judgement(self):
+        head = self.commit(self.tree, "a.txt")
+        self.merged((head, "MERGED"))
+        receipt = reclaim.new_receipt(self.root, dry_run=False)
+        judged = self.finished[("head", self.BRANCH, SLUG)]
+        reopened = [*judged, {"number": 8, "state": "OPEN", "headRefOid": head}]
+        # Judgement reads the merged list, removal the one with a new open PR.
+        with mock.patch.object(delivered, "_head_prs", side_effect=[judged, reopened]):
+            reclaim.reclaim_one(self.tree, self.a_pass(), receipt)
+        self.assertEqual(receipt["results"][0]["decision"], decision.REMOVE)
+        self.assertEqual(receipt["results"][0]["removal"], "changed-unpushed-commits-1")
+        self.assertTrue(self.tree.exists())
+
     def test_removal_refuses_when_delivery_no_longer_holds(self):
         base = EvidenceTests.head_oid(self, self.canonical)
         self.commit(self.tree, "a.txt")
         self.publish("a.txt")
-        verify = delivered.delivered_verifier(SLUG, self.finished)
-        self.assertEqual(verify(self.tree), (True, delivered.PATCH_EQUIVALENT))
-        git(self.canonical, "update-ref", "refs/remotes/origin/main", base)
-        self.assertEqual(verify(self.tree), (False, "unpushed-commits-1"))
+        verify = delivered.delivered_verifier(SLUG, lambda: 60)
+        with self.removal_lookup([]):
+            self.assertEqual(verify(self.tree), (True, delivered.PATCH_EQUIVALENT))
+            git(self.canonical, "update-ref", "refs/remotes/origin/main", base)
+            self.assertEqual(verify(self.tree), (False, "unpushed-commits-1"))
+
+    def test_removal_recheck_stops_when_the_budget_is_spent(self):
+        self.commit(self.tree, "a.txt")
+        verify = delivered.delivered_verifier(SLUG, lambda: 0)
+        self.assertEqual(verify(self.tree), (False, delivered.BUDGET_EXHAUSTED))
 
 
 class ArchiveStageTests(GitFixture):

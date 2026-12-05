@@ -7,16 +7,17 @@ proof is exact and every unreadable or ambiguous signal gives no proof, leaving
 the tree on the archive-first path.
 
 A squash merge whose branch was then deleted leaves HEAD outside every remote
-ref, so ``host.nothing_to_lose`` counts delivered commits as unpushed. Either
-proof below shows the content is already published:
+ref, so ``host.nothing_to_lose`` counts delivered commits as unpushed. Neither
+proof applies while a pull request for the checked-out branch is unmerged or the
+branch's pull requests are unreadable. Either proof then shows the content is
+already published:
 
-* patch-equivalent (local, checked first): no merge commits between the origin
-  default branch and HEAD, and either both trees are equal or every commit in
-  that range has an equivalent patch upstream (``git cherry`` prints only ``-``).
-* merged head: every pull request whose head is the checked-out branch is MERGED
-  and one recorded head is exactly HEAD; GitHub keeps that commit at
-  ``refs/pull/<N>/head``. A HEAD that merely contains a merged head is not
-  proof, because the later commits would be lost.
+* patch-equivalent: no merge commits between the origin default branch and HEAD,
+  and either both trees are equal or every commit in that range has an
+  equivalent patch upstream (``git cherry`` prints only ``-``).
+* merged head: one merged pull request's recorded head is exactly HEAD; GitHub
+  keeps that commit at ``refs/pull/<N>/head``. A HEAD that merely contains a
+  merged head is not proof, because the later commits would be lost.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ MERGED_HEAD = "delivered-merged-head"
 PATCH_EQUIVALENT = "delivered-patch-equivalent"
 DELIVERED = frozenset({MERGED_HEAD, PATCH_EQUIVALENT})
 UNPUSHED = "unpushed-commits-"
+BUDGET_EXHAUSTED = "budget-exhausted"
 # Used only when the clone records no origin HEAD.
 FALLBACK_DEFAULTS = ("origin/main", "origin/master")
 
@@ -73,25 +75,28 @@ def _patch_equivalent(path: Path, timeout: int) -> bool:
     return bool(lines) and all(line.startswith("- ") for line in lines)
 
 
-def _merged_head(path: Path, slug: str, cache: dict, timeout: int) -> bool:
-    """True when every PR for the branch merged and one head is exactly HEAD."""
+def _branch_prs(path: Path, slug: str, cache: dict, timeout: int) -> list[dict] | None:
+    """The checked-out branch's PRs; [] without a branch; None when unreadable."""
     branch = _branch(path, timeout)
-    prs = _head_prs(branch, slug, cache, timeout) if branch else None
+    return _head_prs(branch, slug, cache, timeout) if branch else []
+
+
+def _merged_head(path: Path, prs: list[dict], timeout: int) -> bool:
+    """True when one (merged) pull request's recorded head is exactly HEAD."""
     status, head = git(path, "rev-parse", "--verify", "HEAD", timeout=timeout)
-    if not prs or status != 0 or not OBJECT_ID.fullmatch(head):
-        return False
-    if any(pr["state"] != "MERGED" for pr in prs):
+    if status != 0 or not OBJECT_ID.fullmatch(head):
         return False
     return any(pr.get("headRefOid") == head for pr in prs)
 
 
 def delivered(path: Path, slug: str, cache: dict, *, timeout: int = 60) -> str | None:
     """Name the proof that HEAD's unpublished commits were delivered, or None."""
+    prs = _branch_prs(path, slug, cache, timeout)
+    if prs is None or any(pr["state"] != "MERGED" for pr in prs):
+        return None
     if _patch_equivalent(path, timeout):
         return PATCH_EQUIVALENT
-    if _merged_head(path, slug, cache, timeout):
-        return MERGED_HEAD
-    return None
+    return MERGED_HEAD if _merged_head(path, prs, timeout) else None
 
 
 def has_unpushed(path: Path, *, timeout: int = 60) -> bool:
@@ -101,14 +106,23 @@ def has_unpushed(path: Path, *, timeout: int = 60) -> bool:
     return status == 0 and count.isdigit() and count != "0"
 
 
-def delivered_verifier(slug: str, cache: dict) -> Callable[[Path], tuple[bool, str]]:
-    """Removal-time re-check: still clean, and any unpushed commits still delivered."""
+def delivered_verifier(slug: str, remaining: Callable[[], int],
+                       ) -> Callable[[Path], tuple[bool, str]]:
+    """Removal-time re-check: still clean, and any unpushed commits still delivered.
 
-    def verify(path: Path, *, timeout: int = 60) -> tuple[bool, str]:
-        clean, detail = nothing_to_lose(path, timeout=timeout)
+    Pull requests are read afresh, so one opened since judgement still blocks
+    removal, and every command is bounded by the live pass budget.
+    """
+
+    def verify(path: Path) -> tuple[bool, str]:
+        if remaining() < 1:
+            return False, BUDGET_EXHAUSTED
+        clean, detail = nothing_to_lose(path, timeout=min(remaining(), 60))
         if clean or not detail.startswith(UNPUSHED):
             return clean, detail
-        proof = delivered(path, slug, cache, timeout=timeout)
+        if remaining() < 1:
+            return False, BUDGET_EXHAUSTED
+        proof = delivered(path, slug, {}, timeout=min(remaining(), 60))
         return (True, proof) if proof else (False, detail)
 
     return verify
