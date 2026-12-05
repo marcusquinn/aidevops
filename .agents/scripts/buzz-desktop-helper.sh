@@ -930,6 +930,7 @@ show_help() {
 	cat <<'EOF'
 Usage: aidevops buzz <status|apply|rollback|reconcile> [--quiet]
        aidevops buzz acp --member NAME [--project ABSOLUTE_PATH]
+       aidevops buzz worktrees [status|maintain [--migrate]]
 
 Manage a reversible, structurally validated Buzz Desktop OpenCode ACP compatibility fix.
 
@@ -940,6 +941,8 @@ Commands:
   reconcile   Idempotently repair structurally recognized managed drift
   acp         Run one aidevops OpenCode ACP agent for the Buzz 0.7+ aidevops plugin
               (stdout is the ACP channel; started by the plugin, not by hand)
+  worktrees   Report persistent agent homes (~/Git/_worktrees-buzz); maintain
+              relocks them, --migrate moves idle legacy homes (exit 1 = attention)
 
 Buzz must be closed for apply, reconcile, or rollback. The helper never prints agent-store
 contents and keeps private rollback state and bounded backups with mode 600.
@@ -952,6 +955,12 @@ main() {
 	shift || true
 	if [[ "$command" == "acp" ]]; then
 		cmd_acp "$@"
+		return $?
+	fi
+	if [[ "$command" == "worktrees" ]]; then
+		local worktrees_action="${1:-status}"
+		shift || true
+		bash "${SCRIPT_DIR}/team-interface-buzz-worktree.sh" "$worktrees_action" "$@"
 		return $?
 	fi
 	while [[ $# -gt 0 ]]; do

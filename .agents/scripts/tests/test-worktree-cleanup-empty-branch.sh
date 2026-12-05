@@ -22,10 +22,13 @@
 #      empty-branch check does NOT fire (operator opted into removal)
 #   5. _clean_classify_worktree — zero-commit branch matched by
 #      `git branch --merged` is NOT classified as merged (Check 1 guard)
+#   6. GH#41521 — a never-committed branch stays empty pre-work when the
+#      local default is stale (real Git, temporary repository)
+#   7. GH#41521 — persistent Buzz agent worktrees are never classified
 #
-# All tests stub helpers that worktree-clean-lib.sh expects from its
-# orchestrator. No real git/gh calls are made; this is unit-level coverage
-# of the safety logic.
+# Tests stub helpers that worktree-clean-lib.sh expects from its
+# orchestrator; only test 6 uses real Git (no gh calls). This is unit-level
+# coverage of the safety logic.
 #
 # Usage:
 #   bash .agents/scripts/tests/test-worktree-cleanup-empty-branch.sh
@@ -379,6 +382,64 @@ test_skip_cleanup_emit_handles_unset_globals() {
 	return 0
 }
 test_skip_cleanup_emit_handles_unset_globals
+
+# GH#41521: real Git. Local main is stale; the branch was created from the
+# newer origin/main and never committed. It is "ahead" of local main and
+# contained in origin/main, yet must still count as an empty pre-work branch.
+test_stale_local_default_never_committed_branch_is_empty() {
+	local repo="${TEST_ROOT}/stale-default" result=""
+	result=$(
+		set +e
+		mkdir -p "$repo" && cd "$repo" || exit 9
+		git init -q --initial-branch=main . || exit 9
+		git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m one || exit 9
+		git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m two || exit 9
+		git update-ref refs/remotes/origin/main HEAD || exit 9
+		git reset -q --hard HEAD~1 || exit 9
+		git branch buzz-like origin/main || exit 9
+		git branch worked origin/main || exit 9
+		git checkout -q worked && git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m work && git checkout -q main
+		# shellcheck source=/dev/null
+		source "$CLEAN_LIB_PATH" >/dev/null 2>&1 || exit 9
+		branch_has_zero_commits_ahead buzz-like main && printf 'fresh=empty '
+		branch_has_zero_commits_ahead worked main || printf 'worked=has-commits'
+	)
+	if [[ "$result" == "fresh=empty worked=has-commits" ]]; then
+		print_result "stale local default: never-committed branch stays empty pre-work" 0
+	else
+		print_result "stale local default: never-committed branch stays empty pre-work" 1 "(result='$result')"
+	fi
+	return 0
+}
+test_stale_local_default_never_committed_branch_is_empty
+
+test_persistent_buzz_agent_worktree_never_classified() {
+	local stdout=""
+	stdout=$(
+		set +e
+		: "${RED:=}" "${GREEN:=}" "${YELLOW:=}" "${BLUE:=}" "${BOLD:=}" "${NC:=}"
+		_WTAR_SKIPPED="skipped"
+		_WTAR_WH_CALLER="test"
+		# shellcheck source=/dev/null
+		source "$CLEAN_LIB_PATH" >/dev/null 2>&1 || exit 9
+		log_worktree_removal_event() { printf 'audit=%s ' "${4:-}" >&2; return 0; }
+		# Everything else would classify it as merged.
+		_clean_select_merge_type() { printf 'merged remote-tracking default\n'; return 0; }
+		branch_has_zero_commits_ahead() { return 1; }
+		_clean_classify_worktree "$FAKE_REPO" "buzz/host/agent" "main" "false" "" "" "true" "" 2>&1 >/dev/null
+		printf 'type=%s ' "$_WT_CLEAN_LAST_MERGE_TYPE"
+		_WT_CLEAN_CAPACITY_MODE=true
+		_clean_classify_worktree "${HOME}/Git/_worktrees-buzz/repo-x" "feature/x" "main" "false" "" "" "true" "" 2>&1 >/dev/null
+		printf 'capacity=%s' "$_WT_CLEAN_LAST_MERGE_TYPE"
+	)
+	if [[ "$stdout" == "audit=persistent-agent-worktree type= audit=persistent-agent-worktree capacity=" ]]; then
+		print_result "persistent Buzz agent worktrees are never classified for removal" 0
+	else
+		print_result "persistent Buzz agent worktrees are never classified for removal" 1 "(stdout='$stdout')"
+	fi
+	return 0
+}
+test_persistent_buzz_agent_worktree_never_classified
 
 # =============================================================================
 # Summary

@@ -1411,6 +1411,11 @@ _pc_relocate_registered_worktree() {
 	[[ -n "$rp_move" && -n "$main_wt_move" && -n "$wt_path_move" && -n "$wt_branch_move" && -n "$central_base" ]] || return 1
 	[[ "$wt_path_move" != "$main_wt_move" ]] || return 1
 	_pc_path_inside_dir "$wt_path_move" "$central_base" && return 1
+	# GH#41521: persistent Buzz agent homes have their own owned base.
+	[[ "$wt_branch_move" == buzz/?*/?* ]] && return 1
+	if declare -F aidevops_buzz_worktree_base_dir_configured >/dev/null 2>&1; then
+		_pc_path_inside_dir "$wt_path_move" "$(aidevops_buzz_worktree_base_dir_configured)" && return 1
+	fi
 
 	local repo_parent_move
 	repo_parent_move=$(dirname "$main_wt_move")
