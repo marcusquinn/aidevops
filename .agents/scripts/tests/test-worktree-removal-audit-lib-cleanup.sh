@@ -275,7 +275,7 @@ RACE_GIT
 	[[ -d "$wt_path" && ! -e "$marker_path" ]] || rc=1
 	wt_root=$("$GIT_BIN" -C "$wt_path" rev-parse --show-toplevel 2>/dev/null) || rc=1
 	metadata=$("$GIT_BIN" -C "$repo_path" worktree list --porcelain) || rc=1
-	printf '%s\n' "$metadata" | grep -Fqx "worktree $wt_root" || rc=1
+	grep -Fqx "worktree $wt_root" <<<"$metadata" || rc=1
 	print_result "permanent_helper_refuses_before_legacy_git_injection" "$rc" \
 		"Expected registry refusal before invoking an injected native-removal command"
 	return 0
@@ -392,14 +392,14 @@ test_recovery_inventory_reports_legacy_buckets_fail_closed() {
 		"$recovery_dir/archive-outcome" "$recovery_dir/source-removal-outcome" || rc=1
 	output=$(HOME="$fixture_home" AIDEVOPS_WORKTREE_TRASH_ROOT="$override_link" \
 		AIDEVOPS_ORPHAN_TRASH_ROOT="" worktree_recovery_inventory "Linux") || rc=1
-	printf '%s\n' "$output" | grep -Fq $'store\tcurrent\tjoint\trecovery\tmanual-review\tpresent\t' || rc=1
-	printf '%s\n' "$output" | grep -Fq $'store\tlegacy\tjoint\trecovery\tmanual-review\tpresent\t' || rc=1
-	printf '%s\n' "$output" | grep -Fq $'bucket\tcurrent\tframework\tattributed\t'"$current_bucket" || rc=1
-	printf '%s\n' "$output" | grep -Fq $'bucket\tcurrent\tframework\tunknown\t'"$spoofed_bucket" || rc=1
-	printf '%s\n' "$output" | grep -Fq $'bucket\tlegacy\tframework\tunknown\t'"$unknown_bucket" || rc=1
-	printf '%s\n' "$output" | grep -Fq $'bucket\tlegacy\tframework\tunknown\t'"$interrupted_bucket" || rc=1
-	printf '%s\n' "$output" | grep -Fq $'bucket\tlegacy\tframework\tattributed\t'"$compat_bucket" || rc=1
-	printf '%s\n' "$output" | grep -Fq $'bucket\tlegacy\tframework\tattributed-legacy\t'"$legacy_bucket" || rc=1
+	grep -Fq $'store\tcurrent\tjoint\trecovery\tmanual-review\tpresent\t' <<<"$output" || rc=1
+	grep -Fq $'store\tlegacy\tjoint\trecovery\tmanual-review\tpresent\t' <<<"$output" || rc=1
+	grep -Fq $'bucket\tcurrent\tframework\tattributed\t'"$current_bucket" <<<"$output" || rc=1
+	grep -Fq $'bucket\tcurrent\tframework\tunknown\t'"$spoofed_bucket" <<<"$output" || rc=1
+	grep -Fq $'bucket\tlegacy\tframework\tunknown\t'"$unknown_bucket" <<<"$output" || rc=1
+	grep -Fq $'bucket\tlegacy\tframework\tunknown\t'"$interrupted_bucket" <<<"$output" || rc=1
+	grep -Fq $'bucket\tlegacy\tframework\tattributed\t'"$compat_bucket" <<<"$output" || rc=1
+	grep -Fq $'bucket\tlegacy\tframework\tattributed-legacy\t'"$legacy_bucket" <<<"$output" || rc=1
 	alias_output=$(HOME="$fixture_home" AIDEVOPS_WORKTREE_TRASH_ROOT="$legacy_alias" \
 		AIDEVOPS_ORPHAN_TRASH_ROOT="" worktree_recovery_inventory "Linux") || rc=1
 	[[ "$(printf '%s\n' "$alias_output" | grep -c '^store')" -eq 1 ]] || rc=1
@@ -437,7 +437,7 @@ test_recoverable_archive_does_not_authorize_removal() {
 		and .session_id == "ses_test_recovery" and .source_removal_outcome == "pending"' \
 		"$trash_root"/.producer-transactions/*/journal.json >/dev/null || rc=1
 	metadata=$("$GIT_BIN" -C "$repo_path" worktree list --porcelain) || rc=1
-	printf '%s\n' "$metadata" | grep -Fx "worktree $wt_root" >/dev/null || rc=1
+	grep -Fx "worktree $wt_root" >/dev/null <<<"$metadata" || rc=1
 	if AIDEVOPS_REAL_GIT_BIN="$GIT_BIN" remove_archived_worktree_path \
 		"$wt_path" "$archive_path" "test.sh" "recoverable-test" \
 		"recovery_path=archive-first" "false" "false"; then
@@ -490,7 +490,7 @@ RACE_GIT
 	fi
 	metadata=$("$GIT_BIN" -C "$repo_path" worktree list --porcelain) || rc=1
 	[[ -d "$wt_path" && -f "$archive_path/manifest.json" && ! -e "$marker_path" ]] || rc=1
-	printf '%s\n' "$metadata" | grep -Fqx "worktree $wt_root" || rc=1
+	grep -Fqx "worktree $wt_root" <<<"$metadata" || rc=1
 	print_result "recoverable_archive_refuses_legacy_git_injection" "$rc" \
 		"Expected registry refusal before an injected Git removal, with archive retained"
 	return 0
@@ -727,7 +727,7 @@ test_recoverable_archive_refuses_replacement_worktree() {
 	fi
 	metadata=$("$GIT_BIN" -C "$repo_path" worktree list --porcelain) || rc=1
 	[[ -d "$wt_path" && -d "$archive_path" ]] || rc=1
-	printf '%s\n' "$metadata" | grep -Fqx "branch refs/heads/feature/archive-replacement" || rc=1
+	grep -Fqx "branch refs/heads/feature/archive-replacement" <<<"$metadata" || rc=1
 	assert_file_contains "$log_file" "git-worktree-identity-changed.*mode=skipped" || rc=1
 	print_result "recoverable_archive_refuses_replacement_worktree" "$rc" \
 		"Expected replacement identity to preserve both replacement and archive"
@@ -959,7 +959,7 @@ test_manual_cleanup_rejects_legacy_exact_head_proof() {
 	fi
 	metadata=$("$GIT_BIN" -C "$repo_path" worktree list --porcelain) || rc=1
 	[[ -d "$wt_path" && ! -e "$trash_destination" && ! -e "$unregister_log" ]] || rc=1
-	printf '%s\n' "$metadata" | grep -Fx "branch refs/heads/${branch_name}" >/dev/null || rc=1
+	grep -Fx "branch refs/heads/${branch_name}" >/dev/null <<<"$metadata" || rc=1
 	"$GIT_BIN" -C "$repo_path" show-ref --verify --quiet "refs/heads/${branch_name}" || rc=1
 	print_result "manual_cleanup_rejects_legacy_exact_head_proof" "$rc" \
 		"Expected registry refusal despite legacy merged proof, with source/branch retained"
@@ -1001,8 +1001,8 @@ test_recoverable_cleanup_preserves_lock_acquired_after_guard() {
 	[[ -d "$wt_path" ]] || rc=1
 	wt_root=$("$GIT_BIN" -C "$wt_path" rev-parse --show-toplevel 2>/dev/null) || rc=1
 	metadata=$("$GIT_BIN" -C "$repo_path" worktree list --porcelain) || rc=1
-	printf '%s\n' "$metadata" | grep -Fqx "worktree $wt_root" || rc=1
-	printf '%s\n' "$metadata" | grep -Eq '^locked([[:space:]]|$)' || rc=1
+	grep -Fqx "worktree $wt_root" <<<"$metadata" || rc=1
+	grep -Eq '^locked([[:space:]]|$)' <<<"$metadata" || rc=1
 	assert_file_contains "$log_file" "worktree-skipped.*git-worktree-locked.*mode=skipped" || rc=1
 	print_result "recoverable_cleanup_preserves_lock_acquired_after_guard" "$rc" \
 		"Expected archive preparation to preserve a lock after a stale guard"
@@ -1050,7 +1050,7 @@ test_recoverable_cleanup_preserves_lease_loss_after_archive() {
 	fi
 	[[ -d "$wt_path" ]] || rc=1
 	metadata=$("$GIT_BIN" -C "$repo_path" worktree list --porcelain) || rc=1
-	printf '%s\n' "$metadata" | grep -Fqx "worktree $wt_root" || rc=1
+	grep -Fqx "worktree $wt_root" <<<"$metadata" || rc=1
 	jq -e '.phase == "archived" and .source.capture_policy == "git-only"
 		and .source_removal_outcome == "pending"' \
 		"$trash_root"/.producer-transactions/*/journal.json >/dev/null || rc=1
@@ -1135,8 +1135,8 @@ test_permanent_helper_preserves_git_locked_worktree() {
 	[[ -d "$wt_path" ]] || rc=1
 	wt_root=$("$GIT_BIN" -C "$wt_path" rev-parse --show-toplevel 2>/dev/null) || rc=1
 	metadata=$("$GIT_BIN" -C "$repo_path" worktree list --porcelain 2>/dev/null) || rc=1
-	printf '%s\n' "$metadata" | grep -Fqx "worktree $wt_root" || rc=1
-	printf '%s\n' "$metadata" | grep -Eq '^locked([[:space:]]|$)' || rc=1
+	grep -Fqx "worktree $wt_root" <<<"$metadata" || rc=1
+	grep -Eq '^locked([[:space:]]|$)' <<<"$metadata" || rc=1
 	assert_file_contains "$log_file" "worktree-skipped.*git-worktree-locked.*mode=skipped" || rc=1
 	print_result "permanent_helper_preserves_git_locked_worktree" "$rc" \
 		"Expected locked worktree path and metadata to remain. Log: $(cat "$log_file" 2>/dev/null)"
