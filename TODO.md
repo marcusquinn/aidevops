@@ -110,6 +110,14 @@ Tasks with no open blockers - ready to work on. Use `/ready` to refresh this lis
 <!--TOON:ready[0]{id,desc,owner,tags,est,logged}:
 -->
 
+- [ ] t19532 An interrupted routines re-scaffold permanently disables every routine #auto-dispatch #priority:high #type:bug tier:standard ref:GH#41466 logged:2026-12-05 -> [todo/tasks/t19532-brief.md]
+
+- [ ] t19533 A rejected routines registry stops every routine with no alert, and the health tool disagrees #auto-dispatch #priority:medium #type:bug tier:standard ref:GH#41467 logged:2026-12-05 -> [todo/tasks/t19533-brief.md]
+
+- [ ] t19531 Transient systemd-run offload is gated by a redundant systemctl --user liveness probe #auto-dispatch #priority:low #type:bug tier:standard ref:GH#41465 logged:2026-12-05 -> [todo/tasks/t19531-brief.md]
+
+- [ ] t19534 aidevops check-routines is documented in always-loaded guidance but absent from the CLI #auto-dispatch #priority:low #type:bug tier:standard ref:GH#41469 logged:2026-12-05 -> [todo/tasks/t19534-brief.md]
+
 - [ ] t19519 worker-watchdog still picks its scheduler backend from a systemctl --user exit code #auto-dispatch #priority:medium #type:bug tier:standard ref:GH#41361 logged:2026-12-04 -> [todo/tasks/t19519-brief.md]
 
 - [x] t19500 Follow-up to PR #41257: scheduler enable failure can abort setup.sh, and the shared systemd host check is unused #auto-dispatch #priority:high #type:bug tier:standard ref:GH#41260 logged:2026-12-03 -> [todo/tasks/t19500-brief.md] pr:#41269 completed:2026-12-03
