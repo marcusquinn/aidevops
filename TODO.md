@@ -2655,7 +2655,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [ ] t19490 PQC audit Phase 2: strengthen present-day security (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41228
 
-- [ ] t19540 PQC Phase 2 batch 1: keyed-hash credential comparison and PQ-hybrid SSH KEX guidance #auto-dispatch #enhancement #interactive tier:standard ~25m ref:GH#41505 logged:2026-12-05 -> [todo/tasks/t19540-brief.md]
+- [x] t19540 PQC Phase 2 batch 1: keyed-hash credential comparison and PQ-hybrid SSH KEX guidance #auto-dispatch #enhancement #interactive tier:standard ~25m ref:GH#41505 logged:2026-12-05 -> [todo/tasks/t19540-brief.md] pr:#41507 completed:2026-12-05
 
 - [ ] t19491 PQC audit Phase 3: protect long-lived confidential data with ML-KEM hybrid envelopes (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41229
 
@@ -6332,7 +6332,7 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 
 - [ ] t19513 Systemic design: make ownership, capability, gate and outcome state structural #enhancement #parent ref:GH#41325
 
-- [ ] t19527 worktree cleanup: delete process census providers, root cwd inspector and census docs (#41439 part 3, final) #auto-dispatch #bug ref:GH#41445
+- [x] t19527 worktree cleanup: delete process census providers, root cwd inspector and census docs (#41439 part 3, final) #auto-dispatch #bug ref:GH#41445 pr:#41492 completed:2026-12-05
 
 - [x] t19525 worktree cleanup: remove process cwd census from the shell removal guard and its callers (#41439 part 2a) #auto-dispatch #bug #fix-the-fixer ref:GH#41443 pr:#41449 completed:2026-12-05
 
