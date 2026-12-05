@@ -1243,6 +1243,52 @@ _privacy_custom_candidate_ordinals() {
 }
 
 #######################################
+# Resolve the origin default-branch ref, verified to name a commit (GH#41419).
+# refs/remotes/origin/HEAD can outlive a default-branch rename and dangle;
+# trusting it made merge-base fail and silently widened scans to the empty
+# tree. Falls back to origin/main, then origin/master.
+# Outputs: full ref name on stdout; a dangling-pointer warning on stderr
+# Returns: 0 resolved, 1 no verified default ref
+#######################################
+privacy_resolve_default_remote_ref() {
+	local head_ref="" candidate=""
+	head_ref=$(git symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null) || head_ref=""
+	[[ "$head_ref" == refs/remotes/origin/* ]] || head_ref=""
+	if [[ -n "$head_ref" ]]; then
+		if git rev-parse --verify --quiet "${head_ref}^{commit}" >/dev/null 2>&1; then
+			printf '%s\n' "$head_ref"
+			return 0
+		fi
+		privacy_log WARN "origin/HEAD points at missing ${head_ref#refs/remotes/}; run canonical-recovery-helper.sh follow-default --repo <canonical-checkout> --issue <N> --confirm FOLLOW_CANONICAL_DEFAULT"
+	fi
+	for candidate in refs/remotes/origin/main refs/remotes/origin/master; do
+		if git rev-parse --verify --quiet "${candidate}^{commit}" >/dev/null 2>&1; then
+			printf '%s\n' "$candidate"
+			return 0
+		fi
+	done
+	return 1
+}
+
+#######################################
+# Diff base for a new-branch push: the merge base with the verified default
+# ref, or the empty tree when none is known (full scan, GH#20225).
+# Arguments: $1=head SHA
+# Outputs: base commit or empty-tree SHA
+#######################################
+_privacy_new_branch_diff_base() {
+	local head_sha="$1"
+	local default_ref="" diff_base=""
+	default_ref=$(privacy_resolve_default_remote_ref) || default_ref=""
+	if [[ -n "$default_ref" ]]; then
+		diff_base=$(git merge-base "$head_sha" "$default_ref" 2>/dev/null) || diff_base=""
+	fi
+	[[ -n "$diff_base" ]] || diff_base=$(git hash-object -t tree /dev/null)
+	printf '%s\n' "$diff_base"
+	return 0
+}
+
+#######################################
 # Scan all added diff lines for private-key material.
 # Arguments:
 #   $1 - base SHA (remote tip); may be all zeros for a new branch push
@@ -1256,11 +1302,7 @@ privacy_scan_secret_material_diff() {
 	local diff_base="$base_sha"
 
 	if [[ "$base_sha" =~ ^0+$ ]]; then
-		local default_branch
-		default_branch=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||') || default_branch=""
-		[[ -z "$default_branch" ]] && default_branch="main"
-		diff_base=$(git merge-base "$head_sha" "origin/""${default_branch}" 2>/dev/null) || diff_base=""
-		[[ -z "$diff_base" ]] && diff_base=$(git hash-object -t tree /dev/null)
+		diff_base=$(_privacy_new_branch_diff_base "$head_sha")
 	fi
 
 	local diff_output
@@ -1385,16 +1427,7 @@ privacy_scan_diff() {
 	# base with the default branch instead (or fall back to empty tree).
 	local diff_base="$base_sha"
 	if [[ "$base_sha" =~ ^0+$ ]]; then
-		local default_branch
-		default_branch=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||') || default_branch=""
-		if [[ -z "$default_branch" ]]; then
-			default_branch="main"
-		fi
-		diff_base=$(git merge-base "$head_sha" "origin/${default_branch}" 2>/dev/null) || diff_base=""
-		if [[ -z "$diff_base" ]]; then
-			# Fall back to the git empty tree
-			diff_base=$(git hash-object -t tree /dev/null)
-		fi
+		diff_base=$(_privacy_new_branch_diff_base "$head_sha")
 	fi
 
 	# Produce a unified diff of ADDED lines in the path filter
@@ -1537,10 +1570,7 @@ privacy_scan_public_diff() {
 
 	[[ -f "$entities_file" ]] || return 2
 	if [[ "$base_sha" =~ ^0+$ ]]; then
-		local default_branch
-		default_branch=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||') || default_branch="ma""in"
-		diff_base=$(git merge-base "$head_sha" "origin/${default_branch}" 2>/dev/null) || diff_base=""
-		[[ -z "$diff_base" ]] && diff_base=$(git hash-object -t tree /dev/null)
+		diff_base=$(_privacy_new_branch_diff_base "$head_sha")
 	fi
 	diff_output=$(git diff --unified=0 --no-color "$diff_base" "$head_sha" -- . 2>/dev/null) || return 2
 	# Keep raw file boundaries intact before the candidate filter drops headers.

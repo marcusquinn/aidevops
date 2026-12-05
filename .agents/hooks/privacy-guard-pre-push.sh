@@ -125,19 +125,48 @@ done
 # triggers a full scan — safer than falling back to HEAD, which may produce an
 # empty diff and silently bypass the privacy guard (GH#20225).
 # Priority: remote/HEAD (repo-configured) → remote/main → remote/master.
+# GH#41419: remote/HEAD can outlive a default-branch rename and dangle. Using
+# it fails merge-base and widens a one-commit push to a whole-repository scan,
+# so accept it only when it resolves to a commit. This stays inline rather
+# than calling a helper function so a copied hook tolerates helper skew.
 _default_remote_head=""
+_default_remote_dangling=""
 if [[ -n "$remote_name" ]]; then
 	_default_remote_head=$(git symbolic-ref "refs/remotes/${remote_name}/HEAD" 2>/dev/null)
 	[[ "$_default_remote_head" == "refs/remotes/${remote_name}/"* ]] || _default_remote_head=""
+	if [[ -n "$_default_remote_head" ]] &&
+		! git rev-parse --verify --quiet "${_default_remote_head}^{commit}" >/dev/null 2>&1; then
+		_default_remote_dangling="$_default_remote_head"
+		_default_remote_head=""
+	fi
 	if [[ -z "$_default_remote_head" ]]; then
 		for _candidate in "refs/remotes/${remote_name}/main" "refs/remotes/${remote_name}/master"; do
-			git rev-parse --verify "$_candidate" >/dev/null 2>&1
-			_status=$?
-			if [[ $_status -eq 0 ]]; then
+			if git rev-parse --verify --quiet "${_candidate}^{commit}" >/dev/null 2>&1; then
 				_default_remote_head="$_candidate"
 				break
 			fi
 		done
+	fi
+fi
+
+# A dangling remote/HEAD with no verified fallback leaves a new branch with no
+# scan base. Block with the repair instead of scanning every file (GH#41419).
+if [[ -n "$_default_remote_dangling" ]]; then
+	_dangling_message="${remote_name}/HEAD points at missing ${_default_remote_dangling#refs/remotes/}; run canonical-recovery-helper.sh follow-default --repo <canonical-checkout> --issue <N> --confirm FOLLOW_CANONICAL_DEFAULT"
+	if [[ -n "$_default_remote_head" ]]; then
+		privacy_log WARN "${_dangling_message} (scanning against ${_default_remote_head#refs/remotes/})"
+	else
+		_needs_default_base=0
+		for _ref_entry in "${_all_refs[@]}"; do
+			read -r _lr _ls _rr _rs <<<"$_ref_entry"
+			[[ -z "$_ls" || "$_ls" =~ ^0+$ ]] && continue
+			[[ -z "$_rs" || "$_rs" =~ ^0+$ ]] && _needs_default_base=1
+		done
+		if [[ "$_needs_default_base" -eq 1 ]]; then
+			privacy_log ERROR "${_dangling_message} — no verified default branch to diff a new branch against; blocking instead of scanning the whole repository"
+			exit 1
+		fi
+		privacy_log WARN "$_dangling_message"
 	fi
 fi
 
