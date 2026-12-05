@@ -203,14 +203,37 @@ printf 'PASS: worker-watchdog backend follows the shared resolver and never fall
 	submit_calls=0
 	probe_calls=0
 	fallback_calls="$HOME/offload-fallbacks"
-	aidevops_systemd_host() { [[ "$local_host" == 1 ]] || return 1; return 0; }
-	systemctl() { probe_calls=$((probe_calls + 1)); return "$probe_rc"; }
-	systemd-run() { submit_calls=$((submit_calls + 1)); return "$submit_rc"; }
-	setsid() { printf 'fallback\n' >>"$fallback_calls"; return 0; }
+	aidevops_systemd_host() {
+		[[ "$local_host" == 1 ]] || return 1
+		return 0
+	}
+	systemctl() {
+		probe_calls=$((probe_calls + 1))
+		return "$probe_rc"
+	}
+	systemd-run() {
+		submit_calls=$((submit_calls + 1))
+		return "$submit_rc"
+	}
+	setsid() {
+		printf 'fallback\n' >>"$fallback_calls"
+		return 0
+	}
 	# Join the stub child at the existing detach point, avoiding races in assertions.
-	disown() { local child_pid="$1"; wait "$child_pid"; return 0; }
-	_codegraph_resolve_bin() { printf 'fixture-codegraph\n'; return 0; }
-	_codegraph_resolve_worktree() { local worktree="$1"; printf '%s\n' "$worktree"; return 0; }
+	disown() {
+		local child_pid="$1"
+		wait "$child_pid"
+		return 0
+	}
+	_codegraph_resolve_bin() {
+		printf 'fixture-codegraph\n'
+		return 0
+	}
+	_codegraph_resolve_worktree() {
+		local worktree="$1"
+		printf '%s\n' "$worktree"
+		return 0
+	}
 	_codegraph_new_lifecycle_context() {
 		AIDEVOPS_LIFECYCLE_STATE_DIR="$HOME/lifecycle"
 		AIDEVOPS_CODEGRAPH_GENERATION_ID=fixture-generation
@@ -245,4 +268,54 @@ printf 'PASS: worker-watchdog backend follows the shared resolver and never fall
 	launch_offload_pair
 	[[ "$submit_calls" -eq 14 && "$probe_calls" -eq 0 && "$(wc -l <"$fallback_calls")" -eq 6 ]]
 	printf 'PASS: non-systemd hosts and explicit opt-outs never attempt submission\n'
+
+	unset AIDEVOPS_SKIP_SYSTEMD_CLEANUP_SERVICE AIDEVOPS_CODEGRAPH_FORCE_NO_SYSTEMD
+	# Restore the real shared host gate and simulate macOS with binaries present.
+	# shellcheck source=../platform-detect.sh
+	AIDEVOPS_PLATFORM_LIBRARY_ONLY=1 source "$TEST_SCRIPTS_DIR/platform-detect.sh"
+	uname() {
+		printf 'Darwin\n'
+		return 0
+	}
+	launch_offload_pair
+	[[ "$submit_calls" -eq 14 && "$probe_calls" -eq 0 && "$(wc -l <"$fallback_calls")" -eq 8 ]]
+	printf 'PASS: the shared host gate prevents offload attempts on macOS\n'
 )
+
+# Explicit runtime verification on a systemd host with a working user manager.
+# Use harmless payloads, not repository cleanup or a real CodeGraph index build.
+if [[ "${1:-}" == --systemd-runtime ]]; then
+	(
+		# shellcheck source=../pulse-dispatch-preflight-lib.sh
+		source "$TEST_SCRIPTS_DIR/pulse-dispatch-preflight-lib.sh"
+		# shellcheck source=../codegraph-worktree-init-helper.sh
+		source "$TEST_SCRIPTS_DIR/codegraph-worktree-init-helper.sh" help >/dev/null
+		aidevops_systemd_host
+		LOGFILE="$HOME/runtime-cleanup.log"
+		_CODEGRAPH_LOG_DIR="$HOME"
+		_CODEGRAPH_LOG_FILE="$HOME/runtime-codegraph.log"
+		_CODEGRAPH_STATE_DIR="$HOME/runtime-state"
+		# Keep the lifecycle/index payload local and inert; exercise the real
+		# submission paths, unit properties, and user manager in both launchers.
+		_SCRIPT_PATH=$(type -P true)
+		_codegraph_resolve_bin() {
+			type -P true
+			return 0
+		}
+		_codegraph_new_lifecycle_context() {
+			AIDEVOPS_LIFECYCLE_STATE_DIR="$HOME/lifecycle"
+			AIDEVOPS_CODEGRAPH_GENERATION_ID=runtime-fixture
+			AIDEVOPS_CODEGRAPH_RUN_ID=runtime-fixture
+			return 0
+		}
+		_preflight_launch_async_cleanup "$_SCRIPT_PATH" "$HOME/runtime-payload.log" offload-test
+		_codegraph_launch "$TEST_SCRIPTS_DIR/../.." "41465-$$"
+		grep -q 'cleanup started in an isolated transient user service' "$LOGFILE"
+		grep -q 'status=submitted mode=systemd' "$_CODEGRAPH_LOG_FILE"
+		if grep -q 'fallback' "$LOGFILE" "$_CODEGRAPH_LOG_FILE"; then
+			printf 'FAIL: real user-manager submission used a fallback\n' >&2
+			exit 1
+		fi
+		printf 'PASS: both real systemd-run user submissions created transient units (inert payloads)\n'
+	)
+fi
