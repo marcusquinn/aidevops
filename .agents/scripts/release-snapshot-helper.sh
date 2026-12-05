@@ -37,6 +37,56 @@ _release_gh_read_backoff() {
 	return 0
 }
 
+# gh-transport local admission deferral (GH#41543): the request was never sent
+# (attempted=false), so waiting out the advertised retry_at and re-reading is
+# safe. Returns 0 only when the marker and attempted=false are both present.
+_release_gh_read_is_deferral() {
+	local error_text="$1"
+	[[ "$error_text" == *"error_kind=github-api-read-deferred"* && "$error_text" == *"attempted=false"* ]] || return 1
+	return 0
+}
+
+# Waits for a local-admission deferral to clear. Bound (seconds) comes from
+# RELEASE_SNAPSHOT_DEFER_BOUND (default 300, cap 900); the per-read deferral cap
+# from RELEASE_SNAPSHOT_DEFER_MAX (default 3, cap 10). Jitter seconds come from
+# RELEASE_SNAPSHOT_DEFER_JITTER (default 1, cap 10). Sets
+# _RELEASE_GH_READ_DEFER_REASON on failure. Returns 0 after waiting, 1 otherwise.
+# Usage: _release_gh_read_defer_wait <stderr-text> <deferrals-so-far>
+_release_gh_read_defer_wait() {
+	local error_text="$1"
+	local used="$2"
+	local bound="${RELEASE_SNAPSHOT_DEFER_BOUND:-300}"
+	local cap="${RELEASE_SNAPSHOT_DEFER_MAX:-3}"
+	local jitter="${RELEASE_SNAPSHOT_DEFER_JITTER:-1}"
+	local retry_at=""
+	local now=""
+	local wait_secs=0
+	[[ "$bound" =~ ^[0-9]{1,3}$ ]] && ((10#$bound <= 900)) || bound=300
+	[[ "$cap" =~ ^[0-9]{1,2}$ ]] && ((10#$cap <= 10)) || cap=3
+	[[ "$jitter" =~ ^[0-9]{1,2}$ ]] && ((10#$jitter <= 10)) || jitter=1
+	_RELEASE_GH_READ_DEFER_REASON=""
+	if [[ "$error_text" =~ retry_at=([0-9]+)([.][0-9]+)? ]]; then
+		retry_at="${BASH_REMATCH[1]}"
+		[[ -z "${BASH_REMATCH[2]}" ]] || retry_at=$((10#$retry_at + 1))
+	else
+		_RELEASE_GH_READ_DEFER_REASON="no retry_at advertised"
+		return 1
+	fi
+	if ((used >= 10#$cap)); then
+		_RELEASE_GH_READ_DEFER_REASON="deferral cap ${cap} reached, retry_at=${retry_at}"
+		return 1
+	fi
+	now=$(date +%s)
+	wait_secs=$((10#$retry_at - now))
+	((wait_secs >= 0)) || wait_secs=0
+	if ((wait_secs > 10#$bound)); then
+		_RELEASE_GH_READ_DEFER_REASON="retry_at=${retry_at} is ${wait_secs}s away, beyond ${bound}s bound"
+		return 1
+	fi
+	sleep $((wait_secs + 10#$jitter))
+	return 0
+}
+
 # Keep transport diagnostics useful without forwarding multiline output, terminal
 # controls, credential-bearing URLs, tokens or private paths into release logs.
 # Redact before truncating so a token at the boundary cannot leak a prefix.
@@ -91,6 +141,7 @@ _release_snapshot_gh_read() {
 	local error_file=""
 	local error_text=""
 	local cause=""
+	local deferrals=0
 	max_attempts=$(_release_gh_read_attempts)
 	error_file=$(mktemp) || return 1
 	while [[ "$attempt" -le "$max_attempts" ]]; do
@@ -108,6 +159,15 @@ _release_snapshot_gh_read() {
 				return 1
 			fi
 			cause="invalid JSON response"
+		elif _release_gh_read_is_deferral "$error_text"; then
+			if _release_gh_read_defer_wait "$error_text" "$deferrals"; then
+				deferrals=$((deferrals + 1))
+				printf 'release-snapshot: %s: local admission deferral; retrying after wait (%s)\n' "$purpose" "$deferrals" >&2
+				continue
+			fi
+			rm -f "$error_file"
+			printf 'release-snapshot: %s: GitHub read deferred (exit %s, attempt %s; %s); retry after the reset: %s\n' "$purpose" "$status" "$attempt" "$_RELEASE_GH_READ_DEFER_REASON" "$(_release_gh_read_diagnostic "$error_text")" >&2
+			return 1
 		elif [[ "$error_text" =~ HTTP[[:space:]]5[0-9][0-9] ]]; then
 			cause="HTTP 5xx"
 		elif [[ "$error_text" =~ (unexpected\ end\ of\ JSON\ input|invalid\ character) ]]; then
