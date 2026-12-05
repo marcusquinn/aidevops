@@ -16,6 +16,9 @@ export AIDEVOPS_LIFECYCLE_STATE_DIR="$TEST_ROOT/lifecycle-state"
 # transports inside the fixture instead of the user's worktree base.
 export AIDEVOPS_WORKTREE_BASE_DIR="$TEST_ROOT/worktrees"
 export REMOTE_BRANCH_CLEANUP_STUB_CLOSED_JSON="$TEST_ROOT/closed-prs.json"
+# Full PR history served to per-branch head lookups (GH#41365), including PRs
+# older than the bounded bulk window.
+export REMOTE_BRANCH_CLEANUP_STUB_LOOKUP_JSON="$TEST_ROOT/lookup-prs.json"
 
 fail() {
 	local message="$1"
@@ -153,6 +156,17 @@ printf '%s|%s\n' "${AIDEVOPS_GH_ROUTE_DECISION:-}" "$*" >>"${REMOTE_BRANCH_CLEAN
 [[ "${1:-}" == "api" ]] || exit 1
 endpoint="${2:-}"
 case "$endpoint" in
+*"pulls?state=all&head="*)
+	[[ "${REMOTE_BRANCH_CLEANUP_STUB_LOOKUP_FAIL:-0}" != "1" ]] || exit 1
+	head="${endpoint#*head=}"
+	head="${head%%&*}"
+	ref="${head##*%3A}"
+	if [[ -f "${REMOTE_BRANCH_CLEANUP_STUB_LOOKUP_JSON:-}" ]]; then
+		jq -c --arg ref "$ref" '[.[] | select(.head.ref == $ref)]' "$REMOTE_BRANCH_CLEANUP_STUB_LOOKUP_JSON"
+	else
+		printf '%s\n' '[]'
+	fi
+	;;
 *"pulls?state=open&per_page=100&page=1"*)
 	if [[ "${REMOTE_BRANCH_CLEANUP_STUB_FULL_PAGE:-0}" == "1" ]]; then
 		jq -cn '[range(0; 100) | {head: {ref: ("open-pr-" + (. | tostring))}, merged_at: null}]'
@@ -208,9 +222,10 @@ closed_pr_row() {
 	local sha="$3"
 	local merged="$4"
 	local full_name="$5"
+	local state="${6:-closed}"
 	jq -cn --argjson n "$number" --arg ref "$ref" --arg sha "$sha" \
-		--arg merged "$merged" --arg full_name "$full_name" \
-		'{number: $n, merged_at: (if $merged == "1" then "2026-01-01T00:00:00Z" else null end),
+		--arg merged "$merged" --arg full_name "$full_name" --arg state "$state" \
+		'{number: $n, state: $state, merged_at: (if $merged == "1" then "2026-01-01T00:00:00Z" else null end),
 		  head: {ref: $ref, sha: $sha, repo: {full_name: $full_name}}}'
 	return 0
 }
@@ -248,6 +263,19 @@ setup_pr_evidence_fixtures() {
 	make_commit "$repo" closed-after-2.txt post-close
 	git -C "$repo" push -q origin closed-after
 
+	# GH#41365: PRs older than the bulk window, reachable only by head lookup.
+	local old_exact_sha old_after_head old_open_sha
+	make_branch "$repo" old-merged-exact old-merged-exact.txt old-merged-exact
+	old_exact_sha=$(git -C "$repo" rev-parse HEAD)
+
+	make_branch "$repo" old-merged-after old-merged-after.txt old-merged-after
+	old_after_head=$(git -C "$repo" rev-parse HEAD)
+	make_commit "$repo" old-merged-after-2.txt post-merge
+	git -C "$repo" push -q origin old-merged-after
+
+	make_branch "$repo" old-open old-open.txt old-open
+	old_open_sha=$(git -C "$repo" rev-parse HEAD)
+
 	git -C "$repo" checkout -q main
 	rows+=("$(closed_pr_row 101 squash-exact "$exact_sha" 1 "$slug")")
 	rows+=("$(closed_pr_row 102 squash-after "$after_head" 1 "$slug")")
@@ -256,6 +284,10 @@ setup_pr_evidence_fixtures() {
 	rows+=("$(closed_pr_row 105 closed-exact "$closed_exact_sha" 0 "$slug")")
 	rows+=("$(closed_pr_row 106 closed-after "$closed_after_head" 0 "$slug")")
 	printf '%s\n' "${rows[@]}" | jq -cs '.' >"$REMOTE_BRANCH_CLEANUP_STUB_CLOSED_JSON"
+	rows+=("$(closed_pr_row 7 old-merged-exact "$old_exact_sha" 1 "$slug")")
+	rows+=("$(closed_pr_row 8 old-merged-after "$old_after_head" 1 "$slug")")
+	rows+=("$(closed_pr_row 9 old-open "$old_open_sha" 0 "$slug" open)")
+	printf '%s\n' "${rows[@]}" | jq -cs '.' >"$REMOTE_BRANCH_CLEANUP_STUB_LOOKUP_JSON"
 	return 0
 }
 
@@ -348,6 +380,57 @@ run_dry_run_assertions() {
 	output=$(PATH="$gh_bin:$PATH" bash "$HELPER" --repo "$repo" --skip-fetch --include-closed-pr)
 	assert_row "$output" would-del closed-exact "closed PR #105 head SHA (--include-closed-pr)" "exact closed PR head is a candidate with --include-closed-pr"
 	assert_row "$output" review closed-after "tip differs from closed PR #106 head" "post-close commits require review"
+	run_head_lookup_assertions "$repo"
+	return 0
+}
+
+# GH#41365: PRs older than the bulk window are found by budgeted head lookups.
+run_head_lookup_assertions() {
+	local repo="$1"
+	local output gh_calls lookup_count rc=0
+	local gh_bin="$TEST_ROOT/bin"
+	local gh_call_log="$TEST_ROOT/gh-lookup-calls.log"
+
+	: >"$gh_call_log"
+	output=$(REMOTE_BRANCH_CLEANUP_GH_CALL_LOG="$gh_call_log" \
+		PATH="$gh_bin:$PATH" bash "$HELPER" --repo "$repo" --skip-fetch)
+	gh_calls=$(<"$gh_call_log")
+	assert_row "$output" would-del old-merged-exact "merged PR #7 head SHA" "old merged PR head beyond the bulk window is a deletion candidate"
+	assert_row "$output" review old-merged-after "tip differs from merged PR #8 head" "old merged PR with post-merge commits requires review"
+	assert_row "$output" skip old-open "open PR exists" "open PR found by head lookup protects the branch"
+	assert_row "$output" review fork-same-name "unmerged/no closed evidence" "head lookup ignores same-named fork PR evidence"
+	assert_row "$output" review closed-exact "unmerged/no closed evidence" "head lookup closed PR is not evidence without --include-closed-pr"
+	assert_row "$output" would-del squash-exact "merged PR #101 head SHA" "bulk evidence still classifies recent merged PRs"
+	assert_contains "$gh_calls" "remote-branch-cleanup-pr-head-lookup-rest|api repos/" "head lookups use attributed REST reads"
+	assert_contains "$output" "PR head lookups: used=7 max=500" "only branches without bulk evidence are looked up"
+
+	: >"$gh_call_log"
+	output=$(REMOTE_BRANCH_CLEANUP_GH_CALL_LOG="$gh_call_log" \
+		PATH="$gh_bin:$PATH" bash "$HELPER" --repo "$repo" --skip-fetch --max-lookups 2)
+	gh_calls=$(<"$gh_call_log")
+	lookup_count=$(grep -cF "pulls?state=all&head=" <<<"$gh_calls" || true)
+	[[ "$lookup_count" -eq 2 ]] || fail "head lookups stay within --max-lookups (count=$lookup_count)"
+	pass "head lookups stay within --max-lookups"
+	assert_row "$output" review old-merged-exact "lookup budget exhausted" "branch beyond the lookup budget stays in review"
+	assert_contains "$output" "rerun with a higher --max-lookups" "budget exhaustion explains how to continue"
+
+	: >"$gh_call_log"
+	output=$(REMOTE_BRANCH_CLEANUP_GH_CALL_LOG="$gh_call_log" REMOTE_BRANCH_CLEANUP_STUB_LOOKUP_FAIL=1 \
+		PATH="$gh_bin:$PATH" bash "$HELPER" --repo "$repo" --skip-fetch 2>&1)
+	gh_calls=$(<"$gh_call_log")
+	lookup_count=$(grep -cF "pulls?state=all&head=" <<<"$gh_calls" || true)
+	[[ "$lookup_count" -eq 1 ]] || fail "a failed head lookup stops further lookups (count=$lookup_count)"
+	pass "a failed head lookup stops further lookups"
+	assert_row "$output" review old-merged-exact "PR lookup unavailable" "failed head lookup never authorizes deletion"
+	assert_contains "$output" "PR head lookup failed" "failed head lookup is reported"
+
+	if output=$(bash "$HELPER" --repo "$repo" --skip-fetch --max-lookups many 2>&1); then
+		fail "non-numeric --max-lookups must be rejected"
+	else
+		rc=$?
+	fi
+	[[ "$rc" -eq 1 ]] || fail "non-numeric --max-lookups returns 1 (rc=$rc)"
+	assert_contains "$output" "--max-lookups requires a non-negative integer" "invalid --max-lookups is explained"
 	return 0
 }
 
@@ -460,6 +543,9 @@ run_apply_assertions() {
 	assert_ref_exists "$repo" squash-after "apply preserves post-merge commits"
 	assert_ref_exists "$repo" fork-same-name "apply preserves branch matched only by a fork PR"
 	assert_ref_exists "$repo" closed-exact "apply preserves closed PR branch without --include-closed-pr"
+	assert_ref_missing "$repo" old-merged-exact "apply deletes old merged PR head found by head lookup"
+	assert_ref_exists "$repo" old-merged-after "apply preserves post-merge commits found by head lookup"
+	assert_ref_exists "$repo" old-open "apply preserves branch with an open PR found by head lookup"
 	assert_ref_exists "$repo" unmerged "apply preserves unmerged branch"
 	assert_ref_exists "$repo" open-pr "apply preserves open PR branch"
 	assert_ref_exists "$repo" active-worktree "apply preserves active worktree branch"

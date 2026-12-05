@@ -17,11 +17,12 @@ import json
 from pathlib import Path
 import re
 
+from .branch import derive
 from .host import git, locked, metadata_directory, nothing_to_lose, run
 from .owners import OwnerCheck
 from .review import idle_shape, unfinished
 
-__all__ = ["evidence", "prefetch", "references", "repository"]
+__all__ = ["derives_references", "evidence", "prefetch", "references", "repository"]
 
 # Non-consuming boundaries: adjacent references such as repo-gh42-pr9001 must both
 # be found, because one closed reference must never authorize removal while the
@@ -187,6 +188,14 @@ def _unsafe_to_remove(path: Path, owner: OwnerCheck, verdict: dict,
     return None if clean else detail
 
 
+def derives_references(path: Path, slug: str) -> bool:
+    """Report whether a nameless worktree may take references from its branch.
+
+    The unreferenced idle shape is judged by idleness alone and keeps doing so.
+    """
+    shape = idle_shape(path.name, slug)
+    return not references(path.name) and not (shape and shape[0].kind is None)
+
 def evidence(path: Path, owner: OwnerCheck | None, cache: dict,
              *, timeout: int = 60) -> dict:
     """Decide one worktree, reporting the first missing proof as the reason.
@@ -201,6 +210,9 @@ def evidence(path: Path, owner: OwnerCheck | None, cache: dict,
     reason = _preconditions(path, owner)
     if reason is None:
         reason = _identity(path, found, verdict, timeout)
+    if reason == "reference-unknown" and not found:
+        found, reason = derive(path, verdict["repository"], cache, timeout)
+        verdict["references"] = [f"{kind}{number}" for kind, number in found]
     if reason is None:
         query = Query(verdict["repository"], cache, timeout)
         reason, finished = unfinished(

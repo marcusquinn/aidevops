@@ -7,6 +7,10 @@ _full_loop_snapshot_retry_eligible() {
 	local repo="$1"
 	local source_pr="$2"
 	release_lane_read "$repo" || return 1
+	if _release_lane_abandoned_snapshot_reservation "$_AIDEVOPS_RELEASE_LANE_JSON"; then
+		jq -e --argjson pr "$source_pr" '.source_pr == $pr' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" >/dev/null
+		return $?
+	fi
 	jq -e --argjson pr "$source_pr" '
 		.active == true and .source_pr == $pr and .phase == "reserved"
 		and .tag == null and .terminal_receipt == null
@@ -33,6 +37,39 @@ _full_loop_snapshot_previous_matches_lane() {
 				.pr == $entry.pr and ($entry.merge == null or .merge == $entry.merge))))
 	' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" >/dev/null
 	return $?
+}
+
+# Resolve only the abandoned lane's reviewed manifest, including an interrupted
+# lane-first authorization migration. This never discovers a newer main tip.
+#aidevops:trust-boundary
+_full_loop_snapshot_abandoned_retry_manifest() {
+	local previous="$1"
+	local assertion="$2"
+	local lane_sources=""
+	local reviewed="$previous"
+	lane_sources=$(jq -er '.expected_sources' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+	if jq -e '.snapshot_manifest_bound == true' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" >/dev/null; then
+		reviewed="$lane_sources"
+		if [[ -n "$previous" ]] && ! release_authorization_subset "$previous" "$reviewed"; then
+			printf 'Snapshot retry refused: lane and persisted authorization differ\n' >&2
+			return 1
+		fi
+	else
+		if [[ -n "$previous" ]]; then
+			_full_loop_snapshot_previous_matches_lane "$previous" "$reviewed" || return 1
+		fi
+		# A legacy subset is not the full snapshot manifest. Preserve omission;
+		# capture verifies any explicit assertion against the unchanged pin.
+		printf '%s\n' "$assertion"
+		return 0
+	fi
+	if [[ -n "$assertion" ]] &&
+		[[ "$(_full_loop_recovery_resolve_lane_authorization "$assertion" "$reviewed")" != "$reviewed" ]]; then
+		printf 'Snapshot retry refused: assertion differs from the original reviewed snapshot manifest\n' >&2
+		return 1
+	fi
+	printf '%s\n' "$lane_sources"
+	return 0
 }
 
 #aidevops:trust-boundary

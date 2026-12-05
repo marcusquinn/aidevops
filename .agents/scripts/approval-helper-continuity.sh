@@ -12,6 +12,7 @@
 [[ -n "${_APPROVAL_HELPER_CONTINUITY_LOADED:-}" ]] && return 0
 _APPROVAL_HELPER_CONTINUITY_LOADED=1
 _APPROVAL_LABELED_EVENT="labeled"
+_APPROVAL_UNLABELED_EVENT="unlabeled"
 # Worker-observability classification (t3077); not scope-bearing.
 _APPROVAL_OBSERVABILITY_LABEL="fix-the-fixer"
 # GH#37762: dispatch hold toggled by signed permission requests/decisions.
@@ -60,6 +61,23 @@ _approval_continuity_is_repository_status_default() {
 	local actor_id="$4"
 	local actor_type="$5"
 	[[ "$event" == "$_APPROVAL_LABELED_EVENT" && "$subject" == "$_APPROVAL_AVAILABLE_LABEL" ]] || return 1
+	[[ "$actor" == "github-actions[bot]" ]] || return 1
+	[[ "$actor_id" == "$_APPROVAL_GITHUB_ACTIONS_BOT_ID" ]] || return 1
+	[[ "$actor_type" == "Bot" ]] || return 1
+	return 0
+}
+
+# GH#41400 #aidevops:trust-boundary — dependency-pass removals written by the
+# official Actions bot (sync-on-push closing a task). Removals only, and only
+# for the two labels the dependency pass clears; additions stay unauthorized.
+_approval_continuity_is_dependency_pass_removal() {
+	local event="$1"
+	local subject="$2"
+	local actor="$3"
+	local actor_id="$4"
+	local actor_type="$5"
+	[[ "$event" == "$_APPROVAL_UNLABELED_EVENT" ]] || return 1
+	[[ "$subject" == "status:blocked" || "$subject" == "needs-dependency" ]] || return 1
 	[[ "$actor" == "github-actions[bot]" ]] || return 1
 	[[ "$actor_id" == "$_APPROVAL_GITHUB_ACTIONS_BOT_ID" ]] || return 1
 	[[ "$actor_type" == "Bot" ]] || return 1
@@ -146,7 +164,7 @@ _approval_continuity_label_replay_matches() {
 _approval_continuity_reconciled_labels_match() {
 	local signed="$1" snapshot="$2" rows="$3" label=""
 	for label in auto-dispatch needs-maintainer-permissions needs-maintainer-review "$_APPROVAL_PERSISTENT_LABEL" \
-		status:available status:queued status:claimed status:in-progress status:in-review status:done status:blocked; do
+		status:available status:queued status:claimed status:in-progress status:in-review status:done status:blocked needs-dependency; do
 		_approval_continuity_label_replay_matches "$signed" "$snapshot" "$rows" "$label" || return 1
 	done
 	return 0
@@ -169,6 +187,11 @@ _approval_continuity_lifecycle_change_allowed() {
 	# so a removal (revocation path) stales the signature.
 	# GH#38279: origin:/source: provenance labels from trusted redispatch
 	# transitions may be added or removed; they never widen scope.
+	# GH#41394: needs-dependency is the companion of status:blocked, set and
+	# cleared by the framework's dependency pass (and by approval's own
+	# status:available handoff). It only gates dispatch; it never widens scope.
+	# no-auto-dispatch stays outside this allowlist: its interchange with
+	# auto-dispatch is written by a bot actor that continuity does not authorize.
 	jq -e --argjson signed "$signed_lifecycle" --argjson self_hosting "$self_hosting" \
 		--arg observability "$_APPROVAL_OBSERVABILITY_LABEL" \
 		--arg persistent "$_APPROVAL_PERSISTENT_LABEL" \
@@ -176,7 +199,7 @@ _approval_continuity_lifecycle_change_allowed() {
 		--argjson tiers '["tier:simple","tier:standard","tier:thinking"]' '
 		def tier_label: . as $label | $tiers | index($label) != null;
 		def provenance_label: . as $label | $provenance | index($label) != null;
-		def allowed_label: . == "needs-maintainer-review" or . == "needs-maintainer-permissions" or . == "auto-dispatch" or . == "status:available" or . == "status:queued" or . == "status:claimed" or . == "status:in-progress" or . == "status:in-review" or . == "status:done" or . == "status:blocked" or . == $observability or tier_label or provenance_label;
+		def allowed_label: . == "needs-maintainer-review" or . == "needs-maintainer-permissions" or . == "auto-dispatch" or . == "status:available" or . == "status:queued" or . == "status:claimed" or . == "status:in-progress" or . == "status:in-review" or . == "status:done" or . == "status:blocked" or . == "needs-dependency" or . == $observability or tier_label or provenance_label;
 		def allowed_added_label: allowed_label or . == $persistent;
 		.lifecycle as $current |
 		($current.labels | map(.name)) as $current_labels |
@@ -216,7 +239,7 @@ _approval_continuity_self_hosting_audit() {
 	# the normal ordered timeline replay still authenticates every mutation.
 	audits=$(_approval_snapshot_v2_comments_json "$pages" "" conversation "$issued" "$number" "$slug" self-hosting-audit) || return 2
 	actor=$(jq -er --arg string_type "$_APPROVAL_CONTINUITY_JSON_STRING" 'select(length == 1) | .[0].actor | select(type == $string_type and length > 0)' <<<"$audits") || return 1
-	jq -e --arg actor "$actor" --arg issued "$issued" --arg added "$_APPROVAL_LABELED_EVENT" --arg removed "unlabeled" \
+	jq -e --arg actor "$actor" --arg issued "$issued" --arg added "$_APPROVAL_LABELED_EVENT" --arg removed "$_APPROVAL_UNLABELED_EVENT" \
 		--argjson tiers '["tier:simple","tier:standard","tier:thinking"]' '
 		[.[][]? | select(.created_at > $issued)
 		| select((.event == $added or .event == $removed) and ((.label.name // "") | startswith("tier:")))] as $changes
@@ -628,7 +651,7 @@ _approval_verify_locked_issue_continuity() {
 		renamed:title) [[ "$title_changed" -eq 1 ]] || return 1 ;;
 		labeled:"$_APPROVAL_OBSERVABILITY_LABEL" | unlabeled:"$_APPROVAL_OBSERVABILITY_LABEL") ;;
 		labeled:"$_APPROVAL_PERSISTENT_LABEL") ;; # GH#37993: add-only; unlabeled stays stale
-		assigned:* | unassigned:* | labeled:needs-maintainer-review | unlabeled:needs-maintainer-review | labeled:needs-maintainer-permissions | unlabeled:needs-maintainer-permissions | labeled:auto-dispatch | unlabeled:auto-dispatch | labeled:status:available | unlabeled:status:available | labeled:status:queued | unlabeled:status:queued | labeled:status:claimed | unlabeled:status:claimed | labeled:status:in-progress | unlabeled:status:in-progress | labeled:status:in-review | unlabeled:status:in-review | labeled:status:done | unlabeled:status:done | labeled:status:blocked | unlabeled:status:blocked | labeled:tier:simple | unlabeled:tier:simple | labeled:tier:standard | unlabeled:tier:standard | labeled:tier:thinking | unlabeled:tier:thinking) ;;
+		assigned:* | unassigned:* | labeled:needs-maintainer-review | unlabeled:needs-maintainer-review | labeled:needs-maintainer-permissions | unlabeled:needs-maintainer-permissions | labeled:auto-dispatch | unlabeled:auto-dispatch | labeled:status:available | unlabeled:status:available | labeled:status:queued | unlabeled:status:queued | labeled:status:claimed | unlabeled:status:claimed | labeled:status:in-progress | unlabeled:status:in-progress | labeled:status:in-review | unlabeled:status:in-review | labeled:status:done | unlabeled:status:done | labeled:status:blocked | unlabeled:status:blocked | labeled:needs-dependency | unlabeled:needs-dependency | labeled:tier:simple | unlabeled:tier:simple | labeled:tier:standard | unlabeled:tier:standard | labeled:tier:thinking | unlabeled:tier:thinking) ;;
 		# GH#38279: provenance toggles; the actor authorization below still applies.
 		labeled:* | unlabeled:*) _approval_continuity_is_provenance_label "$subject" || return 1 ;;
 		*) return 1 ;;
@@ -642,6 +665,9 @@ _approval_verify_locked_issue_continuity() {
 			[[ "$signed_has_status" -eq 0 && "$auto_dispatch_active" -eq 1 && "$saw_status_mutation" -eq 0 && "$saw_status_default" -eq 0 ]] || return 1
 			saw_status_default=1
 			saw_status_mutation=1
+			continue
+		fi
+		if _approval_continuity_is_dependency_pass_removal "$event" "$subject" "$actor" "$actor_id" "$actor_type"; then
 			continue
 		fi
 		actor_rc=0

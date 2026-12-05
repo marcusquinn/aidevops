@@ -101,7 +101,7 @@ _dlw_sealed_snapshot() {
 		esac
 		[[ "$branch" =~ gh-?${issue}([^0-9]|$) && -n "$path" && -d "$path" ]] || continue
 		class=$(_dlw_classify_reuse_candidate "$path" "$issue" "$repo") || return 1
-		status=$(git -C "$path" status --porcelain --ignored --untracked-files=all) || return 1
+		status=$(git -C "$path" -c core.quotePath=false status --porcelain --ignored --untracked-files=all) || return 1
 		head=$(git -C "$path" rev-parse HEAD) || return 1
 		# Unrelated default-branch commits must not wake a protected checkpoint.
 		# Only integration of its commits changes its ahead evidence.
@@ -152,12 +152,18 @@ _dlw_sealed_hold_record() {
 	return 0
 }
 
-# Ignored runtime artifacts that never represent task work (GH#41335). OpenCode
-# installs plugin dependencies under .opencode/ in every worktree it runs in
-# (generated .gitignore, package files, node_modules). Only ignored (`!! `)
-# entries qualify; untracked entries and every other ignored path stay dirty.
-# Keep in step with the .opencode list in pulse-canonical-recovery.sh
-# `_pcr_is_metadata_noise` (which classifies untracked canonical-checkout noise).
+# Ignored runtime artifacts that never represent task work (GH#41335, GH#41350).
+# OpenCode installs plugin dependencies under .opencode/ in every worktree it
+# runs in (generated .gitignore, package files, node_modules). Workers also run
+# the project's dependency install, leaving regenerable dependency/build caches
+# (node_modules/, .turbo/, .next/, .wxt/, .source/, playwright-report/,
+# test-results/, generated .husky/_/) at the root or under any package. Only
+# ignored (`!! `) entries qualify, and the cache must be a directory component
+# (a bare file named node_modules is not one). Untracked entries and every other
+# ignored path (.env*, scratch output) stay dirty.
+# The .opencode list mirrors `_pcr_is_metadata_noise` in
+# pulse-canonical-recovery.sh (untracked canonical-checkout noise); the cache
+# list is specific to ignored entries in worker worktrees and is not shared.
 # Args: $1 - one `git status --porcelain --ignored` entry. Returns 0 when noise.
 _dlw_is_ignored_runtime_artifact() {
 	local entry="$1"
@@ -167,16 +173,38 @@ _dlw_is_ignored_runtime_artifact() {
 		.opencode/.gitignore | .opencode/package.json | .opencode/package-lock.json | \
 		.opencode/bun.lock | .opencode/node_modules/*) return 0 ;;
 	esac
+	# The leading slash lets root-level and nested directories share one pattern.
+	case "/${entry:3}" in
+	*/node_modules/* | */.turbo/* | */.next/* | */.wxt/* | */.source/* | \
+		*/playwright-report/* | */test-results/* | */.husky/_/*) return 0 ;;
+	esac
 	return 1
+}
+
+# GH#41350: true only when HEAD is exactly the head of a merged PR from this
+# branch in this repository. A failed or malformed lookup returns 1 (hold).
+# Args: $1 - repo slug, $2 - HEAD sha, $3 - branch name (without refs/heads/).
+_dlw_head_is_merged_pr() {
+	local repo="$1" head="$2" branch="$3" merged=""
+	[[ -n "$repo" && -n "$head" && -n "$branch" ]] || return 1
+	merged=$(python3 -E -s -B -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from worker_lifecycle.merged_pull_requests import merged_head_pull_request
+repo, head, branch = sys.argv[2:]
+print("merged" if merged_head_pull_request(repo, head, branch) else "")
+' "${_DLW_SYSTEMD_MODULE_DIR}/../worker-lifecycle" "$repo" "$head" "refs/heads/$branch" 2>/dev/null) || return 1
+	[[ "$merged" == merged ]] || return 1
+	return 0
 }
 
 # Only empty generations qualify: even pushed task commits ahead of the default
 # are preserved. Unknown Git/GitHub evidence is never evidence of emptiness.
 _dlw_retire_empty_sealed() {
 	local path="$1" branch="$2" repo="$3"
-	local status="" base="" ahead="" prs="" output="" entry="" head=""
+	local status="" base="" ahead="" prs="" output="" entry="" head="" merged_head=0
 	_DLW_SEALED_REASON="evidence_unavailable"
-	status=$(git -C "$path" status --porcelain --ignored --untracked-files=all) || return 1
+	status=$(git -C "$path" -c core.quotePath=false status --porcelain --ignored --untracked-files=all) || return 1
 	while IFS= read -r entry; do
 		case "$entry" in
 		""|"?? .metadata_never_index") ;;
@@ -186,12 +214,15 @@ _dlw_retire_empty_sealed() {
 	base=$(git -C "$path" symbolic-ref refs/remotes/origin/HEAD) || return 1
 	[[ "$base" == refs/remotes/origin/* ]] || return 1
 	ahead=$(git -C "$path" rev-list --count "${base}..HEAD") || return 1
+	head=$(git -C "$path" rev-parse HEAD) || return 1
 	if [[ "$ahead" != 0 ]]; then
+		# GH#41350: a squash merge leaves the branch ahead of the default, so
+		# only an exact match with a merged PR's head proves it was delivered.
 		_DLW_SEALED_REASON="unpublished_commits"
-		return 1
+		_dlw_head_is_merged_pr "$repo" "$head" "$branch" || return 1
+		merged_head=1
 	fi
 	[[ -n "$repo" ]] || return 1
-	head=$(git -C "$path" rev-parse HEAD) || return 1
 	# Share the lifecycle's complete fork/parent/source lookup and exact HEAD
 	# matching. A failed lookup must hold, never authorize retirement.
 	prs=$(python3 -E -s -B -c '
@@ -207,5 +238,8 @@ print("open_pr" if matches_open_pull_request(open_pull_requests(repo), head, bra
 	# Exit zero alone is not proof: require the guarded retirement receipt and
 	# disappearance of the source before allowing a parallel fresh generation.
 	[[ ! -e "$path" ]] && jq -e '.status == "retired"' <<<"$output" >/dev/null || return 1
+	if [[ "$merged_head" == 1 ]]; then
+		echo "[dispatch_worker_launch] worktree_reuse_sealed_generation path_class=sealed_issue_generation reason=retired_merged_head action=retired no_wave_slot_spent=true" >>"${LOGFILE:-/dev/null}"
+	fi
 	return 0
 }

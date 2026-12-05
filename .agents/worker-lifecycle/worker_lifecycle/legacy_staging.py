@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import shlex
 import sqlite3
 import subprocess  # nosec B404 # exception classification; helpers execute fixed argv
 import time
+from uuid import UUID, uuid5
 
 from . import legacy_cleanup
 from .legacy_discovery import containers, managed_root
 from .legacy_options import advance, queue, retained_outcome
+from .owner_reconcile import reconcile_owner_runs
 from .process import ObservationUnavailable
 from .retirement import ArchiveTarget, retire_worktree
 
@@ -36,12 +39,17 @@ def _sweep_one(store, container, entry, context):
     kind, plan = entry
     repositories, adapter, options = context
     if kind == "retirement-planned":
+        # A dead owner's unfinished run row must not strand the staged tree (GH#41374).
+        # A run that stays unfinished (live or unobservable owner) is transient.
+        if reconcile_owner_runs(store, plan["generation_id"]):
+            raise ObservationUnavailable("owner-run-unfinished")
         outcome = retire_worktree(
             store, Path(plan["source"]), plan["generation_id"],
             ArchiveTarget(plan["repo"], plan["base"], Path(plan["output_root"])),
         )
         return {"path": container, "class": "lifecycle-staging",
-                "status": outcome.get("status", "retired")}
+                "status": outcome.get("status", "retired"),
+                **({"reason": outcome["reason"]} if "reason" in outcome else {})}
     if kind == "legacy-worktree-removal-planned":
         status = legacy_cleanup.retire(store, {"path": plan["source"]},
                                        repositories, adapter, options)
@@ -54,6 +62,56 @@ def _sweep_one(store, container, entry, context):
 
 
 STAGING_CURSOR = "legacy-staging-position"
+# Terminal escalation of a journaled container whose retirement keeps being refused.
+ESCALATED = "retirement-staging-escalated"
+OPERATOR_REVIEW = "needs-operator-review"
+# Raised for ProcessCensusUnavailable and the plain ValueError form alike.
+CENSUS_UNAVAILABLE = "proc-observation-unavailable"
+
+
+def recovery_command(store, plan, reason):
+    """Operator command that resumes the journaled retirement; it is never run here."""
+    registry = "~/.aidevops/agents/worker-lifecycle/worker-registry.py"
+    base = f"python3 -E -s -B {registry} --state-dir {shlex.quote(str(store.directory))}"
+    steps = []
+    if reason == "retirement-owner-evidence-changed":
+        steps.append(f"{base} reconcile")
+    steps.append(
+        f"{base} retire-worktree --path {shlex.quote(plan['source'])}"
+        f" --generation-id {plan['generation_id']} --repo {shlex.quote(plan['repo'])}"
+        f" --base-branch {shlex.quote(plan['base'])}"
+        f" --output-root {shlex.quote(plan['output_root'])}")
+    return " && ".join(steps)
+
+
+def escalate_container(store, container, entry, error, outcome):
+    """Report a permanently refused staged retirement once, with a recovery command.
+
+    The journal entry only suppresses repeat escalation; the sweep keeps retrying the
+    journaled retirement every pass, and nothing here grants removal authority. Only
+    a guard refusal (ValueError) escalates; transient I/O, database and process
+    census failures stay `retained` (GH#41374), including a failed escalation write,
+    which stays unrecorded so a later pass retries it.
+    """
+    kind, plan = entry
+    reason = outcome.get("reason", "unknown")
+    if (kind != "retirement-planned" or outcome.get("status") != "retained"
+            or not isinstance(error, ValueError) or reason == CENSUS_UNAVAILABLE):
+        return None
+    key = str(uuid5(UUID(plan["generation_id"]), "staging-escalated:" + container))
+    try:
+        with store.connection(write=True) as connection:
+            first = connection.execute(
+                "SELECT 1 FROM events WHERE event_id=?", (key,)).fetchone() is None
+            if first:
+                store._event(connection, key, {
+                    "type": ESCALATED, "generation_id": plan["generation_id"],
+                    "reason": reason})
+    except sqlite3.Error:
+        return None
+    return {"status": OPERATOR_REVIEW if first else "already-escalated",
+            "reason": reason, "classification": "terminal",
+            "recovery": recovery_command(store, plan, reason)}
 
 
 def sweep_staging(store, repositories, adapter, options, deadline=None):
@@ -88,6 +146,7 @@ def sweep_staging(store, repositories, adapter, options, deadline=None):
                                       (repositories, adapter, options)))
         except (ValueError, OSError, sqlite3.Error, ObservationUnavailable,
                 subprocess.SubprocessError) as error:
-            results.append({"path": container, "class": "staging",
-                            **retained_outcome({"path": container, "modern": False}, error)})
+            outcome = retained_outcome({"path": container, "modern": False}, error)
+            outcome = escalate_container(store, container, entry, error, outcome) or outcome
+            results.append({"path": container, "class": "staging", **outcome})
     return results

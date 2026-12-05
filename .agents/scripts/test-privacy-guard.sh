@@ -794,6 +794,49 @@ else
 	else
 		fail "hook dispatch: unknown default tip must not exempt entities (got $rc)"
 	fi
+
+	# GH#41419: origin/HEAD outlived a default-branch rename and now dangles.
+	# A new branch must diff against the live default, not the empty tree.
+	git -C "$HOOK_REPO" update-ref refs/remotes/origin/main "$MERGED_HEAD"
+	git -C "$HOOK_REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/dev
+	_run_hook origin "git@github.com:test/public.git" \
+		"refs/heads/renamed ${MERGED_HEAD} refs/heads/renamed 0000000000000000000000000000000000000000"
+	rc=$?
+	if [[ "$rc" -eq 0 ]] && grep -q 'points at missing origin/dev' "${TMP}/hook-output"; then
+		pass "hook dispatch: dangling origin/HEAD falls back to verified origin/main"
+	else
+		fail "hook dispatch: dangling origin/HEAD must not widen to a full scan (got $rc)"
+	fi
+	_run_hook origin "git@github.com:test/public.git" \
+		"refs/heads/renamed ${FEATURE_LEAK} refs/heads/renamed 0000000000000000000000000000000000000000"
+	rc=$?
+	if [[ "$rc" -eq 1 ]] && grep -q 'TODO.md:2:' "${TMP}/hook-output" &&
+		! grep -q 'TODO.md:1:' "${TMP}/hook-output"; then
+		pass "hook dispatch: dangling origin/HEAD reports only the pushed commit's lines"
+	else
+		fail "hook dispatch: dangling origin/HEAD must scan only pushed changes (got $rc)"
+	fi
+	git -C "$HOOK_REPO" update-ref -d refs/remotes/origin/main
+	_run_hook origin "git@github.com:test/public.git" \
+		"refs/heads/renamed ${MERGED_HEAD} refs/heads/renamed 0000000000000000000000000000000000000000"
+	rc=$?
+	if [[ "$rc" -eq 1 ]] && grep -q 'follow-default' "${TMP}/hook-output" &&
+		! grep -q 'TODO.md:1:' "${TMP}/hook-output"; then
+		pass "hook dispatch: dangling origin/HEAD without fallback blocks with the repair"
+	else
+		fail "hook dispatch: dangling origin/HEAD without fallback must block with repair (got $rc)"
+	fi
+	pushd "$HOOK_REPO" >/dev/null || exit 1
+	git update-ref refs/remotes/origin/main "$MERGED_HEAD"
+	DANGLING_BASE=$(_privacy_new_branch_diff_base "$FEATURE_LEAK" 2>/dev/null)
+	popd >/dev/null || exit 1
+	if [[ "$DANGLING_BASE" == "$MERGED_HEAD" ]]; then
+		pass "helper: new-branch base ignores dangling origin/HEAD"
+	else
+		fail "helper: new-branch base must use verified origin/main (got $DANGLING_BASE)"
+	fi
+	git -C "$HOOK_REPO" symbolic-ref --delete refs/remotes/origin/HEAD
+	git -C "$HOOK_REPO" update-ref -d refs/remotes/origin/main
 fi
 
 # =============================================================================

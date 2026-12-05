@@ -11,6 +11,7 @@ import subprocess
 from pathlib import Path
 
 from native_git import real_git
+from canonical_git_scratch import is_plain_scratch
 
 from canonical_git_management import (
     is_managed_root,
@@ -156,6 +157,8 @@ def _probe_repository_paths(
 
 
 def is_canonical(real_git_path: str, cwd: str, git_prefix: list[str]) -> bool:
+    if is_plain_scratch(cwd, git_prefix):
+        return False
     git_dir, common_dir, repo_root = _probe_repository_paths(
         real_git_path, cwd, git_prefix
     )

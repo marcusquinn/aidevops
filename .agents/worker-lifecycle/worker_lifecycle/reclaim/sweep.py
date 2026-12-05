@@ -35,7 +35,8 @@ from .decision import (
     ARCHIVE, AUTHORIZED, REFUSE, REMOVE, REMOVED, cas_verify, classify, fingerprint, record,
 )
 from .archive import stage_two
-from .evidence import evidence, prefetch, references, repository
+from .branch import prefetch_branch
+from .evidence import derives_references, evidence, prefetch, references, repository
 from .host import common_directory, free_bytes, remove, run
 from ..cleanup_quarantine import CleanupQuarantine
 from ..storage import LifecycleRegistry
@@ -226,13 +227,19 @@ def prefetch_references(paths: list[Path], current: Pass) -> None:
         if deferred(current.quarantine, path):
             continue
         examined += 1
-        found = references(path.name)
-        if path.is_symlink() or not found:
-            continue
-        slug = repository(path, timeout=min(share.remaining(), 60))
-        if slug:
-            wanted.setdefault(slug, []).extend(found)
+        _prefetch_one(path, current, share, wanted)
     prefetch(wanted, current.finished, remaining=share.remaining)
+
+
+def _prefetch_one(path: Path, current: Pass, share: Pass,
+                  wanted: dict[str, list[tuple[str, int]]]) -> None:
+    """Queue a tree's name references, or warm the branch lookup when it has none."""
+    slug = None if path.is_symlink() else repository(path, timeout=min(share.remaining(), 60))
+    found = references(path.name)
+    if slug and found:
+        wanted.setdefault(slug, []).extend(found)
+    elif slug and derives_references(path, slug):
+        prefetch_branch(path, slug, current.finished, timeout=int(min(share.remaining(), 60)))
 
 
 def main() -> int:

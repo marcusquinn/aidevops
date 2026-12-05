@@ -1031,6 +1031,133 @@ class StagingSweepContract(unittest.TestCase):
         self.assertEqual(results[0]["classification"], "terminal", results)
         self.assertEqual((container / "tree" / "keep.txt").read_text(), "keep")
 
+    def test_staging_sweep_preserves_returned_guard_reason(self):
+        from worker_lifecycle import legacy_staging
+
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        with patch.object(legacy_staging, "retire_worktree", return_value={
+                "status": "held", "reason": "fixture-guard"}):
+            results = self.sweep({})
+        self.assertEqual(results[0]["status"], "held")
+        self.assertEqual(results[0]["reason"], "fixture-guard")
+
+    def test_staging_sweep_escalates_refused_container_once_with_recovery(self):
+        """GH#41374: a permanently refused retirement is reported once, never silent."""
+        from worker_lifecycle import legacy_staging
+        from worker_lifecycle.storage import StoreConflict
+
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        refusal = StoreConflict("retirement-owner-evidence-changed")
+        with patch.object(legacy_staging, "retire_worktree", side_effect=refusal):
+            first = self.sweep({})
+            second = self.sweep({})
+        self.assertEqual(first[0]["status"], "needs-operator-review", first)
+        self.assertEqual(first[0]["reason"], "retirement-owner-evidence-changed", first)
+        self.assertEqual(first[0]["classification"], "terminal", first)
+        self.assertIn("worker-registry.py", first[0]["recovery"])
+        self.assertIn(" reconcile && ", first[0]["recovery"])
+        self.assertIn("retire-worktree --path", first[0]["recovery"])
+        self.assertEqual(second[0]["status"], "already-escalated", second)
+        self.assertEqual(len(list(self.root.glob(".lifecycle-retire-*"))), 1)
+
+    def test_staging_sweep_does_not_escalate_transient_failures(self):
+        from worker_lifecycle import legacy_staging
+
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        with patch.object(legacy_staging, "retire_worktree",
+                          side_effect=OSError("fixture transient failure")):
+            results = self.sweep({})
+        self.assertEqual(results[0]["status"], "retained", results)
+        self.assertNotIn("recovery", results[0])
+
+    def test_staging_sweep_reconciles_dead_owner_before_retirement(self):
+        from worker_lifecycle import legacy_staging
+
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        generation = self.generation
+        with patch.object(legacy_staging, "reconcile_owner_runs",
+                          return_value=0) as reconcile, \
+                patch.object(legacy_staging, "retire_worktree",
+                             return_value={"status": "retired"}):
+            results = self.sweep({})
+        reconcile.assert_called_once_with(self.store, generation)
+        self.assertEqual(results[0]["status"], "retired", results)
+
+    def test_staging_sweep_keeps_unfinished_owner_run_retained(self):
+        """A live or unobservable owner is transient: no escalation, no retirement."""
+        from worker_lifecycle import legacy_staging
+
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        with patch.object(legacy_staging, "reconcile_owner_runs", return_value=1), \
+                patch.object(legacy_staging, "retire_worktree") as retire:
+            results = self.sweep({})
+        retire.assert_not_called()
+        self.assertEqual(results[0]["status"], "retained", results)
+        self.assertEqual(results[0]["reason"], "owner-run-unfinished", results)
+        self.assertNotIn("recovery", results[0])
+
+    def test_staging_sweep_does_not_escalate_unavailable_process_census(self):
+        from worker_lifecycle import legacy_staging
+
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        with patch.object(legacy_staging, "retire_worktree",
+                          side_effect=ValueError("proc-observation-unavailable")):
+            results = self.sweep({})
+        self.assertEqual(results[0]["status"], "retained", results)
+        self.assertNotIn("recovery", results[0])
+
+    def test_staging_sweep_retains_when_escalation_write_fails(self):
+        from worker_lifecycle import legacy_staging
+        from worker_lifecycle.storage import StoreConflict
+
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        with patch.object(legacy_staging, "retire_worktree",
+                          side_effect=StoreConflict("retirement-owner-evidence-changed")), \
+                patch.object(self.store, "_event",
+                             side_effect=sqlite3.OperationalError("database is locked")):
+            results = self.sweep({})
+        self.assertEqual(results[0]["status"], "retained", results)
+        self.assertNotIn("recovery", results[0])
+
+    def test_pulse_summary_reports_staging_status_reason_and_count(self):
+        self.staging_environment()
+        for index in range(2):
+            (self.root / f".lifecycle-retire-unknown{index}").mkdir()
+        config = self.root / ".config" / "aidevops" / "repos.json"
+        config.parent.mkdir(parents=True)
+        config.write_text(json.dumps({"initialized_repos": []}))
+        library = (Path(__file__).resolve().parents[2] / "scripts"
+                   / "pulse-cleanup-worktree-removal.sh")
+        log = self.root / "staging-pulse.log"
+        command = ('source "$1"; LOGFILE="$2"; '
+                   'CLEANUP_WORKTREES_REMOVED_COUNT=0; CLEANUP_WORKTREES_ARCHIVED_COUNT=0; '
+                   '_cleanup_observation_era_worktrees "$3" "$4" 120')
+        subprocess.run(  # nosec B603 B607 # fixed shell, disposable fixture paths
+            ["bash", "-c", command, "fixture", str(library), str(log),
+             str(self.store.directory), sys.executable],
+            cwd=self.root, capture_output=True, text=True, timeout=120, check=True,
+        )
+        summary = log.read_text().split(" staging=", 1)[1].strip()
+        self.assertEqual(json.loads(summary), [{
+            "status": "needs-operator-review", "reason": "staging-container-unjournaled",
+            "count": 2,
+        }])
+        self.assertEqual(len(list(self.root.glob(".lifecycle-retire-*"))), 2)
+
     def test_persistent_containers_do_not_starve_journaled_retirement(self):
         self.create()
         self.interrupt_after_move()

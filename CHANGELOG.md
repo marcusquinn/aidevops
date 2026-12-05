@@ -10,6 +10,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.336] - 2026-12-04
+
+### Changed
+
+- Tests: declare a 600s suite budget for test-pulse-cleanup-worker-owned-no-pr.sh (#41410)
+- Maintenance: mark t19523 complete (pr:#41396 completed:2026-12-04) (#41392)
+
+### Fixed
+
+- require a linking keyword for GH#N body references in has-open-pr (#41404)
+- count registry refusals in the cleanup outcome and point to the inspector opt-in (#41403)
+- accept official Actions bot dependency-pass removals (#41401)
+- interchange auto-dispatch/no-auto-dispatch for every writer; approval keeps an existing hold (#41396)
+- needs-dependency transitions no longer stale signed issue approvals (t19524) (#41397)
+- keep wrapped acceptance criteria in Done when (t19522) (#41389)
+- preserve reviewed snapshot on abandoned same-source retry (#41383)
+- reconcile dead owners, escalate stuck staging containers, exclude retiring trees from reuse (#41382)
+
+## [3.39.335] - 2026-12-04
+
+### Added
+
+- show macOS local snapshots in cleanup report (t19512) (#41320)
+
+### Changed
+
+- Maintenance: sync GitHub issue refs to TODO.md (#41360)
+- Performance: run event totals scan after batches so idle-event expiry commits on huge DBs (GH#41308) (#41309)
+
+### Fixed
+
+- here-string musl detection to clear SC2337 release preflight (#41381)
+- stop pulse-merge update-branch SIGPIPE flake and flag piped awk exit (#41378)
+- budgeted per-branch PR lookup for merged PRs beyond the 200-PR window (#41372)
+- report isolated OpenCode XDG Trash separately (#41369)
+- show runtime holds and OAuth capacity (#41371)
+- exclude standing dashboards before ranking (#41368)
+- keep gh config dir in prospective cache fetch (GH#41345) (#41349)
+- clear two red shell suites on main (GH#41338) (#41340)
+- avoid retention init write contention (GH#41353) (#41355)
+- resume interrupted retirement and log staging outcomes (#41358)
+- skip final-fence cost gate only after the dedup pipeline passed it (GH#41344) (#41348)
+- resume OpenCode statement interruptions (GH#41341) (#41342)
+- ignore OpenCode runtime artifacts when retiring empty sealed generations (GH#41335) (#41336)
+- retry transient prospective fetch authentication (#41333)
+- report raw df, measured important usage and snapshots on refusal (GH#41330) (#41331)
+- pass merge-pass head pin to scoped trust predicates (GH#41322) (#41324)
+- classify keyword registry .toon data as Low runtime risk (#41323)
+
 ## [3.39.334] - 2026-12-04
 
 ### Changed

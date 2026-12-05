@@ -1190,6 +1190,7 @@ test_explicit_git_capability_preserves_guarded_checkout() {
 		"${SCRIPT_DIR_TEST}/../canonical_git_config.py" \
 		"${SCRIPT_DIR_TEST}/../canonical_git_management.py" \
 		"${SCRIPT_DIR_TEST}/../canonical_git_repository.py" \
+		"${SCRIPT_DIR_TEST}/../canonical_git_scratch.py" \
 		"${SCRIPT_DIR_TEST}/../canonical_shell_parser.py" \
 		"$shim_dir/" || {
 		fail "$name" guard-copy

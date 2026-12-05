@@ -335,9 +335,9 @@ def main() -> int:
         elif args.operation == "upgrade":
             result = upgrade_registry(LifecycleRegistry(args.state_dir), args.backup_dir)
         elif args.operation == "reuse-status":
-            from .launch_state import reuse_status
+            from .reuse_exclusion import reuse_status_or_excluded
 
-            result = reuse_status(args.state_dir, args.path)
+            result = reuse_status_or_excluded(args.state_dir, args.path)
         else:
             if (args.operation in ("enroll", "admit-session", "create-worktree")
                     and args.initialize):

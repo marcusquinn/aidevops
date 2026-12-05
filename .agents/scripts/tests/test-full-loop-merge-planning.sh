@@ -950,6 +950,8 @@ test_prospective_cache() {
 	print_result "prospective cache: cold/warm/delta negotiation, no lazy fetch, pruning-safe snapshot" "$rc" "output=$output"
 	[[ "$rc" -ne 0 ]] || printf '%s\n' "$output"
 
+	test_prospective_cache_credentials "$fixture_dir" "$remote_url"
+
 	rc=0
 	output=$(AIDEVOPS_TEST_CACHE_FETCH_FAIL=1 run_prospective_todo_guard \
 		"$fixture_dir" "$base_sha" "$head_sha" live "$remote_url" testorg/testrepo \
@@ -968,6 +970,42 @@ test_prospective_cache() {
 	rm -rf "${cache_repo}/objects/pack"
 	output=$(run_prospective_todo_guard "$fixture_dir" "$base_sha" "$head_sha" live "$remote_url") || rc=$?
 	print_result "prospective cache: corrupt cache falls back to full-fetch verdict" "$rc" "output=$output"
+	return 0
+}
+
+# GH#41345: the cache fetch must see the caller's real gh config dir even
+# though HOME/XDG_CONFIG_HOME are emptied, or private repos cannot authenticate.
+# A keyring-stored token also needs the real HOME, which only the gh
+# credential helper receives; Git itself keeps the empty context homes.
+test_prospective_cache_credentials() {
+	local fixture_dir="$1" remote_url="$2"
+	local output="" rc=0
+	output=$(
+		source "${SCRIPT_DIR}/../shared-constants.sh"
+		source "${SCRIPT_DIR}/../full-loop-helper-merge-prospective.sh"
+		_merge_validate_target_remote_url() { return 0; }
+		export HOME="${fixture_dir}/ghcfg-home"
+		unset GH_CONFIG_DIR
+		export XDG_CONFIG_HOME="${fixture_dir}/ghcfg-xdg"
+		local root="${fixture_dir}/ghcfg-context" object_repo="" seen="${fixture_dir}/ghcfg-seen"
+		local wrapper="${fixture_dir}/ghcfg-git.sh"
+		# The wrapper must log its own run-time environment, not this shell's.
+		# shellcheck disable=SC2016
+		printf '#!/bin/sh\nprintf "%%s|%%s|%%s|%%s\\n" "$GH_CONFIG_DIR" "$HOME" "$_MERGE_PROSPECTIVE_CREDENTIAL_HOME" "$*" >> "%s"\nexec "%s" "$@"\n' "$seen" "$TEST_NATIVE_GIT" >"$wrapper" || exit 1
+		chmod +x "$wrapper" || exit 1
+		mkdir -p "$root" || exit 1
+		object_repo=$(_merge_create_prospective_object_context "$root" "$TEST_NATIVE_GIT") || exit 1
+		_merge_try_prospective_cache "$wrapper" "$object_repo" "$remote_url" testorg/testrepo main || exit 1
+		grep -qF "${XDG_CONFIG_HOME}/gh|" "$seen" || exit 1
+		# The fetch: Git runs with the empty context HOME, while the helper
+		# command reads the caller's real HOME from the exported variable.
+		local fetch_lines=""
+		fetch_lines=$(grep -F ' fetch ' "$seen") || exit 1
+		[[ "$fetch_lines" == *"|${root}/home|${fixture_dir}/ghcfg-home|"* ]] || exit 1
+		# shellcheck disable=SC2016
+		[[ "$fetch_lines" == *'credential.helper=!HOME="$_MERGE_PROSPECTIVE_CREDENTIAL_HOME" gh auth git-credential'* ]] || exit 1
+	) || rc=$?
+	print_result "prospective cache: fetch keeps the real gh config dir" "$rc" "output=$output"
 	return 0
 }
 

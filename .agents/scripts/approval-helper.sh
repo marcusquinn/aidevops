@@ -82,6 +82,7 @@ readonly APPROVAL_NAMESPACE="aidevops-approve"
 readonly APPROVAL_MARKER="<!-- aidevops-signed-approval -->"
 readonly _APPROVAL_NMR_LABEL="needs-maintainer-review"
 readonly _APPROVAL_AUTO_DISPATCH_LABEL="auto-dispatch"
+readonly _APPROVAL_NO_AUTO_DISPATCH_LABEL="no-auto-dispatch"
 readonly _APPROVAL_AVAILABLE_LABEL="status:available"
 readonly _APPROVAL_QUEUED_LABEL="status:queued"
 readonly _APPROVAL_IN_PROGRESS_LABEL="status:in-progress"
@@ -770,7 +771,10 @@ _approval_verify_issue_state() {
 		_print_error "Approval state verification failed: needs-maintainer-review is still present on #$target_number"
 		return 1
 	fi
-	if ! printf '%s' "$issue_json" | jq -e --arg label "$_APPROVAL_AUTO_DISPATCH_LABEL" '(.labels // []) | any(.name == $label)' >/dev/null 2>&1; then
+	# GH#41393: a kept no-auto-dispatch hold is recorded dispatch intent too.
+	if ! printf '%s' "$issue_json" | jq -e --arg auto "$_APPROVAL_AUTO_DISPATCH_LABEL" \
+		--arg hold "$_APPROVAL_NO_AUTO_DISPATCH_LABEL" \
+		'(.labels // []) | any(.name == $auto or .name == $hold)' >/dev/null 2>&1; then
 		_print_error "Approval state verification failed: auto-dispatch is missing on #$target_number"
 		return 1
 	fi
@@ -925,11 +929,22 @@ _approval_apply_issue_lifecycle_updates() {
 		return 1
 	}
 
+	# GH#41393: approval records trust, not dispatch timing. An existing
+	# no-auto-dispatch hold is the maintainer's dispatch decision; adding
+	# auto-dispatch beside it would either contradict it or, once the labels
+	# interchange, silently release it.
+	local -a _ah_dispatch_args=(--add-label "$_APPROVAL_AUTO_DISPATCH_LABEL")
+	local _ah_dispatch_note="added auto-dispatch"
+	if [[ ",${_ah_labels_json}," == *",${_APPROVAL_NO_AUTO_DISPATCH_LABEL},"* ]]; then
+		_ah_dispatch_args=()
+		_ah_dispatch_note="kept the no-auto-dispatch hold"
+	fi
+
 	# The REST fallback applies additions before removals; native gh performs one
 	# combined edit. If transport uncertainty follows a partial mutation, restore
 	# NMR synchronously before reporting failure.
 	edit_err=$(gh_issue_edit_safe "$target_number" --repo "$slug" \
-		--add-label "$_APPROVAL_AUTO_DISPATCH_LABEL" \
+		${_ah_dispatch_args[@]+"${_ah_dispatch_args[@]}"} \
 		--add-assignee "$gh_user" \
 		--remove-label "$_APPROVAL_NMR_LABEL" 2>&1 >/dev/null) || {
 		_print_error "Failed to update approval labels/assignee on issue #$target_number"
@@ -940,7 +955,7 @@ _approval_apply_issue_lifecycle_updates() {
 		}
 		return 1
 	}
-	_print_info "Lifecycle updated: status:available, removed needs-maintainer-review, added auto-dispatch"
+	_print_info "Lifecycle updated: status:available, removed needs-maintainer-review, ${_ah_dispatch_note}"
 	_print_info "Assigned to $gh_user"
 
 	# The issue was locked before its signed snapshot was built. Do not mutate
@@ -2066,10 +2081,13 @@ cmd_reconcile() {
 		# A failed pre-fix issue approval can have neither NMR nor auto-dispatch:
 		# status provisioning succeeded, then both lifecycle label writes failed.
 		# Recover that exact signed state instead of treating every absent NMR as
-		# an already completed handoff. PRs and dispatch-enabled issues stay no-op.
+		# an already completed handoff. PRs and issues with recorded dispatch
+		# intent (auto-dispatch, or a kept no-auto-dispatch hold — GH#41393)
+		# stay no-op.
 		if [[ "$target_type" != "issue" ]] || printf '%s' "$issue_json" | jq -e \
-			--arg label "$_APPROVAL_AUTO_DISPATCH_LABEL" \
-			'(.labels // []) | any(.name == $label)' >/dev/null 2>&1; then
+			--arg auto "$_APPROVAL_AUTO_DISPATCH_LABEL" \
+			--arg hold "$_APPROVAL_NO_AUTO_DISPATCH_LABEL" \
+			'(.labels // []) | any(.name == $auto or .name == $hold)' >/dev/null 2>&1; then
 			printf 'NO_NMR\n'
 			return 3
 		fi

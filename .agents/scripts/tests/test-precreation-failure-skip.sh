@@ -71,6 +71,8 @@ export AIDEVOPS_TEMP_DIR="${TMP}/agent-tmp"
 mkdir -p "$AIDEVOPS_TEMP_DIR"
 
 export LOGFILE="${TMP}/test-pulse.log"
+# GH#41374: repeated-failure streaks stay in the fixture, never the operator's logs.
+export AIDEVOPS_DISPATCH_PRECREATE_STREAK_DIR="${TMP}/precreate-streaks"
 export SCRIPT_DIR="$TMP"
 export PULSE_STATS_FILE="${TMP}/pulse-stats.json"
 # Fake legacy trees must not read the operator's lifecycle registry/config.
@@ -1308,7 +1310,7 @@ test_sealed_generation_recovery() (
 	export AIDEVOPS_DISPATCH_SEALED_HOLD_DIR="$sandbox/holds"
 	local LOGFILE="$sandbox/diagnostic.log" reuse_class="sealed" removal_allowed=1
 	local PATH="$SCRIPT_DIR:$PATH"
-	export PATH SEALED_TEST_PRS='[[]]' SEALED_TEST_UPSTREAM_PRS='[[]]'
+	export PATH SEALED_TEST_PRS='[[]]' SEALED_TEST_UPSTREAM_PRS='[[]]' SEALED_TEST_CLOSED='[[]]'
 	# The lifecycle PR lookup invokes gh as a process, not a shell function.
 	cat >"$SCRIPT_DIR/gh" <<'SEALED_GH'
 #!/usr/bin/env bash
@@ -1316,6 +1318,7 @@ case "$*" in
 "api repos/owner/repo") printf '%s\n' '{"fork":true,"parent":{"full_name":"owner/upstream"},"source":{"full_name":"owner/upstream"}}' ;;
 "api --paginate --slurp repos/owner/repo/pulls?state=open&per_page=100") printf '%s\n' "$SEALED_TEST_PRS" ;;
 "api --paginate --slurp repos/owner/upstream/pulls?state=open&per_page=100") printf '%s\n' "$SEALED_TEST_UPSTREAM_PRS" ;;
+"api --paginate --slurp repos/owner/"*"/pulls?state=closed&head=owner:"*"&per_page=100") printf '%s\n' "$SEALED_TEST_CLOSED" ;;
 *) exit 1 ;;
 esac
 SEALED_GH
@@ -1385,6 +1388,60 @@ SEALED_HELPER
 	_dlw_is_ignored_runtime_artifact '!! .opencode/node_modules/' || return 1
 	_dlw_retire_empty_sealed "$sandbox/opencode" feature/opencode-gh37806 "$repo_slug" || return 1
 	[[ ! -d "$sandbox/opencode" && "$(tr '\n' ' ' <"$SEALED_TEST_CALLS")" == 'remove ' ]] || return 1
+	# GH#41350: regenerable ignored dependency/build caches are noise; untracked
+	# entries, bare files and other ignored paths (.env*) stay dirty.
+	local noise=""
+	for noise in '!! node_modules/' '!! packages/x/node_modules/' '!! apps/web/node_modules/pkg/index.js' \
+		'!! .turbo/' '!! apps/web/.next/' '!! apps/extension/.wxt/' '!! apps/web/.source/' \
+		'!! apps/web/playwright-report/' '!! apps/web/test-results/' '!! .husky/_/'; do
+		_dlw_is_ignored_runtime_artifact "$noise" || return 1
+	done
+	for noise in '?? node_modules/' '?? packages/x/node_modules/' '!! node_modules' '!! .env.local' \
+		'!! src/not_node_modules/' '!! .husky/pre-commit' '!! scratch/output.txt'; do
+		_dlw_is_ignored_runtime_artifact "$noise" && return 1
+	done
+	# A merged PR's exact HEAD is published even though a squash merge leaves
+	# the branch ahead of the default. Only a provable exact match retires it.
+	local merged=""
+	merged=$(printf 'merged\n' | GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.invalid git -C "$sandbox/repo" commit-tree "$tree" -p "$initial") || return 1
+	git -C "$sandbox/repo" worktree add -q -b feature/merged-gh37806 "$sandbox/merged" "$merged" || return 1
+	printf 'node_modules/\n.env.local\n' >>"$sandbox/repo/.git/info/exclude" || return 1
+	mkdir -p "$sandbox/merged/node_modules/pkg" "$sandbox/merged/packages/x/node_modules" || return 1
+	printf 'module\n' >"$sandbox/merged/node_modules/pkg/index.js"
+	printf 'module\n' >"$sandbox/merged/packages/x/node_modules/index.js"
+	: >"$SEALED_TEST_CALLS"
+	local merged_pr="[[{\"merged_at\":\"2026-01-01T00:00:00Z\",\"head\":{\"sha\":\"$merged\",\"ref\":\"feature/merged-gh37806\",\"repo\":{\"full_name\":\"owner/repo\"}}}]]"
+	# Lookup failure, no PR, unmerged closed PR, other SHA, other head repo: hold.
+	SEALED_TEST_CLOSED='invalid'
+	_dlw_retire_empty_sealed "$sandbox/merged" feature/merged-gh37806 "$repo_slug" && return 1
+	[[ "$_DLW_SEALED_REASON" == unpublished_commits && -d "$sandbox/merged" && ! -s "$SEALED_TEST_CALLS" ]] || return 1
+	SEALED_TEST_CLOSED='[[]]'
+	_dlw_retire_empty_sealed "$sandbox/merged" feature/merged-gh37806 "$repo_slug" && return 1
+	[[ "$_DLW_SEALED_REASON" == unpublished_commits && -d "$sandbox/merged" && ! -s "$SEALED_TEST_CALLS" ]] || return 1
+	SEALED_TEST_CLOSED="${merged_pr/\"merged_at\":\"2026-01-01T00:00:00Z\"/\"merged_at\":null}"
+	_dlw_retire_empty_sealed "$sandbox/merged" feature/merged-gh37806 "$repo_slug" && return 1
+	[[ "$_DLW_SEALED_REASON" == unpublished_commits && -d "$sandbox/merged" && ! -s "$SEALED_TEST_CALLS" ]] || return 1
+	SEALED_TEST_CLOSED="${merged_pr/\"sha\":\"$merged\"/\"sha\":\"other\"}"
+	_dlw_retire_empty_sealed "$sandbox/merged" feature/merged-gh37806 "$repo_slug" && return 1
+	[[ "$_DLW_SEALED_REASON" == unpublished_commits && -d "$sandbox/merged" && ! -s "$SEALED_TEST_CALLS" ]] || return 1
+	SEALED_TEST_CLOSED="${merged_pr/\"full_name\":\"owner\/repo\"/\"full_name\":\"other\/repo\"}"
+	_dlw_retire_empty_sealed "$sandbox/merged" feature/merged-gh37806 "$repo_slug" && return 1
+	[[ "$_DLW_SEALED_REASON" == unpublished_commits && -d "$sandbox/merged" && ! -s "$SEALED_TEST_CALLS" ]] || return 1
+	# An ignored non-cache file keeps even a merged tree dirty.
+	SEALED_TEST_CLOSED="$merged_pr"
+	printf 'SECRET=x\n' >"$sandbox/merged/.env.local"
+	_dlw_retire_empty_sealed "$sandbox/merged" feature/merged-gh37806 "$repo_slug" && return 1
+	[[ "$_DLW_SEALED_REASON" == dirty && -d "$sandbox/merged" && ! -s "$SEALED_TEST_CALLS" ]] || return 1
+	rm "$sandbox/merged/.env.local"
+	# An open PR still protects a merged-head tree (existing check follows).
+	SEALED_TEST_PRS='[[{"head":{"sha":"other","ref":"feature/merged-gh37806","repo":{"full_name":"owner/repo"}}}]]'
+	_dlw_retire_empty_sealed "$sandbox/merged" feature/merged-gh37806 "$repo_slug" && return 1
+	[[ "$_DLW_SEALED_REASON" == open_pr && -d "$sandbox/merged" && ! -s "$SEALED_TEST_CALLS" ]] || return 1
+	SEALED_TEST_PRS='[[]]'
+	_dlw_retire_empty_sealed "$sandbox/merged" feature/merged-gh37806 "$repo_slug" || return 1
+	[[ ! -d "$sandbox/merged" && "$(tr '\n' ' ' <"$SEALED_TEST_CALLS")" == 'remove ' ]] || return 1
+	grep -q 'reason=retired_merged_head' "$LOGFILE" || return 1
+	SEALED_TEST_CLOSED='[[]]'
 	# Recreate a sealed checkpoint with a real unpublished commit.
 	ahead=$(printf 'checkpoint\n' | GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.invalid git -C "$sandbox/repo" commit-tree "$tree" -p "$initial") || return 1
 	# Git retains missing worktrees. They must not poison another tree's hold.
@@ -1495,6 +1552,7 @@ test_sealed_evidence_fences() (
 		worktree) printf 'worktree %s\nHEAD abc\nbranch refs/heads/feature/gh37806\n' "$TMP" ;;
 		rev-parse) [[ "${4:-}" != --verify ]] || return 1; printf 'abc\n' ;;
 		status) printf '?? valuable\n' ;;
+		-c) [[ "${5:-}" == status ]] || return 1; printf '?? valuable\n' ;;
 		hash-object) command -p git hash-object --stdin; return $? ;;
 		*) return 1 ;;
 		esac
@@ -1583,6 +1641,101 @@ if test_rejected_head_reuse_fence; then
 	pass "closed unmerged PR head is never resumed; open/merged/no-PR/unverified keep same-runner resume"
 else
 	fail "rejected-head reuse fence (GH#38355)"
+fi
+
+test_retiring_container_does_not_block_fresh_launch() (
+	# GH#41374: real Git state; only lifecycle classification is stubbed.
+	local sandbox="${TMP}/retiring-container" repo_slug="owner/repo" rc=0
+	local branch="feature/auto-20261204-081300-gh41374"
+	local LOGFILE="$sandbox/diagnostic.log" CLASSIFY_CALLS="$sandbox/classify-calls"
+	mkdir -p "$sandbox/repo" "$sandbox/.lifecycle-retire-abc123" || return 1
+	unset -f git # the file-level git stub would hide real repository state
+	unset _PULSE_DISPATCH_WORKER_SYSTEMD_LOADED
+	source "${SCRIPTS_DIR}/pulse-dispatch-worker-systemd.sh"
+	local classify_mode="unavailable"
+	_dlw_classify_reuse_candidate() {
+		printf '%s\n' "$1" >>"$CLASSIFY_CALLS"
+		case "$classify_mode" in
+		unavailable) return 1 ;;
+		excluded) return 0 ;;
+		esac
+		return 1
+	}
+	git -C "$sandbox/repo" init -q || return 1
+	local -x GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.invalid
+	git -C "$sandbox/repo" commit -q --allow-empty -m initial || return 1
+	git -C "$sandbox/repo" worktree add -q -b "$branch" "$sandbox/.lifecycle-retire-abc123/tree" || return 1
+	: >"$CLASSIFY_CALLS"
+	# The staging container is excluded before classification: no refusal, no read.
+	_dlw_select_issue_worktree "$sandbox/repo" 41374 "$repo_slug" || rc=$?
+	[[ "$rc" -eq 1 && -z "$_DLW_REUSE_REFUSAL" && -z "$_DLW_REUSE_PATH" ]] || return 1
+	[[ ! -s "$CLASSIFY_CALLS" ]] || return 1
+	grep -q 'WORKTREE_REUSE_RETIRING_CONTAINER issue=#41374' "$LOGFILE" || return 1
+	# A live tree whose evidence is unavailable still refuses; never first-match.
+	git -C "$sandbox/repo" worktree add -q -b "${branch}-live" "$sandbox/live-gh41374" || return 1
+	rc=0
+	_dlw_select_issue_worktree "$sandbox/repo" 41374 "$repo_slug" || rc=$?
+	[[ "$rc" -eq 2 && "$_DLW_REUSE_REFUSAL" == worktree_reuse_evidence_unavailable ]] || return 1
+	# A generation-excluded tree (not open at its own path) is skipped, not refused.
+	classify_mode="excluded"
+	rc=0
+	_dlw_select_issue_worktree "$sandbox/repo" 41374 "$repo_slug" || rc=$?
+	[[ "$rc" -eq 1 && -z "$_DLW_REUSE_REFUSAL" ]] || return 1
+	# A delivered merged-partial head needs no classification to be skipped.
+	classify_mode="unavailable"
+	_dlw_reuse_head_delivered() { [[ "$1" == "$sandbox/live-gh41374" ]]; return $?; }
+	rc=0
+	_dlw_select_issue_worktree "$sandbox/repo" 41374 "$repo_slug" "${branch}-live"$'\t'"deadbeef" || rc=$?
+	[[ "$rc" -eq 1 && -z "$_DLW_REUSE_REFUSAL" ]] || return 1
+	grep -q "WORKTREE_REUSE_MERGED_PARTIAL issue=#41374 branch=${branch}-live action=fresh_branch_from_base" "$LOGFILE" || return 1
+	return 0
+)
+if test_retiring_container_does_not_block_fresh_launch; then
+	pass "retiring container and closed generation are excluded from reuse; unclassifiable live trees still refuse"
+else
+	fail "retiring container / excluded generation must not block a fresh launch (GH#41374)"
+fi
+
+test_precreate_failure_streak_escalates_once() (
+	# GH#41374: the same pre-creation failure repeating for one issue escalates once.
+	local issue=41374 repo="owner/repo" streak_log="${TMP}/streak.log" file="" count=0
+	local LOGFILE="$streak_log"
+	: >"$LOGFILE"
+	rm -rf "$AIDEVOPS_DISPATCH_PRECREATE_STREAK_DIR"
+	_dlw_precreate_streak_record "$issue" "$repo" worktree_reuse_evidence_unavailable
+	_dlw_precreate_streak_record "$issue" "$repo" worktree_reuse_evidence_unavailable
+	[[ "$_DLW_PRECREATE_STREAK_COUNT" == 2 ]] || return 1
+	! grep -q WORKTREE_PRECREATION_REPEATED "$LOGFILE" || return 1
+	_dlw_precreate_streak_record "$issue" "$repo" worktree_reuse_evidence_unavailable
+	[[ "$_DLW_PRECREATE_STREAK_COUNT" == 3 ]] || return 1
+	_dlw_precreate_streak_record "$issue" "$repo" worktree_reuse_evidence_unavailable
+	count=$(grep -c 'WORKTREE_PRECREATION_REPEATED issue=#41374 repo=owner/repo reason=worktree_reuse_evidence_unavailable attempts=3' "$LOGFILE") || true
+	[[ "$count" == 1 && "$_DLW_PRECREATE_STREAK_COUNT" == 4 ]] || return 1
+	# A different reason restarts the streak; a ready worktree clears it.
+	_dlw_precreate_streak_record "$issue" "$repo" worktree_owner_unavailable
+	[[ "$_DLW_PRECREATE_STREAK_COUNT" == 1 ]] || return 1
+	file=$(_dlw_precreate_streak_file "$issue" "$repo") || return 1
+	[[ -f "$file" ]] || return 1
+	_dlw_precreate_streak_reset "$issue" "$repo"
+	[[ ! -e "$file" ]] || return 1
+	# Past the threshold the report names its own reason and still skips dispatch.
+	_DLW_PRECREATE_FAILURE_REASON=worktree_reuse_evidence_unavailable
+	_dlw_report_precreate_failure "$issue" "$repo" || true
+	_dlw_report_precreate_failure "$issue" "$repo" || true
+	_dlw_report_precreate_failure "$issue" "$repo" || true
+	[[ "$_DLW_LAST_PRE_RUNTIME_FAILURE" == worktree_precreation_repeated ]] || return 1
+	# A differently classified failure breaks the streak: later failures are not consecutive.
+	_DLW_PRECREATE_FAILURE_REASON=worktree_reuse_sealed_generation
+	_dlw_report_precreate_failure "$issue" "$repo" || true
+	_DLW_PRECREATE_FAILURE_REASON=worktree_reuse_evidence_unavailable
+	_dlw_report_precreate_failure "$issue" "$repo" || true
+	[[ "$_DLW_LAST_PRE_RUNTIME_FAILURE" == worktree_precreation_failed ]] || return 1
+	return 0
+)
+if test_precreate_failure_streak_escalates_once; then
+	pass "repeated same-reason pre-creation failure escalates once and reports under its own reason"
+else
+	fail "repeated pre-creation failure escalation (GH#41374)"
 fi
 
 # =============================================================================

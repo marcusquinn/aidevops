@@ -227,6 +227,26 @@ _release_lane_untouched_reservation() {
 	return 0
 }
 
+# A terminal abandonment is proof of the prior untouched reservation, not
+# permission to select a newer snapshot. Reconstruct only for validation.
+#aidevops:trust-boundary
+_release_lane_abandoned_snapshot_reservation() {
+	local state_json="$1"
+	jq -e --arg receipt "$_AIDEVOPS_RELEASE_ABANDONED_RECEIPT" --arg terminal terminal '
+		"string" as $string | "^[0-9a-f]{40}$" as $sha
+		| .active == false and .phase == $terminal and .terminal_receipt == $receipt
+		and (.reservation_recovery.observed_head | type == $string and test($sha))
+		and (.reservation_recovery.reason == "verified-dead-executor"
+			or .reservation_recovery.reason == "owner-preparation-refused")
+		and (.snapshot_sha | type == $string and test($sha))
+		and (.snapshot_base | type == $string and test($sha))
+	' <<<"$state_json" >/dev/null || return 1
+	state_json=$(jq -c --arg reserved "$_AIDEVOPS_RELEASE_LANE_PHASE_RESERVED" \
+		'.active=true | .phase=$reserved | .terminal_receipt=null' <<<"$state_json") || return 1
+	_release_lane_untouched_reservation "$state_json"
+	return $?
+}
+
 _release_lane_abandoned_reservation() {
 	local state_json="$1"
 	local observation=""

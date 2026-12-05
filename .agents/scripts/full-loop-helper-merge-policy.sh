@@ -617,6 +617,40 @@ _merge_check_parent_task_keywords() {
 	return 0
 }
 
+# GH#41423: a PR whose Runtime Testing section lacks the Risk level or
+# Verification line stalled silently at the merge gate. Post one actionable
+# comment (deduplicated by marker) so the author or pulse can repair the body.
+# Risk is never defaulted here: it is a trust input, so the author declares it.
+_merge_flag_runtime_metadata_gap() {
+	local pr_number="$1" repo="$2" reason="$3"
+	local marker="<!-- aidevops:runtime-metadata-gap:v1 -->"
+	local existing="" body=""
+	case "$reason" in
+	*"no recognized risk level"* | *"no recognized verification level"*) ;;
+	*) return 0 ;;
+	esac
+	# Read every comment page; --jq runs per page, so empty output means no match.
+	existing=$(_flm_gh_read gh api -X GET --paginate "repos/${repo}/issues/${pr_number}/comments?per_page=100" \
+		--jq ".[] | select(.body | contains(\"${marker}\")) | .id") || return 0
+	[[ -z "$existing" ]] || return 0
+	body="${marker}
+## Merge blocked: Runtime Testing metadata incomplete
+
+${reason}
+
+Edit the PR body so its \`## Runtime Testing\` section has both lines (Low is typical for data-only or script-only changes):
+
+- **Risk level:** <Low|Medium|High|Critical>
+- **Verification:** self-assessed — <commands run and observed result>
+
+For High or Critical risk, \`self-assessed\` is not enough: a verifier exercises the exact PR head, then runs \`full-loop-helper.sh verify-runtime <PR> --testing \"<evidence>\"\` to record runtime-verified evidence.
+
+The merge pass retries once the body is repaired."
+	gh_pr_comment "$pr_number" --repo "$repo" --body "$body" >/dev/null 2>&1 ||
+		print_warning "Failed to post runtime metadata gap comment on PR #${pr_number}"
+	return 0
+}
+
 # GH#39558: re-run the creation-time runtime gate at merge time. A body edited
 # after commit-and-pr must not merge a declared Critical/High change without
 # runtime-verified evidence, and runtime-pending stays unmergeable until a
@@ -641,6 +675,7 @@ _merge_check_runtime_evidence() {
 	fi
 	if ! reason=$(_runtime_testing_merge_refusal "$runtime_metadata" "$runtime_waived"); then
 		print_error "Merge blocked for PR #${pr_number}: ${reason}"
+		_merge_flag_runtime_metadata_gap "$pr_number" "$repo" "$reason"
 		return 1
 	fi
 	return 0

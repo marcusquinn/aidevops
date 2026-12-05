@@ -376,6 +376,19 @@ _verify_deployed_core_plugin_freshness() {
 		"scripts/canonical_write_worktree_base.py"
 	)
 
+	# GH#41263: staging, activation and post-activation verification each used
+	# three Git processes per file. Under worker load the guarded Git launcher
+	# dominates this loop. Read the pinned blobs in one batch without weakening
+	# the byte-for-byte check or comparing against a moving checkout.
+	local pinned_sha="${_AIDEVOPS_STAGED_SOURCE_SHA:-}"
+	local repo_dir="${source_dir%/.agents}"
+	if [[ "$pinned_sha" =~ ^[0-9a-f]{40}$ && "$repo_dir" != "$source_dir" ]] &&
+		command -v python3 >/dev/null 2>&1 &&
+		git -C "$repo_dir" cat-file -e "${pinned_sha}^{commit}" 2>/dev/null; then
+		_core_plugin_files_check_pinned "$repo_dir" "$pinned_sha" "$target_dir" "${core_plugin_files[@]}" || return 1
+		return 0
+	fi
+
 	for rel_path in "${core_plugin_files[@]}"; do
 		check_rc=0
 		_core_plugin_file_check "$source_dir" "$rel_path" "$target_dir/$rel_path" || check_rc=$?
@@ -383,6 +396,56 @@ _verify_deployed_core_plugin_freshness() {
 	done
 
 	return 0
+}
+
+# Compare pinned core blobs in one Git process. A batch/read error fails closed;
+# only a path explicitly absent from the pinned commit is optional.
+_core_plugin_files_check_pinned() {
+	local repo_dir="$1"
+	local pinned_sha="$2"
+	local target_dir="$3"
+	shift 3
+	if python3 - "$repo_dir" "$pinned_sha" "$target_dir" "$@" <<'PY'; then
+import pathlib
+import subprocess
+import sys
+
+repo, revision, target, *paths = sys.argv[1:]
+requests = [f"{revision}:.agents/{path}".encode() for path in paths]
+try:
+    result = subprocess.run(
+        ["git", "-C", repo, "cat-file", "--batch"],
+        input=b"\n".join(requests) + b"\n",
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
+    )
+    offset = 0
+    for path, request in zip(paths, requests):
+        end = result.stdout.index(b"\n", offset)
+        header = result.stdout[offset:end]
+        offset = end + 1
+        if header == request + b" missing":
+            continue  # Older revisions need not ship every core file.
+        _oid, kind, size = header.split()
+        if kind != b"blob":
+            raise ValueError(f"expected a blob for {path}")
+        end = offset + int(size)
+        if end >= len(result.stdout) or result.stdout[end:end + 1] != b"\n":
+            raise ValueError(f"incomplete blob for {path}")
+        deployed = pathlib.Path(target) / path
+        if not deployed.is_file():
+            raise ValueError(f"{deployed} missing after swap")
+        if deployed.read_bytes() != result.stdout[offset:end]:
+            raise ValueError(f"{deployed} is stale versus {revision[:12]}:.agents/{path}")
+        offset = end + 1
+    if offset != len(result.stdout):
+        raise ValueError("unexpected trailing Git batch output")
+except (OSError, ValueError, subprocess.SubprocessError) as error:
+    print(f"Deploy verification failed: {error}", file=sys.stderr)
+    sys.exit(1)
+PY
+		return 0
+	fi
+	return 1
 }
 
 # _core_plugin_file_check source_dir rel_path target_file
@@ -1323,6 +1386,20 @@ _carry_forward_private_agent_links() {
 	return 0
 }
 
+# Keep module-only callers working without setup.sh's timing infrastructure.
+# Execute in this shell: staging and activation publish state for later steps.
+_time_agent_deploy_step() {
+	local step="$1"
+	shift
+	local step_rc=0
+	if declare -F _time_step >/dev/null 2>&1; then
+		_time_step "deploy_aidevops_agents/$step" "$step" "$@" || step_rc=$?
+	else
+		"$step" "$@" || step_rc=$?
+	fi
+	return "$step_rc"
+}
+
 deploy_aidevops_agents() {
 	print_info "Deploying aidevops agents to ~/.aidevops/agents/..."
 
@@ -1333,33 +1410,33 @@ deploy_aidevops_agents() {
 	local target_dir="$HOME/.aidevops/agents"
 	local plugins_file="$HOME/.config/aidevops/plugins.json"
 
-	_validate_agent_source_dir "$source_dir" || return 1
-	_collect_deploy_agent_plugin_namespaces "$plugins_file"
-	_prepare_agents_deploy_target "$repo_dir" "$source_dir" "$target_dir"
+	_time_agent_deploy_step _validate_agent_source_dir "$source_dir" || return 1
+	_time_agent_deploy_step _collect_deploy_agent_plugin_namespaces "$plugins_file" || return 1
+	_time_agent_deploy_step _prepare_agents_deploy_target "$repo_dir" "$source_dir" "$target_dir" || return 1
 	# Bash 3.2 with nounset treats an empty array expansion as unbound. Avoid
 	# expanding it when no plugin namespaces are configured.
 	if [[ ${#_deploy_agent_plugin_namespaces[@]} -gt 0 ]]; then
-		_runtime_bundle_stage "$repo_dir" "$source_dir" "$target_dir" "$plugins_file" \
+		_time_agent_deploy_step _runtime_bundle_stage "$repo_dir" "$source_dir" "$target_dir" "$plugins_file" \
 			"${_deploy_agent_plugin_namespaces[@]}" || return $?
 	else
-		_runtime_bundle_stage "$repo_dir" "$source_dir" "$target_dir" "$plugins_file" || return $?
+		_time_agent_deploy_step _runtime_bundle_stage "$repo_dir" "$source_dir" "$target_dir" "$plugins_file" || return $?
 	fi
-	_carry_forward_private_agent_links "$target_dir" "$_AIDEVOPS_STAGED_BUNDLE_DIR/agents" || return 1
-	_runtime_bundle_activate "$target_dir" "$_AIDEVOPS_STAGED_BUNDLE_DIR" || return $?
-	_verify_agents_deploy_or_restore "$source_dir" "$target_dir" || return 1
-	pin_aidevops_active_runtime_bundle_root || {
+	_time_agent_deploy_step _carry_forward_private_agent_links "$target_dir" "$_AIDEVOPS_STAGED_BUNDLE_DIR/agents" || return 1
+	_time_agent_deploy_step _runtime_bundle_activate "$target_dir" "$_AIDEVOPS_STAGED_BUNDLE_DIR" || return $?
+	_time_agent_deploy_step _verify_agents_deploy_or_restore "$source_dir" "$target_dir" || return 1
+	_time_agent_deploy_step pin_aidevops_active_runtime_bundle_root || {
 		print_error "Unable to bind setup to the activated runtime bundle"
 		return 1
 	}
 
 	print_success "Deployed agents to $target_dir"
-	_deploy_stable_buzz_plugin "$source_dir" ||
+	_time_agent_deploy_step _deploy_stable_buzz_plugin "$source_dir" ||
 		print_warning "Failed to update stable Buzz plugin folder (~/.aidevops/plugins/buzz-aidevops)"
-	_install_canonical_git_guard_shim "$target_dir" || return 1
-	_sync_agent_bin_shims "$target_dir" || return 1
+	_time_agent_deploy_step _install_canonical_git_guard_shim "$target_dir" || return 1
+	_time_agent_deploy_step _sync_agent_bin_shims "$target_dir" || return 1
 
-	_write_deployed_agents_sha "$repo_dir"
-	_restart_opencode_v2_service_after_deploy
+	_time_agent_deploy_step _write_deployed_agents_sha "$repo_dir"
+	_time_agent_deploy_step _restart_opencode_v2_service_after_deploy
 
 	return 0
 }
