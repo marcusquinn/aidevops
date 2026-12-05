@@ -326,6 +326,23 @@ _enrich_has_authored_sections() {
 	return 1
 }
 
+# _enrich_keep_full_title: GH#41447. _build_title truncates long descriptions to
+# 77 chars + "...". Print the current title when it is a longer form of that
+# truncation; otherwise print the built title (real renames still apply).
+_enrich_keep_full_title() {
+	local built_title="$1"
+	local existing_title="$2"
+	if [[ "$built_title" == *"..." && -n "$existing_title" ]]; then
+		local stem="${built_title%...}"
+		if [[ "${#existing_title}" -gt "${#stem}" && "$existing_title" == "$stem"* ]]; then
+			printf '%s\n' "$existing_title"
+			return 0
+		fi
+	fi
+	printf '%s\n' "$built_title"
+	return 0
+}
+
 # _enrich_update_issue: brief-first authoritative body policy (t2063).
 #
 # Body update decision tree (in priority order):
@@ -407,7 +424,7 @@ _enrich_update_issue() {
 		fi
 		body=$(_enrich_carry_tail "$current_body" "$body")
 	fi
-
+	title=$(_enrich_keep_full_title "$title" "$current_title") # GH#41447
 	if [[ "$do_body_update" == "true" ]]; then
 		local _body_err _body_rc=0
 		_body_err=$(mktemp /tmp/enrich-body-XXXXXX 2>/dev/null || echo "")
