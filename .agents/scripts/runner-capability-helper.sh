@@ -596,6 +596,19 @@ def run_check(argv, target, secret=False, cwd=None, timeout=5):
         return f'{"secret_missing" if status == 1 else "check_failed"} {target}'
     return f'probe_failed {target}'
 
+def resolve_aidevops_cli():
+    # GH#41486: supervisor sandboxes can lack ~/.local/bin on PATH. Resolve like
+    # other launchers: AIDEVOPS_BIN, PATH, then the user bin dirs. '' = absent.
+    for name in (os.environ.get('AIDEVOPS_BIN', ''), 'aidevops'):
+        found = shutil.which(name) if name else None
+        if found:
+            return found
+    for directory in (os.environ.get('XDG_BIN_HOME', ''), str(Path.home() / '.local' / 'bin')):
+        candidate = Path(directory) / 'aidevops' if directory else None
+        if candidate and candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return ''
+
 PY
 	return 0
 }
@@ -759,7 +772,10 @@ def check_secrets(secrets, cycle):
                     reused += 1
                     remember_readable(handle, state, name, readable[name])
                     continue
-                reason = run_check(['aidevops', 'secret', 'check', name], f'name={name}', timeout=secret_timeout, secret=True)
+                cli = resolve_aidevops_cli()
+                if not cli:
+                    unmet('tool_missing name=aidevops')
+                reason = run_check([cli, 'secret', 'check', name], f'name={name}', timeout=secret_timeout, secret=True)
                 write_host_readable(host, readable, name, not reason)
             # A timed-out lock falls back to the ordinary check, never an
             # unbounded wait. Only retry failure invalidation: publishing an

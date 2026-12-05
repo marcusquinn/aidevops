@@ -18,11 +18,48 @@ fi
 # shellcheck source=terminal-blocker-circuit.sh
 source "${BASH_SOURCE[0]%/*}/terminal-blocker-circuit.sh"
 
+# GH#41486: resolve the aidevops CLI without relying on the caller's PATH; a
+# supervisor sandbox can lack ~/.local/bin. Order: AIDEVOPS_BIN (path or bare
+# name), PATH, then the user bin dirs. Prints the path; returns 1 when absent.
+_dispatch_resolve_aidevops_bin() {
+	local candidate="" dir=""
+	for candidate in "${AIDEVOPS_BIN:-}" aidevops; do
+		[[ -n "$candidate" ]] || continue
+		if [[ "$candidate" == */* ]]; then
+			[[ -f "$candidate" && -x "$candidate" ]] || continue
+			printf '%s' "$candidate"
+			return 0
+		fi
+		candidate=$(command -v "$candidate" 2>/dev/null) || continue
+		[[ -n "$candidate" && -x "$candidate" ]] || continue
+		printf '%s' "$candidate"
+		return 0
+	done
+	for dir in "${XDG_BIN_HOME:-}" "${HOME:-}/.local/bin"; do
+		[[ -n "$dir" && "$dir" != "/.local/bin" ]] || continue
+		candidate="${dir%/}/aidevops"
+		if [[ -f "$candidate" && -x "$candidate" ]]; then
+			printf '%s' "$candidate"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# Log why secret-name evidence is unavailable. Cause text is fixed or numeric:
+# never secret names, values, or command output.
+_dispatch_secret_evidence_unavailable() {
+	local issue_number="$1" cause="$2"
+	echo "[pulse-wrapper] #${issue_number}: secret name evidence unavailable (${cause}); yielding" >>"${LOGFILE:-/dev/null}"
+	return 0
+}
+
 # Names-only credential admission. Return 0 only when every declared name is
-# present; 1 means this runner must yield. The issue JSON is never evaluated.
+# present; 1 means this runner must yield and, when an issue number is given as
+# $2, the yield cause is logged. The issue JSON is never evaluated.
 _dispatch_secret_missing_names() {
-	local issue_json="$1"
-	local declared="" listing="" name="" missing="" line=""
+	local issue_json="$1" issue_number="${2:-?}"
+	local declared="" listing="" name="" missing="" line="" aidevops_bin="" list_rc=0
 	# Union of labels, body marker and requires-secrets: lines, matching
 	# runner-capability-helper.sh. Empty names become "!" so validation fails closed.
 	declared=$(printf '%s' "$issue_json" | jq -r '
@@ -33,12 +70,26 @@ _dispatch_secret_missing_names() {
 		 [($issue.body // "" | split("\n")[] | select(startswith("requires-secrets:")) | sub("^requires-secrets:"; "") | gsub("^\\s+|\\s+$"; "") |
 		   (if . == "" then "!" else split("[,\\s]+"; null)[] | if . == "" then "!" else . end end))]
 		) | unique | .[]
-	' 2>/dev/null) || return 1
+	' 2>/dev/null) || {
+		_dispatch_secret_evidence_unavailable "$issue_number" "declaration parse failed"
+		return 1
+	}
 	[[ -n "$declared" ]] || return 0
 	# Fail closed on malformed declarations or an unavailable local name store.
-	listing=$(aidevops secret list 2>/dev/null) || return 1
+	aidevops_bin=$(_dispatch_resolve_aidevops_bin) || {
+		_dispatch_secret_evidence_unavailable "$issue_number" "aidevops not found"
+		return 1
+	}
+	listing=$("$aidevops_bin" secret list 2>/dev/null) || list_rc=$?
+	if [[ "$list_rc" -ne 0 ]]; then
+		_dispatch_secret_evidence_unavailable "$issue_number" "aidevops secret list failed rc=${list_rc}"
+		return 1
+	fi
 	while IFS= read -r name; do
-		[[ "$name" =~ ^[A-Za-z_][A-Za-z_0-9]*$ ]] || return 1
+		if [[ ! "$name" =~ ^[A-Za-z_][A-Za-z_0-9]*$ ]]; then
+			_dispatch_secret_evidence_unavailable "$issue_number" "invalid declared name"
+			return 1
+		fi
 		local found=0
 		while IFS= read -r line; do
 			line="${line#"${line%%[![:space:]]*}"}"
@@ -56,10 +107,8 @@ _dispatch_skip_for_secrets() {
 		echo "[pulse-wrapper] #${issue_number}: secret gate issue fetch failed; yielding" >>"$LOGFILE"
 		return 0
 	}
-	missing=$(_dispatch_secret_missing_names "$issue_json") || {
-		echo "[pulse-wrapper] #${issue_number}: secret name evidence unavailable; yielding" >>"$LOGFILE"
-		return 0
-	}
+	# The callee logs the yield cause (GH#41486).
+	missing=$(_dispatch_secret_missing_names "$issue_json" "$issue_number") || return 0
 	[[ -n "$missing" ]] || return 1
 	echo "[pulse-wrapper] #${issue_number}: runner lacks declared secret names; yielding" >>"$LOGFILE"
 	threshold="${AIDEVOPS_SECRET_STARVATION_SECONDS:-86400}"
