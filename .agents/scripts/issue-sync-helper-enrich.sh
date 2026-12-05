@@ -408,6 +408,16 @@ _enrich_update_issue() {
 		body=$(_enrich_carry_tail "$current_body" "$body")
 	fi
 
+	# GH#41447: _build_title truncates long descriptions to 77 chars + "...".
+	# When the current title is a longer form of that truncation, keep it so a
+	# maintainer-authored full title is not rewritten (and approvals not staled).
+	if [[ "$title" == *"..." && -n "$current_title" ]]; then
+		local _title_stem="${title%...}"
+		if [[ "${#current_title}" -gt "${#_title_stem}" && "$current_title" == "$_title_stem"* ]]; then
+			title="$current_title"
+		fi
+	fi
+
 	if [[ "$do_body_update" == "true" ]]; then
 		local _body_err _body_rc=0
 		_body_err=$(mktemp /tmp/enrich-body-XXXXXX 2>/dev/null || echo "")
