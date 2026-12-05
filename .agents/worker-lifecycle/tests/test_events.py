@@ -12,10 +12,12 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4, uuid5
 
+from worker_lifecycle.cleanup_plan import _runs
 from worker_lifecycle.events import ingest, parse_event
 from worker_lifecycle.integration_validation import ReportResult
+from worker_lifecycle.journal_archive import archived_admit_payload
 from worker_lifecycle.process import ProcessObservation
 from worker_lifecycle.runtime import adapter_for
 from worker_lifecycle.registry import _error_details, reconcile
@@ -239,6 +241,36 @@ class EventContract(unittest.TestCase):
         before = self.store.summary()
         self.assertEqual(self.store.compact(apply=True)["archived_events"], 0)
         self.assertEqual(self.store.summary(), before)
+
+    def test_archived_admit_of_enrolled_tree_is_recovered_only_via_tombstone(self):
+        # GH#41452: an archived admit made cleanup report coverage-gap forever.
+        with self.store.connection(write=True, maintenance=False) as connection:
+            connection.execute("UPDATE metadata SET max_events=1000")
+        event = self.ended_event()
+        generation, source = str(uuid4()), f"/enrolled/{uuid4()}"
+        admit_id = str(uuid5(UUID(event["run_id"]), "admit"))
+        with self.store.connection(write=True, maintenance=False) as connection:
+            identity = json.loads(connection.execute(
+                "SELECT identity FROM runs WHERE run_id=?", (event["run_id"],)).fetchone()[0])
+            connection.execute("INSERT INTO generations VALUES (?,?)", (generation, source))
+            connection.execute("INSERT INTO generation_admissions VALUES (?,?,?)",
+                               (generation, source, "closed"))
+            connection.execute("INSERT INTO bindings VALUES (?,?)", (event["run_id"], generation))
+            connection.execute("INSERT INTO events(event_id,payload,recorded_at) VALUES (?,?,?)", (
+                admit_id, encode({"type": "admit", "run_id": event["run_id"],
+                                  "generation_id": generation, "identity": identity}),
+                "2000-01-01T00:00:00Z"))
+        # Capacity behaviour is unchanged: the enrolled tree's admit archives.
+        self.store.compact(age=0, apply=True)
+        with self.store.connection() as connection:
+            self.assertIsNone(connection.execute(
+                "SELECT 1 FROM events WHERE event_id=?", (admit_id,)).fetchone())
+        self.assertTrue(all(row["admitted"] for row in _runs(self.store, generation)))
+        with self.store.connection(write=True, maintenance=False) as connection:
+            connection.execute("UPDATE archived_event_ids SET payload_sha256=? WHERE event_id=?",
+                               ("0" * 64, admit_id))
+            self.assertIsNone(archived_admit_payload(self.store, connection, admit_id))
+        self.assertFalse(any(row["admitted"] for row in _runs(self.store, generation)))
 
     def test_generation_compaction_batch_is_bounded(self):
         generation, _ = self.generation_events()

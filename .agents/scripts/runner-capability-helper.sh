@@ -508,6 +508,8 @@ _runner_capability_check_requirements() {
 		_runner_capability_python_runtime
 		_runner_capability_python_cycle
 		_runner_capability_python_secrets
+		_runner_capability_python_host_readable
+		_runner_capability_python_remember
 		_runner_capability_python_classes
 		_runner_capability_python_tools
 		_runner_capability_python_services
@@ -720,12 +722,25 @@ def fresh_readable(readable, ttl, now):
 def cached_readable(state, name):
     return name in fresh_readable(state.get('readable'), readable_ttl(), time.time())
 
-def write_host_readable(handle, state, name, success):
+PY
+	return 0
+}
+
+_runner_capability_python_host_readable() {
+	cat <<'PY'
+def definitive_failure(reason):
+    # GH#41555: check_timeout/check_failed are transient and say nothing about
+    # readability, so they must not evict another process's fresh entry.
+    return reason.startswith(('secret_missing ', 'secret_unreadable '))
+
+def write_host_readable(handle, state, name, success, reason=''):
     if handle is None:
         return
     readable = fresh_readable(state, readable_ttl(), time.time())
     if success and readable_ttl():
         readable[name] = time.time()
+    elif not success and reason and not definitive_failure(reason):
+        pass
     else:
         readable.pop(name, None)
     handle.seek(0)
@@ -733,6 +748,12 @@ def write_host_readable(handle, state, name, success):
     handle.truncate()
     handle.flush()
 
+PY
+	return 0
+}
+
+_runner_capability_python_remember() {
+	cat <<'PY'
 def remember_readable(handle, state, name, checked_at=None):
     # Names and timestamps only. Any unreadable record is expired by now, and
     # unreadable() rewrites state without this map, so a lock clears it.
@@ -755,6 +776,8 @@ def check_secrets(secrets, cycle):
     except ValueError:
         secret_timeout = 15
     secret_timeout = min(60, max(1, secret_timeout))
+    # Single-flight: wait past the holder's own decrypt budget before racing it.
+    lock_timeout = secret_timeout + 5
     check_rejections(secrets)
     with cycle_state(cycle) as (handle, state):
         check_cached_unreadable(handle, state)
@@ -767,7 +790,7 @@ def check_secrets(secrets, cycle):
             # Pulse cycles share positive metadata on this host, but never share
             # locked-store verdicts. Keep the lock through the decrypt so a
             # concurrent cycle reuses its result instead of loading gpg-agent.
-            with capability_state('readable.json' if cycle else '', secret_timeout) as (host, readable):
+            with capability_state('readable.json' if cycle else '', lock_timeout) as (host, readable):
                 if name in fresh_readable(readable, readable_ttl(), time.time()):
                     reused += 1
                     remember_readable(handle, state, name, readable[name])
@@ -776,13 +799,15 @@ def check_secrets(secrets, cycle):
                 if not cli:
                     unmet('tool_missing name=aidevops')
                 reason = run_check([cli, 'secret', 'check', name], f'name={name}', timeout=secret_timeout, secret=True)
-                write_host_readable(host, readable, name, not reason)
+                write_host_readable(host, readable, name, not reason, reason)
             # A timed-out lock falls back to the ordinary check, never an
-            # unbounded wait. Only retry failure invalidation: publishing an
-            # unlocked success could resurrect a newer failure from the holder.
-            if host is None and cycle and reason:
-                with capability_state('readable.json', secret_timeout) as (host, readable):
-                    write_host_readable(host, readable, name, False)
+            # unbounded wait. Only retry definitive-failure invalidation:
+            # publishing an unlocked success could resurrect a newer failure
+            # from the holder, and a transient timeout must not evict the
+            # holder's fresh success (GH#41555).
+            if host is None and cycle and reason and definitive_failure(reason):
+                with capability_state('readable.json', lock_timeout) as (host, readable):
+                    write_host_readable(host, readable, name, False, reason)
             if reason.startswith('secret_unreadable '):
                 unreadable(name, handle, state)
             if reason:

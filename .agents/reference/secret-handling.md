@@ -224,6 +224,10 @@ candidates re-decrypted the same names and timed out under gpg-agent contention.
 Only readability is reused: requirements, rejections and missing names are still
 checked every time, and a fresh unreadable result clears the readable cache.
 Reuse logs `runner_capability_secret_cache reused=N checked=M`.
+The host cache is single-flight: waiters hold for the decrypt timeout plus 5 s
+before checking themselves, and a transient `check_timeout`/`check_failed` never
+evicts a fresh positive entry; only `secret_missing`/`secret_unreadable` do. On a
+runner whose dispatch rounds run long, raise the TTL toward the 1800 s cap.
 
 For unattended runners, provision the agent unlock outside AI chat. Set both
 `default-cache-ttl` and `max-cache-ttl` in the operator's `gpg-agent.conf` long

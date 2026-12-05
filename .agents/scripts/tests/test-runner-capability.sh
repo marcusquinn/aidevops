@@ -635,7 +635,7 @@ exit 0
         started = time.monotonic()
         result = host_check('host-lock-timeout',
                             {'AIDEVOPS_RUNNER_CAPABILITY_SECRET_TIMEOUT_SECONDS': '1'})
-        assert result.returncode == 0 and time.monotonic() - started < 6, result
+        assert result.returncode == 0 and time.monotonic() - started < 15, result
         assert calls.read_text().splitlines() == ['GOOD', 'OTHER']
     print('PASS host lock timeout falls back to bounded direct checks')
     passed += 1
@@ -648,7 +648,7 @@ exit 0
         process = host_check('host-fallback-race',
                              {'AIDEVOPS_RUNNER_CAPABILITY_SECRET_TIMEOUT_SECONDS': '1',
                               'CHECK_DELAY': '0.5'}, parallel=True)
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 12
         while not calls.read_text():
             assert time.monotonic() < deadline, 'fallback check did not start'
             time.sleep(0.02)
@@ -660,6 +660,35 @@ exit 0
     assert process.returncode == 0, (stdout, stderr)
     assert 'GOOD' not in json.loads(host_file.read_text())
     print('PASS unlocked fallback success cannot resurrect an invalidated host entry')
+    passed += 1
+
+    # GH#41555: a transient timeout on the fallback path must keep the fresh
+    # positive entry another process published; a definitive miss still evicts.
+    for status, reason, kept in ((5, 'check_timeout', True), (1, 'secret_missing', False)):
+        calls.write_text('')
+        host_file.write_text('{}')
+        with host_file.open('r+') as locked:
+            fcntl.flock(locked, fcntl.LOCK_EX)
+            process = host_check(f'host-transient-{status}',
+                                 {'AIDEVOPS_RUNNER_CAPABILITY_SECRET_TIMEOUT_SECONDS': '1',
+                                  'CHECK_STATUS': str(status)}, parallel=True)
+            deadline = time.monotonic() + 12
+            while not calls.read_text():
+                assert time.monotonic() < deadline, 'fallback check did not start'
+                time.sleep(0.02)
+            locked.seek(0)
+            locked.write(json.dumps({'GOOD': time.time(), 'OTHER': time.time()}))
+            locked.truncate()
+            locked.flush()
+        stdout, stderr = process.communicate(timeout=10)
+        assert process.returncode == 1 and f'reason={reason} name=GOOD' in stdout, (stdout, stderr)
+        assert ('GOOD' in json.loads(host_file.read_text())) is kept, host_file.read_text()
+        if kept:
+            calls.write_text('')
+            result = host_check('host-transient-reuse')
+            assert result.returncode == 0 and 'reused=2 checked=0' in result.stderr, result
+            assert not calls.read_text(), calls.read_text()
+    print('PASS transient fallback failure keeps fresh host entry; definitive miss evicts')
     passed += 1
 
     host_file.chmod(0o644)
