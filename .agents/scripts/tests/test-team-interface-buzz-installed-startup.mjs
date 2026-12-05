@@ -15,6 +15,12 @@ const agentsDirectory = path.join(repositoryRoot, ".agents");
 const runtimeHelper = path.join(agentsDirectory, "scripts/team-interface-buzz-runtime.py");
 const privateTempParent = process.env.AIDEVOPS_TEMP_DIR
   || path.join(os.homedir(), ".aidevops/.agent-workspace/tmp");
+// Installed OpenCode ACP startup can exceed 60s on a heavily loaded host
+// (GH#41564); allow a larger per-response budget without changing the default.
+const requestedAcpTimeout = Number.parseInt(process.env.AIDEVOPS_TEST_ACP_TIMEOUT_MS || "", 10);
+const ACP_RESPONSE_TIMEOUT_MS = Number.isInteger(requestedAcpTimeout) && requestedAcpTimeout > 0
+  ? requestedAcpTimeout
+  : 60000;
 
 // Child processes belong to the fixture, not the invoking runtime's registry.
 // Apply deliberate fixture overrides after filtering, without mutating the parent.
@@ -82,8 +88,8 @@ async function exchangeAcpStartup({command, cwd, environment, initialize, sessio
     }
     const timer = setTimeout(() => {
       responseWaiters.delete(id);
-      rejectResponse(new Error(`ACP response ${id} timed out: ${stderr}`));
-    }, 60000);
+      rejectResponse(new Error(`ACP response ${id} timed out after ${ACP_RESPONSE_TIMEOUT_MS}ms: ${stderr}`));
+    }, ACP_RESPONSE_TIMEOUT_MS);
     responseWaiters.set(id, (message) => {
       clearTimeout(timer);
       resolveResponse(message);
