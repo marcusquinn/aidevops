@@ -936,18 +936,18 @@ class ProgressTests(GitFixture):
     def test_budget_skipped_archive_is_judged_first_on_the_next_pass(self):
         paths = [Path(name) for name in ("a", "b", "c")]
         skipped = {"removal": archive_stage.BUDGET_EXHAUSTED}
-        receipt = {"cursor_start": "", "resume_after": "c"}
-        reclaim.resume_at_deferred_archive(paths, [(paths[1], skipped)], receipt)
-        self.assertEqual(receipt["resume_after"], "a")
-        self.assertEqual(progress.ordered(paths, receipt["resume_after"])[0].name, "b")
+
+        def resume(queued):
+            receipt = {"cursor_start": "", "resume_after": "c"}
+            progress.resume_at(paths, archive_stage.budget_skipped(queued), receipt)
+            return receipt["resume_after"]
+
+        self.assertEqual(resume([(paths[0], {"removal": "removed"}), (paths[1], skipped)]), "a")
+        self.assertEqual(progress.ordered(paths, "a")[0].name, "b")
         # Archived or failed trees leave the cursor alone.
-        receipt = {"cursor_start": "", "resume_after": "c"}
-        reclaim.resume_at_deferred_archive(paths, [(paths[1], {"removal": "removed"})], receipt)
-        self.assertEqual(receipt["resume_after"], "c")
+        self.assertEqual(resume([(paths[1], {"removal": "removed"})]), "c")
         # A pass that started with the skipped tree advances normally.
-        receipt = {"cursor_start": "", "resume_after": "c"}
-        reclaim.resume_at_deferred_archive(paths, [(paths[0], skipped)], receipt)
-        self.assertEqual(receipt["resume_after"], "c")
+        self.assertEqual(resume([(paths[0], skipped)]), "c")
 
     def run_cli(self, *extra):
         result = subprocess.run(  # nosec B603

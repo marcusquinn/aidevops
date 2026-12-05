@@ -34,7 +34,7 @@ import time
 from .decision import (
     ARCHIVE, AUTHORIZED, REFUSE, REMOVE, REMOVED, cas_verify, classify, fingerprint, record,
 )
-from .archive import BUDGET_EXHAUSTED, MIN_SECONDS, stage_two
+from .archive import MIN_SECONDS, budget_skipped, stage_two
 from .branch import prefetch_branch
 from .evidence import derives_references, evidence, prefetch, references, repository
 from .host import common_directory, free_bytes, remove, run
@@ -42,7 +42,8 @@ from ..cleanup_quarantine import CleanupQuarantine
 from ..storage import LifecycleRegistry
 from .owners import RESIDUAL_RISK, OwnerCheck, default_state_dir, open_owners
 from .progress import (
-    deferred, listing, open_quarantine, ordered, read_cursor, remember, save_progress,
+    deferred, listing, open_quarantine, ordered, read_cursor, remember, resume_at,
+    save_progress,
 )
 from .review import idle_verifier
 
@@ -256,25 +257,6 @@ def _prefetch_one(path: Path, current: Pass, share: Pass,
         prefetch_branch(path, slug, current.finished, timeout=int(min(share.remaining(), 60)))
 
 
-def resume_at_deferred_archive(paths: list[Path], queued: list[tuple[Path, dict]],
-                               receipt: dict) -> None:
-    """Point the cursor at the first queued tree stage 2 skipped for budget.
-
-    Stage 1 already moved ``resume_after`` past every tree it judged, so without
-    this a queued-but-unarchived tree waits a full rotation (GH#41398). The
-    next pass starts just after the tree before it, i.e. with that tree. A pass
-    that already started with that tree keeps the normal cursor, so one archive
-    too slow for any pass can never pin the scan in place.
-    """
-    skipped = next((path for path, verdict in queued
-                    if verdict.get("removal") == BUDGET_EXHAUSTED), None)
-    if skipped is None or skipped not in paths:
-        return
-    index = paths.index(skipped)
-    if index:
-        receipt["resume_after"] = paths[index - 1].name
-
-
 def main() -> int:
     arguments = parse_arguments()
     receipt = new_receipt(arguments.base_dir, dry_run=not arguments.apply)
@@ -298,7 +280,7 @@ def main() -> int:
         if common is not None:
             repositories.add(common)
     repositories |= stage_two(current.queued, current, receipt)
-    resume_at_deferred_archive(paths, current.queued, receipt)
+    resume_at(paths, budget_skipped(current.queued), receipt)
     for common in repositories:
         run(["git", "--git-dir", str(common), "worktree", "prune"])
     receipt["reclaimed_bytes"] = reclaimed_bytes(
