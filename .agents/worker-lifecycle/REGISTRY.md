@@ -315,7 +315,9 @@ latency is not zero. Initialization retries have a 2-second deadline checked bet
 attempts; an in-flight SQLite wait can extend that deadline. The reads that precede
 admission (generation enrollment and installation id) each retry contention for
 their own admission-wait window instead of denying on the first lock, so the
-worst case before denial is three windows plus SQLite busy timeouts. Admission to a
+worst case before denial is four windows plus SQLite busy timeouts for automatic
+discovery (the enrollment lookup adds one) and three for explicit admitted launches.
+Invalid busy-timeout configuration is a hard denial, never contention. Admission to a
 reserved generation retries only writer contention (`database-locked`) for up to
 30 seconds, `AIDEVOPS_LIFECYCLE_ADMISSION_WAIT_SECONDS` (0-300; invalid values deny).
 Each retry is the complete idempotent admission transaction: a closed generation

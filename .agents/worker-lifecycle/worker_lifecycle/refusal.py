@@ -101,6 +101,8 @@ def failure_category(error: BaseException) -> str | None:
     if not isinstance(error, (sqlite3.Error, ValueError)):
         return None
     message = str(error).casefold()
+    if message == "invalid-busy-timeout":
+        return None  # Configuration error: waiting cannot fix it, so it is not contention.
     return next((label for label, terms in _CATEGORY_TERMS if any(term in message for term in terms)), None)
 
 
