@@ -122,6 +122,26 @@ else
 	fail "redaction and scan agree on sibling references" "rc=$rc redacted_rc=$redacted_rc out=$redacted_out redacted=$redacted"
 fi
 
+# GH#41552: entity names match case-insensitively (synthetic names only).
+printf 'repo\t%s\n' 'synthetic-org/example-app' >"$TMP/case-entities.tsv"
+for text in 'see Example-App here' 'EXAMPLE-APP' 'example-app' 'Synthetic-Org/Example-App#1'; do
+	out=$(privacy_scan_public_text "$text" "$TMP/case-entities.tsv")
+	rc=$?
+	redacted=$(privacy_redact_public_text "$text" "$TMP/case-entities.tsv")
+	if [[ "$rc" -eq 1 && "$out" == '[private-repo]' && "$redacted" == *'[private-repo]'* && "$redacted" != *[Ee][Xx][Aa][Mm][Pp][Ll][Ee]-* ]]; then
+		pass "case variant is scanned and redacted: $text"
+	else
+		fail "case variant is scanned and redacted: $text" "rc=$rc out=$out redacted=$redacted"
+	fi
+done
+unchanged='nothing private, Example-Apps and example-app-config remain'
+redacted=$(privacy_redact_public_text "$unchanged" "$TMP/case-entities.tsv")
+if [[ "$redacted" == "$unchanged" ]]; then
+	pass "case-insensitive redaction keeps word boundaries"
+else
+	fail "case-insensitive redaction keeps word boundaries" "redacted=$redacted"
+fi
+
 out=$(privacy_scan_secret_material_text "Worker guidance: edit .agents/scripts/$ALLOWED_BASENAME" 2>"$TMP/allow-path.err")
 rc=$?
 err=$(<"$TMP/allow-path.err")
