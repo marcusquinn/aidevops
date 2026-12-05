@@ -129,6 +129,9 @@ try {
   const privateRuntimeTemp = path.join(fixtureRoot, "private-runtime-tmp");
   const workDirectory = path.join(fixtureRoot, "work");
   const worktreeBase = path.join(fixtureRoot, "worktrees");
+  // GH#41521: persistent agent homes use their own base, kept beside the
+  // generic base here so both stay inside the trusted fixture layout.
+  const buzzWorktreeBase = path.join(worktreeBase, "buzz");
   const reposPath = path.join(fixtureRoot, "repos.json");
   fixtureEnvironment.AIDEVOPS_LIFECYCLE_STATE_DIR = path.join(fixtureRoot, "lifecycle-state");
   for (const directory of [
@@ -229,6 +232,7 @@ try {
     AIDEVOPS_BUZZ_TEMP_DIR: privateRuntimeTemp,
     AIDEVOPS_WORK_DIR: workDirectory,
     AIDEVOPS_WORKTREE_BASE_DIR: worktreeBase,
+    AIDEVOPS_BUZZ_WORKTREE_BASE_DIR: buzzWorktreeBase,
     BUZZ_ACP_AGENT_OWNER: "installed-canary-owner",
     BUZZ_ACP_ALLOWED_RESPOND_TO: "owner-only",
     BUZZ_ACP_DISPLAY_NAME: buildMember.profile.displayName,
@@ -261,7 +265,7 @@ try {
     `ACP session/prompt failed: ${promptEvidence}`);
 
   const expectedWorktree = path.join(
-    worktreeBase,
+    buzzWorktreeBase,
     `canonical-project-buzz-${hostSlug}-build-plus`,
   );
   assert.equal(fs.realpathSync(expectedWorktree), expectedWorktree); // nosemgrep
