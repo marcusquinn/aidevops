@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.338] - 2026-12-05
+
+### Changed
+
+- Maintenance: bump filelock to 4.3.0 (#41440)
+
+### Fixed
+
+- reclaim removes delivered squash-merged and patch-equivalent worktrees without archive (#41434)
+
 ## [3.39.337] - 2026-12-05
 
 ### Added
