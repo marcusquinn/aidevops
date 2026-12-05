@@ -78,6 +78,40 @@ test_guard_ignores_other_process_cwd() {
 }
 
 # =============================================================================
+# Test 8b: shared guard refuses private lifecycle retirement trees (GH#41503)
+# =============================================================================
+test_guard_refuses_private_retirement_tree() {
+	local log_file="${TEST_DIR}/t8b-cleanup.log"
+	export AIDEVOPS_CLEANUP_LOG="$log_file"
+
+	local container="" wt_path="" rc=0
+	for container in .lifecycle-retire-abc123 .legacy-retire-def456; do
+		wt_path="${TEST_DIR}/${container}/tree"
+		mkdir -p "$wt_path"
+		(
+			unset _AUDIT_WORKTREE_REMOVAL_HELPER_LOADED 2>/dev/null || true
+			# shellcheck source=../audit-worktree-removal-helper.sh
+			source "$AUDIT_HELPER"
+			if worktree_removal_guard "$wt_path" "test.sh" "manual"; then
+				exit 1
+			fi
+			[[ "$WORKTREE_REMOVAL_GUARD_REASON" == "private-lifecycle-retirement" ]] || exit 1
+			# An ordinary sibling whose name merely resembles a container stays removable.
+			mkdir -p "${TEST_DIR}/lifecycle-retire-lookalike"
+			worktree_removal_guard "${TEST_DIR}/lifecycle-retire-lookalike" "test.sh" "manual"
+		) || rc=$?
+		[[ "$rc" -eq 0 ]] || break
+		[[ -d "$wt_path" ]] || rc=1
+	done
+	if [[ "$rc" -eq 0 ]]; then
+		assert_file_contains "$log_file" "worktree-skipped.*private-lifecycle-retirement.*mode=skipped" || rc=$?
+	fi
+	print_result "guard_refuses_private_retirement_tree" "$rc" \
+		"Expected private-lifecycle-retirement skip. Log: $(cat "$log_file" 2>/dev/null)"
+	return 0
+}
+
+# =============================================================================
 # A clear legacy guard cannot authorize removal without the new registry.
 # =============================================================================
 test_permanent_helper_requires_registry() {

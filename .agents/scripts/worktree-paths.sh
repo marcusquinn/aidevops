@@ -115,6 +115,21 @@ aidevops_worktree_base_dirs() {
 	return 0
 }
 
+# Succeeds when PATH is, or is inside, a private worker-lifecycle retirement
+# container (`.lifecycle-retire-*` or `.legacy-retire-*`; prefixes match
+# worker_lifecycle/legacy_discovery.py `_CONTAINERS`). Git still registers the
+# relocated tree, so it appears in `git worktree list`; only the journaled
+# lifecycle sweep may touch it. Any fetch, gc, reuse or removal from another
+# consumer changes its archived snapshot and strands retirement (GH#41503).
+aidevops_worktree_is_private_retirement() {
+	local path="$1"
+	[[ -n "$path" ]] || return 1
+	case "/${path%/}/" in
+	*/.lifecycle-retire-*/* | */.legacy-retire-*/*) return 0 ;;
+	esac
+	return 1
+}
+
 aidevops_branch_slug() {
 	local branch="$1"
 	printf '%s\n' "$branch" | tr '/' '-' | tr '[:upper:]' '[:lower:]'

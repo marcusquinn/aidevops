@@ -860,6 +860,38 @@ class StagingSweepContract(unittest.TestCase):
         self.assertEqual(second[0]["status"], "already-escalated", second)
         self.assertEqual(len(list(self.root.glob(".lifecycle-retire-*"))), 1)
 
+    def test_staging_sweep_escalates_foreign_administration_change_once(self):
+        """GH#41503: a foreign fetch/gc in an archived private tree is terminal, not retried."""
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        [container] = self.root.glob(".lifecycle-retire-*")
+        link = (container / "tree" / ".git").read_text().strip()
+        admin = Path(link.removeprefix("gitdir:").strip())
+        (admin / "gc.log").write_text("warning: too many unreachable loose objects\n")
+        first = self.sweep({})
+        second = self.sweep({})
+        self.assertEqual(first[0]["status"], "needs-operator-review", first)
+        self.assertEqual(first[0]["reason"], "private-worktree-changed", first)
+        self.assertEqual(first[0]["classification"], "terminal", first)
+        self.assertIn("worktree_archive_snapshot.py --git-only", first[0]["recovery"])
+        self.assertIn("retire-worktree --path", first[0]["recovery"])
+        self.assertEqual(second[0]["status"], "already-escalated", second)
+        self.assertTrue((container / "tree").is_dir())
+
+    def test_staging_sweep_escalates_untracked_payload_refusal(self):
+        """GH#41503: a partial foreign removal exposing oversized untracked content is terminal."""
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        [container] = self.root.glob(".lifecycle-retire-*")
+        (container / "tree" / "exposed.bin").write_bytes(b"0123456789")
+        with patch.dict(os.environ, {"AIDEVOPS_WORKTREE_ARCHIVE_MAX_UNTRACKED_BYTES": "1"}):
+            results = self.sweep({})
+        self.assertEqual(results[0]["status"], "needs-operator-review", results)
+        self.assertEqual(results[0]["reason"], "private-worktree-changed", results)
+        self.assertTrue((container / "tree" / "exposed.bin").is_file())
+
     def test_staging_sweep_does_not_escalate_transient_failures(self):
         from worker_lifecycle import legacy_staging
 

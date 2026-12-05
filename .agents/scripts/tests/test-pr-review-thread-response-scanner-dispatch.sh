@@ -478,7 +478,8 @@ SHARED_CONSTANTS
 	local module=""
 	for module in pr-review-thread-response-launch.sh systemd-scope-launch.sh \
 		headless-runtime-worker-prepare.sh project-node-runtime.sh \
-		pulse-dispatch-worker-systemd.sh pulse-dispatch-sealed-worktree.sh shared-temp-workspace.sh; do
+		pulse-dispatch-worker-systemd.sh pulse-dispatch-sealed-worktree.sh shared-temp-workspace.sh \
+		worktree-paths.sh; do
 		cp "${TEST_SCRIPT_DIR}/../${module}" "$(dirname "$bundled_scanner")/${module}"
 	done
 	chmod +x "$bundled_scanner"
