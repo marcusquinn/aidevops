@@ -2681,6 +2681,8 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19524 Approval continuity: dependency-pass label transitions (needs-dependency) make signed issue approvals STALE #auto-dispatch #bug ref:GH#41394 pr:#41397 completed:2026-12-04
 
+- [x] t19528 issue-sync enrich replaces full issue titles with its 80-char truncation #auto-dispatch #bug ref:GH#41447 pr:#41448 completed:2026-12-05
+
 ## In Progress
 
 - [x] t18849 fix: stop .archive-verify-* scratch leaks from killed archive verification and unbounded prune #bug #type:bug #interactive tier:standard ref:GH#36468 assignee:alex-solovyev pr:#36472 logged:2026-11-02 started:2026-11-02 -> [todo/tasks/t18849-brief.md] completed:2026-11-02
