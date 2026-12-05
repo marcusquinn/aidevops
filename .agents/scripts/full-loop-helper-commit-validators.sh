@@ -621,20 +621,54 @@ _validator_remove_base_worktree() {
 	return 0
 }
 
-# True when the package's test script is a plain `node --test` invocation.
-# Args: $1=package.json $2=script name.
+# True when every file in $2 (one per line) is matched by a glob of the plain
+# `node --test` segment $1, expanded inside scope dir $3. A file run by a later
+# chained command (for example tests/bun/*.mjs) is never matched, because `*`
+# does not cross directories under pathname expansion.
+# Args: $1=node segment $2=files file $3=scope dir.
+_validator_files_in_node_segment() {
+	local segment="$1" files_file="$2" scope="$3" token="" file="" ok=0
+	local -a tokens=() matched=()
+	read -r -a tokens <<<"${segment#node --test}"
+	for token in "${tokens[@]}"; do
+		[[ "$token" == -* ]] && continue
+		while IFS= read -r file; do matched+=("$file"); done < <(cd "$scope" 2>/dev/null && compgen -G "$token")
+	done
+	while IFS= read -r file; do
+		ok=0
+		for token in ${matched[@]+"${matched[@]}"}; do
+			[[ "$token" == "$file" ]] && { ok=1; break; }
+		done
+		[[ "$ok" -eq 1 ]] || return 1
+	done <"$files_file"
+	return 0
+}
+
+# True when the package's test script is a plain `node --test` invocation,
+# optionally followed by `&& <other command>` (GH#41568): the chain stops at a
+# failing node segment, so named failed files must all belong to that segment.
+# Args: $1=package.json $2=script name $3=scope dir and $4=failed files file (chained only).
 _validator_test_script_reproducible() {
-	local package_json="$1" script_name="$2" cmd=""
+	local package_json="$1" script_name="$2" scope="${3:-}" files_file="${4:-}" cmd="" segment="" chained=0
 	cmd=$(jq -r --arg s "$script_name" '.scripts[$s] // ""' "$package_json" 2>/dev/null) || return 1
 	# shellcheck disable=SC2016
 	cmd="${cmd//'${AIDEVOPS_PLUGIN_TEST_CONCURRENCY:+--test-concurrency=$AIDEVOPS_PLUGIN_TEST_CONCURRENCY}'/}"
-	case "$cmd" in
+	segment="$cmd"
+	if [[ "$cmd" == *" && "* ]]; then
+		segment="${cmd%% && *}"
+		chained=1
+	fi
+	case "$segment" in
 	"node --test"*) ;;
 	*) return 1 ;;
 	esac
-	case "$cmd" in
+	case "$segment" in
 	*--import* | *--require* | *" -r "* | *--loader* | *--env-file* | *NODE_OPTIONS* | *"&"* | *";"* | *"|"* | *"<"* | *">"* | *'$'* | *'`'*) return 1 ;;
 	esac
+	if [[ "$chained" -eq 1 ]]; then
+		[[ -n "$scope" && -f "$files_file" ]] || return 1
+		_validator_files_in_node_segment "$segment" "$files_file" "$scope" || return 1
+	fi
 	return 0
 }
 
@@ -687,7 +721,7 @@ _validator_baseline_reproduces() {
 	done
 	# Only a plain `node --test` script can be reproduced file by file; any
 	# preload, loader, env file or shell logic in the runner could differ.
-	if ! _validator_test_script_reproducible "${scope}/package.json" "$script_name"; then
+	if ! _validator_test_script_reproducible "${scope}/package.json" "$script_name" "$scope" "$files_file"; then
 		print_info "[validators] test script is not a plain node --test run; not checking the PR base"
 		return 1
 	fi
