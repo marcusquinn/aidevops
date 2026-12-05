@@ -1120,9 +1120,14 @@ _parse_cmd_add_args() {
 	_ADD_ISSUE=""
 	_ADD_BASE=""
 	_ADD_FRESH_ON_COLLISION=0
+	_ADD_SPARSE=0
 	while [[ $# -gt 0 ]]; do
 		local _arg="$1"
 		case "$_arg" in
+		--sparse)
+			_ADD_SPARSE=1
+			shift
+			;;
 		--issue)
 			local _next="${2:-}"
 			if [[ -z "$_next" ]]; then
@@ -1155,7 +1160,7 @@ _parse_cmd_add_args() {
 			;;
 		-*)
 			echo -e "${RED}Error: Unknown option: $_arg${NC}"
-			echo "Usage: worktree-helper.sh add <branch> [path] [--issue NNN] [--base REF] [--fresh-on-collision]"
+			echo "Usage: worktree-helper.sh add <branch> [path] [--issue NNN] [--base REF] [--fresh-on-collision] [--sparse]"
 			return 1
 			;;
 		*)
@@ -1170,7 +1175,7 @@ _parse_cmd_add_args() {
 	done
 	if [[ -z "$_ADD_BRANCH" ]]; then
 		echo -e "${RED}Error: Branch name required${NC}"
-		echo "Usage: worktree-helper.sh add <branch> [path] [--issue NNN] [--base REF] [--fresh-on-collision]"
+		echo "Usage: worktree-helper.sh add <branch> [path] [--issue NNN] [--base REF] [--fresh-on-collision] [--sparse]"
 		return 1
 	fi
 	return 0
@@ -2058,6 +2063,43 @@ _cmd_add_preview_routes() {
 	return 0
 }
 
+# GH#41529: pulse creation for an issue, or an explicit --sparse, skips the
+# repository's declared bulk-data directories except the Files Scope paths.
+# Sets the caller's AIDEVOPS_WORKTREE_SPARSE_PATTERNS; AIDEVOPS_WORKTREE_SPARSE=0
+# keeps pulse creations full.
+_cmd_add_resolve_sparse() {
+	local issue="$1"
+	local mode=""
+	if [[ "${_ADD_SPARSE:-0}" -eq 1 ]]; then
+		mode="explicit"
+	elif [[ -n "${AIDEVOPS_WORKTREE_PULSE_CREATE:-}" && -n "$issue" && "${AIDEVOPS_WORKTREE_SPARSE:-1}" != 0 ]]; then
+		mode="scoped"
+	else
+		return 0
+	fi
+	# shellcheck source=worktree-sparse-lib.sh
+	source "${SCRIPT_DIR}/worktree-sparse-lib.sh" || return 0
+	worktree_sparse_resolve "." "$issue" "$mode" "${AIDEVOPS_DISPATCH_STAGE_REPO:-}"
+	AIDEVOPS_WORKTREE_SPARSE_PATTERNS="$WORKTREE_SPARSE_PATTERNS"
+	[[ -z "$WORKTREE_SPARSE_STATUS" ]] || printf 'WORKTREE_SPARSE_PLAN=%s\n' "$WORKTREE_SPARSE_STATUS"
+	return 0
+}
+
+# Refuse creation when the target filesystem is below the free-space floor.
+_cmd_add_require_capacity() {
+	local path="$1"
+	local capacity_rc=0
+	_ds_substage_run precreate.capacity_check aidevops_worktree_capacity_check "$path" || capacity_rc=$?
+	if [[ "$capacity_rc" -ne 0 ]]; then
+		echo -e "${RED}Error: Refusing to create a worktree because filesystem capacity is unsafe.${NC}" >&2
+		echo "Capacity reason: ${AIDEVOPS_DISK_CAPACITY_REASON}; available=${AIDEVOPS_DISK_CAPACITY_AVAILABLE_KB}KB (${AIDEVOPS_DISK_CAPACITY_AVAILABLE_PERCENT}%); minimum=${AIDEVOPS_MIN_WORKTREE_FREE_KB:-5242880}KB and ${AIDEVOPS_MIN_WORKTREE_FREE_PERCENT:-5}% (percentage floor ${AIDEVOPS_DISK_PERCENT_FLOOR_KB:-0}KB after the large-volume ceiling)." >&2
+		echo "Free disk space before creating another worktree." >&2
+		aidevops_disk_capacity_reclaim_hint >&2 || true
+		return 1
+	fi
+	return 0
+}
+
 # --- cmd_add ---
 
 cmd_add() {
@@ -2112,15 +2154,11 @@ cmd_add() {
 		return 1
 	fi
 
-	local capacity_rc=0
-	_ds_substage_run precreate.capacity_check aidevops_worktree_capacity_check "$path" || capacity_rc=$?
-	if [[ "$capacity_rc" -ne 0 ]]; then
-		echo -e "${RED}Error: Refusing to create a worktree because filesystem capacity is unsafe.${NC}" >&2
-		echo "Capacity reason: ${AIDEVOPS_DISK_CAPACITY_REASON}; available=${AIDEVOPS_DISK_CAPACITY_AVAILABLE_KB}KB (${AIDEVOPS_DISK_CAPACITY_AVAILABLE_PERCENT}%); minimum=${AIDEVOPS_MIN_WORKTREE_FREE_KB:-5242880}KB and ${AIDEVOPS_MIN_WORKTREE_FREE_PERCENT:-5}% (percentage floor ${AIDEVOPS_DISK_PERCENT_FLOOR_KB:-0}KB after the large-volume ceiling)." >&2
-		echo "Free disk space before creating another worktree." >&2
-		aidevops_disk_capacity_reclaim_hint >&2 || true
-		return 1
-	fi
+	_cmd_add_require_capacity "$path" || return 1
+
+	# GH#41529: dynamically scoped (never exported) for worktree_create_registered.
+	local AIDEVOPS_WORKTREE_SPARSE_PATTERNS=""
+	_cmd_add_resolve_sparse "$explicit_issue"
 
 	# Create worktree (existing branch → simple checkout; new branch → base-ref dance).
 	if ! _ds_substage_run precreate.create_worktree _cmd_add_create_worktree "$branch" "$path" "$explicit_base" "$explicit_issue"; then
