@@ -85,7 +85,9 @@ class GitFixture(unittest.TestCase):
                        if not key.startswith("GIT_")}
         environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
                            GIT_TERMINAL_PROMPT="0")
-        self.enterContext(mock.patch.dict(os.environ, environment, clear=True))
+        isolated = mock.patch.dict(os.environ, environment, clear=True)
+        isolated.start()
+        self.addCleanup(isolated.stop)
         self.root = Path(tempfile.mkdtemp(prefix="reclaim-fixture-")).resolve()
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         self.origin = self.root / "origin.git"
