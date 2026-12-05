@@ -178,3 +178,71 @@ rm -f "$cron_writes"
 	[[ "$(_get_scheduler_backend)" == cron ]]
 )
 printf 'PASS: worker-watchdog backend follows the shared resolver and never falls back to cron\n'
+
+# GH#41465: offload uses stable host checks, then attempts submission. Exercise
+# the real launchers but stub external work so no cleanup or index job can run.
+(
+	AIDEVOPS_PLATFORM=sentinel
+	AIDEVOPS_CLIPBOARD_COPY=sentinel
+	AIDEVOPS_SCHEDULER=cron
+	# shellcheck source=../pulse-dispatch-preflight-lib.sh
+	source "$TEST_SCRIPTS_DIR/pulse-dispatch-preflight-lib.sh"
+	# The executable's help action loads its functions without launching a job.
+	# shellcheck source=../codegraph-worktree-init-helper.sh
+	source "$TEST_SCRIPTS_DIR/codegraph-worktree-init-helper.sh" help >/dev/null
+	[[ "$AIDEVOPS_PLATFORM" == sentinel && "$AIDEVOPS_CLIPBOARD_COPY" == sentinel && "$AIDEVOPS_SCHEDULER" == cron ]]
+	unset AIDEVOPS_SCHEDULER
+
+	LOGFILE="$HOME/offload.log"
+	_CODEGRAPH_LOG_DIR="$HOME"
+	_CODEGRAPH_LOG_FILE="$HOME/codegraph-offload.log"
+	_CODEGRAPH_STATE_DIR="$HOME/codegraph-state"
+	local_host=1
+	submit_rc=0
+	probe_rc=0
+	submit_calls=0
+	probe_calls=0
+	fallback_calls="$HOME/offload-fallbacks"
+	aidevops_systemd_host() { [[ "$local_host" == 1 ]] || return 1; return 0; }
+	systemctl() { probe_calls=$((probe_calls + 1)); return "$probe_rc"; }
+	systemd-run() { submit_calls=$((submit_calls + 1)); return "$submit_rc"; }
+	setsid() { printf 'fallback\n' >>"$fallback_calls"; return 0; }
+	# Join the stub child at the existing detach point, avoiding races in assertions.
+	disown() { local child_pid="$1"; wait "$child_pid"; return 0; }
+	_codegraph_resolve_bin() { printf 'fixture-codegraph\n'; return 0; }
+	_codegraph_resolve_worktree() { local worktree="$1"; printf '%s\n' "$worktree"; return 0; }
+	_codegraph_new_lifecycle_context() {
+		AIDEVOPS_LIFECYCLE_STATE_DIR="$HOME/lifecycle"
+		AIDEVOPS_CODEGRAPH_GENERATION_ID=fixture-generation
+		AIDEVOPS_CODEGRAPH_RUN_ID=fixture-run
+		return 0
+	}
+	launch_offload_pair() {
+		_preflight_launch_async_cleanup fixture-cleanup "$HOME/cleanup.log" fixture
+		_codegraph_launch "$HOME" 41465
+		return 0
+	}
+
+	for probe_rc in 0 141 141 0 141 0; do
+		launch_offload_pair
+	done
+	[[ "$submit_calls" -eq 12 && "$probe_calls" -eq 0 && ! -e "$fallback_calls" ]]
+	printf 'PASS: both offload launchers consistently submit without a user-manager probe\n'
+
+	submit_rc=1
+	launch_offload_pair
+	[[ "$submit_calls" -eq 14 && "$(wc -l <"$fallback_calls")" -eq 2 ]]
+	grep -q 'transient cleanup submission failed; using nohup fallback' "$LOGFILE"
+	grep -q 'status=submit-fallback reason=systemd-failed' "$_CODEGRAPH_LOG_FILE"
+	printf 'PASS: failed submissions retain both fallback paths and cause logging\n'
+
+	local_host=0
+	launch_offload_pair
+	[[ "$submit_calls" -eq 14 && "$(wc -l <"$fallback_calls")" -eq 4 ]]
+	local_host=1
+	AIDEVOPS_SKIP_SYSTEMD_CLEANUP_SERVICE=1
+	AIDEVOPS_CODEGRAPH_FORCE_NO_SYSTEMD=1
+	launch_offload_pair
+	[[ "$submit_calls" -eq 14 && "$probe_calls" -eq 0 && "$(wc -l <"$fallback_calls")" -eq 6 ]]
+	printf 'PASS: non-systemd hosts and explicit opt-outs never attempt submission\n'
+)

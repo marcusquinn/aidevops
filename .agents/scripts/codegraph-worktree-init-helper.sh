@@ -15,6 +15,8 @@ source "${SCRIPT_DIR}/shared-constants.sh"
 source "${SCRIPT_DIR}/disk-capacity-lib.sh"
 # shellcheck source=worker-lifecycle-state.sh
 source "${SCRIPT_DIR}/worker-lifecycle-state.sh"
+# shellcheck source=platform-detect.sh
+AIDEVOPS_PLATFORM_LIBRARY_ONLY=1 source "${SCRIPT_DIR}/platform-detect.sh"
 
 : "${AIDEVOPS_CODEGRAPH_WORKTREE_INIT_ENABLED:=1}"
 : "${AIDEVOPS_CODEGRAPH_INIT_TIMEOUT_SECONDS:=180}"
@@ -269,10 +271,9 @@ _codegraph_run() {
 
 _codegraph_systemd_available() {
 	[[ "${AIDEVOPS_CODEGRAPH_FORCE_NO_SYSTEMD:-0}" == "1" ]] && return 1
-	[[ "$(uname -s 2>/dev/null || printf '%s' unknown)" == "Linux" ]] || return 1
+	aidevops_systemd_host || return 1
 	command -v systemd-run >/dev/null 2>&1 || return 1
 	command -v systemctl >/dev/null 2>&1 || return 1
-	systemctl --user show-environment >/dev/null 2>&1 || return 1
 	return 0
 }
 
