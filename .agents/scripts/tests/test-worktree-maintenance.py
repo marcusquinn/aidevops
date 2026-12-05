@@ -39,34 +39,11 @@ class MaintenanceBoundaryTests(unittest.TestCase):
                     patch.object(os, "getuid", return_value=uid), self.assertRaises(ValueError):
                 boundary.observe()
 
-    def test_complete_unrelated_processes_allow_candidate(self):
+    def test_require_unused_never_enumerates_processes(self):
         with tempfile.TemporaryDirectory() as directory, \
-                patch.object(boundary.processes, "collect", return_value=([directory + "-sibling"], [])):
+                patch.object(os, "listdir", side_effect=AssertionError("unexpected process scan")), \
+                patch.object(subprocess, "run", side_effect=AssertionError("unexpected process")):
             boundary.require_unused(Path(directory))
-
-    def test_active_cwd_always_refuses_including_degraded_scan(self):
-        with tempfile.TemporaryDirectory() as directory:
-            for cwd in (directory, directory + "/child"):
-                for denied in ([], [Path("/proc/123")]):
-                    with self.subTest(cwd=cwd, denied=denied), \
-                            patch.object(boundary.processes, "collect", return_value=([cwd], denied)), \
-                            self.assertRaisesRegex(ValueError, "active-cwd"):
-                        boundary.require_unused(Path(directory))
-
-    def test_unknown_processes_are_not_daemon_exemptions(self):
-        with tempfile.TemporaryDirectory() as directory, \
-                patch.object(boundary.processes, "collect", return_value=(["/"], [Path("/proc/123")])), \
-                self.assertRaisesRegex(ValueError, "cwd-visibility-degraded"):
-            boundary.require_unused(Path(directory))
-
-    def test_empty_and_unreadable_snapshots_refuse(self):
-        with tempfile.TemporaryDirectory() as directory:
-            with patch.object(boundary.processes, "collect", return_value=([], [])), \
-                    self.assertRaisesRegex(ValueError, "cwd-visibility-unusable"):
-                boundary.require_unused(Path(directory))
-            with patch.object(boundary.processes, "collect", side_effect=PermissionError("denied")), \
-                    self.assertRaisesRegex(ValueError, "cwd-visibility-unusable"):
-                boundary.require_unused(Path(directory))
 
     def test_foreign_owned_source_refuses(self):
         uid = os.getuid()
@@ -286,39 +263,33 @@ class WorkerMaintenanceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "untrusted-evidence"):
                 worker.evidence(target, selection)
 
-    def test_worker_scope_does_not_change_default_unknown_process_guard(self):
-        worker = maintenance.worker
-        with tempfile.TemporaryDirectory() as directory, \
-                patch.object(boundary.processes, "collect", return_value=(["/"], [Path("/proc/123")])), \
-                patch.object(worker.census, "capture", return_value=self.snapshot()):
-            target = Path(directory)
-            with self.assertRaisesRegex(ValueError, "cwd-visibility-degraded"):
-                worker.require_unused(target)
-            with self.assertRaisesRegex(ValueError, "cwd-visibility-degraded"):
-                boundary.require_unused(target)
+    def recorded_start(self, pid):
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[-1].split()
+        return fields[19]
 
-    def test_active_workers_and_incomplete_worker_inspection_refuse(self):
+    def test_worker_require_unused_is_ownership_only(self):
         worker = maintenance.worker
         with tempfile.TemporaryDirectory() as directory, \
-                patch.object(boundary.processes, "collect", return_value=(["/"], [])):
-            snapshots = [(self.snapshot(directory), "active-worker"),
-                         (self.snapshot(str(Path(directory) / "nested")), "active-worker")]
-            for key in ("uncertain_pids", "runtime_inspection_unavailable", "membership_unavailable"):
-                value = self.snapshot()
-                value[key] = [123] if key != "membership_unavailable" else True
-                snapshots.append((value, "worker-census-unavailable"))
-            for value, reason in snapshots:
-                with self.subTest(reason=reason), patch.object(worker.census, "capture", return_value=value), \
-                        self.assertRaisesRegex(ValueError, reason):
-                    worker.require_unused(Path(directory))
+                patch.object(os, "listdir", side_effect=AssertionError("unexpected process scan")):
+            worker.require_unused(Path(directory))
 
     def test_owner_generation_and_cleanup_labels_never_override_live_ownership(self):
         worker = maintenance.worker
-        worker.owner_clear((123, "old", "task", "99"), self.snapshot())
+        pid = os.getpid()
+        start = self.recorded_start(pid)
+        worker.owner_clear(None)
+        worker.owner_clear((pid, "old", "task", str(int(start) + 1)))
         with self.assertRaisesRegex(ValueError, "live-owner"):
-            worker.owner_clear((123, "active", "task", "100"), self.snapshot())
+            worker.owner_clear((pid, "active", "task", start))
         with self.assertRaisesRegex(ValueError, "live-owner"):
-            worker.owner_clear((123, "cleanup:123", "worktree-removal", "100"), self.snapshot())
+            worker.owner_clear((pid, "cleanup:%d" % pid, "worktree-removal", start))
+        with self.assertRaisesRegex(ValueError, "owner-generation-unavailable"):
+            worker.owner_clear((pid, "active", "task", None))
+
+    def test_absent_recorded_owner_is_clear(self):
+        worker = maintenance.worker
+        with patch("builtins.open", side_effect=FileNotFoundError()):
+            worker.owner_clear((2 ** 22 + 7, "gone", "task", "1"))
 
     def test_ignored_discard_is_explicit_and_does_not_override_forensics(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -330,15 +301,6 @@ class WorkerMaintenanceTests(unittest.TestCase):
                 (target / ".preserve-forensics").touch()
                 with self.assertRaisesRegex(ValueError, "preserve-forensics"):
                     maintenance.preservation_checks(target, discard_ignored=True)
-
-    def test_ambiguous_worker_launcher_is_not_classified_as_nonworker(self):
-        census = maintenance.worker.census
-        for arguments in (["headless-runtime-helper.sh", "run"],
-                          ["headless-runtime-helper.sh", "--role", "worker"],
-                          ["headless-runtime-helper.sh", "--role", "worker", "--dir", "relative"],
-                          ["headless-runtime-helper.sh", "--role", "worker", "--dir", "/a", "--dir", "/b"]):
-            with self.subTest(arguments=arguments), self.assertRaises(ValueError):
-                census.worker_directory(arguments)
 
 
 class MaintenancePolicyTests(unittest.TestCase):

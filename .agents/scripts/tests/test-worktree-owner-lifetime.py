@@ -692,9 +692,11 @@ class ProcessReconciliationTests(unittest.TestCase):
         with patch.object(owner, "recorded_process_status", return_value={"status": "pid-absent"}):
             reconcile.reconcile(record)
         launch = record["launches"][0]
-        with patch.object(owner, "boot_id", return_value=launch["boot_id"]), \
-                self.assertRaisesRegex(ValueError, "same-boot parent"):
-            reconcile.quiescence(launch)
+        for status in ("same-process-alive", "unknown"):
+            with self.subTest(status=status), patch.object(owner, "boot_id", return_value=launch["boot_id"]), \
+                    patch.object(owner, "recorded_process_status", return_value={"status": status}), \
+                    self.assertRaisesRegex(ValueError, "no longer finished"):
+                reconcile.quiescence(launch)
         with patch.object(owner, "boot_id", return_value="22222222-2222-2222-2222-222222222222"):
             launch["observation_quiescence"] = reconcile.quiescence(launch)
             reconcile.validate_quiescence(launch)
@@ -718,133 +720,108 @@ class ProcessReconciliationTests(unittest.TestCase):
         launch["owner_pid"] = None
         self.assertFalse(reconcile.finished(launch))
 
-    def test_same_boot_empty_census_seals_and_binds_generation(self):
+    def test_same_boot_recorded_ended_seals_without_sleeping_or_scanning(self):
         import worktree_lifetime_reconcile as reconcile
-        import worktree_process_snapshot as census
         record = self.record()
         record["identity"] = {"path": "/worktree", "source_inode": "fixture-inode"}
-        now = time.time()
-        sample = {"status": "available", "boot_id": record["launches"][0]["boot_id"],
-                  "uid": os.getuid(), "references": 0, "uncertain": 0}
-        samples = [dict(sample, observed_at=now - 4), dict(sample, observed_at=now - 2)]
-        with patch.object(owner, "boot_id", return_value=sample["boot_id"]), \
-                patch.object(owner, "recorded_process_status", return_value={"status": "pid-absent"}), \
-                patch.object(census, "path_census", side_effect=samples) as observe, \
-                patch.object(reconcile.time, "sleep") as pause:
+        boot = record["launches"][0]["boot_id"]
+        with patch.object(owner, "boot_id", return_value=boot), \
+                patch.object(owner, "recorded_process_status", return_value={"status": "pid-reused"}), \
+                patch.object(time, "sleep", side_effect=AssertionError("unexpected sleep")), \
+                patch.object(os, "listdir", side_effect=AssertionError("unexpected process scan")):
             lifetime.seal(record)
             proof.proof(record, "fixture-inode", fresh=False)
-            self.assertEqual(pause.call_count, 1)
-            self.assertEqual(observe.call_count, 2)
-        receipts = [launch["observation_quiescence"] for launch in record["launches"]]
-        self.assertEqual(receipts[0]["samples"], receipts[1]["samples"])
-        self.assertNotEqual(receipts[0]["identity"], receipts[1]["identity"])
-        receipt = record["launches"][0]["observation_quiescence"]
-        self.assertEqual(receipt["group"], "same-boot-proc-census")
-        for change in ({"path": "/other"}, {"source_inode": "new-inode"}):
-            changed = dict(record["identity"], **change)
+        for launch in record["launches"]:
+            receipt = launch["observation_quiescence"]
+            self.assertEqual(receipt["group"], "same-boot-recorded-ended")
+            self.assertNotIn("samples", receipt)
+            self.assertEqual(receipt["identity"], reconcile.identity(launch))
+            self.assertEqual(receipt["process_completion"], launch["process_completion"])
+            receipt["samples"] = []
             with self.assertRaises(ValueError):
-                reconcile.validate_quiescence(record["launches"][0], changed)
+                reconcile.validate_quiescence(launch)
+            del receipt["samples"]
+            receipt["observed_boot"] = "22222222-2222-2222-2222-222222222222"
+            with self.assertRaises(ValueError):
+                reconcile.validate_quiescence(launch)
+
+    def test_existing_same_boot_census_receipt_still_validates(self):
+        import worktree_lifetime_reconcile as reconcile
+        record = self.record()
+        identity = {"path": "/worktree", "source_inode": "fixture-inode"}
+        launch = record["launches"][0]
+        boot = launch["boot_id"]
+        with patch.object(owner, "recorded_process_status", return_value={"status": "pid-absent"}):
+            reconcile.reconcile(record)
+        now = time.time()
+        sample = {"status": "available", "boot_id": boot, "uid": os.getuid(),
+                  "references": 0, "uncertain": 0}
+        samples = [dict(sample, observed_at=now - 4), dict(sample, observed_at=now - 2)]
+        legacy = {"schema": "owner-observation-quiescence/v1", "identity": reconcile.identity(launch),
+                  "process_completion": dict(launch["process_completion"]),
+                  "group": "same-boot-proc-census", "observed_boot": boot,
+                  "worktree_identity": dict(identity), "samples": samples, "observed_at": now - 1}
+        launch["observation_quiescence"] = legacy
+        reconcile.validate_quiescence(launch, identity)
+        with self.assertRaises(ValueError):
+            reconcile.validate_quiescence(launch, dict(identity, source_inode="other"))
         for bad in (dict(samples[1], references=1), dict(samples[1], uncertain=1),
                     dict(samples[1], status="unavailable"),
                     dict(samples[1], observed_at=samples[0]["observed_at"] + 1)):
-            receipt["samples"] = [samples[0], bad]
+            launch["observation_quiescence"] = dict(legacy, samples=[samples[0], bad])
             with self.assertRaises(ValueError):
-                proof.proof(record, "fixture-inode", fresh=False)
+                reconcile.validate_quiescence(launch, identity)
 
-    def test_same_boot_idle_quiescence_passes_identity_and_shares_census(self):
+    def test_same_boot_idle_quiescence_uses_recorded_identity_only(self):
         import worktree_lifetime_reconcile as reconcile
-        import worktree_process_snapshot as census
         record = self.record()
         record["identity"] = {"path": "/worktree", "source_inode": "fixture-inode"}
-        now = time.time()
-        sample = {"status": "available", "boot_id": record["launches"][0]["boot_id"],
-                  "uid": os.getuid(), "references": 0, "uncertain": 0}
-        samples = [dict(sample, observed_at=now - 4), dict(sample, observed_at=now - 2)]
-        with patch.object(owner, "boot_id", return_value=sample["boot_id"]), \
+        boot = record["launches"][0]["boot_id"]
+        with patch.object(owner, "boot_id", return_value=boot), \
                 patch.object(owner, "recorded_process_status", return_value={"status": "pid-absent"}), \
-                patch.object(census, "path_census", side_effect=samples * 2) as observe, \
-                patch.object(reconcile.time, "sleep") as pause:
+                patch.object(time, "sleep", side_effect=AssertionError("unexpected sleep")):
             reconcile.reconcile(record)
             lifetime.idle_quiescence(record)
-            # One shared pair for the idle loop and a fresh pair for sealing,
-            # not one pair per launch in either loop.
-            self.assertEqual(observe.call_count, 4)
-            self.assertEqual(pause.call_count, 2)
         self.assertEqual(record["state"], "sealed")
         for launch in record["launches"]:
             receipt = launch["observation_quiescence"]
-            self.assertEqual(receipt["worktree_identity"], record["identity"])
-            self.assertEqual(receipt["identity"], reconcile.identity(launch))
-            self.assertEqual(receipt["process_completion"], launch["process_completion"])
+            self.assertEqual(receipt["group"], "same-boot-recorded-ended")
             reconcile.validate_quiescence(launch, record["identity"])
 
-    def test_present_removal_proof_refreshes_receipts_and_rechecks_parents(self):
-        import worktree_lifetime_reconcile as reconcile
-        import worktree_process_snapshot as census
+    def test_present_removal_proof_rechecks_recorded_parents(self):
         with tempfile.TemporaryDirectory() as directory:
             record = self.record()
             record["identity"] = {"path": directory, "source_inode": "fixture-inode"}
-            now = time.time()
-            sample = {"status": "available", "boot_id": record["launches"][0]["boot_id"],
-                      "uid": os.getuid(), "references": 0, "uncertain": 0}
-            samples = [dict(sample, observed_at=now - 10), dict(sample, observed_at=now - 8)]
-            with patch.object(owner, "boot_id", return_value=sample["boot_id"]), \
-                    patch.object(owner, "recorded_process_status", return_value={"status": "pid-absent"}) as parent, \
-                    patch.object(census, "path_census", side_effect=samples) as observe, \
-                    patch.object(reconcile.time, "sleep"):
+            boot = record["launches"][0]["boot_id"]
+            with patch.object(owner, "boot_id", return_value=boot), \
+                    patch.object(owner, "recorded_process_status", return_value={"status": "pid-absent"}) as parent:
                 lifetime.seal(record)
-                fresh = [dict(sample, observed_at=now - 4), dict(sample, observed_at=now - 2)]
-                observe.side_effect = fresh
-                observe.reset_mock()
                 parent.reset_mock()
                 proof.inspect(record, Path(directory), ["fixture-inode"], None, lambda *_: None)
-                self.assertEqual(observe.call_count, 2)
                 self.assertEqual(parent.call_count, 2)
-                self.assertTrue(all(item["observation_quiescence"]["samples"] == fresh
-                                    for item in record["launches"]))
-                # Replacement admission must use live proof, even for an absent
-                # source path; historical receipts cannot authorize a new generation.
                 with closing(sqlite3.connect(":memory:")) as db:
                     db.execute("CREATE TABLE worktree_managed_lifetimes (path TEXT PRIMARY KEY, record TEXT)")
                     db.execute("INSERT INTO worktree_managed_lifetimes VALUES (?, ?)",
                                (directory, json.dumps(record)))
-                    for change in ({"references": 1}, {"uncertain": 1}, {"status": "unavailable"}):
-                        observe.side_effect = [dict(fresh[0], **change)]
-                        with self.subTest(admission=change), self.assertRaisesRegex(ValueError, "active or unavailable"):
+                    for status in ("same-process-alive", "unknown"):
+                        parent.return_value = {"status": status}
+                        with self.subTest(admission=status), \
+                                self.assertRaisesRegex(ValueError, "parent no longer finished"):
                             owner.begin_creation(db, directory)
-                    observe.side_effect = fresh
-                    parent.return_value = {"status": "same-process-alive"}
-                    with self.assertRaisesRegex(ValueError, "parent no longer finished"):
-                        owner.begin_creation(db, directory)
                     parent.return_value = {"status": "pid-absent"}
-                    observe.side_effect = fresh
                     self.assertTrue(owner.begin_creation(db, directory))
-                # A later FD/environment reference or incomplete census must
-                # refuse authorization even though the sealed receipt is valid.
-                for change in ({"references": 1}, {"uncertain": 1}, {"status": "unavailable"}):
-                    observe.side_effect = [dict(fresh[0], **change)]
-                    with self.subTest(change=change), self.assertRaisesRegex(ValueError, "active or unavailable"):
-                        proof.inspect(record, Path(directory), ["fixture-inode"], None, lambda *_: None)
-                observe.side_effect = fresh
                 parent.return_value = {"status": "same-process-alive"}
                 with self.assertRaisesRegex(ValueError, "parent no longer finished"):
                     proof.inspect(record, Path(directory), ["fixture-inode"], None, lambda *_: None)
-                observe.side_effect = AssertionError("absent source must use historical receipts")
-                proof.inspect(record, Path(directory) / "absent", ["fixture-inode"], None, lambda *_: None)
 
-    def test_same_boot_busy_or_unknown_census_preserves_worktree(self):
-        import worktree_process_snapshot as census
-        for status, references, uncertain in (("available", 1, 0), ("available", 0, 1),
-                                              ("unavailable", 0, 0)):
+    def test_same_boot_alive_or_unknown_recorded_process_preserves_worktree(self):
+        for status in ("same-process-alive", "unknown"):
             record = self.record()
             record["identity"] = {"path": "/worktree", "source_inode": "fixture-inode"}
-            sample = {"status": status, "boot_id": record["launches"][0]["boot_id"],
-                      "uid": os.getuid(), "references": references, "uncertain": uncertain,
-                      "observed_at": time.time()}
-            with patch.object(owner, "boot_id", return_value=sample["boot_id"]), \
-                    patch.object(owner, "recorded_process_status", return_value={"status": "pid-absent"}), \
-                    patch.object(census, "path_census", return_value=sample), \
-                    self.assertRaisesRegex(ValueError, "active or unavailable"):
+            boot = record["launches"][0]["boot_id"]
+            with self.subTest(status=status), patch.object(owner, "boot_id", return_value=boot), \
+                    patch.object(owner, "recorded_process_status", return_value={"status": status}), \
+                    self.assertRaises(ValueError):
                 lifetime.seal(record)
             self.assertEqual(record["state"], "running")
             self.assertNotIn("observation_quiescence", record["launches"][0])
@@ -863,13 +840,11 @@ class ProcessReconciliationTests(unittest.TestCase):
             proof.proof(record, "fixture-inode", fresh=False)
 
 
-    def test_batch_negative_is_revalidated_before_completion_is_persisted(self):
+    def test_active_recorded_process_is_not_persisted_as_completion(self):
         import worktree_lifetime_reconcile as reconcile
         record = self.record()
-        snapshot = {"status": "available", "boot_id": record["launches"][0]["boot_id"],
-                    "processes": {}, "uncertain_pids": [], "membership_unavailable": False}
         with patch.object(owner, "recorded_process_status", return_value={"status": "same-process-alive"}):
-            self.assertEqual(reconcile.reconcile(record, snapshot), {"finished": 0, "active": 2, "unknown": 0})
+            self.assertEqual(reconcile.reconcile(record), {"finished": 0, "active": 2, "unknown": 0})
         self.assertTrue(all("process_completion" not in launch for launch in record["launches"]))
 
 

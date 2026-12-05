@@ -4,14 +4,12 @@
 """Candidate-local user-space observations, never historical completion evidence.
 
 No service management, privileged inspector, session stops or receipt mutations.
-Unknown process visibility retains the source; a plan is not an idle receipt.
+A plan is not an idle receipt; no process enumeration is performed.
 """
 
 import os
 from pathlib import Path
 import sys
-
-import worktree_process_proc as processes
 
 
 def require(condition, reason):
@@ -29,14 +27,5 @@ def observe():
 
 
 def require_unused(path):
-    """Reuse the unprivileged observer without guessing denied processes' CWDs."""
+    """Check source ownership only; liveness comes from recorded identities."""
     require(path.stat().st_uid == os.getuid(), "maintenance:source-owner-mismatch")
-    try:
-        paths, denied = processes.collect(Path("/proc"))
-    except (OSError, UnicodeError) as error:
-        raise ValueError("maintenance:cwd-visibility-unusable") from error
-    source = str(path)
-    require(not any(cwd == source or cwd.startswith(source + "/") for cwd in paths),
-            "maintenance:active-cwd")
-    require(not denied, "maintenance:cwd-visibility-degraded")
-    require(bool(paths), "maintenance:cwd-visibility-unusable")

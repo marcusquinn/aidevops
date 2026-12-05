@@ -16,6 +16,7 @@ release receipt.
 """
 
 import math
+import os
 import subprocess
 import time
 
@@ -71,6 +72,33 @@ def applies(launch, current_boot, worktree_identity, presence_reader=None):
     return bound and unit_unloaded(launch["unit"], presence_reader)
 
 
+def same_boot_census(worktree_identity, boot, census_cache=None):
+    """Two complete, empty path censuses of one worktree generation (unloaded-unit class only)."""
+    from worktree_lifetime_quiescence import CENSUS_INTERVAL, census_samples_valid, empty_census
+    owner.require(isinstance(worktree_identity, dict) and
+                  os.path.isabs(worktree_identity.get("path", "")) and
+                  bool(worktree_identity.get("source_inode")),
+                  "same-boot parent requires worktree generation identity")
+    from worktree_census_resolution import describe_census
+    from worktree_process_snapshot import path_census
+    key = (worktree_identity["path"], worktree_identity["source_inode"], os.getuid(), boot)
+    samples = census_cache.get(key) if census_cache is not None else None
+    if samples is None:
+        samples = []
+        for index in range(2):
+            if index:
+                time.sleep(CENSUS_INTERVAL)
+            sample = path_census(worktree_identity["path"],
+                                 source_inode=worktree_identity["source_inode"])
+            owner.require(empty_census(sample, boot),
+                          f"same-boot process census active or unavailable: {describe_census(sample)}")
+            samples.append(sample)
+        if census_cache is not None:
+            census_cache[key] = samples
+    owner.require(census_samples_valid(samples, boot), "process census interval too short")
+    return samples
+
+
 def drain_unloaded(launch, boot_reader, presence_reader=None, census=None):
     """Record quiescence for an unloaded same-boot unit.
 
@@ -84,7 +112,6 @@ def drain_unloaded(launch, boot_reader, presence_reader=None, census=None):
     current_boot = boot_reader()
     if not applies(launch, current_boot, worktree_identity, presence_reader):
         return False
-    from worktree_lifetime_quiescence import same_boot_census
     owner.require_cgroup_drained(launch.get("cgroup"))
     owner.require(owner_gone(launch), "recorded owner process is still alive")
     samples = same_boot_census(worktree_identity, current_boot, census_cache)
