@@ -10,6 +10,7 @@ from uuid import UUID, uuid4, uuid5
 
 from .admission import AdmissionRegistry
 from .enrollment import MARKER, GenerationEnrollment, _git_directory, _read_marker
+from .journal_archive import archived_admit_payload
 from .process import ObservationUnavailable, ProcessAdapter, ProcessIdentity
 from .reclaim.unowned import unowned_authorized
 from .runtime import adapter_for, require_ready
@@ -37,11 +38,14 @@ def _runs(store: LifecycleRegistry, generation: str) -> list[dict]:
         ).fetchall()
         result = []
         for row in rows:
+            admit_id = str(uuid5(UUID(row["run_id"]), "admit"))
             event = connection.execute(
-                "SELECT payload FROM events WHERE event_id=?",
-                (str(uuid5(UUID(row["run_id"]), "admit")),),
+                "SELECT payload FROM events WHERE event_id=?", (admit_id,),
             ).fetchone()
-            payload = json.loads(event["payload"]) if event else {}
+            # Admits compacted before GH#41452 kept them online for enrolled
+            # generations live only in tombstone-bound archives.
+            raw = event["payload"] if event else archived_admit_payload(store, connection, admit_id)
+            payload = json.loads(raw) if raw else {}
             admitted = _is_admitted(payload, dict(row), generation)
             result.append(dict(row, admitted=admitted))
         return result

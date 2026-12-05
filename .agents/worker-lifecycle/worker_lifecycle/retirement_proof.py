@@ -8,9 +8,9 @@ import json
 import os
 from pathlib import Path
 
+from .journal_archive import read_archive_events as _read_archive_events
 from .retirement import _event, _event_id, _preserved
-from .filesystem import checked_directory
-from .storage import LifecycleRegistry, StoreConflict, encode
+from .storage import LifecycleRegistry, StoreConflict
 
 
 def _timestamp(value: str) -> datetime:
@@ -39,20 +39,6 @@ def _matching_plan(
             or planned.get("repo") != repository):
         return None
     return planned
-
-
-def _read_archive_events(store: LifecycleRegistry, name: str) -> list[dict]:
-    """Return events from one checksum-verified archive; untrusted yields []."""
-    try:
-        with checked_directory(store.directory) as directory_fd:
-            descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory_fd)
-            with os.fdopen(descriptor, "rb") as stream:
-                document = json.load(stream)
-        evidence = document["evidence"]
-        digest = hashlib.sha256(encode(evidence).encode("utf-8")).hexdigest()
-        return list(evidence["events"]) if digest == document["sha256"] else []
-    except (OSError, ValueError, KeyError, TypeError):
-        return []
 
 
 def _admission_identity(row: dict, generation: str) -> tuple[str, str, str] | None:
