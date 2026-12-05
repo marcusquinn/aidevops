@@ -1476,7 +1476,8 @@ worktree_recovery_plan_write() {
 	[[ -w "$parent_real" ]] || return 1
 	canonical_output="${parent_real}/${base_name}"
 	[[ ! -e "$canonical_output" && ! -L "$canonical_output" ]] || return 1
-	plan_json=$(worktree_recovery_plan_json) || return 1
+	# Empty platform = autodetect (explicit argument keeps SC2120 clean).
+	plan_json=$(worktree_recovery_plan_json "") || return 1
 	previous_umask=$(umask)
 	umask 077
 	temp_path=$(mktemp "${parent_real}/.${base_name}.tmp.XXXXXX") || {
@@ -1555,7 +1556,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		declare -F worktree_recovery_apply >/dev/null 2>&1 || exit 1
 		worktree_recovery_apply "$3" "$5" "$7"
 		;;
-	status) worktree_recovery_lifecycle_status ;;
+	status) worktree_recovery_lifecycle_status "" ;;
 	help | --help | -h) _worktree_recovery_lifecycle_usage ;;
 	*)
 		_worktree_recovery_lifecycle_usage >&2

@@ -105,7 +105,7 @@ CREATE TABLE IF NOT EXISTS private_workload_locks (
     updated_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 SQL
-	_migrate_provider_sessions_head_columns
+	_migrate_provider_sessions_head_columns "$STATE_DB"
 	return 0
 }
 
