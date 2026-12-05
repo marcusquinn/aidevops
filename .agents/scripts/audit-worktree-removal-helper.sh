@@ -1081,8 +1081,9 @@ prune_missing_worktree_metadata() {
 # handed-off work: it is detached and either has no checkout or an unmodified
 # one. Reclaim is therefore based on content, not on a synthetic completion
 # receipt: no Pulse-managed record is adopted, a live creator or owner keeps its
-# tree, and canonical, locked, current-directory and active-CWD guards still
-# veto. The managed record is left untouched as lifetime history.
+# tree, and canonical, locked and current-directory guards still veto. Process
+# CWDs are not inspected (GH#41439). The managed record is left untouched as
+# lifetime history.
 # =============================================================================
 _WT_TRANSPORT_NAME_PATTERN='-(local|remote)-branch-cleanup-([0-9]+)$'
 _WT_TRANSPORT_REASON="branch-cleanup-transport-reclaim"
@@ -1114,9 +1115,9 @@ _worktree_transport_owner_gone() {
 	command -v jq >/dev/null 2>&1 || return 1
 	printf '%s' "$record" | jq -e '.manager == "owner-cgroup" and .state == "running"' >/dev/null 2>&1 || return 1
 	# The recorded owner cgroup is often a long-lived session or service scope,
-	# so its population is not evidence about this tree. A descendant still
-	# using the transport (for example `git -C`) has its CWD inside it, which
-	# worktree_removal_guard vetoes.
+	# so its population is not evidence about this tree. Liveness is the exact
+	# creator and recorded owner PIDs only (GH#41439: no CWD census). Loss is
+	# bounded: reclaim also requires a detached, content-free transport.
 	while IFS= read -r owner_pid; do
 		_worktree_transport_pid_is_absent "$owner_pid" || return 1
 	done < <(printf '%s' "$record" | jq -r '.launches[]? | (.owner_pid // 0 | tostring)' 2>/dev/null)

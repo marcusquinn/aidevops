@@ -1549,7 +1549,7 @@ _worktree_recovery_maintenance_no_candidates_json() {
 				"Run the read-only recovery plan and inspect process-evidence-unavailable entries locally. See reference/worktree-cwd-visibility.md for the rootless proof contract.",
 				"Inspect saved managed-lifetime evidence first with worktree-lifecycle-helper.sh report --summary and python3 <scripts-dir>/worktree-managed-lifetime.py status <source-path>; a sealed generation matching the recorded source inode can satisfy degraded process visibility without root.",
 				"Do not stop login/session services or change process permissions merely to clear this warning; the NixOS adapter never invokes the optional inspector.",
-				"Retain entries without complete process visibility or a valid managed-lifetime proof. Repair missing enrollment or finalization at the owning lifecycle transition; never fabricate or backdate a receipt. Readable CWD matches and all other removal checks still block."
+				"Retain entries without complete process visibility or a valid managed-lifetime proof. Repair missing enrollment or finalization at the owning lifecycle transition; never fabricate or backdate a receipt. All other removal checks still block."
 			]
 		} else null end),
 		escalation:(if process_visibility_intervention then {
