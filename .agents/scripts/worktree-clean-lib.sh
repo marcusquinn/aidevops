@@ -379,7 +379,57 @@ branch_has_zero_commits_ahead() {
 	local ahead_count
 	ahead_count=$(git rev-list --count "refs/heads/$default_br..refs/heads/$branch" 2>/dev/null || echo "1")
 	[[ "$ahead_count" -eq 0 ]] && return 0
+	# GH#41521: a stale local default makes a branch created from the newer
+	# remote default look "ahead", while remote-tracking containment then
+	# classifies it as merged. A branch whose only reflog entry is its creation
+	# never received a commit, so it is pre-work regardless of default drift.
+	_branch_never_committed "$branch" && return 0
 	return 1
+}
+
+# Succeeds when the branch reflog shows only its creation (no commit, merge,
+# reset, rebase, or pull ever moved it). Fails closed when no reflog exists.
+_branch_never_committed() {
+	local branch="${1:-}"
+	local entries=""
+	[[ -n "$branch" ]] || return 1
+	entries=$(git reflog show --format='%gs' "refs/heads/$branch" -- 2>/dev/null) || return 1
+	[[ -n "$entries" && "$entries" != *$'\n'* ]] || return 1
+	[[ "$entries" == "branch: Created from "* ]] && return 0
+	return 1
+}
+
+# Persistent agent homes (Buzz buzz/<host>/<agent> branches, or anything in
+# the dedicated Buzz worktree base) are not finished work: cleanup never
+# classifies them, whatever their merge state (GH#41521). Buzz maintenance
+# (team-interface-buzz-worktree.sh status|maintain) owns their lifecycle.
+_clean_is_persistent_agent_worktree() {
+	local wt_path="$1"
+	local wt_branch="$2"
+	local buzz_base=""
+	[[ "$wt_branch" == buzz/?*/?* ]] && return 0
+	if declare -F aidevops_buzz_worktree_base_dir_configured >/dev/null 2>&1; then
+		buzz_base=$(aidevops_buzz_worktree_base_dir_configured 2>/dev/null || true)
+	else
+		buzz_base="${AIDEVOPS_BUZZ_WORKTREE_BASE_DIR:-${HOME:-}/Git/_worktrees-buzz}"
+	fi
+	buzz_base="${buzz_base%/}"
+	[[ "$buzz_base" == /?* ]] || return 1
+	case "$wt_path" in "$buzz_base"/*) return 0 ;; esac
+	return 1
+}
+
+# Logs an audited skip and succeeds when the worktree is a persistent agent
+# home; fails (no output) for ordinary worktrees so classification continues.
+# Args: $1=wt_path, $2=wt_branch, $3=default_branch
+_clean_skip_persistent_agent_worktree() {
+	local wt_path="$1"
+	local wt_branch="$2"
+	local default_br="$3"
+	_clean_is_persistent_agent_worktree "$wt_path" "$wt_branch" || return 1
+	log_worktree_removal_event "$_WTAR_SKIPPED" "$_WTAR_WH_CALLER" "$wt_path" "persistent-agent-worktree" "$_WT_CLEAN_MODE_SKIPPED" \
+		"branch=$wt_branch target_branch=$default_br owner_guard=persistent-agent"
+	return 0
 }
 
 # Check whether a worktree's branch has an active interactive-session claim.
@@ -1588,6 +1638,8 @@ _clean_classify_worktree() {
 	_WT_CLEAN_LAST_MERGE_TYPE=""
 	_WT_CLEAN_LAST_AUDIT_CONTEXT=""
 	_WT_CLEAN_LAST_PRESERVE_BRANCH="$_WT_CLEAN_BOOL_FALSE"
+
+	_clean_skip_persistent_agent_worktree "$wt_path" "$wt_branch" "$default_br" && return 0
 
 	if [[ "${_WT_CLEAN_CAPACITY_MODE:-false}" == true ]]; then
 		_clean_classify_capacity_worktree "$wt_path" "$wt_branch" "$default_br" "$merged_prs" "$open_prs" || true

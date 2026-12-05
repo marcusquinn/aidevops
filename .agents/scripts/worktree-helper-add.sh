@@ -1104,6 +1104,17 @@ _cmd_add_assert_path_outside_repo() {
 	case "$abs_path/" in
 	"$abs_base"/*) return 0 ;;
 	esac
+	# GH#41521: persistent Buzz agent homes have their own owned base.
+	if declare -F aidevops_is_buzz_agent_branch >/dev/null 2>&1 &&
+		aidevops_is_buzz_agent_branch "$branch"; then
+		local abs_buzz_base=""
+		abs_buzz_base="$(_worktree_resolve_abs_path "$(aidevops_buzz_worktree_base_dir_configured)")"
+		if [[ "$abs_buzz_base" == /?* ]]; then
+			case "$abs_path/" in
+			"${abs_buzz_base%/}"/?*/) return 0 ;;
+			esac
+		fi
+	fi
 	_cmd_add_emit_noncentral_path_error "$path" "$abs_path" "$abs_repo" "$abs_base" "$branch"
 	return 1
 }
