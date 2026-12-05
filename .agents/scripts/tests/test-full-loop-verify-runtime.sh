@@ -108,6 +108,7 @@ reset_fixture() {
 	MOVE_HEAD_ON_UNLABEL=0
 	EDIT_AT_READ=""
 	PENDING_AT_READ=""
+	FAKE_COMPARE_FILES='[]'
 	: >"$WRITES"
 	: >"$ASSOCIATIONS"
 	printf '0' >"$PR_READS"
@@ -160,7 +161,7 @@ _flm_gh_read() {
 		*/comments) printf '%s' "$FAKE_COMMENTS" ;;
 		*/compare/*)
 			jq -cn --arg base "$LOCAL_HEAD" --argjson files "${FAKE_COMPARE_FILES:-[]}" \
-				'{merge_base_commit:{sha:$base}, files:($files | map({filename:.}))}'
+				'{merge_base_commit:{sha:$base}, files:($files | map(if type == "string" then {filename:.} else . end))}'
 			;;
 		*) return 1 ;;
 		esac
@@ -454,6 +455,35 @@ reset_fixture; FAKE_BODY="$SELF_BODY"; MOVE_HEAD_ON_UNLABEL=1
 ! cmd_runtime_pending_notice 7 owner/repo --lift-completed >"$OUT" 2>&1 &&
 	[[ ",${FAKE_LABELS}," == *",hold-for-review,"* ]]
 check "legacy head race reapplies hold" $?
+
+# GH#41460: stale Critical is reclassified only from a complete Low path set.
+KEYWORD_FILES='["context/keywords.md","context/keywords/entities.toon","context/keywords/queries.toon","context/keywords/targets.toon"]'
+reset_fixture; FAKE_COMPARE_FILES="$KEYWORD_FILES"
+cmd_runtime_pending_notice 7 owner/repo --rederive-low >"$OUT" 2>&1 &&
+	[[ "$(body_level)" == self-assessed && "$(body_evidence)" == "$pending_reason" &&
+		",${FAKE_LABELS}," != *",hold-for-review,"* ]] &&
+	[[ "$(printf '%s' "$FAKE_BODY" | _runtime_testing_metadata_from_body | jq -r .risk)" == Low ]] &&
+	grep -q '^comment' "$WRITES"
+check "stale Critical keyword-only hold re-derives Low with original evidence and audit" $?
+for low_case in runtime rename empty truncated fork person pr-only permission body-race head-edit head-unlabel; do
+	reset_fixture; FAKE_COMPARE_FILES="$KEYWORD_FILES"
+	case "$low_case" in
+	runtime) FAKE_COMPARE_FILES='["src/auth.sh"]' ;;
+	rename) FAKE_COMPARE_FILES='[{"filename":"context/keywords/targets.toon","previous_filename":"src/auth.sh"}]' ;;
+	empty) FAKE_COMPARE_FILES='[]' ;;
+	truncated) FAKE_COMPARE_FILES=$(jq -nc '[range(300) | "README.md"]') ;;
+	fork) FAKE_CROSS=true ;;
+	person) FAKE_LABELS='hold-for-review,no-takeover' ;;
+	pr-only) PR_ONLY_RC=0 ;;
+	permission) WRITE_OK=0 ;;
+	body-race) EDIT_AT_READ=2 ;;
+	head-edit) MOVE_HEAD_ON_EDIT=1 ;;
+	head-unlabel) MOVE_HEAD_ON_UNLABEL=1 ;;
+	esac
+	! cmd_runtime_pending_notice 7 owner/repo --rederive-low >"$OUT" 2>&1 &&
+		[[ ",${FAKE_LABELS}," == *",hold-for-review,"* ]]
+	check "Low re-derivation retains hold for ${low_case}" $?
+done
 
 # --- GH#40607: headless runtime-verify-high verifier and --decline ---
 HIGH_BODY=$(runtime_verifier=worker-eligible _build_pr_body "42" "Pulse route" "needs a local run" "src/pulse.sh" \

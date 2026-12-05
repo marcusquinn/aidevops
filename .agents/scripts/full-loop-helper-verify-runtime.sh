@@ -313,7 +313,23 @@ _verify_runtime_headless_risk_is_high() {
 	local repo="$1"
 	local pr_json="$2"
 	local head="${AIDEVOPS_PR_REPAIR_HEAD_SHA:-}"
-	local base="" compare="" merge_base="" files="" count="" derived=""
+	local comparison="" derived=""
+	comparison=$(_verify_runtime_compare_at_head "$repo" "$pr_json" "$head") || return 1
+	derived=$(_derive_runtime_risk High "$(printf '%s' "$comparison" | jq -r '.files')" "" \
+		"$(printf '%s' "$comparison" | jq -r '.merge_base')" "$head" 2>/dev/null) || derived=""
+	if [[ "$derived" != High ]]; then
+		print_error "PR #${vr_pr:-?} re-derives to risk '${derived:-unknown}' from the files at head ${head:0:12}; only High is verified headlessly, so run verify-runtime --decline"
+		return 1
+	fi
+	return 0
+}
+
+# Include both sides of renames and reject missing/truncated comparisons.
+_verify_runtime_compare_at_head() {
+	local repo="$1"
+	local pr_json="$2"
+	local head="$3"
+	local base="" compare="" merge_base="" files="" count=""
 	base=$(printf '%s' "$pr_json" | jq -r '.baseRefName // ""') || base=""
 	[[ -z "$base" ]] || compare=$(_flm_gh_read gh api "repos/${repo}/compare/${base}...${head}") || compare=""
 	merge_base=$(printf '%s' "$compare" | jq -r '.merge_base_commit.sha // ""' 2>/dev/null) || merge_base=""
@@ -324,11 +340,7 @@ _verify_runtime_headless_risk_is_high() {
 		print_error "Could not re-derive PR #${vr_pr:-?} risk from the files at head ${head:0:12}; run verify-runtime --decline so a person verifies it"
 		return 1
 	fi
-	derived=$(_derive_runtime_risk High "$files" "" "$merge_base" "$head" 2>/dev/null) || derived=""
-	if [[ "$derived" != High ]]; then
-		print_error "PR #${vr_pr:-?} re-derives to risk '${derived:-unknown}' from the files at head ${head:0:12}; only High is verified headlessly, so run verify-runtime --decline"
-		return 1
-	fi
+	jq -nc --arg files "$files" --arg merge_base "$merge_base" '{files:$files, merge_base:$merge_base}'
 	return 0
 }
 
@@ -428,9 +440,15 @@ if len(matches) != 1:
 m = matches[0]
 span = m.group(0)
 trailing = span[len(span.rstrip()):] or "\n"
-line = "- **Verification:** runtime-verified — " + evidence + trailing
-sys.stdout.write(body[:start] + text[:m.start()] + line + text[m.end():] + body[end:])
-'
+target = sys.argv[1]
+line = "- **Verification:** " + target + " — " + evidence + trailing
+text = text[:m.start()] + line + text[m.end():]
+if target == "self-assessed":
+    text, count = re.subn(r"^- \*\*Risk level:\*\*[^\n]*", "- **Risk level:** Low", text, flags=re.M)
+    if count != 1:
+        sys.exit(3)
+sys.stdout.write(body[:start] + text + body[end:])
+' "${1:-runtime-verified}"
 	return $?
 }
 
@@ -718,6 +736,7 @@ _verify_runtime_write_body() {
 		print_error "Could not re-read PR #${vr_pr} before writing; nothing was changed"
 		return 1
 	}
+	[[ "$(printf '%s' "$live_json" | jq -r '.headRefOid // ""')" == "$vr_head" ]] || return 1
 	if [[ "$(_verify_runtime_body_key "$(printf '%s' "$live_json" | jq -r '.body // ""')")" != "$(_verify_runtime_body_key "$original_body")" ]]; then
 		print_error "PR #${vr_pr} body changed after it was read; nothing was written. Rerun verify-runtime against the current body"
 		return 1
@@ -883,7 +902,48 @@ _verify_runtime_legacy_completed() {
 	return 0
 }
 
-# runtime-pending-notice <PR> [REPO] [--lift-completed]
+# Reclassification is not runtime verification: only the current path allowlist
+# can downgrade a stale declaration, never an empty keyword scan or local diff.
+_verify_runtime_rederive_low() {
+	local repo="$1"
+	local pr_json="$2"
+	local metadata="$3"
+	local vr_pr="$4" vr_head="$5" vr_legacy_completion=1 vr_headless=0
+	local vr_new_body="" vr_final_evidence="" vr_from_level="$_FULL_LOOP_RUNTIME_PENDING_SCOPE"
+	local comparison="" files="" base="" body="" audit_file="" rc=0
+	#aidevops:trust-boundary GH#41460 -- Critical is never worker-verified at
+	# Critical. Reclassify only an open same-repo, non-person-owned runtime-only
+	# hold whose complete exact-head comparison consists entirely of Low paths.
+	printf '%s' "$pr_json" | jq -e --arg open "$_VERIFY_RUNTIME_OPEN_STATE" '
+		.state == $open and .isCrossRepository == false and '"$_VERIFY_RUNTIME_NOT_PERSON_OWNED" >/dev/null || return 1
+	[[ "$(printf '%s' "$metadata" | jq -r '.level')" == runtime-pending ]] || return 1
+	vr_final_evidence=$(printf '%s' "$metadata" | jq -r '.evidence // ""') || return 1
+	[[ -n "$vr_final_evidence" ]] || return 1
+	comparison=$(_verify_runtime_compare_at_head "$repo" "$pr_json" "$vr_head") || return 1
+	files=$(printf '%s' "$comparison" | jq -r '.files') || return 1
+	base=$(printf '%s' "$comparison" | jq -r '.merge_base') || return 1
+	_runtime_paths_are_low "$files" || return 1
+	[[ "$(_derive_runtime_risk "" "$files" "" "$base" "$vr_head")" == Low ]] || return 1
+	_gh_current_user_allows_repo_write "$repo" || return 1
+	body=$(printf '%s' "$pr_json" | jq -r '.body // ""') || return 1
+	vr_new_body=$(printf '%s' "$body" | VR_FROM_LEVEL="$_FULL_LOOP_RUNTIME_PENDING_SCOPE" \
+		VR_EVIDENCE="$vr_final_evidence" _verify_runtime_rewrite_body self-assessed) || return 1
+	_verify_runtime_legacy_completed "$(printf '%s' "$pr_json" | jq --arg body "$vr_new_body" '.body=$body')" || return 1
+	_verify_runtime_write_body "$repo" "$body" || return 1
+	audit_file=$(mktemp) || return 1
+	printf '%s\n' "${_FULL_LOOP_OPS_START}" \
+		"<!-- aidevops:runtime-risk-rederived head=${vr_head} -->" \
+		"Runtime risk re-derived Low at head ${vr_head} using the current path-only classifier (GH#41460; keyword registry narrowing GH#41321)." \
+		"Original evidence is retained as self-assessed; no runtime verification is claimed. Only runtime-pending-only scope may be lifted after an exact-head recheck." \
+		'<!-- ops:end -->' >"$audit_file"
+	gh_pr_comment "$vr_pr" --repo "$repo" --body-file "$audit_file" >/dev/null || rc=$?
+	rm -f "$audit_file"
+	[[ "$rc" == 0 ]] || return 1
+	_verify_runtime_lift_hold "$repo" || return 1
+	return 0
+}
+
+# runtime-pending-notice <PR> [REPO] [--lift-completed|--rederive-low]
 # Read-only by default (t19241/GH#39645). Prints one JSON object including
 # risk, level and verifier classification (GH#40607), and exits 0 only when the PR is open, carries a hold whose
 # recorded scope is runtime-pending alone with no PR-only contract (decision
@@ -903,7 +963,7 @@ cmd_runtime_pending_notice() {
 	[[ "$pr" =~ ^[1-9][0-9]*$ ]] || return 1
 	repo=$(_merge_resolve_repo "$repo_arg") || return 1
 	pr_json=$(_flm_gh_read gh pr view "$pr" --repo "$repo" \
-		--json state,isCrossRepository,headRefOid,body,labels,closingIssuesReferences) || return 1
+		--json state,isCrossRepository,headRefOid,baseRefName,body,labels,closingIssuesReferences) || return 1
 	printf '%s' "$pr_json" | jq -e --arg open "$_VERIFY_RUNTIME_OPEN_STATE" '.state == $open' >/dev/null 2>&1 || return 1
 	hold_decision=$(_verify_runtime_hold_decision "$pr" "$repo" "$pr_json") || return 1
 	[[ "$hold_decision" == "$_VERIFY_RUNTIME_LIFT" ]] || return 1
@@ -920,6 +980,10 @@ cmd_runtime_pending_notice() {
 	reason=$(printf '%s' "$metadata" | jq -r '.evidence // ""') || return 1
 	head=$(printf '%s' "$pr_json" | jq -r '.headRefOid // ""') || return 1
 	[[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 1
+	if [[ "$action" == --rederive-low ]]; then
+		_verify_runtime_rederive_low "$repo" "$pr_json" "$metadata" "$pr" "$head"
+		return $?
+	fi
 	if [[ "$action" == --lift-completed ]]; then
 		_verify_runtime_legacy_completed "$pr_json" || return 1
 		_gh_current_user_allows_repo_write "$repo" || return 1

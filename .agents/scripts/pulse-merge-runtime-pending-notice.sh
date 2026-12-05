@@ -286,6 +286,12 @@ _pmrp_route_held_pr() {
 
 	risk=$(printf '%s' "$notice" | jq -r '.risk // "" | ascii_downcase') || return 0
 	level=$(printf '%s' "$notice" | jq -r '.level // ""') || return 0
+	# GH#41460: a newer path classifier may make a stale High/Critical hold
+	# unnecessary. The helper independently enforces ownership, scope and head.
+	if [[ "$level" == runtime-pending ]] &&
+		"$_PMRP_FULL_LOOP_HELPER" runtime-pending-notice "$pr_number" "$repo_slug" --rederive-low >>"$LOGFILE" 2>&1; then
+		return 0
+	fi
 	case "${risk%%[^a-z]*}" in
 	low | medium)
 		# #aidevops:trust-boundary — preserve worker/takeover ownership and
