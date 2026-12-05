@@ -96,7 +96,10 @@ def retained_outcome(item, error):
     fields = dict(status="retained", **failure_details(error))
     if (isinstance(error, FileNotFoundError) and os.path.lexists(item["path"])
             and not preservation_name(item["path"])
-            and not os.path.lexists(Path(item["path"]) / ".git")):
+            and not os.path.lexists(Path(item["path"]) / ".git")
+            and not ("git_directory" in item and (
+                os.path.lexists(Path(item["path"]) / "tree")
+                or os.path.lexists(item["git_directory"])))):
         fields.update(status=HALF_STATE_STATUS, classification="terminal")
     if item["modern"]:
         fields["ownership"] = "managed-by-current-cleanup"

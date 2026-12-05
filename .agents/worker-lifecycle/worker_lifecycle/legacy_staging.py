@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import shlex
 import sqlite3
@@ -16,6 +17,7 @@ from .legacy_options import advance, queue, retained_outcome
 from .owner_reconcile import reconcile_owner_runs
 from .process import ObservationUnavailable
 from .retirement import ArchiveTarget, retire_worktree
+from .storage import StoreCapacity
 
 # Bounded per-pass staging sweep: enough to drain residue without one pass
 # spending its whole budget on a single large private tree.
@@ -69,7 +71,7 @@ OPERATOR_REVIEW = "needs-operator-review"
 CENSUS_UNAVAILABLE = "proc-observation-unavailable"
 # A private tree changed outside the journal after archiving (GH#41503).
 PRIVATE_TREE_CHANGED = "private-worktree-changed"
-# A container whose tree or administration is gone: the journaled retirement cannot
+# A container whose tree and administration are gone: the journaled retirement cannot
 # resume (GH#41545). Reported once with a recovery that fits it.
 HALF_STATE = "staging-container-half-state"
 # Archive verification that keeps failing or timing out is terminal after this many
@@ -117,7 +119,7 @@ def _verify_failure_exhausted(store, container, plan):
                     store._event(connection, key, {
                         "type": VERIFY_FAILED, "generation_id": plan["generation_id"]})
                     return index + 1 >= VERIFY_FAILURE_LIMIT
-    except sqlite3.Error:
+    except (sqlite3.Error, StoreCapacity):
         return False
     return True
 
@@ -136,7 +138,9 @@ def escalate_container(store, container, entry, error, outcome):
     reason = outcome.get("reason", "unknown")
     if kind != "retirement-planned":
         return None
-    if outcome.get("status") == "needs-resume" and isinstance(error, FileNotFoundError):
+    if (outcome.get("status") == "needs-resume" and isinstance(error, FileNotFoundError)
+            and not os.path.lexists(Path(container) / "tree")
+            and not os.path.lexists(plan["git_directory"])):
         reason = HALF_STATE
     elif (outcome.get("status") == "retained" and outcome.get("archive_failure")
           and isinstance(error, subprocess.SubprocessError)):
@@ -155,7 +159,7 @@ def escalate_container(store, container, entry, error, outcome):
                 store._event(connection, key, {
                     "type": ESCALATED, "generation_id": plan["generation_id"],
                     "reason": reason})
-    except sqlite3.Error:
+    except (sqlite3.Error, StoreCapacity):
         return None
     return {"status": OPERATOR_REVIEW if first else "already-escalated",
             "reason": reason, "classification": "terminal",
@@ -194,7 +198,10 @@ def sweep_staging(store, repositories, adapter, options, deadline=None):
                                       (repositories, adapter, options)))
         except (ValueError, OSError, sqlite3.Error, ObservationUnavailable,
                 subprocess.SubprocessError) as error:
-            outcome = retained_outcome({"path": container, "modern": False}, error)
+            item = {"path": container, "modern": False}
+            if entry[0] == "retirement-planned":
+                item["git_directory"] = entry[1]["git_directory"]
+            outcome = retained_outcome(item, error)
             outcome = escalate_container(store, container, entry, error, outcome) or outcome
             results.append({"path": container, "class": "staging", **outcome})
     return results
