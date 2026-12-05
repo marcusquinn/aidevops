@@ -98,6 +98,8 @@ SCRIPT_DIR="$(_resolve_script_dir_with_retry "${BASH_SOURCE[0]}")" || exit 1
 source "${SCRIPT_DIR}/shared-constants.sh"
 # shellcheck source=/dev/null
 source "${SCRIPT_DIR}/worker-lifecycle-common.sh"
+# shellcheck source=/dev/null
+AIDEVOPS_PLATFORM_LIBRARY_ONLY=1 source "${SCRIPT_DIR}/platform-detect.sh"
 
 #######################################
 # Configuration
@@ -156,23 +158,13 @@ readonly SYSTEMD_SERVICE_DIR="${HOME}/.config/systemd/user"
 
 #######################################
 # Detect scheduler backend for this OS
-# Output: "launchd", "systemd", "cron", or "unsupported"
-# Matches pulse-session-helper.sh:get_scheduler_name() (GH#17691)
+# Output: "launchd", "systemd", or "cron" (other OSes use cron)
+# Delegates to the shared resolver in platform-detect.sh (GH#41361): host based
+# (/run/systemd/system), honours AIDEVOPS_SCHEDULER, never probes the user
+# manager, so a flapping `systemctl --user` exit code cannot switch backends.
 #######################################
 _get_scheduler_backend() {
-	case "$(uname -s)" in
-	Darwin) echo "launchd" ;;
-	*)
-		# Prefer systemd user services when available (GH#17369, GH#17691)
-		# Use show-environment instead of status to avoid hangs when systemd user manager is unresponsive (GH#17724)
-		if command -v systemctl >/dev/null 2>&1 &&
-			systemctl --user show-environment >/dev/null 2>&1; then
-			echo "systemd"
-		else
-			echo "cron"
-		fi
-		;;
-	esac
+	aidevops_scheduler_backend
 	return 0
 }
 

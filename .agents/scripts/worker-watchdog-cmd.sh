@@ -319,7 +319,7 @@ _status_print_worker() {
 # Print the scheduler section of --status
 #
 # Arguments:
-#   $1 - backend ("launchd", "systemd", "cron", or "unsupported")
+#   $1 - backend ("launchd", "systemd", or "cron")
 #######################################
 _status_print_scheduler() {
 	local backend="$1"
@@ -373,8 +373,6 @@ _status_print_scheduler() {
 				echo "  Status: not installed (run --install)"
 			fi
 		fi
-	else
-		echo "  Status: unsupported OS ($(uname -s))"
 	fi
 	return 0
 }
@@ -441,17 +439,14 @@ cmd_install() {
 	local backend
 	backend="$(_get_scheduler_backend)"
 
-	if [[ "$backend" == "unsupported" ]]; then
-		echo "Unsupported OS: $(uname -s). Supported backends: macOS (launchd), Linux (systemd/cron)." >&2
-		return 1
-	fi
-
 	if [[ "$backend" == "launchd" ]]; then
-		_install_launchd "$script_path"
+		_install_launchd "$script_path" || return 1
 	elif [[ "$backend" == "systemd" ]]; then
-		_install_systemd "$script_path"
+		_install_systemd "$script_path" || return 1
 	else
-		_install_cron "$script_path"
+		_install_cron "$script_path" || return 1
+		# One active backend: drop a timer left by an earlier backend choice
+		aidevops_systemd_timer_remove "$SYSTEMD_SERVICE_NAME"
 	fi
 
 	return 0
@@ -587,11 +582,14 @@ Persistent=true
 WantedBy=timers.target
 " >"$timer_file"
 
-	systemctl --user daemon-reload 2>/dev/null || true
-	if ! systemctl --user enable --now "${SYSTEMD_SERVICE_NAME}.timer" 2>/dev/null; then
-		echo "Failed to enable systemd timer. Falling back to cron." >&2
-		_install_cron "$script_path"
-		return 0
+	# Never substitute cron on a systemd host: surface the failure (GH#41361)
+	if ! systemctl --user daemon-reload; then
+		echo "Failed to reload systemd user units for ${SYSTEMD_SERVICE_NAME}.timer; nothing installed." >&2
+		return 1
+	fi
+	if ! systemctl --user enable --now "${SYSTEMD_SERVICE_NAME}.timer"; then
+		echo "Failed to enable systemd timer ${SYSTEMD_SERVICE_NAME}.timer. Diagnose: systemctl --user status ${SYSTEMD_SERVICE_NAME}.timer" >&2
+		return 1
 	fi
 
 	echo "Installed systemd user timer: ${SYSTEMD_SERVICE_NAME}.timer"
@@ -615,11 +613,6 @@ WantedBy=timers.target
 cmd_uninstall() {
 	local backend
 	backend="$(_get_scheduler_backend)"
-
-	if [[ "$backend" == "unsupported" ]]; then
-		echo "Unsupported OS: $(uname -s). Supported backends: macOS (launchd), Linux (systemd/cron)." >&2
-		return 1
-	fi
 
 	if [[ "$backend" == "launchd" ]]; then
 		if [[ -f "${PLIST_PATH}" ]]; then
@@ -652,7 +645,8 @@ cmd_uninstall() {
 			fi
 		fi
 	else
-		# Linux without systemd: remove cron entry (single crontab -l call)
+		# Cron backend: also remove units left on a systemd host (override case)
+		aidevops_systemd_timer_remove "$SYSTEMD_SERVICE_NAME"
 		_require_crontab || return 1
 		local current_crontab
 		current_crontab=$(crontab -l 2>/dev/null) || true
