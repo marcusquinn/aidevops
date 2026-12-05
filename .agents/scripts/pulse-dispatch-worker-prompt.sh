@@ -627,6 +627,17 @@ EOF
 	return 0
 }
 
+# GH#41529: tell a worker in a task-scoped sparse tree how to reach paths
+# outside it. Silent for full checkouts.
+_dlw_sparse_worktree_notice() {
+	local path="${_DLW_WORKTREE_PATH:-}"
+	[[ -n "$path" && -d "$path" ]] || return 0
+	[[ "$(git -C "$path" config --get core.sparseCheckout 2>/dev/null)" == "true" ]] || return 0
+	# shellcheck disable=SC2016 # Backticks are literal Markdown in the prompt.
+	printf '\nSparse worktree (GH#41529): bulk-data directories outside this issue'"'"'s Files Scope are not checked out (`git sparse-checkout list`). Read such files with `git show HEAD:<path>`. Before creating, editing or staging another path there, run `git sparse-checkout add <path>`: `git add` refuses paths outside the sparse definition.\n'
+	return 0
+}
+
 _dlw_validated_context_token() {
 	local value="$1"
 	if [[ "$value" =~ ^[A-Za-z0-9._:/-]{1,128}$ ]]; then
@@ -781,6 +792,7 @@ _dlw_prepare_prompt_for_launch() {
 		[[ -z "$authority_block" ]] || authority_block+=$'\n'
 		_dlw_clean_room_prompt "$issue_number" "$repo_slug" "$issue_title" "$issue_body" "$authority_block"
 		printf '%s' "$prior_attempt_context"
+		_dlw_sparse_worktree_notice
 		_dlw_first_pass_completion_contract
 		return 0
 	fi
@@ -800,12 +812,14 @@ _dlw_prepare_prompt_for_launch() {
 		echo "[dispatch_with_dedup] #${issue_number} in ${repo_slug}: using URL-only bootstrap prompt after ${zero_count} zero-output or zero-attempt failures (${zero_attempt_count} zero-attempt)" >>"$LOGFILE"
 		_dlw_zero_output_fallback_prompt "$issue_number" "$repo_slug" "$issue_title" "$snapshot_ready"
 		printf '%s' "$prior_attempt_context"
+		_dlw_sparse_worktree_notice
 		_dlw_first_pass_completion_contract
 		return 0
 	fi
 
 	printf '%s' "$original_prompt"
 	printf '%s' "$prior_attempt_context"
+	_dlw_sparse_worktree_notice
 	_dlw_first_pass_completion_contract
 	return 0
 }

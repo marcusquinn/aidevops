@@ -568,6 +568,10 @@ _dlw_create_continuation_worktree() {
 		_ds_record "$issue_number" "${repo_slug:-}" "precreate.restore_deps" "$_pc_t0"
 		_dlw_precreate_streak_reset "$issue_number" "${repo_slug:-}"
 		echo "[dispatch_with_dedup] Pre-created worktree for #${issue_number}: ${_DLW_WORKTREE_PATH} (branch: ${_DLW_WORKTREE_BRANCH})" >>"$LOGFILE"
+		# GH#41529: record the task-scoped sparse plan and outcome, if any.
+		local _sparse_lines=""
+		_sparse_lines=$(printf '%s\n' "$_wt_output" | grep -E '^WORKTREE_SPARSE(_PLAN)?=' | tr '\n' ' ') || _sparse_lines=""
+		[[ -z "$_sparse_lines" ]] || echo "[dispatch_with_dedup] Sparse worktree for #${issue_number}: ${_sparse_lines% }" >>"$LOGFILE"
 	else
 		# GH#18671: emit the raw extracted string on failure so future
 		# regressions in path parsing are visible in the log. Previously

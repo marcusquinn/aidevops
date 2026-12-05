@@ -227,6 +227,34 @@ _worktree_create_native() {
 	return 0
 }
 
+# GH#41529: a caller-scoped AIDEVOPS_WORKTREE_SPARSE_PATTERNS (never exported;
+# set by worktree-helper.sh add from worktree-sparse-lib.sh) creates the tree
+# with --no-checkout and populates it sparsely, falling back to a full
+# checkout. Orphan and explicit --no-checkout creations are unchanged.
+_worktree_create_populated() {
+	local repo="$1"
+	local path="$2"
+	local ref="$3"
+	shift 3
+	local patterns="${AIDEVOPS_WORKTREE_SPARSE_PATTERNS:-}"
+	local options=" $* "
+	local stage_t0=""
+	if [[ -z "$patterns" || "$options" == *" --orphan "* || "$options" == *" --no-checkout "* ]]; then
+		_ds_substage_run precreate.git_worktree_add _worktree_create_native "$repo" "$path" "$ref" "$@" || return 1
+		return 0
+	fi
+	_ds_substage_run precreate.git_worktree_add _worktree_create_native "$repo" "$path" "$ref" --no-checkout "$@" || return 1
+	stage_t0=$(_ds_substage_start)
+	# shellcheck source=worktree-sparse-lib.sh
+	source "${BASH_SOURCE[0]%/*}/worktree-sparse-lib.sh" || return 1
+	if ! worktree_sparse_apply "$path" "$patterns" "$(_worktree_checkout_workers "$repo")"; then
+		printf 'Worktree retained: checkout after --no-checkout creation failed: %s\n' "$path" >&2
+		return 1
+	fi
+	_ds_substage_record precreate.sparse_checkout "$stage_t0"
+	return 0
+}
+
 # Arguments: repository, new path, commit-ish, then native Git add options.
 # Caller-specific base selection, locks and cleanup remain with the caller.
 # A registration failure preserves the tree and returns failure, never success
@@ -254,7 +282,7 @@ worktree_create_registered() {
 	creation_token=$(python3 "${registry_helper%.sh}-owner.py" begin-create \
 		"$WORKTREE_REGISTRY_DB" "$path") || return 1
 	_ds_substage_record precreate.registry_begin_create "$stage_t0"
-	_ds_substage_run precreate.git_worktree_add _worktree_create_native "$repo" "$path" "$ref" "$@" || return 1
+	_worktree_create_populated "$repo" "$path" "$ref" "$@" || return 1
 	branch=$(git -C "$path" symbolic-ref --quiet --short HEAD) || branch="HEAD"
 	# Generic producers inside a managed run belong to its invocation leader,
 	# not the user manager or an inherited interactive session. Observation still
