@@ -476,7 +476,7 @@ _consolidation_lock_acquire() {
 	local marker_body
 	# Per-acquisition token so two processes sharing one login do not both
 	# believe they are the sole holder.
-	local lock_epoch lock_token
+	local lock_epoch="" lock_token=""
 	lock_epoch=$(date +%s 2>/dev/null) || lock_epoch=0
 	lock_token="p$$-${RANDOM}${RANDOM}-${lock_epoch}"
 	_CONSOLIDATION_LOCK_TOKEN="$lock_token"
