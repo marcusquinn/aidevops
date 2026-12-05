@@ -36,6 +36,7 @@ from .decision import (
 )
 from .archive import MIN_SECONDS, budget_skipped, stage_two
 from .branch import prefetch_branch
+from .delivered import DELIVERED, delivered_verifier, has_unpushed
 from .evidence import derives_references, evidence, prefetch, references, repository
 from .host import common_directory, free_bytes, remove, run
 from ..cleanup_quarantine import CleanupQuarantine
@@ -166,8 +167,10 @@ def _act(path: Path, verdict: dict, current: Pass, receipt: dict) -> Path | None
         receipt["failed"] += 1
         return None
     common = common_directory(path)
-    # An idle tree was authorized for being quiet, so removal re-checks that too.
-    verify = idle_verifier(verdict["reason"])
+    # An idle tree was authorized for being quiet, and a delivered one for its
+    # proof, so removal re-checks that too.
+    verify = (delivered_verifier(verdict["repository"], current.remaining)
+              if verdict["reason"] in DELIVERED else idle_verifier(verdict["reason"]))
     removed, detail = remove(path, cas_verify(digest, verify, current.remaining), current.owner)
     verdict["removal"] = detail
     if not removed:
@@ -248,11 +251,19 @@ def prefetch_references(paths: list[Path], current: Pass) -> None:
 
 def _prefetch_one(path: Path, current: Pass, share: Pass,
                   wanted: dict[str, list[tuple[str, int]]]) -> None:
-    """Queue a tree's name references, or warm the branch lookup when it has none."""
+    """Queue a tree's name references, and warm the branch lookup when it has none.
+
+    A named tree with unpushed commits also gets the branch lookup, which its
+    merged-head delivery proof reads (GH#41421); the local count keeps clean
+    trees from spending GitHub calls.
+    """
     slug = None if path.is_symlink() else repository(path, timeout=min(share.remaining(), 60))
     found = references(path.name)
     if slug and found:
         wanted.setdefault(slug, []).extend(found)
+        if has_unpushed(path, timeout=int(min(share.remaining(), 60))):
+            prefetch_branch(path, slug, current.finished,
+                            timeout=int(min(share.remaining(), 60)))
     elif slug and derives_references(path, slug):
         prefetch_branch(path, slug, current.finished, timeout=int(min(share.remaining(), 60)))
 
