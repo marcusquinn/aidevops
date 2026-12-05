@@ -596,6 +596,19 @@ def run_check(argv, target, secret=False, cwd=None, timeout=5):
         return f'{"secret_missing" if status == 1 else "check_failed"} {target}'
     return f'probe_failed {target}'
 
+def resolve_aidevops_cli():
+    # GH#41486: supervisor sandboxes can lack ~/.local/bin on PATH. Resolve like
+    # other launchers: AIDEVOPS_BIN, PATH, then the user bin dirs. '' = absent.
+    for name in (os.environ.get('AIDEVOPS_BIN', ''), 'aidevops'):
+        found = shutil.which(name) if name else None
+        if found:
+            return found
+    for directory in (os.environ.get('XDG_BIN_HOME', ''), str(Path.home() / '.local' / 'bin')):
+        candidate = Path(directory) / 'aidevops' if directory else None
+        if candidate and candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return ''
+
 PY
 	return 0
 }
@@ -734,19 +747,6 @@ def remember_readable(handle, state, name, checked_at=None):
     json.dump({'readable': readable}, handle)
     handle.truncate()
     handle.flush()
-
-def resolve_aidevops_cli():
-    # GH#41486: supervisor sandboxes can lack ~/.local/bin on PATH. Resolve like
-    # other launchers: AIDEVOPS_BIN, PATH, then the user bin dirs. '' = absent.
-    for name in (os.environ.get('AIDEVOPS_BIN', ''), 'aidevops'):
-        found = shutil.which(name) if name else None
-        if found:
-            return found
-    for directory in (os.environ.get('XDG_BIN_HOME', ''), str(Path.home() / '.local' / 'bin')):
-        candidate = Path(directory) / 'aidevops' if directory else None
-        if candidate and candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
-    return ''
 
 def check_secrets(secrets, cycle):
     # Loaded runners can exceed 5s; default 15s, clamped 1-60, invalid -> default.
