@@ -892,6 +892,41 @@ class StagingSweepContract(unittest.TestCase):
         self.assertEqual(results[0]["reason"], "private-worktree-changed", results)
         self.assertTrue((container / "tree" / "exposed.bin").is_file())
 
+    def test_staging_sweep_escalates_half_state_container_once(self):
+        """GH#41545: a container whose tree is gone is reported once, not every pass."""
+        from worker_lifecycle import legacy_staging
+
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        with patch.object(legacy_staging, "retire_worktree",
+                          side_effect=FileNotFoundError("fixture missing source")):
+            first = self.sweep({})
+            second = self.sweep({})
+        self.assertEqual(first[0]["status"], "needs-operator-review", first)
+        self.assertEqual(first[0]["reason"], "staging-container-half-state", first)
+        self.assertEqual(first[0]["classification"], "terminal", first)
+        self.assertIn("rmdir --", first[0]["recovery"])
+        self.assertEqual(second[0]["status"], "already-escalated", second)
+
+    def test_staging_sweep_escalates_repeated_verification_failure_once(self):
+        """GH#41545: a verification that never finishes becomes terminal after N passes."""
+        from worker_lifecycle import legacy_staging
+
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        failure = subprocess.TimeoutExpired(
+            ["bash", "worktree-archive-helper.sh", "verify-local", "archive"], 1)
+        limit = legacy_staging.VERIFY_FAILURE_LIMIT
+        with patch.object(legacy_staging, "retire_worktree", side_effect=failure):
+            results = [self.sweep({})[0] for _ in range(limit + 1)]
+        for result in results[:limit - 1]:
+            self.assertEqual(result["status"], "retained", result)
+        self.assertEqual(results[limit - 1]["status"], "needs-operator-review", results)
+        self.assertIn("archive-verification-failed", results[limit - 1]["reason"])
+        self.assertEqual(results[limit]["status"], "already-escalated", results)
+
     def test_staging_sweep_does_not_escalate_transient_failures(self):
         from worker_lifecycle import legacy_staging
 

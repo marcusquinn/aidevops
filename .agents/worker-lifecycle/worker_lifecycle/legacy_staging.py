@@ -69,12 +69,23 @@ OPERATOR_REVIEW = "needs-operator-review"
 CENSUS_UNAVAILABLE = "proc-observation-unavailable"
 # A private tree changed outside the journal after archiving (GH#41503).
 PRIVATE_TREE_CHANGED = "private-worktree-changed"
+# A container whose tree or administration is gone: the journaled retirement cannot
+# resume (GH#41545). Reported once with a recovery that fits it.
+HALF_STATE = "staging-container-half-state"
+# Archive verification that keeps failing or timing out is terminal after this many
+# consecutive passes, so a large repository cannot retry forever (GH#41545).
+VERIFY_FAILURE_LIMIT = 3
+VERIFY_FAILED = "retirement-staging-verify-failed"
 
 
 def recovery_command(store, plan, reason):
     """Operator command that resumes the journaled retirement; it is never run here."""
     registry = "~/.aidevops/agents/worker-lifecycle/worker-registry.py"
     base = f"python3 -E -s -B {registry} --state-dir {shlex.quote(str(store.directory))}"
+    if reason == HALF_STATE:
+        container = shlex.quote(plan["container"])
+        # rmdir refuses a non-empty directory, so nothing recoverable is deleted.
+        return f"rmdir -- {container} || ls -la -- {container}"
     steps = []
     if reason == "retirement-owner-evidence-changed":
         steps.append(f"{base} reconcile")
@@ -91,19 +102,49 @@ def recovery_command(store, plan, reason):
     return " && ".join(steps)
 
 
+def _verify_failure_exhausted(store, container, plan):
+    """Record one verification-failure pass; True once the limit is reached.
+
+    A failed write stays unrecorded so a later pass retries it.
+    """
+    try:
+        with store.connection(write=True) as connection:
+            for index in range(VERIFY_FAILURE_LIMIT):
+                key = str(uuid5(UUID(plan["generation_id"]),
+                                f"staging-verify-failed:{container}:{index}"))
+                if connection.execute("SELECT 1 FROM events WHERE event_id=?",
+                                      (key,)).fetchone() is None:
+                    store._event(connection, key, {
+                        "type": VERIFY_FAILED, "generation_id": plan["generation_id"]})
+                    return index + 1 >= VERIFY_FAILURE_LIMIT
+    except sqlite3.Error:
+        return False
+    return True
+
+
 def escalate_container(store, container, entry, error, outcome):
     """Report a permanently refused staged retirement once, with a recovery command.
 
     The journal entry only suppresses repeat escalation; the sweep keeps retrying the
     journaled retirement every pass, and nothing here grants removal authority. Only
-    a guard refusal (ValueError) escalates; transient I/O, database and process
+    a guard refusal (ValueError), a terminal half-state (missing tree) and an archive
+    verification failing VERIFY_FAILURE_LIMIT passes escalate; transient I/O, database and process
     census failures stay `retained` (GH#41374), including a failed escalation write,
     which stays unrecorded so a later pass retries it.
     """
     kind, plan = entry
     reason = outcome.get("reason", "unknown")
-    if (kind != "retirement-planned" or outcome.get("status") != "retained"
-            or not isinstance(error, ValueError) or reason == CENSUS_UNAVAILABLE):
+    if kind != "retirement-planned":
+        return None
+    if outcome.get("status") == "needs-resume" and isinstance(error, FileNotFoundError):
+        reason = HALF_STATE
+    elif (outcome.get("status") == "retained" and outcome.get("archive_failure")
+          and isinstance(error, subprocess.SubprocessError)):
+        if not _verify_failure_exhausted(store, container, plan):
+            return None
+        reason = "archive-verification-failed:" + str(outcome.get("operation", "unknown"))
+    elif (outcome.get("status") != "retained" or not isinstance(error, ValueError)
+          or reason == CENSUS_UNAVAILABLE):
         return None
     key = str(uuid5(UUID(plan["generation_id"]), "staging-escalated:" + container))
     try:
