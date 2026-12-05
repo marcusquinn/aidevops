@@ -112,7 +112,7 @@ Tasks with no open blockers - ready to work on. Use `/ready` to refresh this lis
 
 - [ ] t19535 Write guard ignores local_only and tells operators to use a route that cannot complete #auto-dispatch #priority:medium #type:bug tier:standard ref:GH#41475 logged:2026-12-05 -> [todo/tasks/t19535-brief.md]
 
-- [ ] t19519 worker-watchdog still picks its scheduler backend from a systemctl --user exit code #auto-dispatch #priority:medium #type:bug tier:standard ref:GH#41361 logged:2026-12-04 -> [todo/tasks/t19519-brief.md]
+- [x] t19519 worker-watchdog still picks its scheduler backend from a systemctl --user exit code #auto-dispatch #priority:medium #type:bug tier:standard ref:GH#41361 logged:2026-12-04 -> [todo/tasks/t19519-brief.md] pr:#41363 completed:2026-12-05
 
 - [x] t19500 Follow-up to PR #41257: scheduler enable failure can abort setup.sh, and the shared systemd host check is unused #auto-dispatch #priority:high #type:bug tier:standard ref:GH#41260 logged:2026-12-03 -> [todo/tasks/t19500-brief.md] pr:#41269 completed:2026-12-03
 
@@ -6329,3 +6329,5 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 - [ ] t19514 Ownership authority: one record and one resolver for who owns this unit of work #enhancement ref:GH#41326
 
 - [ ] t19513 Systemic design: make ownership, capability, gate and outcome state structural #enhancement #parent ref:GH#41325
+- [ ] t19527 worktree cleanup: delete process census providers, root cwd inspector and census docs (#41439 part 3, final) #auto-dispatch #bug ref:GH#41445
+- [ ] t19525 worktree cleanup: remove process cwd census from the shell removal guard and its callers (#41439 part 2a) #auto-dispatch #bug #fix-the-fixer ref:GH#41443
