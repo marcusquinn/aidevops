@@ -117,8 +117,8 @@ _write_todo_md() {
 # _validate_routines_registry <file>
 # Validates with the scheduler's own _routine_extract_section (pulse-routines.sh)
 # in a subshell so the generator can never publish a file pulse would reject.
-# Returns 1 with the cause printed when invalid or the validator cannot load;
-# returns 0 only when valid.
+# Returns 1 with the cause printed when invalid or when the validator cannot
+# be loaded (fail closed); 0 when valid.
 # ---------------------------------------------------------------------------
 _validate_routines_registry() {
 	local file="$1"
