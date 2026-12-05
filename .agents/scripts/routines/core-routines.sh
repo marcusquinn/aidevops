@@ -153,6 +153,43 @@ EOF
 }
 
 # ---------------------------------------------------------------------------
+# _scheduler_row_pulse_on_linux <os> <schedule_desc> <plist_label> <darwin_detail>
+# macOS: launchd row (identical to _scheduler_row/_scheduler_row_calendar).
+# Linux: no dedicated systemd unit exists; the supervisor Pulse evaluates it.
+# ---------------------------------------------------------------------------
+_scheduler_row_pulse_on_linux() {
+	local os="$1"
+	local schedule_desc="$2"
+	local plist_label="$3"
+	local darwin_detail="$4"
+	if _is_darwin_os "$os"; then
+		echo "| Scheduler | launchd \`${plist_label}\` (${darwin_detail}) |"
+	else
+		echo "| Scheduler | Supervisor Pulse evaluates this routine (${schedule_desc}); no dedicated systemd unit |"
+	fi
+	return 0
+}
+
+# ---------------------------------------------------------------------------
+# _diag_commands_pulse_on_linux <os> <plist_label> <routine_id>
+# macOS: same output as _diag_commands. Linux: shared Pulse scheduler checks.
+# ---------------------------------------------------------------------------
+_diag_commands_pulse_on_linux() {
+	local os="$1"
+	local plist_label="$2"
+	local routine_id="$3"
+	if _is_darwin_os "$os"; then
+		_diag_commands "$os" "$plist_label" ""
+	else
+		cat <<EOF
+- \`systemctl --user status aidevops-supervisor-pulse.timer aidevops-supervisor-pulse.service\` — shared Pulse scheduler health
+- \`jq '.${routine_id}' ~/.aidevops/.agent-workspace/pulse/routine-state.json\` — last-run state
+EOF
+	fi
+	return 0
+}
+
+# ---------------------------------------------------------------------------
 # _diag_commands <os> <plist_label> <systemd_unit>
 # Outputs OS-specific diagnostic commands.
 # ---------------------------------------------------------------------------
@@ -240,7 +277,7 @@ active sessions.
 | Type | script |
 | Expected duration | ~30 seconds (check only), ~2 minutes (when updating) |
 | Script | \`bin/aidevops-auto-update\` (wraps \`aidevops auto-update check\`) |
-$(_scheduler_row "$os" 600 "com.aidevops.aidevops-auto-update" "sh.aidevops.auto-update")
+$(_scheduler_row "$os" 600 "com.aidevops.aidevops-auto-update" "aidevops-auto-update")
 
 ## What it does
 
@@ -254,7 +291,7 @@ $(_scheduler_row "$os" 600 "com.aidevops.aidevops-auto-update" "sh.aidevops.auto
 
 - Session greeting shows current version
 - \`~/.aidevops/agents/VERSION\` — deployed version
-$(_diag_commands "$os" "com.aidevops.aidevops-auto-update" "sh.aidevops.auto-update")
+$(_diag_commands "$os" "com.aidevops.aidevops-auto-update" "aidevops-auto-update")
 - \`git -C ~/Git/aidevops log --oneline -3\` — recent updates
 $(_platform_footnote "$os")
 EOF
@@ -280,7 +317,7 @@ terminates them gracefully.
 | Type | script |
 | Expected duration | ~5 seconds |
 | Script | \`scripts/process-guard-helper.sh kill-runaways\` |
-$(_scheduler_row "$os" 30 "sh.aidevops.process-guard" "sh.aidevops.process-guard")
+$(_scheduler_row "$os" 30 "sh.aidevops.process-guard" "aidevops-process-guard")
 
 ## What it does
 
@@ -306,7 +343,7 @@ $(_scheduler_row "$os" 30 "sh.aidevops.process-guard" "sh.aidevops.process-guard
 ## What to check
 
 - \`~/.aidevops/logs/process-guard.log\` — kill log (stdout + stderr)
-$(_diag_commands "$os" "sh.aidevops.process-guard" "sh.aidevops.process-guard")
+$(_diag_commands "$os" "sh.aidevops.process-guard" "aidevops-process-guard")
 - \`process-guard-helper.sh scan\` — one-shot scan showing monitored processes
 - \`process-guard-helper.sh sessions\` — count of interactive sessions
 $(_platform_footnote "$os")
@@ -333,7 +370,7 @@ don't hold worktree locks indefinitely.
 | Type | script |
 | Expected duration | ~10 seconds |
 | Script | \`scripts/worker-watchdog.sh --check\` |
-$(_scheduler_row "$os" 120 "sh.aidevops.worker-watchdog" "sh.aidevops.worker-watchdog")
+$(_scheduler_row_pulse_on_linux "$os" "every 2 minutes" "sh.aidevops.worker-watchdog" "StartInterval: 120")
 
 ## What it does
 
@@ -369,7 +406,7 @@ $(_scheduler_row "$os" 120 "sh.aidevops.worker-watchdog" "sh.aidevops.worker-wat
 ## What to check
 
 - \`~/.aidevops/.agent-workspace/tmp/session-*\` — active worker sessions
-$(_diag_commands "$os" "sh.aidevops.worker-watchdog" "sh.aidevops.worker-watchdog")
+$(_diag_commands_pulse_on_linux "$os" "sh.aidevops.worker-watchdog" r904)
 - \`~/.aidevops/logs/worker-watchdog.log\` — watchdog action log
 - GitHub issue comments — kill notifications from watchdog
 - \`routine-log-helper.sh status\` — watchdog run history
@@ -405,7 +442,7 @@ when pressure is high.
 | Type | script |
 | Expected duration | ~5 seconds |
 | Script | \`scripts/memory-pressure-monitor.sh\` |
-$(_scheduler_row "$os" 60 "sh.aidevops.memory-pressure-monitor" "sh.aidevops.memory-pressure-monitor")
+$(_scheduler_row "$os" 60 "sh.aidevops.memory-pressure-monitor" "aidevops-memory-pressure-monitor")
 
 ## What it does
 
@@ -419,7 +456,7 @@ $(_scheduler_row "$os" 60 "sh.aidevops.memory-pressure-monitor" "sh.aidevops.mem
 
 - ${mem_check_cmd}
 - ${mem_monitor}
-$(_diag_commands "$os" "sh.aidevops.memory-pressure-monitor" "sh.aidevops.memory-pressure-monitor")
+$(_diag_commands "$os" "sh.aidevops.memory-pressure-monitor" "aidevops-memory-pressure-monitor")
 - \`~/.aidevops/.agent-workspace/cron/memory-pressure/\` — pressure logs
 $(_platform_footnote "$os")
 EOF
@@ -444,7 +481,7 @@ Runs at 19:00 local time to sync before overnight pulse operations.
 | Type | script |
 | Expected duration | ~5 minutes (depends on repo count) |
 | Script | \`bin/aidevops-repo-sync\` (wraps \`aidevops repo-sync check\`) |
-$(_scheduler_row_calendar "$os" "StartCalendarInterval: Hour=19, Minute=0" "sh.aidevops.repo-sync" "sh.aidevops.repo-sync")
+$(_scheduler_row_calendar "$os" "StartCalendarInterval: Hour=19, Minute=0" "sh.aidevops.repo-sync" "aidevops-repo-sync")
 
 ## What it does
 
@@ -456,7 +493,7 @@ $(_scheduler_row_calendar "$os" "StartCalendarInterval: Hour=19, Minute=0" "sh.a
 
 ## What to check
 
-$(_diag_commands "$os" "sh.aidevops.repo-sync" "sh.aidevops.repo-sync")
+$(_diag_commands "$os" "sh.aidevops.repo-sync" "aidevops-repo-sync")
 - \`git -C <repo> status --short --branch\` — local state and reported drift
 - \`~/.config/aidevops/repos.json\` — registered repos
 - Repos with \`local_only: true\` are still synced locally (no fetch)
@@ -499,7 +536,7 @@ canonical checkout.
 | Type | script |
 | Expected duration | ~2 minutes |
 | Script | \`scripts/memory-audit-pulse.sh run --quiet\` |
-$(_scheduler_row_calendar "$os" "StartCalendarInterval: Hour=4, Minute=0" "sh.aidevops.memory-audit" "sh.aidevops.memory-audit")
+$(_scheduler_row_pulse_on_linux "$os" "daily at 04:00" "sh.aidevops.memory-audit" "StartCalendarInterval: Hour=4, Minute=0")
 
 ## What to check
 
@@ -529,7 +566,7 @@ merge notifications.
 | Type | script |
 | Expected duration | ~30 seconds |
 | Script | \`scripts/contribution-watch-helper.sh scan\` |
-$(_scheduler_row "$os" 3600 "sh.aidevops.contribution-watch" "sh.aidevops.contribution-watch")
+$(_scheduler_row "$os" 3600 "sh.aidevops.contribution-watch" "aidevops-contribution-watch")
 
 ## What it does
 
@@ -542,7 +579,7 @@ $(_scheduler_row "$os" 3600 "sh.aidevops.contribution-watch" "sh.aidevops.contri
 ## What to check
 
 - \`gh notification list\` — pending notifications
-$(_diag_commands "$os" "sh.aidevops.contribution-watch" "sh.aidevops.contribution-watch")
+$(_diag_commands "$os" "sh.aidevops.contribution-watch" "aidevops-contribution-watch")
 - Repos with \`contributed: true\` in \`repos.json\`
 - \`~/.aidevops/.agent-workspace/cron/contribution-watch/\` — scan logs
 $(_platform_footnote "$os")
@@ -568,7 +605,7 @@ and project highlights. Runs hourly to reflect latest contributions.
 | Type | script |
 | Expected duration | ~30 seconds |
 | Script | \`scripts/profile-readme-helper.sh update\` |
-$(_scheduler_row "$os" 3600 "sh.aidevops.profile-readme-update" "sh.aidevops.profile-readme-update")
+$(_scheduler_row "$os" 3600 "sh.aidevops.profile-readme-update" "aidevops-profile-readme-update")
 
 ## What it does
 
@@ -580,7 +617,7 @@ $(_scheduler_row "$os" 3600 "sh.aidevops.profile-readme-update" "sh.aidevops.pro
 ## What to check
 
 - GitHub profile page — README content
-$(_diag_commands "$os" "sh.aidevops.profile-readme-update" "sh.aidevops.profile-readme-update")
+$(_diag_commands "$os" "sh.aidevops.profile-readme-update" "aidevops-profile-readme-update")
 - \`git -C ~/Git/<username> log --oneline -3\` — recent README updates
 $(_platform_footnote "$os")
 EOF
@@ -611,7 +648,7 @@ session analytics. Runs every 6 hours.
 | Type | script |
 | Expected duration | ~10 seconds |
 | Script | \`scripts/screen-time-helper.sh snapshot\` |
-$(_scheduler_row "$os" 21600 "sh.aidevops.screen-time-snapshot" "sh.aidevops.screen-time-snapshot")
+$(_scheduler_row "$os" 21600 "sh.aidevops.screen-time-snapshot" "aidevops-screen-time-snapshot")
 
 ## What it does
 
@@ -623,7 +660,7 @@ $(_scheduler_row "$os" 21600 "sh.aidevops.screen-time-snapshot" "sh.aidevops.scr
 ## What to check
 
 - ${screen_time_check}
-$(_diag_commands "$os" "sh.aidevops.screen-time-snapshot" "sh.aidevops.screen-time-snapshot")
+$(_diag_commands "$os" "sh.aidevops.screen-time-snapshot" "aidevops-screen-time-snapshot")
 - \`~/.aidevops/.agent-workspace/cron/screen-time/\` — snapshot logs
 $(_platform_footnote "$os")
 EOF
@@ -649,7 +686,7 @@ full setup run.
 | Type | script |
 | Expected duration | ~15 seconds |
 | Script | \`bin/aidevops-skills-sync\` (wraps \`aidevops skill generate\`) |
-$(_scheduler_row "$os" 300 "sh.aidevops.skills-sync" "sh.aidevops.skills-sync")
+$(_scheduler_row_pulse_on_linux "$os" "every 5 minutes" "sh.aidevops.skills-sync" "StartInterval: 300")
 
 ## What it does
 
@@ -660,7 +697,7 @@ $(_scheduler_row "$os" 300 "sh.aidevops.skills-sync" "sh.aidevops.skills-sync")
 
 ## What to check
 
-$(_diag_commands "$os" "sh.aidevops.skills-sync" "sh.aidevops.skills-sync")
+$(_diag_commands_pulse_on_linux "$os" "sh.aidevops.skills-sync" r910)
 - \`~/.config/Claude/skills/\` — skill symlinks
 - \`ls ~/.aidevops/agents/*/SKILL.md\` — generated skill files
 $(_platform_footnote "$os")
@@ -687,7 +724,7 @@ of token expiry.
 | Type | script |
 | Expected duration | ~10 seconds |
 | Script | \`scripts/oauth-pool-helper.sh refresh\` |
-$(_scheduler_row "$os" 1800 "sh.aidevops.token-refresh" "sh.aidevops.token-refresh")
+$(_scheduler_row "$os" 1800 "sh.aidevops.token-refresh" "aidevops-token-refresh")
 
 ## What it does
 
@@ -700,7 +737,7 @@ $(_scheduler_row "$os" 1800 "sh.aidevops.token-refresh" "sh.aidevops.token-refre
 ## What to check
 
 - \`oauth-pool-helper.sh status\` — account pool health
-$(_diag_commands "$os" "sh.aidevops.token-refresh" "sh.aidevops.token-refresh")
+$(_diag_commands "$os" "sh.aidevops.token-refresh" "aidevops-token-refresh")
 - \`~/.aidevops/.agent-workspace/cron/token-refresh/\` — refresh logs
 $(_platform_footnote "$os")
 EOF
@@ -713,7 +750,7 @@ describe_r912() {
 	if _is_darwin_os "$os"; then
 		status_cmd="\`launchctl list | grep dashboard\` — process status"
 	else
-		status_cmd="\`systemctl --user status sh.aidevops.dashboard\` — service status"
+		status_cmd="No systemd unit is installed (routine disabled; legacy \`aidevops-dashboard\` units are removed by setup)"
 	fi
 	cat <<EOF
 # r912: Dashboard server
@@ -731,7 +768,7 @@ repo health, worker status, routine metrics, and task progress.
 | Type | service |
 | Expected duration | Continuous |
 | Script | \`server/index.ts\` |
-$(_scheduler_row_calendar "$os" "KeepAlive: true" "com.aidevops.dashboard" "sh.aidevops.dashboard")
+$(_scheduler_row_pulse_on_linux "$os" "routine disabled" "com.aidevops.dashboard" "KeepAlive: true")
 
 ## What it does
 
@@ -781,7 +818,7 @@ truncated.
 | Type | script |
 | Expected duration | ~2 minutes (when VACUUM runs) |
 | Script | \`scripts/opencode-db-maintenance-helper.sh auto\` |
-$(_scheduler_row_calendar "$os" "StartCalendarInterval: Weekday=0, Hour=4, Minute=0" "sh.aidevops.opencode-db-maintenance" "sh.aidevops.opencode-db-maintenance")
+$(_scheduler_row_calendar "$os" "StartCalendarInterval: Weekday=0, Hour=4, Minute=0" "sh.aidevops.opencode-db-maintenance" "aidevops-opencode-db-maintenance")
 
 ## What it does
 
@@ -833,7 +870,7 @@ opencode-db-maintenance-helper.sh maintain --force
   last run outcome, duration, bytes reclaimed
 - \`~/.aidevops/.agent-workspace/work/opencode-maintenance/maintenance.log\` —
   run history
-$(_diag_commands "$os" "sh.aidevops.opencode-db-maintenance" "sh.aidevops.opencode-db-maintenance")
+$(_diag_commands "$os" "sh.aidevops.opencode-db-maintenance" "aidevops-opencode-db-maintenance")
 - \`opencode-db-maintenance-helper.sh report\` — current DB state
 
 ## Related upstream issues
@@ -877,7 +914,7 @@ audits by hand. r914 closes that gap:
 | Type | script |
 | Expected duration | ~2 minutes (depends on repo count) |
 | Script | \`scripts/repo-aidevops-health-helper.sh run\` |
-$(_scheduler_row_calendar "$os" "StartCalendarInterval: Hour=3, Minute=30" "sh.aidevops.repo-aidevops-health" "sh.aidevops.repo-aidevops-health")
+$(_scheduler_row_calendar "$os" "StartCalendarInterval: Hour=3, Minute=30" "sh.aidevops.repo-aidevops-health" "aidevops-repo-aidevops-health")
 
 ## What it does
 
@@ -902,7 +939,7 @@ $(_scheduler_row_calendar "$os" "StartCalendarInterval: Hour=3, Minute=30" "sh.a
 
 ## What to check
 
-$(_diag_commands "$os" "sh.aidevops.repo-aidevops-health" "sh.aidevops.repo-aidevops-health")
+$(_diag_commands "$os" "sh.aidevops.repo-aidevops-health" "aidevops-repo-aidevops-health")
 - \`~/.aidevops/logs/repo-aidevops-health.log\` — per-run detections and commits.
 - \`~/.aidevops/cache/repo-aidevops-health-state.json\` — last run summary.
 - \`.aidevops/agents/VERSION\` — current framework version (bump target).
@@ -935,7 +972,7 @@ self-improvement issues only for high-confidence productivity gaps.
 | Type | script |
 | Expected duration | ~5 minutes |
 | Script | \`scripts/pulse-check-helper.sh apply\` |
-$(_scheduler_row_calendar "$os" "StartCalendarInterval: Hour=6, Minute=20" "sh.aidevops.pulse-check" "sh.aidevops.pulse-check")
+$(_scheduler_row_pulse_on_linux "$os" "daily at 06:20" "sh.aidevops.pulse-check" "StartCalendarInterval: Hour=6, Minute=20")
 
 ## What it does
 
@@ -964,7 +1001,7 @@ $(_scheduler_row_calendar "$os" "StartCalendarInterval: Hour=6, Minute=20" "sh.a
 
 ## What to check
 
-$(_diag_commands "$os" "sh.aidevops.pulse-check" "sh.aidevops.pulse-check")
+$(_diag_commands_pulse_on_linux "$os" "sh.aidevops.pulse-check" r915)
 - \`pulse-check-helper.sh report\` — ad-hoc interactive report.
 - \`pulse-check-helper.sh json\` — machine-readable evidence.
 - Open issues carrying \`source:pulse-check\` — deduplicated improvements.
