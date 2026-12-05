@@ -406,6 +406,34 @@ _we_enumerate_worktrees() {
 }
 
 ###############################################################################
+# Enumerate each registered repo's <common-git-dir>/worktrees metadata dir.
+# That directory is per-worktree admin state (HEAD, index, logs, locks) for
+# trees that are already excluded, so backing it up only yields prunable
+# entries. Only the "worktrees" child is emitted: never objects, refs or the
+# canonical working tree (objects hold unpushed commits and must stay backed up).
+# Prints one absolute path per line; skips repos without linked worktrees.
+###############################################################################
+_we_enumerate_git_worktree_metadata() {
+	[[ -f "$REPOS_JSON" ]] || return 0
+	command -v jq >/dev/null 2>&1 || return 0
+
+	local repo_path="" common_dir="" meta_dir=""
+	while IFS= read -r repo_path; do
+		[[ -n "$repo_path" ]] || continue
+		[[ -d "$repo_path/.git" || -f "$repo_path/.git" ]] || continue
+		common_dir=$(git -C "$repo_path" rev-parse --git-common-dir 2>/dev/null) || continue
+		[[ -n "$common_dir" ]] || continue
+		if [[ "$common_dir" != /* ]]; then
+			common_dir="${repo_path}/${common_dir}"
+		fi
+		meta_dir="${common_dir%/}/worktrees"
+		[[ -d "$meta_dir" ]] || continue
+		printf '%s\n' "$meta_dir"
+	done < <(jq -r '.initialized_repos[]?.path // empty' "$REPOS_JSON" 2>/dev/null)
+	return 0
+}
+
+###############################################################################
 # cmd_backfill [--dry-run]
 ###############################################################################
 cmd_backfill() {
@@ -435,6 +463,25 @@ cmd_backfill() {
 		_we_info "backfill: would apply to $count worktree(s)"
 	else
 		_we_ok "backfill: applied to $count worktree(s)"
+	fi
+
+	local meta_count=0
+	local meta=""
+	while IFS= read -r meta; do
+		[[ -n "$meta" ]] || continue
+		meta_count=$((meta_count + 1))
+		if (( dry_run )); then
+			printf '  [dry-run] %s\n' "$meta"
+		else
+			cmd_apply "$meta"
+			printf '  [applied] %s\n' "$meta"
+		fi
+	done < <(_we_enumerate_git_worktree_metadata)
+
+	if (( dry_run )); then
+		_we_info "backfill: would apply to $meta_count git worktree metadata dir(s)"
+	else
+		_we_ok "backfill: applied to $meta_count git worktree metadata dir(s)"
 	fi
 	return 0
 }
@@ -503,6 +550,28 @@ cmd_detect() {
 }
 
 ###############################################################################
+# Print the Backblaze rule for canonical .git/worktrees metadata. Print-only:
+# the editable rules file is root-owned, so the operator applies it.
+###############################################################################
+_we_print_backblaze_git_worktrees_rule() {
+	cat <<'EOF'
+Backblaze canonical .git/worktrees rule (print-only; edit as root)
+==================================================================
+
+File: /Library/Backblaze.bzpkg/bzdata/bzexcluderules_editable.xml
+Back up the file first, add inside the existing rules element, then validate XML:
+
+  <bzexclusion rulename="aidevops-git-worktrees" contains_1="/.git/worktrees/" />
+
+This covers per-worktree admin metadata only (HEAD, index, logs, locks) for
+trees already excluded. Do not exclude .git/objects or .git/refs: they hold
+unpushed commits.
+
+EOF
+	return 0
+}
+
+###############################################################################
 # cmd_setup_backblaze — check Backblaze's Time Machine inheritance setting.
 # If enabled, worktree exclusions are already covered via tmutil. If disabled,
 # print GUI guidance to enable it.
@@ -548,6 +617,7 @@ a Backblaze folder exclusion for the worktree base directory.
 
 EOF
 		_we_ok "Backblaze is inheriting Time Machine exclusions — worktrees are covered"
+		_we_print_backblaze_git_worktrees_rule
 		return 0
 	fi
 
@@ -575,6 +645,7 @@ already does. Excluding them removes the bztransmit/bzfilelist load triggered
 by per-worktree node_modules copies.
 
 EOF
+	_we_print_backblaze_git_worktrees_rule
 	return 0
 }
 
@@ -597,7 +668,8 @@ Subcommands:
                   macOS: Spotlight (.metadata_never_index) + Time Machine (tmutil).
                   Linux: tracker3 (gsettings + reset) + baloo (baloofilerc restart).
                   Best-effort (always exits 0).
-  backfill        Apply to every worktree across registered repos.
+  backfill        Apply to every worktree across registered repos, plus each
+                  repo's <common-git-dir>/worktrees metadata dir (never objects/refs).
                   Use --dry-run to preview without writing.
   detect          Report which tools are installed and scriptable.
   setup-backblaze Check/print the manual Backblaze setup step (macOS only).

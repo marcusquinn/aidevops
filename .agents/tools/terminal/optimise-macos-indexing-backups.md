@@ -41,6 +41,8 @@ For system-wide offenders beyond fseventsd/Backblaze (sustained CPU, physical fo
 
 Runaway `fseventsd` memory can come from high file churn combined with full backup rescans. `fseventsd` itself cannot exclude paths, so the fix is to reduce churn and exclude churn-heavy paths from FSEvents consumers. Use `sudo fs_usage -w -f filesys` to identify the top writers.
 
+Canonical `.git` with many workers: `.git/objects` sees steady loose-object and repack churn (observed ~42,000 daily Backblaze entries at ~480 linked worktrees). Do not exclude it, because it holds unpushed commits. Run `canonical-recovery-helper.sh maintenance-gc --repo <path>` and apply its `INCREMENTAL_MAINTENANCE_*` recommendation when shown. `.git/worktrees/` is per-worktree admin metadata for trees that are already excluded, so it is safe to exclude: `worktree-exclusions-helper.sh backfill` applies Spotlight/Time Machine exclusions to it, and `setup-backblaze` prints the `/.git/worktrees/` rule.
+
 ## System notes
 
 - Spotlight: use `.metadata_never_index` for writable generated directories; use `mdutil -s` and `mdutil -a -s` for status only.
