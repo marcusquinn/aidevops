@@ -62,11 +62,11 @@ _write_todo_md() {
 		# verbatim across re-scaffolds. Every scaffold run (setup.sh /
 		# aidevops update) used to always emit the hardcoded placeholder here,
 		# silently discarding user-added routines on every update.
-		existing_tail=$(awk "/^## User Routines$/{found=1} found{print}" "${repo_path}/TODO.md")
+		existing_tail=$(awk "/^## User Routines$/{found=1} found{print}" "${repo_path}/TODO.md") || return 1
 		# Remember the user's enabled/disabled choice for core routines
 		# ("rid state" per line, Bash 3.2 safe). Only the core section (before
 		# "## User Routines") is read; no other field is carried over.
-		existing_states=$(awk '/^## User Routines$/{exit} /^- \[( |x)\] r[0-9]+ /{rest = substr($0, 7); split(rest, f, " "); print f[1] "|" substr($0, 4, 1)}' "${repo_path}/TODO.md")
+		existing_states=$(awk '/^## User Routines$/{exit} /^- \[( |x)\] r[0-9]+ /{rest = substr($0, 7); split(rest, f, " "); print f[1] "|" substr($0, 4, 1)}' "${repo_path}/TODO.md") || return 1
 	fi
 
 	# t19532: build the new registry in a sibling temp file and publish it with
@@ -87,10 +87,23 @@ _write_todo_md() {
 		print_error "Generated routines registry failed validation; ${target} left unchanged"
 		return 1
 	fi
+	local mode=""
 	if [[ -f "$target" ]]; then
-		chmod --reference="$target" "$tmp_file" 2>/dev/null || chmod 644 "$tmp_file"
+		# GNU and BSD stat use different flags; never fall back to a broader mode.
+		if ! mode=$(stat -c '%a' "$target" 2>/dev/null) &&
+			! mode=$(stat -f '%Lp' "$target" 2>/dev/null); then
+			rm -f "$tmp_file"
+			print_error "Could not read permissions for ${target}; left unchanged"
+			return 1
+		fi
 	else
-		chmod 644 "$tmp_file"
+		# Match ordinary file creation, including a restrictive caller umask.
+		mode=$(printf '%o' "$((0666 & ~$(umask)))") || return 1
+	fi
+	if ! chmod "$mode" "$tmp_file"; then
+		rm -f "$tmp_file"
+		print_error "Could not set registry permissions; ${target} left unchanged"
+		return 1
 	fi
 	if ! mv -f "$tmp_file" "$target"; then
 		rm -f "$tmp_file"
@@ -104,15 +117,15 @@ _write_todo_md() {
 # _validate_routines_registry <file>
 # Validates with the scheduler's own _routine_extract_section (pulse-routines.sh)
 # in a subshell so the generator can never publish a file pulse would reject.
-# Returns 1 with the cause printed when invalid; 0 when valid or when the
-# validator module cannot be loaded (warned).
+# Returns 1 with the cause printed when invalid or the validator cannot load;
+# returns 0 only when valid.
 # ---------------------------------------------------------------------------
 _validate_routines_registry() {
 	local file="$1"
 	local module="${SCRIPT_DIR}/pulse-routines.sh"
 	if [[ ! -f "$module" ]]; then
-		print_warning "pulse-routines.sh not found at ${module}; skipping registry validation"
-		return 0
+		print_error "pulse-routines.sh not found at ${module}; cannot validate registry"
+		return 1
 	fi
 	local rc=0
 	(
@@ -124,8 +137,8 @@ _validate_routines_registry() {
 	case "$rc" in
 	0) return 0 ;;
 	3)
-		print_warning "Could not load routines validator from ${module}; skipping registry validation"
-		return 0
+		print_error "Could not load routines validator from ${module}; cannot validate registry"
+		return 1
 		;;
 	2) print_error "Generated registry has no routines registry section (validator rc=2)" ;;
 	*) print_error "Generated registry is malformed or has duplicate/misplaced sections (validator rc=${rc})" ;;
@@ -143,7 +156,7 @@ _write_todo_md_content() {
 	local existing_states="$3"
 
 	# Header
-	cat >"$out_file" <<'TODOEOF'
+	cat >"$out_file" <<'TODOEOF' || return 1
 # Routines
 
 Recurring operational jobs. Format reference: .agents/reference/routines.md
@@ -167,7 +180,9 @@ TODOEOF
 	# Seed core routine entries if core-routines.sh is available
 	if [[ -f "${SCRIPT_DIR}/routines/core-routines.sh" ]]; then
 		# shellcheck disable=SC1091  # sourced file path is dynamic but verified above
-		source "${SCRIPT_DIR}/routines/core-routines.sh"
+		source "${SCRIPT_DIR}/routines/core-routines.sh" || return 1
+		local entries=""
+		entries=$(get_core_routine_entries) || return 1
 		local rid enabled title schedule estimate script rtype timezone
 		local timezone_field=""
 		while IFS='|' read -r rid enabled title schedule estimate script rtype timezone; do
@@ -175,7 +190,7 @@ TODOEOF
 			timezone_field="${timezone:+ timezone:${timezone}}"
 			local prior_state=""
 			if [[ -n "$existing_states" ]]; then
-				prior_state=$(printf '%s\n' "$existing_states" | awk -F'|' -v id="$rid" '$1 == id {print $2; exit}')
+				prior_state=$(printf '%s\n' "$existing_states" | awk -F'|' -v id="$rid" '$1 == id {print $2; exit}') || return 1
 			fi
 			if [[ "$prior_state" == "x" ]]; then
 				enabled="x"
@@ -184,17 +199,17 @@ TODOEOF
 			else
 				enabled=" "
 			fi
-			printf '%s\n' "- [${enabled}] ${rid} ${title} ${schedule}${timezone_field} ${estimate} run:${script}" >>"$out_file"
-		done < <(get_core_routine_entries)
+			printf '%s\n' "- [${enabled}] ${rid} ${title} ${schedule}${timezone_field} ${estimate} run:${script}" >>"$out_file" || return 1
+		done <<<"$entries"
 	fi
 
 	# User routines section + tasks: reuse verbatim when this repo already
 	# had them, so a re-scaffold never discards user edits; otherwise seed
 	# the placeholder template for a brand-new repo.
 	if [[ -n "${existing_tail}" ]]; then
-		printf "\n%s\n" "${existing_tail}" >>"$out_file"
+		printf "\n%s\n" "${existing_tail}" >>"$out_file" || return 1
 	else
-		cat >>"$out_file" <<'TODOEOF'
+		cat >>"$out_file" <<'TODOEOF' || return 1
 
 ## User Routines
 

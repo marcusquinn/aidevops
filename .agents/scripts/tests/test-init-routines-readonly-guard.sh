@@ -583,9 +583,48 @@ test_registry_write_is_atomic_and_validated() {
 	grep -Fq -- '## Tasks' "${repo}/TODO.md" || { passed=1; detail="${detail} no Tasks heading"; }
 
 	# 2. Disabled state carries over across a re-scaffold.
-	sed -i 's/^- \[x\] r918 /- [ ] r918 /' "${repo}/TODO.md"
+	sed -i.bak 's/^- \[x\] r918 /- [ ] r918 /' "${repo}/TODO.md" && rm -f "${repo}/TODO.md.bak"
 	_write_todo_md "$repo" >/dev/null 2>&1 || { passed=1; detail="${detail} rewrite failed"; }
 	grep -Fq -- '- [ ] r918 ' "${repo}/TODO.md" || { passed=1; detail="${detail} state not carried"; }
+
+	# Restrictive creation and existing modes must survive atomic replacement.
+	mkdir -p "${tmp_dir}/private"
+	(umask 077; _write_todo_md "${tmp_dir}/private") >/dev/null 2>&1 || { passed=1; detail="${detail} private creation failed"; }
+	chmod 600 "${repo}/TODO.md"
+	_write_todo_md "$repo" >/dev/null 2>&1 || { passed=1; detail="${detail} private rewrite failed"; }
+	local file="" mode=""
+	for file in "${repo}/TODO.md" "${tmp_dir}/private/TODO.md"; do
+		mode=$(stat -c '%a' "$file" 2>/dev/null) || mode=$(stat -f '%Lp' "$file")
+		[[ "$mode" == 600 ]] || { passed=1; detail="${detail} private mode changed to ${mode}"; }
+	done
+
+	# A failed tail write must propagate even when errexit is disabled by if.
+	if (
+		printf() {
+			local format="$1"
+			[[ "$format" == '\n%s\n' ]] && return 1
+			builtin printf "$@"
+			return 0
+		}
+		_write_todo_md_content "${tmp_dir}/failed-tail" '## User Routines' ''
+	) >/dev/null 2>&1; then passed=1; detail="${detail} tail failure hidden"; fi
+
+	# Unavailable validators and permission failures must preserve the target.
+	local preserved="" failure=""
+	preserved=$(cksum <"${repo}/TODO.md")
+	mkdir -p "${tmp_dir}/missing" "${tmp_dir}/broken"
+	printf 'return 1\n' >"${tmp_dir}/broken/pulse-routines.sh"
+	for failure in missing broken stat chmod; do
+		if (
+			case "$failure" in
+			missing|broken) SCRIPT_DIR="${tmp_dir}/${failure}" ;;
+			stat) stat() { return 1; } ;;
+			chmod) chmod() { return 1; } ;;
+			esac
+			_write_todo_md "$repo"
+		) >/dev/null 2>&1; then passed=1; detail="${detail} ${failure} failure published"; fi
+		[[ "$preserved" == "$(cksum <"${repo}/TODO.md")" ]] || { passed=1; detail="${detail} ${failure} changed target"; }
+	done
 
 	# 3. Generator dying mid-write leaves the original byte-identical, no temp files.
 	local before="" after=""
