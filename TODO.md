@@ -2687,7 +2687,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19552 Clear SC2120 release-preflight blockers in headless-runtime-lib and worktree-recovery-lifecycle-helper #bug ref:GH#41541 pr:#41542 completed:2026-12-05
 
-- [ ] t19554 Staging sweep re-reports empty or unverifiable retirement containers every pass #auto-dispatch #bug ref:GH#41545
+- [x] t19554 Staging sweep re-reports empty or unverifiable retirement containers every pass #auto-dispatch #bug ref:GH#41545 pr:#41550 completed:2026-12-05
 
 - [x] t19555 privacy guard: match private entity names case-insensitively in public GitHub writes #auto-dispatch #bug #security ref:GH#41552 pr:#41554 completed:2026-12-05
 
