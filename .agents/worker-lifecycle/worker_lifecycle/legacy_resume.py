@@ -63,7 +63,7 @@ def resume_reconstructible_removal(store, connection, item, context):
     """Finish a journaled non-forced removal that timed out or was interrupted.
 
     Removal authority was established when the start was journaled. Like
-    `finish`, a remaining tree must keep its identity and an idle census, and
+    `finish`, a remaining tree must keep its identity (no process census), and
     only deletions may follow the validation boundary; then a forced removal
     completes what the non-forced one began. `context.remove` runs native removal.
     """

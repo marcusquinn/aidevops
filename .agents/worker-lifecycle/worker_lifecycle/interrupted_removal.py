@@ -4,8 +4,8 @@
 timeout or a killed pass leaves a partially deleted private tree whose content
 snapshot can never match the pre-removal receipt again (GH#37326). Removal
 authority was established for this exact tree when the journal recorded that
-removal began. A resume still re-checks identity and the idle process census in
-its caller, then requires deletion-only evidence from this module: no
+removal began. A resume still re-checks identity in its caller (no process
+census, GH#41439), then requires deletion-only evidence from this module: no
 Git-visible path that still exists changed after the validation boundary taken
 before the final pre-removal snapshot check. Ignored files follow the git-only
 capture policy and are never evidence.
