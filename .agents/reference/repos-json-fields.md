@@ -343,6 +343,16 @@ The reusable workflow exposes matching `rate_limit_behavior` and `completion_beh
 
 CLI: `aidevops review-gate --help` — configure rate-limit/completion policy and add or remove exact advisory check contexts without hand-editing JSON.
 
+### Human-gate check contexts
+
+`human_gate_check_contexts` (repo entry, default `[]`, GH#41491) lists exact non-required check names whose failure only means "awaiting a human label or approval", for example a workflow that fails until the owner applies a `<owner>-approved` label.
+
+```json
+{ "slug": "owner/repo", "human_gate_check_contexts": ["owner-approved"] }
+```
+
+A terminal failure of a listed check keeps the pulse merge blocked, but the pre-merge snapshot exports no CI-repair evidence: no CI-repair session or durable fallback runs, so the PR stays open until the human acts. Listed checks are classified before advisory rules and are never ignored. Required checks keep their normal handling. A malformed value (not an array of non-empty strings) fails the snapshot closed.
+
 ## Knowledge Plane
 
 | Field | Type | Values | Description |

@@ -631,6 +631,37 @@ EOF
 	return 0
 }
 
+# GH#41491: a configured label/approval gate blocks the merge but exports no
+# CI-repair evidence; malformed configuration fails closed.
+assert_configured_human_gate_suppresses_repair() {
+	# Also listed as advisory: the human gate must win over advisory classifiers.
+	cat >"$AIDEVOPS_REPOS_JSON" <<'EOF'
+{"initialized_repos":[{"slug":"owner/repo","human_gate_check_contexts":["CodeFactor"],"review_gate":{"advisory_check_contexts":["CodeFactor"]}}]}
+EOF
+	set_live_evidence PASS
+	assert_gate_blocker "configured human-gate failure keeps merge blocked" \
+		unclassified_fail 1 "$PMRC_BLOCKER_CHECKS_FAILED"
+	_PULSE_REVIEW_GATE_EVIDENCE=""
+	TESTS_RUN=$((TESTS_RUN + 1))
+	if [[ "$_PULSE_MERGE_PREFLIGHT_BLOCKING_CHECKS_JSON" == "[]" ]] &&
+		grep -qF "configured human-gate check 'CodeFactor' is terminal-failure" "$LOGFILE" &&
+		! grep -qF "unclassified non-required check 'CodeFactor'" "$LOGFILE"; then
+		printf 'PASS configured human-gate failure exports no CI-repair evidence\n'
+	else
+		printf 'FAIL configured human-gate failure became CI-repair evidence: %s\n' "$_PULSE_MERGE_PREFLIGHT_BLOCKING_CHECKS_JSON"
+		TESTS_FAILED=$((TESTS_FAILED + 1))
+	fi
+
+	cat >"$AIDEVOPS_REPOS_JSON" <<'EOF'
+{"initialized_repos":[{"slug":"owner/repo","human_gate_check_contexts":"CodeFactor"}]}
+EOF
+	assert_gate_blocker "malformed human-gate contexts fail closed" \
+		unclassified_fail 1 "$PMRC_BLOCKER_SNAPSHOT_UNAVAILABLE"
+
+	write_default_repos_json
+	return 0
+}
+
 set_live_evidence() {
 	local status="$1"
 	local head_sha="${2:-sha-reviewed}"
@@ -892,6 +923,7 @@ main() {
 		TESTS_FAILED=$((TESTS_FAILED + 1))
 	fi
 	TESTS_RUN=$((TESTS_RUN + 1))
+	assert_configured_human_gate_suppresses_repair
 	assert_gate "classified non-required infrastructure failure does not block merge" infra_fail 0
 	if grep -q "IGNORED non-required infrastructure failure 'sync / Record ordered forge event'" "$LOGFILE"; then
 		printf 'PASS ignored infrastructure failure is audited\n'

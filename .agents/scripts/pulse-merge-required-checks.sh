@@ -1113,8 +1113,13 @@ _pmrc_rerun_cancelled_check() {
 	return 0
 }
 
-_pmrc_configured_advisory_contexts_json() {
+# Read one exact check-name list from the repo's repos.json entry.
+# Args: $1=repo_slug $2=field (advisory|human_gate)
+# Stdout: unique JSON string array; absent field or file is []. Returns 1 on
+# malformed config so callers fail closed.
+_pmrc_configured_check_contexts_json() {
 	local repo_slug="$1"
+	local field="$2"
 	local repos_json="${AIDEVOPS_REPOS_JSON:-$HOME/.config/aidevops/repos.json}"
 	local contexts="[]"
 
@@ -1122,15 +1127,37 @@ _pmrc_configured_advisory_contexts_json() {
 		printf '[]\n'
 		return 0
 	fi
-	contexts=$(jq -c --arg slug "$repo_slug" --arg array_type "$PMRC_JSON_ARRAY" '
+	contexts=$(jq -c --arg slug "$repo_slug" --arg field "$field" --arg array_type "$PMRC_JSON_ARRAY" '
 		((first(.initialized_repos[]? | select(((.slug // "") | ascii_downcase) == ($slug | ascii_downcase))) // {})
-		| .review_gate.advisory_check_contexts // []) as $contexts
+		| if $field == "human_gate" then (.human_gate_check_contexts // [])
+			else (.review_gate.advisory_check_contexts // []) end) as $contexts
 		| if ($contexts | type) == $array_type and all($contexts[]; type == "string" and length > 0)
 			then ($contexts | unique)
-			else error("invalid review_gate.advisory_check_contexts") end
+			else error("invalid \($field) check contexts") end
 	' "$repos_json" 2>/dev/null) || return 1
 	printf '%s\n' "$contexts"
 	return 0
+}
+
+_pmrc_configured_advisory_contexts_json() {
+	local repo_slug="$1"
+	_pmrc_configured_check_contexts_json "$repo_slug" advisory
+	return $?
+}
+
+# GH#41491: exact non-required check names whose failure only means "awaiting
+# a human label or approval" (for example an `<owner>-approved` label gate).
+_pmrc_configured_human_gate_contexts_json() {
+	local repo_slug="$1"
+	_pmrc_configured_check_contexts_json "$repo_slug" human_gate
+	return $?
+}
+
+_pmrc_is_configured_human_gate() {
+	local check_name="$1"
+	local human_gate_contexts_json="$2"
+	jq -e --arg name "$check_name" 'index($name) != null' <<<"$human_gate_contexts_json" >/dev/null 2>&1
+	return $?
 }
 
 _pmrc_review_evidence_permits_advisory() {
@@ -1362,7 +1389,7 @@ _pmrc_snapshot_checks_acceptable() {
 	local required_contexts="$4"
 	local evidence_json="${5:-}"
 	local head_sha="${6:-}"
-	local required_json="" configured_contexts_json="" rows="" name="" informational="" family="" status="" conclusion="" required="" members="" link=""
+	local required_json="" configured_contexts_json="" human_gate_contexts_json="" rows="" name="" informational="" family="" status="" conclusion="" required="" members="" link=""
 	local blocking_names=""
 	local blockers=0 pending=0 advisory=0
 	_PULSE_MERGE_PREFLIGHT_BLOCKING_CHECKS_JSON="[]"
@@ -1372,6 +1399,12 @@ _pmrc_snapshot_checks_acceptable() {
 		_PULSE_MERGE_PREFLIGHT_BLOCKER_KIND="$PMRC_BLOCKER_SNAPSHOT_UNAVAILABLE"
 		_pmrc_snapshot_log_failure "$repo_slug" "${PMRC_SUBJECT_PR_PREFIX}${pr_number}" \
 			"configured advisory-context lookup"
+		return 1
+	}
+	human_gate_contexts_json=$(_pmrc_configured_human_gate_contexts_json "$repo_slug") || {
+		_PULSE_MERGE_PREFLIGHT_BLOCKER_KIND="$PMRC_BLOCKER_SNAPSHOT_UNAVAILABLE"
+		_pmrc_snapshot_log_failure "$repo_slug" "${PMRC_SUBJECT_PR_PREFIX}${pr_number}" \
+			"configured human-gate-context lookup"
 		return 1
 	}
 	rows=$(_pmrc_snapshot_check_rows "$checks_json" "$required_json") || return 1
@@ -1424,6 +1457,13 @@ _pmrc_snapshot_checks_acceptable() {
 		elif [[ "$required" == "$PMRC_BOOL_TRUE" ]]; then
 			echo "[pulse-merge] pre-merge snapshot: required check '${name}' is terminal-${conclusion} for PR #${pr_number} in ${repo_slug} (GH#27137)" >>"$LOGFILE"
 			blocking_names="${blocking_names}${name}"$'\n'
+			blockers=$((blockers + 1))
+		elif _pmrc_is_configured_human_gate "$name" "$human_gate_contexts_json"; then
+			# GH#41491: a label/approval gate waits for a human, not code. Block
+			# the merge but export no repair evidence, so no CI-repair session or
+			# durable fallback can close an otherwise-green PR. Checked before the
+			# advisory classifiers so the human gate can never be ignored.
+			echo "[pulse-merge] pre-merge snapshot: configured human-gate check '${name}' is terminal-${conclusion} for PR #${pr_number} in ${repo_slug} — awaiting human approval; merge blocked, CI repair suppressed (GH#41491)" >>"$LOGFILE"
 			blockers=$((blockers + 1))
 		elif _pmrc_nonrequired_failure_is_advisory "$name" "$members" "$link" "$checks_json" \
 			"$configured_contexts_json" "$evidence_json" "$repo_slug" "$pr_number" "$head_sha"; then
