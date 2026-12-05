@@ -1868,6 +1868,7 @@ _main_dispatch() {
 	opencode-browse) _dispatch_helper "opencode-browse-helper.sh" "opencode-browse-helper.sh" "${@:-status}" ;;
 	buzz) _dispatch_helper "buzz-desktop-helper.sh" "buzz-desktop-helper.sh" "$@" ;;
 	init-routines) _dispatch_helper "init-routines-helper.sh" "init-routines-helper.sh" "$@" ;;
+	check-routines) _dispatch_helper "routines-health-helper.sh" "routines-health-helper.sh" check "$@" ;;
 	parent-status | ps) _dispatch_helper "parent-status-helper.sh" "parent-status-helper.sh" "$@" ;;
 	knowledge) _dispatch_helper "knowledge-helper.sh" "knowledge-helper.sh" "$@" ;;
 	campaign | campaigns) _main_dispatch_campaign "$@" ;;

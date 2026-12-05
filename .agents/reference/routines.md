@@ -11,6 +11,8 @@ Route by trigger:
 - One delayed execution → `aidevops schedule once`; private state lives outside Git
 - Condition-driven queue work → Pulse, not a fake calendar interval
 
+Routine health: `aidevops check-routines [--json] [--routine <id>]` wraps `routines-health-helper.sh check`; run `explain` and `repair-safe` via the helper. Runbook: `aidevops/routines-health.md`.
+
 One-shot jobs accept either an exact UTC `--at` timestamp or a relative
 `--after` duration. `aidevops schedule status [JOB_ID]` reports the lifecycle,
 and `aidevops schedule cancel JOB_ID` cancels work that has not started. The
