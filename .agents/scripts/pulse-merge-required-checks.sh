@@ -1160,6 +1160,40 @@ _pmrc_is_configured_human_gate() {
 	return $?
 }
 
+# Load both configured check-name lists for one snapshot; malformed config
+# fails the snapshot closed with one audited log line.
+# Args: $1=repo_slug $2=pr_number $3=advisory output var $4=human-gate output var
+_pmrc_snapshot_load_configured_contexts() {
+	local repo_slug="$1" pr_number="$2" advisory_var="$3" human_gate_var="$4"
+	local advisory_json="" human_gate_json="" stage=""
+	if ! advisory_json=$(_pmrc_configured_advisory_contexts_json "$repo_slug"); then
+		stage="configured advisory-context lookup"
+	elif ! human_gate_json=$(_pmrc_configured_human_gate_contexts_json "$repo_slug"); then
+		stage="configured human-gate-context lookup"
+	fi
+	if [[ -n "$stage" ]]; then
+		_PULSE_MERGE_PREFLIGHT_BLOCKER_KIND="$PMRC_BLOCKER_SNAPSHOT_UNAVAILABLE"
+		_pmrc_snapshot_log_failure "$repo_slug" "${PMRC_SUBJECT_PR_PREFIX}${pr_number}" "$stage"
+		return 1
+	fi
+	printf -v "$advisory_var" '%s' "$advisory_json"
+	printf -v "$human_gate_var" '%s' "$human_gate_json"
+	return 0
+}
+
+# Export terminal blocking checks as CI-repair evidence for the router.
+# Args: $1=newline-separated blocking names $2=checks_json
+_pmrc_export_blocking_checks() {
+	local blocking_names="$1" checks_json="$2"
+	[[ -n "$blocking_names" ]] || return 0
+	_PULSE_MERGE_PREFLIGHT_BLOCKING_CHECKS_JSON=$(jq -c --arg names "$blocking_names" '
+		($names | split("\n") | map(select(length > 0))) as $blocking_names
+		| [.[]? | select(.name as $name | $blocking_names | index($name))
+			| {name, bucket: "fail", state: (.conclusion | ascii_upcase), conclusion, link, source, description}]
+	' <<<"$checks_json" 2>/dev/null) || _PULSE_MERGE_PREFLIGHT_BLOCKING_CHECKS_JSON="[]"
+	return 0
+}
+
 _pmrc_review_evidence_permits_advisory() {
 	local evidence_json="$1"
 	local repo_slug="$2"
@@ -1395,18 +1429,8 @@ _pmrc_snapshot_checks_acceptable() {
 	_PULSE_MERGE_PREFLIGHT_BLOCKING_CHECKS_JSON="[]"
 
 	required_json=$(printf '%s' "$required_contexts" | jq -Rsc '[split("\n")[] | select(length > 0)]') || return 1
-	configured_contexts_json=$(_pmrc_configured_advisory_contexts_json "$repo_slug") || {
-		_PULSE_MERGE_PREFLIGHT_BLOCKER_KIND="$PMRC_BLOCKER_SNAPSHOT_UNAVAILABLE"
-		_pmrc_snapshot_log_failure "$repo_slug" "${PMRC_SUBJECT_PR_PREFIX}${pr_number}" \
-			"configured advisory-context lookup"
-		return 1
-	}
-	human_gate_contexts_json=$(_pmrc_configured_human_gate_contexts_json "$repo_slug") || {
-		_PULSE_MERGE_PREFLIGHT_BLOCKER_KIND="$PMRC_BLOCKER_SNAPSHOT_UNAVAILABLE"
-		_pmrc_snapshot_log_failure "$repo_slug" "${PMRC_SUBJECT_PR_PREFIX}${pr_number}" \
-			"configured human-gate-context lookup"
-		return 1
-	}
+	_pmrc_snapshot_load_configured_contexts "$repo_slug" "$pr_number" \
+		configured_contexts_json human_gate_contexts_json || return 1
 	rows=$(_pmrc_snapshot_check_rows "$checks_json" "$required_json") || return 1
 	while IFS=$'\t' read -r name informational family status conclusion required members link; do
 		[[ -n "$name" ]] || continue
@@ -1474,13 +1498,7 @@ _pmrc_snapshot_checks_acceptable() {
 			blockers=$((blockers + 1))
 		fi
 	done <<<"$rows"
-	if [[ -n "$blocking_names" ]]; then
-		_PULSE_MERGE_PREFLIGHT_BLOCKING_CHECKS_JSON=$(jq -c --arg names "$blocking_names" '
-			($names | split("\n") | map(select(length > 0))) as $blocking_names
-			| [.[]? | select(.name as $name | $blocking_names | index($name))
-				| {name, bucket: "fail", state: (.conclusion | ascii_upcase), conclusion, link, source, description}]
-		' <<<"$checks_json" 2>/dev/null) || _PULSE_MERGE_PREFLIGHT_BLOCKING_CHECKS_JSON="[]"
-	fi
+	_pmrc_export_blocking_checks "$blocking_names" "$checks_json"
 	if [[ "$pending" -gt 0 || "$blockers" -gt 0 ]]; then
 		if [[ "$blockers" -gt 0 ]]; then
 			_PULSE_MERGE_PREFLIGHT_BLOCKER_KIND="$PMRC_BLOCKER_CHECKS_FAILED"
