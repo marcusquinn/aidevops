@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 
 from .branch import derive
+from .delivered import UNPUSHED, delivered
 from .host import git, locked, metadata_directory, nothing_to_lose, run
 from .owners import OwnerCheck
 from .review import idle_shape, unfinished
@@ -188,6 +189,18 @@ def _unsafe_to_remove(path: Path, owner: OwnerCheck, verdict: dict,
     return None if clean else detail
 
 
+def _delivery(path: Path, verdict: dict, cache: dict, timeout: int,
+              reason: str | None) -> str | None:
+    """Name the delivery proof that clears unpushed finished work (GH#41421).
+
+    Only finished, owner-free, otherwise clean work qualifies; with no proof the
+    unpushed reason stands, so the tree keeps the archive-first path.
+    """
+    if not (verdict["finished"] and reason and reason.startswith(UNPUSHED)):
+        return None
+    return delivered(path, verdict["repository"], cache, timeout=timeout)
+
+
 def derives_references(path: Path, slug: str) -> bool:
     """Report whether a nameless worktree may take references from its branch.
 
@@ -201,7 +214,9 @@ def evidence(path: Path, owner: OwnerCheck | None, cache: dict,
     """Decide one worktree, reporting the first missing proof as the reason.
 
     ``finished`` reports that the work is finished and no registered owner is
-    alive, independently of whether removal would lose local state.
+    alive, independently of whether removal would lose local state. Unpushed
+    commits of finished work authorize removal only with a delivery proof
+    (``reclaim.delivered``), reported as the reason.
     """
     verdict: dict = {"path": str(path), "authorized": False, "reason": "unevaluated",
                      "finished": False}
@@ -219,6 +234,9 @@ def evidence(path: Path, owner: OwnerCheck | None, cache: dict,
             path, found, query.slug, partial(reference_finished, query=query))
     if reason is None and owner is not None:
         reason = _unsafe_to_remove(path, owner, verdict, timeout, finished)
+        proof = _delivery(path, verdict, cache, timeout, reason)
+        if proof is not None:
+            reason, finished = None, proof
     verdict["authorized"] = reason is None
     verdict["reason"] = reason or finished
     return verdict

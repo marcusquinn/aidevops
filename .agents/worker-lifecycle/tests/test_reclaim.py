@@ -21,6 +21,7 @@ if not GIT:
 
 from worker_lifecycle.reclaim import archive as archive_stage  # noqa: E402
 from worker_lifecycle.reclaim import decision  # noqa: E402
+from worker_lifecycle.reclaim import delivered  # noqa: E402
 from worker_lifecycle.reclaim import evidence as collector  # noqa: E402
 from worker_lifecycle.reclaim import host  # noqa: E402
 from worker_lifecycle.reclaim import progress  # noqa: E402
@@ -600,6 +601,110 @@ class DecisionTests(GitFixture):
         # Archived event IDs keep replay idempotent through the digest tombstone.
         self.assertIsNone(decision.record(self.store, decision.REMOVED, verdict,
                                           verdict["fingerprint"]))
+
+
+class DeliveredTests(GitFixture):
+    """Delivered unpushed commits skip the archive; anything less keeps it (GH#41421)."""
+
+    BRANCH = "feature/delivered"
+    a_pass = DecisionTests.a_pass
+    reclaim_events = DecisionTests.reclaim_events
+
+    def setUp(self):
+        super().setUp()
+        self.store = LifecycleRegistry.initialize(self.root / "state")
+        self.tree = self.root / "repo-gh4242-delivered"
+        git(self.canonical, "worktree", "add", "-q", "-b", self.BRANCH, str(self.tree), "HEAD")
+        # No branch pull request by default; a cached None never reaches GitHub.
+        self.finished[("head", self.BRANCH, SLUG)] = None
+
+    def commit(self, path, name, message=None):
+        (path / name).write_text(f"{name}\n", encoding="utf-8")
+        git(path, "add", name)
+        git(path, "commit", "-qm", message or f"fixture: {name}")
+        return EvidenceTests.head_oid(self, path)
+
+    def publish(self, *names):
+        """Land the named files upstream in one commit, as a squash merge does."""
+        for name in names:
+            (self.canonical / name).write_text(f"{name}\n", encoding="utf-8")
+            git(self.canonical, "add", name)
+        git(self.canonical, "commit", "-qm", "fixture: squash")
+        # The origin URL is a GitHub-shaped placeholder; publish via the tracking ref.
+        git(self.canonical, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def merged(self, *oids):
+        self.finished[("head", self.BRANCH, SLUG)] = [
+            {"number": 7 + index, "state": state, "headRefOid": oid}
+            for index, (oid, state) in enumerate(oids)]
+
+    def judged(self):
+        return decision.classify(self.decide(path=self.tree))
+
+    def test_patch_equivalent_commit_is_removed(self):
+        self.commit(self.tree, "a.txt", "fixture: branch message")
+        self.publish("a.txt")
+        self.assertEqual(self.judged(), (decision.REMOVE, delivered.PATCH_EQUIVALENT))
+
+    def test_squash_of_several_commits_is_removed_by_tree(self):
+        self.commit(self.tree, "a.txt")
+        self.commit(self.tree, "b.txt")
+        self.publish("a.txt", "b.txt")
+        self.assertEqual(self.judged(), (decision.REMOVE, delivered.PATCH_EQUIVALENT))
+
+    def test_partially_upstream_work_is_archived(self):
+        self.commit(self.tree, "a.txt")
+        self.commit(self.tree, "b.txt")
+        self.publish("a.txt")
+        self.assertEqual(self.judged(), (decision.ARCHIVE, "unpushed-commits-2"))
+
+    def test_merge_commit_blocks_patch_equivalence(self):
+        self.commit(self.tree, "a.txt")
+        self.publish("a.txt", "b.txt")
+        git(self.tree, "merge", "-q", "--no-edit", "origin/main")
+        self.assertEqual(self.judged(), (decision.ARCHIVE, "unpushed-commits-2"))
+
+    def test_exact_merged_head_is_removed(self):
+        self.merged((self.commit(self.tree, "a.txt"), "MERGED"))
+        self.assertEqual(self.judged(), (decision.REMOVE, delivered.MERGED_HEAD))
+
+    def test_head_ahead_of_merged_head_is_archived(self):
+        self.merged((self.commit(self.tree, "a.txt"), "MERGED"))
+        self.commit(self.tree, "later.txt")
+        self.assertEqual(self.judged(), (decision.ARCHIVE, "unpushed-commits-2"))
+
+    def test_open_pull_request_on_the_head_is_not_removed(self):
+        head = self.commit(self.tree, "a.txt")
+        self.merged((head, "MERGED"), (head, "OPEN"))
+        self.assertEqual(self.judged(), (decision.ARCHIVE, "unpushed-commits-1"))
+
+    def test_lookup_failure_is_never_removed(self):
+        self.commit(self.tree, "a.txt")
+        self.assertEqual(self.judged(), (decision.ARCHIVE, "unpushed-commits-1"))
+
+    def test_unfinished_work_is_refused_despite_delivery(self):
+        self.commit(self.tree, "a.txt")
+        self.publish("a.txt")
+        self.finished[("gh", 4242, SLUG)] = (False, "issue-4242-open")
+        self.assertEqual(self.judged(), (decision.REFUSE, "issue-4242-open"))
+
+    def test_applied_removal_journals_the_delivered_tree(self):
+        self.merged((self.commit(self.tree, "a.txt"), "MERGED"))
+        receipt = reclaim.new_receipt(self.root, dry_run=False)
+        reclaim.reclaim_one(self.tree, self.a_pass(), receipt)
+        verdict = receipt["results"][0]
+        self.assertEqual(verdict["removal"], "removed", verdict)
+        self.assertFalse(self.tree.exists())
+        self.assertEqual(self.reclaim_events(), [decision.AUTHORIZED, decision.REMOVED])
+
+    def test_removal_refuses_when_delivery_no_longer_holds(self):
+        base = EvidenceTests.head_oid(self, self.canonical)
+        self.commit(self.tree, "a.txt")
+        self.publish("a.txt")
+        verify = delivered.delivered_verifier(SLUG, self.finished)
+        self.assertEqual(verify(self.tree), (True, delivered.PATCH_EQUIVALENT))
+        git(self.canonical, "update-ref", "refs/remotes/origin/main", base)
+        self.assertEqual(verify(self.tree), (False, "unpushed-commits-1"))
 
 
 class ArchiveStageTests(GitFixture):
