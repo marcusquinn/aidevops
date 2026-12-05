@@ -107,10 +107,15 @@ main() {
 	printf 'Tests failed: %d\n' "$TESTS_FAILED"
 	echo "============================================"
 
-	if [[ "$TESTS_FAILED" -gt 0 ]]; then
+	if [[ "$TESTS_RUN" -eq 0 ]]; then
+		echo "No tests ran: module sourcing failed" >&2
 		return 1
 	fi
-	return 0
+
+	if [[ "$TESTS_FAILED" -gt 0 ]]; then
+		exit 1
+	fi
+	exit 0
 }
 
 main "$@"
