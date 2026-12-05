@@ -820,7 +820,6 @@ _worktree_recovery_apply_validate_staged_entry() {
 	local expected_value=""
 	local actual_value=""
 	local digest=""
-	local process_snapshot=""
 	local identity_field=""
 
 	original_path=$(printf '%s\n' "$row_json" | jq -r '.original_path') || return 1
@@ -849,10 +848,6 @@ _worktree_recovery_apply_validate_staged_entry() {
 		digest=$(_worktree_recovery_plan_sha256_file \
 			"$staged_recovery/${_WT_RECOVERY_COMPLETE_MARKER}") || return 1
 		[[ "sha256:$digest" == "$expected_value" ]] || return 1
-	fi
-	process_snapshot=$(capture_worktree_process_cwds) || return 1
-	if _worktree_cwd_snapshot_contains_path "$staged_path" "$staged_path" "$process_snapshot"; then
-		return 1
 	fi
 	return 0
 }

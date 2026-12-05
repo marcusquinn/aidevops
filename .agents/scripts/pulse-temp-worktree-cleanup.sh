@@ -387,9 +387,6 @@ _ptwc_remove_candidate() {
 	local age_secs=0
 	local audit_context=""
 	local current_head=""
-	local cwd_snapshot=""
-	local cwd_capture_status=0
-	local cwd_visibility="${_WT_CWD_VISIBILITY_UNUSABLE:-unusable}"
 
 	[[ "$detached" == "1" ]] || return 1
 	_ptwc_is_temp_fixture_path "$wt_path" || return 1
@@ -398,32 +395,19 @@ _ptwc_remove_candidate() {
 	age_secs=$((now_epoch - created_epoch))
 	[[ "$age_secs" -ge "$grace_secs" ]] || return 1
 	declare -F worktree_removal_guard >/dev/null 2>&1 || return 1
-	declare -F capture_worktree_process_cwds >/dev/null 2>&1 || return 1
 	declare -F _worktree_owner_alive >/dev/null 2>&1 || return 1
 
 	# Recheck candidate-local mutable predicates immediately before the
-	# destructive primitive. Each destructive candidate gets a fresh process-CWD
-	# snapshot; the outer pass bounds removals so this remains fast enough without
-	# widening the check/delete race across candidates.
+	# destructive primitive. The outer pass bounds removals so each candidate is
+	# checked immediately before it is retired.
 	git -C "$wt_path" symbolic-ref --quiet HEAD >/dev/null 2>&1 && return 1
 	current_head=$(git -C "$wt_path" rev-parse --verify HEAD 2>/dev/null) || return 1
 	[[ "$current_head" == "$head_sha" ]] || return 1
 	_worktree_owner_alive "$wt_path" "" && return 1
 	_ptwc_worktree_is_clean "$wt_path" || return 1
 	_ptwc_head_reachable_from_remote "$repo_path" "$current_head" || return 1
-	if cwd_snapshot=$(capture_worktree_process_cwds); then
-		cwd_capture_status=0
-	else
-		cwd_capture_status=$?
-	fi
-	case "$cwd_capture_status" in
-	0) cwd_visibility="${_WT_CWD_VISIBILITY_COMPLETE:-complete}" ;;
-	"${_WT_CWD_CAPTURE_DEGRADED_RC:-2}") cwd_visibility="${_WT_CWD_VISIBILITY_DEGRADED:-degraded}" ;;
-	*) cwd_visibility="${_WT_CWD_VISIBILITY_UNUSABLE:-unusable}" ;;
-	esac
-	worktree_removal_guard "$wt_path" "pulse-temp-worktree-cleanup.sh" "$_PTWC_REASON" \
-		"$cwd_snapshot" "$cwd_visibility" || return 1
-	# Keep the post-snapshot window minimal while still proving HEAD did not move.
+	worktree_removal_guard "$wt_path" "pulse-temp-worktree-cleanup.sh" "$_PTWC_REASON" || return 1
+	# Prove HEAD did not move during the guard.
 	git -C "$wt_path" symbolic-ref --quiet HEAD >/dev/null 2>&1 && return 1
 	[[ "$(git -C "$wt_path" rev-parse --verify HEAD 2>/dev/null)" == "$current_head" ]] || return 1
 	if declare -F _pc_worktree_audit_context >/dev/null 2>&1; then

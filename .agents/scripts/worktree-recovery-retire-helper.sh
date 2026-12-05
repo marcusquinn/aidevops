@@ -34,16 +34,16 @@ _worktree_recovery_retirement_registry_states() {
 }
 
 # Validate one identity, or an identity and its claimed relocation, with one
-# claim check, one registry spawn, one worktree listing and one process
-# snapshot. Verdicts are reported in the same order as the per-identity
-# sequence: claim, then each identity's paths (registry, worktree reference)
-# followed by that identity's process state.
+# claim check, one registry spawn and one worktree listing. Verdicts are
+# reported in the same order as the per-identity sequence: claim, then each
+# identity's paths (registry, worktree reference). Process cwd is never an
+# input (GH#41439).
 _worktree_recovery_retirement_evidence() {
 	local identity="$1"
 	local operation="${2:-compact-then-retire}"
 	local claimed="${3:-}"
 	local git_identity="" candidate="" state="" pass="" common_path="" branch=""
-	local listing="" listing_ok=true snapshot="" snapshot_rc=0 snapshot_taken=false
+	local listing="" listing_ok=true
 	local index=0 path_count=0
 	local -a passes=() paths=() registry_states=()
 	# The copied .git file deliberately remains unchanged after claiming. Query
@@ -93,17 +93,6 @@ _worktree_recovery_retirement_evidence() {
 			[[ "$state" == "$WORKTREE_RECOVERY_PLAN_STATE_CLEAR" ]] || { printf 'worktree-reference-%s\n' "$state"; return 1; }
 			index=$((index + 1))
 		done
-		if [[ "$snapshot_taken" != true ]]; then
-			if snapshot=$(capture_worktree_process_cwds); then
-				snapshot_rc=0
-			else
-				snapshot_rc=$?
-			fi
-			snapshot_taken=true
-		fi
-		state=$(_worktree_recovery_plan_process_state \
-			"$pass" "$operation" "$snapshot" "$snapshot_rc") || return 1
-		[[ "$state" == "$WORKTREE_RECOVERY_PLAN_STATE_CLEAR" ]] || { printf 'process-%s\n' "$state"; return 1; }
 	done
 	return 0
 }
