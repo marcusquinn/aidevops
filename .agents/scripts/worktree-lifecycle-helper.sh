@@ -32,7 +32,7 @@ install_lifecycle_scheduler() {
 main() {
 	local action="${1:-report}"
 	case "$action" in
-	report | activity)
+	report)
 		shift || true
 		python3 "${SCRIPT_DIR}/worktree_lifecycle_status.py" "$action" "$@" || return 1
 		;;
@@ -46,7 +46,7 @@ main() {
 		;;
 	install-scheduler) install_lifecycle_scheduler || return 1 ;;
 	*)
-		printf '%s\n' 'Usage: worktree-lifecycle-helper.sh [report|activity [--summary]|reconcile|run|install-scheduler]' >&2
+		printf '%s\n' 'Usage: worktree-lifecycle-helper.sh [report [--summary]|reconcile|run|install-scheduler]' >&2
 		return 1
 		;;
 	esac

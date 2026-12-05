@@ -19,7 +19,6 @@ from contextlib import closing
 
 import worktree_lifetime_owner as owner
 import worktree_maintenance_boundary as boundary
-import worktree_process_snapshot as census
 
 require = boundary.require
 POLICY = "aidevops-worker-cohort/v1"
@@ -90,33 +89,30 @@ def evidence(path, selection):
 
 
 def require_unused(path):
-    """Require full CWD visibility as well as absence of recognized workers.
-
-    A detached descendant need not retain launcher arguments. Native launch
-    evidence and an empty launcher match therefore cannot clear unknown CWDs.
-    """
+    """Check source ownership; worker liveness is the recorded claim only (owner_clear)."""
     boundary.require_unused(path)
-    source = str(path)
-    snapshot = census.capture()
-    require(snapshot.get("status") == "available" and not any((
-        snapshot["uncertain_pids"], snapshot["membership_unavailable"],
-        snapshot["runtime_inspection_unavailable"])), "maintenance:worker-census-unavailable")
-    require(not any(process.get("worker_worktree") is not None
-                    and Path(process["worker_worktree"]).is_relative_to(source)
-                    for process in snapshot["processes"].values()), "maintenance:active-worker")
-    return snapshot
 
 
-def owner_clear(claim, snapshot):
+def owner_clear(claim):
+    """Probe only the recorded claim's PID and start time, never other processes."""
     if claim is None:
         return
     pid, _session, _task, start = claim
     require(type(pid) is int and pid > 0, "maintenance:invalid-owner")
-    process = snapshot["processes"].get(pid)
-    if process is None or process["state"] in ("Z", "X"):
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as handle:
+            stat_line = handle.read().decode("utf-8", errors="replace")
+    except (FileNotFoundError, ProcessLookupError):
+        return
+    except OSError as error:
+        raise ValueError("maintenance:owner-generation-unavailable") from error
+    # The comm field may contain spaces and parentheses; fields follow the last ")".
+    fields = stat_line.rsplit(")", 1)[-1].split()
+    require(len(fields) > 19, "maintenance:owner-generation-unavailable")
+    if fields[0] in ("Z", "X"):
         return
     require(isinstance(start, str) and start.isdecimal(), "maintenance:owner-generation-unavailable")
-    if process["start"] != start:
+    if fields[19] != start:
         return
     raise ValueError("maintenance:live-owner")
 
@@ -155,14 +151,14 @@ def legacy(database, path):
     return record
 
 
-def legacy_binding(database, path, snapshot):
+def legacy_binding(database, path, _unused=None):
     """Bind absent/observation-only history without replacing any lifetime."""
     with closing(sqlite3.connect(database, uri=True, timeout=3)) as connection:
         row = connection.execute("SELECT record FROM worktree_managed_lifetimes WHERE path=?",
                                  (str(path),)).fetchone()
         claim = connection.execute("""SELECT owner_pid, owner_session, task_id, owner_process_start
             FROM worktree_owners WHERE worktree_path=?""", (str(path),)).fetchone()
-    owner_clear(claim, snapshot)
+    owner_clear(claim)
     identity = owner.identity(path)
     record = json.loads(row[0]) if row is not None else None
     if record is not None:
