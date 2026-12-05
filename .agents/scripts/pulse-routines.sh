@@ -1031,6 +1031,7 @@ _routine_normalize_markdown_line() {
 	local current_fence_length=0
 	_RML_ACTIVE_LINE=""
 	_RML_TRIMMED_LINE=""
+	_RML_COMMENT_OPENED=0
 
 	if [[ -n "$_RML_FENCE_CHAR" ]]; then
 		leading_spaces="${line%%[! ]*}"
@@ -1063,6 +1064,7 @@ _routine_normalize_markdown_line() {
 			comment_prefix="${comment_prefix}${_RML_ACTIVE_LINE%%<!--*}"
 			_RML_ACTIVE_LINE="${_RML_ACTIVE_LINE#*<!--}"
 			_RML_IN_COMMENT=1
+			_RML_COMMENT_OPENED=1
 			continue
 		fi
 		_RML_ACTIVE_LINE="${comment_prefix}${_RML_ACTIVE_LINE}"
@@ -1122,7 +1124,7 @@ _routine_extract_section() {
 	local todo_file="$1"
 	local reason_file="${2:-}"
 	[[ -f "$todo_file" ]] || return 1
-	local normalized=0 lineno=0 reasons="" comment_line=0 fence_line=0 stray_line=0 was_in_comment=0 had_fence=""
+	local normalized=0 lineno=0 reasons="" comment_line=0 fence_line=0 stray_line=0 had_fence=""
 	local line="" section_content="" section_style="" heading_transition=""
 	local dedicated_style="dedicated" project_style="project" routine_shape_re='^[-*][[:space:]]+\[[[:space:]xX]\][[:space:]]+r[^[:space:]]*[[:space:]].*repeat:'
 	local in_section=0 section_count=0 structure_error=0 dedicated_phase=0 pre_registry_heading=0 stray_routine=0
@@ -1130,10 +1132,9 @@ _routine_extract_section() {
 
 	while IFS= read -r line || [[ -n "$line" ]]; do
 		lineno=$((lineno + 1))
-		was_in_comment="$_RML_IN_COMMENT"
 		had_fence="$_RML_FENCE_CHAR"
 		_routine_normalize_markdown_line "$line" && normalized=1 || normalized=0
-		[[ "$was_in_comment" -eq 0 && "$_RML_IN_COMMENT" -eq 1 ]] && comment_line="$lineno"
+		[[ "$_RML_COMMENT_OPENED" -eq 1 && "$_RML_IN_COMMENT" -eq 1 ]] && comment_line="$lineno"
 		[[ -z "$had_fence" && -n "$_RML_FENCE_CHAR" ]] && fence_line="$lineno"
 		[[ "$normalized" -eq 1 ]] || continue
 
@@ -1150,7 +1151,7 @@ _routine_extract_section() {
 				in_section=0
 				if [[ "$pre_registry_heading" -ne 0 ]]; then
 					structure_error=1
-					reasons="${reasons}heading_before_registry@${lineno} "
+					reasons="${reasons}heading_before_registry@${pre_registry_heading} "
 				fi
 			fi
 			continue
@@ -1158,7 +1159,7 @@ _routine_extract_section() {
 
 		if [[ -z "$section_style" ]] &&
 			[[ "$_RML_TRIMMED_LINE" =~ ^#[[:space:]]+ || "$_RML_TRIMMED_LINE" =~ ^##[[:space:]]+ ]]; then
-			pre_registry_heading=1
+			[[ "$pre_registry_heading" -ne 0 ]] || pre_registry_heading="$lineno"
 			continue
 		fi
 		if [[ -z "$section_style" && "$_RML_TRIMMED_LINE" =~ $routine_shape_re ]]; then
@@ -1266,11 +1267,14 @@ _routine_registry_describe_reasons() {
 
 _routine_registry_rejection_clear() {
 	local slug="$1"
+	local log_acceptance="${2:-1}"
 	local state_file
 	state_file=$(_routine_registry_rejection_file "$slug")
 	if [[ -f "$state_file" ]]; then
 		rm -f "$state_file"
-		echo "[pulse-wrapper] evaluate_routines: ${slug} routines registry accepted again" >>"${LOGFILE:-/dev/null}"
+		if [[ "$log_acceptance" -eq 1 ]]; then
+			echo "[pulse-wrapper] evaluate_routines: ${slug} routines registry accepted again" >>"${LOGFILE:-/dev/null}"
+		fi
 	fi
 	return 0
 }
@@ -1328,12 +1332,17 @@ _routine_registry_section() {
 	local slug="$1"
 	local todo_file="$2"
 	local section="" rc=0 reasons_file=""
-	reasons_file=$(mktemp "${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}/routine-registry-reason.XXXXXX" 2>/dev/null) || reasons_file=""
+	local temp_root="${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}"
+	if [[ -d "$temp_root" ]] || mkdir -p "$temp_root" 2>/dev/null; then
+		reasons_file=$(mktemp "${temp_root}/routine-registry-reason.XXXXXX" 2>/dev/null) || reasons_file=""
+	fi
 	section=$(_routine_extract_section "$todo_file" "$reasons_file") || rc=$?
 	if [[ "$rc" -eq 1 ]]; then
 		_routine_registry_rejection_record "$slug" "$todo_file" "$reasons_file"
-	else
+	elif [[ "$rc" -eq 0 ]]; then
 		_routine_registry_rejection_clear "$slug"
+	else
+		_routine_registry_rejection_clear "$slug" 0
 	fi
 	[[ -z "$reasons_file" ]] || rm -f "$reasons_file"
 	[[ "$rc" -eq 0 ]] || return 1

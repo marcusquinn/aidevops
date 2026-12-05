@@ -86,6 +86,31 @@ test_absent_registry_stays_silent() {
 	return 0
 }
 
+test_unavailable_validation_is_reported_as_failure() {
+	local tmp_home todo_file text_out json_out text_rc=0 json_rc=0
+	tmp_home="$(mktemp -d)"
+	mkdir -p "${tmp_home}/Git/aidevops-routines"
+	todo_file="${tmp_home}/Git/aidevops-routines/TODO.md"
+	write_truncated_registry "$todo_file"
+	# A regular file cannot be used as the temporary directory, even as root.
+	text_out="$(HOME="$tmp_home" AIDEVOPS_TEMP_DIR="$todo_file" "$HELPER" explain)" || text_rc=$?
+	json_out="$(HOME="$tmp_home" AIDEVOPS_TEMP_DIR="$todo_file" "$HELPER" check --json)" || json_rc=$?
+	rm -rf "$tmp_home"
+	if [[ "$text_rc" -ne 0 && "$json_rc" -ne 0 &&
+		"$text_out" == *'FAILURE: routines registry validation unavailable'* &&
+		"$text_out" == *'cannot create temporary reasons file'* &&
+		"$text_out" == *'Enabled routines: 0 (2 declared but not validated)'* &&
+		"$text_out" == *'r920 memory audit routine: unvalidated'* &&
+		"$json_out" == *'"registry":"unknown"'* &&
+		"$json_out" == *'"enabled_routines":0'* &&
+		"$json_out" == *'"declared_routines":2'* ]]; then
+		print_result "unavailable validation fails text and json reports" 0
+		return 0
+	fi
+	print_result "unavailable validation fails text and json reports" 1 "rc=${text_rc}/${json_rc} ${text_out} ${json_out}"
+	return 0
+}
+
 test_repair_safe_is_gated_by_r912() {
 	local snippet
 	snippet="$(sed -n '/repair_legacy_dashboard_systemd()/,/^}/p' "$HELPER")"
@@ -115,6 +140,7 @@ main() {
 	test_json_check_outputs_expected_keys
 	test_rejected_registry_is_reported_as_failure
 	test_absent_registry_stays_silent
+	test_unavailable_validation_is_reported_as_failure
 	test_repair_safe_is_gated_by_r912
 	test_script_version_prefers_deployed_agents_version
 	if [[ "$failures" -ne 0 ]]; then

@@ -450,6 +450,39 @@ _test_registry_rejection_reporting() {
 	else
 		fail "Case 12h (GH#41467): accepted registry clears rejection state"
 	fi
+
+	printf '<!-- old\n--> <!-- new\n' >"$fixture"
+	rc=0; _routine_extract_section "$fixture" "$reasons_file" >/dev/null || rc=$?
+	reasons=$(<"$reasons_file")
+	if [[ "$rc" -eq 1 && "$reasons" == 'unterminated_comment@2' ]]; then
+		pass 'Case 12i: close-and-reopen reports the current unclosed comment line'
+	else
+		fail 'Case 12i: close-and-reopen comment line' "rc=$rc reasons=$reasons"
+	fi
+	printf '# Unexpected\n\n# Routines\n## Core Routines (framework-managed)\n## User Routines\n## Tasks\n' >"$fixture"
+	rc=0; _routine_extract_section "$fixture" "$reasons_file" >/dev/null || rc=$?
+	reasons=$(<"$reasons_file")
+	if [[ "$rc" -eq 1 && "$reasons" == 'heading_before_registry@1' ]]; then
+		pass 'Case 12j: heading before registry reports the offending heading line'
+	else
+		fail 'Case 12j: preceding heading line' "rc=$rc reasons=$reasons"
+	fi
+	if (
+		export AIDEVOPS_TEMP_DIR="${tmpdir}/fresh-reason-root"
+		[[ ! -e "$AIDEVOPS_TEMP_DIR" ]] || exit 1
+		: >"$log_file"
+		_routine_registry_section 'owner/repo' "$fixture" >/dev/null && exit 1
+		grep -q 'tokens=heading_before_registry@1' "${state_dir}/owner_repo.state" || exit 1
+		grep -q 'heading before the Routines registry (line 1)' "$log_file" || exit 1
+		printf '# Tasks\n' >"$fixture"
+		_routine_registry_section 'owner/repo' "$fixture" >/dev/null && exit 1
+		[[ ! -e "${state_dir}/owner_repo.state" ]] || exit 1
+		[[ "$(wc -l <"$log_file" | tr -d ' ')" -eq 1 ]] || exit 1
+	); then
+		pass 'Case 12k: fresh temp root preserves causes; absent registry clears state silently'
+	else
+		fail 'Case 12k: temp root and rejected-to-absent transition'
+	fi
 	unset ROUTINES_REGISTRY_REJECT_DIR
 	LOGFILE="$saved_log"
 	return 0

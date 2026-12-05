@@ -110,11 +110,13 @@ evaluate_registry() {
 		return 0
 	fi
 	if [[ ! -r "$pulse_routines" ]]; then
+		REGISTRY_REASON="registry validation unavailable: scheduler validator is unreadable"
 		return 0
 	fi
 	mkdir -p "${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}" 2>/dev/null || true
 	reason_file="$(mktemp "${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}/routines-health-reason.XXXXXX" 2>/dev/null)" || reason_file=""
 	if [[ -z "$reason_file" ]]; then
+		REGISTRY_REASON="registry validation unavailable: cannot create temporary reasons file"
 		return 0
 	fi
 	tokens="$(bash -c 'source "$1" >/dev/null 2>&1 || exit 64; _routine_extract_section "$2" "$3" >/dev/null; r=$?; if [[ "$r" -eq 1 ]]; then _routine_registry_describe_reasons "$(cat "$3")"; fi; exit "$r"' \
@@ -127,7 +129,10 @@ evaluate_registry() {
 		REGISTRY_STATE="$STATE_REJECTED"
 		REGISTRY_REASON="${tokens:-malformed routines registry}"
 		;;
-	*) REGISTRY_STATE="$STATE_UNKNOWN" ;;
+	*)
+		REGISTRY_STATE="$STATE_UNKNOWN"
+		REGISTRY_REASON="registry validation unavailable: validator exited with status ${rc}"
+		;;
 	esac
 	return 0
 }
@@ -269,10 +274,14 @@ emit_text_report() {
 	printf 'Routine scheduler health\n'
 	if [[ "$REGISTRY_STATE" == "$STATE_REJECTED" ]]; then
 		printf -- '- FAILURE: routines registry REJECTED by the scheduler - no routine will be dispatched: %s\n' "$REGISTRY_REASON"
+	elif [[ "$REGISTRY_STATE" == "$STATE_UNKNOWN" ]]; then
+		printf -- '- FAILURE: routines registry validation unavailable: %s\n' "$REGISTRY_REASON"
 	fi
 	printf -- '- Platform: %s\n' "$platform"
 	if [[ "$REGISTRY_STATE" == "$STATE_REJECTED" ]]; then
 		printf -- '- Enabled routines: %s (%s declared but not dispatchable)\n' "$enabled_count" "$DECLARED_ROUTINES"
+	elif [[ "$REGISTRY_STATE" == "$STATE_UNKNOWN" ]]; then
+		printf -- '- Enabled routines: %s (%s declared but not validated)\n' "$enabled_count" "$DECLARED_ROUTINES"
 	else
 		printf -- '- Enabled routines: %s\n' "$enabled_count"
 	fi
@@ -355,7 +364,7 @@ run_report() {
 	evaluate_registry
 	DECLARED_ROUTINES="$(count_enabled_routines)"
 	enabled_count="$DECLARED_ROUTINES"
-	if [[ "$REGISTRY_STATE" == "$STATE_REJECTED" ]]; then
+	if [[ "$REGISTRY_STATE" == "$STATE_REJECTED" || "$REGISTRY_STATE" == "$STATE_UNKNOWN" ]]; then
 		enabled_count=0
 	fi
 	deployed="$(deployed_version)"
@@ -365,6 +374,9 @@ run_report() {
 	if [[ "$REGISTRY_STATE" == "$STATE_REJECTED" ]]; then
 		dashboard_enabled="not-dispatchable (registry rejected)"
 		memory_audit_enabled="not-dispatchable (registry rejected)"
+	elif [[ "$REGISTRY_STATE" == "$STATE_UNKNOWN" ]]; then
+		dashboard_enabled="unvalidated (registry unknown)"
+		memory_audit_enabled="unvalidated (registry unknown)"
 	else
 		if routine_enabled "$DASHBOARD_ROUTINE_ID"; then
 			dashboard_enabled="enabled"
@@ -381,8 +393,8 @@ run_report() {
 	if [[ "$MODE" == "explain" && "$OUTPUT_FORMAT" != "$FORMAT_JSON" ]]; then
 		explain_findings
 	fi
-	# A rejected registry is a failure for check/explain (GH#41467).
-	if [[ "$REGISTRY_STATE" == "$STATE_REJECTED" && "$MODE" != "repair-safe" ]]; then
+	# Rejected or unvalidated registries fail check/explain (GH#41467).
+	if [[ ( "$REGISTRY_STATE" == "$STATE_REJECTED" || "$REGISTRY_STATE" == "$STATE_UNKNOWN" ) && "$MODE" != "repair-safe" ]]; then
 		return 1
 	fi
 	return 0
