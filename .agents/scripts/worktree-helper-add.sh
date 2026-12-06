@@ -1504,7 +1504,20 @@ _worktree_refresh_origin_branch() {
 
 	if [[ -z "$fetch_cwd" ]]; then
 		local base_dir="${AIDEVOPS_WORKTREE_BASE_DIR:-${HOME}/Git/_worktrees}"
-		if ! _ds_substage_run precreate.scratch_add scratch_worktree_add "$current_root" "$base_dir" fetch HEAD; then
+		# GH#41512: an unborn canonical HEAD cannot seed a scratch worktree
+		# (invalid-ref). Use an object-only empty root commit; the fetch only
+		# needs a checkout context and writes shared remote-tracking refs.
+		local scratch_commitish="HEAD" empty_tree="" unborn_commit=""
+		if ! git -C "$current_root" rev-parse --verify --quiet 'HEAD^{commit}' >/dev/null 2>&1; then
+			empty_tree=$(printf '' | git -C "$current_root" mktree 2>/dev/null) || empty_tree=""
+			if [[ -n "$empty_tree" ]]; then
+				unborn_commit=$(GIT_AUTHOR_NAME=aidevops GIT_AUTHOR_EMAIL=aidevops@localhost \
+					GIT_COMMITTER_NAME=aidevops GIT_COMMITTER_EMAIL=aidevops@localhost \
+					git -C "$current_root" commit-tree "$empty_tree" -m "scratch: unborn fetch context" 2>/dev/null) || unborn_commit=""
+				[[ -z "$unborn_commit" ]] || scratch_commitish="$unborn_commit"
+			fi
+		fi
+		if ! _ds_substage_run precreate.scratch_add scratch_worktree_add "$current_root" "$base_dir" fetch "$scratch_commitish"; then
 			print_warning "Could not create an owned scratch worktree for the fresh-base fetch.${SCRATCH_WORKTREE_CREATE_ERROR:+$'\n'}${SCRATCH_WORKTREE_CREATE_ERROR:-}"
 			return 1
 		fi
@@ -1544,6 +1557,9 @@ _resolve_live_default_after_refresh_failure() {
 		echo "Warning: cached default branch origin/${cached_branch} no longer exists upstream; using live default origin/${live_branch}. Repair the canonical pointer: canonical-recovery-helper.sh follow-default --repo PATH --issue N --confirm FOLLOW_CANONICAL_DEFAULT" >&2
 		_WORKTREE_LIVE_DEFAULT_BRANCH="$live_branch"
 		return 0
+	fi
+	if [[ -z "$(git ls-remote --heads origin 2>/dev/null)" ]] && ! git rev-parse --verify --quiet 'HEAD^{commit}' >/dev/null 2>&1; then
+		echo "Hint: origin has no branches (empty repository). Seed it: canonical-recovery-helper.sh seed-empty-remote --repo PATH --issue N --confirm SEED_EMPTY_REMOTE, then sync-mirror (see reference/repo-onboarding.md)." >&2
 	fi
 	echo "Error: base_branch_missing_on_remote: origin/${cached_branch} no longer exists upstream and no live default branch could be refreshed (live: '${live_branch:-unresolved}'); refusing stale worktree base" >&2
 	return 1
