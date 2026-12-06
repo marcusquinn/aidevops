@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import os
-import re
 import shlex
 from typing import Optional
 
@@ -19,22 +18,46 @@ REPOSITORY_ENVIRONMENT = {
 }
 
 
+def _separate_unquoted_newlines(command: str) -> str:
+    """Make each unquoted newline a ';' separator and drop line continuations.
+
+    GH#41764: an unquoted newline ends a command, while a quoted newline stays
+    in its word and backslash-newline joins lines. Separators are decided here,
+    while quote and escape state is known, using the same POSIX quoting rules
+    as the shlex pass that tokenizes the result, so both passes agree.
+    """
+    output: list[str] = []
+    quote = ""
+    index = 0
+    while index < len(command):
+        char = command[index]
+        if quote == "'":
+            quote = "" if char == "'" else quote
+        elif char == "\\" and index + 1 < len(command):
+            following = command[index + 1]
+            index += 2
+            if following != "\n":
+                output.append(char + following)
+            continue
+        elif quote == '"':
+            quote = "" if char == '"' else quote
+        elif char in "'\"":
+            quote = char
+        elif char == "\n":
+            # Spaces keep '&&' + newline as two operator tokens, not '&&;'.
+            char = " ; "
+        output.append(char)
+        index += 1
+    return "".join(output)
+
+
 def _shell_tokens(command: str) -> list[str]:
-    # An unquoted newline ends a command like ';' does (GH#41764); quoted
-    # newlines and backslash continuations stay inside their word.
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()\n")
+    lexer = shlex.shlex(
+        _separate_unquoted_newlines(command), posix=True, punctuation_chars=";&|()"
+    )
     lexer.whitespace_split = True
-    lexer.whitespace = lexer.whitespace.replace("\n", "")
     lexer.commenters = ""
-    tokens: list[str] = []
-    for token in lexer:
-        if "\n" in token and not token.strip(";&|()\n"):
-            # Operator runs such as '&&\n' or '\n\n' become the operator plus ';'.
-            parts = re.split(r"(\n)", token)
-            tokens.extend(";" if part == "\n" else part for part in parts if part)
-        else:
-            tokens.append(token)
-    return tokens
+    return list(lexer)
 
 
 def _assignment_name(token: str) -> str:
