@@ -1478,6 +1478,8 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19585 fix(reclaim): age out any worktree idle 30+ days (aged-idle), archiving local work first #bug ref:GH#41686 -> [todo/tasks/t19585-brief.md] pr:#41693 completed:2026-12-06
 
+- [ ] t19603 prompt-guard-tests: resolve two cases expecting exit 2 that return 1 on main #auto-dispatch #bug ref:GH#41753
+
 ## In Progress
 
 
