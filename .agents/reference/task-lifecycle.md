@@ -217,6 +217,12 @@ Headless workers keep the normal auto-dispatch hand-off.
 
 **`origin:interactive` also skips pulse dispatch (GH#18352)**: When an issue carries `origin:interactive` AND has any human assignee, the pulse's deterministic dedup guard (`dispatch-dedup-helper.sh is-assigned`) treats the assignee as blocking — even if that assignee is the repo owner or maintainer, and regardless of the current `status:*` label. This closes the race where an interactive session claimed a task via `claim-task-id.sh` (applying `status:claimed` + owner assignment) and the pulse dispatched a duplicate worker before the session could open its PR. The full active lifecycle is now recognised: `status:queued`, `status:in-progress`, `status:in-review`, and `status:claimed` all keep owner/maintainer assignees in the blocking set.
 
+### Completed-Task Archive (GH#41532)
+
+`TODO.md` holds open and in-progress work plus the current month's `[x]`/`[-]` rows. `planning-commit-helper.sh archive [--dry-run]` moves closed rows from ended months, with their indented notes, verbatim into append-only `todo/done/YYYY-MM.md` files (by `completed:`/`verified:`/`declined:`/`logged:` date; `undated.md` otherwise). It then deletes `todo/tasks/<id>-brief.md` for archived tasks closed more than 30 days ago whose issue is not open and that `TODO.md` no longer mentions, and publishes one planning commit. It refuses to mix with uncommitted planning edits. Rows under `## Routines`/`## Format`, and closed parents with an open child, stay in place. A `<!-- todo-archive: high-water=tNNN -->` marker keeps ID allocation monotonic.
+
+Archived rows remain task records. Task-ID allocation and collision checks, duplicate-ID pre-commit/pre-push guards, issue↔task mapping, orphan seeding, `task-complete-helper.sh` idempotency, Pulse completion signal 3, publication reconcile, and `list-todo-helper.sh --done/--all` read `todo/done/*.md`. New grep-style readers should use `todo-archive-helper.sh corpus-paths`. Pre-issue title dedup is GitHub-based and unaffected. Never edit or reorder existing archive lines.
+
 ### Issue-List State Projection
 
 | Current evidence | Issue label | Reader action |
