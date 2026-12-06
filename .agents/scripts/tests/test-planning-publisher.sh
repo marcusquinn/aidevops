@@ -1223,6 +1223,7 @@ test_explicit_git_capability_preserves_guarded_checkout() {
 		"${SCRIPT_DIR_TEST}/../trusted_executable.py" \
 		"${SCRIPT_DIR_TEST}/../canonical-git-command-guard.py" \
 		"${SCRIPT_DIR_TEST}/../canonical_git_clone.py" \
+		"${SCRIPT_DIR_TEST}/../canonical_git_init.py" \
 		"${SCRIPT_DIR_TEST}/../canonical_git_invocation.py" \
 		"${SCRIPT_DIR_TEST}/../canonical_git_policy.py" \
 		"${SCRIPT_DIR_TEST}/../canonical_git_worktree.py" \

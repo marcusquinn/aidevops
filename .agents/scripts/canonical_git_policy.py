@@ -9,7 +9,9 @@ import os
 import re
 
 from canonical_git_clone import is_clone_outside_canonical
+from canonical_git_init import classify_init
 from canonical_git_invocation import (
+    GLOBAL_VALUE_OPTIONS,
     is_version_query,
     repository_values,
     split_invocation,
@@ -151,13 +153,46 @@ def _is_isolated_routines_publisher(
     )
 
 
+def _target_label(real_git_path: str, cwd: str, prefix: list[str]) -> str:
+    """Name the repository a refused command would have mutated (GH#41602)."""
+    try:
+        for flag in ("--show-toplevel", "--git-dir"):
+            found = _git_output(
+                real_git_path, cwd, *prefix, "rev-parse", "--path-format=absolute", flag
+            )
+            if found:
+                return found
+    except RuntimeError:
+        pass
+    return cwd
+
+
+def _unresolvable_target_reason(argv: list[str], cwd: str, prefix: list[str]) -> str:
+    """Why the Git target cannot be resolved from this vector, or empty."""
+    if argv and argv[-1] in GLOBAL_VALUE_OPTIONS:
+        return f"option '{argv[-1]}' has no value"
+    target = cwd
+    remaining = iter(prefix)
+    for option in remaining:
+        if option in GLOBAL_VALUE_OPTIONS:
+            value = next(remaining, "")
+            if option == "-C":
+                target = os.path.join(target, value)
+                if not os.path.isdir(target):
+                    return f"'-C {value}' is not a directory"
+    return ""
+
+
 def _classify_canonical_operation(
     real_git_path: str, cwd: str, prefix: list[str],
     command: tuple[str, list[str]], check_unresolved: bool,
 ) -> tuple[bool, str]:
     """Classify narrow exceptions after the repository identity is established."""
     subcommand, args = command
-    result = False, f"canonical worktree mutation via 'git {subcommand}'"
+    result = False, (
+        f"canonical worktree mutation via 'git {subcommand}' "
+        f"in {_target_label(real_git_path, cwd, prefix)}"
+    )
     if _is_isolated_prospective_merge_tree(
         real_git_path, cwd, prefix, subcommand, args
     ):
@@ -203,10 +238,19 @@ def classify_git_argv(
     if is_version_query(argv):
         return True, "read-only Git version query"
     if not subcommand:
+        problem = _unresolvable_target_reason(argv, cwd, prefix)
+        if problem:
+            return False, f"unresolvable Git repository target: {problem}"
         return False, "unable to classify Git subcommand"
     if subcommand in READ_ONLY:
         # Allowed in canonical and linked worktrees alike; skip the 2-spawn probe.
         return True, "read-only Git operation"
+    problem = _unresolvable_target_reason(argv, cwd, prefix)
+    if problem:
+        return False, f"unresolvable Git repository target: {problem}"
+    if subcommand == "init":
+        # GH#41602: init acts on its explicit destination, never on the caller's cwd.
+        return classify_init(real_git_path, effective_cwd, prefix, args, check_unresolved)
     try:
         is_canonical = _is_canonical(real_git_path, effective_cwd, prefix)
         if not is_canonical:

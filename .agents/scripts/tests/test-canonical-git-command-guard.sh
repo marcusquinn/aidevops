@@ -892,5 +892,64 @@ else
 	fail "runtime library rejects direct execution"
 fi
 
+# GH#41602: a command is judged by the repository it acts on, not by the caller's cwd.
+assert_blocked_reason() {
+	local name="$1"
+	local cwd="$2"
+	local command="$3"
+	local expected="$4"
+	local output=""
+	output=$(python3 "$GUARD" --cwd "$cwd" --command "$command" 2>&1)
+	local rc=$?
+	if [[ "$rc" -eq 42 && "$output" == *"BLOCKED by canonical Git guard: "*"$expected"* ]]; then
+		pass "$name"
+	else
+		fail "$name (rc=$rc output=$output)"
+	fi
+	return 0
+}
+
+INIT_ROOT="${TEST_ROOT}/init-targets"
+mkdir -p "$INIT_ROOT" "${INIT_ROOT}/empty"
+REPO_REAL=$(cd "$REPO" && pwd -P)
+assert_allowed "init into an absent path outside any repository from a canonical cwd" "$REPO" "git init -q '${INIT_ROOT}/fresh'"
+assert_allowed "init with branch option into an empty directory from a canonical cwd" "$REPO" "git init -q -b main '${INIT_ROOT}/empty'"
+assert_allowed "init resolves -C before its relative destination" "$REPO" "git -C '$INIT_ROOT' init -q relative"
+assert_allowed "init accepts init.defaultBranch config and a bare destination" "$REPO" "git -c init.defaultBranch=main init --bare -q '${INIT_ROOT}/bare.git'"
+assert_allowed "init without destination in a non-repository cwd" "$INIT_ROOT" "git init -q"
+assert_blocked_reason "init without destination in a canonical cwd stays blocked and names it" "$REPO" "git init -q" "canonical worktree mutation via 'git init' targeting ${REPO_REAL}"
+assert_blocked_reason "init of the canonical path is blocked from outside it" "$INIT_ROOT" "git init '$REPO'" "targeting ${REPO_REAL}"
+assert_blocked_reason "init below the canonical checkout is blocked from outside it" "$INIT_ROOT" "git init '${REPO}/nested'" "canonical worktree mutation via 'git init'"
+assert_blocked "init via a relative path into canonical is blocked from outside it" "git init ../repo/nested" "$INIT_ROOT"
+assert_blocked "init via a symlink alias of canonical is blocked" "git init '${TEST_ROOT}/canonical-alias/nested'" "$INIT_ROOT"
+assert_blocked "init -C into canonical is blocked from outside it" "git -C '$REPO' init -q nested" "$INIT_ROOT"
+assert_blocked "init -C into a canonical subdirectory is blocked" "git -C '$REPO' init -q" "$INIT_ROOT"
+assert_blocked "init separate git dir inside canonical is blocked" "git init -q --separate-git-dir '${REPO}/sep.git' '${INIT_ROOT}/sep-work'" "$REPO"
+assert_blocked "init with a registered separate repository is blocked" "git init '$SEPARATE_REPO'" "$INIT_ROOT"
+assert_blocked "init template inside canonical is blocked" "git init --template '${REPO}/tpl' '${INIT_ROOT}/tpl-work'" "$REPO"
+assert_blocked_reason "init with an unknown option is unresolvable" "$REPO" "git init --mystery '${INIT_ROOT}/mystery'" "unresolvable Git repository target for 'git init'"
+assert_blocked_reason "init with two destinations is unresolvable" "$REPO" "git init '${INIT_ROOT}/one' '${INIT_ROOT}/two'" "unresolvable Git repository target for 'git init'"
+assert_blocked_reason "init with a repository redirect is unresolvable" "$REPO" "git --git-dir='${INIT_ROOT}/redir.git' init -q" "unresolvable Git repository target for 'git init'"
+assert_blocked_reason "init with an unresolved shell destination is unresolvable" "$INIT_ROOT" 'git init "$DEST"' "unresolved shell syntax"
+assert_blocked_reason "init with a missing -C directory is unresolvable" "$REPO" "git -C '${INIT_ROOT}/does-not-exist' init -q" "unresolvable Git repository target"
+assert_blocked_reason "a dangling -C option is unresolvable" "$REPO" "git commit -C" "unresolvable Git repository target"
+assert_blocked_reason "missing -C directory is unresolvable for any mutation" "$INIT_ROOT" "git -C '${INIT_ROOT}/does-not-exist' commit -m x" "unresolvable Git repository target: '-C"
+assert_blocked_reason "-C into canonical from outside is blocked and names the target" "$INIT_ROOT" "git -C '$REPO' commit -m x" "canonical worktree mutation via 'git commit' in ${REPO_REAL}"
+assert_blocked_reason "a bare commit in a canonical cwd stays blocked and names the target" "$REPO" "git commit -m x" "canonical worktree mutation via 'git commit' in ${REPO_REAL}"
+INIT_SHIM_RC=0
+(cd "$REPO" && env PATH="${SHIM_BIN}:${TEST_SYS_PATH}" git init -q "${INIT_ROOT}/via-shim") >/dev/null 2>&1 || INIT_SHIM_RC=$?
+if [[ "$INIT_SHIM_RC" -eq 0 && -d "${INIT_ROOT}/via-shim/.git" ]]; then
+	pass "shim creates a repository outside canonical while standing in a canonical checkout"
+else
+	fail "shim init outside canonical from a canonical cwd (rc=$INIT_SHIM_RC)"
+fi
+INIT_SHIM_RC=0
+(cd "$INIT_ROOT" && env PATH="${SHIM_BIN}:${TEST_SYS_PATH}" git -C "$REPO" commit --allow-empty -q -m blocked) >/dev/null 2>&1 || INIT_SHIM_RC=$?
+if [[ "$INIT_SHIM_RC" -eq 42 && "$(git -C "$REPO" rev-parse HEAD)" == "$INITIAL_HEAD" ]]; then
+	pass "shim still refuses -C into canonical from outside and leaves HEAD unchanged"
+else
+	fail "shim -C into canonical from outside (rc=$INIT_SHIM_RC)"
+fi
+
 printf '\nTests: %d, Failures: %d\n' "$TESTS" "$FAILURES"
 [[ "$FAILURES" -eq 0 ]]
