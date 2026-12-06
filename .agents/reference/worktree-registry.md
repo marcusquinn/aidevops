@@ -238,11 +238,15 @@ failure as its refusal reason:
   resolving to a GitHub origin. Other shapes, such as `ci-repair-pr<N>`, refuse
   until the tree has been idle for 30 days (`aged-idle`, GH#41686). After that, a
   refusal that came only from reference state (unknown, open or unresolved)
-  gives way, whatever the name. The checks above and below still apply, so a
-  live or unenrolled owner, a lock or a non-GitHub origin still refuses. Its
-  local state goes to the archive stage instead of being refused, and removal
-  re-checks the quiet period (`changed-aged-active`). The issue, branch or PR and
-  that archive are the record; the tree is a disposable cache.
+  gives way, whatever the name. A 30-day-idle tree the registry never enrolled
+  (`owner-not-enrolled`) also passes the owner check: no run was registered
+  there, which is the same registry evidence as runs that all ended. Judgement
+  and removal both re-check that the tree is still aged. The other checks above
+  and below still apply, so a live, unobservable or unreadable owner, a lock or
+  a non-GitHub origin still refuses. Its local state goes to the archive stage
+  instead of being refused, and removal re-checks the quiet period
+  (`changed-aged-active`). The issue, branch or PR and that archive are the
+  record; the tree is a disposable cache.
   Reclaim runs Git with `GIT_OPTIONAL_LOCKS=0`, so its own status reads never
   rewrite the index and reset that clock.
 - The origin is a GitHub remote. A hostless slug would query an unrelated
@@ -251,8 +255,8 @@ failure as its refusal reason:
   lifecycle registry, never a host process scan: the worktree's generation
   (`GenerationEnrollment.inspect_retirement`) lists its admitted runs, and the
   platform `ProcessAdapter` observes each run not recorded as ended. Refusals:
-  `owner-alive`, `owner-unobservable`, `owner-not-enrolled`,
-  `owner-registry-unreadable`. The registry is opened and the adapter's
+  `owner-alive`, `owner-unobservable`, `owner-not-enrolled` (except for trees
+  idle 30 days, above), `owner-registry-unreadable`. The registry is opened and the adapter's
   readiness checked once per pass; if either fails, every candidate refuses with
   `owner-observation-unavailable`. Owners are read only for candidates whose work
   has finished, after GitHub.

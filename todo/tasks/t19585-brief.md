@@ -41,12 +41,13 @@ The maintainer's 2026-12-05 direction: every worktree was created from an issue 
   - After the identity, derive and `unfinished` steps, if the refusal came from reference state and `aged(path)` holds, clear the reason and label the tree `aged-idle`.
   - "Came from reference state" means the verdict already records a repository, so preconditions and `repository-unknown` never reach the fallback.
   - The owner check (`_unsafe_to_remove`) still runs after the fallback.
-- `_unsafe_to_remove`: treat `aged-idle` like `work-finished` for `verdict["finished"]`, so local state goes to `archive` (`decision.classify`) instead of refusing. Owner-alive and owner-not-enrolled still refuse.
-- Removal paths need no new code:
-  - Stage 1 uses `idle_verifier("aged-idle")` (30-day re-check, then nothing-to-lose) behind the fingerprint CAS.
-  - Stage 2 uses `source_matches` behind the same CAS.
+- `_unsafe_to_remove`: treat `aged-idle` like `work-finished` for `verdict["finished"]`, so local state goes to `archive` (`decision.classify`) instead of refusing.
+- Never-enrolled aged trees (added after the host judge): `review.aged_owner(owner)` turns `owner-not-enrolled` into a pass while `aged(path)` holds. Every other owner reason (`owner-alive`, `owner-unobservable`, `owner-registry-unreadable`) still refuses. `evidence` records `verdict["aged"]` and uses it for an aged tree, whatever its reference reason.
+  - Evidence: a read-only judge of the 98 trees older than 30 days on the maintainer host refused 22 as `owner-not-enrolled` after their references cleared (an earlier pass counted 79). Without this, the aged fallback would leave the largest old-tree group in place.
+- Removal paths:
+  - Stage 1 uses `idle_verifier("aged-idle")` (30-day re-check, then nothing-to-lose) behind the fingerprint CAS. For `verdict["aged"]`, `sweep._act` passes `aged_owner(owner)`, so the owner re-check matches judgement.
+  - Stage 2 uses `source_matches` behind the same CAS; `archive._archive_and_remove` wraps the owner the same way.
 - Out of scope; file follow-ups if evidence warrants:
-  - `owner-not-enrolled` trees older than the registry.
   - Non-GitHub origins (`repository-unknown`).
   - Broken trees with an unreadable HEAD (`not-a-linked-worktree`).
   - Archive retention policy (`storage.worktree_archive_retention_mode` defaults to `dry-run`, `cleanup-worktrees-async-helper.sh:315-349`).
@@ -55,6 +56,8 @@ The maintainer's 2026-12-05 direction: every worktree was created from an issue 
 
 - .agents/worker-lifecycle/worker_lifecycle/reclaim/review.py
 - .agents/worker-lifecycle/worker_lifecycle/reclaim/evidence.py
+- .agents/worker-lifecycle/worker_lifecycle/reclaim/sweep.py
+- .agents/worker-lifecycle/worker_lifecycle/reclaim/archive.py
 - .agents/worker-lifecycle/tests/test_reclaim.py
 - .agents/reference/worktree-registry.md
 
@@ -65,5 +68,6 @@ The maintainer's 2026-12-05 direction: every worktree was created from an issue 
 - Negative: the same tree idle for less than 30 days still refuses `reference-unknown`.
 - Negative: an aged tree with a live registered owner refuses `owner-alive`; an aged locked tree refuses `worktree-locked`; an aged tree with no GitHub origin refuses `repository-unknown`.
 - Negative: removal-time re-check refuses `aged-active` when HEAD or the index moved after judgement.
+- An aged never-enrolled tree is removed (clean) or archived then removed (local state); a younger never-enrolled tree still refuses `owner-not-enrolled`, including at the removal-time re-check.
 - `python3 -m pytest .agents/worker-lifecycle/tests/test_reclaim.py` passes, along with the existing worker-lifecycle tests.
 - On the maintainer host, a dry-run of the reclaim sweep reports `aged-idle` candidates for the trees above. Verify with `aidevops cleanup worktrees` after deploy.

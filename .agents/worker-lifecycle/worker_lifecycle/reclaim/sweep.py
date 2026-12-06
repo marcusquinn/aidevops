@@ -46,7 +46,7 @@ from .progress import (
     deferred, listing, open_quarantine, ordered, read_cursor, remember, resume_at,
     save_progress,
 )
-from .review import idle_verifier
+from .review import aged_owner, idle_verifier
 
 SCHEMA = "aidevops.worktree-reclaim-finished/v1"
 # Largest fraction of the remaining pass budget reference prefetch may spend.
@@ -171,7 +171,9 @@ def _act(path: Path, verdict: dict, current: Pass, receipt: dict) -> Path | None
     # proof, so removal re-checks that too.
     verify = (delivered_verifier(verdict["repository"], current.remaining)
               if verdict["reason"] in DELIVERED else idle_verifier(verdict["reason"]))
-    removed, detail = remove(path, cas_verify(digest, verify, current.remaining), current.owner)
+    # An aged tree was judged with ``aged_owner``, so removal re-checks the same way.
+    owner = aged_owner(current.owner) if verdict.get("aged") else current.owner
+    removed, detail = remove(path, cas_verify(digest, verify, current.remaining), owner)
     verdict["removal"] = detail
     if not removed:
         receipt["failed"] += 1

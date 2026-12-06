@@ -98,6 +98,24 @@ def aged(path: Path) -> bool:
     return still_idle(path, AGED.seconds)
 
 
+NOT_ENROLLED = "owner-not-enrolled"
+
+
+def aged_owner(owner: Callable[[Path], str | None]) -> Callable[[Path], str | None]:
+    """Let a never-enrolled tree pass the owner check while it stays aged.
+
+    An unenrolled tree has no registered run to observe: the same registry
+    evidence as one whose runs all ended. Every other owner reason still refuses,
+    and unregistered processes stay the residual risk each pass reports. Used at
+    judgement and at removal, so the tree must still be aged when it goes.
+    """
+    def check(path: Path) -> str | None:
+        reason = owner(path)
+        return None if reason == NOT_ENROLLED and aged(path) else reason
+
+    return check
+
+
 def unfinished(path: Path, found: list[tuple[str, int]], slug: str,
                reference_finished: Callable[[str, int], tuple[bool, str]],
                ) -> tuple[str | None, str]:

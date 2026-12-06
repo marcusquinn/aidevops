@@ -3,8 +3,9 @@
 """Stage 2 of the reclaim sweep: archive, verify, then remove (GH#38394).
 
 Runs only after stage 1 has judged every candidate in the pass, and only for
-``archive`` decisions: finished work whose owners have all ended but whose local
-state (uncommitted changes or unpushed commits) removal would discard.
+``archive`` decisions: finished or aged (``review.AGED``) work whose owners have
+all ended but whose local state (uncommitted changes or unpushed commits) removal
+would discard.
 
 Each tree is archived with ``worktree-archive-helper.sh archive --bundle-commits``,
 so the archive carries its own commits and depends only on its base on the
@@ -31,6 +32,7 @@ from ..preservation import run_helper
 from .decision import ARCHIVED, REMOVED, cas_verify, record
 from .host import common_directory, git, remove
 from .progress import remember
+from .review import aged_owner
 
 if TYPE_CHECKING:
     from ..storage import LifecycleRegistry
@@ -169,6 +171,9 @@ def _archive_and_remove(path: Path, verdict: dict, current: Pass, receipt: dict,
     """Archive, journal and remove one tree; return its repository on removal."""
     digest = verdict.get("fingerprint")
     owner = current.owner
+    if owner is not None and verdict.get("aged"):
+        # Judged with ``aged_owner`` (GH#41686); removal re-checks the same way.
+        owner = aged_owner(owner)
     preserved = None
     if owner is None or digest is None:
         verdict["removal"] = ("owner-observation-unavailable" if owner is None

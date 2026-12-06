@@ -358,7 +358,7 @@ class EvidenceTests(GitFixture):
 
     def test_aged_tree_still_refuses_owners_locks_and_foreign_remotes(self):
         tree = self.aged_unnamed()
-        for reason in ("owner-alive", "owner-not-enrolled"):
+        for reason in ("owner-alive", "owner-unobservable", "owner-registry-unreadable"):
             self.assertEqual(self.decide(path=tree, owner=owner_reporting(reason))["reason"],
                              reason)
         git(self.canonical, "worktree", "lock", str(tree))
@@ -372,6 +372,28 @@ class EvidenceTests(GitFixture):
                          (True, "nothing-to-lose"))
         active = self.worktree_idle("repo-manual-active", idle=60)
         self.assertEqual(review.idle_verifier("aged-idle")(active), (False, "aged-active"))
+
+    def test_aged_tree_never_enrolled_is_authorized(self):
+        # A never-enrolled tree has no registered run, like one whose runs ended.
+        not_enrolled = owner_reporting("owner-not-enrolled")
+        verdict = self.decide(path=self.aged_unnamed(), owner=not_enrolled)
+        self.assertEqual((verdict["authorized"], verdict["reason"], verdict["aged"]),
+                         (True, "aged-idle", True), verdict)
+
+    def test_young_tree_never_enrolled_still_refuses(self):
+        tree = self.worktree_idle("repo-gh4242-young", idle=review.AGED_IDLE_SECONDS - 86400)
+        verdict = self.decide(path=tree, owner=owner_reporting("owner-not-enrolled"),
+                              cache={("gh", 4242, SLUG): (True, "issue-4242-closed")})
+        self.assertEqual((verdict["authorized"], verdict["reason"], verdict["aged"]),
+                         (False, "owner-not-enrolled", False), verdict)
+
+    def test_never_enrolled_removal_recheck_refuses_once_active(self):
+        check = review.aged_owner(owner_reporting("owner-not-enrolled"))
+        tree = self.aged_unnamed()
+        self.assertIsNone(check(tree))
+        active = self.worktree_idle("repo-manual-active", idle=60)
+        self.assertEqual(check(active), "owner-not-enrolled")
+        self.assertEqual(review.aged_owner(owner_reporting("owner-alive"))(tree), "owner-alive")
 
     def test_open_pull_request_still_refuses_outside_review_trees(self):
         tree = self.worktree_idle("repo-pr9001-ci-repair-fixture")
@@ -533,6 +555,22 @@ class StoreOwner:
         return None
 
 
+class NotEnrolledOwner(StoreOwner):
+    """A real registry that has never enrolled the tree (GH#41686)."""
+
+    def __call__(self, path):
+        return "owner-not-enrolled"
+
+
+def age(tree, idle=review.AGED_IDLE_SECONDS + 60):
+    """Backdate a worktree's Git HEAD and index so it reads as quiet for ``idle``."""
+    metadata = host.metadata_directory(tree)
+    moment = time.time() - idle
+    for entry in ("HEAD", "index"):
+        if (metadata / entry).exists():
+            os.utime(metadata / entry, (moment, moment))
+
+
 class DecisionTests(GitFixture):
     """Three-way decision, fingerprint CAS and journaled authorization (GH#38348)."""
 
@@ -660,6 +698,21 @@ class DecisionTests(GitFixture):
         self.assertEqual((receipt["archive_queued"], receipt["refused"], receipt["removed"]),
                          (1, 0, 0))
         self.assertEqual(self.reclaim_events(), [])
+        self.assertTrue(self.worktree.exists())
+
+    def test_aged_never_enrolled_tree_is_removed(self):
+        age(self.worktree)
+        receipt = reclaim.new_receipt(self.root, dry_run=False)
+        reclaim.reclaim_one(self.worktree, self.a_pass(owner=NotEnrolledOwner(self.store)),
+                            receipt)
+        self.assertEqual(receipt["results"][0]["removal"], "removed", receipt["results"][0])
+        self.assertFalse(self.worktree.exists())
+
+    def test_young_never_enrolled_tree_is_refused(self):
+        receipt = reclaim.new_receipt(self.root, dry_run=False)
+        reclaim.reclaim_one(self.worktree, self.a_pass(owner=NotEnrolledOwner(self.store)),
+                            receipt)
+        self.assertEqual(receipt["results"][0]["decision"], decision.REFUSE)
         self.assertTrue(self.worktree.exists())
 
     def test_removal_refuses_without_a_journal(self):
@@ -941,6 +994,15 @@ class ArchiveStageTests(GitFixture):
         archive = Path(verdict["archive"]["path"])
         self.assertTrue((archive / "commits.bundle").is_file())
         self.assertEqual([m["remote_branch_state"] for m in self.manifests()], ["bundled"])
+
+    def test_aged_never_enrolled_tree_with_local_state_is_archived_then_removed(self):
+        self.publish_commit_and_dirty()
+        age(self.worktree)
+        receipt, _ = self.run_pass(self.a_pass(owner=NotEnrolledOwner(self.store)))
+        verdict = receipt["results"][0]
+        self.assertEqual(verdict["removal"], "removed", verdict)
+        self.assertEqual((receipt["archived"], receipt["removed"]), (1, 1))
+        self.assertFalse(self.worktree.exists())
 
     def archive_then_write(self, name, content):
         """Run one pass that writes ``name`` right after the archive is captured."""
