@@ -15,21 +15,18 @@ const agentsDirectory = path.join(repositoryRoot, ".agents");
 const runtimeHelper = path.join(agentsDirectory, "scripts/team-interface-buzz-runtime.py");
 const privateTempParent = process.env.AIDEVOPS_TEMP_DIR
   || path.join(os.homedir(), ".aidevops/.agent-workspace/tmp");
-// Installed OpenCode ACP startup can exceed 60s on a heavily loaded host
-// (GH#41564); allow a larger per-response budget without changing the default.
-const requestedAcpTimeout = Number.parseInt(process.env.AIDEVOPS_TEST_ACP_TIMEOUT_MS || "", 10);
-const ACP_RESPONSE_TIMEOUT_MS = Number.isInteger(requestedAcpTimeout) && requestedAcpTimeout > 0
-  ? requestedAcpTimeout
-  : 60000;
-
 // Child processes belong to the fixture, not the invoking runtime's registry.
 // Apply deliberate fixture overrides after filtering, without mutating the parent.
 const fixtureEnvironment = {...process.env};
+const inheritedExactKeys = new Set([
+  "OPENCODE_SESSION_ID",
+  "AIDEVOPS_OPENCODE_SESSION_ID",
+  // Remote interactive mode rejects inherited inline config injected by a host OpenCode session.
+  "OPENCODE_CONFIG_CONTENT",
+]);
+const inheritedKeyPrefixes = ["AIDEVOPS_LIFECYCLE_", "OPENCODE_PID"];
 for (const key of Object.keys(fixtureEnvironment)) {
-  if (key.startsWith("AIDEVOPS_LIFECYCLE_")
-    || key === "OPENCODE_SESSION_ID"
-    || key === "AIDEVOPS_OPENCODE_SESSION_ID"
-    || key.startsWith("OPENCODE_PID")) {
+  if (inheritedExactKeys.has(key) || inheritedKeyPrefixes.some((prefix) => key.startsWith(prefix))) {
     delete fixtureEnvironment[key];
   }
 }
@@ -38,6 +35,16 @@ for (const key of Object.keys(fixtureEnvironment)) {
 const nativeGitLookup = spawnSync("/bin/sh", ["-c", "command -p -v git"], {encoding: "utf8"});
 const NATIVE_GIT = nativeGitLookup.stdout.trim();
 assert.ok(nativeGitLookup.status === 0 && NATIVE_GIT, "Native Git is unavailable on the system PATH");
+
+// Explicit env override wins; otherwise scale 60s by 1-minute load per CPU (idle hosts
+// keep 60s), capped at 10x. Installed OpenCode startup is slow under load.
+function resolveAcpTimeoutMs() {
+  const override = Number(process.env.AIDEVOPS_TEST_ACP_TIMEOUT_MS);
+  if (Number.isFinite(override) && override > 0) return override;
+  const loadPerCpu = os.loadavg()[0] / Math.max(1, os.cpus().length);
+  return Math.round(60000 * Math.min(10, Math.max(1, Math.ceil(loadPerCpu))));
+}
+const acpTimeoutMs = resolveAcpTimeoutMs();
 
 function requireSuccess(result, label) {
   assert.equal(result.status, 0, `${label} failed:\n${result.stderr || result.error || "unknown error"}`);
@@ -51,50 +58,98 @@ function git(cwd, argumentsList, label) {
   }), label);
 }
 
+// "close" fires after stdout/stderr drain; bound the wait in case a grandchild holds the pipes.
+function exitAfterDrain(child) {
+  const exitedRaw = once(child, "exit");
+  const closed = once(child, "close");
+  return exitedRaw.then(async (result) => {
+    await Promise.race([
+      closed,
+      new Promise((resolveDrain) => setTimeout(resolveDrain, 2000).unref()),
+    ]);
+    return result;
+  });
+}
+
+function captureStderr(child, tail) {
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk) => {
+    tail.stderr = `${tail.stderr}${chunk}`.slice(-(8 * 1024 * 1024));
+  });
+}
+
+function parseJsonLines(stream, onMessage) {
+  let buffer = "";
+  stream.setEncoding("utf8");
+  stream.on("data", (chunk) => {
+    buffer += chunk;
+    let newline = buffer.indexOf("\n");
+    while (newline !== -1) {
+      const line = buffer.slice(0, newline);
+      buffer = buffer.slice(newline + 1);
+      if (line) onMessage(JSON.parse(line));
+      newline = buffer.indexOf("\n");
+    }
+  });
+}
+
+function timeoutError(id, stderr) {
+  return new Error(
+    `ACP response ${id} timed out after ${acpTimeoutMs}ms `
+    + `(override with AIDEVOPS_TEST_ACP_TIMEOUT_MS; loadavg=${os.loadavg()[0].toFixed(1)}, `
+    + `cpus=${os.cpus().length}); stderr tail:\n${stderr.slice(-4000)}`,
+  );
+}
+
+function createResponseTracker(child, tail, exited) {
+  const responses = [];
+  const waiters = new Map();
+  let exitFailure;
+  parseJsonLines(child.stdout, (message) => {
+    responses.push(message);
+    waiters.get(message.id)?.(message);
+    waiters.delete(message.id);
+  });
+  // Fail fast with the child's stderr if it exits before answering, instead of waiting out the budget.
+  const exitWatcher = exited.then(([code, signal]) => {
+    exitFailure = `ACP child exited (code=${code}, signal=${signal}) before responding; stderr tail:\n${tail.stderr.slice(-4000)}`;
+    for (const waiter of waiters.values()) waiter({error: {message: exitFailure}});
+    waiters.clear();
+  });
+  const findSettled = (id) => {
+    const existing = responses.find((message) => message.id === id);
+    if (existing) return existing;
+    return exitFailure ? {error: {message: exitFailure}} : undefined;
+  };
+  const waitForResponse = (id) => new Promise((resolveResponse, rejectResponse) => {
+    const settled = findSettled(id);
+    if (settled) {
+      resolveResponse(settled);
+      return;
+    }
+    const timer = setTimeout(() => {
+      waiters.delete(id);
+      child.kill("SIGKILL");
+      rejectResponse(timeoutError(id, tail.stderr));
+    }, acpTimeoutMs);
+    waiters.set(id, (message) => {
+      clearTimeout(timer);
+      resolveResponse(message);
+    });
+  });
+  return {exitWatcher, responses, waitForResponse};
+}
+
 async function exchangeAcpStartup({command, cwd, environment, initialize, sessionNew, sessionPrompt}) {
   const child = spawn(command, [], {
     cwd,
     env: environment,
     stdio: ["pipe", "pipe", "pipe"],
   });
-  let stderr = "";
-  let stdoutBuffer = "";
-  const responses = [];
-  const responseWaiters = new Map();
-  child.stderr.setEncoding("utf8");
-  child.stderr.on("data", (chunk) => {
-    stderr = `${stderr}${chunk}`.slice(-(8 * 1024 * 1024));
-  });
-  child.stdout.setEncoding("utf8");
-  child.stdout.on("data", (chunk) => {
-    stdoutBuffer += chunk;
-    while (stdoutBuffer.includes("\n")) {
-      const newline = stdoutBuffer.indexOf("\n");
-      const line = stdoutBuffer.slice(0, newline);
-      stdoutBuffer = stdoutBuffer.slice(newline + 1);
-      if (!line) continue;
-      const message = JSON.parse(line);
-      responses.push(message);
-      responseWaiters.get(message.id)?.(message);
-      responseWaiters.delete(message.id);
-    }
-  });
-  const exited = once(child, "exit");
-  const waitForResponse = (id) => new Promise((resolveResponse, rejectResponse) => {
-    const existing = responses.find((message) => message.id === id);
-    if (existing) {
-      resolveResponse(existing);
-      return;
-    }
-    const timer = setTimeout(() => {
-      responseWaiters.delete(id);
-      rejectResponse(new Error(`ACP response ${id} timed out after ${ACP_RESPONSE_TIMEOUT_MS}ms: ${stderr}`));
-    }, ACP_RESPONSE_TIMEOUT_MS);
-    responseWaiters.set(id, (message) => {
-      clearTimeout(timer);
-      resolveResponse(message);
-    });
-  });
+  const tail = {stderr: ""};
+  captureStderr(child, tail);
+  const exited = exitAfterDrain(child);
+  const {exitWatcher, responses, waitForResponse} = createResponseTracker(child, tail, exited);
   child.stdin.write(`${JSON.stringify(initialize)}\n`);
   const initializeResponse = await waitForResponse(initialize.id);
   child.stdin.write(`${JSON.stringify(sessionNew)}\n`);
@@ -107,9 +162,9 @@ async function exchangeAcpStartup({command, cwd, environment, initialize, sessio
   const promptResponse = await waitForResponse(boundPrompt.id);
   child.stdin.end();
   const killTimer = setTimeout(() => child.kill("SIGTERM"), 5000);
-  await exited;
+  await exitWatcher;
   clearTimeout(killTimer);
-  return {initializeResponse, promptResponse, responses, sessionResponse, stderr};
+  return {initializeResponse, promptResponse, responses, sessionResponse, stderr: tail.stderr};
 }
 
 const version = spawnSync("opencode", ["--version"], {

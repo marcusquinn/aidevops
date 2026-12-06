@@ -31,6 +31,46 @@ const pluginPath = fs.realpathSync(path.join( // nosemgrep
 const pluginUrl = pathToFileURL(pluginPath).href;
 const MAX_ACP_OUTPUT_BYTES = 64 * 1024;
 
+// Explicit env override wins; otherwise scale the base budget by 1-minute load per CPU
+// (idle hosts keep the base), capped at 10x. Installed OpenCode startup is slow under load.
+function resolveTimeoutMs(overrideName, baseMs) {
+  const override = Number(process.env[overrideName]);
+  if (Number.isFinite(override) && override > 0) return Math.ceil(override);
+  const loadPerCpu = os.loadavg()[0] / Math.max(1, os.cpus().length);
+  return Math.round(baseMs * Math.min(10, Math.max(1, Math.ceil(loadPerCpu))));
+}
+
+function describeDebugResult(result, timeoutMs) {
+  return JSON.stringify({
+    status: result.status,
+    signal: result.signal,
+    error: result.error?.message,
+    timeoutMs,
+    stdoutBytes: result.stdout?.length ?? 0,
+    stdoutHead: result.stdout?.slice(0, 500),
+    stderrTail: result.stderr?.slice(-2000),
+  });
+}
+
+function readEffectiveConfig({environment, projectRoot}) {
+  const timeoutMs = resolveTimeoutMs("AIDEVOPS_TEST_OPENCODE_DEBUG_TIMEOUT_MS", 60000);
+  const result = spawnSync("opencode", ["debug", "config", "--log-level", "ERROR"], {
+    cwd: projectRoot,
+    encoding: "utf8",
+    env: environment,
+    maxBuffer: 8 * 1024 * 1024,
+    timeout: timeoutMs,
+  });
+  const report = describeDebugResult(result, timeoutMs);
+  assert.equal(result.status, 0, `opencode debug config failed: ${report}`);
+  assert.ok(result.stdout.trim(), `opencode debug config printed no config: ${report}`);
+  try {
+    return JSON.parse(result.stdout);
+  } catch (error) {
+    return assert.fail(`opencode debug config printed invalid JSON (${error.message}): ${report}`);
+  }
+}
+
 async function assertHealthyAcpStartup({cwd, environment}) {
   const child = spawn("opencode", ["acp", "--cwd", cwd], {
     cwd,
@@ -190,19 +230,7 @@ try {
     XDG_DATA_HOME: path.join(runtimeRoot, "data"),
     XDG_STATE_HOME: path.join(runtimeRoot, "state"),
   };
-  const debugResult = spawnSync(
-    "opencode",
-    ["debug", "config", "--log-level", "ERROR"],
-    {
-      cwd: projectRoot,
-      encoding: "utf8",
-      env: environment,
-      maxBuffer: 8 * 1024 * 1024,
-      timeout: 60000,
-    },
-  );
-  assert.equal(debugResult.status, 0, debugResult.stderr);
-  const effectiveConfig = JSON.parse(debugResult.stdout);
+  const effectiveConfig = readEffectiveConfig({environment, projectRoot});
   assert.equal(
     effectiveConfig.default_agent,
     overlay.agent.display_name,
