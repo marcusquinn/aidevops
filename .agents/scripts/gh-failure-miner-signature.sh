@@ -15,6 +15,18 @@
 [[ -n "${_GH_FAILURE_MINER_SIGNATURE_LIB_LOADED:-}" ]] && return 0
 _GH_FAILURE_MINER_SIGNATURE_LIB_LOADED=1
 
+# Signature used when no failed-job log could be fetched (expired logs, rate limit).
+GFM_SIG_NO_FAILED_LOG_OUTPUT="no_failed_log_output"
+
+# Returns 0 when the signature says nothing about the failure itself (GH#41720):
+# the same run can yield it on one pass and a real signature on another, so it
+# must never open a new issue when an open miner issue covers the workflow.
+is_non_identifying_signature() {
+	local signature="$1"
+	[[ "$signature" == "$GFM_SIG_NO_FAILED_LOG_OUTPUT" ]]
+	return $?
+}
+
 iso_hours_ago() {
 	local since_hours="$1"
 	if [[ "$(uname -s)" == "Darwin" ]]; then
@@ -223,7 +235,7 @@ extract_failure_signature() {
 		fi
 	fi
 	if [[ -z "$logs" ]]; then
-		printf '%s' "no_failed_log_output"
+		printf '%s' "$GFM_SIG_NO_FAILED_LOG_OUTPUT"
 		return 0
 	fi
 	filtered_logs=$(filter_signature_noise_lines "$logs")

@@ -417,6 +417,29 @@ close_if_duplicate_signal() {
 	return 0
 }
 
+# GH#41720: the same run can be re-filed under a different signature (and so a
+# different signal tag). Returns 0 when an open miner issue already cites one of
+# the cluster's workflow run IDs, or (for a non-identifying signature) already
+# covers the same workflow; prints that issue number. 1 = none, 2 = lookup failed.
+open_issue_covers_cluster() {
+	local repo_slug="$1"
+	local cluster_json="$2"
+	local check_name="$3"
+	local signature="$4"
+	local run_ids raw match
+	run_ids=$(printf '%s\n' "$cluster_json" | jq -c '[(.examples // [])[] | [.run_url, .details_url, .source_url, .source_ref] | .[] | strings | scan("actions/runs/([0-9]+)") | .[0]] | unique') || return 2
+	raw=$(gh issue list --repo "$repo_slug" --state open --label "$GFM_SOURCE_LABEL" --json number,body --limit 100 2>/dev/null) || return 2
+	match=$(printf '%s\n' "$raw" | jq -r --argjson runs "$run_ids" --arg check "$check_name" --argjson loose "$(is_non_identifying_signature "$signature" && echo true || echo false)" '
+		[.[] | . as $i | ($i.body // "") as $b
+		 | select(
+			(any($runs[]; . as $r | $b | test("actions/runs/" + $r + "([^0-9]|$)")))
+			or ($loose and ($b | contains("Pattern: `" + $check + "`")))
+		 ) | $i.number] | min // empty') || return 2
+	[[ -n "$match" ]] || return 1
+	printf '%s\n' "$match"
+	return 0
+}
+
 is_qlty_empty_sarif_signature() {
 	local check_name="$1"
 	local signature="$2"
@@ -525,6 +548,7 @@ should_skip_code_defect_cluster() {
 	local signature="$3"
 	local signal_tag="$4"
 	local newest_event_at="${5:-}"
+	local cluster_json="${6:-}"
 	if is_obsolete_qlty_empty_sarif_cluster "$check_name" "$signature"; then
 		echo "Skipping cluster for ${check_name} - empty SARIF failure signature is already handled by qlty-smell-threshold-helper.sh"
 		return 0
@@ -537,6 +561,17 @@ should_skip_code_defect_cluster() {
 	elif [[ "$exists_rc" -eq 0 ]]; then
 		echo "Skipping cluster for ${check_name} - existing open issue with ${signal_tag}"
 		return 0
+	fi
+	if [[ -n "$cluster_json" ]]; then
+		local cover_rc=0 cover_issue
+		cover_issue=$(open_issue_covers_cluster "$repo_slug" "$cluster_json" "$check_name" "$signature") || cover_rc=$?
+		if [[ "$cover_rc" -eq 2 ]]; then
+			echo "Skipping cluster for ${check_name} - lookup_failed (run_id coverage)"
+			return 0
+		elif [[ "$cover_rc" -eq 0 ]]; then
+			echo "Skipping cluster for ${check_name} - suppressed: duplicate_of_#${cover_issue} (open miner issue covers same run/workflow)"
+			return 0
+		fi
 	fi
 	if closed_issue_covers_signal "$repo_slug" "$signal_tag" "$newest_event_at"; then
 		echo "Skipping cluster for ${check_name} - suppressed: closed_after_newest_event (${signal_tag})"
@@ -643,7 +678,7 @@ create_systemic_issues() {
 		pattern_id=$(compute_pattern_id "${repo_slug}|${check_name}|${signature}")
 		local signal_tag="gh-failure-miner:${pattern_id}"
 
-		if should_skip_code_defect_cluster "$repo_slug" "$check_name" "$signature" "$signal_tag" "$newest_event_at"; then
+		if should_skip_code_defect_cluster "$repo_slug" "$check_name" "$signature" "$signal_tag" "$newest_event_at" "$cluster_json"; then
 			idx=$((idx + 1))
 			continue
 		fi
