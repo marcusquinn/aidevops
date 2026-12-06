@@ -256,12 +256,12 @@ _dispatch_disk_admission() {
 	local repo_slug="$2"
 	local capacity_path="$3"
 	local repo_path="$4"
-	local capacity_rc=0 reserved_kb=0 reservation_epoch=""
+	local capacity_rc=0 reserved_kb=0
 	reserved_kb=$(aidevops_disk_reservation_total_kb) || reserved_kb=0
 	AIDEVOPS_DISK_QUOTA_SOFT_POLICY="${AIDEVOPS_DISK_QUOTA_SOFT_POLICY:-block}" \
 		aidevops_worktree_capacity_check "$capacity_path" "$repo_path" "$reserved_kb" || capacity_rc=$?
 	if [[ "$capacity_rc" -eq 0 ]]; then
-		reservation_epoch=$(aidevops_disk_reservation_admit "${repo_slug}#${issue_number}") || capacity_rc=$?
+		aidevops_disk_reservation_admit "${repo_slug}#${issue_number}" || capacity_rc=$?
 		[[ "$capacity_rc" -ne 2 ]] || AIDEVOPS_DISK_CAPACITY_REASON="quota-reservation-unavailable"
 	fi
 	if [[ "$capacity_rc" -ne 0 ]]; then
@@ -271,8 +271,8 @@ _dispatch_disk_admission() {
 		echo "[dispatch_with_dedup] Dispatch blocked for #${issue_number} in ${repo_slug}: disk space critical (reason=${AIDEVOPS_DISK_CAPACITY_REASON}, available=${AIDEVOPS_DISK_CAPACITY_AVAILABLE_KB}KB/${AIDEVOPS_DISK_CAPACITY_AVAILABLE_PERCENT}%, require at least ${AIDEVOPS_MIN_WORKTREE_FREE_KB:-5242880}KB and ${AIDEVOPS_MIN_WORKTREE_FREE_PERCENT:-5}% = ${AIDEVOPS_DISK_PERCENT_FLOOR_KB}KB after the large-volume ceiling; quota soft_exceeded=${AIDEVOPS_DISK_QUOTA_SOFT_EXCEEDED:-0} admission_headroom=${AIDEVOPS_DISK_QUOTA_ADMISSION_HEADROOM_KB:-0}KB footprint_floor=${AIDEVOPS_DISK_FOOTPRINT_FLOOR_KB:-0}KB reserved=${AIDEVOPS_DISK_RESERVED_KB:-0}KB)" >>"$LOGFILE"
 		return 1
 	fi
-	if [[ -n "$reservation_epoch" ]]; then
-		_dispatch_disk_reservation_epoch="$reservation_epoch"
+	if [[ -n "${AIDEVOPS_DISK_RESERVATION_EPOCH:-}" ]]; then
+		_dispatch_disk_reservation_epoch="$AIDEVOPS_DISK_RESERVATION_EPOCH"
 		_dispatch_disk_reservation_kb="$AIDEVOPS_DISK_FOOTPRINT_KB"
 		echo "[dispatch_with_dedup] Disk reservation for #${issue_number} in ${repo_slug}: footprint=${AIDEVOPS_DISK_FOOTPRINT_KB}KB floor=${AIDEVOPS_DISK_FOOTPRINT_FLOOR_KB}KB admission_headroom=${AIDEVOPS_DISK_QUOTA_ADMISSION_HEADROOM_KB}KB already_reserved=${AIDEVOPS_DISK_RESERVED_KB}KB" >>"$LOGFILE"
 	fi

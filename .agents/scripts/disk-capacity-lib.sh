@@ -53,6 +53,7 @@ _aidevops_disk_admission_reset() {
 	AIDEVOPS_DISK_FOOTPRINT_FLOOR_KB=0
 	AIDEVOPS_DISK_RESERVED_KB=0
 	AIDEVOPS_DISK_CAPACITY_WARNING=""
+	AIDEVOPS_DISK_RESERVATION_EPOCH=""
 	return 0
 }
 _aidevops_disk_admission_reset
@@ -709,14 +710,18 @@ _aidevops_disk_reservation_prune() {
 # last successful aidevops_worktree_capacity_check (with repo_path). Under the
 # ledger lock: refuse with "quota-below-footprint" when the quota admission
 # headroom minus every unexpired reservation no longer covers the footprint
-# floor, otherwise append "+footprint". Prints the reservation epoch on
-# success (pass it to aidevops_disk_reservation_release). Returns 0 with no
-# output when nothing needs reserving, 1 when refused and 2 when the ledger
-# is unavailable (callers fail closed; the next cycle retries).
+# floor, otherwise append "+footprint". On success sets
+# AIDEVOPS_DISK_RESERVATION_EPOCH (pass it to
+# aidevops_disk_reservation_release); it stays empty when nothing needs
+# reserving. Call it directly, not in a subshell, so the refusal reason and
+# epoch reach the caller. Returns 0 when admitted or nothing needs
+# reserving, 1 when refused and 2 when the ledger is unavailable (callers
+# fail closed; the next cycle retries).
 aidevops_disk_reservation_admit() {
 	local label="${1:-dispatch}"
 	local ledger="" lock_dir="" now="" reserved_kb=0 rc=0
 	local footprint_kb="${AIDEVOPS_DISK_FOOTPRINT_KB:-0}"
+	AIDEVOPS_DISK_RESERVATION_EPOCH=""
 	[[ "$footprint_kb" =~ ^[0-9]+$ && "$footprint_kb" -gt 0 ]] || return 0
 	[[ "${AIDEVOPS_DISK_QUOTA_STATE:-}" == limited ]] || return 0
 	label=$(printf '%s' "$label" | tr -c 'A-Za-z0-9_.#/-' '_')
@@ -734,7 +739,7 @@ aidevops_disk_reservation_admit() {
 		rc=1
 	elif printf '%s %s %s\n' "$now" "$footprint_kb" "$label" >>"$ledger" 2>/dev/null; then
 		_aidevops_disk_reservation_prune "$ledger" "$now"
-		printf '%s\n' "$now"
+		AIDEVOPS_DISK_RESERVATION_EPOCH="$now"
 	else
 		rc=2
 	fi
