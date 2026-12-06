@@ -1212,6 +1212,11 @@ _pc_classify_orphan_sibling_dir() {
 	local candidate_path="$2"
 	local now_epoch="$3"
 	[[ -d "$candidate_path" ]] || return 1
+	# GH#41694: a path in the pass's registration snapshot is registered. The
+	# shortcut only retains; unlisted paths still get every fresh check below.
+	if [[ "${_PC_ORPHAN_REGISTERED_SNAPSHOT:-}" == *$'\n'"$candidate_path"$'\n'* ]]; then
+		return 1
+	fi
 
 	local repo_parent="" central_base="" in_scope=0
 	repo_parent=$(dirname "$rp_orphan")
@@ -1297,19 +1302,113 @@ _pc_orphan_trash_succeeded() {
 }
 
 #######################################
+# Sibling name prefixes for a repo: the legacy canonical basename, then the
+# producer name from aidevops_repo_worktree_name, which is `<owner>-<repo>`
+# for owner-based layouts (GH#41694). A prefix equal to the basename is
+# printed once.
+#
+# Args:
+#   $1 - rp_orphan: canonical repo path
+# Outputs: one prefix per line
+# Returns: 0 always
+#######################################
+_pc_orphan_sibling_prefixes() {
+	local rp_orphan="$1"
+	local legacy_prefix="" producer_prefix=""
+	legacy_prefix=$(basename "$rp_orphan")
+	[[ -n "$legacy_prefix" ]] && printf '%s\n' "$legacy_prefix"
+	if declare -F aidevops_repo_worktree_name >/dev/null 2>&1; then
+		producer_prefix=$(aidevops_repo_worktree_name "$rp_orphan" 2>/dev/null) || producer_prefix=""
+	fi
+	if [[ -n "$producer_prefix" && "$producer_prefix" != "$legacy_prefix" ]]; then
+		printf '%s\n' "$producer_prefix"
+	fi
+	return 0
+}
+
+#######################################
+# Run every Pass 4 gate for one sibling candidate and trash it when all pass.
+# Local classification runs before the ci-repair PR lookup, so registered or
+# young trees cost no GitHub call, and an otherwise-eligible tree held only by
+# a non-terminal PR logs why it stays (GH#41694).
+#
+# Args:
+#   $1 - rp_orphan: canonical repo path
+#   $2 - repo_slug: owner/repo
+#   $3 - prefix: sibling name prefix
+#   $4 - candidate_path: sibling path
+#   $5 - now_epoch: current Unix timestamp
+# Returns: 0 when moved to trash, 1 otherwise
+#######################################
+_pc_orphan_sibling_try_trash() {
+	local rp_orphan="$1"
+	local repo_slug="$2"
+	local prefix="$3"
+	local candidate_path="$4"
+	local now_epoch="$5"
+	local candidate_name="" reason="" pr_number=""
+	[[ -d "$candidate_path" ]] || return 1
+	candidate_name=$(basename "$candidate_path")
+	_pc_orphan_sibling_name_allowed "$prefix" "$candidate_name" || return 1
+	reason=$(_pc_classify_orphan_sibling_dir "$rp_orphan" "$candidate_path" "$now_epoch") || return 1
+	if ! _pc_orphan_sibling_pr_state_allowed "$repo_slug" "$prefix" "$candidate_name"; then
+		pr_number=$(_pc_ci_repair_pr_from_sibling_name "$prefix" "$candidate_name" 2>/dev/null) || pr_number="unknown"
+		log_worktree_removal_event "$_WTAR_SKIPPED" "$_WTAR_PC_CALLER" "$candidate_path" "ci-repair-pr${pr_number}-not-terminal" "$_PC_REMOVAL_SKIPPED"
+		return 1
+	fi
+	_pc_orphan_trash_allowed "$candidate_path" || return 1
+	echo "[pulse-wrapper] Orphan dir cleanup ($prefix): moving $candidate_path to trash — $reason" >>"$LOGFILE"
+	if _pc_trash_orphan_dir "$candidate_path"; then
+		_pc_orphan_trash_succeeded "$candidate_path"
+		log_worktree_removal_event "$_WTAR_REMOVED" "$_WTAR_PC_CALLER" "$candidate_path" "$reason" "trash"
+		return 0
+	fi
+	_pc_orphan_trash_failed "$candidate_path"
+	return 1
+}
+
+#######################################
+# Set _PC_ORPHAN_REGISTERED_SNAPSHOT to a repo's registered worktree paths from
+# one `git worktree list`, newline-delimited and newline-wrapped (GH#41694).
+# Without it, classification listed every worktree once per sibling candidate:
+# O(n^2) git calls on a host with hundreds of linked worktrees.
+#
+# Args:
+#   $1 - rp_orphan: canonical repo path
+# Returns: 0 always (a failed listing leaves the snapshot empty: no shortcut)
+#######################################
+_pc_orphan_registered_snapshot() {
+	local rp_orphan="$1"
+	local wt_line="" snapshot=$'\n'
+	_PC_ORPHAN_REGISTERED_SNAPSHOT=""
+	while IFS= read -r wt_line; do
+		if [[ "$wt_line" == "worktree "* ]]; then
+			snapshot="${snapshot}${wt_line#worktree }"$'\n'
+		fi
+	done < <(git -C "$rp_orphan" worktree list --porcelain 2>/dev/null)
+	_PC_ORPHAN_REGISTERED_SNAPSHOT="$snapshot"
+	return 0
+}
+
+#######################################
 # Trash stale sibling directories left behind after git worktree metadata loss.
 #
 # Args:
 #   $1 - repos_json: managed repo registry
 #   $2 - now_epoch: current Unix timestamp
+#   $3 - budget_seconds: optional; stop before the next candidate once spent
+#        (0 or empty = unbounded). A stopped pass resumes from the start.
 # Outputs: number of directories moved to trash
 # Returns: 0 always
 #######################################
 _pc_cleanup_orphan_sibling_dirs() {
 	local repos_json="$1"
 	local now_epoch="$2"
-	local moved_count=0
+	local budget="${3:-0}"
+	local moved_count=0 deadline=0
 	[[ -f "$repos_json" ]] && command -v jq >/dev/null 2>&1 || { echo 0; return 0; }
+	[[ "$budget" =~ ^[0-9]+$ ]] || budget=0
+	[[ "$budget" -eq 0 ]] || deadline=$((SECONDS + budget))
 
 	local repo_records_orphan
 	repo_records_orphan=$(jq -r '.initialized_repos[] | select((.local_only // false) == false) | [(.path // ""), (.slug // "")] | @tsv' "$repos_json" 2>/dev/null || printf '')
@@ -1325,48 +1424,34 @@ _pc_cleanup_orphan_sibling_dirs() {
 	while IFS=$'\t' read -r rp_orphan repo_slug_orphan; do
 		[[ -z "$rp_orphan" ]] && continue
 		[[ -d "$rp_orphan/.git" || -f "$rp_orphan/.git" ]] || continue
-		local repo_parent="" repo_name="" candidate_path="" candidate_name="" reason="" central_base=""
+		local repo_parent="" prefix="" candidate_path="" sibling_dir=""
+		local -a sibling_dirs=() prefixes=()
 		repo_parent=$(dirname "$rp_orphan")
-		repo_name=$(basename "$rp_orphan")
-		[[ -d "$repo_parent" && -n "$repo_name" ]] || continue
-		for candidate_path in "$repo_parent/$repo_name"-* "$repo_parent/$repo_name".*; do
-			[[ -d "$candidate_path" ]] || continue
-			candidate_name=$(basename "$candidate_path")
-			_pc_orphan_sibling_name_allowed "$repo_name" "$candidate_name" || continue
-			_pc_orphan_sibling_pr_state_allowed "$repo_slug_orphan" "$repo_name" "$candidate_name" || continue
-			if reason=$(_pc_classify_orphan_sibling_dir "$rp_orphan" "$candidate_path" "$now_epoch"); then
-				_pc_orphan_trash_allowed "$candidate_path" || continue
-				echo "[pulse-wrapper] Orphan dir cleanup ($repo_name): moving $candidate_path to trash — $reason" >>"$LOGFILE"
-				if _pc_trash_orphan_dir "$candidate_path"; then
-					_pc_orphan_trash_succeeded "$candidate_path"
-					log_worktree_removal_event "$_WTAR_REMOVED" "$_WTAR_PC_CALLER" "$candidate_path" "$reason" "trash"
-					moved_count=$((moved_count + 1))
-				else
-					_pc_orphan_trash_failed "$candidate_path"
-				fi
-			fi
+		[[ -d "$repo_parent" ]] || continue
+		sibling_dirs=("$repo_parent")
+		for scan_base in ${scan_bases[@]+"${scan_bases[@]}"}; do
+			[[ -d "$scan_base" && "$scan_base" != "$repo_parent" ]] && sibling_dirs+=("$scan_base")
 		done
-		for central_base in ${scan_bases[@]+"${scan_bases[@]}"}; do
-			[[ -d "$central_base" && "$central_base" != "$repo_parent" ]] || continue
-			for candidate_path in "$central_base/$repo_name"-* "$central_base/$repo_name".*; do
-				[[ -d "$candidate_path" ]] || continue
-				candidate_name=$(basename "$candidate_path")
-				_pc_orphan_sibling_name_allowed "$repo_name" "$candidate_name" || continue
-				_pc_orphan_sibling_pr_state_allowed "$repo_slug_orphan" "$repo_name" "$candidate_name" || continue
-				if reason=$(_pc_classify_orphan_sibling_dir "$rp_orphan" "$candidate_path" "$now_epoch"); then
-					_pc_orphan_trash_allowed "$candidate_path" || continue
-					echo "[pulse-wrapper] Orphan dir cleanup ($repo_name): moving $candidate_path to trash — $reason" >>"$LOGFILE"
-					if _pc_trash_orphan_dir "$candidate_path"; then
-						_pc_orphan_trash_succeeded "$candidate_path"
-						log_worktree_removal_event "$_WTAR_REMOVED" "$_WTAR_PC_CALLER" "$candidate_path" "$reason" "trash"
-						moved_count=$((moved_count + 1))
-					else
-						_pc_orphan_trash_failed "$candidate_path"
+		# Collected first: gate commands must never read the prefix list as stdin.
+		while IFS= read -r prefix; do
+			[[ -n "$prefix" ]] && prefixes+=("$prefix")
+		done < <(_pc_orphan_sibling_prefixes "$rp_orphan")
+		_pc_orphan_registered_snapshot "$rp_orphan"
+		for prefix in ${prefixes[@]+"${prefixes[@]}"}; do
+			for sibling_dir in "${sibling_dirs[@]}"; do
+				for candidate_path in "$sibling_dir/$prefix"-* "$sibling_dir/$prefix".*; do
+					if [[ "$deadline" -gt 0 && "$SECONDS" -ge "$deadline" ]]; then
+						echo "[pulse-wrapper] Orphan dir cleanup: ${budget}s budget spent at ${rp_orphan}; the rest resumes next pass" >>"$LOGFILE"
+						break 4
 					fi
-				fi
+					if _pc_orphan_sibling_try_trash "$rp_orphan" "$repo_slug_orphan" "$prefix" "$candidate_path" "$now_epoch"; then
+						moved_count=$((moved_count + 1))
+					fi
+				done
 			done
 		done
 	done <<<"$repo_records_orphan"
+	_PC_ORPHAN_REGISTERED_SNAPSHOT=""
 
 	echo "$moved_count"
 	return 0
@@ -1578,14 +1663,15 @@ _pc_prune_localdev_registrations() {
 # metadata are moved to a recoverable trash bucket only; standalone git repos
 # and valid gitfile worktrees are skipped. Pass 5: drop localdev branch
 # registrations for removed worktrees (logs only, no stdout).
-# Args: $1 = repos.json path, $2 = now epoch
+# Args: $1 = repos.json path, $2 = now epoch, $3 = optional Pass 4 budget (s)
 # Stdout: number of outlier directories moved
 #######################################
 _pc_cleanup_outlier_passes() {
 	local repos_json="$1"
 	local now_epoch="$2"
+	local budget="${3:-0}"
 	local rc=0
-	_pc_cleanup_orphan_sibling_dirs "$repos_json" "$now_epoch" || rc=$?
+	_pc_cleanup_orphan_sibling_dirs "$repos_json" "$now_epoch" "$budget" || rc=$?
 	_pc_prune_localdev_registrations "$repos_json" >/dev/null 2>&1 || true
 	return "$rc"
 }
