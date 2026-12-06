@@ -35,7 +35,8 @@ import { resolveSessionOwnedWorktreeRoot } from "./gpt-image-worktree.mjs";
 import { liveSupervisorRoots, processStartIdentity } from "./process-start-identity.mjs";
 import { defaultSecretValueRedactor } from "./registered-value-redaction.mjs";
 import { runtimeOwner } from "./runtime-owner.mjs";
-import { watchSupervisorExit } from "./exit-close-grace.mjs";
+import { createOperationRecord } from "./bounded-operation-record.mjs";
+import { armCommandExitWatchdog, watchSupervisorExit } from "./exit-close-grace.mjs";
 
 const MAX_OPERATIONS = 24;
 // GH#38704: "always" (default) restores after every terminal path, success
@@ -129,6 +130,10 @@ export class BoundedInteractiveOperationManager {
     child.on("message", (message) => {
       applySupervisorMessage(operation, stage, message);
       if (message?.event === "termination") this.notifyStatusWaiters(operation);
+      if (stage === "main" && message?.type === "aidevops.operation" && message.event === "command_exit"
+        && message.operationID === operation.id) {
+        armCommandExitWatchdog(operation, child, message.exit, this);
+      }
     });
     child.stdin.end(JSON.stringify({
       budgetMs: childBudgetMs,
@@ -150,52 +155,15 @@ export class BoundedInteractiveOperationManager {
     this.trimTerminalOperations();
 
     const startedAt = this.now();
-    const operation = {
+    const operation = createOperationRecord({
       id: this.makeID(),
       owner,
       cwd: await this.resolveCwd(args.cwd, context),
-      command: [...args.command],
-      restorationCommand: args.restorationCommand ? [...args.restorationCommand] : null,
+      args,
       restorationOn,
-      budgetMs: boundedInteger(args.budgetMs, 15 * 60 * 1000, 10, 24 * 60 * 60 * 1000),
-      progressIntervalMs: boundedInteger(args.progressIntervalMs, 15 * 60 * 1000, 10, 60 * 60 * 1000),
-      restorationBudgetMs: boundedInteger(args.restorationBudgetMs, 60 * 1000, 10, 10 * 60 * 1000),
-      killGraceMs: boundedInteger(args.killGraceMs, this.killGraceMs, 10, 300 * 1000),
       startedAt,
-      state: "starting",
-      disposition: "running",
-      processExit: null,
-      processSignal: "",
-      terminationCause: "",
-      commandStarted: false,
-      supervisorRuntime: "",
-      nestedProcessGroups: 0,
-      attributionComplete: null,
-      postExitDescendantsTerminated: false,
-      restorationState: args.restorationCommand ? "pending" : "not_required",
-      restorationExit: null,
-      restorationTerminationCause: "",
-      restorationDisposition: "running",
-      restorationSignal: "",
-      restorationCommandStarted: false,
-      lastMeaningfulProgressAt: null,
-      progressEvents: 0,
-      progressRemainder: "",
-      output: [],
-      outputBytes: 0,
-      outputTruncated: false,
-      outputID: "",
-      ownerDeleted: false,
-      supervisorIdentity: "",
-      child: null,
-      childExited: false,
-      restorationChild: null,
-      restorationChildExited: false,
-      restorationTimer: null,
-      budgetTimer: null,
-      killTimer: null,
-      statusWaiters: new Set(),
-    };
+      killGraceMs: this.killGraceMs,
+    });
     this.operations.set(operation.id, operation);
 
     await new Promise((resolve) => {
