@@ -292,6 +292,9 @@ eval "$(sed -n '/^_branch_is_rulesets_protected()/,/^}/p' "${SCRIPTS_DIR}/securi
 eval "$(sed -n '/^_actions_can_create_pull_requests()/,/^}/p' "${SCRIPTS_DIR}/security-posture-helper-repo.sh")"
 eval "$(sed -n '/^_repo_uses_metrics_workflow()/,/^}/p' "${SCRIPTS_DIR}/security-posture-helper-repo.sh")"
 eval "$(sed -n '/^_check_sync_pat_health()/,/^}/p' "${SCRIPTS_DIR}/security-posture-helper-repo.sh")"
+eval "$(sed -n '/^_sync_pat_not_needed()/,/^}/p' "${SCRIPTS_DIR}/security-posture-helper-repo.sh")"
+eval "$(sed -n '/^_sync_pat_need_unknown()/,/^}/p' "${SCRIPTS_DIR}/security-posture-helper-repo.sh")"
+eval "$(sed -n '/^_sync_pat_classic_need_desc()/,/^}/p' "${SCRIPTS_DIR}/security-posture-helper-repo.sh")"
 eval "$(sed -n '/^_check_sync_pat_need()/,/^}/p' "${SCRIPTS_DIR}/security-posture-helper-repo.sh")"
 eval "$(sed -n '/^check_sync_pat()/,/^}/p' "${SCRIPTS_DIR}/security-posture-helper-repo.sh")"
 

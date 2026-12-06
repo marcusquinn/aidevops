@@ -1486,6 +1486,49 @@ _check_sync_pat_health() {
 	return 0
 }
 
+# _sync_pat_not_needed <advisory_file> <pass-message> <finding>
+# Records a SYNC_PAT-not-needed outcome and removes any stale advisory.
+_sync_pat_not_needed() {
+	local advisory_file="$1"
+	local pass_message="$2"
+	local finding="$3"
+
+	print_pass "$pass_message"
+	add_finding "$SEVERITY_PASS" "$CAT_SYNC_PAT" "$finding"
+	[[ -f "$advisory_file" ]] && rm -f "$advisory_file"
+	SYNC_PAT_NEED_RESULT="$SYNC_PAT_NEED_NOT_NEEDED"
+	return 0
+}
+
+# _sync_pat_need_unknown <slug>
+# Unreadable protection is not "no protection": neither claim SYNC_PAT is
+# unneeded nor file an advisory, and keep any existing advisory (GH#41519).
+_sync_pat_need_unknown() {
+	local slug="$1"
+
+	print_skip "Branch protection unreadable with current token — SYNC_PAT need unknown for $slug"
+	add_finding "$SEVERITY_INFO" "$CAT_SYNC_PAT" "SYNC_PAT need unknown: branch protection unreadable in $slug"
+	SYNC_PAT_NEED_RESULT="$SECURITY_POSTURE_UNKNOWN"
+	return 0
+}
+
+# _sync_pat_classic_need_desc <protection-json>
+# Prints the advisory description for classic protection with Actions PR
+# creation disabled.
+_sync_pat_classic_need_desc() {
+	local protection_json="$1"
+	local required_reviews
+
+	required_reviews=$(jq -r '.required_pull_request_reviews.required_approving_review_count // 0' <<<"$protection_json" 2>/dev/null) || required_reviews="0"
+	[[ "$required_reviews" =~ ^[0-9]+$ ]] || required_reviews="0"
+	if [[ "$required_reviews" -gt 0 ]]; then
+		printf 'requiring %s approving review(s) with Actions PR creation disabled\n' "$required_reviews"
+	else
+		printf 'classic branch protection with Actions PR creation disabled\n'
+	fi
+	return 0
+}
+
 # Check whether a repo requires SYNC_PAT based on workflow + branch protection.
 # Writes result to global SYNC_PAT_NEED_RESULT: "needed:<desc>" | "not_needed"
 # | "unknown" (branch protection unreadable, GH#41519).
@@ -1509,10 +1552,8 @@ _check_sync_pat_need() {
 	# Step 1: Does any supported publisher need a protected-branch PR path?
 	if ! gh api "repos/${slug}/contents/.github/workflows/issue-sync.yml" &>/dev/null 2>&1 &&
 		! _repo_uses_metrics_workflow "$slug"; then
-		print_pass "No issue-sync.yml or metrics caller — SYNC_PAT not needed for $slug"
-		add_finding "$SEVERITY_PASS" "$CAT_SYNC_PAT" "No issue-sync.yml or metrics caller in $slug"
-		[[ -f "$advisory_file" ]] && rm -f "$advisory_file"
-		SYNC_PAT_NEED_RESULT="$SYNC_PAT_NEED_NOT_NEEDED"
+		_sync_pat_not_needed "$advisory_file" "No issue-sync.yml or metrics caller — SYNC_PAT not needed for $slug" \
+			"No issue-sync.yml or metrics caller in $slug"
 		return 0
 	fi
 
@@ -1559,37 +1600,27 @@ _check_sync_pat_need() {
 
 	if [[ "$protected_kind" == "$SYNC_PAT_PROTECTION_NONE" ]] &&
 		{ [[ "${RULESETS_UNREADABLE:-0}" -eq 1 ]] || [[ "$classic_state" == "$SECURITY_POSTURE_UNKNOWN" ]]; }; then
-		# Unreadable protection is not "no protection": neither claim SYNC_PAT is
-		# unneeded nor file an advisory, and keep any existing advisory (GH#41519).
-		print_skip "Branch protection unreadable with current token — SYNC_PAT need unknown for $slug"
-		add_finding "$SEVERITY_INFO" "$CAT_SYNC_PAT" "SYNC_PAT need unknown: branch protection unreadable in $slug"
-		SYNC_PAT_NEED_RESULT="$SECURITY_POSTURE_UNKNOWN"
+		_sync_pat_need_unknown "$slug"
 		return 0
 	fi
 	if [[ "$protected_kind" == "$SYNC_PAT_PROTECTION_NONE" ]]; then
-		print_pass "No branch protection — SYNC_PAT not needed for $slug"
-		add_finding "$SEVERITY_PASS" "$CAT_SYNC_PAT" "No branch protection in $slug"
-		[[ -f "$advisory_file" ]] && rm -f "$advisory_file"
-		SYNC_PAT_NEED_RESULT="$SYNC_PAT_NEED_NOT_NEEDED"
+		_sync_pat_not_needed "$advisory_file" "No branch protection — SYNC_PAT not needed for $slug" \
+			"No branch protection in $slug"
 		return 0
 	fi
 	if [[ "$protected_kind" == "$SYNC_PAT_PROTECTION_CLASSIC" ]] &&
 		! jq -e '.required_pull_request_reviews != null or .required_status_checks != null' \
 			<<<"$protection_json" >/dev/null 2>&1; then
-		print_pass "Branch protection does not block direct publication — SYNC_PAT not needed for $slug"
-		add_finding "$SEVERITY_PASS" "$CAT_SYNC_PAT" "No publication-blocking protection in $slug"
-		[[ -f "$advisory_file" ]] && rm -f "$advisory_file"
-		SYNC_PAT_NEED_RESULT="$SYNC_PAT_NEED_NOT_NEEDED"
+		_sync_pat_not_needed "$advisory_file" "Branch protection does not block direct publication — SYNC_PAT not needed for $slug" \
+			"No publication-blocking protection in $slug"
 		return 0
 	fi
 
 	# The job-scoped token is sufficient when Actions may create pull requests,
 	# even though direct publication is blocked by default-branch protection.
 	if _actions_can_create_pull_requests "$slug"; then
-		print_pass "Actions can create the protected-publication PR — SYNC_PAT not needed for $slug"
-		add_finding "$SEVERITY_PASS" "$CAT_SYNC_PAT" "Actions PR creation enabled in $slug"
-		[[ -f "$advisory_file" ]] && rm -f "$advisory_file"
-		SYNC_PAT_NEED_RESULT="$SYNC_PAT_NEED_NOT_NEEDED"
+		_sync_pat_not_needed "$advisory_file" "Actions can create the protected-publication PR — SYNC_PAT not needed for $slug" \
+			"Actions PR creation enabled in $slug"
 		return 0
 	fi
 
@@ -1597,14 +1628,7 @@ _check_sync_pat_need() {
 	# protection path needs the PAT fallback. Zero required approvals does not
 	# remove the repository's pull-request or status-check requirement.
 	if [[ "$protected_kind" == "$SYNC_PAT_PROTECTION_CLASSIC" ]]; then
-		local required_reviews
-		required_reviews=$(echo "$protection_json" | jq -r '.required_pull_request_reviews.required_approving_review_count // 0' 2>/dev/null) || required_reviews="0"
-
-		if [[ "$required_reviews" -gt 0 ]]; then
-			protection_desc="requiring ${required_reviews} approving review(s) with Actions PR creation disabled"
-		else
-			protection_desc="classic branch protection with Actions PR creation disabled"
-		fi
+		protection_desc=$(_sync_pat_classic_need_desc "$protection_json")
 	else
 		protection_desc="${protection_desc} with Actions PR creation disabled"
 	fi
