@@ -156,9 +156,10 @@ jq -e '.active == true and .source_pr == 202 and .phase == "reserved"' <<<"$STAT
 printf 'PASS recovery is idempotent, fences a late executor, preserves same-source pin and admits a competitor\n'
 
 # Opposite race ordering: a successful publication claim is never recoverable.
-STATE=$(jq -c 'del(.preparing_contract,.intended_tag)' <<<"$BASE")
+STATE=$(jq -c 'del(.preparing_contract,.intended_tag,.reservation_contract)' <<<"$BASE")
 _AIDEVOPS_RELEASE_LANE_TOKEN="original"
 _full_loop_release_fence_preparing test/repo 101 v1.2.4 arm
+jq -e '.reservation_contract == "fenced-prepublication/v1"' <<<"$STATE"
 _full_loop_release_fence_preparing test/repo 101 v1.2.4 claim
 jq -e '.phase == "publication-committing" and .tag == "v1.2.4" and .lease_at != "2020-01-01T00:00:00Z"' <<<"$STATE"
 WRITES=0

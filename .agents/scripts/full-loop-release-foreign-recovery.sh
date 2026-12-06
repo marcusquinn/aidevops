@@ -40,6 +40,7 @@ _full_loop_release_fence_preparing() {
 			and .phase == "preparing" and .tag == null and .terminal_receipt == null)
 		| if $action == "arm" then
 			.preparing_contract=$contract | .intended_tag=$tag
+			| .reservation_contract="fenced-prepublication/v1"
 		  else select(.preparing_contract == $contract and .intended_tag == $tag)
 			| .phase="publication-committing" | .tag=$tag end
 		| .updated_at=$now | .lease_at=$now
