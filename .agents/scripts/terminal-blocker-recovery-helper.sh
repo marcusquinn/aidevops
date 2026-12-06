@@ -1143,11 +1143,27 @@ tbr_record() {
 	# GitHub identity, never from stdin.
 	actor=$(_tbr_self_login) || return 1
 	key=$(_tbr_key "$repo" "$issue")
-	# t19068: stamp the policy a human_decision was made under; an unreadable
-	# policy leaves no stamp, which later compares as "none".
+	# t19068: stamp the policy a human_decision was made under. GH#41634: an
+	# unreadable policy (observation failure) must not write an unstamped
+	# decision, which would compare as "none" and never suppress. Retry once,
+	# then fail without writing. Policy absence is stamped as "none".
 	local stamp='{}'
-	if [[ "$(jq -r '.wake' <<<"$input")" =~ ^(human_decision|external_trigger)$ ]] && _tbr_policy_load "$repo"; then
-		stamp=$(jq -nc --arg fingerprint "${_TBR_POLICY_STATE%:*}" '{policy_fingerprint:$fingerprint}') || stamp='{}'
+	if [[ "$(jq -r '.wake' <<<"$input")" =~ ^(human_decision|external_trigger)$ ]]; then
+		local load_rc=0
+		_tbr_policy_load "$repo" || load_rc=$?
+		if [[ "$load_rc" -ne 0 ]]; then
+			sleep "${TBR_RECORD_POLICY_RETRY_SECONDS:-2}"
+			load_rc=0
+			_tbr_policy_load "$repo" || load_rc=$?
+		fi
+		if [[ "$load_rc" -ne 0 ]]; then
+			printf 'record: policy unreadable, decision not stamped; retry\n' >&2
+			return 1
+		fi
+		stamp=$(jq -nc --arg fingerprint "${_TBR_POLICY_STATE%:*}" '{policy_fingerprint:$fingerprint}') || {
+			printf 'record: policy stamp failed, decision not written; retry\n' >&2
+			return 1
+		}
 	fi
 	printf '%s' "$input" | jq -c --arg actor "$actor" --arg repo "$repo" --argjson issue "$issue" \
 		--argjson now "$(date +%s)" --argjson stamp "$stamp" \
