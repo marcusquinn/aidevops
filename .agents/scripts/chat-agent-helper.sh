@@ -16,6 +16,7 @@
 #   chat-agent-helper.sh rooms <profile>              # Channel -> session map
 #   chat-agent-helper.sh attach <profile> <room-text> # Print the command to open a channel's session
 #   chat-agent-helper.sh reconcile <profile>          # Run the room provisioner + poll now
+#   chat-agent-helper.sh post <profile> <channel> <file|->  # Post as the agent (handoff; session gets it as context)
 #   chat-agent-helper.sh logs <profile> [server|bridge] [lines]
 #   chat-agent-helper.sh doctor <profile>             # Validate config, secrets, auth, sandbox, server
 #   chat-agent-helper.sh sandbox-profile <profile>    # Print the generated sandbox-exec profile
@@ -246,7 +247,8 @@ cmd_run_server() {
 	exec "$opencode_bin" serve --hostname 127.0.0.1 --port "$port"
 }
 
-cmd_run_bridge() {
+# _bridge_env <profile>: write runtime.json and export the profile's secrets into this shell.
+_bridge_env() {
 	local profile="$1"
 	_require_config "$profile"
 	local file data runtime
@@ -269,7 +271,26 @@ cmd_run_bridge() {
 		[[ -n "$value" ]] || _die "secret ${name} is empty"
 		export "${name}=${value}"
 	done < <(jq -r '.secrets[]? // empty' "$file")
-	exec node "${SCRIPT_DIR}/chat-agent-bridge.mjs" --config "$runtime"
+	return 0
+}
+
+cmd_run_bridge() {
+	local profile="$1"
+	_bridge_env "$profile"
+	exec node "${SCRIPT_DIR}/chat-agent-bridge.mjs" --config "$(_data_dir "$profile")/runtime.json"
+}
+
+# post <profile> <channel> <file|->: post as the agent account (handoffs, announcements).
+# The channel's session receives it as context on its next turn; it never starts a turn.
+cmd_post() {
+	local profile="$1"
+	local room="$2"
+	local file="$3"
+	[[ -n "$room" && -n "$file" ]] || _die "usage: chat-agent-helper.sh post <profile> <channel token|key|name> <file|->"
+	[[ "$file" == "-" || -r "$file" ]] || _die "cannot read ${file}"
+	_bridge_env "$profile"
+	node "${SCRIPT_DIR}/chat-agent-post.mjs" --config "$(_data_dir "$profile")/runtime.json" --room "$room" --file "$file"
+	return $?
 }
 
 # ------------------------------------------------------------------ launchd management
@@ -594,6 +615,7 @@ main() {
 	rooms) cmd_rooms "${1:?profile}" ;;
 	attach) cmd_attach "${1:?profile}" "${2:-}" ;;
 	reconcile) cmd_reconcile "${1:?profile}" ;;
+	post) cmd_post "${1:?profile}" "${2:-}" "${3:-}" ;;
 	logs) cmd_logs "${1:?profile}" "${2:-bridge}" "${3:-60}" ;;
 	doctor) cmd_doctor "${1:?profile}" ;;
 	sandbox-profile) cmd_sandbox_profile "${1:?profile}" ;;

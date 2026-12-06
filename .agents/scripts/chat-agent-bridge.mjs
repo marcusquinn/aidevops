@@ -136,6 +136,19 @@ function isOwn(msg) {
   return msg.actorType === "users" && msg.actorId === uid;
 }
 
+// Replies and notices the bridge posts carry this referenceId prefix: the session already
+// has them. Other posts made as the agent account (handoffs via `chat-agent-helper.sh post`)
+// are channel context and are delivered like anyone else's messages.
+const BRIDGE_REF = "chat-agent-bridge-";
+
+function isBridgePost(msg) {
+  return isOwn(msg) && String(msg.referenceId || "").startsWith(BRIDGE_REF);
+}
+
+function bridgeRef() {
+  return BRIDGE_REF + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+}
+
 function isContent(msg) {
   if (msg.systemMessage) return false;
   if (msg.messageType && !["comment", "voice-message", "record-audio", "record-video"].includes(msg.messageType)) return false;
@@ -172,7 +185,7 @@ function splitForTalk(text) {
 async function post(token, text, opts) {
   let first = null;
   for (const part of splitForTalk(text)) {
-    const r = await nc.send(token, part, opts);
+    const r = await nc.send(token, part, { ...opts, referenceId: bridgeRef() });
     first ||= r;
     opts = { ...opts, replyTo: undefined };
   }
@@ -450,7 +463,7 @@ async function startTurn(token) {
   turn.sessionId = sessionId;
   const uptoId = Math.max(rs.seenId, ...turn.mentions.map((m) => m.id));
   const bootstrap = !rs.deliveredId;
-  const msgs = (await collect(token, rs.deliveredId || 0, uptoId)).filter((m) => !isOwn(m) && isContent(m));
+  const msgs = (await collect(token, rs.deliveredId || 0, uptoId)).filter((m) => isContent(m) && !isBridgePost(m));
   let lines = msgs.map(transcriptLine);
   let preface = bootstrap
     ? "This is your first turn in this channel. Full channel history so far (oldest first):"

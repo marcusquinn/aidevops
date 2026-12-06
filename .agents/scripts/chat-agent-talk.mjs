@@ -167,9 +167,10 @@ export class NextcloudClient {
     return r.data || [];
   }
 
-  async send(token, message, { replyTo, silent = false } = {}) {
+  /** referenceId (≤ 64 chars) is echoed back on the message, so a sender can recognise its own posts. */
+  async send(token, message, { replyTo, silent = false, referenceId } = {}) {
     return this.ocs("POST", `${SPREED}/v1/chat/${token}`, {
-      body: { message, replyTo: replyTo || undefined, silent, actorDisplayName: "" },
+      body: { message, replyTo: replyTo || undefined, silent, actorDisplayName: "", referenceId: referenceId || undefined },
     });
   }
 

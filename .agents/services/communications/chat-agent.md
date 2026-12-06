@@ -133,7 +133,10 @@ chat-agent-helper.sh logs <profile> bridge 100   # or: server
 chat-agent-helper.sh rooms <profile>             # channel → session map
 chat-agent-helper.sh attach <profile> [token]    # open a channel's session in the OpenCode TUI
 chat-agent-helper.sh restart <profile> [bridge|server]
+chat-agent-helper.sh post <profile> "<channel name|token|key>" summary.md   # handoff into a channel
 ```
+
+**Handoffs.** To continue work from a local OpenCode session in chat, have that session write a summary (done, in progress, next steps, key paths) and `post` it. The message appears in the channel under the agent's name; the channel's session receives it as context on its next turn (it never starts a turn itself). Mechanism: the bridge tags its own replies with a `chat-agent-bridge-` `referenceId` and leaves only those out of transcripts.
 
 Moving to another machine: install aidevops, copy the profile config, set the secrets (prefer a new Nextcloud user for the new machine), `install`, then `uninstall` on the old machine. Sessions are per machine; on the new one each channel bootstraps from its history.
 
