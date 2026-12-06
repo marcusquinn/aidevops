@@ -523,8 +523,17 @@ _full_loop_recovery_expand_reserved_authorization() {
 	if [[ "$rc" -ne 0 ]]; then
 		printf 'Reserved release retry for PR #%s stopped at step "%s" (exit %s); no publication was started and the lane stays fenced.\n' \
 			"$source_pr" "$_FULL_LOOP_RECOVERY_RETRY_STEP" "$rc" >&2
-		printf 'If the lane cannot resume and its executor is dead, recover it without publication after the 5-minute grace: aidevops release recover-reservation %s\n' \
-			"$source_pr" >&2
+		case "$_FULL_LOOP_RECOVERY_RETRY_STEP" in
+		"expand the reserved lane authorization" | "expand the persisted release authorization" | "finish the reserved authorization migration")
+			# The lane may be in reserved-authorization-refresh, which recover-reservation rejects.
+			printf 'The authorization migration is resumable: rerun the same authorized release command for PR #%s to finish it; recover-reservation does not apply to this phase.\n' \
+				"$source_pr" >&2
+			;;
+		*)
+			printf 'If the lane cannot resume and its executor is dead, recover it without publication after the 5-minute grace: aidevops release recover-reservation %s\n' \
+				"$source_pr" >&2
+			;;
+		esac
 	fi
 	return "$rc"
 }
