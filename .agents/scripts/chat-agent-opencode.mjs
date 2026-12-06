@@ -12,7 +12,7 @@ export class OpenCodeClient {
   }
 
   async call(method, path, { body, query, timeoutMs = 30000 } = {}) {
-    const q = { ...(query || {}) };
+    const q = { ...query };
     if (this.directory) q.directory = this.directory;
     const qs = Object.keys(q).length ? "?" + new URLSearchParams(q).toString() : "";
     const res = await fetch(this.url + path + qs, {
