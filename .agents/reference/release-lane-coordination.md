@@ -197,6 +197,16 @@ re-arms a fresh contract on the next launch. A lane still in
 reconcile-only. `reconcile` alone cannot resolve this shape, because it has no
 tag to find.
 
+### Core-quota deferral (GH#41648)
+
+Prevention for the case below: after preparation and before the `preparing`
+transition, the launcher reads `gh api rate_limit` once. When core `remaining` is
+below `AIDEVOPS_RELEASE_MIN_CORE_QUOTA` (default 500; unmeasured), it prints
+`RELEASE_DEFERRED=core-quota remaining=<n> reset=<epoch>`, releases the untouched
+`reserved` lane through the abandon path and exits `77`. No claim, tag or failure
+evidence is written, so the normal command retries after `reset`. An unreadable
+rate limit never blocks.
+
 ### Lost failure transitions (GH#41643)
 
 The parent's `reconcile-required` write is best effort. If it fails (for example
