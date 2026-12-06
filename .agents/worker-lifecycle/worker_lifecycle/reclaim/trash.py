@@ -26,6 +26,11 @@ import sys
 import time
 
 TRASH_NAME = ".reclaim-trash"
+# The orphan quarantine (pulse-cleanup-worktree-state.sh, GH#41708) parks
+# unregistered leftovers under the same base; its expiry feeds this trash.
+ORPHAN_QUARANTINE_NAME = "_orphan"
+# Framework-owned directories directly under the base, never worktrees.
+RESERVED_NAMES = frozenset({TRASH_NAME, ORPHAN_QUARANTINE_NAME})
 SCHEMA = "aidevops.worktree-trash-reap/v1"
 # Reaper CPU niceness; deletion must never compete with live work.
 REAPER_NICENESS = 19

@@ -20,7 +20,7 @@ import tempfile
 
 from ..cleanup_quarantine import CleanupQuarantine
 from ..filesystem import validate_private_path
-from .trash import TRASH_NAME
+from .trash import RESERVED_NAMES
 
 CURSOR_NAME = "reclaim-cursor"
 QUARANTINE_NAME = "reclaim-quarantine"
@@ -117,10 +117,11 @@ def resume_at(paths: list[Path], skipped: Path | None, receipt: dict) -> None:
 def listing(base_dir: Path) -> list[Path]:
     """Every directory directly under the base, the pass's candidate universe.
 
-    The reclaim trash is the reaper's, never a candidate (GH#41612).
+    The reclaim trash is the reaper's (GH#41612) and the orphan quarantine
+    is pulse cleanup's (GH#41708); neither is ever a candidate.
     """
     return [path for path in base_dir.iterdir()
-            if path.is_dir() and path.name != TRASH_NAME]
+            if path.is_dir() and path.name not in RESERVED_NAMES]
 
 
 def deferred(quarantine: CleanupQuarantine | None, path: Path) -> bool:

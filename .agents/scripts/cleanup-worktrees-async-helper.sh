@@ -459,6 +459,15 @@ _run_orphan_outlier_pass() {
 	return 0
 }
 
+# GH#41708: Pass 4 parks leftovers in <worktree base>/_orphan; buckets past
+# AIDEVOPS_ORPHAN_QUARANTINE_DAYS are renamed into the reclaim trash for the
+# detached reaper, so this costs one rename per expired bucket.
+_run_orphan_quarantine_expiry() {
+	declare -F _pc_expire_orphan_quarantine >/dev/null 2>&1 || return 0
+	_pc_expire_orphan_quarantine "$(date +%s)" >/dev/null || true
+	return 0
+}
+
 # Bound the whole repository sweep, not just each individual repository.
 _prune_turbo_caches() {
 	local helper="${SCRIPT_DIR}/worktree-artefact-reclaim.sh"
@@ -787,6 +796,7 @@ _run_cleanup_pass() {
 	if [[ "$lifecycle_only" -eq 0 ]]; then
 		_recover_interactive_capacity
 		_run_orphan_outlier_pass
+		_run_orphan_quarantine_expiry
 		_prune_dirty_worktree_backups
 		_prune_turbo_caches
 	fi

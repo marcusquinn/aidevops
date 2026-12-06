@@ -547,6 +547,13 @@ class EvidenceTests(GitFixture):
         self.assertEqual(list(trash.iterdir()), [])
         self.assertTrue((outside / "keep.txt").exists())
 
+    def test_orphan_quarantine_is_never_a_candidate(self):
+        # GH#41708: pulse cleanup parks leftovers in <base>/_orphan.
+        quarantine = self.root / trash_module.ORPHAN_QUARANTINE_NAME
+        (quarantine / "aidevops-orphan-cleanup-20200101T000000Z").mkdir(parents=True)
+        self.assertNotIn(quarantine, progress.listing(self.root))
+        self.assertIn(self.worktree, progress.listing(self.root))
+
     def test_refuses_removal_when_an_owner_appeared_after_judgement(self):
         removed, detail = host.remove(self.worktree, host.nothing_to_lose,
                                       owner_reporting("owner-alive"))
