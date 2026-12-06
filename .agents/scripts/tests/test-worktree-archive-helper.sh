@@ -7,6 +7,9 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HELPER="${SCRIPT_DIR}/../worktree-archive-helper.sh"
 TEST_ROOT="$(mktemp -d)"
+# Never enroll fixtures in the host lifecycle registry (GH#41703).
+TEST_ROOT="$(cd "$TEST_ROOT" && pwd -P)" # lifecycle state parent must be canonical
+export AIDEVOPS_LIFECYCLE_STATE_DIR="${TEST_ROOT}/lifecycle-state"
 export WORKTREE_REGISTRY_DIR="${TEST_ROOT}/registry"
 export WORKTREE_REGISTRY_DB="${WORKTREE_REGISTRY_DIR}/worktree-registry.db"
 export AIDEVOPS_WORKTREE_BASE_DIR="$TEST_ROOT"
@@ -249,7 +252,9 @@ m = json.loads(p.read_text(encoding="utf-8"))
 m["created_at"] = "2000-01-01T00:00:00Z"
 p.write_text(json.dumps(m, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 PY
-	bash "$HELPER" prune --older-than 14d --max-total-size 20G --dry-run --output-root "$root" | grep -q "$old_archive" || rc=1
+	local prune_dry_run=""
+	prune_dry_run=$(bash "$HELPER" prune --older-than 14d --max-total-size 20G --dry-run --output-root "$root") || rc=1
+	grep -q "$old_archive" <<<"$prune_dry_run" || rc=1
 	[[ -d "$old_archive" ]] || rc=1
 	bash "$HELPER" prune --older-than 14d --max-total-size 20G --apply --output-root "$root" >/dev/null || rc=1
 	[[ ! -e "$old_archive" ]] || rc=1

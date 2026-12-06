@@ -36,6 +36,8 @@ assert_eq() {
 # Create a temp repos.json for testing
 TMPDIR_TEST=$(mktemp -d)
 trap 'rm -rf "$TMPDIR_TEST"' EXIT
+TMPDIR_TEST=$(cd "$TMPDIR_TEST" && pwd -P) # lifecycle state parent must be canonical
+export AIDEVOPS_LIFECYCLE_STATE_DIR="${TMPDIR_TEST}/lifecycle-state"
 TEST_REPOS_JSON="${TMPDIR_TEST}/repos.json"
 
 cat >"$TEST_REPOS_JSON" <<'JSON'
