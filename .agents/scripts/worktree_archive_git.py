@@ -19,20 +19,17 @@ from worktree_archive_diagnostics import as_bytes, stderr_category, unavailable_
 
 __all__ = ['MISSING_PROMISOR_BASE', 'authorized_base_source']
 
-DEFAULT_TIMEOUT = 60
-
-
-def default_git_timeout():
+def sized_git_timeout(value):
     """Per-call Git limit: 60 s, or the lifecycle caller's sized limit (GH#41452).
 
     The worker-lifecycle runner exports `AIDEVOPS_WORKTREE_GIT_TIMEOUT` so a large
     tree's inner calls are bounded by the same limit as the helper call itself.
+    Each helper is a fresh process, so the value is read once at import.
     """
-    try:
-        value = int(os.environ.get('AIDEVOPS_WORKTREE_GIT_TIMEOUT', DEFAULT_TIMEOUT))
-    except ValueError:
-        return DEFAULT_TIMEOUT
-    return max(DEFAULT_TIMEOUT, min(value, 3600))
+    return min(max(int(value), 60), 3600) if value.isdigit() else 60
+
+
+DEFAULT_TIMEOUT = sized_git_timeout(os.environ.get('AIDEVOPS_WORKTREE_GIT_TIMEOUT', ''))
 
 
 def git_executable():
@@ -126,9 +123,7 @@ def base_import_timeout():
     return max(60, min(value, 1800))
 
 
-def git(root, *args, data=None, timeout=None):
-    if timeout is None:
-        timeout = default_git_timeout()
+def git(root, *args, data=None, timeout=DEFAULT_TIMEOUT):
     # Classifiers consume local Git diagnostics; remote servers keep their locale.
     environment = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1",
                        LC_ALL="C", LANGUAGE="C")
