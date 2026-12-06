@@ -96,17 +96,18 @@ heal_instance() {
 
 	# NEXTCLOUD_URL points straight at the app container: Cloudron's nginx overwrites
 	# X-Forwarded-For, which breaks notify_push's trusted-proxy check (and client IPs).
-	local db_url redis_url app_ip prefix app_version bin_md5 spec
+	local db_url redis_url app_ip prefix app_version bin_sha spec
 	db_url=$(docker exec "$cid" printenv CLOUDRON_POSTGRESQL_URL || docker exec "$cid" printenv CLOUDRON_MYSQL_URL)
 	redis_url=$(docker exec "$cid" printenv CLOUDRON_REDIS_URL)
 	app_ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "cloudron").IPAddress}}' "$cid")
 	prefix=$(occ "$cid" config:system:get dbtableprefix || true)
 	prefix="${prefix:-oc_}"
 	app_version=$(grep -m1 -o '<version>[^<]*' "${data}/apps/notify_push/appinfo/info.xml" | cut -d'>' -f2)
-	bin_md5=$(md5sum "$bin" | cut -c1-32)
 	# Runs only on the Cloudron (Linux) host, where coreutils sha256sum is always present.
 	# shell-portability: ignore next
-	spec=$(printf '%s|%s|%s|%s|%s|%s|%s' "$db_url" "$redis_url" "$app_ip" "$prefix" "$bin_md5" "$port" "$IMAGE" | sha256sum | cut -c1-16)
+	bin_sha=$(sha256sum "$bin" | cut -c1-64)
+	# shell-portability: ignore next
+	spec=$(printf '%s|%s|%s|%s|%s|%s|%s' "$db_url" "$redis_url" "$app_ip" "$prefix" "$bin_sha" "$port" "$IMAGE" | sha256sum | cut -c1-16)
 
 	local current running
 	current=$(docker inspect -f '{{index .Config.Labels "aidevops.spec"}}' "$sidecar" 2>/dev/null || true)
