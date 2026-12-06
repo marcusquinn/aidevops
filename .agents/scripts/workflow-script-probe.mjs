@@ -31,8 +31,7 @@ function ghGet(route) {
 function expandRoute(route, params, ctx) {
   const rest = {...params};
   const path = route.replace(/\{(\w+)\}/g, (_, key) => {
-    const fallback = key === 'owner' ? ctx.owner : key === 'repo' ? ctx.repo : undefined;
-    const value = rest[key] !== undefined ? rest[key] : fallback;
+    const value = rest[key] ?? ctx[key];
     delete rest[key];
     if (value === undefined) throw new Error(`route ${route} missing param ${key}`);
     return encodeURIComponent(value);
@@ -105,6 +104,19 @@ function guardedGet(route, readErrors) {
   }
 }
 
+function sameText(a, b) {
+  return String(a).toLowerCase() === String(b).toLowerCase();
+}
+
+// True when a label read targets the fresh issue of this repo (payload labels were cleared).
+function isFreshTarget(context, request) {
+  const {owner, repo} = context.repo;
+  if (context.freshNumber === null) return false;
+  if (!sameText(request.owner ?? owner, owner)) return false;
+  if (!sameText(request.repo ?? repo, repo)) return false;
+  return Number(request.issue_number) === context.freshNumber;
+}
+
 // github.rest.<ns>.<method>: methods in READ_ROUTES are real reads, known write verbs are
 // captured, anything else is rejected rather than answered with fake data.
 function buildRest(context, writes, readErrors) {
@@ -116,12 +128,7 @@ function buildRest(context, writes, readErrors) {
       writes.push({ns, method, request: structuredClone(request ?? {})});
       return {data: {}};
     }
-    if (id === 'issues.listLabelsOnIssue' && context.freshNumber !== null
-      && String(request?.owner ?? context.repo.owner).toLowerCase() === context.repo.owner.toLowerCase()
-      && String(request?.repo ?? context.repo.repo).toLowerCase() === context.repo.repo.toLowerCase()
-      && Number(request && request.issue_number) === context.freshNumber) {
-      return {data: []};
-    }
+    if (id === 'issues.listLabelsOnIssue' && isFreshTarget(context, request ?? {})) return {data: []};
     return {data: guardedGet(expandRoute(route, request || {}, context.repo), readErrors)};
   };
   return new Proxy({}, {get: (_, ns) =>
@@ -184,12 +191,8 @@ async function probe(target, script) {
     const github = buildGithub(context, writes, refused, readErrors);
     const core = buildCore(sinks.warnings, sinks.errors, sinks.failures);
     await runScript(script, {context, github, core}, sinks);
-    for (const message of readErrors) {
-      if (!sinks.errors.includes(message)) sinks.errors.push(message);
-      sinks.failures.push(message);
-    }
-    for (const route of refused) {
-      const message = `refused non-GET github.request: ${route}`;
+    const extra = [...readErrors, ...refused.map(route => `refused non-GET github.request: ${route}`)];
+    for (const message of extra) {
       if (!sinks.errors.includes(message)) sinks.errors.push(message);
       sinks.failures.push(message);
     }
