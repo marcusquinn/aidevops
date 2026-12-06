@@ -1484,6 +1484,8 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19605 fix(guard): canonical shell parser ignores newline command separators, hiding later git invocations from the command guard #auto-dispatch #bug #priority:medium ref:GH#41764 pr:#41767 completed:2026-12-06
 
+- [ ] t19606 fix(test): maintenance-incremental apply test calls the real git maintenance scheduler and fails with launchctl unavailable #auto-dispatch #bug #priority:medium ref:GH#41765
+
 ## In Progress
 
 
