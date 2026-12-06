@@ -966,6 +966,35 @@ _tbr_skip_decided_unchanged() {
 	return 0
 }
 
+# GH#41710: a hold waiting only on an open native blocker needs no comment
+# read until the blocker set changes (it may close without touching this
+# issue's updated_at, so the cheap signature is rechecked every pass) or the
+# issue itself is updated (reply, revision, trusted retry).
+_tbr_stamp_dependency_held() {
+	local file="$1" updated_at="$2" repo="$3" issue="$4" signature=""
+	signature=$(_terminal_blocker_dependency_signature "$repo" "$issue") || return 0
+	# Body-marker dependencies leave no native node to watch: never cache them.
+	printf '%s' "$signature" | jq -e '.truncated == false and any(.nodes[]; .state == "OPEN")' >/dev/null 2>&1 || return 0
+	jq --arg at "$updated_at" --arg sig "$signature" \
+		'.dep_held_updated_at = $at | .dep_held_signature = $sig' "$file" >"${file}.tmp.$$" &&
+		mv -f "${file}.tmp.$$" "$file" || rm -f "${file}.tmp.$$"
+	return 0
+}
+
+# Returns 0 (skip) when the stamped snapshot still holds: issue not updated
+# since, and the live dependency signature equals the stamped one.
+_tbr_skip_dependency_held() {
+	local file="$1" updated_at="$2" repo="$3" issue="$4"
+	local stamped_at="" stamped_sig="" signature=""
+	stamped_at=$(jq -r '.dep_held_updated_at // ""' "$file" 2>/dev/null) || return 1
+	stamped_sig=$(jq -r '.dep_held_signature // ""' "$file" 2>/dev/null) || return 1
+	[[ -n "$updated_at" && -n "$stamped_at" && -n "$stamped_sig" && ! "$updated_at" > "$stamped_at" ]] || return 1
+	signature=$(_terminal_blocker_dependency_signature "$repo" "$issue") || return 1
+	[[ "$signature" == "$stamped_sig" ]] || return 1
+	printf 'blocker-recovery: dependency_held_unchanged repo=%s issue=%s\n' "$repo" "$issue" >&2
+	return 0
+}
+
 # Finish an entry known to remain held. Keep supervisor assessment separate
 # from mechanical re-arm, including the due dated-trigger projection.
 _tbr_finish_held_entry() {
@@ -1050,6 +1079,7 @@ _tbr_check_entry() {
 	# shellcheck source=terminal-blocker-circuit.sh
 	source "${_TBR_SCRIPT_DIR}/terminal-blocker-circuit.sh" || return 1
 	_tbr_skip_unchanged_entry "$file" "$updated_at" "$reason" "$mode" && return 1
+	_tbr_skip_dependency_held "$file" "$updated_at" "$repo" "$issue" && return 1
 	local comments="" brief="" repo_path=""
 	printf 'blocker-recovery: checking stage=entry_comments repo=%s issue=%s\n' "$repo" "$issue" >&2
 	# GH#35355: keep this runner's own comments whatever association GitHub reports.
@@ -1086,7 +1116,12 @@ _tbr_check_entry() {
 		# GH#36126: dependency-held. Keep the entry and its decision, and do
 		# not stamp rearm_checked_updated_at: a blocker closing need not touch
 		# this issue's updated_at, so every pass must recheck it.
-		[[ "$release_rc" -ne 3 ]] || return 1
+		if [[ "$release_rc" -eq 3 ]]; then
+			# GH#41710: remember the open-dependency snapshot so later passes
+			# skip the comment/revision reads until it or updated_at changes.
+			_tbr_stamp_dependency_held "$file" "$updated_at" "$repo" "$issue"
+			return 1
+		fi
 		if [[ "$release_rc" -eq 4 ]]; then
 			# GH#39232: decided permission hold. Keep the entry and its
 			# decision; the supervisor already owns it, so print nothing,
