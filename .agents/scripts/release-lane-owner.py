@@ -12,6 +12,7 @@ import socket
 import subprocess
 import sys
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 
@@ -93,11 +94,24 @@ def main():
     try:
         if sys.argv[1:] and sys.argv[1] == "capture":
             result = capture(int(sys.argv[2]))
+        elif sys.argv[1:] == ["foreign-lease"]:
+            lane = json.load(sys.stdin)
+            caller = host_id()
+            owner = lane.get("executor", {}).get("host_id")
+            if not isinstance(owner, str) or len(owner) != 64 or any(
+                    char not in "0123456789abcdef" for char in owner) or owner == caller:
+                return 1
+            stamp = lane.get("lease_at", lane.get("updated_at"))
+            renewed = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            age = int((datetime.now(timezone.utc) - renewed).total_seconds())
+            if age < 7200:
+                return 1
+            result = {"caller_host_id": caller, "lease_at": stamp, "lease_age_seconds": age}
         elif sys.argv[1:] == ["observe"]:
             result = observe(json.load(sys.stdin))
         else:
             return 1
-    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+    except (OSError, ValueError, TypeError, AttributeError, IndexError, subprocess.SubprocessError):
         if sys.argv[1:] == ["observe"]:
             result = {"state": "unknown", "reason": "observation-unavailable"}
         else:
