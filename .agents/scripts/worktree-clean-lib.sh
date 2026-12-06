@@ -1869,9 +1869,10 @@ _clean_retire_to_trash() {
 	python=$(command -v python3) || return 1
 	"$python" -E -s -B "$tool" --retire "$worktree_path" >/dev/null 2>&1 || return 1
 	[[ ! -e "$worktree_path" ]] || return 1
-	case " ${_WT_CLEAN_TRASH_BASES} " in
-	*" ${worktree_path%/*} "*) ;;
-	*) _WT_CLEAN_TRASH_BASES="${_WT_CLEAN_TRASH_BASES:+${_WT_CLEAN_TRASH_BASES} }${worktree_path%/*}" ;;
+	# Newline-separated so bases containing spaces stay one entry.
+	case $'\n'"${_WT_CLEAN_TRASH_BASES}"$'\n' in
+	*$'\n'"${worktree_path%/*}"$'\n'*) ;;
+	*) _WT_CLEAN_TRASH_BASES="${_WT_CLEAN_TRASH_BASES:+${_WT_CLEAN_TRASH_BASES}$'\n'}${worktree_path%/*}" ;;
 	esac
 	return 0
 }
@@ -1886,7 +1887,10 @@ _clean_remove_trash_or_git() {
 	local use_force="$2"
 	local remove_flag=""
 	_WT_CLEAN_LAST_REMOVAL_VIA="git"
-	if _clean_retire_to_trash "$worktree_path"; then
+	# A dirty tree without --force-merged proof must still be refused by
+	# non-forced `git worktree remove`, so it is never retired.
+	if { [[ "$use_force" == "$_WT_CLEAN_BOOL_TRUE" ]] || ! worktree_has_changes "$worktree_path"; } &&
+		_clean_retire_to_trash "$worktree_path"; then
 		_WT_CLEAN_LAST_REMOVAL_VIA="trash"
 		return 0
 	fi
@@ -1903,8 +1907,8 @@ _clean_launch_trash_reapers() {
 	local python="" base=""
 	[[ -n "$_WT_CLEAN_TRASH_BASES" && -f "$tool" ]] || return 0
 	python=$(command -v python3) || return 0
-	for base in $_WT_CLEAN_TRASH_BASES; do
-		[[ -d "${base}/.reclaim-trash" ]] || continue
+	while IFS= read -r base; do
+		[[ -n "$base" && -d "${base}/.reclaim-trash" ]] || continue
 		if command -v setsid >/dev/null 2>&1; then
 			setsid nohup "$python" -E -s -B "$tool" --base-dir "$base" \
 				</dev/null >>"${AIDEVOPS_CLEANUP_LOG:-${HOME}/.aidevops/logs/cleanup_worktrees.log}" 2>&1 &
@@ -1913,7 +1917,7 @@ _clean_launch_trash_reapers() {
 				</dev/null >>"${AIDEVOPS_CLEANUP_LOG:-${HOME}/.aidevops/logs/cleanup_worktrees.log}" 2>&1 &
 		fi
 		disown "$!" 2>/dev/null || true
-	done
+	done <<<"$_WT_CLEAN_TRASH_BASES"
 	_WT_CLEAN_TRASH_BASES=""
 	return 0
 }

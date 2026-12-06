@@ -154,7 +154,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="0 means no limit")
     parser.add_argument("--retire", type=Path, default=None,
                         help="rename one verified worktree into the trash and "
-                             "deregister it; exit 0 retired, 3 not retired")
+                             "drop its Git registration (a failed drop is "
+                             "completed by the caller's metadata prune); "
+                             "exit 0 retired, 3 not retired")
     arguments = parser.parse_args(argv)
     if arguments.retire is not None:
         from worker_lifecycle.reclaim.host import retire_verified

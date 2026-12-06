@@ -673,7 +673,7 @@ _recover_interactive_capacity() {
 		count=$(awk '/^worktree / {n++} END {print n+0}' <<<"$listing")
 		[[ "$count" -ge "$threshold" ]] || continue
 		remaining=$((deadline - SECONDS))
-		[[ "$remaining" -gt 0 ]] || break
+		[[ "$remaining" -gt 0 ]] || continue
 		rc=0
 		# --capacity never forces dirty trees or admits closed-issue-only proof.
 		# t19076 (GH#38818): the clean pass stops starting removals at the
