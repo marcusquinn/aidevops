@@ -441,6 +441,56 @@ _hrw_recover_post_terminal_commits() {
 }
 
 #######################################
+# Terminal-path gate for post-terminal recovery (GH#41637). Runs before ANY
+# terminal release so no worker_complete or worktree release can strand
+# commits. Skipped for deferred/permission exits and when another owner took
+# the issue (or ownership is unreadable): that path must not publish on this
+# worker's behalf (GH#41376).
+# Returns the recovery code (0, RECOVERED or STRANDED).
+# Args: $1=session_key, $2=work_dir, $3=ledger_status
+#######################################
+_hrw_post_terminal_gate() {
+	local session_key="$1"
+	local work_dir="$2"
+	local ledger_status="$3"
+	local failure_reason="${_run_failure_reason:-}"
+	local rc=0
+
+	[[ "$ledger_status" != "$_HRW_STATUS_RATE_LIMIT_FAST" ]] || return 0
+	[[ "$ledger_status" != "$_HRW_STATUS_PERMISSION_REQUIRED" ]] || return 0
+	[[ "$failure_reason" != "$_HRW_REASON_OWNERSHIP_LOST" ]] || return 0
+	[[ "$failure_reason" != "$_HRW_REASON_OWNERSHIP_UNKNOWN" ]] || return 0
+	_hrw_recover_post_terminal_commits "$session_key" "$work_dir" || rc=$?
+	return "$rc"
+}
+
+#######################################
+# Release the claim and set final runtime state after post-terminal recovery.
+# STRANDED never releases as complete: the commits still exist only locally.
+# Args: $1=session_key, $2=recovery code
+#######################################
+_hrw_finish_post_terminal() {
+	local session_key="$1"
+	local recovery_rc="$2"
+	local stranded_reason="worker_local_branch_unpushed"
+
+	if [[ "$recovery_rc" -eq "$_HRW_POST_TERMINAL_STRANDED" ]]; then
+		_hrw_release_dispatch_claim "$session_key" "$stranded_reason"
+		_HRW_TERMINAL_OUTCOME="$_HRW_TELEMETRY_FAILED"
+		_HRW_FINAL_RUNTIME_EVENT="$_HRW_EVENT_FAILED"
+		_HRW_FINAL_RUNTIME_STATUS="$_HRW_STATUS_FAILED"
+		_HRW_FINAL_RUNTIME_CLASSIFICATION="$stranded_reason"
+		return 0
+	fi
+	_hrw_release_dispatch_claim "$session_key" "$_HRW_REASON_WORKER_COMPLETE"
+	_HRW_TERMINAL_OUTCOME="$_HRW_TELEMETRY_SUCCESS"
+	_HRW_FINAL_RUNTIME_EVENT="worker.completed"
+	_HRW_FINAL_RUNTIME_STATUS="recovered"
+	_HRW_FINAL_RUNTIME_CLASSIFICATION="$_HRW_REASON_WORKER_COMPLETE"
+	return 0
+}
+
+#######################################
 # _handle_worker_local_branch_unpushed — recover local-only committed branch.
 #
 # Called from _cmd_run_finish when _worker_produced_output returns
