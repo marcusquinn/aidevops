@@ -208,6 +208,8 @@ _compose_consolidation_child_body() {
 		cat <<EOF
 ## Consolidation target: #${parent_num}
 
+planning-only: this task edits GitHub issues, not repository files; parent Files Scope defects below do not apply.
+
 **Parent issue:** #${parent_num} in \`${repo_slug}\`
 **Parent title:** ${parent_title}
 **Parent labels:** \`${parent_labels}\`
@@ -598,11 +600,12 @@ _create_consolidation_child_issue() {
 		--body-file "$body_file" 2>"$error_file") || child_url=""
 	# Log only an allowlisted diagnostic from the first line, never arbitrary
 	# provider text that may contain tokens, private URLs or terminal escapes.
-	IFS= read -r error_line <"$error_file" || true
-	error_line=$(printf '%s' "$error_line" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+	# Classify from every captured stderr line: a warning may precede the refusal.
+	error_line=$(LC_ALL=C tr '[:upper:]' '[:lower:]' <"$error_file" || true)
 	case "$error_line" in
 	*"body is too long"* | *"body is too large"* | *"maximum is 65536"*) failure_kind="body is too long" ;;
 	*"validation failed"* | *"validation error"* | *"http 422"*) failure_kind="validation error" ;;
+	*"auto-dispatch issue not created"*) failure_kind="local dispatch-scope refusal" ;;
 	esac
 	if [[ -z "$child_url" ]]; then
 		printf '[pulse-wrapper] ERROR: consolidation child creation failed for #%s: %s\n' \
