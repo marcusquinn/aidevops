@@ -170,7 +170,10 @@ recordPluginHealthStage("imported");
 
 // Keep the immutable bundle backing this process until OpenCode exits. Setup
 // also applies an age floor for sessions started before lease support existed.
-if (!CONVERSATION_ENVIRONMENT) retainPluginBundle(AGENTS_DIR, { warn: () => {} });
+// Conversation runtimes (Buzz remote-interactive) are long-lived too and pin
+// the module's own bundle, so they need the lease most (GH#41521). A module
+// directory outside the managed bundles root is ignored by the lease writer.
+retainPluginBundle(AGENTS_DIR, { warn: () => {} });
 
 // ---------------------------------------------------------------------------
 // Utility helpers
