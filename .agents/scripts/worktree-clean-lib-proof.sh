@@ -164,7 +164,7 @@ _clean_repo_slug() {
 	remote_url="${remote_url#https://github.com/}"
 	remote_url="${remote_url#http://github.com/}"
 	[[ "$remote_url" == */* ]] || return 1
-	printf '%s\n' "$remote_url"
+	printf '%s\n' "$(sanitize_url "$remote_url")"
 	return 0
 }
 
