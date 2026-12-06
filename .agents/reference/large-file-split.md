@@ -262,19 +262,20 @@ while [[ $# -gt 0 ]]; do printf '%s\0' "$1"; shift; done
 [[ $# -gt 0 ]] && printf '%s\0' "$@"
 ```
 
-### 5.3 String-literal validation (t2230 bug)
+### 5.3 String-literal validation
 
-`validate_string_literals` flags `"$var"` interpolations as "repeated string
-literals". These are variable references, not literals -- this is a **known
-framework bug** tracked in t2230 (GH#19739).
+`validate_string_literals` is a ratchet (t2230): pre-existing repeated literals
+never block. For a new split-target file (no HEAD content) the hook uses the
+combined HEAD content of the files the same commit modifies as the baseline
+(GH#41718). A literal counts as moved, not new, when it was repeated 3+ times
+in a modified source's HEAD content and its total count across all staged
+files is no higher than at HEAD. A pure move therefore passes without
+`--no-verify`; do NOT rewrite literals into constants (the verifier requires
+a pure move).
 
-If you hit this on a split, do NOT rewrite variable references to deduplicate
-(that causes code harm). Options:
-
-1. If t2230 has landed, use whatever opt-out it ships.
-2. Otherwise: `COMPLEXITY_GUARD_DISABLE=1` + commit with `--no-verify` +
-   document the maintainer authorization in the commit message and PR body
-   self-assessment section.
+Literals that are really new in the split file still block and are named in the
+error. Fix them in code; use `COMPLEXITY_GUARD_DISABLE=1` + `--no-verify` only
+with documented maintainer authorization in the commit message and PR body.
 
 ## 6. PR Body Template
 

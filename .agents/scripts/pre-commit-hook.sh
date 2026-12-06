@@ -627,10 +627,49 @@ _show_repeated_literals() {
 	return 0
 }
 
+# Split-aware filter (GH#41718). Reads "  <n>x: <literal>" lines (literals new
+# to a freshly added file) on stdin and drops those that merely moved with
+# their code: repeated >=3x in the combined HEAD content of the modified
+# staged files ($1 listing) and no more frequent across all staged files ($2
+# listing) than at HEAD. Literals that are really new still pass through.
+_filter_moved_literals() {
+	local head_listing="${1:-}"
+	local staged_listing="${2:-}"
+	if [[ -z "$head_listing" ]]; then
+		cat
+		return 0
+	fi
+	awk '
+		phase == "head" { n = $0; sub(/x:.*/, "", n); lit = $0; sub(/^ *[0-9]+x: /, "", lit); h[lit] = n + 0; next }
+		phase == "stg" { n = $0; sub(/x:.*/, "", n); lit = $0; sub(/^ *[0-9]+x: /, "", lit); t[lit] = n + 0; next }
+		{ lit = $0; sub(/^ *[0-9]+x: /, "", lit)
+		  if ((lit in h) && (lit in t) && t[lit] <= h[lit]) next
+		  print }
+	' phase=head <(printf '%s\n' "$head_listing") phase=stg <(printf '%s\n' "$staged_listing") phase=cur -
+	return 0
+}
+
 validate_string_literals() {
 	local violations=0
 
 	print_info "Validating string literals (ratchet)..."
+
+	# Baselines for pure-move splits: new files are compared against the HEAD
+	# content of the modified files in the same commit (GH#41718).
+	local split_head_all="" split_staged_all="" split_head_listing="" split_staged_listing=""
+	local _f _h
+	for _f in "$@"; do
+		[[ -f "$_f" ]] || continue
+		_h=$(_get_head_content "$_f")
+		if [[ -n "$_h" ]]; then
+			split_head_all+="$_h"$'\n'
+		fi
+		split_staged_all+="$(<"$_f")"$'\n'
+	done
+	if [[ -n "$split_head_all" ]]; then
+		split_head_listing=$(printf '%s' "$split_head_all" | _show_repeated_literals all)
+		split_staged_listing=$(printf '%s' "$split_staged_all" | _show_repeated_literals all)
+	fi
 
 	for file in "$@"; do
 		# Skip test files — fixtures legitimately repeat assertion strings
@@ -659,7 +698,20 @@ validate_string_literals() {
 				[[ -z "$head_repeated" ]] && head_repeated=0
 			fi
 
-			if ((staged_repeated > head_repeated)); then
+			if [[ -z "$head_content" ]] && ((staged_repeated > 0)) && [[ -n "$split_head_listing" ]]; then
+				# New file in a commit that also modifies sources: literals that
+				# moved with their code are pre-existing (GH#41718).
+				local split_new
+				split_new=$(<"$file" _show_repeated_literals new "" |
+					_filter_moved_literals "$split_head_listing" "$split_staged_listing")
+				if [[ -n "$split_new" ]]; then
+					print_error "NEW repeated string literals in $file (not moved from a modified source)"
+					printf '%s\n' "$split_new"
+					((++violations))
+				else
+					print_warning "Repeated string literals in $file moved from modified sources (not blocking)"
+				fi
+			elif ((staged_repeated > head_repeated)); then
 				# NEW repeated literals introduced by this commit — ratchet blocks.
 				print_error "NEW repeated string literals in $file (new: $((staged_repeated - head_repeated)), pre-existing: $head_repeated)"
 				# Name the offending literals, not the file's top 3 (GH#36999).
