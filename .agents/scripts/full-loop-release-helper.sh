@@ -809,14 +809,20 @@ _full_loop_release_resolve_persisted_intent() {
 	persisted_prs=$(release_authorization_intent_json "$persisted_sources" | jq -c 'map(.pr)') || return 1
 	if [[ "$requested_prs" == "$persisted_prs" ]]; then
 		requested_sources=$(_full_loop_recovery_resolve_lane_authorization \
-			"$requested_sources" "$persisted_sources") || return 1
+			"$requested_sources" "$persisted_sources") || {
+			printf 'Release retry for PR #%s refused: the requested sources cannot be reconciled with the persisted authorization\n' "$source_pr" >&2
+			return 1
+		}
 		_FULL_LOOP_RESERVED_RECOVERY_EXPECTED="$requested_sources"
 		_full_loop_recovery_lane_requires_prepublication_transaction "$repo" "$source_pr" \
 			"$persisted_sources" || transaction_rc=$?
 		case "$transaction_rc" in
 		0) ;;
 		1) return 0 ;;
-		*) return 1 ;;
+		*)
+			printf 'Release retry for PR #%s refused: the release lane could not be read or has no valid expected sources\n' "$source_pr" >&2
+			return 1
+			;;
 		esac
 	fi
 	_full_loop_recovery_expand_reserved_authorization "$repo" "$source_pr" "$requested_sources" \
@@ -915,8 +921,16 @@ _full_loop_release_start_new() {
 	*) return "$preparing_recovery_rc" ;;
 	esac
 	if [[ "$_FULL_LOOP_RESERVED_RECOVERY_COMPLETED" == "$_FULL_LOOP_RELEASE_BOOL_TRUE" ]]; then
-		_full_loop_release_run_new "$repo" "$source_pr" "$release_type" "$deployment_scope" "$expected_sources"
-		return $?
+		local recovered_run_rc=0
+		_full_loop_release_run_new "$repo" "$source_pr" "$release_type" "$deployment_scope" "$expected_sources" || recovered_run_rc=$?
+		# Exit 8 is the queued remote-publication success path; it already
+		# prints its own reconcile command and must not be reported as failed.
+		if [[ "$recovered_run_rc" -ne 0 && "$recovered_run_rc" -ne 8 ]]; then
+			# GH#41597: never leave a recovered reservation failing without a pointer.
+			printf 'Release retry for PR #%s failed (exit %s) after the reserved lane was recovered; inspect with: aidevops release status %s\n' \
+				"$source_pr" "$recovered_run_rc" "$source_pr" >&2
+		fi
+		return "$recovered_run_rc"
 	fi
 	release_lane_acquire "$repo" "$source_pr" "${expected_sources:-$source_pr}" "$snapshot_retry_head" || return $?
 	if [[ "$_AIDEVOPS_RELEASE_LANE_RESULT" == "adopted" ]]; then

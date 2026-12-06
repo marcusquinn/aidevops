@@ -11,6 +11,12 @@ source "$SCRIPT_DIR/full-loop-release-aggregate-recovery.sh"
 # shellcheck source=../full-loop-release-foreign-recovery.sh
 source "$SCRIPT_DIR/full-loop-release-foreign-recovery.sh"
 export AIDEVOPS_RELEASE_NOTICES=false
+# Process liveness is host state: pin it so the own-host cases are deterministic.
+OBSERVED=live
+_release_lane_executor_observe() {
+	printf '{"state":"%s","reason":"fixture"}\n' "$OBSERVED"
+	return 0
+}
 
 BASE=$(jq -cn '{schema_version:1,repository:"test/repo",source_pr:101,
 	active:true,phase:"preparing",tag:null,terminal_receipt:null,
@@ -196,8 +202,42 @@ for transform in '.prepublication_recovery.previous_phase="preparing"' '.prepubl
 done
 STATE=$(jq -c --arg now "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" '.updated_at=$now' <<<"$RESERVED_BASE")
 refused 'reserved failed-prepublication with a fresh update'
-STATE=$(jq -c --argjson lease "$LEASE" '.executor.host_id=$lease.caller_host_id' <<<"$RESERVED_BASE")
-refused 'reserved failed-prepublication on the executor host'
+OWN_BASE=$(jq -c --argjson lease "$LEASE" '.executor.host_id=$lease.caller_host_id' <<<"$RESERVED_BASE")
+for OBSERVED in live unknown; do
+	STATE="$OWN_BASE"
+	refused "reserved failed-prepublication on the executor host with a $OBSERVED executor"
+done
+OBSERVED=dead
+STATE=$(jq -c --arg now "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" '.updated_at=$now' <<<"$OWN_BASE")
+refused 'own-host reserved failed-prepublication inside the 5-minute grace'
+STATE=$(jq -c '.updated_at="2099-01-01T00:00:00Z"' <<<"$OWN_BASE")
+refused 'own-host reserved failed-prepublication with a future timestamp'
+for FAULT in tag staging branch pr github npm homebrew tag-unknown npm-unknown homebrew-unknown cas; do
+	STATE="$OWN_BASE"
+	refused "own-host reserved failed-prepublication with $FAULT"
+done
+FAULT=""
+PERMISSION=false
+STATE="$OWN_BASE"
+refused 'own-host reserved failed-prepublication without write authority'
+PERMISSION=true
+for transform in '.tag="v1.2.4"' 'del(.reservation_contract)' '.aggregate_recovery={}' '.prepublication_recovery.previous_phase="preparing"' '.executor=null'; do
+	STATE=$(jq -c "$transform" <<<"$OWN_BASE")
+	refused "own-host reserved $transform"
+done
+# A preparing lane on this host keeps its own dead-preparing path; never this one.
+STATE=$(jq -c --argjson lease "$LEASE" '.executor.host_id=$lease.caller_host_id' <<<"$BASE")
+refused 'own-host preparing lane (not a reserved failed pre-publication lane)'
+# GH#41597: refusals must name a reason on stderr, never exit silently.
+STATE="$OWN_BASE"
+OBSERVED=live
+reason_output=$(_full_loop_release_recover_foreign_preparing test/repo 101 2>&1 >/dev/null || true)
+[[ "$reason_output" == *'Reservation recovery refused'*'aidevops release status 101'* ]] || {
+	printf 'FAIL own-host refusal printed no reason: %s\n' "$reason_output"
+	exit 1
+}
+printf 'PASS own-host refusal names its reason\n'
+OBSERVED=dead
 STATE=$(jq -c 'del(.prepublication_recovery)' <<<"$RESERVED_BASE")
 rc=0
 _full_loop_release_recover_foreign_preparing test/repo 101 || rc=$?
@@ -226,3 +266,35 @@ release_lane_acquire test/repo 202 202
 jq -e '.active == true and .source_pr == 202 and .phase == "reserved"
 	and (.snapshot_sha // null) == null' <<<"$STATE" >/dev/null
 printf 'PASS reserved failed-prepublication recovery is idempotent, fences the reopen, refuses snapshot reuse and admits a fresh source\n'
+
+# GH#41597: the reopened lane's executor ran on THIS host and is proven dead. It
+# has no foreign lease to age, yet it must not dead-end: recover-reservation
+# proves the executor dead here, re-proves all seven artifacts absent and rotates
+# the token exactly like the foreign path.
+WRITES=0
+HEAD_SHA="1111111111111111111111111111111111111111"
+: >"$NOTICE_FILE"
+OBSERVED=dead
+STATE="$OWN_BASE"
+_AIDEVOPS_RELEASE_LANE_TOKEN="$ORIGINAL_TOKEN"
+_full_loop_release_recover_foreign_preparing test/repo 101
+[[ "$WRITES" == 1 && "$(jq .count "$NOTICE_FILE")" == 1 ]] || exit 1
+jq -e --arg original "$ORIGINAL_TOKEN" '.active == false and .phase == "terminal"
+	and .terminal_receipt == "abandoned-prepublication" and .operation_token != $original
+	and .reservation_recovery.reason == "verified-dead-own-failed-prepublication"
+	and .foreign_recovery.attempted_tag == "v1.2.4" and .foreign_recovery.lease_age_seconds >= 300
+	and ([.foreign_recovery | .remote_tag, .staging_ref, .protected_branch, .protected_pr,
+		.github_release, .npm, .homebrew] | all(. == "absent"))' <<<"$STATE" >/dev/null
+[[ "$(jq -r .body "$NOTICE_FILE")" == *'verified-dead-own-failed-prepublication'*'v1.2.4'* ]] || exit 1
+_full_loop_release_recover_foreign_preparing test/repo 101
+[[ "$WRITES" == 1 && "$(jq .count "$NOTICE_FILE")" == 1 ]] || exit 1
+_AIDEVOPS_RELEASE_LANE_TOKEN="$ORIGINAL_TOKEN"
+if release_lane_update test/repo 101 preparing; then exit 1; fi
+if _release_lane_abandoned_snapshot_reservation "$STATE"; then exit 1; fi
+RECOVERED="$STATE"
+if release_lane_acquire test/repo 101 101; then exit 1; fi
+[[ "$STATE" == "$RECOVERED" && "$WRITES" == 1 ]] || exit 1
+release_lane_acquire test/repo 202 202
+jq -e '.active == true and .source_pr == 202 and .phase == "reserved"
+	and (.snapshot_sha // null) == null' <<<"$STATE" >/dev/null
+printf 'PASS own-host dead tagless reserved failed-prepublication lane is recovered, fenced and releases the lane\n'
