@@ -90,47 +90,55 @@ def observe_local_process(pid, started):
     return {"state": "live", "reason": "process-identity-matches"}
 
 
+def lease_report(lane, caller, min_age):
+    stamp = lane.get("lease_at", lane.get("updated_at"))
+    renewed = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    age = int((datetime.now(timezone.utc) - renewed).total_seconds())
+    if age < min_age:
+        return None
+    return {"caller_host_id": caller, "lease_at": stamp, "lease_age_seconds": age}
+
+
+def foreign_lease(lane):
+    caller = host_id()
+    owner = lane.get("executor", {}).get("host_id")
+    valid = isinstance(owner, str) and len(owner) == 64 and set(owner) <= set("0123456789abcdef")
+    if not valid or owner == caller:
+        return None
+    return lease_report(lane, caller, 7200)
+
+
+def own_lease(lane):
+    # GH#41597: the executor host proves staleness, never the caller's claim
+    # alone. This reports identity and age only; the caller must still observe
+    # the executor dead (the process check stays mockable).
+    caller = host_id()
+    owner = lane.get("executor", {}).get("host_id")
+    if not isinstance(owner, str) or owner != caller:
+        return None
+    return lease_report(lane, caller, 300)
+
+
+def dispatch(args):
+    if args[:1] == ["capture"]:
+        return capture(int(args[1]))
+    if args == ["foreign-lease"]:
+        return foreign_lease(json.load(sys.stdin))
+    if args == ["own-lease"]:
+        return own_lease(json.load(sys.stdin))
+    if args == ["observe"]:
+        return observe(json.load(sys.stdin))
+    return None
+
+
 def main():
+    args = sys.argv[1:]
     try:
-        if sys.argv[1:] and sys.argv[1] == "capture":
-            result = capture(int(sys.argv[2]))
-        elif sys.argv[1:] == ["foreign-lease"]:
-            lane = json.load(sys.stdin)
-            caller = host_id()
-            owner = lane.get("executor", {}).get("host_id")
-            if not isinstance(owner, str) or len(owner) != 64 or any(
-                    char not in "0123456789abcdef" for char in owner) or owner == caller:
-                return 1
-            stamp = lane.get("lease_at", lane.get("updated_at"))
-            renewed = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-            age = int((datetime.now(timezone.utc) - renewed).total_seconds())
-            if age < 7200:
-                return 1
-            result = {"caller_host_id": caller, "lease_at": stamp, "lease_age_seconds": age}
-        elif sys.argv[1:] == ["own-lease"]:
-            # GH#41597: the executor host proves staleness, never the caller's
-            # claim alone. This reports identity and age only; the caller must
-            # still observe the executor dead (the process check stays mockable).
-            lane = json.load(sys.stdin)
-            caller = host_id()
-            owner = lane.get("executor", {}).get("host_id")
-            if not isinstance(owner, str) or owner != caller:
-                return 1
-            stamp = lane.get("lease_at", lane.get("updated_at"))
-            renewed = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-            age = int((datetime.now(timezone.utc) - renewed).total_seconds())
-            if age < 300:
-                return 1
-            result = {"caller_host_id": caller, "lease_at": stamp, "lease_age_seconds": age}
-        elif sys.argv[1:] == ["observe"]:
-            result = observe(json.load(sys.stdin))
-        else:
-            return 1
+        result = dispatch(args)
     except (OSError, ValueError, TypeError, AttributeError, IndexError, subprocess.SubprocessError):
-        if sys.argv[1:] == ["observe"]:
-            result = {"state": "unknown", "reason": "observation-unavailable"}
-        else:
-            return 1
+        result = {"state": "unknown", "reason": "observation-unavailable"} if args == ["observe"] else None
+    if result is None:
+        return 1
     print(json.dumps(result))
     return 0
 
