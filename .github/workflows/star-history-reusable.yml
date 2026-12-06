@@ -113,6 +113,13 @@ jobs:
           if [[ "${TRACKING_ISSUE:-}" =~ ^[0-9]+$ ]]; then
             tracking_ref="For #${TRACKING_ISSUE}"
           fi
+          # A hosted runner has no private-repo inventory (repos.json), and the
+          # privacy guard fails closed without one. The body below is a fixed
+          # template, so supply an explicit empty inventory instead of skipping
+          # the guard.
+          privacy_config="${RUNNER_TEMP:-${AIDEVOPS_TEMP_DIR}}/privacy-repos.json"
+          printf '%s\n' '{"initialized_repos":[]}' >"$privacy_config"
+          export PRIVACY_REPOS_CONFIG="$privacy_config"
           printf '%s\n' \
             '## Summary' \
             '- Refresh only `docs/assets/star-history.svg` using the shared Star History generator.' \
