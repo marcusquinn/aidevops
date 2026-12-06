@@ -152,7 +152,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--base-dir", type=Path, default=default_base)
     parser.add_argument("--budget-seconds", type=int, default=0,
                         help="0 means no limit")
+    parser.add_argument("--retire", type=Path, default=None,
+                        help="rename one verified worktree into the trash and "
+                             "deregister it; exit 0 retired, 3 not retired")
     arguments = parser.parse_args(argv)
+    if arguments.retire is not None:
+        from worker_lifecycle.reclaim.host import retire_verified
+        retired, reason = retire_verified(arguments.retire.absolute())
+        print(json.dumps({"schema": SCHEMA, "retired": retired, "reason": reason}))
+        return 0 if retired else 3
     try:
         os.nice(REAPER_NICENESS)
     except OSError:
