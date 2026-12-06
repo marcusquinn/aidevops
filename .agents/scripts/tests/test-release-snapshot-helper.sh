@@ -11,6 +11,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$SCRIPT_DIR/release-snapshot-helper.sh"
 TEST_ROOT=$(mktemp -d)
 trap 'rm -rf "$TEST_ROOT"' EXIT
+# Cases below reuse commits with differing association modes; the cache has its own case at the end.
+export RELEASE_SNAPSHOT_CACHE=0
 git init -q "$TEST_ROOT/repo"
 cd "$TEST_ROOT/repo"
 git config user.name Test
@@ -353,6 +355,40 @@ if bash "$resolver" resolve-source --snapshot --source-pr 1 --repo test/repo 2>/
 	exit 1
 fi
 printf 'PASS: real snapshot resolver pins range, verifies complete manifest and rejects rewritten main\n'
+
+# Cache: a second run makes no per-commit reads; ancestry is still re-checked.
+_gh_before_cache=$(declare -f gh)
+CACHE_COUNT="$TEST_ROOT/cache-count"
+: >"$CACHE_COUNT"
+gh() {
+	printf 'x\n' >>"$CACHE_COUNT"
+	local sha=""
+	local c=""
+	local n=1
+	if [[ "$1" == pr ]]; then
+		case "$3" in 1) sha="$FIRST" ;; 2) sha="$SNAPSHOT" ;; *) return 1 ;; esac
+		jq -cn --arg sha "$sha" '{state:"MERGED",mergedAt:"2026-09-07T00:00:00Z",baseRefName:"main",mergeCommit:{oid:$sha}}'
+		return $?
+	fi
+	c="${4#repos/test/repo/commits/}"
+	c="${c%%/*}"
+	[[ "$c" != "$SNAPSHOT" ]] || n=2
+	jq -cn --arg sha "$c" --argjson number "$n" '[[{number:$number,state:"closed",merged_at:"2026-09-07T00:00:00Z",merge_commit_sha:$sha,base:{ref:"main",repo:{full_name:"test/repo"}}}]]'
+	return $?
+}
+export RELEASE_SNAPSHOT_CACHE=1 RELEASE_SNAPSHOT_CACHE_DIR="$TEST_ROOT/snapshot-cache"
+cold=$(release_snapshot_sources test/repo main "$BASE" "$SNAPSHOT")
+[[ "$(wc -l <"$CACHE_COUNT")" -eq 4 ]]
+: >"$CACHE_COUNT"
+warm=$(release_snapshot_sources test/repo main "$BASE" "$SNAPSHOT")
+[[ "$warm" == "$cold" && ! -s "$CACHE_COUNT" ]]
+if release_snapshot_sources test/repo main "$LATER" "$SNAPSHOT" 2>/dev/null; then
+	printf 'FAIL: cached run bypassed ancestry checks\n' >&2
+	exit 1
+fi
+export RELEASE_SNAPSHOT_CACHE=0
+eval "$_gh_before_cache"
+printf 'PASS: verified associations are cached; second run makes no GitHub reads\n'
 
 # Verify the actual signed-tag publication path after main gains a distinct
 # tree. Only the fixture's generated key and bare remote are used.

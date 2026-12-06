@@ -270,16 +270,109 @@ _release_snapshot_subject_hints() {
 	return 0
 }
 
+# Verified commit -> merged-PR records are immutable once the PR is merged, so
+# they are memoised per repo/branch in the git common dir (shared by worktrees
+# and retries). Only fully verified positive records are stored; every read is
+# re-checked against local ancestry, so a rewritten history cannot reuse one.
+# RELEASE_SNAPSHOT_CACHE=0 disables it; RELEASE_SNAPSHOT_CACHE_DIR overrides it.
+# Args: $1=repo $2=branch. Prints the cache file path, or nothing when disabled.
+_release_snapshot_cache_file() {
+	local repo="$1"
+	local branch="$2"
+	local dir="${RELEASE_SNAPSHOT_CACHE_DIR:-}"
+	local key=""
+	[[ "${RELEASE_SNAPSHOT_CACHE:-1}" != 0 ]] || return 0
+	if [[ -z "$dir" ]]; then
+		dir=$(git rev-parse --git-common-dir 2>/dev/null) || return 0
+		dir="${dir}/aidevops-release-snapshot-cache"
+	fi
+	key=$(printf '%s@%s' "$repo" "$branch" | tr -c 'A-Za-z0-9_.@-' '_')
+	mkdir -p "$dir" 2>/dev/null || return 0
+	printf '%s/%s.tsv\n' "$dir" "$key"
+	return 0
+}
+
+# Prints the cached {pr,merge} record for a commit, or returns 1 on a miss.
+# Args: $1=cache file $2=commit
+_release_snapshot_cache_get() {
+	local file="$1"
+	local commit="$2"
+	local line=""
+	local pr=""
+	local merge=""
+	[[ -n "$file" && -f "$file" ]] || return 1
+	line=$(grep -F -m1 -- "${commit} " "$file" 2>/dev/null) || return 1
+	read -r _ pr merge <<<"$line"
+	[[ "$pr" =~ ^[1-9][0-9]{0,9}$ && "$merge" =~ ^[0-9a-f]{40}$ ]] || return 1
+	jq -cn --argjson pr "$pr" --arg merge "$merge" '{pr:$pr,merge:$merge}'
+	return $?
+}
+
+# Args: $1=cache file $2=commit $3=record JSON. Best effort; never fails.
+_release_snapshot_cache_put() {
+	local file="$1"
+	local commit="$2"
+	local record="$3"
+	local pr=""
+	local merge=""
+	[[ -n "$file" ]] || return 0
+	pr=$(jq -er '.pr' <<<"$record") || return 0
+	merge=$(jq -er '.merge' <<<"$record") || return 0
+	printf '%s %s %s\n' "$commit" "$pr" "$merge" >>"$file" 2>/dev/null || true
+	return 0
+}
+
+# Resolves one commit to its merged-PR {pr,merge} record via GitHub.
+# For commits on the default branch GitHub returns the introducing PR.
+# A rebase merge introduces several commits with one final merge tip;
+# the caller verifies that tip independently and binds every introduced commit to it.
+# Args: $1=repo $2=branch $3=commit
+_release_snapshot_resolve_record() {
+	local repo="$1"
+	local branch="$2"
+	local commit="$3"
+	local records=""
+	local matched=""
+	local matched_count=""
+	records=$(_release_snapshot_gh_read "pull requests for commit ${commit} in ${repo}" 'type == "array"' -- \
+		api --paginate --slurp "repos/${repo}/commits/${commit}/pulls?per_page=100") || return 1
+	#aidevops:trust-boundary
+	matched=$(jq -ce --arg repo "$repo" --arg branch "$branch" '
+		flatten | [.[] | select(.merged_at != null and .state == "closed"
+			and .base.repo.full_name == $repo and .base.ref == $branch
+			and (.merge_commit_sha | type) == "string")]
+		| map({pr:.number,merge:.merge_commit_sha})
+	' <<<"$records") || return 1
+	matched_count=$(jq -r 'length' <<<"$matched") || return 1
+	case "$matched_count" in
+	1)
+		jq -ce '.[0]
+			| select((.pr | type) == "number" and .pr > 0 and (.pr | floor) == .pr)' <<<"$matched"
+		return $?
+		;;
+	0)
+		_release_snapshot_hinted_record "$repo" "$branch" "$commit" || {
+			printf 'release-snapshot: commit %s has no merged PR association and no verified subject PR hint\n' "$commit" >&2
+			return 1
+		}
+		return 0
+		;;
+	*)
+		printf 'release-snapshot: commit %s is associated with %s merged PRs; ambiguous\n' "$commit" "$matched_count" >&2
+		return 1
+		;;
+	esac
+}
+
 release_snapshot_sources() {
+	local cache_file=""
+	local cached=0
 	local repo="$1"
 	local branch="$2"
 	local base="$3"
 	local snapshot="$4"
 	local commits=""
 	local commit=""
-	local records=""
-	local matched=""
-	local matched_count=""
 	local record=""
 	local merge_sha=""
 	local pr_number=""
@@ -290,36 +383,17 @@ release_snapshot_sources() {
 	git merge-base --is-ancestor "$base" "$snapshot" || return 1
 	commits=$(git rev-list --first-parent --reverse "${base}..${snapshot}") || return 1
 	[[ -n "$commits" ]] || return 1
+	cache_file=$(_release_snapshot_cache_file "$repo" "$branch")
 	while IFS= read -r commit; do
-		# For commits on the default branch GitHub returns the introducing PR.
-		# A rebase merge introduces several commits with one final merge tip;
-		# verify that tip independently and bind every introduced commit to it.
-		records=$(_release_snapshot_gh_read "pull requests for commit ${commit} in ${repo}" 'type == "array"' -- \
-			api --paginate --slurp "repos/${repo}/commits/${commit}/pulls?per_page=100") || return 1
-		#aidevops:trust-boundary
-		matched=$(jq -ce --arg repo "$repo" --arg branch "$branch" '
-			flatten | [.[] | select(.merged_at != null and .state == "closed"
-				and .base.repo.full_name == $repo and .base.ref == $branch
-				and (.merge_commit_sha | type) == "string")]
-			| map({pr:.number,merge:.merge_commit_sha})
-		' <<<"$records") || return 1
-		matched_count=$(jq -r 'length' <<<"$matched") || return 1
-		case "$matched_count" in
-		1)
-			record=$(jq -ce '.[0]
-				| select((.pr | type) == "number" and .pr > 0 and (.pr | floor) == .pr)' <<<"$matched") || return 1
-			;;
-		0)
-			record=$(_release_snapshot_hinted_record "$repo" "$branch" "$commit") || {
-				printf 'release-snapshot: commit %s has no merged PR association and no verified subject PR hint\n' "$commit" >&2
-				return 1
-			}
-			;;
-		*)
-			printf 'release-snapshot: commit %s is associated with %s merged PRs; ambiguous\n' "$commit" "$matched_count" >&2
-			return 1
-			;;
-		esac
+		cached=0
+		if record=$(_release_snapshot_cache_get "$cache_file" "$commit"); then
+			cached=1
+		else
+			record=""
+		fi
+		if ((cached == 0)); then
+			record=$(_release_snapshot_resolve_record "$repo" "$branch" "$commit") || return 1
+		fi
 		merge_sha=$(jq -er '.merge | select(test("^[0-9a-f]{40}$"))' <<<"$record") || return 1
 		pr_number=$(jq -er '.pr' <<<"$record") || return 1
 		git merge-base --is-ancestor "$commit" "$merge_sha" || return 1
@@ -327,11 +401,14 @@ release_snapshot_sources() {
 		if git merge-base --is-ancestor "$merge_sha" "$base"; then
 			return 1
 		fi
-		pr_json=$(_release_snapshot_gh_read "source PR #${pr_number} in ${repo}" 'type == "object"' -- \
-			pr view "$pr_number" --repo "$repo" --json state,mergedAt,mergeCommit,baseRefName) || return 1
-		jq -e --arg sha "$merge_sha" --arg branch "$branch" '
-			.state == "MERGED" and .mergedAt != null and .baseRefName == $branch
-			and .mergeCommit.oid == $sha' <<<"$pr_json" >/dev/null || return 1
+		if ((cached == 0)); then
+			pr_json=$(_release_snapshot_gh_read "source PR #${pr_number} in ${repo}" 'type == "object"' -- \
+				pr view "$pr_number" --repo "$repo" --json state,mergedAt,mergeCommit,baseRefName) || return 1
+			jq -e --arg sha "$merge_sha" --arg branch "$branch" '
+				.state == "MERGED" and .mergedAt != null and .baseRefName == $branch
+				and .mergeCommit.oid == $sha' <<<"$pr_json" >/dev/null || return 1
+			_release_snapshot_cache_put "$cache_file" "$commit" "$record"
+		fi
 		sources=$(jq -ce --argjson record "$record" '
 			if any(.[]; .pr == $record.pr and .merge != $record.merge) then error("conflicting snapshot PR")
 			elif any(.[]; . == $record) then . else . + [$record] end
