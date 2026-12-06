@@ -335,7 +335,7 @@ test_ancestor_owner_without_env_proof() {
 	ensure_registry_schema
 
 	local unrelated_pid=""
-	sleep 30 >/dev/null 2>&1 &
+	sleep 300 >/dev/null 2>&1 &
 	unrelated_pid=$!
 
 	local proof_case=""
@@ -374,7 +374,7 @@ test_ancestor_owner_without_env_proof() {
 
 		output=""
 		exit_code=0
-		output=$(AIDEVOPS_SESSION_ORIGIN="$origin" AIDEVOPS_HEADLESS=true \
+		output=$(OPENCODE_PID="" OPENCODE_SESSION_ID="" AIDEVOPS_SESSION_ORIGIN="$origin" AIDEVOPS_HEADLESS=true \
 			AIDEVOPS_WORKTREE_OWNER_PID="" AIDEVOPS_WORKTREE_OWNER_SESSION="" \
 			AIDEVOPS_WORKTREE_OWNER_TASK="" AIDEVOPS_WORKTREE_OWNER_PATH="" \
 			PRE_EDIT_OWNER_PID="$BASHPID" run_helper "$worktree_path" 2>&1) || exit_code=$?
