@@ -455,7 +455,7 @@ USAGE:
   interactive-session-helper.sh branch-has-active-claim <branch> [--worktree PATH]
       Exit 0 if an active interactive-session claim exists for the branch's
       issue (stamp present, PID alive, hostname matches). Exit 1 otherwise.
-      Used by worktree cleanup paths (worktree-clean-lib.sh::should_skip_cleanup,
+      Used by worktree cleanup paths (worktree-clean-lib-skip.sh::should_skip_cleanup,
       pulse-cleanup.sh::_worktree_owner_alive) to honour active claims without
       sourcing the helper. Same source of truth as the dispatch-dedup gate.
       (t2916/GH#21074)
