@@ -33,7 +33,8 @@ Options:
   --env KEY=VALUE                Env var for the script (repeatable)
   -h, --help                     Show this help
 
-Targets are issue/PR numbers; append :fresh to clear labels before replay.
+Targets are issue/PR numbers; append :fresh to clear payload labels and make
+issues.listLabelsOnIssue return [] for that target (other label reads stay live).
 Reads use gh api; writes are captured, never sent.
 Run only trusted workflow JavaScript: this is a client adapter, not a sandbox.
 Only context, github, core and captured console logging are supported;

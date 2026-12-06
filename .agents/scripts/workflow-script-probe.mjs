@@ -4,7 +4,7 @@
 // Replays an actions/github-script step against live issue/PR payloads.
 // Reads go through `gh api`; every write is captured and never sent.
 // Usage: node workflow-script-probe.mjs <workflow> <owner/repo> <event> <action> <step> <target...>
-// Target: N or N:fresh (labels cleared). Output: one JSON line per target.
+// Target: N or N:fresh (payload labels cleared; label reads for N return []). Output: one JSON line per target.
 import fs from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -31,7 +31,8 @@ function ghGet(route) {
 function expandRoute(route, params, ctx) {
   const rest = {...params};
   const path = route.replace(/\{(\w+)\}/g, (_, key) => {
-    const value = key === 'owner' ? ctx.owner : key === 'repo' ? ctx.repo : rest[key];
+    const fallback = key === 'owner' ? ctx.owner : key === 'repo' ? ctx.repo : undefined;
+    const value = rest[key] !== undefined ? rest[key] : fallback;
     delete rest[key];
     if (value === undefined) throw new Error(`route ${route} missing param ${key}`);
     return encodeURIComponent(value);
@@ -89,25 +90,43 @@ function buildContext(target) {
   const kind = event === 'pull_request' ? 'pull_request' : 'issue';
   const payloadObject = ghGet(`repos/${slug}/${kind === 'issue' ? 'issues' : 'pulls'}/${number}`);
   if (flag === 'fresh') payloadObject.labels = [];
-  return {repo: {owner, repo}, eventName: event, payload: {action, [kind]: payloadObject}};
+  return {repo: {owner, repo}, freshNumber: flag === 'fresh' ? number : null, eventName: event, payload: {action, [kind]: payloadObject}};
 }
 
-// github.rest.<ns>.<method>: get*/list* are real reads, everything else is captured.
-function buildRest(context, writes) {
+const WRITE_METHOD = /^(create|add|remove|update|delete|set|lock|unlock|merge|dismiss|submit|request|replace|transfer|rerun|cancel|dispatch|upload|enable|disable|convert|mark)/;
+
+// Read failures are recorded even when the workflow script catches them.
+function guardedGet(route, readErrors) {
+  try {
+    return ghGet(route);
+  } catch (error) {
+    readErrors.push(errorText(error).split('\n')[0]);
+    throw error;
+  }
+}
+
+// github.rest.<ns>.<method>: methods in READ_ROUTES are real reads, known write verbs are
+// captured, anything else is rejected rather than answered with fake data.
+function buildRest(context, writes, readErrors) {
   const handle = (ns, method) => async request => {
-    if (!/^(get|list)/.test(method)) {
-      writes.push({ns, method, request});
+    const id = `${ns}.${method}`;
+    const route = READ_ROUTES[id];
+    if (!route) {
+      if (!WRITE_METHOD.test(method)) throw new Error(`unsupported github.rest.${id}`);
+      writes.push({ns, method, request: structuredClone(request ?? {})});
       return {data: {}};
     }
-    const route = READ_ROUTES[`${ns}.${method}`];
-    if (!route) throw new Error(`unsupported read github.rest.${ns}.${method}`);
-    return {data: ghGet(expandRoute(route, request || {}, context.repo))};
+    if (id === 'issues.listLabelsOnIssue' && context.freshNumber !== null
+      && Number(request && request.issue_number) === context.freshNumber) {
+      return {data: []};
+    }
+    return {data: guardedGet(expandRoute(route, request || {}, context.repo), readErrors)};
   };
   return new Proxy({}, {get: (_, ns) =>
     new Proxy({}, {get: (__, method) => handle(String(ns), String(method))})});
 }
 
-function buildGithub(context, writes, refused) {
+function buildGithub(context, writes, refused, readErrors) {
   const request = async (route, params = {}) => {
     const match = /^(\w+)\s+(\S+)$/.exec(route);
     if (!match) throw new Error(`unsupported github.request route: ${route}`);
@@ -115,9 +134,9 @@ function buildGithub(context, writes, refused) {
       refused.push(route);
       throw new Error(`refused non-GET github.request: ${route}`);
     }
-    return {data: ghGet(expandRoute(match[2], params, context.repo))};
+    return {data: guardedGet(expandRoute(match[2], params, context.repo), readErrors)};
   };
-  return {rest: buildRest(context, writes), request};
+  return {rest: buildRest(context, writes, readErrors), request};
 }
 
 function buildCore(warnings, errors, failures) {
@@ -155,13 +174,18 @@ async function runScript(script, env, sinks) {
 async function probe(target, script) {
   const writes = [];
   const refused = [];
+  const readErrors = [];
   const sinks = {warnings: [], errors: [], failures: []};
   const result = {target, writes: null, warnings: sinks.warnings, errors: sinks.errors};
   try {
     const context = buildContext(target);
-    const github = buildGithub(context, writes, refused);
+    const github = buildGithub(context, writes, refused, readErrors);
     const core = buildCore(sinks.warnings, sinks.errors, sinks.failures);
     await runScript(script, {context, github, core}, sinks);
+    for (const message of readErrors) {
+      if (!sinks.errors.includes(message)) sinks.errors.push(message);
+      sinks.failures.push(message);
+    }
     for (const route of refused) {
       const message = `refused non-GET github.request: ${route}`;
       if (!sinks.errors.includes(message)) sinks.errors.push(message);
