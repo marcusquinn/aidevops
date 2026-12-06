@@ -65,6 +65,8 @@ readonly SC_STORES="tmp dirty-backups worktrees artefacts opencode observability
 readonly SC_DIRTY_BACKUP_HELPER="dirty-worktree-backup-helper.sh"
 readonly SC_SCHEDULE_NAME="storage-hygiene"
 readonly SC_APPLY="apply" SC_DRY_RUN="dry-run"
+# Pulse cleanup's orphan quarantine under the worktree base (GH#41708).
+readonly SC_ORPHAN_QUARANTINE_NAME="_orphan"
 SC_SIZE_TIMEOUT="${STORAGE_CLEANUP_SIZE_TIMEOUT:-30}"
 [[ "$SC_SIZE_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || SC_SIZE_TIMEOUT=30
 SC_TMP_MAX_SECONDS="${STORAGE_CLEANUP_TMP_MAX_SECONDS:-300}"
@@ -267,12 +269,14 @@ _sc_human_kb() {
 	return 0
 }
 
-# Directory entries in one base (default: the configured base).
+# Directory entries in one base (default: the configured base), excluding the
+# GH#41708 orphan quarantine, which is reported by _sc_preview_trash.
 _sc_worktree_count() {
 	local base="${1:-}" count=0 entry=""
 	[[ -n "$base" ]] || base=$(aidevops_worktree_base_dir_configured)
 	[[ -d "$base" ]] || { printf '0\n'; return 0; }
 	for entry in "$base"/*; do
+		[[ "${entry##*/}" != "$SC_ORPHAN_QUARANTINE_NAME" ]] || continue
 		[[ -d "$entry" ]] && count=$((count + 1))
 	done
 	printf '%s\n' "$count"
@@ -315,7 +319,7 @@ _sc_classify_legacy_base() {
 	local repo_parent="" repo_path="" local_only="" matched=""
 	local total=0 managed=0 in_scope=0 unmanaged=0 stale=0 other=0
 	for entry in "$base"/*; do
-		[[ -d "$entry" && ! -L "$entry" ]] || continue
+		[[ -d "$entry" && ! -L "$entry" && "${entry##*/}" != "$SC_ORPHAN_QUARANTINE_NAME" ]] || continue
 		total=$((total + 1))
 		pointer=""
 		[[ -f "${entry}/.git" ]] && { IFS= read -r pointer <"${entry}/.git" || true; }
@@ -539,12 +543,31 @@ _sc_preview_opencode_retention() {
 	return "$rc"
 }
 
+# GH#41708: Pulse parks unregistered leftovers in <worktree base>/_orphan, and
+# async cleanup expires its buckets; this report never deletes anything.
+_sc_report_orphan_quarantine() {
+	local base="" root="" entry="" count=0 kb="" size="?"
+	local days="${AIDEVOPS_ORPHAN_QUARANTINE_DAYS:-30}"
+	[[ "$days" =~ ^[1-9][0-9]{0,4}$ ]] || days=30
+	base=$(aidevops_worktree_base_dir_configured 2>/dev/null) || return 0
+	root="${base%/}/${SC_ORPHAN_QUARANTINE_NAME}"
+	[[ -d "$root" && ! -L "$root" ]] || return 0
+	for entry in "$root"/aidevops-orphan-cleanup-*; do
+		[[ -d "$entry" && ! -L "$entry" ]] && count=$((count + 1))
+	done
+	kb=$(_sc_path_kb "$root") && size=$(_sc_human_kb "$kb")
+	printf 'orphan_quarantine buckets=%s size=%s root=%s (async cleanup expires buckets after %sd)\n' \
+		"$count" "$size" "$root" "$days"
+	return 0
+}
+
 # Report TODO-sync trash buckets (dry-run prune) plus the orphan-cleanup class,
-# which shares ~/.Trash but is only reported: it may hold unique work.
+# which is only reported here: it may hold unique work until it expires.
 _sc_preview_trash() {
 	local rc=0
 	bash "${SCRIPT_DIR}/todo-sync-trash-retention.sh" prune || rc=$?
 	bash "${SCRIPT_DIR}/todo-sync-trash-retention.sh" orphan-report || true
+	_sc_report_orphan_quarantine
 	printf 'Apply permanently deletes only the TODO-sync buckets listed above.\n'
 	return "$rc"
 }

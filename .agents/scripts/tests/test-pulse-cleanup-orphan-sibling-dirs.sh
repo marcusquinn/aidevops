@@ -569,6 +569,72 @@ JSON
 	return 0
 }
 
+# GH#41708: with no trash-root override, leftovers go to <base>/_orphan, and
+# buckets past the retention are renamed into the reclaim trash for the reaper.
+test_orphan_quarantine_default_and_expiry() {
+	local rc=0 base="" candidate="" moved="" expired="" outside=""
+	base="$(cd "$TEST_ROOT" && pwd -P)/quarantine-base"
+	candidate="$base/aidevops-feature-auto-quarantine-me"
+	outside="$TEST_ROOT/outside-target"
+	mkdir -p "$candidate" "$outside"
+	printf 'leftover\n' >"$candidate/NOTE.txt"
+	printf 'keep\n' >"$outside/KEEP.txt"
+	(
+		unset AIDEVOPS_ORPHAN_TRASH_ROOT AIDEVOPS_WORKTREE_TRASH_ROOT
+		export AIDEVOPS_WORKTREE_BASE_DIR="$base"
+		# A fallback must never reach the real OS Trash from a test.
+		trash() { return 1; }
+		gio() { return 1; }
+		_pc_trash_orphan_dir "$candidate" || exit 1
+		[[ ! -e "$candidate" ]] || exit 1
+		moved=""
+		for moved in "$base/_orphan/aidevops-orphan-cleanup-"*/aidevops-feature-auto-quarantine-me; do
+			[[ -f "$moved/NOTE.txt" ]] || exit 1
+		done
+		[[ -n "$moved" && -d "$moved" ]] || exit 1
+	) || rc=1
+	print_result "default orphan move lands in <base>/_orphan, not OS Trash" "$rc"
+
+	rc=0
+	mkdir -p "$base/_orphan/aidevops-orphan-cleanup-20200101T000000Z/old-tree" \
+		"$base/_orphan/aidevops-orphan-cleanup-junk" "$base/_orphan/aidevops-orphan-cleanup-20200101T000000Zx"
+	printf 'old\n' >"$base/_orphan/aidevops-orphan-cleanup-20200101T000000Z/old-tree/NOTE.txt"
+	ln -s "$outside" "$base/_orphan/aidevops-orphan-cleanup-20200102T000000Z"
+	expired=$(
+		unset AIDEVOPS_ORPHAN_TRASH_ROOT AIDEVOPS_WORKTREE_TRASH_ROOT
+		export AIDEVOPS_WORKTREE_BASE_DIR="$base"
+		_cleanup_launch_trash_reaper() {
+			printf '%s\n' "$AIDEVOPS_WORKTREE_BASE_DIR" >"$TEST_ROOT/reaper-base"
+			return 0
+		}
+		_pc_expire_orphan_quarantine "$(date +%s)"
+	) || rc=1
+	[[ "$expired" == 1 ]] || rc=1
+	[[ ! -e "$base/_orphan/aidevops-orphan-cleanup-20200101T000000Z" ]] || rc=1
+	local retired=""
+	for retired in "$base/.reclaim-trash/aidevops-orphan-cleanup-20200101T000000Z."*; do
+		[[ -f "$retired/old-tree/NOTE.txt" ]] || rc=1
+	done
+	[[ -n "$retired" && -d "$retired" ]] || rc=1
+	# The bucket from the first case is young: kept, like near-miss names and symlinks.
+	local young=""
+	for young in "$base/_orphan/aidevops-orphan-cleanup-"*/aidevops-feature-auto-quarantine-me; do
+		[[ -f "$young/NOTE.txt" ]] || rc=1
+	done
+	[[ -d "$base/_orphan/aidevops-orphan-cleanup-junk" && -d "$base/_orphan/aidevops-orphan-cleanup-20200101T000000Zx" &&
+		-L "$base/_orphan/aidevops-orphan-cleanup-20200102T000000Z" && -f "$outside/KEEP.txt" ]] || rc=1
+	[[ "$(cat "$TEST_ROOT/reaper-base" 2>/dev/null)" == "$base" ]] || rc=1
+	grep -q "orphan-quarantine expired=1 kept=" "$LOGFILE" || rc=1
+	print_result "expiry retires only old exact-name buckets via the reclaim trash" "$rc" "expired=$expired"
+
+	rc=0
+	if _pc_classify_orphan_sibling_dir "$TEST_ROOT/Git/aidevops" "$base/_orphan" "$(date +%s)" >/dev/null; then
+		rc=1
+	fi
+	print_result "orphan quarantine is never classified as a Pass 4 candidate" "$rc"
+	return 0
+}
+
 main() {
 	if ! command -v jq >/dev/null 2>&1; then
 		printf 'SKIP jq unavailable\n'
@@ -585,6 +651,7 @@ main() {
 	test_orphan_state_write_failure
 	test_trash_failure_exhaustion
 	test_owner_prefixed_orphan_siblings
+	test_orphan_quarantine_default_and_expiry
 	printf '\n%d/%d tests passed\n' "$TESTS_PASSED" "$TESTS_RUN"
 	[[ "$TESTS_FAILED" -eq 0 ]] || return 1
 	return 0

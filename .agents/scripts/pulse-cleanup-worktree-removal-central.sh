@@ -214,6 +214,8 @@ _pc_cleanup_central_unregistered() {
 	while IFS= read -r base; do
 		[[ -n "$base" && -d "$base" && ! -L "$base" ]] || continue
 		for entry in "$base"/*; do
+			# GH#41708: the orphan quarantine is never a candidate.
+			[[ "${entry##*/}" != "${_PC_ORPHAN_QUARANTINE_NAME:-_orphan}" ]] || continue
 			[[ -d "$entry" && ! -L "$entry" ]] && candidates+=("$entry")
 		done
 	done <<<"$bases"

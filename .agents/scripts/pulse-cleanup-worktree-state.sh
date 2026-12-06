@@ -610,11 +610,61 @@ _trash_or_remove() {
 }
 
 #######################################
+# GH#41708: orphan quarantine. Unregistered leftovers with no session go to
+# <configured worktree base>/_orphan/aidevops-orphan-cleanup-<UTC ts>/<name>
+# instead of the OS Trash: a same-volume move into ~/.Trash frees nothing, and
+# nothing empties it unless Finder's 30-day removal is on. Every worktree came
+# from an issue or TODO, so _pc_expire_orphan_quarantine retires buckets older
+# than AIDEVOPS_ORPHAN_QUARANTINE_DAYS (default 30).
+#######################################
+_PC_ORPHAN_QUARANTINE_NAME="_orphan"
+_PC_ORPHAN_BUCKET_PREFIX="aidevops-orphan-cleanup-"
+
+# Print <configured worktree base>/_orphan; fail when the base is unknown or
+# absent (an unset HOME must not create a root under /).
+_pc_orphan_quarantine_root() {
+	local base=""
+	declare -F aidevops_worktree_base_dir_configured >/dev/null 2>&1 || return 1
+	base=$(aidevops_worktree_base_dir_configured) || return 1
+	base="${base%/}"
+	[[ "$base" == /?* && -d "$base" ]] || return 1
+	printf '%s/%s\n' "$base" "$_PC_ORPHAN_QUARANTINE_NAME"
+	return 0
+}
+
+# Succeed when two existing paths share a filesystem, so mv is a rename and
+# not a copy. POSIX df avoids the BSD/GNU stat flag split.
+_pc_same_filesystem() {
+	local first="$1" second="$2" first_fs="" second_fs=""
+	first_fs=$(df -P "$first" 2>/dev/null | awk 'NR == 2 {print $1}') || return 1
+	second_fs=$(df -P "$second" 2>/dev/null | awk 'NR == 2 {print $1}') || return 1
+	[[ -n "$first_fs" && "$first_fs" == "$second_fs" ]] || return 1
+	return 0
+}
+
+# Move one orphan into the quarantine. Fails, leaving it in place, when the
+# root is unknown, is a symlink, cannot be created, contains the target, or
+# sits on another filesystem (a cross-volume mv copies the whole tree).
+_pc_quarantine_orphan_dir() {
+	local target="$1" root=""
+	root=$(_pc_orphan_quarantine_root) || return 1
+	case "$target" in "$root" | "$root"/*) return 1 ;; esac
+	[[ ! -L "$root" ]] || return 1
+	mkdir -p "$root" 2>/dev/null || return 1
+	[[ -d "$root" && ! -L "$root" ]] || return 1
+	_pc_same_filesystem "$(dirname "$target")" "$root" || return 1
+	_pc_move_orphan_dir_to_trash_bucket "$target" "$root" && return 0
+	return 1
+}
+
+#######################################
 # Move an orphan directory to a recoverable trash location only.
 #
 # Unlike _trash_or_remove, this helper never falls back to rm -rf. It is used
 # for unregistered filesystem outliers where git no longer has worktree
 # metadata, so recovery must remain possible after automated cleanup.
+# Order: an explicit AIDEVOPS_ORPHAN_TRASH_ROOT or AIDEVOPS_WORKTREE_TRASH_ROOT
+# (buckets there never expire), then the GH#41708 quarantine, then OS Trash.
 #
 # Args: $1=path to move
 # Returns: 0 on success, 1 on failure
@@ -624,11 +674,13 @@ _pc_trash_orphan_dir() {
 	[[ -z "$target" ]] && return 1
 	[[ ! -e "$target" ]] && return 0
 
-	local trash_root="${AIDEVOPS_ORPHAN_TRASH_ROOT:-}"
+	local trash_root="${AIDEVOPS_ORPHAN_TRASH_ROOT:-${AIDEVOPS_WORKTREE_TRASH_ROOT:-}}"
 	if [[ -n "$trash_root" ]]; then
 		_pc_move_orphan_dir_to_trash_bucket "$target" "$trash_root" && return 0
 		return 1
 	fi
+
+	_pc_quarantine_orphan_dir "$target" && return 0
 
 	if command -v trash >/dev/null 2>&1; then
 		trash "$target" 2>/dev/null && return 0
@@ -646,13 +698,95 @@ _pc_move_orphan_dir_to_trash_bucket() {
 	local target="$1"
 	local trash_root="$2"
 	local trash_bucket
-	trash_bucket="${trash_root}/aidevops-orphan-cleanup-$(date -u '+%Y%m%dT%H%M%SZ')"
+	trash_bucket="${trash_root}/${_PC_ORPHAN_BUCKET_PREFIX}$(date -u '+%Y%m%dT%H%M%SZ')"
 	local target_base
 	target_base=$(basename "$target")
 	[[ -n "$target_base" && "$target_base" != "." && "$target_base" != "/" ]] || return 1
 	mkdir -p "$trash_bucket" 2>/dev/null || return 1
+	# Same-second moves share a bucket; never nest one leftover inside another.
+	[[ ! -e "$trash_bucket/$target_base" && ! -L "$trash_bucket/$target_base" ]] || return 1
 	mv "$target" "$trash_bucket/$target_base" 2>/dev/null && return 0
 	return 1
+}
+
+# Convert a YYYYmmddTHHMMSSZ UTC stamp to epoch seconds: GNU date, then BSD.
+_pc_utc_stamp_epoch() {
+	local stamp="$1" iso="" epoch=""
+	[[ "$stamp" =~ ^([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z$ ]] || return 1
+	iso="${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]} ${BASH_REMATCH[4]}:${BASH_REMATCH[5]}:${BASH_REMATCH[6]}"
+	epoch=$(date -u -d "$iso" +%s 2>/dev/null) ||
+		epoch=$(TZ=UTC date -u -j -f '%Y-%m-%d %H:%M:%S' "$iso" +%s 2>/dev/null) || return 1
+	[[ "$epoch" =~ ^[0-9]+$ ]] || return 1
+	printf '%s\n' "$epoch"
+	return 0
+}
+
+# Ensure the GH#41612 reclaim trash exists as a real, private directory. Its
+# parent is the worktree base, which the quarantine root already proved.
+_pc_reclaim_trash_ready() {
+	local trash="$1"
+	[[ ! -L "$trash" ]] || return 1
+	[[ -d "$trash" ]] || mkdir -m 700 "$trash" 2>/dev/null || return 1
+	[[ -d "$trash" && ! -L "$trash" ]] || return 1
+	return 0
+}
+
+#######################################
+# GH#41708: retire orphan quarantine buckets older than the retention.
+#
+# Only direct, non-symlink children of the default quarantine root named
+# exactly aidevops-orphan-cleanup-YYYYmmddTHHMMSSZ are eligible; the stamp is
+# the move time. Explicit trash-root overrides are never expired. An expired
+# bucket is renamed into the same-filesystem reclaim trash (GH#41612) and the
+# low-priority reaper deletes it outside the cleanup lock, so expiry costs one
+# rename per bucket whatever its size.
+#
+# Args: $1 = now epoch (optional; defaults to the current time)
+# Stdout: number of buckets retired
+# Returns: 0 always
+#######################################
+_pc_expire_orphan_quarantine() {
+	local now_epoch="${1:-}" days="${AIDEVOPS_ORPHAN_QUARANTINE_DAYS:-30}"
+	local root="" trash="" entry="" name="" bucket_epoch="" target="" cutoff=0
+	local expired=0 kept=0 failed=0
+	[[ "$now_epoch" =~ ^[0-9]+$ ]] || now_epoch=$(date +%s)
+	[[ "$days" =~ ^[1-9][0-9]{0,4}$ ]] || days=30
+	root=$(_pc_orphan_quarantine_root) || { printf '0\n'; return 0; }
+	[[ -d "$root" && ! -L "$root" ]] || { printf '0\n'; return 0; }
+	trash="${root%/*}/.reclaim-trash"
+	cutoff=$((now_epoch - days * 86400))
+	for entry in "$root"/"${_PC_ORPHAN_BUCKET_PREFIX}"*; do
+		[[ -e "$entry" || -L "$entry" ]] || continue
+		name="${entry##*/}"
+		bucket_epoch=""
+		if [[ -d "$entry" && ! -L "$entry" && "$name" =~ ^${_PC_ORPHAN_BUCKET_PREFIX}([0-9]{8}T[0-9]{6}Z)$ ]]; then
+			bucket_epoch=$(_pc_utc_stamp_epoch "${BASH_REMATCH[1]}") || bucket_epoch=""
+		fi
+		if [[ -z "$bucket_epoch" || "$bucket_epoch" -ge "$cutoff" ]]; then
+			kept=$((kept + 1))
+			continue
+		fi
+		target="${trash}/${name}.${now_epoch}.$$"
+		if _pc_reclaim_trash_ready "$trash" && [[ ! -e "$target" ]] && mv "$entry" "$target" 2>/dev/null; then
+			expired=$((expired + 1))
+			if declare -F log_worktree_removal_event >/dev/null 2>&1; then
+				log_worktree_removal_event "${_WTAR_REMOVED:-removed}" "${_WTAR_PC_CALLER:-pulse-cleanup.sh}" \
+					"$entry" "orphan-quarantine-expired-${days}d" "trash"
+			fi
+		else
+			failed=$((failed + 1))
+		fi
+	done
+	if [[ "$expired" -gt 0 ]] && declare -F _cleanup_launch_trash_reaper >/dev/null 2>&1 &&
+		command -v python3 >/dev/null 2>&1; then
+		AIDEVOPS_WORKTREE_BASE_DIR="${root%/*}" _cleanup_launch_trash_reaper "$(command -v python3)"
+	fi
+	if [[ $((expired + kept + failed)) -gt 0 ]]; then
+		printf '[pulse-cleanup] orphan-quarantine expired=%s kept=%s failed=%s retention=%sd root=%s\n' \
+			"$expired" "$kept" "$failed" "$days" "$root" >>"${LOGFILE:-/dev/null}"
+	fi
+	printf '%s\n' "$expired"
+	return 0
 }
 
 #######################################
