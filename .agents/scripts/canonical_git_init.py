@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 from pathlib import Path
 
 from canonical_git_management import is_managed_root, is_registered_common_dir
@@ -41,6 +42,9 @@ _SHELL_SYNTAX = re.compile(r"^~|[$`*?\[\]{}\n\r]")
 _REDIRECT_CONFIG = re.compile(
     r"init\.templatedir|core\.worktree|include\..*|includeif\..*", re.IGNORECASE
 )
+_CONFIG_FILE_RISK = re.compile(
+    r"templatedir|worktree|^\s*\[\s*include", re.IGNORECASE | re.MULTILINE
+)
 
 
 class _Unresolvable(Exception):
@@ -52,10 +56,50 @@ def _require(condition: bool, detail: str) -> None:
         raise _Unresolvable(detail)
 
 
+def _env_config_keys() -> list[str]:
+    """Config keys injected through GIT_CONFIG_PARAMETERS / GIT_CONFIG_COUNT."""
+    keys: list[str] = []
+    try:
+        keys.extend(t.partition("=")[0] for t in shlex.split(os.environ.get("GIT_CONFIG_PARAMETERS", "")))
+    except ValueError:
+        keys.append("<unparseable GIT_CONFIG_PARAMETERS>")
+    count = os.environ.get("GIT_CONFIG_COUNT", "")
+    if count.isdigit():
+        keys.extend(os.environ.get(f"GIT_CONFIG_KEY_{i}", "") for i in range(int(count)))
+    elif count:
+        keys.append("<invalid GIT_CONFIG_COUNT>")
+    return keys
+
+
+def _config_file_redirects(value: str) -> bool:
+    """Whether a config file named by env sets a key that changes init's writes."""
+    try:
+        text = Path(value).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return True
+    return bool(_CONFIG_FILE_RISK.search(text))
+
+
 def _redirects(name: str) -> bool:
-    """Whether inherited variable `name` can change what `git init` writes."""
+    """Whether inherited variable `name` can change what `git init` writes.
+
+    Session-injected config (signing, identity, safe.directory) does not move
+    init's destination or template, so it is screened by key rather than refused
+    wholesale (GH#41768).
+    """
     value = os.environ.get(name)
-    return bool(value) and not (name in _NULL_CONFIG_ENV and value == os.devnull)
+    if not value or (name in _NULL_CONFIG_ENV and value == os.devnull):
+        return False
+    #aidevops:trust-boundary: only configuration proven free of template,
+    # worktree and include keys is accepted; unreadable or unparseable is refused.
+    if name in ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"):
+        return any(
+            key.startswith("<") or _REDIRECT_CONFIG.fullmatch(key)
+            for key in _env_config_keys()
+        )
+    if name in _NULL_CONFIG_ENV:
+        return _config_file_redirects(value)
+    return True
 
 
 def _split_prefix(prefix: list[str]) -> tuple[list[str], list[str]]:
