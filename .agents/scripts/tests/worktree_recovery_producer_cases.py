@@ -520,6 +520,8 @@ class ProducerCases:
         self.assertNotEqual(retained.returncode, 0)
         self.assertIn(b'retained:restore-proof:unexpected-entry', retained.stderr)
         self.assertTrue((slot / 'worktree').is_dir() and (slot / 'unexpected').is_file())
+        # Refusal happens before adoption: no cleanup-pending receipt is published.
+        self.assertEqual(journal.read_bytes(), before)
         (slot / 'unexpected').unlink()
         swept = self.helper('sweep-restore-slots', '--apply', '--output-root', self.archives)
         self.assertEqual(swept.stdout.decode(), f'removed\t{slot}\n')

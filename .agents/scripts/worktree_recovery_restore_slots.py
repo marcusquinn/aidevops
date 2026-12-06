@@ -23,6 +23,7 @@ import time
 from worktree_lifetime_archive import inode, require
 from worktree_recovery_migration_state import load, publish
 from worktree_recovery_partials import transaction_directory
+from worktree_recovery_restore_slot_guard import require_sweep_reclaimable
 
 
 # (slot present, apply) -> stdout outcome
@@ -108,6 +109,8 @@ def reclaim_transaction(directory, apply, results):
     common = recorded_common(record)
     # A recorded slot that no longer exists needs only a journal update.
     present = os.path.lexists(slot)
+    # Refuse before any receipt transition, so a kept slot keeps its journal.
+    require_sweep_reclaimable(slot, receipt)
     if apply:
         reclaim_previous(directory, record, lambda value: publish(journal, value), common)
     results.append((OUTCOMES[(present, apply)], slot))
