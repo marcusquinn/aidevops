@@ -931,7 +931,7 @@ assert_blocked "init template inside canonical is blocked" "git init --template 
 assert_blocked_reason "init with an unknown option is unresolvable" "$REPO" "git init --mystery '${INIT_ROOT}/mystery'" "unresolvable Git repository target for 'git init'"
 assert_blocked_reason "init with two destinations is unresolvable" "$REPO" "git init '${INIT_ROOT}/one' '${INIT_ROOT}/two'" "unresolvable Git repository target for 'git init'"
 assert_blocked_reason "init with a repository redirect is unresolvable" "$REPO" "git --git-dir='${INIT_ROOT}/redir.git' init -q" "unresolvable Git repository target for 'git init'"
-assert_blocked_reason "init with an unresolved shell destination is unresolvable" "$INIT_ROOT" 'git init "$DEST"' "unresolved shell syntax"
+assert_blocked_reason "init with an unresolved shell destination is unresolvable" "$INIT_ROOT" "git init \"\$DEST\"" "unresolved shell syntax"
 assert_blocked_reason "init with a missing -C directory is unresolvable" "$REPO" "git -C '${INIT_ROOT}/does-not-exist' init -q" "unresolvable Git repository target"
 assert_blocked_reason "a dangling -C option is unresolvable" "$REPO" "git -C" "unresolvable Git repository target: option '-C' has no value"
 assert_blocked_reason "missing -C directory is unresolvable for any mutation" "$INIT_ROOT" "git -C '${INIT_ROOT}/does-not-exist' commit -m x" "unresolvable Git repository target: the '-C' path"
