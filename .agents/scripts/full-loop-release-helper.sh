@@ -923,7 +923,9 @@ _full_loop_release_start_new() {
 	if [[ "$_FULL_LOOP_RESERVED_RECOVERY_COMPLETED" == "$_FULL_LOOP_RELEASE_BOOL_TRUE" ]]; then
 		local recovered_run_rc=0
 		_full_loop_release_run_new "$repo" "$source_pr" "$release_type" "$deployment_scope" "$expected_sources" || recovered_run_rc=$?
-		if [[ "$recovered_run_rc" -ne 0 ]]; then
+		# Exit 8 is the queued remote-publication success path; it already
+		# prints its own reconcile command and must not be reported as failed.
+		if [[ "$recovered_run_rc" -ne 0 && "$recovered_run_rc" -ne 8 ]]; then
 			# GH#41597: never leave a recovered reservation failing without a pointer.
 			printf 'Release retry for PR #%s failed (exit %s) after the reserved lane was recovered; inspect with: aidevops release status %s\n' \
 				"$source_pr" "$recovered_run_rc" "$source_pr" >&2
