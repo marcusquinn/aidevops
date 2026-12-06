@@ -698,24 +698,26 @@ validate_string_literals() {
 				[[ -z "$head_repeated" ]] && head_repeated=0
 			fi
 
+			# New file in a commit that also modifies sources: literals that
+			# moved with their code are pre-existing (GH#41718). Only literals
+			# that are really new count toward the ratchet.
+			local split_new=""
 			if [[ -z "$head_content" ]] && ((staged_repeated > 0)) && [[ -n "$split_head_listing" ]]; then
-				# New file in a commit that also modifies sources: literals that
-				# moved with their code are pre-existing (GH#41718).
-				local split_new
 				split_new=$(<"$file" _show_repeated_literals new "" |
 					_filter_moved_literals "$split_head_listing" "$split_staged_listing")
-				if [[ -n "$split_new" ]]; then
-					print_error "NEW repeated string literals in $file (not moved from a modified source)"
-					printf '%s\n' "$split_new"
-					((++violations))
-				else
-					print_warning "Repeated string literals in $file moved from modified sources (not blocking)"
-				fi
-			elif ((staged_repeated > head_repeated)); then
+				staged_repeated=0
+				[[ -n "$split_new" ]] && staged_repeated=$(printf '%s\n' "$split_new" | wc -l | tr -d ' ')
+			fi
+
+			if ((staged_repeated > head_repeated)); then
 				# NEW repeated literals introduced by this commit — ratchet blocks.
 				print_error "NEW repeated string literals in $file (new: $((staged_repeated - head_repeated)), pre-existing: $head_repeated)"
 				# Name the offending literals, not the file's top 3 (GH#36999).
-				<"$file" _show_repeated_literals new "$head_content"
+				if [[ -n "$split_new" ]]; then
+					printf '%s\n' "$split_new"
+				else
+					<"$file" _show_repeated_literals new "$head_content"
+				fi
 				((++violations))
 			elif ((staged_repeated > 0)); then
 				# Pre-existing debt — advisory only, never blocks. Test fixtures
