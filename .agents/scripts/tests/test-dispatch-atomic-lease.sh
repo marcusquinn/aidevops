@@ -758,6 +758,50 @@ test_invalid_device_not_public() {
 	return 0
 }
 
+# GH#41626: a live worker renews its ready ledger lease so check-issue and the
+# orphan reaper keep seeing it. Renewal extends only and keeps phase ready; a
+# foreign token, a terminal lease and an expired lease are refused.
+test_ready_lease_renewal_extends_live_owner_only() {
+	local ledger_dir="${TMP_DIR}/ready-renewal" file="" before="" after="" phase="" lines_before="" lines_after=""
+	export AIDEVOPS_DISPATCH_LEDGER_DIR="$ledger_dir"
+	export AIDEVOPS_DEVICE_ID=device-fixture-a
+	mkdir -p "$ledger_dir"
+	file="$ledger_dir/dispatch-ledger.jsonl"
+	"$LEDGER" register --session-key issue-renew --issue 3 --repo owner/repo --pid $$ \
+		--lease-token token-r --device-id device-fixture-a --lease-ttl 30
+	"$LEDGER" ready --session-key issue-renew --lease-token token-r --lease-ttl 30
+	before=$(jq -sr '[.[] | select(.session_key == "issue-renew")] | last.lease_expires_at' "$file")
+	"$LEDGER" renew --session-key issue-renew --lease-token token-r --lease-ttl 600 ||
+		fail "ready lease renewal failed"
+	after=$(jq -sr '[.[] | select(.session_key == "issue-renew")] | last.lease_expires_at' "$file")
+	phase=$(jq -sr '[.[] | select(.session_key == "issue-renew")] | last.lease_phase' "$file")
+	[[ "$after" -gt "$before" && "$phase" == ready ]] || fail "ready renewal did not extend while keeping phase ready"
+	lines_before=$(wc -l <"$file" | tr -d ' ')
+	"$LEDGER" renew --session-key issue-renew --lease-token token-r --lease-ttl 30 ||
+		fail "regressive ready renewal did not succeed as a no-op"
+	lines_after=$(wc -l <"$file" | tr -d ' ')
+	[[ "$lines_before" == "$lines_after" ]] || fail "regressive ready renewal shortened or rewrote the lease"
+	if "$LEDGER" renew --session-key issue-renew --lease-token token-x --lease-ttl 600 >/dev/null 2>&1; then
+		fail "foreign token renewed a ready lease"
+	fi
+	"$LEDGER" check-issue --issue 3 --repo owner/repo >/dev/null || fail "renewed ready lease not visible to check-issue"
+	"$LEDGER" complete --session-key issue-renew --lease-token token-r
+	if "$LEDGER" renew --session-key issue-renew --lease-token token-r --lease-ttl 600 >/dev/null 2>&1; then
+		fail "terminal lease was renewed"
+	fi
+	"$LEDGER" register --session-key issue-expired --issue 4 --repo owner/repo --pid $$ \
+		--lease-token token-e --device-id device-fixture-a --lease-ttl 30
+	"$LEDGER" ready --session-key issue-expired --lease-token token-e --lease-ttl 1
+	sleep 2
+	if "$LEDGER" renew --session-key issue-expired --lease-token token-e --lease-ttl 600 >/dev/null 2>&1; then
+		fail "expired ready lease was revived"
+	fi
+	grep -Fxq $'\t_invoke_opencode_start_lease_renewer' "${SCRIPTS_DIR}/headless-runtime-invoke.sh" ||
+		fail "worker runtime does not start the ready lease renewer with its monitors"
+	pass "ready lease renewal extends a live owner only and keeps phase ready"
+	return 0
+}
+
 test_local_ledger_guards
 test_concurrent_same_login_devices
 test_launch_crash_ready_terminal_race
@@ -773,5 +817,6 @@ test_transition_denials_are_attributed
 test_ready_handoff_release_retires_marked_dispatch
 test_invalid_device_not_public
 test_takeover_recheck_precedes_mutation
+test_ready_lease_renewal_extends_live_owner_only
 printf '\nAtomic lease concurrency tests passed\n'
 exit 0

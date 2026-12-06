@@ -272,6 +272,7 @@ _invoke_opencode() {
 	local worker_pid=""
 	local watchdog_pid=""
 	local _rl_monitor_pid=""
+	local _lease_renew_pid=""
 	_invoke_opencode_launch_worker
 	_invoke_opencode_start_monitors
 	print_info "[lifecycle] waiting_for_worker pid=$worker_pid watchdog=$watchdog_pid"
