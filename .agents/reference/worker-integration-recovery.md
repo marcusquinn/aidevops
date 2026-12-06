@@ -291,6 +291,11 @@ AI brief owner:
    automation marker) ends that suppression on the next supervisor pass, so
    a maintainer answers on the issue, not in a session (GH#38311).
 
+Dependency-held entries (GH#41710): an entry held only by an open native blocker
+is stamped with the issue `updated_at` and dependency signature
+(`dep_held_*`). Later passes, supervisor or rearm, make one signature call and
+skip the comment/revision reads until the blocker set or `updated_at` changes.
+
 Unclassified holds (GH#37978): a blocked label is not an instruction. Entries
 with `intake: unclassified_hold` are open issues whose only dispatch stop is
 `status:blocked`, unchanged for a day (`BLOCKER_RECOVERY_UNCLASSIFIED_MIN_AGE`),
