@@ -49,7 +49,8 @@ _cleanup_log_diagnostics() {
 	# Real failures (unavailable, errno, operation, quarantined) stay verbatim.
 	# Permanent source-absence holds are summarised as counts (GH#41703).
 	# A held result is a source-absence status with no operation/errno/quarantine.
-	local held_def='def held: ((.status // "") | startswith("source-absen")) and .operation == null and .errno == null and .quarantined != true;'
+	# Completed reconciliations (source-absent-reconciled) keep full detail.
+	local held_def='def held: .status == "source-absence-unconfirmed" and .operation == null and .errno == null and .quarantined != true;'
 	diagnostics=$(jq -c "${held_def}"' [.results[] | select((.status == "unavailable" or .operation != null or .errno != null or .quarantined == true or ((.status // "") | startswith("source-absen"))) and (held | not))]' <<<"$result") || return 1
 	held_summary=$(jq -r "${held_def}"' [.results[] | select(held)
 		| ((.status // "no-status") + "/" + ((.reason // "no-reason") | tostring) | gsub("[^A-Za-z0-9._/-]"; "_"))]
