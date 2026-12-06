@@ -321,6 +321,8 @@ _run_shellcheck_on_changed_files() {
 				print_success "ShellCheck: changed shell files passed"
 			else
 				print_error "ShellCheck failed on $sc_errors file(s) changed since $baseline_ref"
+				# GH#41629: CI pins ShellCheck 0.12.0; show local version so drift is visible.
+				print_info "Local ShellCheck: $(shellcheck --version 2>&1 | sed -n 's/^version: //p') (CI pins 0.12.0)"
 				return 1
 			fi
 		fi
