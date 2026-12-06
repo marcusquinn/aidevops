@@ -67,3 +67,18 @@ MOCK_CHECK_RUNS_BODY='[{"name":"required-a","conclusion":"success","status":"com
 MOCK_STATUS_RC=75
 assert_outcome "optional legacy-status deferral does not erase authoritative checks" 0 \
 	'[{"name":"required-a","conclusion":"success","status":"completed"}]'
+
+# GH#41669: the API lists the newer rerun first; the newest run must be last
+# across pages so consumers' `map(select(.name == $ctx)) | last` sees it.
+MOCK_CHECK_RUNS_BODY='[{"id":300,"name":"gate","conclusion":"success","status":"completed"}]
+[{"id":100,"name":"gate","conclusion":"cancelled","status":"completed"},{"id":200,"name":"lint","conclusion":"success","status":"completed"}]'
+MOCK_STATUS_RC=0
+MOCK_STATUS_BODY='[{"name":"legacy","conclusion":"success","status":"completed"}]'
+assert_outcome "check runs are ordered by creation id with statuses appended" 0 \
+	'[{"id":100,"name":"gate","conclusion":"cancelled","status":"completed"},{"id":200,"name":"lint","conclusion":"success","status":"completed"},{"id":300,"name":"gate","conclusion":"success","status":"completed"},{"name":"legacy","conclusion":"success","status":"completed"}]'
+newest_gate=$(gh_pr_check_runs_rest owner/repo abc123 | jq -r 'map(select(.name == "gate")) | last | .conclusion')
+if [[ "$newest_gate" != "success" ]]; then
+	printf 'FAIL newest same-name run is last (got %s)\n' "$newest_gate"
+	exit 1
+fi
+printf 'PASS newest same-name run is last\n'

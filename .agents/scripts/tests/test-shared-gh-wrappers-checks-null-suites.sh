@@ -102,6 +102,9 @@ main() {
 		'{"check_runs":[{"name":"ci","conclusion":"cancelled","started_at":"2026-11-28T10:00:00Z","completed_at":"2026-11-28T10:01:00Z"}]}'
 	assert_status "superseding run still in progress is pending" "PENDING" "$cancelled_suites" \
 		'{"check_runs":[{"name":"ci","conclusion":"cancelled","started_at":"2026-11-28T10:00:00Z","completed_at":"2026-11-28T10:01:00Z"},{"name":"ci","conclusion":null,"started_at":"2026-11-28T10:02:00Z","completed_at":null}]}'
+	# GH#41669: newest is the highest creation id, not the latest completion.
+	assert_status "late-completing superseded failure does not override newer pass" "PASS" "$cancelled_suites" \
+		'{"check_runs":[{"id":200,"name":"ci","conclusion":"success","started_at":"2026-11-28T10:05:00Z","completed_at":"2026-11-28T10:11:00Z"},{"id":100,"name":"ci","conclusion":"cancelled","started_at":"2026-11-28T10:04:00Z","completed_at":"2026-11-28T11:03:00Z"}]}'
 	assert_status "check-runs read failure keeps cancelled suites failing" "FAIL" "$cancelled_suites" "API_ERROR"
 	assert_status "real failure beside cancelled suite fails without check-runs read" "FAIL" '{"check_suites":[{"status":"completed","conclusion":"cancelled"},{"status":"completed","conclusion":"failure"}]}' "API_ERROR"
 
