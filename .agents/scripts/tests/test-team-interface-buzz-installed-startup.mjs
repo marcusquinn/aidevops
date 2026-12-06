@@ -58,6 +58,19 @@ function git(cwd, argumentsList, label) {
   }), label);
 }
 
+// "close" fires after stdout/stderr drain; bound the wait in case a grandchild holds the pipes.
+function exitAfterDrain(child) {
+  const exitedRaw = once(child, "exit");
+  const closed = once(child, "close");
+  return exitedRaw.then(async (result) => {
+    await Promise.race([
+      closed,
+      new Promise((resolveDrain) => setTimeout(resolveDrain, 2000).unref()),
+    ]);
+    return result;
+  });
+}
+
 async function exchangeAcpStartup({command, cwd, environment, initialize, sessionNew, sessionPrompt}) {
   const child = spawn(command, [], {
     cwd,
@@ -86,16 +99,7 @@ async function exchangeAcpStartup({command, cwd, environment, initialize, sessio
       responseWaiters.delete(message.id);
     }
   });
-  // "close" fires after stdout/stderr drain; bound the wait in case a grandchild holds the pipes.
-  const exitedRaw = once(child, "exit");
-  const closed = once(child, "close");
-  const exited = exitedRaw.then(async (result) => {
-    await Promise.race([
-      closed,
-      new Promise((resolveDrain) => setTimeout(resolveDrain, 2000).unref()),
-    ]);
-    return result;
-  });
+  const exited = exitAfterDrain(child);
   // Fail fast with the child's stderr if it exits before answering, instead of waiting out the budget.
   let exitFailure;
   exited.then(([code, signal]) => {
