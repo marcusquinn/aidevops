@@ -996,6 +996,14 @@ class MergedAttemptTests(GitFixture):
         self.finished[("head", self.BRANCH, SLUG)] = []
         self.assertEqual(self.judged(), (decision.REFUSE, "issue-4242-open"))
 
+    def test_non_worker_tree_keeps_the_issue_refusal(self):
+        # An interactive tree may keep working on the issue after one PR merges.
+        self.merged((self.pushed_commit(), "MERGED"))
+        moved = self.root / "repo-bugfix-gh4242-session"
+        git(self.canonical, "worktree", "move", str(self.tree), str(moved))
+        verdict = decision.classify(self.decide(path=moved))
+        self.assertEqual(verdict, (decision.REFUSE, "issue-4242-open"))
+
     def test_unreadable_pull_requests_keep_the_issue_refusal(self):
         self.pushed_commit()
         self.finished[("head", self.BRANCH, SLUG)] = None

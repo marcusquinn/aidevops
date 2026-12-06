@@ -29,7 +29,6 @@ __all__ = ["derives_references", "evidence", "prefetch", "references", "reposito
 # finished work (including an attempt whose own pull request merged while its
 # issue stays open), and an aged tree whose quiet period stands in for its reference.
 PRESERVED = ("work-finished", MERGED_ATTEMPT, AGED.reason)
-OPEN_ISSUE = re.compile(r"issue-\d{1,8}-open")
 
 # Non-consuming boundaries: adjacent references such as repo-gh42-pr9001 must both
 # be found, because one closed reference must never authorize removal while the
@@ -207,26 +206,22 @@ def _delivery(path: Path, verdict: dict, cache: dict, timeout: int,
     return delivered(path, verdict["repository"], cache, timeout=timeout)
 
 
-def _attempt_merged(path: Path, found: list[tuple[str, int]], reason: str | None,
-                    verdict: dict, cache: dict, timeout: int) -> bool:
-    """Clear an open-issue refusal when this tree's own pull request merged (GH#41729).
+def _attempt_merged(path: Path, reason: str | None, verdict: dict, cache: dict,
+                    timeout: int) -> bool:
+    """Clear an open-issue refusal when a worker tree's own pull request merged (GH#41729).
 
     An open issue is future work, which a redispatch does in a fresh tree. Only
-    issue references qualify, each read as open or closed; a pull request
-    reference, or an issue whose state is unreadable, keeps today's refusal. The
-    branch lookup is cached per pass, and the owner and nothing-to-lose checks
-    still run afterwards, so the registry is still read only for finished work.
+    the worker shape (``<repo>-feature-auto-<ts>-gh<N>``) whose issue N is
+    confirmed open qualifies: an interactive tree may keep working on the same
+    issue after one pull request merges, and an unreadable state keeps today's
+    refusal. The branch lookup is cached per pass, and the owner and
+    nothing-to-lose checks still run afterwards, so the registry is still read
+    only for finished work.
     """
-    if not (reason and OPEN_ISSUE.fullmatch(reason) and found):
+    shape = idle_shape(path.name, verdict.get("repository", "")) if reason else None
+    if shape is None or shape[0].kind != "gh" or reason != f"issue-{shape[1]}-open":
         return False
-    query = Query(verdict["repository"], cache, timeout)
-    for kind, number in found:
-        if kind != "gh":
-            return False
-        done, detail = reference_finished(kind, number, query)
-        if not done and detail != f"issue-{number}-open":
-            return False
-    return merged_attempt(path, query.slug, cache, timeout=timeout)
+    return merged_attempt(path, verdict["repository"], cache, timeout=timeout)
 
 
 def derives_references(path: Path, slug: str) -> bool:
@@ -256,7 +251,7 @@ def evidence(path: Path, owner: OwnerCheck | None, cache: dict,
     judgement and removal accept a never-enrolled owner (``review.aged_owner``);
     every other owner reason still refuses.
 
-    A younger tree refused only because its issue is open becomes
+    A younger worker tree refused only because its issue is open becomes
     ``merged-attempt`` when its own pull request merged at exactly HEAD
     (``delivered.merged_attempt``, GH#41729); every later check still applies.
     """
@@ -278,7 +273,7 @@ def evidence(path: Path, owner: OwnerCheck | None, cache: dict,
     if verdict["aged"] and (reason is not None or finished in IDLE_REASONS):
         reason, finished = None, AGED.reason
     # A missing owner observation is a precondition refusal, never an open issue.
-    if _attempt_merged(path, found, reason, verdict, cache, timeout):
+    if _attempt_merged(path, reason, verdict, cache, timeout):
         reason, finished = None, MERGED_ATTEMPT
     if reason is None and owner is not None:
         check = aged_owner(owner) if verdict["aged"] else owner

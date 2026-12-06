@@ -251,7 +251,8 @@ failure as its refusal reason:
   instead of being refused, and removal re-checks the quiet period
   (`changed-aged-active`). The issue, branch or PR and that archive are the
   record; the tree is a disposable cache.
-  A tree refused only because its issues are confirmed `OPEN` is finished
+  A worker tree (`<repo>-feature-auto-<timestamp>-gh<N>`) refused only because
+  issue N is confirmed `OPEN` is finished
   (`merged-attempt`, GH#41729) when every pull request for its checked-out branch
   is `MERGED` and one's recorded head is exactly `HEAD`: a reopened or
   redispatched issue is future work in a fresh tree. A later commit, an open or
