@@ -1,0 +1,650 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
+# Release aggregate recovery sub-library: authorization, receipt and intent validation.
+# Sourced by full-loop-release-aggregate-recovery.sh; see that file for the orchestrator.
+
+# No include guard: the orchestrator guard covers loading, and re-sourcing the
+# orchestrator must redefine these functions (tests rely on that).
+
+_full_loop_recovery_http_status() {
+	local endpoint="$1"
+	local response=""
+	local status_line=""
+	local status_code=""
+	response=$(gh api --include --silent "$endpoint" 2>&1 || true)
+	status_line="${response%%$'\n'*}"
+	status_code=$(printf '%s' "$status_line" | cut -d ' ' -f 2)
+	# gh and the governed transport can omit --include headers on HTTP errors
+	# and report only the terminal CLI status on stderr (same contract as
+	# _release_lane_remote_head). Match that status line, never body text.
+	if [[ ! "$status_code" =~ ^[0-9]{3}$ && "$status_line" =~ ^gh:.*\(HTTP[[:space:]]([0-9]{3})\)$ ]]; then
+		status_code="${BASH_REMATCH[1]}"
+	fi
+	[[ "$status_code" =~ ^[0-9]{3}$ ]] || return 1
+	printf '%s\n' "$status_code"
+	return 0
+}
+
+_full_loop_recovery_verify_github_release_absent() {
+	local repo="$1"
+	local tag_name="$2"
+	local status_code=""
+	status_code=$(_full_loop_recovery_http_status "repos/${repo}/releases/tags/${tag_name}") || {
+		printf 'Aggregate recovery refused: GitHub release state for %s is unknown\n' "$tag_name" >&2
+		return 1
+	}
+	[[ "$status_code" == "404" ]] || {
+		printf 'Aggregate recovery refused: GitHub release state for %s is HTTP %s\n' "$tag_name" "$status_code" >&2
+		return 1
+	}
+	return 0
+}
+
+_full_loop_recovery_verify_npm_absent() {
+	local tag_name="$1"
+	local version="${tag_name#v}"
+	local npm_error=""
+	command -v npm >/dev/null 2>&1 || return 1
+	if npm_error=$(npm view "aidevops@${version}" version --json 2>&1); then
+		printf 'Aggregate recovery refused: npm already contains aidevops@%s\n' "$version" >&2
+		return 1
+	fi
+	[[ "$npm_error" == *"E404"* || "$npm_error" == *'"code":"E404"'* || "$npm_error" == *"404 Not Found"* ]] || return 1
+	npm view aidevops version --json >/dev/null 2>&1 || return 1
+	return 0
+}
+
+_full_loop_recovery_verify_homebrew_absent() {
+	local repo="$1"
+	local tag_name="$2"
+	local owner="${repo%%/*}"
+	local formula=""
+	formula=$(gh api "repos/${owner}/homebrew-tap/contents/Formula/aidevops.rb" \
+		--jq '.content | @base64d' 2>/dev/null) || return 1
+	if [[ "$formula" == *"$tag_name"* ]]; then
+		printf 'Aggregate recovery refused: Homebrew already references %s\n' "$tag_name" >&2
+		return 1
+	fi
+	return 0
+}
+
+_full_loop_recovery_verify_all_remote_tags_absent() {
+	local tag_name="$1"
+	local tag_ref="${_FULL_LOOP_AGGREGATE_RECOVERY_TAG_REF_PREFIX}${tag_name}"
+	local remotes=""
+	local remote=""
+	local remote_rc=0
+	remotes=$(git -C "$REPO_ROOT" remote) || return 1
+	[[ -n "$remotes" ]] || return 1
+	while IFS= read -r remote; do
+		[[ -n "$remote" ]] || continue
+		remote_rc=0
+		git -C "$REPO_ROOT" ls-remote -q --exit-code --tags "$remote" "$tag_ref" >/dev/null 2>&1 || remote_rc=$?
+		[[ "$remote_rc" -eq 2 ]] || return 1
+	done <<<"$remotes"
+	return 0
+}
+
+_full_loop_recovery_verify_channels_absent() {
+	local repo="$1"
+	local tag_name="$2"
+	_full_loop_recovery_verify_all_remote_tags_absent "$tag_name" || return 1
+	_full_loop_recovery_verify_github_release_absent "$repo" "$tag_name" || return 1
+	_full_loop_recovery_verify_npm_absent "$tag_name" || return 1
+	_full_loop_recovery_verify_homebrew_absent "$repo" "$tag_name" || return 1
+	return 0
+}
+
+_full_loop_recovery_source_matches_authorization() {
+	local authorization="$1"
+	local source_json="$2"
+	local authorization_json=""
+	local observed_json=""
+	local observed_sources=""
+	authorization_json=$(release_authorization_manifest_json "$authorization") || return 1
+	observed_json=$(release_authorization_observed_sources_json "$authorization_json" "$source_json") || return 1
+	observed_sources=$(jq -r "$_FULL_LOOP_AGGREGATE_RECOVERY_MANIFEST_JQ" \
+		<<<"$observed_json") || return 1
+	release_authorization_compare "$authorization" "$observed_sources"
+	return $?
+}
+
+_full_loop_recovery_record_authorization() {
+	local record="$1"
+	local expected_json=""
+	expected_json=$(jq -ce '.expected_sources | sort_by(.pr)' <<<"$record") || return 1
+	jq -r "$_FULL_LOOP_AGGREGATE_RECOVERY_MANIFEST_JQ" <<<"$expected_json"
+	return $?
+}
+
+_full_loop_recovery_lane_intent_matches_authorization() {
+	local lane_sources="$1"
+	local authorization="$2"
+	local lane_intent_json=""
+	local authorization_json=""
+	[[ "$lane_sources" == "$authorization" ]] && return 0
+	lane_intent_json=$(release_authorization_intent_json "$lane_sources") || return 1
+	authorization_json=$(release_authorization_manifest_json "$authorization") || return 1
+	jq -e --argjson lane_intent "$lane_intent_json" --argjson authorized "$authorization_json" '
+		all($lane_intent[]; .merge == null)
+		and ([$lane_intent[].pr] | sort) == ([$authorized[].pr] | sort)
+	' <<<"$authorization_json" >/dev/null
+	return $?
+}
+
+#aidevops:trust-boundary
+_full_loop_recovery_validate_interrupted_publication_intent() {
+	local repo="$1"
+	local source_pr="$2"
+	local tag_name="$3"
+	local source_json="$4"
+	local current_authorization=""
+	local previous_record=""
+	local previous_authorization=""
+	local lane_previous=""
+	local lane_previous_sources=""
+	local provisional_tag_object=""
+	local phase=""
+	local lane_expected=""
+	local refresh_previous=""
+	local refresh_pending=""
+	[[ "$_FULL_LOOP_AGGREGATE_RECOVERY_OLD_TAG_OBJECT" =~ $_FULL_LOOP_AGGREGATE_RECOVERY_SHA40_REGEX ]] || return 1
+	[[ -n "$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED" ]] || return 1
+	current_authorization=$(_full_loop_read_release_authorization "$repo" "$source_pr") || return 1
+	previous_record=$(_full_loop_read_release_authorization_recovery_snapshot "$repo" "$source_pr") || return 1
+	jq -e '((.aggregate_recovery // null) == null)' <<<"$previous_record" >/dev/null || return 1
+	previous_authorization=$(_full_loop_recovery_record_authorization "$previous_record") || return 1
+	release_authorization_subset "$previous_authorization" "$current_authorization" || return 1
+	release_lane_read "$repo" || return 1
+	jq -e --argjson source_pr "$source_pr" --arg tag "$tag_name" \
+		--arg sha40 "$_FULL_LOOP_AGGREGATE_RECOVERY_SHA40_REGEX" \
+		--arg string_type "$_FULL_LOOP_AGGREGATE_RECOVERY_JSON_STRING_TYPE" '
+		.active == true and .source_pr == $source_pr and .tag == $tag
+		and ((.terminal_receipt // null) == null)
+		and ((.phase | type) == $string_type) and ((.expected_sources | type) == $string_type)
+		and (.aggregate_recovery.provisional_tag_object | test($sha40))
+		and (.aggregate_recovery.previous_state.schema_version == 1)
+		and (.aggregate_recovery.previous_state.repository == .repository)
+		and (.aggregate_recovery.previous_state.active == true)
+		and (.aggregate_recovery.previous_state.source_pr == $source_pr)
+		and (.aggregate_recovery.previous_state.tag == $tag)
+		and ((.aggregate_recovery.previous_state.phase == "remote-publication")
+			or (.aggregate_recovery.previous_state.phase == "reconcile-required"))
+		and ((.aggregate_recovery.previous_state.terminal_receipt // null) == null)
+		and ((.aggregate_recovery.previous_state.aggregate_recovery // null) == null)
+		and ((.aggregate_recovery.previous_state.expected_sources | type) == $string_type)
+	' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" >/dev/null || return 1
+	phase=$(jq -er '.phase' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+	lane_expected=$(jq -er '.expected_sources' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+	case "$phase" in
+	aggregation-recovery | aggregate-publication-committing)
+		[[ "$lane_expected" == "$current_authorization" ]] || return 1
+		release_authorization_subset "$current_authorization" \
+			"$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED" || return 1
+		;;
+	aggregation-recovery-refresh)
+		refresh_previous=$(jq -er '.aggregate_recovery.refresh.previous_expected_sources' \
+			<<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+		refresh_pending=$(jq -er '.aggregate_recovery.refresh.pending_expected_sources' \
+			<<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+		[[ "$lane_expected" == "$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED" &&
+			"$refresh_pending" == "$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED" ]] || return 1
+		[[ "$current_authorization" == "$refresh_previous" ||
+			"$current_authorization" == "$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED" ]] || return 1
+		release_authorization_subset "$previous_authorization" "$refresh_previous" || return 1
+		release_authorization_subset "$refresh_previous" \
+			"$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED" || return 1
+		;;
+	*) return 1 ;;
+	esac
+	lane_previous=$(jq -ce '.aggregate_recovery.previous_state' \
+		<<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+	lane_previous_sources=$(jq -er '.expected_sources' <<<"$lane_previous") || return 1
+	_full_loop_recovery_lane_intent_matches_authorization \
+		"$lane_previous_sources" "$previous_authorization" || return 1
+	provisional_tag_object=$(jq -er '.aggregate_recovery.provisional_tag_object' \
+		<<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+	if [[ "$_FULL_LOOP_AGGREGATE_RECOVERY_OLD_TAG_OBJECT" == "$provisional_tag_object" ]]; then
+		_full_loop_recovery_source_matches_authorization "$previous_authorization" "$source_json"
+		return $?
+	fi
+	[[ "$phase" == "$_FULL_LOOP_AGGREGATE_RECOVERY_PHASE" ||
+		"$phase" == "$_FULL_LOOP_AGGREGATE_COMMIT_PHASE" ]] || return 1
+	[[ "$current_authorization" == "$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED" ]] || return 1
+	_full_loop_recovery_source_matches_authorization "$current_authorization" "$source_json" || return 1
+	_full_loop_recovery_tag_is_bound_to_current_aggregate "$tag_name"
+	return $?
+}
+
+#aidevops:trust-boundary
+_full_loop_recovery_validate_receipt() {
+	local repo="$1"
+	local source_pr="$2"
+	local tag_name="${3:-}"
+	local source_json="${4:-}"
+	local receipt_path=""
+	local status=""
+	receipt_path=$(_full_loop_release_receipt_path "$repo" "$source_pr") || return 1
+	[[ -f "$receipt_path" ]] && IFS= read -r status <"$receipt_path" || true
+	case "$status" in
+	"" | "$_FULL_LOOP_PHASE_FAILED") return 0 ;;
+	"$_FULL_LOOP_RELEASE_NOT_REQUESTED")
+		if [[ -n "$tag_name" && -n "$source_json" ]] &&
+			declare -F _full_loop_release_validate_published_reconciliation_intent >/dev/null 2>&1 &&
+			_full_loop_release_validate_published_reconciliation_intent \
+				"$repo" "$source_pr" "$tag_name" "$source_json"; then
+			return 0
+		fi
+		if [[ -n "$tag_name" && -n "$source_json" ]] &&
+			_full_loop_recovery_validate_interrupted_publication_intent \
+				"$repo" "$source_pr" "$tag_name" "$source_json"; then
+			return 0
+		fi
+		printf 'Aggregate recovery refused: release:not-requested lacks matching explicit publication intent\n' >&2
+		return 1
+		;;
+	esac
+	printf 'Aggregate recovery refused: release receipt is terminal (%s)\n' "$status" >&2
+	return 1
+}
+
+#aidevops:trust-boundary
+_full_loop_recovery_validate_reserved_receipt() {
+	local repo="$1"
+	local source_pr="$2"
+	local receipt_path=""
+	local status=""
+	# This path is reachable only from a fresh explicit release command. Before
+	# any tag exists, that command may replace prior not-requested evidence.
+	receipt_path=$(_full_loop_release_receipt_path "$repo" "$source_pr") || return 1
+	[[ -f "$receipt_path" ]] && IFS= read -r status <"$receipt_path" || true
+	case "$status" in
+	"" | "$_FULL_LOOP_PHASE_FAILED" | "$_FULL_LOOP_RELEASE_NOT_REQUESTED") return 0 ;;
+	esac
+	printf 'Reserved release authorization migration refused: release receipt is terminal (%s)\n' \
+		"$status" >&2
+	return 1
+}
+
+_full_loop_recovery_failed_prepublication_refused() {
+	local reason="$1"
+	printf 'Failed pre-publication release recovery refused: %s\n' "$reason" >&2
+	return 1
+}
+
+_full_loop_recovery_commit_trailer_values() {
+	local commit_sha="$1"
+	local trailer_key="$2"
+	local commit_message=""
+	local parsed_trailers=""
+	commit_message=$(git -C "$REPO_ROOT" log -1 --format='%B' "$commit_sha" 2>/dev/null) || return 1
+	parsed_trailers=$(printf '%s\n' "$commit_message" | git -C "$REPO_ROOT" interpret-trailers --parse) || return 1
+	awk -v prefix="${trailer_key}: " 'index($0, prefix) == 1 { print substr($0, length(prefix) + 1) }' \
+		<<<"$parsed_trailers"
+	return $?
+}
+
+#aidevops:trust-boundary
+_full_loop_recovery_resolve_failed_prepublication_evidence() {
+	local repo="$1"
+	local source_pr="$2"
+	local requested_merge="$3"
+	local release_type="$4"
+	local evidence_path=""
+	local evidence_json=""
+	local failed_source_pr=""
+	local failed_source_merge=""
+	local evidence_attempted_tag=""
+	local evidence_release_type=""
+	local attempted_tag=""
+	[[ "$source_pr" =~ ^[0-9]+$ && "$requested_merge" =~ $_FULL_LOOP_AGGREGATE_RECOVERY_SHA40_REGEX ]] || return 1
+	case "$release_type" in patch | minor | major) ;; *) return 1 ;; esac
+	evidence_path=$(_full_loop_release_evidence_path "$repo" "$source_pr" failure) || return 1
+	[[ -f "$evidence_path" ]] || {
+		_full_loop_recovery_failed_prepublication_refused "exact failure evidence is missing"
+		return 1
+	}
+	evidence_json=$(jq -ce --arg repo "$repo" --argjson source_pr "$source_pr" \
+		--arg requested_merge "$requested_merge" --arg sha40 "$_FULL_LOOP_AGGREGATE_RECOVERY_SHA40_REGEX" \
+		--arg string_type "$_FULL_LOOP_AGGREGATE_RECOVERY_JSON_STRING_TYPE" '
+		select(.schema_version == 1 and .status == "failed" and .repository == $repo
+			and .requested_pr == $source_pr and .requested_merge == $requested_merge
+			and ((.release_source_pr | type) == "number")
+			and ((.current_head | type) == $string_type) and (.current_head | test($sha40))
+			and (((.attempted_tag // null) == null and (.release_type // null) == null)
+				or (((.attempted_tag | type) == $string_type and (.attempted_tag | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")))
+					and (.release_type == "patch" or .release_type == "minor" or .release_type == "major")))
+			and ((.recorded_at | type) == $string_type) and ((.recorded_at | length) > 0))
+	' "$evidence_path") || {
+		_full_loop_recovery_failed_prepublication_refused "failure evidence does not match the requested release"
+		return 1
+	}
+	failed_source_pr=$(jq -er '.release_source_pr' <<<"$evidence_json") || return 1
+	failed_source_merge=$(jq -er '.current_head' <<<"$evidence_json") || return 1
+	evidence_attempted_tag=$(jq -r '.attempted_tag // ""' <<<"$evidence_json") || return 1
+	evidence_release_type=$(jq -r '.release_type // ""' <<<"$evidence_json") || return 1
+	[[ -n "$evidence_release_type" || "$release_type" == "patch" ]] || {
+		_full_loop_recovery_failed_prepublication_refused "legacy failure evidence permits patch retries only"
+		return 1
+	}
+	[[ -z "$evidence_release_type" || "$evidence_release_type" == "$release_type" ]] || {
+		_full_loop_recovery_failed_prepublication_refused "failure evidence release type differs from the retry"
+		return 1
+	}
+	attempted_tag=$(_full_loop_release_expected_tag_at_commit "$failed_source_merge" "$release_type") || {
+		_full_loop_recovery_failed_prepublication_refused "attempted release tag cannot be reconstructed"
+		return 1
+	}
+	[[ -z "$evidence_attempted_tag" || "$evidence_attempted_tag" == "$attempted_tag" ]] || {
+		_full_loop_recovery_failed_prepublication_refused "failure evidence attempted tag differs from immutable source state"
+		return 1
+	}
+	jq -cn --argjson source_pr "$failed_source_pr" --arg source_merge "$failed_source_merge" \
+		--arg attempted_tag "$attempted_tag" \
+		'{source_pr:$source_pr,source_merge:$source_merge,attempted_tag:$attempted_tag}'
+	return $?
+}
+
+#aidevops:trust-boundary
+_full_loop_recovery_validate_snapshot_prepublication_intent() {
+	local source_json="$1"
+	local failed_source_pr="$2"
+	local failed_source_merge="$3"
+	local current_authorization="$4"
+	local manifest_json=""
+	local snapshot_manifest=""
+	local failed_source_manifest="${failed_source_pr}@${failed_source_merge}"
+	jq -e --argjson source_pr "$_FULL_LOOP_RESOLVED_SOURCE_PR" \
+		--arg source_merge "$_FULL_LOOP_RESOLVED_SOURCE_MERGE" '
+		.source_pr == $source_pr and .source_merge == $source_merge
+	' <<<"$source_json" >/dev/null || {
+		_full_loop_recovery_failed_prepublication_refused "resolved snapshot source identity conflicts with reviewed resolver state"
+		return 1
+	}
+	manifest_json=$(jq -ce --argjson source_pr "$_FULL_LOOP_RESOLVED_SOURCE_PR" \
+		--arg source_merge "$_FULL_LOOP_RESOLVED_SOURCE_MERGE" \
+		--argjson failed_source_pr "$failed_source_pr" \
+		--arg failed_source_merge "$failed_source_merge" '
+		.aggregated_sources
+		| select(type == "array" and length > 0)
+		| select([.[] | select(.pr == $source_pr and .merge == $source_merge)] | length == 1)
+		| select([.[] | select(.pr == $failed_source_pr and .merge == $failed_source_merge)] | length == 1)
+	' <<<"$source_json") || {
+		_full_loop_recovery_failed_prepublication_refused "resolved snapshot manifest is incomplete or malformed"
+		return 1
+	}
+	snapshot_manifest=$(jq -r "$_FULL_LOOP_AGGREGATE_RECOVERY_MANIFEST_JQ" <<<"$manifest_json") || return 1
+	snapshot_manifest=$(release_authorization_manifest_string "$snapshot_manifest") || {
+		_full_loop_recovery_failed_prepublication_refused "resolved snapshot manifest is incomplete or malformed"
+		return 1
+	}
+	release_authorization_compare "$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED" "$snapshot_manifest" || {
+		_full_loop_recovery_failed_prepublication_refused "resolved snapshot manifest conflicts with reviewed expected sources"
+		return 1
+	}
+	release_authorization_subset "$current_authorization" "$snapshot_manifest" || {
+		_full_loop_recovery_failed_prepublication_refused "persisted authorization is not a subset of the resolved snapshot manifest"
+		return 1
+	}
+	release_authorization_subset "$failed_source_manifest" "$current_authorization" || {
+		_full_loop_recovery_failed_prepublication_refused "recorded release source is absent from persisted authorization"
+		return 1
+	}
+	return 0
+}
+
+#aidevops:trust-boundary
+_full_loop_recovery_validate_failed_prepublication_intent() {
+	local repo="$1"
+	local source_pr="$2"
+	local current_authorization="$3"
+	local release_type="${4:-}"
+	local normalized_evidence=""
+	local failed_source_pr=""
+	local failed_source_merge=""
+	local attempted_tag=""
+	local failed_pr_json=""
+	local aggregate_identity=""
+	local aggregate_sources=""
+	local aggregate_manifest=""
+	local direct_manifest=""
+	local resolved_mode=""
+	_FULL_LOOP_FAILED_PREPUBLICATION_SOURCE_PR=""
+	_FULL_LOOP_FAILED_PREPUBLICATION_SOURCE_MERGE=""
+	_FULL_LOOP_FAILED_PREPUBLICATION_TAG=""
+	[[ "$source_pr" =~ ^[0-9]+$ && -n "$current_authorization" ]] || return 1
+	[[ "$_FULL_LOOP_RESOLVED_REQUESTED_MERGE" =~ $_FULL_LOOP_AGGREGATE_RECOVERY_SHA40_REGEX &&
+		"$_FULL_LOOP_RESOLVED_SOURCE_MERGE" =~ $_FULL_LOOP_AGGREGATE_RECOVERY_SHA40_REGEX ]] || return 1
+	normalized_evidence=$(_full_loop_recovery_resolve_failed_prepublication_evidence \
+		"$repo" "$source_pr" "$_FULL_LOOP_RESOLVED_REQUESTED_MERGE" "$release_type") || return 1
+	failed_source_pr=$(jq -er '.source_pr' <<<"$normalized_evidence") || return 1
+	failed_source_merge=$(jq -er '.source_merge' <<<"$normalized_evidence") || return 1
+	attempted_tag=$(jq -er '.attempted_tag' <<<"$normalized_evidence") || return 1
+	git -C "$REPO_ROOT" cat-file -e "${failed_source_merge}^{commit}" 2>/dev/null || {
+		_full_loop_recovery_failed_prepublication_refused "recorded release source commit is unavailable"
+		return 1
+	}
+	git -C "$REPO_ROOT" merge-base --is-ancestor "$failed_source_merge" \
+		"$_FULL_LOOP_RESOLVED_SOURCE_MERGE" 2>/dev/null || {
+		_full_loop_recovery_failed_prepublication_refused "recorded failed source is not an ancestor of the reviewed retry"
+		return 1
+	}
+	failed_pr_json=$(gh pr view "$failed_source_pr" --repo "$repo" \
+		--json state,mergedAt,mergeCommit,baseRefName 2>/dev/null) || {
+		_full_loop_recovery_failed_prepublication_refused "recorded release-source PR cannot be verified"
+		return 1
+	}
+	jq -e --arg merge "$failed_source_merge" '
+		.state == "MERGED" and ((.mergedAt // "") | length > 0)
+		and .baseRefName == "main" and .mergeCommit.oid == $merge
+	' <<<"$failed_pr_json" >/dev/null || {
+		_full_loop_recovery_failed_prepublication_refused "recorded release-source PR does not match its immutable merge"
+		return 1
+	}
+	resolved_mode=$(jq -er '.mode' <<<"$_FULL_LOOP_RESOLVED_SOURCE_JSON") || return 1
+	direct_manifest="${source_pr}@${_FULL_LOOP_RESOLVED_REQUESTED_MERGE}"
+	if [[ "$resolved_mode" == "direct" && "$failed_source_pr" == "$source_pr" &&
+		"$failed_source_merge" == "$_FULL_LOOP_RESOLVED_REQUESTED_MERGE" ]]; then
+		release_authorization_compare "$current_authorization" "$direct_manifest" || {
+			_full_loop_recovery_failed_prepublication_refused "direct failure evidence conflicts with persisted authorization"
+			return 1
+		}
+	elif [[ "$resolved_mode" == "aggregate" ]]; then
+		aggregate_identity=$(_full_loop_recovery_commit_trailer_values "$failed_source_merge" \
+			"Aidevops-Release-Aggregator-PR") || return 1
+		aggregate_sources=$(_full_loop_recovery_commit_trailer_values "$failed_source_merge" \
+			"Aidevops-Release-Aggregates") || return 1
+		[[ "$aggregate_identity" == "$failed_source_pr" && -n "$aggregate_sources" ]] || {
+			_full_loop_recovery_failed_prepublication_refused "recorded release source is not an immutable aggregate"
+			return 1
+		}
+		aggregate_manifest=$(release_authorization_manifest_string "$aggregate_sources") || {
+			_full_loop_recovery_failed_prepublication_refused "recorded aggregate manifest is malformed"
+			return 1
+		}
+		release_authorization_compare "$current_authorization" "$aggregate_manifest" || {
+			_full_loop_recovery_failed_prepublication_refused "recorded aggregate manifest conflicts with persisted authorization"
+			return 1
+		}
+	elif [[ "$resolved_mode" == "snapshot" ]]; then
+		_full_loop_recovery_validate_snapshot_prepublication_intent \
+			"$_FULL_LOOP_RESOLVED_SOURCE_JSON" "$failed_source_pr" "$failed_source_merge" \
+			"$current_authorization" || return 1
+	else
+		_full_loop_recovery_failed_prepublication_refused "reviewed retry source mode is unsupported"
+		return 1
+	fi
+	_full_loop_recovery_verify_channels_absent "$repo" "$attempted_tag" || {
+		_full_loop_recovery_failed_prepublication_refused "the attempted tag is not absent from every publication channel"
+		return 1
+	}
+	_FULL_LOOP_FAILED_PREPUBLICATION_SOURCE_PR="$failed_source_pr"
+	_FULL_LOOP_FAILED_PREPUBLICATION_SOURCE_MERGE="$failed_source_merge"
+	_FULL_LOOP_FAILED_PREPUBLICATION_TAG="$attempted_tag"
+	return 0
+}
+
+_full_loop_recovery_validate_existing_tag() {
+	local repo="$1"
+	local source_pr="$2"
+	local tag_name="$3"
+	local source_json=""
+	local requested_present=""
+	_full_loop_release_verify_protected_source_provenance "$repo" "$tag_name" || return 1
+	source_json=$(_full_loop_release_source_json_from_tag "$tag_name") || return 1
+	requested_present=$(jq -r --argjson requested "$source_pr" \
+		'([.source_pr] + [.aggregated_sources[].pr]) | any(. == $requested)' <<<"$source_json") || return 1
+	[[ "$requested_present" == "true" ]] || return 1
+	_FULL_LOOP_AGGREGATE_RECOVERY_TAG_SOURCE_JSON="$source_json"
+	_FULL_LOOP_AGGREGATE_RECOVERY_OLD_TAG_OBJECT=$(git -C "$REPO_ROOT" rev-parse \
+		"${_FULL_LOOP_AGGREGATE_RECOVERY_TAG_REF_PREFIX}${tag_name}") || return 1
+	_full_loop_release_reset_tag_worktree || return 1
+	return 0
+}
+
+_full_loop_recovery_prepare_existing_context() {
+	local repo="$1"
+	local source_pr="$2"
+	local tag_name="$3"
+	local requested_sources="$4"
+	local current_authorization=""
+	local current_json=""
+	local requested_json=""
+	_FULL_LOOP_AGGREGATE_RECOVERY_EXISTING_CONTEXT="none"
+	if ! _full_loop_read_release_authorization_recovery_snapshot "$repo" "$source_pr" >/dev/null 2>&1; then
+		return 0
+	fi
+	current_authorization=$(_full_loop_read_release_authorization "$repo" "$source_pr") || return 1
+	current_json=$(release_authorization_manifest_json "$current_authorization") || return 1
+	requested_json=$(release_authorization_intent_json "$requested_sources") || return 1
+	jq -e --argjson current "$current_json" --argjson requested "$requested_json" '
+		($current | length) == ($requested | length)
+		and all($requested[]; . as $entry
+			| any($current[]; .pr == $entry.pr and ($entry.merge == null or .merge == $entry.merge)))
+	' <<<"null" >/dev/null || return 1
+	_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED="$current_authorization"
+	_FULL_LOOP_RESOLVED_SOURCE_JSON="$_FULL_LOOP_AGGREGATE_RECOVERY_TAG_SOURCE_JSON"
+	_FULL_LOOP_RESOLVED_SOURCE_PR=$(jq -er '.source_pr' \
+		<<<"$_FULL_LOOP_RESOLVED_SOURCE_JSON") || return 1
+	_FULL_LOOP_RESOLVED_SOURCE_MERGE=$(jq -er '.source_merge' \
+		<<<"$_FULL_LOOP_RESOLVED_SOURCE_JSON") || return 1
+	[[ "$_FULL_LOOP_RESOLVED_SOURCE_MERGE" =~ $_FULL_LOOP_AGGREGATE_RECOVERY_SHA40_REGEX ]] || return 1
+	_full_loop_recovery_validate_receipt "$repo" "$source_pr" "$tag_name" \
+		"$_FULL_LOOP_AGGREGATE_RECOVERY_TAG_SOURCE_JSON" || return 1
+	if _full_loop_recovery_load_existing_state_transaction "$repo" "$source_pr" "$tag_name"; then
+		_FULL_LOOP_AGGREGATE_RECOVERY_EXISTING_CONTEXT="transaction"
+		return 0
+	fi
+	if _full_loop_recovery_load_remote_publication_state "$repo" "$source_pr" "$tag_name"; then
+		_FULL_LOOP_AGGREGATE_RECOVERY_EXISTING_CONTEXT="remote-publication"
+		return 0
+	fi
+	return 1
+}
+
+_full_loop_recovery_tag_sources() {
+	local expected_json=""
+	local observed_json=""
+	expected_json=$(release_authorization_manifest_json "$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED") || return 1
+	observed_json=$(release_authorization_observed_sources_json "$expected_json" \
+		"$_FULL_LOOP_AGGREGATE_RECOVERY_TAG_SOURCE_JSON") || return 1
+	jq -r "$_FULL_LOOP_AGGREGATE_RECOVERY_MANIFEST_JQ" <<<"$observed_json"
+	return $?
+}
+
+_full_loop_recovery_tag_is_bound_to_current_aggregate() {
+	local tag_name="$1"
+	local tag_parent=""
+	local aggregate_merge="${_FULL_LOOP_RESOLVED_SOURCE_MERGE:-}"
+	[[ "$aggregate_merge" =~ $_FULL_LOOP_AGGREGATE_RECOVERY_SHA40_REGEX ]] || return 1
+	tag_parent=$(git -C "$REPO_ROOT" rev-parse "${tag_name}^{commit}^" 2>/dev/null) || return 1
+	[[ "$tag_parent" == "$aggregate_merge" ]]
+	return $?
+}
+
+_full_loop_recovery_load_existing_state_transaction() {
+	local repo="$1"
+	local source_pr="$2"
+	local tag_name="$3"
+	local existing=""
+	local previous_record=""
+	existing=$(_full_loop_read_release_authorization "$repo" "$source_pr") || return 1
+	[[ "$existing" == "$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED" ]] || return 1
+	_full_loop_recovery_validate_interrupted_publication_intent "$repo" "$source_pr" "$tag_name" \
+		"$_FULL_LOOP_AGGREGATE_RECOVERY_TAG_SOURCE_JSON" || return 1
+	previous_record=$(_full_loop_read_release_authorization_recovery_snapshot "$repo" "$source_pr") || return 1
+	_FULL_LOOP_AGGREGATE_RECOVERY_PREVIOUS_AUTH=$(
+		_full_loop_recovery_record_authorization "$previous_record"
+	) || return 1
+	release_authorization_subset "$_FULL_LOOP_AGGREGATE_RECOVERY_PREVIOUS_AUTH" \
+		"$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED" || return 1
+	jq -e --argjson source_pr "$source_pr" --arg tag "$tag_name" \
+		--arg expected "$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED" \
+		--arg recovery "$_FULL_LOOP_AGGREGATE_RECOVERY_PHASE" \
+		--arg committing "$_FULL_LOOP_AGGREGATE_COMMIT_PHASE" \
+		--arg sha40 "$_FULL_LOOP_AGGREGATE_RECOVERY_SHA40_REGEX" '
+		.active == true and .source_pr == $source_pr and .tag == $tag
+		and .expected_sources == $expected
+		and (.phase == $recovery or .phase == $committing)
+		and ((.terminal_receipt // null) == null)
+		and (.aggregate_recovery.provisional_tag_object | test($sha40))
+		and (.aggregate_recovery.previous_state.schema_version == 1)
+	' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" >/dev/null || return 1
+	_FULL_LOOP_AGGREGATE_RECOVERY_LANE_SNAPSHOT=$(jq -ce '.aggregate_recovery.previous_state' \
+		<<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+	_FULL_LOOP_AGGREGATE_RECOVERY_OLD_TAG_OBJECT=$(jq -er '.aggregate_recovery.provisional_tag_object' \
+		<<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+	_AIDEVOPS_RELEASE_LANE_TOKEN=$(jq -er '.operation_token' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+	return 0
+}
+
+_full_loop_recovery_refresh_state_transaction() {
+	local repo="$1"
+	local source_pr="$2"
+	local tag_name="$3"
+	local existing=""
+	local existing_record=""
+	local latest_record=""
+	local previous_record=""
+	local previous_authorization=""
+	local lane_snapshot=""
+	local phase=""
+	local refresh_previous=""
+	existing=$(_full_loop_read_release_authorization "$repo" "$source_pr") || return 1
+	_full_loop_recovery_validate_interrupted_publication_intent "$repo" "$source_pr" "$tag_name" \
+		"$_FULL_LOOP_AGGREGATE_RECOVERY_TAG_SOURCE_JSON" || return 1
+	existing_record=$(_full_loop_read_release_authorization_record "$repo" "$source_pr") || return 1
+	previous_record=$(_full_loop_read_release_authorization_recovery_snapshot "$repo" "$source_pr") || return 1
+	previous_authorization=$(_full_loop_recovery_record_authorization "$previous_record") || return 1
+	lane_snapshot=$(jq -ce '.aggregate_recovery.previous_state' \
+		<<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+	phase=$(jq -er '.phase' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+	case "$phase" in
+	aggregation-recovery | aggregate-publication-committing)
+		[[ "$existing" != "$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED" ]] || return 1
+		refresh_previous="$existing"
+		release_lane_begin_aggregate_refresh "$repo" "$source_pr" "$tag_name" "$refresh_previous" \
+			"$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED" "$_FULL_LOOP_AGGREGATE_RECOVERY_OLD_TAG_OBJECT" || return 1
+		;;
+	aggregation-recovery-refresh)
+		refresh_previous=$(jq -er '.aggregate_recovery.refresh.previous_expected_sources' \
+			<<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+		_AIDEVOPS_RELEASE_LANE_TOKEN=$(jq -er '.operation_token' \
+			<<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+		;;
+	*) return 1 ;;
+	esac
+	if [[ "$existing" != "$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED" ]]; then
+		latest_record=$(_full_loop_read_release_authorization_record "$repo" "$source_pr") || return 1
+		[[ "$latest_record" == "$existing_record" ]] || return 1
+		_full_loop_write_release_authorization_record "$repo" "$source_pr" \
+			"$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED" "$previous_record" || return 1
+	fi
+	[[ "$(_full_loop_read_release_authorization "$repo" "$source_pr")" == "$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED" ]] || return 1
+	release_lane_finish_aggregate_refresh "$repo" "$source_pr" "$tag_name" "$refresh_previous" \
+		"$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED" "$_FULL_LOOP_AGGREGATE_RECOVERY_OLD_TAG_OBJECT" || return 1
+	_FULL_LOOP_AGGREGATE_RECOVERY_PREVIOUS_AUTH="$previous_authorization"
+	_FULL_LOOP_AGGREGATE_RECOVERY_LANE_SNAPSHOT="$lane_snapshot"
+	return 0
+}
