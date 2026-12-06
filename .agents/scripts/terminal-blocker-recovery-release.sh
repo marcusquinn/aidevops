@@ -374,7 +374,8 @@ try:
         sys.exit(1)
     text = path.read_text()
     # Match an actual failed tool result, not quoted assistant commentary.
-    signature = r"^BLOCKED: lifecycle owner admission is unavailable(?: \([A-Za-z0-9_.-]+\))?; no write authorized$"
+    signature = (r"^BLOCKED: lifecycle owner admission (?:is unavailable(?: \([A-Za-z0-9_.-]+\))?; no write authorized"
+                 r"|policy timed out under host load \(transient infrastructure timeout, not a policy decision\); retry the same command)$")
     refused = False
     for line in text.splitlines():
         try:
