@@ -1490,6 +1490,19 @@ _gh_create_pr_enforce_origin_postcondition() {
 	return "$_GH_PR_CREATE_PARTIAL_RC"
 }
 
+#######################################
+# Whether the create request carried an origin label.
+# Args: $1=count of wrapper-injected origin args, remaining args=PR create argv
+# Returns: 0=origin label was in the create argv, 1=otherwise
+#######################################
+_gh_create_pr_origin_in_argv() {
+	local injected_count="$1"
+	shift
+	[[ "$injected_count" -gt 0 ]] && return 0
+	_gh_wrapper_args_have_origin_label "$@" && return 0
+	return 1
+}
+
 # Buffer streamed bodies before deriving a task prefix from linked issues.
 _gh_create_pr_prepare_title() {
 	if ! _gh_wrapper_normalize_stdin_body_file "$@"; then
@@ -1586,9 +1599,7 @@ gh_create_pr() {
 	if [[ "$is_help" -eq 0 && ( "$rc" -eq 0 || "$rc" -eq "$_GH_PR_CREATE_PARTIAL_RC" ) ]]; then
 		local postcondition_rc=0
 		local _GH_CREATE_PR_CREATE_RC="$rc" _GH_CREATE_PR_ORIGIN_IN_ARGV=0
-		if [[ ${#_origin_label_args[@]} -gt 0 ]] || _gh_wrapper_args_have_origin_label "$@"; then
-			_GH_CREATE_PR_ORIGIN_IN_ARGV=1
-		fi
+		_gh_create_pr_origin_in_argv "${#_origin_label_args[@]}" "$@" && _GH_CREATE_PR_ORIGIN_IN_ARGV=1
 		if [[ "$origin_deferred" -eq 1 ]]; then
 			_gh_create_pr_require_durable_identity "$pr_output" "$@" || postcondition_rc=$?
 		else
