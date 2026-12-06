@@ -83,7 +83,24 @@ export class RoomReconciler {
     if (room) return { token: known, room, created: false };
     if (known) this.log(`managed room for ${want.key} is gone; recreating`);
     if (want.state === "archived" && !want.createArchived) return null;
+    // Record intent first: after a crash between creation and saving the token, adopt the
+    // room the server already has instead of creating a duplicate.
+    const pending = (this.state.managedPending ||= {});
+    const taken = new Set(Object.values(this.state.managed));
+    if (pending[want.key]) {
+      const orphan = [...mine.values()].find((r) => !taken.has(r.token) && (r.displayName === want.name || r.name === want.name));
+      if (orphan) {
+        this.state.managed[want.key] = orphan.token;
+        delete pending[want.key];
+        this.saveNow();
+        this.log(`adopted room ${short(orphan.token)} for ${want.key} after an interrupted create`);
+        return { token: orphan.token, room: orphan, created: false };
+      }
+    }
+    pending[want.key] = Date.now();
+    this.saveNow();
     const created = await this.nc.createGroupRoom(want.name);
+    delete pending[want.key];
     this.state.managed[want.key] = created.token;
     this.saveNow(); // never risk a duplicate room after a crash
     this.log(`created room ${short(created.token)} for ${want.key}`);

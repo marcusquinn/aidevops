@@ -10,6 +10,8 @@ import { turnUserIndex, idleOutcome } from "./chat-agent-text.mjs";
 import { MINUTE } from "./chat-agent-context.mjs";
 import { ServerSupervisor } from "./chat-agent-server.mjs";
 
+const IDLE_WINDOW = 200; // the documented per-request message cap
+
 // An abort the bridge itself just sent (stop/resume) shows briefly as MessageAbortedError.
 function abortJustRequested(turn, name, waited) {
   return name === "MessageAbortedError" && !turn.resumes && waited < 30000;
@@ -25,6 +27,8 @@ export class Watchdog {
   }
 
   async tick() {
+    if (this.running) return; // serialize passes: a slow pass must not overlap the next
+    this.running = true;
     try {
       const active = Object.values(this.ctx.state.turns);
       if (!(await this.server.check(active))) return;
@@ -32,11 +36,16 @@ export class Watchdog {
       for (const turn of active) await this.watch(turn, statuses).catch((e) => this.ctx.log(`watch ${turn.id} failed: ${e.message}`));
     } catch (err) {
       this.ctx.log(`watchdog error: ${err.message}`);
+    } finally {
+      this.running = false;
     }
   }
 
   async watch(turn, statuses) {
-    if (turn.pendingAnswer) {
+    if (this.ctx.state.turns[turn.token] !== turn) return; // finished or replaced earlier in this pass
+    if (turn.cancelRequested) {
+      await this.turns.cancel(turn); // a !stop whose abort failed: retry it, never resume
+    } else if (turn.pendingAnswer) {
       const answer = turn.pendingAnswer;
       delete turn.pendingAnswer;
       await this.turns.finish(turn, answer);
@@ -44,7 +53,7 @@ export class Watchdog {
       if (Date.now() - turn.startedAt > 5 * MINUTE) await this.turns.resumeOrRestart(turn, "turn never started");
     } else {
       const status = statuses[turn.sessionId]?.type || "idle";
-      const msgs = await this.ctx.oc.messages(turn.sessionId, 40);
+      const msgs = await this.ctx.oc.messages(turn.sessionId, status === "idle" ? IDLE_WINDOW : 40);
       await (status === "idle" ? this.idle(turn, msgs) : this.busy(turn, status, msgs));
     }
   }
@@ -53,7 +62,8 @@ export class Watchdog {
   async idle(turn, msgs) {
     const idx = turnUserIndex(msgs, turn.id);
     const waited = Date.now() - turn.promptedAt;
-    if (idx < 0) {
+    // A full window without the marker means the turn wrote more than the window: all of it follows the prompt.
+    if (idx < 0 && msgs.length < IDLE_WINDOW) {
       if (waited > MINUTE) await this.turns.resumeOrRestart(turn, "prompt was not received");
       return;
     }

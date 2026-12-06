@@ -32,6 +32,8 @@ class ChannelCommands {
     const turn = state.turns[token];
     state.queue[token] = [];
     if (!turn) return "Nothing running.";
+    turn.cancelRequested = Date.now(); // the watchdog must not resume this turn; it retries the abort
+    this.ctx.save();
     try {
       await this.ctx.oc.abort(turn.sessionId);
     } catch (err) {
