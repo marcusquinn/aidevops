@@ -212,6 +212,64 @@ TASK_DESCRIPTION="$_saved_task_desc"
 DRY_RUN="$_saved_dry_run"
 _CLAIM_BLOCKED_BY_REFS="$_saved_blocked_refs"
 
+# GH#41685: plain-English and list phrasings
+assert_eq "plain_blocked_by_and_list" \
+	"$(detect 'Blocked by t36474 and t36476 before this runs')" \
+	"t36474,t36476"
+assert_eq "blocked_by_comma_list" \
+	"$(detect 'Fix thing (blocked-by:t36474,t36476)')" \
+	"t36474,t36476"
+assert_eq "blocked_by_parenthetical_note_skipped" \
+	"$(detect 'Blocked by t36474 (GH#47791 prevents dupes) and t36476 (GH#47795)')" \
+	"t36474,t36476"
+assert_eq "blocked_by_mixed_gh_list" \
+	"$(detect 'blocked by GH#10 + #11')" \
+	"GH#10,GH#11"
+
+# Title-only declaration is scanned by _apply_blocked_by_detection
+_saved_title="${TASK_TITLE:-}"
+NO_BLOCKED_BY=false
+TASK_TITLE="t9: do thing (blocked-by:t1,t2)"
+TASK_DESCRIPTION=""
+DRY_RUN=false
+_CLAIM_BLOCKED_BY_REFS=""
+_apply_blocked_by_detection 2>/dev/null
+assert_eq "title_only_declaration" "$_CLAIM_BLOCKED_BY_REFS" "t1,t2"
+NO_BLOCKED_BY=true
+_CLAIM_BLOCKED_BY_REFS=""
+_apply_blocked_by_detection 2>/dev/null
+assert_eq "no_blocked_by_suppresses_title_declaration" "$_CLAIM_BLOCKED_BY_REFS" ""
+NO_BLOCKED_BY=false
+TASK_TITLE="$_saved_title"
+
+# Gate: open predecessor => edge POST + status:blocked/needs-dependency
+_REAL_JQ=$(type -a jq | awk 'NR==2 {print $NF}')
+if [[ -n "$_REAL_JQ" && -x "$_REAL_JQ" ]]; then
+	_GH_LOG=$(mktemp)
+	jq() { "$_REAL_JQ" "$@"; }
+	_extract_github_slug() { printf 'o/r'; return 0; }
+	gh() {
+		printf '%s\n' "$*" >>"$_GH_LOG"
+		case "$*" in
+		"api -X POST repos/o/r/issues/500/dependencies/blocked_by"*) : >"${_GH_LOG}.edge" ;;
+		"api repos/o/r/issues/500/dependencies/blocked_by"*) [[ -f "${_GH_LOG}.edge" ]] && echo 9001 ;;
+		"api repos/o/r/issues/77") echo '{"state":"open","id":9001}' ;;
+		esac
+		return 0
+	}
+	_CLAIM_BLOCKED_BY_REFS="GH#77"
+	DRY_RUN=false
+	_apply_declared_predecessor_gate 500 /nonexistent
+	assert_eq "gate_edges_created" "$_CLAIM_NATIVE_EDGES" "created"
+	assert_eq "gate_blocked_label_applied" \
+		"$(grep -c 'labels\[\]=status:blocked' "$_GH_LOG")" "1"
+	_CLAIM_BLOCKED_BY_REFS=""
+	: >"$_GH_LOG"
+	_apply_declared_predecessor_gate 501 /nonexistent
+	assert_eq "gate_noop_without_predecessors" "$(wc -c <"$_GH_LOG" | tr -d ' ')" "0"
+	rm -f "$_GH_LOG" "${_GH_LOG}.edge"
+fi
+
 # ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
