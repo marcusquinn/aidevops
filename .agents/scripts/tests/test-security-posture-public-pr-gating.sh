@@ -118,7 +118,10 @@ gh() {
 				printf '%s\n' "$STUB_RULESETS_LIST"
 				return 0
 			fi
-			return 1
+			# GitHub returns 200 [] when no rulesets exist; a failure here
+			# means unreadable (GH#41519).
+			printf '[]\n'
+			return 0
 			;;
 		*"/collaborators?per_page=100")
 			if [[ "$STUB_COLLABORATORS_AVAILABLE" == true ]]; then

@@ -168,7 +168,10 @@ gh() {
 				echo "$STUB_RULESETS_LIST"
 				return 0
 			fi
-			return 1
+			# GitHub returns 200 [] when no rulesets exist; a failure here
+			# means unreadable (GH#41519).
+			echo "[]"
+			return 0
 		fi
 		return 1
 		;;
@@ -280,6 +283,10 @@ resolve_slug() {
 # (t2806), so it must be defined first.
 eval "$(sed -n '/^_emit_sync_pat_advisory()/,/^}/p' "${SCRIPTS_DIR}/security-posture-helper-repo.sh")"
 eval "$(sed -n '/^_ruleset_targets_default_branch()/,/^}/p' "${SCRIPTS_DIR}/security-posture-helper-repo.sh")"
+eval "$(sed -n '/^_classic_protection_state()/,/^}/p' "${SCRIPTS_DIR}/security-posture-helper-repo.sh")"
+eval "$(sed -n '/^_resolve_classic_protection_state()/,/^}/p' "${SCRIPTS_DIR}/security-posture-helper-repo.sh")"
+eval "$(sed -n '/^_graphql_ruleset_details()/,/^}/p' "${SCRIPTS_DIR}/security-posture-helper-repo.sh")"
+eval "$(sed -n '/^_filter_default_branch_rulesets()/,/^}/p' "${SCRIPTS_DIR}/security-posture-helper-repo.sh")"
 eval "$(sed -n '/^_default_branch_ruleset_details()/,/^}/p' "${SCRIPTS_DIR}/security-posture-helper-repo.sh")"
 eval "$(sed -n '/^_branch_is_rulesets_protected()/,/^}/p' "${SCRIPTS_DIR}/security-posture-helper-repo.sh")"
 eval "$(sed -n '/^_actions_can_create_pull_requests()/,/^}/p' "${SCRIPTS_DIR}/security-posture-helper-repo.sh")"
@@ -298,6 +305,9 @@ SEVERITY_PASS="pass"
 CAT_SYNC_PAT="sync_pat"
 SYNC_PAT_NEED_NOT_NEEDED="not_needed"
 SYNC_PAT_PROTECTION_CLASSIC="classic"
+SYNC_PAT_PROTECTION_NONE="none"
+SECURITY_POSTURE_UNKNOWN="unknown"
+RULESETS_UNREADABLE=0
 RULESET_ENFORCEMENT_ACTIVE="active"
 RULESET_DEFAULT_BRANCH_TOKEN="~DEFAULT_BRANCH"
 RULESET_ALL_BRANCHES_TOKEN="~ALL"
