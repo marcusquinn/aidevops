@@ -21,9 +21,13 @@ from .branch import derive
 from .delivered import UNPUSHED, delivered
 from .host import git, locked, metadata_directory, nothing_to_lose, run
 from .owners import OwnerCheck
-from .review import idle_shape, unfinished
+from .review import AGED, IDLE_REASONS, aged, aged_owner, idle_shape, unfinished
 
 __all__ = ["derives_references", "evidence", "prefetch", "references", "repository"]
+
+# Labels whose local state is preserved by the archive stage rather than refused:
+# finished work, and an aged tree whose quiet period stands in for its reference.
+PRESERVED = ("work-finished", AGED.reason)
 
 # Non-consuming boundaries: adjacent references such as repo-gh42-pr9001 must both
 # be found, because one closed reference must never authorize removal while the
@@ -176,15 +180,15 @@ def _unsafe_to_remove(path: Path, owner: OwnerCheck, verdict: dict,
     """Name what removal would disturb or discard, or nothing when it is safe.
 
     Runs only for finished candidates, so the registry is read after GitHub.
-    ``finished`` is recorded only for ``work-finished`` work once every registered
-    owner has ended, so local state found after that point is preservable
-    (``decision.classify``), never a live writer's work in progress. An idle
-    review tree's PR is still open, so its local state is never archive.
+    ``finished`` is recorded only for ``work-finished`` or ``aged-idle`` work once
+    every registered owner has ended, so local state found after that point is
+    preservable (``decision.classify``), never a live writer's work in progress.
+    An idle review tree's PR is still open, so its local state is never archive.
     """
     reason = owner(path)
     if reason is not None:
         return reason
-    verdict["finished"] = label == "work-finished"
+    verdict["finished"] = label in PRESERVED
     clean, detail = nothing_to_lose(path, timeout=timeout)
     return None if clean else detail
 
@@ -217,6 +221,16 @@ def evidence(path: Path, owner: OwnerCheck | None, cache: dict,
     alive, independently of whether removal would lose local state. Unpushed
     commits of finished work authorize removal only with a delivery proof
     (``reclaim.delivered``), reported as the reason.
+
+    A refusal that came from reference state (unknown, open or unresolved) is
+    replaced by ``aged-idle`` once the tree has been quiet for
+    ``review.AGED_IDLE_SECONDS`` (GH#41686). A recorded repository marks that
+    point: preconditions and ``repository-unknown`` never reach it, and the owner
+    and nothing-to-lose checks still run after it. An aged idle-shape label
+    (``review.IDLE_REASONS``) becomes ``aged-idle`` too, so its local state is
+    archived and removal re-checks 30 days quiet. ``aged`` in the verdict makes
+    judgement and removal accept a never-enrolled owner (``review.aged_owner``);
+    every other owner reason still refuses.
     """
     verdict: dict = {"path": str(path), "authorized": False, "reason": "unevaluated",
                      "finished": False}
@@ -232,8 +246,12 @@ def evidence(path: Path, owner: OwnerCheck | None, cache: dict,
         query = Query(verdict["repository"], cache, timeout)
         reason, finished = unfinished(
             path, found, query.slug, partial(reference_finished, query=query))
+    verdict["aged"] = "repository" in verdict and aged(path)
+    if verdict["aged"] and (reason is not None or finished in IDLE_REASONS):
+        reason, finished = None, AGED.reason
     if reason is None and owner is not None:
-        reason = _unsafe_to_remove(path, owner, verdict, timeout, finished)
+        check = aged_owner(owner) if verdict["aged"] else owner
+        reason = _unsafe_to_remove(path, check, verdict, timeout, finished)
         proof = _delivery(path, verdict, cache, timeout, reason)
         if proof is not None:
             reason, finished = None, proof

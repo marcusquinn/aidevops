@@ -27,6 +27,7 @@ from ..storage import LifecycleRegistry
 
 # Reported on every receipt: registry evidence cannot see unregistered processes.
 RESIDUAL_RISK = "unregistered-processes-unobserved"
+NOT_ENROLLED = "owner-not-enrolled"
 
 # Returns None when no registered owner can be alive, otherwise the refusal reason.
 OwnerCheck = Callable[[Path], "str | None"]
@@ -61,11 +62,32 @@ class RegisteredOwners:
     adapter: ProcessAdapter
 
     def __call__(self, path: Path) -> str | None:
-        """Name why a registered owner may still be working here, or None."""
+        """Name why a registered owner may still be working here, or None.
+
+        ``owner-not-enrolled`` means no enrolled generation and no live run bound
+        to this path: an observation-only launch (``launch._run_observed``) binds
+        its run to the path without enrolling it, and such a run is still an
+        owner (GH#41686).
+        """
         runs, refusal = self._generation_runs(path)
+        if refusal == NOT_ENROLLED:
+            runs, refusal = self._path_runs(path)
         # Lazy: observation stops at the first run that refuses.
         live = (self._observe(row) for row in runs if row["state"] != "ended")
-        return refusal or next((reason for reason in live if reason is not None), None)
+        return next((reason for reason in live if reason is not None), None) or refusal
+
+    def _path_runs(self, path: Path) -> tuple[list[dict], str]:
+        """Unended runs bound to this exact path, keeping the not-enrolled refusal."""
+        try:
+            key = os.path.normpath(str(path.resolve()))
+            with self.store.connection() as connection:
+                rows = connection.execute(
+                    "SELECT r.run_id, r.identity, r.state FROM runs r "
+                    "JOIN bindings b USING(run_id) JOIN generations g USING(generation_id) "
+                    "WHERE g.path=? AND r.state!='ended'", (key,)).fetchall()
+            return [dict(row) for row in rows], NOT_ENROLLED
+        except _REGISTRY_ERRORS:
+            return [], "owner-registry-unreadable"
 
     def _generation_runs(self, path: Path) -> tuple[list[dict], str | None]:
         """The runs admitted to this worktree's generation, or why they are unknown."""
@@ -74,7 +96,7 @@ class RegisteredOwners:
             return _runs(self.store, generation), None
         except ValueError as error:
             not_enrolled = str(error) == "not-enrolled"
-            return [], "owner-not-enrolled" if not_enrolled else "owner-registry-unreadable"
+            return [], NOT_ENROLLED if not_enrolled else "owner-registry-unreadable"
         except _REGISTRY_ERRORS:
             return [], "owner-registry-unreadable"
 

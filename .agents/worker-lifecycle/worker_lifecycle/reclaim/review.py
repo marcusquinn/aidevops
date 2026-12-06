@@ -8,7 +8,11 @@ every other reclaim check still applies. Review worktrees
 (``<repo>-pr<N>-review-<slug>``) are judged by PR N alone, a worker tree
 (``<repo>-feature-auto-<timestamp>-gh<N>``) by its open issue, and a tree with no
 reference by idleness alone. A redispatched worker creates a fresh tree, so an
-idle one with nothing to lose costs nothing to remove. Unlisted shapes refuse.
+idle one with nothing to lose costs nothing to remove. Unlisted shapes refuse
+until the tree has been quiet for ``AGED_IDLE_SECONDS`` (``AGED``, GH#41686):
+then ``evidence`` judges it by idleness alone, whatever its name or reference
+state, and archives its local state instead of refusing. Its issue, branch or PR
+and that archive are the durable record; the tree itself is a disposable cache.
 """
 
 from __future__ import annotations
@@ -20,10 +24,12 @@ import re
 import time
 
 from .host import metadata_directory, nothing_to_lose
+from .owners import NOT_ENROLLED
 
 IDLE_SECONDS = 2 * 60 * 60
 WORKER_IDLE_SECONDS = 6 * 60 * 60
 UNREFERENCED_IDLE_SECONDS = 72 * 60 * 60
+AGED_IDLE_SECONDS = 30 * 24 * 60 * 60
 
 
 @dataclass(frozen=True)
@@ -45,7 +51,12 @@ SHAPES = (
     Shape(r"{repo}-feature-auto-[0-9-]+-\d+$", None, UNREFERENCED_IDLE_SECONDS,
           "unreferenced-idle", "unreferenced-active"),
 )
-BY_REASON = {shape.reason: shape for shape in SHAPES}
+# Not a name shape: ``evidence`` applies it after a reference-based refusal, so
+# ``idle_shape`` never returns it and every younger tree keeps today's rules.
+AGED = Shape("", None, AGED_IDLE_SECONDS, "aged-idle", "aged-active")
+BY_REASON = {shape.reason: shape for shape in (*SHAPES, AGED)}
+# Labels an aged tree trades for ``AGED``: their local state is never archived.
+IDLE_REASONS = frozenset(shape.reason for shape in SHAPES)
 
 
 def idle_shape(name: str, slug: str) -> tuple[Shape, int | None] | None:
@@ -83,6 +94,30 @@ def still_idle(path: Path, seconds: int = IDLE_SECONDS) -> bool:
     """Unreadable idleness refuses: only a measured quiet period qualifies."""
     idle = idle_seconds(path)
     return idle is not None and idle >= seconds
+
+
+def aged(path: Path) -> bool:
+    """Report a tree quiet for ``AGED_IDLE_SECONDS``; unreadable idleness never is."""
+    return still_idle(path, AGED.seconds)
+
+
+def aged_owner(owner: Callable[[Path], str | None]) -> Callable[[Path], str | None]:
+    """Owner check for a tree judged aged: still aged, and no live owner.
+
+    ``owner-not-enrolled`` (no enrolled generation and no live run bound to the
+    path, ``owners.RegisteredOwners``) passes like runs that all ended. Every
+    other owner reason still refuses, and unregistered processes stay the
+    residual risk each pass reports. Used at judgement and at both removal
+    stages, so any tree judged aged, whatever its reason, must still be aged
+    when it goes (``aged-active`` otherwise).
+    """
+    def check(path: Path) -> str | None:
+        reason = owner(path)
+        if reason not in (None, NOT_ENROLLED):
+            return reason
+        return None if aged(path) else (reason or AGED.active)
+
+    return check
 
 
 def unfinished(path: Path, found: list[tuple[str, int]], slug: str,
