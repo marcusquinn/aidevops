@@ -1482,6 +1482,8 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19604 fix(guard): canonical git init guard refuses GIT_CONFIG_GLOBAL=/dev/null, breaking model-replay qualification and the macOS local gate #auto-dispatch #bug #priority:high ref:GH#41755 pr:#41757 completed:2026-12-06
 
+- [ ] t19605 fix(guard): canonical shell parser ignores newline command separators, hiding later git invocations from the command guard #auto-dispatch #bug #priority:medium ref:GH#41764
+
 ## In Progress
 
 

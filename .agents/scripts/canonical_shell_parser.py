@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 from typing import Optional
 
@@ -19,10 +20,21 @@ REPOSITORY_ENVIRONMENT = {
 
 
 def _shell_tokens(command: str) -> list[str]:
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()")
+    # An unquoted newline ends a command like ';' does (GH#41764); quoted
+    # newlines and backslash continuations stay inside their word.
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()\n")
     lexer.whitespace_split = True
+    lexer.whitespace = lexer.whitespace.replace("\n", "")
     lexer.commenters = ""
-    return list(lexer)
+    tokens: list[str] = []
+    for token in lexer:
+        if "\n" in token and not token.strip(";&|()\n"):
+            # Operator runs such as '&&\n' or '\n\n' become the operator plus ';'.
+            parts = re.split(r"(\n)", token)
+            tokens.extend(";" if part == "\n" else part for part in parts if part)
+        else:
+            tokens.append(token)
+    return tokens
 
 
 def _assignment_name(token: str) -> str:

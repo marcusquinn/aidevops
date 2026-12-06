@@ -244,6 +244,12 @@ assert_blocked "blocks tilde git -C target" '/usr/bin/git -C ~/repo switch --det
 assert_blocked "blocks wrapped canonical switch" "env TEST=1 command git switch feature/example"
 assert_blocked "blocks nested absolute Git bypass" "bash -c '/usr/bin/git switch --detach main'"
 assert_blocked "blocks chained canonical mutation" "git status && git branch -M renamed"
+# GH#41764: an unquoted newline separates commands; before, the second line
+# became arguments of the first Git invocation and escaped classification.
+assert_blocked "blocks a canonical mutation on the line after a read-only Git call" "git status"$'\n'"git branch -M renamed"
+assert_blocked "blocks canonical mutation after an operator and newline" "git status &&"$'\n'"git branch -M renamed"
+assert_blocked "blocks canonical mutation after a newline-separated cd" "cd '$REPO'"$'\n'"git branch -M renamed" "$TEST_ROOT"
+assert_allowed "a quoted newline stays inside its Git argument" "$REPO" "git log -1 --format='a"$'\n'"b'"
 assert_blocked "blocks canonical update-ref plumbing" "/usr/bin/git update-ref refs/heads/main HEAD"
 assert_blocked "blocks canonical bundle creation" "git bundle create '$TEST_ROOT/commits.bundle' HEAD"
 assert_blocked "blocks canonical bundle unbundle" "git bundle unbundle '$TEST_ROOT/commits.bundle'"
