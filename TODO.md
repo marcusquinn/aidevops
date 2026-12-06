@@ -2522,3 +2522,4 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 - [x] t19568 Canonical Git guard classifies by $PWD, so it refuses operations whose target is not canonical #bug #type:bug ref:GH#41602 pr:#41705 completed:2026-12-06
 - [ ] t19566 Chat agent: @mention-driven OpenCode sessions per Nextcloud Talk channel #enhancement ref:GH#41600
 - [ ] t19563 Release lane dead end: recovered tagless reserved lane with dead own-host executor cannot be resumed, recovered or reconciled #auto-dispatch #bug #fix-the-fixer ref:GH#41597
+- [ ] t19599 fix(profile): split contribution chart GraphQL batches on GitHub 502 timeouts so the Total Contributions chart refreshes again #auto-dispatch #bug tier:standard ref:GH#41736 -> [todo/tasks/t19599-brief.md] logged:2026-12-06
