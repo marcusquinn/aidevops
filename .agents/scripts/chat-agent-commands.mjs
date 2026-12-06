@@ -32,7 +32,11 @@ class ChannelCommands {
     const turn = state.turns[token];
     state.queue[token] = [];
     if (!turn) return "Nothing running.";
-    await this.ctx.oc.abort(turn.sessionId);
+    try {
+      await this.ctx.oc.abort(turn.sessionId);
+    } catch (err) {
+      return `Could not stop the running request (${err.message}); it is still tracked. Try !stop again.`;
+    }
     for (const m of turn.mentions) nc.unreact(token, m.id, EYES);
     delete state.turns[token];
     return "Stopped.";

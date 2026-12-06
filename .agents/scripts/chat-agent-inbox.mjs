@@ -14,7 +14,8 @@ const EYES = "👀";
 /** Message id to scan after; on first sight only still-unread mentions count, never old history. */
 function scanFrom(rs, room) {
   if (rs.seenId) return rs.seenId;
-  return room.unreadMention && room.lastReadMessage ? room.lastReadMessage : room.lastMessage?.id || 0;
+  // A zero read cursor is valid: scan after it so an unread mention in a never-read room is found.
+  return room.unreadMention && Number.isFinite(room.lastReadMessage) ? room.lastReadMessage : room.lastMessage?.id || 0;
 }
 
 export class Inbox {
@@ -86,8 +87,10 @@ export class Inbox {
     for (let page = 0; page < 20; page++) {
       const msgs = await this.ctx.nc.messagesAfter(room.token, after);
       for (const msg of msgs) {
-        after = Math.max(after, msg.id);
         if (this.wanted(room, msg)) await this.onMention(room.token, msg);
+        // Checkpoint per handled message so a later failure never re-queues an earlier one.
+        after = Math.max(after, msg.id);
+        rs.seenId = after;
       }
       if (msgs.length < 200) break;
     }

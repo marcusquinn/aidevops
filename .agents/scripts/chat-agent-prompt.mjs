@@ -26,11 +26,13 @@ export class PromptBuilder {
   async undelivered(token, afterId, uptoId) {
     const out = [];
     let after = afterId;
-    for (let page = 0; page < 100 && after < uptoId; page++) {
+    // Cover the whole interval: the caller advances deliveredId to uptoId, so a capped scan would drop messages for good.
+    while (after < uptoId) {
       const msgs = await this.ctx.nc.messagesAfter(token, after);
-      after = msgs.reduce((max, m) => Math.max(max, m.id), after);
+      const next = msgs.reduce((max, m) => Math.max(max, m.id), after);
       out.push(...msgs.filter((m) => m.id <= uptoId && isContent(m) && !this.ctx.isBridgePost(m)));
-      if (msgs.length < 200) break;
+      if (msgs.length < 200 || next === after) break;
+      after = next;
     }
     return out;
   }

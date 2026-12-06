@@ -81,7 +81,7 @@ export class OpenCodeClient {
   }
 
   async abort(id) {
-    await this.call("POST", `/session/${id}/abort`).catch(() => {});
+    await this.call("POST", `/session/${id}/abort`);
   }
 
   /** Map of sessionID -> {type: idle|busy|retry, ...}; sessions absent from the map are idle. */

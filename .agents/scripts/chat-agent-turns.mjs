@@ -105,7 +105,7 @@ export class Turns {
       return;
     }
     ctx.log(`turn ${turn.id} resume ${turn.resumes}: ${reason}`);
-    await ctx.oc.abort(turn.sessionId);
+    await ctx.oc.abort(turn.sessionId).catch((err) => ctx.log(`abort before resume failed: ${err.message}`));
     await sleep(1500);
     const text = `[chat-agent turn:${turn.id} resume:${turn.resumes}] Your previous run on this request stopped before finishing (${reason}). Continue from where you left off, then give your final reply for the channel.`;
     await ctx.oc.promptAsync(turn.sessionId, { text, agent: ctx.agent, model: ctx.model });

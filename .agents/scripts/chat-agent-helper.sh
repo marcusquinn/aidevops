@@ -325,6 +325,7 @@ _write_plist() {
 	<dict>
 		<key>PATH</key><string>${path_value}</string>
 		<key>HOME</key><string>${HOME}</string>
+		<key>XDG_CONFIG_HOME</key><string>${XDG_CONFIG_HOME:-${HOME}/.config}</string>
 	</dict>
 	<key>RunAtLoad</key><true/>
 	<key>KeepAlive</key><true/>
@@ -553,6 +554,7 @@ cmd_doctor() {
 	user_env="$(_cfg "$profile" '.nextcloud.userEnv')"
 	pw_env="$(_cfg "$profile" '.nextcloud.passwordEnv')"
 	url="$(_cfg "$profile" '.nextcloud.url')"
+	# shellcheck disable=SC2016 # the inner bash -c script expands its own positional args
 	code="$("${SCRIPT_DIR}/secret-helper.sh" "$user_env" "$pw_env" -- bash -c \
 		'printf "user = \"%s:%s\"\n" "${!1}" "${!2}" | curl -s -o /dev/null -w "%{http_code}" -m 15 -K - -H "OCS-APIRequest: true" "$3/ocs/v2.php/cloud/user?format=json"' \
 		_ "$user_env" "$pw_env" "$url" 2>/dev/null || true)"
@@ -560,6 +562,7 @@ cmd_doctor() {
 	_check "$rc" "Nextcloud login as the agent user (HTTP ${code:-none})" || fails=$((fails + 1))
 	local push
 	# notify_push is only advertised to authenticated users.
+	# shellcheck disable=SC2016 # the inner bash -c script expands its own positional args
 	push="$("${SCRIPT_DIR}/secret-helper.sh" "$user_env" "$pw_env" -- bash -c \
 		'printf "user = \"%s:%s\"\n" "${!1}" "${!2}" | curl -s -m 15 -K - -H "OCS-APIRequest: true" "$3/ocs/v2.php/cloud/capabilities?format=json"' \
 		_ "$user_env" "$pw_env" "$url" 2>/dev/null | jq -r '.ocs.data.capabilities.notify_push.endpoints.websocket // empty' 2>/dev/null || true)"
