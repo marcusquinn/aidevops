@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess  # nosec B404 # exception classification only
 
 from .enrollment import _git_directory
+from .reclaim.trash import TRASH_NAME
 from .retirement import _git, _id
 
 
@@ -30,8 +31,9 @@ def _directories(root: Path) -> list[str]:
     if not root.is_absolute() or root.resolve() != root:
         raise ValueError("noncanonical-worktree-root")
     try:
+        # The reclaim trash holds already-retired trees for the reaper (GH#41612).
         return [str(path) for path in root.iterdir()
-                if path.is_symlink() or path.is_dir()]
+                if (path.is_symlink() or path.is_dir()) and path.name != TRASH_NAME]
     except FileNotFoundError:
         return []
 

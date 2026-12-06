@@ -6356,8 +6356,9 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 - [ ] t19545 parent: space- and file-efficient worktree lifecycle (task-scoped checkouts, O(1) retirement, warm pools, snapshot-free placement, done archive) #parent-task #performance #interactive tier:thinking ref:GH#41528 logged:2026-12-05
   - [x] t19546 worktrees: task-scoped sparse checkouts for declared bulk-data paths (Files Scope re-includes, fail-open) #performance #interactive tier:standard parent:t19545 ref:GH#41529 logged:2026-12-05 pr:#41539 completed:2026-12-05
   - [x] t19529 worktree retirement too slow to drain merged backlog; scope widened to O(1) retirement (same-filesystem trash rename + background reaper, delta-only orphan refs with 30-day expiry) #bug #interactive parent:t19545 ref:GH#41452 pr:#41582 completed:2026-12-06
+  - [ ] t19571 worktrees: O(1) reclaim retirement via same-filesystem trash rename and background reaper #bug #interactive parent:t19545 ref:GH#41612 logged:2026-12-06
   - [ ] t19547 worktrees: warm worktree pool for high-volume dispatch classes (reuse across issues) #performance #interactive tier:thinking parent:t19545 ref:GH#41530 logged:2026-12-05
-  - [ ] t19548 worktrees: opt-in macOS worktree volume outside Time Machine local snapshots, with same-volume dependency seed #performance #interactive tier:standard parent:t19545 blocked-by:t19546,t19529,t19547 ref:GH#41531 logged:2026-12-05
+  - [ ] t19548 worktrees: opt-in macOS worktree volume outside Time Machine local snapshots, with same-volume dependency seed #performance #interactive tier:standard parent:t19545 blocked-by:t19546,t19571,t19547 ref:GH#41531 logged:2026-12-05
   - [ ] t19549 planning: monthly todo/done archive for completed TODO entries and pruning of finished-task briefs #enhancement #interactive tier:standard parent:t19545 ref:GH#41532 logged:2026-12-05
 
 - [x] t19551 worktree-add test suites fail on macOS with state-parent-must-be-canonical (pre-existing on main) #bug #auto-dispatch tier:standard ref:GH#41540 pr:#41548 logged:2026-12-05 completed:2026-12-05

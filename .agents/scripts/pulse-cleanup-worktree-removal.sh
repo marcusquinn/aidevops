@@ -81,6 +81,39 @@ _cleanup_note_refusals() {
 	return 0
 }
 
+# GH#41612: the reclaim pass renames verified trees into <base>/.reclaim-trash in
+# O(1). Delete them in a separate session, outside every cleanup lock, budget and
+# stage watchdog, so unlinking ~400k entries per tree never limits how many trees
+# a pass retires. The base matches worktree-reclaim.py's own default. The reaper
+# holds a flock on the trash directory, so repeat launches collapse to one
+# deleter and an interrupted reap resumes on the next launch.
+# Args: $1 = python3 path
+_cleanup_launch_trash_reaper() {
+	local python="$1"
+	local reaper="${_PULSE_CLEANUP_SCRIPT_DIR}/../worker-lifecycle/worktree-trash-reap.py"
+	local base="${AIDEVOPS_WORKTREE_BASE_DIR:-${HOME:+${HOME}/Git/_worktrees}}"
+	local trash="${base}/.reclaim-trash"
+	local first="" reaper_pid=""
+	[[ -n "$base" && -d "$trash" && ! -L "$trash" && -f "$reaper" ]] || return 0
+	first=$(find "$trash" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) || return 0
+	[[ -n "$first" ]] || return 0
+	if command -v setsid >/dev/null 2>&1; then
+		setsid nohup "$python" -E -s -B "$reaper" --base-dir "$base" \
+			</dev/null >>"$LOGFILE" 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
+	elif command -v perl >/dev/null 2>&1; then
+		# Stock macOS lacks setsid(1); perl's POSIX::setsid is always present.
+		perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or exit 127' \
+			nohup "$python" -E -s -B "$reaper" --base-dir "$base" \
+			</dev/null >>"$LOGFILE" 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
+	else
+		nohup "$python" -E -s -B "$reaper" --base-dir "$base" </dev/null >>"$LOGFILE" 2>&1 &
+	fi
+	reaper_pid=$!
+	disown "$reaper_pid" 2>/dev/null || true
+	printf '[pulse-wrapper] Worktree trash reaper launched pid=%s\n' "$reaper_pid" >>"$LOGFILE"
+	return 0
+}
+
 # Always-on interim pass: removes worktrees whose work is provably finished while
 # cleanup_policy.decide_cleanup still lacks a production evidence collector. It
 # supplies none of that policy's six proofs and claims no cleanup authorization;
@@ -92,9 +125,13 @@ _cleanup_reclaim_finished_worktrees() {
 	local python="$2"
 	local budget="$3"
 	local result="" removed="" refused="" failed="" reclaimed="" deferred="" resume="" archived=0 reasons=""
+	local reclaim_rc=0
 	# Owners come from the lifecycle registry, never a host process scan.
-	if ! result=$("$python" -E -s -B "${_PULSE_CLEANUP_SCRIPT_DIR}/../worker-lifecycle/worktree-reclaim.py" \
-		--state-dir "$state_dir" --apply --budget-seconds "$budget" 2>>"$LOGFILE"); then
+	result=$("$python" -E -s -B "${_PULSE_CLEANUP_SCRIPT_DIR}/../worker-lifecycle/worktree-reclaim.py" \
+		--state-dir "$state_dir" --apply --budget-seconds "$budget" 2>>"$LOGFILE") || reclaim_rc=$?
+	# Even a failed pass may have trashed trees before it stopped.
+	_cleanup_launch_trash_reaper "$python"
+	if [[ "$reclaim_rc" -ne 0 ]]; then
 		printf '[pulse-wrapper] Finished-worktree reclaim unavailable\n' >>"$LOGFILE"
 		return 0
 	fi
