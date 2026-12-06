@@ -1430,10 +1430,10 @@ _gh_create_pr_enforce_origin_postcondition() {
 	_gh_create_pr_origin_is_exact "$_GH_CREATE_PR_DURABLE_REPO" \
 		"$_GH_CREATE_PR_DURABLE_NUMBER" "$expected_origin" || first_rc=$?
 	[[ "$first_rc" -eq 0 ]] && return 0
-	if [[ "$first_rc" -ne 1 && "${_GH_CREATE_PR_CREATE_RC:-1}" -eq 0 &&
-		"${_GH_CREATE_PR_ORIGIN_IN_ARGV:-0}" -eq 1 ]]; then
-		# Create transport returned 0 with the origin label in its argv; only the
-		# readback was unavailable. Do not issue a redundant label write.
+	if [[ "$first_rc" -ne 1 && "${_GH_CREATE_PR_CREATE_RC:-1}" -eq 0 ]]; then
+		# Create transport returned 0 with the origin label in its argv (this
+		# postcondition runs only then); only the readback was unavailable.
+		# Do not issue a redundant label write.
 		printf '[aidevops] gh_create_pr: PR #%s created with %s; %s — not re-verified\n' \
 			"$_GH_CREATE_PR_DURABLE_NUMBER" "$expected_origin" \
 			"$(_gh_create_pr_origin_readback_kind "$first_rc")" >&2
@@ -1488,19 +1488,6 @@ _gh_create_pr_enforce_origin_postcondition() {
 	printf '[aidevops] gh_create_pr: durable PR #%s exists but exact %s provenance is unverified; not retrying creation\n' \
 		"$_GH_CREATE_PR_DURABLE_NUMBER" "$expected_origin" >&2
 	return "$_GH_PR_CREATE_PARTIAL_RC"
-}
-
-#######################################
-# Whether the create request carried an origin label.
-# Args: $1=count of wrapper-injected origin args, remaining args=PR create argv
-# Returns: 0=origin label was in the create argv, 1=otherwise
-#######################################
-_gh_create_pr_origin_in_argv() {
-	local injected_count="$1"
-	shift
-	[[ "$injected_count" -gt 0 ]] && return 0
-	_gh_wrapper_args_have_origin_label "$@" && return 0
-	return 1
 }
 
 # Buffer streamed bodies before deriving a task prefix from linked issues.
@@ -1597,9 +1584,7 @@ gh_create_pr() {
 		rc=$?
 	fi
 	if [[ "$is_help" -eq 0 && ( "$rc" -eq 0 || "$rc" -eq "$_GH_PR_CREATE_PARTIAL_RC" ) ]]; then
-		local postcondition_rc=0
-		local _GH_CREATE_PR_CREATE_RC="$rc" _GH_CREATE_PR_ORIGIN_IN_ARGV=0
-		_gh_create_pr_origin_in_argv "${#_origin_label_args[@]}" "$@" && _GH_CREATE_PR_ORIGIN_IN_ARGV=1
+		local postcondition_rc=0 _GH_CREATE_PR_CREATE_RC="$rc"
 		if [[ "$origin_deferred" -eq 1 ]]; then
 			_gh_create_pr_require_durable_identity "$pr_output" "$@" || postcondition_rc=$?
 		else
