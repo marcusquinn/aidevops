@@ -241,8 +241,11 @@ failure as its refusal reason:
   gives way, whatever the name, and an idle-shape label above becomes
   `aged-idle` so its local state is archived. A 30-day-idle tree the registry never enrolled
   (`owner-not-enrolled`) also passes the owner check: no run was registered
-  there, which is the same registry evidence as runs that all ended. Judgement
-  and removal both re-check that the tree is still aged. The other checks above
+  there, which is the same registry evidence as runs that all ended. An
+  unenrolled tree's observation-only runs (bound to its path by
+  `launch._run_observed`) are observed first, so a live one refuses
+  `owner-alive`. Judgement and both removal stages re-check that any tree judged
+  aged is still aged (`aged-active`), whatever its reason. The other checks above
   and below still apply, so a live, unobservable or unreadable owner, a lock or
   a non-GitHub origin still refuses. Its local state goes to the archive stage
   instead of being refused, and removal re-checks the quiet period

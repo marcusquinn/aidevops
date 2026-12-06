@@ -13,6 +13,7 @@ import tempfile
 import time
 import unittest
 from unittest import mock
+from uuid import uuid4
 
 LIFECYCLE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(LIFECYCLE))
@@ -25,10 +26,12 @@ from worker_lifecycle.reclaim import decision  # noqa: E402
 from worker_lifecycle.reclaim import delivered  # noqa: E402
 from worker_lifecycle.reclaim import evidence as collector  # noqa: E402
 from worker_lifecycle.reclaim import host  # noqa: E402
+from worker_lifecycle.reclaim import owners as owners_module  # noqa: E402
 from worker_lifecycle.reclaim import progress  # noqa: E402
 from worker_lifecycle.reclaim import review  # noqa: E402
 from worker_lifecycle.reclaim import sweep as reclaim  # noqa: E402
 from worker_lifecycle.reclaim import trash as trash_module  # noqa: E402
+from worker_lifecycle.runtime import adapter_for  # noqa: E402
 from worker_lifecycle.storage import LifecycleRegistry  # noqa: E402
 
 SLUG = "fixture/repo"
@@ -405,6 +408,22 @@ class EvidenceTests(GitFixture):
         active = self.worktree_idle("repo-manual-active", idle=60)
         self.assertEqual(check(active), "owner-not-enrolled")
         self.assertEqual(review.aged_owner(owner_reporting("owner-alive"))(tree), "owner-alive")
+        # Any outcome that passes is re-checked for age, ended runs included.
+        self.assertIsNone(review.aged_owner(no_owner)(tree))
+        self.assertEqual(review.aged_owner(no_owner)(active), "aged-active")
+
+    def test_live_observation_only_run_blocks_an_unenrolled_tree(self):
+        # launch._run_observed binds a run to the path without enrolling it.
+        store = LifecycleRegistry.initialize(self.root / "state")
+        adapter = adapter_for(store.installation_id())
+        owners = owners_module.RegisteredOwners(store, adapter)
+        tree = self.aged_unnamed()
+        self.assertEqual(owners(tree), "owner-not-enrolled")
+        store.register_attempt(str(uuid4()), adapter.capture(os.getpid()), str(uuid4()),
+                               str(tree.resolve(strict=True)))
+        self.assertEqual(owners(tree), "owner-alive")
+        verdict = self.decide(path=tree, owner=owners)
+        self.assertEqual((verdict["authorized"], verdict["reason"]), (False, "owner-alive"))
 
     def test_open_pull_request_still_refuses_outside_review_trees(self):
         tree = self.worktree_idle("repo-pr9001-ci-repair-fixture")
@@ -718,6 +737,25 @@ class DecisionTests(GitFixture):
                             receipt)
         self.assertEqual(receipt["results"][0]["removal"], "removed", receipt["results"][0])
         self.assertFalse(self.worktree.exists())
+
+    def test_aged_tree_touched_after_judgement_is_not_removed(self):
+        # Index metadata changes leave the fingerprint alone; the age re-check catches them.
+        age(self.worktree)
+        original = reclaim.evidence
+
+        def touching(*arguments, **options):
+            verdict = original(*arguments, **options)
+            os.utime(host.metadata_directory(self.worktree) / "index")
+            return verdict
+
+        reclaim.evidence = touching
+        try:
+            receipt = reclaim.new_receipt(self.root, dry_run=False)
+            reclaim.reclaim_one(self.worktree, self.a_pass(), receipt)
+        finally:
+            reclaim.evidence = original
+        self.assertEqual(receipt["results"][0]["removal"], "aged-active", receipt["results"][0])
+        self.assertTrue(self.worktree.exists())
 
     def test_young_never_enrolled_tree_is_refused(self):
         receipt = reclaim.new_receipt(self.root, dry_run=False)

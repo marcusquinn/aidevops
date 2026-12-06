@@ -43,7 +43,7 @@ The maintainer's 2026-12-05 direction: every worktree was created from an issue 
   - The owner check (`_unsafe_to_remove`) still runs after the fallback.
 - `_unsafe_to_remove`: treat `aged-idle` like `work-finished` for `verdict["finished"]`, so local state goes to `archive` (`decision.classify`) instead of refusing.
 - An aged tree whose idle shape already authorized it (`review-idle`, `worker-idle`, `unreferenced-idle`; `review.IDLE_REASONS`) is relabelled `aged-idle` as well. Otherwise its local state refuses forever (host judge: 7 such trees). Removal then re-checks the 30-day quiet period.
-- Never-enrolled aged trees (added after the host judge): `review.aged_owner(owner)` turns `owner-not-enrolled` into a pass while `aged(path)` holds. Every other owner reason (`owner-alive`, `owner-unobservable`, `owner-registry-unreadable`) still refuses. `evidence` records `verdict["aged"]` and uses it for an aged tree, whatever its reference reason.
+- Never-enrolled aged trees (added after the host judge): `review.aged_owner(owner)` turns `owner-not-enrolled` into a pass while `aged(path)` holds, and refuses `aged-active` for any passing outcome once the tree is no longer aged. `owners.RegisteredOwners` first observes unended runs bound to the path (`generations.path`, written by `launch._run_observed` without enrollment), so a live observation-only run refuses `owner-alive`. Every other owner reason (`owner-alive`, `owner-unobservable`, `owner-registry-unreadable`) still refuses. `evidence` records `verdict["aged"]` and uses it for an aged tree, whatever its reference reason.
   - Evidence: a read-only judge of the 98 trees older than 30 days on the maintainer host refused 22 as `owner-not-enrolled` after their references cleared (an earlier pass counted 79). Without this, the aged fallback would leave the largest old-tree group in place.
 - Removal paths:
   - Stage 1 uses `idle_verifier("aged-idle")` (30-day re-check, then nothing-to-lose) behind the fingerprint CAS. For `verdict["aged"]`, `sweep._act` passes `aged_owner(owner)`, so the owner re-check matches judgement.
@@ -59,6 +59,7 @@ The maintainer's 2026-12-05 direction: every worktree was created from an issue 
 - .agents/worker-lifecycle/worker_lifecycle/reclaim/evidence.py
 - .agents/worker-lifecycle/worker_lifecycle/reclaim/sweep.py
 - .agents/worker-lifecycle/worker_lifecycle/reclaim/archive.py
+- .agents/worker-lifecycle/worker_lifecycle/reclaim/owners.py
 - .agents/worker-lifecycle/tests/test_reclaim.py
 - .agents/reference/worktree-registry.md
 

@@ -24,6 +24,7 @@ import re
 import time
 
 from .host import metadata_directory, nothing_to_lose
+from .owners import NOT_ENROLLED
 
 IDLE_SECONDS = 2 * 60 * 60
 WORKER_IDLE_SECONDS = 6 * 60 * 60
@@ -100,20 +101,21 @@ def aged(path: Path) -> bool:
     return still_idle(path, AGED.seconds)
 
 
-NOT_ENROLLED = "owner-not-enrolled"
-
-
 def aged_owner(owner: Callable[[Path], str | None]) -> Callable[[Path], str | None]:
-    """Let a never-enrolled tree pass the owner check while it stays aged.
+    """Owner check for a tree judged aged: still aged, and no live owner.
 
-    An unenrolled tree has no registered run to observe: the same registry
-    evidence as one whose runs all ended. Every other owner reason still refuses,
-    and unregistered processes stay the residual risk each pass reports. Used at
-    judgement and at removal, so the tree must still be aged when it goes.
+    ``owner-not-enrolled`` (no enrolled generation and no live run bound to the
+    path, ``owners.RegisteredOwners``) passes like runs that all ended. Every
+    other owner reason still refuses, and unregistered processes stay the
+    residual risk each pass reports. Used at judgement and at both removal
+    stages, so any tree judged aged, whatever its reason, must still be aged
+    when it goes (``aged-active`` otherwise).
     """
     def check(path: Path) -> str | None:
         reason = owner(path)
-        return None if reason == NOT_ENROLLED and aged(path) else reason
+        if reason not in (None, NOT_ENROLLED):
+            return reason
+        return None if aged(path) else (reason or AGED.active)
 
     return check
 
