@@ -1480,6 +1480,8 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [ ] t19602 fix(chat-agent): install races launchctl bootout and leaves jobs unloaded #bug ref:GH#41748
 
+- [ ] t19604 fix(guard): canonical git init guard refuses GIT_CONFIG_GLOBAL=/dev/null, breaking model-replay qualification and the macOS local gate #auto-dispatch #bug #priority:high ref:GH#41755
+
 ## In Progress
 
 

@@ -962,5 +962,41 @@ else
 	fail "shim -C into canonical from outside (rc=$INIT_SHIM_RC)"
 fi
 
+# GH#41755: a null-device config file only removes configuration; any other
+# config file still refuses, and a canonical destination stays refused.
+shim_env_rc() {
+	local cwd="$1"
+	shift
+	local rc=0
+	(cd "$cwd" && env PATH="${SHIM_BIN}:${TEST_SYS_PATH}" "$@") >/dev/null 2>&1 || rc=$?
+	printf '%s\n' "$rc"
+	return 0
+}
+mkdir -p "${INIT_ROOT}/null-tpl" "${INIT_ROOT}/null-global"
+INIT_SHIM_RC=$(shim_env_rc "${INIT_ROOT}/null-global" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git init --quiet "--template=${INIT_ROOT}/null-tpl")
+if [[ "$INIT_SHIM_RC" -eq 0 && -d "${INIT_ROOT}/null-global/.git" ]]; then
+	pass "shim init accepts the model-replay GIT_CONFIG_GLOBAL=/dev/null sandbox"
+else
+	fail "shim init accepts the model-replay GIT_CONFIG_GLOBAL=/dev/null sandbox (rc=$INIT_SHIM_RC)"
+fi
+INIT_SHIM_RC=$(shim_env_rc "$INIT_ROOT" GIT_CONFIG_SYSTEM=/dev/null git init -q "${INIT_ROOT}/null-system")
+if [[ "$INIT_SHIM_RC" -eq 0 && -d "${INIT_ROOT}/null-system/.git" ]]; then
+	pass "shim init accepts GIT_CONFIG_SYSTEM=/dev/null"
+else
+	fail "shim init accepts GIT_CONFIG_SYSTEM=/dev/null (rc=$INIT_SHIM_RC)"
+fi
+INIT_SHIM_RC=$(shim_env_rc "$INIT_ROOT" "GIT_CONFIG_GLOBAL=${TEST_ROOT}/config" git init -q "${INIT_ROOT}/file-global")
+if [[ "$INIT_SHIM_RC" -eq 42 && ! -e "${INIT_ROOT}/file-global" ]]; then
+	pass "shim init still refuses a GIT_CONFIG_GLOBAL file"
+else
+	fail "shim init still refuses a GIT_CONFIG_GLOBAL file (rc=$INIT_SHIM_RC)"
+fi
+INIT_SHIM_RC=$(shim_env_rc "$INIT_ROOT" GIT_CONFIG_GLOBAL=/dev/null git init -q "${REPO}/null-nested")
+if [[ "$INIT_SHIM_RC" -eq 42 && ! -e "${REPO}/null-nested" ]]; then
+	pass "shim init with GIT_CONFIG_GLOBAL=/dev/null still refuses a canonical destination"
+else
+	fail "shim init with GIT_CONFIG_GLOBAL=/dev/null still refuses a canonical destination (rc=$INIT_SHIM_RC)"
+fi
+
 printf '\nTests: %d, Failures: %d\n' "$TESTS" "$FAILURES"
 [[ "$FAILURES" -eq 0 ]]
