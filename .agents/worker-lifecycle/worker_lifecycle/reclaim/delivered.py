@@ -25,7 +25,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from .branch import OBJECT_ID, _branch, _head_prs
+from .branch import OBJECT_ID, _branch, _commit_prs, _detached_head, _head_prs
 from .host import git, nothing_to_lose
 
 __all__ = ["DELIVERED", "MERGED_HEAD", "PATCH_EQUIVALENT", "UNPUSHED", "delivered",
@@ -78,7 +78,10 @@ def _patch_equivalent(path: Path, timeout: int) -> bool:
 def _branch_prs(path: Path, slug: str, cache: dict, timeout: int) -> list[dict] | None:
     """The checked-out branch's PRs; [] without a branch; None when unreadable."""
     branch = _branch(path, timeout)
-    return _head_prs(branch, slug, cache, timeout) if branch else []
+    if branch:
+        return _head_prs(branch, slug, cache, timeout)
+    head = _detached_head(path, timeout)
+    return _commit_prs(head, slug, cache, timeout) if head else []
 
 
 def _merged_head(path: Path, prs: list[dict], timeout: int) -> bool:

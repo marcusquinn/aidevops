@@ -150,6 +150,8 @@ class EvidenceTests(GitFixture):
 
     def test_refuses_when_the_name_encodes_no_reference(self):
         unnamed = self.add_worktree("repo-manual")
+        # A detached tree with no associated pull request stays unknown (GH#41454).
+        self.finished[("commit", self.head_oid(unnamed), SLUG)] = []
         self.assertEqual(self.decide(path=unnamed)["reason"], "reference-unknown")
 
     def branch_worktree(self, branch="feature/nameless"):
@@ -779,6 +781,62 @@ class DeliveredTests(GitFixture):
         self.commit(self.tree, "a.txt")
         verify = delivered.delivered_verifier(SLUG, lambda: 0)
         self.assertEqual(verify(self.tree), (False, delivered.BUDGET_EXHAUSTED))
+
+
+class PlanningTreeTests(GitFixture):
+    """Detached planning-publication trees reach the delivery proof (GH#41454)."""
+
+    a_pass = DecisionTests.a_pass
+    reclaim_events = DecisionTests.reclaim_events
+    commit = DeliveredTests.commit
+    publish = DeliveredTests.publish
+    judged = DeliveredTests.judged
+
+    def setUp(self):
+        super().setUp()
+        self.store = LifecycleRegistry.initialize(self.root / "state")
+        self.tree = self.root / "repo-planning-abcdef012345-99-plan-add-task"
+        git(self.canonical, "worktree", "add", "-q", "--detach", str(self.tree), "HEAD")
+
+    def commit_prs(self, *prs):
+        head = EvidenceTests.head_oid(self, self.tree)
+        self.finished[("commit", head, SLUG)] = [
+            {"number": 30 + index, "state": state, "headRefOid": oid or head}
+            for index, (oid, state) in enumerate(prs)]
+
+    def test_merged_head_is_removed(self):
+        self.commit(self.tree, "a.txt")
+        self.commit_prs((None, "MERGED"))
+        self.assertEqual(self.judged(), (decision.REMOVE, delivered.MERGED_HEAD))
+
+    def test_patch_equivalent_is_removed(self):
+        self.commit(self.tree, "a.txt")
+        self.publish("a.txt")
+        self.commit_prs((EvidenceTests.head_oid(self, self.canonical), "MERGED"))
+        self.assertEqual(self.judged(), (decision.REMOVE, delivered.PATCH_EQUIVALENT))
+
+    def test_rewritten_pr_head_is_archived(self):
+        self.commit(self.tree, "a.txt")
+        self.commit_prs(("0" * 40, "MERGED"))
+        self.assertEqual(self.judged(), (decision.ARCHIVE, "unpushed-commits-1"))
+
+    def test_open_pr_is_not_removed(self):
+        self.commit(self.tree, "a.txt")
+        self.commit_prs((None, "OPEN"))
+        self.assertNotEqual(self.judged()[0], decision.REMOVE)
+
+    def test_unreadable_lookup_is_not_removed(self):
+        head = self.commit(self.tree, "a.txt")
+        self.finished[("commit", head, SLUG)] = None
+        self.assertNotEqual(self.judged()[0], decision.REMOVE)
+
+    def test_rest_entries_are_normalised(self):
+        from worker_lifecycle.reclaim import branch
+        merged = {"number": 5, "state": "closed", "merged_at": "x", "head": {"sha": "a" * 40}}
+        closed = {"number": 6, "state": "closed", "merged_at": None, "head": {"sha": "b" * 40}}
+        self.assertEqual(branch._normalise(merged)["state"], "MERGED")
+        self.assertEqual(branch._normalise(closed)["state"], "CLOSED")
+        self.assertIsNone(branch._normalise({"number": 1}))
 
 
 class ArchiveStageTests(GitFixture):
