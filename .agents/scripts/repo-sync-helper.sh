@@ -808,6 +808,23 @@ _enable_launchd() {
 	local new_content
 	new_content=$(_generate_plist "$display_link" "$interval_seconds" "${PATH}")
 
+	# GH#41252: headless Mac — a system LaunchDaemon twin (installed, or opted
+	# in) replaces the LaunchAgent; no ~/Library/LaunchAgents copy is kept.
+	if launchd_daemon_mode "$LAUNCHD_LABEL"; then
+		if launchd_daemon_install_content "$LAUNCHD_LABEL" "$new_content" "$LAUNCHD_PLIST"; then
+			update_state_action "enable" "enabled"
+			print_success "Repo sync enabled as a system LaunchDaemon (every ${interval} min)"
+			echo ""
+			echo "  Scheduler: launchd (system LaunchDaemon as $(launchd_daemon_user))"
+			printf '  Label:     %s\n' "$LAUNCHD_LABEL"
+			echo "  Plist:     $(launchd_daemon_plist_path "$LAUNCHD_LABEL")"
+			echo "  Logs:      $LOG_FILE"
+			return 0
+		fi
+		print_error "Failed to install LaunchDaemon: $LAUNCHD_LABEL (${LAUNCHD_DAEMON_LAST_ERROR:-unknown error})"
+		return 1
+	fi
+
 	# Skip if already loaded with identical config (avoids macOS notification)
 	if _launchd_is_loaded && [[ -f "$LAUNCHD_PLIST" ]]; then
 		local existing_content
@@ -1059,6 +1076,15 @@ cmd_disable() {
 
 	if [[ "$backend" == "launchd" ]]; then
 		local had_entry=false
+
+		# GH#41252: remove the headless system LaunchDaemon twin as well
+		if launchd_daemon_twin_installed "$LAUNCHD_LABEL"; then
+			if launchd_daemon_remove "$LAUNCHD_LABEL"; then
+				had_entry=true
+			else
+				print_warning "${LAUNCHD_DAEMON_LAST_ERROR:-LaunchDaemon ${LAUNCHD_LABEL} was not removed}"
+			fi
+		fi
 
 		if _launchd_is_loaded; then
 			had_entry=true

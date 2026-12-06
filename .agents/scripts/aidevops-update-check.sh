@@ -265,7 +265,8 @@ _is_auto_update_active() {
 	local launchd_label="com.aidevops.aidevops-auto-update"
 	# GH#41204: require registration in the live GUI domain; `launchctl list`
 	# can report a job that no domain will ever run on a headless Mac.
-	if [[ "$(uname)" == "Darwin" ]] && launchd_label_registered "$launchd_label"; then
+	# GH#41252: a registered system LaunchDaemon twin also counts.
+	if [[ "$(uname)" == "Darwin" ]] && launchd_label_active "$launchd_label"; then
 		return 0
 	fi
 	if grep -q 'aidevops-auto-update' <<<"$(crontab -l 2>/dev/null)"; then
@@ -1140,8 +1141,11 @@ _check_pulse_health() {
 			local plist_label="com.aidevops.aidevops-supervisor-pulse"
 			local launchd_state="" launchd_domain_target=""
 			launchd_domain_target=$(launchd_domain)
-			if ! launchd_domain_available; then
-				hint=" Scheduler NOT RUNNING ($(launchd_domain_unavailable_reason)); log in to this account once, then run: aidevops update"
+			if launchd_daemon_registered "$plist_label"; then
+				# GH#41252: headless Mac running the pulse as a system LaunchDaemon twin
+				hint=" Scheduler $(launchd_daemon_status_text "$plist_label"); inspect: launchctl print system/${plist_label}"
+			elif ! launchd_domain_available; then
+				hint=" Scheduler NOT RUNNING ($(launchd_domain_unavailable_reason)); log in to this account once, then run: aidevops update (or opt in to a system LaunchDaemon: AIDEVOPS_LAUNCHD_HEADLESS_DAEMONS=1 aidevops update)"
 			else
 				launchd_state=$(launchctl print "${launchd_domain_target}/${plist_label}" 2>/dev/null | grep "state =" | awk '{print $NF}') || launchd_state=""
 				if [[ "$launchd_state" == "not" || "$launchd_state" == "" ]]; then
