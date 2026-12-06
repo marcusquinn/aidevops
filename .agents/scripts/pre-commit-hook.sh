@@ -140,20 +140,51 @@ _todo_duplicate_check_ids() {
 	return 0
 }
 
+# Print TODO.md plus the todo/done/*.md archive (GH#41532) from the index (":")
+# or a commit. Archived rows keep their IDs, so they count for collisions.
+# Inline (not todo-archive-helper.sh) so this hook stays self-contained.
+_todo_duplicate_check_corpus() {
+	local tree="$1"
+	local path=""
+	local listing=""
+
+	if [[ "$tree" == ":" ]]; then
+		git show ":TODO.md" 2>/dev/null || true
+		listing=$(git ls-files -- todo/done 2>/dev/null || true)
+	else
+		git show "${tree}:TODO.md" 2>/dev/null || true
+		listing=$(git ls-tree -r --name-only "$tree" -- todo/done 2>/dev/null || true)
+	fi
+	while IFS= read -r path; do
+		case "$path" in
+		todo/done/*.md)
+			if [[ "$tree" == ":" ]]; then
+				git show ":${path}" 2>/dev/null || true
+			else
+				git show "${tree}:${path}" 2>/dev/null || true
+			fi
+			;;
+		esac
+	done <<<"$listing"
+	return 0
+}
+
 validate_duplicate_task_ids() {
-	# Only check if TODO.md is staged
-	if ! staged_diff --name-only | grep -q '^TODO\.md$'; then
+	# Only check if TODO.md or its archive is staged
+	local staged_names=""
+	staged_names=$(staged_diff --name-only)
+	if ! grep -qE '^(TODO\.md|todo/done/[^/]+\.md)$' <<<"$staged_names"; then
 		return 0
 	fi
 
 	local staged_todo
-	staged_todo=$(git show :TODO.md 2>/dev/null || true)
+	staged_todo=$(_todo_duplicate_check_corpus ":")
 	if [[ -z "$staged_todo" ]]; then
 		return 0
 	fi
 
 	local head_todo
-	head_todo=$(git show HEAD:TODO.md 2>/dev/null || true)
+	head_todo=$(_todo_duplicate_check_corpus HEAD)
 
 	local staged_dupes head_dupes new_dupes
 	staged_dupes=$(printf '%s\n' "$staged_todo" \

@@ -44,6 +44,49 @@ function todo_normalize_id(id,    count, parts, i, segment, out) {
 }
 '
 
+# Print a TODO file followed by its archive siblings, todo/done/*.md next to
+# it (GH#41532). Archived rows keep their task IDs and issue mappings, so
+# mapping and duplicate readers must see them. A detached snapshot file (no
+# sibling archive) prints only itself.
+todo_corpus_files() {
+	local todo_file="$1"
+	local archive=""
+
+	printf '%s\n' "$todo_file"
+	for archive in "$(dirname "$todo_file")/todo/done/"*.md; do
+		[[ -f "$archive" ]] && printf '%s\n' "$archive"
+	done
+	return 0
+}
+
+# Print TODO.md plus todo/done/*.md content from a git tree (a commit, or ":"
+# for the index) so snapshot comparisons include archived rows (GH#41532).
+todo_corpus_from_tree() {
+	local tree="$1"
+	local path=""
+	local listing=""
+
+	if [[ "$tree" == ":" ]]; then
+		git show ":TODO.md" 2>/dev/null || true
+		listing=$(git ls-files -- todo/done 2>/dev/null || true)
+	else
+		git show "${tree}:TODO.md" 2>/dev/null || true
+		listing=$(git ls-tree -r --name-only "$tree" -- todo/done 2>/dev/null || true)
+	fi
+	while IFS= read -r path; do
+		case "$path" in
+		todo/done/*.md)
+			if [[ "$tree" == ":" ]]; then
+				git show ":${path}" 2>/dev/null || true
+			else
+				git show "${tree}:${path}" 2>/dev/null || true
+			fi
+			;;
+		esac
+	done <<<"$listing"
+	return 0
+}
+
 # Emit one canonical key per task ID and issue mapping on TODO checkbox rows.
 # Keeping this parser here makes issue-sync resolution, push guards, and merge
 # guards agree about what constitutes a mapping. Rows inside HTML comments are
@@ -52,10 +95,16 @@ function todo_normalize_id(id,    count, parts, i, segment, out) {
 todo_mapping_keys() {
 	local todo_file="$1"
 	local normalize="0"
+	local -a corpus=()
+	local path=""
 
 	[[ "${2:-}" == "normalize" ]] && normalize="1"
 	[[ -f "$todo_file" ]] || return 1
+	while IFS= read -r path; do
+		corpus+=("$path")
+	done < <(todo_corpus_files "$todo_file")
 	awk -v normalize="$normalize" "${_TODO_ROW_AWK_FUNCTIONS}"'
+		FNR == 1 { todo_in_comment = 0 }
 		{ $0 = todo_strip_comments($0) }
 		/^[[:space:]]*-[[:space:]]\[[^]]\][[:space:]]+t[0-9]+(\.[0-9]+)*([[:space:]]|$)/ {
 			task = $0
@@ -67,7 +116,7 @@ todo_mapping_keys() {
 				$0 = substr($0, RSTART + RLENGTH)
 			}
 		}
-	' "$todo_file" || return 1
+	' "${corpus[@]}" || return 1
 	return 0
 }
 
@@ -172,7 +221,12 @@ collect_effective_issues() {
 	local vetoed_issue_numbers="$3"
 	local issue_number=""
 	local matches=""
+	local -a corpus=()
+	local path=""
 
+	while IFS= read -r path; do
+		corpus+=("$path")
+	done < <(todo_corpus_files "$todo_file")
 	for issue_number in $issue_numbers; do
 		if ! [[ "$issue_number" =~ ^[0-9]+$ ]]; then
 			printf 'ERROR: invalid closing issue number: %s\n' "$issue_number" >&2
@@ -182,7 +236,7 @@ collect_effective_issues() {
 			continue
 		fi
 		RESOLVED_EFFECTIVE_ISSUES="${RESOLVED_EFFECTIVE_ISSUES}${RESOLVED_EFFECTIVE_ISSUES:+ }${issue_number}"
-		matches=$(grep -E "^[[:space:]]*- \[[ x]\] t[0-9]+(\.[0-9]+)* .*ref:GH#${issue_number}([[:space:]]|$)" "$todo_file" || true)
+		matches=$(grep -hE "^[[:space:]]*- \[[ x]\] t[0-9]+(\.[0-9]+)* .*ref:GH#${issue_number}([[:space:]]|$)" "${corpus[@]}" || true)
 		if [[ -n "$matches" ]]; then
 			RESOLVED_TASK_BACKED="true"
 		fi
@@ -197,9 +251,14 @@ map_issue_tasks() {
 	local matches=""
 	local match_count="0"
 	local task_id=""
+	local -a corpus=()
+	local path=""
 
+	while IFS= read -r path; do
+		corpus+=("$path")
+	done < <(todo_corpus_files "$todo_file")
 	for issue_number in $effective_issues; do
-		matches=$(grep -E "^[[:space:]]*- \[[ x]\] t[0-9]+(\.[0-9]+)* .*ref:GH#${issue_number}([[:space:]]|$)" "$todo_file" || true)
+		matches=$(grep -hE "^[[:space:]]*- \[[ x]\] t[0-9]+(\.[0-9]+)* .*ref:GH#${issue_number}([[:space:]]|$)" "${corpus[@]}" || true)
 		match_count=$(printf '%s\n' "$matches" | grep -c . || true)
 		if [[ "$match_count" -eq 0 ]]; then
 			printf 'ERROR: closing issue #%s has no exact ref:GH#%s TODO mapping\n' "$issue_number" "$issue_number" >&2
