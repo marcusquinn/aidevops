@@ -8,7 +8,7 @@ import json
 import os
 import re
 import shlex
-import subprocess
+import subprocess  # nosec B404 -- fixed resolved Git argv only, never a shell
 import sys
 from pathlib import Path
 from typing import Optional
@@ -165,7 +165,7 @@ def _maintenance_guidance(reason: str, recovery_helper: str, cwd: str = "", git_
 
 def _git_output(git_bin: str, cwd: str, *git_args: str) -> str:
     try:
-        result = subprocess.run(
+        result = subprocess.run(  # nosec B603 -- resolved real Git, fixed read-only argv
             [git_bin, "-C", cwd, *git_args],
             capture_output=True,
             text=True,
