@@ -1211,7 +1211,12 @@ _pc_classify_orphan_sibling_dir() {
 	local rp_orphan="$1"
 	local candidate_path="$2"
 	local now_epoch="$3"
+	local quarantine_name="${_PC_ORPHAN_QUARANTINE_NAME:-_orphan}"
 	[[ -d "$candidate_path" ]] || return 1
+	# GH#41708: the orphan quarantine and its buckets are never candidates.
+	case "$candidate_path" in
+	*/"$quarantine_name" | */"$quarantine_name"/*) return 1 ;;
+	esac
 	# GH#41694: a path in the pass's registration snapshot is registered. The
 	# shortcut only retains; unlisted paths still get every fresh check below.
 	if [[ "${_PC_ORPHAN_REGISTERED_SNAPSHOT:-}" == *$'\n'"$candidate_path"$'\n'* ]]; then

@@ -32,6 +32,10 @@ Manual removal, classified cleanup, profile publication and Pulse profile cleanu
 
 Legacy storage defaults to macOS `$HOME/.Trash` (OS Trash semantics), otherwise framework-owned `$HOME/.aidevops/recovery/worktrees`, protected from normal “Empty Trash”. Override with absolute `AIDEVOPS_WORKTREE_TRASH_ROOT` or legacy `AIDEVOPS_ORPHAN_TRASH_ROOT`.
 
+## Orphan quarantine (GH#41708)
+
+Unregistered leftovers moved by Pulse cleanup (Pass 4 sibling outliers, central test fixtures, missing-canonical trees) go to `<worktree base>/_orphan/aidevops-orphan-cleanup-<UTC stamp>/<name>`, not the OS Trash: a same-volume move into `~/.Trash` frees nothing. The async cleanup pass retires buckets older than `AIDEVOPS_ORPHAN_QUARANTINE_DAYS` (default 30) by renaming them into `<worktree base>/.reclaim-trash`, which the detached low-priority reaper deletes. Every worktree came from an issue or TODO, so expired leftovers are disposable; restore one sooner with `mv`. Expiry touches only real directories named exactly `aidevops-orphan-cleanup-YYYYmmddTHHMMSSZ`. Neither `_orphan` nor `.reclaim-trash` is ever a cleanup or reclaim candidate. The OS Trash remains the fallback when the quarantine cannot be created or sits on another filesystem. An explicit `AIDEVOPS_ORPHAN_TRASH_ROOT` or `AIDEVOPS_WORKTREE_TRASH_ROOT` takes precedence, and its buckets never expire.
+
 Historical `aidevops-worktree-recovery-v2` evidence binds Git identity, creation time, producer/context, optional session identity, completion, source-removal outcome, `framework` ownership, `recovery` class and `manual-review` policy. Completion follows integrity/identity validation; successful native removal atomically changes `pending` to `removed`. `manual-review` is format compatibility, not deletion authority: manual confirmation or a policy-bound automatic plan must revalidate the exact bucket.
 
 Readers accept complete platform-storage-transition v1 buckets and markerless legacy v1 buckets with valid original Git recovery structure. Never reinterpret partial v2 evidence as v1. Older readers reject v2, failing closed without archive damage.
