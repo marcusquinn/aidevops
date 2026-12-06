@@ -600,8 +600,8 @@ _create_consolidation_child_issue() {
 		--body-file "$body_file" 2>"$error_file") || child_url=""
 	# Log only an allowlisted diagnostic from the first line, never arbitrary
 	# provider text that may contain tokens, private URLs or terminal escapes.
-	IFS= read -r error_line <"$error_file" || true
-	error_line=$(printf '%s' "$error_line" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+	# Classify from every captured stderr line: a warning may precede the refusal.
+	error_line=$(LC_ALL=C tr '[:upper:]' '[:lower:]' <"$error_file" || true)
 	case "$error_line" in
 	*"body is too long"* | *"body is too large"* | *"maximum is 65536"*) failure_kind="body is too long" ;;
 	*"validation failed"* | *"validation error"* | *"http 422"*) failure_kind="validation error" ;;
