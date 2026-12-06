@@ -914,6 +914,7 @@ test_cmd_run_finish_post_terminal_push_failure_keeps_worktree_and_comments() {
 		FIXTURE_PR_JSON="[]"
 		_fixture_closed_issue_ahead_repo "$work_dir"
 		mkdir -p "${work_dir}.remote.git/hooks"
+		# shellcheck disable=SC2016 # the hook body is a literal script; nothing may expand here
 		printf '#!/usr/bin/env bash\nwhile read -r _old _new ref; do case "$ref" in *-post-terminal*) exit 1 ;; esac; done\nexit 0\n' \
 			>"${work_dir}.remote.git/hooks/pre-receive"
 		chmod +x "${work_dir}.remote.git/hooks/pre-receive"
