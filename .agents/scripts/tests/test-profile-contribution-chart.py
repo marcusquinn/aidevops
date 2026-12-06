@@ -76,6 +76,58 @@ class ChartTests(unittest.TestCase):
         self.assertEqual(len(calls), 3)
         self.assertTrue(all(query.count("contributionsCollection") <= 12 for query in calls))
 
+    def _day_count_client(self, fail):
+        calls = []
+
+        def day_client(query, login):
+            if "createdAt" in query:
+                return {"login": login, "createdAt": "2026-07-17T00:00:00Z"}
+            calls.append(query)
+            pairs = re.findall(r'(m\d+):contributionsCollection\(from:"([^"]+)",to:"([^"]+)"', query)
+            if fail(pairs):
+                raise chart.TransientFetchError("timeout")
+            out = {"login": login}
+            for alias, begin, end in pairs:
+                first, last = dt.date.fromisoformat(begin[:10]), dt.date.fromisoformat(end[:10])
+                out[alias] = {"contributionCalendar": {"totalContributions": (last - first).days + 1}}
+            return out
+
+        return day_client, calls
+
+    def test_transient_batch_failure_is_bisected_with_same_totals(self):
+        def long_history(query, login):
+            if "createdAt" in query:
+                return {"login": login, "createdAt": "2025-01-17T00:00:00Z"}
+            return client(query, login)
+
+        baseline = chart.fetch_history("fixture", TODAY, long_history)
+        flaky, calls = self._day_count_client(lambda pairs: len(pairs) > 2)
+        data = chart.fetch_history("fixture", TODAY, flaky)
+        self.assertEqual(len(data["months"]), 3)
+        self.assertEqual(sum(row["total"] for row in baseline["months"]), baseline["total"])
+        self.assertEqual(data["total"], (TODAY - dt.date(2026, 7, 1)).days)
+        self.assertEqual(len(calls), 3)
+
+    def test_single_month_failure_is_split_by_date(self):
+        def whole_month(pairs):
+            return len(pairs) > 1 or pairs[0][1].startswith("2026-07-01") and pairs[0][2].startswith("2026-07-31")
+
+        day_client, _ = self._day_count_client(whole_month)
+        data = chart.fetch_history("fixture", TODAY, day_client)
+        self.assertEqual([row["total"] for row in data["months"]], [31, 31, 4])
+
+    def test_persistent_transient_failure_is_bounded_and_fail_closed(self):
+        day_client, calls = self._day_count_client(lambda pairs: True)
+        with self.assertRaises(chart.TransientFetchError):
+            chart.fetch_history("fixture", TODAY, day_client)
+        self.assertLessEqual(len(calls) + 1, chart.MAX_CONTRIBUTION_REQUESTS)
+
+    def test_warning_names_failure_class(self):
+        error = chart.TransientFetchError("GitHub gateway timeout or overload")
+        with patch.object(chart, "fetch_history", side_effect=error), patch("sys.stderr") as err:
+            self.assertFalse(chart.refresh(self.repo, self.readme, "fixture", today=TODAY))
+        self.assertIn("gateway timeout", "".join(c.args[0] for c in err.write.call_args_list))
+
     def test_daily_refresh_is_idempotent_and_skips_remote_calls(self):
         self.assertTrue(self.refresh())
         before = self.snapshot()

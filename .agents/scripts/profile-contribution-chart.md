@@ -20,9 +20,13 @@ Only month totals and their running cumulative sum are published. No repository
 identities, event details, credentials, or separate private contribution buckets
 are written to assets.
 
-Queries use the authenticated `gh` CLI, with at most 12 monthly aliases per
-request and a bounded 400-month history. A typical 13-year history needs about
-14 requests per daily refresh, including identity lookup. Missing months, null
+Queries use the authenticated `gh` CLI, sequentially, starting with 12 monthly
+aliases per request and a bounded 400-month history. A typical 13-year history
+needs about 14 requests per daily refresh, including identity lookup. When GitHub
+returns HTTP 502/503/504 or the request times out, the batch is halved; a single
+month that still fails is split by UTC date and the parts are summed back into
+the same monthly record. Each refresh is capped at 120 requests, and the refresh
+warning names the failure class. Missing months, null
 counts, API errors, and unavailable credentials retain the last successful chart.
 Rendering and README migration finish before writing. Local I/O errors abort the
 publisher so a partial asset set is not pushed. Commit/push failures do not mark

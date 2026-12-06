@@ -33,14 +33,31 @@ class FetchError(Exception):
     """Unverified or unavailable remote data; retain the published chart."""
 
 
+class TransientFetchError(FetchError):
+    """GitHub gateway timeout/overload; a smaller query may succeed."""
+
+
+MAX_CONTRIBUTION_REQUESTS = 120  # identity + batches + split retries; bounded
+TRANSIENT_STATUSES = ("HTTP 502", "HTTP 503", "HTTP 504")
+
+
 def graphql(query, login):
     """Use gh's credential handling; never expose raw API errors or credentials."""
     try:
         result = subprocess.run(
             ["gh", "api", "graphql", "--input", "-"],
             input=json.dumps({"query": query, "variables": {"login": login}}),
-            capture_output=True, text=True, timeout=60, check=True,
+            capture_output=True, text=True, timeout=60, check=False,
         )
+    except subprocess.TimeoutExpired as exc:
+        raise TransientFetchError("GitHub gateway timeout or overload (request timed out)") from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise FetchError("GitHub contribution lookup unavailable") from exc
+    if result.returncode != 0:
+        if any(status in (result.stderr or "") for status in TRANSIENT_STATUSES):
+            raise TransientFetchError("GitHub gateway timeout or overload (HTTP 502/503/504)")
+        raise FetchError("GitHub contribution lookup unavailable")
+    try:
         payload = json.loads(result.stdout)
         if not isinstance(payload, dict) or payload.get("errors"):
             raise FetchError("GitHub returned incomplete contribution data")
@@ -48,7 +65,7 @@ def graphql(query, login):
         if not isinstance(user, dict) or user.get("login", "").casefold() != login.casefold():
             raise FetchError("GitHub profile identity could not be verified")
         return user
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise FetchError("GitHub contribution lookup unavailable") from exc
 
 
@@ -62,7 +79,72 @@ def monthly_windows(created, today):
         current = following
 
 
+class RequestBudget:
+    """Bound total GraphQL requests per refresh so hourly retries stay cheap."""
+
+    def __init__(self, limit=MAX_CONTRIBUTION_REQUESTS):
+        self.remaining = limit
+
+    def spend(self):
+        if self.remaining <= 0:
+            raise FetchError("Contribution request budget exhausted")
+        self.remaining -= 1
+
+
+def _batch_query(windows):
+    aliases = [
+        f'm{i}:contributionsCollection(from:"{begin}",to:"{end}")'
+        + "{contributionCalendar{totalContributions}}"
+        for i, (_, begin, end) in enumerate(windows)
+    ]
+    return "query($login:String!){user(login:$login){login " + " ".join(aliases) + "}}"
+
+
+def _split_by_date(window):
+    """Split a (label, begin, end) window at a UTC midnight; None for a single day."""
+    label, begin, end = window
+    first, last = dt.date.fromisoformat(begin[:10]), dt.date.fromisoformat(end[:10])
+    days = (last - first).days + 1
+    if days < 2:
+        return None
+    mid = first + dt.timedelta(days=(days - 1) // 2)
+    return [
+        (label, begin, mid.isoformat() + "T23:59:59Z"),
+        (label, (mid + dt.timedelta(days=1)).isoformat() + "T00:00:00Z", end),
+    ]
+
+
+def _validated_total(response, alias):
+    collection = response.get(alias)
+    if not isinstance(collection, dict):
+        raise FetchError("Missing contribution month")
+    calendar = collection.get("contributionCalendar")
+    total = calendar.get("totalContributions") if isinstance(calendar, dict) else None
+    if type(total) is not int or total < 0:
+        raise FetchError("Incomplete contribution totals")
+    return total
+
+
+def _window_totals(login, windows, client, budget):
+    """Sequential, fail-closed totals for windows; split on transient errors."""
+    budget.spend()
+    try:
+        response = client(_batch_query(windows), login)
+    except TransientFetchError:
+        if len(windows) > 1:
+            middle = len(windows) // 2
+            return _window_totals(login, windows[:middle], client, budget) + \
+                _window_totals(login, windows[middle:], client, budget)
+        halves = _split_by_date(windows[0])
+        if halves is None:
+            raise
+        return [sum(_window_totals(login, halves, client, budget))]
+    return [_validated_total(response, f"m{i}") for i in range(len(windows))]
+
+
 def fetch_history(login, today, client=graphql):
+    budget = RequestBudget()
+    budget.spend()
     identity = client("query($login:String!){user(login:$login){login createdAt}}", login)
     try:
         created = dt.date.fromisoformat(identity["createdAt"][:10])
@@ -76,20 +158,7 @@ def fetch_history(login, today, client=graphql):
     points, cumulative = [], 0
     for offset in range(0, len(windows), 12):
         batch = windows[offset:offset + 12]
-        aliases = [
-            f'm{i}:contributionsCollection(from:"{begin}",to:"{end}")'
-            + "{contributionCalendar{totalContributions}}"
-            for i, (_, begin, end) in enumerate(batch)
-        ]
-        response = client("query($login:String!){user(login:$login){login " + " ".join(aliases) + "}}", login)
-        for i, (month, _, _) in enumerate(batch):
-            collection = response.get(f"m{i}")
-            if not isinstance(collection, dict):
-                raise FetchError("Missing contribution month")
-            calendar = collection.get("contributionCalendar")
-            total = calendar.get("totalContributions") if isinstance(calendar, dict) else None
-            if type(total) is not int or total < 0:
-                raise FetchError("Incomplete contribution totals")
+        for (month, _, _), total in zip(batch, _window_totals(login, batch, client, budget)):
             cumulative += total
             # Only public aggregate counts: never publish individual private buckets.
             points.append({"month": month, "total": total, "cumulative": cumulative})
@@ -161,8 +230,8 @@ def refresh(repo, readme, login, dry_run=False, today=None, client=graphql):
     else:
         try:
             data = fetch_history(login, today, client)
-        except FetchError:
-            print("Warning: GitHub chart refresh unavailable; retaining the last successful chart", file=sys.stderr)
+        except FetchError as exc:
+            print(f"Warning: GitHub chart refresh unavailable ({exc}); retaining the last successful chart", file=sys.stderr)
             return False
     updated_readme = migrate_readme(readme.read_text(), login)
     payloads = {
