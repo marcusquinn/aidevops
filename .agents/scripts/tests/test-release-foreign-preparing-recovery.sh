@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 Marcus Quinn
+# Offline production functions: remote fixtures never publish or touch a real lane.
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=../release-lane-helper.sh
+source "$SCRIPT_DIR/release-lane-helper.sh"
+# shellcheck source=../full-loop-release-aggregate-recovery.sh
+source "$SCRIPT_DIR/full-loop-release-aggregate-recovery.sh"
+# shellcheck source=../full-loop-release-foreign-recovery.sh
+source "$SCRIPT_DIR/full-loop-release-foreign-recovery.sh"
+export AIDEVOPS_RELEASE_NOTICES=false
+
+BASE=$(jq -cn '{schema_version:1,repository:"test/repo",source_pr:101,
+	active:true,phase:"preparing",tag:null,terminal_receipt:null,
+	operation_token:"original",reservation_contract:"fenced-prepublication/v1",
+	preparing_contract:"fenced-preparing/v1",intended_tag:"v1.2.4",
+	updated_at:"2020-01-01T00:00:00Z",lease_at:"2020-01-01T00:00:00Z",
+	executor:{host_id:("a"*64),pid:123,started_at:"fixture"},
+	snapshot_sha:("1"*40),snapshot_base:("2"*40),expected_sources:"101",
+	snapshot_manifest_bound:true}')
+STATE="$BASE"
+HEAD_SHA="1111111111111111111111111111111111111111"
+FAULT=""
+PERMISSION=true
+WRITES=0
+NOTICE_FILE=$(mktemp)
+trap 'rm -f "$NOTICE_FILE"' EXIT
+
+release_lane_read() {
+	_AIDEVOPS_RELEASE_LANE_JSON="$STATE"
+	_AIDEVOPS_RELEASE_LANE_HEAD="$HEAD_SHA"
+	return 0
+}
+_release_lane_write() {
+	local repo="$1" state="$2" expected="$3"
+	[[ "$repo" == test/repo && "$expected" == "$HEAD_SHA" && "$FAULT" != cas ]] || return 2
+	STATE="$state"
+	HEAD_SHA="2222222222222222222222222222222222222222"
+	WRITES=$((WRITES + 1))
+	_AIDEVOPS_RELEASE_LANE_JSON="$STATE"
+	return 0
+}
+gh() {
+	local args="$*"
+	local endpoint=""
+	case "$args" in
+	'api repos/test/repo --jq '*) printf '%s\n' "$PERMISSION" ;;
+	*'comments?per_page=100'*) jq -r '.body // ""' "$NOTICE_FILE" ;;
+	*'repos/test/repo/pulls'*)
+		[[ "$FAULT" != pr-unknown ]] || return 1
+		if [[ "$FAULT" == pr ]]; then printf '1\n'; else printf '0\n'; fi ;;
+	*'Formula/aidevops.rb'*)
+		[[ "$FAULT" != homebrew-unknown ]] || return 1
+		[[ "$FAULT" != homebrew-malformed ]] || return 0
+		printf 'class Aidevops < Formula\n'
+		if [[ "$FAULT" == homebrew ]]; then
+			printf '  url "https://github.com/marcusquinn/aidevops/archive/refs/tags/v1.2.4.tar.gz"\n'
+		else
+			printf '  url "https://github.com/marcusquinn/aidevops/archive/refs/tags/v1.2.3.tar.gz"\n'
+		fi ;;
+	'api --include --silent '*)
+		case "$args" in
+		*'/ref/tags/'*) endpoint=tag ;;
+		*'/ref/aidevops/'*) endpoint=staging ;;
+		*'/ref/heads/'*) endpoint=branch ;;
+		*'/releases/tags/'*) endpoint=github ;;
+		*) return 1 ;;
+		esac
+		if [[ "$FAULT" == "$endpoint" ]]; then printf 'HTTP/2 200\n'; return 0; fi
+		if [[ "$FAULT" == "$endpoint-unknown" ]]; then printf 'HTTP/2 503\n'; return 1; fi
+		printf 'HTTP/2 404\n'; return 1 ;;
+	*) return 1 ;;
+	esac
+	return 0
+}
+npm() {
+	local args="$*"
+	if [[ "$args" == *aidevops@* ]]; then
+		[[ "$FAULT" != npm ]] || { printf '1.2.4\n'; return 0; }
+		[[ "$FAULT" != npm-unknown ]] || return 1
+		printf 'E404 version absent\n'
+		return 1
+	fi
+	printf '"1.2.3"\n'
+	return 0
+}
+bash() {
+	local helper="$1"
+	[[ "$helper" == "$SCRIPT_DIR/gh-write-helper.sh" ]] || return 1
+	python3 -c 'import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+old = json.loads(p.read_text() or "{}")
+p.write_text(json.dumps({"count": old.get("count", 0) + 1, "body": sys.stdin.read()}))' "$NOTICE_FILE"
+	return 0
+}
+refused() {
+	local label="$1" before="$STATE"
+	if _full_loop_release_recover_foreign_preparing test/repo 101; then
+		printf 'FAIL recovery unexpectedly accepted: %s\n' "$label"
+		exit 1
+	fi
+	[[ "$STATE" == "$before" && "$WRITES" == 0 ]] || exit 1
+	printf 'PASS recovery refuses %s\n' "$label"
+	return 0
+}
+
+for FAULT in tag staging branch pr github npm homebrew tag-unknown staging-unknown branch-unknown pr-unknown github-unknown npm-unknown homebrew-unknown homebrew-malformed cas; do
+	STATE="$BASE"
+	refused "$FAULT"
+done
+FAULT=""
+for PERMISSION in false unknown; do refused "authority $PERMISSION"; done
+PERMISSION=true
+for transform in 'del(.preparing_contract)' '.phase="publication-committing"' '.tag="v1.2.4"' '.aggregate_recovery={}' '.intended_tag="bad"' '.lease_at="invalid"' '.lease_at=null' '.executor=null' '.executor.host_id="invalid"' '.source_pr=202'; do
+	STATE=$(jq -c "$transform" <<<"$BASE")
+	refused "$transform"
+done
+STATE=$(jq -c --arg now "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" '.lease_at=$now' <<<"$BASE")
+refused 'fresh lease overrides stale updated_at'
+STATE=$(jq -c '.lease_at="2099-01-01T00:00:00Z"' <<<"$BASE")
+refused 'future lease'
+LEASE=$(python3 -I "$SCRIPT_DIR/release-lane-owner.py" foreign-lease <<<"$BASE")
+STATE=$(jq -c --argjson lease "$LEASE" '.executor.host_id=$lease.caller_host_id' <<<"$BASE")
+refused 'same host cannot use foreign recovery'
+
+# A concurrent retry must not post while the winning recovery is still notifying.
+pending=$(jq -c --arg head "$HEAD_SHA" '.foreign_recovery={observed_head:$head}' <<<"$BASE")
+if _full_loop_release_foreign_notice test/repo 101 "$pending"; then exit 1; fi
+[[ ! -s "$NOTICE_FILE" ]] || exit 1
+printf 'PASS concurrent notification retry cannot post a duplicate\n'
+
+# The old timestamp fallback is allowed only with the new launcher's contract.
+STATE=$(jq -c 'del(.lease_at)' <<<"$BASE")
+_AIDEVOPS_RELEASE_LANE_TOKEN="original"
+_full_loop_release_recover_foreign_preparing test/repo 101
+[[ "$WRITES" == 1 && "$(jq .count "$NOTICE_FILE")" == 1 ]] || exit 1
+jq -e '.active == false and .terminal_receipt == "abandoned-prepublication"
+	and .operation_token != "original" and .foreign_recovery.lease_age_seconds >= 7200
+	and .foreign_recovery.staging_ref == "absent" and .foreign_recovery.protected_pr == "absent"' <<<"$STATE"
+_full_loop_release_recover_foreign_preparing test/repo 101
+[[ "$WRITES" == 1 && "$(jq .count "$NOTICE_FILE")" == 1 ]] || exit 1
+if _full_loop_release_fence_preparing test/repo 101 v1.2.4 claim; then exit 1; fi
+if release_lane_update test/repo 101 remote-publication v1.2.4; then exit 1; fi
+report=$(release_lane_liveness_report "$STATE")
+[[ "$report" == *inactive-lane* ]] || exit 1
+_release_lane_abandoned_snapshot_reservation "$STATE"
+RECOVERED="$STATE"
+release_lane_acquire test/repo 101 101
+jq -e '.active == true and .phase == "reserved" and .snapshot_sha == ("1"*40)
+	and .reservation_retry.previous.foreign_recovery != null' <<<"$STATE"
+STATE="$RECOVERED"
+release_lane_acquire test/repo 202 202
+jq -e '.active == true and .source_pr == 202 and .phase == "reserved"' <<<"$STATE"
+printf 'PASS recovery is idempotent, fences a late executor, preserves same-source pin and admits a competitor\n'
+
+# Opposite race ordering: a successful publication claim is never recoverable.
+STATE=$(jq -c 'del(.preparing_contract,.intended_tag)' <<<"$BASE")
+_AIDEVOPS_RELEASE_LANE_TOKEN="original"
+_full_loop_release_fence_preparing test/repo 101 v1.2.4 arm
+_full_loop_release_fence_preparing test/repo 101 v1.2.4 claim
+jq -e '.phase == "publication-committing" and .tag == "v1.2.4" and .lease_at != "2020-01-01T00:00:00Z"' <<<"$STATE"
+WRITES=0
+refused 'publication claim wins before recovery'
+printf 'PASS publication claim and recovery are mutually exclusive\n'

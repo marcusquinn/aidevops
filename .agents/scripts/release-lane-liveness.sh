@@ -175,6 +175,7 @@ release_lane_liveness_report() {
 	local observation=""
 	local source_pr=""
 	local recovery=""
+	local reservation_recovery_command=""
 	if jq -e '.active == false' <<<"$state_json" >/dev/null; then
 		printf 'RELEASE_EXECUTOR={"state":"not-required","reason":"inactive-lane"}\n'
 		return 0
@@ -182,14 +183,15 @@ release_lane_liveness_report() {
 	observation=$(_release_lane_executor_observe "$state_json") || observation='{"state":"unknown","reason":"observation-unavailable"}'
 	printf 'RELEASE_EXECUTOR=%s\n' "$observation"
 	source_pr=$(jq -r '.source_pr' <<<"$state_json") || return 1
+	reservation_recovery_command="aidevops release recover-reservation ${source_pr}"
 	if jq -e '.active == true and .phase == "reserved" and .tag == null' <<<"$state_json" >/dev/null; then
 		printf 'Reservation has no recorded tag; tag-based reconcile alone may not resume it.\n'
 		if _release_lane_abandoned_reservation "$state_json"; then
-			recovery="aidevops release recover-reservation ${source_pr}"
+			recovery="$reservation_recovery_command"
 			printf 'Recover without publication: aidevops release recover-reservation %s\n' "$source_pr"
 		elif _release_lane_untouched_reservation "$state_json" &&
 			[[ "$(jq -r '.state' <<<"$observation")" == "$_AIDEVOPS_RELEASE_EXECUTOR_DEAD" ]]; then
-			recovery="aidevops release recover-reservation ${source_pr}"
+			recovery="$reservation_recovery_command"
 			printf 'Dead executor: wait until the configured recovery grace (at least 300 seconds) has elapsed since %s, then run: aidevops release recover-reservation %s\n' \
 				"$(jq -r '.updated_at' <<<"$state_json")" "$source_pr"
 		else
@@ -197,6 +199,10 @@ release_lane_liveness_report() {
 			printf 'Inspect the existing release owner; retrying patch or tag-based reconcile cannot resume this reservation.\n'
 			printf 'Live, legacy, foreign, or recovery ownership cannot be automatically released; unknown is not an active executor.\n'
 		fi
+	elif jq -e '.active == true and .phase == "preparing" and .tag == null
+		and .preparing_contract == "fenced-preparing/v1"' <<<"$state_json" >/dev/null; then
+		recovery="$reservation_recovery_command"
+		printf 'Fenced preparing attempt: foreign-host recovery requires a two-hour stale lease, write authority, and all seven remote artifacts absent. Run: %s\n' "$recovery"
 	elif jq -e '.active == true and .phase == "preparing" and .tag == null' <<<"$state_json" >/dev/null &&
 		[[ "$(jq -r '.state' <<<"$observation")" == "$_AIDEVOPS_RELEASE_EXECUTOR_DEAD" ]]; then
 		recovery="aidevops release status ${source_pr}"

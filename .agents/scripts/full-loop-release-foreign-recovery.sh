@@ -52,13 +52,31 @@ _full_loop_release_foreign_notice() {
 	local repo="$1"
 	local source_pr="$2"
 	local state="$3"
+	local post_allowed="${4:-false}"
 	local marker="" comments=""
 	marker="<!-- aidevops:foreign-preparing-recovery:$(jq -er '.foreign_recovery.observed_head' <<<"$state") -->"
 	comments=$(gh api --paginate "repos/${repo}/issues/${source_pr}/comments?per_page=100" \
-		--jq '.[] | .body' ) || return 1
+		--jq '.[] | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR") | .body') || return 1
 	[[ "$comments" != *"$marker"* ]] || return 0
+	# Only the winner of the recovery CAS may send. A concurrent retry cannot
+	# duplicate a delayed/ambiguous POST; it can only confirm the durable marker.
+	if [[ "$post_allowed" != true ]]; then
+		printf 'RELEASE_RECOVERY_NOTICE=unconfirmed (lane already recovered; no duplicate notification sent)\n' >&2
+		return 1
+	fi
 	printf '%s\n\nRecovered the stale foreign-host preparing reservation for PR #%s before its publication gate. All seven remote artifacts were absent; the operation token was rotated and the lane is inactive with receipt abandoned-prepublication. No publication was performed.\n' \
 		"$marker" "$source_pr" | bash "${SCRIPT_DIR}/gh-write-helper.sh" pr comment "$source_pr" --repo "$repo" --body-file -
+	return $?
+}
+
+_full_loop_foreign_homebrew_absent() {
+	local repo="$1"
+	local tag="$2"
+	local formula=""
+	local pattern='url[[:space:]]+"https://github.com/[A-Za-z0-9_.-]+/aidevops/archive/refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+)\.tar\.gz"'
+	formula=$(gh api "repos/${repo%%/*}/homebrew-tap/contents/Formula/aidevops.rb" --jq '.content | @base64d') || return 1
+	[[ "$formula" == *'class Aidevops < Formula'* && "$formula" =~ $pattern ]] || return 1
+	[[ "${BASH_REMATCH[1]}" != "$tag" ]]
 	return $?
 }
 
@@ -101,7 +119,7 @@ _full_loop_release_recover_foreign_preparing() {
 	[[ "$prs" == 0 ]] || return 75
 	_full_loop_recovery_verify_github_release_absent "$repo" "$tag" || return 75
 	_full_loop_recovery_verify_npm_absent "$tag" || return 75
-	_full_loop_recovery_verify_homebrew_absent "$repo" "$tag" || return 75
+	_full_loop_foreign_homebrew_absent "$repo" "$tag" || return 75
 	evidence=$(jq -cn --argjson lease "$lease" --arg head "$head" --arg tag "$tag" \
 		--arg now "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" --arg absent absent '$lease + {observed_head:$head,
 		attempted_tag:$tag,checked_at:$now,remote_tag:$absent,staging_ref:$absent,
@@ -115,7 +133,7 @@ _full_loop_release_recover_foreign_preparing() {
 	# Remote lookups cannot race the old launcher past its publication gate:
 	# either its claim wins first (this CAS fails), or this rotation fences it.
 	_release_lane_write "$repo" "$state" "$head" || return $?
-	_full_loop_release_foreign_notice "$repo" "$source_pr" "$state" || return 1
+	_full_loop_release_foreign_notice "$repo" "$source_pr" "$state" true || return 1
 	printf 'RELEASE_RESERVATION_RECOVERED source_pr=%s receipt=abandoned-prepublication reason=verified-foreign-preparing\n' "$source_pr"
 	return 0
 }
