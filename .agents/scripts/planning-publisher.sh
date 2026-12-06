@@ -612,9 +612,30 @@ _planning_publish_task_states() {
 	return 0
 }
 
+# GH#41664: task states this publication adds to todo/done/ archives. A row the
+# publication removes from an archive is listed as "-<task-id> <state>" so it
+# cancels. Lets the regression guard accept rows todo-archive-helper.sh moved
+# out of TODO.md, while rows that simply vanish still fail closed.
+_planning_publish_archived_states() {
+	local repo_path="$1"
+	local parent_sha="$2"
+	local resolved_file="$3"
+	local operation="" origin_sha="" blob_sha="" merged_sha="" path="" parent_blob="" removed=""
+	while IFS=$'\t' read -r operation origin_sha blob_sha merged_sha path; do
+		[[ "$path" == todo/done/*.md || "$path" == */todo/done/*.md ]] || continue
+		parent_blob=$(_planning_git -C "$repo_path" rev-parse "${parent_sha}:${path}" 2>/dev/null) || parent_blob="-"
+		[[ "$parent_blob" != "$merged_sha" ]] || continue
+		_planning_publish_task_states "$repo_path" "$merged_sha" || return 1
+		removed=$(_planning_publish_task_states "$repo_path" "$parent_blob") || return 1
+		[[ -z "$removed" ]] || printf '%s\n' "$removed" | sed 's/^/-/'
+	done <"$resolved_file"
+	return 0
+}
+
 # Fail closed when a TODO.md publication would delete or un-complete a task line
 # present on the parent that the publication did not name in its commit message.
 # Guards against stale snapshots clobbering newer parent state (GH#35062).
+# Rows moved to a todo/done/ archive in the same publication are conserved.
 _planning_publish_guard_task_regression() {
 	local repo_path="$1"
 	local parent_sha="$2"
@@ -622,7 +643,8 @@ _planning_publish_guard_task_regression() {
 	local commit_msg="${4:-}"
 	local operation="" origin_sha="" blob_sha="" merged_sha="" path=""
 	local parent_blob="" parent_states="" merged_states="" task_id="" regressed_ids=""
-	local violations=""
+	local violations="" archived_states=""
+	archived_states=$(_planning_publish_archived_states "$repo_path" "$parent_sha" "$resolved_file") || return 1
 	while IFS=$'\t' read -r operation origin_sha blob_sha merged_sha path; do
 		[[ "$(basename "$path")" == "TODO.md" ]] || continue
 		parent_blob=$(_planning_git -C "$repo_path" rev-parse "${parent_sha}:${path}" 2>/dev/null) || parent_blob="-"
@@ -632,17 +654,20 @@ _planning_publish_guard_task_regression() {
 		# A blank checkbox is a present open task, not a missing lookup result.
 		# Count duplicate IDs rather than taking the first (possibly template)
 		# occurrence: neither total occurrences nor completed ones may decrease.
+		# The third input adds (or, with a "-" prefix, removes) archived rows.
 		regressed_ids=$(awk '
-			{ split($0, task); id = task[1]; state = task[2] }
+			{ split($0, task); id = task[1]; state = task[2]; step = 1 }
 			FILENAME == ARGV[1] {
 				if (NF) { parent[id]++; if (state == "x") done[id]++ }
 				next
 			}
-			NF { merged[id]++; if (state == "x") completed[id]++ }
+			FILENAME == ARGV[3] && substr(id, 1, 1) == "-" { id = substr(id, 2); step = -1 }
+			NF { merged[id] += step; if (state == "x") completed[id] += step }
 			END {
 				for (id in parent)
 					if (merged[id] < parent[id] || completed[id] < done[id]) print id
-			}' <(printf '%s\n' "$parent_states") <(printf '%s\n' "$merged_states")) || return 1
+			}' <(printf '%s\n' "$parent_states") <(printf '%s\n' "$merged_states") \
+			<(printf '%s\n' "$archived_states")) || return 1
 		while read -r task_id; do
 			[[ -n "$task_id" ]] || continue
 			# Named tasks in the commit message are intentional edits.
