@@ -937,8 +937,8 @@ fetch_run_failed_job_names_json() {
 	local repo_slug="$1" run_id="$2"
 	local names=""
 	# NOSONAR - $repo_slug is a validated owner/repo slug; $run_id is numeric
-	names=$(gh api "repos/${repo_slug}/actions/runs/${run_id}/jobs?per_page=100" \
-		--jq '[.jobs[]? | select((.conclusion // "") | test("^(failure|timed_out)$")) | .name] | unique' 2>/dev/null) || names=""
+	names=$(gh api --paginate "repos/${repo_slug}/actions/runs/${run_id}/jobs?per_page=100" \
+		--jq '.jobs[]? | select((.conclusion // "") | test("^(failure|timed_out)$")) | .name' 2>/dev/null | jq -cs 'unique') || names=""
 	printf '%s\n' "$names" | jq -ce 'if type == "array" then . else empty end' 2>/dev/null || printf '%s\n' '[]'
 	return 0
 }
@@ -1037,12 +1037,12 @@ gate_job_only_aggregates_scans() {
 		in_gate && /^  [A-Za-z0-9_-]+:/ { in_gate = 0; in_needs = 0 }
 		in_gate && /^    needs:/ {
 			in_needs = 1
-			line = $0; sub(/^    needs:[[:space:]]*/, "", line); gsub(/[][,]/, " ", line)
+			line = $0; sub(/^    needs:[[:space:]]*/, "", line); gsub(/[][,"\047]/, " ", line)
 			n = split(line, parts, /[[:space:]]+/)
 			for (i = 1; i <= n; i++) if (parts[i] != "") print parts[i]
 			next
 		}
-		in_gate && in_needs && /^      -[[:space:]]/ { line = $0; sub(/^      -[[:space:]]*/, "", line); print line; next }
+		in_gate && in_needs && /^      -[[:space:]]/ { line = $0; sub(/^      -[[:space:]]*/, "", line); gsub(/["\047[:space:]]/, "", line); print line; next }
 		in_gate && in_needs && /^    [A-Za-z]/ { in_needs = 0 }
 	' <<<"$content")
 	[[ -n "$needs" ]] || return 1

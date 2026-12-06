@@ -45,6 +45,8 @@ gh() {
 }
 
 gate_job_only_aggregates_scans o/r .github/workflows/s.yml abcdef1 && ok "gate needs scan only" || bad "gate needs scan only"
+GATE_NEEDS='"scan-daily"'
+gate_job_only_aggregates_scans o/r .github/workflows/s.yml abcdef1 && ok "quoted gate needs" || bad "quoted gate needs"
 GATE_NEEDS="scan-daily, build"
 gate_job_only_aggregates_scans o/r .github/workflows/s.yml abcdef1 && bad "gate needs build files" || ok "gate needs build files"
 
