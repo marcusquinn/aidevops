@@ -6369,4 +6369,4 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 
 - [ ] t19557 session-miner: file-path disqualifier suppresses explicit 'update AGENTS.md' instruction signal #auto-dispatch #bug ref:GH#41558
 
-- [ ] t19573 quality: fix ShellCheck 0.12 SC2337 pipefail grep -q races blocking the v3.39.339 release preflight #bug #interactive tier:simple ref:GH#41625 -> [todo/tasks/t19573-brief.md] logged:2026-12-06
+- [x] t19573 quality: fix ShellCheck 0.12 SC2337 pipefail grep -q races blocking the v3.39.339 release preflight #bug #interactive tier:simple ref:GH#41625 -> [todo/tasks/t19573-brief.md] pr:#41627 logged:2026-12-06 completed:2026-12-06
