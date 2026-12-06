@@ -201,7 +201,8 @@ _hrw_post_terminal_branch_facts() {
 # commits unreachable from the base), and the branch's remote tip unless a
 # merged PR owns the branch with no open PR (a merged branch's remote tip is
 # not delivery). Commits whose patch already exists on the base are dropped.
-# Returns 1 on ambiguous provenance (unreadable remote, missing objects).
+# Returns 1 on ambiguous provenance (unreadable remote, missing objects) and
+# 2 when a merge commit would be dropped by replay (caller strands).
 # Args: $1=work_dir, $2=branch_name, $3=base_ref, $4=facts
 #######################################
 _hrw_post_terminal_candidates() {
@@ -211,7 +212,7 @@ _hrw_post_terminal_candidates() {
 	local facts="$4"
 	local head_ref="HE""AD"
 	local open_count="" oid="" remote_sha="" candidate=""
-	local all_candidates="" cherry_out="" plus_list=""
+	local all_candidates="" cherry_out="" plus_list="" merge_list=""
 	local merged_count=0
 	local -a excludes=("$base_ref")
 
@@ -234,6 +235,14 @@ _hrw_post_terminal_candidates() {
 
 	all_candidates=$(git -C "$work_dir" rev-list --reverse "$head_ref" --not "${excludes[@]}" 2>/dev/null) || return 1
 	[[ -n "$all_candidates" ]] || return 0
+	# git cherry omits merge commits, and the replay path drops them, so a unique
+	# conflict resolution would be lost without a failure signal. Fail closed
+	# (rc 2: caller strands, keeps the worktree) unless HEAD already contains the
+	# base, in which case HEAD is published as-is with its merges intact.
+	if ! git -C "$work_dir" merge-base --is-ancestor "$base_ref" "$head_ref" 2>/dev/null; then
+		merge_list=$(git -C "$work_dir" rev-list --merges "$head_ref" --not "${excludes[@]}" 2>/dev/null) || return 1
+		[[ -z "$merge_list" ]] || return 2
+	fi
 	cherry_out=$(git -C "$work_dir" cherry "$base_ref" "$head_ref" 2>/dev/null) || return 1
 	plus_list=$(printf '%s\n' "$cherry_out" | sed -n 's/^+ //p')
 	while IFS= read -r candidate; do
@@ -336,18 +345,22 @@ _hrw_post_terminal_publish() {
 	local base_branch="$6"
 	local push_sha="$7"
 	local recovery_branch="${branch_name}${_HRW_POST_TERMINAL_SUFFIX}"
-	local remote_sha="" pr_state="" pr_title="" pr_body=""
+	local remote_sha="" pr_state="" pr_title="" pr_body="" fresh_branch=0
 
 	remote_sha=$(git -C "$work_dir" ls-remote origin "refs/heads/${recovery_branch}" 2>/dev/null) || return 1
 	remote_sha="${remote_sha%%[[:space:]]*}"
 	if [[ -n "$remote_sha" ]]; then
-		pr_state=$(_pr_handoff_state_for_branch_or_issue "$recovery_branch" "" "$repo_slug" "head-only")
+		# Passing push_sha makes the probe report head_mismatch for an open or
+		# merged PR that does not carry these commits; closed-unmerged PRs are
+		# not delivery, so a new PR is opened for them.
+		pr_state=$(_pr_handoff_state_for_branch_or_issue "$recovery_branch" "" "$repo_slug" "head-only" "$push_sha")
 		case "${pr_state%%|*}" in
-		absent) ;;
+		absent | closed_unmerged) ;;
+		head_mismatch) fresh_branch=1 ;;
 		unknown | "") return 1 ;;
-		*) return 0 ;; # an earlier recovery already opened a PR for this branch
+		*) return 0 ;; # an earlier recovery PR already carries exactly these commits
 		esac
-		if [[ "$remote_sha" != "$push_sha" ]]; then
+		if [[ "$fresh_branch" -eq 1 || "$remote_sha" != "$push_sha" ]]; then
 			recovery_branch="${recovery_branch}-${push_sha:0:12}"
 			remote_sha=""
 		fi
@@ -359,6 +372,26 @@ _hrw_post_terminal_publish() {
 	pr_title="GH#${issue_number}: chore: recover post-terminal worker commits"
 	pr_body=$(_hrw_post_terminal_pr_body "$session_key" "$branch_name" "$recovery_branch" "$issue_number")
 	_create_orphan_recovery_pr "$repo_slug" "$recovery_branch" "$base_branch" "$pr_title" "$pr_body" ready || return 1
+	return 0
+}
+
+#######################################
+# Mark the worktree stranded (kept through release) and post the ops comment
+# with manual recovery steps. The caller returns _HRW_POST_TERMINAL_STRANDED.
+# Args: $1=session_key, $2=work_dir, $3=branch_name, $4=repo_slug,
+#       $5=issue_number, $6=base_branch
+#######################################
+_hrw_post_terminal_strand() {
+	local session_key="$1"
+	local work_dir="$2"
+	local branch_name="$3"
+	local repo_slug="$4"
+	local issue_number="$5"
+	local base_branch="$6"
+
+	_HRW_POST_TERMINAL_STRANDED_DIR="$work_dir"
+	_hrw_post_terminal_ops_comment "$session_key" "$work_dir" "$branch_name" "$repo_slug" \
+		"$issue_number" "$base_branch"
 	return 0
 }
 
@@ -410,7 +443,14 @@ _hrw_recover_post_terminal_commits() {
 	if [[ "$facts" != *"issue=closed"* && "$facts" != *"merged="* ]]; then
 		return 0
 	fi
-	if ! candidates=$(_hrw_post_terminal_candidates "$work_dir" "$branch_name" "$base_ref" "$facts"); then
+	local candidates_rc=0
+	candidates=$(_hrw_post_terminal_candidates "$work_dir" "$branch_name" "$base_ref" "$facts") || candidates_rc=$?
+	if [[ "$candidates_rc" -eq 2 ]]; then
+		print_warning "[lifecycle] worker_post_terminal_merge_commit session=${session_key} branch=${branch_name} — merge commit would be lost by replay; keeping worktree"
+		_hrw_post_terminal_strand "$session_key" "$work_dir" "$branch_name" "$repo_slug" \
+			"$issue_number" "$base_branch"
+		return "$_HRW_POST_TERMINAL_STRANDED"
+	elif [[ "$candidates_rc" -ne 0 ]]; then
 		print_warning "[lifecycle] post_terminal_recovery_skipped session=${session_key} branch=${branch_name} — commit provenance ambiguous"
 		return 0
 	fi
@@ -434,8 +474,7 @@ _hrw_recover_post_terminal_commits() {
 		return "$_HRW_POST_TERMINAL_RECOVERED"
 	fi
 	print_warning "[lifecycle] worker_post_terminal_unpushed session=${session_key} branch=${branch_name} — recovery failed; keeping worktree"
-	_HRW_POST_TERMINAL_STRANDED_DIR="$work_dir"
-	_hrw_post_terminal_ops_comment "$session_key" "$work_dir" "$branch_name" "$repo_slug" \
+	_hrw_post_terminal_strand "$session_key" "$work_dir" "$branch_name" "$repo_slug" \
 		"$issue_number" "$base_branch"
 	return "$_HRW_POST_TERMINAL_STRANDED"
 }

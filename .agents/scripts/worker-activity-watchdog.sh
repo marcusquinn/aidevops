@@ -661,9 +661,21 @@ _push_wip_before_kill() {
 	# commits back onto it strands them (no open PR will carry them). Publish
 	# to the recovery branch the worker finish path opens a PR from instead.
 	if _wip_branch_has_merged_pr_only "$branch_name"; then
-		git -C "$work_dir" push origin "HEAD:refs/heads/${branch_name}-post-terminal" 2>/dev/null || true
-		printf '[WATCHDOG_WIP_PUSHED] branch=%s-post-terminal ahead=%s base=%s\n' \
-			"$branch_name" "$ahead_count" "$base_ref" \
+		local recovery_ref="${branch_name}-post-terminal" head_sha=""
+		head_sha=$(git -C "$work_dir" rev-parse HEAD 2>/dev/null || true)
+		# A rejected push (the ref already holds other history) retries on a
+		# commit-scoped ref; a second failure is reported, never logged as pushed.
+		if ! git -C "$work_dir" push origin "HEAD:refs/heads/${recovery_ref}" 2>/dev/null; then
+			recovery_ref="${recovery_ref}-${head_sha:0:12}"
+			if ! git -C "$work_dir" push origin "HEAD:refs/heads/${recovery_ref}" 2>/dev/null; then
+				printf '[WATCHDOG_WIP_PUSH_FAILED] branch=%s ahead=%s base=%s\n' \
+					"${branch_name}-post-terminal" "$ahead_count" "$base_ref" \
+					>>"$OUTPUT_FILE" 2>/dev/null || true
+				return 0
+			fi
+		fi
+		printf '[WATCHDOG_WIP_PUSHED] branch=%s ahead=%s base=%s\n' \
+			"$recovery_ref" "$ahead_count" "$base_ref" \
 			>>"$OUTPUT_FILE" 2>/dev/null || true
 		return 0
 	fi
