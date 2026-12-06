@@ -56,7 +56,8 @@ has_planning_changes() {
 		return 0
 	fi
 	# Also check untracked files in todo/
-	if git ls-files --others --exclude-standard 2>/dev/null | grep -qE "$PLANNING_PATTERNS"; then
+	changed_paths=$(git ls-files --others --exclude-standard 2>/dev/null || true)
+	if grep -qE "$PLANNING_PATTERNS" <<<"$changed_paths"; then
 		return 0
 	fi
 	return 1
@@ -213,13 +214,13 @@ _complete_task_update_todo() {
 	today=$(date +%Y-%m-%d)
 
 	if [[ -n "$pr_number" ]]; then
-		if echo "$updated_line" | grep -q "pr:#"; then
+		if grep -q "pr:#" <<<"$updated_line"; then
 			log_warning "Task already has pr: field, skipping"
 		else
 			updated_line="${updated_line} pr:#${pr_number}"
 		fi
 	else
-		if echo "$updated_line" | grep -q "verified:"; then
+		if grep -q "verified:" <<<"$updated_line"; then
 			log_warning "Task already has verified: field, skipping"
 		else
 			updated_line="${updated_line} verified:${today}"
@@ -227,7 +228,7 @@ _complete_task_update_todo() {
 	fi
 
 	# Add completed: field if missing
-	if ! echo "$updated_line" | grep -q "completed:"; then
+	if ! grep -q "completed:" <<<"$updated_line"; then
 		updated_line="${updated_line} completed:${today}"
 	fi
 

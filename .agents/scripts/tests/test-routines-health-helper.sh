@@ -114,9 +114,9 @@ test_unavailable_validation_is_reported_as_failure() {
 test_repair_safe_is_gated_by_r912() {
 	local snippet
 	snippet="$(sed -n '/repair_legacy_dashboard_systemd()/,/^}/p' "$HELPER")"
-	if printf '%s' "$snippet" | grep -qF 'DASHBOARD_ROUTINE_ID' && \
-		printf '%s' "$snippet" | grep -qF 'systemctl --user disable --now' && \
-		printf '%s' "$snippet" | grep -qF 'daemon-reload'; then
+	if grep -qF 'DASHBOARD_ROUTINE_ID' <<<"$snippet" && \
+		grep -qF 'systemctl --user disable --now' <<<"$snippet" && \
+		grep -qF 'daemon-reload' <<<"$snippet"; then
 		print_result "repair-safe is gated by r912 and reloads systemd" 0
 		return 0
 	fi
@@ -127,8 +127,8 @@ test_repair_safe_is_gated_by_r912() {
 test_script_version_prefers_deployed_agents_version() {
 	local snippet
 	snippet="$(sed -n '/script_version()/,/^}/p' "$HELPER")"
-	if printf '%s' "$snippet" | grep -qF 'SCRIPT_DIR}/../VERSION' && \
-		printf '%s' "$snippet" | grep -qF 'SCRIPT_DIR}/../../VERSION'; then
+	if grep -qF 'SCRIPT_DIR}/../VERSION' <<<"$snippet" && \
+		grep -qF 'SCRIPT_DIR}/../../VERSION' <<<"$snippet"; then
 		print_result "script version prefers deployed agents VERSION" 0
 		return 0
 	fi

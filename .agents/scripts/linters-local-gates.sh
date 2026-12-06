@@ -57,6 +57,7 @@ LINTERS_LOCAL_GATE_NESTING_DEPTH=nesting-depth
 LINTERS_LOCAL_GATE_BASH32=bash32-compat
 LINTERS_LOCAL_GATE_PY39_ANNOTATIONS=python39-annotations
 LINTERS_LOCAL_GATE_JQ_BINDING=jq-binding-precedence
+LINTERS_LOCAL_GATE_PYTHON_LINT=python-lint-ci
 LINTERS_LOCAL_SKIP_NON_SHELL="non-shell broad repository sweep; use --full"
 
 _record_gate_run() {
@@ -428,7 +429,7 @@ should_skip_gate() {
 	if [[ -z "$BUNDLE_SKIP_GATES" ]]; then
 		return 1
 	fi
-	if echo "$BUNDLE_SKIP_GATES" | grep -qxF "$gate_name"; then
+	if grep -qxF "$gate_name" <<<"$BUNDLE_SKIP_GATES"; then
 		print_info "Skipping '${gate_name}' (bundle skip_gates)"
 		return 0
 	fi
@@ -567,7 +568,7 @@ check_shell_portability() {
 
 	local output status=0
 	output=$(bash "$scanner_script" "${portability_files[@]}" 2>&1) || status=$?
-	if [[ "$status" -ne 0 ]] && ! printf '%s\n' "$output" | grep -q 'violation(s)'; then
+	if [[ "$status" -ne 0 ]] && ! grep -q 'violation(s)' <<<"$output"; then
 		print_warning "Shell portability: scanner infrastructure exit ${status}; retrying once"
 		status=0
 		output=$(bash "$scanner_script" "${portability_files[@]}" 2>&1) || status=$?
@@ -583,6 +584,145 @@ check_shell_portability() {
 		return 1
 	fi
 
+	return 0
+}
+
+# Read a pinned tool version from the CI workflow's `pip install` line so the
+# local gate cannot drift from CI. Arguments: $1 - tool name (ruff|mypy).
+_python_lint_ci_pin() {
+	local tool="$1"
+	local workflow="${PYTHON_LINT_CI_WORKFLOW:-.github/workflows/code-quality.yml}"
+	[[ -f "$workflow" ]] || return 1
+	local pins=""
+	pins=$(sed -n -E "s/.*${tool}==([0-9][0-9A-Za-z.]*).*/\1/p" "$workflow") || return 1
+	printf '%s\n' "${pins%%$'\n'*}"
+	return 0
+}
+
+# Print the bin dir of a venv holding the pinned ruff+mypy, provisioning it if
+# needed. Returns 1 (printing nothing) when provisioning is impossible.
+_python_lint_ci_toolbin() {
+	local ruff_ver="$1"
+	local mypy_ver="$2"
+	local cache_root="${AIDEVOPS_TEMP_DIR:-$HOME/.aidevops/.agent-workspace/tmp}/python-lint-ci"
+	local venv="${cache_root}/ruff-${ruff_ver}-mypy-${mypy_ver}"
+	local bindir="${venv}/bin"
+
+	if [[ -x "${bindir}/ruff" && -x "${bindir}/mypy" ]]; then
+		printf '%s\n' "$bindir"
+		return 0
+	fi
+	command -v python3 >/dev/null || return 1
+	mkdir -p "$cache_root" || return 1
+
+	# Serialise provisioning per cache dir (mkdir is atomic and portable).
+	local lock="${venv}.lock" waited=0 reclaimed=0
+	while ! mkdir "$lock" 2>/dev/null; do
+		if [[ -x "${bindir}/ruff" && -x "${bindir}/mypy" ]]; then
+			printf '%s\n' "$bindir"
+			return 0
+		fi
+		# No lock holder exists: mkdir failed for a non-contention reason
+		# (e.g. unwritable cache dir). Fail so the caller records incomplete.
+		[[ -d "$lock" ]] || return 1
+		waited=$((waited + 1))
+		if [[ "$waited" -gt 180 ]]; then
+			# Reclaim a stale lock (holder died) once; then give up.
+			[[ "$reclaimed" -eq 0 ]] || return 1
+			reclaimed=1
+			rm -rf "$lock"
+			waited=0
+		fi
+		sleep 1
+	done
+
+	local rc=0
+	if [[ ! -x "${bindir}/ruff" || ! -x "${bindir}/mypy" ]]; then
+		rm -rf "$venv"
+		if python3 -m venv "$venv" >&2 &&
+			"${bindir}/python" -m pip install --quiet --disable-pip-version-check \
+				"ruff==${ruff_ver}" "mypy==${mypy_ver}" >&2; then
+			rc=0
+		else
+			rm -rf "$venv"
+			rc=1
+		fi
+	fi
+	rmdir "$lock" 2>/dev/null || true
+	[[ "$rc" -eq 0 ]] || return 1
+	printf '%s\n' "$bindir"
+	return 0
+}
+
+# Record an incomplete (skipped) Python lint gate: not a pass, not "ran".
+_python_lint_ci_incomplete() {
+	local reason="$1"
+	print_warning "Python lint SKIPPED: ${reason} (not a pass)"
+	LINTERS_LOCAL_INCOMPLETE=1
+	LINTERS_LOCAL_GATES_RAN="${LINTERS_LOCAL_GATES_RAN/${LINTERS_LOCAL_GATE_PYTHON_LINT}$'\n'/}"
+	_record_gate_skipped "$LINTERS_LOCAL_GATE_PYTHON_LINT" "$reason"
+	return 0
+}
+
+# CI parity for the Python lint pair (ruff + mypy linux/darwin, mypy.ini).
+# Skips explicitly (never silently reports success) when tooling is unavailable.
+check_python_lint_ci() {
+	echo -e "${BLUE}Checking Python lint (CI-pinned ruff + mypy)...${NC}"
+
+	local py_pattern='\.py$|(^|/)(mypy\.ini|ruff\.toml|pyproject\.toml)$'
+	local changed=""
+	if [[ "${LINTERS_LOCAL_MODE:-full}" == "$LINTERS_LOCAL_MODE_CHANGED" ]]; then
+		changed=$(linters_local_changed_files_matching "$py_pattern")
+		# The changed inventory excludes deletions; include them for applicability.
+		local base_ref="" deleted=""
+		base_ref=$(_linters_local_base_ref 2>/dev/null) || base_ref=""
+		deleted=$({
+			[[ -n "$base_ref" ]] && git diff --name-only --diff-filter=D "$base_ref"...HEAD
+			git diff --name-only --diff-filter=D
+			git diff --cached --name-only --diff-filter=D
+		} 2>/dev/null | grep -E "$py_pattern" || true)
+		changed=$(printf '%s\n%s\n' "$changed" "$deleted" | sed '/^[[:space:]]*$/d')
+	fi
+	if [[ ! -f mypy.ini ]]; then
+		# A deleted mypy.ini breaks CI's mypy step: incomplete, not a pass.
+		if [[ ( -n "$changed" || "${LINTERS_LOCAL_MODE:-full}" != "$LINTERS_LOCAL_MODE_CHANGED" ) && -n "$(_python_lint_ci_pin mypy 2>/dev/null)" ]]; then
+			_python_lint_ci_incomplete "mypy.ini missing but CI runs mypy --config-file mypy.ini"
+			return 0
+		fi
+		print_info "Python lint: no mypy.ini in this repository"
+		return 0
+	fi
+	if [[ "${LINTERS_LOCAL_MODE:-full}" == "$LINTERS_LOCAL_MODE_CHANGED" ]]; then
+		if [[ -z "$changed" ]]; then
+			print_success "Python lint: no changed Python files"
+			return 0
+		fi
+	fi
+
+	local ruff_ver="" mypy_ver=""
+	ruff_ver=$(_python_lint_ci_pin ruff) || ruff_ver=""
+	mypy_ver=$(_python_lint_ci_pin mypy) || mypy_ver=""
+	if [[ -z "$ruff_ver" || -z "$mypy_ver" ]]; then
+		_python_lint_ci_incomplete "could not read ruff/mypy pins from CI workflow"
+		return 0
+	fi
+
+	local bindir=""
+	bindir=$(_python_lint_ci_toolbin "$ruff_ver" "$mypy_ver") || bindir=""
+	if [[ -z "$bindir" ]]; then
+		_python_lint_ci_incomplete "cannot provision ruff==${ruff_ver} mypy==${mypy_ver} (need python3 -m venv and network); CI will run it"
+		return 0
+	fi
+
+	local rc=0
+	"${bindir}/ruff" check --no-cache || rc=1
+	"${bindir}/mypy" --config-file mypy.ini --platform linux || rc=1
+	"${bindir}/mypy" --config-file mypy.ini --platform darwin || rc=1
+	if [[ "$rc" -ne 0 ]]; then
+		print_error "Python lint: ruff/mypy failed (same pins as CI)"
+		return 1
+	fi
+	print_success "Python lint: ruff ${ruff_ver} + mypy ${mypy_ver} (linux, darwin) clean"
 	return 0
 }
 
@@ -603,7 +743,7 @@ check_targeted_tests() {
 
 	local exit_code=0
 	local mapped_test=false
-	if printf '%s\n' "$changed_files" | grep -Eq '^\.agents/scripts/linters-local(-analysis|-gates|-ratchet|-validators)?\.sh$|^\.agents/scripts/tests/test-linters-local'; then
+	if grep -Eq '^\.agents/scripts/linters-local(-analysis|-gates|-ratchet|-validators)?\.sh$|^\.agents/scripts/tests/test-linters-local' <<<"$changed_files"; then
 		mapped_test=true
 		bash .agents/scripts/tests/test-linters-local-complexity-gates.sh || exit_code=1
 		bash .agents/scripts/tests/test-linters-local-changed-mode.sh || exit_code=1
@@ -612,15 +752,15 @@ check_targeted_tests() {
 		bash .agents/scripts/tests/test-linters-local-ratchet-timeout.sh || exit_code=1
 		bash .agents/scripts/tests/test-linters-local-shellcheck-batches.sh || exit_code=1
 	fi
-	if printf '%s\n' "$changed_files" | grep -qxF '.agents/scripts/lint-shell-portability.sh'; then
+	if grep -qxF '.agents/scripts/lint-shell-portability.sh' <<<"$changed_files"; then
 		mapped_test=true
 		bash .agents/scripts/tests/test-lint-shell-portability.sh || exit_code=1
 	fi
-	if printf '%s\n' "$changed_files" | grep -Eq '^\.agents/scripts/(jq-binding-precedence-check\.py|tests/test-jq-binding-precedence-check\.sh)$'; then
+	if grep -Eq '^\.agents/scripts/(jq-binding-precedence-check\.py|tests/test-jq-binding-precedence-check\.sh)$' <<<"$changed_files"; then
 		mapped_test=true
 		bash .agents/scripts/tests/test-jq-binding-precedence-check.sh || exit_code=1
 	fi
-	if printf '%s\n' "$changed_files" | grep -Eq '^\.agents/scripts/(full-loop-helper(-state|-commit)?|task-decompose-helper)\.sh$|^\.agents/scripts/tests/test-full-loop-efficient-orchestration\.sh$'; then
+	if grep -Eq '^\.agents/scripts/(full-loop-helper(-state|-commit)?|task-decompose-helper)\.sh$|^\.agents/scripts/tests/test-full-loop-efficient-orchestration\.sh$' <<<"$changed_files"; then
 		mapped_test=true
 		bash .agents/scripts/tests/test-full-loop-efficient-orchestration.sh || exit_code=1
 	fi
@@ -668,6 +808,11 @@ _run_gate_checks_complexity() {
 
 	if ! should_skip_gate "$LINTERS_LOCAL_GATE_PY39_ANNOTATIONS"; then
 		check_python_annotation_compat || exit_code=1
+		echo ""
+	fi
+
+	if ! should_skip_gate "$LINTERS_LOCAL_GATE_PYTHON_LINT"; then
+		check_python_lint_ci || exit_code=1
 		echo ""
 	fi
 
@@ -769,6 +914,10 @@ _run_gate_checks_changed() {
 	_record_gate_skipped "python-complexity" "$LINTERS_LOCAL_SKIP_NON_SHELL"
 	_record_gate_run "$LINTERS_LOCAL_GATE_PY39_ANNOTATIONS"
 	check_python_annotation_compat "$(linters_local_changed_files_matching '\.py$')" || exit_code=1
+	echo ""
+
+	_record_gate_run "$LINTERS_LOCAL_GATE_PYTHON_LINT"
+	check_python_lint_ci || exit_code=1
 	echo ""
 
 	_record_gate_run "$LINTERS_LOCAL_GATE_JQ_BINDING"

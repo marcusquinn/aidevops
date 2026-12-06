@@ -205,8 +205,8 @@ test_dirty_worktree_past_6h_still_skips() {
 	[[ -d "$wt_path" ]] || rc=1
 	[[ -f "$wt_path/slow-edit.txt" ]] || rc=1
 	grep -qx 'long-running uncommitted edits' "$wt_path/slow-edit.txt" 2>/dev/null || rc=1
-	grep -F "$wt_path" "$AIDEVOPS_CLEANUP_LOG" 2>/dev/null |
-		grep -qE 'dirty-content-protect|idle-unverified-or-pending|degraded-cwd-in-place-quarantine' || rc=1
+	grep -qE 'dirty-content-protect|idle-unverified-or-pending|degraded-cwd-in-place-quarantine' \
+		< <(grep -F "$wt_path" "$AIDEVOPS_CLEANUP_LOG" 2>/dev/null) || rc=1
 	print_result "dirty worktree past 6h refused by defence-in-depth" "$rc" \
 		"cleanup_rc=$cleanup_rc dir_exists=$([[ -d "$wt_path" ]] && echo y || echo n) log=$(cat "$AIDEVOPS_CLEANUP_LOG" 2>/dev/null)"
 	return 0

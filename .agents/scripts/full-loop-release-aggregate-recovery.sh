@@ -122,6 +122,27 @@ _full_loop_recovery_verify_channels_absent() {
 	return 0
 }
 
+# GH#41636: after a fenced publication claim, also prove the signed-candidate
+# precursors absent (staging ref, protected provenance branch, any PR from it).
+#aidevops:trust-boundary
+_full_loop_recovery_verify_fenced_claim_absent() {
+	local repo="$1"
+	local tag_name="$2"
+	local endpoint=""
+	local status_code=""
+	local pr_count=""
+	[[ "$tag_name" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+	for endpoint in "git/ref/aidevops/release-tags/${tag_name}" "git/ref/heads/chore/release-${tag_name}-provenance"; do
+		status_code=$(_full_loop_recovery_http_status "repos/${repo}/${endpoint}") || return 1
+		[[ "$status_code" == "404" ]] || return 1
+	done
+	pr_count=$(gh api --method GET --paginate "repos/${repo}/pulls" -f state=all \
+		-f head="${repo%%/*}:chore/release-${tag_name}-provenance" -f per_page=100 --jq 'length') || return 1
+	# Every page must be empty; malformed or multi-page output is uncertainty.
+	[[ "$pr_count" == "0" ]] || return 1
+	return 0
+}
+
 _full_loop_recovery_source_matches_authorization() {
 	local authorization="$1"
 	local source_json="$2"
@@ -971,8 +992,11 @@ _full_loop_recovery_lane_requires_prepublication_transaction() {
 	fi
 	if [[ "$phase" == "$_FULL_LOOP_FAILED_PREPUBLICATION_PHASE" ]]; then
 		jq -e --arg string_type "$_FULL_LOOP_AGGREGATE_RECOVERY_JSON_STRING_TYPE" \
-			'.tag == null and (.expected_sources | type) == $string_type' \
+			'(.expected_sources | type) == $string_type' \
 			<<<"$_AIDEVOPS_RELEASE_LANE_JSON" >/dev/null || return 1
+		# GH#41636: a fenced claim records its tag before version-manager runs.
+		jq -e '.tag == null' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" >/dev/null ||
+			release_lane_failed_fenced_claim_tag "$_AIDEVOPS_RELEASE_LANE_JSON" >/dev/null || return 1
 		lane_sources=$(jq -er '.expected_sources' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 2
 		[[ "$lane_sources" == "$persisted_sources" ]]
 		return $?
@@ -1025,14 +1049,17 @@ _full_loop_recovery_load_reserved_lane_state() {
 	local failed_sources=""
 	local normalized_lane_sources=""
 	local normalized_failed_sources=""
+	local fenced_tag=""
 	_FULL_LOOP_RESERVED_RECOVERY_PHASE=""
 	_FULL_LOOP_RESERVED_RECOVERY_LANE_SOURCES=""
 	_FULL_LOOP_RESERVED_RECOVERY_FAILED_SOURCES=""
 	_FULL_LOOP_RESERVED_RECOVERY_FAILED_PREPUBLICATION="false"
 	release_lane_read "$repo" || return 1
-	jq -e --argjson source_pr "$source_pr" \
+	fenced_tag=$(release_lane_failed_fenced_claim_tag "$_AIDEVOPS_RELEASE_LANE_JSON") || fenced_tag=""
+	jq -e --argjson source_pr "$source_pr" --arg fenced_tag "$fenced_tag" \
 		--arg string_type "$_FULL_LOOP_AGGREGATE_RECOVERY_JSON_STRING_TYPE" '
-		.active == true and .source_pr == $source_pr and .tag == null
+		.active == true and .source_pr == $source_pr
+		and (.tag == null or ($fenced_tag != "" and .tag == $fenced_tag))
 		and (.expected_sources | type) == $string_type and (.phase | type) == $string_type
 		and ((.terminal_receipt // null) == null)
 	' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" >/dev/null || {
@@ -1082,8 +1109,23 @@ _full_loop_recovery_load_reserved_lane_state() {
 		}
 		failed_sources="$lane_sources"
 		normalized_failed_sources="$normalized_lane_sources"
+		if [[ -n "$fenced_tag" &&
+			"$(_release_lane_executor_observe "$_AIDEVOPS_RELEASE_LANE_JSON" | jq -r '.state')" != "dead" ]]; then
+			_full_loop_recovery_failed_prepublication_refused "fenced claim executor is not proven dead on this host"
+			return 1
+		fi
 		_full_loop_recovery_validate_failed_prepublication_intent "$repo" "$source_pr" \
 			"$normalized_failed_sources" "$release_type" || return 1
+		if [[ -n "$fenced_tag" ]]; then
+			[[ "$fenced_tag" == "$_FULL_LOOP_FAILED_PREPUBLICATION_TAG" ]] || {
+				_full_loop_recovery_failed_prepublication_refused "fenced claim tag differs from the failed attempt evidence"
+				return 1
+			}
+			_full_loop_recovery_verify_fenced_claim_absent "$repo" "$fenced_tag" || {
+				_full_loop_recovery_failed_prepublication_refused "fenced claim staging ref, provenance branch or PR is not proven absent"
+				return 1
+			}
+		fi
 		_FULL_LOOP_RESERVED_RECOVERY_FAILED_PREPUBLICATION="true"
 		;;
 	*)

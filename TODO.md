@@ -2694,9 +2694,9 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19564 fix(release): recover stale foreign reserved lanes with a verified failed pre-publication record #bug ref:GH#41598 -> [todo/tasks/t19564-brief.md] pr:#41604 completed:2026-12-06
 
-- [ ] t19567 test-agent-auto-sync resolves fixture git by enumerating FHS directories and fails where git lives elsewhere #priority:medium #type:bug ref:GH#41601
+- [x] t19567 test-agent-auto-sync resolves fixture git by enumerating FHS directories and fails where git lives elsewhere #priority:medium #type:bug ref:GH#41601 pr:#41606 completed:2026-12-06
 
-- [ ] t19570 fix: portable PATH sandbox for tool-absence test fixtures on NixOS and macOS #bug #priority:medium #type:bug ref:GH#41609
+- [x] t19570 fix: portable PATH sandbox for tool-absence test fixtures on NixOS and macOS #bug #priority:medium #type:bug ref:GH#41609 pr:#41611 completed:2026-12-06
 
 ## In Progress
 
@@ -6360,7 +6360,7 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 - [ ] t19545 parent: space- and file-efficient worktree lifecycle (task-scoped checkouts, O(1) retirement, warm pools, snapshot-free placement, done archive) #parent-task #performance #interactive tier:thinking ref:GH#41528 logged:2026-12-05
   - [x] t19546 worktrees: task-scoped sparse checkouts for declared bulk-data paths (Files Scope re-includes, fail-open) #performance #interactive tier:standard parent:t19545 ref:GH#41529 logged:2026-12-05 pr:#41539 completed:2026-12-05
   - [x] t19529 worktree retirement too slow to drain merged backlog; scope widened to O(1) retirement (same-filesystem trash rename + background reaper, delta-only orphan refs with 30-day expiry) #bug #interactive parent:t19545 ref:GH#41452 pr:#41582 completed:2026-12-06
-  - [ ] t19571 worktrees: O(1) reclaim retirement via same-filesystem trash rename and background reaper #bug #interactive parent:t19545 ref:GH#41612 logged:2026-12-06
+  - [x] t19571 worktrees: O(1) reclaim retirement via same-filesystem trash rename and background reaper #bug #interactive parent:t19545 ref:GH#41612 logged:2026-12-06 pr:#41618 completed:2026-12-06
   - [ ] t19547 worktrees: warm worktree pool for high-volume dispatch classes (reuse across issues) #performance #interactive tier:thinking parent:t19545 ref:GH#41530 logged:2026-12-05
   - [ ] t19548 worktrees: opt-in macOS worktree volume outside Time Machine local snapshots, with same-volume dependency seed #performance #interactive tier:standard parent:t19545 blocked-by:t19546,t19571,t19547 ref:GH#41531 logged:2026-12-05
   - [ ] t19549 planning: monthly todo/done archive for completed TODO entries and pruning of finished-task briefs #enhancement #interactive tier:standard parent:t19545 ref:GH#41532 logged:2026-12-05
@@ -6368,3 +6368,5 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 - [x] t19551 worktree-add test suites fail on macOS with state-parent-must-be-canonical (pre-existing on main) #bug #auto-dispatch tier:standard ref:GH#41540 pr:#41548 logged:2026-12-05 completed:2026-12-05
 
 - [ ] t19557 session-miner: file-path disqualifier suppresses explicit 'update AGENTS.md' instruction signal #auto-dispatch #bug ref:GH#41558
+
+- [x] t19573 quality: fix ShellCheck 0.12 SC2337 pipefail grep -q races blocking the v3.39.339 release preflight #bug #interactive tier:simple ref:GH#41625 -> [todo/tasks/t19573-brief.md] pr:#41627 logged:2026-12-06 completed:2026-12-06
