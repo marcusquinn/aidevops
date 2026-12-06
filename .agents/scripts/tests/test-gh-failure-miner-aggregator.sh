@@ -6,9 +6,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 HELPER="${SCRIPT_DIR}/../gh-failure-miner-helper.sh"
+EVENTS_LIB="${SCRIPT_DIR}/../gh-failure-miner-events.sh"
+SIGNATURE_LIB="${SCRIPT_DIR}/../gh-failure-miner-signature.sh"
 
 # shellcheck disable=SC1090
-source <(sed -n '/^is_aggregator_symptom_failure()/,/^}/p' "$HELPER")
+source <(sed -n '/^is_aggregator_symptom_failure()/,/^}/p' "$EVENTS_LIB")
 
 GENERIC='##[error]Process completed with exit code 1.'
 TWO='[{"name":"ci / check (python)","details_url":"https://github.com/o/r/actions/runs/100/job/1"},{"name":"ci / gate","details_url":"https://github.com/o/r/actions/runs/100/job/2"}]'
