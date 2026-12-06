@@ -95,14 +95,11 @@ def prune_legacy(connection, max_seconds=20, max_rows=5000):
     Returns pruned/retained/deferred counts; deferred rows were not examined
     because the time or row bound was reached.
     """
-    import os
     import time
     counts = {"pruned": 0, "retained": 0, "deferred": 0}
-    if connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
-                          (LEGACY_TABLE,)).fetchone() is None:
+    if not _table_exists(connection, LEGACY_TABLE):
         return counts
-    has_owners = connection.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'worktree_owners'").fetchone() is not None
+    has_owners = _table_exists(connection, "worktree_owners")
     deadline = time.monotonic() + max_seconds
     listings = {}
     rows = connection.execute("SELECT path, record FROM worktree_creation_backends").fetchall()
@@ -110,28 +107,44 @@ def prune_legacy(connection, max_seconds=20, max_rows=5000):
         if index >= max_rows or time.monotonic() > deadline:
             counts["deferred"] = len(rows) - index
             break
-        keep = os.path.lexists(path) or _is_restore_slot(path)
-        if not keep and has_owners:
-            keep = connection.execute("SELECT 1 FROM worktree_owners WHERE worktree_path = ?",
-                                      (path,)).fetchone() is not None
-        common = None
-        if not keep:
-            try:
-                common = json.loads(raw)["identity"]["common"]
-                keep = not isinstance(common, str) or not os.path.isabs(common)
-            except (ValueError, KeyError, TypeError):
-                keep = True
-        if not keep:
-            if common not in listings:
-                listings[common] = _git_worktree_paths(common)
-            listed = listings[common]
-            keep = listed is None or path in listed or os.path.normpath(path) in listed
-        if keep:
-            counts["retained"] += 1
-        else:
+        if _removable(connection, path, raw, has_owners, listings):
             connection.execute(REGISTRATION_SQL[LEGACY_TABLE][1], (path,))
             counts["pruned"] += 1
+        else:
+            counts["retained"] += 1
     return counts
+
+
+def _table_exists(connection, name):
+    return connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                              (name,)).fetchone() is not None
+
+
+def _record_common(raw):
+    """The record's absolute git common dir, or None when it is not provable."""
+    import os
+    try:
+        common = json.loads(raw)["identity"]["common"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return common if isinstance(common, str) and os.path.isabs(common) else None
+
+
+def _removable(connection, path, raw, has_owners, listings):
+    """True only when every prune condition holds; any doubt keeps the row."""
+    import os
+    if os.path.lexists(path) or _is_restore_slot(path):
+        return False
+    if has_owners and connection.execute("SELECT 1 FROM worktree_owners WHERE worktree_path = ?",
+                                         (path,)).fetchone() is not None:
+        return False
+    common = _record_common(raw)
+    if common is None:
+        return False
+    if common not in listings:
+        listings[common] = _git_worktree_paths(common)
+    listed = listings[common]
+    return listed is not None and path not in listed and os.path.normpath(path) not in listed
 
 
 def main(argv):
