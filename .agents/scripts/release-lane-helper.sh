@@ -239,6 +239,8 @@ _release_lane_write() {
 	local head_rc=0
 	local write_rc=0
 	local attempt=0
+	# Every successful phase/ownership step renews the executor's remote lease.
+	state_json=$(jq -c --arg now "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" '.lease_at=$now' <<<"$state_json") || return 1
 	if [[ -z "$parent" ]]; then
 		parent=$(_release_lane_api parent-read true "repos/${repo}/git/ref/heads/main" --jq '.object.sha // empty') || return $?
 	fi
