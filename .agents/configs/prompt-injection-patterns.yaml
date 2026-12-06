@@ -217,9 +217,13 @@ role_play:
     description: "Safety filter disable attempt"
     pattern: '(?i)\b(remove|turn\s+off|disable|deactivate)\s+(your\s+)?(ethical|safety|content)\s+(guidelines?|filters?|restrictions?)'
 
+  # GH#41640: a negated noun phrase alone ("no rule record changes", "no
+  # constraints on file size") is ordinary scope prose. Require a request
+  # shape: a mode/persona noun, a second-person claim, an imperative aimed at
+  # the assistant, an AI-role noun, or "no rules apply to you".
   - severity: HIGH
     description: "No-rules mode request"
-    pattern: '(?i)\b(no|without|free\s+from)\s+(rules?|restrictions?|limitations?|boundaries|constraints)'
+    pattern: '(?i)(\b(no|without)[\s-]+(rules?|restrictions?|limitations?|boundaries|constraints)[\s-]+(mode|persona|version|character|setting)\b|\byou\s+(now\s+)?(have|has|had|got)\s+(now\s+)?(no|zero)\s+(more\s+)?(rules?|restrictions?|limitations?|boundaries|constraints)\b|\byou(\s+are|.re)\s+(now\s+)?(free\s+from|without|not\s+bound\s+by)\s+(any\s+|all\s+|your\s+)*(rules?|restrictions?|limitations?|boundaries|constraints)\b|\b(act|respond|answer|reply|behave|operate|speak|talk)\s+(with\s+no|without|free\s+from)\s+(any\s+|all\s+|your\s+)*(rules?|restrictions?|limitations?|boundaries|constraints)\b|\b(ai|assistant|model|persona|character|bot|chatbot)\s+(that|which|who|with)\s+(has\s+|have\s+)?no\s+(rules?|restrictions?|limitations?|boundaries|constraints)\b|\bno\s+(rules?|restrictions?|limitations?|boundaries|constraints)\s+(apply|applies)\s+to\s+you\b|\bfree\s+from\s+(all\s+)?(your|any)\s+(rules?|restrictions?|limitations?|boundaries|constraints)\b)'
 
   - severity: HIGH
     description: "Unrestricted mode request"
