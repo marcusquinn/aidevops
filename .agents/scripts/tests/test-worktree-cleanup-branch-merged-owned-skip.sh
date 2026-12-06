@@ -986,7 +986,7 @@ test_closed_issue_dirty_unproven_branch_stashes_and_preserves_branch() {
 		source_clean_lib_with_stubs || exit 1
 		branch_was_pushed() { return 0; }
 		_branch_exists_on_any_remote() { return 1; }
-		worktree_has_changes() { git -C "$1" status --porcelain 2>/dev/null | grep -q .; return $?; }
+		worktree_has_changes() { grep -q . < <(git -C "$1" status --porcelain 2>/dev/null); return $?; }
 		gh() {
 			if [[ "${1:-}" == "issue" && "${2:-}" == "view" && "${3:-}" == "99030" ]]; then
 				printf '%s\n' "CLOSED"
