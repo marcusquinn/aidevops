@@ -1,0 +1,147 @@
+---
+description: Chat agent — an AI team member in Nextcloud Talk (@mention it in a channel) backed by one persistent OpenCode session per channel, with sandboxed file access, launchd persistence, stall recovery and provisioned project channels
+mode: subagent
+tools:
+  read: true
+  write: false
+  edit: false
+  bash: true
+  glob: false
+  grep: false
+  webfetch: false
+  task: false
+---
+
+<!-- SPDX-License-Identifier: MIT -->
+<!-- SPDX-FileCopyrightText: 2025-2026 Marcus Quinn -->
+
+# Chat Agent (AI team member in team chat)
+
+<!-- AI-CONTEXT-START -->
+
+## Quick Reference
+
+| Item | Value |
+|------|-------|
+| Helper | `chat-agent-helper.sh [setup\|doctor\|install\|uninstall\|start\|stop\|restart\|status\|rooms\|attach\|reconcile\|post\|logs\|sandbox-profile] <profile>` |
+| Daemon | `chat-agent-bridge.mjs` (Node ≥ 22, zero dependencies), wiring `chat-agent-*.mjs` modules: `context` (config, state, clients), `inbox` + `access` + `commands` (mentions, groups, `!status`/`!stop`/`!reset`/`!help`), `turns` + `prompt` (delivery), `watchdog` + `server` (stall and crash recovery), `rooms` (managed channels), adapters `talk`, `push`, `opencode`; `post` is the handoff CLI |
+| Config | `~/.config/aidevops/chat-agent/<profile>.json` (600). No secrets inside: it names aidevops secrets |
+| State, logs | `~/.aidevops/.agent-workspace/chat-agent/<profile>/` (`state.json`, `rooms-index.json`, `logs/`, `transcripts/`) |
+| launchd | `sh.aidevops.chat-agent-<profile>-server` (sandboxed `opencode serve`) and `…-bridge` |
+| Platforms | Nextcloud Talk (an ordinary user account, not a Talk bot). The bridge is split so other chat adapters can be added |
+| Instant delivery | Nextcloud `notify_push` websocket; falls back to polling (20 s without push, 60 s safety poll with push) |
+
+```bash
+chat-agent-helper.sh setup team-ai        # writes a config template; edit it
+aidevops secret set CHAT_AGENT_NC_USER    # the agent's Nextcloud login name
+aidevops secret set CHAT_AGENT_NC_APP_PASSWORD
+chat-agent-helper.sh doctor team-ai       # secrets, login, push, sandbox, paths
+chat-agent-helper.sh install team-ai      # launchd: survives reboots and crashes
+chat-agent-helper.sh status               # all profiles
+```
+
+In chat: `@Team AI <request>`. Also `@Team AI !status`, `!reset` (start a fresh session) and `!help`.
+
+<!-- AI-CONTEXT-END -->
+
+## Design
+
+```text
+Talk channel ──@mention──▶ notify_push websocket / poll ──▶ bridge ──prompt_async──▶ opencode serve (sandboxed)
+     ▲                                                        │  one session per channel
+     └──────────────── reply (Markdown, file links) ◀─────────┘  watchdog: stall → resume → re-run
+```
+
+- **The agent is a team member, not a bot.** It has its own Nextcloud user, so it can be @mentioned, added to channels, given file/calendar/task/contact shares, and its actions are attributable. Give each machine running it its own user (for example "Claudia", "Amelia"), so the name also shows which machine answered.
+- **One OpenCode session per channel.** The session is the channel's long-running memory, and OpenCode auto-compaction keeps it bounded. Requests in different channels run in parallel, up to `maxConcurrent`; mentions in a busy channel queue and run as the next turn.
+- **Incremental context, never re-sent.** The bridge records the last message ID it delivered to each session. A turn delivers every channel message since the previous turn, not only mentions, once, then names the mention(s) to answer. The first turn bootstraps with the channel history. A chunk over `chunkMaxChars` is written to `transcripts/` and the newest part is inlined with the file path. Compacted history is therefore never pasted again, and the agent always sees what was said before the latest mention.
+- **Answers only on @mention.** Plain messages are context for the next turn. Direct (one-to-one) conversations count as mentions when `directMessages` is true.
+- **Authorisation by group.** `allowGroups` lists the Nextcloud groups that may make requests, and other users get a polite refusal. The agent account usually cannot list group members, so membership comes from `users` (static map) or `roles` in the provisioner output. Finer rules (who may request client email, for example) belong in the system prompt file and the agent's guidance.
+- **Headless and non-interactive.** The server runs with `AIDEVOPS_HEADLESS=1`. The question tool is denied (the agent states what it needs in its reply). Sessions are created with `opencode.permission` (default: allow all but `question`) and any pending permission request is approved once, so nothing hangs waiting for a human. The sandbox, not prompts, is the file boundary.
+- **File links.** Make the system prompt require a clickable link for every file or folder a reply mentions, so readers go straight to what needs attention: `` - [Site plan.pdf](https://cloud.example.com/f/<fileid>) · `/local/sync/path/Site plan.pdf` ``. Talk renders the Markdown link; the local path serves people who work in Finder. Use `/f/<fileid>` links: they open for every user who already has access to the file, whereas path-based Files URLs differ between accounts because shares mount at different paths. A link grants no access by itself, so share the folders with the channel's groups (or keep the agent's work inside folders they already share). Give the agent a small lookup script (WebDAV `PROPFIND` with `<oc:fileid/>`, `Depth: 0`, one call for all paths) and tell it to run it just before replying; new files have IDs only after the sync client uploads them. `pathMap` maps the agent's Nextcloud folders to local sync paths, so files shared in a channel show both forms in the turn context.
+
+### Reliability
+
+| Failure | Handling |
+|---------|----------|
+| Reboot / crash | launchd `RunAtLoad` + `KeepAlive`. State is saved atomically; a room token is persisted the moment the room is created, so a crash never duplicates channels |
+| Bridge restarted mid-turn | In-flight turns are in `state.json`; the new bridge resumes watching and posts the answer |
+| OpenCode server down at turn start | Mentions are re-queued with backoff (30 s doubling to 10 min); after 3 failures the channel is told the agent is retrying |
+| Server killed mid-turn | Watchdog sees the run end without a reply and resumes the session (continue where you left off, then reply), up to `maxResumes`, then re-runs from the queued mentions |
+| Session stalls (no progress) | `stallMinutes` (12), `toolStallMinutes` (60, long tool runs such as renders), `retryStallMinutes` (45, provider retry). Abort → resume. A progress notice is posted after `progressNoticeMinutes` |
+| Server unhealthy > `serverDownRestartSeconds` | Bridge kickstarts the server's launchd job |
+| External volume not mounted after boot | `run-server` exits until every `sandbox.allowPaths` entry exists; launchd retries every 30 s |
+| Push socket lost | Reconnects with backoff; the poll keeps mentions flowing |
+
+### Sandbox (macOS)
+
+`sandbox.enabled` wraps `opencode serve` (and so every tool it runs, including Blender or other CLIs) in `sandbox-exec`:
+
+- `protectRoots`: trees where only `allowPaths` may be read or written (for example the whole Nextcloud sync root, with the project folders allowed).
+- `denyWritePaths`: always read-only (`~/.ssh`, keychains, the deployed agents tree).
+- Everything else follows the user's normal permissions, so tools, caches and the repo work unchanged.
+
+`chat-agent-helper.sh sandbox-profile <profile>` prints the generated profile; `doctor` compiles it. Seatbelt is a macOS mechanism. On Linux, run the server as a dedicated user with group-scoped folder access instead.
+
+## Setup (Nextcloud)
+
+1. **Create the agent user** (admin): display name such as "Team AI", member of no privileged groups. Sign in once as it and create an app password (Settings → Security → Devices & sessions). Store both with `aidevops secret set`.
+2. **Share what it needs** as that user's shares: project folders (edit), calendars and task lists (CalDAV), a shared address book (CardDAV). Notes app: set its `notesPath` to the shared notes folder (`PUT /apps/notes/api/v1/settings`). A folder that already contains shares cannot be re-shared (HTTP 403); files posted in channels the agent belongs to are shared with it automatically.
+3. **Enable notify_push** for instant mentions (below). Without it the agent still works, polling every 20 s.
+4. **Configure the profile** (`chat-agent-helper.sh setup <profile>`): `nextcloud.url`, secret names, `opencode.workdir` (the repo whose agents and guidance the sessions should use), `opencode.agent`, `opencode.model`, `systemPromptFile` (role, scope, response style, authorisation rules, the file-link rule above), `allowGroups`, `pathMap`, `sandbox`.
+5. `doctor`, then `install`. Add the agent user to channels; it answers @mentions there.
+
+On a dedicated machine use launchd user agents with automatic login, or the jobs start only after someone logs in.
+
+### Provisioned channels (optional)
+
+`reconcile.command` runs a provisioner every `reconcile.intervalMinutes` (and on `chat-agent-helper.sh reconcile`). It prints JSON:
+
+```json
+{
+  "roles": {"alice": ["Directors"], "bob": ["Editor"]},
+  "rooms": [{
+    "key": "project-412879",
+    "name": "Rose Cottage",
+    "description": "Rose Cottage, St Martin",
+    "participants": [{"type": "group", "id": "Directors"}, {"type": "group", "id": "Editor"}],
+    "bots": ["Daily Digest"],
+    "state": "active",
+    "context": "Project folder: Client Projects/2. Open/Rose Cottage (local: …)"
+  }]
+}
+```
+
+The bridge creates a group channel per `key` (the agent becomes moderator), renames it when `name` changes, adds participants, enables the named Talk bots (the bot must be in state "enabled", not "no-setup": `occ talk:bot:state <id> 1`), and gives each session its `context`. `state: "archived"` makes the channel read-only. Nextcloud Talk archiving is per user, so it hides the channel only for the agent; also mark archived names (for example a ✓ prefix) so people can see the state. Channels are not created for keys that are already archived. Key on something stable, such as the Nextcloud file ID of a project folder, so renamed or moved folders keep their channel. `rooms-index.json` maps keys to tokens for other tools, for example posting each project's lines of a daily digest into its own channel.
+
+### notify_push on Cloudron
+
+Cloudron's Nextcloud package ships the `notify_push` app but not its daemon, and its nginx config is generated. `cloudron-nextcloud-notify-push-heal.sh` runs the app's own static binary in a sidecar container on the `cloudron` network:
+
+1. Per instance, create a Cloudron **App Proxy** (`io.cloudron.builtin.appproxy`) at a push subdomain (for example `cloud-push.example.com`) pointing at `http://127.0.0.1:<port>`, with SSO **off**. If Cloudflare proxies DNS, websocket upgrades must pass, or use DNS-only.
+2. Copy the script to the server (for example `/root/nc-notify-push/`) and write `instances.conf`: `<app-container-id> <host-port> <https-push-origin>` per line.
+3. Run it, then cron it (`*/10 * * * * root /root/nc-notify-push/nc-notify-push-heal.sh # aidevops: notify_push heal`). It installs/enables the app, recreates the sidecar when DB/Redis credentials, the binary or the IP change (Cloudron updates and restores do this), re-asserts `trusted_proxies`/`trusted_domains`, and registers the endpoint.
+4. Verify: `occ notify_push:self-test`, then `chat-agent-helper.sh doctor <profile>` reports "notify_push websocket advertised". Capabilities show `notify_push` only to authenticated users.
+
+The sidecar talks to the app container directly because Cloudron's nginx overwrites `X-Forwarded-For`, which fails notify_push's trusted-proxy check.
+
+## Operations
+
+```bash
+chat-agent-helper.sh status [profile]            # processes, heartbeat, channels, in-flight, queued
+chat-agent-helper.sh logs <profile> bridge 100   # or: server
+chat-agent-helper.sh rooms <profile>             # channel → session map
+chat-agent-helper.sh attach <profile> [token]    # open a channel's session in the OpenCode TUI
+chat-agent-helper.sh restart <profile> [bridge|server]
+chat-agent-helper.sh post <profile> "<channel name|token|key>" summary.md   # handoff into a channel
+```
+
+**Handoffs.** To continue work from a local OpenCode session in chat, have that session write a summary (done, in progress, next steps, key paths) and `post` it. The message appears in the channel under the agent's name; the channel's session receives it as context on its next turn (it never starts a turn itself). Mechanism: the bridge tags its own replies with a `chat-agent-bridge-` `referenceId` and leaves only those out of transcripts.
+
+Moving to another machine: install aidevops, copy the profile config, set the secrets (prefer a new Nextcloud user for the new machine), `install`, then `uninstall` on the old machine. Sessions are per machine; on the new one each channel bootstraps from its history.
+
+## Related
+
+- `services/communications/nextcloud-talk.md`: Talk APIs, bots and webhooks
+- `services/hosting/cloudron.md`: Cloudron apps and App Proxy
+- `reference/secret-handling.md`: `aidevops secret`
