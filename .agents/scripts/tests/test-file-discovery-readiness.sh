@@ -16,6 +16,13 @@ trap cleanup EXIT
 
 # shellcheck source=../file-discovery-readiness.sh
 source "$READINESS_LIB"
+# shellcheck source=./lib/test-path-sandbox-lib.sh
+source "${SCRIPT_DIR}/lib/test-path-sandbox-lib.sh"
+
+# fd and fdfind are absent from this PATH on every host layout; bash serves
+# the fixture scripts' env shebang, the rest serve the shim and cleanup.
+SANDBOX_BIN="${TEST_ROOT}/sandbox-bin"
+test_path_sandbox "$SANDBOX_BIN" bash ln mkdir rm
 
 assert_equal() {
 	local expected="$1"
@@ -41,7 +48,7 @@ assert_contains() {
 	return 0
 }
 
-missing_state=$(PATH="/usr/bin:/bin" aidevops_fd_state || true)
+missing_state=$(PATH="${SANDBOX_BIN}" aidevops_fd_state || true)
 assert_equal "missing" "$missing_state" "missing fd is reported"
 
 mkdir -p "$TEST_ROOT/fdfind-only" "$TEST_ROOT/fd-ready" "$TEST_ROOT/shims"
@@ -49,13 +56,13 @@ printf '#!/usr/bin/env bash\nprintf "fd 10.0.0\\n"\n' >"$TEST_ROOT/fdfind-only/f
 printf '#!/usr/bin/env bash\nprintf "fd 10.0.0\\n"\n' >"$TEST_ROOT/fd-ready/fd"
 chmod +x "$TEST_ROOT/fdfind-only/fdfind" "$TEST_ROOT/fd-ready/fd"
 
-compatibility_state=$(PATH="$TEST_ROOT/fdfind-only:/usr/bin:/bin" aidevops_fd_state)
+compatibility_state=$(PATH="$TEST_ROOT/fdfind-only:${SANDBOX_BIN}" aidevops_fd_state)
 assert_equal "compatibility" "$compatibility_state" "fdfind-only state is distinguished"
 
-ready_state=$(PATH="$TEST_ROOT/fd-ready:/usr/bin:/bin" aidevops_fd_state)
+ready_state=$(PATH="$TEST_ROOT/fd-ready:${SANDBOX_BIN}" aidevops_fd_state)
 assert_equal "ready" "$ready_state" "fd command is ready"
 
-PATH="$TEST_ROOT/fdfind-only:/usr/bin:/bin"
+PATH="$TEST_ROOT/fdfind-only:${SANDBOX_BIN}"
 export PATH
 AIDEVOPS_FD_SHIM_DIR="$TEST_ROOT/shims"
 export AIDEVOPS_FD_SHIM_DIR
@@ -65,7 +72,7 @@ assert_equal "fd 10.0.0" "$(fd --version)" "compatibility command delegates to f
 
 mkdir -p "$TEST_ROOT/occupied"
 printf 'preserve-user-file\n' >"$TEST_ROOT/occupied/fd"
-PATH="$TEST_ROOT/fdfind-only:/usr/bin:/bin"
+PATH="$TEST_ROOT/fdfind-only:${SANDBOX_BIN}"
 AIDEVOPS_FD_SHIM_DIR="$TEST_ROOT/occupied"
 export PATH AIDEVOPS_FD_SHIM_DIR
 if aidevops_ensure_fd_command; then
@@ -92,11 +99,11 @@ check_cmd() {
 
 # shellcheck source=../aidevops-cli/aidevops-status-lib.sh
 source "${SCRIPT_DIR}/../aidevops-cli/aidevops-status-lib.sh"
-missing_output=$(PATH="/usr/bin:/bin" _status_file_discovery_readiness)
+missing_output=$(PATH="${SANDBOX_BIN}" _status_file_discovery_readiness)
 assert_contains "fd - not installed" "$missing_output" "status reports missing fd with remediation"
-compatibility_output=$(PATH="$TEST_ROOT/fdfind-only:/usr/bin:/bin" _status_file_discovery_readiness)
+compatibility_output=$(PATH="$TEST_ROOT/fdfind-only:${SANDBOX_BIN}" _status_file_discovery_readiness)
 assert_contains "fdfind is installed but the required fd command is unavailable" "$compatibility_output" "status reports fdfind compatibility gap"
-ready_output=$(PATH="$TEST_ROOT/fd-ready:/usr/bin:/bin" _status_file_discovery_readiness)
+ready_output=$(PATH="$TEST_ROOT/fd-ready:${SANDBOX_BIN}" _status_file_discovery_readiness)
 assert_contains "SUCCESS: fd" "$ready_output" "status reports ready fd command"
 
 printf 'PASS: file-discovery readiness contract\n'
