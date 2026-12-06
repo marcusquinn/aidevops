@@ -175,6 +175,28 @@ Consequently, a missing launcher contract (including the original #41508 attempt
 still requires the existing owning-host recovery path. Timestamp fallback never
 confers the new contract or makes a legacy executor safe to recover remotely.
 
+### Claimed-then-failed fenced attempts (GH#41636)
+
+The claim writes `tag` before version-manager runs. When version-manager then
+exits non-zero, the parent writes `reconcile-required` and keeps that tag, so
+`tag` alone proves nothing was published. The executor host's authorized
+same-source retry (`aidevops release <type> <pr> incremental`) treats
+`phase == reconcile-required`, `preparing_contract == fenced-preparing/v1` and
+`tag == intended_tag` as a failed pre-publication lane only when all of these hold:
+
+- the recorded executor is observed dead on this host;
+- the failure evidence's `attempted_tag` equals the lane tag;
+- the remote tag, GitHub release, npm and Homebrew versions are absent; and
+- the staging ref, the `chore/release-<tag>-provenance` branch and every PR from
+  that branch are also absent.
+
+The reopen CAS rotates the token, nulls `tag`, drops `intended_tag` and
+`preparing_contract` (kept as `prepublication_recovery.fenced_claim_tag`), and
+re-arms a fresh contract on the next launch. A lane still in
+`publication-committing` (a crash rather than a failed exit) remains
+reconcile-only. `reconcile` alone cannot resolve this shape, because it has no
+tag to find.
+
 ### Foreign-host failed pre-publication recovery (GH#41598)
 
 A failed attempt reopened by `release_lane_reopen_failed_prepublication` sits in
