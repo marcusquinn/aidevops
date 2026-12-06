@@ -28,13 +28,16 @@ Usage: workflow-script-probe-helper.sh <workflow.yml> [options] <target>...
 Options:
   --event <issues|pull_request>  Event kind (default: issues)
   --action <name>                Payload action (default: opened)
-  --step <N>                     1-based `script: |` step to replay (default: 1)
+  --step <N>                     1-based `script: |` block to replay (default: 1)
   --repo <owner/repo>            Repository for payloads (default: current gh repo)
   --env KEY=VALUE                Env var for the script (repeatable)
   -h, --help                     Show this help
 
 Targets are issue/PR numbers; append :fresh to clear labels before replay.
 Reads use gh api; writes are captured, never sent.
+Run only trusted workflow JavaScript: this is a client adapter, not a sandbox.
+Only context, github, core and captured console logging are supported;
+Actions expressions and bundled globals (require, exec, glob) are not evaluated.
 EOF
 	return 0
 }
@@ -100,12 +103,12 @@ main() {
 	if [[ "$event" != "issues" && "$event" != "pull_request" ]]; then
 		_wsp_die "--event must be issues or pull_request" || return 2
 	fi
-	if ! [[ "$step" =~ ^[0-9]+$ ]]; then
+	if ! [[ "$step" =~ ^[1-9][0-9]*$ ]]; then
 		_wsp_die "--step must be a positive integer" || return 2
 	fi
 	local t
 	for t in "${targets[@]}"; do
-		if ! [[ "$t" =~ ^[0-9]+(:fresh)?$ ]]; then
+		if ! [[ "$t" =~ ^[1-9][0-9]*(:fresh)?$ ]]; then
 			_wsp_die "invalid target (expected N or N:fresh): $t" || return 2
 		fi
 	done

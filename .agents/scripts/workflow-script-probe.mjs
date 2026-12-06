@@ -7,6 +7,7 @@
 // Target: N or N:fresh (labels cleared). Output: one JSON line per target.
 import fs from 'node:fs';
 import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 
 const [workflow, slug, event, action, stepArg, ...targets] = process.argv.slice(2);
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -19,10 +20,10 @@ function fail(message) {
 const indentOf = line => line.length - line.trimStart().length;
 
 function extractScript(text, stepNumber) {
-  const lines = text.split('\n');
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
   const starts = [];
   lines.forEach((line, i) => {
-    if (/^\s*script:\s*[|>][-+]?\s*$/.test(line)) starts.push(i);
+    if (/^ {10}script:\s*\|[-+]?\s*(?:#.*)?$/.test(line)) starts.push(i);
   });
   if (starts.length === 0) fail('no `script: |` step found in workflow');
   if (!Number.isInteger(stepNumber) || stepNumber < 1 || stepNumber > starts.length) {
@@ -35,7 +36,7 @@ function extractScript(text, stepNumber) {
   while (begin > 0 && !(/^\s*-\s/.test(lines[begin]) && indentOf(lines[begin]) < keyIndent)) begin--;
   const stepLines = lines.slice(begin, at + 1).join('\n');
   const uses = /uses:\s*(\S+)/.exec(stepLines);
-  if (!uses || !uses[1].startsWith('actions/github-script')) {
+  if (!uses || !/^actions\/github-script@\S+$/.test(uses[1])) {
     fail(`step ${stepNumber} is not actions/github-script (uses: ${uses ? uses[1] : 'none'})`);
   }
   const body = [];
@@ -49,6 +50,9 @@ function extractScript(text, stepNumber) {
 }
 
 function ghGet(route) {
+  if (!/^\/?[A-Za-z0-9][A-Za-z0-9_./%?=&,+~-]*$/.test(route)) {
+    throw new Error('expected a relative GitHub API endpoint, not a URL or option');
+  }
   const out = execFileSync('gh', ['api', '-X', 'GET', route.replace(/^\//, '')], {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -60,17 +64,18 @@ function expandRoute(route, params, ctx) {
   const path = route.replace(/\{(\w+)\}/g, (_, key) => {
     const value = key === 'owner' ? ctx.owner : key === 'repo' ? ctx.repo : rest[key];
     delete rest[key];
-    if (value === undefined) fail(`route ${route} missing param ${key}`);
+    if (value === undefined) throw new Error(`route ${route} missing param ${key}`);
     return encodeURIComponent(value);
   });
   const query = Object.entries(rest)
     .filter(([, v]) => v !== undefined && v !== null && typeof v !== 'object')
     .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
-  return query ? `${path}?${query}` : path;
+  return query ? `${path}${path.includes('?') ? '&' : '?'}${query}` : path;
 }
 
 const READ_ROUTES = {
   'issues.get': '/repos/{owner}/{repo}/issues/{issue_number}',
+  'issues.getLabel': '/repos/{owner}/{repo}/labels/{name}',
   'issues.listComments': '/repos/{owner}/{repo}/issues/{issue_number}/comments',
   'issues.listLabelsOnIssue': '/repos/{owner}/{repo}/issues/{issue_number}/labels',
   'issues.listForRepo': '/repos/{owner}/{repo}/issues',
@@ -83,9 +88,7 @@ const READ_ROUTES = {
 };
 
 function digest(text) {
-  let h = 0;
-  for (const ch of String(text)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  return h.toString(16).padStart(8, '0');
+  return createHash('sha256').update(String(text)).digest('hex');
 }
 
 function summarise(writes) {
@@ -113,7 +116,9 @@ async function probe(target, script) {
   const failures = [];
   const result = {target, writes: null, warnings, errors};
   try {
-    if (!Number.isInteger(number)) throw new Error(`invalid target ${target}`);
+    if (!/^[1-9]\d*(?::fresh)?$/.test(target) || !Number.isSafeInteger(number)) {
+      throw new Error(`invalid target ${target}`);
+    }
     const kind = event === 'pull_request' ? 'pull_request' : 'issue';
     const payloadObject = ghGet(`repos/${slug}/${kind === 'issue' ? 'issues' : 'pulls'}/${number}`);
     if (flag === 'fresh') payloadObject.labels = [];
@@ -139,10 +144,16 @@ async function probe(target, script) {
       return {data: ghGet(expandRoute(match[2], params, context.repo))};
     }};
     const core = {warning: m => warnings.push(String(m)), error: m => errors.push(String(m)),
-      info: () => {}, notice: () => {}, debug: () => {}, setFailed: m => errors.push(String(m)),
+      info: () => {}, notice: () => {}, debug: () => {}, setFailed: m => {
+        errors.push(String(m));
+        failures.push(String(m));
+      },
       setOutput: () => {}};
+    // Workflow logs must not contaminate the JSON-lines evidence stream.
+    const quietConsole = {log: () => {}, info: () => {}, debug: () => {},
+      warn: core.warning, error: core.error};
     try {
-      await new AsyncFunction('context', 'github', 'core', script)(context, github, core);
+      await new AsyncFunction('context', 'github', 'core', 'console', script)(context, github, core, quietConsole);
     } catch (error) {
       const message = String(error && error.message || error);
       const missing = /(\w+) is not defined/.exec(message);
@@ -152,7 +163,11 @@ async function probe(target, script) {
       errors.push(text);
       failures.push(text);
     }
-    if (refused.length) failures.push('refused non-GET github.request');
+    for (const route of refused) {
+      const message = `refused non-GET github.request: ${route}`;
+      if (!errors.includes(message)) errors.push(message);
+      failures.push(message);
+    }
     result.writes = summarise(writes);
   } catch (error) {
     const text = String(error && error.message || error).split('\n')[0];
@@ -163,6 +178,8 @@ async function probe(target, script) {
 }
 
 if (!workflow || !slug || targets.length === 0) fail('missing arguments');
+if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(slug)) fail('expected owner/repo');
+if (!['issues', 'pull_request'].includes(event)) fail('event must be issues or pull_request');
 const script = extractScript(fs.readFileSync(workflow, 'utf8'), Number(stepArg));
 let failed = false;
 for (const target of targets) {
