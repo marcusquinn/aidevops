@@ -5,6 +5,7 @@
 import datetime as dt
 import html
 import re
+import time
 
 
 def _valid_month_totals(points, through, expected_total):
@@ -96,17 +97,23 @@ class TransientFetchError(FetchError):
 
 
 MAX_CONTRIBUTION_REQUESTS = 120  # identity + batches + split retries; bounded
+# Stop retrying well inside the managed runner's 300s limit (one request can take up to 60s)
+# so README statistics still publish when the chart cannot finish.
+MAX_CONTRIBUTION_SECONDS = 200
 
 
 class RequestBudget:
     """Bound total GraphQL requests per refresh so hourly retries stay cheap."""
 
-    def __init__(self, limit=MAX_CONTRIBUTION_REQUESTS):
+    def __init__(self, limit=MAX_CONTRIBUTION_REQUESTS, seconds=MAX_CONTRIBUTION_SECONDS):
         self.remaining = limit
+        self.deadline = time.monotonic() + seconds
 
     def spend(self):
         if self.remaining <= 0:
             raise FetchError("Contribution request budget exhausted")
+        if time.monotonic() > self.deadline:
+            raise FetchError("Contribution time budget exhausted")
         self.remaining -= 1
 
 
