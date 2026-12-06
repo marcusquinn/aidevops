@@ -28,6 +28,7 @@ from worker_lifecycle.reclaim import host  # noqa: E402
 from worker_lifecycle.reclaim import progress  # noqa: E402
 from worker_lifecycle.reclaim import review  # noqa: E402
 from worker_lifecycle.reclaim import sweep as reclaim  # noqa: E402
+from worker_lifecycle.reclaim import trash as trash_module  # noqa: E402
 from worker_lifecycle.storage import LifecycleRegistry  # noqa: E402
 
 SLUG = "fixture/repo"
@@ -423,6 +424,24 @@ class EvidenceTests(GitFixture):
         removed, detail = host.remove(self.worktree, host.nothing_to_lose, no_owner)
         self.assertTrue(removed, detail)
         self.assertFalse(self.worktree.exists())
+
+    def test_removal_trashes_in_constant_time_and_the_reaper_deletes(self):
+        # GH#41612: rename into the trash and deregister at once; delete later.
+        removed, detail = host.remove(self.worktree, host.nothing_to_lose, no_owner)
+        self.assertEqual((removed, detail), (True, "removed"))
+        trash = self.root / trash_module.TRASH_NAME
+        self.assertEqual(len(list(trash.iterdir())), 1)
+        listed = git(self.canonical, "worktree", "list", "--porcelain").stdout
+        self.assertNotIn(str(self.worktree), listed)
+        self.assertNotIn(trash, progress.listing(self.root))
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "keep.txt").write_text("keep\n", encoding="utf-8")
+        (next(trash.iterdir()) / "link").symlink_to(outside, target_is_directory=True)
+        receipt = trash_module.reap(self.root)
+        self.assertEqual((receipt["reaped"], receipt["failed"]), (1, 0), receipt)
+        self.assertEqual(list(trash.iterdir()), [])
+        self.assertTrue((outside / "keep.txt").exists())
 
     def test_refuses_removal_when_an_owner_appeared_after_judgement(self):
         removed, detail = host.remove(self.worktree, host.nothing_to_lose,
