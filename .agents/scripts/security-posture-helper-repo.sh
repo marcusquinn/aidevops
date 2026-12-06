@@ -171,17 +171,24 @@ _rulesets_pr_gating_state() {
 		pull_request_count=$(jq -r '[.rules[]? | select(.type == "pull_request")] | length' <<<"$detail" 2>/dev/null) || pull_request_count="0"
 		approval_count=$(jq -r '[.rules[]? | select(.type == "pull_request") | (.parameters.required_approving_review_count // 0)] | max // 0' <<<"$detail" 2>/dev/null) || approval_count="0"
 		status_count=$(jq -r '[.rules[]? | select(.type == "required_status_checks") | (.parameters.required_status_checks // []) | length] | add // 0' <<<"$detail" 2>/dev/null) || status_count="0"
-		bypass_count=$(jq -r '(.bypass_actors // []) | length' <<<"$detail" 2>/dev/null) || bypass_count="0"
+		# Non-admin tokens (REST detail and the GraphQL fallback) omit bypass
+		# actors; absence is unknown, not "no bypass actors" (GH#41519).
+		bypass_count=$(jq -r --arg unknown "$SECURITY_POSTURE_UNKNOWN" \
+			'if .bypass_actors == null then $unknown else (.bypass_actors | length) end' <<<"$detail" 2>/dev/null) || bypass_count="$SECURITY_POSTURE_UNKNOWN"
 
 		[[ "$pull_request_count" =~ ^[0-9]+$ ]] || pull_request_count="0"
 		[[ "$approval_count" =~ ^[0-9]+$ ]] || approval_count="0"
 		[[ "$status_count" =~ ^[0-9]+$ ]] || status_count="0"
-		[[ "$bypass_count" =~ ^[0-9]+$ ]] || bypass_count="0"
+		[[ "$bypass_count" =~ ^[0-9]+$ ]] || bypass_count="$SECURITY_POSTURE_UNKNOWN"
 
 		[[ "$pull_request_count" -gt 0 ]] && pull_requests=1
 		[[ "$approval_count" -gt 0 ]] && reviews=1
 		[[ "$status_count" -gt 0 ]] && checks=1
-		[[ "$bypass_count" -gt 0 ]] && bypass=1
+		if [[ "$bypass_count" == "$SECURITY_POSTURE_UNKNOWN" ]]; then
+			[[ "$bypass" == "1" ]] || bypass="$SECURITY_POSTURE_UNKNOWN"
+		elif [[ "$bypass_count" -gt 0 ]]; then
+			bypass=1
+		fi
 	done <<<"$ruleset_details"
 
 	printf '%s\t%s\t%s\t%s\t%s\n' "$protected" "$pull_requests" "$reviews" "$checks" "$bypass"
@@ -389,7 +396,10 @@ _report_rulesets_bypass_requirement() {
 	local public_admin="$1"
 	local rulesets_bypass="$2"
 
-	if [[ "$rulesets_bypass" -eq 1 && "$public_admin" -eq 1 ]]; then
+	if [[ "$rulesets_bypass" == "$SECURITY_POSTURE_UNKNOWN" ]]; then
+		print_skip "Ruleset bypass actors UNKNOWN — current token cannot read them"
+		add_finding "$SEVERITY_INFO" "$CAT_BRANCH_PROTECTION" "Ruleset bypass actors unreadable with current token"
+	elif [[ "$rulesets_bypass" -eq 1 && "$public_admin" -eq 1 ]]; then
 		print_crit "Rulesets define bypass actors on public ADMIN repo"
 		add_finding "$SEVERITY_CRITICAL" "$CAT_BRANCH_PROTECTION" "Rulesets allow bypass actors"
 	elif [[ "$rulesets_bypass" -eq 1 ]]; then
@@ -613,22 +623,24 @@ _ruleset_targets_default_branch() {
 # _graphql_ruleset_details <slug>
 # Emits one compact REST-shaped ruleset object per line from GraphQL
 # repository.rulesets. Write collaborators can read rulesets here when REST
-# returns 403 (GH#41519). Bypass actors need admin and are omitted, matching
-# the REST response a non-admin token receives.
+# returns 403 (GH#41519). Bypass actors need admin and are omitted (null =
+# unknown), matching the REST detail a non-admin token receives. A result
+# with more pages than one query returns fails as unreadable, so a matching
+# ruleset beyond the first page is never reported as absent.
 _graphql_ruleset_details() {
 	local slug="$1"
 	local owner="${slug%%/*}"
 	local name="${slug#*/}"
 	# shellcheck disable=SC2016 # $owner/$name are GraphQL variables, not shell expansions
-	local query='query($owner:String!,$name:String!){repository(owner:$owner,name:$name){rulesets(first:50,includeParents:true){nodes{databaseId name enforcement target conditions{refName{include exclude}} rules(first:50){nodes{type parameters{... on PullRequestParameters{requiredApprovingReviewCount} ... on RequiredStatusChecksParameters{requiredStatusChecks{context integrationId}}}}}}}}}'
+	local query='query($owner:String!,$name:String!){repository(owner:$owner,name:$name){rulesets(first:100,includeParents:true){pageInfo{hasNextPage} nodes{databaseId name enforcement target conditions{refName{include exclude}} rules(first:50){nodes{type parameters{... on PullRequestParameters{requiredApprovingReviewCount} ... on RequiredStatusChecksParameters{requiredStatusChecks{context integrationId}}}}}}}}}'
 
 	[[ -n "$owner" && -n "$name" && "$owner" != "$slug" ]] || return 1
 	gh api graphql -f owner="$owner" -f name="$name" -f query="$query" \
-		--jq '.data.repository.rulesets.nodes // error("unreadable") | .[] | {
+		--jq '.data.repository.rulesets // error("unreadable")
+		| if .pageInfo.hasNextPage then error("incomplete") else .nodes[] end | {
 			id: .databaseId, name: .name,
 			enforcement: (.enforcement | ascii_downcase), target: (.target | ascii_downcase),
 			conditions: {ref_name: {include: (.conditions.refName.include // []), exclude: (.conditions.refName.exclude // [])}},
-			bypass_actors: [],
 			rules: [(.rules.nodes // [])[] | {type: (.type | ascii_downcase), parameters: (
 				if .parameters == null then null
 				else {required_approving_review_count: .parameters.requiredApprovingReviewCount,
@@ -640,8 +652,9 @@ _graphql_ruleset_details() {
 }
 
 # _filter_default_branch_rulesets <ruleset-lines> <default-branch>
-# Keeps active rulesets that target the default branch. Returns 1 when the
-# input holds no rulesets at all, matching the REST "none exist" result.
+# Keeps active branch rulesets that target the default branch (tag and push
+# rulesets never protect a branch). Returns 1 when the input holds no rulesets
+# at all, matching the REST "none exist" result.
 _filter_default_branch_rulesets() {
 	local ruleset_lines="$1"
 	local default_branch="$2"
@@ -650,7 +663,7 @@ _filter_default_branch_rulesets() {
 	[[ -z "$ruleset_lines" ]] && return 1
 	while IFS= read -r detail; do
 		[[ -z "$detail" ]] && continue
-		enforcement=$(jq -r '.enforcement // ""' <<<"$detail" 2>/dev/null) || continue
+		enforcement=$(jq -r 'if .target == "branch" then (.enforcement // "") else "" end' <<<"$detail" 2>/dev/null) || continue
 		[[ "$enforcement" == "$RULESET_ENFORCEMENT_ACTIVE" ]] || continue
 		_ruleset_targets_default_branch "$detail" "$default_branch" || continue
 		printf '%s\n' "$detail"
