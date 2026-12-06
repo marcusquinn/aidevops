@@ -32,6 +32,7 @@ _FULL_LOOP_FAILED_PREPUBLICATION_PHASE="reconcile-required"
 _FULL_LOOP_AGGREGATE_RECOVERY_TAG_REF_PREFIX="refs/tags/"
 _FULL_LOOP_AGGREGATE_RECOVERY_MAIN_BRANCH="main"
 _FULL_LOOP_RECOVERY_STATE_ABSENT="absent"
+
 _FULL_LOOP_RECOVERY_TRUE="true"
 
 # Function groups live in sub-libraries sourced here (large-file split, GH#41585).
