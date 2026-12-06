@@ -25,6 +25,9 @@ _REDIRECT_ENV = (
     "GIT_OBJECT_DIRECTORY", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
     "GIT_TEMPLATE_DIR", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
 )
+# A null-device config file can only remove configuration, so hermetic
+# sandboxes that set it are not redirects (GH#41755).
+_NULL_CONFIG_ENV = frozenset({"GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"})
 _PATH_OPTIONS = frozenset({"--template", "--separate-git-dir"})
 _VALUE_OPTIONS = _PATH_OPTIONS | {"-b", "--initial-branch", "--object-format", "--ref-format"}
 _FLAG_OPTIONS = frozenset({"-q", "--quiet", "--bare", "--no-bare", "--shared"})
@@ -38,6 +41,12 @@ class _Unresolvable(Exception):
 def _require(condition: bool, detail: str) -> None:
     if not condition:
         raise _Unresolvable(detail)
+
+
+def _redirects(name: str) -> bool:
+    """Whether inherited variable `name` can change what `git init` writes."""
+    value = os.environ.get(name)
+    return bool(value) and not (name in _NULL_CONFIG_ENV and value == os.devnull)
 
 
 def _base_dir(cwd: str, prefix: list[str]) -> Path:
@@ -94,7 +103,7 @@ def classify_init(
     """Classify `git init` by the repository it would create or reinitialise."""
     try:
         _require(
-            not any(os.environ.get(name) for name in _REDIRECT_ENV),
+            not any(_redirects(name) for name in _REDIRECT_ENV),
             "inherited Git environment redirects the repository",
         )
         base = _base_dir(cwd, prefix)
