@@ -67,8 +67,10 @@ _feedback_route_owner_allows() {
 		rm -f "$meta_file"
 		return 1
 	}
-	printf '%s' "$metadata" >"$meta_file"
-	printf '%s' "$comments" >"$pages_file"
+	if ! printf '%s' "$metadata" >"$meta_file" || ! printf '%s' "$comments" >"$pages_file"; then
+		rm -f "$meta_file" "$pages_file"
+		return 1
+	fi
 	candidates=$(jq -cn --slurpfile issue_in "$meta_file" --slurpfile pages_in "$pages_file" \
 		--arg review_status "$PULSE_FEEDBACK_ROUTE_REVIEW_STATUS" '
 		$issue_in[0] as $issue | $pages_in[0] as $pages |
