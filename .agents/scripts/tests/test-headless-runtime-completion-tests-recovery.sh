@@ -744,3 +744,234 @@ test_cmd_run_finish_fail_confirmed_terminal_state_releases_complete() {
 	fi
 	return 0
 }
+
+# =============================================================================
+# GH#41637: commits made after the linked PR merged or the issue closed
+# =============================================================================
+
+# Stub gh/gh_pr_list for a post-terminal fixture. Callers set
+# FIXTURE_ISSUE_STATE and FIXTURE_PR_JSON (PRs returned for the worker branch;
+# every other head, including recovery branches, has none). The claim release
+# reason is recorded to "$1.release", PR creation argv to $1 and the ops
+# comment body to $2.
+_fixture_post_terminal_stubs() {
+	local create_log="$1"
+	local comment_log="$2"
+	CREATE_LOG="$create_log"
+	COMMENT_LOG="$comment_log"
+	gh_pr_list() {
+		local head=""
+		while [[ $# -gt 0 ]]; do
+			[[ "$1" == "--head" ]] && head="$2"
+			shift
+		done
+		if [[ "$head" == "feature/auto-test-issue-99999" ]]; then
+			printf '%s' "$FIXTURE_PR_JSON"
+		else
+			printf '[]'
+		fi
+		return 0
+	}
+	gh() {
+		local arg=""
+		if [[ "${1:-}" == "api" && "${2:-}" == "repos/test-owner/test-repo/issues/99999" ]]; then
+			printf '%s' "$FIXTURE_ISSUE_STATE"
+		elif [[ "${1:-}" == "api" && "${2:-}" == "repos/test-owner/test-repo/issues/99999/comments" ]]; then
+			for arg in "$@"; do
+				[[ "$arg" == body=* ]] && printf '%s' "${arg#body=}" >"$COMMENT_LOG"
+			done
+		elif _fixture_gh_is_default_branch_lookup "$@"; then
+			printf 'main'
+		elif [[ "${*}" == *"pr create"* ]]; then
+			_fixture_record_gh_pr_create "$CREATE_LOG" "$@"
+			printf 'https://github.com/test-owner/test-repo/pull/555\n'
+		fi
+		return 0
+	}
+	_release_dispatch_claim() { printf '%s' "$2" >"${CREATE_LOG}.release"; return 0; }
+	_report_failure_to_fast_fail() { return 0; }
+	_update_dispatch_ledger() { return 0; }
+	_release_session_lock() { return 0; }
+	_increment_orphan_count_stat() { return 0; }
+	return 0
+}
+
+# Build a feature branch whose PR was squash-merged into the base, then add one
+# receipt commit on the branch (the Nov 27 incident shape). Prints the PR head.
+_fixture_post_merge_commit_repo() {
+	local work_dir="$1"
+	local pr_head=""
+	local feature="feature/auto-test-issue-99999"
+	_setup_test_git_repo "$work_dir" 1
+	git -C "$work_dir" push -q origin "$feature"
+	pr_head=$(git -C "$work_dir" rev-parse HEAD)
+	git -C "$work_dir" checkout -q main
+	git -C "$work_dir" merge --squash -q "$feature" >/dev/null 2>&1
+	git -C "$work_dir" commit -q -m "feat: squash merge (#7)"
+	git -C "$work_dir" push -q origin main
+	git -C "$work_dir" push -q origin ":${feature}"
+	git -C "$work_dir" checkout -q "$feature"
+	printf 'receipt\n' >"${work_dir}/ledger.txt"
+	git -C "$work_dir" add ledger.txt
+	git -C "$work_dir" commit -q -m "chore: final ledger"
+	printf '%s' "$pr_head"
+	return 0
+}
+
+# Build a branch tracking origin/<base>, one commit ahead, with no remote
+# branch (the Nov 30 incident shape).
+_fixture_closed_issue_ahead_repo() {
+	local work_dir="$1"
+	_setup_test_git_repo "$work_dir" 0
+	git -C "$work_dir" branch -q --set-upstream-to=origin/main
+	printf 'spec\n' >"${work_dir}/spec.md"
+	git -C "$work_dir" add spec.md
+	git -C "$work_dir" commit -q -m "docs: add spec and work-log"
+	return 0
+}
+
+test_cmd_run_finish_post_merge_commit_recovers_via_pr() {
+	local work_dir="${TEST_ROOT}/repo-post-merge-commit"
+	local create_log="${work_dir}.create.log"
+	local comment_log="${work_dir}.comment.log"
+	local result=""
+	result=$(
+		DISPATCH_REPO_SLUG="test-owner/test-repo"
+		FIXTURE_ISSUE_STATE="closed"
+		pr_head=$(_fixture_post_merge_commit_repo "$work_dir")
+		FIXTURE_PR_JSON="[{\"number\":7,\"state\":\"MERGED\",\"mergedAt\":\"2026-11-27T10:39:38Z\",\"headRefOid\":\"${pr_head}\"}]"
+		_fixture_post_terminal_stubs "$create_log" "$comment_log"
+		_cmd_run_finish "issue-99999" "complete" "$work_dir" >/dev/null 2>&1
+		# The recovery branch must carry only the post-merge receipt commit.
+		git -C "$work_dir" fetch -q origin "feature/auto-test-issue-99999-post-terminal" >/dev/null 2>&1 || true
+		printf 'ahead=%s' "$(git -C "$work_dir" rev-list --count main..FETCH_HEAD 2>/dev/null || printf none)"
+	)
+	local released="" body="" head="" base=""
+	[[ -f "${create_log}.release" ]] && released=$(<"${create_log}.release")
+	head=$(_fixture_pr_create_flag "$create_log" "--head")
+	base=$(_fixture_pr_create_flag "$create_log" "--base")
+	body=$(_fixture_pr_create_flag "$create_log" "--body")
+
+	if [[ "$head" == "feature/auto-test-issue-99999-post-terminal" && "$base" == "main" &&
+		"$result" == "ahead=1" && "$released" == "worker_complete" ]]; then
+		print_result "merged-PR branch with a post-merge commit publishes a recovery branch and PR" 0
+	else
+		print_result "merged-PR branch with a post-merge commit publishes a recovery branch and PR" 1 \
+			"head='${head}' base='${base}' result='${result}' released='${released}'"
+	fi
+	if [[ "$body" == *"Ref #99999"* && "$body" == *"aidevops:orphan-recovery worker_post_terminal_commits"* &&
+		"$body" != *"Resolves"* && "$body" != *"Closes"* && "$body" != *"Fixes"* ]]; then
+		print_result "post-terminal recovery PR uses a non-closing reference and the orphan marker" 0
+	else
+		print_result "post-terminal recovery PR uses a non-closing reference and the orphan marker" 1 \
+			"body='${body}'"
+	fi
+	return 0
+}
+
+test_cmd_run_finish_closed_issue_ahead_of_base_recovers_via_pr() {
+	local work_dir="${TEST_ROOT}/repo-closed-issue-ahead"
+	local create_log="${work_dir}.create.log"
+	local comment_log="${work_dir}.comment.log"
+	local result=""
+	result=$(
+		DISPATCH_REPO_SLUG="test-owner/test-repo"
+		FIXTURE_ISSUE_STATE="closed"
+		FIXTURE_PR_JSON="[]"
+		_fixture_closed_issue_ahead_repo "$work_dir"
+		_fixture_post_terminal_stubs "$create_log" "$comment_log"
+		_cmd_run_finish "issue-99999" "complete" "$work_dir" >/dev/null 2>&1
+		remote_sha=$(git -C "$work_dir" ls-remote origin "refs/heads/feature/auto-test-issue-99999-post-terminal" | cut -f1)
+		local_sha=$(git -C "$work_dir" rev-parse HEAD)
+		if [[ -n "$remote_sha" && "$remote_sha" == "$local_sha" ]]; then
+			printf 'pushed=head'
+		else
+			printf 'pushed=%s' "${remote_sha:-none}"
+		fi
+	)
+	local released="" head=""
+	[[ -f "${create_log}.release" ]] && released=$(<"${create_log}.release")
+	head=$(_fixture_pr_create_flag "$create_log" "--head")
+
+	if [[ "$result" == "pushed=head" && "$released" == "worker_complete" &&
+		"$head" == "feature/auto-test-issue-99999-post-terminal" ]]; then
+		print_result "closed issue with HEAD ahead of origin/<base> publishes a recovery branch and PR" 0
+	else
+		print_result "closed issue with HEAD ahead of origin/<base> publishes a recovery branch and PR" 1 \
+			"result='${result}' released='${released}' head='${head}'"
+	fi
+	return 0
+}
+
+test_cmd_run_finish_post_terminal_push_failure_keeps_worktree_and_comments() {
+	local work_dir="${TEST_ROOT}/repo-post-terminal-push-fail"
+	local create_log="${work_dir}.create.log"
+	local comment_log="${work_dir}.comment.log"
+	local result=""
+	result=$(
+		DISPATCH_REPO_SLUG="test-owner/test-repo"
+		FIXTURE_ISSUE_STATE="closed"
+		FIXTURE_PR_JSON="[]"
+		_fixture_closed_issue_ahead_repo "$work_dir"
+		mkdir -p "${work_dir}.remote.git/hooks"
+		# shellcheck disable=SC2016 # the hook body is a literal script; nothing may expand here
+		printf '#!/usr/bin/env bash\nwhile read -r _old _new ref; do case "$ref" in *-post-terminal*) exit 1 ;; esac; done\nexit 0\n' \
+			>"${work_dir}.remote.git/hooks/pre-receive"
+		chmod +x "${work_dir}.remote.git/hooks/pre-receive"
+		_fixture_post_terminal_stubs "$create_log" "$comment_log"
+		_cmd_run_finish "issue-99999" "complete" "$work_dir" >/dev/null 2>&1
+		printf 'kept=%s' "${_HRW_POST_TERMINAL_STRANDED_DIR:-none}"
+	)
+	local released="" comment=""
+	[[ -f "${create_log}.release" ]] && released=$(<"${create_log}.release")
+	[[ -f "$comment_log" ]] && comment=$(<"$comment_log")
+
+	if [[ "$released" == "worker_local_branch_unpushed" && "$result" == "kept=${work_dir}" &&
+		! -s "$create_log" ]]; then
+		print_result "failed post-terminal push never releases worker_complete and keeps the worktree" 0
+	else
+		print_result "failed post-terminal push never releases worker_complete and keeps the worktree" 1 \
+			"released='${released}' result='${result}'"
+	fi
+	if [[ "$comment" == *"WORKER_LOCAL_BRANCH_UNPUSHED"* && "$comment" == *"-post-terminal"* ]]; then
+		print_result "failed post-terminal push posts the unpushed ops comment on a closed issue" 0
+	else
+		print_result "failed post-terminal push posts the unpushed ops comment on a closed issue" 1 \
+			"comment='${comment}'"
+	fi
+	return 0
+}
+
+test_post_terminal_recovery_ignores_delivered_and_ambiguous_state() {
+	local work_dir="${TEST_ROOT}/repo-post-terminal-delivered"
+	local create_log="${work_dir}.create.log"
+	local comment_log="${work_dir}.comment.log"
+	local result=""
+	result=$(
+		DISPATCH_REPO_SLUG="test-owner/test-repo"
+		FIXTURE_ISSUE_STATE="closed"
+		pr_head=$(_fixture_post_merge_commit_repo "$work_dir")
+		_fixture_post_terminal_stubs "$create_log" "$comment_log"
+		# Delivered: the merged PR head is HEAD itself (nothing after the merge).
+		git -C "$work_dir" reset -q --hard "$pr_head"
+		FIXTURE_PR_JSON="[{\"number\":7,\"state\":\"MERGED\",\"mergedAt\":\"2026-11-27T10:39:38Z\",\"headRefOid\":\"${pr_head}\"}]"
+		delivered_rc=0
+		_hrw_recover_post_terminal_commits "issue-99999" "$work_dir" >/dev/null 2>&1 || delivered_rc=$?
+		# Ambiguous: GitHub PR state is unreadable, so nothing may be published.
+		printf 'again\n' >"${work_dir}/again.txt"
+		git -C "$work_dir" add again.txt
+		git -C "$work_dir" commit -q -m "chore: extra"
+		FIXTURE_PR_JSON="not-json"
+		ambiguous_rc=0
+		_hrw_recover_post_terminal_commits "issue-99999" "$work_dir" >/dev/null 2>&1 || ambiguous_rc=$?
+		remote_recovery=$(git -C "$work_dir" ls-remote origin "refs/heads/feature/auto-test-issue-99999-post-terminal")
+		printf 'delivered=%s ambiguous=%s remote=%s' "$delivered_rc" "$ambiguous_rc" "${remote_recovery:-none}"
+	)
+	if [[ "$result" == "delivered=0 ambiguous=0 remote=none" && ! -s "$create_log" ]]; then
+		print_result "post-terminal recovery is a no-op for delivered work and fails closed on ambiguity" 0
+	else
+		print_result "post-terminal recovery is a no-op for delivered work and fails closed on ambiguity" 1 \
+			"result='${result}'"
+	fi
+	return 0
+}

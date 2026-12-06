@@ -58,7 +58,7 @@ _hrw_worktree_task_status() {
 	if [[ "$(uname -s 2>/dev/null || true)" == "Darwin" && \
 		-f "${work_dir}/${_HRW_SPOTLIGHT_MARKER}" && ! -L "${work_dir}/${_HRW_SPOTLIGHT_MARKER}" && \
 		! -s "${work_dir}/${_HRW_SPOTLIGHT_MARKER}" ]] && \
-		printf '%s\n' "$status_output" | grep -Fqx "?? ${_HRW_SPOTLIGHT_MARKER}"; then
+		grep -Fqx "?? ${_HRW_SPOTLIGHT_MARKER}" <<<"$status_output"; then
 		local exclude_file=""
 		exclude_file=$(git -C "$work_dir" rev-parse --git-path info/exclude 2>/dev/null) || return 1
 		[[ -n "$exclude_file" ]] || return 1
@@ -421,6 +421,11 @@ _hrw_release_worker_worktree() {
 	local session_key="$2"
 
 	if [[ -z "${WORKER_ISSUE_NUMBER:-}" || -z "$work_dir" || -z "$session_key" ]]; then
+		return 0
+	fi
+	# GH#41637: post-terminal commits that could not be published live only in
+	# this worktree. Keep its owner registration so cleanup cannot reclaim it.
+	if [[ -n "${_HRW_POST_TERMINAL_STRANDED_DIR:-}" && "$work_dir" == "$_HRW_POST_TERMINAL_STRANDED_DIR" ]]; then
 		return 0
 	fi
 	unregister_worktree_if_owner_contract "$work_dir" "$$" "$session_key" \
