@@ -1876,6 +1876,26 @@ _clean_retire_to_trash() {
 	return 0
 }
 
+# GH#41717: trash retirement first (the reaper deletes later); any refusal
+# leaves the tree untouched and falls back to `git worktree remove`.
+# Git is the final physical-removal authority: cleanup never falls back to rm.
+# Sets _WT_CLEAN_LAST_REMOVAL_VIA to trash or git.
+# Args: $1 = worktree path, $2 = true when --force applies
+_clean_remove_trash_or_git() {
+	local worktree_path="$1"
+	local use_force="$2"
+	local remove_flag=""
+	_WT_CLEAN_LAST_REMOVAL_VIA="git"
+	if _clean_retire_to_trash "$worktree_path"; then
+		_WT_CLEAN_LAST_REMOVAL_VIA="trash"
+		return 0
+	fi
+	[[ "$use_force" != "$_WT_CLEAN_BOOL_TRUE" ]] || remove_flag="--force"
+	# shellcheck disable=SC2086
+	git worktree remove $remove_flag "$worktree_path" 2>/dev/null || return 1
+	return 0
+}
+
 # Launch the detached trash reaper once per pass for each base that received
 # trash. flock inside the reaper collapses concurrent launches.
 _clean_launch_trash_reapers() {
@@ -1949,22 +1969,11 @@ _clean_remove_classified_worktree() {
 			fi
 		fi
 	else
-		local remove_flag=""
-		if [[ "$use_force" == "$_WT_CLEAN_BOOL_TRUE" ]]; then
-			remove_flag="--force"
-		fi
-		# GH#41717: O(1) same-filesystem trash retirement first; the reaper
-		# deletes later. Any refusal leaves the tree untouched.
-		if _clean_retire_to_trash "$worktree_path"; then
+		if _clean_remove_trash_or_git "$worktree_path" "$use_force"; then
 			removed="$_WT_CLEAN_BOOL_TRUE"
-			audit_context="${audit_context} removal=trash"
-			completed_mode="$_WT_CLEAN_MODE_TRASH"
-		else
-			# Git is the final physical-removal authority. A concurrent lock makes
-			# this command fail; cleanup never falls back to direct rm.
-			# shellcheck disable=SC2086
-			if git worktree remove $remove_flag "$worktree_path" 2>/dev/null; then
-				removed="$_WT_CLEAN_BOOL_TRUE"
+			if [[ "$_WT_CLEAN_LAST_REMOVAL_VIA" == trash ]]; then
+				audit_context="${audit_context} removal=trash"
+				completed_mode="$_WT_CLEAN_MODE_TRASH"
 			fi
 		fi
 	fi
