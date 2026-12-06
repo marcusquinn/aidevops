@@ -10,6 +10,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.340] - 2026-12-06
+
+### Added
+
+- Nextcloud Talk AI team member with per-channel OpenCode sessions (GH#41600) (#41614)
+- run monthly TODO archive from Pulse TODO sync (GH#41658) (#41674)
+
+### Changed
+
+- Maintenance: move two stale prompt-guard warn expectations to block (#41758)
+- Maintenance: mark t19568 complete (pr:#41705 completed:2026-12-06) (#41713)
+- Maintenance: mark t19585 complete (pr:#41693 completed:2026-12-06) (#41691)
+- Maintenance: mark t19550 complete (pr:#41623 completed:2026-12-06) (#41684)
+- Maintenance: mark t19579 complete (pr:#41665 completed:2026-12-06) (#41676)
+- Maintenance: archive done and declined tasks to todo/done/ (GH#41532) (#41679)
+- Maintenance: sync ref:GH#41664 to TODO.md (#41662)
+- Refactor: split full-loop-release-aggregate-recovery.sh into sub-libraries (GH#41585) (#41652)
+
+### Fixed
+
+- accept GIT_CONFIG_GLOBAL/SYSTEM=/dev/null for git init (#41757)
+- split contribution chart GraphQL batches on GitHub 502 timeouts (t19599) (#41741)
+- narrow prompt-guard no-rules pattern to request shapes (#41756)
+- add maintenance-incremental recovery command (GH#41734) (#41742)
+- accept title and For/Ref corroboration in the CI repair ownership fence (#41751)
+- wait for launchctl bootout before bootstrapping on install (#41750)
+- renew the ready dispatch lease while the worker is alive (#41746)
+- order REST check runs by creation id so superseded runs never win (#41745)
+- treat deferred origin readback after clean PR create as non-failure (#41738)
+- retire merged worktrees via O(1) trash and scale capacity pass (GH#41717) (#41721)
+- treat literals moved into new split files as pre-existing (GH#41718) (#41722)
+- gh-failure-miner dedupe by run ID and non-identifying signature (GH#41720) (#41724)
+- park orphan leftovers in \<base>/\_orphan and expire buckets after 30 days (GH#41708) (#41725)
+- skip full re-read of dependency-blocked terminal-blocker entries (GH#41710) (#41714)
+- recognize owner-prefixed orphan siblings and schedule Pass 4 again (#41711)
+- judge git init by its destination, not the caller's cwd (GH#41602) (#41705)
+- isolate test fixtures from host registry; summarise held source-absence diagnostics (GH#41703) (#41706)
+- throttle dry-run archive retention and log one summary row (GH#41699) (#41709)
+- unique cleanup unit names and skip launch when a cleanup unit is active (GH#41701) (#41707)
+- clamp idle-event expiry to the outer deadline and select candidates outside writes (#41697)
+- diagnose installed-runtime canary failures under load (#41588)
+- age out any worktree idle 30+ days (aged-idle), archiving local work first (#41693)
+- prune legacy creation-backend rows of removed worktrees (GH#41680) (#41689)
+- supply empty privacy inventory in star-history CI workflow (GH#41688) (#41690)
+- gate declared predecessors with native blockedBy edges and status:blocked (t19584) (#41687)
+- reclaim restore slots whose st_dev a reboot renumbered (GH#41677) (#41678)
+- let todo/done archive pass privacy and file-size pre-push guards (GH#41673) (#41675)
+- archive-aware planning publication on protected defaults (GH#41664) (#41667)
+- finalize bounded operation when supervisor stalls after command exit (#41632)
+- CI repair capacity refusals keep budget; ci route honours runtime-pending hold bypass (GH#41476) (#41668)
+- reclaim detached planning-publication worktrees via commit-keyed PR lookup (GH#41454) (#41647)
+- publish commits made after PR merge or issue close (GH#41637) (#41642)
+- defer release launch when GitHub REST core quota is low (GH#41648) (#41655)
+- treat deferred verification as neutral in worker failure families (GH#41649) (#41653)
+- ruleset default-branch matching honours exclude patterns and branch target (GH#41607) (#41610)
+
 ## [3.39.339] - 2026-12-06
 
 ### Added
