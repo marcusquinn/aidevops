@@ -545,6 +545,21 @@ should_skip_code_defect_cluster() {
 	return 1
 }
 
+should_skip_infra_advisory() {
+	local infra_repo="$1"
+	local signal_tag="$2"
+	local rc=0
+	issue_already_exists "$infra_repo" "$signal_tag" || rc=$?
+	if [[ "$rc" -eq 2 ]]; then
+		echo "Skipping infra advisory for ${infra_repo} - lookup_failed (${signal_tag})"
+		return 0
+	elif [[ "$rc" -eq 0 ]]; then
+		echo "Skipping infra advisory for ${infra_repo} - existing open issue with ${signal_tag}"
+		return 0
+	fi
+	return 1
+}
+
 create_systemic_issues() {
 	local events_json="$1"
 	local systemic_threshold="$2"
@@ -577,13 +592,7 @@ create_systemic_issues() {
 		local pattern_id
 		pattern_id=$(compute_pattern_id "${infra_repo}|infra:outage")
 		local signal_tag="gh-failure-miner:${pattern_id}"
-		local infra_exists_rc=0
-		issue_already_exists "$infra_repo" "$signal_tag" || infra_exists_rc=$?
-		if [[ "$infra_exists_rc" -eq 2 ]]; then
-			echo "Skipping infra advisory for ${infra_repo} - lookup_failed (${signal_tag})"
-			continue
-		elif [[ "$infra_exists_rc" -eq 0 ]]; then
-			echo "Skipping infra advisory for ${infra_repo} - existing open issue with ${signal_tag}"
+		if should_skip_infra_advisory "$infra_repo" "$signal_tag"; then
 			continue
 		fi
 		if create_or_preview_issue "$advisory_cluster" "$pattern_id" "$systemic_threshold" "$dry_run" true; then
