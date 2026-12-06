@@ -490,6 +490,47 @@ class ProducerCases:
             self.assertEqual(record['canonical_restore']['state'], 'restoring')
             self.assertEqual(len(list(journal.parent.glob('.restore-*'))), 1)
 
+    def test_restore_slot_sweep_reclaims_dead_proof_slot(self):
+        """GH#41661: a dead proof's slot is reclaimed without a new restore."""
+        result = self.producer('capture', self.work, self.archives, 'test.sh', 'orphan-slot')
+        archive = Path(result.stdout.decode().strip())
+        journal = producer_engine.journal_for_archive(archive)
+        # The proof dies after creating and sealing its registered copy, before
+        # comparison: the slot holds a full worktree that nothing else reclaims.
+        import worktree_archive_snapshot as snapshot_engine
+        with patch.dict(os.environ, self.env), patch.object(
+                snapshot_engine, 'git_snapshot', side_effect=ValueError('fixture:proof-died')):
+            with self.assertRaisesRegex(ValueError, 'fixture:proof-died'):
+                producer_engine.check(archive)
+        record = json.loads(journal.read_text())
+        slot = journal.parent / record['canonical_restore']['slot']
+        self.assertEqual(record['canonical_restore']['state'], 'restoring')
+        self.assertEqual(sorted(entry.name for entry in slot.iterdir()), ['.creation.json', 'worktree'])
+        # Dry-run and busy passes change nothing.
+        before = journal.read_bytes()
+        dry = self.producer('sweep-restore-slots', self.archives, 'dry-run')
+        self.assertEqual(dry.stdout.decode(), f'would-remove\t{slot}\n')
+        with producer_engine.operation_lock(journal.parent):
+            busy = self.producer('sweep-restore-slots', self.archives, 'apply')
+        self.assertIn(b'busy', busy.stderr)
+        self.assertEqual(journal.read_bytes(), before)
+        # An unexpected entry fails closed: the slot and its copy remain.
+        (slot / 'unexpected').write_bytes(b'not proof scratch')
+        retained = self.producer('sweep-restore-slots', self.archives, 'apply', check=False)
+        self.assertNotEqual(retained.returncode, 0)
+        self.assertIn(b'retained:restore-proof:unexpected-entry', retained.stderr)
+        self.assertTrue((slot / 'worktree').is_dir() and (slot / 'unexpected').is_file())
+        (slot / 'unexpected').unlink()
+        swept = self.helper('sweep-restore-slots', '--apply', '--output-root', self.archives)
+        self.assertEqual(swept.stdout.decode(), f'removed\t{slot}\n')
+        self.assertFalse(os.path.lexists(slot))
+        self.assertEqual(json.loads(journal.read_text())['canonical_restore']['state'], 'cleaned')
+        self.assertNotIn(os.fsencode(slot), self.git(self.repo, 'worktree', 'list', '--porcelain'))
+        self.assertEqual(self.producer('sweep-restore-slots', self.archives, 'apply').stdout, b'')
+        # The sweep never touches the archive: a later proof still succeeds.
+        self.producer('verify', archive)
+        self.assertEqual(list(journal.parent.glob('.restore-*')), [])
+
     def test_verification_scratch_is_bounded_and_never_blocks_retries(self):
         import fcntl
         import worktree_archive_objects as objects
