@@ -254,11 +254,30 @@ failure as its refusal reason:
 
 Ownership and repository state are both re-verified immediately before deletion:
 a run that became live refuses with `owners-appeared`, and an edit landing after
-judgement refuses with `changed-*`. Forced removal is
-retained because ignored build artifacts are expected and Git refuses them
-otherwise; it runs only after a fresh clean verdict. Git subprocesses run without
-inherited `GIT_DIR`-style redirects, which would otherwise answer every question
-from another checkout.
+judgement refuses with `changed-*`. Git subprocesses run without inherited
+`GIT_DIR`-style redirects, which would otherwise answer every question from
+another checkout.
+
+Retirement is O(1) (GH#41612). A tree that passes the re-check is renamed into
+`<worktree-base>/.reclaim-trash/<name>.<random>` (same parent directory, so the
+same filesystem) and only its own Git admin directory is dropped at once, never a
+repository-wide prune; that rename is the point of no return, exactly like the
+removal it replaces. `worktree-trash-reap.py`
+(`reclaim/trash.py`) then deletes trash entries with `rm -rf` at niceness 19. It
+is launched in its own session by `pulse-cleanup-worktree-removal.sh` right after
+every reclaim pass, including one that failed part-way, from both the async
+cleanup helper and the inline pulse preflight stage, so it runs outside every
+cleanup lock, budget and stage watchdog. Its base resolves exactly as
+`worktree-reclaim.py`'s does. A `flock` on the trash directory keeps
+one reaper at a time; an interrupted reap resumes on the next launch. Measured
+before this change: a dependency-heavy tree held 424k entries and took about 90 s
+to unlink, so a 300 s reclaim share retired 3 trees. Directory scanners
+(`reclaim/progress.py` `listing()`, `legacy_discovery`) skip the trash. Forced
+per-file removal remains only as the fallback when the rename cannot happen
+(symlink, cross-device, rename error); it is retained because ignored build
+artifacts are expected and Git refuses them otherwise, and runs only after a
+fresh clean verdict. Free space returns as the reaper runs, so a pass's
+`reclaimed_bytes` now stays near 0; the reaper's receipt reports `freed_bytes`.
 
 Removal is archive-free by explicit operator decision, so those checks are the
 only protection and each fails closed. Reclaimed removals are counted as removed

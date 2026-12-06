@@ -15,6 +15,8 @@ from pathlib import Path
 import shutil
 import subprocess  # nosec B404 -- fixed git and gh invocations only.
 
+from .trash import move_to_trash
+
 # Git reads these before -C, so an inherited value would silently redirect every
 # repository question at another checkout.
 GIT_REDIRECTS = (
@@ -149,19 +151,43 @@ def _removal_blocked(path: Path, verify: Callable[[Path], tuple[bool, str]],
     return detail if detail == EVIDENCE_CHANGED else f"changed-{detail}"
 
 
+def _retire_to_trash(path: Path) -> bool:
+    """Rename a verified tree into the trash and drop its Git registration.
+
+    The rename is O(1) whatever the tree's size (GH#41612); the reaper deletes
+    the files later. Only this tree's admin directory is dropped, which is what
+    ``git worktree prune`` does for one missing entry, so the name is free for
+    a new worktree at once without pruning every other missing registration in
+    the repository (some may sit on an unmounted volume). If that fails, the
+    pass-end prune of this repository drops the registration.
+    """
+    metadata = metadata_directory(path)
+    if metadata is None or metadata.parent.name != "worktrees":
+        return False
+    if move_to_trash(path) is None:
+        return False
+    shutil.rmtree(metadata, ignore_errors=True)
+    return True
+
+
 def remove(path: Path, verify: Callable[[Path], tuple[bool, str]],
            owner: Callable[[Path], str | None]) -> tuple[bool, str]:
     """Remove one worktree, re-verifying ownership and state immediately first.
 
     ``verify`` re-runs the caller's state checks and ``owner`` re-reads the
     registry, so a run admitted or an edit landing between judgement and
-    deletion still refuses. Forced removal is retained because ignored build
-    artifacts are expected and Git refuses them otherwise; it is reached only
-    after a fresh clean verdict.
+    deletion still refuses. A verified tree is renamed into the same-filesystem
+    trash for the background reaper; only when that rename cannot happen does
+    the per-file forced removal run. Forced removal is retained because ignored
+    build artifacts are expected and Git refuses them otherwise; it is reached
+    only after a fresh clean verdict.
     """
     blocked = _removal_blocked(path, verify, owner)
     if blocked is not None:
         return False, blocked
+    if _retire_to_trash(path):
+        gone = not os.path.lexists(path)
+        return gone, "removed" if gone else "removal-incomplete"
     status, _ = git(path, "worktree", "remove", "--force", str(path))
     if status != 0 and path.exists():
         try:
