@@ -702,7 +702,7 @@ _assert_linked_issue_pr_repair_target() {
 		MOCK_PR_GH_CALLS="$calls_file" MOCK_PR_JSON="$linked_pr" \
 		"$CLAIM_HELPER" verify-pr-repair-target 77 owner/repo "$expected_sha" feature/review 42 2>&1) || status=$?
 	if [[ "$status" -eq 0 && "$output" == *"PR_REPAIR_TARGET_VALID"* ]] &&
-		grep -Fxq 'pr view 77 --repo owner/repo --json state,headRefName,headRefOid,isCrossRepository,closingIssuesReferences' "$calls_file"; then
+		grep -Fxq 'pr view 77 --repo owner/repo --json state,headRefName,headRefOid,isCrossRepository,closingIssuesReferences,title,body' "$calls_file"; then
 		print_result "linked-issue PR target binds exact closing identity" 0
 	else
 		print_result "linked-issue PR target binds exact closing identity" 1 "status=$status output=$output"
@@ -716,6 +716,51 @@ _assert_linked_issue_pr_repair_target() {
 		print_result "linked-issue PR target rejects unrelated issue ownership" 0
 	else
 		print_result "linked-issue PR target rejects unrelated issue ownership" 1 "status=$status output=$output"
+	fi
+
+	# GH#41681: the fence accepts the router's non-closing identity classes.
+	local closes_43='[{"number":43,"repository":{"name":"repo","owner":{"login":"owner"}}}]'
+	_assert_repair_identity "$tmp_dir" "$calls_file" "$expected_sha" \
+		"linked-issue PR target accepts a sole For identity without closing refs" 0 VALID \
+		"t42: partial delivery" $'Partial delivery.\n\nFor #42\n' '[]'
+	_assert_repair_identity "$tmp_dir" "$calls_file" "$expected_sha" \
+		"linked-issue PR target accepts a corroborated title target" 0 VALID \
+		"GH#42: partial delivery" $'## Related\n\nContinues the work for #42.\n' '[]'
+	_assert_repair_identity "$tmp_dir" "$calls_file" "$expected_sha" \
+		"linked-issue PR target rejects For identity beside a closing link elsewhere" 1 closing_link_changed \
+		"t42: partial delivery" $'For #42\n\nResolves #43\n' "$closes_43"
+	_assert_repair_identity "$tmp_dir" "$calls_file" "$expected_sha" \
+		"linked-issue PR target rejects two explicit identities" 1 ambiguous_link \
+		"t42: partial delivery" $'For #42\nRef #44\n' '[]'
+	_assert_repair_identity "$tmp_dir" "$calls_file" "$expected_sha" \
+		"linked-issue PR target rejects an uncorroborated title" 1 closing_link_changed \
+		"GH#42: partial delivery" $'Partial delivery with no identity line.\n' '[]'
+	_assert_repair_identity "$tmp_dir" "$calls_file" "$expected_sha" \
+		"linked-issue PR target rejects a For identity for another issue" 1 closing_link_changed \
+		"GH#42: partial delivery" $'For #45\n' '[]'
+	return 0
+}
+
+#######################################
+# Assert one GH#41681 linked-issue identity case for verify-pr-repair-target.
+# Args: mock dir, gh call log, head SHA, description, expected status,
+#       expected output token, PR title, PR body, closingIssuesReferences JSON
+#######################################
+_assert_repair_identity() {
+	local tmp_dir="$1" calls_file="$2" expected_sha="$3" description="$4"
+	local expected_status="$5" expected_token="$6" title="$7" body="$8" closing="$9"
+	local pr_json="" output="" status=0
+	pr_json=$(jq -cn --arg sha "$expected_sha" --arg title "$title" --arg body "$body" \
+		--argjson closing "$closing" '{state: "OPEN", headRefName: "feature/review",
+		headRefOid: $sha, isCrossRepository: false, closingIssuesReferences: $closing,
+		title: $title, body: $body}')
+	output=$(PATH="${tmp_dir}/bin:$PATH" \
+		MOCK_PR_GH_CALLS="$calls_file" MOCK_PR_JSON="$pr_json" \
+		"$CLAIM_HELPER" verify-pr-repair-target 77 owner/repo "$expected_sha" feature/review 42 2>&1) || status=$?
+	if [[ "$status" -eq "$expected_status" && "$output" == *"$expected_token"* ]]; then
+		print_result "$description" 0
+	else
+		print_result "$description" 1 "status=$status output=$output"
 	fi
 	return 0
 }

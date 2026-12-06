@@ -52,3 +52,68 @@ _pr_closing_link_matches_issue() {
 	[[ "$linked_issue" == "$expected_issue" ]] || return 1
 	return 0
 }
+
+# GH#41681: one title-target rule for Pulse explicit association
+# (_pmpc_corroborated_target) and the CI-repair ownership fence
+# (dispatch-claim-helper.sh verify-pr-repair-target).
+# Args: $1=PR title
+# Output: the `tNNN`/`GH#NNN` title-prefix number
+_pr_title_issue_target() {
+	local pr_title="$1"
+	[[ "$pr_title" =~ ^(t|GH#)([0-9]+)([^[:alnum:]_]|$) ]] || return 1
+	printf '%s' "${BASH_REMATCH[2]}"
+	return 0
+}
+
+# A title target counts only when a visible For/Ref body reference names the
+# same number. Unlike the explicit-identity resolver, secondary sections and
+# mid-line references are eligible: the title independently identifies the
+# target. Quoted, fenced, indented-code and HTML-comment text never counts.
+# Args: $1=PR title, $2=PR body
+# Output: corroborated issue number
+# Returns: 0 when corroborated, 1 otherwise
+_pr_title_corroborated_issue() {
+	local pr_title="$1"
+	local pr_body="$2"
+	local title_target="" target=""
+	title_target=$(_pr_title_issue_target "$pr_title") || return 1
+	target=$(printf '%s\n' "$pr_body" | awk -v target="$title_target" '
+		{
+			line = $0
+			# Quoted fences must not open or close an unquoted code block.
+			if (!comment && line ~ /^[[:space:]]*>/) next
+			if (!fence) {
+				visible = ""
+				while (length(line)) {
+					if (comment) {
+						if (!match(line, /-->/)) { line = ""; break }
+						line = substr(line, RSTART + RLENGTH)
+						comment = 0
+					} else if (match(line, /<!--/)) {
+						visible = visible substr(line, 1, RSTART - 1) " "
+						line = substr(line, RSTART + RLENGTH)
+						comment = 1
+					} else { visible = visible line; break }
+				}
+				line = visible
+			}
+			# Markdown fences allow at most three leading spaces, not tabs.
+			if (line ~ /^ ? ? ?(```|~~~)/) {
+				sub(/^[[:space:]]*/, "", line)
+				match(line, /^(`+|~+)/)
+				run = substr(line, 1, RLENGTH)
+				if (!fence) {
+					fence = 1; marker = substr(run, 1, 1); size = length(run)
+				} else if (substr(run, 1, 1) == marker && length(run) >= size &&
+					substr(line, length(run) + 1) ~ /^[[:space:]]*$/) fence = 0
+				next
+			}
+			if (fence || line ~ /^[[:space:]]*>/ || line ~ /^(    |\t)/) next
+			if (tolower(line) ~ ("(^|[^[:alnum:]_])(for|ref)[:[:space:]]+#" target "([^[:alnum:]_]|$)")) found = 1
+		}
+		END { if (found) print target }
+	') || return 1
+	[[ "$target" =~ ^[0-9]+$ ]] || return 1
+	printf '%s' "$target"
+	return 0
+}
