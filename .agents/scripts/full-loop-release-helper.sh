@@ -496,12 +496,7 @@ _full_loop_release_prepare_new() {
 	fi
 	_full_loop_release_timing_finish release-run-validate-candidates "$phase_started" ok
 	# GH#41648: defer while the lane is still an untouched reservation.
-	local quota_snapshot=""
-	quota_snapshot=$(_full_loop_release_core_quota_low) || quota_snapshot=""
-	if [[ -n "$quota_snapshot" ]]; then
-		printf 'RELEASE_DEFERRED=core-quota remaining=%s reset=%s\n' "${quota_snapshot%% *}" "${quota_snapshot##* }"
-		return 77
-	fi
+	_full_loop_release_defer_on_low_quota || return $?
 	phase_started=$(_full_loop_release_timing_start release-run-lane-preparing)
 	if ! release_lane_update "$repo" "$source_pr" "preparing"; then
 		_full_loop_release_timing_finish release-run-lane-preparing "$phase_started" failed
@@ -530,6 +525,38 @@ _full_loop_release_core_quota_low() {
 	return 0
 }
 
+_full_loop_release_defer_on_low_quota() {
+	local quota_snapshot=""
+	quota_snapshot=$(_full_loop_release_core_quota_low) || return 0
+	printf 'RELEASE_DEFERRED=core-quota remaining=%s reset=%s\n' "${quota_snapshot%% *}" "${quota_snapshot##* }"
+	return 77
+}
+
+# Report a failed preparation: release an untouched reservation or print resume guidance.
+_full_loop_release_report_preparation_failure() {
+	local repo="$1"
+	local source_pr="$2"
+	local release_type="$3"
+	local deployment_scope="$4"
+	local expected_sources="$5"
+	local preparation_rc="$6"
+	local resume_command="aidevops release $release_type $source_pr $deployment_scope"
+	[[ -z "$expected_sources" ]] || resume_command+=" --expected-sources $expected_sources"
+	if release_lane_abandon_owned_reservation "$repo" "$source_pr"; then
+		# No publication mutation occurred; normal EXIT cleanup can remove the scratch copy.
+		_FULL_LOOP_RELEASE_PREPARATION_PATH=""
+		if [[ "$preparation_rc" -eq 77 ]]; then
+			printf 'Untouched reservation released; retry after the reset epoch:\n  %s\n' "$resume_command" >&2
+		else
+			printf 'Untouched reservation released; refresh reviewed sources and retry the authorized release command without waiting.\n' >&2
+		fi
+	elif [[ "$preparation_rc" -eq 8 ]]; then
+		printf 'After the guarded dead-executor window, resume with:\n  aidevops release recover-reservation %s\n  %s\n' \
+			"$source_pr" "$resume_command" >&2
+	fi
+	return 0
+}
+
 _full_loop_release_run_new() {
 	local repo="$1"
 	local source_pr="$2"
@@ -546,7 +573,6 @@ _full_loop_release_run_new() {
 	local run_started=""
 	local phase_started=""
 	local preparation_rc=0
-	local resume_command=""
 	run_started=$(_full_loop_release_timing_start release-run-new)
 	if [[ ! -d "$worktree_base" ]]; then
 		_full_loop_release_timing_finish release-run-new "$run_started" failed
@@ -556,22 +582,8 @@ _full_loop_release_run_new() {
 	_full_loop_release_prepare_new "$repo" "$source_pr" "$release_path" "$resolver" "$expected_sources" || preparation_rc=$?
 	if [[ "$preparation_rc" -ne 0 ]]; then
 		_full_loop_release_timing_finish release-run-new "$run_started" failed
-		if release_lane_abandon_owned_reservation "$repo" "$source_pr"; then
-			# No publication mutation occurred; normal EXIT cleanup can remove the scratch copy.
-			_FULL_LOOP_RELEASE_PREPARATION_PATH=""
-			if [[ "$preparation_rc" -eq 77 ]]; then
-				resume_command="aidevops release $release_type $source_pr $deployment_scope"
-				[[ -z "$expected_sources" ]] || resume_command+=" --expected-sources $expected_sources"
-				printf 'Untouched reservation released; retry after the reset epoch:\n  %s\n' "$resume_command" >&2
-			else
-				printf 'Untouched reservation released; refresh reviewed sources and retry the authorized release command without waiting.\n' >&2
-			fi
-		elif [[ "$preparation_rc" -eq 8 ]]; then
-			resume_command="aidevops release $release_type $source_pr $deployment_scope"
-			[[ -z "$expected_sources" ]] || resume_command+=" --expected-sources $expected_sources"
-			printf 'After the guarded dead-executor window, resume with:\n  aidevops release recover-reservation %s\n  %s\n' \
-				"$source_pr" "$resume_command" >&2
-		fi
+		_full_loop_release_report_preparation_failure "$repo" "$source_pr" "$release_type" \
+			"$deployment_scope" "$expected_sources" "$preparation_rc"
 		return "$preparation_rc"
 	fi
 
