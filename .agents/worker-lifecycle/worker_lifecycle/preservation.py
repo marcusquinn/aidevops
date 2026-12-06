@@ -18,6 +18,7 @@ from uuid import UUID, uuid5
 from .archive_path import validate_archive_path
 from .cleanup_plan import prepare_cleanup
 from .enrollment import _git_directory
+from .helper_budget import helper_timeout, tracked_entries
 from .storage import LifecycleRegistry, StoreConflict, encode
 
 
@@ -38,7 +39,7 @@ def inherit_operation_lock(descriptor: int) -> Iterator[None]:
 
 
 def _run(command: list[str], timeout: float | None = None) -> str:
-    limit = _HELPER_TIMEOUT if timeout is None else timeout
+    limit = helper_timeout(None) if timeout is None else timeout
     environment = {
         name: value for name, value in os.environ.items()
         if not name.startswith("GIT_")
@@ -47,6 +48,9 @@ def _run(command: list[str], timeout: float | None = None) -> str:
         GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0",
         AIDEVOPS_WORKTREE_RECOVERY_POLICY="git-only",
         PYTHONDONTWRITEBYTECODE="1",
+        # Inner archive Git calls share this call's limit (GH#41452) instead of
+        # failing a large tree at their own fixed default first.
+        AIDEVOPS_WORKTREE_GIT_TIMEOUT=str(max(int(limit), 1)),
     )
     # Archive helpers create intermediate directories; do not inherit a caller's
     # group-writable umask or change permissions on existing recovery paths.
@@ -70,7 +74,6 @@ def _run(command: list[str], timeout: float | None = None) -> str:
     return os.fsdecode(stdout).removesuffix("\n")
 
 
-_HELPER_TIMEOUT = 120
 _TERMINATION_GRACE = 10
 
 
@@ -91,7 +94,13 @@ def _snapshot(path: Path) -> dict:
     return json.loads(_run([
         sys.executable, "-E", "-s", "-B",
         str(SCRIPTS / "worktree_archive_snapshot.py"), "--git-only", str(path),
-    ]))
+    ], timeout=helper_timeout(tracked_entries(path))))
+
+
+def snapshot_entries(snapshot: dict) -> int | None:
+    """Tracked path count a git-only snapshot recorded, for sizing helper limits."""
+    value = snapshot.get("files")
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 # The snapshot helper's deterministic refusals of a tree it can no longer describe:
@@ -134,8 +143,20 @@ def run_helper(*arguments: str, timeout: float | None = None) -> str:
                 timeout=timeout)
 
 
-def _helper(*arguments: str) -> str:
-    return run_helper(*arguments)
+# Position of the source worktree argument for helper commands that read one.
+_SOURCE_ARGUMENT = {"archive": 1, "source-matches": 2}
+
+
+def _helper(*arguments: str, entries: int | None = None) -> str:
+    """Run the archive helper with a limit sized for a tree of `entries` paths.
+
+    Without a recorded count, commands that read a source worktree size the
+    limit from its index header (GH#41452); others keep the base limit.
+    """
+    position = _SOURCE_ARGUMENT.get(arguments[0] if arguments else "")
+    if entries is None and position is not None and len(arguments) > position:
+        entries = tracked_entries(arguments[position])
+    return run_helper(*arguments, timeout=helper_timeout(entries))
 
 
 def _retain_base(path: Path, operation: str, base: str) -> str:
@@ -158,7 +179,7 @@ def verify_preservation(archive: Path, root: Path, snapshot: dict) -> dict:
     if archive.resolve(strict=True) != archive or not archive.is_relative_to(root):
         raise ValueError("archive-outside-private-output-root")
     validate_archive_path(root, archive)
-    _helper("verify-local", str(archive))
+    _helper("verify-local", str(archive), entries=snapshot_entries(snapshot))
     manifest = json.loads((archive / "manifest.json").read_bytes())
     if (manifest.get("capture_policy") != "git-only"
             or manifest.get("include_ignored", False) is not False
@@ -169,7 +190,7 @@ def verify_preservation(archive: Path, root: Path, snapshot: dict) -> dict:
 
 def _verify(archive: Path, path: Path, root: Path, snapshot: dict) -> dict:
     manifest = verify_preservation(archive, root, snapshot)
-    _helper("source-matches", str(archive), str(path))
+    _helper("source-matches", str(archive), str(path), entries=snapshot_entries(snapshot))
     return manifest
 
 
@@ -203,7 +224,7 @@ def preserve_wip(
     archive = Path(previous["archive"]) if previous else Path(_helper(
         "archive", str(path), "--repo", repo, "--unattributed",
         "--reason", "unattributed-worktree", "--base-branch", base_branch,
-        "--output-root", str(root),
+        "--output-root", str(root), entries=snapshot_entries(snapshot),
     ))
     manifest = _verify(archive, path, root, snapshot)
     base_reference = _retain_base(path, operation, manifest["base_sha"])

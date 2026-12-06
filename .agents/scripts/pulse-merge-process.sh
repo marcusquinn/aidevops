@@ -1948,6 +1948,12 @@ _handle_existing_native_auto_merge() {
 
 	local stuck_seconds=""
 	if stuck_seconds=$(_auto_merge_stuck_seconds "$pr_number" "$repo_slug" "$pr_state"); then
+		# GH#41502: a head classified ruleset-update-restricted can never be
+		# merged by this runner; do not re-arm the admin/auto-merge cycle.
+		if declare -F _pmp_update_restriction_active >/dev/null 2>&1 \
+			&& _pmp_update_restriction_active "$repo_slug" "$pr_number" "$expected_head_sha"; then
+			return 0
+		fi
 		local threshold="${AIDEVOPS_PULSE_AUTO_MERGE_STUCK_SECONDS:-300}"
 		local stuck_state=""
 		stuck_state=$(printf '%s' "$pr_state" | jq -r '.mergeStateStatus // "unknown"' 2>/dev/null) || stuck_state="unknown"
@@ -2094,6 +2100,12 @@ _set_native_auto_merge_or_skip() {
 	# GH#32951: never-reported required contexts cannot turn green; retrigger
 	# CI (bounded) instead of arming a native auto-merge that cannot finish.
 	if _pmp_remediate_missing_required_checks "$pr_number" "$repo_slug" "$expected_head_sha"; then
+		return 2
+	fi
+
+	# GH#41502: never arm native auto-merge for a head the runner cannot merge.
+	if declare -F _pmp_update_restriction_active >/dev/null 2>&1 \
+		&& _pmp_update_restriction_active "$repo_slug" "$pr_number" "$expected_head_sha"; then
 		return 2
 	fi
 

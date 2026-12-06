@@ -60,6 +60,11 @@ if [[ "$1" == "api" && "${2:-}" == "user" ]]; then
 	exit 0
 fi
 
+if [[ "$mode" == "update-rule" && "$1" == "api" && "${2:-}" == repos/owner/repo/rules/branches/* ]]; then
+	printf '%s\n' '[{"type":"pull_request"},{"type":"update"}]'
+	exit 0
+fi
+
 if [[ "$mode" == "stale-cache-401" && "$1" == "pr" && "$2" == "merge" && "$*" == *"--admin"* ]]; then
 	count_file="${TEST_ROOT}/merge-count.txt"
 	count=0
@@ -195,6 +200,9 @@ define_function_under_test() {
 		/^_pmp_active_checks_allow_native_defer\(\) \{/,/^\}$/ { print }
 		/^_pmp_admin_final_gate_or_route\(\) \{/,/^\}$/ { print }
 		/^_pmp_stage_admin_merge\(\) \{/,/^\}$/ { print }
+		/^_pmp_base_has_update_rule\(\) \{/,/^\}$/ { print }
+		/^_pmp_update_restricted_marker\(\) \{/,/^\}$/ { print }
+		/^_pmp_update_restriction_active\(\) \{/,/^\}$/ { print }
 		/^_pmp_stage_ruleset_fallback\(\) \{/,/^\}$/ { print }
 		/^_pmp_stage_finalize_merge\(\) \{/,/^\}$/ { print }
 		/^_process_single_ready_pr\(\) \{/,/^\}$/ { print }
@@ -522,6 +530,30 @@ test_ruleset_violation_skips_native_auto_merge_when_disabled() {
 	fi
 	teardown_test_env
 	unset REPO_ALLOWS_AUTO_MERGE_RC
+	return 0
+}
+
+test_ruleset_update_rule_skips_auto_merge_and_logs_once() {
+	GH_STUB_MODE=update-rule
+	export AIDEVOPS_TEMP_DIR
+	setup_test_env
+	AIDEVOPS_TEMP_DIR="${TEST_ROOT}/state"
+	define_function_under_test || { teardown_test_env; unset GH_STUB_MODE AIDEVOPS_TEMP_DIR; return 0; }
+
+	local pr_obj='{"number":77,"state":"OPEN","mergeable":"MERGEABLE","reviewDecision":"APPROVED","author":{"login":"owner"},"title":"test","headRefOid":"head-current","baseRefName":"release"}'
+	local result=0 count=0
+	_process_single_ready_pr "owner/repo" "$pr_obj" || result=$?
+	_process_single_ready_pr "owner/repo" "$pr_obj" || true
+	count=$(grep -c 'blocked:ruleset-update-restricted' "$LOGFILE")
+
+	if [[ "$result" -ne 0 && "$count" -eq 1 ]] && ! grep -qE 'gh pr merge 77 .*--auto' "$GH_LOG"; then
+		print_result "update rule on base skips auto-merge and logs once per head" 0
+	else
+		print_result "update rule on base skips auto-merge and logs once per head" 1 \
+			"result=${result}; count=${count}; gh log: $(tr '\n' ';' <"$GH_LOG")"
+	fi
+	teardown_test_env
+	unset GH_STUB_MODE AIDEVOPS_TEMP_DIR
 	return 0
 }
 
@@ -930,6 +962,7 @@ test_final_preflight_thread_blocker_dispatches_before_merge() {
 main() {
 	test_ruleset_violation_enables_auto_merge_without_admin
 	test_ruleset_violation_skips_native_auto_merge_when_disabled
+	test_ruleset_update_rule_skips_auto_merge_and_logs_once
 	test_green_behind_update_defers_before_merge_attempts
 	test_draft_pr_without_origin_labels_skips_merge_write
 	test_lowercase_open_pr_enters_merge_pipeline

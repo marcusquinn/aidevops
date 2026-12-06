@@ -485,14 +485,29 @@ _todo_blob_or_absent() {
 _todo_planning_conflict_message() {
 	local rel_path="$1"
 	local log_target="$2"
-	local msg="[todo_commit_push] Planning PR fallback conflict: ${rel_path} changed on the default branch since this checkout's HEAD. Retryable: refresh from the default branch and re-apply the planning edit."
+	local msg="[todo_commit_push] Planning PR fallback conflict: ${rel_path} has overlapping edits or an add/delete conflict against the snapshot base. Retryable: preserve local commits and staged changes; do not reset or move HEAD. Reconcile every selected planning file against the same exact fetched default-branch commit, preserving remote changes and re-applying local edits, then set AIDEVOPS_PLANNING_BASE_SHA to that reconciled commit for the retry. Never change the base after reconciling only the named conflicting file. Retrying against the original snapshot base can conflict again, even after reconciliation. For newly created issue lines, defer the local append and let Pulse's fresh default-branch sync seed eligible open orphan issues after the default six-hour grace period (requires a valid task-ID title and no open PR already adding the row), then publish the seeded row via its planning publisher. Local issue-sync-helper.sh pull only updates the caller's TODO.md; it neither seeds an already-present row nor publishes to the default branch."
 	printf '%s\n' "$msg" >&2
 	printf '%s\n' "$msg" >>"$log_target"
 	return 0
 }
 
+# Copy (or delete) the caller's planning file in the worktree.
+_todo_take_caller_planning_copy() {
+	local repo_path="$1"
+	local worktree_path="$2"
+	local rel_path="$3"
+	local ours_sha="$4"
+	if [[ "$ours_sha" == "-" ]]; then
+		rm -f "${worktree_path}/${rel_path}" || return 1
+		return 0
+	fi
+	mkdir -p "${worktree_path}/$(dirname "$rel_path")" || return 1
+	cp -p "${repo_path}/${rel_path}" "${worktree_path}/${rel_path}" || return 1
+	return 0
+}
+
 # Merge one caller planning file onto the worktree's origin/<default> copy.
-# base = caller HEAD blob, ours = caller working file, theirs = worktree file.
+# base = pinned snapshot (HEAD by default), ours = caller file, theirs = worktree.
 # Mirrors the decision table in _planning_publish_build_index. Returns 2 for a
 # retryable conflict, 1 for a hard failure (GH#39120).
 _todo_merge_planning_path() {
@@ -502,7 +517,9 @@ _todo_merge_planning_path() {
 	local log_target="$4"
 	local base_sha="" ours_sha="-" theirs_sha=""
 	local head_ref="HEAD:${rel_path}"
-	base_sha=$(_todo_blob_or_absent "$repo_path" "$head_ref")
+	local base_commit=""
+	base_commit=$(git -C "$repo_path" rev-parse --verify "${AIDEVOPS_PLANNING_BASE_SHA:-HEAD}^{commit}") || return 1
+	base_sha=$(_todo_blob_or_absent "$repo_path" "${base_commit}:${rel_path}")
 	theirs_sha=$(_todo_blob_or_absent "$worktree_path" "$head_ref")
 	if [[ -e "${repo_path}/${rel_path}" ]]; then
 		ours_sha=$(git -C "$repo_path" hash-object -- "$rel_path") || return 1
@@ -510,13 +527,8 @@ _todo_merge_planning_path() {
 
 	if [[ "$theirs_sha" == "$base_sha" ]]; then
 		# Default branch did not move this file: take the caller's copy.
-		if [[ "$ours_sha" != "-" ]]; then
-			mkdir -p "${worktree_path}/$(dirname "$rel_path")" || return 1
-			cp -p "${repo_path}/${rel_path}" "${worktree_path}/${rel_path}" || return 1
-		else
-			rm -f "${worktree_path}/${rel_path}" || return 1
-		fi
-		return 0
+		_todo_take_caller_planning_copy "$repo_path" "$worktree_path" "$rel_path" "$ours_sha"
+		return $?
 	fi
 	if [[ "$ours_sha" == "$base_sha" || "$ours_sha" == "$theirs_sha" ]]; then
 		return 0
@@ -526,6 +538,19 @@ _todo_merge_planning_path() {
 		return 2
 	fi
 
+	_todo_three_way_merge_planning_path "$repo_path" "$worktree_path" "$rel_path" "$log_target" "$base_sha" "$theirs_sha"
+	return $?
+}
+
+# Three-way merge helper for _todo_merge_planning_path. Returns 2 for a
+# retryable conflict, 1 for a hard failure.
+_todo_three_way_merge_planning_path() {
+	local repo_path="$1"
+	local worktree_path="$2"
+	local rel_path="$3"
+	local log_target="$4"
+	local base_sha="$5"
+	local theirs_sha="$6"
 	local tmp_dir="" merge_rc=0
 	tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/aidevops-planning-merge.XXXXXX") || return 1
 	if ! git -C "$repo_path" cat-file blob "$base_sha" >"${tmp_dir}/base" ||
@@ -537,7 +562,7 @@ _todo_merge_planning_path() {
 	git merge-file -p --diff3 "${tmp_dir}/ours" "${tmp_dir}/base" "${tmp_dir}/theirs" >"${tmp_dir}/merged" 2>/dev/null || merge_rc=$?
 	if [[ "$merge_rc" -ne 0 ]]; then
 		rm -rf "$tmp_dir"
-		[[ "$merge_rc" -eq 1 ]] || return 1
+		[[ "$merge_rc" -ge 1 && "$merge_rc" -le 127 ]] || return 1
 		_todo_planning_conflict_message "$rel_path" "$log_target"
 		return 2
 	fi

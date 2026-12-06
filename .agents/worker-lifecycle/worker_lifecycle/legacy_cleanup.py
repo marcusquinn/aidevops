@@ -43,8 +43,8 @@ from .retirement import _git, _id, _lock
 def remove_released(connection, *arguments):
     """Run one native `git worktree remove` without the registry writer (GH#38158).
 
-    Removal of a large tree can take up to `REMOVAL_TIMEOUT` (300 s); holding the
-    writer meanwhile refused unrelated admissions with `database-locked`. Callers
+    Removal of a large tree can take minutes (`helper_budget.removal_timeout`); holding
+    the writer meanwhile refused unrelated admissions with `database-locked`. Callers
     run every pre-removal guard under the writer and journal the removal start
     first, so a crash or timeout resumes through the interrupted-removal path.
     """

@@ -834,6 +834,48 @@ HOOK
 	return 0
 }
 
+test_reconciled_stale_checkout_publishes_adjacent_additions() {
+	local name="stale HEAD publishes adjacent TODO additions after explicit reconciliation"
+	local root="" repo="" rival="" base="" before="" remote_todo="" rc=0
+	root=$(mktemp -d) || {
+		fail "$name" "create fixture directory"
+		return 1
+	}
+	repo="${root}/work"
+	rival="${root}/rival"
+	# Keep fail in the parent shell so main observes the incremented FAIL count.
+	if ! setup_repo "$root" ||
+		! git clone -q "${root}/remote.git" "$rival" ||
+		! printf '%s\n' '- [ ] t020 remote addition ref:GH#20' >>"${rival}/TODO.md" ||
+		! git -C "$rival" -c user.name=Test -c user.email=test@example.invalid commit -qam 'plan: remote A' ||
+		! git -C "$rival" push -q origin main ||
+		! git -C "$repo" fetch -q origin main ||
+		! base=$(git -C "$repo" rev-parse FETCH_HEAD); then
+		fail "$name" "prepare remote addition"
+		rm -rf "$root"
+		return 1
+	fi
+	# Reconcile bytes, not HEAD/index: retain A, then apply adjacent local B.
+	if ! git -C "$repo" show "${base}:TODO.md" >"${repo}/TODO.md" ||
+		! printf '%s\n' '- [ ] t021 local addition ref:GH#21' >>"${repo}/TODO.md" ||
+		! before=$(state_digest "$repo"); then
+		fail "$name" "reconcile local snapshot"
+		rm -rf "$root"
+		return 1
+	fi
+	AIDEVOPS_PLANNING_BASE_SHA="$base" run_publish_with_parent "$repo" planning/reconciled main || rc=$?
+	remote_todo=$(git --git-dir="${root}/remote.git" show planning/reconciled:TODO.md) || rc=1
+	if [[ "$rc" -eq 0 && "$before" == "$(state_digest "$repo")" &&
+		"$remote_todo" == *'t020 remote addition'* && "$remote_todo" == *'t021 local addition'* &&
+		"$(git -C "$repo" rev-parse HEAD)" != "$base" ]]; then
+		pass "$name"
+	else
+		fail "$name" "rc=$rc"
+	fi
+	rm -rf "$root"
+	return 0
+}
+
 test_successive_publications_use_pinned_base() {
 	local name="successive publications use the pinned base without changing local state"
 	local root="" repo="" base_sha="" before="" after="" first_sha="" second_sha="" replay_sha="" rc=0
@@ -1372,6 +1414,7 @@ main() {
 	test_contention_replay_and_conflict
 	test_crash_replay_is_single_publication
 	test_same_path_contention_is_retryable
+	test_reconciled_stale_checkout_publishes_adjacent_additions
 	test_successive_publications_use_pinned_base
 	test_stale_base_same_path_is_retryable
 	test_absent_remote_branch_uses_safe_parent

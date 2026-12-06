@@ -19,7 +19,17 @@ from worktree_archive_diagnostics import as_bytes, stderr_category, unavailable_
 
 __all__ = ['MISSING_PROMISOR_BASE', 'authorized_base_source']
 
-DEFAULT_TIMEOUT = 60
+def sized_git_timeout(value):
+    """Per-call Git limit: 60 s, or the lifecycle caller's sized limit (GH#41452).
+
+    The worker-lifecycle runner exports `AIDEVOPS_WORKTREE_GIT_TIMEOUT` so a large
+    tree's inner calls are bounded by the same limit as the helper call itself.
+    Each helper is a fresh process, so the value is read once at import.
+    """
+    return min(max(int(value), 60), 3600) if value.isdigit() else 60
+
+
+DEFAULT_TIMEOUT = sized_git_timeout(os.environ.get('AIDEVOPS_WORKTREE_GIT_TIMEOUT', ''))
 
 
 def git_executable():
