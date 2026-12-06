@@ -326,14 +326,16 @@ fi
 
 # Footprint estimate: max(HEAD checkout size, newest linked worktree size),
 # cached per repo. Fixture repo only; commit signing is irrelevant here.
+# Random data: Linux git checks out zero-filled blobs as sparse files, which
+# du (correctly) measures as almost nothing.
 FP_REPO="$TEST_ROOT/fp-repo"
 mkdir -p "$FP_REPO"
 git -C "$FP_REPO" init -q
-dd if=/dev/zero of="$FP_REPO/tracked.bin" bs=1024 count=2048 2>/dev/null
+dd if=/dev/urandom of="$FP_REPO/tracked.bin" bs=1024 count=2048 2>/dev/null
 git -C "$FP_REPO" add tracked.bin
 git -C "$FP_REPO" -c user.name=Test -c user.email=test@example.com -c commit.gpgsign=false commit -qm base
 git -C "$FP_REPO" worktree add -q "$TEST_ROOT/fp-wt" 2>/dev/null
-dd if=/dev/zero of="$TEST_ROOT/fp-wt/deps.bin" bs=1024 count=4096 2>/dev/null
+dd if=/dev/urandom of="$TEST_ROOT/fp-wt/deps.bin" bs=1024 count=4096 2>/dev/null
 fp_kb=$(AIDEVOPS_DISK_STATE_DIR="$TEST_ROOT/state" PATH="$TEST_ROOT/bin:$PATH" aidevops_worktree_footprint_kb "$FP_REPO")
 if [[ "$fp_kb" =~ ^[0-9]+$ && "$fp_kb" -ge 6000 ]]; then
 	pass "footprint includes the newest linked worktree contents"
