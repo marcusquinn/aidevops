@@ -26,18 +26,20 @@ tools:
 | Type | Self-hosted team communication (AGPL-3.0) — you own everything |
 | Bot tool | Talk Bot API (webhook-based, OCC CLI registration) |
 | Protocol | HTTP REST + webhook · TLS in transit · AES-256-CTR at rest · WebRTC SRTP/DTLS for 1:1 calls |
-| Script | `nextcloud-talk-dispatch-helper.sh [setup\|start\|stop\|status\|map\|unmap\|mappings\|test\|logs]` |
-| Config | `~/.config/aidevops/nextcloud-talk-bot.json` (600 permissions) |
-| Data | `~/.aidevops/.agent-workspace/nextcloud-talk-bot/` |
+| AI team member (implemented) | `chat-agent-helper.sh`: an @mentionable Nextcloud user backed by one OpenCode session per channel. See `services/communications/chat-agent.md` |
+| Instant delivery | `notify_push` (Cloudron sidecar: `cloudron-nextcloud-notify-push-heal.sh`, in `chat-agent.md`) |
+| Webhook bot (design below) | `nextcloud-talk-dispatch-helper.sh` is not shipped yet; use `chat-agent-helper.sh` |
 | Docs | [Talk docs](https://nextcloud-talk.readthedocs.io/) · [Bots and webhooks](https://nextcloud-talk.readthedocs.io/en/latest/bots/) |
 
 **Key differentiator**: You own server, database, encryption keys, and backups. No third party (including Nextcloud GmbH) has access. Unlike Slack/Teams/Discord: zero external data access. Unlike SimpleX/Signal: full collaboration suite (files, calendar, office, contacts).
 
 ```bash
-nextcloud-talk-dispatch-helper.sh setup          # Interactive wizard
-nextcloud-talk-dispatch-helper.sh map "general" code-reviewer
-nextcloud-talk-dispatch-helper.sh start --daemon
+chat-agent-helper.sh setup team-ai    # config template → edit, set secrets
+chat-agent-helper.sh doctor team-ai
+chat-agent-helper.sh install team-ai  # launchd; survives reboots
 ```
+
+Prefer an ordinary user account over a Talk bot for an AI teammate: it can be @mentioned and added to channels, it reads full history over OCS, and it can hold file/calendar/task shares. Talk bots suit send-only feeds such as digests.
 
 <!-- AI-CONTEXT-END -->
 
