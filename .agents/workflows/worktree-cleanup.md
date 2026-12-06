@@ -43,27 +43,50 @@ dirty-content, open-PR, and merge-proof guards still decide removal. On macOS
 the async cleanup helper starts under `setsid` so launchd's process-group
 teardown at pulse exit cannot kill a run midway.
 
-Deferred ownership expires even while the owning runtime lives (GH#32528):
-interactive TUIs host many sequential full-loops for hours or days. A live
-owner's post-merge lease ends after `WORKTREE_DEFERRED_OWNER_MAX_HOURS`
-(default 4) or as soon as the same session registers a newer worktree. Expiry
-releases only the exact `post-merge-cleanup` registry claim;
-dirty-content, open-PR, and merge-proof guards still decide removal. On macOS
-the async cleanup helper starts under `setsid` so launchd's process-group
-teardown at pulse exit cannot kill a run midway.
+### Pipeline
+
+1. Merge through `full-loop-helper.sh merge`, which defers cleanup of the current worktree.
+2. The pulse (`pulse-dispatch-engine.sh:1011`) and `aidevops cleanup` / r922 start `cleanup-worktrees-async-helper.sh`:
+   - single-runner lock `~/.aidevops/logs/cleanup_worktrees.lock`;
+   - 10-minute cadence (`CLEANUP_WORKTREES_ASYNC_CADENCE_MIN`). Pressure (`capacity-pressure`, or `disk-headroom` below `AIDEVOPS_WORKTREE_CLEANUP_FREE_PERCENT`, default 15%) bypasses the cadence and raises the budget to 900 s (`CLEANUP_WORKTREES_PRESSURE_BUDGET`; routine 120 s).
+3. Pre-steps: registry reconcile, lifecycle receipts, worker-unit release, `git worktree prune` of missing metadata, branch-cleanup transport reclaim.
+4. `cleanup_worktrees` gives each registry pass a third of the budget:
+   - `worktree-reclaim.py` moves finished trees into `<base>/.reclaim-trash`, deleted by a detached `worktree-trash-reap.py`;
+   - `worker-legacy-cleanup.py` handles observation-era trees;
+   - `worker-registry.py cleanup` handles lifecycle retirement.
+5. Then `_recover_interactive_capacity` (`worktree-helper.sh clean --auto --capacity` per repo over the count threshold), dirty-backup and turbo-cache pruning, recovery maintenance and compact-archive retention.
+6. Each run of `cleanup-worktrees-async-helper.sh` ends with one `[cleanup-worktrees-async] outcome=<success|no-progress|safety-skip|failed> removed= archived= archive_failed= refused= skip_reasons=` row in `~/.aidevops/logs/cleanup_worktrees.log`, written after all registry passes. Counts cover the whole run, not one row per pass. `archived` also counts observation-era retirements removed without an archive, so it does not prove an archive exists; check `archive_failed` and the audit rows (`mode=compact-archive`).
 
 ## Compact Recovery Archives
 
 Use [`../scripts/worktree-archive-helper.md`](../scripts/worktree-archive-helper.md) for the standalone archive, restore, list, verify, and retention commands. The helper preserves local commits, tracked/staged changes, bounded untracked files, and exact base metadata under `~/.aidevops/recovery/archives/`.
 
-Pulse cleanup invokes the helper for attributable stale/failed workers,
-terminal issue or PR worktrees, and generated auto/review worktrees after their
-retention window. It verifies each archive before removing the full worktree;
+The registry passes archive most of what they retire: `worker-registry.py cleanup`
+archives everything it retires, and reclaim stage 2 archives finished trees that
+have local state. Exceptions without an archive: reclaim stage 1 can remove a
+finished tree with unpushed commits when delivery is proven, and the
+observation-era pass (`worker-legacy-cleanup.py`) can remove a reconstructible
+tree. Each archive is verified before the full worktree is removed;
 local commits, dirty patches, bounded untracked state, and available failure
 context remain restorable. Audit rows use `mode=compact-archive`, and async
 cleanup reports removed, archived, and failed-archive totals.
 
-Ordinary managed worktrees require at least 24 hours of confirmed idle; the shipped
+Scope: the 24-hour idle minimum and the configurable windows below govern only
+the shell removal lifecycle (`worktree-helper.sh`) for local-commit,
+generated-dirty, and unattributed worktrees. Registry retirement
+(`worker-registry.py cleanup`) and reclaim stage 2 archives (Python
+worker-lifecycle code) do not read them; they archive when a tree is retired or
+finished, not after a configurable window. Reclaim stage 1 uses its own
+Git-quiet thresholds (`reclaim/review.py`), which apply only as idle exceptions,
+not to every stage-1 removal: a clean tree with a merged PR can be reclaimed
+without waiting for its shape's threshold, and the 30-day rule can let an aged
+tree with local changes enter stage 2 for archival. Thresholds: 2 hours for PR review trees, 6 hours
+for worker trees with an issue reference, 72 hours for unreferenced worker
+trees, and 30 days for any other tree. Registry retirement is gated by ownership
+and retirement proofs, not an idle window. Several thresholds are shorter than
+24 hours.
+
+In that shell lifecycle, ordinary managed worktrees require at least 24 hours of confirmed idle; the shipped
 class defaults remain 7 or 14 days. Independent restore verification precedes
 guarded removal. Unattributed
 archives are stored under an `unattributed` target rather than being falsely
@@ -104,27 +127,10 @@ branch issue's retention labels must both permit archival.
 
 ## Unregistered and third-party worktrees
 
-The bounded central scan also considers linked worktrees whose canonical repo is
-absent from `repos.json`. It checks registry ownership, open processes and local
-forensics markers before classifying each path. GitHub PRs are looked up against
-`upstream` before `origin`, by head branch; successful lookups are cached per
-worktree for one UTC day. A failed lookup is not treated as a missing PR. The
-pass skips entirely when the GraphQL budget is below the cleanup floor (100).
-
-Open PRs are always retained. Unsent local work on an open PR generates at most
-one `thirdparty-open-pr-unsent-work` row per worktree per day. Closed/merged PRs
-are eligible immediately; branches without a PR become eligible only after
-`WORKTREE_UNREGISTERED_MAX_AGE_DAYS` (default 30), measured from Git HEAD
-reflog, index and last commit, not the enclosing directory timestamp. Unique
-work must be preserved by a verified compact archive before native Git removal.
-Missing canonical repositories use a bounded file-level archive and recoverable
-trash, never permanent deletion. Unreadable state or failed archive/guard leaves
-the directory in place.
-
-Rollout defaults to **report-only** (`WORKTREE_UNREGISTERED_APPLY=0`). Each
-decision emits a `thirdparty` row and the pass emits a summary with eligible,
-candidate_bytes, removed, archived and kept_open_pr counts. Enable apply with
-`WORKTREE_UNREGISTERED_APPLY=1` only after reviewing a clean report cycle.
+The unregistered/third-party and central-fixture passes
+(`pulse-cleanup-worktree-removal-central.sh`, `pulse-cleanup-fixture-orphans.sh`)
+are not wired into production cleanup since #36224. Only the three registry
+passes above run, so no `thirdparty` rows are logged.
 
 ## Refused retirement and helper-retained worktrees
 
@@ -174,15 +180,10 @@ exits. `registry-state-unavailable`, `python3-unavailable`,
 
 ## Abandoned central test fixtures
 
-The API-free cleanup pass also recognises legacy `tmp.<random>-feature-auto-*`
-fixtures in the configured central worktree base, independently of `repos.json`.
-It requires the exact bounded fixture file shape, a missing OS-temporary
-canonical repo, a minimum 30-minute age, and clear ownership/process checks.
-Symlinks, extra files, forensics markers, live roots, and uncertain inspection
-preserve the directory. Eligible fixtures go to recoverable trash only, never a
-permanent-delete fallback. The `central-fixtures` log row reports eligible count,
-candidate bytes, moved count, and skipped count. Test producers must set their
-own `AIDEVOPS_WORKTREE_BASE_DIR` and remove it in teardown.
+The central test-fixture pass (`pulse-cleanup-fixture-orphans.sh`) is not wired
+into production cleanup since #36224; `cleanup_worktrees()` does not call it, so
+no `central-fixtures` rows are logged. Test producers must still set their own
+`AIDEVOPS_WORKTREE_BASE_DIR` and remove it in teardown.
 
 ## Manual Cleanup (interactive sessions)
 
