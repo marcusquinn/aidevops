@@ -364,12 +364,18 @@ ensure_repo_labels() {
 	return 0
 }
 
+# Returns 0 when an open issue carries the signal, 1 when none does, and 2 when
+# the lookup itself failed (GH#41429: fail closed; a failed search must never
+# read as "no open issue" or the miner files duplicates).
 issue_already_exists() {
 	local repo_slug="$1"
 	local signal_tag="$2"
-	local existing_count
-	existing_count=$(gh issue list --repo "$repo_slug" --state open --search "$(signal_tag_search_query "$signal_tag")" --json number --limit 1 2>/dev/null | jq "$JQ_COUNT") || existing_count=0
-	[[ "$existing_count" -gt 0 ]]
+	local raw existing_count
+	raw=$(gh issue list --repo "$repo_slug" --state open --search "$(signal_tag_search_query "$signal_tag")" --json number --limit 1 2>/dev/null) || return 2
+	existing_count=$(printf '%s\n' "$raw" | jq "$JQ_COUNT" 2>/dev/null) || return 2
+	[[ "$existing_count" =~ ^[0-9]+$ ]] || return 2
+	[[ "$existing_count" -gt 0 ]] && return 0
+	return 1
 }
 
 # GH#39595: a closed issue with the same signal tag whose closure is newer than
@@ -397,8 +403,12 @@ close_if_duplicate_signal() {
 	local created_url="$3"
 	local my_number="${created_url##*/}"
 	[[ "$my_number" =~ ^[0-9]+$ ]] || return 0
-	local oldest
-	oldest=$(gh issue list --repo "$repo_slug" --state open --search "$(signal_tag_search_query "$signal_tag")" --json number --limit 20 2>/dev/null | jq -r '[.[].number] | min // empty') || oldest=""
+	local raw oldest
+	if ! raw=$(gh issue list --repo "$repo_slug" --state open --search "$(signal_tag_search_query "$signal_tag")" --json number --limit 20 2>/dev/null) ||
+		! oldest=$(printf '%s\n' "$raw" | jq -r '[.[].number] | min // empty' 2>/dev/null); then
+		echo "duplicate_check_failed (${signal_tag}): leaving #${my_number} for next-pass reconciliation"
+		return 0
+	fi
 	if [[ "$oldest" =~ ^[0-9]+$ ]] && [[ "$oldest" -lt "$my_number" ]]; then
 		gh issue close "$my_number" --repo "$repo_slug" --reason "not planned" \
 			--comment "Duplicate of #${oldest} (same ${signal_tag}, filed concurrently by another runner)." >/dev/null 2>&1 || true
@@ -519,7 +529,12 @@ should_skip_code_defect_cluster() {
 		echo "Skipping cluster for ${check_name} - empty SARIF failure signature is already handled by qlty-smell-threshold-helper.sh"
 		return 0
 	fi
-	if issue_already_exists "$repo_slug" "$signal_tag"; then
+	local exists_rc=0
+	issue_already_exists "$repo_slug" "$signal_tag" || exists_rc=$?
+	if [[ "$exists_rc" -eq 2 ]]; then
+		echo "Skipping cluster for ${check_name} - lookup_failed (${signal_tag})"
+		return 0
+	elif [[ "$exists_rc" -eq 0 ]]; then
 		echo "Skipping cluster for ${check_name} - existing open issue with ${signal_tag}"
 		return 0
 	fi
@@ -562,7 +577,12 @@ create_systemic_issues() {
 		local pattern_id
 		pattern_id=$(compute_pattern_id "${infra_repo}|infra:outage")
 		local signal_tag="gh-failure-miner:${pattern_id}"
-		if issue_already_exists "$infra_repo" "$signal_tag"; then
+		local infra_exists_rc=0
+		issue_already_exists "$infra_repo" "$signal_tag" || infra_exists_rc=$?
+		if [[ "$infra_exists_rc" -eq 2 ]]; then
+			echo "Skipping infra advisory for ${infra_repo} - lookup_failed (${signal_tag})"
+			continue
+		elif [[ "$infra_exists_rc" -eq 0 ]]; then
 			echo "Skipping infra advisory for ${infra_repo} - existing open issue with ${signal_tag}"
 			continue
 		fi
