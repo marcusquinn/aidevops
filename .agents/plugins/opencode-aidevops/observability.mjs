@@ -35,6 +35,7 @@ import {
   getPricingProvenance,
   PRICING_VERSION,
 } from "./observability-pricing.mjs";
+import { appendMetricsRecord, buildMetricsRecord } from "./observability-metrics-jsonl.mjs";
 import { scheduleCostBackfill } from "./observability-cost-backfill.mjs";
 import {
   appendRuntimeEvent,
@@ -488,6 +489,12 @@ function handleMessageUpdated(event, context = {}) {
   );`;
 
   sqliteExec(sql);
+  // GH#41457: JSONL mirror consumed by token-use, dashboard, dataset and profile helpers.
+  const inCost = calculateCost({ input: msg.tokens?.input, cache: msg.tokens?.cache }, msg.modelID);
+  appendMetricsRecord(
+    OBS_DIR,
+    buildMetricsRecord(msg, { total: cost, input: inCost, output: Math.max(0, Math.round((cost - inCost) * 1e8) / 1e8) }, projectPath),
+  );
   attachObjectiveMessage(msg);
 
   // Update session summary (upsert)
