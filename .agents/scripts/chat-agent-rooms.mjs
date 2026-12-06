@@ -88,7 +88,10 @@ export class RoomReconciler {
     const pending = (this.state.managedPending ||= {});
     const taken = new Set(Object.values(this.state.managed));
     if (pending[want.key]) {
-      const orphan = [...mine.values()].find((r) => !taken.has(r.token) && (r.displayName === want.name || r.name === want.name));
+      // Only a room this account owns (participantType 1: it created it) with the planned
+      // name; a same-named room a person created and added the agent to is never taken over.
+      const orphan = [...mine.values()].find((r) => !taken.has(r.token) && r.participantType === 1
+        && (r.displayName === want.name || r.name === want.name));
       if (orphan) {
         this.state.managed[want.key] = orphan.token;
         delete pending[want.key];

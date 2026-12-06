@@ -46,9 +46,9 @@ export class Turns {
   startFailed(token, err) {
     const { state } = this.ctx;
     const turn = err.turn || state.turns[token];
-    if (state.turns[token] && state.turns[token] !== turn) {
-      this.ctx.log(`turn start ${short(token)} failed after replacement: ${err.message}`);
-      return; // a replacement turn owns this channel now
+    if (state.turns[token] !== turn) {
+      this.ctx.log(`turn start ${short(token)} failed after stop or replacement: ${err.message}`);
+      return; // stopped (!stop cleared it) or a replacement turn owns this channel now
     }
     delete state.turns[token];
     const r = (state.retry[token] ||= { n: 0, at: 0 });
@@ -167,6 +167,7 @@ export class Turns {
       return;
     }
     if (turn.sessionId && (await this.promptAccepted(turn))) return;
+    if (this.ctx.state.turns[turn.token] !== turn || turn.cancelRequested) return; // stopped or replaced during the history read
     this.requeue(turn, false);
     delete this.ctx.state.turns[turn.token];
     this.ctx.save();
@@ -177,8 +178,10 @@ export class Turns {
   async finish(turn, answer, failure) {
     const { ctx } = this;
     const token = turn.token;
+    let delivered = false;
     try {
       await ctx.post(token, answer || failure, { replyTo: turn.mentions.at(-1)?.id });
+      delivered = true;
     } catch (err) {
       ctx.log(`turn ${turn.id} post failed: ${err.message}`);
       turn.postFailures = (turn.postFailures || 0) + 1;
@@ -190,13 +193,14 @@ export class Turns {
       }
       if (answer) ctx.log(`turn ${turn.id} answer undeliverable (${terminal ? "terminal error" : "retries exhausted"}); releasing its slot`);
     }
+    const answered = Boolean(answer) && delivered; // an undeliverable answer is a failure to the requester
     for (const m of turn.mentions) {
       ctx.nc.unreact(token, m.id, EYES);
-      ctx.nc.react(token, m.id, answer ? DONE : FAIL);
+      ctx.nc.react(token, m.id, answered ? DONE : FAIL);
     }
     delete ctx.state.turns[token];
     ctx.save();
-    ctx.log(`turn ${turn.id} ${answer ? "answered" : "failed"} after ${Math.round((Date.now() - turn.startedAt) / 1000)}s`);
+    ctx.log(`turn ${turn.id} ${answered ? "answered" : "failed"} after ${Math.round((Date.now() - turn.startedAt) / 1000)}s`);
     this.schedule();
   }
 }
