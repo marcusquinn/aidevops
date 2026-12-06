@@ -104,43 +104,45 @@ def reap(base: Path, *, budget_seconds: int = 0) -> dict:
     ``freed_bytes`` is the filesystem free-space gain over the run: cheap and
     approximate, because other writers share the volume.
     """
-    receipt = {"schema": SCHEMA, "trash": str(trash_root(base)), "lock": "held",
-               "reaped": 0, "failed": 0, "remaining": 0, "freed_bytes": 0,
-               "budget_exhausted": False}
     root = trash_root(base)
+    reaped = failed = remaining = freed = 0
+    exhausted = False
+
+    def receipt(lock: str) -> dict:
+        return {"schema": SCHEMA, "trash": str(root), "lock": lock,
+                "reaped": reaped, "failed": failed, "remaining": remaining,
+                "freed_bytes": freed, "budget_exhausted": exhausted}
+
     if not base.is_absolute() or not _real_directory(root):
-        receipt["lock"] = "no-trash"
-        return receipt
+        return receipt("no-trash")
     deadline = time.monotonic() + budget_seconds if budget_seconds > 0 else None
     try:
         descriptor = os.open(root, os.O_RDONLY)
     except OSError:
-        receipt["lock"] = "no-trash"
-        return receipt
+        return receipt("no-trash")
     try:
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            receipt["lock"] = "held-elsewhere"
-            return receipt
+            return receipt("held-elsewhere")
         before = _free_bytes(root)
         entries = sorted(root.iterdir(), key=lambda entry: entry.name)
         for index, entry in enumerate(entries):
             if deadline is not None and time.monotonic() >= deadline:
-                receipt["budget_exhausted"] = True
-                receipt["remaining"] += len(entries) - index
+                exhausted = True
+                remaining += len(entries) - index
                 break
             if _delete(entry):
-                receipt["reaped"] += 1
+                reaped += 1
             else:
-                receipt["failed"] += 1
-                receipt["remaining"] += 1
+                failed += 1
+                remaining += 1
         after = _free_bytes(root)
         if before is not None and after is not None:
-            receipt["freed_bytes"] = max(after - before, 0)
+            freed = max(after - before, 0)
     finally:
         os.close(descriptor)
-    return receipt
+    return receipt("held")
 
 
 def main(argv: list[str] | None = None) -> int:
