@@ -406,7 +406,7 @@ close_if_duplicate_signal() {
 	local raw oldest
 	if ! raw=$(gh issue list --repo "$repo_slug" --state open --search "$(signal_tag_search_query "$signal_tag")" --json number --limit 20 2>/dev/null) ||
 		! oldest=$(printf '%s\n' "$raw" | jq -r '[.[].number] | min // empty' 2>/dev/null); then
-		echo "duplicate_check_failed (${signal_tag}): leaving #${my_number} for next-pass reconciliation"
+		echo "duplicate_check_failed (${signal_tag}): leaving #${my_number} open; no automatic reconciliation, check for duplicates manually"
 		return 0
 	fi
 	if [[ "$oldest" =~ ^[0-9]+$ ]] && [[ "$oldest" -lt "$my_number" ]]; then
