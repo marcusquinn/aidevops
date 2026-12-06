@@ -532,6 +532,37 @@ _default_branch_for_repo() {
 	return 0
 }
 
+# GitHub ruleset globs use FNM_PATHNAME: a single '*' never crosses '/', while
+# '**' does. Bash case globs let '*' cross '/', so match segment by segment.
+_ruleset_pattern_matches_ref() {
+	local pattern="$1"
+	local ref="$2"
+
+	if [[ "$pattern" == *"**"* ]]; then
+		# shellcheck disable=SC2254 # ruleset glob pattern is intentional
+		case "$ref" in
+		$pattern) return 0 ;;
+		esac
+		return 1
+	fi
+
+	local -a pat_parts ref_parts
+	local IFS='/'
+	read -r -a pat_parts <<<"$pattern"
+	read -r -a ref_parts <<<"$ref"
+	[[ "${#pat_parts[@]}" -eq "${#ref_parts[@]}" ]] || return 1
+
+	local i
+	for ((i = 0; i < ${#pat_parts[@]}; i++)); do
+		# shellcheck disable=SC2254 # ruleset glob segment is intentional
+		case "${ref_parts[$i]}" in
+		${pat_parts[$i]}) ;;
+		*) return 1 ;;
+		esac
+	done
+	return 0
+}
+
 _ruleset_targets_default_branch() {
 	local detail="$1"
 	local default_branch="$2"
@@ -549,10 +580,7 @@ _ruleset_targets_default_branch() {
 			return 1
 			;;
 		esac
-		# shellcheck disable=SC2254 # ruleset glob pattern is intentional
-		case "$default_ref" in
-		$pattern) return 1 ;;
-		esac
+		_ruleset_pattern_matches_ref "$pattern" "$default_ref" && return 1
 	done <<<"$exclude_patterns"
 
 	while IFS= read -r pattern; do
