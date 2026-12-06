@@ -294,6 +294,14 @@ cmd_post() {
 }
 
 # ------------------------------------------------------------------ launchd management
+# _xml <text>: escape for a plist <string> (paths may contain &, < or >). sed, not ${s//&/…}:
+# Bash 5.2 treats & in a pattern-substitution replacement as the matched text.
+_xml() {
+	local s="$1"
+	printf '%s' "$s" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+	return 0
+}
+
 _write_plist() {
 	local profile="$1"
 	local role="$2"
@@ -308,31 +316,39 @@ _write_plist() {
 		/opt/homebrew/bin /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do
 		case ":${path_value}:" in *":${dir}:"*) ;; *) path_value="${path_value:+${path_value}:}${dir}" ;; esac
 	done
+	local x_label x_script x_profile x_path x_home x_xdg x_log
+	x_label="$(_xml "$label")"
+	x_script="$(_xml "${SCRIPT_DIR}/chat-agent-helper.sh")"
+	x_profile="$(_xml "$profile")"
+	x_path="$(_xml "$path_value")"
+	x_home="$(_xml "$HOME")"
+	x_xdg="$(_xml "${XDG_CONFIG_HOME:-${HOME}/.config}")"
+	x_log="$(_xml "${logdir}/${role}.log")"
 	cat >"$plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>Label</key><string>${label}</string>
+	<key>Label</key><string>${x_label}</string>
 	<key>ProgramArguments</key>
 	<array>
 		<string>/bin/bash</string>
-		<string>${SCRIPT_DIR}/chat-agent-helper.sh</string>
+		<string>${x_script}</string>
 		<string>run-${role}</string>
-		<string>${profile}</string>
+		<string>${x_profile}</string>
 	</array>
 	<key>EnvironmentVariables</key>
 	<dict>
-		<key>PATH</key><string>${path_value}</string>
-		<key>HOME</key><string>${HOME}</string>
-		<key>XDG_CONFIG_HOME</key><string>${XDG_CONFIG_HOME:-${HOME}/.config}</string>
+		<key>PATH</key><string>${x_path}</string>
+		<key>HOME</key><string>${x_home}</string>
+		<key>XDG_CONFIG_HOME</key><string>${x_xdg}</string>
 	</dict>
 	<key>RunAtLoad</key><true/>
 	<key>KeepAlive</key><true/>
 	<key>ThrottleInterval</key><integer>30</integer>
 	<key>ProcessType</key><string>Interactive</string>
-	<key>StandardOutPath</key><string>${logdir}/${role}.log</string>
-	<key>StandardErrorPath</key><string>${logdir}/${role}.log</string>
+	<key>StandardOutPath</key><string>${x_log}</string>
+	<key>StandardErrorPath</key><string>${x_log}</string>
 </dict>
 </plist>
 PLIST
