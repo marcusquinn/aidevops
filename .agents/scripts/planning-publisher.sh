@@ -58,7 +58,7 @@ _planning_publish_log_conflict_detail() {
 	local behind=""
 	behind=$(_planning_git -C "$repo_path" rev-list --count "HEAD..${parent_sha}" 2>/dev/null) || behind="unknown"
 	_planning_publish_log error \
-		"Merge conflict in ${path}: local edits overlap remote changes (the remote has ${behind} commit(s) not reachable from local HEAD; branches may diverge). Do not reset or move HEAD: keep local commits and staged changes. Reconcile this planning file with the remote changes, preserving both sets of edits, then retry with the original snapshot base (HEAD, or the existing AIDEVOPS_PLANNING_BASE_SHA if set); do not substitute the remote tip as the base."
+		"Merge conflict in ${path}: overlapping edits or an add/delete conflict against the snapshot base (the remote has ${behind} commit(s) not reachable from local HEAD; branches may diverge). Do not reset or move HEAD: keep local commits and staged changes. Retrying with the original snapshot base can conflict again after reconciliation. To recover, reconcile every selected planning file against the same exact fetched default-branch commit, preserving remote changes and re-applying local edits, then set AIDEVOPS_PLANNING_BASE_SHA to that reconciled commit. Never change the base after reconciling only the named conflicting file. For newly created issue lines, defer the local append and let Pulse's fresh default-branch sync seed eligible open orphan issues after the default six-hour grace period (requires a valid task-ID title and no open PR already adding the row), then publish the seeded row via its planning publisher. Local issue-sync-helper.sh pull only updates the caller's TODO.md; it neither seeds an already-present row nor publishes to the default branch."
 	return 0
 }
 
