@@ -40,6 +40,37 @@ function resolveTimeoutMs(overrideName, baseMs) {
   return Math.round(baseMs * Math.min(10, Math.max(1, Math.ceil(loadPerCpu))));
 }
 
+function describeDebugResult(result, timeoutMs) {
+  return JSON.stringify({
+    status: result.status,
+    signal: result.signal,
+    error: result.error?.message,
+    timeoutMs,
+    stdoutBytes: result.stdout?.length ?? 0,
+    stdoutHead: result.stdout?.slice(0, 500),
+    stderrTail: result.stderr?.slice(-2000),
+  });
+}
+
+function readEffectiveConfig({environment, projectRoot}) {
+  const timeoutMs = resolveTimeoutMs("AIDEVOPS_TEST_OPENCODE_DEBUG_TIMEOUT_MS", 60000);
+  const result = spawnSync("opencode", ["debug", "config", "--log-level", "ERROR"], {
+    cwd: projectRoot,
+    encoding: "utf8",
+    env: environment,
+    maxBuffer: 8 * 1024 * 1024,
+    timeout: timeoutMs,
+  });
+  const report = describeDebugResult(result, timeoutMs);
+  assert.equal(result.status, 0, `opencode debug config failed: ${report}`);
+  assert.ok(result.stdout.trim(), `opencode debug config printed no config: ${report}`);
+  try {
+    return JSON.parse(result.stdout);
+  } catch (error) {
+    return assert.fail(`opencode debug config printed invalid JSON (${error.message}): ${report}`);
+  }
+}
+
 async function assertHealthyAcpStartup({cwd, environment}) {
   const child = spawn("opencode", ["acp", "--cwd", cwd], {
     cwd,
@@ -199,35 +230,7 @@ try {
     XDG_DATA_HOME: path.join(runtimeRoot, "data"),
     XDG_STATE_HOME: path.join(runtimeRoot, "state"),
   };
-  const debugTimeoutMs = resolveTimeoutMs("AIDEVOPS_TEST_OPENCODE_DEBUG_TIMEOUT_MS", 60000);
-  const debugResult = spawnSync(
-    "opencode",
-    ["debug", "config", "--log-level", "ERROR"],
-    {
-      cwd: projectRoot,
-      encoding: "utf8",
-      env: environment,
-      maxBuffer: 8 * 1024 * 1024,
-      timeout: debugTimeoutMs,
-    },
-  );
-  const debugReport = JSON.stringify({
-    status: debugResult.status,
-    signal: debugResult.signal,
-    error: debugResult.error?.message,
-    timeoutMs: debugTimeoutMs,
-    stdoutBytes: debugResult.stdout?.length ?? 0,
-    stdoutHead: debugResult.stdout?.slice(0, 500),
-    stderrTail: debugResult.stderr?.slice(-2000),
-  });
-  assert.equal(debugResult.status, 0, `opencode debug config failed: ${debugReport}`);
-  assert.ok(debugResult.stdout.trim(), `opencode debug config printed no config: ${debugReport}`);
-  let effectiveConfig;
-  try {
-    effectiveConfig = JSON.parse(debugResult.stdout);
-  } catch (error) {
-    assert.fail(`opencode debug config printed invalid JSON (${error.message}): ${debugReport}`);
-  }
+  const effectiveConfig = readEffectiveConfig({environment, projectRoot});
   assert.equal(
     effectiveConfig.default_agent,
     overlay.agent.display_name,
