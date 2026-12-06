@@ -586,6 +586,87 @@ check_shell_portability() {
 	return 0
 }
 
+# Read a pinned tool version from the CI workflow's `pip install` line so the
+# local gate cannot drift from CI. Arguments: $1 - tool name (ruff|mypy).
+_python_lint_ci_pin() {
+	local tool="$1"
+	local workflow="${PYTHON_LINT_CI_WORKFLOW:-.github/workflows/code-quality.yml}"
+	[[ -f "$workflow" ]] || return 1
+	sed -n -E "s/.*${tool}==([0-9][0-9A-Za-z.]*).*/\1/p;T;q" "$workflow"
+	return 0
+}
+
+# Print the bin dir of a venv holding the pinned ruff+mypy, provisioning it if
+# needed. Returns 1 (printing nothing) when provisioning is impossible.
+_python_lint_ci_toolbin() {
+	local ruff_ver="$1"
+	local mypy_ver="$2"
+	local cache_root="${AIDEVOPS_TEMP_DIR:-$HOME/.aidevops/.agent-workspace/tmp}/python-lint-ci"
+	local venv="${cache_root}/ruff-${ruff_ver}-mypy-${mypy_ver}"
+	local bindir="${venv}/bin"
+
+	if [[ -x "${bindir}/ruff" && -x "${bindir}/mypy" ]]; then
+		printf '%s\n' "$bindir"
+		return 0
+	fi
+	command -v python3 >/dev/null || return 1
+	mkdir -p "$cache_root" || return 1
+	rm -rf "$venv"
+	python3 -m venv "$venv" >&2 || return 1
+	"${bindir}/python" -m pip install --quiet --disable-pip-version-check \
+		"ruff==${ruff_ver}" "mypy==${mypy_ver}" >&2 || {
+		rm -rf "$venv"
+		return 1
+	}
+	printf '%s\n' "$bindir"
+	return 0
+}
+
+# CI parity for the Python lint pair (ruff + mypy linux/darwin, mypy.ini).
+# Skips explicitly (never silently reports success) when tooling is unavailable.
+check_python_lint_ci() {
+	echo -e "${BLUE}Checking Python lint (CI-pinned ruff + mypy)...${NC}"
+
+	[[ -f mypy.ini ]] || {
+		print_info "Python lint: no mypy.ini in this repository"
+		return 0
+	}
+	if [[ "${LINTERS_LOCAL_MODE:-full}" == "$LINTERS_LOCAL_MODE_CHANGED" ]]; then
+		local changed=""
+		changed=$(linters_local_changed_files_matching '\.py$|(^|/)(mypy\.ini|ruff\.toml|pyproject\.toml)$')
+		if [[ -z "$changed" ]]; then
+			print_success "Python lint: no changed Python files"
+			return 0
+		fi
+	fi
+
+	local ruff_ver="" mypy_ver=""
+	ruff_ver=$(_python_lint_ci_pin ruff) || ruff_ver=""
+	mypy_ver=$(_python_lint_ci_pin mypy) || mypy_ver=""
+	if [[ -z "$ruff_ver" || -z "$mypy_ver" ]]; then
+		print_warning "Python lint SKIPPED: could not read ruff/mypy pins from CI workflow (not a pass)"
+		return 0
+	fi
+
+	local bindir=""
+	bindir=$(_python_lint_ci_toolbin "$ruff_ver" "$mypy_ver") || bindir=""
+	if [[ -z "$bindir" ]]; then
+		print_warning "Python lint SKIPPED: cannot provision ruff==${ruff_ver} mypy==${mypy_ver} (need python3 -m venv and network); CI will run it (not a pass)"
+		return 0
+	fi
+
+	local rc=0
+	"${bindir}/ruff" check --no-cache || rc=1
+	"${bindir}/mypy" --config-file mypy.ini --platform linux || rc=1
+	"${bindir}/mypy" --config-file mypy.ini --platform darwin || rc=1
+	if [[ "$rc" -ne 0 ]]; then
+		print_error "Python lint: ruff/mypy failed (same pins as CI)"
+		return 1
+	fi
+	print_success "Python lint: ruff ${ruff_ver} + mypy ${mypy_ver} (linux, darwin) clean"
+	return 0
+}
+
 check_targeted_tests() {
 	echo -e "${BLUE}Checking Targeted Tests for Changed Files...${NC}"
 
@@ -668,6 +749,11 @@ _run_gate_checks_complexity() {
 
 	if ! should_skip_gate "$LINTERS_LOCAL_GATE_PY39_ANNOTATIONS"; then
 		check_python_annotation_compat || exit_code=1
+		echo ""
+	fi
+
+	if ! should_skip_gate "python-lint-ci"; then
+		check_python_lint_ci || exit_code=1
 		echo ""
 	fi
 
@@ -769,6 +855,10 @@ _run_gate_checks_changed() {
 	_record_gate_skipped "python-complexity" "$LINTERS_LOCAL_SKIP_NON_SHELL"
 	_record_gate_run "$LINTERS_LOCAL_GATE_PY39_ANNOTATIONS"
 	check_python_annotation_compat "$(linters_local_changed_files_matching '\.py$')" || exit_code=1
+	echo ""
+
+	_record_gate_run "python-lint-ci"
+	check_python_lint_ci || exit_code=1
 	echo ""
 
 	_record_gate_run "$LINTERS_LOCAL_GATE_JQ_BINDING"
