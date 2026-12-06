@@ -176,7 +176,7 @@ def attempt(target, entry):
     except RETENTION_ERRORS as error:
         print(f"kept\t{entry[2]}\t{error}", file=sys.stderr)
         return False
-    print(f"{target.mode}\t{entry[2]}")
+    print(f"{target.mode}\t{entry[2]}", flush=True)
     return True
 
 

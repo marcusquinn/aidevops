@@ -233,6 +233,10 @@ STUB
 	cat >"${stub_dir}/worktree-archive-helper.sh" <<STUB
 #!/usr/bin/env bash
 printf '%s\\n' "\$*" >>"${TEST_DIR}/compact-retention-ran"
+if [[ "\${1:-}" == "prune" && -n "\${MOCK_ARCHIVE_ROWS:-}" ]]; then
+	printf 'dry-run\\t/x\\n'
+	printf 'producer-eligible\\t/y\\tempty-delta\\n'
+fi
 exit "\${MOCK_ARCHIVE_RETENTION_EXIT:-0}"
 STUB
 	cat >"${stub_dir}/audit-worktree-removal-helper.sh" <<STUB
@@ -876,6 +880,35 @@ test_compact_retention_defaults_config_and_failure() {
 	return 0
 }
 
+test_compact_retention_dry_run_cadence() {
+	local log="" runs=0
+	teardown
+	setup
+	log="${TEST_DIR}/.aidevops/logs/cleanup_worktrees.log"
+	CLEANUP_WORKTREES_ASYNC_CADENCE_MIN=0 MOCK_ARCHIVE_ROWS=1 AIDEVOPS_WORKTREE_ARCHIVE_RETENTION_MODE=dry-run run_helper_in_isolation
+	CLEANUP_WORKTREES_ASYNC_CADENCE_MIN=0 MOCK_ARCHIVE_ROWS=1 AIDEVOPS_WORKTREE_ARCHIVE_RETENTION_MODE=dry-run run_helper_in_isolation
+	runs=$(grep -c '^prune' "${TEST_DIR}/compact-retention-ran" 2>/dev/null || true)
+	if [[ "$runs" == "1" ]] && grep -q 'compact-retention mode=dry-run skipped=cadence' "$log"; then
+		print_result "compact-retention: dry-run runs once within the interval" 0
+	else
+		print_result "compact-retention: dry-run runs once within the interval" 1 "prune runs=${runs}"
+	fi
+	if grep -q 'compact-retention mode=dry-run rc=0 eligible=1 producer_eligible=1' "$log" &&
+		! grep -qE $'^(dry-run|producer-eligible)\t' "$log"; then
+		print_result "compact-retention: dry-run logs one summary and no per-archive rows" 0
+	else
+		print_result "compact-retention: dry-run logs one summary and no per-archive rows" 1
+	fi
+	CLEANUP_WORKTREES_ASYNC_CADENCE_MIN=0 AIDEVOPS_WORKTREE_ARCHIVE_DRY_RUN_INTERVAL_HOURS=0 AIDEVOPS_WORKTREE_ARCHIVE_RETENTION_MODE=dry-run run_helper_in_isolation
+	runs=$(grep -c '^prune' "${TEST_DIR}/compact-retention-ran" 2>/dev/null || true)
+	if [[ "$runs" == "2" ]]; then
+		print_result "compact-retention: interval 0 runs every pass" 0
+	else
+		print_result "compact-retention: interval 0 runs every pass" 1 "prune runs=${runs}"
+	fi
+	return 0
+}
+
 # ============================================================
 # MAIN
 # ============================================================
@@ -1103,7 +1136,7 @@ main() {
 		test_refusal_summary_includes_registry_pass_reasons \
 		test_missing_metadata_prune_runs_after_success \
 		test_missing_metadata_prune_runs_when_cleanup_skipped \
-		test_compact_retention_policy test_compact_retention_defaults_config_and_failure \
+		test_compact_retention_policy test_compact_retention_defaults_config_and_failure test_compact_retention_dry_run_cadence \
 		test_lifecycle_only_never_expires_recovery test_capacity_mode_is_scoped_and_locked \
 		test_cleanup_budget_scales_under_pressure test_headroom_bypasses_cadence test_headroom_real_snapshot; do
 		teardown

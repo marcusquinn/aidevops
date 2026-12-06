@@ -32,6 +32,7 @@
 #   AIDEVOPS_WORKTREE_RECOVERY_MAINTENANCE_ENABLED — automatic terminal-archive maintenance (default 1)
 #   AIDEVOPS_WORKTREE_ARCHIVE_RETENTION_MODE — off|dry-run|apply (default dry-run)
 #   AIDEVOPS_WORKTREE_ARCHIVE_RETENTION_DAYS — compact archive age (default 14)
+#   AIDEVOPS_WORKTREE_ARCHIVE_DRY_RUN_INTERVAL_HOURS — min hours between dry-run previews (default 24; 0 = every pass)
 #   AIDEVOPS_WORKTREE_ARCHIVE_MAX_TOTAL_SIZE — eligible archive cap (default 20G)
 #   AIDEVOPS_WORKTREE_PRODUCER_ARCHIVE_TTL_DAYS — producer archive age from capture, once its source is gone (default 30)
 #   AIDEVOPS_LOG_DIR — explicit log directory override (required if HOME unset)
@@ -62,6 +63,8 @@ readonly LOGFILE="${LOG_DIR}/cleanup_worktrees.log"
 readonly LOCK_DIR="${LOG_DIR}/cleanup_worktrees.lock"
 readonly PID_FILE="${LOCK_DIR}/pid"
 readonly LAST_RUN_FILE="${LOG_DIR}/cleanup_worktrees.last-run"
+readonly COMPACT_RETENTION_STAMP="${LOG_DIR}/cleanup_worktrees.retention-dry-run.last"
+readonly RETENTION_DRY_RUN="dry-run"
 
 # Minimum minutes between successful runs
 CLEANUP_WORKTREES_ASYNC_CADENCE_MIN="${CLEANUP_WORKTREES_ASYNC_CADENCE_MIN:-10}"
@@ -330,11 +333,11 @@ _maintain_compact_archives() {
 			echo "[cleanup-worktrees-async] verify-scratch sweep failed; retrying next pass" >>"$LOGFILE"
 	fi
 	if [[ -z "$mode" ]] && declare -F config_get >/dev/null 2>&1; then
-		mode=$(config_get "storage.worktree_archive_retention_mode" "dry-run")
+		mode=$(config_get "storage.worktree_archive_retention_mode" "$RETENTION_DRY_RUN")
 	fi
-	mode="${mode:-dry-run}"
+	mode="${mode:-$RETENTION_DRY_RUN}"
 	[[ "$mode" != "off" ]] || return 0
-	if [[ "$mode" != "dry-run" && "$mode" != "apply" ]] ||
+	if [[ "$mode" != "$RETENTION_DRY_RUN" && "$mode" != "apply" ]] ||
 		[[ ! "$days" =~ ^[1-9][0-9]*$ || ! "$producer_ttl" =~ ^[1-9][0-9]*$ ||
 			! "$maximum" =~ ^[1-9][0-9]*([KMGTP])?$ ]]; then
 		echo "[cleanup-worktrees-async] compact-retention invalid policy; preserving archives" >>"$LOGFILE"
@@ -344,10 +347,68 @@ _maintain_compact_archives() {
 		echo "[cleanup-worktrees-async] compact-retention helper or bounded runner unavailable; skipping" >>"$LOGFILE"
 		return 0
 	fi
+	if [[ "$mode" == "$RETENTION_DRY_RUN" ]] && ! _compact_retention_dry_run_due; then
+		echo "[cleanup-worktrees-async] compact-retention mode=dry-run skipped=cadence" >>"$LOGFILE"
+		return 0
+	fi
+	local capture=""
+	capture=$(mktemp "${LOG_DIR}/cleanup_worktrees.retention.XXXXXX" 2>/dev/null) || capture=""
+	if [[ -z "$capture" ]]; then
+		# Cannot capture: log as before and leave the cadence stamp untouched.
+		timeout_sec $((budget + 60)) bash "$helper" prune --older-than "${days}d" \
+			--max-total-size "$maximum" "--${mode}" --budget-seconds "$budget" \
+			--producer-ttl-days "$producer_ttl" >>"$LOGFILE" 2>&1 || rc=$?
+		printf '[cleanup-worktrees-async] compact-retention mode=%s rc=%s\n' "$mode" "$rc" >>"$LOGFILE"
+		return 0
+	fi
 	timeout_sec $((budget + 60)) bash "$helper" prune --older-than "${days}d" \
 		--max-total-size "$maximum" "--${mode}" --budget-seconds "$budget" \
-		--producer-ttl-days "$producer_ttl" >>"$LOGFILE" 2>&1 || rc=$?
-	printf '[cleanup-worktrees-async] compact-retention mode=%s rc=%s\n' "$mode" "$rc" >>"$LOGFILE"
+		--producer-ttl-days "$producer_ttl" >"$capture" 2>&1 || rc=$?
+	_compact_retention_summarize "$mode" "$rc" "$capture"
+	rm -f "$capture"
+	# A failing preview also stamps, so it does not retry on every pass.
+	if [[ "$mode" == "$RETENTION_DRY_RUN" ]]; then
+		date +%s >"$COMPACT_RETENTION_STAMP" 2>/dev/null || true
+	fi
+	return 0
+}
+
+# True when the dry-run preview is due: no stamp, interval 0, or stamp older
+# than AIDEVOPS_WORKTREE_ARCHIVE_DRY_RUN_INTERVAL_HOURS (default 24).
+_compact_retention_dry_run_due() {
+	local hours="${AIDEVOPS_WORKTREE_ARCHIVE_DRY_RUN_INTERVAL_HOURS:-24}"
+	local last=0
+	local now=0
+
+	[[ "$hours" =~ ^[0-9]+$ ]] || hours=24
+	[[ "$hours" -gt 0 ]] || return 0
+	[[ -f "$COMPACT_RETENTION_STAMP" ]] || return 0
+	last=$(cat "$COMPACT_RETENTION_STAMP" 2>/dev/null || echo 0)
+	[[ "$last" =~ ^[0-9]+$ ]] || return 0
+	now=$(date +%s)
+	[[ $((now - last)) -ge $((hours * 3600)) ]]
+}
+
+# Log diagnostics plus one summary row. Dry-run per-archive rows are dropped;
+# apply rows are the deletion audit and are kept whole.
+_compact_retention_summarize() {
+	local mode="$1"
+	local rc="$2"
+	local capture="$3"
+	local eligible=0
+	local producer=0
+	local deferred=0
+
+	eligible=$(grep -cE $'^(dry-run|apply)\t' "$capture" 2>/dev/null) || eligible=0
+	producer=$(grep -c $'^producer-eligible\t' "$capture" 2>/dev/null) || producer=0
+	grep -q $'^deferred\t' "$capture" 2>/dev/null && deferred=1
+	if [[ "$mode" == "apply" ]]; then
+		cat "$capture" >>"$LOGFILE" 2>/dev/null || true
+	else
+		grep -vE $'^(dry-run|apply|producer-eligible)\t' "$capture" >>"$LOGFILE" 2>/dev/null || true
+	fi
+	printf '[cleanup-worktrees-async] compact-retention mode=%s rc=%s eligible=%s producer_eligible=%s deferred=%s\n' \
+		"$mode" "$rc" "$eligible" "$producer" "$deferred" >>"$LOGFILE"
 	return 0
 }
 
