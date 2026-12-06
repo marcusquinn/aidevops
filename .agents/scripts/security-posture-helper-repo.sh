@@ -601,12 +601,56 @@ _default_branch_for_repo() {
 	return 0
 }
 
+# GitHub ruleset globs use FNM_PATHNAME: a single '*' never crosses '/', while
+# '**' does. Bash case globs let '*' cross '/', so match segment by segment.
+_ruleset_pattern_matches_ref() {
+	local pattern="$1"
+	local ref="$2"
+
+	if [[ "$pattern" == *"**"* ]]; then
+		# shellcheck disable=SC2254 # ruleset glob pattern is intentional
+		case "$ref" in
+		$pattern) return 0 ;;
+		esac
+		return 1
+	fi
+
+	local -a pat_parts ref_parts
+	local IFS='/'
+	read -r -a pat_parts <<<"$pattern"
+	read -r -a ref_parts <<<"$ref"
+	[[ "${#pat_parts[@]}" -eq "${#ref_parts[@]}" ]] || return 1
+
+	local i
+	for ((i = 0; i < ${#pat_parts[@]}; i++)); do
+		# shellcheck disable=SC2254 # ruleset glob segment is intentional
+		case "${ref_parts[$i]}" in
+		${pat_parts[$i]}) ;;
+		*) return 1 ;;
+		esac
+	done
+	return 0
+}
+
 _ruleset_targets_default_branch() {
 	local detail="$1"
 	local default_branch="$2"
 
-	local include_patterns pattern
+	local include_patterns exclude_patterns pattern
 	include_patterns=$(jq -r '.conditions.ref_name.include // [] | .[]' <<<"$detail" 2>/dev/null) || return 1
+	exclude_patterns=$(jq -r '.conditions.ref_name.exclude // [] | .[]' <<<"$detail" 2>/dev/null) || return 1
+
+	# Excludes take precedence over includes.
+	local default_ref="refs/heads/${default_branch}"
+	while IFS= read -r pattern; do
+		[[ -z "$pattern" ]] && continue
+		case "$pattern" in
+		"$default_ref" | "$RULESET_DEFAULT_BRANCH_TOKEN" | "$RULESET_ALL_BRANCHES_TOKEN")
+			return 1
+			;;
+		esac
+		_ruleset_pattern_matches_ref "$pattern" "$default_ref" && return 1
+	done <<<"$exclude_patterns"
 
 	while IFS= read -r pattern; do
 		[[ -z "$pattern" ]] && continue
@@ -699,6 +743,8 @@ _default_branch_ruleset_details() {
 	while IFS= read -r id; do
 		[[ -z "$id" ]] && continue
 		detail=$(gh api "repos/${slug}/rulesets/${id}" 2>/dev/null) || continue
+		# Only branch-target rulesets protect a branch (skip tag/push targets).
+		[[ "$(jq -r '.target // "branch"' <<<"$detail" 2>/dev/null)" == "branch" ]] || continue
 		_ruleset_targets_default_branch "$detail" "$default_branch" || continue
 		jq -c '.' <<<"$detail" 2>/dev/null || true
 	done <<<"$active_ids"
