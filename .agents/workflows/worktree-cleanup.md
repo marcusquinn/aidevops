@@ -55,20 +55,29 @@ teardown at pulse exit cannot kill a run midway.
    - `worker-legacy-cleanup.py` handles observation-era trees;
    - `worker-registry.py cleanup` handles lifecycle retirement.
 5. Then `_recover_interactive_capacity` (`worktree-helper.sh clean --auto --capacity` per repo over the count threshold), dirty-backup and turbo-cache pruning, recovery maintenance and compact-archive retention.
-6. Each pass ends with one `[cleanup-worktrees-async] outcome=<success|no-progress|safety-skip|failed> removed= archived= archive_failed= refused= skip_reasons=` row in `~/.aidevops/logs/cleanup_worktrees.log`.
+6. Each run of `cleanup-worktrees-async-helper.sh` ends with one `[cleanup-worktrees-async] outcome=<success|no-progress|safety-skip|failed> removed= archived= archive_failed= refused= skip_reasons=` row in `~/.aidevops/logs/cleanup_worktrees.log`, written after all registry passes. Counts cover the whole run, not one row per pass.
 
 ## Compact Recovery Archives
 
 Use [`../scripts/worktree-archive-helper.md`](../scripts/worktree-archive-helper.md) for the standalone archive, restore, list, verify, and retention commands. The helper preserves local commits, tracked/staged changes, bounded untracked files, and exact base metadata under `~/.aidevops/recovery/archives/`.
 
-The registry passes archive what they retire: `worker-registry.py cleanup`
+The registry passes archive most of what they retire: `worker-registry.py cleanup`
 archives everything it retires, and reclaim stage 2 archives finished trees that
-have local state. Each archive is verified before the full worktree is removed;
+have local state. Exceptions without an archive: reclaim stage 1 can remove a
+finished tree with unpushed commits when delivery is proven, and the
+observation-era pass (`worker-legacy-cleanup.py`) can remove a reconstructible
+tree. Each archive is verified before the full worktree is removed;
 local commits, dirty patches, bounded untracked state, and available failure
 context remain restorable. Audit rows use `mode=compact-archive`, and async
 cleanup reports removed, archived, and failed-archive totals.
 
-Ordinary managed worktrees require at least 24 hours of confirmed idle; the shipped
+Scope: the 24-hour idle minimum and the configurable windows below govern only
+the shell removal lifecycle (`worktree-helper.sh`) for local-commit,
+generated-dirty, and unattributed worktrees. Registry retirement and reclaim
+(Python worker-lifecycle code) do not read them and apply their own idle guards;
+reclaim stage 1 thresholds can be shorter than 24 hours.
+
+In that shell lifecycle, ordinary managed worktrees require at least 24 hours of confirmed idle; the shipped
 class defaults remain 7 or 14 days. Independent restore verification precedes
 guarded removal. Unattributed
 archives are stored under an `unattributed` target rather than being falsely
