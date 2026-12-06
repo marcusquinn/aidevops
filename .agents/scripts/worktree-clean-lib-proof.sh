@@ -160,22 +160,11 @@ _clean_repo_slug() {
 	remote_url=$(git remote get-url origin 2>/dev/null || true)
 	[[ -z "$remote_url" ]] && return 1
 	remote_url="${remote_url%.git}"
-	case "$remote_url" in
-	git@github.com:*) remote_url="${remote_url#git@github.com:}" ;;
-	https://* | http://*)
-		# Strip scheme, then userinfo from the authority only.
-		remote_url="${remote_url#*://}"
-		local authority="${remote_url%%/*}"
-		[[ "$remote_url" == */* ]] || return 1
-		authority="${authority##*@}"
-		[[ "$authority" == "github.com" ]] || return 1
-		remote_url="${remote_url#*/}"
-		;;
-	*) return 1 ;;
-	esac
-	[[ "$remote_url" =~ ^[^/@:]+/[^/@:]+$ ]] || return 1
-	local repo_slug="$remote_url"
-	printf '%s\n' "$repo_slug"
+	remote_url="${remote_url#git@github.com:}"
+	remote_url="${remote_url#https://github.com/}"
+	remote_url="${remote_url#http://github.com/}"
+	[[ "$remote_url" == */* ]] || return 1
+	printf '%s\n' "$remote_url"
 	return 0
 }
 
