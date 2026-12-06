@@ -428,3 +428,16 @@ recorded a transient state, and only the file is removed. Empty or unknown
 content, an unsupported ref name or a failed probe keeps the file. Read-only
 `git reflog [show|list|exists]` queries are allowed in canonical checkouts;
 `expire` and `delete` stay blocked.
+
+`maintenance-incremental --repo PATH [--apply]` (GH#41734) carries out the
+`INCREMENTAL_MAINTENANCE=recommended` hint that the canonical guard otherwise
+blocks. It refuses while any gc/repack/pack-objects process is live, then writes
+a scoped include file (`gc.auto=0`, `maintenance.auto=false`,
+`maintenance.strategy=incremental`) wired into `~/.gitconfig` by `includeIf
+gitdir:<canonical>/` (so linked worktrees inherit it), runs
+`git maintenance run --task=loose-objects --task=incremental-repack` and
+`git commit-graph write --reachable --split=replace`, registers the canonical
+path (never a worktree) and installs the timers. It verifies with a bounded
+`rev-list --objects --filter=blob:none --missing=error HEAD`, not `git fsck`,
+which reports false positives on a live canonical. The guard names this command
+instead of `maintenance-gc` for partial clones and repos above `gc.autoPackLimit`.
