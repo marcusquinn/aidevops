@@ -518,7 +518,7 @@ _FULL_LOOP_RECOVERY_RETRY_STEP=""
 _full_loop_recovery_expand_reserved_authorization() {
 	local source_pr="$2"
 	local rc=0
-	_FULL_LOOP_RECOVERY_RETRY_STEP="start"
+	_FULL_LOOP_RECOVERY_RETRY_STEP="validate reserved receipt, existing release tag"
 	_full_loop_recovery_expand_reserved_authorization_run "$@" || rc=$?
 	if [[ "$rc" -ne 0 ]]; then
 		printf 'Reserved release retry for PR #%s stopped at step "%s" (exit %s); no publication was started and the lane stays fenced.\n' \
@@ -546,12 +546,10 @@ _full_loop_recovery_expand_reserved_authorization_run() {
 	_FULL_LOOP_FAILED_PREPUBLICATION_SOURCE_MERGE=""
 	_FULL_LOOP_FAILED_PREPUBLICATION_TAG=""
 	_FULL_LOOP_RESERVED_RECOVERY_FAILED_SOURCES=""
-	_FULL_LOOP_RECOVERY_RETRY_STEP="validate reserved receipt"
 	_full_loop_recovery_validate_reserved_receipt "$repo" "$source_pr" || return 1
-	_FULL_LOOP_RECOVERY_RETRY_STEP="check for an existing release tag"
 	_full_loop_release_find_tag_for_pr "$repo" "$source_pr" || existing_tag_rc=$?
 	[[ "$existing_tag_rc" -eq 2 ]] || return 1
-	_FULL_LOOP_RECOVERY_RETRY_STEP="resolve reviewed retry source"
+	_FULL_LOOP_RECOVERY_RETRY_STEP="resolve reviewed retry source (receipt and tag checks passed)"
 	_full_loop_recovery_prepare_reserved_retry_source "$repo" "$source_pr" "$expected_sources" "$retry_assertion" || return 1
 	_FULL_LOOP_RECOVERY_RETRY_STEP="validate release candidates"
 	_full_loop_validate_release_candidates "$repo" "$_FULL_LOOP_RESOLVED_SOURCE_JSON" || return 1
@@ -564,7 +562,6 @@ _full_loop_recovery_expand_reserved_authorization_run() {
 	phase="$_FULL_LOOP_RESERVED_RECOVERY_PHASE"
 	lane_sources="$_FULL_LOOP_RESERVED_RECOVERY_LANE_SOURCES"
 	failed_prepublication="$_FULL_LOOP_RESERVED_RECOVERY_FAILED_PREPUBLICATION"
-	_FULL_LOOP_RECOVERY_RETRY_STEP="normalize lane authorization"
 	previous_auth=$(_full_loop_recovery_reserved_base_authorization "$repo" "$source_pr" \
 		"$current_auth" "$lane_sources" "$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED") || {
 		printf 'Reserved release lane authorization cannot be normalized against reviewed aggregate PR #%s\n' "$source_pr" >&2
