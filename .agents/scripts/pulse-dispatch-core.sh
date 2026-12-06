@@ -280,15 +280,19 @@ _dispatch_disk_admission() {
 }
 
 # GH#41726: release this candidate's disk reservation when it did not launch.
+# Returns pass_rc (default 0) so callers can chain it on a failure path.
 _dispatch_disk_reservation_release() {
 	local issue_number="$1"
 	local repo_slug="$2"
-	[[ -n "${_dispatch_disk_reservation_epoch:-}" ]] || return 0
-	aidevops_disk_reservation_release "$_dispatch_disk_reservation_epoch" \
-		"${_dispatch_disk_reservation_kb:-0}" "${repo_slug}#${issue_number}" || true
-	_dispatch_disk_reservation_epoch=""
-	_dispatch_disk_reservation_kb=0
-	return 0
+	local pass_rc="${3:-0}"
+	[[ "$pass_rc" =~ ^[0-9]+$ ]] || pass_rc=1
+	if [[ -n "${_dispatch_disk_reservation_epoch:-}" ]]; then
+		aidevops_disk_reservation_release "$_dispatch_disk_reservation_epoch" \
+			"${_dispatch_disk_reservation_kb:-0}" "${repo_slug}#${issue_number}" || true
+		_dispatch_disk_reservation_epoch=""
+		_dispatch_disk_reservation_kb=0
+	fi
+	return "$pass_rc"
 }
 
 _dispatch_dedup_capacity_gates() {
@@ -1270,31 +1274,34 @@ dispatch_with_dedup() {
 	_ds_record "$issue_number" "$repo_slug" "dedup_check" "$_ds_t0"
 	local original_tier=""
 	original_tier=$(jq -r '[.labels[]?.name | select(startswith("tier:"))] | first // empty' <<<"$issue_meta_json")
-	local _post_dedup_rc=0
-	_dispatch_post_dedup_gates "$issue_number" "$repo_slug" "$repo_path" "$issue_title" "$self_login" || _post_dedup_rc=$?
-	if [[ "$_post_dedup_rc" -ne 0 ]]; then
-		_dispatch_disk_reservation_release "$issue_number" "$repo_slug"
-		return "$_post_dedup_rc"
-	fi
-	if [[ "${_TIER_LABELS_MUTATED:-0}" -eq 1 ]]; then
-		local refreshed_tier="" original_tier_model="" refreshed_model="" refreshed_labels_csv=""
-		refreshed_tier=$(jq -r '[.labels[]?.name | select(startswith("tier:"))] | first // empty' <<<"$issue_meta_json")
-		if [[ "$refreshed_tier" != "$original_tier" ]]; then
-			original_tier_model=$(resolve_dispatch_model_for_labels "$original_tier")
-			if [[ "$model_override" == "$original_tier_model" ]]; then
-				refreshed_labels_csv=$(jq -r '[.labels[]?.name] | join(",")' <<<"$issue_meta_json")
-				refreshed_model=$(resolve_dispatch_model_for_labels "$refreshed_labels_csv")
-				echo "[dispatch_with_dedup] #${issue_number}: tier ${original_tier:-<auto>} → ${refreshed_tier:-<auto>}; model ${model_override:-<auto>} → ${refreshed_model:-<auto>}" >>"$LOGFILE"
-				model_override="$refreshed_model"
-			fi
-		fi
-	fi
-	local _launch_checked_rc=0
+	# GH#41726: a candidate that stops before launch releases its disk
+	# reservation (the release helper passes the failing rc through); a
+	# launched worker keeps it until the ledger TTL expires.
+	_dispatch_post_dedup_gates "$issue_number" "$repo_slug" "$repo_path" "$issue_title" "$self_login" ||
+		_dispatch_disk_reservation_release "$issue_number" "$repo_slug" "$?" || return $?
+	[[ "${_TIER_LABELS_MUTATED:-0}" -ne 1 ]] || _dispatch_refresh_tier_model "$issue_number" "$original_tier"
 	_dispatch_launch_checked_worker "$issue_number" "$repo_slug" "$dispatch_title" "$issue_title" \
-		"$self_login" "$repo_path" "$prompt" "$session_key" "$model_override" || _launch_checked_rc=$?
-	# A launched worker keeps its reservation until the ledger TTL expires.
-	[[ "$_launch_checked_rc" -eq 0 ]] || _dispatch_disk_reservation_release "$issue_number" "$repo_slug"
-	return "$_launch_checked_rc"
+		"$self_login" "$repo_path" "$prompt" "$session_key" "$model_override" ||
+		_dispatch_disk_reservation_release "$issue_number" "$repo_slug" "$?"
+	return $?
+}
+
+# After a tier label mutation, swap a model that was resolved for the
+# original tier for the refreshed tier's model. issue_meta_json and
+# model_override are dynamically scoped to dispatch_with_dedup.
+_dispatch_refresh_tier_model() {
+	local issue_number="$1"
+	local original_tier="$2"
+	local refreshed_tier="" original_tier_model="" refreshed_model="" refreshed_labels_csv=""
+	refreshed_tier=$(jq -r '[.labels[]?.name | select(startswith("tier:"))] | first // empty' <<<"$issue_meta_json")
+	[[ "$refreshed_tier" != "$original_tier" ]] || return 0
+	original_tier_model=$(resolve_dispatch_model_for_labels "$original_tier")
+	[[ "$model_override" == "$original_tier_model" ]] || return 0
+	refreshed_labels_csv=$(jq -r '[.labels[]?.name] | join(",")' <<<"$issue_meta_json")
+	refreshed_model=$(resolve_dispatch_model_for_labels "$refreshed_labels_csv")
+	echo "[dispatch_with_dedup] #${issue_number}: tier ${original_tier:-<auto>} → ${refreshed_tier:-<auto>}; model ${model_override:-<auto>} → ${refreshed_model:-<auto>}" >>"$LOGFILE"
+	model_override="$refreshed_model"
+	return 0
 }
 
 # Runs after dedup has established the claim. issue_meta_json and
