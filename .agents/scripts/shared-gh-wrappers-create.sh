@@ -1344,16 +1344,37 @@ _gh_create_pr_ready_recovered_draft() {
 #######################################
 # Verify that a PR has exactly the expected origin label.
 # Args: $1=repo $2=PR number $3=expected origin label
-# Returns: 0=exact postcondition, 1=missing/wrong/dual/unavailable
+# Returns: 0=exact postcondition, 1=read succeeded and origin labels differ,
+#          75=readback deferred by local GitHub pacing, 2=other read failure
 #######################################
 _gh_create_pr_origin_is_exact() {
 	local repo="$1"
 	local pr_number="$2"
 	local expected_origin="$3"
-	local origin_labels=""
+	local origin_labels="" read_rc=0
 	origin_labels=$(_gh_with_timeout read gh api "/repos/${repo}/issues/${pr_number}" \
-		--jq '[.labels[].name | select(startswith("origin:"))] | join(",")' 2>/dev/null) || return 1
-	[[ "$origin_labels" == "$expected_origin" ]]
+		--jq '[.labels[].name | select(startswith("origin:"))] | join(",")' 2>/dev/null) || read_rc=$?
+	if [[ "$read_rc" -eq 75 ]]; then
+		return 75
+	elif [[ "$read_rc" -ne 0 ]]; then
+		return 2
+	fi
+	[[ "$origin_labels" == "$expected_origin" ]] && return 0
+	return 1
+}
+
+#######################################
+# Map an unverified origin readback status to an accurate failure reason.
+# Args: $1=readback rc (75 deferred, 2 failed)
+#######################################
+_gh_create_pr_origin_readback_kind() {
+	local readback_rc="$1"
+	if [[ "$readback_rc" -eq 75 ]]; then
+		printf '%s' "provenance readback deferred by local GitHub pacing"
+	else
+		printf '%s' "provenance readback failed"
+	fi
+	return 0
 }
 
 #######################################
@@ -1405,8 +1426,17 @@ _gh_create_pr_enforce_origin_postcondition() {
 	local expected_origin="$2"
 	shift 2
 	_gh_create_pr_require_durable_identity "$output" "$@" || return $?
-	if _gh_create_pr_origin_is_exact "$_GH_CREATE_PR_DURABLE_REPO" \
-		"$_GH_CREATE_PR_DURABLE_NUMBER" "$expected_origin"; then
+	local first_rc=0
+	_gh_create_pr_origin_is_exact "$_GH_CREATE_PR_DURABLE_REPO" \
+		"$_GH_CREATE_PR_DURABLE_NUMBER" "$expected_origin" || first_rc=$?
+	[[ "$first_rc" -eq 0 ]] && return 0
+	if [[ "$first_rc" -ne 1 && "${_GH_CREATE_PR_CREATE_RC:-1}" -eq 0 &&
+		"${_GH_CREATE_PR_ORIGIN_IN_ARGV:-0}" -eq 1 ]]; then
+		# Create transport returned 0 with the origin label in its argv; only the
+		# readback was unavailable. Do not issue a redundant label write.
+		printf '[aidevops] gh_create_pr: PR #%s created with %s; %s — not re-verified\n' \
+			"$_GH_CREATE_PR_DURABLE_NUMBER" "$expected_origin" \
+			"$(_gh_create_pr_origin_readback_kind "$first_rc")" >&2
 		return 0
 	fi
 
@@ -1437,13 +1467,17 @@ _gh_create_pr_enforce_origin_postcondition() {
 	fi
 	# A transport can report failure after applying its mutation. Read back even
 	# when set_origin_label returned non-zero before classifying partial success.
-	if _gh_create_pr_origin_is_exact "$_GH_CREATE_PR_DURABLE_REPO" \
-		"$_GH_CREATE_PR_DURABLE_NUMBER" "$expected_origin"; then
+	local second_rc=0
+	_gh_create_pr_origin_is_exact "$_GH_CREATE_PR_DURABLE_REPO" \
+		"$_GH_CREATE_PR_DURABLE_NUMBER" "$expected_origin" || second_rc=$?
+	if [[ "$second_rc" -eq 0 ]]; then
 		[[ -z "$origin_error_file" ]] || rm -f "$origin_error_file"
 		return 0
 	fi
 	local origin_failure_kind="origin-label reconciler is unavailable"
-	if [[ "$origin_write_rc" -eq 0 ]]; then
+	if [[ "$origin_write_rc" -eq 0 && "$second_rc" -ne 1 ]]; then
+		origin_failure_kind=$(_gh_create_pr_origin_readback_kind "$second_rc")
+	elif [[ "$origin_write_rc" -eq 0 ]]; then
 		origin_failure_kind="label write returned success but exact provenance readback failed"
 	elif [[ "$origin_write_rc" -ne 127 ]]; then
 		origin_failure_kind=$(_gh_origin_label_failure_kind "$origin_error_file" "$origin_write_rc")
@@ -1551,6 +1585,10 @@ gh_create_pr() {
 	fi
 	if [[ "$is_help" -eq 0 && ( "$rc" -eq 0 || "$rc" -eq "$_GH_PR_CREATE_PARTIAL_RC" ) ]]; then
 		local postcondition_rc=0
+		local _GH_CREATE_PR_CREATE_RC="$rc" _GH_CREATE_PR_ORIGIN_IN_ARGV=0
+		if [[ ${#_origin_label_args[@]} -gt 0 ]] || _gh_wrapper_args_have_origin_label "$@"; then
+			_GH_CREATE_PR_ORIGIN_IN_ARGV=1
+		fi
 		if [[ "$origin_deferred" -eq 1 ]]; then
 			_gh_create_pr_require_durable_identity "$pr_output" "$@" || postcondition_rc=$?
 		else
