@@ -23,7 +23,7 @@ unreadable (``reclaim.progress``, GH#38376); dry runs honour both but update nei
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 import json
 import os
@@ -36,7 +36,8 @@ from .decision import (
 )
 from .archive import MIN_SECONDS, budget_skipped, stage_two
 from .branch import prefetch_branch
-from .delivered import DELIVERED, delivered_verifier, has_unpushed
+from .delivered import (DELIVERED, MERGED_ATTEMPT, delivered_verifier, has_unpushed,
+                        merged_attempt_verifier)
 from .evidence import derives_references, evidence, prefetch, references, repository
 from .host import common_directory, free_bytes, remove, run
 from ..cleanup_quarantine import CleanupQuarantine
@@ -146,6 +147,20 @@ def reclaim_one(path: Path, current: Pass, receipt: dict) -> Path | None:
     return common
 
 
+def _verifier(verdict: dict, current: Pass) -> Callable[[Path], tuple[bool, str]]:
+    """The removal-time re-check for what authorized this tree.
+
+    An idle tree was authorized for being quiet, a delivered one for its proof,
+    and a merged attempt for its merged pull request, so removal re-checks that too.
+    """
+    reason = verdict["reason"]
+    if reason in DELIVERED:
+        return delivered_verifier(verdict["repository"], current.remaining)
+    if reason == MERGED_ATTEMPT:
+        return merged_attempt_verifier(verdict["repository"], current.remaining)
+    return idle_verifier(reason)
+
+
 def _act(path: Path, verdict: dict, current: Pass, receipt: dict) -> Path | None:
     """Remove one judged worktree when its decision and the pass allow it."""
     # A remove decision implies owners were observed; the check narrows the type.
@@ -167,10 +182,7 @@ def _act(path: Path, verdict: dict, current: Pass, receipt: dict) -> Path | None
         receipt["failed"] += 1
         return None
     common = common_directory(path)
-    # An idle tree was authorized for being quiet, and a delivered one for its
-    # proof, so removal re-checks that too.
-    verify = (delivered_verifier(verdict["repository"], current.remaining)
-              if verdict["reason"] in DELIVERED else idle_verifier(verdict["reason"]))
+    verify = _verifier(verdict, current)
     # An aged tree was judged with ``aged_owner``, so removal re-checks the same way.
     owner = aged_owner(current.owner) if verdict.get("aged") else current.owner
     removed, detail = remove(path, cas_verify(digest, verify, current.remaining), owner)

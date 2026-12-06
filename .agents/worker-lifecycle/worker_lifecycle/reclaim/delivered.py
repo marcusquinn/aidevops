@@ -18,6 +18,10 @@ already published:
 * merged head: one merged pull request's recorded head is exactly HEAD; GitHub
   keeps that commit at ``refs/pull/<N>/head``. A HEAD that merely contains a
   merged head is not proof, because the later commits would be lost.
+
+The same merged-head evidence also proves a tree's attempt finished while its
+issue stays open (``merged_attempt``, GH#41729): a reopened or redispatched issue
+is future work, done in a fresh tree, not this tree's unfinished work.
 """
 
 from __future__ import annotations
@@ -28,9 +32,11 @@ from pathlib import Path
 from .branch import OBJECT_ID, _branch, _commit_prs, _detached_head, _head_prs
 from .host import git, nothing_to_lose
 
-__all__ = ["DELIVERED", "MERGED_HEAD", "PATCH_EQUIVALENT", "UNPUSHED", "delivered",
-           "delivered_verifier", "has_unpushed"]
+__all__ = ["DELIVERED", "MERGED_ATTEMPT", "MERGED_HEAD", "PATCH_EQUIVALENT", "UNPUSHED",
+           "delivered", "delivered_verifier", "has_unpushed", "merged_attempt",
+           "merged_attempt_verifier"]
 
+MERGED_ATTEMPT = "merged-attempt"
 MERGED_HEAD = "delivered-merged-head"
 PATCH_EQUIVALENT = "delivered-patch-equivalent"
 DELIVERED = frozenset({MERGED_HEAD, PATCH_EQUIVALENT})
@@ -102,6 +108,20 @@ def delivered(path: Path, slug: str, cache: dict, *, timeout: int = 60) -> str |
     return MERGED_HEAD if _merged_head(path, prs, timeout) else None
 
 
+def merged_attempt(path: Path, slug: str, cache: dict, *, timeout: int = 60) -> bool:
+    """Report that this tree's own pull request merged at exactly its HEAD.
+
+    Every pull request for the checked-out branch (or a detached HEAD's commit)
+    must be MERGED, and one's recorded head must equal HEAD. A later commit, an
+    open or closed-unmerged pull request, no pull request, or an unreadable
+    lookup is no proof.
+    """
+    prs = _branch_prs(path, slug, cache, timeout)
+    if not prs or any(pr["state"] != "MERGED" for pr in prs):
+        return False
+    return _merged_head(path, prs, timeout)
+
+
 def has_unpushed(path: Path, *, timeout: int = 60) -> bool:
     """Report whether HEAD has commits outside every remote ref (local check)."""
     status, count = git(path, "rev-list", "--count", "HEAD", "--not", "--remotes",
@@ -147,3 +167,27 @@ def delivered_verifier(slug: str, remaining: Budget) -> Callable[[Path], tuple[b
     edit or commit landing during the lookup refuses instead of being force-removed.
     """
     return lambda path: _recheck(path, slug, remaining)
+
+
+def _attempt_recheck(path: Path, slug: str, remaining: Budget) -> tuple[bool, str]:
+    before = _state(path, remaining)
+    if not before[0]:
+        return before
+    budget = remaining()
+    if budget < 1:
+        return False, BUDGET_EXHAUSTED
+    if not merged_attempt(path, slug, {}, timeout=min(budget, 60)):
+        return False, f"{MERGED_ATTEMPT}-unproven"
+    after = _state(path, remaining)
+    return (True, MERGED_ATTEMPT) if after == before else (False, after[1])
+
+
+def merged_attempt_verifier(slug: str,
+                            remaining: Budget) -> Callable[[Path], tuple[bool, str]]:
+    """Removal-time re-check for ``MERGED_ATTEMPT``: clean, and still merged at HEAD.
+
+    Pull requests are read afresh, so one opened for the branch since judgement
+    blocks removal; local state is read again after the lookup, as in
+    ``delivered_verifier``.
+    """
+    return lambda path: _attempt_recheck(path, slug, remaining)
