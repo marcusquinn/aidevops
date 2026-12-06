@@ -510,7 +510,9 @@ _file_size_excluded() {
 # scan_dir_file_size <dir> [<out-file>] [<files-filter>]
 #
 # Markdown over 1000 lines at repository root, 500 elsewhere; README.md exempt;
-# paths matching .aidevops.json complexity.file_size_exclude exempt. Code file
+# todo/done/ monthly task archives exempt (append-only records that are never
+# edited or split, GH#41532/GH#41673); paths matching .aidevops.json
+# complexity.file_size_exclude exempt. Code file
 # length is intentionally not gated here; code scalability is covered by
 # function-complexity and nesting-depth gates, which produce more actionable
 # work than whole-file line counts for cohesive helper modules. Output:
@@ -546,6 +548,7 @@ scan_dir_file_size() {
 		_rel_file="${_file#"${_dir}/"}"
 		case "$_rel_file" in
 		README.md | */README.md) continue ;;
+		todo/done/*.md | */todo/done/*.md) continue ;;
 		esac
 		_file_size_excluded "$_rel_file" && continue
 		case "$_rel_file" in
@@ -1115,7 +1118,7 @@ _check_dry_run() {
 _log_file_size_remediation() {
 	local _metric="$1"
 	if [ "$_metric" = "$FILE_SIZE_METRIC" ]; then
-		log "Markdown limits: root 1000 / elsewhere 500; README.md exempt. First make the whole document more concise without losing detail; split or bypass only if that is not enough."
+		log "Markdown limits: root 1000 / elsewhere 500; README.md and todo/done/ archives exempt. First make the whole document more concise without losing detail; split or bypass only if that is not enough."
 		log "Synced records (email archives, transcripts, data snapshots): exempt their paths with .aidevops.json {\"complexity\":{\"file_size_exclude\":[\"clients/*\"]}} instead of bypassing every push; a tracked config takes effect after it merges."
 	fi
 	return 0
