@@ -533,6 +533,54 @@ class ProducerCases:
         self.producer('verify', archive)
         self.assertEqual(list(journal.parent.glob('.restore-*')), [])
 
+    def test_restore_slot_sweep_rebinds_device_renumbered_by_reboot(self):
+        """GH#41677: a journal from an earlier boot is re-bound only for a device-only change."""
+        import worktree_archive_snapshot as snapshot_engine
+        import worktree_lifetime_rebind as rebind
+        from worktree_recovery_restore_slots import reclaim_directory
+        result = self.producer('capture', self.work, self.archives, 'test.sh', 'renumbered-slot')
+        archive = Path(result.stdout.decode().strip())
+        journal = producer_engine.journal_for_archive(archive)
+        with patch.dict(os.environ, self.env), patch.object(
+                snapshot_engine, 'git_snapshot', side_effect=ValueError('fixture:proof-died')):
+            with self.assertRaisesRegex(ValueError, 'fixture:proof-died'):
+                producer_engine.check(archive)
+        record = json.loads(journal.read_text())
+        receipt = record['canonical_restore']
+        slot = journal.parent / receipt['slot']
+        live = str(journal.parent.lstat().st_dev)
+        old = str(int(live) + 1)
+        # Simulate the reboot: every compared identity keeps its inode number on an old device.
+        for holder, key in [(record, 'directory_inode'), (record, 'output_inode')] + [
+                (receipt, key) for key in receipt if key.endswith('_inode')]:
+            holder[key] = f"{old}:{holder[key].split(':')[1]}"
+
+        def sweep(boot, value):
+            journal.write_text(json.dumps(value, sort_keys=True) + '\n')
+            before = journal.read_bytes()
+            epoch = int(journal.stat().st_mtime) + boot
+            with patch.dict(os.environ, self.env), patch.object(rebind, 'boot_epoch', return_value=epoch), \
+                    patch('builtins.print') as printed:
+                status = reclaim_directory(journal.parent, True)
+            return status, before, [call.args[0] for call in printed.call_args_list]
+
+        mixed = json.loads(json.dumps(record))
+        mixed['output_inode'] = f"{int(live) + 2}:{mixed['output_inode'].split(':')[1]}"
+        for name, boot, value in (('written after boot', -60, record), ('mixed devices', 60, mixed)):
+            with self.subTest(name):
+                status, before, lines = sweep(boot, value)
+                self.assertEqual(status, 1)
+                self.assertIn(f'retained:producer:reservation-changed\t{journal.parent}', lines)
+                self.assertEqual(journal.read_bytes(), before)
+                self.assertTrue((slot / 'worktree').is_dir())
+        status, _, lines = sweep(60, record)
+        self.assertEqual((status, lines), (0, [f'removed\t{slot}']))
+        self.assertFalse(os.path.lexists(slot))
+        saved = json.loads(journal.read_text())
+        self.assertEqual(saved['canonical_restore']['state'], 'cleaned')
+        self.assertEqual(saved['directory_inode'], f'{live}:{journal.parent.lstat().st_ino}')
+        self.assertEqual(saved['identity_rebinds'][0]['from_device'], old)
+
     def test_verification_scratch_is_bounded_and_never_blocks_retries(self):
         import fcntl
         import worktree_archive_objects as objects

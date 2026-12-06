@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 HELPER = Path(__file__).resolve().parents[1] / "worktree-managed-lifetime.py"
@@ -266,6 +266,49 @@ class LifetimeTests(unittest.TestCase):
                     patch.object(MODULE, "boot_id", return_value=self.NEW_BOOT), \
                     self.assertRaisesRegex(ValueError, "worktree generation changed"):
                 MODULE.verify_identity(record, Path("/fixture"))
+
+    # GH#41677: macOS legacy-guards records prove the earlier boot by creation time.
+    def legacy_record(self, created_at=1000.0):
+        return {"schema": 1, "backend": "legacy-guards", "generation": "g" * 32,
+                "created_at": created_at, "identity": dict(self.rebooted_record()["identity"])}
+
+    def test_legacy_identity_renumbered_before_boot_is_accepted_unchanged(self):
+        import worktree_lifetime_rebind as rebind
+        record = self.legacy_record()
+        before = json.dumps(record, sort_keys=True)
+        with patch.object(MODULE, "identity", return_value=self.renumbered(record)), \
+                patch.object(MODULE, "boot_id", return_value=self.NEW_BOOT), \
+                patch.object(rebind, "boot_epoch", return_value=2000):
+            MODULE.verify_identity(record, Path("/fixture"))
+        # Sealed proofs compare the registration with its database row exactly.
+        self.assertEqual(json.dumps(record, sort_keys=True), before)
+
+    def test_legacy_identity_rebind_fails_closed(self):
+        import worktree_lifetime_rebind as rebind
+        unreadable = Mock(side_effect=OSError("fixture:no-boot-time"))
+        cases = {
+            "created after boot": (self.legacy_record(created_at=3000.0), {}, Mock(return_value=2000)),
+            "inode changed": (self.legacy_record(), {"source_inode": "2064:1223016"}, Mock(return_value=2000)),
+            "boot time unreadable": (self.legacy_record(), {}, unreadable),
+            "managed record": (dict(self.legacy_record(), manager="pulse"), {}, Mock(return_value=2000)),
+        }
+        for name, (record, change, reader) in cases.items():
+            with self.subTest(name), patch.object(MODULE, "identity", return_value=self.renumbered(record, **change)), \
+                    patch.object(MODULE, "boot_id", return_value=self.NEW_BOOT), \
+                    patch.object(rebind, "boot_epoch", new=reader), \
+                    self.assertRaisesRegex(ValueError, "worktree generation changed"):
+                MODULE.verify_identity(record, Path("/fixture"))
+
+    def test_boot_epoch_reads_kern_boottime_seconds(self):
+        import worktree_lifetime_rebind as rebind
+        sample = "{ sec = 1796340517, usec = 513251 } Thu Dec  3 23:28:37 2026\n"
+        with patch.object(rebind.sys, "platform", "darwin"), \
+                patch.object(rebind.subprocess, "check_output", return_value=sample):
+            self.assertEqual(rebind.boot_epoch(), 1796340517)
+        with patch.object(rebind.sys, "platform", "darwin"), \
+                patch.object(rebind.subprocess, "check_output", return_value="unavailable"), \
+                self.assertRaises(ValueError):
+            rebind.boot_epoch()
 
     @unittest.skipUnless(os.environ.get("AIDEVOPS_TEST_SYSTEMD") == "1", "explicit native systemd test")
     def test_native_child_lifetime_and_guard(self):
