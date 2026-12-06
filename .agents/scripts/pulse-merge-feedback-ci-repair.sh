@@ -1136,6 +1136,26 @@ _ci_repair_adopt_live_session() {
 }
 
 #######################################
+# Print the attempt to claim after a stale state. A capacity refusal happened
+# before any worker started and released its claim, so the same attempt number
+# stays available (GH#41476); anything else advances.
+#######################################
+_ci_repair_stale_next_attempt() {
+	local lease_dir="$1"
+	local state_file="$2"
+	local existing_attempt="$3"
+	local existing_status="$4"
+
+	if [[ "$existing_status" == "$(_ci_repair_status_worktree_failed)" && ! -d "${lease_dir}/attempt-${existing_attempt}.claim" ]] \
+		&& [[ "$(jq -r '.failure_reason // empty' "$state_file" 2>/dev/null)" == "$(_ci_repair_reason_capacity)" ]]; then
+		printf '%s' "$existing_attempt"
+		return 0
+	fi
+	printf '%s' "$((existing_attempt + 1))"
+	return 0
+}
+
+#######################################
 # Claim or recover the durable lease for one CI repair tuple.
 #
 # Output: "launch|ATTEMPT|WORKTREE", "active", or "exhausted".
@@ -1212,13 +1232,7 @@ _ci_repair_claim_lease() {
 		printf '%s' "$active_result"
 		return 0
 	fi
-	next_attempt=$((existing_attempt + 1))
-	# A worktree/launch refusal happened before any worker started and released
-	# its claim, so the same attempt number stays available (GH#41476).
-	if [[ "$existing_status" == "$(_ci_repair_status_worktree_failed)" && ! -d "${lease_dir}/attempt-${existing_attempt}.claim" ]] \
-		&& [[ "$(jq -r '.failure_reason // empty' "$state_file" 2>/dev/null)" == "$(_ci_repair_reason_capacity)" ]]; then
-		next_attempt="$existing_attempt"
-	fi
+	next_attempt=$(_ci_repair_stale_next_attempt "$lease_dir" "$state_file" "$existing_attempt" "$existing_status")
 	claim_result=$(_ci_repair_claim_next_attempt "$lease_dir" "$next_attempt" "$max_attempts") || return 1
 	if [[ "$claim_result" == "$active_result" ]]; then
 		printf '%s' "$active_result"

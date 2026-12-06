@@ -348,6 +348,7 @@ define_feedback_helpers() {
 		_ci_repair_status_worktree_failed
 		_ci_repair_reason_capacity
 		_ci_repair_add_worktree
+		_ci_repair_stale_next_attempt
 		_ci_repair_record_launch_failure
 		_ci_repair_status_dispatched
 		_ci_repair_result_active
