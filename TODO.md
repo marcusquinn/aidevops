@@ -2692,6 +2692,8 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19555 privacy guard: match private entity names case-insensitively in public GitHub writes #auto-dispatch #bug #security ref:GH#41552 pr:#41554 completed:2026-12-05
 
+- [ ] t19564 fix(release): recover stale foreign reserved lanes with a verified failed pre-publication record #bug ref:GH#41598 -> [todo/tasks/t19564-brief.md]
+
 - [ ] t19567 test-agent-auto-sync resolves fixture git by enumerating FHS directories and fails where git lives elsewhere #priority:medium #type:bug ref:GH#41601
 
 ## In Progress

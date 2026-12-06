@@ -175,6 +175,24 @@ Consequently, a missing launcher contract (including the original #41508 attempt
 still requires the existing owning-host recovery path. Timestamp fallback never
 confers the new contract or makes a legacy executor safe to recover remotely.
 
+### Foreign-host failed pre-publication recovery (GH#41598)
+
+A failed attempt reopened by `release_lane_reopen_failed_prepublication` sits in
+`reserved` with `prepublication_recovery.previous_phase == "reconcile-required"`
+and a semver `attempted_tag`. No version-manager runs in `reserved`: every
+launcher must first win the token-checked `release_lane_update ... preparing` CAS.
+Token rotation therefore fences a late reopener of any version, so
+`recover-reservation` accepts this shape from another host with the same lease
+(two hours, `updated_at` fallback), write-authority and seven-artifact absence
+proofs as above, checked against `attempted_tag`. The receipt is
+`abandoned-prepublication` with reason `verified-foreign-failed-prepublication`.
+
+Any other `reserved` lane with `prepublication_recovery`, including an incomplete
+record, an aggregate or authorization-refresh transaction, or the executor's own
+host, refuses. Untouched reservations still delegate to the local dead-owner
+path. The failed attempt's snapshot is not reusable: a same-source acquisition
+refuses, and the next release reserves fresh from a different source PR.
+
 An already-signed local candidate interrupted before its protected-main PR is a
 different checkpoint: status reports pending without creating the PR. Authorized
 same-source reconciliation verifies its local source provenance, exact persisted

@@ -17,6 +17,7 @@ readonly RELEASE_RECOVERY_BRANCH="main"
 readonly SNAPSHOT_SCHEMA="aidevops.release-publication-settings/v1"
 readonly REQUIRED_REVIEWERS_RULE="required_reviewers"
 readonly USER_ACTOR_TYPE="User"
+readonly ACTIVE_ENFORCEMENT="active"
 
 _release_settings_error() {
 	local message="$1"
@@ -30,6 +31,7 @@ Usage:
   release-publication-settings-helper.sh snapshot --repo OWNER/REPO [--output FILE]
   release-publication-settings-helper.sh verify-github --repo OWNER/REPO \
     --release-author LOGIN (--unattended | --reviewer LOGIN [--reviewer LOGIN ...])
+  release-publication-settings-helper.sh verify-publisher --repo OWNER/REPO --repo-root DIR
 
 Commands are read-only. snapshot records rollback inputs before a live settings
 change. verify-github checks API-visible GitHub controls after an approved change.
@@ -89,6 +91,19 @@ _release_settings_api_environment_list() {
 	return $?
 }
 
+_release_settings_ruleset_list() {
+	local repo_slug="$1"
+	_release_settings_api_array_list "repos/${repo_slug}/rulesets"
+	return $?
+}
+
+_release_settings_ruleset_detail() {
+	local repo_slug="$1"
+	local ruleset_id="$2"
+	_release_settings_api_read "repos/${repo_slug}/rulesets/${ruleset_id}"
+	return $?
+}
+
 _release_settings_ruleset_details() {
 	local repo_slug="$1"
 	local ruleset_list="$2"
@@ -98,7 +113,7 @@ _release_settings_ruleset_details() {
 
 	while IFS= read -r ruleset_id; do
 		[[ -n "$ruleset_id" ]] || continue
-		detail=$(_release_settings_api_read "repos/${repo_slug}/rulesets/${ruleset_id}") || return 1
+		detail=$(_release_settings_ruleset_detail "$repo_slug" "$ruleset_id") || return 1
 		details=$(jq -cn --argjson current "$details" --argjson item "$detail" \
 			'$current + [$item]') || return 1
 	done < <(jq -r '.[].id // empty' <<<"$ruleset_list")
@@ -140,7 +155,7 @@ _release_settings_capture_snapshot() {
 	workflow_permissions=$(_release_settings_api_read \
 		"repos/${repo_slug}/actions/permissions/workflow") || return 1
 	actions_policy=$(_release_settings_api_read "repos/${repo_slug}/actions/permissions") || return 1
-	ruleset_list=$(_release_settings_api_array_list "repos/${repo_slug}/rulesets") || return 1
+	ruleset_list=$(_release_settings_ruleset_list "$repo_slug") || return 1
 	ruleset_details=$(_release_settings_ruleset_details "$repo_slug" "$ruleset_list") || return 1
 	environment_list=$(_release_settings_api_environment_list \
 		"repos/${repo_slug}/environments") || return 1
@@ -274,15 +289,15 @@ _release_settings_release_ruleset() {
 	local ruleset_list=""
 	local ruleset_id=""
 
-	ruleset_list=$(_release_settings_api_array_list "repos/${repo_slug}/rulesets") || return 1
-	ruleset_id=$(jq -er --arg name "$RELEASE_RULESET_NAME" '
-		map(select(.name == $name and .target == "tag" and .enforcement == "active"))
+	ruleset_list=$(_release_settings_ruleset_list "$repo_slug") || return 1
+	ruleset_id=$(jq -er --arg name "$RELEASE_RULESET_NAME" --arg active "$ACTIVE_ENFORCEMENT" '
+		map(select(.name == $name and .target == "tag" and .enforcement == $active))
 		| if length == 1 then .[0].id else error("expected exactly one release ruleset") end
 	' <<<"$ruleset_list") || {
 		_release_settings_error "active release tag ruleset is missing or ambiguous"
 		return 1
 	}
-	_release_settings_api_read "repos/${repo_slug}/rulesets/${ruleset_id}"
+	_release_settings_ruleset_detail "$repo_slug" "$ruleset_id"
 	return $?
 }
 
@@ -296,10 +311,11 @@ _release_settings_verify_ruleset() {
 	ruleset_detail=$(_release_settings_release_ruleset "$repo_slug") || return 1
 	if ! jq -e \
 		--arg pattern "$RELEASE_REF_PATTERN" \
+		--arg active "$ACTIVE_ENFORCEMENT" \
 		--arg user_type "$USER_ACTOR_TYPE" \
 		--argjson author_id "$author_id" '
 		.target == "tag"
-		and .enforcement == "active"
+		and .enforcement == $active
 		and ((.conditions.ref_name.include // []) == [$pattern])
 		and ((.conditions.ref_name.exclude // []) == [])
 		and (([.rules[]?.type] | sort) == (["creation", "update", "deletion"] | sort))
@@ -310,6 +326,147 @@ _release_settings_verify_ruleset() {
 		_release_settings_error "release tag ruleset does not match the fail-closed policy"
 		return 1
 	fi
+	return 0
+}
+
+_release_settings_current_user() {
+	local user_json=""
+	user_json=$(_release_settings_api_read "user") || return 1
+	jq -er '"\(.id) \(.login)"' <<<"$user_json"
+	return $?
+}
+
+# Refuse when a tag ruleset restricts v* creation and the authenticated account
+# is not a bypass actor. API uncertainty fails closed. Read-only.
+_release_settings_verify_tag_authority() {
+	local repo_slug="$1"
+	local identity="" user_id="" login="" ruleset_list="" ruleset_ids="" ruleset_id=""
+	local detail="" restricted=0
+
+	identity=$(_release_settings_current_user) || {
+		_release_settings_error "cannot resolve the authenticated GitHub account; refusing before lane reservation"
+		return 1
+	}
+	user_id="${identity%% *}"
+	login="${identity#* }"
+	ruleset_list=$(_release_settings_ruleset_list "$repo_slug") || {
+		_release_settings_error "cannot read repository rulesets; refusing before lane reservation"
+		return 1
+	}
+	ruleset_ids=$(jq -r --arg active "$ACTIVE_ENFORCEMENT" \
+		'(. // [])[] | select(.target == "tag" and .enforcement == $active) | .id' \
+		<<<"$ruleset_list") || return 1
+	while IFS= read -r ruleset_id; do
+		[[ -n "$ruleset_id" ]] || continue
+		detail=$(_release_settings_ruleset_detail "$repo_slug" "$ruleset_id") || {
+			_release_settings_error "cannot read tag ruleset ${ruleset_id}; refusing before lane reservation"
+			return 1
+		}
+		# Only rulesets that restrict creation of a v* tag matter.
+		jq -e '((.rules // []) | any(.type == "creation"))
+			and ((.conditions.ref_name.include // []) | any(. == "refs/tags/v*" or . == "~ALL"))' \
+			<<<"$detail" >/dev/null || continue
+		restricted=1
+		if ! jq -e --arg user_type "$USER_ACTOR_TYPE" --argjson id "$user_id" \
+			'any(.bypass_actors[]?; .actor_type == $user_type and .actor_id == $id and .bypass_mode == "always")' \
+			<<<"$detail" >/dev/null; then
+			local authorized=""
+			authorized=$(jq -r '[.bypass_actors[]? | "\(.actor_type):\(.actor_id)"] | join(", ")' <<<"$detail")
+			_release_settings_error "account '${login}' cannot create protected v* release tags in ${repo_slug} (ruleset bypass actors: ${authorized:-none}); run the release from the release-author account"
+			return 1
+		fi
+	done <<<"$ruleset_ids"
+	[[ "$restricted" -eq 1 ]] || return 0
+	return 0
+}
+
+# Local signer trust: the configured signing key must be trusted by this host's
+# verifier, otherwise version-manager fails after the lane is reserved.
+_release_settings_verify_local_signer() {
+	local repo_root="$1"
+	local format="" key="" allowed="" fingerprint="" line="" candidate="" program=""
+
+	format=$(git -C "$repo_root" config --get gpg.format) || format="openpgp"
+	key=$(git -C "$repo_root" config --get user.signingkey) || key=""
+	if [[ -z "$key" ]]; then
+		_release_settings_error "no user.signingkey configured; cannot verify release-tag signatures on this host"
+		return 1
+	fi
+	case "$format" in
+	ssh)
+		allowed=$(git -C "$repo_root" config --get gpg.ssh.allowedSignersFile) || allowed=""
+		allowed="${allowed/#\~\//$HOME/}"
+		if [[ -z "$allowed" || ! -r "$allowed" ]]; then
+			_release_settings_error "gpg.ssh.allowedSignersFile is unset or unreadable; this host cannot verify its own release-tag signature (signer-untrusted)"
+			return 1
+		fi
+		if [[ "$key" == key::* || "$key" == ssh-* ]]; then
+			fingerprint=$(printf '%s\n' "${key#key::}" | ssh-keygen -E sha256 -lf /dev/stdin) || return 1
+		else
+			key="${key/#\~\//$HOME/}"
+			[[ "$key" == /* ]] || key="${repo_root}/${key}"
+			fingerprint=$(ssh-keygen -E sha256 -lf "$key") || return 1
+		fi
+		fingerprint=$(awk '{print $2}' <<<"$fingerprint")
+		while IFS= read -r line; do
+			[[ -n "$line" && "$line" != \#* ]] || continue
+			candidate=$(awk '{for (i = 1; i < NF; i++) if ($i ~ /^(ssh-|ecdsa-|sk-)/) {print $i " " $(i + 1); exit}}' <<<"$line")
+			[[ -n "$candidate" ]] || continue
+			candidate=$(printf '%s\n' "$candidate" | ssh-keygen -E sha256 -lf /dev/stdin 2>&1) || continue
+			if [[ "$(awk '{print $2}' <<<"$candidate")" == "$fingerprint" ]]; then
+				return 0
+			fi
+		done <"$allowed"
+		_release_settings_error "signing key ${fingerprint} is not in gpg.ssh.allowedSignersFile; this host cannot verify its own release-tag signature (signer-untrusted)"
+		return 1
+		;;
+	openpgp)
+		program=$(git -C "$repo_root" config --get gpg.openpgp.program) ||
+			program=$(git -C "$repo_root" config --get gpg.program) || program="gpg"
+		if ! "$program" --batch --list-keys "${key%!}" >/dev/null 2>&1; then
+			_release_settings_error "signing key is not in the local OpenPGP keyring; this host cannot verify its own release-tag signature (signer-untrusted)"
+			return 1
+		fi
+		return 0
+		;;
+	*)
+		_release_settings_error "unsupported signing format ${format}"
+		return 1
+		;;
+	esac
+}
+
+_release_settings_verify_publisher_command() {
+	local repo_slug="" repo_root=""
+
+	while [[ $# -gt 0 ]]; do
+		local option="$1"
+		shift
+		case "$option" in
+		--repo)
+			local repo_arg="${1:-}"
+			repo_slug="$repo_arg"
+			shift || true
+			;;
+		--repo-root)
+			local root_arg="${1:-}"
+			repo_root="$root_arg"
+			shift || true
+			;;
+		*)
+			_release_settings_error "unknown verify-publisher option: ${option}"
+			return 1
+			;;
+		esac
+	done
+	_release_settings_validate_repo "$repo_slug" || return 1
+	[[ -n "$repo_root" && -d "$repo_root" ]] || {
+		_release_settings_error "--repo-root must be an existing directory"
+		return 1
+	}
+	_release_settings_verify_tag_authority "$repo_slug" || return 1
+	_release_settings_verify_local_signer "$repo_root" || return 1
+	printf 'RELEASE_PUBLISHER_AUTHORITY=verified\n'
 	return 0
 }
 
@@ -475,6 +632,7 @@ main() {
 	case "$command" in
 	snapshot) _release_settings_snapshot_command "$@" ;;
 	verify-github) _release_settings_verify_command "$@" ;;
+	verify-publisher) _release_settings_verify_publisher_command "$@" ;;
 	help | --help | -h) _release_settings_usage ;;
 	*)
 		_release_settings_error "unknown command: ${command}"
