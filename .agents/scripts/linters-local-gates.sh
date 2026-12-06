@@ -669,13 +669,30 @@ _python_lint_ci_incomplete() {
 check_python_lint_ci() {
 	echo -e "${BLUE}Checking Python lint (CI-pinned ruff + mypy)...${NC}"
 
-	[[ -f mypy.ini ]] || {
+	local py_pattern='\.py$|(^|/)(mypy\.ini|ruff\.toml|pyproject\.toml)$'
+	local changed=""
+	if [[ "${LINTERS_LOCAL_MODE:-full}" == "$LINTERS_LOCAL_MODE_CHANGED" ]]; then
+		changed=$(linters_local_changed_files_matching "$py_pattern")
+		# The changed inventory excludes deletions; include them for applicability.
+		local base_ref="" deleted=""
+		base_ref=$(_linters_local_base_ref 2>/dev/null) || base_ref=""
+		deleted=$({
+			[[ -n "$base_ref" ]] && git diff --name-only --diff-filter=D "$base_ref"...HEAD
+			git diff --name-only --diff-filter=D
+			git diff --cached --name-only --diff-filter=D
+		} 2>/dev/null | grep -E "$py_pattern" || true)
+		changed=$(printf '%s\n%s\n' "$changed" "$deleted" | sed '/^[[:space:]]*$/d')
+	fi
+	if [[ ! -f mypy.ini ]]; then
+		# A deleted mypy.ini breaks CI's mypy step: incomplete, not a pass.
+		if [[ ( -n "$changed" || "${LINTERS_LOCAL_MODE:-full}" != "$LINTERS_LOCAL_MODE_CHANGED" ) && -n "$(_python_lint_ci_pin mypy 2>/dev/null)" ]]; then
+			_python_lint_ci_incomplete "mypy.ini missing but CI runs mypy --config-file mypy.ini"
+			return 0
+		fi
 		print_info "Python lint: no mypy.ini in this repository"
 		return 0
-	}
+	fi
 	if [[ "${LINTERS_LOCAL_MODE:-full}" == "$LINTERS_LOCAL_MODE_CHANGED" ]]; then
-		local changed=""
-		changed=$(linters_local_changed_files_matching '\.py$|(^|/)(mypy\.ini|ruff\.toml|pyproject\.toml)$')
 		if [[ -z "$changed" ]]; then
 			print_success "Python lint: no changed Python files"
 			return 0
