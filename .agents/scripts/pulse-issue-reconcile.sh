@@ -913,6 +913,33 @@ _normalize_stampless_has_live_owner() {
 }
 
 #######################################
+# GH#41663/GH#35218: post the attributable stale-reset release, then reset a
+# stampless issue to available. A failed audit post skips the reset; the next
+# cycle retries it.
+# Args: $1 issue_num, $2 slug, $3 runner_user, $4 age_threshold_seconds,
+#       $5 status description for the log, $6 reset conditions for the log
+# Returns: 0 when the issue was reset, 1 otherwise
+#######################################
+_normalize_stampless_audited_reset() {
+	local issue_num="$1"
+	local slug="$2"
+	local runner_user="$3"
+	local age_threshold_seconds="$4"
+	local status_desc="$5"
+	local conditions="$6"
+
+	if ! _normalize_stale_post_release "$issue_num" "$slug" "$runner_user" "path=stampless"; then
+		echo "[pulse-wrapper] Stampless interactive auto-release: skip #${issue_num} in ${slug} — release audit comment not posted" >>"$LOGFILE"
+		return 1
+	fi
+	if set_issue_status "$issue_num" "$slug" "available" --remove-assignee "$runner_user" >/dev/null 2>&1; then
+		echo "[pulse-wrapper] Stampless interactive auto-release: reset ${status_desc} #${issue_num} in ${slug} to available (>${age_threshold_seconds}s old, ${conditions})" >>"$LOGFILE"
+		return 0
+	fi
+	return 1
+}
+
+#######################################
 # (t2148) Auto-recover stampless origin:interactive claims.
 #
 # Closes the leak described on GH#19380: issues created during an
@@ -1035,15 +1062,15 @@ _normalize_unassign_stampless_interactive() {
 				if [[ "$open_pr_count" -gt 0 ]]; then
 					continue
 				fi
-				if set_issue_status "$issue_num" "$slug" "available" --remove-assignee "$runner_user" >/dev/null 2>&1; then
-					echo "[pulse-wrapper] Stampless interactive auto-release: reset status:in-review #${issue_num} in ${slug} to available (>${age_threshold_seconds}s old, no stamp, no open PR)" >>"$LOGFILE"
+				if _normalize_stampless_audited_reset "$issue_num" "$slug" "$runner_user" \
+					"$age_threshold_seconds" "status:in-review" "no stamp, no open PR"; then
 					total_released=$((total_released + 1))
 				fi
 			elif [[ "$label_tokens" =~ $active_status_re ]]; then
 				# Reset lifecycle state too, otherwise the reassign pass re-claims it
 				# (or an unassigned status:claimed is left behind).
-				if set_issue_status "$issue_num" "$slug" "available" --remove-assignee "$runner_user" >/dev/null 2>&1; then
-					echo "[pulse-wrapper] Stampless interactive auto-release: reset active status #${issue_num} in ${slug} to available (>${age_threshold_seconds}s old, no stamp)" >>"$LOGFILE"
+				if _normalize_stampless_audited_reset "$issue_num" "$slug" "$runner_user" \
+					"$age_threshold_seconds" "active status" "no stamp"; then
 					total_released=$((total_released + 1))
 				fi
 			elif gh_issue_edit_safe "$issue_num" --repo "$slug" --remove-assignee "$runner_user" >/dev/null 2>&1; then

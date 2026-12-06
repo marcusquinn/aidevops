@@ -173,8 +173,38 @@ Worker PID ${worker_pid} survived a previous pulse-wrapper.sh restart. It has be
 }
 
 #######################################
+# True once a killed worker PID no longer exists (one short grace re-check).
+# Args: $1 - worker_pid
+#######################################
+_reaper_pid_gone() {
+	local worker_pid="$1"
+	kill -0 "$worker_pid" 2>/dev/null || return 0
+	sleep 1
+	kill -0 "$worker_pid" 2>/dev/null && return 1
+	return 0
+}
+
+#######################################
+# Print the authenticated runner login for release attribution, or nothing
+# when it cannot be resolved (the caller then omits the runner token).
+#######################################
+_reaper_runner_login() {
+	local login=""
+	if declare -F gh_authenticated_login_cached >/dev/null 2>&1; then
+		gh_authenticated_login_cached login || login=""
+	fi
+	if [[ -z "$login" ]]; then
+		login=$(gh api user --jq '.login // ""' 2>/dev/null) || login=""
+	fi
+	[[ "$login" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*(\[bot\])?$ ]] || login=""
+	printf '%s' "$login"
+	return 0
+}
+
+#######################################
 # Kill a stuck orphan worker (running > ORPHAN_REAPER_STUCK_AGE_S with no
-# ledger entry) and post an ORPHAN_STUCK_KILLED audit comment.
+# ledger entry) and post an ORPHAN_STUCK_KILLED audit comment plus, once the
+# PID is gone, a stall-class CLAIM_RELEASED line (GH#41663).
 #
 # Uses _kill_tree (graceful) then _force_kill_tree (if still alive) from
 # worker-lifecycle-common.sh. Best-effort — failures are logged and ignored.
@@ -226,11 +256,24 @@ _reaper_kill_stuck_orphan() {
 
 	local ts
 	ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	# GH#41663: the killed runtime never reaches its own release path, so record
+	# the stall-class release here (GH#35218: every reset is attributable). A
+	# watchdog_kill:* reason matches the draft-continuation release patterns.
+	# Only a confirmed-gone PID is released: a survivor still owns the issue.
+	local release_line="" outcome="Worker killed — issue will be re-queued for dispatch on the next available pulse cycle."
+	if _reaper_pid_gone "$worker_pid"; then
+		local runner_login=""
+		runner_login=$(_reaper_runner_login)
+		release_line="
+CLAIM_RELEASED reason=watchdog_kill:orphan_stuck${runner_login:+ runner=${runner_login}} ts=${ts}"
+	else
+		outcome="Kill signalled but the process is still alive, so no claim release was recorded."
+	fi
 	local body
 	body="<!-- ops:start — workers: skip this comment, it is audit trail not implementation context -->
-ORPHAN_STUCK_KILLED reason=orphan_stuck worker_pid=${worker_pid} age_seconds=${age_seconds} ts=${ts}
+ORPHAN_STUCK_KILLED reason=orphan_stuck worker_pid=${worker_pid} age_seconds=${age_seconds} ts=${ts}${release_line}
 
-Worker PID ${worker_pid} for issue #${issue_number} was running for ${age_h}h${age_m}m with no dispatch ledger entry (parent pulse had crashed). Worker killed — issue will be re-queued for dispatch on the next available pulse cycle.
+Worker PID ${worker_pid} for issue #${issue_number} was running for ${age_h}h${age_m}m with no active dispatch ledger lease. ${outcome}
 <!-- ops:end -->"
 
 	gh api "repos/${repo_slug}/issues/${issue_number}/comments" \
