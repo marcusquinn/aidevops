@@ -616,15 +616,20 @@ _python_lint_ci_toolbin() {
 	mkdir -p "$cache_root" || return 1
 
 	# Serialise provisioning per cache dir (mkdir is atomic and portable).
-	local lock="${venv}.lock" waited=0
+	local lock="${venv}.lock" waited=0 reclaimed=0
 	while ! mkdir "$lock" 2>/dev/null; do
 		if [[ -x "${bindir}/ruff" && -x "${bindir}/mypy" ]]; then
 			printf '%s\n' "$bindir"
 			return 0
 		fi
+		# No lock holder exists: mkdir failed for a non-contention reason
+		# (e.g. unwritable cache dir). Fail so the caller records incomplete.
+		[[ -d "$lock" ]] || return 1
 		waited=$((waited + 1))
 		if [[ "$waited" -gt 180 ]]; then
-			# Stale lock (holder died); reclaim it.
+			# Reclaim a stale lock (holder died) once; then give up.
+			[[ "$reclaimed" -eq 0 ]] || return 1
+			reclaimed=1
 			rm -rf "$lock"
 			waited=0
 		fi
