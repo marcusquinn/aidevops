@@ -866,6 +866,92 @@ _ensure_todo_entry_written() {
 	return 1
 }
 
+# Resolve one predecessor ref (tNNN, GH#NNN) to an issue number in SLUG.
+# Prints the number, or nothing when it cannot be resolved.
+_resolve_predecessor_issue_number() {
+	local ref="$1"
+	local slug="$2"
+	local num=""
+	if [[ "$ref" =~ ^GH#([0-9]+)$ ]]; then
+		num="${BASH_REMATCH[1]}"
+	elif [[ "$ref" =~ ^t[0-9]+(\.[0-9]+)*$ ]]; then
+		num=$(gh api -X GET search/issues -f "q=repo:${slug} type:issue in:title \"${ref}:\"" \
+			--jq "[.items[] | select(.title | startswith(\"${ref}:\"))] | sort_by(.number) | .[0].number // empty" 2>/dev/null || true)
+	fi
+	[[ "$num" =~ ^[0-9]+$ ]] && printf '%s' "$num"
+	return 0
+}
+
+# Fail closed on declared predecessors (GH#41685): create native blockedBy
+# edges right after issue creation and, when any predecessor is open or
+# unresolved, replace status:available with status:blocked + needs-dependency.
+# Sets _CLAIM_NATIVE_EDGES to created|failed (empty when nothing declared).
+# Never fails the claim; the label gate is the safety net.
+_apply_declared_predecessor_gate() {
+	local issue_num="$1"
+	local repo_path="$2"
+	local refs="${_CLAIM_BLOCKED_BY_REFS:-}"
+	_CLAIM_NATIVE_EDGES=""
+	[[ -n "$refs" && "$issue_num" =~ ^[1-9][0-9]*$ ]] || return 0
+	[[ "${DRY_RUN:-false}" == "true" ]] && return 0
+
+	local slug
+	slug=$(_extract_github_slug "$repo_path" "${REMOTE_NAME:-origin}" 2>/dev/null || true)
+	[[ -n "$slug" ]] || return 0
+
+	local ref pred_num pred_json pred_state pred_id edges
+	local gate=0 all_ok=1
+	local edge_api="repos/${slug}/issues/${issue_num}/dependencies/blocked_by"
+	local -a predecessors=()
+	IFS=',' read -r -a predecessors <<<"$refs"
+	for ref in "${predecessors[@]}"; do
+		pred_num=$(_resolve_predecessor_issue_number "$ref" "$slug")
+		pred_json=""
+		[[ -n "$pred_num" && "$pred_num" != "$issue_num" ]] \
+			&& pred_json=$(gh api "repos/${slug}/issues/${pred_num}" 2>/dev/null || true)
+		pred_state=""
+		pred_id=""
+		if [[ -n "$pred_json" ]]; then
+			pred_state=$(printf '%s' "$pred_json" | jq -r '.state // ""' 2>/dev/null || true)
+			pred_id=$(printf '%s' "$pred_json" | jq -r '.id // ""' 2>/dev/null || true)
+		fi
+		if [[ -z "$pred_state" || ! "$pred_id" =~ ^[0-9]+$ ]]; then
+			# Unresolvable: cannot prove it is satisfied, so fail closed.
+			log_warn "GH#41685: predecessor ${ref} could not be resolved; gating #${issue_num}"
+			gate=1
+			all_ok=0
+			continue
+		fi
+		[[ "$pred_state" == "open" ]] || continue
+		gate=1
+		edges=$(gh api "$edge_api" --jq '.[].id' 2>/dev/null || true)
+		if ! grep -qx "$pred_id" <<<"$edges"; then
+			gh api -X POST "$edge_api" -F "issue_id=${pred_id}" >/dev/null 2>&1 || true
+			edges=$(gh api "$edge_api" --jq '.[].id' 2>/dev/null || true)
+			grep -qx "$pred_id" <<<"$edges" || all_ok=0
+		fi
+	done
+
+	[[ "$gate" -eq 1 ]] || return 0
+	gh api -X DELETE "repos/${slug}/issues/${issue_num}/labels/status:available" >/dev/null 2>&1 || true
+	if ! gh api -X POST "repos/${slug}/issues/${issue_num}/labels" \
+		-f "labels[]=status:blocked" -f "labels[]=needs-dependency" >/dev/null 2>&1; then
+		all_ok=0
+		log_warn "GH#41685: could not apply status:blocked to #${issue_num}"
+	fi
+	if [[ "$all_ok" -eq 1 ]]; then
+		_CLAIM_NATIVE_EDGES="created"
+	else
+		_CLAIM_NATIVE_EDGES="failed"
+	fi
+	# Issue creation runs in a command substitution; hand the outcome to the
+	# parent shell through a state file when the caller provided one.
+	if [[ -n "${_CLAIM_NATIVE_EDGES_FILE:-}" ]]; then
+		printf '%s' "$_CLAIM_NATIVE_EDGES" >"$_CLAIM_NATIVE_EDGES_FILE" || true
+	fi
+	return 0
+}
+
 # Converge the mutable TODO projection and repository-bound immutable mapping
 # after an issue number has been recovered or created. A writer can complete
 # the TODO append but return a partial/failing status while another reconciler
@@ -879,6 +965,9 @@ _converge_created_issue_ref() {
 	local todo_file="${repo_path}/TODO.md"
 	local repo=""
 	local attempt=1
+
+	# GH#41685: gate declared predecessors before any TODO work or early return.
+	_apply_declared_predecessor_gate "$issue_num" "$repo_path" || true
 
 	[[ -f "$todo_file" ]] || return 0
 	[[ -n "$task_id" && "$issue_num" =~ ^[1-9][0-9]*$ ]] || return 1

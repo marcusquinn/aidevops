@@ -219,6 +219,8 @@ TASK_COUNTER_STATUS_FALLBACK="fallback"
 PARENT_ISSUE_NUM=""
 # GH#20834: populated by _detect_predecessor_refs; read by _ensure_todo_entry_written
 _CLAIM_BLOCKED_BY_REFS=""
+_CLAIM_NATIVE_EDGES=""
+_CLAIM_NATIVE_EDGES_FILE=""
 REPO_PATH="$PWD"
 TARGET_REPO=""
 TASK_BRIEF_FILE=""
@@ -575,6 +577,11 @@ _main_output_results() {
 	# GH#20834: emit blocked-by refs when auto-detected from description
 	if [[ -n "${_CLAIM_BLOCKED_BY_REFS:-}" ]]; then
 		echo "blocked_by=${_CLAIM_BLOCKED_BY_REFS}"
+		if [[ -n "${_CLAIM_NATIVE_EDGES_FILE:-}" && -s "$_CLAIM_NATIVE_EDGES_FILE" ]]; then
+			_CLAIM_NATIVE_EDGES=$(<"$_CLAIM_NATIVE_EDGES_FILE")
+		fi
+		[[ -n "${_CLAIM_NATIVE_EDGES_FILE:-}" ]] && rm -f "$_CLAIM_NATIVE_EDGES_FILE"
+		[[ -n "${_CLAIM_NATIVE_EDGES:-}" ]] && echo "native_edges=${_CLAIM_NATIVE_EDGES}"
 	fi
 
 	return 0
@@ -641,6 +648,9 @@ _main_preclaim_discovery() {
 	# GH#20834: detect predecessor refs in description and populate
 	# _CLAIM_BLOCKED_BY_REFS for use by _ensure_todo_entry_written.
 	_apply_blocked_by_detection
+	if [[ -n "${_CLAIM_BLOCKED_BY_REFS:-}" && "$DRY_RUN" != "true" ]]; then
+		_CLAIM_NATIVE_EDGES_FILE=$(mktemp "${TMPDIR:-${AIDEVOPS_TEMP_DIR:-$HOME/.aidevops/.agent-workspace/tmp}}/claim-native-edges.XXXXXX" 2>/dev/null || true)
+	fi
 
 	if [[ "$DRY_RUN" == "true" ]]; then
 		log_info "DRY RUN mode - no changes will be made"

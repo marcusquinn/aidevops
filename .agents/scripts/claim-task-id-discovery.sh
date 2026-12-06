@@ -312,12 +312,19 @@ _detect_predecessor_refs() {
 		all_refs+=("$(_normalise_ref "$ref")")
 	done <<<"$_tmpout"
 
-	# Pattern 3: explicit "blocked-by:tNNN" or "blocked-by: GH#NNN" (pass-through)
+	# Pattern 3: "blocked-by:tNNN", "Blocked by tNNN and tMMM", "blocked-by:t1,t2",
+	# "blocked by GH#1 + #2". Case-insensitive; the list may be separated by
+	# commas, "and", "&", "+" or spaces; a parenthetical note after an ID
+	# (for example "t1 (GH#9 ...)") is skipped, not read as another predecessor.
+	local _ref_re='(t[0-9]+|GH#[0-9]+|#[0-9]+)'
+	local _note_re='([[:space:]]*\([^)]*\))?'
 	_tmpout=$(printf '%s' "$text" \
-		| grep -oiE 'blocked-by:?[[:space:]]*(t[0-9]+|GH#[0-9]+)' \
-		| grep -oiE '(t[0-9]+|GH#[0-9]+)' 2>/dev/null || true)
+		| grep -oiE "blocked[- ]by:?[[:space:]]*${_ref_re}${_note_re}([[:space:]]*(,|\+|&|and)?[[:space:]]*${_ref_re}${_note_re})*" \
+		| sed -E 's/\([^)]*\)//g' \
+		| grep -oiE '(t[0-9]+|GH#[0-9]+|#[0-9]+)' 2>/dev/null || true)
 	while IFS= read -r ref; do
 		[[ -z "$ref" ]] && continue
+		[[ "$ref" =~ ^#[0-9]+$ ]] && ref="GH${ref}"
 		all_refs+=("$(_normalise_ref "$ref")")
 	done <<<"$_tmpout"
 
@@ -357,11 +364,18 @@ _detect_predecessor_refs() {
 _apply_blocked_by_detection() {
 	_CLAIM_BLOCKED_BY_REFS=""
 	[[ "$NO_BLOCKED_BY" == "true" ]] && return 0
-	[[ -z "$TASK_DESCRIPTION" ]] && return 0
 	[[ "$DRY_RUN" == "true" ]] && return 0
 
+	# Scan the title and the brief's What section as well as the description:
+	# declarations such as "(blocked-by:t1,t2)" often appear only there.
+	local scan_text="${TASK_TITLE:-}"$'\n'"${TASK_DESCRIPTION:-}"
+	if [[ -n "${TASK_BRIEF_FILE:-}" && -r "$TASK_BRIEF_FILE" ]]; then
+		scan_text+=$'\n'"$(awk '/^##[[:space:]]+[Ww]hat/ {f=1; next} /^##/ {f=0} f' "$TASK_BRIEF_FILE")"
+	fi
+	[[ -z "${scan_text//[[:space:]]/}" ]] && return 0
+
 	local detected
-	detected=$(_detect_predecessor_refs "$TASK_DESCRIPTION") || true
+	detected=$(_detect_predecessor_refs "$scan_text") || true
 	[[ -z "$detected" ]] && return 0
 
 	_CLAIM_BLOCKED_BY_REFS="$detected"
