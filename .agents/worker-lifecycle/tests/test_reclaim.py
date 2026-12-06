@@ -323,6 +323,56 @@ class EvidenceTests(GitFixture):
                                     idle=review.WORKER_IDLE_SECONDS + 60)
         self.assertEqual(self.decide(path=recent)["reason"], "reference-unknown")
 
+    AGED_IDLE = review.AGED_IDLE_SECONDS + 60
+
+    def aged_unnamed(self, idle=AGED_IDLE):
+        """A detached tree that no name or pull request references, quiet ``idle``."""
+        tree = self.worktree_idle("repo-manual", idle=idle)
+        self.finished[("commit", self.head_oid(tree), SLUG)] = []
+        return tree
+
+    def test_authorizes_an_aged_tree_whatever_its_reference(self):
+        # GH#41686: unlisted shapes used to refuse reference-unknown forever.
+        verdict = self.decide(path=self.aged_unnamed())
+        self.assertTrue(verdict["authorized"], verdict)
+        self.assertEqual(verdict["reason"], "aged-idle")
+        planned = self.worktree_idle("repo-gh4242-plan", idle=self.AGED_IDLE)
+        for state in ("issue-4242-open", "issue-4242-none"):
+            verdict = self.decide(path=planned, cache={("gh", 4242, SLUG): (False, state)})
+            self.assertEqual((verdict["authorized"], verdict["reason"]),
+                             (True, "aged-idle"), state)
+
+    def test_dirty_aged_tree_is_archived_not_refused(self):
+        tree = self.aged_unnamed()
+        (tree / "notes.md").write_text("local\n", encoding="utf-8")
+        verdict = self.decide(path=tree)
+        self.assertTrue(verdict["finished"], verdict)
+        self.assertEqual(decision.classify(verdict), (decision.ARCHIVE, "uncommitted-changes"))
+
+    def test_tree_quiet_under_thirty_days_keeps_its_reference_refusal(self):
+        tree = self.aged_unnamed(idle=review.AGED_IDLE_SECONDS - 86400)
+        self.assertEqual(self.decide(path=tree)["reason"], "reference-unknown")
+        planned = self.worktree_idle("repo-gh4242-plan", idle=review.AGED_IDLE_SECONDS - 86400)
+        self.assertEqual(self.decide(path=planned, cache=self.OPEN_ISSUE)["reason"],
+                         "issue-4242-open")
+
+    def test_aged_tree_still_refuses_owners_locks_and_foreign_remotes(self):
+        tree = self.aged_unnamed()
+        for reason in ("owner-alive", "owner-not-enrolled"):
+            self.assertEqual(self.decide(path=tree, owner=owner_reporting(reason))["reason"],
+                             reason)
+        git(self.canonical, "worktree", "lock", str(tree))
+        self.assertEqual(self.decide(path=tree)["reason"], "worktree-locked")
+        git(self.canonical, "worktree", "unlock", str(tree))
+        git(self.canonical, "config", "remote.origin.url", f"git@gitlab.example:{SLUG}.git")
+        self.assertEqual(self.decide(path=tree)["reason"], "repository-unknown")
+
+    def test_aged_removal_recheck_refuses_when_active(self):
+        self.assertEqual(review.idle_verifier("aged-idle")(self.aged_unnamed()),
+                         (True, "nothing-to-lose"))
+        active = self.worktree_idle("repo-manual-active", idle=60)
+        self.assertEqual(review.idle_verifier("aged-idle")(active), (False, "aged-active"))
+
     def test_open_pull_request_still_refuses_outside_review_trees(self):
         tree = self.worktree_idle("repo-pr9001-ci-repair-fixture")
         self.assertEqual(self.decide(path=tree, cache=self.OPEN_REVIEW)["reason"],

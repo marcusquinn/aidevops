@@ -8,7 +8,11 @@ every other reclaim check still applies. Review worktrees
 (``<repo>-pr<N>-review-<slug>``) are judged by PR N alone, a worker tree
 (``<repo>-feature-auto-<timestamp>-gh<N>``) by its open issue, and a tree with no
 reference by idleness alone. A redispatched worker creates a fresh tree, so an
-idle one with nothing to lose costs nothing to remove. Unlisted shapes refuse.
+idle one with nothing to lose costs nothing to remove. Unlisted shapes refuse
+until the tree has been quiet for ``AGED_IDLE_SECONDS`` (``AGED``, GH#41686):
+then ``evidence`` judges it by idleness alone, whatever its name or reference
+state, and archives its local state instead of refusing. Its issue, branch or PR
+and that archive are the durable record; the tree itself is a disposable cache.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ from .host import metadata_directory, nothing_to_lose
 IDLE_SECONDS = 2 * 60 * 60
 WORKER_IDLE_SECONDS = 6 * 60 * 60
 UNREFERENCED_IDLE_SECONDS = 72 * 60 * 60
+AGED_IDLE_SECONDS = 30 * 24 * 60 * 60
 
 
 @dataclass(frozen=True)
@@ -45,7 +50,10 @@ SHAPES = (
     Shape(r"{repo}-feature-auto-[0-9-]+-\d+$", None, UNREFERENCED_IDLE_SECONDS,
           "unreferenced-idle", "unreferenced-active"),
 )
-BY_REASON = {shape.reason: shape for shape in SHAPES}
+# Not a name shape: ``evidence`` applies it after a reference-based refusal, so
+# ``idle_shape`` never returns it and every younger tree keeps today's rules.
+AGED = Shape("", None, AGED_IDLE_SECONDS, "aged-idle", "aged-active")
+BY_REASON = {shape.reason: shape for shape in (*SHAPES, AGED)}
 
 
 def idle_shape(name: str, slug: str) -> tuple[Shape, int | None] | None:
@@ -83,6 +91,11 @@ def still_idle(path: Path, seconds: int = IDLE_SECONDS) -> bool:
     """Unreadable idleness refuses: only a measured quiet period qualifies."""
     idle = idle_seconds(path)
     return idle is not None and idle >= seconds
+
+
+def aged(path: Path) -> bool:
+    """Report a tree quiet for ``AGED_IDLE_SECONDS``; unreadable idleness never is."""
+    return still_idle(path, AGED.seconds)
 
 
 def unfinished(path: Path, found: list[tuple[str, int]], slug: str,

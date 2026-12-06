@@ -1476,6 +1476,8 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [ ] t19583 fix(worktree): prune legacy creation-backend rows of removed worktrees (unbounded registry growth on macOS) #bug ref:GH#41680 -> [todo/tasks/t19583-brief.md]
 
+- [ ] t19585 fix(reclaim): age out any worktree idle 30+ days (aged-idle), archiving local work first #bug ref:GH#41686 -> [todo/tasks/t19585-brief.md]
+
 ## In Progress
 
 

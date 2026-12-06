@@ -235,7 +235,14 @@ failure as its refusal reason:
   qualifies after 6 hours idle (`worker-idle`; a redispatch creates a fresh
   tree), and a `<repo>-feature-auto-<timestamp>-<pid>` tree with no reference
   qualifies after 72 hours idle (`unreferenced-idle`), its repository still
-  resolving to a GitHub origin. Other shapes, such as `ci-repair-pr<N>`, refuse.
+  resolving to a GitHub origin. Other shapes, such as `ci-repair-pr<N>`, refuse
+  until the tree has been idle for 30 days (`aged-idle`, GH#41686). After that, a
+  refusal that came only from reference state (unknown, open or unresolved)
+  gives way, whatever the name. The checks above and below still apply, so a
+  live or unenrolled owner, a lock or a non-GitHub origin still refuses. Its
+  local state goes to the archive stage instead of being refused, and removal
+  re-checks the quiet period (`changed-aged-active`). The issue, branch or PR and
+  that archive are the record; the tree is a disposable cache.
   Reclaim runs Git with `GIT_OPTIONAL_LOCKS=0`, so its own status reads never
   rewrite the index and reset that clock.
 - The origin is a GitHub remote. A hostless slug would query an unrelated
