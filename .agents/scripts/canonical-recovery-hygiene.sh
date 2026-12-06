@@ -16,6 +16,7 @@
 #
 #   repair-stale-locks --repo PATH [--min-age-minutes N] [--tmp-min-age-days N] [--apply]
 #   maintenance-gc     --repo PATH [--min-age-minutes N] [--tmp-min-age-days N] [--apply]
+#   maintenance-incremental --repo PATH [--min-age-minutes N] [--tmp-min-age-days N] [--apply]
 #
 # Both default to a dry-run report. A candidate must be a regular file inside
 # the common Git directory, older than its threshold, with no holder reported by
@@ -37,6 +38,7 @@
 
 CGH_REPAIR_CMD="repair-stale-locks"
 CGH_GC_CMD="maintenance-gc"
+CGH_INCR_CMD="maintenance-incremental"
 CGH_DEFAULT_MIN_AGE_MINUTES=60
 CGH_DEFAULT_TMP_MIN_AGE_DAYS=2
 # Exit status when another canonical recovery holds the lock (EX_TEMPFAIL).
@@ -69,6 +71,7 @@ _cgh_usage() {
 		'Usage:' \
 		"  canonical-recovery-helper.sh ${CGH_REPAIR_CMD} --repo PATH [--min-age-minutes N] [--tmp-min-age-days N] [--apply]" \
 		"  canonical-recovery-helper.sh ${CGH_GC_CMD} --repo PATH [--min-age-minutes N] [--tmp-min-age-days N] [--apply]" \
+		"  canonical-recovery-helper.sh ${CGH_INCR_CMD} --repo PATH [--min-age-minutes N] [--tmp-min-age-days N] [--apply]" \
 		'' \
 		'Dry run by default. --apply removes only stale, unheld Git lock files and' \
 		"interrupted-fetch objects/pack temporaries, audited; ${CGH_GC_CMD} then clears" \
@@ -633,8 +636,8 @@ _cgh_incremental_hint() {
 	[[ "$large" -eq 1 ]] || return 0
 	printf 'INCREMENTAL_MAINTENANCE=recommended\n'
 	printf 'INCREMENTAL_MAINTENANCE_CONFIG=gc.auto=0 maintenance.strategy=incremental\n'
-	printf 'INCREMENTAL_MAINTENANCE_CMD=git config gc.auto 0 && git config maintenance.strategy incremental && git maintenance register\n'
-	printf 'INCREMENTAL_MAINTENANCE_RUN=git maintenance run --task=incremental-repack --task=loose-objects\n'
+	printf 'INCREMENTAL_MAINTENANCE_CMD=canonical-recovery-helper.sh maintenance-incremental --repo PATH --apply\n'
+	printf 'INCREMENTAL_MAINTENANCE_RUN=git maintenance run --task=loose-objects --task=incremental-repack (run by maintenance-incremental)\n'
 	return 0
 }
 
@@ -823,6 +826,118 @@ _cgh_gc_log_step() {
 	return 0
 }
 
+# GH#41734: the canonical guard blocks `git config` and `git maintenance`, so
+# the incremental-maintenance recommendation needs an audited path of its own.
+# Writes a scoped include file (covers the canonical checkout and every linked
+# worktree through includeIf gitdir), runs the incremental tasks and registers
+# the canonical path, never a worktree, for the scheduled timers.
+_cgh_incremental_inc_file() {
+	local repo_id="$1"
+	printf '%s/git/aidevops-maintenance-%s.inc\n' "${XDG_CONFIG_HOME:-${HOME}/.config}" "${repo_id:0:12}"
+	return 0
+}
+
+_cgh_incremental_write_config() {
+	local repo="$1"
+	local inc_file="$2"
+	local global_cfg="${HOME}/.gitconfig"
+	local key="includeif.gitdir:${repo}/.path"
+	local existing=""
+
+	mkdir -p "${inc_file%/*}" || return 1
+	printf '[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n\tstrategy = incremental\n' >"$inc_file" || return 1
+	existing=$("$REAL_GIT" config --file "$global_cfg" --get-all "$key" 2>/dev/null) || existing=""
+	if [[ "$existing" != *"$inc_file"* ]]; then
+		"$REAL_GIT" config --file "$global_cfg" --add "$key" "$inc_file" || return 1
+	fi
+	return 0
+}
+
+# Verifies effective config, registration and object completeness. A bounded
+# rev-list is used because fsck on a live canonical reports false positives.
+_cgh_incremental_verify() {
+	local repo="$1"
+	local gc_auto="" registered="" ok=1
+
+	gc_auto=$("$REAL_GIT" -C "$repo" config --get gc.auto 2>/dev/null) || gc_auto=""
+	registered=$("$REAL_GIT" config --global --get-all maintenance.repo 2>/dev/null) || registered=""
+	printf 'EFFECTIVE_GC_AUTO=%s\n' "$gc_auto"
+	[[ "$gc_auto" == "0" ]] || ok=0
+	if [[ $'\n'"$registered"$'\n' == *$'\n'"$repo"$'\n'* ]]; then
+		printf 'MAINTENANCE_REPO_REGISTERED=canonical\n'
+	else
+		printf 'MAINTENANCE_REPO_REGISTERED=missing\n'
+		ok=0
+	fi
+	if "$REAL_GIT" -C "$repo" rev-list --objects --filter=blob:none --missing=error HEAD >/dev/null 2>&1; then
+		printf 'OBJECT_CHECK=ok\n'
+	else
+		printf 'OBJECT_CHECK=failed\n'
+		ok=0
+	fi
+	[[ "$ok" -eq 1 ]] || return 1
+	return 0
+}
+
+_cgh_incremental_step() {
+	local repo="$1"
+	local common="$2"
+	local apply="$3"
+	local repo_id="" inc_file="" outcome="ok" start_rc=0
+	local -a details=()
+
+	case "$repo" in
+	*[\*\?\[\\]*)
+		_cgh_block "repository path contains glob characters that includeIf cannot match literally"
+		return 1
+		;;
+	esac
+	repo_id=$(_cgh_repo_id "$common")
+	inc_file=$(_cgh_incremental_inc_file "$repo_id")
+	_cgh_load_git_processes "$(date +%s)"
+	_cgh_count_repack_processes "$common" "$repo"
+	_cgh_pack_report "$repo"
+	printf 'INCREMENTAL_PLAN=write %s (gc.auto=0 maintenance.auto=false maintenance.strategy=incremental) and an includeIf gitdir entry for the canonical path in the user Git config; git maintenance run --task=loose-objects --task=incremental-repack; git commit-graph write --reachable --split=replace; register the canonical path; install timers\n' "${inc_file##*/}"
+	if [[ "$CGH_REPACK_COUNT" -ne 0 ]]; then
+		printf 'INCREMENTAL_RESULT=refused reason=live-repack-process count=%s\n' "$CGH_REPACK_COUNT"
+		printf 'STOP_GUIDANCE=stop every gc/repack/pack-objects group on this repository first (never remove gc.pid, which makes git start another full repack), then rerun\n'
+		[[ "$apply" -eq 1 ]] && return 1
+		return 0
+	fi
+	if [[ "$apply" -ne 1 ]]; then
+		printf 'INCREMENTAL_RESULT=dry-run\n'
+		return 0
+	fi
+	details=("operation=${CGH_INCR_CMD}" "id=${repo_id}")
+	_cgh_audit_log "Canonical incremental maintenance approved" "${details[@]}" || {
+		_cgh_block "incremental maintenance audit record could not be written"
+		return 1
+	}
+	_cgh_incremental_write_config "$repo" "$inc_file" || outcome="config-failed"
+	if [[ "$outcome" == "ok" ]]; then
+		"$REAL_GIT" -C "$repo" maintenance run --task=loose-objects --task=incremental-repack >&2 || outcome="tasks-failed"
+	fi
+	if [[ "$outcome" == "ok" ]]; then
+		"$REAL_GIT" -C "$repo" commit-graph write --reachable --split=replace >&2 || outcome="commit-graph-failed"
+	fi
+	if [[ "$outcome" == "ok" ]]; then
+		# Run from the canonical path so the registered entry is never a worktree.
+		"$REAL_GIT" -C "$repo" maintenance start >&2 || start_rc=$?
+		[[ "$start_rc" -eq 0 ]] || outcome="timers-failed"
+	fi
+	_cgh_pack_report "$repo"
+	if ! _cgh_incremental_verify "$repo" && [[ "$outcome" == "ok" ]]; then
+		outcome="verify-failed"
+	fi
+	_cgh_audit_log "Canonical incremental maintenance finished" "${details[@]}" "outcome=${outcome}" || {
+		_cgh_block "incremental maintenance audit outcome could not be written"
+		return 1
+	}
+	printf 'INCREMENTAL_RESULT=%s\n' "$outcome"
+	[[ "$outcome" == "ok" ]] || return 1
+	return 0
+}
+
 cgh_main() {
 	local cmd="$1"
 	shift
@@ -915,6 +1030,9 @@ cgh_main() {
 		else
 			printf 'GC_PLAN=git gc --auto (foreground, after debris repair; add --apply)\n'
 		fi
+	fi
+	if [[ "$cmd" == "$CGH_INCR_CMD" && "$rc" -eq 0 ]]; then
+		_cgh_incremental_step "$repo" "$common" "$apply" || rc=$?
 	fi
 	_cgh_release_lock "$lock_dir"
 	return "$rc"

@@ -370,6 +370,32 @@ else
 	fail "small canonical recommendation incorrect: $im_small"
 fi
 
+# GH#41734: maintenance-incremental applies the recommendation through the
+# audited path. The scheduler is stubbed so no host timer is installed.
+export XDG_CONFIG_HOME="${HOME}/.config"
+export GIT_TEST_MAINT_SCHEDULER="crontab:true"
+"$GIT" -C "$IM_REPO" config --unset gc.auto
+pack_before=$("$GIT" -C "$IM_REPO" count-objects -v | awk '/^packs:/ {print $2}')
+mi_dry=$(run_helper maintenance-incremental --repo "$IM_REPO")
+if [[ "$mi_dry" == *"INCREMENTAL_PLAN="* && "$mi_dry" == *"INCREMENTAL_RESULT=dry-run"* &&
+	-z "$("$GIT" config --global --get-all maintenance.repo 2>/dev/null)" ]]; then
+	pass "maintenance-incremental dry run reports the plan without mutation"
+else
+	fail "maintenance-incremental dry run incorrect: $mi_dry"
+fi
+mi_apply=$(run_helper maintenance-incremental --repo "$IM_REPO" --apply 2>&1)
+pack_after=$("$GIT" -C "$IM_REPO" count-objects -v | awk '/^packs:/ {print $2}')
+mi_main=$("$GIT" -C "$IM_REPO" config --get gc.auto)
+mi_wt=$("$GIT" -C "$IM_WT" config --get gc.auto)
+mi_registered=$("$GIT" config --global --get-all maintenance.repo)
+if [[ "$mi_apply" == *"INCREMENTAL_RESULT=ok"* && "$mi_main" == "0" && "$mi_wt" == "0" &&
+	"$mi_registered" == *"$IM_REPO"* && "$mi_registered" != *"$IM_WT"* &&
+	-f "${IM_REPO}/.git/objects/pack/multi-pack-index" ]]; then
+	pass "maintenance-incremental sets gc.auto=0 for canonical and worktree, registers canonical, writes the multi-pack-index"
+else
+	fail "maintenance-incremental apply incorrect (packs ${pack_before}->${pack_after} main=${mi_main} wt=${mi_wt}): $mi_apply"
+fi
+
 # The helper is the sanctioned path; direct canonical gc stays blocked.
 printf '{"initialized_repos":[{"path":"%s"}]}\n' "$REPO" >"${ROOT}/repos.json"
 export AIDEVOPS_REPOS_FILE="${ROOT}/repos.json"

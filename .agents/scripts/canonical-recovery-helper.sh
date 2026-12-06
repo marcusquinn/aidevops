@@ -82,7 +82,8 @@ usage() {
 		"  canonical-recovery-helper.sh ${FOLLOW_TRANSFER_CMD} --repo PATH --slug OWNER/REPO --confirm FOLLOW_REPOSITORY_TRANSFER" \
 		"  canonical-recovery-helper.sh ${VERIFY_BOOTSTRAP_CMD} --repo PATH --slug OWNER/REPO --confirm REGISTER_CANONICAL_REPOSITORY" \
 		"  canonical-recovery-helper.sh ${CGH_REPAIR_CMD} --repo PATH [--min-age-minutes N] [--tmp-min-age-days N] [--apply]" \
-		"  canonical-recovery-helper.sh ${CGH_GC_CMD} --repo PATH [--min-age-minutes N] [--tmp-min-age-days N] [--apply]"
+		"  canonical-recovery-helper.sh ${CGH_GC_CMD} --repo PATH [--min-age-minutes N] [--tmp-min-age-days N] [--apply]" \
+		"  canonical-recovery-helper.sh ${CGH_INCR_CMD} --repo PATH [--min-age-minutes N] [--tmp-min-age-days N] [--apply]"
 	return 0
 }
 
@@ -209,7 +210,7 @@ cmd="${1:-}"
 shift || true
 # GH#39722: stale Git lock/pack debris repair and sanctioned canonical gc use
 # their own dry-run-first argument contract.
-if [[ "$cmd" == "$CGH_REPAIR_CMD" || "$cmd" == "$CGH_GC_CMD" ]]; then
+if [[ "$cmd" == "$CGH_REPAIR_CMD" || "$cmd" == "$CGH_GC_CMD" || "$cmd" == "$CGH_INCR_CMD" ]]; then
 	hygiene_rc=0
 	cgh_main "$cmd" "$@" || hygiene_rc=$?
 	exit "$hygiene_rc"

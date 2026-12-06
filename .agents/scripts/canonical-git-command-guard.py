@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 from typing import Optional
@@ -121,7 +122,7 @@ def main() -> int:
         f"{recovery_helper} fast-forward-current; use sync-mirror when "
         "verified preservation is required. After a canonical checkout moved, mend "
         f"linked-worktree pointers with {recovery_helper} repair-worktrees. "
-        f"{_maintenance_guidance(reason, recovery_helper)}"
+        f"{_maintenance_guidance(reason, recovery_helper, args.cwd, str(real_git_path))}"
         "Direct canonical Git mutation remains prohibited.",
         file=sys.stderr,
     )
@@ -132,7 +133,7 @@ def main() -> int:
 MAINTENANCE_SUBCOMMANDS = ("gc", "maintenance", "reflog", "prune", "repack", "pack-refs")
 
 
-def _maintenance_guidance(reason: str, recovery_helper: str) -> str:
+def _maintenance_guidance(reason: str, recovery_helper: str, cwd: str = "", git_bin: str = "") -> str:
     if "'git worktree'" in reason:
         # GH#40058: dead registrations have an audited prune route.
         return (
@@ -146,10 +147,47 @@ def _maintenance_guidance(reason: str, recovery_helper: str) -> str:
         )
     if not any(f"'git {name}'" in reason for name in MAINTENANCE_SUBCOMMANDS):
         return ""
+    if cwd and git_bin and _needs_incremental(cwd, git_bin):
+        # GH#41734: full gc cannot converge here; incremental maintenance can.
+        return (
+            "This repository is a partial clone or has more packs than "
+            "gc.autoPackLimit, so full gc will not converge. Run "
+            f"{recovery_helper} maintenance-incremental --repo PATH (dry run), "
+            "then add --apply; it sets gc.auto=0 for the canonical checkout and "
+            "its worktrees, runs the incremental tasks and registers the "
+            "canonical path. "
+        )
     return (
         "For stale lock files and canonical gc, run "
         f"{recovery_helper} maintenance-gc --repo PATH (dry run), then add --apply. "
     )
+
+
+def _git_output(git_bin: str, cwd: str, *git_args: str) -> str:
+    try:
+        result = subprocess.run(
+            [git_bin, "-C", cwd, *git_args],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return result.stdout if result.returncode == 0 else ""
+
+
+def _needs_incremental(cwd: str, git_bin: str) -> bool:
+    if _git_output(git_bin, cwd, "config", "--get", "remote.origin.partialclonefilter").strip():
+        return True
+    packs = 0
+    for line in _git_output(git_bin, cwd, "count-objects", "-v").splitlines():
+        key, _, value = line.partition(":")
+        if key.strip() == "packs" and value.strip().isdigit():
+            packs = int(value)
+    limit_text = _git_output(git_bin, cwd, "config", "--get", "gc.autoPackLimit").strip()
+    limit = int(limit_text) if limit_text.isdigit() else 50
+    return limit > 0 and packs > limit
 
 
 if __name__ == "__main__":
