@@ -749,6 +749,28 @@ assert_check_run_app_slug_survives_normalization() {
 	return 0
 }
 
+# GH#41682: a superseded run that completes after its rerun must not win.
+# Args: $1=description, $2=older-run conclusion, $3=newer-run conclusion,
+#       $4=expected effective conclusion
+assert_newest_created_run_wins() {
+	local description="$1" older="$2" newer="$3" expected="$4"
+	local pages="" snapshot=""
+	pages=$(jq -cn --arg older "$older" --arg newer "$newer" '[{"check_runs":[
+		{"id":200,"name":"ci / gate","status":"completed","conclusion":$newer,"started_at":"2026-01-01T08:05:20Z","completed_at":"2026-01-01T08:11:15Z"},
+		{"id":100,"name":"ci / gate","status":"completed","conclusion":$older,"started_at":"2026-01-01T08:04:44Z","completed_at":"2026-01-01T09:03:18Z"}]}]')
+	snapshot=$(printf '%s\n%s\n' "$pages" '{"statuses":[]}' |
+		_pmrc_normalize_snapshot_checks_json owner/repo sha-reviewed)
+	TESTS_RUN=$((TESTS_RUN + 1))
+	if printf '%s' "$snapshot" | jq -e --arg expected "$expected" \
+		'length == 1 and .[0].conclusion == $expected and (.[0] | has("order_id") | not)' >/dev/null; then
+		printf 'PASS %s\n' "$description"
+	else
+		printf 'FAIL %s (snapshot=%s)\n' "$description" "$snapshot"
+		TESTS_FAILED=$((TESTS_FAILED + 1))
+	fi
+	return 0
+}
+
 assert_review_and_head_snapshot_cases() {
 	assert_gate "same-name check-run and status retain independent source failures" same_name_source_conflict 1
 	set_live_evidence PASS
@@ -856,6 +878,8 @@ main() {
 	assert_infrastructure_rerun_unset_logfile_safe
 	assert_actions_incident_suppresses_infrastructure_rerun
 	assert_check_run_app_slug_survives_normalization
+	assert_newest_created_run_wins "late-completing superseded failure does not override newer pass" failure success success
+	assert_newest_created_run_wins "newer failure overrides older late-completing pass" success failure failure
 	assert_effective_rules_have_exact_rest_cost
 	assert_configured_advisory_contexts_are_null_safe
 	assert_malformed_advisory_contexts_fail_closed_once

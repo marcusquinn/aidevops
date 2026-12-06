@@ -624,7 +624,7 @@ _pmrc_normalize_snapshot_checks_json() {
 
 	checks_json=$(jq -s \
 		--arg completed "$PMRC_CHECK_COMPLETED" --arg success "$PMRC_CHECK_SUCCESS" --arg failure "$PMRC_CHECK_FAILURE" \
-		--arg array_type "$PMRC_JSON_ARRAY" --arg object_type "$PMRC_JSON_OBJECT" \
+		--arg array_type "$PMRC_JSON_ARRAY" --arg object_type "$PMRC_JSON_OBJECT" --arg number_type "$PMRC_JSON_NUMBER" \
 		--arg skipped "$PMRC_CHECK_SKIPPED" --arg neutral "$PMRC_CHECK_NEUTRAL" --arg maintainer "$PMRC_MAINTAINER_GATE" \
 		--arg maintainer_display "$PMRC_MAINTAINER_GATE_DISPLAY" --arg maintainer_workflow "$PMRC_MAINTAINER_GATE_WORKFLOW" \
 		--arg review_gate "$PMRC_REVIEW_BOT_GATE" --arg review_gate_workflow "$PMRC_REVIEW_BOT_GATE_WORKFLOW" '
@@ -641,7 +641,9 @@ _pmrc_normalize_snapshot_checks_json() {
 				status: (if $run_conclusion != "" and .completed_at != null then $completed else ((.status // "") | ascii_downcase) end),
 				conclusion: $run_conclusion,
 				link: (.details_url // .html_url // ""),
-				observed_at: (.completed_at // .started_at // "")
+				observed_at: (.completed_at // .started_at // ""),
+				# GH#41682: check-run ids only increase, so they give creation order.
+				order_id: (.id | if type == $number_type then . else 0 end)
 			}
 		] + [
 			$statuses.statuses[]? | ((.state // "") | ascii_downcase) as $state | {
@@ -652,17 +654,21 @@ _pmrc_normalize_snapshot_checks_json() {
 				conclusion: (if $state == $success then $success elif ($state == $failure or $state == $error) then $failure else "" end),
 				link: (.target_url // ""),
 				observed_at: (.updated_at // .created_at // ""),
-				description: (.description // "")
+				description: (.description // ""),
+				order_id: 0
 			}
 		]
 		| map(select(.name != ""))
-		| sort_by(.source, .name, .observed_at)
+		# GH#41682: the newest-created run supersedes older runs of the same
+		# check, as in branch protection. Completion time is only a tie-breaker:
+		# a superseded run that waited for a runner can finish after its rerun.
+		| sort_by(.source, .name, .order_id, .observed_at)
 		| group_by([.source, .name])
 		| map(
 			# Preserve the latest executed result so skipped reruns cannot hide advisory companions.
 			. as $runs
 			| ([$runs[] | select(.conclusion != $skipped)] | last) as $executed
-			| $executed // last
+			| ($executed // last) | del(.order_id)
 		)
 		| map(. + {
 			family: (
