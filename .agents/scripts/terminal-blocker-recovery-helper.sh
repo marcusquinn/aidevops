@@ -1032,6 +1032,35 @@ _tbr_mark_inflight() {
 	return 0
 }
 
+# Brief revision, retry directive or backoff expiry re-armed dispatch. Return 1
+# retires evidence-free intake without releasing any hold.
+_tbr_handle_rearmed_hold() {
+	local file="$1" mode="$2" repo="$3" issue="$4" issue_json="$5" comments="$6" brief="$7" updated_at="$8"
+	local reason="$9" key="${10}" opened_at="${11}" intake="${12}" release_rc=0
+	_tbr_release_circuit_hold "$repo" "$issue" "$issue_json" "$comments" || release_rc=$?
+	# GH#36126: dependency-held. Keep the entry and its decision, and do not
+	# stamp rearm_checked_updated_at: a blocker closing need not touch this
+	# issue's updated_at. GH#41710: stamp the dependency snapshot instead, so
+	# later passes skip comment reads until it or updated_at changes.
+	if [[ "$release_rc" -eq 3 ]]; then
+		_tbr_stamp_dependency_held "$file" "$updated_at" "$repo" "$issue"
+		return 1
+	fi
+	if [[ "$release_rc" -eq 4 ]]; then
+		# GH#39232: decided permission hold. Keep the entry and its decision;
+		# the supervisor already owns it, so print nothing, unless its
+		# external_trigger re-check is due (GH#40120).
+		_tbr_stamp_rearm_check "$file" "$updated_at" "$comments" "$brief" decided || return 2
+		[[ "$mode" != rearm ]] || return 1
+		_tbr_decision_active "$key" "$comments" && return 1
+		_tbr_print_entry "$repo" "$issue" "$reason" "$opened_at" "$intake" "$issue_json"
+		return $?
+	fi
+	[[ "$release_rc" -lt 2 ]] || return 2
+	rm -f "$file" "${TBR_ROOT}/decisions/${key}.json"
+	return 1
+}
+
 #######################################
 # Re-verify one entry against GitHub. Prints a JSON line when the circuit is
 # still active and unowned; retires the entry when resolved. Returns 0 when
@@ -1109,32 +1138,9 @@ _tbr_check_entry() {
 			>/dev/null 2>&1 || hold_rc=$?
 	fi
 	if [[ "$hold_rc" -eq 1 ]]; then
-		# Brief revision, retry directive or backoff expiry re-armed dispatch.
-		# Return 1 retires evidence-free intake without releasing any hold.
-		local release_rc=0
-		_tbr_release_circuit_hold "$repo" "$issue" "$issue_json" "$comments" || release_rc=$?
-		# GH#36126: dependency-held. Keep the entry and its decision, and do
-		# not stamp rearm_checked_updated_at: a blocker closing need not touch
-		# this issue's updated_at, so every pass must recheck it.
-		if [[ "$release_rc" -eq 3 ]]; then
-			# GH#41710: remember the open-dependency snapshot so later passes
-			# skip the comment/revision reads until it or updated_at changes.
-			_tbr_stamp_dependency_held "$file" "$updated_at" "$repo" "$issue"
-			return 1
-		fi
-		if [[ "$release_rc" -eq 4 ]]; then
-			# GH#39232: decided permission hold. Keep the entry and its
-			# decision; the supervisor already owns it, so print nothing,
-			# unless its external_trigger re-check is due (GH#40120).
-			_tbr_stamp_rearm_check "$file" "$updated_at" "$comments" "$brief" decided || return 2
-			[[ "$mode" != rearm ]] || return 1
-			_tbr_decision_active "$key" "$comments" && return 1
-			_tbr_print_entry "$repo" "$issue" "$reason" "$opened_at" "$intake" "$issue_json"
-			return $?
-		fi
-		[[ "$release_rc" -lt 2 ]] || return 2
-		rm -f "$file" "${TBR_ROOT}/decisions/${key}.json"
-		return 1
+		_tbr_handle_rearmed_hold "$file" "$mode" "$repo" "$issue" "$issue_json" "$comments" "$brief" \
+			"$updated_at" "$reason" "$key" "$opened_at" "$intake"
+		return $?
 	fi
 	# Indeterminate revision: keep the entry for the next pass, report nothing.
 	[[ "$hold_rc" -eq 0 ]] || return 2
