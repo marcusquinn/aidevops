@@ -83,7 +83,8 @@ def _commit_prs(head: str, slug: str, cache: dict, timeout: int) -> list[dict] |
     key = ("commit", head, slug)
     if key not in cache:
         status, output = run(
-            ["gh", "api", "-X", "GET", f"repos/{slug}/commits/{head}/pulls",
+            ["gh", "api", "--hostname", "github.com", "-X", "GET",
+             f"repos/{slug}/commits/{head}/pulls",
              "-f", f"per_page={HEAD_LIMIT}"], timeout=timeout)
         try:
             raw = json.loads(output) if status == 0 and output else None
