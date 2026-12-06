@@ -237,7 +237,13 @@ _release_lane_abandoned_snapshot_reservation() {
 		| .active == false and .phase == $terminal and .terminal_receipt == $receipt
 		and (.reservation_recovery.observed_head | type == $string and test($sha))
 		and (.reservation_recovery.reason == "verified-dead-executor"
-			or .reservation_recovery.reason == "owner-preparation-refused")
+			or .reservation_recovery.reason == "owner-preparation-refused"
+			or (.reservation_recovery.reason == "verified-foreign-preparing"
+				and .preparing_contract == "fenced-preparing/v1"
+				and .foreign_recovery.observed_head == .reservation_recovery.observed_head
+				and .foreign_recovery.lease_age_seconds >= 7200
+				and ([.foreign_recovery | .remote_tag, .staging_ref, .protected_branch,
+					.protected_pr, .github_release, .npm, .homebrew] | all(. == "absent"))))
 		and (.snapshot_sha | type == $string and test($sha))
 		and (.snapshot_base | type == $string and test($sha))
 	' <<<"$state_json" >/dev/null || return 1

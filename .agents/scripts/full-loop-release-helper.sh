@@ -131,6 +131,8 @@ source "${SCRIPT_DIR}/full-loop-release-reconcile.sh"
 source "${SCRIPT_DIR}/full-loop-release-adopt.sh"
 # shellcheck source=./full-loop-release-aggregate-recovery.sh
 source "${SCRIPT_DIR}/full-loop-release-aggregate-recovery.sh"
+# shellcheck source=full-loop-release-foreign-recovery.sh
+source "${SCRIPT_DIR}/full-loop-release-foreign-recovery.sh"
 # shellcheck source=./full-loop-release-snapshot-migration.sh
 source "${SCRIPT_DIR}/full-loop-release-snapshot-migration.sh"
 # shellcheck source=./release-signing-helper.sh
@@ -547,6 +549,11 @@ _full_loop_release_run_new() {
 		_full_loop_release_timing_finish release-run-new "$run_started" failed
 		return 1
 	fi
+	attempted_tag=$(_full_loop_release_expected_tag_at_commit \
+		"$_FULL_LOOP_RESOLVED_SOURCE_MERGE" "$release_type") || return 1
+	_full_loop_release_fence_preparing "$repo" "$source_pr" "$attempted_tag" arm || return 1
+	# This CAS is the point of no automatic recovery. Never launch after losing it.
+	_full_loop_release_fence_preparing "$repo" "$source_pr" "$attempted_tag" claim || return 1
 	phase_started=$(_full_loop_release_timing_start release-run-version-manager)
 	(
 		trap - EXIT
@@ -611,6 +618,8 @@ _full_loop_release_existing_with_lane() {
 	local lane_phase=""
 	existing_repo=$(_full_loop_resolve_repo "${AIDEVOPS_FULL_LOOP_REPO:-}") || return 1
 	if [[ "$release_type" == "recover-reservation" ]]; then
+		_full_loop_release_recover_foreign_preparing "$existing_repo" "$source_pr" || existing_rc=$?
+		[[ "$existing_rc" -eq 3 ]] || return "$existing_rc"
 		release_lane_recover_reservation "$existing_repo" "$source_pr"
 		return $?
 	fi
