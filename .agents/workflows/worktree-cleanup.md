@@ -55,7 +55,7 @@ teardown at pulse exit cannot kill a run midway.
    - `worker-legacy-cleanup.py` handles observation-era trees;
    - `worker-registry.py cleanup` handles lifecycle retirement.
 5. Then `_recover_interactive_capacity` (`worktree-helper.sh clean --auto --capacity` per repo over the count threshold), dirty-backup and turbo-cache pruning, recovery maintenance and compact-archive retention.
-6. Each run of `cleanup-worktrees-async-helper.sh` ends with one `[cleanup-worktrees-async] outcome=<success|no-progress|safety-skip|failed> removed= archived= archive_failed= refused= skip_reasons=` row in `~/.aidevops/logs/cleanup_worktrees.log`, written after all registry passes. Counts cover the whole run, not one row per pass.
+6. Each run of `cleanup-worktrees-async-helper.sh` ends with one `[cleanup-worktrees-async] outcome=<success|no-progress|safety-skip|failed> removed= archived= archive_failed= refused= skip_reasons=` row in `~/.aidevops/logs/cleanup_worktrees.log`, written after all registry passes. Counts cover the whole run, not one row per pass. `archived` also counts observation-era retirements removed without an archive, so it does not prove an archive exists; check `archive_failed` and the audit rows (`mode=compact-archive`).
 
 ## Compact Recovery Archives
 
@@ -77,7 +77,10 @@ generated-dirty, and unattributed worktrees. Registry retirement
 (`worker-registry.py cleanup`) and reclaim stage 2 archives (Python
 worker-lifecycle code) do not read them; they archive when a tree is retired or
 finished, not after a configurable window. Reclaim stage 1 uses its own
-Git-quiet thresholds (`reclaim/review.py`): 2 hours for PR review trees, 6 hours
+Git-quiet thresholds (`reclaim/review.py`), which apply only as idle exceptions,
+not to every stage-1 removal: a clean tree with a merged PR can be reclaimed
+without waiting for its shape's threshold, and the 30-day rule can let an aged
+tree with local changes enter stage 2 for archival. Thresholds: 2 hours for PR review trees, 6 hours
 for worker trees with an issue reference, 72 hours for unreferenced worker
 trees, and 30 days for any other tree. Registry retirement is gated by ownership
 and retirement proofs, not an idle window. Several thresholds are shorter than
