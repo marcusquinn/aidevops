@@ -357,9 +357,33 @@ PLIST
 	return 0
 }
 
+# _bootout <label>: unload a job and wait until launchd has removed it. bootout returns
+# before a running job has exited; bootstrapping the same label meanwhile fails with
+# "Bootstrap failed: 5: Input/output error" and leaves the job unloaded.
 _bootout() {
 	local label="$1"
-	launchctl bootout "gui/$(id -u)/${label}" 2>/dev/null || true
+	local target
+	target="gui/$(id -u)/${label}"
+	launchctl bootout "$target" 2>/dev/null || true
+	local i
+	for ((i = 0; i < 40; i++)); do
+		launchctl print "$target" >/dev/null 2>&1 || return 0
+		sleep 0.5
+	done
+	print_warning "${label} still unloading after 20 s"
+	return 0
+}
+
+# _bootstrap <plist> <label>: load a job; retry while a just-unloaded copy finishes exiting.
+_bootstrap() {
+	local plist="$1"
+	local label="$2"
+	local attempt
+	for attempt in 1 2 3 4 5; do
+		launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null && return 0
+		sleep "$attempt"
+	done
+	launchctl bootstrap "gui/$(id -u)" "$plist" || _die "launchctl bootstrap failed for ${label}"
 	return 0
 }
 
@@ -371,7 +395,7 @@ cmd_install() {
 		label="$(_label "$profile" "$role")"
 		plist="$(_write_plist "$profile" "$role")"
 		_bootout "$label"
-		launchctl bootstrap "gui/$(id -u)" "$plist" || _die "launchctl bootstrap failed for ${label}"
+		_bootstrap "$plist" "$label"
 		print_success "installed ${label}"
 	done
 	return 0
