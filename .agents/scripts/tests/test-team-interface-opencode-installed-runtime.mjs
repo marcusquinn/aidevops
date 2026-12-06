@@ -35,7 +35,7 @@ const MAX_ACP_OUTPUT_BYTES = 64 * 1024;
 // (idle hosts keep the base), capped at 10x. Installed OpenCode startup is slow under load.
 function resolveTimeoutMs(overrideName, baseMs) {
   const override = Number(process.env[overrideName]);
-  if (Number.isFinite(override) && override > 0) return override;
+  if (Number.isFinite(override) && override > 0) return Math.ceil(override);
   const loadPerCpu = os.loadavg()[0] / Math.max(1, os.cpus().length);
   return Math.round(baseMs * Math.min(10, Math.max(1, Math.ceil(loadPerCpu))));
 }
