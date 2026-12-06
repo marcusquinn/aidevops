@@ -131,6 +131,8 @@ source "${SCRIPT_DIR}/full-loop-release-reconcile.sh"
 source "${SCRIPT_DIR}/full-loop-release-adopt.sh"
 # shellcheck source=./full-loop-release-aggregate-recovery.sh
 source "${SCRIPT_DIR}/full-loop-release-aggregate-recovery.sh"
+# shellcheck source=full-loop-release-foreign-recovery.sh
+source "${SCRIPT_DIR}/full-loop-release-foreign-recovery.sh"
 # shellcheck source=./full-loop-release-snapshot-migration.sh
 source "${SCRIPT_DIR}/full-loop-release-snapshot-migration.sh"
 # shellcheck source=./release-signing-helper.sh
@@ -541,12 +543,8 @@ _full_loop_release_run_new() {
 		return "$preparation_rc"
 	fi
 
-	version_manager="${AIDEVOPS_FULL_LOOP_VERSION_MANAGER:-$release_path/.agents/scripts/version-manager.sh}"
-	[[ "$version_manager" = /* ]] || version_manager="$PWD/$version_manager"
-	if [[ ! -f "$version_manager" ]]; then
-		_full_loop_release_timing_finish release-run-new "$run_started" failed
-		return 1
-	fi
+	_full_loop_release_prepare_version_manager "$repo" "$source_pr" "$release_path" "$release_type" || return 1
+	version_manager="$_FULL_LOOP_RELEASE_VERSION_MANAGER"
 	phase_started=$(_full_loop_release_timing_start release-run-version-manager)
 	(
 		trap - EXIT
@@ -611,6 +609,8 @@ _full_loop_release_existing_with_lane() {
 	local lane_phase=""
 	existing_repo=$(_full_loop_resolve_repo "${AIDEVOPS_FULL_LOOP_REPO:-}") || return 1
 	if [[ "$release_type" == "recover-reservation" ]]; then
+		_full_loop_release_recover_foreign_preparing "$existing_repo" "$source_pr" || existing_rc=$?
+		[[ "$existing_rc" -eq 3 ]] || return "$existing_rc"
 		release_lane_recover_reservation "$existing_repo" "$source_pr"
 		return $?
 	fi

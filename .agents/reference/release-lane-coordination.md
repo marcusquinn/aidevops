@@ -137,6 +137,44 @@ absent. The publisher rotates the operation token through the lane compare-and-s
 retains durable `preparing_recovery` evidence, and restarts from a fresh copy of
 the pinned commit; lookup uncertainty or any existing artifact refuses recovery.
 
+### Foreign-host preparing recovery (GH#41580)
+
+`aidevops release recover-reservation SOURCE_PR` also accepts a foreign-host
+`preparing` attempt with the **`fenced-preparing/v1` launcher contract**. Every
+lane write renews `lease_at`; recovery requires a lease at least **two hours
+(7,200 seconds)** old. Only a missing lease falls back to `updated_at`; malformed,
+null, future or fresh timestamps refuse. The caller must have repository write
+authority and a stable host digest different from the recorded executor.
+
+All seven remote artifacts must be proven absent: the recorded `intended_tag`,
+`refs/aidevops/release-tags/<tag>`, `chore/release-<tag>-provenance`, its PR (open
+or closed), the GitHub release, the npm version and the Homebrew version. Network,
+authorization or lookup uncertainty refuses. Recovery CAS-rotates the operation
+token, marks the lane inactive with `abandoned-prepublication`, and records the
+observed head, caller digest, lease age and absence proofs in `foreign_recovery`.
+Only the recovery CAS winner may send the source-PR comment; a retry checks its
+trusted-author marker instead of posting again. A missing marker after an
+interrupted/uncertain notification reports `RELEASE_RECOVERY_NOTICE=unconfirmed`
+without undoing recovery or risking a duplicate POST. This operation never
+publishes or grants publication authority.
+Same-source retries retain the reviewed snapshot; competing authorized releases
+can acquire the inactive lane through the ordinary acquisition path.
+
+The contract is asserted only by the new launcher, which must CAS from
+`preparing` into **`publication-committing` before invoking version-manager**.
+Recovery and that claim compete against the same remote head: if recovery wins,
+the late original executor cannot launch its child; if publication wins, foreign
+recovery refuses, even when no artifact exists yet. A crash after the publication
+claim requires reconciliation, not automatic abandonment. The intended tag is
+derived from the pinned snapshot and the authorized increment before claiming.
+
+**Historical preparing lanes cannot be upgraded in place.** Their pinned
+version-manager can create publication artifacts before the parent's next token
+check. Absence checks alone cannot stop that old executor waking after recovery.
+Consequently, a missing launcher contract (including the original #41508 attempt)
+still requires the existing owning-host recovery path. Timestamp fallback never
+confers the new contract or makes a legacy executor safe to recover remotely.
+
 An already-signed local candidate interrupted before its protected-main PR is a
 different checkpoint: status reports pending without creating the PR. Authorized
 same-source reconciliation verifies its local source provenance, exact persisted
