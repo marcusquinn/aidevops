@@ -1308,6 +1308,37 @@ _ci_repair_fetched_tip_is_head() {
 }
 
 #######################################
+# Run `worktree-helper.sh add` for a repair worktree and record a diagnostic on
+# failure. A capacity refusal is transient and precedes any worker (GH#41476).
+#######################################
+_ci_repair_add_worktree() {
+	local repo_path="$1"
+	local worktree_helper="$2"
+	local worktree_base="$3"
+	local repair_branch="$4"
+	local worktree_path="$5"
+	local pr_head_sha="$6"
+	local linked_issue="$7"
+	local diagnostic_file="$8"
+	local add_output="" failure_stage="worktree_create"
+
+	if add_output=$(cd "$repo_path" && AIDEVOPS_SKIP_AUTO_CLAIM=1 AIDEVOPS_WORKTREE_BASE_DIR="$worktree_base" "$worktree_helper" add "$repair_branch" "$worktree_path" \
+		--base "$pr_head_sha" --issue "$linked_issue" 2>&1); then
+		[[ -z "$add_output" ]] || printf '%s\n' "$add_output" >>"$LOGFILE"
+		return 0
+	fi
+	printf '%s\n' "$add_output" >>"$LOGFILE"
+	if [[ "$add_output" == *"filesystem capacity is unsafe"* ]]; then
+		_ci_repair_record_worktree_failure "$diagnostic_file" "$failure_stage" \
+			"$(_ci_repair_reason_capacity)" "await_disk_capacity_and_retry"
+		return 1
+	fi
+	_ci_repair_record_worktree_failure "$diagnostic_file" "$failure_stage" \
+		"worktree_helper_failed" "inspect_worktree_helper_log_and_retry"
+	return 1
+}
+
+#######################################
 # Create a linked repair worktree at the exact PR head SHA.
 #
 # Output: absolute worktree path.
@@ -1382,21 +1413,8 @@ _ci_repair_create_worktree() {
 			"worktree_base_unavailable" "restore_worktree_storage_and_retry"
 		return 1
 	}
-	local add_output="" failure_stage="worktree_create"
-	if ! add_output=$(cd "$repo_path" && AIDEVOPS_SKIP_AUTO_CLAIM=1 AIDEVOPS_WORKTREE_BASE_DIR="$worktree_base" "$worktree_helper" add "$repair_branch" "$worktree_path" \
-		--base "$pr_head_sha" --issue "$linked_issue" 2>&1); then
-		printf '%s\n' "$add_output" >>"$LOGFILE"
-		# GH#41476: a capacity refusal is transient and happens before any worker.
-		if [[ "$add_output" == *"filesystem capacity is unsafe"* ]]; then
-			_ci_repair_record_worktree_failure "$diagnostic_file" "$failure_stage" \
-				"$(_ci_repair_reason_capacity)" "await_disk_capacity_and_retry"
-			return 1
-		fi
-		_ci_repair_record_worktree_failure "$diagnostic_file" "$failure_stage" \
-			"worktree_helper_failed" "inspect_worktree_helper_log_and_retry"
-		return 1
-	fi
-	[[ -z "$add_output" ]] || printf '%s\n' "$add_output" >>"$LOGFILE"
+	_ci_repair_add_worktree "$repo_path" "$worktree_helper" "$worktree_base" "$repair_branch" \
+		"$worktree_path" "$pr_head_sha" "$linked_issue" "$diagnostic_file" || return 1
 	actual_head=$(git -C "$worktree_path" rev-parse HEAD 2>/dev/null) || actual_head=""
 	if [[ "$actual_head" != "$pr_head_sha" ]]; then
 		echo "[pulse-wrapper] _dispatch_ci_repair_session: repair worktree head mismatch for PR #${pr_number}: expected ${pr_head_sha}, got ${actual_head:-unknown}" >>"$LOGFILE"
@@ -1487,8 +1505,6 @@ _ci_repair_launch_worker() {
 	local process_start=""
 	local session_identity=""
 	local dispatched_status=""
-	local worktree_failure_file="" worktree_failure=""
-	local failure_stage="worktree_create" failure_reason="worktree_failed" failure_next_action="retry_launch"
 	local runner_login=""
 	local wait_count=0
 	local wait_max="${AIDEVOPS_CI_REPAIR_SESSION_LOCK_WAIT_STEPS:-200}"
@@ -1732,6 +1748,35 @@ _ci_repair_permission_hold_blocks() {
 }
 
 #######################################
+# Persist a pre-worker worktree failure. A capacity refusal also releases the
+# attempt claim so environment refusals never consume the budget (GH#41476).
+#######################################
+_ci_repair_record_launch_failure() {
+	local lease_dir="$1"
+	local repo_slug="$2"
+	local pr_number="$3"
+	local pr_head_sha="$4"
+	local pr_head_ref="$5"
+	local failure_fingerprint="$6"
+	local attempt="$7"
+	local session_key="$8"
+	local failure_file="$9"
+	local failure_stage="worktree_create" failure_reason="worktree_failed" failure_next_action="retry_launch"
+
+	if [[ -f "$failure_file" ]]; then
+		IFS='|' read -r failure_stage failure_reason failure_next_action <"$failure_file" || true
+	fi
+	_ci_repair_write_state "${lease_dir}/state.json" "$repo_slug" "$pr_number" "$pr_head_sha" "$pr_head_ref" \
+		"$failure_fingerprint" "" "0" "" "$attempt" "$(_ci_repair_status_worktree_failed)" "$session_key" \
+		"$failure_stage" "$failure_reason" \
+		"${failure_next_action:-retry_launch}" || true
+	if [[ "$failure_reason" == "$(_ci_repair_reason_capacity)" ]]; then
+		rm -rf "${lease_dir}/attempt-${attempt}.claim" 2>/dev/null || true
+	fi
+	return 0
+}
+
+#######################################
 # Launch one bounded repair session for a repository/PR/head tuple.
 # The state directory is the cross-pulse dedup lease. A dead worker may be
 # retried once; repeated terminal attempts take the durable fallback.
@@ -1812,19 +1857,8 @@ _dispatch_ci_repair_session() {
 			"$pr_head_ref" "$failure_fingerprint" "$attempt" "$worktree_failure_file") || worktree_path=""
 	fi
 	if [[ -z "$worktree_path" || ! -d "$worktree_path" ]]; then
-		if [[ -f "$worktree_failure_file" ]]; then
-			worktree_failure=$(<"$worktree_failure_file")
-			IFS='|' read -r failure_stage failure_reason failure_next_action <<<"$worktree_failure"
-		fi
-		_ci_repair_write_state "${lease_dir}/state.json" "$repo_slug" "$pr_number" "$pr_head_sha" "$pr_head_ref" \
-			"$failure_fingerprint" "" "0" "" "$attempt" "worktree_failed" "$session_key" \
-			"${failure_stage:-worktree_create}" "${failure_reason:-worktree_failed}" \
-			"${failure_next_action:-retry_launch}" || true
-		# GH#41476: no worker started, so release the claim; environment
-		# refusals must not consume the bounded repair budget.
-		if [[ "${failure_reason:-}" == "$(_ci_repair_reason_capacity)" ]]; then
-			rm -rf "${lease_dir}/attempt-${attempt}.claim" 2>/dev/null || true
-		fi
+		_ci_repair_record_launch_failure "$lease_dir" "$repo_slug" "$pr_number" "$pr_head_sha" \
+			"$pr_head_ref" "$failure_fingerprint" "$attempt" "$session_key" "$worktree_failure_file"
 		return 1
 	fi
 	_ci_repair_prepare_attempt "${lease_dir}/state.json" "$repo_slug" "$pr_number" "$pr_head_sha" "$pr_head_ref" \
