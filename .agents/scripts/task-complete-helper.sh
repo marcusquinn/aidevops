@@ -373,6 +373,22 @@ annotate_solved_label_for_pr() {
 	return 0
 }
 
+# True when a closed row for the escaped task ID is in the todo/done/*.md
+# archive beside TODO.md (GH#41532): archived tasks are already complete.
+_tc_task_archived_closed() {
+	local id_re="$1"
+	local todo_file="$2"
+	local archive=""
+
+	for archive in "$(dirname "$todo_file")/todo/done/"*.md; do
+		[[ -f "$archive" ]] || continue
+		if grep -qE "^[[:space:]]*- \[[xX-]\] ${id_re}${TASK_COMPLETE_ID_BOUNDARY}" "$archive"; then
+			return 0
+		fi
+	done
+	return 1
+}
+
 _complete_task_require_open_task() {
 	local task_id="$1"
 	local todo_file="$2"
@@ -385,6 +401,11 @@ _complete_task_require_open_task() {
 
 	if grep -qE "^[[:space:]]*- \[x\] ${id_re}${TASK_COMPLETE_ID_BOUNDARY}" "$todo_file"; then
 		log_warn "Task $task_id is already marked complete"
+		return 2
+	fi
+
+	if _tc_task_archived_closed "$id_re" "$todo_file"; then
+		log_warn "Task $task_id is already complete (archived in todo/done/)"
 		return 2
 	fi
 
@@ -958,6 +979,8 @@ task_issue_number() {
 
 	task_line=$(grep -m1 -E "^[[:space:]]*- \[[ >x]\] ${id_re}${TASK_COMPLETE_ID_BOUNDARY}" "$todo_file" || true)
 	if [[ -z "$task_line" ]]; then
+		# An archived task is complete: the same idempotent no-op as [x] below.
+		_tc_task_archived_closed "$id_re" "$todo_file" && return 0
 		log_error "Task $task_id not found in an open TODO.md entry"
 		return 1
 	fi

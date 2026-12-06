@@ -259,6 +259,11 @@ _push_process_task() {
 	local task_line
 	task_line=$(_first_todo_task_line_or_empty "$task_id" "$todo_file") || return 1
 	[[ -z "$task_line" ]] && {
+		if [[ -n "$(_archived_todo_task_line_or_empty "$task_id" "$todo_file")" ]]; then
+			print_info "Skipping $task_id — archived in todo/done/"
+			echo "SKIPPED"
+			return 0
+		fi
 		print_warning "Task $task_id not found in TODO.md"
 		return 0
 	}
