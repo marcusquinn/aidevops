@@ -1221,6 +1221,22 @@ _consolidation_protected_reason() {
 		return 0
 	fi
 
+	# The large-file gate owns the canonical file-size-debt issue: it reopens,
+	# re-normalises and regenerates it, so a consolidation successor would only
+	# be closed as a duplicate while the parent is reopened.
+	if [[ ",${labels_csv}," == *",file-size-debt,"* ]]; then
+		local debt_body=""
+		if ! debt_body=$(gh issue view "$issue_number" --repo "$repo_slug" \
+			--json body --jq '.body // ""' 2>/dev/null); then
+			printf 'file-size-debt body unavailable'
+			return 2
+		fi
+		if [[ "$debt_body" == *"aidevops:generator=large-file-simplification-gate"* ]]; then
+			printf 'gate-owned canonical file-size-debt issue'
+			return 0
+		fi
+	fi
+
 	local open_json="" dependents=0
 	if ! open_json=$(gh api "repos/${repo_slug}/issues?state=open&per_page=100" \
 		--paginate 2>/dev/null); then
