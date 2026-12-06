@@ -811,6 +811,112 @@ _footprint_repo_low_info_basenames() {
 }
 
 #######################################
+# Resolve a repo's local checkout path from repos.json (empty when unknown).
+# Args: $1 = repo slug (owner/repo)
+#######################################
+_footprint_repo_root() {
+	local repo_slug="$1"
+	local repos_json="${REPOS_JSON:-${HOME}/.config/aidevops/repos.json}"
+	local root=""
+	[[ -n "$repo_slug" && -f "$repos_json" ]] || return 0
+	root=$(jq -r --arg slug "$repo_slug" 'first(.initialized_repos[]? | select(.slug == $slug) | .path // empty) // empty' "$repos_json" 2>/dev/null) || root=""
+	if [[ -n "$root" && -d "$root" ]]; then
+		printf '%s' "$root"
+	fi
+	return 0
+}
+
+#######################################
+# Print the awk program used by _footprint_find_overlap (GH#41583).
+#######################################
+_footprint_overlap_awk_program() {
+	cat <<'AWK_PROGRAM'
+function norm(p) {
+	sub(/^\.\//, "", p)
+	sub(/^\.agents\//, "", p)
+	return p
+}
+function is_dir(tok,    t, last) {
+	if (tok ~ /\/$/) return 1
+	if (tok in prefixes) {
+		last = tok
+		sub(/.*\//, "", last)
+		if (index(last, ".") == 0) return 1
+	}
+	if (root != "" && tok !~ /\.\./ && tok ~ /^[A-Za-z0-9_.\/-]+$/) {
+		t = root "/" tok
+		if (system("test -d \"" t "\"") == 0) return 1
+	}
+	return 0
+}
+function note_prefixes(tok,    t) {
+	t = tok
+	sub(/\/$/, "", t)
+	while (sub(/\/[^\/]*$/, "", t) && t != "") prefixes[t] = 1
+}
+BEGIN {
+	n = split(tolower(low_names), names, /[[:space:]]+/)
+	for (i = 1; i <= n; i++) if (names[i] != "") low[names[i]] = 1
+}
+{
+	kind = substr($0, 1, 1)
+	value = substr($0, 3)
+	if (value == "") next
+	if (kind == "I") {
+		file = value
+		issue = value
+		pipe = 0
+		for (i = length(value); i > 0; i--) if (substr(value, i, 1) == "|") { pipe = i; break }
+		if (pipe > 0) {
+			file = substr(value, 1, pipe - 1)
+			issue = substr(value, pipe + 1)
+		}
+		ni++
+		ifile[ni] = norm(file)
+		iissue[ni] = issue
+		note_prefixes(ifile[ni])
+		next
+	}
+	nc++
+	cval[nc] = value
+	note_prefixes(norm(value))
+}
+END {
+	for (i = 1; i <= ni; i++) {
+		key = ifile[i]
+		if (index(key, "*") > 0) continue
+		if (is_dir(key)) {
+			print "#DIR\t" iissue[i] "\t" key
+			continue
+		}
+		if (!(key in owner)) owner[key] = iissue[i]
+	}
+	for (c = 1; c <= nc; c++) {
+		value = cval[c]
+		base = value
+		sub(/.*\//, "", base)
+		if (tolower(base) in low) continue
+		# GH#35237: a shared glob pattern (declared for uniquely named new
+		# files) is not a shared file; only concrete paths block.
+		if (index(value, "*") > 0) continue
+		key = norm(value)
+		if (is_dir(key)) {
+			print "#DIR\t\t" key
+			continue
+		}
+		if (key in owner) {
+			files = files value ", "
+			blocking = owner[key]
+		}
+	}
+	if (files == "" || blocking == "") exit 1
+	printf "%s\t%s\n", blocking, substr(files, 1, length(files) - 2)
+}
+AWK_PROGRAM
+	return 0
+}
+
+#######################################
 # Find the blocking overlap between a candidate footprint and in-flight or
 # reserved footprints. Shared low-information (release/version/changelog)
 # files are ignored by case-insensitive basename; any shared implementation
@@ -824,7 +930,9 @@ _footprint_find_overlap() {
 	local candidate_files="$1"
 	local inflight_data="$2"
 	local extra_low_info="${3:-}"
-	local result=""
+	local issue_number="${4:-}"
+	local repo_root="${5:-}"
+	local result="" raw="" line=""
 	[[ -n "$candidate_files" && -n "$inflight_data" ]] || return 1
 	# GH#33998: this runs under the per-repo reservation lock, so it must be one
 	# process rather than per-path sed/tr forks (O(candidates x in-flight)).
@@ -832,54 +940,27 @@ _footprint_find_overlap() {
 	# skipped by case-insensitive basename, `./` then `.agents/` is stripped
 	# once from each side, the first in-flight match per candidate wins, and the
 	# last matching candidate names the blocking issue.
-	result=$(
+	# GH#41583: a directory token (trailing "/", an existing directory under
+	# repo_root, or an extensionless strict prefix of another declared token)
+	# is not a file claim, like a glob. Skips are emitted as "#DIR" lines.
+	raw=$(
 		{
 			printf '%s\n' "$inflight_data" | awk '{ print "I\t" $0 }'
 			printf '%s\n' "$candidate_files" | awk '{ print "C\t" $0 }'
-		} | awk -v low_names="${_FOOTPRINT_LOW_INFO_BASENAMES} ${extra_low_info}" '
-			function norm(p) {
-				sub(/^\.\//, "", p)
-				sub(/^\.agents\//, "", p)
-				return p
-			}
-			BEGIN {
-				n = split(tolower(low_names), names, /[[:space:]]+/)
-				for (i = 1; i <= n; i++) if (names[i] != "") low[names[i]] = 1
-			}
-			{
-				kind = substr($0, 1, 1)
-				value = substr($0, 3)
-				if (value == "") next
-				if (kind == "I") {
-					file = value
-					issue = value
-					pipe = 0
-					for (i = length(value); i > 0; i--) if (substr(value, i, 1) == "|") { pipe = i; break }
-					if (pipe > 0) {
-						file = substr(value, 1, pipe - 1)
-						issue = substr(value, pipe + 1)
-					}
-					key = norm(file)
-					if (!(key in owner)) owner[key] = issue
-					next
-				}
-				base = value
-				sub(/.*\//, "", base)
-				if (tolower(base) in low) next
-				# GH#35237: a shared glob pattern (declared for uniquely named new
-				# files) is not a shared file; only concrete paths block.
-				if (index(value, "*") > 0) next
-				key = norm(value)
-				if (key in owner) {
-					files = files value ", "
-					blocking = owner[key]
-				}
-			}
-			END {
-				if (files == "" || blocking == "") exit 1
-				printf "%s\t%s\n", blocking, substr(files, 1, length(files) - 2)
-			}'
-	) || return 1
+		} | awk -v low_names="${_FOOTPRINT_LOW_INFO_BASENAMES} ${extra_low_info}" -v root="$repo_root" "$(_footprint_overlap_awk_program)"
+	) || true
+	while IFS= read -r line; do
+		[[ -n "$line" ]] || continue
+		if [[ "$line" == '#DIR'$'\t'* ]]; then
+			local rest="${line#*$'\t'}" dir_issue="" dir_path=""
+			dir_issue="${rest%%$'\t'*}"
+			dir_path="${rest#*$'\t'}"
+			[[ -n "$dir_issue" ]] || dir_issue="$issue_number"
+			_footprint_coordinator_log "footprint-directory-ignored issue=#${dir_issue} path=${dir_path}"
+		else
+			result="$line"
+		fi
+	done <<<"$raw"
 	[[ -n "$result" ]] || return 1
 	printf '%s\n' "$result"
 	return 0
@@ -959,7 +1040,7 @@ _footprint_extract_files_scope_paths() {
 			gsub(/`/, "", line)
 			split(line, parts, /[[:space:]]+/)
 			token = parts[1]
-			if (token ~ /^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*(:[0-9]+(-[0-9]+)?)?$/ && (quoted || token ~ /[.\/]/)) print token
+			if (token ~ /^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*\/?(:[0-9]+(-[0-9]+)?)?$/ && (quoted || token ~ /[.\/]/)) print token
 		}
 	'
 	return 0
@@ -1385,7 +1466,7 @@ _footprint_check_overlap() {
 	fi
 
 	local overlap="" blocking_issue="" overlapping_files=""
-	if overlap=$(_footprint_find_overlap "$candidate_files" "$inflight_data" "$repo_low_info"); then
+	if overlap=$(_footprint_find_overlap "$candidate_files" "$inflight_data" "$repo_low_info" "$issue_number" "$(_footprint_repo_root "$repo_slug")"); then
 		[[ -z "$lock_dir" ]] || rm -rf "$lock_dir" 2>/dev/null || true
 		blocking_issue="${overlap%%$'\t'*}"
 		overlapping_files="${overlap#*$'\t'}"
