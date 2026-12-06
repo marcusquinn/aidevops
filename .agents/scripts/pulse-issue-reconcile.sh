@@ -1035,6 +1035,11 @@ _normalize_unassign_stampless_interactive() {
 				if [[ "$open_pr_count" -gt 0 ]]; then
 					continue
 				fi
+				# GH#41663/GH#35218: attributable release before the reset; retried next cycle.
+				if ! _normalize_stale_post_release "$issue_num" "$slug" "$runner_user" "path=stampless"; then
+					echo "[pulse-wrapper] Stampless interactive auto-release: skip #${issue_num} in ${slug} — release audit comment not posted" >>"$LOGFILE"
+					continue
+				fi
 				if set_issue_status "$issue_num" "$slug" "available" --remove-assignee "$runner_user" >/dev/null 2>&1; then
 					echo "[pulse-wrapper] Stampless interactive auto-release: reset status:in-review #${issue_num} in ${slug} to available (>${age_threshold_seconds}s old, no stamp, no open PR)" >>"$LOGFILE"
 					total_released=$((total_released + 1))
@@ -1042,6 +1047,10 @@ _normalize_unassign_stampless_interactive() {
 			elif [[ "$label_tokens" =~ $active_status_re ]]; then
 				# Reset lifecycle state too, otherwise the reassign pass re-claims it
 				# (or an unassigned status:claimed is left behind).
+				if ! _normalize_stale_post_release "$issue_num" "$slug" "$runner_user" "path=stampless"; then
+					echo "[pulse-wrapper] Stampless interactive auto-release: skip #${issue_num} in ${slug} — release audit comment not posted" >>"$LOGFILE"
+					continue
+				fi
 				if set_issue_status "$issue_num" "$slug" "available" --remove-assignee "$runner_user" >/dev/null 2>&1; then
 					echo "[pulse-wrapper] Stampless interactive auto-release: reset active status #${issue_num} in ${slug} to available (>${age_threshold_seconds}s old, no stamp)" >>"$LOGFILE"
 					total_released=$((total_released + 1))
