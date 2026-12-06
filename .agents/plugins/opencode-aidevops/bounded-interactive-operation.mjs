@@ -35,7 +35,7 @@ import { resolveSessionOwnedWorktreeRoot } from "./gpt-image-worktree.mjs";
 import { liveSupervisorRoots, processStartIdentity } from "./process-start-identity.mjs";
 import { defaultSecretValueRedactor } from "./registered-value-redaction.mjs";
 import { runtimeOwner } from "./runtime-owner.mjs";
-import { watchSupervisorExit } from "./exit-close-grace.mjs";
+import { armCommandExitWatchdog, watchSupervisorExit } from "./exit-close-grace.mjs";
 
 const MAX_OPERATIONS = 24;
 // GH#38704: "always" (default) restores after every terminal path, success
@@ -129,6 +129,10 @@ export class BoundedInteractiveOperationManager {
     child.on("message", (message) => {
       applySupervisorMessage(operation, stage, message);
       if (message?.event === "termination") this.notifyStatusWaiters(operation);
+      if (stage === "main" && message?.type === "aidevops.operation" && message.event === "command_exit"
+        && message.operationID === operation.id) {
+        armCommandExitWatchdog(operation, child, message.exit, this);
+      }
     });
     child.stdin.end(JSON.stringify({
       budgetMs: childBudgetMs,
