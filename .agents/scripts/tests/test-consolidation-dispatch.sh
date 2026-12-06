@@ -32,7 +32,33 @@ source "${TEST_SCRIPT_DIR}/test-consolidation-dispatch-breaker.sh"
 # shellcheck source=test-consolidation-dispatch-ownership.sh
 source "${TEST_SCRIPT_DIR}/test-consolidation-dispatch-ownership.sh"
 
+test_gate_owned_file_size_debt_is_protected() {
+	setup_gh_stub
+	local marker="<!-- aidevops:generator=large-file-""simplification-gate cited_file=a.sh -->"
+	local failmsg="" reason="" rc=0
+	GH_ISSUE_VIEW_BODY="${marker}"$'\n''## What'
+	export GH_ISSUE_VIEW_BODY
+	reason=$(_consolidation_protected_reason 123 "owner/repo" "bug,file-size-debt") || rc=$?
+	[[ "$rc" -eq 0 && "$reason" == *gate-owned* ]] || failmsg="marked issue not protected (rc=${rc})"
+	GH_ISSUE_VIEW_BODY="Ordinary body"
+	export GH_ISSUE_VIEW_BODY
+	GH_OPEN_ISSUES_JSON='[]'
+	GH_GRAPH_JSON=$(jq -nc '{data:{repository:{issue:{blocking:{totalCount:0},blockedBy:{totalCount:0},subIssues:{totalCount:0},parent:null}}}}')
+	export GH_OPEN_ISSUES_JSON GH_GRAPH_JSON
+	rc=0
+	_consolidation_protected_reason 123 "owner/repo" "bug,file-size-debt" >/dev/null || rc=$?
+	[[ "$rc" -eq 1 ]] || failmsg="${failmsg} | unmarked debt issue protected (rc=${rc})"
+	if [[ -z "$failmsg" ]]; then
+		print_result "GH#41573: gate-owned file-size-debt issue is never consolidated" 0
+	else
+		print_result "GH#41573: gate-owned file-size-debt issue is never consolidated" 1 "$failmsg"
+	fi
+	teardown_gh_stub
+	return 0
+}
+
 main() {
+	test_gate_owned_file_size_debt_is_protected
 	test_oversized_consolidation_packet
 	test_creation_failure_retry_receipt
 	test_non_consolidating_comment_call_budget
