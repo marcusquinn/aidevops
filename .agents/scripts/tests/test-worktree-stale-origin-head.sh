@@ -38,7 +38,9 @@ print_result() {
 	return 0
 }
 
+TEST_ROOT=$(cd "$TEST_ROOT" && pwd -P) # lifecycle state parent must be canonical
 export HOME="${TEST_ROOT}/home"
+export AIDEVOPS_LIFECYCLE_STATE_DIR="${TEST_ROOT}/lifecycle-state"
 mkdir -p "${HOME}/.config/aidevops"
 export REPOS_JSON="${HOME}/.config/aidevops/repos.json"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="${TEST_ROOT}/gitconfig"

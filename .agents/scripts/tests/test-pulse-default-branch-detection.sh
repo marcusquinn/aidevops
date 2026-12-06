@@ -55,7 +55,9 @@ print_result() {
 # Sandbox
 TEST_ROOT=$(mktemp -d)
 trap 'rm -rf "$TEST_ROOT"' EXIT
+TEST_ROOT=$(cd "$TEST_ROOT" && pwd -P) # lifecycle state parent must be canonical
 export HOME="${TEST_ROOT}/home"
+export AIDEVOPS_LIFECYCLE_STATE_DIR="${TEST_ROOT}/lifecycle-state"
 mkdir -p "${HOME}/.aidevops/logs" "${HOME}/.aidevops/.agent-workspace" \
 	"${HOME}/.config/aidevops"
 

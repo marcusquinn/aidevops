@@ -7,6 +7,9 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HELPER="${SCRIPT_DIR}/../worktree-archive-helper.sh"
 TEST_ROOT="$(mktemp -d)"
+# Never enroll fixtures in the host lifecycle registry (GH#41703).
+TEST_ROOT="$(cd "$TEST_ROOT" && pwd -P)" # lifecycle state parent must be canonical
+export AIDEVOPS_LIFECYCLE_STATE_DIR="${TEST_ROOT}/lifecycle-state"
 export WORKTREE_REGISTRY_DIR="${TEST_ROOT}/registry"
 export WORKTREE_REGISTRY_DB="${WORKTREE_REGISTRY_DIR}/worktree-registry.db"
 export AIDEVOPS_WORKTREE_BASE_DIR="$TEST_ROOT"

@@ -21,7 +21,9 @@ TESTS_FAILED=0
 
 setup_test_env() {
 	TEST_ROOT=$(mktemp -d)
+	TEST_ROOT=$(cd "$TEST_ROOT" && pwd -P) # lifecycle state parent must be canonical
 	export HOME="${TEST_ROOT}/home"
+	export AIDEVOPS_LIFECYCLE_STATE_DIR="${TEST_ROOT}/lifecycle-state"
 	export LOGFILE="${TEST_ROOT}/pulse.log"
 	GH_CALL_LOG="${TEST_ROOT}/gh-calls.log"
 	mkdir -p "${HOME}/.aidevops/logs" "${HOME}/.config/aidevops"

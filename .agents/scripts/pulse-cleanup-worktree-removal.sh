@@ -45,9 +45,20 @@ source "${_PULSE_CLEANUP_SCRIPT_DIR}/pulse-cleanup-worktree-removal-profile.sh"
 _cleanup_log_diagnostics() {
 	local result="$1"
 	local diagnostics=""
-	diagnostics=$(jq -c '[.results[] | select(.status == "unavailable" or (.status | startswith("source-absen")) or .operation != null or .errno != null or .quarantined == true)]' <<<"$result") || return 1
+	local held_summary=""
+	# Real failures (unavailable, errno, operation, quarantined) stay verbatim.
+	# Permanent source-absence holds are summarised as counts (GH#41703).
+	# A held result is a source-absence status with no operation/errno/quarantine.
+	local held_def='def held: ((.status // "") | startswith("source-absen")) and .operation == null and .errno == null and .quarantined != true;'
+	diagnostics=$(jq -c "${held_def}"' [.results[] | select((.status == "unavailable" or .operation != null or .errno != null or .quarantined == true or ((.status // "") | startswith("source-absen"))) and (held | not))]' <<<"$result") || return 1
+	held_summary=$(jq -r "${held_def}"' [.results[] | select(held)
+		| ((.status // "no-status") + "/" + ((.reason // "no-reason") | tostring) | gsub("[^A-Za-z0-9._/-]"; "_"))]
+		| group_by(.) | map("\(.[0])=\(length)") | join(",")' <<<"$result") || return 1
 	if [[ "$diagnostics" != '[]' ]]; then
 		printf '[pulse-wrapper] Cleanup diagnostics: %s\n' "$diagnostics" >>"$LOGFILE"
+	fi
+	if [[ -n "$held_summary" ]]; then
+		printf '[pulse-wrapper] Cleanup diagnostics: held %s\n' "$held_summary" >>"$LOGFILE"
 	fi
 	return 0
 }

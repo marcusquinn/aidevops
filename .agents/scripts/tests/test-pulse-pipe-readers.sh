@@ -8,7 +8,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT=$(mktemp -d)
 trap 'rm -rf "$ROOT"' EXIT
+ROOT=$(cd "$ROOT" && pwd -P) # lifecycle state parent must be canonical
 export HOME="${ROOT}/home"
+export AIDEVOPS_LIFECYCLE_STATE_DIR="${ROOT}/lifecycle-state"
 mkdir -p "$HOME"
 
 fail() {

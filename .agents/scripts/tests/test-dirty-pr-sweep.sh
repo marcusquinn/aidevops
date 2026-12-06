@@ -53,7 +53,9 @@ print_result() {
 # Sandbox HOME + fake repos.json so sourcing is side-effect free.
 TEST_ROOT=$(mktemp -d)
 trap 'rm -rf "$TEST_ROOT"' EXIT
+TEST_ROOT=$(cd "$TEST_ROOT" && pwd -P) # lifecycle state parent must be canonical
 export HOME="${TEST_ROOT}/home"
+export AIDEVOPS_LIFECYCLE_STATE_DIR="${TEST_ROOT}/lifecycle-state"
 export WORKTREE_REGISTRY_DIR="${TEST_ROOT}/registry"
 export WORKTREE_REGISTRY_DB="${WORKTREE_REGISTRY_DIR}/owners.db"
 mkdir -p "${HOME}/.aidevops/logs" "${HOME}/.aidevops/.agent-workspace/supervisor" \
