@@ -117,6 +117,13 @@ gh() {
 		printf 'gate / review-bot-gate\tGate result\t2026-06-30T20:14:25.0000000Z\t::error::No AI review bots have posted a real, settled review on this PR yet.\n'
 		return 0
 	fi
+	if [[ "$first" == "issue" && "$second" == "list" ]]; then
+		if [[ "${GH_ISSUE_LIST_FAIL:-}" == "1" ]]; then
+			return 1
+		fi
+		printf '%s\n' '[]'
+		return 0
+	fi
 	return 1
 }
 
@@ -186,6 +193,18 @@ for tooling_signature in "Failed to run qlty smells (empty SARIF output)" "##[er
 	assert_contains "issue-body selects tooling error" "$tooling_signature" "$(render_issue_body_markdown "$mixed_events" 2)"
 	assert_contains "dry-run still dispatches tooling error" "DRY RUN: would create issue: Systemic CI failure: Qlty Smell Regression" "$(create_systemic_issues "$mixed_events" 2 3 true)"
 done
+
+# GH#41429: a failed open-issue lookup fails closed (distinct from "none found").
+rc=0
+issue_already_exists "marcusquinn/aidevops" "gh-failure-miner:x" || rc=$?
+assert_equals "GH#41429 empty lookup reports none found" "1" "$rc"
+GH_ISSUE_LIST_FAIL=1
+rc=0
+issue_already_exists "marcusquinn/aidevops" "gh-failure-miner:x" || rc=$?
+assert_equals "GH#41429 failed lookup reports lookup failure" "2" "$rc"
+assert_contains "GH#41429 failed lookup skips cluster" "lookup_failed (gh-failure-miner:x)" "$(should_skip_code_defect_cluster "marcusquinn/aidevops" "Check" "sig" "gh-failure-miner:x" "")"
+assert_contains "GH#41429 failed duplicate check leaves issue" "duplicate_check_failed" "$(close_if_duplicate_signal "marcusquinn/aidevops" "x" "https://github.com/marcusquinn/aidevops/issues/5")"
+unset GH_ISSUE_LIST_FAIL
 
 short_annotation=$(printf '%s\n' "$regression_events" | jq 'map(.signature = "::error::Qlty smell regression detected (exit 1).")')
 assert_equals "short workflow annotation remains PR-specific" "true" "$(build_repo_clusters_json "$short_annotation" | jq -r '.[0].pr_specific')"
