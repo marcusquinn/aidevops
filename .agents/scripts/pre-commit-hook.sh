@@ -223,7 +223,7 @@ validate_duplicate_task_ids() {
 #   - Staged value <  HEAD value      -> FAIL (stale worktree regression)
 #   - Non-numeric in either           -> skip (first-commit or legacy)
 validate_task_counter_monotonic() {
-	if ! staged_diff --name-only | grep -q '^\.task-counter$'; then
+	if ! grep -q '^\.task-counter$' < <(staged_diff --name-only); then
 		return 0
 	fi
 
@@ -1085,7 +1085,7 @@ check_quality_standards() {
 # When [ ] -> [x], require pr:# or verified: field for proof-log
 validate_todo_completions() {
 	# Only check if TODO.md is staged
-	if ! staged_diff --name-only | grep -q '^TODO\.md$'; then
+	if ! grep -q '^TODO\.md$' < <(staged_diff --name-only); then
 		return 0
 	fi
 
@@ -1116,7 +1116,7 @@ validate_todo_completions() {
 		fi
 
 		# Skip if this task was already [x] in the previous version (not a transition)
-		if echo "$already_completed" | grep -q "$task_id"; then
+		if grep -q "$task_id" <<<"$already_completed"; then
 			continue
 		fi
 
@@ -1126,12 +1126,12 @@ validate_todo_completions() {
 		local has_evidence=false
 
 		# Check for pr:# field (e.g., pr:123 or pr:#123)
-		if echo "$line" | grep -qE 'pr:#?[0-9]+'; then
+		if grep -qE 'pr:#?[0-9]+' <<<"$line"; then
 			has_evidence=true
 		fi
 
 		# Check for verified: field (e.g., verified:2026-02-12)
-		if echo "$line" | grep -qE 'verified:[0-9]{4}-[0-9]{2}-[0-9]{2}'; then
+		if grep -qE 'verified:[0-9]{4}-[0-9]{2}-[0-9]{2}' <<<"$line"; then
 			has_evidence=true
 		fi
 
@@ -1248,7 +1248,7 @@ _report_parent_subtask_failures() {
 
 validate_parent_subtask_blocking() {
 	# Only check if TODO.md is staged
-	if ! staged_diff --name-only | grep -q '^TODO\.md$'; then
+	if ! grep -q '^TODO\.md$' < <(staged_diff --name-only); then
 		return 0
 	fi
 
@@ -1284,7 +1284,7 @@ validate_parent_subtask_blocking() {
 		fi
 
 		# Skip if this task was already [x] (not a transition)
-		if echo "$already_completed" | grep -q "$task_id"; then
+		if grep -q "$task_id" <<<"$already_completed"; then
 			continue
 		fi
 

@@ -89,7 +89,7 @@ show_help() {
 # Called by parse_args() after the flag loop completes.
 _validate_args() {
 	# Validate task ID format
-	if ! echo "$TASK_ID" | grep -qE '^t[0-9]+(\.[0-9]+)*$'; then
+	if ! grep -qE '^t[0-9]+(\.[0-9]+)*$' <<<"$TASK_ID"; then
 		log_error "Invalid task ID format: $TASK_ID (expected: tNNN or tNNN.N)"
 		return 1
 	fi
@@ -102,13 +102,13 @@ _validate_args() {
 	fi
 
 	# Validate PR number if provided
-	if [[ -n "$PR_NUMBER" ]] && ! echo "$PR_NUMBER" | grep -qE '^[0-9]+$'; then
+	if [[ -n "$PR_NUMBER" ]] && ! grep -qE '^[0-9]+$' <<<"$PR_NUMBER"; then
 		log_error "Invalid PR number: $PR_NUMBER (expected: numeric)"
 		return 1
 	fi
 
 	# Validate verified date if provided
-	if [[ -n "$VERIFIED_DATE" ]] && ! echo "$VERIFIED_DATE" | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'; then
+	if [[ -n "$VERIFIED_DATE" ]] && ! grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' <<<"$VERIFIED_DATE"; then
 		log_error "Invalid verified date: $VERIFIED_DATE (expected: YYYY-MM-DD)"
 		return 1
 	fi
@@ -804,7 +804,7 @@ _find_plan_status_line() {
 	while [[ "$search_line" -ge 1 ]]; do
 		local line_content
 		line_content=$(sed -n "${search_line}p" "$plans_file")
-		if echo "$line_content" | grep -q '^### \['; then
+		if grep -q '^### \[' <<<"$line_content"; then
 			header_line="$search_line"
 			break
 		fi
@@ -821,7 +821,7 @@ _find_plan_status_line() {
 	while [[ "$scan_line" -lt "$todo_line" ]]; do
 		local line_content
 		line_content=$(sed -n "${scan_line}p" "$plans_file")
-		if echo "$line_content" | grep -q '^\*\*Status:\*\*'; then
+		if grep -q '^\*\*Status:\*\*' <<<"$line_content"; then
 			echo "$scan_line"
 			return 0
 		fi
@@ -889,7 +889,7 @@ sync_plans_status() {
 		current_status=$(sed -n "${status_line}p" "$plans_file")
 
 		# Skip if already completed
-		if echo "$current_status" | grep -qi 'Completed'; then
+		if grep -qi 'Completed' <<<"$current_status"; then
 			continue
 		fi
 
