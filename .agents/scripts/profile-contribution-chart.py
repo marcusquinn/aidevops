@@ -16,10 +16,15 @@ import sys
 import tempfile
 
 from profile_contribution_data import (
+    MAX_CONTRIBUTION_REQUESTS as MAX_CONTRIBUTION_REQUESTS,
+    FetchError,
+    RequestBudget,
+    TransientFetchError,
     _valid_month_totals as _valid_month_totals,
     compact as compact,
     render_svg as render_svg,
     valid_history as valid_history,
+    window_totals,
 )
 
 ASSET_DIR = Path("assets/contributions")
@@ -29,15 +34,6 @@ END = "<!-- TOTAL-CONTRIBUTIONS-END -->"
 UTC = dt.timezone.utc
 
 
-class FetchError(Exception):
-    """Unverified or unavailable remote data; retain the published chart."""
-
-
-class TransientFetchError(FetchError):
-    """GitHub gateway timeout/overload; a smaller query may succeed."""
-
-
-MAX_CONTRIBUTION_REQUESTS = 120  # identity + batches + split retries; bounded
 TRANSIENT_STATUSES = ("HTTP 502", "HTTP 503", "HTTP 504")
 
 
@@ -79,69 +75,6 @@ def monthly_windows(created, today):
         current = following
 
 
-class RequestBudget:
-    """Bound total GraphQL requests per refresh so hourly retries stay cheap."""
-
-    def __init__(self, limit=MAX_CONTRIBUTION_REQUESTS):
-        self.remaining = limit
-
-    def spend(self):
-        if self.remaining <= 0:
-            raise FetchError("Contribution request budget exhausted")
-        self.remaining -= 1
-
-
-def _batch_query(windows):
-    aliases = [
-        f'm{i}:contributionsCollection(from:"{begin}",to:"{end}")'
-        + "{contributionCalendar{totalContributions}}"
-        for i, (_, begin, end) in enumerate(windows)
-    ]
-    return "query($login:String!){user(login:$login){login " + " ".join(aliases) + "}}"
-
-
-def _split_by_date(window):
-    """Split a (label, begin, end) window at a UTC midnight; None for a single day."""
-    label, begin, end = window
-    first, last = dt.date.fromisoformat(begin[:10]), dt.date.fromisoformat(end[:10])
-    days = (last - first).days + 1
-    if days < 2:
-        return None
-    mid = first + dt.timedelta(days=(days - 1) // 2)
-    return [
-        (label, begin, mid.isoformat() + "T23:59:59Z"),
-        (label, (mid + dt.timedelta(days=1)).isoformat() + "T00:00:00Z", end),
-    ]
-
-
-def _validated_total(response, alias):
-    collection = response.get(alias)
-    if not isinstance(collection, dict):
-        raise FetchError("Missing contribution month")
-    calendar = collection.get("contributionCalendar")
-    total = calendar.get("totalContributions") if isinstance(calendar, dict) else None
-    if type(total) is not int or total < 0:
-        raise FetchError("Incomplete contribution totals")
-    return total
-
-
-def _window_totals(login, windows, client, budget):
-    """Sequential, fail-closed totals for windows; split on transient errors."""
-    budget.spend()
-    try:
-        response = client(_batch_query(windows), login)
-    except TransientFetchError:
-        if len(windows) > 1:
-            middle = len(windows) // 2
-            return _window_totals(login, windows[:middle], client, budget) + \
-                _window_totals(login, windows[middle:], client, budget)
-        halves = _split_by_date(windows[0])
-        if halves is None:
-            raise
-        return [sum(_window_totals(login, halves, client, budget))]
-    return [_validated_total(response, f"m{i}") for i in range(len(windows))]
-
-
 def fetch_history(login, today, client=graphql):
     budget = RequestBudget()
     budget.spend()
@@ -158,7 +91,7 @@ def fetch_history(login, today, client=graphql):
     points, cumulative = [], 0
     for offset in range(0, len(windows), 12):
         batch = windows[offset:offset + 12]
-        for (month, _, _), total in zip(batch, _window_totals(login, batch, client, budget)):
+        for (month, _, _), total in zip(batch, window_totals(login, batch, client, budget)):
             cumulative += total
             # Only public aggregate counts: never publish individual private buckets.
             points.append({"month": month, "total": total, "cumulative": cumulative})
