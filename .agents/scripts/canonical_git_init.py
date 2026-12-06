@@ -109,6 +109,13 @@ def classify_init(
             not targets[0].exists() or targets[0].is_dir(),
             "the destination exists and is not a directory",
         )
+        # A `.git` symlink or gitfile can redirect init's writes (or move a linked
+        # worktree's shared storage) into a repository this check never inspected.
+        dot_git = targets[0] / ".git"
+        _require(
+            not (dot_git.is_symlink() or dot_git.is_file()),
+            "the destination's '.git' is a link or gitfile",
+        )
         for target in targets:
             if _is_canonical_path(real_git_path, target):
                 return False, f"canonical worktree mutation via 'git init' targeting {target}"

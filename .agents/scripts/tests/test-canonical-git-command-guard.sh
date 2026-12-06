@@ -937,6 +937,16 @@ assert_blocked_reason "a dangling -C option is unresolvable" "$REPO" "git -C" "u
 assert_blocked_reason "missing -C directory is unresolvable for any mutation" "$INIT_ROOT" "git -C '${INIT_ROOT}/does-not-exist' commit -m x" "unresolvable Git repository target: the '-C' path"
 assert_blocked_reason "-C into canonical from outside is blocked and names the target" "$INIT_ROOT" "git -C '$REPO' commit -m x" "canonical worktree mutation via 'git commit' in ${REPO_REAL}"
 assert_blocked_reason "a bare commit in a canonical cwd stays blocked and names the target" "$REPO" "git commit -m x" "canonical worktree mutation via 'git commit' in ${REPO_REAL}"
+mkdir -p "${INIT_ROOT}/symlinked-dot-git"
+ln -s "${REPO}/.git" "${INIT_ROOT}/symlinked-dot-git/.git"
+assert_blocked_reason "init through a symlinked .git is unresolvable" "$REPO" "git init -q '${INIT_ROOT}/symlinked-dot-git'" "the destination's '.git' is a link or gitfile"
+if [[ -f "${LINKED}/.git" ]]; then
+	assert_blocked_reason "init --separate-git-dir into a linked worktree of canonical is blocked" "$REPO" "git init -q --separate-git-dir '${INIT_ROOT}/moved.git' '$LINKED'" "the destination's '.git' is a link or gitfile"
+	assert_blocked_reason "init --shared into a linked worktree of canonical is blocked" "$REPO" "git init -q --shared=all '$LINKED'" "the destination's '.git' is a link or gitfile"
+else
+	fail "linked worktree fixture is available for init regression cases"
+fi
+assert_blocked_reason "a refused -C into Git metadata names the metadata, not the caller" "$INIT_ROOT" "git -C '${REPO}/.git' config user.name x" "canonical worktree mutation via 'git config' in ${REPO_REAL}/.git"
 INIT_SHIM_RC=0
 (cd "$REPO" && env PATH="${SHIM_BIN}:${TEST_SYS_PATH}" git init -q "${INIT_ROOT}/via-shim") >/dev/null 2>&1 || INIT_SHIM_RC=$?
 if [[ "$INIT_SHIM_RC" -eq 0 && -d "${INIT_ROOT}/via-shim/.git" ]]; then

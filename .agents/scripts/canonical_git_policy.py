@@ -155,11 +155,13 @@ def _is_isolated_routines_publisher(
 
 def _target_label(real_git_path: str, cwd: str, prefix: list[str]) -> str:
     """Name the repository a refused command would have mutated (GH#41602)."""
-    top = _git_output(
-        real_git_path, cwd, *prefix, "rev-parse", "--path-format=absolute",
-        "--show-toplevel",
-    )
-    return top or cwd
+    for flag in ("--show-toplevel", "--git-dir"):
+        found = _git_output(
+            real_git_path, cwd, *prefix, "rev-parse", "--path-format=absolute", flag
+        )
+        if found:
+            return found
+    return "an unresolved repository"
 
 
 def _unresolvable_target_reason(
