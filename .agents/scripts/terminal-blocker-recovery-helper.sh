@@ -974,7 +974,10 @@ _tbr_stamp_dependency_held() {
 	local file="$1" updated_at="$2" repo="$3" issue="$4" signature=""
 	signature=$(_terminal_blocker_dependency_signature "$repo" "$issue") || return 0
 	# Body-marker dependencies leave no native node to watch: never cache them.
-	printf '%s' "$signature" | jq -e '.truncated == false and any(.nodes[]; .state == "OPEN")' >/dev/null 2>&1 || return 0
+	# The producer's `truncated` is always true (jq `false // true`), and it is
+	# shared with task-revision identities, so it is not used here: one OPEN
+	# node among the first 50 keeps the hold until that node's state changes.
+	printf '%s' "$signature" | jq -e 'any(.nodes[]; .state == "OPEN")' >/dev/null 2>&1 || return 0
 	jq --arg at "$updated_at" --arg sig "$signature" \
 		'.dep_held_updated_at = $at | .dep_held_signature = $sig' "$file" >"${file}.tmp.$$" &&
 		mv -f "${file}.tmp.$$" "$file" || rm -f "${file}.tmp.$$"
