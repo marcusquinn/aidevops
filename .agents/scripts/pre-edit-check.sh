@@ -229,12 +229,12 @@ is_docs_only() {
 	local docs_patterns="^readme|^changelog|^documentation|docs/|typo|spelling|comment only|license only|^update readme|^update changelog|^update docs|^todo|todo\.md|plans\.md|planning|^add task|^update task|backlog"
 
 	# Check for code patterns first (takes precedence)
-	if echo "$task_lower" | grep -qE "$code_patterns"; then
+	if grep -qE "$code_patterns" <<<"$task_lower"; then
 		return 1 # Not docs-only
 	fi
 
 	# Check for docs patterns
-	if echo "$task_lower" | grep -qE "$docs_patterns"; then
+	if grep -qE "$docs_patterns" <<<"$task_lower"; then
 		return 0 # Is docs-only
 	fi
 
@@ -326,7 +326,7 @@ check_high_stakes() {
 		while IFS= read -r pattern; do
 			[[ -z "$pattern" ]] && continue
 			# Match pattern against command (case-insensitive, extended regex)
-			if echo "$cmd" | grep -qiE "$pattern"; then
+			if grep -qiE "$pattern" <<<"$cmd"; then
 				local risk_level default_gate
 				risk_level=$(jq -r ".categories[\"$category\"].risk_level" "$triggers_file" 2>/dev/null)
 				default_gate=$(jq -r ".categories[\"$category\"].default_gate" "$triggers_file" 2>/dev/null)
