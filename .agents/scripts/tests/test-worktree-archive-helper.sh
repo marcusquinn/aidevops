@@ -252,7 +252,9 @@ m = json.loads(p.read_text(encoding="utf-8"))
 m["created_at"] = "2000-01-01T00:00:00Z"
 p.write_text(json.dumps(m, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 PY
-	bash "$HELPER" prune --older-than 14d --max-total-size 20G --dry-run --output-root "$root" | grep -q "$old_archive" || rc=1
+	local prune_dry_run=""
+	prune_dry_run=$(bash "$HELPER" prune --older-than 14d --max-total-size 20G --dry-run --output-root "$root") || rc=1
+	grep -q "$old_archive" <<<"$prune_dry_run" || rc=1
 	[[ -d "$old_archive" ]] || rc=1
 	bash "$HELPER" prune --older-than 14d --max-total-size 20G --apply --output-root "$root" >/dev/null || rc=1
 	[[ ! -e "$old_archive" ]] || rc=1
