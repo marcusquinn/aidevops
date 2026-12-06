@@ -57,6 +57,7 @@ LINTERS_LOCAL_GATE_NESTING_DEPTH=nesting-depth
 LINTERS_LOCAL_GATE_BASH32=bash32-compat
 LINTERS_LOCAL_GATE_PY39_ANNOTATIONS=python39-annotations
 LINTERS_LOCAL_GATE_JQ_BINDING=jq-binding-precedence
+LINTERS_LOCAL_GATE_PYTHON_LINT=python-lint-ci
 LINTERS_LOCAL_SKIP_NON_SHELL="non-shell broad repository sweep; use --full"
 
 _record_gate_run() {
@@ -592,7 +593,9 @@ _python_lint_ci_pin() {
 	local tool="$1"
 	local workflow="${PYTHON_LINT_CI_WORKFLOW:-.github/workflows/code-quality.yml}"
 	[[ -f "$workflow" ]] || return 1
-	sed -n -E "s/.*${tool}==([0-9][0-9A-Za-z.]*).*/\1/p;T;q" "$workflow"
+	local pins=""
+	pins=$(sed -n -E "s/.*${tool}==([0-9][0-9A-Za-z.]*).*/\1/p" "$workflow") || return 1
+	printf '%s\n' "${pins%%$'\n'*}"
 	return 0
 }
 
@@ -611,14 +614,48 @@ _python_lint_ci_toolbin() {
 	fi
 	command -v python3 >/dev/null || return 1
 	mkdir -p "$cache_root" || return 1
-	rm -rf "$venv"
-	python3 -m venv "$venv" >&2 || return 1
-	"${bindir}/python" -m pip install --quiet --disable-pip-version-check \
-		"ruff==${ruff_ver}" "mypy==${mypy_ver}" >&2 || {
+
+	# Serialise provisioning per cache dir (mkdir is atomic and portable).
+	local lock="${venv}.lock" waited=0
+	while ! mkdir "$lock" 2>/dev/null; do
+		if [[ -x "${bindir}/ruff" && -x "${bindir}/mypy" ]]; then
+			printf '%s\n' "$bindir"
+			return 0
+		fi
+		waited=$((waited + 1))
+		if [[ "$waited" -gt 180 ]]; then
+			# Stale lock (holder died); reclaim it.
+			rm -rf "$lock"
+			waited=0
+		fi
+		sleep 1
+	done
+
+	local rc=0
+	if [[ ! -x "${bindir}/ruff" || ! -x "${bindir}/mypy" ]]; then
 		rm -rf "$venv"
-		return 1
-	}
+		if python3 -m venv "$venv" >&2 &&
+			"${bindir}/python" -m pip install --quiet --disable-pip-version-check \
+				"ruff==${ruff_ver}" "mypy==${mypy_ver}" >&2; then
+			rc=0
+		else
+			rm -rf "$venv"
+			rc=1
+		fi
+	fi
+	rmdir "$lock" 2>/dev/null || true
+	[[ "$rc" -eq 0 ]] || return 1
 	printf '%s\n' "$bindir"
+	return 0
+}
+
+# Record an incomplete (skipped) Python lint gate: not a pass, not "ran".
+_python_lint_ci_incomplete() {
+	local reason="$1"
+	print_warning "Python lint SKIPPED: ${reason} (not a pass)"
+	LINTERS_LOCAL_INCOMPLETE=1
+	LINTERS_LOCAL_GATES_RAN="${LINTERS_LOCAL_GATES_RAN/${LINTERS_LOCAL_GATE_PYTHON_LINT}$'\n'/}"
+	_record_gate_skipped "$LINTERS_LOCAL_GATE_PYTHON_LINT" "$reason"
 	return 0
 }
 
@@ -644,14 +681,14 @@ check_python_lint_ci() {
 	ruff_ver=$(_python_lint_ci_pin ruff) || ruff_ver=""
 	mypy_ver=$(_python_lint_ci_pin mypy) || mypy_ver=""
 	if [[ -z "$ruff_ver" || -z "$mypy_ver" ]]; then
-		print_warning "Python lint SKIPPED: could not read ruff/mypy pins from CI workflow (not a pass)"
+		_python_lint_ci_incomplete "could not read ruff/mypy pins from CI workflow"
 		return 0
 	fi
 
 	local bindir=""
 	bindir=$(_python_lint_ci_toolbin "$ruff_ver" "$mypy_ver") || bindir=""
 	if [[ -z "$bindir" ]]; then
-		print_warning "Python lint SKIPPED: cannot provision ruff==${ruff_ver} mypy==${mypy_ver} (need python3 -m venv and network); CI will run it (not a pass)"
+		_python_lint_ci_incomplete "cannot provision ruff==${ruff_ver} mypy==${mypy_ver} (need python3 -m venv and network); CI will run it"
 		return 0
 	fi
 
@@ -752,7 +789,7 @@ _run_gate_checks_complexity() {
 		echo ""
 	fi
 
-	if ! should_skip_gate "python-lint-ci"; then
+	if ! should_skip_gate "$LINTERS_LOCAL_GATE_PYTHON_LINT"; then
 		check_python_lint_ci || exit_code=1
 		echo ""
 	fi
@@ -857,7 +894,7 @@ _run_gate_checks_changed() {
 	check_python_annotation_compat "$(linters_local_changed_files_matching '\.py$')" || exit_code=1
 	echo ""
 
-	_record_gate_run "python-lint-ci"
+	_record_gate_run "$LINTERS_LOCAL_GATE_PYTHON_LINT"
 	check_python_lint_ci || exit_code=1
 	echo ""
 
