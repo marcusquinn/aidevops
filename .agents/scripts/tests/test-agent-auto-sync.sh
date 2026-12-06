@@ -154,13 +154,13 @@ create_sync_fixture_repo() {
 	printf 'manifest fixture\n' >"$repo_root/.agents/scripts/runtime-bundle-manifest.sh"
 	printf 'verifier fixture\n' >"$repo_root/.agents/scripts/runtime-bundle-verifier.sh"
 	printf 'agent deploy fixture\n' >"$repo_root/.agents/scripts/setup/modules/agent-deploy.sh"
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git init -q "$repo_root"
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_root" config user.email test@example.invalid
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_root" config user.name Test
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_root" config commit.gpgsign false
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_root" add .
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_root" commit -qm fixture
-	TEST_REPO_SHA=$(PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_root" rev-parse HEAD)
+	"$TEST_NATIVE_GIT" init -q "$repo_root"
+	"$TEST_NATIVE_GIT" -C "$repo_root" config user.email test@example.invalid
+	"$TEST_NATIVE_GIT" -C "$repo_root" config user.name Test
+	"$TEST_NATIVE_GIT" -C "$repo_root" config commit.gpgsign false
+	"$TEST_NATIVE_GIT" -C "$repo_root" add .
+	"$TEST_NATIVE_GIT" -C "$repo_root" commit -qm fixture
+	TEST_REPO_SHA=$("$TEST_NATIVE_GIT" -C "$repo_root" rev-parse HEAD)
 	return 0
 }
 
@@ -300,21 +300,21 @@ prepare_squash_integrated_release() {
 	local release_sha=""
 	local special_path=$'active\nspecial.txt'
 
-	base_sha=$(PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" rev-parse HEAD) || return 1
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" checkout -qb active-branch
+	base_sha=$("$TEST_NATIVE_GIT" -C "$repo_path" rev-parse HEAD) || return 1
+	"$TEST_NATIVE_GIT" -C "$repo_path" checkout -qb active-branch
 	printf 'active one\n' >"$repo_path/active-one.txt"
 	printf 'active two\n' >"$repo_path/active-two.txt"
 	if [[ "$mode" == "newline-changed" ]]; then
 		printf 'active special\n' >"$repo_path/$special_path"
 	fi
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" add -A
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" commit -qm "active branch changes"
-	active_sha=$(PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" rev-parse HEAD) || return 1
+	"$TEST_NATIVE_GIT" -C "$repo_path" add -A
+	"$TEST_NATIVE_GIT" -C "$repo_path" commit -qm "active branch changes"
+	active_sha=$("$TEST_NATIVE_GIT" -C "$repo_path" rev-parse HEAD) || return 1
 	invoke_release_sync "$repo_path" >/dev/null 2>&1 || return 1
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" checkout -q --detach "$base_sha"
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" checkout active-branch -- active-one.txt active-two.txt
+	"$TEST_NATIVE_GIT" -C "$repo_path" checkout -q --detach "$base_sha"
+	"$TEST_NATIVE_GIT" -C "$repo_path" checkout active-branch -- active-one.txt active-two.txt
 	if [[ "$mode" == "newline-changed" ]]; then
-		PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" checkout active-branch -- "$special_path"
+		"$TEST_NATIVE_GIT" -C "$repo_path" checkout active-branch -- "$special_path"
 	fi
 	case "$mode" in
 	omitted) rm -f "$repo_path/active-two.txt" ;;
@@ -323,13 +323,13 @@ prepare_squash_integrated_release() {
 	complete) ;;
 	*) return 1 ;;
 	esac
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" add -A
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" commit -qm "squash active branch"
+	"$TEST_NATIVE_GIT" -C "$repo_path" add -A
+	"$TEST_NATIVE_GIT" -C "$repo_path" commit -qm "squash active branch"
 	printf '9.9.10\n' >"$repo_path/VERSION"
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" add VERSION
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" commit -qm "publish descendant release"
-	release_sha=$(PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" rev-parse HEAD) || return 1
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" -c tag.gpgSign=false tag v9.9.10 "$release_sha"
+	"$TEST_NATIVE_GIT" -C "$repo_path" add VERSION
+	"$TEST_NATIVE_GIT" -C "$repo_path" commit -qm "publish descendant release"
+	release_sha=$("$TEST_NATIVE_GIT" -C "$repo_path" rev-parse HEAD) || return 1
+	"$TEST_NATIVE_GIT" -C "$repo_path" -c tag.gpgSign=false tag v9.9.10 "$release_sha"
 	printf '%s|%s\n' "$active_sha" "$release_sha"
 	return 0
 }
@@ -344,61 +344,61 @@ prepare_protected_integration_release() {
 	local protected_main=""
 	local remote_path=""
 
-	base_sha=$(PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" rev-parse HEAD) || return 1
+	base_sha=$("$TEST_NATIVE_GIT" -C "$repo_path" rev-parse HEAD) || return 1
 	remote_path=$(configure_local_aidevops_remote "$repo_path") || return 1
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" checkout -qb active-branch
+	"$TEST_NATIVE_GIT" -C "$repo_path" checkout -qb active-branch
 	printf 'unique active content\n' >"$repo_path/active-only.txt"
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" add active-only.txt
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" commit -qm "ordinary post-source merge"
-	active_sha=$(PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" rev-parse HEAD) || return 1
+	"$TEST_NATIVE_GIT" -C "$repo_path" add active-only.txt
+	"$TEST_NATIVE_GIT" -C "$repo_path" commit -qm "ordinary post-source merge"
+	active_sha=$("$TEST_NATIVE_GIT" -C "$repo_path" rev-parse HEAD) || return 1
 	invoke_release_sync "$repo_path" >/dev/null 2>&1 || return 1
 
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" checkout -qb release-branch "$base_sha"
+	"$TEST_NATIVE_GIT" -C "$repo_path" checkout -qb release-branch "$base_sha"
 	printf '9.9.10\n' >"$repo_path/VERSION"
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" add VERSION
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" commit -qm "publish snapshot release"
-	release_sha=$(PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" rev-parse HEAD) || return 1
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" -c tag.gpgSign=false tag v9.9.10 "$release_sha"
+	"$TEST_NATIVE_GIT" -C "$repo_path" add VERSION
+	"$TEST_NATIVE_GIT" -C "$repo_path" commit -qm "publish snapshot release"
+	release_sha=$("$TEST_NATIVE_GIT" -C "$repo_path" rev-parse HEAD) || return 1
+	"$TEST_NATIVE_GIT" -C "$repo_path" -c tag.gpgSign=false tag v9.9.10 "$release_sha"
 
 	if [[ "$mode" == "later-merge" || "$mode" == "missing-active" ]]; then
 		# The integration mainline lacks the active runtime; it reaches main only afterwards.
-		PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" checkout -qb mainline-branch "$base_sha"
+		"$TEST_NATIVE_GIT" -C "$repo_path" checkout -qb mainline-branch "$base_sha"
 	elif [[ "$mode" == "double-merge" ]]; then
 		# The direct release integration lands on a side branch, while protected
 		# main independently advances past the active runtime before merging it.
-		PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" checkout -qb mainline-branch "$base_sha"
+		"$TEST_NATIVE_GIT" -C "$repo_path" checkout -qb mainline-branch "$base_sha"
 	else
-		PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" checkout -q active-branch
+		"$TEST_NATIVE_GIT" -C "$repo_path" checkout -q active-branch
 	fi
 	if [[ "$mode" == "intervening" ]]; then
 		# GH#32510: ordinary mainline merges land after the deployed runtime.
 		printf 'intervening content\n' >"$repo_path/intervening.txt"
-		PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" add intervening.txt
-		PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" commit -qm "advance active before integration"
+		"$TEST_NATIVE_GIT" -C "$repo_path" add intervening.txt
+		"$TEST_NATIVE_GIT" -C "$repo_path" commit -qm "advance active before integration"
 	fi
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" merge -q --no-ff release-branch -m "preserve signed release"
-	integration_sha=$(PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" rev-parse HEAD) || return 1
+	"$TEST_NATIVE_GIT" -C "$repo_path" merge -q --no-ff release-branch -m "preserve signed release"
+	integration_sha=$("$TEST_NATIVE_GIT" -C "$repo_path" rev-parse HEAD) || return 1
 	if [[ "$mode" == "later-merge" ]]; then
-		PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" merge -q --no-ff active-branch -m "merge active after integration"
+		"$TEST_NATIVE_GIT" -C "$repo_path" merge -q --no-ff active-branch -m "merge active after integration"
 	elif [[ "$mode" == "double-merge" ]]; then
-		PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" checkout -q active-branch
+		"$TEST_NATIVE_GIT" -C "$repo_path" checkout -q active-branch
 		printf 'main advanced before release integration\n' >"$repo_path/main-before-integration.txt"
-		PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" add main-before-integration.txt
-		PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" commit -qm "advance active main"
-		PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" merge -q --no-ff mainline-branch -m "merge protected release integration"
+		"$TEST_NATIVE_GIT" -C "$repo_path" add main-before-integration.txt
+		"$TEST_NATIVE_GIT" -C "$repo_path" commit -qm "advance active main"
+		"$TEST_NATIVE_GIT" -C "$repo_path" merge -q --no-ff mainline-branch -m "merge protected release integration"
 	fi
 	printf 'protected main successor\n' >"$repo_path/protected-successor.txt"
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" add protected-successor.txt
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" commit -qm "advance protected main"
-	protected_main=$(PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" rev-parse HEAD) || return 1
+	"$TEST_NATIVE_GIT" -C "$repo_path" add protected-successor.txt
+	"$TEST_NATIVE_GIT" -C "$repo_path" commit -qm "advance protected main"
+	protected_main=$("$TEST_NATIVE_GIT" -C "$repo_path" rev-parse HEAD) || return 1
 	if [[ "$mode" == "unreachable" ]]; then
-		PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" push -q "$remote_path" "$active_sha:refs/heads/main"
+		"$TEST_NATIVE_GIT" -C "$repo_path" push -q "$remote_path" "$active_sha:refs/heads/main"
 	elif [[ "$mode" == "missing-active" ]]; then
-		PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" push -q "$remote_path" "$protected_main:refs/heads/main"
+		"$TEST_NATIVE_GIT" -C "$repo_path" push -q "$remote_path" "$protected_main:refs/heads/main"
 	else
-		PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" push -q "$remote_path" "$protected_main:refs/heads/main"
+		"$TEST_NATIVE_GIT" -C "$repo_path" push -q "$remote_path" "$protected_main:refs/heads/main"
 	fi
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" checkout -q --detach "$release_sha"
+	"$TEST_NATIVE_GIT" -C "$repo_path" checkout -q --detach "$release_sha"
 	printf '%s|%s|%s|%s\n' "$active_sha" "$release_sha" "$integration_sha" "$protected_main"
 	return 0
 }
@@ -410,11 +410,11 @@ create_fake_repo() {
 
 	rm -f "$TEST_HOME/.aidevops/agents" "$TEST_HOME/.aidevops/.deployed-sha"
 	mkdir -p "$repo_path/.agents/scripts/setup/modules"
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git init -q "$repo_path"
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" config user.email test@example.invalid
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" config user.name Test
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" config commit.gpgsign false
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" remote add origin "$remote_url"
+	"$TEST_NATIVE_GIT" init -q "$repo_path"
+	"$TEST_NATIVE_GIT" -C "$repo_path" config user.email test@example.invalid
+	"$TEST_NATIVE_GIT" -C "$repo_path" config user.name Test
+	"$TEST_NATIVE_GIT" -C "$repo_path" config commit.gpgsign false
+	"$TEST_NATIVE_GIT" -C "$repo_path" remote add origin "$remote_url"
 	printf '#!/usr/bin/env bash\nexit 0\n' >"$repo_path/setup.sh"
 	printf '#!/usr/bin/env bash\nprintf "fixture cli\\n"\n' >"$repo_path/aidevops.sh"
 	printf '9.9.9\n' >"$repo_path/VERSION"
@@ -423,8 +423,8 @@ create_fake_repo() {
 	printf 'manifest fixture\n' >"$repo_path/.agents/scripts/runtime-bundle-manifest.sh"
 	printf 'verifier fixture\n' >"$repo_path/.agents/scripts/runtime-bundle-verifier.sh"
 	printf 'agent deploy fixture\n' >"$repo_path/.agents/scripts/setup/modules/agent-deploy.sh"
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" add .
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" commit -qm fixture
+	"$TEST_NATIVE_GIT" -C "$repo_path" add .
+	"$TEST_NATIVE_GIT" -C "$repo_path" commit -qm fixture
 	printf '%s\n' "$repo_path"
 	return 0
 }
@@ -435,8 +435,8 @@ configure_local_aidevops_remote() {
 	local remote_path="$TEST_DIR/remotes/$repo_name/marcusquinn/aidevops.git"
 
 	mkdir -p "${remote_path%/*}"
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git init --bare -q "$remote_path"
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" remote set-url origin "$remote_path"
+	"$TEST_NATIVE_GIT" init --bare -q "$remote_path"
+	"$TEST_NATIVE_GIT" -C "$repo_path" remote set-url origin "$remote_path"
 	printf '%s\n' "$remote_path"
 	return 0
 }
@@ -448,27 +448,27 @@ prepare_active_release_preservation() {
 	local active_sha=""
 	local release_tree=""
 
-	release_sha=$(PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" rev-parse HEAD) || return 1
+	release_sha=$("$TEST_NATIVE_GIT" -C "$repo_path" rev-parse HEAD) || return 1
 	case "$topology" in
 	same-tree)
-		PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" commit --allow-empty -qm "preserve release"
-		active_sha=$(PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" rev-parse HEAD) || return 1
+		"$TEST_NATIVE_GIT" -C "$repo_path" commit --allow-empty -qm "preserve release"
+		active_sha=$("$TEST_NATIVE_GIT" -C "$repo_path" rev-parse HEAD) || return 1
 		;;
 	changed-tree)
 		printf 'post-release change\n' >"$repo_path/preservation-change.txt"
-		PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" add preservation-change.txt
-		PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" commit -qm "change release tree"
-		active_sha=$(PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" rev-parse HEAD) || return 1
+		"$TEST_NATIVE_GIT" -C "$repo_path" add preservation-change.txt
+		"$TEST_NATIVE_GIT" -C "$repo_path" commit -qm "change release tree"
+		active_sha=$("$TEST_NATIVE_GIT" -C "$repo_path" rev-parse HEAD) || return 1
 		;;
 	unrelated)
-		release_tree=$(PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" rev-parse 'HEAD^{tree}') || return 1
-		active_sha=$(printf 'unrelated active bundle\n' | PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" commit-tree "$release_tree") || return 1
-		PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" checkout -q --detach "$active_sha"
+		release_tree=$("$TEST_NATIVE_GIT" -C "$repo_path" rev-parse 'HEAD^{tree}') || return 1
+		active_sha=$(printf 'unrelated active bundle\n' | "$TEST_NATIVE_GIT" -C "$repo_path" commit-tree "$release_tree") || return 1
+		"$TEST_NATIVE_GIT" -C "$repo_path" checkout -q --detach "$active_sha"
 		;;
 	*) return 1 ;;
 	esac
 	invoke_release_sync "$repo_path" >/dev/null 2>&1 || return 1
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" checkout -q --detach "$release_sha"
+	"$TEST_NATIVE_GIT" -C "$repo_path" checkout -q --detach "$release_sha"
 	printf '%s\n' "$active_sha"
 	return 0
 }
@@ -742,8 +742,8 @@ test_release_sync_accepts_version_without_trailing_newline() {
 	local output=""
 	repo_path=$(create_fake_repo "release-version-no-newline" "https://github.com/marcusquinn/aidevops.git")
 	printf '9.9.9' >"$repo_path/VERSION"
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" add VERSION
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" commit -qm "remove version trailing newline"
+	"$TEST_NATIVE_GIT" -C "$repo_path" add VERSION
+	"$TEST_NATIVE_GIT" -C "$repo_path" commit -qm "remove version trailing newline"
 
 	if output=$(invoke_release_sync "$repo_path" 2>&1); then
 		print_result "release sync accepts VERSION without a trailing newline" 0
@@ -805,16 +805,16 @@ test_release_sync_deploys_validated_active_ancestor() {
 	local deployed_sha=""
 	local output=""
 	repo_path=$(create_fake_repo "release-active-ancestor" "https://github.com/marcusquinn/aidevops.git")
-	active_sha=$(PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" rev-parse HEAD)
+	active_sha=$("$TEST_NATIVE_GIT" -C "$repo_path" rev-parse HEAD)
 	if ! invoke_release_sync "$repo_path" >/dev/null 2>&1; then
 		print_result "release sync deploys over a validated active ancestor" 1 "Could not prepare active ancestor $active_sha"
 		return 0
 	fi
 
 	printf '9.9.10\n' >"$repo_path/VERSION"
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" add VERSION
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" commit -qm "bump release version"
-	release_sha=$(PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" rev-parse HEAD)
+	"$TEST_NATIVE_GIT" -C "$repo_path" add VERSION
+	"$TEST_NATIVE_GIT" -C "$repo_path" commit -qm "bump release version"
+	release_sha=$("$TEST_NATIVE_GIT" -C "$repo_path" rev-parse HEAD)
 	: >"$TEST_DIR/sync.log"
 
 	if output=$(invoke_release_sync "$repo_path" 2>&1); then
@@ -836,7 +836,7 @@ test_release_sync_accepts_validated_same_tree_descendant() {
 	local active_sha=""
 	local output=""
 	repo_path=$(create_fake_repo "release-same-tree-descendant" "https://github.com/marcusquinn/aidevops.git")
-	release_sha=$(PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" rev-parse HEAD)
+	release_sha=$("$TEST_NATIVE_GIT" -C "$repo_path" rev-parse HEAD)
 	active_sha=$(prepare_active_release_preservation "$repo_path" same-tree)
 	: >"$TEST_DIR/sync.log"
 
@@ -863,7 +863,7 @@ test_release_sync_accepts_changed_tree_protected_main_descendant() {
 		return 0
 	}
 	active_sha=$(prepare_active_release_preservation "$repo_path" changed-tree)
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" push -q "$remote_path" "$active_sha:refs/heads/main"
+	"$TEST_NATIVE_GIT" -C "$repo_path" push -q "$remote_path" "$active_sha:refs/heads/main"
 	: >"$TEST_DIR/sync.log"
 
 	if output=$(invoke_release_sync "$repo_path" 2>&1) &&
@@ -889,15 +889,15 @@ test_release_sync_accepts_changed_tree_non_tip_descendant() {
 		print_result "release sync rejects a changed-tree non-tip descendant" 1 "Could not prepare local protected remote"
 		return 0
 	}
-	release_sha=$(PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" rev-parse HEAD)
+	release_sha=$("$TEST_NATIVE_GIT" -C "$repo_path" rev-parse HEAD)
 	active_sha=$(prepare_active_release_preservation "$repo_path" changed-tree)
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" checkout -q --detach "$active_sha"
+	"$TEST_NATIVE_GIT" -C "$repo_path" checkout -q --detach "$active_sha"
 	printf 'new protected-main change\n' >"$repo_path/new-protected-change.txt"
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" add new-protected-change.txt
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" commit -qm "advance protected main"
-	protected_main=$(PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" rev-parse HEAD)
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" push -q "$remote_path" "$protected_main:refs/heads/main"
-	PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin git -C "$repo_path" checkout -q --detach "$release_sha"
+	"$TEST_NATIVE_GIT" -C "$repo_path" add new-protected-change.txt
+	"$TEST_NATIVE_GIT" -C "$repo_path" commit -qm "advance protected main"
+	protected_main=$("$TEST_NATIVE_GIT" -C "$repo_path" rev-parse HEAD)
+	"$TEST_NATIVE_GIT" -C "$repo_path" push -q "$remote_path" "$protected_main:refs/heads/main"
+	"$TEST_NATIVE_GIT" -C "$repo_path" checkout -q --detach "$release_sha"
 	: >"$TEST_DIR/sync.log"
 
 	if output=$(invoke_release_sync "$repo_path" 2>&1) &&
