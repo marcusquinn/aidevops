@@ -25,6 +25,8 @@ _AIDEVOPS_RELEASE_LANE_PHASE_AGGREGATION_REFRESH="aggregation-recovery-refresh"
 _AIDEVOPS_RELEASE_LANE_PHASE_AGGREGATE_COMMIT="aggregate-publication-committing"
 _AIDEVOPS_RELEASE_LANE_PHASE_RESERVED_REFRESH="reserved-authorization-refresh"
 _AIDEVOPS_RELEASE_LANE_PHASE_RECONCILE_REQUIRED="reconcile-required"
+_AIDEVOPS_RELEASE_LANE_PHASE_PUBLICATION_COMMIT="publication-committing"
+_AIDEVOPS_RELEASE_LANE_UTC_STAMP_PATTERN='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 _AIDEVOPS_RELEASE_LANE_PHASE_EXACT_TAG_DEPLOYMENT="exact-tag-deployment"
 _AIDEVOPS_RELEASE_LANE_PHASE_SUCCESSOR_PREPARING="aggregation-successor-preparing"
 _AIDEVOPS_RELEASE_LANE_PHASE_PREPARING="preparing"
@@ -37,6 +39,7 @@ _AIDEVOPS_RELEASE_LANE_SHA_PATTERN='^[0-9a-f]{40}$'
 _AIDEVOPS_RELEASE_LANE_SEMVER_TAG_PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+$'
 _AIDEVOPS_RELEASE_LANE_TRUE="true"
 _AIDEVOPS_RELEASE_LANE_UNKNOWN="unknown"
+_AIDEVOPS_RELEASE_LANE_EXECUTOR_DEAD="dead"
 
 _AIDEVOPS_RELEASE_LANE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=release-lane-liveness.sh
@@ -473,7 +476,7 @@ release_lane_recover_dead_preparing() {
 		printf 'Preparing recovery refused: lane state no longer matches the authorized recovery\n' >&2
 		return 3
 	}
-	[[ "$(_release_lane_executor_observe "$_AIDEVOPS_RELEASE_LANE_JSON" | jq -r '.state')" == "dead" ]] || return 3
+	[[ "$(_release_lane_executor_observe "$_AIDEVOPS_RELEASE_LANE_JSON" | jq -r '.state')" == "$_AIDEVOPS_RELEASE_LANE_EXECUTOR_DEAD" ]] || return 3
 	updated_at=$(jq -r '.updated_at // ""' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
 	updated_epoch=$(date -u -d "$updated_at" +%s 2>/dev/null ||
 		date -u -jf '%Y-%m-%dT%H:%M:%SZ' "$updated_at" +%s 2>/dev/null || true)
@@ -528,7 +531,7 @@ _release_lane_reclaim_same_source() {
 	_release_lane_stale_prepublication "$_AIDEVOPS_RELEASE_LANE_JSON" || return 3
 	# Modern reservations must not steal a live/foreign executor based on age.
 	if jq -e '.executor != null' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" >/dev/null; then
-		[[ "$(_release_lane_executor_observe "$_AIDEVOPS_RELEASE_LANE_JSON" | jq -r '.state')" == "dead" ]] || return 3
+		[[ "$(_release_lane_executor_observe "$_AIDEVOPS_RELEASE_LANE_JSON" | jq -r '.state')" == "$_AIDEVOPS_RELEASE_LANE_EXECUTOR_DEAD" ]] || return 3
 	fi
 	operation_token="${_AIDEVOPS_RELEASE_LANE_TOKEN_PREFIX}$(date +%s)-$$-${RANDOM:-0}"
 	state_json=$(jq -c --arg owner "${_AIDEVOPS_RELEASE_LANE_OWNER_PREFIX}$$" --arg now "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
@@ -1004,6 +1007,58 @@ release_lane_failed_fenced_claim_tag() {
 		| .tag
 	' <<<"$state_json"
 	return $?
+}
+
+# GH#41643: the parent's reconcile-required write after a failed version-manager
+# exit is best effort, so a GitHub quota 403 can leave the claim in
+# publication-committing. Replay only that lost write for the exact fenced
+# claim, when its executor is dead on this host and this host's failure evidence
+# for the claimed tag was recorded at or after the claim (the parent writes it
+# only after observing the child's exit). Token, tag and contract are unchanged;
+# the GH#41636 recovery still re-proves death, evidence and artifact absence.
+# Exit 3 means not eligible and leaves the lane untouched.
+#aidevops:trust-boundary
+release_lane_replay_lost_failure_transition() {
+	local repo="$1"
+	local source_pr="$2"
+	local evidence_json="$3"
+	local observation=""
+	local state_json=""
+	[[ "$source_pr" =~ ^[0-9]+$ && -n "$evidence_json" ]] || return 1
+	release_lane_read "$repo" || return $?
+	jq -e --argjson pr "$source_pr" --arg repo "$repo" \
+		--arg committing "$_AIDEVOPS_RELEASE_LANE_PHASE_PUBLICATION_COMMIT" \
+		--arg contract "$_AIDEVOPS_RELEASE_LANE_FENCED_PREPARING_CONTRACT" \
+		--arg string_type "$_AIDEVOPS_RELEASE_LANE_JSON_STRING_TYPE" \
+		--arg object_type "$_AIDEVOPS_RELEASE_LANE_JSON_OBJECT_TYPE" \
+		--arg semver "$_AIDEVOPS_RELEASE_LANE_SEMVER_TAG_PATTERN" \
+		--arg stamp "$_AIDEVOPS_RELEASE_LANE_UTC_STAMP_PATTERN" \
+		--argjson evidence "$evidence_json" '
+		($evidence | type) == $object_type
+		and .active == true and .source_pr == $pr and .phase == $committing
+		and ((.terminal_receipt // null) == null) and .preparing_contract == $contract
+		and (.tag | type == $string_type and test($semver)) and .intended_tag == .tag
+		and (.prepublication_recovery // null) == null and (.aggregate_recovery // null) == null
+		and (.aggregate_successor // null) == null and (.reserved_authorization_refresh // null) == null
+		and (.updated_at | type == $string_type and test($stamp))
+		and $evidence.schema_version == 1 and $evidence.status == "failed"
+		and $evidence.repository == $repo and $evidence.requested_pr == $pr
+		and $evidence.attempted_tag == .tag
+		and ($evidence.recorded_at | type == $string_type and test($stamp))
+		and $evidence.recorded_at >= .updated_at
+	' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" >/dev/null 2>&1 || return 3
+	observation=$(_release_lane_executor_observe "$_AIDEVOPS_RELEASE_LANE_JSON") || return 3
+	[[ "$(jq -r '.state // "unknown"' <<<"$observation" 2>/dev/null)" == "$_AIDEVOPS_RELEASE_LANE_EXECUTOR_DEAD" ]] || return 3
+	state_json=$(jq -c --arg reconcile "$_AIDEVOPS_RELEASE_LANE_PHASE_RECONCILE_REQUIRED" \
+		--arg now "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" --argjson evidence "$evidence_json" '
+		.lost_failure_transition={previous_phase:.phase,previous_updated_at:.updated_at,
+			evidence_recorded_at:$evidence.recorded_at,replayed_at:$now}
+		| .phase=$reconcile | .updated_at=$now
+	' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+	_release_lane_write "$repo" "$state_json" "$_AIDEVOPS_RELEASE_LANE_HEAD" || return $?
+	printf 'Replayed lost failure transition for PR #%s (%s): publication-committing -> reconcile-required\n' \
+		"$source_pr" "$(jq -r '.tag' <<<"$state_json")"
+	return 0
 }
 
 #aidevops:trust-boundary

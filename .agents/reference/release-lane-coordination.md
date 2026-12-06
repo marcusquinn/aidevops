@@ -197,6 +197,26 @@ re-arms a fresh contract on the next launch. A lane still in
 reconcile-only. `reconcile` alone cannot resolve this shape, because it has no
 tag to find.
 
+### Lost failure transitions (GH#41643)
+
+The parent's `reconcile-required` write is best effort. If it fails (for example
+a GitHub quota 403), a cleanly failed attempt still looks like a crash in
+`publication-committing`. The parent then prints
+`RELEASE_LANE_FAILURE_TRANSITION=unrecorded` and still writes local failure
+evidence, which it does only after observing the child's exit. The same-source
+retry on the executor host replays that write, keeping the token, tag and
+contract unchanged, only when:
+
+- the lane is the exact fenced claim (`preparing_contract == fenced-preparing/v1`,
+  `tag == intended_tag`, no recovery, aggregate or refresh marker);
+- the executor is observed dead on this host; and
+- this host's failure evidence names the same repository, source PR and
+  `attempted_tag`, with `recorded_at` at or after the lane's `updated_at`.
+
+The replay records `lost_failure_transition` provenance. The GH#41636 path then
+re-proves every condition above before reopening. Without matching evidence the
+claim stays reconcile-only.
+
 ### Foreign-host failed pre-publication recovery (GH#41598)
 
 A failed attempt reopened by `release_lane_reopen_failed_prepublication` sits in
