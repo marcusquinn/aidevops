@@ -306,7 +306,9 @@ main() {
 	echo ""
 
 	# Final summary
-	if [[ $exit_code -eq 0 ]]; then
+	if [[ $exit_code -eq 0 && -n "${LINTERS_LOCAL_INCOMPLETE:-}" ]]; then
+		print_warning "LOCAL CHECKS INCOMPLETE: one or more gates were skipped (see Skipped/advisory); not a full pass."
+	elif [[ $exit_code -eq 0 ]]; then
 		print_success "ALL LOCAL CHECKS PASSED!"
 		print_info "For remote auditing, run: /code-audit-remote"
 	else
