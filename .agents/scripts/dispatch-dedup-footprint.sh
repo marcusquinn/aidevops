@@ -827,6 +827,96 @@ _footprint_repo_root() {
 }
 
 #######################################
+# Print the awk program used by _footprint_find_overlap (GH#41583).
+#######################################
+_footprint_overlap_awk_program() {
+	cat <<'AWK_PROGRAM'
+function norm(p) {
+	sub(/^\.\//, "", p)
+	sub(/^\.agents\//, "", p)
+	return p
+}
+function is_dir(tok,    t, last) {
+	if (tok ~ /\/$/) return 1
+	if (tok in prefixes) {
+		last = tok
+		sub(/.*\//, "", last)
+		if (index(last, ".") == 0) return 1
+	}
+	if (root != "" && tok !~ /\.\./ && tok ~ /^[A-Za-z0-9_.\/-]+$/) {
+		t = root "/" tok
+		if (system("test -d \"" t "\"") == 0) return 1
+	}
+	return 0
+}
+function note_prefixes(tok,    t) {
+	t = tok
+	sub(/\/$/, "", t)
+	while (sub(/\/[^\/]*$/, "", t) && t != "") prefixes[t] = 1
+}
+BEGIN {
+	n = split(tolower(low_names), names, /[[:space:]]+/)
+	for (i = 1; i <= n; i++) if (names[i] != "") low[names[i]] = 1
+}
+{
+	kind = substr($0, 1, 1)
+	value = substr($0, 3)
+	if (value == "") next
+	if (kind == "I") {
+		file = value
+		issue = value
+		pipe = 0
+		for (i = length(value); i > 0; i--) if (substr(value, i, 1) == "|") { pipe = i; break }
+		if (pipe > 0) {
+			file = substr(value, 1, pipe - 1)
+			issue = substr(value, pipe + 1)
+		}
+		ni++
+		ifile[ni] = norm(file)
+		iissue[ni] = issue
+		note_prefixes(ifile[ni])
+		next
+	}
+	nc++
+	cval[nc] = value
+	note_prefixes(norm(value))
+}
+END {
+	for (i = 1; i <= ni; i++) {
+		key = ifile[i]
+		if (index(key, "*") > 0) continue
+		if (is_dir(key)) {
+			print "#DIR\t" iissue[i] "\t" key
+			continue
+		}
+		if (!(key in owner)) owner[key] = iissue[i]
+	}
+	for (c = 1; c <= nc; c++) {
+		value = cval[c]
+		base = value
+		sub(/.*\//, "", base)
+		if (tolower(base) in low) continue
+		# GH#35237: a shared glob pattern (declared for uniquely named new
+		# files) is not a shared file; only concrete paths block.
+		if (index(value, "*") > 0) continue
+		key = norm(value)
+		if (is_dir(key)) {
+			print "#DIR\t\t" key
+			continue
+		}
+		if (key in owner) {
+			files = files value ", "
+			blocking = owner[key]
+		}
+	}
+	if (files == "" || blocking == "") exit 1
+	printf "%s\t%s\n", blocking, substr(files, 1, length(files) - 2)
+}
+AWK_PROGRAM
+	return 0
+}
+
+#######################################
 # Find the blocking overlap between a candidate footprint and in-flight or
 # reserved footprints. Shared low-information (release/version/changelog)
 # files are ignored by case-insensitive basename; any shared implementation
@@ -857,88 +947,7 @@ _footprint_find_overlap() {
 		{
 			printf '%s\n' "$inflight_data" | awk '{ print "I\t" $0 }'
 			printf '%s\n' "$candidate_files" | awk '{ print "C\t" $0 }'
-		} | awk -v low_names="${_FOOTPRINT_LOW_INFO_BASENAMES} ${extra_low_info}" -v root="$repo_root" '
-			function norm(p) {
-				sub(/^\.\//, "", p)
-				sub(/^\.agents\//, "", p)
-				return p
-			}
-			function is_dir(tok,    t, last) {
-				if (tok ~ /\/$/) return 1
-				if (tok in prefixes) {
-					last = tok
-					sub(/.*\//, "", last)
-					if (index(last, ".") == 0) return 1
-				}
-				if (root != "" && tok !~ /\.\./ && tok ~ /^[A-Za-z0-9_.\/-]+$/) {
-					t = root "/" tok
-					if (system("test -d \"" t "\"") == 0) return 1
-				}
-				return 0
-			}
-			function note_prefixes(tok,    t) {
-				t = tok
-				sub(/\/$/, "", t)
-				while (sub(/\/[^\/]*$/, "", t) && t != "") prefixes[t] = 1
-			}
-			BEGIN {
-				n = split(tolower(low_names), names, /[[:space:]]+/)
-				for (i = 1; i <= n; i++) if (names[i] != "") low[names[i]] = 1
-			}
-			{
-				kind = substr($0, 1, 1)
-				value = substr($0, 3)
-				if (value == "") next
-				if (kind == "I") {
-					file = value
-					issue = value
-					pipe = 0
-					for (i = length(value); i > 0; i--) if (substr(value, i, 1) == "|") { pipe = i; break }
-					if (pipe > 0) {
-						file = substr(value, 1, pipe - 1)
-						issue = substr(value, pipe + 1)
-					}
-					ni++
-					ifile[ni] = norm(file)
-					iissue[ni] = issue
-					note_prefixes(ifile[ni])
-					next
-				}
-				nc++
-				cval[nc] = value
-				note_prefixes(norm(value))
-			}
-			END {
-				for (i = 1; i <= ni; i++) {
-					key = ifile[i]
-					if (index(key, "*") > 0) continue
-					if (is_dir(key)) {
-						print "#DIR\t" iissue[i] "\t" key
-						continue
-					}
-					if (!(key in owner)) owner[key] = iissue[i]
-				}
-				for (c = 1; c <= nc; c++) {
-					value = cval[c]
-					base = value
-					sub(/.*\//, "", base)
-					if (tolower(base) in low) continue
-					# GH#35237: a shared glob pattern (declared for uniquely named new
-					# files) is not a shared file; only concrete paths block.
-					if (index(value, "*") > 0) continue
-					key = norm(value)
-					if (is_dir(key)) {
-						print "#DIR\t\t" key
-						continue
-					}
-					if (key in owner) {
-						files = files value ", "
-						blocking = owner[key]
-					}
-				}
-				if (files == "" || blocking == "") exit 1
-				printf "%s\t%s\n", blocking, substr(files, 1, length(files) - 2)
-			}'
+		} | awk -v low_names="${_FOOTPRINT_LOW_INFO_BASENAMES} ${extra_low_info}" -v root="$repo_root" "$(_footprint_overlap_awk_program)"
 	) || true
 	while IFS= read -r line; do
 		[[ -n "$line" ]] || continue
