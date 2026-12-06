@@ -101,28 +101,20 @@ function timeoutError(id, stderr) {
   );
 }
 
-async function exchangeAcpStartup({command, cwd, environment, initialize, sessionNew, sessionPrompt}) {
-  const child = spawn(command, [], {
-    cwd,
-    env: environment,
-    stdio: ["pipe", "pipe", "pipe"],
-  });
-  const tail = {stderr: ""};
+function createResponseTracker(child, tail, exited) {
   const responses = [];
-  const responseWaiters = new Map();
-  captureStderr(child, tail);
+  const waiters = new Map();
+  let exitFailure;
   parseJsonLines(child.stdout, (message) => {
     responses.push(message);
-    responseWaiters.get(message.id)?.(message);
-    responseWaiters.delete(message.id);
+    waiters.get(message.id)?.(message);
+    waiters.delete(message.id);
   });
-  const exited = exitAfterDrain(child);
   // Fail fast with the child's stderr if it exits before answering, instead of waiting out the budget.
-  let exitFailure;
-  exited.then(([code, signal]) => {
+  const exitWatcher = exited.then(([code, signal]) => {
     exitFailure = `ACP child exited (code=${code}, signal=${signal}) before responding; stderr tail:\n${tail.stderr.slice(-4000)}`;
-    for (const waiter of [...responseWaiters.values()]) waiter({error: {message: exitFailure}});
-    responseWaiters.clear();
+    for (const waiter of [...waiters.values()]) waiter({error: {message: exitFailure}});
+    waiters.clear();
   });
   const waitForResponse = (id) => new Promise((resolveResponse, rejectResponse) => {
     const settled = responses.find((message) => message.id === id)
@@ -132,15 +124,28 @@ async function exchangeAcpStartup({command, cwd, environment, initialize, sessio
       return;
     }
     const timer = setTimeout(() => {
-      responseWaiters.delete(id);
+      waiters.delete(id);
       child.kill("SIGKILL");
       rejectResponse(timeoutError(id, tail.stderr));
     }, acpTimeoutMs);
-    responseWaiters.set(id, (message) => {
+    waiters.set(id, (message) => {
       clearTimeout(timer);
       resolveResponse(message);
     });
   });
+  return {exitWatcher, responses, waitForResponse};
+}
+
+async function exchangeAcpStartup({command, cwd, environment, initialize, sessionNew, sessionPrompt}) {
+  const child = spawn(command, [], {
+    cwd,
+    env: environment,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const tail = {stderr: ""};
+  captureStderr(child, tail);
+  const exited = exitAfterDrain(child);
+  const {exitWatcher, responses, waitForResponse} = createResponseTracker(child, tail, exited);
   child.stdin.write(`${JSON.stringify(initialize)}\n`);
   const initializeResponse = await waitForResponse(initialize.id);
   child.stdin.write(`${JSON.stringify(sessionNew)}\n`);
@@ -153,7 +158,7 @@ async function exchangeAcpStartup({command, cwd, environment, initialize, sessio
   const promptResponse = await waitForResponse(boundPrompt.id);
   child.stdin.end();
   const killTimer = setTimeout(() => child.kill("SIGTERM"), 5000);
-  await exited;
+  await exitWatcher;
   clearTimeout(killTimer);
   return {initializeResponse, promptResponse, responses, sessionResponse, stderr: tail.stderr};
 }
