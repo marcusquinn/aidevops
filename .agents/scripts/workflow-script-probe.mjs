@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
+import {extractScript} from './workflow-script-extract.mjs';
 
 const [workflow, slug, event, action, stepArg, ...targets] = process.argv.slice(2);
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -15,48 +16,6 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 function fail(message) {
   console.error(`workflow-script-probe: ${message}`);
   process.exit(2);
-}
-
-const indentOf = line => line.length - line.trimStart().length;
-
-function extractScript(text, stepNumber) {
-  const lines = text.replace(/\r\n/g, '\n').split('\n');
-  const starts = [];
-  for (let i = 0; i < lines.length; i++) {
-    if (!/^\s*script:\s*\|[-+]?\s*(?:#.*)?$/.test(lines[i])) continue;
-    starts.push(i);
-    const indent = indentOf(lines[i]);
-    // Do not mistake JavaScript text inside a block for another YAML key.
-    while (i + 1 < lines.length &&
-      (lines[i + 1].trim() === '' || indentOf(lines[i + 1]) > indent)) i++;
-  }
-  if (starts.length === 0) fail('no `script: |` step found in workflow');
-  if (!Number.isInteger(stepNumber) || stepNumber < 1 || stepNumber > starts.length) {
-    fail(`--step ${stepNumber} out of range (workflow has ${starts.length} script step(s))`);
-  }
-  const at = starts[stepNumber - 1];
-  const keyIndent = indentOf(lines[at]);
-  // Locate the step start: nearest preceding "- " item at lower indent.
-  let begin = at;
-  while (begin > 0 && !(/^\s*-\s/.test(lines[begin]) && indentOf(lines[begin]) < keyIndent)) begin--;
-  let end = at + 1;
-  while (end < lines.length &&
-    (lines[end].trim() === '' || indentOf(lines[end]) > indentOf(lines[begin]))) end++;
-  const stepIndent = indentOf(lines[begin]);
-  const stepLines = lines.slice(begin, end).filter((line, i) =>
-    i === 0 || indentOf(line) === stepIndent + 2).join('\n');
-  const uses = /^\s*(?:-\s+)?uses:\s*['"]?([^\s'"]+)/m.exec(stepLines);
-  if (!uses || !/^actions\/github-script@\S+$/.test(uses[1])) {
-    fail(`step ${stepNumber} is not actions/github-script (uses: ${uses ? uses[1] : 'none'})`);
-  }
-  const body = [];
-  for (let i = at + 1; i < lines.length; i++) {
-    const line = lines[i];
-    if (line.trim() !== '' && indentOf(line) <= keyIndent) break;
-    body.push(line);
-  }
-  const bodyIndent = Math.min(...body.filter(l => l.trim() !== '').map(indentOf));
-  return body.map(l => (l.trim() === '' ? '' : l.slice(bodyIndent))).join('\n');
 }
 
 function ghGet(route) {
@@ -116,81 +75,116 @@ function summarise(writes) {
   return out;
 }
 
-async function probe(target, script) {
+function errorText(error) {
+  return String((error && error.message) || error);
+}
+
+function buildContext(target) {
   const [numberText, flag] = target.split(':');
   const number = Number(numberText);
+  if (!/^[1-9]\d*(?::fresh)?$/.test(target) || !Number.isSafeInteger(number)) {
+    throw new Error(`invalid target ${target}`);
+  }
   const [owner, repo] = slug.split('/');
-  const writes = [];
-  const warnings = [];
-  const errors = [];
-  const failures = [];
-  const result = {target, writes: null, warnings, errors};
-  try {
-    if (!/^[1-9]\d*(?::fresh)?$/.test(target) || !Number.isSafeInteger(number)) {
-      throw new Error(`invalid target ${target}`);
-    }
-    const kind = event === 'pull_request' ? 'pull_request' : 'issue';
-    const payloadObject = ghGet(`repos/${slug}/${kind === 'issue' ? 'issues' : 'pulls'}/${number}`);
-    if (flag === 'fresh') payloadObject.labels = [];
-    const context = {repo: {owner, repo}, eventName: event,
-      payload: {action, [kind]: payloadObject}};
-    const refused = [];
-    const rest = new Proxy({}, {get: (_, ns) => new Proxy({}, {get: (__, method) => async request => {
-      if (/^(get|list)/.test(String(method))) {
-        const route = READ_ROUTES[`${String(ns)}.${String(method)}`];
-        if (!route) throw new Error(`unsupported read github.rest.${String(ns)}.${String(method)}`);
-        return {data: ghGet(expandRoute(route, request || {}, context.repo))};
-      }
-      writes.push({ns: String(ns), method: String(method), request});
+  const kind = event === 'pull_request' ? 'pull_request' : 'issue';
+  const payloadObject = ghGet(`repos/${slug}/${kind === 'issue' ? 'issues' : 'pulls'}/${number}`);
+  if (flag === 'fresh') payloadObject.labels = [];
+  return {repo: {owner, repo}, eventName: event, payload: {action, [kind]: payloadObject}};
+}
+
+// github.rest.<ns>.<method>: get*/list* are real reads, everything else is captured.
+function buildRest(context, writes) {
+  const handle = (ns, method) => async request => {
+    if (!/^(get|list)/.test(method)) {
+      writes.push({ns, method, request});
       return {data: {}};
-    }})});
-    const github = {rest, request: async (route, params = {}) => {
-      const match = /^(\w+)\s+(\S+)$/.exec(route);
-      if (!match) throw new Error(`unsupported github.request route: ${route}`);
-      if (match[1] !== 'GET') {
-        refused.push(route);
-        throw new Error(`refused non-GET github.request: ${route}`);
-      }
-      return {data: ghGet(expandRoute(match[2], params, context.repo))};
-    }};
-    const core = {warning: m => warnings.push(String(m)), error: m => errors.push(String(m)),
-      info: () => {}, notice: () => {}, debug: () => {}, setFailed: m => {
-        errors.push(String(m));
-        failures.push(String(m));
-      },
-      setOutput: () => {}};
-    // Workflow logs must not contaminate the JSON-lines evidence stream.
-    const quietConsole = {log: () => {}, info: () => {}, debug: () => {},
-      warn: core.warning, error: core.error};
-    try {
-      await new AsyncFunction('context', 'github', 'core', 'console', script)(context, github, core, quietConsole);
-    } catch (error) {
-      const message = String(error && error.message || error);
-      const missing = /(\w+) is not defined/.exec(message);
-      const text = missing
-        ? `unsupported Actions-only global \`${missing[1]}\` (supported: context, github, core)`
-        : message;
-      errors.push(text);
-      failures.push(text);
     }
+    const route = READ_ROUTES[`${ns}.${method}`];
+    if (!route) throw new Error(`unsupported read github.rest.${ns}.${method}`);
+    return {data: ghGet(expandRoute(route, request || {}, context.repo))};
+  };
+  return new Proxy({}, {get: (_, ns) =>
+    new Proxy({}, {get: (__, method) => handle(String(ns), String(method))})});
+}
+
+function buildGithub(context, writes, refused) {
+  const request = async (route, params = {}) => {
+    const match = /^(\w+)\s+(\S+)$/.exec(route);
+    if (!match) throw new Error(`unsupported github.request route: ${route}`);
+    if (match[1] !== 'GET') {
+      refused.push(route);
+      throw new Error(`refused non-GET github.request: ${route}`);
+    }
+    return {data: ghGet(expandRoute(match[2], params, context.repo))};
+  };
+  return {rest: buildRest(context, writes), request};
+}
+
+function buildCore(warnings, errors, failures) {
+  const noop = () => {};
+  return {
+    warning: m => warnings.push(String(m)),
+    error: m => errors.push(String(m)),
+    setFailed: m => {
+      errors.push(String(m));
+      failures.push(String(m));
+    },
+    info: noop, notice: noop, debug: noop, setOutput: noop,
+  };
+}
+
+async function runScript(script, env, sinks) {
+  const {context, github, core} = env;
+  // Workflow logs must not contaminate the JSON-lines evidence stream.
+  const quietConsole = {log: () => {}, info: () => {}, debug: () => {},
+    warn: core.warning, error: core.error};
+  try {
+    await new AsyncFunction('context', 'github', 'core', 'console', script)(
+      context, github, core, quietConsole);
+  } catch (error) {
+    const message = errorText(error);
+    const missing = /(\w+) is not defined/.exec(message);
+    const text = missing
+      ? `unsupported Actions-only global \`${missing[1]}\` (supported: context, github, core)`
+      : message;
+    sinks.errors.push(text);
+    sinks.failures.push(text);
+  }
+}
+
+async function probe(target, script) {
+  const writes = [];
+  const refused = [];
+  const sinks = {warnings: [], errors: [], failures: []};
+  const result = {target, writes: null, warnings: sinks.warnings, errors: sinks.errors};
+  try {
+    const context = buildContext(target);
+    const github = buildGithub(context, writes, refused);
+    const core = buildCore(sinks.warnings, sinks.errors, sinks.failures);
+    await runScript(script, {context, github, core}, sinks);
     for (const route of refused) {
       const message = `refused non-GET github.request: ${route}`;
-      if (!errors.includes(message)) errors.push(message);
-      failures.push(message);
+      if (!sinks.errors.includes(message)) sinks.errors.push(message);
+      sinks.failures.push(message);
     }
     result.writes = summarise(writes);
   } catch (error) {
-    const text = String(error && error.message || error).split('\n')[0];
-    errors.push(text);
-    failures.push(text);
+    const text = errorText(error).split('\n')[0];
+    sinks.errors.push(text);
+    sinks.failures.push(text);
   }
-  return {printable: result, failed: failures.length > 0};
+  return {printable: result, failed: sinks.failures.length > 0};
 }
 
 if (!workflow || !slug || targets.length === 0) fail('missing arguments');
 if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(slug)) fail('expected owner/repo');
 if (!['issues', 'pull_request'].includes(event)) fail('event must be issues or pull_request');
-const script = extractScript(fs.readFileSync(workflow, 'utf8'), Number(stepArg));
+let script;
+try {
+  script = extractScript(fs.readFileSync(workflow, 'utf8'), Number(stepArg));
+} catch (error) {
+  fail(errorText(error));
+}
 let failed = false;
 for (const target of targets) {
   const {printable, failed: targetFailed} = await probe(target, script);
