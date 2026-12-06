@@ -1474,9 +1474,9 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19579 Reclaim orphaned canonical restore-proof scratch slots (.restore-*) under producer transactions whose proof is never retried #bug #worktree ref:GH#41661 pr:#41665 completed:2026-12-06
 
-- [ ] t19583 fix(worktree): prune legacy creation-backend rows of removed worktrees (unbounded registry growth on macOS) #bug ref:GH#41680 -> [todo/tasks/t19583-brief.md]
+- [x] t19583 fix(worktree): prune legacy creation-backend rows of removed worktrees (unbounded registry growth on macOS) #bug ref:GH#41680 -> [todo/tasks/t19583-brief.md] pr:#41689 completed:2026-12-06
 
-- [ ] t19585 fix(reclaim): age out any worktree idle 30+ days (aged-idle), archiving local work first #bug ref:GH#41686 -> [todo/tasks/t19585-brief.md]
+- [x] t19585 fix(reclaim): age out any worktree idle 30+ days (aged-idle), archiving local work first #bug ref:GH#41686 -> [todo/tasks/t19585-brief.md] pr:#41693 completed:2026-12-06
 
 ## In Progress
 
