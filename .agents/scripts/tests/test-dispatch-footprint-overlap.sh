@@ -1261,6 +1261,38 @@ else
 	print_result "find_overlap: concrete path still blocks beside wildcard" 1 "(got: ${wild_out:-none})"
 fi
 
+# GH#41583 — a bare directory in Files Scope is not a file claim
+dir_root="${TEST_ROOT}/dir-checkout"
+mkdir -p "${dir_root}/todo/x"
+dir_log="${TEST_ROOT}/dir-ignored.log"
+: >"$dir_log"
+if LOGFILE="$dir_log" _footprint_find_overlap 'todo/x' 'todo/x|910' '' 911 "$dir_root" >/dev/null; then
+	print_result "find_overlap: existing directory token does not block" 1
+else
+	print_result "find_overlap: existing directory token does not block" 0
+fi
+if grep -q 'footprint-directory-ignored issue=#910 path=todo/x' "$dir_log" &&
+	grep -q 'footprint-directory-ignored issue=#911 path=todo/x' "$dir_log"; then
+	print_result "find_overlap: directory skip is logged" 0
+else
+	print_result "find_overlap: directory skip is logged" 1 "(log: $(cat "$dir_log"))"
+fi
+if _footprint_find_overlap 'todo/x/' 'todo/x/|912' >/dev/null; then
+	print_result "find_overlap: trailing-slash token does not block" 1
+else
+	print_result "find_overlap: trailing-slash token does not block" 0
+fi
+if _footprint_find_overlap $'todo/y\ntodo/y/a.md' $'todo/y|913\ntodo/y/b.md|913' >/dev/null; then
+	print_result "find_overlap: extensionless strict prefix does not block" 1
+else
+	print_result "find_overlap: extensionless strict prefix does not block" 0
+fi
+if dir_out=$(_footprint_find_overlap 'todo/x/a.md' 'todo/x/a.md|914' '' '' "$dir_root") && [[ "$dir_out" == $'914\ttodo/x/a.md' ]]; then
+	print_result "find_overlap: identical file under directory still blocks" 0
+else
+	print_result "find_overlap: identical file under directory still blocks" 1 "(got: ${dir_out:-none})"
+fi
+
 echo ""
 echo "Tests: ${TESTS_RUN} run, ${TESTS_FAILED} failed"
 if [[ "$TESTS_FAILED" -gt 0 ]]; then
