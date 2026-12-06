@@ -93,6 +93,14 @@ function parseJsonLines(stream, onMessage) {
   });
 }
 
+function timeoutError(id, stderr) {
+  return new Error(
+    `ACP response ${id} timed out after ${acpTimeoutMs}ms `
+    + `(override with AIDEVOPS_TEST_ACP_TIMEOUT_MS; loadavg=${os.loadavg()[0].toFixed(1)}, `
+    + `cpus=${os.cpus().length}); stderr tail:\n${stderr.slice(-4000)}`,
+  );
+}
+
 async function exchangeAcpStartup({command, cwd, environment, initialize, sessionNew, sessionPrompt}) {
   const child = spawn(command, [], {
     cwd,
@@ -117,23 +125,16 @@ async function exchangeAcpStartup({command, cwd, environment, initialize, sessio
     responseWaiters.clear();
   });
   const waitForResponse = (id) => new Promise((resolveResponse, rejectResponse) => {
-    const existing = responses.find((message) => message.id === id);
-    if (existing) {
-      resolveResponse(existing);
-      return;
-    }
-    if (exitFailure) {
-      resolveResponse({error: {message: exitFailure}});
+    const settled = responses.find((message) => message.id === id)
+      || (exitFailure ? {error: {message: exitFailure}} : undefined);
+    if (settled) {
+      resolveResponse(settled);
       return;
     }
     const timer = setTimeout(() => {
       responseWaiters.delete(id);
       child.kill("SIGKILL");
-      rejectResponse(new Error(
-        `ACP response ${id} timed out after ${acpTimeoutMs}ms `
-        + `(override with AIDEVOPS_TEST_ACP_TIMEOUT_MS; loadavg=${os.loadavg()[0].toFixed(1)}, `
-        + `cpus=${os.cpus().length}); stderr tail:\n${tail.stderr.slice(-4000)}`,
-      ));
+      rejectResponse(timeoutError(id, tail.stderr));
     }, acpTimeoutMs);
     responseWaiters.set(id, (message) => {
       clearTimeout(timer);
