@@ -937,8 +937,8 @@ fetch_run_failed_job_names_json() {
 	local repo_slug="$1" run_id="$2"
 	local names=""
 	# NOSONAR - $repo_slug is a validated owner/repo slug; $run_id is numeric
-	names=$(gh api "repos/${repo_slug}/actions/runs/${run_id}/jobs?per_page=100" \
-		--jq '[.jobs[]? | select((.conclusion // "") | test("^(failure|timed_out)$")) | .name] | unique' 2>/dev/null) || names=""
+	names=$(gh api --paginate "repos/${repo_slug}/actions/runs/${run_id}/jobs?per_page=100" \
+		--jq '.jobs[]? | select((.conclusion // "") | test("^(failure|timed_out)$")) | .name' 2>/dev/null | jq -cs 'unique') || names=""
 	printf '%s\n' "$names" | jq -ce 'if type == "array" then . else empty end' 2>/dev/null || printf '%s\n' '[]'
 	return 0
 }
@@ -983,6 +983,71 @@ workflow_failure_superseded_cross_event() {
 	printf '%s\n' "$later_ok" | jq -e --argjson failed "$failed_jobs_json" --arg ok success \
 		'. as $jobs | type == "array" and all($failed[]; . as $name | any($jobs[]; .name == $name and .conclusion == $ok))' >/dev/null 2>&1 && return 0
 	return 1
+}
+
+# GH#41490: true when every failed job is a scan job (scan, scan-daily) or the
+# aggregating gate, with at least one scan job. Input: JSON array of job names.
+failed_jobs_scan_only() {
+	local failed_jobs_json="$1"
+	printf '%s\n' "$failed_jobs_json" | jq -e '
+		arrays | length > 0
+		and all(.[]; test("^(scan|scan-daily|gate)$"))
+		and any(.[]; test("^scan(-daily)?$"))' >/dev/null 2>&1
+	return $?
+}
+
+# GH#41490: true when an open `scan`-labelled issue already references the run
+# (id or URL) in its body or comments. Lookup failures return 1 (file as before).
+# Args: repo slug, run id
+run_tracked_on_open_scan_issue() {
+	local repo_slug="$1" run_id="$2"
+	local issues_json="" number="" body_hit="" comments=""
+	# Run URL or bounded plain id (a shorter id never matches inside a longer one).
+	local pattern="(^|[^0-9])${run_id}([^0-9]|$)"
+	[[ "$run_id" =~ ^[0-9]+$ ]] || return 1
+	# NOSONAR - $repo_slug is a validated owner/repo slug
+	issues_json=$(gh api --paginate "repos/${repo_slug}/issues?labels=scan&state=open&per_page=100" \
+		--jq '.[] | select(.pull_request == null) | {number, body: (.body // "")}' 2>/dev/null | jq -cs '.') || return 1
+	printf '%s\n' "$issues_json" | jq -e 'arrays' >/dev/null 2>&1 || return 1
+	body_hit=$(printf '%s\n' "$issues_json" | jq -r --arg re "$pattern" '[.[] | select(.body | test($re))] | .[0].number // empty' 2>/dev/null) || body_hit=""
+	[[ -n "$body_hit" ]] && return 0
+	while IFS= read -r number; do
+		[[ "$number" =~ ^[0-9]+$ ]] || continue
+		# NOSONAR - $number is numeric
+		comments=$(gh api --paginate "repos/${repo_slug}/issues/${number}/comments?per_page=100" \
+			--jq '.[].body // ""' 2>/dev/null) || continue
+		grep -Eq "$pattern" <<<"$comments" && return 0
+	done < <(printf '%s\n' "$issues_json" | jq -r '.[].number' 2>/dev/null)
+	return 1
+}
+
+# GH#41490: when `gate` failed, true only when the workflow at the run's commit
+# declares `gate` with `needs:` listing only scan jobs (it just aggregates them).
+# Lookup or parse failures return 1 (file as before).
+# Args: repo slug, workflow path, head sha
+gate_job_only_aggregates_scans() {
+	local repo_slug="$1" workflow_path="$2" head_sha="$3"
+	local needs="" content=""
+	[[ -n "$workflow_path" && "$head_sha" =~ ^[0-9a-f]{7,40}$ ]] || return 1
+	# NOSONAR - $repo_slug is a validated slug; $workflow_path comes from the Actions API
+	content=$(gh api -H "Accept: application/vnd.github.raw+json" \
+		"repos/${repo_slug}/contents/${workflow_path}?ref=${head_sha}" 2>/dev/null) || return 1
+	needs=$(awk '
+		/^  gate:[[:space:]]*$/ { in_gate = 1; in_needs = 0; next }
+		in_gate && /^  [A-Za-z0-9_-]+:/ { in_gate = 0; in_needs = 0 }
+		in_gate && /^    needs:/ {
+			in_needs = 1
+			line = $0; sub(/^    needs:[[:space:]]*/, "", line); gsub(/[][,"\047]/, " ", line)
+			n = split(line, parts, /[[:space:]]+/)
+			for (i = 1; i <= n; i++) if (parts[i] != "") print parts[i]
+			next
+		}
+		in_gate && in_needs && /^      -[[:space:]]/ { line = $0; sub(/^      -[[:space:]]*/, "", line); gsub(/["\047[:space:]]/, "", line); print line; next }
+		in_gate && in_needs && /^    [A-Za-z]/ { in_needs = 0 }
+	' <<<"$content")
+	[[ -n "$needs" ]] || return 1
+	grep -Evq '^(scan|scan-daily)$' <<<"$needs" && return 1
+	return 0
 }
 
 # Emit workflow-run events for one repo. Prints the updated run_logs_checked count.
@@ -1032,6 +1097,17 @@ emit_workflow_run_events() {
 			fi
 		fi
 		[[ "$group_superseded" == "true" ]] && continue
+		# GH#41490: scan-only failures already tracked on an open `scan` issue.
+		# Older runs of a group have no job list yet: classify each run on its own jobs.
+		local scan_jobs_json="$failed_jobs_json"
+		[[ "$scan_jobs_json" == "[]" ]] && scan_jobs_json=$(fetch_run_failed_job_names_json "$repo_slug" "$run_id")
+		if failed_jobs_scan_only "$scan_jobs_json" &&
+			{ ! jq -e 'index("gate")' <<<"$scan_jobs_json" >/dev/null 2>&1 ||
+				gate_job_only_aggregates_scans "$repo_slug" "$workflow_path" "$head_sha"; } &&
+			run_tracked_on_open_scan_issue "$repo_slug" "$run_id"; then
+			echo "emit_workflow_run_events: skip ${repo_slug} run ${run_id}: scan-only failure already tracked on an open scan issue (GH#41490)" >&2
+			continue
+		fi
 		local workflow_paths_json="[]"
 		if [[ -n "$workflow_path" ]]; then
 			workflow_paths_json=$(jq -cn --arg path "$workflow_path" '[$path]')
@@ -1414,6 +1490,11 @@ build_systemic_issue_body() {
 	local threshold="$3"
 
 	printf '%s\n' "$cluster_json" | jq -r "${JQ_ISSUE_BODY_SHARED_DEFS}"'
+		def workflow_files_scope($examples):
+			([$examples[] | (.affected_paths // [])[] | select(startswith(".github/workflows/"))] | unique) as $paths
+			| if ($paths | length) > 0 then
+				"\n### Files Scope\n" + ($paths | map("- `" + . + "`") | join("\n")) + "\n\n"
+			else "" end;
 		def qlty_empty_sarif_signature($check_name; $signature):
 			((($check_name // "") | test("Qlty[[:space:]]+Smell[[:space:]]+Threshold"; "i"))
 				 and (($signature // "") | test("empty[[:space:]-]*SARIF"; "i")));
@@ -1477,7 +1558,8 @@ build_systemic_issue_body() {
 		"- Regression or external dependency/toolchain break in the shared check path.\n\n" +
 		"## Proposed Systemic Fix\n" +
 		systemic_fix_guidance(.check_name; .signature) + "\n" +
-		"Signal tag: `gh-failure-miner:" + $pattern_id + "`\n"
+		"Signal tag: `gh-failure-miner:" + $pattern_id + "`\n" +
+		workflow_files_scope(.examples // [])
 	' --arg pattern_id "$pattern_id" --argjson threshold "$threshold"
 	return $?
 }
