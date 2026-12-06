@@ -257,11 +257,14 @@ _dispatch_disk_admission() {
 	local capacity_path="$3"
 	local repo_path="$4"
 	local capacity_rc=0 reserved_kb=0
+	local soft_policy="${AIDEVOPS_DISK_QUOTA_SOFT_POLICY:-block}"
+	# An unreadable ledger reads as 0 here; the locked admit fails closed.
 	reserved_kb=$(aidevops_disk_reservation_total_kb) || reserved_kb=0
-	AIDEVOPS_DISK_QUOTA_SOFT_POLICY="${AIDEVOPS_DISK_QUOTA_SOFT_POLICY:-block}" \
+	AIDEVOPS_DISK_QUOTA_SOFT_POLICY="$soft_policy" \
 		aidevops_worktree_capacity_check "$capacity_path" "$repo_path" "$reserved_kb" || capacity_rc=$?
 	if [[ "$capacity_rc" -eq 0 ]]; then
-		aidevops_disk_reservation_admit "${repo_slug}#${issue_number}" || capacity_rc=$?
+		AIDEVOPS_DISK_QUOTA_SOFT_POLICY="$soft_policy" \
+			aidevops_disk_reservation_admit "${repo_slug}#${issue_number}" || capacity_rc=$?
 		[[ "$capacity_rc" -ne 2 ]] || AIDEVOPS_DISK_CAPACITY_REASON="quota-reservation-unavailable"
 	fi
 	if [[ "$capacity_rc" -ne 0 ]]; then
@@ -273,8 +276,8 @@ _dispatch_disk_admission() {
 	fi
 	if [[ -n "${AIDEVOPS_DISK_RESERVATION_EPOCH:-}" ]]; then
 		_dispatch_disk_reservation_epoch="$AIDEVOPS_DISK_RESERVATION_EPOCH"
-		_dispatch_disk_reservation_kb="$AIDEVOPS_DISK_FOOTPRINT_KB"
-		echo "[dispatch_with_dedup] Disk reservation for #${issue_number} in ${repo_slug}: footprint=${AIDEVOPS_DISK_FOOTPRINT_KB}KB floor=${AIDEVOPS_DISK_FOOTPRINT_FLOOR_KB}KB admission_headroom=${AIDEVOPS_DISK_QUOTA_ADMISSION_HEADROOM_KB}KB already_reserved=${AIDEVOPS_DISK_RESERVED_KB}KB" >>"$LOGFILE"
+		_dispatch_disk_reservation_kb="$AIDEVOPS_DISK_RESERVATION_KB"
+		echo "[dispatch_with_dedup] Disk reservation for #${issue_number} in ${repo_slug}: reserved=${AIDEVOPS_DISK_RESERVATION_KB}KB footprint=${AIDEVOPS_DISK_FOOTPRINT_KB}KB floor=${AIDEVOPS_DISK_FOOTPRINT_FLOOR_KB}KB admission_headroom=${AIDEVOPS_DISK_QUOTA_ADMISSION_HEADROOM_KB}KB already_reserved=${AIDEVOPS_DISK_RESERVED_KB}KB" >>"$LOGFILE"
 	fi
 	return 0
 }

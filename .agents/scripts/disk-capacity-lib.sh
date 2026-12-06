@@ -31,6 +31,7 @@ AIDEVOPS_DISK_CAPACITY_SOURCE="filesystem"
 # grace period is still running (expired grace is "exhausted").
 # ADMISSION_HEADROOM_KB is the quota headroom admission actually uses: soft
 # headroom when a soft limit applies, otherwise hard headroom.
+_AIDEVOPS_DISK_REASON_SOFT_EXCEEDED="quota-soft-exceeded"
 _aidevops_disk_quota_reset() {
 	AIDEVOPS_DISK_QUOTA_STATE="unavailable"
 	AIDEVOPS_DISK_QUOTA_HEADROOM_KB=0
@@ -54,6 +55,7 @@ _aidevops_disk_admission_reset() {
 	AIDEVOPS_DISK_RESERVED_KB=0
 	AIDEVOPS_DISK_CAPACITY_WARNING=""
 	AIDEVOPS_DISK_RESERVATION_EPOCH=""
+	AIDEVOPS_DISK_RESERVATION_KB=0
 	return 0
 }
 _aidevops_disk_admission_reset
@@ -161,7 +163,9 @@ aidevops_disk_quota_snapshot() {
 		END {
 			if (exhausted) print "exhausted", 0, best_lim + 0, 0, soft_lim + 0, 0
 			else if (best_lim > 0) print "limited", best + 0, best_lim, sbest + 0, soft_lim + 0, soft_over + 0
-			else if (rows > 0) print "none", 0, 0, 0, 0, 0
+			# File-only quotas leave block headroom unbounded but keep the
+			# soft-overrun evidence so the block policy still refuses.
+			else if (rows > 0) print "none", 0, 0, 0, 0, soft_over + 0
 			else print "empty", 0, 0, 0, 0, 0
 		}') || return 0
 	read -r state headroom limit soft_headroom soft_limit soft_exceeded <<<"$parsed"
@@ -233,6 +237,9 @@ _aidevops_disk_quota_admission_select() {
 	# block: the check refuses outright; warn: keep hard headroom so an
 	# interactive session can still work while the account converges.
 	[[ "$AIDEVOPS_DISK_QUOTA_SOFT_EXCEEDED" -eq 0 ]] || return 0
+	# Soft headroom may come from another row (e.g. a group quota); never let
+	# it loosen a tighter hard headroom.
+	[[ "$AIDEVOPS_DISK_QUOTA_SOFT_HEADROOM_KB" -lt "$AIDEVOPS_DISK_QUOTA_HEADROOM_KB" ]] || return 0
 	AIDEVOPS_DISK_QUOTA_ADMISSION_HEADROOM_KB="$AIDEVOPS_DISK_QUOTA_SOFT_HEADROOM_KB"
 	_AIDEVOPS_DISK_QUOTA_ADMISSION_LIMIT_KB="$AIDEVOPS_DISK_QUOTA_SOFT_LIMIT_KB"
 	return 0
@@ -518,13 +525,14 @@ aidevops_worktree_capacity_check() {
 		AIDEVOPS_DISK_CAPACITY_REASON="below-minimum-percent"
 		return 1
 	fi
-	if [[ "$AIDEVOPS_DISK_QUOTA_STATE" == limited && "$AIDEVOPS_DISK_QUOTA_SOFT_EXCEEDED" -eq 1 ]]; then
+	# Soft overrun is only ever set for "limited" or file-only "none" rows.
+	if [[ "$AIDEVOPS_DISK_QUOTA_SOFT_EXCEEDED" -eq 1 ]]; then
 		case "$AIDEVOPS_DISK_QUOTA_SOFT_POLICY_EFFECTIVE" in
 		block)
-			AIDEVOPS_DISK_CAPACITY_REASON="quota-soft-exceeded"
+			AIDEVOPS_DISK_CAPACITY_REASON="$_AIDEVOPS_DISK_REASON_SOFT_EXCEEDED"
 			return 1
 			;;
-		warn) AIDEVOPS_DISK_CAPACITY_WARNING="quota-soft-exceeded" ;;
+		warn) AIDEVOPS_DISK_CAPACITY_WARNING="$_AIDEVOPS_DISK_REASON_SOFT_EXCEEDED" ;;
 		esac
 	fi
 	if [[ "$AIDEVOPS_DISK_CAPACITY_SOURCE" == quota && "$AIDEVOPS_DISK_CAPACITY_AVAILABLE_KB" -lt "$minimum_kb" ]]; then
@@ -659,18 +667,28 @@ _aidevops_disk_reservation_file() {
 }
 
 # Print the KB currently reserved by unexpired ledger entries (never < 0).
+# A missing ledger is a valid zero; an existing ledger that cannot be read
+# prints 0 and returns 1, so admission can fail closed instead of ignoring
+# reservations it cannot see.
 aidevops_disk_reservation_total_kb() {
 	local ledger="" now="" ttl="${AIDEVOPS_DISK_RESERVATION_TTL_SECONDS:-900}"
 	ledger=$(_aidevops_disk_reservation_file)
 	[[ "$ttl" =~ ^[0-9]+$ ]] || ttl=900
-	now=$(date +%s 2>/dev/null) || now=""
-	if [[ ! -r "$ledger" || ! "$now" =~ ^[0-9]+$ ]]; then
+	if [[ ! -e "$ledger" ]]; then
 		printf '0\n'
 		return 0
 	fi
-	awk -v now="$now" -v ttl="$ttl" '
+	now=$(date +%s 2>/dev/null) || now=""
+	if [[ ! -r "$ledger" || ! "$now" =~ ^[0-9]+$ ]]; then
+		printf '0\n'
+		return 1
+	fi
+	if ! awk -v now="$now" -v ttl="$ttl" '
 		$1 ~ /^[0-9]+$/ && $2 ~ /^-?[0-9]+$/ && $1 + ttl > now && $1 <= now + 60 { s += $2 }
-		END { if (s < 0) s = 0; printf "%d\n", s }' "$ledger" 2>/dev/null || printf '0\n'
+		END { if (s < 0) s = 0; printf "%d\n", s }' "$ledger" 2>/dev/null; then
+		printf '0\n'
+		return 1
+	fi
 	return 0
 }
 
@@ -684,7 +702,8 @@ _aidevops_disk_reservation_lock() {
 			continue
 		fi
 		attempt=$((attempt + 1))
-		[[ "$attempt" -lt 50 ]] || return 1
+		# 10s: covers a holder's bounded quota re-probe (default 5s).
+		[[ "$attempt" -lt 100 ]] || return 1
 		sleep 0.1
 	done
 	return 0
@@ -706,24 +725,56 @@ _aidevops_disk_reservation_prune() {
 	return 0
 }
 
+# Re-read quota headroom under the ledger lock so admission reflects usage
+# now (for example a failed candidate's leftover worktree), not the earlier
+# capacity check. Returns 0 when the quota still admits, 1 when the fresh
+# quota refuses (reason set) and 2 when it cannot be measured as limited.
+_aidevops_disk_reservation_refresh_quota() {
+	local mount_point="${AIDEVOPS_DISK_FILESYSTEM_MOUNT_POINT:-}"
+	[[ -n "$mount_point" ]] || return 2
+	aidevops_disk_quota_snapshot "$mount_point"
+	_aidevops_disk_quota_admission_select
+	case "$AIDEVOPS_DISK_QUOTA_STATE" in
+	limited) ;;
+	exhausted)
+		AIDEVOPS_DISK_CAPACITY_REASON="quota-exhausted"
+		return 1
+		;;
+	*) return 2 ;;
+	esac
+	if [[ "$AIDEVOPS_DISK_QUOTA_SOFT_EXCEEDED" -eq 1 && "$AIDEVOPS_DISK_QUOTA_SOFT_POLICY_EFFECTIVE" == block ]]; then
+		AIDEVOPS_DISK_CAPACITY_REASON="$_AIDEVOPS_DISK_REASON_SOFT_EXCEEDED"
+		return 1
+	fi
+	return 0
+}
+
 # GH#41726: atomically re-check and reserve the footprint measured by the
 # last successful aidevops_worktree_capacity_check (with repo_path). Under the
-# ledger lock: refuse with "quota-below-footprint" when the quota admission
-# headroom minus every unexpired reservation no longer covers the footprint
-# floor, otherwise append "+footprint". On success sets
-# AIDEVOPS_DISK_RESERVATION_EPOCH (pass it to
-# aidevops_disk_reservation_release); it stays empty when nothing needs
-# reserving. Call it directly, not in a subshell, so the refusal reason and
-# epoch reach the caller. Returns 0 when admitted or nothing needs
-# reserving, 1 when refused and 2 when the ledger is unavailable (callers
-# fail closed; the next cycle retries).
+# ledger lock it re-reads the quota, then refuses with
+# "quota-below-footprint" when the fresh admission headroom minus every
+# unexpired reservation no longer covers the footprint floor; otherwise it
+# appends "+footprint". An unknown footprint (probe failed or timed out)
+# reserves the floor instead, so concurrent candidates never share headroom.
+# On success sets AIDEVOPS_DISK_RESERVATION_EPOCH and
+# AIDEVOPS_DISK_RESERVATION_KB (pass both to
+# aidevops_disk_reservation_release); the epoch stays empty when nothing
+# needs reserving (quota-less hosts, or callers without repo_path). Call it
+# directly, not in a subshell, so the refusal reason and epoch reach the
+# caller. Returns 0 when admitted or nothing needs reserving, 1 when refused
+# and 2 when the ledger or quota is unavailable (callers fail closed; the
+# next cycle retries).
 aidevops_disk_reservation_admit() {
 	local label="${1:-dispatch}"
 	local ledger="" lock_dir="" now="" reserved_kb=0 rc=0
-	local footprint_kb="${AIDEVOPS_DISK_FOOTPRINT_KB:-0}"
+	local reserve_kb="${AIDEVOPS_DISK_FOOTPRINT_KB:-0}"
+	local floor_kb="${AIDEVOPS_DISK_FOOTPRINT_FLOOR_KB:-0}"
 	AIDEVOPS_DISK_RESERVATION_EPOCH=""
-	[[ "$footprint_kb" =~ ^[0-9]+$ && "$footprint_kb" -gt 0 ]] || return 0
+	AIDEVOPS_DISK_RESERVATION_KB=0
 	[[ "${AIDEVOPS_DISK_QUOTA_STATE:-}" == limited ]] || return 0
+	[[ "$floor_kb" =~ ^[0-9]+$ ]] || floor_kb=0
+	[[ "$reserve_kb" =~ ^[0-9]+$ && "$reserve_kb" -gt 0 ]] || reserve_kb="$floor_kb"
+	[[ "$reserve_kb" -gt 0 ]] || return 0
 	label=$(printf '%s' "$label" | tr -c 'A-Za-z0-9_.#/-' '_')
 	ledger=$(_aidevops_disk_reservation_file)
 	lock_dir="${ledger}.lock"
@@ -731,15 +782,21 @@ aidevops_disk_reservation_admit() {
 	[[ "$now" =~ ^[0-9]+$ ]] || return 2
 	mkdir -p "${ledger%/*}" 2>/dev/null || return 2
 	_aidevops_disk_reservation_lock "$lock_dir" || return 2
-	reserved_kb=$(aidevops_disk_reservation_total_kb)
-	[[ "$reserved_kb" =~ ^[0-9]+$ ]] || reserved_kb=0
-	AIDEVOPS_DISK_RESERVED_KB="$reserved_kb"
-	if [[ $((AIDEVOPS_DISK_QUOTA_ADMISSION_HEADROOM_KB - reserved_kb)) -lt "${AIDEVOPS_DISK_FOOTPRINT_FLOOR_KB:-0}" ]]; then
+	if ! reserved_kb=$(aidevops_disk_reservation_total_kb) || [[ ! "$reserved_kb" =~ ^[0-9]+$ ]]; then
+		rc=2
+	else
+		AIDEVOPS_DISK_RESERVED_KB="$reserved_kb"
+		_aidevops_disk_reservation_refresh_quota || rc=$?
+	fi
+	if [[ "$rc" -ne 0 ]]; then
+		:
+	elif [[ $((AIDEVOPS_DISK_QUOTA_ADMISSION_HEADROOM_KB - reserved_kb)) -lt "$floor_kb" ]]; then
 		AIDEVOPS_DISK_CAPACITY_REASON="quota-below-footprint"
 		rc=1
-	elif printf '%s %s %s\n' "$now" "$footprint_kb" "$label" >>"$ledger" 2>/dev/null; then
+	elif printf '%s %s %s\n' "$now" "$reserve_kb" "$label" >>"$ledger" 2>/dev/null; then
 		_aidevops_disk_reservation_prune "$ledger" "$now"
 		AIDEVOPS_DISK_RESERVATION_EPOCH="$now"
+		AIDEVOPS_DISK_RESERVATION_KB="$reserve_kb"
 	else
 		rc=2
 	fi
@@ -748,18 +805,22 @@ aidevops_disk_reservation_admit() {
 }
 
 # Release a reservation made by aidevops_disk_reservation_admit when the
-# admitted dispatch did not launch. Appends without the lock (a single short
-# O_APPEND write is atomic); a lost release only expires with the TTL.
+# admitted dispatch did not launch. Takes the ledger lock so a concurrent
+# prune cannot replace the file and drop this entry; if the lock cannot be
+# taken it still appends (a lost release only expires with the TTL).
 aidevops_disk_reservation_release() {
 	local epoch="$1"
-	local footprint_kb="$2"
+	local reserved_kb="$2"
 	local label="${3:-dispatch}"
-	local ledger=""
-	[[ "$epoch" =~ ^[0-9]+$ && "$footprint_kb" =~ ^[0-9]+$ && "$footprint_kb" -gt 0 ]] || return 0
+	local ledger="" lock_dir="" locked=0
+	[[ "$epoch" =~ ^[0-9]+$ && "$reserved_kb" =~ ^[0-9]+$ && "$reserved_kb" -gt 0 ]] || return 0
 	label=$(printf '%s' "$label" | tr -c 'A-Za-z0-9_.#/-' '_')
 	ledger=$(_aidevops_disk_reservation_file)
 	[[ -f "$ledger" ]] || return 0
-	printf '%s -%s %s\n' "$epoch" "$footprint_kb" "$label" >>"$ledger" 2>/dev/null || true
+	lock_dir="${ledger}.lock"
+	_aidevops_disk_reservation_lock "$lock_dir" && locked=1
+	printf '%s -%s %s\n' "$epoch" "$reserved_kb" "$label" >>"$ledger" 2>/dev/null || true
+	[[ "$locked" -eq 0 ]] || rmdir "$lock_dir" 2>/dev/null || true
 	return 0
 }
 
@@ -773,7 +834,7 @@ aidevops_worktree_cleanup_headroom_low() {
 	[[ "$cleanup_percent" =~ ^[0-9]+$ && "$cleanup_percent" -le 100 ]] || cleanup_percent=15
 	[[ "$AIDEVOPS_DISK_CAPACITY_REASON" == available ]] || return 1
 	# GH#41726: an admitted-with-warning soft-quota overrun is still pressure.
-	[[ "${AIDEVOPS_DISK_CAPACITY_WARNING:-}" == quota-soft-exceeded ]] && return 0
+	[[ "${AIDEVOPS_DISK_CAPACITY_WARNING:-}" == "$_AIDEVOPS_DISK_REASON_SOFT_EXCEEDED" ]] && return 0
 	[[ "$AIDEVOPS_DISK_CAPACITY_AVAILABLE_KB" -lt "$cleanup_kb" ]] && return 0
 	[[ $((AIDEVOPS_DISK_CAPACITY_AVAILABLE_KB * 100)) -lt $((AIDEVOPS_DISK_CAPACITY_TOTAL_KB * cleanup_percent)) ]] && return 0
 	return 1

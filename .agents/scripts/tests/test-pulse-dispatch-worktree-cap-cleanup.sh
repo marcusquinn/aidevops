@@ -97,6 +97,13 @@ aidevops_worktree_capacity_check() {
 	AIDEVOPS_DISK_CAPACITY_REASON=available
 	return 0
 }
+# The locked quota re-probe is covered by test-disk-capacity-lib.sh; here the
+# stubbed snapshot above stays authoritative.
+SEEN_ADMIT_POLICY=""
+_aidevops_disk_reservation_refresh_quota() {
+	SEEN_ADMIT_POLICY="${AIDEVOPS_DISK_QUOTA_SOFT_POLICY:-}"
+	return 0
+}
 unset AIDEVOPS_DISK_QUOTA_SOFT_POLICY
 _dispatch_disk_reservation_epoch=""
 _dispatch_disk_reservation_kb=0
@@ -105,7 +112,7 @@ for candidate in 1 2 3 4; do
 	_dispatch_disk_admission "$candidate" owner/repo "$TEST_ROOT" /repo/main
 	[[ -n "$_dispatch_disk_reservation_epoch" && "$_dispatch_disk_reservation_kb" == 6920601 ]]
 done
-[[ "$SEEN_SOFT_POLICY" == block && "$SEEN_REPO" == /repo/main && "$SEEN_RESERVED" == $((6920601 * 3)) ]]
+[[ "$SEEN_SOFT_POLICY" == block && "$SEEN_ADMIT_POLICY" == block && "$SEEN_REPO" == /repo/main && "$SEEN_RESERVED" == $((6920601 * 3)) ]]
 [[ "$(aidevops_disk_reservation_total_kb)" == $((6920601 * 4)) ]]
 LAUNCHES_BEFORE_REFUSAL="$LAUNCHES"
 AIDEVOPS_DISPATCH_PRESSURE_CLEANUP_STARTED=0
