@@ -16,14 +16,56 @@ The re-bind is deliberately narrow and fails closed otherwise:
   every launch carries a valid boot ID different from the current boot, so
   the device change is explained by a reboot and no owner can survive it;
 - no stored receipt binds the old worktree identity (those stay as evidence).
+
+GH#41677: macOS also renumbers APFS ``st_dev`` at boot, but has no
+``/proc`` boot ID, and legacy-guards creation records and producer journals
+carry no launches. For those, "recorded in an earlier boot" is proven by
+time: the record (or journal) predates the current boot's start time. The
+same device-only rule applies, and an unreadable boot time keeps the refusal.
 """
 
+import re
+import subprocess  # nosec B404 -- fixed sysctl argv only, never a shell
+import sys
 import time
 
 import worktree_lifetime_owner as owner
 
 STABLE_FIELDS = ("path", "admin", "common")
 INODE_FIELDS = ("source_inode", "admin_inode")
+JOURNAL_FIELDS = ("directory_inode", "output_inode")
+SYSCTL = "/usr/sbin/sysctl"
+
+
+def boot_epoch():
+    """Return the current boot's start time in epoch seconds.
+
+    Linux reads ``/proc/stat`` ``btime``; macOS reads ``kern.boottime``
+    ``sec = N`` (never the trailing ``usec``). Raises when unknown.
+    """
+    if sys.platform.startswith("linux"):
+        with open("/proc/stat", encoding="ascii") as stream:
+            for line in stream:
+                if line.startswith("btime "):
+                    return int(line.split()[1])
+        raise ValueError("missing Linux boot time")
+    if sys.platform != "darwin":
+        raise OSError("boot time unsupported on this platform")
+    output = subprocess.check_output([SYSCTL, "-n", "kern.boottime"], text=True,  # nosec B603
+                                     stderr=subprocess.DEVNULL, timeout=5)
+    match = re.search(r"\bsec = (\d+)", output)
+    if match is None:
+        raise ValueError("unparseable kern.boottime")
+    return int(match.group(1))
+
+
+def _epoch(reader):
+    """Boot time from reader, or None so callers fail closed."""
+    try:
+        value = reader()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
 
 def _split_inode(value):
@@ -92,8 +134,66 @@ def rebind(record, observed, boot_reader=owner.boot_id):
     return True
 
 
-def require_identity(record, observed, boot_reader=owner.boot_id):
+def legacy_previous_boot(record, observed, epoch_reader=None):
+    """GH#41677: accept a legacy-guards identity renumbered by a reboot.
+
+    Legacy records (macOS creation) have no launches, so the boot-ID rule never
+    applies. Accept only a device-only change of a record created before the
+    current boot. The record is not mutated: sealed proofs compare it with the
+    database row byte for byte.
+    """
+    if record.get("backend") != "legacy-guards" or "manager" in record or "launches" in record:
+        return False
+    created = record.get("created_at")
+    if isinstance(created, bool) or not isinstance(created, (int, float)):
+        return False
+    if not _device_only_change(record.get("identity"), observed):
+        return False
+    epoch = _epoch(epoch_reader or boot_epoch)
+    return epoch is not None and created < epoch
+
+
+def rebind_journal_devices(directory, record, epoch_reader=None):
+    """GH#41677: re-bind a producer journal written before a device renumbering.
+
+    The caller holds the transaction's exclusive operation lock. The live
+    transaction directory must keep its inode number on the device of its
+    parent; the journal must predate the current boot; and every identity the
+    restore sweep compares (``directory_inode``, ``output_inode`` and the
+    pending ``canonical_restore`` ``*_inode`` fields) must name that one old
+    device. Only the device component is rewritten, in memory: later checks
+    still compare each inode number with the live object, and the record is
+    persisted only by an existing reclaim transition. Returns True after a
+    re-bind; otherwise the record is untouched.
+    """
+    recorded = _split_inode(record.get("directory_inode"))
+    live = directory.lstat()
+    if recorded is None or recorded[1] != str(live.st_ino) or recorded[0] == str(live.st_dev):
+        return False
+    if directory.parent.lstat().st_dev != live.st_dev:
+        return False
+    fields = [(record, key) for key in JOURNAL_FIELDS if key in record]
+    receipt = record.get("canonical_restore")
+    if isinstance(receipt, dict):
+        fields += [(receipt, key) for key in sorted(receipt) if key.endswith("_inode")]
+    values = [_split_inode(holder[key]) for holder, key in fields]
+    if any(value is None or value[0] != recorded[0] for value in values):
+        return False
+    epoch = _epoch(epoch_reader or boot_epoch)
+    if epoch is None or (directory / "journal.json").lstat().st_mtime >= epoch:
+        return False
+    for (holder, key), value in zip(fields, values):
+        holder[key] = f"{live.st_dev}:{value[1]}"
+    record.setdefault("identity_rebinds", []).append(
+        {"reason": "device-renumbered-across-boot", "from_device": recorded[0],
+         "to_device": str(live.st_dev), "boot_epoch": epoch, "at": time.time()})
+    return True
+
+
+def require_identity(record, observed, boot_reader=owner.boot_id, epoch_reader=None):
     """Shared admission check: same generation, or a proven device re-bind."""
     if record.get("identity") == observed:
+        return
+    if legacy_previous_boot(record, observed, epoch_reader):
         return
     owner.require(rebind(record, observed, boot_reader), "worktree generation changed")

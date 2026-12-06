@@ -21,6 +21,7 @@ import sys
 import time
 
 from worktree_lifetime_archive import inode, require
+from worktree_lifetime_rebind import rebind_journal_devices
 from worktree_recovery_migration_state import load, publish
 from worktree_recovery_partials import transaction_directory
 from worktree_recovery_restore_slot_guard import require_sweep_reclaimable
@@ -102,6 +103,8 @@ def reclaim_transaction(directory, apply, results):
     receipt = pending_receipt(record)
     if receipt is None:
         return
+    # GH#41677: a reboot may renumber st_dev; re-bind (in memory) only that proven case.
+    rebind_journal_devices(directory, record)
     require(record["directory_inode"] == inode(directory), "producer:reservation-changed")
     name = receipt["slot"]
     require(Path(name).name == name and name.startswith(".restore-"), "restore-proof:unsafe-slot")
