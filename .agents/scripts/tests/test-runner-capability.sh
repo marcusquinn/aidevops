@@ -593,6 +593,26 @@ exit 0
     print('PASS different cycles reuse host names and timestamps without value bytes')
     passed += 1
 
+    # GH#41615: a refill-only run has no _PULSE_CYCLE_ID but a per-run key, which
+    # reuses fresh host entries; with neither, every name is checked directly.
+    def refill_check(key):
+        return subprocess.run(['bash', '-c', 'source "$1/runner-capability-helper.sh"; '
+                               'unset _PULSE_CYCLE_ID; _RUNNER_CAPABILITY_REFILL_CYCLE_ID="$4"; '
+                               'runner_capability_check "$2" "$3" fresh',
+                               'fixture', str(scripts), str(repo),
+                               json.dumps({'body': 'requires-secrets: GOOD, OTHER'}), key],
+                              env=host_env, capture_output=True, text=True)
+
+    calls.write_text('')
+    result = refill_check('refill-20261206T000000Z-1')
+    assert result.returncode == 0 and 'reused=2 checked=0' in result.stderr, result
+    assert not calls.read_text(), calls.read_text()
+    result = refill_check('')
+    assert result.returncode == 0 and 'reused=' not in result.stderr, result
+    assert calls.read_text().splitlines() == ['GOOD', 'OTHER'], calls.read_text()
+    print('PASS refill-only run key reuses host entries without a pulse cycle ID')
+    passed += 1
+
     verified_at = time.time() - 59
     host_file.write_text(json.dumps({'GOOD': verified_at, 'OTHER': verified_at}))
     result = host_check('host-original-ttl', {'AIDEVOPS_RUNNER_CAPABILITY_READABLE_TTL_SECONDS': '60'})
