@@ -536,8 +536,24 @@ _ruleset_targets_default_branch() {
 	local detail="$1"
 	local default_branch="$2"
 
-	local include_patterns pattern
+	local include_patterns exclude_patterns pattern
 	include_patterns=$(jq -r '.conditions.ref_name.include // [] | .[]' <<<"$detail" 2>/dev/null) || return 1
+	exclude_patterns=$(jq -r '.conditions.ref_name.exclude // [] | .[]' <<<"$detail" 2>/dev/null) || return 1
+
+	# Excludes take precedence over includes.
+	local default_ref="refs/heads/${default_branch}"
+	while IFS= read -r pattern; do
+		[[ -z "$pattern" ]] && continue
+		case "$pattern" in
+		"$default_ref" | "$RULESET_DEFAULT_BRANCH_TOKEN" | "$RULESET_ALL_BRANCHES_TOKEN")
+			return 1
+			;;
+		esac
+		# shellcheck disable=SC2254 # ruleset glob pattern is intentional
+		case "$default_ref" in
+		$pattern) return 1 ;;
+		esac
+	done <<<"$exclude_patterns"
 
 	while IFS= read -r pattern; do
 		[[ -z "$pattern" ]] && continue
@@ -569,6 +585,8 @@ _default_branch_ruleset_details() {
 	while IFS= read -r id; do
 		[[ -z "$id" ]] && continue
 		detail=$(gh api "repos/${slug}/rulesets/${id}" 2>/dev/null) || continue
+		# Only branch-target rulesets protect a branch (skip tag/push targets).
+		[[ "$(jq -r '.target // "branch"' <<<"$detail" 2>/dev/null)" == "branch" ]] || continue
 		_ruleset_targets_default_branch "$detail" "$default_branch" || continue
 		jq -c '.' <<<"$detail" 2>/dev/null || true
 	done <<<"$active_ids"

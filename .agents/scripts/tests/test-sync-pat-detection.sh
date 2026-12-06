@@ -574,6 +574,38 @@ else
 	fail "Advisory fired despite rulesets not matching default branch"
 fi
 
+# Test 11b: ruleset excluding the default branch — no advisory
+printf '\n%sTest 11b: Ruleset include ~ALL with default branch excluded — no advisory%s\n' "$TEST_BLUE" "$TEST_NC"
+reset_state
+STUB_PROTECTION_RESPONSE=""
+STUB_RULESETS_LIST="$RULESETS_LIST_WITH_ACTIVE"
+STUB_RULESET_DETAIL='{"target":"branch","conditions":{"ref_name":{"include":["~ALL"],"exclude":["refs/heads/main"]}},"rules":[{"type":"pull_request"}]}'
+STUB_SECRET_RESPONSE=""
+
+check_sync_pat "$FAKE_REPO"
+
+if [[ ! -f "$ADVISORY_PATH" ]]; then
+	pass "No advisory when ruleset excludes the default branch"
+else
+	fail "Advisory fired despite default branch being excluded"
+fi
+
+# Test 11c: tag-target ruleset — no advisory
+printf '\n%sTest 11c: Tag-target ruleset including ~ALL — no advisory%s\n' "$TEST_BLUE" "$TEST_NC"
+reset_state
+STUB_PROTECTION_RESPONSE=""
+STUB_RULESETS_LIST="$RULESETS_LIST_WITH_ACTIVE"
+STUB_RULESET_DETAIL='{"target":"tag","conditions":{"ref_name":{"include":["~ALL"]}},"rules":[{"type":"pull_request"}]}'
+STUB_SECRET_RESPONSE=""
+
+check_sync_pat "$FAKE_REPO"
+
+if [[ ! -f "$ADVISORY_PATH" ]]; then
+	pass "No advisory for tag-target ruleset"
+else
+	fail "Advisory fired for tag-target ruleset"
+fi
+
 # =============================================================================
 # Test 12: Protected branch with Actions PR creation enabled — no PAT needed
 # =============================================================================
