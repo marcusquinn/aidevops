@@ -6,7 +6,7 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { patchTargetPaths } from "./worker-write-fence.mjs";
 import { isApplyPatchMutationTool, isDirectFileMutationTool } from "./quality-hooks-git-safety.mjs";
-import { parsePolicyPayload, runPolicyHelper } from "./quality-hooks-policy-runner.mjs";
+import { parsePolicyPayload, runPolicyHelper, transientPolicyTimeoutError } from "./quality-hooks-policy-runner.mjs";
 import { runtimeOwner } from "./runtime-owner.mjs";
 import { emitToast } from "./greeting-toast.mjs";
 
@@ -127,6 +127,9 @@ export function admitToolOwner({ scriptsDir, repositoryDir, input, output, bash,
     if (reason === "explicit-schema-upgrade-required") {
       throw new Error(`BLOCKED: explicit-schema-upgrade-required; schema-1 observe-only compatibility requires an unmarked linked worktree and valid observation store. Inspect with ${inspectionCommand}; coordinate all older clients before any explicit schema upgrade. No production upgrade command is installed; never reset or downgrade live state`);
     }
+    // Fail closed (nothing admitted) but report host-load timeouts as transient,
+    // matching the other policy gates; the refused call may be read-only.
+    if (reason === "helper-timeout") throw transientPolicyTimeoutError("lifecycle owner admission");
     if (REASON_GUIDANCE[reason]) {
       throw new Error(`BLOCKED: ${reason}; ${REASON_GUIDANCE[reason]}`);
     }

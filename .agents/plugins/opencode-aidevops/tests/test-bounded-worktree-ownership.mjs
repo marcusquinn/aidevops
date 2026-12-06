@@ -180,7 +180,7 @@ test("bounded admission refuses contention past the deadline with the original e
 test("bounded admission never retries non-contention refusals and denies invalid waits", async () => {
   const clock = contentionClock();
   let attempts = 0;
-  const other = new Error("BLOCKED: lifecycle owner admission is unavailable (helper-timeout); no write authorized");
+  const other = new Error("BLOCKED: lifecycle owner admission is unavailable (helper-unavailable); no write authorized");
   await assert.rejects(admitWithContentionWait(() => { attempts += 1; throw other; },
     clock.options("30")), (error) => error === other);
   assert.equal(attempts, 1);
