@@ -1,0 +1,70 @@
+object 79228cf73d633a5c50c3645207f2e64a7cf38e0f
+type commit
+tag v3.39.340
+tagger marcusquinn <6428977+marcusquinn@users.noreply.github.com> 1796589258 +0000
+
+Release v3.39.340 - AI DevOps Framework
+
+Aidevops-Version: 3.39.340
+Aidevops-Source-PR: 41759
+Aidevops-Source-Merge: 61255135e607190cab1838426e44a199ae2f195a
+Aidevops-Snapshot-Base: 118e827e9983087d9c9be8085e65707d9cfdc26c
+Aidevops-Aggregated-Source: 41588@32c2fe6749b0dbe3107908c8e0bf327b5fdab6f2
+Aidevops-Aggregated-Source: 41610@303f6a246faec0ca26fa96ed749600bafac6605b
+Aidevops-Aggregated-Source: 41614@77c17b5786078d3bf53631322b0211c5e91f95a8
+Aidevops-Aggregated-Source: 41623@6b0c220b26447d5b729f1a2079833017ee16ae69
+Aidevops-Aggregated-Source: 41632@7234003c49d03cde84cb91dbad6ef94021f8ab92
+Aidevops-Aggregated-Source: 41642@711c45af19065825c30e050897083b1f2f605fcb
+Aidevops-Aggregated-Source: 41647@f6c311a39094ba888142e38585d04df558dabd81
+Aidevops-Aggregated-Source: 41652@3f1aafffa6573e37ea4f485951c8bc2e6f5846e4
+Aidevops-Aggregated-Source: 41653@06c28af8eadb458f4702db1440eb6d73f042ce7c
+Aidevops-Aggregated-Source: 41655@3e0b9bc9f2e79dc35e3a60c21e1615b930bf686f
+Aidevops-Aggregated-Source: 41657@079c602078ba7ba8a8bd47ea826be2d16d998ec2
+Aidevops-Aggregated-Source: 41659@5bae6417abab54a981d67bbb01bdec6156b6c0c5
+Aidevops-Aggregated-Source: 41662@bdefa808e18eb91fe7c73c1dca589a8060baff07
+Aidevops-Aggregated-Source: 41665@1616e8ea030f9610bee8336a74f78093d3176760
+Aidevops-Aggregated-Source: 41667@05f2ded13a85b67cd39c947fd9efed318697fc43
+Aidevops-Aggregated-Source: 41668@a76754ce43c4168814d622ee58fa1d2b12011b41
+Aidevops-Aggregated-Source: 41674@6a6489e79e0ae748f03606239080b7cc3a2e2801
+Aidevops-Aggregated-Source: 41675@18cc2ef3c66c3c384d684984e9329d9bc08f4a79
+Aidevops-Aggregated-Source: 41676@4277bcc0a381e4892e85c3d0a46a105e9d13bb72
+Aidevops-Aggregated-Source: 41678@a80e06153a49f4e6cd515bf0238b5b681c320553
+Aidevops-Aggregated-Source: 41679@bff5d06f2e4dac5b7d50adcfbadfe89f33147533
+Aidevops-Aggregated-Source: 41683@c7457f2033deeb6a3b2d27f85c17c9a44143aac5
+Aidevops-Aggregated-Source: 41684@6b285159c34ea1442a06c898eaee94f0b9aa4a79
+Aidevops-Aggregated-Source: 41687@7954d92247182ee0fca0dc5b76948477a64386e9
+Aidevops-Aggregated-Source: 41689@f0a51c71041836794609e3013531a672e0e4902d
+Aidevops-Aggregated-Source: 41690@b0d76176c1b9e6982613aa9c6f2ba9b8a33b0210
+Aidevops-Aggregated-Source: 41691@87b2e1086da8f2b719755a3ca17625072aecbcf7
+Aidevops-Aggregated-Source: 41693@14957375b266c8c6405e0e1b7d82af942c3f5de4
+Aidevops-Aggregated-Source: 41697@2cf8a210b033380b90881f05f3dacd9a9be7f9e1
+Aidevops-Aggregated-Source: 41704@1d0824c497b25cf2fd1d168067d8350f189997c0
+Aidevops-Aggregated-Source: 41705@e60bbd51cd8e846540974367ef7e9147e4edb9a2
+Aidevops-Aggregated-Source: 41706@d25aac5b3baf26812e41d1f515cfab3b803275f8
+Aidevops-Aggregated-Source: 41707@7d2f143fb3c143aba41bff9889a50aba68f85500
+Aidevops-Aggregated-Source: 41709@ad746fcbb48293665d2f1739a07be957fc2fb60c
+Aidevops-Aggregated-Source: 41711@13b35f77933d6e7e987f8150f31f657effa01ee5
+Aidevops-Aggregated-Source: 41713@747ba6cda6e40fe1fda05c43bde783aa432c4250
+Aidevops-Aggregated-Source: 41714@d3d958068f5b5b2f2283168d9acd0fee43253ed9
+Aidevops-Aggregated-Source: 41721@1cab2b69f375a59bf84a1c863cc7c0645fc5d983
+Aidevops-Aggregated-Source: 41722@6e1974a0493c5b07bea70da53cf6e91e5610067e
+Aidevops-Aggregated-Source: 41724@419e2b7c11a3d89b8aecc87fc306d5dc6fca6ae0
+Aidevops-Aggregated-Source: 41725@64677bdd5d478799b03cd8070dd08d4345f18f05
+Aidevops-Aggregated-Source: 41738@312875ec51d98e0436130a59b3ff4ff16b17c7be
+Aidevops-Aggregated-Source: 41741@31fdfb3ad27bcc41f3f7d5555213931324db2ed5
+Aidevops-Aggregated-Source: 41742@094e5af48982559c810374a0c0d5068a9b1055b2
+Aidevops-Aggregated-Source: 41745@83fa2ebfc198a2d486850f90834a90b695563a9b
+Aidevops-Aggregated-Source: 41746@050bb3d645b81281ce943b77cbc1fa7437166d08
+Aidevops-Aggregated-Source: 41750@127b5a227c22ea1ce96c4fe39c93667771a903a8
+Aidevops-Aggregated-Source: 41751@b89ee1dccbad6bc6725ffe681b1a4f4078d44b86
+Aidevops-Aggregated-Source: 41752@7ea88967c4f381a1873da747de984253ede8e279
+Aidevops-Aggregated-Source: 41756@d2c20b4af2b8849918672a704f19a48119c24ae6
+Aidevops-Aggregated-Source: 41757@4d3d8572f0f15c665472bb095c78f6d191ef791e
+Aidevops-Aggregated-Source: 41758@ffe8657f92484811c237aab50b31ed03737709ac
+Aidevops-Aggregated-Source: 41759@61255135e607190cab1838426e44a199ae2f195a
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg5IliwL42sBxfqQz9UN/AwvOgBI
+tXO/S10O+PgxbPV78AAAADZ2l0AAAAAAAAAAZzaGE1MTIAAABTAAAAC3NzaC1lZDI1NTE5
+AAAAQHd1NQgwStkZcdRtXhgJTTVisCIuxM6t5KZdJt/9xDFgLZx2CUFlGjr/dyUFAjyRxh
+vIztP0pAG+zwdRT+/P1gQ=
+-----END SSH SIGNATURE-----
