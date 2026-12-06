@@ -117,8 +117,8 @@ function buildRest(context, writes, readErrors) {
       return {data: {}};
     }
     if (id === 'issues.listLabelsOnIssue' && context.freshNumber !== null
-      && (request?.owner ?? context.repo.owner) === context.repo.owner
-      && (request?.repo ?? context.repo.repo) === context.repo.repo
+      && String(request?.owner ?? context.repo.owner).toLowerCase() === context.repo.owner.toLowerCase()
+      && String(request?.repo ?? context.repo.repo).toLowerCase() === context.repo.repo.toLowerCase()
       && Number(request && request.issue_number) === context.freshNumber) {
       return {data: []};
     }
