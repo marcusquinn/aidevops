@@ -49,7 +49,7 @@ _pm_resolve_superseded_original_issue() {
 _pm_pr_body_is_todo_projection() {
 	local body="$1"
 	case "$body" in
-	*"<!-- aidevops:planning-publication:v1 "* | *"<!-- aidevops:issue-sync-todo-pr -->"* | *"<!-- aidevops:pulse-todo-handoff id="*) return 0 ;;
+	*"<!-- aidevops:planning-publication:v1 "* | *"<!-- aidevops:issue-sync-todo-pr -->"* | *"<!-- aidevops:pulse-todo-handoff id="* | *"<!-- aidevops:pulse-todo-archive id="*) return 0 ;;
 	esac
 	return 1
 }

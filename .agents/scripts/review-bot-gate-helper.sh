@@ -115,6 +115,8 @@ RBG_ISSUE_SYNC_PR_MARKER="<!-- aidevops:issue-sync-todo-pr -->"
 # Pulse protected-default TODO handoff (pulse-todo-publication.sh): the branch
 # suffix is the first 16 hex characters of the snapshot-derived handoff ID.
 RBG_PULSE_TODO_HANDOFF_BRANCH_PREFIX="aidevops/pulse-todo-"
+# GH#41658: monthly TODO archive handoff (pulse-todo-publication.sh).
+RBG_PULSE_TODO_ARCHIVE_BRANCH_PREFIX="aidevops/pulse-todo-archive-"
 
 # Rate-limit / quota notice patterns — entries that indicate the bot tried to
 # review but was capacity-constrained. Used by grace-period logic
@@ -787,6 +789,41 @@ _rbg_is_pulse_todo_handoff_pr_metadata() {
 	' <<<"$pr_metadata_json" >/dev/null 2>&1
 }
 
+# GH#41658: Pulse TODO archive handoff PRs use their own branch prefix and
+# marker; the marker ID prefix must equal the branch suffix. Live permission and
+# archive-conservation evidence are checked in review-bot-gate-trust.sh.
+_rbg_is_pulse_todo_archive_pr_metadata() {
+	local repo="$1"
+	local pr_metadata_json="$2"
+	local expected_head_sha="$3"
+
+	[[ -n "$repo" && -n "$pr_metadata_json" && -n "$expected_head_sha" ]] || return 1
+	command -v jq >/dev/null 2>&1 || return 1
+	#aidevops:trust-boundary -- GH#41658: same exact-head, same-repository and
+	# deterministic-ID binding as the ref handoff, with the archive marker.
+	jq -e \
+		--arg repo "$repo" \
+		--arg user_type User \
+		--arg prefix "$RBG_PULSE_TODO_ARCHIVE_BRANCH_PREFIX" \
+		--arg expected_head "$expected_head_sha" '
+		try (
+			(.user.login | type == "string" and length > 0) and
+			.user.type == $user_type and
+			.head.repo.full_name == $repo and
+			.base.repo.full_name == $repo and
+			.head.sha == $expected_head and
+			(.head.ref | type == "string" and startswith($prefix)) and
+			(
+				(.head.ref | ltrimstr($prefix)) as $suffix |
+				([.body | scan("<!-- aidevops:pulse-todo-archive id=([0-9a-f]{40}) -->") | .[0]] | unique) as $ids |
+				($suffix | test("^[0-9a-f]{16}$")) and
+				($ids | length) == 1 and
+				($ids[0][0:16] == $suffix)
+			)
+		) catch false
+	' <<<"$pr_metadata_json" >/dev/null 2>&1
+}
+
 # Live evidence shared by account-authored generated TODO PRs: the author must
 # hold maintainer-equivalent permission now, and the complete changed-file set
 # must be exactly TODO.md. With allow_added_briefs=1 (Pulse handoff only), the
@@ -829,6 +866,16 @@ do_is_trusted_issue_sync_pr() {
 		return 0
 	elif [[ "$handoff_trust_rc" -eq 2 ]]; then
 		echo "ERROR: Could not establish live account permission or complete changed-file evidence for Pulse TODO handoff trust classification." >&2
+		return 2
+	fi
+	# GH#41658: monthly archive handoff, verified by row conservation.
+	local archive_trust_rc=0
+	_rbg_is_trusted_pulse_todo_archive_pr "$pr_number" "$repo" "$pr_metadata_json" "$expected_head_sha" || archive_trust_rc=$?
+	if [[ "$archive_trust_rc" -eq 0 ]]; then
+		echo "TRUSTED"
+		return 0
+	elif [[ "$archive_trust_rc" -eq 2 ]]; then
+		echo "ERROR: Could not establish live account permission or archive evidence for Pulse TODO archive trust classification." >&2
 		return 2
 	fi
 	echo "UNTRUSTED"

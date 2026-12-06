@@ -264,7 +264,7 @@ for _i in "${!METRICS[@]}"; do
 		case "$_metric" in
 		function-complexity) printf '    function-complexity: shell functions must be <= 100 lines\n' >&2 ;;
 		nesting-depth)       printf '    nesting-depth: shell files must have max nesting depth <= 8\n' >&2 ;;
-		file-size)           printf '    file-size: Markdown must be <= 1000 lines at root / 500 elsewhere; README.md exempt\n' >&2 ;;
+		file-size)           printf '    file-size: Markdown must be <= 1000 lines at root / 500 elsewhere; README.md and todo/done/ archives exempt\n' >&2 ;;
 		esac
 		printf '\n' >&2
 		if [[ "$_metric" == "file-size" ]]; then

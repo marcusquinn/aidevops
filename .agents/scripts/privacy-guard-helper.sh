@@ -1505,6 +1505,59 @@ privacy_scan_diff() {
 }
 
 #######################################
+# Append <path> at the verified public tip to <out>; print "1" when it exists.
+# A read failure returns 2 so callers stay fail-closed.
+_privacy_append_public_blob() {
+	local public_head="$1"
+	local path="$2"
+	local out="$3"
+	local entry=""
+	entry=$(git ls-tree "$public_head" -- ":(literal)$path" 2>/dev/null) || return 2
+	[[ -n "$entry" ]] || return 0
+	git show "${public_head}:${path}" >>"$out" 2>/dev/null || return 2
+	printf '1\n'
+	return 0
+}
+
+#######################################
+# Print the TODO.md a todo/done/YYYY-MM.md archive file receives rows from.
+_privacy_archive_source_path() {
+	local path="$1"
+	local dir="${path%/*}"
+	[[ "$path" == */*.md ]] || return 1
+	case "$dir" in
+	todo/done) printf 'TODO.md\n' ;;
+	*/todo/done) printf '%s/TODO.md\n' "${dir%/todo/done}" ;;
+	*) return 1 ;;
+	esac
+	return 0
+}
+
+#######################################
+# Write the verified public lines that additions to <path> may repeat to <out>;
+# print a non-empty marker when any exist. Read failures return 2.
+# #aidevops:trust-boundary — GH#41673: todo-archive-helper.sh moves closed rows
+# verbatim out of TODO.md, so a todo/done/ archive file also matches its sibling
+# TODO.md at the same verified public tip. No other file borrows another file's
+# public lines, and a row that was never public is still scanned.
+_privacy_load_public_lines() {
+	local public_head="$1"
+	local path="$2"
+	local out="$3"
+	local present="" archived="" source_path=""
+	: >"$out" || return 2
+	present=$(_privacy_append_public_blob "$public_head" "$path" "$out") || return 2
+	if source_path=$(_privacy_archive_source_path "$path"); then
+		# Keep both files' line boundaries distinct for exact-line matching.
+		printf '\n' >>"$out" || return 2
+		archived=$(_privacy_append_public_blob "$public_head" "$source_path" "$out") || return 2
+		present="${present}${archived}"
+	fi
+	printf '%s\n' "$present"
+	return 0
+}
+
+#######################################
 # Replace already-public additions with context lines, preserving line counters.
 # Quoted/unrecognized paths receive no exemption. Blob bytes stay in a file so
 # shell command substitution cannot remove NUL bytes and create false matches.
@@ -1529,11 +1582,7 @@ _privacy_exclude_public_lines() {
 		elif [[ "$in_hunk" -eq 1 && "$line" == "+"* ]]; then
 			if [[ -n "$current_file" ]]; then
 				if [[ "$loaded" -eq 0 ]]; then
-					if ! public_tree=$(git ls-tree "$public_head" -- ":(literal)$current_file" 2>/dev/null); then
-						rm -rf "$scratch"
-						return 2
-					fi
-					if [[ -n "$public_tree" ]] && ! git show "${public_head}:${current_file}" >"${scratch}/blob" 2>/dev/null; then
+					if ! public_tree=$(_privacy_load_public_lines "$public_head" "$current_file" "${scratch}/blob"); then
 						rm -rf "$scratch"
 						return 2
 					fi
