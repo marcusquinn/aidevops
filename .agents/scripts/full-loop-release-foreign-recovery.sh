@@ -5,6 +5,22 @@
 
 _FULL_LOOP_FOREIGN_PREPARING_CONTRACT="fenced-preparing/v1"
 
+_full_loop_release_prepare_version_manager() {
+	local repo="$1"
+	local source_pr="$2"
+	local release_path="$3"
+	local release_type="$4"
+	local tag=""
+	_FULL_LOOP_RELEASE_VERSION_MANAGER="${AIDEVOPS_FULL_LOOP_VERSION_MANAGER:-$release_path/.agents/scripts/version-manager.sh}"
+	[[ "$_FULL_LOOP_RELEASE_VERSION_MANAGER" = /* ]] || _FULL_LOOP_RELEASE_VERSION_MANAGER="$PWD/$_FULL_LOOP_RELEASE_VERSION_MANAGER"
+	[[ -f "$_FULL_LOOP_RELEASE_VERSION_MANAGER" ]] || return 1
+	tag=$(_full_loop_release_expected_tag_at_commit "$_FULL_LOOP_RESOLVED_SOURCE_MERGE" "$release_type") || return 1
+	_full_loop_release_fence_preparing "$repo" "$source_pr" "$tag" arm || return 1
+	# This CAS is the point of no automatic recovery. Never launch after losing it.
+	_full_loop_release_fence_preparing "$repo" "$source_pr" "$tag" claim
+	return $?
+}
+
 #aidevops:trust-boundary
 # Only this launcher can assert the contract: its child cannot start until the
 # second CAS wins. Never retrofit the assertion onto a historical executor.

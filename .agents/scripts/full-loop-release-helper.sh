@@ -543,17 +543,8 @@ _full_loop_release_run_new() {
 		return "$preparation_rc"
 	fi
 
-	version_manager="${AIDEVOPS_FULL_LOOP_VERSION_MANAGER:-$release_path/.agents/scripts/version-manager.sh}"
-	[[ "$version_manager" = /* ]] || version_manager="$PWD/$version_manager"
-	if [[ ! -f "$version_manager" ]]; then
-		_full_loop_release_timing_finish release-run-new "$run_started" failed
-		return 1
-	fi
-	attempted_tag=$(_full_loop_release_expected_tag_at_commit \
-		"$_FULL_LOOP_RESOLVED_SOURCE_MERGE" "$release_type") || return 1
-	_full_loop_release_fence_preparing "$repo" "$source_pr" "$attempted_tag" arm || return 1
-	# This CAS is the point of no automatic recovery. Never launch after losing it.
-	_full_loop_release_fence_preparing "$repo" "$source_pr" "$attempted_tag" claim || return 1
+	_full_loop_release_prepare_version_manager "$repo" "$source_pr" "$release_path" "$release_type" || return 1
+	version_manager="$_FULL_LOOP_RELEASE_VERSION_MANAGER"
 	phase_started=$(_full_loop_release_timing_start release-run-version-manager)
 	(
 		trap - EXIT
