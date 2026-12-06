@@ -2692,7 +2692,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19555 privacy guard: match private entity names case-insensitively in public GitHub writes #auto-dispatch #bug #security ref:GH#41552 pr:#41554 completed:2026-12-05
 
-- [ ] t19564 fix(release): recover stale foreign reserved lanes with a verified failed pre-publication record #bug ref:GH#41598 -> [todo/tasks/t19564-brief.md]
+- [x] t19564 fix(release): recover stale foreign reserved lanes with a verified failed pre-publication record #bug ref:GH#41598 -> [todo/tasks/t19564-brief.md] pr:#41604 completed:2026-12-06
 
 - [ ] t19567 test-agent-auto-sync resolves fixture git by enumerating FHS directories and fails where git lives elsewhere #priority:medium #type:bug ref:GH#41601
 
@@ -6363,3 +6363,5 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
   - [ ] t19549 planning: monthly todo/done archive for completed TODO entries and pruning of finished-task briefs #enhancement #interactive tier:standard parent:t19545 ref:GH#41532 logged:2026-12-05
 
 - [x] t19551 worktree-add test suites fail on macOS with state-parent-must-be-canonical (pre-existing on main) #bug #auto-dispatch tier:standard ref:GH#41540 pr:#41548 logged:2026-12-05 completed:2026-12-05
+
+- [ ] t19557 session-miner: file-path disqualifier suppresses explicit 'update AGENTS.md' instruction signal #auto-dispatch #bug ref:GH#41558
