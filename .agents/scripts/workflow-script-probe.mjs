@@ -93,7 +93,7 @@ function buildContext(target) {
   return {repo: {owner, repo}, freshNumber: flag === 'fresh' ? number : null, eventName: event, payload: {action, [kind]: payloadObject}};
 }
 
-const WRITE_METHOD = /^(create|add|remove|update|delete|set|lock|unlock|merge|dismiss|submit|request|replace|transfer|rerun|cancel|dispatch|upload|enable|disable|convert|mark)/;
+const WRITE_METHOD = /^(create|add|remove|update|delete|set|lock|unlock|merge|dismiss|submit|request|replace|transfer|re[Rr]un|cancel|dispatch|upload|enable|disable|convert|mark)/;
 
 // Read failures are recorded even when the workflow script catches them.
 function guardedGet(route, readErrors) {
@@ -117,6 +117,8 @@ function buildRest(context, writes, readErrors) {
       return {data: {}};
     }
     if (id === 'issues.listLabelsOnIssue' && context.freshNumber !== null
+      && (request?.owner ?? context.repo.owner) === context.repo.owner
+      && (request?.repo ?? context.repo.repo) === context.repo.repo
       && Number(request && request.issue_number) === context.freshNumber) {
       return {data: []};
     }
