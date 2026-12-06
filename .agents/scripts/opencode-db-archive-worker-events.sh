@@ -38,7 +38,10 @@ readonly DEFAULT_EVENT_MAX_BYTES=2147483648
 # Sessions named per write batch; bounds the event-index lookups it performs.
 readonly EVENT_EXPIRY_SESSIONS_PER_BATCH=20
 # Sessions per read-only candidate round. The round has no table-wide ORDER BY,
-# so its scan stops once this many idle sessions with events are found.
+# so its scan stops once this many idle sessions with events are found. The
+# inner subquery's OFFSET 0 is an optimization barrier: without it SQLite
+# flattens the subquery, reads and sorts every idle session, then applies the
+# LIMIT (3.5 s vs 0.02 s on a ~106 GB default DB, same 1000 rows).
 readonly EVENT_EXPIRY_CANDIDATE_LIMIT=1000
 # Seconds kept free before the supervisor's deadline (OPENCODE_ARCHIVE_DEADLINE_EPOCH)
 # so a timed-out statement can roll back and the pass can log its outcome.
@@ -135,7 +138,7 @@ _archive_worker_event_seconds_left() {
 _archive_worker_event_select() {
 	local seconds="$1" filter="$2"
 	local out sid rc=0
-	out=$(_archive_worker_event_sql "$seconds" "SELECT id FROM (SELECT id, time_updated FROM session WHERE ${filter} AND EXISTS (SELECT 1 FROM event WHERE aggregate_id = session.id) LIMIT ${EVENT_EXPIRY_CANDIDATE_LIMIT}) ORDER BY time_updated, id;") || rc=$?
+	out=$(_archive_worker_event_sql "$seconds" "SELECT id FROM (SELECT id, time_updated FROM session WHERE ${filter} AND EXISTS (SELECT 1 FROM event WHERE aggregate_id = session.id) LIMIT ${EVENT_EXPIRY_CANDIDATE_LIMIT} OFFSET 0) ORDER BY time_updated, id;") || rc=$?
 	((rc == 0)) || return "$rc"
 	while IFS= read -r sid; do
 		if [[ "$sid" =~ ^[A-Za-z0-9_-]{1,128}$ ]]; then
