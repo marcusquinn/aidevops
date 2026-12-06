@@ -116,9 +116,13 @@ function createResponseTracker(child, tail, exited) {
     for (const waiter of [...waiters.values()]) waiter({error: {message: exitFailure}});
     waiters.clear();
   });
+  const findSettled = (id) => {
+    const existing = responses.find((message) => message.id === id);
+    if (existing) return existing;
+    return exitFailure ? {error: {message: exitFailure}} : undefined;
+  };
   const waitForResponse = (id) => new Promise((resolveResponse, rejectResponse) => {
-    const settled = responses.find((message) => message.id === id)
-      || (exitFailure ? {error: {message: exitFailure}} : undefined);
+    const settled = findSettled(id);
     if (settled) {
       resolveResponse(settled);
       return;
