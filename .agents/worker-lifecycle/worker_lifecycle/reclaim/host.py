@@ -170,6 +170,24 @@ def _retire_to_trash(path: Path) -> bool:
     return True
 
 
+def retire_verified(path: Path) -> tuple[bool, str]:
+    """Retire a tree the caller already verified (GH#41717 merged-branch clean).
+
+    Refuses locked worktrees and anything that is not a registered linked
+    worktree; the caller owns every state, ownership and lease check. On any
+    refusal or rename failure the tree is untouched so the caller falls back to
+    ``git worktree remove``, never to a direct delete.
+    """
+    if metadata_directory(path) is None:
+        return False, "not-a-linked-worktree"
+    if locked(path):
+        return False, "worktree-locked"
+    if not _retire_to_trash(path):
+        return False, "rename-failed"
+    gone = not os.path.lexists(path)
+    return gone, "retired" if gone else "removal-incomplete"
+
+
 def remove(path: Path, verify: Callable[[Path], tuple[bool, str]],
            owner: Callable[[Path], str | None]) -> tuple[bool, str]:
     """Remove one worktree, re-verifying ownership and state immediately first.
