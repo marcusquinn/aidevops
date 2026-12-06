@@ -104,6 +104,8 @@ heal_instance() {
 	prefix="${prefix:-oc_}"
 	app_version=$(grep -m1 -o '<version>[^<]*' "${data}/apps/notify_push/appinfo/info.xml" | cut -d'>' -f2)
 	bin_md5=$(md5sum "$bin" | cut -c1-32)
+	# Runs only on the Cloudron (Linux) host, where coreutils sha256sum is always present.
+	# shell-portability: ignore next
 	spec=$(printf '%s|%s|%s|%s|%s|%s|%s' "$db_url" "$redis_url" "$app_ip" "$prefix" "$bin_md5" "$port" "$IMAGE" | sha256sum | cut -c1-16)
 
 	local current running

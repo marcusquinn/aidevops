@@ -23,8 +23,8 @@ tools:
 
 | Item | Value |
 |------|-------|
-| Helper | `chat-agent-helper.sh [setup\|doctor\|install\|uninstall\|start\|stop\|restart\|status\|rooms\|attach\|reconcile\|logs\|sandbox-profile] <profile>` |
-| Daemon | `chat-agent-bridge.mjs` (Node ≥ 22, zero dependencies); adapters `chat-agent-talk.mjs`, `chat-agent-opencode.mjs` |
+| Helper | `chat-agent-helper.sh [setup\|doctor\|install\|uninstall\|start\|stop\|restart\|status\|rooms\|attach\|reconcile\|post\|logs\|sandbox-profile] <profile>` |
+| Daemon | `chat-agent-bridge.mjs` (Node ≥ 22, zero dependencies), wiring `chat-agent-*.mjs` modules: `context` (config, state, clients), `inbox` + `access` + `commands` (mentions, groups, `!status`/`!stop`/`!reset`/`!help`), `turns` + `prompt` (delivery), `watchdog` + `server` (stall and crash recovery), `rooms` (managed channels), adapters `talk`, `push`, `opencode`; `post` is the handoff CLI |
 | Config | `~/.config/aidevops/chat-agent/<profile>.json` (600). No secrets inside: it names aidevops secrets |
 | State, logs | `~/.aidevops/.agent-workspace/chat-agent/<profile>/` (`state.json`, `rooms-index.json`, `logs/`, `transcripts/`) |
 | launchd | `sh.aidevops.chat-agent-<profile>-server` (sandboxed `opencode serve`) and `…-bridge` |
