@@ -137,6 +137,9 @@ _gh_validate_edit_args() { return 0; }
 # inspects only the exact create argv emitted by the wrapper.
 _gh_guard_public_write_args() { return 0; }
 _gh_create_pr_origin_is_exact() {
+	if [[ -n "${MOCK_ORIGIN_RC:-}" ]]; then
+		return "$MOCK_ORIGIN_RC"
+	fi
 	if [[ "${MOCK_ORIGIN_EXACT:-1}" == "1" ]]; then
 		return 0
 	fi
@@ -450,6 +453,63 @@ else
 		"rc=$partial_rc output=$partial_output creates=$create_count calls=$(cat "$GH_RECORD_FILE")"
 fi
 unset MOCK_PR_CREATE_MUTATION_FAILURE MOCK_RECOVERED_PR_URL MOCK_PR_READY_RC MOCK_ORIGIN_EXACT
+
+# B11 (GH#41732): create rc 0 + origin in argv + deferred readback (75) -> rc 0,
+# warning, and no redundant set_origin_label write.
+reset_recorder
+_b11_label_calls="${TEST_ROOT}/b11-set-origin.log"
+: >"$_b11_label_calls"
+_b11_saved_set_origin_label=$(declare -f set_origin_label)
+set_origin_label() {
+	printf 'set_origin_label %s\n' "$*" >>"$_b11_label_calls"
+	return 0
+}
+_b11_err="${TEST_ROOT}/b11-err.txt"
+b11_rc=0
+MOCK_ORIGIN_RC=75 SESSION_ORIGIN_OVERRIDE="origin:worker" \
+	gh_create_pr --repo o/r --title "t1: deferred" --body "Resolves #1" \
+	--label origin:worker >/dev/null 2>"$_b11_err" || b11_rc=$?
+if [[ "$b11_rc" -eq 0 && ! -s "$_b11_label_calls" ]] &&
+	grep -q 'provenance readback deferred by local GitHub pacing' "$_b11_err"; then
+	print_result "B11: deferred readback after clean create returns 0 without label write" 0
+else
+	print_result "B11: deferred readback after clean create returns 0 without label write" 1 \
+		"rc=$b11_rc writes=$(<"$_b11_label_calls") err=$(<"$_b11_err")"
+fi
+
+# B12: partial create (78 path) + deferred readback still returns 78 with the
+# deferral reason.
+reset_recorder
+: >"$_b11_label_calls"
+b12_rc=0
+MOCK_PR_CREATE_MUTATION_FAILURE=1 MOCK_RECOVERED_PR_URL="https://github.com/o/r/pull/42" \
+	MOCK_PR_READY_RC=0 MOCK_ORIGIN_RC=75 SESSION_ORIGIN_OVERRIDE="origin:worker" \
+	gh_create_pr --repo o/r --head contributor:feature/recovery \
+	--title "GH#30856: deferred partial" --body "Resolves #30856" \
+	--label origin:worker >/dev/null 2>"$_b11_err" || b12_rc=$?
+if [[ "$b12_rc" -eq 78 ]] &&
+	grep -q 'origin label reconciliation failed: provenance readback deferred by local GitHub pacing' "$_b11_err"; then
+	print_result "B12: partial create with deferred readback returns 78 with deferral reason" 0
+else
+	print_result "B12: partial create with deferred readback returns 78 with deferral reason" 1 \
+		"rc=$b12_rc err=$(<"$_b11_err")"
+fi
+
+# B13: readback succeeds with a different origin -> reconcile write + 78 unchanged.
+reset_recorder
+: >"$_b11_label_calls"
+b13_rc=0
+MOCK_ORIGIN_RC=1 SESSION_ORIGIN_OVERRIDE="origin:worker" \
+	gh_create_pr --repo o/r --title "t1: mismatch" --body "Resolves #1" \
+	--label origin:worker >/dev/null 2>"$_b11_err" || b13_rc=$?
+if [[ "$b13_rc" -eq 78 && -s "$_b11_label_calls" ]]; then
+	print_result "B13: readback mismatch still reconciles and returns 78" 0
+else
+	print_result "B13: readback mismatch still reconciles and returns 78" 1 \
+		"rc=$b13_rc writes=$(<"$_b11_label_calls")"
+fi
+unset -f set_origin_label
+eval "$_b11_saved_set_origin_label"
 
 # ---------------------------------------------------------------------------
 # Layer B': gh_create_issue defence-in-depth (mirrors PR tests)

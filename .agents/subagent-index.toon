@@ -54,7 +54,7 @@ seo/video-schema/,seo/video-schema subagents,clip-key-moments|faqpage-video|howt
 seo/,seo subagents,video-seo|youtube-description-link-acquisition
 services/accounting/,services/accounting subagents,quickfile
 services/analytics/,services/analytics subagents,google-analytics|marketing-account-snapshots|posthog
-services/communications/,services/communications subagents,bitchat|convos|cross-channel-conversation-continuity|discord|google-chat|imessage|matrix-bot|matterbridge|msteams|nextcloud-talk|nostr|privacy-comparison|signal|simplex|slack|telegram|telfon|twilio|urbit|whatsapp|xmtp
+services/communications/,services/communications subagents,bitchat|chat-agent|convos|cross-channel-conversation-continuity|discord|google-chat|imessage|matrix-bot|matterbridge|msteams|nextcloud-talk|nostr|privacy-comparison|signal|simplex|slack|telegram|telfon|twilio|urbit|whatsapp|xmtp
 services/crm/,services/crm subagents,fluentcrm
 services/database/,services/database subagents,multi-org-isolation
 services/database/postgres-drizzle-skill/,services/database/postgres-drizzle-skill subagents,cheatsheet-config|cheatsheet-mutations|cheatsheet-reference|cheatsheet-relations|cheatsheet-schema|cheatsheet|migrations|postgres|queries|relations|schema

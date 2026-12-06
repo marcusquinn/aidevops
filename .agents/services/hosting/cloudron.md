@@ -359,3 +359,4 @@ Source: [forum.cloudron.io/topic/14976](https://forum.cloudron.io/topic/14976/wh
 | Git reference | `tools/deployment/cloudron-git-reference.md` | git.cloudron.io packaging patterns |
 | Helper script | `scripts/cloudron-helper.sh` | Multi-server management via API |
 | Package helper | `scripts/cloudron-package-helper.sh` | Local packaging development workflow |
+| Nextcloud notify_push | `scripts/cloudron-nextcloud-notify-push-heal.sh` | Self-healing push daemon sidecar + App Proxy for Cloudron Nextcloud (setup: `services/communications/chat-agent.md`) |

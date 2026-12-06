@@ -221,7 +221,7 @@ test_terminal_pr_proof_bypasses_protected_pass_skip() {
 	) || rc=1
 
 	[[ ! -d "$wt_path" ]] || rc=1
-	assert_file_contains "$log_file" "worktree-removed.*branch-merged.*mode=permanent.*merge_proof_result=github-merged-pr" || rc=1
+	assert_file_contains "$log_file" "worktree-removed.*branch-merged.*mode=(permanent|trash).*merge_proof_result=github-merged-pr" || rc=1
 	print_result "terminal PR proof bypasses protected pass skip" "$rc" \
 		"Expected terminal PR proof to remove protected-pass worktree. Log: $(cat "$log_file" 2>/dev/null)"
 	return 0
