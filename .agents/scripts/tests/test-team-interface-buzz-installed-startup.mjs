@@ -71,39 +71,48 @@ function exitAfterDrain(child) {
   });
 }
 
+function captureStderr(child, tail) {
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk) => {
+    tail.stderr = `${tail.stderr}${chunk}`.slice(-(8 * 1024 * 1024));
+  });
+}
+
+function parseJsonLines(stream, onMessage) {
+  let buffer = "";
+  stream.setEncoding("utf8");
+  stream.on("data", (chunk) => {
+    buffer += chunk;
+    let newline = buffer.indexOf("\n");
+    while (newline !== -1) {
+      const line = buffer.slice(0, newline);
+      buffer = buffer.slice(newline + 1);
+      if (line) onMessage(JSON.parse(line));
+      newline = buffer.indexOf("\n");
+    }
+  });
+}
+
 async function exchangeAcpStartup({command, cwd, environment, initialize, sessionNew, sessionPrompt}) {
   const child = spawn(command, [], {
     cwd,
     env: environment,
     stdio: ["pipe", "pipe", "pipe"],
   });
-  let stderr = "";
-  let stdoutBuffer = "";
+  const tail = {stderr: ""};
   const responses = [];
   const responseWaiters = new Map();
-  child.stderr.setEncoding("utf8");
-  child.stderr.on("data", (chunk) => {
-    stderr = `${stderr}${chunk}`.slice(-(8 * 1024 * 1024));
-  });
-  child.stdout.setEncoding("utf8");
-  child.stdout.on("data", (chunk) => {
-    stdoutBuffer += chunk;
-    while (stdoutBuffer.includes("\n")) {
-      const newline = stdoutBuffer.indexOf("\n");
-      const line = stdoutBuffer.slice(0, newline);
-      stdoutBuffer = stdoutBuffer.slice(newline + 1);
-      if (!line) continue;
-      const message = JSON.parse(line);
-      responses.push(message);
-      responseWaiters.get(message.id)?.(message);
-      responseWaiters.delete(message.id);
-    }
+  captureStderr(child, tail);
+  parseJsonLines(child.stdout, (message) => {
+    responses.push(message);
+    responseWaiters.get(message.id)?.(message);
+    responseWaiters.delete(message.id);
   });
   const exited = exitAfterDrain(child);
   // Fail fast with the child's stderr if it exits before answering, instead of waiting out the budget.
   let exitFailure;
   exited.then(([code, signal]) => {
-    exitFailure = `ACP child exited (code=${code}, signal=${signal}) before responding; stderr tail:\n${stderr.slice(-4000)}`;
+    exitFailure = `ACP child exited (code=${code}, signal=${signal}) before responding; stderr tail:\n${tail.stderr.slice(-4000)}`;
     for (const waiter of [...responseWaiters.values()]) waiter({error: {message: exitFailure}});
     responseWaiters.clear();
   });
@@ -123,7 +132,7 @@ async function exchangeAcpStartup({command, cwd, environment, initialize, sessio
       rejectResponse(new Error(
         `ACP response ${id} timed out after ${acpTimeoutMs}ms `
         + `(override with AIDEVOPS_TEST_ACP_TIMEOUT_MS; loadavg=${os.loadavg()[0].toFixed(1)}, `
-        + `cpus=${os.cpus().length}); stderr tail:\n${stderr.slice(-4000)}`,
+        + `cpus=${os.cpus().length}); stderr tail:\n${tail.stderr.slice(-4000)}`,
       ));
     }, acpTimeoutMs);
     responseWaiters.set(id, (message) => {
@@ -145,7 +154,7 @@ async function exchangeAcpStartup({command, cwd, environment, initialize, sessio
   const killTimer = setTimeout(() => child.kill("SIGTERM"), 5000);
   await exited;
   clearTimeout(killTimer);
-  return {initializeResponse, promptResponse, responses, sessionResponse, stderr};
+  return {initializeResponse, promptResponse, responses, sessionResponse, stderr: tail.stderr};
 }
 
 const version = spawnSync("opencode", ["--version"], {
