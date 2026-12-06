@@ -20,6 +20,7 @@
 #   todo-archive-helper.sh prune-briefs [--repo PATH] [--dry-run] [--days N]
 #                                       [--open-issues FILE]
 #   todo-archive-helper.sh corpus-paths [--repo PATH]
+#   todo-archive-helper.sh verify-diff  --dir DIR
 #
 # Sourceable: readers call todo_task_corpus_paths, todo_task_corpus_from_tree
 # and todo_archive_high_water without running main.
@@ -460,6 +461,116 @@ todo_archive_prune_briefs() {
 	return 0
 }
 
+# Non-blank TODO.md-style lines, minus the high-water marker, sorted bytewise.
+_todo_archive_verify_norm() {
+	local file="$1"
+	grep -vE '^[[:space:]]*$|^<!-- todo-archive:' "$file" | LC_ALL=C sort
+	return 0
+}
+
+# True for the generated header of a newly created archive file.
+_todo_archive_verify_is_header() {
+	local line="$1"
+	case "$line" in
+	'<!-- markdownlint-disable-file -->' | 'Lines are verbatim. Append-only:'*) return 0 ;;
+	'# Archived tasks: '[0-9][0-9][0-9][0-9]-[0-9][0-9]) return 0 ;;
+	'Completed and declined TODO.md entries moved here by '*) return 0 ;;
+	esac
+	return 1
+}
+
+# Collect the rows a head adds to every archive file into $1/archived (sorted).
+# Returns 1 with a reason on stdout when an archive file loses a line or vanishes.
+_todo_archive_verify_collect() {
+	local dir="$1"
+	local head_file="" name="" base_file="" line="" added=""
+
+	: >"${dir}/archived" || return 1
+	for base_file in "$dir"/base/done/*.md; do
+		[[ -f "$base_file" ]] || continue
+		[[ -f "${dir}/head/done/$(basename "$base_file")" ]] || {
+			printf 'archive-file-removed'
+			return 1
+		}
+	done
+	for head_file in "$dir"/head/done/*.md; do
+		[[ -f "$head_file" ]] || continue
+		name=$(basename "$head_file")
+		base_file="${dir}/base/done/${name}"
+		if [[ -f "$base_file" ]]; then
+			[[ -z "$(LC_ALL=C comm -23 <(LC_ALL=C sort "$base_file") <(LC_ALL=C sort "$head_file"))" ]] || {
+				printf 'archive-line-removed'
+				return 1
+			}
+			added=$(LC_ALL=C comm -13 <(LC_ALL=C sort "$base_file") <(LC_ALL=C sort "$head_file"))
+		else
+			added=$(LC_ALL=C sort "$head_file")
+		fi
+		while IFS= read -r line; do
+			[[ -n "${line//[[:space:]]/}" ]] || continue
+			if [[ ! -f "$base_file" ]] && _todo_archive_verify_is_header "$line"; then
+				continue
+			fi
+			printf '%s\n' "$line" >>"${dir}/archived" || return 1
+		done <<<"$added"
+	done
+	LC_ALL=C sort -o "${dir}/archived" "${dir}/archived" || return 1
+	return 0
+}
+
+# Verify that a change is a pure archive move (GH#41658). DIR holds:
+#   base/TODO.md head/TODO.md       TODO.md before and after
+#   base/done/*.md head/done/*.md   archive files before and after (may be absent)
+#   deleted.txt                     repository paths the change deletes
+# The multiset of TODO.md lines removed must equal the lines added to archive
+# files (generated headers and the high-water marker aside), TODO.md must gain
+# no other line, and every deleted file must be the brief of an archived task.
+todo_archive_verify_diff() {
+	local dir="$1"
+	local reason="" path="" id="" rows="0"
+
+	[[ -f "${dir}/base/TODO.md" && -f "${dir}/head/TODO.md" ]] || {
+		printf 'TODO_ARCHIVE_VERIFY=rejected reason=missing-todo\n'
+		return 1
+	}
+	[[ -f "${dir}/deleted.txt" ]] || : >"${dir}/deleted.txt" || return 1
+	_todo_archive_verify_norm "${dir}/base/TODO.md" >"${dir}/base.norm" || return 1
+	_todo_archive_verify_norm "${dir}/head/TODO.md" >"${dir}/head.norm" || return 1
+	LC_ALL=C comm -23 "${dir}/base.norm" "${dir}/head.norm" >"${dir}/removed" || return 1
+	LC_ALL=C comm -13 "${dir}/base.norm" "${dir}/head.norm" >"${dir}/added" || return 1
+	if [[ -s "${dir}/added" ]]; then
+		printf 'TODO_ARCHIVE_VERIFY=rejected reason=todo-line-added\n'
+		return 1
+	fi
+	if ! reason=$(_todo_archive_verify_collect "$dir"); then
+		printf 'TODO_ARCHIVE_VERIFY=rejected reason=%s\n' "${reason:-archive-unreadable}"
+		return 1
+	fi
+	if [[ ! -s "${dir}/removed" ]]; then
+		printf 'TODO_ARCHIVE_VERIFY=rejected reason=no-rows-moved\n'
+		return 1
+	fi
+	if ! cmp -s "${dir}/removed" "${dir}/archived"; then
+		printf 'TODO_ARCHIVE_VERIFY=rejected reason=rows-not-conserved\n'
+		return 1
+	fi
+	while IFS= read -r path; do
+		[[ -n "$path" ]] || continue
+		if [[ ! "$path" =~ ^todo/tasks/(t[0-9]+(\.[0-9]+)*)-brief\.md$ ]]; then
+			printf 'TODO_ARCHIVE_VERIFY=rejected reason=deleted-non-brief\n'
+			return 1
+		fi
+		id="${BASH_REMATCH[1]}"
+		if ! grep -Eq "^[[:space:]]*- \[[xX-]\] ${id//./\\.}([[:space:]]|\$)" "${dir}/archived"; then
+			printf 'TODO_ARCHIVE_VERIFY=rejected reason=brief-not-archived\n'
+			return 1
+		fi
+	done <"${dir}/deleted.txt"
+	rows=$(wc -l <"${dir}/removed" | tr -d ' ')
+	printf 'TODO_ARCHIVE_VERIFY=ok rows=%s\n' "$rows"
+	return 0
+}
+
 todo_archive_status() {
 	local repo_path="$1"
 	local todo_file="${repo_path}/TODO.md"
@@ -481,7 +592,7 @@ todo_archive_status() {
 }
 
 _todo_archive_usage() {
-	sed -n '/^# Usage:/,/^#   todo-archive-helper.sh corpus-paths/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+	sed -n '/^# Usage:/,/^#   todo-archive-helper.sh verify-diff/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 	return 0
 }
 
@@ -492,13 +603,14 @@ main() {
 	local cutoff=""
 	local days="30"
 	local open_issues_file=""
+	local verify_dir=""
 
 	[[ $# -gt 0 ]] && shift
 	while [[ $# -gt 0 ]]; do
 		local arg="$1"
 		local value="${2:-}"
 		case "$arg" in
-		--repo | --before | --days | --open-issues)
+		--repo | --before | --days | --open-issues | --dir)
 			[[ $# -ge 2 ]] || {
 				printf 'todo-archive: %s needs a value\n' "$arg" >&2
 				return 1
@@ -511,6 +623,7 @@ main() {
 		--before) cutoff="$value"; shift 2 ;;
 		--days) days="$value"; shift 2 ;;
 		--open-issues) open_issues_file="$value"; shift 2 ;;
+		--dir) verify_dir="$value"; shift 2 ;;
 		-h | --help) _todo_archive_usage; return 0 ;;
 		*)
 			printf 'todo-archive: unknown argument %s\n' "$arg" >&2
@@ -532,6 +645,7 @@ main() {
 	archive) todo_archive_run "$repo_path" "$dry_run" "${cutoff:-$(_todo_archive_current_month)}" ;;
 	prune-briefs) todo_archive_prune_briefs "$repo_path" "$dry_run" "$days" "$open_issues_file" ;;
 	corpus-paths) todo_task_corpus_paths "$repo_path" ;;
+	verify-diff) todo_archive_verify_diff "$verify_dir" ;;
 	"" | help) _todo_archive_usage ;;
 	*)
 		printf 'todo-archive: unknown command %s\n' "$command" >&2

@@ -160,5 +160,59 @@ else
 	fail "issue-sync lookup finds an archived task row" "$archived_line"
 fi
 
+# verify-diff (GH#41658): the merge-pass verifier for archive handoff heads.
+VREPO="${WORK}/vrepo"
+build_verify_dir() {
+	local dir="$1"
+	rm -rf "$dir" "$VREPO"
+	write_fixture "$VREPO" || return 1
+	mkdir -p "${dir}/base/done" "${dir}/head/done" || return 1
+	cp "${VREPO}/TODO.md" "${dir}/base/TODO.md" || return 1
+	bash "$HELPER" archive --repo "$VREPO" --before 2026-12 >/dev/null 2>&1 || return 1
+	cp "${VREPO}/TODO.md" "${dir}/head/TODO.md" || return 1
+	cp "${VREPO}"/todo/done/*.md "${dir}/head/done/" || return 1
+	printf 'todo/tasks/t30-brief.md\n' >"${dir}/deleted.txt"
+	return 0
+}
+expect_verify() {
+	local name="$1" dir="$2" want="$3" want_text="$4"
+	local result="" rc=0
+	result=$(bash "$HELPER" verify-diff --dir "$dir" 2>&1) || rc=$?
+	if [[ "$rc" -eq "$want" && "$result" == *"$want_text"* ]]; then
+		pass "$name"
+	else
+		fail "$name" "rc=${rc} ${result}"
+	fi
+	return 0
+}
+
+VD="${WORK}/vd"
+build_verify_dir "$VD" || exit 1
+expect_verify "verify-diff accepts a pure archive move with its brief delete" "$VD" 0 "TODO_ARCHIVE_VERIFY=ok"
+
+printf -- '- [ ] t99 smuggled row\n' >>"${VD}/head/TODO.md"
+expect_verify "verify-diff rejects an added TODO.md line" "$VD" 1 "reason=todo-line-added"
+
+build_verify_dir "$VD" || exit 1
+grep -vF "t10 November task" "${VD}/head/done/2026-11.md" >"${VD}/head/done/2026-11.new"
+mv "${VD}/head/done/2026-11.new" "${VD}/head/done/2026-11.md"
+expect_verify "verify-diff rejects a dropped row that no archive holds" "$VD" 1 "reason=rows-not-conserved"
+
+build_verify_dir "$VD" || exit 1
+printf 'README.md\n' >"${VD}/deleted.txt"
+expect_verify "verify-diff rejects deleting a non-brief file" "$VD" 1 "reason=deleted-non-brief"
+
+build_verify_dir "$VD" || exit 1
+printf 'todo/tasks/t77-brief.md\n' >"${VD}/deleted.txt"
+expect_verify "verify-diff rejects a brief the archive does not reference" "$VD" 1 "reason=brief-not-archived"
+
+build_verify_dir "$VD" || exit 1
+printf 'todo/tasks/t20-brief.md\n' >"${VD}/deleted.txt"
+expect_verify "verify-diff rejects a brief of a task still in TODO.md" "$VD" 1 "reason=brief-not-archived"
+
+build_verify_dir "$VD" || exit 1
+printf 'extra edited line\n' >>"${VD}/head/done/2026-10.md"
+expect_verify "verify-diff rejects extra lines smuggled into an archive" "$VD" 1 "reason=rows-not-conserved"
+
 printf 'Results: %s passed, %s failed\n' "$PASSED" "$FAILED"
 [[ "$FAILED" -eq 0 ]]
