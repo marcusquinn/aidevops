@@ -568,7 +568,12 @@ _full_loop_release_run_new() {
 	fi
 	if [[ "$release_rc" -ne 0 ]]; then
 		_full_loop_release_timing_finish release-run-version-manager "$phase_started" failed
-		release_lane_update "$repo" "$source_pr" "reconcile-required" || true
+		if ! release_lane_update "$repo" "$source_pr" "reconcile-required"; then
+			# GH#41643: the failure evidence below lets a same-source retry on this
+			# host replay the lost write; otherwise the claim looks like a crash.
+			printf 'RELEASE_LANE_FAILURE_TRANSITION=unrecorded; if reconcile finds no tag, retry on this host after any GitHub cooldown: aidevops release %s %s incremental\n' \
+				"$release_type" "$source_pr" >&2
+		fi
 		attempted_tag=$(_full_loop_release_expected_tag_at_commit \
 			"$_FULL_LOOP_RESOLVED_SOURCE_MERGE" "$release_type" 2>/dev/null || true)
 		[[ -z "$attempted_tag" ]] || evidence_release_type="$release_type"
@@ -830,6 +835,7 @@ _full_loop_release_start_new() {
 	_FULL_LOOP_RESERVED_RECOVERY_FAILED_PREPUBLICATION=false
 	_full_loop_release_ensure_full_history || return 1
 	_full_loop_release_guard_competing_lane "$repo" "$source_pr" || return $?
+	_full_loop_recovery_replay_lost_failure_transition "$repo" "$source_pr" || return $?
 	# A snapshot retry must not turn an implicit legacy subset into a new exact
 	# CLI assertion. The verified capture migrates compatible prior evidence.
 	persisted_expected=$(_full_loop_read_release_authorization "$repo" "$source_pr") || authorization_rc=$?

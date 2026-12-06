@@ -968,6 +968,46 @@ _full_loop_recovery_lane_prepublication_sources() {
 	return $?
 }
 
+# GH#41643: before resolving persisted intent, replay a failure transition the
+# parent lost (for example to a GitHub quota 403). Only this host's failure
+# evidence can prove the child exited after the claim; without it, or on any
+# mismatch, the claim stays reconcile-only and the normal flow refuses it.
+#aidevops:trust-boundary
+_full_loop_recovery_replay_lost_failure_transition() {
+	local repo="$1"
+	local source_pr="$2"
+	local evidence_path=""
+	local evidence_json=""
+	local read_rc=0
+	local replay_rc=0
+	release_lane_read "$repo" || read_rc=$?
+	case "$read_rc" in
+	0) ;;
+	2) return 0 ;;
+	*) return "$read_rc" ;;
+	esac
+	jq -e --argjson pr "$source_pr" --arg committing "$_AIDEVOPS_RELEASE_LANE_PHASE_PUBLICATION_COMMIT" \
+		'.active == true and .source_pr == $pr and .phase == $committing' \
+		<<<"$_AIDEVOPS_RELEASE_LANE_JSON" >/dev/null || return 0
+	evidence_path=$(_full_loop_release_evidence_path "$repo" "$source_pr" failure) || return 1
+	if [[ ! -f "$evidence_path" ]] ||
+		! evidence_json=$(jq -ce 'select(type == "object")' "$evidence_path" 2>/dev/null); then
+		printf 'Lost failure transition not replayed for PR #%s: no readable failure evidence on this host; the claim stays reconcile-only\n' \
+			"$source_pr" >&2
+		return 0
+	fi
+	release_lane_replay_lost_failure_transition "$repo" "$source_pr" "$evidence_json" || replay_rc=$?
+	case "$replay_rc" in
+	0 | 3) ;;
+	*) return "$replay_rc" ;;
+	esac
+	if [[ "$replay_rc" -eq 3 ]]; then
+		printf 'Lost failure transition not replayed for PR #%s: lane, executor or evidence does not prove a failed exit after this claim\n' \
+			"$source_pr" >&2
+	fi
+	return 0
+}
+
 _full_loop_recovery_lane_requires_prepublication_transaction() {
 	local repo="$1"
 	local source_pr="$2"
