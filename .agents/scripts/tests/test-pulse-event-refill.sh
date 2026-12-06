@@ -683,6 +683,35 @@ WRAPPER
 	return 0
 }
 
+# GH#41615: a refill-only run has no Pulse cycle ID. It keys runner-capability
+# state to the run, so credential checks during its drain reuse the readable
+# cache, and leaves _PULSE_CYCLE_ID itself unset for its other consumers.
+test_refill_only_keys_runner_capability_state() {
+	reset_state
+	pulse_event_refill_write_trigger 711 7711
+	local key_log="${TEST_ROOT}/refill-capability-key.log"
+	rm -f "$key_log"
+	(
+		unset _PULSE_CYCLE_ID _RUNNER_CAPABILITY_REFILL_CYCLE_ID 2>/dev/null || true
+		acquire_dispatch_lock() { return 0; }
+		release_dispatch_lock() { return 0; }
+		check_session_gate() { return 0; }
+		apply_dispatch_max() {
+			printf 'cycle=%s key=%s\n' "${_PULSE_CYCLE_ID:-}" "${_RUNNER_CAPABILITY_REFILL_CYCLE_ID:-}" >>"$key_log"
+			return 0
+		}
+		_pulse_run_refill_only
+		printf 'after=%s\n' "${_RUNNER_CAPABILITY_REFILL_CYCLE_ID:-}" >>"$key_log"
+	)
+	if grep -Eq '^cycle= key=refill-[0-9]{8}T[0-9]{6}Z-[0-9]+$' "$key_log"; then
+		pass "refill-only drain exposes a per-run runner-capability key without a cycle ID"
+	else
+		fail "refill-only drain exposes a per-run runner-capability key without a cycle ID" "log=$(tr '\n' ';' <"$key_log" 2>/dev/null || true)"
+	fi
+	assert_eq "runner-capability key does not outlive the refill-only run" "after=" "$(grep '^after=' "$key_log" 2>/dev/null || true)"
+	return 0
+}
+
 main() {
 	test_mode_parser
 	test_coalesced_trigger_fills_full_target
@@ -703,6 +732,7 @@ main() {
 	test_cycle_entry_wakes_detached_refill
 	test_underfill_wake_forwards_refill_source
 	test_stale_wake_lock_is_reclaimed
+	test_refill_only_keys_runner_capability_state
 	printf '\nTests run: %s, failed: %s\n' "$TESTS_RUN" "$TESTS_FAILED"
 	[[ "$TESTS_FAILED" -eq 0 ]]
 	return $?

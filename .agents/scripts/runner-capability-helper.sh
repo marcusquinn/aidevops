@@ -502,7 +502,8 @@ runner_capability_check() {
 # The fresh entry point has already checked host health before reading metadata.
 _runner_capability_check_requirements() {
 	local repo_path="$1" issue_meta_json="$2" source="${3:-}"
-	local cycle="${_PULSE_CYCLE_ID:-}"
+	# GH#41615: refill-only runs pass a per-run key in place of a cycle ID.
+	local cycle="${_PULSE_CYCLE_ID:-${_RUNNER_CAPABILITY_REFILL_CYCLE_ID:-}}"
 	# Assemble only trusted literal code; issue metadata stays in argv as data.
 	python3 - "$repo_path" "$issue_meta_json" "$source" "$cycle" "${BASH_SOURCE[0]%/*}/network-tier-helper.sh" < <(
 		_runner_capability_python_runtime

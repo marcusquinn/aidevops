@@ -702,6 +702,12 @@ _pulse_run_refill_only() {
 	if declare -F _dispatch_invalidate_candidate_snapshot >/dev/null 2>&1; then
 		_dispatch_invalidate_candidate_snapshot "event_refill" || true
 	fi
+	# GH#41615: a refill-only run has no _PULSE_CYCLE_ID, so runner-capability
+	# skipped its readable cache and decrypted every credential name per
+	# candidate, hitting check_timeout under load. Key that state to this run
+	# only; other _PULSE_CYCLE_ID consumers keep their refill-only behaviour.
+	local _RUNNER_CAPABILITY_REFILL_CYCLE_ID
+	_RUNNER_CAPABILITY_REFILL_CYCLE_ID="refill-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 	# t19324: a dispatch-lock-only run keeps the normal cycle clamp.
 	pulse_event_refill_drain "$source_name"
 	_pulse_event_refill_hand_off_census
