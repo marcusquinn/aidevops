@@ -916,7 +916,23 @@ assert_allowed "init into an absent path outside any repository from a canonical
 assert_allowed "init with branch option into an empty directory from a canonical cwd" "$REPO" "git init -q -b main '${INIT_ROOT}/empty'"
 assert_allowed "init resolves -C before its relative destination" "$REPO" "git -C '$INIT_ROOT' init -q relative"
 assert_allowed "init accepts a bare destination with an initial branch" "$REPO" "git init --bare -q --initial-branch=main '${INIT_ROOT}/bare.git'"
-assert_blocked_reason "init with an unsupported global config option is unresolvable" "$REPO" "git -c init.defaultBranch=main init -q '${INIT_ROOT}/cfg'" "unresolvable Git repository target for 'git init'"
+# GH#41733: `-c` never moves init's destination; keys that source content stay refused.
+assert_allowed "init accepts a global config option" "$REPO" "git -c init.defaultBranch=main init -q '${INIT_ROOT}/cfg'"
+mkdir -p "${INIT_ROOT}/archive-scratch"
+ARCHIVE_INIT_RC=0
+python3 "$GUARD" --cwd "$REPO" --real-git "$NATIVE_GIT" -- -c core.hooksPath=/dev/null -c diff.autoRefreshIndex=false -C "${INIT_ROOT}/archive-scratch" init --bare --quiet --object-format=sha1 >/dev/null 2>&1 || ARCHIVE_INIT_RC=$?
+if [[ "$ARCHIVE_INIT_RC" -eq 0 ]]; then
+	pass "init accepts the worktree-archive -c/-C scratch argv"
+else
+	fail "init accepts the worktree-archive -c/-C scratch argv (rc=$ARCHIVE_INIT_RC)"
+fi
+assert_blocked_reason "init with a -c template directory is refused" "$INIT_ROOT" "git -c init.templateDir='${REPO}/tpl' init -q '${INIT_ROOT}/cfg-tpl'" "config 'init.templateDir' can change what 'git init' writes"
+assert_blocked_reason "init with a -c include is refused" "$INIT_ROOT" "git -c include.path='${INIT_ROOT}/extra.cfg' init -q '${INIT_ROOT}/cfg-include'" "config 'include.path' can change"
+assert_blocked_reason "init with a mixed-case -c includeIf is refused" "$INIT_ROOT" "git -c IncludeIf.onbranch:main.path=x init -q '${INIT_ROOT}/cfg-includeif'" "can change what 'git init' writes"
+assert_blocked_reason "init with an unresolved shell -c entry is refused" "$INIT_ROOT" "git -c \"\$KEY\"=x init -q '${INIT_ROOT}/cfg-shell'" "unresolved shell syntax"
+assert_blocked_reason "init with a line-continued -c template key is refused" "$INIT_ROOT" "git -c init.templa"$'\\\n'"teDir='${INIT_ROOT}/tpl' init -q '${INIT_ROOT}/cfg-cont'" "unresolved shell syntax"
+assert_blocked_reason "init with a line-continued canonical destination is refused" "$INIT_ROOT" "git init -q '${REPO}'"$'\\\n' "unresolved shell syntax"
+assert_blocked_reason "init with -c and -C into canonical stays blocked" "$INIT_ROOT" "git -c core.hooksPath=/dev/null -C '$REPO' init -q nested" "canonical worktree mutation via 'git init'"
 assert_allowed "init without destination in a non-repository cwd" "$INIT_ROOT" "git init -q"
 assert_blocked_reason "init without destination in a canonical cwd stays blocked and names it" "$REPO" "git init -q" "canonical worktree mutation via 'git init' targeting ${REPO_REAL}"
 assert_blocked_reason "init of the canonical path is blocked from outside it" "$INIT_ROOT" "git init '$REPO'" "targeting ${REPO_REAL}"
@@ -931,6 +947,7 @@ assert_blocked "init template inside canonical is blocked" "git init --template 
 assert_blocked_reason "init with an unknown option is unresolvable" "$REPO" "git init --mystery '${INIT_ROOT}/mystery'" "unresolvable Git repository target for 'git init'"
 assert_blocked_reason "init with two destinations is unresolvable" "$REPO" "git init '${INIT_ROOT}/one' '${INIT_ROOT}/two'" "unresolvable Git repository target for 'git init'"
 assert_blocked_reason "init with a repository redirect is unresolvable" "$REPO" "git --git-dir='${INIT_ROOT}/redir.git' init -q" "unresolvable Git repository target for 'git init'"
+assert_blocked_reason "init with a work-tree redirect is unresolvable" "$REPO" "git --work-tree '${INIT_ROOT}/wt' init -q '${INIT_ROOT}/wt-repo'" "unresolvable Git repository target for 'git init'"
 assert_blocked_reason "init with an unresolved shell destination is unresolvable" "$INIT_ROOT" "git init \"\$DEST\"" "unresolved shell syntax"
 assert_blocked_reason "init with a missing -C directory is unresolvable" "$REPO" "git -C '${INIT_ROOT}/does-not-exist' init -q" "unresolvable Git repository target"
 assert_blocked_reason "a dangling -C option is unresolvable" "$REPO" "git -C" "unresolvable Git repository target: option '-C' has no value"
