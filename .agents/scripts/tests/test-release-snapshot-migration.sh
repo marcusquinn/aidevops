@@ -124,9 +124,10 @@ capture_snapshot
 printf 'PASS: interrupted local persistence resumes the identical lane-bound snapshot\n'
 
 reset_case
-# Host-independent: signing preflight and history fetch depend on the runner's
-# SSH signing key and network, not on the assertion logic under test.
+# Host-independent: signing/publisher preflights and history fetch depend on the
+# runner's SSH key, GitHub account and network, not the assertion logic under test.
 release_signing_preflight() { return 0; }
+_full_loop_release_publisher_preflight() { return 0; }
 _full_loop_release_ensure_full_history() { return 0; }
 _full_loop_release_guard_competing_lane() { return 0; }
 _full_loop_release_guard_existing() {

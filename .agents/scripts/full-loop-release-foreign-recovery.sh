@@ -65,9 +65,49 @@ _full_loop_release_foreign_notice() {
 		printf 'RELEASE_RECOVERY_NOTICE=unconfirmed (lane already recovered; no duplicate notification sent)\n' >&2
 		return 1
 	fi
-	printf '%s\n\nRecovered the stale foreign-host preparing reservation for PR #%s before its publication gate. All seven remote artifacts were absent; the operation token was rotated and the lane is inactive with receipt abandoned-prepublication. No publication was performed.\n' \
-		"$marker" "$source_pr" | bash "${SCRIPT_DIR}/gh-write-helper.sh" pr comment "$source_pr" --repo "$repo" --body-file -
+	printf '%s\n\nRecovered the stale foreign-host release reservation for PR #%s (reason: %s) before its publication gate. All seven remote artifacts for %s were absent; the operation token was rotated and the lane is inactive with receipt abandoned-prepublication. No publication was performed.\n' \
+		"$marker" "$source_pr" "$(jq -r '.reservation_recovery.reason' <<<"$state")" \
+		"$(jq -r '.foreign_recovery.attempted_tag' <<<"$state")" |
+		bash "${SCRIPT_DIR}/gh-write-helper.sh" pr comment "$source_pr" --repo "$repo" --body-file -
 	return $?
+}
+
+#aidevops:trust-boundary
+# Print "<reason> <tag>" for a lane shape eligible for foreign recovery.
+# Exit 3 delegates (untouched reservations keep the local dead-owner path);
+# exit 75 refuses a matching phase whose fields are incomplete or ambiguous.
+_full_loop_foreign_recovery_shape() {
+	local state="$1"
+	local phase=""
+	phase=$(jq -r '.phase' <<<"$state") || return 1
+	case "$phase" in
+	preparing)
+		jq -er --arg contract "$_FULL_LOOP_FOREIGN_PREPARING_CONTRACT" '
+			select(.active == true and .tag == null and .terminal_receipt == null
+				and .preparing_contract == $contract
+				and .prepublication_recovery == null and .aggregate_recovery == null
+				and .aggregate_successor == null and .reserved_authorization_refresh == null
+				and (.intended_tag | type == "string" and test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")))
+			| "verified-foreign-preparing " + .intended_tag' <<<"$state" || return 75
+		;;
+	reserved)
+		# GH#41598: a reopened failed pre-publication attempt cannot reach
+		# publication without a token CAS to preparing, so rotation fences it.
+		jq -e '(.prepublication_recovery // null) != null' <<<"$state" >/dev/null || return 3
+		jq -er '
+			select(.active == true and .tag == null and .terminal_receipt == null
+				and .reservation_contract == "fenced-prepublication/v1"
+				and .aggregate_recovery == null and .aggregate_successor == null
+				and .reserved_authorization_refresh == null
+				and (.prepublication_recovery | type == "object")
+				and .prepublication_recovery.previous_phase == "reconcile-required"
+				and (.prepublication_recovery.attempted_tag | type == "string"
+					and test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")))
+			| "verified-foreign-failed-prepublication " + .prepublication_recovery.attempted_tag' <<<"$state" || return 75
+		;;
+	*) return 3 ;;
+	esac
+	return 0
 }
 
 _full_loop_foreign_homebrew_absent() {
@@ -89,7 +129,7 @@ _full_loop_release_recover_foreign_preparing() {
 	local repo="$1"
 	local source_pr="$2"
 	local state="" head="" tag="" lease="" permission="" status="" prs="" endpoint=""
-	local evidence="" token=""
+	local evidence="" token="" shape="" shape_rc=0 reason=""
 	[[ "$source_pr" =~ ^[0-9]+$ ]] || return 1
 	release_lane_read "$repo" || return 1
 	state="$_AIDEVOPS_RELEASE_LANE_JSON"
@@ -99,17 +139,14 @@ _full_loop_release_recover_foreign_preparing() {
 		_full_loop_release_foreign_notice "$repo" "$source_pr" "$state"
 		return $?
 	fi
-	jq -e '.phase == "preparing"' <<<"$state" >/dev/null || return 3
-	jq -e --arg contract "$_FULL_LOOP_FOREIGN_PREPARING_CONTRACT" '.active == true and .tag == null and .terminal_receipt == null
-		and .preparing_contract == $contract
-		and .prepublication_recovery == null and .aggregate_recovery == null
-		and .aggregate_successor == null and .reserved_authorization_refresh == null
-		and (.intended_tag | type == "string" and test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
-	' <<<"$state" >/dev/null || return 75
+	shape=$(_full_loop_foreign_recovery_shape "$state") || shape_rc=$?
+	[[ "$shape_rc" -eq 0 ]] || return "$shape_rc"
+	reason="${shape%% *}"
+	tag="${shape#* }"
+	[[ -n "$reason" && "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
 	lease=$(python3 -I "${SCRIPT_DIR}/release-lane-owner.py" foreign-lease <<<"$state") || return 75
 	permission=$(gh api "repos/${repo}" --jq '.permissions.push == true or .permissions.maintain == true or .permissions.admin == true') || return 75
 	[[ "$permission" == true ]] || return 75
-	tag=$(jq -er '.intended_tag' <<<"$state") || return 1
 	# Check the authoritative repository, not a local clone's possibly stale refs.
 	for endpoint in "git/ref/tags/${tag}" "git/ref/aidevops/release-tags/${tag}" "git/ref/heads/chore/release-${tag}-provenance"; do
 		status=$(_full_loop_recovery_http_status "repos/${repo}/${endpoint}") || return 75
@@ -127,15 +164,15 @@ _full_loop_release_recover_foreign_preparing() {
 		attempted_tag:$tag,checked_at:$now,remote_tag:$absent,staging_ref:$absent,
 		protected_branch:$absent,protected_pr:$absent,github_release:$absent,npm:$absent,homebrew:$absent}') || return 1
 	token=$(python3 -I -c 'import uuid; print(uuid.uuid4().hex)') || return 1
-	state=$(jq -c --arg token "$token" --argjson evidence "$evidence" '
+	state=$(jq -c --arg token "$token" --argjson evidence "$evidence" --arg reason "$reason" '
 		.active=false | .phase="terminal" | .terminal_receipt="abandoned-prepublication"
 		| .operation_token=$token | .updated_at=$evidence.checked_at | .foreign_recovery=$evidence
-		| .reservation_recovery={observed_head:$evidence.observed_head,reason:"verified-foreign-preparing",at:$evidence.checked_at}
+		| .reservation_recovery={observed_head:$evidence.observed_head,reason:$reason,at:$evidence.checked_at}
 	' <<<"$state") || return 1
 	# Remote lookups cannot race the old launcher past its publication gate:
 	# either its claim wins first (this CAS fails), or this rotation fences it.
 	_release_lane_write "$repo" "$state" "$head" || return $?
 	_full_loop_release_foreign_notice "$repo" "$source_pr" "$state" true || return 1
-	printf 'RELEASE_RESERVATION_RECOVERED source_pr=%s receipt=abandoned-prepublication reason=verified-foreign-preparing\n' "$source_pr"
+	printf 'RELEASE_RESERVATION_RECOVERED source_pr=%s receipt=abandoned-prepublication reason=%s\n' "$source_pr" "$reason"
 	return 0
 }

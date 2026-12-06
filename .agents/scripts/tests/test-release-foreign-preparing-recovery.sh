@@ -165,3 +165,64 @@ jq -e '.phase == "publication-committing" and .tag == "v1.2.4" and .lease_at != 
 WRITES=0
 refused 'publication claim wins before recovery'
 printf 'PASS publication claim and recovery are mutually exclusive\n'
+
+# GH#41598: a foreign reserved lane reopened after a failed pre-publication
+# attempt has no fenced-preparing contract; its token CAS to preparing is the gate.
+RESERVED_BASE=$(jq -c 'del(.preparing_contract,.intended_tag,.lease_at)
+	| .phase="reserved"
+	| .prepublication_recovery={previous_phase:"reconcile-required",
+		previous_updated_at:"2020-01-01T00:00:00Z",failed_source_pr:101,
+		failed_source_merge:("3"*40),attempted_tag:"v1.2.4",
+		failed_expected_sources:"101",current_expected_sources:"101",
+		recovered_at:"2020-01-01T00:00:00Z"}' <<<"$BASE")
+ORIGINAL_TOKEN=$(jq -r '.operation_token' <<<"$RESERVED_BASE")
+HEAD_SHA="1111111111111111111111111111111111111111"
+WRITES=0
+: >"$NOTICE_FILE"
+for FAULT in tag staging branch pr github npm homebrew tag-unknown npm-unknown homebrew-unknown cas; do
+	STATE="$RESERVED_BASE"
+	refused "reserved failed-prepublication with $FAULT"
+done
+FAULT=""
+PERMISSION=false
+STATE="$RESERVED_BASE"
+refused 'reserved failed-prepublication without write authority'
+PERMISSION=true
+for transform in '.prepublication_recovery.previous_phase="preparing"' '.prepublication_recovery.attempted_tag="bad"' \
+	'.prepublication_recovery=[]' 'del(.reservation_contract)' '.aggregate_recovery={}' '.tag="v1.2.4"' \
+	'.updated_at="invalid"' '.executor=null'; do
+	STATE=$(jq -c "$transform" <<<"$RESERVED_BASE")
+	refused "reserved $transform"
+done
+STATE=$(jq -c --arg now "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" '.updated_at=$now' <<<"$RESERVED_BASE")
+refused 'reserved failed-prepublication with a fresh update'
+STATE=$(jq -c --argjson lease "$LEASE" '.executor.host_id=$lease.caller_host_id' <<<"$RESERVED_BASE")
+refused 'reserved failed-prepublication on the executor host'
+STATE=$(jq -c 'del(.prepublication_recovery)' <<<"$RESERVED_BASE")
+rc=0
+_full_loop_release_recover_foreign_preparing test/repo 101 || rc=$?
+[[ "$rc" == 3 && "$WRITES" == 0 ]] || { printf 'FAIL untouched reservation did not delegate (rc=%s)\n' "$rc"; exit 1; }
+printf 'PASS untouched reservation still delegates to the local dead-owner path\n'
+
+STATE="$RESERVED_BASE"
+_full_loop_release_recover_foreign_preparing test/repo 101
+[[ "$WRITES" == 1 && "$(jq .count "$NOTICE_FILE")" == 1 ]] || exit 1
+jq -e --arg original "$ORIGINAL_TOKEN" '.active == false and .phase == "terminal"
+	and .terminal_receipt == "abandoned-prepublication" and .operation_token != $original
+	and .reservation_recovery.reason == "verified-foreign-failed-prepublication"
+	and .foreign_recovery.attempted_tag == "v1.2.4" and .foreign_recovery.lease_age_seconds >= 7200
+	and ([.foreign_recovery | .remote_tag, .staging_ref, .protected_branch, .protected_pr,
+		.github_release, .npm, .homebrew] | all(. == "absent"))' <<<"$STATE" >/dev/null
+[[ "$(jq -r .body "$NOTICE_FILE")" == *'verified-foreign-failed-prepublication'*'v1.2.4'* ]] || exit 1
+_full_loop_release_recover_foreign_preparing test/repo 101
+[[ "$WRITES" == 1 && "$(jq .count "$NOTICE_FILE")" == 1 ]] || exit 1
+_AIDEVOPS_RELEASE_LANE_TOKEN="$ORIGINAL_TOKEN"
+if release_lane_update test/repo 101 preparing; then exit 1; fi
+if _release_lane_abandoned_snapshot_reservation "$STATE"; then exit 1; fi
+RECOVERED="$STATE"
+if release_lane_acquire test/repo 101 101; then exit 1; fi
+[[ "$STATE" == "$RECOVERED" && "$WRITES" == 1 ]] || exit 1
+release_lane_acquire test/repo 202 202
+jq -e '.active == true and .source_pr == 202 and .phase == "reserved"
+	and (.snapshot_sha // null) == null' <<<"$STATE" >/dev/null
+printf 'PASS reserved failed-prepublication recovery is idempotent, fences the reopen, refuses snapshot reuse and admits a fresh source\n'

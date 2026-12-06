@@ -797,6 +797,16 @@ _full_loop_release_print_foreign_host_hint() {
 	return 0
 }
 
+_full_loop_release_publisher_preflight() {
+	local repo="$1"
+	local settings_helper="${AIDEVOPS_RELEASE_SETTINGS_HELPER:-${SCRIPT_DIR}/release-publication-settings-helper.sh}"
+	if ! bash "$settings_helper" verify-publisher --repo "$repo" --repo-root "$REPO_ROOT" >/dev/null; then
+		printf 'Release refused before lane reservation: run from the release-author account on a host that trusts its signer. See .agents/workflows/release.md Troubleshooting.\n' >&2
+		return 1
+	fi
+	return 0
+}
+
 _full_loop_release_start_new() {
 	local repo="$1"
 	local source_pr="$2"
@@ -813,6 +823,9 @@ _full_loop_release_start_new() {
 	# Before history recovery or any lane write, prove this host can produce a
 	# GitHub-verifiable signature. Existing-tag reconciliation does not use this path.
 	release_signing_preflight "$REPO_ROOT" || return 1
+	# Same boundary: this account must be able to create the protected v* tag and
+	# this host must trust its own signer, or the lane would be left reserved.
+	_full_loop_release_publisher_preflight "$repo" || return 1
 	_FULL_LOOP_RESERVED_RECOVERY_COMPLETED=false
 	_FULL_LOOP_RESERVED_RECOVERY_FAILED_PREPUBLICATION=false
 	_full_loop_release_ensure_full_history || return 1
