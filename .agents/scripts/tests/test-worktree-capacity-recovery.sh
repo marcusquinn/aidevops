@@ -166,13 +166,8 @@ git -C "$ROOT/repo" worktree add -qb zz-reclaim "$ROOT/zz-reclaim"
 	cd "$ROOT"
 	env AIDEVOPS_MAX_WORKTREES=8 bash "$ROOT/scripts/cleanup-worktrees-async-helper.sh"
 )
-[[ -d "$ROOT/zz-reclaim" ]]
-(
-	cd "$ROOT"
-	env AIDEVOPS_MAX_WORKTREES=8 bash "$ROOT/scripts/cleanup-worktrees-async-helper.sh"
-)
 [[ ! -d "$ROOT/zz-reclaim" && -d "$ROOT/hold-20" ]]
-printf 'PASS candidate limit and rotating cursor prevent protected-prefix starvation\n'
+printf 'PASS deadline-only capacity pass reaches a safe candidate behind 21 guarded ones (GH#41717)\n'
 
 if (cd "$ROOT/repo" && bash "$ROOT/scripts/worktree-helper.sh" clean --auto --capacity --force-merged); then exit 1; fi
 [[ -f "$ROOT/dirty/wip" ]]
