@@ -244,6 +244,16 @@ assert_blocked "blocks tilde git -C target" '/usr/bin/git -C ~/repo switch --det
 assert_blocked "blocks wrapped canonical switch" "env TEST=1 command git switch feature/example"
 assert_blocked "blocks nested absolute Git bypass" "bash -c '/usr/bin/git switch --detach main'"
 assert_blocked "blocks chained canonical mutation" "git status && git branch -M renamed"
+# GH#41764: an unquoted newline separates commands; before, the second line
+# became arguments of the first Git invocation and escaped classification.
+assert_blocked "blocks a canonical mutation on the line after a read-only Git call" "git status"$'\n'"git branch -M renamed"
+assert_blocked "blocks canonical mutation after an operator and newline" "git status &&"$'\n'"git branch -M renamed"
+assert_blocked "blocks canonical mutation after a newline-separated cd" "cd '$REPO'"$'\n'"git branch -M renamed" "$TEST_ROOT"
+assert_allowed "a quoted newline stays inside its Git argument" "$REPO" "git log -1 --format='a"$'\n'"b'"
+# A backslash continuation or a newline-only quoted word must not truncate the
+# invocation and hide the mutation arguments after it.
+assert_blocked "blocks canonical mutation behind a backslash continuation" "/usr/bin/git branch \\"$'\n'" -D feature/example"
+assert_blocked "blocks canonical mutation behind a newline-only quoted word" "git branch --format '"$'\n'"' -D feature/example"
 assert_blocked "blocks canonical update-ref plumbing" "/usr/bin/git update-ref refs/heads/main HEAD"
 assert_blocked "blocks canonical bundle creation" "git bundle create '$TEST_ROOT/commits.bundle' HEAD"
 assert_blocked "blocks canonical bundle unbundle" "git bundle unbundle '$TEST_ROOT/commits.bundle'"
@@ -930,8 +940,10 @@ assert_blocked_reason "init with a -c template directory is refused" "$INIT_ROOT
 assert_blocked_reason "init with a -c include is refused" "$INIT_ROOT" "git -c include.path='${INIT_ROOT}/extra.cfg' init -q '${INIT_ROOT}/cfg-include'" "config 'include.path' can change"
 assert_blocked_reason "init with a mixed-case -c includeIf is refused" "$INIT_ROOT" "git -c IncludeIf.onbranch:main.path=x init -q '${INIT_ROOT}/cfg-includeif'" "can change what 'git init' writes"
 assert_blocked_reason "init with an unresolved shell -c entry is refused" "$INIT_ROOT" "git -c \"\$KEY\"=x init -q '${INIT_ROOT}/cfg-shell'" "unresolved shell syntax"
-assert_blocked_reason "init with a line-continued -c template key is refused" "$INIT_ROOT" "git -c init.templa"$'\\\n'"teDir='${INIT_ROOT}/tpl' init -q '${INIT_ROOT}/cfg-cont'" "unresolved shell syntax"
-assert_blocked_reason "init with a line-continued canonical destination is refused" "$INIT_ROOT" "git init -q '${REPO}'"$'\\\n' "unresolved shell syntax"
+# GH#41764: the parser joins backslash-newline continuations as bash does, so
+# the joined key and destination are classified, not treated as unresolved.
+assert_blocked_reason "init with a line-continued -c template key is refused" "$INIT_ROOT" "git -c init.templa"$'\\\n'"teDir='${INIT_ROOT}/tpl' init -q '${INIT_ROOT}/cfg-cont'" "config 'init.templateDir' can change what 'git init' writes"
+assert_blocked_reason "init with a line-continued canonical destination is refused" "$INIT_ROOT" "git init -q '${REPO}'"$'\\\n' "canonical worktree mutation via 'git init'"
 assert_blocked_reason "init with -c and -C into canonical stays blocked" "$INIT_ROOT" "git -c core.hooksPath=/dev/null -C '$REPO' init -q nested" "canonical worktree mutation via 'git init'"
 assert_allowed "init without destination in a non-repository cwd" "$INIT_ROOT" "git init -q"
 assert_blocked_reason "init without destination in a canonical cwd stays blocked and names it" "$REPO" "git init -q" "canonical worktree mutation via 'git init' targeting ${REPO_REAL}"
