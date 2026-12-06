@@ -148,9 +148,10 @@ _preflight_cleanup_systemd_unit_active() {
 	local active_units=""
 	active_units=$(systemctl --user list-units --type=service --state=active,activating,reloading \
 		--no-legend --plain --no-pager "aidevops-cleanup-${cleanup_name}-*" 2>/dev/null) || return 1
-	printf '%s\n' "$active_units" |
-		grep -Eq "^[[:space:]]*aidevops-cleanup-${cleanup_name}-[0-9]+-[0-9]+-[0-9]+\\.service" || return 1
-	return 0
+	case "$active_units" in
+	*"aidevops-cleanup-${cleanup_name}-"*.service*) return 0 ;;
+	esac
+	return 1
 }
 
 #######################################
