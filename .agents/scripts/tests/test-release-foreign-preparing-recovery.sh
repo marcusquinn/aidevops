@@ -48,6 +48,11 @@ gh() {
 	case "$args" in
 	'api repos/test/repo --jq '*) printf '%s\n' "$PERMISSION" ;;
 	*'comments?per_page=100'*) jq -r '.body // ""' "$NOTICE_FILE" ;;
+	*'git/matching-refs/tags/v'*)
+		[[ "$FAULT" != tags-unknown ]] || return 1
+		printf 'refs/tags/v1.2.2\nrefs/tags/v1.2.3\n'
+		[[ "$FAULT" != newer-tag ]] || printf 'refs/tags/v1.2.4\n'
+		[[ "$FAULT" != newer-major ]] || printf 'refs/tags/v2.0.0\n' ;;
 	*'repos/test/repo/pulls'*)
 		[[ "$FAULT" != pr-unknown ]] || return 1
 		if [[ "$FAULT" == pr ]]; then printf '1\n'; else printf '0\n'; fi ;;
@@ -226,3 +231,43 @@ release_lane_acquire test/repo 202 202
 jq -e '.active == true and .source_pr == 202 and .phase == "reserved"
 	and (.snapshot_sha // null) == null' <<<"$STATE" >/dev/null
 printf 'PASS reserved failed-prepublication recovery is idempotent, fences the reopen, refuses snapshot reuse and admits a fresh source\n'
+
+# GH#41775: an untouched reserved lane (never preparing) held by a foreign or
+# unrecognised identity is recoverable when no tag newer than its base exists.
+UNTOUCHED=$(jq -c 'del(.prepublication_recovery) | .snapshot_base_tag="v1.2.3"' <<<"$RESERVED_BASE")
+HEAD_SHA="1111111111111111111111111111111111111111"
+WRITES=0
+: >"$NOTICE_FILE"
+for FAULT in newer-tag newer-major tags-unknown cas; do
+	STATE="$UNTOUCHED"
+	refused "untouched reservation with $FAULT"
+done
+FAULT=""
+PERMISSION=false
+STATE="$UNTOUCHED"
+refused 'untouched reservation without write authority'
+PERMISSION=true
+for transform in '.snapshot_base_tag="bad"' '.preparing_recovery={}' '.intended_tag="v1.2.4"'; do
+	STATE=$(jq -c "$transform" <<<"$UNTOUCHED")
+	rc=0
+	_full_loop_release_recover_foreign_preparing test/repo 101 || rc=$?
+	[[ "$rc" != 0 && "$WRITES" == 0 ]] || { printf 'FAIL untouched %s accepted\n' "$transform"; exit 1; }
+done
+LOCAL_ID=$(jq -r '.caller_host_id' <<<"$LEASE")
+for transform in '.lease_at=(now|strftime("%Y-%m-%dT%H:%M:%SZ"))' ".executor.host_id=\"$LOCAL_ID\""; do
+	STATE=$(jq -c "$transform" <<<"$UNTOUCHED")
+	rc=0
+	_full_loop_release_recover_foreign_preparing test/repo 101 || rc=$?
+	[[ "$rc" == 3 && "$WRITES" == 0 ]] || { printf 'FAIL untouched not delegated (%s, rc=%s)\n' "$transform" "$rc"; exit 1; }
+done
+STATE="$UNTOUCHED"
+ORIGINAL_TOKEN=$(jq -r '.operation_token' <<<"$STATE")
+_full_loop_release_recover_foreign_preparing test/repo 101
+[[ "$WRITES" == 1 && "$(jq .count "$NOTICE_FILE")" == 1 ]] || exit 1
+jq -e --arg original "$ORIGINAL_TOKEN" '.active == false and .terminal_receipt == "abandoned-prepublication"
+	and .operation_token != $original and .reservation_recovery.reason == "verified-foreign-untouched-reservation"
+	and .foreign_recovery.snapshot_base_tag == "v1.2.3" and .foreign_recovery.newer_remote_tag == "absent"
+	and .foreign_recovery.lease_age_seconds >= 7200' <<<"$STATE" >/dev/null
+_full_loop_release_recover_foreign_preparing test/repo 101
+[[ "$WRITES" == 1 && "$(jq .count "$NOTICE_FILE")" == 1 ]] || exit 1
+printf 'PASS untouched foreign reservation recovery is guarded, idempotent and fences the original token\n'
