@@ -30,6 +30,7 @@ _HRW_STATUS_FAILED="failed"
 _HRW_STATUS_ESCALATED="escalated"
 _HRW_STATUS_UNKNOWN="unknown"
 _HRW_STATUS_PERMISSION_REQUIRED="permission_required"
+_HRW_STATUS_RATE_LIMIT_FAST="rate_limit_fast"
 _HRW_STATUS_POST_MERGE_CLEANUP="post_merge_cleanup_deferred"
 _HRW_GIT_HEAD="HEAD"
 _HRW_CRASH_NO_WORK="no_work"
@@ -484,16 +485,16 @@ _cmd_run_finish() {
 	# re-dispatch (next 2-min pulse cycle) instead of waiting for the
 	# 30-min DISPATCH_COMMENT_MAX_AGE TTL to expire.
 	#
-	# Both success and failure paths post CLAIM_RELEASED — completion signal
-	# consistency matters (GH#19836 follow-up). On success, the worker may
-	# have exited without creating a PR (e.g., premise falsified and issue
-	# closed, or worker completed an out-of-PR action). Relying only on
-	# "PR with Closes #" or MERGE_SUMMARY to clear the claim leaves a 30-min
-	# dead-zone where the issue is stuck with no audit trail. The
-	# dispatch-dedup guard already treats any CLAIM_RELEASED as authoritative
-	# (dispatch-dedup-helper.sh:1044), so this is safe — if a worker DID
-	# create a PR with Closes, the PR-based dedup signal still wins and the
-	# CLAIM_RELEASED comment is redundant operational metadata.
+	# Both success and failure paths post CLAIM_RELEASED (GH#19836 follow-up):
+	# a worker may exit without a PR (premise falsified, out-of-PR action), and
+	# relying only on "Closes #" or MERGE_SUMMARY leaves a 30-min dead-zone with
+	# no audit trail. The dispatch-dedup guard treats any CLAIM_RELEASED as
+	# authoritative (dispatch-dedup-helper.sh:1044); a PR with Closes still wins.
+	#
+	# GH#41637: before ANY terminal release, publish commits made after the
+	# linked PR merged or the issue closed (gate rules: orphan.sh).
+	local post_terminal_rc=0
+	_hrw_post_terminal_gate "$session_key" "$work_dir" "$ledger_status" || post_terminal_rc=$?
 	if [[ "$ledger_status" == "$_HRW_STATUS_FAIL" &&
 		("${_run_failure_reason:-}" == "$_HRW_REASON_OWNERSHIP_LOST" ||
 		"${_run_failure_reason:-}" == "$_HRW_REASON_OWNERSHIP_UNKNOWN") ]]; then
@@ -506,12 +507,18 @@ _cmd_run_finish() {
 		_HRW_FINAL_RUNTIME_EVENT="$_HRW_EVENT_FAILED"
 		_HRW_FINAL_RUNTIME_STATUS="$_HRW_STATUS_FAILED"
 		_HRW_FINAL_RUNTIME_CLASSIFICATION="$_run_failure_reason"
+	elif [[ "$post_terminal_rc" -eq "$_HRW_POST_TERMINAL_STRANDED" ||
+		("$post_terminal_rc" -eq "$_HRW_POST_TERMINAL_RECOVERED" &&
+		"${_run_result_label:-}" != "$_HRW_STATUS_BLOCKED") ]]; then
+		# Stranded: never release as complete; the ops comment is posted and the
+		# worktree kept (see worktree release). Recovered: PR published.
+		_hrw_finish_post_terminal "$session_key" "$post_terminal_rc"
 	elif [[ "$ledger_status" == "$_HRW_STATUS_FAIL" ]]; then
 		_hrw_finish_failed_run "$session_key" "$work_dir" "$external_terminal_confirmed"
-	elif [[ "$ledger_status" == "rate_limit_fast" ]]; then
+	elif [[ "$ledger_status" == "$_HRW_STATUS_RATE_LIMIT_FAST" ]]; then
 		_hrw_finish_rate_limit_fast_run "$session_key"
 		_HRW_FINAL_RUNTIME_EVENT="$_HRW_EVENT_DEFERRED"
-		_HRW_FINAL_RUNTIME_STATUS="rate_limit_fast"
+		_HRW_FINAL_RUNTIME_STATUS="$_HRW_STATUS_RATE_LIMIT_FAST"
 		_HRW_FINAL_RUNTIME_CLASSIFICATION="rate_limit"
 		_HRW_TERMINAL_OUTCOME="$_HRW_TELEMETRY_DEFERRED"
 	elif [[ "$ledger_status" == "$_HRW_STATUS_PERMISSION_REQUIRED" ]]; then
