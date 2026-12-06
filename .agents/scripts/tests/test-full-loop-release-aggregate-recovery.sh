@@ -1328,10 +1328,16 @@ printf 'PASS failed pre-publication preparation admits only reviewed direct, agg
 
 (
 	unset _FULL_LOOP_RELEASE_AGGREGATE_RECOVERY_LOADED
+	# Real lane predicates (GH#41636 fenced-claim shape); stubs below replace I/O.
+	# shellcheck source=../release-lane-helper.sh
+	source "${SCRIPT_DIR}/release-lane-helper.sh"
 	source "${SCRIPT_DIR}/release-authorization-manifest-helper.sh"
 	source "${SCRIPT_DIR}/full-loop-release-aggregate-recovery.sh"
 	_AIDEVOPS_RELEASE_LANE_PHASE_RESERVED=reserved
 	_AIDEVOPS_RELEASE_LANE_PHASE_RESERVED_REFRESH=reserved-authorization-refresh
+	fenced_claim=false
+	fenced_claim_tag=v1.2.3
+	fenced_contract=fenced-preparing/v1
 	RESERVED_LOG="${TEST_ROOT}/reserved.log"
 	: >"$RESERVED_LOG"
 	old_manifest='42@2222222222222222222222222222222222222222'
@@ -1418,6 +1424,13 @@ printf 'PASS failed pre-publication preparation admits only reviewed direct, agg
 				 failed_source_merge:"4444444444444444444444444444444444444444",
 				 attempted_tag:"v1.2.3",failed_expected_sources:$failed,
 				 current_expected_sources:.expected_sources,recovered_at:"2026-08-24T02:02:00Z"}
+			' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+		fi
+		if [[ "$fenced_claim" == "true" && "$lane_phase" == "reconcile-required" ]]; then
+			_AIDEVOPS_RELEASE_LANE_JSON=$(jq -c --arg tag "$fenced_claim_tag" --arg contract "$fenced_contract" '
+				.tag=$tag | .intended_tag=$tag | .preparing_contract=$contract
+				| .reservation_contract="fenced-prepublication/v1"
+				| .executor={host_id:"local",pid:42,started_at:"old"}
 			' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
 		fi
 		return 0
@@ -1708,6 +1721,121 @@ printf 'PASS failed pre-publication preparation admits only reviewed direct, agg
 		exit 1
 	fi
 	printf 'PASS equal persisted PR sets still resume stale, fenced, marked, or exact failed pre-publication transactions\n'
+
+	# GH#41636: a fenced publication claim that failed before tagging.
+	executor_state=dead
+	fenced_absence=absent
+	_release_lane_executor_observe() {
+		printf '{"state":"%s"}\n' "$executor_state"
+		return 0
+	}
+	_full_loop_recovery_verify_fenced_claim_absent() {
+		local repo="$1"
+		local tag_name="$2"
+		[[ "$repo" == "test/repo" && "$tag_name" == "$fenced_claim_tag" ]] || return 1
+		printf 'fenced-absent\n' >>"$RESERVED_LOG"
+		[[ "$fenced_absence" == "absent" ]]
+		return $?
+	}
+	reset_fenced_claim() {
+		: >"$RESERVED_LOG"
+		authorization="$old_manifest"
+		lane_phase=reconcile-required
+		test_lane_sources="$old_manifest"
+		prepublication_marker=false
+		prepublication_failed_sources="$old_manifest"
+		prepublication_mode=direct
+		prepublication_expected="$old_manifest"
+		fenced_claim=true
+		fenced_claim_tag=v1.2.3
+		fenced_contract=fenced-preparing/v1
+		executor_state=dead
+		fenced_absence=absent
+		return 0
+	}
+	reset_fenced_claim
+	_full_loop_recovery_lane_requires_prepublication_transaction test/repo 42 "$old_manifest"
+	_full_loop_recovery_expand_reserved_authorization test/repo 42 42 patch >/dev/null
+	[[ "$(tr '\n' ' ' <"$RESERVED_LOG")" == "prepare-prepublication validate verify-failure fenced-absent acquire reopen " ]]
+	[[ "$lane_phase" == "reserved" && "$prepublication_marker" == "true" &&
+		"$_FULL_LOOP_RESERVED_RECOVERY_FAILED_PREPUBLICATION" == "true" ]]
+	printf 'PASS fenced claim that failed before tagging reopens after dead-executor and artifact proofs (GH#41636)\n'
+
+	for fenced_refusal in live-executor unknown-executor tag-mismatch artifacts-present no-contract; do
+		reset_fenced_claim
+		case "$fenced_refusal" in
+		live-executor) executor_state=alive ;;
+		unknown-executor) executor_state=unknown ;;
+		tag-mismatch) fenced_claim_tag=v1.2.4 ;;
+		artifacts-present) fenced_absence=present ;;
+		no-contract) fenced_contract=legacy/v0 ;;
+		esac
+		if _full_loop_recovery_expand_reserved_authorization test/repo 42 42 patch >/dev/null 2>&1; then
+			printf 'FAIL fenced claim recovery accepted %s\n' "$fenced_refusal"
+			exit 1
+		fi
+		[[ "$lane_phase" == "reconcile-required" && "$prepublication_marker" == "false" ]]
+		[[ "$(tr '\n' ' ' <"$RESERVED_LOG")" != *reopen* && "$(tr '\n' ' ' <"$RESERVED_LOG")" != *acquire* ]]
+		case "$fenced_refusal" in
+		live-executor | unknown-executor) [[ "$(tr '\n' ' ' <"$RESERVED_LOG")" != *verify-failure* ]] ;;
+		tag-mismatch) [[ "$(tr '\n' ' ' <"$RESERVED_LOG")" != *fenced-absent* ]] ;;
+		no-contract)
+			if _full_loop_recovery_lane_requires_prepublication_transaction test/repo 42 "$old_manifest"; then
+				exit 1
+			fi
+			;;
+		esac
+	done
+	fenced_claim=false
+	prepublication_mode=aggregate
+	prepublication_expected="$expanded_manifest"
+	printf 'PASS fenced claim recovery refuses live or unknown executors, mismatched evidence, present artifacts and unfenced tags\n'
+)
+
+(
+	unset _FULL_LOOP_RELEASE_AGGREGATE_RECOVERY_LOADED
+	source "${SCRIPT_DIR}/full-loop-release-aggregate-recovery.sh"
+	FENCED_GH_LOG="${TEST_ROOT}/fenced-gh.log"
+	fenced_gh_mode=absent
+	gh() {
+		local endpoint=""
+		if [[ "$1" == api && "$2" == --include ]]; then
+			endpoint="$4"
+			printf 'ref %s\n' "$endpoint" >>"$FENCED_GH_LOG"
+			case "${fenced_gh_mode}:${endpoint}" in
+			staging:*/git/ref/aidevops/release-tags/* | branch:*/git/ref/heads/chore/*) printf 'HTTP/2.0 200 OK\n' ;;
+			unknown:*/git/ref/aidevops/release-tags/*) printf 'gh: Server Error (HTTP 503)\n' ;;
+			*) printf 'gh: Not Found (HTTP 404)\n' ;;
+			esac
+			return 0
+		fi
+		if [[ "$1" == api && "$2" == --method ]]; then
+			printf 'pulls %s\n' "$*" >>"$FENCED_GH_LOG"
+			case "$fenced_gh_mode" in
+			pr) printf '1\n' ;;
+			pr-unknown) return 1 ;;
+			*) printf '0\n' ;;
+			esac
+			return 0
+		fi
+		return 1
+	}
+	: >"$FENCED_GH_LOG"
+	_full_loop_recovery_verify_fenced_claim_absent test/repo v1.2.3
+	grep -qx 'ref repos/test/repo/git/ref/aidevops/release-tags/v1.2.3' "$FENCED_GH_LOG"
+	grep -qx 'ref repos/test/repo/git/ref/heads/chore/release-v1.2.3-provenance' "$FENCED_GH_LOG"
+	grep -q '^pulls .*repos/test/repo/pulls .*head=test:chore/release-v1.2.3-provenance' "$FENCED_GH_LOG"
+	for fenced_gh_mode in staging branch unknown pr pr-unknown; do
+		if _full_loop_recovery_verify_fenced_claim_absent test/repo v1.2.3; then
+			printf 'FAIL fenced claim absence accepted %s\n' "$fenced_gh_mode"
+			exit 1
+		fi
+	done
+	fenced_gh_mode=absent
+	if _full_loop_recovery_verify_fenced_claim_absent test/repo 'v1.2.3;x'; then
+		exit 1
+	fi
+	printf 'PASS fenced claim absence requires verified 404 staging/provenance refs and zero provenance PRs (GH#41636)\n'
 )
 
 (

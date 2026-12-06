@@ -30,9 +30,11 @@ _AIDEVOPS_RELEASE_LANE_PHASE_SUCCESSOR_PREPARING="aggregation-successor-preparin
 _AIDEVOPS_RELEASE_LANE_PHASE_PREPARING="preparing"
 _AIDEVOPS_RELEASE_LANE_STATE_ABSENT="absent"
 _AIDEVOPS_RELEASE_LANE_RESERVATION_CONTRACT="fenced-prepublication/v1"
+_AIDEVOPS_RELEASE_LANE_FENCED_PREPARING_CONTRACT="fenced-preparing/v1"
 _AIDEVOPS_RELEASE_LANE_RECLAIM_CONTRACT="same-source-reclaim/v1"
 _AIDEVOPS_RELEASE_LANE_HISTORY_LIMIT=32
 _AIDEVOPS_RELEASE_LANE_SHA_PATTERN='^[0-9a-f]{40}$'
+_AIDEVOPS_RELEASE_LANE_SEMVER_TAG_PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+$'
 _AIDEVOPS_RELEASE_LANE_TRUE="true"
 _AIDEVOPS_RELEASE_LANE_UNKNOWN="unknown"
 
@@ -984,6 +986,26 @@ release_lane_verify_aggregate_publication() {
 	return $?
 }
 
+# GH#41636: the fenced launcher records .tag when it claims publication, before
+# version-manager runs, so a failed attempt's tag field proves no artifact.
+# Print that tag only for the exact claimed-then-failed shape; callers must
+# still prove every publication artifact absent.
+#aidevops:trust-boundary
+release_lane_failed_fenced_claim_tag() {
+	local state_json="$1"
+	jq -er --arg reconcile "$_AIDEVOPS_RELEASE_LANE_PHASE_RECONCILE_REQUIRED" \
+		--arg contract "$_AIDEVOPS_RELEASE_LANE_FENCED_PREPARING_CONTRACT" \
+		--arg string_type "$_AIDEVOPS_RELEASE_LANE_JSON_STRING_TYPE" \
+		--arg semver "$_AIDEVOPS_RELEASE_LANE_SEMVER_TAG_PATTERN" '
+		select(.phase == $reconcile and .preparing_contract == $contract
+			and (.prepublication_recovery // null) == null
+			and (.tag | type == $string_type and test($semver))
+			and .intended_tag == .tag)
+		| .tag
+	' <<<"$state_json"
+	return $?
+}
+
 #aidevops:trust-boundary
 release_lane_reopen_failed_prepublication() {
 	local repo="$1"
@@ -994,19 +1016,22 @@ release_lane_reopen_failed_prepublication() {
 	local attempted_tag="${6:-}"
 	local operation_token=""
 	local state_json=""
+	local fenced_tag=""
 	local write_rc=0
 	[[ "$source_pr" =~ ^[0-9]+$ && "$failed_source_pr" =~ ^[0-9]+$ ]] || return 1
 	[[ "$failed_source_merge" =~ ^[0-9a-f]{40}$ && "$attempted_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
 	[[ -n "$failed_expected_sources" ]] || return 1
 	[[ -n "$_AIDEVOPS_RELEASE_LANE_TOKEN" ]] || return 1
 	release_lane_read "$repo" || return 1
+	fenced_tag=$(release_lane_failed_fenced_claim_tag "$_AIDEVOPS_RELEASE_LANE_JSON") || fenced_tag=""
+	[[ -z "$fenced_tag" || "$fenced_tag" == "$attempted_tag" ]] || return 1
 	jq -e --argjson source_pr "$source_pr" --arg token "$_AIDEVOPS_RELEASE_LANE_TOKEN" \
 		--arg failed_expected "$failed_expected_sources" --arg reserved "$_AIDEVOPS_RELEASE_LANE_PHASE_RESERVED" \
 		--arg refresh "$_AIDEVOPS_RELEASE_LANE_PHASE_RESERVED_REFRESH" \
 		--arg reconcile "$_AIDEVOPS_RELEASE_LANE_PHASE_RECONCILE_REQUIRED" \
 		--arg string_type "$_AIDEVOPS_RELEASE_LANE_JSON_STRING_TYPE" --arg object_type "$_AIDEVOPS_RELEASE_LANE_JSON_OBJECT_TYPE" \
 		--argjson failed_source_pr "$failed_source_pr" --arg failed_source_merge "$failed_source_merge" \
-		--arg attempted_tag "$attempted_tag" '
+		--arg attempted_tag "$attempted_tag" --arg fenced_tag "$fenced_tag" '
 		(.prepublication_recovery // null) as $recovery
 		| (($recovery != null) and (($recovery | type) == $object_type)
 			and $recovery.previous_phase == $reconcile
@@ -1020,7 +1045,7 @@ release_lane_reopen_failed_prepublication() {
 			and .expected_sources == $recovery.current_expected_sources) as $recovery_matches
 		|
 		.active == true and .source_pr == $source_pr and .operation_token == $token
-		and .tag == null
+		and (.tag == null or ($fenced_tag != "" and .phase == $reconcile and .tag == $fenced_tag))
 		and ((.terminal_receipt // null) == null)
 		and ((.phase == $reconcile and .expected_sources == $failed_expected and $recovery == null)
 			or (.phase == $reserved and $recovery_matches)
@@ -1034,7 +1059,8 @@ release_lane_reopen_failed_prepublication() {
 		--arg failed_expected "$failed_expected_sources" \
 		--arg token "$operation_token" --arg owner "${_AIDEVOPS_RELEASE_LANE_OWNER_PREFIX}$$" \
 		--arg now "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" --argjson failed_source_pr "$failed_source_pr" \
-		--arg failed_source_merge "$failed_source_merge" --arg attempted_tag "$attempted_tag" '
+		--arg failed_source_merge "$failed_source_merge" --arg attempted_tag "$attempted_tag" \
+		--arg fenced_tag "$fenced_tag" '
 		(.prepublication_recovery // null) as $existing_recovery
 		| .updated_at as $previous_updated_at
 		| if $existing_recovery == null then .phase=$reserved else . end
@@ -1044,7 +1070,10 @@ release_lane_reopen_failed_prepublication() {
 			 failed_source_pr:$failed_source_pr,failed_source_merge:$failed_source_merge,
 			 attempted_tag:$attempted_tag,failed_expected_sources:$failed_expected,
 			 current_expected_sources:$failed_expected,recovered_at:$now}
+			+ (if $fenced_tag == "" then {} else {fenced_claim_tag:$fenced_tag} end)
 		  else $existing_recovery + {revalidated_at:$now} end)
+		# The next launcher re-arms a fresh contract from a null tag (GH#41636).
+		| if $fenced_tag == "" then . else .tag=null | del(.intended_tag, .preparing_contract) end
 	' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
 	_release_lane_write "$repo" "$state_json" "$_AIDEVOPS_RELEASE_LANE_HEAD" || write_rc=$?
 	if [[ "$write_rc" -ne 0 ]]; then
