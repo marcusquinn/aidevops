@@ -22,9 +22,14 @@ const indentOf = line => line.length - line.trimStart().length;
 function extractScript(text, stepNumber) {
   const lines = text.replace(/\r\n/g, '\n').split('\n');
   const starts = [];
-  lines.forEach((line, i) => {
-    if (/^ {10}script:\s*\|[-+]?\s*(?:#.*)?$/.test(line)) starts.push(i);
-  });
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^\s*script:\s*\|[-+]?\s*(?:#.*)?$/.test(lines[i])) continue;
+    starts.push(i);
+    const indent = indentOf(lines[i]);
+    // Do not mistake JavaScript text inside a block for another YAML key.
+    while (i + 1 < lines.length &&
+      (lines[i + 1].trim() === '' || indentOf(lines[i + 1]) > indent)) i++;
+  }
   if (starts.length === 0) fail('no `script: |` step found in workflow');
   if (!Number.isInteger(stepNumber) || stepNumber < 1 || stepNumber > starts.length) {
     fail(`--step ${stepNumber} out of range (workflow has ${starts.length} script step(s))`);
@@ -34,8 +39,13 @@ function extractScript(text, stepNumber) {
   // Locate the step start: nearest preceding "- " item at lower indent.
   let begin = at;
   while (begin > 0 && !(/^\s*-\s/.test(lines[begin]) && indentOf(lines[begin]) < keyIndent)) begin--;
-  const stepLines = lines.slice(begin, at + 1).join('\n');
-  const uses = /uses:\s*(\S+)/.exec(stepLines);
+  let end = at + 1;
+  while (end < lines.length &&
+    (lines[end].trim() === '' || indentOf(lines[end]) > indentOf(lines[begin]))) end++;
+  const stepIndent = indentOf(lines[begin]);
+  const stepLines = lines.slice(begin, end).filter((line, i) =>
+    i === 0 || indentOf(line) === stepIndent + 2).join('\n');
+  const uses = /^\s*(?:-\s+)?uses:\s*['"]?([^\s'"]+)/m.exec(stepLines);
   if (!uses || !/^actions\/github-script@\S+$/.test(uses[1])) {
     fail(`step ${stepNumber} is not actions/github-script (uses: ${uses ? uses[1] : 'none'})`);
   }
@@ -50,7 +60,7 @@ function extractScript(text, stepNumber) {
 }
 
 function ghGet(route) {
-  if (!/^\/?[A-Za-z0-9][A-Za-z0-9_./%?=&,+~-]*$/.test(route)) {
+  if (!/^\/?[A-Za-z0-9][A-Za-z0-9_./%?=&,+~!'()*-]*$/.test(route)) {
     throw new Error('expected a relative GitHub API endpoint, not a URL or option');
   }
   const out = execFileSync('gh', ['api', '-X', 'GET', route.replace(/^\//, '')], {

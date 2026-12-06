@@ -139,8 +139,9 @@ main() {
 			"$workflow" "$repo" "$event" "$action" "$step" "${targets[@]}"
 	); then
 		return 0
+	else
+		return "$?"
 	fi
-	return 1
 }
 
 main "$@"
