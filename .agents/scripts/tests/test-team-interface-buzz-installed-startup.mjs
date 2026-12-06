@@ -23,6 +23,8 @@ for (const key of Object.keys(fixtureEnvironment)) {
   if (key.startsWith("AIDEVOPS_LIFECYCLE_")
     || key === "OPENCODE_SESSION_ID"
     || key === "AIDEVOPS_OPENCODE_SESSION_ID"
+    // Remote interactive mode rejects inherited inline config injected by a host OpenCode session.
+    || key === "OPENCODE_CONFIG_CONTENT"
     || key.startsWith("OPENCODE_PID")) {
     delete fixtureEnvironment[key];
   }
@@ -84,10 +86,21 @@ async function exchangeAcpStartup({command, cwd, environment, initialize, sessio
     }
   });
   const exited = once(child, "exit");
+  // Fail fast with the child's stderr if it exits before answering, instead of waiting out the budget.
+  let exitFailure;
+  exited.then(([code, signal]) => {
+    exitFailure = `ACP child exited (code=${code}, signal=${signal}) before responding; stderr tail:\n${stderr.slice(-4000)}`;
+    for (const waiter of [...responseWaiters.values()]) waiter({error: {message: exitFailure}});
+    responseWaiters.clear();
+  });
   const waitForResponse = (id) => new Promise((resolveResponse, rejectResponse) => {
     const existing = responses.find((message) => message.id === id);
     if (existing) {
       resolveResponse(existing);
+      return;
+    }
+    if (exitFailure) {
+      resolveResponse({error: {message: exitFailure}});
       return;
     }
     const timer = setTimeout(() => {
