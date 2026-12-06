@@ -63,8 +63,10 @@ INSTRUCTION_SIGNAL_PATTERNS = [
 # Patterns that indicate task-specific (non-generalizable) directions — these
 # are strong disqualifiers. If any match, the candidate is suppressed.
 TASK_SPECIFIC_DISQUALIFIERS = [
-    # References to specific files by path
-    r"(?:fix|edit|update|change|revert|delete|remove)\s+(?:the\s+)?(?:file\s+)?['\"]?[\w./\-]+\.\w{1,6}['\"]?",
+    # References to specific files by path. Instruction files (AGENTS.md,
+    # build.txt) are exempt: "update AGENTS.md" is an explicit persistent-
+    # guidance request matched by INSTRUCTION_SIGNAL_PATTERNS, not a one-off edit.
+    r"(?:fix|edit|update|change|revert|delete|remove)\s+(?:the\s+)?(?:file\s+)?['\"]?(?!(?:AGENTS\.md|build\.txt)(?![\w.\-]))[\w./\-]+\.\w{1,6}['\"]?",
     # References to specific PRs, issues, commits
     r"\b(?:PR|pull\s+request|issue|commit|branch)\s+#?\d+\b",
     r"\bGH#\d+\b",
