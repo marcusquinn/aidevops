@@ -50,6 +50,17 @@ TEST_REPO_ROOT="$(cd "$TEST_SCRIPTS_DIR/../.." && pwd)"
 TEST_SANDBOX_HOME=$(mktemp -d 2>/dev/null || mktemp -d -t t2954home)
 export HOME="$TEST_SANDBOX_HOME"
 trap 'rm -rf "$TEST_SANDBOX_HOME"' EXIT
+
+# Model the systemd daemon's minimal PATH: the resolver's own tools are present,
+# while opencode, claude and node are absent on every host layout (on NixOS a
+# bare /usr/bin:/bin also drops sort, dirname and mkdir). bash serves the
+# generated shim's env shebang. timeout(1) is left out because stock macOS
+# lacks it, so every host exercises the same polling fallback, which needs sleep.
+# shellcheck source=./lib/test-path-sandbox-lib.sh
+source "$TEST_SCRIPTS_DIR/tests/lib/test-path-sandbox-lib.sh"
+TEST_DAEMON_PATH="$TEST_SANDBOX_HOME/daemon-path-bin"
+test_path_sandbox "$TEST_DAEMON_PATH" \
+	bash basename cat chmod cp dirname find grep head mkdir mktemp mv rm sleep sort || exit 1
 TEST_RED=$'\033[0;31m'
 TEST_GREEN=$'\033[0;32m'
 TEST_RESET=$'\033[0m'
@@ -165,9 +176,8 @@ run_resolver() {
 	# Subshell isolates env modifications from the parent test harness.
 	(
 		export HOME="$_fixture_home"
-		# Strip system bin dirs that might host a real opencode/claude;
-		# keep /usr/bin and /bin so head/find/sort/printf still resolve.
-		export PATH="/usr/bin:/bin"
+		# Only the resolver's own tools: no host opencode/claude on PATH.
+		export PATH="$TEST_DAEMON_PATH"
 		_resolve_pulse_runtime_binary
 	)
 }
@@ -176,7 +186,7 @@ run_resolver_with_path() {
 	local _fixture_home="$1" _path_prefix="$2"
 	(
 		export HOME="$_fixture_home"
-		export PATH="$_path_prefix:/usr/bin:/bin"
+		export PATH="$_path_prefix:$TEST_DAEMON_PATH"
 		_resolve_pulse_runtime_binary
 	)
 }
@@ -185,7 +195,7 @@ run_resolver_with_explicit_bin() {
 	local _fixture_home="$1" _explicit_bin="$2"
 	(
 		export HOME="$_fixture_home"
-		export PATH="/usr/bin:/bin"
+		export PATH="$TEST_DAEMON_PATH"
 		export OPENCODE_BIN="$_explicit_bin"
 		_resolve_pulse_runtime_binary
 	)
@@ -400,7 +410,7 @@ fixture9=$(mktemp -d 2>/dev/null || mktemp -d -t t2954i)
 build_fixture_node_install "$fixture9" "opencode" "nvm" "v24.13.1" "1" >/dev/null
 expected9="$fixture9/.local/bin/opencode"
 result9=$(run_resolver "$fixture9")
-if [[ "$result9" == "$expected9" ]] && HOME="$fixture9" PATH="/usr/bin:/bin" "$result9" --version >/dev/null 2>&1; then
+if [[ "$result9" == "$expected9" ]] && HOME="$fixture9" PATH="$TEST_DAEMON_PATH" "$result9" --version >/dev/null 2>&1; then
 	print_result "stable shim — nvm opencode remains runnable in sanitized systemd PATH" 0
 else
 	print_result "stable shim — nvm opencode remains runnable in sanitized systemd PATH" 1 \

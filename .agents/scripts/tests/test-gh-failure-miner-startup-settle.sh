@@ -6,9 +6,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 HELPER="${SCRIPT_DIR}/../gh-failure-miner-helper.sh"
+EVENTS_LIB="${SCRIPT_DIR}/../gh-failure-miner-events.sh"
+SIGNATURE_LIB="${SCRIPT_DIR}/../gh-failure-miner-signature.sh"
 
 # shellcheck disable=SC1090
-source <(sed -n '/^select_current_workflow_failures_json()/,/^}/p' "$HELPER")
+source <(sed -n '/^select_current_workflow_failures_json()/,/^}/p' "$EVENTS_LIB")
 # shellcheck disable=SC1091
 source "${SCRIPT_DIR}/../ci-infra-signature-lib.sh"
 

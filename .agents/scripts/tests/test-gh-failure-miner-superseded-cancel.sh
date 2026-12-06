@@ -6,9 +6,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 HELPER="${SCRIPT_DIR}/../gh-failure-miner-helper.sh"
+EVENTS_LIB="${SCRIPT_DIR}/../gh-failure-miner-events.sh"
+SIGNATURE_LIB="${SCRIPT_DIR}/../gh-failure-miner-signature.sh"
 
 # shellcheck disable=SC1090
-source <(sed -n '/^filter_failed_check_runs()/,/^}/p' "$HELPER")
+source <(sed -n '/^filter_failed_check_runs()/,/^}/p' "$SIGNATURE_LIB")
 
 fail=0
 check_count() {
@@ -35,9 +37,9 @@ check_count "success older than cancelled -> 1" \
 
 # Cross-event supersession of workflow-run failures (GH#41163).
 # shellcheck disable=SC1090
-source <(sed -n '/^later_cross_event_success_run_id()/,/^}/p' "$HELPER")
+source <(sed -n '/^later_cross_event_success_run_id()/,/^}/p' "$EVENTS_LIB")
 # shellcheck disable=SC1090
-source <(sed -n '/^workflow_failure_superseded_cross_event()/,/^}/p' "$HELPER")
+source <(sed -n '/^workflow_failure_superseded_cross_event()/,/^}/p' "$EVENTS_LIB")
 
 # Stub: the later run's jobs API, already reduced by --jq in production to
 # {name, conclusion}. Fixtures list the job names that concluded success; a
