@@ -594,6 +594,9 @@ exit 0
 STUB
 	cat >"${bin_dir}/systemctl" <<'STUB'
 #!/usr/bin/env bash
+if [[ "${1:-}" == "--user" && "${2:-}" == "list-units" && -n "${SYSTEMCTL_ACTIVE_UNIT:-}" ]]; then
+	printf '  %s loaded active running aidevops cleanup\n' "$SYSTEMCTL_ACTIVE_UNIT"
+fi
 exit 0
 STUB
 	cat >"${bin_dir}/systemd-run" <<'STUB'
@@ -737,6 +740,47 @@ test_cleanup_transient_failure_falls_back_once() {
 
 	rm -rf "$tmpdir"
 	print_result "failed transient cleanup submission uses exactly one nohup fallback" "$rc"
+	return 0
+}
+
+# GH#41701: stage subshells share $$ and lose the sequence counter, so two
+# launches from sibling subshells must get distinct units; a launch while a
+# cleanup unit is active must not submit or fall back to nohup.
+test_cleanup_unit_names_unique_across_subshells() {
+	local tmpdir="" capture="" fallback_capture="" parent_log=""
+	local calls=0 unit_count=0 fallback_calls=0 rc=0
+	tmpdir=$(mktemp -d)
+	capture="${tmpdir}/systemd-run.log"
+	fallback_capture="${tmpdir}/nohup.log"
+	parent_log="${tmpdir}/pulse.log"
+	: >"$capture"
+	: >"$fallback_capture"
+	write_cleanup_launcher_stubs "${tmpdir}/bin"
+	write_cleanup_launcher_helpers "${tmpdir}/helpers"
+
+	(
+		export HOME="${tmpdir}/home"
+		export PATH="${tmpdir}/bin:${PATH}"
+		export SYSTEMD_RUN_CAPTURE="$capture"
+		export NOHUP_CAPTURE="$fallback_capture"
+		LOGFILE="$parent_log"
+		(_preflight_launch_async_cleanup "${tmpdir}/helpers/worktrees.sh" "${tmpdir}/worktrees.log" "worktrees")
+		(_preflight_launch_async_cleanup "${tmpdir}/helpers/worktrees.sh" "${tmpdir}/worktrees.log" "worktrees")
+		# A loaded active unit for the same name: no submission, no nohup.
+		export SYSTEMCTL_ACTIVE_UNIT="aidevops-cleanup-worktrees-123-1-4567.service"
+		(_preflight_launch_async_cleanup "${tmpdir}/helpers/worktrees.sh" "${tmpdir}/worktrees.log" "worktrees")
+		# A different cleanup name is unaffected by the active worktrees unit.
+		(_preflight_launch_async_cleanup "${tmpdir}/helpers/stashes.sh" "${tmpdir}/stashes.log" "stashes")
+	)
+
+	calls=$(wc -l <"$capture" | tr -d ' ')
+	unit_count=$(grep -oE -- '--unit=[^[:space:]]+' "$capture" | sort -u | wc -l | tr -d ' ')
+	fallback_calls=$(wc -l <"$fallback_capture" | tr -d ' ')
+	[[ "$calls" == "3" && "$unit_count" == "3" && "$fallback_calls" == "0" ]] || rc=1
+	grep -qF -- 'cleanup already running' "$parent_log" || rc=1
+
+	rm -rf "$tmpdir"
+	print_result "cleanup launches get unique units and skip duplicates without nohup fallback" "$rc"
 	return 0
 }
 
@@ -908,6 +952,7 @@ main() {
 	test_no_literal_quotes_in_autoupdate_unit
 	test_no_literal_quotes_in_reposync_unit
 	test_cleanup_helpers_use_transient_systemd_units
+	test_cleanup_unit_names_unique_across_subshells
 	test_cleanup_transient_failure_falls_back_once
 
 	printf '\n%s/%s tests passed.\n' \

@@ -122,11 +122,36 @@ _preflight_cleanup_systemd_user_service_available() {
 	return 0
 }
 
+#######################################
+# Unit name for one cleanup launch. $$ stays the parent Pulse PID inside stage
+# subshells and the sequence counter is lost when the subshell exits (GH#41701),
+# so uniqueness comes from the real process id plus a per-launch nonce.
+# Bash 3.2 lacks BASHPID; fall back to $$ there (systemd path is Linux-only).
+# Args: $1=stable cleanup name, $2=in-process launch sequence
+#######################################
 _preflight_cleanup_systemd_unit_name() {
 	local cleanup_name="$1"
 	local sequence="$2"
-	printf 'aidevops-cleanup-%s-%s-%s\n' "$cleanup_name" "$$" "$sequence"
+	printf 'aidevops-cleanup-%s-%s-%s-%s\n' "$cleanup_name" "${BASHPID:-$$}" "$sequence" "${RANDOM}${RANDOM}"
 	return 0
+}
+
+#######################################
+# Return 0 when a cleanup unit for this stable name is already loaded and
+# running (or starting). A second launch must be a no-op rather than a nohup
+# child inside the Pulse cgroup (GH#41701). Query failure returns 1 so a down
+# user manager still reaches submission and the existing fallback.
+# Args: $1=stable cleanup name
+#######################################
+_preflight_cleanup_systemd_unit_active() {
+	local cleanup_name="$1"
+	local active_units=""
+	active_units=$(systemctl --user list-units --type=service --state=active,activating,reloading \
+		--no-legend --plain --no-pager "aidevops-cleanup-${cleanup_name}-*" 2>/dev/null) || return 1
+	case "$active_units" in
+	*"aidevops-cleanup-${cleanup_name}-"*.service*) return 0 ;;
+	esac
+	return 1
 }
 
 #######################################
@@ -218,6 +243,10 @@ _preflight_launch_async_cleanup() {
 	shift 3
 
 	if _preflight_cleanup_systemd_user_service_available; then
+		if _preflight_cleanup_systemd_unit_active "$cleanup_name"; then
+			echo "[pulse-wrapper] ${cleanup_name} cleanup already running in a transient user service; launch skipped" >>"${LOGFILE:-/dev/null}"
+			return 0
+		fi
 		if _preflight_launch_systemd_cleanup "$helper" "$log_file" "$cleanup_name" "$@"; then
 			echo "[pulse-wrapper] ${cleanup_name} cleanup started in an isolated transient user service" >>"${LOGFILE:-/dev/null}"
 			return 0
