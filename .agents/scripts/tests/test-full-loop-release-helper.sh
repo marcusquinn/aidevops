@@ -136,6 +136,10 @@ if [[ "$*" == 'api --paginate --slurp user/ssh_signing_keys' ]]; then
 	jq -nc --arg key "${SIGNING_PUB_KEY:?}" '[[{key:$key}]]'
 	exit 0
 fi
+if [[ "${1:-}" == "api" && "${2:-}" == "rate_limit" && -n "${FAKE_CORE_QUOTA:-}" ]]; then
+	printf '%s 1900000000\n' "$FAKE_CORE_QUOTA"
+	exit 0
+fi
 if [[ "${1:-}" == "api" ]]; then
 	endpoint=""
 	for api_arg in "$@"; do
@@ -1001,5 +1005,28 @@ printf 'PASS capture mismatch releases its own reservation; immediate corrected 
 		and .reservation_retry.previous.terminal_receipt == "abandoned-prepublication"' "$LANE_STATE_FILE" >/dev/null
 )
 printf 'PASS abandoned persisted snapshot retries after an ordinary main merge without legacy resolution or repinning\n'
+
+# GH#41648: low REST core quota defers before version-manager and releases the reservation.
+(
+	trap 'printf "FAIL quota deferral at line %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
+	cd "$ROOT/repo/linked-branch"
+	export PATH="$FIXTURE_PATH"
+	export GIT_CALL_LOG="$ROOT/quota-git.log" GH_CALL_LOG="$ROOT/gh.log" FAKE_REPO_ROOT="$ROOT/repo"
+	export FAKE_CONTROL_PARENT="$ROOT/worktrees" AIDEVOPS_WORKTREE_BASE_DIR="$ROOT/worktrees"
+	export AIDEVOPS_FULL_LOOP_REPO=marcusquinn/aidevops
+	export AIDEVOPS_FULL_LOOP_SOURCE_RESOLVER="$ROOT/source-resolver.sh"
+	export AIDEVOPS_FULL_LOOP_VERSION_MANAGER="$ROOT/version-manager.sh"
+	export AIDEVOPS_FULL_LOOP_RECEIPT_DIR="$ROOT/quota-receipts"
+	export LANE_HEAD_FILE="$ROOT/quota-lane-head" LANE_STATE_FILE="$ROOT/quota-lane.json"
+	export VM_CALL_LOG="$ROOT/quota-vm.log" AIDEVOPS_TRUSTED_ISSUE_PRIORITY=critical
+	rc=0
+	FAKE_CORE_QUOTA=12 bash "$SCRIPT_DIR/full-loop-release-helper.sh" patch 71 incremental >"$ROOT/quota-defer.log" 2>&1 || rc=$?
+	[[ "$rc" -eq 77 && ! -f "$VM_CALL_LOG" ]] || { cat "$ROOT/quota-defer.log"; exit 1; }
+	grep -qx 'RELEASE_DEFERRED=core-quota remaining=12 reset=1900000000' "$ROOT/quota-defer.log"
+	jq -e '.active == false' "$LANE_STATE_FILE" >/dev/null
+	FAKE_CORE_QUOTA=5000 bash "$SCRIPT_DIR/full-loop-release-helper.sh" patch 71 incremental >"$ROOT/quota-ok.log" 2>&1 || { cat "$ROOT/quota-ok.log"; exit 1; }
+	grep -q '^args=release patch --source-pr 71' "$VM_CALL_LOG"
+)
+printf 'PASS low REST core quota defers before version-manager and keeps the lane retryable\n'
 
 exit 0

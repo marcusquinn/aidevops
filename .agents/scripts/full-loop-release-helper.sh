@@ -495,12 +495,38 @@ _full_loop_release_prepare_new() {
 		return 1
 	fi
 	_full_loop_release_timing_finish release-run-validate-candidates "$phase_started" ok
+	# GH#41648: defer while the lane is still an untouched reservation.
+	local quota_snapshot=""
+	quota_snapshot=$(_full_loop_release_core_quota_low) || quota_snapshot=""
+	if [[ -n "$quota_snapshot" ]]; then
+		printf 'RELEASE_DEFERRED=core-quota remaining=%s reset=%s\n' "${quota_snapshot%% *}" "${quota_snapshot##* }"
+		return 77
+	fi
 	phase_started=$(_full_loop_release_timing_start release-run-lane-preparing)
 	if ! release_lane_update "$repo" "$source_pr" "preparing"; then
 		_full_loop_release_timing_finish release-run-lane-preparing "$phase_started" failed
 		return 1
 	fi
 	_full_loop_release_timing_finish release-run-lane-preparing "$phase_started" ok
+	return 0
+}
+
+# GH#41648: a release spends REST core calls on the fenced claim, signing
+# preflight and failure transition. Below the floor, defer before any claim so the
+# lane stays retryable. Prints "<remaining> <reset>" and returns 0 when deferral is
+# required; returns 1 when quota suffices or cannot be read (non-blocking).
+_full_loop_release_core_quota_low() {
+	local floor="${AIDEVOPS_RELEASE_MIN_CORE_QUOTA:-500}"
+	local snapshot=""
+	local remaining=""
+	local reset=""
+	[[ "$floor" =~ ^[0-9]+$ ]] || floor=500
+	snapshot=$(gh api rate_limit --jq '.resources.core | "\(.remaining) \(.reset)"' 2>/dev/null) || return 1
+	remaining="${snapshot%% *}"
+	reset="${snapshot##* }"
+	[[ "$remaining" =~ ^[0-9]+$ && "$reset" =~ ^[0-9]+$ ]] || return 1
+	[[ "$remaining" -lt "$floor" ]] || return 1
+	printf '%s %s\n' "$remaining" "$reset"
 	return 0
 }
 
@@ -533,7 +559,13 @@ _full_loop_release_run_new() {
 		if release_lane_abandon_owned_reservation "$repo" "$source_pr"; then
 			# No publication mutation occurred; normal EXIT cleanup can remove the scratch copy.
 			_FULL_LOOP_RELEASE_PREPARATION_PATH=""
-			printf 'Untouched reservation released; refresh reviewed sources and retry the authorized release command without waiting.\n' >&2
+			if [[ "$preparation_rc" -eq 77 ]]; then
+				resume_command="aidevops release $release_type $source_pr $deployment_scope"
+				[[ -z "$expected_sources" ]] || resume_command+=" --expected-sources $expected_sources"
+				printf 'Untouched reservation released; retry after the reset epoch:\n  %s\n' "$resume_command" >&2
+			else
+				printf 'Untouched reservation released; refresh reviewed sources and retry the authorized release command without waiting.\n' >&2
+			fi
 		elif [[ "$preparation_rc" -eq 8 ]]; then
 			resume_command="aidevops release $release_type $source_pr $deployment_scope"
 			[[ -z "$expected_sources" ]] || resume_command+=" --expected-sources $expected_sources"
