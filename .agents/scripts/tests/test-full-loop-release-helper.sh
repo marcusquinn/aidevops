@@ -265,7 +265,9 @@ if [[ "$0" == "$RELEASE_FIXTURE_SCRIPT_DIR/full-loop-release-helper.sh" ]]; then
 	}
 fi
 STUB
+printf '#!/usr/bin/env bash\nexit 0\n' >"$ROOT/publisher-ok.sh"
 export BASH_ENV="$ROOT/process-fixture.sh"
+export AIDEVOPS_RELEASE_SETTINGS_HELPER="$ROOT/publisher-ok.sh"
 # Sourced helper cases below run in this test shell rather than a new Bash.
 # shellcheck source=../audit-worktree-removal-helper.sh
 source "$SCRIPT_DIR/audit-worktree-removal-helper.sh"
@@ -288,6 +290,7 @@ _worktree_remove_with_native_git() {
 		AIDEVOPS_FULL_LOOP_SOURCE_RESOLVER="$ROOT/source-resolver.sh" \
 		AIDEVOPS_FULL_LOOP_RECEIPT_DIR="$ROOT/receipts" \
 		AIDEVOPS_TRUSTED_ISSUE_PRIORITY=critical \
+		AIDEVOPS_RELEASE_SETTINGS_HELPER="$ROOT/publisher-ok.sh" \
 		bash "$SCRIPT_DIR/full-loop-release-helper.sh" minor 42 full --expected-sources 42
 )
 
@@ -595,6 +598,7 @@ printf 'PASS persisted intent normalizes PR-only retries and rejects conflicting
 	recovery_calls=0
 	run_calls=0
 	release_signing_preflight() { return 0; }
+	_full_loop_release_publisher_preflight() { return 0; }
 	_full_loop_release_guard_competing_lane() { return 0; }
 	_full_loop_read_release_authorization() { printf '%s\n' "$persisted_sources"; }
 	_full_loop_snapshot_retry_eligible() {
@@ -849,6 +853,7 @@ printf 'PASS a failed unshallow fetch blocks with RELEASE_SHALLOW_STORE action=f
 	source "$SCRIPT_DIR/full-loop-release-helper.sh" help >/dev/null
 	guard_calls=0
 	release_signing_preflight() { return 0; }
+	_full_loop_release_publisher_preflight() { return 0; }
 	_full_loop_release_ensure_full_history() { return 1; }
 	_full_loop_release_guard_competing_lane() {
 		guard_calls=$((guard_calls + 1))
