@@ -43,6 +43,7 @@ _feedback_route_owner_allows() {
 	local issue_state=""
 	local candidates=""
 	local trusted=""
+	local meta_file="" pages_file="" jq_rc=0
 	if ! declare -F _interactive_claim_fence_blocks_dispatch >/dev/null 2>&1; then
 		# shellcheck source=interactive-claim-fence.sh
 		source "${BASH_SOURCE[0]%/*}/interactive-claim-fence.sh"
@@ -58,8 +59,19 @@ _feedback_route_owner_allows() {
 	#aidevops:trust-boundary — a forged claim comment cannot fence another owner.
 	# Match comment authors to current assignees, not text attribution, then
 	# verify authority independently of the reading token (GH#34605).
-	candidates=$(jq -cn --argjson issue "$metadata" --argjson pages "$comments" \
+	# Pass large payloads via files, not argv: a >128 KiB comment thread hits
+	# MAX_ARG_STRLEN and jq never starts (GH#41464). A read failure is a
+	# distinct, logged outcome, not "a live owner exists".
+	meta_file=$(mktemp) || return 1
+	pages_file=$(mktemp) || {
+		rm -f "$meta_file"
+		return 1
+	}
+	printf '%s' "$metadata" >"$meta_file"
+	printf '%s' "$comments" >"$pages_file"
+	candidates=$(jq -cn --slurpfile issue_in "$meta_file" --slurpfile pages_in "$pages_file" \
 		--arg review_status "$PULSE_FEEDBACK_ROUTE_REVIEW_STATUS" '
+		$issue_in[0] as $issue | $pages_in[0] as $pages |
 		($issue.assignees | map(.login)) as $owners |
 		($pages | if (.[0]? | type) == "array" then add else . end) as $comments |
 		[$comments[]?
@@ -68,7 +80,13 @@ _feedback_route_owner_allows() {
 		 | select(($issue.labels | map(.name) | any(. == $review_status or . == "status:claimed")))
 		 | select((.created_at | fromdateiso8601) as $at | now - $at >= 0 and now - $at < 7200)
 		 | {id, created_at, login: .user.login, association: (.author_association // "")}]
-	' 2>/dev/null) || return 1
+	' 2>/dev/null) || jq_rc=$?
+	rm -f "$meta_file" "$pages_file"
+	if [[ "$jq_rc" -ne 0 ]]; then
+		printf 'feedback finalizer: ownership read failed (jq rc=%s) for issue #%s in %s\n' \
+			"$jq_rc" "$linked_issue" "$repo_slug" >&2
+		return 1
+	fi
 	# An author whose authority cannot be verified still fences: fail closed.
 	trusted=$(_feedback_route_trusted_entries "$repo_slug" <<<"$candidates") || return 1
 	printf '%s' "$trusted" | jq -e 'length == 0' >/dev/null 2>&1
