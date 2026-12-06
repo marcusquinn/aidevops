@@ -1472,7 +1472,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19570 fix: portable PATH sandbox for tool-absence test fixtures on NixOS and macOS #bug #priority:medium #type:bug ref:GH#41609 pr:#41611 completed:2026-12-06
 
-- [ ] t19579 Reclaim orphaned canonical restore-proof scratch slots (.restore-*) under producer transactions whose proof is never retried #bug #worktree ref:GH#41661
+- [x] t19579 Reclaim orphaned canonical restore-proof scratch slots (.restore-*) under producer transactions whose proof is never retried #bug #worktree ref:GH#41661 pr:#41665 completed:2026-12-06
 
 ## In Progress
 
