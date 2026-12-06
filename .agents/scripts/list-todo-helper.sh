@@ -847,8 +847,19 @@ main() {
 	# shellcheck disable=SC2064
 	trap "rm -f '$tasks_tmp' '$plans_tmp'" EXIT
 
-	# Parse and filter tasks
-	parse_tasks "$todo_file" | while IFS= read -r line; do
+	# Parse and filter tasks. Completed and declined rows from ended months live
+	# in todo/done/YYYY-MM.md (GH#41532); read them only when done rows can show.
+	local -a task_sources=("$todo_file")
+	local archive_file=""
+	if $SHOW_DONE || $SHOW_ALL || [[ "$FILTER_STATUS" == "done" ]]; then
+		for archive_file in "$project_root"/todo/done/*.md; do
+			[[ -f "$archive_file" ]] && task_sources+=("$archive_file")
+		done
+	fi
+	local task_source=""
+	for task_source in "${task_sources[@]}"; do
+		parse_tasks "$task_source"
+	done | while IFS= read -r line; do
 		if apply_filters "$line"; then
 			echo "$line"
 		fi

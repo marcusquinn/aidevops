@@ -111,6 +111,26 @@ _first_todo_task_line_or_empty() {
 	return 0
 }
 
+# Print the first archived row for a task from todo/done/*.md beside TODO.md
+# (GH#41532), or nothing. Read-only: idempotency readers use it so archived
+# tasks are not reseeded or re-pushed; mutating callers keep TODO.md-only rows.
+_archived_todo_task_line_or_empty() {
+	local task_id="$1"
+	local todo_file="$2"
+	local archive=""
+	local task_line=""
+
+	for archive in "$(dirname "$todo_file")/todo/done/"*.md; do
+		[[ -f "$archive" ]] || continue
+		task_line=$(_first_todo_task_line "$task_id" "$archive") || task_line=""
+		if [[ -n "$task_line" ]]; then
+			printf '%s\n' "$task_line"
+			return 0
+		fi
+	done
+	return 0
+}
+
 # Strip only HTML comment regions (<!-- ... -->) from stdin, including
 # multi-line comments. Leaves code fences and everything else untouched.
 # Useful for callers that need comment stripping without fence removal.

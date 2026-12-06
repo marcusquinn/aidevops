@@ -764,6 +764,12 @@ _seed_orphan_todo_line() {
 		{ log_verbose "ORPHAN already seeded: $task_id (ref:GH#$num) — skipping" || true; }
 		return 1
 	fi
+	# Archived tasks (todo/done/*.md, GH#41532) already have their row.
+	task_line=$(_archived_todo_task_line_or_empty "$task_id" "$todo_file")
+	if [[ -n "$task_line" ]]; then
+		{ log_verbose "ORPHAN archived: $task_id (ref:GH#$num) — skipping" || true; }
+		return 1
+	fi
 
 	# Strip the task_id prefix from title (e.g. "t2698: enhance ..." → "enhance ...")
 	local title_body
