@@ -1195,6 +1195,9 @@ _WT_CLEAN_MODE_BRANCH_PRESERVED="branch-preserved"
 _WT_CLEAN_MODE_PERMANENT="permanent"
 _WT_CLEAN_MODE_RECOVERABLE="recoverable-trash"
 _WT_CLEAN_MODE_PARTIAL="partial-cleanup"
+_WT_CLEAN_MODE_TRASH="trash"
+# Worktree bases whose .reclaim-trash needs one reaper launch at pass end (GH#41717).
+_WT_CLEAN_TRASH_BASES=""
 _WT_CLEAN_COMPLETED_EVENT="AIDEVOPS_WORKTREE_REMOVAL_COMPLETED=1"
 _WT_CLEAN_BOOL_TRUE=true
 _WT_CLEAN_BOOL_FALSE=false
@@ -1852,6 +1855,69 @@ _clean_worktree_index_is_readable() {
 	return 1
 }
 
+# GH#41717: retire one verified tree by renaming it into <base>/.reclaim-trash
+# and deregistering it (O(1)); the reaper deletes it later. Returns 1 for any
+# refusal (locked, symlink, cross-device rename, no python) leaving the tree
+# untouched so the caller falls back to `git worktree remove`.
+# Args: $1 = worktree path
+_clean_retire_to_trash() {
+	local worktree_path="$1"
+	local tool="${SCRIPT_DIR:-}/../worker-lifecycle/worktree-trash-reap.py"
+	local python=""
+	[[ -n "${SCRIPT_DIR:-}" && -f "$tool" ]] || return 1
+	[[ ! -L "$worktree_path" && -d "$worktree_path" ]] || return 1
+	python=$(command -v python3) || return 1
+	"$python" -E -s -B "$tool" --retire "$worktree_path" >/dev/null 2>&1 || return 1
+	[[ ! -e "$worktree_path" ]] || return 1
+	case " ${_WT_CLEAN_TRASH_BASES} " in
+	*" ${worktree_path%/*} "*) ;;
+	*) _WT_CLEAN_TRASH_BASES="${_WT_CLEAN_TRASH_BASES:+${_WT_CLEAN_TRASH_BASES} }${worktree_path%/*}" ;;
+	esac
+	return 0
+}
+
+# GH#41717: trash retirement first (the reaper deletes later); any refusal
+# leaves the tree untouched and falls back to `git worktree remove`.
+# Git is the final physical-removal authority: cleanup never falls back to rm.
+# Sets _WT_CLEAN_LAST_REMOVAL_VIA to trash or git.
+# Args: $1 = worktree path, $2 = true when --force applies
+_clean_remove_trash_or_git() {
+	local worktree_path="$1"
+	local use_force="$2"
+	local remove_flag=""
+	_WT_CLEAN_LAST_REMOVAL_VIA="git"
+	if _clean_retire_to_trash "$worktree_path"; then
+		_WT_CLEAN_LAST_REMOVAL_VIA="trash"
+		return 0
+	fi
+	[[ "$use_force" != "$_WT_CLEAN_BOOL_TRUE" ]] || remove_flag="--force"
+	# shellcheck disable=SC2086
+	git worktree remove $remove_flag "$worktree_path" 2>/dev/null || return 1
+	return 0
+}
+
+# Launch the detached trash reaper once per pass for each base that received
+# trash. flock inside the reaper collapses concurrent launches.
+_clean_launch_trash_reapers() {
+	local tool="${SCRIPT_DIR:-}/../worker-lifecycle/worktree-trash-reap.py"
+	local python="" base=""
+	[[ -n "$_WT_CLEAN_TRASH_BASES" && -f "$tool" ]] || return 0
+	python=$(command -v python3) || return 0
+	for base in $_WT_CLEAN_TRASH_BASES; do
+		[[ -d "${base}/.reclaim-trash" ]] || continue
+		if command -v setsid >/dev/null 2>&1; then
+			setsid nohup "$python" -E -s -B "$tool" --base-dir "$base" \
+				</dev/null >>"${AIDEVOPS_CLEANUP_LOG:-${HOME}/.aidevops/logs/cleanup_worktrees.log}" 2>&1 &
+		else
+			nohup "$python" -E -s -B "$tool" --base-dir "$base" \
+				</dev/null >>"${AIDEVOPS_CLEANUP_LOG:-${HOME}/.aidevops/logs/cleanup_worktrees.log}" 2>&1 &
+		fi
+		disown "$!" 2>/dev/null || true
+	done
+	_WT_CLEAN_TRASH_BASES=""
+	return 0
+}
+
 _clean_remove_classified_worktree() {
 	local worktree_path="$1"
 	local worktree_branch="$2"
@@ -1903,15 +1969,12 @@ _clean_remove_classified_worktree() {
 			fi
 		fi
 	else
-		local remove_flag=""
-		if [[ "$use_force" == "$_WT_CLEAN_BOOL_TRUE" ]]; then
-			remove_flag="--force"
-		fi
-		# Git is the final physical-removal authority. A concurrent lock makes
-		# this command fail; cleanup never falls back to direct rm.
-		# shellcheck disable=SC2086
-		if git worktree remove $remove_flag "$worktree_path" 2>/dev/null; then
+		if _clean_remove_trash_or_git "$worktree_path" "$use_force"; then
 			removed="$_WT_CLEAN_BOOL_TRUE"
+			if [[ "$_WT_CLEAN_LAST_REMOVAL_VIA" == trash ]]; then
+				audit_context="${audit_context} removal=trash"
+				completed_mode="$_WT_CLEAN_MODE_TRASH"
+			fi
 		fi
 	fi
 	if [[ "$removed" != "$_WT_CLEAN_BOOL_TRUE" ]]; then
@@ -2032,7 +2095,11 @@ _clean_capacity_deadline_stop() {
 _clean_capacity_checkpoint() {
 	local wt_path="$1"
 	[[ "${_WT_CLEAN_CAPACITY_MODE:-false}" == true ]] || return 0
-	[[ "$capacity_attempted" -lt 20 ]] || return 1
+	# GH#41717: removal is O(1) via trash, so a valid deadline is the only stop;
+	# the fixed cap remains only as a guard when no deadline was supplied.
+	if [[ ! "${AIDEVOPS_WORKTREE_CLEAN_DEADLINE_EPOCH:-}" =~ ^[0-9]{9,11}$ ]]; then
+		[[ "$capacity_attempted" -lt 20 ]] || return 1
+	fi
 	! _clean_capacity_deadline_stop "$wt_path" || return 1
 	# Write ahead so a slow/interrupted removal cannot starve later trees.
 	printf '%s\n' "$wt_path" >"$_WT_CLEAN_CAPACITY_CURSOR" || return 1
@@ -2134,6 +2201,7 @@ _clean_remove_merged() {
 		_clean_removal_inventory
 	)
 
+	_clean_launch_trash_reapers
 	_clean_capacity_report "$capacity_attempted"
 	[[ "$removal_failures" -eq 0 ]] || return 1
 	return 0
