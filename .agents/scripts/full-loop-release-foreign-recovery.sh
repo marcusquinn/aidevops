@@ -76,7 +76,8 @@ _full_loop_foreign_homebrew_absent() {
 	local pattern='url[[:space:]]+"https://github.com/[A-Za-z0-9_.-]+/aidevops/archive/refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+)\.tar\.gz"'
 	formula=$(gh api "repos/${repo%%/*}/homebrew-tap/contents/Formula/aidevops.rb" --jq '.content | @base64d') || return 1
 	[[ "$formula" == *'class Aidevops < Formula'* && "$formula" =~ $pattern ]] || return 1
-	[[ "${BASH_REMATCH[1]}" != "$tag" ]]
+	# Refuse an occurrence in any secondary/stable block too, not just the first URL.
+	[[ "$formula" != *"$tag"* ]]
 	return $?
 }
 
