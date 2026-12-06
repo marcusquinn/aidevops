@@ -18,13 +18,15 @@ const privateTempParent = process.env.AIDEVOPS_TEMP_DIR
 // Child processes belong to the fixture, not the invoking runtime's registry.
 // Apply deliberate fixture overrides after filtering, without mutating the parent.
 const fixtureEnvironment = {...process.env};
+const inheritedExactKeys = new Set([
+  "OPENCODE_SESSION_ID",
+  "AIDEVOPS_OPENCODE_SESSION_ID",
+  // Remote interactive mode rejects inherited inline config injected by a host OpenCode session.
+  "OPENCODE_CONFIG_CONTENT",
+]);
+const inheritedKeyPrefixes = ["AIDEVOPS_LIFECYCLE_", "OPENCODE_PID"];
 for (const key of Object.keys(fixtureEnvironment)) {
-  if (key.startsWith("AIDEVOPS_LIFECYCLE_")
-    || key === "OPENCODE_SESSION_ID"
-    || key === "AIDEVOPS_OPENCODE_SESSION_ID"
-    // Remote interactive mode rejects inherited inline config injected by a host OpenCode session.
-    || key === "OPENCODE_CONFIG_CONTENT"
-    || key.startsWith("OPENCODE_PID")) {
+  if (inheritedExactKeys.has(key) || inheritedKeyPrefixes.some((prefix) => key.startsWith(prefix))) {
     delete fixtureEnvironment[key];
   }
 }
