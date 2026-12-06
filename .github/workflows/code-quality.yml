@@ -239,6 +239,25 @@ jobs:
       with:
         fetch-depth: 0
 
+    # GH#41629: pin ShellCheck to the version maintainers and the release
+    # preflight run, so rules added in newer releases (for example SC2337 in
+    # 0.12.0) fail the PR instead of the next release preflight.
+    - name: Install pinned ShellCheck
+      if: needs.detect-scope.outputs.shell == 'true'
+      env:
+        SHELLCHECK_VERSION: "0.12.0"
+        SHELLCHECK_SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+      run: |
+        set -euo pipefail
+        archive="shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+        curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/$archive"
+        echo "${SHELLCHECK_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+        tar -xJf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+        mkdir -p "$RUNNER_TEMP/shellcheck-bin"
+        install -m 0755 "$RUNNER_TEMP/shellcheck-v${SHELLCHECK_VERSION}/shellcheck" "$RUNNER_TEMP/shellcheck-bin/shellcheck"
+        echo "$RUNNER_TEMP/shellcheck-bin" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/shellcheck-bin/shellcheck" --version
+
     - name: ShellCheck (cross-platform)
       if: needs.detect-scope.outputs.shell == 'true'
       run: |
