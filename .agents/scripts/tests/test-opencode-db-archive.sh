@@ -754,6 +754,43 @@ else
 fi
 rm -f "$OPENCODE_DB_HEADLESS_LEDGER"
 
+# GH#41696: statements are clamped to the supervisor's deadline. With no time
+# left the pass defers (rc 2) and leaves no halving marker or limit; with time
+# it walks a candidate round in literal-ID chunks past one 20-session chunk.
+_reset_dbs
+now_seconds=$(date +%s)
+dead_ms=$(((now_seconds - 2 * 3600) * 1000))
+live_ms=$(((now_seconds - 5 * 60) * 1000))
+sessions_csv="live_one,${live_ms}"
+for ((n = 1; n <= 25; n++)); do
+	sessions_csv="${sessions_csv}
+idle_${n},${dead_ms}"
+done
+_make_active_db_with_sessions "$sessions_csv"
+set +e
+out=$(OPENCODE_DB_PATH="$ACTIVE_DB" OPENCODE_ARCHIVE_DB="$ARCHIVE_DB" OPENCODE_DB_WAL_STABILITY_DELAY_SECONDS=0 \
+	"$HELPER" archive --worker-events-only --max-duration-seconds 5 2>&1)
+rc=$?
+set -e
+if [[ "$rc" -eq 2 && "$out" == *"per-DB deadline left no time"* && "$(sqlite3 "$ACTIVE_DB" 'SELECT COUNT(*) FROM event;')" == 26 &&
+	-z "$(find "$OPENCODE_DB_ARCHIVE_STATE_DIR" -name '*.events.*' 2>/dev/null)" ]]; then
+	_pass "event expiry defers at the per-DB deadline without a halving marker (GH#41696)"
+else
+	_fail "event expiry deadline deferral mismatch: rc=$rc output=$out"
+fi
+set +e
+out=$(OPENCODE_DB_PATH="$ACTIVE_DB" OPENCODE_ARCHIVE_DB="$ARCHIVE_DB" OPENCODE_DB_WAL_STABILITY_DELAY_SECONDS=0 \
+	"$HELPER" archive --worker-events-only 2>&1)
+rc=$?
+set -e
+remaining_events=$(sqlite3 "$ACTIVE_DB" "SELECT GROUP_CONCAT(aggregate_id, ',') FROM event;")
+if [[ "$rc" -eq 0 && "$out" == *"expired 25 active-DB events"* && "$remaining_events" == "live_one" &&
+	-z "$(find "$OPENCODE_DB_ARCHIVE_STATE_DIR" -name '*.events.inflight' 2>/dev/null)" ]]; then
+	_pass "event expiry walks literal-ID chunks across a candidate round (GH#41696)"
+else
+	_fail "event expiry chunk walk mismatch: rc=$rc events=$remaining_events output=$out"
+fi
+
 _reset_dbs
 now_seconds=$(date +%s)
 old1_ms=$(((now_seconds - 10 * 86400) * 1000))

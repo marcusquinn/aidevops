@@ -723,9 +723,16 @@ import os
 import signal
 import subprocess
 import sys
+import time
 
 duration = int(sys.argv[1])
 env = dict(os.environ, OPENCODE_ARCHIVE_BUDGET_CHILD="1")
+# GH#41696: the absolute kill time, so phases clamp their own statement
+# timeouts and finish (or defer) cleanly instead of being killed mid-batch.
+# Taken before the spawn, so it is never later than the real kill.
+env.pop("OPENCODE_ARCHIVE_DEADLINE_EPOCH", None)
+if duration > 0:
+    env["OPENCODE_ARCHIVE_DEADLINE_EPOCH"] = str(int(time.time()) + duration)
 child = subprocess.Popen(["bash", sys.argv[2], "archive", *sys.argv[3:]],
                          env=env, start_new_session=True)
 
