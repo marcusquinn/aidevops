@@ -526,6 +526,49 @@ test_trash_failure_exhaustion() {
 	return 0
 }
 
+# GH#41694: owner-based layouts (<git-parent>/<owner>/<repo>) name worktrees
+# <owner>-<repo>-<slug>; Pass 4 must match that producer prefix too.
+test_owner_prefixed_orphan_siblings() {
+	local rc=0 moved=""
+	local git_root="" repo="" base="" registry="$TEST_ROOT/owner-repos.json"
+	local ci_name="acme-widget-${CI_REPAIR_REPO_HASH}-ci-repair-pr28995-${CI_REPAIR_HEAD_PREFIX}-${CI_REPAIR_FINGERPRINT_PREFIX}-a1"
+	local ci_open_name="acme-widget-${CI_REPAIR_REPO_HASH}-ci-repair-pr28996-${CI_REPAIR_HEAD_PREFIX}-${CI_REPAIR_FINGERPRINT_PREFIX}-a1"
+	git_root=$(cd "$TEST_ROOT/Git" && pwd -P)
+	repo="$git_root/acme/widget"
+	base="$git_root/_worktrees"
+	mkdir -p "$repo"
+	git -C "$repo" init -q
+	git -C "$repo" config user.email test@example.invalid
+	git -C "$repo" config user.name 'Aidevops Test'
+	printf 'base\n' >"$repo/README.md"
+	git -C "$repo" add README.md
+	git -C "$repo" commit -q -m 'init'
+	cat >"$registry" <<JSON
+{"worktree_base_dir":"$base","git_parent_dirs":["$git_root"],"initialized_repos":[{"path":"$repo","slug":"acme/widget","local_only":false}]}
+JSON
+	git -C "$repo" worktree add -q "$base/acme-widget-feature-registered" -b feature/registered
+	mkdir -p "$base/acme-widget-feature-auto-20261201-000000-gh1" "$base/acme-widget-bugfix-gh2-pruned" \
+		"$base/$ci_name" "$base/$ci_open_name" "$base/other-feature-auto-unrelated"
+	printf 'node_modules leftover\n' >"$base/acme-widget-feature-auto-20261201-000000-gh1/NOTE.txt"
+	printf 'gitdir: %s\n' "$TEST_ROOT/missing/acme-widget-gh2" >"$base/acme-widget-bugfix-gh2-pruned/.git"
+	touch -t 202001010000 "$base/acme-widget-feature-auto-20261201-000000-gh1" "$base/acme-widget-bugfix-gh2-pruned" \
+		"$base/$ci_name" "$base/$ci_open_name" "$base/other-feature-auto-unrelated" "$base/acme-widget-feature-registered"
+	mkdir -p "$base/acme-widget-feature-young"
+	moved=$(
+		export AIDEVOPS_REPOS_JSON="$registry" ORPHAN_WORKTREE_GRACE_SECS=3600
+		_pc_cleanup_orphan_sibling_dirs "$registry" "$(date +%s)"
+	) || rc=1
+	[[ "$moved" == 3 ]] || rc=1
+	[[ ! -e "$base/acme-widget-feature-auto-20261201-000000-gh1" && ! -e "$base/acme-widget-bugfix-gh2-pruned" &&
+		! -e "$base/$ci_name" ]] || rc=1
+	grep -q "Orphan dir cleanup (acme-widget): moving $base/acme-widget-feature-auto-20261201-000000-gh1 to trash — unregistered-non-git-worker-dir" "$LOGFILE" || rc=1
+	grep -q "Orphan dir cleanup (acme-widget): moving $base/acme-widget-bugfix-gh2-pruned to trash — unregistered-gitfile-status-fails" "$LOGFILE" || rc=1
+	[[ -d "$base/acme-widget-feature-registered" && -d "$base/acme-widget-feature-young" &&
+		-d "$base/$ci_open_name" && -d "$base/other-feature-auto-unrelated" ]] || rc=1
+	print_result "owner-prefixed leftovers are trashed; registered, young, open ci-repair and unrelated dirs kept" "$rc" "moved=$moved"
+	return 0
+}
+
 main() {
 	if ! command -v jq >/dev/null 2>&1; then
 		printf 'SKIP jq unavailable\n'
@@ -541,6 +584,7 @@ main() {
 	test_orphan_retry_ledger
 	test_orphan_state_write_failure
 	test_trash_failure_exhaustion
+	test_owner_prefixed_orphan_siblings
 	printf '\n%d/%d tests passed\n' "$TESTS_PASSED" "$TESTS_RUN"
 	[[ "$TESTS_FAILED" -eq 0 ]] || return 1
 	return 0
