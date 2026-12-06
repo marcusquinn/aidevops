@@ -87,6 +87,10 @@ case "$action" in
 add)
 	branch="${1:-}"
 	path="${2:-}"
+	if [[ "${TEST_WORKTREE_ADD_FAIL:-0}" == "capacity" ]]; then
+		printf 'Error: Refusing to create a worktree because filesystem capacity is unsafe\n' >&2
+		exit 1
+	fi
 	if [[ "${TEST_WORKTREE_ADD_FAIL:-0}" == "1" ]]; then
 		printf 'worktree add failed %s %s\n' "$branch" "$path" >>"${GH_LOG}"
 		exit 1
@@ -341,6 +345,8 @@ define_feedback_helpers() {
 		_ci_repair_lock_is_stale
 		_ci_repair_claim_dir_is_active
 		_ci_repair_status_preparing
+		_ci_repair_status_worktree_failed
+		_ci_repair_reason_capacity
 		_ci_repair_status_dispatched
 		_ci_repair_result_active
 		_ci_repair_result_exhausted
@@ -1847,6 +1853,28 @@ test_ci_feedback_owner_arrives_during_routing() {
 		print_result "fresh interactive PR metadata prevents stale worker-origin close" 0
 	else
 		print_result "fresh interactive PR metadata prevents stale worker-origin close" 1 "rc=$rc"
+	fi
+	teardown_test_env
+	return 0
+}
+
+# GH#41476: capacity-gate refusals happen before any worker and must not
+# consume the bounded repair budget.
+test_ci_repair_capacity_refusals_do_not_consume_budget() {
+	setup_test_env
+	export TEST_WORKTREE_ADD_FAIL="capacity"
+	define_feedback_helpers || { print_result "defines feedback helpers for capacity refusals" 1 "could not extract feedback helpers"; teardown_test_env; return 0; }
+
+	local attempt=0 close_count=0 claim_count=0
+	for attempt in 1 2 3 4; do
+		_dispatch_ci_fix_worker "100" "owner/repo" "42"
+	done
+	close_count=$(grep -cF 'gh pr close 100' "$GH_LOG" || true)
+	claim_count=$(find "$AIDEVOPS_CI_REPAIR_STATE_DIR" -name 'attempt-*.claim' | wc -l | tr -d ' ')
+	if [[ "$close_count" -ne 0 || "$claim_count" -ne 0 ]]; then
+		print_result "capacity refusals leave repair budget unconsumed" 1 "closes=${close_count} claims=${claim_count}"
+	else
+		print_result "capacity refusals leave repair budget unconsumed" 0
 	fi
 	teardown_test_env
 	return 0

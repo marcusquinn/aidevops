@@ -1275,7 +1275,7 @@ _feedback_route_runtime_pending_hold_bypass() {
 	local repo_slug="$2"
 	local kind="$3"
 
-	[[ "$kind" == "conflict" ]] || return 1
+	[[ "$kind" == "conflict" || "$kind" == "ci" ]] || return 1
 	if ! declare -F _dps_hold_is_runtime_pending_only >/dev/null 2>&1; then
 		# shellcheck source=pulse-dirty-pr-sweep.sh
 		# shellcheck disable=SC1091
