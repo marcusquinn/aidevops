@@ -382,10 +382,21 @@ cold=$(release_snapshot_sources test/repo main "$BASE" "$SNAPSHOT")
 : >"$CACHE_COUNT"
 warm=$(release_snapshot_sources test/repo main "$BASE" "$SNAPSHOT")
 [[ "$warm" == "$cold" && ! -s "$CACHE_COUNT" ]]
-if release_snapshot_sources test/repo main "$LATER" "$SNAPSHOT" 2>/dev/null; then
+# A cached record is still checked against local ancestry: a merge SHA that is
+# not an ancestor of the snapshot is rejected without any GitHub read.
+cache_file=$(_release_snapshot_cache_file test/repo main)
+printf '%s 1 %s\n' "$FIRST" "$LATER" >"$cache_file"
+: >"$CACHE_COUNT"
+if release_snapshot_sources test/repo main "$BASE" "$FIRST" 2>/dev/null; then
 	printf 'FAIL: cached run bypassed ancestry checks\n' >&2
 	exit 1
 fi
+[[ ! -s "$CACHE_COUNT" ]]
+printf '%s 1 %s\n' "$FIRST" "$FIRST" >"$cache_file"
+[[ "$(release_snapshot_sources test/repo main "$BASE" "$FIRST")" == "$(jq -cn --arg sha "$FIRST" '[{pr:1,merge:$sha}]')" ]]
+[[ ! -s "$CACHE_COUNT" ]]
+# Branches that differ only in punctuation never share a cache file.
+[[ "$(_release_snapshot_cache_file test/repo release/x)" != "$(_release_snapshot_cache_file test/repo release_x)" ]]
 export RELEASE_SNAPSHOT_CACHE=0
 eval "$_gh_before_cache"
 printf 'PASS: verified associations are cached; second run makes no GitHub reads\n'

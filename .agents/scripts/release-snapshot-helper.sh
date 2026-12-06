@@ -286,7 +286,9 @@ _release_snapshot_cache_file() {
 		dir=$(git rev-parse --git-common-dir 2>/dev/null) || return 0
 		dir="${dir}/aidevops-release-snapshot-cache"
 	fi
-	key=$(printf '%s@%s' "$repo" "$branch" | tr -c 'A-Za-z0-9_.@-' '_')
+	# Digest of the exact repo and branch: distinct inputs (release/x vs release_x) never share a file.
+	key=$(printf '%s\n%s\n' "$repo" "$branch" | git hash-object --stdin) || return 0
+	[[ "$key" =~ ^[0-9a-f]{40,64}$ ]] || return 0
 	mkdir -p "$dir" 2>/dev/null || return 0
 	printf '%s/%s.tsv\n' "$dir" "$key"
 	return 0
