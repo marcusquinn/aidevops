@@ -1163,6 +1163,74 @@ cmd_verify_worker_ownership() {
 }
 
 #######################################
+# GH#41681: classify whether a PR still carries the work identity the CI-repair
+# router chose (_route_pr_resolve_work_issue -> _extract_pr_work_issue
+# explicit). The router accepts, in order: the sole same-repository closing
+# link; otherwise exactly one explicit For/Ref identity; otherwise a title
+# target corroborated by a visible For/Ref reference. The fence accepts the
+# same classes, using GitHub's authoritative closingIssuesReferences for
+# "closes nothing" (the router reaches the non-closing classes only then).
+#aidevops:trust-boundary — GH#41681: a For/Ref or corroborated-title identity
+# is a repair target only, never closure authority (GH#36260). It is accepted
+# only when the PR closes no issue at all and names exactly this issue; a
+# closing link elsewhere, a different identity or several explicit identities
+# stay refused, and the head SHA/ref and same-repository checks still apply.
+# Args: $1=PR JSON (closingIssuesReferences, title, body), $2=repo slug,
+#       $3=linked issue number
+# Output: matched | closing_link_changed | ambiguous_link | unreadable
+# Returns: 0 always
+#######################################
+_dch_pr_repair_identity() {
+	local pr_json="$1"
+	local repo_slug="$2"
+	local linked_issue="$3"
+	local closing_count="" pr_title="" pr_body="" explicit="" corroborated=""
+	if _pr_closing_link_matches_issue "$pr_json" "$repo_slug" "$linked_issue"; then
+		printf 'matched\n'
+		return 0
+	fi
+	closing_count=$(printf '%s' "$pr_json" | jq -r \
+		'.closingIssuesReferences | if type == "array" then length else "invalid" end' 2>/dev/null) || closing_count="invalid"
+	if [[ "$closing_count" != "0" ]]; then
+		printf 'closing_link_changed\n'
+		return 0
+	fi
+	if ! declare -F _gh_pr_body_explicit_issues >/dev/null 2>&1; then
+		local lib_dir="${BASH_SOURCE[0]%/*}"
+		[[ "$lib_dir" == "${BASH_SOURCE[0]}" ]] && lib_dir="."
+		# shellcheck source=./gh-closing-reference-lib.sh
+		# shellcheck disable=SC1091 # Sibling library resolved at runtime
+		if ! source "${lib_dir}/gh-closing-reference-lib.sh" 2>/dev/null ||
+			! declare -F _gh_pr_body_explicit_issues >/dev/null 2>&1; then
+			printf 'unreadable\n'
+			return 0
+		fi
+	fi
+	if ! pr_title=$(printf '%s' "$pr_json" | jq -r '.title // ""' 2>/dev/null) ||
+		! pr_body=$(printf '%s' "$pr_json" | jq -r '.body // ""' 2>/dev/null) ||
+		! explicit=$(_gh_pr_body_explicit_issues "$pr_body"); then
+		printf 'unreadable\n'
+		return 0
+	fi
+	if [[ "$explicit" == *$'\n'* || "$explicit" == "ambiguous" ]]; then
+		printf 'ambiguous_link\n'
+		return 0
+	fi
+	# The router uses the explicit identity whenever one exists, so the title
+	# is consulted only without one, never to override it.
+	if [[ -z "$explicit" ]]; then
+		corroborated=$(_pr_title_corroborated_issue "$pr_title" "$pr_body") || corroborated=""
+		explicit="$corroborated"
+	fi
+	if [[ -n "$explicit" && "$explicit" == "$linked_issue" ]]; then
+		printf 'matched\n'
+	else
+		printf 'closing_link_changed\n'
+	fi
+	return 0
+}
+
+#######################################
 # Verify that a direct PR-remediation worker still targets the exact open PR
 # head selected by its dispatcher. This command is read-only and fail-closed.
 #
@@ -1171,7 +1239,9 @@ cmd_verify_worker_ownership() {
 #   $2 = repo slug (owner/repo)
 #   $3 = expected head SHA
 #   $4 = expected head ref
-#   $5 = expected sole same-repository closing issue (optional)
+#   $5 = expected work issue (optional): the sole same-repository closing
+#        issue, or the router's non-closing For/Ref or corroborated-title
+#        identity (GH#41681, _dch_pr_repair_identity)
 # Returns:
 #   exit 0 = open PR at the exact expected head
 #   exit 1 = PR closed/merged or head changed
@@ -1196,7 +1266,7 @@ cmd_verify_pr_repair_target() {
 
 	local pr_json=""
 	local pr_fields="state,headRefName,headRefOid,isCrossRepository"
-	[[ -n "$linked_issue" ]] && pr_fields="${pr_fields},closingIssuesReferences"
+	[[ -n "$linked_issue" ]] && pr_fields="${pr_fields},closingIssuesReferences,title,body"
 	if ! pr_json=$(gh pr view "$pr_number" --repo "$repo_slug" \
 		--json "$pr_fields" 2>/dev/null); then
 		printf 'PR_REPAIR_TARGET_UNKNOWN: pr=#%s repo=%s reason=metadata_unavailable\n' \
@@ -1212,11 +1282,22 @@ cmd_verify_pr_repair_target() {
 			"$pr_number" "$repo_slug"
 		return 2
 	fi
-	if [[ -n "$linked_issue" ]] &&
-		! _pr_closing_link_matches_issue "$pr_json" "$repo_slug" "$linked_issue"; then
-		printf 'PR_REPAIR_TARGET_LOST: pr=#%s repo=%s issue=#%s reason=closing_link_changed\n' \
-			"$pr_number" "$repo_slug" "$linked_issue"
-		return 1
+	if [[ -n "$linked_issue" ]]; then
+		local identity=""
+		identity=$(_dch_pr_repair_identity "$pr_json" "$repo_slug" "$linked_issue")
+		case "$identity" in
+		matched) ;;
+		closing_link_changed | ambiguous_link)
+			printf 'PR_REPAIR_TARGET_LOST: pr=#%s repo=%s issue=#%s reason=%s\n' \
+				"$pr_number" "$repo_slug" "$linked_issue" "$identity"
+			return 1
+			;;
+		*)
+			printf 'PR_REPAIR_TARGET_UNKNOWN: pr=#%s repo=%s issue=#%s reason=identity_unreadable\n' \
+				"$pr_number" "$repo_slug" "$linked_issue"
+			return 2
+			;;
+		esac
 	fi
 	if printf '%s' "$pr_json" | jq -e \
 		--arg expected_head_sha "$expected_head_sha" \
