@@ -22,10 +22,9 @@ import sqlite3
 import stat
 import time
 
+from .helper_budget import removal_timeout, tracked_entries
 from .storage import StoreConflict
 
-# Native removal of a multi-GB tree outlives ordinary helper calls (GH#37326).
-REMOVAL_TIMEOUT = 300
 BOUNDARY = "validation_boundary_ns"
 # Coarse filesystem clocks (one kernel tick) can stamp a later change early.
 CLOCK_SLACK_NS = 1_000_000_000
@@ -97,8 +96,14 @@ def _link_state(link: Path) -> tuple[str | None, Path | None]:
 
 
 def native_timeout(arguments: tuple[str, ...]) -> int | None:
-    """Give `git ... worktree remove` its own limit; other calls keep the default."""
-    return REMOVAL_TIMEOUT if tuple(arguments[2:4]) == ("worktree", "remove") else None
+    """Size `git ... worktree remove` to its tree; other calls keep the default.
+
+    Native removal of a multi-GB tree outlives ordinary helper calls (GH#37326),
+    and a fixed 300 s limit interrupted the largest trees (GH#41452).
+    """
+    if tuple(arguments[2:4]) != ("worktree", "remove"):
+        return None
+    return removal_timeout(tracked_entries(arguments[-1]))
 
 
 def resume_first(rows: list[dict], journaled: Callable[[str], bool]) -> list[dict]:

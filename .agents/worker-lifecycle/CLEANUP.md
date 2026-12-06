@@ -314,7 +314,10 @@ Incomplete Git updates, changed archives/private trees or uncertain outcomes sto
 retained. No repository-wide repair or unrelated metadata pruning runs. Git locks remain effective: relocation is not forced;
 removal uses only the single force needed for archived dirty state. Ignored files are discarded with the worktree, never archived.
 
-Native removal has its own 300-second limit for multi-GB trees. A removal interrupted after its journaled start resumes
+Limits scale with tracked index entries, read from the index header without spawning Git (`worker_lifecycle/helper_budget.py`, GH#41452): snapshot/archive/verify calls and their inner Git calls get 120 s plus 2 s per 1,000 entries (cap 900 s); native removal, which also unlinks ignored payloads, gets 300 s plus 8 s per 1,000 (cap 1,800 s).
+`AIDEVOPS_LIFECYCLE_HELPER_TIMEOUT` / `AIDEVOPS_LIFECYCLE_REMOVAL_TIMEOUT` (seconds, 60-3600) replace the scaled values. A timeout reports retryable `detail=git-timeout` with the helper name and limit; tree and archive stay retained for the next pass.
+
+A native removal of a multi-GB tree interrupted after its journaled start resumes
 instead of stranding the private tree (GH#37326): identity, marker and handles are re-checked (no process census), a `.git`
 link Git already deleted is restored from the plan-bound administration backlink, and no Git-visible path that still
 exists may have changed (inode ctime) after the boundary journaled from before the final snapshot check (less one second
@@ -322,8 +325,7 @@ of clock slack; older journals use plan time), else it fails closed as `interrup
 cleanup resumes one such removal per pass without moving its cursor; one that does not retire backs off like an archive
 failure. The legacy backlog pass journals the same start checkpoint and boundary.
 
-`tests/test_retirement.py` exercises real Git/CLI interruption and name reuse in disposable
-repositories; it does not qualify production scheduling or existing worktrees.
+`tests/test_retirement.py` exercises real Git/CLI interruption and name reuse in disposable repositories; it does not qualify production scheduling or existing worktrees.
 
 ## Archive payload qualification
 

@@ -12,6 +12,7 @@ from .storage import StoreCapacity, StoreConflict
 _HELPER_FIELDS = (
     ("command", "helper"), ("reason", "helper_reason"),
     ("stderr_class", "helper_stderr_class"), ("returncode", "helper_returncode"),
+    ("timeout_seconds", "helper_timeout_seconds"),
 )
 
 
@@ -19,12 +20,17 @@ def _helper_failure(error: Exception, mode: str) -> dict:
     """GH#38056: name the failing helper and its stable code, not bare CalledProcessError.
 
     Covers every retirement operation, including `retire-worktree`, which
-    `refusal.RETIREMENT_OPERATIONS` does not list.
+    `refusal.RETIREMENT_OPERATIONS` does not list. A helper timeout is host load,
+    not a defect: it is reported as retryable `git-timeout` (GH#41452).
     """
-    if mode != "retirement" or not isinstance(error, subprocess.CalledProcessError):
+    if mode != "retirement" or not isinstance(
+            error, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):
         return {}
     failure = command_failure(error)
-    return {name: failure[key] for key, name in _HELPER_FIELDS if key in failure}
+    details = {name: failure[key] for key, name in _HELPER_FIELDS if key in failure}
+    if isinstance(error, subprocess.TimeoutExpired):
+        details.update(detail="git-timeout", retryable=True)
+    return details
 
 
 def error_details(error: Exception, operation: str) -> dict:
