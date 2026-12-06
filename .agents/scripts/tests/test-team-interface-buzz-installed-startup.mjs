@@ -113,7 +113,7 @@ function createResponseTracker(child, tail, exited) {
   // Fail fast with the child's stderr if it exits before answering, instead of waiting out the budget.
   const exitWatcher = exited.then(([code, signal]) => {
     exitFailure = `ACP child exited (code=${code}, signal=${signal}) before responding; stderr tail:\n${tail.stderr.slice(-4000)}`;
-    for (const waiter of [...waiters.values()]) waiter({error: {message: exitFailure}});
+    for (const waiter of waiters.values()) waiter({error: {message: exitFailure}});
     waiters.clear();
   });
   const findSettled = (id) => {
