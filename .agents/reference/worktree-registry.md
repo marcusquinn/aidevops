@@ -238,7 +238,8 @@ failure as its refusal reason:
   resolving to a GitHub origin. Other shapes, such as `ci-repair-pr<N>`, refuse
   until the tree has been idle for 30 days (`aged-idle`, GH#41686). After that, a
   refusal that came only from reference state (unknown, open or unresolved)
-  gives way, whatever the name. A 30-day-idle tree the registry never enrolled
+  gives way, whatever the name, and an idle-shape label above becomes
+  `aged-idle` so its local state is archived. A 30-day-idle tree the registry never enrolled
   (`owner-not-enrolled`) also passes the owner check: no run was registered
   there, which is the same registry evidence as runs that all ended. Judgement
   and removal both re-check that the tree is still aged. The other checks above

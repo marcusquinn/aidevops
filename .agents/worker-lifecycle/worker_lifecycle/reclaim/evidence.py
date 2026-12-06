@@ -21,7 +21,7 @@ from .branch import derive
 from .delivered import UNPUSHED, delivered
 from .host import git, locked, metadata_directory, nothing_to_lose, run
 from .owners import OwnerCheck
-from .review import AGED, aged, aged_owner, idle_shape, unfinished
+from .review import AGED, IDLE_REASONS, aged, aged_owner, idle_shape, unfinished
 
 __all__ = ["derives_references", "evidence", "prefetch", "references", "repository"]
 
@@ -226,7 +226,9 @@ def evidence(path: Path, owner: OwnerCheck | None, cache: dict,
     replaced by ``aged-idle`` once the tree has been quiet for
     ``review.AGED_IDLE_SECONDS`` (GH#41686). A recorded repository marks that
     point: preconditions and ``repository-unknown`` never reach it, and the owner
-    and nothing-to-lose checks still run after it. ``aged`` in the verdict makes
+    and nothing-to-lose checks still run after it. An aged idle-shape label
+    (``review.IDLE_REASONS``) becomes ``aged-idle`` too, so its local state is
+    archived and removal re-checks 30 days quiet. ``aged`` in the verdict makes
     judgement and removal accept a never-enrolled owner (``review.aged_owner``);
     every other owner reason still refuses.
     """
@@ -245,7 +247,7 @@ def evidence(path: Path, owner: OwnerCheck | None, cache: dict,
         reason, finished = unfinished(
             path, found, query.slug, partial(reference_finished, query=query))
     verdict["aged"] = "repository" in verdict and aged(path)
-    if reason is not None and verdict["aged"]:
+    if verdict["aged"] and (reason is not None or finished in IDLE_REASONS):
         reason, finished = None, AGED.reason
     if reason is None and owner is not None:
         check = aged_owner(owner) if verdict["aged"] else owner

@@ -279,6 +279,17 @@ class EvidenceTests(GitFixture):
         self.assertFalse(verdict["finished"], verdict)
         self.assertEqual(decision.classify(verdict), (decision.REFUSE, "uncommitted-changes"))
 
+    def test_dirty_aged_review_tree_is_archived(self):
+        # GH#41686: after 30 quiet days the idle label gives way to aged-idle.
+        tree = self.worktree_idle("repo-pr9001-review-fixture",
+                                  idle=review.AGED_IDLE_SECONDS + 60)
+        (tree / "notes.md").write_text("local\n", encoding="utf-8")
+        verdict = self.decide(path=tree, cache=self.OPEN_REVIEW)
+        self.assertTrue(verdict["finished"], verdict)
+        self.assertEqual(decision.classify(verdict), (decision.ARCHIVE, "uncommitted-changes"))
+        (tree / "notes.md").unlink()
+        self.assertEqual(self.decide(path=tree, cache=self.OPEN_REVIEW)["reason"], "aged-idle")
+
     def test_refuses_a_recently_active_review_tree(self):
         tree = self.worktree_idle("repo-pr9001-review-fixture", idle=60)
         self.assertEqual(self.decide(path=tree, cache=self.OPEN_REVIEW)["reason"],

@@ -54,6 +54,8 @@ SHAPES = (
 # ``idle_shape`` never returns it and every younger tree keeps today's rules.
 AGED = Shape("", None, AGED_IDLE_SECONDS, "aged-idle", "aged-active")
 BY_REASON = {shape.reason: shape for shape in (*SHAPES, AGED)}
+# Labels an aged tree trades for ``AGED``: their local state is never archived.
+IDLE_REASONS = frozenset(shape.reason for shape in SHAPES)
 
 
 def idle_shape(name: str, slug: str) -> tuple[Shape, int | None] | None:
