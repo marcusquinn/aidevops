@@ -187,6 +187,33 @@ class OwnerEvidenceTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM worktree_managed_lifetimes").fetchone()[0], 0)
             observe.assert_not_called()
 
+    def test_prune_legacy_removes_only_provably_gone_rows(self):
+        import worktree_archive_registration as registration
+        base = Path(os.environ.get("AIDEVOPS_TEMP_DIR") or Path.home() / ".aidevops/.agent-workspace/tmp")
+        with tempfile.TemporaryDirectory(prefix="prune-legacy-", dir=base) as directory, \
+                closing(self.database()) as db:
+            root = Path(directory).resolve()
+            common = str(root / "live-common")
+            Path(common).mkdir()
+            listed, existing, owned = root / "listed", root / "existing", root / "owned"
+            existing.mkdir()
+            slot = root / ".producer-transactions" / "t" / ".restore-abc"
+            gone, unlisted = root / "gone", root / "unlisted"
+            db.execute("CREATE TABLE worktree_creation_backends (path TEXT PRIMARY KEY, record TEXT NOT NULL)")
+            for path, base_common in ((existing, common), (owned, common), (slot, common), (listed, common),
+                                      (unlisted, common), (gone, str(root / "no-common"))):
+                db.execute("INSERT INTO worktree_creation_backends VALUES (?, ?)",
+                           (str(path), json.dumps({"identity": {"common": base_common}})))
+            db.execute("INSERT INTO worktree_owners (worktree_path) VALUES (?)", (str(owned),))
+            original = registration._git_worktree_paths
+            # Git still lists `listed` (directory gone); a missing common dir needs no Git.
+            with patch.object(registration, "_git_worktree_paths",
+                              side_effect=lambda c: {str(listed)} if c == common else original(c)):
+                counts = registration.prune_legacy(db)
+            kept = {row[0] for row in db.execute("SELECT path FROM worktree_creation_backends")}
+            self.assertEqual(kept, {str(existing), str(owned), str(slot), str(listed)})
+            self.assertEqual(counts, {"pruned": 2, "retained": 4, "deferred": 0})
+
     def test_legacy_selection_cannot_downgrade_existing_managed_generation(self):
         with closing(self.database()) as db, \
                 patch.object(owner, "identity", return_value={"path": "/fixture", "source_inode": "1:2"}), \

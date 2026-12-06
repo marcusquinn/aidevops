@@ -1099,6 +1099,9 @@ sweep_scratch() {
 		python3 "${SCRIPT_DIR}/worktree_recovery_producer.py" sweep-restore-slots "$ARCHIVE_ROOT" apply 30 ||
 			printf 'restore-slot sweep retained slots (reasons above); retrying next pass\n' >&2
 	fi
+	# GH#41680: bounded prune of legacy creation rows for removed worktrees.
+	python3 "${SCRIPT_DIR}/worktree_archive_registration.py" prune-legacy 20 ||
+		printf 'legacy creation-row prune retained rows (reasons above); retrying next pass\n' >&2
 	return "$rc"
 }
 
