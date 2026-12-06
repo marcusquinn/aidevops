@@ -26,6 +26,20 @@ _release_signing_registered_keys() {
 	return $?
 }
 
+# GH#41643: an exhausted REST core quota fails both key reads with a 403; do
+# not misattribute that cooldown to authentication. /rate_limit is unmetered.
+_release_signing_key_read_failed() {
+	local label="$1"
+	local remaining=""
+	remaining=$(gh api rate_limit --jq '.resources.core.remaining' 2>/dev/null) || remaining=""
+	if [[ "$remaining" == "0" ]]; then
+		printf 'Release signing preflight: GitHub REST quota is exhausted, so %s cannot be read; retry after the cooldown (gh api rate_limit)\n' "$label" >&2
+		return 0
+	fi
+	printf 'Release signing preflight: cannot read authenticated %s; check gh authentication and key-read permission\n' "$label" >&2
+	return 0
+}
+
 release_signing_preflight() {
 	local repo_root="$1"
 	local format="" key="" keys="" fingerprint="" registered="" candidate=""
@@ -50,7 +64,7 @@ release_signing_preflight() {
 		fi
 		fingerprint=$(awk '{print $2}' <<<"$fingerprint")
 		keys=$(_release_signing_registered_keys ssh_signing_keys) || {
-			printf 'Release signing preflight: cannot read authenticated GitHub SSH signing keys; check gh authentication and key-read permission\n' >&2
+			_release_signing_key_read_failed "GitHub SSH signing keys"
 			return 1
 		}
 		registered=$(jq -er '.[][] | .key' <<<"$keys") || registered=""
@@ -94,7 +108,7 @@ release_signing_preflight() {
 			return 1
 		fi
 		keys=$(_release_signing_registered_keys gpg_keys) || {
-			printf 'Release signing preflight: cannot read authenticated GitHub GPG keys; check gh authentication and key-read permission\n' >&2
+			_release_signing_key_read_failed "GitHub GPG keys"
 			return 1
 		}
 		while IFS= read -r candidate; do
