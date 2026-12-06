@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { getOnDemandMcpAgents, registerMcpServers } from "../mcp-registry.mjs";
 import { registerV2OnDemandMcpAgents } from "../v2-on-demand-mcp-agents.mjs";
+import { createV2McpActivationTool, createV2McpRuntime } from "../v2-mcp-adapter.mjs";
 
 const AGENTS_DIR = new URL("../../../", import.meta.url).pathname;
 
@@ -92,4 +93,78 @@ test("V2 operator activation agents keep their prompt and explicit activation ru
   assert.equal(host.get("context7").system, "Operator prompt");
   assert.equal(effect(host.get("context7"), "aidevops_mcp"), "ask");
   assert.equal(effect(host.get("context7"), "context7_query-docs"), "allow");
+});
+
+test("V2 configured MCPs start disabled, activate only as their agent and track reload/removal", async () => {
+  const configured = new Map([
+    ["custom.server", { type: "remote", url: "https://example.invalid/mcp", disabled: false }],
+    ["another-mcp", { type: "local", command: ["not-executed"], disabled: false }],
+  ]);
+  const original = JSON.stringify([...configured]);
+  let transformed;
+  let transform;
+  let reloads = 0;
+  let host;
+  const apply = () => {
+    transformed = new Map(structuredClone([...configured]));
+    transform({
+      list: () => [...transformed], get: (name) => transformed.get(name),
+      set: (name, value) => transformed.set(name, value),
+      update: (name, change) => change(transformed.get(name)),
+    });
+  };
+  const runtime = createV2McpRuntime({ mcp: {
+    async transform(callback) { transform = callback; apply(); return { async dispose() {} }; },
+    async reload() { reloads++; apply(); },
+    async list() { return { data: [...transformed].map(([name, value]) => ({ name, status: { status: value.disabled ? "disabled" : "connected" } })) }; },
+  } }, process.cwd(), { onUserMcpsChanged() {
+    host = editor([{ id: "general", permissions: [] }, { id: "build", permissions: [] }]);
+    registerV2OnDemandMcpAgents(host, { agentsDir: AGENTS_DIR, toolPolicy: runtime.toolPolicy(), userMcps: runtime.userMcps });
+  } });
+  await runtime.initialize();
+  await runtime.client.status();
+  // Use the existing activation factory's schema seam, without host packages.
+  const schema = { describe() { return this; } };
+  const tool = Object.assign((definition) => definition, { schema: { enum: () => schema, string: () => schema } });
+  const activation = createV2McpActivationTool(tool, runtime, process.cwd());
+  assert.equal(transformed.get("custom.server").disabled, true);
+  assert.ok(host.get("another-mcp"));
+  assert.equal(effect(host.get("build"), "custom_server_query"), "deny");
+  assert.equal(effect(host.get("custom.server-mcp"), "custom_server_query"), "allow");
+  assert.equal(effect(host.get("another-mcp"), "custom_server_query"), "deny");
+  const args = { action: "connect", name: "custom.server" };
+  assert.match(await activation.execute(args, { agent: "build" }), /scoped to/);
+  assert.equal(reloads, 0);
+  assert.match(await activation.execute(args, { agent: "custom.server-mcp" }), /^Connected/);
+  assert.equal(transformed.get("custom.server").disabled, false);
+  assert.match(await activation.execute({ ...args, action: "disconnect" }, { agent: "custom.server-mcp" }), /^Disconnected/);
+  assert.equal(transformed.get("custom.server").disabled, true);
+  assert.equal(JSON.stringify([...configured]), original, "never rewrite persisted user config");
+  assert.match(await activation.execute({ action: "connect", name: "unknown" }, { agent: "unknown-mcp" }), /Error:/);
+  configured.delete("custom.server");
+  apply();
+  await runtime.client.status();
+  assert.equal(runtime.userMcps.has("custom.server"), false);
+  assert.match(await activation.execute(args, { agent: "custom.server-mcp" }), /Error:/);
+  configured.set("custom.server", { type: "remote", url: "https://example.invalid/mcp" });
+  apply();
+  await runtime.client.status();
+  assert.equal(transformed.get("custom.server").disabled, true);
+  assert.ok(host.get("custom.server-mcp"));
+  assert.match(await activation.execute(args, { agent: "custom.server-mcp" }), /^Connected/);
+  await runtime.dispose();
+});
+
+test("V2 user activation never takes over an existing agent or colliding namespace", () => {
+  const host = editor([{ id: "custom-mcp", system: "operator", permissions: [] }]);
+  const userMcps = new Map([
+    ["custom", { name: "custom", agentName: "custom-mcp", toolPattern: "custom_*" }],
+    ["collision", { name: "collision", agentName: "collision-mcp", toolPattern: "collision_*", namespaceConflict: true }],
+  ]);
+  registerV2OnDemandMcpAgents(host, { agentsDir: AGENTS_DIR, userMcps, toolPolicy: { "custom_*": false, "collision_*": false } });
+  assert.equal(host.get("custom-mcp").system, "operator");
+  assert.equal(effect(host.get("custom-mcp"), "aidevops_mcp"), "deny");
+  assert.equal(userMcps.get("custom").activationEnabled, false);
+  assert.equal(userMcps.get("collision").activationEnabled, false);
+  assert.equal(host.get("collision-mcp"), undefined);
 });
