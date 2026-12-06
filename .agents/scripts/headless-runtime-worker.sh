@@ -30,6 +30,7 @@ _HRW_STATUS_FAILED="failed"
 _HRW_STATUS_ESCALATED="escalated"
 _HRW_STATUS_UNKNOWN="unknown"
 _HRW_STATUS_PERMISSION_REQUIRED="permission_required"
+_HRW_STATUS_RATE_LIMIT_FAST="rate_limit_fast"
 _HRW_STATUS_POST_MERGE_CLEANUP="post_merge_cleanup_deferred"
 _HRW_GIT_HEAD="HEAD"
 _HRW_CRASH_NO_WORK="no_work"
@@ -494,6 +495,19 @@ _cmd_run_finish() {
 	# (dispatch-dedup-helper.sh:1044), so this is safe — if a worker DID
 	# create a PR with Closes, the PR-based dedup signal still wins and the
 	# CLAIM_RELEASED comment is redundant operational metadata.
+	#
+	# GH#41637: before ANY terminal release, publish commits made after the
+	# linked PR merged or the issue closed. Every terminal path (success,
+	# failure, watchdog kill, ownership loss) passes through here, so no
+	# worker_complete release or worktree release can strand them. Skipped when
+	# another owner took the issue (or ownership is unreadable): that path must
+	# not publish on this worker's behalf (GH#41376).
+	local post_terminal_rc=0
+	if [[ "$ledger_status" != "$_HRW_STATUS_RATE_LIMIT_FAST" && "$ledger_status" != "$_HRW_STATUS_PERMISSION_REQUIRED" &&
+		"${_run_failure_reason:-}" != "$_HRW_REASON_OWNERSHIP_LOST" &&
+		"${_run_failure_reason:-}" != "$_HRW_REASON_OWNERSHIP_UNKNOWN" ]]; then
+		_hrw_recover_post_terminal_commits "$session_key" "$work_dir" || post_terminal_rc=$?
+	fi
 	if [[ "$ledger_status" == "$_HRW_STATUS_FAIL" &&
 		("${_run_failure_reason:-}" == "$_HRW_REASON_OWNERSHIP_LOST" ||
 		"${_run_failure_reason:-}" == "$_HRW_REASON_OWNERSHIP_UNKNOWN") ]]; then
@@ -506,12 +520,27 @@ _cmd_run_finish() {
 		_HRW_FINAL_RUNTIME_EVENT="$_HRW_EVENT_FAILED"
 		_HRW_FINAL_RUNTIME_STATUS="$_HRW_STATUS_FAILED"
 		_HRW_FINAL_RUNTIME_CLASSIFICATION="$_run_failure_reason"
+	elif [[ "$post_terminal_rc" -eq "$_HRW_POST_TERMINAL_STRANDED" ]]; then
+		# Recovery failed: never release as complete with commits stranded. The
+		# ops comment is posted and the worktree kept (see worktree release).
+		_hrw_release_dispatch_claim "$session_key" "worker_local_branch_unpushed"
+		_HRW_TERMINAL_OUTCOME="$_HRW_TELEMETRY_FAILED"
+		_HRW_FINAL_RUNTIME_EVENT="$_HRW_EVENT_FAILED"
+		_HRW_FINAL_RUNTIME_STATUS="$_HRW_STATUS_FAILED"
+		_HRW_FINAL_RUNTIME_CLASSIFICATION="worker_local_branch_unpushed"
+	elif [[ "$post_terminal_rc" -eq "$_HRW_POST_TERMINAL_RECOVERED" &&
+		"${_run_result_label:-}" != "$_HRW_STATUS_BLOCKED" ]]; then
+		_hrw_release_dispatch_claim "$session_key" "$_HRW_REASON_WORKER_COMPLETE"
+		_HRW_TERMINAL_OUTCOME="$_HRW_TELEMETRY_SUCCESS"
+		_HRW_FINAL_RUNTIME_EVENT="worker.completed"
+		_HRW_FINAL_RUNTIME_STATUS="recovered"
+		_HRW_FINAL_RUNTIME_CLASSIFICATION="$_HRW_REASON_WORKER_COMPLETE"
 	elif [[ "$ledger_status" == "$_HRW_STATUS_FAIL" ]]; then
 		_hrw_finish_failed_run "$session_key" "$work_dir" "$external_terminal_confirmed"
-	elif [[ "$ledger_status" == "rate_limit_fast" ]]; then
+	elif [[ "$ledger_status" == "$_HRW_STATUS_RATE_LIMIT_FAST" ]]; then
 		_hrw_finish_rate_limit_fast_run "$session_key"
 		_HRW_FINAL_RUNTIME_EVENT="$_HRW_EVENT_DEFERRED"
-		_HRW_FINAL_RUNTIME_STATUS="rate_limit_fast"
+		_HRW_FINAL_RUNTIME_STATUS="$_HRW_STATUS_RATE_LIMIT_FAST"
 		_HRW_FINAL_RUNTIME_CLASSIFICATION="rate_limit"
 		_HRW_TERMINAL_OUTCOME="$_HRW_TELEMETRY_DEFERRED"
 	elif [[ "$ledger_status" == "$_HRW_STATUS_PERMISSION_REQUIRED" ]]; then

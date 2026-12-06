@@ -423,6 +423,11 @@ _hrw_release_worker_worktree() {
 	if [[ -z "${WORKER_ISSUE_NUMBER:-}" || -z "$work_dir" || -z "$session_key" ]]; then
 		return 0
 	fi
+	# GH#41637: post-terminal commits that could not be published live only in
+	# this worktree. Keep its owner registration so cleanup cannot reclaim it.
+	if [[ -n "${_HRW_POST_TERMINAL_STRANDED_DIR:-}" && "$work_dir" == "$_HRW_POST_TERMINAL_STRANDED_DIR" ]]; then
+		return 0
+	fi
 	unregister_worktree_if_owner_contract "$work_dir" "$$" "$session_key" \
 		"${WORKER_ISSUE_NUMBER:-}" 2>/dev/null || true
 	return 0
