@@ -371,6 +371,23 @@ _todo_brief_is_padding_rename() {
 	return 1
 }
 
+# True when this change deletes brief <rel_path> of a task whose completed or
+# declined row lives in a todo/done/ archive: the prune-briefs contract of
+# todo-archive-helper.sh (GH#41664). Such a brief maps to no current TODO row.
+_todo_brief_is_archived_prune() {
+	local repo_path="$1"
+	local rel_path="$2"
+	local task_id="" archive=""
+	[[ ! -e "${repo_path}/${rel_path}" ]] || return 1
+	task_id="${rel_path##*/}"
+	task_id="${task_id%-brief.md}"
+	for archive in "${repo_path}"/todo/done/*.md; do
+		[[ -f "$archive" && ! -L "$archive" ]] || continue
+		grep -Eq "^[[:space:]]*- \[[xX-]\][[:space:]]+${task_id//./\\.}([[:space:]]|\$)" "$archive" && return 0
+	done
+	return 1
+}
+
 _todo_changed_task_ids() {
 	local repo_path="$1"
 	local changed_files="$2"
@@ -385,6 +402,7 @@ _todo_changed_task_ids() {
 				task_id="${task_id%-brief.md}"
 				[[ "$task_id" =~ ^t[1-9][0-9]*(\.[1-9][0-9]*)*$ ]] || continue
 				_todo_brief_is_padding_rename "$repo_path" "$rel_path" "$changed_files" && continue
+				_todo_brief_is_archived_prune "$repo_path" "$rel_path" && continue
 				printf '%s\n' "$task_id"
 				;;
 			esac
@@ -590,7 +608,8 @@ _todo_guard_planning_task_regression() {
 	while IFS= read -r rel_path; do
 		[[ -n "$rel_path" ]] || continue
 		_todo_safe_planning_path "$rel_path" || continue
-		[[ "$(basename "$rel_path")" == "TODO.md" ]] || continue
+		# Archives let the guard tell moved rows from deleted ones (GH#41664).
+		[[ "$(basename "$rel_path")" == "TODO.md" || "$rel_path" == todo/done/*.md ]] || continue
 		staged=$(_todo_blob_or_absent "$worktree_path" ":${rel_path}")
 		printf 'file\t-\t-\t%s\t%s\n' "$staged" "$rel_path" >>"$resolved_file"
 	done <<<"$changed_files"

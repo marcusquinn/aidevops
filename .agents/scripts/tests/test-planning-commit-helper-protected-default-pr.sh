@@ -64,6 +64,8 @@ git() {
 SCRIPT_DIR_TEST="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 REPO_ROOT="$(cd "${SCRIPT_DIR_TEST}/../../.." && pwd)" || exit 1
 PLANNING_HELPER="${REPO_ROOT}/.agents/scripts/planning-commit-helper.sh"
+ARCHIVE_HELPER="${REPO_ROOT}/.agents/scripts/todo-archive-helper.sh"
+ARCHIVE_COMMIT_MSG="plan: archive done and declined tasks to todo/done/ (GH#41532)"
 
 PASS=0
 FAIL=0
@@ -519,6 +521,136 @@ test_normalization_with_state_change_still_requires_mapping() {
 	remote_refs=$(git --git-dir="${tmpdir}/remote.git" for-each-ref --format='%(refname)' refs/heads/planning/)
 	if [[ "$rc" -ne 0 && -z "$remote_refs" &&
 		"$output" == *"cannot safely map t38.22: expected one same-repository ref:GH#NNN field"* ]]; then
+		pass "$name"
+	else
+		fail "$name" "rc=$rc refs=$remote_refs output=$output"
+	fi
+	rm -rf "$tmpdir"
+	return 0
+}
+
+# GH#41664: closed rows from an ended month, one open row, and briefs for each
+# plus t43, a brief no TODO row or archive names.
+seed_archivable_rows() {
+	local work_dir="$1"
+	local task_id=""
+	# The archiver only moves rows under a "## " section heading.
+	printf -- '## Backlog\n\n- [x] t40 Archived done task #bug ref:GH#40 completed:2026-01-05\n- [-] t41 Archived declined task #bug ref:GH#41 declined:2026-01-06\n- [ ] t42 Open task #bug ref:GH#42\n' \
+		>>"${work_dir}/TODO.md"
+	for task_id in t40 t41 t42 t43; do
+		printf 'What: %s brief\n' "$task_id" >"${work_dir}/todo/tasks/${task_id}-brief.md"
+	done
+	git -C "$work_dir" add TODO.md todo/ &&
+		git -C "$work_dir" commit -m "plan: seed archivable rows" >/dev/null 2>&1 &&
+		git -C "$work_dir" push origin fixture-default >/dev/null 2>&1 || return 1
+	return 0
+}
+
+# The producer path of planning-commit-helper.sh archive; --open-issues stands
+# in for the GitHub open-issue lookup the fixture remote cannot answer.
+run_archive_producer() {
+	local tmpdir="$1"
+	local work_dir="$2"
+	: >"${tmpdir}/open-issues"
+	"$ARCHIVE_HELPER" archive --repo "$work_dir" --before 2026-11 >/dev/null &&
+		"$ARCHIVE_HELPER" prune-briefs --repo "$work_dir" --days 30 \
+			--open-issues "${tmpdir}/open-issues" >/dev/null || return 1
+	[[ -f "${work_dir}/todo/done/2026-01.md" && ! -e "${work_dir}/todo/tasks/t40-brief.md" ]] || return 1
+	return 0
+}
+
+test_archive_migration_publishes_without_manifest() {
+	local name="archived rows and pruned briefs publish through the planning PR with an empty manifest (GH#41664)"
+	local tmpdir work_dir output rc head_branch tree archive body status
+	tmpdir=$(mktemp -d) || {
+		fail "$name" "mktemp failed"
+		return 0
+	}
+	write_fake_gh "${tmpdir}/bin" || return 0
+	# Unprotected so the seed can push; the forced PR fallback is the protected path.
+	work_dir=$(setup_repo "$tmpdir" false) || return 0
+	seed_archivable_rows "$work_dir" && run_archive_producer "$tmpdir" "$work_dir" || {
+		fail "$name" "fixture setup failed"
+		rm -rf "$tmpdir"
+		return 0
+	}
+	: >"${tmpdir}/gh.log"
+	rc=0
+	output=$(run_forced_pr_fallback "$tmpdir" "$work_dir" "$ARCHIVE_COMMIT_MSG") || rc=$?
+	head_branch=$(cat "${tmpdir}/head" 2>/dev/null || true)
+	tree=$(git --git-dir="${tmpdir}/remote.git" ls-tree -r --name-only "refs/heads/${head_branch}" -- todo/tasks 2>/dev/null || true)
+	archive=$(git --git-dir="${tmpdir}/remote.git" show "refs/heads/${head_branch}:todo/done/2026-01.md" 2>/dev/null || true)
+	body=$(cat "${tmpdir}/body" 2>/dev/null || true)
+	status=$(git -C "$work_dir" status --short)
+	if [[ "$rc" -eq 0 && "$output" == *"AIDEVOPS_PLANNING_COMMIT_RESULT=pr"* &&
+		"$tree" != *"t40-brief.md"* && "$tree" == *"t42-brief.md"* &&
+		"$archive" == *"- [x] t40 "* && "$archive" == *"- [-] t41 "* &&
+		"$body" != *"aidevops:planning-task:v1"* && -z "$status" ]]; then
+		pass "$name"
+	else
+		fail "$name" "rc=$rc tree=[$tree] status=[$status] output=$output body=$body"
+	fi
+	rm -rf "$tmpdir"
+	return 0
+}
+
+test_archive_does_not_excuse_vanished_rows() {
+	local name="an archive in the same publication does not excuse an unarchived deleted row (GH#41664)"
+	local tmpdir work_dir output rc remote_refs
+	tmpdir=$(mktemp -d) || {
+		fail "$name" "mktemp failed"
+		return 0
+	}
+	write_fake_gh "${tmpdir}/bin" || return 0
+	work_dir=$(setup_repo "$tmpdir" false) || return 0
+	seed_archivable_rows "$work_dir" && run_archive_producer "$tmpdir" "$work_dir" || {
+		fail "$name" "fixture setup failed"
+		rm -rf "$tmpdir"
+		return 0
+	}
+	# A stale snapshot drops the open t42 row alongside the real archive move.
+	grep -v ' t42 ' "${work_dir}/TODO.md" >"${tmpdir}/TODO.stale" &&
+		cat "${tmpdir}/TODO.stale" >"${work_dir}/TODO.md" || {
+		fail "$name" "stale rewrite failed"
+		rm -rf "$tmpdir"
+		return 0
+	}
+	: >"${tmpdir}/gh.log"
+	rc=0
+	output=$(run_forced_pr_fallback "$tmpdir" "$work_dir" "$ARCHIVE_COMMIT_MSG") || rc=$?
+	remote_refs=$(git --git-dir="${tmpdir}/remote.git" for-each-ref --format='%(refname)' refs/heads/planning/)
+	if [[ "$rc" -ne 0 && -z "$remote_refs" &&
+		"$output" == *"not named in the publication: t42."* ]]; then
+		pass "$name"
+	else
+		fail "$name" "rc=$rc refs=$remote_refs output=$output"
+	fi
+	rm -rf "$tmpdir"
+	return 0
+}
+
+test_unarchived_brief_deletion_still_requires_mapping() {
+	local name="deleting a brief no TODO row or archive names still fails mapping (GH#41664)"
+	local tmpdir work_dir output rc remote_refs
+	tmpdir=$(mktemp -d) || {
+		fail "$name" "mktemp failed"
+		return 0
+	}
+	write_fake_gh "${tmpdir}/bin" || return 0
+	work_dir=$(setup_repo "$tmpdir" false) || return 0
+	seed_archivable_rows "$work_dir" && run_archive_producer "$tmpdir" "$work_dir" || {
+		fail "$name" "fixture setup failed"
+		rm -rf "$tmpdir"
+		return 0
+	}
+	rm -f "${work_dir}/todo/tasks/t43-brief.md"
+	: >"${tmpdir}/gh.log"
+	rc=0
+	output=$(run_forced_pr_fallback "$tmpdir" "$work_dir" "$ARCHIVE_COMMIT_MSG") || rc=$?
+	remote_refs=$(git --git-dir="${tmpdir}/remote.git" for-each-ref --format='%(refname)' refs/heads/planning/)
+	if [[ "$rc" -ne 0 && -z "$remote_refs" &&
+		"$output" == *"cannot safely map t43: expected one current TODO entry, found 0"* &&
+		"$output" != *"cannot safely map t40"* ]]; then
 		pass "$name"
 	else
 		fail "$name" "rc=$rc refs=$remote_refs output=$output"
@@ -1025,6 +1157,9 @@ main() {
 	test_ambiguous_task_mapping_fails_before_push
 	test_padding_normalization_publishes_rename_without_manifest
 	test_normalization_with_state_change_still_requires_mapping
+	test_archive_migration_publishes_without_manifest
+	test_archive_does_not_excuse_vanished_rows
+	test_unarchived_brief_deletion_still_requires_mapping
 	test_post_push_failure_is_recoverable_and_idempotent
 	test_unprotected_default_keeps_direct_push
 	test_protected_default_from_linked_branch_creates_planning_pr
