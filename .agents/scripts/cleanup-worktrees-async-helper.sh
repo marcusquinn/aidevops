@@ -79,6 +79,8 @@ CLEANUP_WORKTREES_ASYNC_CADENCE_MIN="${CLEANUP_WORKTREES_ASYNC_CADENCE_MIN//[!0-
 # spend longer; budgets are checked between operations, never mid-retirement.
 readonly _CLEANUP_WORKTREES_ROUTINE_BUDGET=120
 readonly _CLEANUP_WORKTREES_PRESSURE_BUDGET_DEFAULT=900
+# GH#41694: Pass 4 (unregistered sibling dirs) is checked between candidates.
+readonly _CLEANUP_ORPHAN_OUTLIER_BUDGET=120
 CLEANUP_WORKTREES_PRESSURE_BUDGET="${CLEANUP_WORKTREES_PRESSURE_BUDGET:-$_CLEANUP_WORKTREES_PRESSURE_BUDGET_DEFAULT}"
 [[ "$CLEANUP_WORKTREES_PRESSURE_BUDGET" =~ ^[1-9][0-9]{0,4}$ ]] ||
 	CLEANUP_WORKTREES_PRESSURE_BUDGET="$_CLEANUP_WORKTREES_PRESSURE_BUDGET_DEFAULT"
@@ -441,6 +443,22 @@ _missing_metadata_repo_paths() {
 	return 0
 }
 
+# GH#41694: Pass 4 trashes unregistered sibling directories (half-removed or
+# metadata-less trees) and Pass 5 drops dead localdev routes. #36224 moved
+# linked-worktree retirement to the registry, which refuses non-worktree
+# directories, and dropped these passes' only scheduler with the legacy ones.
+_run_orphan_outlier_pass() {
+	local repos_json="${HOME:-}/.config/aidevops/repos.json"
+	local moved=0
+	[[ -n "${HOME:-}" ]] || return 0
+	declare -F _pc_cleanup_outlier_passes >/dev/null 2>&1 || return 0
+	[[ -f "$repos_json" ]] || return 0
+	moved=$(_pc_cleanup_outlier_passes "$repos_json" "$(date +%s)" "$_CLEANUP_ORPHAN_OUTLIER_BUDGET") || moved=0
+	[[ "$moved" =~ ^[0-9]+$ ]] || moved=0
+	printf '[cleanup-worktrees-async] orphan-outliers moved=%s budget=%ss\n' "$moved" "$_CLEANUP_ORPHAN_OUTLIER_BUDGET" >>"$LOGFILE"
+	return 0
+}
+
 # Bound the whole repository sweep, not just each individual repository.
 _prune_turbo_caches() {
 	local helper="${SCRIPT_DIR}/worktree-artefact-reclaim.sh"
@@ -768,6 +786,7 @@ _run_cleanup_pass() {
 	cleanup_worktrees "$cleanup_budget" || rc=$?
 	if [[ "$lifecycle_only" -eq 0 ]]; then
 		_recover_interactive_capacity
+		_run_orphan_outlier_pass
 		_prune_dirty_worktree_backups
 		_prune_turbo_caches
 	fi
