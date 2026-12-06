@@ -569,8 +569,9 @@ element, validate the XML, then restart Backblaze:
 Every excludefname_rule must specify all criteria; "*" skips a criterion.
 
 Rule 1 covers per-worktree admin metadata only (HEAD, index, logs, locks).
-Rule 2 covers remote-tracking reflogs, which only record past positions of
-refs that still exist on the remote, and dominate upload churn.
+Rule 2 covers remote-tracking reflogs, which dominate upload churn. It trades
+some historical recovery information (for example, a commit the remote lost
+after a force-push) for lower upload volume.
 Do not exclude .git/objects or .git/refs: they hold unpushed commits.
 Local-branch reflogs (.git/logs/refs/heads/) stay included: they are the
 recovery path for unpushed work.
