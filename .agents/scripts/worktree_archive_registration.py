@@ -65,19 +65,36 @@ def creation_registration(connection, target):
 def _git_worktree_paths(common):
     """Paths Git lists for common, or None when that cannot be proven (fail closed)."""
     import os
-    import subprocess
-    if not os.path.isdir(common):
+    import shutil
+    import subprocess  # nosec B404 -- fixed Git executable, argv only
+    if _proven_absent(common):
         return set()  # The repository is gone, so Git cannot list anything.
+    git = shutil.which("git")
+    if git is None:
+        return None
     environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     environment.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1")
     try:
-        result = subprocess.run(["git", "-C", common, "worktree", "list", "--porcelain", "-z"],
-                                env=environment, capture_output=True, timeout=20, check=False)
+        result = subprocess.run(  # nosec B603 -- resolved Git, fixed subcommands, argv-only path
+            [git, "-C", common, "worktree", "list", "--porcelain", "-z"],
+            env=environment, capture_output=True, timeout=20, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     if result.returncode != 0:
         return None
     return {os.fsdecode(entry[9:]) for entry in result.stdout.split(b"\0") if entry.startswith(b"worktree ")}
+
+
+def _proven_absent(path):
+    """True only when the OS reports ENOENT; permission errors are unknown, not absent."""
+    import os
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
 
 
 def _is_restore_slot(path):
@@ -86,14 +103,14 @@ def _is_restore_slot(path):
     return ".producer-transactions" in parts and any(part.startswith(".restore-") for part in parts)
 
 
-def prune_legacy(connection, max_seconds=20, max_rows=5000):
+def prune_legacy(connection, max_seconds=20, batch=1000):
     """GH#41680: delete legacy creation rows whose worktree is provably gone.
 
     Runs inside the caller's registry transaction. A row is kept unless its path
     is absent, has no worktree_owners row, is not a restore-proof slot, and Git
     (or the removal of the record's common dir) shows it is no longer registered.
-    Returns pruned/retained/deferred counts; deferred rows were not examined
-    because the time or row bound was reached.
+    Rows are read in keyset-ordered batches (no full materialisation) and the
+    pass stops at the time bound; deferred rows are those after the stop point.
     """
     import time
     counts = {"pruned": 0, "retained": 0, "deferred": 0}
@@ -102,17 +119,23 @@ def prune_legacy(connection, max_seconds=20, max_rows=5000):
     has_owners = _table_exists(connection, "worktree_owners")
     deadline = time.monotonic() + max_seconds
     listings = {}
-    rows = connection.execute("SELECT path, record FROM worktree_creation_backends").fetchall()
-    for index, (path, raw) in enumerate(rows):
-        if index >= max_rows or time.monotonic() > deadline:
-            counts["deferred"] = len(rows) - index
-            break
-        if _removable(connection, path, raw, has_owners, listings):
-            connection.execute(REGISTRATION_SQL[LEGACY_TABLE][1], (path,))
-            counts["pruned"] += 1
-        else:
-            counts["retained"] += 1
-    return counts
+    last = ""
+    while True:
+        rows = connection.execute("SELECT path, record FROM worktree_creation_backends "
+                                  "WHERE path > ? ORDER BY path LIMIT ?", (last, batch)).fetchall()
+        if not rows:
+            return counts
+        for path, raw in rows:
+            if time.monotonic() > deadline:
+                counts["deferred"] = connection.execute(
+                    "SELECT COUNT(*) FROM worktree_creation_backends WHERE path >= ?", (path,)).fetchone()[0]
+                return counts
+            last = path
+            if _removable(connection, path, raw, has_owners, listings):
+                connection.execute(REGISTRATION_SQL[LEGACY_TABLE][1], (path,))
+                counts["pruned"] += 1
+            else:
+                counts["retained"] += 1
 
 
 def _table_exists(connection, name):
@@ -133,7 +156,7 @@ def _record_common(raw):
 def _removable(connection, path, raw, has_owners, listings):
     """True only when every prune condition holds; any doubt keeps the row."""
     import os
-    if os.path.lexists(path) or _is_restore_slot(path):
+    if not _proven_absent(path) or _is_restore_slot(path):
         return False
     if has_owners and connection.execute("SELECT 1 FROM worktree_owners WHERE worktree_path = ?",
                                          (path,)).fetchone() is not None:

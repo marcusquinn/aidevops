@@ -197,7 +197,8 @@ class OwnerEvidenceTests(unittest.TestCase):
             env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
 
             def git(*args):
-                subprocess.run(["git", "-C", str(repo), *args], env=env, check=True, capture_output=True)
+                subprocess.run([shutil.which("git"), "-C", str(repo), *args],  # nosec B603 -- fixed fixture argv
+                               env=env, check=True, capture_output=True)
             repo.mkdir()
             git("init", "-q")
             git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "x")
