@@ -429,7 +429,7 @@ should_skip_gate() {
 	if [[ -z "$BUNDLE_SKIP_GATES" ]]; then
 		return 1
 	fi
-	if echo "$BUNDLE_SKIP_GATES" | grep -qxF "$gate_name"; then
+	if grep -qxF "$gate_name" <<<"$BUNDLE_SKIP_GATES"; then
 		print_info "Skipping '${gate_name}' (bundle skip_gates)"
 		return 0
 	fi
@@ -568,7 +568,7 @@ check_shell_portability() {
 
 	local output status=0
 	output=$(bash "$scanner_script" "${portability_files[@]}" 2>&1) || status=$?
-	if [[ "$status" -ne 0 ]] && ! printf '%s\n' "$output" | grep -q 'violation(s)'; then
+	if [[ "$status" -ne 0 ]] && ! grep -q 'violation(s)' <<<"$output"; then
 		print_warning "Shell portability: scanner infrastructure exit ${status}; retrying once"
 		status=0
 		output=$(bash "$scanner_script" "${portability_files[@]}" 2>&1) || status=$?
@@ -726,7 +726,7 @@ check_targeted_tests() {
 
 	local exit_code=0
 	local mapped_test=false
-	if printf '%s\n' "$changed_files" | grep -Eq '^\.agents/scripts/linters-local(-analysis|-gates|-ratchet|-validators)?\.sh$|^\.agents/scripts/tests/test-linters-local'; then
+	if grep -Eq '^\.agents/scripts/linters-local(-analysis|-gates|-ratchet|-validators)?\.sh$|^\.agents/scripts/tests/test-linters-local' <<<"$changed_files"; then
 		mapped_test=true
 		bash .agents/scripts/tests/test-linters-local-complexity-gates.sh || exit_code=1
 		bash .agents/scripts/tests/test-linters-local-changed-mode.sh || exit_code=1
@@ -735,15 +735,15 @@ check_targeted_tests() {
 		bash .agents/scripts/tests/test-linters-local-ratchet-timeout.sh || exit_code=1
 		bash .agents/scripts/tests/test-linters-local-shellcheck-batches.sh || exit_code=1
 	fi
-	if printf '%s\n' "$changed_files" | grep -qxF '.agents/scripts/lint-shell-portability.sh'; then
+	if grep -qxF '.agents/scripts/lint-shell-portability.sh' <<<"$changed_files"; then
 		mapped_test=true
 		bash .agents/scripts/tests/test-lint-shell-portability.sh || exit_code=1
 	fi
-	if printf '%s\n' "$changed_files" | grep -Eq '^\.agents/scripts/(jq-binding-precedence-check\.py|tests/test-jq-binding-precedence-check\.sh)$'; then
+	if grep -Eq '^\.agents/scripts/(jq-binding-precedence-check\.py|tests/test-jq-binding-precedence-check\.sh)$' <<<"$changed_files"; then
 		mapped_test=true
 		bash .agents/scripts/tests/test-jq-binding-precedence-check.sh || exit_code=1
 	fi
-	if printf '%s\n' "$changed_files" | grep -Eq '^\.agents/scripts/(full-loop-helper(-state|-commit)?|task-decompose-helper)\.sh$|^\.agents/scripts/tests/test-full-loop-efficient-orchestration\.sh$'; then
+	if grep -Eq '^\.agents/scripts/(full-loop-helper(-state|-commit)?|task-decompose-helper)\.sh$|^\.agents/scripts/tests/test-full-loop-efficient-orchestration\.sh$' <<<"$changed_files"; then
 		mapped_test=true
 		bash .agents/scripts/tests/test-full-loop-efficient-orchestration.sh || exit_code=1
 	fi
