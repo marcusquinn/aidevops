@@ -1478,9 +1478,9 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19585 fix(reclaim): age out any worktree idle 30+ days (aged-idle), archiving local work first #bug ref:GH#41686 -> [todo/tasks/t19585-brief.md] pr:#41693 completed:2026-12-06
 
-- [ ] t19602 fix(chat-agent): install races launchctl bootout and leaves jobs unloaded #bug ref:GH#41748
+- [x] t19602 fix(chat-agent): install races launchctl bootout and leaves jobs unloaded #bug ref:GH#41748 pr:#41750 completed:2026-12-06
 
-- [ ] t19604 fix(guard): canonical git init guard refuses GIT_CONFIG_GLOBAL=/dev/null, breaking model-replay qualification and the macOS local gate #auto-dispatch #bug #priority:high ref:GH#41755
+- [x] t19604 fix(guard): canonical git init guard refuses GIT_CONFIG_GLOBAL=/dev/null, breaking model-replay qualification and the macOS local gate #auto-dispatch #bug #priority:high ref:GH#41755 pr:#41757 completed:2026-12-06
 
 ## In Progress
 
@@ -2524,5 +2524,5 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 - [ ] t19561 release-lane: bind release preparation worktrees to the executor so dead preparing lanes recover while the parent session lives #auto-dispatch #bug #fix-the-fixer ref:GH#41581
 
 - [x] t19568 Canonical Git guard classifies by $PWD, so it refuses operations whose target is not canonical #bug #type:bug ref:GH#41602 pr:#41705 completed:2026-12-06
-- [ ] t19566 Chat agent: @mention-driven OpenCode sessions per Nextcloud Talk channel #enhancement ref:GH#41600
+- [x] t19566 Chat agent: @mention-driven OpenCode sessions per Nextcloud Talk channel #enhancement ref:GH#41600 pr:#41614 completed:2026-12-06
 - [ ] t19563 Release lane dead end: recovered tagless reserved lane with dead own-host executor cannot be resumed, recovered or reconciled #auto-dispatch #bug #fix-the-fixer ref:GH#41597
