@@ -6,13 +6,15 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 HELPER="${SCRIPT_DIR}/../gh-failure-miner-helper.sh"
+EVENTS_LIB="${SCRIPT_DIR}/../gh-failure-miner-events.sh"
+SIGNATURE_LIB="${SCRIPT_DIR}/../gh-failure-miner-signature.sh"
 
 # shellcheck disable=SC1090
-source <(sed -n '/^parse_commit_sha_from_subject_url()/,/^}/p' "$HELPER")
+source <(sed -n '/^parse_commit_sha_from_subject_url()/,/^}/p' "$SIGNATURE_LIB")
 # shellcheck disable=SC1090
-source <(sed -n '/^resolve_source_from_subject()/,/^}/p' "$HELPER")
+source <(sed -n '/^resolve_source_from_subject()/,/^}/p' "$SIGNATURE_LIB")
 # shellcheck disable=SC1090
-source <(sed -n '/^workflow_run_from_open_draft_pr()/,/^}/p' "$HELPER")
+source <(sed -n '/^workflow_run_from_open_draft_pr()/,/^}/p' "$EVENTS_LIB")
 
 PR_FIXTURE=""
 DRAFT_COUNT_FIXTURE=""
