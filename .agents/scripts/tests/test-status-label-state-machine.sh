@@ -1041,6 +1041,44 @@ test_stale_loser_deletion_is_compensated() {
 	return 0
 }
 
+#######################################
+# TEST 28: The status write is accepted but local pacing (rc 75) defers the
+# first convergence readback. set_issue_status reports 75 (applied, verification
+# deferred) instead of a generic failure; other readback failures stay 1.
+#######################################
+test_deferred_convergence_read_returns_75() {
+	_reset_state
+	printf '%s\n' '{"labels":[{"name":"status:queued"}],"assignees":[]}' >"$ISSUE_STATE_FILE"
+	export STUB_STATEFUL_ISSUE=1
+	eval "$(declare -f _rest_api_call | sed '1s/_rest_api_call/_orig_rest_api_call/')"
+	_rest_api_call() {
+		if [[ "${AIDEVOPS_GH_ROUTE_DECISION:-}" == "${STUB_DEFER_ROUTE:-}" ]]; then
+			return "${STUB_DEFER_RC:-75}"
+		fi
+		_orig_rest_api_call "$@"
+		return $?
+	}
+	export STUB_DEFER_ROUTE="status-convergence-verify-rest"
+	export STUB_DEFER_RC=75
+	set_issue_status 1632 "owner/repo" "available" >/dev/null 2>&1
+	local rc_deferred=$?
+	local delta_sent=0
+	delta_sent=$(grep -Ec '^api -X (POST|DELETE) /repos/owner/repo/issues/1632/' "$GH_CALLS_FILE" || true)
+	STUB_DEFER_RC=7
+	set_issue_status 1632 "owner/repo" "available" >/dev/null 2>&1
+	local rc_other=$?
+	unset STUB_DEFER_ROUTE STUB_DEFER_RC
+	eval "$(declare -f _orig_rest_api_call | sed '1s/_orig_rest_api_call/_rest_api_call/')"
+	unset -f _orig_rest_api_call
+	if [[ "$rc_deferred" -eq 75 && "$delta_sent" -ge 1 && "$rc_other" -eq 1 ]]; then
+		print_result "deferred convergence readback returns 75; other read failures return 1" 0
+	else
+		print_result "deferred convergence readback returns 75; other read failures return 1" 1 \
+			"(deferred=${rc_deferred}; deltas=${delta_sent}; other=${rc_other})"
+	fi
+	return 0
+}
+
 # =============================================================================
 # Run tests
 # =============================================================================
@@ -1073,6 +1111,7 @@ main() {
 	test_competing_status_repair_failure_is_bounded
 	test_blocked_available_conflict_fails_closed
 	test_stale_loser_deletion_is_compensated
+	test_deferred_convergence_read_returns_75
 
 	printf '\n%d tests run, %d failed\n' "$TESTS_RUN" "$TESTS_FAILED"
 	if [[ "$TESTS_FAILED" -gt 0 ]]; then
