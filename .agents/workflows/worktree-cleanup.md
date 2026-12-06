@@ -73,9 +73,15 @@ cleanup reports removed, archived, and failed-archive totals.
 
 Scope: the 24-hour idle minimum and the configurable windows below govern only
 the shell removal lifecycle (`worktree-helper.sh`) for local-commit,
-generated-dirty, and unattributed worktrees. Registry retirement and reclaim
-(Python worker-lifecycle code) do not read them and apply their own idle guards;
-reclaim stage 1 thresholds can be shorter than 24 hours.
+generated-dirty, and unattributed worktrees. Registry retirement
+(`worker-registry.py cleanup`) and reclaim stage 2 archives (Python
+worker-lifecycle code) do not read them; they archive when a tree is retired or
+finished, not after a configurable window. Reclaim stage 1 uses its own
+Git-quiet thresholds (`reclaim/review.py`): 2 hours for PR review trees, 6 hours
+for worker trees with an issue reference, 72 hours for unreferenced worker
+trees, and 30 days for any other tree. Registry retirement is gated by ownership
+and retirement proofs, not an idle window. Several thresholds are shorter than
+24 hours.
 
 In that shell lifecycle, ordinary managed worktrees require at least 24 hours of confirmed idle; the shipped
 class defaults remain 7 or 14 days. Independent restore verification precedes
