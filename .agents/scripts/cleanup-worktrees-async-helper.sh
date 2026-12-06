@@ -651,7 +651,13 @@ _recover_interactive_capacity() {
 	local cursor="${LOG_DIR}/cleanup_worktrees.capacity-repo"
 	local max_count="" threshold=""
 	local repo="" saved="" start=0 offset=0 index=0 count=0 after=0 rc=0 listing=""
-	local deadline=$((SECONDS + 120)) remaining=0 clean_deadline=0
+	# GH#41717: each repo gets its own budget share so one large repo cannot
+	# starve the others; a total ceiling still bounds the whole pass.
+	local repo_budget="${AIDEVOPS_CAPACITY_REPO_BUDGET_S:-120}"
+	local total_budget="${AIDEVOPS_CAPACITY_TOTAL_BUDGET_S:-600}"
+	[[ "$repo_budget" =~ ^[1-9][0-9]{0,3}$ ]] || repo_budget=120
+	[[ "$total_budget" =~ ^[1-9][0-9]{0,4}$ ]] || total_budget=600
+	local total_deadline=$((SECONDS + total_budget)) deadline=0 remaining=0 clean_deadline=0
 	local grace="${AIDEVOPS_WORKTREE_CLEAN_REMOVAL_GRACE_S:-90}"
 	local repos=()
 	[[ "$grace" =~ ^[0-9]{1,4}$ ]] || grace=90
@@ -665,6 +671,8 @@ _recover_interactive_capacity() {
 		[[ "$repo" != "$saved" ]] || start=${#repos[@]}
 	done < <(_missing_metadata_repo_paths true)
 	for ((offset = 0; offset < ${#repos[@]}; offset++)); do
+		deadline=$((SECONDS + repo_budget))
+		[[ "$deadline" -le "$total_deadline" ]] || deadline="$total_deadline"
 		remaining=$((deadline - SECONDS))
 		[[ "$remaining" -gt 0 ]] || break
 		index=$(((start + offset) % ${#repos[@]}))
@@ -674,7 +682,7 @@ _recover_interactive_capacity() {
 		count=$(awk '/^worktree / {n++} END {print n+0}' <<<"$listing")
 		[[ "$count" -ge "$threshold" ]] || continue
 		remaining=$((deadline - SECONDS))
-		[[ "$remaining" -gt 0 ]] || break
+		[[ "$remaining" -gt 0 ]] || continue
 		rc=0
 		# --capacity never forces dirty trees or admits closed-issue-only proof.
 		# t19076 (GH#38818): the clean pass stops starting removals at the
@@ -688,7 +696,8 @@ _recover_interactive_capacity() {
 		remaining=$((deadline - SECONDS))
 		if [[ "$remaining" -le 0 ]]; then
 			printf '[cleanup-worktrees-async] interactive-capacity budget exhausted; progress unverified repo=%s rc=%s\n' "$repo" "$rc" >>"$LOGFILE"
-			break
+			[[ "$SECONDS" -lt "$total_deadline" ]] || break
+			continue
 		fi
 		listing=$(timeout_sec "$remaining" git -C "$repo" worktree list --porcelain) || continue
 		after=$(awk '/^worktree / {n++} END {print n+0}' <<<"$listing")
