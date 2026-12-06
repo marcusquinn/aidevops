@@ -33,6 +33,7 @@
 # Include guard
 [[ -n "${_WORKTREE_CLEAN_LIB_LOADED:-}" ]] && return 0
 _WORKTREE_CLEAN_LIB_LOADED=1
+# Cleared again below if a sub-library import fails, so a retry reloads.
 _WT_CLEAN_DEFERRED_MARKER=".agents/.full-loop-cleanup-deferred"
 _WT_CLEAN_DEFERRED_OWNER_PID=""
 _WT_CLEAN_REASON_OWNED_SKIP="owned-skip"
@@ -68,13 +69,13 @@ _wt_clean_sub_dir="${BASH_SOURCE[0]%/*}"
 [[ "$_wt_clean_sub_dir" == "${BASH_SOURCE[0]}" ]] && _wt_clean_sub_dir="."
 
 # shellcheck source=./worktree-clean-lib-skip.sh
-source "${_wt_clean_sub_dir}/worktree-clean-lib-skip.sh" || return 1
+source "${_wt_clean_sub_dir}/worktree-clean-lib-skip.sh" || { unset _WORKTREE_CLEAN_LIB_LOADED; return 1; }
 # shellcheck source=./worktree-clean-lib-proof.sh
-source "${_wt_clean_sub_dir}/worktree-clean-lib-proof.sh" || return 1
+source "${_wt_clean_sub_dir}/worktree-clean-lib-proof.sh" || { unset _WORKTREE_CLEAN_LIB_LOADED; return 1; }
 # shellcheck source=./worktree-clean-lib-archive.sh
-source "${_wt_clean_sub_dir}/worktree-clean-lib-archive.sh" || return 1
+source "${_wt_clean_sub_dir}/worktree-clean-lib-archive.sh" || { unset _WORKTREE_CLEAN_LIB_LOADED; return 1; }
 # shellcheck source=./worktree-clean-lib-remove.sh
-source "${_wt_clean_sub_dir}/worktree-clean-lib-remove.sh" || return 1
+source "${_wt_clean_sub_dir}/worktree-clean-lib-remove.sh" || { unset _WORKTREE_CLEAN_LIB_LOADED; return 1; }
 unset _wt_clean_sub_dir
 
 # --- Orchestrator ---
