@@ -60,3 +60,93 @@ def creation_registration(connection, target):
         require(registered is not None, NOT_ENROLLED)
     managed.verify_identity(registered, target)
     return registered
+
+
+def _git_worktree_paths(common):
+    """Paths Git lists for common, or None when that cannot be proven (fail closed)."""
+    import os
+    import subprocess
+    if not os.path.isdir(common):
+        return set()  # The repository is gone, so Git cannot list anything.
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    environment.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1")
+    try:
+        result = subprocess.run(["git", "-C", common, "worktree", "list", "--porcelain", "-z"],
+                                env=environment, capture_output=True, timeout=20, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    return {os.fsdecode(entry[9:]) for entry in result.stdout.split(b"\0") if entry.startswith(b"worktree ")}
+
+
+def _is_restore_slot(path):
+    from pathlib import Path
+    parts = Path(path).parts
+    return ".producer-transactions" in parts and any(part.startswith(".restore-") for part in parts)
+
+
+def prune_legacy(connection, max_seconds=20, max_rows=5000):
+    """GH#41680: delete legacy creation rows whose worktree is provably gone.
+
+    Runs inside the caller's registry transaction. A row is kept unless its path
+    is absent, has no worktree_owners row, is not a restore-proof slot, and Git
+    (or the removal of the record's common dir) shows it is no longer registered.
+    Returns pruned/retained/deferred counts; deferred rows were not examined
+    because the time or row bound was reached.
+    """
+    import os
+    import time
+    counts = {"pruned": 0, "retained": 0, "deferred": 0}
+    if connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                          (LEGACY_TABLE,)).fetchone() is None:
+        return counts
+    has_owners = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'worktree_owners'").fetchone() is not None
+    deadline = time.monotonic() + max_seconds
+    listings = {}
+    rows = connection.execute("SELECT path, record FROM worktree_creation_backends").fetchall()
+    for index, (path, raw) in enumerate(rows):
+        if index >= max_rows or time.monotonic() > deadline:
+            counts["deferred"] = len(rows) - index
+            break
+        keep = os.path.lexists(path) or _is_restore_slot(path)
+        if not keep and has_owners:
+            keep = connection.execute("SELECT 1 FROM worktree_owners WHERE worktree_path = ?",
+                                      (path,)).fetchone() is not None
+        common = None
+        if not keep:
+            try:
+                common = json.loads(raw)["identity"]["common"]
+                keep = not isinstance(common, str) or not os.path.isabs(common)
+            except (ValueError, KeyError, TypeError):
+                keep = True
+        if not keep:
+            if common not in listings:
+                listings[common] = _git_worktree_paths(common)
+            listed = listings[common]
+            keep = listed is None or path in listed or os.path.normpath(path) in listed
+        if keep:
+            counts["retained"] += 1
+        else:
+            connection.execute(REGISTRATION_SQL[LEGACY_TABLE][1], (path,))
+            counts["pruned"] += 1
+    return counts
+
+
+def main(argv):
+    """CLI: prune-legacy [max_seconds] runs one bounded fail-closed registry transaction."""
+    from worktree_lifetime_archive import transaction
+    if not argv or argv[0] != "prune-legacy":
+        print("usage: worktree_archive_registration.py prune-legacy [max_seconds]")
+        return 1
+    seconds = int(argv[1]) if len(argv) > 1 else 20
+    with transaction() as connection:
+        counts = prune_legacy(connection, max_seconds=seconds)
+    print("legacy creation rows: pruned=%(pruned)d retained=%(retained)d deferred=%(deferred)d" % counts)
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+    sys.exit(main(sys.argv[1:]))

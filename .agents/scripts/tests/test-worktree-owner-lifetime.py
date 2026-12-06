@@ -187,6 +187,40 @@ class OwnerEvidenceTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM worktree_managed_lifetimes").fetchone()[0], 0)
             observe.assert_not_called()
 
+    def test_prune_legacy_removes_only_provably_gone_rows(self):
+        import worktree_archive_registration as registration
+        base = Path(os.environ.get("AIDEVOPS_TEMP_DIR") or Path.home() / ".aidevops/.agent-workspace/tmp")
+        with tempfile.TemporaryDirectory(prefix="prune-legacy-", dir=base) as directory, \
+                closing(self.database()) as db:
+            root = Path(directory).resolve()
+            repo = root / "repo"
+            env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+
+            def git(*args):
+                subprocess.run(["git", "-C", str(repo), *args], env=env, check=True, capture_output=True)
+            repo.mkdir()
+            git("init", "-q")
+            git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "x")
+            common = str(repo / ".git")
+            listed = root / "listed"
+            git("worktree", "add", "-q", "--detach", str(listed))
+            existing, owned = root / "existing", root / "owned"
+            existing.mkdir()
+            slot = root / ".producer-transactions" / "t" / ".restore-abc"
+            gone, unlisted = root / "gone", root / "unlisted"
+            vanished = root / "vanished-repo" / "wt"
+            db.execute("CREATE TABLE worktree_creation_backends (path TEXT PRIMARY KEY, record TEXT NOT NULL)")
+            for path, base_common in ((existing, common), (owned, common), (slot, common), (listed, common),
+                                      (unlisted, common), (gone, str(root / "no-common")), (vanished, common)):
+                db.execute("INSERT INTO worktree_creation_backends VALUES (?, ?)",
+                           (str(path), json.dumps({"identity": {"common": base_common}})))
+            db.execute("INSERT INTO worktree_owners (worktree_path) VALUES (?)", (str(owned),))
+            shutil.rmtree(listed)  # Directory gone but Git still lists it: keep.
+            counts = registration.prune_legacy(db)
+            kept = {row[0] for row in db.execute("SELECT path FROM worktree_creation_backends")}
+            self.assertEqual(kept, {str(existing), str(owned), str(slot), str(listed)})
+            self.assertEqual(counts, {"pruned": 3, "retained": 4, "deferred": 0})
+
     def test_legacy_selection_cannot_downgrade_existing_managed_generation(self):
         with closing(self.database()) as db, \
                 patch.object(owner, "identity", return_value={"path": "/fixture", "source_inode": "1:2"}), \
