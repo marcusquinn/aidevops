@@ -89,10 +89,12 @@ WAH_SESSION_OUTCOME_JQ='
 	def _wah_runtime_handoff:
 		(.result == "success" or .result == "post_pr_handoff")
 		and (.exit_code // 1) == 0;
+	def _wah_verification_deferred:
+		.result == "verification_deferred" and (.exit_code // 1) == 0;
 	def _wah_effective_failure:
 		(.effective_outcome // "") as $effective
 		| if ($effective | _wah_known_effective_outcome) then $effective == $outcome_failed
-		else (_wah_runtime_handoff | not) end;
+		else ((_wah_runtime_handoff or _wah_verification_deferred) | not) end;
 	def _wah_session_outcomes:
 		map(_wah_reconcile_outcome) as $all
 		| $all

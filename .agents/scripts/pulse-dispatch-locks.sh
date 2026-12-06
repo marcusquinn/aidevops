@@ -904,6 +904,14 @@ _task_id_in_changed_files() {
 
 	local todo_content
 	todo_content=$(git -C "$repo_path" show origin/main:TODO.md 2>/dev/null) || return 1
+	# GH#41532: completed rows may have moved to todo/done/*.md archives.
+	local archive_path=""
+	local archive_list=""
+	archive_list=$(git -C "$repo_path" ls-tree -r --name-only origin/main -- todo/done 2>/dev/null) || archive_list=""
+	while IFS= read -r archive_path; do
+		[[ "$archive_path" == todo/done/*.md ]] || continue
+		todo_content+=$'\n'"$(git -C "$repo_path" show "origin/main:${archive_path}" 2>/dev/null || true)"
+	done <<<"$archive_list"
 
 	# Check for tNNN or tNNN.X completion marker: "- [x] tNNN ..."
 	local task_id_match

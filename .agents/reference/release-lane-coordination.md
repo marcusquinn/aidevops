@@ -175,6 +175,58 @@ Consequently, a missing launcher contract (including the original #41508 attempt
 still requires the existing owning-host recovery path. Timestamp fallback never
 confers the new contract or makes a legacy executor safe to recover remotely.
 
+### Claimed-then-failed fenced attempts (GH#41636)
+
+The claim writes `tag` before version-manager runs. When version-manager then
+exits non-zero, the parent writes `reconcile-required` and keeps that tag, so
+`tag` alone proves nothing was published. The executor host's authorized
+same-source retry (`aidevops release <type> <pr> incremental`) treats
+`phase == reconcile-required`, `preparing_contract == fenced-preparing/v1` and
+`tag == intended_tag` as a failed pre-publication lane only when all of these hold:
+
+- the recorded executor is observed dead on this host;
+- the failure evidence's `attempted_tag` equals the lane tag;
+- the remote tag, GitHub release, npm and Homebrew versions are absent; and
+- the staging ref, the `chore/release-<tag>-provenance` branch and every PR from
+  that branch are also absent.
+
+The reopen CAS rotates the token, nulls `tag`, drops `intended_tag` and
+`preparing_contract` (kept as `prepublication_recovery.fenced_claim_tag`), and
+re-arms a fresh contract on the next launch. A lane still in
+`publication-committing` (a crash rather than a failed exit) remains
+reconcile-only. `reconcile` alone cannot resolve this shape, because it has no
+tag to find.
+
+### Core-quota deferral (GH#41648)
+
+Prevention for the case below: after preparation and before the `preparing`
+transition, the launcher reads `gh api rate_limit` once. When core `remaining` is
+below `AIDEVOPS_RELEASE_MIN_CORE_QUOTA` (default 500; unmeasured), it prints
+`RELEASE_DEFERRED=core-quota remaining=<n> reset=<epoch>`, releases the untouched
+`reserved` lane through the abandon path and exits `77`. No claim, tag or failure
+evidence is written, so the normal command retries after `reset`. An unreadable
+rate limit never blocks.
+
+### Lost failure transitions (GH#41643)
+
+The parent's `reconcile-required` write is best effort. If it fails (for example
+a GitHub quota 403), a cleanly failed attempt still looks like a crash in
+`publication-committing`. The parent then prints
+`RELEASE_LANE_FAILURE_TRANSITION=unrecorded` and still writes local failure
+evidence, which it does only after observing the child's exit. The same-source
+retry on the executor host replays that write, keeping the token, tag and
+contract unchanged, only when:
+
+- the lane is the exact fenced claim (`preparing_contract == fenced-preparing/v1`,
+  `tag == intended_tag`, no recovery, aggregate or refresh marker);
+- the executor is observed dead on this host; and
+- this host's failure evidence names the same repository, source PR and
+  `attempted_tag`, with `recorded_at` at or after the lane's `updated_at`.
+
+The replay records `lost_failure_transition` provenance. The GH#41636 path then
+re-proves every condition above before reopening. Without matching evidence the
+claim stays reconcile-only.
+
 ### Foreign-host failed pre-publication recovery (GH#41598)
 
 A failed attempt reopened by `release_lane_reopen_failed_prepublication` sits in

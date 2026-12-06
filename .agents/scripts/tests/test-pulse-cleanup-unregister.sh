@@ -185,8 +185,8 @@ test_locked_orphan_is_preserved() {
 	[[ -d "$wt_path" ]] || fail "locked orphan physical path was removed"
 	wt_root=$("$GIT_BIN" -C "$wt_path" rev-parse --show-toplevel) || fail "locked orphan root became unreadable"
 	metadata=$("$GIT_BIN" -C "$repo_path" worktree list --porcelain) || fail "locked orphan metadata became unreadable"
-	printf '%s\n' "$metadata" | grep -Fqx "worktree $wt_root" || fail "locked orphan registration was removed"
-	printf '%s\n' "$metadata" | grep -Eq '^locked([[:space:]]|$)' || fail "locked orphan lock marker was removed"
+	grep -Fqx "worktree $wt_root" <<<"$metadata" || fail "locked orphan registration was removed"
+	grep -Eq '^locked([[:space:]]|$)' <<<"$metadata" || fail "locked orphan lock marker was removed"
 	if [[ -f "$UNREGISTER_LOG" ]] && grep -Fxq "$wt_path" "$UNREGISTER_LOG"; then
 		fail "locked orphan was unregistered"
 	fi

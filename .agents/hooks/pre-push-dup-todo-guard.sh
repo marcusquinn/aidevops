@@ -127,17 +127,19 @@ while IFS=' ' read -r _local_ref _local_sha _remote_ref _remote_sha; do
 
 	# Read TODO.md from the pushed commit (not the working tree).
 	_todo_content=""
-	_todo_content=$(git show "${_local_sha}:TODO.md" 2>/dev/null) || {
+	git show "${_local_sha}:TODO.md" >/dev/null 2>&1 || {
 		_log WARN "git show ${_local_sha}:TODO.md failed — fail-open for this ref"
 		continue
 	}
+	# Archived rows in todo/done/*.md keep their IDs (GH#41532).
+	_todo_content=$(todo_corpus_from_tree "$_local_sha")
 
 	# Compare canonical task-ID and issue-mapping counts with the remote
 	# baseline. The shared detector is also used by the prospective merge gate.
 	_base_sha=""
 	if _base_sha=$(_compute_baseline "$_remote_name" "$_local_sha" "${_remote_sha:-}"); then
 		if git cat-file -e "${_base_sha}:TODO.md" 2>/dev/null; then
-			_base_content=$(git show "${_base_sha}:TODO.md" 2>/dev/null) || _base_content=""
+			_base_content=$(todo_corpus_from_tree "$_base_sha")
 		else
 			_base_content=""
 		fi

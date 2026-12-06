@@ -49,6 +49,12 @@ fi
 mock_comments=$(jq '.[0].author_association = "OWNER" | .[0].user.login = "foreign"' <<<"$mock_comments")
 _feedback_route_owner_allows 31265 owner/repo
 unset -f _is_collaborator_author
+# GH#41464: a >200 KB comment thread must not hit argv limits (E2BIG).
+mock_comments=$(jq -nc '[range(0;80) | {id:., user:{login:"someone"}, author_association:"NONE", created_at:(now | todateiso8601), body:("x" * 3000)}]')
+if ! _feedback_route_owner_allows 31265 owner/repo; then
+	printf 'FAIL: large comment thread did not reach an owner decision\n' >&2
+	exit 1
+fi
 printf 'PASS: local and remote owners fenced; foreign claims do not manufacture ownership\n'
 
 TEST_ROOT=$(mktemp -d)

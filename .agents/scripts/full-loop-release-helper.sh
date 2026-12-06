@@ -495,12 +495,65 @@ _full_loop_release_prepare_new() {
 		return 1
 	fi
 	_full_loop_release_timing_finish release-run-validate-candidates "$phase_started" ok
+	# GH#41648: defer while the lane is still an untouched reservation.
+	_full_loop_release_defer_on_low_quota || return $?
 	phase_started=$(_full_loop_release_timing_start release-run-lane-preparing)
 	if ! release_lane_update "$repo" "$source_pr" "preparing"; then
 		_full_loop_release_timing_finish release-run-lane-preparing "$phase_started" failed
 		return 1
 	fi
 	_full_loop_release_timing_finish release-run-lane-preparing "$phase_started" ok
+	return 0
+}
+
+# GH#41648: a release spends REST core calls on the fenced claim, signing
+# preflight and failure transition. Below the floor, defer before any claim so the
+# lane stays retryable. Prints "<remaining> <reset>" and returns 0 when deferral is
+# required; returns 1 when quota suffices or cannot be read (non-blocking).
+_full_loop_release_core_quota_low() {
+	local floor="${AIDEVOPS_RELEASE_MIN_CORE_QUOTA:-500}"
+	local snapshot=""
+	local remaining=""
+	local reset=""
+	[[ "$floor" =~ ^[0-9]+$ ]] || floor=500
+	snapshot=$(gh api rate_limit --jq '.resources.core | "\(.remaining) \(.reset)"' 2>/dev/null) || return 1
+	remaining="${snapshot%% *}"
+	reset="${snapshot##* }"
+	[[ "$remaining" =~ ^[0-9]+$ && "$reset" =~ ^[0-9]+$ ]] || return 1
+	[[ "$remaining" -lt "$floor" ]] || return 1
+	printf '%s %s\n' "$remaining" "$reset"
+	return 0
+}
+
+_full_loop_release_defer_on_low_quota() {
+	local quota_snapshot=""
+	quota_snapshot=$(_full_loop_release_core_quota_low) || return 0
+	printf 'RELEASE_DEFERRED=core-quota remaining=%s reset=%s\n' "${quota_snapshot%% *}" "${quota_snapshot##* }"
+	return 77
+}
+
+# Report a failed preparation: release an untouched reservation or print resume guidance.
+_full_loop_release_report_preparation_failure() {
+	local repo="$1"
+	local source_pr="$2"
+	local release_type="$3"
+	local deployment_scope="$4"
+	local expected_sources="$5"
+	local preparation_rc="$6"
+	local resume_command="aidevops release $release_type $source_pr $deployment_scope"
+	[[ -z "$expected_sources" ]] || resume_command+=" --expected-sources $expected_sources"
+	if release_lane_abandon_owned_reservation "$repo" "$source_pr"; then
+		# No publication mutation occurred; normal EXIT cleanup can remove the scratch copy.
+		_FULL_LOOP_RELEASE_PREPARATION_PATH=""
+		if [[ "$preparation_rc" -eq 77 ]]; then
+			printf 'Untouched reservation released; retry after the reset epoch:\n  %s\n' "$resume_command" >&2
+		else
+			printf 'Untouched reservation released; refresh reviewed sources and retry the authorized release command without waiting.\n' >&2
+		fi
+	elif [[ "$preparation_rc" -eq 8 ]]; then
+		printf 'After the guarded dead-executor window, resume with:\n  aidevops release recover-reservation %s\n  %s\n' \
+			"$source_pr" "$resume_command" >&2
+	fi
 	return 0
 }
 
@@ -520,7 +573,6 @@ _full_loop_release_run_new() {
 	local run_started=""
 	local phase_started=""
 	local preparation_rc=0
-	local resume_command=""
 	run_started=$(_full_loop_release_timing_start release-run-new)
 	if [[ ! -d "$worktree_base" ]]; then
 		_full_loop_release_timing_finish release-run-new "$run_started" failed
@@ -530,16 +582,8 @@ _full_loop_release_run_new() {
 	_full_loop_release_prepare_new "$repo" "$source_pr" "$release_path" "$resolver" "$expected_sources" || preparation_rc=$?
 	if [[ "$preparation_rc" -ne 0 ]]; then
 		_full_loop_release_timing_finish release-run-new "$run_started" failed
-		if release_lane_abandon_owned_reservation "$repo" "$source_pr"; then
-			# No publication mutation occurred; normal EXIT cleanup can remove the scratch copy.
-			_FULL_LOOP_RELEASE_PREPARATION_PATH=""
-			printf 'Untouched reservation released; refresh reviewed sources and retry the authorized release command without waiting.\n' >&2
-		elif [[ "$preparation_rc" -eq 8 ]]; then
-			resume_command="aidevops release $release_type $source_pr $deployment_scope"
-			[[ -z "$expected_sources" ]] || resume_command+=" --expected-sources $expected_sources"
-			printf 'After the guarded dead-executor window, resume with:\n  aidevops release recover-reservation %s\n  %s\n' \
-				"$source_pr" "$resume_command" >&2
-		fi
+		_full_loop_release_report_preparation_failure "$repo" "$source_pr" "$release_type" \
+			"$deployment_scope" "$expected_sources" "$preparation_rc"
 		return "$preparation_rc"
 	fi
 
@@ -568,7 +612,12 @@ _full_loop_release_run_new() {
 	fi
 	if [[ "$release_rc" -ne 0 ]]; then
 		_full_loop_release_timing_finish release-run-version-manager "$phase_started" failed
-		release_lane_update "$repo" "$source_pr" "reconcile-required" || true
+		if ! release_lane_update "$repo" "$source_pr" "reconcile-required"; then
+			# GH#41643: the failure evidence below lets a same-source retry on this
+			# host replay the lost write; otherwise the claim looks like a crash.
+			printf 'RELEASE_LANE_FAILURE_TRANSITION=unrecorded; if reconcile finds no tag, retry on this host after any GitHub cooldown: aidevops release %s %s incremental\n' \
+				"$release_type" "$source_pr" >&2
+		fi
 		attempted_tag=$(_full_loop_release_expected_tag_at_commit \
 			"$_FULL_LOOP_RESOLVED_SOURCE_MERGE" "$release_type" 2>/dev/null || true)
 		[[ -z "$attempted_tag" ]] || evidence_release_type="$release_type"
@@ -830,6 +879,7 @@ _full_loop_release_start_new() {
 	_FULL_LOOP_RESERVED_RECOVERY_FAILED_PREPUBLICATION=false
 	_full_loop_release_ensure_full_history || return 1
 	_full_loop_release_guard_competing_lane "$repo" "$source_pr" || return $?
+	_full_loop_recovery_replay_lost_failure_transition "$repo" "$source_pr" || return $?
 	# A snapshot retry must not turn an implicit legacy subset into a new exact
 	# CLI assertion. The verified capture migrates compatible prior evidence.
 	persisted_expected=$(_full_loop_read_release_authorization "$repo" "$source_pr") || authorization_rc=$?

@@ -646,7 +646,7 @@ _planning_publish_guard_task_regression() {
 		while read -r task_id; do
 			[[ -n "$task_id" ]] || continue
 			# Named tasks in the commit message are intentional edits.
-			if printf '%s\n' "$commit_msg" | grep -Eq "(^|[^[:alnum:].])${task_id//./\\.}([^[:alnum:].]|\$)"; then
+			if grep -Eq "(^|[^[:alnum:].])${task_id//./\\.}([^[:alnum:].]|\$)" <<<"$commit_msg"; then
 				continue
 			fi
 			violations="${violations} ${task_id}"

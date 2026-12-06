@@ -489,7 +489,7 @@ fi
 	exit 1
 }
 remove_failure_metadata=$("$TEST_NATIVE_GIT" -C "$REPO" worktree list --porcelain) || exit 1
-printf '%s\n' "$remove_failure_metadata" | grep -Fqx "worktree $REMOVE_FAILED_LINKED" || {
+grep -Fqx "worktree $REMOVE_FAILED_LINKED" <<<"$remove_failure_metadata" || {
 	printf 'FAIL native removal failure pruned exact metadata\n'
 	exit 1
 }

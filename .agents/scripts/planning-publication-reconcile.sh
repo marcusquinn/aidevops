@@ -76,11 +76,27 @@ _publication_exact_default_snapshot() {
 	[[ "$remote_sha" == "$expected_sha" ]]
 }
 
+# TODO.md plus its todo/done/*.md archive (GH#41532): archived rows keep
+# their task IDs and ref:GH# mappings, so mapping lookups read both.
+_publication_corpus_files() {
+	local archive=""
+	printf '%s\n' TODO.md
+	for archive in todo/done/*.md; do
+		[[ -f "$archive" && ! -L "$archive" ]] && printf '%s\n' "$archive"
+	done
+	return 0
+}
+
 _publication_task_line() {
 	local task_id="$1"
 	local task_re="${task_id//./\\.}"
 	local matches=""
-	matches=$(grep -E "^[[:space:]]*-[[:space:]]+\[[ x]\][[:space:]]+${task_re}[[:space:]]" TODO.md || true)
+	local -a corpus=()
+	local path=""
+	while IFS= read -r path; do
+		corpus+=("$path")
+	done < <(_publication_corpus_files)
+	matches=$(grep -hE "^[[:space:]]*-[[:space:]]+\[[ x]\][[:space:]]+${task_re}[[:space:]]" "${corpus[@]}" || true)
 	[[ "$(printf '%s\n' "$matches" | grep -c . || true)" -eq 1 ]] || return 1
 	printf '%s\n' "$matches"
 }
@@ -91,8 +107,13 @@ _publication_task_line() {
 _publication_task_id_for_ref() {
 	local issue_num="$1"
 	local matches="" task_id=""
+	local -a corpus=()
+	local path=""
 	[[ "$issue_num" =~ ^[1-9][0-9]*$ ]] || return 1
-	matches=$(grep -E "^[[:space:]]*-[[:space:]]+\[[ x]\][[:space:]]+t[0-9]+(\.[0-9]+)*[[:space:]].*(^|[[:space:]])ref:GH#${issue_num}($|[[:space:]])" TODO.md || true)
+	while IFS= read -r path; do
+		corpus+=("$path")
+	done < <(_publication_corpus_files)
+	matches=$(grep -hE "^[[:space:]]*-[[:space:]]+\[[ x]\][[:space:]]+t[0-9]+(\.[0-9]+)*[[:space:]].*(^|[[:space:]])ref:GH#${issue_num}($|[[:space:]])" "${corpus[@]}" || true)
 	[[ "$(printf '%s\n' "$matches" | grep -c . || true)" -eq 1 ]] || return 1
 	task_id=$(printf '%s\n' "$matches" | sed -En 's/^[[:space:]]*-[[:space:]]+\[[ x]\][[:space:]]+(t[0-9]+(\.[0-9]+)*)[[:space:]].*/\1/p')
 	[[ -n "$task_id" ]] || return 1

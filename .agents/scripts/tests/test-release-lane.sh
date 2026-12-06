@@ -780,6 +780,140 @@ run_failed_prepublication_resume_guard_test() (
 	return 0
 )
 
+# GH#41636: the fenced launcher records .tag at its publication claim, so a
+# version-manager failure before tagging leaves reconcile-required with a tag.
+run_failed_fenced_claim_reopen_test() (
+	local previous='101@1111111111111111111111111111111111111111'
+	local failed_merge=2222222222222222222222222222222222222222
+	local attempted_tag=v1.2.3
+	local original_state=""
+	local state=""
+	local mutation=""
+	original_state=$(jq -cn --arg expected "$previous" --arg tag "$attempted_tag" '
+		{schema_version:1,repository:"test/repo",active:true,source_pr:101,
+		 expected_sources:$expected,phase:"reconcile-required",tag:$tag,intended_tag:$tag,
+		 preparing_contract:"fenced-preparing/v1",reservation_contract:"fenced-prepublication/v1",
+		 updated_at:"2026-08-24T02:01:43Z",owner:"process-old",
+		 operation_token:"lane-fenced-old",terminal_receipt:null}
+	') || return 1
+	release_lane_read() {
+		_AIDEVOPS_RELEASE_LANE_JSON="$state"
+		_AIDEVOPS_RELEASE_LANE_HEAD="1111111111111111111111111111111111111111"
+		return 0
+	}
+	_release_lane_write() {
+		state="$2"
+		return 0
+	}
+	[[ "$(release_lane_failed_fenced_claim_tag "$original_state")" == "$attempted_tag" ]] || return 1
+	state="$original_state"
+	_AIDEVOPS_RELEASE_LANE_TOKEN="lane-fenced-old"
+	release_lane_reopen_failed_prepublication test/repo 101 "$previous" 99 "$failed_merge" "$attempted_tag" \
+		>/dev/null || return 1
+	jq -e --arg tag "$attempted_tag" '
+		.phase == "reserved" and .tag == null and .operation_token != "lane-fenced-old"
+		and ((.intended_tag // null) == null) and ((.preparing_contract // null) == null)
+		and .reservation_contract == "fenced-prepublication/v1"
+		and .prepublication_recovery.attempted_tag == $tag
+		and .prepublication_recovery.fenced_claim_tag == $tag
+	' <<<"$state" >/dev/null || return 1
+	# The reopened lane must satisfy the next launcher arm precondition.
+	release_lane_update test/repo 101 preparing || return 1
+	jq -e '.phase == "preparing" and .tag == null' <<<"$state" >/dev/null || return 1
+	# Any deviation from the exact claimed-then-failed shape still refuses.
+	for mutation in '.intended_tag="v1.2.4"' 'del(.intended_tag)' 'del(.preparing_contract)' \
+		'.preparing_contract="other/v1"' '.tag="v1.2.4" | .intended_tag="v1.2.4"' \
+		'.phase="publication-committing"' '.prepublication_recovery={}' '.operation_token="lane-other"'; do
+		state=$(jq -c "$mutation" <<<"$original_state") || return 1
+		_AIDEVOPS_RELEASE_LANE_TOKEN="lane-fenced-old"
+		if release_lane_reopen_failed_prepublication test/repo 101 "$previous" 99 "$failed_merge" \
+			"$attempted_tag" >/dev/null 2>&1; then
+			printf 'fenced claim reopen accepted mutation: %s\n' "$mutation" >&2
+			return 1
+		fi
+	done
+	return 0
+)
+
+# GH#41643: a quota 403 can lose the parent's reconcile-required write, leaving
+# the claim in publication-committing. Replay it only with post-claim evidence.
+run_lost_failure_transition_replay_test() (
+	local claim_state=""
+	local evidence=""
+	local state=""
+	local mutation=""
+	local executor_state="dead"
+	local writes=0
+	local rc=0
+	claim_state=$(jq -cn '
+		{schema_version:1,repository:"test/repo",active:true,source_pr:101,
+		 expected_sources:"101@1111111111111111111111111111111111111111",
+		 phase:"publication-committing",tag:"v1.2.3",intended_tag:"v1.2.3",
+		 preparing_contract:"fenced-preparing/v1",reservation_contract:"fenced-prepublication/v1",
+		 updated_at:"2026-12-06T06:00:40Z",owner:"process-old",operation_token:"lane-claim",
+		 executor:{host_id:"local",pid:42,started_at:"old"},terminal_receipt:null}
+	') || return 1
+	evidence='{"schema_version":1,"status":"failed","repository":"test/repo","requested_pr":101,"attempted_tag":"v1.2.3","release_type":"patch","recorded_at":"2026-12-06T06:04:24Z"}'
+	release_lane_read() {
+		_AIDEVOPS_RELEASE_LANE_JSON="$state"
+		_AIDEVOPS_RELEASE_LANE_HEAD="1111111111111111111111111111111111111111"
+		return 0
+	}
+	_release_lane_write() {
+		state="$2"
+		writes=$((writes + 1))
+		return 0
+	}
+	_release_lane_executor_observe() { printf '{"state":"%s"}\n' "$executor_state"; }
+	state="$claim_state"
+	release_lane_replay_lost_failure_transition test/repo 101 "$evidence" >/dev/null || return 1
+	jq -e '.phase == "reconcile-required" and .tag == "v1.2.3" and .intended_tag == "v1.2.3"
+		and .operation_token == "lane-claim" and .preparing_contract == "fenced-preparing/v1"
+		and .lost_failure_transition.previous_phase == "publication-committing"
+		and .lost_failure_transition.previous_updated_at == "2026-12-06T06:00:40Z"
+		and .lost_failure_transition.evidence_recorded_at == "2026-12-06T06:04:24Z"' \
+		<<<"$state" >/dev/null || return 1
+	# The replayed lane is exactly the shape the GH#41636 recovery accepts.
+	[[ "$(release_lane_failed_fenced_claim_tag "$state")" == "v1.2.3" ]] || return 1
+	# Evidence recorded in the claim's own second still follows it.
+	state=$(jq -c '.updated_at="2026-12-06T06:04:24Z"' <<<"$claim_state") || return 1
+	release_lane_replay_lost_failure_transition test/repo 101 "$evidence" >/dev/null || return 1
+	for mutation in '.updated_at="2026-12-06T06:05:00Z"' '.tag="v1.2.4" | .intended_tag="v1.2.4"' \
+		'del(.intended_tag)' 'del(.preparing_contract)' '.phase="reconcile-required"' '.source_pr=102' \
+		'.prepublication_recovery={}' '.aggregate_recovery={}' '.terminal_receipt="published"' '.active=false'; do
+		state=$(jq -c "$mutation" <<<"$claim_state") || return 1
+		writes=0
+		rc=0
+		release_lane_replay_lost_failure_transition test/repo 101 "$evidence" >/dev/null 2>&1 || rc=$?
+		if [[ "$rc" -ne 3 || "$writes" -ne 0 ]]; then
+			printf 'lost transition replay accepted lane mutation: %s\n' "$mutation" >&2
+			return 1
+		fi
+	done
+	for mutation in '.attempted_tag="v1.2.4"' '.attempted_tag=null' '.requested_pr=102' \
+		'.repository="other/repo"' '.status="published"' '.recorded_at="2026-12-06T05:59:59Z"' \
+		'.recorded_at="not-a-time"' 'del(.recorded_at)' '[.]'; do
+		state="$claim_state"
+		writes=0
+		rc=0
+		release_lane_replay_lost_failure_transition test/repo 101 "$(jq -c "$mutation" <<<"$evidence")" \
+			>/dev/null 2>&1 || rc=$?
+		if [[ "$rc" -ne 3 || "$writes" -ne 0 ]]; then
+			printf 'lost transition replay accepted evidence mutation: %s\n' "$mutation" >&2
+			return 1
+		fi
+	done
+	# Only an executor proven dead on this host permits the replay.
+	for executor_state in live unknown; do
+		state="$claim_state"
+		writes=0
+		rc=0
+		release_lane_replay_lost_failure_transition test/repo 101 "$evidence" >/dev/null 2>&1 || rc=$?
+		[[ "$rc" -eq 3 && "$writes" -eq 0 ]] || return 1
+	done
+	return 0
+)
+
 run_aggregate_successor_transaction_test() {
 	local state='{"schema_version":1,"repository":"test/repo","active":true,"source_pr":101,"expected_sources":"101@1111111111111111111111111111111111111111","phase":"reserved","tag":null,"operation_token":"lane-old","updated_at":"2026-08-24T00:00:00Z","terminal_receipt":null}'
 	local first_token=""
@@ -1225,6 +1359,8 @@ if run_aggregate_recovery_rejection_test; then assert_result 'aggregate recovery
 if run_reserved_aggregate_authorization_test; then assert_result 'reserved aggregate authorization rotates through a resumable lane-first transaction' true; else assert_result 'reserved aggregate authorization rotates through a resumable lane-first transaction' false; fi
 if run_failed_prepublication_reopen_test; then assert_result 'verified failed pre-publication lane recovery rotates ownership and rejects unsafe states' true; else assert_result 'verified failed pre-publication lane recovery rotates ownership and rejects unsafe states' false; fi
 if run_failed_prepublication_resume_guard_test; then assert_result 'recovered pre-publication markers revalidate fenced refreshes and clear only at preparing' true; else assert_result 'recovered pre-publication markers revalidate fenced refreshes and clear only at preparing' false; fi
+if run_failed_fenced_claim_reopen_test; then assert_result 'fenced publication claim that failed before tagging reopens with a null tag (GH#41636)' true; else assert_result 'fenced publication claim that failed before tagging reopens with a null tag (GH#41636)' false; fi
+if run_lost_failure_transition_replay_test; then assert_result 'lost failure transition replays only with post-claim evidence and a dead executor (GH#41643)' true; else assert_result 'lost failure transition replays only with post-claim evidence and a dead executor (GH#41643)' false; fi
 if run_aggregate_successor_transaction_test; then assert_result 'successor aggregation retries converge through one lane CAS transaction' true; else assert_result 'successor aggregation retries converge through one lane CAS transaction' false; fi
 if run_dead_preparing_recovery_test; then assert_result 'dead tagless preparing recovery rotates ownership and preserves repeated recovery evidence' true; else assert_result 'dead tagless preparing recovery rotates ownership and preserves repeated recovery evidence' false; fi
 if run_reclaimed_contract_recovery_test; then assert_result 'reclaimed fenced contract recovers through durable marker or verified immutable lineage' true; else assert_result 'reclaimed fenced contract recovers through durable marker or verified immutable lineage' false; fi

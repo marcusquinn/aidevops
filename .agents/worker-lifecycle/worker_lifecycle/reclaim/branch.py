@@ -55,6 +55,60 @@ def _head_prs(branch: str, slug: str, cache: dict, timeout: int) -> list[dict] |
     return cache[key]
 
 
+def _detached_head(path: Path, timeout: int) -> str | None:
+    """HEAD's object id when detached (planning-publication trees), else None."""
+    status, _ = git(path, "symbolic-ref", "--quiet", "HEAD", timeout=timeout)
+    if status == 0:
+        return None
+    status, head = git(path, "rev-parse", "--verify", "HEAD", timeout=timeout)
+    head = head.strip()
+    return head if status == 0 and OBJECT_ID.fullmatch(head) else None
+
+
+def _normalise(pr: object) -> dict | None:
+    """Map a REST commit-pulls entry to the ``gh pr list`` shape; None if malformed."""
+    if not isinstance(pr, dict) or not isinstance(pr.get("number"), int):
+        return None
+    head = pr.get("head")
+    oid = head.get("sha") if isinstance(head, dict) else None
+    if not isinstance(oid, str) or pr.get("state") not in ("open", "closed"):
+        return None
+    state = ("MERGED" if pr.get("merged_at") else
+             "OPEN" if pr["state"] == "open" else "CLOSED")
+    return {"number": pr["number"], "state": state, "headRefOid": oid}
+
+
+def _commit_prs(head: str, slug: str, cache: dict, timeout: int) -> list[dict] | None:
+    """Pull requests associated with a commit, cached; None when unreadable."""
+    key = ("commit", head, slug)
+    if key not in cache:
+        status, output = run(
+            ["gh", "api", "--hostname", "github.com", "-X", "GET",
+             f"repos/{slug}/commits/{head}/pulls",
+             "-f", f"per_page={HEAD_LIMIT}"], timeout=timeout)
+        try:
+            raw = json.loads(output) if status == 0 and output else None
+        except ValueError:
+            raw = None
+        prs = [_normalise(pr) for pr in raw] if isinstance(raw, list) else None
+        ok = prs is not None and len(prs) < HEAD_LIMIT and None not in prs
+        cache[key] = prs if ok else None
+    return cache[key]
+
+
+def branch_prs(path: Path, slug: str, cache: dict,
+               timeout: int) -> list[dict] | None:
+    """PRs for the checked-out branch, or for a detached HEAD's commit.
+
+    [] when neither applies; None when the lookup is unreadable.
+    """
+    branch = _branch(path, timeout)
+    if branch:
+        return _head_prs(branch, slug, cache, timeout)
+    head = _detached_head(path, timeout)
+    return _commit_prs(head, slug, cache, timeout) if head else []
+
+
 def prefetch_branch(path: Path, slug: str, cache: dict, *, timeout: int = 60) -> None:
     """Warm the branch lookup so judgement stays within the pass call budget."""
     started = time.monotonic()
@@ -79,8 +133,7 @@ def _contains_head(path: Path, prs: list[dict], timeout: int) -> bool:
 def _lookup(path: Path, slug: str, cache: dict,
             timeout: int) -> tuple[list[dict], str | None]:
     """The branch's pull requests, or the reason none can be used."""
-    branch = _branch(path, timeout)
-    prs = _head_prs(branch, slug, cache, timeout) if branch else []
+    prs = branch_prs(path, slug, cache, timeout)
     reason = ("reference-lookup-unavailable" if prs is None
               else None if prs else "reference-unknown")
     return prs or [], reason
@@ -94,11 +147,16 @@ def derive(path: Path, slug: str, cache: dict,
     the references so the caller reports it), and one must contain HEAD.
     """
     prs, reason = _lookup(path, slug, cache, timeout)
+    # GitHub associated a detached HEAD's commit with these PRs itself, so the
+    # ancestry check applies only to branch lookups; the delivery proof still
+    # decides whether unpushed commits can be dropped.
+    detached = _branch(path, timeout) is None
     found = [("pr", pr["number"]) for pr in prs]
     for pr in prs:
         cache[("pr", pr["number"], slug)] = (
             pr["state"] == "MERGED", f"pr-{pr['number']}-{pr['state'].lower()}")
     unmerged = any(pr["state"] != "MERGED" for pr in prs)
-    if reason is None and not unmerged and not _contains_head(path, prs, timeout):
+    if (reason is None and not unmerged and not detached
+            and not _contains_head(path, prs, timeout)):
         reason = "head-ahead-of-merged-pr"
     return found, reason

@@ -802,6 +802,11 @@ assert_eq "8m2: deferred verification counts as neither success nor failure" "0 
 	"$(python3 "$SCRIPT_DIR/worker-terminal-health.py" "$DEFERRED_METRICS" "$OBJECTIVE_EVIDENCE" 3600 2000)"
 assert_eq "8m3: deferred verification is neutral in capacity-pressure mode" "0 0 0 0 0 0" \
 	"$(python3 "$SCRIPT_DIR/worker-terminal-health.py" "$DEFERRED_METRICS" "$OBJECTIVE_EVIDENCE" 3600 2000 --capacity-pressure)"
+DEFERRED_ENV=("${RUN_ENV[@]}")
+DEFERRED_ENV[0]="WAH_METRICS_FILE=$DEFERRED_METRICS"
+DEFERRED_JSON=$(env "${DEFERRED_ENV[@]}" "$HELPER" summary --since 1h --no-pr-check --json 2>&1)
+assert_eq "8m4: deferred verification is not a failure family" "0" \
+	"$(printf '%s' "$DEFERRED_JSON" | jq -r '(.metrics.failure_families // []) | length')"
 ISSUE_FUTURE=$(bash -c 'source "$1"; _UNKNOWN=unknown; _BOOL_FALSE=false; _issue_attempt_summary_json 9 "$2"' \
 	_ "$SCRIPT_DIR/pulse-diagnose-issue.sh" "$METRICS")
 assert_eq "8n: issue diagnosis excludes the year-2100 attempt" "0" \

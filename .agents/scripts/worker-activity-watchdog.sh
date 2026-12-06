@@ -657,11 +657,52 @@ _push_wip_before_kill() {
 	printf '[WATCHDOG_WIP_PUSH] timestamp=%s branch=%s ahead=%s base=%s\n' \
 		"$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$branch_name" "$ahead_count" "$base_ref" \
 		>>"$OUTPUT_FILE" 2>/dev/null || true
+	# GH#41637: a branch whose PR already merged is terminal; pushing new
+	# commits back onto it strands them (no open PR will carry them). Publish
+	# to the recovery branch the worker finish path opens a PR from instead.
+	if _wip_branch_has_merged_pr_only "$branch_name"; then
+		local recovery_ref="${branch_name}-post-terminal" head_sha=""
+		head_sha=$(git -C "$work_dir" rev-parse HEAD 2>/dev/null || true)
+		# A rejected push (the ref already holds other history) retries on a
+		# commit-scoped ref; a second failure is reported, never logged as pushed.
+		if ! git -C "$work_dir" push origin "HEAD:refs/heads/${recovery_ref}" 2>/dev/null; then
+			recovery_ref="${recovery_ref}-${head_sha:0:12}"
+			if ! git -C "$work_dir" push origin "HEAD:refs/heads/${recovery_ref}" 2>/dev/null; then
+				printf '[WATCHDOG_WIP_PUSH_FAILED] branch=%s ahead=%s base=%s\n' \
+					"${branch_name}-post-terminal" "$ahead_count" "$base_ref" \
+					>>"$OUTPUT_FILE" 2>/dev/null || true
+				return 0
+			fi
+		fi
+		printf '[WATCHDOG_WIP_PUSHED] branch=%s ahead=%s base=%s\n' \
+			"$recovery_ref" "$ahead_count" "$base_ref" \
+			>>"$OUTPUT_FILE" 2>/dev/null || true
+		return 0
+	fi
 	git -C "$work_dir" push -u origin "$branch_name" 2>/dev/null || true
 	printf '[WATCHDOG_WIP_PUSHED] branch=%s ahead=%s base=%s\n' \
 		"$branch_name" "$ahead_count" "$base_ref" \
 		>>"$OUTPUT_FILE" 2>/dev/null || true
 	return 0
+}
+
+#######################################
+# Succeed only when GitHub positively shows a merged PR for the branch and no
+# open one (GH#41637). Fail-open: unreadable state, no gh or no slug returns 1
+# so the legacy push-to-branch behaviour is unchanged.
+# Args: $1 = branch name
+#######################################
+_wip_branch_has_merged_pr_only() {
+	local branch_name="$1"
+	local repo_slug="${REPO_SLUG:-${DISPATCH_REPO_SLUG:-}}"
+	local pr_states=""
+	local -a timeout_cmd=()
+	[[ -n "$repo_slug" ]] && command -v gh >/dev/null 2>&1 || return 1
+	# Bound the lookup: the kill sequence must never hang on the network.
+	command -v timeout >/dev/null 2>&1 && timeout_cmd=(timeout 15)
+	pr_states=$(${timeout_cmd[@]+"${timeout_cmd[@]}"} gh pr list --repo "$repo_slug" --head "$branch_name" --state all \
+		--limit 30 --json state --jq '[.[].state] | unique | join(",")' 2>/dev/null) || return 1 # aidevops-allow: raw-gh-wrapper
+	[[ "$pr_states" == *MERGED* && "$pr_states" != *OPEN* ]]
 }
 
 #######################################

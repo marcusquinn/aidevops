@@ -12,6 +12,7 @@
 #   planning-commit-helper.sh "plan: add new task"
 #   planning-commit-helper.sh --check  # Just check if changes exist
 #   planning-commit-helper.sh --status # Show planning file status
+#   planning-commit-helper.sh archive [--dry-run] # Archive ended months (GH#41532)
 #
 # Exit codes:
 #   0 - Success (or no changes to commit)
@@ -56,7 +57,8 @@ has_planning_changes() {
 		return 0
 	fi
 	# Also check untracked files in todo/
-	if git ls-files --others --exclude-standard 2>/dev/null | grep -qE "$PLANNING_PATTERNS"; then
+	changed_paths=$(git ls-files --others --exclude-standard 2>/dev/null || true)
+	if grep -qE "$PLANNING_PATTERNS" <<<"$changed_paths"; then
 		return 0
 	fi
 	return 1
@@ -213,13 +215,13 @@ _complete_task_update_todo() {
 	today=$(date +%Y-%m-%d)
 
 	if [[ -n "$pr_number" ]]; then
-		if echo "$updated_line" | grep -q "pr:#"; then
+		if grep -q "pr:#" <<<"$updated_line"; then
 			log_warning "Task already has pr: field, skipping"
 		else
 			updated_line="${updated_line} pr:#${pr_number}"
 		fi
 	else
-		if echo "$updated_line" | grep -q "verified:"; then
+		if grep -q "verified:" <<<"$updated_line"; then
 			log_warning "Task already has verified: field, skipping"
 		else
 			updated_line="${updated_line} verified:${today}"
@@ -227,7 +229,7 @@ _complete_task_update_todo() {
 	fi
 
 	# Add completed: field if missing
-	if ! echo "$updated_line" | grep -q "completed:"; then
+	if ! grep -q "completed:" <<<"$updated_line"; then
 		updated_line="${updated_line} completed:${today}"
 	fi
 
@@ -678,9 +680,60 @@ commit_planning_files() {
 	return 0
 }
 
+# GH#41532: move completed/declined rows from ended months into
+# todo/done/YYYY-MM.md, prune briefs of archived closed tasks, and publish the
+# result as one planning commit. Refuses to mix with unrelated planning edits.
+archive_planning_files() {
+	local dry_run="0"
+	local prune="1"
+	local before=""
+	local days="30"
+	local repo_root=""
+	local archive_helper="${SCRIPT_DIR}/todo-archive-helper.sh"
+	local dry_flag=""
+
+	while [[ $# -gt 0 ]]; do
+		local arg="$1"
+		local value="${2:-}"
+		case "$arg" in
+		--dry-run) dry_run="1"; dry_flag="--dry-run"; shift ;;
+		--no-prune) prune="0"; shift ;;
+		--before)
+			[[ -n "$value" ]] || { log_error "--before needs YYYY-MM"; return 1; }
+			before="$value"; shift 2 ;;
+		--days)
+			[[ -n "$value" ]] || { log_error "--days needs a number"; return 1; }
+			days="$value"; shift 2 ;;
+		*) log_error "Unknown archive option: $arg"; return 1 ;;
+		esac
+	done
+	check_git_repo || return 1
+	repo_root=$(git rev-parse --show-toplevel)
+	if [[ "$dry_run" == "0" ]] && has_planning_changes; then
+		log_error "Uncommitted planning changes exist; publish or discard them before archiving so the archive commit stays reviewable"
+		return 1
+	fi
+	"$archive_helper" archive --repo "$repo_root" ${before:+--before "$before"} ${dry_flag:+"$dry_flag"} || return 1
+	if [[ "$prune" == "1" ]]; then
+		"$archive_helper" prune-briefs --repo "$repo_root" --days "$days" ${dry_flag:+"$dry_flag"} || return 1
+	fi
+	[[ "$dry_run" == "0" ]] || return 0
+	if ! has_planning_changes; then
+		log_info "Nothing to archive"
+		return 0
+	fi
+	commit_planning_files "plan: archive done and declined tasks to todo/done/ (GH#41532)"
+	return $?
+}
+
 # Main
 main() {
 	case "${1:-}" in
+	archive)
+		shift
+		archive_planning_files "$@"
+		exit $?
+		;;
 	next-id)
 		shift
 		next_task_id "$@"
@@ -712,6 +765,9 @@ main() {
 		echo "  next-id --title \"...\"              Allocate next task ID (via claim-task-id.sh)"
 		echo "  complete <task_id> --pr <number>   Mark task complete with PR proof"
 		echo "  complete <task_id> --verified      Mark task complete with manual verification (TTY confirmation required)"
+		echo "  archive [--dry-run] [--no-prune]   Move done/declined rows of ended months to todo/done/YYYY-MM.md,"
+		echo "          [--before YYYY-MM]         prune briefs of archived closed tasks older than --days (30),"
+		echo "          [--days N]                 and publish one planning commit"
 		echo ""
 		echo "Options:"
 		echo "  --check                            Check if planning files have changes"

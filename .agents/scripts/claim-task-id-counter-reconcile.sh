@@ -369,18 +369,24 @@ _cas_release_local_lock() {
 # Counter Reads
 # =============================================================================
 
-# Get highest task ID from TODO.md content (used for migration only)
+# Get highest task ID from TODO.md content (used for migration only). The
+# todo-archive high-water comment counts too: archived rows live in
+# todo/done/*.md, which ref-based seeds do not read (GH#41532).
 get_highest_task_id() {
 	local todo_content="$1"
 	local highest=0
+	local marker_re='<!-- todo-archive: high-water=t([0-9]+)'
 
 	# Extract all task IDs (tNNN or tNNN.N format)
 	while IFS= read -r line; do
+		local task_num=""
 		if [[ "$line" =~ ^[[:space:]]*-[[:space:]]\[[[:space:]xX]\][[:space:]]t([0-9]+) ]]; then
-			local task_num="${BASH_REMATCH[1]}"
-			if ((10#$task_num > 10#$highest)); then
-				highest="$task_num"
-			fi
+			task_num="${BASH_REMATCH[1]}"
+		elif [[ "$line" =~ $marker_re ]]; then
+			task_num="${BASH_REMATCH[1]}"
+		fi
+		if [[ -n "$task_num" ]] && ((10#$task_num > 10#$highest)); then
+			highest="$task_num"
 		fi
 	done <<<"$todo_content"
 
@@ -403,8 +409,14 @@ _id_exists_in_todo() {
 	[[ -f "$todo_file" ]] || return 1
 
 	# Match "- [?] tNNN" for any single checkbox state (space, x, -, ~, !, ...);
-	# zero-padded variant included via 0*
-	if grep -qE "^[[:space:]]*-[[:space:]]\[.\][[:space:]]t0*${id_num}([[:space:]]|$)" "$todo_file"; then
+	# zero-padded variant included via 0*. Archived rows (todo/done/*.md,
+	# GH#41532) are historical entries too.
+	local -a corpus=("$todo_file")
+	local archived=""
+	for archived in "${repo_path}/todo/done/"*.md; do
+		[[ -f "$archived" ]] && corpus+=("$archived")
+	done
+	if grep -qE "^[[:space:]]*-[[:space:]]\[.\][[:space:]]t0*${id_num}([[:space:]]|$)" "${corpus[@]}"; then
 		return 0
 	fi
 

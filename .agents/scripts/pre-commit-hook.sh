@@ -140,20 +140,51 @@ _todo_duplicate_check_ids() {
 	return 0
 }
 
+# Print TODO.md plus the todo/done/*.md archive (GH#41532) from the index (":")
+# or a commit. Archived rows keep their IDs, so they count for collisions.
+# Inline (not todo-archive-helper.sh) so this hook stays self-contained.
+_todo_duplicate_check_corpus() {
+	local tree="$1"
+	local path=""
+	local listing=""
+
+	if [[ "$tree" == ":" ]]; then
+		git show ":TODO.md" 2>/dev/null || true
+		listing=$(git ls-files -- todo/done 2>/dev/null || true)
+	else
+		git show "${tree}:TODO.md" 2>/dev/null || true
+		listing=$(git ls-tree -r --name-only "$tree" -- todo/done 2>/dev/null || true)
+	fi
+	while IFS= read -r path; do
+		case "$path" in
+		todo/done/*.md)
+			if [[ "$tree" == ":" ]]; then
+				git show ":${path}" 2>/dev/null || true
+			else
+				git show "${tree}:${path}" 2>/dev/null || true
+			fi
+			;;
+		esac
+	done <<<"$listing"
+	return 0
+}
+
 validate_duplicate_task_ids() {
-	# Only check if TODO.md is staged
-	if ! staged_diff --name-only | grep -q '^TODO\.md$'; then
+	# Only check if TODO.md or its archive is staged
+	local staged_names=""
+	staged_names=$(staged_diff --name-only)
+	if ! grep -qE '^(TODO\.md|todo/done/[^/]+\.md)$' <<<"$staged_names"; then
 		return 0
 	fi
 
 	local staged_todo
-	staged_todo=$(git show :TODO.md 2>/dev/null || true)
+	staged_todo=$(_todo_duplicate_check_corpus ":")
 	if [[ -z "$staged_todo" ]]; then
 		return 0
 	fi
 
 	local head_todo
-	head_todo=$(git show HEAD:TODO.md 2>/dev/null || true)
+	head_todo=$(_todo_duplicate_check_corpus HEAD)
 
 	local staged_dupes head_dupes new_dupes
 	staged_dupes=$(printf '%s\n' "$staged_todo" \
@@ -192,7 +223,7 @@ validate_duplicate_task_ids() {
 #   - Staged value <  HEAD value      -> FAIL (stale worktree regression)
 #   - Non-numeric in either           -> skip (first-commit or legacy)
 validate_task_counter_monotonic() {
-	if ! staged_diff --name-only | grep -q '^\.task-counter$'; then
+	if ! grep -q '^\.task-counter$' < <(staged_diff --name-only); then
 		return 0
 	fi
 
@@ -1054,7 +1085,7 @@ check_quality_standards() {
 # When [ ] -> [x], require pr:# or verified: field for proof-log
 validate_todo_completions() {
 	# Only check if TODO.md is staged
-	if ! staged_diff --name-only | grep -q '^TODO\.md$'; then
+	if ! grep -q '^TODO\.md$' < <(staged_diff --name-only); then
 		return 0
 	fi
 
@@ -1085,7 +1116,7 @@ validate_todo_completions() {
 		fi
 
 		# Skip if this task was already [x] in the previous version (not a transition)
-		if echo "$already_completed" | grep -q "$task_id"; then
+		if grep -q "$task_id" <<<"$already_completed"; then
 			continue
 		fi
 
@@ -1095,12 +1126,12 @@ validate_todo_completions() {
 		local has_evidence=false
 
 		# Check for pr:# field (e.g., pr:123 or pr:#123)
-		if echo "$line" | grep -qE 'pr:#?[0-9]+'; then
+		if grep -qE 'pr:#?[0-9]+' <<<"$line"; then
 			has_evidence=true
 		fi
 
 		# Check for verified: field (e.g., verified:2026-02-12)
-		if echo "$line" | grep -qE 'verified:[0-9]{4}-[0-9]{2}-[0-9]{2}'; then
+		if grep -qE 'verified:[0-9]{4}-[0-9]{2}-[0-9]{2}' <<<"$line"; then
 			has_evidence=true
 		fi
 
@@ -1217,7 +1248,7 @@ _report_parent_subtask_failures() {
 
 validate_parent_subtask_blocking() {
 	# Only check if TODO.md is staged
-	if ! staged_diff --name-only | grep -q '^TODO\.md$'; then
+	if ! grep -q '^TODO\.md$' < <(staged_diff --name-only); then
 		return 0
 	fi
 
@@ -1253,7 +1284,7 @@ validate_parent_subtask_blocking() {
 		fi
 
 		# Skip if this task was already [x] (not a transition)
-		if echo "$already_completed" | grep -q "$task_id"; then
+		if grep -q "$task_id" <<<"$already_completed"; then
 			continue
 		fi
 
