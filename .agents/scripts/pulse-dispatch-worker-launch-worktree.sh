@@ -474,6 +474,14 @@ _dlw_reuse_head_delivered() {
 		# Query every PR associated with this exact candidate head, including older
 		# generations. Never confuse a commit contained in a PR with its head.
 		[[ "$repo_slug" == */* && "$issue_number" =~ ^[1-9][0-9]*$ && "$candidate_head" =~ ^[0-9a-f]{40}$ ]] || return 1
+		# A tree with no commits ahead of the default restarts from it anyway,
+		# so it needs no GitHub read (GH#41692).
+		local base_ref="" ahead_count=""
+		if base_ref=$(git -C "$worktree_path" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null) &&
+			ahead_count=$(git -C "$worktree_path" rev-list --count "${base_ref}..HEAD" 2>/dev/null) &&
+			[[ "$ahead_count" == 0 ]]; then
+			return 1
+		fi
 		prs=$(gh api --paginate --slurp "repos/${repo_slug}/commits/${candidate_head}/pulls?per_page=100" 2>/dev/null) || return 1
 		printf '%s' "$prs" | jq -e --arg repo "$repo_slug" --arg head "$candidate_head" --arg issue "$issue_number" '
 			flatten | any(.merged_at != null and .head.sha == $head
