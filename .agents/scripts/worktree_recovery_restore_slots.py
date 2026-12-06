@@ -8,7 +8,8 @@ worktree in its transaction directory until it cleans up. A proof that dies
 first leaves that slot behind, and only the next proof for the same
 transaction reclaimed it, which never runs once the source worktree is gone.
 This cleanup-only pass applies the proof's own fail-closed reclaim rules
-(``RestorationProof.reclaim_previous``) and never starts a new restore.
+(``reclaim_previous``, which ``RestorationProof`` also calls) and never
+starts a new restore.
 """
 
 import hashlib
@@ -27,6 +28,35 @@ from worktree_recovery_partials import transaction_directory
 # (slot present, apply) -> stdout outcome
 OUTCOMES = {(True, True): "removed", (True, False): "would-remove",
             (False, True): "reconciled", (False, False): "would-reconcile"}
+
+
+def reclaim_previous(directory, record, save, common):
+    """Reclaim the journal's previous canonical-restore slot, if any.
+
+    The caller holds the exclusive operation lock. A new restoration proof and
+    this sweep share it, so both apply the same fail-closed rules: an empty
+    slot is removed by identity, an unsealed copy needs Git identity proof,
+    and a sealed copy needs its sealed registration. A malformed receipt
+    raises rather than being skipped. Returns True only when this call
+    reclaimed a slot.
+    """
+    from worktree_archive_restore import RestorationProof
+    previous = record.get("canonical_restore")
+    if not previous or previous.get("state") == "cleaned":
+        return False
+    old_slot = directory / previous["slot"]
+    if previous.get("state") == "restoring" and old_slot.is_dir() and not any(old_slot.iterdir()):
+        require(old_slot == old_slot.resolve(strict=True) and inode(old_slot) == previous["slot_inode"]
+                and old_slot.parent == directory and old_slot.name.startswith(".restore-"),
+                "restore-proof:slot-changed")
+        old_slot.rmdir()
+        previous["state"] = "cleaned"
+        save(record)
+    elif previous.get("state") == "restoring" and not os.path.lexists(old_slot / ".creation.json"):
+        RestorationProof.recover_unsealed(directory, previous, save, record, common)
+    else:
+        RestorationProof.cleanup(directory, previous, save, record)
+    return True
 
 
 def pending_receipt(record):
@@ -65,7 +95,6 @@ def recorded_common(record):
 
 def reclaim_transaction(directory, apply, results):
     """Classify (and optionally reclaim) one transaction's slot under its lock."""
-    from worktree_archive_restore import RestorationProof
     from worktree_recovery_producer import SCHEMA
     journal = directory / "journal.json"
     record = load(journal, SCHEMA)
@@ -80,7 +109,7 @@ def reclaim_transaction(directory, apply, results):
     # A recorded slot that no longer exists needs only a journal update.
     present = os.path.lexists(slot)
     if apply:
-        RestorationProof.reclaim_previous(directory, record, lambda value: publish(journal, value), common)
+        reclaim_previous(directory, record, lambda value: publish(journal, value), common)
     results.append((OUTCOMES[(present, apply)], slot))
 
 
