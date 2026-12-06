@@ -27,7 +27,8 @@
 #       Use for any consumer that only needs the rolled-up state.
 #
 #   gh_pr_check_runs_rest <slug> <sha>
-#     → echoes JSON array of check-runs ([{name,conclusion,status}, ...]).
+#     → echoes JSON array of check-runs ([{id,name,conclusion,status}, ...])
+#       in creation order: the newest run per name is the last match.
 #       Use when per-context filtering by name is required (e.g.
 #       skip-by-name in NMR/merge-gate pipelines).
 #
@@ -1337,18 +1338,20 @@ _gh_pr_check_status_resolve_cancelled() {
 	local sha="$2"
 	local pages="" resolved=""
 	if ! pages=$(_gh_checks_api_read "repos/${slug}/commits/${sha}/check-runs?per_page=100" --paginate \
-		--jq '[.check_runs[]? | {app: (.app.id // ""), name, conclusion, started_at, completed_at}]' 2>/dev/null) || [[ -z "$pages" ]]; then
+		--jq '[.check_runs[]? | {id, app: (.app.id // ""), name, conclusion, started_at, completed_at}]' 2>/dev/null) || [[ -z "$pages" ]]; then
 		printf 'FAIL\n'
 		return 0
 	fi
 	# --paginate applies --jq per page; merge the page arrays before grouping.
 	# A newest run that is still cancelled is a real cancellation: FAIL.
 	# Group by app and name so another app's same-name run cannot hide it.
+	# GH#41669: newest means highest creation id. A superseded run that
+	# completes after its rerun must not win; timestamps only break id ties.
 	# shellcheck disable=SC2016 # jq program uses $fail as a jq variable.
 	if ! resolved=$(printf '%s\n' "$pages" | jq -rs --arg fail FAIL "${_GH_PR_CHECK_VERDICT_JQ}"'
 		(add // []) | group_by([(.app | tostring), (.name // "")]) |
-		map(max_by(if .conclusion == null then "9999-12-31T23:59:59Z"
-			else (.completed_at // .started_at // "") end)) |
+		map(max_by([(.id // 0), (if .conclusion == null then "9999-12-31T23:59:59Z"
+			else (.completed_at // .started_at // "") end)])) |
 		if length == 0 then $fail else check_verdict($fail) end' 2>/dev/null) || [[ -z "$resolved" ]]; then
 		printf 'FAIL\n'
 		return 0
@@ -1519,7 +1522,10 @@ gh_pr_check_status_rest() {
 #   $2 - commit SHA
 #
 # Output (stdout): JSON array of normalised check entries:
-#   [{"name":"...","conclusion":"success|failure|null","status":"..."}, ...]
+#   [{"id":N,"name":"...","conclusion":"success|failure|null","status":"..."}, ...]
+#   Check runs come first in creation (id) order, so the newest run per name
+#   is the last match (GH#41669); legacy status contexts follow, one per
+#   context, without an id.
 #   Empty array "[]" on missing args or when no checks are recorded.
 # Returns: 0=usable JSON, 75=read deferred, 124=read timed out,
 #          other non-zero=API/parse failure
@@ -1542,7 +1548,7 @@ gh_pr_check_runs_rest() {
 	# GH#38234: a conclusion with completed_at is terminal even when GitHub
 	# still reports a stale status=in_progress after an Actions incident.
 	runs=$(_gh_checks_api_read "repos/${slug}/commits/${sha}/check-runs?per_page=100" --paginate \
-		--jq '[.check_runs[]? | {name, conclusion,
+		--jq '[.check_runs[]? | {id, name, conclusion,
 			status: (if .conclusion != null and .completed_at != null then "completed" else .status end)}]' 2>/dev/null) || runs_rc=$?
 	[[ "$runs_rc" -eq 0 ]] || return "$runs_rc"
 
@@ -1551,6 +1557,14 @@ gh_pr_check_runs_rest() {
 		# never equivalent to the valid no-checks payload `[]`.
 		return 1
 	fi
+
+	# GH#41669: the REST API lists newest runs first, while every consumer
+	# takes `map(select(.name == $ctx)) | last`. Merge the pages and sort by
+	# creation id so the newest run per name is last (stable for missing ids).
+	local sorted_runs="" sort_rc=0
+	sorted_runs=$(printf '%s\n' "$runs" | jq -cs '(add // []) | sort_by(.id // 0)' 2>/dev/null) || sort_rc=$?
+	[[ "$sort_rc" -eq 0 && -n "$sorted_runs" ]] || return 1
+	runs="$sorted_runs"
 
 	# 2. Legacy combined status (third-party CI services, repo statuses) —
 	# SUPPLEMENT only. Normalise each entry to the check-run shape so
