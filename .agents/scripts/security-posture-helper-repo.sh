@@ -43,6 +43,10 @@ NO_REQUIRED_STATUS_CHECKS_MSG="No required status checks"
 SECURITY_POSTURE_UNKNOWN="unknown"
 SYNC_PAT_NEED_NOT_NEEDED="not_needed"
 SYNC_PAT_PROTECTION_CLASSIC="classic"
+SYNC_PAT_PROTECTION_NONE="none"
+# 1 when the shared default-branch ruleset read could not be performed
+# (GH#41519); set by run_all_checks or a standalone phase that reads rulesets.
+RULESETS_UNREADABLE=0
 
 # _repo_is_public_admin <slug>
 # Returns 0 only when GitHub confirms this operator has admin rights on a
@@ -81,6 +85,51 @@ _classic_branch_protection_json() {
 
 	gh api "repos/$slug/branches/$default_branch/protection" 2>/dev/null
 	return $?
+}
+
+# _classic_protection_state <protection-json>
+# Prints protected | absent | unknown. gh writes the HTTP error body to stdout,
+# so a 403 permission/plan denial is unknown, never absent (GH#41519).
+_classic_protection_state() {
+	local protection_json="$1"
+
+	if [[ -z "$protection_json" || "$protection_json" == *"Not Found"* || "$protection_json" == *"Branch not protected"* ]]; then
+		printf 'absent\n'
+	elif jq -e 'type == "object" and has("message") and (has("url") | not)' <<<"$protection_json" >/dev/null 2>&1; then
+		printf '%s\n' "$SECURITY_POSTURE_UNKNOWN"
+	else
+		printf 'protected\n'
+	fi
+	return 0
+}
+
+# _resolve_classic_protection_state <slug> <branch> <protection-json>
+# Like _classic_protection_state, but when the protection endpoint is
+# unreadable, the branch summary's "protected" flag (readable by any
+# collaborator) settles a confirmed false as absent. A true flag stays unknown
+# because the protection details still cannot be evaluated (GH#41519).
+_resolve_classic_protection_state() {
+	local slug="$1"
+	local branch="$2"
+	local protection_json="$3"
+	local state branch_protected=""
+
+	state=$(_classic_protection_state "$protection_json")
+	if [[ "$state" == "$SECURITY_POSTURE_UNKNOWN" ]]; then
+		branch_protected=$(gh api "repos/${slug}/branches/${branch}" --jq '.protected' 2>/dev/null) || branch_protected=""
+		[[ "$branch_protected" == "false" ]] && state="absent"
+	fi
+	printf '%s\n' "$state"
+	return 0
+}
+
+# _report_branch_protection_unknown <default-branch>
+_report_branch_protection_unknown() {
+	local default_branch="$1"
+
+	print_skip "Default branch '$default_branch' protection UNKNOWN — insufficient permission to read branch protection or rulesets"
+	add_finding "$SEVERITY_INFO" "$CAT_BRANCH_PROTECTION" "Branch protection on $default_branch unreadable with current token"
+	return 0
 }
 
 # _collaborator_access_json <slug>
@@ -122,17 +171,24 @@ _rulesets_pr_gating_state() {
 		pull_request_count=$(jq -r '[.rules[]? | select(.type == "pull_request")] | length' <<<"$detail" 2>/dev/null) || pull_request_count="0"
 		approval_count=$(jq -r '[.rules[]? | select(.type == "pull_request") | (.parameters.required_approving_review_count // 0)] | max // 0' <<<"$detail" 2>/dev/null) || approval_count="0"
 		status_count=$(jq -r '[.rules[]? | select(.type == "required_status_checks") | (.parameters.required_status_checks // []) | length] | add // 0' <<<"$detail" 2>/dev/null) || status_count="0"
-		bypass_count=$(jq -r '(.bypass_actors // []) | length' <<<"$detail" 2>/dev/null) || bypass_count="0"
+		# Non-admin tokens (REST detail and the GraphQL fallback) omit bypass
+		# actors; absence is unknown, not "no bypass actors" (GH#41519).
+		bypass_count=$(jq -r --arg unknown "$SECURITY_POSTURE_UNKNOWN" \
+			'if .bypass_actors == null then $unknown else (.bypass_actors | length) end' <<<"$detail" 2>/dev/null) || bypass_count="$SECURITY_POSTURE_UNKNOWN"
 
 		[[ "$pull_request_count" =~ ^[0-9]+$ ]] || pull_request_count="0"
 		[[ "$approval_count" =~ ^[0-9]+$ ]] || approval_count="0"
 		[[ "$status_count" =~ ^[0-9]+$ ]] || status_count="0"
-		[[ "$bypass_count" =~ ^[0-9]+$ ]] || bypass_count="0"
+		[[ "$bypass_count" =~ ^[0-9]+$ ]] || bypass_count="$SECURITY_POSTURE_UNKNOWN"
 
 		[[ "$pull_request_count" -gt 0 ]] && pull_requests=1
 		[[ "$approval_count" -gt 0 ]] && reviews=1
 		[[ "$status_count" -gt 0 ]] && checks=1
-		[[ "$bypass_count" -gt 0 ]] && bypass=1
+		if [[ "$bypass_count" == "$SECURITY_POSTURE_UNKNOWN" ]]; then
+			[[ "$bypass" == "1" ]] || bypass="$SECURITY_POSTURE_UNKNOWN"
+		elif [[ "$bypass_count" -gt 0 ]]; then
+			bypass=1
+		fi
 	done <<<"$ruleset_details"
 
 	printf '%s\t%s\t%s\t%s\t%s\n' "$protected" "$pull_requests" "$reviews" "$checks" "$bypass"
@@ -340,7 +396,10 @@ _report_rulesets_bypass_requirement() {
 	local public_admin="$1"
 	local rulesets_bypass="$2"
 
-	if [[ "$rulesets_bypass" -eq 1 && "$public_admin" -eq 1 ]]; then
+	if [[ "$rulesets_bypass" == "$SECURITY_POSTURE_UNKNOWN" ]]; then
+		print_skip "Ruleset bypass actors UNKNOWN — current token cannot read them"
+		add_finding "$SEVERITY_INFO" "$CAT_BRANCH_PROTECTION" "Ruleset bypass actors unreadable with current token"
+	elif [[ "$rulesets_bypass" -eq 1 && "$public_admin" -eq 1 ]]; then
 		print_crit "Rulesets define bypass actors on public ADMIN repo"
 		add_finding "$SEVERITY_CRITICAL" "$CAT_BRANCH_PROTECTION" "Rulesets allow bypass actors"
 	elif [[ "$rulesets_bypass" -eq 1 ]]; then
@@ -456,13 +515,23 @@ check_branch_protection() {
 		print_info "Repository is public and current token has admin access — PR merge gating is required"
 	fi
 
+	local classic_state ruleset_rc=0
+	if [[ "$#" -lt 2 ]]; then
+		ruleset_details=$(_default_branch_ruleset_details "$slug" "$default_branch") || ruleset_rc=$?
+		RULESETS_UNREADABLE=0
+		[[ "$ruleset_rc" -eq 2 ]] && RULESETS_UNREADABLE=1
+	fi
 	protection_json=$(_classic_branch_protection_json "$slug" "$default_branch") || true
-	if [[ -z "$protection_json" || "$protection_json" == *"Not Found"* || "$protection_json" == *"Branch not protected"* ]]; then
-		if [[ "$#" -ge 2 ]]; then
-			_report_rulesets_branch_protection "$slug" "$default_branch" "$public_admin" "$ruleset_details"
-		else
-			_report_rulesets_branch_protection "$slug" "$default_branch" "$public_admin" ""
+	classic_state=$(_resolve_classic_protection_state "$slug" "$default_branch" "$protection_json")
+	if [[ "$classic_state" != "protected" ]]; then
+		# Positive ruleset evidence still reports PASS; otherwise an unreadable
+		# source means protection is unknown, not absent (GH#41519).
+		if [[ -z "$ruleset_details" ]] &&
+			{ [[ "${RULESETS_UNREADABLE:-0}" -eq 1 ]] || [[ "$classic_state" == "$SECURITY_POSTURE_UNKNOWN" ]]; }; then
+			_report_branch_protection_unknown "$default_branch"
+			return 0
 		fi
+		_report_rulesets_branch_protection "$slug" "$default_branch" "$public_admin" "$ruleset_details"
 		return 0
 	fi
 
@@ -551,13 +620,74 @@ _ruleset_targets_default_branch() {
 	return 1
 }
 
+# _graphql_ruleset_details <slug>
+# Emits one compact REST-shaped ruleset object per line from GraphQL
+# repository.rulesets. Write collaborators can read rulesets here when REST
+# returns 403 (GH#41519). Bypass actors need admin and are omitted (null =
+# unknown), matching the REST detail a non-admin token receives. A result
+# with more pages than one query returns fails as unreadable, so a matching
+# ruleset beyond the first page is never reported as absent.
+_graphql_ruleset_details() {
+	local slug="$1"
+	local owner="${slug%%/*}"
+	local name="${slug#*/}"
+	# shellcheck disable=SC2016 # $owner/$name are GraphQL variables, not shell expansions
+	local query='query($owner:String!,$name:String!){repository(owner:$owner,name:$name){rulesets(first:100,includeParents:true){pageInfo{hasNextPage} nodes{databaseId name enforcement target conditions{refName{include exclude}} rules(first:50){nodes{type parameters{... on PullRequestParameters{requiredApprovingReviewCount} ... on RequiredStatusChecksParameters{requiredStatusChecks{context integrationId}}}}}}}}}'
+
+	[[ -n "$owner" && -n "$name" && "$owner" != "$slug" ]] || return 1
+	gh api graphql -f owner="$owner" -f name="$name" -f query="$query" \
+		--jq '.data.repository.rulesets // error("unreadable")
+		| if .pageInfo.hasNextPage then error("incomplete") else .nodes[] end | {
+			id: .databaseId, name: .name,
+			enforcement: (.enforcement | ascii_downcase), target: (.target | ascii_downcase),
+			conditions: {ref_name: {include: (.conditions.refName.include // []), exclude: (.conditions.refName.exclude // [])}},
+			rules: [(.rules.nodes // [])[] | {type: (.type | ascii_downcase), parameters: (
+				if .parameters == null then null
+				else {required_approving_review_count: .parameters.requiredApprovingReviewCount,
+					required_status_checks: ((.parameters.requiredStatusChecks // [])
+						| map({context: .context, integration_id: .integrationId}))}
+				end)}]
+		} | tojson' 2>/dev/null
+	return $?
+}
+
+# _filter_default_branch_rulesets <ruleset-lines> <default-branch>
+# Keeps active branch rulesets that target the default branch (tag and push
+# rulesets never protect a branch). Returns 1 when the input holds no rulesets
+# at all, matching the REST "none exist" result.
+_filter_default_branch_rulesets() {
+	local ruleset_lines="$1"
+	local default_branch="$2"
+	local detail enforcement
+
+	[[ -z "$ruleset_lines" ]] && return 1
+	while IFS= read -r detail; do
+		[[ -z "$detail" ]] && continue
+		enforcement=$(jq -r 'if .target == "branch" then (.enforcement // "") else "" end' <<<"$detail" 2>/dev/null) || continue
+		[[ "$enforcement" == "$RULESET_ENFORCEMENT_ACTIVE" ]] || continue
+		_ruleset_targets_default_branch "$detail" "$default_branch" || continue
+		printf '%s\n' "$detail"
+	done <<<"$ruleset_lines"
+	return 0
+}
+
+# _default_branch_ruleset_details <slug> <default-branch> [rulesets-json]
+# Emits active rulesets targeting the default branch, one compact object per line.
+# Returns 0 when rulesets were read (output may be empty), 1 when none exist,
+# and 2 when neither REST nor GraphQL could read them (GH#41519): unreadable is
+# not evidence of absent protection.
 _default_branch_ruleset_details() {
 	local slug="$1"
 	local default_branch="$2"
 	local rulesets_json="${3:-}"
+	local graphql_details=""
 
 	if [[ -z "$rulesets_json" ]]; then
-		rulesets_json=$(gh api "repos/${slug}/rulesets" 2>/dev/null) || return 1
+		if ! rulesets_json=$(gh api "repos/${slug}/rulesets" 2>/dev/null); then
+			graphql_details=$(_graphql_ruleset_details "$slug") || return 2
+			_filter_default_branch_rulesets "$graphql_details" "$default_branch"
+			return $?
+		fi
 	fi
 	[[ -z "$rulesets_json" || "$rulesets_json" == "[]" ]] && return 1
 
@@ -1369,8 +1499,52 @@ _check_sync_pat_health() {
 	return 0
 }
 
+# _sync_pat_not_needed <advisory_file> <pass-message> <finding>
+# Records a SYNC_PAT-not-needed outcome and removes any stale advisory.
+_sync_pat_not_needed() {
+	local advisory_file="$1"
+	local pass_message="$2"
+	local finding="$3"
+
+	print_pass "$pass_message"
+	add_finding "$SEVERITY_PASS" "$CAT_SYNC_PAT" "$finding"
+	[[ -f "$advisory_file" ]] && rm -f "$advisory_file"
+	SYNC_PAT_NEED_RESULT="$SYNC_PAT_NEED_NOT_NEEDED"
+	return 0
+}
+
+# _sync_pat_need_unknown <slug>
+# Unreadable protection is not "no protection": neither claim SYNC_PAT is
+# unneeded nor file an advisory, and keep any existing advisory (GH#41519).
+_sync_pat_need_unknown() {
+	local slug="$1"
+
+	print_skip "Branch protection unreadable with current token — SYNC_PAT need unknown for $slug"
+	add_finding "$SEVERITY_INFO" "$CAT_SYNC_PAT" "SYNC_PAT need unknown: branch protection unreadable in $slug"
+	SYNC_PAT_NEED_RESULT="$SECURITY_POSTURE_UNKNOWN"
+	return 0
+}
+
+# _sync_pat_classic_need_desc <protection-json>
+# Prints the advisory description for classic protection with Actions PR
+# creation disabled.
+_sync_pat_classic_need_desc() {
+	local protection_json="$1"
+	local required_reviews
+
+	required_reviews=$(jq -r '.required_pull_request_reviews.required_approving_review_count // 0' <<<"$protection_json" 2>/dev/null) || required_reviews="0"
+	[[ "$required_reviews" =~ ^[0-9]+$ ]] || required_reviews="0"
+	if [[ "$required_reviews" -gt 0 ]]; then
+		printf 'requiring %s approving review(s) with Actions PR creation disabled\n' "$required_reviews"
+	else
+		printf 'classic branch protection with Actions PR creation disabled\n'
+	fi
+	return 0
+}
+
 # Check whether a repo requires SYNC_PAT based on workflow + branch protection.
-# Writes result to global SYNC_PAT_NEED_RESULT: "needed:<desc>" | "not_needed".
+# Writes result to global SYNC_PAT_NEED_RESULT: "needed:<desc>" | "not_needed"
+# | "unknown" (branch protection unreadable, GH#41519).
 # Side effect: prints findings and cleans stale advisories.
 #
 # NOTE (t2806): earlier versions returned the result via stdout capture
@@ -1391,10 +1565,8 @@ _check_sync_pat_need() {
 	# Step 1: Does any supported publisher need a protected-branch PR path?
 	if ! gh api "repos/${slug}/contents/.github/workflows/issue-sync.yml" &>/dev/null 2>&1 &&
 		! _repo_uses_metrics_workflow "$slug"; then
-		print_pass "No issue-sync.yml or metrics caller — SYNC_PAT not needed for $slug"
-		add_finding "$SEVERITY_PASS" "$CAT_SYNC_PAT" "No issue-sync.yml or metrics caller in $slug"
-		[[ -f "$advisory_file" ]] && rm -f "$advisory_file"
-		SYNC_PAT_NEED_RESULT="$SYNC_PAT_NEED_NOT_NEEDED"
+		_sync_pat_not_needed "$advisory_file" "No issue-sync.yml or metrics caller — SYNC_PAT not needed for $slug" \
+			"No issue-sync.yml or metrics caller in $slug"
 		return 0
 	fi
 
@@ -1415,15 +1587,22 @@ _check_sync_pat_need() {
 	default_branch="${default_branch:-main}"
 
 	# Step 2a: Classic branch-protection endpoint (legacy path).
-	local protection_json
+	local protection_json classic_state ruleset_rc=0
 	protection_json=$(gh api "repos/${slug}/branches/${default_branch}/protection" 2>/dev/null) || true
+	classic_state=$(_resolve_classic_protection_state "$slug" "$default_branch" "$protection_json")
+	if [[ "$#" -lt 4 ]]; then
+		ruleset_details=$(_default_branch_ruleset_details "$slug" "$default_branch") || ruleset_rc=$?
+		[[ "$ruleset_rc" -eq 0 ]] || ruleset_details=""
+		RULESETS_UNREADABLE=0
+		[[ "$ruleset_rc" -eq 2 ]] && RULESETS_UNREADABLE=1
+	fi
 
-	local protected_kind="none"
+	local protected_kind="$SYNC_PAT_PROTECTION_NONE"
 	local protection_desc=""
 
-	if [[ -n "$protection_json" && "$protection_json" != *"Not Found"* && "$protection_json" != *"Branch not protected"* ]]; then
+	if [[ "$classic_state" == "protected" ]]; then
 		protected_kind="$SYNC_PAT_PROTECTION_CLASSIC"
-	elif { [[ "$#" -ge 4 ]] && _branch_is_rulesets_protected "$slug" "$default_branch" "$ruleset_details"; } || { [[ "$#" -lt 4 ]] && _branch_is_rulesets_protected "$slug" "$default_branch"; }; then
+	elif _branch_is_rulesets_protected "$slug" "$default_branch" "$ruleset_details"; then
 		# Step 2b: Rulesets-based protection (t2806). Modern repos
 		# return 404 on the classic endpoint but carry rulesets via
 		# /repos/{slug}/rulesets — the legacy detector silently
@@ -1432,30 +1611,29 @@ _check_sync_pat_need() {
 		protection_desc="rulesets-based protection"
 	fi
 
-	if [[ "$protected_kind" == "none" ]]; then
-		print_pass "No branch protection — SYNC_PAT not needed for $slug"
-		add_finding "$SEVERITY_PASS" "$CAT_SYNC_PAT" "No branch protection in $slug"
-		[[ -f "$advisory_file" ]] && rm -f "$advisory_file"
-		SYNC_PAT_NEED_RESULT="$SYNC_PAT_NEED_NOT_NEEDED"
+	if [[ "$protected_kind" == "$SYNC_PAT_PROTECTION_NONE" ]] &&
+		{ [[ "${RULESETS_UNREADABLE:-0}" -eq 1 ]] || [[ "$classic_state" == "$SECURITY_POSTURE_UNKNOWN" ]]; }; then
+		_sync_pat_need_unknown "$slug"
+		return 0
+	fi
+	if [[ "$protected_kind" == "$SYNC_PAT_PROTECTION_NONE" ]]; then
+		_sync_pat_not_needed "$advisory_file" "No branch protection — SYNC_PAT not needed for $slug" \
+			"No branch protection in $slug"
 		return 0
 	fi
 	if [[ "$protected_kind" == "$SYNC_PAT_PROTECTION_CLASSIC" ]] &&
 		! jq -e '.required_pull_request_reviews != null or .required_status_checks != null' \
 			<<<"$protection_json" >/dev/null 2>&1; then
-		print_pass "Branch protection does not block direct publication — SYNC_PAT not needed for $slug"
-		add_finding "$SEVERITY_PASS" "$CAT_SYNC_PAT" "No publication-blocking protection in $slug"
-		[[ -f "$advisory_file" ]] && rm -f "$advisory_file"
-		SYNC_PAT_NEED_RESULT="$SYNC_PAT_NEED_NOT_NEEDED"
+		_sync_pat_not_needed "$advisory_file" "Branch protection does not block direct publication — SYNC_PAT not needed for $slug" \
+			"No publication-blocking protection in $slug"
 		return 0
 	fi
 
 	# The job-scoped token is sufficient when Actions may create pull requests,
 	# even though direct publication is blocked by default-branch protection.
 	if _actions_can_create_pull_requests "$slug"; then
-		print_pass "Actions can create the protected-publication PR — SYNC_PAT not needed for $slug"
-		add_finding "$SEVERITY_PASS" "$CAT_SYNC_PAT" "Actions PR creation enabled in $slug"
-		[[ -f "$advisory_file" ]] && rm -f "$advisory_file"
-		SYNC_PAT_NEED_RESULT="$SYNC_PAT_NEED_NOT_NEEDED"
+		_sync_pat_not_needed "$advisory_file" "Actions can create the protected-publication PR — SYNC_PAT not needed for $slug" \
+			"Actions PR creation enabled in $slug"
 		return 0
 	fi
 
@@ -1463,14 +1641,7 @@ _check_sync_pat_need() {
 	# protection path needs the PAT fallback. Zero required approvals does not
 	# remove the repository's pull-request or status-check requirement.
 	if [[ "$protected_kind" == "$SYNC_PAT_PROTECTION_CLASSIC" ]]; then
-		local required_reviews
-		required_reviews=$(echo "$protection_json" | jq -r '.required_pull_request_reviews.required_approving_review_count // 0' 2>/dev/null) || required_reviews="0"
-
-		if [[ "$required_reviews" -gt 0 ]]; then
-			protection_desc="requiring ${required_reviews} approving review(s) with Actions PR creation disabled"
-		else
-			protection_desc="classic branch protection with Actions PR creation disabled"
-		fi
+		protection_desc=$(_sync_pat_classic_need_desc "$protection_json")
 	else
 		protection_desc="${protection_desc} with Actions PR creation disabled"
 	fi
@@ -1533,7 +1704,7 @@ check_sync_pat() {
 		_check_sync_pat_need "$repo_path" "$slug" "$advisory_file"
 	fi
 
-	if [[ "$SYNC_PAT_NEED_RESULT" == "$SYNC_PAT_NEED_NOT_NEEDED" ]]; then
+	if [[ "$SYNC_PAT_NEED_RESULT" == "$SYNC_PAT_NEED_NOT_NEEDED" || "$SYNC_PAT_NEED_RESULT" == "$SECURITY_POSTURE_UNKNOWN" ]]; then
 		return 0
 	fi
 
@@ -1845,10 +2016,13 @@ run_all_checks() {
 
 	print_info "Repository: $repo_path"
 
-	local slug default_branch ruleset_details
+	local slug default_branch ruleset_details ruleset_rc=0
+	RULESETS_UNREADABLE=0
 	if command -v gh &>/dev/null && slug=$(resolve_slug "$repo_path"); then
 		default_branch=$(_default_branch_for_repo "$repo_path")
-		ruleset_details=$(_default_branch_ruleset_details "$slug" "$default_branch") || ruleset_details=""
+		ruleset_details=$(_default_branch_ruleset_details "$slug" "$default_branch") || ruleset_rc=$?
+		[[ "$ruleset_rc" -eq 0 ]] || ruleset_details=""
+		[[ "$ruleset_rc" -eq 2 ]] && RULESETS_UNREADABLE=1
 	else
 		ruleset_details=""
 	fi
