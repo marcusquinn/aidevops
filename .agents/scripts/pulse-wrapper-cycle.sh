@@ -2123,6 +2123,22 @@ sync_todo_refs_for_repo() (
 	# shellcheck source=pulse-todo-publication.sh
 	source "${script_dir}/pulse-todo-publication.sh"
 	changed_paths=$(_planning_publish_changed_paths "$workspace")
+	if [[ -z "$changed_paths" ]]; then
+		# GH#41658: monthly TODO archive, only when the ref sync has nothing to
+		# publish. 10 = nothing archived (mid-month); the legacy path continues.
+		# Archive failures are logged by the stage and never fail the ref sync.
+		local archive_rc=0
+		lifecycle_stage="archive"
+		pulse_todo_archive_stage "$workspace" "$repo_slug" "$branch_name" "$base_sha" "$script_dir" || archive_rc=$?
+		case "$archive_rc" in
+		10) ;;
+		4) return 4 ;;
+		*)
+			lifecycle_stage="complete"
+			return 0 ;;
+		esac
+		lifecycle_stage="publication"
+	fi
 	if [[ -n "$changed_paths" ]]; then
 		local handoff_rc=0
 		pulse_todo_publication_handoff "$workspace" "$repo_slug" "$branch_name" \
