@@ -194,6 +194,12 @@ release_lane_liveness_report() {
 			recovery="$reservation_recovery_command"
 			printf 'Dead executor: wait until the configured recovery grace (at least 300 seconds) has elapsed since %s, then run: aidevops release recover-reservation %s\n' \
 				"$(jq -r '.updated_at' <<<"$state_json")" "$source_pr"
+		elif jq -e '(.prepublication_recovery // null) != null and (.terminal_receipt // null) == null' <<<"$state_json" >/dev/null &&
+			[[ "$(jq -r '.state' <<<"$observation")" == "$_AIDEVOPS_RELEASE_EXECUTOR_DEAD" ]]; then
+			# GH#41597: a reopened failed pre-publication lane has a dead own-host executor.
+			recovery="$reservation_recovery_command"
+			printf 'Reopened failed pre-publication reservation with a dead executor: if a retry cannot resume it, wait at least 300 seconds since %s, then run: aidevops release recover-reservation %s (all remote publication artifacts must be proven absent; the token is rotated)\n' \
+				"$(jq -r '.updated_at' <<<"$state_json")" "$source_pr"
 		else
 			recovery="aidevops release status ${source_pr}"
 			printf 'Inspect the existing release owner; retrying patch or tag-based reconcile cannot resume this reservation.\n'

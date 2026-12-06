@@ -107,6 +107,21 @@ def main():
             if age < 7200:
                 return 1
             result = {"caller_host_id": caller, "lease_at": stamp, "lease_age_seconds": age}
+        elif sys.argv[1:] == ["own-lease"]:
+            # GH#41597: the executor host proves staleness, never the caller's
+            # claim alone. This reports identity and age only; the caller must
+            # still observe the executor dead (the process check stays mockable).
+            lane = json.load(sys.stdin)
+            caller = host_id()
+            owner = lane.get("executor", {}).get("host_id")
+            if not isinstance(owner, str) or owner != caller:
+                return 1
+            stamp = lane.get("lease_at", lane.get("updated_at"))
+            renewed = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            age = int((datetime.now(timezone.utc) - renewed).total_seconds())
+            if age < 300:
+                return 1
+            result = {"caller_host_id": caller, "lease_at": stamp, "lease_age_seconds": age}
         elif sys.argv[1:] == ["observe"]:
             result = observe(json.load(sys.stdin))
         else:
