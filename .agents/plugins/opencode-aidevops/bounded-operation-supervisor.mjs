@@ -207,6 +207,9 @@ export async function runSupervisor() {
   child.once("exit", (code) => {
     result.finished = true;
     result.exit = Number.isInteger(code) ? code : 1;
+    // GH#41628: report the command's own exit immediately so the manager can
+    // finalize even if this supervisor later stalls in its drain/exit path.
+    sendMessage({ event: "command_exit", operationID, exit: result.exit });
     // Command completion also owns cleanup of servers with detached stdio.
     // Preserve its exit status while draining any surviving owned descendants.
     const snapshot = survivorSnapshot(tracker.track(MARKER_SCAN), commandIdentity());
