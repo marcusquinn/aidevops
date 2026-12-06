@@ -42,7 +42,12 @@ Commands:
                                         stops cleanly within N seconds (0 =
                                         unbounded) and reclaims dead verification scratch
   sweep-scratch                         Reclaim only dead verification scratch
+                                        and orphaned restore-proof slots
                                         under the archive root
+  sweep-restore-slots --dry-run|--apply [--output-root DIR] [--budget-seconds N]
+                                        Reclaim .restore-* slots left by dead
+                                        canonical restore proofs; retains any
+                                        slot that fails the proof's own checks
   sweep-partials --dry-run|--apply [--output-root DIR]
                                         One-time removal of manifest-less,
                                         unpinned producer partial captures whose
@@ -1053,11 +1058,48 @@ sweep_partials() {
 	return $?
 }
 
+# GH#41661: reclaim .restore-* slots left by canonical restore proofs that died
+# before cleanup, through the proof's own fail-closed rules and under each
+# producer operation lock (busy transactions are skipped). Dry-run lists
+# candidates; apply re-verifies every slot and retains any it cannot prove.
+sweep_restore_slots() {
+	local mode="" output_root="$ARCHIVE_ROOT" budget="0" option="" expect=""
+	for option in "$@"; do
+		case "$expect" in
+		root) output_root="$option"; expect=""; continue ;;
+		budget) budget="$option"; expect=""; continue ;;
+		esac
+		case "$option" in
+		--dry-run | --apply)
+			[[ -z "$mode" ]] || { die "choose only one sweep mode"; return 1; }
+			mode="${option#--}"
+			;;
+		--output-root) expect="root" ;;
+		--budget-seconds) expect="budget" ;;
+		*) die "unknown sweep-restore-slots option: $option"; return 1 ;;
+		esac
+	done
+	[[ "$expect" != "root" ]] || { die "--output-root requires a value"; return 1; }
+	[[ "$expect" != "budget" ]] || { die "--budget-seconds requires a value"; return 1; }
+	[[ -n "$mode" ]] || { die "sweep-restore-slots requires --dry-run or --apply"; return 1; }
+	[[ "$output_root" == /* ]] || { die "--output-root must be absolute"; return 1; }
+	[[ "$budget" =~ ^[0-9]+$ ]] || { die "--budget-seconds must be a whole number"; return 1; }
+	python3 "${SCRIPT_DIR}/worktree_recovery_producer.py" sweep-restore-slots "$output_root" "$mode" "$budget"
+	return $?
+}
+
 # Verification scratch is derived data: reclaim dead copies regardless of the
 # archive retention mode. Live (flock-held) scratch is never touched.
+# Orphaned restore-proof slots are derived scratch too (GH#41661); their pass
+# stops within 30 s of the caller's 60 s backstop and resumes next pass.
 sweep_scratch() {
-	python3 "${SCRIPT_DIR}/worktree_archive_scratch.py" sweep "$ARCHIVE_ROOT"
-	return $?
+	local rc=0
+	python3 "${SCRIPT_DIR}/worktree_archive_scratch.py" sweep "$ARCHIVE_ROOT" || rc=$?
+	if [[ "$ARCHIVE_ROOT" == /* ]]; then
+		python3 "${SCRIPT_DIR}/worktree_recovery_producer.py" sweep-restore-slots "$ARCHIVE_ROOT" apply 30 ||
+			printf 'restore-slot sweep retained slots (reasons above); retrying next pass\n' >&2
+	fi
+	return "$rc"
 }
 
 main() {
@@ -1074,6 +1116,7 @@ main() {
 	prune) prune_archives "$@" ;;
 	sweep-scratch) [[ $# -eq 0 ]] || { usage >&2; return 1; }; sweep_scratch ;;
 	sweep-partials) sweep_partials "$@" ;;
+	sweep-restore-slots) sweep_restore_slots "$@" ;;
 	help|-h|--help) usage ;;
 	*) usage >&2; return 1 ;;
 	esac

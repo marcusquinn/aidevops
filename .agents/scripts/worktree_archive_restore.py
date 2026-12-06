@@ -163,24 +163,10 @@ class RestorationProof(UnsealedRecovery):
         import hashlib
         require(hashlib.sha256((self.archive / "manifest.json").read_bytes()).hexdigest()
                 == record["manifest_sha256"], "restore-proof:manifest-changed")
-        previous = record.get("canonical_restore")
-        if previous and previous.get("state") != "cleaned":
-            # A partial restore is not a new deletion baseline. A sealed copy can
-            # finish its owned cleanup, but fresh restoration is still mandatory.
-            old_slot = directory / previous["slot"]
-            if previous.get("state") == "restoring" and old_slot.is_dir() and not any(old_slot.iterdir()):
-                require(old_slot == old_slot.resolve(strict=True) and inode(old_slot) == previous["slot_inode"]
-                        and old_slot.parent == directory and old_slot.name.startswith(".restore-"),
-                        "restore-proof:slot-changed")
-                old_slot.rmdir()
-                previous["state"] = "cleaned"
-                save(record)
-            elif (previous.get("state") == "restoring"
-                  and not os.path.lexists(old_slot / ".creation.json")):
-                self.recover_unsealed(directory, previous, save, record,
-                                      Path(self.manifest["source_git_common_dir"]))
-            else:
-                self.cleanup(directory, previous, save, record)
+        # A partial restore is not a new deletion baseline. A sealed copy can
+        # finish its owned cleanup, but fresh restoration is still mandatory.
+        from worktree_recovery_restore_slots import reclaim_previous
+        reclaim_previous(directory, record, save, Path(self.manifest["source_git_common_dir"]))
         import tempfile
         slot = Path(tempfile.mkdtemp(prefix=".restore-", dir=directory))
         receipt = {"schema": "canonical-restore/v1", "operation": uuid.uuid4().hex,

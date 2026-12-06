@@ -297,10 +297,16 @@ def check(archive, source=None, removed=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("capture", "verify", "source-matches", "removed", "sweep-partials"))
+    parser.add_argument("command", choices=("capture", "verify", "source-matches", "removed", "sweep-partials",
+                                            "sweep-restore-slots"))
     parser.add_argument("path", type=Path)
     parser.add_argument("arguments", nargs="*")
     args = parser.parse_args()
+    if (args.command == "sweep-restore-slots" and args.arguments[:1] in (["dry-run"], ["apply"])
+            and len(args.arguments) <= 2 and all(value.isdigit() for value in args.arguments[1:])):
+        from worktree_recovery_restore_slots import sweep_restore_slots
+        budget = int(args.arguments[1]) if len(args.arguments) == 2 else 0
+        return sweep_restore_slots(args.path, args.arguments[0] == "apply", budget)
     if args.command == "capture" and len(args.arguments) == 3:
         root, caller, context = args.arguments
         print(prepare(args.path, Path(root), caller, context))
