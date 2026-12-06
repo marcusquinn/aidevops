@@ -51,7 +51,7 @@ Identify the SAPI of a **web request**, not `php -r 'echo PHP_SAPI;'` from a she
 | Web SAPI | Serving model and implications |
 |----------|--------------------------------|
 | `fpm-fcgi` | PHP-FPM keeps a worker pool and shared OPcache. `pm` is `static` (fixed workers), `dynamic` (bounded spare workers), or `ondemand` (spawn on demand). `pm.max_children` caps concurrent requests per pool; `pm.max_requests` recycles workers after a request count, not a concurrency limit. |
-| `litespeed` | LiteSpeed LSAPI keeps lsphp workers. `LSAPI_CHILDREN` bounds configured children; `LSPHP_ProcessGroup=on` enables process-group mode, sharing one OPcache across that user's worker group. `LSAPI_MAX_IDLE` governs idle lifetime. Host/LVE constraints may impose lower effective concurrency. |
+| `litespeed` | LiteSpeed LSAPI keeps lsphp workers. `LSAPI_CHILDREN` bounds configured children; `LSPHP_ProcessGroup=on` enables process-group mode, sharing one OPcache across that user's worker group. `LSAPI_MAX_IDLE` governs idle lifetime; `LSAPI_PGRP_MAX_IDLE` governs how long an idle process group (and its per-site, non-file-backed OPcache) survives, after which the next uncached request recompiles code. Cold-start probe, read-only: compare a static file, a minimal PHP file, then an uncached page ×3 over loopback, and check each site's group parent with `ps -o pid,ppid`. Read OPcache use from a web-request `opcache_get_status()`, not the parent's `/proc/<pid>/smaps` (children's pages are not counted). Host/LVE constraints may impose lower effective concurrency. |
 | `apache2handler` | mod_php in Apache prefork loads PHP into each Apache process, including processes serving static files; account for Apache worker memory as well as PHP requests. |
 | `cgi` / `cgi-fcgi` | Plain CGI starts a process per request and loses its in-process OPcache each time. `cgi-fcgi` can also mean persistent FastCGI: verify the launcher and process lifetime before calling it plain CGI. |
 
@@ -67,7 +67,7 @@ PHP-FPM and LSAPI are both suitable persistent serving models. Retain a working 
 
    ```bash
    # Replace <pid> with the verified owned lsphp PID; do not collect other values.
-   tr '\0' '\n' < "/proc/<pid>/environ" | grep -E '^(LSAPI_CHILDREN|LSAPI_MAX_IDLE_CHILDREN|LSAPI_MAX_IDLE|LSAPI_MAX_PROCESS_TIME|LSPHP_ProcessGroup)='
+   tr '\0' '\n' < "/proc/<pid>/environ" | grep -E '^(LSAPI_CHILDREN|LSAPI_MAX_IDLE_CHILDREN|LSAPI_MAX_IDLE|LSAPI_PGRP_MAX_IDLE|LSAPI_MAX_PROCESS_TIME|LSPHP_ProcessGroup)='
    ```
 
 6. Read `/proc/self/cgroup` for `lve` membership on CloudLinux. Absence is not proof that no account limits exist; confirm in the hosting panel. Observe `nproc` and `free -m` on Linux, then compare with cgroup/container or plan limits, not total host RAM alone.
