@@ -58,7 +58,7 @@ _hrw_worktree_task_status() {
 	if [[ "$(uname -s 2>/dev/null || true)" == "Darwin" && \
 		-f "${work_dir}/${_HRW_SPOTLIGHT_MARKER}" && ! -L "${work_dir}/${_HRW_SPOTLIGHT_MARKER}" && \
 		! -s "${work_dir}/${_HRW_SPOTLIGHT_MARKER}" ]] && \
-		printf '%s\n' "$status_output" | grep -Fqx "?? ${_HRW_SPOTLIGHT_MARKER}"; then
+		grep -Fqx "?? ${_HRW_SPOTLIGHT_MARKER}" <<<"$status_output"; then
 		local exclude_file=""
 		exclude_file=$(git -C "$work_dir" rev-parse --git-path info/exclude 2>/dev/null) || return 1
 		[[ -n "$exclude_file" ]] || return 1
