@@ -32,7 +32,9 @@ _NULL_CONFIG_ENV = frozenset({"GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"})
 _PATH_OPTIONS = frozenset({"--template", "--separate-git-dir"})
 _VALUE_OPTIONS = _PATH_OPTIONS | {"-b", "--initial-branch", "--object-format", "--ref-format"}
 _FLAG_OPTIONS = frozenset({"-q", "--quiet", "--bare", "--no-bare", "--shared"})
-_SHELL_SYNTAX = re.compile(r"^~|[$`*?\[\]{}]")
+# A line break means the parser kept a backslash continuation that the shell
+# removes, so the screened text is not what Git receives.
+_SHELL_SYNTAX = re.compile(r"^~|[$`*?\[\]{}\n\r]")
 # `-c` keys that change what init copies in or loads (GH#41733): parity with
 # `--template` and GIT_TEMPLATE_DIR, includes that could set them, and
 # `core.worktree` defensively. Git section and variable names are case-insensitive.

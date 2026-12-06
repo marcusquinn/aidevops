@@ -930,6 +930,8 @@ assert_blocked_reason "init with a -c template directory is refused" "$INIT_ROOT
 assert_blocked_reason "init with a -c include is refused" "$INIT_ROOT" "git -c include.path='${INIT_ROOT}/extra.cfg' init -q '${INIT_ROOT}/cfg-include'" "config 'include.path' can change"
 assert_blocked_reason "init with a mixed-case -c includeIf is refused" "$INIT_ROOT" "git -c IncludeIf.onbranch:main.path=x init -q '${INIT_ROOT}/cfg-includeif'" "can change what 'git init' writes"
 assert_blocked_reason "init with an unresolved shell -c entry is refused" "$INIT_ROOT" "git -c \"\$KEY\"=x init -q '${INIT_ROOT}/cfg-shell'" "unresolved shell syntax"
+assert_blocked_reason "init with a line-continued -c template key is refused" "$INIT_ROOT" "git -c init.templa"$'\\\n'"teDir='${INIT_ROOT}/tpl' init -q '${INIT_ROOT}/cfg-cont'" "unresolved shell syntax"
+assert_blocked_reason "init with a line-continued canonical destination is refused" "$INIT_ROOT" "git init -q '${REPO}'"$'\\\n' "unresolved shell syntax"
 assert_blocked_reason "init with -c and -C into canonical stays blocked" "$INIT_ROOT" "git -c core.hooksPath=/dev/null -C '$REPO' init -q nested" "canonical worktree mutation via 'git init'"
 assert_allowed "init without destination in a non-repository cwd" "$INIT_ROOT" "git init -q"
 assert_blocked_reason "init without destination in a canonical cwd stays blocked and names it" "$REPO" "git init -q" "canonical worktree mutation via 'git init' targeting ${REPO_REAL}"
