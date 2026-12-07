@@ -536,6 +536,9 @@ cmd_ready() {
 
 # GH#40118: extend an active prelaunch lease so it covers bounded worker
 # startup (canary). Never shortens it and never downgrades a ready lease.
+# GH#41626: a live worker also renews its ready lease (headless-runtime-invoke
+# _invoke_opencode_start_lease_renewer), keeping phase ready. An expired,
+# terminal or foreign-token entry is refused, never revived.
 cmd_renew() {
 	local session_key="" lease_token="" lease_ttl="$PRELAUNCH_TTL"
 	while [[ $# -gt 0 ]]; do
@@ -549,7 +552,7 @@ cmd_renew() {
 		shift 2 || { echo "Error: $option requires an argument" >&2; return 1; }
 	done
 	[[ -n "$session_key" && -n "$lease_token" ]] || { echo "Error: renew requires --session-key and --lease-token" >&2; return 1; }
-	_lease_append_transition "$session_key" "$lease_token" "prelaunch" "$LEDGER_STATUS_ACTIVE" "$lease_ttl"
+	_lease_append_transition "$session_key" "$lease_token" "renew" "$LEDGER_STATUS_ACTIVE" "$lease_ttl"
 	return $?
 }
 
@@ -574,7 +577,16 @@ _lease_append_transition() {
 		_release_lock
 		return 1
 	fi
-	if [[ ("$lease_phase" == "ready" || "$lease_phase" == "prelaunch") && "$current_phase" != "prelaunch" ]]; then
+	# A renewal keeps the live phase (prelaunch or ready); it never changes it.
+	local extend_only=0
+	if [[ "$lease_phase" == "renew" ]]; then
+		if [[ "$current_phase" != "prelaunch" && "$current_phase" != "ready" ]]; then
+			_release_lock
+			return 1
+		fi
+		lease_phase="$current_phase"
+		extend_only=1
+	elif [[ ("$lease_phase" == "ready" || "$lease_phase" == "prelaunch") && "$current_phase" != "prelaunch" ]]; then
 		_release_lock
 		return 1
 	fi
@@ -585,8 +597,8 @@ _lease_append_transition() {
 	local now="" expires=""
 	now=$(_now_utc)
 	expires=$(_lease_expiry "$lease_ttl")
-	# A prelaunch renewal only ever extends the deadline.
-	if [[ "$lease_phase" == "prelaunch" ]]; then
+	# A renewal (prelaunch or ready) only ever extends the deadline.
+	if [[ "$lease_phase" == "prelaunch" || "$extend_only" -eq 1 ]]; then
 		local current_expires=""
 		current_expires=$(printf '%s' "$current" | jq -r '.lease_expires_at // 0') || current_expires=0
 		if [[ "$current_expires" =~ ^[0-9]+$ && "$expires" -le "$current_expires" ]]; then

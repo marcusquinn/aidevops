@@ -318,6 +318,56 @@ else
 fi
 
 # =============================================================================
+# Test 10: GH#41663 — a stampless active-status reset posts the attributable
+#          release before the status edit and skips the reset when it cannot.
+# =============================================================================
+ORDER_LOG="${TEST_ROOT}/order.log"
+: > "$ORDER_LOG"
+cat > "${STUB_BIN}/gh" <<STUB_EOF
+#!/usr/bin/env bash
+case "\$*" in
+  *"issue list"*)
+    printf '%s\n' '[{"number": 100, "updatedAt": "2026-01-01T00:00:00Z", "labels": [{"name": "origin:interactive"}, {"name": "status:in-progress"}]}]'
+    ;;
+  "api repos/owner/repo/issues/100/comments --method POST "*)
+    [[ ! -e "${TEST_ROOT}/post-fails" ]] || exit 1
+    printf 'post %s\n' "\$*" >> "${ORDER_LOG}"
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+STUB_EOF
+chmod +x "${STUB_BIN}/gh"
+_normalize_stampless_has_live_owner() { return 1; }
+set_issue_status() {
+	printf 'status %s\n' "$*" >> "$ORDER_LOG"
+	return 0
+}
+
+PATH="${STUB_BIN}:${PATH}" _normalize_unassign_stampless_interactive \
+	testuser "$REPOS_JSON" 9999999999 86400 2>/dev/null || true
+release_line=$(grep -n '^CLAIM_RELEASED reason=stale_assignment_reset runner=testuser ts=[^ ]* path=stampless$' "$ORDER_LOG" | cut -d: -f1)
+status_line=$(grep -nx 'status 100 owner/repo available --remove-assignee testuser' "$ORDER_LOG" | cut -d: -f1)
+if [[ -n "$release_line" && -n "$status_line" && "$release_line" -lt "$status_line" ]]; then
+	print_result "GH#41663: stampless reset posts CLAIM_RELEASED before the status edit" 0
+else
+	print_result "GH#41663: stampless reset posts CLAIM_RELEASED before the status edit" 1 \
+		"($(tr '\n' ';' < "$ORDER_LOG"))"
+fi
+
+: > "$ORDER_LOG"
+: > "${TEST_ROOT}/post-fails"
+PATH="${STUB_BIN}:${PATH}" _normalize_unassign_stampless_interactive \
+	testuser "$REPOS_JSON" 9999999999 86400 2>/dev/null || true
+if [[ ! -s "$ORDER_LOG" ]] && grep -q 'skip #100 in owner/repo — release audit comment not posted' "$LOGFILE"; then
+	print_result "GH#41663: stampless reset is skipped when the release cannot be posted" 0
+else
+	print_result "GH#41663: stampless reset is skipped when the release cannot be posted" 1 \
+		"($(tr '\n' ';' < "$ORDER_LOG"))"
+fi
+
+# =============================================================================
 # Summary
 # =============================================================================
 echo ""

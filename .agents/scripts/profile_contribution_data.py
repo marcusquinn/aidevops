@@ -5,6 +5,7 @@
 import datetime as dt
 import html
 import re
+import time
 
 
 def _valid_month_totals(points, through, expected_total):
@@ -85,3 +86,83 @@ def render_svg(data, dark=False):
         '</g></svg>',
     ])
     return "\n".join(parts) + "\n"
+
+
+class FetchError(Exception):
+    """Unverified or unavailable remote data; retain the published chart."""
+
+
+class TransientFetchError(FetchError):
+    """GitHub gateway timeout/overload; a smaller query may succeed."""
+
+
+MAX_CONTRIBUTION_REQUESTS = 120  # identity + batches + split retries; bounded
+# Stop retrying well inside the managed runner's 300s limit (one request can take up to 60s)
+# so README statistics still publish when the chart cannot finish.
+MAX_CONTRIBUTION_SECONDS = 200
+
+
+class RequestBudget:
+    """Bound total GraphQL requests per refresh so hourly retries stay cheap."""
+
+    def __init__(self, limit=MAX_CONTRIBUTION_REQUESTS, seconds=MAX_CONTRIBUTION_SECONDS):
+        self.remaining = limit
+        self.deadline = time.monotonic() + seconds
+
+    def spend(self):
+        if self.remaining <= 0:
+            raise FetchError("Contribution request budget exhausted")
+        if time.monotonic() > self.deadline:
+            raise FetchError("Contribution time budget exhausted")
+        self.remaining -= 1
+
+
+def _batch_query(windows):
+    aliases = [
+        f'm{i}:contributionsCollection(from:"{begin}",to:"{end}")'
+        + "{contributionCalendar{totalContributions}}"
+        for i, (_, begin, end) in enumerate(windows)
+    ]
+    return "query($login:String!){user(login:$login){login " + " ".join(aliases) + "}}"
+
+
+def _split_by_date(window):
+    """Split a (label, begin, end) window at a UTC midnight; None for a single day."""
+    label, begin, end = window
+    first, last = dt.date.fromisoformat(begin[:10]), dt.date.fromisoformat(end[:10])
+    days = (last - first).days + 1
+    if days < 2:
+        return None
+    mid = first + dt.timedelta(days=(days - 1) // 2)
+    return [
+        (label, begin, mid.isoformat() + "T23:59:59Z"),
+        (label, (mid + dt.timedelta(days=1)).isoformat() + "T00:00:00Z", end),
+    ]
+
+
+def _validated_total(response, alias):
+    collection = response.get(alias)
+    if not isinstance(collection, dict):
+        raise FetchError("Missing contribution month")
+    calendar = collection.get("contributionCalendar")
+    total = calendar.get("totalContributions") if isinstance(calendar, dict) else None
+    if type(total) is not int or total < 0:
+        raise FetchError("Incomplete contribution totals")
+    return total
+
+
+def window_totals(login, windows, client, budget):
+    """Sequential, fail-closed totals for windows; split on transient errors."""
+    budget.spend()
+    try:
+        response = client(_batch_query(windows), login)
+    except TransientFetchError:
+        if len(windows) > 1:
+            middle = len(windows) // 2
+            return window_totals(login, windows[:middle], client, budget) + \
+                window_totals(login, windows[middle:], client, budget)
+        halves = _split_by_date(windows[0])
+        if halves is None:
+            raise
+        return [sum(window_totals(login, halves, client, budget))]
+    return [_validated_total(response, f"m{i}") for i in range(len(windows))]

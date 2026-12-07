@@ -221,6 +221,45 @@ else
 	print_result 'stall observer uses sole lease owner and refuses ambiguous owners' 1
 fi
 
+# GH#41663: an orphan-reaper kill must leave a stall release that continuation
+# accepts. The comment comes from the real reaper; a surviving PID releases nothing.
+test_orphan_reaper_kill_release() (
+	local body_file="${TEST_ROOT}/reaper-body" body="" comments="" evidence=""
+	local release="" reason="" stalls="" posted="" count="" fuse="" attention="" epoch="" attempt=""
+	# shellcheck source=../orphan-worker-reaper.sh
+	source "${TEST_SCRIPT_DIR}/../orphan-worker-reaper.sh"
+	_kill_tree() { return 0; }
+	_reaper_runner_login() { printf 'a'; return 0; }
+	gh() {
+		local arg=""
+		for arg in "$@"; do
+			[[ "$arg" != body=* ]] || printf '%s' "${arg#body=}" >"$body_file"
+		done
+		return 0
+	}
+	_reaper_pid_gone() { return 1; }
+	_reaper_kill_stuck_orphan 999999 123 owner/repo 7279
+	body=$(<"$body_file")
+	[[ "$body" == *ORPHAN_STUCK_KILLED* && "$body" != *CLAIM_RELEASED* ]] || return 1
+	_reaper_pid_gone() { return 0; }
+	_reaper_kill_stuck_orphan 999999 123 owner/repo 7279
+	body=$(<"$body_file")
+	[[ "$body" == *$'\nCLAIM_RELEASED reason=watchdog_kill:orphan_stuck runner=a ts='* ]] || return 1
+	comments=$(jq -nc --arg body "$body" '[
+		{id:1,created_at:"2026-09-30T01:00:00Z",author_association:"MEMBER",user:{login:"a"},body:"DISPATCH_CLAIM runner=a"},
+		{id:2,created_at:"2026-09-30T02:00:00Z",author_association:"MEMBER",user:{login:"a"},body:"DISPATCH_LEASE phase=ready attempt_id=attempt:original"},
+		{id:3,created_at:"2026-09-30T03:00:00Z",author_association:"MEMBER",user:{login:"a"},body:$body}]')
+	evidence=$(_pcc_stall_release_evidence "$comments" "2026-09-30T00:00:00Z" key) || return 1
+	IFS=$'\t' read -r release reason stalls posted count fuse attention epoch attempt <<<"$evidence"
+	[[ "$release/$reason/$attempt" == 3/watchdog_kill:orphan_stuck/attempt:original ]] || return 1
+	return 0
+)
+if test_orphan_reaper_kill_release; then
+	print_result 'orphan reaper kill posts a stall release continuation accepts' 0
+else
+	print_result 'orphan reaper kill posts a stall release continuation accepts' 1
+fi
+
 if [[ "$TESTS_FAILED" -eq 0 ]]; then
 	printf 'All %d tests passed\n' "$TESTS_RUN"
 	exit 0

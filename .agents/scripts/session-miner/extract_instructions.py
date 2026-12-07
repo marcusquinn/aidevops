@@ -18,6 +18,7 @@ from extract_shared import (
 from extract_steerage import (
     fetch_text_parts as _fetch_text_parts,
     is_automated_or_short as _is_automated_or_short,
+    is_doc_or_code_excerpt as _is_doc_or_code_excerpt,
 )
 
 
@@ -227,11 +228,22 @@ def _build_instruction_candidate_record(
 
 def extract_instruction_windows(text: str) -> list[str]:
     """Return atomic local windows eligible for instruction-candidate scoring."""
+    if _is_automated_or_short(text):
+        return []
     windows = []
     for paragraph in re.split(r"\n\s*\n", text):
+        paragraph = paragraph.strip()
+        if not paragraph or paragraph.startswith((">", "```", "BEGIN PROMPT", "BEGIN INSTRUCTIONS")):
+            continue
+        if _is_doc_or_code_excerpt(paragraph):
+            continue
         for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z])", paragraph):
             window = sentence.strip()
-            if window and not window.startswith((">", "```", "BEGIN PROMPT", "BEGIN INSTRUCTIONS")):
+            if (
+                window
+                and not window.startswith((">", "```", "BEGIN PROMPT", "BEGIN INSTRUCTIONS"))
+                and not _is_doc_or_code_excerpt(window)
+            ):
                 windows.append(window[:1000])
     return windows
 

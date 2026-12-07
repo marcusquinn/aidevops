@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -17,22 +18,58 @@ from pathlib import Path
 
 
 @functools.lru_cache(maxsize=1)
-def _trusted_ps():
-    """Load the sibling resolver explicitly: `python3 -I` omits the script dir.
-
-    Resolved once per process, so later PATH changes cannot redirect it.
-    """
+def _trusted_resolver():
+    """Load the sibling resolver explicitly: `python3 -I` omits the script dir."""
     spec = importlib.util.spec_from_file_location(
         "_aidevops_trusted_executable", Path(__file__).resolve().with_name("trusted_executable.py"))
     if spec is None or spec.loader is None:
         raise OSError("trusted executable resolver unavailable")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.require_trusted_executable("ps")
+    return module
+
+
+@functools.lru_cache(maxsize=1)
+def _trusted_ps():
+    """Resolved once per process, so later PATH changes cannot redirect it."""
+    return _trusted_resolver().require_trusted_executable("ps")
+
+
+def _platform_uuid():
+    """macOS IOPlatformUUID: stable across hostname and network-adapter changes."""
+    ioreg = _trusted_resolver().trusted_executable("ioreg", "/usr/sbin:/usr/bin")
+    if not ioreg:
+        raise ValueError("platform identity unavailable")
+    result = subprocess.run(  # nosec B603 -- root-controlled ioreg, fixed argv, no shell
+        [ioreg, "-rd1", "-c", "IOPlatformExpertDevice"],
+        capture_output=True, text=True, timeout=5, check=False, env={"LC_ALL": "C"},
+    )
+    match = re.search(r'"IOPlatformUUID"\s*=\s*"([0-9A-Fa-f-]{36})"', result.stdout)
+    if result.returncode or not match:
+        raise ValueError("platform identity unavailable")
+    return match.group(1).lower()
 
 
 def host_id():
     """Publish only a digest, never a host name or hardware address."""
+    if sys.platform == "darwin":
+        return hashlib.sha256(f"ioplatformuuid:{_platform_uuid()}:darwin".encode()).hexdigest()
+    return legacy_host_id()
+
+
+def known_host_ids():
+    """Current digest plus, on macOS, the legacy digest for older reservations."""
+    ids = {host_id()}
+    if sys.platform == "darwin":
+        try:
+            ids.add(legacy_host_id())
+        except (OSError, ValueError):
+            pass
+    return ids
+
+
+def legacy_host_id():
+    """Hostname + MAC digest (pre-GH#41775 on macOS, which drifts: accept-only there)."""
     node = uuid.getnode()
     # uuid's random fallback cannot establish stable cross-process identity.
     if (node >> 40) & 1:
@@ -68,7 +105,7 @@ def capture(pid):
 
 def observe(executor):
     unknown = {"state": "unknown", "reason": "missing-or-foreign-identity"}
-    if not isinstance(executor, dict) or executor.get("host_id") != host_id():
+    if not isinstance(executor, dict) or executor.get("host_id") not in known_host_ids():
         return unknown
     pid = executor.get("pid")
     started = executor.get("started_at")
@@ -99,7 +136,7 @@ def main():
             caller = host_id()
             owner = lane.get("executor", {}).get("host_id")
             if not isinstance(owner, str) or len(owner) != 64 or any(
-                    char not in "0123456789abcdef" for char in owner) or owner == caller:
+                    char not in "0123456789abcdef" for char in owner) or owner in known_host_ids():
                 return 1
             stamp = lane.get("lease_at", lane.get("updated_at"))
             renewed = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)

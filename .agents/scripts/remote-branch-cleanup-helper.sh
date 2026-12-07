@@ -37,6 +37,11 @@ REVIEW_NO_EVIDENCE="unmerged/no closed evidence"
 MAX_LOOKUPS=500
 LOOKUPS=0
 LOOKUP_BUDGET_HIT=0
+LOOKUP_SLUG=""
+# Batch-preloaded per scan: "branch<TAB>tip" lines and merged-to-default names.
+BRANCH_TIPS=""
+MERGED_SET=""
+MERGED_LOADED=0
 LOOKUP_DISABLED=0
 LOOKUP_STATUS=""
 LOOKUP_OPEN=0
@@ -246,7 +251,15 @@ pr_head_lookup() {
 	# One API failure stops further lookups this run instead of spending the
 	# whole budget against an unavailable or rate-limited API.
 	[[ "$LOOKUP_DISABLED" -eq 0 ]] || return 0
-	slug=$(repo_slug)
+	# Exhausted budget must cost zero subprocesses for the remaining branches.
+	if [[ "$LOOKUPS" -ge "$MAX_LOOKUPS" ]]; then
+		LOOKUP_STATUS="budget"
+		LOOKUP_BUDGET_HIT=1
+		return 0
+	fi
+	# Cache the slug for the run (pr_head_lookup runs in the main shell).
+	[[ -n "$LOOKUP_SLUG" ]] || LOOKUP_SLUG=$(repo_slug)
+	slug="$LOOKUP_SLUG"
 	[[ "$slug" == */* ]] || return 0
 	encoded_head=$(printf '%s' "${slug%/*}:${branch}" | jq -sRr @uri 2>/dev/null) || return 0
 	while [[ "$page" -le 10 ]]; do
@@ -658,9 +671,16 @@ classify_branch() {
 		CLASSIFY_REVIEW="unable to resolve remote-tracking ref"
 		return 0
 	fi
-	if [[ -n "$default_tip" ]] && repo_git merge-base --is-ancestor "$tip" "$default_tip" 2>/dev/null; then
-		CLASSIFY_SAFE="merged to ${default}"
-		return 0
+	if [[ -n "$default_tip" ]]; then
+		if [[ "$MERGED_LOADED" -eq 1 ]]; then
+			if contains_line "$branch" "$MERGED_SET"; then
+				CLASSIFY_SAFE="merged to ${default}"
+				return 0
+			fi
+		elif repo_git merge-base --is-ancestor "$tip" "$default_tip" 2>/dev/null; then
+			CLASSIFY_SAFE="merged to ${default}"
+			return 0
+		fi
 	fi
 	if apply_pr_evidence merged "$branch" "$tip" "$merged_prs"; then
 		return 0
@@ -670,6 +690,50 @@ classify_branch() {
 	fi
 	[[ "$CLASSIFY_REVIEW" == "$REVIEW_NO_EVIDENCE" ]] || return 0
 	classify_from_head_lookup "$branch" "$tip"
+	return 0
+}
+
+# One for-each-ref call replaces a rev-parse per branch. Output lines are
+# "branch<TAB>tip"; HEAD and the bare remote symref are skipped as in
+# remote_branches().
+remote_ref_prefix() {
+	printf 'refs/remotes/%s/\n' "$REMOTE_NAME"
+	return 0
+}
+
+load_remote_branch_tips() {
+	local prefix="" root=""
+	local ref="" sha="" name=""
+	prefix=$(remote_ref_prefix)
+	root="${prefix%/}"
+	BRANCH_TIPS=""
+	while IFS=$'\t' read -r sha ref; do
+		[[ "$ref" == "$prefix"* ]] || continue
+		name="${ref#"$prefix"}"
+		[[ -z "$name" || "$name" == "HEAD" ]] && continue
+		BRANCH_TIPS+="${name}"$'\t'"${sha}"$'\n'
+	done < <(repo_git for-each-ref --format='%(objectname)%09%(refname)' "$root" 2>/dev/null)
+	return 0
+}
+
+# One for-each-ref --merged call replaces a merge-base per branch. On failure
+# MERGED_LOADED stays 0 and classify_branch falls back to per-branch probes.
+load_merged_remote_branches() {
+	local default_tip="$1"
+	local prefix="" root=""
+	local out="" ref="" name=""
+	prefix=$(remote_ref_prefix)
+	root="${prefix%/}"
+	MERGED_SET=""
+	MERGED_LOADED=0
+	[[ -n "$default_tip" ]] || return 0
+	out=$(repo_git for-each-ref --merged "$default_tip" --format='%(refname)' "$root" 2>/dev/null) || return 0
+	while IFS= read -r ref; do
+		[[ "$ref" == "$prefix"* ]] || continue
+		name="${ref#"$prefix"}"
+		[[ -n "$name" ]] && MERGED_SET+="${name}"$'\n'
+	done <<<"$out"
+	MERGED_LOADED=1
 	return 0
 }
 
@@ -695,6 +759,8 @@ scan_branches() {
 	local default default_tip active open_prs merged_prs closed_prs branch tip safe_count skip_count review_count mode skip_action dash_label
 	default=$(default_branch)
 	default_tip=$(repo_git rev-parse --verify "refs/remotes/${REMOTE_NAME}/${default}" 2>/dev/null) || default_tip=""
+	load_remote_branch_tips
+	load_merged_remote_branches "$default_tip"
 	active=$(active_worktree_branches)
 	open_prs=$(gh_pr_branches open)
 	merged_prs=$(gh_pr_branches merged)
@@ -714,7 +780,7 @@ scan_branches() {
 	printf '%-10s %-55s %s\n' "action" "branch" "reason"
 	printf '%-10s %-55s %s\n' "$dash_label" "$dash_label" "$dash_label"
 
-	while IFS= read -r branch; do
+	while IFS=$'\t' read -r branch tip; do
 		[[ -z "$branch" ]] && continue
 		if is_protected_branch "$branch" "$default"; then
 			print_candidate "$skip_action" "$branch" "protected/default branch"
@@ -731,7 +797,6 @@ scan_branches() {
 			skip_count=$((skip_count + 1))
 			continue
 		fi
-		tip=$(repo_git rev-parse --verify "refs/remotes/${REMOTE_NAME}/${branch}" 2>/dev/null) || tip=""
 		classify_branch "$branch" "$tip" "$default" "$default_tip" "$merged_prs" "$closed_prs"
 
 		if [[ -n "$CLASSIFY_SKIP" ]]; then
@@ -748,7 +813,7 @@ scan_branches() {
 			review_count=$((review_count + 1))
 			print_candidate "review" "$branch" "$CLASSIFY_REVIEW"
 		fi
-	done < <(remote_branches)
+	done <<<"$BRANCH_TIPS"
 
 	printf '\nSummary: safe=%s skipped=%s review=%s\n' "$safe_count" "$skip_count" "$review_count"
 	if [[ "$LOOKUPS" -gt 0 || "$LOOKUP_BUDGET_HIT" -eq 1 ]]; then

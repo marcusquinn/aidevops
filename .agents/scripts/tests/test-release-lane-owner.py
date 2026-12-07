@@ -52,8 +52,50 @@ class OwnerTests(unittest.TestCase):
             self.assertEqual(OWNER.observe(identity)["state"], "unknown")
 
     def test_random_host_fallback_fails_closed(self):
-        with patch.object(OWNER.uuid, "getnode", return_value=1 << 40), self.assertRaises(ValueError):
-            OWNER.host_id()
+        # The MAC-based digest is the identity off macOS and a legacy match on it.
+        with patch.object(OWNER.uuid, "getnode", return_value=1 << 40):
+            with self.assertRaises(ValueError):
+                OWNER.legacy_host_id()
+            with patch.object(OWNER.sys, "platform", "freebsd"), self.assertRaises(ValueError):
+                OWNER.host_id()
+            with (
+                patch.object(OWNER.sys, "platform", "darwin"),
+                patch.object(OWNER, "_platform_uuid", return_value="01234567-89ab-cdef-0123-456789abcdef"),
+            ):
+                self.assertEqual(OWNER.known_host_ids(), {OWNER.host_id()})
+
+    def test_darwin_identity_ignores_hostname_and_mac(self):
+        with (
+            patch.object(OWNER.sys, "platform", "darwin"),
+            patch.object(OWNER, "_platform_uuid", return_value="01234567-89ab-cdef-0123-456789abcdef"),
+        ):
+            first = OWNER.host_id()
+            with (
+                patch.object(OWNER.socket, "gethostname", return_value="renamed"),
+                patch.object(OWNER.uuid, "getnode", return_value=0x00E04C123456),
+            ):
+                self.assertEqual(OWNER.host_id(), first)
+                legacy = OWNER.legacy_host_id()
+            self.assertNotEqual(first, legacy)
+
+    def test_darwin_accepts_legacy_digest_for_current_hostname(self):
+        with (
+            patch.object(OWNER.sys, "platform", "darwin"),
+            patch.object(OWNER, "_platform_uuid", return_value="01234567-89ab-cdef-0123-456789abcdef"),
+            # A fixed unicast MAC keeps this independent of the test host's adapters.
+            patch.object(OWNER.uuid, "getnode", return_value=0x00E04C123456),
+        ):
+            legacy = OWNER.legacy_host_id()
+            self.assertIn(legacy, OWNER.known_host_ids())
+            self.assertIn(OWNER.host_id(), OWNER.known_host_ids())
+            identity = {"host_id": legacy, "pid": os.getpid(), "started_at": OWNER.process_start(os.getpid())}
+            self.assertEqual(OWNER.observe(identity)["state"], "live")
+
+    def test_darwin_platform_uuid_unavailable_fails_closed(self):
+        with patch.object(OWNER.sys, "platform", "darwin"), patch.object(
+                OWNER, "_platform_uuid", side_effect=ValueError("platform identity unavailable")):
+            with self.assertRaises(ValueError):
+                OWNER.host_id()
 
     def test_linux_pid_namespace_is_part_of_identity(self):
         with (

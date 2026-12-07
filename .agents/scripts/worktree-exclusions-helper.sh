@@ -559,13 +559,22 @@ Backblaze canonical .git/worktrees rule (print-only; edit as root)
 ==================================================================
 
 File: /Library/Backblaze.bzpkg/bzdata/bzexcluderules_editable.xml
-Back up the file first, add inside the existing rules element, then validate XML:
+The file is root-owned and Backblaze rewrites it on "Inherit Backup State"
+merges. Back it up first, add these lines inside the existing <bzexclusions>
+element, validate the XML, then restart Backblaze:
 
-  <bzexclusion rulename="aidevops-git-worktrees" contains_1="/.git/worktrees/" />
+  <excludefname_rule plat="mac" osVers="*" ruleIsOptional="t" skipFirstCharThenStartsWith="users/" contains_1="/.git/worktrees/" contains_2="*" doesNotContain="*" endsWith="*" hasFileExtension="*" />
+  <excludefname_rule plat="mac" osVers="*" ruleIsOptional="t" skipFirstCharThenStartsWith="users/" contains_1="/.git/logs/refs/remotes/" contains_2="*" doesNotContain="*" endsWith="*" hasFileExtension="*" />
 
-This covers per-worktree admin metadata only (HEAD, index, logs, locks) for
-trees already excluded. Do not exclude .git/objects or .git/refs: they hold
-unpushed commits.
+Every excludefname_rule must specify all criteria; "*" skips a criterion.
+
+Rule 1 covers per-worktree admin metadata only (HEAD, index, logs, locks).
+Rule 2 covers remote-tracking reflogs, which dominate upload churn. It trades
+some historical recovery information (for example, a commit the remote lost
+after a force-push) for lower upload volume.
+Do not exclude .git/objects or .git/refs: they hold unpushed commits.
+Local-branch reflogs (.git/logs/refs/heads/) stay included: they are the
+recovery path for unpushed work.
 
 EOF
 	return 0

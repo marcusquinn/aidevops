@@ -297,13 +297,12 @@ test_headless_wrapper_owner_proof_fails_closed() {
 	local proof_path=""
 	local output=""
 	local exit_code=0
-	for proof_case in missing mismatched-session mismatched-task mismatched-path non-ancestor-pid; do
+	for proof_case in mismatched-session mismatched-task mismatched-path non-ancestor-pid; do
 		proof_pid="$$"
 		proof_session="issue-28426"
 		proof_task="28426"
 		proof_path="$worktree_path"
 		case "$proof_case" in
-		missing) proof_pid="" ;;
 		mismatched-session) proof_session="issue-99999" ;;
 		mismatched-task) proof_task="99999" ;;
 		mismatched-path) proof_path="$TEST_ROOT" ;;
@@ -324,6 +323,75 @@ test_headless_wrapper_owner_proof_fails_closed() {
 			print_result "headless wrapper proof fails closed: ${proof_case}" 1 "exit=${exit_code} output=${output}"
 		fi
 	done
+	return 0
+}
+
+# GH#41760: a tool process without the wrapper's environment proof is still the
+# owner's own when the registry owner is a live ancestor and the caller is a
+# headless worker. Unrelated, non-headless and non-dispatch rows stay blocked.
+test_ancestor_owner_without_env_proof() {
+	local worktree_path="${TEST_ROOT}/ancestor-no-proof-worktree"
+	"$GIT_BIN" -C "$TEST_ROOT" worktree add "$worktree_path" -b bugfix/ancestor-no-proof >/dev/null 2>&1
+	ensure_registry_schema
+
+	local unrelated_pid=""
+	sleep 300 >/dev/null 2>&1 &
+	unrelated_pid=$!
+
+	local proof_case=""
+	local row_pid=""
+	local row_task=""
+	local origin=""
+	local expect_exit=0
+	local output=""
+	local exit_code=0
+	local registry_owner=""
+	for proof_case in ancestor-headless interactive-origin unrelated-pid no-task; do
+		row_pid="$$"
+		row_task="41760"
+		origin="worker"
+		expect_exit=0
+		case "$proof_case" in
+		interactive-origin)
+			origin="interactive"
+			expect_exit=2
+			;;
+		unrelated-pid)
+			row_pid="$unrelated_pid"
+			expect_exit=2
+			;;
+		no-task)
+			row_task=""
+			expect_exit=2
+			;;
+		esac
+		sqlite3 "$TEST_REGISTRY_DB" "
+			INSERT OR REPLACE INTO worktree_owners
+				(worktree_path, branch, owner_pid, owner_session, task_id)
+			VALUES
+				('$worktree_path', 'bugfix/ancestor-no-proof', $row_pid, 'issue-41760', '$row_task');
+		" >/dev/null 2>&1
+
+		output=""
+		exit_code=0
+		output=$(OPENCODE_PID="" OPENCODE_SESSION_ID="" AIDEVOPS_SESSION_ORIGIN="$origin" AIDEVOPS_HEADLESS=true \
+			AIDEVOPS_WORKTREE_OWNER_PID="" AIDEVOPS_WORKTREE_OWNER_SESSION="" \
+			AIDEVOPS_WORKTREE_OWNER_TASK="" AIDEVOPS_WORKTREE_OWNER_PATH="" \
+			PRE_EDIT_OWNER_PID="$BASHPID" run_helper "$worktree_path" 2>&1) || exit_code=$?
+		registry_owner=$(sqlite3 "$TEST_REGISTRY_DB" "SELECT owner_pid FROM worktree_owners WHERE worktree_path = '$worktree_path';")
+
+		if [[ "$expect_exit" -eq 0 && "$exit_code" -eq 0 && "$output" != *"WORKTREE_OWNERSHIP_CONFLICT=true"* &&
+			"$registry_owner" == "$$" ]]; then
+			print_result "ancestor owner without env proof is admitted: ${proof_case}" 0
+		elif [[ "$expect_exit" -eq 2 && "$exit_code" -eq 2 && "$output" == *"WORKTREE_OWNERSHIP_CONFLICT=true"* &&
+			"$output" == *"WORKTREE_OWNER_PROOF_REJECTED="* ]]; then
+			print_result "ancestor owner fallback fails closed: ${proof_case}" 0
+		else
+			print_result "ancestor owner fallback: ${proof_case}" 1 "exit=${exit_code} owner=${registry_owner} output=${output}"
+		fi
+	done
+	kill "$unrelated_pid" >/dev/null 2>&1 || true
+	wait "$unrelated_pid" 2>/dev/null || true
 	return 0
 }
 
@@ -687,6 +755,7 @@ main() {
 	# GH#33303: manual dispatch must accept the same exact-wrapper proof as pulse.
 	test_allows_headless_child_of_exact_wrapper_owner "manual-cli-28426-1790835194"
 	test_headless_wrapper_owner_proof_fails_closed
+	test_ancestor_owner_without_env_proof
 	test_rejects_forged_proof_for_unrelated_live_owner
 	test_rejects_forged_proof_for_unrelated_live_owner "manual-cli-28426-1790835194"
 	test_allows_same_opencode_session_pid_rollover

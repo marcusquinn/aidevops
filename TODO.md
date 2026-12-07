@@ -1478,6 +1478,14 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19585 fix(reclaim): age out any worktree idle 30+ days (aged-idle), archiving local work first #bug ref:GH#41686 -> [todo/tasks/t19585-brief.md] pr:#41693 completed:2026-12-06
 
+- [x] t19602 fix(chat-agent): install races launchctl bootout and leaves jobs unloaded #bug ref:GH#41748 pr:#41750 completed:2026-12-06
+
+- [x] t19604 fix(guard): canonical git init guard refuses GIT_CONFIG_GLOBAL=/dev/null, breaking model-replay qualification and the macOS local gate #auto-dispatch #bug #priority:high ref:GH#41755 pr:#41757 completed:2026-12-06
+
+- [x] t19605 fix(guard): canonical shell parser ignores newline command separators, hiding later git invocations from the command guard #auto-dispatch #bug #priority:medium ref:GH#41764 pr:#41767 completed:2026-12-06
+
+- [x] t19606 fix(test): maintenance-incremental apply test calls the real git maintenance scheduler and fails with launchctl unavailable #auto-dispatch #bug #priority:medium ref:GH#41765 pr:#41776 completed:2026-12-07
+
 ## In Progress
 
 
@@ -2520,5 +2528,18 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 - [ ] t19561 release-lane: bind release preparation worktrees to the executor so dead preparing lanes recover while the parent session lives #auto-dispatch #bug #fix-the-fixer ref:GH#41581
 
 - [x] t19568 Canonical Git guard classifies by $PWD, so it refuses operations whose target is not canonical #bug #type:bug ref:GH#41602 pr:#41705 completed:2026-12-06
-- [ ] t19566 Chat agent: @mention-driven OpenCode sessions per Nextcloud Talk channel #enhancement ref:GH#41600
+- [x] t19566 Chat agent: @mention-driven OpenCode sessions per Nextcloud Talk channel #enhancement ref:GH#41600 pr:#41614 completed:2026-12-06
 - [ ] t19563 Release lane dead end: recovered tagless reserved lane with dead own-host executor cannot be resumed, recovered or reconciled #auto-dispatch #bug #fix-the-fixer ref:GH#41597
+- [ ] t19592 fix(opencode-db-archive): idle-event expiry runs 7-10x slower than event inflow on 100 GB DBs under the scheduled Background QoS window #bug ref:GH#41712
+
+- [ ] t19597 fix(dispatch): retire a delivered previous-attempt worktree when the continuation selector skips it #auto-dispatch #bug ref:GH#41730
+
+- [ ] t19596 fix(reclaim): treat a merged PR as a finished attempt even when its issue stays open #auto-dispatch #bug ref:GH#41729
+
+- [ ] t19595 fix(reclaim): shrink worker idle windows under disk/quota pressure #auto-dispatch #bug ref:GH#41728
+
+- [ ] t19594 fix(disk): honour quota soft limit and reserve per-worktree footprint in dispatch admission #auto-dispatch #bug ref:GH#41726
+
+- [ ] t19601 fix(guard): canonical git init guard refuses test repos created under GIT_DIR/GIT_WORK_TREE, failing project validators #auto-dispatch #bug ref:GH#41744
+
+- [ ] t19600 fix: supervisor circuit breaker OPEN does not block dispatch (disk-quota incident 2026-12-06) #auto-dispatch #bug #fix-the-fixer ref:GH#41743

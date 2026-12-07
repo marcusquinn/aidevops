@@ -73,10 +73,18 @@ def _expand_argv(argv: list[str], shell_parser: ShellParser) -> list[list[str]]:
     raise CommandParseError("wrapper chain has no command")
 
 
+def _is_bare_env_print(argv: list[str]) -> bool:
+    return len(argv) == 1 or all(arg in {"-0", "--null"} for arg in argv[1:])
+
+
 def _expand_launcher(
     argv: list[str], executable: str, shell_parser: ShellParser
 ) -> tuple[list[list[str]] | None, list[str]]:
-    simple = _unwrap_simple_wrapper(argv, executable)
+    simple = (
+        None
+        if executable == "env" and _is_bare_env_print(argv)
+        else _unwrap_simple_wrapper(argv, executable)
+    )
     if simple is not None:
         return None, simple
     if executable == "exec":

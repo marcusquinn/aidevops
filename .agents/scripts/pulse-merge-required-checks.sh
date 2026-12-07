@@ -614,57 +614,13 @@ _pmrc_record_preflight_check_mismatch() {
 	return 0
 }
 
-# GH#38234: GitHub can leave a finished check run reporting status=in_progress
-# after an Actions incident. A conclusion is set only on completion, so a check
-# run with both conclusion and completed_at is normalized to completed.
-_pmrc_normalize_snapshot_checks_json() {
-	local repo_slug="$1"
-	local head_sha="$2"
-	local checks_json=""
-
-	checks_json=$(jq -s \
-		--arg completed "$PMRC_CHECK_COMPLETED" --arg success "$PMRC_CHECK_SUCCESS" --arg failure "$PMRC_CHECK_FAILURE" \
-		--arg array_type "$PMRC_JSON_ARRAY" --arg object_type "$PMRC_JSON_OBJECT" \
-		--arg skipped "$PMRC_CHECK_SKIPPED" --arg neutral "$PMRC_CHECK_NEUTRAL" --arg maintainer "$PMRC_MAINTAINER_GATE" \
-		--arg maintainer_display "$PMRC_MAINTAINER_GATE_DISPLAY" --arg maintainer_workflow "$PMRC_MAINTAINER_GATE_WORKFLOW" \
-		--arg review_gate "$PMRC_REVIEW_BOT_GATE" --arg review_gate_workflow "$PMRC_REVIEW_BOT_GATE_WORKFLOW" '
-		if length != 2 or (.[0] | type) != $array_type or (.[1] | type) != $object_type
-		then error("invalid check-runs or commit-status response")
-		else . end |
-		.[0] as $pages | .[1] as $statuses |
-		"pending" as $pending | "in_progress" as $in_progress | "error" as $error |
-		[
-			$pages[]?.check_runs[]? | ((.conclusion // "") | ascii_downcase) as $run_conclusion | {
-				source: "check_run",
-				name: (.name // ""),
-				app_slug: (.app.slug // ""),
-				status: (if $run_conclusion != "" and .completed_at != null then $completed else ((.status // "") | ascii_downcase) end),
-				conclusion: $run_conclusion,
-				link: (.details_url // .html_url // ""),
-				observed_at: (.completed_at // .started_at // "")
-			}
-		] + [
-			$statuses.statuses[]? | ((.state // "") | ascii_downcase) as $state | {
-				source: "commit_status",
-				name: (.context // ""),
-				app_slug: "",
-				status: (if $state == $pending then $in_progress else $completed end),
-				conclusion: (if $state == $success then $success elif ($state == $failure or $state == $error) then $failure else "" end),
-				link: (.target_url // ""),
-				observed_at: (.updated_at // .created_at // ""),
-				description: (.description // "")
-			}
-		]
-		| map(select(.name != ""))
-		| sort_by(.source, .name, .observed_at)
-		| group_by([.source, .name])
-		| map(
-			# Preserve the latest executed result so skipped reruns cannot hide advisory companions.
-			. as $runs
-			| ([$runs[] | select(.conclusion != $skipped)] | last) as $executed
-			| $executed // last
-		)
-		| map(. + {
+# Logical-family merge for _pmrc_normalize_snapshot_checks_json (a jq def kept
+# outside the function body). It reads that call's --arg bindings: the
+# maintainer and review-gate aliases fold into one stable family each.
+# shellcheck disable=SC2016  # jq program is intentionally single-quoted.
+_PMRC_JQ_LOGICAL_FAMILIES='
+	def pmrc_logical_families($in_progress):
+		map(. + {
 			family: (
 				if (.name == $maintainer or .name == $maintainer_display or .name == $maintainer_workflow) then $maintainer
 				elif (.name == $review_gate or .name == $review_gate_workflow) then $review_gate
@@ -710,7 +666,67 @@ _pmrc_normalize_snapshot_checks_json() {
 				| ($latest | del(.family_key)) + {members: [$members[] | {name, source, app_slug, status, conclusion, link, observed_at}]}
 			end
 		)
-		| sort_by(.name)
+		| sort_by(.name);
+'
+
+# GH#38234: GitHub can leave a finished check run reporting status=in_progress
+# after an Actions incident. A conclusion is set only on completion, so a check
+# run with both conclusion and completed_at is normalized to completed.
+_pmrc_normalize_snapshot_checks_json() {
+	local repo_slug="$1"
+	local head_sha="$2"
+	local checks_json=""
+
+	checks_json=$(jq -s \
+		--arg completed "$PMRC_CHECK_COMPLETED" --arg success "$PMRC_CHECK_SUCCESS" --arg failure "$PMRC_CHECK_FAILURE" \
+		--arg array_type "$PMRC_JSON_ARRAY" --arg object_type "$PMRC_JSON_OBJECT" --arg number_type "$PMRC_JSON_NUMBER" \
+		--arg skipped "$PMRC_CHECK_SKIPPED" --arg neutral "$PMRC_CHECK_NEUTRAL" --arg maintainer "$PMRC_MAINTAINER_GATE" \
+		--arg maintainer_display "$PMRC_MAINTAINER_GATE_DISPLAY" --arg maintainer_workflow "$PMRC_MAINTAINER_GATE_WORKFLOW" \
+		--arg review_gate "$PMRC_REVIEW_BOT_GATE" --arg review_gate_workflow "$PMRC_REVIEW_BOT_GATE_WORKFLOW" \
+		"${_PMRC_JQ_LOGICAL_FAMILIES}"'
+		if length != 2 or (.[0] | type) != $array_type or (.[1] | type) != $object_type
+		then error("invalid check-runs or commit-status response")
+		else . end |
+		.[0] as $pages | .[1] as $statuses |
+		"pending" as $pending | "in_progress" as $in_progress | "error" as $error |
+		[
+			$pages[]?.check_runs[]? | ((.conclusion // "") | ascii_downcase) as $run_conclusion | {
+				source: "check_run",
+				name: (.name // ""),
+				app_slug: (.app.slug // ""),
+				status: (if $run_conclusion != "" and .completed_at != null then $completed else ((.status // "") | ascii_downcase) end),
+				conclusion: $run_conclusion,
+				link: (.details_url // .html_url // ""),
+				observed_at: (.completed_at // .started_at // ""),
+				# GH#41682: check-run ids only increase, so they give creation order.
+				order_id: (.id | if type == $number_type then . else 0 end)
+			}
+		] + [
+			$statuses.statuses[]? | ((.state // "") | ascii_downcase) as $state | {
+				source: "commit_status",
+				name: (.context // ""),
+				app_slug: "",
+				status: (if $state == $pending then $in_progress else $completed end),
+				conclusion: (if $state == $success then $success elif ($state == $failure or $state == $error) then $failure else "" end),
+				link: (.target_url // ""),
+				observed_at: (.updated_at // .created_at // ""),
+				description: (.description // ""),
+				order_id: 0
+			}
+		]
+		| map(select(.name != ""))
+		# GH#41682: the newest-created run supersedes older runs of the same
+		# check, as in branch protection. Completion time is only a tie-breaker:
+		# a superseded run that waited for a runner can finish after its rerun.
+		| sort_by(.source, .name, .order_id, .observed_at)
+		| group_by([.source, .name])
+		| map(
+			# Preserve the latest executed result so skipped reruns cannot hide advisory companions.
+			. as $runs
+			| ([$runs[] | select(.conclusion != $skipped)] | last) as $executed
+			| ($executed // last) | del(.order_id)
+		)
+		| pmrc_logical_families($in_progress)
 	' 2>/dev/null) || {
 		_pmrc_snapshot_log_failure "$repo_slug" "${PMRC_SUBJECT_HEAD_PREFIX}${head_sha:0:12}" "check-set parse"
 		return 1

@@ -212,7 +212,7 @@ section "rt_version — Known Runtimes"
 # Runtimes not installed return "unknown" (not an error).
 # Runtimes with no version command defined (GUI-only) return "unknown" directly.
 
-for rt_id in opencode claude-code codex cursor droid gemini-cli windsurf continue kilo kiro aider amp kimi qwen; do
+for rt_id in opencode claude-code codex cursor droid gemini-cli windsurf continue kilo kiro aider amp kimi qwen antigravity; do
 	ver=$(rt_version "$rt_id")
 	if [[ -n "$ver" ]]; then
 		pass "rt_version $rt_id returns non-empty string ('$ver')"
@@ -261,19 +261,19 @@ section "Enumeration Functions"
 
 # rt_list_ids should include known runtimes
 ids=$(rt_list_ids)
-if echo "$ids" | grep -q "opencode"; then
+if grep -q "opencode" <<<"$ids"; then
 	pass "rt_list_ids includes opencode"
 else
 	fail "rt_list_ids missing opencode"
 fi
 
-if echo "$ids" | grep -q "claude-code"; then
+if grep -q "claude-code" <<<"$ids"; then
 	pass "rt_list_ids includes claude-code"
 else
 	fail "rt_list_ids missing claude-code"
 fi
 
-if echo "$ids" | grep -q "aider"; then
+if grep -q "aider" <<<"$ids"; then
 	pass "rt_list_ids includes aider"
 else
 	fail "rt_list_ids missing aider"
@@ -281,19 +281,19 @@ fi
 
 # rt_list_headless should include opencode and claude-code but not cursor
 headless=$(rt_list_headless)
-if echo "$headless" | grep -q "opencode"; then
+if grep -q "opencode" <<<"$headless"; then
 	pass "rt_list_headless includes opencode"
 else
 	fail "rt_list_headless missing opencode"
 fi
 
-if echo "$headless" | grep -q "claude-code"; then
+if grep -q "claude-code" <<<"$headless"; then
 	pass "rt_list_headless includes claude-code"
 else
 	fail "rt_list_headless missing claude-code"
 fi
 
-if ! echo "$headless" | grep -q "cursor"; then
+if ! grep -q "cursor" <<<"$headless"; then
 	pass "rt_list_headless excludes cursor (editor-only)"
 else
 	fail "rt_list_headless should exclude cursor"
@@ -301,13 +301,13 @@ fi
 
 # rt_list_with_commands should include opencode and claude-code
 with_cmds=$(rt_list_with_commands)
-if echo "$with_cmds" | grep -q "opencode"; then
+if grep -q "opencode" <<<"$with_cmds"; then
 	pass "rt_list_with_commands includes opencode"
 else
 	fail "rt_list_with_commands missing opencode"
 fi
 
-if echo "$with_cmds" | grep -q "claude-code"; then
+if grep -q "claude-code" <<<"$with_cmds"; then
 	pass "rt_list_with_commands includes claude-code"
 else
 	fail "rt_list_with_commands missing claude-code"

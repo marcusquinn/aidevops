@@ -48,7 +48,7 @@ every vague reference — match the source to the question.
    - Exports are copies, removed after 60 days untouched (`cleanup`); export again while the session exists. Images are not saved automatically, because sessions stay open or are reopened for weeks.
 
    Claude Code: one JSONL transcript per session in `~/.claude/projects/<encoded-path>/`. The helper does not read these yet.
-6. **Observability metrics**: `~/.aidevops/.agent-workspace/observability/metrics.jsonl` — JSONL log of LLM request metadata, costs, models, tokens per session. Fields per record: provider, model, session_id, request_id, project, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_input, cost_output, cost_total, stop_reason, git_branch, recorded_at. Example: `jq -s '[.[] | select(.project=="aidevops")] | group_by(.model) | map({model:.[0].model, total_cost:([.[].cost_total] | add), requests:length})' ~/.aidevops/.agent-workspace/observability/metrics.jsonl`
+6. **Observability metrics**: `~/.aidevops/.agent-workspace/observability/metrics.jsonl` — JSONL log of LLM request metadata, costs, models, tokens per session. Fields per record: provider, model, session_id, request_id, project, repo_slug, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_input, cost_output, cost_total, stop_reason, git_branch, recorded_at. Example: `jq -s '[.[] | select(.project=="aidevops")] | group_by(.model) | map({model:.[0].model, total_cost:([.[].cost_total] | add), requests:length})' ~/.aidevops/.agent-workspace/observability/metrics.jsonl`
 
 ## Tier 3 — Remote targeted (API calls, need a specific number)
 

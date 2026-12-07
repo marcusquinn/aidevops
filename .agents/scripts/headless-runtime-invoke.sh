@@ -469,6 +469,40 @@ _invoke_opencode_start_monitors() {
 		_rl_monitor_pid=$(_launch_rate_limit_fast_monitor "$output_file" "$worker_pid" "$exit_code_file" "$rate_limit_window")
 		print_info "[lifecycle] rate_limit_fast_monitor_started pid=${_rl_monitor_pid:-none} worker=$worker_pid window=${rate_limit_window}s"
 	fi
+	_invoke_opencode_start_lease_renewer
+	return 0
+}
+
+# GH#41626: the local ready ledger lease expires after the ready TTL, but a
+# healthy worker may run longer; check-issue, cmd_expire and the orphan reaper
+# then treat it as gone and the reaper kills it. Renew it about every TTL/2
+# while this worker PID lives. The ledger only extends an active lease for the
+# same token, so a dead, terminal or replaced owner is never revived. The
+# GitHub DISPATCH_LEASE comment is intentionally not renewed (no API writes).
+_invoke_opencode_start_lease_renewer() {
+	local session_key="${_invoke_session_key:-}"
+	local ledger_helper="${SCRIPT_DIR}/dispatch-ledger-helper.sh"
+	[[ -n "${AIDEVOPS_DISPATCH_LEASE_TOKEN:-}" && -n "${WORKER_ISSUE_NUMBER:-}" ]] || return 0
+	[[ -n "$session_key" && "$worker_pid" =~ ^[0-9]+$ && -x "$ledger_helper" ]] || return 0
+	local ttl="${AIDEVOPS_DISPATCH_READY_LEASE_TTL:-7200}"
+	[[ "$ttl" =~ ^[0-9]+$ && "$ttl" -ge 60 ]] || ttl=7200
+	local interval=$((ttl / 2))
+	(
+		set +e
+		local waited=0 poll=15
+		while kill -0 "$worker_pid" 2>/dev/null; do
+			sleep "$poll"
+			waited=$((waited + poll))
+			[[ "$waited" -ge "$interval" ]] || continue
+			waited=0
+			kill -0 "$worker_pid" 2>/dev/null || break
+			"$ledger_helper" renew --session-key "$session_key" \
+				--lease-token "$AIDEVOPS_DISPATCH_LEASE_TOKEN" --lease-ttl "$ttl" >/dev/null 2>&1 || true
+		done
+		exit 0
+	) &
+	_lease_renew_pid=$!
+	print_info "[lifecycle] ready_lease_renewer_started pid=${_lease_renew_pid} worker=${worker_pid} interval=${interval}s"
 	return 0
 }
 
@@ -495,6 +529,10 @@ _invoke_opencode_cleanup_monitors() {
 	if [[ -n "${_rl_monitor_pid:-}" ]]; then
 		kill "$_rl_monitor_pid" 2>/dev/null || true
 		wait "$_rl_monitor_pid" 2>/dev/null || true
+	fi
+	if [[ -n "${_lease_renew_pid:-}" ]]; then
+		kill "$_lease_renew_pid" 2>/dev/null || true
+		wait "$_lease_renew_pid" 2>/dev/null || true
 	fi
 	return 0
 }

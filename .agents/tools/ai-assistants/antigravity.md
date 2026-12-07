@@ -1,0 +1,41 @@
+---
+mode: subagent
+---
+
+<!-- SPDX-License-Identifier: MIT -->
+<!-- SPDX-FileCopyrightText: 2025-2026 Marcus Quinn -->
+
+# Antigravity / agy Integration
+
+`setup.sh --non-interactive` and `aidevops update` install and reconcile the native
+`aidevops` plugin for Google Antigravity and the `agy` CLI whenever `agy` is on `PATH`
+or `~/.gemini/config` / `~/.gemini/antigravity` exists.
+
+## Installed plugin bundle
+
+Plugin path: `~/.gemini/config/plugins/aidevops/` (override with `ANTIGRAVITY_CONFIG_DIR`).
+
+| Component | Installed path | Purpose |
+|---|---|---|
+| Manifest & logo | `plugin.json`, `assets/logo.svg` | Registers `aidevops` (enabled by default; user toggle in `config.json` is never overwritten) |
+| Framework rules | `rules/AGENTS.md`, `rules/aidevops-antigravity.md` | Always-on framework rules (auto-split on H2 `##` headings if >23.5 KB to prevent 24 KB truncation) and Antigravity tool bridge |
+| Contextual rules | `rules/aidevops-build-plus.md`, `rules/aidevops-recommendations.md` | `model_decision` rules for Build+ execution and experience-based tool/service recommendations |
+| Main & subagents | `agents/aidevops-*.md` | `aidevops-build-plus` plus domain main/subagents (`3d-modelling`, `seo`, `video`, `audio`, `content`, `legal`, `vault`, etc.) mapped to Antigravity native tools |
+| Workflow skills | `skills/aidevops-*/SKILL.md` | Workflow pointer skills generated from shared `aidevops` command definitions |
+| Safety & lifecycle hooks | `hooks.json` -> `~/.aidevops/agents/hooks/antigravity_lifecycle.py` | `SessionStart` pointers and `PreToolUse` enforcement via shared `command-policy-helper.py` and `canonical-write-policy-helper.py` |
+| Optional MCP defaults | `mcp_config.json` | Standard aidevops MCP entries shipped `disabled: true` so users enable only what they need |
+
+## Tool mapping & safety
+
+- `Bash` -> `run_command` | `Read`/`Glob`/`Grep` -> `read_file` | `Edit` -> `edit_file` | `Write` -> `write_file` | `Task` -> `invoke_subagent` | `TodoWrite` -> `update_steps`.
+- The `PreToolUse` hook returns `{"decision": "allow"}` (required by Antigravity's `PreToolUse` schema; empty `{}` is treated as a denial) when all shared policies pass, and returns `{"decision": "deny", "reason": "..."}` when the shared command-policy, canonical-write, session-owner admission, secret-file read guard (`secret_file_read_guard.py`), unmanaged subagent clone (`Workspace: branch|share`), or marketplace-steering policy blocks an operation.
+- `hooks.json` runs `exec python3 ... --event <SessionStart|PreToolUse>` so `os.getppid()` remains bound to Antigravity's runtime process and desktop runtimes that omit `hookEventName` still enforce every policy.
+
+## Feature flags & manual reconciliation
+
+- `AIDEVOPS_FEATURE_AGENTS_ANTIGRAVITY=no` skips generating `agents/aidevops-*.md`.
+- `AIDEVOPS_FEATURE_COMMANDS_ANTIGRAVITY=no` skips generating `skills/aidevops-*/SKILL.md`.
+- `AIDEVOPS_ALLOW_AGY_MARKETPLACE=1` allows `search_marketplace` calls when explicitly desired.
+- Manual refresh: `python3 ~/.aidevops/agents/scripts/antigravity-setup.py all`
+- Status check: `python3 ~/.aidevops/agents/scripts/antigravity-setup.py status`
+- Schema validation: `agy plugin validate ~/.gemini/config/plugins/aidevops --strict --json`

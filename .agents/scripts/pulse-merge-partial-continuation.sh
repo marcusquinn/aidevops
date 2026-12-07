@@ -21,6 +21,14 @@
 [[ -n "${_PULSE_MERGE_PARTIAL_CONTINUATION_LOADED:-}" ]] && return 0
 _PULSE_MERGE_PARTIAL_CONTINUATION_LOADED=1
 
+# GH#41681: the title-corroboration rule is shared with the CI-repair
+# ownership fence (dispatch-claim-helper.sh); the library is include-guarded.
+_PMPC_LIB_DIR="${BASH_SOURCE[0]%/*}"
+[[ "$_PMPC_LIB_DIR" == "${BASH_SOURCE[0]}" ]] && _PMPC_LIB_DIR="."
+# shellcheck source=./pr-closing-link-lib.sh
+source "${_PMPC_LIB_DIR}/pr-closing-link-lib.sh"
+unset _PMPC_LIB_DIR
+
 # Trusted coordination events, matching pr-checkpoint-target-lib.sh plus the
 # dispatch lease lifecycle. The newest event must show that the worker run
 # ended (claim release or terminal lease) before the issue changes owner.
@@ -465,8 +473,8 @@ _pmpc_pr_body_has_closing_ref() {
 
 #######################################
 # Resolve a title target corroborated by a visible For/Ref body reference.
-# Unlike the shared explicit resolver, secondary sections and mid-line refs
-# are eligible here: the title independently identifies the partial's target.
+# The rule lives in pr-closing-link-lib.sh (_pr_title_corroborated_issue) so
+# the CI-repair ownership fence accepts the same identity (GH#41681).
 # Args: $1=PR number, $2=repo slug, $3=optional PR body (title stays live
 #       unless _pmpc_pr_may_own_issue scoped a timeline hint for this PR)
 # Stdout: corroborated issue number
@@ -476,54 +484,17 @@ _pmpc_corroborated_target() {
 	local pr_number="$1"
 	local repo_slug="$2"
 	local supplied_body="${3-}"
-	local pr_title="" pr_body="" title_target="" target="" title_hint=""
+	local pr_title="" pr_body="" title_hint=""
 	[[ "${_PMPC_SOURCE_PR:-}" != "$pr_number" ]] || title_hint="${_PMPC_SOURCE_JSON:-}"
 	pr_title=$(_pmpc_pr_field "$pr_number" "$repo_slug" title "$title_hint") || return 1
-	[[ "$pr_title" =~ ^(t|GH#)([0-9]+)([^[:alnum:]_]|$) ]] || return 1
-	title_target="${BASH_REMATCH[2]}"
+	# Skip the body read when the title has no target to corroborate.
+	_pr_title_issue_target "$pr_title" >/dev/null || return 1
 	if [[ "$#" -ge 3 ]]; then
 		pr_body="$supplied_body"
 	else
 		pr_body=$(gh_pr_view "$pr_number" --repo "$repo_slug" --json body --jq '.body // empty' 2>/dev/null) || return 1
 	fi
-	target=$(printf '%s\n' "$pr_body" | awk -v target="$title_target" '
-		{
-			line = $0
-			# Quoted fences must not open or close an unquoted code block.
-			if (!comment && line ~ /^[[:space:]]*>/) next
-			if (!fence) {
-				visible = ""
-				while (length(line)) {
-					if (comment) {
-						if (!match(line, /-->/)) { line = ""; break }
-						line = substr(line, RSTART + RLENGTH)
-						comment = 0
-					} else if (match(line, /<!--/)) {
-						visible = visible substr(line, 1, RSTART - 1) " "
-						line = substr(line, RSTART + RLENGTH)
-						comment = 1
-					} else { visible = visible line; break }
-				}
-				line = visible
-			}
-			# Markdown fences allow at most three leading spaces, not tabs.
-			if (line ~ /^ ? ? ?(```|~~~)/) {
-				sub(/^[[:space:]]*/, "", line)
-				match(line, /^(`+|~+)/)
-				run = substr(line, 1, RLENGTH)
-				if (!fence) {
-					fence = 1; marker = substr(run, 1, 1); size = length(run)
-				} else if (substr(run, 1, 1) == marker && length(run) >= size &&
-					substr(line, length(run) + 1) ~ /^[[:space:]]*$/) fence = 0
-				next
-			}
-			if (fence || line ~ /^[[:space:]]*>/ || line ~ /^(    |\t)/) next
-			if (tolower(line) ~ ("(^|[^[:alnum:]_])(for|ref)[:[:space:]]+#" target "([^[:alnum:]_]|$)")) found = 1
-		}
-		END { if (found) print target }
-	') || return 1
-	[[ "$target" =~ ^[0-9]+$ ]] || return 1
-	printf '%s' "$target"
+	_pr_title_corroborated_issue "$pr_title" "$pr_body" || return 1
 	return 0
 }
 

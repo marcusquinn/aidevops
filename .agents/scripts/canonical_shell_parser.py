@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 from typing import Optional
 
@@ -18,8 +19,29 @@ REPOSITORY_ENVIRONMENT = {
 }
 
 
+# Quoted spans (an unterminated one runs to the end), escapes, or a bare newline.
+_QUOTE_ESCAPE_OR_NEWLINE = re.compile(r"""'[^']*'?|"(?:\\.|[^"\\])*"?|\\.|\n""", re.DOTALL)
+# Spaces keep '&&' + newline as two operator tokens, not '&&;'.
+_NEWLINE_REWRITES = {"\n": " ; ", "\\\n": ""}
+
+
+def _separate_unquoted_newlines(command: str) -> str:
+    """Make each unquoted newline a ';' separator and drop line continuations.
+
+    GH#41764: an unquoted newline ends a command, while a quoted newline stays
+    in its word and backslash-newline joins lines. Separators are decided here,
+    while quote and escape state is known, using the same POSIX quoting rules
+    as the shlex pass that tokenizes the result, so both passes agree.
+    """
+    return _QUOTE_ESCAPE_OR_NEWLINE.sub(
+        lambda match: _NEWLINE_REWRITES.get(match.group(0), match.group(0)), command
+    )
+
+
 def _shell_tokens(command: str) -> list[str]:
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()")
+    lexer = shlex.shlex(
+        _separate_unquoted_newlines(command), posix=True, punctuation_chars=";&|()"
+    )
     lexer.whitespace_split = True
     lexer.commenters = ""
     return list(lexer)

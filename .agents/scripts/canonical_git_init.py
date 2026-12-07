@@ -7,7 +7,8 @@
 working directory. Classify that destination, never `$PWD`, and fail closed in
 both directions: a canonical destination is refused whatever the caller's
 directory is, and any vector whose destination cannot be resolved
-unambiguously is refused with a reason that says so.
+unambiguously is refused with a reason that says so. Global `-c` options do
+not move the destination and are accepted once screened (GH#41733).
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import os
 import re
 from pathlib import Path
 
+from canonical_git_invocation import without_neutral_flags
 from canonical_git_management import is_managed_root, is_registered_common_dir
 from canonical_git_repository import is_canonical
 
@@ -25,10 +27,21 @@ _REDIRECT_ENV = (
     "GIT_OBJECT_DIRECTORY", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
     "GIT_TEMPLATE_DIR", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
 )
+# A null-device config file can only remove configuration, so hermetic
+# sandboxes that set it are not redirects (GH#41755).
+_NULL_CONFIG_ENV = frozenset({"GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"})
 _PATH_OPTIONS = frozenset({"--template", "--separate-git-dir"})
 _VALUE_OPTIONS = _PATH_OPTIONS | {"-b", "--initial-branch", "--object-format", "--ref-format"}
 _FLAG_OPTIONS = frozenset({"-q", "--quiet", "--bare", "--no-bare", "--shared"})
-_SHELL_SYNTAX = re.compile(r"^~|[$`*?\[\]{}]")
+# A line break means the parser kept a backslash continuation that the shell
+# removes, so the screened text is not what Git receives.
+_SHELL_SYNTAX = re.compile(r"^~|[$`*?\[\]{}\n\r]")
+# `-c` keys that change what init copies in or loads (GH#41733): parity with
+# `--template` and GIT_TEMPLATE_DIR, includes that could set them, and
+# `core.worktree` defensively. Git section and variable names are case-insensitive.
+_REDIRECT_CONFIG = re.compile(
+    r"init\.templatedir|core\.worktree|include\..*|includeif\..*", re.IGNORECASE
+)
 
 
 class _Unresolvable(Exception):
@@ -40,14 +53,37 @@ def _require(condition: bool, detail: str) -> None:
         raise _Unresolvable(detail)
 
 
-def _base_dir(cwd: str, prefix: list[str]) -> Path:
-    """Apply successive `-C` options; any other global option is unsupported."""
+def _redirects(name: str) -> bool:
+    """Whether inherited variable `name` can change what `git init` writes."""
+    value = os.environ.get(name)
+    return bool(value) and not (name in _NULL_CONFIG_ENV and value == os.devnull)
+
+
+def _split_prefix(prefix: list[str]) -> tuple[list[str], list[str]]:
+    """Return (`-C` values, `-c` entries); other non-neutral global options are unsupported."""
+    # GH#41749: target-neutral flags such as npm's --no-replace-objects never move
+    # the destination, so they must not make init unresolvable.
+    prefix = without_neutral_flags(prefix)
     pairs = list(zip(prefix[0::2], prefix[1::2]))
     _require(
-        len(prefix) % 2 == 0 and all(option == "-C" for option, _ in pairs),
-        "only '-C' global options are supported",
+        len(prefix) % 2 == 0 and all(option in ("-C", "-c") for option, _ in pairs),
+        "only '-C' and '-c' global options are supported",
     )
-    base = Path(os.path.join(cwd, *[value for _, value in pairs])).resolve()
+    config = [value for option, value in pairs if option == "-c"]
+    #aidevops:trust-boundary: `-c` never moves init's destination, but a key
+    # that sources template or included content stays refused (GH#41733).
+    for entry in config:
+        key = entry.partition("=")[0]
+        _require(
+            not _REDIRECT_CONFIG.fullmatch(key),
+            f"config '{key}' can change what 'git init' writes",
+        )
+    return [value for option, value in pairs if option == "-C"], config
+
+
+def _base_dir(cwd: str, directories: list[str]) -> Path:
+    """Apply successive `-C` options to the caller's directory."""
+    base = Path(os.path.join(cwd, *directories)).resolve()
     _require(base.is_dir(), "the '-C' path is not a directory")
     return base
 
@@ -94,15 +130,18 @@ def classify_init(
     """Classify `git init` by the repository it would create or reinitialise."""
     try:
         _require(
-            not any(os.environ.get(name) for name in _REDIRECT_ENV),
+            not any(_redirects(name) for name in _REDIRECT_ENV),
             "inherited Git environment redirects the repository",
         )
-        base = _base_dir(cwd, prefix)
+        directories, config = _split_prefix(prefix)
+        base = _base_dir(cwd, directories)
         destination, auxiliary = _parse_init_args(args)
         literals = [destination, *auxiliary]
+        # A shell expansion inside a `-c` entry could still introduce a screened key.
         _require(
-            not (check_unresolved and any(_SHELL_SYNTAX.search(v) for v in literals)),
-            "unresolved shell syntax in the target path",
+            not (check_unresolved
+                 and any(_SHELL_SYNTAX.search(v) for v in [*literals, *config])),
+            "unresolved shell syntax in the target path or config",
         )
         targets = [(base / value).resolve() for value in literals]
         _require(
