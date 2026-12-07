@@ -9,28 +9,28 @@ while eliminating per-character shell loops across fresh immutable bundles.
 
 from pathlib import Path
 import os
+import re
 import sys
 
 PATTERN1_SKIP = frozenset({"scripts", "memory", "templates"})
 PATTERN3_SKIP_TOP = frozenset({
     "scripts", "memory", "templates", "configs", "prompts", "plugins",
 })
+SKIP_FILENAMES = frozenset({"SKILL.md", "AGENTS.md", "README.md"})
 SKIP_NAMES = frozenset({"SKILL", "AGENTS", "README"})
+ASCII_LOWER = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "abcdefghijklmnopqrstuvwxyz",
+)
+NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+FM_SPLIT_RE = re.compile(r"(?m)^---$")
+FM_DESC_RE = re.compile(r"(?m)^description:[ \t\v\f\r]*(.*)$")
+H1_RE = re.compile(r"(?m)^# (.*)$")
 
 
 def to_skill_name(name: str) -> str:
     """Convert a file or folder stem into a lowercase hyphenated skill name."""
-    out = []
-    last_dash = False
-    for ch in name:
-        c = ch.lower() if "A" <= ch <= "Z" else ch
-        if ("a" <= c <= "z") or ("0" <= c <= "9"):
-            out.append(c)
-            last_dash = False
-        elif not last_dash:
-            out.append("-")
-            last_dash = True
-    return "".join(out).strip("-")
+    return NON_ALNUM_RE.sub("-", name.translate(ASCII_LOWER)).strip("-")
 
 
 def capitalize_ascii(text: str) -> str:
@@ -41,40 +41,28 @@ def capitalize_ascii(text: str) -> str:
     return first + text[1:]
 
 
-def extract_frontmatter_description(lines: list[str]) -> str:
-    """Extract description: from leading YAML frontmatter, matching bash quoting."""
-    in_fm = False
-    for line in lines:
-        if line == "---":
-            if in_fm:
-                return ""
-            in_fm = True
-            continue
-        if in_fm and line.startswith("description:"):
-            val = line[len("description:"):].lstrip()
-            for quote in ('"', "'"):
-                if val.endswith(quote):
-                    val = val[:-1]
-                if val.startswith(quote):
-                    val = val[1:]
-            return val
-    return ""
+def strip_outer_quotes(val: str) -> str:
+    """Strip one matching layer of outer double then single quotes."""
+    val = re.sub(r'"$', "", val)
+    val = re.sub(r'^"', "", val)
+    val = re.sub(r"'$", "", val)
+    return re.sub(r"^'", "", val)
 
 
 def extract_description(md_file: Path) -> str:
     """Extract description from frontmatter, first H1 heading, or filename fallback."""
     try:
-        lines = md_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        text = "\n".join(
+            md_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        )
     except OSError:
         return f"{md_file.stem} skill"
-    desc = extract_frontmatter_description(lines)
-    if desc:
-        return desc
-    for line in lines:
-        if line.startswith("# "):
-            heading = line[2:]
-            return heading.split(" - ", 1)[1] if " - " in heading else heading
-    return f"{md_file.stem} skill"
+    parts = FM_SPLIT_RE.split(text, maxsplit=2)
+    fm_match = FM_DESC_RE.search(parts[1]) if len(parts) > 1 else None
+    if fm_match:
+        return strip_outer_quotes(fm_match.group(1))
+    h1_match = H1_RE.search(text)
+    return h1_match.group(1).split(" - ", 1)[-1] if h1_match else f"{md_file.stem} skill"
 
 
 def write_if_changed(path: Path, content: str) -> None:
@@ -89,46 +77,72 @@ def write_if_changed(path: Path, content: str) -> None:
     path.write_bytes(payload)
 
 
-def format_pointer_skill(name: str, desc: str, title: str, target_md: str) -> str:
-    """Render a pure-pointer SKILL.md document."""
+def format_pointer_skill(stem: str, md_file: Path) -> str:
+    """Render a pure-pointer SKILL.md document for a source markdown file."""
     return (
-        f"---\nname: {name}\ndescription: {desc}\n---\n\n"
-        f"# {title}\n\n"
-        f"See [{target_md}](../{target_md}) for full instructions.\n"
+        f"---\nname: {to_skill_name(stem)}\n"
+        f"description: {extract_description(md_file)}\n---\n\n"
+        f"# {capitalize_ascii(stem)}\n\n"
+        f"See [{stem}.md](../{stem}.md) for full instructions.\n"
     )
+
+
+def format_folder_skill(folder_name: str) -> str:
+    """Render a folder-index SKILL.md document."""
+    title = capitalize_ascii(folder_name)
+    return (
+        f"---\nname: {to_skill_name(folder_name)}\n"
+        f"description: {title} tools and utilities\n---\n\n"
+        f"# {title}\n\n"
+        "Browse the .md files in this directory for full instructions.\n"
+    )
+
+
+def emit_skill(
+    skill_file: Path, content: str, dry_run: bool, verbose: bool, dry_note: str
+) -> None:
+    """Write or log one generated SKILL.md."""
+    if dry_run:
+        print(f"FILE\tWould generate: {skill_file} ({dry_note})")
+        return
+    write_if_changed(skill_file, content)
+    if verbose:
+        print(f"FILE\tGenerated: {skill_file}")
+
+
+def log_section(title: str, verbose: bool) -> None:
+    """Print a section heading when verbose output is enabled."""
+    if verbose:
+        print("INFO\t")
+        print(f"INFO\t{title}")
 
 
 def generate_pattern1(agents_dir: Path, dry_run: bool, verbose: bool) -> int:
     """Pattern 1: top-level folders with matching parent .md files."""
-    if verbose:
-        print("INFO\t")
-        print("INFO\tPattern 1: Folders with parent .md files")
-    count = 0
-    top_dirs = sorted(
-        (p for p in agents_dir.iterdir() if p.is_dir() and not p.is_symlink()),
+    log_section("Pattern 1: Folders with parent .md files", verbose)
+    folders = sorted(
+        (
+            p for p in agents_dir.iterdir()
+            if p.is_dir() and not p.is_symlink() and p.name not in PATTERN1_SKIP
+        ),
         key=str,
     )
-    for folder in top_dirs:
-        if folder.name in PATTERN1_SKIP:
-            continue
+    count = 0
+    for folder in folders:
         parent_md = agents_dir / f"{folder.name}.md"
-        if not parent_md.is_file():
-            continue
-        skill_file = folder / "SKILL.md"
-        if dry_run:
-            print(f"FILE\tWould generate: {skill_file} (from {parent_md})")
-        else:
-            content = format_pointer_skill(
-                to_skill_name(folder.name),
-                extract_description(parent_md),
-                capitalize_ascii(folder.name),
-                f"{folder.name}.md",
-            )
-            write_if_changed(skill_file, content)
-            if verbose:
-                print(f"FILE\tGenerated: {skill_file}")
-        count += 1
+        if parent_md.is_file():
+            content = "" if dry_run else format_pointer_skill(folder.name, parent_md)
+            emit_skill(folder / "SKILL.md", content, dry_run, verbose, f"from {parent_md}")
+            count += 1
     return count
+
+
+def is_candidate_md(root_path: Path, fname: str) -> bool:
+    """Return True for regular non-symlink markdown source files."""
+    if not fname.endswith(".md") or fname in SKIP_FILENAMES:
+        return False
+    fpath = root_path / fname
+    return fpath.is_file() and not fpath.is_symlink()
 
 
 def walk_nested_tree(agents_dir: Path) -> tuple[list[Path], list[Path]]:
@@ -141,81 +155,53 @@ def walk_nested_tree(agents_dir: Path) -> tuple[list[Path], list[Path]]:
         if depth >= 2:
             nested_dirs.append(root_path)
         if depth >= 1:
-            for fname in files:
-                if not fname.endswith(".md") or fname in ("SKILL.md", "AGENTS.md", "README.md"):
-                    continue
-                fpath = root_path / fname
-                if fpath.is_file() and not fpath.is_symlink():
-                    nested_mds.append(fpath)
-    nested_dirs.sort(key=str)
-    nested_mds.sort(key=str)
-    return nested_dirs, nested_mds
+            nested_mds.extend(
+                root_path / f for f in files if is_candidate_md(root_path, f)
+            )
+    return sorted(nested_dirs, key=str), sorted(nested_mds, key=str)
+
+
+def has_immediate_md(folder: Path) -> bool:
+    """Return True if folder directly contains at least one markdown file."""
+    try:
+        return any(c.name.endswith(".md") and c.is_file() for c in folder.iterdir())
+    except OSError:
+        return False
 
 
 def generate_pattern2(nested_dirs: list[Path], dry_run: bool, verbose: bool) -> int:
     """Pattern 2: nested folders without SKILL.md that contain immediate .md files."""
-    if verbose:
-        print("INFO\t")
-        print("INFO\tPattern 2: Nested folders with child .md files")
+    log_section("Pattern 2: Nested folders with child .md files", verbose)
     count = 0
     for folder in nested_dirs:
         skill_file = folder / "SKILL.md"
-        if skill_file.is_file():
-            continue
-        try:
-            has_md = any(c.name.endswith(".md") and c.is_file() for c in folder.iterdir())
-        except OSError:
-            has_md = False
-        if not has_md:
-            continue
-        if dry_run:
-            print(f"FILE\tWould generate: {skill_file} (folder index)")
-        else:
-            title = capitalize_ascii(folder.name)
-            content = (
-                f"---\nname: {to_skill_name(folder.name)}\n"
-                f"description: {title} tools and utilities\n---\n\n"
-                f"# {title}\n\n"
-                "Browse the .md files in this directory for full instructions.\n"
-            )
-            write_if_changed(skill_file, content)
-            if verbose:
-                print(f"FILE\tGenerated: {skill_file}")
-        count += 1
+        if not skill_file.is_file() and has_immediate_md(folder):
+            content = "" if dry_run else format_folder_skill(folder.name)
+            emit_skill(skill_file, content, dry_run, verbose, "folder index")
+            count += 1
     return count
+
+
+def is_standalone_candidate(agents_dir: Path, md_file: Path) -> bool:
+    """Return True if md_file qualifies for a Pattern 3 standalone SKILL.md."""
+    if md_file.stem in SKIP_NAMES or md_file.parent == agents_dir:
+        return False
+    if md_file.relative_to(agents_dir).parts[0] in PATTERN3_SKIP_TOP:
+        return False
+    return not (md_file.parent / md_file.stem / "SKILL.md").is_file()
 
 
 def generate_pattern3(
     agents_dir: Path, nested_mds: list[Path], dry_run: bool, verbose: bool
 ) -> int:
     """Pattern 3: standalone .md files in nested dirs without matching SKILL.md."""
-    if verbose:
-        print("INFO\t")
-        print("INFO\tPattern 3: Standalone .md files without matching folders")
-    count = 0
-    for md_file in nested_mds:
-        stem = md_file.stem
-        if stem in SKIP_NAMES or md_file.parent == agents_dir:
-            continue
-        if md_file.relative_to(agents_dir).parts[0] in PATTERN3_SKIP_TOP:
-            continue
-        skill_file = md_file.parent / stem / "SKILL.md"
-        if skill_file.is_file():
-            continue
-        if dry_run:
-            print(f"FILE\tWould generate: {skill_file} (standalone)")
-        else:
-            content = format_pointer_skill(
-                to_skill_name(stem),
-                extract_description(md_file),
-                capitalize_ascii(stem),
-                f"{stem}.md",
-            )
-            write_if_changed(skill_file, content)
-            if verbose:
-                print(f"FILE\tGenerated: {skill_file}")
-        count += 1
-    return count
+    log_section("Pattern 3: Standalone .md files without matching folders", verbose)
+    candidates = [m for m in nested_mds if is_standalone_candidate(agents_dir, m)]
+    for md_file in candidates:
+        skill_file = md_file.parent / md_file.stem / "SKILL.md"
+        content = "" if dry_run else format_pointer_skill(md_file.stem, md_file)
+        emit_skill(skill_file, content, dry_run, verbose, "standalone")
+    return len(candidates)
 
 
 def main(argv: list[str]) -> int:

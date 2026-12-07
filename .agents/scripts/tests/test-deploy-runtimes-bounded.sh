@@ -386,6 +386,7 @@ description: Nested agent
 
 # Beta
 EOF
+	ln -s "${src_dir}/alpha.md" "${src_dir}/link-alpha.md"
 	ln -s "${src_dir}/sub/beta.md" "${src_dir}/sub/link-beta.md"
 	printf 'name: ignored\n' >"${src_dir}/scripts/ignored.md"
 	printf 'claude|Claude Code|%s\n' "$out_py" >"$targets_file"
@@ -400,7 +401,7 @@ EOF
 		_deploy_agents_to_single_runtime claude "$out_sh" "$list_file" >/dev/null
 	)
 
-	if diff -rq "$out_py" "$out_sh" >/dev/null 2>&1 && [[ ! -e "${out_py}/sub/link-beta.md" ]]; then
+	if diff -rq "$out_py" "$out_sh" >/dev/null 2>&1 && [[ -f "${out_py}/link-alpha.md" ]] && [[ ! -e "${out_py}/sub/link-beta.md" ]]; then
 		print_result "agent-runtime Python fast-path matches bash fallback and skips symlinks" 0
 	else
 		print_result "agent-runtime Python fast-path matches bash fallback and skips symlinks" 1 "$(diff -rq "$out_py" "$out_sh" || true)"
