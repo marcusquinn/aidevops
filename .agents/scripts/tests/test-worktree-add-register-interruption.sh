@@ -219,6 +219,21 @@ else
 	fail "enrollment refusal was silent or lost the tree (rc=${REFUSED_RC}): $(tr '\n' ' ' <"${ROOT}/refused.out")"
 fi
 
+# Reusing that retained tree retries enrollment; a repeated refusal still names
+# its cause (CI repair classifies on this line) and still fails the add.
+REUSE_RC=0
+add_producer_tree "scan/pr9" "$REFUSED_PATH" "pr-review-thread-response-9" "${ROOT}/reuse-refused.out" \
+	"AIDEVOPS_LIFECYCLE_STATE_DIR=${BAD_STATE}" || REUSE_RC=$?
+if [[ "$REUSE_RC" -ne 0 ]] && grep -qF "Generation enrollment refused" "${ROOT}/reuse-refused.out"; then
+	pass "repeated refusal on a retained tree reports its cause"
+else
+	fail "repeated refusal on a retained tree was silent (rc=${REUSE_RC}): $(tr '\n' ' ' <"${ROOT}/reuse-refused.out")"
+fi
+add_producer_tree "scan/pr9" "$REFUSED_PATH" "pr-review-thread-response-9" "${ROOT}/reuse-ok.out" LC_ALL=C || true
+generation_enrolled "$REFUSED_PATH" &&
+	pass "retained tree is enrolled once enrollment can succeed" ||
+	fail "retained tree stayed unenrolled after a successful retry: $(tr '\n' ' ' <"${ROOT}/reuse-ok.out")"
+
 if [[ "$FAILURES" -ne 0 ]]; then
 	printf '%s failure(s)\n' "$FAILURES"
 	exit 1

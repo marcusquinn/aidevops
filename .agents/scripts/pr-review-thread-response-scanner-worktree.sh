@@ -396,13 +396,17 @@ _prrts_prepare_reused_worktree_owner() {
 	local owner_created_at=""
 	local owner_process_start=""
 
-	_prrts_ensure_worktree_enrolled "$repo_slug" "$pr_number" "$worktree_path" || return 1
 	if ! _prrts_read_worktree_owner_snapshot "$worktree_path" owner_pid owner_session owner_batch owner_task owner_created_at owner_process_start; then
+		# Enroll before the atomic claim so a same-task retained tree gets the retry.
+		_prrts_ensure_worktree_enrolled "$repo_slug" "$pr_number" "$worktree_path" || return 1
 		_prrts_claim_dispatch_precreate_owner "$repo_slug" "$pr_number" "$worktree_path" "$head_ref" || return 1
 		return 0
 	fi
+	# Every ownership refusal runs before enrollment: enrolling a tree that
+	# another task owns would admit this scanner run to it (CodeRabbit, GH#41957).
 	_prrts_apply_expected_worktree_owner "$repo_slug" "$pr_number" "$worktree_path" \
 		"$owner_pid" "$owner_session" "$owner_batch" "$owner_task" "$owner_created_at" "$owner_process_start" "" || return 1
+	_prrts_ensure_worktree_enrolled "$repo_slug" "$pr_number" "$worktree_path" || return 1
 	_prrts_log "dispatch: ${repo_slug}#${pr_number} preserved reused worktree owner for exact continuation transfer (${worktree_path})"
 	return 0
 }
