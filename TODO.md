@@ -1486,6 +1486,8 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19606 fix(test): maintenance-incremental apply test calls the real git maintenance scheduler and fails with launchctl unavailable #auto-dispatch #bug #priority:medium ref:GH#41765 pr:#41776 completed:2026-12-07
 
+- [ ] t19618 fix(reclaim): trash reaper killed by cleanup unit cgroup teardown; .reclaim-trash grows #bug ref:GH#41907
+
 ## In Progress
 
 
