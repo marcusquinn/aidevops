@@ -231,6 +231,19 @@ test_schema_idempotent() {
 		assert_contains "$tables" "$table" "Table '$table' exists"
 	done
 
+	# GH#42002: repeated memory-helper calls must not re-emit entity interaction
+	# table creation noise once the tables exist.
+	local repeat_output=""
+	repeat_output=$("$MEMORY_HELPER" store --content "Idempotent migration check" --confidence medium 2>&1) || rc=$?
+	assert_exit_code 0 "$rc" "memory-helper store succeeds on initialized DB"
+	if [[ "$repeat_output" == *"Entity interaction tables created"* ]]; then
+		echo -e "  ${RED}FAIL${NC}: Repeated memory-helper store must not re-emit entity interaction migration line"
+		FAIL=$((FAIL + 1))
+	else
+		echo -e "  ${GREEN}PASS${NC}: Repeated memory-helper store skips redundant entity interaction migration output"
+		PASS=$((PASS + 1))
+	fi
+
 	return 0
 }
 

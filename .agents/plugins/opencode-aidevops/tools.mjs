@@ -37,18 +37,23 @@ function isSafeCommand(command) {
   return /^[a-zA-Z0-9 _\-./:#@]+$/.test(command);
 }
 
+const ANSI_ESCAPE_PATTERN = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[ -/]*[@-~]`, "g");
+
+function cleanProcessStream(value) {
+  if (value == null) return "";
+  const raw = Buffer.isBuffer(value) ? value.toString("utf8") : String(value);
+  return scrubCredentials(raw.replace(ANSI_ESCAPE_PATTERN, "").trim()).scrubbed.slice(0, 4096);
+}
+
 function aidevopsFailureReason(error) {
-  if (Number.isInteger(error?.status)) return `exit ${error.status}`;
   if (error?.code === "ETIMEDOUT") return "timed out";
+  if (Number.isInteger(error?.status)) return `exit ${error.status}`;
   if (error?.signal) return `signal ${error.signal}`;
   return "execution error";
 }
 
 function aidevopsFailureDetail(error) {
-  const stderr = Buffer.isBuffer(error?.stderr)
-    ? error.stderr.toString("utf8")
-    : String(error?.stderr || "");
-  return scrubCredentials(stderr.trim()).scrubbed.slice(0, 4096);
+  return cleanProcessStream(error?.stderr);
 }
 
 function executeAidevopsCommand(run, rawCommand) {
@@ -108,10 +113,20 @@ function createAidevopsTool(run) {
 }
 
 function memoryFailureDetail(err) {
-  const parts = [err && err.stderr, err && err.stdout, err && err.message]
-    .map((v) => (v == null ? "" : String(v).trim()))
-    .filter(Boolean);
-  const detail = parts[0] || "unknown error";
+  const stderr = cleanProcessStream(err?.stderr);
+  const stdout = cleanProcessStream(err?.stdout);
+  const message = cleanProcessStream(err?.message);
+  let detail;
+  if (stderr && err?.code !== "ETIMEDOUT") {
+    detail = stderr;
+  } else {
+    const reason =
+      err?.code === "ETIMEDOUT" || Number.isInteger(err?.status) || err?.signal
+        ? aidevopsFailureReason(err)
+        : message || "unknown error";
+    const extra = stderr || stdout;
+    detail = extra && extra !== reason ? `${reason} (${stderr ? "stderr" : "stdout"}: ${extra})` : reason;
+  }
   const hint = /VAULT_LOCKED/.test(detail) ? " — run aidevops vault unlock" : "";
   return `${detail}${hint}`;
 }
@@ -119,7 +134,7 @@ function memoryFailureDetail(err) {
 function storeMemory(scriptsDir, memoryHelper, args, run) {
   const content = args.content.trim();
   const confidence = args.confidence || "medium";
-  const cmd = `bash "${memoryHelper}" store ${shellEscape(content)} --confidence ${shellEscape(confidence)}`;
+  const cmd = `bash "${memoryHelper}" store --content ${shellEscape(content)} --confidence ${shellEscape(confidence)}`;
   let result;
   try {
     result = run(cmd, 10000) || "Memory stored successfully.";
