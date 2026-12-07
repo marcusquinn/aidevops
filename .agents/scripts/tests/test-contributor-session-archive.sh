@@ -994,6 +994,135 @@ test_state_snapshot_batches_multi_root_without_db_scan() {
 	return 0
 }
 
+test_incremental_archive_resumes_and_append_continues() {
+	local test_name="incremental archive resumes across budget pauses and continues on append"
+	setup
+	local archive_db="${TEST_DIR}/home/.local/share/opencode/opencode-archive.db"
+	local state_file="${TEST_DIR}/session-time-state.json"
+	create_session_db "$archive_db"
+	local result=0
+	PYTHONPATH="${SCRIPT_DIR}/.." python3 - "$archive_db" "$state_file" <<'PY' || result=1
+import json
+import sqlite3
+import sys
+import time
+from pathlib import Path
+
+from session_time_incremental import collect_sessions_incremental
+from session_time_state import Scan, empty_state, load_state, save_state
+
+archive_db, state_file = map(Path, sys.argv[1:])
+home = archive_db.parents[3]
+base = 1_000_000
+now_ms = base + 20_000_000
+with sqlite3.connect(archive_db) as conn:
+    conn.executemany(
+        "INSERT INTO session VALUES (?, ?, NULL, '/project')",
+        [("s1", "First chat"), ("s2", "Second chat"), ("s3", "Third chat")],
+    )
+    conn.executemany(
+        "INSERT INTO message(rowid, session_id, data, time_created) VALUES (?, ?, ?, ?)",
+        [(1, "s1", json.dumps({"role": "assistant", "time": {"completed": base + 60000}}), base),
+         (50001, "s2", json.dumps({"role": "assistant", "time": {"completed": base + 120000}}), base + 60000)],
+    )
+
+# Run 1: pause after chunk 1 (rowid 50000); archive must save identity and resume on Run 2.
+state = empty_state()
+scan = Scan(0, now_ms, time.monotonic() + 60, lambda: None)
+def pause_after_first_chunk():
+    save_state(state_file, state)
+    scan.deadline = 0
+scan.checkpoint = pause_after_first_chunk
+_, ok, done, _ = collect_sessions_incremental(home, "", state, scan)
+save_state(state_file, state)
+assert ok and not done
+saved = load_state(state_file)["sessions"][str(archive_db)]
+assert saved["rowid"] == 50000 and saved["complete"] is False and saved.get("identity") is not None
+
+# Run 2: resumes from rowid 50000 instead of resetting to 0, finishes and seals complete=True.
+state2 = load_state(state_file)
+rows2, ok2, done2, _ = collect_sessions_incremental(home, "", state2, Scan(0, now_ms, time.monotonic() + 60, lambda: None))
+save_state(state_file, state2)
+assert ok2 and done2 and sorted(r["session_id"] for r in rows2) == ["s1", "s2"]
+saved2 = load_state(state_file)["sessions"][str(archive_db)]
+assert saved2["complete"] is True and saved2["rowid"] == 50001 and saved2.get("anchor") is not None
+
+# Run 3: append-only growth keeps existing s1/s2 state and scans only the new rowid.
+with sqlite3.connect(archive_db) as conn:
+    conn.execute(
+        "INSERT INTO message(rowid, session_id, data, time_created) VALUES (50002, 's3', ?, ?)",
+        (json.dumps({"role": "assistant", "time": {"completed": base + 180000}}), base + 120000),
+    )
+state3 = load_state(state_file)
+state3["sessions"][str(archive_db)]["sessions"]["s1"]["marker_kept"] = True
+rows3, ok3, done3, _ = collect_sessions_incremental(home, "", state3, Scan(0, now_ms, time.monotonic() + 60, lambda: None))
+assert ok3 and done3 and sorted(r["session_id"] for r in rows3) == ["s1", "s2", "s3"]
+assert state3["sessions"][str(archive_db)]["sessions"]["s1"].get("marker_kept") is True
+
+# Run 4: deleting an earlier row fails the anchor check and resets cleanly.
+with sqlite3.connect(archive_db) as conn:
+    conn.execute("DELETE FROM message WHERE rowid = 1")
+    conn.execute(
+        "INSERT INTO message(rowid, session_id, data, time_created) VALUES (50003, 's3', ?, ?)",
+        (json.dumps({"role": "assistant", "time": {"completed": base + 240000}}), base + 180000),
+    )
+rows4, ok4, done4, _ = collect_sessions_incremental(home, "", state3, Scan(0, now_ms, time.monotonic() + 60, lambda: None))
+assert ok4 and done4 and sorted(r["session_id"] for r in rows4) == ["s2", "s3"]
+PY
+	print_result "$test_name" "$result"
+	teardown
+	return 0
+}
+
+test_settled_boundary_null_tail_and_stale_temp_cleanup() {
+	local test_name="NULL time_created does not pin settled boundary and stale state temps are pruned"
+	setup
+	local live_db="${TEST_DIR}/home/.local/share/opencode/opencode.db"
+	local state_file="${TEST_DIR}/session-time-state.json"
+	create_session_db "$live_db"
+	local result=0
+	PYTHONPATH="${SCRIPT_DIR}/.." python3 - "$live_db" "$state_file" <<'PY' || result=1
+import json
+import os
+import sqlite3
+import sys
+import time
+from pathlib import Path
+
+from session_time_incremental import scan_session_source
+from session_time_state import Scan, empty_state, save_state
+
+live_db, state_file = map(Path, sys.argv[1:])
+now_ms = 21_000_000
+with sqlite3.connect(live_db) as conn:
+    conn.execute("INSERT INTO session VALUES ('s_tail', 'Live chat', NULL, '/project')")
+    conn.executemany(
+        "INSERT INTO message(rowid, session_id, data, time_created) VALUES (?, 's_tail', ?, ?)",
+        [(1, '{"role":"user"}', None),
+         (2, json.dumps({"role": "assistant", "time": {"completed": now_ms - 1000}}), now_ms - 2000),
+         (50005, '{"role":"user"}', now_ms - 500)],
+    )
+entry_live = {"rowid": 0, "sessions": {}, "skipped": 0, "complete": False}
+rows_live, ok_live, done_live, persisted_live = scan_session_source(
+    live_db, entry_live, Scan(0, now_ms, time.monotonic() + 60, lambda: None)
+)
+assert ok_live and done_live and not persisted_live
+assert entry_live["rowid"] == 1 and len(rows_live) == 1
+
+stale_tmp = state_file.parent / f".{state_file.name}.stale"
+fresh_tmp = state_file.parent / f".{state_file.name}.fresh"
+stale_tmp.write_text("old")
+fresh_tmp.write_text("new")
+old_ts = time.time() - 7200
+os.utime(stale_tmp, (old_ts, old_ts))
+save_state(state_file, empty_state())
+assert not stale_tmp.exists() and fresh_tmp.exists()
+PY
+	print_result "$test_name" "$result"
+	teardown
+	return 0
+}
+
 main() {
 	if [[ ! -f "$SOURCE_SESSION_LIB" ]]; then
 		echo "Session library not found: ${SOURCE_SESSION_LIB}" >&2
@@ -1020,6 +1149,8 @@ main() {
 	test_opencode_v2_sessions_are_read_from_session_v2
 	test_unsupported_session_schema_reports_unavailable
 	test_state_snapshot_batches_multi_root_without_db_scan
+	test_incremental_archive_resumes_and_append_continues
+	test_settled_boundary_null_tail_and_stale_temp_cleanup
 
 	echo ""
 	echo "Tests run: ${TESTS_RUN}"

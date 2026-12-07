@@ -18,7 +18,7 @@ from screen_time_linux_activity import COLLECTOR as LINUX_COLLECTOR
 from screen_time_macos_apps import macos_app_stats
 from screen_time_sources import SAMPLED_PLATFORMS, display_collection, input_collection, record_input_sample, with_evidence
 
-COLLECTION_COMMANDS = ("profile", "query", "date", "earliest", "collector")
+COLLECTION_COMMANDS = ("profile", "query", "date", "earliest", "collector", "snapshot-rows")
 DIRECT_COMMANDS = ("apps", "next-date", "history-summary", "history-dates", "revisable-dates", "sample", "input-profile")
 # Completed days whose evidence can still grow after a snapshot: display spans
 # are written when they end, so a day recorded while the display was on is low.
@@ -95,48 +95,108 @@ def revisable_dates(args):
     sys.stdout.write("".join(f"{date.isoformat()} {rows[date][0]}\n" for date in recent if date in rows))
 
 
+def _day_has_evidence(collection, start, end):
+    coverage_end = collection.get("coverage_end_epoch")
+    if coverage_end is None or start > coverage_end:
+        return False
+    observations = collection.get("observation_epochs", [])
+    intervals = collection.get("intervals", [])
+    if any(start <= timestamp < end for timestamp in observations):
+        return True
+    return any(right > start and left < end for left, right in intervals)
+
+
+def date_hours_for_date(collection, target):
+    start, end = local_day_bounds(target)
+    if start is None or end is None or collection.get("status") == "unavailable":
+        return None
+    if not _day_has_evidence(collection, start, end):
+        return None
+    intervals = collection.get("intervals", [])
+    return round(min(24 * 3600, interval_seconds(intervals, start, end)) / 3600, 1)
+
+
 def date_hours(collection, args):
     try:
         target = dt.date.fromisoformat(args.date)
     except ValueError:
         return None
-    start, end = local_day_bounds(target)
-    if start is None or end is None or collection.get("status") == "unavailable":
-        return None
-    observations = collection.get("observation_epochs", [])
-    intervals = collection.get("intervals", [])
-    explicit_event = any(start <= timestamp < end for timestamp in observations)
-    interval_overlap = any(right > start and left < end for left, right in intervals)
-    coverage_end = collection.get("coverage_end_epoch")
-    within_coverage = coverage_end is not None and start <= coverage_end
-    if not within_coverage or not (explicit_event or interval_overlap):
-        return None
-    return round(min(24 * 3600, interval_seconds(intervals, start, end)) / 3600, 1)
+    return date_hours_for_date(collection, target)
 
 
-def print_earliest(collection):
+def earliest_date_from_collection(collection):
     starts = [left for left, _ in collection.get("intervals", [])]
     earliest = collection.get("earliest_epoch")
     if earliest is None and starts:
         earliest = min(starts)
-    date = local_date(earliest) if earliest is not None else None
+    return local_date(earliest) if earliest is not None else None
+
+
+def print_earliest(collection):
+    date = earliest_date_from_collection(collection)
     print(date.isoformat() if date is not None else "")
+
+
+def _snapshot_row_for_day(collection, cursor, recorded, revisable_floor):
+    if recorded is not None and cursor < revisable_floor:
+        return None
+    hours = date_hours_for_date(collection, cursor)
+    if hours is None:
+        return None
+    clamped = round(min(24.0, max(0.0, float(hours))), 1)
+    if recorded is not None and clamped <= recorded + 0.05:
+        return None
+    return {"date": cursor.isoformat(), "hours": clamped}
+
+
+def snapshot_rows_payload(collection, args):
+    """Compute all new or grown completed-day rows from a single collection pass."""
+    earliest = earliest_date_from_collection(collection)
+    today = local_date(args.now)
+    collector = collection.get("source", "unknown")
+    if earliest is None or today is None:
+        return {"has_data": False, "collector": collector, "rows": []}
+    existing = accepted_history(args)[0]
+    revisable_floor = today - dt.timedelta(days=REVISABLE_DAYS)
+    rows = []
+    cursor = earliest
+    while cursor < today:
+        recorded = existing[cursor][0] if cursor in existing else None
+        row = _snapshot_row_for_day(collection, cursor, recorded, revisable_floor)
+        if row is not None:
+            rows.append(row)
+        cursor += dt.timedelta(days=1)
+    return {"has_data": True, "collector": collector, "rows": rows}
+
+
+def _emit_profile(collection, args):
+    history = Path(args.history) if args.history else None
+    payload = profile_payload(collection, history, args.now, history_collector(args))
+    print(json.dumps(with_evidence(payload, collection), sort_keys=True))
+
+
+def _emit_query(collection, args):
+    payload = period_payload(collection, args.now, max(1, args.days) * DAY)
+    print("unavailable" if payload["hours"] is None else payload["hours"])
+
+
+def _emit_date(collection, args):
+    hours = date_hours(collection, args)
+    print("unavailable" if hours is None else hours)
 
 
 def run_collection_command(args):
     collection = collect(args)
-    if args.command == "profile":
-        history = Path(args.history) if args.history else None
-        payload = profile_payload(collection, history, args.now, history_collector(args))
-        print(json.dumps(with_evidence(payload, collection), sort_keys=True))
-    elif args.command == "collector":
-        print(collection.get("source", "unknown"))
-    elif args.command == "query":
-        payload = period_payload(collection, args.now, max(1, args.days) * DAY)
-        print("unavailable" if payload["hours"] is None else payload["hours"])
-    elif args.command == "date":
-        hours = date_hours(collection, args)
-        print("unavailable" if hours is None else hours)
+    handlers = {
+        "profile": _emit_profile,
+        "collector": lambda c, _a: print(c.get("source", "unknown")),
+        "query": _emit_query,
+        "date": _emit_date,
+        "snapshot-rows": lambda c, a: print(json.dumps(snapshot_rows_payload(c, a), sort_keys=True)),
+    }
+    handler = handlers.get(args.command)
+    if handler is not None:
+        handler(collection, args)
     else:
         print_earliest(collection)
 

@@ -32,10 +32,11 @@ from session_time_db import (
     session_query,
 )
 from session_time_incremental_obs import collect_observability_incremental
-from session_time_state import Scan, file_identity, load_state, save_state
+from session_time_state import Scan, file_meta, load_state, save_state
 
 SETTLE_MS = 2 * 3600 * 1000
 SESSION_CHUNK_ROWS = 50000
+DEFAULT_CHECKPOINT_INTERVAL_S = 60.0
 INTERNAL_KEYS = ("previous_role", "previous_completed", "previous_created")
 # Module constants only; every value is bound as a parameter.
 ROWID_RANGE = ("m.rowid > ?", "m.rowid <= ?", "m.time_created >= ?")
@@ -126,27 +127,49 @@ def public_rows(sessions):
 
 
 def settled_boundary(rows, high, now):
-    """Highest rowid whose row (and every earlier row) is old enough to fold."""
+    """Highest rowid whose row (and every earlier row) is old enough to fold.
+
+    Malformed rows without a numeric created timestamp never settle with time,
+    so they are folded (and counted in skipped) rather than pinning the cursor.
+    """
     cutoff = now - SETTLE_MS
     for record in sorted(rows, key=lambda item: item[-1]):
         created = safe_int(record[3])
-        if created is None or created >= cutoff:
+        if created is not None and created >= cutoff:
             return record[-1] - 1
     return high
 
 
-def advance_session_chunk(source, entry, top, scan):
+def watermark_anchor(connection, schema, rowid):
+    """Fingerprint rows <= rowid so append-only archive growth can resume."""
+    if rowid <= 0:
+        return None
+    last_query = (
+        f"SELECT rowid, session_id, time_created FROM {schema.message_table} "
+        "WHERE rowid <= ? ORDER BY rowid DESC LIMIT 1"
+    )  # nosec B608
+    count_query = f"SELECT COUNT(*) FROM {schema.message_table} WHERE rowid <= ?"  # nosec B608
+    row = connection.execute(last_query, (rowid,)).fetchone()
+    count = connection.execute(count_query, (rowid,)).fetchone()[0]
+    return [row[0], row[1], row[2], count] if row is not None else [0, None, None, count]
+
+
+def reset_generation(entry):
+    entry.update(rowid=0, sessions={}, skipped=0)
+    entry.pop("anchor", None)
+
+
+def advance_session_chunk(source, entry, high, scan):
     """Fold one rowid chunk; return the unsettled tail rows."""
     connection, schema = source
     low = entry["rowid"]
-    high = min(top, low + SESSION_CHUNK_ROWS)
     rows = [tuple(item) for item in connection.execute(chunk_query(schema), (low, high, scan.since))]
     boundary = settled_boundary(rows, high, scan.now)
     settled = [record for record in rows if record[-1] <= boundary]
     entry["skipped"] += fold_ordered_records(source, entry["sessions"], settled, (scan.since, boundary))
     entry["rowid"] = max(low, boundary)
     scan.checkpoint()
-    return [record for record in rows if record[-1] > boundary], high == top
+    return [record for record in rows if record[-1] > boundary]
 
 
 def with_pending(source, entry, pending, since):
@@ -160,30 +183,91 @@ def with_pending(source, entry, pending, since):
     return public_rows(merged)
 
 
-def scan_rows(source, entry, scan):
+def _maybe_record_anchor(source, entry, enabled):
+    """Persist watermark anchor for archive sources when enabled."""
+    if enabled:
+        connection, schema = source
+        entry["anchor"] = watermark_anchor(connection, schema, entry["rowid"])
+
+
+def _advance_or_extend(source, entry, bounds, pending, scan):
+    """Advance settled chunk or accumulate trailing unsettled rows."""
+    cursor, high = bounds
+    if not pending:
+        return advance_session_chunk(source, entry, high, scan)
+    connection, schema = source
+    pending.extend(tuple(item) for item in connection.execute(chunk_query(schema), (cursor, high, scan.since)))
+    return pending
+
+
+def scan_rows(source, entry, scan, record_anchor=False, source_label=""):
     """Advance one source to its current top rowid within the time budget."""
     connection, schema = source
     top_query = f"SELECT max(rowid) FROM {schema.message_table}"  # nosec B608
     top = connection.execute(top_query).fetchone()[0] or 0
     if top < entry["rowid"]:
-        entry.update(rowid=0, sessions={}, skipped=0)
-    while entry["rowid"] < top:
+        reset_generation(entry)
+    cursor, pending = entry["rowid"], []
+    while cursor < top:
         if scan.expired():
+            _maybe_record_anchor(source, entry, record_anchor)
+            if source_label:
+                scan.incomplete_sources.append(f"{source_label} ({entry['rowid']}/{top})")
             return public_rows(entry["sessions"]), True, False, False
-        pending, reached_top = advance_session_chunk(source, entry, top, scan)
-        if pending:
-            return with_pending(source, entry, pending, scan.since), True, reached_top, False
+        high = min(top, cursor + SESSION_CHUNK_ROWS)
+        pending = _advance_or_extend(source, entry, (cursor, high), pending, scan)
+        cursor = high
+    _maybe_record_anchor(source, entry, record_anchor)
+    if pending:
+        return with_pending(source, entry, pending, scan.since), True, True, False
     return public_rows(entry["sessions"]), True, True, True
 
 
-def scan_session_source(db_path, entry, scan):
+def archive_append_valid(connection, entry, schemas, archive_meta):
+    """True when a modified archive kept all previously folded rows intact."""
+    identity, inode = archive_meta
+    prev_identity = entry.get("identity")
+    if not prev_identity or entry.get("inode") != inode or identity[0] < prev_identity[0]:
+        return False
+    checked = False
+    for schema in schemas:
+        gen = generation_state(entry, schema)
+        if gen.get("rowid", 0) <= 0:
+            continue
+        saved = gen.get("anchor")
+        if not saved or watermark_anchor(connection, schema, gen["rowid"]) != saved:
+            return False
+        checked = True
+    return checked
+
+
+def prepare_archive_entry(connection, entry, schemas, archive_meta):
+    """Preserve append-only archive watermarks; reset rewritten/replaced files."""
+    identity, inode = archive_meta
+    if entry.get("identity") == identity and entry.get("inode") == inode:
+        return
+    if not archive_append_valid(connection, entry, schemas, archive_meta):
+        reset_generation(entry)
+        entry["generations"] = {}
+    entry["complete"] = False
+    entry["identity"] = identity
+    entry["inode"] = inode
+
+
+def scan_session_source(db_path, entry, scan, archive_meta=None):
     """Return (public rows, ok, complete scan, fully persisted)."""
     note_scan(db_path)
+    is_archive = archive_meta is not None
     try:
         with readonly_connection(db_path) as connection:
             schemas = detect_schemas(connection, db_path)
+            if is_archive:
+                prepare_archive_entry(connection, entry, schemas, archive_meta)
             keep_generations(entry, schemas)
-            results = [scan_rows((connection, schema), generation_state(entry, schema), scan) for schema in schemas]
+            results = [
+                scan_rows((connection, schema), generation_state(entry, schema), scan, is_archive, db_path.name)
+                for schema in schemas
+            ]
     except (OSError, sqlite3.Error) as error:
         scan.failures.add(failure_reason(error))
         return [], False, False, False
@@ -192,23 +276,47 @@ def scan_session_source(db_path, entry, scan):
 
 
 def session_entry(state, path, scan):
-    """Existing or fresh entry for a source; archives reset on identity change."""
+    """Existing or fresh entry for a source; archive validity is verified on open."""
     archive = path.name.startswith("opencode-archive")
     entry = state["sessions"].get(str(path))
-    if entry is None or (archive and entry.get("identity") != file_identity(path)):
+    if entry is None:
         entry = {"rowid": 0, "sessions": {}, "skipped": 0, "complete": False}
     prune_session_entry(entry, scan.since)
     state["sessions"][str(path)] = entry
     return entry, archive
 
 
+def _cached_archive_rows(entry, archive_meta):
+    """Return cached rows when a completed archive has not changed."""
+    if archive_meta is None:
+        return None
+    identity, inode = archive_meta
+    if not (entry.get("complete") and entry.get("identity") == identity):
+        return None
+    if entry.get("inode") is None:
+        entry["inode"] = inode
+    return entry_rows(entry)
+
+
+def _append_unique_rows(sessions, seen, rows):
+    for row in rows:
+        sid = row["session_id"]
+        if sid not in seen:
+            sessions.append(row)
+            seen.add(sid)
+
+
 def source_rows(path, entry, archive, scan):
-    identity = file_identity(path) if archive else None
-    if archive and entry.get("complete") and entry.get("identity") == identity:
-        return entry_rows(entry), True, True
-    rows, ok, done, persisted = scan_session_source(path, entry, scan)
-    if archive and ok and done and persisted:
-        entry["complete"], entry["identity"] = True, identity
+    archive_meta = file_meta(path) if archive else None
+    cached = _cached_archive_rows(entry, archive_meta)
+    if cached is not None:
+        return cached, True, True
+    if scan.expired():
+        scan.incomplete_sources.append(f"{path.name} (deferred)")
+        return entry_rows(entry), True, False
+    rows, ok, done, persisted = scan_session_source(path, entry, scan, archive_meta)
+    if archive_meta is not None and all((ok, done, persisted)):
+        entry["complete"], entry["identity"], entry["inode"] = True, archive_meta[0], archive_meta[1]
     return rows, ok, done
 
 
@@ -223,11 +331,16 @@ def collect_sessions_incremental(home, explicit, state, scan):
         ok = ok or source_ok
         complete = complete and source_ok and source_done
         skipped += entry_skipped(entry)
-        for row in rows:
-            if row["session_id"] not in seen:
-                sessions.append(row)
-                seen.add(row["session_id"])
+        _append_unique_rows(sessions, seen, rows)
     return sessions, ok, complete, skipped
+
+
+def checkpoint_interval_seconds():
+    raw = os.environ.get("AIDEVOPS_SESSION_TIME_CHECKPOINT_INTERVAL_S", str(DEFAULT_CHECKPOINT_INTERVAL_S))
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return DEFAULT_CHECKPOINT_INTERVAL_S
 
 
 def collect_incremental(home, db_path, state_file, since, now):
@@ -236,18 +349,25 @@ def collect_incremental(home, db_path, state_file, since, now):
         budget = float(os.environ.get("AIDEVOPS_SESSION_TIME_BUDGET_S", "240"))
     except ValueError:
         budget = 240.0
+    interval = checkpoint_interval_seconds()
     state = load_state(state_file)
+    last_saved = [time.monotonic()]
 
-    def checkpoint():
+    def save_now():
         try:
             save_state(state_file, state)
         except OSError as error:
             raise RuntimeError(f"session-time: failed to save checkpoint {state_file}: {error}") from error
+        last_saved[0] = time.monotonic()
+
+    def checkpoint():
+        if time.monotonic() - last_saved[0] >= interval:
+            save_now()
 
     scan = Scan(since, now, time.monotonic() + max(1.0, budget), checkpoint)
     rows, session_ok, sessions_done, skipped = collect_sessions_incremental(home, db_path, state, scan)
     obs_rows, obs_ok, obs_done, obs_skipped = collect_observability_incremental(home, state, scan)
-    checkpoint()
+    save_now()
     return {
         "sessions": {"": rows},
         "session_ok": {"": session_ok},
@@ -256,6 +376,7 @@ def collect_incremental(home, db_path, state_file, since, now):
         "obs_ok": obs_ok,
         "obs_skipped": {"": obs_skipped},
         "complete": sessions_done and obs_done,
+        "incomplete_sources": scan.incomplete_sources,
         # Transient read errors stay incomplete and retry; an unreadable
         # schema never resolves by waiting, so it reports unavailable.
         "session_failure": UNSUPPORTED_SCHEMA if UNSUPPORTED_SCHEMA in scan.failures else None,

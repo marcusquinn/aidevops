@@ -704,6 +704,57 @@ test_leading_zero_dates_and_malformed_profile_payload_are_safe() {
 	return 0
 }
 
+test_snapshot_collects_pmset_once_for_multiple_days() {
+	local tmpdir="$1"
+	local fixture_home="${tmpdir}/pmset-single-pass-home"
+	local fake_bin="${tmpdir}/pmset-single-pass-bin"
+	local call_log="${tmpdir}/pmset-calls.log"
+	local db="${tmpdir}/pmset-single-pass-unreadable.db"
+	mkdir -p "$fixture_home" "$fake_bin"
+	printf '%s\n' 'not sqlite' >"$db"
+	local now
+	now=$(python3 -c 'import datetime as d; print(int(d.datetime(2026,7,12,12).astimezone().timestamp()))')
+	cat >"${fake_bin}/pmset" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >>"${PMSET_CALL_LOG:?}"
+if [[ "${2:-}" == "log" ]]; then
+	cat "${PMSET_DATA_FILE:?}"
+fi
+EOF
+	chmod +x "${fake_bin}/pmset"
+	local pmset_data="${tmpdir}/pmset-multi-day.log"
+	python3 - "$pmset_data" "$now" <<'PY'
+import datetime as dt
+import sys
+
+target, now = sys.argv[1], int(sys.argv[2])
+today = dt.datetime.fromtimestamp(now).date()
+with open(target, "w", encoding="utf-8") as handle:
+    for offset in (5, 4, 3, 2, 1):
+        day = today - dt.timedelta(days=offset)
+        end = dt.datetime.combine(day, dt.time(15, 0)).astimezone()
+        stamp = end.strftime("%Y-%m-%d %H:%M:%S %z")
+        handle.write(
+            f'{stamp} Assertions PID 592(powerd) Released PreventUserIdleSystemSleep '
+            f'"Powerd - Prevent sleep while display is on" 03:00:00  id:0x{offset}\n'
+        )
+PY
+	HOME="$fixture_home" PATH="${fake_bin}:${PATH}" PMSET_CALL_LOG="$call_log" PMSET_DATA_FILE="$pmset_data" \
+		AIDEVOPS_PMSET_FIXTURE="" AIDEVOPS_SCREEN_TIME_OS_TYPE=Darwin AIDEVOPS_KNOWLEDGE_DB="$db" \
+		AIDEVOPS_SCREEN_TIME_NOW_EPOCH="$now" "$HELPER" snapshot >/dev/null
+	local history="${fixture_home}/.aidevops/.agent-workspace/observability/screen-time.jsonl"
+	local log_calls row_count timeout_check
+	log_calls=$(grep -c '^-g log$' "$call_log" || true)
+	row_count=$(wc -l <"$history" | tr -d ' ')
+	timeout_check=$(PYTHONPATH="$SCRIPTS_DIR" AIDEVOPS_PMSET_TIMEOUT_SECONDS=45 python3 -c 'import screen_time_macos_pmset as m; print(m.pmset_timeout())')
+	if [[ "$log_calls" != "1" || "$row_count" != "5" || "$timeout_check" != "45" ]]; then
+		fail "snapshot did not run single-pass pmset collection: log_calls=${log_calls} rows=${row_count} timeout=${timeout_check}"
+	fi
+	pass "snapshot collects pmset once for multi-day backfill and honours pmset timeout config"
+	return 0
+}
+
 main() {
 	local tmpdir
 	tmpdir=$(mktemp -d)
@@ -762,6 +813,7 @@ main() {
 	test_corrupt_core_data_and_history_paths_are_safe "$tmpdir" "$now"
 	test_screen_engine_sibling_modules_deploy_together "$tmpdir"
 	test_leading_zero_dates_and_malformed_profile_payload_are_safe "$tmpdir"
+	test_snapshot_collects_pmset_once_for_multiple_days "$tmpdir"
 	return 0
 }
 

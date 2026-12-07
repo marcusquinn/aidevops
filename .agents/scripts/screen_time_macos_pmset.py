@@ -18,6 +18,18 @@ HELD_DISPLAY_ASSERTION = re.compile(
 )
 
 
+DEFAULT_PMSET_TIMEOUT_SECONDS = 60
+
+
+def pmset_timeout():
+    raw = os.environ.get("AIDEVOPS_PMSET_TIMEOUT_SECONDS", "")
+    try:
+        value = int(raw)
+        return value if value > 0 else DEFAULT_PMSET_TIMEOUT_SECONDS
+    except ValueError:
+        return DEFAULT_PMSET_TIMEOUT_SECONDS
+
+
 def read_fixture(path):
     try:
         return Path(path).read_text(encoding="utf-8"), None
@@ -28,7 +40,7 @@ def read_fixture(path):
 def run_pmset(arguments):
     try:
         result = subprocess.run(  # nosec B603
-            ["pmset", *arguments], check=False, capture_output=True, text=True, timeout=15
+            ["pmset", *arguments], check=False, capture_output=True, text=True, timeout=pmset_timeout()
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return "", f"pmset-failed:{type(exc).__name__}"

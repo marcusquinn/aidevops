@@ -43,6 +43,7 @@ def scan_obs_source(db_path, entry, scan):
                 entry.update(rowid=0, rows={}, skipped=0)
             while entry["rowid"] < top:
                 if scan.expired():
+                    scan.incomplete_sources.append(f"{db_path.name} ({entry['rowid']}/{top})")
                     return True, False
                 low = entry["rowid"]
                 high = min(top, low + OBS_CHUNK_ROWS)

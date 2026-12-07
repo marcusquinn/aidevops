@@ -740,6 +740,60 @@ EOF
 	return 0
 }
 
+test_opencode_usage_upper_bound_and_incomplete_warning() {
+	local test_name="OpenCode upper bound skips full scan when obs dominates and incomplete session-time warns"
+	TEST_DIR=$(make_canonical_temp_dir) || return 1
+	local oc_db="${TEST_DIR}/opencode.db"
+	local stub_dir="${TEST_DIR}/stubs"
+	local err_file="${TEST_DIR}/session-err.log"
+	mkdir -p "$stub_dir"
+	sqlite3 "$oc_db" "CREATE TABLE message (session_id TEXT, data TEXT);
+		INSERT INTO message VALUES ('s1', '{\"role\":\"assistant\",\"modelID\":\"m1\",\"tokens\":{\"input\":10,\"output\":5,\"cache\":{\"read\":0,\"write\":0}},\"time\":{\"created\":1000,\"completed\":2000}}');
+		INSERT INTO message VALUES ('s1', '{\"role\":\"user\"}');"
+	cat >"${stub_dir}/contributor-activity-helper.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' '{"day":{"status":"incomplete","incomplete_sources":["opencode-archive.db (500/900)"]},"week":{"status":"incomplete"},"28d":{"status":"incomplete"},"year":{"status":"incomplete"}}'
+EOF
+	chmod +x "${stub_dir}/contributor-activity-helper.sh"
+
+	local result scan_marker="${TEST_DIR}/full-scan-called"
+	result=$(
+		unset _PROFILE_README_DATA_LIB_LOADED
+		# shellcheck source=../profile-readme-data-lib.sh
+		source "$SOURCE_DATA_LIB"
+		OPENCODE_DB_FILE="$oc_db"
+		OPENCODE_ARCHIVE_DB_FILE="${TEST_DIR}/missing-archive.db"
+		_profile_sqlite_read() {
+			printf 'called\n' >>"$scan_marker"
+			printf '%s\n' '[{"model":"m1","requests":1,"input_tokens":10,"output_tokens":5,"cache_read_tokens":0,"cache_write_tokens":0}]'
+			return 0
+		}
+		skipped=$(_get_model_usage_from_opencode 2)
+		if [[ -n "$skipped" || -e "$scan_marker" ]]; then
+			printf 'unexpected-scan:%s\n' "$skipped"
+			return 0
+		fi
+		scanned=$(_get_model_usage_from_opencode 1)
+		if [[ ! -f "$scan_marker" || "$(printf '%s' "$scanned" | jq -r '.[0].model')" != "m1" ]]; then
+			printf 'missing-scan:%s\n' "$scanned"
+			return 0
+		fi
+		SCRIPT_DIR="$stub_dir" AIDEVOPS_SESSION_TIME_STATE_FILE="${TEST_DIR}/state.json" \
+			_get_profile_session_times >/dev/null 2>"$err_file"
+		grep -Fq 'session-time collection incomplete (opencode-archive.db (500/900))' "$err_file" || {
+			printf 'missing-warn:%s\n' "$(cat "$err_file")"
+			return 0
+		}
+		printf '%s\n' ok
+	)
+	if [[ "$result" != "ok" ]]; then
+		print_result "$test_name" 1 "unexpected result: ${result}"
+		return 0
+	fi
+	print_result "$test_name" 0
+	return 0
+}
+
 test_archive_capture_python39_zip_compatibility() {
 	local test_name="publication archive capture supports Python 3.9 zip and rejects incomplete records"
 	TEST_DIR=$(make_canonical_temp_dir) || return 1
