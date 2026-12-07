@@ -11,7 +11,6 @@ Modes: plugin | agents | mcp | skills | all. Python 3.9+, standard library only.
 """
 
 import argparse
-import copy
 import importlib.util
 import json
 import os
@@ -21,7 +20,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 
 MARKER = "<!-- aidevops:antigravity:managed -->"
 PLUGIN_NAME = "aidevops"
@@ -39,42 +37,10 @@ TOOL_ORDER = ("read_file", "edit_file", "write_file", "run_command", "search_web
 MODEL_MAP = {"simple": "flash", "haiku": "flash", "standard": "inherit", "sonnet": "inherit",
              "thinking": "pro", "opus": "pro"}
 PRE_TOOL_MATCHER = "^(run_command|edit_file|write_file|read_file|search_marketplace|schedule|invoke_subagent|swarm)$"
-LAUNCHER = str(Path.home() / ".aidevops" / "agents" / "scripts" / "browser-mcp-launcher.sh")
-MCP_DEFAULTS = {
-    "context7": {"command": "npx", "args": ["-y", "@upstash/context7-mcp@latest"], "timeoutSeconds": 60},
-    "playwright": {"command": "bash", "timeoutSeconds": 60,
-                   "args": [LAUNCHER, "playwright", "npx", "-y", "@playwright/mcp@0.0.79",
-                            "--headless", "--isolated"]},
-    "shadcn": {"command": "npx", "args": ["-y", "shadcn@latest", "mcp"], "timeoutSeconds": 60},
-    "openapi-search": {"serverUrl": "https://openapi-mcp.openapisearch.com/mcp"},
-    "cloudflare-api": {"serverUrl": "https://mcp.cloudflare.com/mcp"},
-}
 SCRIPTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS / "lib"))
 
-
-def write_changed(path, text, default_mode=0o644):
-    """Atomically update an owned file, preserving mode and detecting races."""
-    original = path.read_bytes() if path.exists() else None
-    if original == text.encode():
-        return False
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix=".aidevops-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w") as output:
-            output.write(text)
-            output.flush()
-            os.fchmod(output.fileno(), path.stat().st_mode & 0o777 if path.exists() else default_mode)
-        if (path.read_bytes() if path.exists() else None) != original:
-            raise ValueError("destination changed concurrently; retry setup")
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
-    return True
-
-
-def json_text(data):
-    return json.dumps(data, indent=2) + "\n"
+from antigravity_files import install_mcp, json_text, write_changed  # noqa: E402
 
 
 def read_version(agents):
@@ -207,35 +173,6 @@ def install_agents(plugin_dir, agents):
     print(f"Antigravity: reconciled {len(expected)} custom agents")
 
 
-def reconcile_mcp(data):
-    """Add missing shared defaults disabled; never alter user entries or choices."""
-    desired = copy.deepcopy(data)
-    servers = desired.setdefault("mcpServers", {})
-    if not isinstance(servers, dict):
-        raise ValueError("mcpServers is not an object")
-    messages = []
-    for name, default in MCP_DEFAULTS.items():
-        if name not in servers:
-            servers[name] = dict(copy.deepcopy(default), disabled=True)
-            messages.append(f"{name}: added disabled; enable explicitly when needed")
-    return desired, messages
-
-
-def install_mcp(config_dir):
-    path = config_dir / "mcp_config.json"
-    text = path.read_text() if path.exists() else ""
-    data = json.loads(text) if text.strip() else {}
-    if not isinstance(data, dict):
-        raise ValueError("mcp_config.json is not a JSON object")
-    desired, messages = reconcile_mcp(data)
-    if desired == data:
-        print("Antigravity MCP configuration already reconciled")
-        return
-    for message in messages:
-        print(f"Antigravity: {message}")
-    write_changed(path, json_text(desired), default_mode=0o600)
-
-
 def load_codex_setup():
     spec = importlib.util.spec_from_file_location("codex_setup", SCRIPTS / "codex-setup.py")
     module = importlib.util.module_from_spec(spec)
@@ -274,6 +211,20 @@ def validate(plugin_dir):
     return True
 
 
+def _selected(mode, own_modes, feature):
+    """True when the mode covers this surface and its feature flag is not disabled."""
+    return mode in (*own_modes, "all") and os.environ.get(feature, "yes") != "no"
+
+
+def _run_plugin(args, plugin_dir):
+    """Install plugin files and/or agents for the mode; return validation success."""
+    if args.mode in ("plugin", "all"):
+        install_plugin(plugin_dir, args.agents, args.templates)
+    if args.mode in ("agents", "all"):
+        install_agents(plugin_dir, args.agents)
+    return args.skip_validate or validate(plugin_dir)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("plugin", "agents", "mcp", "skills", "all"))
@@ -284,19 +235,13 @@ def main(argv=None):
     parser.add_argument("--templates", type=Path, default=None)
     parser.add_argument("--skip-validate", action="store_true")
     args = parser.parse_args(argv)
-    enabled = os.environ.get
     plugin_dir = args.antigravity_config / "plugins" / PLUGIN_NAME
     ok = True
-    if args.mode in ("plugin", "agents", "all") and enabled("AIDEVOPS_FEATURE_ANTIGRAVITY_PLUGIN", "yes") != "no":
-        if args.mode in ("plugin", "all"):
-            install_plugin(plugin_dir, args.agents, args.templates)
-        if args.mode in ("agents", "all"):
-            install_agents(plugin_dir, args.agents)
-        if not args.skip_validate:
-            ok = validate(plugin_dir)
-    if args.mode in ("mcp", "all") and enabled("AIDEVOPS_FEATURE_ANTIGRAVITY_MCP", "yes") != "no":
+    if _selected(args.mode, ("plugin", "agents"), "AIDEVOPS_FEATURE_ANTIGRAVITY_PLUGIN"):
+        ok = _run_plugin(args, plugin_dir)
+    if _selected(args.mode, ("mcp",), "AIDEVOPS_FEATURE_ANTIGRAVITY_MCP"):
         install_mcp(args.antigravity_config)
-    if args.mode in ("skills", "all") and enabled("AIDEVOPS_FEATURE_COMMANDS_ANTIGRAVITY", "yes") != "no":
+    if _selected(args.mode, ("skills",), "AIDEVOPS_FEATURE_COMMANDS_ANTIGRAVITY"):
         install_skills(args.skills_home, args.agents)
     return 0 if ok else 1
 
