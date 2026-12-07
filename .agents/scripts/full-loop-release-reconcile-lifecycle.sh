@@ -774,7 +774,14 @@ _full_loop_release_reconcile_protected_state() {
 	local requested_pr="$2"
 	local tag_name="$3"
 	local mode="$4"
-	_version_manager_reconcile_protected_release_tag "$repo" "$tag_name" "$mode" || return 1
+	local protected_rc=0
+	# Public status stays read-only for the whole protected-state check (GH#41837).
+	if [[ "$mode" != "$_FULL_LOOP_RELEASE_MODE_RECONCILE" ]]; then
+		_FULL_LOOP_RELEASE_READ_ONLY=1
+	fi
+	_version_manager_reconcile_protected_release_tag "$repo" "$tag_name" "$mode" || protected_rc=$?
+	_FULL_LOOP_RELEASE_READ_ONLY=0
+	[[ "$protected_rc" -eq 0 ]] || return 1
 	case "$_VERSION_MANAGER_PROTECTED_RELEASE_RESULT" in
 	"$_VERSION_MANAGER_RELEASE_PR_MISSING")
 		[[ "$mode" == "$_FULL_LOOP_RELEASE_MODE_RECONCILE" ]] || return 8
