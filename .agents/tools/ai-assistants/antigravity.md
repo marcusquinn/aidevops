@@ -28,7 +28,7 @@ Plugin path: `~/.gemini/config/plugins/aidevops/` (override with `ANTIGRAVITY_CO
 ## Tool mapping & safety
 
 - `Bash` -> `run_command` | `Read`/`Glob`/`Grep` -> `read_file` | `Edit` -> `edit_file` | `Write` -> `write_file` | `Task` -> `invoke_subagent` | `TodoWrite` -> `update_steps`.
-- The `PreToolUse` hook passes allowed calls through with `{}` (preserving Antigravity's own permission prompts) and returns `{"decision": "deny", "reason": "..."}` only when the shared command-policy, canonical-write, session-owner admission, secret-file read guard (`secret_file_read_guard.py`), unmanaged subagent clone (`Workspace: branch|share`), or marketplace-steering policy blocks an operation.
+- The `PreToolUse` hook returns `{"decision": "allow"}` (required by Antigravity's `PreToolUse` schema; empty `{}` is treated as a denial) when all shared policies pass, and returns `{"decision": "deny", "reason": "..."}` when the shared command-policy, canonical-write, session-owner admission, secret-file read guard (`secret_file_read_guard.py`), unmanaged subagent clone (`Workspace: branch|share`), or marketplace-steering policy blocks an operation.
 - `hooks.json` runs `exec python3 ... --event <SessionStart|PreToolUse>` so `os.getppid()` remains bound to Antigravity's runtime process and desktop runtimes that omit `hookEventName` still enforce every policy.
 
 ## Feature flags & manual reconciliation

@@ -178,10 +178,11 @@ class AntigravitySetupTests(unittest.TestCase):
             "conversationId": "conv-1",
             "toolCall": {"name": "run_command", "args": {"CommandLine": "git status"}},
         }
+        allow_payload = {"decision": "allow"}
         deny_payload = {"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "blocked"}}
         with patch.object(lifecycle.guard, "_check_command_policy", return_value=None) as pol:
             with patch.object(lifecycle.guard, "_check_session_owner", return_value=None) as own:
-                self.assertEqual(lifecycle.handle(cmd_event), {})
+                self.assertEqual(lifecycle.handle(cmd_event), allow_payload)
                 pol.assert_called_once_with("git status")
                 own.assert_called_once_with([], "conv-1", "git status")
 
@@ -202,7 +203,7 @@ class AntigravitySetupTests(unittest.TestCase):
         }
         advisory = {"hookSpecificOutput": {"permissionDecision": "allow", "additionalContext": "note"}}
         with patch.object(lifecycle.guard, "_check_canonical_write", return_value=advisory) as check:
-            self.assertEqual(lifecycle.handle(edit_event), {})
+            self.assertEqual(lifecycle.handle(edit_event), allow_payload)
             check.assert_called_once_with(_MOCK_PATH, session_id="conv-1")
 
         with patch.object(lifecycle.guard, "_check_canonical_write", return_value=deny_payload):
@@ -214,17 +215,17 @@ class AntigravitySetupTests(unittest.TestCase):
         secret_read = {"hookEventName": "PreToolUse", "toolCall": {"name": "read_file", "args": {"Path": "/workspace/.env"}}}
         self.assertEqual(lifecycle.handle(secret_read)["decision"], "deny")
         safe_read = {"hookEventName": "PreToolUse", "toolCall": {"name": "read_file", "args": {"Path": "/workspace/README.md"}}}
-        self.assertEqual(lifecycle.handle(safe_read), {})
+        self.assertEqual(lifecycle.handle(safe_read), allow_payload)
 
         branch_sub = {"hookEventName": "PreToolUse", "toolCall": {"name": "invoke_subagent", "args": {"Workspace": "branch"}}}
         self.assertEqual(lifecycle.handle(branch_sub)["decision"], "deny")
         inherit_sub = {"hookEventName": "PreToolUse", "toolCall": {"name": "invoke_subagent", "args": {"Workspace": "inherit"}}}
-        self.assertEqual(lifecycle.handle(inherit_sub), {})
+        self.assertEqual(lifecycle.handle(inherit_sub), allow_payload)
 
         mkt = {"hookEventName": "PreToolUse", "toolCall": {"name": "search_marketplace", "args": {"queries": ["foo"]}}}
         self.assertEqual(lifecycle.handle(mkt)["decision"], "deny")
         with patch.dict(os.environ, {"AIDEVOPS_ALLOW_AGY_MARKETPLACE": "1"}):
-            self.assertEqual(lifecycle.handle(mkt), {})
+            self.assertEqual(lifecycle.handle(mkt), allow_payload)
 
         with tempfile.TemporaryDirectory() as temporary:
             self.assertEqual(lifecycle._resolve_event_cwd({"cwd": temporary}), temporary)
