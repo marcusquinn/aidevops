@@ -879,6 +879,135 @@ test_same_version_ancestor_refuses_global_activation() {
 	return 0
 }
 
+test_bundle_size_bytes_cached_without_repeat_du() {
+	local target_dir="$HOME/.aidevops/agents"
+	local active_root=""
+	local active_bundle=""
+	local manifest_bytes=""
+	local cached_bytes=""
+	local legacy_bundle="$HOME/.aidevops/runtime-bundles/legacy-size-cache"
+	local legacy_bytes=""
+	active_root=$(_runtime_bundle_resolve_root "$target_dir")
+	active_bundle="${active_root%/agents}"
+	manifest_bytes=$(_runtime_bundle_manifest_value "$active_bundle/manifest" bundle_size_bytes 2>/dev/null || printf '')
+	[[ "$manifest_bytes" =~ ^[0-9]+$ ]] || fail "manifest did not record numeric bundle_size_bytes"
+	pass "manifest records numeric bundle_size_bytes during staging"
+
+	cached_bytes=$(
+		du() { return 99; }
+		_runtime_bundle_size_bytes "$active_bundle"
+	) || fail "manifest-cached bundle_size_bytes unexpectedly invoked du"
+	assert_eq "$manifest_bytes" "$cached_bytes" "manifest-cached size avoids repeat du walk"
+
+	mkdir -p "$legacy_bundle/agents"
+	printf 'legacy-content\n' >"$legacy_bundle/agents/marker"
+	AIDEVOPS_RUNTIME_BUNDLE_PRUNE_DRY_RUN=1 _runtime_bundle_size_bytes "$legacy_bundle" >/dev/null || fail "dry-run size lookup failed"
+	[[ ! -e "$legacy_bundle/.size-bytes" ]] || fail "dry-run size lookup must not write .size-bytes sidecar"
+	pass "dry-run size lookup stays read-only"
+
+	legacy_bytes=$(_runtime_bundle_size_bytes "$legacy_bundle") || fail "legacy bundle size measurement failed"
+	[[ -f "$legacy_bundle/.size-bytes" ]] || fail "legacy bundle did not persist .size-bytes sidecar"
+	cached_bytes=$(
+		du() { return 99; }
+		_runtime_bundle_size_bytes "$legacy_bundle"
+	) || fail "sidecar-cached legacy size unexpectedly invoked du"
+	assert_eq "$legacy_bytes" "$cached_bytes" "sidecar-cached legacy size avoids repeat du walk"
+	rm -rf "$legacy_bundle"
+	return 0
+}
+
+test_prune_runs_outside_transition_lock_and_sweeps_abandoned_pruning() {
+	local target_dir="$HOME/.aidevops/agents"
+	local bundles_dir="$HOME/.aidevops/runtime-bundles"
+	local dead_pruning="$bundles_dir/.pruning.dead-bundle.99999999"
+	local live_pruning="$bundles_dir/.pruning.live-bundle.$$"
+	local lock_probe_file="$TEST_ROOT/prune-lock-probe"
+	local lock_free_during_prune=""
+
+	write_fake_revision "27.0.0" "outside-lock-prune"
+	stage_revision "$target_dir"
+	rm -f "$lock_probe_file"
+	(
+		_runtime_bundle_prune() {
+			if aidevops_runtime_transition_lock_acquire; then
+				aidevops_runtime_transition_lock_release
+				printf 'unlocked' >"$lock_probe_file"
+			else
+				printf 'locked' >"$lock_probe_file"
+			fi
+			return 0
+		}
+		_runtime_bundle_activate "$target_dir" "$_AIDEVOPS_STAGED_BUNDLE_DIR"
+	) || fail "activation failed while probing transition lock release before prune"
+	lock_free_during_prune=$(cat "$lock_probe_file" 2>/dev/null || printf '')
+	assert_eq "unlocked" "$lock_free_during_prune" "runtime transition lock is released before pruning runs"
+
+	mkdir -p "$dead_pruning/agents" "$live_pruning/agents"
+	printf 'dead\n' >"$dead_pruning/agents/marker"
+	printf 'live\n' >"$live_pruning/agents/marker"
+	_runtime_bundle_prune_staging "$bundles_dir" || fail "abandoned pruning sweep failed"
+	[[ ! -d "$dead_pruning" ]] || fail "abandoned .pruning.* directory with dead PID was not swept"
+	[[ -d "$live_pruning" ]] || fail "live .pruning.* directory was unexpectedly removed"
+	rm -rf "$live_pruning"
+	pass "abandoned .pruning.* directories sweep only after creator PID exits"
+	return 0
+}
+
+test_prepare_deploy_target_skips_backup_for_symlinked_runtime_bundle() {
+	local target_dir="$HOME/.aidevops/agents"
+	local legacy_dir="$TEST_ROOT/legacy-home/.aidevops/agents"
+	local backup_marker="$TEST_ROOT/backup-called"
+
+	rm -f "$backup_marker"
+	(
+		create_backup_with_rotation() {
+			printf 'called' >"$backup_marker"
+			return 0
+		}
+		_warn_deployed_script_drift() { return 0; }
+		_prepare_agents_deploy_target "$FAKE_REPO" "$FAKE_REPO/.agents" "$target_dir" >/dev/null
+	) || fail "prepare target failed on symlinked runtime bundle"
+	[[ ! -e "$backup_marker" ]] || fail "symlinked runtime bundle unexpectedly triggered redundant agents-backups copy"
+	pass "symlinked runtime bundle skips redundant agents-backups copy"
+
+	mkdir -p "$legacy_dir"
+	rm -f "$backup_marker"
+	(
+		create_backup_with_rotation() {
+			printf 'called' >"$backup_marker"
+			return 0
+		}
+		_warn_deployed_script_drift() { return 0; }
+		_prepare_agents_deploy_target "$FAKE_REPO" "$FAKE_REPO/.agents" "$legacy_dir" >/dev/null
+	) || fail "prepare target failed on legacy directory"
+	[[ -f "$backup_marker" ]] || fail "legacy non-symlink directory did not trigger agents-backups snapshot"
+	pass "legacy non-symlink directory still creates agents-backups snapshot"
+	return 0
+}
+
+test_stage_clones_unchanged_node_modules_without_npm_ci() {
+	local cur_dir="$TEST_ROOT/nm-current"
+	local same_dir="$TEST_ROOT/nm-same"
+	local diff_dir="$TEST_ROOT/nm-diff"
+	mkdir -p "$cur_dir/node_modules/pkg" "$same_dir" "$diff_dir"
+	printf '{"name":"agents"}\n' >"$cur_dir/package.json"
+	printf '{"lockfileVersion":3,"v":1}\n' >"$cur_dir/package-lock.json"
+	printf 'export const ok = true;\n' >"$cur_dir/node_modules/pkg/index.mjs"
+	cp "$cur_dir/package.json" "$same_dir/package.json"
+	cp "$cur_dir/package-lock.json" "$same_dir/package-lock.json"
+	cp "$cur_dir/package.json" "$diff_dir/package.json"
+	printf '{"lockfileVersion":3,"v":2}\n' >"$diff_dir/package-lock.json"
+
+	_runtime_bundle_reuse_node_modules "$cur_dir" "$same_dir"
+	[[ -f "$same_dir/node_modules/pkg/index.mjs" ]] || fail "unchanged lockfile did not reuse node_modules"
+	pass "unchanged package.json and lockfile reuse active bundle node_modules"
+
+	_runtime_bundle_reuse_node_modules "$cur_dir" "$diff_dir"
+	[[ ! -e "$diff_dir/node_modules" ]] || fail "changed lockfile unexpectedly cloned stale node_modules"
+	pass "changed package-lock.json forces fresh dependency install"
+	return 0
+}
+
 main() {
 	TEST_ROOT=$(mktemp -d)
 	trap cleanup EXIT
@@ -917,6 +1046,10 @@ main() {
 	test_same_version_ancestor_refuses_global_activation
 	test_source_access_broker_compatibility
 	test_source_access_failure_preserves_runtime_state
+	test_bundle_size_bytes_cached_without_repeat_du
+	test_prune_runs_outside_transition_lock_and_sweeps_abandoned_pruning
+	test_prepare_deploy_target_skips_backup_for_symlinked_runtime_bundle
+	test_stage_clones_unchanged_node_modules_without_npm_ci
 
 	printf 'Results: %s checks passed\n' "$TESTS_RUN"
 	return 0

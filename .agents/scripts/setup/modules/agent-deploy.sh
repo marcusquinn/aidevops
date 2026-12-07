@@ -1052,14 +1052,26 @@ _prepare_agents_deploy_target() {
 	fi
 
 	# Create backup if target exists (with rotation).
-	# Skip when the deployed SHA matches the current HEAD — nothing changed on
-	# disk, so there is nothing worth backing up (t3221: steady-state perf).
+	# Skip when the deployed SHA matches the current HEAD (t3221) or when
+	# target_dir is already a symlink into runtime-bundles/, which preserves
+	# immutable rollback targets without duplicating 11k+ files into
+	# agents-backups/ (GH#41862).
 	if [[ -d "$target_dir" ]]; then
-		local cur_sha dep_sha
+		local cur_sha dep_sha bundles_prefix resolved_target
 		cur_sha=$(git -C "$repo_dir" rev-parse HEAD 2>/dev/null || echo "")
 		dep_sha=$(cat "${HOME}/.aidevops/.deployed-sha" 2>/dev/null || echo "")
+		bundles_prefix=""
+		resolved_target=""
+		if [[ -L "$target_dir" && -d "${target_dir%/*}/runtime-bundles" ]]; then
+			bundles_prefix=$(cd "${target_dir%/*}/runtime-bundles" 2>/dev/null && pwd -P) || bundles_prefix=""
+			if [[ -n "$bundles_prefix" ]]; then
+				resolved_target=$(cd "$target_dir" 2>/dev/null && pwd -P) || resolved_target=""
+			fi
+		fi
 		if [[ -n "$cur_sha" && -n "$dep_sha" && "$cur_sha" == "$dep_sha" ]]; then
 			print_info "No changes since last deploy (${cur_sha:0:8}) — skipping backup"
+		elif [[ -L "$target_dir" && -n "$bundles_prefix" && "$resolved_target" == "$bundles_prefix"/* ]]; then
+			print_info "Runtime bundle already provides immutable rollback target — skipping redundant agents-backups copy"
 		else
 			create_backup_with_rotation "$target_dir" "agents"
 		fi

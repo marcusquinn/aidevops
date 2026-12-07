@@ -258,6 +258,7 @@ _runtime_bundle_write_manifest() {
 	local framework_version="$_AIDEVOPS_BUNDLE_UNKNOWN"
 	local git_sha="$_AIDEVOPS_BUNDLE_UNKNOWN"
 	local file_count="0"
+	local bundle_size_bytes=""
 	local missing_sha="missing"
 	local cli_sha="$missing_sha"
 	local plugin_entry_sha="$missing_sha"
@@ -274,6 +275,7 @@ _runtime_bundle_write_manifest() {
 		git_sha=$(git -C "$repo_dir" rev-parse HEAD 2>/dev/null || printf '%s' "$_AIDEVOPS_BUNDLE_UNKNOWN")
 	fi
 	file_count=$(_count_deployed_agent_files "$agents_root")
+	bundle_size_bytes=$(_runtime_bundle_measure_size_bytes "$bundle_dir" 2>/dev/null || printf '')
 	[[ -f "$agents_root/aidevops.sh" ]] && cli_sha=$(_runtime_bundle_sha256_file "$agents_root/aidevops.sh")
 	if [[ -f "$agents_root/plugins/opencode-aidevops/index.mjs" ]]; then
 		plugin_entry_sha=$(_runtime_bundle_sha256_file "$agents_root/plugins/opencode-aidevops/index.mjs")
@@ -296,6 +298,9 @@ _runtime_bundle_write_manifest() {
 		printf 'cli_compatibility=%s\n' "$framework_version"
 		printf 'git_sha=%s\n' "$git_sha"
 		printf 'agents_file_count=%s\n' "$file_count"
+		if [[ -n "$bundle_size_bytes" ]]; then
+			printf 'bundle_size_bytes=%s\n' "$bundle_size_bytes"
+		fi
 		printf 'cli_sha256=%s\n' "$cli_sha"
 		printf 'plugin_entry_sha256=%s\n' "$plugin_entry_sha"
 		printf 'plugin_v2_entry_sha256=%s\n' "$plugin_v2_entry_sha"
@@ -524,6 +529,7 @@ _runtime_bundle_stage() {
 			rm -rf "$bundle_dir"
 			return 1
 		}
+		_runtime_bundle_reuse_node_modules "$current_root" "$bundle_dir/agents"
 	fi
 	local user_root="" physical_bundles_dir=""
 	user_root=$(_runtime_bundle_user_state_root "$target_dir")
@@ -586,7 +592,30 @@ _runtime_bundle_switch_link() {
 	return 0
 }
 
-_runtime_bundle_size_bytes() {
+# GH#41862: clone unchanged root node_modules from the currently active bundle
+# before _deploy_agents_post_copy so _install_agent_runtime_deps skips a fresh
+# npm ci when package.json and package-lock.json are byte-identical.
+_runtime_bundle_reuse_node_modules() {
+	local current_root="$1"
+	local candidate_root="$2"
+	[[ -d "$current_root/node_modules" && ! -L "$current_root/node_modules" ]] || return 0
+	[[ ! -e "$candidate_root/node_modules" && ! -L "$candidate_root/node_modules" ]] || return 0
+	[[ -f "$current_root/package.json" && -f "$candidate_root/package.json" ]] || return 0
+	[[ -f "$current_root/package-lock.json" && -f "$candidate_root/package-lock.json" ]] || return 0
+	cmp -s "$current_root/package.json" "$candidate_root/package.json" || return 0
+	cmp -s "$current_root/package-lock.json" "$candidate_root/package-lock.json" || return 0
+	if cp -cR "$current_root/node_modules" "$candidate_root/node_modules" 2>/dev/null; then
+		return 0
+	fi
+	rm -rf "$candidate_root/node_modules"
+	if cp -a "$current_root/node_modules" "$candidate_root/node_modules" 2>/dev/null; then
+		return 0
+	fi
+	rm -rf "$candidate_root/node_modules"
+	return 0
+}
+
+_runtime_bundle_measure_size_bytes() {
 	local bundle_dir="$1"
 	local size_kib=""
 	size_kib=$(LC_ALL=C du -sk "$bundle_dir" 2>/dev/null | cut -f1) || return 1
@@ -594,6 +623,46 @@ _runtime_bundle_size_bytes() {
 	'' | *[!0-9]*) return 1 ;;
 	esac
 	printf '%s' "$((size_kib * 1024))"
+	return 0
+}
+
+_runtime_bundle_size_bytes() {
+	local bundle_dir="$1"
+	local cached=""
+	local size_bytes=""
+	local cache_file="$bundle_dir/.size-bytes"
+	local cache_tmp=""
+
+	if [[ -r "$bundle_dir/manifest" ]]; then
+		cached=$(_runtime_bundle_manifest_value "$bundle_dir/manifest" bundle_size_bytes 2>/dev/null || :)
+		case "$cached" in
+		'' | *[!0-9]*) ;;
+		*)
+			printf '%s' "$cached"
+			return 0
+			;;
+		esac
+	fi
+	if [[ -r "$cache_file" ]]; then
+		IFS= read -r cached <"$cache_file" || cached=""
+		case "$cached" in
+		'' | *[!0-9]*) ;;
+		*)
+			printf '%s' "$cached"
+			return 0
+			;;
+		esac
+	fi
+	size_bytes=$(_runtime_bundle_measure_size_bytes "$bundle_dir") || return 1
+	if [[ "${AIDEVOPS_RUNTIME_BUNDLE_PRUNE_DRY_RUN:-0}" != "1" && -d "$bundle_dir" && -w "$bundle_dir" && "${bundle_dir##*/}" != .staging.* && "${bundle_dir##*/}" != .pruning.* ]]; then
+		cache_tmp="${cache_file}.tmp.$$"
+		if printf '%s\n' "$size_bytes" >"$cache_tmp" 2>/dev/null; then
+			mv -f "$cache_tmp" "$cache_file" 2>/dev/null || rm -f "$cache_tmp"
+		else
+			rm -f "$cache_tmp"
+		fi
+	fi
+	printf '%s' "$size_bytes"
 	return 0
 }
 
@@ -686,6 +755,74 @@ _runtime_bundle_prune_staging() {
 			printf 'removed\t%s\t%s bytes\tabandoned staging\n' "$staging_name" "$staging_bytes"
 		fi
 	done
+	# GH#41862: sweep abandoned `.pruning.<bundle-id>.<pid>` directories if a
+	# previous pruner was killed after atomic rename and before rm -rf finished.
+	local pruning_dir=""
+	local pruning_name=""
+	local pruning_pid=""
+	for pruning_dir in "$bundles_dir"/.pruning.*; do
+		[[ -d "$pruning_dir" && ! -L "$pruning_dir" ]] || continue
+		pruning_name="${pruning_dir##*/}"
+		pruning_pid="${pruning_name##*.}"
+		case "$pruning_pid" in
+		'' | *[!0-9]*) continue ;;
+		esac
+		if kill -0 "$pruning_pid" 2>/dev/null || [[ -d "/proc/$pruning_pid" ]] || ps -p "$pruning_pid" >/dev/null 2>&1; then
+			continue
+		fi
+		if [[ "${AIDEVOPS_RUNTIME_BUNDLE_PRUNE_DRY_RUN:-0}" == "1" ]]; then
+			printf 'would remove\t%s\t0 bytes\tabandoned pruning\n' "$pruning_name"
+			continue
+		fi
+		rm -rf "$pruning_dir" || return 1
+		if [[ "${AIDEVOPS_RUNTIME_BUNDLE_PRUNE_VERBOSE:-0}" == "1" ]]; then
+			printf 'removed\t%s\t0 bytes\tabandoned pruning\n' "$pruning_name"
+		fi
+	done
+	return 0
+}
+
+# Re-check protected roots and leases under the lease-publication lock so
+# a concurrent activation or lease published in the gap cannot be orphaned,
+# then atomically rename to `.pruning.*` and release the lock BEFORE rm -rf
+# so slow APFS deletion never holds locks (GH#41862).
+# Returns: 0 evicted, 2 skipped (protected/leased/lock unavailable), 1 error.
+_runtime_bundle_evict_candidate() {
+	local bundles_dir="$1"
+	local candidate_dir="$2"
+	local pinned_root="$3"
+	local bundle_bytes="$4"
+	local parent_dir="${bundles_dir%/*}"
+	local live_candidate_root=""
+	local live_active_root=""
+	local live_previous_root=""
+	local pruning_target=""
+
+	_runtime_bundle_lease_lock_available || return 2
+	aidevops_runtime_bundle_lease_lock_acquire "$bundles_dir" || return 2
+	live_candidate_root=$(cd "$candidate_dir/agents" 2>/dev/null && pwd -P) || live_candidate_root=""
+	live_active_root=$(_runtime_bundle_resolve_root "$parent_dir/agents" 2>/dev/null || printf '')
+	live_previous_root=$(_runtime_bundle_resolve_root "$parent_dir/previous-runtime-bundle" 2>/dev/null || printf '')
+	if [[ -n "$live_candidate_root" ]] && [[ "$live_candidate_root" == "$live_active_root" || "$live_candidate_root" == "$live_previous_root" || "$live_candidate_root" == "$pinned_root" ]]; then
+		aidevops_runtime_bundle_lease_lock_release
+		return 2
+	fi
+	if _runtime_bundle_has_live_lease "$bundles_dir/.leases/${candidate_dir##*/}"; then
+		aidevops_runtime_bundle_lease_lock_release
+		return 2
+	fi
+	pruning_target="$bundles_dir/.pruning.${candidate_dir##*/}.$$"
+	if ! mv "$candidate_dir" "$pruning_target"; then
+		aidevops_runtime_bundle_lease_lock_release
+		return 1
+	fi
+	aidevops_runtime_bundle_lease_lock_release
+	if ! rm -rf "$pruning_target"; then
+		return 1
+	fi
+	if [[ "${AIDEVOPS_RUNTIME_BUNDLE_PRUNE_VERBOSE:-0}" == "1" ]]; then
+		printf 'removed\t%s\t%s bytes\n' "${candidate_dir##*/}" "$bundle_bytes"
+	fi
 	return 0
 }
 
@@ -709,6 +846,7 @@ _runtime_bundle_prune() {
 	local total_bytes=0
 	local bytes_known=1
 	local should_remove=0
+	local evict_rc=0
 
 	retention_seconds=$(_runtime_bundle_numeric_limit "${AIDEVOPS_RUNTIME_BUNDLE_RETENTION_SECONDS:-2592000}" 2592000)
 	max_count=$(_runtime_bundle_numeric_limit "${AIDEVOPS_RUNTIME_BUNDLE_MAX_COUNT:-30}" 30)
@@ -759,22 +897,13 @@ _runtime_bundle_prune() {
 			total_bytes=$((total_bytes - bundle_bytes))
 			continue
 		fi
-		# Re-check the lease and delete under the lease-publication lock so a
-		# lease published in the gap cannot be orphaned. Without the lock,
-		# skip deletion rather than risk the race.
-		_runtime_bundle_lease_lock_available || continue
-		aidevops_runtime_bundle_lease_lock_acquire "$bundles_dir" || continue
-		if _runtime_bundle_has_live_lease "$bundles_dir/.leases/${candidate_dir##*/}"; then
-			aidevops_runtime_bundle_lease_lock_release
+		evict_rc=0
+		_runtime_bundle_evict_candidate "$bundles_dir" "$candidate_dir" "$pinned_root" "$bundle_bytes" || evict_rc=$?
+		if [[ "$evict_rc" -eq 2 ]]; then
 			continue
 		fi
-		rm -rf "$candidate_dir" || {
-			aidevops_runtime_bundle_lease_lock_release
-			return 1
-		}
-		aidevops_runtime_bundle_lease_lock_release
-		if [[ "${AIDEVOPS_RUNTIME_BUNDLE_PRUNE_VERBOSE:-0}" == "1" ]]; then
-			printf 'removed\t%s\t%s bytes\n' "${candidate_dir##*/}" "$bundle_bytes"
+		if [[ "$evict_rc" -ne 0 ]]; then
+			return "$evict_rc"
 		fi
 		total_count=$((total_count - 1))
 		total_bytes=$((total_bytes - bundle_bytes))
@@ -790,14 +919,12 @@ _runtime_bundle_activate_locked() {
 	local target_dir="$1"
 	local bundle_dir="$2"
 	local agents_root=""
-	local bundles_dir=""
 	local parent_dir="${target_dir%/*}"
 	local previous_link="$parent_dir/previous-runtime-bundle"
 	local previous_root=""
 	local legacy_dir=""
 	local stale_reason=""
 	agents_root=$(_runtime_bundle_resolve_root "$bundle_dir/agents") || return 1
-	bundles_dir=$(cd "${bundle_dir%/*}" && pwd -P) || return 1
 
 	# Recheck the actual staged bytes under the activation lock before any link,
 	# legacy-directory, previous-bundle or deployment-stamp mutation.
@@ -851,7 +978,6 @@ _runtime_bundle_activate_locked() {
 		ln -s "$previous_root" "$previous_tmp" && _runtime_bundle_replace_link "$previous_tmp" "$previous_link" || rm -f "$previous_tmp"
 	fi
 	_AIDEVOPS_ACTIVE_BUNDLE_ROOT="$agents_root"
-	_runtime_bundle_prune "$bundles_dir" "$agents_root" "$previous_root"
 	return 0
 }
 
@@ -859,6 +985,7 @@ _runtime_bundle_activate() {
 	local target_dir="$1"
 	local bundle_dir="$2"
 	local activate_rc=0
+	local bundles_dir=""
 	_AIDEVOPS_ACTIVE_BUNDLE_ROOT=""
 	_AIDEVOPS_PREVIOUS_BUNDLE_ROOT=""
 	_AIDEVOPS_PREVIOUS_DEPLOYED_SHA=""
@@ -882,6 +1009,14 @@ _runtime_bundle_activate() {
 		fi
 	fi
 	aidevops_runtime_transition_lock_release
-	[[ "$activate_rc" -eq 0 ]] || return "$activate_rc"
+	if [[ "$activate_rc" -ne 0 ]]; then
+		return "$activate_rc"
+	fi
+	# GH#41862: prune expired/excess bundles AFTER releasing the global runtime
+	# transition lock so slow APFS metadata walks and deletions never block
+	# concurrent activations or session startups.
+	if bundles_dir=$(cd "${bundle_dir%/*}" 2>/dev/null && pwd -P); then
+		_runtime_bundle_prune "$bundles_dir" "$_AIDEVOPS_ACTIVE_BUNDLE_ROOT" "$_AIDEVOPS_PREVIOUS_BUNDLE_ROOT" || true
+	fi
 	return 0
 }
