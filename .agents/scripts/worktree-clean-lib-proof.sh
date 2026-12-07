@@ -160,11 +160,24 @@ _clean_repo_slug() {
 	remote_url=$(git remote get-url origin 2>/dev/null || true)
 	[[ -z "$remote_url" ]] && return 1
 	remote_url="${remote_url%.git}"
-	remote_url="${remote_url#git@github.com:}"
-	remote_url="${remote_url#https://github.com/}"
-	remote_url="${remote_url#http://github.com/}"
-	[[ "$remote_url" == */* ]] || return 1
-	printf '%s\n' "$remote_url"
+	remote_url="${remote_url%/}"
+	# Accept only github.com origins: scp-style, ssh://, and http(s):// with
+	# optional userinfo (never printed). Anything else has no GitHub proof.
+	local slug=""
+	case "$remote_url" in
+	git@github.com:*) slug="${remote_url#git@github.com:}" ;;
+	ssh://git@github.com/*) slug="${remote_url#ssh://git@github.com/}" ;;
+	http://* | https://*)
+		local rest="${remote_url#*://}"
+		local authority="${rest%%/*}"
+		[[ "$rest" == */* ]] || return 1
+		[[ "${authority##*@}" == "github.com" ]] || return 1
+		slug="${rest#*/}"
+		;;
+	*) return 1 ;;
+	esac
+	[[ "$slug" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
+	printf '%s\n' "$slug"
 	return 0
 }
 
