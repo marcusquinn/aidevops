@@ -92,17 +92,19 @@ def idle_windows(mode: str = NORMAL) -> dict[str, int]:
     return {shape.reason: shape.window(mode) for shape in SHAPES}
 
 
-def idle_shape(name: str, slug: str) -> tuple[Shape, int | None] | None:
+def idle_shape(name: str, slug: str, mode: str = NORMAL) -> tuple[Shape, int | None] | None:
     """The idle shape a worktree name has and the number it judges, or None.
 
     Anchored on the origin's repository name, so a tree that merely mentions a
-    review or worker shape later in its name is not one.
+    review or worker shape later in its name is not one. The returned shape's
+    ``seconds`` is its window for ``mode`` (``Shape.window``, GH#41728).
     """
     repo = re.escape(slug.rsplit("/", 1)[-1].lower())
     for shape in SHAPES:
         match = re.match(shape.pattern.format(repo=repo), name.lower())
         if match:
-            return shape, int(match.group(1)) if shape.kind else None
+            return (replace(shape, seconds=shape.window(mode)),
+                    int(match.group(1)) if shape.kind else None)
     return None
 
 
@@ -158,23 +160,22 @@ def _never_merged() -> str | None:
     return None
 
 
-def unfinished(path: Path, found: list[tuple[str, int]], slug: str,
+def unfinished(path: Path, found: list[tuple[str, int]],
+               match: tuple[Shape, int | None] | None,
                reference_finished: Callable[[str, int], tuple[bool, str]],
                merged: Callable[[], str | None] = _never_merged,
-               *, mode: str = NORMAL) -> tuple[str | None, str]:
+               ) -> tuple[str | None, str]:
     """Name the first unfinished reference, or how the work counts as finished.
 
-    An idle shape is judged by its own reference alone; one confirmed open, or
-    absent for the unreferenced shape, qualifies once idle for its threshold
-    (``Shape.window`` for ``mode``, GH#41728).
+    ``match`` is ``idle_shape`` for this tree, already windowed for the pass's
+    idle mode (GH#41728). An idle shape is judged by its own reference alone;
+    one confirmed open, or absent for the unreferenced shape, qualifies once
+    idle for its threshold.
     A worker tree whose issue is confirmed open is finished at once when
     ``merged`` names a merged-attempt proof (GH#41729). Every later evidence
     check still applies to it.
     """
-    match = idle_shape(path.name, slug)
     shape, own = match if match else (None, None)
-    if shape is not None:
-        shape = replace(shape, seconds=shape.window(mode))
     if shape is not None and shape.kind is None:
         quiet = not found and still_idle(path, shape.seconds)
         return (None, shape.reason) if quiet else ("reference-unknown", "")

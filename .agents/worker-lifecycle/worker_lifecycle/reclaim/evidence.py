@@ -216,7 +216,7 @@ def derives_references(path: Path, slug: str) -> bool:
     return not references(path.name) and not (shape and shape[0].kind is None)
 
 def evidence(path: Path, owner: OwnerCheck | None, cache: dict,
-             *, timeout: int = 60, idle_mode: str = NORMAL) -> dict:
+             timeout: int = 60, idle_mode: str = NORMAL) -> dict:
     """Decide one worktree, reporting the first missing proof as the reason.
 
     ``idle_mode`` selects the idle-shape windows (``review.Shape.window``):
@@ -255,9 +255,9 @@ def evidence(path: Path, owner: OwnerCheck | None, cache: dict,
     if reason is None:
         query = Query(verdict["repository"], cache, timeout)
         reason, finished = unfinished(
-            path, found, query.slug, partial(reference_finished, query=query),
-            partial(attempt_proof, path, query.slug, query.cache, query.timeout),
-            mode=idle_mode)
+            path, found, idle_shape(path.name, query.slug, idle_mode),
+            partial(reference_finished, query=query),
+            partial(attempt_proof, path, query.slug, query.cache, query.timeout))
     verdict["aged"] = "repository" in verdict and aged(path)
     if verdict["aged"] and (reason is not None or finished in IDLE_REASONS):
         reason, finished = None, AGED.reason
