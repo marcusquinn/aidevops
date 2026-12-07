@@ -935,7 +935,28 @@ jobs:
         git ls-files '.agents/scripts/tests/test-pulse-merge-*.sh' \
           '.agents/scripts/tests/test-pulse-merge-*.py' \
           '.agents/scripts/tests/test-full-loop-merge.sh' |
-          grep -Ev -- '-(cases|mocks)\.sh$' >"${log_dir}/suites.txt"
+          grep -Ev -- '-(cases|mocks)\.sh$' >"${log_dir}/suites.raw.txt"
+        # Schedule the heaviest suites first (LPT) so long-running/sleep fixtures
+        # overlap from t=0 instead of straggling alphabetically at the tail.
+        heavy_suites=(
+          ".agents/scripts/tests/test-pulse-merge-routine-timeout.sh"
+          ".agents/scripts/tests/test-full-loop-merge.sh"
+          ".agents/scripts/tests/test-pulse-merge-ci-repair-routing.sh"
+          ".agents/scripts/tests/test-pulse-merge-fix-worker-dispatch.sh"
+        )
+        : >"${log_dir}/suites.txt"
+        : >"${log_dir}/heavy.txt"
+        for heavy in "${heavy_suites[@]}"; do
+          if grep -Fxq -- "$heavy" "${log_dir}/suites.raw.txt"; then
+            printf '%s\n' "$heavy" >>"${log_dir}/suites.txt"
+            printf '%s\n' "$heavy" >>"${log_dir}/heavy.txt"
+          fi
+        done
+        if [[ -s "${log_dir}/heavy.txt" ]]; then
+          grep -Fxvf "${log_dir}/heavy.txt" "${log_dir}/suites.raw.txt" >>"${log_dir}/suites.txt" || true
+        else
+          cat "${log_dir}/suites.raw.txt" >>"${log_dir}/suites.txt"
+        fi
         run_suite() {
           local suite="$1"
           local name="${suite##*/}"
