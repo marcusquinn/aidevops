@@ -1163,8 +1163,16 @@ _recover_interactive_pr_work_issue() {
 	# Do not overwrite concurrent body edits, new commits or newly applied holds.
 	live_meta=$(gh pr view "$pr_number" --repo "$repo_slug" --json state,author,labels,body,url,headRefOid) || { _interactive_draft_handover_refused "$pr_number" "$repo_slug" pr-recheck-unavailable; return 1; }
 	[[ "$(printf '%s' "$meta" | jq -Sc .)" == "$(printf '%s' "$live_meta" | jq -Sc .)" ]] || { _interactive_draft_handover_refused "$pr_number" "$repo_slug" pr-changed-during-recovery; return 1; }
+	local pr_body="" existing_closing=""
+	pr_body=$(printf '%s' "$meta" | jq -r '.body // ""')
+	# GH#41966: idempotency guard — do not append duplicate Resolves #N when
+	# the PR body already carries a closing keyword targeting this issue.
+	if existing_closing=$(_extract_linked_issue "$pr_number" "$repo_slug" "$pr_body") && [[ "$existing_closing" == "$issue" ]]; then
+		printf '%s' "$issue"
+		return 0
+	fi
 	body_file=$(mktemp) || { _interactive_draft_handover_refused "$pr_number" "$repo_slug" linkage-tempfile-failed; return 1; }
-	printf '%s\n\nResolves #%s\n' "$(printf '%s' "$meta" | jq -r '.body // ""')" "$issue" >"$body_file"
+	printf '%s\n\nResolves #%s\n' "$pr_body" "$issue" >"$body_file"
 	local edit_rc=0
 	gh_pr_edit_safe "$pr_number" --repo "$repo_slug" --body-file "$body_file" >/dev/null || edit_rc=$?
 	rm -f "$body_file"

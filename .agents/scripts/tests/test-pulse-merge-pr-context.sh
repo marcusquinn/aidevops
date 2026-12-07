@@ -681,6 +681,102 @@ test_orphan_tracking_recovery() {
 	return 0
 }
 
+test_orphan_tracking_recovery_idempotent_closing_link() {
+	local keyword="" rc=0
+	for keyword in "Resolves #456" "closes #456" "Fixes #456"; do
+		rc=0
+		(
+			install_stubs
+			: >"$GH_CALL_LOG"
+			: >"$LOGFILE"
+			export AIDEVOPS_MERGE_VERDICT_DIR="${TEST_ROOT}/verdicts"
+			export AIDEVOPS_MERGE_VERDICT_TTL_S=0
+			export AIDEVOPS_INTERACTIVE_PR_HANDOVER_MODE=enforce
+			export DRY_RUN=0
+			local fn_src=""
+			fn_src=$(awk '/^_gh_pr_body_closing_issues\(\) \{/,/^}$/ { print }' "${SCRIPT_DIR}/../gh-closing-reference-lib.sh")
+			eval "$fn_src"
+			fn_src=$(awk '/^_extract_linked_issue\(\) \{/,/^}$/ { print }' "${SCRIPT_DIR}/../pulse-merge.sh")
+			eval "$fn_src"
+			local current_body="Original body"$'\n\n'"${keyword}"
+			_extract_pr_work_issue() { printf '456'; return 0; }
+			_interactive_pr_is_stale() { return 0; }
+			gh() {
+				local args="$*"
+				printf 'gh %s\n' "$args" >>"$GH_CALL_LOG"
+				case "$args" in
+				'pr view '*)
+					jq -n --arg body "$current_body" '{state:"OPEN",author:{login:"maintainer"},labels:[{name:"origin:interactive"}],body:$body,url:"source-pr",headRefOid:"abc123"}'
+					;;
+				*issues/456*)
+					jq -n '{state:"open",body:"<!-- pulse-interactive-tracking:123 -->",user:{login:"maintainer"}}'
+					;;
+				*) return 1 ;;
+				esac
+			}
+			gh_pr_edit_safe() {
+				printf 'edit %s\n' "$*" >>"$GH_CALL_LOG"
+				return 0
+			}
+			local result="" result_rc=0
+			result=$(_recover_interactive_pr_work_issue 123 owner/repo) || result_rc=$?
+			[[ "$result_rc" -eq 0 && "$result" == 456 ]] || exit 1
+			! grep -q '^edit ' "$GH_CALL_LOG" || exit 1
+		) || rc=$?
+		if [[ "$rc" -eq 0 ]]; then pass "orphan tracking idempotent: ${keyword}"; else fail "orphan tracking idempotent: ${keyword}"; fi
+	done
+
+	rc=0
+	(
+		install_stubs
+		: >"$GH_CALL_LOG"
+		: >"$LOGFILE"
+		export AIDEVOPS_MERGE_VERDICT_DIR="${TEST_ROOT}/verdicts"
+		export AIDEVOPS_MERGE_VERDICT_TTL_S=0
+		export AIDEVOPS_INTERACTIVE_PR_HANDOVER_MODE=enforce
+		export DRY_RUN=0
+		local fn_src=""
+		fn_src=$(awk '/^_gh_pr_body_closing_issues\(\) \{/,/^}$/ { print }' "${SCRIPT_DIR}/../gh-closing-reference-lib.sh")
+		eval "$fn_src"
+		fn_src=$(awk '/^_extract_linked_issue\(\) \{/,/^}$/ { print }' "${SCRIPT_DIR}/../pulse-merge.sh")
+		eval "$fn_src"
+		local body_store="${TEST_ROOT}/idempotent-pr-body"
+		printf 'Original body\n' >"$body_store"
+		gh_pr_view() { cat "$body_store"; return 0; }
+		_extract_pr_work_issue() { _extract_linked_issue 123 owner/repo "$(cat "$body_store")"; return $?; }
+		_interactive_pr_is_stale() { return 0; }
+		gh() {
+			local args="$*"
+			printf 'gh %s\n' "$args" >>"$GH_CALL_LOG"
+			case "$args" in
+			'pr view '*)
+				jq -n --arg body "$(cat "$body_store")" '{state:"OPEN",author:{login:"maintainer"},labels:[{name:"origin:interactive"}],body:$body,url:"source-pr",headRefOid:"abc123"}'
+				;;
+			*search/issues*)
+				printf '{"incomplete_results":false,"items":[{"title":"Track interactive PR #123","number":456}]}'
+				;;
+			*issues/456*)
+				jq -n '{state:"open",body:"<!-- pulse-interactive-tracking:123 -->",user:{login:"maintainer"}}'
+				;;
+			*) return 1 ;;
+			esac
+		}
+		gh_pr_edit_safe() {
+			printf 'edit %s\n' "$*" >>"$GH_CALL_LOG"
+			cp "$5" "$body_store"
+			return 0
+		}
+		local first="" second=""
+		first=$(_recover_interactive_pr_work_issue 123 owner/repo) || exit 1
+		second=$(_recover_interactive_pr_work_issue 123 owner/repo) || exit 1
+		[[ "$first" == 456 && "$second" == 456 ]] || exit 1
+		[[ "$(grep -c '^edit ' "$GH_CALL_LOG")" -eq 1 ]] || exit 1
+		[[ "$(grep -c 'Resolves #456' "$body_store")" -eq 1 ]] || exit 1
+	) || rc=$?
+	if [[ "$rc" -eq 0 ]]; then pass "orphan tracking idempotent: repeated calls append once"; else fail "orphan tracking idempotent: repeated calls append once"; fi
+	return 0
+}
+
 test_orphan_default_policy_integration() {
 	local scenario="" rc=0
 	for scenario in recovered recovery-failed active-claim explicit-manual; do
@@ -845,6 +941,7 @@ main() {
 	test_deferred_finalizer_dispatch_persists_retry_hint
 	test_successful_finalizer_dispatch_retires_retry_hint
 	test_orphan_tracking_recovery
+	test_orphan_tracking_recovery_idempotent_closing_link
 	test_orphan_default_policy_integration
 	test_final_gate_blocks_merge_transports
 	test_selection_holds_for_all_origins
