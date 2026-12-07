@@ -169,6 +169,262 @@ else
 	fail "quota probe targets the df mount point" "args=$(cat "$TEST_ROOT/quota-args" 2>/dev/null)"
 fi
 
+# GH#41726: 200 GiB soft / 250 GiB hard; df still reports 100 GiB free.
+# Grace 9999999999 is a running grace period; quota-less hosts are covered
+# by the "no behaviour change" cases further below.
+SOFT_OVER_ROW="${QUOTA_HEADER}      /dev/test 256901120* 209715200 262144000 9999999999 10 0 0 0\n"
+run_soft_check() {
+	local description="$1"
+	local policy="$2"
+	local quota_output="$3"
+	local expected_rc="$4"
+	local expected_reason="$5"
+	local rc=0
+	AIDEVOPS_DISK_QUOTA_SOFT_POLICY="$policy" QUOTA_OUTPUT="$quota_output" QUOTA_RC=1 \
+		DF_TOTAL_KB=209715200 DF_AVAILABLE_KB=104857600 PATH="$TEST_ROOT/bin:$(dirname "$REAL_AWK"):/usr/bin:/bin" \
+		aidevops_worktree_capacity_check "$TEST_ROOT/existing" || rc=$?
+	if [[ "$rc" -eq "$expected_rc" && "$AIDEVOPS_DISK_CAPACITY_REASON" == "$expected_reason" ]]; then
+		pass "$description"
+		return 0
+	fi
+	fail "$description" "rc=$rc reason=$AIDEVOPS_DISK_CAPACITY_REASON policy=$AIDEVOPS_DISK_QUOTA_SOFT_POLICY_EFFECTIVE soft=$AIDEVOPS_DISK_QUOTA_SOFT_EXCEEDED"
+	return 0
+}
+run_soft_check "soft limit exceeded with grace running blocks" block "$SOFT_OVER_ROW" 1 quota-soft-exceeded
+if [[ "$AIDEVOPS_DISK_QUOTA_STATE" == limited && "$AIDEVOPS_DISK_QUOTA_SOFT_EXCEEDED" -eq 1 &&
+	"$AIDEVOPS_DISK_QUOTA_HEADROOM_KB" -eq 5242880 && "$AIDEVOPS_DISK_QUOTA_SOFT_LIMIT_KB" -eq 209715200 ]]; then
+	pass "soft-exceeded state keeps hard headroom evidence"
+else
+	fail "soft-exceeded state keeps hard headroom evidence" "state=$AIDEVOPS_DISK_QUOTA_STATE soft=$AIDEVOPS_DISK_QUOTA_SOFT_EXCEEDED hard=$AIDEVOPS_DISK_QUOTA_HEADROOM_KB"
+fi
+run_soft_check "warn policy admits soft overrun on hard headroom" warn "$SOFT_OVER_ROW" 0 available
+if [[ "$AIDEVOPS_DISK_CAPACITY_WARNING" == quota-soft-exceeded ]] &&
+	AIDEVOPS_WORKTREE_CLEANUP_FREE_KB=1 AIDEVOPS_WORKTREE_CLEANUP_FREE_PERCENT=0 aidevops_worktree_cleanup_headroom_low; then
+	pass "warn policy records the soft overrun as cleanup pressure"
+else
+	fail "warn policy records the soft overrun as cleanup pressure" "warning=$AIDEVOPS_DISK_CAPACITY_WARNING"
+fi
+run_soft_check "off policy restores hard-limit-only admission" off "$SOFT_OVER_ROW" 0 available
+if AIDEVOPS_WORKTREE_CLEANUP_FREE_KB=1 AIDEVOPS_WORKTREE_CLEANUP_FREE_PERCENT=0 aidevops_worktree_cleanup_headroom_low; then
+	fail "off policy reports no soft-overrun cleanup pressure" "warning=${AIDEVOPS_DISK_CAPACITY_WARNING:-}"
+else
+	pass "off policy reports no soft-overrun cleanup pressure"
+fi
+AIDEVOPS_HEADLESS=true run_soft_check "auto policy blocks headless soft overrun" auto "$SOFT_OVER_ROW" 1 quota-soft-exceeded
+interactive_result=$(
+	unset AIDEVOPS_HEADLESS FULL_LOOP_HEADLESS OPENCODE_HEADLESS CLAUDE_HEADLESS HEADLESS GITHUB_ACTIONS \
+		WORKER_ISSUE_NUMBER WORKER_TASK_NUMBER WORKER_WORKTREE_PATH AIDEVOPS_WORKTREE_PULSE_CREATE
+	rc=0
+	AIDEVOPS_DISK_QUOTA_SOFT_POLICY=auto QUOTA_OUTPUT="$SOFT_OVER_ROW" QUOTA_RC=1 \
+		DF_TOTAL_KB=209715200 DF_AVAILABLE_KB=104857600 PATH="$TEST_ROOT/bin:$(dirname "$REAL_AWK"):/usr/bin:/bin" \
+		aidevops_worktree_capacity_check "$TEST_ROOT/existing" || rc=$?
+	printf '%s %s %s\n' "$rc" "$AIDEVOPS_DISK_CAPACITY_REASON" "$AIDEVOPS_DISK_CAPACITY_WARNING"
+)
+if [[ "$interactive_result" == "0 available quota-soft-exceeded" ]]; then
+	pass "auto policy warns but admits interactive soft overrun"
+else
+	fail "auto policy warns but admits interactive soft overrun" "$interactive_result"
+fi
+run_soft_check "headroom below the soft limit is measured to soft" block \
+	"${QUOTA_HEADER}      /dev/test 200000000 209715200 262144000 0 10 0 0 0\n" 0 available
+if [[ "$AIDEVOPS_DISK_CAPACITY_SOURCE" == quota && "$AIDEVOPS_DISK_CAPACITY_AVAILABLE_KB" -eq 9715200 &&
+	"$AIDEVOPS_DISK_QUOTA_ADMISSION_HEADROOM_KB" -eq 9715200 ]]; then
+	pass "effective capacity uses soft headroom"
+else
+	fail "effective capacity uses soft headroom" "source=$AIDEVOPS_DISK_CAPACITY_SOURCE available=$AIDEVOPS_DISK_CAPACITY_AVAILABLE_KB"
+fi
+run_soft_check "soft headroom below the absolute floor blocks" block \
+	"${QUOTA_HEADER}      /dev/test 206569472 209715200 262144000 0 10 0 0 0\n" 1 quota-below-minimum-kb
+run_soft_check "file-only soft overrun with grace running blocks" block \
+	"${QUOTA_HEADER}      /dev/test 1000 0 0 0 101* 100 0 9999999999\n" 1 quota-soft-exceeded
+if [[ "$AIDEVOPS_DISK_QUOTA_STATE" == none && "$AIDEVOPS_DISK_QUOTA_SOFT_EXCEEDED" -eq 1 ]]; then
+	pass "file-only soft overrun keeps its evidence"
+else
+	fail "file-only soft overrun keeps its evidence" "state=$AIDEVOPS_DISK_QUOTA_STATE soft=$AIDEVOPS_DISK_QUOTA_SOFT_EXCEEDED"
+fi
+# User quota: 4 GiB hard headroom; group quota: 40 GiB soft headroom.
+run_soft_check "looser soft headroom never replaces tighter hard headroom" block \
+	"${QUOTA_HEADER}      /dev/test 257949696 0 262144000 0 10 0 0 0\n      /dev/test 1000 41944040 0 0 10 0 0 0\n" 1 quota-below-minimum-kb
+if [[ "$AIDEVOPS_DISK_QUOTA_ADMISSION_HEADROOM_KB" -eq 4194304 ]]; then
+	pass "admission headroom keeps the tightest constraint"
+else
+	fail "admission headroom keeps the tightest constraint" "admission=$AIDEVOPS_DISK_QUOTA_ADMISSION_HEADROOM_KB"
+fi
+
+# GH#41726: footprint floor and concurrent reservations (hard limit only).
+# Footprint 6.6 GiB = 6920601 KB; the 5 GiB absolute floor alone admits 6 GiB.
+FOOTPRINT_KB=6920601
+quota_row_with_headroom() {
+	local headroom_kb="$1"
+	printf '%s      /dev/test %s 0 262144000 0 10 0 0 0\\n' "$QUOTA_HEADER" "$((262144000 - headroom_kb))"
+	return 0
+}
+run_footprint_check() {
+	local description="$1"
+	local headroom_kb="$2"
+	local repo_path="$3"
+	local reserved_kb="$4"
+	local expected_rc="$5"
+	local expected_reason="$6"
+	local rc=0
+	AIDEVOPS_DISK_STATE_DIR="$TEST_ROOT/state" AIDEVOPS_WORKTREE_FOOTPRINT_KB="$FOOTPRINT_KB" \
+		QUOTA_OUTPUT="$(quota_row_with_headroom "$headroom_kb")" DF_TOTAL_KB=209715200 DF_AVAILABLE_KB=104857600 \
+		PATH="$TEST_ROOT/bin:$(dirname "$REAL_AWK"):/usr/bin:/bin" \
+		aidevops_worktree_capacity_check "$TEST_ROOT/existing" "$repo_path" "$reserved_kb" || rc=$?
+	if [[ "$rc" -eq "$expected_rc" && "$AIDEVOPS_DISK_CAPACITY_REASON" == "$expected_reason" ]]; then
+		pass "$description"
+		return 0
+	fi
+	fail "$description" "rc=$rc reason=$AIDEVOPS_DISK_CAPACITY_REASON floor=$AIDEVOPS_DISK_FOOTPRINT_FLOOR_KB"
+	return 0
+}
+run_footprint_check "headroom above 5 GiB but below the footprint blocks" 6291456 "$TEST_ROOT/existing" 0 1 quota-below-footprint
+run_footprint_check "callers without a repo keep the absolute floor" 6291456 "" 0 0 available
+run_footprint_check "headroom covering the footprint admits" 31457280 "$TEST_ROOT/existing" 0 0 available
+run_footprint_check "reservations consume the shared headroom" 31457280 "$TEST_ROOT/existing" $((FOOTPRINT_KB * 4)) 1 quota-below-footprint
+AIDEVOPS_WORKTREE_FOOTPRINT_MULTIPLIER=2 run_footprint_check "footprint multiplier raises the floor" 12582912 "$TEST_ROOT/existing" 0 1 quota-below-footprint
+
+# Locked admission re-reads the (stubbed) quota. Args: state dir, quota
+# headroom KB at admission time, label. Called directly so globals persist.
+run_admit() {
+	local state_dir="$1"
+	local headroom_kb="$2"
+	local label="$3"
+	AIDEVOPS_DISK_STATE_DIR="$state_dir" QUOTA_OUTPUT="$(quota_row_with_headroom "$headroom_kb")" \
+		PATH="$TEST_ROOT/bin:$(dirname "$REAL_AWK"):/usr/bin:/bin" \
+		aidevops_disk_reservation_admit "$label" || return $?
+	return 0
+}
+
+# N admissions reserve N x footprint through the ledger; the (N+1)th is refused.
+admitted=0
+refused_reason=""
+first_epoch=""
+for _attempt in 1 2 3 4 5 6; do
+	reserved_now=$(AIDEVOPS_DISK_STATE_DIR="$TEST_ROOT/state" aidevops_disk_reservation_total_kb)
+	run_footprint_check "ledger candidate ${_attempt} passes the pre-check" 31457280 "$TEST_ROOT/existing" "$reserved_now" "$([[ "$_attempt" -le 4 ]] && printf 0 || printf 1)" \
+		"$([[ "$_attempt" -le 4 ]] && printf available || printf quota-below-footprint)"
+	[[ "$AIDEVOPS_DISK_CAPACITY_REASON" == available ]] || {
+		refused_reason="$AIDEVOPS_DISK_CAPACITY_REASON"
+		break
+	}
+	if run_admit "$TEST_ROOT/state" 31457280 "owner/repo#${_attempt}" &&
+		[[ -n "$AIDEVOPS_DISK_RESERVATION_EPOCH" ]]; then
+		admitted=$((admitted + 1))
+		[[ -n "$first_epoch" ]] || first_epoch="$AIDEVOPS_DISK_RESERVATION_EPOCH"
+	fi
+done
+if [[ "$admitted" -eq 4 && "$refused_reason" == quota-below-footprint &&
+	"$(AIDEVOPS_DISK_STATE_DIR="$TEST_ROOT/state" aidevops_disk_reservation_total_kb)" -eq $((FOOTPRINT_KB * 4)) ]]; then
+	pass "four admissions reserve 4 x footprint and the fifth is refused"
+else
+	fail "four admissions reserve 4 x footprint and the fifth is refused" "admitted=$admitted refused=$refused_reason"
+fi
+# A stale pre-check cannot bypass the ledger: admit re-checks under the lock.
+run_footprint_check "stale pre-check admits before the ledger re-check" 31457280 "$TEST_ROOT/existing" 0 0 available
+admit_rc=0
+run_admit "$TEST_ROOT/state" 31457280 "owner/repo#stale" || admit_rc=$?
+if [[ "$admit_rc" -eq 1 && "$AIDEVOPS_DISK_CAPACITY_REASON" == quota-below-footprint ]]; then
+	pass "ledger re-check refuses a stale concurrent admission"
+else
+	fail "ledger re-check refuses a stale concurrent admission" "rc=$admit_rc reason=$AIDEVOPS_DISK_CAPACITY_REASON"
+fi
+AIDEVOPS_DISK_STATE_DIR="$TEST_ROOT/state" aidevops_disk_reservation_release "$first_epoch" "$FOOTPRINT_KB" "owner/repo#1"
+if [[ "$(AIDEVOPS_DISK_STATE_DIR="$TEST_ROOT/state" aidevops_disk_reservation_total_kb)" -eq $((FOOTPRINT_KB * 3)) ]]; then
+	pass "releasing an unlaunched admission returns its footprint"
+else
+	fail "releasing an unlaunched admission returns its footprint"
+fi
+printf '%s %s old\n' "$(($(date +%s) - 1000))" "$FOOTPRINT_KB" >>"$TEST_ROOT/state/reservations"
+if [[ "$(AIDEVOPS_DISK_STATE_DIR="$TEST_ROOT/state" aidevops_disk_reservation_total_kb)" -eq $((FOOTPRINT_KB * 3)) ]]; then
+	pass "expired reservations no longer count"
+else
+	fail "expired reservations no longer count"
+fi
+
+# Locked admission uses headroom measured now, not the earlier pre-check
+# (e.g. a failed candidate left its worktree on disk after releasing).
+run_footprint_check "pre-check sees ample headroom" 31457280 "$TEST_ROOT/existing" 0 0 available
+admit_rc=0
+run_admit "$TEST_ROOT/state-fresh" 6291456 "owner/repo#fresh" || admit_rc=$?
+if [[ "$admit_rc" -eq 1 && "$AIDEVOPS_DISK_CAPACITY_REASON" == quota-below-footprint && ! -s "$TEST_ROOT/state-fresh/reservations" ]]; then
+	pass "locked admission re-reads quota headroom"
+else
+	fail "locked admission re-reads quota headroom" "rc=$admit_rc reason=$AIDEVOPS_DISK_CAPACITY_REASON"
+fi
+
+# An unknown footprint reserves the floor instead of skipping the ledger.
+AIDEVOPS_DISK_STATE_DIR="$TEST_ROOT/state-unknown" QUOTA_OUTPUT="$(quota_row_with_headroom 31457280)" \
+	DF_TOTAL_KB=209715200 DF_AVAILABLE_KB=104857600 PATH="$TEST_ROOT/bin:$(dirname "$REAL_AWK"):/usr/bin:/bin" \
+	aidevops_worktree_capacity_check "$TEST_ROOT/existing" "$TEST_ROOT/no-such-repo" 0 || true
+admit_rc=0
+run_admit "$TEST_ROOT/state-unknown" 31457280 "owner/repo#unknown" || admit_rc=$?
+if [[ "$admit_rc" -eq 0 && "$AIDEVOPS_DISK_FOOTPRINT_KB" -eq 0 && -n "$AIDEVOPS_DISK_RESERVATION_EPOCH" &&
+	"$AIDEVOPS_DISK_RESERVATION_KB" -eq 5242880 &&
+	"$(AIDEVOPS_DISK_STATE_DIR="$TEST_ROOT/state-unknown" aidevops_disk_reservation_total_kb)" -eq 5242880 ]]; then
+	pass "unknown footprint reserves the absolute floor"
+else
+	fail "unknown footprint reserves the absolute floor" "rc=$admit_rc reserved=$AIDEVOPS_DISK_RESERVATION_KB epoch=$AIDEVOPS_DISK_RESERVATION_EPOCH"
+fi
+
+# An existing ledger that cannot be read fails closed (skipped as root).
+chmod 000 "$TEST_ROOT/state-unknown/reservations"
+if [[ -r "$TEST_ROOT/state-unknown/reservations" ]]; then
+	pass "unreadable ledger fails closed (skipped: running as root)"
+else
+	admit_rc=0
+	run_admit "$TEST_ROOT/state-unknown" 31457280 "owner/repo#unreadable" || admit_rc=$?
+	if [[ "$admit_rc" -eq 2 && -z "$AIDEVOPS_DISK_RESERVATION_EPOCH" ]]; then
+		pass "unreadable ledger fails closed"
+	else
+		fail "unreadable ledger fails closed" "rc=$admit_rc epoch=$AIDEVOPS_DISK_RESERVATION_EPOCH"
+	fi
+fi
+chmod 600 "$TEST_ROOT/state-unknown/reservations"
+
+# Quota-less hosts: no soft, footprint or reservation behaviour change.
+nq_rc=0
+AIDEVOPS_DISK_STATE_DIR="$TEST_ROOT/state-noquota" AIDEVOPS_WORKTREE_FOOTPRINT_KB=$((FOOTPRINT_KB * 100)) \
+	AIDEVOPS_DISK_QUOTA_SOFT_POLICY=block DF_TOTAL_KB=209715200 DF_AVAILABLE_KB=20971520 \
+	PATH="$TEST_ROOT/bin:$(dirname "$REAL_AWK"):/usr/bin:/bin" \
+	aidevops_worktree_capacity_check "$TEST_ROOT/existing" "$TEST_ROOT/existing" 999999999 || nq_rc=$?
+AIDEVOPS_DISK_STATE_DIR="$TEST_ROOT/state-noquota" aidevops_disk_reservation_admit "owner/repo#nq" || nq_rc=$?
+nq_epoch="$AIDEVOPS_DISK_RESERVATION_EPOCH"
+if [[ "$nq_rc" -eq 0 && "$AIDEVOPS_DISK_CAPACITY_REASON" == available && -z "$nq_epoch" &&
+	"$AIDEVOPS_DISK_FOOTPRINT_KB" -eq 0 && ! -e "$TEST_ROOT/state-noquota" ]]; then
+	pass "quota-less host ignores footprint, reservations and soft policy"
+else
+	fail "quota-less host ignores footprint, reservations and soft policy" "rc=$nq_rc reason=$AIDEVOPS_DISK_CAPACITY_REASON epoch=$nq_epoch"
+fi
+
+# Footprint estimate: max(HEAD checkout size, newest linked worktree size),
+# cached per repo. Fixture repo only; commit signing is irrelevant here.
+# Random data: Linux git checks out zero-filled blobs as sparse files, which
+# du (correctly) measures as almost nothing.
+FP_REPO="$TEST_ROOT/fp-repo"
+mkdir -p "$FP_REPO"
+git -C "$FP_REPO" init -q
+dd if=/dev/urandom of="$FP_REPO/tracked.bin" bs=1024 count=2048 2>/dev/null
+git -C "$FP_REPO" add tracked.bin
+git -C "$FP_REPO" -c user.name=Test -c user.email=test@example.com -c commit.gpgsign=false commit -qm base
+git -C "$FP_REPO" worktree add -q "$TEST_ROOT/fp-wt" 2>/dev/null
+dd if=/dev/urandom of="$TEST_ROOT/fp-wt/deps.bin" bs=1024 count=4096 2>/dev/null
+fp_kb=$(AIDEVOPS_DISK_STATE_DIR="$TEST_ROOT/state" PATH="$TEST_ROOT/bin:$PATH" aidevops_worktree_footprint_kb "$FP_REPO")
+if [[ "$fp_kb" =~ ^[0-9]+$ && "$fp_kb" -ge 6000 ]]; then
+	pass "footprint includes the newest linked worktree contents"
+else
+	fail "footprint includes the newest linked worktree contents" "kb=$fp_kb"
+fi
+rm -f "$TEST_ROOT/fp-wt/deps.bin"
+fp_cached=$(AIDEVOPS_DISK_STATE_DIR="$TEST_ROOT/state" PATH="$TEST_ROOT/bin:$PATH" aidevops_worktree_footprint_kb "$FP_REPO")
+fp_fresh=$(AIDEVOPS_WORKTREE_FOOTPRINT_CACHE_SECONDS=0 AIDEVOPS_DISK_STATE_DIR="$TEST_ROOT/state" PATH="$TEST_ROOT/bin:$PATH" \
+	aidevops_worktree_footprint_kb "$FP_REPO")
+if [[ "$fp_cached" == "$fp_kb" && "$fp_fresh" =~ ^[0-9]+$ && "$fp_fresh" -ge 2000 && "$fp_fresh" -lt "$fp_kb" ]]; then
+	pass "footprint estimate is cached and falls back to the checkout size"
+else
+	fail "footprint estimate is cached and falls back to the checkout size" "cached=$fp_cached fresh=$fp_fresh first=$fp_kb"
+fi
+
 # GH#40266: 2000 GiB volume, 50 GiB capped floor. Args: description, uname,
 # important bytes, osascript rc, purgeable opt-in, df available KB, expected
 # rc, reason and important-usage state.
