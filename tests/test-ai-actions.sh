@@ -737,7 +737,7 @@ fi
 # ─── Test 11: CLI help flag ────────────────────────────────────────
 echo "Test 11: CLI --help flag"
 _help_output=$(bash "$ACTIONS_SCRIPT" --help 2>/dev/null || true)
-if printf '%s' "$_help_output" | grep -q "Usage:"; then
+if grep -q "Usage:" <<<"$_help_output"; then
 	pass "CLI --help shows usage"
 else
 	fail "CLI --help does not show usage (output: ${_help_output:0:80})"
@@ -2204,7 +2204,7 @@ TODOEOF
 			failures=$((failures + 1))
 		else
 			# Should find t100 as a candidate
-			if ! printf '%s' "$candidates" | grep -q "t100"; then
+			if ! grep -q "t100" <<<"$candidates"; then
 				echo "FAIL: t100 should be a candidate matching 'Investigate stale evaluating recovery events'"
 				failures=$((failures + 1))
 			fi

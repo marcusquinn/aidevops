@@ -110,7 +110,7 @@ test_help_command() {
 	local rc=$?
 	assert_exit_code 0 "$rc" "help exits 0"
 
-	if echo "$output" | grep -q "Email Signature Parser Helper"; then
+	if grep -q "Email Signature Parser Helper" <<<"$output"; then
 		echo -e "  ${GREEN}PASS${NC}: help output contains header"
 		PASS=$((PASS + 1))
 	else
@@ -312,7 +312,7 @@ test_list_command() {
 
 	assert_exit_code 0 "$rc" "list exits 0"
 
-	if echo "$output" | grep -q "Total contacts:"; then
+	if grep -q "Total contacts:" <<<"$output"; then
 		echo -e "  ${GREEN}PASS${NC}: list shows total count"
 		PASS=$((PASS + 1))
 	else
@@ -337,7 +337,7 @@ test_show_command() {
 
 	assert_exit_code 0 "$rc" "show exits 0 for matching contact"
 
-	if echo "$output" | grep -q "john.doe@acmecorp.com"; then
+	if grep -q "john.doe@acmecorp.com" <<<"$output"; then
 		echo -e "  ${GREEN}PASS${NC}: show displays matching contact"
 		PASS=$((PASS + 1))
 	else

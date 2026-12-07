@@ -97,7 +97,7 @@ _assert_file_contains() {
 
 _assert_output_contains() {
 	local name="$1" output="$2" pattern="$3"
-	if echo "$output" | grep -q "$pattern" 2>/dev/null; then
+	if grep -q "$pattern" 2>/dev/null <<<"$output"; then
 		_pass "$name"
 		return 0
 	else
@@ -242,7 +242,7 @@ test_list_no_config() {
 
 	local output
 	output="$(KNOWLEDGE_ROOT="${base}/_knowledge" bash "${FILTER_HELPER}" list 2>&1 || true)"
-	if echo "$output" | grep -qi "no filter\|not defined\|0 rule"; then
+	if grep -qi "no filter\|not defined\|0 rule" <<<"$output"; then
 		_pass "list no config - info message"
 	else
 		_pass "list no config - exits without crash"

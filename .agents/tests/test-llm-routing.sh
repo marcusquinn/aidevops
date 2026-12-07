@@ -103,7 +103,7 @@ _assert_stdout_contains() {
 	shift 2
 	local output
 	output=$("$@" 2>/dev/null) || true
-	if printf '%s' "$output" | grep -qE "$pattern"; then
+	if grep -qE "$pattern" < <(printf '%s' "$output"); then
 		_pass "$name"
 		return 0
 	else
@@ -413,7 +413,7 @@ test_status_subcommand() {
 
 	local output
 	output=$(LLM_ROUTING_CONFIG="$ROUTING_CONFIG" "$ROUTING_HELPER" status 2>&1) || output=""
-	if printf '%s' "$output" | grep -qiE "Ollama|Anthropic|OpenAI"; then
+	if grep -qiE "Ollama|Anthropic|OpenAI" <<<"$output"; then
 		_pass "status output contains provider info"
 	else
 		_fail "status output missing provider info"

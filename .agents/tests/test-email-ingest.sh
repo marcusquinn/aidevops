@@ -49,7 +49,7 @@ assert_eq() {
 
 assert_contains() {
 	local name="$1" haystack="$2" needle="$3"
-	if echo "$haystack" | grep -q "$needle" 2>/dev/null; then
+	if grep -q "$needle" 2>/dev/null <<<"$haystack"; then
 		_pass "$name"
 	else
 		_fail "$name" "string does not contain '$needle'"
@@ -59,7 +59,7 @@ assert_contains() {
 
 assert_not_contains() {
 	local name="$1" haystack="$2" needle="$3"
-	if echo "$haystack" | grep -q "$needle" 2>/dev/null; then
+	if grep -q "$needle" 2>/dev/null <<<"$haystack"; then
 		_fail "$name" "string unexpectedly contains '$needle'"
 	else
 		_pass "$name"

@@ -88,7 +88,7 @@ _assert_file_exists() {
 
 _assert_contains() {
 	local name="$1" haystack="$2" needle="$3"
-	if echo "$haystack" | grep -q "$needle" 2>/dev/null; then
+	if grep -q "$needle" 2>/dev/null <<<"$haystack"; then
 		_pass "$name"
 		return 0
 	else
@@ -99,7 +99,7 @@ _assert_contains() {
 
 _assert_not_contains() {
 	local name="$1" haystack="$2" needle="$3"
-	if ! echo "$haystack" | grep -q "$needle" 2>/dev/null; then
+	if ! grep -q "$needle" 2>/dev/null <<<"$haystack"; then
 		_pass "$name"
 		return 0
 	else

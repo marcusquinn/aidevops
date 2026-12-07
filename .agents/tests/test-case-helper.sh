@@ -318,7 +318,7 @@ test_schema_validation() {
 	# Verify id pattern: case-YYYY-NNNN-slug (4-digit year, 4-digit seq)
 	local id_val
 	id_val="$(jq -r '.id' "$dossier" 2>/dev/null)" || id_val=""
-	if echo "$id_val" | grep -qE '^case-[0-9]{4}-[0-9]{4}-.+$'; then
+	if grep -qE '^case-[0-9]{4}-[0-9]{4}-.+$' <<<"$id_val"; then
 		_pass "dossier.id matches pattern case-YYYY-NNNN-slug"
 	else
 		_fail "dossier.id matches pattern case-YYYY-NNNN-slug" "got: ${id_val}"

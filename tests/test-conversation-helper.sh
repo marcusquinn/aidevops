@@ -64,7 +64,7 @@ assert_contains() {
 	local needle="$2"
 	local description="$3"
 
-	if echo "$haystack" | grep -qF "$needle"; then
+	if grep -qF "$needle" <<<"$haystack"; then
 		echo -e "  ${GREEN}PASS${NC}: $description"
 		PASS=$((PASS + 1))
 	else

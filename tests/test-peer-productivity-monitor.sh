@@ -732,7 +732,8 @@ section "CLI smoke (help/report)"
 # ============================================================================
 
 test_cli_help() {
-	if "$SCRIPT_UNDER_TEST" help 2>&1 | grep -q "peer-productivity-monitor"; then
+	local help_output=""
+	if help_output=$("$SCRIPT_UNDER_TEST" help 2>&1) && [[ "$help_output" == *peer-productivity-monitor* ]]; then
 		pass "help output contains script name"
 	else
 		fail "help output missing"
@@ -744,7 +745,8 @@ test_cli_help
 test_cli_report_no_state() {
 	# With no state file, report should say so without erroring.
 	rm -f "$HOME/.aidevops/state/peer-productivity-state.json"
-	if "$SCRIPT_UNDER_TEST" report 2>&1 | grep -qiE "no state|state\.json"; then
+	local report_output=""
+	if report_output=$("$SCRIPT_UNDER_TEST" report 2>&1) && grep -qiE "no state|state\.json" <<<"$report_output"; then
 		pass "report on empty state returns gracefully"
 	else
 		fail "report on empty state should report missing state"

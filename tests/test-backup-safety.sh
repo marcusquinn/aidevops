@@ -106,7 +106,7 @@ else
 fi
 
 # Test 2: Backup filename contains reason
-if echo "$backup_file" | grep -q "test-reason"; then
+if grep -q "test-reason" <<<"$backup_file"; then
     pass "backup filename contains reason label"
 else
     fail "backup filename contains reason label" "Got: $backup_file"
@@ -316,7 +316,7 @@ INSERT INTO tasks (id, repo, description) VALUES ('t002', '/tmp/test', 'Another 
 SQL
 
 sup_output=$("$SCRIPTS_DIR/supervisor-helper.sh" backup "test-t188" 2>&1)
-if echo "$sup_output" | grep -q "backed up"; then
+if grep -q "backed up" <<<"$sup_output"; then
     pass "supervisor backup command succeeds"
 else
     fail "supervisor backup command succeeds" "Output: $sup_output"

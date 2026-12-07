@@ -85,7 +85,7 @@ assert_contains() {
 	local haystack="$3"
 
 	TESTS_RUN=$((TESTS_RUN + 1))
-	if echo "$haystack" | grep -q "$needle"; then
+	if grep -q "$needle" <<<"$haystack"; then
 		TESTS_PASSED=$((TESTS_PASSED + 1))
 		echo "  PASS: $description"
 	else
@@ -330,7 +330,7 @@ JSON
 
 	# The output should NOT contain the sensitive token values
 	TESTS_RUN=$((TESTS_RUN + 1))
-	if echo "$status_output" | grep -q "SENSITIVE_ACCESS_TOKEN_VALUE_12345"; then
+	if grep -q "SENSITIVE_ACCESS_TOKEN_VALUE_12345" <<<"$status_output"; then
 		TESTS_FAILED=$((TESTS_FAILED + 1))
 		echo "  FAIL: token-status printed access token value (security violation)"
 	else
@@ -339,7 +339,7 @@ JSON
 	fi
 
 	TESTS_RUN=$((TESTS_RUN + 1))
-	if echo "$status_output" | grep -q "SENSITIVE_REFRESH_TOKEN_VALUE_67890"; then
+	if grep -q "SENSITIVE_REFRESH_TOKEN_VALUE_67890" <<<"$status_output"; then
 		TESTS_FAILED=$((TESTS_FAILED + 1))
 		echo "  FAIL: token-status printed refresh token value (security violation)"
 	else
@@ -517,7 +517,7 @@ test_documentation_exists() {
 
 	# Check frontmatter (use grep -F for literal string to avoid BSD grep treating --- as flags)
 	local has_frontmatter=0
-	head -1 "$doc_file" | grep -qF -- "---" && has_frontmatter=1
+	grep -qF -- "---" < <(head -1 "$doc_file") && has_frontmatter=1
 	TESTS_RUN=$((TESTS_RUN + 1))
 	if [[ "$has_frontmatter" -eq 1 ]]; then
 		TESTS_PASSED=$((TESTS_PASSED + 1))
@@ -553,7 +553,7 @@ test_no_credentials_in_config_template() {
 	TESTS_RUN=$((TESTS_RUN + 1))
 	# Real tenant IDs are GUIDs like xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
 	# The template uses "YOUR_TENANT_ID" as placeholder
-	if echo "$template_content" | grep -qE '"tenant_id":\s*"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"'; then
+	if grep -qE '"tenant_id":\s*"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"' <<<"$template_content"; then
 		TESTS_FAILED=$((TESTS_FAILED + 1))
 		echo "  FAIL: Config template appears to contain a real tenant ID GUID"
 	else
@@ -562,7 +562,7 @@ test_no_credentials_in_config_template() {
 	fi
 
 	TESTS_RUN=$((TESTS_RUN + 1))
-	if echo "$template_content" | grep -qE '"client_id":\s*"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"'; then
+	if grep -qE '"client_id":\s*"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"' <<<"$template_content"; then
 		TESTS_FAILED=$((TESTS_FAILED + 1))
 		echo "  FAIL: Config template appears to contain a real client ID GUID"
 	else
@@ -581,7 +581,7 @@ test_helper_no_hardcoded_secrets() {
 
 	# Should not contain any GUID-like values (real client/tenant IDs)
 	TESTS_RUN=$((TESTS_RUN + 1))
-	if echo "$helper_content" | grep -qE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'; then
+	if grep -qE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' <<<"$helper_content"; then
 		TESTS_FAILED=$((TESTS_FAILED + 1))
 		echo "  FAIL: Helper script may contain hardcoded GUID (potential credential)"
 	else
@@ -591,7 +591,7 @@ test_helper_no_hardcoded_secrets() {
 
 	# Should not contain any base64-encoded strings that look like tokens
 	TESTS_RUN=$((TESTS_RUN + 1))
-	if echo "$helper_content" | grep -qE 'eyJ[A-Za-z0-9+/]{20,}'; then
+	if grep -qE 'eyJ[A-Za-z0-9+/]{20,}' <<<"$helper_content"; then
 		TESTS_FAILED=$((TESTS_FAILED + 1))
 		echo "  FAIL: Helper script may contain a hardcoded JWT token"
 	else

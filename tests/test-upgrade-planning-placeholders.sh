@@ -194,23 +194,23 @@ TMPDIR1=$(mktemp -d)
 trap 'rm -rf "$TMPDIR1"' EXIT
 create_fixture_v1_with_format_in_backlog "$TMPDIR1"
 result=$(extract_and_filter_tasks "$TMPDIR1/TODO.md")
-if echo "$result" | grep -q "tXXX\|tYYY\|tZZZ"; then
+if grep -q "tXXX\|tYYY\|tZZZ" <<<"$result"; then
 	fail "Placeholder IDs found in extracted tasks" "$(echo "$result" | grep 'tXXX\|tYYY\|tZZZ')"
 else
 	pass "No placeholder IDs in extracted tasks"
 fi
 # Verify real tasks ARE preserved
-if echo "$result" | grep -q "t001 Real task one"; then
+if grep -q "t001 Real task one" <<<"$result"; then
 	pass "Real task t001 preserved"
 else
 	fail "Real task t001 missing from extracted tasks"
 fi
-if echo "$result" | grep -q "t002 Real task two"; then
+if grep -q "t002 Real task two" <<<"$result"; then
 	pass "Real task t002 preserved"
 else
 	fail "Real task t002 missing from extracted tasks"
 fi
-if echo "$result" | grep -q "t003 Completed real task"; then
+if grep -q "t003 Completed real task" <<<"$result"; then
 	pass "Completed task t003 preserved"
 else
 	fail "Completed task t003 missing from extracted tasks"
@@ -223,18 +223,18 @@ TMPDIR2=$(mktemp -d)
 trap 'rm -rf "$TMPDIR1" "$TMPDIR2"' EXIT
 create_fixture_v1_format_leaked_to_backlog "$TMPDIR2"
 result2=$(extract_and_filter_tasks "$TMPDIR2/TODO.md")
-if echo "$result2" | grep -q "tXXX\|tYYY\|tZZZ"; then
+if grep -q "tXXX\|tYYY\|tZZZ" <<<"$result2"; then
 	fail "Placeholder IDs found in extracted tasks" "$(echo "$result2" | grep 'tXXX\|tYYY\|tZZZ')"
 else
 	pass "No placeholder IDs in extracted tasks"
 fi
 # Verify real tasks ARE preserved
-if echo "$result2" | grep -q "t001 Real task one"; then
+if grep -q "t001 Real task one" <<<"$result2"; then
 	pass "Real task t001 preserved"
 else
 	fail "Real task t001 missing from extracted tasks"
 fi
-if echo "$result2" | grep -q "t002 Real task two"; then
+if grep -q "t002 Real task two" <<<"$result2"; then
 	pass "Real task t002 preserved"
 else
 	fail "Real task t002 missing from extracted tasks"
@@ -254,13 +254,13 @@ else
 	fail "Expected 5 tasks, got $task_count" "$result3"
 fi
 # Verify subtask preserved
-if echo "$result3" | grep -q "t001.1 Subtask of t001"; then
+if grep -q "t001.1 Subtask of t001" <<<"$result3"; then
 	pass "Subtask t001.1 preserved"
 else
 	fail "Subtask t001.1 missing from extracted tasks"
 fi
 # Verify subsection header preserved
-if echo "$result3" | grep -q "### Subsection Header"; then
+if grep -q "### Subsection Header" <<<"$result3"; then
 	pass "Subsection header preserved"
 else
 	fail "Subsection header missing from extracted tasks"

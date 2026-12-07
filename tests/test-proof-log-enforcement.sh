@@ -84,7 +84,7 @@ test_requires_proof_log_argument() {
 	output=$("$TASK_COMPLETE_HELPER" t999 --repo-path "$REPO_DIR" --no-push 2>&1) || rc=$?
 
 	assert_exit_code 1 "$rc" "helper exits non-zero without proof-log"
-	if echo "$output" | grep -q "Missing required proof-log"; then
+	if grep -q "Missing required proof-log" <<<"$output"; then
 		pass "missing proof-log error message shown"
 	else
 		fail "missing proof-log error message not shown"
@@ -229,7 +229,7 @@ test_testing_level_invalid_rejected() {
 		--repo-path "$REPO_DIR" --no-push 2>&1) || rc=$?
 
 	assert_exit_code 1 "$rc" "helper exits non-zero with invalid testing-level"
-	if echo "$output" | grep -q "Invalid testing level"; then
+	if grep -q "Invalid testing level" <<<"$output"; then
 		pass "invalid testing-level error message shown"
 	else
 		fail "invalid testing-level error message not shown (got: $output)"

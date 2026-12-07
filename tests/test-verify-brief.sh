@@ -308,7 +308,7 @@ fi
 
 # Test --help
 help_output=$("$VERIFY_SCRIPT" --help 2>&1) || true
-if echo "$help_output" | grep -q "verify-brief.sh"; then
+if grep -q "verify-brief.sh" <<<"$help_output"; then
 	pass "--help shows usage information"
 else
 	fail "--help does not show usage" "Output: $help_output"
@@ -341,31 +341,31 @@ create_full_brief "$FULL_BRIEF"
 
 # Dry-run should parse all 4 criteria
 dry_output=$("$VERIFY_SCRIPT" "$FULL_BRIEF" --repo-path "$REPO_DIR" --dry-run ${VERBOSE_ARG:+$VERBOSE_ARG} 2>&1) || true
-if echo "$dry_output" | grep -q "Total criteria: 4"; then
+if grep -q "Total criteria: 4" <<<"$dry_output"; then
 	pass "Dry-run finds 4 criteria"
 else
 	fail "Dry-run should find 4 criteria" "Output: $dry_output"
 fi
 
-if echo "$dry_output" | grep -q "\[bash\]"; then
+if grep -q "\[bash\]" <<<"$dry_output"; then
 	pass "Dry-run identifies bash method"
 else
 	fail "Dry-run should identify bash method"
 fi
 
-if echo "$dry_output" | grep -q "\[codebase\]"; then
+if grep -q "\[codebase\]" <<<"$dry_output"; then
 	pass "Dry-run identifies codebase method"
 else
 	fail "Dry-run should identify codebase method"
 fi
 
-if echo "$dry_output" | grep -q "\[subagent\]"; then
+if grep -q "\[subagent\]" <<<"$dry_output"; then
 	pass "Dry-run identifies subagent method"
 else
 	fail "Dry-run should identify subagent method"
 fi
 
-if echo "$dry_output" | grep -q "\[manual\]"; then
+if grep -q "\[manual\]" <<<"$dry_output"; then
 	pass "Dry-run identifies manual method"
 else
 	fail "Dry-run should identify manual method"
@@ -377,7 +377,7 @@ section "Execution: bash method"
 
 # Full brief has a passing bash check (test -f /etc/hosts)
 exec_output=$("$VERIFY_SCRIPT" "$FULL_BRIEF" --repo-path "$REPO_DIR" ${VERBOSE_ARG:+$VERBOSE_ARG} 2>&1) || true
-if echo "$exec_output" | grep -q "\[PASS\].*File exists check"; then
+if grep -q "\[PASS\].*File exists check" <<<"$exec_output"; then
 	pass "Bash method passes for existing file"
 else
 	fail "Bash method should pass for /etc/hosts" "Output: $exec_output"
@@ -395,13 +395,13 @@ else
 	fail "Failing bash method should return exit 1, got $rc"
 fi
 
-if echo "$fail_output" | grep -q "\[FAIL\].*This will fail"; then
+if grep -q "\[FAIL\].*This will fail" <<<"$fail_output"; then
 	pass "Failing criterion is reported as FAIL"
 else
 	fail "Failing criterion should be reported as FAIL"
 fi
 
-if echo "$fail_output" | grep -q "\[PASS\].*This will pass"; then
+if grep -q "\[PASS\].*This will pass" <<<"$fail_output"; then
 	pass "Passing criterion still passes alongside failure"
 else
 	fail "Passing criterion should still pass"
@@ -411,7 +411,7 @@ fi
 section "Execution: codebase method"
 # ============================================================
 
-if echo "$exec_output" | grep -q "\[PASS\].*Pattern found in codebase"; then
+if grep -q "\[PASS\].*Pattern found in codebase" <<<"$exec_output"; then
 	pass "Codebase method passes for existing pattern"
 else
 	fail "Codebase method should pass for 'verify:' in brief-template.md"
@@ -429,7 +429,7 @@ else
 	fail "Codebase absent check should pass, got exit $rc"
 fi
 
-if echo "$absent_output" | grep -q "\[PASS\]"; then
+if grep -q "\[PASS\]" <<<"$absent_output"; then
 	pass "Absent check reports PASS"
 else
 	fail "Absent check should report PASS"
@@ -439,7 +439,7 @@ fi
 section "Execution: subagent method"
 # ============================================================
 
-if echo "$exec_output" | grep -q "\[SKIP\].*Manual verification required\|Subagent verification"; then
+if grep -q "\[SKIP\].*Manual verification required\|Subagent verification" <<<"$exec_output"; then
 	pass "Subagent method reports SKIP"
 else
 	fail "Subagent method should report SKIP" "Output: $exec_output"
@@ -449,14 +449,14 @@ fi
 section "Execution: manual method"
 # ============================================================
 
-if echo "$exec_output" | grep -q "\[SKIP\].*Manual verification required"; then
+if grep -q "\[SKIP\].*Manual verification required" <<<"$exec_output"; then
 	pass "Manual method reports SKIP"
 else
 	fail "Manual method should report SKIP"
 fi
 
 # Manual should not cause failure
-if echo "$exec_output" | grep -q "Failed: "; then
+if grep -q "Failed: " <<<"$exec_output"; then
 	fail "Manual-only criteria should not cause failure"
 else
 	pass "Manual criteria do not cause failure"
@@ -478,7 +478,7 @@ else
 	fail "Brief with no verify blocks should return exit 0, got $rc"
 fi
 
-if echo "$bare_output" | grep -q "Unverified: 3"; then
+if grep -q "Unverified: 3" <<<"$bare_output"; then
 	pass "All 3 criteria reported as unverified"
 else
 	fail "Should report 3 unverified criteria" "Output: $bare_output"
@@ -508,7 +508,7 @@ else
 	fail "Invalid verify block should return exit 1, got $rc"
 fi
 
-if echo "$invalid_output" | grep -q "missing 'method' field\|Verify block missing"; then
+if grep -q "missing 'method' field\|Verify block missing" <<<"$invalid_output"; then
 	pass "Invalid block reports missing method field"
 else
 	fail "Should report missing method field" "Output: $invalid_output"
@@ -526,13 +526,13 @@ else
 	fail "Mixed brief should return exit 0, got $rc"
 fi
 
-if echo "$mixed_output" | grep -q "Passed: 2"; then
+if grep -q "Passed: 2" <<<"$mixed_output"; then
 	pass "Mixed brief reports 2 passed"
 else
 	fail "Mixed brief should report 2 passed" "Output: $mixed_output"
 fi
 
-if echo "$mixed_output" | grep -q "Unverified: 1"; then
+if grep -q "Unverified: 1" <<<"$mixed_output"; then
 	pass "Mixed brief reports 1 unverified"
 else
 	fail "Mixed brief should report 1 unverified" "Output: $mixed_output"
@@ -555,19 +555,19 @@ section "JSON output"
 # ============================================================
 
 json_output=$("$VERIFY_SCRIPT" "$FULL_BRIEF" --repo-path "$REPO_DIR" --json ${VERBOSE_ARG:+$VERBOSE_ARG} 2>/dev/null) || true
-if echo "$json_output" | grep -q '"summary"'; then
+if grep -q '"summary"' <<<"$json_output"; then
 	pass "JSON output contains summary"
 else
 	fail "JSON output should contain summary" "Output: $json_output"
 fi
 
-if echo "$json_output" | grep -q '"total": 4'; then
+if grep -q '"total": 4' <<<"$json_output"; then
 	pass "JSON summary has correct total"
 else
 	fail "JSON summary should have total: 4" "Output: $json_output"
 fi
 
-if echo "$json_output" | grep -q '"results"'; then
+if grep -q '"results"' <<<"$json_output"; then
 	pass "JSON output contains results array"
 else
 	fail "JSON output should contain results array"
@@ -637,19 +637,19 @@ create_runtime_brief "$RUNTIME_BRIEF"
 
 # Dry-run should identify runtime method
 runtime_dry=$("$VERIFY_SCRIPT" "$RUNTIME_BRIEF" --repo-path "$REPO_DIR" --dry-run ${VERBOSE_ARG:+$VERBOSE_ARG} 2>&1) || true
-if echo "$runtime_dry" | grep -q "\[runtime\]"; then
+if grep -q "\[runtime\]" <<<"$runtime_dry"; then
 	pass "Dry-run identifies runtime method"
 else
 	fail "Dry-run should identify runtime method" "Output: $runtime_dry"
 fi
 
-if echo "$runtime_dry" | grep -q "url:"; then
+if grep -q "url:" <<<"$runtime_dry"; then
 	pass "Dry-run shows url field for runtime method"
 else
 	fail "Dry-run should show url field" "Output: $runtime_dry"
 fi
 
-if echo "$runtime_dry" | grep -q "timeout:"; then
+if grep -q "timeout:" <<<"$runtime_dry"; then
 	pass "Dry-run shows timeout field for runtime method"
 else
 	fail "Dry-run should show timeout field" "Output: $runtime_dry"
@@ -664,7 +664,7 @@ else
 	fail "Runtime method should fail when URL unreachable, got exit $rc" "Output: $runtime_out"
 fi
 
-if echo "$runtime_out" | grep -q "\[FAIL\]"; then
+if grep -q "\[FAIL\]" <<<"$runtime_out"; then
 	pass "Runtime method reports FAIL for unreachable URL"
 else
 	fail "Runtime method should report FAIL" "Output: $runtime_out"
@@ -675,13 +675,13 @@ RUNTIME_START_BRIEF="$TEMP_DIR/runtime-start-brief.md"
 create_runtime_with_start_brief "$RUNTIME_START_BRIEF"
 
 runtime_start_dry=$("$VERIFY_SCRIPT" "$RUNTIME_START_BRIEF" --repo-path "$REPO_DIR" --dry-run ${VERBOSE_ARG:+$VERBOSE_ARG} 2>&1) || true
-if echo "$runtime_start_dry" | grep -q "start_cmd:"; then
+if grep -q "start_cmd:" <<<"$runtime_start_dry"; then
 	pass "Dry-run shows start_cmd field for runtime method"
 else
 	fail "Dry-run should show start_cmd field" "Output: $runtime_start_dry"
 fi
 
-if echo "$runtime_start_dry" | grep -q "pages:"; then
+if grep -q "pages:" <<<"$runtime_start_dry"; then
 	pass "Dry-run shows pages field for runtime method"
 else
 	fail "Dry-run should show pages field" "Output: $runtime_start_dry"
@@ -689,7 +689,7 @@ fi
 
 # JSON output includes runtime method
 json_runtime=$("$VERIFY_SCRIPT" "$RUNTIME_BRIEF" --repo-path "$REPO_DIR" --json ${VERBOSE_ARG:+$VERBOSE_ARG} 2>/dev/null) || true
-if echo "$json_runtime" | grep -q '"method":"runtime"'; then
+if grep -q '"method":"runtime"' <<<"$json_runtime"; then
 	pass "JSON output records runtime method"
 else
 	fail "JSON output should record runtime method" "Output: $json_runtime"
@@ -737,7 +737,7 @@ BRIEF
 		fail "Runtime method should pass with real HTTP server, got exit $rc" "Output: $runtime_pass_out"
 	fi
 
-	if echo "$runtime_pass_out" | grep -q "\[PASS\]"; then
+	if grep -q "\[PASS\]" <<<"$runtime_pass_out"; then
 		pass "Runtime method reports PASS for reachable URL"
 	else
 		fail "Runtime method should report PASS" "Output: $runtime_pass_out"
@@ -781,7 +781,7 @@ create_runtime_defaults_brief "$RUNTIME_DEFAULTS_BRIEF"
 
 # Dry-run should show defaults
 defaults_dry=$("$VERIFY_SCRIPT" "$RUNTIME_DEFAULTS_BRIEF" --repo-path "$REPO_DIR" --dry-run ${VERBOSE_ARG:+$VERBOSE_ARG} 2>&1) || true
-if echo "$defaults_dry" | grep -q "url:"; then
+if grep -q "url:" <<<"$defaults_dry"; then
 	pass "Dry-run shows url field even when not specified (from testing.json or default)"
 else
 	fail "Dry-run should show url field for runtime method" "Output: $defaults_dry"

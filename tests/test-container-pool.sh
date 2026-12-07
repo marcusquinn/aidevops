@@ -163,26 +163,26 @@ section "Schema Creation"
 mkdir -p "$SUPERVISOR_DIR"
 ensure_db >/dev/null 2>&1
 
-if test_db "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='container_pool';" | grep -q "1"; then
+if grep -q "1" < <(test_db "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='container_pool';"); then
 	pass "container_pool table created"
 else
 	fail "container_pool table not created"
 fi
 
-if test_db "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='container_dispatch_log';" | grep -q "1"; then
+if grep -q "1" < <(test_db "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='container_dispatch_log';"); then
 	pass "container_dispatch_log table created"
 else
 	fail "container_dispatch_log table not created"
 fi
 
 # Verify columns
-if test_db "SELECT count(*) FROM pragma_table_info('container_pool') WHERE name='rate_limit_until';" | grep -q "1"; then
+if grep -q "1" < <(test_db "SELECT count(*) FROM pragma_table_info('container_pool') WHERE name='rate_limit_until';"); then
 	pass "container_pool has rate_limit_until column"
 else
 	fail "container_pool missing rate_limit_until column"
 fi
 
-if test_db "SELECT count(*) FROM pragma_table_info('container_pool') WHERE name='dispatch_count';" | grep -q "1"; then
+if grep -q "1" < <(test_db "SELECT count(*) FROM pragma_table_info('container_pool') WHERE name='dispatch_count';"); then
 	pass "container_pool has dispatch_count column"
 else
 	fail "container_pool missing dispatch_count column"
@@ -404,19 +404,19 @@ pool_clear_rate_limit "$spawn2_result" 2>/dev/null
 section "Pool Stats"
 
 stats_output=$(pool_stats 2>/dev/null)
-if echo "$stats_output" | grep -q '"total"'; then
+if grep -q '"total"' <<<"$stats_output"; then
 	pass "pool_stats returns JSON with total field"
 else
 	fail "pool_stats output missing total field"
 fi
 
-if echo "$stats_output" | grep -q '"healthy"'; then
+if grep -q '"healthy"' <<<"$stats_output"; then
 	pass "pool_stats includes healthy count"
 else
 	fail "pool_stats missing healthy count"
 fi
 
-if echo "$stats_output" | grep -q '"total_dispatches"'; then
+if grep -q '"total_dispatches"' <<<"$stats_output"; then
 	pass "pool_stats includes total_dispatches"
 else
 	fail "pool_stats missing total_dispatches"
@@ -426,13 +426,13 @@ fi
 section "Pool List"
 
 list_output=$(pool_list 2>/dev/null)
-if echo "$list_output" | grep -q "Container Pool"; then
+if grep -q "Container Pool" <<<"$list_output"; then
 	pass "pool_list shows header"
 else
 	fail "pool_list missing header"
 fi
 
-if echo "$list_output" | grep -q "Total:"; then
+if grep -q "Total:" <<<"$list_output"; then
 	pass "pool_list shows summary line"
 else
 	fail "pool_list missing summary"
@@ -517,13 +517,13 @@ section "CLI Command Router"
 
 # Test: cmd_pool routes correctly
 pool_help_output=$(cmd_pool help 2>/dev/null)
-if echo "$pool_help_output" | grep -q "spawn"; then
+if grep -q "spawn" <<<"$pool_help_output"; then
 	pass "cmd_pool help shows spawn subcommand"
 else
 	fail "cmd_pool help missing spawn"
 fi
 
-if echo "$pool_help_output" | grep -q "round-robin"; then
+if grep -q "round-robin" <<<"$pool_help_output"; then
 	pass "cmd_pool help mentions round-robin"
 else
 	# Help text may not mention round-robin explicitly
@@ -531,7 +531,7 @@ else
 fi
 
 pool_status_output=$(cmd_pool status 2>/dev/null)
-if echo "$pool_status_output" | grep -q '"total"'; then
+if grep -q '"total"' <<<"$pool_status_output"; then
 	pass "cmd_pool status returns JSON stats"
 else
 	fail "cmd_pool status did not return JSON"

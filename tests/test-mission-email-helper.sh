@@ -50,7 +50,7 @@ fail() {
 test_help() {
 	local output
 	output=$("$HELPER" help 2>&1)
-	if echo "$output" | grep -q "mission-email-helper.sh"; then
+	if grep -q "mission-email-helper.sh" <<<"$output"; then
 		pass "help command"
 	else
 		fail "help command" "Expected help text"
@@ -64,7 +64,7 @@ test_help() {
 test_templates_list() {
 	local output
 	output=$("$HELPER" templates --list 2>&1)
-	if echo "$output" | grep -q "api-access-request"; then
+	if grep -q "api-access-request" <<<"$output"; then
 		pass "templates list"
 	else
 		fail "templates list" "Expected api-access-request template"
@@ -78,7 +78,7 @@ test_templates_list() {
 test_templates_show() {
 	local output
 	output=$("$HELPER" templates --show api-access-request 2>&1)
-	if echo "$output" | grep -q "{{COMPANY_NAME}}"; then
+	if grep -q "{{COMPANY_NAME}}" <<<"$output"; then
 		pass "templates show"
 	else
 		fail "templates show" "Expected template placeholders"
@@ -92,7 +92,7 @@ test_templates_show() {
 test_templates_show_missing() {
 	local output
 	output=$("$HELPER" templates --show nonexistent 2>&1) || true
-	if echo "$output" | grep -qi "not found"; then
+	if grep -qi "not found" <<<"$output"; then
 		pass "templates show missing"
 	else
 		fail "templates show missing" "Expected error for missing template"
@@ -106,7 +106,7 @@ test_templates_show_missing() {
 test_extract_code_numeric() {
 	local output
 	output=$(echo "Your verification code is 847291. Please enter it." | "$HELPER" extract-code - 2>/dev/null)
-	if echo "$output" | grep -q "847291"; then
+	if grep -q "847291" <<<"$output"; then
 		pass "extract-code numeric"
 	else
 		fail "extract-code numeric" "Expected 847291 in output"
@@ -121,7 +121,7 @@ test_extract_code_token() {
 	local output
 	# Use a fake token pattern that won't trigger GitHub secret scanning
 	output=$(echo "Your API token: testkey_abc123def456ghi789jkl012" | "$HELPER" extract-code - 2>/dev/null)
-	if echo "$output" | grep -q "testkey_abc123def456ghi789jkl012"; then
+	if grep -q "testkey_abc123def456ghi789jkl012" <<<"$output"; then
 		pass "extract-code token"
 	else
 		fail "extract-code token" "Expected API token in output"
@@ -135,7 +135,7 @@ test_extract_code_token() {
 test_extract_code_url() {
 	local output
 	output=$(echo "Click here to verify: https://example.com/verify?token=abc123" | "$HELPER" extract-code - 2>/dev/null)
-	if echo "$output" | grep -q "verification_url"; then
+	if grep -q "verification_url" <<<"$output"; then
 		pass "extract-code URL"
 	else
 		fail "extract-code URL" "Expected verification_url type"
@@ -149,7 +149,7 @@ test_extract_code_url() {
 test_extract_code_none() {
 	local output
 	output=$(echo "Hello, thank you for your inquiry." | "$HELPER" extract-code - 2>/dev/null)
-	if echo "$output" | grep -q '\[\]'; then
+	if grep -q '\[\]' <<<"$output"; then
 		pass "extract-code none"
 	else
 		fail "extract-code none" "Expected empty array"
@@ -184,7 +184,7 @@ test_thread_create() {
 		--subject "Test Thread" \
 		--counterparty test@example.com \
 		--context "Testing thread creation" 2>&1)
-	if echo "$output" | grep -q "thread_id=thr-"; then
+	if grep -q "thread_id=thr-" <<<"$output"; then
 		pass "thread create"
 	else
 		fail "thread create" "Expected thread_id in output"
@@ -204,7 +204,7 @@ test_thread_list() {
 
 	local output
 	output=$("$HELPER" thread --list 2>&1)
-	if echo "$output" | grep -q "list@example.com"; then
+	if grep -q "list@example.com" <<<"$output"; then
 		pass "thread list"
 	else
 		fail "thread list" "Expected counterparty in list"
@@ -218,7 +218,7 @@ test_thread_list() {
 test_thread_list_by_mission() {
 	local output
 	output=$("$HELPER" thread --list --mission m002 2>&1)
-	if echo "$output" | grep -q "list@example.com"; then
+	if grep -q "list@example.com" <<<"$output"; then
 		pass "thread list by mission"
 	else
 		fail "thread list by mission" "Expected m002 thread"
@@ -227,7 +227,7 @@ test_thread_list_by_mission() {
 	# Should not show m001 threads
 	local output2
 	output2=$("$HELPER" thread --list --mission m999 2>&1)
-	if echo "$output2" | grep -q "no threads"; then
+	if grep -q "no threads" <<<"$output2"; then
 		pass "thread list by mission (empty)"
 	else
 		fail "thread list by mission (empty)" "Expected no threads for m999"
@@ -255,7 +255,7 @@ test_thread_show() {
 
 	local output
 	output=$("$HELPER" thread --show "$thread_id" 2>&1)
-	if echo "$output" | grep -q "show@example.com"; then
+	if grep -q "show@example.com" <<<"$output"; then
 		pass "thread show"
 	else
 		fail "thread show" "Expected counterparty in show output"
@@ -333,17 +333,17 @@ test_db_init() {
 	# Check tables exist
 	local tables
 	tables=$(sqlite3 "$TEST_DB" ".tables" 2>/dev/null)
-	if echo "$tables" | grep -q "threads"; then
+	if grep -q "threads" <<<"$tables"; then
 		pass "database has threads table"
 	else
 		fail "database has threads table"
 	fi
-	if echo "$tables" | grep -q "messages"; then
+	if grep -q "messages" <<<"$tables"; then
 		pass "database has messages table"
 	else
 		fail "database has messages table"
 	fi
-	if echo "$tables" | grep -q "extracted_codes"; then
+	if grep -q "extracted_codes" <<<"$tables"; then
 		pass "database has extracted_codes table"
 	else
 		fail "database has extracted_codes table"
@@ -357,7 +357,7 @@ test_db_init() {
 test_send_missing_args() {
 	local output
 	output=$("$HELPER" send 2>&1) || true
-	if echo "$output" | grep -qi "missing"; then
+	if grep -qi "missing" <<<"$output"; then
 		pass "send missing args"
 	else
 		fail "send missing args" "Expected missing argument error"
@@ -371,7 +371,7 @@ test_send_missing_args() {
 test_unknown_command() {
 	local output
 	output=$("$HELPER" foobar 2>&1) || true
-	if echo "$output" | grep -qi "unknown"; then
+	if grep -qi "unknown" <<<"$output"; then
 		pass "unknown command"
 	else
 		fail "unknown command" "Expected unknown command error"

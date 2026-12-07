@@ -413,22 +413,22 @@ test_checkpoint_3() {
 			bash "$ftth" create --repo "$TEST_TMPDIR" --dry-run --min-severity low 2>&1
 	) || true
 
-	if echo "$dry_output" | grep -q '\- \[ \]'; then
+	if grep -q '\- \[ \]' <<<"$dry_output"; then
 		pass "finding-to-task-helper.sh generates TODO-format task lines in dry-run"
 		# Check task lines have severity tags
-		if echo "$dry_output" | grep -qE '#(critical|high|medium|low)'; then
+		if grep -qE '#(critical|high|medium|low)' <<<"$dry_output"; then
 			pass "Task lines include severity tags"
 		else
 			skip "Task lines missing severity tags (may be format difference)"
 		fi
 		# Check task lines have #quality tag
-		if echo "$dry_output" | grep -q '#quality'; then
+		if grep -q '#quality' <<<"$dry_output"; then
 			pass "Task lines include #quality tag"
 		else
 			skip "Task lines missing #quality tag"
 		fi
 		# Check task lines have #auto-dispatch tag
-		if echo "$dry_output" | grep -q '#auto-dispatch'; then
+		if grep -q '#auto-dispatch' <<<"$dry_output"; then
 			pass "Task lines include #auto-dispatch tag"
 		else
 			skip "Task lines missing #auto-dispatch tag"
