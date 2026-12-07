@@ -27,6 +27,9 @@
 # Env:
 #   AIDEVOPS_WORKER_BUS_RELAY=0       disable the relay
 #   WORKER_BUS_RELAY_MIN_INTERVAL     seconds between checks per worker (default 120)
+#   WORKER_BUS_RELAY_CLOSED_INTERVAL  seconds between re-checks of closed issue watches (default 3600)
+#   WORKER_BUS_RELAY_SEND_BACKOFF_BASE initial send-failure backoff seconds per subscriber (default 300)
+#   WORKER_BUS_RELAY_SEND_BACKOFF_MAX maximum send-failure backoff seconds per subscriber (default 3600)
 #   WORKER_BUS_RELAY_CALL_TIMEOUT     seconds per gh or bus call (default 30)
 #   WORKER_BUS_RELAY_STATE_DIR        state directory (default ~/.aidevops/.agent-workspace/state/worker-bus-relay)
 # Docs: reference/session-bus.md "Pulse steering relay".
@@ -47,6 +50,13 @@ source "${SCRIPT_DIR}/worker-bus-relay-watches.sh"
 RELAY_STATE_DIR="${WORKER_BUS_RELAY_STATE_DIR:-${HOME}/.aidevops/.agent-workspace/state/worker-bus-relay}"
 RELAY_MIN_INTERVAL="${WORKER_BUS_RELAY_MIN_INTERVAL:-120}"
 [[ "$RELAY_MIN_INTERVAL" =~ ^[0-9]{1,6}$ ]] || RELAY_MIN_INTERVAL=120
+RELAY_WATCH_CLOSED_INTERVAL="${WORKER_BUS_RELAY_CLOSED_INTERVAL:-3600}"
+[[ "$RELAY_WATCH_CLOSED_INTERVAL" =~ ^[0-9]{1,7}$ ]] || RELAY_WATCH_CLOSED_INTERVAL=3600
+RELAY_WATCH_SEND_BACKOFF_BASE="${WORKER_BUS_RELAY_SEND_BACKOFF_BASE:-300}"
+[[ "$RELAY_WATCH_SEND_BACKOFF_BASE" =~ ^[0-9]{1,6}$ ]] || RELAY_WATCH_SEND_BACKOFF_BASE=300
+RELAY_WATCH_SEND_BACKOFF_MAX="${WORKER_BUS_RELAY_SEND_BACKOFF_MAX:-3600}"
+[[ "$RELAY_WATCH_SEND_BACKOFF_MAX" =~ ^[0-9]{1,6}$ ]] || RELAY_WATCH_SEND_BACKOFF_MAX=3600
+((RELAY_WATCH_SEND_BACKOFF_MAX < RELAY_WATCH_SEND_BACKOFF_BASE)) && RELAY_WATCH_SEND_BACKOFF_MAX="$RELAY_WATCH_SEND_BACKOFF_BASE"
 # A detached run has no stage timeout; bound each call so a hung read cannot
 # hold the single-runner lock and silence the relay.
 RELAY_CALL_TIMEOUT="${WORKER_BUS_RELAY_CALL_TIMEOUT:-30}"
@@ -97,11 +107,23 @@ _relay_breaker_tripped() {
 
 _relay_api_allowed() {
 	local context="$1"
-	[[ ! -f "${STOP_FLAG:-${HOME}/.aidevops/logs/pulse-session.stop}" ]] || { RELAY_FAILURE=stop-flag; return 1; }
-	[[ ! -f "${PULSE_RATE_LIMIT_FLAG:-${HOME}/.aidevops/logs/pulse-graphql-rate-limited.flag}" ]] || { RELAY_FAILURE=rate-limit-flag; return 1; }
-	! _relay_breaker_tripped || { RELAY_FAILURE=breaker; return 1; }
+	[[ ! -f "${STOP_FLAG:-${HOME}/.aidevops/logs/pulse-session.stop}" ]] || {
+		RELAY_FAILURE=stop-flag
+		return 1
+	}
+	[[ ! -f "${PULSE_RATE_LIMIT_FLAG:-${HOME}/.aidevops/logs/pulse-graphql-rate-limited.flag}" ]] || {
+		RELAY_FAILURE=rate-limit-flag
+		return 1
+	}
+	! _relay_breaker_tripped || {
+		RELAY_FAILURE=breaker
+		return 1
+	}
 	if declare -F pulse_rest_core_priority_allows_next >/dev/null 2>&1; then
-		pulse_rest_core_priority_allows_next deferrable "worker-bus-relay:${context}" || { RELAY_FAILURE=rest-gate; return 1; }
+		pulse_rest_core_priority_allows_next deferrable "worker-bus-relay:${context}" || {
+			RELAY_FAILURE=rest-gate
+			return 1
+		}
 	fi
 	return 0
 }
@@ -160,7 +182,10 @@ _relay_get() {
 		RELAY_FAILURE="gh-rc=${rc}${excerpt:+: ${excerpt}}"
 		return 1
 	fi
-	jq -e 'type == "array" or type == "object"' "$output" >/dev/null 2>&1 || { RELAY_FAILURE=non-json; return 1; }
+	jq -e 'type == "array" or type == "object"' "$output" >/dev/null 2>&1 || {
+		RELAY_FAILURE=non-json
+		return 1
+	}
 	return 0
 }
 
@@ -459,11 +484,20 @@ cmd_status() {
 	for file in "$RELAY_STATE_DIR"/watch/*/*.json; do
 		[[ -f "$file" ]] || continue
 		found=1
-		jq -r '(if .gone == true then "not-found" else (.baseline.state // "unseen") end) as $state
+		jq -r '(if .gone == true then "not-found" elif .merged == true then "merged" else (.baseline.state // "unseen") end) as $state
 			| ((.baseline.labels // []) | join(",")) as $labels | ((.baseline.assignees // []) | join(",")) as $assignees
 			| "\(.subscriber) \(.repo)#\(.number) checked=\(.checked) labels=\($labels) assignees=\($assignees) state=\($state) comments_seen=\(.comments_seen)"' "$file" 2>/dev/null || true
 	done
 	[[ "$found" -eq 1 ]] || printf 'No checked issue watches.\n'
+	local backoff_found=0
+	for file in "$RELAY_STATE_DIR"/watch/*/.send-backoff.json; do
+		[[ -f "$file" ]] || continue
+		if [[ "$backoff_found" -eq 0 ]]; then
+			printf 'Issue watches (send backoff):\n'
+			backoff_found=1
+		fi
+		jq -r '"\(.subscriber) failures=\(.failures) backoff_until=\(.backoff_until) delay=\(.delay)s reason=\(.reason // "send_failed")"' "$file" 2>/dev/null || true
+	done
 	printf 'Mission keepalive (dry run, nothing sent):\n'
 	_relay_bus keepalive status 2>/dev/null || printf 'unavailable\n'
 	return 0
