@@ -116,6 +116,9 @@ _gh_primary_cooldown_response() {
 	[[ "$reset" -gt "$now" ]] || return 0
 	local AIDEVOPS_GH_SECONDARY_COOLDOWN_FILE="${AIDEVOPS_GH_SECONDARY_COOLDOWN_FILE}.primary-${resource}"
 	_gh_secondary_cooldown_write_until "github-${resource}-primary-exhausted" "$response" "$reset" \
-		"primary-${resource}" "$_GH_SECONDARY_COOLDOWN_ACTION_CREATED" "$@"
-	return $?
+		"primary-${resource}" "$_GH_SECONDARY_COOLDOWN_ACTION_CREATED" "$@" ||
+		printf '[gh-cooldown] primary-%s state write failed; response still handled as primary exhaustion\n' "$resource" >&2
+	# Classified as primary exhaustion: handled even if persistence failed, so
+	# the caller never escalates it into the global secondary cooldown.
+	return 0
 }

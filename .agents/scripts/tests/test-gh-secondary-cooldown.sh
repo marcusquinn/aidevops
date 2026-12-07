@@ -568,6 +568,23 @@ test_all_primary_resources_remain_isolated() {
 	return 0
 }
 
+test_primary_write_failure_never_escalates_to_global() {
+	local now="" response="" rc=0 real_def=""
+	reset_case
+	now=$(_gh_secondary_cooldown_now)
+	response=$(printf 'HTTP/2 403\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Resource: core\r\nX-RateLimit-Reset: %s\r\n\r\n{"message":"API rate limit exceeded for user ID 1."}\n' "$((now + 600))")
+	real_def=$(declare -f _gh_secondary_cooldown_write_state_jq _gh_secondary_cooldown_write_state_fallback)
+	# Simulate a failed primary-core state write (jq and fallback paths).
+	_gh_secondary_cooldown_write_state_jq() { return 1; }
+	_gh_secondary_cooldown_write_state_fallback() { return 1; }
+	_gh_secondary_cooldown_record_response_if_needed 1 "$response" GET user >/dev/null 2>&1 || rc=$?
+	eval "$real_def"
+	[[ "$rc" -eq 0 ]] || return 1
+	[[ ! -f "$AIDEVOPS_GH_SECONDARY_COOLDOWN_FILE" ]] || return 1
+	printf 'PASS failed primary-core state write does not create the global cooldown\n'
+	return 0
+}
+
 test_transport_preserves_sanitized_caller_context() {
 	local error_file="${TMP_HOME}/transport-error" response=""
 	reset_case
@@ -700,6 +717,7 @@ test_read_ramp_does_not_defer_writes
 test_primary_search_isolation
 test_search_expiry_and_secondary_precedence
 test_all_primary_resources_remain_isolated
+test_primary_write_failure_never_escalates_to_global
 test_transport_preserves_sanitized_caller_context
 test_remaining_header_survives_diagnostics
 test_boot_ts_parses_kern_boottime_sec_not_usec
