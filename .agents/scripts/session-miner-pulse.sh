@@ -505,6 +505,10 @@ if top_errors:
         recovery = p.get('recovery_patterns', [])
         recovery_str = f' -> recovery: {recovery[0][:60]}' if recovery else ''
         print(f'  {p[\"tool\"]}:{p[\"error_category\"]} ({p[\"count\"]}x){recovery_str}')
+        for item in (p.get('rule_breakdown') or [])[:5]:
+            r_name = item.get('rule', '')
+            r_hits = item.get('count', 0)
+            print(f'    - {r_name} ({r_hits}x)')
     print()
 
 if cat_counts:
@@ -652,6 +656,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 REDACTION_PLACEHOLDER = "[REDACTED secret-adjacent instruction candidate]"
+RULE_BREAKDOWN_KEY = "rule_breakdown"
 SECRET_ADJACENT_PATTERN = re.compile(
     r"\b(credential(?:s)?|password(?:s)?|token(?:s)?|api\s*key(?:s)?|secret(?:s)?|"
     r"authorization|bearer|private\s+key(?:s)?)\b",
@@ -720,6 +725,14 @@ def build_actions(patterns):
         title = f"session-miner: reduce {tool} {category} failures"
         why = "Cross-model recurring failure pattern" if model_count >= 2 else "High-impact outlier requiring harness hardening"
 
+        rule_breakdown = p.get(RULE_BREAKDOWN_KEY) or []
+        breakdown_lines = []
+        if rule_breakdown:
+            breakdown_lines.append("")
+            breakdown_lines.append("## Top Policy Rule Breakdown")
+            for item in rule_breakdown[:5]:
+                breakdown_lines.append(f"- `{item['rule']}` ({item['count']}x)")
+
         body = "\n".join([
             "## Summary",
             f"- Source: session-miner feedback loop ({kind} lane)",
@@ -727,6 +740,7 @@ def build_actions(patterns):
             f"- Frequency: {count}",
             f"- Models affected: {model_count} ({', '.join(models) if models else 'unknown'})",
             f"- Severity: {severity}",
+            *breakdown_lines,
             "",
             "## Why This Matters",
             f"- {why}",
@@ -743,7 +757,7 @@ def build_actions(patterns):
             f"Signal tag: `{tag}`",
         ])
 
-        actions.append({
+        action_entry = {
             "title": title,
             "tag": tag,
             "kind": kind,
@@ -755,7 +769,10 @@ def build_actions(patterns):
             "severity": severity,
             "score": score,
             "body": body,
-        })
+        }
+        if rule_breakdown:
+            action_entry[RULE_BREAKDOWN_KEY] = rule_breakdown
+        actions.append(action_entry)
 
     actions.sort(key=lambda x: (-x["score"], -x["count"], x["title"]))
     return actions
@@ -818,6 +835,8 @@ if actions:
             f"  - count: {action['count']}, models: {action['model_count']}, severity: {action['severity']}",
             f"  - tag: `{action['tag']}`",
         ])
+        for item in (action.get(RULE_BREAKDOWN_KEY) or [])[:5]:
+            lines.append(f"  - rule: `{item['rule']}` ({item['count']}x)")
 else:
     lines.append("- No action candidates matched current thresholds")
 
