@@ -575,8 +575,20 @@ test_primary_write_failure_never_escalates_to_global() {
 	response=$(printf 'HTTP/2 403\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Resource: core\r\nX-RateLimit-Reset: %s\r\n\r\n{"message":"API rate limit exceeded for user ID 1."}\n' "$((now + 600))")
 	real_def=$(declare -f _gh_secondary_cooldown_write_state_jq _gh_secondary_cooldown_write_state_fallback)
 	# Simulate a failed primary-core state write (jq and fallback paths).
-	_gh_secondary_cooldown_write_state_jq() { return 1; }
-	_gh_secondary_cooldown_write_state_fallback() { return 1; }
+	# Only the primary-core write fails; global writes still succeed, so a
+	# regression that escalates to the global file is observable.
+	eval "_test_real_state_jq() $(declare -f _gh_secondary_cooldown_write_state_jq | sed '1d')"
+	eval "_test_real_state_fallback() $(declare -f _gh_secondary_cooldown_write_state_fallback | sed '1d')"
+	_gh_secondary_cooldown_write_state_jq() {
+		[[ "$1" != *.primary-core ]] || return 1
+		_test_real_state_jq "$@"
+		return $?
+	}
+	_gh_secondary_cooldown_write_state_fallback() {
+		[[ "$1" != *.primary-core ]] || return 1
+		_test_real_state_fallback "$@"
+		return $?
+	}
 	_gh_secondary_cooldown_record_response_if_needed 1 "$response" GET user >/dev/null 2>&1 || rc=$?
 	eval "$real_def"
 	[[ "$rc" -eq 0 ]] || return 1
