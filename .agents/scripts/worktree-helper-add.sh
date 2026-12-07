@@ -1546,6 +1546,7 @@ _worktree_refresh_origin_branch() {
 _resolve_live_default_after_refresh_failure() {
 	local cached_branch="$1"
 	local live_branch=""
+	local remote_heads=""
 	_WORKTREE_LIVE_DEFAULT_BRANCH=""
 	if ! origin_branch_confirmed_absent "$cached_branch"; then
 		echo "Error: could not refresh origin/${cached_branch}; refusing stale worktree base" >&2
@@ -1558,7 +1559,10 @@ _resolve_live_default_after_refresh_failure() {
 		_WORKTREE_LIVE_DEFAULT_BRANCH="$live_branch"
 		return 0
 	fi
-	if [[ -z "$(git ls-remote --heads origin 2>/dev/null)" ]] && ! git rev-parse --verify --quiet 'HEAD^{commit}' >/dev/null 2>&1; then
+	# Only a successful enumeration with no heads means an empty remote; a failed
+	# ls-remote keeps the ordinary refusal so the hint cannot mislead seeding.
+	if remote_heads=$(git ls-remote --heads origin 2>/dev/null) && [[ -z "$remote_heads" ]] &&
+		! git rev-parse --verify --quiet 'HEAD^{commit}' >/dev/null 2>&1; then
 		echo "Hint: origin has no branches (empty repository). Seed it: canonical-recovery-helper.sh seed-empty-remote --repo PATH --issue N --confirm SEED_EMPTY_REMOTE, then sync-mirror (see reference/repo-onboarding.md)." >&2
 	fi
 	echo "Error: base_branch_missing_on_remote: origin/${cached_branch} no longer exists upstream and no live default branch could be refreshed (live: '${live_branch:-unresolved}'); refusing stale worktree base" >&2

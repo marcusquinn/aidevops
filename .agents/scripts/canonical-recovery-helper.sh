@@ -422,10 +422,6 @@ common_dir=$("$REAL_GIT" -C "$repo_path" rev-parse --path-format=absolute --git-
 	printf 'BLOCKED: recovery target is not the canonical worktree\n' >&2
 	exit 1
 }
-if [[ "$cmd" == "$SEED_EMPTY_CMD" ]]; then
-	seed_empty_remote "$repo_path" "$audit_reference"
-	exit $?
-fi
 if [[ "$cmd" == "$REPAIR_WORKTREES_CMD" ]]; then
 	repair_worktree_pointers "$repo_path" "$common_dir" "${issue_number:-none}"
 	exit $?
@@ -452,7 +448,7 @@ if [[ "$cmd" == "$FAST_FORWARD_CMD" ]]; then
 		exit 1
 	}
 elif [[ "$cmd" != "$SYNC_MIRROR_CMD" && "$cmd" != "$VERIFY_BOOTSTRAP_CMD" &&
-	"$cmd" != "$REMOVE_SHADOW_REFS_CMD" ]] &&
+	"$cmd" != "$REMOVE_SHADOW_REFS_CMD" && "$cmd" != "$SEED_EMPTY_CMD" ]] &&
 	[[ -n "$("$REAL_GIT" -C "$repo_path" status --porcelain)" ]]; then
 	printf 'BLOCKED: canonical worktree is not clean\n' >&2
 	exit 1
@@ -493,6 +489,13 @@ if ! canonical_remote=$(resolve_github_remote \
 		printf 'BLOCKED: registered GitHub remote is missing, mismatched, or ambiguous\n' >&2
 	fi
 	exit 1
+fi
+if [[ "$cmd" == "$SEED_EMPTY_CMD" ]]; then
+	# The seed push mutates a remote, so it runs only after the registration and
+	# remote-identity validation above pinned the registered repository. The
+	# seed refuses a push destination that differs from the checked URL set.
+	seed_empty_remote "$repo_path" "$audit_reference" "$canonical_remote" "${issue_number:-}"
+	exit $?
 fi
 if [[ "$cmd" == "$VERIFY_BOOTSTRAP_CMD" ]]; then
 	audit_bootstrap_identity "$repo_path" "$expected_slug" "$canonical_remote" || exit 1
