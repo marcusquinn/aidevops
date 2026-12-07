@@ -10,6 +10,8 @@ TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPTS_DIR="${TEST_DIR}/.."
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+# Keep the runner-local TODO sync rotation state inside the disposable fixture.
+export AIDEVOPS_PULSE_TODO_SYNC_STATE_FILE="${TMP}/pulse-todo-sync-state.json"
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin:${PATH}"
 
 # Fixture repositories are intentionally isolated under TMP. Use native Git so
