@@ -185,7 +185,10 @@ test_cmd_run_worker_exports_tool_concurrency_defaults() {
 		export WORKER_ISSUE_NUMBER=41835
 		export WORKER_REPO_SLUG="owner/repo"
 		export WORKER_WORKTREE_PATH="$worktree_dir"
-		choose_model() { printf '%s' 'openai/gpt-5.5'; return 0; }
+		choose_model() {
+			printf '%s' 'openai/gpt-5.5'
+			return 0
+		}
 		_enforce_opencode_version_pin() { return 0; }
 		_run_canary_test() {
 			printf 'canary_env=%s\n' "$(_worker_tool_concurrency_snapshot)"
