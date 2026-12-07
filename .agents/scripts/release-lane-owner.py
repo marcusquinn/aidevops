@@ -43,7 +43,8 @@ def _platform_uuid():
     ioreg = module.trusted_executable("ioreg", "/usr/sbin:/usr/bin")
     if not ioreg:
         raise ValueError("platform identity unavailable")
-    result = subprocess.run(
+    # ioreg is resolved by trusted_executable (root-controlled dirs); args are fixed literals.
+    result = subprocess.run(  # nosec B603
         [ioreg, "-rd1", "-c", "IOPlatformExpertDevice"],
         capture_output=True, text=True, timeout=5, check=False, env={"LC_ALL": "C"},
     )

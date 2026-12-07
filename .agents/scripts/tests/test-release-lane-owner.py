@@ -53,7 +53,7 @@ class OwnerTests(unittest.TestCase):
 
     def test_random_host_fallback_fails_closed(self):
         with patch.object(OWNER.uuid, "getnode", return_value=1 << 40), self.assertRaises(ValueError):
-            OWNER.host_id()
+            OWNER.legacy_host_id()
 
     def test_darwin_identity_ignores_hostname_and_mac(self):
         with (

@@ -254,7 +254,11 @@ identity under the same two-hour lease and write-authority checks. Instead of th
 seven per-tag proofs it requires that the remote has no release tag newer than
 `snapshot_base_tag`; an unreadable tag list refuses. The receipt reason is
 `verified-foreign-untouched-reservation`. A local identity, a fresh lease or an
-incomplete shape delegates to the local dead-owner path (exit 3).
+incomplete shape delegates to the local dead-owner path (exit 3). Like a
+failed pre-publication recovery, the resulting `abandoned-prepublication` receipt
+is not in the same-source retry allowlist: the lane stays pinned, acquisition
+refuses for that source PR, and the next release reserves fresh from a different
+source PR.
 
 On macOS `host_id` derives from `IOPlatformUUID` (`ioreg`, resolved via
 `trusted_executable` with `/usr/sbin`), so hostname or network-adapter changes no

@@ -163,7 +163,7 @@ _full_loop_foreign_no_newer_tag() {
 	[[ "$base_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
 	# Capture first so a failed listing is uncertainty, never "no newer tag".
 	refs=$(gh api --method GET --paginate "repos/${repo}/git/matching-refs/tags/v" --jq '.[].ref') || return 1
-	[[ "$refs" == *"refs/tags/${base_tag}"* ]] || return 1
+	grep -Fxq -- "refs/tags/${base_tag}" <<<"$refs" || return 1
 	newer=$(jq -Rrs --arg base "$base_tag" '
 		def ver: ltrimstr("refs/tags/v") | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) | split(".") | map(tonumber);
 		($base | ltrimstr("v") | split(".") | map(tonumber)) as $b
