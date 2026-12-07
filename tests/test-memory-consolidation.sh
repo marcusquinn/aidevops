@@ -458,13 +458,24 @@ test_integration_llm_call() {
 
 	# Run the actual consolidation via the script
 	# We need to override MEMORY_DB and related vars
+	# Isolation: env names must match what memory-audit-pulse.sh reads, and the
+	# task command is stubbed so no live issue/TODO.md write can happen. Run from
+	# a temp cwd so nothing lands in the repo.
+	local stub_cmd="$test_dir/stub-claim-task-id.sh"
+	{
+		printf '#!/usr/bin/env bash\n'
+		printf 'printf "%%s\\n" "$*" >>"%s/stub-claims.log"\n' "$test_dir"
+		printf 'printf "task_id=t0 ref=GH#0\\n"\n'
+	} >"$stub_cmd"
+	chmod +x "$stub_cmd"
 	local result
 	result=$(
-		MEMORY_DB="$test_db" \
-			MEMORY_DIR="$test_dir" \
-			AUDIT_MARKER="$test_dir/.last_audit_pulse" \
-			AUDIT_LOG_DIR="$test_dir/audit-logs" \
-			"$AUDIT_SCRIPT" run --force --quiet 2>/dev/null
+		cd "$test_dir" &&
+			AIDEVOPS_MEMORY_DIR="$test_dir" \
+				AIDEVOPS_MEMORY_AUDIT_LOG_DIR="$test_dir/audit-logs" \
+				AIDEVOPS_MEMORY_AUDIT_TASK_CMD="$stub_cmd" \
+				AUDIT_MARKER="$test_dir/.last_audit_pulse" \
+				"$AUDIT_SCRIPT" run --force --quiet 2>/dev/null
 	) || true
 
 	# Check if any consolidation records were created
