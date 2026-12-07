@@ -272,7 +272,7 @@ _prrts_global_capacity_lease_is_active() {
 	local lease_pid="" created_at="0" age=0
 	lease_pid="$(_prrts_capacity_file_value "$lease" pid)"
 	created_at="$(_prrts_capacity_file_value "$lease" created_at)"
-	[[ "$lease_pid" =~ ^[0-9]+$ && "$created_at" =~ ^[0-9]+$ ]] || return 1
+	[[ "$lease_pid" =~ ^[1-9][0-9]*$ && "$created_at" =~ ^[0-9]+$ ]] || return 1
 	age=$((now_epoch - created_at))
 	[[ "$age" -ge 0 ]] || return 1
 	kill -0 "$lease_pid" 2>/dev/null || return 1
@@ -422,15 +422,116 @@ _prrts_session_key() {
 	return 0
 }
 
+_prrts_sha256_text() {
+	local input_text="$1"
+	local content_hash=""
+	if command -v sha256sum >/dev/null 2>&1; then
+		content_hash=$(printf '%s' "$input_text" | sha256sum 2>/dev/null | cut -d ' ' -f 1) || return 1
+	elif command -v shasum >/dev/null 2>&1; then
+		content_hash=$(printf '%s' "$input_text" | shasum -a 256 2>/dev/null | cut -d ' ' -f 1) || return 1
+	else
+		return 1
+	fi
+	[[ "$content_hash" =~ ^[0-9a-f]{64}$ ]] || return 1
+	printf '%s' "$content_hash"
+	return 0
+}
+
+_prrts_cmd_matches_session_key() {
+	local process_command="$1"
+	local session_key="$2"
+	[[ -n "$session_key" ]] || return 1
+	case "$process_command" in
+	*"$session_key" | *"$session_key"[[:space:]]* | *"$session_key"\"* | *"$session_key"\'*) return 0 ;;
+	esac
+	return 1
+}
+
+_prrts_ci_repair_pid_is_live() {
+	local worker_pid="$1"
+	local expected_start="$2"
+	local current_start=""
+	[[ "$worker_pid" =~ ^[1-9][0-9]*$ ]] || return 1
+	kill -0 "$worker_pid" 2>/dev/null || return 1
+	if [[ -n "$expected_start" ]]; then
+		current_start=$(ps -p "$worker_pid" -o lstart= 2>/dev/null || true)
+		if [[ -n "$current_start" && "$current_start" != "$expected_start" ]]; then
+			return 1
+		fi
+	fi
+	return 0
+}
+
+_prrts_ci_repair_state_active() {
+	local repo_slug="$1"
+	local pr_number="$2"
+	local repo_hash="$3"
+	local ci_state_root="${AIDEVOPS_CI_REPAIR_STATE_DIR:-${HOME}/.aidevops/.agent-workspace/ci-pr-repair}"
+	local legacy_pr_prefix="" ci_dir="" state_file="" fields="" sep=$'\037'
+	local state_repo="" state_pr="" state_pid="" state_pid_start=""
+	[[ -d "$ci_state_root" ]] || return 1
+	legacy_pr_prefix=$(printf '%s-%s' "$repo_slug" "$pr_number" | tr '/:' '__')
+	for ci_dir in "${ci_state_root}/${repo_hash}-${pr_number}-"* "${ci_state_root}/${legacy_pr_prefix}-"*; do
+		[[ -d "$ci_dir" ]] || continue
+		state_file="${ci_dir}/state.json"
+		[[ -f "$state_file" ]] || continue
+		fields=$(jq -r '[(.repo // ""), (.pr // "" | tostring), (.pid // "" | tostring), (.pid_start // "")] | join("\u001f")' "$state_file" 2>/dev/null) || continue
+		IFS="$sep" read -r state_repo state_pr state_pid state_pid_start <<<"$fields"
+		[[ "$state_repo" == "$repo_slug" && "$state_pr" == "$pr_number" ]] || continue
+		if _prrts_ci_repair_pid_is_live "$state_pid" "$state_pid_start"; then
+			return 0
+		fi
+	done
+	return 1
+}
+
+_prrts_other_lane_lease_active() {
+	local safe_slug="$1"
+	local pr_number="$2"
+	local session_key="$3"
+	local now_epoch="" ttl="" default_review_dir="" review_state_dir="" conflict_state_dir=""
+	local lane_dir="" lease_path=""
+	now_epoch="$(date +%s)"
+	ttl="$(_prrts_normalise_int "$PR_REVIEW_THREAD_RESPONSE_GLOBAL_LEASE_TTL" "14400" "60")"
+	default_review_dir="${HOME}/.aidevops/.agent-workspace/pr-review-thread-response"
+	review_state_dir="${PRRTS_REVIEW_THREAD_STATE_DIR:-${AIDEVOPS_PR_REVIEW_THREAD_RESPONSE_STATE_DIR:-${default_review_dir}}}"
+	if [[ -z "${PRRTS_REVIEW_THREAD_STATE_DIR:-}" && "$review_state_dir" == "$STATE_DIR" && "$session_key" != "pr-review-thread-response-"* ]]; then
+		review_state_dir="$default_review_dir"
+	fi
+	conflict_state_dir="${AIDEVOPS_PULSE_CONFLICT_REPAIR_STATE_DIR:-${PULSE_CONFLICT_REPAIR_STATE_DIR:-${HOME}/.aidevops/.agent-workspace/pulse-conflict-repair}}"
+	for lane_dir in "$review_state_dir" "$conflict_state_dir"; do
+		[[ -n "$lane_dir" && "$lane_dir" != "$STATE_DIR" ]] || continue
+		lease_path="${lane_dir}/global-capacity-leases/${safe_slug}-${pr_number}.lease"
+		if [[ -f "$lease_path" ]] && _prrts_global_capacity_lease_is_active "$lease_path" "$now_epoch" "$ttl"; then
+			return 0
+		fi
+	done
+	return 1
+}
+
+# GH#42009: enforce per-PR mutual exclusion across review-thread, conflict-repair, and CI-repair lanes.
 _prrts_worker_active() {
 	local repo_slug="$1"
 	local pr_number="$2"
-	local session_key="" process_command=""
+	local session_key="" safe_slug="" review_key="" conflict_key=""
+	local repo_hash="" ci_prefix="" process_command=""
 	session_key="$(_prrts_session_key "$repo_slug" "$pr_number")"
+	safe_slug="$(_prrts_safe_slug "$repo_slug")"
+	review_key="pr-review-thread-response-${safe_slug}-${pr_number}"
+	conflict_key="pulse-conflict-repair-${safe_slug}-${pr_number}"
+	repo_hash="$(_prrts_sha256_text "$repo_slug" 2>/dev/null || true)"
+	[[ -n "$repo_hash" ]] && ci_prefix="ci-repair-${repo_hash}-${pr_number}-"
 	while IFS= read -r process_command; do
-		case "$process_command" in
-		*"$session_key"*) return 0 ;;
-		esac
+		if _prrts_cmd_matches_session_key "$process_command" "$session_key" ||
+			_prrts_cmd_matches_session_key "$process_command" "$review_key" ||
+			_prrts_cmd_matches_session_key "$process_command" "$conflict_key"; then
+			return 0
+		fi
+		if [[ -n "$ci_prefix" && "$process_command" == *"$ci_prefix"* ]]; then
+			return 0
+		fi
 	done < <(ps axwwo command 2>/dev/null || true)
+	_prrts_other_lane_lease_active "$safe_slug" "$pr_number" "$session_key" && return 0
+	_prrts_ci_repair_state_active "$repo_slug" "$pr_number" "$repo_hash" && return 0
 	return 1
 }

@@ -58,6 +58,9 @@ setup_test_env() {
 	export AIDEVOPS_CI_REPAIR_STATE_DIR="${TEST_ROOT}/repair-state"
 	export AIDEVOPS_CI_REPAIR_WORKTREE_BASE_DIR="${TEST_ROOT}/worktrees"
 	export AIDEVOPS_HEADLESS_RUNTIME_DIR="${TEST_ROOT}/headless-runtime"
+	export AIDEVOPS_PR_REVIEW_THREAD_RESPONSE_STATE_DIR="${TEST_ROOT}/review-state"
+	export PULSE_CONFLICT_REPAIR_STATE_DIR="${TEST_ROOT}/conflict-state"
+	unset PRRTS_REVIEW_THREAD_STATE_DIR AIDEVOPS_PULSE_CONFLICT_REPAIR_STATE_DIR
 	export AIDEVOPS_CI_REPAIR_SESSION_LOCK_WAIT_STEPS="0"
 	mkdir -p "${TEST_ROOT}/repo"
 	TEST_PR_HEAD_SHA="abcdef0123456789abcdef0123456789abcdef01"
@@ -367,6 +370,9 @@ define_feedback_helpers() {
 		_ci_repair_legacy_lease_is_active
 		_ci_repair_hash_text
 		_ci_repair_session_key
+		_ci_repair_pr_loop_lease_is_active
+		_ci_repair_sibling_state_is_active
+		_ci_repair_other_pr_worker_active
 		_dispatch_ci_repair_session
 		_review_feedback_preserve_linkage
 		_route_ci_repair_fallback

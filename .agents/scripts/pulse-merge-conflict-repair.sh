@@ -49,7 +49,7 @@ _PMCR_DIR="${_PMCR_SELF%/*}"
 : "${PULSE_CONFLICT_REPAIR_TTL_SECONDS:=7200}"
 # Distinct PR heads that may receive a repair attempt before fallback.
 : "${PULSE_CONFLICT_REPAIR_MAX_ATTEMPTS:=3}"
-: "${PULSE_CONFLICT_REPAIR_STATE_DIR:=${HOME}/.aidevops/.agent-workspace/pulse-conflict-repair}"
+: "${PULSE_CONFLICT_REPAIR_STATE_DIR:=${AIDEVOPS_PULSE_CONFLICT_REPAIR_STATE_DIR:-${HOME}/.aidevops/.agent-workspace/pulse-conflict-repair}}"
 PULSE_CONFLICT_REPAIR_ACTIVE_RC=77
 PULSE_CONFLICT_REPAIR_LABEL="conflict-repair-dispatched"
 _PMCR_FIELD_SEP=$'\037'
@@ -620,6 +620,9 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
 	set -euo pipefail
 	# Isolated state, log and reservation pool; the worker inherits the state
 	# dir so its mark-complete/mark-blocked lands where the merge pass reads it.
+	# Preserve the review-thread state dir before redirecting STATE_DIR so
+	# cross-lane mutex checks (GH#42009) still inspect review-thread leases.
+	export PRRTS_REVIEW_THREAD_STATE_DIR="${PRRTS_REVIEW_THREAD_STATE_DIR:-${AIDEVOPS_PR_REVIEW_THREAD_RESPONSE_STATE_DIR:-${HOME}/.aidevops/.agent-workspace/pr-review-thread-response}}"
 	export AIDEVOPS_PR_REVIEW_THREAD_RESPONSE_STATE_DIR="$PULSE_CONFLICT_REPAIR_STATE_DIR"
 	LOGFILE="${PULSE_CONFLICT_REPAIR_LOG:-${HOME}/.aidevops/logs/pulse-conflict-repair.log}"
 	PR_REVIEW_THREAD_RESPONSE_WORKER_TITLE_SUFFIX="merge-conflict repair"

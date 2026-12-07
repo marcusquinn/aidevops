@@ -1801,6 +1801,94 @@ _ci_repair_record_launch_failure() {
 	return 0
 }
 
+_ci_repair_pr_loop_lease_is_active() {
+	local lease_file="$1" now_epoch="$2"
+	local ttl="${PR_REVIEW_THREAD_RESPONSE_GLOBAL_LEASE_TTL:-14400}"
+	local key="" value="" lease_pid="" created_at="" session_key="" age=0 process_command=""
+	[[ -f "$lease_file" ]] || return 1
+	[[ "$ttl" =~ ^[0-9]+$ && "$ttl" -ge 60 ]] || ttl=14400
+	while IFS='=' read -r key value; do
+		case "$key" in
+		pid) lease_pid="$value" ;;
+		created_at) created_at="$value" ;;
+		session_key) session_key="$value" ;;
+		esac
+	done <"$lease_file"
+	[[ "$lease_pid" =~ ^[1-9][0-9]*$ && "$created_at" =~ ^[0-9]+$ ]] || return 1
+	age=$((now_epoch - created_at))
+	[[ "$age" -ge 0 ]] || return 1
+	kill -0 "$lease_pid" 2>/dev/null || return 1
+	[[ "$age" -lt "$ttl" ]] && return 0
+	[[ -n "$session_key" ]] || return 1
+	process_command=$(ps -p "$lease_pid" -o command= 2>/dev/null || true)
+	[[ "$process_command" == *"$session_key"* ]]
+	return $?
+}
+
+_ci_repair_sibling_state_is_active() {
+	local sibling_dir="$1" repo_slug="$2" pr_number="$3" pr_head_sha="$4" now="$5" launch_grace="$6"
+	local state_file="${sibling_dir}/state.json" sep=$'\037' reason="" fields=""
+	local state_repo="" state_pr="" state_head="" state_pid="" state_pid_start="" state_status="" state_updated="0" state_session=""
+	[[ -f "$state_file" ]] || return 1
+	fields=$(jq -r '[(.repo // ""), (.pr // "" | tostring), (.head // ""), (.pid // "" | tostring), (.pid_start // ""), (.status // ""), (.updated_at // 0 | tostring), (.session // "")] | join("\u001f")' "$state_file" 2>/dev/null) || return 1
+	IFS="$sep" read -r state_repo state_pr state_head state_pid state_pid_start state_status state_updated state_session <<<"$fields"
+	[[ "$state_repo" == "$repo_slug" && "$state_pr" == "$pr_number" && -n "$state_head" && "$state_head" != "$pr_head_sha" ]] || return 1
+	if _ci_repair_pid_is_live "$state_pid" "$state_pid_start"; then
+		reason="CI-repair worker active on head ${state_head} (pid ${state_pid})"
+	elif [[ -n "$state_session" ]] && _ci_repair_session_identity "$state_session" >/dev/null 2>&1; then
+		reason="CI-repair session ${state_session} active on head ${state_head}"
+	elif _ci_repair_legacy_lease_is_active "$sibling_dir" "$repo_slug" "$pr_number" "$state_head"; then
+		reason="legacy CI-repair worker active on head ${state_head} (pid ${state_pid:-unknown})"
+	elif [[ "$state_status" == "$(_ci_repair_status_preparing)" && "$state_updated" =~ ^[0-9]+$ && $((now - state_updated)) -lt "$launch_grace" ]]; then
+		reason="CI-repair worker preparing on head ${state_head} (pid ${state_pid:-unknown})"
+	else
+		return 1
+	fi
+	echo "[pulse-wrapper] _dispatch_ci_repair_session: deferring ${repo_slug} PR #${pr_number} head ${pr_head_sha} — ${reason}" >>"$LOGFILE"
+	return 0
+}
+
+# GH#42009: enforce per-PR mutual exclusion across CI-repair SHAs and PR-loop lanes.
+_ci_repair_other_pr_worker_active() {
+	local state_root="$1" repo_slug="$2" repo_hash="$3" pr_number="$4" pr_head_sha="$5"
+	local now="0" canary_timeout="${CANARY_TIMEOUT_SECONDS:-180}" launch_grace="${AIDEVOPS_CI_REPAIR_LAUNCH_GRACE_SECONDS:-}"
+	local legacy_pr_prefix="" sibling_dir="" current_lease_dir="${state_root}/${repo_hash}-${pr_number}-${pr_head_sha}"
+	local safe_slug="" review_state_dir="" conflict_state_dir="" lane_spec="" lane_name="" lane_dir=""
+	local review_key="" conflict_key="" process_command=""
+	local log_prefix="[pulse-wrapper] _dispatch_ci_repair_session: deferring ${repo_slug} PR #${pr_number} head ${pr_head_sha}"
+	now=$(date +%s 2>/dev/null) || now=0
+	[[ "$canary_timeout" =~ ^[0-9]+$ ]] || canary_timeout=180
+	[[ "$launch_grace" =~ ^[0-9]+$ ]] || launch_grace=$((canary_timeout + 60))
+	legacy_pr_prefix=$(printf '%s-%s' "$repo_slug" "$pr_number" | tr '/:' '__')
+	for sibling_dir in "${state_root}/${repo_hash}-${pr_number}-"* "${state_root}/${legacy_pr_prefix}-"*; do
+		[[ -d "$sibling_dir" && "$sibling_dir" != "$current_lease_dir" ]] || continue
+		_ci_repair_sibling_state_is_active "$sibling_dir" "$repo_slug" "$pr_number" "$pr_head_sha" "$now" "$launch_grace" && return 0
+	done
+	safe_slug=$(printf '%s' "$repo_slug" | tr '/:' '--')
+	review_state_dir="${PRRTS_REVIEW_THREAD_STATE_DIR:-${AIDEVOPS_PR_REVIEW_THREAD_RESPONSE_STATE_DIR:-${HOME}/.aidevops/.agent-workspace/pr-review-thread-response}}"
+	conflict_state_dir="${AIDEVOPS_PULSE_CONFLICT_REPAIR_STATE_DIR:-${PULSE_CONFLICT_REPAIR_STATE_DIR:-${HOME}/.aidevops/.agent-workspace/pulse-conflict-repair}}"
+	for lane_spec in "pr-review-thread-response|${review_state_dir}" "pulse-conflict-repair|${conflict_state_dir}"; do
+		lane_name="${lane_spec%%|*}"
+		lane_dir="${lane_spec#*|}"
+		if _ci_repair_pr_loop_lease_is_active "${lane_dir}/global-capacity-leases/${safe_slug}-${pr_number}.lease" "$now"; then
+			echo "${log_prefix} — ${lane_name} lease active" >>"$LOGFILE"
+			return 0
+		fi
+	done
+	review_key="pr-review-thread-response-${safe_slug}-${pr_number}"
+	conflict_key="pulse-conflict-repair-${safe_slug}-${pr_number}"
+	while IFS= read -r process_command; do
+		case "$process_command" in
+		*"$review_key" | *"$review_key"[[:space:]]* | *"$review_key"\"* | *"$review_key"\'* | \
+		*"$conflict_key" | *"$conflict_key"[[:space:]]* | *"$conflict_key"\"* | *"$conflict_key"\'*)
+			echo "${log_prefix} — PR-loop worker process active (${safe_slug}-${pr_number})" >>"$LOGFILE"
+			return 0
+			;;
+		esac
+	done < <(ps axwwo command 2>/dev/null || true)
+	return 1
+}
+
 #######################################
 # Launch one bounded repair session for a repository/PR/head tuple.
 # The state directory is the cross-pulse dedup lease. A dead worker may be
@@ -1846,6 +1934,10 @@ _dispatch_ci_repair_session() {
 			return 0
 		fi
 	done
+	if _ci_repair_other_pr_worker_active "$state_root" "$repo_slug" "$repo_hash" "$pr_number" "$pr_head_sha"; then
+		_CI_REPAIR_DISPATCH_RESULT="$active_result"
+		return 0
+	fi
 	session_key=$(_ci_repair_session_key "$repo_slug" "$pr_number" "$pr_head_sha")
 	mkdir -p "$lease_dir" 2>/dev/null || return 1
 	lease_action=$(_ci_repair_claim_lease "$lease_dir" "$repo_slug" "$pr_number" "$pr_head_sha" \
@@ -1899,12 +1991,3 @@ _dispatch_ci_repair_session() {
 	_CI_REPAIR_DISPATCH_RESULT="$dispatched_status"
 	return 0
 }
-
-#######################################
-# Build a whole-token lookup set for add/add conflict paths (t3199).
-#
-# Args:
-#   $1 - (optional) path to a git repo with an in-flight rebase/merge.
-#
-# Output: space-padded path set suitable for `[[ "$set" == *" $path "* ]]`.
-#######################################
