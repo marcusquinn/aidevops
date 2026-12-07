@@ -306,6 +306,7 @@ UNIT
 Description=Periodic OAuth pool remote-sync (${slug})
 
 [Timer]
+OnActiveSec=60
 OnBootSec=60
 OnUnitActiveSec=60
 

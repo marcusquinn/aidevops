@@ -411,10 +411,13 @@ StandardOutput=append:${LOG_FILE}
 StandardError=append:${LOG_FILE}
 "
 
+	# OnActiveSec gives a restarted timer a base; OnBootSec alone is already
+	# past and OnUnitActiveSec has none until the service runs (GH#41903).
 	AUTO_UPDATE_TIMER_CONTENT="[Unit]
 Description=aidevops auto-update Timer
 
 [Timer]
+OnActiveSec=${interval_sec}
 OnBootSec=${interval_sec}
 OnUnitActiveSec=${interval_sec}
 Persistent=true
@@ -458,6 +461,9 @@ _refresh_auto_update_systemd_units() {
 		# Status 2 distinguishes manager failure from unit-file errors for fallback.
 		systemctl --user daemon-reload || return 2
 		rm -f "$pending_reload" || return 1
+		# Changed units only reach an elapsed timer after a restart (GH#41903).
+		aidevops_systemd_rearm_timer "${SYSTEMD_UNIT_NAME}.timer" ||
+			log_warn "Could not re-arm elapsed ${SYSTEMD_UNIT_NAME}.timer; run: systemctl --user restart ${SYSTEMD_UNIT_NAME}.timer"
 	fi
 	return 0
 }

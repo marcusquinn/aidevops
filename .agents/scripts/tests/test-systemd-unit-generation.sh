@@ -179,6 +179,8 @@ test_real_scheduler_units_verify() {
 		[[ "$service_text" == *"KillMode=control-group"* ]] || rc=1
 		[[ "$service_text" == *"ExecStart=/usr/bin/env bash -lc"* ]] || rc=1
 		[[ "$timer_text" == *"OnUnitActiveSec=60"* ]] || rc=1
+		# GH#41903: a restarted timer must have a base to fire from.
+		[[ "$timer_text" == *"OnActiveSec=60"* ]] || rc=1
 		[[ "$timer_text" == *"Persistent=true"* ]] || rc=1
 
 		if command -v systemd-analyze >/dev/null 2>&1; then
@@ -308,14 +310,16 @@ test_auto_update_idempotent_refresh() {
 		cmd_enable --idempotent
 		cmp -s "${SYSTEMD_SERVICE_DIR}/${SYSTEMD_UNIT_NAME}.service" <(printf '%s' "$AUTO_UPDATE_SERVICE_CONTENT") || exit 1
 		grep -q '^OnUnitActiveSec=1020$' "${SYSTEMD_SERVICE_DIR}/${SYSTEMD_UNIT_NAME}.timer" || exit 1
+		grep -q '^OnActiveSec=1020$' "${SYSTEMD_SERVICE_DIR}/${SYSTEMD_UNIT_NAME}.timer" || exit 1
 		local inode inode_after
 		inode=$(ls -di "${SYSTEMD_SERVICE_DIR}/${SYSTEMD_UNIT_NAME}.service") || exit 1
 		[[ -n "$inode" ]] || exit 1
 		cmd_enable --idempotent
 		inode_after=$(ls -di "${SYSTEMD_SERVICE_DIR}/${SYSTEMD_UNIT_NAME}.service") || exit 1
 		[[ -n "$inode_after" && "$inode" == "$inode_after" ]] || exit 1
-		[[ "$(wc -l <"${tmpdir}/calls" | tr -d ' ')" == 1 ]] || exit 1
-		grep -qx -- '--user daemon-reload' "${tmpdir}/calls" || exit 1
+		# One reload for the drift; the re-arm probe only reads timer state.
+		[[ "$(grep -cx -- '--user daemon-reload' "${tmpdir}/calls")" == 1 ]] || exit 1
+		! grep -q -- 'restart' "${tmpdir}/calls" || exit 1
 
 		# Exercise recovery through the entrypoint and after guarded re-sourcing
 		# of its shared scheduler, without a live user manager.
@@ -328,7 +332,10 @@ test_auto_update_idempotent_refresh() {
 			_daemon_is_loaded() { return 0; }
 			_get_scheduler_backend() { printf 'systemd\n'; return 0; }
 			reload_status=1 reload_attempts=0 fallback_calls=0
-			systemctl() { reload_attempts=$((reload_attempts + 1)); return "$reload_status"; }
+			systemctl() {
+				[[ "$*" != *daemon-reload* ]] || reload_attempts=$((reload_attempts + 1))
+				return "$reload_status"
+			}
 			_cmd_enable_cron() { fallback_calls=$((fallback_calls + 1)); return 0; }
 			printf 'stale\n' >"${SYSTEMD_SERVICE_DIR}/${SYSTEMD_UNIT_NAME}.service"
 			status=0
@@ -358,6 +365,27 @@ test_auto_update_idempotent_refresh() {
 	) || rc=1
 	rm -rf "$tmpdir"
 	print_result "auto-update idempotent enable repairs drift once" "$rc"
+	return 0
+}
+
+# GH#41903: only an elapsed timer (active, no next trigger) is restarted.
+test_rearm_only_restarts_elapsed_timer() {
+	local tmpdir="" rc=0
+	tmpdir=$(mktemp -d)
+	(
+		systemctl() {
+			printf '%s\n' "$*" >>"${tmpdir}/calls"
+			[[ "$*" != *--property=SubState* ]] || printf '%s\n' "$TIMER_SUB_STATE"
+			return 0
+		}
+		TIMER_SUB_STATE=waiting aidevops_systemd_rearm_timer fixture.timer || exit 1
+		TIMER_SUB_STATE=running aidevops_systemd_rearm_timer fixture.timer || exit 1
+		! grep -q -- 'restart' "${tmpdir}/calls" || exit 1
+		TIMER_SUB_STATE=elapsed aidevops_systemd_rearm_timer fixture.timer || exit 1
+		grep -qx -- '--user restart fixture.timer' "${tmpdir}/calls" || exit 1
+	) || rc=1
+	rm -rf "$tmpdir"
+	print_result "re-arm restarts only an elapsed systemd timer" "$rc"
 	return 0
 }
 
@@ -932,6 +960,7 @@ main() {
 	test_standalone_templates_use_control_group
 	test_autoupdate_unit_timeout_floor
 	test_auto_update_idempotent_refresh
+	test_rearm_only_restarts_elapsed_timer
 
 	if systemd_analyze_available; then
 		# Confirm the bug exists with quoted values (regression anchor)

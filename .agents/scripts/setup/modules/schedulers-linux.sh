@@ -234,6 +234,10 @@ StandardError=append:${log_file}
 	local _timer_lines=""
 	if [[ "$run_at_load" == "true" ]]; then
 		_timer_lines+="OnActiveSec=10s"$'\n'
+	elif [[ -n "$interval_sec" ]]; then
+		# A restarted timer needs a base: OnBootSec is past and OnUnitActiveSec
+		# has none until the service runs, leaving `Trigger: n/a` (GH#41903).
+		_timer_lines+="OnActiveSec=${interval_sec}"$'\n'
 	fi
 	if [[ -n "$interval_sec" ]]; then
 		_timer_lines+="OnBootSec=${interval_sec}"$'\n'
@@ -255,6 +259,7 @@ WantedBy=timers.target
 
 	systemctl --user daemon-reload 2>/dev/null || true
 	if systemctl --user enable --now "${service_name}.timer" 2>/dev/null; then
+		aidevops_systemd_rearm_timer "${service_name}.timer" || true
 		return 0
 	fi
 	return 1

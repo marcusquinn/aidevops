@@ -574,6 +574,7 @@ StandardError=append:${LOG_FILE}
 Description=aidevops worker-watchdog Timer
 
 [Timer]
+OnActiveSec=120
 OnBootSec=120
 OnUnitActiveSec=120
 Persistent=true
@@ -591,6 +592,8 @@ WantedBy=timers.target
 		echo "Failed to enable systemd timer ${SYSTEMD_SERVICE_NAME}.timer. Diagnose: systemctl --user status ${SYSTEMD_SERVICE_NAME}.timer" >&2
 		return 1
 	fi
+	# GH#41903: an already-active timer can sit elapsed with no next trigger.
+	aidevops_systemd_rearm_timer "${SYSTEMD_SERVICE_NAME}.timer" || true
 
 	echo "Installed systemd user timer: ${SYSTEMD_SERVICE_NAME}.timer"
 	echo "Service: ${service_file}"

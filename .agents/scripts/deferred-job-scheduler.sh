@@ -139,6 +139,7 @@ _dj_render_systemd_timer() {
 Description=aidevops deferred job runner timer
 
 [Timer]
+OnActiveSec=30s
 OnBootSec=30s
 OnUnitActiveSec=60s
 Persistent=true
@@ -241,6 +242,8 @@ _dj_install_systemd() {
 	if ! systemctl --user enable --now "${_DJ_SYSTEMD_NAME}.timer" >/dev/null 2>&1; then
 		return 1
 	fi
+	# GH#41903: an already-active timer can sit elapsed with no next trigger.
+	aidevops_systemd_rearm_timer "${_DJ_SYSTEMD_NAME}.timer" || true
 	_dj_remove_cron_entry || true
 	printf 'Installed deferred-job scheduler: systemd\n'
 	return 0

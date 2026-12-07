@@ -161,6 +161,21 @@ aidevops_systemd_timer_remove() {
 	return 0
 }
 
+# Restart a systemd user timer that is active but has no future trigger
+# (SubState=elapsed, `Trigger: n/a`). A past OnBootSec plus an OnUnitActiveSec
+# with no service activation in the current manager leaves it idle forever;
+# restarting re-arms OnActiveSec (GH#41903). Waiting/running timers are left
+# alone, so this is safe to call after every install or unit refresh.
+# Args: $1=timer unit name including the .timer suffix
+aidevops_systemd_rearm_timer() {
+	local timer="$1"
+	local sub_state=""
+	sub_state=$(systemctl --user show "$timer" --property=SubState --value 2>/dev/null) || return 0
+	[[ "$sub_state" == elapsed ]] || return 0
+	systemctl --user restart "$timer" >/dev/null 2>&1 || return 1
+	return 0
+}
+
 # Apply an explicit AIDEVOPS_SCHEDULER captured before detection ran, so that
 # sourcing never discards the operator's choice. Detection is still reported in
 # AIDEVOPS_SCHEDULER_DETECTED. Platforms other than Linux have one backend and
