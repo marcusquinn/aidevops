@@ -255,6 +255,12 @@ def _commondir_target(git_dir: Path) -> list[Path]:
     return [(git_dir / text).resolve()] if text else []
 
 
+def _env_git_dirs(name: str, base: Path, destination: Path) -> list[Path]:
+    """Resolve one Git-directory variable against both possible base directories."""
+    value = os.environ.get(name)
+    return [(root / value).resolve() for root in (base, destination)] if value else []
+
+
 def _env_path_targets(base: Path, destination: Path) -> list[Path]:
     """Resolve inherited path variables to the locations they redirect init to.
 
@@ -271,18 +277,30 @@ def _env_path_targets(base: Path, destination: Path) -> list[Path]:
     ]
     # An outside GIT_DIR can name canonical storage through `commondir`.
     for name in ("GIT_DIR", "GIT_COMMON_DIR"):
-        if os.environ.get(name):
-            for root in (base, destination):
-                git_dir = (root / os.environ[name]).resolve()
-                _require_plain_git_dir(git_dir)
-                if name == "GIT_DIR":
-                    for common in _commondir_target(git_dir):
-                        # The resolved common directory is another Git directory
-                        # init writes into, so its control entries need the same
-                        # screening (GH#41744).
-                        _require_plain_git_dir(common)
-                        resolved.append(common)
+        for git_dir in _env_git_dirs(name, base, destination):
+            _require_plain_git_dir(git_dir)
+            if name == "GIT_DIR":
+                # The resolved common directory is another Git directory init
+                # writes into, so it needs the same screening (GH#41744).
+                for common in _commondir_target(git_dir):
+                    _require_plain_git_dir(common)
+                    resolved.append(common)
     return resolved
+
+
+def _screen_init_sources(base: Path, destination: Path, bare: bool, args: list[str]) -> None:
+    """Refuse link-bearing Git metadata or template trees that init would write or copy."""
+    # The destination root is Git metadata only for a bare repository; for a
+    # normal init Git writes into `<destination>/.git`.
+    if bare:
+        _require_plain_git_dir(destination)
+    _require_plain_git_dir(destination / ".git")
+    for template in auxiliary_templates(args):
+        _require_plain_template((base / template).resolve())
+    env_template = os.environ.get("GIT_TEMPLATE_DIR")
+    if env_template:
+        for root in (base, destination):
+            _require_plain_template((root / env_template).resolve())
 
 
 def classify_init(
@@ -307,17 +325,7 @@ def classify_init(
         )
         targets = [(base / value).resolve() for value in literals]
         env_targets = _env_path_targets(base, targets[0])
-        # The destination root is Git metadata only for a bare repository; for a
-        # normal init the worktree entries are user files and Git writes into
-        # `<destination>/.git`, which is screened separately below.
-        if bare:
-            _require_plain_git_dir(targets[0])
-        _require_plain_git_dir(targets[0] / ".git")
-        for template in auxiliary_templates(args):
-            _require_plain_template((base / template).resolve())
-        if os.environ.get("GIT_TEMPLATE_DIR"):
-            for root in (base, targets[0]):
-                _require_plain_template((root / os.environ["GIT_TEMPLATE_DIR"]).resolve())
+        _screen_init_sources(base, targets[0], bare, args)
         _require(
             not targets[0].exists() or targets[0].is_dir(),
             "the destination exists and is not a directory",
