@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 # shellcheck disable=SC2317,SC2329
+# pipe-early-exit-check:disable — verbatim move of legacy sections from test-supervisor-state-machine.sh (pure file split); small test fixtures, pipe patterns unchanged
 # Sourced by test-supervisor-state-machine.sh (shares its helpers and counters): worktree integrity, post-merge verification, TODO.md claiming, stuck deploying, PR merge guard.
 
 # SECTION 7: Worktree Path Integrity
