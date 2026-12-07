@@ -137,6 +137,16 @@ jobs:
           # synthetic refs/pull/*/merge checkout.
           ref: ${{ github.event_name == 'push' && github.sha || github.event.repository.default_branch }}
           fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /TODO.md
+            /PLANS.md
+            /todo/PLANS.md
+            /todo/tasks/
+            /todo/done/
+            /.aidevops.json
+            /.agents/configs/simplification-state.json
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Checkout coordinator scripts
@@ -146,6 +156,8 @@ jobs:
           path: __aidevops
           ref: ${{ inputs.aidevops_ref || 'main' }}
           fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: .agents/scripts
           token: ${{ secrets.AIDEVOPS_READ_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Restore durable coordinator state
@@ -301,17 +313,30 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /TODO.md
+            /PLANS.md
+            /todo/PLANS.md
+            /todo/tasks/
+            /todo/done/
+            /.aidevops.json
+            /.agents/configs/simplification-state.json
           # Prefer SYNC_PAT for direct contents publication. Branch protection
           # remains authoritative; GH006 is handled through a PR.
           token: ${{ steps.sync-pat.outputs.sync_pat_valid == 'true' && secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
 
       - name: Checkout aidevops framework scripts
+        if: steps.check-author.outputs.skip != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: ${{ inputs.aidevops_repository || 'marcusquinn/aidevops' }}
           path: __aidevops
           ref: ${{ inputs.aidevops_ref || 'main' }}
           fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: .agents/scripts
           token: ${{ secrets.AIDEVOPS_READ_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Restore durable relationship progress
@@ -421,7 +446,7 @@ jobs:
           # bounded enrich can process tasks changed by this push first. A
           # missing base (force push, new branch) keeps plain TODO order.
           if [[ "$AIDEVOPS_ENRICH_CHANGED_SINCE" =~ ^[0-9a-f]{40}$ && ! "$AIDEVOPS_ENRICH_CHANGED_SINCE" =~ ^0+$ ]]; then
-            git fetch --no-tags --depth=1 origin "$AIDEVOPS_ENRICH_CHANGED_SINCE" ||
+            git fetch --no-tags --depth=1 --filter=blob:none origin "$AIDEVOPS_ENRICH_CHANGED_SINCE" ||
               echo "::notice::Push base unavailable; enrich keeps TODO order"
           fi
           bash __aidevops/.agents/scripts/issue-sync-helper.sh enrich --verbose || true
@@ -553,17 +578,30 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /TODO.md
+            /PLANS.md
+            /todo/PLANS.md
+            /todo/tasks/
+            /todo/done/
+            /.aidevops.json
+            /.agents/configs/simplification-state.json
           # Prefer SYNC_PAT for direct contents publication; do not bypass
           # protected-branch PR requirements.
           token: ${{ steps.sync-pat.outputs.sync_pat_valid == 'true' && secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
 
       - name: Checkout aidevops framework scripts
+        if: steps.check-issue.outputs.sync == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: ${{ inputs.aidevops_repository || 'marcusquinn/aidevops' }}
           path: __aidevops
           ref: ${{ inputs.aidevops_ref || 'main' }}
           fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: .agents/scripts
           token: ${{ secrets.AIDEVOPS_READ_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Configure Git
@@ -635,6 +673,8 @@ jobs:
           path: __aidevops
           ref: ${{ inputs.aidevops_ref || 'main' }}
           fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: .agents/scripts
           token: ${{ secrets.AIDEVOPS_READ_TOKEN || secrets.GITHUB_TOKEN }}
 
       # t3204: prepend the framework scripts dir to PATH so subsequent gh
@@ -858,6 +898,16 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /TODO.md
+            /PLANS.md
+            /todo/PLANS.md
+            /todo/tasks/
+            /todo/done/
+            /.aidevops.json
+            /.agents/configs/simplification-state.json
           # Prefer SYNC_PAT for direct contents publication; protected branch
           # requirements still route through the deterministic PR fallback.
           token: ${{ steps.sync-pat.outputs.sync_pat_valid == 'true' && secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
@@ -869,6 +919,8 @@ jobs:
           path: __aidevops
           ref: ${{ inputs.aidevops_ref || 'main' }}
           fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: .agents/scripts
           token: ${{ secrets.AIDEVOPS_READ_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Configure Git
@@ -977,6 +1029,8 @@ jobs:
           path: __aidevops
           ref: ${{ inputs.aidevops_ref || 'main' }}
           fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: .agents/scripts
           token: ${{ secrets.AIDEVOPS_READ_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Setup gh shim (auto-inject signature footer on writes)
@@ -1076,6 +1130,16 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.ref }}
           fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /TODO.md
+            /PLANS.md
+            /todo/PLANS.md
+            /todo/tasks/
+            /todo/done/
+            /.aidevops.json
+            /.agents/configs/simplification-state.json
           token: ${{ steps.sync-pat.outputs.sync_pat_valid == 'true' && secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
 
       - name: Restore framework scripts before task resolution
@@ -1086,6 +1150,8 @@ jobs:
           path: __aidevops
           ref: ${{ inputs.aidevops_ref || 'main' }}
           fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: .agents/scripts
           token: ${{ secrets.AIDEVOPS_READ_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Enable canonical Git guard after trusted checkouts

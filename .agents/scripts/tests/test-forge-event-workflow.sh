@@ -82,6 +82,27 @@ assert push_warning["env"]["SYNC_PAT"] == "${{ secrets.SYNC_PAT }}"
 assert "sync_pat_valid=false" in push_warning["run"]
 assert "sync_pat_valid=true" in push_warning["run"]
 assert "SYNC_PAT not present" in push_warning["run"]
+# GH#41865: every checkout in issue-sync reusable workflows uses blobless
+# partial fetch + sparse-checkout, and skipped push/issue jobs do not run
+# unconditional framework checkouts.
+push_framework_checkout = next(step for step in jobs["sync-on-push"]["steps"] if step.get("name") == "Checkout aidevops framework scripts")
+assert push_framework_checkout.get("if") == "steps.check-author.outputs.skip != 'true'"
+issue_framework_checkout = next(step for step in jobs["sync-on-issue"]["steps"] if step.get("name") == "Checkout aidevops framework scripts")
+assert issue_framework_checkout.get("if") == "steps.check-issue.outputs.sync == 'true'"
+for wf_name, wf_jobs in (("issue-sync-reusable.yml", jobs), ("issue-sync-artifact-maintenance-reusable.yml", maintenance_jobs)):
+    for job_id, job in wf_jobs.items():
+        for step in job.get("steps", []):
+            uses = step.get("uses", "")
+            if uses.startswith("actions/checkout@"):
+                with_cfg = step.get("with", {})
+                assert with_cfg.get("filter") == "blob:none", f"{wf_name}:{job_id}:{step.get('name')} missing filter: blob:none"
+                sparse = str(with_cfg.get("sparse-checkout", "")).strip()
+                assert sparse, f"{wf_name}:{job_id}:{step.get('name')} missing sparse-checkout"
+                if with_cfg.get("path") == "__aidevops" or wf_name == "issue-sync-artifact-maintenance-reusable.yml":
+                    assert ".agents/scripts" in sparse, f"{wf_name}:{job_id}:{step.get('name')} missing .agents/scripts in sparse-checkout"
+                else:
+                    assert with_cfg.get("sparse-checkout-cone-mode") is False, f"{wf_name}:{job_id}:{step.get('name')} caller checkout must use non-cone sparse-checkout"
+                    assert "/TODO.md" in sparse and "/todo/done/" in sparse and "/todo/tasks/" in sparse, f"{wf_name}:{job_id}:{step.get('name')} caller sparse-checkout missing planning paths"
 PY
 
 for caller in "$SELF_CALLER" "$CALLER_TEMPLATE"; do

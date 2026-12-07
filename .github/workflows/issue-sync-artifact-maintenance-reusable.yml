@@ -47,6 +47,8 @@ jobs:
           ref: ${{ inputs.aidevops_ref }}
           token: ${{ secrets.AIDEVOPS_READ_TOKEN || secrets.GITHUB_TOKEN }}
           fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: .agents/scripts
 
       - name: Inventory superseded coordinator checkpoints
         env:
@@ -73,6 +75,8 @@ jobs:
           ref: ${{ inputs.aidevops_ref }}
           token: ${{ secrets.AIDEVOPS_READ_TOKEN || secrets.GITHUB_TOKEN }}
           fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: .agents/scripts
 
       - name: Prune superseded coordinator checkpoints
         env:
