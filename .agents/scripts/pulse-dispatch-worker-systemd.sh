@@ -14,6 +14,7 @@
 #   - _dlw_systemd_wait_stable
 #   - _dlw_systemd_resolve_main_pid
 #   - _dlw_exec_systemd_user_service
+#   - _dlw_exec_systemd_auxiliary_service
 #   - _dlw_handle_systemd_launch_failure
 
 [[ -n "${_PULSE_DISPATCH_WORKER_SYSTEMD_LOADED:-}" ]] && return 0
@@ -590,6 +591,54 @@ _dlw_exec_systemd_user_service() {
 
 	_dlw_systemd_resolve_main_pid "$unit_name" "$issue_number" "$state_file"
 	return $?
+}
+
+# Launch an auxiliary unit (early-exit monitor, lifecycle observer) outside the
+# pulse cgroup. Auxiliary units never take the managed-worktree lifetime path:
+# the worker unit already reserved and bound the worktree generation, and the
+# auxiliary does not run in that worktree. Inheriting _DLW_MANAGED_WORKTREE=1
+# made the observer launch fail, and the setsid fallback stayed inside the
+# oneshot pulse service cgroup, so systemd killed it when the cycle ended and
+# worker-exit refill never fired (GH#41772). Failures are logged with
+# token-safe fields instead of being discarded.
+# Args: $1 unit_prefix, $2 issue_number, $3.. command and arguments.
+# Returns 0 when the unit is running or already completed successfully.
+_dlw_exec_systemd_auxiliary_service() {
+	local unit_prefix="$1"
+	local issue_number="$2"
+	shift 2
+	local state_file="" rc=0 launch_state="" result="" exec_status="" key="" value=""
+	state_file=$(mktemp "${TMPDIR:-/tmp}/aidevops-systemd-aux-state.XXXXXX" 2>/dev/null) || state_file=""
+
+	if _DLW_MANAGED_WORKTREE=0 _DLW_SYSTEMD_STATE_FILE="$state_file" \
+		_dlw_exec_systemd_user_service "$unit_prefix" "/dev/null" "$issue_number" "$@" \
+		>/dev/null 2>>"${LOGFILE:-/dev/null}"; then
+		[[ -z "$state_file" ]] || rm -f "$state_file" 2>/dev/null || true
+		return 0
+	else
+		rc=$?
+	fi
+
+	if [[ -n "$state_file" && -f "$state_file" ]]; then
+		while IFS='=' read -r key value || [[ -n "$key" ]]; do
+			case "$key" in
+				LaunchState) launch_state="$value" ;;
+				Result) result="$value" ;;
+				ExecMainStatus) exec_status="$value" ;;
+			esac
+		done <"$state_file"
+		rm -f "$state_file" 2>/dev/null || true
+	fi
+
+	# rc=3: the unit runs its PID but was not yet stable for every poll.
+	# rc=2 with a clean exit: the auxiliary already finished its job (for
+	# example the worker had exited first). Neither needs a duplicate fallback.
+	if [[ "$rc" -eq 3 ]] || [[ "$rc" -eq 2 && "$result" == "success" && "$exec_status" == "0" ]]; then
+		return 0
+	fi
+
+	echo "[dispatch_worker_launch] WARN: systemd auxiliary unit launch failed prefix=$(_dlw_safe_diag_token "$unit_prefix") issue=#$(_dlw_safe_diag_token "$issue_number") rc=${rc} launch_state=$(_dlw_safe_diag_token "$launch_state") result=$(_dlw_safe_diag_token "$result"); falling back to setsid inside the pulse cgroup, which ends with the cycle (GH#41772)" >>"${LOGFILE:-/dev/null}"
+	return 1
 }
 
 # Return a ready worker PID or fail without changing lifecycle backend.

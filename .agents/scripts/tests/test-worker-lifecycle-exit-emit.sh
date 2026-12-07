@@ -229,6 +229,53 @@ HELPER
 	return 0
 }
 
+# GH#41772: on systemd runners the observer must get its own unit even when
+# the worker launch left _DLW_MANAGED_WORKTREE=1 set; the managed path's
+# reserve/bind-exec refused, and the setsid fallback died with the oneshot
+# pulse cycle. Stub the systemd primitives so this runs on any host.
+test_observer_systemd_unit_skips_managed_worktree_path() {
+	local capture_file="${TMPDIR_TEST}/observer-systemd.capture"
+	local logfile="${TMPDIR_TEST}/pulse-systemd.log"
+	local saved_available="" saved_exec=""
+	: >"$logfile"
+	saved_available=$(declare -f _dlw_systemd_user_service_available)
+	saved_exec=$(declare -f _dlw_exec_systemd_user_service)
+	_dlw_systemd_user_service_available() { return 0; }
+	_dlw_exec_systemd_user_service() {
+		local unit_prefix="$1"
+		printf '%s|%s\n' "$unit_prefix" "${_DLW_MANAGED_WORKTREE:-unset}" >>"$capture_file"
+		printf '424242\n'
+		return 0
+	}
+	_DLW_MANAGED_WORKTREE=1
+	LOGFILE="$logfile"
+	_dlw_spawn_lifecycle_observer "424242" "41772" "$logfile" "attempt-41772"
+
+	local captured=""
+	[[ -f "$capture_file" ]] && captured=$(<"$capture_file")
+	if [[ "$captured" == "aidevops-worker-observer|0" && "$_DLW_MANAGED_WORKTREE" == "1" &&
+		! -s "$logfile" ]]; then
+		print_result "observer systemd unit skips managed-worktree lifetime path" 0
+	else
+		print_result "observer systemd unit skips managed-worktree lifetime path" 1 \
+			"captured=${captured:-<none>} caller_managed=${_DLW_MANAGED_WORKTREE} log=$(cat "$logfile")"
+	fi
+
+	# A failed auxiliary launch is logged with a classification, not discarded.
+	_dlw_exec_systemd_user_service() { return 1; }
+	_dlw_spawn_early_exit_monitor "424242" "${TMPDIR_TEST}/worker.log" "41772"
+	if grep -q 'systemd auxiliary unit launch failed prefix=aidevops-worker-monitor issue=#41772 rc=1' "$logfile"; then
+		print_result "auxiliary systemd launch failure is logged" 0
+	else
+		print_result "auxiliary systemd launch failure is logged" 1 "log=$(cat "$logfile")"
+	fi
+
+	eval "$saved_available"
+	eval "$saved_exec"
+	unset _DLW_MANAGED_WORKTREE LOGFILE
+	return 0
+}
+
 test_prelaunch_lifecycle_formatter_carries_attempt_identity() {
 	local logfile="${TMPDIR_TEST}/prelaunch-lifecycle.log"
 	local output=""
@@ -258,6 +305,7 @@ main() {
 	test_observer_skips_invalid_pid
 	test_observer_skips_empty_logfile_arg
 	test_observer_signals_event_refill
+	test_observer_systemd_unit_skips_managed_worktree_path
 	test_prelaunch_lifecycle_formatter_carries_attempt_identity
 
 	echo
