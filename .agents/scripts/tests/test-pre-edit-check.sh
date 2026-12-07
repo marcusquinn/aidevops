@@ -395,6 +395,155 @@ test_ancestor_owner_without_env_proof() {
 	return 0
 }
 
+# GH#41783: a refusal names the first failing proof check as
+# WORKTREE_OWNER_MATCH_FAILED=<token>. One case per token reachable without root
+# (liveness and ancestry_ppid_unreadable need an unreadable process table).
+test_owner_match_failed_tokens() {
+	local worktree_path="${TEST_ROOT}/match-failed-worktree"
+	"$GIT_BIN" -C "$TEST_ROOT" worktree add "$worktree_path" -b bugfix/match-failed >/dev/null 2>&1
+	ensure_registry_schema
+
+	local foreign_pid=""
+	sleep 300 >/dev/null 2>&1 &
+	foreign_pid=$!
+
+	local token_case=""
+	local expected_token=""
+	local origin=""
+	local headless=""
+	local proof_pid=""
+	local proof_session=""
+	local proof_task=""
+	local proof_path=""
+	local output=""
+	local exit_code=0
+	for token_case in origin headless pid session task path ancestry; do
+		expected_token="$token_case"
+		origin="worker"
+		headless="true"
+		proof_pid="$foreign_pid"
+		proof_session="issue-41783"
+		proof_task="41783"
+		proof_path="$worktree_path"
+		case "$token_case" in
+		origin) origin="interactive" ;;
+		headless) headless="" ;;
+		pid) proof_pid="" ;;
+		session) proof_session="issue-99999" ;;
+		task) proof_task="99999" ;;
+		path) proof_path="$TEST_ROOT" ;;
+		esac
+		sqlite3 "$TEST_REGISTRY_DB" "
+			INSERT OR REPLACE INTO worktree_owners
+				(worktree_path, branch, owner_pid, owner_session, task_id)
+			VALUES
+				('$worktree_path', 'bugfix/match-failed', $foreign_pid, 'issue-41783', '41783');
+		" >/dev/null 2>&1
+
+		output=""
+		exit_code=0
+		output=$(OPENCODE_PID="" OPENCODE_SESSION_ID="" AIDEVOPS_SESSION_ORIGIN="$origin" AIDEVOPS_HEADLESS="$headless" \
+			FULL_LOOP_HEADLESS="" WORKER_SESSION_KEY="" WORKER_ISSUE_NUMBER="" WORKER_WORKTREE_PATH="" \
+			AIDEVOPS_WORKTREE_OWNER_PID="$proof_pid" AIDEVOPS_WORKTREE_OWNER_SESSION="$proof_session" \
+			AIDEVOPS_WORKTREE_OWNER_TASK="$proof_task" AIDEVOPS_WORKTREE_OWNER_PATH="$proof_path" \
+			PRE_EDIT_OWNER_PID="$BASHPID" run_helper "$worktree_path" 2>&1) || exit_code=$?
+
+		if [[ "$exit_code" -eq 2 && "$output" == *"WORKTREE_OWNERSHIP_CONFLICT=true"* &&
+			"$output" == *"WORKTREE_OWNER_MATCH_FAILED=${expected_token}"$'\n'* ]]; then
+			print_result "foreign owner refusal reports WORKTREE_OWNER_MATCH_FAILED=${expected_token}" 0
+		else
+			print_result "foreign owner refusal reports WORKTREE_OWNER_MATCH_FAILED=${expected_token}" 1 "exit=${exit_code} output=${output}"
+		fi
+	done
+	kill "$foreign_pid" >/dev/null 2>&1 || true
+	wait "$foreign_pid" 2>/dev/null || true
+	return 0
+}
+
+# GH#41783: the dispatcher-assigned worker identity (session key, task, worktree
+# path) admits a worker whose registry owner is its own live launcher even when
+# no ancestry or ownership proof tuple reaches the tool process (the OpenCode
+# plugin tool path, first call or after a compaction). Any mismatch fails closed.
+test_session_key_owner_without_ancestry() {
+	local worktree_path="${TEST_ROOT}/session-key-worktree"
+	"$GIT_BIN" -C "$TEST_ROOT" worktree add "$worktree_path" -b bugfix/session-key >/dev/null 2>&1
+	ensure_registry_schema
+
+	# A live launcher that is not an ancestor of the helper process.
+	local launcher_pid=""
+	sleep 300 >/dev/null 2>&1 &
+	launcher_pid=$!
+
+	local key_case=""
+	local origin=""
+	local key_session=""
+	local key_task=""
+	local key_path=""
+	local expect_exit=0
+	local output=""
+	local exit_code=0
+	local registry_owner=""
+	for key_case in matching-identity interactive-origin session-mismatch task-mismatch path-mismatch no-identity; do
+		origin="worker"
+		key_session="issue-41783"
+		key_task="41783"
+		key_path="$worktree_path"
+		expect_exit=0
+		case "$key_case" in
+		interactive-origin)
+			origin="interactive"
+			expect_exit=2
+			;;
+		session-mismatch)
+			key_session="issue-99999"
+			expect_exit=2
+			;;
+		task-mismatch)
+			key_task="99999"
+			expect_exit=2
+			;;
+		path-mismatch)
+			key_path="$TEST_ROOT"
+			expect_exit=2
+			;;
+		no-identity)
+			key_session=""
+			key_task=""
+			key_path=""
+			expect_exit=2
+			;;
+		esac
+		sqlite3 "$TEST_REGISTRY_DB" "
+			INSERT OR REPLACE INTO worktree_owners
+				(worktree_path, branch, owner_pid, owner_session, task_id)
+			VALUES
+				('$worktree_path', 'bugfix/session-key', $launcher_pid, 'issue-41783', '41783');
+		" >/dev/null 2>&1
+
+		output=""
+		exit_code=0
+		output=$(OPENCODE_PID="" OPENCODE_SESSION_ID="" AIDEVOPS_SESSION_ORIGIN="$origin" AIDEVOPS_HEADLESS=true \
+			WORKER_SESSION_KEY="$key_session" WORKER_ISSUE_NUMBER="$key_task" WORKER_WORKTREE_PATH="$key_path" \
+			AIDEVOPS_WORKTREE_OWNER_PID="" AIDEVOPS_WORKTREE_OWNER_SESSION="" \
+			AIDEVOPS_WORKTREE_OWNER_TASK="" AIDEVOPS_WORKTREE_OWNER_PATH="" \
+			PRE_EDIT_OWNER_PID="$BASHPID" run_helper "$worktree_path" 2>&1) || exit_code=$?
+		registry_owner=$(sqlite3 "$TEST_REGISTRY_DB" "SELECT owner_pid FROM worktree_owners WHERE worktree_path = '$worktree_path';")
+
+		if [[ "$expect_exit" -eq 0 && "$exit_code" -eq 0 && "$output" != *"WORKTREE_OWNERSHIP_CONFLICT=true"* &&
+			"$registry_owner" == "$launcher_pid" ]]; then
+			print_result "session-key identity admits own live launcher: ${key_case}" 0
+		elif [[ "$expect_exit" -eq 2 && "$exit_code" -eq 2 && "$output" == *"WORKTREE_OWNERSHIP_CONFLICT=true"* &&
+			"$output" == *"WORKTREE_OWNER_SESSION_PROOF_REJECTED="* && "$output" == *"WORKTREE_OWNER_MATCH_FAILED="* ]]; then
+			print_result "session-key identity fails closed: ${key_case}" 0
+		else
+			print_result "session-key identity: ${key_case}" 1 "exit=${exit_code} owner=${registry_owner} output=${output}"
+		fi
+	done
+	kill "$launcher_pid" >/dev/null 2>&1 || true
+	wait "$launcher_pid" 2>/dev/null || true
+	return 0
+}
+
 test_rejects_forged_proof_for_unrelated_live_owner() {
 	local owner_session="${1:-issue-28426}"
 	local worktree_path="${TEST_ROOT}/unrelated-live-owner-${owner_session}"
@@ -756,6 +905,8 @@ main() {
 	test_allows_headless_child_of_exact_wrapper_owner "manual-cli-28426-1790835194"
 	test_headless_wrapper_owner_proof_fails_closed
 	test_ancestor_owner_without_env_proof
+	test_owner_match_failed_tokens
+	test_session_key_owner_without_ancestry
 	test_rejects_forged_proof_for_unrelated_live_owner
 	test_rejects_forged_proof_for_unrelated_live_owner "manual-cli-28426-1790835194"
 	test_allows_same_opencode_session_pid_rollover
