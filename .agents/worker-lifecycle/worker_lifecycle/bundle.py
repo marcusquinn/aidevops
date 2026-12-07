@@ -29,6 +29,8 @@ REGISTRY_SOURCES = ("__init__.py", "process.py", "runtime.py", "linux.py", "maco
                     "reclaim/review.py", "reclaim/branch.py",
                     # Delivery proofs evidence.py imports (GH#41421).
                     "reclaim/delivered.py",
+                    # Merged-attempt proof evidence.py imports (GH#41729).
+                    "reclaim/attempt.py",
                     # O(1) trash retirement host.py imports (GH#41612).
                     "reclaim/trash.py")
 REGISTRY_TESTS = ("test_storage.py", "test_events.py", "test_launch.py", "test_admission.py",
