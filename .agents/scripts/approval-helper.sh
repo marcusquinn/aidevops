@@ -1332,7 +1332,7 @@ _approval_linked_prs_json() {
 	local name="${slug#*/}"
 	local json=""
 	# shellcheck disable=SC2016 # GraphQL variables are expanded by GitHub, not the shell.
-	local query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){closedByPullRequestsReferences(first:50){pageInfo{hasNextPage} nodes{number state isDraft isCrossRepository headRepository{nameWithOwner} labels(first:50){nodes{name}}}}}}}'
+	local query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){closedByPullRequestsReferences(first:50){pageInfo{hasNextPage} nodes{number state isDraft isCrossRepository headRepository{nameWithOwner} repository{nameWithOwner} labels(first:50){nodes{name}}}}}}}'
 
 	json=$(gh api graphql -f query="$query" -f owner="$owner" -f name="$name" -F number="$issue_number" 2>/dev/null) || json=""
 	printf '%s' "$json"
@@ -1341,7 +1341,8 @@ _approval_linked_prs_json() {
 
 # Print open external/fork PR numbers from a linked-PR GraphQL response.
 # External means a different head repository, a cross-repository PR, or a PR
-# carrying an external-contributor/needs-maintainer-review label.
+# carrying the external-contributor label. PRs whose base repository differs
+# from the slug are ignored so suggested commands never target the wrong PR.
 # Args: $1=owner/repo slug $2=GraphQL response JSON
 _approval_external_pr_numbers() {
 	local slug="$1"
@@ -1352,14 +1353,14 @@ _approval_external_pr_numbers() {
 	lowered_slug=$(printf '%s' "$slug" | tr '[:upper:]' '[:lower:]') || lowered_slug=""
 	printf '%s' "$json" | jq -r \
 		--arg slug "$lowered_slug" \
-		--arg nmr "$_APPROVAL_NMR_LABEL" \
 		--arg ext "external-contributor" '
 			(.data.repository.issue.closedByPullRequestsReferences.nodes // [])[]
 			| select((.state // "OPEN") == "OPEN")
+			| select(((.repository.nameWithOwner // $slug) | ascii_downcase) == $slug)
 			| select(
 				(((.headRepository.nameWithOwner // "") | ascii_downcase) != $slug)
 				or ((.isCrossRepository // false) == true)
-				or ([ (.labels.nodes // [])[].name ] | any(. == $nmr or . == $ext))
+				or ([ (.labels.nodes // [])[].name ] | any(. == $ext))
 			)
 			| .number
 		' 2>/dev/null || true
