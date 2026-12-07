@@ -718,13 +718,23 @@ def add_stat(label, path):
     except OSError:
         h.update(f'{label}\tMISSING\n'.encode())
 
+def add_content(label, path):
+    try:
+        fh_hash = hashlib.sha256()
+        with open(path, 'rb') as fh:
+            for chunk in iter(lambda: fh.read(65536), b''):
+                fh_hash.update(chunk)
+        h.update(f'{label}\t{fh_hash.hexdigest()}\n'.encode())
+    except OSError:
+        h.update(f'{label}\tMISSING\n'.encode())
+
 with open(skill_sources, 'rb') as fh:
     raw = fh.read()
 h.update(b'sources\n')
 h.update(raw)
 add_stat('scanner', os.path.realpath(scanner_bin))
-add_stat('security_helper', security_helper)
-add_stat('vt_helper', vt_helper)
+add_content('security_helper', security_helper)
+add_content('vt_helper', vt_helper)
 
 data = json.loads(raw.decode('utf-8'))
 skills = sorted(data.get('skills', []), key=lambda item: (item.get('name', ''), item.get('local_path', '')))
@@ -739,9 +749,9 @@ for item in skills:
             dirs.sort()
             for fname in sorted(files):
                 fpath = os.path.join(root, fname)
-                add_stat(os.path.relpath(fpath, agents_dir), fpath)
+                add_content(os.path.relpath(fpath, agents_dir), fpath)
     else:
-        add_stat(rel, full_path)
+        add_content(rel, full_path)
 
 print(h.hexdigest())
 PY
