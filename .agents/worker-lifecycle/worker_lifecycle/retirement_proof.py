@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .journal_archive import read_archive_events as _read_archive_events
 from .retirement import _event, _event_id, _preserved
+from .retirement_proof_paths import verify_terminal_path_retirement
 from .storage import LifecycleRegistry, StoreConflict
 
 
@@ -114,6 +115,10 @@ def verify_retirement(
                 and _timestamp(opened[0]) <= created <= _timestamp(ended[0])):
             candidates.append((generation, planned))
     if len(candidates) != 1:
+        if not candidates:
+            return verify_terminal_path_retirement(
+                store, path, repository, branch, receipt_created_at,
+            )
         raise StoreConflict("retirement-proof-missing-or-ambiguous")
     generation, plan = candidates[0]
     receipt = _preserved(store, plan, Path(plan["output_root"]))

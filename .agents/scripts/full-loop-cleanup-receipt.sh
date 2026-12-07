@@ -39,6 +39,7 @@ _FULL_LOOP_RECEIPT_VERSION_TAG_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+$'
 _FULL_LOOP_RECREATED_RECEIPT_TRANSACTION_SCHEMA="aidevops.full-loop.recreated-receipts.transaction/v1"
 _FULL_LOOP_RECEIPT_LOCK=""
 _FULL_LOOP_CLEANUP_OWNER_PID=""
+_FULL_LOOP_RECEIPT_JQ_CHUNK_SIZE=4000
 
 _full_loop_validate_superseded_evidence() {
 	local evidence_path="$1"
@@ -898,29 +899,37 @@ full_loop_cleanup_receipt_for_worktree() {
 	return 0
 }
 
-_full_loop_valid_receipt_file_count() {
-	local receipt_dir="$1"
-	local receipt_path=""
-	local receipt_file_count=0
-
-	for receipt_path in "$receipt_dir"/*.json; do
-		[[ -f "$receipt_path" ]] || continue
-		[[ ! -L "$receipt_path" ]] || return 1
-		receipt_file_count=$((receipt_file_count + 1))
-	done
-	if [[ "$receipt_file_count" -eq 0 ]]; then
-		printf '0\n'
-		return 0
-	fi
-	# Validate the entire set with one process, still failing closed on malformed
-	# JSON, non-objects and empty files rather than skipping lifecycle evidence.
-	jq -ne --argjson count "$receipt_file_count" '
+_full_loop_validate_receipt_chunk() {
+	jq -ne --argjson count "$#" '
 		reduce inputs as $receipt ({files: {}, valid: true};
 			.files[input_filename] = true
 			| .valid = (.valid and ($receipt | type == ({} | type))))
 		| if (.files | length) == $count and .valid
 		then $count else error("invalid receipt set") end
-	' "$receipt_dir"/*.json 2>/dev/null || return 1
+	' "$@" >/dev/null 2>&1
+	return $?
+}
+
+_full_loop_valid_receipt_file_count() {
+	local receipt_dir="$1"
+	local receipt_path=""
+	local receipt_file_count=0
+	local -a chunk=()
+
+	for receipt_path in "$receipt_dir"/*.json; do
+		[[ -f "$receipt_path" ]] || continue
+		[[ ! -L "$receipt_path" ]] || return 1
+		chunk+=("$receipt_path")
+		receipt_file_count=$((receipt_file_count + 1))
+		if [[ "${#chunk[@]}" -ge "$_FULL_LOOP_RECEIPT_JQ_CHUNK_SIZE" ]]; then
+			_full_loop_validate_receipt_chunk "${chunk[@]}" || return 1
+			chunk=()
+		fi
+	done
+	if [[ "${#chunk[@]}" -gt 0 ]]; then
+		_full_loop_validate_receipt_chunk "${chunk[@]}" || return 1
+	fi
+	printf '%s\n' "$receipt_file_count"
 	return 0
 }
 
@@ -1947,12 +1956,55 @@ _full_loop_archive_receipt_batch() {
 	return 0
 }
 
+_full_loop_collect_archive_candidates() {
+	local receipt_dir="$1"
+	local cutoff="$2"
+	local batch_limit="$3"
+	local receipt_path="" chunk_out="" all_out=""
+	local -a chunk=()
+	local jq_filter='
+		def epoch: if type == $string_type and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$")
+			then try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch null else null end;
+		reduce inputs as $r ({seen: {}, candidates: []};
+			input_filename as $path
+			| if .seen[$path] then error("multiple receipt documents") else .seen[$path] = true end
+			| if $r.resource_cleanup_state == "CLEANED" then
+				[$r | paths(scalars) as $p | ($r | getpath($p)) as $value
+					| select((($p[-1] | type) == $string_type and ($p[-1] | endswith("_at")))
+						or (($value | type) == $string_type and ($value | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T"))))
+					| $value | select(. != null) | epoch] as $times
+				| if ($times | length) > 0 and all($times[]; . != null) and ($times | max) < $cutoff
+					then .candidates += [[$path, ($times | max | strftime("%Y-%m"))]] else . end
+			  else . end)
+		| .candidates[] | @tsv'
+
+	for receipt_path in "$receipt_dir"/*.json; do
+		[[ -f "$receipt_path" ]] || continue
+		chunk+=("$receipt_path")
+		if [[ "${#chunk[@]}" -ge "$_FULL_LOOP_RECEIPT_JQ_CHUNK_SIZE" ]]; then
+			chunk_out=$(jq -nr --argjson cutoff "$cutoff" \
+				--arg string_type "$_FULL_LOOP_RECEIPT_JSON_STRING_TYPE" \
+				"$jq_filter" "${chunk[@]}" 2>/dev/null) || return 1
+			[[ -n "$chunk_out" ]] && all_out="${all_out:+${all_out}$'\n'}${chunk_out}"
+			chunk=()
+		fi
+	done
+	if [[ "${#chunk[@]}" -gt 0 ]]; then
+		chunk_out=$(jq -nr --argjson cutoff "$cutoff" \
+			--arg string_type "$_FULL_LOOP_RECEIPT_JSON_STRING_TYPE" \
+			"$jq_filter" "${chunk[@]}" 2>/dev/null) || return 1
+		[[ -n "$chunk_out" ]] && all_out="${all_out:+${all_out}$'\n'}${chunk_out}"
+	fi
+	[[ -n "$all_out" ]] || return 0
+	printf '%s\n' "$all_out" | sort -t $'\t' -k2,2 -k1,1 | awk -v limit="$batch_limit" 'NR <= limit { print }'
+	return 0
+}
+
 # Archive only after validating the complete hot set. This housekeeping runs
 # from cleanup, never from worktree admission, and shares the mutation lock.
 # GH#38458: drains up to AIDEVOPS_CLEANUP_RECEIPT_ARCHIVE_BATCH (default 1024,
-# 1-4096) per run with one mv per destination month. The previous 128-per-run
-# cap left a multi-day backlog, and every worktree admission re-parses that
-# backlog under the global receipt lock.
+# 1-4096) per run with one mv per destination month. GH#42054: scans in 500-file
+# chunks to avoid OS ARG_MAX limits on large backlogs.
 _full_loop_archive_cleanup_receipts() {
 	local receipt_dir="$1"
 	local days="${AIDEVOPS_CLEANUP_RECEIPT_ARCHIVE_DAYS:-7}"
@@ -1996,23 +2048,7 @@ _full_loop_archive_cleanup_receipts() {
 		_full_loop_receipt_lock_release
 		return 0
 	fi
-	candidates=$(jq -nr --argjson cutoff "$((now - 10#$days * 86400))" --argjson limit "$batch_limit" \
-		--arg string_type "$_FULL_LOOP_RECEIPT_JSON_STRING_TYPE" '
-		def epoch: if type == $string_type and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$")
-			then try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch null else null end;
-		reduce inputs as $r ({seen: {}, candidates: []};
-			input_filename as $path
-			| if .seen[$path] then error("multiple receipt documents") else .seen[$path] = true end
-			| if $r.resource_cleanup_state == "CLEANED" then
-				[$r | paths(scalars) as $p | ($r | getpath($p)) as $value
-					| select((($p[-1] | type) == $string_type and ($p[-1] | endswith("_at")))
-						or (($value | type) == $string_type and ($value | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T"))))
-					| $value | select(. != null) | epoch] as $times
-				| if ($times | length) > 0 and all($times[]; . != null) and ($times | max) < $cutoff
-					then .candidates += [[$path, ($times | max | strftime("%Y-%m"))]] else . end
-			  else . end)
-		| .candidates | sort_by(.[1]) | .[:$limit][] | @tsv
-	' "$receipt_dir"/*.json 2>/dev/null) || {
+	candidates=$(_full_loop_collect_archive_candidates "$receipt_dir" "$((now - 10#$days * 86400))" "$batch_limit") || {
 		_full_loop_receipt_lock_release
 		return 1
 	}
@@ -2040,24 +2076,131 @@ _full_loop_archive_cleanup_receipts() {
 	return 0
 }
 
+_full_loop_scan_pending_chunk() {
+	local cleaned="$1"
+	shift
+	local out="" path=""
+	if out=$(jq -nr --arg cleaned "$cleaned" '
+		inputs
+		| select((type) == ({} | type))
+		| select((.resource_cleanup_state // "") != $cleaned)
+		| select((.worktree // "") | length > 0)
+		| [input_filename, .worktree, (.repository // ""), (.branch // ""), (.created_at // "")]
+		| @tsv
+	' "$@" 2>/dev/null); then
+		[[ -n "$out" ]] && printf '%s\n' "$out"
+		return 0
+	fi
+	for path in "$@"; do
+		jq -r --arg cleaned "$cleaned" --arg path "$path" '
+			select((type) == ({} | type))
+			| select((.resource_cleanup_state // "") != $cleaned)
+			| select((.worktree // "") | length > 0)
+			| [$path, .worktree, (.repository // ""), (.branch // ""), (.created_at // "")]
+			| @tsv
+		' "$path" 2>/dev/null || true
+	done
+	return 0
+}
+
+_full_loop_emit_missing_pending_chunk() {
+	local chunk_out="" receipt_path="" worktree="" repo="" branch="" created_at=""
+	chunk_out=$(_full_loop_scan_pending_chunk "$_FULL_LOOP_CLEANUP_CLEANED" "$@")
+	while IFS=$'\t' read -r receipt_path worktree repo branch created_at; do
+		[[ -n "$worktree" && ! -e "$worktree" && ! -L "$worktree" ]] || continue
+		printf '%s\t%s\t%s\t%s\t%s\n' "$receipt_path" "$worktree" "$repo" "$branch" "$created_at"
+	done <<<"$chunk_out"
+	return 0
+}
+
+_full_loop_collect_missing_pending_receipts() {
+	local receipt_dir="$1"
+	local receipt_path=""
+	local -a chunk=()
+	for receipt_path in "$receipt_dir"/*.json; do
+		[[ -f "$receipt_path" && ! -L "$receipt_path" ]] || continue
+		chunk+=("$receipt_path")
+		if [[ "${#chunk[@]}" -ge "$_FULL_LOOP_RECEIPT_JQ_CHUNK_SIZE" ]]; then
+			_full_loop_emit_missing_pending_chunk "${chunk[@]}"
+			chunk=()
+		fi
+	done
+	if [[ "${#chunk[@]}" -gt 0 ]]; then
+		_full_loop_emit_missing_pending_chunk "${chunk[@]}"
+	fi
+	return 0
+}
+
+_full_loop_reconcile_via_registry() {
+	local batch_tsv="$1"
+	local scripts_dir="${BASH_SOURCE[0]%/*}"
+	local state_dir="" registry_script="${scripts_dir}/../worker-lifecycle/worker-registry.py"
+	local result=""
+	[[ -n "$batch_tsv" && -f "$registry_script" && -f "${scripts_dir}/worker-lifecycle-state.sh" ]] || return 0
+	# shellcheck source=./worker-lifecycle-state.sh
+	source "${scripts_dir}/worker-lifecycle-state.sh" || return 0
+	state_dir=$(worker_lifecycle_state_dir) || return 0
+	[[ -n "$state_dir" && -d "$state_dir" ]] || return 0
+	result=$(python3 -E -s -B "$registry_script" --state-dir "$state_dir" \
+		verify-retirement-batch <<<"$batch_tsv" 2>/dev/null) || return 0
+	jq -r '.verified[]? // empty' <<<"$result" 2>/dev/null || true
+	return 0
+}
+
+_full_loop_partition_log_matches() {
+	local cleanup_log="$1"
+	local pending_file="$2"
+	awk -F'\t' '
+		NR == FNR {
+			idx = index($0, "worktree-removed: ")
+			if (idx > 0) {
+				rest = substr($0, idx + 18)
+				sep = index(rest, " —")
+				if (sep > 1) removed[substr(rest, 1, sep - 1)] = 1
+			}
+			next
+		}
+		$2 in removed { print "M\t" $1; next }
+		{ print "U\t" $0 }
+	' "$cleanup_log" "$pending_file"
+	return 0
+}
+
 full_loop_reconcile_cleanup_receipts() {
 	local receipt_dir=""
-	local receipt_path=""
-	local worktree=""
-	local state=""
 	local cleanup_log="${AIDEVOPS_CLEANUP_LOG:-${HOME}/.aidevops/logs/cleanup_worktrees.log}"
+	local pending_tsv="" partitioned="" unmatched_tsv="" registry_matched=""
+	local receipt_path="" tag="" payload="" tmp_pending=""
 
 	receipt_dir=$(_full_loop_cleanup_receipt_dir) || return 0
-	[[ -d "$receipt_dir" && -f "$cleanup_log" ]] || return 0
+	[[ -d "$receipt_dir" ]] || return 0
+	pending_tsv=$(_full_loop_collect_missing_pending_receipts "$receipt_dir")
+	if [[ -n "$pending_tsv" ]]; then
+		if [[ -f "$cleanup_log" ]]; then
+			tmp_pending=$(mktemp "${TMPDIR:-/tmp}/full-loop-reconcile.XXXXXX") || tmp_pending=""
+			if [[ -n "$tmp_pending" ]]; then
+				printf '%s\n' "$pending_tsv" >"$tmp_pending"
+				partitioned=$(_full_loop_partition_log_matches "$cleanup_log" "$tmp_pending")
+				rm -f "$tmp_pending"
+				while IFS=$'\t' read -r tag payload; do
+					if [[ "$tag" == "M" && -n "$payload" ]]; then
+						full_loop_transition_cleanup_receipt "$payload" "$_FULL_LOOP_CLEANUP_CLEANED" || true
+					elif [[ "$tag" == "U" && -n "$payload" ]]; then
+						unmatched_tsv="${unmatched_tsv:+${unmatched_tsv}$'\n'}${payload}"
+					fi
+				done <<<"$partitioned"
+			fi
+		else
+			unmatched_tsv="$pending_tsv"
+		fi
+		if [[ -n "$unmatched_tsv" ]]; then
+			registry_matched=$(_full_loop_reconcile_via_registry "$unmatched_tsv")
+			while IFS= read -r receipt_path; do
+				[[ -n "$receipt_path" ]] || continue
+				full_loop_transition_cleanup_receipt "$receipt_path" "$_FULL_LOOP_CLEANUP_CLEANED" || true
+			done <<<"$registry_matched"
+		fi
+	fi
 	_full_loop_archive_cleanup_receipts "$receipt_dir" || true
-	for receipt_path in "$receipt_dir"/*.json; do
-		[[ -f "$receipt_path" ]] || continue
-		state=$(jq -r '.resource_cleanup_state // empty' "$receipt_path" 2>/dev/null || true)
-		[[ "$state" != "$_FULL_LOOP_CLEANUP_CLEANED" ]] || continue
-		worktree=$(jq -r '.worktree // empty' "$receipt_path" 2>/dev/null || true)
-		[[ -n "$worktree" && ! -e "$worktree" ]] || continue
-		grep -Fq "worktree-removed: ${worktree} —" "$cleanup_log" || continue
-		full_loop_transition_cleanup_receipt "$receipt_path" "$_FULL_LOOP_CLEANUP_CLEANED" || true
-	done
 	return 0
 }

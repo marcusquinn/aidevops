@@ -184,6 +184,10 @@ def argument_parser() -> argparse.ArgumentParser:
     proof.add_argument("--repo", required=True)
     proof.add_argument("--branch", required=True)
     proof.add_argument("--receipt-created-at", required=True)
+    commands.add_parser(
+        "verify-retirement-batch",
+        help="verify many dated cleanup receipts from stdin TSV in one pass; never delete",
+    )
     rebind = commands.add_parser(
         "rebind-moved-worktree",
         help="re-bind a same-installation tree after its canonical checkout moved; never deletes",
@@ -291,6 +295,10 @@ def _maintenance_operation(store: LifecycleRegistry, args: argparse.Namespace) -
         result = verify_retirement(
             store, args.path, args.repo, args.branch, args.receipt_created_at,
         )
+    elif args.operation == "verify-retirement-batch":
+        from .retirement_proof_batch import verify_retirement_batch
+
+        result = verify_retirement_batch(store)
     elif args.operation == "compact":
         result = store.compact(age=args.min_age_seconds, apply=args.apply)
     else:
@@ -299,7 +307,7 @@ def _maintenance_operation(store: LifecycleRegistry, args: argparse.Namespace) -
 
 
 def execute_operation(store: LifecycleRegistry, args: argparse.Namespace) -> Mapping[str, object]:
-    if args.operation in {"verify-retirement", "compact", "raise-capacity"}:
+    if args.operation in {"verify-retirement", "verify-retirement-batch", "compact", "raise-capacity"}:
         return _maintenance_operation(store, args)
     if args.operation in {"reconcile", "enroll", "create-worktree", "admit-session"}:
         upgrade_registry(store)
