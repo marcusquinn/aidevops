@@ -251,10 +251,13 @@ An untouched `reserved` lane (`fenced-prepublication/v1`, no
 `snapshot_base_tag`) never reached version-manager, so token rotation fences any
 surviving executor. `recover-reservation` accepts it from a foreign or unrecognised
 identity under the same two-hour lease and write-authority checks. Instead of the
-seven per-tag proofs it requires that the remote has no release tag newer than
-`snapshot_base_tag`; an unreadable tag list refuses. The receipt reason is
-`verified-foreign-untouched-reservation`. A local identity, a fresh lease or an
-incomplete shape delegates to the local dead-owner path (exit 3).
+seven per-tag proofs it requires that the remote has the exact `snapshot_base_tag`
+and no release or prerelease tag with a newer numeric core; an unreadable tag list
+refuses. The receipt reason is `verified-foreign-untouched-reservation`. A local
+identity, a fresh lease or an incomplete shape delegates to the local dead-owner
+path (exit 3). Like a dead-executor abandonment, the receipt lets the same source
+PR reacquire with its pinned snapshot, but only while the recorded evidence
+(observed head, lease age, absent newer tag, matching base tag) still validates.
 
 On macOS `host_id` derives from `IOPlatformUUID` (`ioreg`, resolved via
 `trusted_executable` with `/usr/sbin`), so hostname or network-adapter changes no

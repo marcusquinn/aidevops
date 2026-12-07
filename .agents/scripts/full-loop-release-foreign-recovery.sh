@@ -165,8 +165,10 @@ _full_loop_foreign_no_newer_tag() {
 	refs=$(gh api --method GET --paginate "repos/${repo}/git/matching-refs/tags/v" --jq '.[].ref') || return 1
 	# Exact line match: refs/tags/v1.2.3 must not be satisfied by refs/tags/v1.2.30.
 	[[ $'\n'"$refs"$'\n' == *$'\n'"refs/tags/${base_tag}"$'\n'* ]] || return 1
+	# Compare the numeric core so a prerelease (v1.2.4-rc1) above the base also refuses.
 	newer=$(jq -Rrs --arg base "$base_tag" '
-		def ver: ltrimstr("refs/tags/v") | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) | split(".") | map(tonumber);
+		def ver: ltrimstr("refs/tags/v") | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+([-+].*)?$"))
+			| sub("[-+].*$"; "") | split(".") | map(tonumber);
 		($base | ltrimstr("v") | split(".") | map(tonumber)) as $b
 		| [split("\n")[] | select(length > 0) | ver | select(. > $b)] | length' <<<"$refs") || return 1
 	[[ "$newer" == 0 ]]

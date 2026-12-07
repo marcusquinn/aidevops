@@ -51,8 +51,9 @@ gh() {
 	*'git/matching-refs/tags/v'*)
 		[[ "$FAULT" != tags-unknown ]] || return 1
 		if [[ "$FAULT" == base-missing ]]; then printf 'refs/tags/v1.2.2\nrefs/tags/v1.2.3-rc1\n'
-		else printf 'refs/tags/v1.2.2\nrefs/tags/v1.2.3\n'; fi
+		else printf 'refs/tags/v1.2.2\nrefs/tags/v1.2.3\nrefs/tags/v1.2.3-rc1\n'; fi
 		[[ "$FAULT" != newer-tag ]] || printf 'refs/tags/v1.2.4\n'
+		[[ "$FAULT" != newer-prerelease ]] || printf 'refs/tags/v1.2.4-rc1\n'
 		[[ "$FAULT" != newer-major ]] || printf 'refs/tags/v2.0.0\n' ;;
 	*'repos/test/repo/pulls'*)
 		[[ "$FAULT" != pr-unknown ]] || return 1
@@ -239,7 +240,7 @@ UNTOUCHED=$(jq -c 'del(.prepublication_recovery) | .snapshot_base_tag="v1.2.3"' 
 HEAD_SHA="1111111111111111111111111111111111111111"
 WRITES=0
 : >"$NOTICE_FILE"
-for FAULT in newer-tag newer-major tags-unknown base-missing cas; do
+for FAULT in newer-tag newer-prerelease newer-major tags-unknown base-missing cas; do
 	STATE="$UNTOUCHED"
 	refused "untouched reservation with $FAULT"
 done
@@ -271,4 +272,18 @@ jq -e --arg original "$ORIGINAL_TOKEN" '.active == false and .terminal_receipt =
 	and .foreign_recovery.lease_age_seconds >= 7200' <<<"$STATE" >/dev/null
 _full_loop_release_recover_foreign_preparing test/repo 101
 [[ "$WRITES" == 1 && "$(jq .count "$NOTICE_FILE")" == 1 ]] || exit 1
-printf 'PASS untouched foreign reservation recovery is guarded, idempotent and fences the original token\n'
+_AIDEVOPS_RELEASE_LANE_TOKEN="$ORIGINAL_TOKEN"
+if release_lane_update test/repo 101 preparing; then exit 1; fi
+_release_lane_abandoned_snapshot_reservation "$STATE"
+RECOVERED="$STATE"
+for transform in '.foreign_recovery.newer_remote_tag="present"' '.foreign_recovery.snapshot_base_tag="v1.2.2"' \
+	'.foreign_recovery.lease_age_seconds=60' '.intended_tag="v1.2.4"'; do
+	if _release_lane_abandoned_snapshot_reservation "$(jq -c "$transform" <<<"$RECOVERED")"; then
+		printf 'FAIL untouched snapshot reuse accepted %s\n' "$transform"; exit 1
+	fi
+done
+release_lane_acquire test/repo 101 101
+jq -e '.active == true and .source_pr == 101 and .phase == "reserved" and .snapshot_sha == ("1"*40)
+	and .reservation_retry.previous.reservation_recovery.reason == "verified-foreign-untouched-reservation"' \
+	<<<"$STATE" >/dev/null || { printf 'FAIL same-source retry did not preserve the pinned snapshot\n'; exit 1; }
+printf 'PASS untouched foreign reservation recovery is guarded, idempotent, fences the original token and allows same-source retry\n'

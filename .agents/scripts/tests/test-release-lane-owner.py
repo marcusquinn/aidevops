@@ -82,6 +82,8 @@ class OwnerTests(unittest.TestCase):
         with (
             patch.object(OWNER.sys, "platform", "darwin"),
             patch.object(OWNER, "_platform_uuid", return_value="01234567-89ab-cdef-0123-456789abcdef"),
+            # A fixed unicast MAC keeps this independent of the test host's adapters.
+            patch.object(OWNER.uuid, "getnode", return_value=0x00E04C123456),
         ):
             legacy = OWNER.legacy_host_id()
             self.assertIn(legacy, OWNER.known_host_ids())
