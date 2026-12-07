@@ -10,6 +10,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.342] - 2026-12-07
+
+### Added
+
+- install aidevops as a native Antigravity / agy plugin (#41816) (#41818)
+
+### Changed
+
+- Maintenance: sync ref:GH#41597 to TODO.md (#41784)
+- Maintenance: sync ref:GH#41765 to TODO.md (#41779)
+
+### Fixed
+
+- omit bare #41532 linkage from TODO archive PRs in non-framework repos (#41796)
+- launch worker observer units outside the managed-worktree path (GH#41772) (#41797)
+- git shim accepts npm's --no-replace-objects for init/clone (#41798)
+- allow safe stream-only redirections, trailing semicolon, and bare env (#41786) (#41787)
+- normalize worktree project names and populate git_branch and repo_slug (#41789) (#41790)
+- exclude synthetic file-read parts and doc excerpts, add command_policy rule breakdown (#41791) (#41792)
+- restrict \_clean_repo_slug to github.com origins (GH#41719) (#41782)
+- durable recovery hold for stranded post-terminal commits (GH#41651) (#41780)
+
 ## [3.39.341] - 2026-12-07
 
 ### Changed
