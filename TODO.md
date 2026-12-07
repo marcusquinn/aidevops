@@ -2493,7 +2493,7 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 
 
 
-- [ ] t19503 perf(setup): deploy_aidevops_agents stage intermittently takes 10-38 min and holds the setup lock, timing out concurrent deploys and release reconcile #auto-dispatch #bug ref:GH#41263
+- [x] t19503 perf(setup): deploy_aidevops_agents stage intermittently takes 10-38 min and holds the setup lock, timing out concurrent deploys and release reconcile #auto-dispatch #bug ref:GH#41263 verified:2026-12-03 completed:2026-12-07
 
 - [ ] t19517 External outcome classifier: one transient-vs-terminal decision and a re-arm invariant #enhancement ref:GH#41329
 
@@ -2527,7 +2527,7 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 
 - [x] t19573 quality: fix ShellCheck 0.12 SC2337 pipefail grep -q races blocking the v3.39.339 release preflight #bug #interactive tier:simple ref:GH#41625 -> [todo/tasks/t19573-brief.md] pr:#41627 logged:2026-12-06 completed:2026-12-06
 
-- [ ] t19561 release-lane: bind release preparation worktrees to the executor so dead preparing lanes recover while the parent session lives #auto-dispatch #bug #fix-the-fixer ref:GH#41581
+- [-] t19561 release-lane: bind release preparation worktrees to the executor so dead preparing lanes recover while the parent session lives #auto-dispatch #bug #fix-the-fixer ref:GH#41581 declined:2026-12-07
 
 - [x] t19568 Canonical Git guard classifies by $PWD, so it refuses operations whose target is not canonical #bug #type:bug ref:GH#41602 pr:#41705 completed:2026-12-06
 - [x] t19566 Chat agent: @mention-driven OpenCode sessions per Nextcloud Talk channel #enhancement ref:GH#41600 pr:#41614 completed:2026-12-06
@@ -2545,4 +2545,4 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 - [x] t19601 fix(guard): canonical git init guard refuses test repos created under GIT_DIR/GIT_WORK_TREE, failing project validators #auto-dispatch #bug ref:GH#41744 pr:#41914 completed:2026-12-07
 
 - [x] t19600 fix: supervisor circuit breaker OPEN does not block dispatch (disk-quota incident 2026-12-06) #auto-dispatch #bug #fix-the-fixer ref:GH#41743 pr:#41863 completed:2026-12-07
-- [ ] t19612 Memory audit: 114 memories have no tags #auto-dispatch #bug #self-improvement ref:GH#41872
+- [x] t19612 Memory audit: 114 memories have no tags #auto-dispatch #bug #self-improvement ref:GH#41872 pr:#41976 completed:2026-12-07
