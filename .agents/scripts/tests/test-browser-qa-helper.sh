@@ -238,7 +238,7 @@ test_stability_requires_url() {
 	local output exit_code
 	exit_code=0
 	output=$(cmd_stability 2>&1) || exit_code=$?
-	if [[ "$exit_code" -ne 0 ]] && printf '%s' "$output" | grep -q "URL is required"; then
+	if [[ "$exit_code" -ne 0 ]] && grep -q "URL is required" <<<"$output"; then
 		print_result "stability: missing --url returns error" 0
 	else
 		print_result "stability: missing --url returns error" 1 "expected non-zero exit with URL error, got exit=${exit_code}"
@@ -250,7 +250,7 @@ test_stability_rejects_invalid_reloads() {
 	local output exit_code
 	exit_code=0
 	output=$(cmd_stability --url "http://localhost:9999" --reloads "abc" 2>&1) || exit_code=$?
-	if [[ "$exit_code" -ne 0 ]] && printf '%s' "$output" | grep -q "positive integer"; then
+	if [[ "$exit_code" -ne 0 ]] && grep -q "positive integer" <<<"$output"; then
 		print_result "stability: invalid --reloads rejected" 0
 	else
 		print_result "stability: invalid --reloads rejected" 1 "expected non-zero exit with integer error, got exit=${exit_code}"
@@ -262,7 +262,7 @@ test_stability_rejects_zero_reloads() {
 	local output exit_code
 	exit_code=0
 	output=$(cmd_stability --url "http://localhost:9999" --reloads "0" 2>&1) || exit_code=$?
-	if [[ "$exit_code" -ne 0 ]] && printf '%s' "$output" | grep -q "positive integer"; then
+	if [[ "$exit_code" -ne 0 ]] && grep -q "positive integer" <<<"$output"; then
 		print_result "stability: zero --reloads rejected" 0
 	else
 		print_result "stability: zero --reloads rejected" 1 "expected non-zero exit with integer error, got exit=${exit_code}"
@@ -286,7 +286,7 @@ test_journey_requires_config_and_environment() {
 	local output exit_code
 	exit_code=0
 	output=$(cmd_journey --config /definitely/missing.json --environment test 2>&1) || exit_code=$?
-	if [[ "$exit_code" -ne 0 ]] && printf '%s' "$output" | grep -q "requires an existing"; then
+	if [[ "$exit_code" -ne 0 ]] && grep -q "requires an existing" <<<"$output"; then
 		print_result "journey: missing config is rejected before browser launch" 0
 	else
 		print_result "journey: missing config is rejected before browser launch" 1 "expected missing config error, got exit=${exit_code}"
@@ -327,7 +327,7 @@ test_format_stability_markdown_stable() {
 	local json='{"summary":{"total":1,"stable":1,"unstable":0},"pages":[{"page":"/","reloads":3,"stable":true,"allLoadsOk":true,"stable_dom":true,"totalConsoleErrors":0,"totalNetworkErrors":0,"avgLoadMs":120,"baseFingerprint":null,"reloadResults":[]}]}'
 	local output
 	output=$(_format_stability_markdown "$json")
-	if printf '%s' "$output" | grep -q "Stability Test Report" && printf '%s' "$output" | grep -q "Pages tested"; then
+	if grep -q "Stability Test Report" <<<"$output" && grep -q "Pages tested" <<<"$output"; then
 		print_result "stability: markdown format renders stable result" 0
 	else
 		print_result "stability: markdown format renders stable result" 1 "missing expected markdown sections"
@@ -339,7 +339,7 @@ test_format_stability_markdown_unstable() {
 	local json='{"summary":{"total":1,"stable":0,"unstable":1},"pages":[{"page":"/","reloads":3,"stable":false,"allLoadsOk":true,"stable_dom":false,"totalConsoleErrors":2,"totalNetworkErrors":0,"avgLoadMs":200,"baseFingerprint":null,"reloadResults":[]}]}'
 	local output
 	output=$(_format_stability_markdown "$json")
-	if printf '%s' "$output" | grep -q "Unstable Pages"; then
+	if grep -q "Unstable Pages" <<<"$output"; then
 		print_result "stability: markdown format renders unstable section" 0
 	else
 		print_result "stability: markdown format renders unstable section" 1 "missing Unstable Pages section"

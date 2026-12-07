@@ -211,7 +211,7 @@ test_one_failure_within_cooldown_blocked() {
 	else
 		fail "1 failure, within 5-min cooldown → blocked (exit 1)" "got exit ${rc}"
 	fi
-	if printf '%s' "$output" | grep -q 'BACKOFF_ACTIVE'; then
+	if grep -q 'BACKOFF_ACTIVE' <<<"$output"; then
 		pass "blocked output contains BACKOFF_ACTIVE"
 	else
 		fail "blocked output contains BACKOFF_ACTIVE" "output: ${output}"
@@ -235,7 +235,7 @@ test_two_failures_blocked() {
 	else
 		fail "2 failures, within 30-min cooldown → blocked (exit 1)" "got exit ${rc}"
 	fi
-	if printf '%s' "$output" | grep -q 'cooldown=1800s'; then
+	if grep -q 'cooldown=1800s' <<<"$output"; then
 		pass "2-failure output shows 1800s cooldown"
 	else
 		fail "2-failure output shows 1800s cooldown" "output: ${output}"
@@ -259,7 +259,7 @@ test_three_failures_blocked() {
 	else
 		fail "3 failures, within 2h cooldown → blocked (exit 1)" "got exit ${rc}"
 	fi
-	if printf '%s' "$output" | grep -q 'cooldown=7200s'; then
+	if grep -q 'cooldown=7200s' <<<"$output"; then
 		pass "3-failure output shows 7200s cooldown"
 	else
 		fail "3-failure output shows 7200s cooldown" "output: ${output}"
@@ -283,12 +283,12 @@ test_four_failures_notice() {
 	else
 		fail "4 failures → blocked (exit 1)" "got exit ${rc}"
 	fi
-	if printf '%s' "$output" | grep -q 'cooldown=86400s'; then
+	if grep -q 'cooldown=86400s' <<<"$output"; then
 		pass "4-failure output shows 86400s cooldown"
 	else
 		fail "4-failure output shows 86400s cooldown" "output: ${output}"
 	fi
-	if printf '%s' "$output" | grep -q 'BACKOFF_NOTICE_REQUIRED'; then
+	if grep -q 'BACKOFF_NOTICE_REQUIRED' <<<"$output"; then
 		pass "4-failure output contains BACKOFF_NOTICE_REQUIRED"
 	else
 		fail "4-failure output contains BACKOFF_NOTICE_REQUIRED" "output: ${output}"
@@ -368,7 +368,7 @@ test_ac3_two_failures_blocks_third() {
 	else
 		fail "AC3: 3rd dispatch blocked after 2 rate_limit exits (exit 1)" "got exit ${rc}"
 	fi
-	if printf '%s' "$output" | grep -q 'cooldown=1800s'; then
+	if grep -q 'cooldown=1800s' <<<"$output"; then
 		pass "AC3: blocked for 30min (1800s) as specified"
 	else
 		fail "AC3: blocked for 30min (1800s) as specified" "output: ${output}"
@@ -428,7 +428,7 @@ test_provider_pressure_blocks_pool() {
 	else
 		fail "provider pressure blocks unrelated issue during rate-limit storm" "got exit ${rc} output=${output}"
 	fi
-	if printf '%s' "$output" | grep -q 'reason=provider_rate_limit_pressure'; then
+	if grep -q 'reason=provider_rate_limit_pressure' <<<"$output"; then
 		pass "provider pressure output names pressure reason"
 	else
 		fail "provider pressure output names pressure reason" "output: ${output}"
@@ -452,7 +452,7 @@ test_rate_limit_fast_entries_trigger_notice() {
 	else
 		fail "rate_limit_fast entries trigger per-issue backoff" "got exit ${rc} output=${output}"
 	fi
-	if printf '%s' "$output" | grep -q 'BACKOFF_NOTICE_REQUIRED'; then
+	if grep -q 'BACKOFF_NOTICE_REQUIRED' <<<"$output"; then
 		pass "rate_limit_fast 4+ entries emit BACKOFF_NOTICE_REQUIRED"
 	else
 		fail "rate_limit_fast 4+ entries emit BACKOFF_NOTICE_REQUIRED" "output: ${output}"
@@ -477,7 +477,7 @@ test_mixed_rate_limit_entries_aggregate() {
 	else
 		fail "mixed rate_limit labels aggregate for per-issue backoff" "got exit ${rc} output=${output}"
 	fi
-	if printf '%s' "$output" | grep -q 'count=4'; then
+	if grep -q 'count=4' <<<"$output"; then
 		pass "mixed rate_limit output reports aggregate count=4"
 	else
 		fail "mixed rate_limit output reports aggregate count=4" "output: ${output}"
@@ -501,7 +501,7 @@ test_provider_metadata_rate_limit_entries_count() {
 	else
 		fail "provider metadata-only rate limits trigger per-issue backoff" "got exit ${rc} output=${output}"
 	fi
-	if printf '%s' "$output" | grep -q 'BACKOFF_NOTICE_REQUIRED'; then
+	if grep -q 'BACKOFF_NOTICE_REQUIRED' <<<"$output"; then
 		pass "provider metadata-only 4+ entries emit BACKOFF_NOTICE_REQUIRED"
 	else
 		fail "provider metadata-only 4+ entries emit BACKOFF_NOTICE_REQUIRED" "output: ${output}"

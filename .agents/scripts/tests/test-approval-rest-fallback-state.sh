@@ -97,7 +97,7 @@ success_output=$(run_case "verified success" '
 	}
 	_approval_apply_issue_lifecycle_updates 123 marcusquinn/aidevops
 ' 0)
-if printf '%s' "$success_output" | grep -q "Lifecycle updated"; then
+if grep -q "Lifecycle updated" <<<"$success_output"; then
 	echo "  PASS: success path reports lifecycle update after verified edit"
 	PASS=$((PASS + 1))
 else
@@ -134,7 +134,7 @@ progressed_output=$(run_case "dispatcher progression before final verification" 
 	[[ ! -f "$stamp_file" ]] || exit 9
 	rm -rf "$test_home"
 ' 0)
-if printf '%s' "$progressed_output" | grep -q "Approval state verification failed"; then
+if grep -q "Approval state verification failed" <<<"$progressed_output"; then
 	echo "  FAIL: queued dispatcher progression is accepted"
 	FAIL=$((FAIL + 1))
 else
@@ -175,7 +175,7 @@ invalid_progression_output=$(run_case "invalid lifecycle state fails closed" '
 	rm -rf "$test_home"
 	exit "$rc"
 ' 1)
-if printf '%s' "$invalid_progression_output" | grep -q -- "--add-label needs-maintainer-review"; then
+if grep -q -- "--add-label needs-maintainer-review" <<<"$invalid_progression_output"; then
 	echo "  PASS: invalid lifecycle state restores NMR"
 	PASS=$((PASS + 1))
 else
@@ -209,7 +209,7 @@ dual_status_output=$(run_case "dual core status fails closed" '
 	rm -f "$restore_trace"
 	exit "$rc"
 ' 1)
-if printf '%s' "$dual_status_output" | grep -q -- "--add-label needs-maintainer-review"; then
+if grep -q -- "--add-label needs-maintainer-review" <<<"$dual_status_output"; then
 	echo "  PASS: dual core status restores NMR"
 	PASS=$((PASS + 1))
 else
@@ -243,14 +243,14 @@ failure_output=$(run_case "edit failure blocks success" '
 	rm -f "$restore_trace"
 	exit "$rc"
 ' 1)
-if printf '%s' "$failure_output" | grep -q "Failed to update approval labels/assignee"; then
+if grep -q "Failed to update approval labels/assignee" <<<"$failure_output"; then
 	echo "  PASS: edit failure surfaces accurate blocked reason"
 	PASS=$((PASS + 1))
 else
 	echo "  FAIL: edit failure surfaces accurate blocked reason"
 	FAIL=$((FAIL + 1))
 fi
-if printf '%s' "$failure_output" | grep -q -- "RESTORE .*--add-label needs-maintainer-review"; then
+if grep -q -- "RESTORE .*--add-label needs-maintainer-review" < <(printf '%s' "$failure_output"); then
 	echo "  PASS: edit uncertainty restores NMR synchronously"
 	PASS=$((PASS + 1))
 else

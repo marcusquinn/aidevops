@@ -1255,7 +1255,7 @@ cmd_status --json
 RUNNER
 chmod +x "$handoff_runner"
 handoff_output=$(AIDEVOPS_FULL_LOOP_REPO=testorg/repo AIDEVOPS_FULL_LOOP_CLEANUP_DIR="$cleanup_receipt_dir" bash "$handoff_runner")
-printf '%s\n' "$handoff_output" | grep -q '<promise>FULL_LOOP_CLEANUP_DEFERRED</promise>'
+grep -q '<promise>FULL_LOOP_CLEANUP_DEFERRED</promise>' <<<"$handoff_output"
 handoff_json="${handoff_output##*$'\n'}"
 printf '%s' "$handoff_json" | jq -e \
 	'.executor_completion_state == "COMPLETE"
@@ -1359,7 +1359,7 @@ printf '%s\n' published >"${receipt_dir}/marcusquinn_aidevops-44.status"
 published_handoff_output=$(AIDEVOPS_FULL_LOOP_REPO=marcusquinn/aidevops \
 	AIDEVOPS_FULL_LOOP_RECEIPT_DIR="$receipt_dir" AIDEVOPS_FULL_LOOP_CLEANUP_DIR="$cleanup_receipt_dir" \
 	TEST_PR_NUMBER=44 TEST_RELEASE_STATUS=authorized bash "$handoff_runner")
-printf '%s\n' "$published_handoff_output" | grep -q '<promise>FULL_LOOP_CLEANUP_DEFERRED</promise>'
+grep -q '<promise>FULL_LOOP_CLEANUP_DEFERRED</promise>' <<<"$published_handoff_output"
 grep -q '^release_status: published$' "${ROOT}/handoff-state/full-loop.state"
 jq -e '.executor_completion_state == "COMPLETE" and .release_status == "published"' \
 	"${cleanup_receipt_dir}/marcusquinn_aidevops-44.json" >/dev/null
@@ -1373,7 +1373,7 @@ jq -cn '{schema_version:1,status:"superseded",repository:"marcusquinn/aidevops",
 superseded_handoff_output=$(AIDEVOPS_FULL_LOOP_REPO=marcusquinn/aidevops \
 	AIDEVOPS_FULL_LOOP_RECEIPT_DIR="$receipt_dir" AIDEVOPS_FULL_LOOP_CLEANUP_DIR="$cleanup_receipt_dir" \
 	TEST_PR_NUMBER=47 TEST_RELEASE_STATUS=not-requested bash "$handoff_runner")
-printf '%s\n' "$superseded_handoff_output" | grep -q '<promise>FULL_LOOP_CLEANUP_DEFERRED</promise>'
+grep -q '<promise>FULL_LOOP_CLEANUP_DEFERRED</promise>' <<<"$superseded_handoff_output"
 jq -e '.executor_completion_state == "COMPLETE" and .release_status == "superseded"' \
 	"${cleanup_receipt_dir}/marcusquinn_aidevops-47.json" >/dev/null
 AIDEVOPS_FULL_LOOP_REPO=marcusquinn/aidevops AIDEVOPS_FULL_LOOP_RECEIPT_DIR="$receipt_dir" \

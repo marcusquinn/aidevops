@@ -428,7 +428,7 @@ test_tracked_oversized_markdown_blocks_with_path() {
 	git -C "$_repo" add docs/new-oversized.md
 	run_check "$_repo" base
 
-	if [ "$_CHECK_EXIT" -eq 1 ] && printf '%s\n' "$_CHECK_OUTPUT" | grep -q 'docs/new-oversized.md'; then
+	if [ "$_CHECK_EXIT" -eq 1 ] && grep -q 'docs/new-oversized.md' <<<"$_CHECK_OUTPUT"; then
 		print_result "tracked-oversized-check: tracked oversized Markdown blocks with path" 0
 	else
 		print_result "tracked-oversized-check: tracked oversized Markdown blocks with path" 1 \

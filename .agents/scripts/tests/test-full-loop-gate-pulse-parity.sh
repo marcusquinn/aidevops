@@ -97,7 +97,7 @@ print_result "extract _auto_claim_interactive function body" 0
 
 assert_in_gate() {
 	local pattern="$1" label="$2"
-	if printf '%s\n' "$GATE_BODY" | grep -qE -- "$pattern"; then
+	if grep -qE -- "$pattern" <<<"$GATE_BODY"; then
 		print_result "$label" 0
 	else
 		print_result "$label" 1 "pattern '${pattern}' not found in _check_linked_issue_gate body"
@@ -107,7 +107,7 @@ assert_in_gate() {
 
 assert_in_structural_helper() {
 	local pattern="$1" label="$2"
-	if printf '%s\n' "$STRUCTURAL_HELPER_BODY" | grep -qE -- "$pattern"; then
+	if grep -qE -- "$pattern" <<<"$STRUCTURAL_HELPER_BODY"; then
 		print_result "$label" 0
 	else
 		print_result "$label" 1 "pattern '${pattern}' not found in _linked_issue_structural_blocker_reasons body"
@@ -117,7 +117,7 @@ assert_in_structural_helper() {
 
 assert_in_trust_helper() {
 	local pattern="$1" label="$2"
-	if printf '%s\n' "$TRUST_HELPER_BODY" | grep -qE -- "$pattern"; then
+	if grep -qE -- "$pattern" <<<"$TRUST_HELPER_BODY"; then
 		print_result "$label" 0
 	else
 		print_result "$label" 1 "pattern '${pattern}' not found in _linked_issue_trust_blocks_start body"
@@ -127,7 +127,7 @@ assert_in_trust_helper() {
 
 assert_in_auto_claim() {
 	local pattern="$1" label="$2"
-	if printf '%s\n' "$AUTO_CLAIM_BODY" | grep -qE -- "$pattern"; then
+	if grep -qE -- "$pattern" <<<"$AUTO_CLAIM_BODY"; then
 		print_result "$label" 0
 	else
 		print_result "$label" 1 "pattern '${pattern}' not found in _auto_claim_interactive body"

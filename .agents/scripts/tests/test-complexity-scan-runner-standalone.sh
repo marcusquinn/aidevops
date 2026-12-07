@@ -65,7 +65,7 @@ else
 		"exit=$help_exit, stderr=$help_stderr"
 fi
 
-if printf '%s\n' "$help_stderr" | grep -q 'unbound variable'; then
+if grep -q 'unbound variable' <<<"$help_stderr"; then
 	fail "2: no unbound variable during standalone bootstrap" \
 		"stderr=$help_stderr"
 else

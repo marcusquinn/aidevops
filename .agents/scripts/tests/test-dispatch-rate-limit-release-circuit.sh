@@ -96,7 +96,7 @@ test_active_marker_blocks_dispatch() {
 
 	local output="" rc=0
 	output=$(check_dispatch_backoff 12345 owner/repo 2>&1 >/dev/null) || rc=$?
-	if [[ "$rc" -eq 1 ]] && printf '%s' "$output" | grep -q 'BACKOFF_ACTIVE reason=rate_limit_release_circuit' && \
+	if [[ "$rc" -eq 1 ]] && grep -q 'BACKOFF_ACTIVE reason=rate_limit_release_circuit' <<<"$output" && \
 		grep -q '^dispatch_backoff_skipped$' "$STATS_COUNTER_FILE"; then
 		printf 'PASS active release circuit blocks dispatch\n'
 		return 0
@@ -113,7 +113,7 @@ test_expired_marker_allows_dispatch() {
 
 	local output="" rc=0
 	output=$(check_dispatch_backoff 12345 owner/repo 2>&1 >/dev/null) || rc=$?
-	if [[ "$rc" -eq 0 ]] && ! printf '%s' "$output" | grep -q 'BACKOFF_ACTIVE'; then
+	if [[ "$rc" -eq 0 ]] && ! grep -q 'BACKOFF_ACTIVE' <<<"$output"; then
 		printf 'PASS expired release circuit allows dispatch\n'
 		return 0
 	fi
@@ -130,7 +130,7 @@ test_override_comment_allows_dispatch() {
 
 	local output="" rc=0
 	output=$(check_dispatch_backoff 12345 owner/repo 2>&1 >/dev/null) || rc=$?
-	if [[ "$rc" -eq 0 ]] && ! printf '%s' "$output" | grep -q 'BACKOFF_ACTIVE'; then
+	if [[ "$rc" -eq 0 ]] && ! grep -q 'BACKOFF_ACTIVE' <<<"$output"; then
 		printf 'PASS override comment allows dispatch\n'
 		return 0
 	fi
@@ -142,7 +142,7 @@ test_no_marker_allows_dispatch() {
 	reset_case
 	local output="" rc=0
 	output=$(check_dispatch_backoff 12345 owner/repo 2>&1 >/dev/null) || rc=$?
-	if [[ "$rc" -eq 0 ]] && ! printf '%s' "$output" | grep -q 'BACKOFF_ACTIVE'; then
+	if [[ "$rc" -eq 0 ]] && ! grep -q 'BACKOFF_ACTIVE' <<<"$output"; then
 		printf 'PASS no release circuit marker allows dispatch\n'
 		return 0
 	fi

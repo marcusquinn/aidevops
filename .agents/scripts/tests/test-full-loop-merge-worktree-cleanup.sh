@@ -424,7 +424,7 @@ test_cmd_merge_defers_current_linked_worktree() {
 	local receipt_path="${AIDEVOPS_FULL_LOOP_CLEANUP_DIR}/example_repo-123.json"
 	local receipt_worktree=""
 	receipt_worktree=$(git -C "$worktree_path" rev-parse --show-toplevel)
-	git -C "$canonical_repo" worktree list --porcelain | grep -q "$worktree_path" || rc=1
+	grep -q "$worktree_path" < <(git -C "$canonical_repo" worktree list --porcelain) || rc=1
 	[[ -d "$worktree_path" ]] || rc=1
 	git -C "$canonical_repo" show-ref --verify --quiet refs/heads/feature/full-loop-cleanup || rc=1
 	[[ -f "$marker_path" ]] || rc=1
@@ -774,7 +774,7 @@ test_cmd_merge_defers_cleanup_for_live_process_cwd() {
 
 	local rc=0
 	[[ -d "$worktree_path" ]] || rc=1
-	git -C "$canonical_repo" worktree list --porcelain | grep -qF "$worktree_path" || rc=1
+	grep -qF "$worktree_path" < <(git -C "$canonical_repo" worktree list --porcelain) || rc=1
 	kill "$sleeper_pid" 2>/dev/null || true
 	wait "$sleeper_pid" 2>/dev/null || true
 	print_result "cmd_merge defers cleanup while another process uses worktree cwd" "$rc"

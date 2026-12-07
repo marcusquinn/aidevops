@@ -139,8 +139,8 @@ winners=$(tr '\0' '\n' <"$winners_raw" | grep -v '^$' | sort)
 # --- Assertions ---
 
 # 1. architecture collision: sandboxed aidevops/ wins over permissive skill/.
-if echo "$winners" | grep -qE "/aidevops/architecture\\.md$" &&
-	! echo "$winners" | grep -qE "/mermaid-diagrams-skill/architecture\\.md$"; then
+if grep -qE "/aidevops/architecture\\.md$" <<<"$winners" &&
+	! grep -qE "/mermaid-diagrams-skill/architecture\\.md$" <<<"$winners"; then
 	print_result "sandboxed source wins over permissive sibling" 0
 else
 	print_result "sandboxed source wins over permissive sibling" 1 \
@@ -148,8 +148,8 @@ else
 fi
 
 # 2. shared.md collision: alphabetical tiebreak → a/ wins over b/.
-if echo "$winners" | grep -qE "/a/shared\\.md$" &&
-	! echo "$winners" | grep -qE "/b/shared\\.md$"; then
+if grep -qE "/a/shared\\.md$" <<<"$winners" &&
+	! grep -qE "/b/shared\\.md$" <<<"$winners"; then
 	print_result "alphabetical tiebreak picks first path deterministically" 0
 else
 	print_result "alphabetical tiebreak picks first path deterministically" 1 \
@@ -157,7 +157,7 @@ else
 fi
 
 # 3. single.md: no collision, included as-is.
-if echo "$winners" | grep -qE "/c/single\\.md$"; then
+if grep -qE "/c/single\\.md$" <<<"$winners"; then
 	print_result "non-colliding source included" 0
 else
 	print_result "non-colliding source included" 1 "winners:\n$winners"

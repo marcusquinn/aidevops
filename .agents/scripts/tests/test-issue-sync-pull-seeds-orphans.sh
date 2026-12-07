@@ -120,13 +120,13 @@ seeded_line=$(grep -E '^\- \[ \] t2698 ' "$todo_a" || echo "")
 [[ -n "$seeded_line" ]] && ok=1 || ok=0
 check "$ok" "(a) open orphan seeded — line present in TODO.md" "got: '$seeded_line'"
 
-echo "$seeded_line" | grep -q 'ref:GH#20327' && ok=1 || ok=0
+grep -q 'ref:GH#20327' <<<"$seeded_line" && ok=1 || ok=0
 check "$ok" "(a) open orphan seeded — ref:GH#20327 present" "line: $seeded_line"
 
-echo "$seeded_line" | grep -q '#enhancement' && ok=1 || ok=0
+grep -q '#enhancement' <<<"$seeded_line" && ok=1 || ok=0
 check "$ok" "(a) open orphan seeded — #enhancement tag present" "line: $seeded_line"
 
-echo "$seeded_line" | grep -q '#auto-dispatch' && ok=1 || ok=0
+grep -q '#auto-dispatch' <<<"$seeded_line" && ok=1 || ok=0
 check "$ok" "(a) open orphan seeded — #auto-dispatch tag present" "line: $seeded_line"
 
 rm -f "$todo_a"
@@ -188,15 +188,15 @@ _seed_orphan_todo_line "20500" "t2800" "t2800: parent tracker" \
 	"$labels_e" "$todo_e" ""
 
 parent_line=$(grep -E '^\- \[ \] t2800 ' "$todo_e" || echo "")
-echo "$parent_line" | grep -q '#parent' && ok=1 || ok=0
+grep -q '#parent' <<<"$parent_line" && ok=1 || ok=0
 check "$ok" "(e) parent-task label → #parent tag present" "line: $parent_line"
 
 # auto-dispatch label should ALSO appear (parent-task does not suppress it)
-echo "$parent_line" | grep -q '#auto-dispatch' && ok=1 || ok=0
+grep -q '#auto-dispatch' <<<"$parent_line" && ok=1 || ok=0
 check "$ok" "(e) auto-dispatch label → #auto-dispatch tag present alongside #parent" "line: $parent_line"
 
 # parent-task label itself should NOT appear raw (it maps to #parent)
-echo "$parent_line" | grep -qF '#parent-task' && ok=0 || ok=1
+grep -qF '#parent-task' <<<"$parent_line" && ok=0 || ok=1
 check "$ok" "(e) raw #parent-task label not present (mapped to #parent)" "line: $parent_line"
 
 rm -f "$todo_e"
@@ -215,7 +215,7 @@ wc_after=$(wc -l <"$todo_f")
 check "$ok" "(f) dry-run — TODO.md line count unchanged" \
 	"before=$wc_before after=$wc_after"
 
-printf '%s' "$dry_stderr" | grep -q 'would seed' && ok=1 || ok=0
+grep -q 'would seed' <<<"$dry_stderr" && ok=1 || ok=0
 check "$ok" "(f) dry-run — 'would seed' emitted to stderr" "stderr: $dry_stderr"
 
 rm -f "$todo_f"
@@ -250,9 +250,9 @@ output_h=$(run_pull_with_issues "$todo_h" "$issues_h" 2>&1)
 after_h=$(<"$todo_h")
 [[ "$before_h" == "$after_h" ]] && ok=1 || ok=0
 check "$ok" "(h) publication:pending orphan — TODO.md unchanged"
-printf '%s' "$output_h" | grep -q 'deferred orphan TODO seeding for #20800 (t3000)' && ok=1 || ok=0
+grep -q 'deferred orphan TODO seeding for #20800 (t3000)' <<<"$output_h" && ok=1 || ok=0
 check "$ok" "(h) publication:pending orphan — issue identified in diagnostic" "output: $output_h"
-printf '%s' "$output_h" | grep -q 'Publication pending deferred: 1' && ok=1 || ok=0
+grep -q 'Publication pending deferred: 1' <<<"$output_h" && ok=1 || ok=0
 check "$ok" "(h) publication:pending orphan — deferred summary count is one" "output: $output_h"
 rm -f "$todo_h"
 
@@ -329,7 +329,7 @@ check "$ok" "(l) stale trusted pending orphan — row seeded with ref and #auto-
 check "$ok" "(l) stale repair — no publication/system label projected into tags" "line: $line_l"
 [[ -f "${root_l}/todo/tasks/t3100-brief.md" ]] && ok=1 || ok=0
 check "$ok" "(l) stale repair — brief captured beside TODO.md"
-printf '%s' "$output_l" | grep -q 'Publication repaired: 1' && ok=1 || ok=0
+grep -q 'Publication repaired: 1' <<<"$output_l" && ok=1 || ok=0
 check "$ok" "(l) stale repair — summary counts one repair" "output: $output_l"
 rm -rf "$root_l"
 
@@ -339,7 +339,7 @@ output_m=$(REPAIR_AUTHOR_ASSOCIATION=CONTRIBUTOR GITHUB_ACTIONS=false run_pull_w
 	"$(stale_issue 20901 t3101 2020-01-01T00:00:00Z)" 2>&1)
 [[ "$before_m" == "$(<"${root_m}/TODO.md")" && ! -e "${root_m}/todo" ]] && ok=1 || ok=0
 check "$ok" "(m) untrusted author — no row or brief written"
-printf '%s' "$output_m" | grep -q 'Publication pending deferred: 1' && ok=1 || ok=0
+grep -q 'Publication pending deferred: 1' <<<"$output_m" && ok=1 || ok=0
 check "$ok" "(m) untrusted author — deferred" "output: $output_m"
 rm -rf "$root_m"
 
@@ -406,17 +406,17 @@ check "$ok" "labels_json_to_tags: system labels all excluded" "got: '$result'"
 # Plain labels pass through
 plain_labels='[{"name":"enhancement"},{"name":"framework"},{"name":"auto-dispatch"}]'
 result=$(_labels_json_to_tags "$plain_labels" || true)
-printf '%s' "$result" | grep -q '#enhancement' && ok=1 || ok=0
+grep -q '#enhancement' <<<"$result" && ok=1 || ok=0
 check "$ok" "labels_json_to_tags: #enhancement present" "got: '$result'"
-printf '%s' "$result" | grep -q '#framework' && ok=1 || ok=0
+grep -q '#framework' <<<"$result" && ok=1 || ok=0
 check "$ok" "labels_json_to_tags: #framework present" "got: '$result'"
 
 # parent-task → #parent
 pt_labels='[{"name":"parent-task"}]'
 result=$(_labels_json_to_tags "$pt_labels" || true)
-printf '%s' "$result" | grep -q '#parent' && ok=1 || ok=0
+grep -q '#parent' <<<"$result" && ok=1 || ok=0
 check "$ok" "labels_json_to_tags: parent-task → #parent" "got: '$result'"
-printf '%s' "$result" | grep -qF '#parent-task' && ok=0 || ok=1
+grep -qF '#parent-task' <<<"$result" && ok=0 || ok=1
 check "$ok" "labels_json_to_tags: raw #parent-task not emitted" "got: '$result'"
 
 # Empty input → empty output

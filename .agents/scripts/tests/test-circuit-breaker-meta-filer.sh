@@ -276,7 +276,7 @@ else
 fi
 
 # Assert: meta URL printed on stdout
-if printf '%s' "$OUT" | tail -1 | grep -qE 'github\.com/.+/issues/[0-9]+'; then
+if grep -qE 'github\.com/.+/issues/[0-9]+' < <(printf '%s' "$OUT" | tail -1); then
 	print_result "first-trip: prints meta-issue URL" 0
 else
 	print_result "first-trip: prints meta-issue URL" 1 "stdout: $OUT"
@@ -331,7 +331,7 @@ else
 	print_result "cross-repo: exit 0" 1 "got rc=$RC, output: $OUT"
 fi
 
-if printf '%s' "$OUT" | tail -1 | grep -q 'github.com/marcusquinn/aidevops/issues/99999'; then
+if grep -q 'github.com/marcusquinn/aidevops/issues/99999' < <(printf '%s' "$OUT" | tail -1); then
 	print_result "cross-repo: files meta in framework repo" 0
 else
 	print_result "cross-repo: files meta in framework repo" 1 "stdout: $OUT"
@@ -429,7 +429,7 @@ else
 	print_result "idempotent: NO new issue created on second trip" 1 "got count=$CREATE_COUNT"
 fi
 
-if printf '%s' "$OUT" | tail -1 | grep -q '/issues/42424'; then
+if grep -q '/issues/42424' < <(printf '%s' "$OUT" | tail -1); then
 	print_result "idempotent: returns existing meta-issue URL (#42424)" 0
 else
 	print_result "idempotent: returns existing meta-issue URL (#42424)" 1 "stdout: $OUT"
@@ -464,7 +464,7 @@ else
 	print_result "idempotent-cross-repo: NO new issue created" 1 "got count=$CREATE_COUNT"
 fi
 
-if printf '%s' "$OUT" | tail -1 | grep -q 'github.com/marcusquinn/aidevops/issues/51515'; then
+if grep -q 'github.com/marcusquinn/aidevops/issues/51515' < <(printf '%s' "$OUT" | tail -1); then
 	print_result "idempotent-cross-repo: returns existing framework URL" 0
 else
 	print_result "idempotent-cross-repo: returns existing framework URL" 1 "stdout: $OUT"
