@@ -548,9 +548,19 @@ _dlw_exec_systemd_user_service() {
 		_dlw_systemd_child "$@"
 	'
 
+	# systemd expands $VAR and ${VAR} in transient ExecStart arguments, which
+	# blanked ${10}/${11} in inline scripts and turned "$$" into "$" (lost PID
+	# handoff). "$$" is systemd's literal-dollar escape on every version, unlike
+	# --expand-environment=no (systemd 254+) (GH#41772).
+	local escaped_dollar='$$' command_arg=""
+	local -a command_argv=()
+	for command_arg in /usr/bin/env bash -lc "$runner_script" _ "$pid_file" "$worker_log" "$@"; do
+		command_argv+=("${command_arg//\$/$escaped_dollar}")
+	done
+
 	if ! systemd-run --user --unit="$unit_name" "${lifetime_properties[@]}" --quiet \
 		--description="aidevops worker ${issue_number:-unknown}" \
-		/usr/bin/env bash -lc "$runner_script" _ "$pid_file" "$worker_log" "$@" \
+		"${command_argv[@]}" \
 		>/dev/null 2>>"$LOGFILE"; then
 		rm -f "$pid_file" 2>/dev/null || true
 		# A failed call can also mean the manager's submission reply was lost.
