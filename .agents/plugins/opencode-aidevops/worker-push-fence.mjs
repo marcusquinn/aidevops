@@ -53,17 +53,23 @@ function readGit(dir, args) {
 // (whose target is the next token). Never a remote or refspec.
 const REDIRECTION_TOKEN = /^(?:\d+|&)?>>?(&\d+-?|.*)$/;
 
-function parsePushArgs(rest) {
+function stripRedirections(tokens) {
+  const kept = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const redirect = REDIRECTION_TOKEN.exec(tokens[index]);
+    if (!redirect) kept.push(tokens[index]);
+    else if (redirect[1] === "") index += 1;
+  }
+  return kept;
+}
+
+function parsePushArgs(tokens) {
+  const rest = stripRedirections(tokens);
   const positional = [];
   let remote = "";
   let wholeRepo = false;
   for (let index = 0; index < rest.length; index += 1) {
     const arg = rest[index];
-    const redirect = REDIRECTION_TOKEN.exec(arg);
-    if (redirect) {
-      if (redirect[1] === "") index += 1;
-      continue;
-    }
     if (arg === "--") {
       positional.push(...rest.slice(index + 1));
       break;
