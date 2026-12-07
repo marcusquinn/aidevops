@@ -16,6 +16,19 @@
 [[ -n "${_WORKTREE_CLEAN_LIB_REMOVE_LOADED:-}" ]] && return 0
 _WORKTREE_CLEAN_LIB_REMOVE_LOADED=1
 
+# Returns 0 when the worktree is pinned (persistent agent or durable recovery hold).
+_clean_skip_pinned_worktree() {
+	local wt_path="$1"
+	local wt_branch="$2"
+	local default_br="$3"
+
+	_clean_skip_persistent_agent_worktree "$wt_path" "$wt_branch" "$default_br" && return 0
+	# GH#41651: durable recovery hold beats every removal route, including the
+	# terminal-PR path in _clean_classify_worktree that bypasses should_skip_cleanup.
+	_skip_cleanup_for_recovery_hold "$wt_path" "$wt_branch" && return 0
+	return 1
+}
+
 # Determine if a worktree entry is merged, and print it if so.
 # Args: $1=wt_path, $2=wt_branch, $3=default_branch, $4=remote_state_unknown,
 #       $5=merged_pr_branches, $6=open_pr_branches, $7=force_merged,
@@ -39,10 +52,7 @@ _clean_classify_worktree() {
 	_WT_CLEAN_LAST_AUDIT_CONTEXT=""
 	_WT_CLEAN_LAST_PRESERVE_BRANCH="$_WT_CLEAN_BOOL_FALSE"
 
-	_clean_skip_persistent_agent_worktree "$wt_path" "$wt_branch" "$default_br" && return 0
-	# GH#41651: durable recovery hold beats every removal route, including the
-	# terminal-PR path below that bypasses should_skip_cleanup.
-	_skip_cleanup_for_recovery_hold "$wt_path" "$wt_branch" && return 0
+	_clean_skip_pinned_worktree "$wt_path" "$wt_branch" "$default_br" && return 0
 
 	if [[ "${_WT_CLEAN_CAPACITY_MODE:-false}" == true ]]; then
 		_clean_classify_capacity_worktree "$wt_path" "$wt_branch" "$default_br" "$merged_prs" "$open_prs" || true
