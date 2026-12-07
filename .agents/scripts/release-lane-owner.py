@@ -18,32 +18,29 @@ from pathlib import Path
 
 
 @functools.lru_cache(maxsize=1)
-def _trusted_ps():
-    """Load the sibling resolver explicitly: `python3 -I` omits the script dir.
-
-    Resolved once per process, so later PATH changes cannot redirect it.
-    """
+def _trusted_resolver():
+    """Load the sibling resolver explicitly: `python3 -I` omits the script dir."""
     spec = importlib.util.spec_from_file_location(
         "_aidevops_trusted_executable", Path(__file__).resolve().with_name("trusted_executable.py"))
     if spec is None or spec.loader is None:
         raise OSError("trusted executable resolver unavailable")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.require_trusted_executable("ps")
+    return module
+
+
+@functools.lru_cache(maxsize=1)
+def _trusted_ps():
+    """Resolved once per process, so later PATH changes cannot redirect it."""
+    return _trusted_resolver().require_trusted_executable("ps")
 
 
 def _platform_uuid():
     """macOS IOPlatformUUID: stable across hostname and network-adapter changes."""
-    spec = importlib.util.spec_from_file_location(
-        "_aidevops_trusted_executable", Path(__file__).resolve().with_name("trusted_executable.py"))
-    if spec is None or spec.loader is None:
-        raise OSError("trusted executable resolver unavailable")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    ioreg = module.trusted_executable("ioreg", "/usr/sbin:/usr/bin")
+    ioreg = _trusted_resolver().trusted_executable("ioreg", "/usr/sbin:/usr/bin")
     if not ioreg:
         raise ValueError("platform identity unavailable")
-    result = subprocess.run(
+    result = subprocess.run(  # nosec B603 -- root-controlled ioreg, fixed argv, no shell
         [ioreg, "-rd1", "-c", "IOPlatformExpertDevice"],
         capture_output=True, text=True, timeout=5, check=False, env={"LC_ALL": "C"},
     )
