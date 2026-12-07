@@ -217,6 +217,73 @@ create_scan_clone() {
 	return 0
 }
 
+hydrate_partial_clone_trees() {
+	local _repo_root="$1"
+	local _base_sha="$2"
+	local _head_sha="$3"
+	local _promisor=""
+	local _missing_file="$TMP_DIR/missing-oids.txt"
+	local _missing_count=0
+	local _remaining=0
+
+	_promisor=$("$GIT_BIN" -C "$_repo_root" config --bool --get remote.origin.promisor 2>/dev/null || true)
+	if [ "$_promisor" != "true" ]; then
+		return 0
+	fi
+
+	if ! "$GIT_BIN" -C "$_repo_root" rev-list --objects --missing=print \
+		"${_base_sha}^{tree}" "${_head_sha}^{tree}" 2>/dev/null |
+		awk '/^\?/ { print substr($1, 2) }' >"$_missing_file"; then
+		log "ERROR: failed to inspect missing objects for partial-clone hydration"
+		return 1
+	fi
+	if [ ! -s "$_missing_file" ]; then
+		return 0
+	fi
+
+	_missing_count=$(wc -l <"$_missing_file" | tr -d ' ')
+	log "hydrating $_missing_count missing object(s) from promisor remote for partial-clone scan"
+	if ! "$GIT_BIN" -C "$_repo_root" \
+		-c fetch.negotiationAlgorithm=noop \
+		fetch --no-tags --no-write-fetch-head --recurse-submodules=no --refmap= --quiet origin --stdin \
+		<"$_missing_file" 2>/dev/null; then
+		"$GIT_BIN" -C "$_repo_root" cat-file --batch-check >/dev/null <"$_missing_file" || return 1
+	fi
+
+	_remaining=$("$GIT_BIN" -C "$_repo_root" rev-list --objects --missing=print \
+		"${_base_sha}^{tree}" "${_head_sha}^{tree}" 2>/dev/null |
+		grep -c '^?' || true)
+	if [ "${_remaining:-0}" -ne 0 ]; then
+		log "ERROR: $_remaining missing object(s) remain after partial-clone hydration"
+		return 1
+	fi
+	return 0
+}
+
+scan_ref_isolated() {
+	local _label="$1"
+	local _worktree="$2"
+	local _sha="$3"
+	local _sarif_out="$4"
+	local _status_file="$TMP_DIR/${_label}.status"
+
+	log "creating ${_label} scan clone at ${_sha}"
+	if ! create_scan_clone "$_worktree" "$_sha" "$REPO_ROOT"; then
+		printf 'clone_failed\n' >"$_status_file"
+		return 1
+	fi
+
+	log "scanning ${_label} (${_sha})"
+	if ! run_qlty_sarif "$_worktree" "$_sarif_out"; then
+		printf 'scan_failed\n' >"$_status_file"
+		return 1
+	fi
+
+	emit_scan_metadata "$_label" "$_worktree" "$_sarif_out" "isolated-clone"
+	printf 'ok\n' >"$_status_file"
+	return 0
+}
+
 normalized_identities() {
 	local _sarif="$1"
 	jq -r '.runs[0].results[] |
@@ -547,37 +614,61 @@ TMP_DIR=$(mktemp -d)
 _base_sarif="$TMP_DIR/base.sarif"
 _head_sarif="$TMP_DIR/head.sarif"
 
-# Scan base in a standalone clone so qlty observes a normal .git directory.
+if ! hydrate_partial_clone_trees "$REPO_ROOT" "$BASE_SHA" "$HEAD_SHA"; then
+	die "failed to hydrate partial-clone objects for $BASE_SHA and $HEAD_SHA"
+fi
+
+# Scan base and head concurrently in standalone clones so qlty observes a
+# normal .git directory on both refs while overlapping clone and scan work.
+# Qlty 0.635.0 can otherwise report similar-code findings only in one topology
+# even when the affected files are byte-identical across the compared trees.
 BASE_WORKTREE="$TMP_DIR/base-worktree"
-log "creating base scan clone at $BASE_SHA"
-if ! create_scan_clone "$BASE_WORKTREE" "$BASE_SHA" "$REPO_ROOT"; then
-	die "failed to create base scan clone for $BASE_SHA"
-fi
-
-log "scanning base ($BASE_SHA)"
-if ! run_qlty_sarif "$BASE_WORKTREE" "$_base_sarif"; then
-	die "inconclusive base scan for $BASE_SHA; refusing a synthetic clean delta"
-else
-	BASE_SCAN_FAILED=0
-	emit_scan_metadata "base" "$BASE_WORKTREE" "$_base_sarif" "isolated-clone"
-fi
-
-# Scan the head in the same standalone-clone topology as the base. Qlty 0.635.0
-# can otherwise report similar-code findings only in one topology even when the
-# affected files are byte-identical across the compared trees.
 HEAD_WORKTREE="$TMP_DIR/head-worktree"
-HEAD_SCAN_DIR="$HEAD_WORKTREE"
-HEAD_SCAN_MODE="isolated-clone"
-log "creating head scan clone at $HEAD_SHA"
-if ! create_scan_clone "$HEAD_WORKTREE" "$HEAD_SHA" "$REPO_ROOT"; then
-	die "failed to create head scan clone for $HEAD_SHA"
+_base_log="$TMP_DIR/base.log"
+_head_log="$TMP_DIR/head.log"
+_base_status_file="$TMP_DIR/base.status"
+_head_status_file="$TMP_DIR/head.status"
+_base_rc=0
+_head_rc=0
+
+scan_ref_isolated "base" "$BASE_WORKTREE" "$BASE_SHA" "$_base_sarif" 2>"$_base_log" &
+_base_pid=$!
+scan_ref_isolated "head" "$HEAD_WORKTREE" "$HEAD_SHA" "$_head_sarif" 2>"$_head_log" &
+_head_pid=$!
+
+wait "$_base_pid" || _base_rc=$?
+wait "$_head_pid" || _head_rc=$?
+
+if [ -f "$_base_log" ]; then
+	cat "$_base_log" >&2
+fi
+if [ -f "$_head_log" ]; then
+	cat "$_head_log" >&2
 fi
 
-log "scanning head ($HEAD_SHA)"
-if ! run_qlty_sarif "$HEAD_SCAN_DIR" "$_head_sarif" "$HEAD_SCAN_MODE"; then
+_base_status=""
+_head_status=""
+if [ -f "$_base_status_file" ]; then
+	_base_status=$(<"$_base_status_file")
+fi
+if [ -f "$_head_status_file" ]; then
+	_head_status=$(<"$_head_status_file")
+fi
+
+if [ "$_base_rc" -ne 0 ] || [ "$_base_status" != "ok" ]; then
+	if [ "$_base_status" = "clone_failed" ]; then
+		die "failed to create base scan clone for $BASE_SHA"
+	fi
+	die "inconclusive base scan for $BASE_SHA; refusing a synthetic clean delta"
+fi
+BASE_SCAN_FAILED=0
+
+if [ "$_head_rc" -ne 0 ] || [ "$_head_status" != "ok" ]; then
+	if [ "$_head_status" = "clone_failed" ]; then
+		die "failed to create head scan clone for $HEAD_SHA"
+	fi
 	die "failed to scan head ($HEAD_SHA)"
 fi
-emit_scan_metadata "head" "$HEAD_SCAN_DIR" "$_head_sarif" "$HEAD_SCAN_MODE"
 
 IDENTITY_MISMATCH=0
 if [ "$BASE_SCAN_FAILED" -eq 0 ] && ! verify_same_tree_results "$BASE_TREE" "$HEAD_TREE" "$_base_sarif" "$_head_sarif"; then

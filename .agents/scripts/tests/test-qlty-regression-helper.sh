@@ -51,7 +51,9 @@ resolve_git() {
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 HELPER="$SCRIPT_DIR/qlty-regression-helper.sh"
-TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/qlty-regression-test.XXXXXX")
+TMP_BASE="${TMPDIR:-/tmp}"
+TMP_BASE="${TMP_BASE%/}"
+TMP_ROOT=$(mktemp -d "${TMP_BASE}/qlty-regression-test.XXXXXX")
 trap 'rm -rf "$TMP_ROOT"' EXIT
 REPO="$TMP_ROOT/repo"
 BIN_DIR="$TMP_ROOT/bin"
@@ -142,6 +144,25 @@ fi
 if [ "${QLTY_STUB_MODE:-parity}" = "changed-file-regression" ] && [ "$(basename "$PWD")" = "head-worktree" ]; then
 	printf '%s\n' '{"runs":[{"results":[{"ruleId":"qlty:similar-code","locations":[{"physicalLocation":{"artifactLocation":{"uri":"a.sh"}}}]},{"ruleId":"qlty:similar-code","locations":[{"physicalLocation":{"artifactLocation":{"uri":"a.sh"}}}],"relatedLocations":[{"physicalLocation":{"artifactLocation":{"uri":"VERSION"}}}]}]}]}'
 	exit 0
+fi
+if [ "${QLTY_STUB_MODE:-parity}" = "parallel-check" ]; then
+	role=$(basename "$PWD")
+	if [ -n "${QLTY_SYNC_DIR:-}" ]; then
+		: >"$QLTY_SYNC_DIR/${role}.started"
+		other="head-worktree"
+		if [ "$role" = "head-worktree" ]; then
+			other="base-worktree"
+		fi
+		waited=0
+		while [ ! -f "$QLTY_SYNC_DIR/${other}.started" ] && [ "$waited" -lt 60 ]; do
+			sleep 0.05
+			waited=$((waited + 1))
+		done
+		if [ ! -f "$QLTY_SYNC_DIR/${other}.started" ]; then
+			printf 'sibling scan %s never started concurrently\n' "$other" >&2
+			exit 2
+		fi
+	fi
 fi
 printf '%s\n' '{"runs":[{"results":[{"ruleId":"qlty:similar-code","locations":[{"physicalLocation":{"artifactLocation":{"uri":"a.sh"}}}]}]}]}'
 exit 0
@@ -259,6 +280,48 @@ never_stable_rc=$?
 assert_rc "unstable scanner identities are non-passing" "2" "$never_stable_rc"
 assert_contains "unstable scanner reports explicit inconclusive state" "INCONCLUSIVE: unstable normalized identities" "$never_stable_output"
 assert_contains "unstable scanner reports attempt diagnostics" "attempts: 1:rc=0,count=1;2:rc=0,count=1;3:rc=0,count=1" "$never_stable_output"
+
+QLTY_SYNC_DIR="$TMP_ROOT/parallel-sync"
+mkdir -p "$QLTY_SYNC_DIR"
+export QLTY_SYNC_DIR
+QLTY_STUB_MODE=parallel-check
+export QLTY_STUB_MODE
+parallel_output=$(cd "$REPO" && "$HELPER" --base HEAD --head HEAD 2>&1)
+parallel_rc=$?
+assert_rc "base and head isolated scans execute concurrently" "0" "$parallel_rc"
+assert_contains "concurrent scans still report deterministic base and head counts" "base: 1  head: 1  delta: 0" "$parallel_output"
+unset QLTY_SYNC_DIR
+
+UPSTREAM="$TMP_ROOT/upstream.git"
+SEED="$TMP_ROOT/seed"
+PARTIAL="$TMP_ROOT/partial"
+"$GIT_PATH" init --quiet --bare "$UPSTREAM" || exit 1
+"$GIT_PATH" -C "$UPSTREAM" symbolic-ref HEAD refs/heads/main || exit 1
+"$GIT_PATH" -C "$UPSTREAM" config uploadpack.allowFilter true || exit 1
+"$GIT_PATH" -C "$UPSTREAM" config uploadpack.allowAnySHA1InWant true || exit 1
+"$GIT_PATH" clone --quiet "$UPSTREAM" "$SEED" 2>/dev/null || exit 1
+(
+	cd "$SEED" || exit 1
+	"$GIT_PATH" config user.name "Qlty Test"
+	"$GIT_PATH" config user.email "qlty-test@example.invalid"
+	"$GIT_PATH" config commit.gpgsign false
+	printf 'base\n' >a.sh
+	"$GIT_PATH" add a.sh
+	"$GIT_PATH" commit --quiet -m "base"
+	"$GIT_PATH" branch -M main
+	"$GIT_PATH" push --quiet -u origin main
+	printf 'head\n' >a.sh
+	"$GIT_PATH" commit --quiet -am "head"
+	"$GIT_PATH" push --quiet origin main
+) || exit 1
+"$GIT_PATH" clone --quiet --filter=blob:none -b main "file://$UPSTREAM" "$PARTIAL" 2>/dev/null || exit 1
+QLTY_STUB_MODE=parity
+export QLTY_STUB_MODE
+partial_output=$(cd "$PARTIAL" && "$HELPER" --base HEAD^ --head HEAD 2>&1)
+partial_rc=$?
+assert_rc "partial blobless clone hydrates missing base blobs before shared scan clones" "0" "$partial_rc"
+assert_contains "partial-clone hydration logs fetched promisor objects" "hydrating 1 missing object(s) from promisor remote" "$partial_output"
+assert_contains "partial-clone scan completes cleanly" "no regression" "$partial_output"
 
 if [ "$TESTS_FAILED" -eq 0 ]; then
 	printf 'All %s tests passed\n' "$TESTS_RUN"
