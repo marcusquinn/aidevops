@@ -32,6 +32,9 @@ const DENY_ACTION_GUIDANCE = Object.freeze({
   // GH#39739: the linked worktree exists; widen the trusted root or relocate it.
   include_worktree_in_git_workspace:
     "include_worktree_in_git_workspace (the linked worktree already exists; set AIDEVOPS_GIT_WORKSPACE_ROOT to a directory containing the worktree and its repository, or recreate it with worktree-helper.sh under the configured worktree base)",
+  // GH#41475: local_only repositories have no remote, so no PR route exists.
+  use_approval_gated_write_then_commit_local_only:
+    "use_approval_gated_write_then_commit_local_only (registered local_only repository: no remote or PR route; make the edit through the approval-prompted write path, then commit it for a recovery point; never update the canonical branch ref directly)",
   // GH#39582: Git metadata changes go through Git or the hook installers.
   use_git_commands_for_git_metadata: "use_git_commands_for_git_metadata",
 });

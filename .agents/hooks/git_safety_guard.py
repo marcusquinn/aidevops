@@ -133,6 +133,7 @@ _KNOWN_WRITE_ACTIONS = frozenset(
         "use_git_commands_for_git_metadata",
         "run_session_inside_git_workspace",
         "include_worktree_in_git_workspace",
+        "use_approval_gated_write_then_commit_local_only",
     }
 )
 

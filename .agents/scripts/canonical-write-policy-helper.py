@@ -20,7 +20,11 @@ import sys
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from canonical_branch_policy import resolve_branch
+from canonical_branch_policy import (
+    _entry_matches_repo,
+    _registered_config_path,
+    resolve_branch,
+)
 from canonical_write_policy_paths import (
     GIT_METADATA,
     GIT_WORKSPACE_ROOT_ENV,
@@ -86,11 +90,44 @@ def _target_outside_reason(workspace_root: str, worktree_root: str) -> str:
     )
 
 
+LOCAL_ONLY_ACTION = "use_approval_gated_write_then_commit_local_only"
+LOCAL_ONLY_REASON_SUFFIX = (
+    "; this repository is registered local_only (no remote, so no PR route): "
+    "make the edit through the approval-prompted write path, then commit it "
+    "so a recovery point exists. Never update the canonical branch ref "
+    "directly from an interactive session"
+)
+
+
+def _is_local_only_repository(repo_root: str) -> bool:
+    """Return whether the registry marks this repository ``local_only``.
+
+    Fails closed: an unreadable or malformed registry is not local-only, so
+    the standard linked-worktree guidance applies. Classification-only: it
+    never changes whether a write is permitted.
+    """
+    if not repo_root:
+        return False
+    try:
+        with open(_registered_config_path(), encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, ValueError):
+        return False
+    entries = payload.get("initialized_repos", []) if isinstance(payload, dict) else []
+    return any(
+        isinstance(entry, dict)
+        and entry.get("local_only") is True
+        and _entry_matches_repo(entry, "", repo_root)
+        for entry in entries
+    )
+
+
 def _write_action(
     decision: str,
     cross_repository_target: bool,
     symlink_workspace_escape: bool,
     session_outside_workspace: bool = False,
+    local_only_canonical: bool = False,
 ) -> str:
     if decision != "deny":
         return "none"
@@ -103,6 +140,7 @@ def _write_action(
             SESSION_OUTSIDE_WORKSPACE_ACTION,
         ),
         (cross_repository_target, TARGET_OUTSIDE_WORKSPACE_ACTION),
+        (local_only_canonical, LOCAL_ONLY_ACTION),
     )
     return next(
         (action for matched, action in candidates if matched),
@@ -256,6 +294,7 @@ def check_write(cwd: str, file_path: str) -> dict[str, Any]:
     facts = _write_facts(cwd, file_path)
     target = facts.target
     runtime_allow = "not-applicable"
+    local_only_canonical = False
     if target.classification == "unknown":
         decision = "deny"
         reason = f"write target classification failed closed: {target.reason}"
@@ -263,6 +302,11 @@ def check_write(cwd: str, file_path: str) -> dict[str, Any]:
         decision, reason, runtime_allow = _canonical_write_decision(
             target, facts.target_probe, cwd, file_path
         )
+        local_only_canonical = decision == "deny" and _is_local_only_repository(
+            target.repo_root
+        )
+        if local_only_canonical:
+            reason += LOCAL_ONLY_REASON_SUFFIX
     else:
         decision, reason = _non_canonical_decision(facts)
 
@@ -280,6 +324,7 @@ def check_write(cwd: str, file_path: str) -> dict[str, Any]:
                 facts.cross_repository_target,
                 facts.symlink_workspace_escape,
                 not facts.context_within_workspace,
+                local_only_canonical,
             )
         ),
         "canonical_runtime_allow": runtime_allow,

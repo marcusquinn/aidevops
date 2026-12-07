@@ -121,6 +121,45 @@ class CanonicalWritePolicyTests(unittest.TestCase):
                 self.assertIn("read-only session mirrors", reason)
                 self.assertIn("create_or_use_linked_worktree", reason)
 
+    def _register(self, **fields) -> None:
+        registry = self.root / "repos.json"
+        entry = {"path": str(self.repo), "slug": "local/repo", **fields}
+        registry.write_text(
+            json.dumps({"initialized_repos": [entry]}), encoding="utf-8"
+        )
+        patcher = mock.patch.dict(
+            "os.environ", {"AIDEVOPS_REPOS_CONFIG": str(registry)}
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_local_only_registry_entry_gets_completable_guidance(self):
+        self._register(local_only=True)
+        denial = self._check(self.repo, self.repo / "TODO.md")
+        self.assertIsNotNone(denial)
+        reason = denial["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("local_only", reason)
+        self.assertIn("approval-prompted", reason)
+        self.assertIn(
+            "ACTION_REQUIRED=use_approval_gated_write_then_commit_local_only",
+            reason,
+        )
+        self.assertNotIn("create_or_use_linked_worktree", reason)
+
+    def test_registered_repo_with_remote_keeps_worktree_guidance(self):
+        self._register()
+        denial = self._check(self.repo, self.repo / "TODO.md")
+        reason = denial["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("ACTION_REQUIRED=create_or_use_linked_worktree", reason)
+        self.assertNotIn("local_only", reason)
+
+    def test_local_only_registry_never_allows_canonical_write(self):
+        self._register(local_only=True)
+        decision = canonical_write_policy.check_write(
+            str(self.repo), str(self.repo / "TODO.md")
+        )
+        self.assertEqual(decision["decision"], "deny")
+
     def test_linked_worktree_write_is_allowed(self):
         self.assertIsNone(self._check(self.linked, self.linked / "new-file.md"))
 
