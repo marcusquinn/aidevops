@@ -11,7 +11,7 @@ from pathlib import Path
 
 from trusted_executable import trusted_executable
 
-from canonical_git_invocation import clone_paths
+from canonical_git_invocation import clone_paths, without_neutral_flags
 from canonical_git_management import is_managed_root, is_registered_common_dir
 from canonical_git_repository import git_output as _git_output
 
@@ -50,6 +50,7 @@ def _is_clone_credential_config(value: str) -> bool:
 def _clone_cwd(cwd: str, prefix: list[str]) -> Path | None:
     """Resolve -C pairs and permit only GitHub CLI's trusted credential config."""
     clone_cwd = Path(cwd)
+    prefix = without_neutral_flags(prefix)  # GH#41749: npm's --no-replace-objects
     index = 0
     while index < len(prefix):
         option = prefix[index]

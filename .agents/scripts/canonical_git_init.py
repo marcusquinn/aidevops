@@ -17,6 +17,7 @@ import os
 import re
 from pathlib import Path
 
+from canonical_git_invocation import without_neutral_flags
 from canonical_git_management import is_managed_root, is_registered_common_dir
 from canonical_git_repository import is_canonical
 
@@ -59,7 +60,10 @@ def _redirects(name: str) -> bool:
 
 
 def _split_prefix(prefix: list[str]) -> tuple[list[str], list[str]]:
-    """Return (`-C` values, `-c` entries); any other global option is unsupported."""
+    """Return (`-C` values, `-c` entries); other non-neutral global options are unsupported."""
+    # GH#41749: target-neutral flags such as npm's --no-replace-objects never move
+    # the destination, so they must not make init unresolvable.
+    prefix = without_neutral_flags(prefix)
     pairs = list(zip(prefix[0::2], prefix[1::2]))
     _require(
         len(prefix) % 2 == 0 and all(option in ("-C", "-c") for option, _ in pairs),
