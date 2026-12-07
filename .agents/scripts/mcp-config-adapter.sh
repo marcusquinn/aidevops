@@ -573,6 +573,10 @@ _register_mcp_mcpservers() {
 		config_path="$HOME/.amp/settings.json"
 		mkdir -p "$HOME/.amp"
 		;;
+	antigravity)
+		config_path="${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/config}/mcp_config.json"
+		mkdir -p "$(dirname "$config_path")"
+		;;
 	*)
 		print_warning "Unknown mcpServers runtime: $runtime_id"
 		return 0
@@ -629,7 +633,7 @@ _register_mcp_droid() {
 	# Check if already registered
 	local existing
 	existing=$(droid mcp list 2>/dev/null || echo "")
-	if echo "$existing" | grep -q "$mcp_name" 2>/dev/null; then
+	if grep -q "$mcp_name" <<<"$existing" 2>/dev/null; then
 		print_info "$mcp_name already registered in Droid — skipping"
 		return 0
 	fi
@@ -806,7 +810,7 @@ register_mcp_for_runtime() {
 	codex)
 		_register_mcp_codex "$mcp_name" "$mcp_json"
 		;;
-	cursor | windsurf | gemini | gemini-cli | kilo | kiro | amp)
+	cursor | windsurf | gemini | gemini-cli | kilo | kiro | amp | antigravity)
 		_register_mcp_mcpservers "$runtime_id" "$mcp_name" "$mcp_json"
 		;;
 	droid)
@@ -868,7 +872,7 @@ Commands:
   help                                 Show this help
 
 Runtimes:
-  opencode, claude, codex, cursor, windsurf, gemini, kilo, kiro, droid, continue, aider
+  opencode, claude, codex, cursor, windsurf, gemini, kilo, kiro, droid, continue, aider, antigravity
 
 Universal MCP JSON format:
   {"command":"npx","args":["-y","@example/mcp"],"env":{"KEY":"val"}}

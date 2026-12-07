@@ -94,6 +94,7 @@ if declare -f rt_detect_installed >/dev/null 2>&1; then
 		cursor) echo "cursorrules-plus-agents" ;;
 		droid) echo "factory-skills" ;;
 		gemini-cli) echo "gemini-agents-md" ;;
+		antigravity) echo "antigravity-plugin" ;;
 		windsurf) echo "windsurfrules" ;;
 		continue) echo "continue-rules" ;;
 		aider) echo "aider-read" ;;
@@ -138,11 +139,11 @@ else
 	# No registry — use self-contained stubs
 	_PIA_RUNTIME_IDS=(
 		"opencode" "claude-code" "codex" "cursor" "droid"
-		"gemini-cli" "windsurf" "continue" "kilo" "kiro" "aider"
+		"gemini-cli" "windsurf" "continue" "kilo" "kiro" "aider" "antigravity"
 	)
 	_PIA_RUNTIME_BINARIES=(
 		"opencode" "claude" "codex" "cursor" "droid"
-		"gemini" "windsurf" "continue" "kilo" "kiro" "aider"
+		"gemini" "windsurf" "continue" "kilo" "kiro" "aider" "agy"
 	)
 	_PIA_PROMPT_MECHANISMS=(
 		"json-instructions"
@@ -156,6 +157,7 @@ else
 		"agents-md-autodiscovery"
 		"agents-md-autodiscovery"
 		"aider-read"
+		"antigravity-plugin"
 	)
 
 	get_runtime_prompt_mechanism() {
@@ -495,6 +497,16 @@ _deploy_prompt_codex_instructions() {
 	return 0
 }
 
+# Antigravity / agy: install the native plugin bundle (rules, agents, skills, hooks).
+_deploy_prompt_antigravity_plugin() {
+	local agy_config_dir="${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/config}"
+	if ! command -v agy &>/dev/null && [[ ! -d "$agy_config_dir" && ! -d "$HOME/.gemini/antigravity" ]]; then
+		return 0
+	fi
+	python3 "${_PIA_DIR}/antigravity-setup.py" plugin || return 1
+	return 0
+}
+
 # Cursor: deploy AGENTS.md to ~/.cursor/rules/ (global rules)
 _deploy_prompt_cursor() {
 	local cursor_dir="${HOME}/.cursor"
@@ -720,6 +732,9 @@ deploy_prompts_for_runtime() {
 	gemini-agents-md)
 		_deploy_prompt_gemini
 		;;
+	antigravity-plugin)
+		_deploy_prompt_antigravity_plugin
+		;;
 	windsurfrules)
 		_deploy_prompt_windsurf
 		;;
@@ -829,6 +844,11 @@ show_prompt_deployment_status() {
 				deployed="yes"
 			fi
 			;;
+		antigravity-plugin)
+			if [[ -f "${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/config}/plugins/aidevops/plugin.json" ]]; then
+				deployed="yes"
+			fi
+			;;
 		windsurfrules)
 			if grep -q "aidevops" "${HOME}/.codeium/windsurf/AGENTS.md" 2>/dev/null; then
 				deployed="yes"
@@ -870,7 +890,7 @@ _pia_usage() {
 	echo ""
 	echo "Supported runtimes:"
 	echo "  opencode, claude, codex, cursor, droid, gemini,"
-	echo "  windsurf, continue, kilo, kiro, aider"
+	echo "  windsurf, continue, kilo, kiro, aider, antigravity"
 	echo ""
 	echo "Examples:"
 	echo "  prompt-injection-adapter.sh deploy              # Deploy to all installed"
