@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 
+import difflib
 import hashlib
 import importlib.util
 import os
@@ -34,15 +35,27 @@ def hash_ref(*values):
     return hashlib.sha256("\0".join(values).encode("utf-8")).hexdigest()[:32]
 
 
-def select_agent(roster, display_name, snapshot_module, host_slug):
+def select_agent(roster, display_name, snapshot_module, host_slug, *, case_insensitive=False):
     """Map Buzz presentation metadata to exactly one canonical roster entry."""
-    matches = [
-        record
+    canonical_entries = [
+        (snapshot_module.buzz_display_name(record, host_slug), record)
         for record in roster["agents"]
-        if snapshot_module.buzz_display_name(record, host_slug) == display_name
     ]
+    matches = [record for name, record in canonical_entries if name == display_name]
+    if not matches and case_insensitive:
+        folded = display_name.casefold()
+        matches = [record for name, record in canonical_entries if name.casefold() == folded]
     if len(matches) != 1:
-        raise RuntimeError("Buzz display name does not select exactly one canonical aidevops agent")
+        candidates = [name for name, _record in canonical_entries]
+        nearest = difflib.get_close_matches(display_name.casefold(), candidates, n=3, cutoff=0.4)
+        hint = (
+            f" (nearest for host '{host_slug}': {', '.join(nearest)})"
+            if nearest
+            else f" (expected host slug '{host_slug}')"
+        )
+        raise RuntimeError(
+            f"Buzz display name does not select exactly one canonical aidevops agent{hint}"
+        )
     return matches[0]
 
 
@@ -125,8 +138,11 @@ def prepare_desktop_runtime(agents_dir, output_dir, display_name):
         raise RuntimeError("aidevops member name is missing or invalid")
     roster, snapshot_module = load_roster_and_snapshot(agents_dir)
     host_slug = snapshot_module.resolve_host_slug()
-    agent = select_agent(roster, display_name, snapshot_module, host_slug)
-    scope = hash_ref("buzz-desktop-plugin", display_name, secrets.token_hex(16))
+    agent = select_agent(
+        roster, display_name, snapshot_module, host_slug, case_insensitive=True
+    )
+    canonical_display_name = snapshot_module.buzz_display_name(agent, host_slug)
+    scope = hash_ref("buzz-desktop-plugin", canonical_display_name, secrets.token_hex(16))
     write_runtime_inputs(
         output_dir,
         roster,
