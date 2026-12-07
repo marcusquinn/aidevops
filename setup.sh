@@ -1168,12 +1168,13 @@ main() {
 		exit 1
 	fi
 
-	if [[ "$NON_INTERACTIVE" == "true" ]]; then
+	if [[ "$NON_INTERACTIVE" == "true" ]] && _setup_stage_requires_noninteractive_lock "$SETUP_STAGE"; then
 		# Full-loop release deployment uses this mutex. It remains held through
 		# deploy_aidevops_agents and install_aidevops_cli, so agent and CLI
 		# convergence are one serialized non-interactive deployment interval.
-		# Direct interactive setup is intentionally outside this guarantee: holding
-		# the mutex across prompts can block unattended full-loop deployments.
+		# Direct interactive setup and privileged source-access prompts are
+		# outside this mutex so waiting on prompts never blocks unattended
+		# full-loop deployments.
 		_setup_acquire_noninteractive_setup_lock "$@" || exit $?
 	fi
 
