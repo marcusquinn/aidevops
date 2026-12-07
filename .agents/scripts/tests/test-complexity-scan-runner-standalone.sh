@@ -65,7 +65,7 @@ else
 		"exit=$help_exit, stderr=$help_stderr"
 fi
 
-if printf '%s\n' "$help_stderr" | grep -q 'unbound variable'; then
+if grep -q 'unbound variable' <<<"$help_stderr"; then
 	fail "2: no unbound variable during standalone bootstrap" \
 		"stderr=$help_stderr"
 else
@@ -84,6 +84,84 @@ if grep -qE '^aidevops_ensure_pulse_start_epoch$' "$RUNNER_FILE"; then
 else
 	fail "4: complexity runner calls shared PULSE_START_EPOCH bootstrap" \
 		"missing aidevops_ensure_pulse_start_epoch call"
+fi
+
+# Pick a bash >= 4 so shared-constants.sh's re-exec guard does not restart the
+# runner (and drop this inline fixture) on macOS /bin/bash 3.2.
+TEST_BASH=""
+for _cand in "$BASH" /opt/homebrew/bin/bash /usr/local/bin/bash; do
+	# shellcheck disable=SC2016  # expands in the candidate shell
+	if [[ -x "$_cand" ]] && [[ "$("$_cand" -c 'echo "${BASH_VERSINFO[0]}"' 2>/dev/null)" -ge 4 ]] 2>/dev/null; then
+		TEST_BASH="$_cand"
+		break
+	fi
+done
+if [[ -z "$TEST_BASH" ]]; then
+	printf '  SKIP 5-9: no bash >= 4 available\n'
+	rm -rf "$test_home"
+	printf '\nRan %s tests, %s failed\n' "$TESTS_RUN" "$TESTS_FAILED"
+	[[ "$TESTS_FAILED" -eq 0 ]]
+	exit $?
+fi
+
+# Timeout / normal-completion tests: source the runner (function-only mode),
+# stub the scan, and run cmd_run in a subshell.
+run_stubbed() {
+	local mode="$1" timeout_secs="$2"
+	# shellcheck disable=SC2016  # inner script intentionally expands in the child shell
+	HOME="$test_home" COMPLEXITY_SCAN_RUNNER_SOURCE_ONLY=1 \
+		COMPLEXITY_SCAN_RUNNER_TIMEOUT_SECS="$timeout_secs" COMPLEXITY_SCAN_KILL_GRACE_SECS=3 \
+		MODE="$mode" RUNNER_FILE="$RUNNER_FILE" CHILD_PIDFILE="$test_home/child.pid" LC_ALL=C timeout 60 "$TEST_BASH" -c '
+		source "$RUNNER_FILE"
+		run_weekly_complexity_scan() {
+			if [[ "$MODE" == "hang" ]]; then
+				sleep 297 &
+				printf "%s\n" "$!" >"$CHILD_PIDFILE"
+				wait "$!"
+			else return 0; fi
+		}
+		cmd_run
+	' >/dev/null 2>&1
+	return $?
+}
+
+t_log="$test_home/.aidevops/logs/complexity-scan-runner.log"
+t_lock="$test_home/.aidevops/.agent-workspace/locks/complexity-scan.lock"
+
+t_start=$(date +%s)
+run_stubbed hang 2
+t_exit=$?
+t_elapsed=$(($(date +%s) - t_start))
+if [[ "$t_exit" == "124" && "$t_elapsed" -lt 30 ]]; then
+	pass "5: stalled scan terminated with exit 124"
+else
+	fail "5: stalled scan terminated with exit 124" "exit=$t_exit elapsed=${t_elapsed}s"
+fi
+if grep -q 'Complexity scan timed out after 2s' "$t_log" 2>/dev/null; then
+	pass "6: timeout warning logged"
+else
+	fail "6: timeout warning logged" "log missing timeout line"
+fi
+if [[ ! -d "$t_lock" ]]; then
+	pass "7: lock released after timeout"
+else
+	fail "7: lock released after timeout"
+fi
+t_child=$(cat "$test_home/child.pid" 2>/dev/null || true)
+if [[ -z "$t_child" ]]; then
+	fail "8: stalled child terminated" "child pid not recorded"
+elif kill -0 "$t_child" 2>/dev/null; then
+	fail "8: stalled child terminated" "child pid $t_child still running"
+else
+	pass "8: stalled child terminated"
+fi
+
+run_stubbed ok 30
+t_exit=$?
+if [[ "$t_exit" == "0" && ! -d "$t_lock" ]]; then
+	pass "9: normal run exits 0 and releases lock"
+else
+	fail "9: normal run exits 0 and releases lock" "exit=$t_exit"
 fi
 
 rm -rf "$test_home"
