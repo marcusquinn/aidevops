@@ -10,6 +10,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.343] - 2026-12-07
+
+### Added
+
+- support global --repo / -C flag in worktree-helper.sh (#41851)
+
+### Changed
+
+- Refactor: split test-supervisor-state-machine.sh into focused modules (GH#41815) (#41830)
+- Refactor: split test-profile-readme-boundary.sh into section modules (GH#41811) (#41833)
+- Refactor: split test-ai-supervisor-e2e.sh into section modules (GH#41814) (#41828)
+- Refactor: split sync-workflows-helper.sh into focused modules (GH#41812) (#41827)
+
+### Fixed
+
+- isolate stdin in test-pre-edit-check.sh under PTYs (#41850)
+- fall back to SCRIPT_DIR when sibling helpers are not on PATH (#41841)
+- honour quota soft limit and reserve per-worktree footprint in dispatch admission (GH#41726) (#41735)
+- wait bounded local-admission deferrals on ready transition and self-heal drifted lockfiles (#41839)
+- treat TSV/CSV data tables as low-risk paths (GH#41763) (#41794)
+- return explicit decision allow from PreToolUse lifecycle hook (#41831) (#41832)
+
 ## [3.39.342] - 2026-12-07
 
 ### Added
