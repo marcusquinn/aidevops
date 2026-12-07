@@ -344,12 +344,24 @@ run_stage_with_timeout() {
 	"$@"
 	return $?
 }
+
+assert_first_repo() {
+	local expected="$1"
+	local log_file="$2"
+	local actual=""
+	actual=$(head -n 1 "$log_file")
+	if [[ "$actual" != "$expected" ]]; then
+		printf 'FAIL expected first repo %s got %s\n' "$expected" "$actual" >&2
+		return 1
+	fi
+	return 0
+}
 export REPOS_JSON="${TEST_ROOT}/repos.json"
-export PULSE_TODO_SYNC_CURSOR_FILE="${TEST_ROOT}/pulse-todo-sync-cursor.txt"
+export AIDEVOPS_PULSE_TODO_SYNC_STATE_FILE="${TEST_ROOT}/pulse-todo-sync-state.json"
 export PULSE_TODO_SYNC_PARALLELISM=2
 export PULSE_TODO_SYNC_REPO_TIMEOUT=10
 export PRE_RUN_STAGE_TIMEOUT=30
-rm -f "$PULSE_TODO_SYNC_CURSOR_FILE"
+rm -f "$AIDEVOPS_PULSE_TODO_SYNC_STATE_FILE"
 
 # 1. Non-FIFO slot reaping: a slow repo in slot 0 must not stall fast repos in slot 1.
 ORDER_LOG="${TEST_ROOT}/completion-order.log"
@@ -394,7 +406,8 @@ sync_todo_refs_for_repo() {
 		return 143
 	fi
 	if [[ "$repo_slug" == "owner/repo-5" ]]; then
-		return 1
+		# EX_TEMPFAIL stands in for an aggregate_budget skip.
+		return 75
 	fi
 	return 0
 }
@@ -404,13 +417,18 @@ sync_todo_refs_all_repos || starve_rc=$?
 	printf 'FAIL starvation cycle did not preserve timeout/failure rc=%s\n' "$starve_rc" >&2
 	exit 1
 }
-grep -q 'TODO ref sync status=timeout repo=owner/repo-6 job=6 rc=143' "$WRAPPER_LOGFILE" || {
+grep -q 'TODO ref sync status=timeout repo=owner/repo-6 timeout=[0-9]*s rc=143' "$WRAPPER_LOGFILE" || {
 	printf 'FAIL missing explicit timeout telemetry for terminated repo\n' >&2
 	cat "$WRAPPER_LOGFILE" >&2
 	exit 1
 }
-[[ -s "$PULSE_TODO_SYNC_CURSOR_FILE" ]] || {
-	printf 'FAIL starvation cursor was not persisted for failed/timed-out repos\n' >&2
+[[ -s "$AIDEVOPS_PULSE_TODO_SYNC_STATE_FILE" ]] || {
+	printf 'FAIL starvation state was not persisted for failed/timed-out repos\n' >&2
+	exit 1
+}
+jq -e '.priority == ["owner/repo-5", "owner/repo-6"]' "$AIDEVOPS_PULSE_TODO_SYNC_STATE_FILE" >/dev/null || {
+	printf 'FAIL persisted priority did not record budget-skip and timeout repos\n' >&2
+	cat "$AIDEVOPS_PULSE_TODO_SYNC_STATE_FILE" >&2
 	exit 1
 }
 
@@ -434,9 +452,21 @@ first_two=$(head -n 2 "$START_LOG" | tr '\n' ',')
 	cat "$START_LOG" >&2
 	exit 1
 }
-[[ ! -e "$PULSE_TODO_SYNC_CURSOR_FILE" ]] || {
-	printf 'FAIL starvation cursor was not cleared after healthy cycle\n' >&2
+jq -e '.priority == [] and .cursor == 3' "$AIDEVOPS_PULSE_TODO_SYNC_STATE_FILE" >/dev/null || {
+	printf 'FAIL healthy cycle did not clear priority and advance the rotation cursor\n' >&2
+	cat "$AIDEVOPS_PULSE_TODO_SYNC_STATE_FILE" >&2
 	exit 1
 }
+
+# 3. Round-robin rotation: the next cycle must start where the previous one left
+# off instead of restarting at repos.json index 0.
+: >"$START_LOG"
+rotate_rc=0
+sync_todo_refs_all_repos || rotate_rc=$?
+[[ "$rotate_rc" -eq 0 ]] || {
+	printf 'FAIL rotation cycle failed: rc=%s\n' "$rotate_rc" >&2
+	exit 1
+}
+assert_first_repo "owner/repo-4" "$START_LOG" || exit 1
 
 printf 'PASS TODO reference sync uses bounded parallel jobs and preserves aggregate retry budgets\n'

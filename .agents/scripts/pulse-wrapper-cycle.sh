@@ -2247,7 +2247,8 @@ _pulse_sync_todo_repo_bounded() {
 		remaining_timeout=$(_pulse_todo_sync_deadline_remaining "$aggregate_deadline") || {
 			printf '[pulse-wrapper] TODO ref sync status=skipped reason=aggregate_budget repo=%s job=%s\n' \
 				"$repo_slug" "$job_index" >>"$WRAPPER_LOGFILE"
-			return 1
+			# EX_TEMPFAIL: the parent prioritises budget-skipped repos next cycle.
+			return 75
 		}
 		if [[ "$remaining_timeout" -le "$retry_timeout" ]]; then
 			initial_timeout=$((remaining_timeout / 2))
@@ -2260,7 +2261,8 @@ _pulse_sync_todo_repo_bounded() {
 		if [[ "$initial_timeout" -le 0 ]]; then
 			printf '[pulse-wrapper] TODO ref sync status=skipped reason=aggregate_budget repo=%s job=%s\n' \
 				"$repo_slug" "$job_index" >>"$WRAPPER_LOGFILE"
-			return 1
+			# EX_TEMPFAIL: the parent prioritises budget-skipped repos next cycle.
+			return 75
 		fi
 	fi
 	_pulse_refresh_repo "$repo_path" || true
@@ -2271,15 +2273,16 @@ _pulse_sync_todo_repo_bounded() {
 		sync_todo_refs_for_repo "$repo_slug" "$repo_path" || sync_rc=$?
 	fi
 	if [[ "$sync_rc" -eq 124 || "$sync_rc" -eq 137 || "$sync_rc" -eq 143 ]]; then
-		printf '[pulse-wrapper] TODO ref sync status=timeout repo=%s job=%s rc=%s timeout=%ss\n' \
-			"$repo_slug" "$job_index" "$sync_rc" "$initial_timeout" >>"$WRAPPER_LOGFILE"
+		printf '[pulse-wrapper] TODO ref sync status=timeout repo=%s timeout=%ss rc=%s\n' \
+			"$repo_slug" "$initial_timeout" "$sync_rc" >>"$WRAPPER_LOGFILE"
 	fi
 	if [[ "$sync_rc" -eq 25 ]]; then
 		if [[ "$aggregate_deadline" =~ ^[1-9][0-9]*$ ]]; then
 			remaining_timeout=$(_pulse_todo_sync_deadline_remaining "$aggregate_deadline") || {
 				printf '[pulse-wrapper] TODO ref sync status=retry_exhausted reason=aggregate_budget repo=%s job=%s\n' \
 					"$repo_slug" "$job_index" >>"$WRAPPER_LOGFILE"
-				return 1
+				# EX_TEMPFAIL: budget-skipped repos are prioritised next cycle.
+				return 75
 			}
 			if [[ "$remaining_timeout" -lt "$retry_timeout" ]]; then
 				retry_timeout="$remaining_timeout"
@@ -2295,8 +2298,8 @@ _pulse_sync_todo_repo_bounded() {
 			sync_todo_refs_for_repo "$repo_slug" "$repo_path" || sync_rc=$?
 		fi
 		if [[ "$sync_rc" -eq 124 || "$sync_rc" -eq 137 || "$sync_rc" -eq 143 ]]; then
-			printf '[pulse-wrapper] TODO ref sync status=timeout repo=%s job=%s attempt=2 rc=%s timeout=%ss\n' \
-				"$repo_slug" "$job_index" "$sync_rc" "$retry_timeout" >>"$WRAPPER_LOGFILE"
+			printf '[pulse-wrapper] TODO ref sync status=timeout repo=%s timeout=%ss rc=%s attempt=2\n' \
+				"$repo_slug" "$retry_timeout" "$sync_rc" >>"$WRAPPER_LOGFILE"
 		elif [[ "$sync_rc" -eq 25 ]]; then
 			printf '[pulse-wrapper] TODO ref sync status=retry_exhausted repo=%s reason=remote_advanced wake=fresh_workspace_at_remote_tip\n' \
 				"$repo_slug" >>"$WRAPPER_LOGFILE"
@@ -2305,107 +2308,154 @@ _pulse_sync_todo_repo_bounded() {
 	return "$sync_rc"
 }
 
-_pulse_todo_sync_cursor_file() {
-	printf '%s\n' "${PULSE_TODO_SYNC_CURSOR_FILE:-${HOME}/.aidevops/.agent-workspace/work/pulse-todo-sync-cursor.txt}"
+_pulse_todo_sync_state_file() {
+	printf '%s\n' "${AIDEVOPS_PULSE_TODO_SYNC_STATE_FILE:-${HOME}/.aidevops/.agent-workspace/work/pulse-todo-sync-state.json}"
 	return 0
+}
+
+_pulse_todo_sync_load_priority() {
+	local state_file="$1"
+	[[ -f "$state_file" ]] || return 0
+	jq -r '(.priority // [])[]? | select(type == "string" and length > 0)' \
+		"$state_file" 2>/dev/null || true
+	return 0
+}
+
+_pulse_todo_sync_load_cursor() {
+	local state_file="$1"
+	local cursor="0"
+	if [[ -f "$state_file" ]]; then
+		cursor=$(jq -r '(.cursor // 0) | if type == "number" and . >= 0 then floor else 0 end' \
+			"$state_file" 2>/dev/null || true)
+	fi
+	[[ "$cursor" =~ ^[0-9]+$ ]] || cursor=0
+	printf '%s\n' "$cursor"
+	return 0
+}
+
+_pulse_todo_sync_in_list() {
+	local needle="$1"
+	shift
+	local item=""
+	for item in "$@"; do
+		[[ "$item" == "$needle" ]] && return 0
+	done
+	return 1
 }
 
 _pulse_todo_sync_order_repos() {
-	local cursor_file="$1"
-	local raw_rows=""
+	local state_file="$1"
+	local raw_rows="" line="" slug="" priority_lines="" cursor="0"
+	local i=0 j=0 idx=0 offset=0 rem_count=0
+	local -a all_slugs=() all_rows=() priority=() emitted=() remaining=()
+	# Read the candidate rows from stdin so the caller keeps the canonical
+	# maintenance/pulse/local-only selector inline (test-maintenance-selector-contract).
 	raw_rows=$(cat)
 	[[ -n "$raw_rows" ]] || return 0
-	if [[ ! -s "$cursor_file" ]]; then
-		printf '%s\n' "$raw_rows"
-		return 0
+	while IFS= read -r line; do
+		[[ -n "$line" ]] || continue
+		all_slugs+=("${line%%|*}")
+		all_rows+=("$line")
+	done <<<"$raw_rows"
+	priority_lines=$(_pulse_todo_sync_load_priority "$state_file")
+	while IFS= read -r slug; do
+		[[ -n "$slug" ]] || continue
+		priority+=("$slug")
+	done <<<"$priority_lines"
+	# Repos that timed out or were skipped for aggregate_budget run first so
+	# they receive a full budget slice before the tail repos (GH#41952).
+	for ((i = 0; i < ${#priority[@]}; i++)); do
+		slug="${priority[$i]}"
+		_pulse_todo_sync_in_list "$slug" "${all_slugs[@]+"${all_slugs[@]}"}" || continue
+		_pulse_todo_sync_in_list "$slug" "${emitted[@]+"${emitted[@]}"}" && continue
+		for ((j = 0; j < ${#all_slugs[@]}; j++)); do
+			if [[ "${all_slugs[$j]}" == "$slug" ]]; then
+				printf '%s\n' "${all_rows[$j]}"
+				break
+			fi
+		done
+		emitted+=("$slug")
+	done
+	for ((i = 0; i < ${#all_slugs[@]}; i++)); do
+		if ! _pulse_todo_sync_in_list "${all_slugs[$i]}" "${emitted[@]+"${emitted[@]}"}"; then
+			remaining+=("${all_rows[$i]}")
+		fi
+	done
+	# Round-robin rotation: remaining repos start at the persisted cursor so no
+	# fixed repos.json index is always served first across consecutive cycles.
+	rem_count=${#remaining[@]}
+	if [[ "$rem_count" -gt 0 ]]; then
+		cursor=$(_pulse_todo_sync_load_cursor "$state_file")
+		offset=$((cursor % rem_count))
+		for ((i = 0; i < rem_count; i++)); do
+			idx=$(((offset + i) % rem_count))
+			printf '%s\n' "${remaining[$idx]}"
+		done
 	fi
-	awk -F'|' '
-		NR == FNR {
-			if ($0 != "" && !seen_prio[$0]) {
-				seen_prio[$0] = 1
-				prio_order[++prio_count] = $0
-			}
-			next
-		}
-		{
-			slug = $1
-			if (slug == "") next
-			row_by_slug[slug] = $0
-			all_order[++all_count] = slug
-		}
-		END {
-			for (i = 1; i <= prio_count; i++) {
-				slug = prio_order[i]
-				if (slug in row_by_slug && !emitted[slug]) {
-					print row_by_slug[slug]
-					emitted[slug] = 1
-				}
-			}
-			for (i = 1; i <= all_count; i++) {
-				slug = all_order[i]
-				if (!emitted[slug]) {
-					print row_by_slug[slug]
-					emitted[slug] = 1
-				}
-			}
-		}
-	' "$cursor_file" <(printf '%s\n' "$raw_rows")
 	return 0
 }
 
-_pulse_todo_sync_save_cursor() {
-	local cursor_file="$1"
-	shift
-	local cursor_dir="" tmp_file="" slug=""
-	if [[ $# -eq 0 ]]; then
-		rm -f "$cursor_file" 2>/dev/null || true
-		return 0
+_pulse_todo_sync_save_state() {
+	local state_file="$1"
+	local next_cursor="$2"
+	shift 2
+	local state_dir="" tmp_file="" priority_json=""
+	[[ "$next_cursor" =~ ^[0-9]+$ ]] || next_cursor=0
+	state_dir="${state_file%/*}"
+	[[ "$state_dir" != "$state_file" ]] || state_dir="."
+	mkdir -p "$state_dir" 2>/dev/null || return 0
+	priority_json=$(printf '%s\n' "$@" | jq -R -s 'split("\n") | map(select(length > 0))' 2>/dev/null || true)
+	[[ -n "$priority_json" ]] || priority_json="[]"
+	tmp_file="${state_file}.tmp.$$"
+	if jq -cn --argjson priority "$priority_json" --argjson cursor "$next_cursor" \
+		'{priority: $priority, cursor: $cursor}' >"$tmp_file" 2>/dev/null; then
+		mv "$tmp_file" "$state_file" 2>/dev/null || rm -f "$tmp_file" 2>/dev/null || true
+	else
+		rm -f "$tmp_file" 2>/dev/null || true
 	fi
-	cursor_dir=$(dirname "$cursor_file")
-	mkdir -p "$cursor_dir" 2>/dev/null || return 0
-	tmp_file="${cursor_file}.tmp.$$"
-	: >"$tmp_file"
-	for slug in "$@"; do
-		[[ -n "$slug" ]] && printf '%s\n' "$slug" >>"$tmp_file"
-	done
-	mv "$tmp_file" "$cursor_file" 2>/dev/null || rm -f "$tmp_file" 2>/dev/null || true
+	return 0
+}
+
+_pulse_todo_sync_record_result() {
+	local slug="$1"
+	local job_rc="$2"
+	[[ "$job_rc" -ne 0 ]] || return 0
+	_PULSE_TODO_SYNC_FAILURES=$((_PULSE_TODO_SYNC_FAILURES + 1))
+	case "$job_rc" in
+	75 | 124 | 137 | 143)
+		# EX_TEMPFAIL (aggregate budget) and timeout/termination statuses are the
+		# starvation signals persisted for the next cycle (GH#41952).
+		_PULSE_TODO_PRIORITY_SLUGS+=("$slug")
+		;;
+	esac
 	return 0
 }
 
 _pulse_todo_sync_reap_slots() {
 	local block_until_one="${1:-0}"
-	local slot_dir="${2:-}"
-	local idx=0 pid="" slug="" job_id="" job_rc=0 reaped=0
+	local idx=0 pid="" slug="" job_rc=0 reaped=0
 	local -a next_pids=()
 	local -a next_slugs=()
-	local -a next_ids=()
 
 	while [[ "${#_PULSE_TODO_ACTIVE_PIDS[@]}" -gt 0 ]]; do
 		next_pids=()
 		next_slugs=()
-		next_ids=()
 		reaped=0
 		for ((idx = 0; idx < ${#_PULSE_TODO_ACTIVE_PIDS[@]}; idx++)); do
 			pid="${_PULSE_TODO_ACTIVE_PIDS[$idx]}"
 			slug="${_PULSE_TODO_ACTIVE_SLUGS[$idx]}"
-			job_id="${_PULSE_TODO_ACTIVE_IDS[$idx]}"
-			if [[ -n "$slot_dir" && -f "${slot_dir}/${job_id}.done" ]] || ! kill -0 "$pid" 2>/dev/null; then
+			if ! kill -0 "$pid" 2>/dev/null; then
 				job_rc=0
 				wait "$pid" || job_rc=$?
-				if [[ "$job_rc" -ne 0 ]]; then
-					_PULSE_TODO_SYNC_FAILURES=$((_PULSE_TODO_SYNC_FAILURES + 1))
-					_PULSE_TODO_FAILED_SLUGS+=("$slug")
-				fi
+				_pulse_todo_sync_record_result "$slug" "$job_rc"
 				reaped=1
 			else
 				next_pids+=("$pid")
 				next_slugs+=("$slug")
-				next_ids+=("$job_id")
 			fi
 		done
 		_PULSE_TODO_ACTIVE_PIDS=("${next_pids[@]+"${next_pids[@]}"}")
 		_PULSE_TODO_ACTIVE_SLUGS=("${next_slugs[@]+"${next_slugs[@]}"}")
-		_PULSE_TODO_ACTIVE_IDS=("${next_ids[@]+"${next_ids[@]}"}")
 		if [[ "$block_until_one" -eq 0 || "$reaped" -eq 1 || "${#_PULSE_TODO_ACTIVE_PIDS[@]}" -eq 0 ]]; then
 			break
 		fi
@@ -2423,12 +2473,12 @@ _pulse_todo_sync_reap_slots() {
 #######################################
 sync_todo_refs_all_repos() {
 	local repos_json="${REPOS_JSON:-${HOME}/.config/aidevops/repos.json}"
-	local repo_slug="" repo_path="" repo_role="" cursor_file="" slot_dir="" tmp_parent=""
+	local repo_slug="" repo_path="" repo_role="" state_file="" ordered_rows="" state_cursor="0"
 	local parallelism="" repo_timeout="" stage_timeout="" aggregate_started="" aggregate_deadline="" scheduled=0
+	local next_cursor=0
 	_PULSE_TODO_ACTIVE_PIDS=()
 	_PULSE_TODO_ACTIVE_SLUGS=()
-	_PULSE_TODO_ACTIVE_IDS=()
-	_PULSE_TODO_FAILED_SLUGS=()
+	_PULSE_TODO_PRIORITY_SLUGS=()
 	_PULSE_TODO_SYNC_FAILURES=0
 
 	[[ -f "$repos_json" ]] || return 0
@@ -2443,10 +2493,9 @@ sync_todo_refs_all_repos() {
 	if declare -F _pulse_cycle_remaining_seconds >/dev/null 2>&1 && cycle_remaining=$(_pulse_cycle_remaining_seconds "${AIDEVOPS_PULSE_CYCLE_FINALISE_RESERVE_S:-90}"); then
 		[[ "$((aggregate_started + cycle_remaining))" -lt "$aggregate_deadline" ]] && aggregate_deadline=$((aggregate_started + cycle_remaining))
 	fi
-	cursor_file=$(_pulse_todo_sync_cursor_file)
-	tmp_parent="${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}"
-	mkdir -p "$tmp_parent" 2>/dev/null || tmp_parent="${TMPDIR:-/tmp}"
-	slot_dir=$(mktemp -d "${tmp_parent%/}/pulse-todo-slots.XXXXXX") || return 1
+	state_file=$(_pulse_todo_sync_state_file)
+	state_cursor=$(_pulse_todo_sync_load_cursor "$state_file")
+	ordered_rows=$(jq -r '.initialized_repos[] | select(.maintenance != false and .pulse == true and (.local_only // false) == false and .slug != "" and .path != "") | [.slug, .path, (.role // "")] | join("|")' "$repos_json" 2>/dev/null | _pulse_todo_sync_order_repos "$state_file" || true)
 	while IFS='|' read -r repo_slug repo_path repo_role; do
 		[[ -n "$repo_slug" && -n "$repo_path" ]] || continue
 		if [[ "$repo_role" == "contributor" ]]; then
@@ -2457,24 +2506,20 @@ sync_todo_refs_all_repos() {
 		repo_path="${repo_path/#\~/$HOME}"
 		[[ -d "$repo_path" ]] || continue
 		while [[ "${#_PULSE_TODO_ACTIVE_PIDS[@]}" -ge "$parallelism" ]]; do
-			_pulse_todo_sync_reap_slots 1 "$slot_dir"
+			_pulse_todo_sync_reap_slots 1
 		done
 		scheduled=$((scheduled + 1))
-		(
-			_sub_rc=0
-			_pulse_sync_todo_repo_bounded "$repo_slug" "$repo_path" "$repo_timeout" "$scheduled" "$aggregate_deadline" || _sub_rc=$?
-			: >"${slot_dir}/${scheduled}.done"
-			exit "$_sub_rc"
-		) &
+		_pulse_sync_todo_repo_bounded "$repo_slug" "$repo_path" "$repo_timeout" "$scheduled" "$aggregate_deadline" &
 		_PULSE_TODO_ACTIVE_PIDS+=("$!")
 		_PULSE_TODO_ACTIVE_SLUGS+=("$repo_slug")
-		_PULSE_TODO_ACTIVE_IDS+=("$scheduled")
-	done < <(jq -r '.initialized_repos[] | select(.maintenance != false and .pulse == true and (.local_only // false) == false and .slug != "" and .path != "") | [.slug, .path, (.role // "")] | join("|")' "$repos_json" 2>/dev/null | _pulse_todo_sync_order_repos "$cursor_file" || true)
+	done <<<"$ordered_rows"
 	while [[ "${#_PULSE_TODO_ACTIVE_PIDS[@]}" -gt 0 ]]; do
-		_pulse_todo_sync_reap_slots 1 "$slot_dir"
+		_pulse_todo_sync_reap_slots 1
 	done
-	rm -rf "$slot_dir" 2>/dev/null || true
-	_pulse_todo_sync_save_cursor "$cursor_file" "${_PULSE_TODO_FAILED_SLUGS[@]+"${_PULSE_TODO_FAILED_SLUGS[@]}"}"
+	if [[ "$scheduled" -gt 0 ]]; then
+		next_cursor=$(((state_cursor + 1) % scheduled))
+	fi
+	_pulse_todo_sync_save_state "$state_file" "$next_cursor" "${_PULSE_TODO_PRIORITY_SLUGS[@]+"${_PULSE_TODO_PRIORITY_SLUGS[@]}"}"
 	echo "[pulse-wrapper] TODO ref sync batch completed scheduled=${scheduled} failures=${_PULSE_TODO_SYNC_FAILURES} parallelism=${parallelism} per_repo_timeout=${repo_timeout}s" >>"$WRAPPER_LOGFILE"
 	[[ "$_PULSE_TODO_SYNC_FAILURES" -eq 0 ]]
 	return $?
