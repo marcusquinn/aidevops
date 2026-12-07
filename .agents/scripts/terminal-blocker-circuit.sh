@@ -686,7 +686,7 @@ _terminal_blocker_promote_permitted_holds() {
 		esac
 	done < <(printf '%s' "$raw" | jq -r --argjson trusted_set "$_TBC_TRUSTED_ASSOCIATIONS" '
 		[.[] | select(.author_association as $a | $trusted_set | index($a) | not)
-		| select((.body // "") | test("aidevops:terminal-blocker-(observation|circuit) "))
+		| select((.body // "") | test("aidevops:terminal-blocker-(observation|circuit|renewal) "))
 		| (.user.login // "")] | unique[]')
 	printf '%s' "$raw"
 	return 0
