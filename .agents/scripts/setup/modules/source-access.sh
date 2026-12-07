@@ -327,9 +327,20 @@ _source_access_install_target_safe() {
 	return 0
 }
 
+# GH#42042: automated sessions (even with a PTY) must never block on a sudo prompt.
+_source_access_automated_session() {
+	[[ "${AIDEVOPS_NON_INTERACTIVE:-}" == "true" || "${CI:-}" == "true" ]] && return 0
+	[[ "${AIDEVOPS_HEADLESS:-}" == "1" || "${AIDEVOPS_HEADLESS:-}" == "true" ]] && return 0
+	[[ -n "${OPENCODE:-}" || -n "${CLAUDECODE:-}" || -n "${CODEX_SANDBOX:-}" ]] && return 0
+	return 1
+}
+
 _source_access_acquire_privilege() {
 	_source_access_system_path sudo >/dev/null || return 1
 	[[ "${AIDEVOPS_SOURCE_ACCESS_INTERACTIVE:-false}" == "true" && -t 0 ]] || return 2
+	if _source_access_automated_session && ! _source_access_system sudo -n true >/dev/null 2>&1; then
+		return 2
+	fi
 	print_info "Source-access broker provisioning requires one sudo confirmation"
 	_source_access_system sudo -k
 	_source_access_system sudo -v || return 1

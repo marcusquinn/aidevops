@@ -416,6 +416,16 @@ _update_adopt_deployed_version() {
 	return 0
 }
 
+# GH#42042: a PTY alone does not prove a human can answer a sudo prompt.
+# Returns 0 when automated/non-human execution is detected.
+_update_source_access_automated_session() {
+	[[ "${AIDEVOPS_SOURCE_ACCESS_INTERACTIVE:-}" == "false" ]] && return 0
+	[[ "${AIDEVOPS_NON_INTERACTIVE:-}" == "true" || "${CI:-}" == "true" ]] && return 0
+	[[ "${AIDEVOPS_HEADLESS:-}" == "1" || "${AIDEVOPS_HEADLESS:-}" == "true" ]] && return 0
+	[[ -n "${OPENCODE:-}" || -n "${CLAUDECODE:-}" || -n "${CODEX_SANDBOX:-}" ]] && return 0
+	return 1
+}
+
 _run_update_source_access_reconciliation() {
 	local broker_dir="/etc/aidevops/source-access"
 	local deployed_scripts="${_AIDEVOPS_REAL_HOME}/.aidevops/agents/scripts"
@@ -435,6 +445,12 @@ _run_update_source_access_reconciliation() {
 	if [[ "$broker_current" == "true" ]] &&
 		/usr/bin/cmp -s "$deployed_scripts/source_access_core.py" "$broker_dir/source_access_core.py" &&
 		/usr/bin/cmp -s "$deployed_scripts/source-access-helper.py" "$broker_dir/source-access-helper.py"; then
+		return 0
+	fi
+
+	if [[ -t 0 && -t 1 ]] && _update_source_access_automated_session &&
+		! sudo -n true >/dev/null 2>&1; then
+		print_warning "Source-access broker maintenance deferred: automated session cannot answer a sudo prompt; the next interactive update will retry automatically"
 		return 0
 	fi
 
