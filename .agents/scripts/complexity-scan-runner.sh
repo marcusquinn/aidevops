@@ -152,9 +152,40 @@ _handle_hung_owner() {
 	[[ "$owner_pid" =~ ^[0-9]+$ && "$owner_pid" -gt 1 ]] || return 1
 	local owner_args
 	owner_args=$(ps -o args= -p "$owner_pid" 2>/dev/null || true)
-	if [[ "$owner_args" != *complexity-scan-runner* ]]; then
-		_runner_log WARN "Not signalling pid=${owner_pid}: command does not match complexity-scan-runner"
+	# Match the executable or the interpreter's script operand (first two words)
+	# by basename — never a substring anywhere in args (an editor with the
+	# script open must not match). Process incarnation: a live process younger
+	# than the lock's recorded start cannot be the owner (PID reuse).
+	local w1 w2 rest
+	read -r w1 w2 rest <<<"$owner_args"
+	local b1="${w1##*/}" b2="${w2##*/}"
+	local is_runner=0
+	if [[ "$b1" == complexity-scan-runner.sh ]]; then
+		is_runner=1
+	elif [[ "$b1" =~ ^(bash|sh|zsh)$ && "$b2" == complexity-scan-runner.sh ]]; then
+		is_runner=1
+	fi
+	if [[ "$is_runner" -ne 1 ]]; then
+		_runner_log WARN "Not signalling pid=${owner_pid}: command is not the complexity-scan-runner executable"
 		return 1
+	fi
+	local proc_age
+	proc_age=$(ps -o etime= -p "$owner_pid" 2>/dev/null | tr -d ' ' || true)
+	if [[ -n "$proc_age" ]]; then
+		local secs=0 days=0 hms="$proc_age"
+		if [[ "$hms" == *-* ]]; then
+			days="${hms%%-*}"
+			hms="${hms#*-}"
+		fi
+		local part
+		for part in ${hms//:/ }; do
+			secs=$((secs * 60 + 10#$part))
+		done
+		secs=$((secs + 10#$days * 86400))
+		if [[ "$secs" -lt $((age - 120)) ]]; then
+			_runner_log WARN "Not signalling pid=${owner_pid}: process is younger than lock (pid reuse)"
+			return 1
+		fi
 	fi
 	kill -TERM "$owner_pid" 2>/dev/null || true
 	local i
@@ -191,7 +222,21 @@ _acquire_lock() {
 	# Best-effort rm: if removal fails (permissions/IO), the mkdir below will
 	# still fail and we'll skip cleanly. Never let a failed cleanup brick the
 	# scheduled job under `set -e`.
-	rm -rf "$LOCK_DIR" 2>/dev/null || true
+	# Reclaim by atomic rename (not rm -rf of the shared path), then verify the
+	# renamed dir still belongs to the observed owner; if a successor took the
+	# lock in between, restore it and skip.
+	local grave="${LOCK_DIR}.reclaim.$$"
+	if mv "$LOCK_DIR" "$grave" 2>/dev/null; then
+		local moved_pid=""
+		[[ -f "${grave}/pid" ]] && moved_pid=$(cat "${grave}/pid" 2>/dev/null || true)
+		if [[ "$moved_pid" != "$owner_pid" ]]; then
+			if mv "$grave" "$LOCK_DIR" 2>/dev/null; then
+				_runner_log INFO "Skipping: lock changed owner during reclaim (pid=${moved_pid:-unknown})"
+				return 1
+			fi
+		fi
+		rm -rf "$grave" 2>/dev/null || true
+	fi
 	if mkdir "$LOCK_DIR" 2>/dev/null; then
 		_write_lock_owner
 		trap '_release_lock' EXIT INT TERM
@@ -224,15 +269,36 @@ _descendant_pids() {
 _terminate_scan_tree() {
 	local scan_pid="$1"
 	[[ "$scan_pid" =~ ^[0-9]+$ && "$scan_pid" -gt 1 ]] || return 1
-	local pids
-	pids="$(_descendant_pids "$scan_pid" | tr '\n' ' ') ${scan_pid}"
-	local p
-	for p in $pids; do
-		kill -TERM "$p" 2>/dev/null || true
-	done
-	local waited=0
-	while [[ "$waited" -lt "$COMPLEXITY_SCAN_KILL_GRACE_SECS" ]]; do
-		kill -0 "$scan_pid" 2>/dev/null || break
+	local pids=" ${scan_pid} "
+	local p alive waited=0 new
+	while :; do
+		# Re-collect descendants each round so processes forked after the first
+		# snapshot are also signalled; TERM only PIDs not yet seen.
+		new=0
+		for p in $(_descendant_pids "$scan_pid"); do
+			case "$pids" in *" ${p} "*) ;; *)
+				pids="${pids}${p} "
+				kill -TERM "$p" 2>/dev/null || true
+				new=1
+				;;
+			esac
+		done
+		if [[ "$waited" -eq 0 ]]; then
+			kill -TERM "$scan_pid" 2>/dev/null || true
+		fi
+		# Keep the grace period open while ANY collected process is alive (the
+		# scan's inner subshell may still be running its temp-tree cleanup).
+		alive=0
+		for p in $pids; do
+			if kill -0 "$p" 2>/dev/null; then
+				alive=1
+				break
+			fi
+		done
+		if [[ "$alive" -eq 0 && "$new" -eq 0 ]]; then
+			break
+		fi
+		[[ "$waited" -lt "$COMPLEXITY_SCAN_KILL_GRACE_SECS" ]] || break
 		sleep 1
 		waited=$((waited + 1))
 	done
@@ -244,6 +310,21 @@ _terminate_scan_tree() {
 	return 0
 }
 
+_RUNNER_SCAN_PID=""
+
+# Signal handler: terminate and reap the owned scan, release the lock, exit.
+_on_runner_signal() {
+	local code="${1:-143}"
+	if [[ -n "$_RUNNER_SCAN_PID" ]]; then
+		_terminate_scan_tree "$_RUNNER_SCAN_PID" || true
+		wait "$_RUNNER_SCAN_PID" 2>/dev/null || true
+		_RUNNER_SCAN_PID=""
+		rm -f "${COMPLEXITY_SCAN_TREE_HASH_FILE:-}" 2>/dev/null || true
+	fi
+	_release_lock
+	exit "$code"
+}
+
 # Run the scan in a child subshell bounded by a wall-clock timeout. Polls from
 # the foreground, so no background watchdog process exists to leak.
 # Returns the scan's exit code, or 124 on timeout.
@@ -251,6 +332,10 @@ _run_scan_with_timeout() {
 	local timeout_secs="$COMPLEXITY_SCAN_RUNNER_TIMEOUT_SECS"
 	(run_weekly_complexity_scan) &
 	local scan_pid=$!
+	_RUNNER_SCAN_PID="$scan_pid"
+	# TERM/INT: stop and reap the owned scan BEFORE releasing the lock and exiting.
+	trap '_on_runner_signal 143' TERM
+	trap '_on_runner_signal 130' INT
 	local start now
 	start=$(date +%s)
 	while kill -0 "$scan_pid" 2>/dev/null; do
@@ -259,12 +344,17 @@ _run_scan_with_timeout() {
 			_runner_log WARN "Complexity scan timed out after ${timeout_secs}s (pid=${scan_pid}); terminating"
 			_terminate_scan_tree "$scan_pid"
 			wait "$scan_pid" 2>/dev/null || true
+			_RUNNER_SCAN_PID=""
+			# The scan cached the tree hash before running; invalidate it so the
+			# interrupted scan is retried instead of skipped as "unchanged".
+			rm -f "${COMPLEXITY_SCAN_TREE_HASH_FILE:-}" 2>/dev/null || true
 			return 124
 		fi
 		sleep 1
 	done
 	local rc=0
 	wait "$scan_pid" || rc=$?
+	_RUNNER_SCAN_PID=""
 	return "$rc"
 }
 
