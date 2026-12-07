@@ -211,6 +211,21 @@ assert_equals "short workflow annotation remains PR-specific" "true" "$(build_re
 push_regression=$(printf '%s\n' "$regression_events" | jq 'map(.source_kind = "push")')
 assert_equals "same signature on default-branch push is not suppressed" "false" "$(build_repo_clusters_json "$push_regression" | jq -r '.[0].pr_specific')"
 
+# GH#42004: the same exit-1 rejection can surface under the aggregate required-check
+# job ("Qlty Regression Gate") or a workflow-run name, not only the qlty-diff job
+# ("Qlty Smell Regression"). Classifying on the terminal signature alone keeps the
+# aggregate view PR-specific instead of clustering repeated PR rejections as a
+# systemic defect. Default-branch push sources stay unsuppressed.
+aggregate_gate_events=$(printf '%s\n' "$regression_events" | jq 'map(.check_name = "Qlty Regression Gate")')
+assert_equals "GH#42004 aggregate required-check job stays PR-specific" "true" "$(build_repo_clusters_json "$aggregate_gate_events" | jq -r '.[0].pr_specific')"
+assert_contains "GH#42004 aggregate job rejection is not dispatched" "No systemic clusters met threshold (2)." "$(create_systemic_issues "$aggregate_gate_events" 2 3 true)"
+
+workflow_pr_events=$(printf '%s\n' "$regression_events" | jq 'map(.source_kind = "workflow" | .source_ref = ("pull_request:" + (.source_ref | tostring)))')
+assert_equals "GH#42004 workflow-run PR rejection stays PR-specific" "true" "$(build_repo_clusters_json "$workflow_pr_events" | jq -r '.[0].pr_specific')"
+
+workflow_push_events=$(printf '%s\n' "$regression_events" | jq 'map(.source_kind = "workflow" | .source_ref = ("push:" + (.source_ref | tostring)))')
+assert_equals "GH#42004 workflow-run push rejection is not suppressed" "false" "$(build_repo_clusters_json "$workflow_push_events" | jq -r '.[0].pr_specific')"
+
 # GH#40178 and GH#40176 were filed for the same run with different step labels.
 health_payload='##[error]83 red suites on main (storm bound 10); see the suite-health artifact'
 health_signature=$(normalize_signature_line $'Run all shell suites\tUNKNOWN STEP\t2026-11-24T14:49:48.6080751Z '"$health_payload")
