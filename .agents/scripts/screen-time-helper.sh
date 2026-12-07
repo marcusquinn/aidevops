@@ -27,95 +27,33 @@ _screen_time_engine() {
 }
 
 #######################################
-# Advance an ISO local date by one calendar day.
-# Arguments:
-#   $1 - YYYY-MM-DD
-# Outputs: YYYY-MM-DD
-#######################################
-_next_date() {
-	local current_date="$1"
-	_screen_time_engine next-date --date "$current_date"
-	return $?
-}
-
-#######################################
-# Clamp and validate an observed daily hour value.
-# Arguments:
-#   $1 - candidate numeric value
-# Outputs: decimal in [0,24], or unavailable
-#######################################
-_validated_daily_hours() {
-	local candidate="$1"
-	if [[ ! "$candidate" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
-		printf '%s\n' unavailable
-		return 0
-	fi
-	awk -v value="$candidate" 'BEGIN { if (value > 24) value=24; printf "%.1f\n", value }'
-	return 0
-}
-
-#######################################
-# True when a recomputed daily value exceeds the recorded one.
-# Arguments:
-#   $1 - recomputed hours
-#   $2 - recorded hours (empty when the date is unrecorded)
-# Returns: 0 when the value should be appended
-#######################################
-_snapshot_value_grew() {
-	local hours="$1"
-	local recorded="$2"
-	if [[ -z "$recorded" ]]; then
-		return 0
-	fi
-	awk -v new="$hours" -v old="$recorded" 'BEGIN { exit !(new > old + 0.05) }'
-	return $?
-}
-
-#######################################
 # Record each previously unseen observed local date, and raise the last few
 # completed days when later evidence grew them (display spans are written when
 # they end; history is append-only and the last row per date wins).
+# Collects the source once per run instead of re-reading pmset/DB per date.
 #######################################
 cmd_snapshot() {
 	mkdir -p "$HISTORY_DIR"
-	local earliest_date today existing_dates revisable current_date added collector recorded
-	earliest_date=$(_screen_time_engine earliest)
-	if [[ -z "$earliest_date" ]]; then
+	local payload has_data collector host_name added=0 row_date hours record
+	payload=$(_screen_time_engine snapshot-rows)
+	has_data=$(printf '%s' "$payload" | jq -r '.has_data // false')
+	if [[ "$has_data" != "true" ]]; then
 		echo "No observed screen-time source data available"
 		return 0
 	fi
-	today=$(date +%Y-%m-%d)
-	# Only dates the current collector accepts count as recorded: on Linux,
-	# legacy login-session proxy rows must not block activity-based rows.
-	existing_dates=$(_screen_time_engine history-dates 2>/dev/null || true)
-	revisable=$(_screen_time_engine revisable-dates 2>/dev/null || true)
-	collector=$(_screen_time_engine collector)
-	current_date="$earliest_date"
-	added=0
-	while [[ "$current_date" < "$today" ]]; do
-		recorded=""
-		if [[ -n "$existing_dates" ]] && grep -qxF "$current_date" <<<"$existing_dates"; then
-			recorded=$(awk -v date="$current_date" '$1 == date { print $2 }' <<<"$revisable")
-			if [[ -z "$recorded" ]]; then
-				current_date=$(_next_date "$current_date")
-				continue
-			fi
-		fi
-		local raw_hours hours record
-		raw_hours=$(_screen_time_engine date --date "$current_date")
-		hours=$(_validated_daily_hours "$raw_hours")
-		if [[ "$hours" != "unavailable" ]] && _snapshot_value_grew "$hours" "$recorded"; then
-			record=$(jq -cn \
-				--arg date "$current_date" \
-				--arg hours "$hours" \
-				--arg collector "$collector" \
-				--arg hostname "$(hostname -s 2>/dev/null || hostname)" \
-				'{date:$date,screen_hours:($hours|tonumber),status:"observed",source:"interval-engine",collector:$collector,hostname:$hostname,recorded_at:(now|strftime("%Y-%m-%dT%H:%M:%SZ"))}')
-			printf '%s\n' "$record" >>"$HISTORY_FILE"
-			added=$((added + 1))
-		fi
-		current_date=$(_next_date "$current_date")
-	done
+	collector=$(printf '%s' "$payload" | jq -r '.collector // "unknown"')
+	host_name=$(hostname -s 2>/dev/null || hostname)
+	while IFS=$'\t' read -r row_date hours; do
+		[[ -n "$row_date" ]] || continue
+		record=$(jq -cn \
+			--arg date "$row_date" \
+			--arg hours "$hours" \
+			--arg collector "$collector" \
+			--arg hostname "$host_name" \
+			'{date:$date,screen_hours:($hours|tonumber),status:"observed",source:"interval-engine",collector:$collector,hostname:$hostname,recorded_at:(now|strftime("%Y-%m-%dT%H:%M:%SZ"))}')
+		printf '%s\n' "$record" >>"$HISTORY_FILE"
+		added=$((added + 1))
+	done < <(printf '%s' "$payload" | jq -r '.rows[] | [.date, (.hours | tostring)] | @tsv')
 	echo "Snapshot complete: ${added} new or revised local-date observation(s) added to ${HISTORY_FILE}"
 	return 0
 }

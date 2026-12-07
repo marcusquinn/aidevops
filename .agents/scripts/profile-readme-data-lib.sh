@@ -321,6 +321,14 @@ _get_profile_session_times() {
 		session_json=$(jq -nc --arg s "$PROFILE_STATUS_INCOMPLETE" '{day:{status:$s},week:{status:$s},"28d":{status:$s},year:{status:$s}}')
 	elif [[ "$rc" -ne 0 ]]; then
 		session_json='{"day":{"status":"unavailable"},"week":{"status":"unavailable"},"28d":{"status":"unavailable"},"year":{"status":"unavailable"}}'
+	elif printf '%s' "$session_json" | jq -e --arg s "$PROFILE_STATUS_INCOMPLETE" 'any(.[]?; .status? == $s)' >/dev/null 2>&1; then
+		local pending_sources=""
+		pending_sources=$(printf '%s' "$session_json" | jq -r '[.[]? | .incomplete_sources? // [] | .[]] | unique | join(", ")' 2>/dev/null || true)
+		if [[ -n "$pending_sources" ]]; then
+			printf '[profile-readme] WARN: session-time collection incomplete (%s); keeping published Work with AI section\n' "$pending_sources" >&2
+		else
+			printf '[profile-readme] WARN: session-time collection incomplete; keeping published Work with AI section\n' >&2
+		fi
 	fi
 	printf '%s\n' "$session_json"
 	return 0
@@ -441,16 +449,65 @@ EOF
 	return 0
 }
 
+# --- Fast upper bound on OpenCode assistant requests across active + archives ---
+# Every assistant row counted by _get_model_usage_from_opencode is a row in the
+# `message` table. When observability already meets or exceeds the total row
+# count across active + archive DBs, scanning multi-GB JSON blobs cannot beat it.
+_opencode_message_row_upper_bound() {
+	local total=0 db_path="" count="" rc=0 seg=""
+	local -a dbs=("$OPENCODE_DB_FILE")
+	if ! declare -F opencode_archive_segments >/dev/null 2>&1; then
+		if [[ -f "${_PROFILE_DATA_LIB_DIR}/opencode-db-archive-segments-lib.sh" ]]; then
+			# shellcheck source=opencode-db-archive-segments-lib.sh
+			source "${_PROFILE_DATA_LIB_DIR}/opencode-db-archive-segments-lib.sh"
+		else
+			opencode_archive_segments() {
+				local legacy="$1"
+				[[ -f "$legacy" ]] && printf '%s\n' "$legacy"
+				return 0
+			}
+		fi
+	fi
+	while IFS= read -r seg; do
+		[[ -n "$seg" ]] && dbs+=("$seg")
+	done < <(opencode_archive_segments "$OPENCODE_ARCHIVE_DB_FILE")
+	for db_path in "${dbs[@]}"; do
+		[[ -f "$db_path" ]] || continue
+		rc=0
+		if declare -F timeout_sec >/dev/null 2>&1; then
+			count=$(timeout_sec 30 sqlite3 -readonly -cmd '.timeout 5000' "$db_path" "SELECT COUNT(*) FROM message;" 2>/dev/null) || rc=$?
+		else
+			count=$(sqlite3 -readonly -cmd '.timeout 5000' "$db_path" "SELECT COUNT(*) FROM message;" 2>/dev/null) || rc=$?
+		fi
+		if [[ "$rc" -ne 0 || ! "$count" =~ ^[0-9]+$ ]]; then
+			return 1
+		fi
+		total=$((total + count))
+	done
+	printf '%s\n' "$total"
+	return 0
+}
+
 # --- Gather model usage from OpenCode session DB (full history) ---
+# Usage: _get_model_usage_from_opencode [min_requests]
 # Returns JSON array with token, session, and generation-time totals, or empty
-# string if unavailable. Cost remains available for compatibility with older
-# consumers but is not rendered in the profile README.
+# string if unavailable (or provably <= min_requests via the row upper bound).
+# Cost remains available for compatibility with older consumers but is not
+# rendered in the profile README.
 # GH#17549: query both the active and archive DBs because sessions older than
 # 30 days move to the archive.
 _get_model_usage_from_opencode() {
+	local min_requests="${1:-0}"
 	if ! command -v sqlite3 &>/dev/null || [[ ! -f "$OPENCODE_DB_FILE" ]]; then
 		echo ""
 		return 0
+	fi
+	if [[ "$min_requests" =~ ^[1-9][0-9]*$ ]]; then
+		local max_possible=""
+		if max_possible=$(_opencode_message_row_upper_bound) && [[ "$max_possible" -le "$min_requests" ]]; then
+			echo ""
+			return 0
+		fi
 	fi
 
 	local raw_json
@@ -622,8 +679,8 @@ _get_model_usage() {
 			obs_recent_result=$(_get_model_usage_from_obs_db "$PROFILE_RECENT_MODEL_PERIOD") || obs_rc=$?
 			[[ "$obs_rc" -ne "$PROFILE_SOURCE_INCOMPLETE" ]] || return "$PROFILE_SOURCE_INCOMPLETE"
 		fi
-		oc_result=$(_get_model_usage_from_opencode)
 		obs_requests=$(_model_usage_request_count "$obs_all_result")
+		oc_result=$(_get_model_usage_from_opencode "$obs_requests")
 		oc_requests=$(_model_usage_request_count "$oc_result")
 
 		if [[ "$obs_requests" -gt 0 ]] && _model_usage_undercuts_reference "$oc_result" "$obs_recent_result"; then
