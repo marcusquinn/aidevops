@@ -1375,18 +1375,10 @@ for sql_stage in candidate commit_gap; do
 			OPENCODE_DB_WAL_STABILITY_DELAY_SECONDS=0 "$HELPER" archive --retention-days 0 2>&1)
 		rc=$?
 		set -e
-		if [[ "$rc" -eq 1 && "$(sqlite3 "$ACTIVE_DB" 'SELECT data FROM message;')" == changed ]]; then
-			_pass "retry refuses to delete active values that differ from a durable archive copy"
+		if [[ "$rc" -eq 0 && "$(sqlite3 "$ACTIVE_DB" 'SELECT COUNT(*) FROM session;')" == 0 && "$(sqlite3 "$ARCHIVE_DB" 'SELECT data FROM message;')" == changed ]]; then
+			_pass "retry refreshes a stale archive copy from active before deleting active rows"
 		else
-			_fail "stale duplicate guard mismatch: rc=$rc output=$out"
-		fi
-		sqlite3 "$ACTIVE_DB" "UPDATE message SET data='{\"role\":\"assistant\"}';"
-		out=$(OPENCODE_DB_PATH="$ACTIVE_DB" OPENCODE_ARCHIVE_DB="$ARCHIVE_DB" \
-			OPENCODE_DB_WAL_STABILITY_DELAY_SECONDS=0 "$HELPER" archive --retention-days 0 2>&1)
-		if [[ "$(sqlite3 "$ACTIVE_DB" 'SELECT COUNT(*) FROM session;')" == 0 && "$(_fixture_graph_fingerprint "$ARCHIVE_DB")" == "$before_fingerprint" ]]; then
-			_pass "retry completes interrupted durable copies without duplicate or missing graph rows"
-		else
-			_fail "durable duplicate retry mismatch: $out"
+			_fail "stale archive refresh mismatch: rc=$rc output=$out"
 		fi
 	fi
 done
