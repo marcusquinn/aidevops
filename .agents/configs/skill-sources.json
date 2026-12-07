@@ -390,7 +390,7 @@
       "imported_at": "2026-12-03T00:00:00Z",
       "last_checked": "2026-12-03T00:00:00Z",
       "merge_strategy": "added",
-      "notes": "getsentry/skills skills/gha-security-review, Apache-2.0 (LICENSE in sentry-gha-security-review-skill/). Review verdicts: SKILL.md and 9 references accepted; prompt-guard flags only illustrative attacker payloads (curl|bash, dig exfil) in defensive docs. Modified: reference paths adjusted, SPDX header added, runner-infrastructure.md example path generalised to RUNNER_WORKSPACE. security-review intentionally not imported: CC BY-SA 4.0 (OWASP-derived)."
+      "notes": "getsentry/skills skills/gha-security-review, Apache-2.0 (LICENSE in sentry-gha-security-review-skill/). Review verdicts: SKILL.md and 9 references accepted; prompt-guard flags only illustrative attacker payloads (curl|bash, dig exfil) in defensive docs. Modified: reference paths adjusted, SPDX header added, runner-infrastructure.md example path generalised to RUNNER_WORKSPACE, and its credential-theft example lists file paths instead of literal cat reads (avoids file-scoped YARA SUSP_Multi_CredentialExfil_Chain_Sep26 false positive, GH#41853; reapply on forced re-import). security-review intentionally not imported: CC BY-SA 4.0 (OWASP-derived)."
     }
   ]
 }
