@@ -80,7 +80,7 @@ assert_contains() {
 	local haystack="$3"
 
 	TESTS_RUN=$((TESTS_RUN + 1))
-	if echo "$haystack" | grep -q "$needle"; then
+	if grep -q "$needle" <<<"$haystack"; then
 		TESTS_PASSED=$((TESTS_PASSED + 1))
 		echo "  PASS: $description"
 	else
@@ -443,7 +443,7 @@ TEMPLATE
 
 	# Check subject extraction
 	local subject
-	subject=$(echo "$content" | grep -m1 '^Subject: ' | sed 's/^Subject: //')
+	subject=$(grep -m1 '^Subject: ' <<<"$content" | sed 's/^Subject: //')
 	assert_eq "Subject extracted from template" "API Access Request for Acme API" "$subject"
 }
 

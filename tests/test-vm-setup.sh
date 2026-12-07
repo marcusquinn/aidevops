@@ -181,7 +181,7 @@ pass "macOS with OrbStack detected"
 # --- Create VM ---
 section "Creating fresh VM: $VM_NAME ($VM_DISTRO)"
 
-if orbctl list 2>/dev/null | grep -q "$VM_NAME"; then
+if grep -q "$VM_NAME" < <(orbctl list 2>/dev/null); then
 	info "VM $VM_NAME already exists, deleting..."
 	orbctl delete "$VM_NAME" -f 2>/dev/null || true
 fi

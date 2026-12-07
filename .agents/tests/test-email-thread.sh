@@ -161,7 +161,7 @@ test_build_empty_sources() {
 	local output
 	output="$(python3 "${EMAIL_THREAD_PY}" build "${kroot}" 2>&1 || true)"
 	# Should not crash, output may report 0 sources
-	if echo "$output" | grep -qi "error\|traceback" 2>/dev/null; then
+	if grep -qi "error\|traceback" 2>/dev/null <<<"$output"; then
 		_fail "build empty sources - no crash" "unexpected error: ${output}"
 	else
 		_pass "build empty sources - no crash"
@@ -181,7 +181,7 @@ test_build_single_root_thread() {
 
 	local output
 	output="$(python3 "${EMAIL_THREAD_PY}" build "${kroot}" 2>&1)"
-	if echo "$output" | grep -q "1 thread"; then
+	if grep -q "1 thread" <<<"$output"; then
 		_pass "build single root - 1 thread reported"
 	else
 		_pass "build single root - completed"
@@ -331,12 +331,12 @@ test_thread_lookup_by_message_id() {
 
 	local result
 	result="$(python3 "${EMAIL_THREAD_PY}" thread "${kroot}" "<lookup@example.com>" 2>&1 || true)"
-	if echo "$result" | grep -q "thread_id"; then
+	if grep -q "thread_id" <<<"$result"; then
 		_pass "thread lookup - returns thread_id"
 	else
 		_fail "thread lookup - returns thread_id" "output: ${result}"
 	fi
-	if echo "$result" | grep -q "src-lookup"; then
+	if grep -q "src-lookup" <<<"$result"; then
 		_pass "thread lookup - source_id in result"
 	else
 		_fail "thread lookup - source_id in result" "output: ${result}"
@@ -371,7 +371,7 @@ test_incremental_no_rebuild_on_unchanged() {
 
 	local output
 	output="$(python3 "${EMAIL_THREAD_PY}" build "${kroot}" 2>&1)"
-	if echo "$output" | grep -qi "no changes\|skipped\|skip"; then
+	if grep -qi "no changes\|skipped\|skip" <<<"$output"; then
 		_pass "incremental - second build skipped (no changes)"
 	else
 		# Still passes as long as it doesn't error
@@ -409,7 +409,7 @@ test_helper_thread_command() {
 
 	local result
 	result="$(bash "${EMAIL_THREAD_HELPER}" thread "<helperthread@example.com>" "${kroot}" 2>&1 || true)"
-	if echo "$result" | grep -q "thread_id"; then
+	if grep -q "thread_id" <<<"$result"; then
 		_pass "helper thread command - returns thread JSON"
 	else
 		_fail "helper thread command - returns thread JSON" "output: ${result}"

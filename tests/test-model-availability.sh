@@ -259,25 +259,25 @@ else
 fi
 
 # Help mentions key commands
-if echo "$help_output" | grep -qi "check"; then
+if grep -qi "check" <<<"$help_output"; then
 	pass "help mentions 'check' command"
 else
 	fail "help mentions 'check' command"
 fi
 
-if echo "$help_output" | grep -qi "probe"; then
+if grep -qi "probe" <<<"$help_output"; then
 	pass "help mentions 'probe' command"
 else
 	fail "help mentions 'probe' command"
 fi
 
-if echo "$help_output" | grep -qi "resolve"; then
+if grep -qi "resolve" <<<"$help_output"; then
 	pass "help mentions 'resolve' command"
 else
 	fail "help mentions 'resolve' command"
 fi
 
-if echo "$help_output" | grep -qi "rate-limits"; then
+if grep -qi "rate-limits" <<<"$help_output"; then
 	pass "help mentions 'rate-limits' command"
 else
 	fail "help mentions 'rate-limits' command"
@@ -524,7 +524,7 @@ section "OpenCode Integration"
 # that 141 into the pipeline exit code, making the `if` take the else branch
 # even when grep found the match. Capture output first, then grep.
 oc_help_output=$(bash "$HELPER" help 2>&1) || true
-if echo "$oc_help_output" | grep -q "opencode"; then
+if grep -q "opencode" <<<"$oc_help_output"; then
 	pass "help mentions opencode provider"
 else
 	fail "help mentions opencode provider"
@@ -575,10 +575,10 @@ if command -v opencode &>/dev/null && [[ -f "$HOME/.cache/opencode/models.json" 
 			pass "pro tier no longer uses stale opencode/gemini-3-pro (GH#12470)"
 		fi
 	else
-		if echo "$pro_tier_output" | grep -q 'opencode/gemini-3-pro'; then
+		if grep -q 'opencode/gemini-3-pro' <<<"$pro_tier_output"; then
 			fail "pro tier returns stale opencode/gemini-3-pro (GH#12470)" \
 				"Got: $pro_tier_output"
-		elif echo "$pro_tier_output" | grep -q 'opencode/gemini-3.1-pro'; then
+		elif grep -q 'opencode/gemini-3.1-pro' <<<"$pro_tier_output"; then
 			pass "pro tier uses correct opencode/gemini-3.1-pro (GH#12470)"
 		else
 			pass "pro tier uses non-opencode fallback (GH#12470): $pro_tier_output"
@@ -633,7 +633,7 @@ section "JSON Output"
 
 # Status --json
 json_status=$(run_with_timeout 5 bash "$HELPER" status --json 2>&1) || true
-if echo "$json_status" | grep -q "{" 2>/dev/null; then
+if grep -q "{" 2>/dev/null <<<"$json_status"; then
 	pass "status --json produces JSON"
 else
 	skip "status --json (no data to format)"
@@ -641,7 +641,7 @@ fi
 
 # Resolve --json
 json_resolve=$(run_with_timeout 15 bash "$HELPER" resolve sonnet --json --quiet 2>&1) || true
-if echo "$json_resolve" | grep -q "tier" 2>/dev/null; then
+if grep -q "tier" 2>/dev/null <<<"$json_resolve"; then
 	pass "resolve --json produces JSON with tier field"
 else
 	skip "resolve --json (provider may be unavailable)"
@@ -697,7 +697,8 @@ fi
 
 # Verify ollama is a known provider in the helper (check help output or source)
 ollama_in_help=0
-bash "$HELPER" help 2>&1 | grep -q "ollama" && ollama_in_help=1
+helper_help_output=""
+helper_help_output=$(bash "$HELPER" help 2>&1) && [[ "$helper_help_output" == *ollama* ]] && ollama_in_help=1
 grep -q "ollama" "$HELPER" && ollama_in_help=1
 if [[ "$ollama_in_help" -eq 1 ]]; then
 	pass "ollama present in model-availability-helper.sh"
@@ -753,7 +754,7 @@ fi
 
 # Verify body extraction with the two-trailer awk pattern
 mock_body=$(printf '%s\n' "$mock_response" | sed '1,/^$/d' | awk 'NR>2{print lines[NR%2]} {lines[NR%2]=$0}')
-if echo "$mock_body" | grep -q '"data"'; then
+if grep -q '"data"' <<<"$mock_body"; then
 	pass "mock: body extraction preserves JSON content"
 else
 	fail "mock: body extraction lost JSON content" "Got: $mock_body"

@@ -424,7 +424,7 @@ section "CLI Commands"
 test_help_output() {
 	local output
 	output=$(bash "$SCRIPT_UNDER_TEST" --help 2>&1)
-	if echo "$output" | grep -q "Usage:"; then
+	if grep -q "Usage:" <<<"$output"; then
 		pass "--help shows usage"
 	else
 		fail "--help shows usage" "No 'Usage:' in output"
@@ -444,7 +444,7 @@ test_help_exit_code() {
 test_status_output() {
 	local output
 	output=$(bash "$SCRIPT_UNDER_TEST" --status 2>&1)
-	if echo "$output" | grep -q "Memory Pressure Monitor"; then
+	if grep -q "Memory Pressure Monitor" <<<"$output"; then
 		pass "--status shows header"
 	else
 		fail "--status shows header" "No header in output"
@@ -454,7 +454,7 @@ test_status_output() {
 test_status_shows_config() {
 	local output
 	output=$(bash "$SCRIPT_UNDER_TEST" --status 2>&1)
-	if echo "$output" | grep -q "Per-process RSS warning"; then
+	if grep -q "Per-process RSS warning" <<<"$output"; then
 		pass "--status shows configuration"
 	else
 		fail "--status shows configuration"
@@ -598,7 +598,7 @@ test_daemon_duplicate_prevention() {
 	else
 		fail "--daemon exits 1 when daemon already running" "Got exit code $exit_code"
 	fi
-	if echo "$output" | grep -q "already running"; then
+	if grep -q "already running" <<<"$output"; then
 		pass "--daemon prints 'already running' message"
 	else
 		fail "--daemon prints 'already running' message" "Output: $output"

@@ -54,7 +54,7 @@ assert_eq() {
 
 assert_contains() {
 	local name="$1" haystack="$2" needle="$3"
-	if echo "$haystack" | grep -q "$needle" 2>/dev/null; then
+	if grep -q "$needle" 2>/dev/null <<<"$haystack"; then
 		_pass "$name"
 	else
 		_fail "$name" "string does not contain '$needle'"
@@ -212,7 +212,7 @@ fi
 # URL detection code path is reached (error mentions "Download failed" or curl)
 url_out=$(bash "$HELPER" add "https://example.invalid/test.pdf" \
 	--repo-path "$REPO_PATH" 2>&1 || true)
-if echo "$url_out" | grep -qiE "Download failed|curl|not installed"; then
+if grep -qiE "Download failed|curl|not installed" <<<"$url_out"; then
 	_pass "add URL: URL detection path reached"
 else
 	_fail "add URL: URL detection path reached" "unexpected output: $url_out"

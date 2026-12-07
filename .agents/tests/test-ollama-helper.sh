@@ -86,7 +86,7 @@ _assert_output_contains() {
 	shift 2
 	local output
 	output=$("$@" 2>&1) || true
-	if printf '%s' "$output" | grep -qE "$pattern"; then
+	if grep -qE "$pattern" < <(printf '%s' "$output"); then
 		_pass "$name"
 		return 0
 	else
@@ -421,7 +421,7 @@ test_embed_against_mock() {
 		_fail "embed returned empty output"
 	fi
 
-	if printf '%s' "$output" | grep -qE '"embed|"embeddings"'; then
+	if grep -qE '"embed|"embeddings"' <<<"$output"; then
 		_pass "embed response contains embeddings key"
 	else
 		_fail "embed response missing embeddings key: ${output}"
@@ -456,7 +456,7 @@ test_auto_pull_model_missing() {
 	output=$(OLLAMA_HOST=127.0.0.1 OLLAMA_PORT=$port \
 		"$HELPER" chat --model nonexistent-model:1b --prompt-file "$prompt_file" 2>&1) || true
 
-	if printf '%s' "$output" | grep -qiE "pull|auto-pull|not found"; then
+	if grep -qiE "pull|auto-pull|not found" <<<"$output"; then
 		_pass "chat with missing model attempts auto-pull (fails clearly)"
 	else
 		_fail "chat with missing model did not attempt pull: ${output}"
@@ -492,13 +492,13 @@ test_privacy_check_help() {
 	local help_output
 	help_output=$("$HELPER" --help 2>&1) || help_output=$("$HELPER" help 2>&1) || help_output=""
 
-	if printf '%s' "$help_output" | grep -qi "privacy"; then
+	if grep -qi "privacy" <<<"$help_output"; then
 		_pass "--help mentions privacy-check"
 	else
 		_fail "--help missing privacy-check mention"
 	fi
 
-	if printf '%s' "$help_output" | grep -qi "best.effort\|not a guarantee\|snapshot"; then
+	if grep -qi "best.effort\|not a guarantee\|snapshot" <<<"$help_output"; then
 		_pass "--help documents privacy-check limitations"
 	else
 		_fail "--help missing privacy-check disclaimer"
@@ -534,9 +534,9 @@ test_privacy_check_against_mock() {
 	output=$(OLLAMA_HOST=127.0.0.1 OLLAMA_PORT=$port \
 		"$HELPER" privacy-check 2>&1) || exit_code=$?
 
-	if printf '%s' "$output" | grep -qi "privacy check.*pass\|PASSED"; then
+	if grep -qi "privacy check.*pass\|PASSED" < <(printf '%s' "$output"); then
 		_pass "privacy-check passes against localhost-only mock"
-	elif printf '%s' "$output" | grep -qi "disclaimer\|best.effort\|not a guarantee"; then
+	elif grep -qi "disclaimer\|best.effort\|not a guarantee" <<<"$output"; then
 		_pass "privacy-check runs and outputs disclaimer"
 	else
 		# Not a hard failure — lsof may not be available on all platforms
@@ -578,7 +578,7 @@ SHEOF
 	chmod +x "$tmp_src"
 	local output=""
 	output=$(bash "$tmp_src" 2>&1) || output=""
-	if printf '%s' "$output" | grep -qi "4.9 GB\|disk space\|4\.9"; then
+	if grep -qi "4.9 GB\|disk space\|4\.9" <<<"$output"; then
 		_pass "_warn_bundle_disk_estimate prints size for known model"
 	else
 		_fail "_warn_bundle_disk_estimate did not print size: ${output}"
@@ -609,7 +609,7 @@ test_help_documents_new_commands() {
 	help_output=$("$HELPER" help 2>&1) || help_output=""
 
 	for cmd in health chat embed privacy-check; do
-		if printf '%s' "$help_output" | grep -q "$cmd"; then
+		if grep -q "$cmd" < <(printf '%s' "$help_output"); then
 			_pass "help mentions: ${cmd}"
 		else
 			_fail "help missing: ${cmd}"
@@ -617,7 +617,7 @@ test_help_documents_new_commands() {
 	done
 
 	for flag in max-tokens temperature prompt-file text-file; do
-		if printf '%s' "$help_output" | grep -qF -- "--${flag}"; then
+		if grep -qF -- "--${flag}" <<<"$help_output"; then
 			_pass "help mentions flag: --${flag}"
 		else
 			_fail "help missing flag: --${flag}"

@@ -168,7 +168,7 @@ _assert_file_contains() {
 
 _assert_output_contains() {
 	local name="$1" output="$2" pattern="$3"
-	if echo "$output" | grep -q "$pattern" 2>/dev/null; then
+	if grep -q "$pattern" 2>/dev/null <<<"$output"; then
 		_pass "$name"
 		return 0
 	else
@@ -294,7 +294,7 @@ test_draft_no_cross_case_without_flag() {
 	sources="$(echo "$output" | jq -r '.sources_consulted // ""' 2>/dev/null)" || sources=""
 
 	# Should NOT contain src-public-003 (belongs to case 2 only)
-	if echo "$sources" | grep -q "src-public-003" 2>/dev/null; then
+	if grep -q "src-public-003" 2>/dev/null <<<"$sources"; then
 		_fail "own sources only (no cross-case)" "found src-public-003 without --include-case"
 	else
 		_pass "own sources only (no cross-case)"
@@ -431,7 +431,7 @@ test_no_auto_send_flag() {
 	local help_output
 	help_output="$(bash "$DRAFT_HELPER" help 2>&1)" || true
 
-	if echo "$help_output" | grep -qE '^\s+--send\b|^\s+--auto-send\b' 2>/dev/null; then
+	if grep -qE '^\s+--send\b|^\s+--auto-send\b' 2>/dev/null <<<"$help_output"; then
 		_fail "no auto-send flag" "found --send or --auto-send CLI option in help"
 	else
 		_pass "no auto-send flag"

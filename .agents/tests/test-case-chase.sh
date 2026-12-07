@@ -192,7 +192,7 @@ _test_template_list() {
 	local repo out exit_code=0
 	repo=$(_setup_test_repo)
 	out=$(bash "$HELPER" template list --repo "$repo" 2>&1) || exit_code=$?
-	if [[ $exit_code -eq 0 ]] && echo "$out" | grep -q "test-template"; then
+	if [[ $exit_code -eq 0 ]] && grep -q "test-template" <<<"$out"; then
 		_pass "template list: shows test-template"
 	else
 		_fail "template list: shows test-template" "exit=${exit_code} out=${out:0:200}"
@@ -221,7 +221,7 @@ _test_opt_in_gate_enabled() {
 	_enable_chasers "$repo"
 	out=$(bash "$HELPER" send "case-2026-0001-test" --template test-template \
 		--dry-run --repo "$repo" 2>&1) || exit_code=$?
-	if ! echo "$out" | grep -q "chasers are disabled"; then
+	if ! grep -q "chasers are disabled" <<<"$out"; then
 		_pass "opt-in gate: enabled case passes opt-in check"
 	else
 		_fail "opt-in gate: enabled case passes opt-in check" "${out:0:200}"
@@ -236,7 +236,7 @@ _test_dry_run_no_smtp() {
 	_enable_chasers "$repo"
 	out=$(SMTP_PASS_DEFAULT="dummypass" bash "$HELPER" send "case-2026-0001-test" \
 		--template test-template --dry-run --repo "$repo" 2>&1) || exit_code=$?
-	if echo "$out" | grep -qE "DRY-RUN|From:|To:"; then
+	if grep -qE "DRY-RUN|From:|To:" <<<"$out"; then
 		_pass "dry-run: outputs substituted email, no SMTP"
 	else
 		_fail "dry-run: outputs substituted email, no SMTP" "exit=${exit_code} out=${out:0:300}"
@@ -264,7 +264,7 @@ EOF
 
 	out=$(bash "$HELPER" send "case-2026-0001-test" --template bad-template \
 		--dry-run --repo "$repo" 2>&1) || exit_code=$?
-	if [[ $exit_code -ne 0 ]] && echo "$out" | grep -qE "Missing|invoice_number"; then
+	if [[ $exit_code -ne 0 ]] && grep -qE "Missing|invoice_number" <<<"$out"; then
 		_pass "missing field: exits non-zero with explicit list"
 	else
 		_fail "missing field: exits non-zero with explicit list" "exit=${exit_code} out=${out:0:300}"
@@ -281,7 +281,7 @@ _test_template_test_command() {
 		--case "case-2026-0001-test" \
 		--template test-template \
 		--repo "$repo" 2>&1) || exit_code=$?
-	if echo "$out" | grep -qE "Template test|From:|DRY-RUN|END"; then
+	if grep -qE "Template test|From:|DRY-RUN|END" <<<"$out"; then
 		_pass "template test: outputs substituted content"
 	else
 		_fail "template test: outputs substituted content" "exit=${exit_code} out=${out:0:300}"
@@ -365,7 +365,7 @@ EOF
 		--template "${tmpdir}/test.eml.tmpl" \
 		--fields-json '{}' \
 		--dry-run 2>&1) || exit_code=$?
-	if [[ $exit_code -eq 0 ]] && echo "$out" | grep -q "Hello World"; then
+	if [[ $exit_code -eq 0 ]] && grep -q "Hello World" <<<"$out"; then
 		_pass "email_send.py: dry-run outputs template content"
 	else
 		_fail "email_send.py: dry-run outputs template content" \
@@ -391,7 +391,7 @@ EOF
 		--template "${tmpdir}/sub.eml.tmpl" \
 		--fields-json "$fj" \
 		--dry-run 2>&1) || exit_code=$?
-	if echo "$out" | grep -q "Dear Bob" && echo "$out" | grep -q "regards Alice"; then
+	if grep -q "Dear Bob" <<<"$out" && grep -q "regards Alice" <<<"$out"; then
 		_pass "email_send.py: field substitution works"
 	else
 		_fail "email_send.py: field substitution works" "out=${out:0:300}"

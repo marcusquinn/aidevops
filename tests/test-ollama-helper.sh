@@ -118,7 +118,7 @@ fi
 
 # Help mentions all subcommands
 for subcmd in status serve stop models pull recommend validate; do
-	if printf '%s\n' "$help_output" | grep -q "$subcmd"; then
+	if grep -q "$subcmd" <<<"$help_output"; then
 		pass "help mentions '$subcmd' subcommand"
 	else
 		fail "help mentions '$subcmd' subcommand"
@@ -127,7 +127,7 @@ done
 
 # Help mentions key options (use -F -- to avoid -- being parsed as grep flag)
 for opt in "--num-ctx" "--host" "--port" "--json"; do
-	if printf '%s\n' "$help_output" | grep -qF -- "$opt"; then
+	if grep -qF -- "$opt" <<<"$help_output"; then
 		pass "help mentions '$opt' option"
 	else
 		fail "help mentions '$opt' option"
@@ -172,7 +172,7 @@ fi
 
 # recommend --json produces JSON
 recommend_json=$(run_with_timeout 10 bash "$HELPER" recommend --json 2>&1) || true
-if printf '%s\n' "$recommend_json" | grep -q '"ram_gb"'; then
+if grep -q '"ram_gb"' <<<"$recommend_json"; then
 	pass "recommend --json produces JSON with ram_gb field"
 else
 	fail "recommend --json produces JSON with ram_gb field" "Got: $recommend_json"
@@ -234,7 +234,7 @@ fi
 if [[ "$ollama_running" == "true" ]]; then
 	# status --json when server is running
 	status_json=$(run_with_timeout 10 bash "$HELPER" status --json 2>&1) || true
-	if printf '%s\n' "$status_json" | grep -q '"running":true'; then
+	if grep -q '"running":true' <<<"$status_json"; then
 		pass "status --json: running=true when server is up"
 	else
 		fail "status --json: expected running=true" "Got: $status_json"

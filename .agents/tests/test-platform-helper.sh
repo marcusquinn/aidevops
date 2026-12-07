@@ -46,7 +46,7 @@ assert_eq() {
 
 assert_contains() {
 	local name="$1" haystack="$2" needle="$3"
-	if echo "$haystack" | grep -q "$needle" 2>/dev/null; then
+	if grep -q "$needle" 2>/dev/null <<<"$haystack"; then
 		_pass "$name"
 	else
 		_fail "$name" "output does not contain '$needle' — got: $haystack"
@@ -169,7 +169,7 @@ assert_contains "local: _platform_local_log logs message" "$out2" "local"
 (
 	cd "$REPO_PATH_LOCAL"
 	got_json=$(platform_get_issue "local/repo" 1 2>&1 || true)
-	if echo "$got_json" | grep -q "{}"; then
+	if grep -q "{}" <<<"$got_json"; then
 		printf "[PASS] get_issue: local platform returns {}\n"
 	else
 		printf "[FAIL] get_issue: local platform returns {} — got: %s\n" "$got_json"
@@ -182,7 +182,7 @@ assert_contains "local: _platform_local_log logs message" "$out2" "local"
 (
 	cd "$REPO_PATH_LOCAL"
 	out=$(platform_comment_issue "local/repo" 1 "$BODY_FILE" 2>&1 || true)
-	if echo "$out" | grep -qi "local"; then
+	if grep -qi "local" <<<"$out"; then
 		printf "[PASS] comment_issue: local platform logs\n"
 	else
 		printf "[FAIL] comment_issue: local platform logs — got: %s\n" "$out"
@@ -195,7 +195,7 @@ assert_contains "local: _platform_local_log logs message" "$out2" "local"
 (
 	cd "$REPO_PATH_LOCAL"
 	out=$(platform_create_pr "local/repo" "PR title" "$BODY_FILE" "main" "feature/test" 2>&1 || true)
-	if echo "$out" | grep -qi "local"; then
+	if grep -qi "local" <<<"$out"; then
 		printf "[PASS] create_pr: local platform logs\n"
 	else
 		printf "[FAIL] create_pr: local platform logs — got: %s\n" "$out"
@@ -211,7 +211,7 @@ mkdir -p "$REPO_GITEA"
 (
 	cd "$REPO_GITEA"
 	out=$(platform_create_issue "gitea-slug/repo" "title" "$BODY_FILE" "" 2>&1 || true)
-	if echo "$out" | grep -q "P9 task"; then
+	if grep -q "P9 task" <<<"$out"; then
 		printf "[PASS] gitea stub: P9 task message emitted\n"
 	else
 		printf "[FAIL] gitea stub: P9 task message emitted — got: %s\n" "$out"
@@ -224,7 +224,7 @@ mkdir -p "$REPO_GITEA"
 (
 	cd "$REPO_PATH_LOCAL"
 	out=$(platform_create_issue "owner/repo" "title" "/nonexistent/body.md" "" 2>&1 || true)
-	if echo "$out" | grep -q "not found"; then
+	if grep -q "not found" <<<"$out"; then
 		printf "[PASS] missing body_file: error message emitted\n"
 	else
 		printf "[FAIL] missing body_file: error message emitted — got: %s\n" "$out"
