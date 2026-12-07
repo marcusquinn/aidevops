@@ -196,7 +196,7 @@ PULSE_JITTER_MAX="${PULSE_JITTER_MAX:-30}"
 # flags are detected regardless of their position in the invocation. Executable
 # command mode also skips jitter so policy-compatible helper calls stay prompt.
 _pulse_skip_jitter=0
-if [[ "${PULSE_DRY_RUN:-0}" == "1" ]]; then
+if [[ "${PULSE_DRY_RUN:-0}" == "1" || "${BASH_SOURCE[0]:-}" != "${0:-}" ]]; then
 	_pulse_skip_jitter=1
 else
 	for _pulse_arg in "$@"; do

@@ -226,6 +226,23 @@ class AdministrationCases:
         with self.assertRaisesRegex(ValueError, f'^git_admin:unknown_entry:{escaped_name}$'):
             administration(self.work)
 
+    def test_git_administration_preserves_lint_staged_backup(self):
+        from worktree_archive_administration import administration
+
+        admin = Path(self.git(self.work, 'rev-parse', '--absolute-git-dir').decode().strip())
+        backup = admin / 'lint-staged_unstaged.patch'
+        backup.write_bytes(b'diff --git a/x b/x\n')
+        self.assertEqual(administration(self.work)['files'][backup.name],
+                         b'diff --git a/x b/x\n'.hex())
+        backup.write_bytes(b'x' * (1024 * 1024 + 1))
+        with self.assertRaisesRegex(ValueError, '^git_admin:readiness_too_large:lint-staged_unstaged.patch$'):
+            administration(self.work)
+        backup.unlink()
+        unknown = admin / 'foo.bin'
+        unknown.write_bytes(b'x')
+        with self.assertRaisesRegex(ValueError, '^git_admin:unknown_entry:foo.bin$'):
+            administration(self.work)
+
     def test_git_administration_fetch_head_validation(self):
         from worktree_archive_administration import administration, fetch_head_roots, load_administration
 
