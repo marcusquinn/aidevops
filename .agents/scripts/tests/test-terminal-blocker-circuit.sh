@@ -1992,6 +1992,7 @@ main() {
 	test_rearm_waits_for_blocked_by_dependency
 	test_peer_runner_observation_holds_release
 	test_contributor_observation_permission_holds_release
+	test_contributor_renewal_permission_holds
 	test_mechanical_rearm_scheduler
 	test_blocked_backoff_cli
 	printf '\nTests run: %s failed: %s\n' "$TESTS_RUN" "$TESTS_FAILED"

@@ -28,16 +28,35 @@ if dates and max(dates) > now:
 
 # Read only authenticated marker comments, not arbitrary issue prose.
 _terminal_blocker_observed_recheck_after() {
-	local comments="$1" observation="" circuit="" retry=""
+	local comments="$1" observation="" observation_marker="" circuit="" renewal="" retry=""
 	observation=$(_terminal_blocker_latest_marker "$comments" "$_TBC_OBSERVATION_MARKER revision=") || return 1
+	observation_marker="$observation"
 	circuit=$(_terminal_blocker_latest_marker "$comments" "$_TBC_CIRCUIT_MARKER revision=") || return 1
+	# GH#41836: a trusted supervisor renewal is the newest dated evidence when it
+	# postdates the observation; same authority as observations, so it only holds.
+	renewal=$(_terminal_blocker_latest_marker "$comments" "<!-- $_TBC_RENEWAL_MARKER -->") || return 1
 	observation=$(jq -nc --argjson observation "${observation:-null}" --argjson circuit "${circuit:-null}" \
-		"${_TBC_ORDER_JQ}"'[$observation, $circuit] | map(select(. != null))
+		--argjson renewal "${renewal:-null}" \
+		"${_TBC_ORDER_JQ}"'[$observation, $circuit, $renewal] | map(select(. != null))
 		| sort_by(.created_at, (comment_id // 9007199254740992), .body) | last // empty') || return 1
 	[[ -n "$observation" ]] || return 1
 	retry=$(_terminal_blocker_latest_retry_comment "$comments") || retry=""
 	_terminal_blocker_retry_after "$retry" "$observation" && return 1
-	jq -er '.body | capture("(?m)^Recheck after: (?<at>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$").at | select((try fromdateiso8601 catch 0) > 0)' <<<"$observation" 2>/dev/null
+	# A renewal may only extend the marker it follows: bound it against the most
+	# recent non-renewal marker created before it. A superseded observation date
+	# must not outlive the newer circuit, and a renewal may not shorten the
+	# followed marker's own deadline.
+	jq -er --argjson selected "$observation" --argjson observation "${observation_marker:-null}" \
+		--argjson circuit "${circuit:-null}" --arg renewal_marker "$_TBC_RENEWAL_MARKER" '
+		def due: (.body // "") | (try capture("(?m)^Recheck after: (?<at>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$").at catch null)
+			| select(. != null) | select((try fromdateiso8601 catch 0) > 0);
+		if ($selected.body | contains($renewal_marker)) then
+			([$observation, $circuit] | map(select(. != null))
+				| sort_by(.created_at, (.body // "")) | last) as $followed
+			| [($selected | due), ($followed | due)] | map(select(. != null)) | sort | last // empty
+		else
+			$selected | due
+		end' <<<"null" 2>/dev/null
 	return $?
 }
 

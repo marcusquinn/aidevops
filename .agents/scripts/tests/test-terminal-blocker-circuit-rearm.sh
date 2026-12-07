@@ -688,6 +688,48 @@ test_contributor_observation_permission_holds_release() {
 	return 0
 }
 
+# GH#41836: a supervisor renewal classified CONTRIBUTOR (private org write
+# permission) is promoted by the trusted fetch and keeps an expired dated hold
+# on peers, just like the author's own runner via the self-login exception.
+test_contributor_renewal_permission_holds() {
+	local status=0
+	if ! (
+		unset _TERMINAL_BLOCKER_CIRCUIT_LOADED
+		# shellcheck source=../terminal-blocker-circuit.sh
+		source "${SCRIPT_DIR}/terminal-blocker-circuit.sh"
+		# shellcheck source=../terminal-blocker-recovery-helper.sh
+		source "${SCRIPT_DIR}/terminal-blocker-recovery-helper.sh"
+		local fixture_raw="" comments="" perm="write"
+		fixture_raw=$(jq -nc '[[
+			{id:10,body:"<!-- aidevops:terminal-blocker-observation revision=aaaaaaaaaaaaaaaaaaaaaaaa blocker=8880b4ae29849cb3e2493be9 -->\nRecheck after: 2026-11-25T12:00:00Z",
+			 user:{login:"runner-b"},author_association:"MEMBER",created_at:"2026-11-24T12:00:00Z"},
+			{id:11,body:"<!-- aidevops:terminal-blocker-renewal -->\nRecheck after: 2026-11-30T00:00:00Z",
+			 user:{login:"runner-c"},author_association:"CONTRIBUTOR",created_at:"2026-11-25T13:00:00Z"}
+		]]')
+		terminal_blocker_fetch_comments() { printf '%s\n' "$fixture_raw"; return 0; }
+		gh() {
+			[[ "$*" == 'api repos/owner/repo/collaborators/runner-c/permission --jq .permission' ]] || return 1
+			printf '%s\n' "$perm"
+			return 0
+		}
+		export TERMINAL_BLOCKER_SELF_LOGIN=runner-a
+		export TERMINAL_BLOCKER_NOW_EPOCH=1795608000
+		export TERMINAL_BLOCKER_HOLD_TRUSTED=true
+		# The observation's own date has passed; only the promoted renewal holds.
+		comments=$(terminal_blocker_fetch_trusted_comments 42 owner/repo runner-a) || exit 1
+		terminal_blocker_dated_hold_active "$comments" || exit 1
+		# Without write permission the renewal is not promoted and the hold lapses.
+		perm="read"
+		comments=$(terminal_blocker_fetch_trusted_comments 42 owner/repo runner-a) || exit 1
+		if terminal_blocker_dated_hold_active "$comments"; then exit 1; fi
+		exit 0
+	); then
+		status=1
+	fi
+	print_result "CONTRIBUTOR renewal with write permission extends a peer's expired dated hold" "$status"
+	return 0
+}
+
 test_mechanical_rearm_scheduler() {
 	local status=0
 	if ! (
