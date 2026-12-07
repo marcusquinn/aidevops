@@ -35,12 +35,33 @@ _usage() {
 	return 0
 }
 
+# _validated_login RAW
+#
+# Strips one leading "@" and returns RAW only when it is a single-line GitHub
+# login; otherwise returns "unknown". This keeps a failed `gh api` from
+# interpolating a multi-line JSON error body after "**Requested by:** @".
+_validated_login() {
+	local raw="$1"
+	local login="${raw#@}"
+	if [[ "$login" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?(\[bot\])?$ ]]; then
+		printf '%s\n' "$login"
+		return 0
+	fi
+	printf '%s\n' "unknown"
+	return 0
+}
+
 _resolve_requester() {
 	local requester="$1"
 	if [[ -z "$requester" ]]; then
-		requester=$(gh api user --jq '.login' 2>/dev/null || true)
+		# Capture exit status explicitly: a failed `gh api` (for example HTTP
+		# 403 rate limit) prints its JSON error body to stdout, which must never
+		# become the requester.
+		if ! requester=$(gh api user --jq '.login' 2>/dev/null); then
+			requester=""
+		fi
 	fi
-	printf '%s\n' "${requester:-unknown}"
+	_validated_login "$requester"
 	return 0
 }
 
