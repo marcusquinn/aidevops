@@ -40,9 +40,15 @@ source "${_init_lib_dir}/aidevops-project-config-lib.sh"
 # shellcheck source=aidevops-project-context-lib.sh
 source "${_init_lib_dir}/aidevops-project-context-lib.sh"
 # shellcheck source=aidevops-init-lib-scaffold.sh
-source "${_init_lib_dir}/aidevops-init-lib-scaffold.sh"
+source "${_init_lib_dir}/aidevops-init-lib-scaffold.sh" || {
+	unset _AIDEVOPS_INIT_LIB_LOADED
+	return 1
+}
 # shellcheck source=aidevops-init-lib-steps.sh
-source "${_init_lib_dir}/aidevops-init-lib-steps.sh"
+source "${_init_lib_dir}/aidevops-init-lib-steps.sh" || {
+	unset _AIDEVOPS_INIT_LIB_LOADED
+	return 1
+}
 unset _init_lib_dir
 
 _AGENT_SOURCE_TEMPLATE_VERSION="1"
