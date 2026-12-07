@@ -31,6 +31,7 @@ import time
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from .enrollment import _directory_inode
+from .interrupted_removal import BOUNDARY, validation_boundary
 from .storage import LifecycleRegistry, StoreCapacity, StoreConflict
 
 CONTAINER_PREFIXES = (".lifecycle-retire-", ".legacy-retire-")
@@ -161,11 +162,13 @@ def _linked_to_plan(tree: Path, plan: dict, git_directory: Callable[[Path], Path
 def _deletion_only(git: Callable[..., str], tree: Path) -> bool:
     """True when every Git-visible change is a deletion; untracked paths are not."""
     status = git("-C", str(tree), "status", "--porcelain=v1", "-z",
-                 "--untracked-files=all", "--ignore-submodules=none")
+                 "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none")
     for entry in filter(None, status.split("\0")):
         if entry[:2] not in _DELETION_CODES or entry[2:3] != " ":
             return False
-    return True
+    # `assume-unchanged` / `skip-worktree` hide tracked edits from status.
+    flags = git("-C", str(tree), "ls-files", "-v", "-z")
+    return all(entry[:1] == "H" for entry in filter(None, flags.split("\0")))
 
 
 def _remote_contained(git: Callable[..., str], tree: Path) -> bool:
@@ -209,25 +212,25 @@ def resolve_deletion_only(store: LifecycleRegistry, container: str, plan: dict,
         # Interrupted native removal deletes `.git` early; the backlink binds it.
         restore_link(tree, admin)
     _linked_to_plan(tree, plan, git_directory)
+    boundary = validation_boundary()
     if not _deletion_only(git, tree) or not _remote_contained(git, tree):
         return None
     if before_remove is not None:
         before_remove()
+    generation = plan["generation_id"]
+    # Journal a resumable removal first: the owning retirement then releases
+    # admission, records `worktree-retired` and removes the container (GH#41958).
+    if not _event_present(store, generation, "removing"):
+        with store.connection(write=True) as connection:
+            store._event(connection, str(uuid5(UUID(generation), "retirement-removing")), {
+                "type": "retirement-removing", "generation_id": generation,
+                BOUNDARY: boundary})
+    # Narrow the evidence-to-removal window. `--force` is needed because Git treats
+    # deleted tracked files as dirty; writers outside admission stay a bounded exposure.
+    if not _deletion_only(git, tree):
+        return None
     git("--git-dir", plan["common"], "worktree", "remove", "--force", str(tree))
     if os.path.lexists(tree):
         return None
-    outcome: dict[str, object] = {"path": container, "status": "removed",
-                                  "reason": DELETION_ONLY}
-    if _retirement_in_progress(store, plan):
-        # Let the owning retirement record `worktree-retired`, release admission
-        # and remove the container; deleting it here would strand the generation.
-        outcome["container_cleanup_pending"] = True
-        return outcome
-    try:
-        path.rmdir()
-    except OSError:
-        outcome["container_cleanup_pending"] = True
-        return outcome
-    if not _journal(store, container, info, plan, DELETION_ONLY):
-        outcome["journal"] = "unrecorded"
-    return outcome
+    return {"path": container, "status": "removed", "reason": DELETION_ONLY,
+            "container_cleanup_pending": True}

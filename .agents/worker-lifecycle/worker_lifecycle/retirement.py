@@ -255,6 +255,15 @@ def _validate_owner_evidence(store: LifecycleRegistry, generation: str) -> None:
             raise StoreConflict("retirement-owner-evidence-changed")
 
 
+def _cleanup_container(store: LifecycleRegistry, plan: dict, result: dict) -> None:
+    """Remove the empty container and journal it; surface pending or unrecorded cleanup."""
+    cleanup = remove_empty(store, plan["container"], plan)
+    if cleanup is None:
+        result["container_cleanup_pending"] = True
+    elif cleanup.get("journal"):
+        result["journal"] = cleanup["journal"]
+
+
 def _finish(
     store: LifecycleRegistry, path: Path, generation: str, plan: dict, root: Path,
 ) -> dict[str, object]:
@@ -267,9 +276,8 @@ def _finish(
     if _event(store, _event_id(generation, "retired")) is not None:
         # Never inspect/remove a replacement at the public name. Only the empty
         # private container a failed `rmdir` left behind is finished here (GH#41958).
-        if os.path.lexists(plan["container"]) and remove_empty(
-                store, plan["container"], plan) is None:
-            result["container_cleanup_pending"] = True
+        if os.path.lexists(plan["container"]):
+            _cleanup_container(store, plan, result)
         return result
     container = Path(plan["container"])
     if (container.parent != path.parent
@@ -307,10 +315,7 @@ def _finish(
             "type": "worktree-retired", "generation_id": generation,
             "preservation_id": plan["preservation_id"],
         })
-    try:
-        container.rmdir()  # Empty owned container only; never recursive cleanup.
-    except OSError:
-        result["container_cleanup_pending"] = True
+    _cleanup_container(store, plan, result)  # Empty owned container only.
     return result
 
 

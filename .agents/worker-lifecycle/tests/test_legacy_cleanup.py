@@ -1010,9 +1010,17 @@ class StagingSweepContract(unittest.TestCase):
         results = self.sweep({})
         self.assertEqual([(r["status"], r["reason"]) for r in results],
                          [("removed", "deletion-only-remote-contained")], results)
-        self.assertFalse(container.exists())
+        self.assertFalse(tree.exists())
         self.assertFalse(admin.exists())
-        self.assertEqual(self.journal_types().count(REMOVED), 1)
+        self.assertIn("retirement-removing", self.journal_types())
+        # The owning retirement finishes on the next pass: it releases admission,
+        # records `worktree-retired`, then removes and journals the container.
+        common = self.git("rev-parse", "--path-format=absolute", "--git-common-dir")
+        self.sweep({common: ("fixture/repository", "main")})
+        self.assertFalse(container.exists())
+        types = self.journal_types()
+        self.assertEqual(types.count("worktree-retired"), 1, types)
+        self.assertEqual(types.count(REMOVED), 1, types)
 
     def test_staging_sweep_keeps_deletion_only_tree_without_published_head(self):
         tree = self.refused_tree()[1]
