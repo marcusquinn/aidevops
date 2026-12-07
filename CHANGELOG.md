@@ -10,6 +10,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.355] - 2026-12-07
+
+### Fixed
+
+- unblock multi-repo person-stats cache refresh and drop empty-target duplicate-close warnings (#42001)
+- resolve cross-repo Blocked by owner/repo#N against target repo (#41998)
+- treat i18n message-catalog prose values as non-critical in runtime risk (GH#41913) (#41967)
+- support descriptive routine IDs and per-repo routines in routines-health-helper (#41994)
+- match desktop member names case-insensitively with candidate hints (#41995)
+- make interactive PR tracking linkage idempotent (#41992)
+- gate burst capability releases on failed self-probe and escalate persistent exclusions (#41988)
+
 ## [3.39.354] - 2026-12-07
 
 ### Changed
