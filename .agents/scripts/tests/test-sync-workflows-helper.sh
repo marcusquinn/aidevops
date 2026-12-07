@@ -999,8 +999,8 @@ rm -rf "$TMPDIR_17"
 
 # ─── Test 18: GH#28011 — HOME fallback is nounset-safe and never root-based ─
 # shellcheck disable=SC2016 # These are intentional literal source-code assertions.
-if grep -qF '${AIDEVOPS_WORKTREE_BASE_DIR:-${HOME:+$HOME/Git/_worktrees}}' "$HELPER" &&
-	grep -qF '[[ -n "$_base_dir" ]] || return 1' "$HELPER"; then
+if grep -qF '${AIDEVOPS_WORKTREE_BASE_DIR:-${HOME:+$HOME/Git/_worktrees}}' "${HELPER%/*}/sync-workflows-git.sh" &&
+	grep -qF '[[ -n "$_base_dir" ]] || return 1' "${HELPER%/*}/sync-workflows-git.sh"; then
 	printf '%sPASS%s GH#28011 unset HOME cannot select a root-level worktree base\n' "$GREEN" "$NC"
 	((_PASS++))
 else
