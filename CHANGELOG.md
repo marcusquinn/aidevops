@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.349] - 2026-12-07
+
+### Changed
+
+- Maintenance: mark t19597 complete (pr:#41918 completed:2026-12-07) (#41912)
+
+### Fixed
+
+- preserve lint-staged_unstaged.patch and diagnose git_admin refusals (GH#41924) (#41939)
+- publish trusted renewal for expired external_trigger recheck dates (GH#41836) (#41867)
+
 ## [3.39.348] - 2026-12-07
 
 ### Added
