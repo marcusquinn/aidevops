@@ -33,7 +33,7 @@ query_json="$(node "$RUNTIME_EVENTS" query --worker worker:child --limit 10)"
 lineage_json="$(node "$RUNTIME_EVENTS" lineage worker:root)"
 [[ "$(printf '%s' "$lineage_json" | jq 'length')" -ge 1 ]]
 [[ "$(sqlite3 "$AIDEVOPS_OBS_DB_OVERRIDE" "SELECT group_concat(event_type, ',') FROM runtime_events WHERE subject_id='pulse:current' ORDER BY state_version;")" == "state.snapshot,state.delta" ]]
-if sqlite3 "$AIDEVOPS_OBS_DB_OVERRIDE" "SELECT payload_json FROM runtime_events;" | grep -Eq '/Users/example/private|owner/private'; then
+if grep -Eq 'example/private|owner/private' < <(sqlite3 "$AIDEVOPS_OBS_DB_OVERRIDE" "SELECT payload_json FROM runtime_events;"); then
 	printf 'FAIL runtime events retained private repository or path data\n' >&2
 	exit 1
 fi

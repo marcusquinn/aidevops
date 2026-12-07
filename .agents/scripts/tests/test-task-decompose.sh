@@ -278,7 +278,7 @@ test_classify_empty_description() {
 	local output
 	output=$("$HELPER" classify 2>&1) || true
 
-	if echo "$output" | grep -qi "usage\|error"; then
+	if grep -qi "usage\|error" <<<"$output"; then
 		print_result "classify: empty description shows usage/error" 0
 	else
 		print_result "classify: empty description shows usage/error" 1 "Expected error, got: $output"
@@ -301,7 +301,7 @@ test_classify_skips_already_decomposed() {
 
 	if [[ "$kind" == "atomic" ]]; then
 		# Also verify the reasoning mentions existing subtasks
-		if printf '%s' "$output" | grep -q "already has subtasks"; then
+		if grep -q "already has subtasks" <<<"$output"; then
 			print_result "classify: skips already-decomposed task (t1408)" 0
 		else
 			print_result "classify: skips already-decomposed task (t1408)" 1 "Classified as atomic but missing 'already has subtasks' reasoning"
@@ -323,7 +323,7 @@ test_classify_proceeds_for_new_task() {
 
 	# Should be atomic (it's a refactor) but NOT because of existing subtasks
 	if [[ "$kind" == "atomic" ]]; then
-		if echo "$output" | grep -q "already has subtasks"; then
+		if grep -q "already has subtasks" <<<"$output"; then
 			print_result "classify: proceeds normally for task without subtasks" 1 "Incorrectly flagged as already-decomposed"
 		else
 			print_result "classify: proceeds normally for task without subtasks" 0
@@ -342,7 +342,7 @@ test_decompose_refuses_already_decomposed() {
 	output=$("$HELPER" decompose "$desc" --task-id t1408 --todo-file "${TEST_DIR}/TODO.md" 2>&1) || exit_code=$?
 
 	if [[ "$exit_code" -eq 1 ]]; then
-		if printf '%s' "$output" | grep -qi "already has subtasks\|skipping"; then
+		if grep -qi "already has subtasks\|skipping" <<<"$output"; then
 			print_result "decompose: refuses already-decomposed task (t1408)" 0
 		else
 			print_result "decompose: refuses already-decomposed task (t1408)" 1 "Exit 1 but missing 'already has subtasks' or 'skipping' in output"
@@ -361,7 +361,7 @@ test_decompose_proceeds_for_new_task() {
 
 	# Should succeed (exit 0 or 2 for heuristic fallback)
 	if [[ "$exit_code" -eq 0 || "$exit_code" -eq 2 ]]; then
-		if echo "$output" | grep -q '"subtasks"'; then
+		if grep -q '"subtasks"' <<<"$output"; then
 			print_result "decompose: proceeds for task without subtasks" 0
 		else
 			print_result "decompose: proceeds for task without subtasks" 1 "No subtasks in output: $output"
@@ -494,7 +494,7 @@ test_decompose_basic() {
 		fi
 	else
 		# Without jq, just check for subtasks key
-		if echo "$output" | grep -q '"subtasks"'; then
+		if grep -q '"subtasks"' <<<"$output"; then
 			print_result "decompose: produces subtasks (no jq for count check)" 0
 		else
 			print_result "decompose: produces subtasks (no jq for count check)" 1 "No subtasks in: $output"
@@ -508,7 +508,7 @@ test_decompose_has_strategy() {
 	local output
 	output=$("$HELPER" decompose "$desc" 2>/dev/null) || true
 
-	if echo "$output" | grep -q '"strategy"'; then
+	if grep -q '"strategy"' <<<"$output"; then
 		local strategy
 		strategy=$(echo "$output" | sed -n 's/.*"strategy"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
 		if [[ "$strategy" == "depth-first" || "$strategy" == "breadth-first" ]]; then
@@ -581,7 +581,7 @@ test_decompose_empty_description() {
 	local output
 	output=$("$HELPER" decompose 2>&1) || true
 
-	if echo "$output" | grep -qi "usage\|error"; then
+	if grep -qi "usage\|error" <<<"$output"; then
 		print_result "decompose: empty description shows usage/error" 0
 	else
 		print_result "decompose: empty description shows usage/error" 1 "Expected error, got: $output"
@@ -696,7 +696,7 @@ test_format_lineage_self_test() {
 	output=$("$HELPER" format-lineage --test 2>/dev/null)
 	local exit_code=$?
 
-	if [[ "$exit_code" -eq 0 ]] && echo "$output" | grep -q "PASS"; then
+	if [[ "$exit_code" -eq 0 ]] && grep -q "PASS" <<<"$output"; then
 		print_result "format-lineage: self-test passes" 0
 	else
 		print_result "format-lineage: self-test passes" 1 "Exit: $exit_code, Output: $output"
@@ -714,27 +714,27 @@ test_format_lineage_structure() {
 	local checks_total=5
 
 	# Check 1: Has PROJECT CONTEXT header
-	if echo "$output" | grep -q "PROJECT CONTEXT"; then
+	if grep -q "PROJECT CONTEXT" <<<"$output"; then
 		checks_passed=$((checks_passed + 1))
 	fi
 
 	# Check 2: Has parent at level 0
-	if echo "$output" | grep -q "^0\. Build a CRM"; then
+	if grep -q "^0\. Build a CRM" <<<"$output"; then
 		checks_passed=$((checks_passed + 1))
 	fi
 
 	# Check 3: Has children indented
-	if echo "$output" | grep -q "^  1\. Implement contact"; then
+	if grep -q "^  1\. Implement contact" <<<"$output"; then
 		checks_passed=$((checks_passed + 1))
 	fi
 
 	# Check 4: Current task has marker
-	if echo "$output" | grep -q "deal pipeline.*<-- (this task)"; then
+	if grep -q "deal pipeline.*<-- (this task)" <<<"$output"; then
 		checks_passed=$((checks_passed + 1))
 	fi
 
 	# Check 5: Has sibling warning
-	if echo "$output" | grep -q "sibling tasks"; then
+	if grep -q "sibling tasks" <<<"$output"; then
 		checks_passed=$((checks_passed + 1))
 	fi
 
@@ -753,7 +753,7 @@ test_format_lineage_no_current() {
 	output=$("$HELPER" format-lineage --parent "$parent" --children "$children" 2>/dev/null)
 
 	# Should NOT have the marker when --current is not specified
-	if echo "$output" | grep -q "<-- (this task)"; then
+	if grep -q "<-- (this task)" <<<"$output"; then
 		print_result "format-lineage: no marker without --current" 1 "Marker present when it shouldn't be"
 	else
 		print_result "format-lineage: no marker without --current" 0
@@ -768,7 +768,7 @@ test_format_lineage_string_array() {
 	local output
 	output=$("$HELPER" format-lineage --parent "$parent" --children "$children" --current 0 2>/dev/null)
 
-	if echo "$output" | grep -q "contacts module.*<-- (this task)"; then
+	if grep -q "contacts module.*<-- (this task)" <<<"$output"; then
 		print_result "format-lineage: works with string array" 0
 	else
 		print_result "format-lineage: works with string array" 1 "Output: $output"
@@ -780,7 +780,7 @@ test_format_lineage_missing_args() {
 	local output
 	output=$("$HELPER" format-lineage 2>&1) || true
 
-	if echo "$output" | grep -qi "usage\|error"; then
+	if grep -qi "usage\|error" <<<"$output"; then
 		print_result "format-lineage: missing args shows usage/error" 0
 	else
 		print_result "format-lineage: missing args shows usage/error" 1 "Expected error, got: $output"
@@ -856,7 +856,7 @@ test_has_subtasks_empty_id() {
 	local output
 	output=$("$HELPER" has-subtasks 2>&1) || true
 
-	if echo "$output" | grep -qi "usage\|error"; then
+	if grep -qi "usage\|error" <<<"$output"; then
 		print_result "has-subtasks: empty ID shows usage/error" 0
 	else
 		print_result "has-subtasks: empty ID shows usage/error" 1 "Expected error, got: $output"
@@ -872,7 +872,7 @@ test_help_command() {
 	local output
 	output=$("$HELPER" help 2>/dev/null)
 
-	if echo "$output" | grep -q "classify" && echo "$output" | grep -q "decompose" && echo "$output" | grep -q "format-lineage"; then
+	if grep -q "classify" <<<"$output" && grep -q "decompose" <<<"$output" && grep -q "format-lineage" <<<"$output"; then
 		print_result "help: shows all commands" 0
 	else
 		print_result "help: shows all commands" 1 "Missing commands in help output"
@@ -884,7 +884,7 @@ test_unknown_command() {
 	local output
 	output=$("$HELPER" nonexistent 2>&1) || true
 
-	if echo "$output" | grep -qi "unknown\|error"; then
+	if grep -qi "unknown\|error" <<<"$output"; then
 		print_result "unknown command: shows error" 0
 	else
 		print_result "unknown command: shows error" 1 "Expected error, got: $output"
@@ -897,7 +897,7 @@ test_no_args() {
 	output=$("$HELPER" 2>/dev/null)
 
 	# Should show help
-	if echo "$output" | grep -q "classify\|decompose\|format-lineage"; then
+	if grep -q "classify\|decompose\|format-lineage" <<<"$output"; then
 		print_result "no args: shows help" 0
 	else
 		print_result "no args: shows help" 1 "Expected help output"
@@ -942,7 +942,7 @@ test_e2e_classify_then_decompose() {
 			local lineage_output
 			lineage_output=$("$HELPER" format-lineage --parent "$desc" --children "$children_json" --current 0 2>/dev/null)
 
-			if echo "$lineage_output" | grep -q "PROJECT CONTEXT" && echo "$lineage_output" | grep -q "<-- (this task)"; then
+			if grep -q "PROJECT CONTEXT" <<<"$lineage_output" && grep -q "<-- (this task)" <<<"$lineage_output"; then
 				print_result "e2e: classify -> decompose -> format-lineage pipeline" 0
 			else
 				print_result "e2e: classify -> decompose -> format-lineage pipeline" 1 "Lineage formatting failed"

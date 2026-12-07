@@ -63,7 +63,7 @@ teardown_test_env() {
 
 reset_fixture() {
 	rm -f "$OPENCODE_DB_PATH"
-	rm -f "${IDLE_STATE_DIR}"/* 2>/dev/null || true
+	rm -f "${IDLE_STATE_DIR:?}"/* 2>/dev/null || true
 	return 0
 }
 

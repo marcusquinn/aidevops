@@ -338,7 +338,7 @@ _teardown_sandbox
 _setup_sandbox
 _write_state 0 closed
 out=$(bash "$HELPER" diagnose 2>&1 || true)
-if echo "$out" | grep -q '^finding: *HEALTHY$'; then
+if grep -q '^finding: *HEALTHY$' <<<"$out"; then
 	print_result "human output starts with 'finding: HEALTHY'" "PASS"
 else
 	print_result "human output starts with 'finding: HEALTHY'" "FAIL" "got: $out"
@@ -381,7 +381,7 @@ _teardown_sandbox
 # fall through to "Unknown subcommand".
 _setup_sandbox
 out=$(bash "$HELPER" diagnose 2>&1 || true)
-if echo "$out" | grep -q "^finding:"; then
+if grep -q "^finding:" <<<"$out"; then
 	print_result "main() dispatcher routes 'diagnose' to cmd_diagnose" "PASS"
 else
 	print_result "main() dispatcher routes 'diagnose' to cmd_diagnose" "FAIL" "got: $out"
@@ -390,7 +390,7 @@ _teardown_sandbox
 
 # --- Test 15: help text mentions diagnose ---
 out=$(bash "$HELPER" help 2>&1 || true)
-if echo "$out" | grep -q 'diagnose \[--json\]'; then
+if grep -q 'diagnose \[--json\]' <<<"$out"; then
 	print_result "help text documents diagnose subcommand" "PASS"
 else
 	print_result "help text documents diagnose subcommand" "FAIL"

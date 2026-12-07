@@ -86,9 +86,9 @@ classify_pr() {
 	fi
 
 	local range_syntax=""
-	if echo "$pr_title" | grep -qE '^t[0-9]+\.\.t[0-9]+'; then
+	if grep -qE '^t[0-9]+\.\.t[0-9]+' <<<"$pr_title"; then
 		range_syntax="true"
-	elif echo "$pr_title" | grep -qE '^t[0-9]+,[[:space:]]*t[0-9]+'; then
+	elif grep -qE '^t[0-9]+,[[:space:]]*t[0-9]+' <<<"$pr_title"; then
 		range_syntax="true"
 	fi
 

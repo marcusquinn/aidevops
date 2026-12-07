@@ -138,7 +138,7 @@ test_pulse_plist_keepalive_dict() {
 
 	# Inline grep-based check (avoids plutil dependency for cross-platform CI).
 	local rc=0
-	if ! grep -A 3 "<key>KeepAlive</key>" "$plist" | grep -q "<key>SuccessfulExit</key>"; then
+	if ! grep -q "<key>SuccessfulExit</key>" < <(grep -A 3 "<key>KeepAlive</key>" "$plist"); then
 		rc=1
 	fi
 	print_result "test_pulse_plist_keepalive_dict" "$rc" \
@@ -195,7 +195,7 @@ test_watchdog_plist_start_interval() {
 	_render_watchdog_plist "$plist"
 	local rc=0
 	# StartInterval should be 60 seconds.
-	if ! grep -B 1 "<integer>60</integer>" "$plist" | grep -q "StartInterval"; then
+	if ! grep -q "StartInterval" < <(grep -B 1 "<integer>60</integer>" "$plist"); then
 		rc=1
 	fi
 	print_result "test_watchdog_plist_start_interval" "$rc" \

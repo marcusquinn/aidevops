@@ -103,15 +103,15 @@ test_pre_commit_no_slow_checks() {
 	body=$(sed -n '/^main_pre_commit()/,/^}/p' "$hook_file")
 
 	local rc=0
-	if echo "$body" | grep -q 'check_secrets'; then
+	if grep -q 'check_secrets' <<<"$body"; then
 		print_result "pre-commit path excludes check_secrets" 1 "check_secrets found in main_pre_commit"
 		rc=1
 	fi
-	if echo "$body" | grep -q 'check_quality_standards'; then
+	if grep -q 'check_quality_standards' <<<"$body"; then
 		print_result "pre-commit path excludes check_quality_standards" 1 "check_quality_standards found in main_pre_commit"
 		rc=1
 	fi
-	if echo "$body" | grep -q 'coderabbit'; then
+	if grep -q 'coderabbit' <<<"$body"; then
 		print_result "pre-commit path excludes CodeRabbit" 1 "coderabbit found in main_pre_commit"
 		rc=1
 	fi
@@ -131,11 +131,11 @@ test_pre_push_has_slow_checks() {
 	body=$(sed -n '/^main_pre_push()/,/^}/p' "$hook_file")
 
 	local rc=0
-	if ! echo "$body" | grep -q 'check_secrets'; then
+	if ! grep -q 'check_secrets' <<<"$body"; then
 		print_result "pre-push path includes check_secrets" 1
 		rc=1
 	fi
-	if ! echo "$body" | grep -q 'check_quality_standards'; then
+	if ! grep -q 'check_quality_standards' <<<"$body"; then
 		print_result "pre-push path includes check_quality_standards" 1
 		rc=1
 	fi
@@ -154,19 +154,19 @@ test_pre_commit_has_fast_checks() {
 	body=$(sed -n '/^main_pre_commit()/,/^}/p' "$hook_file")
 
 	local rc=0
-	if ! echo "$body" | grep -q 'validate_duplicate_task_ids'; then
+	if ! grep -q 'validate_duplicate_task_ids' <<<"$body"; then
 		print_result "pre-commit has validate_duplicate_task_ids" 1
 		rc=1
 	fi
-	if ! echo "$body" | grep -q 'validate_repo_root_files'; then
+	if ! grep -q 'validate_repo_root_files' <<<"$body"; then
 		print_result "pre-commit has validate_repo_root_files" 1
 		rc=1
 	fi
-	if ! echo "$body" | grep -q 'run_shellcheck'; then
+	if ! grep -q 'run_shellcheck' <<<"$body"; then
 		print_result "pre-commit has run_shellcheck" 1
 		rc=1
 	fi
-	if ! echo "$body" | grep -q 'validate_return_statements'; then
+	if ! grep -q 'validate_return_statements' <<<"$body"; then
 		print_result "pre-commit has validate_return_statements" 1
 		rc=1
 	fi

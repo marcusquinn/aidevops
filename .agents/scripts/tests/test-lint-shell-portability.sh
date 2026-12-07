@@ -64,7 +64,7 @@ _assert_flagged() {
 	# pipelines under `pipefail`. Capture to variable then grep.
 	local output
 	output=$(bash "$SCANNER" "$fixture" --summary 2>/dev/null) || true
-	if echo "$output" | grep -q 'violation'; then
+	if grep -q 'violation' <<<"$output"; then
 		_pass "scanner flags: $desc"
 	else
 		_fail "scanner should flag but did not: $desc"
@@ -78,7 +78,7 @@ _assert_clean() {
 	local fixture="$2"
 	local output
 	output=$(bash "$SCANNER" "$fixture" --summary 2>/dev/null) || true
-	if echo "$output" | grep -q 'clean'; then
+	if grep -q 'clean' <<<"$output"; then
 		_pass "scanner passes: $desc"
 	else
 		_fail "scanner should pass but flagged: $desc"
@@ -92,8 +92,8 @@ _assert_detailed_output_and_exit_codes() {
 	local output status=0
 	output=$(bash "$SCANNER" "$fixture" 2>/dev/null) || status=$?
 	if [[ "$status" -eq 1 ]] &&
-		printf '%s\n' "$output" | grep -qF "${fixture}:2: unguarded getent [linux-only]" &&
-		printf '%s\n' "$output" | grep -qF "${fixture}:3: unguarded codesign [macos-only]"; then
+		grep -qF "${fixture}:2: unguarded getent [linux-only]" <<<"$output" &&
+		grep -qF "${fixture}:3: unguarded codesign [macos-only]" <<<"$output"; then
 		_pass "scanner preserves detailed file:line diagnostics and exit 1"
 	else
 		_fail "scanner detailed diagnostics or exit code changed"

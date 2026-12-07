@@ -144,7 +144,7 @@ test_canary_prints_checkpoint() {
 	rc=$?
 	rm -rf "$sandbox"
 
-	if printf '%s' "$output" | grep -q "^canary: ok"; then
+	if grep -q "^canary: ok" <<<"$output"; then
 		print_result "--canary prints 'canary: ok' checkpoint" 0
 		return 0
 	fi

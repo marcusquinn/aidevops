@@ -150,7 +150,7 @@ test_safe_to_drop() {
 	output=$(cmd_audit "$test_repo" 2>&1)
 
 	local result=1
-	if echo "$output" | grep -q "safe-to-drop"; then
+	if grep -q "safe-to-drop" <<<"$output"; then
 		result=0
 	fi
 
@@ -186,7 +186,7 @@ test_needs_review() {
 	output=$(cmd_audit "$test_repo" 2>&1)
 
 	local result=1
-	if echo "$output" | grep -q "needs-review"; then
+	if grep -q "needs-review" <<<"$output"; then
 		result=0
 	fi
 
@@ -213,7 +213,7 @@ test_untracked_only_stash_is_preserved() {
 
 	local result=1
 	if [[ "$audit_output" == *"needs-review"* ]] &&
-		git -C "$test_repo" stash list | grep -q "Untracked-only stash"; then
+		grep -q "Untracked-only stash" < <(git -C "$test_repo" stash list); then
 		result=0
 	fi
 
@@ -288,7 +288,7 @@ test_list() {
 	output=$(cmd_list "$test_repo" 2>&1)
 
 	local result=1
-	if echo "$output" | grep -q "Test stash"; then
+	if grep -q "Test stash" <<<"$output"; then
 		result=0
 	fi
 
@@ -354,7 +354,7 @@ test_no_stashes() {
 	output=$(cmd_audit "$test_repo" 2>&1)
 
 	local result=1
-	if echo "$output" | grep -q "No stashes found"; then
+	if grep -q "No stashes found" <<<"$output"; then
 		result=0
 	fi
 
@@ -375,7 +375,7 @@ test_help() {
 	output=$(show_help 2>&1)
 
 	local result=1
-	if echo "$output" | grep -q "Usage:"; then
+	if grep -q "Usage:" <<<"$output"; then
 		result=0
 	fi
 
@@ -394,7 +394,7 @@ test_invalid_repo() {
 	output=$(cmd_audit /nonexistent/path 2>&1 || true)
 
 	local result=1
-	if echo "$output" | grep -q "does not exist"; then
+	if grep -q "does not exist" <<<"$output"; then
 		result=0
 	fi
 

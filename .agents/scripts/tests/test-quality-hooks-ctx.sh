@@ -72,7 +72,7 @@ test_structural_ctx_has_required_fields() {
 	local missing=""
 	local field
 	for field in "qualityLogPath" "detailLogPath" "detailMaxBytes" "logsDir" "scriptsDir"; do
-		if ! printf '%s\n' "$fn_src" | grep -qE "\b${field}\b"; then
+		if ! grep -qE "\b${field}\b" <<<"$fn_src"; then
 			missing="${missing:+${missing}, }${field}"
 		fi
 	done

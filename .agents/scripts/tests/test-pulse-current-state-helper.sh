@@ -274,9 +274,9 @@ if grep -Eq '/private/path|develop SHA|private-sha' "$json_output"; then
 	printf 'FAIL canonical reconciliation projection exposes raw diagnostic context\n' >&2
 	exit 1
 fi
-sqlite3 "$AIDEVOPS_OBS_DB_OVERRIDE" "SELECT COUNT(*) FROM runtime_events WHERE subject_id='pulse:current' AND event_type IN ('state.snapshot','state.delta');" | grep -Eq '^[12]$'
-sqlite3 "$AIDEVOPS_OBS_DB_OVERRIDE" "SELECT payload_json FROM runtime_events WHERE subject_id='pulse:current' ORDER BY id LIMIT 1;" | grep -q 'review_thread_attention_count'
-if sqlite3 "$AIDEVOPS_OBS_DB_OVERRIDE" "SELECT payload_json FROM runtime_events WHERE subject_id='pulse:current';" | grep -Eq 'marcusquinn/aidevops|owner-repo|state_file|wrapper_activity'; then
+grep -Eq '^[12]$' < <(sqlite3 "$AIDEVOPS_OBS_DB_OVERRIDE" "SELECT COUNT(*) FROM runtime_events WHERE subject_id='pulse:current' AND event_type IN ('state.snapshot','state.delta');")
+grep -q 'review_thread_attention_count' < <(sqlite3 "$AIDEVOPS_OBS_DB_OVERRIDE" "SELECT payload_json FROM runtime_events WHERE subject_id='pulse:current' ORDER BY id LIMIT 1;")
+if grep -Eq 'marcusquinn/aidevops|owner-repo|state_file|wrapper_activity' < <(sqlite3 "$AIDEVOPS_OBS_DB_OVERRIDE" "SELECT payload_json FROM runtime_events WHERE subject_id='pulse:current';"); then
 	printf 'FAIL runtime state contains private or prose projection fields\n' >&2
 	exit 1
 fi

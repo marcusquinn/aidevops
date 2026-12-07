@@ -156,7 +156,7 @@ test_degrades_when_helper_missing() {
 		return 0
 	fi
 
-	if echo "$output" | grep -qi 'not found'; then
+	if grep -qi 'not found' <<<"$output"; then
 		print_result "prefetch_ci_failures emits 'not found' message when helper missing" 0
 	else
 		print_result "prefetch_ci_failures emits 'not found' message when helper missing" 1 \
@@ -209,7 +209,7 @@ MOCK
 		return 0
 	fi
 
-	if echo "$output" | grep -qi 'mismatch\|compatibility'; then
+	if grep -qi 'mismatch\|compatibility' <<<"$output"; then
 		print_result "compatibility guard emits warning on contract drift" 0
 	else
 		print_result "compatibility guard emits warning on contract drift" 1 \

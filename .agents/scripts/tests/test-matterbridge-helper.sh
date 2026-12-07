@@ -91,7 +91,7 @@ test_help_output() {
 	local output
 	output="$(bash "$HELPER" help 2>&1)" || true
 
-	if echo "$output" | grep -q "matterbridge-helper.sh"; then
+	if grep -q "matterbridge-helper.sh" <<<"$output"; then
 		print_result "help: shows usage header" 0
 	else
 		print_result "help: shows usage header" 1 "Expected 'matterbridge-helper.sh' in output"

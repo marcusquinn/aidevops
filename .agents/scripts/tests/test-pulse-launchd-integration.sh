@@ -28,7 +28,7 @@ fail() {
 }
 
 fixture_disabled() {
-	if launchctl print-disabled "$FIXTURE_DOMAIN" 2>/dev/null | tr -d '[:space:]' | grep -Fq "\"${FIXTURE_LABEL}\"=>true"; then
+	if grep -Fq "\"${FIXTURE_LABEL}\"=>true" < <(launchctl print-disabled "$FIXTURE_DOMAIN" 2>/dev/null | tr -d '[:space:]'); then
 		return 0
 	fi
 	return 1

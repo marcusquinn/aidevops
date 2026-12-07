@@ -38,7 +38,7 @@ source "${REPO_ROOT}/scripts/setup/_complexity_guard.sh"
 privacy_output=$(setup_privacy_guard)
 complexity_output=$(setup_complexity_guard)
 
-printf '%s\n' "$privacy_output" | grep -q 'Privacy guard: ok=1 conflict=0 skip=0 err=0'
-printf '%s\n' "$complexity_output" | grep -q 'Complexity guard: ok=1 conflict=0 skip=0 err=0'
+grep -q 'Privacy guard: ok=1 conflict=0 skip=0 err=0' <<<"$privacy_output"
+grep -q 'Complexity guard: ok=1 conflict=0 skip=0 err=0' <<<"$complexity_output"
 
 printf 'PASS setup-guard-install-summary\n'

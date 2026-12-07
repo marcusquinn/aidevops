@@ -152,7 +152,7 @@ assert_eq "confirmed verdict is cached after recovery" "0" "$rc"
 assert_eq "recovery used exactly two API calls" "2" "$LOOKUP_CALLS"
 
 # Two consecutive failures: served from cache afterwards (max 2 calls).
-rm -f "${AIDEVOPS_PULSE_AUTHOR_PERMISSION_CACHE_DIR}"/*
+rm -f "${AIDEVOPS_PULSE_AUTHOR_PERMISSION_CACHE_DIR:?}"/*
 LOOKUP_CALLS=0
 LOOKUP_SEQUENCE=(fail fail ok)
 for _i in 1 2 3 4; do

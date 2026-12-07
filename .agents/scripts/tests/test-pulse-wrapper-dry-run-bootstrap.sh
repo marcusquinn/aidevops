@@ -145,7 +145,7 @@ test_dry_run_prints_ok_line() {
 	rc=$?
 	rm -rf "$sandbox"
 
-	if printf '%s' "$output" | grep -q "^dry-run: ok"; then
+	if grep -q "^dry-run: ok" <<<"$output"; then
 		print_result "--dry-run prints 'dry-run: ok' confirmation line" 0
 		return 0
 	fi

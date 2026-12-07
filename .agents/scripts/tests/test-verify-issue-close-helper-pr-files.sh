@@ -130,7 +130,7 @@ assert_check_passes() {
 
 	local output
 	if output=$(bash "$HELPER_PATH" check "$issue_number" "$pr_number" owner/repo 2>&1); then
-		if printf '%s' "$output" | grep -q 'VERIFIED: PR'; then
+		if grep -q 'VERIFIED: PR' <<<"$output"; then
 			PASS=$((PASS + 1))
 			printf 'PASS: %s\n' "$label"
 		else
@@ -153,7 +153,7 @@ assert_check_rejects() {
 	if output=$(bash "$HELPER_PATH" check "$issue_number" "$pr_number" owner/repo 2>&1); then
 		FAIL=$((FAIL + 1))
 		printf 'FAIL: %s — helper accepted unsafe overlap\n%s\n' "$label" "$output"
-	elif printf '%s' "$output" | grep -q 'REJECTED: PR'; then
+	elif grep -q 'REJECTED: PR' <<<"$output"; then
 		PASS=$((PASS + 1))
 		printf 'PASS: %s\n' "$label"
 	else
@@ -170,7 +170,7 @@ assert_extract_excludes() {
 
 	local output
 	output=$(bash "$HELPER_PATH" extract-paths "$issue_number" owner/repo 2>&1)
-	if printf '%s' "$output" | grep -qF "$unexpected_path"; then
+	if grep -qF "$unexpected_path" < <(printf '%s' "$output"); then
 		FAIL=$((FAIL + 1))
 		printf 'FAIL: %s — extracted metadata path %s\n%s\n' "$label" "$unexpected_path" "$output"
 	else
@@ -187,7 +187,7 @@ assert_check_skips_no_paths() {
 
 	local output
 	if output=$(bash "$HELPER_PATH" check "$issue_number" "$pr_number" owner/repo 2>&1) &&
-		printf '%s' "$output" | grep -q 'WARN: no file paths found'; then
+		grep -q 'WARN: no file paths found' <<<"$output"; then
 		PASS=$((PASS + 1))
 		printf 'PASS: %s\n' "$label"
 	else

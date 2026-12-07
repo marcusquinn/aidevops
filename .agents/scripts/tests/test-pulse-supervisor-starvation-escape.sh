@@ -105,7 +105,7 @@ reset_case() {
 	local attempt_age="$1"
 	local now_epoch=""
 	now_epoch=$(date +%s)
-	rm -f "${PULSE_DIR}"/* "$LOGFILE"
+	rm -f "${PULSE_DIR:?}"/* "$LOGFILE"
 	printf '%s\n' "$((now_epoch - attempt_age))" >"${PULSE_DIR}/last_llm_attempt_epoch"
 	printf '%s\n' "$((now_epoch - attempt_age))" >"${PULSE_DIR}/last_llm_success_epoch"
 	# Daily sweep completed recently and the backlog snapshot is fresh, so only

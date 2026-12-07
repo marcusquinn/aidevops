@@ -96,10 +96,10 @@ last_call=$(tail -1 "$GH_RECORD_FILE" 2>/dev/null || echo "")
 #                 --add-label origin:worker
 #                 --remove-label origin:interactive
 #                 --remove-label origin:worker-takeover
-if echo "$last_call" | grep -q 'issue edit 100' &&
-	echo "$last_call" | grep -q -- '--add-label origin:worker' &&
-	echo "$last_call" | grep -q -- '--remove-label origin:interactive' &&
-	echo "$last_call" | grep -q -- '--remove-label origin:worker-takeover'; then
+if grep -q 'issue edit 100' <<<"$last_call" &&
+	grep -q -- '--add-label origin:worker' <<<"$last_call" &&
+	grep -q -- '--remove-label origin:interactive' <<<"$last_call" &&
+	grep -q -- '--remove-label origin:worker-takeover' <<<"$last_call"; then
 	print_result "set_origin_label worker: adds worker, removes interactive+takeover" 0
 else
 	print_result "set_origin_label worker: adds worker, removes interactive+takeover" 1 \
@@ -113,10 +113,10 @@ fi
 set_origin_label 200 "owner/repo" "interactive" >/dev/null 2>&1
 last_call=$(tail -1 "$GH_RECORD_FILE" 2>/dev/null || echo "")
 
-if echo "$last_call" | grep -q 'issue edit 200' &&
-	echo "$last_call" | grep -q -- '--add-label origin:interactive' &&
-	echo "$last_call" | grep -q -- '--remove-label origin:worker[^-]' &&
-	echo "$last_call" | grep -q -- '--remove-label origin:worker-takeover'; then
+if grep -q 'issue edit 200' <<<"$last_call" &&
+	grep -q -- '--add-label origin:interactive' <<<"$last_call" &&
+	grep -q -- '--remove-label origin:worker[^-]' <<<"$last_call" &&
+	grep -q -- '--remove-label origin:worker-takeover' <<<"$last_call"; then
 	print_result "set_origin_label interactive: adds interactive, removes worker+takeover" 0
 else
 	print_result "set_origin_label interactive: adds interactive, removes worker+takeover" 1 \
@@ -130,10 +130,10 @@ fi
 set_origin_label 300 "owner/repo" "worker-takeover" >/dev/null 2>&1
 last_call=$(tail -1 "$GH_RECORD_FILE" 2>/dev/null || echo "")
 
-if echo "$last_call" | grep -q 'issue edit 300' &&
-	echo "$last_call" | grep -q -- '--add-label origin:worker-takeover' &&
-	echo "$last_call" | grep -q -- '--remove-label origin:interactive' &&
-	echo "$last_call" | grep -q -- '--remove-label origin:worker[^-]'; then
+if grep -q 'issue edit 300' <<<"$last_call" &&
+	grep -q -- '--add-label origin:worker-takeover' <<<"$last_call" &&
+	grep -q -- '--remove-label origin:interactive' <<<"$last_call" &&
+	grep -q -- '--remove-label origin:worker[^-]' <<<"$last_call"; then
 	print_result "set_origin_label worker-takeover: adds takeover, removes interactive+worker" 0
 else
 	print_result "set_origin_label worker-takeover: adds takeover, removes interactive+worker" 1 \
@@ -170,7 +170,7 @@ fi
 set_origin_label 500 "owner/repo" "worker" --pr >/dev/null 2>&1
 last_call=$(tail -1 "$GH_RECORD_FILE" 2>/dev/null || echo "")
 
-if echo "$last_call" | grep -q 'pr edit 500'; then
+if grep -q 'pr edit 500' <<<"$last_call"; then
 	print_result "set_origin_label --pr: routes to gh pr edit" 0
 else
 	print_result "set_origin_label --pr: routes to gh pr edit" 1 \
@@ -185,8 +185,8 @@ set_origin_label 600 "owner/repo" "interactive" \
 	--add-assignee "testuser" --add-label "bug" >/dev/null 2>&1
 last_call=$(tail -1 "$GH_RECORD_FILE" 2>/dev/null || echo "")
 
-if echo "$last_call" | grep -q -- '--add-assignee testuser' &&
-	echo "$last_call" | grep -q -- '--add-label bug'; then
+if grep -q -- '--add-assignee testuser' <<<"$last_call" &&
+	grep -q -- '--add-label bug' <<<"$last_call"; then
 	print_result "set_origin_label passes through extra flags" 0
 else
 	print_result "set_origin_label passes through extra flags" 1 \
@@ -202,8 +202,8 @@ set_origin_label 700 "owner/repo" "worker" >/dev/null 2>&1
 
 # Last call should be the worker one
 last_call=$(grep 'issue edit 700' "$GH_RECORD_FILE" | tail -1)
-if echo "$last_call" | grep -q -- '--add-label origin:worker' &&
-	echo "$last_call" | grep -q -- '--remove-label origin:interactive'; then
+if grep -q -- '--add-label origin:worker' <<<"$last_call" &&
+	grep -q -- '--remove-label origin:interactive' <<<"$last_call"; then
 	print_result "back-to-back flip: interactive→worker produces correct final call" 0
 else
 	print_result "back-to-back flip: interactive→worker produces correct final call" 1 \
