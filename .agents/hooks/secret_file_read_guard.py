@@ -41,6 +41,12 @@ TRACKED_SOURCE_EXTENSION_RE = re.compile(
     r"\.(sh|bash|zsh|mjs|cjs|js|jsx|ts|tsx|mts|cts|py|md|php|rb|go|rs|java|kt|swift|c|h|cc|cpp|hpp|cs|lua|pl|vue|svelte)$",
     re.IGNORECASE,
 )
+# GH#41860: secretlint's own scanner config/ignore files contain "secret" in
+# the tool name, not credentials. Keep identical to quality-hooks-secret-read.mjs.
+TRACKED_SCANNER_CONFIG_BASENAME_RE = re.compile(
+    r"^\.secretlint(rc(\.(json|ya?ml|c?js|mjs))?|ignore)$",
+    re.IGNORECASE,
+)
 GIT_ENV_OVERRIDES = (
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -75,7 +81,10 @@ def is_tracked_source_with_loose_secret_name(path: str) -> bool:
 def _has_loose_secret_source_name(absolute: str) -> bool:
     base = os.path.basename(absolute)
     loose_only = bool(LOOSE_SECRET_BASENAME_RE.search(base)) and not STRONG_SECRET_HINT_RE.search(base)
-    source_outside_stores = bool(TRACKED_SOURCE_EXTENSION_RE.search(base)) and not SECRET_PATH_RE.search(absolute)
+    allowed_name = bool(
+        TRACKED_SOURCE_EXTENSION_RE.search(base) or TRACKED_SCANNER_CONFIG_BASENAME_RE.search(base)
+    )
+    source_outside_stores = allowed_name and not SECRET_PATH_RE.search(absolute)
     return loose_only and source_outside_stores
 
 
