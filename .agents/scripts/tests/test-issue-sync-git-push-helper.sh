@@ -105,7 +105,7 @@ test_rebase_conflict_neutralizes_cleanly() {
 	git -C "$other_dir" push origin main >/dev/null
 
 	if (cd "$work_dir" && bash "$HELPER" push-todo main 2 >/tmp/issue-sync-conflict.log 2>&1); then
-		if git -C "$work_dir" diff --quiet && ! git -C "$work_dir" status --porcelain | grep -q '^UU'; then
+		if git -C "$work_dir" diff --quiet && ! grep -q '^UU' < <(git -C "$work_dir" status --porcelain); then
 			pass "rebase conflict exits neutral with clean index"
 		else
 			fail "rebase conflict exits neutral with clean index"
@@ -976,7 +976,7 @@ test_shallow_publication_target() {
 		"$TMP/target-${target_branch}-head" "$TMP/target-${target_branch}-title" "$output_file" 1 \
 		"fixture-token" "" "" "" "$target_branch" || rc=$?
 	if [[ "$target_branch" == "develop" ]]; then
-		if [[ "$rc" -eq 0 ]] && git --git-dir="$origin_dir" show develop:TODO.md | grep -q 't9004 development-only projection'; then
+		if [[ "$rc" -eq 0 ]] && grep -q 't9004 development-only projection' < <(git --git-dir="$origin_dir" show develop:TODO.md); then
 			pass "shallow develop checkout publishes to develop"
 		else
 			fail "shallow develop checkout publishes to develop"

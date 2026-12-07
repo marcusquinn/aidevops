@@ -277,7 +277,7 @@ test_case_d_noninteractive_warns() {
 	PATH="$saved_path"
 
 	local has_warn=false
-	if printf '%s' "$stderr_output" | grep -q '\[claim-task-id\] WARN: similar issue or PR found:'; then
+	if grep -q '\[claim-task-id\] WARN: similar issue or PR found:' <<<"$stderr_output"; then
 		has_warn=true
 	fi
 

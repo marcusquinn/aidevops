@@ -27,7 +27,7 @@ fail() {
 expect_reference() {
 	local body="$1"
 	local description="$2"
-	if printf '%s\n' "$body" | grep -qiE '(closes|fixes|resolves|for|ref)[[:space:]]+#[0-9]+'; then
+	if grep -qiE '(closes|fixes|resolves|for|ref)[[:space:]]+#[0-9]+' <<<"$body"; then
 		pass "$description"
 	else
 		fail "$description"
@@ -38,7 +38,7 @@ expect_reference() {
 expect_no_reference() {
 	local body="$1"
 	local description="$2"
-	if printf '%s\n' "$body" | grep -qiE '(closes|fixes|resolves|for|ref)[[:space:]]+#[0-9]+'; then
+	if grep -qiE '(closes|fixes|resolves|for|ref)[[:space:]]+#[0-9]+' <<<"$body"; then
 		fail "$description"
 	else
 		pass "$description"

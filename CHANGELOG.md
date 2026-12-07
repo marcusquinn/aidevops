@@ -10,6 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.345] - 2026-12-07
+
+### Changed
+
+- Maintenance: mark t19596 complete (pr:#41740 completed:2026-12-07) (#41866)
+
+### Fixed
+
+- strip task/issue prefix from commit subject in commitlint repos (#41881)
+- clear ShellCheck 0.12 warnings in .agents/scripts batch 1 (add-skill … matterbridge) (#41871)
+- screen inherited git config env by key for git init (GH#41768) (#41771)
+- shrink worker idle windows under disk/quota pressure (GH#41728) (#41869)
+
 ## [3.39.344] - 2026-12-07
 
 ### Changed

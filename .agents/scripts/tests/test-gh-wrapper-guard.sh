@@ -79,7 +79,7 @@ trap 'rm -rf "$TMPDIR_FIX" "$TMPGIT"' EXIT
 )
 
 output=$(cd "$TMPGIT" && bash "$GUARD" check-full 2>&1) && rc=0 || rc=$?
-if [[ "$rc" -ne 0 ]] && echo "$output" | grep -q "gh issue create"; then
+if [[ "$rc" -ne 0 ]] && grep -q "gh issue create" <<<"$output"; then
 	_pass "check-full detects raw 'gh issue create'"
 else
 	_fail "check-full should detect raw 'gh issue create'" "rc=$rc output=$output"
@@ -98,7 +98,7 @@ FIXTURE
 (cd "$TMPGIT" && git add -A && git commit -q -m "add pr violation")
 
 output=$(cd "$TMPGIT" && bash "$GUARD" check-full 2>&1) && rc=0 || rc=$?
-if [[ "$rc" -ne 0 ]] && echo "$output" | grep -q "gh pr create"; then
+if [[ "$rc" -ne 0 ]] && grep -q "gh pr create" <<<"$output"; then
 	_pass "check-full detects raw 'gh pr create'"
 else
 	_fail "check-full should detect raw 'gh pr create'" "rc=$rc output=$output"
@@ -250,7 +250,7 @@ rm -f "$TMPGIT/.agents/scripts/test-bypass.sh"
 (cd "$TMPGIT" && git add -A && git commit -q -m "subshell violation")
 
 output=$(cd "$TMPGIT" && bash "$GUARD" check-full 2>&1) && rc=0 || rc=$?
-if [[ "$rc" -ne 0 ]] && echo "$output" | grep -q "gh issue create"; then
+if [[ "$rc" -ne 0 ]] && grep -q "gh issue create" <<<"$output"; then
 	_pass "check-full detects subshell \$(gh issue create ...) calls"
 else
 	_fail "check-full should detect subshell calls" "rc=$rc output=$output"
@@ -282,7 +282,7 @@ FIXTURE
 (cd "$TMPGIT" && git add -A && git commit -q -m "add violation")
 
 output=$(cd "$TMPGIT" && bash "$GUARD" check --base "$base_sha" 2>&1) && rc=0 || rc=$?
-if [[ "$rc" -ne 0 ]] && echo "$output" | grep -q "gh issue create"; then
+if [[ "$rc" -ne 0 ]] && grep -q "gh issue create" <<<"$output"; then
 	_pass "check --base detects violations in diff"
 else
 	_fail "check --base should detect violations in diff" "rc=$rc output=$output"

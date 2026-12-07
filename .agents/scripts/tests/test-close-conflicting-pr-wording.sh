@@ -325,10 +325,10 @@ test_wording_with_squash_merge_pr_number() {
 	body=$(cat "$CAPTURED_COMMENT_FILE")
 
 	local result=0
-	if ! printf '%s' "$body" | grep -q "has already landed on develop (via PR #18480)"; then
+	if ! grep -q "has already landed on develop (via PR #18480)" <<<"$body"; then
 		result=1
 	fi
-	if printf '%s' "$body" | grep -q "committed directly to main"; then
+	if grep -q "committed directly to main" <<<"$body"; then
 		result=1
 	fi
 
@@ -357,13 +357,13 @@ test_wording_without_pr_number_fallback() {
 	body=$(cat "$CAPTURED_COMMENT_FILE")
 
 	local result=0
-	if ! printf '%s' "$body" | grep -q "has already landed on develop,"; then
+	if ! grep -q "has already landed on develop," <<<"$body"; then
 		result=1
 	fi
-	if printf '%s' "$body" | grep -q "(via PR #"; then
+	if grep -q "(via PR #" <<<"$body"; then
 		result=1
 	fi
-	if printf '%s' "$body" | grep -q "committed directly to main"; then
+	if grep -q "committed directly to main" <<<"$body"; then
 		result=1
 	fi
 
@@ -392,13 +392,13 @@ test_no_match_uses_fallback_message() {
 	body=$(cat "$CAPTURED_COMMENT_FILE")
 
 	local result=0
-	if printf '%s' "$body" | grep -q "landed on develop"; then
+	if grep -q "landed on develop" <<<"$body"; then
 		result=1
 	fi
-	if printf '%s' "$body" | grep -q "committed directly to main"; then
+	if grep -q "committed directly to main" <<<"$body"; then
 		result=1
 	fi
-	if ! printf '%s' "$body" | grep -q "merge conflicts"; then
+	if ! grep -q "merge conflicts" <<<"$body"; then
 		result=1
 	fi
 
@@ -468,7 +468,7 @@ test_close_when_matching_commit_overlaps_implementation_files() {
 	if [[ ! -s "$CAPTURED_COMMENT_FILE" ]]; then
 		result=1
 	fi
-	if ! printf '%s' "$body" | grep -q "has already landed on develop (via PR #18999)"; then
+	if ! grep -q "has already landed on develop (via PR #18999)" <<<"$body"; then
 		result=1
 	fi
 
@@ -607,7 +607,7 @@ test_close_for_worker_origin_pr() {
 		# check the comment has the expected text
 		local body
 		body=$(cat "$CAPTURED_COMMENT_FILE" 2>/dev/null || true)
-		if ! printf '%s' "$body" | grep -q "merge conflicts"; then
+		if ! grep -q "merge conflicts" <<<"$body"; then
 			result=1
 		fi
 	fi

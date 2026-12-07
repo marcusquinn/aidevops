@@ -401,7 +401,7 @@ failed_claim_out=$(STUB_GH_EDIT_FAILS=1 \
 	_isc_cmd_claim 31317 testowner/testrepo --worktree /tmp/wt-failed 2>&1)
 failed_claim_rc=$?
 if [[ $failed_claim_rc -ne 0 && ! -f "$FAILED_CLAIM_STAMP" ]] &&
-	printf '%s' "$failed_claim_out" | grep -q 'ownership transition failed.*no stamp written'; then
+	grep -q 'ownership transition failed.*no stamp written' < <(printf '%s' "$failed_claim_out"); then
 	print_result "GH#31317: failed new claim propagates from conditional caller without a stamp" 0
 else
 	print_result "GH#31317: failed new claim propagates from conditional caller without a stamp" 1 \
@@ -508,7 +508,7 @@ _isc_cmd_claim 18739 testowner/testrepo --worktree /tmp/wt-fake >/dev/null 2>&1
 status_out=$(_isc_cmd_status 2>&1)
 status_rc=$?
 
-if [[ $status_rc -eq 0 ]] && printf '%s' "$status_out" | grep -q '#18738' && printf '%s' "$status_out" | grep -q '#18739'; then
+if [[ $status_rc -eq 0 ]] && grep -q '#18738' <<<"$status_out" && grep -q '#18739' <<<"$status_out"; then
 	print_result "status lists active claims" 0
 else
 	print_result "status lists active claims" 1 "(rc=$status_rc, out=${status_out:0:100})"
@@ -549,7 +549,7 @@ jq -n '{
 scan_out=$(_isc_cmd_scan_stale --no-auto-release 2>&1)
 scan_rc=$?
 
-if [[ $scan_rc -eq 0 ]] && printf '%s' "$scan_out" | grep -q '#77701' && ! printf '%s' "$scan_out" | grep -q '#77702'; then
+if [[ $scan_rc -eq 0 ]] && grep -q '#77701' <<<"$scan_out" && ! grep -q '#77702' <<<"$scan_out"; then
 	print_result "scan-stale flags dead-PID + missing-worktree, ignores cross-host" 0
 else
 	print_result "scan-stale flags dead-PID + missing-worktree, ignores cross-host" 1 "(rc=$scan_rc, out=${scan_out:0:200})"
@@ -573,10 +573,10 @@ api_only_release_rc=$?
 api_only_log=$(cat "$STUB_LOG")
 
 if [[ $api_only_claim_rc -eq 0 && $api_only_release_rc -eq 0 && ! -f "$api_only_stamp" ]] &&
-	printf '%s' "$api_only_log" | grep -q 'gh auth status' &&
-	printf '%s' "$api_only_log" | grep -q 'gh api user --jq .login' &&
-	printf '%s' "$api_only_log" | grep -q 'issue edit 88887 .*--add-assignee testuser' &&
-	printf '%s' "$api_only_log" | grep -q 'issue edit 88887 .*--remove-assignee testuser' &&
+	grep -q 'gh auth status' <<<"$api_only_log" &&
+	grep -q 'gh api user --jq .login' <<<"$api_only_log" &&
+	grep -q 'issue edit 88887 .*--add-assignee testuser' < <(printf '%s' "$api_only_log") &&
+	grep -q 'issue edit 88887 .*--remove-assignee testuser' < <(printf '%s' "$api_only_log") &&
 	[[ "${api_only_claim_out}${api_only_release_out}" != *"offline"* ]]; then
 	print_result "GH#29149 API token fallback claims and releases with unassignment" 0
 else
@@ -600,10 +600,10 @@ offline_log=$(cat "$STUB_LOG")
 offline_stamp="${claim_dir}/offline-repo-88888.json"
 
 if [[ $offline_rc -eq 0 && ! -f "$offline_stamp" ]] &&
-	printf '%s' "$offline_out" | grep -q 'offline' &&
-	printf '%s' "$offline_log" | grep -q 'gh auth status' &&
-	printf '%s' "$offline_log" | grep -q 'gh api user --jq .login' &&
-	! printf '%s' "$offline_log" | grep -q 'issue edit 88888'; then
+	grep -q 'offline' <<<"$offline_out" &&
+	grep -q 'gh auth status' <<<"$offline_log" &&
+	grep -q 'gh api user --jq .login' <<<"$offline_log" &&
+	! grep -q 'issue edit 88888' <<<"$offline_log"; then
 	print_result "true offline gh: warn and continue without writes" 0
 else
 	print_result "true offline gh: warn and continue without writes" 1 \
@@ -626,9 +626,9 @@ noisy_claim_rc=$?
 noisy_log=$(cat "$STUB_LOG")
 
 if [[ $noisy_identity_rc -eq 0 && -z "$noisy_identity" && $noisy_claim_rc -eq 0 && ! -f "$noisy_stamp" ]] &&
-	printf '%s' "$noisy_log" | grep -q 'gh api user --jq .login' &&
-	! printf '%s' "$noisy_log" | grep -q 'collaborators/.*/permission' &&
-	! printf '%s' "$noisy_log" | grep -q 'issue edit 88889' &&
+	grep -q 'gh api user --jq .login' <<<"$noisy_log" &&
+	! grep -q 'collaborators/.*/permission' < <(printf '%s' "$noisy_log") &&
+	! grep -q 'issue edit 88889' <<<"$noisy_log" &&
 	[[ "$noisy_claim_out" != *"synthetic-noisy-login"* ]]; then
 	print_result "failed noisy identity probe discards output and prevents writes" 0
 else
@@ -696,7 +696,7 @@ done
 # Test 8 — help subcommand
 # =============================================================================
 help_out=$(_isc_cmd_help 2>&1)
-if printf '%s' "$help_out" | grep -q 'interactive-session-helper.sh'; then
+if grep -q 'interactive-session-helper.sh' <<<"$help_out"; then
 	print_result "help prints usage" 0
 else
 	print_result "help prints usage" 1
@@ -826,7 +826,7 @@ idempotent_out=$(STUB_ISSUE_HAS_CLAIMED=1 STUB_GH_MODE=online \
 	2>&1)
 idempotent_rc=$?
 
-if [[ $idempotent_rc -eq 0 ]] && printf '%s' "$idempotent_out" | grep -q 'already belongs to testuser'; then
+if [[ $idempotent_rc -eq 0 ]] && grep -q 'already belongs to testuser' <<<"$idempotent_out"; then
 	print_result "GH#18786: claim idempotent when label already present (subprocess)" 0
 else
 	print_result "GH#18786: claim idempotent when label already present (subprocess)" 1 \
@@ -926,7 +926,7 @@ inactive_foreign_out=$("$HELPER_PATH" claim 56011 regress/test --implementing 2>
 inactive_foreign_rc=$?
 if [[ $inactive_foreign_rc -eq 1 && ! -f "${claim_dir}/regress-test-56011.json" ]] &&
 	! grep -q 'issue edit 56011' "$STUB_LOG" &&
-	printf '%s' "$inactive_foreign_out" | grep -q 'live interactive owner @other-human'; then
+	grep -q 'live interactive owner @other-human' <<<"$inactive_foreign_out"; then
 	print_result "GH#33896: available live foreign interactive claim stays write-free" 0
 else
 	print_result "GH#33896: available live foreign interactive claim stays write-free" 1 \
@@ -945,7 +945,7 @@ mixed_live_out=$("$HELPER_PATH" claim 56012 regress/test --implementing 2>&1)
 mixed_live_rc=$?
 if [[ $mixed_live_rc -eq 1 && ! -f "${claim_dir}/regress-test-56012.json" ]] &&
 	! grep -q 'issue edit 56012' "$STUB_LOG" &&
-	printf '%s' "$mixed_live_out" | grep -q 'live interactive owner @other-human'; then
+	grep -q 'live interactive owner @other-human' <<<"$mixed_live_out"; then
 	print_result "GH#33896: newer caller comment cannot hide live foreign claim" 0
 else
 	print_result "GH#33896: newer caller comment cannot hide live foreign claim" 1 \
@@ -961,7 +961,7 @@ assigned_out=$("$HELPER_PATH" claim 56009 regress/test 2>&1)
 assigned_rc=$?
 if [[ $assigned_rc -eq 1 && ! -f "${claim_dir}/regress-test-56009.json" ]] &&
 	! grep -q 'issue edit 56009' "$STUB_LOG" &&
-	printf '%s' "$assigned_out" | grep -q 'another principal (worker-runner,other-worker)'; then
+	grep -q 'another principal (worker-runner,other-worker)' <<<"$assigned_out"; then
 	print_result "GH#33420: assigned active issue refuses and names assignees" 0
 else
 	print_result "GH#33420: assigned active issue refuses and names assignees" 1 \
@@ -998,7 +998,7 @@ open_pr_rc=$?
 open_pr_stamp="${claim_dir}/regress-test-56007.json"
 if [[ $open_pr_rc -eq 1 && ! -f "$open_pr_stamp" ]] &&
 	! grep -q 'issue edit 56007' "$STUB_LOG" &&
-	printf '%s' "$open_pr_out" | grep -q "already has open PR #77"; then
+	grep -q "already has open PR #77" <<<"$open_pr_out"; then
 	print_result "old foreign claim with fresh open PR blocks interactive takeover" 0
 else
 	print_result "old foreign claim with fresh open PR blocks interactive takeover" 1 \
@@ -1017,7 +1017,7 @@ foreign_rc=$?
 foreign_stamp="${claim_dir}/regress-test-56005.json"
 if [[ $foreign_rc -eq 1 && ! -f "$foreign_stamp" ]] &&
 	! grep -q 'issue edit 56005' "$STUB_LOG" &&
-	printf '%s' "$foreign_out" | grep -q 'live interactive owner @other-human'; then
+	grep -q 'live interactive owner @other-human' <<<"$foreign_out"; then
 	print_result "live foreign interactive claim is never stolen" 0
 else
 	print_result "live foreign interactive claim is never stolen" 1 \
@@ -1033,7 +1033,7 @@ unverified_out=$(STUB_GH_EDIT_NO_MUTATE=1 "$HELPER_PATH" claim 56006 regress/tes
 unverified_rc=$?
 unverified_stamp="${claim_dir}/regress-test-56006.json"
 if [[ $unverified_rc -eq 1 && ! -f "$unverified_stamp" ]] &&
-	printf '%s' "$unverified_out" | grep -q 'could not be verified'; then
+	grep -q 'could not be verified' <<<"$unverified_out"; then
 	print_result "unverified worker takeover writes no stamp" 0
 else
 	print_result "unverified worker takeover writes no stamp" 1 \
@@ -1095,8 +1095,8 @@ stampless_rc=$?
 
 # Both should be listed (no stamps exist)
 if [[ $stampless_rc -eq 0 ]] &&
-	printf '%s' "$stampless_rows" | grep -q '"number":91001' &&
-	printf '%s' "$stampless_rows" | grep -q '"number":91002'; then
+	grep -q '"number":91001' <<<"$stampless_rows" &&
+	grep -q '"number":91002' <<<"$stampless_rows"; then
 	print_result "t2148: stampless primitive detects zombie claims (positive case)" 0
 else
 	print_result "t2148: stampless primitive detects zombie claims (positive case)" 1 \
@@ -1117,8 +1117,8 @@ stampless_rc2=$?
 
 # 91001 should be excluded (stamp present); 91002 should still be listed
 if [[ $stampless_rc2 -eq 0 ]] &&
-	! printf '%s' "$stampless_rows2" | grep -q '"number":91001' &&
-	printf '%s' "$stampless_rows2" | grep -q '"number":91002'; then
+	! grep -q '"number":91001' <<<"$stampless_rows2" &&
+	grep -q '"number":91002' <<<"$stampless_rows2"; then
 	print_result "t2148: stampless primitive excludes stamped claims (negative case)" 0
 else
 	print_result "t2148: stampless primitive excludes stamped claims (negative case)" 1 \
@@ -1143,8 +1143,8 @@ scan_out_1a=$(_isc_cmd_scan_stale 2>&1)
 scan_rc_1a=$?
 
 if [[ $scan_rc_1a -eq 0 ]] &&
-	printf '%s' "$scan_out_1a" | grep -q 'Stampless interactive claims' &&
-	printf '%s' "$scan_out_1a" | grep -q '#91001 in stamp/test'; then
+	grep -q 'Stampless interactive claims' <<<"$scan_out_1a" &&
+	grep -q '#91001 in stamp/test' <<<"$scan_out_1a"; then
 	print_result "t2148: scan-stale Phase 1a surfaces stampless claims" 0
 else
 	print_result "t2148: scan-stale Phase 1a surfaces stampless claims" 1 \
@@ -1182,7 +1182,7 @@ ad_skip_stamp="${claim_dir}/carveout-test-60001.json"
 # Subprocess MUST exit 0, MUST warn about auto-dispatch, MUST NOT call
 # `gh issue edit` (no transition, no self-assign), MUST NOT write a stamp.
 if [[ $ad_skip_rc -eq 0 && ! -f "$ad_skip_stamp" ]] &&
-	printf '%s' "$ad_skip_out" | grep -q 'auto-dispatch' &&
+	grep -q 'auto-dispatch' <<<"$ad_skip_out" &&
 	! grep -q 'issue edit 60001' "$STUB_LOG"; then
 	print_result "GH#20946: auto-dispatch claim without --implementing skips" 0
 else
@@ -1350,7 +1350,7 @@ fo_rc=$?
 if [[ $fo_rc -eq 1 ]] &&
 	! grep -q 'issue edit 60006' "$STUB_LOG" &&
 	[[ ! -f "$fo_stamp" ]] &&
-	printf '%s' "$fo_out" | grep -q 'ownership metadata unavailable'; then
+	grep -q 'ownership metadata unavailable' <<<"$fo_out"; then
 	print_result "ownership metadata failure writes no stamp or GitHub state" 0
 else
 	print_result "ownership metadata failure writes no stamp or GitHub state" 1 \
@@ -1379,7 +1379,7 @@ if [[ $external_rc -eq 0 ]] &&
 	[[ ! -f "$external_stamp" ]] &&
 	! grep -q 'issue edit 61001' "$STUB_LOG" &&
 	! grep -q 'issue comment 61001' "$STUB_LOG" &&
-	printf '%s' "$external_out" | grep -q 'external repos'; then
+	grep -q 'external repos' <<<"$external_out"; then
 	print_result "external non-maintainer claim skips labels and comments" 0
 else
 	external_log=$(tr '\n' '|' <"$STUB_LOG")
@@ -1486,7 +1486,7 @@ release_open_rc=$?
 release_open_log=$(cat "$STUB_LOG")
 export STUB_ISSUE_STATE=
 
-if [[ $release_open_rc -eq 0 ]] && printf '%s' "$release_open_log" | grep -q "remove-label status:in-review" && printf '%s' "$release_open_log" | grep -q "add-label status:available"; then
+if [[ $release_open_rc -eq 0 ]] && grep -q "remove-label status:in-review" <<<"$release_open_log" && grep -q "add-label status:available" <<<"$release_open_log"; then
 	print_result "GH#21805: release on OPEN issue → status:available" 0
 else
 	print_result "GH#21805: release on OPEN issue → status:available" 1 \
@@ -1507,7 +1507,7 @@ release_closed_log=$(cat "$STUB_LOG")
 export STUB_ISSUE_STATE=
 
 # Must apply status:done, must NOT apply status:available
-if [[ $release_closed_rc -eq 0 ]] && printf '%s' "$release_closed_log" | grep -q "add-label status:done" && ! printf '%s' "$release_closed_log" | grep -q "add-label status:available"; then
+if [[ $release_closed_rc -eq 0 ]] && grep -q "add-label status:done" <<<"$release_closed_log" && ! grep -q "add-label status:available" <<<"$release_closed_log"; then
 	print_result "GH#21805: release on CLOSED issue → status:done, not status:available" 0
 else
 	print_result "GH#21805: release on CLOSED issue → status:done, not status:available" 1 \
@@ -1525,7 +1525,7 @@ release_rest_closed_rc=$?
 release_rest_closed_log=$(cat "$STUB_LOG")
 export STUB_ISSUE_STATE=
 
-if [[ $release_rest_closed_rc -eq 0 ]] && printf '%s' "$release_rest_closed_log" | grep -q "add-label status:done" && ! printf '%s' "$release_rest_closed_log" | grep -q "add-label status:available"; then
+if [[ $release_rest_closed_rc -eq 0 ]] && grep -q "add-label status:done" <<<"$release_rest_closed_log" && ! grep -q "add-label status:available" <<<"$release_rest_closed_log"; then
 	print_result "GH#27869: release on lowercase closed issue → status:done, not status:available" 0
 else
 	print_result "GH#27869: release on lowercase closed issue → status:done, not status:available" 1 \
@@ -1547,9 +1547,9 @@ release_available_rc=$?
 release_available_log=$(cat "$STUB_LOG")
 
 if [[ $release_available_rc -eq 0 ]] &&
-	printf '%s' "$release_available_log" | grep -q "issue edit 70003 --repo testuser/testrepo --remove-assignee testuser" &&
-	! printf '%s' "$release_available_log" | grep -q "remove-label status:in-review" &&
-	! printf '%s' "$release_available_log" | grep -q "add-label status:available"; then
+	grep -q "issue edit 70003 --repo testuser/testrepo --remove-assignee testuser" <<<"$release_available_log" &&
+	! grep -q "remove-label status:in-review" <<<"$release_available_log" &&
+	! grep -q "add-label status:available" <<<"$release_available_log"; then
 	print_result "GH#27834: already-available release --unassign removes self-assignment only" 0
 else
 	print_result "GH#27834: already-available release --unassign removes self-assignment only" 1 \
@@ -1562,7 +1562,7 @@ _isc_cmd_release 70003 testuser/testrepo --unassign >/dev/null 2>&1
 release_available_repeat_rc=$?
 release_available_repeat_log=$(cat "$STUB_LOG")
 if [[ $release_available_repeat_rc -eq 0 ]] &&
-	printf '%s' "$release_available_repeat_log" | grep -q -- "--remove-assignee testuser"; then
+	grep -q -- "--remove-assignee testuser" <<<"$release_available_repeat_log"; then
 	print_result "GH#27834: already-available release --unassign is idempotent" 0
 else
 	print_result "GH#27834: already-available release --unassign is idempotent" 1 \
@@ -1577,7 +1577,7 @@ release_unassign_fail_out=$(
 )
 release_unassign_fail_rc=$?
 if [[ $release_unassign_fail_rc -eq 0 ]] &&
-	printf '%s' "$release_unassign_fail_out" | grep -q "(rc=1): simulated issue edit failure"; then
+	grep -q "(rc=1): simulated issue edit failure" <<<"$release_unassign_fail_out"; then
 	print_result "GH#27834: failed standalone unassignment remains warning-only under set -e" 0
 else
 	print_result "GH#27834: failed standalone unassignment remains warning-only under set -e" 1 \
@@ -1590,7 +1590,7 @@ _isc_cmd_release 70004 testuser/testrepo >/dev/null 2>&1
 release_available_noop_rc=$?
 release_available_noop_log=$(cat "$STUB_LOG")
 if [[ $release_available_noop_rc -eq 0 ]] &&
-	! printf '%s' "$release_available_noop_log" | grep -q "issue edit 70004"; then
+	! grep -q "issue edit 70004" <<<"$release_available_noop_log"; then
 	print_result "GH#27834: already-available release without --unassign stays unchanged" 0
 else
 	print_result "GH#27834: already-available release without --unassign stays unchanged" 1 \
@@ -1604,8 +1604,8 @@ release_lookup_out=$(STUB_GH_VIEW_FAILS=1 _isc_cmd_release 70005 testuser/testre
 release_lookup_rc=$?
 release_lookup_log=$(cat "$STUB_LOG")
 if [[ $release_lookup_rc -eq 0 ]] &&
-	printf '%s' "$release_lookup_out" | grep -q "could not read labels" &&
-	! printf '%s' "$release_lookup_log" | grep -q "issue edit 70005"; then
+	grep -q "could not read labels" <<<"$release_lookup_out" &&
+	! grep -q "issue edit 70005" <<<"$release_lookup_log"; then
 	print_result "GH#27834: release label lookup failure remains warning-only" 0
 else
 	print_result "GH#27834: release label lookup failure remains warning-only" 1 \
@@ -1619,7 +1619,7 @@ marker_out=$(AIDEVOPS_INTERACTIVE_ISSUE_IMPLEMENTATION=1 \
 	_isc_cmd_claim 70006 testowner/testrepo --worktree /tmp/wt-fake 2>&1)
 marker_rc=$?
 
-if [[ $marker_rc -eq 2 ]] && printf '%s' "$marker_out" | grep -q 'requires --implementing'; then
+if [[ $marker_rc -eq 2 ]] && grep -q 'requires --implementing' <<<"$marker_out"; then
 	print_result "issue-start marker rejects worker-style claim routing" 0
 else
 	print_result "issue-start marker rejects worker-style claim routing" 1 \

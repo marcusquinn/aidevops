@@ -173,7 +173,7 @@ test_parent_task_only() {
 		return 0
 	fi
 
-	if printf '%s\n' "$output" | grep -q 'PARENT_TASK_BLOCKED'; then
+	if grep -q 'PARENT_TASK_BLOCKED' <<<"$output"; then
 		print_result "parent-task only → emits PARENT_TASK_BLOCKED" 0
 	else
 		print_result "parent-task only → emits PARENT_TASK_BLOCKED" 1 "Signal not in output: '${output}'"
@@ -196,7 +196,7 @@ test_publication_pending_only() {
 		return 0
 	fi
 
-	if printf '%s\n' "$output" | grep -q 'PUBLICATION_PENDING_BLOCKED'; then
+	if grep -q 'PUBLICATION_PENDING_BLOCKED' <<<"$output"; then
 		print_result "publication:pending emits PUBLICATION_PENDING_BLOCKED" 0
 	else
 		print_result "publication:pending emits PUBLICATION_PENDING_BLOCKED" 1 "Signal not in output: '${output}'"
@@ -218,7 +218,7 @@ test_no_auto_dispatch_only() {
 		return 0
 	fi
 
-	if printf '%s\n' "$output" | grep -q 'NO_AUTO_DISPATCH_BLOCKED'; then
+	if grep -q 'NO_AUTO_DISPATCH_BLOCKED' <<<"$output"; then
 		print_result "no-auto-dispatch only → emits NO_AUTO_DISPATCH_BLOCKED" 0
 	else
 		print_result "no-auto-dispatch only → emits NO_AUTO_DISPATCH_BLOCKED" 1 "Signal not in output: '${output}'"
@@ -240,7 +240,7 @@ test_hold_for_review_only() {
 		return 0
 	fi
 
-	if printf '%s\n' "$output" | grep -q 'HOLD_FOR_REVIEW_BLOCKED'; then
+	if grep -q 'HOLD_FOR_REVIEW_BLOCKED' <<<"$output"; then
 		print_result "hold-for-review only → emits HOLD_FOR_REVIEW_BLOCKED" 0
 	else
 		print_result "hold-for-review only → emits HOLD_FOR_REVIEW_BLOCKED" 1 "Signal not in output: '${output}'"
@@ -309,19 +309,19 @@ test_multi_blocker_both_signals_emitted() {
 	fi
 
 	local parent_found=false publication_found=false nad_found=false infra_found=false hfr_found=false
-	if printf '%s\n' "$output" | grep -q 'PARENT_TASK_BLOCKED'; then
+	if grep -q 'PARENT_TASK_BLOCKED' <<<"$output"; then
 		parent_found=true
 	fi
-	if printf '%s\n' "$output" | grep -q 'PUBLICATION_PENDING_BLOCKED'; then
+	if grep -q 'PUBLICATION_PENDING_BLOCKED' <<<"$output"; then
 		publication_found=true
 	fi
-	if printf '%s\n' "$output" | grep -q 'NO_AUTO_DISPATCH_BLOCKED'; then
+	if grep -q 'NO_AUTO_DISPATCH_BLOCKED' <<<"$output"; then
 		nad_found=true
 	fi
-	if printf '%s\n' "$output" | grep -q 'INFRASTRUCTURE_BLOCKED'; then
+	if grep -q 'INFRASTRUCTURE_BLOCKED' <<<"$output"; then
 		infra_found=true
 	fi
-	if printf '%s\n' "$output" | grep -q 'HOLD_FOR_REVIEW_BLOCKED'; then
+	if grep -q 'HOLD_FOR_REVIEW_BLOCKED' <<<"$output"; then
 		hfr_found=true
 	fi
 
@@ -363,7 +363,7 @@ GHEOF
 		return 0
 	fi
 
-	if printf '%s\n' "$output" | grep -q 'GUARD_UNCERTAIN'; then
+	if grep -q 'GUARD_UNCERTAIN' <<<"$output"; then
 		print_result "gh API failure → emits GUARD_UNCERTAIN" 0
 	else
 		print_result "gh API failure → emits GUARD_UNCERTAIN" 1 "Signal not in output: '${output}'"
@@ -385,7 +385,7 @@ test_meta_label_caught() {
 		return 0
 	fi
 
-	if printf '%s\n' "$output" | grep -q 'PARENT_TASK_BLOCKED'; then
+	if grep -q 'PARENT_TASK_BLOCKED' <<<"$output"; then
 		print_result "meta label alias → emits PARENT_TASK_BLOCKED" 0
 	else
 		print_result "meta label alias → emits PARENT_TASK_BLOCKED" 1 "Signal not in output: '${output}'"

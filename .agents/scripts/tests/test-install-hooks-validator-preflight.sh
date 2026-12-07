@@ -186,7 +186,7 @@ validate_test_fail() {
 test_help_text() {
 	local output
 	output=$(bash "$TEST_SCRIPTS_DIR/install-hooks-helper.sh" help 2>&1)
-	if echo "$output" | grep -q '\-\-force-install'; then
+	if grep -q '\-\-force-install' <<<"$output"; then
 		print_result "help text mentions --force-install" 0
 	else
 		print_result "help text mentions --force-install" 1 "not in help output"

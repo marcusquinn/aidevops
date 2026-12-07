@@ -25,5 +25,5 @@ if HOME="${TEST_HOME}" bash "${HELPER}" schedule 1 2026-08-20 x --time 25:00 >/d
 	exit 1
 fi
 DB="${TEST_HOME}/.aidevops/.agent-workspace/work/content-calendar/calendar.db"
-sqlite3 "${DB}" 'PRAGMA table_info(schedule);' | grep -q '|operation_state|'
+grep -q '|operation_state|' < <(sqlite3 "${DB}" 'PRAGMA table_info(schedule);')
 printf 'PASS: content calendar validates dates, times, duplicate schedules, and bridge migration\n'

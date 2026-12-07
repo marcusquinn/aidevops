@@ -334,7 +334,7 @@ test_dry_run_exits_zero() {
 	local _dry_out
 	_dry_out=$(cd "$_dir" && "$HELPER" check --dry-run 2>&1) || _dry_exit=$?
 
-	if [ "$_dry_exit" -eq 0 ] && printf '%s' "$_dry_out" | grep -q "Total violations"; then
+	if [ "$_dry_exit" -eq 0 ] && grep -q "Total violations" <<<"$_dry_out"; then
 		print_result "dry-run: exits 0 and reports violation count" 0
 	else
 		print_result "dry-run: exits 0 and reports violation count" 1 \

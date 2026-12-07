@@ -399,7 +399,7 @@ test_probe_flag_roundtrip() {
 	# Verify the record was written with probe:true
 	local last_record
 	last_record=$(tail -n 1 "$DISPATCH_TIMING_STATE_FILE")
-	if printf '%s' "$last_record" | grep -q '"probe":true'; then
+	if grep -q '"probe":true' <<<"$last_record"; then
 		PASS=$((PASS + 1))
 		printf '  PASS: probe-flag stored in JSONL\n'
 	else

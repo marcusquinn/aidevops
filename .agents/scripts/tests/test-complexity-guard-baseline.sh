@@ -232,7 +232,7 @@ printf '\n'
 	# We only check that the warning is emitted; baseline may be empty (fail-open path).
 	warning_output=$(cd "$CLONE" && _compute_baseline 2>&1 >/dev/null)
 
-	if printf '%s' "$warning_output" | grep -q "falling back to @{u}"; then
+	if grep -q "falling back to @{u}" <<<"$warning_output"; then
 		pass "all origin refs missing → @{u} fallback warning emitted"
 	else
 		fail "all origin refs missing → @{u} fallback warning emitted" \
