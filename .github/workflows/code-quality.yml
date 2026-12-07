@@ -263,21 +263,60 @@ jobs:
 
     - name: ShellCheck (cross-platform)
       if: needs.detect-scope.outputs.shell == 'true'
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |
-        # GH#33182: this is the single full-repository ShellCheck gate (the
-        # duplicate serial pass in Framework Validation was removed). Files are
-        # checked in parallel batches; ShellCheck resolves .shellcheckrc per
-        # checked file, so batching preserves per-file results.
+        # GH#33182 & GH#41920: .shellcheckrc and .agents/scripts/.shellcheckrc
+        # both disable external-sources (SC1091), so `shellcheck -S error` is
+        # strictly per-file. On ordinary PRs, check only changed *.sh files;
+        # fail open to the full repository inventory on push events, merge-base
+        # failure, or changes to the ShellCheck pin, .shellcheckrc, or
+        # lint-file-discovery.sh. Daily shellcheck-main-health.yml covers main.
+        set -euo pipefail
         echo "Running ShellCheck on ${{ matrix.os }}..."
         source .agents/scripts/lint-file-discovery.sh
-        lint_shell_files
+        full_scope=true
+        target_files=""
+        if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${BASE_SHA}" ] && [ -n "${HEAD_SHA}" ]; then
+          merge_base=$(git merge-base "${HEAD_SHA}" "${BASE_SHA}" 2>/dev/null || true)
+          if [ -n "${merge_base}" ]; then
+            pin_diff=$(git diff -U0 "${merge_base}" "${HEAD_SHA}" -- .github/workflows/code-quality.yml || true)
+            rule_files=$(git diff --name-only "${merge_base}" "${HEAD_SHA}" -- .shellcheckrc .agents/scripts/.shellcheckrc .agents/scripts/lint-file-discovery.sh || true)
+            if ! grep -Eq '^[+-][[:space:]]*SHELLCHECK_(VERSION|SHA256):' <<<"$pin_diff" && [ -z "$rule_files" ]; then
+              full_scope=false
+              target_files=$(git diff --name-only --diff-filter=d "${merge_base}" "${HEAD_SHA}" -- '*.sh' | grep -Ev "$LINT_EXCLUDE_PATTERN" || true)
+            fi
+          fi
+        fi
+        if [ "$full_scope" = true ]; then
+          lint_shell_files
+          target_files="$LINT_SH_FILES"
+        fi
         workers=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
         report="${RUNNER_TEMP}/shellcheck-report.txt"
-        file_count=$(printf '%s\n' "$LINT_SH_FILES" | sed '/^$/d' | wc -l | tr -d ' ')
-        echo "Checking ${file_count} scripts with ${workers} parallel workers"
-        if printf '%s\n' "$LINT_SH_FILES" | sed '/^$/d' | tr '\n' '\0' |
-          xargs -0 -n 16 -P "$workers" shellcheck -S error -f gcc > "$report" 2>&1; then
-          echo "All shell scripts passed ShellCheck on ${{ matrix.os }}"
+        file_list="${RUNNER_TEMP}/shellcheck-files.nul"
+        file_count=$(printf '%s\n' "$target_files" | python3 -c '
+        import os, sys
+        paths = [p for p in sys.stdin.read().splitlines() if p and os.path.isfile(p)]
+        paths.sort(key=lambda p: (-os.path.getsize(p), p))
+        with open(sys.argv[1], "wb") as fh:
+            if paths:
+                fh.write(("\0".join(paths) + "\0").encode("utf-8"))
+        print(len(paths))
+        ' "$file_list")
+        if [ "$file_count" -eq 0 ]; then
+          echo "No changed shell scripts to check on ${{ matrix.os }} (full-repo scan runs on push or rule/pin changes)."
+          exit 0
+        fi
+        scope_label="changed shell scripts"
+        if [ "$full_scope" = true ]; then
+          scope_label="scripts (full repository scope)"
+        fi
+        echo "Checking ${file_count} ${scope_label} with ${workers} parallel workers"
+        if xargs -0 -n 4 -P "$workers" shellcheck -S error -f gcc < "$file_list" > "$report" 2>&1; then
+          echo "All ${file_count} ${scope_label} passed ShellCheck on ${{ matrix.os }}"
           exit 0
         fi
         cat "$report"
@@ -307,8 +346,9 @@ jobs:
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |
         set -euo pipefail
+        source .agents/scripts/lint-file-discovery.sh
         merge_base=$(git merge-base "${HEAD_SHA}" "${BASE_SHA}")
-        changed=$(git diff --name-only --diff-filter=d "${merge_base}" "${HEAD_SHA}" -- '*.sh' || true)
+        changed=$(git diff --name-only --diff-filter=d "${merge_base}" "${HEAD_SHA}" -- '*.sh' | grep -Ev "$LINT_EXCLUDE_PATTERN" || true)
         full_scope=false
         # Match only an actual pin definition (the env key at line start after the
         # diff marker), never a comment or this detector's own source line.
@@ -316,34 +356,40 @@ jobs:
         if grep -Eq '^[+-][[:space:]]*SHELLCHECK_(VERSION|SHA256):' <<<"$pin_diff"; then
           full_scope=true
         fi
-        rule_files=$(git diff --name-only "${merge_base}" "${HEAD_SHA}" -- .shellcheckrc .agents/scripts/.shellcheckrc)
+        rule_files=$(git diff --name-only "${merge_base}" "${HEAD_SHA}" -- .shellcheckrc .agents/scripts/.shellcheckrc .agents/scripts/lint-file-discovery.sh)
         if [ -n "$rule_files" ]; then
           full_scope=true
         fi
         if [ "$full_scope" = true ]; then
-          source .agents/scripts/lint-file-discovery.sh
           lint_shell_files
           changed="$LINT_SH_FILES"
-          echo "Full scope: ShellCheck pin or .shellcheckrc changed"
+          echo "Full scope: ShellCheck pin, .shellcheckrc, or lint-file-discovery.sh changed"
         fi
-        if [ -z "$changed" ]; then
+        workers=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
+        report="${RUNNER_TEMP}/shellcheck-warning-report.txt"
+        file_list="${RUNNER_TEMP}/shellcheck-warning-files.nul"
+        count=$(printf '%s\n' "$changed" | python3 -c '
+        import os, sys
+        paths = [p for p in sys.stdin.read().splitlines() if p and os.path.isfile(p)]
+        paths.sort(key=lambda p: (-os.path.getsize(p), p))
+        with open(sys.argv[1], "wb") as fh:
+            if paths:
+                fh.write(("\0".join(paths) + "\0").encode("utf-8"))
+        print(len(paths))
+        ' "$file_list")
+        if [ "$count" -eq 0 ]; then
           echo "No changed shell files."
           exit 0
         fi
-        report="${RUNNER_TEMP}/shellcheck-warning-report.txt"
         : > "$report"
-        count=0
-        while IFS= read -r f; do
-          [ -f "$f" ] || continue
-          count=$((count + 1))
-          shellcheck --severity=warning -f gcc "$f" >> "$report" 2>&1 || true
-        done <<<"$changed"
+        rc=0
+        xargs -0 -n 4 -P "$workers" shellcheck --severity=warning -f gcc < "$file_list" > "$report" 2>&1 || rc=$?
         if [ "$full_scope" = true ]; then
-          echo "Checked ${count} shell file(s) at --severity=warning (full repository scope)"
+          echo "Checked ${count} shell file(s) at --severity=warning (full repository scope, ${workers} workers)"
         else
           echo "Checked ${count} changed shell file(s) at --severity=warning"
         fi
-        if [ -s "$report" ]; then
+        if [ -s "$report" ] || [ "$rc" -ne 0 ]; then
           cat "$report"
           echo ""
           if [ "$full_scope" = true ]; then
