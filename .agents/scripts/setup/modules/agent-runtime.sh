@@ -302,6 +302,49 @@ _deploy_agents_to_single_runtime() {
 	return 0
 }
 
+_AGENT_RUNTIME_MODULE_DIR="${BASH_SOURCE[0]%/*}"
+
+# _deploy_agents_to_runtimes_python: invoke the sibling Python batch deployer.
+# Prints "runtime_id|display_name|agent_dir|count" lines to stdout.
+_deploy_agents_to_runtimes_python() {
+	local agents_source="$1"
+	local targets_file="$2"
+	local helper="${_AGENT_RUNTIME_MODULE_DIR}/agent-runtime-deploy.py"
+	[[ -f "$helper" ]] || helper="${INSTALL_DIR:-.}/.agents/scripts/setup/modules/agent-runtime-deploy.py"
+	[[ -f "$helper" ]] || helper="${agents_source}/scripts/setup/modules/agent-runtime-deploy.py"
+	[[ -f "$helper" ]] || return 1
+	python3 "$helper" "$agents_source" "$targets_file"
+	return $?
+}
+
+# _deploy_agents_collect_enabled_targets: write "runtime_id|display_name|agent_dir"
+# lines for installed runtimes whose agents feature flag is enabled.
+_deploy_agents_collect_enabled_targets() {
+	local targets_file="$1"
+	local runtime_id="" agent_dir="" display_name="" feature_flag="" binary="" config_path="" config_dir=""
+	while IFS= read -r runtime_id; do
+		agent_dir=$(rt_agent_dir "$runtime_id")
+		[[ -z "$agent_dir" ]] && continue
+		if declare -F rt_feature_agents >/dev/null 2>&1; then
+			feature_flag=$(rt_feature_agents "$runtime_id" 2>/dev/null || echo "yes")
+			if [[ "$feature_flag" != "yes" ]]; then
+				display_name=$(rt_display_name "$runtime_id")
+				print_info "Agent installation disabled for $display_name (feature flag)"
+				continue
+			fi
+		fi
+		binary=$(rt_binary "$runtime_id")
+		config_path=$(rt_config_path "$runtime_id")
+		config_dir="$(dirname "$config_path" 2>/dev/null)"
+		if ! type -P "$binary" >/dev/null 2>&1 && [[ ! -d "$config_dir" ]]; then
+			continue
+		fi
+		display_name=$(rt_display_name "$runtime_id")
+		printf '%s|%s|%s\n' "$runtime_id" "$display_name" "$agent_dir" >>"$targets_file"
+	done < <(rt_list_with_agents)
+	return 0
+}
+
 # deploy_agents_to_runtimes: main entry point called by setup.sh.
 # Iterates all installed runtimes with agent directory support, converts and
 # deploys aidevops agents to each runtime's native agent directory.
@@ -332,9 +375,40 @@ deploy_agents_to_runtimes() {
 		return 0
 	fi
 
-	# Build the agent file list once (shared across all runtimes) into a temp file.
-	# Each line: "abspath|relpath"
-	local agent_list_file
+	local deployed_count=0 runtime_count=0 runtime_id="" agent_dir="" agent_count=0 display_name=""
+	local no_runtimes_msg="No runtimes with agent directory support detected — skipping"
+	if [[ "${AIDEVOPS_DISABLE_PYTHON_FASTPATH:-0}" != "1" ]] && command -v python3 >/dev/null 2>&1; then
+		local targets_file="" py_out="" py_rc=0
+		targets_file=$(mktemp)
+		trap 'rm -f "${targets_file:-}"' RETURN
+		_deploy_agents_collect_enabled_targets "$targets_file"
+		if [[ -s "$targets_file" ]]; then
+			py_out=$(_deploy_agents_to_runtimes_python "$agents_source" "$targets_file") || py_rc=$?
+			if [[ "$py_rc" -eq 2 ]]; then
+				print_warning "No agent definitions found in $agents_source"
+				return 0
+			elif [[ "$py_rc" -eq 0 ]]; then
+				while IFS='|' read -r runtime_id display_name agent_dir agent_count; do
+					[[ -n "$runtime_id" && "$agent_count" -gt 0 ]] || continue
+					print_info "Deployed $agent_count agents to $display_name ($agent_dir)"
+					deployed_count=$((deployed_count + agent_count))
+					runtime_count=$((runtime_count + 1))
+				done <<<"$py_out"
+				if [[ $runtime_count -eq 0 ]]; then
+					print_info "$no_runtimes_msg"
+				else
+					print_success "Deployed $deployed_count agent(s) across $runtime_count runtime(s)"
+				fi
+				return 0
+			fi
+		else
+			print_info "$no_runtimes_msg"
+			return 0
+		fi
+	fi
+
+	# Pure-bash fallback when python3 is unavailable or fast-path is disabled.
+	local agent_list_file="" feature_flag=""
 	agent_list_file=$(mktemp)
 	trap 'rm -f "${agent_list_file:-}"' RETURN
 	_collect_agent_files "$agents_source" >"$agent_list_file"
@@ -346,16 +420,9 @@ deploy_agents_to_runtimes() {
 		return 0
 	fi
 
-	local deployed_count=0
-	local runtime_count=0
-
-	local runtime_id agent_dir agent_count display_name feature_flag
 	while IFS= read -r runtime_id; do
 		agent_dir=$(rt_agent_dir "$runtime_id")
 		[[ -z "$agent_dir" ]] && continue
-
-		# Feature flag gate — allow users to disable agent installation per
-		# runtime via AIDEVOPS_FEATURE_AGENTS_<SUFFIX>=no (see runtime-registry).
 		if declare -F rt_feature_agents >/dev/null 2>&1; then
 			feature_flag=$(rt_feature_agents "$runtime_id" 2>/dev/null || echo "yes")
 			if [[ "$feature_flag" != "yes" ]]; then
@@ -364,9 +431,7 @@ deploy_agents_to_runtimes() {
 				continue
 			fi
 		fi
-
 		agent_count=$(_deploy_agents_to_single_runtime "$runtime_id" "$agent_dir" "$agent_list_file")
-		# A count of 0 means runtime not installed (skipped) — don't increment runtime_count
 		if [[ "$agent_count" -gt 0 ]]; then
 			display_name=$(rt_display_name "$runtime_id")
 			print_info "Deployed $agent_count agents to $display_name ($agent_dir)"
@@ -376,7 +441,7 @@ deploy_agents_to_runtimes() {
 	done < <(rt_list_with_agents)
 
 	if [[ $runtime_count -eq 0 ]]; then
-		print_info "No runtimes with agent directory support detected — skipping"
+		print_info "$no_runtimes_msg"
 	else
 		print_success "Deployed $deployed_count agent(s) across $runtime_count runtime(s)"
 	fi

@@ -465,130 +465,159 @@ fi
 generated=0
 skipped=0
 
-# Pattern 1: Folders with matching parent .md files
-# e.g., wordpress.md + wordpress/ → wordpress/SKILL.md
-if is_verbose_output; then
-	log_info ""
-	log_info "Pattern 1: Folders with parent .md files"
+# Single-process Python fast-path for Patterns 1-3 (byte-identical to the pure-bash
+# generator below). Eliminates per-character bash loops across ~1,600 markdown files
+# when deploying into fresh immutable runtime bundles (~11-33s -> <1s).
+generate_skills_python() {
+	local helper="${SCRIPT_DIR}/generate-skills-fast.py"
+	[[ -f "$helper" ]] || return 1
+	python3 "$helper" "$AGENTS_DIR" "$DRY_RUN" "$VERBOSE"
+	return $?
+}
+
+_py_generated=""
+if [[ "${AIDEVOPS_DISABLE_PYTHON_FASTPATH:-0}" != "1" ]] && command -v python3 >/dev/null 2>&1; then
+	_py_out=""
+	if _py_out=$(generate_skills_python); then
+		while IFS=$'\t' read -r _kind _msg; do
+			case "$_kind" in
+			INFO) log_info "$_msg" ;;
+			FILE) log_file_success "$_msg" ;;
+			COUNT) _py_generated="$_msg" ;;
+			esac
+		done <<<"$_py_out"
+	fi
 fi
 
-while IFS= read -r folder; do
-	folder_name="${folder##*/}"
-	parent_md="$AGENTS_DIR/${folder_name}.md"
-	skill_file="$folder/SKILL.md"
-
-	# Skip special folders
-	if [[ "$folder_name" == "scripts" || "$folder_name" == "memory" || "$folder_name" == "templates" ]]; then
-		continue
+if [[ -n "$_py_generated" ]]; then
+	generated="$_py_generated"
+else
+	# Pure-bash fallback when python3 is unavailable or fast-path is disabled.
+	# Pattern 1: Folders with matching parent .md files
+	# e.g., wordpress.md + wordpress/ → wordpress/SKILL.md
+	if is_verbose_output; then
+		log_info ""
+		log_info "Pattern 1: Folders with parent .md files"
 	fi
 
-	if [[ -f "$parent_md" ]]; then
+	while IFS= read -r folder; do
+		folder_name="${folder##*/}"
+		parent_md="$AGENTS_DIR/${folder_name}.md"
+		skill_file="$folder/SKILL.md"
+
+		# Skip special folders
+		if [[ "$folder_name" == "scripts" || "$folder_name" == "memory" || "$folder_name" == "templates" ]]; then
+			continue
+		fi
+
+		if [[ -f "$parent_md" ]]; then
+			if [[ "$DRY_RUN" == true ]]; then
+				log_file_success "Would generate: $skill_file (from $parent_md)"
+			else
+				mkdir -p "$folder"
+				generate_folder_skill "$folder" "$parent_md" >"$skill_file"
+				log_file_success "Generated: $skill_file"
+			fi
+			((++generated))
+		fi
+	done < <(find "$AGENTS_DIR" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort)
+
+	# Pattern 2: Nested folders without parent .md but with children
+	# e.g., tools/browser/ with playwright.md, etc.
+	if is_verbose_output; then
+		log_info ""
+		log_info "Pattern 2: Nested folders with child .md files"
+	fi
+
+	while IFS= read -r folder; do
+		folder_name="${folder##*/}"
+		skill_file="$folder/SKILL.md"
+
+		# Skip if already handled or special
+		if [[ -f "$skill_file" ]]; then
+			continue
+		fi
+
+		# Check if folder has .md files without spawning subprocesses.
+		# Iterating via glob avoids a find|wc -l subprocess invocation per directory,
+		# which is expensive when scanning hundreds of nested directories on macOS.
+		_has_md=false
+		for _md_chk in "$folder"/*.md; do
+			[[ -f "$_md_chk" ]] && { _has_md=true; break; }
+		done
+		if [[ "$_has_md" == true ]]; then
+			to_skill_name "$folder_name"
+			local_name="$TO_SKILL_NAME_RESULT"
+
+			if [[ "$DRY_RUN" == true ]]; then
+				log_file_success "Would generate: $skill_file (folder index)"
+			else
+				# Pure pointer — no inlined subskill lists
+				capitalize "$folder_name"
+				title="$CAPITALIZE_RESULT"
+				{
+					echo "---"
+					echo "name: ${local_name}"
+					echo "description: ${title} tools and utilities"
+					echo "---"
+					echo ""
+					printf '%s%s\n' "$MARKDOWN_H1_PREFIX" "$title"
+					echo ""
+					echo "Browse the .md files in this directory for full instructions."
+				} >"$skill_file"
+				log_file_success "Generated: $skill_file"
+			fi
+			((++generated))
+		fi
+	done < <(find "$AGENTS_DIR" -mindepth 2 -type d 2>/dev/null | sort)
+
+	# Pattern 3: Standalone .md files in nested dirs without matching folders
+	# e.g., services/hosting/local-hosting.md with no local-hosting/ folder
+	# These were previously missed, causing discovery gaps.
+	if is_verbose_output; then
+		log_info ""
+		log_info "Pattern 3: Standalone .md files without matching folders"
+	fi
+
+	while IFS= read -r md_file; do
+		filename="${md_file##*/}"
+		filename="${filename%.md}"
+		parent_dir="${md_file%/*}"
+		target_dir="${parent_dir}/${filename}"
+		skill_file="${target_dir}/SKILL.md"
+
+		# Skip if SKILL.md already exists (directory may exist after --clean)
+		if [[ -f "$skill_file" ]]; then
+			continue
+		fi
+
+		# Skip SKILL.md files, AGENTS.md, README.md, and other non-skill files
+		if [[ "$filename" == "SKILL" || "$filename" == "AGENTS" || "$filename" == "README" ]]; then
+			continue
+		fi
+
+		# Skip files in special top-level directories
+		rel_path="${md_file#"$AGENTS_DIR"/}"
+		top_dir="${rel_path%%/*}"
+		if [[ "$top_dir" == "scripts" || "$top_dir" == "memory" || "$top_dir" == "templates" || "$top_dir" == "configs" || "$top_dir" == "prompts" || "$top_dir" == "plugins" ]]; then
+			continue
+		fi
+
+		# Skip top-level .md files (Pattern 1 handles those via folders)
+		if [[ "$parent_dir" == "$AGENTS_DIR" ]]; then
+			continue
+		fi
+
 		if [[ "$DRY_RUN" == true ]]; then
-			log_file_success "Would generate: $skill_file (from $parent_md)"
+			log_file_success "Would generate: $skill_file (standalone)"
 		else
-			mkdir -p "$folder"
-			generate_folder_skill "$folder" "$parent_md" >"$skill_file"
+			mkdir -p "$target_dir"
+			generate_leaf_skill "$md_file" >"$skill_file"
 			log_file_success "Generated: $skill_file"
 		fi
 		((++generated))
-	fi
-done < <(find "$AGENTS_DIR" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort)
-
-# Pattern 2: Nested folders without parent .md but with children
-# e.g., tools/browser/ with playwright.md, etc.
-if is_verbose_output; then
-	log_info ""
-	log_info "Pattern 2: Nested folders with child .md files"
+	done < <(find "$AGENTS_DIR" -mindepth 2 -name "$SOURCE_MD_GLOB" -not -name "$SKILL_MD_NAME" -not -name "$AGENTS_MD_NAME" -not -name "$README_MD_NAME" -type f 2>/dev/null | sort)
 fi
-
-while IFS= read -r folder; do
-	folder_name="${folder##*/}"
-	skill_file="$folder/SKILL.md"
-
-	# Skip if already handled or special
-	if [[ -f "$skill_file" ]]; then
-		continue
-	fi
-
-	# Check if folder has .md files without spawning subprocesses.
-	# Iterating via glob avoids a find|wc -l subprocess invocation per directory,
-	# which is expensive when scanning hundreds of nested directories on macOS.
-	_has_md=false
-	for _md_chk in "$folder"/*.md; do
-		[[ -f "$_md_chk" ]] && { _has_md=true; break; }
-	done
-	if [[ "$_has_md" == true ]]; then
-		to_skill_name "$folder_name"
-		local_name="$TO_SKILL_NAME_RESULT"
-
-		if [[ "$DRY_RUN" == true ]]; then
-			log_file_success "Would generate: $skill_file (folder index)"
-		else
-			# Pure pointer — no inlined subskill lists
-			capitalize "$folder_name"
-			title="$CAPITALIZE_RESULT"
-			{
-				echo "---"
-				echo "name: ${local_name}"
-				echo "description: ${title} tools and utilities"
-				echo "---"
-				echo ""
-				printf '%s%s\n' "$MARKDOWN_H1_PREFIX" "$title"
-				echo ""
-				echo "Browse the .md files in this directory for full instructions."
-			} >"$skill_file"
-			log_file_success "Generated: $skill_file"
-		fi
-		((++generated))
-	fi
-done < <(find "$AGENTS_DIR" -mindepth 2 -type d 2>/dev/null | sort)
-
-# Pattern 3: Standalone .md files in nested dirs without matching folders
-# e.g., services/hosting/local-hosting.md with no local-hosting/ folder
-# These were previously missed, causing discovery gaps.
-if is_verbose_output; then
-	log_info ""
-	log_info "Pattern 3: Standalone .md files without matching folders"
-fi
-
-while IFS= read -r md_file; do
-	filename="${md_file##*/}"
-	filename="${filename%.md}"
-	parent_dir="${md_file%/*}"
-	target_dir="${parent_dir}/${filename}"
-	skill_file="${target_dir}/SKILL.md"
-
-	# Skip if SKILL.md already exists (directory may exist after --clean)
-	if [[ -f "$skill_file" ]]; then
-		continue
-	fi
-
-	# Skip SKILL.md files, AGENTS.md, README.md, and other non-skill files
-	if [[ "$filename" == "SKILL" || "$filename" == "AGENTS" || "$filename" == "README" ]]; then
-		continue
-	fi
-
-	# Skip files in special top-level directories
-	rel_path="${md_file#"$AGENTS_DIR"/}"
-	top_dir="${rel_path%%/*}"
-	if [[ "$top_dir" == "scripts" || "$top_dir" == "memory" || "$top_dir" == "templates" || "$top_dir" == "configs" || "$top_dir" == "prompts" || "$top_dir" == "plugins" ]]; then
-		continue
-	fi
-
-	# Skip top-level .md files (Pattern 1 handles those via folders)
-	if [[ "$parent_dir" == "$AGENTS_DIR" ]]; then
-		continue
-	fi
-
-	if [[ "$DRY_RUN" == true ]]; then
-		log_file_success "Would generate: $skill_file (standalone)"
-	else
-		mkdir -p "$target_dir"
-		generate_leaf_skill "$md_file" >"$skill_file"
-		log_file_success "Generated: $skill_file"
-	fi
-	((++generated))
-done < <(find "$AGENTS_DIR" -mindepth 2 -name "$SOURCE_MD_GLOB" -not -name "$SKILL_MD_NAME" -not -name "$AGENTS_MD_NAME" -not -name "$README_MD_NAME" -type f 2>/dev/null | sort)
 
 # =============================================================================
 # Summary

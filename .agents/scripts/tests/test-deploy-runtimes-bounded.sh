@@ -352,6 +352,59 @@ test_real_bounded_wrapper_timeout_returns_zero() {
 		print_result "real bounded wrapper timeout returns zero with non-critical warning" 1 \
 			"rc=$rc output=${output}"
 	fi
+	rm -rf "$test_tmp_dir"
+	return 0
+}
+
+test_python_fastpath_matches_bash_frontmatter_and_skips_symlinks() {
+	local test_tmp_dir src_dir out_py out_sh targets_file list_file
+	test_tmp_dir=$(make_test_tmp_dir)
+	src_dir="${test_tmp_dir}/agents"
+	out_py="${test_tmp_dir}/out-py"
+	out_sh="${test_tmp_dir}/out-sh"
+	targets_file="${test_tmp_dir}/targets.txt"
+	list_file="${test_tmp_dir}/list.txt"
+	mkdir -p "${src_dir}/sub" "${src_dir}/scripts"
+	cat >"${src_dir}/alpha.md" <<'EOF'
+---
+name: alpha
+mode: subagent
+subagents:
+  - beta
+  - gamma
+description: Keep me
+---
+
+# Alpha
+Body text.
+EOF
+	cat >"${src_dir}/sub/beta.md" <<'EOF'
+---
+name: beta
+description: Nested agent
+---
+
+# Beta
+EOF
+	ln -s "${src_dir}/sub/beta.md" "${src_dir}/sub/link-beta.md"
+	printf 'name: ignored\n' >"${src_dir}/scripts/ignored.md"
+	printf 'claude|Claude Code|%s\n' "$out_py" >"$targets_file"
+
+	(
+		# shellcheck disable=SC1090
+		source "$AGENT_RUNTIME_SH"
+		rt_binary() { printf 'bash\n'; return 0; }
+		rt_config_path() { printf '%s/cfg\n' "$test_tmp_dir"; return 0; }
+		_deploy_agents_to_runtimes_python "$src_dir" "$targets_file" >/dev/null
+		_collect_agent_files "$src_dir" >"$list_file"
+		_deploy_agents_to_single_runtime claude "$out_sh" "$list_file" >/dev/null
+	)
+
+	if diff -rq "$out_py" "$out_sh" >/dev/null 2>&1 && [[ ! -e "${out_py}/sub/link-beta.md" ]]; then
+		print_result "agent-runtime Python fast-path matches bash fallback and skips symlinks" 0
+	else
+		print_result "agent-runtime Python fast-path matches bash fallback and skips symlinks" 1 "$(diff -rq "$out_py" "$out_sh" || true)"
+	fi
 	return 0
 }
 
@@ -369,6 +422,7 @@ main() {
 	test_bounded_wrapper_timeout_env_respected
 	test_bounded_wrapper_child_failure_is_noncritical_without_err_trap_noise
 	test_real_bounded_wrapper_timeout_returns_zero
+	test_python_fastpath_matches_bash_frontmatter_and_skips_symlinks
 
 	printf '\nRan %s tests, %s failed\n' "$TESTS_RUN" "$TESTS_FAILED"
 	if [[ "$TESTS_FAILED" -ne 0 ]]; then
