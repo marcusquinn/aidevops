@@ -23,11 +23,11 @@ from lib.antigravity_plugin_fs import (  # noqa: E402
     write_changed,
 )
 from lib.antigravity_plugin_render import (  # noqa: E402
+    MAX_RULE_BYTES,
     PLUGIN_LOGO_SVG,
     render_agent_file,
     render_manifest,
     render_mcp_config,
-    render_model_decision_rule,
     render_runtime_bridge_rule,
     render_skill_file,
     split_frontmatter,
@@ -37,17 +37,34 @@ from lib.antigravity_plugin_render import (  # noqa: E402
 _MANAGED_MARKER = ".aidevops-managed-plugin"
 
 
+def _write_chunked_rule(
+    rules_dir: Path,
+    base_name: str,
+    body: str,
+    headers: tuple[str, str],
+    expected: set[Path],
+) -> None:
+    """Write a rule split cleanly on H2 sections with headroom reserved for frontmatter."""
+    first_header, part_header = headers
+    overhead = max(len(first_header.encode("utf-8")), len(part_header.encode("utf-8")))
+    chunks = split_rule_chunks(body, max_bytes=MAX_RULE_BYTES - overhead)
+    for idx, chunk in enumerate(chunks):
+        filename = f"{base_name}.md" if idx == 0 else f"{base_name}-part{idx + 1}.md"
+        if base_name == "AGENTS" and idx > 0:
+            filename = f"aidevops-rules-part{idx + 1}.md"
+        header = first_header if idx == 0 else part_header
+        target = rules_dir / filename
+        write_changed(target, header + chunk)
+        expected.add(target)
+
+
 def _sync_rules(plugin_dir: Path, agents: Path, expected: set[Path]) -> None:
-    """Sync always-on AGENTS.md (split safely if >24KB) and model_decision rules."""
+    """Sync always-on AGENTS.md and model_decision rules safely under 24KB per file."""
     rules_dir = plugin_dir / "rules"
     agents_md = agents / "AGENTS.md"
     if agents_md.is_file():
         _, body = split_frontmatter(agents_md.read_text(encoding="utf-8"))
-        for idx, chunk in enumerate(split_rule_chunks(body.lstrip())):
-            target = rules_dir / ("AGENTS.md" if idx == 0 else f"aidevops-rules-part{idx + 1}.md")
-            content = chunk if idx == 0 else "---\ntrigger: always_on\n---\n\n" + chunk
-            write_changed(target, content)
-            expected.add(target)
+        _write_chunked_rule(rules_dir, "AGENTS", body.lstrip(), ("", "---\ntrigger: always_on\n---\n\n"), expected)
 
     bridge = rules_dir / "aidevops-antigravity.md"
     write_changed(bridge, render_runtime_bridge_rule(agents))
@@ -56,19 +73,20 @@ def _sync_rules(plugin_dir: Path, agents: Path, expected: set[Path]) -> None:
     optional_rules = (
         (
             agents / "build-plus.md",
-            rules_dir / "aidevops-build-plus.md",
+            "aidevops-build-plus",
             "Unified Build+ coding, planning, deliberation, and DevOps execution workflow.",
         ),
         (
             agents / "aidevops/recommendations.md",
-            rules_dir / "aidevops-recommendations.md",
+            "aidevops-recommendations",
             "Experience-based aidevops tool, hosting, DNS, OS, search, local dev, and service recommendations.",
         ),
     )
-    for source, target, desc in optional_rules:
+    for source, base_name, desc in optional_rules:
         if source.is_file():
-            write_changed(target, render_model_decision_rule(desc, source.read_text(encoding="utf-8")))
-            expected.add(target)
+            _, body = split_frontmatter(source.read_text(encoding="utf-8"))
+            header = f"---\ntrigger: model_decision\ndescription: {json.dumps(desc)}\n---\n\n"
+            _write_chunked_rule(rules_dir, base_name, body.lstrip(), (header, header), expected)
 
 
 def _sync_agents(plugin_dir: Path, agents: Path, expected: set[Path]) -> int:
@@ -104,30 +122,36 @@ def _sync_skills(plugin_dir: Path, agents: Path, expected: set[Path]) -> int:
 
 
 def _sync_hooks(plugin_dir: Path, agents: Path, expected: set[Path]) -> None:
-    """Write plugin-root hooks.json wiring Antigravity lifecycle events to shared guards."""
+    """Write plugin-root hooks.json or remove stale hooks.json if source is missing."""
+    target = plugin_dir / "hooks.json"
     hook_script = agents / "hooks" / "antigravity_lifecycle.py"
     if not hook_script.is_file():
+        if target.exists():
+            target.unlink()
         return
     # exec replaces the intermediate sh so os.getppid() stays bound to Antigravity's runtime.
-    command = "exec python3 " + shlex.quote(str(hook_script))
+    base_cmd = "exec python3 " + shlex.quote(str(hook_script))
     hooks_payload = {
         "aidevops-lifecycle": {
-            "SessionStart": [{"type": "command", "command": command, "timeout": 15}],
+            "SessionStart": [{"type": "command", "command": f"{base_cmd} --event SessionStart", "timeout": 15}],
             "PreToolUse": [
                 {
                     "matcher": "run_command|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file",
-                    "hooks": [{"type": "command", "command": command, "timeout": 15}],
+                    "hooks": [{"type": "command", "command": f"{base_cmd} --event PreToolUse", "timeout": 15}],
                 }
             ],
         }
     }
-    target = plugin_dir / "hooks.json"
     write_changed(target, json.dumps(hooks_payload, indent=2) + "\n")
     expected.add(target)
 
 
 def install_plugin(plugin_dir: Path, agents: Path, version: str = "") -> dict[str, int]:
     """Install or reconcile the Antigravity aidevops plugin without touching config.json."""
+    agents = agents.expanduser().absolute()
+    if not agents.is_dir() or not (agents / "AGENTS.md").is_file():
+        raise ValueError(f"Invalid aidevops agents directory (missing AGENTS.md): {agents}")
+
     expected: set[Path] = set()
     plugin_dir.mkdir(parents=True, exist_ok=True)
 

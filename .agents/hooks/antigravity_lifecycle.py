@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -57,12 +58,16 @@ def _extract_target_path(args: dict[str, Any]) -> str:
     return ""
 
 
-def _check_run_command(args: dict[str, Any]) -> dict[str, Any]:
-    """Validate an Antigravity run_command payload via the shared command policy."""
+def _check_run_command(args: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
+    """Validate an Antigravity run_command payload via command policy and owner admission."""
     command = args.get("CommandLine") or args.get("command")
     if not isinstance(command, str) or not command.strip():
         return {"decision": "deny", "reason": "Antigravity run_command payload is missing CommandLine"}
-    return _translate_guard_result(guard._check_command_policy(command))
+    policy_deny = _translate_guard_result(guard._check_command_policy(command))
+    if policy_deny:
+        return policy_deny
+    session_id = str(event.get("conversationId") or "")
+    return _translate_guard_result(guard._check_session_owner([], session_id, command))
 
 
 def _check_file_write(tool_name: str, args: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
@@ -85,18 +90,18 @@ def _check_pre_tool_use(event: dict[str, Any]) -> dict[str, Any]:
         args = {}
 
     if tool_name == "run_command":
-        return _check_run_command(args)
+        return _check_run_command(args, event)
     if tool_name in _DIRECT_FILE_TOOLS:
         return _check_file_write(tool_name, args, event)
     return {}
 
 
-def handle(event: dict[str, Any]) -> dict[str, Any]:
-    """Dispatch an Antigravity lifecycle hook event."""
-    hook_event = event.get("hookEventName")
+def handle(event: dict[str, Any], forced_event: str = "") -> dict[str, Any]:
+    """Dispatch an Antigravity lifecycle hook event, including runtimes omitting hookEventName."""
+    hook_event = event.get("hookEventName") or forced_event
     if hook_event == "SessionStart":
         return _session_start_output()
-    if hook_event == "PreToolUse":
+    if hook_event == "PreToolUse" or (not hook_event and isinstance(event.get("toolCall"), dict)):
         return _check_pre_tool_use(event)
     return {}
 
@@ -114,7 +119,15 @@ def _resolve_event_cwd(event: dict[str, Any]) -> str:
     return ""
 
 
-def main() -> int:
+def _parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--event", default="")
+    known, _ = parser.parse_known_args(argv)
+    return known
+
+
+def main(argv: list[str] | None = None) -> int:
+    cli = _parse_cli_args(argv)
     try:
         event = json.load(sys.stdin)
         if not isinstance(event, dict):
@@ -122,7 +135,7 @@ def main() -> int:
         target_cwd = _resolve_event_cwd(event)
         if target_cwd:
             os.chdir(target_cwd)
-        result = handle(event)
+        result = handle(event, forced_event=cli.event)
     except (OSError, ValueError, TypeError, AttributeError):
         result = {"decision": "deny", "reason": "Antigravity lifecycle hook payload could not be validated"}
     print(json.dumps(result))

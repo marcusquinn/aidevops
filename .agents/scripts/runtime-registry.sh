@@ -400,7 +400,7 @@ _RT_HEADLESS_CMDLINE_PATTERN=(
 	"amp run "                 # amp — headless via "run" subcommand
 	"kimi "                      # kimi — all CLI invocations are headless
 	"qwen "                      # qwen — all CLI invocations are headless
-	"agy (-p|--print|--prompt) " # antigravity — headless via -p/--print/--prompt
+	"^([^[:space:]]*/)?agy([[:space:]].*)?[[:space:]](-p|--print|--prompt)([[:space:]]|=|$)" # antigravity — headless via -p/--print/--prompt after optional startup flags
 )
 
 # --- pgrep mode (how to find processes for this runtime) ---

@@ -76,7 +76,7 @@ def prune_stale_files(plugin_dir: Path, expected: set[Path]) -> None:
         if not subdir.is_dir():
             continue
         for item in sorted(subdir.rglob("*"), reverse=True):
-            if item.is_file() and item not in expected:
+            if item.is_file() and item not in expected and not item.name.startswith(".aidevops-"):
                 item.unlink()
             elif item.is_dir() and not any(item.iterdir()):
                 shutil.rmtree(item, ignore_errors=True)

@@ -122,25 +122,45 @@ def render_manifest(version: str) -> str:
     return json.dumps(payload, indent=2) + "\n"
 
 
+def _split_h2_sections(body: str) -> list[str]:
+    """Group Markdown lines into whole H2 sections without splitting code fences."""
+    sections: list[str] = []
+    current: list[str] = []
+    in_fence = False
+    for line in body.splitlines(keepends=True):
+        stripped = line.lstrip()
+        if stripped.startswith(("```", "~~~")):
+            in_fence = not in_fence
+        elif not in_fence and line.startswith("## ") and current:
+            sections.append("".join(current))
+            current = []
+        current.append(line)
+    if current:
+        sections.append("".join(current))
+    return sections
+
+
 def split_rule_chunks(body: str, max_bytes: int = MAX_RULE_BYTES) -> list[str]:
-    """Split a rule document on heading boundaries when it exceeds Antigravity's 24KB cap."""
-    encoded = body.encode("utf-8")
-    if len(encoded) <= max_bytes:
+    """Pack whole H2 sections into chunks under *max_bytes*, rejecting oversized sections."""
+    if max_bytes <= 0:
+        raise ValueError(f"Invalid rule chunk byte limit: {max_bytes}")
+    if len(body.encode("utf-8")) <= max_bytes:
         return [body]
     chunks: list[str] = []
-    current_lines: list[str] = []
+    current_parts: list[str] = []
     current_size = 0
-    for line in body.splitlines(keepends=True):
-        line_size = len(line.encode("utf-8"))
-        at_section = line.startswith("## ") and current_lines
-        if current_lines and (current_size + line_size > max_bytes or (at_section and current_size > max_bytes * 0.65)):
-            chunks.append("".join(current_lines))
-            current_lines = []
+    for section in _split_h2_sections(body):
+        section_size = len(section.encode("utf-8"))
+        if section_size > max_bytes:
+            raise ValueError(f"Single rule section exceeds {max_bytes}-byte Antigravity limit ({section_size} bytes)")
+        if current_parts and current_size + section_size > max_bytes:
+            chunks.append("".join(current_parts))
+            current_parts = []
             current_size = 0
-        current_lines.append(line)
-        current_size += line_size
-    if current_lines:
-        chunks.append("".join(current_lines))
+        current_parts.append(section)
+        current_size += section_size
+    if current_parts:
+        chunks.append("".join(current_parts))
     return chunks
 
 
@@ -165,13 +185,6 @@ def render_runtime_bridge_rule(agents: Path) -> str:
         "- Keep canonical checkouts read-only; create or use a linked worktree "
         "(under `$AIDEVOPS_WORKTREE_BASE_DIR`) before modifying tracked repository files.\n"
     )
-
-
-def render_model_decision_rule(description: str, source_text: str) -> str:
-    """Wrap a framework document as an Antigravity model_decision rule."""
-    _, body = split_frontmatter(source_text)
-    header = f"---\ntrigger: model_decision\ndescription: {json.dumps(description)}\n---\n\n"
-    return header + body.lstrip()
 
 
 def render_agent_file(slug: str, source_path: Path, agents: Path) -> tuple[str, str]:
