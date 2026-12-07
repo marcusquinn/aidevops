@@ -173,7 +173,7 @@ _pmp_protected_release_head_binding() {
 	local head_oid="$3"
 	local pr_body="$4"
 	local tag_name="${head_ref#chore/release-}" marker_regex="" pinned_object="" pinned_commit=""
-	local remote_ref="" ls_rc=0 staged_oid="" tag_object="" tag_header="" tag_commit="" envelope_parents=""
+	local remote_ref="" ls_rc=0 staged_oid="" tag_object="" tag_header="" tag_commit="" envelope_parents="" topology_rc=0
 	tag_name="${tag_name%-provenance}"
 	marker_regex='<!-- aidevops:release-provenance tag=(v[0-9]+\.[0-9]+\.[0-9]+) tag-object=([0-9a-f]{40}) release-commit=([0-9a-f]{40}) merge-method=merge -->'
 	[[ "$head_oid" =~ ^[0-9a-f]{40}$ ]] || return 1
@@ -182,8 +182,9 @@ _pmp_protected_release_head_binding() {
 	[[ "$pr_body" =~ $marker_regex && "${BASH_REMATCH[1]}" == "$tag_name" ]] || return 1
 	pinned_object="${BASH_REMATCH[2]}"
 	pinned_commit="${BASH_REMATCH[3]}"
-	[[ "$pinned_commit" == "$head_oid" ]] || return 1
 	if [[ -z "$repo_path" ]] || ! git -C "$repo_path" rev-parse --git-dir >/dev/null 2>&1; then
+		# Without git access only the exact pinned commit is trusted.
+		[[ "$pinned_commit" == "$head_oid" ]] || return 1
 		return 2
 	fi
 	# Read remote evidence, never a stale local ref. A missing staging ref is
@@ -204,8 +205,10 @@ _pmp_protected_release_head_binding() {
 	[[ "$tag_header" == "$tag_name" ]] || return 1
 	tag_commit=$(git -C "$repo_path" rev-parse --verify "${tag_object}^{commit}" 2>/dev/null) || return 1
 	envelope_parents=$(git -C "$repo_path" show -s --format=%P "$staged_oid" 2>/dev/null) || return 1
-	[[ "$envelope_parents" == "$head_oid" && "$tag_commit" == "$head_oid" ]] || return 1
-	return 0
+	[[ "$envelope_parents" == "$pinned_commit" && "$tag_commit" == "$pinned_commit" ]] || return 1
+	# The live head is the pinned commit or its canonical preservation merge.
+	protected_release_head_topology "$repo_path" "$head_ref" "$head_oid" "$pinned_commit" || topology_rc=$?
+	return "$topology_rc"
 }
 
 # Protected release PRs always belong to exact-merge reconciliation. Even an
