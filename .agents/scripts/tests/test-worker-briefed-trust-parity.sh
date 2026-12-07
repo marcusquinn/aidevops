@@ -677,8 +677,16 @@ for body in '<!-- aidevops:routine-pr:unknown -->' '<!-- aidevops:routine-pr:syn
 	'<!-- aidevops:routine-pr:badges-sync --><!-- aidevops:routine-pr:unknown -->'; do
 	if _gh_validate_pr_worker_identity "$body" --repo owner/repo; then exit 1; fi
 done
+# GH#41769: a non-framework archive handoff carries one exact marker and no issue.
+ARCHIVE_ID=0123456789abcdef0123456789abcdef01234567
+_gh_validate_pr_worker_identity $'<!-- aidevops:pulse-todo-archive id='"$ARCHIVE_ID"$' -->\n## Pulse TODO archive' --repo owner/repo
+for body in '<!-- aidevops:pulse-todo-archive id=0123 -->' \
+	$'<!-- aidevops:pulse-todo-archive id='"$ARCHIVE_ID"$' -->\n<!-- aidevops:pulse-todo-archive id='"$ARCHIVE_ID"' -->' \
+	$'<!-- aidevops:pulse-todo-archive id='"$ARCHIVE_ID"$' -->\n<!-- aidevops:routine-pr:unknown -->'; do
+	if _gh_validate_pr_worker_identity "$body" --repo owner/repo; then exit 1; fi
+done
 unset _GH_PR_IDENTITY_ORIGIN
-printf 'PASS worker identity accepts the badges/sync-workflows/repository-metrics markers only, not unknown or multiple policies\n'
+printf 'PASS worker identity accepts the badges/sync-workflows/repository-metrics/archive markers only, not unknown or multiple policies\n'
 
 # Retirement uses the existing helper, with no GitHub writes or new harness.
 bash -s -- "$SCRIPT_DIR" "$TEST_ROOT" <<'RETIRE_TEST'

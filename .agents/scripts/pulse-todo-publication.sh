@@ -160,9 +160,13 @@ Pulse-TODO-Handoff-ID: ${handoff_id}" origin "$branch" "$changed_paths" || publi
 # Returns 0 when an archive handoff is already pending, 4 after creating one,
 # 1 for unsafe or unavailable publication.
 _PULSE_TODO_ARCHIVE_ISSUE="41532"
+# The archive-introducing issue lives only in the framework repo. A bare
+# same-repo ref elsewhere resolves to a missing issue and the merge safety
+# check refuses the PR permanently (GH#41769).
+_PULSE_TODO_ARCHIVE_ISSUE_REPO="marcusquinn/aidevops"
 pulse_todo_archive_handoff() {
 	local workspace="$1" repo_slug="$2" default_branch="$3" base_sha="$4" changed_paths="$5" mode="$6"
-	local branch="" handoff_id="" body_file="" pr_url="" publish_rc=0 remote_branch="" permission=""
+	local branch="" handoff_id="" body_file="" pr_url="" publish_rc=0 remote_branch="" permission="" pr_title=""
 	[[ "$repo_slug" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && -n "$changed_paths" ]] || return 1
 	_pulse_todo_handoff_identity "$workspace" "$repo_slug" "$base_sha" "$changed_paths" archive || return 1
 	branch="$_PULSE_TODO_HANDOFF_BRANCH"; handoff_id="$_PULSE_TODO_HANDOFF_ID"
@@ -189,16 +193,20 @@ Pulse-TODO-Handoff-ID: ${handoff_id}" origin "$branch" "$changed_paths" || publi
 		printf '<!-- aidevops:pulse-todo-archive id=%s -->\n' "$handoff_id"
 		# shellcheck disable=SC2016 # Backticks in the Markdown body are literal.
 		printf '## Pulse TODO archive\n\nCompleted and declined TODO.md rows from ended months, moved verbatim into `todo/done/` (plus briefs of archived closed tasks) from default-base `%s`. Pulse merges this PR once its exact head is verified as a pure row move by `todo-archive-helper.sh verify-diff`.\n\n' "$base_sha"
-		printf 'For #%s\n\n' "$_PULSE_TODO_ARCHIVE_ISSUE"
-		printf '## Related issues\n\n- Ref #%s\n' "$_PULSE_TODO_ARCHIVE_ISSUE"
+		if [[ "$repo_slug" == "$_PULSE_TODO_ARCHIVE_ISSUE_REPO" ]]; then
+			printf 'For #%s\n\n' "$_PULSE_TODO_ARCHIVE_ISSUE"
+			printf '## Related issues\n\n- Ref #%s\n' "$_PULSE_TODO_ARCHIVE_ISSUE"
+		fi
 	} >"$body_file"
+	pr_title="chore: archive done TODO rows"
+	[[ "$repo_slug" != "$_PULSE_TODO_ARCHIVE_ISSUE_REPO" ]] || pr_title="GH#${_PULSE_TODO_ARCHIVE_ISSUE}: archive done TODO rows"
 	if ! declare -F gh_create_pr >/dev/null 2>&1; then
 		# shellcheck source=shared-gh-wrappers.sh
 		source "${BASH_SOURCE[0]%/*}/shared-gh-wrappers.sh"
 	fi
 	pr_url=$(AIDEVOPS_PR_CREATE_READY=1 gh_create_pr --repo "$repo_slug" \
 		--base "$default_branch" --head "$branch" \
-		--title "GH#${_PULSE_TODO_ARCHIVE_ISSUE}: archive done TODO rows" \
+		--title "$pr_title" \
 		--body-file "$body_file") || pr_url=""
 	rm -f "$body_file"
 	if [[ -z "$pr_url" ]]; then
