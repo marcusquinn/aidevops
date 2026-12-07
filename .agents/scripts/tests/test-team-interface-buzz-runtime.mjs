@@ -979,6 +979,107 @@ printf '%s\\n' "$*" >"$MOCK_INTERACTIVE_LAUNCHER_LOG"
     /remote-interactive --overlay .* --dir .* --session-id test-host-01-build-plus/,
   );
   assert.deepEqual(fs.readdirSync(wrapperTemp), [], "interactive wrapper leaked private launch material");
+
+  // GH#41973: prepare-desktop matches mixed-case member names case-insensitively
+  // when exactly one canonical agent matches, and hints nearest canonical names on mismatch.
+  const desktopLowerDir = path.join(fixtureRoot, "desktop-lower");
+  const desktopMixedDir = path.join(fixtureRoot, "desktop-mixed");
+  const desktopBadDir = path.join(fixtureRoot, "desktop-bad");
+  for (const dir of [desktopLowerDir, desktopMixedDir, desktopBadDir]) {
+    fs.mkdirSync(dir, {recursive: true, mode: 0o700});
+  }
+  const desktopEnv = {
+    ...process.env,
+    AIDEVOPS_BUZZ_HOST_SLUG: "test-host-01",
+    HOME: fixtureHome,
+  };
+  requireSuccess(
+    runHelper(
+      [
+        "prepare-desktop",
+        "--agents-dir",
+        agentsDirectory,
+        "--output-dir",
+        desktopLowerDir,
+        "--member",
+        "build-plus-test-host-01",
+        "--project-root",
+        projectRoot,
+        "--repos",
+        reposPath,
+      ],
+      {env: desktopEnv},
+    ),
+    "prepare-desktop lowercase member",
+  );
+  requireSuccess(
+    runHelper(
+      [
+        "prepare-desktop",
+        "--agents-dir",
+        agentsDirectory,
+        "--output-dir",
+        desktopMixedDir,
+        "--member",
+        "Build-Plus-Test-Host-01",
+        "--project-root",
+        projectRoot,
+        "--repos",
+        reposPath,
+      ],
+      {env: desktopEnv},
+    ),
+    "prepare-desktop mixed-case member",
+  );
+  assert.equal(
+    fs.readFileSync(path.join(desktopMixedDir, "agent-id.txt"), "utf8"),
+    fs.readFileSync(path.join(desktopLowerDir, "agent-id.txt"), "utf8"),
+  );
+  assert.equal(
+    fs.readFileSync(path.join(desktopMixedDir, "host-slug.txt"), "utf8"),
+    "test-host-01\n",
+  );
+
+  const nearMissDesktop = runHelper(
+    [
+      "prepare-desktop",
+      "--agents-dir",
+      agentsDirectory,
+      "--output-dir",
+      desktopBadDir,
+      "--member",
+      "build-plus-test-host-02",
+      "--project-root",
+      projectRoot,
+      "--repos",
+      reposPath,
+    ],
+    {env: desktopEnv},
+  );
+  assert.notEqual(nearMissDesktop.status, 0);
+  assert.match(
+    nearMissDesktop.stderr,
+    /Buzz display name does not select exactly one canonical aidevops agent.*nearest for host 'test-host-01':.*build-plus-test-host-01/,
+  );
+
+  const unknownDesktop = runHelper(
+    [
+      "prepare-desktop",
+      "--agents-dir",
+      agentsDirectory,
+      "--output-dir",
+      desktopBadDir,
+      "--member",
+      "zzzzz-completely-unrelated",
+      "--project-root",
+      projectRoot,
+      "--repos",
+      reposPath,
+    ],
+    {env: desktopEnv},
+  );
+  assert.notEqual(unknownDesktop.status, 0);
+  assert.match(unknownDesktop.stderr, /expected host slug 'test-host-01'/);
 } finally {
   fs.rmSync(fixtureRoot, {recursive: true, force: true});
 }

@@ -62,8 +62,10 @@ changing plugin files, not for unchanged deployments.
 1. **Agents → New agent**, choose the **aidevops** type.
 2. Name it after the aidevops agent and this computer, such as
    `aidevops-marcus-macbook-pro-01` or `build-plus-marcus-macbook-pro-01`. The
-   names are the same per-computer names `aidevops` uses for Buzz 0.5 agents:
-   `<agent>-<LocalHostName>`. Each Mac needs a distinct `LocalHostName`
+   canonical names are lowercase (`<agent>-<lowercased LocalHostName>`), matching
+   the per-computer names `aidevops` uses for Buzz 0.5 agents; desktop launch
+   matches member names case-insensitively when one canonical agent matches.
+   Each Mac needs a distinct `LocalHostName`
    (`scutil --get LocalHostName`); see
    `.agents/reference/team-interface-buzz-provisioning.md`.
 3. **Project folder** is prefilled with `~/Git/aidevops` for the aidevops main
