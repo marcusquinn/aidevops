@@ -10,6 +10,7 @@ import { isUnauditedRuntimeRead, recordedDeviceTargets } from "./permission-brok
 import { impossibleExternalRead as classifyImpossibleRead, rejectImpossibleToolRead } from "./permission-broker-read-target.mjs";
 import { isReadOnlyRootRead, resolvedRiskTargets } from "./permission-broker-read-only-root.mjs";
 import { createRemoteRepositoryAllowance } from "./permission-broker-registered-repo.mjs";
+import { resolvePinnedProjectRepoRoot } from "./permission-broker-remote-media.mjs";
 import { isDesignedPollDoomLoop, recordDesignedPollAllow } from "./permission-broker-designed-poll.mjs";
 
 const REQUEST_SCHEMA = "aidevops-permission-capture/v1";
@@ -295,6 +296,8 @@ export function createPermissionBroker({
 }) {
   const toolCalls = new Map();
   const loggedEvents = new Set();
+  const effectiveProjectRoot = projectRoot || process.env.AIDEVOPS_REMOTE_PROJECT_ROOT || "";
+  const pinnedProjectRepoRoot = resolvePinnedProjectRepoRoot(effectiveProjectRoot);
   const context = {
     client,
     isHeadless,
@@ -305,6 +308,7 @@ export function createPermissionBroker({
     dataHome: dataHome || join(home, ".local", "share"),
     reposFile,
     projectRoot,
+    pinnedProjectRepoRoot,
     buzzMediaDir,
     blockerLogPath,
   };

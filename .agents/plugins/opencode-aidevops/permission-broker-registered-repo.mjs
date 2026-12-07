@@ -48,7 +48,7 @@ export function isRegisteredRepositoryRead(context, raw, forbiddenPattern, repos
 }
 
 function reposFileFor(context) {
-  return context.reposFile || process.env.AIDEVOPS_REPOS_JSON || join(context.home, ".config", "aidevops", "repos.json");
+  return context.reposFile || join(context.home, ".config", "aidevops", "repos.json");
 }
 
 // Read-only allowances for remote-interactive (Buzz) sessions, which nobody at
