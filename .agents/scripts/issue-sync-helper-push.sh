@@ -284,8 +284,10 @@ _push_pending_publication_labels() {
 _push_verify_publication_pending() {
 	local issue_num="$1"
 	local repo="$2"
-	grep -qx true < <(gh issue view "$issue_num" --repo "$repo" --json labels \
-		--jq 'any(.labels[]?; .name == "publication:pending")' 2>/dev/null)
+	local pending
+	pending=$(gh issue view "$issue_num" --repo "$repo" --json labels \
+		--jq 'any(.labels[]?; .name == "publication:pending")' 2>/dev/null) || return 1
+	grep -qx true <<<"$pending"
 }
 
 # GH#18041 (t1957): Collision detection — warn if a merged PR already uses
