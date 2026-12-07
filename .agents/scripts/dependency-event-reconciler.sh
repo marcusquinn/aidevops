@@ -678,7 +678,7 @@ _der_try_unblock() {
 	_der_json_pages_valid "$comments_json" || return 1
 	# aidevops:trust-boundary — external comments cannot assert a hold.
 	comments=$(printf '%s' "$comments_json" | jq -r "${DER_TRUSTED_AUTHOR_JQ}"'.[][] | select(trusted_author) | .body // ""' 2>/dev/null) || return 1
-	if _der_labels_has "$labels" needs-dependency; then
+	if _der_labels_has "$labels" needs-dependency || grep -qiE "$DER_TERMINAL_BLOCKER_RE" <<<"$comments"; then
 		local filtered=""
 		# Unreadable label history keeps every observation (fail closed).
 		if filtered=$(_der_comments_after_dependency_conversion "$repo" "$issue_number" "$comments_json"); then
@@ -1158,7 +1158,7 @@ _der_stale_try_candidate() {
 	local try_status=0
 	_der_try_unblock "$repo" "$issue_number" "$candidate" || try_status=$?
 	if [[ "$try_status" -eq 0 && "$is_ready" == true && "${_DER_RESULT:-}" == held ]]; then
-		_der_strip_stale_needs_dependency_on_hold "$repo" "$issue_number" "$candidate" || true
+		_der_strip_stale_needs_dependency_on_hold "$repo" "$issue_number" "$candidate" || try_status=$?
 	fi
 	return "$try_status"
 }

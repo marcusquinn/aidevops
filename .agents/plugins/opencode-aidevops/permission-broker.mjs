@@ -7,8 +7,8 @@ import { dirname, join } from "path";
 import { homedir } from "os";
 import { recordPermissionBlocker } from "./permission-broker-blocker-log.mjs";
 import { isUnauditedRuntimeRead, recordedDeviceTargets } from "./permission-broker-runtime-read.mjs";
+import { classifyNonGrantableRisk } from "./permission-broker-broad-root.mjs";
 import {
-  classifyNonGrantableRisk,
   impossibleExternalRequest,
   rejectImpossibleToolRead,
 } from "./permission-broker-read-target.mjs";
@@ -42,8 +42,8 @@ export function sanitizePermissionText(value, options = {}) {
   return sanitized.slice(0, options.maxLength || MAX_PATTERN_LENGTH);
 }
 
-function classifyRisk(permission, patterns, tool, targets = []) {
-  const blocked = classifyNonGrantableRisk(permission, patterns, targets, FORBIDDEN_PATTERN);
+function classifyRisk(permission, patterns, tool, targets = [], home = "") {
+  const blocked = classifyNonGrantableRisk(permission, patterns, targets, FORBIDDEN_PATTERN, home);
   if (blocked) return blocked;
   const combined = patterns.join("\n");
   if (["bash", "edit", "write"].includes(tool) || ["bash", "edit"].includes(permission)) {
@@ -117,6 +117,7 @@ function recordPermissionToolCall(toolCalls, isBrokered, home, input, output) {
     tool: sanitizePermissionText(input?.tool || input?.name || "unknown", { home, maxLength: 100 }),
     intent: sanitizePermissionText(args?.agent__intent || "", { home, maxLength: MAX_INTENT_LENGTH }),
     target: args.filePath || args.path || "",
+    workdir: args.workdir || "",
     // Retained only in this bounded in-memory map, never in persisted captures.
     command: String(args.command ?? ""),
   });
@@ -160,7 +161,7 @@ function capturePermissionRequest(toolCalls, loggedEvents, home, blockerLogPath,
     tool,
     concrete_device_targets: recordedDeviceTargets(toolContext),
     intent: sanitizePermissionText(toolContext.intent || raw?.metadata?.description || raw?.title || "", { ...options, maxLength: MAX_INTENT_LENGTH }),
-    risk: classifyRisk(permission, patterns, tool, resolvedRiskTargets(raw, toolContext.target)),
+    risk: classifyRisk(permission, patterns, tool, resolvedRiskTargets(raw, toolContext.target), home),
     opencode: {
       request_id: sanitizePermissionText(raw?.id || "", { ...options, maxLength: 100 }),
       session_id: sanitizePermissionText(raw?.sessionID || "", { ...options, maxLength: 100 }),

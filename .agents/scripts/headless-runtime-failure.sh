@@ -1323,7 +1323,7 @@ _hrff_has_open_native_blocker() {
 	[[ "$issue_number" =~ ^[1-9][0-9]*$ && -n "$owner" && -n "$name" && "$repo_slug" == */* ]] || return 1
 	# shellcheck disable=SC2016 # GraphQL variables are expanded by GitHub.
 	result=$(gh api graphql -F owner="$owner" -F name="$name" -F number="$issue_number" \
-		-f query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){blockedBy(first:20){nodes{state}}}}}' \
+		-f query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){blockedBy(first:50){nodes{state}}}}}' \
 		2>/dev/null) || return 1
 	jq -e 'any(.data.repository.issue.blockedBy.nodes[]?; .state == "OPEN")' <<<"$result" >/dev/null 2>&1
 	return $?

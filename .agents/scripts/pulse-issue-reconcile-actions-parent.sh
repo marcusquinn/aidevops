@@ -443,11 +443,12 @@ _parent_has_non_child_unchecked_criteria() {
 			sub(/^[[:space:]]*[-*][[:space:]]+\[[[:space:]]\][[:space:]]*/, "", line)
 			sub(/^t[0-9]+(\.[0-9]+)*[[:space:]]*\/[[:space:]]*/, "", line)
 			sub(/^[Pp]hase[[:space:]]+[0-9]+:[[:space:]]*/, "", line)
-			if (match(line, /^(GH)?#[0-9]+([^0-9]|$)/)) {
+			if (match(line, /^(GH)?#[0-9]+/)) {
 				num = substr(line, RSTART, RLENGTH)
+				rest = substr(line, RSTART + RLENGTH)
 				sub(/^(GH)?#/, "", num)
-				sub(/[^0-9].*$/, "", num)
-				if (num in declared) next
+				if ((num in declared) && rest !~ /(^|[^[:alnum:]_])(GH)?#[0-9]+/ &&
+					(rest ~ /^[[:space:]]*$/ || rest ~ /^[[:space:]]*([:|(\[.)-]|—|–)/)) next
 			}
 			found = 1
 			exit 0
@@ -664,17 +665,20 @@ _pir_closed_parent_repair_reason() {
 
 #######################################
 # Report whether every known child of a closed parent is terminal, for the
-# provisional needs-decomposition contract only (GH#37679). Other contracts do
-# not depend on it, so their repair decisions spend no extra child reads.
+# provisional needs-decomposition contract (GH#37679) and the closed-child
+# checkbox exemption (GH#42048). Other contracts do not depend on it, so their
+# repair decisions spend no extra child reads.
 # Args: $1=slug, $2=newline-separated child numbers, $3=parent body
-# Stdout: 1 when the marker is present and every child verifies closed, else 0
+# Stdout: 1 when needed by contract and every child verifies closed, else 0
 #######################################
 _pir_cpt_children_terminal_flag() {
 	local slug="$1" child_nums="$2" parent_body="$3"
-	if [[ "$parent_body" == *"$_PARENT_CLOSE_CONTRACT_NEEDS_DECOMPOSITION_MARKER"* ]] &&
-		_pir_verify_parent_children_closed "$slug" "$child_nums"; then
-		printf '1\n'
-		return 0
+	if [[ "$parent_body" == *"$_PARENT_CLOSE_CONTRACT_NEEDS_DECOMPOSITION_MARKER"* ]] ||
+		_parent_has_non_child_unchecked_criteria "$parent_body" "" 0; then
+		if _pir_verify_parent_children_closed "$slug" "$child_nums"; then
+			printf '1\n'
+			return 0
+		fi
 	fi
 	printf '0\n'
 	return 0

@@ -728,11 +728,12 @@ _parent_status_has_non_child_unchecked_criteria() {
 			sub(/^[[:space:]]*[-*][[:space:]]+\[[[:space:]]\][[:space:]]*/, "", line)
 			sub(/^t[0-9]+(\.[0-9]+)*[[:space:]]*\/[[:space:]]*/, "", line)
 			sub(/^[Pp]hase[[:space:]]+[0-9]+:[[:space:]]*/, "", line)
-			if (match(line, /^(GH)?#[0-9]+([^0-9]|$)/)) {
+			if (match(line, /^(GH)?#[0-9]+/)) {
 				num = substr(line, RSTART, RLENGTH)
+				rest = substr(line, RSTART + RLENGTH)
 				sub(/^(GH)?#/, "", num)
-				sub(/[^0-9].*$/, "", num)
-				if (num in declared) next
+				if ((num in declared) && rest !~ /(^|[^[:alnum:]_])(GH)?#[0-9]+/ &&
+					(rest ~ /^[[:space:]]*$/ || rest ~ /^[[:space:]]*([:|(\[.)-]|—|–)/)) next
 			}
 			found = 1
 			exit 0
@@ -754,6 +755,7 @@ _read_close_contract() {
 	local declared_nums="${4:-}"
 	local graph_nums="${5:-}"
 	local children_terminal="${6:-0}"
+	local verified_closed_nums="${7:-$declared_nums}"
 	local expected_children="" reason=""
 	local declared_phase_count=0
 	declared_phase_count=$(printf '%s\n' "$phase_plan" | grep -c '|' 2>/dev/null || true)
@@ -771,7 +773,7 @@ _read_close_contract() {
 		printf '%s\n' "$phase_plan" | awk -F'|' '$3 == "" { found=1 } END { exit !found }'; then
 		reason="unfiled-phases"
 	elif [[ "$native_graph_count" -eq 0 ]] &&
-		_parent_status_has_non_child_unchecked_criteria "$parent_body" "$declared_nums" "$children_terminal"; then
+		_parent_status_has_non_child_unchecked_criteria "$parent_body" "$verified_closed_nums" "$children_terminal"; then
 		reason="unchecked-criteria"
 	fi
 	printf '%s|%s\n' "$expected_children" "$reason"
@@ -809,13 +811,20 @@ _resolve_close_contract() {
 	local declared_nums="${5:-}"
 	local children_open="${6:-1}"
 	local children_unknown="${7:-0}"
-	local graph_child_nums="" children_terminal=0
+	local children_state_lines="${8:-}"
+	local graph_child_nums="" children_terminal=0 verified_closed_nums=""
 	graph_child_nums=$(printf '%s' "$sub_issues_json" | jq -r '.[].number' 2>/dev/null | sort -un) || graph_child_nums=""
 	if [[ "$children_open" -eq 0 && "$children_unknown" -eq 0 && "$declared_nums" =~ [0-9] ]]; then
-		children_terminal=1
+		if [[ "$#" -ge 8 ]]; then
+			verified_closed_nums=$(awk -F'|' '$2 == "CLOSED" && $1 ~ /^[0-9]+$/ { print $1 }' <<<"$children_state_lines")
+			[[ "$verified_closed_nums" =~ [0-9] ]] && children_terminal=1
+		else
+			verified_closed_nums="$declared_nums"
+			children_terminal=1
+		fi
 	fi
 	_read_close_contract "$parent_body" "$phase_plan" "$native_graph_count" \
-		"$declared_nums" "$graph_child_nums" "$children_terminal"
+		"$declared_nums" "$graph_child_nums" "$children_terminal" "$verified_closed_nums"
 	return 0
 }
 
@@ -969,7 +978,7 @@ cmd_parent_status() {
 
 	local close_contract expected_children contract_reason next_action
 	close_contract=$(_resolve_close_contract "$parent_body" "$phase_plan" \
-		"$native_graph_count" "$sub_issues_json" "$declared_nums" "$children_open" "$children_unknown")
+		"$native_graph_count" "$sub_issues_json" "$declared_nums" "$children_open" "$children_unknown" "$children_state_lines")
 	IFS='|' read -r expected_children contract_reason <<< "$close_contract"
 	next_action=$(_derive_next_action \
 		"$phases_total" "$phases_filed" "$in_flight_pr_num" "$phases_merged" \

@@ -888,4 +888,24 @@ test("GH#42048: broad home/root wildcards deny in-session without creating permi
   assert.equal(capture.requests.length, 1);
   assert.equal(capture.requests[0].risk.level, "critical");
   assert.equal(capture.requests[0].risk.grantable, false);
+
+  // Current-runtime tool.execute.before rejects broad home/root workdir/path with corrective text.
+  assert.throws(
+    () => broker.recordToolCall({ tool: "bash", callID: "wd-home" }, { args: { command: "ls", workdir: root } }),
+    /never grantable/,
+  );
+  assert.throws(
+    () => broker.recordToolCall({ tool: "glob", callID: "glob-root" }, { args: { path: "/" } }),
+    /never grantable/,
+  );
+
+  // Broad root past the 20-pattern normalization cap still classifies as critical/non-grantable.
+  const manyPatterns = Array.from({ length: 21 }, (_, idx) => `/opt/tool-${idx}/*`).concat([`${root}/*`]);
+  broker.recordToolCall({ tool: "bash", callID: "overflow" }, { args: { command: "ls" } });
+  const overflowOut = { status: "ask" };
+  broker.permissionAsk({ id: "overflow", sessionID: "broad", permission: "external_directory", patterns: manyPatterns, callID: "overflow" }, overflowOut);
+  assert.equal(overflowOut.status, "deny");
+  const afterOverflow = JSON.parse(readFileSync(requestFile, "utf8"));
+  assert.equal(afterOverflow.requests.at(-1).risk.level, "critical");
+  assert.equal(afterOverflow.requests.at(-1).risk.grantable, false);
 });

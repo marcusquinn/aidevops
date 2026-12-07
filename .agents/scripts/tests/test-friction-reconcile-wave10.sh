@@ -78,6 +78,44 @@ _parent_close_contract_incomplete "$BODY_WITH_PROSE_UNCHECKED" 1 "body" "41805" 
 assert_eq "0" "$rc" "_parent_close_contract_incomplete fails closed (0) on prose unchecked criteria"
 assert_eq "unchecked-criteria" "$_PARENT_CLOSE_CONTRACT_REASON" "incomplete reason is unchecked-criteria"
 
+# Review hardening: compound issue ref and prose requirement on leading child line fail closed
+BODY_WITH_SECOND_REF='- [ ] #41805 — closed and #99999 verified'
+BODY_WITH_LEADING_PROSE='- [ ] #41805 must pass review'
+rc=0
+_parent_has_non_child_unchecked_criteria "$BODY_WITH_SECOND_REF" "$DECLARED_LIST" 1 || rc=$?
+assert_eq "0" "$rc" "leading declared child line with second issue ref fails closed"
+rc=0
+_parent_has_non_child_unchecked_criteria "$BODY_WITH_LEADING_PROSE" "$DECLARED_LIST" 1 || rc=$?
+assert_eq "0" "$rc" "leading declared child line with prose requirement fails closed"
+
+# Review hardening: _pir_cpt_children_terminal_flag checks children on body-only unchecked checkboxes
+_pir_verify_parent_children_closed() { return 0; }
+repair_flag=$(_pir_cpt_children_terminal_flag "owner/repo" "$DECLARED_LIST" "$BODY_ONLY_DECLARED_CHILDREN")
+assert_eq "1" "$repair_flag" "repair terminality flag returns 1 for body-only closed child checkboxes without needs-decomposition"
+
+# Review hardening: parent-status _resolve_close_contract requires verified CLOSED state per child (skips PRs)
+PS_STUB_DIR=$(mktemp -d)
+cat >"${PS_STUB_DIR}/issue-10.json" <<'EOF'
+{"number":10,"title":"Parent with PR checkbox","state":"OPEN","labels":[{"name":"parent-task"}],"body":"## Children\n- [ ] #12 — Closed child\n- [ ] #13 — Open PR"}
+EOF
+cat >"${PS_STUB_DIR}/sub-issues-10.json" <<'EOF'
+[]
+EOF
+cat >"${PS_STUB_DIR}/issue-12.json" <<'EOF'
+{"number":12,"title":"Closed child","state":"CLOSED","stateReason":"COMPLETED","labels":[],"url":"https://github.com/owner/repo/issues/12"}
+EOF
+cat >"${PS_STUB_DIR}/pr-for-12.json" <<'EOF'
+{}
+EOF
+cat >"${PS_STUB_DIR}/issue-13.json" <<'EOF'
+{"number":13,"title":"Open PR","state":"OPEN","labels":[],"url":"https://github.com/owner/repo/pull/13"}
+EOF
+pr_status_json=$(PARENT_STATUS_GH_OFFLINE=1 PARENT_STATUS_STUB_DIR="$PS_STUB_DIR" bash "${SCRIPTS_ROOT}/parent-status-helper.sh" 10 --repo owner/repo --json)
+rm -rf "$PS_STUB_DIR"
+pr_next_action=$(printf '%s' "$pr_status_json" | jq -r '.next_action')
+[[ "$pr_next_action" == *"unchecked-criteria"* ]] && rc=0 || rc=1
+assert_eq "0" "$rc" "parent-status fails closed when declared PR ref is omitted from verified closed child issues"
+
 # --- 2. Blocked exit companion switches to needs-dependency when native blocker is OPEN ---
 # shellcheck source=../shared-gh-wrappers-status.sh
 source "${SCRIPTS_ROOT}/shared-gh-wrappers-status.sh"
@@ -145,7 +183,7 @@ gh() {
 	fi
 	if [[ "${1:-}" == "issue" && "${2:-}" == "edit" ]]; then
 		printf '%s\n' "$*" >>"$DER_EDIT_LOG"
-		return 0
+		return "${MOCK_EDIT_RC:-0}"
 	fi
 	return 1
 }
@@ -186,6 +224,23 @@ MOCK_NATIVE_RC="$DER_NOT_READY"
 _der_strip_stale_needs_dependency_on_hold "owner/repo" 601 "$HELD_CANDIDATE"
 [[ ! -s "$DER_EDIT_LOG" ]] && rc=0 || rc=1
 assert_eq "0" "$rc" "open native blocker keeps needs-dependency intact"
+
+# 3d. Review hardening: _der_stale_try_candidate preserves nonzero status on cleanup edit failure
+MOCK_NATIVE_PRESENT=true
+MOCK_NATIVE_RC=0
+MOCK_ETP_RC=1
+MOCK_LIVE_LABELS="status:blocked,hold-for-review,needs-dependency"
+MOCK_EDIT_RC=1
+rc=0
+(
+	_der_try_unblock() {
+		_DER_RESULT=held
+		return 0
+	}
+	_der_stale_try_candidate "owner/repo" 601 "$HELD_CANDIDATE" true
+) || rc=$?
+MOCK_EDIT_RC=0
+assert_eq "1" "$rc" "_der_stale_try_candidate propagates cleanup failure status instead of hiding it"
 
 printf '\nWave 10 tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]
