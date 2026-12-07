@@ -559,7 +559,8 @@ assert_eq "$namespaced" "$(_der_task_refs "Blocked by: ${namespaced}")" "namespa
 assert_eq "" "$(_der_issue_refs '- **Blocked by:** none (#10 merged).')" "negation-led blocker value declares no issue refs"
 assert_eq "" "$(_der_task_refs '- **Blocked by:** nothing. The tasks (t139–t149) are independent.')" "negation-led blocker value declares no task refs"
 assert_eq $'10\n11' "$(_der_issue_refs 'Blocked by #10 and #11 (see #99 for context)')" "blocker list stops before trailing prose"
-assert_eq "10" "$(_der_issue_refs 'Blocked by owner/repo #10')" "spaced repository reference remains one blocker"
+assert_eq "owner/repo#10" "$(_der_issue_refs 'Blocked by owner/repo #10')" "spaced repository reference preserves repo qualifier"
+assert_eq $'other/repo#7\nthis/repo#10' "$(_der_issue_refs 'Blocked by: #10, other/repo#7' 'this/repo')" "default_repo qualifies bare refs while keeping cross-repo refs"
 assert_eq $'31685\nt18418' "$(_der_issue_refs 'Blocked by: native relationship to t18418 / #31685')"$'\n'"$(_der_task_refs 'Blocked by: native relationship to t18418 / #31685')" "prose-led blocker value fails closed"
 
 NATIVE_DIRECT=true CLOSED_TITLE="${namespaced}: blocker" BODY20="blocked-by:${namespaced}" EDIT_COUNT=0 REREAD_LABELS="status:blocked"
@@ -1123,6 +1124,109 @@ if grep -q 'reconcile_dependants_after_verified_closure' < <(grep -A8 "if gh \"\
 else
 	fail "managed direct-close hook runs only after close success"
 fi
+
+# GH#41442: cross-repo Blocked by: owner/repo#N must resolve against the
+# blocker's own repository, never the dependant's repository, and fail closed
+# when the cross-repo blocker is open or unreadable.
+cross_cand=$(candidate 20 OPEN "t20: cross-repo" "Blocked by: other/repo#7" "status:blocked" "this/repo")
+if _der_candidate_declares "$cross_cand" 7 "" "this/repo"; then
+	fail "candidate declaring other/repo#7 must not match closed this/repo#7"
+else
+	pass "candidate declaring other/repo#7 does not match closed this/repo#7"
+fi
+if _der_candidate_declares "$cross_cand" 7 "" "other/repo"; then
+	pass "candidate declaring other/repo#7 matches closed other/repo#7"
+else
+	fail "candidate declaring other/repo#7 must match closed other/repo#7"
+fi
+if _der_candidate_declares "$cross_cand" 7 "" "Other/Repo"; then
+	pass "candidate declaring other/repo#7 matches closed Other/Repo#7 case-insensitively"
+else
+	fail "candidate declaring other/repo#7 must match repo slug case-insensitively"
+fi
+
+bare_cand=$(candidate 21 OPEN "t21: local" "Blocked by: #7" "status:blocked" "this/repo")
+if _der_candidate_declares "$bare_cand" 7 "" "other/repo"; then
+	fail "candidate declaring bare #7 in this/repo must not match closed other/repo#7"
+else
+	pass "candidate declaring bare #7 in this/repo does not match closed other/repo#7"
+fi
+
+_run_cross_repo_unblock_case() {
+	local mode="$1"
+	local cand_json="$2"
+	(
+		gh() {
+			local cmd="$1"
+			shift
+			case "$cmd $1" in
+			"issue view")
+				if [[ "$*" == *"--json state"* ]]; then
+					if [[ "$*" == *"--repo other/repo"* && "$*" == "view 7 "* ]]; then
+						case "$mode" in
+						open)
+							printf 'OPEN:\n'
+							return 0
+							;;
+						closed)
+							printf 'CLOSED:COMPLETED\n'
+							return 0
+							;;
+						unreadable)
+							return 1
+							;;
+						esac
+					fi
+					if [[ "$*" == *"--repo this/repo"* && "$*" == "view 7 "* ]]; then
+						printf 'CLOSED:COMPLETED\n'
+						return 0
+					fi
+					return 1
+				fi
+				printf 'status:blocked\n'
+				return 0
+				;;
+			"issue edit")
+				[[ "$mode" == "closed" ]] && return 0
+				printf 'UNEXPECTED_EDIT\n'
+				return 0
+				;;
+			"api graphql")
+				printf '{"data":{"repository":{"issue":{"blockedBy":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}\n'
+				return 0
+				;;
+			"api --paginate")
+				printf '[[]]\n'
+				return 0
+				;;
+			esac
+			return 1
+		}
+		_DER_RESULT=""
+		local rc=0
+		_der_try_unblock "this/repo" 20 "$cand_json" >/dev/null 2>&1 || rc=$?
+		printf '%s:%s\n' "$rc" "$_DER_RESULT"
+	)
+	return 0
+}
+
+# End-to-end _der_try_unblock with a repo-aware gh stub: this/repo#7 is CLOSED,
+# other/repo#7 is OPEN -> must stay blocked (DER_NOT_READY, _DER_RESULT != unblocked).
+cross_repo_status=$(_run_cross_repo_unblock_case open "$cross_cand")
+assert_eq "${DER_NOT_READY}:not_ready" "$cross_repo_status" "open cross-repo blocker other/repo#7 keeps this/repo#20 blocked even when this/repo#7 is closed"
+
+# Unreadable cross-repo blocker must fail closed (rc=1, not unblocked).
+cross_unreadable_status=$(_run_cross_repo_unblock_case unreadable "$cross_cand")
+assert_eq "1:not_ready" "$cross_unreadable_status" "unreadable cross-repo blocker fails closed without unblocking"
+
+# Closed cross-repo blocker other/repo#7 unblocks this/repo#20.
+cross_closed_status=$(_run_cross_repo_unblock_case closed "$cross_cand")
+assert_eq "0:unblocked" "$cross_closed_status" "closed cross-repo blocker other/repo#7 unblocks this/repo#20"
+
+# Close-event search hit in owner/repo declaring other/repo#10 must not be
+# selected or mutated when owner/repo#10 closes.
+EDIT_COUNT=0 REREAD_LABELS="status:blocked" NATIVE_DIRECT=false EXPLICIT_LABEL=false BODY20="Blocked by: other/repo#10"
+assert_eq 0 "$(run_reconcile)" "closing owner/repo#10 ignores search candidate blocked on other/repo#10"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

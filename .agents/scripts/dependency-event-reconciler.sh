@@ -66,9 +66,32 @@ _der_dependency_text() {
 	return 0
 }
 
+# Emit blocker issue refs while preserving repository qualification so dispatch
+# (pulse-dep-graph.sh _blocked_by_extract_nums) and reconciliation agree
+# (GH#41442). Qualified refs emit "owner/repo#N"; bare "#N"/"GH#N" emit "N"
+# unless optional $2 default_repo is supplied, which normalizes bare refs to
+# "${default_repo}#N".
 _der_issue_refs() {
 	local text="$1"
-	_der_dependency_text "$text" | grep -oE '#[0-9]+' | grep -oE '[0-9]+' | sort -u || true
+	local default_repo="${2:-}"
+	local raw_refs="" ref=""
+	raw_refs=$(_der_dependency_text "$text" |
+		sed -E 's@([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)[[:space:]]+#@\1#@g' |
+		grep -oE '([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+' |
+		sed 's/^#//' || true)
+	[[ -n "$raw_refs" ]] || return 0
+	if [[ -z "$default_repo" ]]; then
+		printf '%s\n' "$raw_refs" | sort -u
+		return 0
+	fi
+	while IFS= read -r ref; do
+		[[ -n "$ref" ]] || continue
+		if [[ "$ref" == */*#* ]]; then
+			printf '%s\n' "$ref"
+		else
+			printf '%s#%s\n' "$default_repo" "$ref"
+		fi
+	done <<<"$raw_refs" | sort -u
 	return 0
 }
 
@@ -92,7 +115,7 @@ _der_todo_blocker_tokens_valid() {
 		[[ -n "$value" ]] || return 1
 		while IFS= read -r token; do
 			[[ -n "$token" ]] || return 1
-			if [[ "$token" =~ ^#[0-9]+$ ]]; then
+			if [[ "$token" =~ ^#[0-9]+$ || "$token" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+$ ]]; then
 				continue
 			fi
 			task_identity_validate "$token" || return 1
@@ -133,9 +156,9 @@ _der_text_has_strong_hold() {
 	local comments="${2:-}"
 	grep -qE "$DER_STRONG_HOLD_RE" <<<"$text" && return 0
 	grep -qiE "$DER_WORKER_BLOCKED_RE" <<<"$text" && return 0
-	printf '%s\n' "$comments" | grep -qiE "$DER_TERMINAL_BLOCKER_RE" && return 0
-	if printf '%s\n' "$text" | grep -qiE '\*\*BLOCKED\*\*' &&
-		printf '%s\n' "$text" | grep -qiE 'cannot proceed'; then
+	grep -qiE "$DER_TERMINAL_BLOCKER_RE" <<<"$comments" && return 0
+	if grep -qiE '\*\*BLOCKED\*\*' <<<"$text" &&
+		grep -qiE 'cannot proceed' <<<"$text"; then
 		return 0
 	fi
 	return 1
@@ -255,11 +278,25 @@ _der_candidate_declares() {
 	local candidate_json="$1"
 	local closed_number="$2"
 	local closed_task_id="$3"
-	local text="" ref=""
+	local closed_repo="${4:-}"
+	local text="" ref="" candidate_repo="" target_ref="" ref_lower=""
 	text=$(_der_candidate_dependency_text "$candidate_json") || return 1
-	while IFS= read -r ref; do
-		[[ "$ref" == "$closed_number" ]] && return 0
-	done < <(_der_issue_refs "$text")
+	candidate_repo=$(printf '%s' "$candidate_json" | jq -r '.repository.nameWithOwner // ""' 2>/dev/null) || return 1
+	if [[ -z "$closed_repo" ]]; then
+		closed_repo="$candidate_repo"
+	fi
+	if [[ -n "$closed_repo" ]]; then
+		target_ref=$(printf '%s#%s' "$closed_repo" "$closed_number" | tr '[:upper:]' '[:lower:]')
+		while IFS= read -r ref; do
+			[[ -n "$ref" ]] || continue
+			ref_lower=$(printf '%s' "$ref" | tr '[:upper:]' '[:lower:]')
+			[[ "$ref_lower" == "$target_ref" ]] && return 0
+		done < <(_der_issue_refs "$text" "$candidate_repo")
+	else
+		while IFS= read -r ref; do
+			[[ "$ref" == "$closed_number" ]] && return 0
+		done < <(_der_issue_refs "$text")
+	fi
 	if [[ -n "$closed_task_id" ]]; then
 		while IFS= read -r ref; do
 			[[ "$ref" == "$closed_task_id" ]] && return 0
@@ -286,7 +323,7 @@ _der_collect_candidates() {
 		result=$(_der_search_issues "$repo" "$query") || return 1
 		while IFS= read -r candidate; do
 			[[ -n "$candidate" ]] || continue
-			_der_candidate_declares "$candidate" "$closed_number" "$closed_task_id" || continue
+			_der_candidate_declares "$candidate" "$closed_number" "$closed_task_id" "$repo" || continue
 			number=$(printf '%s' "$candidate" | jq -r '.number') || return 1
 			candidate_key="${repo}#${number}"
 			_der_seen_has "$seen" "$candidate_key" && continue
@@ -302,7 +339,7 @@ _der_collect_candidates() {
 			result=$(_der_search_issues "$repo" "$query") || return 1
 			while IFS= read -r candidate; do
 				[[ -n "$candidate" ]] || continue
-				_der_candidate_declares "$candidate" "$closed_number" "$closed_task_id" || continue
+				_der_candidate_declares "$candidate" "$closed_number" "$closed_task_id" "$repo" || continue
 				number=$(printf '%s' "$candidate" | jq -r '.number') || return 1
 				candidate_key="${repo}#${number}"
 				_der_seen_has "$seen" "$candidate_key" && continue
@@ -346,6 +383,11 @@ _der_live_blocker_resolved() {
 	local issue_number="$2"
 	local dependant_ref="${3:-}"
 	local row="" state="" reason=""
+	if [[ "$issue_number" == */*#* ]]; then
+		repo="${issue_number%%#*}"
+		issue_number="${issue_number#*#}"
+	fi
+	[[ "$repo" == */* && "$issue_number" =~ ^[0-9]+$ ]] || return 1
 	if [[ -z "$dependant_ref" ]]; then
 		_der_live_issue_closed "$repo" "$issue_number"
 		return $?
@@ -401,12 +443,19 @@ _der_all_declared_blockers_closed() {
 	local repo="$1"
 	local candidate_json="$2"
 	local dependant_ref="${3:-}"
-	local blocker="" task_id="" issue_number="" text=""
+	local blocker="" blocker_repo="" blocker_num="" task_id="" issue_number="" text=""
 	text=$(_der_candidate_dependency_text "$candidate_json") || return 1
 	while IFS= read -r blocker; do
 		[[ -n "$blocker" ]] || continue
-		_der_live_blocker_resolved "$repo" "$blocker" "$dependant_ref" || return $?
-	done < <(_der_issue_refs "$text")
+		if [[ "$blocker" == */*#* ]]; then
+			blocker_repo="${blocker%%#*}"
+			blocker_num="${blocker#*#}"
+		else
+			blocker_repo="$repo"
+			blocker_num="$blocker"
+		fi
+		_der_live_blocker_resolved "$blocker_repo" "$blocker_num" "$dependant_ref" || return $?
+	done < <(_der_issue_refs "$text" "$repo")
 	while IFS= read -r task_id; do
 		[[ -n "$task_id" ]] || continue
 		issue_number=$(_der_find_task_issue "$repo" "$task_id") || return 1
