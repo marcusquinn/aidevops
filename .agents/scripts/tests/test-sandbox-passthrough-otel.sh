@@ -34,6 +34,8 @@
 #      WORKER_* variables.
 #   8. GH#41900: sandbox-exec-helper.sh keeps the NixOS set-environment marker
 #      only when the parent set it, so /etc/zshenv does not replace PATH.
+#   9. GH#41904: worker-shell-which reports a tool the caller's PATH resolves
+#      but a sandboxed worker's `$SHELL -c` cannot.
 #
 # Cross-references: t2184 (plugin duration_ms/metadata capture), t2177
 # (OTEL enrichment module), GH#19648 (t2184 issue).
@@ -169,9 +171,9 @@ csv_out=$(run_with_env \
 	FULL_LOOP_HEADLESS="true" \
 	bash "$HELPER" passthrough-csv 2>/dev/null)
 
-if [[ ",${csv_out}," == *",AIDEVOPS_SESSION_ORIGIN,"* ]] && \
-	[[ ",${csv_out}," == *",AIDEVOPS_HEADLESS,"* ]] && \
-	[[ ",${csv_out}," != *",HEADLESS,"* ]] && \
+if [[ ",${csv_out}," == *",AIDEVOPS_SESSION_ORIGIN,"* ]] &&
+	[[ ",${csv_out}," == *",AIDEVOPS_HEADLESS,"* ]] &&
+	[[ ",${csv_out}," != *",HEADLESS,"* ]] &&
 	[[ ",${csv_out}," != *",FULL_LOOP_HEADLESS,"* ]]; then
 	pass "canonical worker-origin env passes through without broad legacy passthrough"
 else
@@ -199,7 +201,7 @@ for required_name in WORKER_ISSUE_NUMBER WORKER_REPO_SLUG DISPATCH_REPO_SLUG \
 		worker_identity_ok=0
 	fi
 done
-if [[ "$worker_identity_ok" -eq 1 ]] && \
+if [[ "$worker_identity_ok" -eq 1 ]] &&
 	[[ ",${csv_out}," != *",WORKER_UNRELATED_SECRET,"* ]]; then
 	pass "minimal worker identity passes without broad WORKER_* passthrough"
 else
@@ -223,6 +225,37 @@ if [[ "$marker_set" == "1" && -z "$marker_unset" ]]; then
 else
 	fail "NixOS set-environment marker passes through only when the parent set it" \
 		"set=${marker_set:-<empty>} unset=${marker_unset:-<empty>}"
+fi
+
+# -----------------------------------------------------------------------------
+# Test 9 — GH#41904: worker-shell-which compares the caller's PATH with a
+# sandboxed worker's `$SHELL -c`. The fake shell replaces PATH unless the NixOS
+# marker survived, as /etc/zshenv does, so the runner gates can defer before
+# claim instead of each worker ending BLOCKED "no Node.js runtime".
+# -----------------------------------------------------------------------------
+parity_dir=$(mktemp -d "${TMPDIR:-/tmp}/worker-shell-parity.XXXXXX") || exit 1
+trap 'rm -rf "$parity_dir"' EXIT
+bash_bin=$(command -v bash)
+mkdir -p "${parity_dir}/bin"
+printf '#!/bin/sh\nexit 0\n' >"${parity_dir}/bin/parityprobe-tool"
+# shellcheck disable=SC2016 # the fake shell expands these at run time.
+printf '#!%s\n[[ -n "${__NIXOS_SET_ENVIRONMENT_DONE:-}" ]] || PATH=/usr/bin:/bin\nexec %s "$@"\n' \
+	"$bash_bin" "$bash_bin" >"${parity_dir}/resetting-shell"
+chmod +x "${parity_dir}/bin/parityprobe-tool" "${parity_dir}/resetting-shell"
+parity_ok_rc=0
+parity_missing_rc=0
+parity_invalid_rc=0
+run_with_env PATH="${parity_dir}/bin:${PATH}" SHELL="${parity_dir}/resetting-shell" __NIXOS_SET_ENVIRONMENT_DONE=1 \
+	bash "$SANDBOX_HELPER" worker-shell-which parityprobe-tool >/dev/null 2>&1 || parity_ok_rc=$?
+parity_missing=$(run_with_env PATH="${parity_dir}/bin:${PATH}" SHELL="${parity_dir}/resetting-shell" \
+	bash "$SANDBOX_HELPER" worker-shell-which parityprobe-tool 2>/dev/null) || parity_missing_rc=$?
+run_with_env bash "$SANDBOX_HELPER" worker-shell-which 'bad name;' >/dev/null 2>&1 || parity_invalid_rc=$?
+
+if [[ "$parity_ok_rc" -eq 0 && "$parity_missing_rc" -eq 1 && "$parity_missing" == "parityprobe-tool" && "$parity_invalid_rc" -eq 2 ]]; then
+	pass "worker-shell-which reports a tool the worker shell loses and rejects unsafe names"
+else
+	fail "worker-shell-which reports a tool the worker shell loses and rejects unsafe names" \
+		"ok_rc=${parity_ok_rc} missing_rc=${parity_missing_rc} missing=${parity_missing:-<empty>} invalid_rc=${parity_invalid_rc}"
 fi
 
 # -----------------------------------------------------------------------------

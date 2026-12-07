@@ -908,7 +908,7 @@ _sandbox_pgkill_cleanup() {
 		local cleanup_wait_start cleanup_wait_elapsed
 		cleanup_wait_start=$(date +%s)
 		while kill -0 "$cleanup_watchdog_pid" 2>/dev/null; do
-			cleanup_wait_elapsed=$(( $(date +%s) - cleanup_wait_start ))
+			cleanup_wait_elapsed=$(($(date +%s) - cleanup_wait_start))
 			if [[ "$cleanup_wait_elapsed" -ge 5 ]]; then
 				kill -9 "$cleanup_watchdog_pid" 2>/dev/null || true
 				break
@@ -1557,6 +1557,46 @@ _sandbox_build_env_args() {
 	return 0
 }
 
+# GH#41904: resolve command names the way a sandboxed worker's shell tool does:
+# the same cleared environment (_sandbox_build_env_args), then `$SHELL -c`, so
+# shell startup files (NixOS /etc/zshenv, ~/.zshenv) run exactly as for a
+# worker. `command -v` only: nothing named here is executed. With no names, a
+# baseline every worker relies on is used. Names the caller's own PATH cannot
+# resolve are skipped: this compares the two environments, it does not
+# require tools. Stdout: the first name the worker shell cannot resolve.
+# Returns 0 parity, 1 a name is missing, 2 invalid name or probe failure.
+sandbox_worker_shell_which() {
+	local -a names=("$@") visible=() env_args=()
+	local name="" shell_bin="${SHELL:-}" output="" rc=0
+	[[ ${#names[@]} -gt 0 ]] || names=(node aidevops git gh)
+	for name in "${names[@]}"; do
+		[[ "$name" =~ ^[a-z][a-z0-9._-]{0,63}$ ]] || return 2
+		command -v "$name" >/dev/null 2>&1 && visible+=("$name")
+	done
+	[[ ${#visible[@]} -gt 0 ]] || return 0
+	# OpenCode's shell tool falls back to bash for fish and nu.
+	case "${shell_bin##*/}" in
+	'' | fish | nu) shell_bin=$(command -v bash 2>/dev/null) || return 2 ;;
+	esac
+	[[ -x "$shell_bin" ]] || return 2
+	_sandbox_build_env_args "${TMPDIR:-/tmp}" ""
+	# shellcheck disable=SC2016 # $n is expanded by the probed shell.
+	local probe='for n in "$@"; do command -v "$n" >/dev/null 2>&1 || { printf "%s\n" "$n"; exit 1; }; done; exit 0'
+	if command -v timeout >/dev/null 2>&1; then
+		output=$(timeout 15 "${env_args[@]}" "$shell_bin" -c "$probe" sh "${visible[@]}" </dev/null 2>/dev/null) || rc=$?
+	else
+		output=$("${env_args[@]}" "$shell_bin" -c "$probe" sh "${visible[@]}" </dev/null 2>/dev/null) || rc=$?
+	fi
+	[[ "$rc" -eq 0 ]] && return 0
+	# Startup files may print; the probe's own answer is its last line.
+	output="${output##*$'\n'}"
+	if [[ "$rc" -eq 1 && "$output" =~ ^[a-z][a-z0-9._-]{0,63}$ ]]; then
+		printf '%s\n' "$output"
+		return 1
+	fi
+	return 2
+}
+
 # Resolve the trusted whole-process egress backend configured by the operator.
 # The path must be absolute so a worker-controlled PATH cannot select a backend.
 # Output: absolute executable path. Returns 1 when no usable backend is set.
@@ -2017,12 +2057,12 @@ _sandbox_validate_run_options() {
 		return 2
 		;;
 	esac
-	if [[ "$policy_profile" != "default" && \
+	if [[ "$policy_profile" != "default" &&
 		! "$policy_profile" =~ ^provider:[A-Za-z0-9._-]+$ ]]; then
 		log_sandbox "$SANDBOX_ERROR_LEVEL" "Invalid worker egress policy profile '${policy_profile}'"
 		return 2
 	fi
-	if [[ -n "$home_override_value" && \
+	if [[ -n "$home_override_value" &&
 		("$home_override_value" != /* || ! -d "$home_override_value" || -L "$home_override_value") ]]; then
 		log_sandbox "$SANDBOX_ERROR_LEVEL" "Isolated HOME must be an existing absolute non-symlink directory"
 		return 2
@@ -2207,6 +2247,10 @@ sandbox-exec-helper.sh — Lightweight execution sandbox
 Commands:
   run command [args...]      Execute command in sandboxed environment
   dispatch-sandbox-needed    Exit 0 if dispatch would apply Seatbelt, 1 otherwise
+  worker-shell-which [name...]
+                             Exit 1 and print the first name this PATH resolves
+                             but a sandboxed worker's $SHELL -c cannot (default:
+                             node aidevops git gh); 0 parity, 2 probe failure
   audit [--last N]           Show recent sandboxed executions
   config --show              Show sandbox configuration
   help                       Show this help
@@ -2271,6 +2315,7 @@ main() {
 	case "$cmd" in
 	run) sandbox_run "$@" || status=$? ;;
 	dispatch-sandbox-needed) _sandbox_dispatch_uses_seatbelt || status=$? ;;
+	worker-shell-which) sandbox_worker_shell_which "$@" || status=$? ;;
 	audit) sandbox_audit "$@" || status=$? ;;
 	config) sandbox_config "$@" || status=$? ;;
 	help) sandbox_help || status=$? ;;
