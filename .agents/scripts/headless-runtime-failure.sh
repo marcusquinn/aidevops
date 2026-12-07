@@ -1314,6 +1314,21 @@ _hrff_blocked_companion_label() {
 	return 0
 }
 
+# GH#42048: Positive check for an open native blockedBy dependency. Returns 0
+# only when GraphQL confirms at least one OPEN blockedBy issue; API errors fail
+# safe to 1 so callers retain their default companion label.
+_hrff_has_open_native_blocker() {
+	local issue_number="$1" repo_slug="$2"
+	local owner="${repo_slug%%/*}" name="${repo_slug#*/}" result=""
+	[[ "$issue_number" =~ ^[1-9][0-9]*$ && -n "$owner" && -n "$name" && "$repo_slug" == */* ]] || return 1
+	# shellcheck disable=SC2016 # GraphQL variables are expanded by GitHub.
+	result=$(gh api graphql -F owner="$owner" -F name="$name" -F number="$issue_number" \
+		-f query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){blockedBy(first:20){nodes{state}}}}}' \
+		2>/dev/null) || return 1
+	jq -e 'any(.data.repository.issue.blockedBy.nodes[]?; .state == "OPEN")' <<<"$result" >/dev/null 2>&1
+	return $?
+}
+
 _hrff_project_blocked_exit() {
 	local issue_number="$1" repo_slug="$2" runner_name="$3"
 	local issue_json="" status="" issue_endpoint="" companion=""
@@ -1332,8 +1347,15 @@ _hrff_project_blocked_exit() {
 		[[ -z "$status" ]] || edit_args+=(--remove-label "$status")
 	done < <(jq -r '.labels[]?.name | select(startswith("status:") and . != "status:blocked")' <<<"$issue_json")
 	[[ -z "$runner_name" ]] || edit_args+=(--remove-assignee "$runner_name")
-	# GH#38360: the hold names what unblocks it.
+	# GH#38360: the hold names what unblocks it. GH#42048: when an AI-recovery
+	# fallback coincides with an open native blockedBy edge (e.g., reopened
+	# upstream sibling), project needs-dependency so the dependency reconciler
+	# auto-unblocks once that sibling closes.
 	companion=$(_hrff_blocked_companion_label)
+	if [[ "$companion" == "${BLOCKED_NEEDS_AI_RECOVERY:-needs-ai-recovery}" ]] &&
+		_hrff_has_open_native_blocker "$issue_number" "$repo_slug"; then
+		companion="${BLOCKED_NEEDS_DEPENDENCY:-needs-dependency}"
+	fi
 	if [[ -n "$companion" ]]; then
 		declare -F ensure_blocked_companion_label >/dev/null 2>&1 &&
 			ensure_blocked_companion_label "$repo_slug" "$companion"

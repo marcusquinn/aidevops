@@ -417,6 +417,46 @@ _parent_decomposition_declared() {
 #       $6=children terminal flag (1 only when the caller verified every known
 #          child is terminal). Omitted declaration evidence fails closed.
 # Returns: 0=incomplete, 1=complete or legacy-unknown
+# GH#42048: True (0) when the parent body has at least one unchecked checklist
+# line that is NOT solely tracking an already-closed declared child issue.
+# Any prose acceptance criterion or undeclared checkbox still fails closed (0).
+# Args: $1=parent_body, $2=declared_nums, $3=children_terminal (1=all closed)
+_parent_has_non_child_unchecked_criteria() {
+	local parent_body="$1"
+	local declared_nums="${2:-}"
+	local children_terminal="${3:-0}"
+	[[ -n "$parent_body" ]] || return 1
+	awk -v declared_csv="$(printf '%s' "$declared_nums" | tr '\n' ',')" -v terminal="$children_terminal" '
+		BEGIN {
+			n = split(declared_csv, parts, ",")
+			for (i = 1; i <= n; i++) {
+				if (parts[i] ~ /^[0-9]+$/) declared[parts[i]] = 1
+			}
+			found = 0
+		}
+		/^[[:space:]]*[-*][[:space:]]+\[[[:space:]]\]/ {
+			if (terminal != 1) {
+				found = 1
+				exit 0
+			}
+			line = $0
+			sub(/^[[:space:]]*[-*][[:space:]]+\[[[:space:]]\][[:space:]]*/, "", line)
+			sub(/^t[0-9]+(\.[0-9]+)*[[:space:]]*\/[[:space:]]*/, "", line)
+			sub(/^[Pp]hase[[:space:]]+[0-9]+:[[:space:]]*/, "", line)
+			if (match(line, /^(GH)?#[0-9]+([^0-9]|$)/)) {
+				num = substr(line, RSTART, RLENGTH)
+				sub(/^(GH)?#/, "", num)
+				sub(/[^0-9].*$/, "", num)
+				if (num in declared) next
+			}
+			found = 1
+			exit 0
+		}
+		END { exit (found ? 0 : 1) }
+	' <<<"$parent_body"
+	return $?
+}
+
 #######################################
 _parent_close_contract_incomplete() {
 	local parent_body="$1"
@@ -473,7 +513,7 @@ _parent_close_contract_incomplete() {
 		return 0
 	fi
 	if [[ "$native_graph_complete" -eq 0 ]] &&
-		printf '%s\n' "$parent_body" | grep -E '^[[:space:]]*[-*][[:space:]]+\[[[:space:]]\]' >/dev/null; then
+		_parent_has_non_child_unchecked_criteria "$parent_body" "$declared_nums" "$children_terminal"; then
 		_PARENT_CLOSE_CONTRACT_REASON="unchecked-criteria"
 		return 0
 	fi
