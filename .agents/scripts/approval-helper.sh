@@ -1315,10 +1315,125 @@ _approve_target_after_confirmation() {
 	return 0
 }
 
+# ── External PR advisory (GH#41999) ──────────────────────────────────────────
+# Approving an issue signs development authority only; it never approves an
+# external/fork PR. An external PR may already link the issue while the operator
+# reviews and approves it, so surface a read-only, non-blocking heads-up before
+# the confirmation prompt. Every helper is deliberately fail-open: any lookup or
+# parsing error yields no advisory and never blocks or fails approval.
+
+# Fetch the open PRs GitHub associates with an issue as closing references.
+# Prints the GraphQL response on success or an empty string on any failure.
+# Args: $1=issue number $2=owner/repo slug
+_approval_linked_prs_json() {
+	local issue_number="$1"
+	local slug="$2"
+	local owner="${slug%%/*}"
+	local name="${slug#*/}"
+	local json=""
+	# shellcheck disable=SC2016 # GraphQL variables are expanded by GitHub, not the shell.
+	local query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){closedByPullRequestsReferences(first:50){pageInfo{hasNextPage} nodes{number state isDraft isCrossRepository headRepository{nameWithOwner} labels(first:50){nodes{name}}}}}}}'
+
+	json=$(gh api graphql -f query="$query" -f owner="$owner" -f name="$name" -F number="$issue_number" 2>/dev/null) || json=""
+	printf '%s' "$json"
+	return 0
+}
+
+# Print open external/fork PR numbers from a linked-PR GraphQL response.
+# External means a different head repository, a cross-repository PR, or a PR
+# carrying an external-contributor/needs-maintainer-review label.
+# Args: $1=owner/repo slug $2=GraphQL response JSON
+_approval_external_pr_numbers() {
+	local slug="$1"
+	local json="$2"
+	local lowered_slug=""
+
+	[[ -n "$json" ]] || return 0
+	lowered_slug=$(printf '%s' "$slug" | tr '[:upper:]' '[:lower:]') || lowered_slug=""
+	printf '%s' "$json" | jq -r \
+		--arg slug "$lowered_slug" \
+		--arg nmr "$_APPROVAL_NMR_LABEL" \
+		--arg ext "external-contributor" '
+			(.data.repository.issue.closedByPullRequestsReferences.nodes // [])[]
+			| select((.state // "OPEN") == "OPEN")
+			| select(
+				(((.headRepository.nameWithOwner // "") | ascii_downcase) != $slug)
+				or ((.isCrossRepository // false) == true)
+				or ([ (.labels.nodes // [])[].name ] | any(. == $nmr or . == $ext))
+			)
+			| .number
+		' 2>/dev/null || true
+	return 0
+}
+
+# Build the non-blocking advisory shown before the confirmation prompt.
+# Args: $1=slug $2=comma-separated batch PR numbers $3..=issue targets
+# Prints nothing when no unapproved external PR links an issue.
+_approval_build_external_pr_advisory() {
+	local slug="$1"
+	local batch_pr_csv="$2"
+	shift 2
+	local issue_number=""
+	local json=""
+	local pr_number=""
+	local entry=""
+	local in_batch=0
+	local already_listed=0
+	local cli=""
+	local -a batch_numbers=()
+	local -a issue_prs=()
+
+	IFS=',' read -r -a batch_numbers <<<"$batch_pr_csv" || true
+	cli=$(approval_cli_prefix)
+
+	for issue_number in "$@"; do
+		issue_prs=()
+		json=$(_approval_linked_prs_json "$issue_number" "$slug")
+		while IFS= read -r pr_number; do
+			[[ "$pr_number" =~ ^[1-9][0-9]*$ ]] || continue
+			in_batch=0
+			for entry in ${batch_numbers[@]+"${batch_numbers[@]}"}; do
+				if [[ "$entry" == "$pr_number" ]]; then
+					in_batch=1
+					break
+				fi
+			done
+			[[ "$in_batch" -eq 1 ]] && continue
+			already_listed=0
+			for entry in ${issue_prs[@]+"${issue_prs[@]}"}; do
+				if [[ "$entry" == "$pr_number" ]]; then
+					already_listed=1
+					break
+				fi
+			done
+			[[ "$already_listed" -eq 1 ]] && continue
+			issue_prs+=("$pr_number")
+		done < <(_approval_external_pr_numbers "$slug" "$json")
+
+		[[ ${#issue_prs[@]} -gt 0 ]] || continue
+
+		printf 'WARNING: open external PR(s) already link issue #%s but are not in this approval batch:\n' "$issue_number"
+		for entry in "${issue_prs[@]}"; do
+			printf '  - pr #%s\n' "$entry"
+		done
+		printf 'Issue approval covers development authority only and never approves external fork code.\n'
+		printf 'If the PR has already been reviewed and its metadata finalized, cancel and run:\n'
+		printf '  %s approve batch issue:%s' "$cli" "$issue_number"
+		for entry in "${issue_prs[@]}"; do
+			printf ' pr:%s' "$entry"
+		done
+		printf ' %s\n' "$slug"
+		printf 'Otherwise review the PR first.\n'
+	done
+
+	return 0
+}
+
 _confirm_approval_batch() {
 	local approval_mode="$1"
 	local slug="$2"
-	shift 2
+	local advisory="$3"
+	shift 3
 	local target_count=$(($# / 3))
 	local target_type=""
 	local target_number=""
@@ -1342,6 +1457,10 @@ _confirm_approval_batch() {
 		printf '  - %s #%s: %s\n' "$target_type" "$target_number" "$title"
 	done
 	echo ""
+	if [[ -n "$advisory" ]]; then
+		printf '%s\n' "$advisory"
+		echo ""
+	fi
 	printf 'Type APPROVE once to confirm all %s target(s): ' "$target_count"
 	read -r confirmation
 	if [[ "$confirmation" != "APPROVE" ]]; then
@@ -1414,10 +1533,15 @@ _approve_targets() {
 	local title=""
 	local actual_key=""
 	local index=0
+	local batch_pr_csv=""
+	local csv_number=""
+	local advisory=""
 	local -a target_types=()
 	local -a target_numbers=()
 	local -a target_keys=()
 	local -a display_rows=()
+	local -a issue_target_numbers=()
+	local -a batch_pr_numbers=()
 
 	for arg in "$@"; do
 		if [[ "$arg" == */* ]]; then
@@ -1466,11 +1590,30 @@ _approve_targets() {
 		target_type="${target_types[$index]}"
 		target_number="${target_numbers[$index]}"
 		_validate_approval_target_kind "$target_type" "$target_number" "$slug" || return 1
+		if [[ "$target_type" == "pr" ]]; then
+			batch_pr_numbers+=("$target_number")
+		else
+			issue_target_numbers+=("$target_number")
+		fi
 		title=$(_fetch_target_title "$target_type" "$target_number" "$slug")
 		display_rows+=("$target_type" "$target_number" "$title")
 	done
 
-	_confirm_approval_batch "$approval_mode" "$slug" "${display_rows[@]}" || return 1
+	# GH#41999: warn (read-only, non-blocking) when an open external PR already
+	# links an issue in this batch but is not itself part of the batch.
+	batch_pr_csv=""
+	for csv_number in ${batch_pr_numbers[@]+"${batch_pr_numbers[@]}"}; do
+		if [[ -n "$batch_pr_csv" ]]; then
+			batch_pr_csv="${batch_pr_csv},"
+		fi
+		batch_pr_csv="${batch_pr_csv}${csv_number}"
+	done
+	advisory=""
+	if [[ ${#issue_target_numbers[@]} -gt 0 ]]; then
+		advisory=$(_approval_build_external_pr_advisory "$slug" "$batch_pr_csv" "${issue_target_numbers[@]}")
+	fi
+
+	_confirm_approval_batch "$approval_mode" "$slug" "$advisory" "${display_rows[@]}" || return 1
 	_execute_approval_batch "$slug" "$actual_key" "${target_keys[@]}"
 	return $?
 }
