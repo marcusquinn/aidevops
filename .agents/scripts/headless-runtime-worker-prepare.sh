@@ -558,14 +558,7 @@ _cmd_run_prepare() {
 				_WORKER_PRELAUNCH_FAILURE_REASON="worker_ledger_ready_failed"
 				return 1
 			fi
-			# GH#34901: the claim's lease session (issue-N for manual dispatch)
-			# may differ from the runtime session; the ledger keeps session_key.
-			if ! "${SCRIPT_DIR}/dispatch-claim-helper.sh" transition ready "$WORKER_ISSUE_NUMBER" \
-				"$DISPATCH_REPO_SLUG" "$AIDEVOPS_DISPATCH_LEASE_TOKEN" "${AIDEVOPS_DISPATCH_LEASE_SESSION:-$session_key}" \
-				"${AIDEVOPS_DISPATCH_READY_LEASE_TTL:-7200}" 2>/dev/null; then
-				_WORKER_PRELAUNCH_FAILURE_REASON="worker_claim_ready_transition_failed"
-				return 1
-			fi
+			_hrw_transition_claim_ready "$session_key" || return 1
 			# GH#36646: checkpoint-only, non-fatal; ordinary workers are a no-op.
 			# shellcheck source=./terminal-lease-recovery.sh
 			source "${SCRIPT_DIR}/terminal-lease-recovery.sh"
@@ -573,6 +566,62 @@ _cmd_run_prepare() {
 				"${AIDEVOPS_DISPATCH_LEASE_SESSION:-$session_key}"
 		fi
 	fi
+	return 0
+}
+
+#######################################
+# Extract the allowlisted denial reason emitted by
+# `dispatch-claim-helper.sh transition` (GH#34057). Never echoes raw stderr.
+# Arguments: captured helper stderr
+#######################################
+_hrw_lease_transition_reason() {
+	local captured="$1"
+	local line="" reason="unclassified"
+	while IFS= read -r line; do
+		if [[ "$line" =~ ^DISPATCH_LEASE_TRANSITION_DENIED\ reason=([a-z_]+)$ ]]; then
+			reason="${BASH_REMATCH[1]}"
+		fi
+	done <<<"$captured"
+	case "$reason" in
+	invalid_phase | invalid_arguments | identity_unavailable | claims_unavailable | \
+		lease_unmatched | claim_malformed | owner_mismatch | device_mismatch | \
+		session_mismatch | phase_disallowed | mutation_failed) ;;
+	*) reason="unclassified" ;;
+	esac
+	printf '%s\n' "$reason"
+	return 0
+}
+
+#######################################
+# Transition the worker's dispatch claim from prelaunch to ready.
+# Propagates the bound lease device ID, allows a bounded wait on gh-transport
+# local_admission read deferrals, and logs the allowlisted denial reason on failure.
+# Arguments: $1 = session_key
+# Returns: 0 on success, 1 on failure
+#######################################
+_hrw_transition_claim_ready() {
+	local session_key="$1"
+	local lease_session="${AIDEVOPS_DISPATCH_LEASE_SESSION:-$session_key}"
+	local lease_device="${AIDEVOPS_DISPATCH_LEASE_DEVICE:-${AIDEVOPS_DEVICE_ID:-}}"
+	local defer_budget="${AIDEVOPS_DISPATCH_READY_DEFER_BUDGET_SECONDS:-60}"
+	local claim_stderr="" claim_rc=0 claim_reason=""
+
+	# GH#34901: the claim's lease session (issue-N for manual dispatch)
+	# may differ from the runtime session; the ledger keeps session_key.
+	claim_stderr=$(env \
+		AIDEVOPS_DEVICE_ID="$lease_device" \
+		DISPATCH_CLAIM_READ_DEFER_BUDGET_SECONDS="$defer_budget" \
+		"${SCRIPT_DIR}/dispatch-claim-helper.sh" transition ready "$WORKER_ISSUE_NUMBER" \
+		"$DISPATCH_REPO_SLUG" "$AIDEVOPS_DISPATCH_LEASE_TOKEN" "$lease_session" \
+		"${AIDEVOPS_DISPATCH_READY_LEASE_TTL:-7200}" 2>&1 >/dev/null) || claim_rc=$?
+	if [[ "$claim_rc" -ne 0 ]]; then
+		claim_reason=$(_hrw_lease_transition_reason "$claim_stderr")
+		claim_stderr=""
+		print_warning "[lifecycle] worker_claim_ready_transition_failed issue=${WORKER_ISSUE_NUMBER} repo=${DISPATCH_REPO_SLUG} session=${lease_session} helper_rc=${claim_rc} reason=${claim_reason}"
+		_WORKER_PRELAUNCH_FAILURE_REASON="worker_claim_ready_transition_failed"
+		return 1
+	fi
+	claim_stderr=""
 	return 0
 }
 

@@ -65,6 +65,17 @@ if [[ "$method" == POST && -n "${MOCK_GH_POST_FAIL:-}" ]]; then
 	printf 'HTTP 502: synthetic-post-secret-fixture\n' >&2
 	exit 1
 fi
+if [[ "$method" == GET && -n "${MOCK_GH_DEFER_ONCE_FILE:-}" && ! -f "${MOCK_GH_DEFER_ONCE_FILE}" ]]; then
+	: >"${MOCK_GH_DEFER_ONCE_FILE}"
+	retry_at=$(($(date +%s) + ${MOCK_GH_DEFER_SECONDS:-1}))
+	printf '[gh-transport] error_kind=github-api-read-deferred attempted=false deferred_by=local_admission retry_at=%s.250 reason="local primary pacing"\n' "$retry_at" >&2
+	exit 75
+fi
+if [[ "$method" == GET && -n "${MOCK_GH_DEFER_ALWAYS_SECONDS:-}" ]]; then
+	retry_at=$(($(date +%s) + MOCK_GH_DEFER_ALWAYS_SECONDS))
+	printf '[gh-transport] error_kind=github-api-read-deferred attempted=false deferred_by=local_admission retry_at=%s reason="local primary pacing"\n' "$retry_at" >&2
+	exit 75
+fi
 if [[ "$method" == POST ]]; then
 	lock="$state/lock"
 	while ! mkdir "$lock" 2>/dev/null; do sleep 0.01; done
@@ -802,6 +813,58 @@ test_ready_lease_renewal_extends_live_owner_only() {
 	return 0
 }
 
+test_ready_transition_recovers_local_admission_deferral() {
+	local root="${TMP_DIR}/ready-defer" token="" defer_flag="" err_out=""
+	create_mock_gh "$root"
+	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" AIDEVOPS_DEVICE_ID=device-a \
+		DISPATCH_CLAIM_WINDOW=0 DISPATCH_CLAIM_ORPHAN_GRACE=30 \
+		"$CLAIM" claim 57 owner/repo shared-login >"$root/claim.out" 2>&1
+	token=$(claim_token "$root/claim.out")
+	[[ -n "$token" ]] || fail "ready-defer claim token missing"
+
+	# A retry_at outside the bounded budget fails fast as claims_unavailable.
+	expect_transition_denial "$root" claims_unavailable "$token" \
+		env AIDEVOPS_DEVICE_ID=device-a DISPATCH_CLAIM_READ_DEFER_BUDGET_SECONDS=5 \
+		MOCK_GH_DEFER_ALWAYS_SECONDS=120 \
+		"$CLAIM" transition ready 57 owner/repo "$token" issue-57 60
+
+	# A short attempted=false local_admission deferral waits and succeeds cleanly.
+	defer_flag="$root/deferred-once"
+	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" AIDEVOPS_DEVICE_ID=device-a \
+		DISPATCH_CLAIM_READ_DEFER_BUDGET_SECONDS=15 \
+		MOCK_GH_DEFER_ONCE_FILE="$defer_flag" MOCK_GH_DEFER_SECONDS=1 \
+		"$CLAIM" transition ready 57 owner/repo "$token" issue-57 60 2>"$root/defer.err" ||
+		fail "ready transition failed to recover from short local_admission deferral"
+	[[ -f "$defer_flag" ]] || fail "deferral fixture did not trigger"
+	grep -q '^DISPATCH_CLAIM_READ_DEFERRED op=claim_comments ' "$root/defer.err" ||
+		fail "deferral retry did not log DISPATCH_CLAIM_READ_DEFERRED"
+
+	# Worker prepare helper propagates lease device ID and logs allowlisted reason only.
+	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" bash -c '
+		set -euo pipefail
+		SCRIPT_DIR="$1"
+		print_warning() { printf "WARN:%s\n" "$1"; }
+		source "${SCRIPT_DIR}/headless-runtime-worker-prepare.sh"
+		WORKER_ISSUE_NUMBER=57
+		DISPATCH_REPO_SLUG=owner/repo
+		AIDEVOPS_DISPATCH_LEASE_TOKEN="$2"
+		AIDEVOPS_DISPATCH_LEASE_DEVICE=device-wrong
+		AIDEVOPS_DISPATCH_READY_DEFER_BUDGET_SECONDS=0
+		_WORKER_PRELAUNCH_FAILURE_REASON=""
+		if _hrw_transition_claim_ready issue-57; then exit 2; fi
+		printf "FAILURE_REASON=%s\n" "$_WORKER_PRELAUNCH_FAILURE_REASON"
+	' _ "$SCRIPTS_DIR" "$token" >"$root/hrw.out" 2>&1 ||
+		fail "_hrw_transition_claim_ready attribution check failed"
+	grep -q 'reason=device_mismatch' "$root/hrw.out" ||
+		fail "_hrw_transition_claim_ready did not log allowlisted device_mismatch reason"
+	grep -q 'FAILURE_REASON=worker_claim_ready_transition_failed' "$root/hrw.out" ||
+		fail "_hrw_transition_claim_ready did not set failure reason"
+	! grep -qF "$token" "$root/hrw.out" ||
+		fail "_hrw_transition_claim_ready leaked lease token"
+	pass "ready transition waits out short local_admission deferrals and attributes denials"
+	return 0
+}
+
 test_local_ledger_guards
 test_concurrent_same_login_devices
 test_launch_crash_ready_terminal_race
@@ -818,5 +881,6 @@ test_ready_handoff_release_retires_marked_dispatch
 test_invalid_device_not_public
 test_takeover_recheck_precedes_mutation
 test_ready_lease_renewal_extends_live_owner_only
+test_ready_transition_recovers_local_admission_deferral
 printf '\nAtomic lease concurrency tests passed\n'
 exit 0

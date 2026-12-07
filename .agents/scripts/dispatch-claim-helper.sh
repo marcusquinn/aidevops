@@ -424,8 +424,9 @@ _fetch_claim_marker_comments() {
 	local repo_slug="$2"
 
 	local raw_comments
-	raw_comments=$(_dch_timed claim_comments gh api "repos/${repo_slug}/issues/${issue_number}/comments?per_page=${DISPATCH_CLAIM_COMMENT_FETCH_PER_PAGE}" \
-		--paginate --slurp 2>/dev/null) || {
+	raw_comments=$(_dch_gh_read_with_deferral claim_comments \
+		_dch_timed claim_comments gh api "repos/${repo_slug}/issues/${issue_number}/comments?per_page=${DISPATCH_CLAIM_COMMENT_FETCH_PER_PAGE}" \
+		--paginate --slurp) || {
 		echo "Error: failed to fetch comments for #${issue_number} in ${repo_slug}" >&2
 		return 1
 	}
