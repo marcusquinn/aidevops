@@ -655,6 +655,108 @@ test_registry_write_is_atomic_and_validated() {
 	return 0
 }
 
+test_converged_core_routines_skip_redundant_gh_calls() {
+	local tmp_dir=""
+	tmp_dir=$(mktemp -d)
+	local old_home="${HOME}"
+	local old_path="${PATH}"
+	local gh_log="${tmp_dir}/gh.log"
+	local log_calls="${tmp_dir}/log-helper.log"
+	local stub_bin="${tmp_dir}/bin"
+	local stub_scripts="${tmp_dir}/scripts"
+	mkdir -p "$stub_bin" "${stub_scripts}/routines"
+	: >"$gh_log"
+	: >"$log_calls"
+
+	cat >"${stub_bin}/gh" <<GHSTUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"${gh_log}"
+exit 0
+GHSTUB
+	chmod +x "${stub_bin}/gh"
+
+	cat >"${stub_scripts}/routine-log-helper.sh" <<LOGSTUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"${log_calls}"
+if [[ "\${1:-}" == "create-issue" ]]; then
+	printf '42\n'
+fi
+exit 0
+LOGSTUB
+	chmod +x "${stub_scripts}/routine-log-helper.sh"
+
+	cat >"${stub_scripts}/routines/core-routines.sh" <<'CORESTUB'
+get_core_routine_entries() {
+	printf '%s\n' 'r999|true|Test routine — check|repeat:daily(@01:30)|~1m|scripts/test.sh|script|UTC'
+	return 0
+}
+describe_r999() {
+	printf '%s\n' '## What it does' "${TEST_ROUTINE_DESC:-Keeps the test routine healthy.}" '## How it works'
+	return 0
+}
+CORESTUB
+
+	HOME="$tmp_dir"
+	PATH="${stub_bin}:${PATH}"
+	export HOME PATH
+
+	local state_dir="${HOME}/.aidevops/.agent-workspace/cron/r999"
+	mkdir -p "$state_dir"
+	cat >"${state_dir}/routine-state.json" <<'JSON'
+{"issue_number":"42","repo_slug":"example/routines","title":"Old title","schedule":"Old schedule","routine_type":"script","streak_count":5,"last_duration":12,"total_cost":"0.00"}
+JSON
+
+	local pass1_out="" pass2_out="" pass3_out=""
+	local gh_p1=0 gh_p2=0 gh_p3=0
+	local log_p2=0 log_p3=0 streak_after=""
+	(
+		# shellcheck disable=SC1090
+		source "$INIT_ROUTINES"
+		SCRIPT_DIR="$stub_scripts"
+		DRY_RUN="false"
+		pass1_out=$(_create_core_routine_issues "example/routines" 2>&1)
+		printf '%s\n' "$pass1_out" >"${tmp_dir}/p1.out"
+		wc -l <"$gh_log" | tr -d ' ' >"${tmp_dir}/gh_p1"
+
+		: >"$gh_log"
+		: >"$log_calls"
+		pass2_out=$(_create_core_routine_issues "example/routines" 2>&1)
+		printf '%s\n' "$pass2_out" >"${tmp_dir}/p2.out"
+		wc -l <"$gh_log" | tr -d ' ' >"${tmp_dir}/gh_p2"
+		wc -l <"$log_calls" | tr -d ' ' >"${tmp_dir}/log_p2"
+
+		: >"$gh_log"
+		: >"$log_calls"
+		TEST_ROUTINE_DESC="Updated routine description."
+		export TEST_ROUTINE_DESC
+		pass3_out=$(_create_core_routine_issues "example/routines" 2>&1)
+		printf '%s\n' "$pass3_out" >"${tmp_dir}/p3.out"
+		wc -l <"$gh_log" | tr -d ' ' >"${tmp_dir}/gh_p3"
+		wc -l <"$log_calls" | tr -d ' ' >"${tmp_dir}/log_p3"
+	)
+
+	gh_p1=$(<"${tmp_dir}/gh_p1")
+	gh_p2=$(<"${tmp_dir}/gh_p2")
+	log_p2=$(<"${tmp_dir}/log_p2")
+	gh_p3=$(<"${tmp_dir}/gh_p3")
+	log_p3=$(<"${tmp_dir}/log_p3")
+	pass2_out=$(<"${tmp_dir}/p2.out")
+	streak_after=$(jq -r '.streak_count' "${state_dir}/routine-state.json")
+
+	HOME="$old_home"
+	PATH="$old_path"
+	export HOME PATH
+	rm -rf "$tmp_dir"
+
+	if [[ "$gh_p1" -gt 0 && "$gh_p2" -eq 0 && "$log_p2" -eq 0 && "$pass2_out" == *"updated=0, unchanged=1"* && "$gh_p3" -gt 0 && "$log_p3" -gt 0 && "$streak_after" == "5" ]]; then
+		print_result "converged core routine issues skip redundant GitHub mutations while description changes still refresh" 0
+		return 0
+	fi
+	print_result "converged core routine issues skip redundant GitHub mutations while description changes still refresh" 1 \
+		"gh_p1=${gh_p1} gh_p2=${gh_p2} log_p2=${log_p2} gh_p3=${gh_p3} log_p3=${log_p3} streak=${streak_after} pass2=${pass2_out}"
+	return 0
+}
+
 main() {
 	test_registry_write_is_atomic_and_validated
 	test_init_routines_sources_after_shared_constants
@@ -670,6 +772,7 @@ main() {
 	test_scaffold_refresh_preserves_user_owned_sections
 	test_republication_preserves_init_managed_files
 	test_existing_routine_refreshes_metadata_without_metrics_mutation
+	test_converged_core_routines_skip_redundant_gh_calls
 
 	printf '\nRan %s tests, %s failed\n' "$TESTS_RUN" "$TESTS_FAILED"
 	if [[ "$TESTS_FAILED" -ne 0 ]]; then
