@@ -17,11 +17,21 @@ import os
 import sqlite3
 import time
 
+from session_time_archive import (
+    cached_archive_rows,
+    entry_rows,
+    entry_skipped,
+    generation_state,
+    keep_generations,
+    maybe_record_anchor,
+    prepare_archive_entry,
+    prune_session_entry,
+    public_rows,
+    reset_generation,
+)
 from session_time_common import safe_int
 from session_time_db import (
-    SCHEMAS,
     UNSUPPORTED_SCHEMA,
-    V1_SCHEMA,
     consume_session_record,
     db_paths,
     detect_schemas,
@@ -37,7 +47,6 @@ from session_time_state import Scan, file_meta, load_state, save_state
 SETTLE_MS = 2 * 3600 * 1000
 SESSION_CHUNK_ROWS = 50000
 DEFAULT_CHECKPOINT_INTERVAL_S = 60.0
-INTERNAL_KEYS = ("previous_role", "previous_completed", "previous_created")
 # Module constants only; every value is bound as a parameter.
 ROWID_RANGE = ("m.rowid > ?", "m.rowid <= ?", "m.time_created >= ?")
 
@@ -77,55 +86,6 @@ def fold_ordered_records(source, sessions, records, bounds):
     return skipped
 
 
-def generation_state(entry, schema):
-    """Watermark and session state for one table generation of a source.
-
-    V1 keeps the pre-GH#40778 entry layout so saved watermarks stay valid; a
-    rowid watermark only ever describes the message table it was read from.
-    """
-    if schema is V1_SCHEMA:
-        return entry
-    return entry.setdefault("generations", {}).setdefault(schema.name, {"rowid": 0, "sessions": {}, "skipped": 0})
-
-
-def stored_generations(entry):
-    """Stored generation states in SCHEMAS order (the merge tie-break order)."""
-    found = {V1_SCHEMA.name: entry, **entry.get("generations", {})}
-    return [found[schema.name] for schema in SCHEMAS if schema.name in found]
-
-
-def keep_generations(entry, schemas):
-    """Drop state for generations whose tables a source no longer has."""
-    names = {schema.name for schema in schemas}
-    if V1_SCHEMA.name not in names:
-        entry.update(rowid=0, sessions={}, skipped=0)
-    entry["generations"] = {name: item for name, item in entry.get("generations", {}).items() if name in names}
-
-
-def entry_rows(entry):
-    return merge_generations(public_rows(item["sessions"]) for item in stored_generations(entry))
-
-
-def entry_skipped(entry):
-    return sum(item["skipped"] for item in stored_generations(entry))
-
-
-def prune_session_entry(entry, floor):
-    for item in stored_generations(entry):
-        kept = {}
-        for session_id, row in item.get("sessions", {}).items():
-            if row.get("last", 0) < floor:
-                continue
-            row["human"] = [interval for interval in row["human"] if interval[1] >= floor]
-            row["machine"] = [interval for interval in row["machine"] if interval[1] >= floor]
-            kept[session_id] = row
-        item["sessions"] = kept
-
-
-def public_rows(sessions):
-    return [{k: v for k, v in row.items() if k not in INTERNAL_KEYS} for row in sessions.values()]
-
-
 def settled_boundary(rows, high, now):
     """Highest rowid whose row (and every earlier row) is old enough to fold.
 
@@ -138,25 +98,6 @@ def settled_boundary(rows, high, now):
         if created is not None and created >= cutoff:
             return record[-1] - 1
     return high
-
-
-def watermark_anchor(connection, schema, rowid):
-    """Fingerprint rows <= rowid so append-only archive growth can resume."""
-    if rowid <= 0:
-        return None
-    last_query = (
-        f"SELECT rowid, session_id, time_created FROM {schema.message_table} "
-        "WHERE rowid <= ? ORDER BY rowid DESC LIMIT 1"
-    )  # nosec B608
-    count_query = f"SELECT COUNT(*) FROM {schema.message_table} WHERE rowid <= ?"  # nosec B608
-    row = connection.execute(last_query, (rowid,)).fetchone()
-    count = connection.execute(count_query, (rowid,)).fetchone()[0]
-    return [row[0], row[1], row[2], count] if row is not None else [0, None, None, count]
-
-
-def reset_generation(entry):
-    entry.update(rowid=0, sessions={}, skipped=0)
-    entry.pop("anchor", None)
 
 
 def advance_session_chunk(source, entry, high, scan):
@@ -183,13 +124,6 @@ def with_pending(source, entry, pending, since):
     return public_rows(merged)
 
 
-def _maybe_record_anchor(source, entry, enabled):
-    """Persist watermark anchor for archive sources when enabled."""
-    if enabled:
-        connection, schema = source
-        entry["anchor"] = watermark_anchor(connection, schema, entry["rowid"])
-
-
 def _advance_or_extend(source, entry, bounds, pending, scan):
     """Advance settled chunk or accumulate trailing unsettled rows."""
     cursor, high = bounds
@@ -210,48 +144,17 @@ def scan_rows(source, entry, scan, record_anchor=False, source_label=""):
     cursor, pending = entry["rowid"], []
     while cursor < top:
         if scan.expired():
-            _maybe_record_anchor(source, entry, record_anchor)
+            maybe_record_anchor(source, entry, record_anchor)
             if source_label:
                 scan.incomplete_sources.append(f"{source_label} ({entry['rowid']}/{top})")
             return public_rows(entry["sessions"]), True, False, False
         high = min(top, cursor + SESSION_CHUNK_ROWS)
         pending = _advance_or_extend(source, entry, (cursor, high), pending, scan)
         cursor = high
-    _maybe_record_anchor(source, entry, record_anchor)
+    maybe_record_anchor(source, entry, record_anchor)
     if pending:
         return with_pending(source, entry, pending, scan.since), True, True, False
     return public_rows(entry["sessions"]), True, True, True
-
-
-def archive_append_valid(connection, entry, schemas, archive_meta):
-    """True when a modified archive kept all previously folded rows intact."""
-    identity, inode = archive_meta
-    prev_identity = entry.get("identity")
-    if not prev_identity or entry.get("inode") != inode or identity[0] < prev_identity[0]:
-        return False
-    checked = False
-    for schema in schemas:
-        gen = generation_state(entry, schema)
-        if gen.get("rowid", 0) <= 0:
-            continue
-        saved = gen.get("anchor")
-        if not saved or watermark_anchor(connection, schema, gen["rowid"]) != saved:
-            return False
-        checked = True
-    return checked
-
-
-def prepare_archive_entry(connection, entry, schemas, archive_meta):
-    """Preserve append-only archive watermarks; reset rewritten/replaced files."""
-    identity, inode = archive_meta
-    if entry.get("identity") == identity and entry.get("inode") == inode:
-        return
-    if not archive_append_valid(connection, entry, schemas, archive_meta):
-        reset_generation(entry)
-        entry["generations"] = {}
-    entry["complete"] = False
-    entry["identity"] = identity
-    entry["inode"] = inode
 
 
 def scan_session_source(db_path, entry, scan, archive_meta=None):
@@ -286,18 +189,6 @@ def session_entry(state, path, scan):
     return entry, archive
 
 
-def _cached_archive_rows(entry, archive_meta):
-    """Return cached rows when a completed archive has not changed."""
-    if archive_meta is None:
-        return None
-    identity, inode = archive_meta
-    if not (entry.get("complete") and entry.get("identity") == identity):
-        return None
-    if entry.get("inode") is None:
-        entry["inode"] = inode
-    return entry_rows(entry)
-
-
 def _append_unique_rows(sessions, seen, rows):
     for row in rows:
         sid = row["session_id"]
@@ -308,7 +199,7 @@ def _append_unique_rows(sessions, seen, rows):
 
 def source_rows(path, entry, archive, scan):
     archive_meta = file_meta(path) if archive else None
-    cached = _cached_archive_rows(entry, archive_meta)
+    cached = cached_archive_rows(entry, archive_meta)
     if cached is not None:
         return cached, True, True
     if scan.expired():
