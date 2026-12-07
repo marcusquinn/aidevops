@@ -93,10 +93,14 @@ run_stubbed() {
 	# shellcheck disable=SC2016  # inner script intentionally expands in the child shell
 	HOME="$test_home" COMPLEXITY_SCAN_RUNNER_SOURCE_ONLY=1 \
 		COMPLEXITY_SCAN_RUNNER_TIMEOUT_SECS="$timeout_secs" COMPLEXITY_SCAN_KILL_GRACE_SECS=3 \
-		MODE="$mode" RUNNER_FILE="$RUNNER_FILE" LC_ALL=C timeout 60 bash -c '
+		MODE="$mode" RUNNER_FILE="$RUNNER_FILE" CHILD_PIDFILE="$test_home/child.pid" LC_ALL=C timeout 60 bash -c '
 		source "$RUNNER_FILE"
 		run_weekly_complexity_scan() {
-			if [[ "$MODE" == "hang" ]]; then sleep 297; else return 0; fi
+			if [[ "$MODE" == "hang" ]]; then
+				sleep 297 &
+				printf "%s\n" "$!" >"$CHILD_PIDFILE"
+				wait "$!"
+			else return 0; fi
 		}
 		cmd_run
 	' >/dev/null 2>&1
@@ -125,8 +129,11 @@ if [[ ! -d "$t_lock" ]]; then
 else
 	fail "7: lock released after timeout"
 fi
-if pgrep -f 'sleep 297' >/dev/null 2>&1; then
-	fail "8: stalled child terminated" "sleep 297 still running"
+t_child=$(cat "$test_home/child.pid" 2>/dev/null || true)
+if [[ -z "$t_child" ]]; then
+	fail "8: stalled child terminated" "child pid not recorded"
+elif kill -0 "$t_child" 2>/dev/null; then
+	fail "8: stalled child terminated" "child pid $t_child still running"
 else
 	pass "8: stalled child terminated"
 fi

@@ -98,7 +98,7 @@ COMPLEXITY_SCAN_RUNNER_TIMEOUT_SECS=$(_validate_int COMPLEXITY_SCAN_RUNNER_TIMEO
 # Extra seconds past the timeout before a live lock owner is considered hung.
 COMPLEXITY_SCAN_HUNG_GRACE_SECS=300
 # Seconds between TERM and KILL when terminating a timed-out scan.
-COMPLEXITY_SCAN_KILL_GRACE_SECS="${COMPLEXITY_SCAN_KILL_GRACE_SECS:-10}"
+COMPLEXITY_SCAN_KILL_GRACE_SECS=$(_validate_int COMPLEXITY_SCAN_KILL_GRACE_SECS "${COMPLEXITY_SCAN_KILL_GRACE_SECS:-10}" 10 1)
 
 mkdir -p "$(dirname "$RUNNER_LOG_FILE")" "$(dirname "$LOCK_DIR")"
 
@@ -130,6 +130,8 @@ _release_lock() {
 _write_lock_owner() {
 	printf '%s\n' "$$" >"${LOCK_DIR}/pid"
 	date +%s >"${LOCK_DIR}/started_at"
+	# Owner's own timeout, so inspecting runners with other config don't misjudge it.
+	printf '%s\n' "$COMPLEXITY_SCAN_RUNNER_TIMEOUT_SECS" >"${LOCK_DIR}/timeout_secs"
 	return 0
 }
 
@@ -146,7 +148,15 @@ _handle_hung_owner() {
 	fi
 	[[ "$started_at" =~ ^[0-9]+$ ]] || return 1
 	local age=$(($(date +%s) - started_at))
-	local ceiling=$((COMPLEXITY_SCAN_RUNNER_TIMEOUT_SECS + COMPLEXITY_SCAN_HUNG_GRACE_SECS))
+	# Use the lock owner's recorded timeout; locks without one keep skip behaviour
+	# unless our own timeout is the only known value (legacy locks return 1 above
+	# only when started_at is missing).
+	local owner_timeout=""
+	if [[ -f "${LOCK_DIR}/timeout_secs" ]]; then
+		owner_timeout=$(cat "${LOCK_DIR}/timeout_secs" 2>/dev/null || true)
+	fi
+	[[ "$owner_timeout" =~ ^[0-9]+$ ]] || return 1
+	local ceiling=$((owner_timeout + COMPLEXITY_SCAN_HUNG_GRACE_SECS))
 	[[ "$age" -gt "$ceiling" ]] || return 1
 	_runner_log WARN "Lock owner pid=${owner_pid} exceeded timeout ceiling (age=${age}s > ${ceiling}s)"
 	[[ "$owner_pid" =~ ^[0-9]+$ && "$owner_pid" -gt 1 ]] || return 1
