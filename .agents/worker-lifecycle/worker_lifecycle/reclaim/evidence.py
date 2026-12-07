@@ -17,7 +17,8 @@ import json
 from pathlib import Path
 import re
 
-from .branch import MERGED_ATTEMPT, derive, merged_attempt
+from .attempt import MERGED_ATTEMPT, proof as attempt_proof
+from .branch import derive
 from .delivered import UNPUSHED, delivered
 from .host import git, locked, metadata_directory, nothing_to_lose, run
 from .owners import OwnerCheck
@@ -206,16 +207,6 @@ def _delivery(path: Path, verdict: dict, cache: dict, timeout: int,
     return delivered(path, verdict["repository"], cache, timeout=timeout)
 
 
-def _merged_attempt(path: Path, query: Query) -> str | None:
-    """Name the merged-attempt proof for a worker tree whose issue is open (GH#41729).
-
-    Asked only after the issue is confirmed open, so other trees spend no
-    pull request lookup; an unreadable lookup gives no proof.
-    """
-    proven = merged_attempt(path, query.slug, query.cache, query.timeout)
-    return MERGED_ATTEMPT if proven else None
-
-
 def derives_references(path: Path, slug: str) -> bool:
     """Report whether a nameless worktree may take references from its branch.
 
@@ -234,7 +225,7 @@ def evidence(path: Path, owner: OwnerCheck | None, cache: dict,
     (``reclaim.delivered``), reported as the reason. A worker tree whose issue
     is open counts as finished (``merged-attempt``) when its branch's pull
     requests are all MERGED and one's recorded head is exactly HEAD
-    (``branch.merged_attempt``, GH#41729); without that proof the open issue
+    (``attempt.merged_attempt``, GH#41729); without that proof the open issue
     still refuses until the worker idle window passes.
 
     A refusal that came from reference state (unknown, open or unresolved) is
@@ -261,7 +252,7 @@ def evidence(path: Path, owner: OwnerCheck | None, cache: dict,
         query = Query(verdict["repository"], cache, timeout)
         reason, finished = unfinished(
             path, found, query.slug, partial(reference_finished, query=query),
-            partial(_merged_attempt, path, query))
+            partial(attempt_proof, path, query.slug, query.cache, query.timeout))
     verdict["aged"] = "repository" in verdict and aged(path)
     if verdict["aged"] and (reason is not None or finished in IDLE_REASONS):
         reason, finished = None, AGED.reason

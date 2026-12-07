@@ -1009,7 +1009,8 @@ class MergedAttemptTests(GitFixture):
 
     def setUp(self):
         super().setUp()
-        from worker_lifecycle.reclaim import branch
+        from worker_lifecycle.reclaim import attempt, branch
+        self.attempt = attempt
         self.branch = branch
         self.store = LifecycleRegistry.initialize(self.root / "state")
         self.tree = self.root / "repo-feature-auto-20261206-181317-gh4242"
@@ -1103,13 +1104,13 @@ class MergedAttemptTests(GitFixture):
     def test_removal_recheck_refuses_an_edit_and_a_spent_budget(self):
         self.prs(("MERGED", None))
         merged = self.finished[("head", self.BRANCH, SLUG)]
-        verify = self.branch.merged_attempt_verifier(SLUG, lambda: 60)
+        verify = self.attempt.merged_attempt_verifier(SLUG, lambda: 60)
         with mock.patch.object(self.branch, "_head_prs", return_value=merged):
             self.assertEqual(verify(self.tree), (True, "nothing-to-lose"))
             (self.tree / "notes.md").write_text("late\n", encoding="utf-8")
             self.assertEqual(verify(self.tree), (False, "uncommitted-changes"))
-        spent = self.branch.merged_attempt_verifier(SLUG, lambda: 0)
-        self.assertEqual(spent(self.tree), (False, self.branch.BUDGET_EXHAUSTED))
+        spent = self.attempt.merged_attempt_verifier(SLUG, lambda: 0)
+        self.assertEqual(spent(self.tree), (False, self.attempt.BUDGET_EXHAUSTED))
 
 
 class ArchiveStageTests(GitFixture):

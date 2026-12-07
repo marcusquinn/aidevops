@@ -13,17 +13,9 @@ from pathlib import Path
 import re
 import time
 
-from collections.abc import Callable
+from .host import git, run
 
-from .host import git, nothing_to_lose, run
-
-__all__ = ["MERGED_ATTEMPT", "derive", "merged_attempt", "merged_attempt_verifier",
-           "prefetch_branch"]
-
-# A worker tree whose own attempt merged while its issue stays open (GH#41729).
-MERGED_ATTEMPT = "merged-attempt"
-MERGED_ATTEMPT_CHANGED = "merged-attempt-changed"
-BUDGET_EXHAUSTED = "budget-exhausted"
+__all__ = ["derive", "prefetch_branch"]
 
 DEFAULT_BRANCHES = frozenset({"main", "master", "develop"})
 HEAD_LIMIT = 100
@@ -136,49 +128,6 @@ def _contains_head(path: Path, prs: list[dict], timeout: int) -> bool:
             if status == 0:
                 return True
     return False
-
-
-def merged_attempt(path: Path, slug: str, cache: dict, timeout: int) -> bool:
-    """True when the checked-out branch's attempt merged with HEAD as its head.
-
-    An open issue then means future work, which a redispatch does in a fresh
-    tree, not unfinished work in this one (GH#41729). Proof needs a named branch
-    (never a detached HEAD or default branch), a readable pull request list
-    holding at least one pull request, every one MERGED, and one whose recorded
-    head is exactly HEAD. A HEAD that merely contains a merged head is not proof:
-    the later commits are new work. Anything unreadable gives no proof.
-    """
-    branch = _branch(path, timeout)
-    prs = _head_prs(branch, slug, cache, timeout) if branch else None
-    if not prs or any(pr["state"] != "MERGED" for pr in prs):
-        return False
-    status, head = git(path, "rev-parse", "--verify", "HEAD", timeout=timeout)
-    head = head.strip()
-    if status != 0 or not OBJECT_ID.fullmatch(head):
-        return False
-    return any(pr.get("headRefOid") == head for pr in prs)
-
-
-def merged_attempt_verifier(slug: str, remaining: Callable[[], int],
-                            ) -> Callable[[Path], tuple[bool, str]]:
-    """Removal-time re-check: the attempt still merged at HEAD, and nothing to lose.
-
-    Pull requests are read afresh, never from the pass cache, so one opened since
-    judgement blocks removal. Local state is read after the lookup, so an edit
-    landing during it refuses; every command is bounded by the live pass budget.
-    """
-    def verify(path: Path) -> tuple[bool, str]:
-        budget = remaining()
-        if budget < 1:
-            return False, BUDGET_EXHAUSTED
-        if not merged_attempt(path, slug, {}, min(budget, 60)):
-            return False, MERGED_ATTEMPT_CHANGED
-        budget = remaining()
-        if budget < 1:
-            return False, BUDGET_EXHAUSTED
-        return nothing_to_lose(path, timeout=min(budget, 60))
-
-    return verify
 
 
 def _lookup(path: Path, slug: str, cache: dict,

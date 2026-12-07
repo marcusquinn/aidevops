@@ -35,7 +35,8 @@ from .decision import (
     ARCHIVE, AUTHORIZED, REFUSE, REMOVE, REMOVED, cas_verify, classify, fingerprint, record,
 )
 from .archive import MIN_SECONDS, budget_skipped, stage_two
-from .branch import MERGED_ATTEMPT, merged_attempt_verifier, prefetch_branch
+from .attempt import MERGED_ATTEMPT, merged_attempt_verifier
+from .branch import prefetch_branch
 from .delivered import DELIVERED, delivered_verifier, has_unpushed
 from .evidence import derives_references, evidence, prefetch, references, repository
 from .host import common_directory, free_bytes, remove, run

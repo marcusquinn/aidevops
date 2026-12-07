@@ -10,7 +10,7 @@ every other reclaim check still applies. Review worktrees
 reference by idleness alone. A redispatched worker creates a fresh tree, so an
 idle one with nothing to lose costs nothing to remove, and a worker tree whose
 own branch attempt merged at HEAD is finished at once even while its issue stays
-open (``branch.merged_attempt``, GH#41729). Unlisted shapes refuse
+open (``attempt.merged_attempt``, GH#41729). Unlisted shapes refuse
 until the tree has been quiet for ``AGED_IDLE_SECONDS`` (``AGED``, GH#41686):
 then ``evidence`` judges it by idleness alone, whatever its name or reference
 state, and archives its local state instead of refusing. Its issue, branch or PR
