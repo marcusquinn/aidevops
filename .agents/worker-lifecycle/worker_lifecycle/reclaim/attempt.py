@@ -16,13 +16,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 from . import branch
-from .host import Timeout, git, nothing_to_lose
+from .host import BUDGET_EXHAUSTED, Timeout, git, nothing_to_lose
 
 __all__ = ["MERGED_ATTEMPT", "merged_attempt", "merged_attempt_verifier", "proof"]
 
 MERGED_ATTEMPT = "merged-attempt"
 MERGED_ATTEMPT_CHANGED = "merged-attempt-changed"
-BUDGET_EXHAUSTED = "budget-exhausted"
 
 
 def merged_attempt(path: Path, slug: str, cache: dict, timeout: Timeout) -> bool:

@@ -1226,6 +1226,21 @@ class MergedAttemptTests(GitFixture):
         with mock.patch.object(self.branch, "_head_prs", side_effect=lookup_spending_the_budget):
             self.assertEqual(verify(self.tree), (False, self.attempt.BUDGET_EXHAUSTED))
 
+    def test_budget_spent_during_removal_is_reported_as_exhaustion(self):
+        self.prs(("MERGED", None))
+        receipt = reclaim.new_receipt(self.root, dry_run=False)
+
+        def exhausted(_path):
+            return False, self.attempt.BUDGET_EXHAUSTED
+
+        with mock.patch.object(reclaim, "merged_attempt_verifier", return_value=exhausted):
+            reclaim.reclaim_one(self.tree, self.a_pass(), receipt)
+        verdict = receipt["results"][0]
+        self.assertEqual(verdict["removal"], "budget-exhausted", verdict)
+        self.assertTrue(receipt["budget_exhausted"])
+        self.assertEqual(receipt["failed"], 0)
+        self.assertTrue(self.tree.exists())
+
     def test_budget_spent_between_local_checks_never_reports_success(self):
         self.prs(("MERGED", None))
         merged = self.finished[("head", self.BRANCH, SLUG)]

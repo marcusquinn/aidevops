@@ -26,7 +26,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .branch import OBJECT_ID, _branch, _commit_prs, _detached_head, _head_prs
-from .host import Timeout, git, nothing_to_lose
+from .host import BUDGET_EXHAUSTED, Timeout, git, nothing_to_lose
 
 __all__ = ["DELIVERED", "MERGED_HEAD", "PATCH_EQUIVALENT", "UNPUSHED", "delivered",
            "delivered_verifier", "has_unpushed"]
@@ -35,7 +35,6 @@ MERGED_HEAD = "delivered-merged-head"
 PATCH_EQUIVALENT = "delivered-patch-equivalent"
 DELIVERED = frozenset({MERGED_HEAD, PATCH_EQUIVALENT})
 UNPUSHED = "unpushed-commits-"
-BUDGET_EXHAUSTED = "budget-exhausted"
 # Used only when the clone records no origin HEAD.
 FALLBACK_DEFAULTS = ("origin/main", "origin/master")
 

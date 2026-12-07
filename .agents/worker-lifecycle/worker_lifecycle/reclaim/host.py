@@ -70,6 +70,10 @@ DEFERRED_MARKER_STATUS = f"?? {DEFERRED_MARKER}"
 # Removal-time compare-and-swap refusal: the evidence fingerprint recorded at
 # judgement no longer matches the tree (GH#38348). Reported unprefixed.
 EVIDENCE_CHANGED = "evidence-changed"
+# Removal-time budget floor: the live pass budget was spent before or during the
+# checks, so the tree is retried next pass (GH#41855). Also reported unprefixed:
+# exhaustion is not a changed proof.
+BUDGET_EXHAUSTED = "budget-exhausted"
 
 
 def nothing_to_lose(path: Path, *, timeout: int = 60,
@@ -167,7 +171,8 @@ def _removal_blocked(path: Path, verify: Callable[[Path], tuple[bool, str]],
     clean, detail = verify(path)
     if clean:
         return None
-    return detail if detail == EVIDENCE_CHANGED else f"changed-{detail}"
+    return (detail if detail in (EVIDENCE_CHANGED, BUDGET_EXHAUSTED)
+            else f"changed-{detail}")
 
 
 def _retire_to_trash(path: Path) -> bool:
