@@ -147,6 +147,86 @@ PY
 	return $?
 }
 
+# Conservative batch pre-classification for setup_repo_verify_guard: emits
+# repositories that definitely skip without spawning per-repo jq/git probes
+# (explicit opt-out in valid .aidevops.json, or unregistered repos with no
+# .aidevops.json, package.json, or repo-verify-defaults.conf evidence file).
+guard_rollout_repo_verify_skip_scan() {
+	local registry="$1" registrations="${2:-$1}" defaults_file="${3:-}"
+	command -v python3 >/dev/null 2>&1 || return 1
+	python3 - "$registry" "$registrations" "$defaults_file" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+registry, registrations, defaults_file = sys.argv[1:]
+KEY_REPOS = 'initialized_repos'
+KEY_PATH = 'path'
+KEY_FEATURES = 'features'
+try:
+    entries = json.loads(Path(registry).read_text())[KEY_REPOS]
+    registered = {
+        entry[KEY_PATH]
+        for entry in json.loads(Path(registrations).read_text())[KEY_REPOS]
+        if 'code-quality' in entry.get(KEY_FEATURES, [])
+    }
+except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    sys.exit(1)
+
+pred_files = None
+if defaults_file:
+    df = Path(defaults_file)
+    if df.is_file():
+        pred_files = set()
+        try:
+            for raw in df.read_text().splitlines():
+                line = raw.strip()
+                if not line or line.startswith('#') or '|' not in line:
+                    continue
+                pred = line.split('|', 2)[1].strip()
+                if pred.startswith('file:'):
+                    pred_files.add(pred[5:])
+                elif pred.startswith('contains:') or pred.startswith('section:'):
+                    parts = pred.split(':', 2)
+                    if len(parts) >= 2 and parts[1]:
+                        pred_files.add(parts[1])
+                elif pred:
+                    pred_files.add(pred)
+        except OSError:
+            pred_files = None
+
+for entry in entries:
+    try:
+        repo = entry[KEY_PATH]
+        if not isinstance(repo, str) or '\n' in repo:
+            continue
+        root = Path(repo)
+        if not (root / '.git').exists():
+            continue
+        cfg_path = root / '.aidevops.json'
+        if cfg_path.exists():
+            cfg = json.loads(cfg_path.read_text())
+            if isinstance(cfg, dict):
+                features = cfg.get(KEY_FEATURES)
+                verify = cfg.get('verify')
+                if (isinstance(features, dict) and features.get('code_quality') is False) or (
+                    isinstance(verify, dict) and verify.get('enabled') is False
+                ):
+                    print(repo)
+            continue
+        if repo in registered or pred_files is None:
+            continue
+        if (root / 'package.json').exists():
+            continue
+        if any((root / rel).exists() for rel in pred_files):
+            continue
+        print(repo)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        continue
+PY
+	return $?
+}
+
 # The caller owns a stage-local snapshot, never a persistent path-resolution cache.
 guard_rollout_current() {
 	local repo="$1" current_repos="$2"
