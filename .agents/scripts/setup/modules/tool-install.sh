@@ -875,13 +875,25 @@ _setup_clear_canary_negative_cache() {
 	return 0
 }
 
+# Check whether a file is an aidevops-generated OpenCode shim by inspecting only
+# the leading 512 bytes. Grepping the full file scans ~150 MB compiled binaries
+# repeatedly during setup (~1.7s per scan on macOS).
+_setup_opencode_has_shim_marker() {
+	local file_path="${1:-}"
+	local header=""
+
+	[[ -f "$file_path" && -r "$file_path" ]] || return 1
+	header=$(LC_ALL=C head -c 512 "$file_path" 2>/dev/null | LC_ALL=C tr -d '\0' 2>/dev/null) || return 1
+	[[ "$header" == *'# aidevops:terminal-title-owner'* ]]
+	return $?
+}
+
 _setup_opencode_managed_shim_target() {
 	local shim_path="${1:-}"
 	local exec_line=""
 	local encoded="" decoded="" char=""
 
-	[[ -f "$shim_path" ]] || return 1
-	grep -Fq '# aidevops:terminal-title-owner' "$shim_path" 2>/dev/null || return 1
+	_setup_opencode_has_shim_marker "$shim_path" || return 1
 	exec_line=$(grep '^exec "' "$shim_path" 2>/dev/null || true)
 	local pattern='^exec[[:space:]]+"(([^"\\]|\\.)*)"[[:space:]]+"\$@"$'
 	if [[ "$exec_line" =~ $pattern ]]; then
@@ -919,7 +931,7 @@ _setup_opencode_target_is_safe() {
 			[[ ! "$bin" -ef "$seen_bin" ]] || return 1
 		done
 		seen+=("$bin")
-		if ! grep -Fq '# aidevops:terminal-title-owner' "$bin" 2>/dev/null; then
+		if ! _setup_opencode_has_shim_marker "$bin"; then
 			return 0
 		fi
 		target=$(_setup_opencode_managed_shim_target "$bin") || return 1
@@ -1175,34 +1187,52 @@ _setup_back_up_native_opencode() {
 	return 0
 }
 
+_setup_opencode_shim_is_current() {
+	local binary_name="$1"
+	local shim_path="$2"
+	local wrapper_path="$3"
+	local wrapper_path_value="$4"
+	local fallback_path_value="$5"
+	local shim_already_validated="${6:-0}"
+
+	[[ "$wrapper_path" != "$shim_path" ]] || return 1
+	if [[ "$binary_name" == "opencode2" ]] &&
+		! grep -Fxq "$(_setup_opencode_v2_shim_version_marker)" "$shim_path" 2>/dev/null; then
+		return 1
+	fi
+	grep -Fxq "export PATH=\"$wrapper_path_value\${PATH:+:\$PATH}:$fallback_path_value\"" "$shim_path" 2>/dev/null || return 1
+	[[ "$(_setup_opencode_managed_shim_target "$shim_path" 2>/dev/null || true)" == "$wrapper_path" ]] || return 1
+	[[ "$shim_already_validated" -eq 1 ]] || _setup_validate_opencode_binary "$shim_path" || return 1
+	return 0
+}
+
 _setup_ensure_opencode_stable_shim() {
-	local real_bin="${1:-}"
-	local shim_dir="${HOME}/.local/bin"
-	local binary_name=""
+	local real_bin="${1:-}" shim_dir="${HOME}/.local/bin" binary_name="" profile=""
 	binary_name=$(_setup_opencode_profile_value binary) || return 1
-	local shim_path="${shim_dir}/${binary_name}"
-	local resolved_bin=""
-	local wrapper_path=""
-	local physical_dir=""
-	local wrapper_path_value=""
-	local fallback_path_value=""
-	local temp_shim=""
-	local isolation_ready=1
-	local existing_target=""
+	profile=$(_setup_opencode_profile_id) || return 1
+	local shim_path="${shim_dir}/${binary_name}" resolved_bin="" wrapper_path="" physical_dir=""
+	local wrapper_path_value="" fallback_path_value="" temp_shim="" existing_target=""
+	local target_already_validated=0 shim_already_validated=0
 
 	[[ -n "$real_bin" ]] || return 1
 	resolved_bin=$(command -v "$real_bin" 2>/dev/null || printf '%s' "$real_bin")
 	if [[ "$resolved_bin" == "$shim_path" || "$resolved_bin" -ef "$shim_path" ]]; then
+		if [[ "${_SETUP_OPENCODE_LAST_VALIDATED_BIN:-}" == "$shim_path" &&
+			"${_SETUP_OPENCODE_LAST_VALIDATED_PROFILE:-}" == "$profile" ]]; then
+			shim_already_validated=1
+		fi
 		existing_target=$(_setup_opencode_managed_shim_target "$shim_path" 2>/dev/null || true)
 		if [[ -n "$existing_target" ]] && _setup_validate_opencode_binary "$existing_target"; then
 			resolved_bin="$existing_target"
+			target_already_validated=1
 		elif resolved_bin=$(_setup_find_valid_opencode_binary 2>/dev/null); then
-			:
+			target_already_validated=1
 		elif _setup_validate_opencode_binary "$shim_path"; then
 			# Native executable sits at its own launcher path: copy it to a
 			# framework-owned backing path first. The original stays in place
 			# until the validated launcher atomically replaces it below.
 			resolved_bin=$(_setup_back_up_native_opencode "$shim_path" "$binary_name") || return 1
+			target_already_validated=1
 		else
 			return 1
 		fi
@@ -1211,7 +1241,9 @@ _setup_ensure_opencode_stable_shim() {
 		printf 'OpenCode shim target is missing or self-referential: %s\n' "$resolved_bin" >&2
 		return 1
 	}
-	_setup_validate_opencode_binary "$resolved_bin" || return 1
+	if [[ "$target_already_validated" -ne 1 ]]; then
+		_setup_validate_opencode_binary "$resolved_bin" || return 1
+	fi
 	if _setup_opencode_binary_is_ephemeral "$resolved_bin" &&
 		! _setup_opencode_binary_is_ephemeral "${HOME}/.aidevops-home"; then
 		return 1
@@ -1229,19 +1261,12 @@ _setup_ensure_opencode_stable_shim() {
 		! _setup_opencode_binary_is_ephemeral "${HOME}/.aidevops-home"; then
 		return 1
 	fi
-	if [[ "$binary_name" == "opencode2" ]] &&
-		! grep -Fxq "$(_setup_opencode_v2_shim_version_marker)" "$shim_path" 2>/dev/null; then
-		isolation_ready=0
-	fi
 	wrapper_path_value=$(_setup_opencode_node_path_for_binary "$wrapper_path")
 	wrapper_path_value=$(_setup_opencode_quote_value "$wrapper_path_value")
 	fallback_path_value=$(_setup_opencode_fallback_path_for_binary "$wrapper_path")
 	fallback_path_value=$(_setup_opencode_quote_value "$fallback_path_value")
-	if [[ "$resolved_bin" != "$shim_path" ]] &&
-		_setup_validate_opencode_binary "$shim_path" &&
-		[[ "$isolation_ready" -eq 1 ]] &&
-		grep -Fxq "export PATH=\"$wrapper_path_value\${PATH:+:\$PATH}:$fallback_path_value\"" "$shim_path" 2>/dev/null &&
-		[[ "$(_setup_opencode_managed_shim_target "$shim_path" 2>/dev/null || true)" == "$wrapper_path" ]]; then
+	if _setup_opencode_shim_is_current "$binary_name" "$shim_path" "$wrapper_path" \
+		"$wrapper_path_value" "$fallback_path_value" "$shim_already_validated"; then
 		printf '%s\n' "$shim_path"
 		return 0
 	fi
@@ -1390,8 +1415,16 @@ _setup_record_current_opencode_binary() {
 	local current_bin="$1"
 	local current_version=""
 	local stable_bin=""
+	local profile=""
+	profile=$(_setup_opencode_profile_id) || profile=""
 
-	current_version=$(_setup_opencode_first_line "$(_setup_opencode_version_output "$current_bin" 2>/dev/null || printf 'unknown')")
+	if [[ "${_SETUP_OPENCODE_LAST_VALIDATED_BIN:-}" == "$current_bin" &&
+		"${_SETUP_OPENCODE_LAST_VALIDATED_PROFILE:-}" == "$profile" &&
+		-n "${_SETUP_OPENCODE_LAST_VALIDATED_VERSION:-}" ]]; then
+		current_version=$(_setup_opencode_first_line "$_SETUP_OPENCODE_LAST_VALIDATED_VERSION")
+	else
+		current_version=$(_setup_opencode_first_line "$(_setup_opencode_version_output "$current_bin" 2>/dev/null || printf 'unknown')")
+	fi
 	stable_bin=$(_setup_ensure_opencode_stable_shim "$current_bin") || {
 		print_warning "OpenCode stable shim verification failed for '$current_bin'"
 		return 1
@@ -1423,6 +1456,9 @@ _setup_find_valid_opencode_alternative() {
 _setup_validate_opencode_binary() {
 	local bin="${1:-}"
 	local profile=""
+	_SETUP_OPENCODE_LAST_VALIDATED_BIN=""
+	_SETUP_OPENCODE_LAST_VALIDATED_PROFILE=""
+	_SETUP_OPENCODE_LAST_VALIDATED_VERSION=""
 	profile=$(_setup_opencode_profile_id)
 	[[ -n "$bin" ]] || return 2
 	command -v "$bin" >/dev/null 2>&1 || return 2
@@ -1459,6 +1495,9 @@ _setup_validate_opencode_binary() {
 	# stable ~/.local/bin/opencode shim used by Tabby and workers.
 	_setup_opencode_help_identifies_opencode "$help_output" || return 1
 
+	_SETUP_OPENCODE_LAST_VALIDATED_BIN="$bin"
+	_SETUP_OPENCODE_LAST_VALIDATED_PROFILE="$profile"
+	_SETUP_OPENCODE_LAST_VALIDATED_VERSION="$v"
 	return 0
 }
 

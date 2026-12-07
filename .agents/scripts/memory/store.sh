@@ -231,6 +231,14 @@ _store_prepare_metadata() {
 		_store_project_path="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 	fi
 
+	# Every memory needs at least one tag (GH#41872). Explicit --tags wins;
+	# otherwise derive a stable project tag so untagged debt cannot accumulate.
+	local trimmed_tags="${_store_tags//[[:space:]]/}"
+	trimmed_tags="${trimmed_tags//,/}"
+	if [[ -z "$trimmed_tags" ]]; then
+		_store_tags=$(memory_default_tag "$_store_project_path")
+	fi
+
 	_store_id=$(generate_id)
 	_store_created_at=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 

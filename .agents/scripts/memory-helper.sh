@@ -111,6 +111,7 @@ COMMANDS:
     prune       Remove old entries (auto-runs every 24h on store)
     prune-patterns  Remove repetitive pattern entries by keyword (e.g., clean_exit_no_signal)
     dedup       Remove exact and near-duplicate entries
+    backfill-tags  Assign default project tags to untagged memories
     consolidate Merge similar memories to reduce redundancy
     insights    Run full memory audit pulse (dedup, prune, graduate, consolidate)
                 Includes cross-memory insight generation via a simple-tier LLM.
@@ -135,7 +136,8 @@ GLOBAL OPTIONS:
 STORE OPTIONS:
     --content <text>      Learning content (required)
     --type <type>         Learning type (default: WORKING_SOLUTION)
-    --tags <tags>         Comma-separated tags
+    --tags <tags>         Comma-separated tags (default: project basename, or
+                          "general" when no project path is known)
     --confidence <level>  high, medium, or low (default: medium)
     --session-id <id>     Session identifier
     --project <path>      Project path
@@ -444,6 +446,7 @@ main() {
 	prune) _vault_maintenance_gate "prune" || return 0; cmd_prune "$@" ;;
 	prune-patterns) _vault_maintenance_gate "prune-patterns" || return 0; cmd_prune_patterns "$@" ;;
 	dedup) _vault_maintenance_gate "dedup" || return 0; cmd_dedup "$@" ;;
+	backfill-tags) _vault_maintenance_gate "backfill-tags" || return 0; cmd_backfill_tags "$@" ;;
 	consolidate) _vault_maintenance_gate "consolidate" || return 0; cmd_consolidate "$@" ;;
 	insights)
 		_vault_maintenance_gate "insights" || return 0
