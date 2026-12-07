@@ -7,7 +7,11 @@ import { dirname, join } from "path";
 import { homedir } from "os";
 import { recordPermissionBlocker } from "./permission-broker-blocker-log.mjs";
 import { isUnauditedRuntimeRead, recordedDeviceTargets } from "./permission-broker-runtime-read.mjs";
-import { impossibleExternalRead as classifyImpossibleRead, rejectImpossibleToolRead } from "./permission-broker-read-target.mjs";
+import {
+  classifyNonGrantableRisk,
+  impossibleExternalRequest,
+  rejectImpossibleToolRead,
+} from "./permission-broker-read-target.mjs";
 import { isReadOnlyRootRead, resolvedRiskTargets } from "./permission-broker-read-only-root.mjs";
 import { createRemoteRepositoryAllowance } from "./permission-broker-registered-repo.mjs";
 import { resolvePinnedProjectRepoRoot } from "./permission-broker-remote-media.mjs";
@@ -17,9 +21,7 @@ const REQUEST_SCHEMA = "aidevops-permission-capture/v1";
 const MAX_PATTERN_LENGTH = 500;
 const MAX_INTENT_LENGTH = 500;
 const MAX_REQUESTS = 20;
-const PATTERN_CAPABLE_PERMISSIONS = new Set(["bash", "external_directory"]);
 const FORBIDDEN_PATTERN = /(?:approval-keys\/private|\/(?:\.ssh|\.gnupg|\.aws|\.azure|\.kube)(?:\/|$)|\/(?:\.config\/(?:gh|gcloud|glab-cli|hub)|\.docker)(?:\/|$)|\/(?:\.netrc|\.npmrc|\.pypirc|\.git-credentials)(?:$|\*)|\/etc\/npmrc(?:$|\*)|auth\.json(?:$|\*)|credentials?(?:\.|\/|$)|(?:^|\/)\.env(?:\.|$|\/))/i;
-const BROAD_ROOT_PATTERN = /^(?:~(?:\/(?:\*{1,2})?)?|\/(?:\*{1,2})?)$/;
 const HIGH_RISK_PATTERN = /(?:\.config\/opencode|node_modules\/@opencode-ai\/plugin|(?:^|\/)\.git(?:\/|$))/i;
 
 function redactSecrets(value) {
@@ -41,26 +43,19 @@ export function sanitizePermissionText(value, options = {}) {
 }
 
 function classifyRisk(permission, patterns, tool, targets = []) {
+  const blocked = classifyNonGrantableRisk(permission, patterns, targets, FORBIDDEN_PATTERN);
+  if (blocked) return blocked;
   const combined = patterns.join("\n");
-  let risk;
-  if (!PATTERN_CAPABLE_PERMISSIONS.has(permission)) {
-    risk = { level: "critical", grantable: false, reason: "permission cannot be represented as an exact OpenCode pattern rule" };
-  } else if (patterns.length === 0) {
-    risk = { level: "critical", grantable: false, reason: "request omitted an exact permission pattern" };
-  } else if ([...patterns, ...targets].some((pattern) => FORBIDDEN_PATTERN.test(pattern))) {
-    risk = { level: "critical", grantable: false, reason: "sensitive credential or signing-key location" };
-  } else if (permission === "external_directory" && patterns.some((pattern) => BROAD_ROOT_PATTERN.test(pattern))) {
-    risk = { level: "critical", grantable: false, reason: "broad home or filesystem root wildcard cannot be granted safely" };
-  } else if (["bash", "edit", "write"].includes(tool) || ["bash", "edit"].includes(permission)) {
-    risk = { level: "high", grantable: true, reason: "capability can modify or execute content" };
-  } else if (HIGH_RISK_PATTERN.test(combined)) {
-    risk = { level: "high", grantable: true, reason: "shared runtime or OpenCode configuration path" };
-  } else if (permission === "external_directory") {
-    risk = { level: "medium", grantable: true, reason: "access crosses the worker project boundary" };
-  } else {
-    risk = { level: "low", grantable: true, reason: "bounded non-destructive capability" };
+  if (["bash", "edit", "write"].includes(tool) || ["bash", "edit"].includes(permission)) {
+    return { level: "high", grantable: true, reason: "capability can modify or execute content" };
   }
-  return risk;
+  if (HIGH_RISK_PATTERN.test(combined)) {
+    return { level: "high", grantable: true, reason: "shared runtime or OpenCode configuration path" };
+  }
+  if (permission === "external_directory") {
+    return { level: "medium", grantable: true, reason: "access crosses the worker project boundary" };
+  }
+  return { level: "low", grantable: true, reason: "bounded non-destructive capability" };
 }
 
 function stableRequestID(request) {
@@ -126,27 +121,6 @@ function recordPermissionToolCall(toolCalls, isBrokered, home, input, output) {
     command: String(args.command ?? ""),
   });
   while (toolCalls.size > 100) toolCalls.delete(toolCalls.keys().next().value);
-}
-
-function impossibleExternalRead(context, raw) {
-  return classifyImpossibleRead(context, raw, FORBIDDEN_PATTERN);
-}
-
-// GH#42048: Reject pure broad home/root wildcards (~/*, ~/**, /*, /**) in-session
-// instead of capturing an unapprovable needs-maintainer-permissions hold. Credential
-// targets keep normal capture so non-grantable security attempts remain audited.
-function broadRootExternalRequest(context, raw) {
-  if ((raw?.permission || raw?.type) !== "external_directory") return "";
-  const callID = raw?.tool?.callID || raw?.callID || "";
-  const toolContext = context.toolCalls.get(callID) || {};
-  const targets = resolvedRiskTargets(raw, toolContext.target);
-  if (targets.some((target) => FORBIDDEN_PATTERN.test(target))) return "";
-  const patterns = normalizePatterns(raw?.patterns ?? raw?.pattern, {
-    home: context.home,
-    workDir: process.env.WORKER_WORKTREE_PATH || "",
-  });
-  if (patterns.length === 0 || !patterns.every((pattern) => BROAD_ROOT_PATTERN.test(pattern))) return "";
-  return "Broad home or filesystem root external_directory access is denied and never grantable; keep workdir inside the worktree and pass explicit AIDEVOPS_TEMP_DIR or worktree paths.";
 }
 
 function recordReadOnlyRootAllow(context, raw, reason = "read_only_root") {
@@ -271,7 +245,7 @@ async function handlePermissionEvent(context, input) {
   const event = input?.event;
   if (!isHeadless() || event?.type !== "permission.asked") return;
   const request = event.properties || {};
-  if (impossibleExternalRead(context, request) || broadRootExternalRequest(context, request)) {
+  if (impossibleExternalRequest(context, request, FORBIDDEN_PATTERN, normalizePatterns)) {
     await replyPermissionRequest(client, request, "reject");
     return;
   }
@@ -287,7 +261,7 @@ async function handlePermissionEvent(context, input) {
 function handlePermissionAsk(context, input, output) {
   const { isHeadless, toolCalls, loggedEvents, home, blockerLogPath } = context;
   if (!isHeadless()) return;
-  const impossible = impossibleExternalRead(context, input) || broadRootExternalRequest(context, input);
+  const impossible = impossibleExternalRequest(context, input, FORBIDDEN_PATTERN, normalizePatterns);
   if (impossible) {
     output.status = "deny";
     output.message = impossible;
