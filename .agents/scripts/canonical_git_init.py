@@ -19,6 +19,13 @@ import shlex
 from pathlib import Path
 
 from canonical_git_invocation import without_neutral_flags
+from canonical_git_init_screen import (
+    PATH_ENV as _PATH_ENV,
+    Unresolvable as _Unresolvable,
+    env_path_targets,
+    require as _require,
+    screen_init_sources,
+)
 from canonical_git_management import is_managed_root, is_registered_common_dir
 from canonical_git_repository import is_canonical
 
@@ -31,12 +38,6 @@ _REDIRECT_ENV = (
 # A null-device config file can only remove configuration, so hermetic
 # sandboxes that set it are not redirects (GH#41755).
 _NULL_CONFIG_ENV = frozenset({"GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"})
-# Variables that name a path Git writes to or copies from. They are classified
-# as init targets (GH#41744).
-_PATH_ENV = (
-    "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY", "GIT_TEMPLATE_DIR",
-)
 _PATH_OPTIONS = frozenset({"--template", "--separate-git-dir"})
 _VALUE_OPTIONS = _PATH_OPTIONS | {"-b", "--initial-branch", "--object-format", "--ref-format"}
 _FLAG_OPTIONS = frozenset({"-q", "--quiet", "--bare", "--no-bare", "--shared"})
@@ -55,15 +56,6 @@ _CONFIG_FILE_RISK = re.compile(
 
 
 _MAX_CONFIG_COUNT = 1000
-
-
-class _Unresolvable(Exception):
-    """The init target cannot be determined unambiguously."""
-
-
-def _require(condition: bool, detail: str) -> None:
-    if not condition:
-        raise _Unresolvable(detail)
 
 
 def _env_config_keys() -> list[str]:
@@ -206,103 +198,6 @@ def _is_canonical_path(real_git_path: str, path: Path) -> bool:
     return is_canonical(real_git_path, str(anchor), [])
 
 
-def _require_plain_template(template: Path) -> None:
-    """Refuse a template tree holding links, which init would copy into the new repository."""
-    #aidevops:trust-boundary: a copied symlink or gitfile could later redirect
-    # init's config writes into a canonical repository.
-    _require(not template.is_symlink(), "the template directory is a symlink")
-    if not template.is_dir():
-        return
-    for root, dirs, files in os.walk(template):
-        for entry in (*dirs, *files):
-            _require(
-                not (Path(root) / entry).is_symlink() and entry != ".git",
-                "the template tree contains a symlink or gitfile",
-            )
-
-
-_GIT_DIR_ENTRIES = ("config", "commondir", "gitdir", "HEAD", "hooks")
-
-
-def _require_plain_git_dir(git_dir: Path) -> None:
-    """Refuse a Git directory whose control entries are symlinks.
-
-    Init rewrites `config` in place, so a symlinked entry writes through to
-    whatever it names, which may be canonical storage.
-    """
-    #aidevops:trust-boundary: symlinked control entries are refused outright.
-    if not git_dir.is_dir():
-        return
-    for name in _GIT_DIR_ENTRIES:
-        _require(
-            not (git_dir / name).is_symlink(),
-            f"the Git directory entry '{name}' is a symlink",
-        )
-    hooks = git_dir / "hooks"
-    if hooks.is_dir():
-        _require(
-            not any(h.is_symlink() for h in hooks.iterdir()),
-            "a hooks entry is a symlink",
-        )
-
-
-def _commondir_target(git_dir: Path) -> list[Path]:
-    """Resolve a `commondir` indirection inside a Git directory to a write target."""
-    try:
-        text = (git_dir / "commondir").read_text(encoding="utf-8").strip()
-    except OSError:
-        return []
-    return [(git_dir / text).resolve()] if text else []
-
-
-def _env_git_dirs(name: str, base: Path, destination: Path) -> list[Path]:
-    """Resolve one Git-directory variable against both possible base directories."""
-    value = os.environ.get(name)
-    return [(root / value).resolve() for root in (base, destination)] if value else []
-
-
-def _env_path_targets(base: Path, destination: Path) -> list[Path]:
-    """Resolve inherited path variables to the locations they redirect init to.
-
-    Git resolves a relative value from the directory it runs in, which is the
-    destination when one is given, so both candidates are classified.
-    """
-    #aidevops:trust-boundary: each set value becomes a target for the canonical
-    # check; a relative value is checked against both possible bases.
-    # GIT_INDEX_FILE names a file; the ancestry check covers its directory.
-    resolved = [
-        (root / os.environ[name]).resolve()
-        for name in _PATH_ENV if os.environ.get(name)
-        for root in (base, destination)
-    ]
-    # An outside GIT_DIR can name canonical storage through `commondir`.
-    for name in ("GIT_DIR", "GIT_COMMON_DIR"):
-        for git_dir in _env_git_dirs(name, base, destination):
-            _require_plain_git_dir(git_dir)
-            if name == "GIT_DIR":
-                # The resolved common directory is another Git directory init
-                # writes into, so it needs the same screening (GH#41744).
-                for common in _commondir_target(git_dir):
-                    _require_plain_git_dir(common)
-                    resolved.append(common)
-    return resolved
-
-
-def _screen_init_sources(base: Path, destination: Path, bare: bool, args: list[str]) -> None:
-    """Refuse link-bearing Git metadata or template trees that init would write or copy."""
-    # The destination root is Git metadata only for a bare repository; for a
-    # normal init Git writes into `<destination>/.git`.
-    if bare:
-        _require_plain_git_dir(destination)
-    _require_plain_git_dir(destination / ".git")
-    for template in auxiliary_templates(args):
-        _require_plain_template((base / template).resolve())
-    env_template = os.environ.get("GIT_TEMPLATE_DIR")
-    if env_template:
-        for root in (base, destination):
-            _require_plain_template((root / env_template).resolve())
-
-
 def classify_init(
     real_git_path: str, cwd: str, prefix: list[str], args: list[str],
     check_unresolved: bool,
@@ -324,8 +219,8 @@ def classify_init(
             "unresolved shell syntax in the target path or config",
         )
         targets = [(base / value).resolve() for value in literals]
-        env_targets = _env_path_targets(base, targets[0])
-        _screen_init_sources(base, targets[0], bare, args)
+        env_targets = env_path_targets(base, targets[0])
+        screen_init_sources(base, targets[0], bare, auxiliary_templates(args))
         _require(
             not targets[0].exists() or targets[0].is_dir(),
             "the destination exists and is not a directory",
