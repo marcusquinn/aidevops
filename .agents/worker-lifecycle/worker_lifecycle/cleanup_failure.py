@@ -68,6 +68,22 @@ def _git_subcommand(command: "list | tuple") -> str | None:
     return name
 
 
+def _is_snapshot_command(command: "list | tuple") -> bool:
+    return any(isinstance(part, str) and Path(part).name == "worktree_archive_snapshot.py"
+               for part in command[:6])
+
+
+# The snapshot helper prints `archive-snapshot: git_admin:unknown_entry:<name>`;
+# only a short, path-free entry name is reported (GH#41924).
+_UNKNOWN_ENTRY = re.compile(
+    r"(?m)^archive-snapshot: git_admin:unknown_entry:([A-Za-z0-9._-]{1,80})\s*$")
+
+
+def _snapshot_unknown_entry(stderr_text: str) -> str | None:
+    match = _UNKNOWN_ENTRY.search(stderr_text)
+    return match[1] if match else None
+
+
 def command_failure(
     error: "subprocess.CalledProcessError | subprocess.TimeoutExpired",
 ) -> dict:
@@ -84,6 +100,8 @@ def command_failure(
     if git_sub:
         # GH#38997: name the failing Git subcommand; never its arguments or paths.
         details.update(operation=git_sub, command="git " + git_sub)
+    elif _is_snapshot_command(command):
+        details.update(operation="archive-snapshot", command="worktree_archive_snapshot.py")
     elif (len(command) < 3 or not isinstance(command[1], str)
             or Path(command[1]).name != "worktree-archive-helper.sh"
             or command[2] not in {"archive", "verify-local", "verify-local-recorded",
@@ -102,6 +120,10 @@ def command_failure(
     code = None if git_sub else archive_failure_code(text)
     if code:
         details["reason"] = code
+    entry = None if git_sub else _snapshot_unknown_entry(text)
+    if entry:
+        details["reason"] = "git_admin_unknown_entry"
+        details["entry"] = entry
     for label, pattern in _STDERR_CLASSES:
         if re.search(pattern, text, flags=re.IGNORECASE):
             details["stderr_class"] = label

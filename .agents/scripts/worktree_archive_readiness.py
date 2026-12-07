@@ -11,6 +11,10 @@ READINESS_ADMIN_FILES = {
 # readiness protocol or interpreted as dependency-install approval.
 OPAQUE_ADMIN_FILES = READINESS_ADMIN_FILES | {
     "aidevops/js-admission.json", "aidevops-profile-publication.json",
+    # lint-staged's backup of unstaged changes stays in the Git dir when a
+    # pre-commit hook is interrupted. It may hold the only copy of that work,
+    # so it is preserved as bounded opaque data, never deleted or interpreted.
+    "lint-staged_unstaged.patch",
 }
 MAX_READINESS_BYTES = 1024 * 1024
 
