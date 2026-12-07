@@ -1023,6 +1023,25 @@ class DeliveredTests(GitFixture):
         verify = delivered.delivered_verifier(SLUG, lambda: 0)
         self.assertEqual(verify(self.tree), (False, delivered.BUDGET_EXHAUSTED))
 
+    def test_removal_recheck_refuses_a_budget_spent_during_the_lookup(self):
+        head = self.commit(self.tree, "a.txt")
+        merged = [{"number": 7, "state": "MERGED", "headRefOid": head}]
+        left = [60]
+
+        def lookup_spending_the_budget(*_args):
+            left[0] = 0
+            return merged
+
+        verify = delivered.delivered_verifier(SLUG, lambda: left[0])
+        with mock.patch.object(delivered, "_head_prs", side_effect=lookup_spending_the_budget):
+            self.assertEqual(verify(self.tree), (False, delivered.BUDGET_EXHAUSTED))
+
+    def test_nothing_to_lose_refuses_when_the_budget_is_spent_between_commands(self):
+        reads = iter([60, 0])
+        clean = host.nothing_to_lose(self.tree, remaining=lambda: next(reads, 0))
+        self.assertEqual(clean, (False, "unpushed-state-unreadable"))
+        self.assertEqual(host.nothing_to_lose(self.tree), (True, "nothing-to-lose"))
+
 
 class PlanningTreeTests(GitFixture):
     """Detached planning-publication trees reach the delivery proof (GH#41454)."""
@@ -1193,6 +1212,33 @@ class MergedAttemptTests(GitFixture):
             self.assertEqual(verify(self.tree), (False, "uncommitted-changes"))
         spent = self.attempt.merged_attempt_verifier(SLUG, lambda: 0)
         self.assertEqual(spent(self.tree), (False, self.attempt.BUDGET_EXHAUSTED))
+
+    def test_budget_spent_by_the_lookup_is_exhaustion_not_a_changed_proof(self):
+        self.prs(("MERGED", None))
+        merged = self.finished[("head", self.BRANCH, SLUG)]
+        left = [60]
+
+        def lookup_spending_the_budget(*_args):
+            left[0] = 0
+            return merged
+
+        verify = self.attempt.merged_attempt_verifier(SLUG, lambda: left[0])
+        with mock.patch.object(self.branch, "_head_prs", side_effect=lookup_spending_the_budget):
+            self.assertEqual(verify(self.tree), (False, self.attempt.BUDGET_EXHAUSTED))
+
+    def test_budget_spent_between_local_checks_never_reports_success(self):
+        self.prs(("MERGED", None))
+        merged = self.finished[("head", self.BRANCH, SLUG)]
+        left = [60]
+
+        def clean_but_late(*_args, **_kwargs):
+            left[0] = 0
+            return True, "nothing-to-lose"
+
+        verify = self.attempt.merged_attempt_verifier(SLUG, lambda: left[0])
+        with mock.patch.object(self.branch, "_head_prs", return_value=merged), \
+                mock.patch.object(self.attempt, "nothing_to_lose", side_effect=clean_but_late):
+            self.assertEqual(verify(self.tree), (False, self.attempt.BUDGET_EXHAUSTED))
 
     def test_branch_switch_during_the_lookup_gives_no_proof(self):
         self.prs(("MERGED", None))

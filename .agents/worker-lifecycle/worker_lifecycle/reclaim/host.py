@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess  # nosec B404 -- fixed git and gh invocations only.
+from typing import Union
 
 from .trash import move_to_trash
 
@@ -35,11 +36,22 @@ def _environment() -> dict[str, str]:
     return environment
 
 
-def run(command: list[str], timeout: int = 60) -> tuple[int, str]:
-    """Return the exit status and stripped stdout, never raising on failure."""
+Timeout = Union[int, Callable[[], int]]  # noqa: UP007 -- runtime alias, Python < 3.10.
+
+
+def run(command: list[str], timeout: Timeout = 60) -> tuple[int, str]:
+    """Return the exit status and stripped stdout, never raising on failure.
+
+    A callable ``timeout`` is read just before the command starts, so a budget
+    shared by several commands is refreshed for each; below one second the
+    command is not started and reports failure (no proof, never optimistic).
+    """
+    seconds = int(timeout()) if callable(timeout) else timeout
+    if callable(timeout) and seconds < 1:
+        return 1, ""
     try:
         completed = subprocess.run(  # nosec B603 -- argument vector, no shell.
-            command, capture_output=True, text=True, timeout=max(timeout, 1),
+            command, capture_output=True, text=True, timeout=max(seconds, 1),
             check=False, env=_environment(),
         )
     except (OSError, subprocess.SubprocessError):
@@ -47,7 +59,7 @@ def run(command: list[str], timeout: int = 60) -> tuple[int, str]:
     return completed.returncode, completed.stdout.strip()
 
 
-def git(path: Path, *arguments: str, timeout: int = 60) -> tuple[int, str]:
+def git(path: Path, *arguments: str, timeout: Timeout = 60) -> tuple[int, str]:
     return run(["git", "-C", str(path), *arguments], timeout=timeout)
 
 
@@ -60,15 +72,22 @@ DEFERRED_MARKER_STATUS = f"?? {DEFERRED_MARKER}"
 EVIDENCE_CHANGED = "evidence-changed"
 
 
-def nothing_to_lose(path: Path, *, timeout: int = 60) -> tuple[bool, str]:
+def nothing_to_lose(path: Path, *, timeout: int = 60,
+                    remaining: Callable[[], int] | None = None) -> tuple[bool, str]:
     """Confirm no uncommitted, untracked, or unpushed work exists in the worktree.
 
     Untracked and submodule reporting are requested explicitly: repository or
     global configuration can otherwise suppress exactly the files that removal
     would discard. Ignored build artifacts stay excluded and expected.
+
+    With ``remaining`` (the live pass budget), each command is bounded by the
+    smaller of ``timeout`` and what is left when it starts; a spent budget makes
+    that command unreadable, which refuses. The caller names the spent budget.
     """
+    bound: Timeout = (timeout if remaining is None
+                      else lambda: min(timeout, int(remaining())))
     status, dirty = git(path, "status", "--porcelain", "-z", "--untracked-files=all",
-                        "--ignore-submodules=none", timeout=timeout)
+                        "--ignore-submodules=none", timeout=bound)
     if status != 0:
         return False, "status-unreadable"
     # Only the untracked deferral marker is framework state; a tracked change to
@@ -76,7 +95,7 @@ def nothing_to_lose(path: Path, *, timeout: int = 60) -> tuple[bool, str]:
     if any(entry and entry != DEFERRED_MARKER_STATUS for entry in dirty.split("\0")):
         return False, "uncommitted-changes"
     status, unpushed = git(path, "rev-list", "--count", "HEAD", "--not", "--remotes",
-                           timeout=timeout)
+                           timeout=bound)
     if status != 0 or not unpushed.isdigit():
         return False, "unpushed-state-unreadable"
     return (unpushed == "0"), ("nothing-to-lose" if unpushed == "0"
