@@ -10,6 +10,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.344] - 2026-12-07
+
+### Changed
+
+- Refactor: split aidevops-init-lib.sh into focused modules (GH#41813) (#41843)
+- Maintenance: sync GitHub issue refs to TODO.md (#41852)
+- Refactor: split test-gh-wrapper-rest-fallback.sh into focused modules (#41854)
+- Maintenance: mark t19594 complete (pr:#41735 completed:2026-12-07) (#41844)
+
+### Fixed
+
+- don't gitignore registry without a hub; warn on add/set (GH#41820) (#41849)
+- report which headless owner proof failed and admit a worker's own launcher by session identity (GH#41783) (#41788)
+- clear CRITICAL skill-scan false positive in sentry-gha-security-review (#41857)
+- treat a merged PR at HEAD as a finished attempt while its issue stays open (GH#41729) (#41740)
+- supervisor circuit breaker OPEN pauses new worker launches (t19600) (#41863)
+- allow git-tracked secretlint config files in secret read guards (#41861)
+- skip canonical fetches in read-only release status (GH#41837) (#41846)
+- report deferred status convergence readback as exit 75 (#41727)
+
 ## [3.39.343] - 2026-12-07
 
 ### Added
