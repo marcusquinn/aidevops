@@ -27,6 +27,10 @@ from pathlib import Path
 from typing import Optional
 
 from compress_candidates import compress_instruction_candidates as _compress_instruction_candidates
+from compress_errors import (
+    _build_error_patterns as _build_error_patterns,
+    compress_error_records as _compress_error_records,
+)
 
 
 DEFAULT_CHUNKS_DIR = Path.home() / ".aidevops/.agent-workspace/work/session-miner"
@@ -191,81 +195,9 @@ def compress_steerage(chunks_dir: Path) -> dict:
     return dict(categories)
 
 
-_SEVERITY_RANK = {
-    "command_policy": "high",
-    "permission": "high",
-    "not_read_first": "high",
-    "edit_stale_read": "medium",
-    "edit_mismatch": "medium",
-    "edit_multiple": "medium",
-    "workdir_not_found": "medium",
-    "file_not_found": "medium",
-    "timeout": "low",
-    "exit_code": "low",
-    "other": "low",
-}
-
-
-def _accumulate_error_record(record: dict, pattern_counts, pattern_examples,
-                             recovery_patterns, pattern_models):
-    """Accumulate a single error record into the pattern aggregation structures."""
-    tool = record.get("tool", "unknown")
-    cat = record.get("error_category", "other")
-    key = f"{tool}:{cat}"
-
-    pattern_counts[key] += 1
-    model_id = record.get("model") or "unknown"
-    pattern_models[key].add(model_id)
-
-    if len(pattern_examples[key]) < 3:
-        example = {
-            "error": record.get("error_text", "")[:200],
-            "input": record.get("tool_input_summary", ""),
-            "user_response": record.get("user_response", "")[:200] if record.get("user_response") else None,
-        }
-        pattern_examples[key].append(example)
-
-    recovery = record.get("recovery")
-    if recovery:
-        recovery_desc = f"{recovery.get('tool', '')}: {recovery.get('approach', '')}"
-        if recovery_desc not in recovery_patterns[key]:
-            recovery_patterns[key].append(recovery_desc)
-
-
-def _build_error_patterns(pattern_counts, pattern_examples, recovery_patterns, pattern_models):
-    """Build the final compressed error summary from aggregated data."""
-    error_patterns = []
-    for key, count in pattern_counts.most_common():
-        tool, cat = key.split(":", 1)
-        models = sorted(pattern_models.get(key, set()))
-        model_count = len(models)
-        error_patterns.append({
-            "tool": tool,
-            "error_category": cat,
-            "count": count,
-            "models": models,
-            "model_count": model_count,
-            "cross_model": model_count >= 2,
-            "severity": _SEVERITY_RANK.get(cat, "low"),
-            "examples": pattern_examples[key],
-            "recovery_patterns": recovery_patterns.get(key, [])[:3],
-        })
-    return error_patterns
-
-
 def compress_errors(chunks_dir: Path) -> dict:
     """Compress error chunks into pattern summaries."""
-    pattern_counts = Counter()
-    pattern_examples = defaultdict(list)
-    recovery_patterns = defaultdict(list)
-    pattern_models = defaultdict(set)
-
-    for record in _iter_chunk_records(chunks_dir, "error_*.json"):
-        _accumulate_error_record(record, pattern_counts, pattern_examples,
-                                 recovery_patterns, pattern_models)
-
-    return {"patterns": _build_error_patterns(pattern_counts, pattern_examples,
-                                                recovery_patterns, pattern_models)}
+    return _compress_error_records(_iter_chunk_records(chunks_dir, "error_*.json"))
 
 
 def _load_git_summary(chunks_dir: Path) -> dict:
