@@ -1170,6 +1170,31 @@ shim_env_rc() {
 	printf '%s\n' "$rc"
 	return 0
 }
+# GH#41744: path redirect variables are init targets, not blanket refusals.
+mkdir -p "${INIT_ROOT}/envtmp"
+shim_init_env_case() {
+	local name="$1"
+	local expect="$2"
+	shift 2
+	local rc
+	rc=$(shim_env_rc "$INIT_ROOT" "$@")
+	if [[ "$expect" == allow && "$rc" -eq 0 ]] || [[ "$expect" == refuse && "$rc" -ne 0 ]]; then
+		pass "$name"
+	else
+		fail "$name (rc=$rc)"
+	fi
+	return 0
+}
+shim_init_env_case "shim init accepts GIT_DIR/GIT_WORK_TREE into a fresh temp directory" allow \
+	"GIT_DIR=${INIT_ROOT}/envtmp/.git" "GIT_WORK_TREE=${INIT_ROOT}/envtmp" git init -q
+shim_init_env_case "shim init refuses GIT_DIR inside a canonical checkout" refuse \
+	"GIT_DIR=${REPO}/.git" git init -q "${INIT_ROOT}/env-gd"
+shim_init_env_case "shim init refuses GIT_WORK_TREE inside a canonical checkout" refuse \
+	"GIT_WORK_TREE=${REPO}" git init -q "${INIT_ROOT}/env-wt"
+shim_init_env_case "shim init refuses GIT_INDEX_FILE inside a canonical checkout" refuse \
+	"GIT_INDEX_FILE=${REPO}/.git/index" git init -q "${INIT_ROOT}/env-ix"
+shim_init_env_case "shim init refuses GIT_CONFIG_COUNT with a template key" refuse \
+	GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=init.templateDir "GIT_CONFIG_VALUE_0=${REPO}/tpl" git init -q "${INIT_ROOT}/env-cfg"
 mkdir -p "${INIT_ROOT}/null-tpl" "${INIT_ROOT}/null-global"
 INIT_SHIM_RC=$(shim_env_rc "${INIT_ROOT}/null-global" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git init --quiet "--template=${INIT_ROOT}/null-tpl")
 if [[ "$INIT_SHIM_RC" -eq 0 && -d "${INIT_ROOT}/null-global/.git" ]]; then

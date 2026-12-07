@@ -31,6 +31,12 @@ _REDIRECT_ENV = (
 # A null-device config file can only remove configuration, so hermetic
 # sandboxes that set it are not redirects (GH#41755).
 _NULL_CONFIG_ENV = frozenset({"GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"})
+# Variables that name a path Git writes to or copies from. They are classified
+# as init targets (GH#41744); GIT_INDEX_FILE names a file, so its parent counts.
+_PATH_ENV = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY", "GIT_TEMPLATE_DIR",
+)
 _PATH_OPTIONS = frozenset({"--template", "--separate-git-dir"})
 _VALUE_OPTIONS = _PATH_OPTIONS | {"-b", "--initial-branch", "--object-format", "--ref-format"}
 _FLAG_OPTIONS = frozenset({"-q", "--quiet", "--bare", "--no-bare", "--shared"})
@@ -180,6 +186,29 @@ def _is_canonical_path(real_git_path: str, path: Path) -> bool:
     return is_canonical(real_git_path, str(anchor), [])
 
 
+def _env_path_targets(base: Path, destination: Path) -> list[Path]:
+    """Resolve inherited path variables to the locations they redirect init to.
+
+    Git resolves a relative value from the directory it runs in, which is the
+    destination when one is given, so both candidates are classified.
+    """
+    #aidevops:trust-boundary: each set value becomes a target for the canonical
+    # check; a relative value is checked against both possible bases.
+    targets: list[Path] = []
+    for name in _PATH_ENV:
+        value = os.environ.get(name)
+        if not value:
+            continue
+        _require(
+            "\0" not in value and not _SHELL_SYNTAX.search(value),
+            f"{name} contains unresolvable syntax",
+        )
+        for root in {base, destination}:
+            path = (root / value).resolve()
+            targets.append(path.parent if name == "GIT_INDEX_FILE" else path)
+    return targets
+
+
 def classify_init(
     real_git_path: str, cwd: str, prefix: list[str], args: list[str],
     check_unresolved: bool,
@@ -187,7 +216,7 @@ def classify_init(
     """Classify `git init` by the repository it would create or reinitialise."""
     try:
         _require(
-            not any(_redirects(name) for name in _REDIRECT_ENV),
+            not any(_redirects(name) for name in _REDIRECT_ENV if name not in _PATH_ENV),
             "inherited Git environment redirects the repository",
         )
         directories, config = _split_prefix(prefix)
@@ -201,6 +230,7 @@ def classify_init(
             "unresolved shell syntax in the target path or config",
         )
         targets = [(base / value).resolve() for value in literals]
+        env_targets = _env_path_targets(base, targets[0])
         _require(
             not targets[0].exists() or targets[0].is_dir(),
             "the destination exists and is not a directory",
@@ -212,7 +242,7 @@ def classify_init(
             not (dot_git.is_symlink() or dot_git.is_file()),
             "the destination's '.git' is a link or gitfile",
         )
-        for target in targets:
+        for target in [*targets, *env_targets]:
             if _is_canonical_path(real_git_path, target):
                 return False, f"canonical worktree mutation via 'git init' targeting {target}"
     except (_Unresolvable, OSError, RuntimeError, ValueError) as error:
