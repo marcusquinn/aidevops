@@ -146,5 +146,76 @@ if _opencode_managed_config_matches_source; then
 	exit 1
 fi
 
+# GH#41877: subagent-index regeneration is skipped on non-agent subcommands
+# (`commands`) and deduplicated across back-to-back `all`/`agents` runs until
+# bundle/custom sources or plugins.json change or the index file is removed.
+INDEX_COUNT_FILE="$TEST_ROOT/subagent-index-calls"
+cat >"$AGENTS_DIR/scripts/subagent-index-helper.sh" <<EOF_INDEX
+#!/usr/bin/env bash
+set -euo pipefail
+count=0
+if [[ -f "$INDEX_COUNT_FILE" ]]; then
+	read -r count <"$INDEX_COUNT_FILE" || count=0
+fi
+count=\$((count + 1))
+printf '%s\n' "\$count" >"$INDEX_COUNT_FILE"
+printf '<!--TOON:subagents[0]{folder,purpose,key_files}:-->\n' >"$AGENTS_DIR/subagent-index.toon"
+exit 0
+EOF_INDEX
+chmod +x "$AGENTS_DIR/scripts/subagent-index-helper.sh"
+
+_MAIN_RUNTIME_SOURCE_HASH=""
+_regenerate_subagent_index_if_needed commands >/dev/null
+if [[ -f "$INDEX_COUNT_FILE" ]]; then
+	printf '%s\n' 'FAIL: commands subcommand regenerated subagent-index.toon unnecessarily' >&2
+	exit 1
+fi
+
+_regenerate_subagent_index_if_needed all >/dev/null
+_regenerate_subagent_index_if_needed all >/dev/null
+if [[ "$(<"$INDEX_COUNT_FILE")" != "1" ]]; then
+	printf 'FAIL: expected 1 subagent-index regeneration for unchanged sources, got %s\n' "$(<"$INDEX_COUNT_FILE")" >&2
+	exit 1
+fi
+
+mkdir -p "$TEST_HOME/.config/aidevops"
+printf '%s\n' '{"plugins":[{"name":"demo","enabled":true}]}' >"$TEST_HOME/.config/aidevops/plugins.json"
+_regenerate_subagent_index_if_needed all >/dev/null
+if [[ "$(<"$INDEX_COUNT_FILE")" != "2" ]]; then
+	printf 'FAIL: plugins.json change did not trigger subagent-index regeneration (count=%s)\n' "$(<"$INDEX_COUNT_FILE")" >&2
+	exit 1
+fi
+
+rm -f "$AGENTS_DIR/subagent-index.toon"
+_regenerate_subagent_index_if_needed agents >/dev/null
+if [[ "$(<"$INDEX_COUNT_FILE")" != "3" ]]; then
+	printf 'FAIL: missing subagent-index.toon did not trigger regeneration (count=%s)\n' "$(<"$INDEX_COUNT_FILE")" >&2
+	exit 1
+fi
+
+# GH#41877: compute_runtime_source_hash traverses symlinked AGENTS_DIR, honors
+# .bundle-manifest + custom/ changes, and ignores node_modules.
+BUNDLE_REAL="$TEST_ROOT/bundle-real"
+mkdir -p "$BUNDLE_REAL/custom" "$BUNDLE_REAL/node_modules/pkg"
+printf 'schema=1\nbundle_id=b1\ngit_sha=aaa111\n' >"$BUNDLE_REAL/.bundle-manifest"
+printf '# custom\n' >"$BUNDLE_REAL/custom/note.md"
+printf '{"name":"ignored"}\n' >"$BUNDLE_REAL/node_modules/pkg/package.json"
+SYMLINK_AGENTS="$TEST_ROOT/agents-symlink"
+ln -s "$BUNDLE_REAL" "$SYMLINK_AGENTS"
+AGENTS_DIR="$SYMLINK_AGENTS"
+hash_b1=$(compute_runtime_source_hash)
+printf '{"name":"ignored-changed"}\n' >"$BUNDLE_REAL/node_modules/pkg/package.json"
+hash_b1_nm=$(compute_runtime_source_hash)
+if [[ "$hash_b1" != "$hash_b1_nm" ]]; then
+	printf '%s\n' 'FAIL: node_modules edit invalidated runtime source hash' >&2
+	exit 1
+fi
+printf 'schema=1\nbundle_id=b2\ngit_sha=bbb222\n' >"$BUNDLE_REAL/.bundle-manifest"
+hash_b2=$(compute_runtime_source_hash)
+if [[ "$hash_b1" == "$hash_b2" ]]; then
+	printf '%s\n' 'FAIL: .bundle-manifest change did not invalidate runtime source hash' >&2
+	exit 1
+fi
+
 printf '%s\n' 'PASS: runtime reconciliation detects drift, repairs output, and propagates failures'
 exit 0

@@ -88,6 +88,7 @@ AGENTS_DIR="${HOME}/.aidevops/agents"
 # --dry-run is handled by main() before any generation call, so it never
 # reaches _generate_for_runtime() and does not need a flag here.
 _SKIP_CACHE=false
+_MAIN_RUNTIME_SOURCE_HASH=""
 
 # =============================================================================
 # Cache check -- skip generation if source files haven't changed
@@ -101,19 +102,35 @@ RUNTIME_CACHE_HASH_FILE_PREFIX="${AGENTS_DIR}/.runtime-config-source-hash"
 # Compute a stable hash of all files the generator reads.
 # Includes: the script itself + source .md/.toml/.json files and generator
 # .sh/.py libraries under AGENTS_DIR.
-# Uses file metadata (name/size/mtime) for speed (~10ms for 1600 files)
-# rather than content hashing (~80s per runtime).
+# For immutable runtime bundles (.bundle-manifest), hashes the manifest plus
+# mutable custom/ and draft/ tiers so hashing traverses symlinked AGENTS_DIR
+# accurately in ~10ms without stat'ing 10k+ immutable files on every call.
 # Portable: uses _stat_translate_fmt from portable-stat.sh.
 # If metadata collection fails entirely, returns a unique no-cache sentinel so
 # the cache is safely bypassed rather than producing a stale constant hash.
 compute_runtime_source_hash() {
-	local metadata
+	local metadata=""
+	local mutable_dir=""
 	_stat_translate_fmt '%n %s %Y' || { echo "no-cache-${RANDOM}"; return 0; }
-	metadata=$({
-		stat "$_STAT_FLAG" "$_STAT_FMT" "${BASH_SOURCE[0]}" 2>/dev/null || true
-		find "$AGENTS_DIR" -type f \( -name "*.md" -o -name "*.toml" -o -name "*.json" -o -name "*.sh" -o -name "*.py" \) \
-			-print0 2>/dev/null | xargs -0 stat "$_STAT_FLAG" "$_STAT_FMT" 2>/dev/null || true
-	})
+	if [[ -f "${AGENTS_DIR}/.bundle-manifest" ]]; then
+		metadata=$({
+			stat "$_STAT_FLAG" "$_STAT_FMT" "${BASH_SOURCE[0]}" 2>/dev/null || true
+			cat "${AGENTS_DIR}/.bundle-manifest" 2>/dev/null || true
+			for mutable_dir in "${AGENTS_DIR}/custom" "${AGENTS_DIR}/draft"; do
+				[[ -d "$mutable_dir" ]] || continue
+				find -H "$mutable_dir" -path "*/node_modules" -prune -o \
+					-type f \( -name "*.md" -o -name "*.toml" -o -name "*.json" -o -name "*.sh" -o -name "*.py" \) \
+					-print0 2>/dev/null | xargs -0 stat "$_STAT_FLAG" "$_STAT_FMT" 2>/dev/null || true
+			done
+		})
+	else
+		metadata=$({
+			stat "$_STAT_FLAG" "$_STAT_FMT" "${BASH_SOURCE[0]}" 2>/dev/null || true
+			find -H "$AGENTS_DIR" -path "*/node_modules" -prune -o \
+				-type f \( -name "*.md" -o -name "*.toml" -o -name "*.json" -o -name "*.sh" -o -name "*.py" \) \
+				-print0 2>/dev/null | xargs -0 stat "$_STAT_FLAG" "$_STAT_FMT" 2>/dev/null || true
+		})
+	fi
 
 	# If metadata collection failed entirely, return a unique sentinel so the
 	# cache is bypassed rather than storing a false constant-hash cache hit.
@@ -380,6 +397,7 @@ _generate_for_runtime() {
 		local cache_hash_file="${RUNTIME_CACHE_HASH_FILE_PREFIX}-${runtime_id}"
 		local current_hash stored_hash
 		current_hash=$(compute_runtime_source_hash)
+		_MAIN_RUNTIME_SOURCE_HASH="$current_hash"
 		if [[ -f "$cache_hash_file" ]]; then
 			stored_hash=$(cat "$cache_hash_file" 2>/dev/null || echo "")
 			if [[ "$current_hash" == "$stored_hash" ]]; then
@@ -500,11 +518,70 @@ EOF
 	return 0
 }
 
+_compute_subagent_index_hash() {
+	local source_hash="$1"
+	local plugins_file="${HOME}/.config/aidevops/plugins.json"
+	local plugin_meta="no-plugins"
+
+	if [[ -f "$plugins_file" ]]; then
+		plugin_meta=$(cat "$plugins_file" 2>/dev/null || echo "plugins-read-failed-${RANDOM}")
+	fi
+	printf '%s\n%s\n' "$source_hash" "$plugin_meta" | shasum -a 256 | cut -d' ' -f1
+	return 0
+}
+
+_regenerate_subagent_index_if_needed() {
+	local subcommand="$1"
+	local subagent_index_helper="$AGENTS_DIR/scripts/subagent-index-helper.sh"
+	local index_file="$AGENTS_DIR/subagent-index.toon"
+	local hash_file="${AGENTS_DIR}/.subagent-index-source-hash"
+
+	# Only agent-producing subcommands affect subagent-index.toon.
+	# Per-runtime `commands`, `mcp`, and `prompts` invocations do not alter
+	# agent discovery.
+	case "$subcommand" in
+	all | agents) ;;
+	*) return 0 ;;
+	esac
+
+	if [[ ! -x "$subagent_index_helper" ]]; then
+		return 0
+	fi
+
+	local current_index_hash="" stored_index_hash=""
+	if [[ "$_SKIP_CACHE" == false ]]; then
+		local source_hash="${_MAIN_RUNTIME_SOURCE_HASH:-}"
+		if [[ -z "$source_hash" ]]; then
+			source_hash=$(compute_runtime_source_hash)
+		fi
+		current_index_hash=$(_compute_subagent_index_hash "$source_hash")
+		if [[ -f "$index_file" && -f "$hash_file" ]]; then
+			stored_index_hash=$(cat "$hash_file" 2>/dev/null || echo "")
+			if [[ -n "$current_index_hash" && "$current_index_hash" == "$stored_index_hash" ]]; then
+				print_info "Subagent index up to date (source unchanged) -- skipping regeneration"
+				return 0
+			fi
+		fi
+	fi
+
+	print_info "Regenerating subagent index..."
+	if "$subagent_index_helper" generate 2>/dev/null; then
+		if [[ "$_SKIP_CACHE" == false && -n "$current_index_hash" ]]; then
+			printf '%s\n' "$current_index_hash" >"$hash_file"
+		fi
+		print_success "Subagent index regenerated"
+	else
+		print_warning "Subagent index generation encountered issues"
+	fi
+	return 0
+}
+
 main() {
 	local subcommand="all"
 	local target_runtime=""
 	local verify_parity=false
 	local dry_run=false
+	_MAIN_RUNTIME_SOURCE_HASH=""
 
 	# Parse arguments
 	while [[ $# -gt 0 ]]; do
@@ -582,15 +659,7 @@ main() {
 	fi
 
 	# Regenerate subagent index (shared between runtimes, includes plugin namespaces)
-	local subagent_index_helper="$AGENTS_DIR/scripts/subagent-index-helper.sh"
-	if [[ -x "$subagent_index_helper" ]]; then
-		print_info "Regenerating subagent index..."
-		if "$subagent_index_helper" generate 2>/dev/null; then
-			print_success "Subagent index regenerated"
-		else
-			print_warning "Subagent index generation encountered issues"
-		fi
-	fi
+	_regenerate_subagent_index_if_needed "$subcommand"
 
 	# Verify parity if requested
 	if [[ "$verify_parity" == "true" ]]; then

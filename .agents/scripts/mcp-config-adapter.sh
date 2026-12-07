@@ -172,12 +172,43 @@ _mcp_adapter_reset_claude_registration_cache() {
 	return 0
 }
 
+_mcp_adapter_read_claude_user_mcp_names() {
+	local claude_config="${HOME}/.claude.json"
+
+	if [[ "${AIDEVOPS_MCP_CLAUDE_FORCE_CLI_LIST:-0}" == "1" ]]; then
+		return 1
+	fi
+	if [[ ! -r "$claude_config" ]] || ! command -v jq >/dev/null 2>&1; then
+		return 1
+	fi
+
+	jq -r '
+		if type != "object" then error("root is not an object")
+		elif .mcpServers == null then empty
+		elif (.mcpServers | type) != "object" then error("mcpServers is not an object")
+		else (.mcpServers | keys[] | . + ":")
+		end
+	' "$claude_config" 2>/dev/null || return $?
+	return 0
+}
+
 _mcp_adapter_prepare_claude_registration() {
 	local claude_timeout_seconds="$1"
 	local existing=""
 	local list_status=0
 
 	if [[ "${_MCP_ADAPTER_CLAUDE_LIST_READY:-false}" == true ]]; then
+		return 0
+	fi
+
+	# Fast path: read user-scope server names directly from ~/.claude.json.
+	# Avoids launching `claude mcp list`, which performs live server health
+	# checks (~20s per deploy and prone to non-interactive hangs). Fall back
+	# to the CLI when ~/.claude.json is absent, unreadable, or invalid JSON.
+	if existing=$(_mcp_adapter_read_claude_user_mcp_names); then
+		_MCP_ADAPTER_CLAUDE_EXISTING_CACHE="$existing"
+		_MCP_ADAPTER_CLAUDE_LIST_STATUS_CACHE="0"
+		_MCP_ADAPTER_CLAUDE_LIST_READY=true
 		return 0
 	fi
 
