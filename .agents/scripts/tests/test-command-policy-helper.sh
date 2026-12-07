@@ -564,7 +564,10 @@ test_static_decisions() {
 	assert_decision "still rejects append to /dev/null" "printf data >> /dev/null" forbid command.parse-error 20
 	assert_decision "still rejects path extending /dev/null" "printf data >/dev/null.txt" forbid command.parse-error 20
 	assert_decision "still rejects redirect-only command" "2>&1" forbid command.parse-error 20
+	assert_decision "still rejects escaped-space token before 2>&1" "printf '%s' version\\ 2>&1" forbid command.parse-error 20
 	assert_decision "still rejects trailing logical operator" "printf safe &&" forbid command.parse-error 20
+	assert_decision "still rejects quoted semicolon operand on temp rm -rf" "rm -rf /tmp/aidevops-example ';'" forbid command.parse-error 20 "/work"
+	assert_decision "still rejects escaped semicolon operand on temp rm -rf" "rm -rf /tmp/aidevops-example \\;" forbid command.parse-error 20 "/work"
 	assert_decision "still rejects env assignment without command" "env FOO=bar" forbid command.parse-error 20
 	assert_decision "rejects unsupported wrapper option" "sudo --unknown printf safe" forbid command.parse-error 20
 	assert_decision "parses wrapper options" "sudo -u root env -i command -p nohup time -p rm -rf ./generated" forbid filesystem.rm-recursive-force 20 "/work"

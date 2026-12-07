@@ -19,31 +19,43 @@ _SAFE_STREAM_REDIRECTION_RE = re.compile(
 
 
 def _strip_safe_stream_redirections(command: str) -> str:
-    """Remove standalone non-filesystem stream redirects outside quotes.
+    """Remove standalone non-filesystem stream redirects and trailing unquoted ';'.
 
     Only fd-to-fd merges (2>&1, 1>&2) and exact /dev/null discards
-    (>/dev/null, 1>/dev/null, 2>/dev/null, &>/dev/null) at token boundaries
-    are removed so downstream static and dynamic guards still inspect the exact
-    executable argv while file redirections remain forbidden.
+    (>/dev/null, 1>/dev/null, 2>/dev/null, &>/dev/null) at lexical token
+    boundaries (never after an escaped character) are removed so downstream
+    guards still inspect the exact executable argv while file redirections
+    remain forbidden. A single unquoted, unescaped trailing ';' after non-empty
+    command text is also stripped before shlex tokenization so quoted/escaped
+    ';' operands are never mistaken for separators.
     """
     out: list[str] = []
     quote_state = (False, False, False)
+    at_boundary = True
+    trailing_semicolon_pos: int | None = None
     index = 0
     length = len(command)
     while index < length:
         char = command[index]
         single, double, escaped, consumed = _shell_quote_state(char, *quote_state)
         quote_state = (single, double, escaped)
-        if not (consumed or single or double):
-            at_boundary = index == 0 or command[index - 1] in _TOKEN_BOUNDARY_CHARS
-            if at_boundary:
-                match = _SAFE_STREAM_REDIRECTION_RE.match(command, index)
-                if match is not None:
-                    out.append(" ")
-                    index = match.end()
-                    continue
+        unquoted = not (consumed or single or double)
+        if unquoted and at_boundary:
+            match = _SAFE_STREAM_REDIRECTION_RE.match(command, index)
+            if match is not None:
+                out.append(" ")
+                trailing_semicolon_pos = None
+                index = match.end()
+                continue
+        if unquoted and char == ";":
+            trailing_semicolon_pos = len(out)
+        elif not (unquoted and char in {" ", "\t"}):
+            trailing_semicolon_pos = None
         out.append(char)
+        at_boundary = unquoted and char in _TOKEN_BOUNDARY_CHARS
         index += 1
+    if trailing_semicolon_pos is not None and "".join(out[:trailing_semicolon_pos]).strip():
+        out[trailing_semicolon_pos] = " "
     return "".join(out)
 
 
@@ -138,8 +150,6 @@ def _shell_invocations(command: str) -> list[list[str]]:
         raise CommandParseError(f"unable to tokenize shell command: {exc}") from exc
     invocations, segment = _expand_shell_tokens(tokens)
     if not segment:
-        if tokens and tokens[-1] == ";" and invocations:
-            return invocations
         raise CommandParseError("shell command ends with an operator")
     invocations.extend(_expand_argv(segment))
     if not invocations:
