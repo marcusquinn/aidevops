@@ -132,6 +132,53 @@ PY
 	return 0
 }
 
+# Wait up to $2 seconds, returning early (within ~1s) once the stop file exists.
+# Uses `read -t 1` on a read-write FIFO (fd 9) so no external sleep is forked
+# per second; falls back to `sleep 1` when the FIFO is unavailable.
+_resource_metrics_wait_fd=""
+_resource_metrics_wait_dir=""
+
+_resource_metrics_wait_open() {
+	[[ -n "$_resource_metrics_wait_fd" ]] && return 0
+	local dir
+	dir=$(mktemp -d) || return 1
+	if mkfifo "$dir/w" && exec 9<>"$dir/w"; then
+		_resource_metrics_wait_fd=9
+		_resource_metrics_wait_dir="$dir"
+		return 0
+	fi
+	rm -rf "$dir"
+	return 1
+}
+
+_resource_metrics_wait_close() {
+	if [[ -n "$_resource_metrics_wait_fd" ]]; then
+		exec 9<&-
+		_resource_metrics_wait_fd=""
+	fi
+	if [[ -n "$_resource_metrics_wait_dir" ]]; then
+		rm -rf "$_resource_metrics_wait_dir"
+		_resource_metrics_wait_dir=""
+	fi
+	return 0
+}
+
+_resource_metrics_wait() {
+	local seconds="$1"
+	local stop_file="$2"
+	local i
+	_resource_metrics_wait_open 2>/dev/null || true
+	for ((i = 0; i < seconds; i++)); do
+		[[ -f "$stop_file" ]] && return 0
+		if [[ -n "$_resource_metrics_wait_fd" ]]; then
+			read -r -t 1 -u 9 _ || true
+		else
+			sleep 1
+		fi
+	done
+	return 0
+}
+
 _sample_resource_metrics_loop() {
 	local pid="$1"
 	local stop_file="$2"
@@ -165,18 +212,10 @@ _sample_resource_metrics_loop() {
 		if [[ -f "$stop_file" ]]; then
 			break
 		fi
-		sleep "$interval" &
-		local sleep_pid="$!"
-		while kill -0 "$sleep_pid" 2>/dev/null; do
-			if [[ -f "$stop_file" ]]; then
-				kill "$sleep_pid" 2>/dev/null || true
-				wait "$sleep_pid" 2>/dev/null || true
-				break
-			fi
-			sleep 1
-		done
+		_resource_metrics_wait "$interval" "$stop_file"
 	done
 
+	_resource_metrics_wait_close
 	end_ts=$(date -u +%s)
 	elapsed_s=$((end_ts - start_ts))
 	printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \

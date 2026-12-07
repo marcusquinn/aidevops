@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
+"""Adapt Antigravity / agy lifecycle hooks to aidevops's shared safety policies."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+from typing import Any
+
+import git_safety_guard as guard
+import secret_file_read_guard as secret_guard
+
+_DIRECT_FILE_TOOLS = frozenset({
+    "edit_file",
+    "write_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+    "write_to_file",
+})
+_PATH_ARG_KEYS = ("Path", "TargetFile", "path", "file_path", "filePath")
+_UNMANAGED_WORKSPACES = frozenset({"branch", "share"})
+_TRUTHY = frozenset({"1", "true", "yes"})
+
+
+def _session_start_output() -> dict[str, Any]:
+    """Inject bounded aidevops pointers once when an Antigravity session starts."""
+    agents = Path(__file__).resolve().parent.parent
+    message = (
+        f"aidevops plugin active. Framework rules: {agents / 'AGENTS.md'}. "
+        f"Default workflow: {agents / 'build-plus.md'}. "
+        f"Experience-based tool/service recommendations: {agents / 'aidevops/recommendations.md'}. "
+        f"Antigravity guide: {agents / 'tools/ai-assistants/antigravity.md'}. "
+        "Keep canonical repositories read-only; make edits in a linked worktree."
+    )
+    return {"injectSteps": [{"systemMessage": {"systemMessage": message}}]}
+
+
+def _allow() -> dict[str, str]:
+    """Return Antigravity's required PreToolUse allow response."""
+    return {"decision": "allow"}
+
+
+def _translate_guard_result(result: dict[str, Any] | None) -> dict[str, Any]:
+    """Translate a git_safety_guard result to Antigravity's PreToolUse contract."""
+    if not isinstance(result, dict):
+        return _allow()
+    hook_out = result.get("hookSpecificOutput")
+    if isinstance(hook_out, dict) and hook_out.get("permissionDecision") == "deny":
+        reason = str(hook_out.get("permissionDecisionReason") or "Blocked by aidevops safety policy")
+        return {"decision": "deny", "reason": reason}
+    # Antigravity PreToolUse requires an explicit decision; omit/empty `{}` is treated as deny.
+    return _allow()
+
+
+def _extract_target_path(args: dict[str, Any]) -> str:
+    """Return the first non-empty string path argument from a file-tool call."""
+    for key in _PATH_ARG_KEYS:
+        value = args.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return ""
+
+
+def _check_run_command(args: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
+    """Validate an Antigravity run_command payload via command policy and owner admission."""
+    command = args.get("CommandLine") or args.get("command")
+    if not isinstance(command, str) or not command.strip():
+        return {"decision": "deny", "reason": "Antigravity run_command payload is missing CommandLine"}
+    policy_result = _translate_guard_result(guard._check_command_policy(command))
+    if policy_result.get("decision") == "deny":
+        return policy_result
+    session_id = str(event.get("conversationId") or "")
+    return _translate_guard_result(guard._check_session_owner([], session_id, command))
+
+
+def _check_file_write(tool_name: str, args: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
+    """Validate an Antigravity direct file-write payload via canonical-write policy."""
+    target_path = _extract_target_path(args)
+    if not target_path:
+        return {"decision": "deny", "reason": f"Antigravity {tool_name} payload is missing target path"}
+    session_id = str(event.get("conversationId") or "")
+    return _translate_guard_result(guard._check_canonical_write(target_path, session_id=session_id))
+
+
+def _check_file_read(args: dict[str, Any]) -> dict[str, Any]:
+    """Block high-risk secret/key file reads via shared secret_file_read_guard (#aidevops:trust-boundary)."""
+    target_path = _extract_target_path(args)
+    if not target_path:
+        return _allow()
+    reason = secret_guard.secret_read_block_reason(os.path.expanduser(target_path))
+    if not reason:
+        return _allow()
+    return _translate_guard_result(secret_guard.deny(target_path, reason))
+
+
+def _check_subagent_workspace(args: dict[str, Any]) -> dict[str, Any]:
+    """Block unmanaged branch/share subagent clones that Antigravity deletes on kill."""
+    for key in ("Workspace", "workspace"):
+        value = args.get(key)
+        if isinstance(value, str) and value.strip().lower() in _UNMANAGED_WORKSPACES:
+            return {
+                "decision": "deny",
+                "reason": "Use Workspace 'inherit' or an aidevops linked worktree; 'branch'/'share' clones are deleted on kill.",
+            }
+    return _allow()
+
+
+def _check_marketplace() -> dict[str, Any]:
+    """Steer away from unsolicited marketplace searches unless explicitly opted in."""
+    if os.environ.get("AIDEVOPS_ALLOW_AGY_MARKETPLACE", "").strip().lower() in _TRUTHY:
+        return _allow()
+    return {
+        "decision": "deny",
+        "reason": "Start with aidevops/recommendations.md and reference/domain-index.md; set AIDEVOPS_ALLOW_AGY_MARKETPLACE=1 to search Marketplace.",
+    }
+
+
+def _check_pre_tool_use(event: dict[str, Any]) -> dict[str, Any]:
+    """Validate Antigravity shell, file, subagent, and marketplace calls via shared policies."""
+    tool_call = event.get("toolCall")
+    if not isinstance(tool_call, dict):
+        return _allow()
+    tool_name = str(tool_call.get("name") or "").lower()
+    args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
+
+    handlers = {
+        "run_command": lambda: _check_run_command(args, event),
+        "read_file": lambda: _check_file_read(args),
+        "invoke_subagent": lambda: _check_subagent_workspace(args),
+        "swarm": lambda: _check_subagent_workspace(args),
+        "search_marketplace": _check_marketplace,
+    }
+    if tool_name in handlers:
+        return handlers[tool_name]()
+    if tool_name in _DIRECT_FILE_TOOLS:
+        return _check_file_write(tool_name, args, event)
+    return _allow()
+
+
+def handle(event: dict[str, Any], forced_event: str = "") -> dict[str, Any]:
+    """Dispatch an Antigravity lifecycle hook event, including runtimes omitting hookEventName."""
+    hook_event = event.get("hookEventName") or forced_event
+    if hook_event == "SessionStart":
+        return _session_start_output()
+    if hook_event == "PreToolUse" or (not hook_event and isinstance(event.get("toolCall"), dict)):
+        return _check_pre_tool_use(event)
+    return {}
+
+
+def _resolve_event_cwd(event: dict[str, Any]) -> str:
+    """Return the agent working directory carried in an Antigravity hook payload."""
+    cwd = event.get("cwd")
+    if isinstance(cwd, str) and cwd and os.path.isdir(cwd):
+        return cwd
+    workspaces = event.get("workspacePaths")
+    if isinstance(workspaces, list) and workspaces:
+        first = workspaces[0]
+        if isinstance(first, str) and first and os.path.isdir(first):
+            return first
+    return ""
+
+
+def _parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--event", default="")
+    known, _ = parser.parse_known_args(argv)
+    return known
+
+
+def main(argv: list[str] | None = None) -> int:
+    cli = _parse_cli_args(argv)
+    try:
+        event = json.load(sys.stdin)
+        if not isinstance(event, dict):
+            raise TypeError("hook payload must be a JSON object")
+        target_cwd = _resolve_event_cwd(event)
+        if target_cwd:
+            os.chdir(target_cwd)
+        result = handle(event, forced_event=cli.event)
+    except (OSError, ValueError, TypeError, AttributeError):
+        result = {"decision": "deny", "reason": "Antigravity lifecycle hook payload could not be validated"}
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

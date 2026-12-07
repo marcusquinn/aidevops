@@ -243,6 +243,61 @@ _dispatch_cleanup_disk_pressure() {
 	return 1
 }
 
+# GH#18987/GH#28543/GH#37922/GH#41726: disk admission for one candidate.
+# Quota hosts additionally require the soft limit not to be exceeded (pulse
+# defaults to the "block" soft policy) and the quota headroom, minus every
+# unexpired host-wide reservation, to cover the repo's worktree footprint.
+# A passing quota-host candidate reserves its footprint atomically; the
+# reservation is dynamically scoped to dispatch_with_dedup
+# (_dispatch_disk_reservation_epoch/_kb) and released if it does not launch.
+# Quota-less hosts keep the df-only decision and reserve nothing.
+_dispatch_disk_admission() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local capacity_path="$3"
+	local repo_path="$4"
+	local capacity_rc=0 reserved_kb=0
+	local soft_policy="${AIDEVOPS_DISK_QUOTA_SOFT_POLICY:-block}"
+	# An unreadable ledger reads as 0 here; the locked admit fails closed.
+	reserved_kb=$(aidevops_disk_reservation_total_kb) || reserved_kb=0
+	AIDEVOPS_DISK_QUOTA_SOFT_POLICY="$soft_policy" \
+		aidevops_worktree_capacity_check "$capacity_path" "$repo_path" "$reserved_kb" || capacity_rc=$?
+	if [[ "$capacity_rc" -eq 0 ]]; then
+		AIDEVOPS_DISK_QUOTA_SOFT_POLICY="$soft_policy" \
+			aidevops_disk_reservation_admit "${repo_slug}#${issue_number}" || capacity_rc=$?
+		[[ "$capacity_rc" -ne 2 ]] || AIDEVOPS_DISK_CAPACITY_REASON="quota-reservation-unavailable"
+	fi
+	if [[ "$capacity_rc" -ne 0 ]]; then
+		_dispatch_cleanup_disk_pressure "$issue_number" "$repo_slug" "$capacity_path" \
+			"${AIDEVOPS_DISK_CAPACITY_REASON}" "${AIDEVOPS_DISK_CAPACITY_AVAILABLE_KB}" \
+			"${AIDEVOPS_DISK_CAPACITY_AVAILABLE_PERCENT}" || true
+		echo "[dispatch_with_dedup] Dispatch blocked for #${issue_number} in ${repo_slug}: disk space critical (reason=${AIDEVOPS_DISK_CAPACITY_REASON}, available=${AIDEVOPS_DISK_CAPACITY_AVAILABLE_KB}KB/${AIDEVOPS_DISK_CAPACITY_AVAILABLE_PERCENT}%, require at least ${AIDEVOPS_MIN_WORKTREE_FREE_KB:-5242880}KB and ${AIDEVOPS_MIN_WORKTREE_FREE_PERCENT:-5}% = ${AIDEVOPS_DISK_PERCENT_FLOOR_KB}KB after the large-volume ceiling; quota soft_exceeded=${AIDEVOPS_DISK_QUOTA_SOFT_EXCEEDED:-0} admission_headroom=${AIDEVOPS_DISK_QUOTA_ADMISSION_HEADROOM_KB:-0}KB footprint_floor=${AIDEVOPS_DISK_FOOTPRINT_FLOOR_KB:-0}KB reserved=${AIDEVOPS_DISK_RESERVED_KB:-0}KB)" >>"$LOGFILE"
+		return 1
+	fi
+	if [[ -n "${AIDEVOPS_DISK_RESERVATION_EPOCH:-}" ]]; then
+		_dispatch_disk_reservation_epoch="$AIDEVOPS_DISK_RESERVATION_EPOCH"
+		_dispatch_disk_reservation_kb="$AIDEVOPS_DISK_RESERVATION_KB"
+		echo "[dispatch_with_dedup] Disk reservation for #${issue_number} in ${repo_slug}: reserved=${AIDEVOPS_DISK_RESERVATION_KB}KB footprint=${AIDEVOPS_DISK_FOOTPRINT_KB}KB floor=${AIDEVOPS_DISK_FOOTPRINT_FLOOR_KB}KB admission_headroom=${AIDEVOPS_DISK_QUOTA_ADMISSION_HEADROOM_KB}KB already_reserved=${AIDEVOPS_DISK_RESERVED_KB}KB" >>"$LOGFILE"
+	fi
+	return 0
+}
+
+# GH#41726: release this candidate's disk reservation when it did not launch.
+# Returns pass_rc (default 0) so callers can chain it on a failure path.
+_dispatch_disk_reservation_release() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local pass_rc="${3:-0}"
+	[[ "$pass_rc" =~ ^[0-9]+$ ]] || pass_rc=1
+	if [[ -n "${_dispatch_disk_reservation_epoch:-}" ]]; then
+		aidevops_disk_reservation_release "$_dispatch_disk_reservation_epoch" \
+			"${_dispatch_disk_reservation_kb:-0}" "${repo_slug}#${issue_number}" || true
+		_dispatch_disk_reservation_epoch=""
+		_dispatch_disk_reservation_kb=0
+	fi
+	return "$pass_rc"
+}
+
 _dispatch_dedup_capacity_gates() {
 	local issue_number="$1"
 	local repo_slug="$2"
@@ -274,14 +329,24 @@ _dispatch_dedup_capacity_gates() {
 	# creation boundary, covering interactive and non-Pulse callers.
 	_dss_t0=$(_ds_now_ns)
 	_ds_stage_start "$issue_number" "$repo_slug" "disk_space" "$_dss_t0" _ds_stage_attempt_id
-	local _capacity_rc=0
-	local _capacity_path="${AIDEVOPS_WORKTREE_BASE_DIR:-$HOME}"
-	aidevops_worktree_capacity_check "$_capacity_path" || _capacity_rc=$?
-	if [[ "$_capacity_rc" -ne 0 ]]; then
-		_dispatch_cleanup_disk_pressure "$issue_number" "$repo_slug" "$_capacity_path" \
-			"${AIDEVOPS_DISK_CAPACITY_REASON}" "${AIDEVOPS_DISK_CAPACITY_AVAILABLE_KB}" \
-			"${AIDEVOPS_DISK_CAPACITY_AVAILABLE_PERCENT}" || true
-		echo "[dispatch_with_dedup] Dispatch blocked for #${issue_number} in ${repo_slug}: disk space critical (reason=${AIDEVOPS_DISK_CAPACITY_REASON}, available=${AIDEVOPS_DISK_CAPACITY_AVAILABLE_KB}KB/${AIDEVOPS_DISK_CAPACITY_AVAILABLE_PERCENT}%, require at least ${AIDEVOPS_MIN_WORKTREE_FREE_KB:-5242880}KB and ${AIDEVOPS_MIN_WORKTREE_FREE_PERCENT:-5}% = ${AIDEVOPS_DISK_PERCENT_FLOOR_KB}KB after the large-volume ceiling)" >>"$LOGFILE"
+	# Probe the same base worker creation uses (repos.json worktree_base_dir
+	# included), falling back to $HOME when it cannot be resolved.
+	local _capacity_path="${AIDEVOPS_WORKTREE_BASE_DIR:-}"
+	if [[ -z "$_capacity_path" ]]; then
+		if ! declare -F aidevops_worktree_base_dir_configured >/dev/null 2>&1; then
+			# shellcheck source=/dev/null
+			source "${SCRIPT_DIR:-$(dirname "${BASH_SOURCE[0]}")}/worktree-paths.sh" 2>/dev/null || true
+		fi
+		if declare -F aidevops_worktree_base_dir_configured >/dev/null 2>&1; then
+			_capacity_path=$(aidevops_worktree_base_dir_configured 2>/dev/null) || _capacity_path=""
+		fi
+	fi
+	# A not-yet-created base: probe its nearest existing ancestor.
+	while [[ -n "$_capacity_path" && "$_capacity_path" != "/" && ! -d "$_capacity_path" ]]; do
+		_capacity_path=$(dirname "$_capacity_path")
+	done
+	[[ -n "$_capacity_path" ]] || _capacity_path="$HOME"
+	if ! _dispatch_disk_admission "$issue_number" "$repo_slug" "$_capacity_path" "$repo_path"; then
 		_ds_record "$issue_number" "$repo_slug" "dedup.disk_space" "$_dss_t0"
 		return 1
 	fi
@@ -1212,10 +1277,13 @@ dispatch_with_dedup() {
 	# bash dynamic scoping — accessible below because it was declared local above.
 	_ds_t0=$(_ds_now_ns)
 	local _dedup_check_rc=0
+	# GH#41726: set by _dispatch_disk_admission via dynamic scope.
+	local _dispatch_disk_reservation_epoch="" _dispatch_disk_reservation_kb=0
 	_dispatch_dedup_check_layers \
 		"$issue_number" "$repo_slug" "$dispatch_title" "$issue_title" \
 		"$self_login" "$repo_path" "$issue_meta_json" || _dedup_check_rc=$?
 	if [[ "$_dedup_check_rc" -ne 0 ]]; then
+		_dispatch_disk_reservation_release "$issue_number" "$repo_slug"
 		_ds_record "$issue_number" "$repo_slug" "dedup_check" "$_ds_t0"
 		if [[ "$_dedup_check_rc" -eq 3 ]]; then
 			return 3
@@ -1225,23 +1293,34 @@ dispatch_with_dedup() {
 	_ds_record "$issue_number" "$repo_slug" "dedup_check" "$_ds_t0"
 	local original_tier=""
 	original_tier=$(jq -r '[.labels[]?.name | select(startswith("tier:"))] | first // empty' <<<"$issue_meta_json")
-	_dispatch_post_dedup_gates "$issue_number" "$repo_slug" "$repo_path" "$issue_title" "$self_login" || return $?
-	if [[ "${_TIER_LABELS_MUTATED:-0}" -eq 1 ]]; then
-		local refreshed_tier="" original_tier_model="" refreshed_model="" refreshed_labels_csv=""
-		refreshed_tier=$(jq -r '[.labels[]?.name | select(startswith("tier:"))] | first // empty' <<<"$issue_meta_json")
-		if [[ "$refreshed_tier" != "$original_tier" ]]; then
-			original_tier_model=$(resolve_dispatch_model_for_labels "$original_tier")
-			if [[ "$model_override" == "$original_tier_model" ]]; then
-				refreshed_labels_csv=$(jq -r '[.labels[]?.name] | join(",")' <<<"$issue_meta_json")
-				refreshed_model=$(resolve_dispatch_model_for_labels "$refreshed_labels_csv")
-				echo "[dispatch_with_dedup] #${issue_number}: tier ${original_tier:-<auto>} → ${refreshed_tier:-<auto>}; model ${model_override:-<auto>} → ${refreshed_model:-<auto>}" >>"$LOGFILE"
-				model_override="$refreshed_model"
-			fi
-		fi
-	fi
+	# GH#41726: a candidate that stops before launch releases its disk
+	# reservation (the release helper passes the failing rc through); a
+	# launched worker keeps it until the ledger TTL expires.
+	_dispatch_post_dedup_gates "$issue_number" "$repo_slug" "$repo_path" "$issue_title" "$self_login" ||
+		_dispatch_disk_reservation_release "$issue_number" "$repo_slug" "$?" || return $?
+	[[ "${_TIER_LABELS_MUTATED:-0}" -ne 1 ]] || _dispatch_refresh_tier_model "$issue_number" "$original_tier"
 	_dispatch_launch_checked_worker "$issue_number" "$repo_slug" "$dispatch_title" "$issue_title" \
-		"$self_login" "$repo_path" "$prompt" "$session_key" "$model_override"
+		"$self_login" "$repo_path" "$prompt" "$session_key" "$model_override" ||
+		_dispatch_disk_reservation_release "$issue_number" "$repo_slug" "$?"
 	return $?
+}
+
+# After a tier label mutation, swap a model that was resolved for the
+# original tier for the refreshed tier's model. issue_meta_json and
+# model_override are dynamically scoped to dispatch_with_dedup.
+_dispatch_refresh_tier_model() {
+	local issue_number="$1"
+	local original_tier="$2"
+	local refreshed_tier="" original_tier_model="" refreshed_model="" refreshed_labels_csv=""
+	refreshed_tier=$(jq -r '[.labels[]?.name | select(startswith("tier:"))] | first // empty' <<<"$issue_meta_json")
+	[[ "$refreshed_tier" != "$original_tier" ]] || return 0
+	original_tier_model=$(resolve_dispatch_model_for_labels "$original_tier")
+	[[ "$model_override" == "$original_tier_model" ]] || return 0
+	refreshed_labels_csv=$(jq -r '[.labels[]?.name] | join(",")' <<<"$issue_meta_json")
+	refreshed_model=$(resolve_dispatch_model_for_labels "$refreshed_labels_csv")
+	echo "[dispatch_with_dedup] #${issue_number}: tier ${original_tier:-<auto>} → ${refreshed_tier:-<auto>}; model ${model_override:-<auto>} → ${refreshed_model:-<auto>}" >>"$LOGFILE"
+	model_override="$refreshed_model"
+	return 0
 }
 
 # Runs after dedup has established the claim. issue_meta_json and

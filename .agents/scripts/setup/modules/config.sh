@@ -202,6 +202,7 @@ update_runtime_configs() {
 		update_opencode_config
 		update_claude_config
 		update_codex_config || return $?
+		update_antigravity_config_noncritical
 		return 0
 	fi
 
@@ -232,12 +233,18 @@ update_runtime_configs() {
 
 	# The incremental ai-session update uses this path too.
 	update_codex_config || return $?
+	update_antigravity_config_noncritical
 	return 0
+}
+
+_config_scripts_dir() {
+	cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd
+	return $?
 }
 
 update_codex_config() {
 	local helper_dir
-	helper_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || return 1
+	helper_dir="$(_config_scripts_dir)" || return 1
 	# Only run if Codex is installed or config dir exists
 	if [[ ! -d "${CODEX_HOME:-$HOME/.codex}" ]] && ! command -v codex >/dev/null 2>&1; then
 		return 0
@@ -285,7 +292,7 @@ _codex_toml_python() {
 # failing setup; real migration errors still return 1.
 _deploy_codex_mcps() {
 	local helper_dir toml_python=""
-	helper_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || return 1
+	helper_dir="$(_config_scripts_dir)" || return 1
 	if ! toml_python=$(_codex_toml_python); then
 		print_warning "Codex MCP config skipped: needs Python 3.11+ or tomli (run: python3 -m pip install --user tomli, or install Python 3.11+)"
 		return 0
@@ -298,6 +305,28 @@ _deploy_codex_mcps() {
 update_codex_config_noncritical() {
 	update_codex_config && return 0
 	print_warning "Codex configuration update failed (non-critical); continuing setup"
+	return 0
+}
+
+update_antigravity_config() {
+	local helper_dir agy_config_dir
+	helper_dir="$(_config_scripts_dir)" || return 1
+	agy_config_dir="${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/config}"
+	# Only run if Antigravity / agy is installed or its config/app dir exists
+	if [[ ! -d "$agy_config_dir" && ! -d "$HOME/.gemini/antigravity" ]] && ! command -v agy >/dev/null 2>&1; then
+		return 0
+	fi
+
+	print_info "Updating Antigravity / agy plugin..."
+	python3 "$helper_dir/antigravity-setup.py" all || return 1
+	print_success "Antigravity / agy plugin updated"
+	return 0
+}
+
+# One optional runtime's plugin sync must not abort later setup stages.
+update_antigravity_config_noncritical() {
+	update_antigravity_config && return 0
+	print_warning "Antigravity plugin update failed (non-critical); continuing setup"
 	return 0
 }
 

@@ -55,6 +55,12 @@ _generate_mcp_for_runtime() {
 		return 0
 	fi
 
+	# Antigravity bundles aidevops MCP servers inside its managed plugin.
+	if [[ "$runtime_id" == "antigravity" ]]; then
+		python3 "${SCRIPT_DIR}/antigravity-setup.py" plugin || return 1
+		return 0
+	fi
+
 	local mcp_count=0
 
 	# Shared MCP definitions -- defined once, registered for each runtime

@@ -16,7 +16,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 ALIASES = {"oc": "opencode", "claude": "claude-code", "gemini": "gemini-cli",
-           "cn": "continue", "cursor-agent": "cursor", "kiro-cli": "kiro"}
+           "cn": "continue", "cursor-agent": "cursor", "kiro-cli": "kiro",
+           "agy": "antigravity"}
 # Interactive adapters; GUI binaries must never be substituted for terminal agents.
 RUNTIMES = {
     "codex": ("codex", ["--sandbox", "danger-full-access", "--ask-for-approval", "never"]),
@@ -32,6 +33,7 @@ RUNTIMES = {
     "amp": ("amp", ["--dangerously-allow-all"]),
     "kimi": ("kimi", ["--yolo"]),
     "qwen": ("qwen", ["--yolo"]),
+    "antigravity": ("agy", ["--dangerously-skip-permissions"]),
     "windsurf": (None, []),
 }
 OPENCODE_MODES = {"conversation", "remote-interactive", "desktop", "server", "attach"}
@@ -134,6 +136,7 @@ def agent_args(runtime, agent, source, prompt, dry_run):
         "cursor": [prompt], "droid": [prompt], "kiro": [prompt],
         "gemini-cli": ["--prompt-interactive", prompt],
         "qwen": ["--prompt-interactive", prompt],
+        "antigravity": ["--prompt-interactive", prompt],
         "continue": ["--rule", prompt],
         "kilo": ["--prompt", prompt],
         "aider": ["--read", str(ROOT / "AGENTS.md"), "--read", str(source)],

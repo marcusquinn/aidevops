@@ -244,6 +244,21 @@ _opencode_command_output_matches_source() {
 	return 0
 }
 
+_antigravity_output_matches_source() {
+	local plugin_dir="${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/config}/plugins/aidevops"
+	[[ -f "$plugin_dir/plugin.json" ]] || return 1
+	local agents_flag commands_flag has_agents=0 has_skills=0
+	agents_flag=$(rt_feature_agents antigravity 2>/dev/null || echo yes)
+	commands_flag=$(rt_feature_commands antigravity 2>/dev/null || echo yes)
+	compgen -G "$plugin_dir/agents/aidevops-*.md" >/dev/null 2>&1 && has_agents=1
+	compgen -G "$plugin_dir/skills/aidevops-*/SKILL.md" >/dev/null 2>&1 && has_skills=1
+	[[ "$agents_flag" == "yes" && "$has_agents" -eq 0 ]] && return 1
+	[[ "$agents_flag" == "no" && "$has_agents" -eq 1 ]] && return 1
+	[[ "$commands_flag" == "yes" && "$has_skills" -eq 0 ]] && return 1
+	[[ "$commands_flag" == "no" && "$has_skills" -eq 1 ]] && return 1
+	return 0
+}
+
 _runtime_output_matches_source() {
 	local runtime_id="$1"
 	case "$runtime_id" in
@@ -256,6 +271,10 @@ _runtime_output_matches_source() {
 			_opencode_command_output_matches_source || return 1
 		fi
 		return 0
+		;;
+	antigravity)
+		_antigravity_output_matches_source
+		return $?
 		;;
 	*)
 		return 0
@@ -375,6 +394,9 @@ _generate_for_runtime() {
 				claude-code)
 					[[ -f "$HOME/.config/Claude/AGENTS.md" ]] && output_ok=true
 					;;
+				antigravity)
+					[[ -f "${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/config}/plugins/aidevops/plugin.json" ]] && output_ok=true
+					;;
 				*)
 					# Unknown runtime: optimistically trust the hash
 					output_ok=true
@@ -466,7 +488,7 @@ Options:
   --help           Show this help
 
 Supported runtimes: opencode, claude-code, codex, cursor, droid, gemini-cli,
-                    windsurf, continue, kilo, kiro, aider, amp, kimi, qwen
+                    windsurf, continue, kilo, kiro, aider, amp, kimi, qwen, antigravity
 
 Examples:
   ${script_name}                          # Generate all for all installed runtimes

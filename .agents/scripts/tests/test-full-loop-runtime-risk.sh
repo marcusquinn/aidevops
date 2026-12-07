@@ -380,6 +380,15 @@ rm -f "${YAML_REPO}/src-deleted.js"
 yaml_delete_context=$(cd "$YAML_REPO" && _runtime_diff_output "$yaml_delete_base" "WORKTREE" "data/catalog.yaml,src-deleted.js" | tr '[:upper:]' '[:lower:]')
 assert_accepted "deleted runtime file after YAML diff stays Critical" _runtime_diff_has_critical_pattern "$yaml_delete_context"
 
+# GH#41763: TSV/CSV data-table prose (old and new lines) is not Critical.
+printf 'id\tnote\n1\tbefore HB 1466 (2025 session)\n' >"${YAML_REPO}/data/table.tsv"
+"$TEST_NATIVE_GIT" -C "$YAML_REPO" add -A
+"$TEST_NATIVE_GIT" -C "$YAML_REPO" -c commit.gpgSign=false commit -qm "fixture: tsv base"
+tsv_base=$("$TEST_NATIVE_GIT" -C "$YAML_REPO" rev-parse HEAD)
+printf 'id\tnote\n1\tafter HB 1466 (2025 session), amended\n' >"${YAML_REPO}/data/table.tsv"
+tsv_risk=$(cd "$YAML_REPO" && _derive_runtime_risk "" "data/table.tsv" "Edit data table" "$tsv_base" "WORKTREE")
+assert_contains "TSV session prose is Low" "<$tsv_risk>" "<Low>"
+
 # GH#35709: runtime-owned leftovers must match product staging exclusions.
 RUNTIME_STATE_REPO="${TEST_ROOT}/runtime-state-repo"
 mkdir -p "${RUNTIME_STATE_REPO}/todo/x" "${RUNTIME_STATE_REPO}/.agents/loop-state/nested"

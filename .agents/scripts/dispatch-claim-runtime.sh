@@ -187,6 +187,85 @@ _iso_to_epoch() {
 }
 
 #######################################
+# Parse a gh-transport local-admission deferral wait duration (seconds).
+# Matches only attempted=false local_admission deferrals with an advertised
+# retry_at within remaining_budget. Never retries sent writes or unknown errors.
+# Args: $1 = stderr text, $2 = remaining budget seconds
+# Stdout: wait duration in seconds
+# Returns: 0 when retryable within budget, 1 otherwise
+#######################################
+_dch_local_admission_wait_seconds() {
+	local err_text="$1"
+	local remaining_budget="$2"
+	local retry_at="" now="" round_up=0 wait_s=0
+
+	[[ "$err_text" == *"error_kind=github-api-read-deferred attempted=false deferred_by=local_admission retry_at="* ]] || return 1
+	retry_at="${err_text##*deferred_by=local_admission retry_at=}"
+	retry_at="${retry_at%%[[:space:]]*}"
+	[[ "$retry_at" =~ ^[0-9]{1,10}([.][0-9]+)?$ ]] || return 1
+	now=$(_now_epoch) || return 1
+	[[ "$now" =~ ^[0-9]+$ ]] || return 1
+	[[ ! "$retry_at" =~ [.][0-9]*[1-9] ]] || round_up=1
+	wait_s=$((10#${retry_at%%.*} + round_up - 10#$now))
+	((wait_s > 0)) || wait_s=1
+	((wait_s <= remaining_budget)) || return 1
+	printf '%s\n' "$wait_s"
+	return 0
+}
+
+#######################################
+# Run an idempotent GitHub read command, waiting out short gh-transport
+# local_admission deferrals when DISPATCH_CLAIM_READ_DEFER_BUDGET_SECONDS > 0.
+# Preserves stdout-only output and never echoes raw stderr or tokens.
+# Args: $1 = metric label, $2... = command and arguments
+# Returns: command exit status
+#######################################
+_dch_gh_read_with_deferral() {
+	local metric_label="$1"
+	shift
+	local budget="${DISPATCH_CLAIM_READ_DEFER_BUDGET_SECONDS:-0}"
+	local max_retries="${DISPATCH_CLAIM_READ_DEFER_MAX_RETRIES:-3}"
+	local deadline=0 attempts=0 rc=0 wait_s=0 remaining=0
+	local err_file="" out_file="" err_text=""
+
+	[[ "$budget" =~ ^[0-9]{1,3}$ ]] && ((10#$budget <= 300)) || budget=0
+	[[ "$max_retries" =~ ^[0-9]{1,2}$ ]] && ((10#$max_retries <= 5)) || max_retries=3
+	if ((10#$budget <= 0)); then
+		"$@" 2>/dev/null
+		return $?
+	fi
+
+	err_file=$(mktemp "${TMPDIR:-/tmp}/dch-read-err.XXXXXX") || return 1
+	out_file=$(mktemp "${TMPDIR:-/tmp}/dch-read-out.XXXXXX") || {
+		rm -f "$err_file"
+		return 1
+	}
+	deadline=$((SECONDS + 10#$budget))
+	while true; do
+		rc=0
+		"$@" >"$out_file" 2>"$err_file" || rc=$?
+		if [[ "$rc" -eq 0 ]]; then
+			cat "$out_file"
+			rm -f "$err_file" "$out_file"
+			return 0
+		fi
+		err_text=$(<"$err_file")
+		remaining=$((deadline - SECONDS))
+		if ((attempts < 10#$max_retries && remaining > 0)) &&
+			wait_s=$(_dch_local_admission_wait_seconds "$err_text" "$remaining"); then
+			attempts=$((attempts + 1))
+			printf 'DISPATCH_CLAIM_READ_DEFERRED op=%s wait_s=%s attempt=%s/%s\n' \
+				"$metric_label" "$wait_s" "$attempts" "$max_retries" >&2
+			sleep "$wait_s" || break
+			continue
+		fi
+		break
+	done
+	rm -f "$err_file" "$out_file"
+	return "$rc"
+}
+
+#######################################
 # Resolve the current runner's GitHub login.
 # Args: $1 = optional override login
 # Returns: login string on stdout
@@ -197,8 +276,8 @@ _resolve_runner() {
 		printf '%s' "$override"
 		return 0
 	fi
-	# Try gh API, fall back to whoami
-	gh api user --jq '.login' 2>/dev/null || whoami
+	# Try gh API (honoring bounded local_admission deferral when opted in), fall back to whoami
+	_dch_gh_read_with_deferral runner_identity gh api user --jq '.login' || whoami
 	return 0
 }
 

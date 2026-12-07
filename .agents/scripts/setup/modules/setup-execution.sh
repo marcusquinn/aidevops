@@ -447,6 +447,19 @@ _setup_run_noninteractive_optional_tools() {
 	return 0
 }
 
+# Runtime-specific configuration updates for the non-interactive setup path.
+# Extracted from _setup_run_non_interactive to keep the parent under the
+# function-complexity line-count gate.
+_setup_run_noninteractive_runtime_configs() {
+	_time_step "update_opencode_config" _setup_run_noncritical_stage_bounded "OpenCode config update" "${AIDEVOPS_UPDATE_OPENCODE_CONFIG_TIMEOUT:-60}" update_opencode_config
+	_time_step "update_claude_config" update_claude_config
+	_time_step "update_codex_config" update_codex_config_noncritical
+	_time_step "update_antigravity_config" update_antigravity_config_noncritical
+	_time_step "update_cursor_config" update_cursor_config
+	_time_step "disable_ondemand_mcps" disable_ondemand_mcps
+	return 0
+}
+
 _setup_run_non_interactive() {
 	print_info "Non-interactive mode: deploying agents and running safe migrations only"
 
@@ -503,11 +516,7 @@ _setup_run_non_interactive() {
 	# files does not consume the remaining postflight budget and trip the outer
 	# timeout (GH#22087). AIDEVOPS_DEPLOY_RUNTIMES_TIMEOUT controls the deadline.
 	_time_step "deploy_agents_to_runtimes" _deploy_agents_to_runtimes_bounded || true
-	_time_step "update_opencode_config" _setup_run_noncritical_stage_bounded "OpenCode config update" "${AIDEVOPS_UPDATE_OPENCODE_CONFIG_TIMEOUT:-60}" update_opencode_config
-	_time_step "update_claude_config" update_claude_config
-	_time_step "update_codex_config" update_codex_config_noncritical
-	_time_step "update_cursor_config" update_cursor_config
-	_time_step "disable_ondemand_mcps" disable_ondemand_mcps
+	_setup_run_noninteractive_runtime_configs
 	_setup_run_noninteractive_optional_tools
 	# Scaffold personal routines repo if not already present (idempotent).
 	# Creates local git repo + private GitHub remote for personal repo only.
@@ -681,8 +690,9 @@ _setup_run_interactive() {
 	confirm_step "Update OpenCode configuration" && update_opencode_config
 	# Run AFTER OpenCode config so Claude Code gets equivalent setup
 	confirm_step "Update Claude Code configuration (slash commands, MCPs, settings)" && update_claude_config
-	# Run AFTER Claude Code config so Codex/Cursor get equivalent setup
+	# Run AFTER Claude Code config so Codex/Antigravity/Cursor get equivalent setup
 	confirm_step "Update Codex configuration (MCPs, instructions)" && update_codex_config_noncritical
+	confirm_step "Update Antigravity / agy plugin (rules, agents, skills, hooks)" && update_antigravity_config_noncritical
 	confirm_step "Update Cursor configuration (MCPs)" && update_cursor_config
 	# Deploy slash commands to the other installed runtimes (Codex, Cursor,
 	# Droid, Gemini CLI, Continue, Kiro, Kimi, Qwen) via the unified generator.

@@ -382,6 +382,7 @@ test_dedup_author_gate_integration() {
 	_PULSE_DISPATCH_OPEN_STATE="OPEN"
 	_dispatch_interactive_hold_gate() { return 1; }
 	aidevops_worktree_capacity_check() { return 0; }
+	_dispatch_disk_admission() { return 0; }
 	_dispatch_worktree_capacity_gate() { return 0; }
 	_has_publication_pending_label() { return 1; }
 	_has_consolidated_label() { return 1; }

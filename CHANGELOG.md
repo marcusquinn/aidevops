@@ -10,6 +10,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.343] - 2026-12-07
+
+### Added
+
+- support global --repo / -C flag in worktree-helper.sh (#41851)
+
+### Changed
+
+- Refactor: split test-supervisor-state-machine.sh into focused modules (GH#41815) (#41830)
+- Refactor: split test-profile-readme-boundary.sh into section modules (GH#41811) (#41833)
+- Refactor: split test-ai-supervisor-e2e.sh into section modules (GH#41814) (#41828)
+- Refactor: split sync-workflows-helper.sh into focused modules (GH#41812) (#41827)
+
+### Fixed
+
+- isolate stdin in test-pre-edit-check.sh under PTYs (#41850)
+- fall back to SCRIPT_DIR when sibling helpers are not on PATH (#41841)
+- honour quota soft limit and reserve per-worktree footprint in dispatch admission (GH#41726) (#41735)
+- wait bounded local-admission deferrals on ready transition and self-heal drifted lockfiles (#41839)
+- treat TSV/CSV data tables as low-risk paths (GH#41763) (#41794)
+- return explicit decision allow from PreToolUse lifecycle hook (#41831) (#41832)
+
+## [3.39.342] - 2026-12-07
+
+### Added
+
+- install aidevops as a native Antigravity / agy plugin (#41816) (#41818)
+
+### Changed
+
+- Maintenance: sync ref:GH#41597 to TODO.md (#41784)
+- Maintenance: sync ref:GH#41765 to TODO.md (#41779)
+
+### Fixed
+
+- omit bare #41532 linkage from TODO archive PRs in non-framework repos (#41796)
+- launch worker observer units outside the managed-worktree path (GH#41772) (#41797)
+- git shim accepts npm's --no-replace-objects for init/clone (#41798)
+- allow safe stream-only redirections, trailing semicolon, and bare env (#41786) (#41787)
+- normalize worktree project names and populate git_branch and repo_slug (#41789) (#41790)
+- exclude synthetic file-read parts and doc excerpts, add command_policy rule breakdown (#41791) (#41792)
+- restrict \_clean_repo_slug to github.com origins (GH#41719) (#41782)
+- durable recovery hold for stranded post-terminal commits (GH#41651) (#41780)
+
 ## [3.39.341] - 2026-12-07
 
 ### Changed
