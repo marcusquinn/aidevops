@@ -15,6 +15,8 @@ source "${BASH_SOURCE[0]%/*}/terminal-blocker-reopen.sh"
 
 _TBC_OBSERVATION_MARKER='aidevops:terminal-blocker-observation'
 _TBC_CIRCUIT_MARKER='aidevops:terminal-blocker-circuit'
+# GH#41836: public form of a supervisor's renewed external_trigger recheck date.
+_TBC_RENEWAL_MARKER='aidevops:terminal-blocker-renewal'
 _TBC_RETRY_MARKER='terminal-blocker-circuit:retry'
 _TBC_FLEET_MARKER='aidevops:fleet-capability fingerprint='
 _TBC_MISSING_SCOPE='missing_files_scope'
@@ -684,7 +686,7 @@ _terminal_blocker_promote_permitted_holds() {
 		esac
 	done < <(printf '%s' "$raw" | jq -r --argjson trusted_set "$_TBC_TRUSTED_ASSOCIATIONS" '
 		[.[] | select(.author_association as $a | $trusted_set | index($a) | not)
-		| select((.body // "") | test("aidevops:terminal-blocker-(observation|circuit) "))
+		| select((.body // "") | test("aidevops:terminal-blocker-(observation|circuit|renewal) "))
 		| (.user.login // "")] | unique[]')
 	printf '%s' "$raw"
 	return 0

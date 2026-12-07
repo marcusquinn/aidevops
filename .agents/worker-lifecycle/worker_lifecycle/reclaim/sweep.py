@@ -39,7 +39,7 @@ from .attempt import MERGED_ATTEMPT, merged_attempt_verifier
 from .branch import prefetch_branch
 from .delivered import DELIVERED, delivered_verifier, has_unpushed
 from .evidence import derives_references, evidence, prefetch, references, repository
-from .host import common_directory, free_bytes, remove, run
+from .host import BUDGET_EXHAUSTED, common_directory, free_bytes, remove, run
 from ..cleanup_quarantine import CleanupQuarantine
 from ..storage import LifecycleRegistry
 from .owners import RESIDUAL_RISK, OwnerCheck, default_state_dir, open_owners
@@ -165,7 +165,7 @@ def _act(path: Path, verdict: dict, current: Pass, receipt: dict) -> Path | None
     if current.remaining() == 0:
         # Never start destructive work the budget can no longer cover.
         receipt["budget_exhausted"] = True
-        verdict["removal"] = "budget-exhausted"
+        verdict["removal"] = BUDGET_EXHAUSTED
         return None
     store: LifecycleRegistry | None = getattr(current.owner, "store", None)
     digest = verdict["fingerprint"]
@@ -188,8 +188,12 @@ def _act(path: Path, verdict: dict, current: Pass, receipt: dict) -> Path | None
     owner = aged_owner(current.owner) if verdict.get("aged") else current.owner
     removed, detail = remove(path, cas_verify(digest, verify, current.remaining), owner)
     verdict["removal"] = detail
+    if detail == BUDGET_EXHAUSTED:
+        # The pass ran out; the tree did not fail and is retried next pass.
+        receipt["budget_exhausted"] = True
     if not removed:
-        receipt["failed"] += 1
+        if detail != BUDGET_EXHAUSTED:
+            receipt["failed"] += 1
         return None
     receipt["removed"] += 1
     # The tree is gone either way; an unrecorded outcome is reported, not hidden.

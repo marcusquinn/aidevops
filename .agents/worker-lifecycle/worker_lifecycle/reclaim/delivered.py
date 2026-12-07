@@ -26,7 +26,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .branch import OBJECT_ID, _branch, _commit_prs, _detached_head, _head_prs
-from .host import git, nothing_to_lose
+from .host import BUDGET_EXHAUSTED, Timeout, git, nothing_to_lose
 
 __all__ = ["DELIVERED", "MERGED_HEAD", "PATCH_EQUIVALENT", "UNPUSHED", "delivered",
            "delivered_verifier", "has_unpushed"]
@@ -35,12 +35,11 @@ MERGED_HEAD = "delivered-merged-head"
 PATCH_EQUIVALENT = "delivered-patch-equivalent"
 DELIVERED = frozenset({MERGED_HEAD, PATCH_EQUIVALENT})
 UNPUSHED = "unpushed-commits-"
-BUDGET_EXHAUSTED = "budget-exhausted"
 # Used only when the clone records no origin HEAD.
 FALLBACK_DEFAULTS = ("origin/main", "origin/master")
 
 
-def _default_ref(path: Path, timeout: int) -> str | None:
+def _default_ref(path: Path, timeout: Timeout) -> str | None:
     """The origin default branch's remote-tracking ref, or None when unknown."""
     status, name = git(path, "symbolic-ref", "--short", "refs/remotes/origin/HEAD",
                        timeout=timeout)
@@ -53,13 +52,13 @@ def _default_ref(path: Path, timeout: int) -> str | None:
     return None
 
 
-def _same_tree(path: Path, base: str, timeout: int) -> bool:
+def _same_tree(path: Path, base: str, timeout: Timeout) -> bool:
     trees = [git(path, "rev-parse", "--verify", f"{ref}^{{tree}}", timeout=timeout)
              for ref in ("HEAD", base)]
     return all(status == 0 and tree for status, tree in trees) and trees[0] == trees[1]
 
 
-def _patch_equivalent(path: Path, timeout: int) -> bool:
+def _patch_equivalent(path: Path, timeout: Timeout) -> bool:
     """True when HEAD's content is already on the origin default branch."""
     base = _default_ref(path, timeout)
     if base is None:
@@ -75,7 +74,7 @@ def _patch_equivalent(path: Path, timeout: int) -> bool:
     return bool(lines) and all(line.startswith("- ") for line in lines)
 
 
-def _branch_prs(path: Path, slug: str, cache: dict, timeout: int) -> list[dict] | None:
+def _branch_prs(path: Path, slug: str, cache: dict, timeout: Timeout) -> list[dict] | None:
     """The checked-out branch's PRs; [] without a branch; None when unreadable."""
     branch = _branch(path, timeout)
     if branch:
@@ -84,7 +83,7 @@ def _branch_prs(path: Path, slug: str, cache: dict, timeout: int) -> list[dict] 
     return _commit_prs(head, slug, cache, timeout) if head else []
 
 
-def _merged_head(path: Path, prs: list[dict], timeout: int) -> bool:
+def _merged_head(path: Path, prs: list[dict], timeout: Timeout) -> bool:
     """True when one (merged) pull request's recorded head is exactly HEAD."""
     status, head = git(path, "rev-parse", "--verify", "HEAD", timeout=timeout)
     if status != 0 or not OBJECT_ID.fullmatch(head):
@@ -92,7 +91,7 @@ def _merged_head(path: Path, prs: list[dict], timeout: int) -> bool:
     return any(pr.get("headRefOid") == head for pr in prs)
 
 
-def delivered(path: Path, slug: str, cache: dict, *, timeout: int = 60) -> str | None:
+def delivered(path: Path, slug: str, cache: dict, *, timeout: Timeout = 60) -> str | None:
     """Name the proof that HEAD's unpublished commits were delivered, or None."""
     prs = _branch_prs(path, slug, cache, timeout)
     if prs is None or any(pr["state"] != "MERGED" for pr in prs):
@@ -114,16 +113,17 @@ Budget = Callable[[], int]
 
 def _state(path: Path, remaining: Budget) -> tuple[bool, str]:
     """``nothing_to_lose`` bounded by the live pass budget; a spent budget refuses."""
-    budget = remaining()
-    if budget < 1:
+    if remaining() < 1:
         return False, BUDGET_EXHAUSTED
-    return nothing_to_lose(path, timeout=min(budget, 60))
+    return nothing_to_lose(path, remaining=remaining)
 
 
 def _fresh_proof(path: Path, slug: str, remaining: Budget) -> str | None:
-    """Prove delivery with pull requests read afresh, never from the pass cache."""
-    budget = remaining()
-    return delivered(path, slug, {}, timeout=min(budget, 60)) if budget >= 1 else None
+    """Prove delivery with pull requests read afresh, never from the pass cache.
+
+    The budget is read before every command, so none outlives the pass deadline.
+    """
+    return delivered(path, slug, {}, timeout=lambda: min(remaining(), 60))
 
 
 def _recheck(path: Path, slug: str, remaining: Budget) -> tuple[bool, str]:
@@ -138,12 +138,22 @@ def _recheck(path: Path, slug: str, remaining: Budget) -> tuple[bool, str]:
     return True, proof
 
 
+def _checked(path: Path, slug: str, remaining: Budget) -> tuple[bool, str]:
+    """``_recheck``, but a budget spent during it is never success or a changed proof."""
+    if remaining() < 1:
+        return False, BUDGET_EXHAUSTED
+    verdict = _recheck(path, slug, remaining)
+    return (False, BUDGET_EXHAUSTED) if remaining() < 1 else verdict
+
+
 def delivered_verifier(slug: str, remaining: Budget) -> Callable[[Path], tuple[bool, str]]:
     """Removal-time re-check: still clean, and any unpushed commits still delivered.
 
     Pull requests are read afresh, so one opened since judgement still blocks
-    removal, and every command is bounded by the live pass budget. The proof's
-    GitHub read can take a while, so the local state is read again after it: an
-    edit or commit landing during the lookup refuses instead of being force-removed.
+    removal, and every command is bounded by the live pass budget, read before
+    each command. The proof's GitHub read can take a while, so the local state is
+    read again after it: an edit or commit landing during the lookup refuses
+    instead of being force-removed. A budget spent during the checks refuses as
+    ``budget-exhausted``, never as success or a changed proof.
     """
-    return lambda path: _recheck(path, slug, remaining)
+    return lambda path: _checked(path, slug, remaining)

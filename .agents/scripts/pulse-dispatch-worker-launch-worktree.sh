@@ -445,6 +445,7 @@ _dlw_select_continuation_worktree() {
 	merged_partial=$(_dlw_merged_partial_branch "$issue_number" "$repo_slug") || merged_partial=""
 	merged_partial_branch="${merged_partial%%$'\t'*}"
 	_DLW_DELIVERED_PARTIAL_BRANCH=""
+	_DLW_DELIVERED_SKIPPED_TREES=""
 	_dlw_select_issue_worktree "$repo_path" "$issue_number" "$repo_slug" "$merged_partial" || select_rc=$?
 	# A receipt-free exact-head match must fence persisted sessions as well.
 	[[ -z "$_DLW_DELIVERED_PARTIAL_BRANCH" ]] || merged_partial_branch="$_DLW_DELIVERED_PARTIAL_BRANCH"
@@ -482,6 +483,50 @@ _dlw_reuse_head_delivered() {
 		' >/dev/null 2>&1 || return 1
 	fi
 	_DLW_DELIVERED_PARTIAL_BRANCH="$branch"
+	# GH#41730: remember the skipped tree so a fresh creation can retire it.
+	_DLW_DELIVERED_SKIPPED_TREES+="${worktree_path}"$'\t'"${branch}"$'\n'
+	return 0
+}
+
+# GH#41730: a delivered same-issue tree that the selector skipped is clean and
+# its head is merged, yet it keeps a full checkout until the reclaim pass's idle
+# window. Retire each through the lifecycle-registry-guarded removal. The guard
+# alone decides ownership (live owner, unknown registry state, coverage gaps);
+# age and branch state never do. A refusal, timeout or error is logged and the
+# tree is left for reclaim: it must never fail or delay the new dispatch beyond
+# the total budget AIDEVOPS_DISPATCH_DELIVERED_RETIRE_TIMEOUT (seconds).
+# Args: issue number, canonical repo path. Always returns 0.
+_dlw_retire_delivered_skipped_trees() {
+	local issue_number="$1" repo_path="$2"
+	local entries="${_DLW_DELIVERED_SKIPPED_TREES:-}"
+	local _wt_helper="${SCRIPT_DIR}/worktree-helper.sh"
+	local budget="${AIDEVOPS_DISPATCH_DELIVERED_RETIRE_TIMEOUT:-30}"
+	local started="$SECONDS" remaining=0 entry="" path="" branch="" output="" rc=0 detail=""
+	_DLW_DELIVERED_SKIPPED_TREES=""
+	[[ -n "$entries" ]] || return 0
+	[[ "$budget" =~ ^[0-9]+$ ]] || budget=30
+	while IFS= read -r entry; do
+		[[ -n "$entry" ]] || continue
+		path="${entry%%$'\t'*}"
+		branch="${entry#*$'\t'}"
+		# Never retire the canonical checkout or an already-absent path.
+		[[ -n "$path" && "$path" != "$repo_path" && -d "$path" ]] || continue
+		remaining=$((budget - (SECONDS - started)))
+		if [[ "$remaining" -le 0 ]] || ! declare -F timeout_sec >/dev/null 2>&1 || [[ ! -x "$_wt_helper" ]]; then
+			echo "[dispatch_with_dedup] WORKTREE_DELIVERED_RETIRE_SKIPPED issue=#${issue_number} branch=${branch} reason=budget_or_tooling_unavailable action=left_for_reclaim" >>"$LOGFILE"
+			continue
+		fi
+		rc=0
+		output=$(timeout_sec "$remaining" "$_wt_helper" remove "$path" 2>&1) || rc=$?
+		if [[ "$rc" -eq 0 && ! -e "$path" ]]; then
+			echo "[dispatch_with_dedup] WORKTREE_DELIVERED_RETIRED issue=#${issue_number} branch=${branch} action=retired_before_fresh_tree" >>"$LOGFILE"
+			continue
+		fi
+		# Keep the guard's one-line reason only; never log raw command output.
+		detail=$(grep -m1 'retirement-refused' <<<"$output") || detail=""
+		detail="${detail:0:160}"
+		echo "[dispatch_with_dedup] WORKTREE_DELIVERED_RETIRE_REFUSED issue=#${issue_number} branch=${branch} rc=${rc} detail='${detail}' action=left_for_reclaim" >>"$LOGFILE"
+	done <<<"$entries"
 	return 0
 }
 
@@ -509,6 +554,11 @@ _dlw_precreate_worktree() {
 		return $?
 	fi
 	[[ "$_select_rc" -eq 1 ]] || return 1
+	# GH#41730: free the delivered predecessor first (bounded, never blocking).
+	# Tolerate harnesses that eval this function without the helper.
+	if declare -F _dlw_retire_delivered_skipped_trees >/dev/null 2>&1; then
+		_dlw_retire_delivered_skipped_trees "$issue_number" "$repo_path" || true
+	fi
 	_dlw_create_continuation_worktree "$issue_number" "$repo_path" "$merged_partial_branch"
 	return $?
 }

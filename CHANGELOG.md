@@ -10,6 +10,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.348] - 2026-12-07
+
+### Added
+
+- seed-empty-remote and unborn-HEAD fresh-base fetch for empty repos (GH#41512) (#41644)
+
+### Changed
+
+- Refactor: split tests/test-ai-actions.sh into focused modules (GH#41810) (#41928)
+
+### Fixed
+
+- isolate memory-consolidation integration test and compact opportunity task refs (t19613) (#41915)
+- refresh stale archive copies via upsert (GH#41902) (#41917)
+- retire a delivered previous-attempt worktree when the continuation selector skips it (GH#41730) (#41918)
+- refresh the live budget before each removal-verifier command (t19610) (#41888)
+- defer before claim when the worker shell loses tools the pulse PATH has (#41919)
+- run trash reaper in its own systemd unit so cleanup teardown cannot kill it (GH#41907) (#41909)
+- repair Shell Suite Main Health reds (GH#41692) (#41695)
+
+## [3.39.347] - 2026-12-07
+
+### Added
+
+- daily full-repository ShellCheck warning scan and full scope on pin or .shellcheckrc changes (GH#41859) (#41908)
+
+### Changed
+
+- Maintenance: mark t19535 complete (pr:#41891 completed:2026-12-07) (#41879)
+- Refactor: local_only guidance module (GH#41475) (#41891)
+
+### Fixed
+
+- exempt instruction files from session-miner file-path disqualifier (t19557) (#41562)
+- keep the worker PATH on NixOS (#41901)
+- recover own-host failed pre-publication reserved lane and explain retry refusals (GH#41597) (#41785)
+
 ## [3.39.346] - 2026-12-07
 
 ### Fixed

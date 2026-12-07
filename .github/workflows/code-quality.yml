@@ -263,21 +263,60 @@ jobs:
 
     - name: ShellCheck (cross-platform)
       if: needs.detect-scope.outputs.shell == 'true'
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |
-        # GH#33182: this is the single full-repository ShellCheck gate (the
-        # duplicate serial pass in Framework Validation was removed). Files are
-        # checked in parallel batches; ShellCheck resolves .shellcheckrc per
-        # checked file, so batching preserves per-file results.
+        # GH#33182 & GH#41920: .shellcheckrc and .agents/scripts/.shellcheckrc
+        # both disable external-sources (SC1091), so `shellcheck -S error` is
+        # strictly per-file. On ordinary PRs, check only changed *.sh files;
+        # fail open to the full repository inventory on push events, merge-base
+        # failure, or changes to the ShellCheck pin, .shellcheckrc, or
+        # lint-file-discovery.sh. Daily shellcheck-main-health.yml covers main.
+        set -euo pipefail
         echo "Running ShellCheck on ${{ matrix.os }}..."
         source .agents/scripts/lint-file-discovery.sh
-        lint_shell_files
+        full_scope=true
+        target_files=""
+        if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${BASE_SHA}" ] && [ -n "${HEAD_SHA}" ]; then
+          merge_base=$(git merge-base "${HEAD_SHA}" "${BASE_SHA}" 2>/dev/null || true)
+          if [ -n "${merge_base}" ]; then
+            pin_diff=$(git diff -U0 "${merge_base}" "${HEAD_SHA}" -- .github/workflows/code-quality.yml || true)
+            rule_files=$(git diff --name-only "${merge_base}" "${HEAD_SHA}" -- .shellcheckrc .agents/scripts/.shellcheckrc .agents/scripts/lint-file-discovery.sh || true)
+            if ! grep -Eq '^[+-][[:space:]]*SHELLCHECK_(VERSION|SHA256):' <<<"$pin_diff" && [ -z "$rule_files" ]; then
+              full_scope=false
+              target_files=$(git diff --name-only --diff-filter=d "${merge_base}" "${HEAD_SHA}" -- '*.sh' | grep -Ev "$LINT_EXCLUDE_PATTERN" || true)
+            fi
+          fi
+        fi
+        if [ "$full_scope" = true ]; then
+          lint_shell_files
+          target_files="$LINT_SH_FILES"
+        fi
         workers=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
         report="${RUNNER_TEMP}/shellcheck-report.txt"
-        file_count=$(printf '%s\n' "$LINT_SH_FILES" | sed '/^$/d' | wc -l | tr -d ' ')
-        echo "Checking ${file_count} scripts with ${workers} parallel workers"
-        if printf '%s\n' "$LINT_SH_FILES" | sed '/^$/d' | tr '\n' '\0' |
-          xargs -0 -n 16 -P "$workers" shellcheck -S error -f gcc > "$report" 2>&1; then
-          echo "All shell scripts passed ShellCheck on ${{ matrix.os }}"
+        file_list="${RUNNER_TEMP}/shellcheck-files.nul"
+        file_count=$(printf '%s\n' "$target_files" | python3 -c '
+        import os, sys
+        paths = [p for p in sys.stdin.read().splitlines() if p and os.path.isfile(p)]
+        paths.sort(key=lambda p: (-os.path.getsize(p), p))
+        with open(sys.argv[1], "wb") as fh:
+            if paths:
+                fh.write(("\0".join(paths) + "\0").encode("utf-8"))
+        print(len(paths))
+        ' "$file_list")
+        if [ "$file_count" -eq 0 ]; then
+          echo "No changed shell scripts to check on ${{ matrix.os }} (full-repo scan runs on push or rule/pin changes)."
+          exit 0
+        fi
+        scope_label="changed shell scripts"
+        if [ "$full_scope" = true ]; then
+          scope_label="scripts (full repository scope)"
+        fi
+        echo "Checking ${file_count} ${scope_label} with ${workers} parallel workers"
+        if xargs -0 -n 4 -P "$workers" shellcheck -S error -f gcc < "$file_list" > "$report" 2>&1; then
+          echo "All ${file_count} ${scope_label} passed ShellCheck on ${{ matrix.os }}"
           exit 0
         fi
         cat "$report"
@@ -307,8 +346,9 @@ jobs:
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |
         set -euo pipefail
+        source .agents/scripts/lint-file-discovery.sh
         merge_base=$(git merge-base "${HEAD_SHA}" "${BASE_SHA}")
-        changed=$(git diff --name-only --diff-filter=d "${merge_base}" "${HEAD_SHA}" -- '*.sh' || true)
+        changed=$(git diff --name-only --diff-filter=d "${merge_base}" "${HEAD_SHA}" -- '*.sh' | grep -Ev "$LINT_EXCLUDE_PATTERN" || true)
         full_scope=false
         # Match only an actual pin definition (the env key at line start after the
         # diff marker), never a comment or this detector's own source line.
@@ -316,34 +356,40 @@ jobs:
         if grep -Eq '^[+-][[:space:]]*SHELLCHECK_(VERSION|SHA256):' <<<"$pin_diff"; then
           full_scope=true
         fi
-        rule_files=$(git diff --name-only "${merge_base}" "${HEAD_SHA}" -- .shellcheckrc .agents/scripts/.shellcheckrc)
+        rule_files=$(git diff --name-only "${merge_base}" "${HEAD_SHA}" -- .shellcheckrc .agents/scripts/.shellcheckrc .agents/scripts/lint-file-discovery.sh)
         if [ -n "$rule_files" ]; then
           full_scope=true
         fi
         if [ "$full_scope" = true ]; then
-          source .agents/scripts/lint-file-discovery.sh
           lint_shell_files
           changed="$LINT_SH_FILES"
-          echo "Full scope: ShellCheck pin or .shellcheckrc changed"
+          echo "Full scope: ShellCheck pin, .shellcheckrc, or lint-file-discovery.sh changed"
         fi
-        if [ -z "$changed" ]; then
+        workers=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
+        report="${RUNNER_TEMP}/shellcheck-warning-report.txt"
+        file_list="${RUNNER_TEMP}/shellcheck-warning-files.nul"
+        count=$(printf '%s\n' "$changed" | python3 -c '
+        import os, sys
+        paths = [p for p in sys.stdin.read().splitlines() if p and os.path.isfile(p)]
+        paths.sort(key=lambda p: (-os.path.getsize(p), p))
+        with open(sys.argv[1], "wb") as fh:
+            if paths:
+                fh.write(("\0".join(paths) + "\0").encode("utf-8"))
+        print(len(paths))
+        ' "$file_list")
+        if [ "$count" -eq 0 ]; then
           echo "No changed shell files."
           exit 0
         fi
-        report="${RUNNER_TEMP}/shellcheck-warning-report.txt"
         : > "$report"
-        count=0
-        while IFS= read -r f; do
-          [ -f "$f" ] || continue
-          count=$((count + 1))
-          shellcheck --severity=warning -f gcc "$f" >> "$report" 2>&1 || true
-        done <<<"$changed"
+        rc=0
+        xargs -0 -n 4 -P "$workers" shellcheck --severity=warning -f gcc < "$file_list" > "$report" 2>&1 || rc=$?
         if [ "$full_scope" = true ]; then
-          echo "Checked ${count} shell file(s) at --severity=warning (full repository scope)"
+          echo "Checked ${count} shell file(s) at --severity=warning (full repository scope, ${workers} workers)"
         else
           echo "Checked ${count} changed shell file(s) at --severity=warning"
         fi
-        if [ -s "$report" ]; then
+        if [ -s "$report" ] || [ "$rc" -ne 0 ]; then
           cat "$report"
           echo ""
           if [ "$full_scope" = true ]; then
@@ -631,112 +677,47 @@ jobs:
 
     - name: JSON Config Validation
       run: |
+        set -euo pipefail
         echo "🔍 Validating JSON config files..."
-        errors=0
+        python3 - <<'PY'
+        import json
+        import subprocess
+        import sys
 
-        # Validate all .json files tracked by git
-        while IFS= read -r file; do
-          if python3 -m json.tool "$file" > /dev/null 2>&1; then
-            echo "✅ $file"
-          else
-            echo "❌ $file - invalid JSON"
-            python3 -m json.tool "$file" 2>&1 | head -5
-            errors=$((errors + 1))
-          fi
-        done < <(git ls-files '*.json')
+        def ls_files(pattern: str) -> list[str]:
+            out = subprocess.check_output(["git", "ls-files", pattern], text=True)
+            return [line for line in out.splitlines() if line]
 
-        # Also validate .json.txt template files
-        # These files may contain SPDX license header comments (lines starting with #)
-        # which are stripped before JSON validation.
-        while IFS= read -r file; do
-          if grep -v '^#' "$file" | python3 -m json.tool > /dev/null 2>&1; then
-            echo "✅ $file"
-          else
-            echo "❌ $file - invalid JSON"
-            grep -v '^#' "$file" | python3 -m json.tool 2>&1 | head -5
-            errors=$((errors + 1))
-          fi
-        done < <(git ls-files '*.json.txt')
+        errors = 0
+        for path in ls_files("*.json"):
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    json.load(fh)
+            except Exception as exc:
+                print(f"❌ {path} - invalid JSON: {exc}")
+                errors += 1
 
-        if [ "$errors" -gt 0 ]; then
-          echo ""
-          echo "❌ $errors JSON file(s) failed validation"
-          exit 1
-        fi
-        echo ""
-        echo "✅ All JSON files valid"
+        for path in ls_files("*.json.txt"):
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    stripped = "".join(line for line in fh if not line.startswith("#"))
+                json.loads(stripped)
+            except Exception as exc:
+                print(f"❌ {path} - invalid JSON: {exc}")
+                errors += 1
+
+        total = len(ls_files("*.json")) + len(ls_files("*.json.txt"))
+        if errors:
+            print(f"\n❌ {errors} JSON file(s) failed validation")
+            sys.exit(1)
+        print(f"✅ All {total} JSON files valid")
+        PY
 
     # GH#33182: no full-repository ShellCheck pass here. The identical
     # `shellcheck -S error` gate over lint_shell_files runs in the
     # cross-platform-shellcheck job (ShellCheck (ubuntu-latest), GH#36686).
     # The former serial copy in this job took ~9 minutes and was the last
     # required check to finish on most PRs.
-
-    - name: Reusable Workflow and Maintenance Scope Contracts (GH#28862)
-      env:
-        BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        PR_BODY: ${{ github.event.pull_request.body }}
-      run: |
-        python3 -m pip install --disable-pip-version-check --no-input PyYAML==6.0.3
-        bash .agents/scripts/tests/test-loc-badge-reusable-install.sh
-        bash .agents/scripts/tests/test-reusable-workflow-caller.sh
-        bash .agents/scripts/tests/test-reusable-workflow-permission-contracts.sh
-        bash .agents/scripts/tests/test-forge-event-workflow.sh
-        bash .agents/scripts/tests/test-repo-maintenance-state.sh
-        bash .agents/scripts/tests/test-maintenance-repo-selection.sh
-        bash .agents/scripts/tests/test-maintenance-selector-contract.sh
-        bash .agents/scripts/tests/test-full-loop-completion-evidence.sh
-
-    - name: MCP Inspector Health Identity Regression (GH#27967)
-      run: |
-        echo "Running MCP inspector health identity regression test..."
-        bash .agents/scripts/tests/test-mcp-inspector-health-identity.sh
-        echo "MCP inspector health identity regression test passed"
-
-    - name: MCP Helper Help Regression (GH#30473)
-      run: bash .agents/scripts/tests/test-mcp-helper-help.sh
-
-    - name: Browser QA Helper Regression (GH#39173)
-      run: bash .agents/scripts/tests/test-browser-qa-helper.sh
-
-    - name: Secret Safety Policy Check
-      run: |
-        echo "Running secret safety policy checks..."
-        bash .agents/scripts/safety-policy-check.sh
-        echo "Secret safety policy checks passed"
-
-    - name: Session Completion Summary Policy
-      run: bash .agents/scripts/tests/test-session-completion-summary-policy.sh
-
-    - name: Vault Security Suite
-      run: |
-        echo "Running Vault security validation suite..."
-        bash .agents/scripts/tests/test-vault-security-suite.sh
-        echo "Vault security validation suite passed"
-
-    - name: Stats Functions Characterization (t2044)
-      run: |
-        echo "Running stats-functions.sh characterization tests..."
-        bash .agents/scripts/tests/test-stats-functions-characterization.sh
-        echo "Running stats-wrapper.sh --self-check..."
-        bash .agents/scripts/stats-wrapper.sh --self-check
-        echo "Stats characterization tests passed"
-
-    - name: Pulse Wrapper Canary (GH#18790)
-      run: |
-        echo "Running pulse-wrapper.sh canary test (catches set -e regression class GH#18770)..."
-        bash .agents/scripts/tests/test-pulse-wrapper-canary.sh
-        echo "Running candidate-enumeration recovery canary..."
-        bash .agents/scripts/tests/test-pulse-candidate-enumeration-recovery.sh
-        echo "Running unattended large-file dependency lifecycle canary..."
-        bash .agents/scripts/tests/test-large-file-dependency-lifecycle-canary.sh
-        echo "Pulse wrapper canary test passed"
-
-    - name: Auto-decomposer Scanner Regression Tests (GH#37557)
-      run: |
-        bash .agents/scripts/tests/test-auto-decomposer-scanner.sh
-        bash .agents/scripts/tests/test-auto-decomposer-per-parent-gate.sh
 
     - name: Approve Collaborator Author Guard (GH#17671, t2933)
       run: |
@@ -767,23 +748,103 @@ jobs:
           exit 1
         fi
         echo "No \${N:-{}} expansion patterns found."
-        echo "Delta prefetch regression tests..."
-        bash .agents/scripts/tests/test-pulse-wrapper-delta-prefetch.sh
-        echo "Delta prefetch regression tests passed"
 
-    - name: Worker Count and Capacity Tests (GH#21873)
+    - name: Core Regression Suites (GH#41926)
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        PR_BODY: ${{ github.event.pull_request.body }}
       run: |
-        # Regression guard for list_dispatchable_issue_candidates,
-        # count_runnable_candidates, count_queued_without_worker, and
-        # related capacity/governor functions in pulse-capacity.sh.
-        # Catches the gh_issue_list/gh_pr_list mock bypass via timeout (GH#21873)
-        # and the statusCheckRollup → REST check-runs migration (GH#21799).
-        echo "Running pulse worker count / capacity regression tests..."
-        bash .agents/scripts/tests/test-pulse-wrapper-worker-count.sh
-        # GH#35537 owner directive: worker admission is RAM-only. Fails if
-        # admission reads CPU load, CPU idle or core counts.
-        bash .agents/scripts/tests/test-pulse-ram-admission.sh
-        echo "Worker count / capacity regression tests passed"
+        # GH#41926: run the independent core suites concurrently with isolated
+        # HOME/TMPDIR (matching the pulse-merge shard pattern) and LPT ordering
+        # so multi-core runners finish in ~90s instead of ~243s serially.
+        # Keep per-suite HOME/TMPDIR under a short /tmp prefix so AF_UNIX
+        # sockets (e.g. Vault broker.sock) stay well below Linux's 108-byte cap.
+        set -euo pipefail
+        log_dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/core-suites.XXXXXX")
+        box_root=$(mktemp -d "/tmp/cs.XXXXXX")
+        trap 'rm -rf -- "$box_root"' EXIT
+        export LOG_DIR="$log_dir" BOX_ROOT="$box_root"
+        pydeps="${log_dir}/pydeps"
+        python3 -m pip install --disable-pip-version-check --no-input --quiet \
+          --target "$pydeps" PyYAML==6.0.3
+        export PYTHONPATH="${pydeps}${PYTHONPATH:+:${PYTHONPATH}}"
+        # Heaviest suites first (LPT): worker-count (~87s), full-loop-completion
+        # (~32s), vault (~30s), pulse-wrapper canary (~9s).
+        cat >"${log_dir}/suites.txt" <<'EOF'
+        .agents/scripts/tests/test-pulse-wrapper-worker-count.sh
+        .agents/scripts/tests/test-full-loop-completion-evidence.sh
+        .agents/scripts/tests/test-vault-security-suite.sh
+        .agents/scripts/tests/test-pulse-wrapper-canary.sh
+        .agents/scripts/tests/test-forge-event-workflow.sh
+        .agents/scripts/tests/test-pulse-ram-admission.sh
+        .agents/scripts/tests/test-browser-qa-helper.sh
+        .agents/scripts/tests/test-pulse-candidate-enumeration-recovery.sh
+        .agents/scripts/tests/test-large-file-dependency-lifecycle-canary.sh
+        .agents/scripts/tests/test-loc-badge-reusable-install.sh
+        .agents/scripts/tests/test-reusable-workflow-caller.sh
+        .agents/scripts/tests/test-reusable-workflow-permission-contracts.sh
+        .agents/scripts/tests/test-repo-maintenance-state.sh
+        .agents/scripts/tests/test-maintenance-repo-selection.sh
+        .agents/scripts/tests/test-maintenance-selector-contract.sh
+        .agents/scripts/tests/test-pulse-wrapper-delta-prefetch.sh
+        .agents/scripts/tests/test-auto-decomposer-scanner.sh
+        .agents/scripts/tests/test-auto-decomposer-per-parent-gate.sh
+        .agents/scripts/tests/test-mcp-inspector-health-identity.sh
+        .agents/scripts/tests/test-mcp-helper-help.sh
+        .agents/scripts/safety-policy-check.sh
+        .agents/scripts/tests/test-session-completion-summary-policy.sh
+        .agents/scripts/tests/test-stats-functions-characterization.sh
+        .agents/scripts/stats-wrapper.sh --self-check
+        EOF
+        run_core_suite() {
+          local idx="$1"
+          local spec="" script="" arg="" name="" box="" rc=0 start="$SECONDS"
+          spec=$(sed -n "${idx}p" "${LOG_DIR}/suites.txt")
+          read -r script arg <<<"$spec"
+          name="${script##*/}"
+          box="${BOX_ROOT}/${idx}"
+          mkdir -p "${box}/h" "${box}/t"
+          if [[ -n "$arg" ]]; then
+            HOME="${box}/h" TMPDIR="${box}/t" timeout -k 10 600 \
+              bash "$script" "$arg" >"${LOG_DIR}/${name}.log" 2>&1 || rc=$?
+          else
+            HOME="${box}/h" TMPDIR="${box}/t" timeout -k 10 600 \
+              bash "$script" >"${LOG_DIR}/${name}.log" 2>&1 || rc=$?
+          fi
+          printf '%s\t%s\n' "$rc" "$((SECONDS - start))" >"${LOG_DIR}/${name}.rc"
+          printf 'rc=%s %ss %s\n' "$rc" "$((SECONDS - start))" "$spec"
+          return 0
+        }
+        export -f run_core_suite
+        seq 1 "$(wc -l <"${log_dir}/suites.txt")" |
+          xargs -P "$(nproc)" -n 1 bash -c 'run_core_suite "$1"' _ ||
+          echo "::warning::core suite runner exited $?"
+        total=0
+        failed=0
+        while IFS= read -r spec; do
+          [[ -n "$spec" ]] || continue
+          read -r script _ <<<"$spec"
+          name="${script##*/}"
+          total=$((total + 1))
+          rc="missing"
+          elapsed="?"
+          if [[ -f "${log_dir}/${name}.rc" ]]; then
+            IFS=$'\t' read -r rc elapsed <"${log_dir}/${name}.rc"
+          fi
+          [[ "$rc" != "0" ]] || continue
+          failed=$((failed + 1))
+          echo "::group::FAIL ${spec} (rc=${rc}, ${elapsed}s)"
+          cat "${log_dir}/${name}.log" || true
+          echo "::endgroup::"
+          echo "::error title=Core validation suite failed::${spec} exited ${rc}"
+        done <"${log_dir}/suites.txt"
+        echo "Core validation suites: ${total} run, ${failed} failed"
+        if [[ "$total" -eq 0 ]]; then
+          echo "::error::No core validation suites found"
+          exit 1
+        fi
+        exit $((failed > 0 ? 1 : 0))
 
   framework-validation-profile-boundary:
     name: Framework Validation (profile boundary)

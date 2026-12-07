@@ -59,6 +59,43 @@ variant=$(jq -c '.[1].body += "\nRecheck after: 2026-11-26T12:00:00Z"' <<<"$vari
 [[ "$(_terminal_blocker_observed_recheck_after "$variant")" == 2026-11-26T12:00:00Z ]]
 printf 'PASS date validation, class isolation, final-only evidence and expiry\n'
 
+# GH#41836: expired observation date, then a newer trusted renewal marker.
+renewal=$(jq -nc '{id:3,author_association:"MEMBER",created_at:"2026-11-25T13:00:00Z",body:"<!-- aidevops:terminal-blocker-renewal -->\nRecheck after: 2026-11-30T00:00:00Z"}')
+renewed=$(jq -c --argjson r "$renewal" '. + [$r]' <<<"$comments")
+[[ "$(_terminal_blocker_observed_recheck_after "$renewed")" == 2026-11-30T00:00:00Z ]]
+terminal_blocker_dated_hold_active "$renewed"
+# Renewal is untrusted when authored by an outsider.
+outsider=$(jq -c '.[-1].author_association = "NONE"' <<<"$renewed")
+if terminal_blocker_dated_hold_active "$outsider"; then exit 1; fi
+# Once the renewed date passes, the hold lapses.
+TERMINAL_BLOCKER_NOW_EPOCH=1796000000
+if terminal_blocker_dated_hold_active "$renewed"; then exit 1; fi
+TERMINAL_BLOCKER_NOW_EPOCH=1795608000
+printf 'PASS trusted renewal extends an expired dated hold\n'
+
+# GH#41836: a renewal bounds only the marker it follows. A superseded
+# observation date must not outlive the newer circuit, and the renewal must
+# not shorten the followed marker's date.
+obs=$(jq -nc '{id:20,author_association:"MEMBER",created_at:"2026-11-24T12:00:00Z",body:"<!-- aidevops:terminal-blocker-observation revision=aaaaaaaaaaaaaaaaaaaaaaaa blocker=8880b4ae29849cb3e2493be9 -->\nRecheck after: 2026-11-25T12:00:00Z"}')
+circuit_late=$(jq -nc '{id:21,author_association:"MEMBER",created_at:"2026-11-24T13:00:00Z",body:"<!-- aidevops:terminal-blocker-circuit revision=aaaaaaaaaaaaaaaaaaaaaaaa blocker=8880b4ae29849cb3e2493be9 -->\nRecheck after: 2026-11-25T08:00:00Z"}')
+renewal_short=$(jq -nc '{id:22,author_association:"MEMBER",created_at:"2026-11-24T14:00:00Z",body:"<!-- aidevops:terminal-blocker-renewal -->\nRecheck after: 2026-11-25T10:00:00Z"}')
+history=$(jq -nc --argjson o "$obs" --argjson c "$circuit_late" --argjson r "$renewal_short" '[$o,$c,$r]')
+# Renewed 10:00, followed circuit 08:00; the superseded 12:00 observation
+# must not keep the hold at 11:00.
+TERMINAL_BLOCKER_NOW_EPOCH=1795604400
+if terminal_blocker_dated_hold_active "$history"; then exit 1; fi
+# The followed circuit (08:00) still bounds a shorter 07:00 renewal at 07:30.
+renewal_short=$(jq -c '.body = "<!-- aidevops:terminal-blocker-renewal -->\nRecheck after: 2026-11-25T07:00:00Z"' <<<"$renewal_short")
+history=$(jq -nc --argjson o "$obs" --argjson c "$circuit_late" --argjson r "$renewal_short" '[$o,$c,$r]')
+TERMINAL_BLOCKER_NOW_EPOCH=1795591800
+terminal_blocker_dated_hold_active "$history"
+TERMINAL_BLOCKER_NOW_EPOCH=1795608000
+printf 'PASS renewal bounds only the followed marker, not a superseded observation date\n'
+# A (promoted) renewal dated before the observation must never shorten the hold.
+early=$(jq -c '.[-1].body = "<!-- aidevops:terminal-blocker-renewal -->\nRecheck after: 2026-11-25T06:00:00Z"' <<<"$renewed")
+[[ "$(_terminal_blocker_observed_recheck_after "$early")" == 2026-11-25T12:00:00Z ]]
+printf 'PASS earlier-dated renewal cannot shorten a dated hold\n'
+
 TEST_TIMELINE='[{"event":"cross-referenced","source":{"issue":{"number":101,"repository_url":"https://api.github.com/repos/Owner/Repo","pull_request":{}}}},{"event":"cross-referenced","source":{"issue":{"number":102,"repository_url":"https://api.github.com/repos/owner/repo","pull_request":{}}}},{"event":"cross-referenced","source":{"issue":{"number":101,"repository_url":"https://api.github.com/repos/owner/repo","pull_request":{}}}}]'
 TEST_MERGED=true
 TEST_API_FAILURE=none TEST_PR_JSON=""

@@ -1443,8 +1443,10 @@ _archive_write_batch() {
 	local session_columns_array=()
 	IFS=',' read -r -a session_columns_array <<<"$session_insert_columns"
 	comparisons=""
+	local session_update_set=""
 	for column in "${session_columns_array[@]}"; do
 		column="${column// /}"
+		[[ "$column" == "id" ]] || session_update_set="${session_update_set}${session_update_set:+, }\"${column}\" = excluded.\"${column}\""
 		comparisons="${comparisons}${comparisons:+ AND }a.\"${column}\" IS s.\"${column}\""
 	done
 	verify_sql="INSERT INTO archive_copy_guard SELECT NOT EXISTS (SELECT 1 FROM (SELECT ${session_select_columns} FROM session WHERE id IN ($in_clause)) s WHERE NOT EXISTS (SELECT 1 FROM archive.session a WHERE a.id IS s.id AND $comparisons));"
@@ -1505,8 +1507,9 @@ SELECT ${project_select_columns} FROM project p
 WHERE p.id IN (SELECT DISTINCT project_id FROM session WHERE id IN ($in_clause));
 
 -- Copy sessions
-INSERT OR IGNORE INTO archive.session (${session_insert_columns})
-SELECT ${session_select_columns} FROM session WHERE id IN ($in_clause);
+INSERT INTO archive.session (${session_insert_columns})
+SELECT ${session_select_columns} FROM session WHERE id IN ($in_clause)
+ON CONFLICT(id) DO UPDATE SET ${session_update_set};
 
 -- Copy messages
 ${message_copy_sql}

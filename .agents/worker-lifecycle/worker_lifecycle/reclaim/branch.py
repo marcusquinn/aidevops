@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 import time
 
-from .host import git, run
+from .host import Timeout, git, run
 
 __all__ = ["derive", "prefetch_branch"]
 
@@ -22,7 +22,7 @@ HEAD_LIMIT = 100
 OBJECT_ID = re.compile(r"[0-9a-f]{40,64}")
 
 
-def _branch(path: Path, timeout: int) -> str | None:
+def _branch(path: Path, timeout: Timeout) -> str | None:
     """The checked-out branch; detached HEAD and default branches give none."""
     status, name = git(path, "symbolic-ref", "--short", "HEAD", timeout=timeout)
     name = name.strip()
@@ -39,7 +39,7 @@ def _valid(prs: object) -> bool:
         and isinstance(pr.get("state"), str) for pr in prs)
 
 
-def _head_prs(branch: str, slug: str, cache: dict, timeout: int) -> list[dict] | None:
+def _head_prs(branch: str, slug: str, cache: dict, timeout: Timeout) -> list[dict] | None:
     """Pull requests whose head is ``branch``, cached; None when unreadable."""
     key = ("head", branch, slug)
     if key not in cache:
@@ -55,7 +55,7 @@ def _head_prs(branch: str, slug: str, cache: dict, timeout: int) -> list[dict] |
     return cache[key]
 
 
-def _detached_head(path: Path, timeout: int) -> str | None:
+def _detached_head(path: Path, timeout: Timeout) -> str | None:
     """HEAD's object id when detached (planning-publication trees), else None."""
     status, _ = git(path, "symbolic-ref", "--quiet", "HEAD", timeout=timeout)
     if status == 0:
@@ -78,7 +78,7 @@ def _normalise(pr: object) -> dict | None:
     return {"number": pr["number"], "state": state, "headRefOid": oid}
 
 
-def _commit_prs(head: str, slug: str, cache: dict, timeout: int) -> list[dict] | None:
+def _commit_prs(head: str, slug: str, cache: dict, timeout: Timeout) -> list[dict] | None:
     """Pull requests associated with a commit, cached; None when unreadable."""
     key = ("commit", head, slug)
     if key not in cache:

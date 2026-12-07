@@ -24,6 +24,7 @@ CLEAR_ABANDONED_REBASE_CMD="clear-abandoned-rebase"
 FOLLOW_DEFAULT_CMD="follow-default"
 REMOVE_SHADOW_REFS_CMD="remove-shadow-refs"
 RESTORE_DEFAULT_CMD="restore-default"
+SEED_EMPTY_CMD="seed-empty-remote"
 AIDEVOPS_UPDATE_REASON="aidevops-update"
 #aidevops:trust-boundary
 # Framework maintenance pins its upstream identity here instead of trusting a
@@ -61,6 +62,9 @@ source "${SCRIPT_DIR}/canonical-recovery-follow-default.sh"
 # shellcheck source=./canonical-shadow-refs.sh
 # shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
 source "${SCRIPT_DIR}/canonical-shadow-refs.sh"
+# shellcheck source=./canonical-recovery-seed.sh
+# shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
+source "${SCRIPT_DIR}/canonical-recovery-seed.sh"
 
 
 usage() {
@@ -76,6 +80,7 @@ usage() {
 		"  canonical-recovery-helper.sh ${FAST_FORWARD_CMD} --repo PATH --branch BRANCH --reason ${AIDEVOPS_UPDATE_REASON} --confirm FAST_FORWARD_CANONICAL_BRANCH" \
 		"  canonical-recovery-helper.sh ${SYNC_MIRROR_CMD} --repo PATH --issue N --confirm SYNCHRONIZE_CANONICAL_MIRROR" \
 		"  canonical-recovery-helper.sh ${SYNC_MIRROR_CMD} --repo PATH --reason ${AIDEVOPS_UPDATE_REASON} --confirm SYNCHRONIZE_CANONICAL_MIRROR" \
+		"  canonical-recovery-helper.sh ${SEED_EMPTY_CMD} --repo PATH --issue N --confirm SEED_EMPTY_REMOTE" \
 		"  canonical-recovery-helper.sh ${REPAIR_UPSTREAM_CMD} --repo PATH --issue N --confirm REPAIR_CANONICAL_UPSTREAM" \
 		"  canonical-recovery-helper.sh ${REPAIR_WORKTREES_CMD} --repo PATH [--issue N] --confirm REPAIR_WORKTREE_POINTERS" \
 		"  canonical-recovery-helper.sh ${PRUNE_MISSING_WORKTREES_CMD} --repo PATH [--issue N] --confirm PRUNE_MISSING_WORKTREES" \
@@ -321,6 +326,13 @@ restore-default)
 		exit 2
 	}
 	;;
+"$SEED_EMPTY_CMD")
+	expected_confirmation="SEED_EMPTY_REMOTE"
+	[[ -z "$expected_branch" && -n "$issue_number" ]] || {
+		usage
+		exit 2
+	}
+	;;
 "$REPAIR_UPSTREAM_CMD")
 	expected_confirmation="REPAIR_CANONICAL_UPSTREAM"
 	[[ -z "$expected_branch" ]] || {
@@ -437,7 +449,7 @@ if [[ "$cmd" == "$FAST_FORWARD_CMD" ]]; then
 		exit 1
 	}
 elif [[ "$cmd" != "$SYNC_MIRROR_CMD" && "$cmd" != "$VERIFY_BOOTSTRAP_CMD" &&
-	"$cmd" != "$REMOVE_SHADOW_REFS_CMD" ]] &&
+	"$cmd" != "$REMOVE_SHADOW_REFS_CMD" && "$cmd" != "$SEED_EMPTY_CMD" ]] &&
 	[[ -n "$("$REAL_GIT" -C "$repo_path" status --porcelain)" ]]; then
 	printf 'BLOCKED: canonical worktree is not clean\n' >&2
 	exit 1
@@ -478,6 +490,13 @@ if ! canonical_remote=$(resolve_github_remote \
 		printf 'BLOCKED: registered GitHub remote is missing, mismatched, or ambiguous\n' >&2
 	fi
 	exit 1
+fi
+if [[ "$cmd" == "$SEED_EMPTY_CMD" ]]; then
+	# The seed push mutates a remote, so it runs only after the registration and
+	# remote-identity validation above pinned the registered repository. The
+	# seed refuses a push destination that differs from the checked URL set.
+	seed_empty_remote "$repo_path" "$audit_reference" "$canonical_remote" "${issue_number:-}"
+	exit $?
 fi
 if [[ "$cmd" == "$VERIFY_BOOTSTRAP_CMD" ]]; then
 	audit_bootstrap_identity "$repo_path" "$expected_slug" "$canonical_remote" || exit 1

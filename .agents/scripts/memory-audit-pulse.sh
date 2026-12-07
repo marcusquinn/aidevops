@@ -775,7 +775,7 @@ memory-audit-pulse.sh detected this pattern during Phase 5. Filing it as work ke
 
 ## Files to modify
 - EDIT: .agents/scripts/memory-audit-pulse.sh — source detector and fingerprint: ${fingerprint}
-- EDIT: the framework file implicated by the queried memories or detector category
+- NOTE: also fix the framework file implicated by the queried memories or detector category (identify it from the memory rows)
 - EDIT: .agents/reference/memory.md if the fix changes the memory audit contract
 - ADD/EDIT: .agents/scripts/tests/ — cover the implemented fix or detector refinement
 
@@ -790,6 +790,40 @@ Use the Phase 5 detector output and inspect the matching memory rows in the loca
 ## Source fingerprint
 ${fingerprint}
 EOF
+	return 0
+}
+
+#######################################
+# Extract a compact task ref (tNNN and/or GH#NNN) from claim-task-id.sh output.
+# Args: $1 = full command output. Prints "tNNN GH#NNN", "tNNN", "GH#NNN" or "unknown".
+#######################################
+_opportunity_parse_task_ref() {
+	local output="$1"
+	local tid="" ref=""
+
+	if [[ "$output" =~ ref_(t[0-9]+)=([A-Za-z]+#[0-9]+) ]]; then
+		tid="${BASH_REMATCH[1]}"
+		ref="${BASH_REMATCH[2]}"
+	else
+		if [[ "$output" =~ task_id=(t[0-9]+) ]]; then
+			tid="${BASH_REMATCH[1]}"
+		elif [[ "$output" =~ Allocated\ task\ ID[^:]*:\ *(t[0-9]+) ]]; then
+			tid="${BASH_REMATCH[1]}"
+		fi
+		if [[ "$output" =~ ref=([A-Za-z]+#[0-9]+) ]]; then
+			ref="${BASH_REMATCH[1]}"
+		elif [[ "$output" =~ (GH#[0-9]+|GL#[0-9]+) ]]; then
+			ref="${BASH_REMATCH[1]}"
+		fi
+	fi
+
+	if [[ -n "$tid" && -n "$ref" ]]; then
+		printf '%s %s\n' "$tid" "$ref"
+	elif [[ -n "$tid" || -n "$ref" ]]; then
+		printf '%s\n' "${tid}${ref}"
+	else
+		printf 'unknown\n'
+	fi
 	return 0
 }
 
@@ -846,7 +880,7 @@ _opportunities_action_details() {
 			continue
 		fi
 
-		task_ref="${output//$'\n'/ }"
+		task_ref=$(_opportunity_parse_task_ref "$output")
 		_opportunity_state_record "$fingerprint" "$task_ref" "$detail"
 		printf 'filed\t%s\t%s\n' "$fingerprint" "$task_ref" >>"$OPPORTUNITY_ACTIONS_FILE"
 		[[ "$quiet" != "true" ]] && log_success "Opportunity filed: $task_ref"

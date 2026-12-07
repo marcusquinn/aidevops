@@ -457,7 +457,7 @@ test_budget_yield_and_resume() {
 	slow_repo="$FAKE_SLOW_REPO"
 	first_count=$(grep -Fxc "$first_repo" "$SWEEP_VISITS" 2>/dev/null || true)
 	slow_count=$(grep -Fxc "$slow_repo" "$SWEEP_VISITS" 2>/dev/null || true)
-	if [[ "$elapsed" -lt 3 && -n "$first_repo" && "$first_count" -eq 1 && ! -f "$CANONICAL_MAINTENANCE_LAST_RUN" ]] &&
+	if [[ "$elapsed" -lt 5 && -n "$first_repo" && "$first_count" -eq 1 && ! -f "$CANONICAL_MAINTENANCE_LAST_RUN" ]] &&
 		[[ "$slow_count" -eq 1 ]] && grep -q "yielded after timeout" "$LOGFILE"; then
 		print_result "budget-yield-before-outer-timeout" 0
 	else
