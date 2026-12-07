@@ -221,12 +221,17 @@ PY
 
 _opencode_command_output_matches_source() {
 	local command_dir="$HOME/.config/opencode/command"
+	local helper="${SCRIPT_DIR}/lib/runtime_commands.py"
 	local source_file=""
 	local command_name=""
 	local deployed_file=""
 	local expected_file=""
 
 	[[ -d "$command_dir" ]] || return 1
+	if [[ "${AIDEVOPS_COMMANDS_FORCE_BASH:-0}" != "1" && -f "$helper" ]] && command -v python3 >/dev/null 2>&1; then
+		python3 "$helper" verify-opencode "$AGENTS_DIR" "$command_dir" "${_HARDCODED_COMMAND_NAMES:-}"
+		return $?
+	fi
 	expected_file=$(mktemp) || return 1
 	for source_file in "$AGENTS_DIR/commands"/*.md; do
 		[[ -e "$source_file" ]] || continue
@@ -278,15 +283,28 @@ _antigravity_output_matches_source() {
 
 _runtime_output_matches_source() {
 	local runtime_id="$1"
+	local scope="${2:-all}"
 	case "$runtime_id" in
 	opencode)
-		_opencode_managed_config_matches_source || return 1
-		if [[ "$(rt_feature_agents "$runtime_id" 2>/dev/null || echo yes)" == "yes" ]]; then
-			_opencode_agent_output_matches_source || return 1
-		fi
-		if [[ "$(rt_feature_commands "$runtime_id" 2>/dev/null || echo yes)" == "yes" ]]; then
-			_opencode_command_output_matches_source || return 1
-		fi
+		case "$scope" in
+		all | verify | agents | mcp | prompts)
+			_opencode_managed_config_matches_source || return 1
+			;;
+		esac
+		case "$scope" in
+		all | verify | agents)
+			if [[ "$(rt_feature_agents "$runtime_id" 2>/dev/null || echo yes)" == "yes" ]]; then
+				_opencode_agent_output_matches_source || return 1
+			fi
+			;;
+		esac
+		case "$scope" in
+		all | verify | commands)
+			if [[ "$(rt_feature_commands "$runtime_id" 2>/dev/null || echo yes)" == "yes" ]]; then
+				_opencode_command_output_matches_source || return 1
+			fi
+			;;
+		esac
 		return 0
 		;;
 	antigravity)
@@ -420,7 +438,7 @@ _generate_for_runtime() {
 					output_ok=true
 					;;
 				esac
-				if [[ "$output_ok" == true ]] && _runtime_output_matches_source "$runtime_id"; then
+				if [[ "$output_ok" == true ]] && _runtime_output_matches_source "$runtime_id" "$subcommand"; then
 					print_info "$display_name config up to date (source unchanged) -- skipping generation"
 					return 0
 				elif [[ "$output_ok" == true ]]; then
