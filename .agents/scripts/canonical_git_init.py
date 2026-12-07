@@ -47,6 +47,9 @@ _CONFIG_FILE_RISK = re.compile(
 )
 
 
+_MAX_CONFIG_COUNT = 1000
+
+
 class _Unresolvable(Exception):
     """The init target cannot be determined unambiguously."""
 
@@ -64,8 +67,13 @@ def _env_config_keys() -> list[str]:
     except ValueError:
         keys.append("<unparseable GIT_CONFIG_PARAMETERS>")
     count = os.environ.get("GIT_CONFIG_COUNT", "")
-    if count.isdigit():
-        keys.extend(os.environ.get(f"GIT_CONFIG_KEY_{i}", "") for i in range(int(count)))
+    if count.isdigit() and int(count) <= _MAX_CONFIG_COUNT:
+        for i in range(int(count)):
+            key = os.environ.get(f"GIT_CONFIG_KEY_{i}")
+            if not key or f"GIT_CONFIG_VALUE_{i}" not in os.environ:
+                keys.append("<missing indexed config entry>")
+                break
+            keys.append(key)
     elif count:
         keys.append("<invalid GIT_CONFIG_COUNT>")
     return keys
@@ -73,8 +81,13 @@ def _env_config_keys() -> list[str]:
 
 def _config_file_redirects(value: str) -> bool:
     """Whether a config file named by env sets a key that changes init's writes."""
+    # Git resolves a relative path after `git init D` changes directory, so
+    # screening from this process's directory would read a different file.
+    if not os.path.isabs(value):
+        return True
     try:
-        text = Path(value).read_text(encoding="utf-8", errors="replace")
+        # utf-8-sig drops a leading BOM, which Git ignores but the regex would not.
+        text = Path(value).read_text(encoding="utf-8-sig", errors="replace")
     except OSError:
         return True
     return bool(_CONFIG_FILE_RISK.search(text))

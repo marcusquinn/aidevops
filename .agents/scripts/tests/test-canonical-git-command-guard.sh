@@ -1014,6 +1014,20 @@ if [[ "$INIT_SHIM_RC" -eq 42 && ! -e "${REPO}/null-nested" ]]; then
 else
 	fail "shim init with GIT_CONFIG_GLOBAL=/dev/null still refuses a canonical destination (rc=$INIT_SHIM_RC)"
 fi
+printf '\357\273\277[include]\n\tpath = /nonexistent/extra.conf\n' >"${INIT_ROOT}/bom.conf"
+INIT_SHIM_RC=$(shim_env_rc "$INIT_ROOT" "GIT_CONFIG_GLOBAL=${INIT_ROOT}/bom.conf" git init -q "${INIT_ROOT}/bom-global")
+if [[ "$INIT_SHIM_RC" -eq 42 && ! -e "${INIT_ROOT}/bom-global" ]]; then
+	pass "shim init refuses a BOM-prefixed [include] config file"
+else
+	fail "shim init refuses a BOM-prefixed [include] config file (rc=$INIT_SHIM_RC)"
+fi
+printf '[user]\n\tname = x\n' >"${INIT_ROOT}/rel.conf"
+INIT_SHIM_RC=$(shim_env_rc "$INIT_ROOT" "GIT_CONFIG_GLOBAL=rel.conf" git init -q "${INIT_ROOT}/rel-global")
+if [[ "$INIT_SHIM_RC" -eq 42 && ! -e "${INIT_ROOT}/rel-global" ]]; then
+	pass "shim init refuses a relative GIT_CONFIG_GLOBAL path"
+else
+	fail "shim init refuses a relative GIT_CONFIG_GLOBAL path (rc=$INIT_SHIM_RC)"
+fi
 
 printf '\nTests: %d, Failures: %d\n' "$TESTS" "$FAILURES"
 [[ "$FAILURES" -eq 0 ]]
