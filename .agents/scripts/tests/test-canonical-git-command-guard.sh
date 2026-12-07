@@ -740,6 +740,154 @@ else
 	fail "recursive shim re-entry is blocked (rc=$REENTRY_RC output=$REENTRY_OUTPUT)"
 fi
 
+# GH#41800: pure read-only argv skips the Python cold start; everything else
+# still reaches the policy engine. Stubs record which path ran: python3 logs
+# and allows, the native-Git override logs its argv and succeeds.
+ROUTE_LOG="${TEST_ROOT}/route.log"
+ROUTE_PY_DIR="${TEST_ROOT}/route-python"
+ROUTE_GIT="${TEST_ROOT}/route-git/git"
+NO_PYTHON_DIR="${TEST_ROOT}/no-python"
+mkdir -p "$ROUTE_PY_DIR" "${ROUTE_GIT%/*}" "$NO_PYTHON_DIR"
+# shellcheck disable=SC2016 # Expanded by the stub scripts at run time.
+{
+	printf '#!%s\n' "$NATIVE_BASH"
+	printf '%s\n' 'printf "python3\n" >>"$ROUTE_LOG"' 'exit 0'
+} >"${ROUTE_PY_DIR}/python3"
+# shellcheck disable=SC2016 # Expanded by the stub scripts at run time.
+{
+	printf '#!%s\n' "$NATIVE_BASH"
+	printf '%s\n' '{ printf "git"; printf " [%s]" "$@"; printf "\n"; } >>"$ROUTE_LOG"' 'exit 0'
+} >"$ROUTE_GIT"
+chmod +x "${ROUTE_PY_DIR}/python3" "$ROUTE_GIT"
+
+# Prints fast (native Git without Python), guard (policy engine ran) or none.
+shim_route() {
+	: >"$ROUTE_LOG"
+	(cd "$REPO" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR \
+		PATH="${ROUTE_PY_DIR}:${TEST_SYS_PATH}" AIDEVOPS_REAL_GIT_BIN="$ROUTE_GIT" \
+		ROUTE_LOG="$ROUTE_LOG" "$@") </dev/null >/dev/null 2>&1
+	if grep -qx 'python3' "$ROUTE_LOG"; then
+		printf 'guard'
+	elif grep -q '^git' "$ROUTE_LOG"; then
+		printf 'fast'
+	else
+		printf 'none'
+	fi
+	return 0
+}
+assert_route() {
+	local name="$1"
+	local expected="$2"
+	shift 2
+	local route=""
+	route=$(shim_route "$@")
+	if [[ "$route" == "$expected" ]]; then
+		pass "$name"
+	else
+		fail "$name (route=$route expected=$expected)"
+	fi
+	return 0
+}
+
+assert_route "fast path: status" fast "$SHIM" status --short
+assert_route "fast path: -C rev-parse" fast "$SHIM" -C "$REPO" rev-parse HEAD
+assert_route "fast path: --no-pager log" fast "$SHIM" --no-pager log -n 1
+assert_route "fast path: neutral flags with -C diff" fast "$SHIM" --no-optional-locks -C "$REPO" --literal-pathspecs diff --stat
+assert_route "fast path: --version" fast "$SHIM" --version
+assert_route "fast path: -v" fast "$SHIM" -v
+assert_route "fast path: repeated -C pairs then --version" fast "$SHIM" -C "$TEST_ROOT" -C repo --version
+if [[ "$(shim_route "$SHIM" -C "$REPO" rev-parse HEAD)" == fast ]] &&
+	[[ "$(<"$ROUTE_LOG")" == "git [-C] [${REPO}] [rev-parse] [HEAD]" ]]; then
+	pass "fast path passes argv to native Git unchanged"
+else
+	fail "fast path passes argv to native Git unchanged (log=$(<"$ROUTE_LOG"))"
+fi
+for ROUTE_CASE in "checkout main" "commit -m x" "reset --hard" "branch -D feature/x" \
+	"hash-object README.md" "reflog" "-c core.pager=cat status" "--config-env=core.pager=PAGER status" \
+	"--git-dir=${REPO}/.git status" "--git-dir ${REPO}/.git status" "--work-tree ${REPO} status" \
+	"--namespace other status" "-- status" "-C" "-C ${REPO}" "--exec-path status" "--bare status" \
+	"--no-pager --version" "--version status" "-v -C ${REPO}" "-C ${REPO} -c x=y log"; do
+	# shellcheck disable=SC2086 # Word splitting builds the argv; fixture paths contain no spaces.
+	assert_route "guard path: git ${ROUTE_CASE}" guard "$SHIM" $ROUTE_CASE
+done
+assert_route "guard path: empty -C value" guard "$SHIM" -C "" status
+assert_route "guard path: no arguments" guard "$SHIM"
+assert_route "guard path: GIT_DIR override" guard GIT_DIR="${REPO}/.git" "$SHIM" status
+assert_route "guard path: empty GIT_DIR override" guard GIT_DIR= "$SHIM" status
+assert_route "guard path: GIT_WORK_TREE override" guard GIT_WORK_TREE="$REPO" "$SHIM" rev-parse HEAD
+assert_route "guard path: GIT_COMMON_DIR override" guard GIT_COMMON_DIR="${REPO}/.git" "$SHIM" log
+
+ROUTE_MISSED=""
+while IFS= read -r ROUTE_SUBCOMMAND; do
+	[[ "$(shim_route "$SHIM" "$ROUTE_SUBCOMMAND")" == fast ]] || ROUTE_MISSED="${ROUTE_MISSED} ${ROUTE_SUBCOMMAND}"
+done < <(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from canonical_git_policy import READ_ONLY; print("\n".join(sorted(READ_ONLY)))' "$SCRIPT_DIR")
+if [[ -z "$ROUTE_MISSED" ]]; then
+	pass "fast path covers every canonical_git_policy.READ_ONLY subcommand"
+else
+	fail "fast path covers every canonical_git_policy.READ_ONLY subcommand (missed:${ROUTE_MISSED})"
+fi
+if python3 - "$SCRIPT_DIR" "$SHIM" <<'PY'; then
+import re
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from canonical_git_policy import READ_ONLY
+
+text = open(sys.argv[2], encoding="utf-8").read()
+body = re.search(r"^shim_is_read_only_subcommand\(\) \{\n(.*?)^\}", text, re.M | re.S)
+assert body, "shim_is_read_only_subcommand not found"
+arms = re.findall(r"^\s*([a-z][a-z| -]*)\)\s*return 0 ;;$", body.group(1), re.M)
+shim = {name.strip() for arm in arms for name in arm.split("|")}
+assert shim <= READ_ONLY, f"shim allows non-READ_ONLY subcommands: {sorted(shim - READ_ONLY)}"
+assert shim == READ_ONLY, f"shim misses READ_ONLY subcommands: {sorted(READ_ONLY - shim)}"
+PY
+	pass "shim read-only allowlist equals canonical_git_policy.READ_ONLY"
+else
+	fail "shim read-only allowlist drifted from canonical_git_policy.READ_ONLY"
+fi
+
+# Fail-closed parity: a missing policy engine still blocks read-only commands.
+: >"$ROUTE_LOG"
+NO_PYTHON_RC=0
+(cd "$REPO" && env PATH="$NO_PYTHON_DIR" AIDEVOPS_REAL_GIT_BIN="$ROUTE_GIT" ROUTE_LOG="$ROUTE_LOG" \
+	"$NATIVE_BASH" "$SHIM" status) >/dev/null 2>&1 || NO_PYTHON_RC=$?
+if [[ "$NO_PYTHON_RC" -eq 126 && ! -s "$ROUTE_LOG" ]]; then
+	pass "read-only command still fails closed without python3"
+else
+	fail "read-only command still fails closed without python3 (rc=$NO_PYTHON_RC)"
+fi
+NO_GUARD_DIR="${TEST_ROOT}/no-guard-shim"
+mkdir -p "$NO_GUARD_DIR"
+cp "$SHIM" "${NO_GUARD_DIR}/git"
+ln -s "${SCRIPT_DIR}/runtime-env.sh" "${NO_GUARD_DIR}/runtime-env.sh"
+: >"$ROUTE_LOG"
+NO_GUARD_RC=0
+(cd "$REPO" && env PATH="${ROUTE_PY_DIR}:${TEST_SYS_PATH}" AIDEVOPS_REAL_GIT_BIN="$ROUTE_GIT" ROUTE_LOG="$ROUTE_LOG" \
+	"${NO_GUARD_DIR}/git" status) >/dev/null 2>&1 || NO_GUARD_RC=$?
+if [[ "$NO_GUARD_RC" -eq 126 && ! -s "$ROUTE_LOG" ]]; then
+	pass "read-only command still fails closed without the guard script"
+else
+	fail "read-only command still fails closed without the guard script (rc=$NO_GUARD_RC)"
+fi
+
+# Verdict parity through the real policy engine for fall-through vectors.
+shim_real_rc() {
+	local rc=0
+	(cd "$REPO" && env PATH="${SCRIPT_DIR}:${TEST_SYS_PATH}" "$SHIM" "$@") </dev/null >/dev/null 2>&1 || rc=$?
+	printf '%s' "$rc"
+	return 0
+}
+PARITY_STATUS_RC=$(shim_real_rc -c core.pager=cat status --short)
+PARITY_VERSION_RC=$(shim_real_rc --no-pager --version)
+PARITY_BRANCH_RC=$(shim_real_rc branch -D feature/example)
+PARITY_DANGLING_RC=$(shim_real_rc -C)
+if [[ "$PARITY_STATUS_RC" -eq 0 && "$PARITY_VERSION_RC" -eq 42 && "$PARITY_BRANCH_RC" -eq 42 && "$PARITY_DANGLING_RC" -eq 42 ]] &&
+	git -C "$REPO" rev-parse --verify -q refs/heads/feature/example >/dev/null; then
+	pass "fall-through vectors keep policy engine verdicts"
+else
+	fail "fall-through vectors keep policy engine verdicts (status=$PARITY_STATUS_RC version=$PARITY_VERSION_RC branch=$PARITY_BRANCH_RC dangling=$PARITY_DANGLING_RC)"
+fi
+
 # GH#41305: a timed-out probe is retried once with 4x the budget. A probe that
 # times out twice still fails closed, and the budget floor (0.5 s) means the
 # override cannot remove the wait.
