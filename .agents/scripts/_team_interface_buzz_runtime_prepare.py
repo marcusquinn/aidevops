@@ -35,28 +35,57 @@ def hash_ref(*values):
     return hashlib.sha256("\0".join(values).encode("utf-8")).hexdigest()[:32]
 
 
-def select_agent(roster, display_name, snapshot_module, host_slug, *, case_insensitive=False):
-    """Map Buzz presentation metadata to exactly one canonical roster entry."""
-    canonical_entries = [
+def _canonical_entries(roster, snapshot_module, host_slug):
+    """Build (display_name, record) pairs for the active host slug."""
+    return [
         (snapshot_module.buzz_display_name(record, host_slug), record)
         for record in roster["agents"]
     ]
+
+
+def _nearest_candidate_hint(canonical_entries, display_name, host_slug):
+    """Return a bounded diagnostic hint for a missing or ambiguous member name."""
+    folded_to_canonical = {name.casefold(): name for name, _record in canonical_entries}
+    close_folded = difflib.get_close_matches(
+        display_name.casefold(), list(folded_to_canonical), n=3, cutoff=0.4
+    )
+    nearest = [folded_to_canonical[item] for item in close_folded]
+    if nearest:
+        return f" (nearest for host '{host_slug}': {', '.join(nearest)})"
+    return f" (expected host slug '{host_slug}')"
+
+
+def _select_agent_from_entries(canonical_entries, display_name, host_slug, case_insensitive=False):
+    """Resolve one agent from host-qualified entries with optional unique casefold fallback."""
     matches = [record for name, record in canonical_entries if name == display_name]
     if not matches and case_insensitive:
         folded = display_name.casefold()
         matches = [record for name, record in canonical_entries if name.casefold() == folded]
     if len(matches) != 1:
-        candidates = [name for name, _record in canonical_entries]
-        nearest = difflib.get_close_matches(display_name.casefold(), candidates, n=3, cutoff=0.4)
-        hint = (
-            f" (nearest for host '{host_slug}': {', '.join(nearest)})"
-            if nearest
-            else f" (expected host slug '{host_slug}')"
-        )
+        hint = _nearest_candidate_hint(canonical_entries, display_name, host_slug)
         raise RuntimeError(
             f"Buzz display name does not select exactly one canonical aidevops agent{hint}"
         )
     return matches[0]
+
+
+def select_agent(roster, display_name, snapshot_module, host_slug):
+    """Map Buzz presentation metadata to exactly one canonical roster entry."""
+    return _select_agent_from_entries(
+        _canonical_entries(roster, snapshot_module, host_slug),
+        display_name,
+        host_slug,
+    )
+
+
+def select_desktop_agent(roster, display_name, snapshot_module, host_slug):
+    """Map Buzz Desktop member selection to one canonical roster entry (case-insensitive fallback)."""
+    return _select_agent_from_entries(
+        _canonical_entries(roster, snapshot_module, host_slug),
+        display_name,
+        host_slug,
+        case_insensitive=True,
+    )
 
 
 def require_buzz_environment():
@@ -138,9 +167,7 @@ def prepare_desktop_runtime(agents_dir, output_dir, display_name):
         raise RuntimeError("aidevops member name is missing or invalid")
     roster, snapshot_module = load_roster_and_snapshot(agents_dir)
     host_slug = snapshot_module.resolve_host_slug()
-    agent = select_agent(
-        roster, display_name, snapshot_module, host_slug, case_insensitive=True
-    )
+    agent = select_desktop_agent(roster, display_name, snapshot_module, host_slug)
     canonical_display_name = snapshot_module.buzz_display_name(agent, host_slug)
     scope = hash_ref("buzz-desktop-plugin", canonical_display_name, secrets.token_hex(16))
     write_runtime_inputs(
