@@ -1510,6 +1510,10 @@ _refresh_person_stats_cache() {
 
 	local ordered_entries
 	ordered_entries=$(_person_stats_order_repos_by_staleness "$repo_entries" "$PERSON_STATS_CACHE_DIR" "$PERSON_STATS_INTERVAL")
+	local cycle_start cycle_budget
+	cycle_start=$(date +%s)
+	cycle_budget="${STATS_HEALTH_PERSON_STATS_CYCLE_BUDGET:-18}"
+	[[ "$cycle_budget" =~ ^[1-9][0-9]*$ ]] || cycle_budget=18
 
 	while IFS='|' read -r slug path is_stale; do
 		[[ -z "$slug" ]] && continue
@@ -1520,10 +1524,7 @@ _refresh_person_stats_cache() {
 			remaining_stale=true
 			break
 		fi
-
-		search_remaining=$(_stats_health_person_stats_search_remaining)
-		if [[ "$search_remaining" -lt "$search_api_cost_per_contributor" ]]; then
-			echo "[stats] Person stats cache refresh stopped mid-run: Search API budget exhausted (${search_remaining} remaining)" >>"$LOGFILE"
+		if [[ "$processed" -gt 0 && $(($(date +%s) - cycle_start)) -ge "$cycle_budget" ]]; then
 			remaining_stale=true
 			break
 		fi

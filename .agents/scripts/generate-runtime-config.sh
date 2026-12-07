@@ -109,6 +109,10 @@ RUNTIME_CACHE_HASH_FILE_PREFIX="${AGENTS_DIR}/.runtime-config-source-hash"
 # If metadata collection fails entirely, returns a unique no-cache sentinel so
 # the cache is safely bypassed rather than producing a stale constant hash.
 compute_runtime_source_hash() {
+	if [[ -n "${AIDEVOPS_RUNTIME_SOURCE_HASH:-}" && "${AIDEVOPS_RUNTIME_SOURCE_HASH}" != no-cache-* ]]; then
+		printf '%s\n' "$AIDEVOPS_RUNTIME_SOURCE_HASH"
+		return 0
+	fi
 	local metadata=""
 	local mutable_dir=""
 	_stat_translate_fmt '%n %s %Y' || { echo "no-cache-${RANDOM}"; return 0; }
