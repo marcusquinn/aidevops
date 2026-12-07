@@ -5,12 +5,46 @@
 
 from __future__ import annotations
 
+import re
 import shlex
 
 from command_policy_dispatch import CommandParseError
 from command_policy_wrappers import _expand_argv as _expand_wrapped_argv
 
 SHELL_OPERATORS = {"&&", "||", ";", "|"}
+_TOKEN_BOUNDARY_CHARS = {" ", "\t", ";", "&", "|"}
+_SAFE_STREAM_REDIRECTION_RE = re.compile(
+    r"(?:2>&1|1>&2|(?:[12]|&)?>[ \t]*/dev/null)(?=[ \t;&|]|$)"
+)
+
+
+def _strip_safe_stream_redirections(command: str) -> str:
+    """Remove standalone non-filesystem stream redirects outside quotes.
+
+    Only fd-to-fd merges (2>&1, 1>&2) and exact /dev/null discards
+    (>/dev/null, 1>/dev/null, 2>/dev/null, &>/dev/null) at token boundaries
+    are removed so downstream static and dynamic guards still inspect the exact
+    executable argv while file redirections remain forbidden.
+    """
+    out: list[str] = []
+    quote_state = (False, False, False)
+    index = 0
+    length = len(command)
+    while index < length:
+        char = command[index]
+        single, double, escaped, consumed = _shell_quote_state(char, *quote_state)
+        quote_state = (single, double, escaped)
+        if not (consumed or single or double):
+            at_boundary = index == 0 or command[index - 1] in _TOKEN_BOUNDARY_CHARS
+            if at_boundary:
+                match = _SAFE_STREAM_REDIRECTION_RE.match(command, index)
+                if match is not None:
+                    out.append(" ")
+                    index = match.end()
+                    continue
+        out.append(char)
+        index += 1
+    return "".join(out)
 
 
 def _scan_supported_shell(command: str) -> None:
@@ -92,9 +126,11 @@ def _expand_argv(argv: list[str]) -> list[list[str]]:
 
 
 def _shell_invocations(command: str) -> list[list[str]]:
-    _scan_supported_shell(command)
+    _validate_command_text(command)
+    normalized = _strip_safe_stream_redirections(command)
+    _scan_supported_shell(normalized)
     try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()")
+        lexer = shlex.shlex(normalized, posix=True, punctuation_chars=";&|()")
         lexer.whitespace_split = True
         lexer.commenters = ""
         tokens = list(lexer)
@@ -102,6 +138,8 @@ def _shell_invocations(command: str) -> list[list[str]]:
         raise CommandParseError(f"unable to tokenize shell command: {exc}") from exc
     invocations, segment = _expand_shell_tokens(tokens)
     if not segment:
+        if tokens and tokens[-1] == ";" and invocations:
+            return invocations
         raise CommandParseError("shell command ends with an operator")
     invocations.extend(_expand_argv(segment))
     if not invocations:

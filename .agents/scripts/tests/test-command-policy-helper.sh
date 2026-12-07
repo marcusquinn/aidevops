@@ -552,6 +552,20 @@ test_static_decisions() {
 	# shellcheck disable=SC2016
 	assert_decision "rejects variable-expanded destination" 'curl "$TARGET_URL"' forbid command.parse-error 20
 	assert_decision "rejects redirection" "printf data > output.txt" forbid command.parse-error 20
+	assert_decision "allows stderr-to-stdout merge before pipe" "printf safe 2>&1 | cat" allow command.default-allow 0
+	assert_decision "allows exact /dev/null redirections" "printf safe >/dev/null 2>&1 && printf ok 2> /dev/null" allow command.default-allow 0
+	assert_decision "allows combined /dev/null redirection" "printf safe &>/dev/null" allow command.default-allow 0
+	assert_decision "allows trailing semicolon" "printf safe;" allow command.default-allow 0
+	assert_decision "allows bare env in pipeline" "env | cat" allow command.default-allow 0
+	assert_decision "allows env -0 read-only listing" "env -0" allow command.default-allow 0
+	assert_decision "still forbids destructive command with 2>&1" "rm -rf ./build-output 2>&1 | cat" forbid filesystem.rm-recursive-force 20 "/work"
+	assert_decision "still forbids direct gh pr merge with /dev/null" "gh pr merge 123 --repo owner/repo 2>/dev/null" forbid github.pr-merge-direct 20
+	assert_decision "still forbids nested destructive command with 2>&1" "sh -c 'rm -rf ./generated 2>&1'" forbid filesystem.rm-recursive-force 20 "/work"
+	assert_decision "still rejects append to /dev/null" "printf data >> /dev/null" forbid command.parse-error 20
+	assert_decision "still rejects path extending /dev/null" "printf data >/dev/null.txt" forbid command.parse-error 20
+	assert_decision "still rejects redirect-only command" "2>&1" forbid command.parse-error 20
+	assert_decision "still rejects trailing logical operator" "printf safe &&" forbid command.parse-error 20
+	assert_decision "still rejects env assignment without command" "env FOO=bar" forbid command.parse-error 20
 	assert_decision "rejects unsupported wrapper option" "sudo --unknown printf safe" forbid command.parse-error 20
 	assert_decision "parses wrapper options" "sudo -u root env -i command -p nohup time -p rm -rf ./generated" forbid filesystem.rm-recursive-force 20 "/work"
 	assert_decision "parses attached and combined wrapper options" "sudo -n -uroot env -i -uFOO command -p nohup -- time -pv exec -a cleanup rm -rf ./generated" forbid filesystem.rm-recursive-force 20 "/work"
