@@ -15,12 +15,18 @@ until the tree has been quiet for ``AGED_IDLE_SECONDS`` (``AGED``, GH#41686):
 then ``evidence`` judges it by idleness alone, whatever its name or reference
 state, and archives its local state instead of refusing. Its issue, branch or PR
 and that archive are the durable record; the tree itself is a disposable cache.
+
+Under disk or quota pressure the caller passes ``PRESSURE`` (GH#41728): each
+name shape then uses its shorter ``pressured`` window, at judgement and at the
+removal re-check alike. Pressure only ever shortens the idle wait; owner, lock
+and nothing-to-lose checks are unchanged, ``AGED`` keeps its 30 days, and any
+other mode value (absent, unknown, unreadable) keeps the normal windows.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import re
 import time
@@ -32,6 +38,19 @@ IDLE_SECONDS = 2 * 60 * 60
 WORKER_IDLE_SECONDS = 6 * 60 * 60
 UNREFERENCED_IDLE_SECONDS = 72 * 60 * 60
 AGED_IDLE_SECONDS = 30 * 24 * 60 * 60
+# GH#41728: windows under disk or quota pressure. Retained footprint is roughly
+# dispatch rate x idle window x tree size, so a short window keeps idle trees
+# with nothing to lose from pushing the account into a hard limit.
+PRESSURE_IDLE_SECONDS = 30 * 60
+PRESSURE_WORKER_IDLE_SECONDS = 30 * 60
+PRESSURE_UNREFERENCED_IDLE_SECONDS = 6 * 60 * 60
+NORMAL = "normal"
+PRESSURE = "pressure"
+
+
+def idle_mode(value: str | None) -> str:
+    """Normalise a caller's mode: only an exact ``pressure`` shortens windows."""
+    return PRESSURE if value == PRESSURE else NORMAL
 
 
 @dataclass(frozen=True)
@@ -43,15 +62,22 @@ class Shape:
     seconds: int
     reason: str
     active: str
+    pressured: int | None = None  # window under pressure; None keeps ``seconds``
+
+    def window(self, mode: str = NORMAL) -> int:
+        """The idle window for ``mode``; pressure never lengthens it."""
+        if idle_mode(mode) == PRESSURE and self.pressured is not None:
+            return min(self.pressured, self.seconds)
+        return self.seconds
 
 
 SHAPES = (
     Shape(r"{repo}-pr(\d{{1,8}})-review-", "pr", IDLE_SECONDS,
-          "review-idle", "review-active"),
+          "review-idle", "review-active", PRESSURE_IDLE_SECONDS),
     Shape(r"{repo}-feature-auto-[0-9-]+-gh(\d{{1,8}})$", "gh", WORKER_IDLE_SECONDS,
-          "worker-idle", "worker-active"),
+          "worker-idle", "worker-active", PRESSURE_WORKER_IDLE_SECONDS),
     Shape(r"{repo}-feature-auto-[0-9-]+-\d+$", None, UNREFERENCED_IDLE_SECONDS,
-          "unreferenced-idle", "unreferenced-active"),
+          "unreferenced-idle", "unreferenced-active", PRESSURE_UNREFERENCED_IDLE_SECONDS),
 )
 # Not a name shape: ``evidence`` applies it after a reference-based refusal, so
 # ``idle_shape`` never returns it and every younger tree keeps today's rules.
@@ -61,17 +87,24 @@ BY_REASON = {shape.reason: shape for shape in (*SHAPES, AGED)}
 IDLE_REASONS = frozenset(shape.reason for shape in SHAPES)
 
 
-def idle_shape(name: str, slug: str) -> tuple[Shape, int | None] | None:
+def idle_windows(mode: str = NORMAL) -> dict[str, int]:
+    """Each name shape's effective window in seconds, for the pass receipt."""
+    return {shape.reason: shape.window(mode) for shape in SHAPES}
+
+
+def idle_shape(name: str, slug: str, mode: str = NORMAL) -> tuple[Shape, int | None] | None:
     """The idle shape a worktree name has and the number it judges, or None.
 
     Anchored on the origin's repository name, so a tree that merely mentions a
-    review or worker shape later in its name is not one.
+    review or worker shape later in its name is not one. The returned shape's
+    ``seconds`` is its window for ``mode`` (``Shape.window``, GH#41728).
     """
     repo = re.escape(slug.rsplit("/", 1)[-1].lower())
     for shape in SHAPES:
         match = re.match(shape.pattern.format(repo=repo), name.lower())
         if match:
-            return shape, int(match.group(1)) if shape.kind else None
+            return (replace(shape, seconds=shape.window(mode)),
+                    int(match.group(1)) if shape.kind else None)
     return None
 
 
@@ -127,19 +160,21 @@ def _never_merged() -> str | None:
     return None
 
 
-def unfinished(path: Path, found: list[tuple[str, int]], slug: str,
+def unfinished(path: Path, found: list[tuple[str, int]],
+               match: tuple[Shape, int | None] | None,
                reference_finished: Callable[[str, int], tuple[bool, str]],
                merged: Callable[[], str | None] = _never_merged,
                ) -> tuple[str | None, str]:
     """Name the first unfinished reference, or how the work counts as finished.
 
-    An idle shape is judged by its own reference alone; one confirmed open, or
-    absent for the unreferenced shape, qualifies once idle for its threshold.
+    ``match`` is ``idle_shape`` for this tree, already windowed for the pass's
+    idle mode (GH#41728). An idle shape is judged by its own reference alone;
+    one confirmed open, or absent for the unreferenced shape, qualifies once
+    idle for its threshold.
     A worker tree whose issue is confirmed open is finished at once when
     ``merged`` names a merged-attempt proof (GH#41729). Every later evidence
     check still applies to it.
     """
-    match = idle_shape(path.name, slug)
     shape, own = match if match else (None, None)
     if shape is not None and shape.kind is None:
         quiet = not found and still_idle(path, shape.seconds)
@@ -174,15 +209,17 @@ def _open_reference(path: Path, shape: Shape | None, ref: tuple[str, int],
     return detail, ""
 
 
-def idle_verifier(reason: str) -> Callable[[Path], tuple[bool, str]]:
+def idle_verifier(reason: str, mode: str = NORMAL) -> Callable[[Path], tuple[bool, str]]:
     """Removal-time re-check for an idle reason: still quiet, still nothing to lose.
 
+    The quiet period is the shape's window for the pass ``mode`` that judged it.
     Any other reason gets the plain nothing-to-lose check.
     """
     shape = BY_REASON.get(reason)
+    seconds = shape.window(mode) if shape is not None else 0
 
     def verify(path: Path, *, timeout: int = 60) -> tuple[bool, str]:
-        if shape is not None and not still_idle(path, shape.seconds):
+        if shape is not None and not still_idle(path, seconds):
             return False, shape.active
         return nothing_to_lose(path, timeout=timeout)
 

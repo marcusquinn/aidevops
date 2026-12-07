@@ -126,6 +126,44 @@ _cleanup_launch_trash_reaper() {
 	return 0
 }
 
+# GH#41728: choose the reclaim idle windows from effective capacity at the base
+# worktree-reclaim.py scans (its own default). Sets _CLEANUP_RECLAIM_IDLE_MODE
+# (normal | pressure) and _CLEANUP_RECLAIM_IDLE_SIGNAL (why). The operator
+# override AIDEVOPS_RECLAIM_IDLE_MODE=normal|pressure skips the probe; auto (the
+# default) probes. Any other override value, a missing library, base or
+# unreadable capacity keeps the normal windows: an unknown signal never
+# shortens them.
+_cleanup_reclaim_idle_mode() {
+	local override="${AIDEVOPS_RECLAIM_IDLE_MODE:-auto}"
+	local base="${AIDEVOPS_WORKTREE_BASE_DIR:-${HOME:+${HOME}/Git/_worktrees}}"
+	local lib="${_PULSE_CLEANUP_SCRIPT_DIR}/disk-capacity-lib.sh"
+	_CLEANUP_RECLAIM_IDLE_MODE="normal"
+	_CLEANUP_RECLAIM_IDLE_SIGNAL="signal-unavailable"
+	case "$override" in
+	auto) ;;
+	normal | pressure)
+		_CLEANUP_RECLAIM_IDLE_MODE="$override"
+		_CLEANUP_RECLAIM_IDLE_SIGNAL="override"
+		return 0
+		;;
+	*)
+		_CLEANUP_RECLAIM_IDLE_SIGNAL="override-invalid"
+		return 0
+		;;
+	esac
+	if ! declare -F aidevops_worktree_reclaim_idle_mode >/dev/null 2>&1 && [[ -f "$lib" ]]; then
+		# shellcheck source=./disk-capacity-lib.sh
+		# shellcheck disable=SC1091 # Sibling library resolved at runtime
+		source "$lib" || return 0
+	fi
+	[[ -n "$base" ]] || return 0
+	declare -F aidevops_worktree_reclaim_idle_mode >/dev/null 2>&1 || return 0
+	aidevops_worktree_reclaim_idle_mode "$base" || return 0
+	_CLEANUP_RECLAIM_IDLE_SIGNAL="${AIDEVOPS_DISK_RECLAIM_PRESSURE_REASON:-capacity-unknown}"
+	[[ "${AIDEVOPS_DISK_RECLAIM_IDLE_MODE:-}" == pressure ]] && _CLEANUP_RECLAIM_IDLE_MODE="pressure"
+	return 0
+}
+
 # Always-on interim pass: removes worktrees whose work is provably finished while
 # cleanup_policy.decide_cleanup still lacks a production evidence collector. It
 # supplies none of that policy's six proofs and claims no cleanup authorization;
@@ -137,10 +175,12 @@ _cleanup_reclaim_finished_worktrees() {
 	local python="$2"
 	local budget="$3"
 	local result="" removed="" refused="" failed="" reclaimed="" deferred="" resume="" archived=0 reasons=""
-	local reclaim_rc=0
+	local reclaim_rc=0 idle_mode="" idle_windows=""
+	_cleanup_reclaim_idle_mode
 	# Owners come from the lifecycle registry, never a host process scan.
 	result=$("$python" -E -s -B "${_PULSE_CLEANUP_SCRIPT_DIR}/../worker-lifecycle/worktree-reclaim.py" \
-		--state-dir "$state_dir" --apply --budget-seconds "$budget" 2>>"$LOGFILE") || reclaim_rc=$?
+		--state-dir "$state_dir" --apply --budget-seconds "$budget" \
+		--idle-mode "$_CLEANUP_RECLAIM_IDLE_MODE" 2>>"$LOGFILE") || reclaim_rc=$?
 	# Even a failed pass may have trashed trees before it stopped.
 	_cleanup_launch_trash_reaper "$python"
 	if [[ "$reclaim_rc" -ne 0 ]]; then
@@ -159,11 +199,16 @@ _cleanup_reclaim_finished_worktrees() {
 	reasons=$(jq -r '[(.results // [])[] | select(.decision == "refuse") | (.reason // "unknown" | tostring)]
 		| group_by(.) | map({reason: .[0], count: length}) | sort_by(-.count, .reason) | .[:5]
 		| map("\(.reason | gsub("[[:space:],:]"; "_")):\(.count)") | join(",")' <<<"$result") || reasons=""
+	# GH#41728: the mode the pass applied (its receipt is authoritative) and its windows.
+	idle_mode=$(jq -r '.idle_mode // empty | tostring | gsub("[^A-Za-z0-9_-]"; "_")' <<<"$result") || idle_mode=""
+	idle_windows=$(jq -r '(.idle_windows // {}) | to_entries
+		| map("\(.key | sub("-idle$"; "") | gsub("[^A-Za-z0-9_-]"; "_")):\((.value / 60) | floor)m") | join(",")' <<<"$result") || idle_windows=""
 	CLEANUP_WORKTREES_REMOVED_COUNT=$((CLEANUP_WORKTREES_REMOVED_COUNT + removed))
 	CLEANUP_WORKTREES_ARCHIVED_COUNT=$((CLEANUP_WORKTREES_ARCHIVED_COUNT + archived))
 	_cleanup_note_refusals "$result" reclaim
-	printf '[pulse-wrapper] Finished-worktree reclaim: removed=%s archived=%s refused=%s failed=%s deferred=%s resume_after=%s reclaimed_mib=%s reasons=%s\n' \
-		"$removed" "$archived" "$refused" "$failed" "$deferred" "${resume:-none}" "$reclaimed" "${reasons:-none}" >>"$LOGFILE"
+	printf '[pulse-wrapper] Finished-worktree reclaim: removed=%s archived=%s refused=%s failed=%s deferred=%s resume_after=%s reclaimed_mib=%s reasons=%s idle_mode=%s idle_signal=%s idle_windows=%s\n' \
+		"$removed" "$archived" "$refused" "$failed" "$deferred" "${resume:-none}" "$reclaimed" "${reasons:-none}" \
+		"${idle_mode:-normal}" "${_CLEANUP_RECLAIM_IDLE_SIGNAL:-signal-unavailable}" "${idle_windows:-none}" >>"$LOGFILE"
 	return 0
 }
 

@@ -548,5 +548,36 @@ else
 	fail "no cache advisory when capacity is available" "$HINT_OUT"
 fi
 
+# GH#41728: reclaim idle-window mode. Pressure needs positive evidence; an
+# unmeasured capacity never shortens the windows.
+run_reclaim_mode() {
+	local description="$1"
+	local available_kb="$2"
+	local quota_output="$3"
+	local policy="$4"
+	local expected="$5"
+	AIDEVOPS_DISK_QUOTA_SOFT_POLICY="$policy" QUOTA_OUTPUT="$quota_output" QUOTA_RC=1 \
+		DF_FAIL="${RECLAIM_DF_FAIL:-0}" DF_TOTAL_KB=209715200 DF_AVAILABLE_KB="$available_kb" \
+		PATH="$TEST_ROOT/bin:$(dirname "$REAL_AWK"):/usr/bin:/bin" \
+		aidevops_worktree_reclaim_idle_mode "$TEST_ROOT/existing"
+	local observed="${AIDEVOPS_DISK_RECLAIM_IDLE_MODE}/${AIDEVOPS_DISK_RECLAIM_PRESSURE_REASON}"
+	if [[ "$observed" == "$expected" ]]; then
+		pass "$description"
+		return 0
+	fi
+	fail "$description" "observed=$observed expected=$expected"
+	return 0
+}
+run_reclaim_mode "reclaim keeps normal windows with ample df headroom" 104857600 "" block normal/available
+run_reclaim_mode "reclaim shortens windows when df headroom is low" 20971520 "" block pressure/headroom-low
+run_reclaim_mode "reclaim shortens windows when df is below the minimum" 4194304 "" block pressure/below-minimum-kb
+run_reclaim_mode "reclaim shortens windows on an exhausted quota" 104857600 \
+	"${QUOTA_HEADER}      /dev/test 262144000* 250000000 262144000 1 10 0 0 0\n" block pressure/quota-exhausted
+run_reclaim_mode "reclaim shortens windows on a blocking soft overrun" 104857600 "$SOFT_OVER_ROW" block pressure/quota-soft-exceeded
+run_reclaim_mode "reclaim shortens windows on a soft overrun even when policy is off" 104857600 "$SOFT_OVER_ROW" off pressure/quota-soft-exceeded
+run_reclaim_mode "reclaim keeps normal windows with ample quota headroom" 104857600 \
+	"${QUOTA_HEADER}      /dev/test 1000 0 62914560 0 10 0 0 0\n" block normal/available
+RECLAIM_DF_FAIL=1 run_reclaim_mode "reclaim keeps normal windows when capacity is unmeasured" 104857600 "" block unmeasured/capacity-unknown
+
 printf 'Results: %s passed, %s failed\n' "$((TESTS_RUN - TESTS_FAILED))" "$TESTS_FAILED"
 [[ "$TESTS_FAILED" -eq 0 ]]

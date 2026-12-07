@@ -47,7 +47,7 @@ from .progress import (
     deferred, listing, open_quarantine, ordered, read_cursor, remember, resume_at,
     save_progress,
 )
-from .review import aged_owner, idle_verifier
+from .review import NORMAL, aged_owner, idle_mode, idle_verifier, idle_windows
 
 SCHEMA = "aidevops.worktree-reclaim-finished/v1"
 # Largest fraction of the remaining pass budget reference prefetch may spend.
@@ -72,6 +72,8 @@ class Pass:
     quarantine: CleanupQuarantine | None = None
     # ``archive`` trees judged in stage 1, in order, for stage 2.
     queued: list = field(default_factory=list)
+    # Idle-shape windows for judgement and the removal re-check (GH#41728).
+    idle_mode: str = NORMAL
 
     def remaining(self) -> int:
         """Report whole seconds left, so no child outlives the pass budget."""
@@ -89,15 +91,22 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
                         help="remove authorized worktrees; default reports only")
     parser.add_argument("--budget-seconds", type=int, default=300)
     parser.add_argument("--limit", type=int, default=0, help="0 means no limit")
+    # A free-form value, normalised below: an unknown or empty signal must fall
+    # back to the normal windows, never stop the pass or shorten them.
+    parser.add_argument("--idle-mode", default=NORMAL,
+                        help="'pressure' shortens idle-shape windows under disk or "
+                             "quota pressure; any other value keeps them")
     arguments = parser.parse_args(argv)
+    arguments.idle_mode = idle_mode(arguments.idle_mode)
     # The registry records absolute generation paths, so candidates must match.
     arguments.base_dir = arguments.base_dir.absolute()
     arguments.state_dir = (arguments.state_dir or default_state_dir()).absolute()
     return arguments
 
 
-def new_receipt(base_dir: Path, *, dry_run: bool) -> dict:
+def new_receipt(base_dir: Path, *, dry_run: bool, mode: str = NORMAL) -> dict:
     return {"schema": SCHEMA, "base_dir": str(base_dir), "dry_run": dry_run,
+            "idle_mode": idle_mode(mode), "idle_windows": idle_windows(mode),
             "scanned": 0, "authorized": 0, "archive_queued": 0, "archived": 0, "removed": 0,
             "failed": 0, "refused": 0, "quarantine_deferred": 0,
             "cursor_start": "", "resume_after": "",
@@ -113,7 +122,7 @@ def judge(path: Path, current: Pass, receipt: dict) -> dict:
     """
     digest = fingerprint(path, remaining=current.remaining)
     verdict = evidence(path, current.owner, current.finished,
-                       timeout=min(current.remaining(), 60))
+                       timeout=min(current.remaining(), 60), idle_mode=current.idle_mode)
     verdict["decision"], _ = classify(verdict)
     receipt["results"].append(verdict)
     if verdict["decision"] == REFUSE:
@@ -174,7 +183,7 @@ def _act(path: Path, verdict: dict, current: Pass, receipt: dict) -> Path | None
               if verdict["reason"] in DELIVERED
               else merged_attempt_verifier(verdict["repository"], current.remaining)
               if verdict["reason"] == MERGED_ATTEMPT
-              else idle_verifier(verdict["reason"]))
+              else idle_verifier(verdict["reason"], current.idle_mode))
     # An aged tree was judged with ``aged_owner``, so removal re-checks the same way.
     owner = aged_owner(current.owner) if verdict.get("aged") else current.owner
     removed, detail = remove(path, cas_verify(digest, verify, current.remaining), owner)
@@ -276,7 +285,8 @@ def _prefetch_one(path: Path, current: Pass, share: Pass,
 
 def main() -> int:
     arguments = parse_arguments()
-    receipt = new_receipt(arguments.base_dir, dry_run=not arguments.apply)
+    receipt = new_receipt(arguments.base_dir, dry_run=not arguments.apply,
+                          mode=arguments.idle_mode)
     if not arguments.base_dir.is_dir():
         receipt["reason"] = "base-dir-absent"
         print(json.dumps(receipt))
@@ -284,7 +294,8 @@ def main() -> int:
     owner = open_owners(arguments.state_dir)
     current = Pass(owner=owner, apply_removal=arguments.apply,
                    deadline=time.monotonic() + max(arguments.budget_seconds, 1),
-                   limit=arguments.limit, quarantine=open_quarantine(arguments.state_dir))
+                   limit=arguments.limit, quarantine=open_quarantine(arguments.state_dir),
+                   idle_mode=arguments.idle_mode)
     receipt["owner_observation"] = "registry" if owner else "unavailable"
     receipt["cursor_start"] = read_cursor(arguments.state_dir)
     universe = listing(arguments.base_dir)

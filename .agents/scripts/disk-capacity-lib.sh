@@ -883,6 +883,42 @@ aidevops_worktree_cleanup_headroom_low() {
 	return 1
 }
 
+# GH#41728: idle-window mode for the finished-worktree reclaim pass, from the
+# effective capacity (lower of df and quota headroom) at target_path. Sets
+# AIDEVOPS_DISK_RECLAIM_IDLE_MODE and AIDEVOPS_DISK_RECLAIM_PRESSURE_REASON:
+#   pressure - admission is blocked (quota exhausted, below the df or quota
+#              floor, soft quota exceeded under "block"; reason = the capacity
+#              reason), usage is above a soft quota limit under any policy
+#              (quota-soft-exceeded), or cleanup headroom is low (headroom-low)
+#   normal   - capacity was measured and none of the above holds (available)
+#   unmeasured - capacity could not be measured (capacity-unknown)
+# Callers must treat anything but "pressure" as the normal windows, so an
+# unreadable signal never shortens them. Always returns 0.
+# Usage: aidevops_worktree_reclaim_idle_mode [target_path]
+aidevops_worktree_reclaim_idle_mode() {
+	local target_path="${1:-${HOME:-/}}"
+	local rc=0 mode="pressure" reason=""
+	aidevops_worktree_capacity_check "$target_path" || rc=$?
+	if [[ "$rc" -eq 1 ]]; then
+		# Blocked admission names its own reason (quota-exhausted, below-minimum-kb, ...).
+		reason="$AIDEVOPS_DISK_CAPACITY_REASON"
+	elif [[ "$rc" -ne 0 ]]; then
+		# capacity-unknown: never evidence of pressure.
+		mode="unmeasured"
+		reason="$AIDEVOPS_DISK_CAPACITY_REASON"
+	elif [[ "$AIDEVOPS_DISK_QUOTA_SOFT_EXCEEDED" -eq 1 ]]; then
+		reason="$_AIDEVOPS_DISK_REASON_SOFT_EXCEEDED"
+	elif aidevops_worktree_cleanup_headroom_low; then
+		reason="headroom-low"
+	else
+		mode="normal"
+		reason="$AIDEVOPS_DISK_CAPACITY_REASON"
+	fi
+	AIDEVOPS_DISK_RECLAIM_IDLE_MODE="$mode"
+	AIDEVOPS_DISK_RECLAIM_PRESSURE_REASON="$reason"
+	return 0
+}
+
 # Per-repo registered-worktree admission cap. Disk thresholds above are the
 # resource guard; this count cap is only a runaway backstop. GH#18987 used 200
 # as an illustrative value, which throttled real work while merged worktrees

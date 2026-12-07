@@ -337,6 +337,88 @@ class EvidenceTests(GitFixture):
                                     idle=review.WORKER_IDLE_SECONDS + 60)
         self.assertEqual(self.decide(path=recent)["reason"], "reference-unknown")
 
+    def decide_pressured(self, path, cache=None, owner=no_owner, mode=review.PRESSURE):
+        return collector.evidence(path, owner, self.OPEN_ISSUE if cache is None else cache,
+                                  idle_mode=mode)
+
+    def test_pressure_reclaims_an_idle_worker_tree_after_the_short_window(self):
+        # GH#41728: open issue, nothing to lose, idle past 30 minutes but not 6 hours.
+        tree = self.worktree_idle(self.WORKER, idle=review.PRESSURE_WORKER_IDLE_SECONDS + 60)
+        self.assertEqual(self.decide(path=tree, cache=self.OPEN_ISSUE)["reason"],
+                         "issue-4242-open")
+        verdict = self.decide_pressured(tree)
+        self.assertTrue(verdict["authorized"], verdict)
+        self.assertEqual(verdict["reason"], "worker-idle")
+        self.assertEqual(review.idle_verifier("worker-idle", review.PRESSURE)(tree),
+                         (True, "nothing-to-lose"))
+        self.assertEqual(review.idle_verifier("worker-idle")(tree), (False, "worker-active"))
+
+    def test_pressure_shortens_review_and_unreferenced_windows(self):
+        review_tree = self.worktree_idle("repo-pr9001-review-fixture",
+                                         idle=review.PRESSURE_IDLE_SECONDS + 60)
+        self.assertEqual(self.decide_pressured(review_tree, cache=self.OPEN_REVIEW)["reason"],
+                         "review-idle")
+        unreferenced = self.worktree_idle("repo-feature-auto-20261114-023500-4321",
+                                          idle=review.PRESSURE_UNREFERENCED_IDLE_SECONDS + 60)
+        self.assertEqual(self.decide(path=unreferenced)["reason"], "reference-unknown")
+        self.assertEqual(self.decide_pressured(unreferenced, cache={})["reason"],
+                         "unreferenced-idle")
+
+    def test_pressure_still_refuses_a_recently_active_worker_tree(self):
+        tree = self.worktree_idle(self.WORKER, idle=60)
+        self.assertEqual(self.decide_pressured(tree)["reason"], "issue-4242-open")
+        self.assertEqual(review.idle_verifier("worker-idle", review.PRESSURE)(tree),
+                         (False, "worker-active"))
+
+    def test_pressure_never_weakens_owner_lock_or_nothing_to_lose(self):
+        tree = self.worktree_idle(self.WORKER, idle=review.PRESSURE_WORKER_IDLE_SECONDS + 60)
+        self.assertEqual(self.decide_pressured(tree, owner=owner_reporting("owner-alive"))["reason"],
+                         "owner-alive")
+        (tree / "notes.md").write_text("local\n", encoding="utf-8")
+        verdict = self.decide_pressured(tree)
+        self.assertFalse(verdict["authorized"], verdict)
+        self.assertEqual(decision.classify(verdict), (decision.REFUSE, "uncommitted-changes"))
+        (tree / "notes.md").unlink()
+        git(self.canonical, "worktree", "lock", str(tree))
+        self.assertEqual(self.decide_pressured(tree)["reason"], "worktree-locked")
+
+    def test_pressure_refuses_unpushed_work(self):
+        tree = self.add_worktree(self.WORKER)
+        git(tree, "commit", "-q", "--allow-empty", "-m", "fixture: local only")
+        metadata = host.metadata_directory(tree)
+        moment = time.time() - review.PRESSURE_WORKER_IDLE_SECONDS - 60
+        for entry in ("HEAD", "index"):
+            if (metadata / entry).exists():
+                os.utime(metadata / entry, (moment, moment))
+        verdict = self.decide_pressured(tree)
+        self.assertFalse(verdict["authorized"], verdict)
+        self.assertTrue(verdict["reason"].startswith(delivered.UNPUSHED), verdict)
+
+    def test_unknown_idle_mode_keeps_the_normal_windows(self):
+        tree = self.worktree_idle(self.WORKER, idle=review.PRESSURE_WORKER_IDLE_SECONDS + 60)
+        for mode in ("", "PRESSURE", "unknown", None):
+            self.assertEqual(review.idle_mode(mode), review.NORMAL)
+            self.assertEqual(self.decide_pressured(tree, mode=mode)["reason"], "issue-4242-open")
+        self.assertEqual(review.idle_windows(), {"review-idle": review.IDLE_SECONDS,
+                                                 "worker-idle": review.WORKER_IDLE_SECONDS,
+                                                 "unreferenced-idle":
+                                                     review.UNREFERENCED_IDLE_SECONDS})
+        self.assertEqual(review.AGED.window(review.PRESSURE), review.AGED_IDLE_SECONDS)
+
+    def test_arguments_and_receipt_report_the_effective_idle_mode(self):
+        self.assertEqual(reclaim.parse_arguments(["--idle-mode", "pressure"]).idle_mode,
+                         review.PRESSURE)
+        self.assertEqual(reclaim.parse_arguments(["--idle-mode", "bogus"]).idle_mode,
+                         review.NORMAL)
+        self.assertEqual(reclaim.parse_arguments([]).idle_mode, review.NORMAL)
+        self.assertEqual(reclaim.new_receipt(self.root, dry_run=True)["idle_mode"], review.NORMAL)
+        receipt = reclaim.new_receipt(self.root, dry_run=True, mode=review.PRESSURE)
+        self.assertEqual(receipt["idle_mode"], review.PRESSURE)
+        self.assertEqual(receipt["idle_windows"], {
+            "review-idle": review.PRESSURE_IDLE_SECONDS,
+            "worker-idle": review.PRESSURE_WORKER_IDLE_SECONDS,
+            "unreferenced-idle": review.PRESSURE_UNREFERENCED_IDLE_SECONDS})
+
     AGED_IDLE = review.AGED_IDLE_SECONDS + 60
 
     def aged_unnamed(self, idle=AGED_IDLE):
