@@ -1347,6 +1347,17 @@ _ci_repair_add_worktree() {
 			"$(_ci_repair_reason_capacity)" "await_disk_capacity_and_retry"
 		return 1
 	fi
+	# GH#41957: the helper retains the created tree when lifecycle enrollment is
+	# refused. Report that distinctly (cause and path are in the helper output
+	# logged above) so the unowned tree is never an unexplained generic failure.
+	# Fresh creation prints "generation enrollment failed"; reuse of a retained tree
+	# prints only the refusal line, so match both.
+	if [[ "$add_output" == *"generation enrollment failed"* || "$add_output" == *"Generation enrollment refused"* ]]; then
+		echo "[pulse-wrapper] _dispatch_ci_repair_session: repair worktree retained without lifecycle enrollment (path=${worktree_path})" >>"$LOGFILE"
+		_ci_repair_record_worktree_failure "$diagnostic_file" "$failure_stage" \
+			"worktree_enrollment_failed" "resolve_enrollment_cause_and_retry"
+		return 1
+	fi
 	_ci_repair_record_worktree_failure "$diagnostic_file" "$failure_stage" \
 		"worktree_helper_failed" "inspect_worktree_helper_log_and_retry"
 	return 1

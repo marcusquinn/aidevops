@@ -330,6 +330,34 @@ _prrts_capture_expected_worktree_owner() {
 	return 0
 }
 
+# GH#41957: `worktree-helper.sh add` enrolls a created tree in the lifecycle
+# registry, but a tree retained after a refused enrollment is later found by
+# branch and reused without going through `add` again. Retry the same
+# enrollment (idempotent) before reuse, with the cause in the scanner log, so
+# the registry rather than name-based rules owns the tree's retirement.
+# AIDEVOPS_PRIVATE_WORKLOAD / AIDEVOPS_LIFECYCLE_DISABLED skip it exactly as at
+# creation. A tree that cannot be enrolled is reported and not reused.
+_prrts_ensure_worktree_enrolled() {
+	local repo_slug="$1"
+	local pr_number="$2"
+	local worktree_path="$3"
+
+	if ! declare -F _worktree_enroll_generation >/dev/null 2>&1; then
+		# shellcheck source=shared-worktree-create.sh
+		source "${SCRIPT_DIR}/shared-worktree-create.sh" || {
+			PRRTS_WORKTREE_FAILURE_REASON="review_worktree_enrollment_failed"
+			_prrts_log "dispatch: ${repo_slug}#${pr_number} skipped — lifecycle enrollment helper unavailable (path=${worktree_path})"
+			return 1
+		}
+	fi
+	if ! _worktree_enroll_generation "$worktree_path" >>"$LOGFILE" 2>&1; then
+		PRRTS_WORKTREE_FAILURE_REASON="review_worktree_enrollment_failed"
+		_prrts_log "dispatch: ${repo_slug}#${pr_number} skipped — review worktree retained without lifecycle enrollment; cause above (path=${worktree_path})"
+		return 1
+	fi
+	return 0
+}
+
 _prrts_claim_dispatch_precreate_owner() {
 	local repo_slug="$1"
 	local pr_number="$2"
@@ -369,11 +397,16 @@ _prrts_prepare_reused_worktree_owner() {
 	local owner_process_start=""
 
 	if ! _prrts_read_worktree_owner_snapshot "$worktree_path" owner_pid owner_session owner_batch owner_task owner_created_at owner_process_start; then
+		# Enroll before the atomic claim so a same-task retained tree gets the retry.
+		_prrts_ensure_worktree_enrolled "$repo_slug" "$pr_number" "$worktree_path" || return 1
 		_prrts_claim_dispatch_precreate_owner "$repo_slug" "$pr_number" "$worktree_path" "$head_ref" || return 1
 		return 0
 	fi
+	# Every ownership refusal runs before enrollment: enrolling a tree that
+	# another task owns would admit this scanner run to it (CodeRabbit, GH#41957).
 	_prrts_apply_expected_worktree_owner "$repo_slug" "$pr_number" "$worktree_path" \
 		"$owner_pid" "$owner_session" "$owner_batch" "$owner_task" "$owner_created_at" "$owner_process_start" "" || return 1
+	_prrts_ensure_worktree_enrolled "$repo_slug" "$pr_number" "$worktree_path" || return 1
 	_prrts_log "dispatch: ${repo_slug}#${pr_number} preserved reused worktree owner for exact continuation transfer (${worktree_path})"
 	return 0
 }
@@ -471,6 +504,7 @@ _prrts_claim_existing_worktree_for_reconcile() {
 			PRRTS_WORKTREE_FAILURE_REASON="$PRRTS_REASON_WORKTREE_OWNERSHIP_UNVERIFIED"
 			return 1
 		fi
+		_prrts_ensure_worktree_enrolled "$repo_slug" "$pr_number" "$worktree_path" || return 1
 		if ! transfer_worktree_ownership_if_expected "$worktree_path" "$head_ref" \
 			--task "$worker_task" --session "$precreate_session" --owner-pid "$$" \
 			--expected-owner-pid "$owner_pid" --expected-session "$owner_session" \
@@ -484,6 +518,7 @@ _prrts_claim_existing_worktree_for_reconcile() {
 		return 0
 	fi
 
+	_prrts_ensure_worktree_enrolled "$repo_slug" "$pr_number" "$worktree_path" || return 1
 	_prrts_claim_dispatch_precreate_owner "$repo_slug" "$pr_number" "$worktree_path" "$head_ref" || return 1
 	return 0
 }
@@ -665,6 +700,13 @@ _prrts_create_worker_worktree() {
 	if ! (cd "$repo_path" && AIDEVOPS_SKIP_AUTO_CLAIM=1 AIDEVOPS_WORKTREE_BASE_DIR="$PR_REVIEW_THREAD_RESPONSE_WORKTREE_BASE_DIR" \
 		"$PR_REVIEW_THREAD_RESPONSE_WORKTREE_HELPER" add "$local_branch" "$worktree_path" --base "$head_oid" --issue "$worker_task") >>"$LOGFILE" 2>&1; then
 		_prrts_log "dispatch: ${repo_slug}#${pr_number} skipped — could not create linked worktree for ${local_branch}"
+		# GH#41957: the helper retains a created tree when enrollment is refused.
+		# Name it so it is never silently unowned; the next dispatch reuses it
+		# through _prrts_ensure_worktree_enrolled, which retries enrollment.
+		if [[ -d "$worktree_path" ]]; then
+			PRRTS_WORKTREE_FAILURE_REASON="review_worktree_retained_after_add_failure"
+			_prrts_log "dispatch: ${repo_slug}#${pr_number} review worktree retained after a failed add and may lack lifecycle enrollment; cause is in the worktree-helper output above (path=${worktree_path})"
+		fi
 		return 1
 	fi
 	resolved_path="$(_prrts_worktree_path_for_branch "$repo_path" "$local_branch")" || resolved_path="$worktree_path"

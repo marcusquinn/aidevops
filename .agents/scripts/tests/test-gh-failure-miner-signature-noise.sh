@@ -301,6 +301,22 @@ wf_recovered=$(printf '%s\n' "$wf_failed" | jq -c '.workflow_runs += [{"id":6,"w
 wf_selected=$(select_current_workflow_failures_json "$wf_recovered" "main")
 assert_equals "GH#39228 newest successful run suppresses recovered workflow" "0" "$(printf '%s\n' "$wf_selected" | jq 'length')"
 
+# GH#41977: policy gates fail by design when policy is not met. The check-run
+# path already excludes these names (GH#17831); repo-level workflow runs must
+# not turn a correct maintainer-gate block into a systemic issue.
+wf_policy_gate='{"workflow_runs":[
+  {"id":41,"workflow_id":31,"name":"Maintainer Gate","event":"pull_request_target","status":"completed","conclusion":"failure","created_at":"2026-12-07T16:10:14Z","head_branch":"fix/sparse-config"},
+  {"id":42,"workflow_id":31,"name":"Maintainer Gate","event":"pull_request_target","status":"completed","conclusion":"failure","created_at":"2026-12-07T15:53:01Z","head_branch":"fix/catalog-prose"},
+  {"id":43,"workflow_id":32,"name":"CI","event":"pull_request_target","status":"completed","conclusion":"failure","created_at":"2026-12-07T16:00:00Z","head_branch":"fix/other"}
+]}'
+wf_selected=$(select_current_workflow_failures_json "$wf_policy_gate" "main")
+assert_equals "GH#41977 maintainer-gate runs are not systemic candidates" "1" "$(printf '%s\n' "$wf_selected" | jq 'length')"
+assert_equals "GH#41977 ordinary workflow run is still selected" "CI" "$(printf '%s\n' "$wf_selected" | jq -r '.[0].name')"
+
+wf_policy_case=$(printf '%s\n' "$wf_policy_gate" | jq -c '.workflow_runs[0].name = "MAINTAINER GATE"')
+wf_selected=$(select_current_workflow_failures_json "$wf_policy_case" "main")
+assert_equals "GH#41977 policy-gate match is case-insensitive" "1" "$(printf '%s\n' "$wf_selected" | jq 'length')"
+
 GH_RUNS_JSON="$wf_failed"
 GH_LOG_SCENARIO="echoed_runner_guard"
 e2e_events=$(extract_failed_events_json "48" "100" "marcusquinn/aidevops" "true" "8" "false")
