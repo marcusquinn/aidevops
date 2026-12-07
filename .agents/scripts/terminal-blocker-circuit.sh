@@ -22,6 +22,7 @@ _TBC_FLEET_MARKER='aidevops:fleet-capability fingerprint='
 _TBC_MISSING_SCOPE='missing_files_scope'
 _TBC_UNKNOWN='unknown'
 _TBC_RUNNER_CAPABILITY='runner_capability_unmet'
+_TBC_RUNNER_CAPABILITY_KEY="v2:${_TBC_RUNNER_CAPABILITY}"
 # GH#34223: workers report an unchanged external source denial (for example
 # repeated HTTP 401 security verification) with this producer marker. It is a
 # supported class so the denial cannot normalize to unknown and redispatch.
@@ -804,7 +805,7 @@ terminal_blocker_runner_capability_observation_epoch() {
 	' <<<"$comments_json" 2>/dev/null) || return 1
 	[[ -n "$observation" ]] || return 1
 	revision=$(terminal_blocker_task_revision "$issue_json" "$repo" "$issue" "" "$_TBC_RUNNER_CAPABILITY") || return 1
-	blocker=$(_terminal_blocker_hash "v2:${_TBC_RUNNER_CAPABILITY}") || return 1
+	blocker=$(_terminal_blocker_hash "$_TBC_RUNNER_CAPABILITY_KEY") || return 1
 	retry=$(_terminal_blocker_latest_retry_comment "$comments_json") || retry=""
 	_terminal_blocker_retry_after "$retry" "$observation" && return 1
 	# aidevops:trust-boundary — only trusted or permission-validated peer claims
@@ -819,6 +820,47 @@ terminal_blocker_runner_capability_observation_epoch() {
 		| select((.body // "") | contains($marker))
 		| .created_at | fromdateiso8601 | select(. > 0)
 	' <<<"$observation" 2>/dev/null
+	return $?
+}
+
+# GH#41945: count consecutive trailing runner_capability_unmet observations by
+# this runner on the current task revision since the latest trusted retry or
+# peer claim. Used when no local capability anchor exists: one old observation
+# still re-probes once (GH#37752), whereas repeated observations hold.
+terminal_blocker_runner_capability_observation_streak() {
+	local comments_json="$1" issue_json="$2" repo="$3" issue="$4"
+	local self='' revision='' blocker='' retry=''
+	self=$(_terminal_blocker_self_login)
+	[[ -n "$self" ]] || return 1
+	revision=$(terminal_blocker_task_revision "$issue_json" "$repo" "$issue" "" "$_TBC_RUNNER_CAPABILITY") || return 1
+	blocker=$(_terminal_blocker_hash "$_TBC_RUNNER_CAPABILITY_KEY") || return 1
+	retry=$(_terminal_blocker_latest_retry_comment "$comments_json") || retry=""
+	[[ -n "$retry" ]] || retry="null"
+	jq -er --arg self "$self" \
+		--arg any_marker "$_TBC_OBSERVATION_MARKER revision=" \
+		--arg exact_marker "<!-- $_TBC_OBSERVATION_MARKER revision=${revision} blocker=${blocker} -->" \
+		--argjson retry "$retry" \
+		"${_TBC_ORDER_JQ}${_TBC_PEER_CLAIM_JQ}"'
+		def ts: (try (.created_at | fromdateiso8601) catch 0);
+		([.[] | peer_claim($self; -1) | select(capability_trusted or .capability_peer_authorized == true) | ts] | max // 0) as $peer_at
+		| [.[]
+			| select((.author // .user.login // "") == $self)
+			| select(valid_time)
+			| select((.body // "") | contains($any_marker))
+			| . as $obs
+			| select($retry == null or (($retry | retry_after($obs)) | not))
+			| select(ts >= $peer_at)]
+		| sort_by(.created_at, (comment_id // 9007199254740992), .body)
+		| reverse
+		| reduce .[] as $obs (
+			{count: 0, done: false};
+			if .done then .
+			elif (($obs.body // "") | contains($exact_marker)) then .count += 1
+			else .done = true
+			end
+		)
+		| .count
+	' <<<"$comments_json" 2>/dev/null
 	return $?
 }
 
@@ -1655,7 +1697,7 @@ terminal_blocker_fleet_hold_active() {
 	local fingerprint=""
 	local revision="" observations="" dashboard="" checkpoint="" existing='{}'
 	local original="$comments" falsified='' retry=''
-	fingerprint=$(_terminal_blocker_hash "v2:${_TBC_RUNNER_CAPABILITY}") || return 1
+	fingerprint=$(_terminal_blocker_hash "$_TBC_RUNNER_CAPABILITY_KEY") || return 1
 	# Avoid dependency/API work on issues without capability observations.
 	[[ "$comments" == *"blocker=${fingerprint}"* ]] || return 1
 	# The dispatch admission metadata deliberately omits body. Fetch the brief

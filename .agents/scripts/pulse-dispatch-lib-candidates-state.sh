@@ -276,6 +276,7 @@ _dispatch_filter_capability_cooled_candidates() {
 			fingerprint=$(_dispatch_capability_fingerprint "$updated" "$classes" "$config_fp") || continue
 			_dispatch_capability_cooldown_active "$issue" "$repo_slug" "$fingerprint" || continue
 			skipped="${skipped:+${skipped},}${issue}"
+			_dispatch_capability_note_exclusion "$repo_slug" "$issue"
 		done <<<"$rows"
 		if [[ -z "$skipped" ]] || ! filtered=$(jq -c --arg skipped "$skipped" \
 			'($skipped | split(",") | map(tonumber)) as $cooled | map(select((.number as $n | $cooled | index($n)) == null))' \
