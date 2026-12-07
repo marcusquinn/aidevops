@@ -12,7 +12,11 @@ _interactive_start_helper_cmd() {
 	local name="$1"
 	local resolved=""
 	if resolved=$(command -v "$name" 2>/dev/null) && [[ -n "$resolved" ]]; then
-		printf '%s' "$resolved"
+		if [[ "$resolved" == /* ]]; then
+			printf '%s' "$resolved"
+			return 0
+		fi
+		printf '%s' "$name"
 		return 0
 	fi
 	if [[ -x "${SCRIPT_DIR}/${name}" ]]; then

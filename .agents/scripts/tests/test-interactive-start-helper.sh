@@ -341,10 +341,16 @@ fi
 [[ ! -s "$call_log" ]] || fail "missing-context preflight invoked lifecycle helpers"
 
 # GH#41840: sibling helper scripts resolve via SCRIPT_DIR when not on PATH.
+isolated_tools="${test_root}/isolated-tools"
+mkdir -p "$isolated_tools"
+for required_tool in bash git python3; do
+	tool_bin=$(command -v "$required_tool" 2>/dev/null || true)
+	[[ -n "$tool_bin" ]] && ln -s "$tool_bin" "${isolated_tools}/${required_tool}"
+done
 : >"$call_log"
 (
 	cd "$canonical_root" || exit 1
-	PRE_EDIT_MODE=valid PATH="/usr/bin:/bin" \
+	PRE_EDIT_MODE=valid PATH="${isolated_tools}:/usr/bin:/bin" \
 		"${stub_dir}/interactive-start-helper.sh" --issue 41840 --repo owner/repo --task "minimal path fallback" </dev/null
 ) || fail "SCRIPT_DIR fallback failed when sibling helpers are absent from PATH"
 assert_log_line "claim cwd=${canonical_root} marker=1 args=claim 41840 owner/repo --implementing --defer-comment"
