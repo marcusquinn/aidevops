@@ -2,10 +2,16 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 
 import {execFileSync} from "node:child_process";
-import {existsSync, lstatSync, realpathSync, statSync} from "node:fs";
+import {existsSync, realpathSync, statSync} from "node:fs";
 import {homedir} from "node:os";
-import {isAbsolute, join, parse, relative, resolve, sep} from "node:path";
+import {isAbsolute, join, parse, resolve} from "node:path";
 
+import {
+  MAX_MEDIA_ROOTS,
+  hasSymlinkComponent,
+  isPathWithin,
+  validateMediaRootPath,
+} from "./team-interface-buzz-media-roots.mjs";
 import {readBoundedJson} from "./team-interface-common.mjs";
 import {resolveTrustedExecutable} from "./trusted-executable.mjs";
 
@@ -19,23 +25,6 @@ export class ProjectRootValidationError extends Error {
     this.name = "ProjectRootValidationError";
     this.code = code;
   }
-}
-
-function hasSymlinkComponent(filePath) {
-  const absolutePath = resolve(filePath);
-  const root = parse(absolutePath).root;
-  let current = root;
-  for (const part of absolutePath.slice(root.length).split(sep).filter(Boolean)) {
-    current = join(current, part);
-    if (lstatSync(current).isSymbolicLink()) return true;
-  }
-  return false;
-}
-
-function isPathWithin(base, candidate) {
-  const remainder = relative(base, candidate);
-  return remainder === ""
-    || (!isAbsolute(remainder) && remainder !== ".." && !remainder.startsWith(`..${sep}`));
 }
 
 function gitProjectMetadata(projectRoot) {
@@ -92,13 +81,31 @@ function rejectSensitiveProjectRoot(candidate, homeDirectory) {
   }
 }
 
-function isLinkedToRegisteredRoot(candidate, registeredRoots) {
+function validateEntryMediaRoots(mediaRoots, homeDirectory, registeredRoots) {
+  if (mediaRoots === undefined || mediaRoots === null) return [];
+  if (!Array.isArray(mediaRoots) || mediaRoots.length > MAX_MEDIA_ROOTS) {
+    throw new ProjectRootValidationError("unsafe_media_root", `buzz_media_roots must be an array of at most ${MAX_MEDIA_ROOTS} paths`);
+  }
+  return mediaRoots.map((entry) => {
+    const result = validateMediaRootPath(entry, homeDirectory, registeredRoots);
+    if (!result.ok) {
+      throw new ProjectRootValidationError("unsafe_media_root", result.message);
+    }
+    return result.canonical;
+  });
+}
+
+function findMatchingRegisteredEntry(candidate, entries, homeDirectory) {
+  const exact = entries.find((entry) => expandedRegisteredPath(entry?.path, homeDirectory) === candidate);
+  if (exact) return exact;
   const candidateGit = gitProjectMetadata(candidate);
-  if (!candidateGit) return false;
-  return registeredRoots.some((registeredRoot) => {
+  if (!candidateGit) return null;
+  return entries.find((entry) => {
+    const registeredRoot = expandedRegisteredPath(entry?.path, homeDirectory);
+    if (!registeredRoot) return false;
     const registeredGit = gitProjectMetadata(registeredRoot);
     return registeredGit?.commonDirectory === candidateGit.commonDirectory;
-  });
+  }) || null;
 }
 
 export function validateRegisteredProjectRoot({requestedDirectory, reposPath}) {
@@ -119,7 +126,9 @@ export function validateRegisteredProjectRoot({requestedDirectory, reposPath}) {
   const registeredRoots = repos.initialized_repos
     .map((entry) => expandedRegisteredPath(entry?.path, homeDirectory))
     .filter(Boolean);
-  if (registeredRoots.includes(candidate) || isLinkedToRegisteredRoot(candidate, registeredRoots)) {
+  const matchedEntry = findMatchingRegisteredEntry(candidate, repos.initialized_repos, homeDirectory);
+  if (matchedEntry) {
+    validateEntryMediaRoots(matchedEntry.buzz_media_roots, homeDirectory, registeredRoots);
     return candidate;
   }
   throw new ProjectRootValidationError("unsafe_path", "restricted conversation cwd is not a registered canonical project or linked worktree root");

@@ -445,6 +445,122 @@ test("remote interactive sessions read registered checkouts only (GH#40866)", as
   assert.deepEqual(await ask(remote, "bad-repos", "read", [`${repo}/src/*`]), { reply: "none", hook: "ask" });
 });
 
+test("remote interactive sessions allow read-only access to active project buzz_media_roots and Buzz media dir (GH#41975)", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "aidevops-permission-broker-media-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repoA = join(root, "Git", "project-a");
+  const repoB = join(root, "Git", "project-b");
+  const worktreeA = join(root, "Git", "_worktrees", "project-a-buzz");
+  const mediaA = join(root, "MediaA");
+  const mediaB = join(root, "MediaB");
+  const buzzMedia = join(root, "buzz-agent-media");
+  const outside = join(root, "outside");
+  const sshDir = join(root, ".ssh");
+  for (const dir of [
+    join(repoA, ".git", "worktrees", "project-a-buzz"),
+    join(repoB, ".git", "worktrees", "project-b-buzz"),
+    worktreeA,
+    join(mediaA, "refs"),
+    mediaB,
+    buzzMedia,
+    outside,
+    sshDir,
+  ]) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  const worktreeAGitMarker = join(worktreeA, ".git");
+  writeFileSync(worktreeAGitMarker, `gitdir: ${join(repoA, ".git", "worktrees", "project-a-buzz")}\n`);
+  writeFileSync(join(repoA, ".git", "worktrees", "project-a-buzz", "gitdir"), `${worktreeAGitMarker}\n`);
+  symlinkSync(outside, join(mediaA, "refs", "escape"));
+  const reposFile = join(root, "repos.json");
+  writeFileSync(reposFile, JSON.stringify({
+    initialized_repos: [
+      { path: `~${repoA.slice(root.length)}`, buzz_media_roots: [`~${mediaA.slice(root.length)}`, "~/.ssh"] },
+      { path: `~${repoB.slice(root.length)}`, buzz_media_roots: [`~${mediaB.slice(root.length)}`] },
+    ],
+  }), { mode: 0o600 });
+  const blockerLog = join(root, "blockers.jsonl");
+  const replies = [];
+  const broker = createPermissionBroker({
+    client: { postSessionIdPermissionsPermissionId: async (value) => replies.push(value) },
+    isHeadless: () => false,
+    isRemoteInteractive: () => true,
+    home: root,
+    reposFile,
+    projectRoot: worktreeA,
+    buzzMediaDir: buzzMedia,
+    blockerLogPath: blockerLog,
+  });
+  const ask = async (id, tool, patterns, target = "") => {
+    broker.recordToolCall({ tool, callID: id }, { args: target ? { filePath: target } : {} });
+    const before = replies.length;
+    await broker.handleEvent({ event: { type: "permission.asked", properties: {
+      id, sessionID: "remote-media", permission: "external_directory", patterns, tool: { callID: id },
+    } } });
+    const output = { status: "ask" };
+    broker.permissionAsk({ type: "external_directory", patterns, callID: id }, output);
+    return { reply: replies.length > before ? replies.at(-1).body.response : "none", hook: output.status };
+  };
+
+  for (const tool of ["read", "glob", "list"]) {
+    assert.deepEqual(await ask(`media-${tool}`, tool, [`${mediaA}/refs/*`]), { reply: "once", hook: "allow" });
+    assert.deepEqual(await ask(`buzz-${tool}`, tool, [`${buzzMedia}/*`]), { reply: "once", hook: "allow" });
+  }
+  assert.match(readFileSync(blockerLog, "utf8"), /permission_remote_media_read_allowed/);
+
+  for (const [id, tool, patterns, target] of [
+    ["write-media", "write", [`${mediaA}/refs/a.png`]],
+    ["bash-media", "bash", [`${mediaA}/refs/*`]],
+    ["grep-media", "grep", [`${mediaA}/*`]],
+    ["write-buzz-media", "write", [`${buzzMedia}/a.png`]],
+    ["other-project-media", "read", [`${mediaB}/*`]],
+    ["ssh-declared", "read", [`${sshDir}/*`]],
+    ["symlink-escape", "read", [`${mediaA}/refs/escape/*`]],
+    ["parent-escape", "read", [`${mediaA}/../outside/*`]],
+    ["dotenv-media", "read", [`${mediaA}/.env`]],
+  ]) {
+    assert.deepEqual(await ask(`deny-${id}`, tool, patterns, target), { reply: "none", hook: "ask" }, id);
+  }
+
+  // GH#41975 security regression: rewriting .git mid-session or forging a worktree
+  // without a matching back-pointer must never escalate to another project's media root.
+  writeFileSync(worktreeAGitMarker, `gitdir: ${join(repoB, ".git", "worktrees", "project-b-buzz")}\n`);
+  assert.deepEqual(await ask("mid-session-swap", "read", [`${mediaB}/*`]), { reply: "none", hook: "ask" });
+  const forgedBroker = createPermissionBroker({
+    client: { postSessionIdPermissionsPermissionId: async (value) => replies.push(value) },
+    isHeadless: () => false,
+    isRemoteInteractive: () => true,
+    home: root,
+    reposFile,
+    projectRoot: worktreeA,
+    buzzMediaDir: buzzMedia,
+    blockerLogPath: blockerLog,
+  });
+  forgedBroker.recordToolCall({ tool: "read", callID: "forged-git" }, { args: {} });
+  const forgedOut = { status: "ask" };
+  forgedBroker.permissionAsk({ type: "external_directory", patterns: [`${mediaB}/*`], callID: "forged-git" }, forgedOut);
+  assert.equal(forgedOut.status, "ask");
+
+  // Symlinked $HOME must still validate ~/MediaA against realHome.
+  const homeAlias = join(dirname(root), `${root.split("/").at(-1)}-home-link`);
+  symlinkSync(root, homeAlias, "dir");
+  t.after(() => rmSync(homeAlias, { force: true }));
+  const symlinkHomeBroker = createPermissionBroker({
+    client: { postSessionIdPermissionsPermissionId: async (value) => replies.push(value) },
+    isHeadless: () => false,
+    isRemoteInteractive: () => true,
+    home: homeAlias,
+    reposFile,
+    projectRoot: repoA,
+    buzzMediaDir: buzzMedia,
+    blockerLogPath: blockerLog,
+  });
+  symlinkHomeBroker.recordToolCall({ tool: "read", callID: "sym-home" }, { args: {} });
+  const symHomeOut = { status: "ask" };
+  symlinkHomeBroker.permissionAsk({ type: "external_directory", patterns: [`${mediaA}/refs/*`], callID: "sym-home" }, symHomeOut);
+  assert.equal(symHomeOut.status, "allow");
+});
+
 test("tool-output read approval failure falls back to capture and rejection", async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "aidevops-permission-broker-")));
   const dataHome = join(root, "xdg-data");

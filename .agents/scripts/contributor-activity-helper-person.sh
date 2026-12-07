@@ -187,6 +187,51 @@ print(','.join(sorted(logins)))
 #######################################
 # Query GitHub Search API for per-login stats
 #
+#######################################
+# Query all 4 person-stats counts for one login via a single GraphQL request.
+# Uses 0 REST Search API quota and 1 round-trip instead of 5 REST calls.
+#
+# Arguments:
+#   $1 - login
+#   $2 - repo slug (owner/repo)
+#   $3 - since_date (YYYY-MM-DD)
+# Output: tab-separated "issues_created\tprs_created\tprs_merged\tcommented_on"
+# Returns: 0 on valid GraphQL response, 1 to fall back to REST.
+#######################################
+_person_stats_query_login_graphql() {
+	local login="$1"
+	local slug="$2"
+	local since_date="$3"
+	[[ "${PERSON_STATS_USE_GRAPHQL:-1}" == "0" ]] && return 1
+	[[ "$login" =~ ^[A-Za-z0-9-]+$ ]] || return 1
+	[[ "$slug" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
+	[[ "$since_date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || return 1
+
+	local gql_query
+	gql_query="query { issuesCreated: search(query: \"author:${login} repo:${slug} type:issue created:>${since_date}\", type: ISSUE, first: 1) { issueCount } prsCreated: search(query: \"author:${login} repo:${slug} type:pr created:>${since_date}\", type: ISSUE, first: 1) { issueCount } prsMerged: search(query: \"author:${login} repo:${slug} type:pr is:merged merged:>${since_date}\", type: ISSUE, first: 1) { issueCount } commentedOn: search(query: \"commenter:${login} repo:${slug} updated:>${since_date}\", type: ISSUE, first: 1) { issueCount } }"
+
+	local raw="" parsed=""
+	raw=$(_person_stats_gh_api graphql -f "query=${gql_query}" 2>/dev/null) || return 1
+	parsed=$(printf '%s' "$raw" | jq -er '
+		select(((.errors // []) | length) == 0)
+		| .data
+		| [
+			.issuesCreated.issueCount,
+			.prsCreated.issueCount,
+			.prsMerged.issueCount,
+			.commentedOn.issueCount
+		]
+		| select(all(.[]; type == "number"))
+		| @tsv
+	' 2>/dev/null) || return 1
+
+	printf '%s\n' "$parsed"
+	return 0
+}
+
+#######################################
+# Query GitHub Search API for per-login contribution counts
+#
 # Arguments:
 #   $1 - comma-separated logins
 #   $2 - repo slug (owner/repo)
@@ -205,48 +250,51 @@ _person_stats_query_github() {
 	local IFS=','
 	local login
 	for login in $logins_csv; do
-		# Check search API rate limit before each batch of 4 queries per user
-		local remaining
-		local remaining_rc=0
-		remaining=$(_person_stats_gh_api rate_limit --jq '.resources.search.remaining' 2>/dev/null) || remaining_rc=$?
-		if [[ "$remaining_rc" -eq 124 ]]; then
-			echo "GitHub rate-limit probe timed out after $(_person_stats_gh_api_timeout)s, returning partial results" >&2
-			_ps_partial=true
-			break
+		local issues_created=0 prs_created=0 prs_merged=0 commented_on=0
+		local gql_counts=""
+		if gql_counts=$(_person_stats_query_login_graphql "$login" "$slug" "$since_date"); then
+			IFS=$'\t' read -r issues_created prs_created prs_merged commented_on <<<"$gql_counts"
+			IFS=','
+		else
+			# Fallback to REST Search API: check budget before 4 queries per user
+			local remaining
+			local remaining_rc=0
+			remaining=$(_person_stats_gh_api rate_limit --jq '.resources.search.remaining' 2>/dev/null) || remaining_rc=$?
+			if [[ "$remaining_rc" -eq 124 ]]; then
+				echo "GitHub rate-limit probe timed out after $(_person_stats_gh_api_timeout)s, returning partial results" >&2
+				_ps_partial=true
+				break
+			fi
+			[[ "$remaining" =~ ^[0-9]+$ ]] || remaining=30
+			if [[ "$remaining" -lt 5 ]]; then
+				# t1429: bail out with partial results instead of sleeping.
+				# The old code slept until reset, creating an infinite blocking
+				# loop when multiple users x repos exhausted the 30 req/min budget.
+				echo "Rate limit exhausted (${remaining} remaining), returning partial results" >&2
+				_ps_partial=true
+				break
+			fi
+
+			# Issues created by this user in this repo since the date
+			local issues_created_rc=0
+			issues_created=$(_person_stats_query_count "issues-created" "search/issues?q=author:${login}+repo:${slug}+type:issue+created:>${since_date}&per_page=1") || issues_created_rc=$?
+			[[ "$issues_created_rc" -ne 0 ]] && _ps_partial=true
+
+			# PRs created
+			local prs_created_rc=0
+			prs_created=$(_person_stats_query_count "prs-created" "search/issues?q=author:${login}+repo:${slug}+type:pr+created:>${since_date}&per_page=1") || prs_created_rc=$?
+			[[ "$prs_created_rc" -ne 0 ]] && _ps_partial=true
+
+			# PRs merged
+			local prs_merged_rc=0
+			prs_merged=$(_person_stats_query_count "prs-merged" "search/issues?q=author:${login}+repo:${slug}+type:pr+is:merged+merged:>${since_date}&per_page=1") || prs_merged_rc=$?
+			[[ "$prs_merged_rc" -ne 0 ]] && _ps_partial=true
+
+			# Issues/PRs commented on (commenter: qualifier counts unique issues, not comments)
+			local commented_on_rc=0
+			commented_on=$(_person_stats_query_count "commented-on" "search/issues?q=commenter:${login}+repo:${slug}+updated:>${since_date}&per_page=1") || commented_on_rc=$?
+			[[ "$commented_on_rc" -ne 0 ]] && _ps_partial=true
 		fi
-		[[ "$remaining" =~ ^[0-9]+$ ]] || remaining=30
-		if [[ "$remaining" -lt 5 ]]; then
-			# t1429: bail out with partial results instead of sleeping.
-			# The old code slept until reset, creating an infinite blocking
-			# loop when multiple users x repos exhausted the 30 req/min budget.
-			echo "Rate limit exhausted (${remaining} remaining), returning partial results" >&2
-			_ps_partial=true
-			break
-		fi
-
-		# Issues created by this user in this repo since the date
-		local issues_created
-		local issues_created_rc=0
-		issues_created=$(_person_stats_query_count "issues-created" "search/issues?q=author:${login}+repo:${slug}+type:issue+created:>${since_date}&per_page=1") || issues_created_rc=$?
-		[[ "$issues_created_rc" -ne 0 ]] && _ps_partial=true
-
-		# PRs created
-		local prs_created
-		local prs_created_rc=0
-		prs_created=$(_person_stats_query_count "prs-created" "search/issues?q=author:${login}+repo:${slug}+type:pr+created:>${since_date}&per_page=1") || prs_created_rc=$?
-		[[ "$prs_created_rc" -ne 0 ]] && _ps_partial=true
-
-		# PRs merged
-		local prs_merged
-		local prs_merged_rc=0
-		prs_merged=$(_person_stats_query_count "prs-merged" "search/issues?q=author:${login}+repo:${slug}+type:pr+is:merged+merged:>${since_date}&per_page=1") || prs_merged_rc=$?
-		[[ "$prs_merged_rc" -ne 0 ]] && _ps_partial=true
-
-		# Issues/PRs commented on (commenter: qualifier counts unique issues, not comments)
-		local commented_on
-		local commented_on_rc=0
-		commented_on=$(_person_stats_query_count "commented-on" "search/issues?q=commenter:${login}+repo:${slug}+updated:>${since_date}&per_page=1") || commented_on_rc=$?
-		[[ "$commented_on_rc" -ne 0 ]] && _ps_partial=true
 
 		if [[ "$first" == "true" ]]; then
 			first=false
@@ -323,6 +371,63 @@ else:
 }
 
 #######################################
+# Persist per-repo person-stats JSON cache for cross-repo aggregation reuse.
+#######################################
+_person_stats_write_json_cache() {
+	local slug="$1"
+	local period="$2"
+	local results_json="$3"
+	local is_partial="$4"
+	local cache_dir="${PERSON_STATS_JSON_CACHE_DIR:-}"
+	[[ -n "$cache_dir" && -n "$slug" ]] || return 0
+	mkdir -p "$cache_dir" 2>/dev/null || return 0
+	local slug_safe="${slug//\//-}"
+	local target="${cache_dir}/person-stats-cache-${slug_safe}.json"
+	local tmp_file="${target}.tmp.$$"
+	local partial_bool=false
+	[[ "$is_partial" == true ]] && partial_bool=true
+	if jq -cn --arg period "$period" --argjson data "$results_json" --argjson partial "$partial_bool" \
+		'{period:$period, data:$data, partial:$partial}' >"$tmp_file" 2>/dev/null; then
+		mv -f "$tmp_file" "$target" 2>/dev/null || rm -f "$tmp_file"
+	else
+		rm -f "$tmp_file"
+	fi
+	return 0
+}
+
+#######################################
+# Read fresh per-repo person-stats JSON cache if available and matching period.
+# Returns 0 with JSON payload on stdout when fresh; 1 otherwise.
+#######################################
+_person_stats_read_fresh_json_cache() {
+	local slug="$1"
+	local period="$2"
+	local cache_dir="${PERSON_STATS_JSON_CACHE_DIR:-}"
+	[[ -n "$cache_dir" && -n "$slug" ]] || return 1
+	local slug_safe="${slug//\//-}"
+	local cache_file="${cache_dir}/person-stats-cache-${slug_safe}.json"
+	[[ -s "$cache_file" ]] || return 1
+	local max_age="${PERSON_STATS_JSON_CACHE_MAX_AGE:-21600}"
+	[[ "$max_age" =~ ^[0-9]+$ ]] || max_age=21600
+	python3 - "$cache_file" "$period" "$max_age" <<'PY' 2>/dev/null
+import json
+import os
+import sys
+import time
+
+path, period, max_age = sys.argv[1], sys.argv[2], int(sys.argv[3])
+if (time.time() - os.path.getmtime(path)) > max_age:
+    sys.exit(1)
+with open(path, encoding='utf-8') as fh:
+    obj = json.load(fh)
+if not isinstance(obj, dict) or obj.get('period') != period or not isinstance(obj.get('data'), list):
+    sys.exit(1)
+print(json.dumps({'data': obj['data'], 'partial': bool(obj.get('partial', False))}))
+PY
+	return $?
+}
+
+#######################################
 # Per-person GitHub output stats
 #
 # Queries GitHub Search API for each contributor's issues, PRs, and comments.
@@ -386,6 +491,9 @@ person_stats() {
 	fi
 
 	if [[ -z "$logins_csv" ]]; then
+		if [[ -z "$logins_override" ]]; then
+			_person_stats_write_json_cache "$slug" "$period" '[]' false
+		fi
 		if [[ "$format" == "json" ]]; then
 			printf '%s\n' '{"data":[],"partial":false}'
 		else
@@ -394,16 +502,17 @@ person_stats() {
 		return 0
 	fi
 
-	# Query GitHub Search API for each login.
-	# Rate limit: 30 requests/min for search API. With 4 queries per user,
-	# we can handle ~7 users per minute. If budget is exhausted, bail out
-	# with partial results instead of blocking (t1429).
+	# Query GitHub Search API for each login (GraphQL 4-in-1 with REST fallback).
 	local results_json partial_flag ps_stderr
 	ps_stderr=$(mktemp)
 	results_json=$(_person_stats_query_github "$logins_csv" "$slug" "$since_date" 2>"$ps_stderr") || true
 	partial_flag=$(grep '^PARTIAL=' "$ps_stderr" 2>/dev/null | sed 's/PARTIAL=//' || echo "false")
 	cat "$ps_stderr" >&2 2>/dev/null || true
 	rm -f "$ps_stderr"
+
+	if [[ -z "$logins_override" ]]; then
+		_person_stats_write_json_cache "$slug" "$period" "$results_json" "$partial_flag"
+	fi
 
 	_person_stats_format_output "$results_json" "$format" "$period" "$partial_flag"
 
@@ -443,18 +552,34 @@ _cross_repo_person_stats_collect_json() {
 			any_partial=true
 			continue
 		fi
-		local repo_json
+		local repo_json=""
 		local repo_rc=0
-		local -a extra_args=()
-		if [[ -n "$logins_override" ]]; then
-			extra_args+=(--logins "$logins_override")
+		local used_cache=false
+		if [[ -n "${PERSON_STATS_JSON_CACHE_DIR:-}" && -z "$logins_override" ]]; then
+			local rp_slug=""
+			rp_slug=$(_person_stats_get_slug "$rp" 2>/dev/null || true)
+			if [[ -n "$rp_slug" ]] && repo_json=$(_person_stats_read_fresh_json_cache "$rp_slug" "$period"); then
+				used_cache=true
+				if printf '%s' "$repo_json" | jq -e '.partial == true' >/dev/null 2>&1; then
+					any_partial=true
+				fi
+			elif [[ "${PERSON_STATS_CACHE_ONLY:-0}" == "1" ]]; then
+				any_partial=true
+				continue
+			fi
 		fi
-		repo_json=$(PERSON_STATS_MODE=cross-repo person_stats "$rp" --period "$period" --format json ${extra_args[@]+"${extra_args[@]}"}) || repo_rc=$?
-		if [[ "$repo_rc" -eq "$EX_PARTIAL" ]]; then
-			any_partial=true
-		elif [[ "$repo_rc" -ne 0 ]]; then
-			any_partial=true
-			repo_json='{"data":[],"partial":false}'
+		if [[ "$used_cache" != "true" ]]; then
+			local -a extra_args=()
+			if [[ -n "$logins_override" ]]; then
+				extra_args+=(--logins "$logins_override")
+			fi
+			repo_json=$(PERSON_STATS_MODE=cross-repo person_stats "$rp" --period "$period" --format json ${extra_args[@]+"${extra_args[@]}"}) || repo_rc=$?
+			if [[ "$repo_rc" -eq "$EX_PARTIAL" ]]; then
+				any_partial=true
+			elif [[ "$repo_rc" -ne 0 ]]; then
+				any_partial=true
+				repo_json='{"data":[],"partial":false}'
+			fi
 		fi
 		# person_stats --format json returns {"data": [...], "partial": bool}.
 		# Extract the .data array for aggregation.

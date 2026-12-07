@@ -539,7 +539,12 @@ export async function AidevopsPlugin({ directory, client }) {
     log: qualityLog,
   });
   const remoteInteractive = isRemoteInteractiveConversation(conversation);
-  const permissionBroker = createPermissionBroker({ client, isHeadless, isRemoteInteractive: () => remoteInteractive });
+  const permissionBroker = createPermissionBroker({
+    client,
+    isHeadless,
+    isRemoteInteractive: () => remoteInteractive,
+    projectRoot: directory,
+  });
   const playwriterSelectionGuard = createPlaywriterSelectionGuard({ client, isHeadless, log: qualityLog });
   const compactionContinuation = createCompactionAutoContinueGuard(client, { qualityLog });
   // GH#37997: stop and rerun compaction summaries that loop on repeated text;

@@ -23,6 +23,7 @@ from _team_interface_buzz_runtime_install import (
     install_payload,
 )
 from _team_interface_buzz_default_project import aidevops_project_root
+from _team_interface_buzz_media_io import project_root_validation_error
 from _team_interface_buzz_runtime_io import RuntimeError, atomic_write, canonical_payload
 from _team_interface_buzz_runtime_prepare import prepare_desktop_runtime, prepare_runtime
 from _team_interface_buzz_runtime_prune import (
@@ -128,7 +129,7 @@ def registered_project_root(requested, repos_path):
         timeout=VALIDATION_TIMEOUT_SECONDS,
     )
     if result.returncode != 0 or not result.stdout.strip():
-        raise RuntimeError("project root is not a registered canonical repository or linked worktree")
+        raise RuntimeError(project_root_validation_error(result.stderr))
     return Path(result.stdout.strip())
 
 

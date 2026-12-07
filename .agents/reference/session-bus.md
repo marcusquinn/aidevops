@@ -262,9 +262,18 @@ They are advisory: GitHub stays the record and decides ownership.
   comment IDs and times plus the `gh issue|pr view N --repo R --comments`
   read. Titles and comment bodies are never copied. It never wakes a session.
   Items that do not fit, a failed send or a deferred read keep their state and
-  go in a later pass. An item GitHub reports as not found is reported once and
-  then no longer read.
-- **Cost:** shares the relay interval and budget gate. One stable-URL
+  go in a later pass. Failed sends (for example an idle session at the
+  50-message inbox cap) back off exponentially per subscriber
+  (`WORKER_BUS_RELAY_SEND_BACKOFF_BASE`, default 300 s, up to
+  `WORKER_BUS_RELAY_SEND_BACKOFF_MAX`, default 3600 s) so undeliverable
+  subscribers do not burn GitHub reads every pass; backoff clears on the next
+  successful send or when the subscriber's watches end. An item GitHub reports
+  as not found, or a merged PR once its merge has been reported, is no longer
+  read.
+- **Cost:** shares the relay interval and budget gate. Open watches poll every
+  `WORKER_BUS_RELAY_MIN_INTERVAL` (default 120 s); already-closed issue watches
+  slow-poll every `WORKER_BUS_RELAY_CLOSED_INTERVAL` (default 3600 s) to keep
+  reopen detection without burning the 60 s pass budget. One stable-URL
   issue read (`repos/{repo}/issues/{n}`, a free `304` when unchanged) per due
   watch and, only when a comment count rose, up to 3 comment pages (100 each) since
   the previous check.

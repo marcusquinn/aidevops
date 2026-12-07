@@ -15,6 +15,7 @@ from typing import Callable
 
 # Rebuild aggregates folded before cross-chunk message ordering was tracked.
 STATE_VERSION = 2
+STALE_TEMP_AGE_S = 3600
 
 
 @dataclass
@@ -27,6 +28,8 @@ class Scan:
     checkpoint: Callable[[], None]
     # Failure reasons of session sources this run could not read.
     failures: set = field(default_factory=set)
+    # Sources that did not reach their head during this run (for diagnostics).
+    incomplete_sources: list = field(default_factory=list)
 
     def expired(self):
         return time.monotonic() > self.deadline
@@ -48,10 +51,29 @@ def load_state(path):
     return loaded
 
 
+def cleanup_stale_temps(target):
+    """Remove orphaned temp files left behind by interrupted state writes."""
+    prefix = f".{target.name}."
+    cutoff = time.time() - STALE_TEMP_AGE_S
+    try:
+        entries = list(target.parent.iterdir())
+    except OSError:
+        return
+    for candidate in entries:
+        if not candidate.name.startswith(prefix) or candidate.is_symlink():
+            continue
+        try:
+            if candidate.lstat().st_mtime < cutoff:
+                candidate.unlink()
+        except OSError:
+            continue
+
+
 def save_state(path, state):
     target = Path(path)
     if target.is_symlink() or not target.parent.is_dir():
         raise OSError("session-time state path is not a safe regular-file target")
+    cleanup_stale_temps(target)
     handle, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
     try:
         os.fchmod(handle, 0o600)
@@ -66,6 +88,12 @@ def save_state(path, state):
 def file_identity(db_path):
     stat = db_path.stat()
     return [stat.st_size, stat.st_mtime_ns]
+
+
+def file_meta(db_path):
+    """Return ([size, mtime_ns], inode) for archive identity and append checks."""
+    stat = db_path.stat()
+    return [stat.st_size, stat.st_mtime_ns], stat.st_ino
 
 
 def _bucket_snapshot_rows(sessions_all, obs_all, roots):

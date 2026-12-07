@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import sys
 import tempfile
 import time
@@ -116,6 +117,8 @@ def aggregate_periods(periods, context, completed_days=False):
         elif not context.get("complete", True):
             # Partial first build: callers keep previously published data.
             result[period]["status"] = "incomplete"
+            if context.get("incomplete_sources"):
+                result[period]["incomplete_sources"] = context["incomplete_sources"]
     return result
 
 
@@ -148,7 +151,12 @@ def write_cache(cache_file, payloads):
             os.unlink(temporary)
 
 
+def _handle_sigterm(_signum, _frame):
+    raise SystemExit(143)
+
+
 def main():
+    signal.signal(signal.SIGTERM, _handle_sigterm)
     args = parser().parse_args()
     if args.all_dirs and args.repo:
         raise SystemExit("--all-dirs cannot be combined with --repo")
@@ -165,6 +173,7 @@ def main():
             "source_ok": population["session_ok"][root] or population["obs_ok"],
             "skipped": population["skipped"][root] + population["obs_skipped"][root],
             "complete": population["complete"],
+            "incomplete_sources": population.get("incomplete_sources", []),
             "session_failure": population.get("session_failure"),
         }
         result = aggregate_periods(periods, context, args.period == "profile")

@@ -389,6 +389,28 @@ printf 'id\tnote\n1\tafter HB 1466 (2025 session), amended\n' >"${YAML_REPO}/dat
 tsv_risk=$(cd "$YAML_REPO" && _derive_runtime_risk "" "data/table.tsv" "Edit data table" "$tsv_base" "WORKTREE")
 assert_contains "TSV session prose is Low" "<$tsv_risk>" "<Low>"
 
+# GH#41913: prose values in locale message catalogs are not Critical; catalog
+# keys with critical words, non-string values and code files stay Critical.
+mkdir -p "${YAML_REPO}/src/i18n/en"
+printf '{\n  "collect_body": "We collect data."\n}\n' >"${YAML_REPO}/src/i18n/en/common.json"
+printf 'const a = 1;\n' >"${YAML_REPO}/src/i18n/en/copy.js"
+"$TEST_NATIVE_GIT" -C "$YAML_REPO" add -A
+"$TEST_NATIVE_GIT" -C "$YAML_REPO" -c commit.gpgSign=false commit -qm "fixture: catalog base"
+catalog_base=$("$TEST_NATIVE_GIT" -C "$YAML_REPO" rev-parse HEAD)
+printf '{\n  "collect_body": "We collect payment details and credentials for billing."\n}\n' >"${YAML_REPO}/src/i18n/en/common.json"
+catalog_risk=$(cd "$YAML_REPO" && _derive_runtime_risk "" "src/i18n/en/common.json" "Edit privacy copy" "$catalog_base" "WORKTREE")
+assert_contains "catalog prose with payment/credentials is Medium" "<$catalog_risk>" "<Medium>"
+catalog_critical_lines=('  "auth.token": "Use this secret token value"' '  "payment": { "title": "Pay" }' '  "auth": "token"'
+	'  "collect_body": "Pay" + payment' '  "collect_body": payment')
+for catalog_line in "${catalog_critical_lines[@]}"; do
+	printf '{\n%s\n}\n' "$catalog_line" >"${YAML_REPO}/src/i18n/en/common.json"
+	catalog_risk=$(cd "$YAML_REPO" && _derive_runtime_risk "" "src/i18n/en/common.json" "Edit privacy copy" "$catalog_base" "WORKTREE")
+	assert_contains "catalog key/non-prose stays Critical: ${catalog_line}" "<$catalog_risk>" "<Critical>"
+done
+printf 'const a = "We collect payment details and credentials";\n' >"${YAML_REPO}/src/i18n/en/copy.js"
+catalog_code_risk=$(cd "$YAML_REPO" && _derive_runtime_risk "" "src/i18n/en/copy.js" "Edit privacy copy" "$catalog_base" "WORKTREE")
+assert_contains "payment words in code outside catalogs stay Critical" "<$catalog_code_risk>" "<Critical>"
+
 # GH#35709: runtime-owned leftovers must match product staging exclusions.
 RUNTIME_STATE_REPO="${TEST_ROOT}/runtime-state-repo"
 mkdir -p "${RUNTIME_STATE_REPO}/todo/x" "${RUNTIME_STATE_REPO}/.agents/loop-state/nested"

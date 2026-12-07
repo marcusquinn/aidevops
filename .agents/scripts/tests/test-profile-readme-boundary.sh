@@ -416,6 +416,8 @@ _run_boundary_unit_cases() {
 	teardown
 	test_incomplete_session_time_keeps_published_work_section
 	teardown
+	test_opencode_usage_upper_bound_and_incomplete_warning
+	teardown
 	return 0
 }
 

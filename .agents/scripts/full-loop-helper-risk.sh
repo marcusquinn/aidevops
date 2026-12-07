@@ -487,6 +487,10 @@ _runtime_diff_has_critical_pattern() {
 		+* | -*) content="${line:1}" ;;
 		*) continue ;;
 		esac
+		if _runtime_path_is_message_catalog "$current_path" &&
+			_runtime_json_line_is_catalog_prose "$content"; then
+			continue
+		fi
 		_runtime_context_has_non_session_critical_pattern "$content" && return 0
 		if _runtime_context_has_session_pattern "$content"; then
 			executable_context=$(_runtime_line_without_complete_literals "$content") || return 0
@@ -539,6 +543,34 @@ _runtime_yaml_line_is_session_prose() {
 	\"* | \'*) ;;
 	*) value="${value%%[[:space:]]#*}" ;;
 	esac
+	[[ "$value" =~ [^[:space:]][[:space:]]+[^[:space:]] ]] && return 0
+	return 1
+}
+
+# Locale message catalogs (i18n/locales/translations JSON) hold user-facing copy.
+# Not added to _runtime_path_is_low: keys can wire behaviour, so only complete
+# `"key": "multi-word prose"` lines are relaxed (see the line helper below).
+_runtime_path_is_message_catalog() {
+	local path="$1"
+	case "$path" in
+	i18n/*.json | */i18n/*.json | locales/*.json | */locales/*.json | translations/*.json | */translations/*.json) return 0 ;;
+	esac
+	return 1
+}
+
+# A catalog line `"key": "multi-word string"[,]` is prose, not a risk signal, when
+# the key itself carries no critical word. Keys are split on `_ . -` so
+# `auth_token` and `payment.title` stay Critical. Non-string values, single-token
+# values, objects and arrays stay fail-closed.
+_runtime_json_line_is_catalog_prose() {
+	local content="$1"
+	local line_re='^[[:space:]]*"([^"\\]+)"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)"[[:space:]]*,?[[:space:]]*$'
+	local key="" value=""
+	[[ "$content" =~ $line_re ]] || return 1
+	key="${BASH_REMATCH[1]}"
+	value="${BASH_REMATCH[2]}"
+	key="${key//[_.-]/ }"
+	_runtime_context_has_critical_pattern "$key" && return 1
 	[[ "$value" =~ [^[:space:]][[:space:]]+[^[:space:]] ]] && return 0
 	return 1
 }
