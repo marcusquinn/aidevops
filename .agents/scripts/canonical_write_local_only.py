@@ -14,12 +14,14 @@ from typing import Any
 
 from canonical_branch_policy import _entry_matches_repo, _registered_config_path
 
-LOCAL_ONLY_ACTION = "use_approval_gated_write_then_commit_local_only"
+LOCAL_ONLY_ACTION = "use_approval_gated_write_then_audited_local_recovery"
 LOCAL_ONLY_REASON_SUFFIX = (
     "; this repository is registered local_only (no remote, so no PR route): "
-    "make the edit through the approval-prompted write path, then commit it "
-    "so a recovery point exists. Never update the canonical branch ref "
-    "directly from an interactive session"
+    "make the edit through the approval-prompted write path, then preserve a "
+    "durable recovery point with the audited helper "
+    "`dirty-worktree-backup-helper.sh backup --repo <canonical-checkout>`. "
+    "Never run git commit in the canonical checkout or update the canonical "
+    "branch ref directly from an interactive session"
 )
 _DEFAULT_ACTION = "create_or_use_linked_worktree"
 
@@ -38,6 +40,8 @@ def is_local_only_repository(repo_root: str) -> bool:
     except (OSError, ValueError):
         return False
     entries = payload.get("initialized_repos", []) if isinstance(payload, dict) else []
+    if not isinstance(entries, list):
+        return False
     return any(
         isinstance(entry, dict)
         and entry.get("local_only") is True

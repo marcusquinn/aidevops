@@ -141,10 +141,28 @@ class CanonicalWritePolicyTests(unittest.TestCase):
         self.assertIn("local_only", reason)
         self.assertIn("approval-prompted", reason)
         self.assertIn(
-            "ACTION_REQUIRED=use_approval_gated_write_then_commit_local_only",
+            "ACTION_REQUIRED=use_approval_gated_write_then_audited_local_recovery",
             reason,
         )
+        self.assertIn("dirty-worktree-backup-helper.sh", reason)
+        self.assertNotIn("then commit it", reason)
         self.assertNotIn("create_or_use_linked_worktree", reason)
+
+    def test_null_initialized_repos_falls_back_to_standard_denial(self):
+        registry = self.root / "repos.json"
+        registry.write_text(
+            json.dumps({"initialized_repos": None}), encoding="utf-8"
+        )
+        patcher = mock.patch.dict(
+            "os.environ", {"AIDEVOPS_REPOS_CONFIG": str(registry)}
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        denial = self._check(self.repo, self.repo / "TODO.md")
+        self.assertIsNotNone(denial)
+        reason = denial["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("read-only session mirrors", reason)
+        self.assertIn("ACTION_REQUIRED=create_or_use_linked_worktree", reason)
 
     def test_registered_repo_with_remote_keeps_worktree_guidance(self):
         self._register()

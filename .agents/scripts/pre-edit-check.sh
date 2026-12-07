@@ -1002,8 +1002,16 @@ if [[ "$worktree_classification" == "canonical" ]]; then
 	[[ "$LOOP_MODE" == "true" ]] && _handle_loop_mode_on_protected "$current_branch"
 	echo -e "${RED}BLOCKED${NC}: canonical checkouts are read-only session mirrors"
 	echo "CANONICAL_WORKTREE=true"
-	echo "$ACTION_LINKED_WORKTREE_REQUIRED"
-	echo "HINT: create a safe linked worktree; use canonical-recovery-helper.sh only for audited mirror synchronization"
+	canonical_action=""
+	canonical_action=$(python3 "$canonical_policy_helper" check-write --cwd "$PWD" \
+		--path "$PWD" --field action 2>/dev/null) || canonical_action=""
+	if [[ "$canonical_action" == "use_approval_gated_write_then_audited_local_recovery" ]]; then
+		echo "ACTION_REQUIRED=$canonical_action"
+		echo "HINT: this repository is registered local_only (no remote, so no PR route); make the edit through the approval-prompted write path, then preserve a recovery point with dirty-worktree-backup-helper.sh backup; never run git commit in the canonical checkout or update the canonical branch ref directly from an interactive session"
+	else
+		echo "$ACTION_LINKED_WORKTREE_REQUIRED"
+		echo "HINT: create a safe linked worktree; use canonical-recovery-helper.sh only for audited mirror synchronization"
+	fi
 	if [[ ! -t 0 ]] || [[ "${FULL_LOOP_HEADLESS:-false}" == "true" ]]; then
 		exit 2
 	fi
