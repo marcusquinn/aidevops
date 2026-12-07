@@ -144,9 +144,13 @@ Handled by cross-session memory and pulse supervisor outcome observation (Step 2
 
 Graduate live, unsuperseded local memories only after an independently verified `test_passed`, `pr_merged`, `operational_verified`, or `verified_reuse` outcome. The outcome command requires verifier identity, a same-observation `test_result`, `pull_request`, `operation`, or `review` source, and verification provenance; the original learning source and self assertions do not qualify. Access count ranks eligible candidates but never qualifies one. Promotion also requires an allowed privacy classification, consent that is not denied, and no later rejection/correction/privacy escape. Generated destination blocks have exact begin/end markers: revocation removes only that block, and correction additionally records a `corrects` relation while retaining audit evidence.
 
+## Tags
+
+Every stored memory carries at least one tag. Explicit `--tags` wins; otherwise `store` derives a default tag from the project basename (lowercased, tag-safe characters) or `general` when no project is known. The derived tag is indexed by FTS, so recalling a project name can surface its memories. Memories written before default tagging are repaired by `memory-helper.sh backfill-tags [--dry-run]`, which applies the same derivation to rows whose `tags` is empty or whitespace-only. The audit pulse runs that backfill as Phase 3 before the opportunity scan, so untagged-memory debt converges instead of refiling.
+
 ## Memory Audit Pulse
 
-Phase 9 of supervisor pulse cycle (self-throttled to once per 24h). Phases: Dedup → Prune → Graduate → Consolidate → Scan → File opportunities → Report. Commands: `memory-audit-pulse.sh run [--force|--dry-run]`, `memory-audit-pulse.sh status`.
+Phase 9 of supervisor pulse cycle (self-throttled to once per 24h). Phases: Dedup → Prune → Tag backfill → Graduate → Consolidate → Scan → File opportunities → Report. Commands: `memory-audit-pulse.sh run [--force|--dry-run]`, `memory-audit-pulse.sh status`.
 
 The opportunity scan is actionable in live mode: repeated failures, popular low-confidence memories, untagged-memory debt, superseded-memory cleanup, high growth, and session-metadata noise are converted into worker-ready tasks through `claim-task-id.sh`. Dry-run is report-only and records `would-file` actions without creating issues. Duplicate suppression uses source-detail fingerprints in `~/.aidevops/.agent-workspace/work/memory-audit/opportunity-state.tsv`, so the same opportunity is not filed every 24h. Inspect `last-opportunity-details.txt`, `last-opportunity-actions.txt`, `opportunity-state.tsv`, and `audit-*.txt` in that directory to see what was found, filed, skipped, or failed.
 
@@ -217,6 +221,7 @@ memory-helper.sh stats
 memory-helper.sh validate
 memory-helper.sh dedup --dry-run && memory-helper.sh dedup
 memory-helper.sh dedup --exact-only
+memory-helper.sh backfill-tags --dry-run && memory-helper.sh backfill-tags
 memory-helper.sh prune --older-than-days 60 --dry-run
 memory-helper.sh prune --older-than-days 60
 memory-helper.sh prune --older-than-days 180 --include-accessed

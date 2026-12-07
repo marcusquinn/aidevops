@@ -20,10 +20,11 @@
 # Phases:
 #   1. Deduplication — remove exact and near-duplicate memories
 #   2. Pruning — remove stale entries (>90 days, never accessed)
-#   3. Graduation — promote high-value memories to shared docs
-#   4. Consolidation — cross-memory insight generation via LLM (t1413)
-#   5. Opportunity scan — identify self-improvement patterns
-#   6. Report — summary of actions taken
+#   3. Tag backfill — assign default project tags to untagged memories
+#   4. Graduation — promote high-value memories to shared docs
+#   5. Consolidation — cross-memory insight generation via LLM (t1413)
+#   6. Opportunity scan — identify self-improvement patterns
+#   7. Report — summary of actions taken
 #
 # Author: AI DevOps Framework
 # Version: 1.2.0
@@ -172,13 +173,71 @@ phase_prune() {
 }
 
 #######################################
-# Phase 3: Graduation
+# Phase 3: Tag backfill
+# Assigns default project tags to memories stored before default tagging
+# (GH#41872). Deterministic and idempotent; dry-run only counts the debt.
+#######################################
+phase_backfill_tags() {
+	local dry_run="$1"
+	local quiet="$2"
+
+	[[ "$quiet" != "true" ]] && log_info "Phase 3: Backfilling memory tags..."
+
+	if [[ ! -f "$MEMORY_DB" ]]; then
+		echo "0"
+		return 0
+	fi
+
+	local backfill_args=("backfill-tags")
+	[[ "$dry_run" == "true" ]] && backfill_args+=("--dry-run")
+
+	local output
+	local backfill_status=0
+	output=$("${SCRIPT_DIR}/memory-helper.sh" "${backfill_args[@]}" 2>&1) || backfill_status=$?
+
+	if [[ "$backfill_status" -ne 0 ]]; then
+		log_error "Tag backfill phase failed (exit $backfill_status)"
+		printf '%s\n' "$output" >&2
+		return 1
+	fi
+
+	local tagged=0
+	if [[ "$output" =~ Backfilled[[:space:]]+([0-9]+)[[:space:]]+memories ]]; then
+		tagged="${BASH_REMATCH[1]}"
+	elif [[ "$output" =~ Would[[:space:]]+backfill[[:space:]]+([0-9]+)[[:space:]]+memories ]]; then
+		tagged="${BASH_REMATCH[1]}"
+	elif [[ "$output" =~ No[[:space:]]+untagged[[:space:]]+memories ]]; then
+		tagged=0
+	else
+		log_error "Unable to parse tag backfill count from memory-helper.sh output"
+		printf '%s\n' "$output" >&2
+		return 1
+	fi
+
+	[[ "$quiet" != "true" ]] && {
+		if [[ "$tagged" -gt 0 ]]; then
+			if [[ "$dry_run" == "true" ]]; then
+				log_info "Tags: would backfill $tagged memories"
+			else
+				log_success "Tags: backfilled $tagged memories"
+			fi
+		else
+			log_success "Tags: no untagged memories"
+		fi
+	}
+
+	echo "$tagged"
+	return 0
+}
+
+#######################################
+# Phase 4: Graduation
 #######################################
 phase_graduate() {
 	local dry_run="$1"
 	local quiet="$2"
 
-	[[ "$quiet" != "true" ]] && log_info "Phase 3: Graduating high-value memories..."
+	[[ "$quiet" != "true" ]] && log_info "Phase 4: Graduating high-value memories..."
 
 	local graduate_script="${SCRIPT_DIR}/memory-graduate-helper.sh"
 
@@ -219,7 +278,7 @@ phase_graduate() {
 }
 
 # =============================================================================
-# Phase 4 helpers: Consolidation
+# Phase 5 helpers: Consolidation
 # =============================================================================
 
 #######################################
@@ -455,7 +514,7 @@ except (json.JSONDecodeError, TypeError) as e:
 }
 
 #######################################
-# Phase 4: Consolidation (cross-memory insight generation)
+# Phase 5: Consolidation (cross-memory insight generation)
 # Uses a cheap LLM call (haiku) to find connections between
 # unconsolidated memories and generate synthesized insights.
 # Inspired by Google's always-on-memory-agent consolidation loop.
@@ -464,7 +523,7 @@ phase_consolidate() {
 	local dry_run="$1"
 	local quiet="$2"
 
-	[[ "$quiet" != "true" ]] && log_info "Phase 4: Consolidating memories (cross-memory insight generation)..."
+	[[ "$quiet" != "true" ]] && log_info "Phase 5: Consolidating memories (cross-memory insight generation)..."
 
 	if [[ ! -f "$MEMORY_DB" ]]; then
 		echo "0"
@@ -542,7 +601,7 @@ phase_consolidate() {
 }
 
 # =============================================================================
-# Phase 5 helpers: Opportunity scan sub-checks
+# Phase 6 helpers: Opportunity scan sub-checks
 # Each outputs: count (integer) and appends to the shared details variable
 # via stdout lines prefixed with "detail:"
 # =============================================================================
@@ -612,7 +671,7 @@ EOF
 _opportunities_check_untagged() {
 	local untagged_count
 	untagged_count=$(db "$MEMORY_DB" \
-		"SELECT COUNT(*) FROM learnings WHERE tags = '' OR tags IS NULL;" \
+		"SELECT COUNT(*) FROM learnings WHERE TRIM(COALESCE(tags, '')) = '';" \
 		2>/dev/null || echo "0")
 
 	local count=0
@@ -771,7 +830,7 @@ Investigate and fix this memory audit self-improvement opportunity:
 > ${detail}
 
 ## Why
-memory-audit-pulse.sh detected this pattern during Phase 5. Filing it as work keeps the self-improvement loop actionable instead of leaving it in report-only audit logs.
+memory-audit-pulse.sh detected this pattern during Phase 6. Filing it as work keeps the self-improvement loop actionable instead of leaving it in report-only audit logs.
 
 ## Files to modify
 - EDIT: .agents/scripts/memory-audit-pulse.sh — source detector and fingerprint: ${fingerprint}
@@ -780,7 +839,7 @@ memory-audit-pulse.sh detected this pattern during Phase 5. Filing it as work ke
 - ADD/EDIT: .agents/scripts/tests/ — cover the implemented fix or detector refinement
 
 ## Reference pattern
-Use the Phase 5 detector output and inspect the matching memory rows in the local memory DB. Prefer a focused code/doc/test fix over broad cleanup. If the premise is stale or already fixed, close with a premise-falsified rationale.
+Use the Phase 6 detector output and inspect the matching memory rows in the local memory DB. Prefer a focused code/doc/test fix over broad cleanup. If the premise is stale or already fixed, close with a premise-falsified rationale.
 
 ## Verification
 - Run the focused test added for this fix.
@@ -890,14 +949,14 @@ _opportunities_action_details() {
 }
 
 #######################################
-# Phase 5: Opportunity scan
+# Phase 6: Opportunity scan
 # Identifies patterns that suggest self-improvement opportunities
 #######################################
 phase_opportunities() {
 	local quiet="$1"
 	local dry_run="${2:-false}"
 
-	[[ "$quiet" != "true" ]] && log_info "Phase 5: Scanning for improvement opportunities..."
+	[[ "$quiet" != "true" ]] && log_info "Phase 6: Scanning for improvement opportunities..."
 
 	if [[ ! -f "$MEMORY_DB" ]]; then
 		echo "0"
@@ -945,16 +1004,17 @@ phase_opportunities() {
 }
 
 #######################################
-# Phase 6: Report
+# Phase 7: Report
 #######################################
 phase_report() {
 	local dedup_count="$1"
 	local prune_count="$2"
-	local graduate_count="$3"
-	local consolidate_count="$4"
-	local opportunity_count="$5"
-	local dry_run="$6"
-	local quiet="$7"
+	local tags_backfilled="$3"
+	local graduate_count="$4"
+	local consolidate_count="$5"
+	local opportunity_count="$6"
+	local dry_run="$7"
+	local quiet="$8"
 
 	# Get current stats
 	local total_memories=0
@@ -977,11 +1037,14 @@ phase_report() {
 	report+="Timestamp: $timestamp"$'\n'
 	local mode_label="LIVE"
 	[[ "$dry_run" == "true" ]] && mode_label="DRY RUN"
+	local dry_suffix=""
+	[[ "$dry_run" == "true" ]] && dry_suffix=" (would be)"
 	report+="Mode: $mode_label"$'\n'
 	report+=$'\n'
 	report+="Actions:"$'\n'
 	report+="  Duplicates removed: $dedup_count"$'\n'
 	report+="  Stale entries pruned: $prune_count"$'\n'
+	report+="  Tags backfilled: $tags_backfilled${dry_suffix}"$'\n'
 	report+="  Memories graduated: $graduate_count"$'\n'
 	report+="  Consolidations generated: $consolidate_count"$'\n'
 	report+="  Opportunities found: $opportunity_count"$'\n'
@@ -1019,7 +1082,7 @@ phase_report() {
 
 	# Append to JSONL history
 	local history_file="$AUDIT_LOG_DIR/history.jsonl"
-	echo "{\"timestamp\":\"$timestamp\",\"dedup\":$dedup_count,\"pruned\":$prune_count,\"graduated\":$graduate_count,\"consolidated\":$consolidate_count,\"opportunities\":$opportunity_count,\"total\":$total_memories,\"dry_run\":${dry_run:-false}}" >>"$history_file"
+	echo "{\"timestamp\":\"$timestamp\",\"dedup\":$dedup_count,\"pruned\":$prune_count,\"tags_backfilled\":$tags_backfilled,\"graduated\":$graduate_count,\"consolidated\":$consolidate_count,\"opportunities\":$opportunity_count,\"total\":$total_memories,\"dry_run\":${dry_run:-false}}" >>"$history_file"
 
 	return 0
 }
@@ -1070,16 +1133,17 @@ cmd_run() {
 	fi
 
 	# Run all phases
-	local dedup_count prune_count graduate_count consolidate_count opportunity_count
+	local dedup_count prune_count tags_backfilled graduate_count consolidate_count opportunity_count
 
 	dedup_count=$(phase_dedup "$dry_run" "$quiet")
 	prune_count=$(phase_prune "$dry_run" "$quiet")
+	tags_backfilled=$(phase_backfill_tags "$dry_run" "$quiet")
 	graduate_count=$(phase_graduate "$dry_run" "$quiet")
 	consolidate_count=$(phase_consolidate "$dry_run" "$quiet")
 	opportunity_count=$(phase_opportunities "$quiet" "$dry_run")
 
 	# Generate report
-	phase_report "$dedup_count" "$prune_count" "$graduate_count" "$consolidate_count" "$opportunity_count" "$dry_run" "$quiet"
+	phase_report "$dedup_count" "$prune_count" "$tags_backfilled" "$graduate_count" "$consolidate_count" "$opportunity_count" "$dry_run" "$quiet"
 
 	# Update marker (only on live runs)
 	if [[ "$dry_run" != "true" ]]; then
@@ -1124,14 +1188,15 @@ cmd_status() {
 		echo ""
 		echo "Recent audits:"
 		tail -5 "$history_file" | while IFS= read -r line; do
-			local ts dedup pruned graduated consolidated opps
+			local ts dedup pruned tagged graduated consolidated opps
 			ts=$(echo "$line" | jq -r '.timestamp' 2>/dev/null || echo "?")
 			dedup=$(echo "$line" | jq -r '.dedup' 2>/dev/null || echo "0")
 			pruned=$(echo "$line" | jq -r '.pruned' 2>/dev/null || echo "0")
+			tagged=$(echo "$line" | jq -r '.tags_backfilled // 0' 2>/dev/null || echo "0")
 			graduated=$(echo "$line" | jq -r '.graduated' 2>/dev/null || echo "0")
 			consolidated=$(echo "$line" | jq -r '.consolidated // 0' 2>/dev/null || echo "0")
 			opps=$(echo "$line" | jq -r '.opportunities' 2>/dev/null || echo "0")
-			echo "  $ts | dedup:$dedup prune:$pruned grad:$graduated cons:$consolidated opps:$opps"
+			echo "  $ts | dedup:$dedup prune:$pruned tags:$tagged grad:$graduated cons:$consolidated opps:$opps"
 		done
 	else
 		log_info "No audit history yet"
