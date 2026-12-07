@@ -394,8 +394,19 @@ _archive_copy_sql() {
 	# the evolved archive. Omitting them applies archive defaults without loss.
 	columns=$(opencode_db_table_columns "$ACTIVE_DB" "$table_name") || return 1
 	[[ -n "$columns" ]] || return 1
-	printf 'INSERT OR IGNORE INTO archive.%s (%s) SELECT %s FROM %s WHERE %s;\n' \
-		"$table_name" "$columns" "$columns" "$table_name" "$row_filter"
+	local pk_cols="" update_set=""
+	pk_cols=$(sqlite3 "$ACTIVE_DB" "SELECT COALESCE(group_concat('\"' || name || '\"', ','), '') FROM (SELECT name FROM pragma_table_info('${table_name}') WHERE pk > 0 ORDER BY pk);" 2>/dev/null) || return 1
+	update_set=$(sqlite3 "$ACTIVE_DB" "SELECT COALESCE(group_concat('\"' || name || '\" = excluded.\"' || name || '\"', ', '), '') FROM (SELECT name FROM pragma_table_info('${table_name}') WHERE pk = 0 ORDER BY cid);" 2>/dev/null) || return 1
+	if [[ -z "$pk_cols" || -z "$update_set" ]]; then
+		printf 'INSERT OR IGNORE INTO archive.%s (%s) SELECT %s FROM %s WHERE %s;\n' \
+			"$table_name" "$columns" "$columns" "$table_name" "$row_filter"
+		return 0
+	fi
+	# Refresh stale archive copies from the authoritative active row (upsert,
+	# not REPLACE: no delete side effects on archive-only child rows). Rows
+	# existing only in the archive are untouched.
+	printf 'INSERT INTO archive.%s (%s) SELECT %s FROM %s WHERE %s ON CONFLICT(%s) DO UPDATE SET %s;\n' \
+		"$table_name" "$columns" "$columns" "$table_name" "$row_filter" "$pk_cols" "$update_set"
 	return 0
 }
 
