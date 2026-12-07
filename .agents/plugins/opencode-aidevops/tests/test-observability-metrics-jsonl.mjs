@@ -113,13 +113,13 @@ test("falls back cleanly when path is deleted, non-git, or null", () => {
   }
 });
 
-test("parseRepoSlugFromRemoteUrl handles SSH, HTTPS, credentials, nested groups, and ignores local paths", () => {
+test("parseRepoSlugFromRemoteUrl handles SSH, HTTPS, credentials, quoted config values, nested groups, and ignores local paths", () => {
   assert.equal(parseRepoSlugFromRemoteUrl("git@github.com:acme/widget.git"), "acme/widget");
   assert.equal(parseRepoSlugFromRemoteUrl("https://github.com/acme/widget.git"), "acme/widget");
-  assert.equal(
-    parseRepoSlugFromRemoteUrl(["https://", "user", ":", "placeholder", "@github.com/acme/widget.git"].join("")),
-    "acme/widget",
-  );
+  const credUrl = ["https://", "user", ":", "placeholder", "@github.com/acme/widget.git"].join("");
+  assert.equal(parseRepoSlugFromRemoteUrl(credUrl), "acme/widget");
+  assert.equal(parseRepoSlugFromRemoteUrl(`"${credUrl}"`), "acme/widget");
+  assert.equal(parseRepoSlugFromRemoteUrl('"https://github.com/acme/widget.git" # comment'), "acme/widget");
   assert.equal(
     parseRepoSlugFromRemoteUrl("ssh://git@gitlab.example.com:2222/group/sub/widget.git"),
     "group/sub/widget",
@@ -127,6 +127,68 @@ test("parseRepoSlugFromRemoteUrl handles SSH, HTTPS, credentials, nested groups,
   assert.equal(parseRepoSlugFromRemoteUrl("/srv/git/widget.git"), null);
   assert.equal(parseRepoSlugFromRemoteUrl("file:///srv/git/widget.git"), null);
   assert.equal(parseRepoSlugFromRemoteUrl(""), null);
+});
+
+test("handles deep subdirectories, missing paths under ancestor repos, separate git dirs, bare vs non-bare .git names, and quoted origin config", () => {
+  clearGitMetadataCache();
+  const root = mkdtempSync(join(tmpdir(), "aidevops-metrics-edge-"));
+  try {
+    // 1. Deep (>17 levels) subdirectory inside canonical repo with quoted origin URL
+    const hostRepo = join(root, "host");
+    const hostGit = join(hostRepo, ".git");
+    mkdirSync(hostGit, { recursive: true });
+    writeFileSync(join(hostGit, "HEAD"), "ref: refs/heads/develop\n");
+    const quotedCredUrl = ['"', "https://", "user", ":", "placeholder", "@github.com/acme/host.git", '"'].join("");
+    writeFileSync(join(hostGit, "config"), `[remote "origin"]\n\turl = ${quotedCredUrl}\n`);
+    const deepSubdir = join(hostRepo, ...Array.from({ length: 18 }, (_, i) => `d${i}`));
+    mkdirSync(deepSubdir, { recursive: true });
+    assert.deepEqual(resolveGitMetadata(deepSubdir), {
+      project: "host",
+      gitBranch: "develop",
+      repoSlug: "acme/host",
+    });
+
+    // 2. Missing path nested under an ancestor Git repo must fall back, not inherit ancestor repo
+    const missingNested = join(hostRepo, "_worktrees", "widget-feature-demo");
+    assert.deepEqual(resolveGitMetadata(missingNested), {
+      project: "widget",
+      gitBranch: null,
+      repoSlug: null,
+    });
+
+    // 3. Separate git dir / submodule without commondir uses checkout directory name
+    const separateCheckout = join(root, "widget");
+    const separateStore = join(root, "metadata", "store");
+    mkdirSync(separateCheckout, { recursive: true });
+    mkdirSync(separateStore, { recursive: true });
+    writeFileSync(join(separateStore, "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(separateStore, "config"), '[remote "origin"]\n\turl = git@github.com:acme/widget.git\n');
+    writeFileSync(join(separateCheckout, ".git"), `gitdir: ${separateStore}\n`);
+    assert.deepEqual(resolveGitMetadata(separateCheckout), {
+      project: "widget",
+      gitBranch: "main",
+      repoSlug: "acme/widget",
+    });
+
+    // 4. Non-bare checkout named `widget.git` keeps `.git`, while bare canonical repo strips `.git`
+    const nonBareDotGit = join(root, "widget.git");
+    mkdirSync(join(nonBareDotGit, ".git"), { recursive: true });
+    writeFileSync(join(nonBareDotGit, ".git", "HEAD"), "ref: refs/heads/main\n");
+    assert.equal(resolveGitMetadata(nonBareDotGit).project, "widget.git");
+
+    const bareRepo = join(root, "bare-app.git");
+    const bareWtGit = join(bareRepo, "worktrees", "wt1");
+    const bareWt = join(root, "wt1");
+    mkdirSync(bareWtGit, { recursive: true });
+    mkdirSync(bareWt, { recursive: true });
+    writeFileSync(join(bareWtGit, "HEAD"), "ref: refs/heads/feat/x\n");
+    writeFileSync(join(bareWtGit, "commondir"), "../..\n");
+    writeFileSync(join(bareWt, ".git"), `gitdir: ${bareWtGit}\n`);
+    assert.equal(resolveGitMetadata(bareWt).project, "bare-app");
+  } finally {
+    clearGitMetadataCache();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("appendMetricsRecord writes valid JSONL with normalized git metadata", () => {
