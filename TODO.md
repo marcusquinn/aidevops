@@ -113,7 +113,7 @@ Tasks with no open blockers - ready to work on. Use `/ready` to refresh this lis
 
 - [x] t19539 Stop git worktree list consumers from fetching, gc-ing or removing relocated private retirement trees #type:bug tier:standard assignee:alex-solovyev ref:GH#41503 logged:2026-12-05 -> [todo/tasks/t19539-brief.md] pr:#41538 completed:2026-12-05
 
-- [ ] t19535 Write guard ignores local_only and tells operators to use a route that cannot complete #auto-dispatch #priority:medium #type:bug tier:standard ref:GH#41475 logged:2026-12-05 -> [todo/tasks/t19535-brief.md]
+- [x] t19535 Write guard ignores local_only and tells operators to use a route that cannot complete #auto-dispatch #priority:medium #type:bug tier:standard ref:GH#41475 logged:2026-12-05 -> [todo/tasks/t19535-brief.md] pr:#41891 completed:2026-12-07
 
 - [x] t19519 worker-watchdog still picks its scheduler backend from a systemctl --user exit code #auto-dispatch #priority:medium #type:bug tier:standard ref:GH#41361 logged:2026-12-04 -> [todo/tasks/t19519-brief.md] pr:#41363 completed:2026-12-05
 
@@ -2529,14 +2529,14 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 
 - [x] t19568 Canonical Git guard classifies by $PWD, so it refuses operations whose target is not canonical #bug #type:bug ref:GH#41602 pr:#41705 completed:2026-12-06
 - [x] t19566 Chat agent: @mention-driven OpenCode sessions per Nextcloud Talk channel #enhancement ref:GH#41600 pr:#41614 completed:2026-12-06
-- [ ] t19563 Release lane dead end: recovered tagless reserved lane with dead own-host executor cannot be resumed, recovered or reconciled #auto-dispatch #bug #fix-the-fixer ref:GH#41597
+- [x] t19563 Release lane dead end: recovered tagless reserved lane with dead own-host executor cannot be resumed, recovered or reconciled #auto-dispatch #bug #fix-the-fixer ref:GH#41597 pr:#41785 completed:2026-12-07
 - [ ] t19592 fix(opencode-db-archive): idle-event expiry runs 7-10x slower than event inflow on 100 GB DBs under the scheduled Background QoS window #bug ref:GH#41712
 
 - [ ] t19597 fix(dispatch): retire a delivered previous-attempt worktree when the continuation selector skips it #auto-dispatch #bug ref:GH#41730
 
 - [x] t19596 fix(reclaim): treat a merged PR as a finished attempt even when its issue stays open #auto-dispatch #bug ref:GH#41729 pr:#41740 completed:2026-12-07
 
-- [ ] t19595 fix(reclaim): shrink worker idle windows under disk/quota pressure #auto-dispatch #bug ref:GH#41728
+- [x] t19595 fix(reclaim): shrink worker idle windows under disk/quota pressure #auto-dispatch #bug ref:GH#41728 pr:#41869 completed:2026-12-07
 
 - [x] t19594 fix(disk): honour quota soft limit and reserve per-worktree footprint in dispatch admission #auto-dispatch #bug ref:GH#41726 pr:#41735 completed:2026-12-07
 
