@@ -10,6 +10,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.353] - 2026-12-07
+
+### Changed
+
+- Maintenance: sync GitHub issue refs to TODO.md (#41984)
+
+### Fixed
+
+- exclude policy-gate workflow runs from systemic failure mining (GH#41977) (#41986)
+- enroll and report framework PR worktrees in the registry (#41970)
+- converge untagged-memory audit debt with default tags and backfill (GH#41872) (#41976)
+
 ## [3.39.352] - 2026-12-07
 
 ### Fixed
