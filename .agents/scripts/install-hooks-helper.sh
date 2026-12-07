@@ -1763,7 +1763,7 @@ _test_hook_expect_blocked() {
 	local cmd="$3"
 	local result
 	result=$(_test_hook_run "$test_root" "$test_script" "$cmd")
-	if echo "$result" | grep -q "permissionDecision.*deny" 2>/dev/null; then
+	if grep -q "permissionDecision.*deny" 2>/dev/null <<<"$result"; then
 		return 0
 	fi
 	print_error "  FAIL: should block: $cmd"

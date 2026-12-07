@@ -825,7 +825,7 @@ cmd_cleanup_invites() {
 	local rejected=0
 	while IFS= read -r room_id; do
 		# Check if this room is in our mappings
-		if echo "$mapped_rooms" | grep -qxF "$room_id"; then
+		if grep -qxF "$room_id" <<<"$mapped_rooms"; then
 			log_info "Keeping invite for mapped room: $room_id"
 			continue
 		fi

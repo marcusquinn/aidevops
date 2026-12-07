@@ -86,7 +86,7 @@ while [[ "$_applied" -lt "$_limit" && "$_skipped" -lt 2000 ]]; do
 		} < <(jq -j -n --argjson issue "$_issue" '$issue | .number, "\u0000", (.state_reason // "completed"), "\u0000", .title, "\u0000", (.labels | join(",")), "\u0000"')
 
 		# Skip if already has a closure reason label
-		if echo "$local_labels" | grep -qE 'duplicate|not-planned|already-fixed|wontfix|status:done'; then
+		if grep -qE 'duplicate|not-planned|already-fixed|wontfix|status:done' <<<"$local_labels"; then
 			_skipped=$((_skipped + 1))
 			continue
 		fi
@@ -103,11 +103,11 @@ while [[ "$_applied" -lt "$_limit" && "$_skipped" -lt 2000 ]]; do
 		local_comment=$(gh api "repos/${_repo}/issues/${local_number}/comments" \
 			--jq 'last | .body // ""' 2>/dev/null || echo "")
 
-		if echo "$local_comment" | grep -qiE 'duplicate|dupe|already exists'; then
+		if grep -qiE 'duplicate|dupe|already exists' <<<"$local_comment"; then
 			local_label="duplicate"
-		elif echo "$local_comment" | grep -qiE 'already.*(fixed|resolved|done|merged|implemented)'; then
+		elif grep -qiE 'already.*(fixed|resolved|done|merged|implemented)' <<<"$local_comment"; then
 			local_label="already-fixed"
-		elif echo "$local_comment" | grep -qiE 'wontfix|won'\''t fix|will not'; then
+		elif grep -qiE 'wontfix|won'\''t fix|will not' <<<"$local_comment"; then
 			local_label="wontfix"
 		else
 			local_label="not-planned"

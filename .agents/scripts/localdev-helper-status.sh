@@ -356,7 +356,7 @@ _cmd_status_traefik() {
 		print_warning "conf.d/ directory not found (run: localdev init)"
 	fi
 
-	if docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^local-traefik$'; then
+	if grep -q '^local-traefik$' < <(docker ps --format '{{.Names}}' 2>/dev/null); then
 		print_success "Traefik container: running"
 		print_info "  Dashboard: http://localhost:8080"
 	else

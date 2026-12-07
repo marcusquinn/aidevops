@@ -179,13 +179,13 @@ classify_severity() {
 	local lower_body
 	lower_body=$(echo "$body" | tr '[:upper:]' '[:lower:]')
 
-	if echo "$lower_body" | grep -qE "security|vulnerability|injection|credential|secret|xss|csrf|cve|exploit"; then
+	if grep -qE "security|vulnerability|injection|credential|secret|xss|csrf|cve|exploit" <<<"$lower_body"; then
 		echo "critical"
-	elif echo "$lower_body" | grep -qE "bug|error|race.condition|memory.leak|null.pointer|crash|undefined|exception|panic"; then
+	elif grep -qE "bug|error|race.condition|memory.leak|null.pointer|crash|undefined|exception|panic" <<<"$lower_body"; then
 		echo "high"
-	elif echo "$lower_body" | grep -qE "performance|inefficient|unused|dead.code|complexity|deprecated|redundant|duplicate"; then
+	elif grep -qE "performance|inefficient|unused|dead.code|complexity|deprecated|redundant|duplicate" <<<"$lower_body"; then
 		echo "medium"
-	elif echo "$lower_body" | grep -qE "style|naming|convention|formatting|documentation|typo|readability|nit"; then
+	elif grep -qE "style|naming|convention|formatting|documentation|typo|readability|nit" <<<"$lower_body"; then
 		echo "low"
 	else
 		echo "info"
@@ -199,21 +199,21 @@ classify_category() {
 	local lower_body
 	lower_body=$(echo "$body" | tr '[:upper:]' '[:lower:]')
 
-	if echo "$lower_body" | grep -qE "security|vulnerability|injection|credential|secret|auth"; then
+	if grep -qE "security|vulnerability|injection|credential|secret|auth" <<<"$lower_body"; then
 		echo "security"
-	elif echo "$lower_body" | grep -qE "bug|error|crash|exception|null|undefined|race"; then
+	elif grep -qE "bug|error|crash|exception|null|undefined|race" <<<"$lower_body"; then
 		echo "bug"
-	elif echo "$lower_body" | grep -qE "performance|slow|inefficient|optimize|cache|memory"; then
+	elif grep -qE "performance|slow|inefficient|optimize|cache|memory" <<<"$lower_body"; then
 		echo "performance"
-	elif echo "$lower_body" | grep -qE "style|naming|convention|format|lint|indent"; then
+	elif grep -qE "style|naming|convention|format|lint|indent" <<<"$lower_body"; then
 		echo "style"
-	elif echo "$lower_body" | grep -qE "doc|comment|readme|description|jsdoc|typedoc"; then
+	elif grep -qE "doc|comment|readme|description|jsdoc|typedoc" <<<"$lower_body"; then
 		echo "documentation"
-	elif echo "$lower_body" | grep -qE "test|coverage|assert|mock|spec|fixture"; then
+	elif grep -qE "test|coverage|assert|mock|spec|fixture" <<<"$lower_body"; then
 		echo "testing"
-	elif echo "$lower_body" | grep -qE "refactor|simplif|clean|extract|dedup|dry"; then
+	elif grep -qE "refactor|simplif|clean|extract|dedup|dry" <<<"$lower_body"; then
 		echo "refactoring"
-	elif echo "$lower_body" | grep -qE "type|interface|generic|cast|coercion"; then
+	elif grep -qE "type|interface|generic|cast|coercion" <<<"$lower_body"; then
 		echo "type-safety"
 	else
 		echo "general"

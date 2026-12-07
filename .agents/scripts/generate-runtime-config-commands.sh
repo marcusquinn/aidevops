@@ -206,9 +206,9 @@ _copy_cmd_gemini_toml() {
 
 	# Pick a multi-line string delimiter the body will not collide with.
 	delim='"""'
-	if printf '%s' "$body" | grep -qF '"""'; then
+	if grep -qF '"""' <<<"$body"; then
 		delim="'''"
-		if printf '%s' "$body" | grep -qF "'''"; then
+		if grep -qF "'''" <<<"$body"; then
 			warning_line="# WARNING: body contains both \"\"\" and ''' -- prompt string may need manual fix-up"
 		fi
 	fi

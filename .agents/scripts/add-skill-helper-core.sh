@@ -259,39 +259,39 @@ determine_target_path() {
 	# Check skill name first for known services
 	if [[ "$skill_name" == "cloudflare"* ]]; then
 		category="services/hosting"
-	elif echo "$content" | grep -qi "cloudflare workers\|cloudflare pages\|wrangler"; then
+	elif grep -qi "cloudflare workers\|cloudflare pages\|wrangler" <<<"$content"; then
 		category="services/hosting"
 	# Architecture patterns (must come before generic patterns)
-	elif echo "$content" | grep -qi "clean.architecture\|hexagonal\|ddd\|domain.driven\|ports.and.adapters\|onion.architecture\|cqrs\|event.sourcing"; then
+	elif grep -qi "clean.architecture\|hexagonal\|ddd\|domain.driven\|ports.and.adapters\|onion.architecture\|cqrs\|event.sourcing" <<<"$content"; then
 		category="tools/architecture"
-	elif echo "$content" | grep -qi "feature.sliced\|feature-sliced\|fsd.architecture\|slice.organization"; then
+	elif grep -qi "feature.sliced\|feature-sliced\|fsd.architecture\|slice.organization" <<<"$content"; then
 		category="tools/architecture"
 	# Database and ORM patterns (must come before more generic service patterns)
-	elif echo "$content" | grep -qi "postgresql\|postgres\|drizzle\|prisma\|typeorm\|sequelize\|knex\|database.orm"; then
+	elif grep -qi "postgresql\|postgres\|drizzle\|prisma\|typeorm\|sequelize\|knex\|database.orm" <<<"$content"; then
 		category="services/database"
 	# Diagrams and visualization patterns (must come before more generic tool patterns)
-	elif echo "$content" | grep -qi "mermaid\|flowchart\|sequence.diagram\|er.diagram\|uml"; then
+	elif grep -qi "mermaid\|flowchart\|sequence.diagram\|er.diagram\|uml" <<<"$content"; then
 		category="tools/diagrams"
 	# Programming language patterns (must come before more generic tool patterns like browser)
-	elif echo "$content" | grep -qi "javascript\|typescript\|es6\|es2020\|es2022\|es2024\|ecmascript\|modern.js"; then
+	elif grep -qi "javascript\|typescript\|es6\|es2020\|es2022\|es2024\|ecmascript\|modern.js" <<<"$content"; then
 		category="tools/programming"
-	elif echo "$content" | grep -qi "browser\|playwright\|puppeteer\|selenium"; then
+	elif grep -qi "browser\|playwright\|puppeteer\|selenium" <<<"$content"; then
 		category="tools/browser"
-	elif echo "$content" | grep -qi "seo\|search.ranking\|keyword.research"; then
+	elif grep -qi "seo\|search.ranking\|keyword.research" <<<"$content"; then
 		category="seo"
-	elif echo "$content" | grep -qi "git\|github\|gitlab"; then
+	elif grep -qi "git\|github\|gitlab" <<<"$content"; then
 		category="tools/git"
-	elif echo "$content" | grep -qi "code.review\|lint\|quality"; then
+	elif grep -qi "code.review\|lint\|quality" <<<"$content"; then
 		category="tools/code-review"
-	elif echo "$content" | grep -qi "credential\|secret\|password\|vault"; then
+	elif grep -qi "credential\|secret\|password\|vault" <<<"$content"; then
 		category="tools/credentials"
-	elif echo "$content" | grep -qi "vercel\|coolify\|docker\|kubernetes"; then
+	elif grep -qi "vercel\|coolify\|docker\|kubernetes" <<<"$content"; then
 		category="tools/deployment"
-	elif echo "$content" | grep -qi "proxmox\|hypervisor\|virtualization\|vm.management"; then
+	elif grep -qi "proxmox\|hypervisor\|virtualization\|vm.management" <<<"$content"; then
 		category="services/hosting"
-	elif echo "$content" | grep -qi "calendar\|caldav\|ical\|scheduling"; then
+	elif grep -qi "calendar\|caldav\|ical\|scheduling" <<<"$content"; then
 		category="tools/productivity"
-	elif echo "$content" | grep -qi "dns\|hosting\|domain"; then
+	elif grep -qi "dns\|hosting\|domain" <<<"$content"; then
 		category="services/hosting"
 	fi
 

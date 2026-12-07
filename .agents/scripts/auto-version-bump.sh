@@ -23,19 +23,19 @@ determine_bump_type() {
 	local commit_message="$1"
 
 	# Major version indicators (breaking changes)
-	if echo "$commit_message" | grep -qE "BREAKING|MAJOR|💥|🚨.*BREAKING"; then
+	if grep -qE "BREAKING|MAJOR|💥|🚨.*BREAKING" <<<"$commit_message"; then
 		echo "major"
 		return 0
 	fi
 
 	# Minor version indicators (new features)
-	if echo "$commit_message" | grep -qE "FEATURE|FEAT|NEW|ADD|✨|🚀|📦|🎯.*NEW|🎯.*ADD"; then
+	if grep -qE "FEATURE|FEAT|NEW|ADD|✨|🚀|📦|🎯.*NEW|🎯.*ADD" <<<"$commit_message"; then
 		echo "minor"
 		return 0
 	fi
 
 	# Patch version indicators (bug fixes, improvements)
-	if echo "$commit_message" | grep -qE "FIX|PATCH|BUG|IMPROVE|UPDATE|ENHANCE|🔧|🐛|📝|🎨|♻️|⚡|🔒|📊"; then
+	if grep -qE "FIX|PATCH|BUG|IMPROVE|UPDATE|ENHANCE|🔧|🐛|📝|🎨|♻️|⚡|🔒|📊" <<<"$commit_message"; then
 		echo "patch"
 		return 0
 	fi
@@ -50,7 +50,7 @@ should_bump_version() {
 	local commit_message="$1"
 
 	# Skip version bump for certain commit types
-	if echo "$commit_message" | grep -qE "^(docs|style|test|chore|ci|build):|WIP|SKIP.*VERSION|NO.*VERSION"; then
+	if grep -qE "^(docs|style|test|chore|ci|build):|WIP|SKIP.*VERSION|NO.*VERSION" <<<"$commit_message"; then
 		return 1
 	fi
 

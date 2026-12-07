@@ -273,7 +273,7 @@ cmd_download() {
 	# legacy CLI advertises support so older installations keep their behavior.
 	local download_args=(download "$repo" "$filename" --local-dir "$LOCAL_MODELS_STORE")
 	if [[ "$hf_cli" == "huggingface-cli" ]] &&
-		"$hf_cli" download --help 2>&1 | grep -q -- '--local-dir-use-symlinks'; then
+		grep -q -- '--local-dir-use-symlinks' < <("$hf_cli" download --help 2>&1); then
 		download_args+=(--local-dir-use-symlinks False)
 	fi
 	if ! "$hf_cli" "${download_args[@]}" 2>&1; then

@@ -70,7 +70,7 @@ _check_compose_cap() {
 		local found_id=""
 		while IFS= read -r _id; do
 			[[ -z "$_id" ]] && continue
-			if printf '%s' "$_id" | grep -q "$slug_check"; then
+			if grep -q "$slug_check" <<<"$_id"; then
 				found_id="$_id"
 				break
 			fi
@@ -515,7 +515,7 @@ _check_approvals_process_issue() {
 	if [[ -x "$PROMPT_GUARD" ]]; then
 		local guard_out
 		guard_out=$(echo "$latest_user_comment" | "$PROMPT_GUARD" scan-stdin 2>/dev/null) || guard_out=""
-		if echo "$guard_out" | grep -qi "WARN\|INJECT\|SUSPICIOUS"; then
+		if grep -qi "WARN\|INJECT\|SUSPICIOUS" <<<"$guard_out"; then
 			_log_warn "check-approvals: prompt injection detected in user comment on issue #${issue_number}"
 		fi
 	fi
@@ -645,8 +645,8 @@ _check_approvals_safety_net() {
 
 		# Match no-reply indicators (case-insensitive)
 		local sa_no_reply=false
-		if echo "$sa_combined_text" | grep -qi \
-			"no reply needed\|no action needed\|no action required\|recommendation: decline\|no reply is needed\|decline this draft\|not necessary to reply\|no response needed\|no response required\|no reply necessary"; then
+		if grep -qi \
+			"no reply needed\|no action needed\|no action required\|recommendation: decline\|no reply is needed\|decline this draft\|not necessary to reply\|no response needed\|no response required\|no reply necessary" <<<"$sa_combined_text"; then
 			sa_no_reply=true
 		fi
 

@@ -355,7 +355,7 @@ profile_clone() {
 		return 1
 	fi
 
-	cp -r "$src_dir" "$dst_dir"
+	cp -R "$src_dir" "$dst_dir"
 
 	# Update metadata name
 	if [[ -f "$dst_dir/metadata.json" ]]; then

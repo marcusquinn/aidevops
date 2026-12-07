@@ -56,7 +56,7 @@ is_branch_registered() {
 		result="$(echo "$registry" | jq -r --arg a "$app" --arg b "$branch" '.apps[$a].branches[$b] // empty')"
 		[[ -n "$result" ]]
 	else
-		echo "$registry" | grep -q "\"$branch\""
+		grep -q "\"$branch\"" <<<"$registry"
 	fi
 	return $?
 }
@@ -333,7 +333,7 @@ _cmd_branch_assign_port() {
 	local port=""
 	if [[ -n "$port_arg" ]]; then
 		port="$port_arg"
-		if ! echo "$port" | grep -qE '^[0-9]+$'; then
+		if ! grep -qE '^[0-9]+$' <<<"$port"; then
 			print_error "Invalid port '$port': must be a number"
 			exit 1
 		fi
@@ -433,7 +433,7 @@ cmd_branch() {
 	localdev_registry_unlock
 
 	# Step 8: Traefik auto-reload
-	if docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^local-traefik$'; then
+	if grep -q '^local-traefik$' < <(docker ps --format '{{.Names}}' 2>/dev/null); then
 		print_info "Traefik is running — conf.d watch will pick up new route automatically"
 	else
 		print_info "Traefik not running. Start with:"

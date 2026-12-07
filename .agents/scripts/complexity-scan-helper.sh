@@ -366,7 +366,7 @@ _is_frontmatter_stub() {
 	local line_count="$2"
 	local frontmatter_end=0
 
-	if ! head -1 "$full_path" 2>/dev/null | grep -q '^---$'; then
+	if ! grep -q '^---$' < <(head -1 "$full_path" 2>/dev/null); then
 		return 1
 	fi
 
@@ -401,7 +401,7 @@ _scan_shell_files() {
 
 	while IFS='|' read -r status file_path; do
 		[[ -n "$file_path" ]] || continue
-		echo "$file_path" | grep -qE "$_EXCLUDED_DIRS" && continue
+		grep -qE "$_EXCLUDED_DIRS" <<<"$file_path" && continue
 		[[ "$status" == "unchanged" ]] && continue
 
 		local full_path="${repo_path}/${file_path}"
@@ -434,8 +434,8 @@ _scan_md_files() {
 
 	while IFS='|' read -r status file_path; do
 		[[ -n "$file_path" ]] || continue
-		echo "$file_path" | grep -q '^\.agents/' || continue
-		echo "$file_path" | grep -qE "$_EXCLUDED_DIRS|$_EXCLUDED_FILES|$_PROTECTED_PATTERN" && continue
+		grep -q '^\.agents/' <<<"$file_path" || continue
+		grep -qE "$_EXCLUDED_DIRS|$_EXCLUDED_FILES|$_PROTECTED_PATTERN" <<<"$file_path" && continue
 		local full_path="${repo_path}/${file_path}"
 		local line_count=0
 		line_count=$(wc -l <"$full_path" 2>/dev/null | tr -d ' ') || line_count=0
@@ -468,7 +468,7 @@ _scan_python_files() {
 
 	while IFS='|' read -r status file_path; do
 		[[ -n "$file_path" ]] || continue
-		echo "$file_path" | grep -qE "$_EXCLUDED_DIRS" && continue
+		grep -qE "$_EXCLUDED_DIRS" <<<"$file_path" && continue
 		[[ "$status" == "unchanged" ]] && continue
 
 		local full_path="${repo_path}/${file_path}"
@@ -510,7 +510,7 @@ _scan_js_files() {
 
 	while IFS='|' read -r status file_path; do
 		[[ -n "$file_path" ]] || continue
-		echo "$file_path" | grep -qE "$_EXCLUDED_DIRS" && continue
+		grep -qE "$_EXCLUDED_DIRS" <<<"$file_path" && continue
 		[[ "$status" == "unchanged" ]] && continue
 
 		local full_path="${repo_path}/${file_path}"

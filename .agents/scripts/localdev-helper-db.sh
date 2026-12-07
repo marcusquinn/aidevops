@@ -44,13 +44,13 @@ LOCALDEV_PG_DATA="${LOCALDEV_PG_DATA:-$HOME/.local-dev-proxy/pgdata}"
 
 # Check if the shared Postgres container exists (running or stopped)
 pg_container_exists() {
-	docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$LOCALDEV_PG_CONTAINER"
+	grep -qx "$LOCALDEV_PG_CONTAINER" < <(docker ps -a --format '{{.Names}}' 2>/dev/null)
 	return $?
 }
 
 # Check if the shared Postgres container is running
 pg_container_running() {
-	docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$LOCALDEV_PG_CONTAINER"
+	grep -qx "$LOCALDEV_PG_CONTAINER" < <(docker ps --format '{{.Names}}' 2>/dev/null)
 	return $?
 }
 
@@ -178,7 +178,7 @@ cmd_db_create() {
 	fi
 
 	# Validate name: alphanumeric, hyphens, underscores
-	if ! echo "$dbname" | grep -qE '^[a-zA-Z][a-zA-Z0-9_-]*$'; then
+	if ! grep -qE '^[a-zA-Z][a-zA-Z0-9_-]*$' <<<"$dbname"; then
 		print_error "Invalid database name '$dbname': must start with a letter, then letters/numbers/hyphens/underscores"
 		return 1
 	fi
@@ -237,7 +237,7 @@ cmd_db_url() {
 	fi
 
 	# Validate name (mirrors cmd_db_create)
-	if ! echo "$dbname" | grep -qE '^[a-zA-Z][a-zA-Z0-9_-]*$'; then
+	if ! grep -qE '^[a-zA-Z][a-zA-Z0-9_-]*$' <<<"$dbname"; then
 		print_error "Invalid database name '$dbname': must start with a letter, then letters/numbers/hyphens/underscores"
 		return 1
 	fi
@@ -308,7 +308,7 @@ cmd_db_drop() {
 	fi
 
 	# Validate name (mirrors cmd_db_create)
-	if ! echo "$dbname" | grep -qE '^[a-zA-Z][a-zA-Z0-9_-]*$'; then
+	if ! grep -qE '^[a-zA-Z][a-zA-Z0-9_-]*$' <<<"$dbname"; then
 		print_error "Invalid database name '$dbname': must start with a letter, then letters/numbers/hyphens/underscores"
 		return 1
 	fi

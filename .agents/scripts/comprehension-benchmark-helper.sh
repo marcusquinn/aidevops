@@ -242,7 +242,7 @@ Answer format: PASS: <reason> or FAIL: <reason>"
 
 	local adj_lower
 	adj_lower=$(echo "$adj_result" | tr '[:upper:]' '[:lower:]')
-	if echo "$adj_lower" | grep -q "^pass"; then
+	if grep -q "^pass" <<<"$adj_lower"; then
 		echo "pass:${adjudication_tier}"
 		return 0
 	fi

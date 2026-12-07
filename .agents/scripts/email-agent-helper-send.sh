@@ -135,7 +135,7 @@ _send_resolve_content() {
 		local rendered
 		rendered=$(render_template "$template_file" "$vars_string")
 		if [[ -z "$subject" ]]; then
-			subject=$(echo "$rendered" | grep -m1 '^Subject: ' | sed 's/^Subject: //' || echo "Mission Communication")
+			subject=$(grep -m1 '^Subject: ' <<<"$rendered" | sed 's/^Subject: //' || echo "Mission Communication")
 		fi
 		if [[ -z "$body" ]]; then
 			body=$(extract_template_body "$rendered")

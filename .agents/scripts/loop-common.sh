@@ -993,7 +993,7 @@ loop_emergency_push() {
 	# Check for uncommitted changes
 	if git diff --quiet HEAD 2>/dev/null && git diff --cached --quiet HEAD 2>/dev/null; then
 		# No uncommitted changes — just push existing commits
-		if git log --oneline "origin/${branch}..HEAD" 2>/dev/null | grep -q .; then
+		if grep -q . < <(git log --oneline "origin/${branch}..HEAD" 2>/dev/null); then
 			loop_log_info "Context guard: pushing unpushed commits on $branch"
 			git push origin "$branch" 2>/dev/null ||
 				loop_log_warn "Context guard: push failed; preserving the local checkpoint for the next iteration"
@@ -1054,8 +1054,8 @@ loop_handle_workflow_push_failure() {
 	local issue_number="${4:-}"
 
 	# Check if this is a workflow scope error
-	if ! echo "$push_output" | grep -qiF 'workflow scope'; then
-		if ! echo "$push_output" | grep -qi 'refusing to allow.*workflow'; then
+	if ! grep -qiF 'workflow scope' <<<"$push_output"; then
+		if ! grep -qi 'refusing to allow.*workflow' <<<"$push_output"; then
 			return 1 # Not a workflow scope error
 		fi
 	fi
@@ -1098,7 +1098,7 @@ loop_handle_workflow_push_failure() {
 	# Check for existing comment to avoid duplicates
 	local existing_comments
 	existing_comments=$(gh issue view "$issue_number" --repo "$repo_slug" --json comments --jq '.comments[].body' 2>/dev/null || echo "")
-	if echo "$existing_comments" | grep -qF 'workflow scope'; then
+	if grep -qF 'workflow scope' <<<"$existing_comments"; then
 		loop_log_info "Workflow scope fallback comment already exists on issue #$issue_number"
 		return 0
 	fi

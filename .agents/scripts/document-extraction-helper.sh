@@ -149,7 +149,7 @@ install_llm() {
 
 	if command -v ollama &>/dev/null; then
 		print_success "Ollama is installed"
-		if ollama list 2>/dev/null | grep -q "llama3"; then
+		if grep -q "llama3" < <(ollama list 2>/dev/null); then
 			print_success "llama3 model available"
 		else
 			print_info "Pulling llama3.2 model for local extraction..."

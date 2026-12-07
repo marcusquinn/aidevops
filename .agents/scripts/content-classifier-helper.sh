@@ -326,10 +326,10 @@ _cc_parse_response() {
 		local confidence="0.5"
 		local reason="Could not parse structured response"
 
-		if printf '%s' "$response" | grep -qi 'MALICIOUS'; then
+		if grep -qi 'MALICIOUS' <<<"$response"; then
 			classification="MALICIOUS"
 			confidence="0.7"
-		elif printf '%s' "$response" | grep -qi 'SAFE'; then
+		elif grep -qi 'SAFE' <<<"$response"; then
 			classification="SAFE"
 			confidence="0.7"
 		fi
@@ -681,7 +681,7 @@ _cc_test_parsing() {
 	long_content=$(printf 'A%.0s' $(seq 1 5000))
 	local prompt
 	prompt=$(_cc_build_prompt "$long_content")
-	if printf '%s' "$prompt" | grep -q 'TRUNCATED'; then
+	if grep -q 'TRUNCATED' <<<"$prompt"; then
 		_cc_test_pass "Prompt truncates long content"
 		passed=$((passed + 1))
 	else
@@ -692,7 +692,7 @@ _cc_test_parsing() {
 	# Test 9: Prompt building — normal content not truncated
 	total=$((total + 1))
 	prompt=$(_cc_build_prompt "short content")
-	if ! printf '%s' "$prompt" | grep -q 'TRUNCATED'; then
+	if ! grep -q 'TRUNCATED' <<<"$prompt"; then
 		_cc_test_pass "Prompt does not truncate short content"
 		passed=$((passed + 1))
 	else
@@ -715,7 +715,7 @@ _cc_test_dry_run() {
 	total=$((total + 1))
 	local dry_result
 	dry_result=$(CONTENT_CLASSIFIER_DRY_RUN=true CONTENT_CLASSIFIER_QUIET=true _cc_classify "test content") || true
-	if printf '%s' "$dry_result" | grep -q 'UNKNOWN.*dry-run'; then
+	if grep -q 'UNKNOWN.*dry-run' <<<"$dry_result"; then
 		_cc_test_pass "Dry-run returns UNKNOWN"
 		passed=$((passed + 1))
 	else

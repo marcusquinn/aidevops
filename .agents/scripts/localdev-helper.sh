@@ -103,7 +103,7 @@ cmd_add() {
 	fi
 
 	# Validate name: alphanumeric + hyphens only
-	if ! echo "$name" | grep -qE '^[a-z0-9][a-z0-9-]*$'; then
+	if ! grep -qE '^[a-z0-9][a-z0-9-]*$' <<<"$name"; then
 		print_error "Invalid app name '$name': use lowercase letters, numbers, and hyphens only"
 		exit 1
 	fi
@@ -123,7 +123,7 @@ cmd_add() {
 	if [[ -n "$port_arg" ]]; then
 		port="$port_arg"
 		# Validate port is a number
-		if ! echo "$port" | grep -qE '^[0-9]+$'; then
+		if ! grep -qE '^[0-9]+$' <<<"$port"; then
 			print_error "Invalid port '$port': must be a number"
 			exit 1
 		fi
@@ -157,7 +157,7 @@ cmd_add() {
 	register_app "$name" "$port" "$domain" || exit 1
 
 	# Step 7: Reload Traefik if running (conf.d watch handles this, but signal for clarity)
-	if docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^local-traefik$'; then
+	if grep -q '^local-traefik$' < <(docker ps --format '{{.Names}}' 2>/dev/null); then
 		print_info "Traefik is running — conf.d watch will pick up new route automatically"
 	else
 		print_info "Traefik not running. Start with:"

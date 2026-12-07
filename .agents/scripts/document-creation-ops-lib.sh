@@ -307,7 +307,7 @@ cmd_pageindex() {
 	# Detect Ollama availability for LLM summaries
 	local use_ollama=false
 	if has_cmd ollama; then
-		if ollama list 2>/dev/null | grep -q "${ollama_model%%:*}"; then
+		if grep -q "${ollama_model%%:*}" < <(ollama list 2>/dev/null); then
 			use_ollama=true
 			log_info "Ollama available — using ${ollama_model} for section summaries"
 		else

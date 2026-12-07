@@ -297,7 +297,7 @@ _render_template_for_target() {
 		-e "s|^(      aidevops_ref:).*$|\1 ${_ref_repl}|" \
 		"$_template")
 	if [[ "$_repo" != "$_DEFAULT_WORKFLOW_REUSABLE_REPO" ]] &&
-		printf '%s\n' "$_rendered" | grep -qE '^      aidevops_ref:'; then
+		grep -qE '^      aidevops_ref:' <<<"$_rendered"; then
 		_rendered=$(
 			printf '%s\n' "$_rendered" | sed -E \
 				"s|^(      aidevops_ref:.*)$|      aidevops_repository: ${_repo_repl}\n\1|"
@@ -317,7 +317,7 @@ _inject_mirror_read_secret() {
 		printf '%s\n' "$_content"
 		return 0
 	fi
-	if printf '%s\n' "$_content" | grep -qE '^    secrets: inherit$'; then
+	if grep -qE '^    secrets: inherit$' <<<"$_content"; then
 		printf '%s\n' "$_content" | sed -E \
 			's|^    secrets: inherit$|    secrets:\
       AIDEVOPS_READ_TOKEN: ${{ secrets.AIDEVOPS_READ_TOKEN }}|'

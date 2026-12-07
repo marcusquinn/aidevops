@@ -169,7 +169,7 @@ _triage_find_latest_match() {
 	[[ -f "$log_path" ]] || { printf ''; return 0; }
 	while IFS= read -r line; do
 		[[ -z "$line" ]] && continue
-		if printf '%s' "$line" | grep -Fqi -- "$query" 2>/dev/null; then
+		if grep -Fqi -- "$query" 2>/dev/null <<<"$line"; then
 			match="$line"
 		fi
 	done < "$log_path"
@@ -186,7 +186,7 @@ _triage_load_examples() {
 	local selected="" line count=0
 	while IFS= read -r line; do
 		[[ -z "$line" ]] && continue
-		if [[ -n "$item_hash" ]] && printf '%s' "$line" | grep -Fq "\"item_hash\":\"${item_hash}\""; then
+		if [[ -n "$item_hash" ]] && grep -Fq "\"item_hash\":\"${item_hash}\"" <<<"$line"; then
 			selected="${selected}${line}"$'\n'
 			count=$((count + 1))
 		fi
@@ -212,7 +212,7 @@ _triage_find_correction_for_hash() {
 	[[ -n "$item_hash" && -f "$examples_path" ]] || { printf ''; return 0; }
 	while IFS= read -r line; do
 		[[ -z "$line" ]] && continue
-		if printf '%s' "$line" | grep -Fq "\"item_hash\":\"${item_hash}\""; then
+		if grep -Fq "\"item_hash\":\"${item_hash}\"" <<<"$line"; then
 			match="$line"
 		fi
 	done < "$examples_path"
@@ -594,7 +594,7 @@ cmd_find() {
 			line_ts="$(printf '%s' "$line" | grep -o '"ts":"[^"]*"' | cut -d'"' -f4 || true)"
 			[[ -n "$line_ts" && "$line_ts" < "$cutoff_ts" ]] && continue
 			# Filter by query (case-insensitive substring match)
-			if printf '%s' "$line" | grep -qi "$query" 2>/dev/null; then
+			if grep -qi "$query" 2>/dev/null <<<"$line"; then
 				printf '%s\n' "$line"
 				found=$((found + 1))
 			fi

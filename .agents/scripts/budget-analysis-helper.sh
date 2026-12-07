@@ -173,25 +173,25 @@ classify_complexity() {
 	desc_lower=$(echo "$description" | tr '[:upper:]' '[:lower:]')
 
 	# Mission-level indicators
-	if echo "$desc_lower" | grep -qE '(multi-day|full system|entire platform|from scratch|complete rewrite|autonomous|mission)'; then
+	if grep -qE '(multi-day|full system|entire platform|from scratch|complete rewrite|autonomous|mission)' <<<"$desc_lower"; then
 		echo "mission"
 		return 0
 	fi
 
 	# Complex indicators
-	if echo "$desc_lower" | grep -qE '(architecture|design system|multi-service|database migration|security audit|refactor.*entire|integration.*multiple|build.*(app|platform|system|portal|saas|crm|cms|dashboard|api))'; then
+	if grep -qE '(architecture|design system|multi-service|database migration|security audit|refactor.*entire|integration.*multiple|build.*(app|platform|system|portal|saas|crm|cms|dashboard|api))' <<<"$desc_lower"; then
 		echo "complex"
 		return 0
 	fi
 
 	# Moderate indicators
-	if echo "$desc_lower" | grep -qE '(feature|implement|build|create|add.*with.*tests|crud|api endpoint|component|workflow|pipeline|migrate|deploy|setup.*ci)'; then
+	if grep -qE '(feature|implement|build|create|add.*with.*tests|crud|api endpoint|component|workflow|pipeline|migrate|deploy|setup.*ci)' <<<"$desc_lower"; then
 		echo "moderate"
 		return 0
 	fi
 
 	# Simple indicators
-	if echo "$desc_lower" | grep -qE '(fix|bug|update|rename|change.*config|add.*field|modify|adjust|tweak)'; then
+	if grep -qE '(fix|bug|update|rename|change.*config|add.*field|modify|adjust|tweak)' <<<"$desc_lower"; then
 		echo "simple"
 		return 0
 	fi

@@ -73,14 +73,14 @@ infer_title() {
 
 	# Try first H1 heading
 	local heading
-	heading="$(printf '%s' "$content" | grep -m1 '^# ' | sed 's/^# //' | sed 's/[[:space:]]*$//')" || true
+	heading="$(grep -m1 '^# ' <<<"$content" | sed 's/^# //' | sed 's/[[:space:]]*$//')" || true
 	if [[ -n "$heading" ]]; then
 		printf '%s' "$heading"
 		return 0
 	fi
 
 	# Try first H2 heading
-	heading="$(printf '%s' "$content" | grep -m1 '^## ' | sed 's/^## //' | sed 's/[[:space:]]*$//')" || true
+	heading="$(grep -m1 '^## ' <<<"$content" | sed 's/^## //' | sed 's/[[:space:]]*$//')" || true
 	if [[ -n "$heading" ]]; then
 		printf '%s' "$heading"
 		return 0
@@ -110,7 +110,7 @@ parse_frontmatter() {
 	content="$(cat "$file")"
 
 	# Check if file starts with ---
-	if printf '%s' "$content" | head -1 | grep -q '^---[[:space:]]*$'; then
+	if [[ "${content%%$'\n'*}" =~ ^---[[:space:]]*$ ]]; then
 		# Find closing ---
 		local end_line
 		end_line="$(printf '%s' "$content" | tail -n +2 | grep -n '^---[[:space:]]*$' | head -1 | cut -d: -f1)" || true
@@ -264,7 +264,7 @@ cmd_enforce() {
 	{
 		printf '%s\n' "$new_frontmatter"
 		# Add blank line between frontmatter and body if body doesn't start with one
-		if [[ -n "$FM_BODY" ]] && ! printf '%s' "$FM_BODY" | head -1 | grep -q '^[[:space:]]*$'; then
+		if [[ -n "$FM_BODY" ]] && ! [[ "${FM_BODY%%$'\n'*}" =~ ^[[:space:]]*$ ]]; then
 			printf '\n'
 		fi
 		printf '%s\n' "$FM_BODY"

@@ -85,7 +85,7 @@ is_running() {
 		# Capture stderr to distinguish ESRCH (no such process) from EPERM (permission denied)
 		kill_err=$(kill -0 "$pid" 2>&1) && return 0
 		# ESRCH: process gone — normal case, not an error
-		if echo "$kill_err" | grep -qiE 'no such process|ESRCH'; then
+		if grep -qiE 'no such process|ESRCH' <<<"$kill_err"; then
 			return 1
 		fi
 		# EPERM or other: process exists but we can't signal it — treat as running
@@ -204,7 +204,7 @@ cmd_validate() {
 		log "Config parse: process timed out (expected if credentials are not configured)"
 	elif [[ "$parse_status" -ne 0 ]]; then
 		# Non-zero exit — check if it's a config parse error
-		if echo "$parse_output" | grep -qi "toml\|parse\|syntax"; then
+		if grep -qi "toml\|parse\|syntax" <<<"$parse_output"; then
 			die "Config parse error: $parse_output"
 			return 1
 		fi

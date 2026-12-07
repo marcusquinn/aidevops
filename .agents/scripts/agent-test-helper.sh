@@ -401,7 +401,7 @@ validate_response() {
 	contains=$(echo "$test_json" | jq -r '.expect_contains[]? // empty' 2>/dev/null)
 	while IFS= read -r pattern; do
 		[[ -z "$pattern" ]] && continue
-		if ! echo "$response" | grep -qi "$pattern"; then
+		if ! grep -qi "$pattern" <<<"$response"; then
 			log_fail "  Expected to contain: \"$pattern\""
 			failures=$((failures + 1))
 		fi
@@ -412,7 +412,7 @@ validate_response() {
 	not_contains=$(echo "$test_json" | jq -r '.expect_not_contains[]? // empty' 2>/dev/null)
 	while IFS= read -r pattern; do
 		[[ -z "$pattern" ]] && continue
-		if echo "$response" | grep -qi "$pattern"; then
+		if grep -qi "$pattern" <<<"$response"; then
 			log_fail "  Expected NOT to contain: \"$pattern\""
 			failures=$((failures + 1))
 		fi
@@ -421,7 +421,7 @@ validate_response() {
 	# Check expect_regex
 	local regex
 	regex=$(echo "$test_json" | jq -r '.expect_regex // empty' 2>/dev/null)
-	if [[ -n "$regex" ]] && ! echo "$response" | grep -qEi "$regex"; then
+	if [[ -n "$regex" ]] && ! grep -qEi "$regex" <<<"$response"; then
 		log_fail "  Expected to match regex: \"$regex\""
 		failures=$((failures + 1))
 	fi
@@ -429,7 +429,7 @@ validate_response() {
 	# Check expect_not_regex
 	local not_regex
 	not_regex=$(echo "$test_json" | jq -r '.expect_not_regex // empty' 2>/dev/null)
-	if [[ -n "$not_regex" ]] && echo "$response" | grep -qEi "$not_regex"; then
+	if [[ -n "$not_regex" ]] && grep -qEi "$not_regex" <<<"$response"; then
 		log_fail "  Expected NOT to match regex: \"$not_regex\""
 		failures=$((failures + 1))
 	fi
@@ -560,7 +560,7 @@ _cmd_run_execute_test() {
 	local test_duration=$((test_end - test_start))
 
 	# Check for timeout/error
-	if [[ "$run_status" == "error" ]] || echo "$response" | grep -q '^\[TIMEOUT'; then
+	if [[ "$run_status" == "error" ]] || grep -q '^\[TIMEOUT' <<<"$response"; then
 		log_fail "  Error/timeout after ${test_duration}s"
 		results=$(echo "$results" | jq \
 			--arg id "$test_id" \
@@ -966,7 +966,7 @@ cmd_run_one() {
 	echo ""
 
 	if [[ -n "$expect" ]]; then
-		if echo "$response" | grep -qi "$expect"; then
+		if grep -qi "$expect" <<<"$response"; then
 			log_pass "Contains expected pattern: \"$expect\""
 		else
 			log_fail "Missing expected pattern: \"$expect\""

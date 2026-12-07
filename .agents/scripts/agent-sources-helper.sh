@@ -878,7 +878,7 @@ sync_slash_commands() {
 		[[ "${filename}" == "${agent_name}.md" ]] && continue
 
 		# Check if this is a slash command (has 'agent:' in frontmatter, BSD sed compatible)
-		if ! sed -n '/^---$/,/^---$/p' "${md_file}" 2>/dev/null | grep -q '^agent:'; then
+		if ! grep -q '^agent:' < <(sed -n '/^---$/,/^---$/p' "${md_file}" 2>/dev/null); then
 			continue
 		fi
 
@@ -911,7 +911,7 @@ sync_shared_slash_commands() {
 	local md_file filename cmd_name target suffixed_name
 	for md_file in "${commands_dir}"/*.md; do
 		[[ -f "${md_file}" ]] || continue
-		if ! sed -n '/^---$/,/^---$/p' "${md_file}" 2>/dev/null | grep -q '^agent:'; then
+		if ! grep -q '^agent:' < <(sed -n '/^---$/,/^---$/p' "${md_file}" 2>/dev/null); then
 			continue
 		fi
 		filename="$(basename "${md_file}")"

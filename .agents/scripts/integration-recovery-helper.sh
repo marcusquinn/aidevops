@@ -124,8 +124,8 @@ integration_recovery_decision() {
 	actor=$(gh api user --jq .login) || return 1
 	#aidevops:trust-boundary — immutable decision authorship comes from GitHub,
 	# never a worker's event or an actor field supplied through stdin.
-	gh api "repos/${repo}/collaborators/${actor}/permission" --jq '.permission' |
-		grep -Eq '^(admin|maintain|write)$' || return 1
+	grep -Eq '^(admin|maintain|write)$' \
+		< <(gh api "repos/${repo}/collaborators/${actor}/permission" --jq '.permission') || return 1
 	integration_recovery_observe "$id" >/dev/null || {
 		printf 'Recovery decision for %s not recorded; live observation unavailable (error_class=%s)\n' \
 			"$id" "$(integration_recovery_observe_error_class "$repo")" >&2

@@ -1323,7 +1323,7 @@ _df_prepare_run() {
 			_DF_PROVIDER="tesseract"
 		elif has_python_pkg easyocr 2>/dev/null; then
 			_DF_PROVIDER="easyocr"
-		elif has_cmd ollama && ollama list 2>/dev/null | grep -q "glm-ocr"; then
+		elif has_cmd ollama && grep -q "glm-ocr" < <(ollama list 2>/dev/null); then
 			_DF_PROVIDER="glm-ocr"
 		else
 			_DF_PROVIDER="$_DF_PROVIDER_UNAVAILABLE"

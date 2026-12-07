@@ -198,7 +198,7 @@ docker_start() {
 	fi
 
 	# Stop existing container if running
-	if docker ps -q -f name="$DOCKER_CONTAINER" | grep -q .; then
+	if grep -q . < <(docker ps -q -f name="$DOCKER_CONTAINER"); then
 		print_info "Stopping existing container..."
 		docker stop "$DOCKER_CONTAINER" >/dev/null 2>&1
 		docker rm "$DOCKER_CONTAINER" >/dev/null 2>&1
@@ -240,7 +240,7 @@ docker_stop() {
 		return 1
 	fi
 
-	if docker ps -q -f name="$DOCKER_CONTAINER" | grep -q .; then
+	if grep -q . < <(docker ps -q -f name="$DOCKER_CONTAINER"); then
 		print_info "Stopping container..."
 		if docker stop "$DOCKER_CONTAINER" && docker rm "$DOCKER_CONTAINER"; then
 			print_success "Container stopped and removed"
@@ -694,7 +694,7 @@ crawl_url() {
 	print_header "Crawling URL: $url"
 
 	# Check if Docker container is running
-	if ! docker ps -q -f name="$DOCKER_CONTAINER" | grep -q .; then
+	if ! grep -q . < <(docker ps -q -f name="$DOCKER_CONTAINER"); then
 		print_warning "Docker container is not running. Starting it..."
 		if ! docker_start; then
 			return 1
@@ -754,7 +754,7 @@ extract_structured() {
 	print_header "Extracting structured data from: $url"
 
 	# Check if Docker container is running
-	if ! docker ps -q -f name="$DOCKER_CONTAINER" | grep -q .; then
+	if ! grep -q . < <(docker ps -q -f name="$DOCKER_CONTAINER"); then
 		print_warning "Docker container is not running. Starting it..."
 		if ! docker_start; then
 			return 1
@@ -1044,7 +1044,7 @@ captcha_crawl() {
 	print_info "CAPTCHA Type: $captcha_type"
 
 	# Check if Docker container is running
-	if ! docker ps -q -f name="$DOCKER_CONTAINER" | grep -q .; then
+	if ! grep -q . < <(docker ps -q -f name="$DOCKER_CONTAINER"); then
 		print_warning "Docker container is not running. Starting it..."
 		if ! docker_start; then
 			return 1
@@ -1076,7 +1076,7 @@ check_status() {
 
 	# Check Docker container
 	if check_docker; then
-		if docker ps -q -f name="$DOCKER_CONTAINER" | grep -q .; then
+		if grep -q . < <(docker ps -q -f name="$DOCKER_CONTAINER"); then
 			print_success "Docker container: Running"
 
 			# Check API health

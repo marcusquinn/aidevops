@@ -652,7 +652,7 @@ _resolve_basename_collisions_for_generate() {
 			name=$(basename "$f" .md)
 			[[ "$name" == "AGENTS" || "$name" == "README" ]] && continue
 			priority=1
-			if awk '/^---$/ { fm++; next } fm == 1 && /bash:[[:space:]]*false/ { print; exit } fm == 2 { exit }' "$f" 2>/dev/null | grep -q .; then
+			if grep -q . < <(awk '/^---$/ { fm++; next } fm == 1 && /bash:[[:space:]]*false/ { print; exit } fm == 2 { exit }' "$f" 2>/dev/null); then
 				priority=0
 			fi
 			printf '%s\t%d\t%s\n' "$name" "$priority" "$f" >>"$tmpfile"

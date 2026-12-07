@@ -43,7 +43,7 @@ _shim_graphql_check_literal_query() {
 		fi
 	done <<<"$matches"
 
-	if printf '%s\n' "$query" | LC_ALL=C grep -Eq "$dynamic_pattern" 2>/dev/null; then
+	if LC_ALL=C grep -Eq "$dynamic_pattern" 2>/dev/null <<<"$query"; then
 		printf 'GRAPHQL_PAGE_BOUND_UNVERIFIED dynamic first/last argument passed unchanged; use github-graphql-page-helper.sh for bounded framework pagination\n' >&2
 	fi
 	return 0

@@ -580,7 +580,7 @@ cmd_migrate() {
 		local backup_suffix
 		backup_suffix=$(date +%Y%m%d-%H%M%S)
 		for dir in "$inbox_dir" "$outbox_dir" "$archive_dir"; do
-			if [[ -d "$dir" ]] && find "$dir" -name "*.toon" 2>/dev/null | grep -q .; then
+			if [[ -d "$dir" ]] && grep -q . < <(find "$dir" -name "*.toon" 2>/dev/null); then
 				mv "$dir" "${dir}.pre-sqlite-${backup_suffix}"
 				mkdir -p "$dir"
 				log_info "Backed up: $dir → ${dir}.pre-sqlite-${backup_suffix}"

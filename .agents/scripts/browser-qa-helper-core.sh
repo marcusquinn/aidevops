@@ -372,7 +372,7 @@ wait_for_url() {
 
 	log_info "Waiting for ${url} to become reachable (max ${max_wait}s)..."
 	while [[ $i -lt $max_wait ]]; do
-		if curl -s -o /dev/null -w "%{http_code}" "$url" 2>/dev/null | grep -qE '^[23]'; then
+		if grep -qE '^[23]' < <(curl -s -o /dev/null -w "%{http_code}" "$url" 2>/dev/null); then
 			log_info "Server ready at ${url}"
 			return 0
 		fi

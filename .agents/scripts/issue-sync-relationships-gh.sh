@@ -144,7 +144,7 @@ mutation($blocked:ID!,$blocking:ID!) {
 		_relationship_record_outcome "$_REL_OUTCOME_CREATED"
 		return 0
 	fi
-	if echo "$result" | grep -qi 'already been taken'; then
+	if grep -qi 'already been taken' <<<"$result"; then
 		log_verbose "  blocked-by relationship already exists"
 		_relationship_record_outcome "$_REL_OUTCOME_ALREADY_PRESENT"
 		return 0
@@ -604,7 +604,7 @@ mutation($parent:ID!,$child:ID!) {
 		_relationship_record_outcome "$_REL_OUTCOME_CREATED"
 		return 0
 	fi
-	if echo "$result" | grep -qi 'duplicate sub-issues\|only have one parent'; then
+	if grep -qi 'duplicate sub-issues\|only have one parent' <<<"$result"; then
 		log_verbose "  sub-issue relationship already exists"
 		_relationship_record_outcome "$_REL_OUTCOME_ALREADY_PRESENT"
 		return 0

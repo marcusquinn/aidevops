@@ -377,7 +377,7 @@ cmd_schedule() {
 	done
 
 	# Validate platform
-	if ! echo "$CC_PLATFORMS" | grep -qw "$platform"; then
+	if ! grep -qw "$platform" <<<"$CC_PLATFORMS"; then
 		print_error "Invalid platform: ${platform}. Valid: ${CC_PLATFORMS}"
 		return 1
 	fi
@@ -410,7 +410,7 @@ cmd_schedule() {
 	escaped_platform="$(sql_escape "$platform")"
 	escaped_date="$(sql_escape "$sched_date")"
 	escaped_time="$(sql_escape "$sched_time")"
-	if sqlite3 "$CC_DB" "SELECT 1 FROM schedule WHERE content_id=${content_id} AND platform='${escaped_platform}' AND scheduled_date='${escaped_date}' AND scheduled_time='${escaped_time}' LIMIT 1;" | grep -q 1; then
+	if grep -q 1 < <(sqlite3 "$CC_DB" "SELECT 1 FROM schedule WHERE content_id=${content_id} AND platform='${escaped_platform}' AND scheduled_date='${escaped_date}' AND scheduled_time='${escaped_time}' LIMIT 1;"); then
 		print_error "An identical schedule already exists for content item #${content_id}"
 		return 1
 	fi
@@ -621,7 +621,7 @@ cmd_advance() {
 	validate_numeric_id "$item_id" "item_id" || return 1
 
 	# Validate stage
-	if ! echo "$CC_STAGES" | grep -qw "$target_stage"; then
+	if ! grep -qw "$target_stage" <<<"$CC_STAGES"; then
 		print_error "Invalid stage: ${target_stage}. Valid: ${CC_STAGES}"
 		return 1
 	fi

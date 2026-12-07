@@ -673,7 +673,7 @@ _expand_phase_refs_to_nums() {
 		token=$(printf '%s' "$token" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')
 		[[ -z "$token" ]] && continue
 
-		if printf '%s' "$token" | grep -q '/'; then
+		if grep -q '/' <<<"$token"; then
 			_expand_slash_notation "$token" "$phase_map"
 		else
 			_resolve_single_phase_ref "$token" "$phase_map"
@@ -723,7 +723,7 @@ _parse_parent_phase_deps() {
 	while IFS= read -r tline; do
 		# Quick pre-filter: must start with | and contain / #
 		[[ "$tline" =~ ^\|[[:space:]]* ]] || continue
-		printf '%s' "$tline" | grep -q '/ #' || continue
+		grep -q '/ #' <<<"$tline" || continue
 
 		local _iss_num _phase_id
 		_iss_num=$(printf '%s' "$tline" | sed -nE \
@@ -758,8 +758,8 @@ _parse_parent_phase_deps() {
 
 	# --- Step 3: Parse dep lines and emit PAIR:child:blocker ---
 	while IFS= read -r dep_line; do
-		printf '%s' "$dep_line" | grep -qi "blocked by" || continue
-		printf '%s' "$dep_line" | grep -qi "in parallel" && continue
+		grep -qi "blocked by" <<<"$dep_line" || continue
+		grep -qi "in parallel" <<<"$dep_line" && continue
 		[[ "$dep_line" =~ ^[[:space:]]*- ]] || continue
 
 		# Normalise "Blocked by" / "blocked By" → "blocked by" for sed extraction

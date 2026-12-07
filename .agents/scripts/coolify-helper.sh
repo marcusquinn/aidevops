@@ -302,7 +302,9 @@ check_status() {
     fi
 
     # Check Coolify web interface
-    if curl -s --head "$coolify_url" | head -n 1 | grep -q "200 OK"; then
+    local http_head
+    http_head=$(curl -s --head "$coolify_url")
+    if [[ "${http_head%%$'\n'*}" == *"200 OK"* ]]; then
         print_success "Coolify web interface: OK"
     else
         print_warning "Coolify web interface: Not responding"

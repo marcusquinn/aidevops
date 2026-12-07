@@ -128,7 +128,7 @@ run_case() {
 	result=$(cd "${run_cwd}" && printf '%s\n' "${input_json}" | python3 "${_TEST_HOOK_PATH}" 2>/dev/null) || true
 
 	local is_blocked="false"
-	if echo "${result}" | grep -q '"permissionDecision".*"deny"' 2>/dev/null; then
+	if grep -q '"permissionDecision".*"deny"' 2>/dev/null <<<"${result}"; then
 		is_blocked="true"
 	fi
 
@@ -384,7 +384,7 @@ uninstall_hook() {
 	fi
 
 	local settings_file="${install_dir}/settings.json"
-	if [[ -f "${settings_file}" ]] && python3 -c "
+	if [[ -f "${settings_file}" ]] && grep -q "removed" < <(python3 -c "
 import json
 with open('${settings_file}') as f:
     settings = json.load(f)
@@ -408,7 +408,7 @@ if len(new_pre) != len(pre):
         json.dump(settings, f, indent=2)
         f.write('\n')
     print('removed')
-" 2>/dev/null | grep -q "removed"; then
+" 2>/dev/null); then
 		printf "${GREEN}+${NC} Removed hook from %s\n" "${settings_file}"
 	fi
 

@@ -46,7 +46,7 @@ source "${SCRIPT_DIR}/dependency-event-reconciler.sh"
 # cancelled, deferred, or declined — these states require no PR/verified evidence.
 _is_cancelled_or_deferred() {
 	local text="$1"
-	echo "$text" | grep -qiE 'cancelled:[0-9]{4}-[0-9]{2}-[0-9]{2}|deferred:[0-9]{4}-[0-9]{2}-[0-9]{2}|declined:[0-9]{4}-[0-9]{2}-[0-9]{2}|CANCELLED' && return 0
+	grep -qiE 'cancelled:[0-9]{4}-[0-9]{2}-[0-9]{2}|deferred:[0-9]{4}-[0-9]{2}-[0-9]{2}|declined:[0-9]{4}-[0-9]{2}-[0-9]{2}|CANCELLED' <<<"$text" && return 0
 	return 1
 }
 
@@ -60,8 +60,8 @@ _has_evidence() {
 	if _has_unresolved_blocker "$text" "$task_id" "$task_line" "$repo" "$issue_number"; then
 		return 1
 	fi
-	echo "$text" | grep -qE 'verified:[0-9]{4}-[0-9]{2}-[0-9]{2}|pr:#[0-9]+' && return 0
-	echo "$text" | grep -qiE 'PR #[0-9]+ merged|PR.*merged' && return 0
+	grep -qE 'verified:[0-9]{4}-[0-9]{2}-[0-9]{2}|pr:#[0-9]+' <<<"$text" && return 0
+	grep -qiE 'PR #[0-9]+ merged|PR.*merged' <<<"$text" && return 0
 	[[ -n "$repo" && -n "$task_id" ]] && return 1
 	return 1
 }
@@ -86,7 +86,7 @@ _has_unresolved_blocker() {
 	local issue_number="${5:-}"
 	local candidate
 	candidate="${task_line:-$(_task_line_from_block "$text" "$task_id")}"
-	printf '%s\n' "$candidate" | grep -qE '(^|[[:space:]])blocked-by:[^[:space:]]+' || return 1
+	grep -qE '(^|[[:space:]])blocked-by:[^[:space:]]+' <<<"$candidate" || return 1
 	[[ -n "$repo" && "$issue_number" =~ ^[0-9]+$ ]] || return 0
 	_der_completion_blockers_closed "$repo" "$issue_number" "$candidate" && return 1
 	return 0
@@ -247,14 +247,14 @@ _mark_todo_not_planned() {
 	fi
 	[[ -n "$line_num" ]] || return 1
 	target_line=$(sed -n "${line_num}p" "$todo_file")
-	if printf '%s\n' "$target_line" | grep -qE \
-		"^[[:space:]]*- \[-\] ${task_id_ere} .*ref:GH#${issue_number}([[:space:]]|$).*declined:${closed_date}([[:space:]]|$)"; then
+	if grep -qE \
+		"^[[:space:]]*- \[-\] ${task_id_ere} .*ref:GH#${issue_number}([[:space:]]|$).*declined:${closed_date}([[:space:]]|$)" <<<"$target_line"; then
 		return 0
 	fi
-	printf '%s\n' "$target_line" | grep -qE "^[[:space:]]*- \[[ >]\] ${task_id_ere} .*ref:GH#${issue_number}([[:space:]]|$)" || return 1
+	grep -qE "^[[:space:]]*- \[[ >]\] ${task_id_ere} .*ref:GH#${issue_number}([[:space:]]|$)" <<<"$target_line" || return 1
 
 	new_line=$(printf '%s\n' "$target_line" | sed -E 's/^([[:space:]]*- )\[[ >]\]/\1[-]/')
-	if ! printf '%s\n' "$new_line" | grep -qE '(^|[[:space:]])(declined|cancelled):[0-9]{4}-[0-9]{2}-[0-9]{2}([[:space:]]|$)'; then
+	if ! grep -qE '(^|[[:space:]])(declined|cancelled):[0-9]{4}-[0-9]{2}-[0-9]{2}([[:space:]]|$)' <<<"$new_line"; then
 		new_line="${new_line} declined:${closed_date}"
 	fi
 	new_line_escaped=$(printf '%s' "$new_line" | sed 's/[|&\\]/\\&/g')
@@ -326,7 +326,7 @@ _closed_issue_aidevops_complete_date() {
 	*) return 1 ;;
 	esac
 	[[ "$closed_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 2
-	if printf '%s' "$evidence" | grep -qE 'aidevops:sig|CLAIM_RELEASED reason=worker_complete|Task t[0-9]+(\.[0-9]+)* done in TODO\.md|Completed via (\[)?PR #[0-9]+'; then
+	if grep -qE 'aidevops:sig|CLAIM_RELEASED reason=worker_complete|Task t[0-9]+(\.[0-9]+)* done in TODO\.md|Completed via (\[)?PR #[0-9]+' <<<"$evidence"; then
 		printf '%s\n' "${closed_at%%T*}"
 		return 0
 	fi
@@ -488,7 +488,7 @@ _reconcile_already_closed_task() {
 		return 1
 		;;
 	esac
-	if printf '%s\n' "$issue_labels" | grep -qw "parent-task"; then
+	if grep -qw "parent-task" <<<"$issue_labels"; then
 		print_warning "#$issue_number ($task_id) is a parent task; terminal PR linkage must reconcile it"
 		return 1
 	fi
@@ -522,7 +522,7 @@ _do_close() {
 	# whether the parent should be closed via terminal PR.
 	local issue_labels
 	issue_labels=$(gh api "repos/${repo}/issues/${issue_number}" --jq '[.labels[].name] | join(" ")' 2>/dev/null || echo "")
-	if echo "$issue_labels" | grep -qw "parent-task"; then
+	if grep -qw "parent-task" <<<"$issue_labels"; then
 		print_info "Skipping #$issue_number ($task_id): parent-task label set — parent issues close via terminal-phase PR with explicit Closes #NNN, not TODO [x] (GH#20828)"
 		return 0
 	fi
@@ -707,7 +707,7 @@ _reopen_incomplete_task_line() {
 
 	ref_num=$(echo "$line" | grep -oE 'ref:GH#[0-9]+' | head -1 | sed 's/ref:GH#//' || echo "")
 	[[ -n "$ref_num" ]] || return 0
-	if echo "$open_numbers" | grep -qx "$ref_num"; then
+	if grep -qx "$ref_num" <<<"$open_numbers"; then
 		return 0
 	fi
 
