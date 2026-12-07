@@ -921,12 +921,15 @@ test_cmd_run_finish_post_terminal_push_failure_keeps_worktree_and_comments() {
 		_fixture_post_terminal_stubs "$create_log" "$comment_log"
 		_cmd_run_finish "issue-99999" "complete" "$work_dir" >/dev/null 2>&1
 		printf 'kept=%s' "${_HRW_POST_TERMINAL_STRANDED_DIR:-none}"
+		if [[ -f "$(git -C "$work_dir" rev-parse --absolute-git-dir)/aidevops-recovery-hold" ]]; then
+			printf ' hold=yes'
+		fi
 	)
 	local released="" comment=""
 	[[ -f "${create_log}.release" ]] && released=$(<"${create_log}.release")
 	[[ -f "$comment_log" ]] && comment=$(<"$comment_log")
 
-	if [[ "$released" == "worker_local_branch_unpushed" && "$result" == "kept=${work_dir}" &&
+	if [[ "$released" == "worker_local_branch_unpushed" && "$result" == "kept=${work_dir} hold=yes" &&
 		! -s "$create_log" ]]; then
 		print_result "failed post-terminal push never releases worker_complete and keeps the worktree" 0
 	else
