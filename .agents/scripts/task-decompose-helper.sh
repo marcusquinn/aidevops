@@ -299,10 +299,10 @@ extract_classify_json() {
 	# Try 2: extract kind from freeform response
 	local lower_result
 	lower_result=$(echo "$response" | tr '[:upper:]' '[:lower:]')
-	if echo "$lower_result" | grep -q "$DECOMPOSE_COMPOSITE"; then
+	if grep -q "$DECOMPOSE_COMPOSITE" <<<"$lower_result"; then
 		_decompose_classification_json "$DECOMPOSE_COMPOSITE" "0.7" "LLM indicated composite (parsed from freeform response)"
 		return 0
-	elif echo "$lower_result" | grep -q "$DECOMPOSE_ATOMIC"; then
+	elif grep -q "$DECOMPOSE_ATOMIC" <<<"$lower_result"; then
 		_decompose_classification_json "$DECOMPOSE_ATOMIC" "0.7" "LLM indicated atomic (parsed from freeform response)"
 		return 0
 	fi
@@ -351,7 +351,7 @@ heuristic_classify() {
 	fi
 
 	# Check for numbered lists or bullet points
-	if echo "$description" | grep -qE '(^|\s)[0-9]+\.\s|^\s*[-*]\s'; then
+	if grep -qE '(^|\s)[0-9]+\.\s|^\s*[-*]\s' <<<"$description"; then
 		composite_signals=$((composite_signals + 1))
 	fi
 
@@ -364,12 +364,12 @@ heuristic_classify() {
 	fi
 
 	# Check for explicit multi-feature keywords
-	if echo "$description" | grep -qiE 'multiple|several|various|both.*and|as well as'; then
+	if grep -qiE 'multiple|several|various|both.*and|as well as' <<<"$description"; then
 		composite_signals=$((composite_signals + 1))
 	fi
 
 	# Bug fixes, refactors, docs are almost always atomic
-	if echo "$description" | grep -qiE '^(fix|bugfix|refactor|document|update|add a comment|rename|remove|delete|upgrade|bump)'; then
+	if grep -qiE '^(fix|bugfix|refactor|document|update|add a comment|rename|remove|delete|upgrade|bump)' <<<"$description"; then
 		composite_signals=$((composite_signals - 2))
 	fi
 
@@ -852,35 +852,35 @@ format_lineage_self_test() {
 	local pass=true
 
 	# Check parent line
-	if ! echo "$output" | grep -q "^0\. Build a CRM"; then
+	if ! grep -q "^0\. Build a CRM" <<<"$output"; then
 		log_error "Self-test FAIL: missing parent line"
 		pass=false
 	fi
 
 	# Check current task marker
-	if ! echo "$output" | grep -q "<-- (this task)"; then
+	if ! grep -q "<-- (this task)" <<<"$output"; then
 		log_error "Self-test FAIL: missing current task marker"
 		pass=false
 	fi
 
 	# Check marker is on correct task
-	if ! echo "$output" | grep -q "deal pipeline.*<-- (this task)"; then
+	if ! grep -q "deal pipeline.*<-- (this task)" <<<"$output"; then
 		log_error "Self-test FAIL: marker on wrong task"
 		pass=false
 	fi
 
 	# Check sibling context message
-	if ! echo "$output" | grep -q "sibling tasks"; then
+	if ! grep -q "sibling tasks" <<<"$output"; then
 		log_error "Self-test FAIL: missing sibling context message"
 		pass=false
 	fi
 
 	# Check all children present
-	if ! echo "$output" | grep -q "contact management"; then
+	if ! grep -q "contact management" <<<"$output"; then
 		log_error "Self-test FAIL: missing child 1"
 		pass=false
 	fi
-	if ! echo "$output" | grep -q "email integration"; then
+	if ! grep -q "email integration" <<<"$output"; then
 		log_error "Self-test FAIL: missing child 3"
 		pass=false
 	fi

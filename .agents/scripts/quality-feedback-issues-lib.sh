@@ -91,7 +91,7 @@ _tag_actioned_prs() {
 		[[ -z "$pr_num" ]] && continue
 
 		# Skip if already tagged
-		if printf '%s' "$already_tagged" | grep -qx "$pr_num"; then
+		if grep -qx "$pr_num" < <(printf '%s' "$already_tagged"); then
 			continue
 		fi
 
@@ -99,7 +99,7 @@ _tag_actioned_prs() {
 		# Quality-debt issue titles contain "PR #NNN" — check for open ones
 		local has_open_debt=false
 		if [[ -n "$open_debt_titles" ]]; then
-			if printf '%s' "$open_debt_titles" | grep -qF "PR #${pr_num}"; then
+			if grep -qF "PR #${pr_num}" <<<"$open_debt_titles"; then
 				has_open_debt=true
 			fi
 		fi
@@ -267,8 +267,8 @@ _ensure_quality_debt_labels() {
 _quality_debt_security_related() {
 	local text="$1"
 
-	if printf '%s' "$text" | LC_ALL=C grep -Eiq \
-		'\b(auth|authentication|authorization|authorisation|credential|credentials|secret|secrets|token|api[ -]?key|private[ -]?key|ssh[ -]?key|webhook|prompt[ -]?injection|supply[ -]?chain|untrusted external content|auto[ -]?approval|approval gate|merge gate|permission|permissions|privilege|privileged|cryptographic|signature|signing|security)\b'; then
+	if LC_ALL=C grep -Eiq \
+		'\b(auth|authentication|authorization|authorisation|credential|credentials|secret|secrets|token|api[ -]?key|private[ -]?key|ssh[ -]?key|webhook|prompt[ -]?injection|supply[ -]?chain|untrusted external content|auto[ -]?approval|approval gate|merge gate|permission|permissions|privilege|privileged|cryptographic|signature|signing|security)\b' <<<"$text"; then
 		return 0
 	fi
 

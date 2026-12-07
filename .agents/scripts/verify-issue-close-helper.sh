@@ -291,7 +291,7 @@ _check_tier1_specific_paths() {
 		[[ -z "$issue_file" ]] && continue
 		# Full path substring match (issue says ".agents/scripts/setup/modules/schedulers.sh",
 		# PR has ".agents/.agents/scripts/setup/modules/schedulers.sh" or exact match)
-		if printf '%s\n' "$pr_files" | grep -qF "$issue_file"; then
+		if grep -qF "$issue_file" <<<"$pr_files"; then
 			overlap_count=$((overlap_count + 1))
 			specific_overlap=$((specific_overlap + 1))
 			overlapping_files="${overlapping_files}  ${issue_file} (specific path match)"$'\n'
@@ -357,7 +357,7 @@ _check_tier2_general_paths() {
 			if [[ "$duplicates_specific_basename" -eq 1 ]]; then
 				continue
 			fi
-			if printf '%s\n' "$pr_basenames" | grep -qxF "$issue_file"; then
+			if grep -qxF "$issue_file" <<<"$pr_basenames"; then
 				overlap_count=$((overlap_count + 1))
 				overlapping_files="${overlapping_files}  ${issue_file} (basename match)"$'\n'
 			fi

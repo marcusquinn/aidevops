@@ -731,7 +731,7 @@ _read_close_contract() {
 		printf '%s\n' "$phase_plan" | awk -F'|' '$3 == "" { found=1 } END { exit !found }'; then
 		reason="unfiled-phases"
 	elif [[ "$native_graph_count" -eq 0 ]] &&
-		printf '%s\n' "$parent_body" | grep -qE '^[[:space:]]*[-*][[:space:]]+\[[[:space:]]\]'; then
+		grep -qE '^[[:space:]]*[-*][[:space:]]+\[[[:space:]]\]' <<<"$parent_body"; then
 		reason="unchecked-criteria"
 	fi
 	printf '%s|%s\n' "$expected_children" "$reason"

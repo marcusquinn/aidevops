@@ -130,7 +130,7 @@ do_start() {
 	print_info "Waiting for services to start..."
 	local attempts=0
 	while [[ $attempts -lt 30 ]]; do
-		if curl -s -o /dev/null -w "%{http_code}" "$FRONTEND_URL" 2>/dev/null | grep -q "200\|301\|302"; then
+		if grep -q "200\|301\|302" < <(curl -s -o /dev/null -w "%{http_code}" "$FRONTEND_URL" 2>/dev/null); then
 			print_success "Unstract is running at ${FRONTEND_URL}"
 			return 0
 		fi

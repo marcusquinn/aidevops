@@ -493,7 +493,7 @@ cmd_reverse() {
 		script=$(provider_script "$p")
 		local script_path="${SCRIPT_DIR}/${script}"
 		if [[ -x "$script_path" ]]; then
-			if "$script_path" help 2>/dev/null | grep -q "reverse"; then
+			if grep -q "reverse" < <("$script_path" help 2>/dev/null); then
 				reverse_providers+=("$p")
 			fi
 		fi

@@ -548,13 +548,13 @@ EOF
 		fail "Pre-commit logic failed to detect duplicate task IDs"
 	fi
 
-	if echo "$duplicates" | grep -q "t400"; then
+	if grep -q "t400" <<<"$duplicates"; then
 		pass "Correctly identified t400 as the duplicate"
 	else
 		fail "Expected t400 as duplicate, got: $duplicates"
 	fi
 
-	if ! echo "$duplicates" | grep -q "t401"; then
+	if ! grep -q "t401" <<<"$duplicates"; then
 		pass "t401 correctly not flagged as duplicate"
 	else
 		fail "t401 incorrectly flagged as duplicate"
@@ -637,7 +637,7 @@ test_claim_basic() {
 	local help_output
 	help_output=$("$SCRIPT_DIR/claim-task-id.sh" --help 2>&1) || true
 
-	if echo "$help_output" | grep -q "claim-task-id.sh"; then
+	if grep -q "claim-task-id.sh" <<<"$help_output"; then
 		pass "--help outputs usage information"
 	else
 		fail "--help does not output expected usage info"
@@ -647,7 +647,7 @@ test_claim_basic() {
 	local no_title_output
 	no_title_output=$("$SCRIPT_DIR/claim-task-id.sh" 2>&1) || true
 
-	if echo "$no_title_output" | grep -qi "missing.*title\|required.*title"; then
+	if grep -qi "missing.*title\|required.*title" <<<"$no_title_output"; then
 		pass "Missing --title correctly produces error"
 	else
 		fail "Missing --title did not produce expected error"
@@ -673,7 +673,7 @@ EOF
 	local dry_output
 	dry_output=$("$SCRIPT_DIR/claim-task-id.sh" --title "Dry run test" --offline --dry-run --repo-path "$test_repo" 2>/dev/null) || true
 
-	if echo "$dry_output" | grep -q "DRY_RUN"; then
+	if grep -q "DRY_RUN" <<<"$dry_output"; then
 		pass "--dry-run correctly outputs DRY_RUN placeholder"
 	else
 		fail "--dry-run did not output expected DRY_RUN placeholder"
@@ -952,7 +952,7 @@ _counter_validation_check_missing() {
 	fi
 
 	# Verify BOOTSTRAP_COUNTER_OK marker was emitted
-	if echo "$output" | grep -q "BOOTSTRAP_COUNTER_OK"; then
+	if grep -q "BOOTSTRAP_COUNTER_OK" <<<"$output"; then
 		pass "BOOTSTRAP_COUNTER_OK marker emitted for observability"
 	else
 		fail "BOOTSTRAP_COUNTER_OK marker not found in output"

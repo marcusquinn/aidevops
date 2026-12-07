@@ -39,7 +39,7 @@ pattern_exists_on_base() {
 	local base_content
 	base_content=$(git show "${merge_base}:${rel_path}" 2>/dev/null) || return 1
 
-	printf '%s\n' "$base_content" | grep -qiF "$pattern"
+	grep -qiF "$pattern" <<<"$base_content"
 	return $?
 }
 

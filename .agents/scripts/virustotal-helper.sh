@@ -539,7 +539,7 @@ _scan_skill_domains() {
 			esac
 			local domain=""
 			domain=$(echo "$url" | sed -E 's|https?://([^/]+).*|\1|')
-			if ! echo "$domains_seen" | grep -qxF "$domain"; then
+			if ! grep -qxF "$domain" <<<"$domains_seen"; then
 				domains_seen="${domains_seen:+$domains_seen
 }$domain"
 				domains_found+=("$domain")

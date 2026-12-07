@@ -963,7 +963,7 @@ _normalize_quality_issue_labels() {
 	local -a edit_args=()
 	local expected_label stale_label
 	for expected_label in "quality-review" "persistent" "$_QUALITY_DASHBOARD_SOURCE_LABEL"; do
-		printf '%s\n' "$label_names" | grep -Fxq -- "$expected_label" ||
+		grep -Fxq -- "$expected_label" <<<"$label_names" ||
 			edit_args+=(--add-label "$expected_label")
 	done
 	while IFS= read -r stale_label; do

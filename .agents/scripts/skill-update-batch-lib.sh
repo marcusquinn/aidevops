@@ -180,7 +180,7 @@ _update_url_skill_hashes() {
 		if [[ "$sformat" != "url" ]]; then
 			continue
 		fi
-		if echo "$imported_skills_list" | grep -qxF "$sname"; then
+		if grep -qxF "$sname" <<<"$imported_skills_list"; then
 			update_upstream_hash "$sname" "${skill_latest_commits[$i]}"
 			log_info "Updated upstream_hash for URL skill: $sname"
 		fi
@@ -207,7 +207,7 @@ _commit_batch_changes() {
 	local commit_msg="chore: batch update ${#imported_skills[@]} skill(s) from upstream (t1082.3)"$'\n'$'\n'
 	for i in "${!skills_to_update[@]}"; do
 		local sname="${skills_to_update[$i]}"
-		if echo "$imported_skills_list" | grep -qxF "$sname"; then
+		if grep -qxF "$sname" <<<"$imported_skills_list"; then
 			commit_msg+="- ${sname}: ${skill_current_commits[$i]:0:12} → ${skill_latest_commits[$i]:0:12}"$'\n'
 		fi
 	done
@@ -261,7 +261,7 @@ _create_batch_pr() {
 	skill_table+="|-------|----------|--------|--------|"$'\n'
 	for i in "${!skills_to_update[@]}"; do
 		local sname="${skills_to_update[$i]}"
-		if echo "$imported_skills_list" | grep -qxF "$sname"; then
+		if grep -qxF "$sname" <<<"$imported_skills_list"; then
 			skill_table+="| \`${sname}\` | \`${skill_current_commits[$i]:0:12}\` | \`${skill_latest_commits[$i]:0:12}\` | ${skill_urls[$i]} |"$'\n'
 		fi
 	done

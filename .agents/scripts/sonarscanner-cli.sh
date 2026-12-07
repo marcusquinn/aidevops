@@ -136,7 +136,7 @@ _sonar_extract_zip() {
 		return 1
 	fi
 
-	cp -r "$extracted_dir"/* "$install_dir/"
+	cp -R "$extracted_dir"/* "$install_dir/"
 	chmod +x "$install_dir/bin/sonar-scanner"
 	return 0
 }
@@ -160,7 +160,7 @@ _sonar_configure_path() {
 		;;
 	esac
 
-	if ! echo "$PATH" | grep -q "$install_dir/bin"; then
+	if ! grep -q "$install_dir/bin" <<<"$PATH"; then
 		echo "export PATH=\"$install_dir/bin:\$PATH\"" >>"$shell_profile"
 		export PATH="$install_dir/bin:$PATH"
 		print_info "Added to PATH in $shell_profile"

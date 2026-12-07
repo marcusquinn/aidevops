@@ -74,7 +74,7 @@ find_output="$(
 	cd "$SANDBOX"
 	bash "$INBOX_HELPER" find "client-note" 2>/dev/null
 )"
-if printf '%s' "$find_output" | grep -q '"source":"human-correction"'; then
+if grep -q '"source":"human-correction"' <<<"$find_output"; then
 	pass "find surfaces correction history"
 else
 	fail "find did not surface correction history"
@@ -93,7 +93,7 @@ triage_output="$(
 	cd "$SANDBOX"
 	bash "$INBOX_HELPER" triage --dry-run --limit 1 2>&1
 )"
-if printf '%s' "$triage_output" | grep -q 'Would route to _campaigns/swipe/'; then
+if grep -q 'Would route to _campaigns/swipe/' <<<"$triage_output"; then
 	pass "duplicate hash reuses approved correction in dry-run triage"
 else
 	fail "duplicate hash did not reuse approved correction; output: ${triage_output}"

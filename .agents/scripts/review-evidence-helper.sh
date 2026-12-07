@@ -1035,7 +1035,7 @@ _blind_check_result() {
 		evidence=$(_blind_trim "$evidence")
 		gap=$(_blind_trim "$gap")
 		[[ "$id" == ID || "$id" =~ ^:?-+:?$ ]] && continue
-		if ! printf '%s\n' "$ids" | grep -Fxq -- "$id"; then
+		if ! grep -Fxq -- "$id" <<<"$ids"; then
 			_review_die "result row names unknown criterion: ${id}"
 			return 1
 		fi

@@ -326,7 +326,7 @@ _extract_verification_snippet() {
 #   when the snippet is ABSENT from HEAD (problem was fixed).
 _body_has_suggestion_fence() {
 	local body_full="$1"
-	if printf '%s\n' "$body_full" | grep -qE "^\`\`\`suggestion"; then
+	if grep -qE "^\`\`\`suggestion" <<<"$body_full"; then
 		return 0
 	fi
 	return 1
@@ -405,7 +405,7 @@ _snippet_found_in_content() {
 	if [[ "$found_in_window" == "true" ]]; then
 		return 0
 	fi
-	if printf '%s' "$file_content" | grep -Fq -e "$snippet"; then
+	if grep -Fq -e "$snippet" <<<"$file_content"; then
 		return 0
 	fi
 	return 1

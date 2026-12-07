@@ -47,8 +47,8 @@ gh_commit_by_sha_cached() {
 		fi
 		rm -f -- "$tmp"
 	fi
-	printf '%s\n' "$response"
-	return $?
+	printf '%s\n' "$response" || return 1
+	return 0
 }
 
 # Per-process memo of the authenticated login (`gh api user`). Call without a

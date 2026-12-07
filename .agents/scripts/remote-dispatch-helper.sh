@@ -391,7 +391,7 @@ cmd_check() {
 	done < <(_build_ssh_cmd "$address" "$transport" "$user")
 
 	# Test 1: Basic SSH connectivity
-	if ! "${ssh_cmd[@]}" "echo 'SSH_OK'" 2>/dev/null | grep -q 'SSH_OK'; then
+	if ! grep -q 'SSH_OK' < <("${ssh_cmd[@]}" "echo 'SSH_OK'" 2>/dev/null); then
 		_log_error "SSH connection failed to $address"
 		_log_transport_hint "$transport"
 		return 1
@@ -565,7 +565,7 @@ cmd_dispatch() {
 	done < <(_build_ssh_cmd "$address" "$transport" "$user")
 
 	# Verify connectivity
-	if ! "${ssh_cmd[@]}" "echo 'SSH_OK'" 2>/dev/null | grep -q 'SSH_OK'; then
+	if ! grep -q 'SSH_OK' < <("${ssh_cmd[@]}" "echo 'SSH_OK'" 2>/dev/null); then
 		_log_error "Cannot connect to $host ($address) — dispatch aborted"
 		return 1
 	fi
@@ -951,7 +951,7 @@ cmd_status() {
 
 	# Check if process is alive
 	local is_alive="false"
-	if "${ssh_cmd[@]}" "kill -0 $remote_pid 2>/dev/null && echo 'ALIVE'" 2>/dev/null | grep -q 'ALIVE'; then
+	if grep -q 'ALIVE' < <("${ssh_cmd[@]}" "kill -0 $remote_pid 2>/dev/null && echo 'ALIVE'" 2>/dev/null); then
 		is_alive="true"
 		echo -e "  Process:      ${_GREEN}alive${_NC}"
 	else
@@ -962,11 +962,11 @@ cmd_status() {
 	local log_tail
 	log_tail=$("${ssh_cmd[@]}" "tail -5 '${remote_log_file}' 2>/dev/null" 2>/dev/null || echo "")
 
-	if echo "$log_tail" | grep -q "FULL_LOOP_COMPLETE"; then
+	if grep -q "FULL_LOOP_COMPLETE" <<<"$log_tail"; then
 		echo -e "  Status:       ${_GREEN}completed${_NC}"
-	elif echo "$log_tail" | grep -q "EXIT:0"; then
+	elif grep -q "EXIT:0" <<<"$log_tail"; then
 		echo -e "  Status:       ${_GREEN}exited cleanly${_NC}"
-	elif echo "$log_tail" | grep -q "EXIT:"; then
+	elif grep -q "EXIT:" <<<"$log_tail"; then
 		local exit_code
 		exit_code=$(echo "$log_tail" | grep -o 'EXIT:[0-9]*' | tail -1 | cut -d: -f2)
 		echo -e "  Status:       ${_RED}exited with code $exit_code${_NC}"

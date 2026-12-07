@@ -87,14 +87,14 @@ _parse_verify_blocks() {
 
 	while IFS= read -r line; do
 		# Detect start of a yaml fenced block
-		if [[ $in_yaml_block -eq 0 ]] && echo "$line" | grep -qE '^[[:space:]]*```ya?ml[[:space:]]*$'; then
+		if [[ $in_yaml_block -eq 0 ]] && grep -qE '^[[:space:]]*```ya?ml[[:space:]]*$' <<<"$line"; then
 			in_yaml_block=1
 			block_content=""
 			continue
 		fi
 
 		# Detect end of fenced block
-		if [[ $in_yaml_block -eq 1 ]] && echo "$line" | grep -qE '^[[:space:]]*```[[:space:]]*$'; then
+		if [[ $in_yaml_block -eq 1 ]] && grep -qE '^[[:space:]]*```[[:space:]]*$' <<<"$line"; then
 			in_yaml_block=0
 
 			# Check if block contains verify:
@@ -121,7 +121,7 @@ _parse_verify_blocks() {
 						local multiline=""
 						while IFS= read -r bline; do
 							if [[ $collecting -eq 1 ]]; then
-								if echo "$bline" | grep -qE '^[[:space:]]+'; then
+								if grep -qE '^[[:space:]]+' <<<"$bline"; then
 									# Strip common leading whitespace (up to 6 spaces)
 									local stripped=""
 									stripped=$(echo "$bline" | sed 's/^[[:space:]]\{1,6\}//')
@@ -136,7 +136,7 @@ _parse_verify_blocks() {
 									break
 								fi
 							fi
-							if echo "$bline" | grep -qE '^[[:space:]]*run:'; then
+							if grep -qE '^[[:space:]]*run:' <<<"$bline"; then
 								collecting=1
 							fi
 						done <<<"$block_content"
@@ -318,28 +318,28 @@ _cmd_check_preflight() {
 
 	while IFS= read -r line; do
 		# Detect Pre-flight section
-		if echo "$line" | grep -qE '^##[[:space:]]+Pre-flight'; then
+		if grep -qE '^##[[:space:]]+Pre-flight' <<<"$line"; then
 			in_preflight=1
 			found_preflight=1
 			continue
 		fi
 
 		# Detect next section
-		if [[ $in_preflight -eq 1 ]] && echo "$line" | grep -qE '^##[[:space:]]' && ! echo "$line" | grep -qE 'Pre-flight'; then
+		if [[ $in_preflight -eq 1 ]] && grep -qE '^##[[:space:]]' <<<"$line" && ! grep -qE 'Pre-flight' <<<"$line"; then
 			break
 		fi
 
 		[[ $in_preflight -eq 0 ]] && continue
 
 		# Skip HTML comments and blank lines
-		echo "$line" | grep -qE '^\s*<!--' && continue
+		grep -qE '^\s*<!--' <<<"$line" && continue
 		[[ -z "$line" ]] && continue
 
 		# Detect checkbox lines: - [ ] or - [x]
-		if echo "$line" | grep -qE '^\s*-\s+\[[[:space:]x]\]'; then
+		if grep -qE '^\s*-\s+\[[[:space:]x]\]' <<<"$line"; then
 			total_boxes=$((total_boxes + 1))
 
-			if echo "$line" | grep -qE '^\s*-\s+\[x\]'; then
+			if grep -qE '^\s*-\s+\[x\]' <<<"$line"; then
 				checked_boxes=$((checked_boxes + 1))
 			else
 				local box_text
@@ -350,7 +350,7 @@ _cmd_check_preflight() {
 			# Check for unfilled template placeholders (angle-bracket tokens like <query>, <N>)
 			# Template placeholders appear as <word> or <multi-word phrase> — they
 			# may be inside or outside backticks, both count as unfilled.
-			if echo "$line" | grep -qE '<[a-zA-Z].*>'; then
+			if grep -qE '<[a-zA-Z].*>' <<<"$line"; then
 				placeholder_boxes=$((placeholder_boxes + 1))
 				local box_text
 				box_text=$(echo "$line" | sed 's/^\s*-\s\[[[:space:]x]\]\s*//')

@@ -635,7 +635,7 @@ _install_skill_scanner() {
 	if [[ "$installed" == "false" ]] && command -v uv &>/dev/null && uv tool --help &>/dev/null; then
 		print_info "Installing Cisco Skill Scanner via uv..."
 		# Detect and remove dangling uv environment before attempting install
-		if uv tool list 2>&1 | grep -q "Ignoring malformed tool.*cisco-ai-skill-scanner"; then
+		if grep -q "Ignoring malformed tool.*cisco-ai-skill-scanner" < <(uv tool list 2>&1); then
 			print_info "Removing dangling uv environment for cisco-ai-skill-scanner..."
 			uv tool uninstall cisco-ai-skill-scanner 2>/dev/null || true
 		fi

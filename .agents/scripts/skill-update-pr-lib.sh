@@ -402,7 +402,7 @@ _create_worktree_for_branch() {
 	if [[ -x "$WORKTREE_HELPER" ]]; then
 		local wt_output
 		wt_output=$("$WORKTREE_HELPER" add "$branch_name" 2>&1) || {
-			if echo "$wt_output" | grep -q "already exists"; then
+			if grep -q "already exists" <<<"$wt_output"; then
 				worktree_path=$(echo "$wt_output" | grep -oE '/[^ ]+' | head -1)
 				log_info "Using existing worktree: $worktree_path"
 			else

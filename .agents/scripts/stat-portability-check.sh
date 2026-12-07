@@ -231,19 +231,19 @@ _is_in_platform_guard() {
 		local abs_lineno=$(( start_line + lineno - 1 ))
 
 		# Entering a uname case block
-		if printf '%s' "$line" | grep -qE 'case[[:space:]]+"?\$\(uname\)"?[[:space:]]+in'; then
+		if grep -qE 'case[[:space:]]+"?\$\(uname\)"?[[:space:]]+in' <<<"$line"; then
 			state=1  # HEADER — now looking for first arm pattern
 		fi
 
 		# Arm terminator `;;` — back to HEADER looking for next arm pattern
-		if printf '%s' "$line" | grep -qE '^[[:space:]]*;;'; then
+		if grep -qE '^[[:space:]]*;;' <<<"$line"; then
 			if [[ "$state" -ne 0 ]]; then
 				state=1  # HEADER
 			fi
 		fi
 
 		# esac — back to OUT
-		if printf '%s' "$line" | grep -qE '^[[:space:]]*esac([[:space:]]|$)'; then
+		if grep -qE '^[[:space:]]*esac([[:space:]]|$)' <<<"$line"; then
 			state=0  # OUT
 		fi
 
@@ -258,11 +258,11 @@ _is_in_platform_guard() {
 			local is_arm_pattern=0
 			local trimmed="${line#"${line%%[![:space:]]*}"}"
 			# Arm patterns don't contain $( or ` (shell syntax for subshells)
-			if printf '%s' "$trimmed" | grep -qE '^\S[^$`]*\)$'; then
+			if grep -qE '^\S[^$`]*\)$' < <(printf '%s' "$trimmed"); then
 				is_arm_pattern=1
 			fi
 			if [[ "$is_arm_pattern" -eq 1 ]]; then
-				if printf '%s' "$line" | grep -qE '(Darwin|FreeBSD|BSD)'; then
+				if grep -qE '(Darwin|FreeBSD|BSD)' <<<"$line"; then
 					state=2  # DARWIN arm
 				else
 					state=3  # OTHER arm

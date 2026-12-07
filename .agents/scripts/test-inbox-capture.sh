@@ -181,7 +181,7 @@ find_output="$(
 	cd "$SANDBOX"
 	bash "$INBOX_HELPER" find "cli-add" 2>/dev/null
 )"
-if printf '%s' "$find_output" | grep -q '"source":"cli-add"'; then
+if grep -q '"source":"cli-add"' <<<"$find_output"; then
 	pass "find returns matching triage.log entries"
 else
 	fail "find returned no entries for 'cli-add'"
@@ -191,7 +191,7 @@ find_none="$(
 	cd "$SANDBOX"
 	bash "$INBOX_HELPER" find "xyz_nonexistent_query_abc" 2>/dev/null
 )"
-if printf '%s' "$find_none" | grep -qv '"source"'; then
+if grep -qv '"source"' < <(printf '%s' "$find_none"); then
 	pass "find returns empty for non-matching query"
 fi
 
@@ -204,12 +204,12 @@ status_output="$(
 	cd "$SANDBOX"
 	bash "$INBOX_HELPER" status "$SANDBOX" 2>/dev/null
 )"
-if printf '%s' "$status_output" | grep -q "email/"; then
+if grep -q "email/" <<<"$status_output"; then
 	pass "status output contains email/ row"
 else
 	fail "status output missing email/ row"
 fi
-if printf '%s' "$status_output" | grep -q "triage.log:"; then
+if grep -q "triage.log:" <<<"$status_output"; then
 	pass "status output contains triage.log line count"
 else
 	fail "status output missing triage.log line"

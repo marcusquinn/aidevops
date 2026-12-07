@@ -193,17 +193,17 @@ readonly -a RISK_PATTERNS=(
 _classify_github_api_delete() {
 	local operation="$1"
 
-	if ! printf '%s\n' "$operation" | grep -qiE '(^|[[:space:]])gh[[:space:]]+api([[:space:]]|$)'; then
+	if ! grep -qiE '(^|[[:space:]])gh[[:space:]]+api([[:space:]]|$)' <<<"$operation"; then
 		return 1
 	fi
 
-	if ! printf '%s\n' "$operation" | grep -qiE '(^|[[:space:]])(--method|-X)[[:space:]]+DELETE([[:space:]]|$)'; then
+	if ! grep -qiE '(^|[[:space:]])(--method|-X)[[:space:]]+DELETE([[:space:]]|$)' <<<"$operation"; then
 		return 1
 	fi
 
 	# Deleting an issue comment is irreversible; other DELETE endpoints remain
 	# high risk until their reversibility is explicitly understood and tested.
-	if printf '%s\n' "$operation" | grep -qE "(^|[[:space:]/\\\"'])issues/comments/[0-9]+([[:space:]\\\"']|$)"; then
+	if grep -qE "(^|[[:space:]/\\\"'])issues/comments/[0-9]+([[:space:]\\\"']|$)" <<<"$operation"; then
 		echo "destructive_delete|critical"
 		return 0
 	fi
@@ -230,7 +230,7 @@ classify_operation() {
 		op_type="${rest%%|*}"
 		tier="${rest#*|}"
 
-		if echo "$operation" | grep -qiE "$pattern" 2>/dev/null; then
+		if grep -qiE "$pattern" 2>/dev/null <<<"$operation"; then
 			echo "${op_type}|${tier}"
 			return 0
 		fi

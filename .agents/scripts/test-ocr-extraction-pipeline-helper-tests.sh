@@ -184,7 +184,7 @@ test_ocr_helper_args() {
 		local output
 		local exit_code=0
 		output="$(bash "$OCR_HELPER" help 2>/dev/null)" || exit_code=$?
-		if [[ "$exit_code" -eq 0 ]] && echo "$output" | grep -q "OCR Receipt"; then
+		if [[ "$exit_code" -eq 0 ]] && grep -q "OCR Receipt" <<<"$output"; then
 			log_test "PASS" "${group}/help"
 		else
 			log_test "FAIL" "${group}/help" "exit=${exit_code}, output: ${output:0:100}"
@@ -196,7 +196,7 @@ test_ocr_helper_args() {
 		local output
 		local exit_code=0
 		output="$(bash "$OCR_HELPER" status 2>/dev/null)" || exit_code=$?
-		if [[ "$exit_code" -eq 0 ]] && echo "$output" | grep -q "Component Status"; then
+		if [[ "$exit_code" -eq 0 ]] && grep -q "Component Status" <<<"$output"; then
 			log_test "PASS" "${group}/status"
 		else
 			log_test "FAIL" "${group}/status" "exit=${exit_code}, output: ${output:0:100}"
@@ -262,7 +262,7 @@ test_doc_helper_args() {
 		local output
 		local exit_code=0
 		output="$(bash "$DOC_HELPER" help 2>/dev/null)" || exit_code=$?
-		if [[ "$exit_code" -eq 0 ]] && echo "$output" | grep -q "Document Extraction"; then
+		if [[ "$exit_code" -eq 0 ]] && grep -q "Document Extraction" <<<"$output"; then
 			log_test "PASS" "${group}/help"
 		else
 			log_test "FAIL" "${group}/help" "exit=${exit_code}, output: ${output:0:100}"
@@ -274,7 +274,7 @@ test_doc_helper_args() {
 		local output
 		local exit_code=0
 		output="$(bash "$DOC_HELPER" schemas 2>/dev/null)" || exit_code=$?
-		if [[ "$exit_code" -eq 0 ]] && echo "$output" | grep -q "purchase-invoice"; then
+		if [[ "$exit_code" -eq 0 ]] && grep -q "purchase-invoice" <<<"$output"; then
 			log_test "PASS" "${group}/schemas"
 		else
 			log_test "FAIL" "${group}/schemas" "exit=${exit_code}, output: ${output:0:100}"
@@ -286,7 +286,7 @@ test_doc_helper_args() {
 		local output
 		local exit_code=0
 		output="$(bash "$DOC_HELPER" status 2>/dev/null)" || exit_code=$?
-		if [[ "$exit_code" -eq 0 ]] && echo "$output" | grep -q "Component Status"; then
+		if [[ "$exit_code" -eq 0 ]] && grep -q "Component Status" <<<"$output"; then
 			log_test "PASS" "${group}/status"
 		else
 			log_test "FAIL" "${group}/status" "exit=${exit_code}, output: ${output:0:100}"
@@ -321,7 +321,7 @@ test_doc_helper_args() {
 		output="$(bash "$DOC_HELPER" schemas 2>/dev/null)" || true
 		local all_found=1
 		for schema in "purchase-invoice" "expense-receipt" "credit-note" "invoice" "receipt" "contract" "id-document" "auto"; do
-			if ! echo "$output" | grep -q "$schema"; then
+			if ! grep -q "$schema" <<<"$output"; then
 				all_found=0
 				verbose_log "Missing schema: ${schema}"
 			fi

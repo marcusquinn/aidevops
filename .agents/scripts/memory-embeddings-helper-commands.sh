@@ -391,7 +391,7 @@ cmd_add() {
 		result=$(python3 "$PYTHON_SCRIPT" add "$provider" "$MEMORY_DB" "$EMBEDDINGS_DB" "$memory_id")
 	fi
 
-	if echo "$result" | grep -q '"error"'; then
+	if grep -q '"error"' <<<"$result"; then
 		log_error "$(echo "$result" | python3 -c "import sys,json; print(json.load(sys.stdin)['error'])" 2>/dev/null || echo "$result")"
 		return 1
 	fi

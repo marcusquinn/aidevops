@@ -102,7 +102,7 @@ normalize_model() {
 	local model="$1"
 
 	# Already a tier name
-	if echo "$VALID_MODELS" | grep -qw "$model"; then
+	if grep -qw "$model" <<<"$VALID_MODELS"; then
 		echo "$model"
 		return 0
 	fi
@@ -174,7 +174,7 @@ get_issue_number() {
 #######################################
 _validate_action() {
 	local action="$1"
-	if ! echo "$VALID_ACTIONS" | grep -qw "$action"; then
+	if ! grep -qw "$action" <<<"$VALID_ACTIONS"; then
 		echo "[ERROR] Invalid action '$action'. Valid: $VALID_ACTIONS" >&2
 		return 1
 	fi
@@ -319,7 +319,7 @@ cmd_stats() {
 		local section=""
 		for model in $VALID_MODELS; do
 			local label="${action}:${model}"
-			if echo "$all_labels" | grep -qx "$label"; then
+			if grep -qx "$label" <<<"$all_labels"; then
 				local count
 				count=$(gh issue list --label "$label" --repo "$repo_name" --limit 1000 --json number --jq 'length' 2>/dev/null || echo "0")
 				if [[ "$count" -gt 0 ]]; then

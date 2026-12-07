@@ -1114,26 +1114,26 @@ _route_classify_tier() {
 	local _route_has_sensitive_effect=0
 	local _route_sensitive_confined_to_non_effective_context=0
 
-	if printf '%s\n' "$desc_lower" | grep -qE 'oldstring.*newstring|apply.*(provided|exact).*verbatim|exact[[:space:]_.-]*(replacement|transform|edit)|rename[[:space:]]+[^[:space:]]+[[:space:]]+to[[:space:]]+[^[:space:]]+|replace[[:space:]]+[^[:space:]]+[[:space:]]+with[[:space:]]+[^[:space:]]+'; then
+	if grep -qE 'oldstring.*newstring|apply.*(provided|exact).*verbatim|exact[[:space:]_.-]*(replacement|transform|edit)|rename[[:space:]]+[^[:space:]]+[[:space:]]+to[[:space:]]+[^[:space:]]+|replace[[:space:]]+[^[:space:]]+[[:space:]]+with[[:space:]]+[^[:space:]]+' <<<"$desc_lower"; then
 		_route_has_exact_transform=1
 	fi
-	if printf '%s\n' "$desc_lower" | grep -qE 'decid(e|ing)|design|choose|recommend|investigat|debug|diagnos|evaluate|compare|coordinate|fallback|retry|error[[:space:]_.-]*handling|conditional|compatib|migration|rollback'; then
+	if grep -qE 'decid(e|ing)|design|choose|recommend|investigat|debug|diagnos|evaluate|compare|coordinate|fallback|retry|error[[:space:]_.-]*handling|conditional|compatib|migration|rollback' <<<"$desc_lower"; then
 		_route_has_unresolved_choice=1
 	fi
-	if printf '%s\n' "$desc_lower" | grep -qE 'production|auth(entication|orization)?|permission|access[[:space:]_.-]*control|trust[[:space:]_.-]*boundar|secret|credential|crypt|privacy|egress|billing|destructive|delete.*data'; then
+	if grep -qE 'production|auth(entication|orization)?|permission|access[[:space:]_.-]*control|trust[[:space:]_.-]*boundar|secret|credential|crypt|privacy|egress|billing|destructive|delete.*data' <<<"$desc_lower"; then
 		_route_has_sensitive_effect=1
 	fi
 	# A security-adjacent exact transform is simple only when the operation itself
 	# is confined to one non-effective artifact. An unrelated fixture/docs mention
 	# must not launder a production change into the simple tier.
-	if printf '%s\n' "$desc_lower" | grep -qE '(in|within|inside|for)[[:space:]_.-]+((a|an|the)[[:space:]_.-]+)?([[:alnum:]_-]+[[:space:]_.-]+){0,2}(test[[:space:]_.-]*(fixture|data)|mock([[:space:]_.-]*data)?|documentation|docs|comment|example|sample|identifier)[[:space:][:punct:]]*$' &&
-		! printf '%s\n' "$desc_lower" | grep -qE '[,;]|(^|[[:space:]])(and|also|plus)([[:space:]]|$)|production|runtime|middleware|handler|controller|service|endpoint|database|deployment|live[[:space:]_.-]*(system|app|code|data)|application|source[[:space:]_.-]*code|policy|config(uration)?'; then
+	if grep -qE '(in|within|inside|for)[[:space:]_.-]+((a|an|the)[[:space:]_.-]+)?([[:alnum:]_-]+[[:space:]_.-]+){0,2}(test[[:space:]_.-]*(fixture|data)|mock([[:space:]_.-]*data)?|documentation|docs|comment|example|sample|identifier)[[:space:][:punct:]]*$' <<<"$desc_lower" &&
+		! grep -qE '[,;]|(^|[[:space:]])(and|also|plus)([[:space:]]|$)|production|runtime|middleware|handler|controller|service|endpoint|database|deployment|live[[:space:]_.-]*(system|app|code|data)|application|source[[:space:]_.-]*code|policy|config(uration)?' <<<"$desc_lower"; then
 		_route_sensitive_confined_to_non_effective_context=1
 	fi
 
 	# Thinking wins when the description explicitly names consequential unresolved
 	# design/synthesis work. A security noun alone does not trigger this branch.
-	if printf '%s\n' "$desc_lower" | grep -qE 'architect(ure|ural)?|system[[:space:]_.-]*design|security[[:space:]_.-]*audit|threat[[:space:]_.-]*model|trust[[:space:]_.-]*boundar|novel[[:space:]_.-]*(design|approach|solution)|trade[[:space:]_.-]*off|from[[:space:]_.-]*scratch|migration[[:space:]_.-]*strategy|refactor.*(entire|full)[[:space:]_.-]*(project|repo|codebase)|cross[[:space:]_.-]*(system|service).*decision|evaluate.*(architecture|approach|trade)'; then
+	if grep -qE 'architect(ure|ural)?|system[[:space:]_.-]*design|security[[:space:]_.-]*audit|threat[[:space:]_.-]*model|trust[[:space:]_.-]*boundar|novel[[:space:]_.-]*(design|approach|solution)|trade[[:space:]_.-]*off|from[[:space:]_.-]*scratch|migration[[:space:]_.-]*strategy|refactor.*(entire|full)[[:space:]_.-]*(project|repo|codebase)|cross[[:space:]_.-]*(system|service).*decision|evaluate.*(architecture|approach|trade)' <<<"$desc_lower"; then
 		_route_tier_value="thinking"
 		_route_reason_value="Consequential architecture, trust-boundary, novelty, or synthesis decision is explicit"
 		_route_compute_value="higher"
@@ -1146,7 +1146,7 @@ _route_classify_tier() {
 		_route_compute_value="lower"
 	# Pure single-artifact processing is simple only when no recommendation or
 	# cross-source synthesis is requested.
-	elif printf '%s\n' "$desc_lower" | grep -qE '^(summari[sz]e|format|extract)[[:space:]]+(this|the)[[:space:]]+(single[[:space:]]+)?(document|file|text)([[:space:]]+without[[:space:]]+recommendations)?[[:space:]]*$'; then
+	elif grep -qE '^(summari[sz]e|format|extract)[[:space:]]+(this|the)[[:space:]]+(single[[:space:]]+)?(document|file|text)([[:space:]]+without[[:space:]]+recommendations)?[[:space:]]*$' <<<"$desc_lower"; then
 		_route_tier_value="simple"
 		_route_reason_value="Single-artifact transform has no recommendation or synthesis requirement"
 		_route_compute_value="lower"

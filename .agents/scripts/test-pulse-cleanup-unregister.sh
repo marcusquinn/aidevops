@@ -68,7 +68,7 @@ echo "=== Test 1: permanent removal contains unregister_worktree ==="
 		}
 	' "$SCRIPT_DIR/pulse-cleanup-worktree-removal.sh")
 
-	if echo "$fn_body" | grep -q 'unregister_worktree'; then
+	if grep -q 'unregister_worktree' <<<"$fn_body"; then
 		echo "PASS: unregister_worktree found in permanent-removal helper"
 	else
 		echo "FAIL: unregister_worktree NOT found in permanent-removal helper"

@@ -679,7 +679,7 @@ ${full_prompt}"
 	fi
 
 	# Prepend mailbox context if there are unread messages
-	if [[ -n "$mailbox_context" ]] && echo "$mailbox_context" | grep -q '^Total:.*([1-9][0-9]* unread)'; then
+	if [[ -n "$mailbox_context" ]] && grep -q '^Total:.*([1-9][0-9]* unread)' <<<"$mailbox_context"; then
 		full_prompt="## Mailbox (unread messages from other agents)
 
 ${mailbox_context}

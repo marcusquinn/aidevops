@@ -109,11 +109,11 @@ cmd_check() {
 	local reports=0
 	local is_listed=false
 
-	if echo "$normalized" | grep -q "listed: 0"; then
+	if grep -q "listed: 0" <<<"$normalized"; then
 		is_listed=false
 		attacks=0
 		reports=0
-	elif echo "$normalized" | grep -q "attacks:"; then
+	elif grep -q "attacks:" <<<"$normalized"; then
 		# Extract numbers after "attacks:" and "reports:" labels
 		attacks=$(echo "$normalized" | grep -oE 'attacks:[[:space:]]*[0-9]+' | grep -oE '[0-9]+$' || echo "0")
 		reports=$(echo "$normalized" | grep -oE 'reports:[[:space:]]*[0-9]+' | grep -oE '[0-9]+$' || echo "0")

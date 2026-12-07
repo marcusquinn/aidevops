@@ -143,20 +143,20 @@ EOF
 	local tracked_files
 	tracked_files=$(cd "$test_repo" && git ls-files)
 
-	if echo "$tracked_files" | grep -q "config.enc.yaml"; then
+	if grep -q "config.enc.yaml" <<<"$tracked_files"; then
 		pass "Encrypted config file is tracked by git"
 	else
 		fail "Encrypted config file not tracked by git"
 	fi
 
-	if echo "$tracked_files" | grep -q ".sops.yaml"; then
+	if grep -q ".sops.yaml" <<<"$tracked_files"; then
 		pass ".sops.yaml config is tracked by git"
 	else
 		fail ".sops.yaml config not tracked by git"
 	fi
 
 	# Verify credentials.sh is NOT tracked
-	if ! echo "$tracked_files" | grep -q "credentials.sh"; then
+	if ! grep -q "credentials.sh" <<<"$tracked_files"; then
 		pass "Plaintext credentials.sh is NOT tracked by git"
 	else
 		fail "Plaintext credentials.sh is tracked by git (security risk)"
@@ -352,25 +352,25 @@ EOF
 	local tracked
 	tracked=$(cd "$test_repo" && git ls-files)
 
-	if ! echo "$tracked" | grep -q "^credentials.sh$"; then
+	if ! grep -q "^credentials.sh$" <<<"$tracked"; then
 		pass "credentials.sh is gitignored"
 	else
 		fail "credentials.sh is tracked (should be gitignored)"
 	fi
 
-	if ! echo "$tracked" | grep -q "^\.env$"; then
+	if ! grep -q "^\.env$" <<<"$tracked"; then
 		pass ".env is gitignored"
 	else
 		fail ".env is tracked (should be gitignored)"
 	fi
 
-	if ! echo "$tracked" | grep -q "^age-keys.txt$"; then
+	if ! grep -q "^age-keys.txt$" <<<"$tracked"; then
 		pass "age-keys.txt is gitignored"
 	else
 		fail "age-keys.txt is tracked (should be gitignored)"
 	fi
 
-	if echo "$tracked" | grep -q "config.enc.yaml"; then
+	if grep -q "config.enc.yaml" <<<"$tracked"; then
 		pass "config.enc.yaml is tracked (encrypted files are git-safe)"
 	else
 		fail "config.enc.yaml is not tracked"

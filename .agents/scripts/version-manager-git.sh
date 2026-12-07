@@ -431,7 +431,7 @@ _mark_single_task_complete() {
 		local sed_unchecked_pattern="^[[:space:]]*- \\[[ >]\\] ${escaped_id}[[:space:]]"
 
 		# Check if line already has completed: field
-		if grep -E "$sed_unchecked_pattern" "$todo_file" | grep -q "completed:"; then
+		if grep -q "completed:" < <(grep -E "$sed_unchecked_pattern" "$todo_file"); then
 			sed_inplace "s/^\\([[:space:]]*\\)- \\[[ >]\\] \\(${escaped_id}[[:space:]].*\\)\$/\\1- [x] \\2${proof_log}/" "$todo_file"
 		else
 			sed_inplace "s/^\\([[:space:]]*\\)- \\[[ >]\\] \\(${escaped_id}[[:space:]].*\\)\$/\\1- [x] \\2${proof_log} completed:$today_short/" "$todo_file"
