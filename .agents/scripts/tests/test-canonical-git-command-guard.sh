@@ -1178,7 +1178,7 @@ shim_init_env_case() {
 	shift 2
 	local rc
 	rc=$(shim_env_rc "$INIT_ROOT" "$@")
-	if [[ "$expect" == allow && "$rc" -eq 0 ]] || [[ "$expect" == refuse && "$rc" -ne 0 ]]; then
+	if [[ "$expect" == allow && "$rc" -eq 0 ]] || [[ "$expect" == refuse && "$rc" -eq 42 ]]; then
 		pass "$name"
 	else
 		fail "$name (rc=$rc)"
@@ -1187,6 +1187,16 @@ shim_init_env_case() {
 }
 shim_init_env_case "shim init accepts GIT_DIR/GIT_WORK_TREE into a fresh temp directory" allow \
 	"GIT_DIR=${INIT_ROOT}/envtmp/.git" "GIT_WORK_TREE=${INIT_ROOT}/envtmp" git init -q
+mkdir -p "${INIT_ROOT}/linktpl"
+ln -sfn "${REPO}/.git/config" "${INIT_ROOT}/linktpl/config"
+shim_init_env_case "shim init refuses a GIT_TEMPLATE_DIR holding a symlink" refuse \
+	"GIT_TEMPLATE_DIR=${INIT_ROOT}/linktpl" git init -q --bare "${INIT_ROOT}/env-tpl"
+shim_init_env_case "shim init refuses a --template holding a symlink" refuse \
+	git init -q --bare "--template=${INIT_ROOT}/linktpl" "${INIT_ROOT}/env-tpl2"
+mkdir -p "${INIT_ROOT}/cd-gd"
+printf '%s\n' "${REPO}/.git" >"${INIT_ROOT}/cd-gd/commondir"
+shim_init_env_case "shim init refuses a GIT_DIR whose commondir is canonical" refuse \
+	"GIT_DIR=${INIT_ROOT}/cd-gd" "GIT_WORK_TREE=${INIT_ROOT}/envtmp" git init -q
 shim_init_env_case "shim init refuses GIT_DIR inside a canonical checkout" refuse \
 	"GIT_DIR=${REPO}/.git" git init -q "${INIT_ROOT}/env-gd"
 shim_init_env_case "shim init refuses GIT_WORK_TREE inside a canonical checkout" refuse \

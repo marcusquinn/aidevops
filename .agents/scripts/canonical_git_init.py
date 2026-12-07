@@ -175,6 +175,21 @@ def _parse_init_args(args: list[str]) -> tuple[str, list[str]]:
     return (positional[0] if positional else ""), paths
 
 
+def auxiliary_templates(args: list[str]) -> list[str]:
+    """Values of `--template` in init args."""
+    found: list[str] = []
+    remaining = iter(args)
+    for arg in remaining:
+        if arg == "--":
+            break
+        name, equals, value = arg.partition("=")
+        if name in _VALUE_OPTIONS:
+            value = value if equals else next(remaining, "")
+            if name == "--template" and value:
+                found.append(value)
+    return found
+
+
 def _is_canonical_path(real_git_path: str, path: Path) -> bool:
     """Whether path is, or lies inside, a canonical checkout or its Git metadata."""
     #aidevops:trust-boundary: a path-ancestry check and a native probe from the
@@ -182,8 +197,32 @@ def _is_canonical_path(real_git_path: str, path: Path) -> bool:
     ancestry = (path, *path.parents)
     if any(is_managed_root(str(p)) or is_registered_common_dir(str(p)) for p in ancestry):
         return True
-    anchor = next(p for p in ancestry if p.exists())
+    anchor = next(p for p in ancestry if p.is_dir())
     return is_canonical(real_git_path, str(anchor), [])
+
+
+def _require_plain_template(template: Path) -> None:
+    """Refuse a template tree holding links, which init would copy into the new repository."""
+    #aidevops:trust-boundary: a copied symlink or gitfile could later redirect
+    # init's config writes into a canonical repository.
+    _require(not template.is_symlink(), "the template directory is a symlink")
+    if not template.is_dir():
+        return
+    for root, dirs, files in os.walk(template):
+        for entry in (*dirs, *files):
+            _require(
+                not (Path(root) / entry).is_symlink() and entry != ".git",
+                "the template tree contains a symlink or gitfile",
+            )
+
+
+def _commondir_target(git_dir: Path) -> list[Path]:
+    """Resolve a `commondir` indirection inside a Git directory to a write target."""
+    try:
+        text = (git_dir / "commondir").read_text(encoding="utf-8").strip()
+    except OSError:
+        return []
+    return [(git_dir / text).resolve()] if text else []
 
 
 def _env_path_targets(base: Path, destination: Path) -> list[Path]:
@@ -195,11 +234,16 @@ def _env_path_targets(base: Path, destination: Path) -> list[Path]:
     #aidevops:trust-boundary: each set value becomes a target for the canonical
     # check; a relative value is checked against both possible bases.
     # GIT_INDEX_FILE names a file; the ancestry check covers its directory.
-    return [
+    resolved = [
         (root / os.environ[name]).resolve()
         for name in _PATH_ENV if os.environ.get(name)
         for root in (base, destination)
     ]
+    # An outside GIT_DIR can name canonical storage through `commondir`.
+    if os.environ.get("GIT_DIR"):
+        for root in (base, destination):
+            resolved.extend(_commondir_target((root / os.environ["GIT_DIR"]).resolve()))
+    return resolved
 
 
 def classify_init(
@@ -224,6 +268,11 @@ def classify_init(
         )
         targets = [(base / value).resolve() for value in literals]
         env_targets = _env_path_targets(base, targets[0])
+        for template in auxiliary_templates(args):
+            _require_plain_template((base / template).resolve())
+        if os.environ.get("GIT_TEMPLATE_DIR"):
+            for root in (base, targets[0]):
+                _require_plain_template((root / os.environ["GIT_TEMPLATE_DIR"]).resolve())
         _require(
             not targets[0].exists() or targets[0].is_dir(),
             "the destination exists and is not a directory",
