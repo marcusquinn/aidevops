@@ -52,8 +52,12 @@ readonly SECRET_IO_GUARD_DEFAULT="true"
 readonly SANDBOX_ERROR_LEVEL="ERROR"
 readonly SANDBOX_ATTEMPT_UNKNOWN="unknown"
 
-# Minimal environment passthrough — only what's needed for basic operation
-readonly DEFAULT_PASSTHROUGH="PATH HOME USER LANG TERM SHELL"
+# Minimal environment passthrough — only what's needed for basic operation.
+# __NIXOS_SET_ENVIRONMENT_DONE (GH#41900): NixOS /etc/zshenv re-sources
+# set-environment when this marker is absent, and that replaces PATH, so a
+# worker's `$SHELL -c` lost nvm node and ~/.local/bin that the parent PATH had.
+# It is passed only when the parent set it; other platforms never do.
+readonly DEFAULT_PASSTHROUGH="PATH HOME USER LANG TERM SHELL __NIXOS_SET_ENVIRONMENT_DONE"
 
 # Runtime-neutral shell-command policy helper
 readonly COMMAND_POLICY_HELPER="${AIDEVOPS_COMMAND_POLICY_HELPER:-${SCRIPT_DIR}/command-policy-helper.py}"
