@@ -184,6 +184,17 @@ _dispatch_capability_cooldown_record() {
 	return 0
 }
 
+# GH#41945: record a runner-local capability exclusion skip so issues stranded on
+# a fleet where no runner is capable age into persistent_exclusion intake for
+# the recovery supervisor without imposing a global hold on peer runners.
+_dispatch_capability_note_exclusion() {
+	local repo="$1" issue="$2"
+	local helper="${_PULSE_DISPATCH_LIB_DIR:-${BASH_SOURCE[0]%/*}}/dispatch-exclusion-age-helper.sh"
+	[[ -f "$helper" ]] || return 0
+	bash "$helper" note "$repo" "$issue" runner_capability_unmet >/dev/null 2>&1 || true
+	return 0
+}
+
 # GH#37752: sidecar holding the runner-local capability fingerprint seen when
 # an observation was first honoured. Returns 0 to honour the observation;
 # returns 1 (and clears the anchor) when the runner's capability inputs
@@ -192,6 +203,9 @@ _dispatch_capability_anchor_unchanged() {
 	local issue="$1" repo="$2" repo_path="$3" stamp="$4"
 	local file="" anchor="" current="" saved="" changed_at=""
 	local owner="${5:-}" released_owner='' released_at=0 release_file=''
+	local streak="${6:-1}" repeat_min="${AIDEVOPS_DISPATCH_CAPABILITY_REPEAT_HOLD_MIN:-2}"
+	[[ "$streak" =~ ^[0-9]+$ ]] || streak=1
+	[[ "$repeat_min" =~ ^[1-9][0-9]*$ ]] || repeat_min=2
 	file=$(_dispatch_capability_cooldown_path "$issue" "$repo") || return 0
 	# Separate login cutoffs survive another login's subsequent release.
 	release_file="${file}.framework-release.$(_dispatch_capability_fingerprint "$owner" '' '')"
@@ -216,9 +230,10 @@ _dispatch_capability_anchor_unchanged() {
 		((stamp > changed_at)) || return 1
 		return 0
 	fi
-	# No anchor: capability at release is unknown. Honour only a recent
-	# observation (bounded fallback); an older one re-probes once.
-	if (($(date +%s) - stamp > 3600)); then
+	# No anchor: capability at release is unknown. Honour a recent observation
+	# or repeated same-revision observations (GH#41945); a single older one
+	# still re-probes once (GH#37752).
+	if (($(date +%s) - stamp > 3600)) && ((streak < repeat_min)); then
 		printf '%s\t%s\n' "$current" "$(date +%s)" >"$anchor" 2>/dev/null || true
 		return 1
 	fi
@@ -232,7 +247,7 @@ _dispatch_capability_anchor_unchanged() {
 # round spends one `gh api user` call, not one more per candidate.
 _dispatch_capability_cooldown_from_observation() {
 	local candidate="$1" issue="$2" repo="$3"
-	local self="${4:-}" issue_json='' comments='' stamp='' now=''
+	local self="${4:-}" issue_json='' comments='' stamp='' now='' streak=1
 	declare -F terminal_blocker_runner_capability_observation_epoch >/dev/null || return 0
 	[[ -n "$self" ]] || self=$(gh api user --jq '.login' 2>/dev/null) || return 0
 	[[ -n "$self" ]] || return 0
@@ -245,10 +260,14 @@ _dispatch_capability_cooldown_from_observation() {
 	[[ "$stamp" =~ ^[0-9]+$ ]] || return 0
 	now=$(date +%s)
 	((now >= stamp)) || return 0
+	if declare -F terminal_blocker_runner_capability_observation_streak >/dev/null; then
+		streak=$(TERMINAL_BLOCKER_SELF_LOGIN="$self" terminal_blocker_runner_capability_observation_streak \
+			"$comments" "$issue_json" "$repo" "$issue") || streak=1
+	fi
 	# GH#37752: the observation holds until the brief revision changes or a
 	# trusted retry follows (both checked by the epoch helper), or this
 	# runner's capability inputs change. The anchor remembers those inputs.
-	_dispatch_capability_anchor_unchanged "$issue" "$repo" "$(jq -r '.repo_path // ""' <<<"$candidate" 2>/dev/null)" "$stamp" "$self" || return 0
+	_dispatch_capability_anchor_unchanged "$issue" "$repo" "$(jq -r '.repo_path // ""' <<<"$candidate" 2>/dev/null)" "$stamp" "$self" "$streak" || return 0
 	_dispatch_capability_cooldown_record "$candidate" \
 		'DISPATCH_BLOCK_REASON reason=runner_capability_unmet signal=worker_observation cooldown=eligible' "$stamp" "$self"
 	return 0
@@ -274,6 +293,7 @@ _dispatch_skip_for_capability_cooldown() {
 		_dispatch_capability_cooldown_active "$issue" "$repo" "$fingerprint" "$self_login" || return 1
 	fi
 	_DISPATCH_CANDIDATE_ELIGIBILITY="$_DISPATCH_ELIGIBILITY_INELIGIBLE"
+	_dispatch_capability_note_exclusion "$repo" "$issue"
 	echo "[pulse-wrapper] Dispatch_max: skipping #${issue} (${repo}) — runner_capability_unmet cooldown active (requirements unchanged)" >>"$LOGFILE"
 	_dispatch_stats_increment "dispatch_candidate_skipped_capability_cooldown"
 	return 0

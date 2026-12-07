@@ -133,8 +133,9 @@ meets it continues instead of the issue blocking globally (#35605).
 
 #### Persistent dispatch exclusions
 
-A deterministic dispatch filter (the consolidated management-label gate or a
-cross-cycle negative-cache block) that skips an `auto-dispatch` issue every
+A deterministic dispatch filter (the consolidated management-label gate, a
+cross-cycle negative-cache block, or a `runner_capability_unmet` capability
+cooldown) that skips an `auto-dispatch` issue every
 cycle for over `AIDEVOPS_DISPATCH_EXCLUSION_ESCALATE_SECONDS` (default 86400; 0
 disables) queues it once as intake `persistent_exclusion`; the reason names the
 filter. `dispatch-exclusion-age-helper.sh` keeps a runner-local stamp (a gap over
