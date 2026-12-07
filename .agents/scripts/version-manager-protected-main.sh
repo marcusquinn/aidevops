@@ -171,9 +171,33 @@ _version_manager_remote_branch_head() {
 	return 0
 }
 
+# Read-only status must not mutate the canonical checkout (GH#41837). Skip the
+# fetch and require the already-present remote-tracking ref instead.
+_version_manager_fetch_origin_main() {
+	local mode="${1:-}"
+
+	if [[ "$mode" == "status" && "${_FULL_LOOP_RELEASE_READ_ONLY:-0}" == "1" ]]; then
+		if ! git -C "$REPO_ROOT" rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
+			print_error "Read-only status: refs/remotes/origin/main is absent; run a reconcile to refresh it"
+			return 1
+		fi
+		return 0
+	fi
+	git -C "$REPO_ROOT" fetch origin main --quiet || return 1
+	return 0
+}
+
 _version_manager_fetch_recovery_branch() {
 	local branch_name="$1"
 
+	if [[ "${_FULL_LOOP_RELEASE_READ_ONLY:-0}" == "1" ]]; then
+		if ! git -C "$REPO_ROOT" rev-parse --verify --quiet \
+			"refs/remotes/origin/${branch_name}" >/dev/null; then
+			print_error "Read-only status: refs/remotes/origin/${branch_name} is absent locally"
+			return 1
+		fi
+		return 0
+	fi
 	# Mirror lease-replaced remote heads locally; provenance is checked by callers.
 	if ! git -C "$REPO_ROOT" fetch origin \
 		"+refs/heads/${branch_name}:refs/remotes/origin/${branch_name}" --quiet; then
@@ -846,7 +870,7 @@ _version_manager_reconcile_protected_release_tag() {
 	fi
 	[[ "$_VERSION_MANAGER_REMOTE_TAG_STATE" == "$_VERSION_MANAGER_TAG_STATE_ABSENT" ]] || return 1
 
-	git -C "$REPO_ROOT" fetch origin main --quiet || return 1
+	_version_manager_fetch_origin_main "$mode" || return 1
 	release_parent=$(git -C "$REPO_ROOT" rev-parse \
 		"${_VERSION_MANAGER_LOCAL_TAG_COMMIT}^" 2>/dev/null) || return 1
 	current_main=$(git -C "$REPO_ROOT" rev-parse origin/main 2>/dev/null) || return 1
@@ -887,7 +911,7 @@ _version_manager_reconcile_protected_release_tag() {
 		return 1
 	fi
 	if [[ "$pr_state" == "$_VERSION_MANAGER_PR_STATE_CLOSED" ]]; then
-		git -C "$REPO_ROOT" fetch origin main --quiet || return 1
+		_version_manager_fetch_origin_main "$mode" || return 1
 		if ! git -C "$REPO_ROOT" merge-base --is-ancestor \
 			"$_VERSION_MANAGER_LOCAL_TAG_COMMIT" origin/main; then
 			print_error "Merged protected release PR did not preserve release ancestry"
