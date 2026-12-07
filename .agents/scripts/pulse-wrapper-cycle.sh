@@ -2311,10 +2311,9 @@ _pulse_todo_sync_cursor_file() {
 }
 
 _pulse_todo_sync_order_repos() {
-	local repos_json="$1"
-	local cursor_file="$2"
+	local cursor_file="$1"
 	local raw_rows=""
-	raw_rows=$(jq -r '.initialized_repos[] | select(.maintenance != false and .pulse == true and (.local_only // false) == false and .slug != "" and .path != "") | [.slug, .path, (.role // "")] | join("|")' "$repos_json" 2>/dev/null || true)
+	raw_rows=$(cat)
 	[[ -n "$raw_rows" ]] || return 0
 	if [[ ! -s "$cursor_file" ]]; then
 		printf '%s\n' "$raw_rows"
@@ -2470,7 +2469,7 @@ sync_todo_refs_all_repos() {
 		_PULSE_TODO_ACTIVE_PIDS+=("$!")
 		_PULSE_TODO_ACTIVE_SLUGS+=("$repo_slug")
 		_PULSE_TODO_ACTIVE_IDS+=("$scheduled")
-	done < <(_pulse_todo_sync_order_repos "$repos_json" "$cursor_file")
+	done < <(jq -r '.initialized_repos[] | select(.maintenance != false and .pulse == true and (.local_only // false) == false and .slug != "" and .path != "") | [.slug, .path, (.role // "")] | join("|")' "$repos_json" 2>/dev/null | _pulse_todo_sync_order_repos "$cursor_file" || true)
 	while [[ "${#_PULSE_TODO_ACTIVE_PIDS[@]}" -gt 0 ]]; do
 		_pulse_todo_sync_reap_slots 1 "$slot_dir"
 	done
