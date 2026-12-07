@@ -8,7 +8,7 @@ APP_NAME="aidevops.app"
 DEFAULT_APP_DIR="/Applications"
 
 usage() {
-  printf 'Usage: %s [--check] [--app-dir DIR]\n' "$0"
+  printf 'Usage: %s [--check] [--force] [--app-dir DIR]\n' "$0"
   printf 'Environment: AIDEVOPS_GUI_DESKTOP_APP_DIR overrides the default app directory.\n'
   return 0
 }
@@ -1645,16 +1645,61 @@ compile_webview_app() {
   return 0
 }
 
+gui_app_sha256_stream() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum | awk '{print $1}'
+    return 0
+  fi
+  shasum -a 256 | awk '{print $1}'
+  return 0
+}
+
+gui_app_build_fingerprint() {
+  local root="$1"
+  local app_dir="$2"
+  local version="$3"
+  local script_hash=""
+
+  script_hash="$(gui_app_sha256_stream < "${BASH_SOURCE[0]}")" || return 1
+  printf '%s\n%s\n%s\n%s\n' "$script_hash" "$version" "$root" "$app_dir" | gui_app_sha256_stream
+  return 0
+}
+
+gui_app_bundle_is_current() {
+  local app_path="$1"
+  local expected_fp="$2"
+  local stamp_file="${app_path}/Contents/.aidevops-build-fingerprint"
+  local cached_fp=""
+
+  [[ "${AIDEVOPS_FORCE_GUI_DESKTOP_REBUILD:-0}" != "1" ]] || return 1
+  [[ -r "$stamp_file" ]] || return 1
+  [[ -x "${app_path}/Contents/MacOS/aidevops-gui" ]] || return 1
+  [[ -f "${app_path}/Contents/Info.plist" ]] || return 1
+  [[ -f "${app_path}/Contents/Resources/aidevops.icns" ]] || return 1
+  [[ -f "${app_path}/Contents/Resources/aidevops-gui-services.sh" ]] || return 1
+  IFS= read -r cached_fp < "$stamp_file" || cached_fp=""
+  [[ -n "$cached_fp" && "$cached_fp" == "$expected_fp" ]]
+  return $?
+}
+
 write_app_bundle() {
   local root="$1"
   local app_dir="$2"
+  local force_rebuild="${3:-0}"
   local app_path="${app_dir}/${APP_NAME}"
   local contents_dir="${app_path}/Contents"
   local macos_dir="${contents_dir}/MacOS"
   local resources_dir="${contents_dir}/Resources"
   local version=""
+  local fingerprint=""
+  local stamp_tmp=""
 
   version="$(app_version "$root")"
+  fingerprint="$(gui_app_build_fingerprint "$root" "$app_dir" "$version" 2>/dev/null || true)"
+  if [[ "$force_rebuild" -eq 0 && -n "$fingerprint" ]] && gui_app_bundle_is_current "$app_path" "$fingerprint"; then
+    printf 'Up to date: %s\n' "$app_path"
+    return 0
+  fi
 
   mkdir -p "$macos_dir" "$resources_dir"
   rm -f "${resources_dir}/aidevops.icns" "${resources_dir}/aidevops.svg"
@@ -1682,6 +1727,14 @@ PLIST
   write_service_helper "$root" "$resources_dir"
   write_webview_source "$resources_dir"
   compile_webview_app "$resources_dir" "$macos_dir"
+  if [[ -n "$fingerprint" ]]; then
+    stamp_tmp="${contents_dir}/.aidevops-build-fingerprint.tmp.$$"
+    if printf '%s\n' "$fingerprint" > "$stamp_tmp" 2>/dev/null; then
+      mv -f "$stamp_tmp" "${contents_dir}/.aidevops-build-fingerprint" 2>/dev/null || rm -f "$stamp_tmp"
+    else
+      rm -f "$stamp_tmp"
+    fi
+  fi
   touch "${resources_dir}/aidevops.icns" "${contents_dir}/Info.plist" "$app_path"
   qlmanage -r cache >/dev/null 2>&1 || true
   printf 'Installed %s\n' "$app_path"
@@ -1690,6 +1743,7 @@ PLIST
 
 main() {
   local mode="install"
+  local force_rebuild=0
   local app_dir="${AIDEVOPS_GUI_DESKTOP_APP_DIR:-$DEFAULT_APP_DIR}"
   local root=""
 
@@ -1698,6 +1752,10 @@ main() {
     case "$arg" in
       --check)
         mode="check"
+        shift
+        ;;
+      --force)
+        force_rebuild=1
         shift
         ;;
       --app-dir)
@@ -1731,7 +1789,7 @@ main() {
     return 0
   fi
   ensure_gui_dependencies "$root"
-  write_app_bundle "$root" "$app_dir"
+  write_app_bundle "$root" "$app_dir" "$force_rebuild"
   return 0
 }
 
