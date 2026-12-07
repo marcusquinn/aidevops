@@ -674,8 +674,121 @@ test_renderer_failure_propagates() {
 	return 0
 }
 
+_profile_contrib_case_specs() {
+	printf '%s\n' \
+		"test_unrelated_local_work_is_not_published|dirty-readme" \
+		"test_unrelated_local_work_is_not_published|ahead-commit" \
+		"test_unrelated_local_work_is_not_published|staged-file" \
+		"test_push_failure_propagates|" \
+		"test_unchanged_refresh_records_throttle|" \
+		"test_total_contributions_block_does_not_collide|" \
+		"test_successful_refresh|" \
+		"test_legacy_joined_marker_is_repaired|" \
+		"test_marker_topology_rejected|orphan-end" \
+		"test_marker_topology_rejected|reversed" \
+		"test_marker_topology_rejected|duplicate-start" \
+		"test_marker_topology_rejected|joined-end-before-start" \
+		"test_malformed_markers_fail|" \
+		"test_final_replacement_failure_preserves_content|" \
+		"test_renderer_failure_after_migration_preserves_content|" \
+		"test_invalid_static_transform_preserves_content|" \
+		"test_static_transform_failure_preserves_content|" \
+		"test_static_section_failure_preserves_content|" \
+		"run_failure_case|list-failure" \
+		"run_failure_case|list-failure-valid-output" \
+		"run_failure_case|malformed-list" \
+		"run_failure_case|fork-failure" \
+		"run_failure_case|fork-failure-valid-output" \
+		"run_failure_case|malformed-fork" \
+		"run_failure_case|configured-failure" \
+		"run_failure_case|configured-failure-valid-output" \
+		"run_failure_case|marker-injection" \
+		"run_failure_case|synthesized-marker" \
+		"test_renderer_failure_propagates|"
+	return 0
+}
+
+_profile_contrib_worker_count() {
+	local requested="${AIDEVOPS_TEST_JOBS:-}" detected=""
+	if [[ "$requested" =~ ^[1-9][0-9]*$ ]]; then
+		printf '%s\n' "$requested"
+		return 0
+	fi
+	if command -v nproc >/dev/null 2>&1; then
+		detected=$(nproc 2>/dev/null || true)
+	elif command -v sysctl >/dev/null 2>&1; then
+		detected=$(sysctl -n hw.ncpu 2>/dev/null || true)
+	fi
+	if [[ ! "$detected" =~ ^[1-9][0-9]*$ ]]; then
+		detected=4
+	fi
+	if [[ "$detected" -gt 8 ]]; then
+		detected=8
+	fi
+	printf '%s\n' "$detected"
+	return 0
+}
+
+_run_single_profile_contrib_case() {
+	local result_dir="$1"
+	local spec="$2"
+	local fn_name="${spec%%|*}"
+	local fn_arg="${spec#*|}"
+	local rc=0
+	mkdir -p "$result_dir" || return 1
+	TEST_ROOT="${PROFILE_TEST_ROOT:?}"
+	HELPER="${PROFILE_CONTRIB_HELPER:?}"
+	cd "$TEST_ROOT" || return 1
+	TESTS_RUN=0
+	TESTS_FAILED=0
+	if [[ -n "$fn_arg" ]]; then
+		"$fn_name" "$fn_arg" >"${result_dir}/output.log" 2>&1 || rc=$?
+	else
+		"$fn_name" >"${result_dir}/output.log" 2>&1 || rc=$?
+	fi
+	printf '%s %s\n' "$TESTS_RUN" "$TESTS_FAILED" >"${result_dir}/counts"
+	printf '%s\n' "$rc" >"${result_dir}/rc"
+	return 0
+}
+
+_aggregate_profile_contrib_cases() {
+	local results_root="$1"
+	local cases_file="$2"
+	local case_count="$3"
+	local idx=0 case_dir="" spec="" rc="" c_run=0 c_fail=0
+	while [[ "$idx" -lt "$case_count" ]]; do
+		idx=$((idx + 1))
+		case_dir="${results_root}/case-${idx}"
+		spec=$(sed -n "${idx}p" "$cases_file")
+		if [[ -f "${case_dir}/output.log" ]]; then
+			cat "${case_dir}/output.log"
+		fi
+		rc=$(cat "${case_dir}/rc" 2>/dev/null || echo "missing")
+		if [[ "$rc" != "0" || ! -f "${case_dir}/counts" ]]; then
+			fail "${spec} (runner exit=${rc})" "case subprocess did not complete cleanly"
+			continue
+		fi
+		read -r c_run c_fail <"${case_dir}/counts"
+		if [[ ! "$c_run" =~ ^[1-9][0-9]*$ || ! "$c_fail" =~ ^[0-9]+$ ]]; then
+			fail "${spec} (invalid counts)" "expected positive test count"
+			continue
+		fi
+		TESTS_RUN=$((TESTS_RUN + c_run))
+		TESTS_FAILED=$((TESTS_FAILED + c_fail))
+	done
+	return 0
+}
+
 main() {
-	TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/profile-contributions-test.XXXXXX") || return 1
+	if [[ "${1:-}" == "--run-case" ]]; then
+		_run_single_profile_contrib_case "${2:-}" "${3:-}"
+		return $?
+	fi
+
+	local tmp_base="${TMPDIR:-/tmp}"
+	tmp_base="${tmp_base%/}"
+	TEST_ROOT=$(mktemp -d "${tmp_base}/profile-contributions-test.XXXXXX") || return 1
+	TEST_ROOT=$(cd "$TEST_ROOT" && pwd -P) || return 1
 	trap teardown EXIT
 	# Exercise publication against disposable repositories, not the host service
 	# manager or protected process table. Worktree lifetime guards have their own
@@ -719,38 +832,40 @@ esac
 SH
 	chmod +x "$fixture_scripts/worktree-helper.sh" || return 1
 	export PROFILE_TEST_ROOT="$TEST_ROOT"
+	export PROFILE_CONTRIB_HELPER="$HELPER"
 	# Each fixture has private registry state; do not inherit a real managed cwd.
 	cd "$TEST_ROOT" || return 1
 
-	run_failure_case "list-failure"
-	run_failure_case "list-failure-valid-output"
-	run_failure_case "malformed-list"
-	run_failure_case "fork-failure"
-	run_failure_case "fork-failure-valid-output"
-	run_failure_case "malformed-fork"
-	run_failure_case "configured-failure"
-	run_failure_case "configured-failure-valid-output"
-	run_failure_case "marker-injection"
-	run_failure_case "synthesized-marker"
-	test_static_section_failure_preserves_content
-	test_static_transform_failure_preserves_content
-	test_invalid_static_transform_preserves_content
-	test_renderer_failure_after_migration_preserves_content
-	test_final_replacement_failure_preserves_content
-	test_malformed_markers_fail
-	test_marker_topology_rejected "orphan-end"
-	test_marker_topology_rejected "reversed"
-	test_marker_topology_rejected "duplicate-start"
-	test_marker_topology_rejected "joined-end-before-start"
-	test_legacy_joined_marker_is_repaired
-	test_successful_refresh
-	test_total_contributions_block_does_not_collide
-	test_unchanged_refresh_records_throttle
-	test_push_failure_propagates
-	test_unrelated_local_work_is_not_published "dirty-readme"
-	test_unrelated_local_work_is_not_published "ahead-commit"
-	test_unrelated_local_work_is_not_published "staged-file"
-	test_renderer_failure_propagates
+	local results_root="${TEST_ROOT}/_results"
+	local cases_file="${results_root}/cases.txt"
+	local ids_file="${results_root}/cases.ids"
+	local case_count=0 workers=1 idx=0 spec=""
+	mkdir -p "$results_root" || return 1
+	_profile_contrib_case_specs >"$cases_file"
+	case_count=$(wc -l <"$cases_file" | tr -d ' ')
+	workers=$(_profile_contrib_worker_count)
+	if [[ "$workers" -gt "$case_count" ]]; then
+		workers="$case_count"
+	fi
+	if [[ "$workers" -le 1 ]]; then
+		while [[ "$idx" -lt "$case_count" ]]; do
+			idx=$((idx + 1))
+			spec=$(sed -n "${idx}p" "$cases_file")
+			_run_single_profile_contrib_case "${results_root}/case-${idx}" "$spec"
+		done
+	else
+		while [[ "$idx" -lt "$case_count" ]]; do
+			idx=$((idx + 1))
+			printf '%s\n' "$idx"
+		done >"$ids_file"
+		PROFILE_CONTRIB_CASES_FILE="$cases_file" \
+			PROFILE_CONTRIB_SELF_SCRIPT="${SCRIPT_DIR}/test-profile-readme-contributions-fail-closed.sh" \
+			PROFILE_CONTRIB_RESULTS_ROOT="$results_root" \
+			xargs -P "$workers" -n 1 bash -c \
+			'idx="$1"; spec=$(sed -n "${idx}p" "$PROFILE_CONTRIB_CASES_FILE"); bash "$PROFILE_CONTRIB_SELF_SCRIPT" --run-case "${PROFILE_CONTRIB_RESULTS_ROOT}/case-${idx}" "$spec" </dev/null' \
+			_ <"$ids_file" || true
+	fi
+	_aggregate_profile_contrib_cases "$results_root" "$cases_file" "$case_count"
 
 	printf 'Tests run: %d, failed: %d\n' "$TESTS_RUN" "$TESTS_FAILED"
 	if [[ "$TESTS_FAILED" -ne 0 ]]; then
