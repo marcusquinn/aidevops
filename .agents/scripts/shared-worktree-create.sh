@@ -25,12 +25,25 @@ _worktree_enroll_generation() {
 	if [[ "${AIDEVOPS_PRIVATE_WORKLOAD:-0}" == 1 || "${AIDEVOPS_LIFECYCLE_DISABLED:-0}" == 1 ]]; then
 		return 0
 	fi
+	# Every refusal names its cause: a retained tree must never be left unowned
+	# without a visible reason (GH#41957).
 	# shellcheck source=worker-lifecycle-state.sh
-	source "${helper_dir}/worker-lifecycle-state.sh" || return 1
-	state_dir=$(worker_lifecycle_state_dir) || return 1
-	[[ -n "$state_dir" ]] || return 1
-	python=$(type -P python3) || return 1
-	path=$(cd -- "$path" && pwd -P) || return 1
+	if ! source "${helper_dir}/worker-lifecycle-state.sh"; then
+		printf 'Generation enrollment refused: lifecycle state helper unavailable\n' >&2
+		return 1
+	fi
+	if ! state_dir=$(worker_lifecycle_state_dir) || [[ -z "$state_dir" ]]; then
+		printf 'Generation enrollment refused: lifecycle state directory unresolved\n' >&2
+		return 1
+	fi
+	if ! python=$(type -P python3); then
+		printf 'Generation enrollment refused: python3 unavailable\n' >&2
+		return 1
+	fi
+	if ! path=$(cd -- "$path" && pwd -P); then
+		printf 'Generation enrollment refused: worktree path unreadable\n' >&2
+		return 1
+	fi
 	local enrollment_result=""
 	local runtime_pid="${AIDEVOPS_LIFECYCLE_RUNTIME_PID:-}"
 	local session_id="${AIDEVOPS_LIFECYCLE_SESSION_ID:-}"
