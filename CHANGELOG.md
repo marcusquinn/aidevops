@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.362] - 2026-12-07
+
+### Fixed
+
+- avoid hanging on sudo source-access prompt in automated PTY sessions (#42052)
+- enforce REST-core worker reserve on background helpers and defer redirect_spam_sweep (#42055) (#42058)
+
 ## [3.39.361] - 2026-12-07
 
 ### Changed
