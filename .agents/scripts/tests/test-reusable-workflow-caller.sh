@@ -562,7 +562,7 @@ if [[ -f "$RBG_REUSABLE_WF" ]]; then
 
 	# Helper path must not reference .aidevops-helper/ in functional (non-comment) lines.
 	# Comments mentioning the old path for historical context are allowed.
-	if grep -v "^\s*#" "$RBG_REUSABLE_WF" | grep -q ".aidevops-helper"; then
+	if grep -q ".aidevops-helper" < <(grep -v "^\s*#" "$RBG_REUSABLE_WF" || true); then
 		_fail "review-bot-gate reusable workflow has no functional .aidevops-helper/ reference" \
 			"found stale .aidevops-helper/ path in non-comment line — GH#20727 migration incomplete"
 	else
@@ -700,6 +700,52 @@ if [[ -f "$RBG_DOWNSTREAM_TEMPLATE" ]]; then
 	fi
 else
 	_skip "review-bot-gate-caller.yml permissions check" "template file missing"
+fi
+
+# Test 20: GH#41874 — reusable workflows checking out __aidevops use blobless
+# sparse checkout scoped to .agents/scripts (cone mode preserves root VERSION).
+if ! command -v python3 >/dev/null 2>&1 || ! python3 -c "import yaml" 2>/dev/null; then
+	_skip "reusable workflow __aidevops checkouts use blobless sparse checkout (GH#41874)" "python3 or pyyaml unavailable"
+else
+	sparse_result="$(python3 - "$REPO_ROOT" <<'PYEOF' 2>&1
+import pathlib
+import sys
+import yaml
+
+repo_root = pathlib.Path(sys.argv[1])
+targets = [
+    ".github/workflows/review-bot-gate-reusable.yml",
+    ".github/workflows/review-bot-gate-fork-review-reusable.yml",
+    ".github/workflows/loc-badge-reusable.yml",
+    ".github/workflows/star-history-reusable.yml",
+]
+checked = 0
+for rel in targets:
+    wf = yaml.safe_load((repo_root / rel).read_text(encoding="utf-8"))
+    for job_id, job in (wf.get("jobs") or {}).items():
+        for step in job.get("steps") or []:
+            uses = step.get("uses", "")
+            with_cfg = step.get("with") or {}
+            if uses.startswith("actions/checkout@") and with_cfg.get("path") == "__aidevops":
+                checked += 1
+                if with_cfg.get("filter") != "blob:none":
+                    print(f"FAIL: {rel}:{job_id}:{step.get('name')} missing filter: blob:none")
+                    sys.exit(1)
+                sparse = str(with_cfg.get("sparse-checkout", "")).strip()
+                if ".agents/scripts" not in sparse:
+                    print(f"FAIL: {rel}:{job_id}:{step.get('name')} missing .agents/scripts in sparse-checkout")
+                    sys.exit(1)
+if checked != len(targets):
+    print(f"FAIL: expected {len(targets)} __aidevops checkouts, verified {checked}")
+    sys.exit(1)
+print("OK")
+PYEOF
+)"
+	if [[ "$sparse_result" == "OK" ]]; then
+		_pass "reusable workflow __aidevops checkouts use blobless sparse checkout (GH#41874)"
+	else
+		_fail "reusable workflow __aidevops checkouts use blobless sparse checkout (GH#41874)" "$sparse_result"
+	fi
 fi
 
 # ---------------------------------------------------------------------------

@@ -156,6 +156,8 @@ jobs:
           # Explicit override or the exact referenced reusable workflow SHA.
           ref: ${{ steps.helper-ref.outputs.ref }}
           fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: .agents/scripts
           token: ${{ secrets.AIDEVOPS_READ_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Build extra-excludes args

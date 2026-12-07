@@ -68,6 +68,8 @@ jobs:
           ref: ${{ inputs.aidevops_ref }}
           path: __aidevops
           fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: .agents/scripts
 
       - name: Generate static Star History chart
         if: steps.token.outputs.present == 'true'
