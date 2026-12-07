@@ -1088,7 +1088,7 @@ _pmp_record_negative_verdict() {
 	local repo_slug="$1" pr_obj="$2" verdict="$3" detail="${4:-}"
 	local key="" state_file="" now=0 temporary=""
 	case "$verdict" in
-	draft | mergeable_unknown | review_unknown) detail="" ;;
+	draft | mergeable_unknown | review_unknown | cloudron_release_held | hold_for_review) detail="" ;;
 	# GH#40728: detail is the exact unresolved "total:bot" thread count.
 	interactive_owned) [[ "$detail" =~ ^[1-9][0-9]*:[0-9]+$ ]] || return 0 ;;
 	# GH#40794: detail is the sha256 of the terminal failing required contexts.
@@ -1118,6 +1118,16 @@ _pmp_record_interactive_owned_verdict() {
 	[[ -n "${pr_obj:-}" && "$counts" == "$prefix"* ]] || return 0
 	jq -e --argjson number "$pr_number" '.number == $number' <<<"$pr_obj" >/dev/null 2>&1 || return 0
 	_pmp_record_negative_verdict "$repo_slug" "$pr_obj" interactive_owned "${counts#"$prefix"}"
+	return 0
+}
+
+# GH#42018: record non-draft hold-for-review deferral of caller-scope pr_obj.
+# Strictly a negative scheduling hint, never merge authority (#aidevops:trust-boundary).
+_pmp_record_hold_for_review_verdict() {
+	local repo_slug="$1" pr_number="$2"
+	[[ -n "${pr_obj:-}" && "$pr_number" =~ ^[0-9]+$ ]] || return 0
+	jq -e --argjson number "$pr_number" '.number == $number' <<<"$pr_obj" >/dev/null 2>&1 || return 0
+	_pmp_record_negative_verdict "$repo_slug" "$pr_obj" hold_for_review
 	return 0
 }
 
@@ -1190,7 +1200,7 @@ _pmp_ci_routed_lease_holds() {
 
 _pmp_negative_verdict_hit() {
 	local repo_slug="$1" pr_obj="$2" ttl="${AIDEVOPS_MERGE_VERDICT_TTL_S:-1800}"
-	local key="" state_file="" record="" verdict="" epoch="" now=0 age=0 number="" detail=""
+	local key="" state_file="" record="" verdict="" epoch="" now=0 age=0 number="" detail="" verdict_ttl=""
 	# Due durable events require queue claim/refresh/acknowledgement, even if
 	# a stale broad-list object happens to match an earlier negative memo.
 	jq -e '._pulseDeferredRetry != true' <<<"$pr_obj" >/dev/null || return 1
@@ -1211,8 +1221,14 @@ _pmp_negative_verdict_hit() {
 	review_unknown) jq -e --arg unknown "${PULSE_UNKNOWN_STATE:-UNKNOWN}" '((.reviewDecision // "") | tostring) as $d | ($d == "" or $d == $unknown)' <<<"$pr_obj" >/dev/null || return 1 ;;
 	interactive_owned) _pmp_interactive_owned_labels_hold "$pr_obj" || return 1 ;;
 	ci_routed) _pmp_ci_routed_lease_holds "$repo_slug" "$pr_obj" "$detail" || return 1 ;;
+	hold_for_review) jq -e '.isDraft != true and ([.labels[]?.name] | index("hold-for-review") != null)' <<<"$pr_obj" >/dev/null || return 1; verdict_ttl="${AIDEVOPS_MERGE_VERDICT_HOLD_TTL_S:-900}" ;;
+	cloudron_release_held) jq -e '.isDraft != true' <<<"$pr_obj" >/dev/null || return 1; verdict_ttl="${AIDEVOPS_MERGE_VERDICT_CLOUDRON_TTL_S:-900}" ;;
 	*) return 1 ;;
 	esac
+	if [[ -n "$verdict_ttl" ]]; then
+		[[ "$verdict_ttl" =~ ^[1-9][0-9]*$ ]] || return 1
+		[[ "$verdict_ttl" -ge "$ttl" ]] || ttl="$verdict_ttl"
+	fi
 	_pmp_now_epoch_into now
 	age=$((now - epoch))
 	[[ "$age" -ge 0 && "$age" -lt "$ttl" ]] || return 1

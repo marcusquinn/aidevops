@@ -774,7 +774,7 @@ _pm_gate_repository_and_issue() {
 _pm_gate_origin_authority() {
 	local pr_number="$1" repo_slug="$2" linked_issue="$3" pr_author="$4"
 	local trusted_issue_sync="$5" author_permission="$6" info_json="" labels_str="" is_draft="false"
-	local hold_issue="$3" pr_body=""
+	local hold_issue="$3" pr_body="" hold_released=0
 	info_json=$(AIDEVOPS_GH_PR_VIEW_CACHE_DISABLE=1 gh_pr_view "$pr_number" --repo "$repo_slug" --json labels,isDraft,autoMergeRequest,headRefName,body 2>/dev/null) || info_json=""
 	# #aidevops:trust-boundary — holds apply to every origin, including takeover.
 	if ! printf '%s' "$info_json" | jq -e '(.isDraft | type) == "boolean" and (.labels | type) == "array"' >/dev/null 2>&1; then
@@ -795,7 +795,10 @@ _pm_gate_origin_authority() {
 			_feedback_route_close_superseded_closed_issue_hold "$pr_number" "$repo_slug" "$hold_issue" && return 1
 		fi
 		# Recheck on the next merge pass after any verified recovery.
-		_feedback_route_release_projection_hold "$pr_number" "$repo_slug" || true
+		if declare -F _feedback_route_release_projection_hold >/dev/null 2>&1 \
+			&& _feedback_route_release_projection_hold "$pr_number" "$repo_slug"; then
+			hold_released=1
+		fi
 		# GH#39645: route a liftable runtime-pending hold to a live verifier;
 		# t19244: a red head of one goes to in-place CI repair instead.
 		if declare -F _pmrp_route_held_pr >/dev/null 2>&1; then
@@ -803,11 +806,11 @@ _pm_gate_origin_authority() {
 		fi
 	fi
 	if [[ "$is_draft" == "true" || ",${labels_str}," == *",hold-for-review,"* ]]; then
+		local stop_rc=0
 		echo "[pulse-wrapper] Merge pass: skipping PR #${pr_number} in ${repo_slug} — PR is draft or has hold-for-review" >>"$LOGFILE"
 		# #aidevops:trust-boundary — selection must revoke an already armed merge.
 		# Do not invoke the draft fallback for PRs without a native request.
 		if [[ "${DRY_RUN:-0}" != "1" ]] && printf '%s' "$info_json" | jq -e '.autoMergeRequest | type == "object"' >/dev/null; then
-			local stop_rc=0
 			_stop_external_native_auto_merge "$pr_number" "$repo_slug" \
 				"PR is draft or has hold-for-review" || stop_rc=$?
 			if [[ "$stop_rc" -ne 0 && "$stop_rc" -ne 2 ]]; then
@@ -818,6 +821,13 @@ _pm_gate_origin_authority() {
 		if [[ "${DRY_RUN:-0}" != "1" && "$is_draft" == "true" && ",${labels_str}," == *",origin:interactive,"* ]] \
 			&& declare -F _interactive_draft_pr_try_handover >/dev/null 2>&1; then
 			_interactive_draft_pr_try_handover "$pr_number" "$repo_slug" "$labels_str" || true
+		fi
+		# GH#42018: memoize unchanged non-draft hold-for-review skips once any
+		# armed native auto-merge is cleared and no hold was just released.
+		if [[ "${DRY_RUN:-0}" != "1" && "$is_draft" == "false" && "$hold_released" -eq 0 ]] \
+			&& [[ "$stop_rc" -eq 0 || "$stop_rc" -eq 2 ]] \
+			&& declare -F _pmp_record_hold_for_review_verdict >/dev/null 2>&1; then
+			_pmp_record_hold_for_review_verdict "$repo_slug" "$pr_number"
 		fi
 		_PMP_HUMAN_GATED=1 # GH#38248: live draft/hold read
 		return 1
@@ -1280,6 +1290,10 @@ _pmp_stage_parse_and_validate() {
 	local labels_csv=",${pr_labels},"
 	if [[ "$repo_slug" != "${AIDEVOPS_RELEASE_LANE_COORDINATED_REPO:-marcusquinn/aidevops}" ]] \
 		&& ! cloudron_release_merge_guard "$repo_slug" "$pr_number" "$pr_head_ref_oid" "$labels_csv" 2>>"$LOGFILE"; then
+		if [[ "${DRY_RUN:-0}" != "1" ]] && declare -F _pmp_record_negative_verdict >/dev/null 2>&1; then
+			_pmp_record_negative_verdict "$repo_slug" "$pr_obj" cloudron_release_held
+		fi
+		_PMP_HUMAN_GATED=1 # GH#42018: awaiting exact-head release authority
 		echo "[pulse-wrapper] Merge pass: deferring PR #${pr_number} in ${repo_slug} — Cloudron release requires exact-head release authority (GH#37955)" >>"$LOGFILE"
 		return 1
 	fi
