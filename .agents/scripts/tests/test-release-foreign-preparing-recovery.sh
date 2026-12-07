@@ -50,7 +50,8 @@ gh() {
 	*'comments?per_page=100'*) jq -r '.body // ""' "$NOTICE_FILE" ;;
 	*'git/matching-refs/tags/v'*)
 		[[ "$FAULT" != tags-unknown ]] || return 1
-		printf 'refs/tags/v1.2.2\nrefs/tags/v1.2.3\n'
+		if [[ "$FAULT" == base-missing ]]; then printf 'refs/tags/v1.2.2\nrefs/tags/v1.2.3-rc1\n'
+		else printf 'refs/tags/v1.2.2\nrefs/tags/v1.2.3\n'; fi
 		[[ "$FAULT" != newer-tag ]] || printf 'refs/tags/v1.2.4\n'
 		[[ "$FAULT" != newer-major ]] || printf 'refs/tags/v2.0.0\n' ;;
 	*'repos/test/repo/pulls'*)
@@ -238,7 +239,7 @@ UNTOUCHED=$(jq -c 'del(.prepublication_recovery) | .snapshot_base_tag="v1.2.3"' 
 HEAD_SHA="1111111111111111111111111111111111111111"
 WRITES=0
 : >"$NOTICE_FILE"
-for FAULT in newer-tag newer-major tags-unknown cas; do
+for FAULT in newer-tag newer-major tags-unknown base-missing cas; do
 	STATE="$UNTOUCHED"
 	refused "untouched reservation with $FAULT"
 done
