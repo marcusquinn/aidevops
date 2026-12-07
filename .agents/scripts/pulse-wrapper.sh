@@ -897,6 +897,8 @@ _pulse_pipeline_dispatch_max() {
 	else
 		# GH#36122: runner-local breakers live in pulse-wrapper-dispatch-gates.sh
 		# and are run in order by pulse_dispatch_breakers_allow:
+		# GH#41743: supervisor circuit breaker (circuit-breaker-helper.sh trip
+		# or consecutive launch failures); only new launches pause.
 		# t2770: cross-issue no_work rate circuit breaker check.
 		# Pauses dispatch when many different issues return no_work in a short
 		# window — symptomatic of auth outage, GraphQL exhaustion, or wrapper
@@ -913,7 +915,9 @@ _pulse_pipeline_dispatch_max() {
 		# pre-check keeps the main cycle's blocker notes and counters.
 		local _breakers_rc=0
 		pulse_dispatch_breakers_allow "main" || _breakers_rc=$?
-		if [[ "$_breakers_rc" -ne 0 && "$PULSE_DISPATCH_BREAKER_TRIPPED" == "no_work" ]]; then
+		if [[ "$_breakers_rc" -ne 0 && "$PULSE_DISPATCH_BREAKER_TRIPPED" == "supervisor" ]]; then
+			echo "[pulse-wrapper] Dispatch_max skipped: supervisor circuit breaker OPEN (GH#41743)" >>"$LOGFILE"
+		elif [[ "$_breakers_rc" -ne 0 && "$PULSE_DISPATCH_BREAKER_TRIPPED" == "no_work" ]]; then
 			echo "[pulse-wrapper] Dispatch_max skipped: no_work rate circuit breaker tripped (t2770)" >>"$LOGFILE"
 			_pulse_cycle_state_note_blocker dispatch-no-work-rate pulse-wrapper no-work-rate || true
 		elif [[ "$_breakers_rc" -ne 0 && "$PULSE_DISPATCH_BREAKER_TRIPPED" == "permission_block" ]]; then

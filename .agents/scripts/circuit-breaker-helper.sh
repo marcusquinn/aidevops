@@ -8,6 +8,11 @@
 # SUPERVISOR_CIRCUIT_BREAKER_THRESHOLD), pauses dispatch and creates/updates
 # a GitHub issue with the `circuit-breaker` label.
 #
+# Enforcement (GH#41743): pulse_dispatch_breakers_allow in
+# pulse-wrapper-dispatch-gates.sh reads this state on every launch path and
+# pauses only NEW worker launches while tripped; running workers, merges and
+# cleanup continue. It runs `check` first, so an overdue cooldown auto-resets.
+#
 # Manual reset: circuit-breaker-helper.sh reset
 # Auto-reset: after configurable cooldown (SUPERVISOR_CIRCUIT_BREAKER_COOLDOWN_SECS)
 # Counter resets on any task success.
