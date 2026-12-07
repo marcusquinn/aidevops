@@ -129,17 +129,10 @@ def remove_empty(store: LifecycleRegistry, container: str, plan: dict | None = N
     left untouched and falls back to the caller's existing report.
     """
     path = Path(container)
-    if not container_name(path.name):
-        return None
     try:
-        info = path.lstat()
-    except FileNotFoundError:
-        return {"path": container, "status": "already-absent"}
-    except OSError:
-        return None
-    if not _removable(store, info, plan, now):
-        return None
-    try:
+        info = path.lstat() if container_name(path.name) else None
+        if info is None or not _removable(store, info, plan, now):
+            return None
         path.rmdir()  # Refuses a non-empty directory and a symlink.
     except FileNotFoundError:
         return {"path": container, "status": "already-absent"}
@@ -187,9 +180,9 @@ def _container_matches(path: Path, plan: dict) -> bool:
     """True for an owned private container directory holding a `tree` directory."""
     info = path.lstat()
     expected = _expected_inode(plan)
-    return (container_name(path.name) and stat.S_ISDIR(info.st_mode)
-            and info.st_uid == os.geteuid()
-            and (expected is None or expected == info.st_ino)
+    owned = stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+    bound = expected is None or expected == info.st_ino
+    return (container_name(path.name) and owned and bound
             and stat.S_ISDIR((path / "tree").lstat().st_mode))
 
 
@@ -199,10 +192,10 @@ def _identities_bound(tree: Path, plan: dict) -> bool:
     Path agreement alone does not prove identity: a copied tree can keep the `.git`
     backlink and pass as the plan's directory (GH#41958).
     """
-    return (Path(plan["git_directory"]).is_dir()
-            and _directory_inode(tree) == plan["directory_identity"]
-            and _directory_inode(Path(plan["git_directory"])) == plan["git_identity"]
-            and _directory_inode(Path(plan["common"])) == plan["common_identity"])
+    admin = Path(plan["git_directory"])
+    pairs = ((tree, "directory_identity"), (admin, "git_identity"),
+             (Path(plan["common"]), "common_identity"))
+    return admin.is_dir() and all(_directory_inode(p) == plan[k] for p, k in pairs)
 
 
 def _journal_removing(store: LifecycleRegistry, plan: dict, boundary: object) -> None:

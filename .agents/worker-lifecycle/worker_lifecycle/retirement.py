@@ -264,16 +264,6 @@ def _cleanup_container(store: LifecycleRegistry, plan: dict, result: dict) -> No
         result["journal"] = cleanup["journal"]
 
 
-def _finish_retired(store: LifecycleRegistry, plan: dict, result: dict) -> dict[str, object]:
-    """Never inspect/remove a replacement at the public name.
-
-    Only the empty private container a failed `rmdir` left behind is finished (GH#41958).
-    """
-    if os.path.lexists(plan["container"]):
-        _cleanup_container(store, plan, result)
-    return result
-
-
 def _finish(
     store: LifecycleRegistry, path: Path, generation: str, plan: dict, root: Path,
 ) -> dict[str, object]:
@@ -284,7 +274,9 @@ def _finish(
         "cleanup_authorized": False,
     }
     if _event(store, _event_id(generation, "retired")) is not None:
-        return _finish_retired(store, plan, result)
+        # Never touch the public name; finish only the private container (GH#41958).
+        _cleanup_container(store, plan, result)
+        return result
     container = Path(plan["container"])
     if (container.parent != path.parent
             or not container.name.startswith(".lifecycle-retire-")
