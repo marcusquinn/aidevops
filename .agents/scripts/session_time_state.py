@@ -66,3 +66,89 @@ def save_state(path, state):
 def file_identity(db_path):
     stat = db_path.stat()
     return [stat.st_size, stat.st_mtime_ns]
+
+
+def _bucket_snapshot_rows(sessions_all, obs_all, roots):
+    """Group deduplicated session and observability rows into matching roots."""
+    from session_time_common import path_matches
+
+    dirs = {row.get("directory") or "" for row in sessions_all}
+    dirs.update(row.get("directory") or "" for row in obs_all.values())
+    if roots == [""]:
+        dir_map = {directory: roots for directory in dirs}
+    else:
+        dir_map = {
+            directory: [root for root in roots if path_matches(directory, root)]
+            for directory in dirs
+        }
+    sessions_by_root = {root: [] for root in roots}
+    for row in sessions_all:
+        for root in dir_map[row.get("directory") or ""]:
+            sessions_by_root[root].append(row)
+    obs_by_root = {root: {} for root in roots}
+    for session_id, row in obs_all.items():
+        for root in dir_map[row.get("directory") or ""]:
+            obs_by_root[root][session_id] = row
+    return sessions_by_root, obs_by_root
+
+
+def _snapshot_max_age():
+    try:
+        return float(os.environ.get("AIDEVOPS_SESSION_TIME_STATE_MAX_AGE_SECONDS", "86400"))
+    except ValueError:
+        return 86400.0
+
+
+def _load_fresh_snapshot_state(state_file, explicit_db):
+    """Return validated non-empty snapshot state, or None when unusable."""
+    if not state_file or explicit_db or os.environ.get("AIDEVOPS_SESSION_TIME_STATE_SNAPSHOT") != "1":
+        return None
+    path = Path(state_file)
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        age = time.time() - path.stat().st_mtime
+    except OSError:
+        return None
+    max_age = _snapshot_max_age()
+    if max_age > 0 and (age < 0 or age > max_age):
+        return None
+    state = load_state(path)
+    return state if (state["sessions"] or state["obs"]) else None
+
+
+def maybe_collect_snapshot(state_file, explicit_db, roots, since, now):
+    """Return read-only multi-root population from a fresh incremental state file.
+
+    Enabled when AIDEVOPS_SESSION_TIME_STATE_SNAPSHOT=1 and state_file points to
+    a fresh regular state file maintained by the hourly profile routine. Returns
+    None when disabled, missing, stale, or empty so callers run live SQLite scans.
+    """
+    state = _load_fresh_snapshot_state(state_file, explicit_db)
+    if state is None:
+        return None
+    from session_time_incremental import entry_rows
+    from session_time_incremental_obs import clipped_obs_rows
+
+    sessions_all, seen = [], set()
+    for entry in state["sessions"].values():
+        for row in entry_rows(entry):
+            if row["session_id"] not in seen:
+                sessions_all.append(row)
+                seen.add(row["session_id"])
+    scan = Scan(since, now, time.monotonic() + 60.0, lambda: None)
+    obs_all = {}
+    for entry in state["obs"].values():
+        obs_all.update(clipped_obs_rows(entry.get("rows", {}), scan))
+    sessions_by_root, obs_by_root = _bucket_snapshot_rows(sessions_all, obs_all, roots)
+    has_sessions = bool(state["sessions"])
+    return {
+        "sessions": sessions_by_root,
+        "session_ok": {root: has_sessions for root in roots},
+        "skipped": {root: 0 for root in roots},
+        "obs_rows": obs_by_root,
+        "obs_ok": bool(state["obs"]),
+        "obs_skipped": {root: 0 for root in roots},
+        "complete": True,
+        "session_failure": None,
+    }

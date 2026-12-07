@@ -623,7 +623,7 @@ _health_repo_needs_recovery() {
 # after the first (priority) entry; all other ordering is unchanged.
 _apply_health_recovery_lane() {
 	local entries="$1" runner="$2" first="" slug path epoch best_slug="" best_epoch=0
-	first=$(printf '%s\n' "$entries" | awk 'NR == 1 { print; exit }')
+	first=$(printf '%s\n' "$entries" | awk 'NR == 1 { print }')
 	while IFS='|' read -r slug path; do
 		[[ -n "$slug" && "$slug|$path" != "$first" ]] || continue
 		epoch=$(_health_repo_needs_recovery "$slug" "$runner") || continue
@@ -648,7 +648,7 @@ _apply_health_recovery_lane() {
 # Print the slug of the second ordered entry when it qualifies for recovery.
 _health_recovery_slug() {
 	local entries="$1" runner="$2" entry slug
-	entry=$(printf '%s\n' "$entries" | awk 'NR == 2 { print; exit }')
+	entry=$(printf '%s\n' "$entries" | awk 'NR == 2 { print }')
 	slug="${entry%%|*}"
 	if _health_repo_needs_recovery "$slug" "$runner" >/dev/null; then
 		printf '%s\n' "$slug"
@@ -766,7 +766,7 @@ _refresh_priority_health_issue() {
 	local repo_entries="$1"
 	local priority_entry="" priority_slug="" priority_path="" update_ec=0 cache failures=0 skip=0
 
-	priority_entry=$(printf '%s\n' "$repo_entries" | awk 'NR == 1 { print; exit }')
+	priority_entry=$(printf '%s\n' "$repo_entries" | awk 'NR == 1 { print }')
 	[[ -z "$priority_entry" ]] && return 0
 	IFS='|' read -r priority_slug priority_path <<<"$priority_entry"
 	cache=$(_health_schedule_cache_file "$priority_slug" "$_HEALTH_SCHEDULE_RUNNER")
@@ -859,12 +859,20 @@ _build_cross_repo_health_summaries() {
 			done <<<"$all_repo_paths"
 			if [[ ${#cross_args[@]} -gt 1 && ${#cross_args[@]} -le $_HEALTH_CROSS_REPO_MAX_REPOS ]]; then
 				cross_repo_md=$(timeout 120 bash "$activity_helper" cross-repo-summary "${cross_args[@]}" --period month --format markdown || echo "_Cross-repo data unavailable._")
-				cross_repo_session_time_md=$(timeout 120 bash "$activity_helper" cross-repo-session-time "${cross_args[@]}" --period all --format markdown || echo "_Cross-repo session data unavailable._")
+				if [[ -n "${_HEALTH_PRIMED_CROSS_SESSION_MD:-}" ]]; then
+					cross_repo_session_time_md="$_HEALTH_PRIMED_CROSS_SESSION_MD"
+				else
+					cross_repo_session_time_md=$(timeout 120 bash "$activity_helper" cross-repo-session-time "${cross_args[@]}" --period all --format markdown || echo "_Cross-repo session data unavailable._")
+				fi
 			elif [[ ${#cross_args[@]} -gt $_HEALTH_CROSS_REPO_MAX_REPOS ]]; then
 				local cross_repo_skip_message="Cross-repo summary skipped: ${#cross_args[@]} repositories exceeds limit ${_HEALTH_CROSS_REPO_MAX_REPOS}."
 				echo "[stats] ${cross_repo_skip_message}" >>"${LOGFILE:-/dev/null}"
 				cross_repo_md="_${cross_repo_skip_message}_"
-				cross_repo_session_time_md="_${cross_repo_skip_message}_"
+				if [[ -n "${_HEALTH_PRIMED_CROSS_SESSION_MD:-}" ]]; then
+					cross_repo_session_time_md="$_HEALTH_PRIMED_CROSS_SESSION_MD"
+				else
+					cross_repo_session_time_md="_${cross_repo_skip_message}_"
+				fi
 			fi
 		fi
 	fi
@@ -920,6 +928,36 @@ _lock_session_time_to_cycle_cache() {
 	return 0
 }
 
+# Pre-populate the cycle session-time batch cache for every eligible repository
+# in one read-only pass from the hourly profile incremental state file. When
+# the snapshot is fresh, this completes in a few seconds instead of letting
+# priority/recovery repositories re-scan multi-gigabyte SQLite databases.
+_prime_health_session_time_cache() {
+	local repo_entries="$1"
+	local cache_file="${AIDEVOPS_SESSION_TIME_BATCH_CACHE:-}"
+	local state_file="${AIDEVOPS_SESSION_TIME_STATE_FILE:-${HOME}/.aidevops/.agent-workspace/observability/session-time-state.json}"
+	local activity_helper="${HOME}/.aidevops/agents/scripts/contributor-activity-helper.sh"
+	_HEALTH_PRIMED_CROSS_SESSION_MD=""
+	[[ -n "$cache_file" && -f "$state_file" && ! -L "$state_file" && -x "$activity_helper" ]] || return 0
+	local -a repo_paths=()
+	local _slug="" repo_path=""
+	while IFS='|' read -r _slug repo_path; do
+		[[ -n "$repo_path" && ( -d "${repo_path}/.git" || -f "${repo_path}/.git" ) ]] && repo_paths+=("$repo_path")
+	done <<<"$repo_entries"
+	[[ "${#repo_paths[@]}" -gt 0 ]] || return 0
+	local prime_timeout primed_md=""
+	prime_timeout=$(_stats_seconds "${STATS_HEALTH_SESSION_PRIME_TIMEOUT:-20}" 20)
+	if primed_md=$(_stats_run_bounded "$prime_timeout" "$_HEALTH_WORK_DEADLINE" \
+		env AIDEVOPS_SESSION_TIME_STATE_FILE="$state_file" AIDEVOPS_SESSION_TIME_STATE_SNAPSHOT=1 \
+		bash "$activity_helper" cross-repo-session-time "${repo_paths[@]}" --period all --format markdown); then
+		if [[ -s "$cache_file" ]]; then
+			_HEALTH_PRIMED_CROSS_SESSION_MD="$primed_md"
+			_lock_session_time_to_cycle_cache
+		fi
+	fi
+	return 0
+}
+
 #######################################
 # Update health issues for ALL pulse-enabled repos
 #
@@ -936,7 +974,7 @@ _update_health_issues_with_session_cache() {
 		return 0
 	fi
 	# _health_routine_repo_entries applies `.maintenance != false` before work.
-	local _HEALTH_WORK_DEADLINE _HEALTH_SCHEDULE_RUNNER="" _HEALTH_RECOVERY_SLUG=""
+	local _HEALTH_WORK_DEADLINE _HEALTH_SCHEDULE_RUNNER="" _HEALTH_RECOVERY_SLUG="" _HEALTH_PRIMED_CROSS_SESSION_MD=""
 	_HEALTH_WORK_DEADLINE=$(_stats_work_deadline)
 	_HEALTH_WORK_DEADLINE=$((_HEALTH_WORK_DEADLINE - $(_stats_seconds "${STATS_OPTIONAL_WORK_RESERVE_SECONDS:-120}" 120)))
 	command -v gh &>/dev/null || { echo "[stats] Health dashboard skipped: gh unavailable" >>"$LOGFILE"; return 0; }
@@ -954,6 +992,7 @@ _update_health_issues_with_session_cache() {
 	[[ -n "$repo_entries" ]] || return 0
 	_HEALTH_SCHEDULE_RUNNER="$routine_runner_user"
 	_HEALTH_RECOVERY_SLUG=$(_health_recovery_slug "$repo_entries" "$routine_runner_user")
+	_prime_health_session_time_cache "$repo_entries"
 
 	local refresh_start_epoch
 	refresh_start_epoch=$(date +%s)
