@@ -23,6 +23,16 @@ LOGFILE="${ROUTINE_COMMENT_LOGFILE:-${HOME}/.aidevops/.agent-workspace/cron/rout
 STATE_DIR="${ROUTINE_COMMENT_STATE_DIR:-${HOME}/.aidevops/.agent-workspace/cron/routine-comments}"
 mkdir -p "$STATE_DIR"
 
+_RCR_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
+if ! declare -F pulse_rest_core_priority_snapshot >/dev/null 2>&1 && [[ -f "${_RCR_SCRIPT_DIR}/pulse-rate-limit-circuit-breaker.sh" ]]; then
+	# shellcheck source=./pulse-rate-limit-circuit-breaker.sh
+	source "${_RCR_SCRIPT_DIR}/pulse-rate-limit-circuit-breaker.sh" || true
+fi
+if ! declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1 && [[ -f "${_RCR_SCRIPT_DIR}/shared-gh-budget-policy.sh" ]]; then
+	# shellcheck source=./shared-gh-budget-policy.sh
+	source "${_RCR_SCRIPT_DIR}/shared-gh-budget-policy.sh" || true
+fi
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -138,9 +148,22 @@ _record_handoff() {
 #   - No subsequent comment from a bot or the system exists after it
 #   - It hasn't been responded to in a previous scan (tracked in state file)
 # ---------------------------------------------------------------------------
+_worker_reserve_allows_scan() {
+	local repo_slug="$1"
+	[[ "${AIDEVOPS_IGNORE_WORKER_RESERVE:-0}" == "1" ]] && return 0
+	if declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1 && ! gh_budget_worker_reserve_allows; then
+		_log "scan: deferring ${repo_slug} — REST-core worker reserve active"
+		printf '[routine-comment-responder] Deferring scan for %s: REST-core worker reserve active\n' "$repo_slug" >&2
+		return 1
+	fi
+	return 0
+}
+
 cmd_scan() {
 	local repo_slug="$1"
 	local repo_path="$2"
+
+	_worker_reserve_allows_scan "$repo_slug" || return 0
 
 	local self_login
 	self_login=$(_get_self_login)

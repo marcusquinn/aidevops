@@ -19,6 +19,8 @@ export REMOTE_BRANCH_CLEANUP_STUB_CLOSED_JSON="$TEST_ROOT/closed-prs.json"
 # Full PR history served to per-branch head lookups (GH#41365), including PRs
 # older than the bounded bulk window.
 export REMOTE_BRANCH_CLEANUP_STUB_LOOKUP_JSON="$TEST_ROOT/lookup-prs.json"
+# Isolate non-reserve unit tests from host REST-core quota cache (GH#42055).
+export AIDEVOPS_IGNORE_WORKER_RESERVE=1
 
 fail() {
 	local message="$1"

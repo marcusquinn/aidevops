@@ -112,6 +112,8 @@ chmod +x "${STUB_DIR}/gh"
 export PATH="${STUB_DIR}:$PATH"
 export ROUTINE_COMMENT_STATE_DIR="${TMPDIR_TEST}/state"
 export ROUTINE_COMMENT_LOGFILE="${TMPDIR_TEST}/responder.log"
+# Isolate non-reserve unit tests from host REST-core quota cache (GH#42055).
+export AIDEVOPS_IGNORE_WORKER_RESERVE=1
 mkdir -p "$ROUTINE_COMMENT_STATE_DIR"
 
 scan_output=$(bash "${PARENT_DIR}/routine-comment-responder.sh" scan "owner/repo" "$TMPDIR_TEST")

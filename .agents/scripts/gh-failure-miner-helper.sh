@@ -11,6 +11,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)" || exit 1
 source "${SCRIPT_DIR}/shared-constants.sh" || true
 # shellcheck source=ci-infra-signature-lib.sh
 source "${SCRIPT_DIR}/ci-infra-signature-lib.sh" || exit 1
+if ! declare -F pulse_rest_core_priority_snapshot >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/pulse-rate-limit-circuit-breaker.sh" ]]; then
+	# shellcheck source=./pulse-rate-limit-circuit-breaker.sh
+	source "${SCRIPT_DIR}/pulse-rate-limit-circuit-breaker.sh" || true
+fi
+if ! declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/shared-gh-budget-policy.sh" ]]; then
+	# shellcheck source=./shared-gh-budget-policy.sh
+	source "${SCRIPT_DIR}/shared-gh-budget-policy.sh" || true
+fi
 
 readonly DEFAULT_SINCE_HOURS=24
 readonly DEFAULT_LIMIT=100
@@ -501,6 +509,16 @@ finalize_common_options() {
 	return 0
 }
 
+check_worker_reserve() {
+	local command_name="$1"
+	[[ "${AIDEVOPS_IGNORE_WORKER_RESERVE:-0}" == "1" ]] && return 0
+	if declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1 && ! gh_budget_worker_reserve_allows; then
+		printf '[gh-failure-miner] Deferring %s: REST-core worker reserve active\n' "$command_name" >&2
+		return 1
+	fi
+	return 0
+}
+
 cmd_collect() {
 	parse_common_options "$@" || {
 		local rc=$?
@@ -509,6 +527,7 @@ cmd_collect() {
 		fi
 		return 1
 	}
+	check_worker_reserve "collect" || return 0
 	require_tools || return 1
 
 	extract_failed_events_json "$SINCE_HOURS" "$LIMIT" "$REPO_ALLOWLIST" "$INCLUDE_LOG_SIGNATURES" "$MAX_RUN_LOGS" "$INCLUDE_PUSH_EVENTS"
@@ -523,6 +542,7 @@ cmd_report() {
 		fi
 		return 1
 	}
+	check_worker_reserve "report" || return 0
 	require_tools || return 1
 
 	local events_json
@@ -539,6 +559,7 @@ cmd_issue_body() {
 		fi
 		return 1
 	}
+	check_worker_reserve "issue-body" || return 0
 	require_tools || return 1
 
 	local events_json
@@ -555,6 +576,7 @@ cmd_create_issues() {
 		fi
 		return 1
 	}
+	check_worker_reserve "create-issues" || return 0
 	require_tools || return 1
 
 	local events_json
@@ -575,6 +597,7 @@ cmd_prefetch() {
 		fi
 		return 1
 	}
+	check_worker_reserve "prefetch" || return 0
 	require_tools || return 1
 
 	local events_json

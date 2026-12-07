@@ -1,9 +1,32 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 Marcus Quinn
-# Trusted native verification runs independently of the pulse dispatch budget.
+# Trusted native verification runs independently of the pulse dispatch
+# concurrency budget while respecting the shared REST-core worker reserve.
 
 _PULSE_MACOS_DIR="${BASH_SOURCE[0]%/*}"
+
+_pulse_macos_worker_reserve_allows() {
+	[[ "${AIDEVOPS_IGNORE_WORKER_RESERVE:-0}" == "1" ]] && return 0
+	(
+		if ! declare -F pulse_rest_core_priority_snapshot >/dev/null 2>&1 && [[ -f "${_PULSE_MACOS_DIR}/pulse-rate-limit-circuit-breaker.sh" ]]; then
+			# shellcheck source=./pulse-rate-limit-circuit-breaker.sh
+			source "${_PULSE_MACOS_DIR}/pulse-rate-limit-circuit-breaker.sh" || true
+		fi
+		if ! declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1 && [[ -f "${_PULSE_MACOS_DIR}/shared-gh-budget-policy.sh" ]]; then
+			# shellcheck source=./shared-gh-budget-policy.sh
+			source "${_PULSE_MACOS_DIR}/shared-gh-budget-policy.sh" || true
+		fi
+		if declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1; then
+			gh_budget_worker_reserve_allows || exit 1
+		fi
+		exit 0
+	) || {
+		printf '[pulse-macos-verification] Deferring macOS verification scan: REST-core worker reserve active\n' >&2
+		return 1
+	}
+	return 0
+}
 
 _preflight_start_macos_verification() {
 	# No auth, configuration or GitHub reads on other platforms.
@@ -181,6 +204,7 @@ _pulse_macos_cycle() {
 	# shellcheck source=macos-local-checks.sh
 	source "$_PULSE_MACOS_DIR/macos-local-checks.sh" || return 1
 	[[ "$(macos_checks_host)" == Darwin ]] || return 0
+	_pulse_macos_worker_reserve_allows || return 0
 	# Match macos_checks_route's unique registration and login validation exactly.
 	entries=$(jq -er '.initialized_repos | group_by(.slug)[] | select(length == 1) | .[0] |
 		select(.pulse == true and .maintenance != false and .local_only != true) |
@@ -200,6 +224,7 @@ _pulse_macos_cycle() {
 
 _pulse_macos_run() {
 	[[ "$(uname -s)" == Darwin ]] || return 0
+	_pulse_macos_worker_reserve_allows || return 0
 	local budget="${AIDEVOPS_PULSE_MACOS_VERIFICATION_BUDGET_SECONDS:-1200}"
 	local state="$HOME/.aidevops/.agent-workspace/state/macos-verification" rc=0
 	[[ "$budget" =~ ^[1-9][0-9]*$ ]] || return 1
