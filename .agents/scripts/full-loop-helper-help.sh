@@ -8,10 +8,45 @@
 [[ -n "${_FULL_LOOP_HELP_LIB_LOADED:-}" ]] && return 0
 _FULL_LOOP_HELP_LIB_LOADED=1
 
+_show_help_release_commands() {
+	cat <<'EOF'
+  record-no-release <PR> [REPO]  Verify merged evidence and record release:not-requested.
+  record-deployment <PR> <RUN_ID> <WORKFLOW.yml> <DEPLOYED_SHA> [REPO]
+                                  Verify an existing tagless maintained-app deployment.
+  record-included-release <PR> <SOURCE_PR> <TAG> [REPO] [--workflow FILE] [--event EVENT] [--generated-cloudron-catalog]
+                                  Verify inclusion in a published non-aidevops release.
+                                  --generated-cloudron-catalog re-verifies a catalog-only tag commit.
+  record-published-release <PR> <TAG> [REPO] [--workflow FILE] [--event EVENT]
+                                   Verify a GitHub release and record release:published.
+                                   Defaults to release-event evidence; repository-owned
+                                   push/dispatch workflows require an exact workflow identity.
+                                   --generated-cloudron-catalog verifies a catalog-only commit,
+                                   allowing attested docs-only rebases, with exact-source
+                                   image and catalog attestations.
+  adopt-merged-receipt <PR> [REPO]
+                                 Adopt an externally merged exact-head worktree into cleanup.
+  finalize-receipt <PR> [REPO]   Finalize a direct-merge cleanup receipt without local state.
+  migrate-repository-receipt <PR> <OLD_REPO> <NEW_REPO>
+                                 Migrate cleanup and release identity after a repo rename.
+  complete                       Persist CLEANUP_DEFERRED and hand cleanup to a supervisor.
+  complete-after-cleanup <PR> <removed-worktree-path> [REPO]
+                                 Verify merged, released/deployed, and cleaned evidence.
+  help                          Show this help
+Options: --max-task-iterations N (50) | --max-preflight-iterations N (5)
+  --max-pr-iterations N (20) | --skip-preflight | --skip-postflight
+  --skip-runtime-testing | --no-auto-pr | --no-auto-deploy
+  --headless | --dry-run | --background
+Phases: task -> preflight -> pr-create -> pr-review -> postflight -> deploy
+EOF
+	return 0
+}
+
 show_help() {
 	cat <<'EOF'
 Full Development Loop Orchestrator
-Usage: full-loop-helper.sh <command> [options]
+Usage: full-loop-helper.sh [-C|--worktree <dir>] <command> [options]
+Global options (before <command>):
+  -C, --worktree <dir>          Run inside target repository or linked worktree
 Commands:
   start "<prompt>"              Start a new development loop
   resume                        Resume from last phase
@@ -80,32 +115,7 @@ Commands:
                                  when review-bot-gate is the sole failing required
                                  check and the PR approval verifies. Reason 20+ chars;
                                  audit-logged and recorded on the PR after merge.
-  record-no-release <PR> [REPO]  Verify merged evidence and record release:not-requested.
-  record-deployment <PR> <RUN_ID> <WORKFLOW.yml> <DEPLOYED_SHA> [REPO]
-                                  Verify an existing tagless maintained-app deployment.
-  record-included-release <PR> <SOURCE_PR> <TAG> [REPO] [--workflow FILE] [--event EVENT] [--generated-cloudron-catalog]
-                                  Verify inclusion in a published non-aidevops release.
-                                  --generated-cloudron-catalog re-verifies a catalog-only tag commit.
-  record-published-release <PR> <TAG> [REPO] [--workflow FILE] [--event EVENT]
-                                   Verify a GitHub release and record release:published.
-                                   Defaults to release-event evidence; repository-owned
-                                   push/dispatch workflows require an exact workflow identity.
-                                   --generated-cloudron-catalog verifies a catalog-only commit,
-                                   allowing attested docs-only rebases, with exact-source
-                                   image and catalog attestations.
-  adopt-merged-receipt <PR> [REPO]
-                                 Adopt an externally merged exact-head worktree into cleanup.
-  finalize-receipt <PR> [REPO]   Finalize a direct-merge cleanup receipt without local state.
-  migrate-repository-receipt <PR> <OLD_REPO> <NEW_REPO>
-                                 Migrate cleanup and release identity after a repo rename.
-  complete                       Persist CLEANUP_DEFERRED and hand cleanup to a supervisor.
-  complete-after-cleanup <PR> <removed-worktree-path> [REPO]
-                                 Verify merged, released/deployed, and cleaned evidence.
-  help                          Show this help
-Options: --max-task-iterations N (50) | --max-preflight-iterations N (5)
-  --max-pr-iterations N (20) | --skip-preflight | --skip-postflight
-  --skip-runtime-testing | --no-auto-pr | --no-auto-deploy
-  --headless | --dry-run | --background
-Phases: task -> preflight -> pr-create -> pr-review -> postflight -> deploy
 EOF
+	_show_help_release_commands
+	return 0
 }
