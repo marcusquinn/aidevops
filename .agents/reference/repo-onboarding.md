@@ -20,6 +20,15 @@ Routines repositories (`init-routines`, registry `purpose: "routines"`) and
 profile repositories (`priority: "profile"`) are purpose-built: skip step 1,
 they need no `.aidevops.json`. The Pulse and label steps still apply.
 
+0. **Empty GitHub repository (no commits):** after `gh repo clone`, the
+   canonical is on an unborn branch and `origin` has no branches, so
+   `worktree-helper.sh add` refuses. Register it
+   (`aidevops repos add <path> --slug <slug> --confirm REGISTER_CANONICAL_REPOSITORY`),
+   then run `canonical-recovery-helper.sh seed-empty-remote --repo <path> --issue <N> --confirm SEED_EMPTY_REMOTE`
+   (publishes one empty root commit as the default branch; audited), then
+   `canonical-recovery-helper.sh sync-mirror --repo <path> --issue <N> --confirm SYNCHRONIZE_CANONICAL_MIRROR`.
+   Worktrees work normally afterwards. Once origin has a branch, `worktree-helper.sh add`
+   alone suffices (its fresh-base fetch tolerates an unborn canonical HEAD).
 1. **Initialize:** run `aidevops init` in a linked worktree and merge the
    result through a PR. It registers the repository, writes `.aidevops.json`,
    syncs the canonical GitHub labels, installs the metrics workflow and
