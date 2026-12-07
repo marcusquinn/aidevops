@@ -29,9 +29,9 @@ readonly STATE_MISSING="missing"
 readonly STATE_REJECTED="rejected"
 readonly STATE_UNKNOWN="unknown"
 # Matches pulse-routines.sh _routine_parse_line() ID syntax (numeric r040 and
-# descriptive r-gh-audit-scan) with repeat: required so completed tasks starting
-# with "r" (e.g. "- [x] review ...") are never miscounted (GH#41974).
-readonly ROUTINE_ENABLED_LINE_RE='^[ ]{0,3}-[[:space:]]*\[x\][[:space:]]+r([[:alnum:]][[:alnum:]_-]*|-[[:alnum:]][[:alnum:]_-]*)[[:space:]].*repeat:'
+# descriptive r-gh-audit-scan) with a non-empty repeat: schedule value so
+# completed tasks starting with "r" or bare "repeat:" are never miscounted (GH#41974).
+readonly ROUTINE_ENABLED_LINE_RE='^[ ]{0,3}-[[:space:]]*\[x\][[:space:]]+r([[:alnum:]][[:alnum:]_-]*|-[[:alnum:]][[:alnum:]_-]*)[[:space:]].*repeat:[^[:space:]]'
 readonly ROUTINE_ID_EXTRACT_RE='^[ ]{0,3}-[[:space:]]*\[x\][[:space:]]+(r([[:alnum:]][[:alnum:]_-]*|-[[:alnum:]][[:alnum:]_-]*))([[:space:]]|$)'
 
 MODE="check"
@@ -82,7 +82,7 @@ platform_name() {
 _extract_enabled_routine_ids_from_stream() {
 	local line=""
 	while IFS= read -r line || [[ -n "$line" ]]; do
-		if [[ "$line" =~ $ROUTINE_ID_EXTRACT_RE ]]; then
+		if [[ "$line" =~ $ROUTINE_ENABLED_LINE_RE && "$line" =~ $ROUTINE_ID_EXTRACT_RE ]]; then
 			printf '%s\n' "${BASH_REMATCH[1]}"
 		fi
 	done
@@ -115,16 +115,25 @@ routine_enabled_in_file() {
 	return 1
 }
 
-routine_enabled() {
+routine_enabled_validated() {
 	local routine_id="$1"
 	local id=""
-	if [[ -n "${VALIDATED_ENABLED_IDS:-}" ]]; then
-		while IFS= read -r id; do
-			if [[ "$id" == "$routine_id" ]]; then
-				return 0
-			fi
-		done <<<"$VALIDATED_ENABLED_IDS"
+	if [[ -z "${VALIDATED_ENABLED_IDS:-}" ]]; then
 		return 1
+	fi
+	while IFS= read -r id; do
+		if [[ "$id" == "$routine_id" ]]; then
+			return 0
+		fi
+	done <<<"$VALIDATED_ENABLED_IDS"
+	return 1
+}
+
+routine_enabled() {
+	local routine_id="$1"
+	if [[ "${VALIDATED_IDS_READY:-0}" -eq 1 ]]; then
+		routine_enabled_validated "$routine_id"
+		return $?
 	fi
 	local todo_file="${ROUTINES_TODO:-$ROUTINES_TODO_DEFAULT}"
 	routine_enabled_in_file "$routine_id" "$todo_file"
@@ -142,15 +151,24 @@ count_enabled_routines() {
 }
 
 _canonical_todo_path() {
-	local path="$1"
-	local dir="" base="" resolved_dir=""
-	dir="$(dirname "$path")"
-	base="$(basename "$path")"
+	local cur="$1"
+	local dir="" base="" target="" hops=0
+	while [[ -L "$cur" && "$hops" -lt 16 ]]; do
+		target="$(readlink "$cur" 2>/dev/null)" || break
+		if [[ "$target" == /* ]]; then
+			cur="$target"
+		else
+			cur="$(dirname "$cur")/${target}"
+		fi
+		hops=$((hops + 1))
+	done
+	dir="$(dirname "$cur")"
+	base="$(basename "$cur")"
 	if [[ -d "$dir" ]]; then
-		resolved_dir="$(cd "$dir" 2>/dev/null && pwd -P)" || resolved_dir="$dir"
-		printf '%s/%s' "$resolved_dir" "$base"
+		dir="$(cd "$dir" 2>/dev/null && pwd -P)" || true
+		printf '%s/%s' "$dir" "$base"
 	else
-		printf '%s' "$path"
+		printf '%s' "$cur"
 	fi
 	return 0
 }
@@ -161,16 +179,21 @@ _canonical_todo_path() {
 # routines the scheduler will refuse to dispatch (GH#41467, GH#41974).
 # Sets REGISTRY_STATE: valid | absent | rejected | missing | unknown,
 # REGISTRY_REASON, DECLARED_ROUTINES, ENABLED_ROUTINES, VALIDATED_ENABLED_IDS,
-# REPO_REPORT_LINES, and REPO_REPORT_JSON.
+# VALIDATED_IDS_READY, REPO_REPORT_LINES, and REPO_REPORT_JSON.
 #######################################
 REGISTRY_STATE="$STATE_UNKNOWN"
 REGISTRY_REASON=""
 DECLARED_ROUTINES=0
 ENABLED_ROUTINES=0
 VALIDATED_ENABLED_IDS=""
+VALIDATED_IDS_READY=0
 REPO_REPORT_LINES=""
 REPO_REPORT_JSON=""
 MULTI_REPO_EVALUATED=0
+DISCOVERY_ERROR=""
+TARGET_LABELS=()
+TARGET_TODOS=()
+TARGET_EXPECT_READABLE=()
 
 EVAL_STATE="$STATE_UNKNOWN"
 EVAL_REASON=""
@@ -180,6 +203,7 @@ EVAL_ENABLED_IDS=""
 
 _evaluate_single_registry() {
 	local todo_file="$1"
+	local expect_readable="${2:-0}"
 	local pulse_routines="${SCRIPT_DIR}/pulse-routines.sh"
 	local reason_file="" section_file="" rc=0 tokens=""
 	local temp_root="${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}"
@@ -189,7 +213,12 @@ _evaluate_single_registry() {
 	EVAL_ENABLED=0
 	EVAL_ENABLED_IDS=""
 	if [[ ! -r "$todo_file" ]]; then
-		EVAL_STATE="$STATE_MISSING"
+		if [[ "$expect_readable" -eq 1 ]]; then
+			EVAL_STATE="$STATE_UNKNOWN"
+			EVAL_REASON="registry file became unreadable: ${todo_file}"
+		else
+			EVAL_STATE="$STATE_MISSING"
+		fi
 		return 0
 	fi
 	if [[ ! -r "$pulse_routines" ]]; then
@@ -235,29 +264,48 @@ _evaluate_single_registry() {
 }
 
 _collect_registry_targets() {
+	TARGET_LABELS=()
+	TARGET_TODOS=()
+	TARGET_EXPECT_READABLE=()
+	DISCOVERY_ERROR=""
 	if [[ -n "${ROUTINES_TODO:-}" ]]; then
-		printf 'routines|%s\n' "$ROUTINES_TODO"
+		TARGET_LABELS+=("routines")
+		TARGET_TODOS+=("$ROUTINES_TODO")
+		TARGET_EXPECT_READABLE+=(0)
 		return 0
 	fi
 	local seen_paths="" canonical="" default_included=0
 	local repos_json="${REPOS_JSON:-$REPOS_JSON_DEFAULT}"
-	local slug="" repo_path="" todo_path=""
-	if [[ -r "$repos_json" ]] && command -v jq >/dev/null 2>&1; then
-		while IFS='|' read -r slug repo_path; do
-			[[ -n "$repo_path" ]] || continue
-			case "$repo_path" in
-			\~) repo_path="$HOME" ;;
-			\~/*) repo_path="${HOME}/${repo_path:2}" ;;
-			esac
-			todo_path="${repo_path}/TODO.md"
-			[[ -r "$todo_path" ]] || continue
-			canonical="$(_canonical_todo_path "$todo_path")"
-			case "$seen_paths" in
-			*"|${canonical}|"*) continue ;;
-			esac
-			seen_paths="${seen_paths}|${canonical}|"
-			printf '%s|%s\n' "${slug:-$repo_path}" "$todo_path"
-		done < <(jq -r '.initialized_repos[]? | select(.maintenance != false and .pulse == true) | "\(.slug // .path)|\(.path // "")"' "$repos_json" 2>/dev/null || true)
+	local slug="" repo_path="" todo_path="" jq_out="" jq_rc=0
+	if [[ -e "$repos_json" ]]; then
+		if [[ ! -r "$repos_json" ]]; then
+			DISCOVERY_ERROR="repos config is unreadable: ${repos_json}"
+		elif ! command -v jq >/dev/null 2>&1; then
+			DISCOVERY_ERROR="jq is required to parse repos config: ${repos_json}"
+		else
+			jq_out="$(jq -r '.initialized_repos[]? | select(.maintenance != false and .pulse == true) | "\(.slug // .path)|\(.path // "")"' "$repos_json" 2>/dev/null)" || jq_rc=$?
+			if [[ "$jq_rc" -ne 0 ]]; then
+				DISCOVERY_ERROR="failed to parse repos config: ${repos_json}"
+			else
+				while IFS='|' read -r slug repo_path; do
+					[[ -n "$repo_path" ]] || continue
+					case "$repo_path" in
+					\~) repo_path="$HOME" ;;
+					\~/*) repo_path="${HOME}/${repo_path:2}" ;;
+					esac
+					todo_path="${repo_path}/TODO.md"
+					[[ -r "$todo_path" ]] || continue
+					canonical="$(_canonical_todo_path "$todo_path")"
+					case "$seen_paths" in
+					*"|${canonical}|"*) continue ;;
+					esac
+					seen_paths="${seen_paths}|${canonical}|"
+					TARGET_LABELS+=("${slug:-$repo_path}")
+					TARGET_TODOS+=("$todo_path")
+					TARGET_EXPECT_READABLE+=(1)
+				done <<<"$jq_out"
+			fi
+		fi
 	fi
 	if [[ -r "$ROUTINES_TODO_DEFAULT" ]]; then
 		canonical="$(_canonical_todo_path "$ROUTINES_TODO_DEFAULT")"
@@ -265,45 +313,73 @@ _collect_registry_targets() {
 		*"|${canonical}|"*) default_included=1 ;;
 		esac
 		if [[ "$default_included" -eq 0 ]]; then
-			printf 'aidevops-routines|%s\n' "$ROUTINES_TODO_DEFAULT"
+			TARGET_LABELS+=("aidevops-routines")
+			TARGET_TODOS+=("$ROUTINES_TODO_DEFAULT")
+			TARGET_EXPECT_READABLE+=(1)
 		fi
 	elif [[ -z "$seen_paths" ]]; then
-		printf 'aidevops-routines|%s\n' "$ROUTINES_TODO_DEFAULT"
+		TARGET_LABELS+=("aidevops-routines")
+		TARGET_TODOS+=("$ROUTINES_TODO_DEFAULT")
+		TARGET_EXPECT_READABLE+=(0)
+	fi
+	return 0
+}
+
+_append_repo_report() {
+	local target_label="$1"
+	local target_todo="$2"
+	local default_canonical="$3"
+	local target_canonical="" item_json=""
+	if [[ "$EVAL_STATE" != "$STATE_VALID" && "$EVAL_STATE" != "$STATE_REJECTED" && "$EVAL_STATE" != "$STATE_UNKNOWN" ]]; then
+		return 0
+	fi
+	target_canonical="$(_canonical_todo_path "$target_todo")"
+	if [[ -z "${ROUTINES_TODO:-}" && "$target_canonical" != "$default_canonical" ]]; then
+		MULTI_REPO_EVALUATED=1
+	fi
+	item_json=$(printf '{"repo":"%s","registry":"%s","declared_routines":%s,"enabled_routines":%s}' \
+		"$(json_escape "$target_label")" \
+		"$(json_escape "$EVAL_STATE")" \
+		"$EVAL_DECLARED" \
+		"$EVAL_ENABLED")
+	REPO_REPORT_JSON="${REPO_REPORT_JSON:+${REPO_REPORT_JSON},}${item_json}"
+	if [[ "$EVAL_STATE" == "$STATE_VALID" ]]; then
+		REPO_REPORT_LINES="${REPO_REPORT_LINES:+${REPO_REPORT_LINES}$'\n'}${target_label}: ${EVAL_ENABLED} enabled"
+	else
+		REPO_REPORT_LINES="${REPO_REPORT_LINES:+${REPO_REPORT_LINES}$'\n'}${target_label}: ${EVAL_STATE} (${EVAL_DECLARED} declared)"
 	fi
 	return 0
 }
 
 evaluate_registry() {
-	local target_label="" target_todo=""
+	local target_label="" target_todo="" expect_readable=0
 	local target_count=0 valid_count=0 absent_count=0 rejected_count=0 unknown_count=0
-	local reason_list="" repo_json_items="" repo_lines=""
-	local default_canonical="" target_canonical=""
+	local reason_list="" default_canonical="" idx=0
 	REGISTRY_STATE="$STATE_MISSING"
 	REGISTRY_REASON=""
 	DECLARED_ROUTINES=0
 	ENABLED_ROUTINES=0
 	VALIDATED_ENABLED_IDS=""
+	VALIDATED_IDS_READY=0
 	REPO_REPORT_LINES=""
 	REPO_REPORT_JSON=""
 	MULTI_REPO_EVALUATED=0
 	default_canonical="$(_canonical_todo_path "$ROUTINES_TODO_DEFAULT")"
 
-	local -a target_labels=()
-	local -a target_todos=()
-	while IFS='|' read -r target_label target_todo; do
-		[[ -n "$target_todo" ]] || continue
-		target_labels+=("$target_label")
-		target_todos+=("$target_todo")
-	done < <(_collect_registry_targets)
+	_collect_registry_targets
+	if [[ -n "$DISCOVERY_ERROR" ]]; then
+		unknown_count=$((unknown_count + 1))
+		reason_list="$DISCOVERY_ERROR"
+	fi
 
-	target_count="${#target_todos[@]}"
-	local idx=0
+	target_count="${#TARGET_TODOS[@]}"
 	while [[ "$idx" -lt "$target_count" ]]; do
-		target_label="${target_labels[$idx]}"
-		target_todo="${target_todos[$idx]}"
+		target_label="${TARGET_LABELS[$idx]}"
+		target_todo="${TARGET_TODOS[$idx]}"
+		expect_readable="${TARGET_EXPECT_READABLE[$idx]}"
 		idx=$((idx + 1))
 
-		_evaluate_single_registry "$target_todo"
+		_evaluate_single_registry "$target_todo" "$expect_readable"
 		DECLARED_ROUTINES=$((DECLARED_ROUTINES + EVAL_DECLARED))
 		ENABLED_ROUTINES=$((ENABLED_ROUTINES + EVAL_ENABLED))
 		if [[ -n "$EVAL_ENABLED_IDS" ]]; then
@@ -318,7 +394,7 @@ evaluate_registry() {
 			if [[ "$target_count" -gt 1 ]]; then
 				reason_list="${reason_list:+${reason_list}; }${target_label}: ${EVAL_REASON}"
 			else
-				reason_list="${EVAL_REASON}"
+				reason_list="${reason_list:+${reason_list}; }${EVAL_REASON}"
 			fi
 			;;
 		"$STATE_UNKNOWN")
@@ -326,29 +402,11 @@ evaluate_registry() {
 			if [[ "$target_count" -gt 1 ]]; then
 				reason_list="${reason_list:+${reason_list}; }${target_label}: ${EVAL_REASON}"
 			else
-				reason_list="${EVAL_REASON}"
+				reason_list="${reason_list:+${reason_list}; }${EVAL_REASON}"
 			fi
 			;;
 		esac
-
-		if [[ "$EVAL_STATE" == "$STATE_VALID" || "$EVAL_STATE" == "$STATE_REJECTED" || "$EVAL_STATE" == "$STATE_UNKNOWN" ]]; then
-			target_canonical="$(_canonical_todo_path "$target_todo")"
-			if [[ -z "${ROUTINES_TODO:-}" && "$target_canonical" != "$default_canonical" ]]; then
-				MULTI_REPO_EVALUATED=1
-			fi
-			local item_json=""
-			item_json=$(printf '{"repo":"%s","registry":"%s","declared_routines":%s,"enabled_routines":%s}' \
-				"$(json_escape "$target_label")" \
-				"$(json_escape "$EVAL_STATE")" \
-				"$EVAL_DECLARED" \
-				"$EVAL_ENABLED")
-			repo_json_items="${repo_json_items:+${repo_json_items},}${item_json}"
-			if [[ "$EVAL_STATE" == "$STATE_VALID" ]]; then
-				repo_lines="${repo_lines:+${repo_lines}$'\n'}${target_label}: ${EVAL_ENABLED} enabled"
-			else
-				repo_lines="${repo_lines:+${repo_lines}$'\n'}${target_label}: ${EVAL_STATE} (${EVAL_DECLARED} declared)"
-			fi
-		fi
+		_append_repo_report "$target_label" "$target_todo" "$default_canonical"
 	done
 
 	if [[ "$rejected_count" -gt 0 ]]; then
@@ -364,9 +422,10 @@ evaluate_registry() {
 	else
 		REGISTRY_STATE="$STATE_MISSING"
 	fi
-	REPO_REPORT_JSON="[${repo_json_items}]"
-	if [[ "$MULTI_REPO_EVALUATED" -eq 1 ]]; then
-		REPO_REPORT_LINES="$repo_lines"
+	VALIDATED_IDS_READY=1
+	REPO_REPORT_JSON="[${REPO_REPORT_JSON}]"
+	if [[ "$MULTI_REPO_EVALUATED" -eq 0 ]]; then
+		REPO_REPORT_LINES=""
 	fi
 	return 0
 }
@@ -507,7 +566,11 @@ emit_text_report() {
 	local scheduler_note="$8"
 	printf 'Routine scheduler health\n'
 	if [[ "$REGISTRY_STATE" == "$STATE_REJECTED" ]]; then
-		printf -- '- FAILURE: routines registry REJECTED by the scheduler - no routine will be dispatched: %s\n' "$REGISTRY_REASON"
+		if [[ "$enabled_count" -gt 0 ]]; then
+			printf -- '- FAILURE: routines registry REJECTED by the scheduler - routines in rejected registries will not be dispatched: %s\n' "$REGISTRY_REASON"
+		else
+			printf -- '- FAILURE: routines registry REJECTED by the scheduler - no routine will be dispatched: %s\n' "$REGISTRY_REASON"
+		fi
 	elif [[ "$REGISTRY_STATE" == "$STATE_UNKNOWN" ]]; then
 		printf -- '- FAILURE: routines registry validation unavailable: %s\n' "$REGISTRY_REASON"
 	fi
@@ -617,19 +680,19 @@ run_report() {
 	source_version="$(script_version)"
 	scheduler_note="$(scheduler_summary "$platform")"
 	memory_audit_freshness="$(memory_audit_freshness)"
-	if [[ "$REGISTRY_STATE" == "$STATE_REJECTED" ]]; then
+	if routine_enabled "$DASHBOARD_ROUTINE_ID"; then
+		dashboard_enabled="enabled"
+	elif [[ "$REGISTRY_STATE" == "$STATE_REJECTED" ]]; then
 		dashboard_enabled="not-dispatchable (registry rejected)"
-		memory_audit_enabled="not-dispatchable (registry rejected)"
 	elif [[ "$REGISTRY_STATE" == "$STATE_UNKNOWN" ]]; then
 		dashboard_enabled="unvalidated (registry unknown)"
+	fi
+	if routine_enabled "$MEMORY_AUDIT_ROUTINE_ID"; then
+		memory_audit_enabled="enabled"
+	elif [[ "$REGISTRY_STATE" == "$STATE_REJECTED" ]]; then
+		memory_audit_enabled="not-dispatchable (registry rejected)"
+	elif [[ "$REGISTRY_STATE" == "$STATE_UNKNOWN" ]]; then
 		memory_audit_enabled="unvalidated (registry unknown)"
-	else
-		if routine_enabled "$DASHBOARD_ROUTINE_ID"; then
-			dashboard_enabled="enabled"
-		fi
-		if routine_enabled "$MEMORY_AUDIT_ROUTINE_ID"; then
-			memory_audit_enabled="enabled"
-		fi
 	fi
 	if [[ "$OUTPUT_FORMAT" == "$FORMAT_JSON" ]]; then
 		emit_json_report "$platform" "$enabled_count" "$deployed" "$source_version" "$dashboard_enabled" "$memory_audit_enabled" "$memory_audit_freshness" "$scheduler_note"

@@ -153,6 +153,7 @@ test_descriptive_and_numeric_ids_counted_without_task_false_positives() {
 - [x] r-adu-dhca-carry Carry check repeat:weekly(Fri@10:00)
 - [ ] r-disabled Disabled routine repeat:daily(@09:00)
 EOF
+	printf '%s\n' '- [x] r-no-schedule Missing schedule repeat:' >>"$todo_file"
 	json_out="$(HOME="$tmp_dir" ROUTINES_TODO="$todo_file" "$HELPER" check --json)"
 	text_out="$(HOME="$tmp_dir" ROUTINES_TODO="$todo_file" "$HELPER" check)"
 	rm -rf "$tmp_dir"
@@ -168,21 +169,25 @@ EOF
 }
 
 test_per_repo_routines_from_repos_json() {
-	local tmp_home json_out text_out
+	local tmp_home repos_file json_out text_out
 	tmp_home="$(mktemp -d)"
+	repos_file="${tmp_home}/.config/aidevops/repos.json"
 	mkdir -p "${tmp_home}/.config/aidevops" "${tmp_home}/Git/aidevops-routines" \
 		"${tmp_home}/Git/project-a" "${tmp_home}/Git/project-disabled" \
-		"${tmp_home}/Git/project-no-maint" "${tmp_home}/Git/project-empty"
+		"${tmp_home}/Git/project-no-maint" "${tmp_home}/Git/project-empty" \
+		"${tmp_home}/Git/project-symlink"
 	printf '%s\n' '## Routines' '' '- [x] r901 Supervisor pulse repeat:daily(@09:00)' >"${tmp_home}/Git/aidevops-routines/TODO.md"
+	ln -s "${tmp_home}/Git/aidevops-routines/TODO.md" "${tmp_home}/Git/project-symlink/TODO.md"
 	printf '%s\n' '## Routines' '' '- [x] r-adu-copy-refresh Copy refresh repeat:weekly(Mon@09:00)' '- [x] r-adu-dhca-carry Carry check repeat:weekly(Fri@10:00)' >"${tmp_home}/Git/project-a/TODO.md"
 	printf '%s\n' '## Routines' '' '- [x] r-ignored Ignored repeat:daily(@09:00)' >"${tmp_home}/Git/project-disabled/TODO.md"
 	printf '%s\n' '## Routines' '' '- [x] r-nomaint Ignored repeat:daily(@09:00)' >"${tmp_home}/Git/project-no-maint/TODO.md"
 	printf '%s\n' '# Empty' '' '## Tasks' '- [ ] t1 Regular task' >"${tmp_home}/Git/project-empty/TODO.md"
 	local tilde='~'
-	cat <<EOF >"${tmp_home}/.config/aidevops/repos.json"
+	cat <<EOF >"$repos_file"
 {
   "initialized_repos": [
     {"slug": "owner/routines-default", "path": "${tmp_home}/Git/aidevops-routines", "pulse": true},
+    {"slug": "owner/project-symlink", "path": "${tmp_home}/Git/project-symlink", "pulse": true},
     {"slug": "owner/project-a", "path": "${tilde}/Git/project-a", "pulse": true},
     {"slug": "owner/project-disabled", "path": "${tmp_home}/Git/project-disabled", "pulse": false},
     {"slug": "owner/project-no-maint", "path": "${tmp_home}/Git/project-no-maint", "pulse": true, "maintenance": false},
@@ -190,12 +195,13 @@ test_per_repo_routines_from_repos_json() {
   ]
 }
 EOF
-	json_out="$(HOME="$tmp_home" "$HELPER" check --json)"
-	text_out="$(HOME="$tmp_home" "$HELPER" check)"
+	json_out="$(HOME="$tmp_home" ROUTINES_TODO="" REPOS_JSON="$repos_file" "$HELPER" check --json)"
+	text_out="$(HOME="$tmp_home" ROUTINES_TODO="" REPOS_JSON="$repos_file" "$HELPER" check)"
 	rm -rf "$tmp_home"
 	if [[ "$json_out" == *'"registry":"valid"'* &&
 		"$json_out" == *'"enabled_routines":3'* &&
 		"$json_out" == *'"repo":"owner/project-a","registry":"valid","declared_routines":2,"enabled_routines":2'* &&
+		"$json_out" != *'project-symlink'* &&
 		"$json_out" != *'project-disabled'* &&
 		"$json_out" != *'project-no-maint'* &&
 		"$text_out" == *'- Enabled routines: 3'* &&
@@ -208,32 +214,64 @@ EOF
 }
 
 test_per_repo_rejected_registry_fails_check() {
-	local tmp_home json_out text_out json_rc=0 text_rc=0
+	local tmp_home repos_file json_out text_out json_rc=0 text_rc=0 jq_ok=1
 	tmp_home="$(mktemp -d)"
+	repos_file="${tmp_home}/.config/aidevops/repos.json"
 	mkdir -p "${tmp_home}/.config/aidevops" "${tmp_home}/Git/aidevops-routines" "${tmp_home}/Git/project-bad"
-	printf '%s\n' '## Routines' '' '- [x] r901 Supervisor pulse repeat:daily(@09:00)' >"${tmp_home}/Git/aidevops-routines/TODO.md"
+	printf '%s\n' '## Routines' '' '- [x] r920 Memory audit repeat:daily(@09:00)' >"${tmp_home}/Git/aidevops-routines/TODO.md"
 	printf '%s\n' '## Routines' '' '- [x] r-bad-one Broken repeat:daily(@09:00)' '<!-- truncated' >"${tmp_home}/Git/project-bad/TODO.md"
-	cat <<EOF >"${tmp_home}/.config/aidevops/repos.json"
+	cat <<EOF >"$repos_file"
 {
   "initialized_repos": [
     {"slug": "owner/project-bad", "path": "${tmp_home}/Git/project-bad", "pulse": true}
   ]
 }
 EOF
-	json_out="$(HOME="$tmp_home" "$HELPER" check --json)" || json_rc=$?
-	text_out="$(HOME="$tmp_home" "$HELPER" check)" || text_rc=$?
+	json_out="$(HOME="$tmp_home" ROUTINES_TODO="" REPOS_JSON="$repos_file" "$HELPER" check --json)" || json_rc=$?
+	text_out="$(HOME="$tmp_home" ROUTINES_TODO="" REPOS_JSON="$repos_file" "$HELPER" check)" || text_rc=$?
 	rm -rf "$tmp_home"
-	if [[ "$json_rc" -ne 0 && "$text_rc" -ne 0 &&
-		"$json_out" == *'"registry":"rejected"'* &&
-		"$json_out" == *'"declared_routines":2'* &&
-		"$json_out" == *'"enabled_routines":1'* &&
-		"$json_out" == *'owner/project-bad'* &&
+	if command -v jq >/dev/null 2>&1; then
+		if jq -e '
+			.registry == "rejected" and
+			.declared_routines == 2 and
+			.enabled_routines == 1 and
+			.r920 == "enabled" and
+			(.repos | any(.repo == "owner/project-bad" and .registry == "rejected" and .declared_routines == 1 and .enabled_routines == 0))
+		' <<<"$json_out" >/dev/null 2>&1; then
+			jq_ok=0
+		fi
+	elif [[ "$json_out" == *'"registry":"rejected"'* && "$json_out" == *'"declared_routines":2'* && "$json_out" == *'"enabled_routines":1'* ]]; then
+		jq_ok=0
+	fi
+	if [[ "$json_rc" -ne 0 && "$text_rc" -ne 0 && "$jq_ok" -eq 0 &&
 		"$text_out" == *'FAILURE: routines registry REJECTED'* &&
+		"$text_out" == *'routines in rejected registries will not be dispatched'* &&
 		"$text_out" == *'owner/project-bad: rejected (1 declared)'* ]]; then
 		print_result "per-repo rejected registry fails check with repo attribution" 0
 		return 0
 	fi
 	print_result "per-repo rejected registry fails check with repo attribution" 1 "rc=${json_rc}/${text_rc} ${json_out} | ${text_out}"
+	return 0
+}
+
+test_malformed_repos_json_fails_check() {
+	local tmp_home repos_file json_out text_out json_rc=0 text_rc=0
+	tmp_home="$(mktemp -d)"
+	repos_file="${tmp_home}/.config/aidevops/repos.json"
+	mkdir -p "${tmp_home}/.config/aidevops" "${tmp_home}/Git/aidevops-routines"
+	printf '%s\n' '## Routines' '' '- [x] r901 Supervisor pulse repeat:daily(@09:00)' >"${tmp_home}/Git/aidevops-routines/TODO.md"
+	printf '%s\n' '{"initialized_repos": [' >"$repos_file"
+	json_out="$(HOME="$tmp_home" ROUTINES_TODO="" REPOS_JSON="$repos_file" "$HELPER" check --json)" || json_rc=$?
+	text_out="$(HOME="$tmp_home" ROUTINES_TODO="" REPOS_JSON="$repos_file" "$HELPER" check)" || text_rc=$?
+	rm -rf "$tmp_home"
+	if [[ "$json_rc" -ne 0 && "$text_rc" -ne 0 &&
+		"$json_out" == *'"registry":"unknown"'* &&
+		"$json_out" == *'failed to parse repos config'* &&
+		"$text_out" == *'FAILURE: routines registry validation unavailable'* ]]; then
+		print_result "malformed repos.json fails check instead of silent fallback" 0
+		return 0
+	fi
+	print_result "malformed repos.json fails check instead of silent fallback" 1 "rc=${json_rc}/${text_rc} ${json_out} | ${text_out}"
 	return 0
 }
 
@@ -247,6 +285,7 @@ main() {
 	test_descriptive_and_numeric_ids_counted_without_task_false_positives
 	test_per_repo_routines_from_repos_json
 	test_per_repo_rejected_registry_fails_check
+	test_malformed_repos_json_fails_check
 	if [[ "$failures" -ne 0 ]]; then
 		printf 'Tests failed: %s\n' "$failures" >&2
 		return 1
