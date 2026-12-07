@@ -155,7 +155,14 @@ _handle_hung_owner() {
 	if [[ -f "${LOCK_DIR}/timeout_secs" ]]; then
 		owner_timeout=$(cat "${LOCK_DIR}/timeout_secs" 2>/dev/null || true)
 	fi
-	[[ "$owner_timeout" =~ ^[0-9]+$ ]] || return 1
+	if [[ ! "$owner_timeout" =~ ^[0-9]+$ ]]; then
+		# Legacy lock: owner's timeout unknown. Warn when overdue by our own
+		# threshold, but never signal the owner.
+		if [[ "$age" -gt $((COMPLEXITY_SCAN_RUNNER_TIMEOUT_SECS + COMPLEXITY_SCAN_HUNG_GRACE_SECS)) ]]; then
+			_runner_log WARN "Lock owner pid=${owner_pid} is overdue (age=${age}s) but its timeout is unknown; not signalling"
+		fi
+		return 1
+	fi
 	local ceiling=$((owner_timeout + COMPLEXITY_SCAN_HUNG_GRACE_SECS))
 	[[ "$age" -gt "$ceiling" ]] || return 1
 	_runner_log WARN "Lock owner pid=${owner_pid} exceeded timeout ceiling (age=${age}s > ${ceiling}s)"
@@ -321,6 +328,16 @@ _terminate_scan_tree() {
 }
 
 _RUNNER_SCAN_PID=""
+_RUNNER_SCAN_TMP=""
+
+# Remove the per-run temp base after the scan has been reaped.
+_cleanup_scan_tmp() {
+	if [[ -n "$_RUNNER_SCAN_TMP" && -d "$_RUNNER_SCAN_TMP" ]]; then
+		rm -rf "$_RUNNER_SCAN_TMP" 2>/dev/null || true
+	fi
+	_RUNNER_SCAN_TMP=""
+	return 0
+}
 
 # Signal handler: terminate and reap the owned scan, release the lock, exit.
 _on_runner_signal() {
@@ -329,6 +346,7 @@ _on_runner_signal() {
 		_terminate_scan_tree "$_RUNNER_SCAN_PID" || true
 		wait "$_RUNNER_SCAN_PID" 2>/dev/null || true
 		_RUNNER_SCAN_PID=""
+		_cleanup_scan_tmp
 		rm -f "${COMPLEXITY_SCAN_TREE_HASH_FILE:-}" 2>/dev/null || true
 	fi
 	_release_lock
@@ -340,7 +358,19 @@ _on_runner_signal() {
 # Returns the scan's exit code, or 124 on timeout.
 _run_scan_with_timeout() {
 	local timeout_secs="$COMPLEXITY_SCAN_RUNNER_TIMEOUT_SECS"
-	(run_weekly_complexity_scan) &
+	# Per-run temp base: the scan's complexity-scan-tree.* lives under it, so the
+	# runner can remove it even when KILL prevents the scan's own EXIT trap.
+	local tmp_parent="${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}"
+	mkdir -p "$tmp_parent" 2>/dev/null || true
+	_RUNNER_SCAN_TMP=$(mktemp -d "${tmp_parent}/complexity-scan-run.XXXXXX" 2>/dev/null) || _RUNNER_SCAN_TMP=""
+	if [[ -n "$_RUNNER_SCAN_TMP" ]]; then
+		(
+			export AIDEVOPS_TEMP_DIR="$_RUNNER_SCAN_TMP"
+			run_weekly_complexity_scan
+		) &
+	else
+		(run_weekly_complexity_scan) &
+	fi
 	local scan_pid=$!
 	_RUNNER_SCAN_PID="$scan_pid"
 	# TERM/INT: stop and reap the owned scan BEFORE releasing the lock and exiting.
@@ -355,6 +385,7 @@ _run_scan_with_timeout() {
 			_terminate_scan_tree "$scan_pid"
 			wait "$scan_pid" 2>/dev/null || true
 			_RUNNER_SCAN_PID=""
+			_cleanup_scan_tmp
 			# The scan cached the tree hash before running; invalidate it so the
 			# interrupted scan is retried instead of skipped as "unchanged".
 			rm -f "${COMPLEXITY_SCAN_TREE_HASH_FILE:-}" 2>/dev/null || true
@@ -365,6 +396,7 @@ _run_scan_with_timeout() {
 	local rc=0
 	wait "$scan_pid" || rc=$?
 	_RUNNER_SCAN_PID=""
+	_cleanup_scan_tmp
 	return "$rc"
 }
 

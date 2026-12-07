@@ -86,6 +86,24 @@ else
 		"missing aidevops_ensure_pulse_start_epoch call"
 fi
 
+# Pick a bash >= 4 so shared-constants.sh's re-exec guard does not restart the
+# runner (and drop this inline fixture) on macOS /bin/bash 3.2.
+TEST_BASH=""
+for _cand in "$BASH" /opt/homebrew/bin/bash /usr/local/bin/bash; do
+	# shellcheck disable=SC2016  # expands in the candidate shell
+	if [[ -x "$_cand" ]] && [[ "$("$_cand" -c 'echo "${BASH_VERSINFO[0]}"' 2>/dev/null)" -ge 4 ]] 2>/dev/null; then
+		TEST_BASH="$_cand"
+		break
+	fi
+done
+if [[ -z "$TEST_BASH" ]]; then
+	printf '  SKIP 5-9: no bash >= 4 available\n'
+	rm -rf "$test_home"
+	printf '\nRan %s tests, %s failed\n' "$TESTS_RUN" "$TESTS_FAILED"
+	[[ "$TESTS_FAILED" -eq 0 ]]
+	exit $?
+fi
+
 # Timeout / normal-completion tests: source the runner (function-only mode),
 # stub the scan, and run cmd_run in a subshell.
 run_stubbed() {
@@ -93,7 +111,7 @@ run_stubbed() {
 	# shellcheck disable=SC2016  # inner script intentionally expands in the child shell
 	HOME="$test_home" COMPLEXITY_SCAN_RUNNER_SOURCE_ONLY=1 \
 		COMPLEXITY_SCAN_RUNNER_TIMEOUT_SECS="$timeout_secs" COMPLEXITY_SCAN_KILL_GRACE_SECS=3 \
-		MODE="$mode" RUNNER_FILE="$RUNNER_FILE" CHILD_PIDFILE="$test_home/child.pid" LC_ALL=C timeout 60 bash -c '
+		MODE="$mode" RUNNER_FILE="$RUNNER_FILE" CHILD_PIDFILE="$test_home/child.pid" LC_ALL=C timeout 60 "$TEST_BASH" -c '
 		source "$RUNNER_FILE"
 		run_weekly_complexity_scan() {
 			if [[ "$MODE" == "hang" ]]; then
