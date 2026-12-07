@@ -53,6 +53,11 @@ setup_repo_verify_guard() {
 			installed=$((installed + 1))
 			continue
 		fi
+		feature_state=$(repo_verify_feature_state "$repo_root")
+		if [[ "$feature_state" == "false" ]]; then
+			skipped=$((skipped + 1))
+			continue
+		fi
 		registration_status=0
 		repo_verify_migrate_registration "$repo_root" >/dev/null 2>&1 || registration_status=$?
 		[[ "$registration_status" -eq 0 ]] && registered=$((registered + 1))
@@ -61,15 +66,17 @@ setup_repo_verify_guard() {
 		repo_verify_migrate_config "$repo_root" >/dev/null 2>&1 || migration_status=$?
 		[[ "$migration_status" -eq 0 ]] && migrated=$((migrated + 1))
 		case "$migration_status" in 0 | 2 | 3 | 4) ;; *) errors=$((errors + 1)) ;; esac
-		feature_state=$(repo_verify_feature_state "$repo_root")
-		if [[ "$feature_state" == "false" ]]; then
-			skipped=$((skipped + 1))
-			continue
+		if [[ "$registration_status" -eq 0 || "$migration_status" -eq 0 ]]; then
+			feature_state=$(repo_verify_feature_state "$repo_root")
 		fi
-		repo_verify_detect "$repo_root" >/dev/null 2>&1 || true
-		if [[ "$REPO_VERIFY_STATUS" != "ready" && "$feature_state" != "true" && "$feature_state" != "legacy" ]]; then
-			skipped=$((skipped + 1))
-			continue
+		if [[ "$feature_state" != "true" && "$feature_state" != "legacy" ]]; then
+			if [[ "$registration_status" -ne 2 || "$migration_status" -ne 2 || "$REPO_VERIFY_STATUS" != "$REPO_VERIFY_VALUE_NONE" || -f "${repo_root}/.aidevops.json" ]]; then
+				repo_verify_detect "$repo_root" >/dev/null 2>&1 || true
+			fi
+			if [[ "$REPO_VERIFY_STATUS" != "ready" ]]; then
+				skipped=$((skipped + 1))
+				continue
+			fi
 		fi
 		hook_output=$(repo_verify_install_hook "$repo_root" 2>&1) || true
 		case "$hook_output" in

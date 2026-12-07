@@ -696,7 +696,9 @@ _publish_routines_scaffold() {
 		local changed_paths=""
 		temp_dir=$(mktemp -d "${TMPDIR:-/tmp}/routines-publisher.XXXXXX") || return 1
 		staging_repo="${temp_dir}/repo"
-		if ! git -C "$temp_dir" clone -q --single-branch --branch "$branch" "$origin_url" "$staging_repo"; then
+		local -a clone_args=(-q --single-branch --branch "$branch")
+		[[ "$origin_url" != /* ]] && clone_args+=(--depth 1)
+		if ! git -C "$temp_dir" clone "${clone_args[@]}" "$origin_url" "$staging_repo"; then
 			rm -rf "$temp_dir"
 			return 1
 		fi
