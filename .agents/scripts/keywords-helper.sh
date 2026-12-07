@@ -284,6 +284,16 @@ _kw_gitignore_data() {
 	return 0
 }
 
+# Warn when the registry is gitignored and no hub holds a copy (lost with the worktree).
+_kw_warn_unsynced_ignored() {
+	local root=""
+	root=$(git rev-parse --show-toplevel 2>/dev/null) || return 0
+	git -C "$root" check-ignore -q "context/keywords/targets.toon" 2>/dev/null || return 0
+	[[ -n "$AIDEVOPS_KEYWORDS_HUB_SLUG$AIDEVOPS_KEYWORDS_HUB_PATH" ]] && return 0
+	_kw_warn "context/keywords/ is gitignored and no hub is set: this data exists only in this worktree and is lost on cleanup"
+	return 0
+}
+
 _kw_agents_pointer() {
 	local repo_path="$1"
 	local agents_md="$repo_path/AGENTS.md"
@@ -341,7 +351,15 @@ cmd_scaffold() {
 		printf 'would-scaffold %s data=%s surfaces=%s\n' "$repo_path/$STRATEGY_REL" "$data_mode" "$surfaces"
 		return 0
 	fi
-	[[ "$data_mode" == "ignored" ]] && _kw_gitignore_data "$repo_path"
+	if [[ "$data_mode" == "ignored" ]]; then
+		_kw_export_env
+		if [[ -n "$AIDEVOPS_KEYWORDS_HUB_SLUG$AIDEVOPS_KEYWORDS_HUB_PATH" ]]; then
+			_kw_gitignore_data "$repo_path"
+		else
+			# Ignored data with no hub exists only in this worktree and is lost on cleanup.
+			_kw_warn "No keywords hub configured: not gitignoring registry data (set one: aidevops keywords hub set <owner/repo>)"
+		fi
+	fi
 	if [[ -f "$repo_path/$STRATEGY_REL" ]]; then
 		_kw_info "$STRATEGY_REL already exists"
 	else
@@ -676,6 +694,9 @@ main() {
 		;;
 	validate | migrate | add | set | list | score | brief | slug | expand | cluster | sync | rollup | report | budget | index | property)
 		_kw_export_env
+		if [[ "$command" == "add" || "$command" == "set" ]]; then
+			_kw_warn_unsynced_ignored
+		fi
 		_kw_with_repo_budget "$@"
 		_kw_py "$command" "$@"
 		;;
