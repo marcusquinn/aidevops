@@ -757,6 +757,75 @@ JSON
 	return 0
 }
 
+test_routines_scaffold_cache_and_registered_owner_fastpath() {
+	local tmp_dir=""
+	tmp_dir=$(mktemp -d)
+	local old_home="${HOME}"
+	local old_path="${PATH}"
+	local stub_bin="${tmp_dir}/bin"
+	local stub_scripts="${tmp_dir}/scripts"
+	local gh_log="${tmp_dir}/gh.log"
+	mkdir -p "$stub_bin" "${stub_scripts}/routines" "${tmp_dir}/.config/aidevops" "${tmp_dir}/Git/aidevops-routines"
+	: >"$gh_log"
+
+	cat >"${stub_bin}/gh" <<GHSTUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"${gh_log}"
+exit 0
+GHSTUB
+	chmod +x "${stub_bin}/gh"
+
+	cp "$INIT_ROUTINES" "${stub_scripts}/init-routines-helper.sh"
+	printf '# core routines v1\n' >"${stub_scripts}/routines/core-routines.sh"
+
+	git -c init.defaultBranch=main init -q "${tmp_dir}/Git/aidevops-routines"
+	git -C "${tmp_dir}/Git/aidevops-routines" remote add origin "git@github.com:example-user/aidevops-routines.git"
+	printf '{"initialized_repos":[{"path":"%s","slug":"example-user/aidevops-routines","pulse":true}]}\n' \
+		"${tmp_dir}/Git/aidevops-routines" >"${tmp_dir}/.config/aidevops/repos.json"
+
+	HOME="$tmp_dir"
+	PATH="${stub_bin}:${PATH}"
+	export HOME PATH
+
+	local rc=0
+	(
+		# shellcheck disable=SC1090
+		source "$INIT_ROUTINES"
+		SCRIPT_DIR="$stub_scripts"
+		REPOS_JSON="${HOME}/.config/aidevops/repos.json"
+		GIT_PARENT="${HOME}/Git"
+		local remote_url="git@github.com:example-user/aidevops-routines.git"
+		local fp1="" fp2=""
+		fp1=$(_routines_scaffold_fingerprint "$remote_url")
+		[[ -n "$fp1" ]] || exit 11
+		_routines_scaffold_cache_hit "$remote_url" "$fp1" && exit 12
+		_routines_scaffold_cache_record "$remote_url" "$fp1"
+		_routines_scaffold_cache_hit "$remote_url" "$fp1" || exit 13
+		AIDEVOPS_FORCE_ROUTINES_PUBLISH=1 _routines_scaffold_cache_hit "$remote_url" "$fp1" && exit 14
+		_routines_scaffold_cache_hit "/tmp/local-bare.git" "$fp1" && exit 15
+		printf '# core routines v2\n' >"${stub_scripts}/routines/core-routines.sh"
+		fp2=$(_routines_scaffold_fingerprint "$remote_url")
+		[[ "$fp1" != "$fp2" ]] || exit 16
+		_routines_scaffold_cache_hit "$remote_url" "$fp2" && exit 17
+		local resolved_user=""
+		resolved_user=$(_routines_registered_personal_username)
+		[[ "$resolved_user" == "example-user" ]] || exit 18
+		[[ ! -s "$gh_log" ]] || exit 19
+	) || rc=$?
+
+	HOME="$old_home"
+	PATH="$old_path"
+	export HOME PATH
+	rm -rf "$tmp_dir"
+
+	if [[ "$rc" -eq 0 ]]; then
+		print_result "routines scaffold cache invalidates on source edits and registered owner skips gh API (GH#42027)" 0
+		return 0
+	fi
+	print_result "routines scaffold cache invalidates on source edits and registered owner skips gh API (GH#42027)" 1 "rc=${rc}"
+	return 0
+}
+
 main() {
 	test_registry_write_is_atomic_and_validated
 	test_init_routines_sources_after_shared_constants
@@ -773,6 +842,7 @@ main() {
 	test_republication_preserves_init_managed_files
 	test_existing_routine_refreshes_metadata_without_metrics_mutation
 	test_converged_core_routines_skip_redundant_gh_calls
+	test_routines_scaffold_cache_and_registered_owner_fastpath
 
 	printf '\nRan %s tests, %s failed\n' "$TESTS_RUN" "$TESTS_FAILED"
 	if [[ "$TESTS_FAILED" -ne 0 ]]; then
