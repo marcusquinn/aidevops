@@ -86,6 +86,59 @@ else
 		"missing aidevops_ensure_pulse_start_epoch call"
 fi
 
+# Timeout / normal-completion tests: source the runner (function-only mode),
+# stub the scan, and run cmd_run in a subshell.
+run_stubbed() {
+	local mode="$1" timeout_secs="$2"
+	# shellcheck disable=SC2016  # inner script intentionally expands in the child shell
+	HOME="$test_home" COMPLEXITY_SCAN_RUNNER_SOURCE_ONLY=1 \
+		COMPLEXITY_SCAN_RUNNER_TIMEOUT_SECS="$timeout_secs" COMPLEXITY_SCAN_KILL_GRACE_SECS=3 \
+		MODE="$mode" RUNNER_FILE="$RUNNER_FILE" LC_ALL=C timeout 60 bash -c '
+		source "$RUNNER_FILE"
+		run_weekly_complexity_scan() {
+			if [[ "$MODE" == "hang" ]]; then sleep 297; else return 0; fi
+		}
+		cmd_run
+	' >/dev/null 2>&1
+	return $?
+}
+
+t_log="$test_home/.aidevops/logs/complexity-scan-runner.log"
+t_lock="$test_home/.aidevops/.agent-workspace/locks/complexity-scan.lock"
+
+t_start=$(date +%s)
+run_stubbed hang 2
+t_exit=$?
+t_elapsed=$(($(date +%s) - t_start))
+if [[ "$t_exit" == "124" && "$t_elapsed" -lt 30 ]]; then
+	pass "5: stalled scan terminated with exit 124"
+else
+	fail "5: stalled scan terminated with exit 124" "exit=$t_exit elapsed=${t_elapsed}s"
+fi
+if grep -q 'Complexity scan timed out after 2s' "$t_log" 2>/dev/null; then
+	pass "6: timeout warning logged"
+else
+	fail "6: timeout warning logged" "log missing timeout line"
+fi
+if [[ ! -d "$t_lock" ]]; then
+	pass "7: lock released after timeout"
+else
+	fail "7: lock released after timeout"
+fi
+if pgrep -f 'sleep 297' >/dev/null 2>&1; then
+	fail "8: stalled child terminated" "sleep 297 still running"
+else
+	pass "8: stalled child terminated"
+fi
+
+run_stubbed ok 30
+t_exit=$?
+if [[ "$t_exit" == "0" && ! -d "$t_lock" ]]; then
+	pass "9: normal run exits 0 and releases lock"
+else
+	fail "9: normal run exits 0 and releases lock" "exit=$t_exit"
+fi
+
 rm -rf "$test_home"
 
 printf '\nRan %s tests, %s failed\n' "$TESTS_RUN" "$TESTS_FAILED"
