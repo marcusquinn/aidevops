@@ -12,6 +12,8 @@ import subprocess
 import sys
 import time
 
+from lib.canonical_post_sync_drift import pnpm_lockfile_drifted
+
 
 def worker_session():
     """Fail closed on worker identity, regardless of false headless flags."""
@@ -153,7 +155,8 @@ def execute_matching_hooks(repo, before, after, hooks, changed):
     deadline = time.monotonic() + 300
     for index, hook in enumerate(hooks):
         path = hook["when_changed"].rstrip("/")
-        if not any(name == path or name.startswith(path + "/") for name in changed if name):
+        path_changed = any(name == path or name.startswith(path + "/") for name in changed if name)
+        if not path_changed and not pnpm_lockfile_drifted(repo, path):
             continue
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -169,15 +172,17 @@ def run(repo, before, after, git):
     if worker_session():
         print("POST_SYNC outcome=skipped reason=worker_session")
         return
-    if before == after or not before:
+    if not before or not after:
         return
     try:
         hooks = configured_hooks(repo)
         if hooks:
-            changed = subprocess.run(  # nosec B603 -- audited helper supplies Git and commit IDs; fixed diff argv
-                [git, "-C", str(repo), "diff", "--name-only", "-z", "--no-renames", before, after, "--"],
-                check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15, shell=False,
-            ).stdout.decode("utf-8", errors="surrogateescape").split("\0")
+            changed = []
+            if before != after:
+                changed = subprocess.run(  # nosec B603 -- audited helper supplies Git and commit IDs; fixed diff argv
+                    [git, "-C", str(repo), "diff", "--name-only", "-z", "--no-renames", before, after, "--"],
+                    check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15, shell=False,
+                ).stdout.decode("utf-8", errors="surrogateescape").split("\0")
             execute_matching_hooks(repo, before, after, hooks, changed)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         report("warning", repo, before, after, reason="config_or_diff_invalid")

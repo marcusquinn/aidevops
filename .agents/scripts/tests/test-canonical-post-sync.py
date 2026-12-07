@@ -13,9 +13,14 @@ import unittest
 
 
 def _resolve_native_git():
-    """Resolve native Git from the system default PATH (portable to non-FHS hosts)."""
+    """Resolve native Git outside the aidevops shim directory."""
+    clean_path = os.pathsep.join(
+        entry for entry in os.environ.get("PATH", "/usr/bin:/bin").split(os.pathsep)
+        if entry and not entry.rstrip("/").endswith(".aidevops/bin")
+    ) or "/usr/bin:/bin"
     result = subprocess.run(  # nosec B603 -- fixed shell and constant command
         ["/bin/sh", "-c", "command -p -v git"],
+        env={"PATH": clean_path},
         capture_output=True, text=True, check=False, shell=False)
     path = result.stdout.strip()
     if result.returncode != 0 or not path:
@@ -34,7 +39,7 @@ class PostSyncTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.home = self.root / "home"
         self.home.mkdir()
         self.repo = self.root / "repo"
@@ -43,10 +48,19 @@ class PostSyncTest(unittest.TestCase):
         self.marker = self.root / "marker"
         self.config = self.home / ".config/aidevops/repos.json"
         self.config.parent.mkdir(parents=True)
+        self.recovery_registry = self.root / "recovery-repos.json"
+        self.recovery_registry.write_text(json.dumps({"initialized_repos": [
+            {"path": str(self.repo), "slug": "owner/repo"}
+        ]}))
+        self.recovery_registry.chmod(0o600)
         self.env = {key: value for key, value in os.environ.items()
                     if key not in WORKER_KEYS and not key.startswith("GIT_")
                     and not key.startswith("AIDEVOPS_")}
-        self.env.update(HOME=str(self.home), AIDEVOPS_REAL_GIT_BIN=NATIVE_GIT)
+        self.env.update(
+            HOME=str(self.home),
+            AIDEVOPS_REAL_GIT_BIN=NATIVE_GIT,
+            AIDEVOPS_REPOS_CONFIG=str(self.recovery_registry),
+        )
         self.git("init", "--bare", str(self.remote))
         self.git("init", "-b", "main", str(self.repo))
         self.identity(self.repo)
@@ -83,7 +97,7 @@ class PostSyncTest(unittest.TestCase):
                 "import os, pathlib; p=pathlib.Path(" + repr(str(self.marker)) +
                 "); p.write_text((p.read_text() if p.exists() else '') + os.getcwd() + '\\n')"]}
         hook.update(changes)
-        self.entry = {"path": str(self.repo), "role": "maintainer", "post_sync": [hook]}
+        self.entry = {"path": str(self.repo), "slug": "owner/repo", "role": "maintainer", "post_sync": [hook]}
         self.write_config()
 
     def write_config(self):
@@ -222,6 +236,51 @@ class PostSyncTest(unittest.TestCase):
         output = self.sync()
         self.assertEqual(output.count("POST_SYNC outcome=success"), 2)
         self.assertEqual(self.marker.read_text(), (str(self.repo) + "\n") * 2)
+
+    def test_lockfile_drift_self_heals_and_is_idempotent(self):
+        (self.updater / ".gitignore").write_text("node_modules/\n")
+        (self.updater / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
+        self.git("-C", str(self.updater), "add", ".gitignore", "pnpm-lock.yaml")
+        self.git("-C", str(self.updater), "commit", "-m", "add lockfile")
+        self.git("-C", str(self.updater), "push", "origin", "main")
+        self.after = self.git("-C", str(self.updater), "rev-parse", "HEAD")
+        # Sync without a hook first so repo has pnpm-lock.yaml but stale installed lock.
+        self.sync()
+        installed = self.repo / "node_modules/.pnpm/lock.yaml"
+        installed.parent.mkdir(parents=True)
+        installed.write_text("lockfileVersion: '8.0'\n")
+        sync_cmd = (
+            "import pathlib; "
+            "src=pathlib.Path('pnpm-lock.yaml').read_bytes(); "
+            "dst=pathlib.Path('node_modules/.pnpm/lock.yaml'); "
+            "dst.parent.mkdir(parents=True, exist_ok=True); "
+            "dst.write_bytes(src); "
+            "m=pathlib.Path(" + repr(str(self.marker)) + "); "
+            "m.write_text((m.read_text() if m.exists() else '') + 'healed\\n')"
+        )
+        self.declare(when_changed="pnpm-lock.yaml", run=[sys.executable, "-c", sync_cmd])
+        # Even with before == after, drifted lockfile triggers self-heal once.
+        self.assertIn("POST_SYNC outcome=success", self.sync("sync-mirror"))
+        self.assertEqual(installed.read_text(), "lockfileVersion: '9.0'\n")
+        self.assertEqual(self.marker.read_text(), "healed\n")
+        # Once synced, a repeat sync does not re-run the hook.
+        self.assertNotIn("POST_SYNC", self.sync("sync-mirror"))
+        self.assertEqual(self.marker.read_text(), "healed\n")
+
+    def test_symlink_node_modules_does_not_trigger_drift(self):
+        (self.updater / ".gitignore").write_text("node_modules/\nnode_modules\n")
+        (self.updater / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
+        self.git("-C", str(self.updater), "add", ".gitignore", "pnpm-lock.yaml")
+        self.git("-C", str(self.updater), "commit", "-m", "add lockfile")
+        self.git("-C", str(self.updater), "push", "origin", "main")
+        self.after = self.git("-C", str(self.updater), "rev-parse", "HEAD")
+        self.sync()
+        external = self.root / "external_modules"
+        external.mkdir()
+        (self.repo / "node_modules").symlink_to(external)
+        self.declare(when_changed="pnpm-lock.yaml")
+        self.assertNotIn("POST_SYNC", self.sync("sync-mirror"))
+        self.assertFalse(self.marker.exists())
 
 
 if __name__ == "__main__":
