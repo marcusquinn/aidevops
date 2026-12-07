@@ -4,6 +4,7 @@ import argparse
 from contextlib import nullcontext, redirect_stderr
 import errno
 import io
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -83,6 +84,7 @@ class FailureCategory(unittest.TestCase):
                           if target == "record" else nullcontext())
             with self.subTest(target=target), patch.object(launch, target, side_effect=error), \
                     patch.object(launch, "execute", return_value=9) as execute, \
+                    patch.dict(os.environ, {"AIDEVOPS_LIFECYCLE_ADMISSION_WAIT_SECONDS": "0.05"}), \
                     enrollment, redirect_stderr(io.StringIO()) as stderr:
                 if target == "require_unregistered":
                     argv = ["launch", "--state-dir", "state", "--worktree", "worktree",
@@ -116,9 +118,10 @@ class FailureCategory(unittest.TestCase):
             holder = sqlite3.connect(store.path, isolation_level=None)
             holder.execute("BEGIN IMMEDIATE")
             try:
-                with self.assertRaises(sqlite3.OperationalError) as caught:
-                    with store.connection(write=True):
-                        pass
+                with patch.dict(os.environ, {"AIDEVOPS_LIFECYCLE_BUSY_TIMEOUT_SECONDS": "0.2"}):
+                    with self.assertRaises(sqlite3.OperationalError) as caught:
+                        with store.connection(write=True):
+                            pass
                 self.assertEqual(failure_category(caught.exception), "contention")
             finally:
                 holder.rollback()

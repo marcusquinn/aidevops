@@ -455,7 +455,8 @@ class ReconstructibleContract(unittest.TestCase):
             return []
 
         self.prs.side_effect = lookup
-        result, _, _ = self.retire()
+        with patch.dict(os.environ, {"AIDEVOPS_LIFECYCLE_BUSY_TIMEOUT_SECONDS": "0.2"}):
+            result, _, _ = self.retire()
         self.assertEqual(result["status"], "retained", result)
         self.assertEqual(result.get("category"), "contention", result)
         self.assertTrue(self.target.exists())
