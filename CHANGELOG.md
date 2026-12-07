@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.350] - 2026-12-07
+
+### Fixed
+
+- name and recover stale Git locks blocking worktree retirement (#41938)
+
 ## [3.39.349] - 2026-12-07
 
 ### Changed
