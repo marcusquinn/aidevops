@@ -32,6 +32,8 @@
 #      headless markers are not required past the clean-env boundary.
 #   7. Minimal worker identity crosses the sandbox without allowing arbitrary
 #      WORKER_* variables.
+#   8. GH#41900: sandbox-exec-helper.sh keeps the NixOS set-environment marker
+#      only when the parent set it, so /etc/zshenv does not replace PATH.
 #
 # Cross-references: t2184 (plugin duration_ms/metadata capture), t2177
 # (OTEL enrichment module), GH#19648 (t2184 issue).
@@ -203,6 +205,24 @@ if [[ "$worker_identity_ok" -eq 1 ]] && \
 else
 	fail "minimal worker identity passes without broad WORKER_* passthrough" \
 		"got CSV: ${csv_out}"
+fi
+
+# -----------------------------------------------------------------------------
+# Test 8 — GH#41900: the NixOS set-environment marker survives the sandbox env -i
+# only when the parent set it. Without it, NixOS /etc/zshenv re-sources
+# set-environment and replaces the worker PATH (nvm node, ~/.local/bin lost).
+# -----------------------------------------------------------------------------
+SANDBOX_HELPER="${SCRIPTS_DIR}/sandbox-exec-helper.sh"
+marker_set=$(run_with_env __NIXOS_SET_ENVIRONMENT_DONE=1 \
+	bash "$SANDBOX_HELPER" run --timeout 30 printenv __NIXOS_SET_ENVIRONMENT_DONE 2>/dev/null)
+marker_unset=$(run_with_env \
+	bash "$SANDBOX_HELPER" run --timeout 30 printenv __NIXOS_SET_ENVIRONMENT_DONE 2>/dev/null)
+
+if [[ "$marker_set" == "1" && -z "$marker_unset" ]]; then
+	pass "NixOS set-environment marker passes through only when the parent set it"
+else
+	fail "NixOS set-environment marker passes through only when the parent set it" \
+		"set=${marker_set:-<empty>} unset=${marker_unset:-<empty>}"
 fi
 
 # -----------------------------------------------------------------------------
