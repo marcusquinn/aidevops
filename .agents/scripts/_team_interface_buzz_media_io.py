@@ -3,13 +3,13 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 
+import ctypes
 import hashlib
 import json
 import os
 from pathlib import Path
 import secrets
 import stat
-import subprocess
 import sys
 
 from _team_interface_buzz_media_policy import (
@@ -21,7 +21,12 @@ from _team_interface_buzz_media_policy import (
 
 
 BUZZ_MEDIA_DIRNAME = "buzz-agent-media"
+CS_DARWIN_USER_TEMP_DIR = 65537
 DIR_OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | NOFOLLOW_FLAG
+KNOWN_OS_TEMP_SYMLINKS = (
+    (Path(os.sep, "var"), Path(os.sep, "private", "var")),
+    (Path(os.sep, "tmp"), Path(os.sep, "private", "tmp")),
+)
 
 
 def project_root_validation_error(stderr_text):
@@ -35,29 +40,41 @@ def project_root_validation_error(stderr_text):
 
 def normalize_known_os_temp_prefix(path_obj):
     """Rewrite only macOS OS root temp symlinks (/var -> /private/var, /tmp -> /private/tmp)."""
-    raw_str = str(path_obj)
-    for link_root, real_root in (("/var", "/private/var"), ("/tmp", "/private/tmp")):
-        if raw_str != link_root and not raw_str.startswith(f"{link_root}/"):
-            continue
-        link_path = Path(link_root)
+    for link_path, real_path in KNOWN_OS_TEMP_SYMLINKS:
         try:
-            if link_path.is_symlink() and str(link_path.resolve(strict=True)) == real_root:
-                return Path(f"{real_root}{raw_str[len(link_root):]}")
+            rel = path_obj.relative_to(link_path)
+        except ValueError:
+            continue
+        try:
+            if link_path.is_symlink() and link_path.resolve(strict=True) == real_path:
+                return real_path / rel
         except OSError:
             return path_obj
     return path_obj
 
 
+def _darwin_user_temp_dir():
+    """Query macOS _CS_DARWIN_USER_TEMP_DIR via libSystem confstr without spawning a subprocess."""
+    try:
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        libc.confstr.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t]
+        libc.confstr.restype = ctypes.c_size_t
+        buf = ctypes.create_string_buffer(4096)
+        length = libc.confstr(CS_DARWIN_USER_TEMP_DIR, buf, len(buf))
+        if 0 < length <= len(buf):
+            return buf.value.decode("utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        pass
+    return ""
+
+
 def resolve_buzz_media_dir():
     """Resolve and verify the kernel-anchored OS-temp Buzz attachment staging directory."""
-    temp_root = normalize_known_os_temp_prefix(Path("/tmp"))
+    temp_root = normalize_known_os_temp_prefix(Path(os.sep, "tmp"))
     if sys.platform == "darwin":
-        try:
-            raw = subprocess.check_output(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], text=True, timeout=5).strip()
-            if raw:
-                temp_root = normalize_known_os_temp_prefix(Path(raw))
-        except (OSError, subprocess.SubprocessError):
-            pass
+        darwin_tmp = _darwin_user_temp_dir()
+        if darwin_tmp:
+            temp_root = normalize_known_os_temp_prefix(Path(darwin_tmp))
     candidate = temp_root / BUZZ_MEDIA_DIRNAME
     return require_owned_safe_dir(candidate, "Buzz media directory") if candidate.exists() else None
 
