@@ -241,9 +241,29 @@ proofs as above, checked against `attempted_tag`. The receipt is
 
 Any other `reserved` lane with `prepublication_recovery`, including an incomplete
 record, an aggregate or authorization-refresh transaction, or the executor's own
-host, refuses. Untouched reservations still delegate to the local dead-owner
-path. The failed attempt's snapshot is not reusable: a same-source acquisition
-refuses, and the next release reserves fresh from a different source PR.
+host, refuses. The failed attempt's snapshot is not reusable: a same-source
+acquisition refuses, and the next release reserves fresh from a different source PR.
+
+### Foreign untouched-reservation recovery and host identity (GH#41775)
+
+An untouched `reserved` lane (`fenced-prepublication/v1`, no
+`prepublication_recovery`/`preparing_recovery`, tag and receipt null, semver
+`snapshot_base_tag`) never reached version-manager, so token rotation fences any
+surviving executor. `recover-reservation` accepts it from a foreign or unrecognised
+identity under the same two-hour lease and write-authority checks. Instead of the
+seven per-tag proofs it requires that the remote has the exact `snapshot_base_tag`
+and no release or prerelease tag with a newer numeric core; an unreadable tag list
+refuses. The receipt reason is `verified-foreign-untouched-reservation`. A local
+identity, a fresh lease or an incomplete shape delegates to the local dead-owner
+path (exit 3). Like a dead-executor abandonment, the receipt lets the same source
+PR reacquire with its pinned snapshot, but only while the recorded evidence
+(observed head, lease age, absent newer tag, matching base tag) still validates.
+
+On macOS `host_id` derives from `IOPlatformUUID` (`ioreg`, resolved via
+`trusted_executable` with `/usr/sbin`), so hostname or network-adapter changes no
+longer change it. `observe` and `foreign-lease` still accept the legacy
+hostname+MAC digest of the current host for lanes reserved by older code. Linux
+identity is unchanged.
 
 An already-signed local candidate interrupted before its protected-main PR is a
 different checkpoint: status reports pending without creating the PR. Authorized
