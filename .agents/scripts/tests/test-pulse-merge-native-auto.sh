@@ -976,6 +976,42 @@ write_release_pr_fixture() {
 	return 0
 }
 
+# Preservation merge: origin/main advanced, parent 2 is the signed commit.
+# The valid merge keeps the exact queue; forged topologies disarm it.
+# Uses release_commit_new from the calling test (dynamic scope).
+run_preservation_merge_scenarios() {
+	local base_commit="$1" main2="$2" merge_head="$3" signed_head="$4" tag_object="$5"
+	local scenario="" forged_head="" other_root="" result=0 tree_ref="${1}^{tree}"
+	git -C "${TEST_ROOT}/repo" update-ref refs/heads/main "$main2"
+	other_root=$(release_commit_new -m unrelated "$tree_ref")
+	for scenario in valid wrong-second first-not-main three-parent stacked; do
+		case "$scenario" in
+		valid) forged_head="$merge_head" ;;
+		wrong-second) forged_head=$(release_commit_new -p "$main2" -p "$base_commit" -m forged "$tree_ref") ;;
+		first-not-main) forged_head=$(release_commit_new -p "$other_root" -p "$signed_head" -m forged "$tree_ref") ;;
+		three-parent) forged_head=$(release_commit_new -p "$main2" -p "$signed_head" -p "$base_commit" -m forged "$tree_ref") ;;
+		stacked) forged_head=$(release_commit_new -p "$merge_head" -m forged "$tree_ref") ;;
+		esac
+		git -C "${TEST_ROOT}/repo" update-ref refs/heads/chore/release-v1.2.3-provenance "$forged_head"
+		write_release_pr_fixture merge "$forged_head" "$tag_object" "$signed_head"
+		result=0
+		_pmp_hold_protected_release_pr 904 owner/repo chore/release-v1.2.3-provenance "$forged_head" || result=$?
+		if [[ "$scenario" == "valid" ]]; then
+			if [[ "$result" -eq 0 ]] && ! grep -q 'disable-auto' "$GH_LOG" &&
+				grep -q 'bound to the remote signed release evidence' "$LOGFILE"; then
+				print_result "Preservation-merge head retains native auto-merge" 0
+			else
+				print_result "Preservation-merge head retains native auto-merge" 1 "rc=${result}"
+			fi
+		elif [[ "$result" -eq 0 ]] && grep -qE 'gh pr merge 904 --repo owner/repo --disable-auto' "$GH_LOG"; then
+			print_result "Forged ${scenario} merge head disarms native auto-merge" 0
+		else
+			print_result "Forged ${scenario} merge head disarms native auto-merge" 1 "rc=${result}"
+		fi
+	done
+	return 0
+}
+
 # GH#38012: a collaborator runner without the releaser's signer trust must not
 # disarm the release lane's exact merge queue, but proven drift still disarms.
 test_protected_release_exact_merge_queue_survives_collaborator_pulse() {
@@ -1068,37 +1104,7 @@ test_protected_release_exact_merge_queue_survives_collaborator_pulse() {
 		fi
 	done
 
-	# Preservation merge: origin/main advanced, parent 2 is the signed commit.
-	git -C "${TEST_ROOT}/repo" update-ref refs/heads/main "$main2"
-	local forged="" forged_head="" other_root=""
-	other_root=$(release_commit_new -m unrelated "${base_commit}^{tree}")
-	for scenario in valid wrong-second first-not-main three-parent stacked; do
-		case "$scenario" in
-		valid) forged_head="$merge_head" ;;
-		wrong-second) forged_head=$(release_commit_new -p "$main2" -p "$base_commit" -m forged "${base_commit}^{tree}") ;;
-		first-not-main) forged_head=$(release_commit_new -p "$other_root" -p "$signed_head" -m forged "${base_commit}^{tree}") ;;
-		three-parent) forged_head=$(release_commit_new -p "$main2" -p "$signed_head" -p "$base_commit" -m forged "${base_commit}^{tree}") ;;
-		stacked) forged_head=$(release_commit_new -p "$merge_head" -m forged "${base_commit}^{tree}") ;;
-		esac
-		git -C "${TEST_ROOT}/repo" update-ref refs/heads/chore/release-v1.2.3-provenance "$forged_head"
-		write_release_pr_fixture merge "$forged_head" "$tag_object" "$signed_head"
-		result=0
-		_pmp_hold_protected_release_pr 904 owner/repo chore/release-v1.2.3-provenance "$forged_head" || result=$?
-		forged="disarms"
-		[[ "$scenario" != "valid" ]] || forged="retains"
-		if [[ "$scenario" == "valid" ]]; then
-			if [[ "$result" -eq 0 ]] && ! grep -q 'disable-auto' "$GH_LOG" &&
-				grep -q 'bound to the remote signed release evidence' "$LOGFILE"; then
-				print_result "Preservation-merge head ${forged} native auto-merge" 0
-			else
-				print_result "Preservation-merge head ${forged} native auto-merge" 1 "rc=${result}; log: $(cat "$LOGFILE")"
-			fi
-		elif [[ "$result" -eq 0 ]] && grep -qE 'gh pr merge 904 --repo owner/repo --disable-auto' "$GH_LOG"; then
-			print_result "Forged ${scenario} merge head ${forged} native auto-merge" 0
-		else
-			print_result "Forged ${scenario} merge head ${forged} native auto-merge" 1 "rc=${result}"
-		fi
-	done
+	run_preservation_merge_scenarios "$base_commit" "$main2" "$merge_head" "$signed_head" "$tag_object"
 
 	git -C "${TEST_ROOT}/repo" update-ref -d refs/aidevops/release-tags/v1.2.3
 	write_release_pr_fixture merge "$signed_head" "$tag_object" "$signed_head"
