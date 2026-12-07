@@ -177,6 +177,7 @@ export STALE_PR_FILE="${TEST_ROOT}/stale-pr"
 export PR_RECREATED_FILE="${TEST_ROOT}/pr-recreated"
 export PATH="${BIN}:${PATH}"
 export AIDEVOPS_VERSION_MANAGER_REPO_SLUG=test/repo
+export AIDEVOPS_SKIP_GITHUB_ACTIONS_STATUS=1
 
 print_error() {
 	printf 'ERROR %s\n' "$*"
@@ -548,5 +549,95 @@ if _version_manager_is_signed_snapshot v1.2.8 >/dev/null 2>&1; then
 	exit 1
 fi
 printf 'PASS signed aggregate pin permits main drift only for its exact reviewed aggregate parent\n'
+
+# GH#42031: Protected-release startup_failure outage deferral and post-recovery rerun/reopen.
+RECOVERY_BIN="${TEST_ROOT}/recovery-bin"
+RECOVERY_LOG="${TEST_ROOT}/recovery-gh.log"
+RECOVERY_STATE="${TEST_ROOT}/recovery-state"
+mkdir -p "$RECOVERY_BIN"
+: >"$RECOVERY_LOG"
+cat >"${RECOVERY_BIN}/gh" <<'STUB'
+#!/usr/bin/env bash
+set -u
+printf '%s\n' "$*" >>"${RECOVERY_LOG:?}"
+if [[ "${1:-}" == "api" && " $* " == *" repos/test/repo/actions/runs "* ]]; then
+	printf '{"workflow_runs":[{"id":101,"workflow_id":1,"run_number":1,"head_sha":"deadbeef1234","status":"completed","conclusion":"startup_failure","name":"Qlty"},{"id":102,"workflow_id":2,"run_number":1,"head_sha":"deadbeef1234","status":"completed","conclusion":"startup_failure","name":"CQA"}]}\n'
+	exit 0
+fi
+if [[ "${1:-}" == "api" && " $* " == *"/jobs "* ]]; then
+	printf '0\n'
+	exit 0
+fi
+if [[ "${1:-}" == "run" && "${2:-}" == "rerun" ]]; then
+	[[ "${3:-}" == "101" ]] && exit 0
+	exit 1
+fi
+if [[ "${1:-}" == "pr" && ( "${2:-}" == "close" || "${2:-}" == "reopen" ) ]]; then
+	exit 0
+fi
+exit 1
+STUB
+chmod +x "${RECOVERY_BIN}/gh"
+
+STATUS_INCIDENT="${TEST_ROOT}/gh-status-incident"
+printf '#!/usr/bin/env bash\nprintf "{\"status\":\"incident\",\"component\":\"Actions\",\"incident\":\"Disruption with GitHub Actions\"}\\n"\nexit 1\n' >"$STATUS_INCIDENT"
+STATUS_OK="${TEST_ROOT}/gh-status-ok"
+printf '#!/usr/bin/env bash\nprintf "{\"status\":\"operational\",\"component\":\"Actions\"}\\n"\nexit 0\n' >"$STATUS_OK"
+chmod +x "$STATUS_INCIDENT" "$STATUS_OK"
+
+# Active Actions incident: reports ACTIONS_INCIDENT=active and performs zero reruns/reopens.
+out_incident=$(PATH="${RECOVERY_BIN}:${PATH}" RECOVERY_LOG="$RECOVERY_LOG" \
+	AIDEVOPS_SKIP_GITHUB_ACTIONS_STATUS=0 AIDEVOPS_GH_STATUS_HELPER="$STATUS_INCIDENT" \
+	AIDEVOPS_RELEASE_STARTUP_RECOVERY_STATE_DIR="$RECOVERY_STATE" \
+	_version_manager_recover_protected_pr_startup_failures test/repo 77 deadbeef1234 reconcile)
+grep -q '^ACTIONS_INCIDENT=active$' <<<"$out_incident"
+[[ ! -s "$RECOVERY_LOG" ]]
+printf 'PASS protected release recovery defers cleanly during active Actions incident\n'
+
+# Operational Actions, status mode: read-only count without mutations.
+out_status=$(PATH="${RECOVERY_BIN}:${PATH}" RECOVERY_LOG="$RECOVERY_LOG" \
+	AIDEVOPS_SKIP_GITHUB_ACTIONS_STATUS=0 AIDEVOPS_GH_STATUS_HELPER="$STATUS_OK" \
+	AIDEVOPS_RELEASE_STARTUP_RECOVERY_STATE_DIR="$RECOVERY_STATE" \
+	_version_manager_recover_protected_pr_startup_failures test/repo 77 deadbeef1234 status)
+grep -q '^ZERO_JOB_STARTUP_FAILURES=2$' <<<"$out_status"
+if grep -qE '^(run rerun|pr close|pr reopen)' "$RECOVERY_LOG"; then
+	printf 'FAIL status mode mutated remote state\n'
+	exit 1
+fi
+printf 'PASS protected release status reports zero-job startup failures read-only\n'
+
+# Operational Actions, reconcile mode: reruns retryable run and falls back to one close/reopen when a run cannot be retried.
+: >"$RECOVERY_LOG"
+out_reconcile=$(PATH="${RECOVERY_BIN}:${PATH}" RECOVERY_LOG="$RECOVERY_LOG" \
+	AIDEVOPS_SKIP_GITHUB_ACTIONS_STATUS=0 AIDEVOPS_GH_STATUS_HELPER="$STATUS_OK" \
+	AIDEVOPS_RELEASE_STARTUP_RECOVERY_STATE_DIR="$RECOVERY_STATE" \
+	_version_manager_recover_protected_pr_startup_failures test/repo 77 deadbeef1234 reconcile)
+grep -q '^PROTECTED_RELEASE_CI_RECOVERY=rerun count=1 pr=77$' <<<"$out_reconcile"
+grep -q '^PROTECTED_RELEASE_CI_RECOVERY=reopened pr=77 head=deadbeef1234$' <<<"$out_reconcile"
+[[ "$(grep -c '^pr close 77' "$RECOVERY_LOG")" -eq 1 ]]
+[[ "$(grep -c '^pr reopen 77' "$RECOVERY_LOG")" -eq 1 ]]
+
+# Second reconcile pass on same head does not replay reruns or close/reopen.
+out_reconcile_2=$(PATH="${RECOVERY_BIN}:${PATH}" RECOVERY_LOG="$RECOVERY_LOG" \
+	AIDEVOPS_SKIP_GITHUB_ACTIONS_STATUS=0 AIDEVOPS_GH_STATUS_HELPER="$STATUS_OK" \
+	AIDEVOPS_RELEASE_STARTUP_RECOVERY_STATE_DIR="$RECOVERY_STATE" \
+	_version_manager_recover_protected_pr_startup_failures test/repo 77 deadbeef1234 reconcile)
+if grep -q 'PROTECTED_RELEASE_CI_RECOVERY=' <<<"$out_reconcile_2"; then
+	printf 'FAIL second reconcile replayed CI recovery\n'
+	exit 1
+fi
+[[ "$(grep -c '^pr close 77' "$RECOVERY_LOG")" -eq 1 ]]
+printf 'PASS protected release reconcile recovers zero-job startup failures once without mutating branch\n'
+
+# GH#42031: full-loop readiness surfaces active Actions outage when checks are pending.
+# shellcheck source=../full-loop-helper-readiness.sh
+source "${SCRIPT_DIR}/full-loop-helper-readiness.sh"
+out_readiness=$(AIDEVOPS_SKIP_GITHUB_ACTIONS_STATUS=0 AIDEVOPS_GH_STATUS_HELPER="$STATUS_INCIDENT" \
+	_full_loop_report_actions_outage_if_active 77 2>&1)
+grep -q 'ACTIONS_INCIDENT=active' <<<"$out_readiness"
+out_readiness_ok=$(AIDEVOPS_SKIP_GITHUB_ACTIONS_STATUS=0 AIDEVOPS_GH_STATUS_HELPER="$STATUS_OK" \
+	_full_loop_report_actions_outage_if_active 77 2>&1)
+[[ -z "$out_readiness_ok" ]]
+printf 'PASS full-loop readiness reports active Actions incident when checks are pending\n'
 
 exit 0

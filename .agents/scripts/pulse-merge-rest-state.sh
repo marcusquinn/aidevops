@@ -6,6 +6,7 @@
 
 [[ -n "${_PULSE_MERGE_REST_STATE_LOADED:-}" ]] && return 0
 _PULSE_MERGE_REST_STATE_LOADED=1
+_PULSE_MERGE_REST_STATE_DIR="${BASH_SOURCE[0]%/*}"
 
 # shellcheck source=./shared-gh-collaborator-permission.sh
 source "${BASH_SOURCE[0]%/*}/shared-gh-collaborator-permission.sh"
@@ -618,10 +619,29 @@ _pmrs_rerun_zero_job_run() {
 }
 
 #######################################
+# True when GitHub Status reports an active Actions incident (GH#42031).
+# Returns: 0=active Actions incident, 1=operational/unknown/skipped
+#######################################
+_pmrs_actions_incident_active() {
+	if declare -F _pmrc_actions_incident_blocks_rerun >/dev/null 2>&1; then
+		_pmrc_actions_incident_blocks_rerun
+		return $?
+	fi
+	[[ "${AIDEVOPS_SKIP_GITHUB_ACTIONS_STATUS:-0}" != "1" ]] || return 1
+	local helper="${AIDEVOPS_GH_STATUS_HELPER:-${_PULSE_MERGE_REST_STATE_DIR}/gh-status-helper.sh}"
+	local status_rc=0
+	[[ -x "$helper" ]] || return 1
+	"$helper" check-actions --json >/dev/null 2>&1 || status_rc=$?
+	[[ "$status_rc" -eq 1 ]]
+	return $?
+}
+
+#######################################
 # Rerun zero-job workflow runs for the gated head before any update-branch.
 # Args: $1=repo slug, $2=PR number, $3=head SHA
 # Returns: 0=at least one rerun was newly requested (caller must not
-#          update-branch), 1=none exist, reruns are not permitted, or every
+#          update-branch), 2=deferred by active Actions incident (caller must
+#          not update-branch), 1=none exist, reruns are not permitted, or every
 #          rerun failed or was already requested earlier (caller falls back
 #          to update-branch)
 #######################################
@@ -635,9 +655,8 @@ _pmrs_remediate_zero_job_runs() {
 		! repo_allows_pulse_write_actions "$repo_slug"; then
 		return 1
 	fi
-	if declare -F _pmrc_actions_incident_blocks_rerun >/dev/null 2>&1 &&
-		_pmrc_actions_incident_blocks_rerun; then
-		return 1
+	if _pmrs_actions_incident_active; then
+		return 2
 	fi
 	runs=$(_pmrs_zero_job_runs "$repo_slug" "$head_sha") || return 1
 	while IFS=$'\t' read -r run_id run_name; do
@@ -729,14 +748,19 @@ _pmp_remediate_missing_required_checks() {
 	local pr_number="$1"
 	local repo_slug="$2"
 	local head_sha="${3:-}"
+	local head_ref="${4:-}"
 	local threshold="${AIDEVOPS_PULSE_MISSING_REQUIRED_CHECK_SECONDS:-1800}"
 	local max_attempts="${AIDEVOPS_PULSE_MISSING_REQUIRED_CHECK_MAX_UPDATES:-2}"
 	local state_file="" now_epoch="" head_entry="" head_epoch="" head_result=""
-	local attempts=0 age="" ub_output="" ub_rc=0
+	local attempts=0 age="" ub_output="" ub_rc=0 zero_job_rc=0
 	local missing="${_PULSE_REQUIRED_CHECKS_MISSING_COUNT:-0}"
 
 	[[ -n "$head_sha" ]] || return 1
 	_pmrs_missing_checks_applicable || return 1
+	if _pmrs_actions_incident_active; then
+		echo "[pulse-merge] PR #${pr_number} in ${repo_slug}: deferring missing-checks remediation for head ${head_sha:0:12} during active GitHub Actions incident (GH#42031)" >>"$LOGFILE"
+		return 0
+	fi
 	[[ "$threshold" =~ ^[0-9]+$ ]] || threshold=1800
 	[[ "$max_attempts" =~ ^[0-9]+$ ]] || max_attempts=2
 	state_file=$(_pmrs_missing_checks_state_file "$repo_slug" "$pr_number") || return 1
@@ -777,8 +801,13 @@ _pmp_remediate_missing_required_checks() {
 
 	# A zero-job run created no check run; rerunning it needs no new commit and
 	# keeps passing checks, unlike update-branch on an up-to-date head (t18926).
-	if _pmrs_remediate_zero_job_runs "$repo_slug" "$pr_number" "$head_sha"; then
+	zero_job_rc=0
+	_pmrs_remediate_zero_job_runs "$repo_slug" "$pr_number" "$head_sha" || zero_job_rc=$?
+	if [[ "$zero_job_rc" -eq 0 ]]; then
 		printf '%s %s rerun\n' "$head_sha" "$now_epoch" >>"$state_file"
+		return 0
+	fi
+	if [[ "$zero_job_rc" -eq 2 ]] || [[ "$head_ref" =~ ^chore/release-v[0-9]+\.[0-9]+\.[0-9]+-provenance$ ]]; then
 		return 0
 	fi
 
