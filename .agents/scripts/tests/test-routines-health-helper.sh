@@ -136,6 +136,107 @@ test_script_version_prefers_deployed_agents_version() {
 	return 0
 }
 
+test_descriptive_and_numeric_ids_counted_without_task_false_positives() {
+	local tmp_dir todo_file json_out text_out
+	tmp_dir="$(mktemp -d)"
+	todo_file="${tmp_dir}/TODO.md"
+	cat <<'EOF' >"$todo_file"
+# Project
+
+## Tasks
+- [x] review PR #42
+- [x] refactor helper
+
+## Routines
+- [x] r901 Supervisor pulse repeat:daily(@09:00)
+- [x] r-adu-copy-refresh Copy refresh repeat:weekly(Mon@09:00)
+- [x] r-adu-dhca-carry Carry check repeat:weekly(Fri@10:00)
+- [ ] r-disabled Disabled routine repeat:daily(@09:00)
+EOF
+	json_out="$(HOME="$tmp_dir" ROUTINES_TODO="$todo_file" "$HELPER" check --json)"
+	text_out="$(HOME="$tmp_dir" ROUTINES_TODO="$todo_file" "$HELPER" check)"
+	rm -rf "$tmp_dir"
+	if [[ "$json_out" == *'"registry":"valid"'* &&
+		"$json_out" == *'"declared_routines":3'* &&
+		"$json_out" == *'"enabled_routines":3'* &&
+		"$text_out" == *'- Enabled routines: 3'* ]]; then
+		print_result "descriptive and numeric routine IDs counted without task false positives" 0
+		return 0
+	fi
+	print_result "descriptive and numeric routine IDs counted without task false positives" 1 "${json_out} | ${text_out}"
+	return 0
+}
+
+test_per_repo_routines_from_repos_json() {
+	local tmp_home json_out text_out
+	tmp_home="$(mktemp -d)"
+	mkdir -p "${tmp_home}/.config/aidevops" "${tmp_home}/Git/aidevops-routines" \
+		"${tmp_home}/Git/project-a" "${tmp_home}/Git/project-disabled" \
+		"${tmp_home}/Git/project-no-maint" "${tmp_home}/Git/project-empty"
+	printf '%s\n' '## Routines' '' '- [x] r901 Supervisor pulse repeat:daily(@09:00)' >"${tmp_home}/Git/aidevops-routines/TODO.md"
+	printf '%s\n' '## Routines' '' '- [x] r-adu-copy-refresh Copy refresh repeat:weekly(Mon@09:00)' '- [x] r-adu-dhca-carry Carry check repeat:weekly(Fri@10:00)' >"${tmp_home}/Git/project-a/TODO.md"
+	printf '%s\n' '## Routines' '' '- [x] r-ignored Ignored repeat:daily(@09:00)' >"${tmp_home}/Git/project-disabled/TODO.md"
+	printf '%s\n' '## Routines' '' '- [x] r-nomaint Ignored repeat:daily(@09:00)' >"${tmp_home}/Git/project-no-maint/TODO.md"
+	printf '%s\n' '# Empty' '' '## Tasks' '- [ ] t1 Regular task' >"${tmp_home}/Git/project-empty/TODO.md"
+	local tilde='~'
+	cat <<EOF >"${tmp_home}/.config/aidevops/repos.json"
+{
+  "initialized_repos": [
+    {"slug": "owner/routines-default", "path": "${tmp_home}/Git/aidevops-routines", "pulse": true},
+    {"slug": "owner/project-a", "path": "${tilde}/Git/project-a", "pulse": true},
+    {"slug": "owner/project-disabled", "path": "${tmp_home}/Git/project-disabled", "pulse": false},
+    {"slug": "owner/project-no-maint", "path": "${tmp_home}/Git/project-no-maint", "pulse": true, "maintenance": false},
+    {"slug": "owner/project-empty", "path": "${tmp_home}/Git/project-empty", "pulse": true}
+  ]
+}
+EOF
+	json_out="$(HOME="$tmp_home" "$HELPER" check --json)"
+	text_out="$(HOME="$tmp_home" "$HELPER" check)"
+	rm -rf "$tmp_home"
+	if [[ "$json_out" == *'"registry":"valid"'* &&
+		"$json_out" == *'"enabled_routines":3'* &&
+		"$json_out" == *'"repo":"owner/project-a","registry":"valid","declared_routines":2,"enabled_routines":2'* &&
+		"$json_out" != *'project-disabled'* &&
+		"$json_out" != *'project-no-maint'* &&
+		"$text_out" == *'- Enabled routines: 3'* &&
+		"$text_out" == *'owner/project-a: 2 enabled'* ]]; then
+		print_result "per-repo routines discovered from repos.json without double counting" 0
+		return 0
+	fi
+	print_result "per-repo routines discovered from repos.json without double counting" 1 "${json_out} | ${text_out}"
+	return 0
+}
+
+test_per_repo_rejected_registry_fails_check() {
+	local tmp_home json_out text_out json_rc=0 text_rc=0
+	tmp_home="$(mktemp -d)"
+	mkdir -p "${tmp_home}/.config/aidevops" "${tmp_home}/Git/aidevops-routines" "${tmp_home}/Git/project-bad"
+	printf '%s\n' '## Routines' '' '- [x] r901 Supervisor pulse repeat:daily(@09:00)' >"${tmp_home}/Git/aidevops-routines/TODO.md"
+	printf '%s\n' '## Routines' '' '- [x] r-bad-one Broken repeat:daily(@09:00)' '<!-- truncated' >"${tmp_home}/Git/project-bad/TODO.md"
+	cat <<EOF >"${tmp_home}/.config/aidevops/repos.json"
+{
+  "initialized_repos": [
+    {"slug": "owner/project-bad", "path": "${tmp_home}/Git/project-bad", "pulse": true}
+  ]
+}
+EOF
+	json_out="$(HOME="$tmp_home" "$HELPER" check --json)" || json_rc=$?
+	text_out="$(HOME="$tmp_home" "$HELPER" check)" || text_rc=$?
+	rm -rf "$tmp_home"
+	if [[ "$json_rc" -ne 0 && "$text_rc" -ne 0 &&
+		"$json_out" == *'"registry":"rejected"'* &&
+		"$json_out" == *'"declared_routines":2'* &&
+		"$json_out" == *'"enabled_routines":1'* &&
+		"$json_out" == *'owner/project-bad'* &&
+		"$text_out" == *'FAILURE: routines registry REJECTED'* &&
+		"$text_out" == *'owner/project-bad: rejected (1 declared)'* ]]; then
+		print_result "per-repo rejected registry fails check with repo attribution" 0
+		return 0
+	fi
+	print_result "per-repo rejected registry fails check with repo attribution" 1 "rc=${json_rc}/${text_rc} ${json_out} | ${text_out}"
+	return 0
+}
+
 main() {
 	test_json_check_outputs_expected_keys
 	test_rejected_registry_is_reported_as_failure
@@ -143,6 +244,9 @@ main() {
 	test_unavailable_validation_is_reported_as_failure
 	test_repair_safe_is_gated_by_r912
 	test_script_version_prefers_deployed_agents_version
+	test_descriptive_and_numeric_ids_counted_without_task_false_positives
+	test_per_repo_routines_from_repos_json
+	test_per_repo_rejected_registry_fails_check
 	if [[ "$failures" -ne 0 ]]; then
 		printf 'Tests failed: %s\n' "$failures" >&2
 		return 1
