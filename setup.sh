@@ -17,7 +17,7 @@ fi
 # AI Assistant Server Access Framework Setup Script
 # Helps developers set up the framework for their infrastructure
 #
-# Version: 3.39.351
+# Version: 3.39.352
 #
 # Quick Install:
 #   npm install -g aidevops && aidevops update          (recommended)
