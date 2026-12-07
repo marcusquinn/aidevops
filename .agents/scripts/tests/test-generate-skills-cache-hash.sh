@@ -140,12 +140,43 @@ test_warm_cache_skip_is_fast() {
 	return 0
 }
 
+test_python_fastpath_matches_bash_fallback() {
+	local dir_py dir_sh
+	dir_py="$(mktemp -d)"
+	dir_sh="$(mktemp -d)"
+	mkdir -p "$dir_py/example" "$dir_py/tools/sub_tool" "$dir_py/scripts"
+	cat >"$dir_py/example.md" <<'EOF'
+---
+description: "Quoted example desc"
+---
+
+# Example
+EOF
+	printf '# Sub Tool - Detailed helper\n\nBody.\n' >"$dir_py/tools/sub_tool/My_Tool.md"
+	printf '# Ignored script doc\n' >"$dir_py/scripts/note.md"
+	cp -R "$dir_py/." "$dir_sh/"
+
+	AIDEVOPS_AGENTS_DIR="$dir_py" bash "$GENERATE_SKILLS_SCRIPT" >/dev/null 2>&1
+	AIDEVOPS_AGENTS_DIR="$dir_sh" AIDEVOPS_DISABLE_PYTHON_FASTPATH=1 bash "$GENERATE_SKILLS_SCRIPT" >/dev/null 2>&1
+	rm -f "$dir_py/.skills-source-hash" "$dir_sh/.skills-source-hash"
+
+	if diff -rq "$dir_py" "$dir_sh" >/dev/null 2>&1; then
+		print_result "python fast-path matches bash fallback byte-for-byte" 0
+	else
+		print_result "python fast-path matches bash fallback byte-for-byte" 1 "$(diff -rq "$dir_py" "$dir_sh" || true)"
+	fi
+
+	rm -rf "$dir_py" "$dir_sh"
+	return 0
+}
+
 main() {
 	trap cleanup EXIT
 
 	test_cache_hash_written_before_completion_summary
 	test_generation_completes_within_bounded_time
 	test_warm_cache_skip_is_fast
+	test_python_fastpath_matches_bash_fallback
 
 	printf '\nRan %s tests, %s failed\n' "$TESTS_RUN" "$TESTS_FAILED"
 	if [[ "$TESTS_FAILED" -ne 0 ]]; then
