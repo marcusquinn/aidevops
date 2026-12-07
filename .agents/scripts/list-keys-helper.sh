@@ -170,7 +170,7 @@ list_env_only_keys() {
 
 	for key_name in $env_keys; do
 		# Skip if already in credentials.sh
-		if echo "$mcp_keys" | grep -q "^${key_name}$"; then
+		if grep -q "^${key_name}$" <<<"$mcp_keys"; then
 			continue
 		fi
 
@@ -234,7 +234,7 @@ list_shell_config_keys() {
 
 		for key_name in $shell_keys; do
 			# Skip if already in credentials.sh
-			if echo "$mcp_keys" | grep -q "^${key_name}$"; then
+			if grep -q "^${key_name}$" <<<"$mcp_keys"; then
 				continue
 			fi
 
@@ -376,7 +376,7 @@ _output_json_shell_configs() {
 			sed 's/.*export[[:space:]]*//' | cut -d= -f1 | sort -u || true)
 
 		for key_name in $shell_keys; do
-			if ! echo "$mcp_keys" | grep -q "^${key_name}$"; then
+			if ! grep -q "^${key_name}$" <<<"$mcp_keys"; then
 				local status
 				status=$(check_key_loaded "$key_name")
 				[[ $found_shell -eq 1 ]] && shell_keys_json+=","
@@ -406,7 +406,7 @@ _output_json_env_keys() {
 	local found_env=0
 
 	for key_name in $env_keys; do
-		if echo "$mcp_keys" | grep -q "^${key_name}$"; then
+		if grep -q "^${key_name}$" <<<"$mcp_keys"; then
 			continue
 		fi
 		case "$key_name" in

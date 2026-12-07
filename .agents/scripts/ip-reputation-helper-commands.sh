@@ -284,7 +284,7 @@ _check_parse_args() {
 		return 2
 	fi
 
-	if ! echo "$ip" | grep -qE '^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$'; then
+	if ! grep -qE '^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$' <<<"$ip"; then
 		log_error "Invalid IPv4 address: ${ip}"
 		return 2
 	fi
@@ -644,7 +644,7 @@ cmd_batch() {
 	while IFS= read -r line; do
 		[[ -z "$line" || "$line" =~ ^# ]] && continue
 
-		if ! echo "$line" | grep -qE '^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$'; then
+		if ! grep -qE '^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$' <<<"$line"; then
 			log_warn "Skipping invalid IP: ${line}"
 			continue
 		fi

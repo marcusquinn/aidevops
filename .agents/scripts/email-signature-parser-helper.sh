@@ -252,7 +252,7 @@ extract_title() {
 		local trimmed
 		trimmed=$(trim_whitespace "$line")
 		[[ "$trimmed" == "$name" ]] && continue
-		if echo "$trimmed" | grep -qEi "$title_keywords"; then
+		if grep -qEi "$title_keywords" <<<"$trimmed"; then
 			# Avoid lines that are clearly not titles
 			[[ "$trimmed" =~ @ ]] && continue
 			[[ "$trimmed" =~ ^(http|www\.) ]] && continue
@@ -308,7 +308,7 @@ extract_company() {
 		trimmed=$(trim_whitespace "$line")
 		[[ "$trimmed" == "$name" ]] && continue
 		[[ "$trimmed" == "$title" ]] && continue
-		if echo "$trimmed" | grep -qEi "$company_keywords"; then
+		if grep -qEi "$company_keywords" <<<"$trimmed"; then
 			echo "$trimmed"
 			return 0
 		fi
@@ -338,7 +338,7 @@ extract_address() {
 		# - Zip/postal codes: 12345, 12345-6789, SW1A 1AA
 		# - State abbreviations with zip: CA 90210
 		# - City, State patterns
-		if echo "$trimmed" | grep -qEi '([0-9]+[[:space:]]+[a-zA-Z]+.*(Street|St|Avenue|Ave|Road|Rd|Drive|Dr|Boulevard|Blvd|Lane|Ln|Way|Court|Ct|Place|Pl|Suite|Ste|Floor|Fl)|P\.?O\.?[[:space:]]*Box|[0-9]{5}(-[0-9]{4})?|[A-Z]{1,2}[0-9][A-Z0-9]?[[:space:]]*[0-9][A-Z]{2})'; then
+		if grep -qEi '([0-9]+[[:space:]]+[a-zA-Z]+.*(Street|St|Avenue|Ave|Road|Rd|Drive|Dr|Boulevard|Blvd|Lane|Ln|Way|Court|Ct|Place|Pl|Suite|Ste|Floor|Fl)|P\.?O\.?[[:space:]]*Box|[0-9]{5}(-[0-9]{4})?|[A-Z]{1,2}[0-9][A-Z0-9]?[[:space:]]*[0-9][A-Z]{2})' <<<"$trimmed"; then
 			if [[ -n "$address_lines" ]]; then
 				address_lines="${address_lines}, ${trimmed}"
 			else
@@ -460,7 +460,7 @@ _append_history_entries() {
 	[[ -z "$history_entries" ]] && return 0
 
 	# Check if history section exists
-	if ! echo "$existing" | grep -q "^  history:"; then
+	if ! grep -q "^  history:" <<<"$existing"; then
 		# Add history section
 		existing="${existing}
   history:

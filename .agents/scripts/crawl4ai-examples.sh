@@ -59,7 +59,7 @@ check_crawl4ai() {
     fi
     
     # Check if Docker container is running
-    if ! docker ps -q -f name="crawl4ai" | grep -q .; then
+    if ! grep -q . < <(docker ps -q -f name="crawl4ai"); then
         print_warning "Crawl4AI Docker container is not running"
         print_info "Starting Docker container..."
         if ! "$CRAWL4AI_HELPER" docker-start; then

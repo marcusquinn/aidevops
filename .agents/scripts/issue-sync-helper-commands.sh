@@ -157,7 +157,7 @@ _pull_sync_assignee() {
 	[[ -z "$login" ]] && return 1
 	tl=$(_first_todo_task_line_or_empty "$tid" "$todo_file") || return 2
 	[[ -z "$tl" ]] && return 1
-	echo "$tl" | grep -qE 'assignee:[A-Za-z0-9._@-]+' && return 1
+	grep -qE 'assignee:[A-Za-z0-9._@-]+' <<<"$tl" && return 1
 	if [[ "$DRY_RUN" == "true" ]]; then
 		print_info "[DRY-RUN] Would add assignee:$login to $tid"
 		return 0
@@ -165,7 +165,7 @@ _pull_sync_assignee() {
 	ln=$(awk -v pat="^[[:space:]]*- \\[.\\] ${tid_ere} " '/^[[:space:]]*```/{f=!f; next} !f && $0 ~ pat {print NR; exit}' "$todo_file")
 	[[ -n "$ln" ]] || return 1
 	cl=$(sed -n "${ln}p" "$todo_file")
-	if echo "$cl" | grep -qE 'logged:'; then
+	if grep -qE 'logged:' <<<"$cl"; then
 		nl=$(echo "$cl" | sed -E "s/( logged:)/ assignee:${login}\1/")
 	else nl="${cl} assignee:${login}"; fi
 	nl_escaped=$(printf '%s' "$nl" | sed 's/[|&\\]/\\&/g')
@@ -234,7 +234,7 @@ cmd_status() {
 		ref_num=$(echo "$line" | grep -oE 'ref:GH#[0-9]+' | head -1 | sed 's/ref:GH#//' || echo "")
 		[[ -z "$ref_num" ]] && continue
 		# If the referenced issue number is not in the open set, it's reverse drift
-		if ! echo "$open_numbers" | grep -qx "$ref_num"; then
+		if ! grep -qx "$ref_num" <<<"$open_numbers"; then
 			reverse_drift=$((reverse_drift + 1))
 			print_warning "REVERSE-DRIFT: $rtid ref:GH#$ref_num — TODO open but issue closed"
 		fi
@@ -326,7 +326,7 @@ cmd_reconcile() {
 		local ref_num
 		ref_num=$(echo "$line" | grep -oE 'ref:GH#[0-9]+' | head -1 | sed 's/ref:GH#//' || echo "")
 		[[ -z "$ref_num" ]] && continue
-		if ! echo "$open_numbers" | grep -qx "$ref_num"; then
+		if ! grep -qx "$ref_num" <<<"$open_numbers"; then
 			reverse_drift=$((reverse_drift + 1))
 			print_warning "REVERSE-DRIFT: $rtid ref:GH#$ref_num — TODO open but issue closed"
 		fi

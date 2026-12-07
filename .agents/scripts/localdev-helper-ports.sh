@@ -209,7 +209,7 @@ is_app_registered() {
 		[[ -n "$result" ]]
 	else
 		# Fallback: grep-based check
-		echo "$registry" | grep -q "\"$name\""
+		grep -q "\"$name\"" <<<"$registry"
 	fi
 	return $?
 }
@@ -239,7 +239,7 @@ is_port_registered() {
 			'[.apps[] | (select(.port == $p)), (.branches // {} | .[] | select(.port == $p))] | length')"
 		[[ "$result" -gt 0 ]]
 	else
-		echo "$registry" | grep -q "\"port\": *$port"
+		grep -q "\"port\": *$port" <<<"$registry"
 	fi
 	return $?
 }
@@ -362,7 +362,7 @@ get_localwp_domains() {
 # Check if a domain is used by LocalWP
 is_localwp_domain() {
 	local domain="$1"
-	get_localwp_domains | grep -qx "$domain"
+	grep -qx "$domain" < <(get_localwp_domains)
 	return $?
 }
 
@@ -376,7 +376,7 @@ is_domain_registered() {
 		result="$(echo "$registry" | jq -r --arg d "$domain" '[.apps[] | select(.domain == $d)] | length')"
 		[[ "$result" -gt 0 ]]
 	else
-		echo "$registry" | grep -q "\"$domain\""
+		grep -q "\"$domain\"" <<<"$registry"
 	fi
 	return $?
 }

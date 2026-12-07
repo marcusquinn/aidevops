@@ -53,7 +53,7 @@ check_ios() {
         print_warning "Appium not installed"
     fi
     
-    if appium driver list 2>/dev/null | grep -q "xcuitest"; then
+    if grep -q "xcuitest" < <(appium driver list 2>/dev/null); then
         has_xcuitest=true
         print_success "XCUITest driver is installed"
     else
@@ -96,7 +96,7 @@ install_ios() {
     fi
     
     # Install XCUITest driver
-    if ! appium driver list 2>/dev/null | grep -q "xcuitest"; then
+    if ! grep -q "xcuitest" < <(appium driver list 2>/dev/null); then
         print_info "Installing XCUITest driver..."
         if appium driver install xcuitest; then
             print_success "XCUITest driver installed"

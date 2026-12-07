@@ -116,7 +116,7 @@ integration_recovery_pending() {
 }
 
 integration_recovery_decision() {
-	local id="${1:-}" record="" repo="" actor="" input=""
+	local id="${1:-}" record="" repo="" actor="" input="" permission=""
 	[[ -z "${WORKER_ISSUE_NUMBER:-}" && "$id" =~ ^[a-f0-9]{24}$ ]] || return 1
 	input=$(jq -ec 'select(keys == ["evidence","next_action","wake"])') || return 1
 	record=$(python3 "${_IR_SCRIPT_DIR}/integration_recovery.py" show --id "$id") || return 1
@@ -124,8 +124,8 @@ integration_recovery_decision() {
 	actor=$(gh api user --jq .login) || return 1
 	#aidevops:trust-boundary — immutable decision authorship comes from GitHub,
 	# never a worker's event or an actor field supplied through stdin.
-	gh api "repos/${repo}/collaborators/${actor}/permission" --jq '.permission' |
-		grep -Eq '^(admin|maintain|write)$' || return 1
+	permission=$(gh api "repos/${repo}/collaborators/${actor}/permission" --jq '.permission') || return 1
+	grep -Eq '^(admin|maintain|write)$' <<<"$permission" || return 1
 	integration_recovery_observe "$id" >/dev/null || {
 		printf 'Recovery decision for %s not recorded; live observation unavailable (error_class=%s)\n' \
 			"$id" "$(integration_recovery_observe_error_class "$repo")" >&2

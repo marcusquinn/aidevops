@@ -244,12 +244,12 @@ _body_has_decomposition_markers() {
 	[[ -n "$body" ]] || return 1
 
 	# H2 heading match — must mirror issue-sync-lib.sh:709 byte-for-byte.
-	if printf '%s' "$body" | grep -qE '^##[[:space:]]+(Children|Child [Ii]ssues|Sub-?[Tt]asks|Phases?([[:space:]]+.*)?)[[:space:]]*$' 2>/dev/null; then
+	if grep -qE '^##[[:space:]]+(Children|Child [Ii]ssues|Sub-?[Tt]asks|Phases?([[:space:]]+.*)?)[[:space:]]*$' 2>/dev/null <<<"$body"; then
 		return 0
 	fi
 
 	# Prose patterns — must mirror issue-sync-lib.sh:715 byte-for-byte.
-	if printf '%s' "$body" | grep -qE '(^|[^a-zA-Z0-9_])([Pp]hase[[:space:]]+[0-9]+[^#]*#[0-9]+|[Ff]iled[[:space:]]+as[[:space:]]*#[0-9]+|[Tt]racks[[:space:]]+#[0-9]+|[Bb]locked[[:space:]]-?[[:space:]]*by[[:space:]]*:?[[:space:]]*#[0-9]+)' 2>/dev/null; then
+	if grep -qE '(^|[^a-zA-Z0-9_])([Pp]hase[[:space:]]+[0-9]+[^#]*#[0-9]+|[Ff]iled[[:space:]]+as[[:space:]]*#[0-9]+|[Tt]racks[[:space:]]+#[0-9]+|[Bb]locked[[:space:]]-?[[:space:]]*by[[:space:]]*:?[[:space:]]*#[0-9]+)' 2>/dev/null <<<"$body"; then
 		return 0
 	fi
 
@@ -294,7 +294,7 @@ _extract_children_from_body() {
 _body_has_phase_plan_without_children() {
 	local body="$1"
 	[[ -n "$body" ]] || return 1
-	printf '%s' "$body" | grep -qE '^##[[:space:]]+Phases?([[:space:]]+.*)?[[:space:]]*$' 2>/dev/null || return 1
+	grep -qE '^##[[:space:]]+Phases?([[:space:]]+.*)?[[:space:]]*$' 2>/dev/null <<<"$body" || return 1
 	[[ -z "$(_extract_children_from_body "$body")" ]] || return 1
 	return 0
 }

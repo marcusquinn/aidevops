@@ -59,12 +59,12 @@ validate_send_args() {
 	fi
 
 	local valid_types="task_dispatch status_report discovery request broadcast"
-	if ! echo "$valid_types" | grep -qw "$msg_type"; then
+	if ! grep -qw "$msg_type" <<<"$valid_types"; then
 		log_error "Invalid type: $msg_type (valid: $valid_types)"
 		return 1
 	fi
 
-	if ! echo "high normal low" | grep -qw "$priority"; then
+	if ! grep -qw "$priority" <<<"high normal low"; then
 		log_error "Invalid priority: $priority (valid: high, normal, low)"
 		return 1
 	fi

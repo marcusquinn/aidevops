@@ -173,7 +173,7 @@ check_command() {
 		severity="${remainder%%:::*}"
 		reason="${remainder#*:::}"
 
-		if printf '%s' "$cmd" | grep -qEi "$regex"; then
+		if grep -qEi "$regex" < <(printf '%s' "$cmd"); then
 			escaped_reason="$(json_escape "$reason")"
 			printf '{"flagged":true,"severity":"%s","reason":"%s","pattern":"%s"}\n' \
 				"$severity" "$escaped_reason" "$(json_escape "$regex")"
@@ -201,7 +201,7 @@ log_and_check() {
 	echo "$check_result"
 
 	# If flagged, also log the flag to the log file
-	if echo "$check_result" | grep -q '"flagged":true'; then
+	if grep -q '"flagged":true' <<<"$check_result"; then
 		local timestamp
 		timestamp="$(get_timestamp)"
 		local escaped_cmd

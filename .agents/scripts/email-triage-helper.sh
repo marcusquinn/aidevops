@@ -91,7 +91,7 @@ check_spf() {
 		printf 'unknown'
 		return 0
 	fi
-	if dig TXT "$domain" +short 2>/dev/null | grep -iq 'v=spf1'; then
+	if grep -iq 'v=spf1' < <(dig TXT "$domain" +short 2>/dev/null); then
 		printf 'pass'
 	else
 		printf 'fail'
@@ -105,7 +105,7 @@ check_dmarc() {
 		printf 'unknown'
 		return 0
 	fi
-	if dig TXT "_dmarc.${domain}" +short 2>/dev/null | grep -iq 'v=dmarc1'; then
+	if grep -iq 'v=dmarc1' < <(dig TXT "_dmarc.${domain}" +short 2>/dev/null); then
 		printf 'pass'
 	else
 		printf 'fail'
@@ -122,9 +122,10 @@ check_dkim() {
 		return 0
 	fi
 
-	local selector
+	local selector dkim_txt
 	for selector in $selectors; do
-		if dig TXT "${selector}._domainkey.${domain}" +short 2>/dev/null | grep -q '.'; then
+		# Capture first: a failed lookup can print a diagnostic to stdout.
+		if dkim_txt=$(dig TXT "${selector}._domainkey.${domain}" +short 2>/dev/null) && [[ -n "$dkim_txt" ]]; then
 			printf 'pass'
 			return 0
 		fi
@@ -166,22 +167,22 @@ detect_category_heuristic() {
 	local text
 	text=$(printf '%s %s %s' "$subject" "$body" "$from_value" | tr '[:upper:]' '[:lower:]')
 
-	if printf '%s' "$text" | grep -Eiq 'invoice|receipt|order|payment|billing|subscription|renewal'; then
+	if grep -Eiq 'invoice|receipt|order|payment|billing|subscription|renewal' <<<"$text"; then
 		printf 'Transactions|0.82'
 		return 0
 	fi
 
-	if printf '%s' "$text" | grep -Eiq 'newsletter|sale|discount|offer|webinar|promo|unsubscribe'; then
+	if grep -Eiq 'newsletter|sale|discount|offer|webinar|promo|unsubscribe' <<<"$text"; then
 		printf 'Promotions|0.80'
 		return 0
 	fi
 
-	if printf '%s' "$text" | grep -Eiq 'notification|alert|digest|report|status|summary|monitor'; then
+	if grep -Eiq 'notification|alert|digest|report|status|summary|monitor' <<<"$text"; then
 		printf 'Updates|0.78'
 		return 0
 	fi
 
-	if printf '%s' "$text" | grep -Eiq 'urgent transfer|crypto|wire now|verify account immediately|password reset requested by unknown'; then
+	if grep -Eiq 'urgent transfer|crypto|wire now|verify account immediately|password reset requested by unknown' <<<"$text"; then
 		printf 'Junk/Spam|0.85'
 		return 0
 	fi
@@ -196,17 +197,17 @@ detect_urgency_heuristic() {
 	local text
 	text=$(printf '%s %s' "$subject" "$body" | tr '[:upper:]' '[:lower:]')
 
-	if printf '%s' "$text" | grep -Eiq 'critical|asap|today|immediate|outage|incident|security alert'; then
+	if grep -Eiq 'critical|asap|today|immediate|outage|incident|security alert' <<<"$text"; then
 		printf 'Critical'
 		return 0
 	fi
 
-	if printf '%s' "$text" | grep -Eiq 'this week|deadline|due|expir|renewal|action required|follow up'; then
+	if grep -Eiq 'this week|deadline|due|expir|renewal|action required|follow up' <<<"$text"; then
 		printf 'High'
 		return 0
 	fi
 
-	if printf '%s' "$text" | grep -Eiq 'fyi|newsletter|digest|announcement|for your information'; then
+	if grep -Eiq 'fyi|newsletter|digest|announcement|for your information' <<<"$text"; then
 		printf 'Low'
 		return 0
 	fi
@@ -221,15 +222,15 @@ detect_report_type() {
 	local text
 	text=$(printf '%s %s' "$subject" "$body" | tr '[:upper:]' '[:lower:]')
 
-	if printf '%s' "$text" | grep -Eiq 'seo|ranking|search console|backlink'; then
+	if grep -Eiq 'seo|ranking|search console|backlink' <<<"$text"; then
 		printf 'seo'
 		return 0
 	fi
-	if printf '%s' "$text" | grep -Eiq 'expiry|expir|renewal|domain|ssl'; then
+	if grep -Eiq 'expiry|expir|renewal|domain|ssl' <<<"$text"; then
 		printf 'expiry-renewal'
 		return 0
 	fi
-	if printf '%s' "$text" | grep -Eiq 'optimization|recommendation|improvement|opportunity score'; then
+	if grep -Eiq 'optimization|recommendation|improvement|opportunity score' <<<"$text"; then
 		printf 'optimization'
 		return 0
 	fi
@@ -243,27 +244,27 @@ detect_emotion() {
 	local text
 	text=$(printf '%s %s' "$subject" "$body" | tr '[:upper:]' '[:lower:]')
 
-	if printf '%s' "$text" | grep -Eiq 'angry|furious|unacceptable|outrage'; then
+	if grep -Eiq 'angry|furious|unacceptable|outrage' <<<"$text"; then
 		printf 'angry'
 		return 0
 	fi
-	if printf '%s' "$text" | grep -Eiq 'frustrat|disappointed|upset'; then
+	if grep -Eiq 'frustrat|disappointed|upset' <<<"$text"; then
 		printf 'frustrated'
 		return 0
 	fi
-	if printf '%s' "$text" | grep -Eiq 'worried|concern|anxious'; then
+	if grep -Eiq 'worried|concern|anxious' <<<"$text"; then
 		printf 'anxious'
 		return 0
 	fi
-	if printf '%s' "$text" | grep -Eiq 'thank|appreciate|grateful'; then
+	if grep -Eiq 'thank|appreciate|grateful' <<<"$text"; then
 		printf 'appreciative'
 		return 0
 	fi
-	if printf '%s' "$text" | grep -Eiq 'excited|great news|looking forward'; then
+	if grep -Eiq 'excited|great news|looking forward' <<<"$text"; then
 		printf 'excited'
 		return 0
 	fi
-	if printf '%s' "$text" | grep -Eiq 'question|clarify|help me understand'; then
+	if grep -Eiq 'question|clarify|help me understand' <<<"$text"; then
 		printf 'curious'
 		return 0
 	fi
@@ -409,8 +410,8 @@ _triage_parse_message() {
 	emotion=$(detect_emotion "$subject" "$body")
 
 	local is_opportunity="false"
-	if printf '%s %s' "$subject" "$body" | tr '[:upper:]' '[:lower:]' |
-		grep -Eiq 'opportunity|partnership|proposal|lead|collaborat|intro'; then
+	if grep -Eiq 'opportunity|partnership|proposal|lead|collaborat|intro' \
+		< <(printf '%s %s' "$subject" "$body" | tr '[:upper:]' '[:lower:]'); then
 		is_opportunity="true"
 	fi
 

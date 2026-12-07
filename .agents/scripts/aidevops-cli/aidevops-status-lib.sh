@@ -102,7 +102,7 @@ _status_pulse_schedulers() {
 		if [[ "$routine" == "pulse-merge" ]]; then
 			cron_pattern='#[[:space:]]*aidevops: pulse-merge(-routine)?([[:space:]]|$)'
 		fi
-		if printf '%s\n' "$current_cron" | grep -qE "$cron_pattern" &&
+		if grep -qE "$cron_pattern" <<<"$current_cron" &&
 			{ systemctl --user is-enabled "aidevops-${routine}.timer" >/dev/null 2>&1 ||
 				systemctl --user is-active "aidevops-${routine}.timer" >/dev/null 2>&1; }; then
 			print_warning "Dual scheduler detected for ${routine}: cron and systemd timer; run: aidevops update"

@@ -156,7 +156,7 @@ _fie_branch_tip() {
 # Upload one file as a base64 blob and print its SHA.
 _fie_upload_blob() {
 	local repo="$1" file="$2" temp_dir="$3"
-	if base64 --help 2>&1 | grep -q -- '-w'; then
+	if grep -q -- '-w' < <(base64 --help 2>&1); then
 		base64 -w 0 "$file" >"${temp_dir}/blob.b64" || return 1
 	else
 		base64 -i "$file" -o "${temp_dir}/blob.b64" || return 1

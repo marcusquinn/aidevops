@@ -318,7 +318,7 @@ _ensure_schema_current() {
 	local usage_cols
 	usage_cols="$(sqlite3 "$LOCAL_USAGE_DB" "PRAGMA table_info('model_usage');" 2>/dev/null || echo "")"
 	if [[ -n "$usage_cols" ]]; then
-		if ! printf '%s' "$usage_cols" | grep -q "session_id"; then
+		if ! grep -q "session_id" <<<"$usage_cols"; then
 			sqlite3 "$LOCAL_USAGE_DB" "ALTER TABLE model_usage ADD COLUMN session_id TEXT DEFAULT '';" 2>/dev/null || true
 		fi
 	fi
@@ -326,19 +326,19 @@ _ensure_schema_current() {
 	local inv_cols
 	inv_cols="$(sqlite3 "$LOCAL_USAGE_DB" "PRAGMA table_info('model_inventory');" 2>/dev/null || echo "")"
 	if [[ -n "$inv_cols" ]]; then
-		if ! printf '%s' "$inv_cols" | grep -q "file_path"; then
+		if ! grep -q "file_path" <<<"$inv_cols"; then
 			sqlite3 "$LOCAL_USAGE_DB" "ALTER TABLE model_inventory ADD COLUMN file_path TEXT NOT NULL DEFAULT '';" 2>/dev/null || true
 		fi
-		if ! printf '%s' "$inv_cols" | grep -q "repo_source"; then
+		if ! grep -q "repo_source" <<<"$inv_cols"; then
 			sqlite3 "$LOCAL_USAGE_DB" "ALTER TABLE model_inventory ADD COLUMN repo_source TEXT DEFAULT '';" 2>/dev/null || true
 		fi
-		if ! printf '%s' "$inv_cols" | grep -q "size_bytes"; then
+		if ! grep -q "size_bytes" <<<"$inv_cols"; then
 			sqlite3 "$LOCAL_USAGE_DB" "ALTER TABLE model_inventory ADD COLUMN size_bytes INTEGER DEFAULT 0;" 2>/dev/null || true
 		fi
-		if ! printf '%s' "$inv_cols" | grep -q "quantization"; then
+		if ! grep -q "quantization" <<<"$inv_cols"; then
 			sqlite3 "$LOCAL_USAGE_DB" "ALTER TABLE model_inventory ADD COLUMN quantization TEXT DEFAULT '';" 2>/dev/null || true
 		fi
-		if ! printf '%s' "$inv_cols" | grep -q "first_seen"; then
+		if ! grep -q "first_seen" <<<"$inv_cols"; then
 			sqlite3 "$LOCAL_USAGE_DB" "ALTER TABLE model_inventory ADD COLUMN first_seen TEXT NOT NULL DEFAULT '';" 2>/dev/null || true
 			sqlite3 "$LOCAL_USAGE_DB" "UPDATE model_inventory SET first_seen = datetime('now') WHERE first_seen = '';" 2>/dev/null || true
 		fi

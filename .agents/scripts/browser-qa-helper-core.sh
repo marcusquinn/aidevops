@@ -369,10 +369,12 @@ wait_for_url() {
 	local url="$1"
 	local max_wait="${2:-30}"
 	local i=0
+	local http_code
 
 	log_info "Waiting for ${url} to become reachable (max ${max_wait}s)..."
 	while [[ $i -lt $max_wait ]]; do
-		if curl -s -o /dev/null -w "%{http_code}" "$url" 2>/dev/null | grep -qE '^[23]'; then
+		# Capture first: curl can print a 2xx/3xx code and still fail the transfer.
+		if http_code=$(curl -s -o /dev/null -w "%{http_code}" "$url" 2>/dev/null) && [[ "$http_code" =~ ^[23] ]]; then
 			log_info "Server ready at ${url}"
 			return 0
 		fi

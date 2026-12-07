@@ -65,11 +65,11 @@ extract_codes_from_text() {
 				[[ -z "$code_value" ]] && continue
 
 				local code_type="otp"
-				if echo "$match" | grep -qi 'token'; then
+				if grep -qi 'token' <<<"$match"; then
 					code_type="token"
-				elif echo "$match" | grep -qi 'api.key\|apikey'; then
+				elif grep -qi 'api.key\|apikey' <<<"$match"; then
 					code_type="api_key"
-				elif echo "$match" | grep -qi 'password\|passwd'; then
+				elif grep -qi 'password\|passwd' <<<"$match"; then
 					code_type="password"
 				fi
 

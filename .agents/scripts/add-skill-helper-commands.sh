@@ -362,7 +362,7 @@ _convert_url_to_skill() {
 
 	# Check if the fetched file has SKILL.md frontmatter
 	local has_frontmatter=false
-	if head -1 "$fetch_file" | grep -q "^---$"; then
+	if grep -q "^---$" < <(head -1 "$fetch_file"); then
 		has_frontmatter=true
 	fi
 

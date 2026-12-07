@@ -577,10 +577,11 @@ cmd_migrate() {
 
 	# Rename old directories as backup (don't delete)
 	if [[ $migrated -gt 0 || $agents_migrated -gt 0 ]]; then
-		local backup_suffix
+		local backup_suffix toon_files
 		backup_suffix=$(date +%Y%m%d-%H%M%S)
 		for dir in "$inbox_dir" "$outbox_dir" "$archive_dir"; do
-			if [[ -d "$dir" ]] && find "$dir" -name "*.toon" 2>/dev/null | grep -q .; then
+			# Capture first: a failed traversal must skip the rename.
+			if [[ -d "$dir" ]] && toon_files=$(find "$dir" -name "*.toon" 2>/dev/null) && [[ -n "$toon_files" ]]; then
 				mv "$dir" "${dir}.pre-sqlite-${backup_suffix}"
 				mkdir -p "$dir"
 				log_info "Backed up: $dir → ${dir}.pre-sqlite-${backup_suffix}"

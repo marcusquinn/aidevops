@@ -79,7 +79,7 @@ diagnose_local_name_resolution() {
 	fi
 
 	print_info "Checking macOS .local name resolution for $domain (no system changes)..."
-	if command -v scutil >/dev/null 2>&1 && scutil --dns 2>/dev/null | grep -q 'domain[[:space:]]*:[[:space:]]*local'; then
+	if command -v scutil >/dev/null 2>&1 && grep -q 'domain[[:space:]]*:[[:space:]]*local' < <(scutil --dns 2>/dev/null); then
 		print_info "macOS has a .local resolver; mDNS may still precede the unicast resolver"
 	fi
 
@@ -557,7 +557,7 @@ YAML
 
 # Restart Traefik container if it's currently running
 restart_traefik_if_running() {
-	if docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^local-traefik$'; then
+	if grep -q '^local-traefik$' < <(docker ps --format '{{.Names}}' 2>/dev/null); then
 		print_info "Restarting Traefik container to pick up new config..."
 		docker compose -f "$DOCKER_COMPOSE" down 2>/dev/null || docker-compose -f "$DOCKER_COMPOSE" down 2>/dev/null || true
 		docker compose -f "$DOCKER_COMPOSE" up -d 2>/dev/null || docker-compose -f "$DOCKER_COMPOSE" up -d 2>/dev/null || {

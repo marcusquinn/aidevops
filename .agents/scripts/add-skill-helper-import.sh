@@ -181,7 +181,7 @@ scan_skill_virustotal() {
 	fi
 
 	# Check if VT API key is configured (don't fail if not)
-	if ! "$vt_helper" status 2>/dev/null | grep -q "API key configured"; then
+	if ! grep -q "API key configured" < <("$vt_helper" status 2>/dev/null); then
 		log_info "VirusTotal: API key not configured (skipping VT scan)"
 		return 0
 	fi
@@ -270,7 +270,7 @@ _handle_conflicts() {
 	fi
 
 	# Determine conflict type for better messaging
-	if echo "$blocking_conflicts" | grep -q "^NATIVE:"; then
+	if grep -q "^NATIVE:" <<<"$blocking_conflicts"; then
 		log_warning "Conflicts with native aidevops subagent(s):"
 		echo "$blocking_conflicts" | while read -r conflict; do
 			echo "  - ${conflict#NATIVE: }"
@@ -279,7 +279,7 @@ _handle_conflicts() {
 		echo "The -skill suffix should prevent this. If you see this,"
 		echo "the imported skill has the same name as a native subagent."
 		echo ""
-	elif echo "$blocking_conflicts" | grep -q "^IMPORTED:"; then
+	elif grep -q "^IMPORTED:" <<<"$blocking_conflicts"; then
 		log_warning "Conflicts with previously imported skill(s):"
 		echo "$blocking_conflicts" | while read -r conflict; do
 			echo "  - ${conflict#IMPORTED: }"
@@ -558,12 +558,14 @@ _convert_and_install_files() {
 	log_success "Created: $target_file"
 
 	# Copy additional resources (scripts, references, assets)
-	local resource_dir
+	# Keep the historical cp -r semantics: BSD/macOS -r dereferences symlinks, GNU -r does not.
+	local resource_dir cp_flags="-R"
+	[[ "$(uname -s)" == "Darwin" ]] && cp_flags="-RL"
 	for resource_dir in scripts references assets; do
 		if [[ -d "$skill_source_dir/$resource_dir" ]]; then
 			local target_resource_dir="${AGENTS_DIR}/${target_path}/$resource_dir"
 			mkdir -p "$target_resource_dir"
-			cp -r "$skill_source_dir/$resource_dir/"* "$target_resource_dir/" 2>/dev/null || true
+			cp "$cp_flags" "$skill_source_dir/$resource_dir/"* "$target_resource_dir/" 2>/dev/null || true
 			log_success "Copied: $resource_dir/"
 		fi
 	done

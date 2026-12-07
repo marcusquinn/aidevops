@@ -128,7 +128,7 @@ register_mcp() {
 	local json_config="$2"
 
 	# Check if already registered
-	if echo "$existing_mcps" | grep -qx "$name" 2>/dev/null; then
+	if grep -qx "$name" 2>/dev/null <<<"$existing_mcps"; then
 		echo -e "  ${BLUE}=${NC} $name (already registered)"
 		return 0
 	fi

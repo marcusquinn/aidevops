@@ -204,7 +204,7 @@ check_overused_phrases() {
 		lower_body=$(echo "$body" | tr '[:upper:]' '[:lower:]')
 		local lower_phrase
 		lower_phrase=$(echo "$phrase" | tr '[:upper:]' '[:lower:]')
-		if echo "$lower_body" | grep -qF "$lower_phrase" 2>/dev/null; then
+		if grep -qF "$lower_phrase" 2>/dev/null <<<"$lower_body"; then
 			print_warning "Overused phrase detected: \"$phrase\" — consider rephrasing"
 			found=$((found + 1))
 		fi
@@ -237,7 +237,7 @@ detect_tone() {
 	local personal_domains="gmail.com hotmail.com yahoo.com outlook.com icloud.com me.com"
 	local domain
 	domain=$(echo "$recipient" | sed 's/.*@//')
-	if echo "$personal_domains" | grep -qw "$domain" 2>/dev/null; then
+	if grep -qw "$domain" 2>/dev/null <<<"$personal_domains"; then
 		echo "casual"
 	else
 		echo "formal"

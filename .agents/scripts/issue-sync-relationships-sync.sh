@@ -308,7 +308,7 @@ _is_parent_tagged_task() {
 	[[ -z "$task_line" ]] && return 1
 
 	# Check for #parent, #parent-task, or #meta tags
-	if echo "$task_line" | grep -qE '#parent\b|#parent-task\b|#meta\b'; then
+	if grep -qE '#parent\b|#parent-task\b|#meta\b' <<<"$task_line"; then
 		return 0
 	fi
 	return 1
@@ -349,7 +349,7 @@ _sync_subtask_hierarchy_for_task() {
 
 	for parent_id in "$explicit_parent" "$dot_parent"; do
 		[[ -n "$parent_id" ]] || continue
-		if ! printf '%s' "$parent_candidates" | grep -Fxq -- "$parent_id"; then
+		if ! grep -Fxq -- "$parent_id" < <(printf '%s' "$parent_candidates"); then
 			parent_candidates="${parent_candidates}${parent_id}"$'\n'
 		fi
 	done
@@ -361,7 +361,7 @@ _sync_subtask_hierarchy_for_task() {
 			dep_task_id="${dep_task_id// /}"
 			[[ -n "$dep_task_id" ]] || continue
 			if _is_parent_tagged_task "$dep_task_id" "$todo_file" &&
-				! printf '%s' "$parent_candidates" | grep -Fxq -- "$dep_task_id"; then
+				! grep -Fxq -- "$dep_task_id" < <(printf '%s' "$parent_candidates"); then
 				parent_candidates="${parent_candidates}${dep_task_id}"$'\n'
 			fi
 		done

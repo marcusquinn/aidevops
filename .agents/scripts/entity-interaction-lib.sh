@@ -63,7 +63,7 @@ _log_interaction_validate() {
 	content=$(echo "$content" | sed 's/<private>[^<]*<\/private>//g' | sed 's/  */ /g' | sed 's/^ *//;s/ *$//')
 
 	# Privacy filter: reject content that looks like secrets
-	if echo "$content" | grep -qE '(sk-[a-zA-Z0-9_-]{20,}|AKIA[0-9A-Z]{16}|ghp_[a-zA-Z0-9]{36})'; then
+	if grep -qE '(sk-[a-zA-Z0-9_-]{20,}|AKIA[0-9A-Z]{16}|ghp_[a-zA-Z0-9]{36})' <<<"$content"; then
 		log_error "Content appears to contain secrets. Refusing to log."
 		return 1
 	fi

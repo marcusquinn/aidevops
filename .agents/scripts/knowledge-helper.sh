@@ -1112,7 +1112,7 @@ _search_grep_sources() {
 	local found=0 src_id
 	for src_id in $(ls "$sources_dir" 2>/dev/null | sort); do
 		if [[ $filters_active -eq 1 ]]; then
-			echo "$allowed_ids" | grep -qxF "$src_id" 2>/dev/null || continue
+			grep -qxF "$src_id" 2>/dev/null <<<"$allowed_ids" || continue
 		fi
 		local src_file
 		src_file=$(_get_source_text_file "${sources_dir}/${src_id}")

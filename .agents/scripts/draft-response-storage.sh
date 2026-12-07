@@ -381,7 +381,7 @@ cmd_draft() {
 	existing_ids=$(_list_draft_ids "pending")
 	local slug_check
 	slug_check=$(echo "$item_key" | tr '/#' '-' | tr -cd '[:alnum:]-' | tr '[:upper:]' '[:lower:]')
-	if echo "$existing_ids" | grep -q "${slug_check}"; then
+	if grep -q "${slug_check}" <<<"$existing_ids"; then
 		echo -e "${YELLOW}A pending draft already exists for ${item_key}. Use 'list --pending' to find it.${NC}"
 		return 0
 	fi
@@ -422,7 +422,7 @@ cmd_draft() {
 	if [[ -x "$PROMPT_GUARD" && -n "$latest_comment" ]]; then
 		local guard_out
 		guard_out=$(echo "$latest_comment" | "$PROMPT_GUARD" scan-stdin 2>/dev/null) || guard_out=""
-		if echo "$guard_out" | grep -qi "WARN\|INJECT\|SUSPICIOUS"; then
+		if grep -qi "WARN\|INJECT\|SUSPICIOUS" <<<"$guard_out"; then
 			scan_result="flagged"
 			_log_warn "Prompt injection detected in comment from ${latest_author} on ${item_key}"
 		fi
@@ -565,7 +565,7 @@ cmd_show() {
 	if [[ -x "$PROMPT_GUARD" ]]; then
 		local scan_out
 		scan_out=$("$PROMPT_GUARD" scan-file "$body_path" 2>/dev/null) || scan_out=""
-		if echo "$scan_out" | grep -qi "WARN\|INJECT\|SUSPICIOUS"; then
+		if grep -qi "WARN\|INJECT\|SUSPICIOUS" <<<"$scan_out"; then
 			echo -e "${RED}WARNING: Prompt injection patterns detected in draft body. Review carefully.${NC}"
 			echo ""
 		fi
@@ -866,7 +866,7 @@ _process_approved_post_reply() {
 	fi
 
 	# Check for placeholder text
-	if echo "$draft_text" | grep -q "Draft pending"; then
+	if grep -q "Draft pending" <<<"$draft_text"; then
 		echo -e "${YELLOW}Issue #${issue_number}: draft not yet composed, skipping${NC}"
 		return 1
 	fi

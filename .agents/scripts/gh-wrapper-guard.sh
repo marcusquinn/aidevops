@@ -80,20 +80,20 @@ _scan_line() {
 	# Match raw "gh issue create" or "gh pr create"
 	# Use word-boundary-like matching: the gh command should be preceded by
 	# start-of-line, whitespace, pipe, semicolon, $( or backtick.
-	if printf '%s\n' "$line" | grep -qE '(^|[[:space:];|`]|\$\()gh[[:space:]]+issue[[:space:]]+create'; then
+	if grep -qE '(^|[[:space:];|`]|\$\()gh[[:space:]]+issue[[:space:]]+create' <<<"$line"; then
 		return 0
 	fi
-	if printf '%s\n' "$line" | grep -qE '(^|[[:space:];|`]|\$\()gh[[:space:]]+pr[[:space:]]+create'; then
+	if grep -qE '(^|[[:space:];|`]|\$\()gh[[:space:]]+pr[[:space:]]+create' <<<"$line"; then
 		return 0
 	fi
 
 	# GH#19857: Match raw "gh issue edit" or "gh pr edit" with --title or --body.
 	# Label-only edits (no --title/--body) are fine without the safe wrapper.
-	if printf '%s\n' "$line" | grep -qE '(^|[[:space:];|`]|\$\()gh[[:space:]]+issue[[:space:]]+edit' &&
+	if grep -qE '(^|[[:space:];|`]|\$\()gh[[:space:]]+issue[[:space:]]+edit' <<<"$line" &&
 		grep -qE '(--title|--body|--body-file)\b' <<<"$line"; then
 		return 0
 	fi
-	if printf '%s\n' "$line" | grep -qE '(^|[[:space:];|`]|\$\()gh[[:space:]]+pr[[:space:]]+edit' &&
+	if grep -qE '(^|[[:space:];|`]|\$\()gh[[:space:]]+pr[[:space:]]+edit' <<<"$line" &&
 		grep -qE '(--title|--body|--body-file)\b' <<<"$line"; then
 		return 0
 	fi

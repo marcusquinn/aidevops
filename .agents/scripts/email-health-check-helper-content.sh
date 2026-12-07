@@ -219,7 +219,7 @@ check_accessibility() {
 	content=$(cat "$file")
 
 	# Check lang attribute
-	if echo "$content" | grep -qi '<html[^>]*lang='; then
+	if grep -qi '<html[^>]*lang=' <<<"$content"; then
 		print_success "Language attribute found on <html> tag"
 	else
 		print_warning "Missing lang attribute on <html> tag (e.g., <html lang=\"en\">)"

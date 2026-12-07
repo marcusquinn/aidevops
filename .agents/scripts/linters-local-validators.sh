@@ -329,7 +329,7 @@ check_string_literals() {
 		file_dir=$(cd "$(dirname "$file")" && pwd -P)
 		file_abs="${file_dir}/$(basename "$file")"
 		rel_file=${file_abs#"$repo_root"/}
-		if ! printf '%s\n' "$changed_shell_files" | grep -qxF "$rel_file"; then
+		if ! grep -qxF "$rel_file" <<<"$changed_shell_files"; then
 			continue
 		fi
 

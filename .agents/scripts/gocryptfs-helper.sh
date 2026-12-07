@@ -79,7 +79,7 @@ is_cipher_dir() {
 # Check if a mount point is currently mounted
 is_mounted() {
     local mount_point="$1"
-    mount | grep -q " on ${mount_point} " 2>/dev/null
+    grep -q " on ${mount_point} " 2>/dev/null < <(mount)
     return $?
 }
 

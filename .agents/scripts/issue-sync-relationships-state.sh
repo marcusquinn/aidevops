@@ -134,15 +134,15 @@ _relationship_record_diagnostic() {
 _relationship_record_mutation_failure() {
 	local mutation_rc="$1"
 	local result="$2"
-	if [[ "$mutation_rc" -eq 75 ]] || printf '%s' "$result" | grep -qiE 'secondary rate limit|abuse detection|retry-after|cooldown'; then
+	if [[ "$mutation_rc" -eq 75 ]] || grep -qiE 'secondary rate limit|abuse detection|retry-after|cooldown' <<<"$result"; then
 		_relationship_record_outcome "deferred:cooldown"
-	elif [[ "$mutation_rc" -eq 124 ]] || printf '%s' "$result" | grep -qiE 'timed out|timeout'; then
+	elif [[ "$mutation_rc" -eq 124 ]] || grep -qiE 'timed out|timeout' <<<"$result"; then
 		_relationship_record_outcome "failed:timeout-uncertain"
-	elif printf '%s' "$result" | grep -qiE 'HTTP (401|403)|authentication|bad credentials'; then
+	elif grep -qiE 'HTTP (401|403)|authentication|bad credentials' <<<"$result"; then
 		_relationship_record_outcome "failed:auth"
-	elif printf '%s' "$result" | grep -qiE 'connection|network|TLS|unexpected EOF'; then
+	elif grep -qiE 'connection|network|TLS|unexpected EOF' <<<"$result"; then
 		_relationship_record_outcome "failed:transport"
-	elif printf '%s' "$result" | grep -qiE 'graphql|"errors"|could not resolve'; then
+	elif grep -qiE 'graphql|"errors"|could not resolve' <<<"$result"; then
 		_relationship_record_outcome "failed:graphql"
 	else
 		_relationship_record_outcome "$_REL_OUTCOME_FAILED_UNKNOWN"

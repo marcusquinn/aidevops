@@ -553,7 +553,7 @@ _fix_attention_prefix_labels() {
 	while IFS=$'\t' read -r name current_color; do
 		[[ -z "$name" ]] && continue
 		[[ "${current_color^^}" == "$LABEL_COLOR_ATTENTION" ]] && continue
-		if printf '%s' "$catalogued_names" | grep -Fqx -- "$name"; then
+		if grep -Fqx -- "$name" < <(printf '%s' "$catalogued_names"); then
 			continue
 		fi
 		if [[ "$dry_run" == "--dry-run" ]]; then

@@ -53,8 +53,8 @@ _ibfh_has_file_scope() {
 # _ibfh_has_acceptance: body contains acceptance-criteria section or checklist.
 _ibfh_has_acceptance() {
 	local body="$1"
-	if printf '%s\n' "$body" | grep -qiE \
-		'(^##+ Acceptance|^- \[[ xX]\])' 2>/dev/null; then
+	if grep -qiE \
+		'(^##+ Acceptance|^- \[[ xX]\])' 2>/dev/null <<<"$body"; then
 		return 0
 	fi
 	return 1
@@ -63,8 +63,8 @@ _ibfh_has_acceptance() {
 # _ibfh_has_verification: body contains a verification section or shell command block.
 _ibfh_has_verification() {
 	local body="$1"
-	if printf '%s\n' "$body" | grep -qiE \
-		'(^##+ Verification|^```(bash|sh|shell)?)' 2>/dev/null; then
+	if grep -qiE \
+		'(^##+ Verification|^```(bash|sh|shell)?)' 2>/dev/null <<<"$body"; then
 		return 0
 	fi
 	return 1
@@ -73,8 +73,8 @@ _ibfh_has_verification() {
 # _ibfh_has_how_section: body contains an implementation guidance section.
 _ibfh_has_how_section() {
 	local body="$1"
-	if printf '%s\n' "$body" | grep -qiE \
-		'(^##+ How|^##+ Implementation|^##+ Worker Guidance)' 2>/dev/null; then
+	if grep -qiE \
+		'(^##+ How|^##+ Implementation|^##+ Worker Guidance)' 2>/dev/null <<<"$body"; then
 		return 0
 	fi
 	return 1
@@ -83,8 +83,8 @@ _ibfh_has_how_section() {
 # _ibfh_has_reference_pattern: body contains a reference pattern hint.
 _ibfh_has_reference_pattern() {
 	local body="$1"
-	if printf '%s\n' "$body" | grep -qiE \
-		'(^##+ Reference( pattern)?|[Mm]odel on |[Ff]ollow pattern)' 2>/dev/null; then
+	if grep -qiE \
+		'(^##+ Reference( pattern)?|[Mm]odel on |[Ff]ollow pattern)' 2>/dev/null <<<"$body"; then
 		return 0
 	fi
 	return 1
@@ -167,7 +167,7 @@ cmd_normalize() {
 	fi
 
 	# This is a pure transformation. Persist local briefs through prepare-scope.
-	if printf '%s\n' "$body" | grep -qiE '^#{2,3} Files (to Modify|Scope)[[:space:]]*$'; then
+	if grep -qiE '^#{2,3} Files (to Modify|Scope)[[:space:]]*$' <<<"$body"; then
 		body=$(bash "$SCRIPT_DIR/brief-readiness-helper.sh" scope-normalize "$body") || return 1
 	fi
 

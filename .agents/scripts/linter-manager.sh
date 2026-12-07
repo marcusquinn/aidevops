@@ -48,32 +48,32 @@ _detect_scripted_languages() {
 	fi
 
 	# CSS/SCSS/Less
-	if find . -name "*.css" -o -name "*.scss" -o -name "*.less" -o -name "*.sass" | head -1 | grep -q .; then
+	if grep -q . < <(find . -name "*.css" -o -name "*.scss" -o -name "*.less" -o -name "*.sass"); then
 		languages+=("css")
 	fi
 
 	# Shell scripts
-	if find . -name "*.sh" -o -name "*.bash" -o -name "*.zsh" | head -1 | grep -q .; then
+	if grep -q . < <(find . -name "*.sh" -o -name "*.bash" -o -name "*.zsh"); then
 		languages+=("shell")
 	fi
 
 	# Docker
-	if [[ -f "Dockerfile" ]] || find . -name "Dockerfile*" | head -1 | grep -q .; then
+	if [[ -f "Dockerfile" ]] || grep -q . < <(find . -name "Dockerfile*"); then
 		languages+=("docker")
 	fi
 
 	# YAML
-	if find . -name "*.yml" -o -name "*.yaml" | head -1 | grep -q .; then
+	if grep -q . < <(find . -name "*.yml" -o -name "*.yaml"); then
 		languages+=("yaml")
 	fi
 
 	# PHP
-	if [[ -f "composer.json" ]] || find . -name "*.php" | head -1 | grep -q .; then
+	if [[ -f "composer.json" ]] || grep -q . < <(find . -name "*.php"); then
 		languages+=("php")
 	fi
 
 	# Ruby
-	if [[ -f "Gemfile" || -f "Rakefile" ]] || find . -name "*.rb" | head -1 | grep -q .; then
+	if [[ -f "Gemfile" || -f "Rakefile" ]] || grep -q . < <(find . -name "*.rb"); then
 		languages+=("ruby")
 	fi
 
@@ -91,52 +91,52 @@ _detect_compiled_languages() {
 	fi
 
 	# Java
-	if [[ -f "pom.xml" || -f "build.gradle" ]] || find . -name "*.java" | head -1 | grep -q .; then
+	if [[ -f "pom.xml" || -f "build.gradle" ]] || grep -q . < <(find . -name "*.java"); then
 		languages+=("java")
 	fi
 
 	# C#
-	if find . -name "*.cs" -o -name "*.csproj" -o -name "*.sln" | head -1 | grep -q .; then
+	if grep -q . < <(find . -name "*.cs" -o -name "*.csproj" -o -name "*.sln"); then
 		languages+=("csharp")
 	fi
 
 	# Swift
-	if find . -name "*.swift" -o -name "Package.swift" | head -1 | grep -q .; then
+	if grep -q . < <(find . -name "*.swift" -o -name "Package.swift"); then
 		languages+=("swift")
 	fi
 
 	# Kotlin
-	if find . -name "*.kt" -o -name "*.kts" | head -1 | grep -q .; then
+	if grep -q . < <(find . -name "*.kt" -o -name "*.kts"); then
 		languages+=("kotlin")
 	fi
 
 	# Dart/Flutter
-	if [[ -f "pubspec.yaml" ]] || find . -name "*.dart" | head -1 | grep -q .; then
+	if [[ -f "pubspec.yaml" ]] || grep -q . < <(find . -name "*.dart"); then
 		languages+=("dart")
 	fi
 
 	# R
-	if find . -name "*.R" -o -name "*.r" -o -name "DESCRIPTION" | head -1 | grep -q .; then
+	if grep -q . < <(find . -name "*.R" -o -name "*.r" -o -name "DESCRIPTION"); then
 		languages+=("r")
 	fi
 
 	# C/C++
-	if find . -name "*.c" -o -name "*.cpp" -o -name "*.cc" -o -name "*.h" -o -name "*.hpp" | head -1 | grep -q .; then
+	if grep -q . < <(find . -name "*.c" -o -name "*.cpp" -o -name "*.cc" -o -name "*.h" -o -name "*.hpp"); then
 		languages+=("cpp")
 	fi
 
 	# Haskell
-	if find . -name "*.hs" -o -name "*.lhs" -o -name "*.cabal" | head -1 | grep -q .; then
+	if grep -q . < <(find . -name "*.hs" -o -name "*.lhs" -o -name "*.cabal"); then
 		languages+=("haskell")
 	fi
 
 	# Groovy
-	if find . -name "*.groovy" -o -name "*.gradle" | head -1 | grep -q .; then
+	if grep -q . < <(find . -name "*.groovy" -o -name "*.gradle"); then
 		languages+=("groovy")
 	fi
 
 	# PowerShell
-	if find . -name "*.ps1" -o -name "*.psm1" -o -name "*.psd1" | head -1 | grep -q .; then
+	if grep -q . < <(find . -name "*.ps1" -o -name "*.psm1" -o -name "*.psd1"); then
 		languages+=("powershell")
 	fi
 

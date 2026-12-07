@@ -326,7 +326,7 @@ _import_resolve_eml_dir() {
 
 	local ext
 	ext=$(get_ext "${input_path}")
-	if [[ "${ext}" != "mbox" ]] && ! file "${input_path}" 2>/dev/null | grep -qi "mail\|mbox\|text"; then
+	if [[ "${ext}" != "mbox" ]] && ! grep -qi "mail\|mbox\|text" < <(file "${input_path}" 2>/dev/null); then
 		die "Input file is not a recognized mbox format: ${input_path}"
 	fi
 

@@ -184,7 +184,7 @@ EOF
 	)
 
 	local farewell_pattern="(thanks|thank you|bye|goodbye|cheers|talk later|ttyl|got it|perfect|great|ok|okay|sounds good|will do|noted)"
-	if echo "$last_message" | grep -qiE "$farewell_pattern"; then
+	if grep -qiE "$farewell_pattern" <<<"$last_message"; then
 		if [[ "$elapsed_seconds" -gt 300 ]]; then
 			echo "idle"
 			return 0
@@ -384,7 +384,7 @@ _add_message_direct_log() {
 		-e 's/<private>[^<]*<\/private>//g' \
 		-e 's/  */ /g' \
 		-e 's/^ *//;s/ *$//')
-	if echo "$content" | grep -qE '(sk-[a-zA-Z0-9_-]{20,}|AKIA[0-9A-Z]{16}|ghp_[a-zA-Z0-9]{36})'; then
+	if grep -qE '(sk-[a-zA-Z0-9_-]{20,}|AKIA[0-9A-Z]{16}|ghp_[a-zA-Z0-9]{36})' <<<"$content"; then
 		log_error "Content appears to contain secrets. Refusing to log."
 		return 1
 	fi

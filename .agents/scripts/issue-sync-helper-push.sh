@@ -61,7 +61,7 @@ _push_build_task_list() {
 	while IFS= read -r line; do
 		local tid
 		tid=$(echo "$line" | grep -oE 't[0-9]+(\.[0-9]+)*' | head -1 || echo "")
-		[[ -n "$tid" ]] && ! echo "$line" | grep -qE 'ref:GH#[0-9]+' && echo "$tid"
+		[[ -n "$tid" ]] && ! grep -qE 'ref:GH#[0-9]+' <<<"$line" && echo "$tid"
 	done < <(strip_code_fences <"$todo_file" | grep -E '^\s*- \[ \] t[0-9]+' || true)
 	return 0
 }
@@ -284,9 +284,10 @@ _push_pending_publication_labels() {
 _push_verify_publication_pending() {
 	local issue_num="$1"
 	local repo="$2"
-	gh issue view "$issue_num" --repo "$repo" --json labels \
-		--jq 'any(.labels[]?; .name == "publication:pending")' 2>/dev/null |
-		grep -qx true
+	local pending
+	pending=$(gh issue view "$issue_num" --repo "$repo" --json labels \
+		--jq 'any(.labels[]?; .name == "publication:pending")' 2>/dev/null) || return 1
+	grep -qx true <<<"$pending"
 }
 
 # GH#18041 (t1957): Collision detection — warn if a merged PR already uses
