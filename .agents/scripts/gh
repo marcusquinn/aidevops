@@ -147,12 +147,6 @@ fi
 source "${_SHIM_DIR}/gh-native-transport-lib.sh"
 _shim_timing native_library
 
-if [[ -f "${_SHIM_DIR}/gh-transport-controls.sh" ]]; then
-	# shellcheck source=./gh-transport-controls.sh
-	source "${_SHIM_DIR}/gh-transport-controls.sh"
-fi
-_shim_timing transport_library
-
 # Reject recursive entry rather than forwarding to another shim generation.
 # The resolver below prevents normal cross-generation selection; this sentinel
 # bounds any unexpected re-entry caused by a child process or stale shim.
@@ -185,6 +179,43 @@ fi
 # >= 2.105 corrupts captured output with agent-mode hints. Runtime-detecting
 # children re-export them via _shim_with_agent_env.
 _shim_hide_agent_env
+
+# -----------------------------------------------------------------------------
+# Local/auth fast path (GH#41834): runs before the transport, instrumentation,
+# quota and pagination libraries are parsed and before request-attempt scratch
+# exists, so these calls create no temp file and pay no library parse cost.
+#
+# Authentication is a credential-control path, not application API traffic.
+# Login, logout, refresh, status, token, and git-credential may prompt or access
+# the OS keyring. Transport framing and telemetry can alter interactive
+# behaviour or retain sensitive diagnostics (GH#27777, GH#29153). Preserve
+# native stdin, stdout, stderr, and exit status byte-for-byte for every auth
+# subcommand. Version/help output is local to the binary and makes no GitHub
+# API request; an ephemeral body still takes the full policy path.
+# -----------------------------------------------------------------------------
+_shim_local_passthrough_allowed() {
+	local subcommand="$1"
+	case "$subcommand" in
+	auth) return 0 ;;
+	--version | version | --help | -h | help)
+		[[ -z "$_AIDEVOPS_GH_EPHEMERAL_BODY_FILE" ]] && return 0
+		;;
+	esac
+	return 1
+}
+if _shim_local_passthrough_allowed "${1:-}"; then
+	_real_gh="$(_find_real_gh)" || {
+		_shim_report_missing_native_gh 'real gh binary not found on PATH'
+		exit 127
+	}
+	exec "$_real_gh" "$@"
+fi
+
+if [[ -f "${_SHIM_DIR}/gh-transport-controls.sh" ]]; then
+	# shellcheck source=./gh-transport-controls.sh
+	source "${_SHIM_DIR}/gh-transport-controls.sh"
+fi
+_shim_timing transport_library
 
 # -----------------------------------------------------------------------------
 # Source instrumentation helper for gh_record_call (GH#21857 — full visibility).
@@ -253,24 +284,57 @@ fi
 unset _cand _INST_LOADED
 _shim_timing instrumentation_source
 
+# Lazy library loaders (GH#41834). Both are idempotent and are invoked at top
+# level before the first transport on each path that needs them; neither lib
+# declares scope-sensitive variables, so sourcing from a function is safe.
+#
 # Direct REST calls have documented fixed primary-rate costs, with a documented
 # zero-cost exception for GET /rate_limit. Keep the parser separate from this
 # already-large shim and fail closed when its provenance checks are unavailable.
-_GHQA_LOADED=0
-for _cand in \
-	"$_SHIM_DIR/gh-quota-attribution-lib.sh" \
-	"${HOME:+${HOME}/.aidevops/agents/scripts/gh-quota-attribution-lib.sh}"; do
-	if [[ -n "$_cand" && -f "$_cand" ]]; then
-		# shellcheck source=/dev/null
-		source "$_cand" 2>/dev/null && _GHQA_LOADED=1
-		break
+# Every native transport uses this lib (_shim_run_single_transport,
+# gh_run_transport_attempt, the REST governor), so all non-local paths load it.
+_SHIM_QUOTA_LIB_READY=0
+_shim_ensure_quota_lib() {
+	local candidate="" loaded=0
+	[[ "$_SHIM_QUOTA_LIB_READY" -eq 0 ]] || return 0
+	_SHIM_QUOTA_LIB_READY=1
+	for candidate in \
+		"$_SHIM_DIR/gh-quota-attribution-lib.sh" \
+		"${HOME:+${HOME}/.aidevops/agents/scripts/gh-quota-attribution-lib.sh}"; do
+		if [[ -n "$candidate" && -f "$candidate" ]]; then
+			# shellcheck source=/dev/null
+			source "$candidate" 2>/dev/null && loaded=1
+			break
+		fi
+	done
+	if [[ "$loaded" -eq 0 ]]; then
+		_ghqa_exact_success_cost() { return 1; }
 	fi
-done
-if [[ $_GHQA_LOADED -eq 0 ]]; then
-	_ghqa_exact_success_cost() { return 1; }
-fi
-unset _cand _GHQA_LOADED
-_shim_timing quota_source
+	_shim_timing quota_source
+	return 0
+}
+
+# Explicit REST pagination applies only to the `rest` transport path, which is
+# reachable only from `gh api` and the intercepted read/write paths whose
+# helpers call `gh api`. Plain passthrough commands never classify as `rest`.
+_GHRP_LOADED=0
+_SHIM_PAGINATION_LIB_READY=0
+_shim_ensure_pagination_lib() {
+	local candidate=""
+	[[ "$_SHIM_PAGINATION_LIB_READY" -eq 0 ]] || return 0
+	_SHIM_PAGINATION_LIB_READY=1
+	for candidate in \
+		"$_SHIM_DIR/gh-rest-pagination-lib.sh" \
+		"${HOME:+${HOME}/.aidevops/agents/scripts/gh-rest-pagination-lib.sh}"; do
+		if [[ -n "$candidate" && -f "$candidate" ]]; then
+			# shellcheck source=/dev/null
+			source "$candidate" 2>/dev/null && _GHRP_LOADED=1
+			break
+		fi
+	done
+	_shim_timing pagination_source
+	return 0
+}
 
 # One ID follows the complete wrapper invocation, including REST translation,
 # each explicit page, and any GraphQL fallback retry.
@@ -293,6 +357,7 @@ if gh_request_attempt_state_begin "$AIDEVOPS_GH_LOGICAL_ID"; then
 	_GH_REQUEST_ATTEMPT_STATE_READY=1
 fi
 trap '_shim_exit_cleanup' EXIT
+_shim_timing attempt_state
 
 # _shim_classify_endpoint <sub1> [<sub2>]
 # Classify a gh invocation for instrumentation. Returns one of:
@@ -302,20 +367,6 @@ trap '_shim_exit_cleanup' EXIT
 #   gh api graphql     → graphql
 #   gh api <other>     → rest  (REST API endpoints)
 #   gh pr|issue|…      → graphql (default for gh CLI commands)
-
-_GHRP_LOADED=0
-for _cand in \
-	"$_SHIM_DIR/gh-rest-pagination-lib.sh" \
-	"${HOME:+${HOME}/.aidevops/agents/scripts/gh-rest-pagination-lib.sh}"; do
-	if [[ -n "$_cand" && -f "$_cand" ]]; then
-		# shellcheck source=/dev/null
-		source "$_cand" 2>/dev/null && _GHRP_LOADED=1
-		break
-	fi
-done
-unset _cand
-_shim_timing pagination_source
-
 
 # -----------------------------------------------------------------------------
 # Headless external-repo write guard.
@@ -335,25 +386,11 @@ _shim_timing pagination_source
 # protected.
 # t3037: read subcommands (pr:view, issue:view, pr:list, issue:list) are
 # intercepted for GraphQL→REST budget-aware rewriting.
+# `auth:*` exits through the local fast path above, before attempt scratch is
+# created (t19021 leaked one gh-request-attempts file per auth call here).
 # -----------------------------------------------------------------------------
 _SHIM_READ_REWRITE=""
 case "${1:-}:${2:-}" in
-	auth:*)
-		# Authentication is a credential-control path, not application API traffic.
-		# Login, logout, refresh, status, token, and git-credential may prompt or
-		# access the OS keyring. Transport framing and telemetry can alter interactive
-		# behaviour or retain sensitive diagnostics (GH#27777, GH#29153). Preserve
-		# native stdin, stdout, stderr, and exit status byte-for-byte for every auth
-		# subcommand.
-		_real_gh="$(_find_real_gh)" || {
-			_shim_report_missing_native_gh 'real gh binary not found on PATH'
-			exit 127
-		}
-		# exec never runs the EXIT trap. Every `gh auth token|status` leaked one
-		# gh-request-attempts file here: ~430/hour, 78k in the tmp root (t19021).
-		_shim_exit_cleanup
-		exec "$_real_gh" "$@"
-		;;
 	issue:comment | issue:create | issue:edit | issue:close | issue:reopen | issue:lock | issue:pin | issue:delete | \
 	pr:create | pr:comment | pr:edit | pr:review | pr:merge | pr:close | pr:reopen | pr:ready | pr:lock | \
 	label:create | label:edit | label:delete | release:create | release:delete | release:upload) ;;
@@ -376,10 +413,19 @@ api:*)
 	_transport_path=$(_shim_classify_endpoint "${1:-}" "${2:-}")
 	_transport_caller=$(_shim_caller_label "${1:-}" "${2:-}")
 	gh_record_call "$_transport_path" "$_transport_caller" 2>/dev/null || true
+	_shim_timing logical_log
+	# Never `rest`, so explicit pagination cannot apply; quota attribution can.
+	_shim_ensure_quota_lib
 	_shim_run_transport "$_real_gh" "$_transport_path" "$_transport_caller" 0 "$@"
 	exit $?
 	;;
 esac
+
+# Intercepted read, write and api paths may reach `rest` directly or through
+# helpers that call `gh api`, so load both transport libraries before any of
+# them runs (same set and order as the former eager load).
+_shim_ensure_quota_lib
+_shim_ensure_pagination_lib
 
 export _AIDEVOPS_GH_SHIM_ACTIVE=1
 
