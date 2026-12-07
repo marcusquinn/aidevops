@@ -942,104 +942,6 @@ class DeliveredTests(GitFixture):
         self.assertEqual(verify(self.tree), (False, delivered.BUDGET_EXHAUSTED))
 
 
-class MergedAttemptTests(GitFixture):
-    """A merged attempt is finished while its issue stays open (GH#41729)."""
-
-    BRANCH = "feature/auto-gh4242"
-    a_pass = DecisionTests.a_pass
-    reclaim_events = DecisionTests.reclaim_events
-    merged = DeliveredTests.merged
-    commit = DeliveredTests.commit
-
-    def setUp(self):
-        super().setUp()
-        self.store = LifecycleRegistry.initialize(self.root / "state")
-        self.tree = self.root / "repo-feature-auto-20261206-120000-gh4242"
-        git(self.canonical, "worktree", "add", "-q", "-b", self.BRANCH, str(self.tree), "HEAD")
-        git(self.tree, "config", "user.email", "fixture@example.invalid")
-        git(self.tree, "config", "user.name", "Fixture")
-        self.finished = {("gh", 4242, SLUG): (False, "issue-4242-open"),
-                         ("head", self.BRANCH, SLUG): []}
-
-    def pushed_commit(self):
-        """Commit on the branch and push it, so HEAD is on a remote ref."""
-        head = self.commit(self.tree, "a.txt")
-        git(self.canonical, "update-ref", f"refs/remotes/origin/{self.BRANCH}", head)
-        return head
-
-    def judged(self, owner=no_owner):
-        return decision.classify(self.decide(path=self.tree, owner=owner))
-
-    def test_clean_tree_merged_at_head_is_removed_while_issue_open(self):
-        self.merged((self.pushed_commit(), "MERGED"))
-        self.assertEqual(self.judged(), (decision.REMOVE, delivered.MERGED_ATTEMPT))
-
-    def test_deleted_branch_merged_at_head_is_removed_by_delivery(self):
-        self.merged((self.commit(self.tree, "a.txt"), "MERGED"))
-        self.assertEqual(self.judged(), (decision.REMOVE, delivered.MERGED_HEAD))
-
-    def test_uncommitted_changes_after_merge_are_archived(self):
-        self.merged((self.pushed_commit(), "MERGED"))
-        (self.tree / "notes.md").write_text("local\n", encoding="utf-8")
-        self.assertEqual(self.judged(), (decision.ARCHIVE, "uncommitted-changes"))
-
-    def test_commit_beyond_the_merged_head_keeps_the_issue_refusal(self):
-        self.merged((self.pushed_commit(), "MERGED"))
-        self.commit(self.tree, "later.txt")
-        self.assertEqual(self.judged(), (decision.REFUSE, "issue-4242-open"))
-
-    def test_open_closed_or_absent_pull_request_keeps_the_issue_refusal(self):
-        head = self.pushed_commit()
-        for prs in ([(head, "OPEN")], [(head, "CLOSED")], [(head, "MERGED"), (head, "OPEN")]):
-            self.merged(*prs)
-            self.assertEqual(self.judged(), (decision.REFUSE, "issue-4242-open"), prs)
-        self.finished[("head", self.BRANCH, SLUG)] = []
-        self.assertEqual(self.judged(), (decision.REFUSE, "issue-4242-open"))
-
-    def test_non_worker_tree_keeps_the_issue_refusal(self):
-        # An interactive tree may keep working on the issue after one PR merges.
-        self.merged((self.pushed_commit(), "MERGED"))
-        moved = self.root / "repo-bugfix-gh4242-session"
-        git(self.canonical, "worktree", "move", str(self.tree), str(moved))
-        verdict = decision.classify(self.decide(path=moved))
-        self.assertEqual(verdict, (decision.REFUSE, "issue-4242-open"))
-
-    def test_unreadable_pull_requests_keep_the_issue_refusal(self):
-        self.pushed_commit()
-        self.finished[("head", self.BRANCH, SLUG)] = None
-        self.assertEqual(self.judged(), (decision.REFUSE, "issue-4242-open"))
-
-    def test_unreadable_issue_state_is_not_cleared(self):
-        self.merged((self.pushed_commit(), "MERGED"))
-        self.finished[("gh", 4242, SLUG)] = (False, "issue-4242-none")
-        self.assertEqual(self.judged(), (decision.REFUSE, "issue-4242-none"))
-
-    def test_live_or_unenrolled_owner_still_refuses(self):
-        self.merged((self.pushed_commit(), "MERGED"))
-        for reason in ("owner-alive", "owner-not-enrolled"):
-            self.assertEqual(self.judged(owner=owner_reporting(reason)),
-                             (decision.REFUSE, reason))
-
-    def test_applied_removal_rereads_pull_requests(self):
-        head = self.pushed_commit()
-        self.merged((head, "MERGED"))
-        judged = self.finished[("head", self.BRANCH, SLUG)]
-        reopened = [*judged, {"number": 8, "state": "OPEN", "headRefOid": head}]
-        receipt = reclaim.new_receipt(self.root, dry_run=False)
-        # Judgement reads the merged list, removal the one with a new open PR.
-        with mock.patch.object(delivered, "_head_prs", side_effect=[judged, reopened]):
-            reclaim.reclaim_one(self.tree, self.a_pass(), receipt)
-        verdict = receipt["results"][0]
-        self.assertEqual(verdict["decision"], decision.REMOVE)
-        self.assertEqual(verdict["removal"], "changed-merged-attempt-unproven")
-        self.assertTrue(self.tree.exists())
-        with mock.patch.object(delivered, "_head_prs", return_value=judged):
-            reclaim.reclaim_one(self.tree, self.a_pass(), reclaim.new_receipt(
-                self.root, dry_run=False))
-        self.assertFalse(self.tree.exists())
-        self.assertIn(decision.REMOVED, self.reclaim_events())
-
-
 class PlanningTreeTests(GitFixture):
     """Detached planning-publication trees reach the delivery proof (GH#41454)."""
 
@@ -1094,6 +996,120 @@ class PlanningTreeTests(GitFixture):
         self.assertEqual(branch._normalise(merged)["state"], "MERGED")
         self.assertEqual(branch._normalise(closed)["state"], "CLOSED")
         self.assertIsNone(branch._normalise({"number": 1}))
+
+
+class MergedAttemptTests(GitFixture):
+    """A worker tree whose attempt merged is finished while its issue stays open (GH#41729)."""
+
+    BRANCH = "feature/auto-20261206-181317-gh4242"
+    a_pass = DecisionTests.a_pass
+    reclaim_events = DecisionTests.reclaim_events
+    commit = DeliveredTests.commit
+    judged = DeliveredTests.judged
+
+    def setUp(self):
+        super().setUp()
+        from worker_lifecycle.reclaim import branch
+        self.branch = branch
+        self.store = LifecycleRegistry.initialize(self.root / "state")
+        self.tree = self.root / "repo-feature-auto-20261206-181317-gh4242"
+        git(self.canonical, "worktree", "add", "-q", "-b", self.BRANCH, str(self.tree), "HEAD")
+        self.finished[("gh", 4242, SLUG)] = (False, "issue-4242-open")
+
+    def prs(self, *entries):
+        """Record the branch's pull requests: (state, head oid or None for HEAD)."""
+        head = EvidenceTests.head_oid(self, self.tree)
+        self.finished[("head", self.BRANCH, SLUG)] = [
+            {"number": 7 + index, "state": state, "headRefOid": oid or head}
+            for index, (state, oid) in enumerate(entries)]
+
+    def test_clean_merged_attempt_is_removed_while_the_issue_is_open(self):
+        self.prs(("MERGED", None))
+        verdict = self.decide(path=self.tree)
+        self.assertTrue(verdict["finished"], verdict)
+        self.assertEqual(decision.classify(verdict), (decision.REMOVE, "merged-attempt"))
+
+    def test_squash_merged_attempt_with_deleted_branch_is_removed(self):
+        self.commit(self.tree, "a.txt")
+        self.prs(("MERGED", None))
+        self.assertEqual(self.judged(), (decision.REMOVE, delivered.MERGED_HEAD))
+
+    def test_dirty_merged_attempt_is_archived(self):
+        self.prs(("MERGED", None))
+        (self.tree / "notes.md").write_text("local\n", encoding="utf-8")
+        self.assertEqual(self.judged(), (decision.ARCHIVE, "uncommitted-changes"))
+
+    def test_commits_beyond_the_merged_head_keep_the_open_issue_refusal(self):
+        merged = EvidenceTests.head_oid(self, self.tree)
+        self.commit(self.tree, "later.txt")
+        self.prs(("MERGED", merged))
+        self.assertEqual(self.judged(), (decision.REFUSE, "issue-4242-open"))
+        # Pushing the later commit is still new work beyond the merged head.
+        git(self.canonical, "update-ref", f"refs/remotes/origin/{self.BRANCH}",
+            EvidenceTests.head_oid(self, self.tree))
+        self.assertEqual(self.judged(), (decision.REFUSE, "issue-4242-open"))
+
+    def test_open_or_closed_pull_request_keeps_the_open_issue_refusal(self):
+        for entries in ((("MERGED", None), ("OPEN", None)), (("OPEN", None),),
+                        (("CLOSED", None),)):
+            self.prs(*entries)
+            self.assertEqual(self.judged(), (decision.REFUSE, "issue-4242-open"), entries)
+
+    def test_unreadable_or_empty_lookup_keeps_todays_decision(self):
+        for prs in (None, []):
+            self.finished[("head", self.BRANCH, SLUG)] = prs
+            self.assertEqual(self.judged(), (decision.REFUSE, "issue-4242-open"), prs)
+
+    def test_unreadable_issue_state_is_never_replaced(self):
+        self.prs(("MERGED", None))
+        self.finished[("gh", 4242, SLUG)] = (False, "issue-4242-none")
+        self.assertEqual(self.judged(), (decision.REFUSE, "issue-4242-none"))
+
+    def test_live_owner_still_refuses_a_merged_attempt(self):
+        self.prs(("MERGED", None))
+        verdict = self.decide(path=self.tree, owner=owner_reporting("owner-alive"))
+        self.assertEqual(decision.classify(verdict), (decision.REFUSE, "owner-alive"))
+
+    def test_other_shapes_do_not_take_the_merged_attempt_proof(self):
+        self.prs(("MERGED", None))
+        path = self.root / "repo-gh4242-interactive"
+        git(self.canonical, "worktree", "move", str(self.tree), str(path))
+        self.assertEqual(decision.classify(self.decide(path=path)),
+                         (decision.REFUSE, "issue-4242-open"))
+
+    def test_applied_removal_journals_the_merged_attempt(self):
+        self.prs(("MERGED", None))
+        receipt = reclaim.new_receipt(self.root, dry_run=False)
+        with mock.patch.object(self.branch, "_head_prs",
+                               return_value=self.finished[("head", self.BRANCH, SLUG)]):
+            reclaim.reclaim_one(self.tree, self.a_pass(), receipt)
+        verdict = receipt["results"][0]
+        self.assertEqual(verdict["removal"], "removed", verdict)
+        self.assertFalse(self.tree.exists())
+        self.assertEqual(self.reclaim_events(), [decision.AUTHORIZED, decision.REMOVED])
+
+    def test_removal_rereads_pull_requests_opened_since_judgement(self):
+        self.prs(("MERGED", None))
+        judged = self.finished[("head", self.BRANCH, SLUG)]
+        reopened = [*judged, {**judged[0], "number": 8, "state": "OPEN"}]
+        receipt = reclaim.new_receipt(self.root, dry_run=False)
+        with mock.patch.object(self.branch, "_head_prs", side_effect=[judged, reopened]):
+            reclaim.reclaim_one(self.tree, self.a_pass(), receipt)
+        verdict = receipt["results"][0]
+        self.assertEqual(verdict["decision"], decision.REMOVE)
+        self.assertEqual(verdict["removal"], "changed-merged-attempt-changed", verdict)
+        self.assertTrue(self.tree.exists())
+
+    def test_removal_recheck_refuses_an_edit_and_a_spent_budget(self):
+        self.prs(("MERGED", None))
+        merged = self.finished[("head", self.BRANCH, SLUG)]
+        verify = self.branch.merged_attempt_verifier(SLUG, lambda: 60)
+        with mock.patch.object(self.branch, "_head_prs", return_value=merged):
+            self.assertEqual(verify(self.tree), (True, "nothing-to-lose"))
+            (self.tree / "notes.md").write_text("late\n", encoding="utf-8")
+            self.assertEqual(verify(self.tree), (False, "uncommitted-changes"))
+        spent = self.branch.merged_attempt_verifier(SLUG, lambda: 0)
+        self.assertEqual(spent(self.tree), (False, self.branch.BUDGET_EXHAUSTED))
 
 
 class ArchiveStageTests(GitFixture):

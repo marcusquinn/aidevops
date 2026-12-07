@@ -8,7 +8,9 @@ every other reclaim check still applies. Review worktrees
 (``<repo>-pr<N>-review-<slug>``) are judged by PR N alone, a worker tree
 (``<repo>-feature-auto-<timestamp>-gh<N>``) by its open issue, and a tree with no
 reference by idleness alone. A redispatched worker creates a fresh tree, so an
-idle one with nothing to lose costs nothing to remove. Unlisted shapes refuse
+idle one with nothing to lose costs nothing to remove, and a worker tree whose
+own branch attempt merged at HEAD is finished at once even while its issue stays
+open (``branch.merged_attempt``, GH#41729). Unlisted shapes refuse
 until the tree has been quiet for ``AGED_IDLE_SECONDS`` (``AGED``, GH#41686):
 then ``evidence`` judges it by idleness alone, whatever its name or reference
 state, and archives its local state instead of refusing. Its issue, branch or PR
@@ -120,14 +122,22 @@ def aged_owner(owner: Callable[[Path], str | None]) -> Callable[[Path], str | No
     return check
 
 
+def _never_merged() -> str | None:
+    """Stand in for a caller with no merged-attempt proof: none ever applies."""
+    return None
+
+
 def unfinished(path: Path, found: list[tuple[str, int]], slug: str,
                reference_finished: Callable[[str, int], tuple[bool, str]],
+               merged: Callable[[], str | None] = _never_merged,
                ) -> tuple[str | None, str]:
     """Name the first unfinished reference, or how the work counts as finished.
 
     An idle shape is judged by its own reference alone; one confirmed open, or
     absent for the unreferenced shape, qualifies once idle for its threshold.
-    Every later evidence check still applies to it.
+    A worker tree whose issue is confirmed open is finished at once when
+    ``merged`` names a merged-attempt proof (GH#41729). Every later evidence
+    check still applies to it.
     """
     match = idle_shape(path.name, slug)
     shape, own = match if match else (None, None)
@@ -140,16 +150,26 @@ def unfinished(path: Path, found: list[tuple[str, int]], slug: str,
     for kind, number in judged:
         finished, detail = reference_finished(kind, number)
         if not finished:
-            return _open_reference(path, shape, (kind, number), detail)
+            return _open_reference(path, shape, (kind, number), detail, merged)
     return None, "work-finished"
 
 
 def _open_reference(path: Path, shape: Shape | None, ref: tuple[str, int],
-                    detail: str) -> tuple[str | None, str]:
-    """An open reference blocks, unless its idle shape has been quiet long enough."""
+                    detail: str, merged: Callable[[], str | None],
+                    ) -> tuple[str | None, str]:
+    """An open reference blocks, unless its shape proves the tree's work is done.
+
+    A worker tree's open issue gives way to a merged attempt for its branch, and
+    any idle shape's open reference to a quiet period of the shape's threshold.
+    Only a confirmed open reference qualifies: an unreadable one still refuses.
+    """
     noun = "issue" if ref[0] == "gh" else "pr"
-    if shape is not None and detail == f"{noun}-{ref[1]}-open" \
-            and still_idle(path, shape.seconds):
+    if shape is None or detail != f"{noun}-{ref[1]}-open":
+        return detail, ""
+    proof = merged() if shape.kind == "gh" else None
+    if proof is not None:
+        return None, proof
+    if still_idle(path, shape.seconds):
         return None, shape.reason
     return detail, ""
 
