@@ -142,6 +142,12 @@ process_failed_runs() {
 # startup_failure is a likely transient GitHub Actions platform outage, so it is
 # held back until that run is older than GH_FAILURE_MINER_STARTUP_SETTLE_SECS
 # (default 1800) with no later success. Optional $3 overrides "now" (epoch).
+#
+# Policy gates (GH#41977): maintainer/assignee gates fail by design when policy
+# is not met, so their workflow runs are not tooling defects. The check-run path
+# already excludes the same check names (GH#17831); without this filter every
+# correct block on an external PR re-files a systemic CI issue. The pattern
+# mirrors that check-run exclusion verbatim.
 select_current_workflow_failures_json() {
 	local runs_json="$1"
 	local default_branch="$2"
@@ -150,6 +156,7 @@ select_current_workflow_failures_json() {
 	printf '%s\n' "$runs_json" | jq -c --arg default_branch "$default_branch" --argjson now "$now_epoch" --argjson settle "$settle_secs" --argjson failing '["failure", "timed_out", "startup_failure"]' '
 		[(.workflow_runs // [])[]
 			| select(.status == "completed")
+			| select((.name // "" | ascii_downcase | test("maintainer.*review|maintainer.*gate|assignee.*gate") | not))
 			| select(
 				(.event == "push" and .head_branch == $default_branch)
 				or (.event as $e | ["schedule", "workflow_dispatch", "issues", "pull_request_target"] | index($e))
