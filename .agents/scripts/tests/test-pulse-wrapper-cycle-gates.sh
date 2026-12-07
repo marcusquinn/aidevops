@@ -316,7 +316,7 @@ test_repeated_recovery_windows() (
 	done
 	TIMEOUT_MODE=deferred
 	if _pulse_check_idle_backoff_gate; then return 1; fi
-	TIMEOUT_MODE=timeout
+	TIMEOUT_MODE="timeout"
 	_pulse_check_idle_backoff_gate || return 1
 	[[ "$(<"$GH_CALL_COUNT_FILE")" -eq 3 && "$(_gh_secondary_cooldown_expires_at)" == "$expiry" ]] || return 1
 	return 0
@@ -488,8 +488,8 @@ first_population_log=$(<"$EVIDENCE_FILE")
 _prefetch_record_efficiency_population "$local_entries_b"
 repo_hash_b=$(awk -F= '$1 == "population.repository_set_sha256" {print $2}' "$EVIDENCE_FILE")
 if [[ "$repo_hash_a" =~ ^[0-9a-f]{64}$ && "$repo_hash_a" == "$repo_hash_b" ]] &&
-	printf '%s\n' "$first_population_log" | grep -q '^population.repository_count=2$' &&
-	! printf '%s\n' "$first_population_log" | grep -qE 'alpha/repo|beta/repo|/private/'; then
+	grep -q '^population.repository_count=2$' <<<"$first_population_log" &&
+	! grep -qE 'alpha/repo|beta/repo|/private/' <<<"$first_population_log"; then
 	pass "repository population evidence is deterministic and private"
 else
 	fail "repository population evidence is deterministic and private"

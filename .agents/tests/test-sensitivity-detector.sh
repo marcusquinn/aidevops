@@ -338,7 +338,7 @@ test_show_displays_tier() {
 	run_classify "show-test" "$kroot" >/dev/null 2>&1
 	local output
 	output=$(bash "$DETECTOR" show "show-test" --knowledge-root "$kroot" 2>&1)
-	if echo "$output" | grep -q "tier:"; then
+	if grep -q "tier:" <<<"$output"; then
 		pass "$name"
 	else
 		fail "$name" "show output missing tier field"

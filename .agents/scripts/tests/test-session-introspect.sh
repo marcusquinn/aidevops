@@ -112,7 +112,7 @@ SQL
 
 assert_contains() {
 	local name="$1" haystack="$2" needle="$3"
-	if printf '%s' "$haystack" | grep -qF -- "$needle"; then
+	if grep -qF -- "$needle" < <(printf '%s' "$haystack"); then
 		pass "$name"
 	else
 		fail "$name" "expected to contain '$needle'"
@@ -170,7 +170,7 @@ assert_contains "sessions: shows cost column"        "$out" "0.0184"
 printf '\n%s=== explicit --session flag ===%s\n' "$GREEN" "$NC"
 out=$("$HELPER" recent --session sess-B 2>&1) || true
 assert_contains "recent --session sess-B: uses override" "$out" "sess-B"
-if ! printf '%s' "$out" | grep -q 'sess-A'; then
+if ! grep -q 'sess-A' <<<"$out"; then
 	pass "recent --session sess-B: excludes sess-A"
 else
 	fail "recent --session sess-B: leaked sess-A rows" "$out"
@@ -232,7 +232,7 @@ printf '\n%s=== --since filter ===%s\n' "$GREEN" "$NC"
 out=$("$HELPER" recent --since 1 2>&1) || true
 # All sess-A entries are from 2026-04-18 — in 2026, "--since 1" should match none
 # unless the system clock is in the test window. Just check it doesn't error.
-if printf '%s' "$out" | grep -q 'Session:'; then
+if grep -q 'Session:' <<<"$out"; then
 	pass "recent --since 1: runs without error"
 else
 	fail "recent --since 1: unexpected output" "$out"
@@ -240,7 +240,7 @@ fi
 
 printf '\n%s=== Error handling: missing DB ===%s\n' "$GREEN" "$NC"
 AIDEVOPS_INTROSPECT_DB="/nonexistent/missing.db" out=$("$HELPER" recent 2>&1) && rc=0 || rc=$?
-if [[ "$rc" != "0" ]] && printf '%s' "$out" | grep -q 'not found'; then
+if [[ "$rc" != "0" ]] && grep -q 'not found' <<<"$out"; then
 	pass "recent: fails cleanly on missing DB"
 else
 	fail "recent: should fail with 'not found' message" "$out"

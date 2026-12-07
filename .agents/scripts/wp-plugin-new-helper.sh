@@ -391,7 +391,7 @@ _quality_checks() {
 	checks="$(gh api --paginate "repos/${repo}/commits/${head}/check-runs?per_page=100" --jq '.check_runs[] | [.name, .app.slug] | join(" ")')" || return 1
 	statuses="$(gh api --paginate "repos/${repo}/commits/${head}/statuses?per_page=100" --jq '.[].context')" || return 1
 	for service in Codacy CodeFactor CodeRabbit Qlty Socket; do
-		if printf '%s\n%s\n' "$checks" "$statuses" | grep -qi "$service"; then
+		if grep -qi "$service" < <(printf '%s\n%s\n' "$checks" "$statuses"); then
 			printf '%s: first PR integration observed (not a passing-result claim)\n' "$service"
 		else
 			print_warning "$service: no check/status on PR #$pr; verify app repository access/plan, then rerun"
@@ -448,7 +448,7 @@ _copy_starter() {
 		source "${SCRIPT_DIR}/shared-worktree-create.sh" || exit 1
 		worktree_create_registered "$P_DEST" "$P_WORKTREE" HEAD -b "$P_BRANCH"
 	) || return 1
-	if ! "$P_WORKTREE/scripts/rename-plugin.sh" --help | grep -q -- '--author-uri'; then
+	if ! grep -q -- '--author-uri' < <("$P_WORKTREE/scripts/rename-plugin.sh" --help); then
 		print_error "starter $P_TAG has no maker flags in scripts/rename-plugin.sh; release a newer starter first"
 		return 1
 	fi

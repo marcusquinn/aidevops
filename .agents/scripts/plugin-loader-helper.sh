@@ -603,7 +603,7 @@ _load_plugin_agents_locked() {
 		# Extract description from frontmatter if available
 		local description=""
 		local model="standard"
-		if head -1 "$md_file" 2>/dev/null | grep -q '^---'; then
+		if grep -q '^---' < <(head -1 "$md_file" 2>/dev/null); then
 			# Parse YAML frontmatter (lightweight)
 			local frontmatter
 			frontmatter=$(sed -n '2,/^---$/p' "$md_file" 2>/dev/null | head -20)

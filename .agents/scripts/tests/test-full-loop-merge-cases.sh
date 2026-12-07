@@ -1381,7 +1381,7 @@ CACHE
 
 	local stale_quarantined=0
 	if [[ ! -f "${TEST_ROOT}/home/.cache/gh/graphql-401.cache" ]] &&
-		find "${TEST_ROOT}/home/.cache/gh" -path '*/aidevops-quarantine-*/graphql-401.cache' -type f | grep -q .; then
+		grep -q . < <(find "${TEST_ROOT}/home/.cache/gh" -path '*/aidevops-quarantine-*/graphql-401.cache' -type f); then
 		stale_quarantined=1
 	fi
 	print_result "stale gh cache 401: top-level 401 cache quarantined" "$((1 - stale_quarantined))"
@@ -1389,8 +1389,8 @@ CACHE
 	local collision_paths_preserved=0
 	if [[ ! -f "${TEST_ROOT}/home/.cache/gh/api/shared.cache" ]] &&
 		[[ ! -f "${TEST_ROOT}/home/.cache/gh/graphql/shared.cache" ]] &&
-		find "${TEST_ROOT}/home/.cache/gh" -path '*/aidevops-quarantine-*/api/shared.cache' -type f | grep -q . &&
-		find "${TEST_ROOT}/home/.cache/gh" -path '*/aidevops-quarantine-*/graphql/shared.cache' -type f | grep -q .; then
+		grep -q . < <(find "${TEST_ROOT}/home/.cache/gh" -path '*/aidevops-quarantine-*/api/shared.cache' -type f) &&
+		grep -q . < <(find "${TEST_ROOT}/home/.cache/gh" -path '*/aidevops-quarantine-*/graphql/shared.cache' -type f); then
 		collision_paths_preserved=1
 	fi
 	print_result "stale gh cache 401: quarantine preserves relative paths" "$((1 - collision_paths_preserved))"

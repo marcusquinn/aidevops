@@ -269,9 +269,9 @@ _dedup_semantic_phase() {
 		local len=${#ids_arr[@]}
 		local removed_set=""
 		for ((i = 0; i < len; i++)); do
-			echo "$removed_set" | grep -qF "${ids_arr[$i]}" && continue
+			grep -qF "${ids_arr[$i]}" <<<"$removed_set" && continue
 			for ((j = i + 1; j < len; j++)); do
-				echo "$removed_set" | grep -qF "${ids_arr[$j]}" && continue
+				grep -qF "${ids_arr[$j]}" <<<"$removed_set" && continue
 				local verdict
 				verdict=$("$threshold_judge" judge-dedup-similarity \
 					--content-a "${contents_arr[$i]}" \

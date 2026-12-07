@@ -386,7 +386,7 @@ for input_val, expected in tests:
 print('ALL_PASS')
 " 2>&1)
 
-	if echo "$output" | grep -q "ALL_PASS"; then
+	if grep -q "ALL_PASS" <<<"$output"; then
 		echo -e "  ${GREEN}PASS${NC}: YAML escape handles special characters correctly"
 		PASS=$((PASS + 1))
 	else
@@ -491,7 +491,7 @@ if all_pass:
     print('ALL_PASS')
 " 2>&1)
 
-	if echo "$output" | grep -q "ALL_PASS"; then
+	if grep -q "ALL_PASS" <<<"$output"; then
 		echo -e "  ${GREEN}PASS${NC}: Entity cleaning correctly filters false positives"
 		PASS=$((PASS + 1))
 	else
@@ -538,7 +538,7 @@ print('PASS_PLAIN')
 print('ALL_PASS')
 " 2>&1)
 
-	if echo "$output" | grep -q "ALL_PASS"; then
+	if grep -q "ALL_PASS" <<<"$output"; then
 		echo -e "  ${GREEN}PASS${NC}: extract_body correctly strips frontmatter"
 		PASS=$((PASS + 1))
 	else
@@ -586,7 +586,7 @@ print('PASS_NO_FM')
 print('ALL_PASS')
 " 2>&1)
 
-	if echo "$output" | grep -q "ALL_PASS"; then
+	if grep -q "ALL_PASS" <<<"$output"; then
 		echo -e "  ${GREEN}PASS${NC}: extract_frontmatter splits content correctly"
 		PASS=$((PASS + 1))
 	else
@@ -640,7 +640,7 @@ print('OK: empty categories omitted')
 print('ALL_PASS')
 " 2>&1)
 
-	if echo "$output" | grep -q "ALL_PASS"; then
+	if grep -q "ALL_PASS" <<<"$output"; then
 		echo -e "  ${GREEN}PASS${NC}: LLM response parsing handles edge cases"
 		PASS=$((PASS + 1))
 	else

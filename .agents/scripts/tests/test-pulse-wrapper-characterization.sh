@@ -403,7 +403,7 @@ test_credentials_sourcing_warnings() {
 
 	local stderr rc
 	stderr=$(HOME="$local_home" PULSE_JITTER_MAX=0 bash -c 'source "$1"' _ "${PULSE_SCRIPTS_DIR}/pulse-wrapper.sh" 2>&1 >/dev/null) && rc=0 || rc=$?
-	if [[ "$rc" -eq 0 ]] && ! printf '%s' "$stderr" | grep -q 'ANTHROPIC_API_KEY is empty'; then
+	if [[ "$rc" -eq 0 ]] && ! grep -q 'ANTHROPIC_API_KEY is empty' <<<"$stderr"; then
 		print_result "empty ANTHROPIC_API_KEY does not warn when credentials.sh sources" 0
 	else
 		print_result "empty ANTHROPIC_API_KEY does not warn when credentials.sh sources" 1 \
@@ -412,7 +412,7 @@ test_credentials_sourcing_warnings() {
 
 	printf '%s\n' 'return 7' >"$credentials_file"
 	stderr=$(HOME="$local_home" PULSE_JITTER_MAX=0 bash -c 'source "$1"' _ "${PULSE_SCRIPTS_DIR}/pulse-wrapper.sh" 2>&1 >/dev/null) && rc=0 || rc=$?
-	if [[ "$rc" -eq 0 ]] && printf '%s' "$stderr" | grep -q 'credentials.sh exists but failed to source'; then
+	if [[ "$rc" -eq 0 ]] && grep -q 'credentials.sh exists but failed to source' <<<"$stderr"; then
 		print_result "credentials.sh source failure still warns" 0
 	else
 		print_result "credentials.sh source failure still warns" 1 \
@@ -477,7 +477,7 @@ test_match_terminal_blocker_pattern() {
 	# Pattern 1: workflow scope
 	local output rc
 	output=$(_match_terminal_blocker_pattern "error: refusing to allow an OAuth App to create or update workflow" 2>/dev/null) && rc=0 || rc=$?
-	if [[ "$rc" -eq 0 ]] && printf '%s' "$output" | grep -q "workflow.*scope"; then
+	if [[ "$rc" -eq 0 ]] && grep -q "workflow.*scope" < <(printf '%s' "$output"); then
 		print_result "_match_terminal_blocker_pattern workflow scope" 0
 	else
 		print_result "_match_terminal_blocker_pattern workflow scope" 1 "rc=$rc output='${output}'"
@@ -485,7 +485,7 @@ test_match_terminal_blocker_pattern() {
 
 	# Pattern 3: ACTION REQUIRED supervisor marker
 	output=$(_match_terminal_blocker_pattern "ACTION REQUIRED: user must refresh token" 2>/dev/null) && rc=0 || rc=$?
-	if [[ "$rc" -eq 0 ]] && printf '%s' "$output" | grep -q "ACTION REQUIRED\|supervisor comment"; then
+	if [[ "$rc" -eq 0 ]] && grep -q "ACTION REQUIRED\|supervisor comment" <<<"$output"; then
 		print_result "_match_terminal_blocker_pattern ACTION REQUIRED" 0
 	else
 		print_result "_match_terminal_blocker_pattern ACTION REQUIRED" 1 "rc=$rc output='${output}'"
@@ -568,19 +568,19 @@ MDEOF
 	output=$(_extract_milestone_summary "$tmpfile")
 
 	# Lock: both milestone headers and statuses captured
-	if printf '%s' "$output" | grep -q "Milestone 1: Discovery" &&
-		printf '%s' "$output" | grep -q "Milestone 2: Build" &&
-		printf '%s' "$output" | grep -q "complete" &&
-		printf '%s' "$output" | grep -q "in-progress"; then
+	if grep -q "Milestone 1: Discovery" <<<"$output" &&
+		grep -q "Milestone 2: Build" <<<"$output" &&
+		grep -q "complete" <<<"$output" &&
+		grep -q "in-progress" <<<"$output"; then
 		print_result "_extract_milestone_summary captures milestone headers + hyphenated status" 0
 	else
 		print_result "_extract_milestone_summary captures milestone headers + hyphenated status" 1 "output=${output}"
 	fi
 
 	# Lock: feature rows with plain-lowercase status ARE captured
-	if printf '%s' "$output" | grep -q "F1.1: Research competitors (t100)" &&
-		printf '%s' "$output" | grep -q "F1.2: Interview users (t101)" &&
-		printf '%s' "$output" | grep -q "F2.1: API spec (t200)"; then
+	if grep -q "F1.1: Research competitors (t100)" <<<"$output" &&
+		grep -q "F1.2: Interview users (t101)" <<<"$output" &&
+		grep -q "F2.1: API spec (t200)" <<<"$output"; then
 		print_result "_extract_milestone_summary captures feature rows with [a-z]+ status" 0
 	else
 		print_result "_extract_milestone_summary captures feature rows with [a-z]+ status" 1 "output=${output}"
@@ -589,7 +589,7 @@ MDEOF
 	# Lock: feature rows with hyphenated status are NOT captured (current
 	# regex limitation). If extraction accidentally widens the regex, this
 	# test catches it and forces an explicit decision.
-	if ! printf '%s' "$output" | grep -q "F2.2:"; then
+	if ! grep -q "F2.2:" <<<"$output"; then
 		print_result "_extract_milestone_summary skips feature rows with hyphenated status (known limit)" 0
 	else
 		print_result "_extract_milestone_summary skips feature rows with hyphenated status (known limit)" 1 \

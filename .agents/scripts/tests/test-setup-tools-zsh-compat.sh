@@ -144,7 +144,7 @@ fi
 
 # Assertion 1b: _SETUP_TOOLS_LINUX_MISSING is populated (4 tools expected when none installed)
 msg_1b="1b: _SETUP_TOOLS_LINUX_MISSING has 4 entries when no PIM tools installed"
-if echo "$zsh_output" | grep -q "missing_count=4"; then
+if grep -q "missing_count=4" <<<"$zsh_output"; then
 	print_result "$msg_1b" 0
 else
 	print_result "$msg_1b" 1 "(expected missing_count=4, got: '${zsh_output}')"
@@ -153,7 +153,7 @@ fi
 # Assertion 1c: 'todoman' appears in the missing items (order is deterministic;
 # index 0 in bash == index 1 in zsh, so we check for membership not position).
 msg_1c="1c: 'todoman' appears in _SETUP_TOOLS_LINUX_MISSING items"
-if echo "$zsh_output" | grep -q "todoman"; then
+if grep -q "todoman" <<<"$zsh_output"; then
 	print_result "$msg_1c" 0
 else
 	print_result "$msg_1c" 1 "(expected todoman in items, got: '${zsh_output}')"

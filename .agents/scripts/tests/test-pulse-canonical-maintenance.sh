@@ -303,7 +303,7 @@ test_dry_run() {
 	local output
 	output=$(run_canonical_maintenance --dry-run 2>&1)
 
-	if echo "$output" | grep -q "DRY_RUN.*diagnose"; then
+	if grep -q "DRY_RUN.*diagnose" <<<"$output"; then
 		print_result "dry-run-output" 0
 	else
 		print_result "dry-run-output" 1 "(expected DRY_RUN in output)"

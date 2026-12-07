@@ -276,25 +276,28 @@ _run_result_classify_source_cooldown() {
 
 # Objective proof complements, rather than broadens, model marker parsing.
 _run_result_terminal_completion_confirmed() {
+	local rc=1 probe_cache_owner=0
 	_HRW_PR_LESS_REJECTION=""
 	_HRW_VERIFICATION_DEFERRED=""
 	if [[ "${_run_classification_source:-}" == "pr_less_completion_rejected" ]]; then
 		_run_classification_source=""
 		_run_classification_pattern=""
 	fi
+	if [[ -z "${_HRW_TERM_PROBE_CACHE_ACTIVE:-}" ]] && declare -F _hrw_terminal_probe_cache_begin >/dev/null 2>&1; then
+		_hrw_terminal_probe_cache_begin
+		probe_cache_owner=1
+	fi
 	if _hrw_own_merged_terminal_complete "$session_key" "${work_dir:-}"; then
 		_run_failure_reason=""
 		_run_classification_source="merged_pr_cleanup_receipt"
 		_run_classification_pattern="verified_own_merged_objective"
-		return 0
-	fi
-	if _hrw_continued_merged_terminal_complete "$session_key" "${work_dir:-}"; then
+		rc=0
+	elif _hrw_continued_merged_terminal_complete "$session_key" "${work_dir:-}"; then
 		_run_failure_reason=""
 		_run_classification_source="merged_pr_continuation_evidence"
 		_run_classification_pattern="verified_prior_merged_objective"
-		return 0
-	fi
-	if _hrw_pr_less_terminal_complete "$session_key" "${work_dir:-}" \
+		rc=0
+	elif _hrw_pr_less_terminal_complete "$session_key" "${work_dir:-}" \
 		"$(_hrw_issue_number_for_session "$session_key")" "${DISPATCH_REPO_SLUG:-}"; then
 		if [[ -n "${_HRW_SCOPED_DELIVERY_RECEIPT:-}" ]]; then
 			_run_failure_reason=""
@@ -305,20 +308,19 @@ _run_result_terminal_completion_confirmed() {
 			_run_classification_source="review_triage_receipt"
 			_run_classification_pattern="verified_no_code_review_triage"
 		fi
-		return 0
-	fi
+		rc=0
 	# A triage receipt cannot be replaced by a model's completion token. Keep the
 	# existing implementation marker path for other outcomes and merged receipts.
-	if [[ -z "${_HRW_REVIEW_TRIAGE_CANDIDATE:-}" &&
+	elif [[ -z "${_HRW_REVIEW_TRIAGE_CANDIDATE:-}" &&
 		"${_HRW_PR_LESS_REJECTION:-}" != issue_evidence_unavailable &&
 		-z "${_HRW_VERIFICATION_DEFERRED:-}" ]] && output_has_completion_signal "$output_file"; then
-		return 0
-	fi
-	if [[ -n "${_HRW_PR_LESS_REJECTION:-}" ]]; then
+		rc=0
+	elif [[ -n "${_HRW_PR_LESS_REJECTION:-}" ]]; then
 		_run_classification_source="pr_less_completion_rejected"
 		_run_classification_pattern="$_HRW_PR_LESS_REJECTION"
 	fi
-	return 1
+	[[ "$probe_cache_owner" -eq 1 ]] && _hrw_terminal_probe_cache_end
+	return "$rc"
 }
 
 # GH#37926: a checkpoint-continuation session that leaves the draft head

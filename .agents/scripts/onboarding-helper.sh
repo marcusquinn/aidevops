@@ -112,7 +112,7 @@ is_cli_authenticated() {
 		glab auth status &>/dev/null && return 0 || return 1
 		;;
 	tea)
-		tea login list 2>/dev/null | grep -q "Name:" && return 0 || return 1
+		grep -q "Name:" < <(tea login list 2>/dev/null) && return 0 || return 1
 		;;
 	*)
 		return 1
@@ -537,9 +537,9 @@ check_repo_sync() {
 
 	# Check if scheduler is installed
 	local scheduler_active=false
-	if launchctl list 2>/dev/null | grep -q "com.aidevops.aidevops-repo-sync"; then
+	if grep -q "com.aidevops.aidevops-repo-sync" < <(launchctl list 2>/dev/null); then
 		scheduler_active=true
-	elif crontab -l 2>/dev/null | grep -qF "aidevops-repo-sync"; then
+	elif grep -qF "aidevops-repo-sync" < <(crontab -l 2>/dev/null); then
 		scheduler_active=true
 	fi
 
@@ -682,11 +682,11 @@ check_orchestration() {
 
 	# Check supervisor pulse scheduler
 	local pulse_active=false
-	if launchctl list 2>/dev/null | grep -qF "com.aidevops.aidevops-supervisor-pulse"; then
+	if grep -qF "com.aidevops.aidevops-supervisor-pulse" < <(launchctl list 2>/dev/null); then
 		pulse_active=true
-	elif launchctl list 2>/dev/null | grep -qF "com.aidevops.supervisor-pulse"; then
+	elif grep -qF "com.aidevops.supervisor-pulse" < <(launchctl list 2>/dev/null); then
 		pulse_active=true
-	elif crontab -l 2>/dev/null | grep -qF "aidevops-supervisor-pulse"; then
+	elif grep -qF "aidevops-supervisor-pulse" < <(crontab -l 2>/dev/null); then
 		pulse_active=true
 	fi
 
@@ -1257,9 +1257,9 @@ _json_networking() {
 _json_orchestration() {
 	local pulse
 	pulse=false
-	if launchctl list 2>/dev/null | grep -qF "com.aidevops.aidevops-supervisor-pulse" ||
-		launchctl list 2>/dev/null | grep -qF "com.aidevops.supervisor-pulse" ||
-		crontab -l 2>/dev/null | grep -qF "aidevops-supervisor-pulse"; then
+	if grep -qF "com.aidevops.aidevops-supervisor-pulse" < <(launchctl list 2>/dev/null) ||
+		grep -qF "com.aidevops.supervisor-pulse" < <(launchctl list 2>/dev/null) ||
+		grep -qF "aidevops-supervisor-pulse" < <(crontab -l 2>/dev/null); then
 		pulse=true
 	fi
 	jq -n --argjson pu "$pulse" '{"orchestration":{"supervisor_pulse":$pu}}'

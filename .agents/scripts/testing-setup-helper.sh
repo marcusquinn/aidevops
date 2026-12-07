@@ -581,7 +581,7 @@ cmd_gaps() {
 		fi
 
 		# Check if gate is found in discovery
-		if echo "$found_names" | grep -qx "$gate" 2>/dev/null; then
+		if grep -qx "$gate" 2>/dev/null <<<"$found_names"; then
 			# Check if it's properly configured
 			local is_configured
 			is_configured=$(echo "$discovery" | jq -r --arg g "$gate" \

@@ -34,7 +34,7 @@ assert_eq() {
 assert_contains() {
 	local desc="$1" needle="$2" haystack="$3"
 	TOTAL=$((TOTAL + 1))
-	if printf '%s' "$haystack" | grep -qF "$needle" 2>/dev/null; then
+	if grep -qF "$needle" 2>/dev/null < <(printf '%s' "$haystack"); then
 		PASS=$((PASS + 1))
 		printf '  ✓ %s\n' "$desc"
 	else
@@ -47,7 +47,7 @@ assert_contains() {
 assert_not_contains() {
 	local desc="$1" needle="$2" haystack="$3"
 	TOTAL=$((TOTAL + 1))
-	if ! printf '%s' "$haystack" | grep -qF "$needle" 2>/dev/null; then
+	if ! grep -qF "$needle" 2>/dev/null < <(printf '%s' "$haystack"); then
 		PASS=$((PASS + 1))
 		printf '  ✓ %s\n' "$desc"
 	else

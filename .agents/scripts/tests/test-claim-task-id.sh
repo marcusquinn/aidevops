@@ -188,7 +188,7 @@ else
 		'[{number:21760,title:"claim-task-id phantom number from stderr",state:"OPEN",createdAt:$created_at}]')
 	mock_keywords=$(printf 'claim\nphantom')
 	result=$(_pc_filter_relevant_issues_test "$mock_json" "$mock_keywords" 14)
-	if printf '%s' "$result" | grep -q '#21760 \[ISSUE\]'; then
+	if grep -q '#21760 \[ISSUE\]' <<<"$result"; then
 		pass "Case 7: issue #21760 surfaced with matching keywords"
 	else
 		fail "Case 7: expected #21760 [ISSUE] in output" "$result"

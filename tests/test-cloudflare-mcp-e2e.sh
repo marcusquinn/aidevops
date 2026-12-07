@@ -163,12 +163,12 @@ fi
 # Test 2.4: Claude Code CLI can list the MCP server
 if command -v claude &>/dev/null; then
 	mcp_list=$(claude mcp list 2>&1 || true)
-	if echo "$mcp_list" | grep -q "cloudflare-api"; then
+	if grep -q "cloudflare-api" <<<"$mcp_list"; then
 		pass "cloudflare-api registered in Claude Code CLI"
 		# Test 2.5: Check auth status
-		if echo "$mcp_list" | grep -q "Needs authentication"; then
+		if grep -q "Needs authentication" <<<"$mcp_list"; then
 			skip "cloudflare-api needs OAuth authentication (expected for headless)"
-		elif echo "$mcp_list" | grep -q "Connected"; then
+		elif grep -q "Connected" <<<"$mcp_list"; then
 			pass "cloudflare-api is authenticated and connected"
 		else
 			skip "cloudflare-api status unclear: $(echo "$mcp_list" | grep cloudflare-api)"
@@ -362,7 +362,7 @@ if [[ "$INTERACTIVE" == "true" ]]; then
 
 	if command -v claude &>/dev/null; then
 		mcp_status=$(claude mcp list 2>&1 || true)
-		if echo "$mcp_status" | grep -q "cloudflare-api.*Connected"; then
+		if grep -q "cloudflare-api.*Connected" <<<"$mcp_status"; then
 			# Test 6.1: List available tools via MCP
 			tools_output=$(claude --print "List all available Cloudflare MCP tools. Just list the tool names, nothing else." 2>&1 || true)
 			if [[ -n "$tools_output" ]] && [[ "$tools_output" != *"error"* ]]; then

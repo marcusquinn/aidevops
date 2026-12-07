@@ -202,7 +202,7 @@ phase_graduate() {
 	output=$("$graduate_script" "${grad_args[@]}" 2>&1) || true
 
 	local graduated=0
-	if echo "$output" | grep -q "Graduated"; then
+	if grep -q "Graduated" <<<"$output"; then
 		graduated=$(echo "$output" | grep -oE 'Graduated [0-9]+' | grep -oE '[0-9]+' || echo "0")
 	fi
 

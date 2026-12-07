@@ -33,16 +33,17 @@ test_ssh_key() {
 	local username="${3:-root}"
 
 	# Test SSH connection with specific key
-	ssh -o ConnectTimeout=3 \
+	local ssh_output
+	ssh_output=$(ssh -o ConnectTimeout=3 \
 		-o StrictHostKeyChecking=no \
 		-o UserKnownHostsFile=/dev/null \
 		-o LogLevel=ERROR \
 		-o PasswordAuthentication=no \
 		-i "$ssh_key" \
 		"$username@$server_ip" \
-		"echo 'SSH_SUCCESS'" 2>/dev/null | grep -q "SSH_SUCCESS"
-
-	return $?
+		"echo 'SSH_SUCCESS'" 2>/dev/null) || return 1
+	[[ "$ssh_output" == *"SSH_SUCCESS"* ]] && return 0
+	return 1
 }
 
 # Get working SSH key for a server

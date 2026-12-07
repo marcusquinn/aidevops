@@ -26,7 +26,9 @@ test_skip_requires_no_macos_service() {
 }
 
 test_help_and_unknown_options() {
-	bash "$RUNNER" --help | grep -Fq 'Usage:' || return 1
+	local help_output
+	help_output=$(bash "$RUNNER" --help) || return 1
+	[[ "$help_output" == *'Usage:'* ]] || return 1
 	if bash "$RUNNER" --unexpected >/dev/null 2>&1; then return 1; fi
 }
 

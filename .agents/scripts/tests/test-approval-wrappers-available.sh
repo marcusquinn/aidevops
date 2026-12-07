@@ -32,7 +32,7 @@ assert_defined() {
 	local test_name="$1"
 	local fn_name="$2"
 	local source_output="$3"
-	if printf '%s\n' "$source_output" | grep -qxF "FOUND $fn_name"; then
+	if grep -qxF "FOUND $fn_name" <<<"$source_output"; then
 		echo "  PASS: $test_name"
 		PASS=$((PASS + 1))
 		return 0

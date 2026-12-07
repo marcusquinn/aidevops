@@ -268,7 +268,7 @@ test_K_help_command_succeeds() {
 test_L_help_lists_non_collaborator_weight_two() {
 	local help_text
 	help_text=$("$SCRIPT_UNDER_TEST" help 2>/dev/null)
-	if printf '%s\n' "$help_text" | grep -q '^  +2  non-collaborator author'; then
+	if grep -q '^  +2  non-collaborator author' <<<"$help_text"; then
 		print_result "L: help text lists non-collaborator weight as +2" 0
 	else
 		print_result "L: help text lists non-collaborator weight as +2" 1 \

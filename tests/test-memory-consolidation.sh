@@ -180,6 +180,7 @@ test_empty_db() {
 		AUDIT_MARKER="$test_dir/.last_audit_pulse"
 		AUDIT_LOG_DIR="$test_dir/audit-logs"
 		SCRIPT_DIR="$REPO_ROOT/.agents/scripts"
+		# shellcheck source=/dev/null
 		source "$AUDIT_SCRIPT" 2>/dev/null || true
 		# This won't work because the script calls main() at the end
 		echo "0"
@@ -409,13 +410,13 @@ test_help_text() {
 	local help_output
 	help_output=$("$AUDIT_SCRIPT" help 2>&1) || true
 
-	if echo "$help_output" | grep -q "Consolidate"; then
+	if grep -q "Consolidate" <<<"$help_output"; then
 		pass "help text mentions Consolidate phase"
 	else
 		fail "help text mentions Consolidate phase"
 	fi
 
-	if echo "$help_output" | grep -q "derives"; then
+	if grep -q "derives" <<<"$help_output"; then
 		pass "help text mentions derives relations"
 	else
 		fail "help text mentions derives relations"

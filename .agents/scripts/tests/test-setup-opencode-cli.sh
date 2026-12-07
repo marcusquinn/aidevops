@@ -310,7 +310,8 @@ rc5d=$(grep '^rc=' "$SANDBOX/out5d" | tail -1)
 resolved5d=$(tail -1 "$SANDBOX/out5d")
 assert_eq "qwen stable shim heal rc" "rc=0" "$rc5d"
 assert_eq "qwen stable shim rewritten" "$HOME/.local/bin/opencode" "$resolved5d"
-if "$HOME/.local/bin/opencode" --help 2>/dev/null | grep -q 'opencode run \[message\.\.\]'; then
+shim_help5d=""
+if shim_help5d=$("$HOME/.local/bin/opencode" --help 2>/dev/null) && grep -q 'opencode run \[message\.\.\]' <<<"$shim_help5d"; then
 	assert_eq "qwen shim now points to valid opencode" "rewritten" "rewritten"
 else
 	assert_eq "qwen shim now points to valid opencode" "rewritten" "not-rewritten"
@@ -345,7 +346,8 @@ chmod +x "$repair_shim"
 	printf 'rc=%s\n' "$rc"
 ) >"$SANDBOX/out5e" 2>&1
 assert_eq "broken marked shim repair rc" "rc=0" "$(tail -1 "$SANDBOX/out5e")"
-if "$repair_shim" --version 2>/dev/null | grep -q '^1\.14\.25$' && grep -Fq "$repair_bin/opencode" "$repair_shim"; then
+repair_version5e=""
+if repair_version5e=$("$repair_shim" --version 2>/dev/null) && grep -q '^1\.14\.25$' <<<"$repair_version5e" && grep -Fq "$repair_bin/opencode" "$repair_shim"; then
 	assert_eq "broken marked shim targets persistent candidate" "repaired" "repaired"
 else
 	assert_eq "broken marked shim targets persistent candidate" "repaired" "not-repaired"

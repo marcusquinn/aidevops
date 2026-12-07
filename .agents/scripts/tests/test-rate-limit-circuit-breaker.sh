@@ -472,7 +472,7 @@ test_status_output_ok() {
 	STUB_GH_REMAINING=4500
 	local output
 	output=$(_circuit_breaker_status 2>/dev/null)
-	if printf '%s' "$output" | grep -q "^OK:"; then
+	if grep -q "^OK:" <<<"$output"; then
 		pass "status output shows OK when budget sufficient"
 	else
 		fail "status should show OK (got: $output)"
@@ -488,7 +488,7 @@ test_status_output_tripped() {
 	is_graphql_budget_sufficient || true
 	local output
 	output=$(_circuit_breaker_status 2>/dev/null)
-	if printf '%s' "$output" | grep -q "^TRIPPED:"; then
+	if grep -q "^TRIPPED:" <<<"$output"; then
 		pass "status output shows TRIPPED when budget exhausted"
 	else
 		fail "status should show TRIPPED (got: $output)"

@@ -179,7 +179,7 @@ EOF
 	local stderr_out
 	stderr_out=$(validate_string_literals_under_test "$fixture" 2>&1 >/dev/null || true)
 
-	if echo "$stderr_out" | grep -q "\[WARNING\]"; then
+	if grep -q "\[WARNING\]" <<<"$stderr_out"; then
 		print_result "warning branch emits [WARNING] to stderr" 0
 	else
 		print_result "warning branch emits [WARNING] to stderr" 1 \
@@ -255,7 +255,7 @@ test_hook_source_warning_branch_no_increment() {
 	# that window would mean the warning branch blocks — the GH#19839 bug.
 	local following_block
 	following_block=$(echo "$func_body" | sed -n "${warning_line_num},$((warning_line_num + 10))p")
-	if echo "$following_block" | grep -qF '((++violations))'; then
+	if grep -qF '((++violations))' <<<"$following_block"; then
 		print_result "hook source: warning branch does not increment" 1 \
 			"((++violations)) appears within 10 lines after print_warning — regression of GH#19839"
 	else

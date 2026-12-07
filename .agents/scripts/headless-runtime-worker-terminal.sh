@@ -145,6 +145,85 @@ _hrw_record_verification_deferred() {
 	return 0
 }
 
+# GH#41887: Scoped probe cache for a single terminal-completion evaluation pass.
+# _hrw_terminal_objective_complete and _run_result_terminal_completion_confirmed
+# run own-merged, continued-merged, and PR-less predicates back-to-back for the
+# same session/worktree/issue. Sharing the issue API read and remote branch ref
+# inside that single pass eliminates 2/3 redundant GitHub API calls and 1/2
+# redundant git ls-remote calls on open-issue and rate-limited exits while
+# keeping direct isolated calls to individual predicates uncached.
+_hrw_terminal_probe_cache_begin() {
+	_HRW_TERM_PROBE_CACHE_ACTIVE=1
+	_HRW_TERM_PROBE_ISSUE_KEY=""
+	_HRW_TERM_PROBE_ISSUE_RC=""
+	_HRW_TERM_PROBE_ISSUE_JSON=""
+	_HRW_TERM_PROBE_ISSUE_DEFERRED=""
+	_HRW_TERM_PROBE_REMOTE_KEY=""
+	_HRW_TERM_PROBE_REMOTE_RC=""
+	_HRW_TERM_PROBE_REMOTE_OUT=""
+	return 0
+}
+
+_hrw_terminal_probe_cache_end() {
+	_HRW_TERM_PROBE_CACHE_ACTIVE=""
+	_HRW_TERM_PROBE_ISSUE_KEY=""
+	_HRW_TERM_PROBE_ISSUE_RC=""
+	_HRW_TERM_PROBE_ISSUE_JSON=""
+	_HRW_TERM_PROBE_ISSUE_DEFERRED=""
+	_HRW_TERM_PROBE_REMOTE_KEY=""
+	_HRW_TERM_PROBE_REMOTE_RC=""
+	_HRW_TERM_PROBE_REMOTE_OUT=""
+	return 0
+}
+
+# Fetch issue JSON for terminal probes, reusing the single-pass probe cache
+# when active (including failed/deferred reads so rate-limited exits stop after
+# a single API attempt).
+# Args: $1 = repo_slug, $2 = issue_number
+_hrw_fetch_terminal_issue_json() {
+	local repo_slug="$1" issue_number="$2"
+	local cache_key="${repo_slug}#${issue_number}" rc=0
+	if [[ "${_HRW_TERM_PROBE_CACHE_ACTIVE:-}" == "1" && "${_HRW_TERM_PROBE_ISSUE_KEY:-}" == "$cache_key" ]]; then
+		_HRW_GH_READ_OUT="${_HRW_TERM_PROBE_ISSUE_JSON:-}"
+		if [[ -n "${_HRW_TERM_PROBE_ISSUE_DEFERRED:-}" ]]; then
+			_HRW_VERIFICATION_DEFERRED="$_HRW_TERM_PROBE_ISSUE_DEFERRED"
+		fi
+		return "${_HRW_TERM_PROBE_ISSUE_RC:-1}"
+	fi
+	_hrw_gh_api_read "repos/${repo_slug}/issues/${issue_number}" || rc=$?
+	if [[ "${_HRW_TERM_PROBE_CACHE_ACTIVE:-}" == "1" ]]; then
+		_HRW_TERM_PROBE_ISSUE_KEY="$cache_key"
+		_HRW_TERM_PROBE_ISSUE_RC="$rc"
+		_HRW_TERM_PROBE_ISSUE_JSON="${_HRW_GH_READ_OUT:-}"
+		if [[ "$rc" -ne 0 ]]; then
+			_HRW_TERM_PROBE_ISSUE_DEFERRED="${_HRW_VERIFICATION_DEFERRED:-}"
+		else
+			_HRW_TERM_PROBE_ISSUE_DEFERRED=""
+		fi
+	fi
+	return "$rc"
+}
+
+# Fetch remote branch ref for merged-terminal probes, reusing the single-pass
+# probe cache when active.
+# Args: $1 = work_dir, $2 = branch
+_hrw_fetch_remote_branch_ref() {
+	local work_dir="$1" branch="$2"
+	local cache_key="${work_dir}|${branch}" rc=0
+	if [[ "${_HRW_TERM_PROBE_CACHE_ACTIVE:-}" == "1" && "${_HRW_TERM_PROBE_REMOTE_KEY:-}" == "$cache_key" ]]; then
+		_HRW_REMOTE_BRANCH_OUT="${_HRW_TERM_PROBE_REMOTE_OUT:-}"
+		return "${_HRW_TERM_PROBE_REMOTE_RC:-1}"
+	fi
+	_HRW_REMOTE_BRANCH_OUT=""
+	_HRW_REMOTE_BRANCH_OUT=$(git -C "$work_dir" ls-remote origin "refs/heads/${branch}" 2>/dev/null) || rc=$?
+	if [[ "${_HRW_TERM_PROBE_CACHE_ACTIVE:-}" == "1" ]]; then
+		_HRW_TERM_PROBE_REMOTE_KEY="$cache_key"
+		_HRW_TERM_PROBE_REMOTE_RC="$rc"
+		_HRW_TERM_PROBE_REMOTE_OUT="$_HRW_REMOTE_BRANCH_OUT"
+	fi
+	return "$rc"
+}
+
 # GH#35629: own squash merges need exact PR-head proof, not ancestry against
 # the default tip. Keep this separate from the stricter PR-less contract.
 # A finalized guarded receipt binds delivery to this session and attempt window.
@@ -182,7 +261,8 @@ _hrw_merged_terminal_complete() {
 	[[ -n "$branch" && "$head" =~ ^[0-9a-f]{40}$ && -z "$dirty" ]] || return 1
 	# A clean checkout at the delivered head cannot hide newer remote-only work.
 	local remote_branch=""
-	remote_branch=$(git -C "$work_dir" ls-remote origin "refs/heads/${branch}" 2>/dev/null) || return 1
+	_hrw_fetch_remote_branch_ref "$work_dir" "$branch" || return 1
+	remote_branch="$_HRW_REMOTE_BRANCH_OUT"
 	[[ -z "$remote_branch" || "${remote_branch%%[[:space:]]*}" == "$head" ]] || return 1
 	context="${mode}|${session_key}|${repo_slug}|${issue_number}|${AIDEVOPS_ATTEMPT_ID}|${AIDEVOPS_ATTEMPT_STARTED_AT}|${runtime_session}|${work_dir}|${branch}|${head}"
 	# Reuse only in-process proof for the identical attempt and clean head. A
@@ -190,7 +270,7 @@ _hrw_merged_terminal_complete() {
 	[[ "$context" == "${_HRW_OWN_MERGED_VERIFIED_CONTEXT:-}" ]] && return 0
 	started="${AIDEVOPS_ATTEMPT_STARTED_AT:0:10}"
 	local issue_json handoff pr_number pr_json receipt
-	_hrw_gh_api_read "repos/${repo_slug}/issues/${issue_number}" || return 1
+	_hrw_fetch_terminal_issue_json "$repo_slug" "$issue_number" || return 1
 	issue_json="$_HRW_GH_READ_OUT"
 	jq -e --arg closed closed --arg completed completed \
 		'.state == $closed and .state_reason == $completed and .pull_request == null' \
@@ -263,11 +343,19 @@ _hrw_task_worktree_status() {
 _hrw_terminal_objective_complete() {
 	local session_key="$1"
 	local work_dir="$2"
-	_hrw_own_merged_terminal_complete "$session_key" "$work_dir" && return 0
-	_hrw_continued_merged_terminal_complete "$session_key" "$work_dir" && return 0
-	_hrw_pr_less_terminal_complete "$session_key" "$work_dir" \
-		"$(_hrw_issue_number_for_session "$session_key")" "${DISPATCH_REPO_SLUG:-}" && return 0
-	return 1
+	local rc=1 probe_cache_owner=0
+	if [[ -z "${_HRW_TERM_PROBE_CACHE_ACTIVE:-}" ]]; then
+		_hrw_terminal_probe_cache_begin
+		probe_cache_owner=1
+	fi
+	if _hrw_own_merged_terminal_complete "$session_key" "$work_dir" ||
+		_hrw_continued_merged_terminal_complete "$session_key" "$work_dir" ||
+		_hrw_pr_less_terminal_complete "$session_key" "$work_dir" \
+			"$(_hrw_issue_number_for_session "$session_key")" "${DISPATCH_REPO_SLUG:-}"; then
+		rc=0
+	fi
+	[[ "$probe_cache_owner" -eq 1 ]] && _hrw_terminal_probe_cache_end
+	return "$rc"
 }
 
 # PR-less objectives with a trusted terminal contract: explicit data-only work,
@@ -309,7 +397,7 @@ _hrw_pr_less_terminal_complete() {
 	local issue_json=""
 	_HRW_SCOPED_DELIVERY_RECEIPT=""
 	_HRW_PR_LESS_REJECTION="issue_evidence_unavailable"
-	if ! _hrw_gh_api_read "repos/${repo_slug}/issues/${issue_number}"; then
+	if ! _hrw_fetch_terminal_issue_json "$repo_slug" "$issue_number"; then
 		[[ -z "${_HRW_VERIFICATION_DEFERRED:-}" ]] || _HRW_PR_LESS_REJECTION="issue_evidence_deferred"
 		return 1
 	fi

@@ -58,7 +58,7 @@ assert_var_flagged() {
 	local _output
 
 	_output=$(AIDEVOPS_EMPTY_COMPARE_SKIP="" bash "$SCANNER" scan "$_dir" 2>/dev/null || true)
-	if printf '%s\n' "$_output" | grep -q "	${_var}$"; then
+	if grep -q "	${_var}$" <<<"$_output"; then
 		printf '[PASS] %s (var=%s flagged)\n' "$_label" "$_var"
 		PASS=$((PASS + 1))
 	else
@@ -76,8 +76,8 @@ assert_var_not_flagged() {
 	local _output
 
 	_output=$(AIDEVOPS_EMPTY_COMPARE_SKIP="" bash "$SCANNER" scan "$_dir" 2>/dev/null || true)
-	if printf '%s\n' "$_output" | grep -qv "	${_var}$" 2>/dev/null || [ -z "$_output" ]; then
-		if ! printf '%s\n' "$_output" | grep -q "	${_var}$"; then
+	if grep -qv "	${_var}$" 2>/dev/null <<<"$_output" || [ -z "$_output" ]; then
+		if ! grep -q "	${_var}$" <<<"$_output"; then
 			printf '[PASS] %s (var=%s not flagged)\n' "$_label" "$_var"
 			PASS=$((PASS + 1))
 			return 0

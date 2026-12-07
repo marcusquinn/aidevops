@@ -207,7 +207,7 @@ export AIDEVOPS_SEQUENTIAL_PHASE_AUTOFILE=0
 auto_file_next_phase "123" "owner/repo"
 log_content=""
 [[ -f "$LOGFILE" ]] && log_content=$(cat "$LOGFILE")
-if ! printf '%s' "$log_content" | grep -q "Checking child"; then
+if ! grep -q "Checking child" <<<"$log_content"; then
 	pass "Feature flag off: no-op (no checking log)"
 else
 	fail "Feature flag off: should not have attempted checking"
@@ -222,11 +222,11 @@ child_body=$(_build_phase_child_body "100" "Parent Title" "2" "Update dispatch" 
 
 # Check for required heading signals (t2417: need 5+)
 heading_count=0
-printf '%s' "$child_body" | grep -q '^## What' && heading_count=$((heading_count + 1))
-printf '%s' "$child_body" | grep -q '^## Why' && heading_count=$((heading_count + 1))
-printf '%s' "$child_body" | grep -q '^## How' && heading_count=$((heading_count + 1))
-printf '%s' "$child_body" | grep -q '^## Acceptance' && heading_count=$((heading_count + 1))
-printf '%s' "$child_body" | grep -q '^## Session Origin' && heading_count=$((heading_count + 1))
+grep -q '^## What' <<<"$child_body" && heading_count=$((heading_count + 1))
+grep -q '^## Why' <<<"$child_body" && heading_count=$((heading_count + 1))
+grep -q '^## How' <<<"$child_body" && heading_count=$((heading_count + 1))
+grep -q '^## Acceptance' <<<"$child_body" && heading_count=$((heading_count + 1))
+grep -q '^## Session Origin' <<<"$child_body" && heading_count=$((heading_count + 1))
 
 if [[ "$heading_count" -ge 5 ]]; then
 	pass "Phase child body has ${heading_count} heading signals (>=5 required)"
@@ -235,14 +235,14 @@ else
 fi
 
 # Check for parent reference
-if printf '%s' "$child_body" | grep -q 'Ref #100'; then
+if grep -q 'Ref #100' <<<"$child_body"; then
 	pass "Phase child body contains 'Ref #100' parent reference"
 else
 	fail "Phase child body missing 'Ref #100' parent reference"
 fi
 
 # Check for generator marker
-if printf '%s' "$child_body" | grep -q 'aidevops:generator=phase-autofile parent=100 phase=2'; then
+if grep -q 'aidevops:generator=phase-autofile parent=100 phase=2' <<<"$child_body"; then
 	pass "Phase child body contains generator marker"
 else
 	fail "Phase child body missing generator marker"
@@ -745,7 +745,7 @@ else
 	fail "Closed parent should not create a phase child"
 fi
 
-if printf '%s' "$closed_parent_log" | grep -q "Parent #500: state is 'closed', not open — skip auto-file"; then
+if grep -q "Parent #500: state is 'closed', not open — skip auto-file" <<<"$closed_parent_log"; then
 	pass "Closed parent skip reason is logged"
 else
 	fail "Closed parent skip log missing" "Log: ${closed_parent_log}"
@@ -771,7 +771,7 @@ else
 	fail "Open parent should create a phase child" "created=${open_parent_created_count}"
 fi
 
-if printf '%s' "$open_parent_log" | grep -q "Filing Phase 2 ('Second phase') for parent #500"; then
+if grep -q "Filing Phase 2 ('Second phase') for parent #500" <<<"$open_parent_log"; then
 	pass "Open parent follows existing filing path"
 else
 	fail "Open parent filing log missing" "Log: ${open_parent_log}"
@@ -796,7 +796,7 @@ else
 	fail "no-auto-dispatch parent should not create a phase child"
 fi
 
-if printf '%s' "$no_auto_log" | grep -q "Parent #500: carries no-auto-dispatch, skip auto-file"; then
+if grep -q "Parent #500: carries no-auto-dispatch, skip auto-file" <<<"$no_auto_log"; then
 	pass "no-auto-dispatch skip reason is logged"
 else
 	fail "no-auto-dispatch skip log missing" "Log: ${no_auto_log}"

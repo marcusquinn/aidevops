@@ -170,8 +170,8 @@ test_full_loop_reset_uses_base10() {
 	local helper="$FULL_LOOP_REBASE_LIB"
 	[[ ! -f "$helper" ]] && { print_result "full-loop: uses base-10" 1 "helper missing"; return 0; }
 	# The reset comparison should use 10# for octal safety
-	if grep -A5 'Auto-resetting' "$helper" | grep -q '10#' || \
-	   grep -B5 'Auto-resetting' "$helper" | grep -q '10#'; then
+	if grep -q '10#' < <(grep -A5 'Auto-resetting' "$helper") || \
+	   grep -q '10#' < <(grep -B5 'Auto-resetting' "$helper"); then
 		print_result "full-loop: counter reset uses base-10 comparison" 0
 	else
 		print_result "full-loop: counter reset uses base-10 comparison" 1 \

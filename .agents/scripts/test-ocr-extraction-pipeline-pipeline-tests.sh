@@ -50,7 +50,7 @@ test_pipeline_classify() {
 		create_invoice_text "$text_file"
 		local output
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" classify "$text_file")" || true
-		if echo "$output" | grep -q '"purchase_invoice"'; then
+		if grep -q '"purchase_invoice"' <<<"$output"; then
 			log_test "PASS" "${group}/invoice-text"
 		else
 			log_test "FAIL" "${group}/invoice-text" "Expected purchase_invoice, got: ${output}"
@@ -63,7 +63,7 @@ test_pipeline_classify() {
 		create_receipt_text "$text_file"
 		local output
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" classify "$text_file")" || true
-		if echo "$output" | grep -q '"expense_receipt"'; then
+		if grep -q '"expense_receipt"' <<<"$output"; then
 			log_test "PASS" "${group}/receipt-text"
 		else
 			log_test "FAIL" "${group}/receipt-text" "Expected expense_receipt, got: ${output}"
@@ -76,7 +76,7 @@ test_pipeline_classify() {
 		create_credit_note_text "$text_file"
 		local output
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" classify "$text_file")" || true
-		if echo "$output" | grep -q '"credit_note"'; then
+		if grep -q '"credit_note"' <<<"$output"; then
 			log_test "PASS" "${group}/credit-note-text"
 		else
 			log_test "FAIL" "${group}/credit-note-text" "Expected credit_note, got: ${output}"
@@ -89,7 +89,7 @@ test_pipeline_classify() {
 		create_ambiguous_text "$text_file"
 		local output
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" classify "$text_file")" || true
-		if echo "$output" | grep -q '"purchase_invoice"'; then
+		if grep -q '"purchase_invoice"' <<<"$output"; then
 			log_test "PASS" "${group}/ambiguous-text"
 		else
 			log_test "FAIL" "${group}/ambiguous-text" "Expected purchase_invoice (default), got: ${output}"
@@ -100,7 +100,7 @@ test_pipeline_classify() {
 	if should_run "${group}/inline-string"; then
 		local output
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" classify "Invoice No: 12345 Due Date: 2025-01-15 Payment Terms: Net 30")" || true
-		if echo "$output" | grep -q '"purchase_invoice"'; then
+		if grep -q '"purchase_invoice"' <<<"$output"; then
 			log_test "PASS" "${group}/inline-string"
 		else
 			log_test "FAIL" "${group}/inline-string" "Expected purchase_invoice, got: ${output}"
@@ -113,7 +113,7 @@ test_pipeline_classify() {
 		create_invoice_text "$text_file"
 		local output
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" classify "$text_file")" || true
-		if echo "$output" | grep -q '"scores"'; then
+		if grep -q '"scores"' <<<"$output"; then
 			log_test "PASS" "${group}/scores-output"
 		else
 			log_test "FAIL" "${group}/scores-output" "Expected scores in output, got: ${output}"
@@ -138,7 +138,7 @@ _test_pipeline_validate_doc_types() {
 		local output
 		local exit_code=0
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" validate "$json_file" --type purchase_invoice 2>/dev/null)" || exit_code=$?
-		if [[ "$exit_code" -eq 0 ]] && echo "$output" | grep -q '"vat_check": "pass"'; then
+		if [[ "$exit_code" -eq 0 ]] && grep -q '"vat_check": "pass"' <<<"$output"; then
 			log_test "PASS" "${group}/valid-purchase-invoice"
 		else
 			log_test "FAIL" "${group}/valid-purchase-invoice" "exit=${exit_code}, output: ${output:0:200}"
@@ -152,7 +152,7 @@ _test_pipeline_validate_doc_types() {
 		local output
 		local exit_code=0
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" validate "$json_file" --type expense_receipt 2>/dev/null)" || exit_code=$?
-		if [[ "$exit_code" -eq 0 ]] && echo "$output" | grep -q '"extraction_status"'; then
+		if [[ "$exit_code" -eq 0 ]] && grep -q '"extraction_status"' <<<"$output"; then
 			log_test "PASS" "${group}/valid-expense-receipt"
 		else
 			log_test "FAIL" "${group}/valid-expense-receipt" "exit=${exit_code}, output: ${output:0:200}"
@@ -166,7 +166,7 @@ _test_pipeline_validate_doc_types() {
 		local output
 		local exit_code=0
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" validate "$json_file" --type credit_note 2>/dev/null)" || exit_code=$?
-		if [[ "$exit_code" -eq 0 ]] && echo "$output" | grep -q '"extraction_status"'; then
+		if [[ "$exit_code" -eq 0 ]] && grep -q '"extraction_status"' <<<"$output"; then
 			log_test "PASS" "${group}/valid-credit-note"
 		else
 			log_test "FAIL" "${group}/valid-credit-note" "exit=${exit_code}, output: ${output:0:200}"
@@ -180,7 +180,7 @@ _test_pipeline_validate_doc_types() {
 		local output
 		local exit_code=0
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" validate "$json_file" --type purchase_invoice 2>/dev/null)" || exit_code=$?
-		if echo "$output" | grep -q '"vat_check": "fail"'; then
+		if grep -q '"vat_check": "fail"' <<<"$output"; then
 			log_test "PASS" "${group}/vat-mismatch"
 		else
 			log_test "FAIL" "${group}/vat-mismatch" "Expected vat_check=fail, got: ${output:0:200}"
@@ -194,7 +194,7 @@ _test_pipeline_validate_doc_types() {
 		local output
 		local exit_code=0
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" validate "$json_file" --type purchase_invoice 2>/dev/null)" || exit_code=$?
-		if echo "$output" | grep -q '"requires_review": true'; then
+		if grep -q '"requires_review": true' <<<"$output"; then
 			log_test "PASS" "${group}/missing-fields"
 		else
 			log_test "FAIL" "${group}/missing-fields" "Expected requires_review=true, got: ${output:0:200}"
@@ -215,7 +215,7 @@ _test_pipeline_validate_vat_currency() {
 		local output
 		local exit_code=0
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" validate "$json_file" --type purchase_invoice 2>/dev/null)" || exit_code=$?
-		if echo "$output" | grep -q "no supplier VAT number"; then
+		if grep -q "no supplier VAT number" <<<"$output"; then
 			log_test "PASS" "${group}/vat-no-supplier-number"
 		else
 			log_test "FAIL" "${group}/vat-no-supplier-number" "Expected VAT warning, got: ${output:0:200}"
@@ -229,7 +229,7 @@ _test_pipeline_validate_vat_currency() {
 		local output
 		local exit_code=0
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" validate "$json_file" --type purchase_invoice 2>/dev/null)" || exit_code=$?
-		if echo "$output" | grep -q "unusual VAT rate"; then
+		if grep -q "unusual VAT rate" <<<"$output"; then
 			log_test "PASS" "${group}/unusual-vat-rate"
 		else
 			log_test "FAIL" "${group}/unusual-vat-rate" "Expected unusual VAT rate warning, got: ${output:0:200}"
@@ -244,7 +244,7 @@ _test_pipeline_validate_vat_currency() {
 		local exit_code=0
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" validate "$json_file" --type purchase_invoice 2>/dev/null)" || exit_code=$?
 		# Exit 0 = clean, exit 2 = needs_review (acceptable for zero-rated with optional fields empty)
-		if [[ "$exit_code" -le 2 ]] && echo "$output" | grep -q '"vat_check": "pass"'; then
+		if [[ "$exit_code" -le 2 ]] && grep -q '"vat_check": "pass"' <<<"$output"; then
 			log_test "PASS" "${group}/zero-rated"
 		else
 			log_test "FAIL" "${group}/zero-rated" "exit=${exit_code}, output: ${output:0:200}"
@@ -258,7 +258,7 @@ _test_pipeline_validate_vat_currency() {
 		local output
 		local exit_code=0
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" validate "$json_file" --type purchase_invoice 2>/dev/null)" || exit_code=$?
-		if echo "$output" | grep -q '"currency_detected": "EUR"'; then
+		if grep -q '"currency_detected": "EUR"' <<<"$output"; then
 			log_test "PASS" "${group}/multi-currency"
 		else
 			log_test "FAIL" "${group}/multi-currency" "Expected EUR currency, got: ${output:0:200}"
@@ -272,7 +272,7 @@ _test_pipeline_validate_vat_currency() {
 		local output
 		local exit_code=0
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" validate "$json_file" --type expense_receipt 2>/dev/null)" || exit_code=$?
-		if echo "$output" | grep -q '"currency_detected": "USD"'; then
+		if grep -q '"currency_detected": "USD"' <<<"$output"; then
 			log_test "PASS" "${group}/usd-receipt"
 		else
 			log_test "FAIL" "${group}/usd-receipt" "Expected USD currency, got: ${output:0:200}"
@@ -293,7 +293,7 @@ _test_pipeline_validate_formats() {
 		local output
 		local exit_code=0
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" validate "$json_file" 2>/dev/null)" || exit_code=$?
-		if echo "$output" | grep -q '"vat_check": "pass"'; then
+		if grep -q '"vat_check": "pass"' <<<"$output"; then
 			log_test "PASS" "${group}/wrapped-format"
 		else
 			log_test "FAIL" "${group}/wrapped-format" "exit=${exit_code}, output: ${output:0:200}"
@@ -307,7 +307,7 @@ _test_pipeline_validate_formats() {
 		local output
 		local exit_code=0
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" validate "$json_file" --type purchase_invoice 2>/dev/null)" || exit_code=$?
-		if echo "$output" | grep -q '"date_valid": true'; then
+		if grep -q '"date_valid": true' <<<"$output"; then
 			log_test "PASS" "${group}/date-normalisation"
 		else
 			log_test "FAIL" "${group}/date-normalisation" "Expected date_valid=true after normalisation, got: ${output:0:200}"
@@ -322,7 +322,7 @@ _test_pipeline_validate_formats() {
 		local exit_code=0
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" validate "$json_file" --type purchase_invoice 2>/dev/null)" || exit_code=$?
 		# US date 12/15/2025 should be normalised (either DD/MM or MM/DD interpretation)
-		if echo "$output" | grep -q '"date_valid"'; then
+		if grep -q '"date_valid"' <<<"$output"; then
 			log_test "PASS" "${group}/us-date-format"
 		else
 			log_test "FAIL" "${group}/us-date-format" "Expected date_valid field, got: ${output:0:200}"
@@ -336,7 +336,7 @@ _test_pipeline_validate_formats() {
 		local output
 		local exit_code=0
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" validate "$json_file" --type purchase_invoice 2>/dev/null)" || exit_code=$?
-		if echo "$output" | grep -q "not a valid ISO 4217"; then
+		if grep -q "not a valid ISO 4217" <<<"$output"; then
 			log_test "PASS" "${group}/invalid-currency"
 		else
 			log_test "FAIL" "${group}/invalid-currency" "Expected currency warning, got: ${output:0:200}"
@@ -350,7 +350,7 @@ _test_pipeline_validate_formats() {
 		local output
 		local exit_code=0
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" validate "$json_file" --type purchase_invoice 2>/dev/null)" || exit_code=$?
-		if echo "$output" | grep -q "Line items VAT sum"; then
+		if grep -q "Line items VAT sum" <<<"$output"; then
 			log_test "PASS" "${group}/line-vat-mismatch"
 		else
 			log_test "FAIL" "${group}/line-vat-mismatch" "Expected line VAT mismatch warning, got: ${output:0:200}"
@@ -371,7 +371,7 @@ _test_pipeline_validate_error_paths() {
 		local output
 		local exit_code=0
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" validate "$json_file" --type expense_receipt 2>/dev/null)" || exit_code=$?
-		if echo "$output" | grep -q '"extraction_status"'; then
+		if grep -q '"extraction_status"' <<<"$output"; then
 			log_test "PASS" "${group}/receipt-no-vat"
 		else
 			log_test "FAIL" "${group}/receipt-no-vat" "exit=${exit_code}, output: ${output:0:200}"
@@ -385,7 +385,7 @@ _test_pipeline_validate_error_paths() {
 		local output
 		local exit_code=0
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" validate "$json_file" --type purchase_invoice 2>/dev/null)" || exit_code=$?
-		if echo "$output" | grep -q '"extraction_status"'; then
+		if grep -q '"extraction_status"' <<<"$output"; then
 			log_test "PASS" "${group}/large-invoice"
 		else
 			log_test "FAIL" "${group}/large-invoice" "exit=${exit_code}, output: ${output:0:200}"
@@ -400,7 +400,7 @@ _test_pipeline_validate_error_paths() {
 		local exit_code=0
 		# No --type flag, should auto-detect from document_type field
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" validate "$json_file" 2>/dev/null)" || exit_code=$?
-		if echo "$output" | grep -q '"document_type": "expense_receipt"'; then
+		if grep -q '"document_type": "expense_receipt"' <<<"$output"; then
 			log_test "PASS" "${group}/auto-detect-type"
 		else
 			log_test "FAIL" "${group}/auto-detect-type" "Expected auto-detected expense_receipt, got: ${output:0:200}"
@@ -454,7 +454,7 @@ _test_pipeline_categorise_common() {
 	if should_run "${group}/fuel-vendor"; then
 		local output
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" categorise "Shell" "diesel fuel" 2>/dev/null)" || true
-		if echo "$output" | grep -q '"7401"'; then
+		if grep -q '"7401"' <<<"$output"; then
 			log_test "PASS" "${group}/fuel-vendor"
 		else
 			log_test "FAIL" "${group}/fuel-vendor" "Expected 7401, got: ${output}"
@@ -465,7 +465,7 @@ _test_pipeline_categorise_common() {
 	if should_run "${group}/office-supplies"; then
 		local output
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" categorise "Amazon" "printer paper" 2>/dev/null)" || true
-		if echo "$output" | grep -q '"7504"'; then
+		if grep -q '"7504"' <<<"$output"; then
 			log_test "PASS" "${group}/office-supplies"
 		else
 			log_test "FAIL" "${group}/office-supplies" "Expected 7504, got: ${output}"
@@ -476,7 +476,7 @@ _test_pipeline_categorise_common() {
 	if should_run "${group}/restaurant"; then
 		local output
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" categorise "Costa Coffee" "lunch" 2>/dev/null)" || true
-		if echo "$output" | grep -q '"7402"'; then
+		if grep -q '"7402"' <<<"$output"; then
 			log_test "PASS" "${group}/restaurant"
 		else
 			log_test "FAIL" "${group}/restaurant" "Expected 7402, got: ${output}"
@@ -487,7 +487,7 @@ _test_pipeline_categorise_common() {
 	if should_run "${group}/software"; then
 		local output
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" categorise "Adobe" "Creative Cloud subscription" 2>/dev/null)" || true
-		if echo "$output" | grep -q '"7404"'; then
+		if grep -q '"7404"' <<<"$output"; then
 			log_test "PASS" "${group}/software"
 		else
 			log_test "FAIL" "${group}/software" "Expected 7404, got: ${output}"
@@ -498,7 +498,7 @@ _test_pipeline_categorise_common() {
 	if should_run "${group}/travel"; then
 		local output
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" categorise "Uber" "taxi ride" 2>/dev/null)" || true
-		if echo "$output" | grep -q '"7400"'; then
+		if grep -q '"7400"' <<<"$output"; then
 			log_test "PASS" "${group}/travel"
 		else
 			log_test "FAIL" "${group}/travel" "Expected 7400, got: ${output}"
@@ -509,7 +509,7 @@ _test_pipeline_categorise_common() {
 	if should_run "${group}/postage"; then
 		local output
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" categorise "Royal Mail" "parcel delivery" 2>/dev/null)" || true
-		if echo "$output" | grep -q '"7501"'; then
+		if grep -q '"7501"' <<<"$output"; then
 			log_test "PASS" "${group}/postage"
 		else
 			log_test "FAIL" "${group}/postage" "Expected 7501, got: ${output}"
@@ -527,7 +527,7 @@ _test_pipeline_categorise_extended() {
 	if should_run "${group}/telephone"; then
 		local output
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" categorise "Vodafone" "mobile contract" 2>/dev/null)" || true
-		if echo "$output" | grep -q '"7502"'; then
+		if grep -q '"7502"' <<<"$output"; then
 			log_test "PASS" "${group}/telephone"
 		else
 			log_test "FAIL" "${group}/telephone" "Expected 7502, got: ${output}"
@@ -538,7 +538,7 @@ _test_pipeline_categorise_extended() {
 	if should_run "${group}/advertising"; then
 		local output
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" categorise "Google Ads" "PPC campaign" 2>/dev/null)" || true
-		if echo "$output" | grep -q '"6201"'; then
+		if grep -q '"6201"' <<<"$output"; then
 			log_test "PASS" "${group}/advertising"
 		else
 			log_test "FAIL" "${group}/advertising" "Expected 6201, got: ${output}"
@@ -549,7 +549,7 @@ _test_pipeline_categorise_extended() {
 	if should_run "${group}/professional-fees"; then
 		local output
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" categorise "Smith & Jones Solicitors" "legal advice" 2>/dev/null)" || true
-		if echo "$output" | grep -q '"7600"'; then
+		if grep -q '"7600"' <<<"$output"; then
 			log_test "PASS" "${group}/professional-fees"
 		else
 			log_test "FAIL" "${group}/professional-fees" "Expected 7600, got: ${output}"
@@ -560,7 +560,7 @@ _test_pipeline_categorise_extended() {
 	if should_run "${group}/unknown-vendor"; then
 		local output
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" categorise "XYZ Unknown Corp" "miscellaneous" 2>/dev/null)" || true
-		if echo "$output" | grep -q '"5000"'; then
+		if grep -q '"5000"' <<<"$output"; then
 			log_test "PASS" "${group}/unknown-vendor"
 		else
 			log_test "FAIL" "${group}/unknown-vendor" "Expected 5000 (default), got: ${output}"
@@ -571,7 +571,7 @@ _test_pipeline_categorise_extended() {
 	if should_run "${group}/hotel"; then
 		local output
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" categorise "Hilton Hotel" "overnight stay" 2>/dev/null)" || true
-		if echo "$output" | grep -q '"7403"'; then
+		if grep -q '"7403"' <<<"$output"; then
 			log_test "PASS" "${group}/hotel"
 		else
 			log_test "FAIL" "${group}/hotel" "Expected 7403, got: ${output}"
@@ -582,7 +582,7 @@ _test_pipeline_categorise_extended() {
 	if should_run "${group}/repairs"; then
 		local output
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" categorise "Local Plumber" "boiler repair" 2>/dev/null)" || true
-		if echo "$output" | grep -q '"7300"'; then
+		if grep -q '"7300"' <<<"$output"; then
 			log_test "PASS" "${group}/repairs"
 		else
 			log_test "FAIL" "${group}/repairs" "Expected 7300, got: ${output}"
@@ -703,7 +703,7 @@ test_pipeline_nominal_auto_assign() {
 FIXTURE
 		local output
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" validate "$json_file" --type purchase_invoice 2>/dev/null)" || true
-		if echo "$output" | grep -q '"nominal_code"'; then
+		if grep -q '"nominal_code"' <<<"$output"; then
 			log_test "PASS" "${group}/auto-assign"
 		else
 			log_test "FAIL" "${group}/auto-assign" "Expected nominal_code to be auto-assigned, got: ${output:0:300}"
@@ -879,7 +879,7 @@ test_pipeline_cli() {
 		local output
 		local exit_code=0
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" 2>/dev/null)" || exit_code=$?
-		if [[ "$exit_code" -eq 0 ]] && echo "$output" | grep -q "Usage"; then
+		if [[ "$exit_code" -eq 0 ]] && grep -q "Usage" <<<"$output"; then
 			log_test "PASS" "${group}/no-args"
 		else
 			log_test "FAIL" "${group}/no-args" "exit=${exit_code}, output: ${output:0:100}"
@@ -935,7 +935,7 @@ test_pipeline_cli() {
 		local output
 		local exit_code=0
 		output="$("$PYTHON_CMD" "$PIPELINE_PY" categorize "Shell" "fuel" 2>/dev/null)" || exit_code=$?
-		if [[ "$exit_code" -eq 0 ]] && echo "$output" | grep -q '"7401"'; then
+		if [[ "$exit_code" -eq 0 ]] && grep -q '"7401"' <<<"$output"; then
 			log_test "PASS" "${group}/categorize-alias"
 		else
 			log_test "FAIL" "${group}/categorize-alias" "exit=${exit_code}, output: ${output:0:100}"

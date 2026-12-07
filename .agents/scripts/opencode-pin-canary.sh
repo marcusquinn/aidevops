@@ -115,7 +115,7 @@ resolve_installed_opencode_binary() {
 		has_avx2=0
 		suffixes=("$suffix_baseline" "")
 	fi
-	if ldd --version 2>&1 | grep -qi musl; then
+	if grep -qi musl < <(ldd --version 2>&1); then
 		if [[ "$package_arch" == "x64" ]]; then
 			if [[ "$has_avx2" -eq 1 ]]; then
 				suffixes=("$suffix_musl" "$suffix_baseline_musl" "" "$suffix_baseline")

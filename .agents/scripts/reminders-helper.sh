@@ -64,7 +64,7 @@ macos_check_ready() {
 	fi
 	local status
 	status="$("$REMINDCTL_BIN" status 2>&1)" || true
-	if echo "$status" | grep -qi "denied\|not determined"; then
+	if grep -qi "denied\|not determined" <<<"$status"; then
 		print_error "Reminders access not granted."
 		print_info "Run: remindctl authorize"
 		print_info "Then: System Settings > Privacy & Security > Reminders > enable your terminal app"
@@ -100,7 +100,7 @@ macos_setup() {
 
 	local status
 	status="$("$REMINDCTL_BIN" status 2>&1)" || true
-	if echo "$status" | grep -qi "authorized"; then
+	if grep -qi "authorized" <<<"$status"; then
 		print_success "Reminders access: authorized"
 	else
 		print_warning "Reminders access: not yet authorized"

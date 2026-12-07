@@ -167,8 +167,8 @@ _consolidate_execute_merges() {
 	while IFS='|' read -r id1 id2 _type _content1 _content2 created1 created2; do
 		[[ -z "$id1" ]] && continue
 		# Skip if either side was already removed by an earlier iteration
-		printf '%s\n' "$removed_set" | grep -qxF "$id1" && continue
-		printf '%s\n' "$removed_set" | grep -qxF "$id2" && continue
+		grep -qxF "$id1" <<<"$removed_set" && continue
+		grep -qxF "$id2" <<<"$removed_set" && continue
 		_consolidate_merge_pair "$id1" "$id2" "$created1" "$created2"
 		consolidated=$((consolidated + 1))
 		# Record the deleted (older) ID so subsequent pairs skip it

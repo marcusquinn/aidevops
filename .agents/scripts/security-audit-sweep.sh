@@ -217,7 +217,7 @@ _display_ai_deps() {
 		echo "$ai_deps" | while IFS= read -r dep; do
 			echo -e "    - $dep"
 		done
-		if echo "$ai_deps" | grep -q '@stackone/defender'; then
+		if grep -q '@stackone/defender' <<<"$ai_deps"; then
 			echo -e "${GREEN}  @stackone/defender already integrated${NC}"
 		else
 			echo -e "${YELLOW}  RECOMMEND: Add @stackone/defender for prompt injection defense${NC}"
@@ -532,7 +532,7 @@ cmd_ai_deps() {
 				echo "  - $dep"
 			done
 
-			if ! echo "$ai_deps" | grep -q '@stackone/defender'; then
+			if ! grep -q '@stackone/defender' <<<"$ai_deps"; then
 				echo -e "  ${YELLOW}-> Recommend: @stackone/defender${NC}"
 			fi
 			echo ""

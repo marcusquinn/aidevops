@@ -244,7 +244,7 @@ test_vulnerable_issue_workflow() {
 	if [[ $rc -ne 1 ]]; then
 		failed=1
 	fi
-	if ! echo "$output" | grep -q "VULN"; then
+	if ! grep -q "VULN" <<<"$output"; then
 		failed=1
 	fi
 	print_result "vulnerable issue workflow (labeled + cancel-in-progress)" "$failed" "exit=$rc output=$output"
@@ -343,7 +343,7 @@ test_dry_run_exits_zero() {
 	if [[ $rc -ne 0 ]]; then
 		failed=1
 	fi
-	if ! echo "$output" | grep -q "VULN"; then
+	if ! grep -q "VULN" <<<"$output"; then
 		failed=1
 	fi
 	print_result "dry-run mode: lists VULN but exits 0" "$failed" "exit=$rc output=$output"
@@ -380,7 +380,7 @@ test_real_nmr_hold_workflow() {
 	if [[ $rc -ne 0 ]]; then
 		failed=1
 	fi
-	if echo "$output" | grep -q "VULN"; then
+	if grep -q "VULN" <<<"$output"; then
 		failed=1
 	fi
 	print_result "real: nmr-hold-comment.yml avoids cancellation cascade" "$failed" "exit=$rc"

@@ -118,7 +118,7 @@ load_config() {
 
 	# Default to local URL if self-hosted, otherwise cloud
 	if [[ -z "${WATERCRAWL_API_URL:-}" ]]; then
-		if [[ -d "${WATERCRAWL_DIR:-}" ]] && docker ps -q -f name=watercrawl 2>/dev/null | grep -q .; then
+		if [[ -d "${WATERCRAWL_DIR:-}" ]] && grep -q . < <(docker ps -q -f name=watercrawl 2>/dev/null); then
 			WATERCRAWL_API_URL="$WATERCRAWL_LOCAL_URL"
 		else
 			WATERCRAWL_API_URL="$WATERCRAWL_CLOUD_URL"
@@ -516,7 +516,7 @@ check_status() {
 
 		if check_docker 2>/dev/null; then
 			cd "$WATERCRAWL_DIR/docker" 2>/dev/null || true
-			if docker compose ps 2>/dev/null | grep -q "Up"; then
+			if grep -q "Up" < <(docker compose ps 2>/dev/null); then
 				print_success "Docker: Running"
 				docker compose ps 2>/dev/null | grep -E "NAME|watercrawl" || true
 			else

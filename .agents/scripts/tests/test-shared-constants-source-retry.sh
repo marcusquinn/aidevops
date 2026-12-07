@@ -56,9 +56,9 @@ test_retry_helper_has_bounded_attempts() {
 		in_helper { print }
 		in_helper && /^[[:space:]]*}/ { exit }
 	' "$SHARED_CONSTANTS")
-	if printf '%s' "$snippet" | grep -qF 'AIDEVOPS_SHARED_SOURCE_ATTEMPTS' && \
-		printf '%s' "$snippet" | grep -qF 'shared module missing after' && \
-		printf '%s' "$snippet" | grep -qE '^[[:space:]]*return 1'; then
+	if grep -qF 'AIDEVOPS_SHARED_SOURCE_ATTEMPTS' <<<"$snippet" && \
+		grep -qF 'shared module missing after' <<<"$snippet" && \
+		grep -qE '^[[:space:]]*return 1' <<<"$snippet"; then
 		print_result "shared source retry is bounded and reports persistent corruption" 0
 		return 0
 	fi

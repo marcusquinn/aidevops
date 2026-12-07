@@ -320,7 +320,7 @@ verified_install() {
 	fi
 
 	# Basic content safety check: reject binary content
-	if file "$tmp_script" 2>/dev/null | grep -qv 'text'; then
+	if grep -qv 'text' < <(file "$tmp_script" 2>/dev/null); then
 		print_error "Downloaded $description script appears to be binary, not a shell script"
 		return 1
 	fi

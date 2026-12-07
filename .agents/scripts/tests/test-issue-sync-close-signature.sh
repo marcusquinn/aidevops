@@ -63,7 +63,7 @@ source "$HELPER_PATH"
 # --- Single-assertion helper (de-duplicates output formatting) --------------
 check_marker() {
 	local label="$1" body="$2"
-	if echo "$body" | grep -q '<!-- aidevops:sig -->'; then
+	if grep -q '<!-- aidevops:sig -->' <<<"$body"; then
 		PASS=$((PASS + 1))
 		echo "PASS: $label"
 	else
@@ -164,7 +164,7 @@ check_marker "_reopen_comment: missing args still signs (fail-open)" "$out"
 # Verify the body text is preserved alongside the footer — guards against a
 # regression that swaps the body for the footer rather than appending.
 out=$(_reopen_comment "owner/repo" "100")
-if echo "$out" | grep -q "Reopened: TODO.md still has this as"; then
+if grep -q "Reopened: TODO.md still has this as" <<<"$out"; then
 	PASS=$((PASS + 1))
 	echo "PASS: _reopen_comment: body text preserved alongside signature"
 else

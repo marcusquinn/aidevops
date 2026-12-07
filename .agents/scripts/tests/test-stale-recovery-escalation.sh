@@ -310,7 +310,7 @@ run_recover() {
 
 run_recover 0 ""
 
-if echo "$output" | grep -q "STALE_RECOVERED"; then
+if grep -q "STALE_RECOVERED" <<<"$output"; then
 	print_result "Tick 1 (0 prior ticks): STALE_RECOVERED emitted, not escalated" 0
 else
 	print_result "Tick 1 (0 prior ticks): STALE_RECOVERED emitted, not escalated" 1 "(got: '$output')"
@@ -329,7 +329,7 @@ fi
 
 run_recover 1 ""
 
-if echo "$output" | grep -q "STALE_ESCALATED"; then
+if grep -q "STALE_ESCALATED" <<<"$output"; then
 	print_result "Tick 2 (1 prior tick): STALE_ESCALATED emitted" 0
 else
 	print_result "Tick 2 (1 prior tick): STALE_ESCALATED emitted" 1 "(got: '$output')"
@@ -341,14 +341,14 @@ fi
 
 run_recover 2 ""
 
-if echo "$output" | grep -q "STALE_ESCALATED"; then
+if grep -q "STALE_ESCALATED" <<<"$output"; then
 	print_result "Escalation (2 prior ticks >= threshold 2): STALE_ESCALATED emitted" 0
 else
 	print_result "Escalation (2 prior ticks >= threshold 2): STALE_ESCALATED emitted" 1 "(got: '$output')"
 fi
 
 # STALE_RECOVERED must NOT be emitted in escalation path (no re-dispatch)
-if ! echo "$output" | grep -q "STALE_RECOVERED"; then
+if ! grep -q "STALE_RECOVERED" <<<"$output"; then
 	print_result "Escalation: STALE_RECOVERED NOT emitted (no re-dispatch loop)" 0
 else
 	print_result "Escalation: STALE_RECOVERED NOT emitted (no re-dispatch loop)" 1 "(got: '$output')"
@@ -385,13 +385,13 @@ fi
 # 2 prior ticks, but open PR #42 is durable progress and must be preserved
 run_recover 2 "42|ready"
 
-if echo "$output" | grep -q "STALE_PROGRESS_PRESERVED"; then
+if grep -q "STALE_PROGRESS_PRESERVED" <<<"$output"; then
 	print_result "Open PR path preserves durable progress without stale recovery" 0
 else
 	print_result "Open PR path preserves durable progress without stale recovery" 1 "(got: '$output')"
 fi
 
-if ! echo "$output" | grep -q "STALE_ESCALATED"; then
+if ! grep -q "STALE_ESCALATED" <<<"$output"; then
 	print_result "Reset path: STALE_ESCALATED NOT emitted" 0
 else
 	print_result "Reset path: STALE_ESCALATED NOT emitted" 1 "(got: '$output')"
@@ -417,7 +417,7 @@ fi
 
 run_recover 3 ""
 
-if echo "$output" | grep -q "STALE_ESCALATED"; then
+if grep -q "STALE_ESCALATED" <<<"$output"; then
 	print_result "Above-threshold (3 prior ticks >= threshold 2): STALE_ESCALATED emitted" 0
 else
 	print_result "Above-threshold (3 prior ticks >= threshold 2): STALE_ESCALATED emitted" 1 "(got: '$output')"
@@ -428,14 +428,14 @@ fi
 # =============================================================================
 
 run_recover 0 "77|draft_checkpoint" 1
-if echo "$output" | grep -q "STALE_PR_CONTINUATION" &&
-	echo "$output" | grep -q "assignee=stale-runner" && ! grep -q "^issue edit" "$GH_CALLS_FILE"; then
+if grep -q "STALE_PR_CONTINUATION" <<<"$output" &&
+	grep -q "assignee=stale-runner" <<<"$output" && ! grep -q "^issue edit" "$GH_CALLS_FILE"; then
 	print_result "Worker draft checkpoint requests continuation without issue mutation" 0
 else
 	print_result "Worker draft checkpoint requests continuation without issue mutation" 1 "(got: '$output')"
 fi
 
-if ! echo "$output" | grep -q "STALE_DRAFT_ESCALATED\|status:blocked"; then
+if ! grep -q "STALE_DRAFT_ESCALATED\|status:blocked" <<<"$output"; then
 	print_result "Worker draft checkpoint never enters stale structural escalation" 0
 else
 	print_result "Worker draft checkpoint never enters stale structural escalation" 1 "(got: '$output')"
@@ -443,7 +443,7 @@ fi
 
 for unsafe_kind in draft_bare draft_mismatch; do
 	run_recover 0 "77|${unsafe_kind}" 1
-	if ! echo "$output" | grep -q "STALE_PR_CONTINUATION"; then
+	if ! grep -q "STALE_PR_CONTINUATION" <<<"$output"; then
 		print_result "${unsafe_kind} cannot authorize stale PR continuation" 0
 	else
 		print_result "${unsafe_kind} cannot authorize stale PR continuation" 1 "(got: '$output')"
@@ -487,7 +487,7 @@ for unsafe_kind in recovery_for_ready recovery_for_cross recovery_for_protected 
 done
 
 run_recover 0 "77|draft_ambiguous" 1
-if echo "$output" | grep -q "STALE_PR_LINKAGE_AMBIGUOUS" &&
+if grep -q "STALE_PR_LINKAGE_AMBIGUOUS" <<<"$output" &&
 	! grep -q "^issue edit" "$GH_CALLS_FILE"; then
 	print_result "Multi-issue closing linkage preserves progress without exact continuation" 0
 else
@@ -495,7 +495,7 @@ else
 fi
 
 run_recover 0 "82|multiple_linked" 1
-if echo "$output" | grep -q "STALE_PR_LINKAGE_AMBIGUOUS" &&
+if grep -q "STALE_PR_LINKAGE_AMBIGUOUS" <<<"$output" &&
 	! grep -q "^issue edit" "$GH_CALLS_FILE"; then
 	print_result "Multiple linked PRs preserve progress without selecting a continuation target" 0
 else
@@ -503,7 +503,7 @@ else
 fi
 
 run_recover 0 "83|ready" 1 1
-if [[ "$rc" -ne 0 ]] && echo "$output" | grep -q "STALE_RECOVERY_UNCERTAIN" &&
+if [[ "$rc" -ne 0 ]] && grep -q "STALE_RECOVERY_UNCERTAIN" <<<"$output" &&
 	! grep -q "^issue edit" "$GH_CALLS_FILE"; then
 	print_result "Open PR scan bound preserves assignment when authoritative lookup may be truncated" 0
 else
@@ -511,7 +511,7 @@ else
 fi
 
 run_recover 0 "84|nested_truncated" 1
-if [[ "$rc" -ne 0 ]] && echo "$output" | grep -q "STALE_RECOVERY_UNCERTAIN" &&
+if [[ "$rc" -ne 0 ]] && grep -q "STALE_RECOVERY_UNCERTAIN" <<<"$output" &&
 	! grep -q "^issue edit" "$GH_CALLS_FILE"; then
 	print_result "Nested closing-reference page bound preserves assignment when linkage may be truncated" 0
 else
@@ -523,7 +523,7 @@ fi
 # =============================================================================
 
 run_recover 0 "78|protected_draft"
-if echo "$output" | grep -q "STALE_DRAFT_PROTECTED" && ! grep -q "^issue edit" "$GH_CALLS_FILE"; then
+if grep -q "STALE_DRAFT_PROTECTED" <<<"$output" && ! grep -q "^issue edit" "$GH_CALLS_FILE"; then
 	print_result "Protected draft blocks recovery without automated mutation" 0
 else
 	print_result "Protected draft blocks recovery without automated mutation" 1 "(got: '$output')"
@@ -534,7 +534,7 @@ fi
 # =============================================================================
 
 run_recover 0 "79|ready" 1
-if echo "$output" | grep -q "STALE_PROGRESS_PRESERVED" && ! grep -q "needs-maintainer-review" "$GH_CALLS_FILE"; then
+if grep -q "STALE_PROGRESS_PRESERVED" <<<"$output" && ! grep -q "needs-maintainer-review" "$GH_CALLS_FILE"; then
 	print_result "Ready PR preserves durable progress without NMR escalation" 0
 else
 	print_result "Ready PR preserves durable progress without NMR escalation" 1 "(got: '$output')"
@@ -544,7 +544,7 @@ fi
 # commit status already passed. That infrastructure-only rerun is not a failed
 # implementation checkpoint and must not trigger maintainer escalation.
 run_recover 0 "80|ready_review_infra" 1
-if echo "$output" | grep -q "STALE_PROGRESS_PRESERVED" && ! grep -q "needs-maintainer-review" "$GH_CALLS_FILE"; then
+if grep -q "STALE_PROGRESS_PRESERVED" <<<"$output" && ! grep -q "needs-maintainer-review" "$GH_CALLS_FILE"; then
 	print_result "Successful review status suppresses terminal infra rerun escalation" 0
 else
 	print_result "Successful review status suppresses terminal infra rerun escalation" 1 "(got: '$output')"
@@ -555,7 +555,7 @@ fi
 # =============================================================================
 
 run_recover 0 "81|ready_failed" 1
-if echo "$output" | grep -q "STALE_READY_FAILED_ESCALATED" && \
+if grep -q "STALE_READY_FAILED_ESCALATED" <<<"$output" && \
 	grep -q -- "--add-label status:blocked" "$GH_CALLS_FILE" && \
 	! grep -q -- "--add-label needs-maintainer-review" "$GH_CALLS_FILE"; then
 	print_result "Terminal ready PR escalates after verified structural-block read-back" 0
@@ -578,7 +578,7 @@ else
 fi
 
 run_recover 0 "81|ready_failed" 0
-if [[ "$rc" -ne 0 ]] && echo "$output" | grep -q "STALE_PR_ESCALATION_FAILED"; then
+if [[ "$rc" -ne 0 ]] && grep -q "STALE_PR_ESCALATION_FAILED" <<<"$output"; then
 	print_result "Terminal ready PR retains ownership when structural block is invisible" 0
 else
 	print_result "Terminal ready PR retains ownership when structural block is invisible" 1 "(rc=$rc got: '$output')"

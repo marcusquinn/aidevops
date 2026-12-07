@@ -75,7 +75,7 @@ for category in \
 	'Campaigns, rewards, and monetization' \
 	'Private state and account history' \
 	'Public Square pages'; do
-	if grep -F "| ${category} |" "$DOC" | grep -Fq '| **No** |'; then
+	if grep -Fq '| **No** |' < <(grep -F "| ${category} |" "$DOC"); then
 		record_pass "${category} remains an explicit no-route gap"
 	else
 		record_fail "${category} remains an explicit no-route gap"

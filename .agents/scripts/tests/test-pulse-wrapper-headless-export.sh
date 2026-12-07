@@ -58,7 +58,7 @@ test_export_line_present_at_top_of_main() {
 		in_main && /^[[:space:]]*_pulse_handle_self_check[[:space:]]/ { exit }
 		in_main { print }
 	' "$WRAPPER_SCRIPT")
-	if printf '%s' "$snippet" | grep -qE '^[[:space:]]*export AIDEVOPS_HEADLESS=true[[:space:]]*$'; then
+	if grep -qE '^[[:space:]]*export AIDEVOPS_HEADLESS=true[[:space:]]*$' <<<"$snippet"; then
 		print_result "export AIDEVOPS_HEADLESS=true present at top of main()" 0
 		return 0
 	fi
@@ -123,7 +123,7 @@ test_export_is_inside_main_not_top_level() {
 	# And the export must be indented (inside a function body), not at
 	# column 0 (which would be top-level code even inside a brace block
 	# that eval shenanigans could abuse).
-	if ! sed -n "${line_num}p" "$WRAPPER_SCRIPT" | grep -qE '^[[:space:]]+export'; then
+	if ! grep -qE '^[[:space:]]+export' < <(sed -n "${line_num}p" "$WRAPPER_SCRIPT"); then
 		print_result "export is inside main(), not top-level" 1 \
 			"Export line is not indented — appears to be top-level code"
 		return 0

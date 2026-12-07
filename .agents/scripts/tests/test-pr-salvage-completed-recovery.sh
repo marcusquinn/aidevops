@@ -125,8 +125,8 @@ else
 fi
 
 prefetch_output=$(cmd_prefetch "owner/repo" "/tmp/repo")
-if ! printf '%s' "$prefetch_output" | grep -q 'PR #53' \
-	&& printf '%s' "$prefetch_output" | grep -q 'PR #54'; then
+if ! grep -q 'PR #53' <<<"$prefetch_output" \
+	&& grep -q 'PR #54' <<<"$prefetch_output"; then
 	pass "prefetch omits already completed recovery PRs"
 else
 	fail "prefetch omits already completed recovery PRs" "$prefetch_output"

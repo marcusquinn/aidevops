@@ -66,7 +66,7 @@ assert_grep_finds() {
 	local test_name="$1"
 	local marker="$2"
 	local body="$3"
-	if printf '%s' "$body" | grep -qF "$marker"; then
+	if grep -qF "$marker" < <(printf '%s' "$body"); then
 		echo "  PASS: $test_name"
 		PASS=$((PASS + 1))
 	else

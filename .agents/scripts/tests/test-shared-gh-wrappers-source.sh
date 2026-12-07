@@ -72,14 +72,14 @@ skip() {
 printf '\n=== bash source tests ===\n'
 
 bash_output=$(bash -c "source '${SCRIPTS_DIR}/shared-constants.sh' 2>&1" || true)
-if printf '%s\n' "$bash_output" | grep -Eq 'shared-gh-wrappers-rest-fallback\.sh|portable-stat\.sh'; then
+if grep -Eq 'shared-gh-wrappers-rest-fallback\.sh|portable-stat\.sh' <<<"$bash_output"; then
 	fail "bash source emits missing-source warning" "$bash_output"
 else
 	pass "bash source emits no missing-source warning"
 fi
 
 bash_fn=$(bash -c "source '${SCRIPTS_DIR}/shared-constants.sh' 2>/dev/null && type _rest_issue_create 2>/dev/null" || true)
-if printf '%s\n' "$bash_fn" | grep -q 'function\|_rest_issue_create'; then
+if grep -q 'function\|_rest_issue_create' <<<"$bash_fn"; then
 	pass "bash: _rest_issue_create defined after source"
 else
 	fail "bash: _rest_issue_create NOT defined after source" "$bash_fn"
@@ -95,14 +95,14 @@ if ! command -v zsh >/dev/null 2>&1; then
 	skip "zsh: _rest_issue_create defined after source (zsh unavailable)"
 else
 	zsh_output=$(zsh -c "source '${SCRIPTS_DIR}/shared-constants.sh' 2>&1" || true)
-	if printf '%s\n' "$zsh_output" | grep -Eq 'shared-gh-wrappers-rest-fallback\.sh|portable-stat\.sh'; then
+	if grep -Eq 'shared-gh-wrappers-rest-fallback\.sh|portable-stat\.sh' <<<"$zsh_output"; then
 		fail "zsh source emits missing-source warning (t2709/t3455)" "$zsh_output"
 	else
 		pass "zsh source emits no missing-source warning (t2709/t3455)"
 	fi
 
 	zsh_fn=$(zsh -c "source '${SCRIPTS_DIR}/shared-constants.sh' 2>/dev/null && type _rest_issue_create 2>/dev/null" || true)
-	if printf '%s\n' "$zsh_fn" | grep -q 'function\|_rest_issue_create\|shell function'; then
+	if grep -q 'function\|_rest_issue_create\|shell function' <<<"$zsh_fn"; then
 		pass "zsh: _rest_issue_create defined after source (REST fallback loaded)"
 	else
 		fail "zsh: _rest_issue_create NOT defined after source" "$zsh_fn"

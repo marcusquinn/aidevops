@@ -44,13 +44,13 @@ test_gocryptfs_helper_dispatch() {
 	local help_output
 	help_output=$("$helper" help 2>&1) || true
 
-	if echo "$help_output" | grep -q "gocryptfs Encrypted Filesystem"; then
+	if grep -q "gocryptfs Encrypted Filesystem" <<<"$help_output"; then
 		pass "gocryptfs-helper.sh help outputs expected header"
 	else
 		fail "gocryptfs-helper.sh help missing expected header"
 	fi
 
-	if echo "$help_output" | grep -q "create"; then
+	if grep -q "create" <<<"$help_output"; then
 		pass "gocryptfs-helper.sh help documents 'create' command"
 	else
 		fail "gocryptfs-helper.sh help missing 'create' command documentation"
@@ -60,7 +60,7 @@ test_gocryptfs_helper_dispatch() {
 	local unknown_output
 	unknown_output=$("$helper" nonexistent 2>&1) || true
 
-	if echo "$unknown_output" | grep -qi "unknown\|error"; then
+	if grep -qi "unknown\|error" <<<"$unknown_output"; then
 		pass "gocryptfs-helper.sh rejects unknown command"
 	else
 		fail "gocryptfs-helper.sh did not reject unknown command"

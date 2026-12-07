@@ -452,7 +452,7 @@ cmd_validate() {
 		fi
 		# Validate fraction is a number between 0.01 and 1.0
 		if ! jq -e --argjson f "$ph_fraction" '$f > 0 and $f <= 1' /dev/null 2>/dev/null; then
-			if ! echo "$ph_fraction" | grep -qE '^0\.[0-9]+$|^1(\.0+)?$'; then
+			if ! grep -qE '^0\.[0-9]+$|^1(\.0+)?$' <<<"$ph_fraction"; then
 				print_warning "supervisor.peak_hours_worker_fraction ($ph_fraction) should be 0.01-1.0"
 				errors=$((errors + 1))
 			fi

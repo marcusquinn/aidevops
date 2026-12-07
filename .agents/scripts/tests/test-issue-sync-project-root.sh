@@ -210,12 +210,12 @@ parent_term_trap_before=$(trap -p TERM)
 sync_todo_refs_for_repo owner/repo-a "$repo_a"
 [[ $(canonical_snapshot "$repo_a") == "$snapshot_a" ]] || fail "repo A canonical checkout changed"
 [[ $(canonical_snapshot "$repo_b") == "$snapshot_b" ]] || fail "repo A invocation changed repo B"
-git --git-dir="$remote_a" show main:TODO.md | grep -q '^synced:owner/repo-a$' || fail "repo A remote was not synced"
+grep -q '^synced:owner/repo-a$' < <(git --git-dir="$remote_a" show main:TODO.md) || fail "repo A remote was not synced"
 
 sync_todo_refs_for_repo owner/repo-b "$repo_b"
 [[ $(canonical_snapshot "$repo_a") == "$snapshot_a" ]] || fail "repo B invocation changed repo A"
 [[ $(canonical_snapshot "$repo_b") == "$snapshot_b" ]] || fail "repo B canonical checkout changed"
-git --git-dir="$remote_b" show main:TODO.md | grep -q '^synced:owner/repo-b$' || fail "repo B remote was not synced"
+grep -q '^synced:owner/repo-b$' < <(git --git-dir="$remote_b" show main:TODO.md) || fail "repo B remote was not synced"
 
 # A protected default refuses direct publication once. A deterministic branch
 # and reviewable PR survive workspace cleanup; later cycles wait for merge.
@@ -272,7 +272,7 @@ protected_rc=0
 sync_todo_refs_for_repo owner/repo-handoff "$repo_handoff" || protected_rc=$?
 [[ "$protected_rc" -eq 4 && -f "$TEST_PROTECTED_PR_BODY" ]] || fail "protected publication did not create a pending PR"
 [[ $(wc -l <"$TEST_PROTECTED_PUSHES") -eq 1 ]] || fail "protected default push was retried"
-if git --git-dir="$remote_handoff" show main:TODO.md | grep -q 'ref:GH#301'; then
+if grep -q 'ref:GH#301' < <(git --git-dir="$remote_handoff" show main:TODO.md); then
 	fail "unmerged TODO projection reached default"
 fi
 protected_rc=0
@@ -299,7 +299,7 @@ sync_todo_refs_for_repo owner/repo-handoff "$repo_handoff" >/dev/null || protect
 "$TEST_NATIVE_GIT" -C "$protected_merge" merge --quiet --no-edit "origin/${protected_branch}" || fail "protected PR fixture could not merge"
 "$TEST_NATIVE_GIT" -C "$protected_merge" push --quiet origin main
 sync_todo_refs_for_repo owner/repo-handoff "$repo_handoff" >/dev/null || fail "post-merge TODO sync did not converge"
-git --git-dir="$remote_handoff" show main:TODO.md | grep -q 'ref:GH#301' || fail "merged PR did not publish TODO state"
+grep -q 'ref:GH#301' < <(git --git-dir="$remote_handoff" show main:TODO.md) || fail "merged PR did not publish TODO state"
 [[ $(wc -l <"$TEST_PROTECTED_PUSHES") -eq 1 ]] || fail "post-merge cycle retried protected push"
 eval "$original_gh_definition"
 eval "$original_push_definition"
@@ -401,7 +401,7 @@ grep -q 'status=protected_branch_publication_deferred repo=owner/repo-protected'
 if grep -q 'status=retrying repo=owner/repo-protected' "$WRAPPER_LOGFILE"; then
 	fail "protected-branch publication consumed the snapshot retry slot"
 fi
-git --git-dir="$remote_protected" show main:TODO.md | grep -q '^synced:owner/repo-protected$' && \
+grep -q '^synced:owner/repo-protected$' < <(git --git-dir="$remote_protected" show main:TODO.md) && \
 	fail "protected-branch fixture unexpectedly published directly"
 if only_todo_sync_workspace >/dev/null 2>&1; then
 	fail "protected-branch deferral left an automation workspace behind"
@@ -436,7 +436,7 @@ else
 fi
 [[ "$snapshot_retry_rc" -eq 0 ]] || fail "stale snapshot retry did not recover"
 [[ -e "$ADVANCE_REMOTE_MARKER" ]] || fail "stale snapshot fixture did not advance the remote"
-git --git-dir="$remote_snapshot_retry" show main:TODO.md | grep -q '^synced:owner/repo-snapshot-retry$' || \
+grep -q '^synced:owner/repo-snapshot-retry$' < <(git --git-dir="$remote_snapshot_retry" show main:TODO.md) || \
 	fail "refreshed snapshot was not synced"
 grep -q 'status=snapshot_mismatch stage=snapshot repo=owner/repo-snapshot-retry.*class=remote_advanced.*wake=fresh_workspace_at_remote_tip.*retry=recreate' "$WRAPPER_LOGFILE" || \
 	fail "stale snapshot refresh evidence was not logged"
@@ -598,7 +598,7 @@ kill_workspace=$(only_todo_sync_workspace) || fail "KILL fixture did not expose 
 _ptsw_read_owner_marker "$kill_workspace" || fail "KILL fixture owner marker was invalid"
 kill_owner_pid="$_PTSW_OWNER_PID"
 kill -0 "$kill_owner_pid" 2>/dev/null || fail "workspace marker did not identify a live sync owner"
-if ! pgrep -P "$kill_sync_pid" 2>/dev/null | grep -qx "$kill_owner_pid"; then
+if ! grep -qx "$kill_owner_pid" < <(pgrep -P "$kill_sync_pid" 2>/dev/null); then
 	_force_kill_tree "$kill_sync_pid"
 	wait "$kill_sync_pid" 2>/dev/null || true
 	fail "workspace marker did not identify the sync process child"
@@ -732,7 +732,7 @@ GIT_ASKPASS=/bin/echo SSH_ASKPASS=/bin/echo \
 if ! grep -qx get "$TEST_GH_LOG" || ! grep -qx store "$TEST_GH_LOG"; then
 	fail "gh credential helper did not serve get/store for TODO sync"
 fi
-git --git-dir="$remote_auth" show main:TODO.md | grep -q '^synced:owner/repo-auth$' ||
+grep -q '^synced:owner/repo-auth$' < <(git --git-dir="$remote_auth" show main:TODO.md) ||
 	fail "gh-authenticated TODO sync did not publish"
 [[ -z "${GIT_CONFIG_COUNT:-}" && -z "${GIT_TERMINAL_PROMPT:-}" ]] ||
 	fail "TODO-sync auth context leaked into the caller"

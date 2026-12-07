@@ -46,7 +46,7 @@ assert_contains() {
 	local haystack="$3"
 
 	TESTS_RUN=$((TESTS_RUN + 1))
-	if printf '%s' "$haystack" | grep -q -- "$needle"; then
+	if grep -q -- "$needle" < <(printf '%s' "$haystack"); then
 		TESTS_PASSED=$((TESTS_PASSED + 1))
 		echo "  PASS: $description"
 	else

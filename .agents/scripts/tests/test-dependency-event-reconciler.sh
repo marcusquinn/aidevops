@@ -1083,8 +1083,8 @@ if grep -q 'issues(first:100,states:' "${SCRIPTS_DIR}/dependency-event-reconcile
 else
 	pass "reconciler avoids broad repository issue enumeration"
 fi
-if grep -A25 'if ! _merge_verify_completed_state' "${SCRIPTS_DIR}/full-loop-helper-merge.sh" | grep -q '_merge_finalize_post_merge' &&
-	grep -A30 '^_merge_reconcile_closing_issues()' "${SCRIPTS_DIR}/full-loop-helper-merge.sh" | grep -q 'reconcile_dependants_after_verified_closure'; then
+if grep -q '_merge_finalize_post_merge' < <(grep -A25 'if ! _merge_verify_completed_state' "${SCRIPTS_DIR}/full-loop-helper-merge.sh") &&
+	grep -q 'reconcile_dependants_after_verified_closure' < <(grep -A30 '^_merge_reconcile_closing_issues()' "${SCRIPTS_DIR}/full-loop-helper-merge.sh"); then
 	pass "full-loop hook follows verified merge state"
 else
 	fail "full-loop hook follows verified merge state"
@@ -1095,7 +1095,7 @@ if grep -A6 'if _gh_with_timeout write gh issue close' "${SCRIPTS_DIR}/pulse-mer
 else
 	fail "pulse hook runs only after close command success"
 fi
-if grep -A8 "if gh \"\${close_args\[\@\]}\"" "${SCRIPTS_DIR}/issue-sync-helper-close.sh" | grep -q 'reconcile_dependants_after_verified_closure'; then
+if grep -q 'reconcile_dependants_after_verified_closure' < <(grep -A8 "if gh \"\${close_args\[\@\]}\"" "${SCRIPTS_DIR}/issue-sync-helper-close.sh"); then
 	pass "managed direct-close hook runs only after close success"
 else
 	fail "managed direct-close hook runs only after close success"

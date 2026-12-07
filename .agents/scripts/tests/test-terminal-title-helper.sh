@@ -60,7 +60,7 @@ assert_has_osc() {
 	local test_name="$1"
 	local output="$2"
 	# Strip ANSI color codes from log output, then look for OSC 0 set-title.
-	if printf '%s' "$output" | LC_ALL=C grep -q $'\033\]0;'; then
+	if LC_ALL=C grep -q $'\033\]0;' <<<"$output"; then
 		echo "  PASS: $test_name (OSC emitted)"
 		PASS=$((PASS + 1))
 	else
@@ -74,7 +74,7 @@ assert_has_osc() {
 assert_no_osc() {
 	local test_name="$1"
 	local output="$2"
-	if printf '%s' "$output" | LC_ALL=C grep -q $'\033\]0;'; then
+	if LC_ALL=C grep -q $'\033\]0;' <<<"$output"; then
 		echo "  FAIL: $test_name - OSC emitted but should have been skipped"
 		echo "    output: $(printf '%q' "$output")"
 		FAIL=$((FAIL + 1))

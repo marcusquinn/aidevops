@@ -90,10 +90,10 @@ printf '\n=== bash standalone source tests ===\n'
 
 bash_stderr=$(LC_ALL=C bash -c 'source "$1"' -- "${WRAPPERS_FILE}" 2>&1 >/dev/null)
 bash_exit=$?
-if [[ $bash_exit -ne 0 ]] && [[ -n "$bash_stderr" ]] && ! printf '%s\n' "$bash_stderr" | grep -q 'command not found'; then
+if [[ $bash_exit -ne 0 ]] && [[ -n "$bash_stderr" ]] && ! grep -q 'command not found' <<<"$bash_stderr"; then
 	fail "1: bash standalone source emits no 'command not found'" \
 		"execution failed: $bash_stderr"
-elif printf '%s\n' "$bash_stderr" | grep -q 'command not found'; then
+elif grep -q 'command not found' <<<"$bash_stderr"; then
 	fail "1: bash standalone source emits no 'command not found'" \
 		"stderr: $bash_stderr"
 else
@@ -222,10 +222,10 @@ else
 	# Test 6: zsh — standalone source emits no 'command not found' stderr
 	zsh_stderr=$(LC_ALL=C zsh -c 'source "$1"' -- "${WRAPPERS_FILE}" 2>&1 >/dev/null)
 	zsh_exit=$?
-	if [[ $zsh_exit -ne 0 ]] && [[ -n "$zsh_stderr" ]] && ! printf '%s\n' "$zsh_stderr" | grep -q 'command not found'; then
+	if [[ $zsh_exit -ne 0 ]] && [[ -n "$zsh_stderr" ]] && ! grep -q 'command not found' <<<"$zsh_stderr"; then
 		fail "6: zsh standalone source emits no 'command not found'" \
 			"execution failed: $zsh_stderr"
-	elif printf '%s\n' "$zsh_stderr" | grep -q 'command not found'; then
+	elif grep -q 'command not found' <<<"$zsh_stderr"; then
 		fail "6: zsh standalone source emits no 'command not found'" \
 			"stderr: $zsh_stderr"
 	else

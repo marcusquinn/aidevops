@@ -432,7 +432,7 @@ cmd_stop() {
 
 	# Stop Docker if running (guard docker availability to avoid set -e failures on non-Docker hosts)
 	if command -v docker &>/dev/null && [[ -f "${S2S_DIR}/docker-compose.yml" ]] &&
-		docker compose -f "${S2S_DIR}/docker-compose.yml" ps --quiet 2>>"$S2S_LOG_FILE" | grep -q .; then
+		grep -q . < <(docker compose -f "${S2S_DIR}/docker-compose.yml" ps --quiet 2>>"$S2S_LOG_FILE"); then
 		print_info "Stopping Docker containers..."
 		(cd "$S2S_DIR" && docker compose down) || return 1
 		print_success "Docker containers stopped"
@@ -483,7 +483,7 @@ cmd_status() {
 	if command -v docker &>/dev/null && [[ -f "${S2S_DIR}/docker-compose.yml" ]]; then
 		local docker_status
 		docker_status=$(docker compose -f "${S2S_DIR}/docker-compose.yml" ps --format "table {{.Name}}\t{{.Status}}" 2>>"$S2S_LOG_FILE" || echo "not running")
-		if echo "$docker_status" | grep -qi "up"; then
+		if grep -qi "up" <<<"$docker_status"; then
 			print_success "Docker: running"
 			echo "$docker_status"
 		else

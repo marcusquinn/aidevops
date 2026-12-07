@@ -157,7 +157,7 @@ test_scan_duplicate_prevention() {
 	else
 		fail "scan exits 1 when scan already running" "Got exit code $exit_code"
 	fi
-	if echo "$output" | grep -q "already running"; then
+	if grep -q "already running" <<<"$output"; then
 		pass "scan prints 'already running' message"
 	else
 		fail "scan prints 'already running' message" "Output: $output"
@@ -182,7 +182,7 @@ test_scan_without_seed_skips() {
 	else
 		fail "scan with no seed exits 0" "Got exit code $exit_code"
 	fi
-	if echo "$output" | grep -q "skipped" && echo "$output" | grep -q "seed"; then
+	if grep -q "skipped" <<<"$output" && grep -q "seed" <<<"$output"; then
 		pass "scan with no seed prints skipped enablement message"
 	else
 		fail "scan with no seed prints skipped enablement message" "Output: $output"
@@ -233,7 +233,7 @@ test_restart_no_running_scan() {
 
 	# The output should NOT contain "already running" (that would mean
 	# the stop phase failed to clear a stale PID)
-	if ! echo "$output" | grep -q "already running"; then
+	if ! grep -q "already running" <<<"$output"; then
 		pass "restart does not report 'already running' when no scan is running"
 	else
 		fail "restart does not report 'already running'" "Output: $output"
@@ -253,12 +253,12 @@ section "Help Output"
 test_help_includes_stop_restart() {
 	local output
 	output=$(bash "$SCRIPT_UNDER_TEST" help 2>&1)
-	if echo "$output" | grep -q "stop"; then
+	if grep -q "stop" <<<"$output"; then
 		pass "help output includes 'stop' command"
 	else
 		fail "help output includes 'stop' command" "Output missing 'stop'"
 	fi
-	if echo "$output" | grep -q "restart"; then
+	if grep -q "restart" <<<"$output"; then
 		pass "help output includes 'restart' command"
 	else
 		fail "help output includes 'restart' command" "Output missing 'restart'"

@@ -133,7 +133,7 @@ test_canonical_bundle_includes_body() {
 	# fetcher; retries repeat the same single call only after a failure.
 	loader=$(_extract_function_body "$CORE_SH" "_dispatch_load_and_validate_metadata")
 	# shellcheck disable=SC2016 # Match literal variable names in production source.
-	if ! printf '%s' "$loader" | grep -qF '_dispatch_fetch_issue_metadata "$issue_number" "$repo_slug"'; then
+	if ! grep -qF '_dispatch_fetch_issue_metadata "$issue_number" "$repo_slug"' <<<"$loader"; then
 		_print_result "dispatch_with_dedup canonical gh call includes body" 0 \
 			"expected _dispatch_load_and_validate_metadata to call _dispatch_fetch_issue_metadata"
 		return 1
@@ -141,9 +141,9 @@ test_canonical_bundle_includes_body() {
 	body=$(_extract_function_body "$CORE_SH" "_dispatch_fetch_issue_metadata")
 
 	# shellcheck disable=SC2016 # Literal '$issue_number' inside regex pattern is intentional.
-	if printf '%s' "$body" | grep -qE 'gh_issue_view "\$issue_number" --repo "\$repo_slug" \\$'; then
+	if grep -qE 'gh_issue_view "\$issue_number" --repo "\$repo_slug" \\$' <<<"$body"; then
 		# header line present; check the next line includes body
-		if printf '%s' "$body" | grep -qF -- '--json number,title,state,labels,assignees,body,author,createdAt'; then
+		if grep -qF -- '--json number,title,state,labels,assignees,body,author,createdAt' <<<"$body"; then
 			_print_result "dispatch_with_dedup canonical gh call includes body" 1
 			return 0
 		fi
@@ -164,7 +164,7 @@ test_dispatch_with_dedup_single_gh_call() {
 	local orchestrator
 	orchestrator=$(_extract_function_body "$CORE_SH" "dispatch_with_dedup")
 	# shellcheck disable=SC2016 # Match literal variable names in production source.
-	if ! printf '%s' "$orchestrator" | grep -qF '_dispatch_load_and_validate_metadata "$issue_number" "$repo_slug"'; then
+	if ! grep -qF '_dispatch_load_and_validate_metadata "$issue_number" "$repo_slug"' <<<"$orchestrator"; then
 		_print_result "dispatch_with_dedup calls canonical metadata loader" 0
 		return 0
 	fi
@@ -201,8 +201,8 @@ test_check_layers_no_gh_issue_view() {
 test_issue_needs_consolidation_accepts_meta() {
 	local body
 	body=$(_extract_function_body "$TRIAGE_SH" "_issue_needs_consolidation")
-	if printf '%s' "$body" | grep -qE 'pre_fetched_json="\$\{3:-\}"' \
-		&& printf '%s' "$body" | grep -qE 'jq -r .*\.labels\[\]\.name'; then
+	if grep -qE 'pre_fetched_json="\$\{3:-\}"' <<<"$body" \
+		&& grep -qE 'jq -r .*\.labels\[\]\.name' < <(printf '%s' "$body"); then
 		_print_result "_issue_needs_consolidation accepts pre_fetched_json (param 3)" 1
 	else
 		_print_result "_issue_needs_consolidation accepts pre_fetched_json (param 3)" 0 \
@@ -221,28 +221,28 @@ test_issue_targets_large_files_accepts_meta() {
 	title_body=$(_extract_function_body "$LARGE_FILE_GATE_SH" "_large_file_gate_issue_title")
 	labels_body=$(_extract_function_body "$LARGE_FILE_GATE_SH" "_large_file_gate_issue_labels")
 	local ok=1
-	if ! printf '%s' "$body" | grep -qE 'pre_fetched_json="\$\{6:-\}"'; then
+	if ! grep -qE 'pre_fetched_json="\$\{6:-\}"' <<<"$body"; then
 		ok=0
 	fi
 	# The labels helper must extract from JSON and receive the same bundle.
 	# shellcheck disable=SC2016 # Static source assertion intentionally matches literal variable names.
-	if ! printf '%s' "$labels_body" | grep -qE 'jq -r .*\.labels\[\]\.name' \
-		|| ! printf '%s' "$body" | grep -qF '_large_file_gate_issue_labels "$issue_number" "$repo_slug" "$pre_fetched_json"'; then
+	if ! grep -qE 'jq -r .*\.labels\[\]\.name' < <(printf '%s' "$labels_body") \
+		|| ! grep -qF '_large_file_gate_issue_labels "$issue_number" "$repo_slug" "$pre_fetched_json"' <<<"$body"; then
 		ok=0
 	fi
 	# The title helper must extract from JSON and receive the same bundle.
 	# Static source assertion intentionally matches literal variable names.
 	# shellcheck disable=SC2016
-	if ! printf '%s' "$title_body" | grep -qE 'jq -r .*\.title' \
-		|| ! printf '%s' "$body" | grep -qF '_large_file_gate_issue_title "$issue_number" "$repo_slug" "$pre_fetched_json"'; then
+	if ! grep -qE 'jq -r .*\.title' < <(printf '%s' "$title_body") \
+		|| ! grep -qF '_large_file_gate_issue_title "$issue_number" "$repo_slug" "$pre_fetched_json"' <<<"$body"; then
 		ok=0
 	fi
 	# A positive blocking label is volatile across triage/dispatch stages and
 	# therefore must be freshly revalidated before the early-return gate.
 	# Static source assertion intentionally matches literal variable names.
 	# shellcheck disable=SC2016
-	if ! printf '%s' "$labels_body" | grep -qF 'if [[ ",$issue_labels," == *",needs-simplification,"* ]]' \
-		|| ! printf '%s' "$labels_body" | grep -qE 'fresh_issue_labels=.*gh_issue_view'; then
+	if ! grep -qF 'if [[ ",$issue_labels," == *",needs-simplification,"* ]]' <<<"$labels_body" \
+		|| ! grep -qE 'fresh_issue_labels=.*gh_issue_view' < <(printf '%s' "$labels_body"); then
 		ok=0
 	fi
 	if [[ "$ok" -eq 1 ]]; then
@@ -260,8 +260,8 @@ test_issue_targets_large_files_accepts_meta() {
 test_ensure_issue_body_has_brief_accepts_meta() {
 	local body
 	body=$(_extract_function_body "$CORE_SH" "_ensure_issue_body_has_brief")
-	if printf '%s' "$body" | grep -qE 'pre_fetched_json="\$\{5:-\}"' \
-		&& printf '%s' "$body" | grep -qE 'jq -r .*\.body'; then
+	if grep -qE 'pre_fetched_json="\$\{5:-\}"' <<<"$body" \
+		&& grep -qE 'jq -r .*\.body' < <(printf '%s' "$body"); then
 		_print_result "_ensure_issue_body_has_brief accepts pre_fetched_json (param 5)" 1
 	else
 		_print_result "_ensure_issue_body_has_brief accepts pre_fetched_json (param 5)" 0 \
@@ -282,8 +282,8 @@ test_check_dispatch_dedup_passes_meta_env() {
 	# literal `$issue_meta_json` which SC2016 mistakes for a shell expansion.
 	local has_env=0 has_call=0
 	# shellcheck disable=SC2016
-	printf '%s' "$body" | grep -qE 'ISSUE_META_JSON="\$issue_meta_json"' && has_env=1
-	printf '%s' "$body" | grep -qE 'check_dispatch_dedup ' && has_call=1
+	grep -qE 'ISSUE_META_JSON="\$issue_meta_json"' <<<"$body" && has_env=1
+	grep -qE 'check_dispatch_dedup ' <<<"$body" && has_call=1
 	if [[ "$has_env" -eq 1 && "$has_call" -eq 1 ]]; then
 		_print_result "_dispatch_dedup_check_layers exports ISSUE_META_JSON for check_dispatch_dedup" 1
 	else
@@ -317,8 +317,8 @@ test_t2996_markers_present() {
 test_dispatch_skip_candidate_body_uses_rest() {
 	local body
 	body=$(_extract_function_body "$DISPATCH_CANDIDATES_SH" "_dispatch_skip_for_issue_body")
-	if printf '%s' "$body" | grep -qE 'gh api "repos/\$\{repo_slug\}/issues/\$\{issue_number\}"' \
-		&& ! printf '%s' "$body" | grep -vE '^[[:space:]]*#' | grep -qE 'gh issue view .*body'; then
+	if grep -qE 'gh api "repos/\$\{repo_slug\}/issues/\$\{issue_number\}"' <<<"$body" \
+		&& ! grep -qE 'gh issue view .*body' < <(printf '%s' "$body" | grep -vE '^[[:space:]]*#'); then
 		_print_result "_dispatch_skip_for_issue_body fetches body via REST" 1
 	else
 		_print_result "_dispatch_skip_for_issue_body fetches body via REST" 0 \

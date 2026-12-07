@@ -567,7 +567,7 @@ _rewrite_override_config() {
 		existing_full=""
 	fi
 
-	if printf '%s' "$existing_full" | grep -qF "$MARKER_BEGIN"; then
+	if grep -qF "$MARKER_BEGIN" < <(printf '%s' "$existing_full"); then
 		# Replace existing managed section
 		existing_pre=$(printf '%s' "$existing_full" | awk -v m="$MARKER_BEGIN" '
 			$0 == m { exit }

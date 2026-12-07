@@ -346,7 +346,7 @@ fi
 
 # Run evaluation
 eval_result=$(sup evaluate integ-t003 --no-ai 2>&1 | grep "^Verdict:" || echo "")
-if echo "$eval_result" | grep -q "complete"; then
+if grep -q "complete" <<<"$eval_result"; then
     pass "Evaluation verdict: complete (FULL_LOOP_COMPLETE signal detected)"
 else
     fail "Evaluation should be complete" "Got: $eval_result"
@@ -399,7 +399,7 @@ EXIT:0" >/dev/null
 # Evaluate — should recommend retry
 sup transition integ-t004 evaluating >/dev/null
 eval_result=$(sup evaluate integ-t004 --no-ai 2>&1 | grep "^Verdict:" || echo "")
-if echo "$eval_result" | grep -q "retry.*clean_exit_no_signal"; then
+if grep -q "retry.*clean_exit_no_signal" <<<"$eval_result"; then
     pass "First attempt: retry:clean_exit_no_signal (no signal, no PR)"
 else
     fail "First attempt should be retry:clean_exit_no_signal" "Got: $eval_result"
@@ -445,7 +445,7 @@ EXIT:0" >/dev/null
 
 sup transition integ-t004 evaluating >/dev/null
 eval_result2=$(sup evaluate integ-t004 --no-ai 2>&1 | grep "^Verdict:" || echo "")
-if echo "$eval_result2" | grep -q "complete"; then
+if grep -q "complete" <<<"$eval_result2"; then
     pass "Second attempt: complete (FULL_LOOP_COMPLETE after retry)"
 else
     fail "Second attempt should be complete" "Got: $eval_result2"
@@ -476,7 +476,7 @@ create_log "integ-t005a" "Working...
 TASK_COMPLETE
 EXIT:0" >/dev/null
 eval_result=$(sup evaluate integ-t005a --no-ai 2>&1 | grep "^Verdict:" || echo "")
-if echo "$eval_result" | grep -q "complete.*task_only"; then
+if grep -q "complete.*task_only" <<<"$eval_result"; then
     pass "TASK_COMPLETE + exit 0 -> complete:task_only"
 else
     fail "TASK_COMPLETE should be complete:task_only" "Got: $eval_result"
@@ -490,7 +490,7 @@ create_log "integ-t005b" "Working...
 429 Too Many Requests
 EXIT:1" >/dev/null
 eval_result=$(sup evaluate integ-t005b --no-ai 2>&1 | grep "^Verdict:" || echo "")
-if echo "$eval_result" | grep -q "retry.*rate_limited"; then
+if grep -q "retry.*rate_limited" <<<"$eval_result"; then
     pass "Rate limit + exit 1 -> retry:rate_limited"
 else
     fail "Rate limit should be retry:rate_limited" "Got: $eval_result"
@@ -504,7 +504,7 @@ create_log "integ-t005c" "Working...
 permission denied
 EXIT:1" >/dev/null
 eval_result=$(sup evaluate integ-t005c --no-ai 2>&1 | grep "^Verdict:" || echo "")
-if echo "$eval_result" | grep -q "blocked.*auth_error"; then
+if grep -q "blocked.*auth_error" <<<"$eval_result"; then
     pass "Auth error + exit 1 -> blocked:auth_error"
 else
     fail "Auth error should be blocked:auth_error" "Got: $eval_result"
@@ -518,7 +518,7 @@ create_log "integ-t005d" "Working...
 CONFLICT (content): Merge conflict in main.py
 EXIT:1" >/dev/null
 eval_result=$(sup evaluate integ-t005d --no-ai 2>&1 | grep "^Verdict:" || echo "")
-if echo "$eval_result" | grep -q "blocked.*merge_conflict"; then
+if grep -q "blocked.*merge_conflict" <<<"$eval_result"; then
     pass "Merge conflict + exit 1 -> blocked:merge_conflict"
 else
     fail "Merge conflict should be blocked:merge_conflict" "Got: $eval_result"
@@ -531,7 +531,7 @@ sup transition integ-t005e running >/dev/null
 create_log "integ-t005e" "Working...
 EXIT:130" >/dev/null
 eval_result=$(sup evaluate integ-t005e --no-ai 2>&1 | grep "^Verdict:" || echo "")
-if echo "$eval_result" | grep -q "retry.*interrupted_sigint"; then
+if grep -q "retry.*interrupted_sigint" <<<"$eval_result"; then
     pass "Exit 130 -> retry:interrupted_sigint"
 else
     fail "Exit 130 should be retry:interrupted_sigint" "Got: $eval_result"
@@ -545,7 +545,7 @@ create_log "integ-t005f" "Working...
 HTTP 503 Service Unavailable
 EXIT:1" >/dev/null
 eval_result=$(sup evaluate integ-t005f --no-ai 2>&1 | grep "^Verdict:" || echo "")
-if echo "$eval_result" | grep -q "retry.*backend_infrastructure_error"; then
+if grep -q "retry.*backend_infrastructure_error" <<<"$eval_result"; then
     pass "Backend error + exit 1 -> retry:backend_infrastructure_error"
 else
     fail "Backend error should be retry:backend_infrastructure_error" "Got: $eval_result"
@@ -557,7 +557,7 @@ sup transition integ-t005g dispatched >/dev/null
 sup transition integ-t005g running >/dev/null
 # Don't create a log file
 eval_result=$(sup evaluate integ-t005g --no-ai 2>&1 | grep "^Verdict:" || echo "")
-if echo "$eval_result" | grep -q "failed.*no_log_file"; then
+if grep -q "failed.*no_log_file" <<<"$eval_result"; then
     pass "No log file -> failed:no_log_file"
 else
     fail "No log file should be failed:no_log_file" "Got: $eval_result"
@@ -799,7 +799,7 @@ Rate limit: 429 responses need exponential backoff
 EXIT:0" >/dev/null
 
 eval_result=$(sup evaluate integ-t006 --no-ai 2>&1 | grep "^Verdict:" || echo "")
-if echo "$eval_result" | grep -q "retry.*clean_exit_no_signal"; then
+if grep -q "retry.*clean_exit_no_signal" <<<"$eval_result"; then
     pass "Exit 0 + error strings in content -> retry:clean_exit_no_signal (not blocked)"
 else
     fail "Exit 0 with error strings should NOT be blocked" "Got: $eval_result"
@@ -830,7 +830,7 @@ EXIT:0' >/dev/null
 
 sup transition integ-t198a evaluating >/dev/null
 eval_result=$(sup evaluate integ-t198a --no-ai 2>&1 | grep "^Verdict:" || echo "")
-if echo "$eval_result" | grep -q "retry.*backend_quota_error"; then
+if grep -q "retry.*backend_quota_error" <<<"$eval_result"; then
     pass "Backend error + REPROMPT METADATA -> backend_quota_error (t198)"
 else
     fail "Backend error in retry log should be backend_quota_error" "Got: $eval_result"

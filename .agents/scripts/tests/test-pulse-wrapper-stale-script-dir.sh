@@ -102,8 +102,8 @@ test_stale_script_dir_recovers_to_deployed_scripts() {
 	rm -rf "$sandbox"
 
 	if [[ "$rc" -eq 0 ]] \
-		&& printf '%s' "$output" | grep -q 'script directory unavailable' \
-		&& printf '%s' "$output" | grep -q 'self-check: ok'; then
+		&& grep -q 'script directory unavailable' <<<"$output" \
+		&& grep -q 'self-check: ok' <<<"$output"; then
 		print_result "removed worktree script dir recovers to deployed scripts" 0
 		return 0
 	fi

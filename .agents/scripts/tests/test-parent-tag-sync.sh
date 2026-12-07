@@ -71,7 +71,7 @@ EOF
 # Scenario 1a: task ID with #parent → derives parent-task label
 result=$(_scan_todo_labels_for_task "t2430" "${FIXTURE_DIR}" 2>/dev/null)
 msg="1a: _scan_todo_labels_for_task: #parent tag → parent-task label"
-if printf '%s' "$result" | grep -q "parent-task"; then
+if grep -q "parent-task" <<<"$result"; then
 	print_result "$msg" 0
 else
 	print_result "$msg" 1 "(got: '${result}')"
@@ -80,7 +80,7 @@ fi
 # Scenario 1b: task ID without #parent → no parent-task label
 result=$(_scan_todo_labels_for_task "t2431" "${FIXTURE_DIR}" 2>/dev/null)
 msg="1b: _scan_todo_labels_for_task: non-#parent task → no parent-task"
-if ! printf '%s' "$result" | grep -q "parent-task"; then
+if ! grep -q "parent-task" <<<"$result"; then
 	print_result "$msg" 0
 else
 	print_result "$msg" 1 "(got: '${result}')"
@@ -98,7 +98,7 @@ fi
 # Scenario 1d: #parent alias maps to parent-task, not raw 'parent'
 result=$(_scan_todo_labels_for_task "t2430" "${FIXTURE_DIR}" 2>/dev/null)
 msg="1d: _scan_todo_labels_for_task: #parent → 'parent-task' (not 'parent')"
-if printf '%s' "$result" | grep -qw "parent-task"; then
+if grep -qw "parent-task" <<<"$result"; then
 	print_result "$msg" 0
 else
 	print_result "$msg" 1 "(got: '${result}')"
@@ -150,7 +150,7 @@ EOF
 pushd "${FIXTURE2_DIR}" >/dev/null 2>&1 || true
 result=$(_gh_wrapper_derive_todo_labels "t2430" 2>/dev/null)
 msg="2a: _gh_wrapper_derive_todo_labels: derives parent-task from TODO.md"
-if printf '%s' "$result" | grep -q "parent-task"; then
+if grep -q "parent-task" <<<"$result"; then
 	print_result "$msg" 0
 else
 	print_result "$msg" 1 "(got: '${result}')"

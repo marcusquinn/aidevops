@@ -68,7 +68,7 @@ test_export_line_present_at_top_of_main() {
 		in_main && /^[[:space:]]*if \[\[ "\$\{1:-\}" == "--self-check" \]\]; then/ { exit }
 		in_main { print }
 	' "$WRAPPER_SCRIPT")
-	if printf '%s' "$snippet" | grep -qE '^[[:space:]]*export AIDEVOPS_HEADLESS=true[[:space:]]*$'; then
+	if grep -qE '^[[:space:]]*export AIDEVOPS_HEADLESS=true[[:space:]]*$' <<<"$snippet"; then
 		print_result "export AIDEVOPS_HEADLESS=true present at top of main()" 0
 		return 0
 	fi
@@ -121,7 +121,7 @@ test_export_is_inside_main_not_top_level() {
 			"Export at line $line_num, main() at line ${main_line:-<not found>}. Export must be after main() {."
 		return 0
 	fi
-	if ! sed -n "${line_num}p" "$WRAPPER_SCRIPT" | grep -qE '^[[:space:]]+export'; then
+	if ! grep -qE '^[[:space:]]+export' < <(sed -n "${line_num}p" "$WRAPPER_SCRIPT"); then
 		print_result "export is inside main(), not top-level" 1 \
 			"Export line is not indented — appears to be top-level code"
 		return 0
@@ -269,7 +269,7 @@ test_priority_failure_continues_remaining_repos() {
 		in_first_pass { print }
 		in_first_pass && /^}$/ { exit }
 	' "$HEALTH_DASHBOARD_SCRIPT")
-	if printf '%s' "$production_snippet" | grep -qE 'priority_slug=[\$]\(_refresh_priority_health_issue "[\$]repo_entries"\)[[:space:]]*\|\|[[:space:]]*return 1'; then
+	if grep -qE 'priority_slug=[\$]\(_refresh_priority_health_issue "[\$]repo_entries"\)[[:space:]]*\|\|[[:space:]]*return 1' <<<"$production_snippet"; then
 		print_result "priority dashboard failure does not abort remaining repos" 1 \
 			"Priority refresh still returns before the best-effort repository loop"
 		return 0
@@ -295,8 +295,8 @@ test_slow_priority_dashboard_skips_optional_cross_repo_work() {
 		in_production { print }
 		in_production && /^}$/ { exit }
 	' "$dashboard_script")
-	if printf '%s' "$production_snippet" | grep -qE '^[[:space:]]*if ! _health_dashboard_optional_work_has_budget "[$]refresh_start_epoch"; then' &&
-		printf '%s' "$production_snippet" | grep -qE '^[[:space:]]*return 0[[:space:]]*$'; then
+	if grep -qE '^[[:space:]]*if ! _health_dashboard_optional_work_has_budget "[$]refresh_start_epoch"; then' <<<"$production_snippet" &&
+		grep -qE '^[[:space:]]*return 0[[:space:]]*$' <<<"$production_snippet"; then
 		print_result "slow priority dashboard skips optional cross-repo work" 0
 		return 0
 	fi
@@ -335,13 +335,13 @@ test_dashboard_update_failure_not_swallowed() {
 		in_production { print }
 		in_production && /^[[:space:]]*return 0[[:space:]]*$/ { exit }
 	' "$WRAPPER_SCRIPT")
-	if printf '%s' "$production_snippet" | grep -qE '^[[:space:]]*update_health_issues[[:space:]]*\|\|[[:space:]]*true'; then
+	if grep -qE '^[[:space:]]*update_health_issues[[:space:]]*\|\|[[:space:]]*true' <<<"$production_snippet"; then
 		print_result "dashboard update failures propagate to stats-wrapper trap" 1 \
 			"stats-wrapper.sh still swallows update_health_issues failures with '|| true'"
 		return 0
 	fi
-	if printf '%s' "$production_snippet" | grep -qE '^[[:space:]]*_stats_wrapper_run_health_update[[:space:]]*\|\|[[:space:]]*health_ec=\$\?' &&
-		printf '%s' "$production_snippet" | grep -qF "return \"\$health_ec\""; then
+	if grep -qE '^[[:space:]]*_stats_wrapper_run_health_update[[:space:]]*\|\|[[:space:]]*health_ec=\$\?' <<<"$production_snippet" &&
+		grep -qF "return \"\$health_ec\"" <<<"$production_snippet"; then
 		print_result "dashboard update failures propagate to stats-wrapper trap" 0
 		return 0
 	fi
@@ -357,9 +357,9 @@ test_transient_dashboard_tempfail_is_deferred() {
 		in_helper { print }
 		in_helper && /^[[:space:]]*}$/ { exit }
 	' "$WRAPPER_SCRIPT")
-	if printf '%s' "$helper_snippet" | grep -qE '^[[:space:]]*75\)' &&
-		printf '%s' "$helper_snippet" | grep -qF 'HEALTH-DASHBOARD-DEFERRED' &&
-		printf '%s' "$helper_snippet" | grep -qE "^[[:space:]]*return \"\\\$update_ec\""; then
+	if grep -qE '^[[:space:]]*75\)' <<<"$helper_snippet" &&
+		grep -qF 'HEALTH-DASHBOARD-DEFERRED' <<<"$helper_snippet" &&
+		grep -qE "^[[:space:]]*return \"\\\$update_ec\"" <<<"$helper_snippet"; then
 		print_result "stats-wrapper defers EX_TEMPFAIL but propagates other dashboard failures" 0
 		return 0
 	fi
@@ -377,7 +377,7 @@ test_dashboard_body_edit_failure_returns_nonzero() {
 		in_failure { print }
 		in_failure && /^[[:space:]]*}/ { exit }
 	' "$HEALTH_DASHBOARD_SCRIPT")
-	if printf '%s' "$failure_snippet" | grep -qE '^[[:space:]]*return "[$]body_edit_ec"[[:space:]]*$'; then
+	if grep -qE '^[[:space:]]*return "[$]body_edit_ec"[[:space:]]*$' <<<"$failure_snippet"; then
 		print_result "dashboard body edit failures preserve non-zero status" 0
 		return 0
 	fi

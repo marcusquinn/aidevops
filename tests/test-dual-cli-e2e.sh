@@ -377,37 +377,37 @@ oc_run_cmd=$(run_in_supervisor_env "
         --prompt 'Test prompt'
 ")
 
-if echo "$oc_run_cmd" | grep -q "^opencode"; then
+if grep -q "^opencode" <<<"$oc_run_cmd"; then
 	pass "OpenCode run: starts with 'opencode'"
 else
 	fail "OpenCode run: should start with 'opencode'" "Got: $oc_run_cmd"
 fi
 
-if echo "$oc_run_cmd" | grep -q "run"; then
+if grep -q "run" <<<"$oc_run_cmd"; then
 	pass "OpenCode run: includes 'run' subcommand"
 else
 	fail "OpenCode run: should include 'run'" "Got: $oc_run_cmd"
 fi
 
-if echo "$oc_run_cmd" | grep -q "\-\-format.*json\|json.*\-\-format"; then
+if grep -q "\-\-format.*json\|json.*\-\-format" <<<"$oc_run_cmd"; then
 	pass "OpenCode run: includes --format json"
 else
 	fail "OpenCode run: should include --format json" "Got: $oc_run_cmd"
 fi
 
-if echo "$oc_run_cmd" | grep -q "\-m"; then
+if grep -q "\-m" <<<"$oc_run_cmd"; then
 	pass "OpenCode run: includes -m flag for model"
 else
 	fail "OpenCode run: should include -m flag" "Got: $oc_run_cmd"
 fi
 
-if echo "$oc_run_cmd" | grep -q "anthropic/claude-opus-4-6"; then
+if grep -q "anthropic/claude-opus-4-6" <<<"$oc_run_cmd"; then
 	pass "OpenCode run: preserves full provider/model string"
 else
 	fail "OpenCode run: should preserve full model string" "Got: $oc_run_cmd"
 fi
 
-if echo "$oc_run_cmd" | grep -q "\-\-title"; then
+if grep -q "\-\-title" <<<"$oc_run_cmd"; then
 	pass "OpenCode run: includes --title flag"
 else
 	fail "OpenCode run: should include --title" "Got: $oc_run_cmd"
@@ -430,13 +430,13 @@ oc_probe_cmd=$(run_in_supervisor_env "
         --model 'anthropic/claude-sonnet-5-5'
 ")
 
-if echo "$oc_probe_cmd" | grep -q "health-check"; then
+if grep -q "health-check" <<<"$oc_probe_cmd"; then
 	pass "OpenCode probe: includes --title health-check"
 else
 	fail "OpenCode probe: should include health-check title" "Got: $oc_probe_cmd"
 fi
 
-if echo "$oc_probe_cmd" | grep -q "Reply with exactly: OK\|Reply.*OK"; then
+if grep -q "Reply with exactly: OK\|Reply.*OK" <<<"$oc_probe_cmd"; then
 	pass "OpenCode probe: includes health-check prompt"
 else
 	fail "OpenCode probe: should include health-check prompt" "Got: $oc_probe_cmd"
@@ -454,33 +454,33 @@ cl_run_cmd=$(run_in_supervisor_env "
         --prompt 'Test prompt'
 ")
 
-if echo "$cl_run_cmd" | grep -q "^claude"; then
+if grep -q "^claude" <<<"$cl_run_cmd"; then
 	pass "Claude run: starts with 'claude'"
 else
 	fail "Claude run: should start with 'claude'" "Got: $cl_run_cmd"
 fi
 
-if echo "$cl_run_cmd" | grep -q "\-p"; then
+if grep -q "\-p" <<<"$cl_run_cmd"; then
 	pass "Claude run: includes -p flag (not 'run' subcommand)"
 else
 	fail "Claude run: should include -p flag" "Got: $cl_run_cmd"
 fi
 
-if echo "$cl_run_cmd" | grep -q "output-format"; then
+if grep -q "output-format" <<<"$cl_run_cmd"; then
 	pass "Claude run: includes --output-format (not --format)"
 else
 	fail "Claude run: should include --output-format" "Got: $cl_run_cmd"
 fi
 
 # Verify model prefix stripping (anthropic/ prefix removed for claude CLI)
-if echo "$cl_run_cmd" | grep -q "claude-sonnet-5-5" && ! echo "$cl_run_cmd" | grep -q "anthropic/"; then
+if grep -q "claude-sonnet-5-5" <<<"$cl_run_cmd" && ! grep -q "anthropic/" <<<"$cl_run_cmd"; then
 	pass "Claude run: strips provider prefix from model"
 else
 	fail "Claude run: should strip 'anthropic/' prefix" "Got: $cl_run_cmd"
 fi
 
 # Test: claude does NOT get --title flag (not supported)
-if ! echo "$cl_run_cmd" | grep -q "\-\-title"; then
+if ! grep -q "\-\-title" <<<"$cl_run_cmd"; then
 	pass "Claude run: does NOT include --title (unsupported)"
 else
 	fail "Claude run: should NOT include --title" "Got: $cl_run_cmd"
@@ -503,7 +503,7 @@ cl_probe_cmd=$(run_in_supervisor_env "
         --model 'anthropic/claude-sonnet-5-5'
 ")
 
-if echo "$cl_probe_cmd" | grep -q "output-format.*text\|text.*output-format"; then
+if grep -q "output-format.*text\|text.*output-format" <<<"$cl_probe_cmd"; then
 	pass "Claude probe: uses --output-format text"
 else
 	fail "Claude probe: should use text format" "Got: $cl_probe_cmd"
@@ -525,21 +525,21 @@ cl_tokens=$(run_in_supervisor_env "
 ")
 
 # Structural difference: opencode uses 'run', claude uses '-p'
-if echo "$oc_tokens" | grep -q " run " && echo "$cl_tokens" | grep -q " \-p "; then
+if grep -q " run " <<<"$oc_tokens" && grep -q " \-p " <<<"$cl_tokens"; then
 	pass "Routing: opencode uses 'run' subcommand, claude uses '-p' flag"
 else
 	fail "Routing: structural difference not detected" "OC: $oc_tokens | CL: $cl_tokens"
 fi
 
 # Structural difference: opencode uses --format, claude uses --output-format
-if echo "$oc_tokens" | grep -q "\-\-format" && echo "$cl_tokens" | grep -q "\-\-output-format"; then
+if grep -q "\-\-format" <<<"$oc_tokens" && grep -q "\-\-output-format" <<<"$cl_tokens"; then
 	pass "Routing: opencode uses --format, claude uses --output-format"
 else
 	fail "Routing: format flag difference not detected"
 fi
 
 # Structural difference: opencode preserves provider/ prefix, claude strips it
-if echo "$oc_tokens" | grep -q "anthropic/" && ! echo "$cl_tokens" | grep -q "anthropic/"; then
+if grep -q "anthropic/" <<<"$oc_tokens" && ! grep -q "anthropic/" <<<"$cl_tokens"; then
 	pass "Routing: opencode preserves provider prefix, claude strips it"
 else
 	fail "Routing: provider prefix handling difference not detected"
@@ -768,7 +768,7 @@ EXIT:1' >/dev/null
 
 sup transition auth-t1 evaluating >/dev/null
 eval_result=$(sup evaluate auth-t1 --no-ai 2>&1 | grep "^Verdict:" || echo "")
-if echo "$eval_result" | grep -q "blocked.*auth_error"; then
+if grep -q "blocked.*auth_error" <<<"$eval_result"; then
 	pass "Auth failure: permission denied -> blocked:auth_error"
 else
 	fail "Auth failure: should be blocked:auth_error" "Got: $eval_result"
@@ -786,7 +786,7 @@ EXIT:1' >/dev/null
 
 sup transition auth-t2 evaluating >/dev/null
 eval_result2=$(sup evaluate auth-t2 --no-ai 2>&1 | grep "^Verdict:" || echo "")
-if echo "$eval_result2" | grep -q "blocked.*auth_error\|retry"; then
+if grep -q "blocked.*auth_error\|retry" <<<"$eval_result2"; then
 	pass "Auth failure: 401 Unauthorized detected as auth/retry issue"
 else
 	fail "Auth failure: 401 should be detected" "Got: $eval_result2"
@@ -804,7 +804,7 @@ EXIT:1' >/dev/null
 
 sup transition auth-t3 evaluating >/dev/null
 eval_result3=$(sup evaluate auth-t3 --no-ai 2>&1 | grep "^Verdict:" || echo "")
-if echo "$eval_result3" | grep -q "blocked.*billing_credits_exhausted"; then
+if grep -q "blocked.*billing_credits_exhausted" <<<"$eval_result3"; then
 	pass "Auth failure: CreditsError -> blocked:billing_credits_exhausted"
 else
 	fail "Auth failure: CreditsError should be detected" "Got: $eval_result3"
@@ -903,51 +903,51 @@ dispatch_output=$(bash -c "
     build_dispatch_cmd 'regress-t1' '/tmp/wt' '/tmp/test.log' 'opencode' '' 'anthropic/claude-opus-4-6' 'Regression test task'
 " 2>/dev/null | tr '\0' '\n')
 
-if echo "$dispatch_output" | grep -q "^opencode$"; then
+if grep -q "^opencode$" <<<"$dispatch_output"; then
 	pass "Regression: build_dispatch_cmd first token is 'opencode'"
 else
 	fail "Regression: first token should be 'opencode'" "Got first: $(echo "$dispatch_output" | head -1)"
 fi
 
-if echo "$dispatch_output" | grep -q "^run$"; then
+if grep -q "^run$" <<<"$dispatch_output"; then
 	pass "Regression: build_dispatch_cmd includes 'run' subcommand"
 else
 	fail "Regression: should include 'run' subcommand"
 fi
 
-if echo "$dispatch_output" | grep -q "^--format$"; then
+if grep -q "^--format$" <<<"$dispatch_output"; then
 	pass "Regression: build_dispatch_cmd includes '--format'"
 else
 	fail "Regression: should include '--format'"
 fi
 
-if echo "$dispatch_output" | grep -q "^json$"; then
+if grep -q "^json$" <<<"$dispatch_output"; then
 	pass "Regression: build_dispatch_cmd includes 'json' format"
 else
 	fail "Regression: should include 'json' format"
 fi
 
-if echo "$dispatch_output" | grep -q "^-m$"; then
+if grep -q "^-m$" <<<"$dispatch_output"; then
 	pass "Regression: build_dispatch_cmd includes '-m' model flag"
 else
 	fail "Regression: should include '-m' model flag"
 fi
 
-if echo "$dispatch_output" | grep -q "anthropic/claude-opus-4-6"; then
+if grep -q "anthropic/claude-opus-4-6" <<<"$dispatch_output"; then
 	pass "Regression: model string preserved in dispatch command"
 else
 	fail "Regression: model string should be preserved"
 fi
 
 # Verify the prompt contains worker restrictions (t173)
-if echo "$dispatch_output" | grep -q "MANDATORY Worker Restrictions"; then
+if grep -q "MANDATORY Worker Restrictions" <<<"$dispatch_output"; then
 	pass "Regression: dispatch prompt includes worker restrictions (t173)"
 else
 	fail "Regression: dispatch prompt should include worker restrictions"
 fi
 
 # Verify the prompt contains the task ID
-if echo "$dispatch_output" | grep -q "regress-t1"; then
+if grep -q "regress-t1" <<<"$dispatch_output"; then
 	pass "Regression: dispatch prompt includes task ID"
 else
 	fail "Regression: dispatch prompt should include task ID"
@@ -984,7 +984,7 @@ EXIT:0' >/dev/null
 
 sup transition regress-full-t1 evaluating >/dev/null
 eval_result=$(sup evaluate regress-full-t1 --no-ai 2>&1 | grep "^Verdict:" || echo "")
-if echo "$eval_result" | grep -q "complete"; then
+if grep -q "complete" <<<"$eval_result"; then
 	pass "Regression: opencode worker evaluation -> complete"
 else
 	fail "Regression: should be complete" "Got: $eval_result"
@@ -1200,7 +1200,7 @@ pr_reason=$(bash -c "
     should_prompt_repeat 'pr-t1' 'auth_error'
 " 2>/dev/null || true)
 
-if echo "$pr_reason" | grep -q "non_retryable"; then
+if grep -q "non_retryable" <<<"$pr_reason"; then
 	pass "Prompt-repeat: auth_error is non-retryable"
 else
 	fail "Prompt-repeat: auth_error should be non-retryable" "Got: $pr_reason"
@@ -1221,7 +1221,7 @@ pr_disabled=$(bash -c "
     should_prompt_repeat 'pr-t1' 'clean_exit_no_signal'
 " 2>/dev/null || true)
 
-if echo "$pr_disabled" | grep -q "disabled"; then
+if grep -q "disabled" <<<"$pr_disabled"; then
 	pass "Prompt-repeat: disabled when SUPERVISOR_PROMPT_REPEAT_ENABLED=false"
 else
 	fail "Prompt-repeat: should be disabled" "Got: $pr_disabled"

@@ -94,7 +94,7 @@ should_skip_prooflog() {
 	if [[ -z "${linked_issues:-}" ]]; then
 		return 0 # skip (no explicit closing intent)
 	fi
-	if echo "$task_line" | grep -qE '(^|[[:space:]])blocked-by:[^[:space:]]+'; then
+	if grep -qE '(^|[[:space:]])blocked-by:[^[:space:]]+' <<<"$task_line"; then
 		for issue_task_pair in $issue_task_pairs; do
 			if [[ "${issue_task_pair#*:}" == "$task_id" ]]; then
 				mapped_issue_num="${issue_task_pair%%:*}"
@@ -116,7 +116,7 @@ should_skip_closing_hygiene_for_task() {
 	local repo="${2:-owner/repo}"
 	local issue_num="${3:-19778}"
 	local blocker_status=0
-	if echo "$task_line" | grep -qE '^[[:space:]]*- \[ \] .*blocked-by:[^[:space:]]+'; then
+	if grep -qE '^[[:space:]]*- \[ \] .*blocked-by:[^[:space:]]+' <<<"$task_line"; then
 		_der_completion_blockers_closed "$repo" "$issue_num" "$task_line" || blocker_status=$?
 		[[ "$blocker_status" -eq 0 ]] || return 0
 	fi

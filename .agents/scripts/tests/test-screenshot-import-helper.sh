@@ -100,7 +100,7 @@ test_u202f_filename_sanitized() {
 	result=$(HOME="${case_dir}" bash "${HELPER}" sanitize "${dirty_src}" 2>/dev/null)
 
 	# Result must not contain U+202F.
-	if ! printf '%s' "${result}" | LC_ALL=C grep -q "${U202F}"; then
+	if ! LC_ALL=C grep -q "${U202F}" < <(printf '%s' "${result}"); then
 		print_result "u202f filename: result path has no U+202F" 0
 	else
 		print_result "u202f filename: result path has no U+202F" 1 \
@@ -150,7 +150,7 @@ test_missing_file_exits_nonzero() {
 	fi
 
 	# Error output must mention "not found" or "File not found".
-	if echo "${stderr_output}" | grep -qi "not found"; then
+	if grep -qi "not found" <<<"${stderr_output}"; then
 		print_result "missing file: error mentions 'not found'" 0
 	else
 		print_result "missing file: error mentions 'not found'" 1 \
@@ -173,7 +173,7 @@ test_help_exits_zero() {
 		print_result "help: exits 0" 1 "got exit code ${rc}"
 	fi
 
-	if echo "${output}" | grep -q "sanitize"; then
+	if grep -q "sanitize" <<<"${output}"; then
 		print_result "help: output mentions 'sanitize'" 0
 	else
 		print_result "help: output mentions 'sanitize'" 1 \

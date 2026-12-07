@@ -89,7 +89,7 @@ test_staged_todo_deletion() {
 		print_result "staged TODO.md deletion passes" 1 "hook exited ${rc}: ${output}"
 		return 0
 	fi
-	if printf '%s\n' "$output" | grep -Eq 'fatal:|ambiguous argument|unknown revision or path'; then
+	if grep -Eq 'fatal:|ambiguous argument|unknown revision or path' <<<"$output"; then
 		print_result "staged TODO.md deletion has no Git path diagnostic" 1 "$output"
 		return 0
 	fi

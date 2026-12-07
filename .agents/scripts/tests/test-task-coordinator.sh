@@ -425,14 +425,15 @@ mkdir "$repo_fixture"
 printf 'unchanged\n' >"${repo_fixture}/sentinel"
 before_fixture=$(cksum "${repo_fixture}/sentinel")
 dry_count=$(sqlite3 "$AIDEVOPS_TASK_COORDINATOR_DB" 'SELECT COUNT(*) FROM tasks;')
-AIDEVOPS_TASK_COORDINATOR_MODE=namespaced AIDEVOPS_TASK_COORDINATOR_NAMESPACED_EMISSION_ENABLED=1 \
-	bash "$CLAIM" --no-issue --dry-run --title test --repo-path "$repo_fixture" | grep -q '^task_id=tDRY_RUN$'
+dry_output=$(AIDEVOPS_TASK_COORDINATOR_MODE=namespaced AIDEVOPS_TASK_COORDINATOR_NAMESPACED_EMISSION_ENABLED=1 \
+	bash "$CLAIM" --no-issue --dry-run --title test --repo-path "$repo_fixture")
+grep -q '^task_id=tDRY_RUN$' <<<"$dry_output"
 [[ "$(sqlite3 "$AIDEVOPS_TASK_COORDINATOR_DB" 'SELECT COUNT(*) FROM tasks;')" == "$dry_count" ]]
 namespaced=$(AIDEVOPS_TASK_COORDINATOR_MODE=namespaced AIDEVOPS_TASK_COORDINATOR_NAMESPACED_EMISSION_ENABLED=1 \
 	bash "$CLAIM" --no-issue --count 3 --title test --repo-path "$repo_fixture")
-printf '%s' "$namespaced" | grep -Eq '^task_id=to[0-7][0-9a-hjkmnp-tv-z]{25}-[1-9][0-9]*$'
-printf '%s' "$namespaced" | grep -Eq '^task_id_last=to[0-7][0-9a-hjkmnp-tv-z]{25}-[1-9][0-9]*$'
-printf '%s' "$namespaced" | grep -q '^task_count=3$'
+grep -Eq '^task_id=to[0-7][0-9a-hjkmnp-tv-z]{25}-[1-9][0-9]*$' <<<"$namespaced"
+grep -Eq '^task_id_last=to[0-7][0-9a-hjkmnp-tv-z]{25}-[1-9][0-9]*$' <<<"$namespaced"
+grep -q '^task_count=3$' <<<"$namespaced"
 [[ "$(cksum "${repo_fixture}/sentinel")" == "$before_fixture" ]]
 [[ "$(sqlite3 "$AIDEVOPS_TASK_COORDINATOR_DB" "SELECT value FROM coordinator_meta WHERE key='namespaced_emitted';")" == "1" ]]
 

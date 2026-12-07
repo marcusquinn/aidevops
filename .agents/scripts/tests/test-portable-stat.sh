@@ -101,7 +101,7 @@ else
 fi
 
 result=$(_stat_batch '%U' "$TF")
-if [[ -n "$result" ]] && id -un | grep -qF "$result"; then
+if [[ -n "$result" ]] && grep -qF "$result" < <(id -un); then
 	_pass "_stat_batch %%U returns owner ($result)"
 else
 	_fail "_stat_batch %%U: expected current user, got '$result'"
@@ -156,7 +156,7 @@ else
 fi
 
 result=$(_file_owner "$TF")
-if [[ -n "$result" ]] && id -un | grep -qF "$result"; then
+if [[ -n "$result" ]] && grep -qF "$result" < <(id -un); then
 	_pass "_file_owner returns current user ($result)"
 else
 	_fail "_file_owner: expected current user, got '$result'"

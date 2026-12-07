@@ -78,7 +78,7 @@ else
 fi
 
 # Check it contains meaningful content (not just truncation)
-if echo "${description}" | grep -qi "meet\|3pm\|budget"; then
+if grep -qi "meet\|3pm\|budget" <<<"${description}"; then
 	log_pass "short email description contains key content"
 else
 	log_fail "short email description contains key content" "got: ${description}"

@@ -325,7 +325,7 @@ test_parallel_debug_output() {
 	output=$(COMPLEXITY_HELPER="$fake_helper" "$wrapper" 2>&1) || rc=$?
 
 	local fail=0
-	if ! printf '%s' "$output" | grep -q "parallel"; then
+	if ! grep -q "parallel" <<<"$output"; then
 		fail=1
 	fi
 
@@ -368,7 +368,7 @@ test_parallel_helper_missing() {
 	if [[ $rc -ne 0 ]]; then
 		fail=1
 	fi
-	if ! printf '%s' "$output" | grep -q "fail-open"; then
+	if ! grep -q "fail-open" <<<"$output"; then
 		fail=1
 	fi
 
@@ -426,7 +426,7 @@ test_parallel_helper_exit2() {
 	if [[ $rc -ne 0 ]]; then
 		fail=1
 	fi
-	if ! printf '%s' "$output" | grep -q "fail-open"; then
+	if ! grep -q "fail-open" <<<"$output"; then
 		fail=1
 	fi
 

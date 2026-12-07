@@ -32,8 +32,8 @@ _labels_to_json_array() {
 		[[ -z "$_l" ]] && continue
 		_labels_json+="{\"name\":\"$_l\"},"
 	done
-	printf '[%s]' "${_labels_json%,}"
-	return $?
+	printf '[%s]' "${_labels_json%,}" || return 1
+	return 0
 }
 
 _maybe_jq() {

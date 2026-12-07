@@ -130,7 +130,7 @@ _PULSE_DEP_GRAPH_NON_DEP_BLOCK_MARKERS='\*\*BLOCKED\*\*.*cannot proceed|Worker W
 
 comment_has_marker() {
 	local body="$1"
-	if printf '%s' "$body" | grep -qE "$_PULSE_DEP_GRAPH_NON_DEP_BLOCK_MARKERS"; then
+	if grep -qE "$_PULSE_DEP_GRAPH_NON_DEP_BLOCK_MARKERS" < <(printf '%s' "$body"); then
 		echo "true"
 	else
 		echo "false"

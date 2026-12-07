@@ -74,7 +74,7 @@ assert_contains() {
 	local pattern="$2"
 	local description="$3"
 
-	if echo "$output" | grep -q "$pattern"; then
+	if grep -q "$pattern" <<<"$output"; then
 		echo -e "  ${GREEN}PASS${NC}: $description"
 		PASS=$((PASS + 1))
 	else
@@ -89,7 +89,7 @@ assert_not_contains() {
 	local pattern="$2"
 	local description="$3"
 
-	if ! echo "$output" | grep -q "$pattern"; then
+	if ! grep -q "$pattern" <<<"$output"; then
 		echo -e "  ${GREEN}PASS${NC}: $description"
 		PASS=$((PASS + 1))
 	else
@@ -224,9 +224,9 @@ test_scan_patterns_empty() {
 	assert_success "$rc" "scan-patterns with no interactions exits successfully"
 
 	# Should report no interactions or below minimum
-	if echo "$output" | grep -q '"interaction_count":0'; then
+	if grep -q '"interaction_count":0' <<<"$output"; then
 		assert_success 0 "reports zero interactions"
-	elif echo "$output" | grep -q 'below_minimum'; then
+	elif grep -q 'below_minimum' <<<"$output"; then
 		assert_success 0 "reports below minimum threshold"
 	else
 		assert_contains "$output" "No interactions" "reports no interactions found"

@@ -83,12 +83,12 @@ test_changed_inventory_coverage() {
 	local missing=0
 	local expected=""
 	for expected in tracked.sh staged.sh untracked.sh; do
-		if ! printf '%s\n' "$inventory" | grep -qxF "$expected"; then
+		if ! grep -qxF "$expected" <<<"$inventory"; then
 			missing=$((missing + 1))
 		fi
 	done
 	if [[ "$missing" -eq 0 ]] &&
-		! printf '%s\n' "$inventory" | grep -qE 'ignored/|_archive/' &&
+		! grep -qE 'ignored/|_archive/' <<<"$inventory" &&
 		[[ "$(printf '%s\n' "$inventory" | sort | uniq -d | wc -l | tr -d '[:space:]')" -eq 0 ]]; then
 		print_result "changed inventory covers tracked, staged, and untracked files once" 0
 		return 0

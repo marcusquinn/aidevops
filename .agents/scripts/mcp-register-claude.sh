@@ -135,7 +135,7 @@ get_registered_servers() {
 is_registered() {
 	local name="$1"
 	local registered_list="$2"
-	echo "$registered_list" | grep -qx "$name"
+	grep -qx "$name" <<<"$registered_list"
 	return $?
 }
 

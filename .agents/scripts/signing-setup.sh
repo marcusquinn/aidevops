@@ -73,7 +73,7 @@ _headless_signing_key_loaded() {
 	local expected_key=""
 	expected_key=$(<"$SSH_KEY_HEADLESS_PUB") || return 1
 	[[ -n "$expected_key" ]] || return 1
-	ssh-add -L 2>/dev/null | grep -qxF "$expected_key"
+	grep -qxF "$expected_key" < <(ssh-add -L 2>/dev/null)
 	return $?
 }
 

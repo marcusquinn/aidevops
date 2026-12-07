@@ -194,7 +194,7 @@ _apply_regex_patterns() {
 		pattern_name=$(jq -r ".patterns | keys[$i]" "$config_path")
 		regex=$(jq -r ".patterns[\"${pattern_name}\"].regex" "$config_path")
 		tier=$(jq -r ".patterns[\"${pattern_name}\"].tier" "$config_path")
-		if echo "$content" | grep -qE "$regex" 2>/dev/null; then
+		if grep -qE "$regex" 2>/dev/null <<<"$content"; then
 			evidence="regex:${pattern_name}"
 			detected_tier=$(_higher_tier "$detected_tier" "$tier")
 			# Short-circuit on highest tier
@@ -228,7 +228,7 @@ _apply_path_heuristics() {
 		# Convert glob to grep-compatible pattern (** -> .*, * -> [^/]*)
 		local grep_pattern
 		grep_pattern=$(echo "$glob_pattern" | sed 's|\*\*|.DSTAR.|g; s|\*|[^/]*|g; s|\.DSTAR\.|.*|g')
-		if echo "$source_uri" | grep -qE "$grep_pattern" 2>/dev/null; then
+		if grep -qE "$grep_pattern" 2>/dev/null <<<"$source_uri"; then
 			local candidate
 			candidate=$(_higher_tier "$matched_tier" "$tier")
 			if [[ "$candidate" != "$matched_tier" ]]; then

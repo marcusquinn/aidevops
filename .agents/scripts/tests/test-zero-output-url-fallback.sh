@@ -136,9 +136,9 @@ GH_COMMENT_METRICS=""
 ISSUE_BODY_SNAPSHOT_HELPER="$(type -P true)"
 export ISSUE_BODY_SNAPSHOT_HELPER
 fallback_prompt=$(_dlw_prepare_prompt_for_launch 123 owner/repo "Test issue" "FULL EMBEDDED BRIEF")
-if printf '%s' "$fallback_prompt" | grep -q 'gh issue view 123 --repo owner/repo --json body --jq' \
-	&& printf '%s' "$fallback_prompt" | grep -q 'issue-body-snapshot-helper.sh fetch owner/repo 123' \
-	&& ! printf '%s' "$fallback_prompt" | grep -q 'FULL EMBEDDED BRIEF'; then
+if grep -q 'gh issue view 123 --repo owner/repo --json body --jq' <<<"$fallback_prompt" \
+	&& grep -q 'issue-body-snapshot-helper.sh fetch owner/repo 123' <<<"$fallback_prompt" \
+	&& ! grep -q 'FULL EMBEDDED BRIEF' <<<"$fallback_prompt"; then
 	pass "repeated zero-output launches switch to URL-only bootstrap prompt"
 else
 	fail "repeated zero-output launches switch to URL-only bootstrap prompt" "$fallback_prompt"
@@ -177,8 +177,8 @@ write_state 1
 GH_COMMENT_ZERO_COUNT=2
 GH_COMMENT_METRICS=$'0\t0\t2\t0'
 comment_fallback_prompt=$(_dlw_prepare_prompt_for_launch 123 owner/repo "Test issue" "FULL EMBEDDED BRIEF")
-if printf '%s' "$comment_fallback_prompt" | grep -q 'gh issue view 123 --repo owner/repo --json body --jq' \
-	&& ! printf '%s' "$comment_fallback_prompt" | grep -q 'FULL EMBEDDED BRIEF'; then
+if grep -q 'gh issue view 123 --repo owner/repo --json body --jq' <<<"$comment_fallback_prompt" \
+	&& ! grep -q 'FULL EMBEDDED BRIEF' <<<"$comment_fallback_prompt"; then
 	pass "comment evidence triggers URL-only fallback when state count is low"
 else
 	fail "comment evidence triggers URL-only fallback when state count is low" "$comment_fallback_prompt"
@@ -190,7 +190,7 @@ GH_COMMENT_ZERO_COUNT=0
 GH_COMMENT_METRICS=$'50\t0\t2\t1000'
 shared_metrics_prompt=$(_dlw_prepare_prompt_for_launch 123 owner/repo "Test issue" "FULL EMBEDDED BRIEF")
 prepare_api_calls=$(wc -l <"${TMP}/gh-api-calls.log" | tr -d '[:space:]')
-if printf '%s' "$shared_metrics_prompt" | grep -q 'gh issue view 123 --repo owner/repo --json body --jq' \
+if grep -q 'gh issue view 123 --repo owner/repo --json body --jq' <<<"$shared_metrics_prompt" \
 	&& [[ "$prepare_api_calls" == "1" ]]; then
 	pass "prepare prompt reuses comment bloat metrics for zero-output evidence"
 else
@@ -209,9 +209,9 @@ EOF
 chmod +x "${TMP}/snapshot-helper"
 ISSUE_BODY_SNAPSHOT_HELPER="${TMP}/snapshot-helper"
 clean_room_prompt=$(_dlw_prepare_prompt_for_launch 123 owner/repo "Test issue" "FULL EMBEDDED BRIEF WITH COMMENTS")
-if printf '%s' "$clean_room_prompt" | grep -q 'clean-room brief mode' \
-	&& printf '%s' "$clean_room_prompt" | grep -q 'Clean body only' \
-	&& ! printf '%s' "$clean_room_prompt" | grep -q 'FULL EMBEDDED BRIEF WITH COMMENTS'; then
+if grep -q 'clean-room brief mode' <<<"$clean_room_prompt" \
+	&& grep -q 'Clean body only' <<<"$clean_room_prompt" \
+	&& ! grep -q 'FULL EMBEDDED BRIEF WITH COMMENTS' <<<"$clean_room_prompt"; then
 	pass "comment-bloated issues switch to clean-room body-only prompt"
 else
 	fail "comment-bloated issues switch to clean-room body-only prompt" "$clean_room_prompt"

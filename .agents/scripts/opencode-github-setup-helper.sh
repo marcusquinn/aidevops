@@ -200,7 +200,7 @@ check_github_secrets() {
 	local secrets
 	secrets=$(gh secret list 2>/dev/null) || return 1
 
-	if echo "$secrets" | grep -q "ANTHROPIC_API_KEY\|OPENAI_API_KEY\|GOOGLE_API_KEY"; then
+	if grep -q "ANTHROPIC_API_KEY\|OPENAI_API_KEY\|GOOGLE_API_KEY" <<<"$secrets"; then
 		return 0
 	fi
 	return 1

@@ -257,7 +257,7 @@ test_stdio_connection() {
     local adapter_check
     adapter_check=$(wp --path="$wp_path" mcp-adapter list 2>&1)
     
-    if echo "$adapter_check" | grep -q "Error\|not found\|is not a registered"; then
+    if grep -q "Error\|not found\|is not a registered" <<<"$adapter_check"; then
         print_warning "MCP Adapter plugin may not be installed/activated"
         print_info "Install with: composer require wordpress/abilities-api wordpress/mcp-adapter"
         return 1
@@ -271,7 +271,7 @@ test_stdio_connection() {
     local tools_test
     tools_test=$(echo '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' | wp --path="$wp_path" mcp-adapter serve --user="$user" --server="$server" 2>&1)
     
-    if echo "$tools_test" | grep -q '"tools"'; then
+    if grep -q '"tools"' <<<"$tools_test"; then
         print_success "MCP connection successful!"
         echo "$tools_test" | jq -r '.result.tools[] | "  - \(.name): \(.description // "no description")"' 2>/dev/null | head -10
     else

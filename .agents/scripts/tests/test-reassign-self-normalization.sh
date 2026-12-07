@@ -216,7 +216,7 @@ test_queued_no_assignee_self_assigns() {
 
 	local assigned
 	assigned=$(get_assigned_issues)
-	if echo "$assigned" | grep -q "100"; then
+	if grep -q "100" <<<"$assigned"; then
 		print_result "status:queued + no assignee → self-assigned" 0
 	else
 		print_result "status:queued + no assignee → self-assigned" 1 \
@@ -240,7 +240,7 @@ test_in_progress_no_assignee_self_assigns() {
 
 	local assigned
 	assigned=$(get_assigned_issues)
-	if echo "$assigned" | grep -q "101"; then
+	if grep -q "101" <<<"$assigned"; then
 		print_result "status:in-progress + no assignee → self-assigned" 0
 	else
 		print_result "status:in-progress + no assignee → self-assigned" 1 \
