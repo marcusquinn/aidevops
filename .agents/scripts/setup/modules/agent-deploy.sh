@@ -100,7 +100,7 @@ _deploy_agents_copy() {
 
 	local deploy_ok=false
 	if command -v rsync &>/dev/null; then
-		local -a rsync_excludes=("--exclude=loop-state/" "--exclude=custom/" "--exclude=draft/")
+		local -a rsync_excludes=("--exclude=loop-state/" "--exclude=custom/" "--exclude=draft/" "--exclude=__pycache__/" "--exclude=*.pyc")
 		for pns in "$@"; do
 			rsync_excludes+=("--exclude=${pns}/")
 		done
@@ -114,7 +114,7 @@ _deploy_agents_copy() {
 		fi
 	else
 		# Fallback: use tar with exclusions to match rsync behavior
-		local -a tar_excludes=("--exclude=loop-state" "--exclude=custom" "--exclude=draft")
+		local -a tar_excludes=("--exclude=loop-state" "--exclude=custom" "--exclude=draft" "--exclude=__pycache__" "--exclude=*.pyc")
 		for pns in "$@"; do
 			tar_excludes+=("--exclude=$pns")
 		done
@@ -208,8 +208,9 @@ _count_deployed_agent_files() {
 		# GNU/BSD find do not traverse a command-line symlink unless -L is set,
 		# so the old count returned zero immediately after a successful activation
 		# and rolled the deployment back to the previous bundle.
-		# User-owned custom/ and draft/ are not framework files (GH#34088).
-		file_count=$(find -L "$target_dir" \( -path "$target_dir/custom" -o -path "$target_dir/draft" \) -prune \
+		# User-owned custom/ and draft/ are not framework files (GH#34088);
+		# node_modules (including symlinked plugin deps) are third-party deps.
+		file_count=$(find -L "$target_dir" \( -path "$target_dir/custom" -o -path "$target_dir/draft" -o -name node_modules \) -prune \
 			-o -type f -print 2>/dev/null | wc -l | tr -d '[:space:]')
 	fi
 	[[ "$file_count" =~ ^[0-9]+$ ]] || file_count=0
@@ -1424,18 +1425,22 @@ deploy_aidevops_agents() {
 
 	_time_agent_deploy_step _validate_agent_source_dir "$source_dir" || return 1
 	_time_agent_deploy_step _collect_deploy_agent_plugin_namespaces "$plugins_file" || return 1
-	_time_agent_deploy_step _prepare_agents_deploy_target "$repo_dir" "$source_dir" "$target_dir" || return 1
-	# Bash 3.2 with nounset treats an empty array expansion as unbound. Avoid
-	# expanding it when no plugin namespaces are configured.
-	if [[ ${#_deploy_agent_plugin_namespaces[@]} -gt 0 ]]; then
-		_time_agent_deploy_step _runtime_bundle_stage "$repo_dir" "$source_dir" "$target_dir" "$plugins_file" \
-			"${_deploy_agent_plugin_namespaces[@]}" || return $?
+	if _time_agent_deploy_step _runtime_bundle_active_matches_clean_source "$repo_dir" "$source_dir" "$target_dir" "$plugins_file"; then
+		print_info "Active runtime bundle already matches clean source commit; skipping bundle restage"
 	else
-		_time_agent_deploy_step _runtime_bundle_stage "$repo_dir" "$source_dir" "$target_dir" "$plugins_file" || return $?
+		_time_agent_deploy_step _prepare_agents_deploy_target "$repo_dir" "$source_dir" "$target_dir" || return 1
+		# Bash 3.2 with nounset treats an empty array expansion as unbound. Avoid
+		# expanding it when no plugin namespaces are configured.
+		if [[ ${#_deploy_agent_plugin_namespaces[@]} -gt 0 ]]; then
+			_time_agent_deploy_step _runtime_bundle_stage "$repo_dir" "$source_dir" "$target_dir" "$plugins_file" \
+				"${_deploy_agent_plugin_namespaces[@]}" || return $?
+		else
+			_time_agent_deploy_step _runtime_bundle_stage "$repo_dir" "$source_dir" "$target_dir" "$plugins_file" || return $?
+		fi
+		_time_agent_deploy_step _carry_forward_private_agent_links "$target_dir" "$_AIDEVOPS_STAGED_BUNDLE_DIR/agents" || return 1
+		_time_agent_deploy_step _runtime_bundle_activate "$target_dir" "$_AIDEVOPS_STAGED_BUNDLE_DIR" || return $?
+		_time_agent_deploy_step _verify_agents_deploy_or_restore "$source_dir" "$target_dir" || return 1
 	fi
-	_time_agent_deploy_step _carry_forward_private_agent_links "$target_dir" "$_AIDEVOPS_STAGED_BUNDLE_DIR/agents" || return 1
-	_time_agent_deploy_step _runtime_bundle_activate "$target_dir" "$_AIDEVOPS_STAGED_BUNDLE_DIR" || return $?
-	_time_agent_deploy_step _verify_agents_deploy_or_restore "$source_dir" "$target_dir" || return 1
 	_time_agent_deploy_step pin_aidevops_active_runtime_bundle_root || {
 		print_error "Unable to bind setup to the activated runtime bundle"
 		return 1
