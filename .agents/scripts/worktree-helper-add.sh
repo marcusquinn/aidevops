@@ -2104,7 +2104,8 @@ _cmd_add_preview_routes() {
 # keeps pulse creations full.
 _cmd_add_resolve_sparse() {
 	local issue="$1"
-	local mode=""
+	local explicit_base="${2:-}"
+	local mode="" base_ref=""
 	if [[ "${_ADD_SPARSE:-0}" -eq 1 ]]; then
 		mode="explicit"
 	elif [[ -n "${AIDEVOPS_WORKTREE_PULSE_CREATE:-}" && -n "$issue" && "${AIDEVOPS_WORKTREE_SPARSE:-1}" != 0 ]]; then
@@ -2114,7 +2115,10 @@ _cmd_add_resolve_sparse() {
 	fi
 	# shellcheck source=worktree-sparse-lib.sh
 	source "${SCRIPT_DIR}/worktree-sparse-lib.sh" || return 0
-	worktree_sparse_resolve "." "$issue" "$mode" "${AIDEVOPS_DISPATCH_STAGE_REPO:-}"
+	# Same base the creation path uses, so a stale canonical working tree
+	# cannot hide a config committed to the default branch.
+	base_ref=$(_resolve_worktree_base_ref "$explicit_base" 2>/dev/null) || base_ref=""
+	worktree_sparse_resolve "." "$issue" "$mode" "${AIDEVOPS_DISPATCH_STAGE_REPO:-}" "$base_ref"
 	AIDEVOPS_WORKTREE_SPARSE_PATTERNS="$WORKTREE_SPARSE_PATTERNS"
 	[[ -z "$WORKTREE_SPARSE_STATUS" ]] || printf 'WORKTREE_SPARSE_PLAN=%s\n' "$WORKTREE_SPARSE_STATUS"
 	return 0
@@ -2197,7 +2201,7 @@ cmd_add() {
 
 	# GH#41529: dynamically scoped (never exported) for worktree_create_registered.
 	local AIDEVOPS_WORKTREE_SPARSE_PATTERNS=""
-	_cmd_add_resolve_sparse "$explicit_issue"
+	_cmd_add_resolve_sparse "$explicit_issue" "$explicit_base"
 
 	# Create worktree (existing branch → simple checkout; new branch → base-ref dance).
 	if ! _ds_substage_run precreate.create_worktree _cmd_add_create_worktree "$branch" "$path" "$explicit_base" "$explicit_issue"; then

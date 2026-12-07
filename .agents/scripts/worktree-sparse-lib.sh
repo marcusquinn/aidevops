@@ -44,13 +44,10 @@ _worktree_sparse_valid_prefix() {
 	return 0
 }
 
-# Print validated bulk-data directory prefixes, one per line, without
-# leading or trailing slashes. Silent when the repository declares none.
-worktree_sparse_exclusions() {
-	local repo_root="$1"
-	local conf="${repo_root}/${WORKTREE_SPARSE_CONF_REL}"
+# Print validated bulk-data directory prefixes from config content on stdin,
+# one per line, without leading or trailing slashes.
+_worktree_sparse_parse_conf() {
 	local line=""
-	[[ -f "$conf" && ! -L "$conf" ]] || return 0
 	while IFS= read -r line || [[ -n "$line" ]]; do
 		line="${line%%#*}"
 		line="${line#"${line%%[![:space:]]*}"}"
@@ -59,12 +56,43 @@ worktree_sparse_exclusions() {
 		line="${line#/}"
 		line="${line%/}"
 		if ! _worktree_sparse_valid_prefix "$line"; then
-			printf 'Sparse worktree: ignoring invalid %s entry: %s\n' "$WORKTREE_SPARSE_CONF_REL" "$line" >&2
+			printf 'Sparse worktree: ignoring invalid %s entry: %s
+' "$WORKTREE_SPARSE_CONF_REL" "$line" >&2
 			continue
 		fi
-		printf '%s\n' "$line"
-	done <"$conf"
+		printf '%s
+' "$line"
+	done
 	return 0
+}
+
+# Print validated bulk-data directory prefixes from the working-tree config
+# of repo_root. Silent when the repository declares none.
+worktree_sparse_exclusions() {
+	local repo_root="$1"
+	local conf="${repo_root}/${WORKTREE_SPARSE_CONF_REL}"
+	[[ -f "$conf" && ! -L "$conf" ]] || return 0
+	_worktree_sparse_parse_conf <"$conf"
+	return 0
+}
+
+# Print the config as committed at base_ref (the ref the new worktree starts
+# from). Returns 1 when the ref or the file cannot be read, so the caller can
+# fall back to the working tree. Symlinks (mode 120000) are refused.
+_worktree_sparse_conf_at_ref() {
+	local repo="$1"
+	local base_ref="$2"
+	local entry="" mode="" blob=""
+	[[ -n "$base_ref" ]] || return 1
+	entry=$(git -C "$repo" ls-tree "$base_ref" -- "$WORKTREE_SPARSE_CONF_REL" 2>/dev/null) || return 1
+	[[ -n "$entry" ]] || return 1
+	mode="${entry%% *}"
+	[[ "$mode" == "100644" || "$mode" == "100755" ]] || return 1
+	blob="${entry#* blob }"
+	blob="${blob%%[[:space:]]*}"
+	[[ "$blob" =~ ^[0-9a-f]{40,64}$ ]] || return 1
+	git -C "$repo" cat-file blob "$blob" 2>/dev/null
+	return $?
 }
 
 # Print Files Scope entries from an issue body with the scope guard's
@@ -158,7 +186,9 @@ _worktree_sparse_config_root() {
 
 # Set WORKTREE_SPARSE_PATTERNS (newline-separated non-cone patterns, empty for
 # a full checkout) and WORKTREE_SPARSE_STATUS (empty when nothing applies).
-# Args: repository path, issue number (may be empty), mode, optional slug.
+# Args: repository path, issue number (may be empty), mode, optional slug,
+# optional base ref. The config is read from the base ref first (headless
+# workers never fast-forward the canonical working tree), then the working tree.
 #   scoped   - headless creation: sparse only when the issue has a Files Scope
 #   explicit - `worktree-helper.sh add --sparse`: exclude every declared
 #              directory, re-including the issue's Files Scope when available
@@ -167,14 +197,19 @@ worktree_sparse_resolve() {
 	local issue="$2"
 	local mode="$3"
 	local repo_slug="${4:-}"
-	local root="" exclusions="" body="" entries="" prefix="" entry="" bare=""
+	local base_ref="${5:-}"
+	local root="" exclusions="" conf_content="" body="" entries="" prefix="" entry="" bare=""
 	local patterns="/*" kept=0 included=0 covered=0
 	WORKTREE_SPARSE_PATTERNS=""
 	WORKTREE_SPARSE_STATUS=""
-	root=$(_worktree_sparse_config_root "$repo") || root=""
-	[[ -z "$root" ]] || exclusions=$(worktree_sparse_exclusions "$root")
+	if conf_content=$(_worktree_sparse_conf_at_ref "$repo" "$base_ref"); then
+		exclusions=$(_worktree_sparse_parse_conf <<<"$conf_content")
+	else
+		root=$(_worktree_sparse_config_root "$repo") || root=""
+		[[ -z "$root" ]] || exclusions=$(worktree_sparse_exclusions "$root")
+	fi
 	if [[ -z "$exclusions" ]]; then
-		[[ "$mode" != explicit ]] || WORKTREE_SPARSE_STATUS="skipped reason=no-${WORKTREE_SPARSE_CONF_REL##*/}"
+		WORKTREE_SPARSE_STATUS="skipped reason=no-${WORKTREE_SPARSE_CONF_REL##*/}"
 		return 0
 	fi
 	if ! _worktree_sparse_git_supported; then
