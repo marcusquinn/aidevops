@@ -1265,9 +1265,17 @@ gh_sweep_orphan_temps() {
 	printf '%s\n' "$now" >"$stamp" 2>/dev/null || return 0
 	files=$({ find "$temp_dir" -mindepth 1 -maxdepth 1 \
 		\( -name 'gh-request-attempts.??????' -o -name 'gh-transport-error.??????' \
-		-o -name 'gh-transport-meta.??????' \) \
+		-o -name 'gh-transport-meta.??????' \
+		-o -name 'aidevops-gh-response.??????' -o -name 'aidevops-gh-secondary.??????' \
+		-o -name 'gh-collab-err.??????' \) \
 		-type f -uid "$uid" -mmin "+${min_age}" -print -delete 2>/dev/null || true; } | wc -l)
-	dirs=$({ find "$temp_dir" -mindepth 1 -maxdepth 1 -name 'gh-identity.??????' \
+	dirs=$({ find "$temp_dir" -mindepth 1 -maxdepth 1 \
+		\( -name 'gh-identity.??????' \
+		-o -name 'aidevops-pulse-pr-list-cache-[0-9]*' \
+		-o -name 'aidevops-pulse-pr-list-provider-[0-9]*' \
+		-o -name 'aidevops-pulse-pr-list-provider-cache-[0-9]*' \
+		-o -name 'aidevops-pulse-allow-auto-merge-[0-9]*' \) \
+		! -name "*-$$" \
 		-type d -uid "$uid" -mmin "+${min_age}" -print -exec rm -rf -- {} + 2>/dev/null || true; } | wc -l)
 	files="${files//[[:space:]]/}"
 	dirs="${dirs//[[:space:]]/}"

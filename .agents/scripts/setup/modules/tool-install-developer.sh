@@ -679,20 +679,91 @@ setup_claudebar() {
 	return 0
 }
 
+_setup_nostr_vpn_fingerprint() {
+	local helper="$1"
+	local app_helper="$2"
+	local nvpn_cli="$3"
+	local helper_hash="" app_stat="absent" cli_stat="absent"
+
+	if ! declare -F _file_mtime_epoch >/dev/null 2>&1; then
+		# shellcheck source=../../portable-stat.sh
+		source "${BASH_SOURCE[0]%/*}/../../portable-stat.sh" 2>/dev/null || return 1
+	fi
+	if command -v sha256sum >/dev/null 2>&1; then
+		helper_hash=$(sha256sum "$helper" 2>/dev/null | awk '{print $1}') || return 1
+	else
+		helper_hash=$(shasum -a 256 "$helper" 2>/dev/null | awk '{print $1}') || return 1
+	fi
+	if [[ -x "$app_helper" ]]; then
+		app_stat="$(_file_mtime_epoch "$app_helper" 2>/dev/null || printf '0'):$(_file_size_bytes "$app_helper" 2>/dev/null || printf '0')"
+	fi
+	if [[ -n "$nvpn_cli" && -x "$nvpn_cli" ]]; then
+		cli_stat="${nvpn_cli}:$(_file_mtime_epoch "$nvpn_cli" 2>/dev/null || printf '0'):$(_file_size_bytes "$nvpn_cli" 2>/dev/null || printf '0')"
+	fi
+	printf '%s|%s|%s' "$helper_hash" "$app_stat" "$cli_stat"
+	return 0
+}
+
+_setup_nostr_vpn_cache_fresh() {
+	local cache_file="$1"
+	local expected_fp="$2"
+	local ttl="$3"
+	local cached_ts="" cached_fp="" now=""
+
+	[[ -r "$cache_file" && -n "$expected_fp" && "$ttl" =~ ^[0-9]+$ && "$ttl" -gt 0 ]] || return 1
+	IFS=$'\t' read -r cached_ts cached_fp <"$cache_file" || return 1
+	[[ "$cached_ts" =~ ^[0-9]+$ && "$cached_fp" == "$expected_fp" ]] || return 1
+	now=$(date +%s) || return 1
+	[[ "$now" -ge "$cached_ts" && $((now - cached_ts)) -lt "$ttl" ]]
+	return $?
+}
+
 # Keep an existing Nostr VPN install current (GH#23846). Never installs Nostr VPN:
 # it adds a root network daemon, so first install stays an explicit user choice.
 setup_nostr_vpn() {
-	local helper="$HOME/.aidevops/agents/scripts/nostr-vpn-helper.sh"
-	if [[ ! -d "/Applications/Nostr VPN.app" && ! -x "/Library/PrivilegedHelperTools/to.nostrvpn.nvpn" ]] &&
-		! command -v nvpn >/dev/null 2>&1; then
+	local helper="${AIDEVOPS_NOSTR_VPN_HELPER:-$HOME/.aidevops/agents/scripts/nostr-vpn-helper.sh}"
+	local app_path="${AIDEVOPS_NOSTR_VPN_APP_PATH:-/Applications/Nostr VPN.app}"
+	local app_helper="${AIDEVOPS_NOSTR_VPN_APP_HELPER:-/Library/PrivilegedHelperTools/to.nostrvpn.nvpn}"
+	local nvpn_cli=""
+	nvpn_cli=$(command -v nvpn 2>/dev/null || true)
+	if [[ -z "$nvpn_cli" && -x "${NVPN_CLI_PATH:-/usr/local/bin/nvpn}" ]]; then
+		nvpn_cli="${NVPN_CLI_PATH:-/usr/local/bin/nvpn}"
+	fi
+	if [[ ! -d "$app_path" && ! -x "$app_helper" && -z "$nvpn_cli" ]]; then
 		return 0
 	fi
 	if [[ ! -f "$helper" ]]; then
 		print_warning "nostr-vpn-helper.sh not deployed yet; skipping Nostr VPN update check"
 		return 0
 	fi
+	local cache_file="${HOME}/.aidevops/cache/nostr-vpn-check.state"
+	local cache_ttl="${AIDEVOPS_NOSTR_VPN_CHECK_TTL_S:-21600}"
+	local fp=""
+	fp=$(_setup_nostr_vpn_fingerprint "$helper" "$app_helper" "$nvpn_cli" 2>/dev/null || true)
+	if [[ "${AIDEVOPS_FORCE_NOSTR_VPN_CHECK:-0}" != "1" ]] &&
+		_setup_nostr_vpn_cache_fresh "$cache_file" "$fp" "$cache_ttl"; then
+		print_info "Nostr VPN check cached (current)"
+		return 0
+	fi
+	rm -f "$cache_file" 2>/dev/null || true
 	print_info "Checking Nostr VPN (nvpn) install..."
-	bash "$helper" update || print_warning "Nostr VPN update check encountered issues (non-critical)"
+	local output="" rc=0
+	output=$(bash "$helper" update 2>&1) || rc=$?
+	[[ -n "$output" ]] && printf '%s\n' "$output"
+	if [[ "$rc" -ne 0 ]]; then
+		print_warning "Nostr VPN update check encountered issues (non-critical)"
+		return 0
+	fi
+	if [[ -n "$fp" ]] && ! grep -qE '^(UPDATE|ACTION|CONFLICT|WARN):' <<<"$output"; then
+		local cache_dir="${cache_file%/*}" cache_tmp=""
+		mkdir -p "$cache_dir" 2>/dev/null || true
+		cache_tmp="${cache_file}.tmp.$$"
+		if printf '%s\t%s\n' "$(date +%s)" "$fp" >"$cache_tmp" 2>/dev/null; then
+			mv -f "$cache_tmp" "$cache_file" 2>/dev/null || rm -f "$cache_tmp"
+		else
+			rm -f "$cache_tmp"
+		fi
+	fi
 	return 0
 }
 

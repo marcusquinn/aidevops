@@ -217,5 +217,37 @@ if [[ "$hash_b1" == "$hash_b2" ]]; then
 	exit 1
 fi
 
+# GH#42027: changing only volatile bundle_id preserves compute_runtime_source_hash
+# and bundle-backed runtime cache hashes persist in ~/.aidevops/cache across
+# immutable bundle swaps.
+printf 'schema=1\nbundle_id=b3-new-deploy\ngit_sha=bbb222\n' >"$BUNDLE_REAL/.bundle-manifest"
+hash_b3=$(compute_runtime_source_hash)
+if [[ "$hash_b2" != "$hash_b3" ]]; then
+	printf '%s\n' 'FAIL: volatile bundle_id change invalidated runtime source hash' >&2
+	exit 1
+fi
+cache_file_b2=$(_runtime_cache_hash_file opencode)
+if [[ "$cache_file_b2" != "$TEST_HOME/.aidevops/cache/runtime-config-source-hash-opencode" ]]; then
+	printf 'FAIL: expected persistent bundle cache path, got %s\n' "$cache_file_b2" >&2
+	exit 1
+fi
+mkdir -p "$(dirname "$cache_file_b2")"
+printf '%s\n' "$hash_b2" >"$cache_file_b2"
+BUNDLE_NEXT="$TEST_ROOT/bundle-next"
+mkdir -p "$BUNDLE_NEXT/custom"
+printf 'schema=1\nbundle_id=b4-swapped\ngit_sha=bbb222\n' >"$BUNDLE_NEXT/.bundle-manifest"
+cp -p "$BUNDLE_REAL/custom/note.md" "$BUNDLE_NEXT/custom/note.md"
+ln -sfn "$BUNDLE_NEXT" "$SYMLINK_AGENTS"
+AGENTS_DIR="$SYMLINK_AGENTS"
+hash_b4=$(compute_runtime_source_hash)
+if [[ "$hash_b2" != "$hash_b4" ]]; then
+	printf '%s\n' 'FAIL: swapping to identical-SHA bundle invalidated runtime source hash' >&2
+	exit 1
+fi
+if ! _runtime_cache_is_current custom-test all "Custom" "$hash_b4" "$(_runtime_cache_hash_file opencode)" >/dev/null; then
+	printf '%s\n' 'FAIL: persistent runtime cache did not survive immutable bundle swap' >&2
+	exit 1
+fi
+
 printf '%s\n' 'PASS: runtime reconciliation detects drift, repairs output, and propagates failures'
 exit 0

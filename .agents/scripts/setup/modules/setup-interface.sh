@@ -50,6 +50,20 @@ _setup_validate_stage() {
 	return 1
 }
 
+# Interactive privileged stages (such as source-access sudo setup) do not mutate
+# ~/.aidevops/agents or CLI shims; holding setup-noninteractive.lock.d across
+# sudo prompts starves unattended aidevops updates and release syncs.
+_setup_stage_requires_noninteractive_lock() {
+	local stage="${1:-${SETUP_STAGE:-}}"
+	local canonical=""
+	[[ -n "$stage" ]] || return 0
+	canonical="$(_setup_canonical_stage "$stage" 2>/dev/null || printf '%s' "$stage")"
+	if [[ "$canonical" == "$SETUP_STAGE_SOURCE_ACCESS" ]]; then
+		return 1
+	fi
+	return 0
+}
+
 _setup_gui_desktop_install_opted_in() {
 	local flag="${AIDEVOPS_GUI_DESKTOP_INSTALL:-false}"
 	case "$flag" in

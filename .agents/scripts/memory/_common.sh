@@ -351,9 +351,14 @@ EOF
 # Part of the conversational memory system (p035).
 # Tables: interactions, conversations, entity_profiles, capability_gaps,
 #         interactions_fts.
+# Skips if all five tables already exist (idempotent guard; GH#42002).
 # Depends on entities table existing (call after _migrate_entity_tables).
 #######################################
 _migrate_entity_interaction_tables() {
+	local existing_tables
+	existing_tables=$(db "$MEMORY_DB" "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('interactions', 'conversations', 'entity_profiles', 'capability_gaps', 'interactions_fts');" 2>/dev/null || echo "0")
+	[[ "$existing_tables" == "5" ]] && return 0
+
 	db "$MEMORY_DB" <<'EOF'
 -- Layer 0: Raw interaction log (immutable, append-only)
 CREATE TABLE IF NOT EXISTS interactions (
@@ -1150,14 +1155,25 @@ check_semantic_duplicate() {
 		return 1
 	fi
 
-	# Search for semantically similar memories (limit to 3 candidates)
+	# Search for semantically similar memories (limit to 3 candidates).
+	# Bound execution so optional semantic dedup cannot exhaust caller timeouts
+	# such as the OpenCode plugin's 10s store limit (GH#42002).
 	local ns_args=()
 	if [[ -n "${MEMORY_NAMESPACE:-}" ]]; then
 		ns_args=("--namespace" "$MEMORY_NAMESPACE")
 	fi
 
+	local semantic_timeout="${AIDEVOPS_MEMORY_SEMANTIC_DEDUP_TIMEOUT:-3}"
+	if [[ ! "$semantic_timeout" =~ ^[0-9]+$ || "$semantic_timeout" -le 0 ]]; then
+		semantic_timeout=3
+	fi
+
 	local search_result
-	search_result=$("$embeddings_script" "${ns_args[@]}" search "$content" --limit 3 --json 2>/dev/null || echo "")
+	if declare -F timeout_sec >/dev/null 2>&1; then
+		search_result=$(timeout_sec "$semantic_timeout" "$embeddings_script" "${ns_args[@]}" search "$content" --limit 3 --json 2>/dev/null || echo "")
+	else
+		search_result=$("$embeddings_script" "${ns_args[@]}" search "$content" --limit 3 --json 2>/dev/null || echo "")
+	fi
 
 	if [[ -z "$search_result" || "$search_result" == "[]" ]]; then
 		return 1

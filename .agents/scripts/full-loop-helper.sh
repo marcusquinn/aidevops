@@ -634,7 +634,50 @@ _run_foreground() {
 	return 0
 }
 
+_full_loop_enter_worktree() {
+	local target_worktree="$1"
+	if [[ ! -d "$target_worktree" ]]; then
+		print_error "Worktree directory not found: $target_worktree"
+		return 1
+	fi
+	cd "$target_worktree" || {
+		print_error "Unable to enter worktree directory: $target_worktree"
+		return 1
+	}
+	return 0
+}
+
 main() {
+	local target_worktree=""
+	while [[ $# -gt 0 ]]; do
+		local opt_arg="$1"
+		case "$opt_arg" in
+		-C | --worktree)
+			local opt_val="${2:-}"
+			if [[ $# -lt 2 || -z "$opt_val" ]]; then
+				print_error "$opt_arg requires a worktree directory path"
+				return 1
+			fi
+			target_worktree="$opt_val"
+			shift 2
+			;;
+		-C=* | --worktree=*)
+			target_worktree="${opt_arg#*=}"
+			if [[ -z "$target_worktree" ]]; then
+				print_error "${opt_arg%%=*} requires a worktree directory path"
+				return 1
+			fi
+			shift
+			;;
+		*)
+			break
+			;;
+		esac
+	done
+	if [[ -n "$target_worktree" ]]; then
+		_full_loop_enter_worktree "$target_worktree" || return 1
+	fi
+
 	local command="${1:-help}"
 	shift || true
 	#aidevops:trust-boundary GH#36901 -- the review-bot-gate override is set only

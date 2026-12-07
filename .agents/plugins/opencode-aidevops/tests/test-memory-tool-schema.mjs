@@ -74,7 +74,7 @@ describe("aidevops_memory execution", () => {
 
     assert.equal(result, "stored");
     assert.equal(calls.length, 1);
-    assert.match(calls[0], /memory-helper\.sh" store 'Remember this' --confidence 'high'$/);
+    assert.match(calls[0], /memory-helper\.sh" store --content 'Remember this' --confidence 'high'$/);
   });
 
   test("framework-classified store succeeds and returns a shared-destination hint", async () => {
@@ -195,6 +195,37 @@ describe("aidevops_memory execution", () => {
     assert.doesNotMatch(results[0], /stored successfully/);
     assert.match(results[1], /^Memory recall failed: VAULT_LOCKED/);
     assert.doesNotMatch(results[1], /No memories found/);
+  });
+
+  test("timeout or empty-stderr failure surfaces reason instead of bare stdout (GH#42002)", async () => {
+    const timedOut = () => {
+      const err = new Error("spawnSync /bin/sh ETIMEDOUT");
+      err.code = "ETIMEDOUT";
+      err.signal = "SIGTERM";
+      err.status = null;
+      err.stderr = "";
+      err.stdout = "\u001b[0;32m[OK]\u001b[0m Entity interaction tables created (t1363.1 part 2)\n";
+      throw err;
+    };
+    const silentExit = () => {
+      const err = new Error("Command failed");
+      err.status = 1;
+      err.stderr = "";
+      err.stdout = "[OK] Entity interaction tables created (t1363.1 part 2)\n";
+      throw err;
+    };
+    const results = await withMemoryHelper(async (scriptsDir) => {
+      const timeoutTool = createTools(scriptsDir, () => "", { memoryRun: timedOut }).aidevops_memory;
+      const exitTool = createTools(scriptsDir, () => "", { memoryRun: silentExit }).aidevops_memory;
+      return Promise.all([
+        timeoutTool.execute({ action: "store", content: "lesson", confidence: "high" }),
+        exitTool.execute({ action: "store", content: "lesson", confidence: "high" }),
+      ]);
+    });
+
+    assert.match(results[0], /^Memory NOT stored: timed out \(stdout: \[OK\] Entity interaction tables created/);
+    assert.equal(results[0].includes("\u001b["), false);
+    assert.match(results[1], /^Memory NOT stored: exit 1 \(stdout: \[OK\] Entity interaction tables created/);
   });
 
   test("V1 and V2 adapters pass the checked runner as memoryRun", () => {

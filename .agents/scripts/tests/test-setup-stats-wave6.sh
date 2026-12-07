@@ -85,6 +85,10 @@ SH
 	run_scan 0 86400
 	assert_eq "skill scan skips on warm unchanged cache" "1" "$(cat "$count_file")"
 
+	touch -t 203001010000 "${agents_dir}/tools/demo/demo-skill.md" "${agents_dir}/scripts/security-helper.sh"
+	run_scan 0 86400
+	assert_eq "skill scan skips after bundle mtime bump with identical content" "1" "$(cat "$count_file")"
+
 	printf '# Demo skill v2\n' >"${agents_dir}/tools/demo/demo-skill.md"
 	run_scan 0 86400
 	assert_eq "skill scan re-runs after skill content change" "2" "$(cat "$count_file")"

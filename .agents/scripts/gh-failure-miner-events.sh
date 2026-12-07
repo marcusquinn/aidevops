@@ -460,16 +460,33 @@ extract_failed_events_json() {
 	return 0
 }
 
-# GH#40269: a successful scan rejecting added smells is a PR defect, not proof
-# of shared tooling failure. Keep these events visible without systemic dispatch.
-# Match the executed exit-1 annotation narrowly; scan errors remain candidates.
+# GH#40269/GH#42004: a successful scan rejecting added smells is a PR defect, not
+# proof of shared tooling failure. Keep these events visible without systemic
+# dispatch. Match the executed exit-1 annotation narrowly; scan errors remain
+# candidates. The signature alone identifies the rejection: the terminal
+# annotation can surface under the qlty-diff job ("Qlty Smell Regression"), the
+# aggregate required-check job ("Qlty Regression Gate"), or a workflow-run name,
+# so matching a single check_name misses the aggregate job's view of the same
+# run and lets repeated PR rejections cluster as a false systemic defect. Restrict
+# suppression to PR-associated sources so a default-branch push still surfaces.
+#
+# GH#42003: the Qlty New-File Smell Gate rejects PR heads that add new source
+# files shipping with smells. That is likewise a PR-specific code defect, not a
+# shared tooling failure, so its executed rejection annotations are suppressed
+# from systemic dispatch. Helper/scan errors (for example a helper exiting 2)
+# never match these annotations and stay candidates.
 classify_pr_specific_failures_json() {
 	local events_json="$1"
 	printf '%s\n' "$events_json" | jq 'map(. + {
 		pr_specific: (
-			.source_kind == "pr"
-			and ((.check_name // "") | test("^Qlty Smell Regression$"; "i"))
-			and ((.signature // "") | test("^(##\\[error\\]|::error::)Qlty smell regression detected \\(exit 1\\)\\.( Add the '\''ratchet-bump'\'' label to override if justified \\(maintainer only\\)\\.)?$"))
+			(
+				.source_kind == "pr"
+				or (
+					.source_kind == "workflow"
+					and ((.source_ref // "") | startswith("pull_request:"))
+				)
+			)
+			and ((.signature // "") | test("^(##\\[error\\]|::error::)(Qlty smell regression detected \\(exit 1\\)\\.( Add the '\''ratchet-bump'\'' label to override if justified \\(maintainer only\\)\\.)?$|New file\\(s\\) ship with qlty smells\\.|'\''new-file-smell-ok'\'' label is set but the PR description is missing)"))
 		)
 	})'
 	return 0

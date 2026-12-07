@@ -487,6 +487,61 @@ _runtime_bundle_validate() {
 	return 0
 }
 
+_runtime_bundle_active_matches_clean_source() {
+	local repo_dir="$1"
+	local source_dir="$2"
+	local target_dir="$3"
+	local plugins_file="$4"
+	local active_root="" bundle_dir="" manifest_file=""
+	local source_sha="" manifest_sha="" dirty_output=""
+	local repo_version="" manifest_version=""
+	local cli_sha="" manifest_cli_sha=""
+	local plugin_count="" expected_registry_sha="none" manifest_registry_sha=""
+	local plan_reminder="$HOME/.aidevops/cache/opencode-prompts/plan-reminder.txt"
+
+	[[ "${AIDEVOPS_FORCE_REDEPLOY_AGENTS:-0}" != "1" ]] || return 1
+	[[ "${CLEAN_MODE:-false}" != "true" ]] || return 1
+	[[ -z "${AIDEVOPS_BUNDLE_FAIL_AT:-}" && -z "${AIDEVOPS_UPDATE_ROLLBACK_RECEIPT:-}" ]] || return 1
+	[[ -L "$target_dir" ]] || return 1
+	active_root=$(_runtime_bundle_resolve_root "$target_dir" 2>/dev/null) || return 1
+	bundle_dir="${active_root%/agents}"
+	manifest_file="$bundle_dir/manifest"
+	[[ "$bundle_dir" != "$active_root" && -r "$manifest_file" ]] || return 1
+	[[ "$(_runtime_bundle_manifest_value "$manifest_file" status 2>/dev/null || printf '')" == "validated" ]] || return 1
+
+	source_sha=$(_runtime_bundle_source_sha "$repo_dir")
+	[[ "$source_sha" =~ ^[0-9a-f]{40}$ ]] || return 1
+	manifest_sha=$(_runtime_bundle_manifest_value "$manifest_file" git_sha 2>/dev/null || printf '')
+	[[ "$source_sha" == "$manifest_sha" ]] || return 1
+	dirty_output=$(git -C "$repo_dir" status --porcelain --untracked-files=normal -- .agents aidevops.sh VERSION 2>/dev/null) || return 1
+	[[ -z "$dirty_output" ]] || return 1
+
+	[[ -r "$repo_dir/VERSION" ]] || return 1
+	IFS= read -r repo_version <"$repo_dir/VERSION" || return 1
+	manifest_version=$(_runtime_bundle_manifest_value "$manifest_file" framework_version 2>/dev/null || printf '')
+	[[ -n "$repo_version" && "$repo_version" == "$manifest_version" ]] || return 1
+
+	[[ -f "$repo_dir/aidevops.sh" ]] || return 1
+	cli_sha=$(_runtime_bundle_sha256_file "$repo_dir/aidevops.sh" 2>/dev/null || printf '')
+	manifest_cli_sha=$(_runtime_bundle_manifest_value "$manifest_file" cli_sha256 2>/dev/null || printf '')
+	[[ -n "$cli_sha" && "$cli_sha" == "$manifest_cli_sha" ]] || return 1
+
+	plugin_count=$(_runtime_bundle_manifest_value "$manifest_file" configured_plugin_count 2>/dev/null || printf '')
+	[[ "$plugin_count" == "0" ]] || return 1
+	if [[ -f "$plugins_file" ]]; then
+		expected_registry_sha=$(_runtime_bundle_sha256_file "$plugins_file" 2>/dev/null) || return 1
+	fi
+	manifest_registry_sha=$(_runtime_bundle_manifest_value "$manifest_file" plugin_registry_sha256 2>/dev/null || printf '')
+	[[ "$expected_registry_sha" == "$manifest_registry_sha" ]] || return 1
+
+	if [[ -f "$plan_reminder" && -f "$active_root/plan-plus.md" && "$plan_reminder" -nt "$active_root/plan-plus.md" ]]; then
+		return 1
+	fi
+	_runtime_bundle_check_source_access_broker "$active_root" "" "$target_dir" >/dev/null 2>&1 || return 1
+	_runtime_bundle_validate "$bundle_dir" "$source_dir" "$repo_version" >/dev/null 2>&1 || return 1
+	return 0
+}
+
 _runtime_bundle_stage() {
 	local repo_dir="$1"
 	local source_dir="$2"
@@ -817,8 +872,18 @@ _runtime_bundle_evict_candidate() {
 		return 1
 	fi
 	aidevops_runtime_bundle_lease_lock_release
-	if ! rm -rf "$pruning_target"; then
-		return 1
+	if [[ "${AIDEVOPS_RUNTIME_BUNDLE_PRUNE_ASYNC:-0}" == "1" && "${AIDEVOPS_RUNTIME_BUNDLE_PRUNE_VERBOSE:-0}" != "1" ]]; then
+		# Double-fork detaches the reaper from setup.sh's process tree so
+		# _setup_cleanup_noninteractive_children neither kills it nor waits on it.
+		# Renaming with the reaper's PID lets _runtime_bundle_prune_staging track it.
+		(
+			sh -c 'target="$1"; base="$2.$$"; if mv "$target" "$base" 2>/dev/null; then rm -rf "$base"; else rm -rf "$target"; fi' \
+				_ "$pruning_target" "$bundles_dir/.pruning.${candidate_dir##*/}" </dev/null >/dev/null 2>&1 &
+		) </dev/null >/dev/null 2>&1
+	else
+		if ! rm -rf "$pruning_target"; then
+			return 1
+		fi
 	fi
 	if [[ "${AIDEVOPS_RUNTIME_BUNDLE_PRUNE_VERBOSE:-0}" == "1" ]]; then
 		printf 'removed\t%s\t%s bytes\n' "${candidate_dir##*/}" "$bundle_bytes"
@@ -1014,9 +1079,11 @@ _runtime_bundle_activate() {
 	fi
 	# GH#41862: prune expired/excess bundles AFTER releasing the global runtime
 	# transition lock so slow APFS metadata walks and deletions never block
-	# concurrent activations or session startups.
+	# concurrent activations or session startups. Default to async reaping of
+	# already-evicted .pruning.* dirs during activation unless overridden.
 	if bundles_dir=$(cd "${bundle_dir%/*}" 2>/dev/null && pwd -P); then
-		_runtime_bundle_prune "$bundles_dir" "$_AIDEVOPS_ACTIVE_BUNDLE_ROOT" "$_AIDEVOPS_PREVIOUS_BUNDLE_ROOT" || true
+		AIDEVOPS_RUNTIME_BUNDLE_PRUNE_ASYNC="${AIDEVOPS_RUNTIME_BUNDLE_PRUNE_ASYNC:-1}" \
+			_runtime_bundle_prune "$bundles_dir" "$_AIDEVOPS_ACTIVE_BUNDLE_ROOT" "$_AIDEVOPS_PREVIOUS_BUNDLE_ROOT" || true
 	fi
 	return 0
 }

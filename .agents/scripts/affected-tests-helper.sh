@@ -28,6 +28,8 @@ signal.signal(signal.SIGTERM, interrupted)
 signal.signal(signal.SIGINT, interrupted)
 
 parser = argparse.ArgumentParser(description="Run suites referencing changed scripts")
+parser.add_argument("-C", "--worktree", default=None,
+                    help="run inside this repository or linked worktree directory")
 parser.add_argument("command", choices=("list", "run", "all"))
 parser.add_argument("--base")
 parser.add_argument("--max", type=int, default=30)
@@ -46,6 +48,10 @@ parser.add_argument("--log-dir", default=None,
 parser.add_argument("--retries", type=int, default=2,
                     help="reruns for a would-be regression before it counts; 0 disables")
 args = parser.parse_args()
+if args.worktree is not None:
+    if not args.worktree or not os.path.isdir(args.worktree):
+        parser.error("worktree directory not found: %s" % args.worktree)
+    os.chdir(args.worktree)
 if args.command != "all" and not args.base:
     parser.error("--base is required for list and run")
 if min(args.max, args.jobs, args.timeout) < 1:

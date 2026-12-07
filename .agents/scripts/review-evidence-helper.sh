@@ -34,17 +34,20 @@ _review_cleanup() {
 _review_usage() {
 	cat <<'EOF'
 Usage:
-  review-evidence-helper.sh bundle local [--output FILE | --stage NAME]
-  review-evidence-helper.sh bundle branch [--base REF] [--output FILE | --stage NAME]
-  review-evidence-helper.sh bundle commit --commit REF [--output FILE | --stage NAME]
-  review-evidence-helper.sh bundle issue NUMBER [--repo OWNER/REPO] [--output FILE | --stage NAME]
-  review-evidence-helper.sh bundle pr NUMBER [--repo OWNER/REPO] [--output FILE | --stage NAME]
-  review-evidence-helper.sh blind build local|branch|commit [--base REF] [--commit REF]
+  review-evidence-helper.sh [-C|--worktree DIR] bundle local [--output FILE | --stage NAME]
+  review-evidence-helper.sh [-C|--worktree DIR] bundle branch [--base REF] [--output FILE | --stage NAME]
+  review-evidence-helper.sh [-C|--worktree DIR] bundle commit --commit REF [--output FILE | --stage NAME]
+  review-evidence-helper.sh [-C|--worktree DIR] bundle issue NUMBER [--repo OWNER/REPO] [--output FILE | --stage NAME]
+  review-evidence-helper.sh [-C|--worktree DIR] bundle pr NUMBER [--repo OWNER/REPO] [--output FILE | --stage NAME]
+  review-evidence-helper.sh [-C|--worktree DIR] blind build local|branch|commit [--base REF] [--commit REF]
       [--requirements FILE --requirements-source LABEL]
       [--amendments FILE --amendments-source LABEL]
       [--verification FILE] [--context PATH]... [--output FILE | --stage NAME]
-  review-evidence-helper.sh blind validate PACKET
-  review-evidence-helper.sh blind check-result PACKET RESULT
+  review-evidence-helper.sh [-C|--worktree DIR] blind validate PACKET
+  review-evidence-helper.sh [-C|--worktree DIR] blind check-result PACKET RESULT
+
+Global options (before subcommand):
+  -C, --worktree DIR  Run inside target repository or linked worktree.
 
 --stage NAME writes <tmp>/research-staging/NAME/bundle.md (packet.md for blind
 build), where a research-only reviewer can read it, and prints that path.
@@ -1093,18 +1096,20 @@ _blind_main() {
 	return $?
 }
 
-main() {
-	local command_name="${1:-help}"
-	if [[ "$command_name" == "blind" ]]; then
-		shift
-		_blind_main "$@"
-		return $?
+_review_enter_worktree() {
+	local target_worktree="$1"
+	if [[ ! -d "$target_worktree" ]]; then
+		_review_die "worktree directory not found: ${target_worktree}"
+		return 1
 	fi
-	[[ "$command_name" == "bundle" ]] && shift
-	if [[ "$command_name" == "help" || "$command_name" == "--help" || "$command_name" == "-h" ]]; then
-		_review_usage
-		return 0
-	fi
+	cd "$target_worktree" || {
+		_review_die "unable to enter worktree directory: ${target_worktree}"
+		return 1
+	}
+	return 0
+}
+
+_review_dispatch_bundle() {
 	local target="${1:-}"
 	[[ -n "$target" ]] || {
 		_review_usage >&2
@@ -1175,6 +1180,52 @@ main() {
 		;;
 	esac
 	_review_emit_bundle "$REVIEW_BODY_FILE" "$output_file" "$repo_slug"
+	return $?
+}
+
+main() {
+	local target_worktree=""
+	while [[ $# -gt 0 ]]; do
+		local opt_arg="$1"
+		case "$opt_arg" in
+		-C | --worktree)
+			local opt_val="${2:-}"
+			if [[ $# -lt 2 || -z "$opt_val" ]]; then
+				_review_die "${opt_arg} requires a worktree directory path"
+				return 1
+			fi
+			target_worktree="$opt_val"
+			shift 2
+			;;
+		-C=* | --worktree=*)
+			target_worktree="${opt_arg#*=}"
+			if [[ -z "$target_worktree" ]]; then
+				_review_die "${opt_arg%%=*} requires a worktree directory path"
+				return 1
+			fi
+			shift
+			;;
+		*)
+			break
+			;;
+		esac
+	done
+	if [[ -n "$target_worktree" ]]; then
+		_review_enter_worktree "$target_worktree" || return 1
+	fi
+
+	local command_name="${1:-help}"
+	if [[ "$command_name" == "blind" ]]; then
+		shift
+		_blind_main "$@"
+		return $?
+	fi
+	[[ "$command_name" == "bundle" ]] && shift
+	if [[ "$command_name" == "help" || "$command_name" == "--help" || "$command_name" == "-h" ]]; then
+		_review_usage
+		return 0
+	fi
+	_review_dispatch_bundle "$@"
 	return $?
 }
 

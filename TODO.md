@@ -2546,3 +2546,9 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 
 - [x] t19600 fix: supervisor circuit breaker OPEN does not block dispatch (disk-quota incident 2026-12-06) #auto-dispatch #bug #fix-the-fixer ref:GH#41743 pr:#41863 completed:2026-12-07
 - [x] t19612 Memory audit: 114 memories have no tags #auto-dispatch #bug #self-improvement ref:GH#41872 pr:#41976 completed:2026-12-07
+
+- [ ] t19621 parent: make the lifecycle registry the single worktree cleanup authority #parent-task #refactor tier:thinking ref:GH#41956 logged:2026-12-07
+  - [x] t19622 lifecycle: enroll framework-created PR worktrees (review-thread scanner, CI repair) in the registry at creation #bug #auto-dispatch parent:t19621 ref:GH#41957 logged:2026-12-07 pr:#41970 completed:2026-12-07
+  - [ ] t19623 lifecycle: registry converges its own interrupted retirements (.lifecycle-retire-* containers) #bug parent:t19621 ref:GH#41958 logged:2026-12-07 pr:#41981
+  - [ ] t19625 lifecycle: registry retires finished PR-bound worktrees and adopts the unenrolled backlog #enhancement #auto-dispatch parent:t19621 ref:GH#41980 logged:2026-12-07
+  - [ ] t19626 lifecycle: delete legacy cleanup pass and reclaim/Bash removal decisions (registry is the only authority) #enhancement #auto-dispatch parent:t19621 ref:GH#41982 logged:2026-12-07

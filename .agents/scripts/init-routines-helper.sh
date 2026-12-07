@@ -672,6 +672,102 @@ _routines_publish_changed_paths_allowed() {
 }
 
 # ---------------------------------------------------------------------------
+# _routines_scaffold_cache_file
+# Persistent cache file recording the last clean remote scaffold publication.
+# ---------------------------------------------------------------------------
+_routines_scaffold_cache_file() {
+	printf '%s\n' "${AIDEVOPS_ROUTINES_SCAFFOLD_CACHE_FILE:-${HOME}/.aidevops/cache/routines-scaffold-publish.state}"
+	return 0
+}
+
+_routines_sha256_stream() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$@" 2>/dev/null | awk '{print $1}'
+	else
+		shasum -a 256 "$@" 2>/dev/null | awk '{print $1}'
+	fi
+	return 0
+}
+
+# ---------------------------------------------------------------------------
+# _routines_scaffold_fingerprint <origin-url>
+# Computes a deterministic SHA-256 over the origin URL plus scaffold sources
+# (init-routines-helper.sh and routines/core-routines.sh).
+# ---------------------------------------------------------------------------
+_routines_scaffold_fingerprint() {
+	local origin_url="$1"
+	local helper_file="${SCRIPT_DIR}/init-routines-helper.sh"
+	local core_file="${SCRIPT_DIR}/routines/core-routines.sh"
+	[[ -f "$helper_file" && -f "$core_file" ]] || return 1
+	local helper_sha="" core_sha=""
+	helper_sha=$(_routines_sha256_stream "$helper_file") || return 1
+	core_sha=$(_routines_sha256_stream "$core_file") || return 1
+	[[ -n "$helper_sha" && -n "$core_sha" ]] || return 1
+	printf '%s\t%s\t%s\n' "$origin_url" "$helper_sha" "$core_sha" | _routines_sha256_stream
+	return 0
+}
+
+# ---------------------------------------------------------------------------
+# _routines_scaffold_cache_eligible <origin-url>
+# Local bare remotes and test hooks always execute the live isolated publish.
+# ---------------------------------------------------------------------------
+_routines_scaffold_cache_eligible() {
+	local origin_url="$1"
+	[[ "${AIDEVOPS_FORCE_ROUTINES_PUBLISH:-0}" != "1" ]] || return 1
+	[[ -z "${AIDEVOPS_ROUTINES_PUBLISH_VALIDATOR:-}" && -z "${AIDEVOPS_ROUTINES_BEFORE_PUSH_HOOK:-}" ]] || return 1
+	case "$origin_url" in
+	/* | file://*) return 1 ;;
+	esac
+	return 0
+}
+
+# ---------------------------------------------------------------------------
+# _routines_scaffold_cache_hit <origin-url> <fingerprint>
+# Returns 0 when an identical scaffold was cleanly converged within TTL.
+# ---------------------------------------------------------------------------
+_routines_scaffold_cache_hit() {
+	local origin_url="$1"
+	local fingerprint="$2"
+	[[ -n "$fingerprint" ]] || return 1
+	_routines_scaffold_cache_eligible "$origin_url" || return 1
+	local cache_file=""
+	cache_file=$(_routines_scaffold_cache_file)
+	[[ -f "$cache_file" ]] || return 1
+	local cached_ts="" cached_fp=""
+	IFS=$'\t' read -r cached_ts cached_fp <"$cache_file" || return 1
+	[[ "$cached_ts" =~ ^[0-9]+$ && -n "$cached_fp" ]] || return 1
+	[[ "$cached_fp" == "$fingerprint" ]] || return 1
+	local ttl="${AIDEVOPS_ROUTINES_SCAFFOLD_CACHE_TTL:-86400}"
+	[[ "$ttl" =~ ^[0-9]+$ ]] || ttl=86400
+	local now=0
+	now=$(date +%s)
+	[[ $((now - cached_ts)) -lt "$ttl" ]]
+	return $?
+}
+
+# ---------------------------------------------------------------------------
+# _routines_scaffold_cache_record <origin-url> <fingerprint>
+# Persists a tab-delimited clean-publish stamp atomically.
+# ---------------------------------------------------------------------------
+_routines_scaffold_cache_record() {
+	local origin_url="$1"
+	local fingerprint="$2"
+	[[ -n "$fingerprint" ]] || return 0
+	_routines_scaffold_cache_eligible "$origin_url" || return 0
+	local cache_file="" cache_dir="" tmp_cache=""
+	cache_file=$(_routines_scaffold_cache_file)
+	cache_dir=$(dirname "$cache_file")
+	mkdir -p "$cache_dir" 2>/dev/null || return 0
+	tmp_cache=$(mktemp "${cache_file}.XXXXXX" 2>/dev/null) || return 0
+	if printf '%s\t%s\n' "$(date +%s)" "$fingerprint" >"$tmp_cache"; then
+		mv -f "$tmp_cache" "$cache_file" 2>/dev/null || rm -f "$tmp_cache"
+	else
+		rm -f "$tmp_cache"
+	fi
+	return 0
+}
+
+# ---------------------------------------------------------------------------
 # _publish_routines_scaffold <canonical-path>
 # Clones, scaffolds, validates, commits, and lease-pushes from disposable state.
 # The pre-existing canonical checkout is queried only with read-only commands.
@@ -683,6 +779,12 @@ _publish_routines_scaffold() {
 	local attempt=0
 	local max_retries="${AIDEVOPS_ROUTINES_PUBLISH_MAX_RETRIES:-3}"
 	origin_url=$(git -C "$repo_path" remote get-url origin 2>/dev/null) || return 1
+	local scaffold_fp=""
+	scaffold_fp=$(_routines_scaffold_fingerprint "$origin_url" 2>/dev/null || true)
+	if _routines_scaffold_cache_hit "$origin_url" "$scaffold_fp"; then
+		print_info "Routines scaffold up to date (unchanged) — skipping remote publish"
+		return 0
+	fi
 	branch=$(_routines_remote_default_branch "$repo_path") || {
 		print_warning "Unable to determine routines remote default branch"
 		return 1
@@ -713,6 +815,7 @@ _publish_routines_scaffold() {
 		}
 		if git -C "$staging_repo" diff --cached --quiet; then
 			rm -rf "$temp_dir"
+			_routines_scaffold_cache_record "$origin_url" "$scaffold_fp"
 			return 0
 		fi
 		_routines_publish_changed_paths_allowed "$staging_repo" || {
@@ -742,6 +845,7 @@ _publish_routines_scaffold() {
 		if git -C "$staging_repo" push -q --force-with-lease="refs/heads/${branch}:${parent_sha}" \
 			origin "HEAD:refs/heads/${branch}"; then
 			rm -rf "$temp_dir"
+			_routines_scaffold_cache_record "$origin_url" "$scaffold_fp"
 			print_success "Published routines scaffold from isolated state"
 			return 0
 		fi
@@ -912,6 +1016,7 @@ _humanise_schedule() {
 
 _ROUTINE_DESC_BODY=""
 _ROUTINE_MGMT_TEXT=""
+_ROUTINE_DETECTED_OS=""
 
 # ---------------------------------------------------------------------------
 # _build_routine_metadata <rid> <script>
@@ -925,14 +1030,16 @@ _build_routine_metadata() {
 	_ROUTINE_DESC_BODY=""
 	local describe_fn="describe_${rid}"
 	if declare -f "$describe_fn" &>/dev/null; then
-		local detected_os
-		detected_os="$(uname -s | tr '[:upper:]' '[:lower:]')"
-		case "$detected_os" in
-		darwin) detected_os="darwin" ;;
-		*) detected_os="linux" ;;
-		esac
+		if [[ -z "$_ROUTINE_DETECTED_OS" ]]; then
+			local detected_os
+			detected_os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+			case "$detected_os" in
+			darwin) _ROUTINE_DETECTED_OS="darwin" ;;
+			*) _ROUTINE_DETECTED_OS="linux" ;;
+			esac
+		fi
 		local full_desc
-		full_desc=$("$describe_fn" "$detected_os")
+		full_desc=$("$describe_fn" "$_ROUTINE_DETECTED_OS")
 		_ROUTINE_DESC_BODY=$(echo "$full_desc" | sed -n '/^## What it does$/,/^## /{
 			/^## What it does$/d
 			/^## /d
@@ -1313,6 +1420,28 @@ _prompt_org() {
 }
 
 # ---------------------------------------------------------------------------
+# _routines_registered_personal_username
+# Resolves the GitHub owner of an already-cloned, already-registered personal
+# routines repo without making live gh auth/API network calls on warm setup.
+# ---------------------------------------------------------------------------
+_routines_registered_personal_username() {
+	local repo_path="${GIT_PARENT}/aidevops-routines"
+	command -v gh &>/dev/null || return 1
+	command -v jq &>/dev/null || return 1
+	[[ -d "$repo_path/.git" && -f "$REPOS_JSON" ]] || return 1
+	git -C "$repo_path" remote get-url origin &>/dev/null || return 1
+	local slug=""
+	slug=$(jq -r --arg path "$repo_path" \
+		'[.initialized_repos[]? | select(.path == $path and (.local_only // false) != true) | .slug // empty] | first // empty' \
+		"$REPOS_JSON" 2>/dev/null || true)
+	[[ "$slug" == */aidevops-routines ]] || return 1
+	local owner="${slug%%/*}"
+	[[ -n "$owner" && "$owner" != "local" && "$owner" != *"/"* ]] || return 1
+	printf '%s\n' "$owner"
+	return 0
+}
+
+# ---------------------------------------------------------------------------
 # detect_and_create_all
 # Setup integration: detect username + admin orgs, create all routines repos.
 # Non-interactive mode: scaffolds local repo + creates personal GH remote only.
@@ -1321,6 +1450,16 @@ _prompt_org() {
 # ---------------------------------------------------------------------------
 detect_and_create_all() {
 	local non_interactive="${1:-false}"
+
+	if [[ "$non_interactive" == "true" ]]; then
+		local cached_username=""
+		cached_username=$(_routines_registered_personal_username 2>/dev/null || true)
+		if [[ -n "$cached_username" ]]; then
+			init_personal "$cached_username"
+			print_info "Non-interactive mode: skipping org repos (run 'aidevops init-routines --org <name>')"
+			return 0
+		fi
+	fi
 
 	# If gh is unavailable, fall back to local-only scaffolding so the repo
 	# structure exists even without a GitHub remote.

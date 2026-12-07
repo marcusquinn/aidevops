@@ -23,6 +23,7 @@ tools:
 **Registrars**:
 - **Spaceship**: 500+ TLDs, bulk ops, auto-renewal — full API support
 - **101domains**: 1000+ TLDs, premium domains, reseller support — comprehensive API
+- **Porkbun**: scoped API v3 + pinned `@porkbunllc/cli` (`services/hosting/porkbun.md`) — start with read-only keys; never grant `purchase` scope by default
 
 **Commands** (`spaceship-helper.sh`):
 - `check-availability <account> <domain>` — check single domain
