@@ -657,13 +657,15 @@ _dry_run_validators() {
 	local shell_files=()
 	while IFS= read -r f; do
 		[[ -n "$f" ]] && shell_files+=("$f")
-	done < <(git -C "$repo_root" ls-files '*.sh' 2>/dev/null | head -20)
+	done < <(git -C "$repo_root" ls-files '*.sh' 2>/dev/null | awk 'NR <= 20')
 
 	# Validators that accept file arguments (iterate over "$@" internally).
 	# All others are no-arg (check staged state, which is empty for dry-run → pass).
 	local file_arg_validators="validate_return_statements validate_positional_parameters validate_string_literals"
 
 	local failed_validators=()
+	local pch_body=""
+	pch_body=$(sed '/^SCRIPT_DIR=/d; $ { /^main "\$@"$/d; }' "$pch_source")
 
 	for validator in "${validators[@]}"; do
 		local exit_code=0
@@ -675,7 +677,7 @@ _dry_run_validators() {
 					# Keep dependencies relative to the selected validator source.
 					SCRIPT_DIR="$(dirname "$pch_source")"
 					# shellcheck disable=SC1090
-					eval "$(sed '/^SCRIPT_DIR=/d; $ { /^main "\$@"$/d; }' "$pch_source")"
+					eval "$pch_body"
 					"$validator" "${shell_files[@]}"
 				) >/dev/null 2>&1 || exit_code=$?
 			fi
@@ -684,7 +686,7 @@ _dry_run_validators() {
 			(
 				SCRIPT_DIR="$(dirname "$pch_source")"
 				# shellcheck disable=SC1090
-				eval "$(sed '/^SCRIPT_DIR=/d; $ { /^main "\$@"$/d; }' "$pch_source")"
+				eval "$pch_body"
 				"$validator"
 			) >/dev/null 2>&1 || exit_code=$?
 		fi
@@ -1731,15 +1733,16 @@ _test_hook_create_repo() {
 		"$real_git" -C "$test_root" init >/dev/null 2>&1
 		"$real_git" -C "$test_root" checkout -b main >/dev/null 2>&1
 	}
-	"$real_git" -C "$test_root" config user.name "Aidevops Hook Test"
-	"$real_git" -C "$test_root" config user.email "test@example.com"
-	"$real_git" -C "$test_root" config commit.gpgsign false
 	if [[ "$managed" == "true" ]]; then
 		printf '{}\n' >"${test_root}/.aidevops.json"
 	fi
 	printf 'seed\n' >"${test_root}/README.md"
 	"$real_git" -C "$test_root" add README.md >/dev/null 2>&1
-	"$real_git" -C "$test_root" commit -m "test: seed hook self-test" >/dev/null 2>&1
+	"$real_git" -C "$test_root" \
+		-c user.name="Aidevops Hook Test" \
+		-c user.email="test@example.com" \
+		-c commit.gpgsign=false \
+		commit -m "test: seed hook self-test" >/dev/null 2>&1
 	return 0
 }
 
@@ -1871,6 +1874,65 @@ _test_hook_run_unmanaged_cases() {
 	return 0
 }
 
+_test_hook_run_parallel() {
+	local test_root="$1"
+	local linked_worktree="$2"
+	local unmanaged_root="$3"
+	local test_script="$4"
+	local policy_guard="${SCRIPT_DIR}/canonical-git-command-guard.py"
+	local line="" kind="" msg="" cmd=""
+	while IFS=$'\t' read -r kind msg cmd; do
+		case "$kind" in
+		PASS) HOOK_TEST_PASS=$((HOOK_TEST_PASS + 1)) ;;
+		FAIL)
+			print_error "  FAIL: $msg: $cmd"
+			HOOK_TEST_FAIL=$((HOOK_TEST_FAIL + 1))
+			;;
+		esac
+	done < <(
+		python3 - "$test_root" "$linked_worktree" "$unmanaged_root" "$test_script" "$policy_guard" <<'PY'
+from concurrent.futures import ThreadPoolExecutor
+import json, os, re, subprocess, sys
+
+root, linked, unmanaged, script, guard = sys.argv[1:6]
+deny_re = re.compile(r"permissionDecision.*deny")
+env = dict(os.environ, AIDEVOPS_CANONICAL_GIT_GUARD=guard)
+cases = (
+    [(root, c, True, "should block") for c in (
+        "git checkout -- test.txt", "git reset --hard", "git clean -f",
+        "git checkout -b new-branch", "git checkout --orphan gh-pages",
+        "git push --force origin main", "git push -f origin main",
+        "git branch -D old-branch", "rm -rf /some/path", "git stash drop",
+        "git stash clear", "/usr/bin/git reset --hard", "git restore file.txt",
+        "git restore --staged file.txt", "git push --force-with-lease",
+        "git branch -d old-branch",
+    )]
+    + [(root, c, False, "should allow") for c in (
+        "git status", "git clean -fn", "git clean --dry-run", "rm -rf /tmp/test-dir", "ls -la",
+    )]
+    + [(linked, c, False, "should allow in linked worktree") for c in (
+        "git checkout -b linked-branch", "git checkout --orphan linked-pages",
+    )]
+    + [(unmanaged, "git branch -m main external/example", False, "should allow in unmanaged repository")]
+)
+
+def probe(item):
+    cwd, cmd, want_deny, msg = item
+    payload = json.dumps({"session_id": "aidevops-hook-self-test", "tool_name": "Bash", "tool_input": {"command": cmd}})
+    p = subprocess.run([sys.executable, script], cwd=cwd, env=env, input=payload, text=True, capture_output=True)
+    out = p.stdout.strip()
+    ok = bool(deny_re.search(out)) if want_deny else (out == "")
+    return ("PASS" if ok else "FAIL", msg, cmd)
+
+with ThreadPoolExecutor(max_workers=8) as pool:
+    for status, msg, cmd in pool.map(probe, cases):
+        print(f"{status}\t{msg}\t{cmd}")
+PY
+	) || return 1
+	[[ $((HOOK_TEST_PASS + HOOK_TEST_FAIL)) -eq 24 ]]
+	return $?
+}
+
 test_hook() {
 	print_info "Running hook self-test..."
 
@@ -1904,10 +1966,14 @@ test_hook() {
 
 	HOOK_TEST_PASS=0
 	HOOK_TEST_FAIL=0
-	_test_hook_run_blocked_cases "$test_root" "$test_script"
-	_test_hook_run_allowed_cases "$test_root" "$test_script"
-	_test_hook_run_linked_worktree_cases "$linked_worktree" "$test_script"
-	_test_hook_run_unmanaged_cases "$unmanaged_root" "$test_script"
+	if [[ "${AIDEVOPS_HOOK_TEST_SERIAL:-0}" == "1" ]] || ! _test_hook_run_parallel "$test_root" "$linked_worktree" "$unmanaged_root" "$test_script"; then
+		HOOK_TEST_PASS=0
+		HOOK_TEST_FAIL=0
+		_test_hook_run_blocked_cases "$test_root" "$test_script"
+		_test_hook_run_allowed_cases "$test_root" "$test_script"
+		_test_hook_run_linked_worktree_cases "$linked_worktree" "$test_script"
+		_test_hook_run_unmanaged_cases "$unmanaged_root" "$test_script"
+	fi
 
 	"$real_git" -C "$test_root" worktree remove "$linked_worktree" >/dev/null 2>&1 || rm -rf "$linked_worktree"
 	rm -rf "$test_root"

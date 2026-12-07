@@ -138,6 +138,11 @@ jq '(.initialized_repos[] | select(.path | endswith("repo-1"))).features = []' "
 mv "$ROOT/repos.json" "$repos"
 setup_repo_verify_guard >"$ROOT/registration.log"
 grep -q 'registered=1 .*current=98$' "$ROOT/registration.log"
+# Legacy repositories registered with code-quality and a valid repo-verify hook
+# receipt but without .aidevops.json are already converged and must hit cache.
+rm -f "$ROOT/repo-2/.aidevops.json"
+setup_repo_verify_guard >"$ROOT/legacy-no-cfg.log"
+grep -q 'skipped=1 .*current=99$' "$ROOT/legacy-no-cfg.log"
 
 # A failed write must never certify a truncated executable as current.
 # Use POSIX 512-byte blocks so append chunks (~600B) trip RLIMIT_FSIZE portably

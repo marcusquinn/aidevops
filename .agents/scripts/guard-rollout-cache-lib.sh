@@ -110,10 +110,14 @@ def current(entry):
         if not (Path(repo) / ".git").exists():
             return None
         if marker == "# guard:repo-verify":
-            config = json.loads((Path(repo) / ".aidevops.json").read_text())
-            if (repo not in registered or config.get("features", {}).get("code_quality") is not True
-                    or config.get("verify", {}).get("enabled") is False):
+            if repo not in registered:
                 return None
+            cfg_path = Path(repo) / ".aidevops.json"
+            if cfg_path.exists():
+                config = json.loads(cfg_path.read_text())
+                if (config.get("features", {}).get("code_quality") is not True
+                        or config.get("verify", {}).get("enabled") is False):
+                    return None
         result = subprocess.run([NATIVE_GIT, "-C", repo, "rev-parse", "--path-format=absolute", "--git-path", "hooks"],
                                 capture_output=True, text=True, timeout=5, check=True)
         directory = result.stdout.rstrip("\n")
