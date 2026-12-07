@@ -139,6 +139,14 @@ def _verify_failure_exhausted(store, container, plan):
     return True
 
 
+def _tree_without_administration(container, plan, error, outcome):
+    """True when a retained refusal left a tree whose Git administration is gone."""
+    if outcome.get("status") != "retained" or not isinstance(error, FileNotFoundError):
+        return False
+    return (os.path.lexists(Path(container) / "tree")
+            and not os.path.lexists(plan["git_directory"]))
+
+
 def escalate_container(store, container, entry, error, outcome):
     """Report a permanently refused staged retirement once, with a recovery command.
 
@@ -164,9 +172,7 @@ def escalate_container(store, container, entry, error, outcome):
         if not _verify_failure_exhausted(store, container, plan):
             return None
         reason = "archive-verification-failed:" + str(outcome.get("operation", "unknown"))
-    elif (outcome.get("status") == "retained" and isinstance(error, FileNotFoundError)
-          and os.path.lexists(Path(container) / "tree")
-          and not os.path.lexists(plan["git_directory"])):
+    elif _tree_without_administration(container, plan, error, outcome):
         reason = TREE_WITHOUT_ADMINISTRATION
     elif (outcome.get("status") != "retained" or not isinstance(error, ValueError)
           or reason == CENSUS_UNAVAILABLE):
@@ -202,11 +208,37 @@ def _resolve_refused(store, container, entry, outcome):
     attempted = []
     try:
         resolved = resolve_deletion_only(
-            store, container, plan, _git, _git_directory, restore_git_link,
+            store, container, plan, (_git, _git_directory, restore_git_link),
             lambda: attempted.append(True))
     except (ValueError, OSError, sqlite3.Error, subprocess.SubprocessError):
         return outcome, bool(attempted)
     return (outcome if resolved is None else resolved), bool(attempted)
+
+
+def _examine(store, container, entry, context):
+    """Converge one container; returns (result, 1 when it spends an attempt else 0).
+
+    An empty container holds nothing to retire and spends none (GH#41958). A terminal
+    report (escalated or unjournaled) is retried every pass but must not starve the
+    retirements that can still make progress; a failed native removal is real work
+    and still spends the attempt budget.
+    """
+    removed = remove_empty(store, container, entry[1])
+    if removed is not None:
+        return {"class": "staging", **removed}, 0
+    try:
+        result = _sweep_one(store, container, entry, context)
+        attempted_native = False
+    except (ValueError, OSError, sqlite3.Error, ObservationUnavailable,
+            subprocess.SubprocessError) as error:
+        item = {"path": container, "modern": False}
+        if entry[0] == "retirement-planned":
+            item["git_directory"] = entry[1]["git_directory"]
+        outcome = retained_outcome(item, error)
+        outcome = escalate_container(store, container, entry, error, outcome) or outcome
+        resolved, attempted_native = _resolve_refused(store, container, entry, outcome)
+        result = {"path": container, "class": "staging", **resolved}
+    return result, int(result.get("classification") != "terminal" or attempted_native)
 
 
 def sweep_staging(store, repositories, adapter, options, deadline=None):
@@ -239,29 +271,8 @@ def sweep_staging(store, repositories, adapter, options, deadline=None):
                 deadline is not None and time.monotonic() >= deadline):
             break
         advance(store, container, STAGING_CURSOR)
-        entry = plans.get(container, (None, None))
-        # An empty container holds nothing to retire: converge it without spending
-        # a retirement attempt (GH#41958).
-        removed = remove_empty(store, container, entry[1])
-        if removed is not None:
-            results.append({"class": "staging", **removed})
-            continue
-        try:
-            result = _sweep_one(store, container, entry, (repositories, adapter, options))
-            attempted_native = False
-        except (ValueError, OSError, sqlite3.Error, ObservationUnavailable,
-                subprocess.SubprocessError) as error:
-            item = {"path": container, "modern": False}
-            if entry[0] == "retirement-planned":
-                item["git_directory"] = entry[1]["git_directory"]
-            outcome = retained_outcome(item, error)
-            outcome = escalate_container(store, container, entry, error, outcome) or outcome
-            resolved, attempted_native = _resolve_refused(store, container, entry, outcome)
-            result = {"path": container, "class": "staging", **resolved}
+        result, spent = _examine(store, container, plans.get(container, (None, None)),
+                                 (repositories, adapter, options))
         results.append(result)
-        # A terminal report (escalated or unjournaled) is retried every pass but
-        # must not starve the retirements that can still make progress. A failed
-        # native removal is real work and still spends the attempt budget.
-        if result.get("classification") != "terminal" or attempted_native:
-            attempts += 1
+        attempts += spent
     return results

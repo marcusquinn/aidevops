@@ -106,6 +106,21 @@ def _journal(store: LifecycleRegistry, container: str, info: os.stat_result, pla
     return True
 
 
+def _removable(store: LifecycleRegistry, info: os.stat_result, plan: dict | None,
+               now: float | None) -> bool:
+    """Ownership plus either age (unjournaled) or a finished, journaled retirement."""
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+        return False
+    if plan is None:
+        return (time.time() if now is None else now) - info.st_mtime >= EMPTY_MIN_AGE_SECONDS
+    expected = _expected_inode(plan)
+    if (expected is not None and expected != info.st_ino) or not _admin_gone(plan):
+        return False
+    # A mid-removal retirement must finish its journal first; the retry then
+    # records `worktree-retired` and removes the container itself (GH#41958).
+    return not _retirement_in_progress(store, plan)
+
+
 def remove_empty(store: LifecycleRegistry, container: str, plan: dict | None = None,
                  now: float | None = None) -> dict | None:
     """`rmdir` an empty private container and journal it; None when not eligible.
@@ -122,19 +137,8 @@ def remove_empty(store: LifecycleRegistry, container: str, plan: dict | None = N
         return {"path": container, "status": "already-absent"}
     except OSError:
         return None
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+    if not _removable(store, info, plan, now):
         return None
-    if plan is None:
-        if (time.time() if now is None else now) - info.st_mtime < EMPTY_MIN_AGE_SECONDS:
-            return None
-    else:
-        expected = _expected_inode(plan)
-        if (expected is not None and expected != info.st_ino) or not _admin_gone(plan):
-            return None
-        # A mid-removal retirement must finish its journal first; the retry then
-        # records `worktree-retired` and removes the container itself (GH#41958).
-        if _retirement_in_progress(store, plan):
-            return None
     try:
         path.rmdir()  # Refuses a non-empty directory and a symlink.
     except FileNotFoundError:
@@ -179,57 +183,70 @@ def _remote_contained(git: Callable[..., str], tree: Path) -> bool:
     return bool(listed.strip())
 
 
+def _container_matches(path: Path, plan: dict) -> bool:
+    """True for an owned private container directory holding a `tree` directory."""
+    info = path.lstat()
+    expected = _expected_inode(plan)
+    return (container_name(path.name) and stat.S_ISDIR(info.st_mode)
+            and info.st_uid == os.geteuid()
+            and (expected is None or expected == info.st_ino)
+            and stat.S_ISDIR((path / "tree").lstat().st_mode))
+
+
+def _identities_bound(tree: Path, plan: dict) -> bool:
+    """Bind the tree, its Git administration and the common repository to the plan.
+
+    Path agreement alone does not prove identity: a copied tree can keep the `.git`
+    backlink and pass as the plan's directory (GH#41958).
+    """
+    return (Path(plan["git_directory"]).is_dir()
+            and _directory_inode(tree) == plan["directory_identity"]
+            and _directory_inode(Path(plan["git_directory"])) == plan["git_identity"]
+            and _directory_inode(Path(plan["common"])) == plan["common_identity"])
+
+
+def _journal_removing(store: LifecycleRegistry, plan: dict, boundary: object) -> None:
+    """Journal a resumable removal first: the owning retirement then releases
+    admission, records `worktree-retired` and removes the container (GH#41958)."""
+    generation = plan["generation_id"]
+    if _event_present(store, generation, "removing"):
+        return
+    with store.connection(write=True) as connection:
+        store._event(connection, str(uuid5(UUID(generation), "retirement-removing")), {
+            "type": "retirement-removing", "generation_id": generation,
+            BOUNDARY: boundary})
+
+
 def resolve_deletion_only(store: LifecycleRegistry, container: str, plan: dict,
-                          git: Callable[..., str],
-                          git_directory: Callable[[Path], Path],
-                          restore_link: Callable[[Path, Path], None],
+                          git_ops: tuple[Callable[..., str], Callable[[Path], Path],
+                                         Callable[[Path, Path], None]],
                           before_remove: Callable[[], None] | None = None) -> dict | None:
     """Finish a refused private tree whose only changes are published deletions.
 
-    Returns the outcome after removing it, or None when the evidence does not hold
-    (the caller keeps its operator-review report). Errors from Git or the
-    filesystem propagate to the caller, which treats them as "not resolved".
+    `git_ops` is `(git, git_directory, restore_link)`. Returns the outcome after
+    removing it, or None when the evidence does not hold (the caller keeps its
+    operator-review report). Errors from Git or the filesystem propagate to the
+    caller, which treats them as "not resolved".
     """
+    git, git_directory, restore_link = git_ops
     path = Path(container)
     tree = path / "tree"
-    info = path.lstat()
-    expected = _expected_inode(plan)
-    if (not container_name(path.name) or not stat.S_ISDIR(info.st_mode)
-            or info.st_uid != os.geteuid()
-            or (expected is not None and expected != info.st_ino)
-            or not stat.S_ISDIR(tree.lstat().st_mode)):
-        return None
-    admin = Path(plan["git_directory"])
-    # Path agreement alone does not prove identity: a copied tree can keep the
-    # `.git` backlink and pass as the plan's directory (GH#41958). Bind the tree,
-    # its Git administration and the common repository before touching anything.
-    if (not admin.is_dir()
-            or _directory_inode(tree) != plan["directory_identity"]
-            or _directory_inode(admin) != plan["git_identity"]
-            or _directory_inode(Path(plan["common"])) != plan["common_identity"]):
+    if not _container_matches(path, plan) or not _identities_bound(tree, plan):
         return None
     if not os.path.lexists(tree / ".git"):
         # Interrupted native removal deletes `.git` early; the backlink binds it.
-        restore_link(tree, admin)
+        restore_link(tree, Path(plan["git_directory"]))
     _linked_to_plan(tree, plan, git_directory)
     boundary = validation_boundary()
-    if not _deletion_only(git, tree) or not _remote_contained(git, tree):
+    if not (_deletion_only(git, tree) and _remote_contained(git, tree)):
         return None
     if before_remove is not None:
         before_remove()
-    generation = plan["generation_id"]
-    # Journal a resumable removal first: the owning retirement then releases
-    # admission, records `worktree-retired` and removes the container (GH#41958).
-    if not _event_present(store, generation, "removing"):
-        with store.connection(write=True) as connection:
-            store._event(connection, str(uuid5(UUID(generation), "retirement-removing")), {
-                "type": "retirement-removing", "generation_id": generation,
-                BOUNDARY: boundary})
+    _journal_removing(store, plan, boundary)
     # Narrow the evidence-to-removal window. `--force` is needed because Git treats
     # deleted tracked files as dirty; writers outside admission stay a bounded exposure.
-    if not _deletion_only(git, tree):
-        return None
-    git("--git-dir", plan["common"], "worktree", "remove", "--force", str(tree))
+    if _deletion_only(git, tree):
+        git("--git-dir", plan["common"], "worktree", "remove", "--force", str(tree))
     if os.path.lexists(tree):
         return None
     return {"path": container, "status": "removed", "reason": DELETION_ONLY,
