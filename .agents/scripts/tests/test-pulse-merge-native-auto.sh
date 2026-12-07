@@ -980,8 +980,10 @@ write_release_pr_fixture() {
 # The valid merge keeps the exact queue; forged topologies disarm it.
 # Uses release_commit_new from the calling test (dynamic scope).
 run_preservation_merge_scenarios() {
-	local base_commit="$1" main2="$2" merge_head="$3" signed_head="$4" tag_object="$5"
-	local scenario="" forged_head="" other_root="" result=0 tree_ref="${1}^{tree}"
+	local base_commit="$1" signed_head="$2" tag_object="$3"
+	local scenario="" forged_head="" other_root="" result=0 tree_ref="${1}^{tree}" main2="" merge_head=""
+	main2=$(release_commit_new -p "$base_commit" -m main-advance "$tree_ref")
+	merge_head=$(release_commit_new -p "$main2" -p "$signed_head" -m preserve "$tree_ref")
 	git -C "${TEST_ROOT}/repo" update-ref refs/heads/main "$main2"
 	other_root=$(release_commit_new -m unrelated "$tree_ref")
 	for scenario in valid wrong-second first-not-main three-parent stacked; do
@@ -1019,20 +1021,15 @@ test_protected_release_exact_merge_queue_survives_collaborator_pulse() {
 	define_helpers_under_test
 	# shellcheck source=../shared-constants.sh
 	source "${SCRIPT_DIR}/../shared-constants.sh"
-	local project_dir="${SCRIPT_DIR}/../../.." signed_head="" tag_object="" blob="" tree="" envelope=""
-	local other_commit="" result=0 fixture_ok=0
+	local project_dir="${SCRIPT_DIR}/../../.." signed_head="" tag_object="" blob="" tree="" envelope="" other_commit="" result=0 fixture_ok=0 base_commit=""
 	git init -q "${TEST_ROOT}/repo"
 	git -C "${TEST_ROOT}/repo" fetch -q --depth=1 "$project_dir" HEAD
-	local base_commit="" main2="" merge_head=""
 	base_commit=$(git -c user.name=Release -c user.email=release@example.invalid -C "${TEST_ROOT}/repo" commit-tree --no-gpg-sign -m base "FETCH_HEAD^{tree}")
 	release_commit_new() { git -c user.name=Release -c user.email=release@example.invalid -C "${TEST_ROOT}/repo" commit-tree --no-gpg-sign "$@"; }
 	signed_head=$(release_commit_new -p "$base_commit" -m release "${base_commit}^{tree}")
-	main2=$(release_commit_new -p "$base_commit" -m main-advance "${base_commit}^{tree}")
-	merge_head=$(release_commit_new -p "$main2" -p "$signed_head" -m preserve "${base_commit}^{tree}")
 	other_commit=$(release_commit_new -m drift "${signed_head}^{tree}")
 	ssh-keygen -q -t ed25519 -N '' -f "${TEST_ROOT}/release-key"
-	# Signing trust exists only inside this fixture builder; the consumer below
-	# models a collaborator runner whose verify-tag cannot match the signer.
+	# Signing trust exists only here; the consumer models a collaborator runner.
 	if (
 		git() {
 			command git -c user.name=Release -c user.email=release@example.invalid \
@@ -1104,7 +1101,7 @@ test_protected_release_exact_merge_queue_survives_collaborator_pulse() {
 		fi
 	done
 
-	run_preservation_merge_scenarios "$base_commit" "$main2" "$merge_head" "$signed_head" "$tag_object"
+	run_preservation_merge_scenarios "$base_commit" "$signed_head" "$tag_object"
 
 	git -C "${TEST_ROOT}/repo" update-ref -d refs/aidevops/release-tags/v1.2.3
 	write_release_pr_fixture merge "$signed_head" "$tag_object" "$signed_head"
@@ -1115,7 +1112,7 @@ test_protected_release_exact_merge_queue_survives_collaborator_pulse() {
 	else
 		print_result "Deleted remote staging evidence still disarms native auto-merge" 1 "rc=${result}"
 	fi
-	unset -f _pulse_merge_repo_path_for_slug
+	unset -f _pulse_merge_repo_path_for_slug release_commit_new
 	unset RELEASE_FIXTURE_REPO_PATH
 	teardown_test_env
 	return 0
