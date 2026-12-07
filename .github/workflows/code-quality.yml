@@ -1516,14 +1516,31 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         fetch-depth: 0
+        filter: blob:none
 
     - name: Install Qlty CLI
       run: bash .agents/scripts/qlty-install-pinned.sh
 
     - name: Qlty smells check (diff mode)
+      env:
+        BASE_REF: ${{ github.base_ref }}
       run: |
-        echo "Checking for new code smells vs origin/main..."
-        if qlty smells 2>&1 | tee /tmp/qlty-smells-output.txt | grep -q '^[^ ]'; then
+        echo "Checking for new code smells vs origin/${BASE_REF:-main}..."
+        # Hydrate missing base blobs once so qlty's libgit2 diff check works on blobless clones.
+        if [ "$(git config --bool --get remote.origin.promisor 2>/dev/null || true)" = "true" ]; then
+          base_ref="origin/${BASE_REF:-main}"
+          merge_base=$(git merge-base "$base_ref" HEAD 2>/dev/null || true)
+          tree_refs=("${base_ref}^{tree}")
+          [ -n "$merge_base" ] && tree_refs+=("${merge_base}^{tree}")
+          missing_oids=$(git rev-list --objects --missing=print "${tree_refs[@]}" 2>/dev/null | awk '/^\?/ { print substr($1, 2) }')
+          if [ -n "$missing_oids" ]; then
+            printf '%s\n' "$missing_oids" | git -c fetch.negotiationAlgorithm=noop fetch --no-tags --no-write-fetch-head --recurse-submodules=no --refmap= --quiet origin --stdin 2>/dev/null ||
+              printf '%s\n' "$missing_oids" | git cat-file --batch-check >/dev/null
+          fi
+        fi
+        qlty smells >/tmp/qlty-smells-output.txt 2>&1 || true
+        cat /tmp/qlty-smells-output.txt
+        if grep -q '^[^ ]' /tmp/qlty-smells-output.txt; then
           smell_count=$(grep -c '^[^ ]' /tmp/qlty-smells-output.txt || true)
           [[ "$smell_count" =~ ^[0-9]+$ ]] || smell_count=0
           echo ""
@@ -1554,6 +1571,7 @@ jobs:
       with:
         # Match qlty-regression.yml so git-aware similar-code results are stable.
         fetch-depth: 0
+        filter: blob:none
 
     - name: Install Qlty CLI
       run: bash .agents/scripts/qlty-install-pinned.sh
