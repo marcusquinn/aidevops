@@ -1112,6 +1112,17 @@ class MergedAttemptTests(GitFixture):
         spent = self.attempt.merged_attempt_verifier(SLUG, lambda: 0)
         self.assertEqual(spent(self.tree), (False, self.attempt.BUDGET_EXHAUSTED))
 
+    def test_branch_switch_during_the_lookup_gives_no_proof(self):
+        self.prs(("MERGED", None))
+        merged = self.finished[("head", self.BRANCH, SLUG)]
+
+        def switch_while_looking_up(*_args):
+            git(self.tree, "checkout", "-q", "-b", "feature/other")
+            return merged
+
+        with mock.patch.object(self.branch, "_head_prs", side_effect=switch_while_looking_up):
+            self.assertFalse(self.attempt.merged_attempt(self.tree, SLUG, {}, 60))
+
 
 class ArchiveStageTests(GitFixture):
     """Stage 2: archive with commits bundled, verify, journal, then remove (GH#38394)."""

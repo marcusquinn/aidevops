@@ -32,7 +32,8 @@ def merged_attempt(path: Path, slug: str, cache: dict, timeout: int) -> bool:
     readable pull request list holding at least one pull request, every one
     MERGED, and one whose recorded head is exactly HEAD. A HEAD that merely
     contains a merged head is not proof: the later commits are new work.
-    Anything unreadable gives no proof.
+    Anything unreadable gives no proof, and so does a branch switch during the
+    lookup: the pull requests read belong to the branch that was queried.
     """
     name = branch._branch(path, timeout)
     prs = branch._head_prs(name, slug, cache, timeout) if name else None
@@ -42,7 +43,8 @@ def merged_attempt(path: Path, slug: str, cache: dict, timeout: int) -> bool:
     head = head.strip()
     if status != 0 or not branch.OBJECT_ID.fullmatch(head):
         return False
-    return any(pr.get("headRefOid") == head for pr in prs)
+    return (branch._branch(path, timeout) == name
+            and any(pr.get("headRefOid") == head for pr in prs))
 
 
 def proof(path: Path, slug: str, cache: dict, timeout: int) -> str | None:
