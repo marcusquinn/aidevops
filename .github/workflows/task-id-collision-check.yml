@@ -47,6 +47,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0  # Full history needed for merge-base detection
+          filter: blob:none
 
       # Never pass --depth here. Claim proof for older task IDs lives in
       # `chore: claim tNNN` commits far behind the counter tip; a depth-limited
