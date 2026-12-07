@@ -23,6 +23,7 @@ tools:
 - **Helper**: `dns-helper.sh <command> <provider> [account] <domain> [args] [options]`; `dns-helper.sh help` is authoritative
 - **Cloudflare**: `records`, `add`, `delete`; token from `CLOUDFLARE_<ACCOUNT>_API_TOKEN` (secret store) or the JSON config
 - **Namecheap**: `records` (read-only); **Route 53**: AWS CLI (`aws route53`); **Spaceship**: `spaceship-helper.sh`
+- **Porkbun**: API v3 + pinned `@porkbunllc/cli` via `aidevops secret` (`services/hosting/porkbun.md`) — check `/domain/getNs/<domain>` first if DNS is delegated to Cloudflare
 - **Everything else on Cloudflare** (update, proxy, DNSSEC, export/import, bulk): `cf` CLI (`tools/api/cloudflare-cf-cli.md`) or Code Mode MCP
 - **Security**: API tokens minimal-permission, rotate 6-12 months; MFA; DNSSEC; CAA records
 

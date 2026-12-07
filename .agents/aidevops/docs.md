@@ -39,7 +39,7 @@ tools:
 | Infrastructure & Hosting | services/hosting/hostinger.md, services/hosting/hetzner.md, services/hosting/cloudflare.md, services/hosting/cloudron.md |
 | Deployment & Content | coolify.md, mainwp.md |
 | Security & Quality | vaultwarden.md, code-auditing.md |
-| Version Control & Domains | git-platforms.md, domain-purchasing.md, spaceship.md, 101domains.md |
+| Version Control & Domains | git-platforms.md, domain-purchasing.md, spaceship.md, 101domains.md, porkbun.md |
 | Email & DNS | ses.md, dns-providers.md |
 | Development & Local | localhost.md, localwp-mcp.md, mcp-servers.md, context7-mcp-setup.md |
 | Framework | aidevops/recommendations.md, services/hosting/cloudflare.md, tools/deployment/coolify.md |
