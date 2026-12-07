@@ -780,6 +780,8 @@ test_ci_rebase_only_gate_stops_before_review_bot_boundary() {
 
 test_ci_repair_only_gate_requires_review_bot_boundary() {
 	setup_test_env
+	# Closure validation has its own merge-contradiction harness.
+	_gh_pr_merge_closure_check() { return 0; }
 	define_process_helper || { print_result "defines CI repair-only gate helper" 1 "could not extract review gate"; teardown_test_env; return 0; }
 	local gate_src="" gate_rc=0
 	local old_agents_dir="${AGENTS_DIR:-}"
@@ -1195,8 +1197,11 @@ test_ci_repair_worktree_paths_are_repository_scoped() {
 # the canonical Git guard does. Linked worktrees and the object store are real.
 setup_guarded_head_fetch_fixture() {
 	local candidate="" real_git=""
+	# shellcheck source=../runtime-env.sh
+	AIDEVOPS_RUNTIME_ENV_LIBRARY_ONLY=1 source "${SCRIPT_DIR}/../runtime-env.sh" || return 1
 	while IFS= read -r candidate; do
 		[[ "$candidate" != "${TEST_ROOT}/bin/git" && -x "$candidate" ]] || continue
+		aidevops_is_git_shim "$candidate" && continue
 		real_git="$candidate"
 		break
 	done < <(type -a -P git 2>/dev/null)
@@ -2068,7 +2073,7 @@ test_runtime_verify_launch_publishes_verifier_lease() {
 	export TEST_WORKER_SLEEP_SECONDS="30"
 	define_feedback_helpers || { print_result "defines runtime-verify launch helpers" 1 "could not extract feedback helpers"; teardown_test_env; return 0; }
 	local repo_hash="" kind_hash="" session_key="" lease_dir="" rc=0 repair_admits=0 verify_admits=0
-	local repair_env="" verify_env="" repair_pid=""
+	local repair_env="" verify_env="" repair_pid="" verify_pid=""
 	repo_hash=$(_ci_repair_hash_text "owner/repo")
 	kind_hash=$(_ci_repair_hash_text "runtime-verify-high")
 	session_key=$(_ci_repair_session_key "owner/repo" "100" "$TEST_PR_HEAD_SHA")
@@ -2104,6 +2109,8 @@ test_runtime_verify_launch_publishes_verifier_lease() {
 	else
 		print_result "runtime-verify launch passes its identity and publishes the lease verify-runtime accepts" 0
 	fi
+	verify_pid=$(jq -r '.pid // empty' "${lease_dir}/state.json" 2>/dev/null)
+	[[ "$verify_pid" =~ ^[0-9]+$ ]] && kill "$verify_pid" 2>/dev/null || true
 	teardown_test_env
 	return 0
 }
@@ -2125,6 +2132,7 @@ test_ci_feedback_skips_advisory_failure_when_required_clean() {
 
 test_missing_merge_gate_dependency_fails_harness() {
 	setup_test_env
+	define_process_helper || { print_result "missing merge-gate dependency fails harness" 1 "could not initialize merge-gate dependencies"; teardown_test_env; return 0; }
 	unset -f _interactive_claim_fence_blocks_merge
 	if _require_merge_gate_dependencies; then
 		print_result "missing merge-gate dependency fails harness" 1 "dependency validation unexpectedly passed"
