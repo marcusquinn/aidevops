@@ -10,6 +10,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.341] - 2026-12-07
+
+### Changed
+
+- Maintenance: mark t19605 complete (pr:#41767 completed:2026-12-06) (#41773)
+- Refactor: split worktree-clean-lib.sh into sub-libraries (GH#41654) (#41774)
+- Maintenance: mark t19604 complete (pr:#41757 completed:2026-12-06) (#41747)
+
+### Fixed
+
+- stable macOS host identity and foreign untouched-reservation recovery (GH#41775) (#41778)
+- stub every git maintenance scheduler in the hygiene test (GH#41765) (#41776)
+- treat unquoted newlines as command separators in the canonical shell parser (#41767)
+- admit a headless worker's live ancestor owner in pre-edit-check (GH#41760) (#41766)
+- accept screened -c global options for git init (#41761)
+- setup-backblaze emits valid excludefname_rule (t19598) (#41739)
+
 ## [3.39.340] - 2026-12-06
 
 ### Added
