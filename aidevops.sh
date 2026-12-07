@@ -419,10 +419,17 @@ _update_adopt_deployed_version() {
 # GH#42042: a PTY alone does not prove a human can answer a sudo prompt.
 # Returns 0 when automated/non-human execution is detected.
 _update_source_access_automated_session() {
-	case "${AIDEVOPS_SOURCE_ACCESS_INTERACTIVE:-}:${AIDEVOPS_NON_INTERACTIVE:-}:${CI:-}:${AIDEVOPS_HEADLESS:-}" in
-	false:* | *:true:* | *:*:true:* | *:*:*:true | *:*:*:1) return 0 ;;
+	local val=""
+	case "${AIDEVOPS_SOURCE_ACCESS_INTERACTIVE:-}" in
+	false) return 0 ;;
 	esac
-	[[ -n "${OPENCODE:-}" || -n "${CLAUDECODE:-}" || -n "${CODEX_SANDBOX:-}" ]] && return 0
+	for val in "${AIDEVOPS_NON_INTERACTIVE:-}" "${CI:-}" "${AIDEVOPS_HEADLESS:-}"; do
+		case "$val" in
+		true | 1) return 0 ;;
+		esac
+	done
+	[[ -n "${OPENCODE:-}" || -n "${CLAUDECODE:-}" || -n "${CODEX_SANDBOX:-}" ||
+		-n "${ANTIGRAVITY_AGENT:-}" || -n "${CURSOR_AGENT:-}" || -n "${GEMINI_CLI:-}" ]] && return 0
 	return 1
 }
 
@@ -448,9 +455,8 @@ _run_update_source_access_reconciliation() {
 		return 0
 	fi
 
-	if [[ -t 0 && -t 1 ]] && _update_source_access_automated_session &&
-		! sudo -n true >/dev/null 2>&1; then
-		print_warning "Source-access broker maintenance deferred: automated session cannot answer a sudo prompt; the next interactive update will retry automatically"
+	if [[ -t 0 && -t 1 ]] && _update_source_access_automated_session; then
+		print_warning "Source-access broker maintenance deferred: automated session cannot answer an interactive privilege prompt; the next interactive update will retry automatically"
 		return 0
 	fi
 

@@ -46,20 +46,49 @@ EOF
 
 run_case() {
 	local env_assign="$1"
+	local -a clean_env=(
+		env
+		-u AIDEVOPS_NON_INTERACTIVE
+		-u AIDEVOPS_SOURCE_ACCESS_INTERACTIVE
+		-u CI
+		-u AIDEVOPS_HEADLESS
+		-u OPENCODE
+		-u CLAUDECODE
+		-u CODEX_SANDBOX
+		-u ANTIGRAVITY_AGENT
+		-u CURSOR_AGENT
+		-u GEMINI_CLI
+	)
+	if [[ -n "$env_assign" ]]; then
+		clean_env+=("$env_assign")
+	fi
 	if command -v script >/dev/null 2>&1; then
-		env "$env_assign" script -qec "bash $TMP/driver.sh $TMP/home $TMP $TMP/funcs.sh" /dev/null
+		if [[ "$(uname -s)" == "Darwin" ]]; then
+			"${clean_env[@]}" script -q /dev/null bash "$TMP/driver.sh" "$TMP/home" "$TMP" "$TMP/funcs.sh"
+		else
+			"${clean_env[@]}" script -qec "bash $TMP/driver.sh $TMP/home $TMP $TMP/funcs.sh" /dev/null
+		fi
 	else
-		env "$env_assign" bash "$TMP/driver.sh" "$TMP/home" "$TMP" "$TMP/funcs.sh"
+		"${clean_env[@]}" bash "$TMP/driver.sh" "$TMP/home" "$TMP" "$TMP/funcs.sh"
 	fi
 	return 0
 }
 
-for marker in AIDEVOPS_NON_INTERACTIVE=true AIDEVOPS_SOURCE_ACCESS_INTERACTIVE=false CI=true AIDEVOPS_HEADLESS=1; do
+for marker in AIDEVOPS_NON_INTERACTIVE=true AIDEVOPS_SOURCE_ACCESS_INTERACTIVE=false CI=true AIDEVOPS_HEADLESS=1 ANTIGRAVITY_AGENT=1; do
 	out="$(run_case "$marker" 2>&1)"
 	rc=0
 	[[ "$out" == *"RC=0"* && "$out" == *"WARN:"* && "$out" != *"Password"* ]] || rc=1
 	check "defers without prompting ($marker)" "$rc"
 done
+
+# Negative case: plain human session (no automation markers) is not treated as automated.
+neg_rc=0
+if env -u AIDEVOPS_NON_INTERACTIVE -u AIDEVOPS_SOURCE_ACCESS_INTERACTIVE -u CI -u AIDEVOPS_HEADLESS \
+	-u OPENCODE -u CLAUDECODE -u CODEX_SANDBOX -u ANTIGRAVITY_AGENT -u CURSOR_AGENT -u GEMINI_CLI \
+	bash -c 'source "$1"; _update_source_access_automated_session' _ "$TMP/funcs.sh"; then
+	neg_rc=1
+fi
+check "plain human session is not classified as automated" "$neg_rc"
 
 echo "Passed: $PASS Failed: $FAIL"
 [[ "$FAIL" -eq 0 ]]
