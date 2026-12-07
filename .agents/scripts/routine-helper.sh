@@ -345,7 +345,7 @@ cmd_install_cron() {
 
 	local current
 	current=$(crontab -l 2>/dev/null || true)
-	if printf '%s\n' "$current" | grep -Fq "$marker"; then
+	if grep -Fq "$marker" <<<"$current"; then
 		die "Cron entry already exists for routine '${ROUTINE_NAME}'"
 		return 1
 	fi

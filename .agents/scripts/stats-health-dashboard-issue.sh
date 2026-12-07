@@ -214,7 +214,7 @@ _normalize_health_issue_labels() {
 	for expected_label in \
 		"$_HEALTH_PERSISTENT_LABEL" "source:health-dashboard" "$expected_role_label" \
 		"$runner_user" "$canonical_label" "origin:worker"; do
-		if ! printf '%s\n' "$label_names" | grep -Fxq "$expected_label"; then
+		if ! grep -Fxq "$expected_label" <<<"$label_names"; then
 			edit_args+=(--add-label "$expected_label")
 		fi
 	done

@@ -1021,7 +1021,7 @@ check_workflow_adherence() {
 		fi
 
 		# Check 3: No secrets in staged files
-		if git diff --cached --name-only 2>/dev/null | grep -qE '\.(env|key|pem|secret)$'; then
+		if grep -qE '\.(env|key|pem|secret)$' < <(git diff --cached --name-only 2>/dev/null); then
 			issues+="potential-secrets-staged,"
 		else
 			passed+="no-secrets-staged,"

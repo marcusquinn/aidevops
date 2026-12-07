@@ -406,15 +406,17 @@ wprh_zip_top_dir() {
 }
 
 wprh_zip_contains() {
-	local zip="$1" needle="$2"
-	unzip -Z1 "$zip" 2>/dev/null | grep -qF "$needle"
+	local zip="$1" needle="$2" listing
+	# Capture first: a corrupt archive must not count as containing the file.
+	listing=$(unzip -Z1 "$zip" 2>/dev/null) || return 1
+	grep -qF "$needle" < <(printf '%s' "$listing")
 	return $?
 }
 
 wprh_check_dev_files_absent() {
 	local zip="$1" pattern found=""
 	for pattern in $WPRH_DEV_FILE_PATTERNS; do
-		if unzip -Z1 "$zip" 2>/dev/null | grep -qE "(^|/)${pattern//./\\.}(/|$)"; then
+		if grep -qE "(^|/)${pattern//./\\.}(/|$)" < <(unzip -Z1 "$zip" 2>/dev/null); then
 			found="${found}${found:+, }${pattern}"
 		fi
 	done
@@ -539,7 +541,7 @@ wprh_pf_check_main_file_meta() {
 	fi
 
 	license="$(wprh_header "$main" "License")"
-	if [[ -z "$license" ]] || ! printf '%s' "$license" | grep -qiE 'GPL|GNU General Public License'; then
+	if [[ -z "$license" ]] || ! grep -qiE 'GPL|GNU General Public License' <<<"$license"; then
 		wprh_pf_error "License header must be GPL-compatible, got: '${license}'"
 	else
 		wprh_pf_ok "License is GPL-compatible: ${license}"
@@ -613,7 +615,7 @@ wprh_pf_check_readme_naming() {
 		local derived_slug
 		derived_slug="$(printf '%s' "$plugin_name" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+|-+$//g')"
 		[[ "$derived_slug" != "$slug" ]] && wprh_pf_warn "slug derived from Plugin Name ('${derived_slug}') differs from the detected slug ('${slug}')"
-		if printf '%s' "$plugin_name" | grep -qiE '^(wordpress|wp|woocommerce|woo|gutenberg)([^a-z]|$)'; then
+		if grep -qiE '^(wordpress|wp|woocommerce|woo|gutenberg)([^a-z]|$)' <<<"$plugin_name"; then
 			wprh_pf_warn "plugin name starts with a reserved prefix (WordPress/WP/Woo/WooCommerce/Gutenberg): ${plugin_name}"
 		fi
 	fi
@@ -726,7 +728,7 @@ wprh_pf_check_wporg_leak() {
 	local pat leaked_files=""
 	while IFS= read -r pat; do
 		[[ -z "$pat" || "$pat" == \#* ]] && continue
-		if unzip -Z1 "$WPRH_PF_WPORG_ZIP" 2>/dev/null | grep -qF "$pat"; then
+		if grep -qF "$pat" < <(unzip -Z1 "$WPRH_PF_WPORG_ZIP" 2>/dev/null); then
 			leaked_files="${leaked_files}${leaked_files:+, }${pat}"
 		fi
 	done <"$distignore_wporg"
@@ -844,7 +846,7 @@ wprh_pf_check_network_notes() {
 	local slug_check
 	slug_check=$(curl -fsS --max-time 10 "https://api.wordpress.org/plugins/info/1.2/?action=plugin_information&request[slug]=${WPRH_PF_SLUG}" 2>/dev/null || true)
 	if [[ -n "$slug_check" ]]; then
-		if printf '%s' "$slug_check" | grep -q '"error":"Plugin not found\.\?"'; then
+		if grep -q '"error":"Plugin not found\.\?"' <<<"$slug_check"; then
 			wprh_pf_note "slug '${WPRH_PF_SLUG}' is free on WordPress.org"
 		else
 			wprh_pf_note "slug '${WPRH_PF_SLUG}' already exists on WordPress.org (fine for an update; check if this is a new submission)"
@@ -1098,16 +1100,16 @@ wprh_pc_check_zip() {
 		printf '%s\n' "$output" >"${keep_output}/${zip_name}.json"
 	fi
 
-	if printf '%s' "$output" | grep -q 'Success: Checks complete\. No errors found\.'; then
+	if grep -q 'Success: Checks complete\. No errors found\.' <<<"$output"; then
 		log_success "${zip_name}: Plugin Check passed, no findings"
 		return 0
 	fi
-	if printf '%s' "$output" | grep -q '^FILE:'; then
+	if grep -q '^FILE:' <<<"$output"; then
 		log_warn "${zip_name}: Plugin Check findings:"
 		printf '%s\n' "$output" | while IFS= read -r line; do
 			log_warn "  $line"
 		done
-		if printf '%s' "$output" | grep -qE '"type":[[:space:]]*"ERROR"'; then
+		if grep -qE '"type":[[:space:]]*"ERROR"' <<<"$output"; then
 			return 1
 		fi
 		return 0

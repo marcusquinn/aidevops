@@ -422,7 +422,7 @@ scan_unpinned_deps() {
 		while IFS= read -r line; do
 			[[ "$line" =~ ^[[:space:]]*# ]] && continue
 			[[ -z "$line" ]] && continue
-			if echo "$line" | grep -qE '>=' && ! echo "$line" | grep -qE '=='; then
+			if grep -qE '>=' <<<"$line" && ! grep -qE '==' <<<"$line"; then
 				unpinned=$((unpinned + 1))
 			fi
 		done <"$req_file"

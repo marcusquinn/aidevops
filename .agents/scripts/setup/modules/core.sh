@@ -44,7 +44,7 @@ _bootstrap_orbstack_install() {
 
 	# Create or use existing Ubuntu VM
 	local vm_name="aidevops"
-	if orb list 2>/dev/null | grep -qxF "$vm_name"; then
+	if grep -qxF "$vm_name" < <(orb list 2>/dev/null); then
 		print_info "Using existing OrbStack VM: $vm_name"
 	else
 		print_info "Creating Ubuntu VM: $vm_name..."

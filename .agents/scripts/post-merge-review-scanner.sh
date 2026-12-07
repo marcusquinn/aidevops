@@ -1212,7 +1212,7 @@ do_scan() {
 	build_existing_issue_index "$repo" "$since_date" || true
 	local issues_created=0 resume_ready=1 pr_rc=0
 	if [[ -n "$cursor_next_pr" ]]; then
-		if printf '%s\n' "$pr_numbers" | grep -qFx "$cursor_next_pr"; then
+		if grep -qFx "$cursor_next_pr" <<<"$pr_numbers"; then
 			resume_ready=0
 			log_run_event "$repo" "resume" "next_pr=${cursor_next_pr}"
 		else

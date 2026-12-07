@@ -52,14 +52,14 @@ _trusted_dependabot_dependency_allowed() {
 	[[ -n "$dependency_name" && -f "$conf_path" ]] || return 1
 	entries=$(sed -E 's/[[:space:]]*#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//' "$conf_path" 2>/dev/null | sed '/^$/d') || entries=""
 	[[ -n "$entries" ]] || return 1
-	if printf '%s\n' "$entries" | grep -Fxq '*'; then
+	if grep -Fxq '*' <<<"$entries"; then
 		return 0
 	fi
 	if [[ -n "$package_manager" ]] \
-		&& printf '%s\n' "$entries" | grep -Fxq "${package_manager}:${dependency_name}"; then
+		&& grep -Fxq "${package_manager}:${dependency_name}" <<<"$entries"; then
 		return 0
 	fi
-	printf '%s\n' "$entries" | grep -Fxq "$dependency_name"
+	grep -Fxq "$dependency_name" <<<"$entries"
 	return $?
 }
 

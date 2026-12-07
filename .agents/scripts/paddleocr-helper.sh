@@ -947,7 +947,7 @@ cmd_models() {
 			# Check if model directory exists in cache
 			local cache_pattern
 			cache_pattern="$(echo "$name" | tr '[:upper:]' '[:lower:]' | tr '-' '_')"
-			if [[ -d "$model_cache_dir" ]] && find "$model_cache_dir" -maxdepth 2 -type d -name "*${cache_pattern}*" 2>/dev/null | grep -q .; then
+			if [[ -d "$model_cache_dir" ]] && grep -q . < <(find "$model_cache_dir" -maxdepth 2 -type d -name "*${cache_pattern}*" 2>/dev/null); then
 				cached=true
 			fi
 			[[ "$first" == "true" ]] || echo ","
@@ -969,7 +969,7 @@ cmd_models() {
 		local cached_marker=""
 		local cache_pattern
 		cache_pattern="$(echo "$name" | tr '[:upper:]' '[:lower:]' | tr '-' '_')"
-		if [[ -d "$model_cache_dir" ]] && find "$model_cache_dir" -maxdepth 2 -type d -name "*${cache_pattern}*" 2>/dev/null | grep -q .; then
+		if [[ -d "$model_cache_dir" ]] && grep -q . < <(find "$model_cache_dir" -maxdepth 2 -type d -name "*${cache_pattern}*" 2>/dev/null); then
 			cached_marker=" [cached]"
 		fi
 		printf "%-25s %-60s %s\n" "${name}${cached_marker}" "${model_descriptions[$idx]}" "${model_sizes[$idx]}"

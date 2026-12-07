@@ -200,7 +200,7 @@ cmd_check() {
 	timeout=$(_parse_check_args "$@") || return 1
 
 	# Validate IPv4 (basic check)
-	if ! echo "$ip" | grep -qE '^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$'; then
+	if ! grep -qE '^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$' <<<"$ip"; then
 		error_json "$ip" "invalid IPv4 address format"
 		return 0
 	fi

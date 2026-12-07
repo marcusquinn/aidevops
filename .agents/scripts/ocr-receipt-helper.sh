@@ -65,7 +65,7 @@ check_ollama() {
 		return 1
 	fi
 
-	if ! ollama list 2>/dev/null | grep -q "${OCR_MODEL}"; then
+	if ! grep -q "${OCR_MODEL}" < <(ollama list 2>/dev/null); then
 		print_error "GLM-OCR model not found. Run: ocr-receipt-helper.sh install"
 		return 1
 	fi
@@ -123,31 +123,31 @@ detect_document_type() {
 
 	# Invoice indicators: invoice number, due date, payment terms, PO number
 	local invoice_score=0
-	if echo "$lower_text" | grep -qE "invoice\s*(no|number|#|:)"; then
+	if grep -qE "invoice\s*(no|number|#|:)" <<<"$lower_text"; then
 		invoice_score=$((invoice_score + 3))
 	fi
-	if echo "$lower_text" | grep -qE "due\s*date|payment\s*terms|net\s*[0-9]+"; then
+	if grep -qE "due\s*date|payment\s*terms|net\s*[0-9]+" <<<"$lower_text"; then
 		invoice_score=$((invoice_score + 2))
 	fi
-	if echo "$lower_text" | grep -qE "purchase\s*order|p\.?o\.?\s*(no|number|#)"; then
+	if grep -qE "purchase\s*order|p\.?o\.?\s*(no|number|#)" <<<"$lower_text"; then
 		invoice_score=$((invoice_score + 2))
 	fi
-	if echo "$lower_text" | grep -qE "bill\s*to|ship\s*to|remit\s*to"; then
+	if grep -qE "bill\s*to|ship\s*to|remit\s*to" <<<"$lower_text"; then
 		invoice_score=$((invoice_score + 1))
 	fi
 
 	# Receipt indicators: receipt, cash, card, change, thank you
 	local receipt_score=0
-	if echo "$lower_text" | grep -qE "receipt|till|register"; then
+	if grep -qE "receipt|till|register" <<<"$lower_text"; then
 		receipt_score=$((receipt_score + 3))
 	fi
-	if echo "$lower_text" | grep -qE "cash|card|visa|mastercard|amex|contactless|chip"; then
+	if grep -qE "cash|card|visa|mastercard|amex|contactless|chip" <<<"$lower_text"; then
 		receipt_score=$((receipt_score + 2))
 	fi
-	if echo "$lower_text" | grep -qE "change\s*due|thank\s*you|have\s*a\s*nice"; then
+	if grep -qE "change\s*due|thank\s*you|have\s*a\s*nice" <<<"$lower_text"; then
 		receipt_score=$((receipt_score + 2))
 	fi
-	if echo "$lower_text" | grep -qE "subtotal|sub\s*total"; then
+	if grep -qE "subtotal|sub\s*total" <<<"$lower_text"; then
 		receipt_score=$((receipt_score + 1))
 	fi
 
@@ -975,12 +975,12 @@ cmd_status() {
 	echo "OCR Engine:"
 	if command -v ollama &>/dev/null; then
 		echo "  ollama:         installed"
-		if ollama list 2>/dev/null | grep -q "${OCR_MODEL}"; then
+		if grep -q "${OCR_MODEL}" < <(ollama list 2>/dev/null); then
 			echo "  glm-ocr model:  available"
 		else
 			echo "  glm-ocr model:  not pulled (run: ollama pull glm-ocr)"
 		fi
-		if ollama list 2>/dev/null | grep -q "llama3"; then
+		if grep -q "llama3" < <(ollama list 2>/dev/null); then
 			echo "  llama3.2:       available (for structured extraction)"
 		else
 			echo "  llama3.2:       not pulled (run: ollama pull llama3.2)"
@@ -1074,7 +1074,7 @@ cmd_install() {
 	fi
 
 	# GLM-OCR model
-	if ollama list 2>/dev/null | grep -q "${OCR_MODEL}"; then
+	if grep -q "${OCR_MODEL}" < <(ollama list 2>/dev/null); then
 		print_success "GLM-OCR model already available"
 	else
 		print_info "Pulling GLM-OCR model (~2GB)..."
@@ -1086,7 +1086,7 @@ cmd_install() {
 	fi
 
 	# llama3.2 for structured extraction
-	if ollama list 2>/dev/null | grep -q "llama3"; then
+	if grep -q "llama3" < <(ollama list 2>/dev/null); then
 		print_success "llama3.2 model already available"
 	else
 		print_info "Pulling llama3.2 model (for structured extraction)..."

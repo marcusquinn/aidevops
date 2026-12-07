@@ -160,8 +160,8 @@ emit_network_doctor_json() {
 		"$(json_bool "$proxy_available")" \
 		"$(json_escape "$proxy_status")" \
 		"$(json_bool "$vpn_available")" \
-		"$(json_escape "$vpn_status")"
-	return $?
+		"$(json_escape "$vpn_status")" || return 1
+	return 0
 }
 
 emit_fingerprint_doctor_json() {

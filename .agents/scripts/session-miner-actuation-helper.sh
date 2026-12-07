@@ -186,7 +186,7 @@ cmd_maintainer() {
 			_sma_emit_result failed "$selected" "$receipts" "maintainer_publication_failed"
 			return 1
 		}
-		if ! printf '%s\n' "$publication_result" | grep -Eq '^status=(created|duplicate)$'; then
+		if ! grep -Eq '^status=(created|duplicate)$' <<<"$publication_result"; then
 			_sma_emit_result failed "$selected" "$receipts" "maintainer_publication_unconfirmed"
 			return 1
 		fi

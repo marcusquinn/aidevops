@@ -141,12 +141,12 @@ _count_runtime_sessions() {
 		cmdline=$(_get_pid_cmdline "$pid")
 
 		# Skip headless workers if pattern is defined
-		if [[ -n "$headless_pat" ]] && echo "$cmdline" | grep -qE "$headless_pat"; then
+		if [[ -n "$headless_pat" ]] && grep -qE "$headless_pat" <<<"$cmdline"; then
 			continue
 		fi
 
 		# Skip noise processes (language servers, wrappers, etc.)
-		if [[ -n "$exclusion_pat" ]] && echo "$cmdline" | grep -qE "$exclusion_pat"; then
+		if [[ -n "$exclusion_pat" ]] && grep -qE "$exclusion_pat" <<<"$cmdline"; then
 			continue
 		fi
 
@@ -221,12 +221,12 @@ _list_runtime_sessions() {
 		cmdline=$(_get_pid_cmdline "$pid")
 
 		# Skip headless workers
-		if [[ -n "$headless_pat" ]] && echo "$cmdline" | grep -qE "$headless_pat"; then
+		if [[ -n "$headless_pat" ]] && grep -qE "$headless_pat" <<<"$cmdline"; then
 			continue
 		fi
 
 		# Skip noise processes
-		if [[ -n "$exclusion_pat" ]] && echo "$cmdline" | grep -qE "$exclusion_pat"; then
+		if [[ -n "$exclusion_pat" ]] && grep -qE "$exclusion_pat" <<<"$cmdline"; then
 			continue
 		fi
 

@@ -114,11 +114,13 @@ assert_file_exists "${SANDBOX}/_inbox/triage.log"     "_inbox/triage.log"
 # ============================================================================
 echo ""
 echo "--- Test 2: add file (email) ---"
-		# t2997: drop .eml — XXXXXX must be at end for BSD mktemp.
-local_eml="$(mktemp /tmp/test-XXXXXXXX.eml)"
+# t2997: XXXXXX must be at the end for BSD mktemp; routing needs the .eml
+# extension, so use a temp dir plus a fixed filename.
+local_eml_dir="$(mktemp -d "${TMPDIR:-/tmp}/test-eml-XXXXXX")"
+local_eml="${local_eml_dir}/test.eml"
 printf 'From: test@example.com\nSubject: Test\n\nBody\n' > "$local_eml"
 # shellcheck disable=SC2064
-trap "rm -f '${local_eml}'; rm -rf '${SANDBOX}'" EXIT
+trap "rm -rf '${local_eml_dir}'; rm -rf '${SANDBOX}'" EXIT
 
 (
 	cd "$SANDBOX"
@@ -181,7 +183,7 @@ find_output="$(
 	cd "$SANDBOX"
 	bash "$INBOX_HELPER" find "cli-add" 2>/dev/null
 )"
-if printf '%s' "$find_output" | grep -q '"source":"cli-add"'; then
+if grep -q '"source":"cli-add"' <<<"$find_output"; then
 	pass "find returns matching triage.log entries"
 else
 	fail "find returned no entries for 'cli-add'"
@@ -191,7 +193,7 @@ find_none="$(
 	cd "$SANDBOX"
 	bash "$INBOX_HELPER" find "xyz_nonexistent_query_abc" 2>/dev/null
 )"
-if printf '%s' "$find_none" | grep -qv '"source"'; then
+if grep -qv '"source"' < <(printf '%s' "$find_none"); then
 	pass "find returns empty for non-matching query"
 fi
 
@@ -204,12 +206,12 @@ status_output="$(
 	cd "$SANDBOX"
 	bash "$INBOX_HELPER" status "$SANDBOX" 2>/dev/null
 )"
-if printf '%s' "$status_output" | grep -q "email/"; then
+if grep -q "email/" <<<"$status_output"; then
 	pass "status output contains email/ row"
 else
 	fail "status output missing email/ row"
 fi
-if printf '%s' "$status_output" | grep -q "triage.log:"; then
+if grep -q "triage.log:" <<<"$status_output"; then
 	pass "status output contains triage.log line count"
 else
 	fail "status output missing triage.log line"

@@ -307,7 +307,7 @@ _parse_args_options() {
 			;;
 		--max-retries)
 			require_value "$arg" "${2-}" || return 2
-			if ! echo "$2" | grep -qE '^[1-9][0-9]*$'; then
+			if ! grep -qE '^[1-9][0-9]*$' <<<"$2"; then
 				log_error "--max-retries requires a positive integer (>=1), got: $2"
 				return 2
 			fi

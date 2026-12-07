@@ -171,12 +171,12 @@ validate_pr_belongs_to_task() {
 	pr_branch=$(echo "$pr_info" | jq -r '.headRefName // ""' 2>/dev/null || echo "")
 
 	# Portable ERE token boundary match: "t195" matches "feature/t195" but not "t1950"
-	if echo "$pr_title" | grep -Eqi "(^|[^[:alnum:]_])${task_id}([^[:alnum:]_]|$)" 2>/dev/null; then
+	if grep -Eqi "(^|[^[:alnum:]_])${task_id}([^[:alnum:]_]|$)" 2>/dev/null <<<"$pr_title"; then
 		echo "$pr_url"
 		return 0
 	fi
 
-	if echo "$pr_branch" | grep -Eqi "(^|[^[:alnum:]_])${task_id}([^[:alnum:]_]|$)" 2>/dev/null; then
+	if grep -Eqi "(^|[^[:alnum:]_])${task_id}([^[:alnum:]_]|$)" 2>/dev/null <<<"$pr_branch"; then
 		echo "$pr_url"
 		return 0
 	fi

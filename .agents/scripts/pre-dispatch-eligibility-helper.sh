@@ -166,7 +166,7 @@ _check_recent_commit_closes_issue() {
 	fi
 
 	# Check whether any extracted issue number matches the candidate issue.
-	if printf '%s\n' "$referenced_issues" | grep -qx "$issue_number"; then
+	if grep -qx "$issue_number" <<<"$referenced_issues"; then
 		return 1
 	fi
 
@@ -230,7 +230,7 @@ is_issue_eligible_for_dispatch() {
 	fi
 
 	# Gate 2: Resolved-status label check.
-	if printf ',%s,' "$labels" | grep -qE ',(status:done|status:resolved),'; then
+	if grep -qE ',(status:done|status:resolved),' < <(printf ',%s,' "$labels"); then
 		_eligibility_record_abort "$issue_number" "$repo_slug" "label=${labels}" "3"
 		return 3
 	fi
@@ -241,7 +241,7 @@ is_issue_eligible_for_dispatch() {
 	# even if the dedup helper is missing, has a jq failure, or the dispatch path
 	# somehow bypasses check_dispatch_dedup. Closes Factor 3 of the #20161
 	# incident where a parent-task issue with no assignee was dispatched.
-	if printf ',%s,' "$labels" | grep -qE ',(parent-task|meta),'; then
+	if grep -qE ',(parent-task|meta),' < <(printf ',%s,' "$labels"); then
 		_eligibility_record_abort "$issue_number" "$repo_slug" "parent-task label present (GH#20219)" "6"
 		return 6
 	fi

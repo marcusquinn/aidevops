@@ -545,7 +545,7 @@ _process_one_batch_title() {
 			if [[ -n "$_body" ]]; then
 				local _rout=""
 				_rout=$("$_readiness_helper" check --body "$_body" 2>/dev/null) || true
-				if printf '%s\n' "$_rout" | grep -q 'WORKER_READY=true'; then
+				if grep -q 'WORKER_READY=true' <<<"$_rout"; then
 					log_info "$task_id: issue #${_issue_num} body is worker-ready — writing stub brief"
 					"$_readiness_helper" stub "$task_id" "$_issue_num" "$_slug" "$repo_path" 2>/dev/null || true
 					_brief_written=true

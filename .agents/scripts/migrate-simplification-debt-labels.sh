@@ -102,21 +102,21 @@ _classify_title() {
 	# Large-file gate issues — file-size-debt
 	# Format: "simplification-debt: <path> exceeds N lines"
 	# Format: "file-size-debt: <path> exceeds N lines" (already migrated)
-	if printf '%s' "$title" | grep -qE '^(simplification-debt|file-size-debt): .+ exceeds [0-9]+ lines$'; then
+	if grep -qE '^(simplification-debt|file-size-debt): .+ exceeds [0-9]+ lines$' <<<"$title"; then
 		printf 'file-size-debt'
 		return 0
 	fi
 
 	# Function complexity scan issues — function-complexity-debt
 	# Format: "simplification: reduce function complexity in <file> ..."
-	if printf '%s' "$title" | grep -qE '^simplification: reduce (function complexity|[0-9]+ Qlty smells)'; then
+	if grep -qE '^simplification: reduce (function complexity|[0-9]+ Qlty smells)' <<<"$title"; then
 		printf 'function-complexity-debt'
 		return 0
 	fi
 
 	# Re-queue issues from pulse-simplification-state.sh
 	# Format: "simplification: re-queue <file> (pass N, ...)"
-	if printf '%s' "$title" | grep -qE '^simplification: re-queue .+ \(pass [0-9]+'; then
+	if grep -qE '^simplification: re-queue .+ \(pass [0-9]+' <<<"$title"; then
 		printf 'function-complexity-debt'
 		return 0
 	fi
@@ -126,7 +126,7 @@ _classify_title() {
 	# makes closing a review look like real simplification throughput.
 	# Format: "perf: simplification debt stalled — LLM sweep needed ..."
 	# Format: "LLM complexity sweep: ..."
-	if printf '%s' "$title" | grep -qiE '(simplification debt stalled|LLM complexity sweep|LLM sweep needed)'; then
+	if grep -qiE '(simplification debt stalled|LLM complexity sweep|LLM sweep needed)' <<<"$title"; then
 		printf 'skip'
 		return 0
 	fi

@@ -147,7 +147,7 @@ test_helper_consistency() {
         local all_consistent=true
         
         for cmd in "${common_commands[@]}"; do
-            if echo "$js_commands" | grep -q "^$cmd$" && echo "$python_commands" | grep -q "^$cmd$"; then
+            if grep -q "^$cmd$" <<<"$js_commands" && grep -q "^$cmd$" <<<"$python_commands"; then
                 print_success "✅ Command '$cmd' available in both helpers"
                 echo "PASS: Command $cmd consistent" >> "$TEST_LOG"
             else

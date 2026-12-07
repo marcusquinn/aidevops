@@ -230,10 +230,10 @@ _model_installed() {
 	# Match exact name or base name (strip tag for partial match)
 	local model_base
 	model_base=$(printf '%s' "$model" | sed 's/:.*//')
-	if printf '%s' "$models_json" | grep -q "\"${model}\""; then
+	if grep -q "\"${model}\"" <<<"$models_json"; then
 		return 0
 	fi
-	if printf '%s' "$models_json" | grep -q "\"${model_base}:"; then
+	if grep -q "\"${model_base}:" <<<"$models_json"; then
 		return 0
 	fi
 	return 1
@@ -627,7 +627,7 @@ cmd_validate() {
 	local model_base
 	model_base=$(printf '%s' "$model" | sed 's/:.*//') # strip tag for partial match
 
-	if ! printf '%s' "$models_json" | grep -q "\"${model_base}"; then
+	if ! grep -q "\"${model_base}" <<<"$models_json"; then
 		print_error "Model not found locally: ${model}"
 		print_info "Pull it first: ollama-helper.sh pull ${model}"
 		return 1
@@ -658,7 +658,7 @@ cmd_validate() {
 	}
 	rm -f "$val_tmp"
 
-	if printf '%s' "$test_response" | grep -q '"response"'; then
+	if grep -q '"response"' <<<"$test_response"; then
 		print_success "Functional check passed: ${model}"
 	else
 		print_error "Unexpected response from model: ${model}"
@@ -874,7 +874,7 @@ cmd_embed() {
 	fi
 
 	# Validate response contains embeddings key
-	if ! printf '%s' "$response" | grep -q '"embed\|"embeddings"'; then
+	if ! grep -q '"embed\|"embeddings"' <<<"$response"; then
 		print_error "Unexpected embed response from model: ${model}"
 		return 1
 	fi

@@ -213,7 +213,7 @@ _append_children_section() {
 	local child_lines="$2"
 	[ -n "$child_lines" ] || { printf '%s' "$body"; return 0; }
 
-	if printf '%s\n' "$body" | grep -qE '^## Children'; then
+	if grep -qE '^## Children' <<<"$body"; then
 		# Append to existing section
 		printf '%s\n' "$body" | awk -v lines="$child_lines" '
 			/^## Children/ { found=1 }

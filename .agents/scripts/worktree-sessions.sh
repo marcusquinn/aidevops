@@ -186,18 +186,18 @@ find_matching_sessions() {
 		fi
 
 		# Scoring: branch slug in title (case-insensitive)
-		if echo "$session_title" | grep -qi "$branch_slug"; then
+		if grep -qi "$branch_slug" <<<"$session_title"; then
 			score=$((score + 80))
 		fi
 
 		# Scoring: branch name (without type prefix) in title
-		if echo "$session_title" | grep -qi "$branch_name"; then
+		if grep -qi "$branch_name" <<<"$session_title"; then
 			score=$((score + 60))
 		fi
 
 		# Scoring: key terms from branch name
 		for part in "${branch_parts[@]}"; do
-			if [[ ${#part} -gt 3 ]] && echo "$session_title" | grep -qi "$part"; then
+			if [[ ${#part} -gt 3 ]] && grep -qi "$part" <<<"$session_title"; then
 				score=$((score + 20))
 			fi
 		done

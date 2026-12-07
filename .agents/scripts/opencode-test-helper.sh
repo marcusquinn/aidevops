@@ -84,7 +84,7 @@ test_mcp() {
     echo "$result"
     echo ""
     
-    if echo "$result" | grep -qi "no.*tools\|not available\|error\|failed"; then
+    if grep -qi "no.*tools\|not available\|error\|failed" <<<"$result"; then
         print_warning "MCP '$mcp_name' may not be accessible to agent '$agent'"
         print_info "Check ~/.config/opencode/opencode.json for:"
         print_info "  1. MCP server is defined in 'mcp' section"
@@ -116,7 +116,7 @@ test_agent() {
     rm -f "/tmp/opencode-test-$$.txt" 2>/dev/null || true
     
     echo ""
-    if echo "$write_result" | grep -qi "denied\|cannot\|not allowed\|permission"; then
+    if grep -qi "denied\|cannot\|not allowed\|permission" <<<"$write_result"; then
         print_info "Agent '$agent' is read-only (write denied)"
     else
         print_info "Agent '$agent' has write access"

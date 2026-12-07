@@ -128,9 +128,11 @@ do_start() {
 
 	# Wait for services to be ready
 	print_info "Waiting for services to start..."
-	local attempts=0
+	local attempts=0 http_code
 	while [[ $attempts -lt 30 ]]; do
-		if curl -s -o /dev/null -w "%{http_code}" "$FRONTEND_URL" 2>/dev/null | grep -q "200\|301\|302"; then
+		# Capture first: curl can print a success code and still fail the transfer.
+		if http_code=$(curl -s -o /dev/null -w "%{http_code}" "$FRONTEND_URL" 2>/dev/null) &&
+			grep -q "200\|301\|302" <<<"$http_code"; then
 			print_success "Unstract is running at ${FRONTEND_URL}"
 			return 0
 		fi

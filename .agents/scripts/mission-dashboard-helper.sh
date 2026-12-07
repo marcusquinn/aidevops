@@ -154,7 +154,7 @@ parse_milestones() {
 
 	while IFS= read -r line; do
 		# Detect milestone heading: ### Milestone N: Name or ### MN: Name
-		if echo "$line" | grep -qE '^### (Milestone |M)[0-9]+'; then
+		if grep -qE '^### (Milestone |M)[0-9]+' <<<"$line"; then
 			# Emit previous milestone if any
 			if [[ -n "$current_milestone" ]]; then
 				echo "${current_milestone}|${current_name}|${current_status}|${total_features}|${completed_features}|${current_estimate}"
@@ -168,28 +168,28 @@ parse_milestones() {
 		fi
 
 		# Parse milestone status
-		if [[ -n "$current_milestone" ]] && echo "$line" | grep -qiE '^\*\*Status:\*\*|^- \*\*Status:\*\*'; then
+		if [[ -n "$current_milestone" ]] && grep -qiE '^\*\*Status:\*\*|^- \*\*Status:\*\*' <<<"$line"; then
 			current_status=$(echo "$line" | sed -E 's/.*Status:\*\*[[:space:]]*//' | sed 's/[[:space:]]*<!--.*//' | tr -d '`')
 		fi
 
 		# Parse milestone estimate
-		if [[ -n "$current_milestone" ]] && echo "$line" | grep -qiE '^\*\*Estimate:\*\*|^- \*\*Estimate:\*\*'; then
+		if [[ -n "$current_milestone" ]] && grep -qiE '^\*\*Estimate:\*\*|^- \*\*Estimate:\*\*' <<<"$line"; then
 			current_estimate=$(echo "$line" | grep -oE '~?[0-9]+h?' | head -1)
 		fi
 
 		# Count features (table rows or checklist items)
 		if [[ -n "$current_milestone" ]]; then
 			# Table row: | N.N | description | tNNN | status | ...
-			if echo "$line" | grep -qE '^\|[[:space:]]*[0-9]+\.[0-9]+'; then
+			if grep -qE '^\|[[:space:]]*[0-9]+\.[0-9]+' <<<"$line"; then
 				total_features=$((total_features + 1))
-				if echo "$line" | grep -qiE '\bcompleted\b|\bdone\b|\bmerged\b'; then
+				if grep -qiE '\bcompleted\b|\bdone\b|\bmerged\b' <<<"$line"; then
 					completed_features=$((completed_features + 1))
 				fi
 			fi
 			# Checklist: - [x] FN: description or - [ ] FN: description
-			if echo "$line" | grep -qE '^[[:space:]]*- \[[ xX]\] F?[0-9]'; then
+			if grep -qE '^[[:space:]]*- \[[ xX]\] F?[0-9]' <<<"$line"; then
 				total_features=$((total_features + 1))
-				if echo "$line" | grep -qE '^\s*- \[[xX]\]'; then
+				if grep -qE '^\s*- \[[xX]\]' <<<"$line"; then
 					completed_features=$((completed_features + 1))
 				fi
 			fi
@@ -212,16 +212,16 @@ parse_budget_table() {
 	local in_budget=false
 	while IFS= read -r line; do
 		# Detect budget section
-		if echo "$line" | grep -qiE '^## Budget Tracking|^### Summary'; then
+		if grep -qiE '^## Budget Tracking|^### Summary' <<<"$line"; then
 			in_budget=true
 			continue
 		fi
 		# Exit on next section
-		if [[ "$in_budget" == "true" ]] && echo "$line" | grep -qE '^## [^B]|^### [^S]'; then
+		if [[ "$in_budget" == "true" ]] && grep -qE '^## [^B]|^### [^S]' <<<"$line"; then
 			break
 		fi
 		# Parse table rows: | Category | Budget | Spent | Remaining | % Used |
-		if [[ "$in_budget" == "true" ]] && echo "$line" | grep -qE '^\|[[:space:]]*(Time|Money|Token|Cost)'; then
+		if [[ "$in_budget" == "true" ]] && grep -qE '^\|[[:space:]]*(Time|Money|Token|Cost)' <<<"$line"; then
 			local category budget spent remaining pct
 			category=$(echo "$line" | awk -F'|' '{gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2}')
 			budget=$(echo "$line" | awk -F'|' '{gsub(/^[[:space:]]+|[[:space:]]+$/, "", $3); print $3}')
@@ -424,7 +424,7 @@ _status_print_mission() {
 		ms_status=$(echo "$ms" | cut -d'|' -f3)
 		total_features=$((total_features + ms_total))
 		total_completed=$((total_completed + ms_completed))
-		if echo "$ms_status" | grep -qiE 'passed|completed|done'; then
+		if grep -qiE 'passed|completed|done' <<<"$ms_status"; then
 			passed_milestones=$((passed_milestones + 1))
 		fi
 	done

@@ -705,7 +705,7 @@ _is_registered_local_site() {
 	local matches="$3"
 
 	[[ -n "$matches" ]] || return 1
-	printf '%s\n' "$matches" | grep -Fxq -- "$host" || return 1
+	grep -Fxq -- "$host" <<<"$matches" || return 1
 	if _is_loopback_host "$host"; then
 		# An operator's explicit Tier 5 entry still wins over the registry.
 		_load_tier_data || return 1
@@ -728,7 +728,7 @@ _is_owned_listener_host() {
 
 	[[ -n "$matches" ]] || return 1
 	_is_loopback_host "$host" || return 1
-	printf '%s\n' "$matches" | grep -Fxq -- "$host" || return 1
+	grep -Fxq -- "$host" <<<"$matches" || return 1
 	_load_tier_data || return 1
 	[[ "$(_tier_lookup "exact:${host}")" == "5" ]] && return 1
 	return 0
