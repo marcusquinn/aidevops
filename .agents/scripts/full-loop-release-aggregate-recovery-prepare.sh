@@ -515,22 +515,59 @@ _full_loop_recovery_repin_prepublication_snapshot() {
 # the stage of any failure that did not already print a more specific reason.
 _FULL_LOOP_RECOVERY_RETRY_STEP=""
 
+# GH#41597: read the retained lane phase so a failure that stopped before the
+# stage label was set still names the command that applies. Prints the phase of
+# this PR's active reservation; any read failure stays silent uncertainty.
+_full_loop_recovery_retry_retained_phase() {
+	local repo="$1"
+	local source_pr="$2"
+	local phase=""
+	release_lane_read "$repo" >/dev/null 2>&1 || return 1
+	jq -e --argjson source_pr "$source_pr" '.active == true and .source_pr == $source_pr' \
+		<<<"$_AIDEVOPS_RELEASE_LANE_JSON" >/dev/null 2>&1 || return 1
+	phase=$(jq -er '.phase' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" 2>/dev/null) || return 1
+	printf '%s\n' "$phase"
+	return 0
+}
+
 _full_loop_recovery_expand_reserved_authorization() {
+	local repo="$1"
 	local source_pr="$2"
 	local rc=0
+	local retained_phase=""
+	local hint=""
 	_FULL_LOOP_RECOVERY_RETRY_STEP="validate reserved receipt, existing release tag"
 	_full_loop_recovery_expand_reserved_authorization_run "$@" || rc=$?
 	if [[ "$rc" -ne 0 ]]; then
-		printf 'Reserved release retry for PR #%s stopped at step "%s" (exit %s); no publication was started and the lane stays fenced.\n' \
+		# A failure before the lane is loaded may leave no active reservation,
+		# so fencing is only claimed for a lane that is still active.
+		printf 'Reserved release retry for PR #%s stopped at step "%s" (exit %s); no publication was started. If the reserved lane is active, it stays fenced.\n' \
 			"$source_pr" "$_FULL_LOOP_RECOVERY_RETRY_STEP" "$rc" >&2
 		case "$_FULL_LOOP_RECOVERY_RETRY_STEP" in
 		"expand the reserved lane authorization" | "expand the persisted release authorization" | "finish the reserved authorization migration")
+			hint="refresh"
+			;;
+		*)
+			retained_phase=$(_full_loop_recovery_retry_retained_phase "$repo" "$source_pr") || retained_phase=""
+			case "$retained_phase" in
+			"$_AIDEVOPS_RELEASE_LANE_PHASE_RESERVED_REFRESH") hint="refresh" ;;
+			"$_AIDEVOPS_RELEASE_LANE_PHASE_RESERVED") hint="recover" ;;
+			*) hint="status" ;;
+			esac
+			;;
+		esac
+		case "$hint" in
+		refresh)
 			# The lane may be in reserved-authorization-refresh, which recover-reservation rejects.
 			printf 'The authorization migration is resumable: rerun the same authorized release command for PR #%s to finish it; recover-reservation does not apply to this phase.\n' \
 				"$source_pr" >&2
 			;;
-		*)
+		recover)
 			printf 'If the lane cannot resume and its executor is dead, recover it without publication after the 5-minute grace: aidevops release recover-reservation %s\n' \
+				"$source_pr" >&2
+			;;
+		*)
+			printf 'The retained lane phase cannot be resumed automatically; inspect it before retrying: aidevops release status %s\n' \
 				"$source_pr" >&2
 			;;
 		esac

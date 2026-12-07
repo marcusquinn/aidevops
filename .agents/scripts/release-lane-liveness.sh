@@ -37,6 +37,23 @@ _release_lane_owner_session_capture() {
 	return 0
 }
 
+#aidevops:trust-boundary
+# GH#41597: whoever holds the replaced operation token must also own the
+# executor identity. A reopen that kept the failed attempt's dead executor let
+# own-host recovery observe a live retry as dead and abandon its reservation.
+_release_lane_transfer_executor_identity() {
+	local state_json="$1"
+	local executor=""
+	local owner_session=""
+	executor=$(_release_lane_executor_capture) || executor=null
+	[[ -n "$executor" ]] || executor=null
+	owner_session=$(_release_lane_owner_session_capture) || owner_session=null
+	[[ -n "$owner_session" ]] || owner_session=null
+	jq -c --argjson executor "$executor" --argjson owner_session "$owner_session" \
+		'.executor=$executor | .owner_session=$owner_session' <<<"$state_json"
+	return 0
+}
+
 _release_lane_notices_enabled() {
 	[[ "${AIDEVOPS_RELEASE_NOTICES:-true}" != "false" ]]
 	return $?

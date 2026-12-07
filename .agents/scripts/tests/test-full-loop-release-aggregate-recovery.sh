@@ -1358,7 +1358,9 @@ printf 'PASS failed pre-publication preparation admits only reviewed direct, agg
 		'{schema_version:1,repository:"test/repo",requested_pr:42,
 		  expected_sources:[{pr:42,merge:$merge}],recorded_at:"2026-08-09T00:00:00Z"}')
 	printf 'not-requested\n' >"${TEST_ROOT}/release.status"
-	_full_loop_release_find_tag_for_pr() { return 2; }
+	tag_lookup_rc=2
+	lane_read_fail=false
+	_full_loop_release_find_tag_for_pr() { return "${tag_lookup_rc:-2}"; }
 	_full_loop_recovery_prepare_aggregate() {
 		_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED="$expanded_manifest"
 		_FULL_LOOP_RESOLVED_SOURCE_JSON='{"mode":"aggregate"}'
@@ -1401,6 +1403,7 @@ printf 'PASS failed pre-publication preparation admits only reviewed direct, agg
 		return 0
 	}
 	release_lane_read() {
+		[[ "${lane_read_fail:-false}" != "true" ]] || return 1
 		if [[ "$lane_phase" == "reserved-authorization-refresh" ]]; then
 			_AIDEVOPS_RELEASE_LANE_JSON=$(jq -cn --arg previous "$refresh_previous_sources" \
 				--arg expected "$refresh_expected_sources" \
@@ -1718,6 +1721,44 @@ printf 'PASS failed pre-publication preparation admits only reviewed direct, agg
 		exit 1
 	}
 	printf 'PASS refused retry of a reopened failed pre-publication lane names its step and the resumable rerun command\n'
+
+	# GH#41597: a failure before the stage label is set must still name the
+	# command that fits the retained lane phase; recover-reservation is wrong
+	# for an interrupted authorization migration.
+	lane_read_fail=false
+	tag_lookup_rc=1
+	lane_phase=reserved-authorization-refresh
+	test_lane_sources="$expanded_manifest"
+	retry_rc=0
+	retry_stderr=$(_full_loop_recovery_expand_reserved_authorization test/repo 42 42,43 2>&1 >/dev/null) || retry_rc=$?
+	[[ "$retry_rc" -ne 0 && "$retry_stderr" == *'stopped at step "validate reserved receipt, existing release tag"'* &&
+		"$retry_stderr" == *'rerun the same authorized release command for PR #42'* ]] || {
+		printf 'FAIL early refusal ignored the retained refresh phase (rc=%s): %s\n' "$retry_rc" "$retry_stderr"
+		exit 1
+	}
+	printf 'PASS early refusal of a retained authorization-refresh lane recommends the authorized rerun\n'
+
+	lane_phase=reserved
+	test_lane_sources="$legacy_lane_intent"
+	retry_rc=0
+	retry_stderr=$(_full_loop_recovery_expand_reserved_authorization test/repo 42 42,43 2>&1 >/dev/null) || retry_rc=$?
+	[[ "$retry_rc" -ne 0 && "$retry_stderr" == *'aidevops release recover-reservation 42'* ]] || {
+		printf 'FAIL early refusal of a retained reserved lane omitted the recovery command (rc=%s): %s\n' "$retry_rc" "$retry_stderr"
+		exit 1
+	}
+	printf 'PASS early refusal of a retained reserved lane keeps the recover-reservation guidance\n'
+
+	lane_read_fail=true
+	retry_rc=0
+	retry_stderr=$(_full_loop_recovery_expand_reserved_authorization test/repo 42 42,43 2>&1 >/dev/null) || retry_rc=$?
+	[[ "$retry_rc" -ne 0 && "$retry_stderr" == *'aidevops release status 42'* &&
+		"$retry_stderr" != *'aidevops release recover-reservation 42'* ]] || {
+		printf 'FAIL unreadable retained lane phase did not recommend status (rc=%s): %s\n' "$retry_rc" "$retry_stderr"
+		exit 1
+	}
+	lane_read_fail=false
+	tag_lookup_rc=2
+	printf 'PASS unreadable retained lane phase recommends status instead of a wrong recovery command\n'
 
 	prepublication_marker=false
 	lane_phase=reserved

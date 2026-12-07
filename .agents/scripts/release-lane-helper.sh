@@ -1130,6 +1130,7 @@ release_lane_reopen_failed_prepublication() {
 		# The next launcher re-arms a fresh contract from a null tag (GH#41636).
 		| if $fenced_tag == "" then . else .tag=null | del(.intended_tag, .preparing_contract) end
 	' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+	state_json=$(_release_lane_transfer_executor_identity "$state_json") || return 1
 	_release_lane_write "$repo" "$state_json" "$_AIDEVOPS_RELEASE_LANE_HEAD" || write_rc=$?
 	if [[ "$write_rc" -ne 0 ]]; then
 		release_lane_read "$repo" || return "$write_rc"
