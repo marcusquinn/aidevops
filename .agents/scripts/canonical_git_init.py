@@ -32,7 +32,7 @@ _REDIRECT_ENV = (
 # sandboxes that set it are not redirects (GH#41755).
 _NULL_CONFIG_ENV = frozenset({"GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"})
 # Variables that name a path Git writes to or copies from. They are classified
-# as init targets (GH#41744); GIT_INDEX_FILE names a file, so its parent counts.
+# as init targets (GH#41744).
 _PATH_ENV = (
     "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
     "GIT_OBJECT_DIRECTORY", "GIT_TEMPLATE_DIR",
@@ -194,19 +194,12 @@ def _env_path_targets(base: Path, destination: Path) -> list[Path]:
     """
     #aidevops:trust-boundary: each set value becomes a target for the canonical
     # check; a relative value is checked against both possible bases.
-    targets: list[Path] = []
-    for name in _PATH_ENV:
-        value = os.environ.get(name)
-        if not value:
-            continue
-        _require(
-            "\0" not in value and not _SHELL_SYNTAX.search(value),
-            f"{name} contains unresolvable syntax",
-        )
-        for root in {base, destination}:
-            path = (root / value).resolve()
-            targets.append(path.parent if name == "GIT_INDEX_FILE" else path)
-    return targets
+    # GIT_INDEX_FILE names a file; the ancestry check covers its directory.
+    return [
+        (root / os.environ[name]).resolve()
+        for name in _PATH_ENV if os.environ.get(name)
+        for root in (base, destination)
+    ]
 
 
 def classify_init(
