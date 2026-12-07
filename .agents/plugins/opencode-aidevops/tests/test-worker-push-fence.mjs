@@ -50,6 +50,19 @@ test("headless workers push only task branches to their own repository", () => {
     assert.throws(() => check("git push missing HEAD:fix"), blocked);
     assert.throws(() => check(`cd ${repo} && git push other HEAD:fix`), blocked);
 
+    // Stream redirections are not remotes or refspecs (GH#41793).
+    assert.doesNotThrow(() => check("git push 2>&1"));
+    assert.doesNotThrow(() => check("git push -u origin feature/test 2>&1"));
+    assert.doesNotThrow(() => check("git push 2>/dev/null"));
+    assert.doesNotThrow(() => check("git push origin feature/test >/dev/null 2>&1"));
+    assert.doesNotThrow(() => check("git push origin feature/test &>/dev/null"));
+    assert.doesNotThrow(() => check("git push origin feature/test 2> /dev/null"));
+    assert.throws(() => check("git push other HEAD:fix 2>&1"), /targets other\/tool/);
+    assert.throws(() => check("git push origin HEAD:main 2>&1"), blocked);
+    assert.throws(() => check("git push --mirror origin 2>&1"), blocked);
+    assert.throws(() => check("git push 2>/dev/null other HEAD:fix"), /targets other\/tool/);
+    assert.throws(() => check("git push https://github.com/other/tool.git HEAD:fix 2>&1"), blocked);
+
     for (const name of HEADLESS_SIGNALS) delete process.env[name];
     assert.doesNotThrow(() => check("git push other HEAD:fix"));
   } finally {
