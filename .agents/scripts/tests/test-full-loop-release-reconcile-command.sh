@@ -155,6 +155,58 @@ printf 'PASS terminal cross-host reconciliation returns actionable local adoptio
 )
 printf 'PASS supersession preserves verified deployed bundle SHA across later main movement\n'
 
+(
+	export HOME="${TEST_ROOT}/descendant-home"
+	git() { command -p git "$@"; }
+	# shellcheck source=../runtime-bundle-verifier.sh
+	source "${SCRIPT_DIR}/runtime-bundle-verifier.sh"
+	desc_repo="${TEST_ROOT}/descendant-repo"
+	desc_stamp="${TEST_ROOT}/descendant-stamp"
+	mkdir -p "$desc_repo"
+	git -C "$desc_repo" init -q
+	desc_commit() { git -C "$desc_repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m "$1"; }
+	printf '1.2.3\n' >"$desc_repo/VERSION"
+	git -C "$desc_repo" add VERSION
+	desc_commit bump
+	desc_tag=$(git -C "$desc_repo" rev-parse HEAD)
+	desc_commit provenance
+	desc_merge=$(git -C "$desc_repo" rev-parse HEAD)
+	# Stub the pinned bundle check; record the commit it was asked to verify.
+	verify_aidevops_runtime_bundle_convergence() { printf '%s\n' "$2" >"${TEST_ROOT}/descendant-verified"; return 0; }
+	printf '%s\n' "$desc_merge" >"$desc_stamp"
+	verify_aidevops_runtime_bundle_descendant_convergence "$desc_repo" "$desc_tag" "$HOME/agents" "$desc_stamp" || {
+		printf 'FAIL verified descendant bundle was rejected\n' >&2
+		exit 1
+	}
+	[[ "$(<"${TEST_ROOT}/descendant-verified")" == "$desc_merge" ]]
+	# Stale (non-descendant) stamp: a sibling commit that is not a descendant.
+	git -C "$desc_repo" checkout -q -b sibling "$desc_tag"
+	printf '1.2.3\n' >"$desc_repo/VERSION"
+	desc_commit sibling
+	desc_sibling=$(git -C "$desc_repo" rev-parse HEAD)
+	git -C "$desc_repo" checkout -q "$desc_merge"
+	printf '%s\n' "$desc_tag" >"$desc_stamp"
+	if verify_aidevops_runtime_bundle_descendant_convergence "$desc_repo" "$desc_sibling" "$HOME/agents" "$desc_stamp"; then
+		printf 'FAIL non-descendant stamp was accepted\n' >&2
+		exit 1
+	fi
+	printf '%s\n' "$desc_merge" >"$desc_stamp"
+	if verify_aidevops_runtime_bundle_descendant_convergence "$desc_repo" "$desc_sibling" "$HOME/agents" "$desc_stamp"; then
+		printf 'FAIL non-ancestor tag commit was accepted\n' >&2
+		exit 1
+	fi
+	# VERSION drift: descendant carries a newer VERSION than the adopted tag.
+	printf '1.2.4\n' >"$desc_repo/VERSION"
+	git -C "$desc_repo" add VERSION
+	desc_commit newer
+	git -C "$desc_repo" rev-parse HEAD >"$desc_stamp"
+	if verify_aidevops_runtime_bundle_descendant_convergence "$desc_repo" "$desc_tag" "$HOME/agents" "$desc_stamp"; then
+		printf 'FAIL version-drifted descendant was accepted\n' >&2
+		exit 1
+	fi
+)
+printf 'PASS adopt-published accepts verified same-VERSION descendant and rejects stale, non-ancestor and drifted commits\n'
+
 _full_loop_release_finalize_stale_supersession() {
 	local repo="$1"
 	local pr_number="$2"

@@ -67,7 +67,11 @@ _full_loop_release_adoption_deployment() {
 	source "${SCRIPT_DIR}/runtime-bundle-verifier.sh" || return 1
 	IFS= read -r deployed_version <"$HOME/.aidevops/agents/VERSION" || return 1
 	[[ "$deployed_version" == "${tag#v}" ]] || return 1
-	verify_aidevops_runtime_bundle_convergence "$_FULL_LOOP_RELEASE_PATH" "$commit" || return 1
+	# Exact tag commit first; protected-main merges may deploy a verified
+	# same-VERSION descendant, which is accepted only via the strict ancestry check.
+	if ! _AIDEVOPS_RUNTIME_VERIFY_QUIET=1 verify_aidevops_runtime_bundle_convergence "$_FULL_LOOP_RELEASE_PATH" "$commit"; then
+		verify_aidevops_runtime_bundle_descendant_convergence "$_FULL_LOOP_RELEASE_PATH" "$commit" || return 1
+	fi
 	return 0
 }
 

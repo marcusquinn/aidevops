@@ -131,6 +131,11 @@ _runtime_bundle_verify_source() {
 		if [[ -n "${_AIDEVOPS_RUNTIME_VERIFY_ALLOW_SOURCE_ADVANCE:-}" ]] &&
 			git -C "$repo_dir" merge-base --is-ancestor "$resolved_expected_sha" "$source_sha" 2>/dev/null; then
 			_AIDEVOPS_RUNTIME_VERIFY_SOURCE_ADVANCED_TO="$source_sha"
+		elif [[ -n "${_AIDEVOPS_RUNTIME_VERIFY_ALLOW_SOURCE_BEHIND:-}" ]] &&
+			git -C "$repo_dir" merge-base --is-ancestor "$source_sha" "$resolved_expected_sha" 2>/dev/null; then
+			# Descendant adoption: the checkout is the signed tag worktree, an
+			# ancestor of the deployed commit; manifest checks still pin it.
+			:
 		else
 			_runtime_bundle_verify_emit_error "Runtime bundle convergence failed: source checkout HEAD ${source_sha:0:12} does not match release commit ${resolved_expected_sha:0:12}"
 			return 1
@@ -314,5 +319,36 @@ verify_aidevops_runtime_bundle_convergence() {
 		"$repo_dir" \
 		"$_AIDEVOPS_RUNTIME_VERIFY_SOURCE_SHA" \
 		"$_AIDEVOPS_RUNTIME_VERIFY_ACTIVE_ROOT" || return 1
+	return 0
+}
+
+# Protected-main releases: the signed tag points at the detached version-bump
+# commit while main carries a merge-commit descendant (provenance PR, concurrent
+# merges) with the same VERSION. Accept the active bundle only when the stamped
+# deployed commit is a strict descendant of the signed tag commit with the same
+# VERSION; every manifest/stamp/sentinel check is then pinned to that deployed
+# commit. Non-descendants and version drift stay rejected.
+verify_aidevops_runtime_bundle_descendant_convergence() {
+	local repo_dir="$1"
+	local tag_sha="$2"
+	local active_link="${3:-${HOME}/.aidevops/agents}"
+	local stamp_file="${4:-${HOME}/.aidevops/.deployed-sha}"
+	local resolved_tag_sha=""
+	local deployed_sha=""
+	local tag_version=""
+	local deployed_version=""
+
+	resolved_tag_sha=$(git -C "$repo_dir" rev-parse "${tag_sha}^{commit}" 2>/dev/null) || return 1
+	[[ -r "$stamp_file" ]] || return 1
+	deployed_sha=$(tr -d '[:space:]' <"$stamp_file" 2>/dev/null) || return 1
+	[[ "$deployed_sha" =~ ^[0-9a-f]{40}$ ]] || return 1
+	deployed_sha=$(git -C "$repo_dir" rev-parse "${deployed_sha}^{commit}" 2>/dev/null) || return 1
+	[[ "$deployed_sha" != "$resolved_tag_sha" ]] || return 1
+	git -C "$repo_dir" merge-base --is-ancestor "$resolved_tag_sha" "$deployed_sha" 2>/dev/null || return 1
+	tag_version=$(git -C "$repo_dir" show "${resolved_tag_sha}:VERSION" 2>/dev/null) || return 1
+	deployed_version=$(git -C "$repo_dir" show "${deployed_sha}:VERSION" 2>/dev/null) || return 1
+	[[ -n "$tag_version" && "$tag_version" == "$deployed_version" ]] || return 1
+	_AIDEVOPS_RUNTIME_VERIFY_ALLOW_SOURCE_BEHIND=1 \
+		verify_aidevops_runtime_bundle_convergence "$repo_dir" "$deployed_sha" "$active_link" "$stamp_file" || return 1
 	return 0
 }
