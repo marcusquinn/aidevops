@@ -5,13 +5,7 @@
 # test-gh-wrapper-rest-fallback-auth-misc.sh — App-token reads, collaborator permission memo, _rest_split_csv
 #
 # Module sourced by test-gh-wrapper-rest-fallback.sh (shares its stubs, pass/fail
-# counters and sandbox). Not runnable standalone.
-
-# Include guard: only run when sourced by the orchestrator.
-if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
-	printf '%s is a module of test-gh-wrapper-rest-fallback.sh; run that instead.\n' "${0##*/}" >&2
-	exit 0
-fi
+# counters and sandbox). Run the orchestrator, not this file.
 
 # =============================================================================
 # Test 27: GitHub App auth routes REST-equivalent reads through app token

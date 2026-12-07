@@ -5,13 +5,7 @@
 # test-gh-wrapper-rest-fallback-reads.sh — REST read fallbacks (issue/PR view/list/search, cache, REST-first)
 #
 # Module sourced by test-gh-wrapper-rest-fallback.sh (shares its stubs, pass/fail
-# counters and sandbox). Not runnable standalone.
-
-# Include guard: only run when sourced by the orchestrator.
-if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
-	printf '%s is a module of test-gh-wrapper-rest-fallback.sh; run that instead.\n' "${0##*/}" >&2
-	exit 0
-fi
+# counters and sandbox). Run the orchestrator, not this file.
 
 # =============================================================================
 # Test 20: gh_issue_view routes directly to REST when GraphQL remaining is low
