@@ -303,8 +303,8 @@ check_status() {
 
     # Check Coolify web interface
     local http_head
-    http_head=$(curl -s --head "$coolify_url")
-    if [[ "${http_head%%$'\n'*}" == *"200 OK"* ]]; then
+    # Guarded assignment: a refused connection must reach the warning branch under set -e.
+    if http_head=$(curl -s --head "$coolify_url") && [[ "${http_head%%$'\n'*}" == *"200 OK"* ]]; then
         print_success "Coolify web interface: OK"
     else
         print_warning "Coolify web interface: Not responding"

@@ -173,7 +173,7 @@ check_command() {
 		severity="${remainder%%:::*}"
 		reason="${remainder#*:::}"
 
-		if grep -qEi "$regex" <<<"$cmd"; then
+		if grep -qEi "$regex" < <(printf '%s' "$cmd"); then
 			escaped_reason="$(json_escape "$reason")"
 			printf '{"flagged":true,"severity":"%s","reason":"%s","pattern":"%s"}\n' \
 				"$severity" "$escaped_reason" "$(json_escape "$regex")"

@@ -70,7 +70,7 @@ _check_compose_cap() {
 		local found_id=""
 		while IFS= read -r _id; do
 			[[ -z "$_id" ]] && continue
-			if grep -q "$slug_check" <<<"$_id"; then
+			if grep -q "$slug_check" < <(printf '%s' "$_id"); then
 				found_id="$_id"
 				break
 			fi

@@ -355,7 +355,10 @@ profile_clone() {
 		return 1
 	fi
 
-	cp -R "$src_dir" "$dst_dir"
+	# Keep the historical cp -r semantics: BSD/macOS -r dereferences symlinks, GNU -r does not.
+	local cp_flags="-R"
+	[[ "$(uname -s)" == "Darwin" ]] && cp_flags="-RL"
+	cp "$cp_flags" "$src_dir" "$dst_dir"
 
 	# Update metadata name
 	if [[ -f "$dst_dir/metadata.json" ]]; then

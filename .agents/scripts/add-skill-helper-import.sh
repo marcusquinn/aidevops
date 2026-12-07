@@ -558,12 +558,14 @@ _convert_and_install_files() {
 	log_success "Created: $target_file"
 
 	# Copy additional resources (scripts, references, assets)
-	local resource_dir
+	# Keep the historical cp -r semantics: BSD/macOS -r dereferences symlinks, GNU -r does not.
+	local resource_dir cp_flags="-R"
+	[[ "$(uname -s)" == "Darwin" ]] && cp_flags="-RL"
 	for resource_dir in scripts references assets; do
 		if [[ -d "$skill_source_dir/$resource_dir" ]]; then
 			local target_resource_dir="${AGENTS_DIR}/${target_path}/$resource_dir"
 			mkdir -p "$target_resource_dir"
-			cp -R "$skill_source_dir/$resource_dir/"* "$target_resource_dir/" 2>/dev/null || true
+			cp "$cp_flags" "$skill_source_dir/$resource_dir/"* "$target_resource_dir/" 2>/dev/null || true
 			log_success "Copied: $resource_dir/"
 		fi
 	done

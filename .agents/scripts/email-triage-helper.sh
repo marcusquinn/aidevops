@@ -122,9 +122,10 @@ check_dkim() {
 		return 0
 	fi
 
-	local selector
+	local selector dkim_txt
 	for selector in $selectors; do
-		if grep -q '.' < <(dig TXT "${selector}._domainkey.${domain}" +short 2>/dev/null); then
+		# Capture first: a failed lookup can print a diagnostic to stdout.
+		if dkim_txt=$(dig TXT "${selector}._domainkey.${domain}" +short 2>/dev/null) && [[ -n "$dkim_txt" ]]; then
 			printf 'pass'
 			return 0
 		fi

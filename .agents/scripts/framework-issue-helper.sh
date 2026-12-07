@@ -164,7 +164,7 @@ detect_framework_issue() {
 	# Check path patterns
 	local pattern
 	for pattern in "${FRAMEWORK_PATH_PATTERNS[@]}"; do
-		if grep -qE "$pattern" 2>/dev/null <<<"$lower_text"; then
+		if grep -qE "$pattern" 2>/dev/null < <(printf '%s' "$lower_text"); then
 			log_info "Framework indicator (path): $pattern"
 			echo "framework"
 			return 0
@@ -173,7 +173,7 @@ detect_framework_issue() {
 
 	# Check script names
 	for pattern in "${FRAMEWORK_SCRIPT_NAMES[@]}"; do
-		if grep -qiE "$pattern" 2>/dev/null <<<"$lower_text"; then
+		if grep -qiE "$pattern" 2>/dev/null < <(printf '%s' "$lower_text"); then
 			log_info "Framework indicator (script): $pattern"
 			echo "framework"
 			return 0
@@ -182,7 +182,7 @@ detect_framework_issue() {
 
 	# Check concept keywords
 	for pattern in "${FRAMEWORK_CONCEPT_KEYWORDS[@]}"; do
-		if grep -qiE "$pattern" 2>/dev/null <<<"$lower_text"; then
+		if grep -qiE "$pattern" 2>/dev/null < <(printf '%s' "$lower_text"); then
 			log_info "Framework indicator (concept): $pattern"
 			echo "framework"
 			return 0

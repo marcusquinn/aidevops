@@ -480,7 +480,7 @@ _validate_process_file() {
 		}
 
 		if [[ -n "$entry_id" ]]; then
-			if grep -qxF -- "$entry_id" <<<"$seen_ids"; then
+			if grep -qxF -- "$entry_id" < <(printf '%s' "$seen_ids"); then
 				print_error "Line $line_num: Duplicate ID '$entry_id'"
 				errors=$((errors + 1))
 			else

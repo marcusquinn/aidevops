@@ -349,7 +349,7 @@ _sync_subtask_hierarchy_for_task() {
 
 	for parent_id in "$explicit_parent" "$dot_parent"; do
 		[[ -n "$parent_id" ]] || continue
-		if ! grep -Fxq -- "$parent_id" <<<"$parent_candidates"; then
+		if ! grep -Fxq -- "$parent_id" < <(printf '%s' "$parent_candidates"); then
 			parent_candidates="${parent_candidates}${parent_id}"$'\n'
 		fi
 	done
@@ -361,7 +361,7 @@ _sync_subtask_hierarchy_for_task() {
 			dep_task_id="${dep_task_id// /}"
 			[[ -n "$dep_task_id" ]] || continue
 			if _is_parent_tagged_task "$dep_task_id" "$todo_file" &&
-				! grep -Fxq -- "$dep_task_id" <<<"$parent_candidates"; then
+				! grep -Fxq -- "$dep_task_id" < <(printf '%s' "$parent_candidates"); then
 				parent_candidates="${parent_candidates}${dep_task_id}"$'\n'
 			fi
 		done

@@ -169,7 +169,7 @@ _triage_find_latest_match() {
 	[[ -f "$log_path" ]] || { printf ''; return 0; }
 	while IFS= read -r line; do
 		[[ -z "$line" ]] && continue
-		if grep -Fqi -- "$query" 2>/dev/null <<<"$line"; then
+		if grep -Fqi -- "$query" 2>/dev/null < <(printf '%s' "$line"); then
 			match="$line"
 		fi
 	done < "$log_path"
@@ -594,7 +594,7 @@ cmd_find() {
 			line_ts="$(printf '%s' "$line" | grep -o '"ts":"[^"]*"' | cut -d'"' -f4 || true)"
 			[[ -n "$line_ts" && "$line_ts" < "$cutoff_ts" ]] && continue
 			# Filter by query (case-insensitive substring match)
-			if grep -qi "$query" 2>/dev/null <<<"$line"; then
+			if grep -qi "$query" 2>/dev/null < <(printf '%s' "$line"); then
 				printf '%s\n' "$line"
 				found=$((found + 1))
 			fi

@@ -223,7 +223,7 @@ _setup_version_matches_tag() {
 	local version="$1"
 	local tag="$2"
 	[[ -n "$version" && "$tag" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
-	grep -qF "$tag" <<<"$version" && return 0
+	grep -qF "$tag" < <(printf '%s' "$version") && return 0
 	if [[ "$tag" =~ ^b([0-9]+)$ ]]; then
 		local build_number="${BASH_REMATCH[1]}"
 		grep -Eq "build[[:space:]]+${build_number}([^0-9]|$)" <<<"$version" && return 0
