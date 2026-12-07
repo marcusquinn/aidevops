@@ -151,10 +151,11 @@ def _base_dir(cwd: str, directories: list[str]) -> Path:
     return base
 
 
-def _parse_init_args(args: list[str]) -> tuple[str, list[str]]:
-    """Return (destination, auxiliary paths); raise on any unknown option."""
+def _parse_init_args(args: list[str]) -> tuple[str, list[str], bool]:
+    """Return (destination, auxiliary paths, bare); raise on any unknown option."""
     positional: list[str] = []
     paths: list[str] = []
+    bare = False
     remaining = iter(args)
     for arg in remaining:
         name, equals, value = arg.partition("=")
@@ -171,8 +172,12 @@ def _parse_init_args(args: list[str]) -> tuple[str, list[str]]:
                 arg in _FLAG_OPTIONS or (name == "--shared" and bool(value)),
                 f"unsupported option '{arg}'",
             )
+            if arg == "--bare":
+                bare = True
+            elif arg == "--no-bare":
+                bare = False
     _require(len(positional) <= 1, "more than one directory argument")
-    return (positional[0] if positional else ""), paths
+    return (positional[0] if positional else ""), paths, bare
 
 
 def auxiliary_templates(args: list[str]) -> list[str]:
@@ -271,7 +276,12 @@ def _env_path_targets(base: Path, destination: Path) -> list[Path]:
                 git_dir = (root / os.environ[name]).resolve()
                 _require_plain_git_dir(git_dir)
                 if name == "GIT_DIR":
-                    resolved.extend(_commondir_target(git_dir))
+                    for common in _commondir_target(git_dir):
+                        # The resolved common directory is another Git directory
+                        # init writes into, so its control entries need the same
+                        # screening (GH#41744).
+                        _require_plain_git_dir(common)
+                        resolved.append(common)
     return resolved
 
 
@@ -287,7 +297,7 @@ def classify_init(
         )
         directories, config = _split_prefix(prefix)
         base = _base_dir(cwd, directories)
-        destination, auxiliary = _parse_init_args(args)
+        destination, auxiliary, bare = _parse_init_args(args)
         literals = [destination, *auxiliary]
         # A shell expansion inside a `-c` entry could still introduce a screened key.
         _require(
@@ -297,8 +307,11 @@ def classify_init(
         )
         targets = [(base / value).resolve() for value in literals]
         env_targets = _env_path_targets(base, targets[0])
-        # Scope note from review: the destination itself and its `.git` too.
-        _require_plain_git_dir(targets[0])
+        # The destination root is Git metadata only for a bare repository; for a
+        # normal init the worktree entries are user files and Git writes into
+        # `<destination>/.git`, which is screened separately below.
+        if bare:
+            _require_plain_git_dir(targets[0])
         _require_plain_git_dir(targets[0] / ".git")
         for template in auxiliary_templates(args):
             _require_plain_template((base / template).resolve())

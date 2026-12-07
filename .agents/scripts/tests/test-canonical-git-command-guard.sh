@@ -1201,6 +1201,23 @@ mkdir -p "${INIT_ROOT}/cd-gd"
 printf '%s\n' "${REPO}/.git" >"${INIT_ROOT}/cd-gd/commondir"
 shim_init_env_case "shim init refuses a GIT_DIR whose commondir is canonical" refuse \
 	"GIT_DIR=${INIT_ROOT}/cd-gd" "GIT_WORK_TREE=${INIT_ROOT}/envtmp" git init -q
+# GH#41744: a commondir target is itself a Git directory init writes into, so its
+# control entries (for example a symlinked config) must be screened too.
+mkdir -p "${INIT_ROOT}/nested-common" "${INIT_ROOT}/nested-gd"
+ln -sfn "${REPO}/.git/config" "${INIT_ROOT}/nested-common/config"
+printf '%s\n' "${INIT_ROOT}/nested-common" >"${INIT_ROOT}/nested-gd/commondir"
+shim_init_env_case "shim init refuses a commondir target with a symlinked config" refuse \
+	"GIT_DIR=${INIT_ROOT}/nested-gd" "GIT_WORK_TREE=${INIT_ROOT}/envtmp" git init -q --shared=all
+# GH#41744: a normal init writes to <destination>/.git, so worktree entries such
+# as a user `config` symlink must not be treated as Git metadata.
+mkdir -p "${INIT_ROOT}/worktree-symlink"
+ln -sfn "${INIT_ROOT}/user-config" "${INIT_ROOT}/worktree-symlink/config"
+shim_init_env_case "shim init accepts a worktree root config symlink" allow \
+	git init -q "${INIT_ROOT}/worktree-symlink"
+mkdir -p "${INIT_ROOT}/bare-symlink"
+ln -sfn "${REPO}/.git/config" "${INIT_ROOT}/bare-symlink/config"
+shim_init_env_case "shim init refuses a bare destination holding a symlinked config" refuse \
+	git init -q --bare "${INIT_ROOT}/bare-symlink"
 shim_init_env_case "shim init refuses GIT_DIR inside a canonical checkout" refuse \
 	"GIT_DIR=${REPO}/.git" git init -q "${INIT_ROOT}/env-gd"
 shim_init_env_case "shim init refuses GIT_WORK_TREE inside a canonical checkout" refuse \
