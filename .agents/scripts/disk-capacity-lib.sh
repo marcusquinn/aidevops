@@ -565,6 +565,8 @@ _aidevops_disk_footprint_admits() {
 	AIDEVOPS_DISK_RESERVED_KB="$reserved_kb"
 	room_kb=$((AIDEVOPS_DISK_QUOTA_ADMISSION_HEADROOM_KB - reserved_kb))
 	[[ "$room_kb" -ge "$floor_kb" ]] || return 1
+	# The filesystem must also hold the footprint, not just the quota.
+	[[ $((AIDEVOPS_DISK_FILESYSTEM_AVAILABLE_KB - reserved_kb)) -ge "$floor_kb" ]] || return 1
 	return 0
 }
 
@@ -692,13 +694,49 @@ aidevops_disk_reservation_total_kb() {
 	return 0
 }
 
-# Bounded mkdir lock around the ledger; a lock older than a minute is stale.
+# Release a ledger lock taken by _aidevops_disk_reservation_lock.
+_aidevops_disk_reservation_unlock() {
+	local lock_dir="$1"
+	rm -f "${lock_dir}/pid" 2>/dev/null || true
+	rmdir "$lock_dir" 2>/dev/null || true
+	return 0
+}
+
+# Break a lock whose holder is provably gone: the owner pid file names a dead
+# process, or (no pid file) the directory is over a minute old. The directory
+# is renamed away first and the observed owner re-verified in the renamed copy,
+# so a replacement lock taken by another dispatch is restored, never deleted.
+# Returns 0 when a stale lock was removed.
+_aidevops_disk_reservation_break_stale() {
+	local lock_dir="$1"
+	local owner="" moved="" current=""
+	owner=$(awk 'NR == 1 { print; exit }' "${lock_dir}/pid" 2>/dev/null) || owner=""
+	if [[ "$owner" =~ ^[0-9]+$ ]]; then
+		kill -0 "$owner" 2>/dev/null && return 1
+	else
+		[[ -n "$(find "$lock_dir" -maxdepth 0 -mmin +1 2>/dev/null)" ]] || return 1
+		owner=""
+	fi
+	moved="${lock_dir}.stale.$$"
+	mv "$lock_dir" "$moved" 2>/dev/null || return 1
+	current=$(awk 'NR == 1 { print; exit }' "${moved}/pid" 2>/dev/null) || current=""
+	if [[ "$current" != "$owner" ]]; then
+		# Not the lock we inspected: put it back; if that fails the
+		# replacement holder's lock is already gone, so fail the break.
+		mv "$moved" "$lock_dir" 2>/dev/null || rm -rf "$moved" 2>/dev/null || true
+		return 1
+	fi
+	rm -rf "$moved" 2>/dev/null || return 1
+	return 0
+}
+
+# Bounded mkdir lock around the ledger with an owner pid file; stale locks are
+# only broken by _aidevops_disk_reservation_break_stale (never by age alone).
 _aidevops_disk_reservation_lock() {
 	local lock_dir="$1"
 	local attempt=0
 	while ! mkdir "$lock_dir" 2>/dev/null; do
-		if [[ -n "$(find "$lock_dir" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then
-			rmdir "$lock_dir" 2>/dev/null || true
+		if _aidevops_disk_reservation_break_stale "$lock_dir"; then
 			continue
 		fi
 		attempt=$((attempt + 1))
@@ -706,6 +744,7 @@ _aidevops_disk_reservation_lock() {
 		[[ "$attempt" -lt 100 ]] || return 1
 		sleep 0.1
 	done
+	printf '%s\n' "$$" >"${lock_dir}/pid" 2>/dev/null || true
 	return 0
 }
 
@@ -778,8 +817,6 @@ aidevops_disk_reservation_admit() {
 	label=$(printf '%s' "$label" | tr -c 'A-Za-z0-9_.#/-' '_')
 	ledger=$(_aidevops_disk_reservation_file)
 	lock_dir="${ledger}.lock"
-	now=$(date +%s 2>/dev/null) || now=""
-	[[ "$now" =~ ^[0-9]+$ ]] || return 2
 	mkdir -p "${ledger%/*}" 2>/dev/null || return 2
 	_aidevops_disk_reservation_lock "$lock_dir" || return 2
 	if ! reserved_kb=$(aidevops_disk_reservation_total_kb) || [[ ! "$reserved_kb" =~ ^[0-9]+$ ]]; then
@@ -790,17 +827,23 @@ aidevops_disk_reservation_admit() {
 	fi
 	if [[ "$rc" -ne 0 ]]; then
 		:
-	elif [[ $((AIDEVOPS_DISK_QUOTA_ADMISSION_HEADROOM_KB - reserved_kb)) -lt "$floor_kb" ]]; then
+	elif [[ $((AIDEVOPS_DISK_QUOTA_ADMISSION_HEADROOM_KB - reserved_kb)) -lt "$floor_kb" ||
+		$((AIDEVOPS_DISK_FILESYSTEM_AVAILABLE_KB - reserved_kb)) -lt "$floor_kb" ]]; then
 		AIDEVOPS_DISK_CAPACITY_REASON="quota-below-footprint"
 		rc=1
-	elif printf '%s %s %s\n' "$now" "$reserve_kb" "$label" >>"$ledger" 2>/dev/null; then
-		_aidevops_disk_reservation_prune "$ledger" "$now"
-		AIDEVOPS_DISK_RESERVATION_EPOCH="$now"
-		AIDEVOPS_DISK_RESERVATION_KB="$reserve_kb"
 	else
-		rc=2
+		# Start the TTL when the entry is written, not before the lock wait.
+		now=$(date +%s 2>/dev/null) || now=""
+		if [[ "$now" =~ ^[0-9]+$ ]] &&
+			printf '%s %s %s\n' "$now" "$reserve_kb" "$label" >>"$ledger" 2>/dev/null; then
+			_aidevops_disk_reservation_prune "$ledger" "$now"
+			AIDEVOPS_DISK_RESERVATION_EPOCH="$now"
+			AIDEVOPS_DISK_RESERVATION_KB="$reserve_kb"
+		else
+			rc=2
+		fi
 	fi
-	rmdir "$lock_dir" 2>/dev/null || true
+	_aidevops_disk_reservation_unlock "$lock_dir"
 	return "$rc"
 }
 
@@ -820,7 +863,7 @@ aidevops_disk_reservation_release() {
 	lock_dir="${ledger}.lock"
 	_aidevops_disk_reservation_lock "$lock_dir" && locked=1
 	printf '%s -%s %s\n' "$epoch" "$reserved_kb" "$label" >>"$ledger" 2>/dev/null || true
-	[[ "$locked" -eq 0 ]] || rmdir "$lock_dir" 2>/dev/null || true
+	[[ "$locked" -eq 0 ]] || _aidevops_disk_reservation_unlock "$lock_dir"
 	return 0
 }
 

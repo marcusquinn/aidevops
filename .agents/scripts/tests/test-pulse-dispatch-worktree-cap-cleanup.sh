@@ -92,6 +92,7 @@ aidevops_worktree_capacity_check() {
 	SEEN_RESERVED="${3:-}"
 	AIDEVOPS_DISK_QUOTA_STATE=limited
 	AIDEVOPS_DISK_QUOTA_ADMISSION_HEADROOM_KB=31457280
+	AIDEVOPS_DISK_FILESYSTEM_AVAILABLE_KB=104857600
 	AIDEVOPS_DISK_FOOTPRINT_KB=6920601
 	AIDEVOPS_DISK_FOOTPRINT_FLOOR_KB=6920601
 	AIDEVOPS_DISK_CAPACITY_REASON=available
@@ -118,13 +119,14 @@ LAUNCHES_BEFORE_REFUSAL="$LAUNCHES"
 AIDEVOPS_DISPATCH_PRESSURE_CLEANUP_STARTED=0
 if _dispatch_disk_admission 5 owner/repo "$TEST_ROOT" /repo/main; then exit 1; fi
 grep -q 'Dispatch blocked for #5 in owner/repo: disk space critical (reason=quota-below-footprint' "$LOGFILE"
-[[ "$LAUNCHES" -ge "$LAUNCHES_BEFORE_REFUSAL" ]]
+[[ "$LAUNCHES" == $((LAUNCHES_BEFORE_REFUSAL + 1)) ]]
 # Candidate 4 did not launch: releasing it frees room for candidate 5.
 _dispatch_disk_reservation_release 4 owner/repo
 [[ -z "$_dispatch_disk_reservation_epoch" && "$(aidevops_disk_reservation_total_kb)" == $((6920601 * 3)) ]]
 _dispatch_disk_admission 5 owner/repo "$TEST_ROOT" /repo/main
+SEEN_ADMIT_POLICY=""
 AIDEVOPS_DISK_QUOTA_SOFT_POLICY=warn _dispatch_disk_admission 6 owner/repo "$TEST_ROOT" /repo/main || true
-[[ "$SEEN_SOFT_POLICY" == warn ]]
+[[ "$SEEN_SOFT_POLICY" == warn && "$SEEN_ADMIT_POLICY" == warn ]]
 unset AIDEVOPS_DISK_STATE_DIR
 printf 'PASS: disk admission blocks soft overrun by default, reserves footprints, refuses the overrun candidate and releases unlaunched ones\n'
 

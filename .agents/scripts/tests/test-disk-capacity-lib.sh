@@ -198,12 +198,18 @@ else
 	fail "soft-exceeded state keeps hard headroom evidence" "state=$AIDEVOPS_DISK_QUOTA_STATE soft=$AIDEVOPS_DISK_QUOTA_SOFT_EXCEEDED hard=$AIDEVOPS_DISK_QUOTA_HEADROOM_KB"
 fi
 run_soft_check "warn policy admits soft overrun on hard headroom" warn "$SOFT_OVER_ROW" 0 available
-if [[ "$AIDEVOPS_DISK_CAPACITY_WARNING" == quota-soft-exceeded ]] && aidevops_worktree_cleanup_headroom_low; then
+if [[ "$AIDEVOPS_DISK_CAPACITY_WARNING" == quota-soft-exceeded ]] &&
+	AIDEVOPS_WORKTREE_CLEANUP_FREE_KB=1 AIDEVOPS_WORKTREE_CLEANUP_FREE_PERCENT=0 aidevops_worktree_cleanup_headroom_low; then
 	pass "warn policy records the soft overrun as cleanup pressure"
 else
 	fail "warn policy records the soft overrun as cleanup pressure" "warning=$AIDEVOPS_DISK_CAPACITY_WARNING"
 fi
 run_soft_check "off policy restores hard-limit-only admission" off "$SOFT_OVER_ROW" 0 available
+if AIDEVOPS_WORKTREE_CLEANUP_FREE_KB=1 AIDEVOPS_WORKTREE_CLEANUP_FREE_PERCENT=0 aidevops_worktree_cleanup_headroom_low; then
+	fail "off policy reports no soft-overrun cleanup pressure" "warning=${AIDEVOPS_DISK_CAPACITY_WARNING:-}"
+else
+	pass "off policy reports no soft-overrun cleanup pressure"
+fi
 AIDEVOPS_HEADLESS=true run_soft_check "auto policy blocks headless soft overrun" auto "$SOFT_OVER_ROW" 1 quota-soft-exceeded
 interactive_result=$(
 	unset AIDEVOPS_HEADLESS FULL_LOOP_HEADLESS OPENCODE_HEADLESS CLAUDE_HEADLESS HEADLESS GITHUB_ACTIONS \

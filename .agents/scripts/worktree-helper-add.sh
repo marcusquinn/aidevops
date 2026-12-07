@@ -2112,6 +2112,10 @@ _cmd_add_require_capacity() {
 		aidevops_disk_capacity_reclaim_hint >&2 || true
 		return 1
 	fi
+	# GH#41726: surface a soft-quota overrun admitted under the "warn" policy.
+	if [[ -n "${AIDEVOPS_DISK_CAPACITY_WARNING:-}" && -z "${AIDEVOPS_WORKTREE_PULSE_CREATE:-}" ]]; then
+		echo -e "${YELLOW:-}Warning: disk quota soft limit exceeded (${AIDEVOPS_DISK_CAPACITY_WARNING}); creating the worktree within hard headroom. Free disk space soon.${NC}" >&2
+	fi
 	return 0
 }
 

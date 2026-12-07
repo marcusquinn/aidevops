@@ -329,7 +329,23 @@ _dispatch_dedup_capacity_gates() {
 	# creation boundary, covering interactive and non-Pulse callers.
 	_dss_t0=$(_ds_now_ns)
 	_ds_stage_start "$issue_number" "$repo_slug" "disk_space" "$_dss_t0" _ds_stage_attempt_id
-	local _capacity_path="${AIDEVOPS_WORKTREE_BASE_DIR:-$HOME}"
+	# Probe the same base worker creation uses (repos.json worktree_base_dir
+	# included), falling back to $HOME when it cannot be resolved.
+	local _capacity_path="${AIDEVOPS_WORKTREE_BASE_DIR:-}"
+	if [[ -z "$_capacity_path" ]]; then
+		if ! declare -F aidevops_worktree_base_dir_configured >/dev/null 2>&1; then
+			# shellcheck source=/dev/null
+			source "${SCRIPT_DIR:-$(dirname "${BASH_SOURCE[0]}")}/worktree-paths.sh" 2>/dev/null || true
+		fi
+		if declare -F aidevops_worktree_base_dir_configured >/dev/null 2>&1; then
+			_capacity_path=$(aidevops_worktree_base_dir_configured 2>/dev/null) || _capacity_path=""
+		fi
+	fi
+	# A not-yet-created base: probe its nearest existing ancestor.
+	while [[ -n "$_capacity_path" && "$_capacity_path" != "/" && ! -d "$_capacity_path" ]]; do
+		_capacity_path=$(dirname "$_capacity_path")
+	done
+	[[ -n "$_capacity_path" ]] || _capacity_path="$HOME"
 	if ! _dispatch_disk_admission "$issue_number" "$repo_slug" "$_capacity_path" "$repo_path"; then
 		_ds_record "$issue_number" "$repo_slug" "dedup.disk_space" "$_dss_t0"
 		return 1
