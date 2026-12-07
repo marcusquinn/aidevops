@@ -375,6 +375,9 @@ _generate_for_runtime() {
 				claude-code)
 					[[ -f "$HOME/.config/Claude/AGENTS.md" ]] && output_ok=true
 					;;
+				antigravity)
+					[[ -f "${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/config}/plugins/aidevops/plugin.json" ]] && output_ok=true
+					;;
 				*)
 					# Unknown runtime: optimistically trust the hash
 					output_ok=true
@@ -466,7 +469,7 @@ Options:
   --help           Show this help
 
 Supported runtimes: opencode, claude-code, codex, cursor, droid, gemini-cli,
-                    windsurf, continue, kilo, kiro, aider, amp, kimi, qwen
+                    windsurf, continue, kilo, kiro, aider, amp, kimi, qwen, antigravity
 
 Examples:
   ${script_name}                          # Generate all for all installed runtimes

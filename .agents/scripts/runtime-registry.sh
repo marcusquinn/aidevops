@@ -59,6 +59,7 @@ _RT_IDS=(
 	"amp"         # 11
 	"kimi"        # 12
 	"qwen"        # 13
+	"antigravity" # 14
 )
 
 # Total count — used for alignment validation
@@ -86,6 +87,7 @@ _RT_BINARY=(
 	"amp"      # amp
 	"kimi"     # kimi
 	"qwen"     # qwen
+	"agy"      # antigravity
 )
 
 # --- Version commands (CLI command to extract version string) ---
@@ -107,6 +109,7 @@ _RT_VERSION_CMD=(
 	"amp --version 2>/dev/null | head -1"      # amp
 	"kimi --version 2>/dev/null | head -1"     # kimi
 	"qwen --version 2>/dev/null | head -1"     # qwen
+	"agy --version 2>/dev/null | awk 'NR==1 { print }'" # antigravity
 )
 
 # --- Display names (human-readable) ---
@@ -125,6 +128,7 @@ _RT_DISPLAY_NAME=(
 	"Amp"         # amp
 	"Kimi CLI"    # kimi
 	"Qwen Code"   # qwen
+	"Antigravity" # antigravity
 )
 
 # --- MCP config file paths (~ expanded at lookup time) ---
@@ -144,6 +148,7 @@ _RT_CONFIG_PATH=(
 	"\$HOME/.amp/settings.json"                        # amp
 	"\$HOME/.kimi/config.toml"                         # kimi
 	"\$HOME/.qwen/settings.json"                       # qwen
+	"\$ANTIGRAVITY_CONFIG_DIR/mcp_config.json"         # antigravity
 )
 
 # --- Config file formats ---
@@ -162,6 +167,7 @@ _RT_CONFIG_FORMAT=(
 	"json" # amp
 	"toml" # kimi
 	"json" # qwen
+	"json" # antigravity
 )
 
 # --- MCP root key (the JSON key under which MCP servers are defined) ---
@@ -180,6 +186,7 @@ _RT_MCP_ROOT_KEY=(
 	"mcpServers"  # amp
 	"mcpServers"  # kimi
 	"mcpServers"  # qwen
+	"mcpServers"  # antigravity
 )
 
 # --- Slash command / prompt / skill directories ---
@@ -201,6 +208,7 @@ _RT_COMMAND_DIR=(
 	""                                # amp (repo-only: .agents/commands/)
 	"\$HOME/.kimi/skills"             # kimi (Skills: SKILL.md per subdir)
 	"\$HOME/.qwen/commands"           # qwen (MD with frontmatter or legacy TOML)
+	""                                # antigravity (plugin-managed skills via antigravity-setup.py)
 )
 
 # --- Prompt mechanism (how the runtime loads system instructions) ---
@@ -221,6 +229,7 @@ _RT_PROMPT_MECHANISM=(
 	"AGENTS.md"     # amp
 	"AGENTS.md"     # kimi
 	"AGENTS.md"     # qwen (QWEN.md)
+	"AGENTS.md"     # antigravity (plugin rules via antigravity-setup.py)
 )
 
 # --- Session database paths ---
@@ -241,6 +250,7 @@ _RT_SESSION_DB=(
 	""                                                                                    # amp (messages stored server-side)
 	"\$HOME/.kimi/sessions"                                                               # kimi (JSONL: context.jsonl per session dir)
 	"\$HOME/.qwen/tmp"                                                                    # qwen (JSON per session, per project hash)
+	"\$HOME/.gemini/antigravity/brain"                                                    # antigravity (JSONL transcripts per conversation)
 )
 
 # --- Session DB format ---
@@ -260,6 +270,7 @@ _RT_SESSION_DB_FORMAT=(
 	""          # amp
 	"jsonl-dir" # kimi
 	"json-dir"  # qwen
+	"jsonl-dir" # antigravity
 )
 
 # --- Vault-managed session/history support ---
@@ -288,6 +299,7 @@ _RT_VAULT_SESSION_HISTORY_MODE=(
 	"external"                  # amp (server-side)
 	"$_RT_VAULT_MODE_UNMANAGED" # kimi
 	"$_RT_VAULT_MODE_UNMANAGED" # qwen
+	"$_RT_VAULT_MODE_UNMANAGED" # antigravity
 )
 
 # Vault-managed path relative to ${AIDEVOPS_VAULT_MANAGED_HISTORY_ROOT}.
@@ -307,6 +319,7 @@ _RT_VAULT_SESSION_HISTORY_RELATIVE_PATH=(
 	"-"                    # amp
 	"-"                    # kimi
 	"-"                    # qwen
+	"-"                    # antigravity
 )
 
 # --- Process patterns (for pgrep/ps detection of running instances) ---
@@ -323,8 +336,9 @@ _RT_PROCESS_PATTERN=(
 	"kiro"     # kiro
 	"aider"    # aider (Python process)
 	"amp"      # amp
-	"kimi"     # kimi
-	"qwen"     # qwen
+	"kimi"        # kimi
+	"qwen"        # qwen
+	"antigravity" # antigravity
 )
 
 # --- Agent directories (where the runtime loads agent definitions) ---
@@ -345,6 +359,7 @@ _RT_AGENT_DIR=(
 	"\$HOME/.amp/agents"    # amp
 	"\$HOME/.kimi/agents"   # kimi (custom main agents via --agent-file)
 	"\$HOME/.qwen/agents"   # qwen (sub-agents: name, description, model, tools)
+	""                      # antigravity (plugin-managed agents via antigravity-setup.py)
 )
 
 # --- Headless support (can the runtime run without a UI?) ---
@@ -364,6 +379,7 @@ _RT_HEADLESS_SUPPORT=(
 	"yes" # amp
 	"yes" # kimi
 	"yes" # qwen
+	"yes" # antigravity
 )
 
 # --- Headless cmdline patterns (regex to identify headless/worker instances) ---
@@ -382,8 +398,9 @@ _RT_HEADLESS_CMDLINE_PATTERN=(
 	""                         # kiro — no headless mode
 	"aider --yes "             # aider — headless via --yes flag
 	"amp run "                 # amp — headless via "run" subcommand
-	"kimi "                    # kimi — all CLI invocations are headless
-	"qwen "                    # qwen — all CLI invocations are headless
+	"kimi "                      # kimi — all CLI invocations are headless
+	"qwen "                      # qwen — all CLI invocations are headless
+	"agy (-p|--print|--prompt) " # antigravity — headless via -p/--print/--prompt
 )
 
 # --- pgrep mode (how to find processes for this runtime) ---
@@ -405,6 +422,7 @@ _RT_PGREP_MODE=(
 	"x" # amp
 	"x" # kimi
 	"x" # qwen
+	"x" # antigravity
 )
 
 # --- pgrep search pattern (what to pass to pgrep) ---
@@ -424,6 +442,7 @@ _RT_PGREP_PATTERN=(
 	"amp"          # amp
 	"kimi"         # kimi
 	"qwen"         # qwen
+	"agy"          # antigravity
 )
 
 # --- Process exclusion patterns (noise to filter out) ---
@@ -445,6 +464,7 @@ _RT_PROCESS_EXCLUSION=(
 	""                                                                        # amp
 	""                                                                        # kimi
 	""                                                                        # qwen
+	""                                                                        # antigravity
 )
 
 # =============================================================================
@@ -482,6 +502,7 @@ _RT_FEATURE_AGENTS=(
 	"yes" # amp
 	"yes" # kimi
 	"yes" # qwen
+	"yes" # antigravity
 )
 
 # --- Commands installation flag ---
@@ -500,6 +521,7 @@ _RT_FEATURE_COMMANDS=(
 	"yes" # amp    (via repo-local .agents/commands/ — path match is native)
 	"yes" # kimi
 	"yes" # qwen
+	"yes" # antigravity
 )
 
 # --- Memory mining flag ---
@@ -522,6 +544,7 @@ _RT_FEATURE_MEMORY=(
 	"no"  # amp          (cloud-only, needs API auth)
 	"no"  # kimi         (easy but off by default — opt-in)
 	"no"  # qwen         (easy but off by default — opt-in)
+	"no"  # antigravity  (off by default — opt-in)
 )
 
 # =============================================================================
@@ -548,7 +571,9 @@ _rt_index() {
 _rt_expand_path() {
 	local path="$1"
 	local codex_home="${CODEX_HOME:-$HOME/.codex}"
+	local agy_config_dir="${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/config}"
 	path="${path//\$CODEX_HOME/$codex_home}"
+	path="${path//\$ANTIGRAVITY_CONFIG_DIR/$agy_config_dir}"
 	# Replace literal $HOME or \$HOME with actual HOME value
 	path="${path//\\\$HOME/$HOME}"
 	path="${path//\$HOME/$HOME}"

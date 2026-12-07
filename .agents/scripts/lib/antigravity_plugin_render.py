@@ -1,0 +1,249 @@
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
+"""Pure rendering helpers for the Antigravity / agy aidevops plugin bundle."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+from typing import Any
+
+MAX_RULE_BYTES = 23_500
+PLUGIN_LOGO_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">'
+    '<rect width="128" height="128" rx="24" fill="#0F172A"/>'
+    '<path d="M64 20L104 100H85L64 56L43 100H24L64 20Z" fill="#38BDF8"/>'
+    '<circle cx="64" cy="87" r="9" fill="#F8FAFC"/>'
+    "</svg>\n"
+)
+
+_DEFAULT_AGENT_TOOLS = (
+    "read_file",
+    "edit_file",
+    "write_file",
+    "run_command",
+    "manage_task",
+    "search_web",
+)
+_PRIMARY_AGENT_TOOLS = _DEFAULT_AGENT_TOOLS + ("invoke_subagent",)
+_TOOL_GRANT_MAP = {
+    "read": ("read_file",),
+    "glob": ("read_file",),
+    "grep": ("read_file",),
+    "edit": ("edit_file",),
+    "write": ("write_file",),
+    "bash": ("run_command", "manage_task"),
+    "webfetch": ("search_web",),
+}
+_FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n?", re.DOTALL)
+
+
+def _parse_tool_entry(raw_line: str, tools: dict[str, bool]) -> None:
+    """Parse one indented `tool: true|false` line inside a frontmatter tools block."""
+    key_val = raw_line.strip().split(":", 1)
+    if len(key_val) == 2:
+        tools[key_val[0].strip().lower()] = key_val[1].strip().lower() == "true"
+
+
+def _parse_scalar_entry(raw_line: str) -> tuple[str, str]:
+    """Return `(key, value)` for a top-level YAML scalar line, or `("", "")`."""
+    if ":" not in raw_line or raw_line.startswith((" ", "\t", "-")):
+        return "", ""
+    key, value = raw_line.split(":", 1)
+    return key.strip(), value.strip().strip('"').strip("'")
+
+
+def _parse_frontmatter_block(block: str) -> dict[str, Any]:
+    """Parse top-level YAML scalars and optional indented `tools:` boolean map."""
+    meta: dict[str, Any] = {}
+    tools: dict[str, bool] = {}
+    in_tools = False
+    for raw_line in block.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if in_tools and raw_line.startswith((" ", "\t")):
+            _parse_tool_entry(raw_line, tools)
+            continue
+        key, val_clean = _parse_scalar_entry(raw_line)
+        in_tools = key == "tools" and not val_clean
+        if key and val_clean:
+            meta[key] = val_clean
+    if tools:
+        meta["tools"] = tools
+    return meta
+
+
+def split_frontmatter(text: str) -> tuple[dict[str, Any], str]:
+    """Parse lightweight YAML frontmatter keys and return (meta, body)."""
+    match = _FRONTMATTER_RE.match(text)
+    if not match:
+        return {}, text
+    return _parse_frontmatter_block(match.group(1)), text[match.end():]
+
+
+def map_agent_tools(tool_grants: Any, is_main: bool) -> list[str]:
+    """Map aidevops frontmatter tool grants to Antigravity native tool names."""
+    if not isinstance(tool_grants, dict) or not tool_grants:
+        return list(_PRIMARY_AGENT_TOOLS if is_main else _DEFAULT_AGENT_TOOLS)
+    mapped: list[str] = []
+    for grant, enabled in tool_grants.items():
+        if not enabled:
+            continue
+        for native in _TOOL_GRANT_MAP.get(str(grant).lower(), ()):
+            if native not in mapped:
+                mapped.append(native)
+    if is_main and "invoke_subagent" not in mapped:
+        mapped.append("invoke_subagent")
+    return mapped or ["read_file"]
+
+
+def render_manifest(version: str) -> str:
+    """Return the Antigravity plugin.json manifest."""
+    payload = {
+        "name": "aidevops",
+        "displayName": "AI DevOps",
+        "version": version or "1.0.0",
+        "description": (
+            "AI DevOps framework rules, Build+ and domain specialist agents, "
+            "workflow skills, tool recommendations, and shared safety hooks."
+        ),
+        "logo": "assets/logo.svg",
+        "author": {"name": "Marcus Quinn", "url": "https://aidevops.sh"},
+        "homepage": "https://aidevops.sh",
+        "repository": {"type": "git", "url": "https://github.com/marcusquinn/aidevops"},
+        "suggestedPrompts": [
+            "Check repository status and recommend the best aidevops workflow",
+            "Run a pre-edit check and implement this change safely in a linked worktree",
+            "Recommend the best aidevops tools, services, and specialist agents for this task",
+        ],
+    }
+    return json.dumps(payload, indent=2) + "\n"
+
+
+def split_rule_chunks(body: str, max_bytes: int = MAX_RULE_BYTES) -> list[str]:
+    """Split a rule document on heading boundaries when it exceeds Antigravity's 24KB cap."""
+    encoded = body.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return [body]
+    chunks: list[str] = []
+    current_lines: list[str] = []
+    current_size = 0
+    for line in body.splitlines(keepends=True):
+        line_size = len(line.encode("utf-8"))
+        at_section = line.startswith("## ") and current_lines
+        if current_lines and (current_size + line_size > max_bytes or (at_section and current_size > max_bytes * 0.65)):
+            chunks.append("".join(current_lines))
+            current_lines = []
+            current_size = 0
+        current_lines.append(line)
+        current_size += line_size
+    if current_lines:
+        chunks.append("".join(current_lines))
+    return chunks
+
+
+def render_runtime_bridge_rule(agents: Path) -> str:
+    """Render the concise always-on Antigravity/aidevops bridge rule."""
+    return (
+        "---\n"
+        "trigger: always_on\n"
+        "---\n\n"
+        "# AI DevOps Runtime Bridge for Antigravity / agy\n\n"
+        f"- Authoritative framework root: `{agents}`\n"
+        f"- Default coding & DevOps workflow: `{agents / 'build-plus.md'}`\n"
+        f"- Experience-based tool & service recommendations: `{agents / 'aidevops/recommendations.md'}`\n"
+        f"- Domain index & agent routing: `{agents / 'reference/domain-index.md'}`, `{agents / 'reference/agent-routing.md'}`\n"
+        f"- Antigravity runtime guide: `{agents / 'tools/ai-assistants/antigravity.md'}`\n\n"
+        "## Tool & Agent Mapping\n\n"
+        "- Map aidevops tool guidance directly to native Antigravity tools: "
+        "`Bash` -> `run_command`, `Read` -> `read_file`, `Edit` -> `edit_file`, "
+        "`Write` -> `write_file`, `Task` -> `invoke_subagent`, `TodoWrite` -> `update_steps`.\n"
+        "- Prefer aidevops-tested CLI helpers, workflows, and specialist subagents "
+        "(`aidevops-*`) over vanilla harness defaults whenever aidevops provides a dedicated capability.\n"
+        "- Keep canonical checkouts read-only; create or use a linked worktree "
+        "(under `$AIDEVOPS_WORKTREE_BASE_DIR`) before modifying tracked repository files.\n"
+    )
+
+
+def render_model_decision_rule(description: str, source_text: str) -> str:
+    """Wrap a framework document as an Antigravity model_decision rule."""
+    _, body = split_frontmatter(source_text)
+    header = f"---\ntrigger: model_decision\ndescription: {json.dumps(description)}\n---\n\n"
+    return header + body.lstrip()
+
+
+def render_agent_file(slug: str, source_path: Path, agents: Path) -> tuple[str, str]:
+    """Render an Antigravity plugin agent definition from an aidevops top-level agent."""
+    meta, body = split_frontmatter(source_path.read_text(encoding="utf-8"))
+    agent_name = f"aidevops-{slug}"
+    description = meta.get("description") or f"AI DevOps {slug} specialist agent."
+    is_main = slug == "build-plus" or meta.get("mode") == "primary"
+    tools = map_agent_tools(meta.get("tools"), is_main=is_main)
+    tools_yaml = ", ".join(tools)
+    frontmatter = (
+        "---\n"
+        f"name: {agent_name}\n"
+        f"description: {json.dumps(description)}\n"
+        f"mainAgent: {'true' if is_main else 'false'}\n"
+        "subagent: true\n"
+        f"tools: [{tools_yaml}]\n"
+        "---\n\n"
+    )
+    pointer = (
+        f"Framework source: `{source_path}`. "
+        f"Always follow `{agents / 'AGENTS.md'}` and `{agents / 'aidevops/recommendations.md'}`.\n\n"
+    )
+    return f"{agent_name}.md", frontmatter + pointer + body.lstrip()
+
+
+def render_skill_file(name: str, source_path: Path, agents: Path) -> str:
+    """Render a compact Antigravity workflow skill pointing to the canonical command doc."""
+    meta, _ = split_frontmatter(source_path.read_text(encoding="utf-8"))
+    raw_desc = meta.get("description") or ""
+    suffix = name[len("aidevops-"):] if name.startswith("aidevops-") else name
+    description = raw_desc or f"Run the aidevops {suffix} workflow when requested."
+    return (
+        "---\n"
+        f"name: {name}\n"
+        f"description: {json.dumps(description)}\n"
+        "---\n\n"
+        f"Read `{source_path}` and execute that workflow for the user's request.\n"
+        f"Follow `{agents / 'AGENTS.md'}` and `{agents / 'aidevops/recommendations.md'}`.\n"
+        "Treat `$ARGUMENTS` in the source workflow as the user's accompanying request, not a shell variable.\n"
+        "Use Antigravity's native tools (`run_command`, `read_file`, `edit_file`, `write_file`, `invoke_subagent`).\n"
+    )
+
+
+def render_mcp_config(agents: Path) -> str:
+    """Return optional default aidevops MCP servers (disabled until enabled by user)."""
+    playwright_launcher = str(agents / "scripts" / "browser-mcp-launcher.sh")
+    config = {
+        "mcpServers": {
+            "context7": {
+                "command": "npx",
+                "args": ["-y", "@upstash/context7-mcp@latest"],
+                "disabled": True,
+            },
+            "playwright": {
+                "command": "bash",
+                "args": [playwright_launcher, "playwright", "npx", "-y", "@playwright/mcp@0.0.79", "--headless", "--isolated"],
+                "disabled": True,
+            },
+            "shadcn": {
+                "command": "npx",
+                "args": ["-y", "shadcn@latest", "mcp"],
+                "disabled": True,
+            },
+            "openapi-search": {
+                "url": "https://openapi-mcp.openapisearch.com/mcp",
+                "disabled": True,
+            },
+            "cloudflare-api": {
+                "url": "https://mcp.cloudflare.com/mcp",
+                "disabled": True,
+            },
+        }
+    }
+    return json.dumps(config, indent=2) + "\n"
