@@ -394,66 +394,183 @@ STUB
 	return 0
 }
 
-main() {
-	trap teardown_test_env EXIT
+_run_prospective_crisscross_cases() {
+	test_prospective_todo_crisscross_fetch_guard
+	test_prospective_todo_pre_lazy_fetch_env_git
+	test_prospective_todo_fetch_credential_routing
+	return 0
+}
+
+_merge_case_specs() {
+	# Order heavier Git/prospective fixtures first so parallel workers avoid tail stragglers.
+	printf '%s\n' \
+		_run_prospective_crisscross_cases \
+		test_prospective_todo_live_fetch_guard \
+		test_prospective_todo_merge_guard \
+		test_prospective_todo_stale_base_guard \
+		test_prospective_todo_base_tip_reader \
+		test_prospective_todo_requires_supported_native_git \
+		test_checkout_free_publication_readiness_handoff \
+		test_todo_duplicate_report_large_baseline \
+		test_transient_server_error_recovery \
+		test_parent_task_merge_guard \
+		test_admin_fallback_signals \
+		test_admin_fallback_native_review_handoff \
+		test_admin_timeout_reconciles_without_replay \
+		test_admin_fallback_blocks_needs_maintainer_review_issue \
+		test_admin_fallback_blocks_pending_required_checks \
+		test_explicit_admin_no_signaling \
+		test_other_error_no_fallback \
+		test_late_review_blocks_every_merge_transport \
+		test_graphql_rate_limit_rest_fallback \
+		test_protected_release_merge_reconciles_matching_lane \
+		test_provenance_merge_during_readiness \
+		test_qlty_billing_skip_note_is_idempotent \
+		test_graphql_rate_limit_cmd_merge_phase_autofile \
+		test_graphql_rate_limit_auto_no_rest_fallback \
+		test_review_gate_failure_blocks_rest_fallback \
+		test_cooldown_gate_failure_reports_cooldown \
+		test_local_admission_gate_failure_reports_retry_deadline \
+		test_post_verification_read_admission_window \
+		test_bounded_local_admission_recovery \
+		test_shared_merge_read_admission_recovery \
+		test_final_head_sha_read_admission_recovery \
+		test_local_deferral_survives_context_resolution \
+		test_exact_check_deferral_preserves_retry_deadline \
+		test_nonrequired_check_failure_parity \
+		test_auto_review_required_interactive_admin_fallback \
+		test_auto_review_required_admin_rejection_handoff \
+		test_auto_review_required_headless_no_admin_fallback \
+		test_stale_cache_401_retry \
+		test_auth_401_detection_avoids_numeric_false_positives \
+		test_pr_ready_accepts_prefetched_json \
+		test_pr_ready_blocks_nonpassing_rollup \
+		test_verified_head_lookup_failure_is_not_reported_as_drift \
+		test_post_merge_stale_evidence_retries_fresh_read \
+		test_post_merge_unmerged_evidence_fails_closed \
+		test_post_merge_api_indeterminate_fails_closed \
+		test_wip_draft_takeover_uses_reviewed_pr_title \
+		test_gh_prefixed_feature_inherits_commit_category \
+		test_gh_prefixed_prose_without_evidence_is_not_guessed \
+		test_invalid_squash_title_blocks_before_merge \
+		test_non_squash_skips_subject_override \
+		test_timeout_sec_fallback_preserves_stdin
+	return 0
+}
+
+_merge_worker_count() {
+	local requested="${AIDEVOPS_TEST_JOBS:-}" detected=""
+	if [[ "$requested" =~ ^[1-9][0-9]*$ ]]; then
+		printf '%s\n' "$requested"
+		return 0
+	fi
+	if command -v nproc >/dev/null 2>&1; then
+		detected=$(nproc 2>/dev/null || true)
+	elif command -v sysctl >/dev/null 2>&1; then
+		detected=$(sysctl -n hw.ncpu 2>/dev/null || true)
+	fi
+	if [[ ! "$detected" =~ ^[1-9][0-9]*$ ]]; then
+		detected=4
+	fi
+	if [[ "$detected" -gt 8 ]]; then
+		detected=8
+	fi
+	printf '%s\n' "$detected"
+	return 0
+}
+
+_run_single_merge_case() {
+	local result_dir="$1"
+	local case_fn="$2"
+	local rc=0 orig_home="$HOME" orig_tmpdir="${TMPDIR:-}"
+	mkdir -p "${result_dir}/home" "${result_dir}/tmp" || return 1
+	export HOME="${result_dir}/home"
+	export TMPDIR="${result_dir}/tmp"
+	TESTS_RUN=0
+	TESTS_FAILED=0
 	setup_test_env
-	test_parent_task_merge_guard
+	"$case_fn" >"${result_dir}/output.log" 2>&1 || rc=$?
+	teardown_test_env
+	export HOME="$orig_home"
+	if [[ -n "$orig_tmpdir" ]]; then
+		export TMPDIR="$orig_tmpdir"
+	else
+		unset TMPDIR
+	fi
+	printf '%s %s\n' "$TESTS_RUN" "$TESTS_FAILED" >"${result_dir}/counts"
+	printf '%s\n' "$rc" >"${result_dir}/rc"
+	return 0
+}
+
+_aggregate_merge_cases() {
+	local suite_root="$1"
+	local cases_file="$2"
+	local case_count="$3"
+	local idx=0 case_dir="" spec="" rc="" c_run=0 c_fail=0
+	while [[ "$idx" -lt "$case_count" ]]; do
+		idx=$((idx + 1))
+		case_dir="${suite_root}/case-${idx}"
+		spec=$(sed -n "${idx}p" "$cases_file")
+		if [[ -f "${case_dir}/output.log" ]]; then
+			cat "${case_dir}/output.log"
+		fi
+		rc=$(cat "${case_dir}/rc" 2>/dev/null || echo "missing")
+		if [[ "$rc" != "0" || ! -f "${case_dir}/counts" ]]; then
+			print_result "${spec} (runner exit=${rc})" 1 "case subprocess did not complete cleanly"
+			continue
+		fi
+		read -r c_run c_fail <"${case_dir}/counts"
+		if [[ ! "$c_run" =~ ^[1-9][0-9]*$ || ! "$c_fail" =~ ^[0-9]+$ ]]; then
+			print_result "${spec} (invalid counts)" 1 "expected positive test count"
+			continue
+		fi
+		TESTS_RUN=$((TESTS_RUN + c_run))
+		TESTS_FAILED=$((TESTS_FAILED + c_fail))
+	done
+	return 0
+}
+
+SUITE_ROOT=""
+
+main() {
+	if [[ "${1:-}" == "--run-case" ]]; then
+		_run_single_merge_case "${2:-}" "${3:-}"
+		return $?
+	fi
 
 	echo "=== Admin merge fallback signaling tests (t2247) ==="
 	echo ""
 
-	test_admin_fallback_signals
-	test_admin_fallback_native_review_handoff
-	test_admin_timeout_reconciles_without_replay
-	test_admin_fallback_blocks_needs_maintainer_review_issue
-	test_admin_fallback_blocks_pending_required_checks
-	test_explicit_admin_no_signaling
-	test_other_error_no_fallback
-	test_late_review_blocks_every_merge_transport
-	test_graphql_rate_limit_rest_fallback
-	test_transient_server_error_recovery
-	test_protected_release_merge_reconciles_matching_lane
-	test_provenance_merge_during_readiness
-	test_qlty_billing_skip_note_is_idempotent
-	test_graphql_rate_limit_cmd_merge_phase_autofile
-	test_graphql_rate_limit_auto_no_rest_fallback
-	test_review_gate_failure_blocks_rest_fallback
-	test_cooldown_gate_failure_reports_cooldown
-	test_local_admission_gate_failure_reports_retry_deadline
-	test_post_verification_read_admission_window
-	test_bounded_local_admission_recovery
-	test_shared_merge_read_admission_recovery
-	test_final_head_sha_read_admission_recovery
-	test_local_deferral_survives_context_resolution
-	test_exact_check_deferral_preserves_retry_deadline
-	test_nonrequired_check_failure_parity
-	test_auto_review_required_interactive_admin_fallback
-	test_auto_review_required_admin_rejection_handoff
-	test_auto_review_required_headless_no_admin_fallback
-	test_stale_cache_401_retry
-	test_auth_401_detection_avoids_numeric_false_positives
-	test_pr_ready_accepts_prefetched_json
-	test_pr_ready_blocks_nonpassing_rollup
-	test_verified_head_lookup_failure_is_not_reported_as_drift
-	test_post_merge_stale_evidence_retries_fresh_read
-	test_post_merge_unmerged_evidence_fails_closed
-	test_post_merge_api_indeterminate_fails_closed
-	test_wip_draft_takeover_uses_reviewed_pr_title
-	test_gh_prefixed_feature_inherits_commit_category
-	test_gh_prefixed_prose_without_evidence_is_not_guessed
-	test_invalid_squash_title_blocks_before_merge
-	test_non_squash_skips_subject_override
-	test_checkout_free_publication_readiness_handoff
-	test_todo_duplicate_report_large_baseline
-	test_timeout_sec_fallback_preserves_stdin
-	test_prospective_todo_merge_guard
-	test_prospective_todo_stale_base_guard
-	test_prospective_todo_base_tip_reader
-	test_prospective_todo_requires_supported_native_git
-	test_prospective_todo_live_fetch_guard
-	test_prospective_todo_crisscross_fetch_guard
-	test_prospective_todo_pre_lazy_fetch_env_git
-	test_prospective_todo_fetch_credential_routing
+	local cases_file="" ids_file="" case_count=0 workers=1 idx=0 spec=""
+	SUITE_ROOT=$(mktemp -d) || return 1
+	trap 'rm -rf -- "${SUITE_ROOT:-}"' EXIT
+	cases_file="${SUITE_ROOT}/cases.txt"
+	ids_file="${SUITE_ROOT}/cases.ids"
+	_merge_case_specs >"$cases_file"
+	case_count=$(wc -l <"$cases_file" | tr -d ' ')
+	workers=$(_merge_worker_count)
+	if [[ "$workers" -gt "$case_count" ]]; then
+		workers="$case_count"
+	fi
+	if [[ "$workers" -le 1 ]]; then
+		while [[ "$idx" -lt "$case_count" ]]; do
+			idx=$((idx + 1))
+			spec=$(sed -n "${idx}p" "$cases_file")
+			_run_single_merge_case "${SUITE_ROOT}/case-${idx}" "$spec"
+		done
+	else
+		while [[ "$idx" -lt "$case_count" ]]; do
+			idx=$((idx + 1))
+			printf '%s\n' "$idx"
+		done >"$ids_file"
+		MERGE_CASES_FILE="$cases_file" \
+			MERGE_SELF_SCRIPT="${SCRIPT_DIR}/test-full-loop-merge.sh" \
+			MERGE_SUITE_ROOT="$SUITE_ROOT" \
+			xargs -P "$workers" -n 1 bash -c \
+			'idx="$1"; spec=$(sed -n "${idx}p" "$MERGE_CASES_FILE"); bash "$MERGE_SELF_SCRIPT" --run-case "${MERGE_SUITE_ROOT}/case-${idx}" "$spec"' \
+			_ <"$ids_file" || true
+	fi
+	_aggregate_merge_cases "$SUITE_ROOT" "$cases_file" "$case_count"
 
 	printf '\nRan %s tests, %s failed.\n' "$TESTS_RUN" "$TESTS_FAILED"
 	if [[ "$TESTS_FAILED" -gt 0 ]]; then
