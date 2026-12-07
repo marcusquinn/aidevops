@@ -69,7 +69,7 @@ _setup_ai_session_plan_file() {
 		;;
 	.agents/scripts/repo-verify-config-lib.sh | .agents/scripts/lint-helper.sh | \
 		.agents/scripts/install-pre-push-guards.sh | .agents/configs/repo-verify-defaults.conf | \
-		.agents/scripts/aidevops-cli/aidevops-init-lib.sh | .agents/scripts/aidevops-cli/aidevops-update-lib.sh)
+		.agents/scripts/aidevops-cli/aidevops-init-lib*.sh | .agents/scripts/aidevops-cli/aidevops-update-lib.sh)
 		_SETUP_AI_SESSION_NEEDS_REPO_VERIFY=1
 		;;
 	.agents/scripts/setup/modules/schedulers-pulse.sh)
