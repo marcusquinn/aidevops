@@ -11,7 +11,8 @@ from .storage import StoreCapacity, StoreConflict
 # Allowlisted, path-free fields copied from a failed helper; never its stderr text.
 _HELPER_FIELDS = (
     ("command", "helper"), ("reason", "helper_reason"),
-    ("stderr_class", "helper_stderr_class"), ("returncode", "helper_returncode"),
+    ("stderr_class", "helper_stderr_class"), ("entry", "helper_entry"),
+    ("returncode", "helper_returncode"),
     ("timeout_seconds", "helper_timeout_seconds"),
 )
 
