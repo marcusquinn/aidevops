@@ -98,13 +98,41 @@ _MAIN_RUNTIME_SOURCE_HASH=""
 # the claude-code cache, and vice versa.
 
 RUNTIME_CACHE_HASH_FILE_PREFIX="${AGENTS_DIR}/.runtime-config-source-hash"
+_RUNTIME_CACHE_HASH_DEFAULT_PREFIX="$RUNTIME_CACHE_HASH_FILE_PREFIX"
+
+_runtime_file_content_hash() {
+	local file_path="$1"
+	local digest=""
+	[[ -f "$file_path" ]] || return 1
+	if command -v sha256sum >/dev/null 2>&1; then
+		digest=$(sha256sum "$file_path" 2>/dev/null | awk '{print $1}') || return 1
+	else
+		digest=$(shasum -a 256 "$file_path" 2>/dev/null | awk '{print $1}') || return 1
+	fi
+	[[ -n "$digest" ]] || return 1
+	printf 'content:%s\n' "$digest"
+	return 0
+}
+
+_runtime_cache_hash_file() {
+	local runtime_id="$1"
+	if [[ -f "${AGENTS_DIR}/.bundle-manifest" ]] &&
+		[[ "$RUNTIME_CACHE_HASH_FILE_PREFIX" == "$_RUNTIME_CACHE_HASH_DEFAULT_PREFIX" ||
+			"$RUNTIME_CACHE_HASH_FILE_PREFIX" == "${AGENTS_DIR}/.runtime-config-source-hash" ]]; then
+		printf '%s\n' "${HOME}/.aidevops/cache/runtime-config-source-hash-${runtime_id}"
+		return 0
+	fi
+	printf '%s\n' "${RUNTIME_CACHE_HASH_FILE_PREFIX}-${runtime_id}"
+	return 0
+}
 
 # Compute a stable hash of all files the generator reads.
 # Includes: the script itself + source .md/.toml/.json files and generator
 # .sh/.py libraries under AGENTS_DIR.
-# For immutable runtime bundles (.bundle-manifest), hashes the manifest plus
-# mutable custom/ and draft/ tiers so hashing traverses symlinked AGENTS_DIR
-# accurately in ~10ms without stat'ing 10k+ immutable files on every call.
+# For immutable runtime bundles (.bundle-manifest), hashes deterministic
+# manifest fields (excluding volatile bundle_id) plus mutable custom/ and
+# draft/ tiers so hashing traverses symlinked AGENTS_DIR accurately in ~10ms
+# and stays stable across re-deploys of the same commit.
 # Portable: uses _stat_translate_fmt from portable-stat.sh.
 # If metadata collection fails entirely, returns a unique no-cache sentinel so
 # the cache is safely bypassed rather than producing a stale constant hash.
@@ -118,8 +146,8 @@ compute_runtime_source_hash() {
 	_stat_translate_fmt '%n %s %Y' || { echo "no-cache-${RANDOM}"; return 0; }
 	if [[ -f "${AGENTS_DIR}/.bundle-manifest" ]]; then
 		metadata=$({
-			stat "$_STAT_FLAG" "$_STAT_FMT" "${BASH_SOURCE[0]}" 2>/dev/null || true
-			cat "${AGENTS_DIR}/.bundle-manifest" 2>/dev/null || true
+			_runtime_file_content_hash "${BASH_SOURCE[0]}" 2>/dev/null || true
+			grep -v '^bundle_id=' "${AGENTS_DIR}/.bundle-manifest" 2>/dev/null || true
 			for mutable_dir in "${AGENTS_DIR}/custom" "${AGENTS_DIR}/draft"; do
 				[[ -d "$mutable_dir" ]] || continue
 				find -H "$mutable_dir" -path "*/node_modules" -prune -o \
@@ -129,7 +157,7 @@ compute_runtime_source_hash() {
 		})
 	else
 		metadata=$({
-			stat "$_STAT_FLAG" "$_STAT_FMT" "${BASH_SOURCE[0]}" 2>/dev/null || true
+			_runtime_file_content_hash "${BASH_SOURCE[0]}" 2>/dev/null || true
 			find -H "$AGENTS_DIR" -path "*/node_modules" -prune -o \
 				-type f \( -name "*.md" -o -name "*.toml" -o -name "*.json" -o -name "*.sh" -o -name "*.py" \) \
 				-print0 2>/dev/null | xargs -0 stat "$_STAT_FLAG" "$_STAT_FMT" 2>/dev/null || true
@@ -407,48 +435,65 @@ _verify_generated_runtime_output() {
 	return 0
 }
 
+_runtime_cache_is_current() {
+	local runtime_id="$1"
+	local subcommand="$2"
+	local display_name="$3"
+	local current_hash="$4"
+	local cache_hash_file="$5"
+	local legacy_hash_file="${RUNTIME_CACHE_HASH_FILE_PREFIX}-${runtime_id}"
+	local active_hash_file="$cache_hash_file"
+	if [[ ! -f "$active_hash_file" && -f "$legacy_hash_file" ]]; then
+		active_hash_file="$legacy_hash_file"
+	fi
+	[[ -f "$active_hash_file" ]] || return 1
+	local stored_hash=""
+	stored_hash=$(cat "$active_hash_file" 2>/dev/null || echo "")
+	[[ "$current_hash" == "$stored_hash" ]] || return 1
+
+	# Paranoia check: verify at least one expected output artefact exists before
+	# declaring a cache hit -- handles deleted outputs after hash persistence.
+	local output_ok=false
+	case "$runtime_id" in
+	opencode)
+		[[ -f "$HOME/.config/opencode/AGENTS.md" ]] && output_ok=true
+		;;
+	claude-code)
+		[[ -f "$HOME/.config/Claude/AGENTS.md" ]] && output_ok=true
+		;;
+	antigravity)
+		[[ -f "${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/config}/plugins/aidevops/plugin.json" ]] && output_ok=true
+		;;
+	*)
+		output_ok=true
+		;;
+	esac
+	if [[ "$output_ok" == true ]] && _runtime_output_matches_source "$runtime_id" "$subcommand"; then
+		print_info "$display_name config up to date (source unchanged) -- skipping generation"
+		return 0
+	fi
+	if [[ "$output_ok" == true ]]; then
+		print_info "$display_name config output is stale relative to source -- regenerating"
+	fi
+	return 1
+}
+
 _generate_for_runtime() {
 	local runtime_id="$1"
 	local subcommand="$2"
 	local display_name
 	display_name=$(rt_display_name "$runtime_id") || display_name="$runtime_id"
+	local cache_hash_file=""
+	local current_hash=""
 
 	# Cache check -- skip regeneration when source files haven't changed.
 	# Bypassed when _SKIP_CACHE=true (set by --verify-parity in main()).
 	if [[ "$_SKIP_CACHE" == false ]]; then
-		local cache_hash_file="${RUNTIME_CACHE_HASH_FILE_PREFIX}-${runtime_id}"
-		local current_hash stored_hash
+		cache_hash_file=$(_runtime_cache_hash_file "$runtime_id")
 		current_hash=$(compute_runtime_source_hash)
 		_MAIN_RUNTIME_SOURCE_HASH="$current_hash"
-		if [[ -f "$cache_hash_file" ]]; then
-			stored_hash=$(cat "$cache_hash_file" 2>/dev/null || echo "")
-			if [[ "$current_hash" == "$stored_hash" ]]; then
-				# Paranoia check: verify at least one expected output artefact
-				# exists before declaring a cache hit -- handles the edge case
-				# where the hash file was written but outputs were later deleted.
-				local output_ok=false
-				case "$runtime_id" in
-				opencode)
-					[[ -f "$HOME/.config/opencode/AGENTS.md" ]] && output_ok=true
-					;;
-				claude-code)
-					[[ -f "$HOME/.config/Claude/AGENTS.md" ]] && output_ok=true
-					;;
-				antigravity)
-					[[ -f "${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/config}/plugins/aidevops/plugin.json" ]] && output_ok=true
-					;;
-				*)
-					# Unknown runtime: optimistically trust the hash
-					output_ok=true
-					;;
-				esac
-				if [[ "$output_ok" == true ]] && _runtime_output_matches_source "$runtime_id" "$subcommand"; then
-					print_info "$display_name config up to date (source unchanged) -- skipping generation"
-					return 0
-				elif [[ "$output_ok" == true ]]; then
-					print_info "$display_name config output is stale relative to source -- regenerating"
-				fi
-			fi
+		if _runtime_cache_is_current "$runtime_id" "$subcommand" "$display_name" "$current_hash" "$cache_hash_file"; then
+			return 0
 		fi
 	fi
 
@@ -498,8 +543,9 @@ _generate_for_runtime() {
 	# can skip regeneration when inputs are unchanged.
 	# Reuse current_hash computed at the top of this function -- avoids a
 	# redundant stat scan across 1600+ files.
-	if [[ "$_SKIP_CACHE" == false ]]; then
-		echo "$current_hash" >"${RUNTIME_CACHE_HASH_FILE_PREFIX}-${runtime_id}"
+	if [[ "$_SKIP_CACHE" == false && -n "$cache_hash_file" && -n "$current_hash" ]]; then
+		mkdir -p "$(dirname "$cache_hash_file")" 2>/dev/null || true
+		printf '%s\n' "$current_hash" >"$cache_hash_file"
 	fi
 
 	return 0
