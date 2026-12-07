@@ -470,27 +470,67 @@ _dlw_tier_unavailable_fresh() {
 	return 0
 }
 
+# Probe one tier locally with select (no model call, no GitHub read) and update
+# its tier-unavailable marker. Returns 0 when freshly unavailable, 1 otherwise.
+_dlw_tier_unavailable_probe_one() {
+	local tier="$1" probe_rc=0 probe_err="" reason_line=""
+	if _dlw_tier_unavailable_fresh "$tier" >/dev/null; then
+		return 0
+	fi
+	[[ -n "${HEADLESS_RUNTIME_HELPER:-}" && -x "$HEADLESS_RUNTIME_HELPER" ]] || return 1
+	probe_err=$("$HEADLESS_RUNTIME_HELPER" select --role worker --tier "$tier" 2>&1 >/dev/null) || probe_rc=$?
+	if [[ "$probe_rc" -eq 75 || "$probe_rc" -eq 78 ]]; then
+		reason_line=$(printf '%s\n' "$probe_err" | _dlw_tier_selection_reasons_line) || reason_line=""
+		_dlw_tier_unavailable_record "$tier" "$reason_line"
+		return 0
+	fi
+	if [[ "$probe_rc" -eq 0 ]]; then
+		_dlw_tier_unavailable_clear "$tier"
+	fi
+	return 1
+}
+
 # Tier policy only raises a tier before launch (simple -> standard body-shape
 # guard, self-hosting -> thinking), so the canary may run any tier above the
 # one that failed. Probe those locally with select (no model call) so the
 # deferral below can prove every reachable tier is unselectable.
 _dlw_tier_unavailable_probe_higher() {
-	local failed_tier="$1" tier="" above=0 probe_rc=0 probe_err="" reason_line=""
+	local failed_tier="$1" tier="" above=0
 	for tier in simple standard thinking; do
 		if [[ "$above" -eq 0 ]]; then
 			[[ "$tier" == "$failed_tier" ]] && above=1
 			continue
 		fi
-		_dlw_tier_unavailable_fresh "$tier" >/dev/null && continue
-		probe_rc=0
-		probe_err=$("$HEADLESS_RUNTIME_HELPER" select --role worker --tier "$tier" 2>&1 >/dev/null) || probe_rc=$?
-		if [[ "$probe_rc" -eq 75 || "$probe_rc" -eq 78 ]]; then
-			reason_line=$(printf '%s\n' "$probe_err" | _dlw_tier_selection_reasons_line) || reason_line=""
-			_dlw_tier_unavailable_record "$tier" "$reason_line"
-		elif [[ "$probe_rc" -eq 0 ]]; then
-			_dlw_tier_unavailable_clear "$tier"
-		fi
+		_dlw_tier_unavailable_probe_one "$tier" || true
 	done
+	return 0
+}
+
+# GH#42012: pre-probe local tier availability once before a dispatch wave so
+# exhausted pools (e.g. oauth_pool_exhausted) populate fresh markers before
+# parallel subshells run full GitHub pre-dispatch gates. Probes thinking first
+# (healthy path: 1 local select); probes standard/simple only if thinking is
+# unselectable. Returns 0 to short-circuit the wave when all three tiers are
+# unselectable and no candidate carries a model_override, 1 to proceed.
+_dlw_tier_unavailable_preprobe_wave() {
+	local candidates_file="${1:-}" ttl="${PULSE_TIER_UNAVAILABLE_TTL_SECONDS:-120}"
+	[[ "$ttl" =~ ^[0-9]+$ ]] || ttl=120
+	[[ "$ttl" -gt 0 ]] || return 1
+	[[ -n "${HEADLESS_RUNTIME_HELPER:-}" && -x "$HEADLESS_RUNTIME_HELPER" ]] || return 1
+	_dlw_tier_unavailable_probe_one "thinking" || return 1
+	_dlw_tier_unavailable_probe_one "standard" || return 1
+	_dlw_tier_unavailable_probe_one "simple" || return 1
+	if [[ -n "$candidates_file" && -s "$candidates_file" ]] &&
+		jq -e 'select((.model_override // "") != "")' "$candidates_file" >/dev/null 2>&1; then
+		return 1
+	fi
+	local cached="" wave_reasons=""
+	cached=$(_dlw_tier_unavailable_fresh "standard" 2>/dev/null || _dlw_tier_unavailable_fresh "thinking" 2>/dev/null || true)
+	[[ -n "$cached" ]] && wave_reasons="${cached#*$'\t'}"
+	if declare -F _dispatch_stats_increment >/dev/null 2>&1; then
+		_dispatch_stats_increment "dispatch_wave_skipped_all_tiers_unavailable"
+	fi
+	echo "[pulse-wrapper] Dispatch_max: skipping wave — all worker tiers currently unselectable (simple, standard, thinking); zero candidate gates spent (GH#42012)${wave_reasons:+ [${wave_reasons}]}" >>"$LOGFILE"
 	return 0
 }
 
