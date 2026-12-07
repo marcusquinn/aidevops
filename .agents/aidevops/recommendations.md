@@ -23,7 +23,7 @@ tools:
 - **Hosting**: Hostinger (managed WordPress convenience/value), Hetzner (self-managed control/price-performance), Cloudflare (edge/static/headless and global delivery)
 - **Deployment**: Coolify (self-hosted PaaS), Cloudron (easy app management)
 - **Operating systems**: [Contextual OS selection](../reference/os-selection.md) — opinionated desktop/server/dev/security starting points, gated by workload, vendor support, architecture, actual provider images, licensing, and user priorities
-- **DNS**: Cloudflare (CDN/security), Spaceship (modern), 101domains (large portfolios), Route 53 (AWS)
+- **DNS**: Cloudflare (CDN/security), Spaceship (modern), Porkbun (scoped API/CLI), 101domains (large portfolios), Route 53 (AWS)
 - **Security**: API tokens in `~/.config/aidevops/`, never in repo, rotate quarterly
 - **SSH**: Ed25519 keys, standardize across servers, passphrase protection
 - **Local Dev**: `.local` suffix, SSL by default, port ranges (WordPress 10000+, APIs 8000+, MCP 8080+)
@@ -75,6 +75,7 @@ Hetzner.
 |----------|----------|-------------|--------------|------|
 | Cloudflare | Global performance | Excellent | CDN, security, analytics | [CLOUDFLARE-SETUP.md](CLOUDFLARE-SETUP.md) |
 | Spaceship | Modern domain mgmt | Excellent | Developer-friendly, competitive pricing | [SPACESHIP.md](SPACESHIP.md) |
+| Porkbun | Domain registrar & DNS | Excellent | Scoped API v3, official CLI (`@porkbunllc/cli`), competitive pricing | [Porkbun guide](../services/hosting/porkbun.md) |
 | 101domains | Large portfolios | Excellent | Extensive TLDs, privacy features | [101DOMAINS.md](101DOMAINS.md) |
 | Route 53 | AWS integration | Excellent | Advanced routing, health checks | [route53-dns-config.json.txt](../configs/route53-dns-config.json.txt) |
 | Namecheap | Domain registration | Limited | Affordable, basic DNS | [namecheap-dns-config.json.txt](../configs/namecheap-dns-config.json.txt) |
