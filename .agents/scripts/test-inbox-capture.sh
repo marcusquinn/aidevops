@@ -114,11 +114,13 @@ assert_file_exists "${SANDBOX}/_inbox/triage.log"     "_inbox/triage.log"
 # ============================================================================
 echo ""
 echo "--- Test 2: add file (email) ---"
-		# t2997: drop .eml — XXXXXX must be at end for BSD mktemp.
-local_eml="$(mktemp /tmp/test-XXXXXXXX.eml)"
+# t2997: XXXXXX must be at the end for BSD mktemp; routing needs the .eml
+# extension, so use a temp dir plus a fixed filename.
+local_eml_dir="$(mktemp -d "${TMPDIR:-/tmp}/test-eml-XXXXXX")"
+local_eml="${local_eml_dir}/test.eml"
 printf 'From: test@example.com\nSubject: Test\n\nBody\n' > "$local_eml"
 # shellcheck disable=SC2064
-trap "rm -f '${local_eml}'; rm -rf '${SANDBOX}'" EXIT
+trap "rm -rf '${local_eml_dir}'; rm -rf '${SANDBOX}'" EXIT
 
 (
 	cd "$SANDBOX"
