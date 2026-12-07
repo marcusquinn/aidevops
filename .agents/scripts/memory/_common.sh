@@ -58,6 +58,30 @@ _require_memory_dir() {
 }
 
 #######################################
+# Derive the default memory tag from a project path (GH#41872).
+# Every stored memory must carry at least one tag so the audit pulse never
+# accumulates untagged-memory debt. The tag is the lowercased project basename
+# reduced to tag-safe characters; "general" is used when no project is known.
+# Args: $1 = project path (may be empty)
+# Prints: single tag, no newline beyond the printed line
+#######################################
+memory_default_tag() {
+	local project_path="$1"
+	local tag="${project_path##*/}"
+
+	if [[ -z "$tag" || "$tag" == "." || "$tag" == ".." || "$tag" == "/" ]]; then
+		tag="general"
+	fi
+	tag=$(printf '%s' "$tag" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9._-]/-/g')
+	tag="${tag#-}"
+	tag="${tag%-}"
+	[[ -z "$tag" ]] && tag="general"
+
+	printf '%s\n' "$tag"
+	return 0
+}
+
+#######################################
 # Resolve namespace to memory directory and DB path
 # Sets MEMORY_DIR and MEMORY_DB globals
 #######################################

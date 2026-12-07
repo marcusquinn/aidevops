@@ -10,8 +10,8 @@
 # Sourced by memory-helper.sh; do not execute directly.
 #
 # Provides: cmd_stats, cmd_validate, cmd_dedup, cmd_prune, cmd_consolidate,
-#           cmd_prune_patterns, cmd_export, cmd_namespaces, cmd_namespaces_prune,
-#           cmd_namespaces_migrate, cmd_log
+#           cmd_prune_patterns, cmd_backfill_tags, cmd_export, cmd_namespaces,
+#           cmd_namespaces_prune, cmd_namespaces_migrate, cmd_log
 #
 # Sub-libraries:
 #   maintenance-dedup.sh        -- cmd_dedup, _dedup_*
@@ -275,6 +275,76 @@ cmd_validate() {
 	_validate_near_duplicates "$VALIDATE_DUP_COUNT"
 	_validate_truth_maintenance
 	_validate_database_size
+	return 0
+}
+
+#######################################
+# Backfill tags for memories stored before default tagging (GH#41872)
+# Derives the same project-basename tag that store now applies by default.
+# Usage: memory-helper.sh backfill-tags [--dry-run]
+# Output contract (parsed by memory-audit-pulse.sh):
+#   "Would backfill N memories" | "Backfilled N memories" | "No untagged..."
+#######################################
+cmd_backfill_tags() {
+	local dry_run="false"
+
+	while [[ $# -gt 0 ]]; do
+		local arg="${1-}"
+		case "$arg" in
+		--dry-run)
+			dry_run="true"
+			shift
+			;;
+		*) shift ;;
+		esac
+	done
+
+	init_db
+
+	local untagged
+	untagged=$(db "$MEMORY_DB" \
+		"SELECT COUNT(*) FROM learnings WHERE TRIM(COALESCE(tags, '')) = '';" \
+		2>/dev/null || echo "0")
+	untagged="${untagged:-0}"
+
+	if [[ "$untagged" -eq 0 ]]; then
+		printf 'No untagged memories to backfill\n'
+		return 0
+	fi
+
+	if [[ "$dry_run" == "true" ]]; then
+		printf 'Would backfill %s memories\n' "$untagged"
+		return 0
+	fi
+
+	local updated=0
+	local project_path tag escaped_path rows
+	# Stream distinct project paths; process substitution preserves the empty
+	# path value that command substitution would strip with its trailing newline.
+	while IFS= read -r project_path; do
+		tag=$(memory_default_tag "$project_path")
+		escaped_path="${project_path//"'"/"''"}"
+		rows=$(db "$MEMORY_DB" \
+			"SELECT COUNT(*) FROM learnings WHERE TRIM(COALESCE(tags, '')) = '' AND COALESCE(project_path, '') = '$escaped_path';" \
+			2>/dev/null || echo "0")
+		rows="${rows:-0}"
+		[[ "$rows" -gt 0 ]] || continue
+
+		db "$MEMORY_DB" \
+			"UPDATE learnings SET tags = '$tag' WHERE TRIM(COALESCE(tags, '')) = '' AND COALESCE(project_path, '') = '$escaped_path';" ||
+			continue
+
+		updated=$((updated + rows))
+		if [[ -n "$project_path" ]]; then
+			printf '  %s: %s memories (project: %s)\n' "$tag" "$rows" "$project_path"
+		else
+			printf '  %s: %s memories (no project path)\n' "$tag" "$rows"
+		fi
+	done < <(db "$MEMORY_DB" \
+		"SELECT DISTINCT COALESCE(project_path, '') FROM learnings WHERE TRIM(COALESCE(tags, '')) = '';" \
+		2>/dev/null || true)
+
+	printf 'Backfilled %s memories\n' "$updated"
 	return 0
 }
 
