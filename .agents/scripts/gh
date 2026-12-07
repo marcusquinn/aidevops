@@ -357,6 +357,7 @@ if gh_request_attempt_state_begin "$AIDEVOPS_GH_LOGICAL_ID"; then
 	_GH_REQUEST_ATTEMPT_STATE_READY=1
 fi
 trap '_shim_exit_cleanup' EXIT
+_shim_timing attempt_state
 
 # _shim_classify_endpoint <sub1> [<sub2>]
 # Classify a gh invocation for instrumentation. Returns one of:
@@ -412,6 +413,7 @@ api:*)
 	_transport_path=$(_shim_classify_endpoint "${1:-}" "${2:-}")
 	_transport_caller=$(_shim_caller_label "${1:-}" "${2:-}")
 	gh_record_call "$_transport_path" "$_transport_caller" 2>/dev/null || true
+	_shim_timing logical_log
 	# Never `rest`, so explicit pagination cannot apply; quota attribution can.
 	_shim_ensure_quota_lib
 	_shim_run_transport "$_real_gh" "$_transport_path" "$_transport_caller" 0 "$@"
