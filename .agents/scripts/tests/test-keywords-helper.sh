@@ -209,7 +209,7 @@ test_public_repo_ignores_data() {
 	local public_repo="$TEST_ROOT/public"
 	mkdir -p "$public_repo"
 	git -C "$public_repo" init --quiet
-	check "scaffold ignored data" "$HELPER" scaffold "$public_repo" --data ignored
+	check "scaffold ignored data" env AIDEVOPS_KEYWORDS_HUB_PATH="$TEST_ROOT/hub" "$HELPER" scaffold "$public_repo" --data ignored
 	check "gitignore covers registry" contains "$public_repo/.gitignore" "context/keywords/"
 	check "git ignores strategy file" git -C "$public_repo" check-ignore -q context/keywords.md
 	rm -f "$public_repo/context/keywords.md"
