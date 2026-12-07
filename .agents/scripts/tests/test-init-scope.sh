@@ -47,7 +47,7 @@ cleanup() {
 	return 0
 }
 
-trap cleanup EXIT
+trap 'cleanup; rm -f "${AIDEVOPS_INIT_LIB:-}"' EXIT
 
 # Assertion helpers — flat expressions replace nested if/else/fi blocks.
 # The regression scanner at complexity-regression-helper.sh counts every
@@ -95,7 +95,12 @@ assert_negative() {
 # We need to find the repo root
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 AIDEVOPS_SH="$REPO_ROOT/aidevops.sh"
-AIDEVOPS_INIT_LIB="$REPO_ROOT/.agents/scripts/aidevops-cli/aidevops-init-lib.sh"
+AIDEVOPS_INIT_LIB_MAIN="$REPO_ROOT/.agents/scripts/aidevops-cli/aidevops-init-lib.sh"
+# The init lib is split into modules (GH#41813); inspect the concatenation.
+AIDEVOPS_INIT_LIB="$(mktemp)"
+cat "$AIDEVOPS_INIT_LIB_MAIN" \
+	"$REPO_ROOT/.agents/scripts/aidevops-cli/aidevops-init-lib-scaffold.sh" \
+	"$REPO_ROOT/.agents/scripts/aidevops-cli/aidevops-init-lib-steps.sh" >"$AIDEVOPS_INIT_LIB"
 AIDEVOPS_REPOS_LIB="$REPO_ROOT/.agents/scripts/aidevops-cli/aidevops-repos-lib.sh"
 
 if [[ ! -f "$AIDEVOPS_SH" ]]; then

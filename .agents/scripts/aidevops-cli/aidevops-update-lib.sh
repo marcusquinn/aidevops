@@ -212,7 +212,7 @@ _update_repo_verify_files_changed() {
 		.agents/hooks/repo-verify-pre-push.sh | .agents/configs/repo-verify-defaults.conf | \
 			.agents/scripts/repo-verify-config-lib.sh | .agents/scripts/lint-helper.sh | \
 			.agents/scripts/install-pre-push-guards.sh | .agents/scripts/setup/_repo_verify_guard.sh | \
-			.agents/scripts/aidevops-cli/aidevops-init-lib.sh | .agents/scripts/aidevops-cli/aidevops-update-lib.sh)
+			.agents/scripts/aidevops-cli/aidevops-init-lib*.sh | .agents/scripts/aidevops-cli/aidevops-update-lib.sh)
 			return 0
 			;;
 		esac
