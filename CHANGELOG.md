@@ -10,6 +10,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.358] - 2026-12-07
+
+### Added
+
+- support global -C / --worktree flag in full-loop, review-evidence, and affected-tests helpers (#42032)
+
+### Changed
+
+- Maintenance: decompose parent #41956 into lifecycle cleanup children (#42035)
+
+### Fixed
+
+- hold missing-checks remediation during Actions outages and auto-rerun startup_failure on protected release PRs (#42033)
+- expand gh_sweep_orphan_temps to clean leaked wrapper and pulse-merge temp artifacts (#42021)
+- hash skill content bytes instead of bundle mtimes in scan_imported_skills cache (#42024)
+- classify Qlty new-file gate rejections as PR-specific (#42030)
+- surface aidevops_memory failure reason, guard entity migration, and bound semantic dedup (#42029)
+- enforce per-PR mutual exclusion across CI-repair SHAs and remediation lanes (#42017)
+- classify Qlty smell rejections by signature across aggregate jobs (#42016)
+
 ## [3.39.357] - 2026-12-07
 
 ### Fixed
