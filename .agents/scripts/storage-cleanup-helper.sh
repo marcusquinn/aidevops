@@ -283,6 +283,42 @@ _sc_worktree_count() {
 	return 0
 }
 
+# GH#41958: private retirement containers (.lifecycle-retire-*, .legacy-retire-*)
+# are converged by the scheduled registry cleanup (empty ones are removed, the
+# rest escalate). Reports "stale-of-total oldest-seconds"; stale = older than 24h.
+# Read-only: nothing is deleted here.
+_sc_retire_containers() {
+	local base="" entry="" total=0 stale=0 oldest=0 mtime=0 age=0 now=0
+	now=$(date +%s)
+	while IFS= read -r base; do
+		[[ -d "$base" ]] || continue
+		for entry in "${base%/}"/.lifecycle-retire-* "${base%/}"/.legacy-retire-*; do
+			[[ -d "$entry" && ! -L "$entry" ]] || continue
+			total=$((total + 1))
+			mtime=$(_file_mtime_epoch "$entry") || continue
+			[[ "$mtime" =~ ^[0-9]+$ ]] || continue
+			age=$((now - mtime))
+			if [[ "$age" -gt 86400 ]]; then
+				stale=$((stale + 1))
+				[[ "$age" -gt "$oldest" ]] && oldest="$age"
+			fi
+		done
+	done < <(aidevops_worktree_base_dirs)
+	printf '%s %s %s\n' "$stale" "$total" "$oldest"
+	return 0
+}
+
+# One report line for _sc_retire_containers; empty when none exist unless forced.
+_sc_retire_containers_line() {
+	local always="${1:-}" stale=0 total=0 oldest=0
+	read -r stale total oldest <<<"$(_sc_retire_containers)"
+	[[ "$total" -gt 0 || -n "$always" ]] || return 0
+	printf 'stale-retire-containers: %s of %s (>24h)' "$stale" "$total"
+	[[ "$stale" -gt 0 ]] && printf ', oldest %sd %sh' "$((oldest / 86400))" "$(((oldest % 86400) / 3600))"
+	printf '; converged by the scheduled worktree cleanup, never recursively deleted\n'
+	return 0
+}
+
 # Sizes every worktree base once for the report (GH#40476). Sets SC_WT_KB
 # (total KiB; empty when any base timed out), SC_WT_COUNT, SC_WT_BASES and
 # SC_WT_BASE_LINES ("configured|legacy PATH: N worktrees (SIZE)" per base).
@@ -385,6 +421,7 @@ _sc_preview_worktrees() {
 	if [[ "$legacy" -eq 1 ]]; then
 		printf '%s\n' "Legacy bases are reported, not swept wholesale: lifecycle cleanup still removes merged/closed managed worktrees there; relocate moves only managed worktrees inside their repo's parent; other entries get the guarded orphan and unregistered scans. More bases: AIDEVOPS_LEGACY_WORKTREE_BASES (colon-separated)."
 	fi
+	_sc_retire_containers_line
 	printf 'Apply removes only worktrees whose branches are merged or closed; dirty work is archived first.\n'
 	return 0
 }
@@ -479,7 +516,9 @@ cmd_report() {
 		while IFS= read -r line; do
 			if [[ -n "$line" ]]; then printf '%-14s %-9s %s\n' "" "" "$line"; fi
 		done <<<"$wt_lines"
-		if [[ "$store" == "docker" ]]; then
+		if [[ "$store" == "worktrees" ]]; then
+			printf '%-14s %-9s %s\n' "" "" "$(_sc_retire_containers_line always)"
+		elif [[ "$store" == "docker" ]]; then
 			printf '%-14s %-9s %s\n' "" "" "docker system df: $(_sc_docker_summary || true)"
 		elif [[ "$store" == "dirty-backups" ]]; then
 			line=$(_sc_dirty_backups_summary) || { line="state summary timed out"; timed_out=1; }

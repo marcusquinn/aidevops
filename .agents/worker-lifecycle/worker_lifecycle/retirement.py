@@ -34,6 +34,7 @@ from .preservation import (
     verify_preservation,
 )
 from .recovery import prepare_retirement, recovery_evidence
+from .retirement_containers import remove_empty
 from .retirement_locks import event_id as _event_id, lock_exclusive_named
 from .storage import LifecycleRegistry, StoreConflict
 
@@ -264,7 +265,12 @@ def _finish(
         "cleanup_authorized": False,
     }
     if _event(store, _event_id(generation, "retired")) is not None:
-        return result  # Never inspect/remove a replacement at the public name.
+        # Never inspect/remove a replacement at the public name. Only the empty
+        # private container a failed `rmdir` left behind is finished here (GH#41958).
+        if os.path.lexists(plan["container"]) and remove_empty(
+                store, plan["container"], plan) is None:
+            result["container_cleanup_pending"] = True
+        return result
     container = Path(plan["container"])
     if (container.parent != path.parent
             or not container.name.startswith(".lifecycle-retire-")

@@ -113,6 +113,20 @@ else
 	fail "worktrees preview classification incomplete: $preview"
 fi
 
+# GH#41958: stale private retirement containers are counted with their age.
+mkdir -p "${NEW_BASE}/.lifecycle-retire-old" "${NEW_BASE}/.legacy-retire-young"
+python3 -c 'import os,sys,time; t=time.time()-3*86400-3600; os.utime(sys.argv[1],(t,t))' \
+	"${NEW_BASE}/.lifecycle-retire-old"
+report=$(bash "$HELPER" report 2>&1) || fail "report exited non-zero: $report"
+preview=$(bash "$HELPER" worktrees 2>&1) || fail "worktrees preview exited non-zero: $preview"
+if [[ "$report" == *"stale-retire-containers: 1 of 2 (>24h), oldest 3d 1h"* &&
+	"$preview" == *"stale-retire-containers: 1 of 2 (>24h), oldest 3d 1h"* &&
+	-d "${NEW_BASE}/.lifecycle-retire-old" ]]; then
+	pass "report and preview show stale retirement container count and oldest age"
+else
+	fail "stale retirement container line missing: $report"
+fi
+
 unset AIDEVOPS_LEGACY_WORKTREE_BASES
 dd if=/dev/zero of="${REPO}/.git/objects/pack/tmp_pack_young" bs=1024 count=2048 2>/dev/null
 locks=$(bash "$HELPER" gitlocks 2>&1) || fail "gitlocks preview exited non-zero: $locks"

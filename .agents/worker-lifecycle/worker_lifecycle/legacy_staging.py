@@ -12,16 +12,22 @@ import time
 from uuid import UUID, uuid5
 
 from . import legacy_cleanup
+from .enrollment import _git_directory
+from .interrupted_removal import restore_git_link
 from .legacy_discovery import containers, managed_root
 from .legacy_options import advance, queue, retained_outcome
 from .owner_reconcile import reconcile_owner_runs
 from .process import ObservationUnavailable
-from .retirement import ArchiveTarget, retire_worktree
+from .retirement import ArchiveTarget, _git, retire_worktree
+from .retirement_containers import RESOLVABLE_REASONS, remove_empty, resolve_deletion_only
 from .storage import StoreCapacity
 
 # Bounded per-pass staging sweep: enough to drain residue without one pass
 # spending its whole budget on a single large private tree.
 STAGING_LIMIT = 2
+# Empty removals and terminal reports spend no attempt, so a pass also bounds how
+# many containers it examines; the persisted cursor rotates through the rest.
+STAGING_EXAMINE_LIMIT = 10
 
 
 def staged_plans(connection):
@@ -74,6 +80,9 @@ PRIVATE_TREE_CHANGED = "private-worktree-changed"
 # A container whose tree and administration are gone: the journaled retirement cannot
 # resume (GH#41545). Reported once with a recovery that fits it.
 HALF_STATE = "staging-container-half-state"
+# A surviving tree whose Git administration is gone: Git can describe nothing, so no
+# automated evidence can authorize removing it (GH#41958).
+TREE_WITHOUT_ADMINISTRATION = "staging-tree-without-administration"
 # Archive verification is terminal after this many recorded failures per container
 # and generation, cumulatively across passes; intervening holds do not reset the
 # budget, so a large repository cannot retry forever (GH#41545).
@@ -89,6 +98,9 @@ def recovery_command(store, plan, reason):
         container = shlex.quote(plan["container"])
         # rmdir refuses a non-empty directory, so nothing recoverable is deleted.
         return f"rmdir -- {container} || ls -la -- {container}"
+    if reason == TREE_WITHOUT_ADMINISTRATION:
+        # Inspect only: the tree may hold the sole copy of unarchived work.
+        return f"ls -la -- {shlex.quote(str(Path(plan['container']) / 'tree'))}"
     steps = []
     if reason == "retirement-owner-evidence-changed":
         steps.append(f"{base} reconcile")
@@ -132,7 +144,8 @@ def escalate_container(store, container, entry, error, outcome):
 
     The journal entry only suppresses repeat escalation; the sweep keeps retrying the
     journaled retirement every pass, and nothing here grants removal authority. Only
-    a guard refusal (ValueError), a terminal half-state (missing tree) and an archive
+    a guard refusal (ValueError), a terminal half-state (missing tree or a tree
+    without Git administration) and an archive
     verification with VERIFY_FAILURE_LIMIT cumulative recorded failures escalate;
     transient I/O, database and process census failures stay `retained` (GH#41374),
     including a failed escalation write,
@@ -151,6 +164,10 @@ def escalate_container(store, container, entry, error, outcome):
         if not _verify_failure_exhausted(store, container, plan):
             return None
         reason = "archive-verification-failed:" + str(outcome.get("operation", "unknown"))
+    elif (outcome.get("status") == "retained" and isinstance(error, FileNotFoundError)
+          and os.path.lexists(Path(container) / "tree")
+          and not os.path.lexists(plan["git_directory"])):
+        reason = TREE_WITHOUT_ADMINISTRATION
     elif (outcome.get("status") != "retained" or not isinstance(error, ValueError)
           or reason == CENSUS_UNAVAILABLE):
         return None
@@ -170,13 +187,33 @@ def escalate_container(store, container, entry, error, outcome):
             "recovery": recovery_command(store, plan, reason)}
 
 
+def _resolve_refused(store, container, entry, outcome):
+    """Let deletion-only, remote-contained evidence finish an escalated refusal.
+
+    Only a journaled retirement refused for a changed private tree qualifies; any
+    failure or unmet evidence keeps the operator-review outcome (GH#41958).
+    """
+    kind, plan = entry
+    if (kind != "retirement-planned" or outcome.get("reason") not in RESOLVABLE_REASONS
+            or outcome.get("status") not in (OPERATOR_REVIEW, "already-escalated")):
+        return outcome
+    try:
+        resolved = resolve_deletion_only(store, container, plan, _git, _git_directory,
+                                         restore_git_link)
+    except (ValueError, OSError, sqlite3.Error, subprocess.SubprocessError):
+        return outcome
+    return outcome if resolved is None else resolved
+
+
 def sweep_staging(store, repositories, adapter, options, deadline=None):
     """Complete or terminally report each private retirement container (GH#40569).
 
     Enumeration comes from the filesystem, so a container is found even when its
     generation left the cleanup rotation of either pass. Each one re-enters its own
     journaled retirement path, which keeps every dirty-content, identity and idle
-    guard; a container that no journal owns is reported, never deleted.
+    guard. Only `rmdir` of an empty container and removal of a published,
+    deletion-only private tree delete anything (GH#41958); a container that no
+    journal owns and that holds content is reported, never deleted.
     """
     if not options.apply:
         return []
@@ -192,14 +229,21 @@ def sweep_staging(store, repositories, adapter, options, deadline=None):
     # cannot starve later ones; the deadline is checked before every attempt.
     ordered = [item["path"] for item in queue(
         store, [{"path": name} for name in found], STAGING_CURSOR)]
-    for container in ordered[:STAGING_LIMIT]:
-        if deadline is not None and time.monotonic() >= deadline:
+    attempts = 0
+    for container in ordered[:STAGING_EXAMINE_LIMIT]:
+        if attempts >= STAGING_LIMIT or (
+                deadline is not None and time.monotonic() >= deadline):
             break
         advance(store, container, STAGING_CURSOR)
         entry = plans.get(container, (None, None))
+        # An empty container holds nothing to retire: converge it without spending
+        # a retirement attempt (GH#41958).
+        removed = remove_empty(store, container, entry[1])
+        if removed is not None:
+            results.append({"class": "staging", **removed})
+            continue
         try:
-            results.append(_sweep_one(store, container, entry,
-                                      (repositories, adapter, options)))
+            result = _sweep_one(store, container, entry, (repositories, adapter, options))
         except (ValueError, OSError, sqlite3.Error, ObservationUnavailable,
                 subprocess.SubprocessError) as error:
             item = {"path": container, "modern": False}
@@ -207,5 +251,11 @@ def sweep_staging(store, repositories, adapter, options, deadline=None):
                 item["git_directory"] = entry[1]["git_directory"]
             outcome = retained_outcome(item, error)
             outcome = escalate_container(store, container, entry, error, outcome) or outcome
-            results.append({"path": container, "class": "staging", **outcome})
+            result = {"path": container, "class": "staging",
+                      **_resolve_refused(store, container, entry, outcome)}
+        results.append(result)
+        # A terminal report (escalated or unjournaled) is retried every pass but
+        # must not starve the retirements that can still make progress.
+        if result.get("classification") != "terminal":
+            attempts += 1
     return results
