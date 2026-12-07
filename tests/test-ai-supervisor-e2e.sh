@@ -174,10 +174,12 @@ echo ""
 
 # Test sections live in sibling modules, sourced in order (shared global state).
 _E2E_TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-for _e2e_module in dryrun safety-integration live-errors; do
-	# shellcheck source=/dev/null
-	source "$_E2E_TESTS_DIR/test-ai-supervisor-e2e-${_e2e_module}.sh"
-done
+# shellcheck source=./test-ai-supervisor-e2e-dryrun.sh
+source "$_E2E_TESTS_DIR/test-ai-supervisor-e2e-dryrun.sh"
+# shellcheck source=./test-ai-supervisor-e2e-safety-integration.sh
+source "$_E2E_TESTS_DIR/test-ai-supervisor-e2e-safety-integration.sh"
+# shellcheck source=./test-ai-supervisor-e2e-live-errors.sh
+source "$_E2E_TESTS_DIR/test-ai-supervisor-e2e-live-errors.sh"
 
 # ─── Summary ────────────────────────────────────────────────────────
 echo "=== Results: $PASS passed, $FAIL failed, $SKIP skipped (of $TOTAL total) ==="
