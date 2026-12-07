@@ -71,7 +71,7 @@ AIDEVOPS_MERGE_VERDICT_TTL_S=0 expect_skip "$draft"
 # A green, non-draft PR must reach evaluation, even if a memo writer was
 # mistakenly called with a passing outcome or an inapplicable negative verdict.
 green=$(jq -c '.isDraft=false' <<<"$draft")
-for verdict in pass eligible merged checks_pending terminal_failure conflict_cooldown remediation draft mergeable_unknown review_unknown ci_routed; do
+for verdict in pass eligible merged checks_pending terminal_failure conflict_cooldown remediation draft mergeable_unknown review_unknown ci_routed hold_for_review; do
 	_pmp_record_negative_verdict owner/repo "$green" "$verdict"
 	before="$evaluations"
 	_pmp_evaluate_pr_with_memo owner/repo "$green" test_
@@ -193,6 +193,141 @@ _pmp_evaluate_pr_with_memo owner/repo "$red" test_ || true
 CLOCK=20000
 unset AIDEVOPS_CI_REPAIR_STATE_DIR
 
+# GH#42018: non-draft hold-for-review skips are memoized with a bounded TTL;
+# label/head/updatedAt changes, deferred retries, or TTL=0 re-run the gates.
+held=$(jq -c '.number=45 | .headRefOid="holdsha" | .labels=[{"name":"hold-for-review"}]' <<<"$green")
+CLOCK=30000
+pr_obj=""
+_pmp_record_hold_for_review_verdict owner/repo 45
+if _pmp_negative_verdict_hit owner/repo "$held"; then exit 1; fi # empty pr_obj
+pr_obj="$green"
+_pmp_record_hold_for_review_verdict owner/repo 45
+if _pmp_negative_verdict_hit owner/repo "$held"; then exit 1; fi # mismatched pr_obj number
+pr_obj="$held"
+_pmp_record_hold_for_review_verdict owner/repo bad
+if _pmp_negative_verdict_hit owner/repo "$held"; then exit 1; fi # non-numeric PR
+_pmp_record_hold_for_review_verdict owner/repo 45
+before="$evaluations" test_memo_skips=0
+_pmp_evaluate_pr_with_memo owner/repo "$held" test_ || true
+[[ "$evaluations" -eq "$before" && "$test_memo_skips" -eq 1 ]]
+if _pmp_negative_verdict_hit owner/repo "$(jq -c '._pulseDeferredRetry=true' <<<"$held")"; then exit 1; fi
+for mutation in '.labels=[]' '.labels=[{"name":"bug"}]' '.updatedAt="later"' \
+	'.headRefOid="newsha"' '.isDraft=true' '.reviewDecision="CHANGES_REQUESTED"' \
+	'.statusCheckRollup[0].conclusion="FAILURE"'; do
+	if _pmp_negative_verdict_hit owner/repo "$(jq -c "$mutation" <<<"$held")"; then
+		printf 'FAIL: hold_for_review memo survived mutation: %s\n' "$mutation"
+		exit 1
+	fi
+done
+CLOCK=30899
+_pmp_negative_verdict_hit owner/repo "$held"
+CLOCK=30900
+if _pmp_negative_verdict_hit owner/repo "$held"; then exit 1; fi # default 900s TTL expired
+CLOCK=30119
+AIDEVOPS_MERGE_VERDICT_HOLD_TTL_S=120 _pmp_negative_verdict_hit owner/repo "$held"
+CLOCK=30120
+if AIDEVOPS_MERGE_VERDICT_HOLD_TTL_S=120 _pmp_negative_verdict_hit owner/repo "$held"; then exit 1; fi
+CLOCK=30599
+AIDEVOPS_MERGE_VERDICT_TTL_S=600 AIDEVOPS_MERGE_VERDICT_HOLD_TTL_S=1200 _pmp_negative_verdict_hit owner/repo "$held"
+CLOCK=30600
+if AIDEVOPS_MERGE_VERDICT_TTL_S=600 AIDEVOPS_MERGE_VERDICT_HOLD_TTL_S=1200 _pmp_negative_verdict_hit owner/repo "$held"; then exit 1; fi
+CLOCK=30000
+if AIDEVOPS_MERGE_VERDICT_HOLD_TTL_S=0 _pmp_negative_verdict_hit owner/repo "$held"; then exit 1; fi
+if AIDEVOPS_MERGE_VERDICT_HOLD_TTL_S=invalid _pmp_negative_verdict_hit owner/repo "$held"; then exit 1; fi
+
+# GH#42018: _pm_gate_origin_authority records hold_for_review only when live
+# hold remains in force (not DRY_RUN, not projection-released, not failed stop).
+run_hold_gate_case() {
+	local pr_num="$1" dry="$2" has_auto="$3" stop_ret="$4" proj_ret="$5" expect_hit="$6"
+	(
+		local pr_obj="" _PMP_HUMAN_GATED=0 rc=0
+		pr_obj=$(jq -c --argjson n "$pr_num" '.number=$n' <<<"$held")
+		DRY_RUN="$dry"
+		_feedback_route_close_superseded_closed_issue_hold() { return 1; }
+		_feedback_route_release_projection_hold() { return "$proj_ret"; }
+		_pmrp_route_held_pr() { return 0; }
+		_stop_external_native_auto_merge() { return "$stop_ret"; }
+		gh_pr_view() {
+			if [[ "$has_auto" == 1 ]]; then
+				printf '%s' '{"isDraft":false,"labels":[{"name":"hold-for-review"}],"autoMergeRequest":{"enabledAt":"2026-11-17T00:00:00Z"},"headRefName":"feat/x","body":""}'
+			else
+				printf '%s' '{"isDraft":false,"labels":[{"name":"hold-for-review"}],"autoMergeRequest":null,"headRefName":"feat/x","body":""}'
+			fi
+			return 0
+		}
+		_pm_gate_origin_authority "$pr_num" owner/repo "" contributor 0 write || rc=$?
+		[[ "$rc" -eq 1 && "$_PMP_HUMAN_GATED" -eq 1 ]]
+		if [[ "$expect_hit" == 1 ]]; then
+			_pmp_negative_verdict_hit owner/repo "$pr_obj"
+		elif _pmp_negative_verdict_hit owner/repo "$pr_obj"; then
+			exit 1
+		fi
+	)
+	return $?
+}
+run_hold_gate_case 51 0 0 0 1 1 # unchanged hold records memo
+run_hold_gate_case 52 1 0 0 1 0 # DRY_RUN does not record memo
+run_hold_gate_case 53 0 1 3 1 0 # failed native auto-merge stop does not record memo
+run_hold_gate_case 54 0 1 0 1 1 # cleanly stopped native auto-merge records memo
+run_hold_gate_case 55 0 0 0 0 0 # projection hold just released does not record memo
+
+# GH#42018: Cloudron release-guard negative verdicts are memoized with a
+# bounded TTL and set _PMP_HUMAN_GATED=1; mutations, retries, or TTL=0 bypass.
+cloudron_pr=$(jq -c '.number=46 | .headRefOid="cloudronsha" | .labels=[{"name":"release-approval-required"}]' <<<"$green")
+CLOCK=40000
+_pmp_record_negative_verdict owner/app "$cloudron_pr" cloudron_release_held
+before="$evaluations" test_memo_skips=0
+_pmp_evaluate_pr_with_memo owner/app "$cloudron_pr" test_ || true
+[[ "$evaluations" -eq "$before" && "$test_memo_skips" -eq 1 ]]
+if _pmp_negative_verdict_hit owner/app "$(jq -c '._pulseDeferredRetry=true' <<<"$cloudron_pr")"; then exit 1; fi
+for mutation in '.headRefOid="newsha"' '.updatedAt="later"' '.labels=[]' \
+	'.labels += [{"name":"hold-for-review"}]' '.isDraft=true' \
+	'.reviewDecision="CHANGES_REQUESTED"' '.statusCheckRollup[0].conclusion="FAILURE"'; do
+	if _pmp_negative_verdict_hit owner/app "$(jq -c "$mutation" <<<"$cloudron_pr")"; then
+		printf 'FAIL: cloudron_release_held memo survived mutation: %s\n' "$mutation"
+		exit 1
+	fi
+done
+CLOCK=40899
+_pmp_negative_verdict_hit owner/app "$cloudron_pr"
+CLOCK=40900
+if _pmp_negative_verdict_hit owner/app "$cloudron_pr"; then exit 1; fi # default 900s TTL expired
+CLOCK=40299
+AIDEVOPS_MERGE_VERDICT_CLOUDRON_TTL_S=300 _pmp_negative_verdict_hit owner/app "$cloudron_pr"
+CLOCK=40300
+if AIDEVOPS_MERGE_VERDICT_CLOUDRON_TTL_S=300 _pmp_negative_verdict_hit owner/app "$cloudron_pr"; then exit 1; fi
+CLOCK=40599
+AIDEVOPS_MERGE_VERDICT_TTL_S=600 AIDEVOPS_MERGE_VERDICT_CLOUDRON_TTL_S=1200 _pmp_negative_verdict_hit owner/app "$cloudron_pr"
+CLOCK=40600
+if AIDEVOPS_MERGE_VERDICT_TTL_S=600 AIDEVOPS_MERGE_VERDICT_CLOUDRON_TTL_S=1200 _pmp_negative_verdict_hit owner/app "$cloudron_pr"; then exit 1; fi
+CLOCK=40000
+if AIDEVOPS_MERGE_VERDICT_CLOUDRON_TTL_S=0 _pmp_negative_verdict_hit owner/app "$cloudron_pr"; then exit 1; fi
+if AIDEVOPS_MERGE_VERDICT_CLOUDRON_TTL_S=bad _pmp_negative_verdict_hit owner/app "$cloudron_pr"; then exit 1; fi
+
+run_cloudron_stage_case() {
+	local pr_num="$1" dry="$2" expect_hit="$3"
+	(
+		local repo_slug="owner/app" pr_obj="" timing_prefix="" _PMP_HUMAN_GATED=0 rc=0
+		local pr_number="" pr_state="" pr_mergeable="" pr_review="" pr_author="" pr_title=""
+		local pr_updated_at="" pr_head_ref_oid="" pr_head_ref_name="" pr_base_ref_name="" pr_labels="" pr_is_draft="false"
+		pr_obj=$(jq -c --argjson n "$pr_num" '.number=$n' <<<"$cloudron_pr")
+		DRY_RUN="$dry"
+		_pmp_is_protected_release_pr() { return 1; }
+		manual_release_hold_check() { return 0; }
+		cloudron_release_merge_guard() { return 1; }
+		_pmp_stage_parse_and_validate || rc=$?
+		[[ "$rc" -eq 1 && "$_PMP_HUMAN_GATED" -eq 1 ]]
+		if [[ "$expect_hit" == 1 ]]; then
+			_pmp_negative_verdict_hit "$repo_slug" "$pr_obj"
+		elif _pmp_negative_verdict_hit "$repo_slug" "$pr_obj"; then
+			exit 1
+		fi
+	)
+	return $?
+}
+run_cloudron_stage_case 61 0 1 # records memo and sets _PMP_HUMAN_GATED=1
+run_cloudron_stage_case 62 1 0 # DRY_RUN sets _PMP_HUMAN_GATED=1 without recording memo
+
 # Fail-open GraphQL prefilter: no real GitHub reads in this suite.
 _pmp_apply_merge_api_deadline() { return 0; }
 _gh_with_timeout() {
@@ -238,4 +373,4 @@ many_rows=""
 for ((i=0; i<101; i++)); do many_rows="${many_rows}owner/repo${i}|unused"$'\n'; done
 _pmp_empty_repo_prefilter "$many_rows" >/dev/null
 [[ "$(wc -l <"$TEST_ROOT/queries")" -eq 3 ]]
-printf 'PASS: verdict TTL, invalidation, negative-only safety, ci_routed lease binding, prefilter batching and fallback\n'
+printf 'PASS: verdict TTL, invalidation, negative-only safety, ci_routed, hold_for_review, cloudron_release_held, prefilter batching and fallback\n'
