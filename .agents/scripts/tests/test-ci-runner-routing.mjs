@@ -11,7 +11,8 @@ const selectors = [...workflow.matchAll(/^    runs-on: (.+)$/gm)].map((match) =>
 
 test('Code Quality stays hosted regardless of event or CI_RUNNER configuration', () => {
   // GH#38925: Framework Validation runs as four shards plus its aggregator.
-  assert.equal(selectors.length, 17);
+  // GH#41943: Complexity Analysis runs as static + worker-lifecycle shards plus its aggregator.
+  assert.equal(selectors.length, 19);
   for (const selector of selectors) {
     assert.ok(['ubuntu-latest', 'ubuntu-22.04', '${{ matrix.os }}'].includes(selector), selector);
   }

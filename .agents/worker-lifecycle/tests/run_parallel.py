@@ -19,6 +19,22 @@ TESTS_DIR = Path(__file__).resolve().parent
 PACKAGE_ROOT = TESTS_DIR.parent
 RAN_RE = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
 DEFAULT_CHUNK_SIZE = 4
+# Modules whose per-test cost exceeds their source byte size (for example,
+# spawning multiple Bash/sandbox or Git-archive subprocesses). Ordering them
+# ahead of file-size sorting prevents a slow tail chunk and keeps round-robin
+# shards balanced across CI runners.
+HEAVY_MODULE_PRIORITY: dict[str, int] = {
+    "tests.test_launcher_paths": 0,
+    "tests.test_retirement": 1,
+    "tests.test_legacy_cleanup": 2,
+    "tests.test_preservation": 3,
+    "tests.test_foreign_retirement": 4,
+    "tests.test_local_archive_verification": 5,
+    "tests.test_admission_recovery": 6,
+}
+MODULE_CHUNK_SIZE_OVERRIDES: dict[str, int] = {
+    "tests.test_launcher_paths": 2,
+}
 
 
 @dataclass(frozen=True)
@@ -86,20 +102,55 @@ def discover_chunks(
     sizes = _module_size_order(tests_dir)
     ordered_modules = sorted(
         grouped.keys(),
-        key=lambda mod: (-sizes.get(mod, 0), -len(grouped[mod]), mod),
+        key=lambda mod: (
+            HEAVY_MODULE_PRIORITY.get(mod, len(HEAVY_MODULE_PRIORITY)),
+            -sizes.get(mod, 0),
+            -len(grouped[mod]),
+            mod,
+        ),
     )
-    step = max(1, chunk_size)
+    default_step = max(1, chunk_size)
     chunks: list[TestChunk] = []
     total_tests = 0
     for mod in ordered_modules:
         ids = sorted(grouped[mod])
         total_tests += len(ids)
+        override = MODULE_CHUNK_SIZE_OVERRIDES.get(mod)
+        step = min(default_step, override) if override is not None else default_step
         slices = [ids[i : i + step] for i in range(0, len(ids), step)]
         part_count = len(slices)
         for index, part in enumerate(slices, start=1):
             label = f"{mod}[{index}/{part_count}]" if part_count > 1 else mod
             chunks.append(TestChunk(label=label, test_ids=tuple(part)))
     return chunks, total_tests
+
+
+def parse_shard(spec: str | None) -> tuple[int, int]:
+    """Parse an optional 1-based INDEX/TOTAL shard specification (fail-closed)."""
+    if spec is None:
+        return 1, 1
+    parts = spec.split("/")
+    if len(parts) != 2 or not all(part.isdigit() for part in parts):
+        raise ValueError(f"invalid --shard specification {spec!r}; expected INDEX/TOTAL")
+    shard_index, shard_total = int(parts[0]), int(parts[1])
+    if shard_total < 1 or shard_index < 1 or shard_index > shard_total:
+        raise ValueError(
+            f"out-of-range --shard {spec!r}; expected 1 <= INDEX <= TOTAL"
+        )
+    return shard_index, shard_total
+
+
+def select_shard_chunks(
+    chunks: list[TestChunk], shard_index: int, shard_total: int
+) -> tuple[list[TestChunk], int]:
+    """Select one round-robin shard from LPT-ordered chunks."""
+    if shard_total < 1 or shard_index < 1 or shard_index > shard_total:
+        raise ValueError(
+            f"out-of-range shard {shard_index}/{shard_total}; expected 1 <= INDEX <= TOTAL"
+        )
+    selected = chunks[shard_index - 1 :: shard_total]
+    expected_tests = sum(len(chunk.test_ids) for chunk in selected)
+    return selected, expected_tests
 
 
 def _worker_env(package_root: Path) -> dict[str, str]:
@@ -163,20 +214,29 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_CHUNK_SIZE,
         help="Maximum test methods per worker chunk.",
     )
+    parser.add_argument(
+        "--shard",
+        default=None,
+        help="Optional 1-based shard selection (INDEX/TOTAL) using round-robin LPT.",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
-        chunks, expected_total = discover_chunks(
+        shard_index, shard_total = parse_shard(args.shard)
+        all_chunks, discovered_total = discover_chunks(
             TESTS_DIR, PACKAGE_ROOT, chunk_size=args.chunk_size
         )
-    except RuntimeError as exc:
+        chunks, expected_total = select_shard_chunks(
+            all_chunks, shard_index, shard_total
+        )
+    except (RuntimeError, ValueError) as exc:
         print(f"FAIL {exc}", file=sys.stderr)
         return 1
     if not chunks or expected_total <= 0:
-        print("FAIL no worker-lifecycle tests discovered", file=sys.stderr)
+        print("FAIL no worker-lifecycle tests discovered for shard", file=sys.stderr)
         return 1
 
     workers = max(1, min(args.workers, len(chunks)))
@@ -193,9 +253,14 @@ def main(argv: list[str] | None = None) -> int:
     failures = [item for item in results if not item.ok]
     elapsed = time.monotonic() - started
     count_mismatch = total_tests != expected_total
+    shard_note = (
+        f", shard={shard_index}/{shard_total} of {discovered_total}"
+        if shard_total > 1
+        else ""
+    )
     print(
         f"Ran {total_tests}/{expected_total} tests across {len(results)} chunks "
-        f"in {elapsed:.2f}s (workers={workers})",
+        f"in {elapsed:.2f}s (workers={workers}{shard_note})",
         flush=True,
     )
     if count_mismatch:

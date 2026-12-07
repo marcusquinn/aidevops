@@ -15,7 +15,10 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from worker_lifecycle import interrupted_removal, pull_requests, retirement
+from worker_lifecycle import (
+    cleanup_failure, interrupted_removal, pull_requests, preservation, retirement,
+)
+
 from worker_lifecycle.admission import AdmissionClosed, AdmissionRegistry
 from worker_lifecycle.cleanup import cleanup_pass, cleanup_worktree
 from worker_lifecycle.never_owned import reclaim_unowned, retire_enrolled_only
@@ -24,7 +27,7 @@ from worker_lifecycle.cleanup_plan import (
     enrolled_only_event_id, never_owned_authorized, prepare_cleanup,
 )
 from worker_lifecycle.creation import WorktreeSpec, create_worktree
-from worker_lifecycle.enrollment import MARKER, GenerationEnrollment
+from worker_lifecycle.enrollment import MARKER, GenerationEnrollment, _git_directory
 from worker_lifecycle.preservation import _helper
 from worker_lifecycle.reclaim import unowned
 from worker_lifecycle.reclaim.unowned import (
@@ -237,14 +240,100 @@ class RetirementContract(unittest.TestCase):
             os.chdir(previous)
 
     def test_git_lock_blocks_retirement_until_unlocked(self):
+        """GH#41931: an operator lock is a named hold, not a bare helper failure."""
         self.create()
         self.git("worktree", "lock", str(self.target))
-        with self.assertRaises(subprocess.CalledProcessError) as caught:
+        with self.assertRaises(ValueError) as caught:
             self.retire()
-        self.assertEqual(refusal_code(caught.exception, "cleanup-worktree"), "worktree-locked")
+        self.assertEqual(str(caught.exception), "git-worktree-locked")
+        self.assertEqual(refusal_code(caught.exception, "cleanup-worktree"),
+                         "git-worktree-locked")
         self.assertEqual((self.target / "work.txt").read_text(), "unfinished result")
         self.git("worktree", "unlock", str(self.target))
         self.assertEqual(self.retire()["status"], "retired")
+
+    def backdate_git_state(self, path, seconds=None):
+        """Age a Git administration entry past the abandoned-state window."""
+        stamp = time.time() - (seconds or 2 * preservation.STALE_GIT_STATE_SECONDS)
+        os.utime(path, (stamp, stamp))
+
+    def test_stale_index_lock_is_recovered_and_retired_in_one_pass(self):
+        """Acceptance: a stale zero-byte index lock retires in one pass."""
+        self.create()
+        admin = _git_directory(self.target)
+        (admin / "index.lock").write_bytes(b"")
+        self.backdate_git_state(admin / "index.lock")
+        self.assertEqual(self.retire()["status"], "retired")
+        self.assertFalse(self.target.exists())
+        self.assertFalse((admin / "index.lock").exists())
+
+    def test_index_lock_holds_unless_stale_and_empty(self):
+        """Acceptance: a fresh or non-empty index lock still holds."""
+        self.create()
+        admin = _git_directory(self.target)
+        lock = admin / "index.lock"
+        for name, content, stale in (("fresh", b"", False),
+                                     ("non-empty", b"index bytes", True)):
+            with self.subTest(lock=name):
+                lock.write_bytes(content)
+                if stale:
+                    self.backdate_git_state(lock)
+                with self.assertRaises(ValueError) as caught:
+                    self.retire()
+                self.assertEqual(str(caught.exception), "git_admin:index_locked")
+                self.assertTrue(lock.exists())
+        self.assertEqual((self.target / "work.txt").read_text(), "unfinished result")
+
+    def test_stale_interrupted_worktree_add_lock_is_recovered(self):
+        """Acceptance: `locked` naming initializing retires like a stale lock."""
+        self.create()
+        locked = _git_directory(self.target) / "locked"
+        locked.write_bytes(b"initializing\n")
+        self.backdate_git_state(locked)
+        self.assertEqual(self.retire()["status"], "retired")
+        self.assertFalse(self.target.exists())
+
+    def test_fresh_interrupted_worktree_add_lock_still_holds(self):
+        """Acceptance: a fresh initializing lock is not forced."""
+        self.create()
+        locked = _git_directory(self.target) / "locked"
+        locked.write_bytes(b"initializing\n")
+        with self.assertRaises(ValueError) as caught:
+            self.retire()
+        self.assertEqual(str(caught.exception), "git-worktree-locked")
+        self.assertTrue(locked.exists())
+        self.assertEqual((self.target / "work.txt").read_text(), "unfinished result")
+
+    def test_abandoned_rebase_is_held_with_named_reason(self):
+        """Acceptance: an abandoned rebase is a reported hold, not a failure."""
+        self.create()
+        (_git_directory(self.target) / "rebase-merge").mkdir()
+        report = cleanup_pass(self.store, self.cleanup_config(), self.output)
+        self.assertEqual((report["retired"], report["held"], report["failed"]),
+                         (0, 1, 0), report)
+        result = report["results"][0]
+        self.assertEqual(result["status"], "held")
+        self.assertEqual(result["reason"], "git_admin:unfinished_operation")
+        self.assertTrue(self.target.exists())
+
+    def test_snapshot_refusal_reports_only_the_admin_class(self):
+        """GH#41931: snapshot failures name the class, never argv or free text."""
+        command = [sys.executable, "-E", "-s", "-B",
+                   str(self.root / "worktree_archive_snapshot.py"),
+                   "--git-only", str(self.target)]
+        refused = subprocess.CalledProcessError(
+            1, command, stderr=b"archive-snapshot: git_admin:index_locked:index.lock\n",
+        )
+        details = cleanup_failure.failure_details(refused)
+        self.assertEqual(details["reason"], "git_admin:index_locked")
+        self.assertEqual(details["operation"], "archive-snapshot")
+        self.assertNotIn(str(self.target), json.dumps(details))
+        leaked = subprocess.CalledProcessError(
+            1, command,
+            stderr=b"archive-snapshot: unmerged index cannot be represented by two patches\n",
+        )
+        self.assertEqual(cleanup_failure.failure_details(leaked)["reason"],
+                         "CalledProcessError")
 
     def test_unlocked_substring_is_not_a_worktree_lock(self):
         error = subprocess.CalledProcessError(
