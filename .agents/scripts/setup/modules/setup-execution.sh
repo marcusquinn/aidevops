@@ -509,7 +509,6 @@ _setup_run_non_interactive() {
 	if [[ -n "$_pid_symlinks" ]]; then
 		_setup_wait_child_pid "$_pid_symlinks" || print_warning "Skill symlink creation encountered issues (non-critical)"
 	fi
-	_setup_wait_child_pid "$_pid_scan" || print_warning "Skill security scan encountered issues (non-critical)"
 
 	_time_step "inject_agents_reference" inject_agents_reference
 	# Use the bounded wrapper so a slow file-system traversal across many agent
@@ -555,6 +554,8 @@ _setup_run_non_interactive() {
 	# Provision cases planes for repos where cases != "off" (idempotent).
 	_time_step "setup_cases_planes" setup_cases_planes
 	_time_step "setup_gui_desktop_app_opt_in" _setup_offer_gui_desktop_app
+	# Reap background skill scan after remaining stages so cache-miss scans overlap them.
+	_setup_wait_child_pid "$_pid_scan" || print_warning "Skill security scan encountered issues (non-critical)"
 	return 0
 }
 

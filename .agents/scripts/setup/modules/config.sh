@@ -188,6 +188,21 @@ setup_safety_hooks() {
 	return 0
 }
 
+_config_precompute_runtime_source_hash() {
+	local generator_script="$1"
+	if [[ -n "${AIDEVOPS_RUNTIME_SOURCE_HASH:-}" && "${AIDEVOPS_RUNTIME_SOURCE_HASH}" != no-cache-* ]]; then
+		printf '%s\n' "$AIDEVOPS_RUNTIME_SOURCE_HASH"
+		return 0
+	fi
+	[[ -f "$generator_script" ]] || return 1
+	(
+		# shellcheck source=/dev/null
+		source "$generator_script" >/dev/null 2>&1 || exit 1
+		compute_runtime_source_hash
+	) 2>/dev/null || true
+	return 0
+}
+
 # Unified runtime config update (t1665.4)
 # Generates config for all installed runtimes in a single pass.
 # Called by setup.sh as an alternative to separate update_opencode_config + update_claude_config.
@@ -221,10 +236,13 @@ update_runtime_configs() {
 		print_info "Claude Code config management disabled via config"
 	fi
 
+	local precomputed_hash=""
+	precomputed_hash=$(_config_precompute_runtime_source_hash "$generator_script")
+
 	# Generate for each enabled runtime
 	local runtime
 	for runtime in "${runtimes_to_generate[@]}"; do
-		_run_generator "$generator_script" \
+		AIDEVOPS_RUNTIME_SOURCE_HASH="$precomputed_hash" _run_generator "$generator_script" \
 			"Generating configuration for $runtime..." \
 			"$runtime configuration updated" \
 			"$runtime configuration encountered issues" \
@@ -430,6 +448,44 @@ PYEOF
 	return 0
 }
 
+_deploy_commands_parallel() {
+	local generator_script="$1"
+	local source_hash="$2"
+	shift 2
+	local -a runtimes=("$@")
+	local tmpdir=""
+	tmpdir=$(mktemp -d) || return 1
+
+	local -a pids=()
+	local idx=0 rt=""
+	for rt in "${runtimes[@]}"; do
+		AIDEVOPS_RUNTIME_SOURCE_HASH="$source_hash" bash "$generator_script" commands --runtime "$rt" \
+			</dev/null >"${tmpdir}/${idx}.log" 2>&1 &
+		pids+=("$!")
+		idx=$((idx + 1))
+	done
+
+	local deployed=0 failed=0 rc=0 display_name=""
+	for idx in "${!runtimes[@]}"; do
+		rt="${runtimes[$idx]}"
+		rc=0
+		wait "${pids[$idx]}" || rc=$?
+		[[ -s "${tmpdir}/${idx}.log" ]] && cat "${tmpdir}/${idx}.log"
+		if [[ "$rc" -eq 0 ]]; then
+			deployed=$((deployed + 1))
+		else
+			display_name=$(rt_display_name "$rt" 2>/dev/null || echo "$rt")
+			print_warning "Failed to deploy commands for $display_name"
+			failed=$((failed + 1))
+		fi
+	done
+	rm -rf "$tmpdir"
+
+	_DEPLOY_CMDS_DEPLOYED="$deployed"
+	_DEPLOY_CMDS_FAILED="$failed"
+	return 0
+}
+
 # Deploy slash commands to every installed runtime that supports them.
 #
 # Background: update_opencode_config and update_claude_config already invoke
@@ -465,22 +521,16 @@ deploy_commands_to_all_runtimes() {
 
 	local runtime_id cmd_dir feature_flag display_name
 	local deployed_count=0 skipped_count=0 failed_count=0
+	local -a target_runtimes=()
 
 	while IFS= read -r runtime_id; do
-		# OpenCode and Claude Code are already handled by their dedicated
-		# update_*_config functions above — skip to avoid double-deploy
-		# and keep the log output clean.
 		case "$runtime_id" in
 		opencode | claude-code) continue ;;
 		esac
 
-		# Skip runtimes with no command directory in the registry (repo-only
-		# clients like Windsurf/Amp, and clients without native slash command
-		# support like Kilo/Aider).
 		cmd_dir=$(rt_command_dir "$runtime_id" 2>/dev/null || echo "")
 		[[ -z "$cmd_dir" ]] && continue
 
-		# Honour the rt_feature_commands flag.
 		feature_flag=$(rt_feature_commands "$runtime_id" 2>/dev/null || echo "yes")
 		if [[ "$feature_flag" != "yes" ]]; then
 			display_name=$(rt_display_name "$runtime_id" 2>/dev/null || echo "$runtime_id")
@@ -488,19 +538,31 @@ deploy_commands_to_all_runtimes() {
 			skipped_count=$((skipped_count + 1))
 			continue
 		fi
-
-		# Invoke the unified generator — it prints its own success/failure.
-		# Redirect stdin from /dev/null so the generator cannot accidentally
-		# read from the `while read` loop's process-substitution pipe and
-		# steal the remaining runtime IDs — a classic bash pitfall.
-		if bash "$generator_script" commands --runtime "$runtime_id" </dev/null; then
-			deployed_count=$((deployed_count + 1))
-		else
-			display_name=$(rt_display_name "$runtime_id" 2>/dev/null || echo "$runtime_id")
-			print_warning "Failed to deploy commands for $display_name"
-			failed_count=$((failed_count + 1))
-		fi
+		target_runtimes+=("$runtime_id")
 	done < <(rt_detect_installed 2>/dev/null)
+
+	if [[ ${#target_runtimes[@]} -gt 0 ]]; then
+		local source_hash=""
+		source_hash=$(_config_precompute_runtime_source_hash "$generator_script")
+		if [[ "${AIDEVOPS_DEPLOY_COMMANDS_SERIAL:-0}" == "1" || ${#target_runtimes[@]} -eq 1 ]]; then
+			for runtime_id in "${target_runtimes[@]}"; do
+				if AIDEVOPS_RUNTIME_SOURCE_HASH="$source_hash" bash "$generator_script" commands --runtime "$runtime_id" </dev/null; then
+					deployed_count=$((deployed_count + 1))
+				else
+					display_name=$(rt_display_name "$runtime_id" 2>/dev/null || echo "$runtime_id")
+					print_warning "Failed to deploy commands for $display_name"
+					failed_count=$((failed_count + 1))
+				fi
+			done
+		else
+			_DEPLOY_CMDS_DEPLOYED=0
+			_DEPLOY_CMDS_FAILED=0
+			_deploy_commands_parallel "$generator_script" "$source_hash" "${target_runtimes[@]}" || return 1
+			deployed_count="$_DEPLOY_CMDS_DEPLOYED"
+			failed_count="$_DEPLOY_CMDS_FAILED"
+		fi
+	fi
+
 	if [[ "$failed_count" -gt 0 ]]; then
 		print_warning "Runtime command reconciliation failed for $failed_count runtime(s)"
 		return 1
