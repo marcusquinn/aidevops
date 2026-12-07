@@ -293,6 +293,7 @@ run_cmd_run_orchestration_tests() {
 	test_cmd_run_attempt_loop_preserves_attempt_exit
 	test_deleted_launch_cwd_recovers_to_work_dir
 	test_detached_worker_log_uses_managed_root
+	run_worker_tool_concurrency_tests
 	return 0
 }
 

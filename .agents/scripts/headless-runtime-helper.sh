@@ -1135,6 +1135,9 @@ cmd_run() {
 		local AIDEVOPS_HEADLESS
 		AIDEVOPS_HEADLESS="$_worker_headless_marker"
 		export AIDEVOPS_HEADLESS
+		# GH#41835: bounded, overridable child test/build concurrency defaults;
+		# build_sandbox_passthrough_csv passes these exact names to workers.
+		_headless_configure_worker_tool_concurrency "$role"
 	fi
 	_prepare_cmd_run_worker_identity || return $?
 	local selected_model=""

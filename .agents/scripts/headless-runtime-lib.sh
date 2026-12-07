@@ -979,6 +979,101 @@ cleanup_headless_git_auth() {
 	return 0
 }
 
+#######################################
+# GH#41835: resolve the per-worker child tool concurrency cap.
+# AIDEVOPS_WORKER_TOOL_CONCURRENCY is a non-negative integer (default 2);
+# 0 disables default injection. Invalid values fall back to the default so a
+# typo never fails a worker launch.
+# Outputs: the cap on stdout. Returns: 0 always.
+#######################################
+_headless_worker_tool_concurrency_cap() {
+	local raw="${AIDEVOPS_WORKER_TOOL_CONCURRENCY:-2}"
+	if [[ "$raw" =~ ^[0-9]{1,4}$ ]]; then
+		printf '%s' "$((10#$raw))"
+	else
+		printf '%s' "2"
+	fi
+	return 0
+}
+
+#######################################
+# GH#41835: bound child test/build fan-out for trusted headless workers.
+# Vitest, Turborepo and Rayon default to one process or thread per core, so a
+# single worker running a test suite can saturate a many-core host. Export
+# tool-recognized caps only when unset, so caller env and explicit CLI flags
+# (vitest --maxWorkers, turbo --concurrency) still win. This bounds fan-out
+# without lowering scheduling priority (#38455 keeps workers at normal QoS).
+# Triage, model-replay and private workloads never receive these values.
+# Arguments: $1=runtime role. Returns: 0 always.
+#######################################
+_headless_configure_worker_tool_concurrency() {
+	local role="${1:-}"
+	[[ "$role" == "${HEADLESS_ROLE_WORKER:-worker}" ]] || return 0
+	if declare -F _headless_private_workload_enabled >/dev/null 2>&1 &&
+		_headless_private_workload_enabled; then
+		return 0
+	fi
+	local cap=""
+	cap="$(_headless_worker_tool_concurrency_cap)"
+	[[ "$cap" -gt 0 ]] || return 0
+	[[ -n "${VITEST_MAX_WORKERS+x}" ]] || export VITEST_MAX_WORKERS="$cap"
+	[[ -n "${TURBO_CONCURRENCY+x}" ]] || export TURBO_CONCURRENCY="$cap"
+	[[ -n "${RAYON_NUM_THREADS+x}" ]] || export RAYON_NUM_THREADS="$cap"
+	# libuv's I/O pool is not CPU fan-out; pin its documented default of 4.
+	[[ -n "${UV_THREADPOOL_SIZE+x}" ]] || export UV_THREADPOOL_SIZE=4
+	return 0
+}
+
+#######################################
+# Decide whether one ambient env name may cross the sandbox boundary for a
+# trusted (non-triage, non-replay, non-private) run.
+# Arguments: $1=env name, $2=selected provider (may be empty).
+# Returns: 0 to pass the name through, 1 to drop it.
+#######################################
+_headless_trusted_sandbox_env_allowed() {
+	local name="$1"
+	local provider="${2:-}"
+	case "$name" in
+	# Session-bound OpenCode env makes isolated canary/worker runs attach to
+	# the parent TUI session and fail with "Session not found" (GH#23065).
+	AIDEVOPS_OPENCODE_SESSION_ID | OPENCODE_SESSION_ID | OPENCODE_PID | OPENCODE_RUN_ID | OPENCODE_PROCESS_ROLE | OPENCODE | OPENCODE_SERVER_PASSWORD) return 1 ;;
+	OPENAI_* | ANTHROPIC_* | GOOGLE_* | CLAUDE_*)
+		if [[ -n "$provider" ]] && ! _headless_provider_env_allowed "$provider" "$name"; then
+			return 1
+		fi
+		;;
+	# Permission and blocker tooling needs this bounded worker identity set.
+	# Keep it explicit: arbitrary WORKER_* values may carry unrelated runtime
+	# configuration and must not cross the clean sandbox boundary.
+	WORKER_ISSUE_NUMBER | WORKER_REPO_SLUG | DISPATCH_REPO_SLUG | WORKER_SESSION_KEY | WORKER_WORKTREE_PATH | WORKER_GITHUB_LOGIN) ;;
+	# Only the normalized signing-specific process config may cross the
+	# sandbox boundary; arbitrary ambient GIT_CONFIG_* remains excluded.
+	GIT_CONFIG_COUNT | GIT_CONFIG_KEY_0 | GIT_CONFIG_VALUE_0 | GIT_CONFIG_KEY_1 | GIT_CONFIG_VALUE_1 | GIT_CONFIG_KEY_2 | GIT_CONFIG_VALUE_2)
+		_headless_signing_sandbox_env_is_normalized || return 1
+		;;
+	GIT_ASKPASS | GIT_TERMINAL_PROMPT | GIT_AUTHOR_NAME | GIT_AUTHOR_EMAIL | GIT_COMMITTER_NAME | GIT_COMMITTER_EMAIL)
+		_headless_git_auth_sandbox_env_is_normalized || return 1
+		;;
+	# OTEL_* is passed through so headless workers under the sandbox
+	# can export OTLP traces when OTEL_EXPORTER_OTLP_ENDPOINT is set.
+	# Without this, opencode never initialises its OTLP exporter and
+	# all aidevops.* plugin span enrichment is silently dropped (t2186).
+	AIDEVOPS_* | PULSE_* | GH_* | GITHUB_* | OPENCODE_* | XDG_* | OTEL_* | REAL_HOME | TMPDIR | TMP | TEMP | RTK_* | VERIFY_*) ;;
+	# GH#38587: user uv tool/Python dirs exported for trusted workers;
+	# triage and private workloads never reach this helper or receive them.
+	UV_TOOL_DIR | UV_TOOL_BIN_DIR | UV_PYTHON_INSTALL_DIR | UV_PYTHON_BIN_DIR) ;;
+	# GH#40566: host npm global config (NixOS /etc/npmrc) and rootless
+	# Docker socket, both non-secret paths, for trusted workers only. Keep
+	# exact names: NPM_CONFIG_* can carry credentials (NPM_CONFIG__AUTH),
+	# and nvm rejects NPM_CONFIG_PREFIX outside NVM_DIR.
+	NPM_CONFIG_GLOBALCONFIG | DOCKER_HOST) ;;
+	# GH#41835: non-secret child tool concurrency caps, exact names only.
+	VITEST_MAX_WORKERS | TURBO_CONCURRENCY | RAYON_NUM_THREADS | UV_THREADPOOL_SIZE) ;;
+	*) return 1 ;;
+	esac
+	return 0
+}
+
 build_sandbox_passthrough_csv() {
 	local provider="${1:-}"
 	local role="${2:-worker}"
@@ -1015,42 +1110,7 @@ build_sandbox_passthrough_csv() {
 			esac
 			continue
 		fi
-		case "$name" in
-		# Session-bound OpenCode env makes isolated canary/worker runs attach to
-		# the parent TUI session and fail with "Session not found" (GH#23065).
-		AIDEVOPS_OPENCODE_SESSION_ID | OPENCODE_SESSION_ID | OPENCODE_PID | OPENCODE_RUN_ID | OPENCODE_PROCESS_ROLE | OPENCODE | OPENCODE_SERVER_PASSWORD) continue ;;
-		OPENAI_* | ANTHROPIC_* | GOOGLE_* | CLAUDE_*)
-			if [[ -n "$provider" ]] && ! _headless_provider_env_allowed "$provider" "$name"; then
-				continue
-			fi
-			;;
-		# Permission and blocker tooling needs this bounded worker identity set.
-		# Keep it explicit: arbitrary WORKER_* values may carry unrelated runtime
-		# configuration and must not cross the clean sandbox boundary.
-		WORKER_ISSUE_NUMBER | WORKER_REPO_SLUG | DISPATCH_REPO_SLUG | WORKER_SESSION_KEY | WORKER_WORKTREE_PATH | WORKER_GITHUB_LOGIN) ;;
-		# Only the normalized signing-specific process config may cross the
-		# sandbox boundary; arbitrary ambient GIT_CONFIG_* remains excluded.
-		GIT_CONFIG_COUNT | GIT_CONFIG_KEY_0 | GIT_CONFIG_VALUE_0 | GIT_CONFIG_KEY_1 | GIT_CONFIG_VALUE_1 | GIT_CONFIG_KEY_2 | GIT_CONFIG_VALUE_2)
-			_headless_signing_sandbox_env_is_normalized || continue
-			;;
-		GIT_ASKPASS | GIT_TERMINAL_PROMPT | GIT_AUTHOR_NAME | GIT_AUTHOR_EMAIL | GIT_COMMITTER_NAME | GIT_COMMITTER_EMAIL)
-			_headless_git_auth_sandbox_env_is_normalized || continue
-			;;
-		# OTEL_* is passed through so headless workers under the sandbox
-		# can export OTLP traces when OTEL_EXPORTER_OTLP_ENDPOINT is set.
-		# Without this, opencode never initialises its OTLP exporter and
-		# all aidevops.* plugin span enrichment is silently dropped (t2186).
-		AIDEVOPS_* | PULSE_* | GH_* | GITHUB_* | OPENCODE_* | XDG_* | OTEL_* | REAL_HOME | TMPDIR | TMP | TEMP | RTK_* | VERIFY_*) ;;
-		# GH#38587: user uv tool/Python dirs exported for trusted workers;
-		# triage and private workloads return above and never receive them.
-		UV_TOOL_DIR | UV_TOOL_BIN_DIR | UV_PYTHON_INSTALL_DIR | UV_PYTHON_BIN_DIR) ;;
-		# GH#40566: host npm global config (NixOS /etc/npmrc) and rootless
-		# Docker socket, both non-secret paths, for trusted workers only. Keep
-		# exact names: NPM_CONFIG_* can carry credentials (NPM_CONFIG__AUTH),
-		# and nvm rejects NPM_CONFIG_PREFIX outside NVM_DIR.
-		NPM_CONFIG_GLOBALCONFIG | DOCKER_HOST) ;;
-		*) continue ;;
-		esac
+		_headless_trusted_sandbox_env_allowed "$name" "$provider" || continue
 		if [[ "$seen_names" == *" ${name} "* ]]; then
 			continue
 		fi
