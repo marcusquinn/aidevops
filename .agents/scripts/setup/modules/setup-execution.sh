@@ -447,6 +447,18 @@ _setup_run_noninteractive_optional_tools() {
 	return 0
 }
 
+# Per-runtime config reconciliation for the non-interactive path. Extracted so
+# the parent stays below the function-complexity gate as runtimes are added.
+_setup_run_noninteractive_runtime_configs() {
+	_time_step "update_opencode_config" _setup_run_noncritical_stage_bounded "OpenCode config update" "${AIDEVOPS_UPDATE_OPENCODE_CONFIG_TIMEOUT:-60}" update_opencode_config
+	_time_step "update_claude_config" update_claude_config
+	_time_step "update_codex_config" update_codex_config_noncritical
+	_time_step "update_antigravity_config" update_antigravity_config_noncritical
+	_time_step "update_cursor_config" update_cursor_config
+	_time_step "disable_ondemand_mcps" disable_ondemand_mcps
+	return 0
+}
+
 _setup_run_non_interactive() {
 	print_info "Non-interactive mode: deploying agents and running safe migrations only"
 
@@ -503,11 +515,7 @@ _setup_run_non_interactive() {
 	# files does not consume the remaining postflight budget and trip the outer
 	# timeout (GH#22087). AIDEVOPS_DEPLOY_RUNTIMES_TIMEOUT controls the deadline.
 	_time_step "deploy_agents_to_runtimes" _deploy_agents_to_runtimes_bounded || true
-	_time_step "update_opencode_config" _setup_run_noncritical_stage_bounded "OpenCode config update" "${AIDEVOPS_UPDATE_OPENCODE_CONFIG_TIMEOUT:-60}" update_opencode_config
-	_time_step "update_claude_config" update_claude_config
-	_time_step "update_codex_config" update_codex_config_noncritical
-	_time_step "update_cursor_config" update_cursor_config
-	_time_step "disable_ondemand_mcps" disable_ondemand_mcps
+	_setup_run_noninteractive_runtime_configs
 	_setup_run_noninteractive_optional_tools
 	# Scaffold personal routines repo if not already present (idempotent).
 	# Creates local git repo + private GitHub remote for personal repo only.
@@ -589,6 +597,27 @@ _setup_run_interactive_silent_migrations() {
 	cleanup_legacy_agents_md_templates
 	# Prompts (default No) only when a dispatch repo's JS install approval is stale.
 	review_js_dependency_policies
+	return 0
+}
+
+# Per-runtime config prompts for the interactive path, in dependency order.
+# Extracted so the parent stays below the function-complexity gate.
+_setup_run_interactive_runtime_configs() {
+	# Run AFTER CLI installs so config dirs may exist for agent config
+	confirm_step "Update OpenCode configuration" && update_opencode_config
+	# Run AFTER OpenCode config so Claude Code gets equivalent setup
+	confirm_step "Update Claude Code configuration (slash commands, MCPs, settings)" && update_claude_config
+	# Run AFTER Claude Code config so Codex/Cursor get equivalent setup
+	confirm_step "Update Codex configuration (MCPs, instructions)" && update_codex_config_noncritical
+	confirm_step "Update Antigravity configuration (plugin, hooks, agents, MCPs)" && update_antigravity_config_noncritical
+	confirm_step "Update Cursor configuration (MCPs)" && update_cursor_config
+	# Deploy slash commands to the other installed runtimes (Codex, Cursor,
+	# Droid, Gemini CLI, Continue, Kiro, Kimi, Qwen) via the unified generator.
+	# OpenCode and Claude Code are already handled by their update_*_config
+	# functions above. Closes GH#18106 / t15474.
+	confirm_step "Deploy slash commands to remaining runtimes" && deploy_commands_to_all_runtimes
+	# Run AFTER all MCP setup functions to ensure disabled state persists
+	confirm_step "Disable on-demand MCPs globally" && disable_ondemand_mcps
 	return 0
 }
 
@@ -677,20 +706,7 @@ _setup_run_interactive() {
 	confirm_step "Inject agents reference into AI configs" && inject_agents_reference
 	_setup_run_interactive_runtime_tools
 	_setup_offer_gui_desktop_app
-	# Run AFTER CLI installs so config dirs may exist for agent config
-	confirm_step "Update OpenCode configuration" && update_opencode_config
-	# Run AFTER OpenCode config so Claude Code gets equivalent setup
-	confirm_step "Update Claude Code configuration (slash commands, MCPs, settings)" && update_claude_config
-	# Run AFTER Claude Code config so Codex/Cursor get equivalent setup
-	confirm_step "Update Codex configuration (MCPs, instructions)" && update_codex_config_noncritical
-	confirm_step "Update Cursor configuration (MCPs)" && update_cursor_config
-	# Deploy slash commands to the other installed runtimes (Codex, Cursor,
-	# Droid, Gemini CLI, Continue, Kiro, Kimi, Qwen) via the unified generator.
-	# OpenCode and Claude Code are already handled by their update_*_config
-	# functions above. Closes GH#18106 / t15474.
-	confirm_step "Deploy slash commands to remaining runtimes" && deploy_commands_to_all_runtimes
-	# Run AFTER all MCP setup functions to ensure disabled state persists
-	confirm_step "Disable on-demand MCPs globally" && disable_ondemand_mcps
+	_setup_run_interactive_runtime_configs
 	return 0
 }
 

@@ -506,6 +506,8 @@ runtime_config_changes_detected() {
 			.agents/scripts/runtime-registry.sh | \
 			.agents/scripts/codex-setup.py | \
 			.agents/scripts/codex-mcp-config.py | \
+			.agents/scripts/antigravity-setup.py | \
+			.agents/templates/antigravity-plugin/* | \
 			.agents/scripts/mcp-config-adapter.sh | \
 			.agents/scripts/prompt-injection-adapter.sh | \
 			.agents/scripts/lib/agent_config.py) return 0 ;;

@@ -202,6 +202,7 @@ update_runtime_configs() {
 		update_opencode_config
 		update_claude_config
 		update_codex_config || return $?
+		update_antigravity_config_noncritical
 		return 0
 	fi
 
@@ -232,6 +233,39 @@ update_runtime_configs() {
 
 	# The incremental ai-session update uses this path too.
 	update_codex_config || return $?
+	update_antigravity_config_noncritical
+	return 0
+}
+
+# True when Antigravity (App, `agy` CLI or IDE) is present on this host.
+_antigravity_detected() {
+	local candidate
+	command -v agy >/dev/null 2>&1 && return 0
+	for candidate in "$HOME/.gemini/antigravity" "$HOME/.gemini/antigravity-cli" \
+		"$HOME/.gemini/antigravity-ide" "$HOME/.gemini/config"; do
+		[[ -d "$candidate" ]] && return 0
+	done
+	return 1
+}
+
+# Deploy the native aidevops Antigravity plugin (rules, hooks, agents), the
+# shared workflow skills and disabled-by-default MCP entries. Clean no-op when
+# Antigravity is absent. Never writes ~/.gemini/config/config.json.
+update_antigravity_config() {
+	local helper_dir
+	helper_dir="${BASH_SOURCE[0]%/*}/../.."
+	_antigravity_detected || return 0
+
+	print_info "Updating Antigravity configuration..."
+	python3 "$helper_dir/antigravity-setup.py" all || return 1
+	print_success "Antigravity configuration updated"
+	return 0
+}
+
+# Optional runtime config must not abort later setup stages (GH#39110).
+update_antigravity_config_noncritical() {
+	update_antigravity_config && return 0
+	print_warning "Antigravity configuration update failed (non-critical); continuing setup"
 	return 0
 }
 

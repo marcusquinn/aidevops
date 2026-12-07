@@ -177,6 +177,44 @@ else
 	fail "rt_mcp_root_key aider" "expected empty, got '$result'"
 fi
 
+# --- antigravity ---
+# MCP is reconciled by antigravity-setup.py (disabled by default), so the
+# generic MCP/command/agent adapters must see no config, command or agent path.
+result=$(rt_binary "antigravity")
+if [[ "$result" == "agy" ]]; then
+	pass "rt_binary antigravity = agy"
+else
+	fail "rt_binary antigravity" "expected 'agy', got '$result'"
+fi
+
+result=$(rt_display_name "antigravity")
+if [[ "$result" == "Antigravity" ]]; then
+	pass "rt_display_name antigravity = Antigravity"
+else
+	fail "rt_display_name antigravity" "expected 'Antigravity', got '$result'"
+fi
+
+result=$(rt_headless_support "antigravity")
+if [[ "$result" == "no" ]]; then
+	pass "rt_headless_support antigravity = no (no aidevops headless runner)"
+else
+	fail "rt_headless_support antigravity" "expected 'no', got '$result'"
+fi
+
+result="$(rt_config_path "antigravity")|$(rt_command_dir "antigravity")|$(rt_agent_dir "antigravity")"
+if [[ "$result" == "||" ]]; then
+	pass "antigravity exposes no generic config, command or agent path"
+else
+	fail "antigravity generic paths" "expected empty paths, got '$result'"
+fi
+
+result=$(rt_id_from_binary "agy")
+if [[ "$result" == "antigravity" ]]; then
+	pass "rt_id_from_binary agy = antigravity"
+else
+	fail "rt_id_from_binary agy" "expected 'antigravity', got '$result'"
+fi
+
 # =============================================================================
 section "Path Expansion"
 # =============================================================================
@@ -212,7 +250,7 @@ section "rt_version — Known Runtimes"
 # Runtimes not installed return "unknown" (not an error).
 # Runtimes with no version command defined (GUI-only) return "unknown" directly.
 
-for rt_id in opencode claude-code codex cursor droid gemini-cli windsurf continue kilo kiro aider amp kimi qwen; do
+for rt_id in opencode claude-code codex cursor droid gemini-cli windsurf continue kilo kiro aider amp kimi qwen antigravity; do
 	ver=$(rt_version "$rt_id")
 	if [[ -n "$ver" ]]; then
 		pass "rt_version $rt_id returns non-empty string ('$ver')"
