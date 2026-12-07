@@ -10,6 +10,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.360] - 2026-12-07
+
+### Added
+
+- warn on unapproved external PR linked to issue at confirm (#42023)
+
+### Changed
+
+- Documentation: update seo/ahrefs.md docs link and v3 endpoints (#42053)
+- Maintenance: sync GitHub issue refs to TODO.md (#42049)
+
+### Fixed
+
+- eliminate broad-home/NixOS permission holds, closed-child unchecked-criteria holds, and stale needs-dependency/ai-recovery mismatches (#42050)
+- accept preservation-merge heads in protected release head binding (#42051)
+
 ## [3.39.359] - 2026-12-07
 
 ### Changed
