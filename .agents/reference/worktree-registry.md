@@ -251,6 +251,14 @@ failure as its refusal reason:
   instead of being refused, and removal re-checks the quiet period
   (`changed-aged-active`). The issue, branch or PR and that archive are the
   record; the tree is a disposable cache.
+  A worker tree (`<repo>-feature-auto-<timestamp>-gh<N>`) whose issue N is
+  confirmed `OPEN` is finished at once (`merged-attempt`, GH#41729) when its
+  checked-out named branch has pull requests, every one `MERGED`, and one's
+  recorded head is exactly `HEAD`: a reopened or redispatched issue is future
+  work in a fresh tree. A detached `HEAD`, a later commit, an open or
+  closed-unmerged pull request, none at all, or an unreadable issue or pull
+  request state keeps the refusal. Local state goes to the archive stage, and
+  removal re-reads the pull requests (`changed-merged-attempt-changed`).
   Reclaim runs Git with `GIT_OPTIONAL_LOCKS=0`, so its own status reads never
   rewrite the index and reset that clock.
 - The origin is a GitHub remote. A hostless slug would query an unrelated

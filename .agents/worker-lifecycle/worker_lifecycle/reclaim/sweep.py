@@ -35,6 +35,7 @@ from .decision import (
     ARCHIVE, AUTHORIZED, REFUSE, REMOVE, REMOVED, cas_verify, classify, fingerprint, record,
 )
 from .archive import MIN_SECONDS, budget_skipped, stage_two
+from .attempt import MERGED_ATTEMPT, merged_attempt_verifier
 from .branch import prefetch_branch
 from .delivered import DELIVERED, delivered_verifier, has_unpushed
 from .evidence import derives_references, evidence, prefetch, references, repository
@@ -167,10 +168,13 @@ def _act(path: Path, verdict: dict, current: Pass, receipt: dict) -> Path | None
         receipt["failed"] += 1
         return None
     common = common_directory(path)
-    # An idle tree was authorized for being quiet, and a delivered one for its
-    # proof, so removal re-checks that too.
+    # An idle tree was authorized for being quiet, and a delivered or merged-attempt
+    # one for its proof, so removal re-checks that too.
     verify = (delivered_verifier(verdict["repository"], current.remaining)
-              if verdict["reason"] in DELIVERED else idle_verifier(verdict["reason"]))
+              if verdict["reason"] in DELIVERED
+              else merged_attempt_verifier(verdict["repository"], current.remaining)
+              if verdict["reason"] == MERGED_ATTEMPT
+              else idle_verifier(verdict["reason"]))
     # An aged tree was judged with ``aged_owner``, so removal re-checks the same way.
     owner = aged_owner(current.owner) if verdict.get("aged") else current.owner
     removed, detail = remove(path, cas_verify(digest, verify, current.remaining), owner)
