@@ -40,7 +40,10 @@ _full_loop_recovery_prepare_aggregate() {
 		checkout_ref="$pin"
 	fi
 	local release_path="${worktree_base}/aidevops-release-aggregate-recovery-${source_pr}-$$"
-	worktree_create_registered "$REPO_ROOT" "$release_path" "$checkout_ref" --detach >/dev/null || return 1
+	# GH#41921: bind recovery trees to this executor (the lane's `.executor` pid),
+	# not the inherited interactive session.
+	AIDEVOPS_WORKTREE_CREATE_OWNER_PID="$$" \
+		worktree_create_registered "$REPO_ROOT" "$release_path" "$checkout_ref" --detach >/dev/null || return 1
 	_FULL_LOOP_RELEASE_PATH="$release_path"
 	trap 'cleanup_release_worktree' EXIT
 	resolver="$(_full_loop_recovery_tool_dir)/release-provenance-helper.sh"
@@ -66,7 +69,9 @@ _full_loop_recovery_prepare_prepublication_source() {
 	[[ -d "$worktree_base" ]] || return 1
 	git -C "$REPO_ROOT" fetch origin main >/dev/null || return 1
 	local release_path="${worktree_base}/aidevops-release-prepublication-recovery-${source_pr}-$$"
-	worktree_create_registered "$REPO_ROOT" "$release_path" origin/main --detach >/dev/null || return 1
+	# GH#41921: bind recovery trees to this executor (the lane's `.executor` pid).
+	AIDEVOPS_WORKTREE_CREATE_OWNER_PID="$$" \
+		worktree_create_registered "$REPO_ROOT" "$release_path" origin/main --detach >/dev/null || return 1
 	_FULL_LOOP_RELEASE_PATH="$release_path"
 	trap 'cleanup_release_worktree' EXIT
 	resolver="$_FULL_LOOP_RELEASE_PATH/.agents/scripts/release-provenance-helper.sh"
@@ -114,13 +119,46 @@ _full_loop_recovery_restore_preparation() {
 	git -C "$REPO_ROOT" show-ref --verify --quiet "refs/tags/${attempted_tag}" || tag_rc=$?
 	[[ "$tag_rc" -eq 1 ]] || return 1
 	mkdir "$release_path" || return 1
+	# GH#41921: bind the reconstructed preparation to the recorded lane executor,
+	# so its lifetime drains when that executor is proven dead.
 	if ! AIDEVOPS_WORKTREE_CREATE_RESERVED_PATH="$release_path" \
+		AIDEVOPS_WORKTREE_CREATE_OWNER_PID="$owner_pid" \
 		worktree_create_registered "$REPO_ROOT" "$release_path" "$snapshot" --detach >/dev/null; then
 		rmdir "$release_path" 2>/dev/null || true
 		return 1
 	fi
 	_FULL_LOOP_RECOVERY_WORKTREE_RECONSTRUCTED=true
 	printf 'Reconstructed missing release preparation from its authorized snapshot; publication remains fenced.\n' >&2
+	return 0
+}
+
+# GH#41921: a reconstruction can still fail closed while a prior lifetime owner
+# is alive (the drain proof refuses a live owner). Name the true blocker
+# path-free instead of a bare "could not be verified": the reason, whether the
+# owner is the session or the executor, and how to clear it. Returns 0 only when
+# a live owner was observed; otherwise returns 1 so the caller keeps its generic
+# refusal.
+#aidevops:trust-boundary
+_full_loop_recovery_preparation_owner_alive_diagnostic() {
+	local release_path="$1"
+	local owner_info=""
+	local owner_pid=""
+	local owner_kind="session"
+	local lane_executor_pid="0"
+	local registry_helper="${SCRIPT_DIR}/shared-worktree-registry.sh"
+	if ! command -v check_worktree_owner >/dev/null 2>&1; then
+		[[ -f "$registry_helper" ]] || return 1
+		# shellcheck source=./shared-worktree-registry.sh
+		source "$registry_helper" || return 1
+	fi
+	owner_info=$(check_worktree_owner "$release_path" 2>/dev/null) || return 1
+	owner_pid="${owner_info%%|*}"
+	[[ "$owner_pid" =~ ^[1-9][0-9]*$ ]] || return 1
+	kill -0 "$owner_pid" 2>/dev/null || return 1
+	lane_executor_pid=$(jq -r '.executor.pid // 0' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" 2>/dev/null) || lane_executor_pid=0
+	[[ "$owner_pid" == "$lane_executor_pid" ]] && owner_kind="executor"
+	printf 'Release preparation recovery refused: reason=preparation-owner-alive owner=%s; end or release the owning %s on the executor host, or retry once it exits.\n' \
+		"$owner_kind" "$owner_kind" >&2
 	return 0
 }
 
@@ -186,7 +224,10 @@ _full_loop_recovery_dead_preparing() {
 		"refs/heads/chore/release-${attempted_tag}-provenance") || return 1
 	[[ -z "$remote_refs" ]] || return 1
 	_full_loop_recovery_restore_preparation "$source_pr" "$owner_pid" "$release_path" "$snapshot" "$attempted_tag" || {
-		printf 'Release preparation could not be verified or safely reconstructed; lane unchanged.\n' >&2
+		# GH#41921: name a live prior owner instead of a bare refusal.
+		if ! _full_loop_recovery_preparation_owner_alive_diagnostic "$release_path"; then
+			printf 'Release preparation could not be verified or safely reconstructed; lane unchanged.\n' >&2
+		fi
 		return 1
 	}
 	worktree_head=$(git -C "$release_path" rev-parse HEAD 2>/dev/null) || return 1

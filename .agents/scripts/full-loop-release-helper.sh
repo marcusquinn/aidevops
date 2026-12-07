@@ -99,7 +99,10 @@ _full_loop_release_prepare_control_worktree() {
 	_full_loop_release_reap_stale_control_worktrees "$repository_root" "$worktree_base"
 	source_commit=$(git -C "$repository_root" rev-parse HEAD 2>/dev/null) || return 1
 	[[ "$source_commit" =~ ^[0-9a-f]{40}$ ]] || return 1
-	worktree_create_registered "$repository_root" "$control_path" "$source_commit" --detach >/dev/null || return 1
+	# GH#41921: bind the control tree lifetime to this executor, the same process
+	# captured in the lane's `.executor`, not the inherited interactive session.
+	AIDEVOPS_WORKTREE_CREATE_OWNER_PID="$$" \
+		worktree_create_registered "$repository_root" "$control_path" "$source_commit" --detach >/dev/null || return 1
 	checkout_commit=$(git -C "$control_path" rev-parse HEAD 2>/dev/null || true)
 	if [[ ! -f "$control_path/.git" || "$checkout_commit" != "$source_commit" ]]; then
 		_full_loop_release_remove_worktree "$control_path" release-control-unverified || true
@@ -466,7 +469,11 @@ _full_loop_release_prepare_new() {
 	export AIDEVOPS_RELEASE_SNAPSHOT_SHA AIDEVOPS_RELEASE_SNAPSHOT_BASE
 	export AIDEVOPS_RELEASE_SNAPSHOT_BASE_TAG AIDEVOPS_RELEASE_SNAPSHOT_BASE_OBJECT
 	phase_started=$(_full_loop_release_timing_start release-run-worktree-add)
-	if ! worktree_create_registered "$REPO_ROOT" "$release_path" "$snapshot" --detach >/dev/null; then
+	# GH#41921: the preparation lifetime owner must equal the lane's `.executor`
+	# (this process, `$$`), so the tree drains exactly when the executor is proven
+	# dead rather than when the long-lived interactive session exits.
+	if ! AIDEVOPS_WORKTREE_CREATE_OWNER_PID="$$" \
+		worktree_create_registered "$REPO_ROOT" "$release_path" "$snapshot" --detach >/dev/null; then
 		_full_loop_release_timing_finish release-run-worktree-add "$phase_started" failed
 		return 1
 	fi

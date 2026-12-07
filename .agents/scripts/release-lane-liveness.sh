@@ -21,6 +21,16 @@ _release_lane_executor_observe() {
 	return $?
 }
 
+# GH#41921: best-effort local host identity digest, only for status guidance.
+# Failure stays silent: a status report must never fail because identity is
+# unavailable, and it must never mutate anything cross-host.
+_release_lane_local_host_id() {
+	local captured=""
+	captured=$(_release_lane_executor_capture 2>/dev/null) || return 1
+	jq -r '.host_id // ""' <<<"$captured" 2>/dev/null
+	return $?
+}
+
 #aidevops:trust-boundary
 # t18896: owner_session is self-reported by the capturing process and is
 # advisory only: it feeds the held-lane hint and session-bus notices. Never
@@ -229,6 +239,15 @@ release_lane_liveness_report() {
 	elif jq -e '.active == true and .phase == "preparing" and .tag == null' <<<"$state_json" >/dev/null &&
 		[[ "$(jq -r '.state' <<<"$observation")" == "$_AIDEVOPS_RELEASE_EXECUTOR_DEAD" ]]; then
 		recovery="aidevops release status ${source_pr}"
+		# GH#41921: name the executor host so a dead preparing lane is recovered
+		# on the host that owns its worktree lifetimes.
+		local executor_host="" local_host=""
+		executor_host=$(jq -r '.executor.host_id // ""' <<<"$state_json" 2>/dev/null) || executor_host=""
+		[[ -n "$executor_host" ]] && printf 'RELEASE_EXECUTOR_HOST host_id=%s\n' "$executor_host"
+		local_host=$(_release_lane_local_host_id) || local_host=""
+		if [[ -n "$executor_host" && -n "$local_host" && "$local_host" != "$executor_host" ]]; then
+			printf 'The dead preparing executor ran on a different host (host_id %s). Run the authorized release recovery on that executor host; worktree lifetime ownership cannot be transferred across hosts.\n' "$executor_host"
+		fi
 		printf 'Preparing owner is dead before a tag was recorded. Rerun the exact authorized release command; fenced recovery will first verify the isolated worktree, source authorization, and every publication channel.\n'
 	else
 		recovery="aidevops release reconcile ${source_pr}"

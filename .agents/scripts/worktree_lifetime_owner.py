@@ -320,6 +320,29 @@ def retire_absent(connection, record, path):
     managed_module().seal(record)
 
 
+def _reserved_empty_directory(path):
+    """True when `path` is an empty directory this caller exclusively reserved.
+
+    GH#41921: reserved-path recovery creates the directory before Git, so the
+    pre-creation fence would otherwise see a present path and take the
+    sealed-only branch, leaving a dead unsealed generation unrecoverable. Only a
+    directory the caller bound in AIDEVOPS_WORKTREE_CREATE_RESERVED_PATH and
+    that is still empty qualifies as absent for the retirement decision; the
+    drain proof still decides whether the earlier generation may be retired.
+    """
+    reserved = os.environ.get("AIDEVOPS_WORKTREE_CREATE_RESERVED_PATH", "")
+    if not reserved:
+        return False
+    try:
+        if os.path.realpath(reserved) != path:
+            return False
+        if os.path.islink(path) or not os.path.isdir(path):
+            return False
+        return not os.listdir(path)
+    except OSError:
+        return False
+
+
 def begin_creation(connection, path):
     """Fence old receipts durably BEFORE Git can recreate or reuse any inode."""
     if not connection.execute("SELECT 1 FROM sqlite_master WHERE name='worktree_managed_lifetimes'").fetchone():
@@ -330,7 +353,8 @@ def begin_creation(connection, path):
     record = json.loads(row[0])
     record.pop("creation_pending", None)
     from worktree_lifetime_proof import proof
-    if os.path.lexists(path):
+    absent = not os.path.lexists(path) or _reserved_empty_directory(path)
+    if not absent:
         require(record.get("manager") == MANAGER, "different lifetime manager owns this path")
         proof(record, record["identity"]["source_inode"], fresh=True)
     else:
