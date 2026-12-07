@@ -201,10 +201,12 @@ _setup_clear_canary_negative_cache() {
 
 _setup_opencode_managed_shim_target() {
 	local shim_path="${1:-}"
+	local header=""
 	local exec_line=""
 
-	[[ -f "$shim_path" ]] || return 1
-	grep -Fq '# aidevops:terminal-title-owner' "$shim_path" 2>/dev/null || return 1
+	[[ -f "$shim_path" && -r "$shim_path" ]] || return 1
+	header=$(LC_ALL=C head -c 512 "$shim_path" 2>/dev/null | LC_ALL=C tr -d '\0' 2>/dev/null) || return 1
+	[[ "$header" == *'# aidevops:terminal-title-owner'* ]] || return 1
 	exec_line=$(grep '^exec "' "$shim_path" 2>/dev/null || true)
 	if [[ "$exec_line" =~ ^exec[[:space:]]+\"([^\"]+)\" ]]; then
 		printf '%s\n' "${BASH_REMATCH[1]}"

@@ -254,8 +254,86 @@ test_unchanged_source_skips_new_snapshot() {
 	return 0
 }
 
+test_unchanged_single_file_skips_new_snapshot() {
+	local test_home
+	test_home="$(mktemp -d)"
+	local source_file="${test_home}/opencode.json"
+	local count=0
+	printf '{"mcp":{"context7":{"enabled":false}}}\n' >"$source_file"
+
+	# Stub tmutil so the test stays deterministic and avoids macOS cold-start latency.
+	tmutil() {
+		case "${1:-}" in
+		isexcluded) printf '[Excluded]\t%s\n' "${2:-}" ;;
+		*) return 0 ;;
+		esac
+		return 0
+	}
+
+	HOME="$test_home" create_backup_with_rotation "$source_file" "opencode" >/dev/null
+	sleep 1
+	HOME="$test_home" create_backup_with_rotation "$source_file" "opencode" >/dev/null
+	count=$(find "${test_home}/.aidevops/opencode-backups" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
+	print_result "unchanged single file skips new snapshot" "$([[ "$count" -eq 1 ]] && echo 0 || echo 1)" "snapshots=$count"
+
+	sleep 1
+	printf '{"mcp":{"context7":{"enabled":true}}}\n' >"$source_file"
+	HOME="$test_home" create_backup_with_rotation "$source_file" "opencode" >/dev/null
+	count=$(find "${test_home}/.aidevops/opencode-backups" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
+	print_result "changed single file creates new snapshot" "$([[ "$count" -eq 2 ]] && echo 0 || echo 1)" "snapshots=$count"
+
+	unset -f tmutil
+	rm -rf "$test_home"
+	return 0
+}
+
+test_backup_exclusion_checks_isexcluded_before_addexclusion() {
+	local test_home
+	test_home="$(mktemp -d)"
+	local source_file="${test_home}/opencode.json"
+	local add_log="${test_home}/tmutil-add.log"
+	local excluded_flag="${test_home}/is-excluded"
+	local add_count=0
+	printf '{"ok":1}\n' >"$source_file"
+
+	tmutil() {
+		case "${1:-}" in
+		isexcluded)
+			if [[ -f "$excluded_flag" ]]; then
+				printf '[Excluded]\t%s\n' "${2:-}"
+			else
+				printf '[Included]\t%s\n' "${2:-}"
+			fi
+			;;
+		addexclusion)
+			printf '%s\n' "${2:-}" >>"$add_log"
+			: >"$excluded_flag"
+			;;
+		esac
+		return 0
+	}
+
+	HOME="$test_home" create_backup_with_rotation "$source_file" "opencode" >/dev/null
+	sleep 1
+	printf '{"ok":2}\n' >"$source_file"
+	HOME="$test_home" create_backup_with_rotation "$source_file" "opencode" >/dev/null
+
+	add_count=$(wc -l <"$add_log" | tr -d ' ')
+	if [[ "$add_count" -eq 1 ]] && grep -Fxq "${test_home}/.aidevops/opencode-backups" "$add_log"; then
+		print_result "tmutil addexclusion runs once on backup_base and skips excluded snapshots" 0
+	else
+		print_result "tmutil addexclusion runs once on backup_base and skips excluded snapshots" 1 "calls=${add_count}"
+	fi
+
+	unset -f tmutil
+	rm -rf "$test_home"
+	return 0
+}
+
 main() {
 	test_unchanged_source_skips_new_snapshot
+	test_unchanged_single_file_skips_new_snapshot
+	test_backup_exclusion_checks_isexcluded_before_addexclusion
 	test_directory_backup_uses_basename_target
 	test_directory_backup_tolerates_rsync_vanished_entries
 	test_retention_plan_combines_limits_and_preserves_newest

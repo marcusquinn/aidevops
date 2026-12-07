@@ -177,26 +177,39 @@ _backup_retention_apply() {
 
 # Mark a backup path as excluded from Time Machine, Spotlight and (via the
 # Apple exclusion xattr) Backblaze. Best effort: never fails the backup.
+# Checks `tmutil isexcluded` first because `tmutil addexclusion` takes ~11s
+# per uncached call on macOS, whereas an excluded parent already covers children.
 _backup_mark_excluded() {
 	local target_path="$1"
+	local exclusion=""
 	: >"${target_path}/.metadata_never_index" 2>/dev/null || true
 	if command -v tmutil >/dev/null 2>&1; then
-		tmutil addexclusion "$target_path" >/dev/null 2>&1 || true
+		exclusion=$(tmutil isexcluded "$target_path" 2>/dev/null) || exclusion=""
+		case "$exclusion" in
+		"[Excluded]"*) ;;
+		*) tmutil addexclusion "$target_path" >/dev/null 2>&1 || true ;;
+		esac
 	fi
 	return 0
 }
 
 # Succeeds when the newest snapshot already holds identical content for the
-# source directory (size+mtime dry run), so no new snapshot is needed.
+# source directory (size+mtime dry run) or single file (byte compare), so no
+# duplicate snapshot is needed.
 _backup_unchanged_since_latest() {
 	local source_path="$1"
 	local backup_base="$2"
 	local latest=""
 	local changes=""
 	local leaf=""
-	[[ -d "$source_path" ]] && command -v rsync >/dev/null 2>&1 || return 1
 	leaf="$(basename "$source_path")"
 	latest=$(printf '%s\n' "$backup_base"/20*_* 2>/dev/null | LC_ALL=C sort | tail -n 1)
+	if [[ -f "$source_path" && ! -L "$source_path" ]]; then
+		[[ -n "$latest" && -f "$latest/$leaf" ]] || return 1
+		cmp -s "$source_path" "$latest/$leaf"
+		return $?
+	fi
+	[[ -d "$source_path" ]] && command -v rsync >/dev/null 2>&1 || return 1
 	[[ -n "$latest" && -d "$latest/$leaf" ]] || return 1
 	# Quick-check (size+mtime), not --checksum: avoids reading every file under
 	# load. An mtime-only difference merely yields a hard-linked snapshot.
@@ -234,8 +247,10 @@ create_backup_with_rotation() {
 	if [[ -n "$latest_snapshot" && -d "$latest_snapshot/$leaf" ]]; then
 		link_args=("--link-dest=$latest_snapshot/$leaf")
 	fi
+	mkdir -p "$backup_base"
+	_backup_mark_excluded "$backup_base"
 	mkdir -p "$backup_dir"
-	_backup_mark_excluded "$backup_dir"
+	: >"${backup_dir}/.metadata_never_index" 2>/dev/null || true
 
 	if [[ -d "$source_path" ]]; then
 		mkdir -p "$backup_target"
