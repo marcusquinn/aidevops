@@ -72,6 +72,10 @@ TERMINAL_BLOCKER_NOW_EPOCH=1796000000
 if terminal_blocker_dated_hold_active "$renewed"; then exit 1; fi
 TERMINAL_BLOCKER_NOW_EPOCH=1795608000
 printf 'PASS trusted renewal extends an expired dated hold\n'
+# A (promoted) renewal dated before the observation must never shorten the hold.
+early=$(jq -c '.[-1].body = "<!-- aidevops:terminal-blocker-renewal -->\nRecheck after: 2026-11-25T06:00:00Z"' <<<"$renewed")
+[[ "$(_terminal_blocker_observed_recheck_after "$early")" == 2026-11-25T12:00:00Z ]]
+printf 'PASS earlier-dated renewal cannot shorten a dated hold\n'
 
 TEST_TIMELINE='[{"event":"cross-referenced","source":{"issue":{"number":101,"repository_url":"https://api.github.com/repos/Owner/Repo","pull_request":{}}}},{"event":"cross-referenced","source":{"issue":{"number":102,"repository_url":"https://api.github.com/repos/owner/repo","pull_request":{}}}},{"event":"cross-referenced","source":{"issue":{"number":101,"repository_url":"https://api.github.com/repos/owner/repo","pull_request":{}}}}]'
 TEST_MERGED=true

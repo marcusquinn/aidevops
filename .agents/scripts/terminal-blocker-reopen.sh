@@ -28,8 +28,9 @@ if dates and max(dates) > now:
 
 # Read only authenticated marker comments, not arbitrary issue prose.
 _terminal_blocker_observed_recheck_after() {
-	local comments="$1" observation="" circuit="" renewal="" retry=""
+	local comments="$1" observation="" observation_marker="" circuit="" renewal="" retry=""
 	observation=$(_terminal_blocker_latest_marker "$comments" "$_TBC_OBSERVATION_MARKER revision=") || return 1
+	observation_marker="$observation"
 	circuit=$(_terminal_blocker_latest_marker "$comments" "$_TBC_CIRCUIT_MARKER revision=") || return 1
 	# GH#41836: a trusted supervisor renewal is the newest dated evidence when it
 	# postdates the observation; same authority as observations, so it only holds.
@@ -41,7 +42,16 @@ _terminal_blocker_observed_recheck_after() {
 	[[ -n "$observation" ]] || return 1
 	retry=$(_terminal_blocker_latest_retry_comment "$comments") || retry=""
 	_terminal_blocker_retry_after "$retry" "$observation" && return 1
-	jq -er '.body | capture("(?m)^Recheck after: (?<at>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$").at | select((try fromdateiso8601 catch 0) > 0)' <<<"$observation" 2>/dev/null
+	# A renewal may only extend a dated hold: never end it before the
+	# observation/circuit date it follows (promoted authors are keep-only).
+	jq -er --argjson selected "$observation" --argjson observation "${observation_marker:-null}" \
+		--argjson circuit "${circuit:-null}" --arg renewal_marker "$_TBC_RENEWAL_MARKER" '
+		def due: (.body // "") | (try capture("(?m)^Recheck after: (?<at>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$").at catch null)
+			| select(. != null) | select((try fromdateiso8601 catch 0) > 0);
+		(if ($selected.body | contains($renewal_marker))
+			then [$selected, $observation, $circuit] | map(select(. != null) | due)
+			else [$selected | due] end)
+		| sort | last // empty' <<<"null" 2>/dev/null
 	return $?
 }
 
