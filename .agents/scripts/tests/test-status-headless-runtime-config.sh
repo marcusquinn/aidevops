@@ -94,14 +94,14 @@ printf '%s\n' 'export AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST="anthropic"' >"$confi
 printf '%s\n' 'export AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST="openai"' >"${config_dir}/credentials.sh" || exit 1
 
 AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST="anthropic" output=$(run_status_check "$missing_credentials" 2>&1)
-if printf '%s' "$output" | grep -q 'only set in this shell' && printf '%s' "$output" | grep -q 'credentials.sh'; then
+if grep -q 'only set in this shell' <<<"$output" && grep -q 'credentials.sh' <<<"$output"; then
 	print_result "warns when allowlist is shell-only" 0
 else
 	print_result "warns when allowlist is shell-only" 1 "$output"
 fi
 
 AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST="anthropic" output=$(run_status_check "$configured_credentials" 2>&1)
-if printf '%s' "$output" | grep -q 'configured in credentials.sh' && ! printf '%s' "$output" | grep -q 'only set in this shell'; then
+if grep -q 'configured in credentials.sh' <<<"$output" && ! grep -q 'only set in this shell' <<<"$output"; then
 	print_result "accepts daemon-visible allowlist with shell env" 0
 else
 	print_result "accepts daemon-visible allowlist with shell env" 1 "$output"
@@ -109,7 +109,7 @@ fi
 
 unset AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST
 output=$(run_status_check "$configured_credentials" 2>&1)
-if printf '%s' "$output" | grep -q 'configured in credentials.sh'; then
+if grep -q 'configured in credentials.sh' <<<"$output"; then
 	print_result "accepts daemon-visible allowlist without shell env" 0
 else
 	print_result "accepts daemon-visible allowlist without shell env" 1 "$output"
@@ -117,14 +117,14 @@ fi
 
 unset AIDEVOPS_CREDENTIALS_FILE
 CONFIG_DIR="$config_dir" output=$(_status_headless_runtime_config 2>&1)
-if printf '%s' "$output" | grep -q 'configured in credentials.sh'; then
+if grep -q 'configured in credentials.sh' <<<"$output"; then
 	print_result "uses CONFIG_DIR credentials fallback" 0
 else
 	print_result "uses CONFIG_DIR credentials fallback" 1 "$output"
 fi
 
 output=$(run_status_check "$missing_credentials" 2>&1)
-if printf '%s' "$output" | grep -q 'No headless provider allowlist configured'; then
+if grep -q 'No headless provider allowlist configured' <<<"$output"; then
 	print_result "reports no allowlist when neither source is set" 0
 else
 	print_result "reports no allowlist when neither source is set" 1 "$output"

@@ -150,7 +150,7 @@ assert_fail() {
 		print_result "$name" 1 "expected fail (rc=1), got rc=$rc; output: $output"
 		return
 	fi
-	if ! printf '%s' "$output" | grep -qF "$expect_id"; then
+	if ! grep -qF "$expect_id" < <(printf '%s' "$output"); then
 		print_result "$name" 1 "expected mention of '$expect_id' in output; got: $output"
 		return
 	fi

@@ -200,11 +200,13 @@ count_tasks() {
 # "Inside" means: after the `## <section>` header and before the next `## `.
 task_in_section() {
 	local file="$1" section="$2" task_id="$3"
-	if awk -v target="## $section" -v tid="$task_id" '
+	local hit
+	hit=$(awk -v target="## $section" -v tid="$task_id" '
 		$0 == target { found=1; next }
 		found && /^## / { found=0 }
 		found && $0 ~ ("^- \\[[ x-]\\] " tid "( |$)") { print "HIT"; exit }
-	' "$file" | grep -q HIT; then
+	' "$file")
+	if [[ "$hit" == "HIT" ]]; then
 		return 0
 	fi
 	return 1
@@ -220,12 +222,12 @@ test_extract_todo_section() {
 
 	local out
 	out=$(_extract_todo_section "$src" "Backlog")
-	echo "$out" | grep -q "t200 Backlog task one" \
+	grep -q "t200 Backlog task one" <<<"$out" \
 		&& print_result "Backlog extraction includes t200" 0 \
 		|| print_result "Backlog extraction includes t200" 1 "$(printf '%s' "$out" | head -3)"
 
 	# Must not leak tasks from adjacent sections
-	if echo "$out" | grep -q "t300 "; then
+	if grep -q "t300 " <<<"$out"; then
 		print_result "Backlog extraction stops before In Progress" 1 "t300 leaked in"
 	else
 		print_result "Backlog extraction stops before In Progress" 0
@@ -233,7 +235,7 @@ test_extract_todo_section() {
 
 	# Format block must be skipped entirely
 	out=$(_extract_todo_section "$src" "Ready")
-	if echo "$out" | grep -qE "^- \[[ x-]\] tXXX"; then
+	if grep -qE "^- \[[ x-]\] tXXX" <<<"$out"; then
 		print_result "Format placeholders filtered at extraction" 1 "tXXX leaked"
 	else
 		print_result "Format placeholders filtered at extraction" 0
@@ -252,11 +254,11 @@ test_filter_placeholders() {
 		"- [x] t456.1 subtask done" \
 		"not a task line" \
 		| _filter_todo_placeholders)
-	echo "$out" | grep -q "t123" && print_result "Real t123 kept" 0 || print_result "Real t123 kept" 1
-	echo "$out" | grep -q "t456.1" && print_result "Subtask t456.1 kept" 0 || print_result "Subtask t456.1 kept" 1
-	echo "$out" | grep -q "tXXX" && print_result "tXXX filtered" 1 "tXXX leaked" || print_result "tXXX filtered" 0
-	echo "$out" | grep -q "tYYY" && print_result "tYYY filtered" 1 "tYYY leaked" || print_result "tYYY filtered" 0
-	echo "$out" | grep -q "not a task line" && print_result "Non-task line kept" 0 || print_result "Non-task line kept" 1
+	grep -q "t123" <<<"$out" && print_result "Real t123 kept" 0 || print_result "Real t123 kept" 1
+	grep -q "t456.1" <<<"$out" && print_result "Subtask t456.1 kept" 0 || print_result "Subtask t456.1 kept" 1
+	grep -q "tXXX" <<<"$out" && print_result "tXXX filtered" 1 "tXXX leaked" || print_result "tXXX filtered" 0
+	grep -q "tYYY" <<<"$out" && print_result "tYYY filtered" 1 "tYYY leaked" || print_result "tYYY filtered" 0
+	grep -q "not a task line" <<<"$out" && print_result "Non-task line kept" 0 || print_result "Non-task line kept" 1
 	return 0
 }
 

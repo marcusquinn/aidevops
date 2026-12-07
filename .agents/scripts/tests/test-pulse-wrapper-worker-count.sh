@@ -199,14 +199,14 @@ test_prefetch_active_workers_excludes_supervisor() {
 	prefetch_out=$(prefetch_active_workers 2>/dev/null)
 
 	# Supervisor pulse must not appear in the snapshot
-	if echo "$prefetch_out" | grep -q 'supervisor-pulse'; then
+	if grep -q 'supervisor-pulse' <<<"$prefetch_out"; then
 		print_result "prefetch_active_workers excludes supervisor pulse" 1 \
 			"Supervisor pulse appeared in prefetch output"
 		return 0
 	fi
 
 	# Both worker PIDs (1 and 3) must appear
-	if echo "$prefetch_out" | grep -q 'PID 1' && echo "$prefetch_out" | grep -q 'PID 3'; then
+	if grep -q 'PID 1' <<<"$prefetch_out" && grep -q 'PID 3' <<<"$prefetch_out"; then
 		print_result "prefetch_active_workers excludes supervisor pulse" 0
 		return 0
 	fi

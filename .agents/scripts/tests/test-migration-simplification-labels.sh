@@ -120,19 +120,19 @@ reset_logs() {
 # =============================================================================
 _classify_title() {
 	local title="$1"
-	if printf '%s' "$title" | grep -qE '^(simplification-debt|file-size-debt): .+ exceeds [0-9]+ lines$'; then
+	if grep -qE '^(simplification-debt|file-size-debt): .+ exceeds [0-9]+ lines$' <<<"$title"; then
 		printf 'file-size-debt'
 		return 0
 	fi
-	if printf '%s' "$title" | grep -qE '^simplification: reduce (function complexity|[0-9]+ Qlty smells)'; then
+	if grep -qE '^simplification: reduce (function complexity|[0-9]+ Qlty smells)' <<<"$title"; then
 		printf 'function-complexity-debt'
 		return 0
 	fi
-	if printf '%s' "$title" | grep -qE '^simplification: re-queue .+ \(pass [0-9]+'; then
+	if grep -qE '^simplification: re-queue .+ \(pass [0-9]+' <<<"$title"; then
 		printf 'function-complexity-debt'
 		return 0
 	fi
-	if printf '%s' "$title" | grep -qiE '(simplification debt stalled|LLM complexity sweep|LLM sweep needed)'; then
+	if grep -qiE '(simplification debt stalled|LLM complexity sweep|LLM sweep needed)' <<<"$title"; then
 		printf 'skip'
 		return 0
 	fi

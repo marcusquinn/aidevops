@@ -83,7 +83,7 @@ GHEOF
 reset_state() {
 	: >"$GH_CALLS"
 	: >"$LOGFILE"
-	rm -f "${STATE}"/*
+	rm -f "${STATE:?}"/*
 	printf 'dev\n' >"${STATE}/default"
 	_AIDEVOPS_PR_BASE_CACHE=""
 	_PMP_HUMAN_GATED=0

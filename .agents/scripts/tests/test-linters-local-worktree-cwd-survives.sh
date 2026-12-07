@@ -58,7 +58,7 @@ WORKTREE_CLEAN_GRACE_HOURS=1 AIDEVOPS_NO_NETWORK=1 bash "${TEST_SCRIPTS_DIR}/wor
 pwd >/dev/null 2>&1 || fail "current working directory still resolves"
 [[ -e "$FAKE_WT" ]] || fail "linked worktree directory still exists"
 
-if ! git -C "$FAKE_REPO" worktree list --porcelain | grep -Fxq "worktree $FAKE_WT"; then
+if ! grep -Fxq "worktree $FAKE_WT" < <(git -C "$FAKE_REPO" worktree list --porcelain); then
 	fail "linked worktree remains registered"
 fi
 

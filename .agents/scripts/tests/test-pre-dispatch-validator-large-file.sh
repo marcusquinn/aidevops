@@ -427,7 +427,7 @@ test_function_marker_markdown_uses_file_lines() {
 	if [[ -f "$comment_capture" ]]; then
 		comment_body=$(<"$comment_capture")
 	fi
-	if printf '%s' "$comment_body" | grep -Eq 'is now 1(19|20) lines, below the 500-line threshold' && ! printf '%s' "$comment_body" | grep -q 'functions exceeding'; then
+	if grep -Eq 'is now 1(19|20) lines, below the 500-line threshold' <<<"$comment_body" && ! grep -q 'functions exceeding' <<<"$comment_body"; then
 		print_result "function_marker_markdown_uses_file_line_rationale" 0
 	else
 		print_result "function_marker_markdown_uses_file_line_rationale" 1 "Expected file-line rationale without function wording"

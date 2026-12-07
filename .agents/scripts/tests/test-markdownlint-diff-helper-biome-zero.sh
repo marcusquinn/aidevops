@@ -179,7 +179,7 @@ test_zero_violations_both_sides() {
 	if [ "$_exit" -ne 0 ]; then
 		_fail=1
 		_fail_msg="expected exit 0, got $_exit — arithmetic crash or false violation"
-	elif ! printf '%s\n' "$_output" | grep -q "Delta: 0"; then
+	elif ! grep -q "Delta: 0" <<<"$_output"; then
 		_fail=1
 		_fail_msg="'Delta: 0' not found in output; got: $(printf '%s\n' "$_output" | tail -5)"
 	fi

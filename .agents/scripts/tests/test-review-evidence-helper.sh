@@ -287,7 +287,8 @@ assert_not_contains "${TEST_ROOT}/blind-commit.md" 'CONTAMINATION-RATIONALE' 'co
 assert_not_contains "${TEST_ROOT}/blind-commit.md" 'review@example.invalid' 'commit packet excludes author metadata'
 assert_contains "${TEST_ROOT}/blind-commit.md" 'coverage: partial' 'missing requirements is partial coverage'
 assert_contains "${TEST_ROOT}/blind-commit.md" 'acceptance is unverified' 'missing requirements unavailable'
-(cd "$BLIND_REPO" && AIDEVOPS_TEMP_DIR="${TEST_ROOT}/tmp" "$HELPER" bundle commit --commit HEAD) | grep -Fq 'CONTAMINATION-RATIONALE' || fail 'legacy commit bundle changed'
+legacy_bundle=$(cd "$BLIND_REPO" && AIDEVOPS_TEMP_DIR="${TEST_ROOT}/tmp" "$HELPER" bundle commit --commit HEAD) &&
+	grep -Fq 'CONTAMINATION-RATIONALE' <<<"$legacy_bundle" || fail 'legacy commit bundle changed'
 blind validate "${TEST_ROOT}/blind1.md" >/dev/null || fail 'valid packet rejected'
 [[ "$(grep '^acceptance_identity:' "${TEST_ROOT}/blind1.md")" == "$(grep '^acceptance_identity:' "${TEST_ROOT}/blind2.md")" ]] || fail 'unchanged evidence changed identity'
 if blind build pr 1 >/dev/null 2>&1; then fail 'blind packet accepted PR discussion target'; fi

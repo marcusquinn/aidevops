@@ -170,7 +170,7 @@ fi
 # Stamp = commit 1 (DEPLOYED_SHA), HEAD = commit 3 — diff includes .agents/scripts/
 # ---------------------------------------------------------------------------
 result=$(call_drift_check "$DEPLOYED_SHA")
-if printf '%s' "$result" | grep -q "Script drift detected"; then
+if grep -q "Script drift detected" <<<"$result"; then
 	print_result "redeploy triggered on code drift (.agents/scripts/)" 0
 else
 	print_result "redeploy triggered on code drift (.agents/scripts/)" 1 "(got: '$result')"
@@ -225,7 +225,7 @@ printf '#!/usr/bin/env bash\necho setup\n' >"$NOXEC_REPO/setup.sh"
 # intentionally NOT chmod +x
 
 result=$(call_drift_check "$NOXEC_OLD_SHA" "$NOXEC_REPO")
-if printf '%s' "$result" | grep -q "not executable"; then
+if grep -q "not executable" <<<"$result"; then
 	print_result "manual hint when setup.sh not executable" 0
 else
 	print_result "manual hint when setup.sh not executable" 1 "(got: '$result')"

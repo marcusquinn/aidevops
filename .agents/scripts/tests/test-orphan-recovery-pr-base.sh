@@ -200,11 +200,11 @@ assert_recovery_body_non_closing() {
 	fi
 	argv=$(<"${TEST_ROOT}/calls/pr-create.argv")
 
-	if ! printf '%s\n' "$argv" | grep -qE "^For #${issue_number}\$"; then
+	if ! grep -qE "^For #${issue_number}\$" <<<"$argv"; then
 		print_result "$test_name" 1 "missing standalone 'For #${issue_number}' line; argv=${argv}"
 		return 0
 	fi
-	if printf '%s\n' "$argv" | grep -qiE "(close[ds]?|fix(es|ed)?|resolve[ds]?)[[:space:]]+#${issue_number}([^0-9]|\$)"; then
+	if grep -qiE "(close[ds]?|fix(es|ed)?|resolve[ds]?)[[:space:]]+#${issue_number}([^0-9]|\$)" <<<"$argv"; then
 		print_result "$test_name" 1 "closing keyword found for #${issue_number}; argv=${argv}"
 		return 0
 	fi

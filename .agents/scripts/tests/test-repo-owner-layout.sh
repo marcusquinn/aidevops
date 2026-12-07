@@ -25,7 +25,7 @@ assert_contains_line() {
 	local haystack="$1"
 	local expected="$2"
 	local message="$3"
-	if printf '%s\n' "$haystack" | grep -Fxq "$expected"; then
+	if grep -Fxq "$expected" <<<"$haystack"; then
 		pass "$message"
 	else
 		fail "$message (missing $expected)"
@@ -36,7 +36,7 @@ assert_not_contains_line() {
 	local haystack="$1"
 	local unexpected="$2"
 	local message="$3"
-	if printf '%s\n' "$haystack" | grep -Fxq "$unexpected"; then
+	if grep -Fxq "$unexpected" <<<"$haystack"; then
 		fail "$message (unexpected $unexpected)"
 	else
 		pass "$message"

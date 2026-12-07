@@ -104,7 +104,7 @@ print_result "helper exists and executable" "PASS"
 # --- Test 1: fresh status reports uninitialised ---
 _setup_sandbox
 out=$(_h status 2>&1 || true)
-if echo "$out" | grep -q "uninitialized"; then
+if grep -q "uninitialized" <<<"$out"; then
 	print_result "fresh status reports uninitialized" "PASS"
 else
 	print_result "fresh status reports uninitialized" "FAIL" "got: $out"

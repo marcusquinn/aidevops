@@ -141,7 +141,7 @@ NEW_TAG_OBJECT=$(git -C "$RECOVERY" rev-parse refs/tags/v1.2.3)
 [[ "$NEW_TAG_OBJECT" != "$OLD_TAG_OBJECT" ]]
 [[ "$(git -C "$RECOVERY" rev-parse "v1.2.3^")" == "$AGGREGATE_MERGE" ]]
 [[ "$(git -C "$RECOVERY" show v1.2.3:VERSION)" == "1.2.3" ]]
-git -C "$RECOVERY" for-each-ref --format='%(contents)' refs/tags/v1.2.3 | grep -q "Aidevops-Source-PR: 99"
+grep -q "Aidevops-Source-PR: 99" < <(git -C "$RECOVERY" for-each-ref --format='%(contents)' refs/tags/v1.2.3)
 printf 'PASS aggregate recovery replaces a local-only tag without incrementing the version\n'
 
 printf 'advanced main\n' >"${REPO}/advanced.txt"

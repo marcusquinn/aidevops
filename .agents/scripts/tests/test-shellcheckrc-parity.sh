@@ -161,7 +161,7 @@ EOF
 	if missing=$(check_parity "$tmp_root" "$tmp_scripts"); then
 		fail "Should have detected missing SC9999"
 	else
-		if echo "$missing" | grep -q "SC9999"; then
+		if grep -q "SC9999" <<<"$missing"; then
 			pass "Detected missing disable=SC9999"
 		else
 			fail "Did not identify SC9999 specifically (got: $missing)"

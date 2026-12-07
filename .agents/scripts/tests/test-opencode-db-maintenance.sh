@@ -379,7 +379,7 @@ fi
 CORE_ROUTINES="${SCRIPT_DIR}/../routines/core-routines.sh"
 if [[ -f "$CORE_ROUTINES" ]]; then
 	# shellcheck disable=SC1090
-	if (source "$CORE_ROUTINES" && get_core_routine_entries | grep -q "^r913|"); then
+	if (source "$CORE_ROUTINES" && core_entries=$(get_core_routine_entries) && grep -q "^r913|" <<<"$core_entries"); then
 		_pass "r913 registered in core-routines.sh get_core_routine_entries"
 	else
 		_fail "r913 not in get_core_routine_entries output"

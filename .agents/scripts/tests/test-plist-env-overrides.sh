@@ -102,10 +102,10 @@ EOF
 	output=$(_build_plist_env_overrides_xml "com.aidevops.aidevops-supervisor-pulse" "$override_file")
 
 	local ok=0
-	echo "$output" | grep -q "SCANNER_NUDGE_AGE_HOURS" || ok=1
-	echo "$output" | grep -q "<string>0</string>" || ok=1
-	echo "$output" | grep -q "AUTO_DECOMPOSER_INTERVAL" || ok=1
-	echo "$output" | grep -q "<string>86400</string>" || ok=1
+	grep -q "SCANNER_NUDGE_AGE_HOURS" <<<"$output" || ok=1
+	grep -q "<string>0</string>" <<<"$output" || ok=1
+	grep -q "AUTO_DECOMPOSER_INTERVAL" <<<"$output" || ok=1
+	grep -q "<string>86400</string>" <<<"$output" || ok=1
 
 	print_result "label_match: injects SCANNER_NUDGE_AGE_HOURS and AUTO_DECOMPOSER_INTERVAL" "$ok" \
 		"output was: $output"
@@ -127,9 +127,9 @@ EOF
 	output=$(_build_plist_env_overrides_xml "com.aidevops.aidevops-supervisor-pulse" "$override_file")
 
 	local ok=0
-	echo "$output" | grep -q "_doc" && ok=1
-	echo "$output" | grep -q "_SKIP_ME" && ok=1
-	echo "$output" | grep -q "KEEP_ME" || ok=1
+	grep -q "_doc" <<<"$output" && ok=1
+	grep -q "_SKIP_ME" <<<"$output" && ok=1
+	grep -q "KEEP_ME" <<<"$output" || ok=1
 
 	print_result "underscore_keys: _-prefixed keys are skipped, non-_ keys are kept" "$ok" \
 		"output was: $output"
@@ -166,7 +166,7 @@ test_malformed_json_logs_warn_and_emits_nothing() {
 
 	local ok=0
 	[[ -z "$output" ]] || ok=1
-	echo "$stderr_output" | grep -qi "WARN\|malformed" || ok=1
+	grep -qi "WARN\|malformed" <<<"$stderr_output" || ok=1
 
 	print_result "malformed_json: emits WARN and no output" "$ok" \
 		"stderr: $stderr_output | stdout: $output"

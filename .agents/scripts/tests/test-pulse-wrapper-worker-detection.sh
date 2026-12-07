@@ -510,7 +510,7 @@ test_counts_headless_runtime_helper_wrapper_without_child_process() {
 	fi
 
 	output=$(list_active_worker_processes)
-	if ! echo "$output" | grep -q "^650 "; then
+	if ! grep -q "^650 " <<<"$output"; then
 		print_result "count_active_workers counts wrapper-only headless-runtime-helper worker (GH#14944)" 1 "Expected wrapper PID 650 in output"
 		return 0
 	fi
@@ -534,11 +534,11 @@ test_deduplicates_headless_runtime_helper_wrapper_with_child_processes() {
 	fi
 
 	output=$(list_active_worker_processes)
-	if ! echo "$output" | grep -q "^660 "; then
+	if ! grep -q "^660 " <<<"$output"; then
 		print_result "count_active_workers deduplicates headless-runtime-helper wrapper with children (GH#14944)" 1 "Expected wrapper PID 660 in output"
 		return 0
 	fi
-	if echo "$output" | grep -q "^661 \|^662 "; then
+	if grep -q "^661 \|^662 " <<<"$output"; then
 		print_result "count_active_workers deduplicates headless-runtime-helper wrapper with children (GH#14944)" 1 "Expected child PIDs 661/662 to be deduplicated away"
 		return 0
 	fi
@@ -566,12 +566,12 @@ test_deduplicates_chain_but_keeps_standalone_opencode_binary() {
 	# Verify the sandbox launcher (PID 700) is kept for the chain, not the binary child
 	local output
 	output=$(list_active_worker_processes)
-	if ! echo "$output" | grep -q "^700 "; then
+	if ! grep -q "^700 " <<<"$output"; then
 		print_result "count_active_workers deduplicates chain but keeps standalone /bin/.opencode worker" 1 "Expected sandbox launcher PID 700 in output"
 		return 0
 	fi
 	# Verify the standalone worker (PID 710) is kept
-	if ! echo "$output" | grep -q "^710 "; then
+	if ! grep -q "^710 " <<<"$output"; then
 		print_result "count_active_workers deduplicates chain but keeps standalone /bin/.opencode worker" 1 "Expected standalone worker PID 710 in output"
 		return 0
 	fi
@@ -643,15 +643,15 @@ test_review_thread_response_session_key_fallback_dedup() {
 		print_result "review-thread response session-key fallback deduplicates correctly (GH#24625)" 1 "Expected 2 logical workers in output, got ${line_count}: ${output}"
 		return 0
 	fi
-	if ! printf '%s\n' "$output" | grep -q "^950 "; then
+	if ! grep -q "^950 " <<<"$output"; then
 		print_result "review-thread response session-key fallback deduplicates correctly (GH#24625)" 1 "Expected PID 950 in output"
 		return 0
 	fi
-	if printf '%s\n' "$output" | grep -q "^951 "; then
+	if grep -q "^951 " <<<"$output"; then
 		print_result "review-thread response session-key fallback deduplicates correctly (GH#24625)" 1 "Expected duplicate PID 951 to be deduplicated away"
 		return 0
 	fi
-	if ! printf '%s\n' "$output" | grep -q "^952 "; then
+	if ! grep -q "^952 " <<<"$output"; then
 		print_result "review-thread response session-key fallback deduplicates correctly (GH#24625)" 1 "Expected PID 952 in output"
 		return 0
 	fi

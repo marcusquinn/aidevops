@@ -58,7 +58,7 @@ test_ratchet_counter_times_out_with_diagnostic() {
 	local out ret=0
 	RATCHET_STEP_TIMEOUT_SECONDS=1 out=$(_ratchet_count_with_progress "slow_test" "slow_ratchet_counter" "" 2>&1) || ret=$?
 
-	if [ "$ret" -ne 0 ] && printf '%s' "$out" | grep -q 'slow_test timed out after 1s'; then
+	if [ "$ret" -ne 0 ] && grep -q 'slow_test timed out after 1s' <<<"$out"; then
 		print_result "ratchet timeout: counter failure includes pattern name and timeout" 0
 	else
 		print_result "ratchet timeout: counter failure includes pattern name and timeout" 1 \
@@ -72,7 +72,7 @@ test_ratchet_counter_reports_progress_and_value() {
 	local out ret=0
 	RATCHET_STEP_TIMEOUT_SECONDS=5 out=$(_ratchet_count_with_progress "fast_test" "fast_ratchet_counter" "" 2>&1) || ret=$?
 
-	if [ "$ret" -eq 0 ] && printf '%s' "$out" | grep -q 'Ratchets: counting fast_test' && printf '%s' "$out" | grep -q '7'; then
+	if [ "$ret" -eq 0 ] && grep -q 'Ratchets: counting fast_test' <<<"$out" && grep -q '7' <<<"$out"; then
 		print_result "ratchet progress: counter emits start diagnostic and preserves count" 0
 	else
 		print_result "ratchet progress: counter emits start diagnostic and preserves count" 1 \

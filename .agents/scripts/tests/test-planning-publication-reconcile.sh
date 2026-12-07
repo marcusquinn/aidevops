@@ -66,7 +66,7 @@ reconcile_body=$(sed -n '/^_publication_reconcile_one()/,/^}/p' "$RECONCILER")
 readiness_line=$(grep -n -m1 '_publication_dispatch_ready ' <<<"$reconcile_body" | cut -d: -f1)
 first_edit_line=$(grep -n -m1 'gh_issue_edit_safe ' <<<"$reconcile_body" | cut -d: -f1)
 [[ -n "$readiness_line" && -n "$first_edit_line" && "$readiness_line" -lt "$first_edit_line" ]]
-if sed -n '/^_publication_validate_mapping()/,/^}/p' "$RECONCILER" | grep -Fq 'check-readiness'; then
+if grep -Fq 'check-readiness' < <(sed -n '/^_publication_validate_mapping()/,/^}/p' "$RECONCILER"); then
 	exit 1
 fi
 printf 'PASS held and untagged tasks publish without worker readiness; auto-dispatch stays gated\n'

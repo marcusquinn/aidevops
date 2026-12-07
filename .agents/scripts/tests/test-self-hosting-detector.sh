@@ -267,7 +267,7 @@ test_positive_detection() {
 		label_applied=0
 	fi
 	local mutation_signaled=1
-	if printf '%s' "$output" | grep -qF "[aidevops:tier-labels-mutated]"; then
+	if grep -qF "[aidevops:tier-labels-mutated]" <<<"$output"; then
 		mutation_signaled=0
 	fi
 
@@ -483,7 +483,7 @@ test_dry_run_mode() {
 
 	# Should mention DRY-RUN in output
 	local dry_run_logged=1
-	if printf '%s' "$output" | grep -qF "DRY-RUN"; then
+	if grep -qF "DRY-RUN" <<<"$output"; then
 		dry_run_logged=0
 	fi
 
@@ -548,7 +548,7 @@ test_collision_normalization() {
 	if [[ ! -s "$GH_COMMENT_LOG" ]]; then
 		no_comment=0
 	fi
-	if printf '%s' "$output" | grep -qF "[aidevops:tier-labels-mutated]"; then
+	if grep -qF "[aidevops:tier-labels-mutated]" <<<"$output"; then
 		signaled=0
 	fi
 

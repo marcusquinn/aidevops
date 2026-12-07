@@ -47,7 +47,7 @@ EOF
 	output=$(bash "$HELPER" --repo "$repo" --advisory)
 	[[ -z "$output" ]] || fail "advisory reported commented examples: ${output}"
 	output=$(bash "$HELPER" --repo "$repo" --dry-run)
-	if printf '%s\n' "$output" | grep -q '^TODO\.md: '; then
+	if grep -q '^TODO\.md: ' <<<"$output"; then
 		fail "dry-run proposed rewrites inside an HTML comment: ${output}"
 	fi
 	return 0
@@ -61,11 +61,11 @@ test_compound_ranges_normalize_as_unit() {
 		'keep feature/t022-x and t005.1-diag-1' \
 		'blocks t005.5. and t006.html' >"${repo}/todo/PLANS.md"
 	output=$(bash "$HELPER" --repo "$repo" --dry-run)
-	printf '%s\n' "$output" | grep -qF -- '-> (t38.24-t38.25, t38.27, t38.29-t38.30) t65/t66 t4.1-5' ||
+	grep -qF -- '-> (t38.24-t38.25, t38.27, t38.29-t38.30) t65/t66 t4.1-5' <<<"$output" ||
 		fail "compound ranges were not normalized together: ${output}"
-	printf '%s\n' "$output" | grep -qF -- '-> blocks t5.5. and t006.html' ||
+	grep -qF -- '-> blocks t5.5. and t006.html' <<<"$output" ||
 		fail "sentence-final ID or file-suffix exclusion handled incorrectly: ${output}"
-	if printf '%s\n' "$output" | grep -qF 'feature/t022-x'; then
+	if grep -qF 'feature/t022-x' <<<"$output"; then
 		fail "branch-like or suffixed tokens were rewritten: ${output}"
 	fi
 	return 0

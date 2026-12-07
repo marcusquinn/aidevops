@@ -61,7 +61,7 @@ if ! jq -e --arg commit "$FIXTURE_COMMIT" '
 ' "$MANIFEST" >/dev/null; then
 	fail "candidate manifest binds the exact commit, version, and archive"
 fi
-if [[ ! -s "$ARCHIVE" ]] || ! tar -tzf "$ARCHIVE" | grep -qx 'package/payload.txt'; then
+if [[ ! -s "$ARCHIVE" ]] || ! grep -qx 'package/payload.txt' < <(tar -tzf "$ARCHIVE"); then
 	fail "candidate archive contains the declared payload"
 fi
 pass "candidate helper builds and verifies an exact distributable"

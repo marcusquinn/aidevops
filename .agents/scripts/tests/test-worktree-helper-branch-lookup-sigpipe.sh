@@ -48,6 +48,8 @@ git() {
 # Prove the fixture reproduces the original pipefail false negative: grep exits
 # after the first match, the still-writing producer receives SIGPIPE, and the
 # pipeline reports failure even though the branch exists.
+# The early-exit pipe is the defect under test, so it must stay a pipe.
+# shellcheck disable=SC2337
 if git worktree list --porcelain | grep -q 'branch refs/heads/feature/exact$'; then
 	fail "legacy early-closing lookup unexpectedly survived the SIGPIPE fixture"
 fi
