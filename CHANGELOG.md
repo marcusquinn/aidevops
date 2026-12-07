@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.359] - 2026-12-07
+
+### Changed
+
+- Documentation: add Porkbun registrar support (services/hosting/porkbun.md) (#42044)
+
 ## [3.39.358] - 2026-12-07
 
 ### Added
