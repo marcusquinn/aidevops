@@ -939,6 +939,61 @@ test_unsupported_session_schema_reports_unavailable() {
 	return 0
 }
 
+test_state_snapshot_batches_multi_root_without_db_scan() {
+	local test_name="fresh incremental state snapshot batches multi-root without rescanning SQLite"
+	setup
+	# shellcheck source=../contributor-activity-helper-session.sh
+	source "$SOURCE_SESSION_LIB"
+	local repo_one="${TEST_DIR}/repo-one" repo_two="${TEST_DIR}/repo-two"
+	mkdir -p "$repo_one/.git" "$repo_two/.git"
+	local active_db="${TEST_DIR}/home/.local/share/opencode/opencode.db"
+	create_session_db "$active_db"
+	local now_ms settled_ms state_file counter cache output cached_one scans
+	now_ms=$(python3 -c 'import time; print(int(time.time() * 1000))')
+	settled_ms=$((now_ms - 3 * 3600000))
+	insert_session_fixture "$active_db" "snap-one" "Repo one" "$settled_ms" "$repo_one"
+	insert_session_fixture "$active_db" "snap-two" "Repo two" "$settled_ms" "$repo_two"
+	state_file="${TEST_DIR}/session-time-state.json"
+	HOME="${TEST_DIR}/home" AIDEVOPS_SESSION_TIME_STATE_FILE="$state_file" \
+		session_time --all-dirs --period profile --format json >/dev/null
+	counter="${TEST_DIR}/snapshot-scans"
+	cache="${TEST_DIR}/snapshot-periods.json"
+	output=$(HOME="${TEST_DIR}/home" AIDEVOPS_SESSION_SCAN_COUNTER="$counter" \
+		AIDEVOPS_SESSION_TIME_STATE_FILE="$state_file" \
+		AIDEVOPS_SESSION_TIME_STATE_SNAPSHOT=1 \
+		AIDEVOPS_SESSION_TIME_BATCH_CACHE="$cache" \
+		cross_repo_session_time "$repo_one" "$repo_two" --period all --format json)
+	cached_one=$(HOME="${TEST_DIR}/home" AIDEVOPS_SESSION_SCAN_COUNTER="$counter" \
+		AIDEVOPS_SESSION_TIME_BATCH_CACHE="$cache" AIDEVOPS_SESSION_TIME_CACHE_ONLY=1 \
+		session_time "$repo_one" --period all --format json)
+	scans=0
+	[[ -f "$counter" ]] && scans=$(wc -l <"$counter" | tr -d ' ')
+	if [[ "$scans" != "0" ]] ||
+		! printf '%s' "$output" | jq -e '.day.total_sessions == 2 and .month.total_sessions == 2' >/dev/null ||
+		! printf '%s' "$cached_one" | jq -e '.day.total_sessions == 1 and .status != "unavailable"' >/dev/null; then
+		print_result "$test_name" 1 "scans=${scans}; out=${output}; cached=${cached_one}"
+		teardown
+		return 0
+	fi
+	# Stale snapshot falls back to live SQLite query cleanly.
+	python3 -c 'import os, sys, time; old = time.time() - 7200; os.utime(sys.argv[1], (old, old))' "$state_file"
+	HOME="${TEST_DIR}/home" AIDEVOPS_SESSION_SCAN_COUNTER="$counter" \
+		AIDEVOPS_SESSION_TIME_STATE_FILE="$state_file" \
+		AIDEVOPS_SESSION_TIME_STATE_SNAPSHOT=1 \
+		AIDEVOPS_SESSION_TIME_STATE_MAX_AGE_SECONDS=60 \
+		session_time "$repo_one" --period day --format json >/dev/null
+	scans=0
+	[[ -f "$counter" ]] && scans=$(wc -l <"$counter" | tr -d ' ')
+	if [[ "$scans" != "1" ]]; then
+		print_result "$test_name" 1 "stale snapshot did not fall back to SQLite scan (scans=${scans})"
+		teardown
+		return 0
+	fi
+	print_result "$test_name" 0
+	teardown
+	return 0
+}
+
 main() {
 	if [[ ! -f "$SOURCE_SESSION_LIB" ]]; then
 		echo "Session library not found: ${SOURCE_SESSION_LIB}" >&2
@@ -964,6 +1019,7 @@ main() {
 	test_incremental_time_order_matches_full_scan
 	test_opencode_v2_sessions_are_read_from_session_v2
 	test_unsupported_session_schema_reports_unavailable
+	test_state_snapshot_batches_multi_root_without_db_scan
 
 	echo ""
 	echo "Tests run: ${TESTS_RUN}"
