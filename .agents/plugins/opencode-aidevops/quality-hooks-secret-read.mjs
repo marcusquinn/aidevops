@@ -21,6 +21,9 @@ const SECRET_PATH_RE = /(^|[/\\])(\.ssh|\.gnupg|\.aws|\.azure|\.config[/\\]gclou
 const LOOSE_SECRET_BASENAME_RE = /(secret|password|passwd)/i;
 const STRONG_SECRET_HINT_RE = /(^\.env|^id_(rsa|dsa|ecdsa|ed25519)|credential|service-account|kubeconfig|op-vault)/i;
 const TRACKED_SOURCE_EXTENSION_RE = /\.(sh|bash|zsh|mjs|cjs|js|jsx|ts|tsx|mts|cts|py|md|php|rb|go|rs|java|kt|swift|c|h|cc|cpp|hpp|cs|lua|pl|vue|svelte)$/i;
+// GH#41860: secretlint's own scanner config/ignore files contain "secret" in
+// the tool name, not credentials. Keep identical to secret_file_read_guard.py.
+const TRACKED_SCANNER_CONFIG_BASENAME_RE = /^\.secretlint(rc(\.(json|ya?ml|c?js|mjs))?|ignore)$/i;
 const READ_PATH_KEYS = ["filePath", "file_path", "path", "pattern"];
 const GIT_ENV_OVERRIDES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_CEILING_DIRECTORIES"];
 
@@ -52,7 +55,8 @@ export function isTrackedSourceWithLooseSecretName(filePath) {
 function hasLooseSecretSourceName(absolute) {
   const base = basename(absolute);
   const looseOnly = LOOSE_SECRET_BASENAME_RE.test(base) && !STRONG_SECRET_HINT_RE.test(base);
-  const sourceOutsideStores = TRACKED_SOURCE_EXTENSION_RE.test(base) && !SECRET_PATH_RE.test(absolute);
+  const allowedName = TRACKED_SOURCE_EXTENSION_RE.test(base) || TRACKED_SCANNER_CONFIG_BASENAME_RE.test(base);
+  const sourceOutsideStores = allowedName && !SECRET_PATH_RE.test(absolute);
   return looseOnly && sourceOutsideStores;
 }
 

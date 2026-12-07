@@ -106,17 +106,29 @@ main() {
 	printf '# ruby\n' >"$repo/secret_rotation.rb"
 	printf '<?php\n' >"$repo/credential-password-store.php"
 	printf 'key = "value"\n' >"$repo/password-config.toml"
+	# GH#41860: tracked secretlint scanner config/ignore files are readable;
+	# generic secret JSON data files and untracked/symlinked scanner configs stay blocked.
+	printf '{"rules": []}\n' >"$repo/.secretlintrc.json"
+	printf 'rules: []\n' >"$repo/.secretlintrc.yml"
+	printf 'node_modules/\n' >"$repo/.secretlintignore"
+	printf '{"token": "redacted"}\n' >"$repo/secrets.json"
 	git -C "$repo" add tracked-secret-helper.sh secret-value-redaction.mjs password-rotation.md \
 		secrets.yaml credential-secret-helper.sh api-secret-dir/readme.md hard-secret-link.sh \
-		class-passwordless-auth-manager.php secret_rotation.rb credential-password-store.php password-config.toml
+		class-passwordless-auth-manager.php secret_rotation.rb credential-password-store.php password-config.toml \
+		.secretlintrc.json .secretlintrc.yml .secretlintignore secrets.json
 	git -C "$repo" commit --quiet -m fixture
 	ln "$repo/hard-secret-link.sh" "$WORK_DIR/outside-hard-link"
 	printf 'plain\n' >"$repo/untracked-secret.sh"
 	printf '<?php\n' >"$repo/untracked-password.php"
+	printf '{"rules": []}\n' >"$repo/untracked-dir-secretlintrc"
+	mkdir -p "$repo/untracked-scanner"
+	printf '{"rules": []}\n' >"$repo/untracked-scanner/.secretlintrc.json"
 	printf 'plain\n' >"$WORK_DIR/outside-secret.sh"
 	ln -s "$repo/tracked-secret-helper.sh" "$repo/link-secret.sh"
 	ln -s "$repo/class-passwordless-auth-manager.php" "$repo/link-password.php"
-	git -C "$repo" add link-secret.sh link-password.php
+	mkdir -p "$repo/link-scanner"
+	ln -s "$repo/.secretlintrc.json" "$repo/link-scanner/.secretlintrc.json"
+	git -C "$repo" add link-secret.sh link-password.php link-scanner/.secretlintrc.json
 	git -C "$repo" commit --quiet -m link
 
 	expect "tracked .sh with secret basename is readable" "$repo/tracked-secret-helper.sh" allowed
@@ -136,6 +148,12 @@ main() {
 	expect "tracked .php symlink stays blocked" "$repo/link-password.php" blocked
 	expect "strong credential hint .php stays blocked" "$repo/credential-password-store.php" blocked
 	expect "tracked .toml config stays blocked" "$repo/password-config.toml" blocked
+	expect "tracked .secretlintrc.json is readable" "$repo/.secretlintrc.json" allowed
+	expect "tracked .secretlintrc.yml is readable" "$repo/.secretlintrc.yml" allowed
+	expect "tracked .secretlintignore is readable" "$repo/.secretlintignore" allowed
+	expect "tracked generic secrets.json stays blocked" "$repo/secrets.json" blocked
+	expect "untracked .secretlintrc.json stays blocked" "$repo/untracked-scanner/.secretlintrc.json" blocked
+	expect "tracked symlinked .secretlintrc.json stays blocked" "$repo/link-scanner/.secretlintrc.json" blocked
 
 	local candidate=""
 	for candidate in .agents/plugins/opencode-aidevops/secret-value-redaction.mjs .agents/scripts/example-credential-helper.py; do
