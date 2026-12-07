@@ -12,6 +12,8 @@ mkdir -p "${TMPDIR_TEST}/bin" "${TMPDIR_TEST}/state"
 export ROUTINE_COMMENT_STATE_DIR="${TMPDIR_TEST}/state"
 export ROUTINE_COMMENT_LOGFILE="${TMPDIR_TEST}/responder.log"
 export GH_CALLS="${TMPDIR_TEST}/calls"
+# Isolate non-reserve unit tests from host REST-core quota cache (GH#42055).
+export AIDEVOPS_IGNORE_WORKER_RESERVE=1
 
 cat >"${TMPDIR_TEST}/bin/gh" <<'STUB'
 #!/usr/bin/env bash

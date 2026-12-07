@@ -12,6 +12,14 @@ source "${SCRIPT_DIR}/cloudron-package-release-lib.sh"
 source "${SCRIPT_DIR}/review-thread-gate-lib.sh"
 # shellcheck source=full-loop-helper-risk.sh
 source "${SCRIPT_DIR}/full-loop-helper-risk.sh"
+if ! declare -F pulse_rest_core_priority_snapshot >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/pulse-rate-limit-circuit-breaker.sh" ]]; then
+	# shellcheck source=./pulse-rate-limit-circuit-breaker.sh
+	source "${SCRIPT_DIR}/pulse-rate-limit-circuit-breaker.sh" || true
+fi
+if ! declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/shared-gh-budget-policy.sh" ]]; then
+	# shellcheck source=./shared-gh-budget-policy.sh
+	source "${SCRIPT_DIR}/shared-gh-budget-policy.sh" || true
+fi
 REPOS_FILE="${AIDEVOPS_REPOS_FILE:-${HOME}/.config/aidevops/repos.json}"
 RELEASE_SHA_PATTERN='^[a-f0-9]{40}$'
 RELEASE_APPROVAL_LABEL='release-approval-required'
@@ -1616,9 +1624,24 @@ release_retry_interrupted() {
 	return 0
 }
 
+release_process_worker_reserve_allows() {
+	[[ "${AIDEVOPS_IGNORE_WORKER_RESERVE:-0}" == "1" ]] && return 0
+	if declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1 && ! gh_budget_worker_reserve_allows; then
+		printf '[cloudron-release-approval] Deferring background release scan: REST-core worker reserve active\n' >&2
+		return 1
+	fi
+	return 0
+}
+
 release_process() {
 	local apply="$1" repo_filter="${2:-}" issue_filter="${3:-}"
 	local repo="" issues="" issue="" failures=0 repos=""
+	# Background scan (no targeted single --issue) defers at the REST-core worker
+	# reserve; single-issue operator runs and manual request/authorize/merge-guard
+	# commands stay unaffected.
+	if [[ -z "$issue_filter" ]]; then
+		release_process_worker_reserve_allows || return 0
+	fi
 	if [[ -n "$repo_filter" ]]; then
 		repos="$repo_filter"
 	else

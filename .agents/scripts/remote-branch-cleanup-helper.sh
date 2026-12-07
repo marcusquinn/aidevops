@@ -18,6 +18,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 source "${SCRIPT_DIR}/shared-constants.sh"
 # shellcheck source=./worktree-paths.sh
 source "${SCRIPT_DIR}/worktree-paths.sh"
+if ! declare -F pulse_rest_core_priority_snapshot >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/pulse-rate-limit-circuit-breaker.sh" ]]; then
+	# shellcheck source=./pulse-rate-limit-circuit-breaker.sh
+	source "${SCRIPT_DIR}/pulse-rate-limit-circuit-breaker.sh" || true
+fi
+if ! declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/shared-gh-budget-policy.sh" ]]; then
+	# shellcheck source=./shared-gh-budget-policy.sh
+	source "${SCRIPT_DIR}/shared-gh-budget-policy.sh" || true
+fi
 
 REPO_PATH="${PWD}"
 REMOTE_NAME="origin"
@@ -44,6 +52,7 @@ MERGED_SET=""
 MERGED_LOADED=0
 LOOKUP_DISABLED=0
 LOOKUP_STATUS=""
+LOOKUP_STATUS_BUDGET="budget"
 LOOKUP_OPEN=0
 LOOKUP_MERGED_ROWS=""
 LOOKUP_CLOSED_ROWS=""
@@ -253,7 +262,7 @@ pr_head_lookup() {
 	[[ "$LOOKUP_DISABLED" -eq 0 ]] || return 0
 	# Exhausted budget must cost zero subprocesses for the remaining branches.
 	if [[ "$LOOKUPS" -ge "$MAX_LOOKUPS" ]]; then
-		LOOKUP_STATUS="budget"
+		LOOKUP_STATUS="$LOOKUP_STATUS_BUDGET"
 		LOOKUP_BUDGET_HIT=1
 		return 0
 	fi
@@ -264,9 +273,16 @@ pr_head_lookup() {
 	encoded_head=$(printf '%s' "${slug%/*}:${branch}" | jq -sRr @uri 2>/dev/null) || return 0
 	while [[ "$page" -le 10 ]]; do
 		if [[ "$LOOKUPS" -ge "$MAX_LOOKUPS" ]]; then
-			LOOKUP_STATUS="budget"
+			LOOKUP_STATUS="$LOOKUP_STATUS_BUDGET"
 			LOOKUP_BUDGET_HIT=1
 			return 0
+		fi
+		if [[ "${AIDEVOPS_IGNORE_WORKER_RESERVE:-0}" != "1" ]] && declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1; then
+			if ! gh_budget_worker_reserve_allows; then
+				LOOKUP_STATUS="$LOOKUP_STATUS_BUDGET"
+				LOOKUP_BUDGET_HIT=1
+				return 0
+			fi
 		fi
 		LOOKUPS=$((LOOKUPS + 1))
 		if ! page_json=$(AIDEVOPS_GH_ROUTE_DECISION="remote-branch-cleanup-pr-head-lookup-rest" \
@@ -737,11 +753,24 @@ load_merged_remote_branches() {
 	return 0
 }
 
+worker_reserve_allows_gh_scan() {
+	[[ "${AIDEVOPS_IGNORE_WORKER_RESERVE:-0}" == "1" ]] && return 0
+	[[ "${AIDEVOPS_REMOTE_BRANCH_CLEANUP_SKIP_GH:-0}" == "1" ]] && return 0
+	command -v gh >/dev/null 2>&1 || return 0
+	if declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1 && ! gh_budget_worker_reserve_allows; then
+		printf '[remote-branch-cleanup] Deferring remote branch scan: REST-core worker reserve active\n' >&2
+		return 1
+	fi
+	return 0
+}
+
 scan_branches() {
 	if [[ ! -d "$REPO_PATH/.git" && ! -f "$REPO_PATH/.git" ]]; then
 		print_error "Not a git worktree: $REPO_PATH"
 		return 1
 	fi
+
+	worker_reserve_allows_gh_scan || return 0
 
 	if [[ "$SKIP_FETCH" == "1" ]]; then
 		FETCH_STATE="unfetched"

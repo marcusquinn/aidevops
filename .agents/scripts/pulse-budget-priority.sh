@@ -212,7 +212,7 @@ _pulse_stage_priority_class() {
 		# entries, and a deferral strands claims that block continuation.
 		printf 'critical\n'
 		;;
-	cache_prime | fix_the_fixer_detector | coderabbit_review | post_merge_scanner | pr_review_thread_response | auto_decomposer_scanner | dedup_cleanup | fast_fail_prune_expired | dependabot_alert_monitor | worker_bus_relay | canonical_maintenance | dashboard_freshness_check | llm_supervisor | dirty_pr_sweep | sync_todo_refs_all_repos | build_dependency_graph_cache | refresh_blocked_status_from_graph | release_repaired_brief_holds | preflight_label_maintenance | preflight_trusted_nmr_reconcile | "$_PULSE_BUDGET_PREFETCH_STAGE")
+	cache_prime | fix_the_fixer_detector | coderabbit_review | post_merge_scanner | pr_review_thread_response | auto_decomposer_scanner | dedup_cleanup | fast_fail_prune_expired | dependabot_alert_monitor | worker_bus_relay | canonical_maintenance | dashboard_freshness_check | llm_supervisor | dirty_pr_sweep | sync_todo_refs_all_repos | build_dependency_graph_cache | refresh_blocked_status_from_graph | release_repaired_brief_holds | preflight_label_maintenance | preflight_trusted_nmr_reconcile | redirect_spam_sweep | "$_PULSE_BUDGET_PREFETCH_STAGE")
 		printf 'deferrable\n'
 		;;
 	approval_merge_trigger | deterministic_merge_pass | dispatch_max | preflight_early_dispatch | preflight_post_label_refill)

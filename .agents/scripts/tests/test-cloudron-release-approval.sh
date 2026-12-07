@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 Marcus Quinn
 set -euo pipefail
+# Isolate non-reserve unit tests from host REST-core quota cache (GH#42055).
+export AIDEVOPS_IGNORE_WORKER_RESERVE=1
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SOURCE_DIR="${TEST_DIR}/.."
 # shellcheck source=../cloudron-release-approval-helper.sh
