@@ -597,6 +597,7 @@ _gh_secondary_cooldown_record_event() {
 
 _gh_secondary_cooldown_write_state_jq() {
 	local file="$1"
+	local tmp_file="${2:-${1}.tmp}"
 	jq -n \
 		--arg reason "$reason" --arg first_seen "$now" --arg expires_at "$expires" \
 		--arg request_id "$request_id" --arg decision_branch "$decision_branch" \
@@ -614,8 +615,9 @@ _gh_secondary_cooldown_write_state_jq() {
 		--argjson recent_403_count_1m "$recent_403_count_1m" \
 		--argjson recent_403_count_5m "$recent_403_count_5m" \
 		--argjson recent_secondary_count_5m "$recent_secondary_count_5m" \
-		'{reason:$reason, first_seen:($first_seen|tonumber), expires_at:($expires_at|tonumber), last_request_id:$request_id, diagnostic:{cooldown_action:$cooldown_action, cooldown_reason:$reason, decision_branch:$decision_branch, method:$method, endpoint:$endpoint, query_shape:$query_shape, operation:$operation, wrapper:$wrapper, pulse_stage:$pulse_stage, auth_mode:$auth_mode, auth_principal:$auth_principal, http_status:$status, request_id:$request_id, body_classification:$body_classification, body_message_class:$body_classification, body_message_excerpt:$body_excerpt, caller_family:$caller_family, endpoint_family:$endpoint_family, headers:{retry_after:$retry_after, x_ratelimit_limit:$ratelimit_limit, x_ratelimit_remaining:$ratelimit_remaining, x_ratelimit_reset:$ratelimit_reset, x_ratelimit_used:$ratelimit_used, x_ratelimit_resource:$ratelimit_resource, x_github_request_id:$request_id, x_accepted_github_permissions:$accepted_permissions, x_oauth_scopes:$oauth_scopes, x_accepted_oauth_scopes:$accepted_oauth_scopes}, recent_403_count_1m:$recent_403_count_1m, recent_403_count_5m:$recent_403_count_5m, recent_secondary_count_5m:$recent_secondary_count_5m}}' >"${file}.tmp" || {
-		printf 'Failed to write to %s\n' "${file}.tmp" >&2
+		'{reason:$reason, first_seen:($first_seen|tonumber), expires_at:($expires_at|tonumber), last_request_id:$request_id, diagnostic:{cooldown_action:$cooldown_action, cooldown_reason:$reason, decision_branch:$decision_branch, method:$method, endpoint:$endpoint, query_shape:$query_shape, operation:$operation, wrapper:$wrapper, pulse_stage:$pulse_stage, auth_mode:$auth_mode, auth_principal:$auth_principal, http_status:$status, request_id:$request_id, body_classification:$body_classification, body_message_class:$body_classification, body_message_excerpt:$body_excerpt, caller_family:$caller_family, endpoint_family:$endpoint_family, headers:{retry_after:$retry_after, x_ratelimit_limit:$ratelimit_limit, x_ratelimit_remaining:$ratelimit_remaining, x_ratelimit_reset:$ratelimit_reset, x_ratelimit_used:$ratelimit_used, x_ratelimit_resource:$ratelimit_resource, x_github_request_id:$request_id, x_accepted_github_permissions:$accepted_permissions, x_oauth_scopes:$oauth_scopes, x_accepted_oauth_scopes:$accepted_oauth_scopes}, recent_403_count_1m:$recent_403_count_1m, recent_403_count_5m:$recent_403_count_5m, recent_secondary_count_5m:$recent_secondary_count_5m}}' >"$tmp_file" || {
+		printf 'Failed to write to %s\n' "$tmp_file" >&2
+		rm -f "$tmp_file"
 		return 1
 	}
 	return 0
@@ -623,6 +625,7 @@ _gh_secondary_cooldown_write_state_jq() {
 
 _gh_secondary_cooldown_write_state_fallback() {
 	local file="$1"
+	local tmp_file="${2:-${1}.tmp}"
 	local reason_json request_id_json decision_branch_json status_json cooldown_action_json
 	local retry_after_json ratelimit_limit_json ratelimit_remaining_json ratelimit_reset_json
 	local ratelimit_used_json ratelimit_resource_json accepted_permissions_json oauth_scopes_json
@@ -656,8 +659,9 @@ _gh_secondary_cooldown_write_state_fallback() {
 	auth_mode_json="$(_gh_secondary_cooldown_json_string "$auth_mode")"
 	auth_principal_json="$(_gh_secondary_cooldown_json_string "$auth_principal")"
 	printf '{"reason":%s,"first_seen":%s,"expires_at":%s,"last_request_id":%s,"diagnostic":{"cooldown_action":%s,"cooldown_reason":%s,"decision_branch":%s,"method":%s,"endpoint":%s,"query_shape":%s,"operation":%s,"wrapper":%s,"pulse_stage":%s,"auth_mode":%s,"auth_principal":%s,"http_status":%s,"request_id":%s,"body_classification":%s,"body_message_class":%s,"body_message_excerpt":%s,"caller_family":%s,"endpoint_family":%s,"headers":{"retry_after":%s,"x_ratelimit_limit":%s,"x_ratelimit_remaining":%s,"x_ratelimit_reset":%s,"x_ratelimit_used":%s,"x_ratelimit_resource":%s,"x_github_request_id":%s,"x_accepted_github_permissions":%s,"x_oauth_scopes":%s,"x_accepted_oauth_scopes":%s},"recent_403_count_1m":%s,"recent_403_count_5m":%s,"recent_secondary_count_5m":%s}}\n' \
-		"$reason_json" "$now" "$expires" "$request_id_json" "$cooldown_action_json" "$reason_json" "$decision_branch_json" "$method_json" "$endpoint_json" "$query_shape_json" "$operation_json" "$wrapper_json" "$pulse_stage_json" "$auth_mode_json" "$auth_principal_json" "$status_json" "$request_id_json" "$body_classification_json" "$body_classification_json" "$body_excerpt_json" "$caller_family_json" "$endpoint_family_json" "$retry_after_json" "$ratelimit_limit_json" "$ratelimit_remaining_json" "$ratelimit_reset_json" "$ratelimit_used_json" "$ratelimit_resource_json" "$request_id_json" "$accepted_permissions_json" "$oauth_scopes_json" "$accepted_oauth_scopes_json" "$recent_403_count_1m" "$recent_403_count_5m" "$recent_secondary_count_5m" >"${file}.tmp" || {
-		printf 'Failed to write to %s\n' "${file}.tmp" >&2
+		"$reason_json" "$now" "$expires" "$request_id_json" "$cooldown_action_json" "$reason_json" "$decision_branch_json" "$method_json" "$endpoint_json" "$query_shape_json" "$operation_json" "$wrapper_json" "$pulse_stage_json" "$auth_mode_json" "$auth_principal_json" "$status_json" "$request_id_json" "$body_classification_json" "$body_classification_json" "$body_excerpt_json" "$caller_family_json" "$endpoint_family_json" "$retry_after_json" "$ratelimit_limit_json" "$ratelimit_remaining_json" "$ratelimit_reset_json" "$ratelimit_used_json" "$ratelimit_resource_json" "$request_id_json" "$accepted_permissions_json" "$oauth_scopes_json" "$accepted_oauth_scopes_json" "$recent_403_count_1m" "$recent_403_count_5m" "$recent_secondary_count_5m" >"$tmp_file" || {
+		printf 'Failed to write to %s\n' "$tmp_file" >&2
+		rm -f "$tmp_file"
 		return 1
 	}
 	return 0
@@ -779,12 +783,17 @@ _gh_secondary_cooldown_write_until() {
 	[[ "$recent_secondary_count_5m" =~ ^[0-9]+$ ]] || recent_secondary_count_5m="0"
 	mkdir -p "$dir" 2>/dev/null || return 1
 
+	# Unique tmp path per writer: concurrent writers must not share one.
+	local tmp_file="${file}.tmp.$$.${RANDOM}"
 	if command -v jq >/dev/null 2>&1; then
-		_gh_secondary_cooldown_write_state_jq "$file" || return 1
+		_gh_secondary_cooldown_write_state_jq "$file" "$tmp_file" || return 1
 	else
-		_gh_secondary_cooldown_write_state_fallback "$file" || return 1
+		_gh_secondary_cooldown_write_state_fallback "$file" "$tmp_file" || return 1
 	fi
-	mv "${file}.tmp" "$file" || return 1
+	mv "$tmp_file" "$file" || {
+		rm -f "$tmp_file"
+		return 1
+	}
 	local limit_kind="secondary-rate-limit"
 	[[ "$decision_branch" != primary-* ]] || limit_kind="$decision_branch"
 	printf '[gh-cooldown] %s active=true expires_at=%s reason=%s\n' "$limit_kind" "$expires" "$reason" >&2
