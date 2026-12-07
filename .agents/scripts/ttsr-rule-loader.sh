@@ -448,7 +448,7 @@ cmd_check() {
 
 		# Check if trigger matches the output text.
 		# stderr is NOT suppressed so invalid regex in rule files surfaces visibly.
-		if grep -qE "$rule_trigger" <<<"$output_text"; then
+		if grep -qE "$rule_trigger" < <(printf '%s' "$output_text"); then
 			# Check repeat policy
 			if should_fire "$rule_id" "$rule_repeat_policy" "$rule_gap_turns" "$current_turn" "$state_file"; then
 				# Record firing

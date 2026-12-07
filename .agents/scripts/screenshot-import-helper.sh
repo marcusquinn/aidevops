@@ -49,7 +49,7 @@ cmd_sanitize() {
 	fi
 
 	# Detect U+202F in the path. LC_ALL=C ensures byte-literal matching.
-	if ! LC_ALL=C grep -q "$U202F" <<<"$src"; then
+	if ! LC_ALL=C grep -q "$U202F" < <(printf '%s' "$src"); then
 		# Path is already clean — print unchanged.
 		printf '%s\n' "$src"
 		return 0

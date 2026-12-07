@@ -406,8 +406,10 @@ wprh_zip_top_dir() {
 }
 
 wprh_zip_contains() {
-	local zip="$1" needle="$2"
-	grep -qF "$needle" < <(unzip -Z1 "$zip" 2>/dev/null)
+	local zip="$1" needle="$2" listing
+	# Capture first: a corrupt archive must not count as containing the file.
+	listing=$(unzip -Z1 "$zip" 2>/dev/null) || return 1
+	grep -qF "$needle" < <(printf '%s' "$listing")
 	return $?
 }
 

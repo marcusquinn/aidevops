@@ -405,7 +405,7 @@ _snippet_found_in_content() {
 	if [[ "$found_in_window" == "true" ]]; then
 		return 0
 	fi
-	if grep -Fq -e "$snippet" <<<"$file_content"; then
+	if grep -Fq -e "$snippet" < <(printf '%s' "$file_content"); then
 		return 0
 	fi
 	return 1

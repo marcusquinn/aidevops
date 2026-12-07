@@ -136,7 +136,10 @@ _sonar_extract_zip() {
 		return 1
 	fi
 
-	cp -R "$extracted_dir"/* "$install_dir/"
+	# Keep the historical cp -r semantics: BSD/macOS -r dereferences symlinks, GNU -r does not.
+	local cp_flags="-R"
+	[[ "$(uname -s)" == "Darwin" ]] && cp_flags="-RL"
+	cp "$cp_flags" "$extracted_dir"/* "$install_dir/"
 	chmod +x "$install_dir/bin/sonar-scanner"
 	return 0
 }
