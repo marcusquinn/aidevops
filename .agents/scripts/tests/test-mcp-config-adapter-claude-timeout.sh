@@ -77,7 +77,7 @@ run_claude_registration_with_stub() {
 
 	make_stub_claude "$temp_dir" "$mode"
 
-	PATH="${temp_dir}:$PATH" AIDEVOPS_MCP_CLAUDE_TIMEOUT_SECONDS=1 \
+	HOME="$temp_dir" PATH="${temp_dir}:$PATH" AIDEVOPS_MCP_CLAUDE_TIMEOUT_SECONDS=1 \
 		AIDEVOPS_MCP_TIMEOUT_KILL_AFTER_SECONDS=0.2 bash -c '
 		set -euo pipefail
 		source "$1"
@@ -97,7 +97,7 @@ run_two_claude_registrations_with_stub() {
 
 	make_stub_claude "$temp_dir" "$mode"
 
-	PATH="${temp_dir}:$PATH" AIDEVOPS_MCP_CLAUDE_TIMEOUT_SECONDS=1 CLAUDE_STUB_LIST_COUNT_FILE="$list_count_file" bash -c '
+	HOME="$temp_dir" PATH="${temp_dir}:$PATH" AIDEVOPS_MCP_CLAUDE_TIMEOUT_SECONDS=1 CLAUDE_STUB_LIST_COUNT_FILE="$list_count_file" bash -c '
 		set -euo pipefail
 		source "$1"
 		_mcp_adapter_reset_claude_registration_cache
@@ -348,8 +348,8 @@ else:
             subprocess.run(["bash", "-euc", script, "bash", *args], env=env, check=True, stdout=subprocess.DEVNULL)
             assert path.read_bytes() == after, (runtime, "not idempotent")
             if runtime == "claude":
-                operations = calls.read_text().splitlines()
-                assert operations.count("list") == 2, operations
+                operations = calls.read_text().splitlines() if calls.exists() else []
+                assert operations.count("list") == 0, operations
                 assert operations.count("remove") == (1 if index < 2 else 0), operations
                 assert operations.count("add-json") == (1 if index < 2 else 0), operations
 PYEOF
@@ -357,10 +357,75 @@ PYEOF
 	return 0
 }
 
+test_claude_mcp_reads_user_config_without_cli_list() {
+	local status=0
+	python3 - "$ADAPTER" <<'PYEOF' || status=$?
+import json, os, pathlib, subprocess, sys, tempfile
+
+adapter = sys.argv[1]
+with tempfile.TemporaryDirectory() as tmp:
+    home = pathlib.Path(tmp)
+    stub = home / "claude"
+    stub.write_text('''#!/usr/bin/env python3
+import pathlib, sys
+op = sys.argv[2]
+with (pathlib.Path.home() / "calls").open("a") as f:
+    f.write(op + ":" + (sys.argv[3] if len(sys.argv) > 3 else "") + "\\n")
+if op == "list":
+    print("from-cli: npx - status")
+elif op == "add-json":
+    print("added")
+else:
+    sys.exit(1)
+''')
+    stub.chmod(0o755)
+    base_env = dict(os.environ, HOME=tmp, PATH=tmp + os.pathsep + os.environ["PATH"],
+                    AIDEVOPS_MCP_CLAUDE_TIMEOUT_SECONDS="1", AIDEVOPS_MCP_TIMEOUT_KILL_AFTER_SECONDS="0.2")
+    cfg_path = home / ".claude.json"
+    calls = home / "calls"
+
+    # Case 1: valid ~/.claude.json skips `claude mcp list`, skips existing, adds missing.
+    cfg_path.write_text(json.dumps({"mcpServers": {"context7": {"type": "sse", "url": "https://example.invalid"}}}))
+    script = (
+        'source "$1"; _mcp_adapter_reset_claude_registration_cache; '
+        '_register_mcp_claude context7 \'{"url":"https://example.invalid"}\'; '
+        '_register_mcp_claude shadcn \'{"command":"npx","args":["shadcn@latest","mcp"]}\''
+    )
+    subprocess.run(["bash", "-euc", script, "bash", adapter], env=base_env, check=True, stdout=subprocess.DEVNULL)
+    ops = calls.read_text().splitlines() if calls.exists() else []
+    assert ops == ["add-json:shadcn"], ops
+
+    # Case 2: valid ~/.claude.json without mcpServers key still skips `claude mcp list`.
+    calls.unlink(missing_ok=True)
+    cfg_path.write_text("{}")
+    subprocess.run(["bash", "-euc", script, "bash", adapter], env=base_env, check=True, stdout=subprocess.DEVNULL)
+    ops = calls.read_text().splitlines() if calls.exists() else []
+    assert ops == ["add-json:context7", "add-json:shadcn"], ops
+
+    # Case 3: malformed ~/.claude.json falls back cleanly to `claude mcp list`.
+    calls.unlink(missing_ok=True)
+    cfg_path.write_text("{broken")
+    subprocess.run(["bash", "-euc", script, "bash", adapter], env=base_env, check=True, stdout=subprocess.DEVNULL)
+    ops = calls.read_text().splitlines() if calls.exists() else []
+    assert ops[0] == "list:" and "add-json:context7" in ops and "add-json:shadcn" in ops, ops
+
+    # Case 4: AIDEVOPS_MCP_CLAUDE_FORCE_CLI_LIST=1 forces CLI list even when valid.
+    calls.unlink(missing_ok=True)
+    cfg_path.write_text(json.dumps({"mcpServers": {"context7": {"type": "sse"}}}))
+    force_env = dict(base_env, AIDEVOPS_MCP_CLAUDE_FORCE_CLI_LIST="1")
+    subprocess.run(["bash", "-euc", script, "bash", adapter], env=force_env, check=True, stdout=subprocess.DEVNULL)
+    ops = calls.read_text().splitlines() if calls.exists() else []
+    assert ops[0] == "list:", ops
+PYEOF
+	print_result "Claude MCP reads ~/.claude.json without CLI list and falls back safely" "$status"
+	return 0
+}
+
 main() {
 	test_claude_mcp_list_timeout_is_non_blocking
 	test_claude_mcp_add_timeout_is_non_blocking
 	test_claude_mcp_list_is_cached_per_registration_pass
+	test_claude_mcp_reads_user_config_without_cli_list
 	test_timeout_terminates_process_group
 	test_success_preserves_output_and_status
 	test_playwright_launcher_migrations
