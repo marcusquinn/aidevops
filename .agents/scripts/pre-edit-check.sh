@@ -70,6 +70,7 @@ VERIFY_OP=""
 TARGET_FILE=""
 ACTION_LINKED_WORKTREE_REQUIRED="ACTION_REQUIRED=create_or_use_linked_worktree"
 WORKER_SESSION_ORIGIN="worker"
+TASK_TOKEN="task"
 
 while [[ $# -gt 0 ]]; do
 	case $1 in
@@ -528,8 +529,8 @@ _handle_loop_mode_on_protected() {
 	if [[ -n "$_wt_issue_num" ]]; then
 		# Slugify the task title for the branch name
 		local _wt_slug=""
-		_wt_slug=$(printf '%s' "$_wt_task_desc" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/-/g' | sed 's/--*/-/g' | sed 's/^-//;s/-$//' | cut -c1-40) || _wt_slug="task"
-		[[ -n "$_wt_slug" ]] || _wt_slug="task"
+		_wt_slug=$(printf '%s' "$_wt_task_desc" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/-/g' | sed 's/--*/-/g' | sed 's/^-//;s/-$//' | cut -c1-40) || _wt_slug="$TASK_TOKEN"
+		[[ -n "$_wt_slug" ]] || _wt_slug="$TASK_TOKEN"
 		_wt_branch_name="bugfix/gh${_wt_issue_num}-${_wt_slug}"
 	fi
 	# Fallback: timestamp-based branch name; PID suffix avoids same-second collisions
@@ -629,6 +630,13 @@ _show_protected_branch_warning() {
 
 # Why the ancestry-bound headless owner fallback rejected the caller (GH#41760).
 _PRE_EDIT_OWNER_PROOF_REASON=""
+# GH#41783: stable token for the first check that failed in the primary wrapper
+# proof (_headless_wrapper_owner_matches) and in the session-key proof. Tokens
+# are fixed strings, never environment values.
+_PRE_EDIT_OWNER_MATCH_FAILED=""
+_PRE_EDIT_OWNER_SESSION_PROOF_REJECTED=""
+# Which ancestry-walk step failed: liveness | ancestry | ancestry_ppid_unreadable.
+_PRE_EDIT_ANCESTRY_FAILURE=""
 
 # Handle worktree ownership conflict (GH#14413 hardening).
 # Arguments: $1=worktree_path, $2=owner_pid, $3=owner_session, $4=owner_created
@@ -647,7 +655,10 @@ _handle_ownership_conflict() {
 		echo "WORKTREE_OWNER_PID=$o_pid"
 		[[ -n "$o_session" ]] && echo "WORKTREE_OWNER_SESSION=$o_session"
 		[[ -n "$o_created" ]] && echo "WORKTREE_OWNER_SINCE=$o_created"
+		[[ -n "$_PRE_EDIT_OWNER_MATCH_FAILED" ]] && echo "WORKTREE_OWNER_MATCH_FAILED=$_PRE_EDIT_OWNER_MATCH_FAILED"
 		[[ -n "$_PRE_EDIT_OWNER_PROOF_REASON" ]] && echo "WORKTREE_OWNER_PROOF_REJECTED=$_PRE_EDIT_OWNER_PROOF_REASON"
+		[[ -n "$_PRE_EDIT_OWNER_SESSION_PROOF_REJECTED" ]] && echo "WORKTREE_OWNER_SESSION_PROOF_REJECTED=$_PRE_EDIT_OWNER_SESSION_PROOF_REJECTED"
+		[[ -n "$_PRE_EDIT_ANCESTRY_FAILURE" ]] && echo "WORKTREE_OWNER_ANCESTRY_FAILED=$_PRE_EDIT_ANCESTRY_FAILURE"
 		echo "HINT: create a dedicated worktree for this session/task and retry"
 		exit 2
 	fi
@@ -682,36 +693,104 @@ _headless_wrapper_owner_matches() {
 	local proof_task="${AIDEVOPS_WORKTREE_OWNER_TASK:-}"
 	local proof_path="${AIDEVOPS_WORKTREE_OWNER_PATH:-}"
 
-	[[ "${AIDEVOPS_SESSION_ORIGIN:-}" == "$WORKER_SESSION_ORIGIN" ]] || return 1
-	[[ "${AIDEVOPS_HEADLESS:-}" == "true" || "${AIDEVOPS_HEADLESS:-}" == "1" ]] || return 1
-	[[ "$proof_pid" =~ ^[0-9]+$ && "$owner_pid" == "$proof_pid" ]] || return 1
-	[[ -n "$proof_session" && "$owner_session" == "$proof_session" ]] || return 1
-	[[ -n "$proof_task" && "$owner_task" == "$proof_task" ]] || return 1
-	[[ -n "$proof_path" ]] || return 1
-	[[ "$(_wt_normalize_path "$wt_path")" == "$(_wt_normalize_path "$proof_path")" ]] || return 1
-	_pre_edit_pid_is_live_ancestor "$owner_pid" || return 1
+	# GH#41783: record the first failing check as a stable token so a refusal
+	# names the proof that failed instead of returning silently.
+	_PRE_EDIT_OWNER_MATCH_FAILED=""
+	if [[ "${AIDEVOPS_SESSION_ORIGIN:-}" != "$WORKER_SESSION_ORIGIN" ]]; then
+		_PRE_EDIT_OWNER_MATCH_FAILED="origin"
+		return 1
+	fi
+	if [[ "${AIDEVOPS_HEADLESS:-}" != "true" && "${AIDEVOPS_HEADLESS:-}" != "1" ]]; then
+		_PRE_EDIT_OWNER_MATCH_FAILED="headless"
+		return 1
+	fi
+	if [[ ! "$proof_pid" =~ ^[0-9]+$ || "$owner_pid" != "$proof_pid" ]]; then
+		_PRE_EDIT_OWNER_MATCH_FAILED="pid"
+		return 1
+	fi
+	if [[ -z "$proof_session" || "$owner_session" != "$proof_session" ]]; then
+		_PRE_EDIT_OWNER_MATCH_FAILED="session"
+		return 1
+	fi
+	if [[ -z "$proof_task" || "$owner_task" != "$proof_task" ]]; then
+		_PRE_EDIT_OWNER_MATCH_FAILED="$TASK_TOKEN"
+		return 1
+	fi
+	if [[ -z "$proof_path" ]] ||
+		[[ "$(_wt_normalize_path "$wt_path")" != "$(_wt_normalize_path "$proof_path")" ]]; then
+		_PRE_EDIT_OWNER_MATCH_FAILED="path"
+		return 1
+	fi
+	if ! _pre_edit_pid_is_live_ancestor "$owner_pid"; then
+		_PRE_EDIT_OWNER_MATCH_FAILED="${_PRE_EDIT_ANCESTRY_FAILURE:-ancestry}"
+		return 1
+	fi
 	return 0
+}
+
+# Parent PID of $1, or empty when unreadable. The shared resolver uses /proc on
+# Linux and PATH `ps` elsewhere; under the dispatch Seatbelt profile only the
+# absolute /bin/ps may exec (GH#41059), so retry with it when PATH `ps` fails.
+# Arguments: $1=pid
+_pre_edit_proc_ppid() {
+	local pid="$1"
+	local parent_pid=""
+	parent_pid=$(_get_proc_ppid "$pid" 2>/dev/null || true)
+	if [[ ! "$parent_pid" =~ ^[0-9]+$ && ! -r "/proc/${pid}/status" && -x /bin/ps ]]; then
+		parent_pid=$(/bin/ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ') || parent_pid=""
+	fi
+	printf '%s' "$parent_pid"
+	return 0
+}
+
+# True when $1 is a live process. The dispatch Seatbelt profile denies signals
+# outside the sandbox, so `kill -0` against the launcher fails with EPERM even
+# while it is alive; a readable process-table entry is accepted as liveness.
+# Arguments: $1=pid
+_pre_edit_pid_is_live() {
+	local pid="$1"
+	[[ "$pid" =~ ^[0-9]+$ && "$pid" -gt 1 ]] || return 1
+	if kill -0 "$pid" 2>/dev/null; then
+		return 0
+	fi
+	[[ -n "$(_pre_edit_proc_ppid "$pid")" ]]
+	return $?
 }
 
 # True when $1 is a live process on the caller's own parent chain. A process
 # can only descend from the owner by being launched under it, so this cannot be
-# forged by copying environment values.
+# forged by copying environment values. Sets _PRE_EDIT_ANCESTRY_FAILURE to
+# liveness, ancestry or ancestry_ppid_unreadable when it returns 1.
 # Arguments: $1=candidate_pid
 _pre_edit_pid_is_live_ancestor() {
 	local target_pid="$1"
-	[[ "$target_pid" =~ ^[0-9]+$ && "$target_pid" -gt 1 ]] || return 1
-	kill -0 "$target_pid" 2>/dev/null || return 1
+	_PRE_EDIT_ANCESTRY_FAILURE=""
+	[[ "$target_pid" =~ ^[0-9]+$ && "$target_pid" -gt 1 ]] || {
+		_PRE_EDIT_ANCESTRY_FAILURE="liveness"
+		return 1
+	}
+	if ! _pre_edit_pid_is_live "$target_pid"; then
+		_PRE_EDIT_ANCESTRY_FAILURE="liveness"
+		return 1
+	fi
 
 	local current_pid="$$"
 	local parent_pid=""
 	local depth=0
 	while [[ "$current_pid" =~ ^[0-9]+$ && "$current_pid" -gt 1 && "$depth" -lt 64 ]]; do
 		[[ "$current_pid" == "$target_pid" ]] && return 0
-		parent_pid=$(_get_proc_ppid "$current_pid")
-		[[ "$parent_pid" =~ ^[0-9]+$ && "$parent_pid" -gt 0 && "$parent_pid" != "$current_pid" ]] || return 1
+		parent_pid=$(_pre_edit_proc_ppid "$current_pid")
+		if [[ ! "$parent_pid" =~ ^[0-9]+$ ]]; then
+			_PRE_EDIT_ANCESTRY_FAILURE="ancestry_ppid_unreadable"
+			return 1
+		fi
+		if [[ "$parent_pid" -le 1 || "$parent_pid" == "$current_pid" ]]; then
+			break
+		fi
 		current_pid="$parent_pid"
 		depth=$((depth + 1))
 	done
+	_PRE_EDIT_ANCESTRY_FAILURE="ancestry"
 	return 1
 }
 
@@ -771,6 +850,59 @@ _headless_dispatch_ancestor_owner_matches() {
 	if [[ -n "$proof_path" ]] &&
 		[[ "$(_wt_normalize_path "$wt_path")" != "$(_wt_normalize_path "$proof_path")" ]]; then
 		_PRE_EDIT_OWNER_PROOF_REASON="claimed_path_mismatch"
+		return 1
+	fi
+	return 0
+}
+
+# GH#41783: session-key proof for a headless worker whose registry owner is its
+# own live launcher but whose tool process cannot prove ancestry (an unreadable
+# process table, or a tool host that re-parents the shell). The caller must
+# carry the dispatcher-assigned worker identity (WORKER_SESSION_KEY,
+# WORKER_ISSUE_NUMBER, WORKER_WORKTREE_PATH) for exactly this row: all equal the
+# registry row (and the launcher PID when the caller carries one), and the
+# launcher must be alive. Anything
+# missing or different fails closed. Sets _PRE_EDIT_OWNER_SESSION_PROOF_REJECTED.
+# Arguments: $1=worktree_path, $2=owner_pid, $3=owner_session, $4=owner_task
+_headless_session_key_owner_matches() {
+	local wt_path="$1"
+	local owner_pid="$2"
+	local owner_session="$3"
+	local owner_task="$4"
+	# Dispatcher-assigned identity (WORKER_*), not the ownership proof tuple: a
+	# copied AIDEVOPS_WORKTREE_OWNER_* set alone must not admit a foreign owner.
+	local caller_session="${WORKER_SESSION_KEY:-}"
+	local caller_task="${WORKER_ISSUE_NUMBER:-}"
+	local caller_path="${WORKER_WORKTREE_PATH:-}"
+
+	_PRE_EDIT_OWNER_SESSION_PROOF_REJECTED=""
+	if ! _pre_edit_caller_is_headless_worker; then
+		_PRE_EDIT_OWNER_SESSION_PROOF_REJECTED="caller_not_headless_worker"
+		return 1
+	fi
+	if [[ -z "$owner_session" || -z "$owner_task" ]]; then
+		_PRE_EDIT_OWNER_SESSION_PROOF_REJECTED="owner_row_not_dispatched_worker"
+		return 1
+	fi
+	if [[ -z "$caller_session" || "$caller_session" != "$owner_session" ]]; then
+		_PRE_EDIT_OWNER_SESSION_PROOF_REJECTED="session_key_mismatch"
+		return 1
+	fi
+	if [[ -z "$caller_task" || "$caller_task" != "$owner_task" ]]; then
+		_PRE_EDIT_OWNER_SESSION_PROOF_REJECTED="task_mismatch"
+		return 1
+	fi
+	if [[ -z "$caller_path" ]] ||
+		[[ "$(_wt_normalize_path "$wt_path")" != "$(_wt_normalize_path "$caller_path")" ]]; then
+		_PRE_EDIT_OWNER_SESSION_PROOF_REJECTED="path_mismatch"
+		return 1
+	fi
+	if ! _pre_edit_claim_agrees "${AIDEVOPS_WORKTREE_OWNER_PID:-}" "$owner_pid"; then
+		_PRE_EDIT_OWNER_SESSION_PROOF_REJECTED="owner_pid_mismatch"
+		return 1
+	fi
+	if ! _pre_edit_pid_is_live "$owner_pid"; then
+		_PRE_EDIT_OWNER_SESSION_PROOF_REJECTED="owner_pid_not_live"
 		return 1
 	fi
 	return 0
@@ -948,7 +1080,8 @@ if declare -f claim_worktree_ownership >/dev/null 2>&1; then
 			IFS='|' read -r owner_pid owner_session _ owner_task owner_created <<<"$owner_info"
 		fi
 		if ! _headless_wrapper_owner_matches "$worktree_path" "$owner_pid" "$owner_session" "$owner_task" &&
-			! _headless_dispatch_ancestor_owner_matches "$worktree_path" "$owner_pid" "$owner_session" "$owner_task"; then
+			! _headless_dispatch_ancestor_owner_matches "$worktree_path" "$owner_pid" "$owner_session" "$owner_task" &&
+			! _headless_session_key_owner_matches "$worktree_path" "$owner_pid" "$owner_session" "$owner_task"; then
 			_handle_ownership_conflict "$worktree_path" "$owner_pid" "$owner_session" "$owner_created"
 		fi
 	fi
