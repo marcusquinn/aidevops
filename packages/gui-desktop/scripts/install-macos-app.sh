@@ -1701,6 +1701,7 @@ write_app_bundle() {
     return 0
   fi
 
+  rm -f "${contents_dir}/.aidevops-build-fingerprint"
   mkdir -p "$macos_dir" "$resources_dir"
   rm -f "${resources_dir}/aidevops.icns" "${resources_dir}/aidevops.svg"
   cat > "${contents_dir}/Info.plist" <<PLIST

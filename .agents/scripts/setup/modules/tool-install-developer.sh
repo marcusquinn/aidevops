@@ -726,6 +726,9 @@ setup_nostr_vpn() {
 	local app_helper="${AIDEVOPS_NOSTR_VPN_APP_HELPER:-/Library/PrivilegedHelperTools/to.nostrvpn.nvpn}"
 	local nvpn_cli=""
 	nvpn_cli=$(command -v nvpn 2>/dev/null || true)
+	if [[ -z "$nvpn_cli" && -x "${NVPN_CLI_PATH:-/usr/local/bin/nvpn}" ]]; then
+		nvpn_cli="${NVPN_CLI_PATH:-/usr/local/bin/nvpn}"
+	fi
 	if [[ ! -d "$app_path" && ! -x "$app_helper" && -z "$nvpn_cli" ]]; then
 		return 0
 	fi
@@ -736,13 +739,13 @@ setup_nostr_vpn() {
 	local cache_file="${HOME}/.aidevops/cache/nostr-vpn-check.state"
 	local cache_ttl="${AIDEVOPS_NOSTR_VPN_CHECK_TTL_S:-21600}"
 	local fp=""
-	if [[ "${AIDEVOPS_FORCE_NOSTR_VPN_CHECK:-0}" != "1" ]]; then
-		fp=$(_setup_nostr_vpn_fingerprint "$helper" "$app_helper" "$nvpn_cli" 2>/dev/null || true)
-		if _setup_nostr_vpn_cache_fresh "$cache_file" "$fp" "$cache_ttl"; then
-			print_info "Nostr VPN check cached (current)"
-			return 0
-		fi
+	fp=$(_setup_nostr_vpn_fingerprint "$helper" "$app_helper" "$nvpn_cli" 2>/dev/null || true)
+	if [[ "${AIDEVOPS_FORCE_NOSTR_VPN_CHECK:-0}" != "1" ]] &&
+		_setup_nostr_vpn_cache_fresh "$cache_file" "$fp" "$cache_ttl"; then
+		print_info "Nostr VPN check cached (current)"
+		return 0
 	fi
+	rm -f "$cache_file" 2>/dev/null || true
 	print_info "Checking Nostr VPN (nvpn) install..."
 	local output="" rc=0
 	output=$(bash "$helper" update 2>&1) || rc=$?

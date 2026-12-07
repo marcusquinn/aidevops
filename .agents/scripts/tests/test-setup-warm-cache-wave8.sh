@@ -137,6 +137,7 @@ test_repo_verify_skip_scan() {
 	stage_out=$(
 		export HOME="$fake_home"
 		export INSTALL_DIR="$install_dir"
+		export AIDEVOPS_REPOS_FILE="$repos_file"
 		print_info() {
 			local msg="$1"
 			printf '%s\n' "$msg"
@@ -277,15 +278,15 @@ test_gui_desktop_app_fingerprint() {
 	local script="${fake_repo}/packages/gui-desktop/scripts/install-macos-app.sh"
 	local out=""
 
-	out=$(cd "$fake_repo" && PATH="${stub_bin}:${PATH}" bash "$script" --app-dir "$app_dir")
+	out=$(cd "$fake_repo" && PATH="${stub_bin}:${PATH}" AIDEVOPS_FORCE_GUI_DESKTOP_REBUILD=0 bash "$script" --app-dir "$app_dir")
 	assert_contains "$out" "Installed " "gui app cold run builds bundle"
 	assert_eq "1" "$(<"$count_file")" "gui app cold run compiles once"
 
-	out=$(cd "$fake_repo" && PATH="${stub_bin}:${PATH}" bash "$script" --app-dir "$app_dir")
+	out=$(cd "$fake_repo" && PATH="${stub_bin}:${PATH}" AIDEVOPS_FORCE_GUI_DESKTOP_REBUILD=0 bash "$script" --app-dir "$app_dir")
 	assert_contains "$out" "Up to date:" "gui app warm run skips rebuild"
 	assert_eq "1" "$(<"$count_file")" "gui app warm run does not invoke swiftc"
 
-	out=$(cd "$fake_repo" && PATH="${stub_bin}:${PATH}" bash "$script" --force --app-dir "$app_dir")
+	out=$(cd "$fake_repo" && PATH="${stub_bin}:${PATH}" AIDEVOPS_FORCE_GUI_DESKTOP_REBUILD=0 bash "$script" --force --app-dir "$app_dir")
 	assert_contains "$out" "Installed " "gui app --force triggers rebuild"
 	assert_eq "2" "$(<"$count_file")" "gui app --force increments swiftc count"
 
@@ -294,21 +295,21 @@ test_gui_desktop_app_fingerprint() {
 	assert_eq "3" "$(<"$count_file")" "gui app env force increments swiftc count"
 
 	printf '1.0.1\n' >"${fake_repo}/VERSION"
-	out=$(cd "$fake_repo" && PATH="${stub_bin}:${PATH}" bash "$script" --app-dir "$app_dir")
+	out=$(cd "$fake_repo" && PATH="${stub_bin}:${PATH}" AIDEVOPS_FORCE_GUI_DESKTOP_REBUILD=0 bash "$script" --app-dir "$app_dir")
 	assert_contains "$out" "Installed " "gui app VERSION bump invalidates stamp"
 	assert_eq "4" "$(<"$count_file")" "gui app VERSION bump compiles"
 
-	out=$(cd "$fake_repo" && PATH="${stub_bin}:${PATH}" bash "$script" --app-dir "$app_dir")
+	out=$(cd "$fake_repo" && PATH="${stub_bin}:${PATH}" AIDEVOPS_FORCE_GUI_DESKTOP_REBUILD=0 bash "$script" --app-dir "$app_dir")
 	assert_contains "$out" "Up to date:" "gui app warm run after VERSION bump hits cache"
 	assert_eq "4" "$(<"$count_file")" "gui app warm run after bump skips swiftc"
 
 	rm -f "${app_dir}/aidevops.app/Contents/MacOS/aidevops-gui"
-	out=$(cd "$fake_repo" && PATH="${stub_bin}:${PATH}" bash "$script" --app-dir "$app_dir")
+	out=$(cd "$fake_repo" && PATH="${stub_bin}:${PATH}" AIDEVOPS_FORCE_GUI_DESKTOP_REBUILD=0 bash "$script" --app-dir "$app_dir")
 	assert_contains "$out" "Installed " "gui app missing executable invalidates cache"
 	assert_eq "5" "$(<"$count_file")" "gui app missing executable recompiles"
 
 	printf '\n# script content change\n' >>"$script"
-	out=$(cd "$fake_repo" && PATH="${stub_bin}:${PATH}" bash "$script" --app-dir "$app_dir")
+	out=$(cd "$fake_repo" && PATH="${stub_bin}:${PATH}" AIDEVOPS_FORCE_GUI_DESKTOP_REBUILD=0 bash "$script" --app-dir "$app_dir")
 	assert_contains "$out" "Installed " "gui app script content change invalidates stamp"
 	assert_eq "6" "$(<"$count_file")" "gui app script content change recompiles"
 	return 0
@@ -407,11 +408,10 @@ HELPER
 	out=$(run_nostr_vpn_stage "$fake_home" "$stub_bin" "$helper" "$app_path" "$app_helper")
 	assert_eq "4" "$(<"$count_file")" "nostr_vpn expired TTL re-runs helper"
 
-	rm -f "$cache_file"
 	printf '0|UPDATE: nvpn 0.3.0 available\n' >"$state_file"
-	out=$(run_nostr_vpn_stage "$fake_home" "$stub_bin" "$helper" "$app_path" "$app_helper")
-	assert_eq "5" "$(<"$count_file")" "nostr_vpn update notice runs helper"
-	assert_eq "false" "$([[ -f "$cache_file" ]] && printf true || printf false)" "nostr_vpn does not cache UPDATE notice"
+	out=$(run_nostr_vpn_stage "$fake_home" "$stub_bin" "$helper" "$app_path" "$app_helper" "1")
+	assert_eq "5" "$(<"$count_file")" "nostr_vpn forced update notice runs helper"
+	assert_eq "false" "$([[ -f "$cache_file" ]] && printf true || printf false)" "nostr_vpn forced UPDATE invalidates prior clean cache"
 
 	printf '0|ACTION: restart daemon\n' >"$state_file"
 	out=$(run_nostr_vpn_stage "$fake_home" "$stub_bin" "$helper" "$app_path" "$app_helper")
