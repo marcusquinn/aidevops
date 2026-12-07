@@ -81,10 +81,11 @@ run_helper() {
 	shift
 	(
 		cd "$target_dir" || exit 1
+		# GH#41847: isolate from caller PTY stdin so non-TTY assertions stay deterministic.
 		AIDEVOPS_WORKTREE_BASE_DIR="$TEST_WORKTREE_BASE" \
 			WORKTREE_REGISTRY_DIR="$TEST_REGISTRY_DIR" \
 			WORKTREE_REGISTRY_DB="$TEST_REGISTRY_DB" \
-			"$HELPER" "$@"
+			"$HELPER" "$@" </dev/null
 	)
 	return $?
 }
@@ -740,9 +741,52 @@ test_creation_refusal_without_collision() {
 	return 0
 }
 
+test_suite_stdin_isolated_under_pty() {
+	local output=""
+	local exit_code=0
+	output=$(python3 - "${BASH_SOURCE[0]}" <<'PY' 2>&1
+import os
+import pty
+import subprocess
+import sys
+
+master_fd, slave_fd = pty.openpty()
+try:
+    proc = subprocess.run(
+        ["bash", sys.argv[1], "--pty-probe"],
+        stdin=slave_fd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        check=False,
+    )
+finally:
+    os.close(slave_fd)
+    os.close(master_fd)
+sys.stdout.write(proc.stdout)
+sys.exit(proc.returncode)
+PY
+	) || exit_code=$?
+
+	if [[ "$exit_code" -eq 0 ]] && [[ "$output" == *"blocks canonical origin-default develop before ownership claim"* ]] && [[ "$output" != *"FAIL"* ]]; then
+		print_result "suite isolates helper stdin under a caller PTY" 0
+	else
+		print_result "suite isolates helper stdin under a caller PTY" 1 "exit=${exit_code} output=${output}"
+	fi
+	return 0
+}
+
 main() {
 	trap teardown_test_repo EXIT
 	setup_test_repo
+
+	if [[ "${1:-}" == "--pty-probe" ]]; then
+		test_warns_when_canonical_repo_is_off_main
+		if [[ "$TESTS_FAILED" -ne 0 ]]; then
+			exit 1
+		fi
+		return 0
+	fi
 
 	test_blocks_headless_edits_on_main_with_worktree_guidance
 	test_allows_linked_worktree_edits
@@ -770,6 +814,7 @@ main() {
 	test_unique_task_branch_fails_closed
 	test_task_branch_remote_refresh_failure_fails_closed
 	test_creation_refusal_without_collision
+	test_suite_stdin_isolated_under_pty
 
 	printf '\nRan %s tests, %s failed\n' "$TESTS_RUN" "$TESTS_FAILED"
 	if [[ "$TESTS_FAILED" -ne 0 ]]; then
