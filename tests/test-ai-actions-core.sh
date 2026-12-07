@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
-# shellcheck disable=SC2034,SC1090,SC2317,SC2329
+# shellcheck disable=SC2034,SC1090,SC2317,SC2329,SC2181
+# SC2181: subshell test functions propagate the subshell exit status
 #
 # test-ai-actions-core.sh - sourced by test-ai-actions.sh (shares PASS/FAIL/TOTAL, pass/fail, REPO_DIR)
 # Tests 1-10: syntax, sourcing, validation, plan execution modes
@@ -68,8 +69,9 @@ _test_source() {
 		# Clean up
 		rm -rf "/tmp/test-ai-actions-logs-$$"
 		rm -f "$SUPERVISOR_DB"
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_source 2>/dev/null; then
@@ -124,8 +126,9 @@ _test_action_types() {
 
 		rm -rf "/tmp/test-ai-actions-logs-$$" "/tmp/test-$$.db"
 		exit "$failures"
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_action_types 2>/dev/null; then
@@ -322,8 +325,9 @@ _test_field_validation() {
 
 		_cleanup_test_env "/tmp/test-$$.db"
 		exit "$failures"
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_field_validation 2>/dev/null; then
@@ -370,8 +374,9 @@ _test_empty_plan() {
 
 		rm -rf "/tmp/test-ai-actions-logs-$$" "/tmp/test-$$.db"
 		exit 0
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_empty_plan 2>/dev/null; then
@@ -426,8 +431,9 @@ _test_invalid_json() {
 
 		rm -rf "/tmp/test-ai-actions-logs-$$" "/tmp/test-$$.db"
 		exit 0
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_invalid_json 2>/dev/null; then
@@ -481,8 +487,9 @@ _test_validate_only() {
 
 		rm -rf "/tmp/test-ai-actions-logs-$$" "/tmp/test-$$.db"
 		exit 0
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_validate_only 2>/dev/null; then
@@ -536,8 +543,9 @@ _test_dry_run() {
 
 		rm -rf "/tmp/test-ai-actions-logs-$$" "/tmp/test-$$.db"
 		exit 0
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_dry_run 2>/dev/null; then
@@ -593,8 +601,9 @@ _test_safety_limit() {
 
 		rm -rf "/tmp/test-ai-actions-logs-$$" "/tmp/test-$$.db"
 		exit 0
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_safety_limit 2>/dev/null; then
@@ -651,8 +660,9 @@ _test_invalid_type_skipped() {
 
 		rm -rf "/tmp/test-ai-actions-logs-$$" "/tmp/test-$$.db"
 		exit 0
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_invalid_type_skipped 2>/dev/null; then

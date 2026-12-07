@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
-# shellcheck disable=SC2034,SC1090,SC2317,SC2329
+# shellcheck disable=SC2034,SC1090,SC2317,SC2329,SC2181
+# SC2181: subshell test functions propagate the subshell exit status
 #
 # test-ai-actions-dedup.sh - sourced by test-ai-actions.sh (shares PASS/FAIL/TOTAL, pass/fail, REPO_DIR)
 # Tests 11-22: CLI, target extraction, dedup, state hash, extraction, pipeline
@@ -82,8 +83,9 @@ _test_target_extraction() {
 
 		rm -rf "/tmp/test-ai-actions-logs-$$" "/tmp/test-$$.db"
 		exit "$failures"
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_target_extraction 2>/dev/null; then
@@ -171,8 +173,9 @@ _test_cycle_aware_dedup() {
 
 		rm -rf "/tmp/test-ai-actions-logs-$$" "$SUPERVISOR_DB"
 		exit "$failures"
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_cycle_aware_dedup 2>/dev/null; then
@@ -236,8 +239,9 @@ _test_cycle_aware_disabled() {
 
 		rm -rf "/tmp/test-ai-actions-logs-$$" "$SUPERVISOR_DB"
 		exit "$failures"
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_cycle_aware_disabled 2>/dev/null; then
@@ -308,8 +312,9 @@ _test_state_hash_task() {
 
 		rm -rf "/tmp/test-ai-actions-logs-$$" "$SUPERVISOR_DB"
 		exit "$failures"
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_state_hash_task 2>/dev/null; then
@@ -381,8 +386,9 @@ _test_record_state_hash() {
 
 		rm -rf "/tmp/test-ai-actions-logs-$$" "$SUPERVISOR_DB"
 		exit "$failures"
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_record_state_hash 2>/dev/null; then
@@ -480,8 +486,9 @@ That is all.')
 
 		rm -rf "/tmp/test-ai-actions-logs-$$" "$SUPERVISOR_DB"
 		exit "$failures"
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_extract_action_plan 2>/dev/null; then
@@ -559,8 +566,9 @@ _test_adjust_priority_validation() {
 
 		rm -rf "/tmp/test-ai-actions-logs-$$" "$SUPERVISOR_DB"
 		exit "$failures"
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_adjust_priority_validation 2>/dev/null; then
@@ -634,8 +642,9 @@ _test_pipeline_empty_response() {
 
 		rm -rf "/tmp/test-ai-actions-logs-$$" "$SUPERVISOR_DB"
 		exit "$failures"
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_pipeline_empty_response 2>/dev/null; then
@@ -709,8 +718,9 @@ _test_pipeline_malformed_json() {
 
 		rm -rf "/tmp/test-ai-actions-logs-$$" "$SUPERVISOR_DB"
 		exit "$failures"
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_pipeline_malformed_json 2>/dev/null; then
@@ -798,8 +808,9 @@ _test_pipeline_valid_empty_array() {
 
 		rm -rf "/tmp/test-ai-actions-logs-$$" "$SUPERVISOR_DB"
 		exit "$failures"
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_pipeline_valid_empty_array 2>/dev/null; then

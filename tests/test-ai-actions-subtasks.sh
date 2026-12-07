@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
-# shellcheck disable=SC2034,SC1090,SC2317,SC2329
+# shellcheck disable=SC2034,SC1090,SC2317,SC2329,SC2181
+# SC2181: subshell test functions propagate the subshell exit status
 #
 # test-ai-actions-subtasks.sh - sourced by test-ai-actions.sh (shares PASS/FAIL/TOTAL, pass/fail, REPO_DIR)
 # Tests 23-31: create_subtasks executor, dedup status, keyword prefilter
@@ -75,8 +76,9 @@ _test_create_subtasks_grep_c_bug() {
 
 		rm -rf "$tmp_dir" "/tmp/test-ai-actions-logs-$$" "/tmp/test-subtasks-$$.db" 2>/dev/null || true
 		exit "$failures"
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_create_subtasks_grep_c_bug 2>/dev/null; then
@@ -137,8 +139,9 @@ _test_create_subtasks_missing_parent() {
 
 		rm -rf "/tmp/test-ai-actions-logs-$$" "/tmp/test-subtasks-missing-$$.db" 2>/dev/null || true
 		exit "$failures"
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_create_subtasks_missing_parent 2>/dev/null; then
@@ -209,8 +212,9 @@ _test_create_subtasks_cross_repo() {
 
 		rm -rf "/tmp/test-ai-actions-logs-$$" "/tmp/test-subtasks-cross-$$.db" 2>/dev/null || true
 		exit "$failures"
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_create_subtasks_cross_repo 2>/dev/null; then
@@ -305,8 +309,9 @@ _test_create_subtasks_with_existing() {
 
 		rm -rf "$tmp_dir" "/tmp/test-ai-actions-logs-$$" "/tmp/test-subtasks-existing-$$.db" 2>/dev/null || true
 		exit "$failures"
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_create_subtasks_with_existing 2>/dev/null; then
@@ -419,8 +424,9 @@ _test_create_subtasks_not_in_db_dedup() {
 
 		rm -rf "/tmp/test-ai-actions-logs-$$" "$SUPERVISOR_DB" 2>/dev/null || true
 		exit "$failures"
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_create_subtasks_not_in_db_dedup 2>/dev/null; then
@@ -544,8 +550,9 @@ _test_create_subtasks_malformed_arrays() {
 
 		_cleanup_test_env "$SUPERVISOR_DB"
 		exit "$failures"
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_create_subtasks_malformed_arrays 2>/dev/null; then
@@ -632,8 +639,9 @@ _test_dedup_includes_failed_status() {
 
 		rm -rf "/tmp/test-ai-actions-logs-$$" "$SUPERVISOR_DB" 2>/dev/null || true
 		exit "$failures"
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_dedup_includes_failed_status 2>/dev/null; then
@@ -719,8 +727,9 @@ TODOEOF
 
 		rm -rf "$tmp_dir" "/tmp/test-ai-actions-logs-$$" "$SUPERVISOR_DB" 2>/dev/null || true
 		exit "$failures"
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_keyword_prefilter_stop_words 2>/dev/null; then
@@ -803,8 +812,9 @@ TODOEOF
 
 		rm -rf "$tmp_dir" "/tmp/test-ai-actions-logs-$$" "$SUPERVISOR_DB" 2>/dev/null || true
 		exit "$failures"
-	) || return 1
-	return 0
+	)
+	[[ $? -eq 0 ]] && return 0
+	return 1
 }
 
 if _test_dedup_recently_completed 2>/dev/null; then
