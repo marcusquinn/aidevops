@@ -93,6 +93,32 @@ _cleanup_note_refusals() {
 	return 0
 }
 
+# systemd stops every process in a unit's cgroup when the unit's main process
+# exits, and setsid does not leave the cgroup. The async worktree cleanup runs
+# as a transient user service, so a reaper forked from it was killed mid-tree
+# when the pass finished and the trash grew. On a systemd host, start the
+# reaper as its own transient user unit; return 1 to use the setsid fallback.
+# Args: $1 = python3 path, $2 = reaper script, $3 = worktree base
+_cleanup_launch_trash_reaper_unit() {
+	local python="$1"
+	local reaper="$2"
+	local base="$3"
+	local unit="aidevops-reclaim-trash-reap-${BASHPID:-$$}-${RANDOM}${RANDOM}"
+	[[ "${AIDEVOPS_SKIP_SYSTEMD_CLEANUP_SERVICE:-0}" != "1" ]] || return 1
+	[[ "$(uname -s 2>/dev/null)" == "Linux" && -d /run/systemd/system ]] || return 1
+	[[ -n "${LOGFILE:-}" && "$LOGFILE" == /* ]] || return 1
+	command -v systemd-run >/dev/null 2>&1 || return 1
+	systemd-run --user --quiet --collect --no-block --unit "$unit" \
+		--description "aidevops reclaim-trash reaper" \
+		--property "StandardOutput=append:${LOGFILE}" \
+		--property "StandardError=append:${LOGFILE}" \
+		--setenv "HOME=${HOME}" --setenv "PATH=${PATH:-/usr/bin:/bin}" \
+		-- "$python" -E -s -B "$reaper" --base-dir "$base" \
+		</dev/null >/dev/null 2>&1 || return 1
+	printf '[pulse-wrapper] Worktree trash reaper launched unit=%s\n' "$unit" >>"$LOGFILE"
+	return 0
+}
+
 # GH#41612: the reclaim pass renames verified trees into <base>/.reclaim-trash in
 # O(1). Delete them in a separate session, outside every cleanup lock, budget and
 # stage watchdog, so unlinking ~400k entries per tree never limits how many trees
@@ -109,6 +135,7 @@ _cleanup_launch_trash_reaper() {
 	[[ -n "$base" && -d "$trash" && ! -L "$trash" && -f "$reaper" ]] || return 0
 	first=$(find "$trash" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) || return 0
 	[[ -n "$first" ]] || return 0
+	_cleanup_launch_trash_reaper_unit "$python" "$reaper" "$base" && return 0
 	if command -v setsid >/dev/null 2>&1; then
 		setsid nohup "$python" -E -s -B "$reaper" --base-dir "$base" \
 			</dev/null >>"$LOGFILE" 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
