@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.351] - 2026-12-07
+
+### Changed
+
+- Maintenance: mark t19601 complete (pr:#41914 completed:2026-12-07) (#41950)
+
+### Fixed
+
+- classify GIT_DIR/GIT_WORK_TREE as init targets (GH#41744) (#41914)
+- re-arm elapsed aidevops timers with OnActiveSec (#41941)
+
 ## [3.39.350] - 2026-12-07
 
 ### Fixed
