@@ -1628,13 +1628,16 @@ test_rejected_head_reuse_fence() (
 		[[ "$rc" -eq 0 && "$_DLW_REUSE_PATH" == "$sandbox/wt" ]] || return 1
 	done
 	grep -q 'reuse_rejected_head_unverified' "$LOGFILE" || return 1
-	# Zero-ahead trees restart from the default anyway and spend no GitHub read.
+	# Zero-ahead trees restart from the default anyway and spend no rejected-head
+	# read. The exact-head delivery lookup (GH#41499) still runs: a receipt-free
+	# merged zero-ahead head must start fresh (GH#41692).
 	git -C "$sandbox/wt" reset -q --hard "$initial" || return 1
 	: >"$GH_CALLS"
 	pr_state="closed" merged_at="null" pr_sha="$initial" gh_rc=0
 	rc=0
 	_dlw_select_issue_worktree "$sandbox/repo" 38355 "$repo_slug" || rc=$?
-	[[ "$rc" -eq 0 && ! -s "$GH_CALLS" ]] || return 1
+	[[ "$rc" -eq 0 ]] || return 1
+	! grep -q 'pulls?state=all&head=' "$GH_CALLS" || return 1
 	return 0
 )
 if test_rejected_head_reuse_fence; then
