@@ -692,18 +692,91 @@ _install_skill_scanner() {
 	return 0
 }
 
+_skill_scan_cache_fingerprint() {
+	local agents_dir="$1"
+	local skill_scanner_bin="$2"
+	local security_helper="$3"
+	local skill_sources="${agents_dir}/configs/skill-sources.json"
+	local vt_helper="${agents_dir}/scripts/virustotal-helper.sh"
+
+	[[ -f "$skill_sources" ]] || return 1
+	command -v python3 >/dev/null 2>&1 || return 1
+
+	python3 - "$agents_dir" "$skill_sources" "$skill_scanner_bin" "$security_helper" "$vt_helper" <<'PY' 2>/dev/null
+import hashlib
+import json
+import os
+import sys
+
+agents_dir, skill_sources, scanner_bin, security_helper, vt_helper = sys.argv[1:6]
+h = hashlib.sha256()
+
+def add_stat(label, path):
+    try:
+        st = os.stat(path)
+        h.update(f'{label}\t{st.st_size}\t{st.st_mtime_ns}\n'.encode())
+    except OSError:
+        h.update(f'{label}\tMISSING\n'.encode())
+
+with open(skill_sources, 'rb') as fh:
+    raw = fh.read()
+h.update(b'sources\n')
+h.update(raw)
+add_stat('scanner', os.path.realpath(scanner_bin))
+add_stat('security_helper', security_helper)
+add_stat('vt_helper', vt_helper)
+
+data = json.loads(raw.decode('utf-8'))
+skills = sorted(data.get('skills', []), key=lambda item: (item.get('name', ''), item.get('local_path', '')))
+for item in skills:
+    local_path = item.get('local_path', '')
+    rel = local_path[8:] if local_path.startswith('.agents/') else local_path
+    full_path = os.path.join(agents_dir, rel)
+    skill_dir = full_path[:-3] if full_path.endswith('.md') else full_path
+    target = skill_dir if os.path.isdir(skill_dir) else full_path
+    if os.path.isdir(target):
+        for root, dirs, files in os.walk(target):
+            dirs.sort()
+            for fname in sorted(files):
+                fpath = os.path.join(root, fname)
+                add_stat(os.path.relpath(fpath, agents_dir), fpath)
+    else:
+        add_stat(rel, full_path)
+
+print(h.hexdigest())
+PY
+	return $?
+}
+
+_skill_scan_cache_is_fresh() {
+	local cache_file="$1"
+	local fingerprint="$2"
+	local ttl="${AIDEVOPS_SKILL_SCAN_CACHE_TTL:-86400}"
+
+	[[ "${AIDEVOPS_FORCE_SKILL_SCAN:-0}" != "1" ]] || return 1
+	[[ -n "$fingerprint" && -f "$cache_file" ]] || return 1
+	[[ "$ttl" =~ ^[0-9]+$ ]] || ttl=86400
+
+	local cached_ts="" cached_fp=""
+	IFS=$'\t' read -r cached_ts cached_fp <"$cache_file" 2>/dev/null || return 1
+	[[ "$cached_fp" == "$fingerprint" && "$cached_ts" =~ ^[0-9]+$ ]] || return 1
+
+	local now_ts
+	now_ts=$(date +%s)
+	[[ $((now_ts - cached_ts)) -lt "$ttl" ]]
+	return $?
+}
+
 scan_imported_skills() {
 	# Check prerequisites before announcing setup (GH#5240)
-	local security_helper="$HOME/.aidevops/agents/scripts/security-helper.sh"
+	local agents_dir="${HOME}/.aidevops/agents"
+	local security_helper="${agents_dir}/scripts/security-helper.sh"
 
 	if [[ ! -f "$security_helper" ]]; then
 		print_skip "Skill security scan" "security-helper.sh not found" "Deploy agents first (setup.sh), then re-run"
 		setup_track_skipped "Skill security scan" "security-helper.sh not found"
 		return 0
 	fi
-
-	# Prerequisites met — proceed with setup
-	print_info "Running security scan on imported skills..."
 
 	# Locate or install skill-scanner binary
 	local skill_scanner_bin
@@ -719,13 +792,29 @@ scan_imported_skills() {
 		return 0
 	fi
 
+	local cache_file="${AIDEVOPS_SKILL_SCAN_CACHE_FILE:-${HOME}/.aidevops/cache/skill-scan-setup.state}"
+	local fingerprint=""
+	fingerprint=$(_skill_scan_cache_fingerprint "$agents_dir" "$skill_scanner_bin" "$security_helper") || fingerprint=""
+	if _skill_scan_cache_is_fresh "$cache_file" "$fingerprint"; then
+		print_info "Imported skills security scan up to date (unchanged within 24h) — skipping"
+		return 0
+	fi
+
+	# Prerequisites met — proceed with setup
+	print_info "Running security scan on imported skills..."
+
 	# Prepend the scanner's directory to PATH so security-helper.sh can resolve
 	# skill-scanner even when ~/.local/bin is not in the caller's PATH.
 	local scanner_dir
 	scanner_dir=$(dirname "$skill_scanner_bin")
 	if PATH="$scanner_dir:$PATH" bash "$security_helper" skill-scan all 2>/dev/null; then
+		if [[ -n "$fingerprint" ]]; then
+			mkdir -p "$(dirname "$cache_file")" 2>/dev/null || true
+			printf '%s\t%s\n' "$(date +%s)" "$fingerprint" >"$cache_file" 2>/dev/null || true
+		fi
 		print_success "All imported skills passed security scan"
 	else
+		rm -f "$cache_file" 2>/dev/null || true
 		print_warning "Some imported skills have security findings - review with: aidevops skill scan"
 	fi
 

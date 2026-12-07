@@ -536,10 +536,112 @@ person_stats() {
 # Output: newline-separated JSON arrays to stdout
 #         Writes "PARTIAL=true" to stderr if any repo was partial
 #######################################
+_cross_repo_person_stats_collect_cached_json() {
+	local period="$1"
+	local cache_dir="$2"
+	shift 2
+	local max_age="${PERSON_STATS_JSON_CACHE_MAX_AGE:-21600}"
+	[[ "$max_age" =~ ^[0-9]+$ ]] || max_age=21600
+
+	python3 - "$period" "$cache_dir" "$max_age" "$@" <<'PY'
+import json, os, re, sys, time
+
+period, cache_dir, max_age = sys.argv[1], sys.argv[2], int(sys.argv[3])
+repo_paths = sys.argv[4:]
+now, any_partial = time.time(), False
+slug_re = re.compile(r'.*github\.com[:/](.+?)(?:\.git)?$')
+
+def read_text(path):
+    with open(path, encoding='utf-8', errors='replace') as fh:
+        return fh.read().strip()
+
+def resolve_git_config(repo_path):
+    dot_git = os.path.join(repo_path, '.git')
+    if os.path.isdir(dot_git):
+        return os.path.join(dot_git, 'config')
+    if not os.path.isfile(dot_git):
+        return ''
+    try:
+        text = read_text(dot_git)
+    except OSError:
+        return ''
+    if not text.startswith('gitdir:'):
+        return ''
+    gdir = os.path.normpath(os.path.join(repo_path, text[7:].strip()))
+    cdir_file = os.path.join(gdir, 'commondir')
+    if os.path.isfile(cdir_file):
+        try:
+            gdir = os.path.normpath(os.path.join(gdir, read_text(cdir_file)))
+        except OSError:
+            pass
+    return os.path.join(gdir, 'config')
+
+def read_origin_slug(repo_path):
+    cfg = resolve_git_config(repo_path)
+    if not cfg or not os.path.isfile(cfg):
+        return None
+    in_origin = False
+    try:
+        for raw in read_text(cfg).splitlines():
+            line = raw.strip()
+            if line.startswith('['):
+                in_origin = line.lower() == '[remote "origin"]'
+            elif in_origin and line.lower().startswith('url') and '=' in line:
+                m = slug_re.match(line.split('=', 1)[1].strip())
+                return m.group(1) if m else ''
+    except OSError:
+        return ''
+    return ''
+
+out_lines, warn_lines = [], []
+for rp in repo_paths:
+    if not os.path.exists(os.path.join(rp, '.git')):
+        warn_lines.append(f'Warning: {rp} is not a git repository, skipping\n')
+        any_partial = True
+        continue
+    slug = read_origin_slug(rp)
+    if slug is None:
+        sys.exit(2)
+    cache_file = os.path.join(cache_dir, f'person-stats-cache-{slug.replace("/", "-")}.json') if slug else ''
+    try:
+        if not cache_file or (now - os.path.getmtime(cache_file)) > max_age:
+            any_partial = True
+            continue
+        with open(cache_file, encoding='utf-8') as fh:
+            obj = json.load(fh)
+    except (OSError, ValueError):
+        any_partial = True
+        continue
+    if not isinstance(obj, dict) or obj.get('period') != period or not isinstance(obj.get('data'), list):
+        any_partial = True
+        continue
+    any_partial = any_partial or (obj.get('partial') is True)
+    out_lines.append(json.dumps(obj['data']) + '\n')
+
+sys.stdout.write(''.join(out_lines))
+sys.stderr.write(''.join(warn_lines))
+sys.stderr.write(f'REPO_COUNT={len(repo_paths)}\n')
+if any_partial:
+    sys.stderr.write('PARTIAL=true\n')
+PY
+	return $?
+}
+
 _cross_repo_person_stats_collect_json() {
 	local period="$1"
 	local logins_override="$2"
 	shift 2
+
+	if [[ "${PERSON_STATS_CACHE_ONLY:-0}" == "1" && -n "${PERSON_STATS_JSON_CACHE_DIR:-}" && -z "$logins_override" ]] && command -v python3 >/dev/null 2>&1; then
+		local fast_rc=0
+		_cross_repo_person_stats_collect_cached_json "$period" "$PERSON_STATS_JSON_CACHE_DIR" "$@" || fast_rc=$?
+		if [[ "$fast_rc" -eq 0 ]]; then
+			return 0
+		fi
+		if [[ "$fast_rc" -ne 2 ]]; then
+			return "$fast_rc"
+		fi
+	fi
 
 	local all_json=""
 	local repo_count=0

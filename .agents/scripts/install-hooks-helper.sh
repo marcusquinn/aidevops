@@ -624,6 +624,35 @@ _check_status_markdoc_validate_hook() {
 # If any validator fails a no-op commit, the hook is buggy and would strand
 # the repo — abort before installing.
 
+_dry_run_single_validator() {
+	local pch_source="$1"
+	local pch_body="$2"
+	local validator="$3"
+	local file_arg_validators="$4"
+	shift 4
+	local -a shell_files=("$@")
+
+	if [[ " $file_arg_validators " == *" $validator "* ]]; then
+		if [[ ${#shell_files[@]} -gt 0 ]]; then
+			(
+				SCRIPT_DIR="$(dirname "$pch_source")"
+				# shellcheck disable=SC1090
+				eval "$pch_body"
+				"$validator" "${shell_files[@]}"
+			) >/dev/null 2>&1
+			return $?
+		fi
+		return 0
+	fi
+	(
+		SCRIPT_DIR="$(dirname "$pch_source")"
+		# shellcheck disable=SC1090
+		eval "$pch_body"
+		"$validator"
+	) >/dev/null 2>&1
+	return $?
+}
+
 _dry_run_validators() {
 	local hook_source="$1"
 	local force_install="${2:-false}"
@@ -667,30 +696,19 @@ _dry_run_validators() {
 	local pch_body=""
 	pch_body=$(sed '/^SCRIPT_DIR=/d; $ { /^main "\$@"$/d; }' "$pch_source")
 
+	local -a val_pids=()
+	local idx=0 validator=""
 	for validator in "${validators[@]}"; do
-		local exit_code=0
-		# Run each validator in a subshell that sources the hook but skips main()
-		if [[ " $file_arg_validators " == *" $validator "* ]]; then
-			# File-arg validator: pass tracked shell files
-			if [[ ${#shell_files[@]} -gt 0 ]]; then
-				(
-					# Keep dependencies relative to the selected validator source.
-					SCRIPT_DIR="$(dirname "$pch_source")"
-					# shellcheck disable=SC1090
-					eval "$pch_body"
-					"$validator" "${shell_files[@]}"
-				) >/dev/null 2>&1 || exit_code=$?
-			fi
-		else
-			# No-arg validator: call directly (nothing staged → trivial pass)
-			(
-				SCRIPT_DIR="$(dirname "$pch_source")"
-				# shellcheck disable=SC1090
-				eval "$pch_body"
-				"$validator"
-			) >/dev/null 2>&1 || exit_code=$?
-		fi
+		_dry_run_single_validator "$pch_source" "$pch_body" "$validator" "$file_arg_validators" \
+			${shell_files[@]+"${shell_files[@]}"} &
+		val_pids+=("$!")
+		idx=$((idx + 1))
+	done
 
+	for idx in "${!validators[@]}"; do
+		validator="${validators[$idx]}"
+		local exit_code=0
+		wait "${val_pids[$idx]}" || exit_code=$?
 		if [[ $exit_code -ne 0 ]]; then
 			failed_validators+=("$validator")
 			print_error "  FAIL: $validator (exit $exit_code)"
@@ -875,6 +893,45 @@ _install_session_hook_files() {
 	return 0
 }
 
+_hook_self_test_fingerprint() {
+	local policy_guard="${SCRIPT_DIR}/canonical-git-command-guard.py"
+	local lifecycle_adapter="${HOOKS_DIR}/git_safety_lifecycle.py"
+	local -a files=("$HOOK_SCRIPT" "$lifecycle_adapter" "$policy_guard" "${BASH_SOURCE[0]}")
+	local f=""
+	for f in "${files[@]}"; do
+		[[ -f "$f" ]] || return 1
+	done
+	if command -v shasum >/dev/null 2>&1; then
+		shasum -a 256 "${files[@]}" 2>/dev/null | shasum -a 256 | awk '{print $1}'
+		return 0
+	fi
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "${files[@]}" 2>/dev/null | sha256sum | awk '{print $1}'
+		return 0
+	fi
+	return 1
+}
+
+_run_or_skip_hook_self_test() {
+	local force_install="$1"
+	local cache_file="${AIDEVOPS_HOOK_TEST_CACHE_FILE:-${HOOKS_DIR}/.self-test-verified.sha256}"
+	local current_fp="" stored_fp=""
+	current_fp=$(_hook_self_test_fingerprint) || current_fp=""
+	if [[ "$force_install" != "true" && "${AIDEVOPS_FORCE_HOOK_VERIFY:-0}" != "1" && -n "$current_fp" && -f "$cache_file" ]]; then
+		stored_fp=$(cat "$cache_file" 2>/dev/null || echo "")
+		if [[ "$stored_fp" == "$current_fp" ]]; then
+			print_info "Hook self-test up to date (hooks unchanged) — skipping"
+			return 0
+		fi
+	fi
+	if test_hook; then
+		[[ -n "$current_fp" ]] && printf '%s\n' "$current_fp" >"$cache_file" 2>/dev/null || true
+		return 0
+	fi
+	rm -f "$cache_file" 2>/dev/null || true
+	return 1
+}
+
 install_hook() {
 	local force_install="false"
 	local arg
@@ -950,7 +1007,7 @@ install_hook() {
 	# Run self-test. Repository git hooks do not depend on the Claude PreToolUse
 	# guard, so a failed self-test still installs them and then reports failure
 	# instead of silently leaving repositories without them (GH#38323).
-	if ! test_hook; then
+	if ! _run_or_skip_hook_self_test "$force_install"; then
 		print_error "Hook self-test failed; installing repository git hooks anyway"
 		_install_repository_git_hooks
 		return 1

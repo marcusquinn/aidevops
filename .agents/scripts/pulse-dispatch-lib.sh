@@ -1474,6 +1474,11 @@ _dispatch_run_priority_phase() {
 		printf '0 0\n'
 		return 0
 	fi
+	if declare -F _dlw_tier_unavailable_preprobe_wave >/dev/null 2>&1 &&
+		_dlw_tier_unavailable_preprobe_wave "$candidates"; then
+		printf '0 0\n'
+		return 0
+	fi
 	local eval_cap=""
 	eval_cap=$(_dispatch_eval_parallel_cap "$budget") # t19116
 	((parallel <= eval_cap)) || parallel="$eval_cap"
