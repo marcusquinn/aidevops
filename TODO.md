@@ -2542,6 +2542,7 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 
 - [x] t19594 fix(disk): honour quota soft limit and reserve per-worktree footprint in dispatch admission #auto-dispatch #bug ref:GH#41726 pr:#41735 completed:2026-12-07
 
-- [ ] t19601 fix(guard): canonical git init guard refuses test repos created under GIT_DIR/GIT_WORK_TREE, failing project validators #auto-dispatch #bug ref:GH#41744
+- [x] t19601 fix(guard): canonical git init guard refuses test repos created under GIT_DIR/GIT_WORK_TREE, failing project validators #auto-dispatch #bug ref:GH#41744 pr:#41914 completed:2026-12-07
 
 - [x] t19600 fix: supervisor circuit breaker OPEN does not block dispatch (disk-quota incident 2026-12-06) #auto-dispatch #bug #fix-the-fixer ref:GH#41743 pr:#41863 completed:2026-12-07
+- [ ] t19612 Memory audit: 114 memories have no tags #auto-dispatch #bug #self-improvement ref:GH#41872
