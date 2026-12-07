@@ -74,7 +74,7 @@ _full_loop_release_foreign_notice() {
 	else
 		absent_text="No release tag newer than $(jq -r '.foreign_recovery.snapshot_base_tag' <<<"$state") exists on the remote"
 	fi
-	printf '%s\n\nRecovered the stale foreign-host release reservation for PR #%s (reason: %s) before its publication gate. %s; the operation token was rotated and the lane is inactive with receipt abandoned-prepublication. No publication was performed.\n' \
+	printf '%s\n\nRecovered the stale release reservation for PR #%s (reason: %s) before its publication gate. %s; the operation token was rotated and the lane is inactive with receipt abandoned-prepublication. No publication was performed.\n' \
 		"$marker" "$source_pr" "$(jq -r '.reservation_recovery.reason' <<<"$state")" "$absent_text" |
 		bash "${SCRIPT_DIR}/gh-write-helper.sh" pr comment "$source_pr" --repo "$repo" --body-file -
 	return $?
@@ -175,6 +175,31 @@ _full_loop_foreign_no_newer_tag() {
 	return $?
 }
 
+_full_loop_foreign_recovery_refuse() {
+	local detail="$1"
+	printf 'Reservation recovery refused: %s\n' "$detail" >&2
+	return 75
+}
+
+#aidevops:trust-boundary
+# GH#41597: a reopened failed pre-publication reservation whose executor ran on
+# THIS host has no foreign lease to age. Prove it inert from here instead: the
+# executor identity must be this host's, observed dead, and idle for the grace.
+# Only the tagless reserved shape qualifies; the seven-artifact absence checks
+# and the token-rotating CAS in the caller are unchanged. Prints the lease JSON.
+_full_loop_foreign_own_host_lease() {
+	local state="$1"
+	local reason="$2"
+	local lease=""
+	local observation=""
+	[[ "$reason" == verified-foreign-failed-prepublication ]] || return 1
+	lease=$(python3 -I "${SCRIPT_DIR}/release-lane-owner.py" own-lease <<<"$state") || return 1
+	observation=$(_release_lane_executor_observe "$state") || return 1
+	[[ "$(jq -r '.state // "unknown"' <<<"$observation" 2>/dev/null)" == "$_AIDEVOPS_RELEASE_LANE_EXECUTOR_DEAD" ]] || return 1
+	printf '%s\n' "$lease"
+	return 0
+}
+
 _full_loop_foreign_homebrew_absent() {
 	local repo="$1"
 	local tag="$2"
@@ -187,13 +212,36 @@ _full_loop_foreign_homebrew_absent() {
 	return $?
 }
 
+# Check the authoritative repository, not a local clone's possibly stale refs.
+# Any lookup failure or malformed answer is uncertainty, never absence.
+#aidevops:trust-boundary
+_full_loop_foreign_artifacts_absent() {
+	local repo="$1"
+	local tag="$2"
+	local endpoint=""
+	local status=""
+	local prs=""
+	for endpoint in "git/ref/tags/${tag}" "git/ref/aidevops/release-tags/${tag}" "git/ref/heads/chore/release-${tag}-provenance"; do
+		status=$(_full_loop_recovery_http_status "repos/${repo}/${endpoint}") || return 1
+		[[ "$status" == 404 ]] || return 1
+	done
+	prs=$(gh api --method GET --paginate "repos/${repo}/pulls" -f state=all \
+		-f head="${repo%%/*}:chore/release-${tag}-provenance" -f per_page=100 --jq 'length') || return 1
+	# Pagination must prove every page empty; malformed output is uncertainty.
+	[[ "$prs" == 0 ]] || return 1
+	_full_loop_recovery_verify_github_release_absent "$repo" "$tag" || return 1
+	_full_loop_recovery_verify_npm_absent "$tag" || return 1
+	_full_loop_foreign_homebrew_absent "$repo" "$tag" || return 1
+	return 0
+}
+
 # Exit 3 delegates untouched reservations to the existing local-death path.
 # Any uncertainty about a preparing lane refuses without changing ownership.
 #aidevops:trust-boundary
 _full_loop_release_recover_foreign_preparing() {
 	local repo="$1"
 	local source_pr="$2"
-	local state="" head="" tag="" lease="" permission="" status="" prs="" endpoint=""
+	local state="" head="" tag="" lease="" permission=""
 	local evidence="" token="" shape="" shape_rc=0 reason=""
 	[[ "$source_pr" =~ ^[0-9]+$ ]] || return 1
 	release_lane_read "$repo" || return 1
@@ -205,19 +253,37 @@ _full_loop_release_recover_foreign_preparing() {
 		return $?
 	fi
 	shape=$(_full_loop_foreign_recovery_shape "$state") || shape_rc=$?
-	[[ "$shape_rc" -eq 0 ]] || return "$shape_rc"
+	if [[ "$shape_rc" -ne 0 ]]; then
+		[[ "$shape_rc" -eq 3 ]] ||
+			_full_loop_foreign_recovery_refuse "lane shape is ambiguous or incomplete (missing reservation contract, attempted tag or recovery marker fields)" || true
+		return "$shape_rc"
+	fi
 	reason="${shape%% *}"
 	tag="${shape#* }"
 	[[ -n "$reason" && "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
 	if ! lease=$(python3 -I "${SCRIPT_DIR}/release-lane-owner.py" foreign-lease <<<"$state"); then
 		# Local identity or fresh lease: an untouched reservation keeps the local path.
 		[[ "$reason" == verified-foreign-untouched-reservation ]] && return 3
-		return 75
+		# GH#41597: an executor on this host is recovered by proving it dead here.
+		if ! lease=$(_full_loop_foreign_own_host_lease "$state" "$reason"); then
+			_full_loop_foreign_recovery_refuse "no foreign executor idle for 2 hours, and no own-host failed pre-publication reservation with a dead executor idle for 5 minutes; check: aidevops release status ${source_pr}" || true
+			return 75
+		fi
+		reason="verified-dead-own-failed-prepublication"
 	fi
-	permission=$(gh api "repos/${repo}" --jq '.permissions.push == true or .permissions.maintain == true or .permissions.admin == true') || return 75
-	[[ "$permission" == true ]] || return 75
+	permission=$(gh api "repos/${repo}" --jq '.permissions.push == true or .permissions.maintain == true or .permissions.admin == true') || {
+		_full_loop_foreign_recovery_refuse "repository write authority could not be verified" || true
+		return 75
+	}
+	[[ "$permission" == true ]] || {
+		_full_loop_foreign_recovery_refuse "this account lacks repository write authority" || true
+		return 75
+	}
 	if [[ "$reason" == verified-foreign-untouched-reservation ]]; then
-		_full_loop_foreign_no_newer_tag "$repo" "$tag" || return 75
+		_full_loop_foreign_no_newer_tag "$repo" "$tag" || {
+			_full_loop_foreign_recovery_refuse "a release tag newer than ${tag} exists or the remote tag list could not be proven" || true
+			return 75
+		}
 		evidence=$(jq -cn --argjson lease "$lease" --arg head "$head" --arg base "$tag" \
 			--arg now "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" '$lease + {observed_head:$head,
 			attempted_tag:null,snapshot_base_tag:$base,checked_at:$now,newer_remote_tag:"absent"}') || return 1
@@ -225,18 +291,10 @@ _full_loop_release_recover_foreign_preparing() {
 		_full_loop_release_foreign_commit "$repo" "$source_pr" "$state" "$head" "$reason" "$evidence" "$token"
 		return $?
 	fi
-	# Check the authoritative repository, not a local clone's possibly stale refs.
-	for endpoint in "git/ref/tags/${tag}" "git/ref/aidevops/release-tags/${tag}" "git/ref/heads/chore/release-${tag}-provenance"; do
-		status=$(_full_loop_recovery_http_status "repos/${repo}/${endpoint}") || return 75
-		[[ "$status" == 404 ]] || return 75
-	done
-	prs=$(gh api --method GET --paginate "repos/${repo}/pulls" -f state=all \
-		-f head="${repo%%/*}:chore/release-${tag}-provenance" -f per_page=100 --jq 'length') || return 75
-	# Pagination must prove every page empty; malformed output is uncertainty.
-	[[ "$prs" == 0 ]] || return 75
-	_full_loop_recovery_verify_github_release_absent "$repo" "$tag" || return 75
-	_full_loop_recovery_verify_npm_absent "$tag" || return 75
-	_full_loop_foreign_homebrew_absent "$repo" "$tag" || return 75
+	_full_loop_foreign_artifacts_absent "$repo" "$tag" || {
+		_full_loop_foreign_recovery_refuse "a remote publication artifact for ${tag} exists or could not be proven absent" || true
+		return 75
+	}
 	evidence=$(jq -cn --argjson lease "$lease" --arg head "$head" --arg tag "$tag" \
 		--arg now "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" --arg absent absent '$lease + {observed_head:$head,
 		attempted_tag:$tag,checked_at:$now,remote_tag:$absent,staging_ref:$absent,
