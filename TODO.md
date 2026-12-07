@@ -2552,3 +2552,5 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
   - [ ] t19623 lifecycle: registry converges its own interrupted retirements (.lifecycle-retire-* containers) #bug parent:t19621 ref:GH#41958 logged:2026-12-07 pr:#41981
   - [ ] t19625 lifecycle: registry retires finished PR-bound worktrees and adopts the unenrolled backlog #enhancement #auto-dispatch parent:t19621 ref:GH#41980 logged:2026-12-07
   - [ ] t19626 lifecycle: delete legacy cleanup pass and reclaim/Bash removal decisions (registry is the only authority) #enhancement #auto-dispatch parent:t19621 ref:GH#41982 logged:2026-12-07
+
+- [ ] t19624 fix(worktree-sparse): sparse config read from stale canonical working tree; worker trees silently get full checkouts #auto-dispatch #bug ref:GH#41959
