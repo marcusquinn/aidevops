@@ -527,7 +527,7 @@ _rh_burst_setup() {
 }
 
 _rh_burst_teardown() {
-	unset RUNNER_HEALTH_TEST_NOW AIDEVOPS_WORKER_BLOCKER_LOG_FILE RUNNER_HEALTH_PROBE_CMD AIDEVOPS_RUNNER_CAPABILITY_BURST_MAX
+	unset RUNNER_HEALTH_TEST_NOW AIDEVOPS_WORKER_BLOCKER_LOG_FILE RUNNER_HEALTH_PROBE_CMD AIDEVOPS_RUNNER_CAPABILITY_BURST_MAX RUNNER_HEALTH_DEPLOYED_SHA_FILE
 	_teardown_sandbox
 	return 0
 }
@@ -569,6 +569,32 @@ if [[ "$rc" -eq 1 && "$audit" == "1" ]]; then
 	print_result "capability burst + passing probe stays closed and records an audit entry" "PASS"
 else
 	print_result "capability burst + passing probe stays closed and records an audit entry" "FAIL" "rc=$rc audit=$audit"
+fi
+# GH#41945: capability-evidence reports burst=0 on a passing probe, and burst=1
+# only for the deployed SHA whose capability self-probe actually failed.
+export RUNNER_HEALTH_DEPLOYED_SHA_FILE="$SANDBOX/deployed-sha"
+printf 'deploy-ev-a\n' >"$RUNNER_HEALTH_DEPLOYED_SHA_FILE"
+now_ev=$(date +%s)
+: >"$AIDEVOPS_WORKER_BLOCKER_LOG_FILE"
+for n in 11 12 13; do
+	printf '{"event":"terminal_blocker_captured","reason":"runner_capability_unmet","ts":%s,"repo_slug":"owner/repo","issue_number":%s,"blocker_fingerprint":"shared-fp"}\n' \
+		"$now_ev" "$n" >>"$AIDEVOPS_WORKER_BLOCKER_LOG_FILE"
+done
+ev_pass=$(_h capability-evidence owner/repo 11)
+ev_fail=""
+ev_other=""
+if [[ "$ev_pass" == $'deploy-ev-a\t0' ]]; then
+	rm -f "$RUNNER_HEALTH_STATE_FILE"
+	RUNNER_HEALTH_TEST_NOW="$(date -u '+%Y-%m-%dT%H:%M:%SZ')" RUNNER_HEALTH_PROBE_CMD="$SANDBOX/probe-fail" _h is-paused || true
+	ev_fail=$(_h capability-evidence owner/repo 11)
+	printf 'deploy-ev-b\n' >"$RUNNER_HEALTH_DEPLOYED_SHA_FILE"
+	ev_other=$(_h capability-evidence owner/repo 11)
+fi
+if [[ "$ev_pass" == $'deploy-ev-a\t0' && "$ev_fail" == $'deploy-ev-a\t1' && "$ev_other" == $'deploy-ev-b\t0' ]]; then
+	print_result "capability-evidence reports burst=1 only for a deployment with a failed self-probe (GH#41945)" "PASS"
+else
+	print_result "capability-evidence reports burst=1 only for a deployment with a failed self-probe (GH#41945)" "FAIL" \
+		"pass=${ev_pass} fail=${ev_fail} other=${ev_other}"
 fi
 _rh_burst_teardown
 

@@ -290,13 +290,16 @@ _capability_cooldown_peer_claim_cases() {
 	return 0
 }
 
-# GH#41068: exercise the real runner-health query and live import gate together.
+# GH#41068 + GH#41945: exercise the real runner-health query and live import gate together.
 _capability_cooldown_framework_cases() {
 	local cooldown_dir="$HOME/.aidevops/logs/dispatch-capability-cooldown"
 	local saved_comments="$fixture_comments" epoch="" n=0 before=0 after=0
 	export RUNNER_HEALTH_DEPLOYED_SHA_FILE="$TEST_ROOT/deployed-sha"
+	export RUNNER_HEALTH_CACHE_DIR="$TEST_ROOT/runner-health-cache"
 	export AIDEVOPS_WORKER_BLOCKER_LOG_FILE="$TEST_ROOT/burst-blockers.jsonl"
 	export AIDEVOPS_RUNNER_CAPABILITY_BURST_MAX=3
+	mkdir -p "$RUNNER_HEALTH_CACHE_DIR"
+	rm -f "$RUNNER_HEALTH_CACHE_DIR/runner-health.json"
 	epoch=$(date +%s)
 	printf 'framework-a\n' >"$RUNNER_HEALTH_DEPLOYED_SHA_FILE"
 	: >"$AIDEVOPS_WORKER_BLOCKER_LOG_FILE"
@@ -315,8 +318,16 @@ _capability_cooldown_framework_cases() {
 	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' || return 1
 	[[ "$(cut -f6 "$cooldown_dir/owner--repo--42")" == 0 ]] || return 1
 	printf '{"event":"terminal_blocker_captured","reason":"runner_capability_unmet","ts":%s,"repo_slug":"owner/repo","issue_number":45,"blocker_fingerprint":"same"}\n' "$epoch" >>"$AIDEVOPS_WORKER_BLOCKER_LOG_FILE"
-	# Runner-health preserves membership before updating, without rechecking the
-	# early hold first. A different-fingerprint issue is not stamped.
+	# GH#41945: 3+ distinct issues sharing the constant fingerprint with a passing
+	# (or unfailed) self-probe are issue-specific blocks, not a runner-defect burst;
+	# a routine framework deploy must NOT release them.
+	printf '{"version":1,"capability_burst":{"last_probe_result":"passed"}}\n' >"$RUNNER_HEALTH_CACHE_DIR/runner-health.json"
+	printf 'framework-b2\n' >"$RUNNER_HEALTH_DEPLOYED_SHA_FILE"
+	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' || return 1
+	[[ "$(cut -f5,6 "$cooldown_dir/owner--repo--42")" == $'framework-b\t0' ]] || return 1
+	printf 'framework-b\n' >"$RUNNER_HEALTH_DEPLOYED_SHA_FILE"
+	# Runner-health preserves membership before updating after a failed probe,
+	# without rechecking the early hold first. A different-fingerprint issue is not stamped.
 	bash -c 'source "$1"; _rh_preserve_capability_burst "$(date +%s)"' _ "${SCRIPT_DIR}/pulse-runner-health-helper.sh" || return 1
 	[[ "$(cut -f5,6 "$cooldown_dir/owner--repo--42")" == $'framework-b\t0' ]] || return 1
 	[[ -f "$cooldown_dir/owner--repo--42.burst-framework-b" && ! -f "$cooldown_dir/owner--repo--44.burst-framework-b" ]] || return 1
@@ -331,7 +342,9 @@ _capability_cooldown_framework_cases() {
 	[[ ! -f "$cooldown_dir/owner--repo--42" ]] || return 1
 	after=$(rg -c 'capability hold released: framework changed after burst' "$LOGFILE" || true)
 	[[ "$after" -eq $((${before:-0} + 1)) ]] || return 1
-	# Sequential releases in a shared HOME must retain both login cutoffs.
+	# Sequential releases in a shared HOME must retain both login cutoffs when
+	# the current deployment itself recorded a failed capability self-probe.
+	printf '{"version":1,"capability_burst":{"last_probe_result":"failed:probe_cmd","failed_deployed_sha":"framework-c"}}\n' >"$RUNNER_HEALTH_CACHE_DIR/runner-health.json"
 	login=runner-two
 	fixture_comments=$(jq -c 'map(.user.login="runner-two" | .author="runner-two")' <<<"$saved_comments")
 	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' || return 1
@@ -351,9 +364,9 @@ _capability_cooldown_framework_cases() {
 	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' || return 1
 	printf 'framework-d\n' >"$RUNNER_HEALTH_DEPLOYED_SHA_FILE"
 	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' || return 1
-	rm -rf "$cooldown_dir"
+	rm -rf "$cooldown_dir" "$RUNNER_HEALTH_CACHE_DIR"
 	fixture_comments="$saved_comments"
-	unset RUNNER_HEALTH_DEPLOYED_SHA_FILE AIDEVOPS_WORKER_BLOCKER_LOG_FILE AIDEVOPS_RUNNER_CAPABILITY_BURST_MAX
+	unset RUNNER_HEALTH_DEPLOYED_SHA_FILE RUNNER_HEALTH_CACHE_DIR AIDEVOPS_WORKER_BLOCKER_LOG_FILE AIDEVOPS_RUNNER_CAPABILITY_BURST_MAX
 	return 0
 }
 
@@ -369,11 +382,45 @@ _capability_cooldown_anchor_cases() {
 	rm -f "$cooldown_dir/owner--repo--42"
 	fixture_comments=$(jq -c 'map(.created_at="2020-01-01T00:00:00Z")' <<<"$recent_comments")
 	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' || return 1
-	# Unanchored, the capability at release is unknown: an old observation
+	# Unanchored, the capability at release is unknown: an old single observation
 	# re-probes once and stays ignored until a newer release re-arms it.
 	rm -rf "$cooldown_dir"
 	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' && return 1
 	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' && return 1
+	# GH#41945: three observations from the same runner on the same revision,
+	# each over an hour old, with no anchor must hold rather than re-probe;
+	# a brief revision change must still release.
+	local saved_issue="$fixture_issue"
+	rm -rf "$cooldown_dir"
+	fixture_comments=$(jq -c '
+		.[0] as $o | [
+			($o | .id=1 | .created_at="2020-01-01T00:00:00Z"),
+			($o | .id=2 | .created_at="2020-01-01T02:00:00Z"),
+			($o | .id=3 | .created_at="2020-01-01T04:00:00Z")
+		]' <<<"$recent_comments")
+	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' || return 1
+	rm -f "$cooldown_dir/owner--repo--42"
+	fixture_issue='{"title":"Fix native test","body":"### Files Scope\n- helper.sh\n- updated"}'
+	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' && return 1
+	fixture_issue="$saved_issue"
+	# An OWNER retry clears earlier observations from the streak, so one old
+	# post-retry observation re-probes once again when unanchored.
+	rm -rf "$cooldown_dir"
+	fixture_comments=$(jq -c '. + [{id:10,user:{login:"owner"},author:"owner",author_association:"OWNER",body:"terminal-blocker-circuit:retry",created_at:"2020-01-01T03:00:00Z"}]' <<<"$fixture_comments")
+	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' && return 1
+	# GH#41945: capability-cooldown skips feed dispatch-exclusion-age-helper.sh
+	# so single-runner holds escalate once via persistent_exclusion.
+	local saved_lib_dir="${_PULSE_DISPATCH_LIB_DIR:-}" stub_dir="$TEST_ROOT/exclusion-stub" note_log="$TEST_ROOT/exclusion-notes.log"
+	mkdir -p "$stub_dir"
+	: >"$note_log"
+	printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"%s"\n' "$note_log" >"$stub_dir/dispatch-exclusion-age-helper.sh"
+	_PULSE_DISPATCH_LIB_DIR="$stub_dir"
+	rm -rf "$cooldown_dir"
+	fixture_comments="$recent_comments"
+	_dispatch_skip_for_capability_cooldown "$candidate" 42 owner/repo '' || return 1
+	[[ "$(_dispatch_filter_capability_cooled_candidates owner/repo '' "[$candidate]")" == '[]' ]] || return 1
+	[[ "$(grep -c '^note owner/repo 42 runner_capability_unmet$' "$note_log")" -eq 2 ]] || return 1
+	_PULSE_DISPATCH_LIB_DIR="$saved_lib_dir"
 	# A changed runner capability re-probes and ignores pre-change observations.
 	mkdir -p "$cap_repo"
 	printf '{"x":1}\n' >"$cap_repo/.aidevops.json"

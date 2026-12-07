@@ -408,17 +408,28 @@ changed=$(jq -c '.updatedAt = "2026-10-13T00:00:01Z"' <<<"$capability_candidate"
 [[ "$(_dispatch_filter_capability_cooled_candidates example/repo '' "[$changed]")" != '[]' ]]
 printf 'PASS existing runner-capability cooldown remains independent\n'
 
-# GH#41068: pre-ranking releases burst holds once and counts the release.
+# GH#41068 + GH#41945: pre-ranking releases burst holds once only when the
+# deployment recorded a failed capability self-probe; healthy-probe holds stay.
 (
 	gh() { printf 'self-runner\n'; return 0; }
 	export RUNNER_HEALTH_DEPLOYED_SHA_FILE="$TEST_ROOT/framework-sha"
+	export RUNNER_HEALTH_CACHE_DIR="$TEST_ROOT/framework-rh-cache"
 	export AIDEVOPS_WORKER_BLOCKER_LOG_FILE="$TEST_ROOT/framework-blockers.jsonl"
 	export AIDEVOPS_RUNNER_CAPABILITY_BURST_MAX=2
+	mkdir -p "$RUNNER_HEALTH_CACHE_DIR"
 	printf 'deploy-a\n' >"$RUNNER_HEALTH_DEPLOYED_SHA_FILE"
 	epoch=$(date +%s)
 	for n in 33743 33744; do
 		printf '{"event":"terminal_blocker_captured","reason":"runner_capability_unmet","ts":%s,"repo_slug":"example/repo","issue_number":%s,"blocker_fingerprint":"shared"}\n' "$epoch" "$n" >>"$AIDEVOPS_WORKER_BLOCKER_LOG_FILE"
 	done
+	# Healthy probe: deploy change must NOT release issue-specific holds.
+	printf '{"version":1,"capability_burst":{"last_probe_result":"passed"}}\n' >"$RUNNER_HEALTH_CACHE_DIR/runner-health.json"
+	_dispatch_capability_cooldown_record "$capability_candidate" 'DISPATCH_BLOCK_REASON reason=runner_capability_unmet signal=worker_observation cooldown=eligible' "$epoch" self-runner
+	printf 'deploy-b\n' >"$RUNNER_HEALTH_DEPLOYED_SHA_FILE"
+	[[ "$(_dispatch_filter_capability_cooled_candidates example/repo '' "[$capability_candidate]")" == '[]' ]] || exit 1
+	# Failed self-probe on deploy-a: deploy-b releases once and counts the release.
+	printf 'deploy-a\n' >"$RUNNER_HEALTH_DEPLOYED_SHA_FILE"
+	printf '{"version":1,"capability_burst":{"last_probe_result":"failed:probe_cmd","failed_deployed_sha":"deploy-a"}}\n' >"$RUNNER_HEALTH_CACHE_DIR/runner-health.json"
 	_dispatch_capability_cooldown_record "$capability_candidate" 'DISPATCH_BLOCK_REASON reason=runner_capability_unmet signal=worker_observation cooldown=eligible' "$epoch" self-runner
 	[[ "$(_dispatch_filter_capability_cooled_candidates example/repo '' "[$capability_candidate]")" == '[]' ]] || exit 1
 	printf 'deploy-b\n' >"$RUNNER_HEALTH_DEPLOYED_SHA_FILE"
@@ -427,7 +438,7 @@ printf 'PASS existing runner-capability cooldown remains independent\n'
 	[[ "$(_dispatch_filter_capability_cooled_candidates example/repo '' "[$capability_candidate]")" != '[]' ]] || exit 1
 	[[ "$(grep -c '^dispatch_candidate_capability_framework_released$' "$TEST_ROOT/framework-stats")" == 1 ]] || exit 1
 ) || exit 1
-printf 'PASS burst deployment release reaches pre-ranking once with pulse statistics\n'
+printf 'PASS burst deployment release requires failed self-probe and reaches pre-ranking once\n'
 
 # Production snapshots omit isDraft: fall back to the exact-PR REST fingerprint.
 (

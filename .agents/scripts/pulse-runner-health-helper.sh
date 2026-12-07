@@ -646,13 +646,27 @@ _rh_preserve_capability_burst() {
 	return 0
 }
 
+# True when the runner-health capability self-probe failed on this deployment.
+# GH#41945: healthy-probe issue-specific blockers all share the constant
+# v2:runner_capability_unmet fingerprint and must not trigger framework-deploy
+# burst releases on every aidevops update.
+_rh_capability_burst_probe_failed_for_deploy() {
+	local identity="$1" failed_sha=""
+	[[ "$identity" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+	failed_sha=$(_rh_get_field '.capability_burst.failed_deployed_sha')
+	[[ -n "$failed_sha" && "$failed_sha" == "$identity" ]]
+	return $?
+}
+
 # Read-only dispatch interface: retain one deployed identity source and one
-# burst query. The target must itself be in the same-fingerprint burst.
+# burst query. The target must itself be in a verified failed-probe burst for
+# the current deployment.
 cmd_capability_evidence() {
 	local repo="$1" issue="$2" identity="" count=0 latest=0 burst=0
 	identity=$(_rh_read_token_file "$RUNNER_HEALTH_DEPLOYED_SHA_FILE")
 	if [[ "$RUNNER_HEALTH_CAPABILITY_BURST_MAX" =~ ^[1-9][0-9]*$ &&
-		"$RUNNER_HEALTH_CAPABILITY_BURST_WINDOW_SECS" =~ ^[1-9][0-9]*$ ]]; then
+		"$RUNNER_HEALTH_CAPABILITY_BURST_WINDOW_SECS" =~ ^[1-9][0-9]*$ &&
+		-n "$identity" ]] && _rh_capability_burst_probe_failed_for_deploy "$identity"; then
 		IFS=$'\t' read -r count latest <<<"$(_rh_capability_burst "$(date +%s)" "$repo" "$issue")"
 		if [[ "$count" =~ ^[0-9]+$ ]] && ((count >= RUNNER_HEALTH_CAPABILITY_BURST_MAX)); then
 			burst=1
@@ -752,12 +766,19 @@ _rh_record_probe() {
 	local event_ts="$1"
 	local probed_at="$2"
 	local probe_result="$3"
-	# shellcheck disable=SC2016 # $event_ts, $at and $result are jq variables supplied by --arg.
+	local failed_sha=""
+	if [[ "$probe_result" == failed:* ]]; then
+		failed_sha=$(_rh_read_token_file "$RUNNER_HEALTH_DEPLOYED_SHA_FILE")
+		[[ "$failed_sha" =~ ^[A-Za-z0-9._-]+$ ]] || failed_sha=""
+	fi
+	# shellcheck disable=SC2016 # $event_ts, $at, $result and $failed_sha are jq variables supplied by --arg.
 	_rh_state_apply \
 		'.capability_burst.last_probed_event_ts = ($event_ts | tonumber)
 		| .capability_burst.last_probe_epoch = ($at | tonumber)
-		| .capability_burst.last_probe_result = $result' \
-		--arg event_ts "$event_ts" --arg at "$probed_at" --arg result "$probe_result" || true
+		| .capability_burst.last_probe_result = $result
+		| (if $failed_sha != "" then .capability_burst.failed_deployed_sha = $failed_sha else . end)' \
+		--arg event_ts "$event_ts" --arg at "$probed_at" --arg result "$probe_result" \
+		--arg failed_sha "$failed_sha" || true
 	return 0
 }
 
