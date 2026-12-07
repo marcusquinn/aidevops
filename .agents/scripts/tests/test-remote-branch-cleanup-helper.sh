@@ -414,6 +414,18 @@ run_head_lookup_assertions() {
 	assert_row "$output" review old-merged-exact "lookup budget exhausted" "branch beyond the lookup budget stays in review"
 	assert_contains "$output" "rerun with a higher --max-lookups" "budget exhaustion explains how to continue"
 
+	# Exhausted (zero) budget issues no head lookups; batch-preloaded merged
+	# classification is unchanged.
+	: >"$gh_call_log"
+	output=$(REMOTE_BRANCH_CLEANUP_GH_CALL_LOG="$gh_call_log" \
+		PATH="$gh_bin:$PATH" bash "$HELPER" --repo "$repo" --skip-fetch --max-lookups 0)
+	gh_calls=$(<"$gh_call_log")
+	lookup_count=$(grep -cF "pulls?state=all&head=" <<<"$gh_calls" || true)
+	[[ "$lookup_count" -eq 0 ]] || fail "zero budget performs no head lookups (count=$lookup_count)"
+	pass "zero budget performs no head lookups"
+	assert_row "$output" review old-merged-exact "lookup budget exhausted" "zero budget leaves lookup branches in review"
+	assert_row "$output" would-del merged-safe "merged to" "batch-preloaded merged set still classifies merged branches"
+
 	: >"$gh_call_log"
 	output=$(REMOTE_BRANCH_CLEANUP_GH_CALL_LOG="$gh_call_log" REMOTE_BRANCH_CLEANUP_STUB_LOOKUP_FAIL=1 \
 		PATH="$gh_bin:$PATH" bash "$HELPER" --repo "$repo" --skip-fetch 2>&1)
