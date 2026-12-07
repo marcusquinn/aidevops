@@ -16,6 +16,7 @@ from session_time_common import DAY_MS, WINDOWS, completed_day_window
 from session_time_db import READ_ERROR, UNSUPPORTED_SCHEMA, db_paths
 from session_time_db_roots import query_observability_roots, query_session_db_roots
 from session_time_incremental import collect_incremental
+from session_time_state import maybe_collect_snapshot
 
 STATUS_UNAVAILABLE = "unavailable"
 
@@ -71,6 +72,9 @@ def collect_population(args, roots, since):
     state_file = os.environ.get("AIDEVOPS_SESSION_TIME_STATE_FILE", "")
     if state_file and args.period == "profile" and roots == [""]:
         return collect_incremental(home, args.db_path, state_file, since, args.now_ms)
+    snapshot = maybe_collect_snapshot(state_file, args.db_path, roots, since, args.now_ms)
+    if snapshot is not None:
+        return snapshot
     sessions, session_ok, skipped, failure = collect_sessions(home, args.db_path, roots, since)
     obs_rows, obs_ok, obs_skipped = query_observability_roots(home, roots, since, args.now_ms)
     return {

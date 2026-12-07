@@ -806,6 +806,59 @@ _test_stats_preflight_deadlines() {
 	return 0
 }
 
+test_worker_success_rates_graphql_batch_and_error_propagation() {
+	local batch_home
+	batch_home=$(mktemp -d "${TMPDIR:-/tmp}/stats-worker-rates-gql.XXXXXX") || return 1
+	if (
+		export HOME="$batch_home" LOGFILE="$batch_home/stats.log"
+		mkdir -p "$HOME/.config/aidevops" "$HOME/bin"
+		jq -n '{initialized_repos:[
+			{slug:"owner/alpha",path:"/tmp/alpha",pulse:true},
+			{slug:"owner/beta",path:"/tmp/beta",pulse:true},
+			{slug:"owner/paused",path:"/tmp/paused",pulse:true,maintenance:false}
+		]}' >"$HOME/.config/aidevops/repos.json"
+		cat >"$HOME/bin/gh" <<'FAKEGH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$HOME/gh-calls.log"
+[[ "$1" == "api" && "$2" == "graphql" ]] || exit 99
+payload=$(cat)
+printf '%s\n' "$payload" >>"$HOME/gh-payloads.log"
+if [[ "${FAKE_GH_FAIL:-0}" == "1" ]]; then
+	printf '{"errors":[{"message":"boom"}]}\n'
+	exit 0
+fi
+printf '{"data":{"m0":{"issueCount":8},"u0":{"issueCount":2}}}\n'
+FAKEGH
+		chmod +x "$HOME/bin/gh"
+		export PATH="$HOME/bin:$PATH"
+		local scripts="${SCRIPT_DIR}/.." SCRIPT_DIR="${SCRIPT_DIR}/.."
+		source "$scripts/shared-constants.sh"
+		source "$scripts/worker-lifecycle-common.sh"
+		source "$scripts/stats-functions.sh"
+		local out="" rc=0
+		out=$(_compute_worker_success_rates tester 24) || exit 1
+		[[ "$out" == $'8\t10\t80% (8/10)' ]] || exit 2
+		[[ "$(wc -l <"$HOME/gh-calls.log" | tr -d ' ')" -eq 1 ]] || exit 3
+		grep -q 'owner/alpha' "$HOME/gh-payloads.log" || exit 4
+		grep -q 'owner/beta' "$HOME/gh-payloads.log" || exit 5
+		! grep -q 'owner/paused' "$HOME/gh-payloads.log" || exit 6
+		jq -n '{initialized_repos:[range(1;11) | {slug:"org\(if . <= 5 then 1 else 2 end)/r\(.)",path:"/tmp/r\(.)",pulse:true}]}' >"$HOME/.config/aidevops/repos.json"
+		printf '' >"$HOME/gh-calls.log"
+		printf '' >"$HOME/gh-payloads.log"
+		out=$(_compute_worker_success_rates tester 168) || exit 7
+		[[ "$out" == $'8\t10\t80% (8/10)' && "$(wc -l <"$HOME/gh-calls.log" | tr -d ' ')" -eq 1 ]] || exit 8
+		grep -q 'user:org1 user:org2' "$HOME/gh-payloads.log" || exit 9
+		FAKE_GH_FAIL=1 _compute_worker_success_rates tester 24 >/dev/null || rc=$?
+		[[ "$rc" -ne 0 ]] || exit 10
+	); then
+		pass "worker success rates batch via GraphQL issueCount, respect maintenance filter, and propagate errors"
+	else
+		fail "worker success rates GraphQL batch" "fixture exit=$?"
+	fi
+	rm -rf "$batch_home"
+	return 0
+}
+
 main_test() {
 	test_timeout_kills_work_and_cleans_pidfile
 	test_normal_completion_cleans_pidfile
@@ -824,6 +877,7 @@ main_test() {
 	test_health_priority_backoff
 	test_recovery_publication_precedes_aggregate_work
 	test_health_dashboard_reserves_publication_time_from_history
+	test_worker_success_rates_graphql_batch_and_error_propagation
 	printf '\nRan %s tests, %s failed.\n' "$TESTS_RUN" "$TESTS_FAILED"
 	[[ "$TESTS_FAILED" -eq 0 ]]
 }

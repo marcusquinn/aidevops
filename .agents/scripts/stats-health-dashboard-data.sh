@@ -479,31 +479,56 @@ _render_open_pr_table() {
 # exact listed head; only render PR numbers, never raw hold text.
 _dashboard_runtime_pending_section() {
 	local repo="$1" pr_json="$2" numbers="" pr="" head="" notice="" waiting=""
-	local attempted=0 budget=0 rc=0 deadline=$((SECONDS + 20))
+	local budget=20 rc=0 idx=0 count=0 has_more=0 timed_out=0 tmp_dir=""
+	local -a prs=() heads=() pids=()
 	numbers=$(jq -r '[.[] | select(any(.labels[]?; .name == "hold-for-review"))
 		| select((.number | numbers) and (.headRefOid | strings | test("^[0-9a-f]{40}$")))]
 		| .[] | [.number, .headRefOid] | @tsv' <<<"$pr_json") || return 0
 	[[ -n "$numbers" ]] || return 0
 	while IFS=$'\t' read -r pr head; do
-		budget=$((deadline - SECONDS))
-		if ((attempted >= 3 || budget <= 0)); then
-			printf '\n_Additional held PRs were not classified in this refresh._\n'
+		if ((count >= 3)); then
+			has_more=1
 			break
 		fi
-		attempted=$((attempted + 1))
-		rc=0
-		notice=$(timeout_sec "$budget" "${BASH_SOURCE[0]%/*}/full-loop-helper.sh" runtime-pending-notice "$pr" "$repo" 2>/dev/null) || rc=$?
-		if ((rc == 124)); then
+		prs+=("$pr")
+		heads+=("$head")
+		count=$((count + 1))
+	done <<<"$numbers"
+	tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/stats-runtime-pending.XXXXXX") || return 0
+	for ((idx = 0; idx < count; idx++)); do
+		pr="${prs[$idx]}"
+		(
+			local child_rc=0 child_out=""
+			child_out=$(timeout_sec "$budget" "${BASH_SOURCE[0]%/*}/full-loop-helper.sh" runtime-pending-notice "$pr" "$repo" 2>/dev/null) || child_rc=$?
+			printf '%s' "$child_out" >"${tmp_dir}/${idx}.out"
+			printf '%s\n' "$child_rc" >"${tmp_dir}/${idx}.rc"
+		) &
+		pids+=("$!")
+	done
+	for ((idx = 0; idx < count; idx++)); do
+		wait "${pids[$idx]}" 2>/dev/null || true
+	done
+	for ((idx = 0; idx < count; idx++)); do
+		pr="${prs[$idx]}"
+		head="${heads[$idx]}"
+		rc=$(cat "${tmp_dir}/${idx}.rc" 2>/dev/null || echo "1")
+		if [[ "$rc" == "124" ]]; then
+			timed_out=1
 			printf '\n_Held PR classification timed out in this refresh._\n'
 			break
 		fi
-		((rc == 0)) || continue
+		[[ "$rc" == "0" ]] || continue
+		notice=$(cat "${tmp_dir}/${idx}.out" 2>/dev/null || true)
 		if jq -e --arg repo "$repo" --arg head "$head" --argjson pr "$pr" \
 			'.repo == $repo and .head == $head and .pr == $pr and .level == "runtime-pending" and .verifier != "worker-eligible"' \
 			<<<"$notice" >/dev/null 2>&1; then
 			waiting="${waiting}${waiting:+, }#${pr}"
 		fi
-	done <<<"$numbers"
+	done
+	rm -rf "$tmp_dir"
+	if ((has_more == 1 && timed_out == 0)); then
+		printf '\n_Additional held PRs were not classified in this refresh._\n'
+	fi
 	[[ -z "$waiting" ]] || printf '\n**Waiting for interactive runtime verification:** %s\n' "$waiting"
 	return 0
 }
@@ -630,6 +655,116 @@ _format_worker_rate_section() {
 }
 
 #######################################
+# Count merged and closed-unmerged worker PRs across pulse repos via batched
+# GraphQL search issueCount aliases. Uses GraphQL quota instead of serial
+# per-repo REST Search calls (30 req/min limit) to avoid rate-limit storms.
+#
+# Arguments:
+#   $1 - runner_login
+#   $2 - window_start (ISO8601 UTC)
+#   $3 - newline-delimited repo slugs
+# Output: "<merged_count>\t<closed_unmerged_count>" to stdout
+#######################################
+_worker_success_rates_graphql_counts() {
+	local runner_login="$1"
+	local window_start="$2"
+	local slugs="$3"
+	RUNNER_LOGIN="$runner_login" WINDOW_START="$window_start" SLUGS="$slugs" \
+		python3 - 2>/dev/null <<'PY'
+import json
+import os
+import re
+import subprocess
+import sys
+
+login = os.environ["RUNNER_LOGIN"].strip()
+window_start = os.environ["WINDOW_START"].strip()
+slug_re = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+login_re = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
+if not login_re.match(login):
+    sys.exit(1)
+
+slugs = []
+seen = set()
+for raw in os.environ.get("SLUGS", "").splitlines():
+    slug = raw.strip()
+    if slug and slug_re.match(slug) and slug not in seen:
+        seen.add(slug)
+        slugs.append(slug)
+
+if not slugs:
+    print("0\t0")
+    sys.exit(0)
+
+merged_base = f'is:pr author:{login} label:"origin:worker" is:merged created:>{window_start}'
+unmerged_base = f'is:pr author:{login} label:"origin:worker" is:closed is:unmerged created:>{window_start}'
+max_query_len = 240
+
+# Keep exact repo: qualifiers for small registries; collapse large fleets (>8
+# repos) to unique user:<owner> qualifiers so total GitHub Search aliases stay
+# well under the 30/min secondary search rate limit.
+if len(slugs) <= 8:
+    scope_terms = [f"repo:{slug}" for slug in slugs]
+else:
+    owners = sorted({slug.split("/", 1)[0] for slug in slugs})
+    scope_terms = [f"user:{owner}" for owner in owners]
+
+groups, current, current_len = [], [], len(unmerged_base)
+for term in scope_terms:
+    piece = f" {term}"
+    if current and current_len + len(piece) > max_query_len:
+        groups.append(current)
+        current, current_len = [term], len(unmerged_base) + len(piece)
+    else:
+        current.append(term)
+        current_len += len(piece)
+if current:
+    groups.append(current)
+
+merged_total = 0
+unmerged_total = 0
+for start in range(0, len(groups), 4):
+    batch = groups[start : start + 4]
+    var_defs, fields, variables = [], [], {}
+    for idx, group in enumerate(batch):
+        scope_clause = " ".join(group)
+        mk, uk = f"m{idx}", f"u{idx}"
+        var_defs.extend((f"${mk}: String!", f"${uk}: String!"))
+        fields.append(f"{mk}: search(query: ${mk}, type: ISSUE, first: 1) {{ issueCount }}")
+        fields.append(f"{uk}: search(query: ${uk}, type: ISSUE, first: 1) {{ issueCount }}")
+        variables[mk] = f"{merged_base} {scope_clause}"
+        variables[uk] = f"{unmerged_base} {scope_clause}"
+    payload = {
+        "query": f"query({', '.join(var_defs)}) {{ {' '.join(fields)} }}",
+        "variables": variables,
+    }
+    proc = subprocess.run(
+        ["gh", "api", "graphql", "--input", "-"],
+        input=json.dumps(payload), capture_output=True, text=True, check=False,
+    )
+    if proc.returncode != 0:
+        sys.exit(1)
+    try:
+        response = json.loads(proc.stdout)
+    except ValueError:
+        sys.exit(1)
+    data = response.get("data")
+    if response.get("errors") or not isinstance(data, dict):
+        sys.exit(1)
+    for idx in range(len(batch)):
+        m_val = data.get(f"m{idx}", {}).get("issueCount")
+        u_val = data.get(f"u{idx}", {}).get("issueCount")
+        if not isinstance(m_val, int) or not isinstance(u_val, int):
+            sys.exit(1)
+        merged_total += m_val
+        unmerged_total += u_val
+
+print(f"{merged_total}\t{unmerged_total}")
+PY
+	return $?
+}
+
+#######################################
 # Compute worker success rates for a given time window.
 #
 # Arguments:
@@ -652,31 +787,14 @@ _compute_worker_success_rates() {
 	local merged_count=0 closed_unmerged_count=0 killed_count=0
 	local repos_file="${HOME}/.config/aidevops/repos.json"
 	if [[ -f "$repos_file" ]]; then
-		local slug
-		while IFS= read -r slug; do
-			[[ -z "$slug" ]] && continue
-			local m cu
-			m=$(gh pr list \
-				--repo "$slug" \
-				--author "$runner_login" \
-				--label "origin:worker" \
-				--state merged \
-				--search "created:>${window_start}" \
-				--json number \
-				--jq 'length' \
-				--limit 500 2>/dev/null || echo "0")
-			merged_count=$(( merged_count + ${m:-0} ))
-			cu=$(gh pr list \
-				--repo "$slug" \
-				--author "$runner_login" \
-				--label "origin:worker" \
-				--state closed \
-				--search "created:>${window_start}" \
-				--json mergedAt \
-				--jq '[.[] | select(.mergedAt == null)] | length' \
-				--limit 500 2>/dev/null || echo "0")
-			closed_unmerged_count=$(( closed_unmerged_count + ${cu:-0} ))
-		done < <(jq -r '.initialized_repos[] | select(.maintenance != false and .pulse == true and (.local_only != true)) | .slug' "$repos_file" 2>/dev/null)
+		local slugs="" pr_counts=""
+		slugs=$(jq -r '.initialized_repos[] | select(.maintenance != false and .pulse == true and (.local_only != true)) | .slug' "$repos_file" 2>/dev/null) || slugs=""
+		if [[ -n "$slugs" ]]; then
+			pr_counts=$(_worker_success_rates_graphql_counts "$runner_login" "$window_start" "$slugs") || return 1
+			IFS=$'\t' read -r merged_count closed_unmerged_count <<<"$pr_counts"
+			merged_count="${merged_count:-0}"
+			closed_unmerged_count="${closed_unmerged_count:-0}"
+		fi
 	fi
 	local metrics_file="${HOME}/.aidevops/logs/headless-runtime-metrics.jsonl"
 	if [[ -f "$metrics_file" ]]; then
