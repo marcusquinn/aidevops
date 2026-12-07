@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.356] - 2026-12-07
+
+### Added
+
+- support repos.json buzz_media_roots with read-only broker and audited media-store helper (#41996)
+
 ## [3.39.355] - 2026-12-07
 
 ### Fixed
