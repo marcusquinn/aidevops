@@ -34,7 +34,7 @@ from .preservation import (
     verify_preservation,
 )
 from .recovery import prepare_retirement, recovery_evidence
-from .retirement_containers import remove_empty
+from .retirement_containers import FALLBACK_AUTHORIZATION, remote_contained, remove_empty
 from .retirement_locks import event_id as _event_id, lock_exclusive_named
 from .storage import LifecycleRegistry, StoreConflict
 
@@ -229,6 +229,11 @@ def _remove_private(
         require_removable(target, started,
                           lambda: snapshot_matches(target, receipt["snapshot"]), _git)
         if not tree.matches_path() or not metadata.matches_path():
+            raise StoreConflict("private-worktree-changed")
+        checkpoint = _event(store, _event_id(generation, "removing"))
+        if (checkpoint or {}).get(FALLBACK_AUTHORIZATION) and not remote_contained(_git, target):
+            # Fallback authorization rested on published HEAD; a commit made after
+            # the checkpoint (e.g. while the worktree was locked) is not published.
             raise StoreConflict("private-worktree-changed")
         if started is None:
             _record(store, generation, "removing", {

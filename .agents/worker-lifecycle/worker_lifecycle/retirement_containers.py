@@ -41,6 +41,8 @@ EMPTY_MIN_AGE_SECONDS = 3600
 RESOLVABLE_REASONS = frozenset({"private-worktree-changed",
                                 "interrupted-removal-content-changed"})
 DELETION_ONLY = "deletion-only-remote-contained"
+# Marks a `retirement-removing` checkpoint authorized by published HEAD, not archive.
+FALLBACK_AUTHORIZATION = "fallback_remote_contained"
 # `git status --porcelain` codes: staged deletion or worktree deletion, nothing else.
 _DELETION_CODES = frozenset({" D", "D "})
 
@@ -168,7 +170,7 @@ def _deletion_only(git: Callable[..., str], tree: Path) -> bool:
     return all(entry[:1] == "H" for entry in filter(None, flags.split("\0")))
 
 
-def _remote_contained(git: Callable[..., str], tree: Path) -> bool:
+def remote_contained(git: Callable[..., str], tree: Path) -> bool:
     """True when HEAD resolves and a remote-tracking ref contains it."""
     git("-C", str(tree), "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
     listed = git("-C", str(tree), "for-each-ref", "--contains", "HEAD", "--count=1",
@@ -207,7 +209,7 @@ def _journal_removing(store: LifecycleRegistry, plan: dict, boundary: object) ->
     with store.connection(write=True) as connection:
         store._event(connection, str(uuid5(UUID(generation), "retirement-removing")), {
             "type": "retirement-removing", "generation_id": generation,
-            BOUNDARY: boundary})
+            BOUNDARY: boundary, FALLBACK_AUTHORIZATION: True})
 
 
 def resolve_deletion_only(store: LifecycleRegistry, container: str, plan: dict,
@@ -231,7 +233,7 @@ def resolve_deletion_only(store: LifecycleRegistry, container: str, plan: dict,
         restore_link(tree, Path(plan["git_directory"]))
     _linked_to_plan(tree, plan, git_directory)
     boundary = validation_boundary()
-    if not (_deletion_only(git, tree) and _remote_contained(git, tree)):
+    if not (_deletion_only(git, tree) and remote_contained(git, tree)):
         return None
     if before_remove is not None:
         before_remove()
