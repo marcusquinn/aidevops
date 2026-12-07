@@ -881,6 +881,7 @@ StandardError=append:${LOG_FILE}
 Description=aidevops repo-sync Timer
 
 [Timer]
+OnActiveSec=${interval_sec}
 OnBootSec=${interval_sec}
 OnUnitActiveSec=${interval_sec}
 Persistent=true
@@ -897,6 +898,8 @@ WantedBy=timers.target
 		print_error "Failed to enable systemd timer (systemctl error above); not falling back to cron on a systemd host" >&2
 		return 1
 	fi
+	# GH#41903: an already-active timer can sit elapsed with no next trigger.
+	aidevops_systemd_rearm_timer "${SYSTEMD_UNIT_NAME}.timer" || true
 
 	update_state_action "enable" "enabled"
 
