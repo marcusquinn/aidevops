@@ -358,52 +358,30 @@ source "${SCRIPT_DIR}/test-profile-readme-boundary-markers.sh"
 # shellcheck source=./test-profile-readme-boundary-model-usage.sh
 source "${SCRIPT_DIR}/test-profile-readme-boundary-model-usage.sh"
 
-main() {
-	local mode="${1:-all}"
-	if [[ ! -x "${SOURCE_HELPER}" ]]; then
-		echo "Helper script not found or not executable: ${SOURCE_HELPER}" >&2
-		return 1
-	fi
-	# Keep managed launches independent of the invoking worktree and registry.
-	SUITE_ROOT=$(make_canonical_temp_dir) || return 1
-	trap 'rm -rf -- "$SUITE_ROOT"' EXIT
-	export AIDEVOPS_LIFECYCLE_STATE_DIR="$SUITE_ROOT/lifecycle"
-	cd "$SUITE_ROOT" || return 1
+_boundary_integration_case_specs() {
+	cat <<'EOF'
+test_update_recovers_dirty_profile_publication_worktree
+test_update_recovers_dirty_profile_publication_worktree 0600
+test_update_sweeps_prior_publication_worktrees
+test_update_bounds_recovery_with_retained_backlog
+test_chart_assets_publish_and_chart_only_changes_are_not_skipped
+test_update_preserves_manual_sections
+test_update_dry_run_is_canonical_safe
+test_update_prepublication_failure_is_canonical_safe
+test_internal_override_rejects_canonical_checkout
+test_canonical_cleanliness_ignores_untracked_files
+test_update_migrates_generated_readme_with_commit_history_chart
+test_inject_markers_into_existing_readme
+test_diverged_history_recovery
+test_default_template_replaced_with_rich_readme
+test_default_template_with_existing_markers_replaced
+EOF
+	return 0
+}
 
+_run_boundary_unit_cases() {
 	test_archive_capture_python39_zip_compatibility
 	teardown
-	if [[ "$mode" != "--unit-only" ]]; then
-		test_chart_assets_publish_and_chart_only_changes_are_not_skipped
-		teardown
-		test_update_preserves_manual_sections
-		teardown
-		test_update_recovers_dirty_profile_publication_worktree
-		teardown
-		test_update_recovers_dirty_profile_publication_worktree 0600
-		teardown
-		test_update_sweeps_prior_publication_worktrees
-		teardown
-		test_update_bounds_recovery_with_retained_backlog
-		teardown
-		test_update_dry_run_is_canonical_safe
-		teardown
-		test_update_prepublication_failure_is_canonical_safe
-		teardown
-		test_internal_override_rejects_canonical_checkout
-		teardown
-		test_canonical_cleanliness_ignores_untracked_files
-		teardown
-		test_update_migrates_generated_readme_with_commit_history_chart
-		teardown
-		test_inject_markers_into_existing_readme
-		teardown
-		test_diverged_history_recovery
-		teardown
-		test_default_template_replaced_with_rich_readme
-		teardown
-		test_default_template_with_existing_markers_replaced
-		teardown
-	fi
 	test_session_time_vars_default_missing_null_values
 	teardown
 	test_work_with_ai_worker_counts_above_thousand
@@ -435,8 +413,132 @@ main() {
 	test_profile_model_bundle_scans_each_population_once
 	teardown
 	test_incomplete_observability_keeps_published_model_usage
+	teardown
 	test_incomplete_session_time_keeps_published_work_section
 	teardown
+	return 0
+}
+
+_boundary_case_specs() {
+	local mode="$1"
+	if [[ "$mode" != "--unit-only" ]]; then
+		_boundary_integration_case_specs
+	fi
+	printf '%s\n' "_run_boundary_unit_cases"
+	return 0
+}
+
+_boundary_worker_count() {
+	local requested="${PROFILE_BOUNDARY_WORKERS:-}"
+	local detected=4
+	if [[ "$requested" =~ ^[1-9][0-9]*$ ]]; then
+		printf '%s\n' "$requested"
+		return 0
+	fi
+	detected=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+	if ! [[ "$detected" =~ ^[1-9][0-9]*$ ]]; then
+		detected=4
+	fi
+	if [[ "$detected" -gt 8 ]]; then
+		detected=8
+	fi
+	printf '%s\n' "$detected"
+	return 0
+}
+
+_run_single_boundary_case() {
+	local result_dir="$1"
+	local case_spec="$2"
+	local fn="" arg="" rc=0
+	mkdir -p "$result_dir" || return 1
+	# Keep lifecycle state dir absent so the registry creates it privately (0700).
+	export AIDEVOPS_LIFECYCLE_STATE_DIR="${result_dir}/lifecycle"
+	cd "$result_dir" || return 1
+	read -r fn arg <<<"$case_spec"
+	TESTS_RUN=0
+	TESTS_PASSED=0
+	TESTS_FAILED=0
+	if [[ -n "$arg" ]]; then
+		"$fn" "$arg" >"${result_dir}/output.log" 2>&1 || rc=$?
+	else
+		"$fn" >"${result_dir}/output.log" 2>&1 || rc=$?
+	fi
+	teardown
+	printf '%s %s %s\n' "$TESTS_RUN" "$TESTS_PASSED" "$TESTS_FAILED" >"${result_dir}/counts"
+	printf '%s\n' "$rc" >"${result_dir}/rc"
+	return 0
+}
+
+_aggregate_boundary_cases() {
+	local suite_root="$1"
+	local cases_file="$2"
+	local case_count="$3"
+	local idx=0 case_dir="" spec="" rc="" c_run=0 c_pass=0 c_fail=0
+	while [[ "$idx" -lt "$case_count" ]]; do
+		idx=$((idx + 1))
+		case_dir="${suite_root}/case-${idx}"
+		spec=$(sed -n "${idx}p" "$cases_file")
+		if [[ -f "${case_dir}/output.log" ]]; then
+			cat "${case_dir}/output.log"
+		fi
+		rc=$(cat "${case_dir}/rc" 2>/dev/null || echo "missing")
+		if [[ "$rc" != "0" || ! -f "${case_dir}/counts" ]]; then
+			print_result "${spec} (runner exit=${rc})" 1 "case subprocess did not complete cleanly"
+			continue
+		fi
+		read -r c_run c_pass c_fail <"${case_dir}/counts"
+		if [[ ! "$c_run" =~ ^[1-9][0-9]*$ ]]; then
+			print_result "${spec} (zero tests reported)" 1 "expected at least one assertion"
+			continue
+		fi
+		TESTS_RUN=$((TESTS_RUN + c_run))
+		TESTS_PASSED=$((TESTS_PASSED + c_pass))
+		TESTS_FAILED=$((TESTS_FAILED + c_fail))
+	done
+	return 0
+}
+
+main() {
+	local mode="${1:-all}"
+	if [[ "$mode" == "--run-case" ]]; then
+		_run_single_boundary_case "${2:-}" "${3:-}"
+		return $?
+	fi
+	if [[ ! -x "${SOURCE_HELPER}" ]]; then
+		echo "Helper script not found or not executable: ${SOURCE_HELPER}" >&2
+		return 1
+	fi
+	# Keep managed launches independent of the invoking worktree and registry.
+	SUITE_ROOT=$(make_canonical_temp_dir) || return 1
+	trap 'rm -rf -- "$SUITE_ROOT"' EXIT
+	local cases_file="${SUITE_ROOT}/cases.txt"
+	local ids_file="${SUITE_ROOT}/cases.ids"
+	local case_count=0 workers=1 idx=0 spec=""
+	_boundary_case_specs "$mode" >"$cases_file"
+	case_count=$(wc -l <"$cases_file" | tr -d ' ')
+	workers=$(_boundary_worker_count)
+	if [[ "$workers" -gt "$case_count" ]]; then
+		workers="$case_count"
+	fi
+	if [[ "$workers" -le 1 ]]; then
+		while [[ "$idx" -lt "$case_count" ]]; do
+			idx=$((idx + 1))
+			spec=$(sed -n "${idx}p" "$cases_file")
+			_run_single_boundary_case "${SUITE_ROOT}/case-${idx}" "$spec"
+		done
+	else
+		while [[ "$idx" -lt "$case_count" ]]; do
+			idx=$((idx + 1))
+			printf '%s\n' "$idx"
+		done >"$ids_file"
+		BOUNDARY_CASES_FILE="$cases_file" \
+			BOUNDARY_SELF_SCRIPT="${SCRIPT_DIR}/test-profile-readme-boundary.sh" \
+			BOUNDARY_SUITE_ROOT="$SUITE_ROOT" \
+			xargs -P "$workers" -n 1 bash -c \
+			'idx="$1"; spec=$(sed -n "${idx}p" "$BOUNDARY_CASES_FILE"); bash "$BOUNDARY_SELF_SCRIPT" --run-case "${BOUNDARY_SUITE_ROOT}/case-${idx}" "$spec"' \
+			_ <"$ids_file" || true
+	fi
+	_aggregate_boundary_cases "$SUITE_ROOT" "$cases_file" "$case_count"
 
 	echo ""
 	echo "Tests run: ${TESTS_RUN}"
