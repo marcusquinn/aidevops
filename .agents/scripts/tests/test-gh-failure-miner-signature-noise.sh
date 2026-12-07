@@ -226,6 +226,26 @@ assert_equals "GH#42004 workflow-run PR rejection stays PR-specific" "true" "$(b
 workflow_push_events=$(printf '%s\n' "$regression_events" | jq 'map(.source_kind = "workflow" | .source_ref = ("push:" + (.source_ref | tostring)))')
 assert_equals "GH#42004 workflow-run push rejection is not suppressed" "false" "$(build_repo_clusters_json "$workflow_push_events" | jq -r '.[0].pr_specific')"
 
+# GH#42003: the Qlty New-File Smell Gate rejects PR heads that add new source
+# files shipping with smells. That is a PR-specific code defect, not a shared
+# tooling failure, so repeated PR rejections must not cluster into a systemic
+# issue. Helper/scan errors (for example a helper exiting 2) stay candidates.
+new_file_signature="##[error]New file(s) ship with qlty smells. Apply the 'new-file-smell-ok' label AND add a '## New File Smell Justification' section to the PR description to override (maintainer only)."
+new_file_events=$(printf '%s\n' "$regression_events" | jq --arg signature "$new_file_signature" 'map(.signature = $signature | .check_name = "Qlty New-File Smell Gate")')
+assert_equals "GH#42003 repeated new-file rejections remain counted" "2" "$(build_repo_clusters_json "$new_file_events" | jq '.[0].count')"
+assert_equals "GH#42003 new-file rejection is classified PR-specific" "true" "$(build_repo_clusters_json "$new_file_events" | jq -r '.[0].pr_specific')"
+assert_contains "GH#42003 expected new-file rejection is not dispatched" "No systemic clusters met threshold (2)." "$(create_systemic_issues "$new_file_events" 2 3 true)"
+
+new_file_short_signature="##[error]'new-file-smell-ok' label is set but the PR description is missing a '## New File Smell Justification' section. Add the section with a rationale for why the new file(s) may legitimately ship with smells, then push again."
+new_file_short_events=$(printf '%s\n' "$new_file_events" | jq --arg signature "$new_file_short_signature" 'map(.signature = $signature)')
+assert_equals "GH#42003 missing-justification annotation is PR-specific" "true" "$(build_repo_clusters_json "$new_file_short_events" | jq -r '.[0].pr_specific')"
+
+new_file_push=$(printf '%s\n' "$new_file_events" | jq 'map(.source_kind = "push")')
+assert_equals "GH#42003 new-file rejection on default-branch push stays unsuppressed" "false" "$(build_repo_clusters_json "$new_file_push" | jq -r '.[0].pr_specific')"
+
+new_file_helper_error=$(printf '%s\n' "$new_file_events" | jq 'map(.signature = "##[error]Helper exited with unexpected code: 2")')
+assert_equals "GH#42003 helper/scan error remains a systemic candidate" "false" "$(build_repo_clusters_json "$new_file_helper_error" | jq -r '.[0].pr_specific')"
+
 # GH#40178 and GH#40176 were filed for the same run with different step labels.
 health_payload='##[error]83 red suites on main (storm bound 10); see the suite-health artifact'
 health_signature=$(normalize_signature_line $'Run all shell suites\tUNKNOWN STEP\t2026-11-24T14:49:48.6080751Z '"$health_payload")

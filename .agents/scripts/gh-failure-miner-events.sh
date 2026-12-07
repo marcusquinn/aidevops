@@ -469,6 +469,12 @@ extract_failed_events_json() {
 # so matching a single check_name misses the aggregate job's view of the same
 # run and lets repeated PR rejections cluster as a false systemic defect. Restrict
 # suppression to PR-associated sources so a default-branch push still surfaces.
+#
+# GH#42003: the Qlty New-File Smell Gate rejects PR heads that add new source
+# files shipping with smells. That is likewise a PR-specific code defect, not a
+# shared tooling failure, so its executed rejection annotations are suppressed
+# from systemic dispatch. Helper/scan errors (for example a helper exiting 2)
+# never match these annotations and stay candidates.
 classify_pr_specific_failures_json() {
 	local events_json="$1"
 	printf '%s\n' "$events_json" | jq 'map(. + {
@@ -480,7 +486,7 @@ classify_pr_specific_failures_json() {
 					and ((.source_ref // "") | startswith("pull_request:"))
 				)
 			)
-			and ((.signature // "") | test("^(##\\[error\\]|::error::)Qlty smell regression detected \\(exit 1\\)\\.( Add the '\''ratchet-bump'\'' label to override if justified \\(maintainer only\\)\\.)?$"))
+			and ((.signature // "") | test("^(##\\[error\\]|::error::)(Qlty smell regression detected \\(exit 1\\)\\.( Add the '\''ratchet-bump'\'' label to override if justified \\(maintainer only\\)\\.)?$|New file\\(s\\) ship with qlty smells\\.|'\''new-file-smell-ok'\'' label is set but the PR description is missing)"))
 		)
 	})'
 	return 0
