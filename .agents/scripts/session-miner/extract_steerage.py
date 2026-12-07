@@ -74,7 +74,18 @@ _AUTOMATED_PREFIXES = (
     "<file>",
     "diff --git",
 )
+_SYNTHETIC_WRAPPER_PREFIXES = (
+    "Read and execute the complete seed prompt",
+    '"Read and execute the complete seed prompt',
+    "Called the Read tool with the following input:",
+    "<path>",
+    "<system-reminder>",
+    "<!-- ops:start",
+    "<!-- aidevops:",
+    "[aidevops session-bus]",
+)
 _QUOTED_PAYLOAD_PREFIXES = (">", "```", "BEGIN PROMPT", "BEGIN INSTRUCTIONS")
+_LINE_NUMBERED_EXCERPT = re.compile(r"(?:^|\n)\s*\d+:\s")
 _DIRECTIVE_CONTEXT = re.compile(
     r"\b(always|never|please|must|should|remember|make sure|before|after|first|do not|don't)\b"
     r"|^(run|use|avoid|skip|lint|test|verify)\b",
@@ -82,12 +93,18 @@ _DIRECTIVE_CONTEXT = re.compile(
 )
 
 
+def is_doc_or_code_excerpt(text: str) -> bool:
+    """Return True when *text* looks like line-numbered Read-tool/doc output."""
+    return bool(_LINE_NUMBERED_EXCERPT.search(text))
+
+
 def is_automated_or_short(text: Optional[str]) -> bool:
     """Return True if *text* should be skipped (None, too short, or templated)."""
     if not text or len(text) < 20:
         return True
     stripped = text.lstrip()
-    return any(stripped.startswith(prefix) for prefix in _AUTOMATED_PREFIXES + _QUOTED_PAYLOAD_PREFIXES)
+    prefixes = _AUTOMATED_PREFIXES + _SYNTHETIC_WRAPPER_PREFIXES + _QUOTED_PAYLOAD_PREFIXES
+    return any(stripped.startswith(prefix) for prefix in prefixes)
 
 
 def _sentence_windows(text: str) -> list[str]:
@@ -95,10 +112,13 @@ def _sentence_windows(text: str) -> list[str]:
     windows: list[str] = []
     for paragraph in re.split(r"\n\s*\n", text):
         paragraph = paragraph.strip()
-        if not paragraph or paragraph.startswith(_QUOTED_PAYLOAD_PREFIXES):
+        if not paragraph or paragraph.startswith(_QUOTED_PAYLOAD_PREFIXES) or is_doc_or_code_excerpt(paragraph):
             continue
         sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z])", paragraph)
-        windows.extend(sentence.strip() for sentence in sentences if sentence.strip())
+        for sentence in sentences:
+            cleaned = sentence.strip()
+            if cleaned and not is_doc_or_code_excerpt(cleaned):
+                windows.append(cleaned)
     return windows
 
 
@@ -119,11 +139,13 @@ def extract_guidance_windows(text: str) -> list[dict[str, Any]]:
 
 
 def fetch_text_parts(conn: sqlite3.Connection, message_id: str) -> list[str]:
-    """Return all text-part strings for a given message."""
+    """Return non-synthetic text-part strings for a given message."""
     rows = conn.execute(
         """SELECT json_extract(data, '$.text') as text
            FROM part
-           WHERE message_id = ? AND json_extract(data, '$.type') = 'text'""",
+           WHERE message_id = ?
+             AND json_extract(data, '$.type') = 'text'
+             AND COALESCE(json_extract(data, '$.synthetic'), 0) NOT IN (1, 'true')""",
         (message_id,),
     ).fetchall()
     return [row["text"] for row in rows if row["text"]]
