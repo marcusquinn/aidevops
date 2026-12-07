@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
-# Pulse wrapper dispatch gates: cross-issue no-work circuit breaker.
+# Pulse wrapper dispatch gates: supervisor, no-work, permission-block and
+# runner-health circuit breakers behind one launch admission gate.
 # Sourced by pulse-wrapper.sh; requires LOGFILE and optional pulse_stats_increment.
 
 [[ "${BASH_SOURCE[0]}" == "${0}" ]] && set -euo pipefail
@@ -15,7 +16,8 @@ _PULSE_WRAPPER_DISPATCH_GATES_DIR="${BASH_SOURCE[0]%/*}"
 _PULSE_WRAPPER_DISPATCH_GATES_DIR="$(cd "$_PULSE_WRAPPER_DISPATCH_GATES_DIR" && pwd)"
 
 # Name of the breaker that refused the latest pulse_dispatch_breakers_allow
-# call (no_work, permission_block or runner_health); empty when admitted.
+# call (supervisor, no_work, permission_block or runner_health); empty when
+# admitted.
 PULSE_DISPATCH_BREAKER_TRIPPED=""
 
 if [[ -z "${SCRIPT_DIR:-}" ]]; then
@@ -238,11 +240,71 @@ _pulse_dispatch_runner_health_paused() {
 	return $?
 }
 
+# GH#41743: supervisor circuit breaker (circuit-breaker-helper.sh, t1331).
+# A manual `trip` or consecutive launch failures pause NEW launches until
+# `reset`, `record-success` or the cooldown auto-reset. Running workers,
+# merges and cleanup are unaffected. The fast path reads only the state file;
+# a tripped state runs the helper's `check`, which auto-resets an overdue
+# cooldown first (GH#22631), so recovery needs no operator action on any
+# launch path, including the event refill. A missing helper or jq fails open
+# (no auto-reset would be possible, so a trip could never clear).
+# Override: AIDEVOPS_SKIP_SUPERVISOR_BREAKER=1 (emergency bypass).
+# Returns: 0 when the breaker is OPEN, 1 when closed, absent or unreadable.
+_pulse_dispatch_supervisor_breaker_open() {
+	[[ "${AIDEVOPS_SKIP_SUPERVISOR_BREAKER:-0}" == "1" ]] && return 1
+	local state_file="${SUPERVISOR_DIR:-${HOME}/.aidevops/.agent-workspace/supervisor}/circuit-breaker.state"
+	[[ -f "$state_file" ]] || return 1
+	local tripped=""
+	tripped=$(jq -r '.tripped // false' "$state_file" 2>/dev/null) || tripped=""
+	[[ "$tripped" == "true" ]] || return 1
+	local helper="${_PULSE_WRAPPER_DISPATCH_GATES_DIR}/circuit-breaker-helper.sh"
+	local logfile="${LOGFILE:-${HOME}/.aidevops/logs/pulse.log}"
+	if [[ ! -x "$helper" ]]; then
+		printf '[pulse-wrapper] supervisor circuit breaker: helper unavailable; failing open (GH#41743)\n' >>"$logfile"
+		return 1
+	fi
+	# Exit 0: closed, or the overdue cooldown auto-reset just completed.
+	"$helper" check >/dev/null 2>&1 && return 1
+	_pulse_dispatch_supervisor_breaker_log_once "$state_file" "$logfile"
+	if declare -F pulse_stats_increment >/dev/null 2>&1; then
+		pulse_stats_increment "pulse_dispatch_supervisor_breaker_tripped" 2>/dev/null || true
+	fi
+	return 0
+}
+
+# GH#41743: one "dispatch blocked" line per blocked pulse process, not one per
+# launch path or candidate. Keyed by $$, which subshells inherit, so stage
+# subshells of one cycle share the marker while each refill-only process logs
+# its own line. Task and reason are operator/helper strings: restrict them to
+# a safe charset and 80 characters before logging.
+# Arguments: $1 - breaker state file, $2 - pulse log file
+_pulse_dispatch_supervisor_breaker_log_once() {
+	local state_file="$1"
+	local logfile="$2"
+	local marker="${logfile}.supervisor-breaker-logged"
+	local logged_pid=""
+	if [[ -f "$marker" ]]; then
+		read -r logged_pid <"$marker" 2>/dev/null || true
+	fi
+	[[ "$logged_pid" == "$$" ]] && return 0
+	printf '%s\n' "$$" >"$marker" 2>/dev/null || true
+	local task="" reason=""
+	task=$(jq -r '.last_failure_task // empty' "$state_file" 2>/dev/null) || task=""
+	reason=$(jq -r '.last_failure_reason // empty' "$state_file" 2>/dev/null) || reason=""
+	task=$(printf '%s' "$task" | LC_ALL=C tr -c 'A-Za-z0-9._#/:@-' '_' | cut -c1-80)
+	reason=$(printf '%s' "$reason" | LC_ALL=C tr -c 'A-Za-z0-9._#/:@-' '_' | cut -c1-80)
+	printf '[pulse-wrapper] dispatch blocked: supervisor circuit breaker OPEN (task=%s, reason=%s); running workers, merges and cleanup continue; auto-reset after cooldown or run: aidevops circuit-breaker reset (GH#41743)\n' \
+		"${task:-n/a}" "${reason:-n/a}" >>"$logfile"
+	return 0
+}
+
 # GH#36122: one admission gate for every worker launch path (early fill,
 # post-label refill, main cycle, event refill, active/early-exit refills and
-# `pulse-wrapper.sh --command dispatch`). Runs the existing runner-local
-# breakers in their established order and stops at the first trip; each
-# breaker keeps its own log line, counter, bypass and pause semantics.
+# `pulse-wrapper.sh --command dispatch`). Runs the supervisor breaker
+# (GH#41743), then the existing runner-local breakers in their established
+# order, and stops at the first trip; each breaker keeps its own log line,
+# counter, bypass and pause semantics. The minimum worker floor and canary
+# bypass run downstream of this gate, so they cannot override a trip.
 # Callers own path-specific notes and counters via PULSE_DISPATCH_BREAKER_TRIPPED.
 # The skip line is content-free: context and breaker name only.
 # Arguments: $1 - launch-path context label
@@ -254,7 +316,9 @@ pulse_dispatch_breakers_allow() {
 	case "$context" in
 	*[!A-Za-z0-9_-]*) context="unknown" ;;
 	esac
-	if ! is_no_work_rate_acceptable; then
+	if _pulse_dispatch_supervisor_breaker_open; then
+		PULSE_DISPATCH_BREAKER_TRIPPED="supervisor"
+	elif ! is_no_work_rate_acceptable; then
 		PULSE_DISPATCH_BREAKER_TRIPPED="no_work"
 	elif ! is_permission_block_rate_acceptable; then
 		PULSE_DISPATCH_BREAKER_TRIPPED="permission_block"

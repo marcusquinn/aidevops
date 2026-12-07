@@ -566,6 +566,72 @@ test_apply_dispatch_skips_refill_when_capacity_cap_disables_floor() {
 	return 0
 }
 
+# GH#41743: an OPEN supervisor circuit breaker pauses every launch path,
+# including the minimum worker floor refill and the event refill, with one
+# log line per pulse process; an overdue cooldown auto-resets and resumes.
+test_supervisor_breaker_open_blocks_floor_and_cooldown_resumes() {
+	(
+		export SUPERVISOR_DIR="${TEST_ROOT}/supervisor"
+		export CB_SKIP_GITHUB=true
+		mkdir -p "$SUPERVISOR_DIR"
+		AIDEVOPS_MIN_WORKER_CONCURRENCY=6
+		AIDEVOPS_SKIP_PULSE_CURRENT_STATE_GUARDRAILS=1
+		TEST_MAX_WORKERS=8
+		TEST_ACTIVE_WORKERS=0
+		TEST_DISPATCH_CALLS_FILE="${TEST_ROOT}/supervisor-breaker-dispatch-calls.txt"
+		printf '%s\n' 0 >"$TEST_DISPATCH_CALLS_FILE"
+		STOP_FLAG="${HOME}/.aidevops/logs/stop"
+		: >"$LOGFILE"
+		# shellcheck disable=SC2329  # Override sourced function for this regression.
+		dispatch_max() {
+			local calls
+			calls=$(<"$TEST_DISPATCH_CALLS_FILE")
+			[[ "$calls" =~ ^[0-9]+$ ]] || calls=0
+			printf '%s\n' "$((calls + 1))" >"$TEST_DISPATCH_CALLS_FILE"
+			printf '0\n'
+			return 0
+		}
+		# shellcheck disable=SC2329  # Override sourced function to keep the test fast.
+		_adaptive_launch_settle_wait() {
+			return 0
+		}
+		local failure="" calls="" blocked_lines=""
+		bash "${SCRIPT_DIR}/circuit-breaker-helper.sh" trip disk-quota "home quota near hard limit" >/dev/null 2>&1 ||
+			failure="trip failed"
+		apply_dispatch_max
+		calls=$(<"$TEST_DISPATCH_CALLS_FILE")
+		[[ -n "$failure" || "$calls" -eq 0 ]] || failure="open breaker dispatched calls=${calls}"
+		if [[ -z "$failure" ]] && pulse_dispatch_breakers_allow "event_refill"; then
+			failure="event_refill admitted while open"
+		fi
+		[[ -n "$failure" || "$PULSE_DISPATCH_BREAKER_TRIPPED" == "supervisor" ]] ||
+			failure="tripped=${PULSE_DISPATCH_BREAKER_TRIPPED}"
+		blocked_lines=$(grep -c 'dispatch blocked: supervisor circuit breaker OPEN (task=disk-quota, reason=home_quota_near_hard_limit)' "$LOGFILE")
+		[[ -n "$failure" || "$blocked_lines" -eq 1 ]] || failure="blocked_lines=${blocked_lines}"
+		# Regression: an overdue cooldown auto-resets on the next admission.
+		jq '.tripped_at = "2020-01-01T00:00:00Z"' "${SUPERVISOR_DIR}/circuit-breaker.state" >"${SUPERVISOR_DIR}/state.next" &&
+			mv "${SUPERVISOR_DIR}/state.next" "${SUPERVISOR_DIR}/circuit-breaker.state"
+		apply_dispatch_max
+		calls=$(<"$TEST_DISPATCH_CALLS_FILE")
+		[[ -n "$failure" || "$calls" -ge 1 ]] || failure="cooldown did not resume dispatch calls=${calls}"
+		[[ -n "$failure" || "$(jq -r '.tripped' "${SUPERVISOR_DIR}/circuit-breaker.state")" == "false" ]] ||
+			failure="cooldown did not reset the breaker"
+		if [[ -n "$failure" ]]; then
+			printf '%s log=%s\n' "$failure" "$(<"$LOGFILE")" >"${TEST_ROOT}/supervisor-breaker-failure.txt"
+			return 1
+		fi
+		return 0
+	)
+	local rc=$?
+	if [[ "$rc" -eq 0 ]]; then
+		print_result "supervisor breaker: OPEN blocks floor refill and event refill; cooldown resumes" 0
+	else
+		print_result "supervisor breaker: OPEN blocks floor refill and event refill; cooldown resumes" 1 \
+			"$(<"${TEST_ROOT}/supervisor-breaker-failure.txt")"
+	fi
+	return 0
+}
+
 test_min_worker_floor_refill_uses_precomputed_counts() {
 	(
 		AIDEVOPS_MIN_WORKER_CONCURRENCY=6
@@ -1504,6 +1570,7 @@ for test_name in \
 	test_prebootstrap_ignores_deprecated_load_threshold \
 	test_apply_dispatch_refills_until_active_floor_after_partial_launch \
 	test_apply_dispatch_skips_refill_when_capacity_cap_disables_floor \
+	test_supervisor_breaker_open_blocks_floor_and_cooldown_resumes \
 	test_min_worker_floor_refill_uses_precomputed_counts \
 	test_min_worker_floor_refill_stops_after_triage_only_round \
 	test_min_worker_floor_refill_stops_on_supervisor_drain \

@@ -468,14 +468,20 @@ _pulse_event_refill_dispatch_gate() {
 			return 1
 		fi
 	fi
-	# GH#36122: shared runner-local breaker gate (no_work, permission-block,
-	# runner-health); apply_dispatch_max re-checks it for every other caller.
+	# GH#36122: shared runner-local breaker gate (supervisor (GH#41743),
+	# no_work, permission-block, runner-health); apply_dispatch_max re-checks
+	# it for every other caller. The trigger is retained so the first refill
+	# after the supervisor breaker closes still runs.
 	local breakers_rc=0
 	pulse_dispatch_breakers_allow "event_refill" || breakers_rc=$?
 	if [[ "$breakers_rc" -eq 0 ]]; then
 		return 0
 	fi
 	case "$PULSE_DISPATCH_BREAKER_TRIPPED" in
+	supervisor)
+		pulse_event_refill_log "action=blocked reason=supervisor_circuit trigger=retained"
+		pulse_event_refill_counter "pulse_event_refill_blocked_supervisor"
+		;;
 	no_work)
 		pulse_event_refill_log "action=blocked reason=no_work_circuit trigger=retained"
 		pulse_event_refill_counter "pulse_event_refill_blocked_no_work"

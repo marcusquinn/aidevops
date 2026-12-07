@@ -362,6 +362,11 @@ _pulse_check_idle_backoff_gate() {
 	return 1
 }
 
+# GH#22631: auto-reset an overdue supervisor breaker once per cycle so
+# `status` stays truthful. This refresh never blocks the cycle itself: the
+# OPEN state is enforced at launch admission by pulse_dispatch_breakers_allow
+# (pulse-wrapper-dispatch-gates.sh, GH#41743), which pauses only new worker
+# launches while running workers, merges and cleanup continue.
 _pulse_refresh_supervisor_circuit_breaker() {
 	local _cb_helper="${SCRIPT_DIR}/circuit-breaker-helper.sh"
 	[[ -x "$_cb_helper" ]] || return 0
@@ -371,7 +376,7 @@ _pulse_refresh_supervisor_circuit_breaker() {
 		echo "[pulse-wrapper] Supervisor circuit breaker check passed or auto-reset completed (GH#22631)" >>"$WRAPPER_LOGFILE"
 		return 0
 	fi
-	echo "[pulse-wrapper] Supervisor circuit breaker remains open after check (rc=${_cb_rc}) (GH#22631)" >>"$WRAPPER_LOGFILE"
+	echo "[pulse-wrapper] Supervisor circuit breaker remains open after check (rc=${_cb_rc}); new worker launches paused at dispatch admission (GH#22631, GH#41743)" >>"$WRAPPER_LOGFILE"
 	return 0
 }
 
