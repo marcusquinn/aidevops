@@ -455,9 +455,9 @@ cmd_record_outcome() {
 	current_state=$(_rh_get_field '.circuit_breaker.state')
 	[[ -z "$current_state" ]] && current_state="closed"
 
-	if [[ "$is_zero" -eq 1 && "$audit_only" -eq 0 ]] \
-		&& [[ "$current_state" == "closed" ]] \
-		&& [[ "$new_counter" -ge "$signal_threshold" ]]; then
+	if [[ "$is_zero" -eq 1 && "$audit_only" -eq 0 ]] &&
+		[[ "$current_state" == "closed" ]] &&
+		[[ "$new_counter" -ge "$signal_threshold" ]]; then
 		_rh_trip_breaker "$issue" "signal=${signal} consecutive_zero_attempts=${new_counter}"
 	fi
 	return 0
@@ -683,8 +683,10 @@ _rh_github_probe_passthrough() {
 # through the aidevops shim. is-paused runs inside pulse, whose PATH is the
 # worker launch PATH, so the probe sees the same shim generations a worker
 # would. GET /rate_limit costs no quota. RUNNER_HEALTH_PROBE_CMD replaces the
-# gh read in tests, including inside the dispatch sandbox. Also prove that
-# Seatbelt workers can read their own process start identity (GH#41061).
+# gh read in tests, including inside the dispatch sandbox. Also prove that a
+# worker's sandboxed `$SHELL -c` resolves what this PATH does (GH#41904,
+# check worker_shell_<name>), and that Seatbelt workers can read their own
+# process start identity (GH#41061).
 # Stdout: failed check name. Returns 0 healthy, 1 failed.
 #######################################
 _rh_self_probe() {
@@ -704,12 +706,21 @@ _rh_self_probe() {
 		return 1
 	fi
 	local sandbox_helper="${RUNNER_HEALTH_HELPER_DIR}/sandbox-exec-helper.sh"
+	# GH#41904: 2026-12-07 a burst of 4 distinct issues ended BLOCKED "no Node.js
+	# runtime" while this probe passed: gh worked, but the worker's `$SHELL -c`
+	# had lost node and aidevops. Probe failures (rc 2) are not a verdict.
+	local missing="" shell_status=0
+	missing=$(bash "$sandbox_helper" worker-shell-which 2>/dev/null) || shell_status=$?
+	if [[ "$shell_status" -eq 1 && "$missing" =~ ^[a-z][a-z0-9._-]{0,63}$ ]]; then
+		printf 'worker_shell_%s\n' "$missing"
+		return 1
+	fi
 	# Reuse dispatch's platform/nesting decision and profile, not a second
 	# copy that could silently drift from the worker launch boundary.
 	local sandbox_status=0
 	bash "$sandbox_helper" dispatch-sandbox-needed 2>/dev/null || sandbox_status=$?
 	case "$sandbox_status" in
-	0) ;; # Dispatch would apply Seatbelt: exercise that boundary below.
+	0) ;;          # Dispatch would apply Seatbelt: exercise that boundary below.
 	1) return 0 ;; # No Seatbelt backend, or already nested.
 	*)
 		printf 'sandbox_dispatch\n'
@@ -1047,8 +1058,8 @@ _rh_classify_diagnose() {
 			fi
 			return 0
 		fi
-		if [[ "$tripped_age_h" =~ ^[0-9]+$ ]] && [[ "$tripped_age_h" -gt "$pause_hours" ]] \
-			&& [[ "$update_outcome" == "failed" || "$update_outcome" == "helper_missing" ]]; then
+		if [[ "$tripped_age_h" =~ ^[0-9]+$ ]] && [[ "$tripped_age_h" -gt "$pause_hours" ]] &&
+			[[ "$update_outcome" == "failed" || "$update_outcome" == "helper_missing" ]]; then
 			printf 'STUCK_TRIPPED\n'
 			return 0
 		fi

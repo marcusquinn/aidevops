@@ -39,6 +39,11 @@ _runner_capability_check_fresh_logged() {
 		_runner_capability_log_deferral "$issue_number" "$repo_slug" "$reason" ""
 		return 1
 	fi
+	# GH#41904: runner-wide, before any per-issue read, claim or worktree.
+	if ! reason=$(_runner_capability_worker_shell_verdict 2>&3); then
+		_runner_capability_log_deferral "$issue_number" "$repo_slug" "$reason" ""
+		return 1
+	fi
 	# GH#40077: repo-level gate first, so a repo this runner cannot run at all
 	# costs no per-issue API read.
 	if ! reason=$(_runner_capability_project_node "$repo_path" 2>&3); then
@@ -120,32 +125,60 @@ _runner_capability_node_snapshot() {
 	return 0
 }
 
-_runner_capability_project_node_verdict() {
-	local repo_path="$1" req_dir="$2" requirements="$3" ttl="$4"
-	local line="" required="" active="" key="" dir="" file=""
-	local tmp="" now="" stamp="" verdict="" detail="" node_rc=0
-	# Requirement text is part of the key, so a pin change never reuses a verdict.
-	key=$(printf '%s\n%s' "$repo_path" "$requirements" | cksum | tr ' ' '-') || key=""
-	dir="${AIDEVOPS_TEMP_DIR:-$HOME/.aidevops/.agent-workspace/tmp}/runner-capability-node"
-	# A lost mkdir race just skips the cache for this call.
-	if [[ "$key" =~ ^[0-9]+-[0-9]+$ ]] && mkdir -p "${dir%/*}" 2>/dev/null &&
-		{ [[ -d "$dir" ]] || mkdir -m 700 "$dir" 2>/dev/null; } && [[ ! -L "$dir" ]]; then
-		file="${dir}/${key}"
+# Shared runner-wide verdict cache (GH#40077, GH#41904): one line
+# "<epoch>\t<ok|unmet>\t<detail>" per key under a private temp subdirectory.
+# Prints the cache file for <subdir> <key>, or nothing when the key is empty or
+# the directory is unusable (a lost mkdir race just skips the cache).
+_runner_capability_cache_path() {
+	local subdir="$1" key="$2"
+	local cache_dir="${AIDEVOPS_TEMP_DIR:-$HOME/.aidevops/.agent-workspace/tmp}/${subdir}"
+	[[ "$key" =~ ^[0-9]+-[0-9]+$ ]] || return 0
+	if mkdir -p "${cache_dir%/*}" 2>/dev/null &&
+		{ [[ -d "$cache_dir" ]] || mkdir -m 700 "$cache_dir" 2>/dev/null; } && [[ ! -L "$cache_dir" ]]; then
+		printf '%s\n' "${cache_dir}/${key}"
 	fi
+	return 0
+}
+
+# Args: <file> <ttl> <source>. Returns 0 on a fresh "ok", 1 on a fresh unmet
+# verdict (printed with source=<source>), 2 on a miss.
+_runner_capability_cache_hit() {
+	local cache_file="$1" ttl="$2" source="$3" stamp="" verdict="" detail="" now=""
+	[[ -n "$cache_file" && -f "$cache_file" && ! -L "$cache_file" ]] || return 2
 	now=$(date +%s)
-	if [[ -n "$file" && -f "$file" && ! -L "$file" ]] &&
-		IFS=$'\t' read -r stamp verdict detail <"$file" 2>/dev/null &&
-		[[ "$stamp" =~ ^[0-9]+$ ]] && ((now >= stamp && now - stamp < ttl)); then
-		[[ "$verdict" != ok ]] || return 0
-		if [[ "$verdict" == unmet && "$detail" == runner_capability_unmet\ * ]]; then
-			printf '%s source=node_cache\n' "$detail"
-			return 1
+	IFS=$'\t' read -r stamp verdict detail <"$cache_file" 2>/dev/null || return 2
+	[[ "$stamp" =~ ^[0-9]+$ ]] && ((now >= stamp && now - stamp < ttl)) || return 2
+	[[ "$verdict" != ok ]] || return 0
+	if [[ "$verdict" == unmet && "$detail" == runner_capability_unmet\ * ]]; then
+		printf '%s source=%s\n' "$detail" "$source"
+		return 1
+	fi
+	return 2
+}
+
+# Args: <file> <detail>; an empty detail stores "ok". Best effort.
+_runner_capability_cache_store() {
+	local cache_file="$1" detail="$2" verdict="ok" tmp=""
+	[[ -n "$cache_file" ]] || return 0
+	[[ -z "$detail" ]] || verdict="unmet"
+	if tmp=$(mktemp "${cache_file}.XXXXXX" 2>/dev/null); then
+		if ! { printf '%s\t%s\t%s\n' "$(date +%s)" "$verdict" "$detail" >"$tmp" && mv -f "$tmp" "$cache_file"; } 2>/dev/null; then
+			rm -f "$tmp" 2>/dev/null || true
 		fi
 	fi
-	verdict="ok"
-	detail=""
+	return 0
+}
+
+_runner_capability_project_node_verdict() {
+	local repo_path="$1" req_dir="$2" requirements="$3" ttl="$4"
+	local detail=""
+	local line="" required="" active="" key="" cache="" node_rc=0 hit=0
+	# Requirement text is part of the key, so a pin change never reuses a verdict.
+	key=$(printf '%s\n%s' "$repo_path" "$requirements" | cksum | tr ' ' '-') || key=""
+	cache=$(_runner_capability_cache_path runner-capability-node "$key")
+	_runner_capability_cache_hit "$cache" "$ttl" node_cache || hit=$?
+	[[ "$hit" -eq 2 ]] || return "$hit"
 	if [[ "$requirements" == unreadable ]]; then
-		verdict="unmet"
 		detail="runner_capability_unmet reason=node_requirement_unreadable"
 		printf 'runner_health: %s Node requirement unreadable (.nvmrc, .node-version, .tool-versions or package.json engines); its candidates defer, rechecked every %ss\n' \
 			"${repo_path##*/}" "$ttl" >&2
@@ -159,18 +192,55 @@ _runner_capability_project_node_verdict() {
 			required=$(printf '%s' "$required" | tr -cd '0-9A-Za-z.<>=^~|* -' | cut -c1-120)
 			active=$(node --version 2>/dev/null | tr -cd '0-9A-Za-z.' | cut -c1-24)
 			[[ -n "$active" ]] || active="none"
-			verdict="unmet"
 			detail="runner_capability_unmet reason=node_unsatisfied active=${active} required=\"${required}\""
 			printf 'runner_health: node %s cannot satisfy %s Node requirement "%s"; install a matching Node (fnm, nvm, volta, mise, Homebrew node@<major>, nodejs.org or n). Its candidates defer without claiming, rechecked every %ss\n' \
 				"$active" "${repo_path##*/}" "$required" "$ttl" >&2
 		fi
 	fi
-	if [[ -n "$file" ]] && tmp=$(mktemp "${file}.XXXXXX" 2>/dev/null); then
-		if ! { printf '%s\t%s\t%s\n' "$now" "$verdict" "$detail" >"$tmp" && mv -f "$tmp" "$file"; } 2>/dev/null; then
-			rm -f "$tmp" 2>/dev/null || true
-		fi
+	_runner_capability_cache_store "$cache" "$detail"
+	[[ -z "$detail" ]] && return 0
+	printf '%s\n' "$detail"
+	return 1
+}
+
+# GH#41904: the gates above resolve tools on the pulse PATH, but a worker runs
+# its commands through `$SHELL -c` inside the sandbox's cleared environment,
+# whose startup files can replace PATH (2026-12-07, NixOS: ~20 workers ended
+# BLOCKED "no Node.js runtime" in 13 s each while every gate passed). Compare
+# both through sandbox-exec-helper.sh worker-shell-which, the same env builder
+# workers get. Runner-wide, cached per environment fingerprint for
+# AIDEVOPS_RUNNER_CAPABILITY_WORKER_SHELL_TTL_SECONDS (default 300, 0 = no
+# cache); AIDEVOPS_RUNNER_CAPABILITY_WORKER_SHELL=0 disables. Never
+# cooldown-eligible: fixing the shell reopens dispatch within the TTL. A probe
+# failure (rc 2) fails open; the runner-health self-probe still reports it.
+# Prints the unmet reason and returns 1; returns 0 when in parity or unknown.
+_runner_capability_worker_shell_verdict() {
+	case "${AIDEVOPS_RUNNER_CAPABILITY_WORKER_SHELL:-1}" in
+	0 | off | false | no) return 0 ;;
+	esac
+	local ttl="${AIDEVOPS_RUNNER_CAPABILITY_WORKER_SHELL_TTL_SECONDS:-300}"
+	local helper="${BASH_SOURCE[0]%/*}/sandbox-exec-helper.sh"
+	local detail=""
+	local key="" cache="" missing="" rc=0 hit=0
+	[[ "$ttl" =~ ^[0-9]+$ ]] || ttl=300
+	[[ -f "$helper" ]] || return 0
+	if [[ "$ttl" -gt 0 ]]; then
+		key=$(printf '%s\n%s\n%s\n%s\n%s' "${SHELL:-}" "${PATH:-}" "${HOME:-}" \
+			"${__NIXOS_SET_ENVIRONMENT_DONE:-}" "$(cksum <"$helper" 2>/dev/null)" | cksum | tr ' ' '-') || key=""
 	fi
-	[[ "$verdict" == ok ]] && return 0
+	cache=$(_runner_capability_cache_path runner-capability-worker-shell "$key")
+	_runner_capability_cache_hit "$cache" "$ttl" worker_shell_cache || hit=$?
+	[[ "$hit" -eq 2 ]] || return "$hit"
+	missing=$(bash "$helper" worker-shell-which 2>/dev/null) || rc=$?
+	if [[ "$rc" -eq 1 && "$missing" =~ ^[a-z][a-z0-9._-]{0,63}$ ]]; then
+		detail="runner_capability_unmet reason=worker_shell_tool_missing name=${missing}"
+		printf 'runner_health: %s resolves on the pulse PATH but not in a sandboxed worker shell (%s -c); a shell startup file likely replaces PATH. All candidates defer without claiming, rechecked every %ss\n' \
+			"$missing" "${SHELL##*/}" "$ttl" >&2
+	elif [[ "$rc" -ne 0 ]]; then
+		return 0
+	fi
+	_runner_capability_cache_store "$cache" "$detail"
+	[[ -z "$detail" ]] && return 0
 	printf '%s\n' "$detail"
 	return 1
 }
@@ -883,6 +953,18 @@ def check_tools(tools):
     for name in sorted(tools):
         if not shutil.which(name):
             unmet(f'tool_missing name={name}')
+    # GH#41904: workers resolve the same names through a sandboxed `$SHELL -c`.
+    helper = Path(sys.argv[5]).parent / 'sandbox-exec-helper.sh'
+    if not tools or not helper.is_file():
+        return
+    try:
+        probe = subprocess.run(['bash', str(helper), 'worker-shell-which', *sorted(tools)],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    missing = probe.stdout.strip()
+    if probe.returncode == 1 and re.fullmatch(r'[a-z][a-z0-9._-]{0,63}', missing):
+        unmet(f'tool_missing name={missing} scope=worker_shell')
 
 PY
 	return 0
