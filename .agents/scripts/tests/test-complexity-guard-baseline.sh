@@ -109,7 +109,7 @@ _git_setup_bare_origin() {
 _git_setup_clone() {
 	local origin="$1"
 	local clone_dir="$2"
-	git clone --quiet "$origin" "$clone_dir" 2>/dev/null
+	git -C "$(dirname "$clone_dir")" clone --quiet "$origin" "$clone_dir" 2>/dev/null
 	git -C "$clone_dir" config user.email "test@test.com"
 	git -C "$clone_dir" config user.name "Test"
 	return 0
@@ -356,6 +356,122 @@ printf '\n'
 	else
 		fail "hook integration: stub helper + stale @{u} → push allowed (exit 0)" \
 			"hook exited $hook_rc — expected 0 (no violations when helper reports clean)"
+	fi
+}
+
+# =============================================================================
+# Tests 7-10 — GH#41892: Tag/release-tag pushes skip complexity checks and
+# branch pushes invoke only the metrics matching changed .sh / .md extensions.
+# =============================================================================
+{
+	ORIGIN="${TMP}/t7_origin"
+	CLONE="${TMP}/t7_clone"
+	LOG_FILE="${TMP}/t7_metrics.log"
+	RECORDER="${TMP}/t7_recorder.sh"
+
+	_git_setup_bare_origin "$ORIGIN"
+	_git_setup_clone "$ORIGIN" "$CLONE"
+	_git_initial_commit "$CLONE"
+	_git_push_main "$CLONE"
+
+	cat >"$RECORDER" <<EOF
+#!/usr/bin/env bash
+while [[ \$# -gt 0 ]]; do
+	if [[ "\$1" == "--metric" ]]; then
+		printf '%s\n' "\$2" >>"$LOG_FILE"
+		shift 2
+		continue
+	fi
+	shift
+done
+exit 0
+EOF
+	chmod +x "$RECORDER"
+
+	# Commit a .sh change + annotated tag on a feature branch
+	git -C "$CLONE" checkout -b feature/t7-sh --quiet 2>/dev/null
+	printf '#!/usr/bin/env bash\necho ok\n' >"${CLONE}/sample.sh"
+	git -C "$CLONE" add sample.sh >/dev/null
+	git -C "$CLONE" commit --quiet -m "add sample.sh"
+	sh_sha=$(git -C "$CLONE" rev-parse HEAD)
+	git -C "$CLONE" tag -a v1.0.0 -m "release v1.0.0"
+	tag_sha=$(git -C "$CLONE" rev-parse v1.0.0)
+
+	# Test 7: tag refs and annotated tag objects skip helper completely
+	: >"$LOG_FILE"
+	hook_rc=0
+	(
+		cd "$CLONE" || exit 1
+		printf '%s %s %s %s\n%s %s %s %s\n%s %s %s %s\n' \
+			"refs/tags/v1.0.0" "$tag_sha" "refs/tags/v1.0.0" "0000000000000000000000000000000000000000" \
+			"$tag_sha" "$tag_sha" "refs/aidevops/release-tags/v1.0.0" "0000000000000000000000000000000000000000" \
+			"refs/custom/tag-obj" "$tag_sha" "refs/custom/tag-obj" "0000000000000000000000000000000000000000" |
+			COMPLEXITY_HELPER="$RECORDER" bash "$HOOK" origin "file://$ORIGIN"
+	) 2>/dev/null || hook_rc=$?
+	recorded=$(tr '\n' ',' <"$LOG_FILE")
+	if [[ "$hook_rc" -eq 0 && -z "$recorded" ]]; then
+		pass "tag refs and annotated tag objects skip complexity helper"
+	else
+		fail "tag refs and annotated tag objects skip complexity helper" \
+			"rc=${hook_rc} recorded='${recorded}'"
+	fi
+
+	# Test 8: .sh-only push runs only function-complexity + nesting-depth
+	: >"$LOG_FILE"
+	hook_rc=0
+	(
+		cd "$CLONE" || exit 1
+		printf 'refs/heads/feature/t7-sh %s refs/heads/feature/t7-sh 0000000000000000000000000000000000000000\n' "$sh_sha" |
+			COMPLEXITY_HELPER="$RECORDER" bash "$HOOK" origin "file://$ORIGIN"
+	) 2>/dev/null || hook_rc=$?
+	recorded=$(sort "$LOG_FILE" | tr '\n' ',')
+	if [[ "$hook_rc" -eq 0 && "$recorded" == "function-complexity,nesting-depth," ]]; then
+		pass ".sh-only push runs only function-complexity and nesting-depth"
+	else
+		fail ".sh-only push runs only function-complexity and nesting-depth" \
+			"rc=${hook_rc} recorded='${recorded}'"
+	fi
+
+	# Test 9: .md-only push runs only file-size
+	git -C "$CLONE" checkout -b feature/t7-md origin/main --quiet 2>/dev/null
+	printf '# Guide\n' >"${CLONE}/guide.md"
+	git -C "$CLONE" add guide.md >/dev/null
+	git -C "$CLONE" commit --quiet -m "add guide.md"
+	md_sha=$(git -C "$CLONE" rev-parse HEAD)
+	: >"$LOG_FILE"
+	hook_rc=0
+	(
+		cd "$CLONE" || exit 1
+		printf 'refs/heads/feature/t7-md %s refs/heads/feature/t7-md 0000000000000000000000000000000000000000\n' "$md_sha" |
+			COMPLEXITY_HELPER="$RECORDER" bash "$HOOK" origin "file://$ORIGIN"
+	) 2>/dev/null || hook_rc=$?
+	recorded=$(sort "$LOG_FILE" | tr '\n' ',')
+	if [[ "$hook_rc" -eq 0 && "$recorded" == "file-size," ]]; then
+		pass ".md-only push runs only file-size"
+	else
+		fail ".md-only push runs only file-size" \
+			"rc=${hook_rc} recorded='${recorded}'"
+	fi
+
+	# Test 10: .py-only push skips all shell/Markdown complexity metrics
+	git -C "$CLONE" checkout -b feature/t7-py origin/main --quiet 2>/dev/null
+	printf 'print("ok")\n' >"${CLONE}/helper.py"
+	git -C "$CLONE" add helper.py >/dev/null
+	git -C "$CLONE" commit --quiet -m "add helper.py"
+	py_sha=$(git -C "$CLONE" rev-parse HEAD)
+	: >"$LOG_FILE"
+	hook_rc=0
+	(
+		cd "$CLONE" || exit 1
+		printf 'refs/heads/feature/t7-py %s refs/heads/feature/t7-py 0000000000000000000000000000000000000000\n' "$py_sha" |
+			COMPLEXITY_HELPER="$RECORDER" bash "$HOOK" origin "file://$ORIGIN"
+	) 2>/dev/null || hook_rc=$?
+	recorded=$(tr '\n' ',' <"$LOG_FILE")
+	if [[ "$hook_rc" -eq 0 && -z "$recorded" ]]; then
+		pass ".py-only push skips shell/Markdown complexity helper"
+	else
+		fail ".py-only push skips shell/Markdown complexity helper" \
+			"rc=${hook_rc} recorded='${recorded}'"
 	fi
 }
 
