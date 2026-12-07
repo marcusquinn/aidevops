@@ -236,7 +236,7 @@ fi
 # Verify origin:interactive was NOT passed to issue create (label create
 # calls for ensure_origin_labels_exist are expected and benign — they
 # just create the label on the repo, they don't apply it to the issue)
-if grep -E '^issue create' "$GH_CALLS" 2>/dev/null | grep -q "origin:interactive"; then
+if grep -q "origin:interactive" < <(grep -E '^issue create' "$GH_CALLS" 2>/dev/null); then
 	fail "_create_health_issue must NOT pass origin:interactive to issue create" \
 		"Found origin:interactive in issue create: $(grep '^issue create' "$GH_CALLS" | head -3)"
 else

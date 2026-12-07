@@ -156,7 +156,7 @@ eval "$(sed -n '/^_build_pr_body()/,/^# --- Worker Claim Validation ---/p' "${TE
 # Case 1 — parent-task issue → _build_pr_body with "For" keyword
 # =============================================================================
 pr_body=$(_build_pr_body "18458" "Test summary" "shellcheck clean" "file.sh" "" "For")
-if printf '%s' "$pr_body" | grep -q 'For #18458'; then
+if grep -q 'For #18458' <<<"$pr_body"; then
 	print_result "Parent-task issue → PR body contains 'For #18458'" 0
 else
 	print_result "Parent-task issue → PR body contains 'For #18458'" 1 \
@@ -164,7 +164,7 @@ else
 fi
 
 # Confirm it does NOT contain "Resolves"
-if printf '%s' "$pr_body" | grep -q 'Resolves #18458'; then
+if grep -q 'Resolves #18458' <<<"$pr_body"; then
 	print_result "Parent-task issue → PR body does NOT contain 'Resolves #18458'" 1 \
 		"(body unexpectedly contained 'Resolves')"
 else
@@ -175,7 +175,7 @@ fi
 # Case 2 — leaf issue → _build_pr_body with default "Resolves" keyword
 # =============================================================================
 pr_body=$(_build_pr_body "99999" "Leaf impl" "tests pass" "leaf.sh" "" "Resolves")
-if printf '%s' "$pr_body" | grep -q 'Resolves #99999'; then
+if grep -q 'Resolves #99999' <<<"$pr_body"; then
 	print_result "Leaf issue → PR body contains 'Resolves #99999' (back-compat)" 0
 else
 	print_result "Leaf issue → PR body contains 'Resolves #99999' (back-compat)" 1 \
@@ -188,7 +188,7 @@ fi
 # Simulates the final-phase case: even though issue is parent-task,
 # --allow-parent-close forces "Resolves" keyword.
 pr_body=$(_build_pr_body "18458" "Final phase" "all green" "final.sh" "" "Resolves")
-if printf '%s' "$pr_body" | grep -q 'Resolves #18458'; then
+if grep -q 'Resolves #18458' <<<"$pr_body"; then
 	print_result "Parent-task + --allow-parent-close → 'Resolves #18458' (override)" 0
 else
 	print_result "Parent-task + --allow-parent-close → 'Resolves #18458' (override)" 1 \
@@ -236,7 +236,7 @@ fi
 # Case 7 — _build_pr_body defaults to "Resolves" when no keyword arg given
 # =============================================================================
 pr_body=$(_build_pr_body "55555" "Default test" "verified" "default.sh" "")
-if printf '%s' "$pr_body" | grep -q 'Resolves #55555'; then
+if grep -q 'Resolves #55555' <<<"$pr_body"; then
 	print_result "_build_pr_body defaults to 'Resolves' when no 6th arg" 0
 else
 	print_result "_build_pr_body defaults to 'Resolves' when no 6th arg" 1 \

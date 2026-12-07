@@ -461,7 +461,7 @@ if [[ "$verbose_rc" -eq 1 ]] &&
 	[[ "$verbose_output" == *"DRIFTED/CALLER"* ]] &&
 	[[ "$verbose_output" == *"-# Upstream logic lives in: ORG/.github/.github/workflows/issue-sync-reusable.yml"* ]] &&
 	[[ "$verbose_output" == *"+# Upstream logic lives in: marcusquinn/aidevops/.github/workflows/issue-sync-reusable.yml"* ]] &&
-	! printf '%s\n' "$verbose_output" | grep -Eq '^[+-][[:space:]]+(uses:|branches:|runner:|aidevops_(repository|ref):)'; then
+	! grep -Eq '^[+-][[:space:]]+(uses:|branches:|runner:|aidevops_(repository|ref):)' <<<"$verbose_output"; then
 	_pass "GH#29142 verbose drift → rendered header delta without normalised-away noise"
 else
 	_fail "GH#29142 verbose drift → rendered header delta without normalised-away noise" \

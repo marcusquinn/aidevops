@@ -105,7 +105,7 @@ test_helper_exists() {
 test_help_command() {
 	local output
 	output=$("$HELPER" help 2>&1) || true
-	if echo "$output" | grep -q "circuit-breaker-helper.sh"; then
+	if grep -q "circuit-breaker-helper.sh" <<<"$output"; then
 		print_result "help command shows usage" 0
 	else
 		print_result "help command shows usage" 1 "Output: $output"
@@ -130,7 +130,7 @@ test_initial_status_shows_closed() {
 	setup
 	local output
 	output=$("$HELPER" status 2>/dev/null) || true
-	if echo "$output" | grep -q "CLOSED"; then
+	if grep -q "CLOSED" <<<"$output"; then
 		print_result "initial status shows CLOSED" 0
 	else
 		print_result "initial status shows CLOSED" 1 "Output: $output"
@@ -191,7 +191,7 @@ test_status_shows_open_after_trip() {
 	"$HELPER" record-failure "t003" "f3" 2>/dev/null || true
 	local output
 	output=$("$HELPER" status 2>/dev/null) || true
-	if echo "$output" | grep -q "OPEN"; then
+	if grep -q "OPEN" <<<"$output"; then
 		print_result "status shows OPEN after trip" 0
 	else
 		print_result "status shows OPEN after trip" 1 "Output: $output"
@@ -376,10 +376,10 @@ test_status_shows_failure_details() {
 	local output
 	output=$("$HELPER" status 2>/dev/null) || true
 	local pass=true
-	if ! echo "$output" | grep -q "t042"; then
+	if ! grep -q "t042" <<<"$output"; then
 		pass=false
 	fi
-	if ! echo "$output" | grep -q "1 / 3"; then
+	if ! grep -q "1 / 3" <<<"$output"; then
 		pass=false
 	fi
 	if [[ "$pass" == "true" ]]; then

@@ -123,12 +123,12 @@ _merge_finalize_post_merge() {
 cmd_merge 77 owner/repo --auto
 assert_eq "0" "$FINALIZED" "queued auto-merge does not invoke closure reconciliation"
 
-if grep -A10 'if gh issue close --repo' "${SCRIPTS_DIR}/github-cli-helper.sh" | grep -q 'reconcile_dependants_after_verified_closure'; then
+if grep -q 'reconcile_dependants_after_verified_closure' < <(grep -A10 'if gh issue close --repo' "${SCRIPTS_DIR}/github-cli-helper.sh"); then
 	pass "independent github helper close command invokes shared reconciler after success"
 else
 	fail "independent github helper close command invokes shared reconciler after success"
 fi
-if grep -A3 '"close-issue")' "${SCRIPTS_DIR}/github-cli-helper.sh" | grep -q 'close_issue'; then
+if grep -q 'close_issue' < <(grep -A3 '"close-issue")' "${SCRIPTS_DIR}/github-cli-helper.sh"); then
 	pass "github helper close command remains an independently exposed managed path"
 else
 	fail "github helper close command remains an independently exposed managed path"

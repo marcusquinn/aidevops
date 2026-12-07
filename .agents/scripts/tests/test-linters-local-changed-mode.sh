@@ -121,7 +121,7 @@ _linters_local_run_cached_gate() {
 
 assert_called() {
 	local name="$1"
-	if printf '%s\n' "$CALLS" | grep -qxF "$name"; then
+	if grep -qxF "$name" <<<"$CALLS"; then
 		print_result "changed mode runs ${name}" 0
 		return 0
 	fi
@@ -132,7 +132,7 @@ assert_called() {
 assert_summary_contains() {
 	local expected="$1"
 	local haystack="$2"
-	if printf '%s\n' "$haystack" | grep -qF "$expected"; then
+	if grep -qF "$expected" <<<"$haystack"; then
 		print_result "summary records ${expected}" 0
 		return 0
 	fi
@@ -144,7 +144,7 @@ assert_inventory_contains() {
 	local inventory="$1"
 	local expected="$2"
 	local name="$3"
-	if printf '%s\n' "$inventory" | grep -qxF "$expected"; then
+	if grep -qxF "$expected" <<<"$inventory"; then
 		print_result "$name" 0
 	else
 		print_result "$name" 1 "inventory: ${inventory//$'\n'/, }"
@@ -156,7 +156,7 @@ assert_inventory_excludes() {
 	local inventory="$1"
 	local unexpected="$2"
 	local name="$3"
-	if ! printf '%s\n' "$inventory" | grep -qxF "$unexpected"; then
+	if ! grep -qxF "$unexpected" <<<"$inventory"; then
 		print_result "$name" 0
 	else
 		print_result "$name" 1 "inventory: ${inventory//$'\n'/, }"

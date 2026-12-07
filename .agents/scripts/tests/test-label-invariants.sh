@@ -843,7 +843,7 @@ else
 
 		# The single invocation must add status:done and remove every sibling.
 		# Check for the flags in the combined block (flags may span continuation lines).
-		if echo "$hygiene_block" | grep -q -- '--add-label "status:done"'; then
+		if grep -q -- '--add-label "status:done"' <<<"$hygiene_block"; then
 			print_result "workflow hygiene adds status:done" 0
 		else
 			print_result "workflow hygiene adds status:done" 1
@@ -852,7 +852,7 @@ else
 		missing_removals=""
 		for sibling in status:available status:queued status:claimed \
 			status:in-review status:in-progress status:blocked status:verify-failed; do
-			if ! echo "$hygiene_block" | grep -q -- "--remove-label \"$sibling\""; then
+			if ! grep -q -- "--remove-label \"$sibling\"" <<<"$hygiene_block"; then
 				missing_removals="$missing_removals $sibling"
 			fi
 		done
@@ -866,7 +866,7 @@ else
 		# Non-atomic fossil detection: a `for STALE_LABEL in status:*` loop with
 		# an internal `gh issue edit --remove-label` is the exact pattern that
 		# caused the drift. Reject any reintroduction.
-		if echo "$hygiene_block" | grep -qE 'for[[:space:]]+STALE_LABEL[[:space:]]+in[[:space:]]+"status:'; then
+		if grep -qE 'for[[:space:]]+STALE_LABEL[[:space:]]+in[[:space:]]+"status:' <<<"$hygiene_block"; then
 			print_result "workflow hygiene has no STALE_LABEL remove-loop (fossil)" 1 \
 				"(the non-atomic loop pattern has been reintroduced)"
 		else
@@ -887,9 +887,9 @@ else
 	# Skip signature: either the original parent-task label probe exists, or the
 	# stronger GH#23516 explicit-link gate disables title fallback entirely. In
 	# both cases an `echo "found_issues="` must emit empty output to GITHUB_OUTPUT.
-	if echo "$find_block" | grep -qE 'echo[[:space:]]+"found_issues="' &&
-		{ echo "$find_block" | grep -qE 'parent-task' ||
-			echo "$find_block" | grep -qE 'No explicit closing issue'; }; then
+	if grep -qE 'echo[[:space:]]+"found_issues="' <<<"$find_block" &&
+		{ grep -qE 'parent-task' <<<"$find_block" ||
+			grep -qE 'No explicit closing issue' <<<"$find_block"; }; then
 		print_result "find-issue step skips unsafe title-fallback matches (t2137/GH#23516)" 0
 	else
 		print_result "find-issue step skips unsafe title-fallback matches (t2137/GH#23516)" 1 \
@@ -929,10 +929,10 @@ else
 		has_parent_check=0
 		guard_before_close=0
 
-		if echo "$close_block" | grep -qE 'gh api.*labels.*name'; then
+		if grep -qE 'gh api.*labels.*name' <<<"$close_block"; then
 			has_label_fetch=1
 		fi
-		if echo "$close_block" | grep -qE 'parent-task'; then
+		if grep -qE 'parent-task' <<<"$close_block"; then
 			has_parent_check=1
 		fi
 		# Guard ordering: the parent-task line must precede `gh "${close_args[@]}"`

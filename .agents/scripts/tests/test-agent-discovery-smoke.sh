@@ -354,7 +354,7 @@ test_missing_subagent_warning() {
 	local output
 	output=$(run_discovery_script "$SCRIPTS_DIR/agent-discovery.py" \
 		dummy opencode-json 2>&1) || true
-	if echo "$output" | grep -q "nonexistent-subagent"; then
+	if grep -q "nonexistent-subagent" <<<"$output"; then
 		print_result "agent-discovery.py warns about missing subagent refs" 0
 	else
 		print_result "agent-discovery.py warns about missing subagent refs" 1 \

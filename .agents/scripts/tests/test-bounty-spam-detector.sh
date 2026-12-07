@@ -138,7 +138,7 @@ test_negative_meta_discussion() {
 test_help_subcommand() {
 	local out rc=0
 	out=$("$SCRIPT_UNDER_TEST" help 2>&1) || rc=$?
-	if [[ "$rc" -eq 0 ]] && printf '%s' "$out" | grep -q 'bounty-spam-detector.sh' 2>/dev/null; then
+	if [[ "$rc" -eq 0 ]] && grep -q 'bounty-spam-detector.sh' 2>/dev/null <<<"$out"; then
 		print_result "cli: help subcommand returns 0 and includes script name" 0
 	else
 		print_result "cli: help subcommand returns 0 and includes script name" 1 \
@@ -279,7 +279,7 @@ EOF
 	local out rc=0
 	out=$("$SCRIPT_UNDER_TEST" scan-body --body-file "$tmp" 2>/dev/null) || rc=$?
 	rm -f "$tmp"
-	if [[ "$rc" -eq 1 ]] && printf '%s' "$out" | grep -q '^spam-likely|' 2>/dev/null; then
+	if [[ "$rc" -eq 1 ]] && grep -q '^spam-likely|' 2>/dev/null <<<"$out"; then
 		print_result "json: synthetic full-template body matches spam-likely" 0
 	else
 		print_result "json: synthetic full-template body matches spam-likely" 1 \

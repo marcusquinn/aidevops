@@ -198,7 +198,7 @@ test_admin_and_auto_together_drops_auto() {
 	fi
 
 	# 2. Informational message about resolution must be printed
-	if ! printf '%s' "$out" | grep -q "Resolving in favour of --admin"; then
+	if ! grep -q "Resolving in favour of --admin" <<<"$out"; then
 		print_result "informational resolution message printed" 1 \
 			"output: ${out}"
 		return 0
@@ -212,12 +212,12 @@ test_admin_and_auto_together_drops_auto() {
 		return 0
 	fi
 
-	if ! printf '%s' "$merge_call" | grep -q -- "--admin"; then
+	if ! grep -q -- "--admin" <<<"$merge_call"; then
 		print_result "gh pr merge invoked with --admin" 1 "call: ${merge_call}"
 		return 0
 	fi
 
-	if printf '%s' "$merge_call" | grep -q -- "--auto"; then
+	if grep -q -- "--auto" <<<"$merge_call"; then
 		print_result "gh pr merge does NOT include --auto when --admin wins" 1 \
 			"call: ${merge_call}"
 		return 0
@@ -244,7 +244,7 @@ test_auto_alone_still_passes_through() {
 	fi
 
 	# Resolution message must NOT appear when only --auto was passed
-	if printf '%s' "$out" | grep -q "Resolving in favour of --admin"; then
+	if grep -q "Resolving in favour of --admin" <<<"$out"; then
 		print_result "resolution message NOT printed for --auto alone" 1
 		return 0
 	fi
@@ -252,13 +252,13 @@ test_auto_alone_still_passes_through() {
 	# gh pr merge should still have --auto (no resolution needed)
 	local merge_call=""
 	merge_call=$(grep -F "gh pr merge" "${TEST_ROOT}/gh.log" || true)
-	if ! printf '%s' "$merge_call" | grep -q -- "--auto"; then
+	if ! grep -q -- "--auto" <<<"$merge_call"; then
 		print_result "gh pr merge --auto alone still includes --auto" 1 \
 			"call: ${merge_call}"
 		return 0
 	fi
 
-	if printf '%s' "$merge_call" | grep -q -- "--admin"; then
+	if grep -q -- "--admin" <<<"$merge_call"; then
 		print_result "gh pr merge --auto alone does NOT include --admin" 1 \
 			"call: ${merge_call}"
 		return 0
@@ -284,20 +284,20 @@ test_admin_alone_still_passes_through() {
 		return 0
 	fi
 
-	if printf '%s' "$out" | grep -q "Resolving in favour of --admin"; then
+	if grep -q "Resolving in favour of --admin" <<<"$out"; then
 		print_result "resolution message NOT printed for --admin alone" 1
 		return 0
 	fi
 
 	local merge_call=""
 	merge_call=$(grep -F "gh pr merge" "${TEST_ROOT}/gh.log" || true)
-	if ! printf '%s' "$merge_call" | grep -q -- "--admin"; then
+	if ! grep -q -- "--admin" <<<"$merge_call"; then
 		print_result "gh pr merge --admin alone includes --admin" 1 \
 			"call: ${merge_call}"
 		return 0
 	fi
 
-	if printf '%s' "$merge_call" | grep -q -- "--auto"; then
+	if grep -q -- "--auto" <<<"$merge_call"; then
 		print_result "gh pr merge --admin alone does NOT include --auto" 1 \
 			"call: ${merge_call}"
 		return 0

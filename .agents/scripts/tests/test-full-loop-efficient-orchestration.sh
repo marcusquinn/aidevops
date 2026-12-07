@@ -44,7 +44,7 @@ PHASE_STARTED_AT="2026-01-01T00:00:00Z"
 NEXT_ACTION="complete-task-development"
 save_state "task" "fixture task"
 output=$(_launch_background "fixture task")
-printf '%s' "$output" | grep -q 'FULL_LOOP_START_RESULT=initialized-only' || fail "background start did not report initialized-only"
+grep -q 'FULL_LOOP_START_RESULT=initialized-only' <<<"$output" || fail "background start did not report initialized-only"
 [[ ! -f "${STATE_DIR}/full-loop.pid" ]] || fail "initialized-only start wrote a PID"
 load_state
 [[ "$EXECUTOR_STATUS" == "initialized-only" && "$NEXT_ACTION" == "attach-executor-or-resume" ]] || fail "initialized-only evidence was not persisted"
@@ -92,11 +92,11 @@ legacy_plan=$(
 	}
 	heuristic_decompose "Build login and registration"
 )
-printf '%s' "$legacy_plan" | grep -q '"subtasks"' || fail "no-jq heuristic fallback emitted no plan"
-printf '%s' "$legacy_plan" | grep -q '"strategy":"breadth-first"' || fail "no-jq heuristic fallback omitted strategy"
-printf '%s' "$legacy_plan" | grep -q '"schema_version":1' || fail "no-jq heuristic fallback omitted schema version"
-printf '%s' "$legacy_plan" | grep -q '"owns":{"files":\[\],"questions":' || fail "no-jq heuristic fallback omitted ownership"
-printf '%s' "$legacy_plan" | grep -q '"reuse_key":"unit-1"' || fail "no-jq heuristic fallback omitted reuse key"
+grep -q '"subtasks"' <<<"$legacy_plan" || fail "no-jq heuristic fallback emitted no plan"
+grep -q '"strategy":"breadth-first"' <<<"$legacy_plan" || fail "no-jq heuristic fallback omitted strategy"
+grep -q '"schema_version":1' <<<"$legacy_plan" || fail "no-jq heuristic fallback omitted schema version"
+grep -q '"owns":{"files":\[\],"questions":' <<<"$legacy_plan" || fail "no-jq heuristic fallback omitted ownership"
+grep -q '"reuse_key":"unit-1"' <<<"$legacy_plan" || fail "no-jq heuristic fallback omitted reuse key"
 pass "heuristic decomposition remains available without jq"
 
 # shellcheck source=../full-loop-helper-commit.sh
@@ -135,7 +135,7 @@ gh() {
 	fi
 	if [[ "$1 $2" == "pr view" ]]; then
 		printf '%s\n' "${AIDEVOPS_GH_PR_VIEW_CACHE_DISABLE:-0}" >>"$PR_VIEW_CACHE_CONTROL_FILE"
-		if printf '%s\n' "$*" | grep -q -- '--jq'; then
+		if grep -q -- '--jq' <<<"$*"; then
 			printf '%s\n' "$POST_CHECK_HEAD"
 			return 0
 		fi

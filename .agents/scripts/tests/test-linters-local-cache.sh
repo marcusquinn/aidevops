@@ -237,7 +237,7 @@ test_concurrent_gate_reuses_first_result() {
 	second_output=$(cat "${tmp_dir}/second.out")
 
 	if [ "$ret" -eq 0 ] && [ "$(cat "$counter_file")" -eq 1 ] &&
-		printf '%s\n%s\n' "$first_output" "$second_output" | grep -q 'shared cache hit'; then
+		grep -q 'shared cache hit' < <(printf '%s\n%s\n' "$first_output" "$second_output"); then
 		print_result "linter cache: concurrent identical gate runs execute once" 0
 	else
 		print_result "linter cache: concurrent identical gate runs execute once" 1 \

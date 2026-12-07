@@ -272,8 +272,8 @@ else
 		"expected count=6 (unchanged), got count=${result_count}"
 fi
 
-if printf '%s' "$gh_calls_content" | grep -q "set_issue_status 105 test/repo blocked" \
-	&& ! printf '%s' "$gh_calls_content" | grep -q -- "--add-label needs-maintainer-review"; then
+if grep -q "set_issue_status 105 test/repo blocked" <<<"$gh_calls_content" \
+	&& ! grep -q -- "--add-label needs-maintainer-review" <<<"$gh_calls_content"; then
 	pass "after MAX_RESETS exceeded → status:blocked applied without NMR"
 else
 	fail "after MAX_RESETS exceeded → status:blocked applied without NMR" \
@@ -305,7 +305,7 @@ _write_ff_entry "106" "6" "20"  # fresh HARD STOP, old enough
 fast_fail_age_out "106" "test/repo" 2>/dev/null || true
 
 gh_calls_content=$(cat "$GH_CALLS" 2>/dev/null || true)
-if printf '%s' "$gh_calls_content" | grep -q "issue comment"; then
+if grep -q "issue comment" <<<"$gh_calls_content"; then
 	pass "age-out fires → issue comment posted"
 else
 	fail "age-out fires → issue comment posted" \
