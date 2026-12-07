@@ -46,6 +46,7 @@ setup_test_env() {
 	TEST_ROOT=$(mktemp -d)
 	export HOME="${TEST_ROOT}/home"
 	export AIDEVOPS_TEMP_DIR="${TEST_ROOT}/tmp"
+	export PULSE_JITTER_MAX=0
 	mkdir -p "${HOME}/.aidevops/logs" "$AIDEVOPS_TEMP_DIR"
 	# shellcheck source=/dev/null
 	source "$WRAPPER_SCRIPT"
@@ -1324,11 +1325,7 @@ test_dispatch_triage_reviews_rejects_malformed_metadata() {
 	return 0
 }
 
-main() {
-	trap teardown_test_env EXIT
-	setup_test_env
-	_setup_dispatch_stub
-
+_run_fast_worker_count_cases() {
 	test_counts_workers_and_ignores_supervisor_session
 	test_foreign_workers_leave_runner_capacity_free
 	test_returns_zero_when_no_full_loop_workers
@@ -1348,23 +1345,137 @@ main() {
 	test_queue_governor_enters_merge_heavy_at_critical_backlog
 	test_queue_governor_enters_pr_heavy_at_heavy_backlog
 	test_queue_governor_reports_drain_rate_telemetry
-	test_dispatch_triage_reviews_returns_typed_outcome
-	test_dispatch_triage_reviews_propagates_resolved_tier
-	test_dispatch_triage_reviews_no_stderr_errors
 	test_dispatch_triage_reviews_returns_zero_when_no_candidates
-	test_dispatch_triage_reviews_caps_at_triage_max
 	test_dispatch_triage_reviews_honours_zero_budget
-	test_dispatch_triage_reviews_resolves_repo_path_via_initialized_repos
 	test_dispatch_triage_reviews_returns_zero_when_no_state_file
-	test_dispatch_triage_reviews_rejects_malformed_metadata
-	test_dispatch_triage_reviews_types_infrastructure_failures
-	test_dispatch_triage_reviews_counts_prefetch_infrastructure_failures
-	test_triage_prepass_has_independent_once_per_cycle_budget
 	test_triage_prepass_rest_gate_blocks_before_review_api
 	test_triage_fallback_outcome_is_valid
 	test_triage_candidates_prioritize_known_contributors
-	test_triage_prepass_refreshes_zero_attempt_snapshot
-	test_triage_prepass_refresh_preserves_cumulative_budget
+	return 0
+}
+
+_worker_count_case_specs() {
+	# Order slowest triage cases first (LPT) and bundle the 25 sub-second unit
+	# tests so pulse-wrapper.sh is sourced once for them rather than 25 times.
+	printf '%s\n' \
+		test_dispatch_triage_reviews_rejects_malformed_metadata \
+		test_triage_prepass_refresh_preserves_cumulative_budget \
+		test_dispatch_triage_reviews_returns_typed_outcome \
+		test_dispatch_triage_reviews_caps_at_triage_max \
+		test_triage_prepass_has_independent_once_per_cycle_budget \
+		test_triage_prepass_refreshes_zero_attempt_snapshot \
+		test_dispatch_triage_reviews_resolves_repo_path_via_initialized_repos \
+		test_dispatch_triage_reviews_types_infrastructure_failures \
+		test_dispatch_triage_reviews_no_stderr_errors \
+		_run_fast_worker_count_cases \
+		test_dispatch_triage_reviews_propagates_resolved_tier \
+		test_dispatch_triage_reviews_counts_prefetch_infrastructure_failures
+	return 0
+}
+
+_worker_count_jobs() {
+	local requested="${AIDEVOPS_TEST_JOBS:-}" detected=""
+	if [[ "$requested" =~ ^[1-9][0-9]*$ ]]; then
+		printf '%s\n' "$requested"
+		return 0
+	fi
+	if command -v nproc >/dev/null 2>&1; then
+		detected=$(nproc 2>/dev/null || true)
+	elif command -v sysctl >/dev/null 2>&1; then
+		detected=$(sysctl -n hw.ncpu 2>/dev/null || true)
+	fi
+	if [[ ! "$detected" =~ ^[1-9][0-9]*$ ]]; then
+		detected=4
+	fi
+	if [[ "$detected" -gt 8 ]]; then
+		detected=8
+	fi
+	printf '%s\n' "$detected"
+	return 0
+}
+
+_run_single_worker_count_case() {
+	local result_dir="$1"
+	local case_fn="$2"
+	local rc=0
+	mkdir -p "$result_dir" || return 1
+	TESTS_RUN=0
+	TESTS_FAILED=0
+	setup_test_env
+	_setup_dispatch_stub
+	"$case_fn" >"${result_dir}/output.log" 2>&1 || rc=$?
+	teardown_test_env
+	printf '%s %s\n' "$TESTS_RUN" "$TESTS_FAILED" >"${result_dir}/counts"
+	printf '%s\n' "$rc" >"${result_dir}/rc"
+	return 0
+}
+
+_aggregate_worker_count_cases() {
+	local suite_root="$1"
+	local cases_file="$2"
+	local case_count="$3"
+	local idx=0 case_dir="" spec="" rc="" c_run=0 c_fail=0
+	while [[ "$idx" -lt "$case_count" ]]; do
+		idx=$((idx + 1))
+		case_dir="${suite_root}/case-${idx}"
+		spec=$(sed -n "${idx}p" "$cases_file")
+		if [[ -f "${case_dir}/output.log" ]]; then
+			cat "${case_dir}/output.log"
+		fi
+		rc=$(cat "${case_dir}/rc" 2>/dev/null || echo "missing")
+		if [[ "$rc" != "0" || ! -f "${case_dir}/counts" ]]; then
+			print_result "${spec} (runner exit=${rc})" 1 "case subprocess did not complete cleanly"
+			continue
+		fi
+		read -r c_run c_fail <"${case_dir}/counts"
+		if [[ ! "$c_run" =~ ^[1-9][0-9]*$ || ! "$c_fail" =~ ^[0-9]+$ ]]; then
+			print_result "${spec} (invalid counts)" 1 "expected positive test count"
+			continue
+		fi
+		TESTS_RUN=$((TESTS_RUN + c_run))
+		TESTS_FAILED=$((TESTS_FAILED + c_fail))
+	done
+	return 0
+}
+
+SUITE_ROOT=""
+
+main() {
+	if [[ "${1:-}" == "--run-case" ]]; then
+		_run_single_worker_count_case "${2:-}" "${3:-}"
+		return $?
+	fi
+
+	local cases_file="" ids_file="" case_count=0 workers=1 idx=0 spec=""
+	SUITE_ROOT=$(mktemp -d) || return 1
+	trap 'rm -rf -- "${SUITE_ROOT:-}"' EXIT
+	cases_file="${SUITE_ROOT}/cases.txt"
+	ids_file="${SUITE_ROOT}/cases.ids"
+	_worker_count_case_specs >"$cases_file"
+	case_count=$(wc -l <"$cases_file" | tr -d ' ')
+	workers=$(_worker_count_jobs)
+	if [[ "$workers" -gt "$case_count" ]]; then
+		workers="$case_count"
+	fi
+	if [[ "$workers" -le 1 ]]; then
+		while [[ "$idx" -lt "$case_count" ]]; do
+			idx=$((idx + 1))
+			spec=$(sed -n "${idx}p" "$cases_file")
+			_run_single_worker_count_case "${SUITE_ROOT}/case-${idx}" "$spec"
+		done
+	else
+		while [[ "$idx" -lt "$case_count" ]]; do
+			idx=$((idx + 1))
+			printf '%s\n' "$idx"
+		done >"$ids_file"
+		WC_CASES_FILE="$cases_file" \
+			WC_SELF_SCRIPT="${SCRIPT_DIR}/test-pulse-wrapper-worker-count.sh" \
+			WC_SUITE_ROOT="$SUITE_ROOT" \
+			xargs -P "$workers" -n 1 bash -c \
+			'idx="$1"; spec=$(sed -n "${idx}p" "$WC_CASES_FILE"); bash "$WC_SELF_SCRIPT" --run-case "${WC_SUITE_ROOT}/case-${idx}" "$spec"' \
+			_ <"$ids_file" || true
+	fi
+	_aggregate_worker_count_cases "$SUITE_ROOT" "$cases_file" "$case_count"
 
 	printf '\nRan %s tests, %s failed\n' "$TESTS_RUN" "$TESTS_FAILED"
 	if [[ "$TESTS_FAILED" -ne 0 ]]; then
