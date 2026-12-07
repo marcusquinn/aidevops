@@ -359,8 +359,10 @@ main "$@" || {
 	rc=$?
 	if [[ "${1:-}:${2:-}" == issue:review-handoff && "$rc" == 3 ]]; then
 		printf '[aidevops][gh-write-helper][ERROR] Review handoff precondition failed (exit 3).\n' >&2
-	elif [[ "${1:-}:${2:-}" == issue:status && "$rc" == 75 ]]; then
+	elif [[ "${1:-}:${2:-}" == issue:status && "$rc" == 75 && "${GH_STATUS_WRITE_ACCEPTED:-0}" == 1 ]]; then
 		printf '[aidevops][gh-write-helper][WARN] Status write applied; convergence verification deferred by local GitHub pacing (exit 75). Re-check with gh issue view.\n' >&2
+	elif [[ "${1:-}:${2:-}" == issue:status && "$rc" == 75 ]]; then
+		printf '[aidevops][gh-write-helper][WARN] Status write deferred by local GitHub pacing before it was sent (exit 75); status unchanged. Retry later.\n' >&2
 	else
 		printf '[aidevops][gh-write-helper][ERROR] GitHub write failed (exit %s).\n' "$rc" >&2
 	fi

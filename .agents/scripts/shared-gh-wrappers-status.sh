@@ -1092,6 +1092,9 @@ set_issue_status() {
 	local repo_slug="$2"
 	local new_status="$3"
 	shift 3
+	# Post-write signal: 1 only once the status mutation was accepted, so callers
+	# can tell a post-write verification deferral from a pre-write one.
+	GH_STATUS_WRITE_ACCEPTED=0
 
 	# Validate inputs
 	if [[ -z "$issue_num" || -z "$repo_slug" ]]; then
@@ -1156,6 +1159,7 @@ set_issue_status() {
 					"${_native_flags[@]}" "${_extra_flags[@]}" 2>/dev/null
 				_rc=$?
 				[[ $_rc -eq 0 ]] || return $_rc
+				GH_STATUS_WRITE_ACCEPTED=1
 				_verify_issue_status_convergence "$issue_num" "$repo_slug" "$new_status"
 				return $?
 			fi
@@ -1184,6 +1188,7 @@ set_issue_status() {
 		_rc=$?
 	fi
 	[[ $_rc -eq 0 ]] || return $_rc
+	GH_STATUS_WRITE_ACCEPTED=1
 	_verify_issue_status_convergence "$issue_num" "$repo_slug" "$new_status"
 	return $?
 }
