@@ -576,6 +576,12 @@ OVERVIEW
   - Parallel AI sessions without branch conflicts
   - Quick context switching without stashing
 
+GLOBAL OPTIONS
+  --repo <path>, -C <path>
+                         Run the subcommand against the Git repository at <path>
+                         without requiring a shell cd first (useful in runtimes
+                         without a per-command working directory option)
+
 COMMANDS
   add <branch> [path] [--issue NNN] [--base REF]
                          Create worktree for branch
