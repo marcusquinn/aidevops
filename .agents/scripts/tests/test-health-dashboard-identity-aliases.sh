@@ -675,6 +675,18 @@ else
 	fail "hold ask extraction reads Owner/action lines, decision pointers and label priority from trusted comments"
 fi
 
+# GH#41997: empty or single-item searches have no duplicates to close and must
+# not log false-positive empty supersession target warnings.
+empty_warn_log=$(mktemp)
+LOGFILE="$empty_warn_log" _close_health_issue_duplicates '[]' "" "owner/repo" "supervisor"
+LOGFILE="$empty_warn_log" _close_health_issue_identity_duplicates '[]' "" "owner/repo" "canonical-operator" "github-user"
+if [[ ! -s "$empty_warn_log" ]]; then
+	pass "empty duplicate close lists emit no false-positive supersession warnings"
+else
+	fail "empty duplicate close lists emit no false-positive supersession warnings" "log=$(cat "$empty_warn_log")"
+fi
+rm -f "$empty_warn_log"
+
 printf '\n== Summary ==\n'
 if ((TESTS_FAILED > 0)); then
 	printf '  %d failed of %d tests\n' "$TESTS_FAILED" "$TESTS_RUN"
