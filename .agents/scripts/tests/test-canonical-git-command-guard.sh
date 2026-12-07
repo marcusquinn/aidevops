@@ -1170,6 +1170,62 @@ shim_env_rc() {
 	printf '%s\n' "$rc"
 	return 0
 }
+# GH#41744: path redirect variables are init targets, not blanket refusals.
+mkdir -p "${INIT_ROOT}/envtmp"
+shim_init_env_case() {
+	local name="$1"
+	local expect="$2"
+	shift 2
+	local rc
+	rc=$(shim_env_rc "$INIT_ROOT" "$@")
+	if [[ "$expect" == allow && "$rc" -eq 0 ]] || [[ "$expect" == refuse && "$rc" -eq 42 ]]; then
+		pass "$name"
+	else
+		fail "$name (rc=$rc)"
+	fi
+	return 0
+}
+shim_init_env_case "shim init accepts GIT_DIR/GIT_WORK_TREE into a fresh temp directory" allow \
+	"GIT_DIR=${INIT_ROOT}/envtmp/.git" "GIT_WORK_TREE=${INIT_ROOT}/envtmp" git init -q
+mkdir -p "${INIT_ROOT}/linktpl"
+ln -sfn "${REPO}/.git/config" "${INIT_ROOT}/linktpl/config"
+shim_init_env_case "shim init refuses a GIT_TEMPLATE_DIR holding a symlink" refuse \
+	"GIT_TEMPLATE_DIR=${INIT_ROOT}/linktpl" git init -q --bare "${INIT_ROOT}/env-tpl"
+shim_init_env_case "shim init refuses a --template holding a symlink" refuse \
+	git init -q --bare "--template=${INIT_ROOT}/linktpl" "${INIT_ROOT}/env-tpl2"
+mkdir -p "${INIT_ROOT}/cfg-gd"
+ln -sfn "${REPO}/.git/config" "${INIT_ROOT}/cfg-gd/config"
+shim_init_env_case "shim init refuses a GIT_DIR whose config is a symlink" refuse \
+	"GIT_DIR=${INIT_ROOT}/cfg-gd" "GIT_WORK_TREE=${INIT_ROOT}/envtmp" git init -q --shared=all
+mkdir -p "${INIT_ROOT}/cd-gd"
+printf '%s\n' "${REPO}/.git" >"${INIT_ROOT}/cd-gd/commondir"
+shim_init_env_case "shim init refuses a GIT_DIR whose commondir is canonical" refuse \
+	"GIT_DIR=${INIT_ROOT}/cd-gd" "GIT_WORK_TREE=${INIT_ROOT}/envtmp" git init -q
+# GH#41744: a commondir target is itself a Git directory init writes into, so its
+# control entries (for example a symlinked config) must be screened too.
+mkdir -p "${INIT_ROOT}/nested-common" "${INIT_ROOT}/nested-gd"
+ln -sfn "${REPO}/.git/config" "${INIT_ROOT}/nested-common/config"
+printf '%s\n' "${INIT_ROOT}/nested-common" >"${INIT_ROOT}/nested-gd/commondir"
+shim_init_env_case "shim init refuses a commondir target with a symlinked config" refuse \
+	"GIT_DIR=${INIT_ROOT}/nested-gd" "GIT_WORK_TREE=${INIT_ROOT}/envtmp" git init -q --shared=all
+# GH#41744: a normal init writes to <destination>/.git, so worktree entries such
+# as a user `config` symlink must not be treated as Git metadata.
+mkdir -p "${INIT_ROOT}/worktree-symlink"
+ln -sfn "${INIT_ROOT}/user-config" "${INIT_ROOT}/worktree-symlink/config"
+shim_init_env_case "shim init accepts a worktree root config symlink" allow \
+	git init -q "${INIT_ROOT}/worktree-symlink"
+mkdir -p "${INIT_ROOT}/bare-symlink"
+ln -sfn "${REPO}/.git/config" "${INIT_ROOT}/bare-symlink/config"
+shim_init_env_case "shim init refuses a bare destination holding a symlinked config" refuse \
+	git init -q --bare "${INIT_ROOT}/bare-symlink"
+shim_init_env_case "shim init refuses GIT_DIR inside a canonical checkout" refuse \
+	"GIT_DIR=${REPO}/.git" git init -q "${INIT_ROOT}/env-gd"
+shim_init_env_case "shim init refuses GIT_WORK_TREE inside a canonical checkout" refuse \
+	"GIT_WORK_TREE=${REPO}" git init -q "${INIT_ROOT}/env-wt"
+shim_init_env_case "shim init refuses GIT_INDEX_FILE inside a canonical checkout" refuse \
+	"GIT_INDEX_FILE=${REPO}/.git/index" git init -q "${INIT_ROOT}/env-ix"
+shim_init_env_case "shim init refuses GIT_CONFIG_COUNT with a template key" refuse \
+	GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=init.templateDir "GIT_CONFIG_VALUE_0=${REPO}/tpl" git init -q "${INIT_ROOT}/env-cfg"
 mkdir -p "${INIT_ROOT}/null-tpl" "${INIT_ROOT}/null-global"
 INIT_SHIM_RC=$(shim_env_rc "${INIT_ROOT}/null-global" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git init --quiet "--template=${INIT_ROOT}/null-tpl")
 if [[ "$INIT_SHIM_RC" -eq 0 && -d "${INIT_ROOT}/null-global/.git" ]]; then
