@@ -45,7 +45,7 @@ fi
 echo ""
 echo "Test 1a: local/auth fast path skips transport libraries"
 _fast_path_heavy_phases='phase=(transport_library|instrumentation_source|quota_source|pagination_source|attempt_state) '
-for _fast_path_args in "--version" "version" "--help" "-h" "help issue" "auth status" "auth token"; do
+for _fast_path_args in "--version" "version" "--help" "-h" "help issue" "auth status"; do
 	_reset_log
 	read -r -a _fast_path_argv <<<"$_fast_path_args"
 	_fast_path_err=$(AIDEVOPS_GH_SHIM_TIMING=1 "$SHIM_RUN" "${_fast_path_argv[@]}" 2>&1 >/dev/null) || true
@@ -57,6 +57,17 @@ for _fast_path_args in "--version" "version" "--help" "-h" "help issue" "auth st
 		_fail "gh ${_fast_path_args} fast path" "argv: $argv timing: $_fast_path_err"
 	fi
 done
+
+# The stub answers `auth token` before logging argv, so check native stdout.
+_fast_path_timing="$TMP/fast-path-auth-token.err"
+_fast_path_out=$(AIDEVOPS_GH_SHIM_TIMING=1 "$SHIM_RUN" auth token 2>"$_fast_path_timing") || true
+if [[ "$_fast_path_out" == "fixture-token" ]] &&
+	! grep -Eq "$_fast_path_heavy_phases" "$_fast_path_timing"; then
+	_pass "gh auth token exits via the fast path with native stdout"
+else
+	_fail "gh auth token fast path" "timing: $(cat "$_fast_path_timing")"
+fi
+rm -f "$_fast_path_timing"
 
 # An ephemeral body never takes the version/help fast path.
 _reset_log
@@ -88,7 +99,7 @@ if [[ "$argv" == $'api\n/user' ]] &&
 else
 	_fail "gh api library loading" "argv: $argv timing: $_fast_path_err"
 fi
-unset _fast_path_heavy_phases _fast_path_args _fast_path_argv _fast_path_err
+unset _fast_path_heavy_phases _fast_path_args _fast_path_argv _fast_path_err _fast_path_out _fast_path_timing
 
 # =============================================================================
 # Test 2: gh issue comment --body without marker gets sig appended
