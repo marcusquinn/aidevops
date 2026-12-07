@@ -75,6 +75,7 @@ extract_functions() {
 		/^_setup_opencode_fallback_path_for_binary\(\)/, /^}$/ { print; next }
 		/^_setup_opencode_binary_is_ephemeral\(\)/, /^}$/ { print; next }
 		/^_setup_clear_canary_negative_cache\(\)/, /^}$/ { print; next }
+		/^_setup_opencode_has_shim_marker\(\)/, /^}$/ { print; next }
 		/^_setup_opencode_managed_shim_target\(\)/, /^}$/ { print; next }
 		/^_setup_opencode_target_is_safe\(\)/, /^}$/ { print; next }
 		/^_setup_opencode_quote_value\(\)/, /^}$/ { print; next }
@@ -82,6 +83,7 @@ extract_functions() {
 		/^_setup_append_opencode_v2_session_guard\(\)/, /^}$/ { print; next }
 		/^_setup_write_opencode_v2_shim\(\)/, /^}$/ { print; next }
 		/^_setup_write_opencode_v1_shim\(\)/, /^}$/ { print; next }
+		/^_setup_opencode_shim_is_current\(\)/, /^}$/ { print; next }
 		/^_setup_ensure_opencode_stable_shim\(\)/, /^}$/ { print; next }
 		/^_setup_record_opencode_binary_path\(\)/, /^}$/ { print; next }
 		/^_setup_opencode_v2_preview_enabled\(\)/, /^}$/ { print; next }

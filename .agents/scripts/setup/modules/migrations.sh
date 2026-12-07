@@ -1841,51 +1841,65 @@ disable_ondemand_mcps() {
 		"websearch"
 	)
 
+	# Remove invalid MCP entries added by v2.100.16 bug
+	# These have type "stdio" (invalid - only "local" or "remote" are valid)
+	# or command ["echo", "disabled"] which breaks OpenCode
+	local -a invalid_mcps=("grep_app" "websearch" "context7")
+
+	# Compute both sets in one jq read. Use explicit `!= false` (never
+	# `.enabled // "true"` — jq treats boolean false as falsy, which would
+	# re-disable already-disabled MCPs and trigger a backup on every run).
+	local ondemand_json invalid_json plan_json
+	ondemand_json=$(printf '%s\n' "${ondemand_mcps[@]}" | jq -R . | jq -s .)
+	invalid_json=$(printf '%s\n' "${invalid_mcps[@]}" | jq -R . | jq -s .)
+	plan_json=$(jq -c --argjson ondemand "$ondemand_json" --argjson invalid "$invalid_json" '
+		((.mcp | objects) // {}) as $mcp
+		| {
+			to_disable: [
+				$ondemand[] as $k
+				| select(($mcp | has($k)) and ($mcp[$k] | objects | .enabled != false))
+				| $k
+			],
+			to_remove: [
+				$invalid[] as $k
+				| select(($mcp | has($k)) and ($mcp[$k] | objects | (.type == "stdio" or (((.command | arrays | .[0]) // "") == "echo"))))
+				| $k
+			]
+		}
+	' "$opencode_config" 2>/dev/null) || return 0
+
 	local disabled=0
-	local changed=0
+	local removed_count=0
+	disabled=$(jq -r '.to_disable | length' <<<"$plan_json")
+	removed_count=$(jq -r '.to_remove | length' <<<"$plan_json")
+
+	if [[ "$disabled" -eq 0 && "$removed_count" -eq 0 ]]; then
+		return 0
+	fi
+
 	local tmp_config
 	tmp_config=$(mktemp)
 	trap 'rm -f "${tmp_config:-}"' RETURN
 
-	cp "$opencode_config" "$tmp_config"
+	jq --argjson plan "$plan_json" '
+		reduce $plan.to_disable[] as $k (.; .mcp[$k].enabled = false)
+		| reduce $plan.to_remove[] as $k (.; del(.mcp[$k]))
+	' "$opencode_config" >"$tmp_config" || return 1
 
-	for mcp in "${ondemand_mcps[@]}"; do
-		# Only disable MCPs that exist in the config
-		# Don't add fake entries - they break OpenCode's config validation
-		if jq -e ".mcp[\"$mcp\"]" "$tmp_config" >/dev/null 2>&1; then
-			local current_enabled
-			current_enabled=$(jq -r ".mcp[\"$mcp\"].enabled // \"true\"" "$tmp_config")
-			if [[ "$current_enabled" != "false" ]]; then
-				jq ".mcp[\"$mcp\"].enabled = false" "$tmp_config" >"${tmp_config}.new" && mv "${tmp_config}.new" "$tmp_config"
-				((++disabled))
-			fi
-		fi
-	done
-
-	# Remove invalid MCP entries added by v2.100.16 bug
-	# These have type "stdio" (invalid - only "local" or "remote" are valid)
-	# or command ["echo", "disabled"] which breaks OpenCode
-	local invalid_mcps=("grep_app" "websearch" "context7")
-	for mcp in "${invalid_mcps[@]}"; do
-		# Check for invalid type "stdio" or dummy command
-		if jq -e ".mcp[\"$mcp\"].type == \"stdio\" or .mcp[\"$mcp\"].command[0] == \"echo\"" "$tmp_config" >/dev/null 2>&1; then
-			jq "del(.mcp[\"$mcp\"])" "$tmp_config" >"${tmp_config}.new" && mv "${tmp_config}.new" "$tmp_config"
-			print_info "Removed invalid MCP entry: $mcp"
-			changed=1
-		fi
-	done
+	local mcp=""
+	if [[ "$removed_count" -gt 0 ]]; then
+		while IFS= read -r mcp; do
+			[[ -n "$mcp" ]] && print_info "Removed invalid MCP entry: $mcp"
+		done < <(jq -r '.to_remove[]' <<<"$plan_json")
+	fi
 
 	# Note: the v2.100.16-17 context7 re-enable migration was removed in v3.1.312.
 	# All MCPs are now disabled by default — subagents enable them on-demand.
 
-	if [[ $disabled -gt 0 || $changed -gt 0 ]]; then
-		create_backup_with_rotation "$opencode_config" "opencode"
-		mv "$tmp_config" "$opencode_config"
-		if [[ $disabled -gt 0 ]]; then
-			print_info "Disabled $disabled MCP(s) globally (use subagents to enable on-demand)"
-		fi
-	else
-		rm -f "$tmp_config"
+	create_backup_with_rotation "$opencode_config" "opencode"
+	mv "$tmp_config" "$opencode_config"
+	if [[ "$disabled" -gt 0 ]]; then
+		print_info "Disabled $disabled MCP(s) globally (use subagents to enable on-demand)"
 	fi
 
 	return 0
