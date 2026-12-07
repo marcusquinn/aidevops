@@ -1484,7 +1484,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19605 fix(guard): canonical shell parser ignores newline command separators, hiding later git invocations from the command guard #auto-dispatch #bug #priority:medium ref:GH#41764 pr:#41767 completed:2026-12-06
 
-- [ ] t19606 fix(test): maintenance-incremental apply test calls the real git maintenance scheduler and fails with launchctl unavailable #auto-dispatch #bug #priority:medium ref:GH#41765
+- [x] t19606 fix(test): maintenance-incremental apply test calls the real git maintenance scheduler and fails with launchctl unavailable #auto-dispatch #bug #priority:medium ref:GH#41765 pr:#41776 completed:2026-12-07
 
 ## In Progress
 
@@ -2531,3 +2531,11 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 - [x] t19566 Chat agent: @mention-driven OpenCode sessions per Nextcloud Talk channel #enhancement ref:GH#41600 pr:#41614 completed:2026-12-06
 - [ ] t19563 Release lane dead end: recovered tagless reserved lane with dead own-host executor cannot be resumed, recovered or reconciled #auto-dispatch #bug #fix-the-fixer ref:GH#41597
 - [ ] t19592 fix(opencode-db-archive): idle-event expiry runs 7-10x slower than event inflow on 100 GB DBs under the scheduled Background QoS window #bug ref:GH#41712
+
+- [ ] t19597 fix(dispatch): retire a delivered previous-attempt worktree when the continuation selector skips it #auto-dispatch #bug ref:GH#41730
+
+- [ ] t19596 fix(reclaim): treat a merged PR as a finished attempt even when its issue stays open #auto-dispatch #bug ref:GH#41729
+
+- [ ] t19595 fix(reclaim): shrink worker idle windows under disk/quota pressure #auto-dispatch #bug ref:GH#41728
+
+- [ ] t19594 fix(disk): honour quota soft limit and reserve per-worktree footprint in dispatch admission #auto-dispatch #bug ref:GH#41726
