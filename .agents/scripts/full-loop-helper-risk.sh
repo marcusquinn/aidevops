@@ -155,7 +155,9 @@ _runtime_path_is_low() {
 		.eslintrc* | */.eslintrc* | eslint.config.* | */eslint.config.* | .prettierrc* | */.prettierrc* | prettier.config.* | */prettier.config.* | \
 		.stylelintrc* | */.stylelintrc* | stylelint.config.* | */stylelint.config.* | biome.json | */biome.json | *linters*.conf | \
 		.agents/prompts/* | .agents/configs/prompt-hook-candidates.conf | todo/*.json | todo/*.jsonl | */todo/*.json | */todo/*.jsonl | \
-		context/keywords/*.toon | */context/keywords/*.toon)
+		context/keywords/*.toon | */context/keywords/*.toon | \
+		*.tsv | *.csv)
+		# Tabular data tables carry free prose (e.g. "2025 session"); not runtime.
 		return 0
 		;;
 	esac
