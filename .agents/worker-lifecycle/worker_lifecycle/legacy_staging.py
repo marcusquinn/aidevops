@@ -191,18 +191,22 @@ def _resolve_refused(store, container, entry, outcome):
     """Let deletion-only, remote-contained evidence finish an escalated refusal.
 
     Only a journaled retirement refused for a changed private tree qualifies; any
-    failure or unmet evidence keeps the operator-review outcome (GH#41958).
+    failure or unmet evidence keeps the operator-review outcome (GH#41958). The
+    second return value reports whether a native removal was attempted, so a
+    failed attempt still spends the bounded attempt budget.
     """
     kind, plan = entry
     if (kind != "retirement-planned" or outcome.get("reason") not in RESOLVABLE_REASONS
             or outcome.get("status") not in (OPERATOR_REVIEW, "already-escalated")):
-        return outcome
+        return outcome, False
+    attempted = []
     try:
-        resolved = resolve_deletion_only(store, container, plan, _git, _git_directory,
-                                         restore_git_link)
+        resolved = resolve_deletion_only(
+            store, container, plan, _git, _git_directory, restore_git_link,
+            lambda: attempted.append(True))
     except (ValueError, OSError, sqlite3.Error, subprocess.SubprocessError):
-        return outcome
-    return outcome if resolved is None else resolved
+        return outcome, bool(attempted)
+    return (outcome if resolved is None else resolved), bool(attempted)
 
 
 def sweep_staging(store, repositories, adapter, options, deadline=None):
@@ -244,6 +248,7 @@ def sweep_staging(store, repositories, adapter, options, deadline=None):
             continue
         try:
             result = _sweep_one(store, container, entry, (repositories, adapter, options))
+            attempted_native = False
         except (ValueError, OSError, sqlite3.Error, ObservationUnavailable,
                 subprocess.SubprocessError) as error:
             item = {"path": container, "modern": False}
@@ -251,11 +256,12 @@ def sweep_staging(store, repositories, adapter, options, deadline=None):
                 item["git_directory"] = entry[1]["git_directory"]
             outcome = retained_outcome(item, error)
             outcome = escalate_container(store, container, entry, error, outcome) or outcome
-            result = {"path": container, "class": "staging",
-                      **_resolve_refused(store, container, entry, outcome)}
+            resolved, attempted_native = _resolve_refused(store, container, entry, outcome)
+            result = {"path": container, "class": "staging", **resolved}
         results.append(result)
         # A terminal report (escalated or unjournaled) is retried every pass but
-        # must not starve the retirements that can still make progress.
-        if result.get("classification") != "terminal":
+        # must not starve the retirements that can still make progress. A failed
+        # native removal is real work and still spends the attempt budget.
+        if result.get("classification") != "terminal" or attempted_native:
             attempts += 1
     return results

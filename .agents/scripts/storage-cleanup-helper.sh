@@ -296,7 +296,9 @@ _sc_retire_containers() {
 			[[ -d "$entry" && ! -L "$entry" ]] || continue
 			total=$((total + 1))
 			mtime=$(_file_mtime_epoch "$entry") || continue
-			[[ "$mtime" =~ ^[0-9]+$ ]] || continue
+			# 0 means `stat` failed (e.g. the entry vanished between the check and
+			# the mtime read); report no age rather than measuring from 1970.
+			[[ "$mtime" =~ ^[1-9][0-9]*$ ]] || continue
 			age=$((now - mtime))
 			if [[ "$age" -gt 86400 ]]; then
 				stale=$((stale + 1))
@@ -315,7 +317,7 @@ _sc_retire_containers_line() {
 	[[ "$total" -gt 0 || -n "$always" ]] || return 0
 	printf 'stale-retire-containers: %s of %s (>24h)' "$stale" "$total"
 	[[ "$stale" -gt 0 ]] && printf ', oldest %sd %sh' "$((oldest / 86400))" "$(((oldest % 86400) / 3600))"
-	printf '; converged by the scheduled worktree cleanup, never recursively deleted\n'
+	printf '; scheduled cleanup removes eligible containers and retains others for operator review, never recursively deleted\n'
 	return 0
 }
 

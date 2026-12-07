@@ -1015,7 +1015,7 @@ class StagingSweepContract(unittest.TestCase):
         self.assertEqual(self.journal_types().count(REMOVED), 1)
 
     def test_staging_sweep_keeps_deletion_only_tree_without_published_head(self):
-        container, tree = self.refused_tree()
+        tree = self.refused_tree()[1]
         first = self.sweep({})
         second = self.sweep({})
         self.assertEqual(first[0]["status"], "needs-operator-review", first)
@@ -1023,7 +1023,7 @@ class StagingSweepContract(unittest.TestCase):
         self.assertTrue(tree.is_dir())
 
     def test_staging_sweep_keeps_published_tree_with_untracked_content(self):
-        container, tree = self.refused_tree()
+        tree = self.refused_tree()[1]
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         (tree / "unpublished.txt").write_text("only copy")
         results = self.sweep({})
@@ -1031,7 +1031,7 @@ class StagingSweepContract(unittest.TestCase):
         self.assertEqual((tree / "unpublished.txt").read_text(), "only copy")
 
     def test_staging_sweep_keeps_published_tree_with_modified_content(self):
-        container, tree = self.refused_tree()
+        tree = self.refused_tree()[1]
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         (tree / "tracked.txt").write_text("edited")
         results = self.sweep({})
