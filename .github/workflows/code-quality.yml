@@ -757,35 +757,39 @@ jobs:
       run: |
         # GH#41926: run the independent core suites concurrently with isolated
         # HOME/TMPDIR (matching the pulse-merge shard pattern) and LPT ordering
-        # so multi-core runners finish in ~75s instead of ~200s serially.
+        # so multi-core runners finish in ~90s instead of ~243s serially.
+        # Keep per-suite HOME/TMPDIR under a short /tmp prefix so AF_UNIX
+        # sockets (e.g. Vault broker.sock) stay well below Linux's 108-byte cap.
         set -euo pipefail
         log_dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/core-suites.XXXXXX")
-        export LOG_DIR="$log_dir"
+        box_root=$(mktemp -d "/tmp/cs.XXXXXX")
+        trap 'rm -rf -- "$box_root"' EXIT
+        export LOG_DIR="$log_dir" BOX_ROOT="$box_root"
         pydeps="${log_dir}/pydeps"
         python3 -m pip install --disable-pip-version-check --no-input --quiet \
           --target "$pydeps" PyYAML==6.0.3
         export PYTHONPATH="${pydeps}${PYTHONPATH:+:${PYTHONPATH}}"
-        # Heaviest suites first (LPT): worker-count (~72s), vault (~26s),
-        # pulse-wrapper canaries (~27s), reusable/maintenance contracts (~47s).
+        # Heaviest suites first (LPT): worker-count (~87s), full-loop-completion
+        # (~32s), vault (~30s), pulse-wrapper canary (~9s).
         cat >"${log_dir}/suites.txt" <<'EOF'
         .agents/scripts/tests/test-pulse-wrapper-worker-count.sh
+        .agents/scripts/tests/test-full-loop-completion-evidence.sh
         .agents/scripts/tests/test-vault-security-suite.sh
         .agents/scripts/tests/test-pulse-wrapper-canary.sh
+        .agents/scripts/tests/test-forge-event-workflow.sh
+        .agents/scripts/tests/test-pulse-ram-admission.sh
+        .agents/scripts/tests/test-browser-qa-helper.sh
         .agents/scripts/tests/test-pulse-candidate-enumeration-recovery.sh
         .agents/scripts/tests/test-large-file-dependency-lifecycle-canary.sh
         .agents/scripts/tests/test-loc-badge-reusable-install.sh
         .agents/scripts/tests/test-reusable-workflow-caller.sh
         .agents/scripts/tests/test-reusable-workflow-permission-contracts.sh
-        .agents/scripts/tests/test-forge-event-workflow.sh
         .agents/scripts/tests/test-repo-maintenance-state.sh
         .agents/scripts/tests/test-maintenance-repo-selection.sh
         .agents/scripts/tests/test-maintenance-selector-contract.sh
-        .agents/scripts/tests/test-full-loop-completion-evidence.sh
-        .agents/scripts/tests/test-pulse-ram-admission.sh
         .agents/scripts/tests/test-pulse-wrapper-delta-prefetch.sh
         .agents/scripts/tests/test-auto-decomposer-scanner.sh
         .agents/scripts/tests/test-auto-decomposer-per-parent-gate.sh
-        .agents/scripts/tests/test-browser-qa-helper.sh
         .agents/scripts/tests/test-mcp-inspector-health-identity.sh
         .agents/scripts/tests/test-mcp-helper-help.sh
         .agents/scripts/safety-policy-check.sh
@@ -794,17 +798,18 @@ jobs:
         .agents/scripts/stats-wrapper.sh --self-check
         EOF
         run_core_suite() {
-          local spec="$1"
-          local script="" arg="" name="" box="" rc=0 start="$SECONDS"
+          local idx="$1"
+          local spec="" script="" arg="" name="" box="" rc=0 start="$SECONDS"
+          spec=$(sed -n "${idx}p" "${LOG_DIR}/suites.txt")
           read -r script arg <<<"$spec"
           name="${script##*/}"
-          box="${LOG_DIR}/${name}.d"
-          mkdir -p "${box}/home" "${box}/tmp"
+          box="${BOX_ROOT}/${idx}"
+          mkdir -p "${box}/h" "${box}/t"
           if [[ -n "$arg" ]]; then
-            HOME="${box}/home" TMPDIR="${box}/tmp" timeout -k 10 600 \
+            HOME="${box}/h" TMPDIR="${box}/t" timeout -k 10 600 \
               bash "$script" "$arg" >"${LOG_DIR}/${name}.log" 2>&1 || rc=$?
           else
-            HOME="${box}/home" TMPDIR="${box}/tmp" timeout -k 10 600 \
+            HOME="${box}/h" TMPDIR="${box}/t" timeout -k 10 600 \
               bash "$script" >"${LOG_DIR}/${name}.log" 2>&1 || rc=$?
           fi
           printf '%s\t%s\n' "$rc" "$((SECONDS - start))" >"${LOG_DIR}/${name}.rc"
@@ -812,7 +817,8 @@ jobs:
           return 0
         }
         export -f run_core_suite
-        xargs -P "$(nproc)" -d '\n' -n 1 bash -c 'run_core_suite "$1"' _ <"${log_dir}/suites.txt" ||
+        seq 1 "$(wc -l <"${log_dir}/suites.txt")" |
+          xargs -P "$(nproc)" -n 1 bash -c 'run_core_suite "$1"' _ ||
           echo "::warning::core suite runner exited $?"
         total=0
         failed=0
