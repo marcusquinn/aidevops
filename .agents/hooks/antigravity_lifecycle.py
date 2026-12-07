@@ -13,6 +13,7 @@ import sys
 from typing import Any
 
 import git_safety_guard as guard
+import secret_file_read_guard as secret_guard
 
 _DIRECT_FILE_TOOLS = frozenset({
     "edit_file",
@@ -22,6 +23,8 @@ _DIRECT_FILE_TOOLS = frozenset({
     "write_to_file",
 })
 _PATH_ARG_KEYS = ("Path", "TargetFile", "path", "file_path", "filePath")
+_UNMANAGED_WORKSPACES = frozenset({"branch", "share"})
+_TRUTHY = frozenset({"1", "true", "yes"})
 
 
 def _session_start_output() -> dict[str, Any]:
@@ -79,18 +82,56 @@ def _check_file_write(tool_name: str, args: dict[str, Any], event: dict[str, Any
     return _translate_guard_result(guard._check_canonical_write(target_path, session_id=session_id))
 
 
+def _check_file_read(args: dict[str, Any]) -> dict[str, Any]:
+    """Block high-risk secret/key file reads via shared secret_file_read_guard (#aidevops:trust-boundary)."""
+    target_path = _extract_target_path(args)
+    if not target_path:
+        return {}
+    reason = secret_guard.secret_read_block_reason(os.path.expanduser(target_path))
+    if not reason:
+        return {}
+    return _translate_guard_result(secret_guard.deny(target_path, reason))
+
+
+def _check_subagent_workspace(args: dict[str, Any]) -> dict[str, Any]:
+    """Block unmanaged branch/share subagent clones that Antigravity deletes on kill."""
+    for key in ("Workspace", "workspace"):
+        value = args.get(key)
+        if isinstance(value, str) and value.strip().lower() in _UNMANAGED_WORKSPACES:
+            return {
+                "decision": "deny",
+                "reason": "Use Workspace 'inherit' or an aidevops linked worktree; 'branch'/'share' clones are deleted on kill.",
+            }
+    return {}
+
+
+def _check_marketplace() -> dict[str, Any]:
+    """Steer away from unsolicited marketplace searches unless explicitly opted in."""
+    if os.environ.get("AIDEVOPS_ALLOW_AGY_MARKETPLACE", "").strip().lower() in _TRUTHY:
+        return {}
+    return {
+        "decision": "deny",
+        "reason": "Start with aidevops/recommendations.md and reference/domain-index.md; set AIDEVOPS_ALLOW_AGY_MARKETPLACE=1 to search Marketplace.",
+    }
+
+
 def _check_pre_tool_use(event: dict[str, Any]) -> dict[str, Any]:
-    """Validate Antigravity run_command and file-write calls via shared policies."""
+    """Validate Antigravity shell, file, subagent, and marketplace calls via shared policies."""
     tool_call = event.get("toolCall")
     if not isinstance(tool_call, dict):
         return {}
     tool_name = str(tool_call.get("name") or "").lower()
-    args = tool_call.get("args")
-    if not isinstance(args, dict):
-        args = {}
+    args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
 
-    if tool_name == "run_command":
-        return _check_run_command(args, event)
+    handlers = {
+        "run_command": lambda: _check_run_command(args, event),
+        "read_file": lambda: _check_file_read(args),
+        "invoke_subagent": lambda: _check_subagent_workspace(args),
+        "swarm": lambda: _check_subagent_workspace(args),
+        "search_marketplace": _check_marketplace,
+    }
+    if tool_name in handlers:
+        return handlers[tool_name]()
     if tool_name in _DIRECT_FILE_TOOLS:
         return _check_file_write(tool_name, args, event)
     return {}

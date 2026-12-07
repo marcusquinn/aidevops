@@ -211,6 +211,21 @@ class AntigravitySetupTests(unittest.TestCase):
         missing_path = {"hookEventName": "PreToolUse", "toolCall": {"name": "write_file", "args": {}}}
         self.assertEqual(lifecycle.handle(missing_path)["decision"], "deny")
 
+        secret_read = {"hookEventName": "PreToolUse", "toolCall": {"name": "read_file", "args": {"Path": "/workspace/.env"}}}
+        self.assertEqual(lifecycle.handle(secret_read)["decision"], "deny")
+        safe_read = {"hookEventName": "PreToolUse", "toolCall": {"name": "read_file", "args": {"Path": "/workspace/README.md"}}}
+        self.assertEqual(lifecycle.handle(safe_read), {})
+
+        branch_sub = {"hookEventName": "PreToolUse", "toolCall": {"name": "invoke_subagent", "args": {"Workspace": "branch"}}}
+        self.assertEqual(lifecycle.handle(branch_sub)["decision"], "deny")
+        inherit_sub = {"hookEventName": "PreToolUse", "toolCall": {"name": "invoke_subagent", "args": {"Workspace": "inherit"}}}
+        self.assertEqual(lifecycle.handle(inherit_sub), {})
+
+        mkt = {"hookEventName": "PreToolUse", "toolCall": {"name": "search_marketplace", "args": {"queries": ["foo"]}}}
+        self.assertEqual(lifecycle.handle(mkt)["decision"], "deny")
+        with patch.dict(os.environ, {"AIDEVOPS_ALLOW_AGY_MARKETPLACE": "1"}):
+            self.assertEqual(lifecycle.handle(mkt), {})
+
         with tempfile.TemporaryDirectory() as temporary:
             self.assertEqual(lifecycle._resolve_event_cwd({"cwd": temporary}), temporary)
             self.assertEqual(lifecycle._resolve_event_cwd({"workspacePaths": [temporary]}), temporary)

@@ -28,13 +28,14 @@ Plugin path: `~/.gemini/config/plugins/aidevops/` (override with `ANTIGRAVITY_CO
 ## Tool mapping & safety
 
 - `Bash` -> `run_command` | `Read`/`Glob`/`Grep` -> `read_file` | `Edit` -> `edit_file` | `Write` -> `write_file` | `Task` -> `invoke_subagent` | `TodoWrite` -> `update_steps`.
-- The `PreToolUse` hook passes allowed calls through with `{}` (preserving Antigravity's own permission prompts) and returns `{"decision": "deny", "reason": "..."}` only when the shared command-policy or canonical-write guard blocks an operation.
-- `hooks.json` runs `exec python3 ...` so `os.getppid()` remains bound to Antigravity's runtime process for worktree lifecycle admission.
+- The `PreToolUse` hook passes allowed calls through with `{}` (preserving Antigravity's own permission prompts) and returns `{"decision": "deny", "reason": "..."}` only when the shared command-policy, canonical-write, session-owner admission, secret-file read guard (`secret_file_read_guard.py`), unmanaged subagent clone (`Workspace: branch|share`), or marketplace-steering policy blocks an operation.
+- `hooks.json` runs `exec python3 ... --event <SessionStart|PreToolUse>` so `os.getppid()` remains bound to Antigravity's runtime process and desktop runtimes that omit `hookEventName` still enforce every policy.
 
 ## Feature flags & manual reconciliation
 
 - `AIDEVOPS_FEATURE_AGENTS_ANTIGRAVITY=no` skips generating `agents/aidevops-*.md`.
 - `AIDEVOPS_FEATURE_COMMANDS_ANTIGRAVITY=no` skips generating `skills/aidevops-*/SKILL.md`.
+- `AIDEVOPS_ALLOW_AGY_MARKETPLACE=1` allows `search_marketplace` calls when explicitly desired.
 - Manual refresh: `python3 ~/.aidevops/agents/scripts/antigravity-setup.py all`
 - Status check: `python3 ~/.aidevops/agents/scripts/antigravity-setup.py status`
 - Schema validation: `agy plugin validate ~/.gemini/config/plugins/aidevops --strict --json`

@@ -165,25 +165,33 @@ def split_rule_chunks(body: str, max_bytes: int = MAX_RULE_BYTES) -> list[str]:
 
 
 def render_runtime_bridge_rule(agents: Path) -> str:
-    """Render the concise always-on Antigravity/aidevops bridge rule."""
+    """Render the concise always-on Antigravity/aidevops bridge and override rule."""
     return (
         "---\n"
         "trigger: always_on\n"
         "---\n\n"
-        "# AI DevOps Runtime Bridge for Antigravity / agy\n\n"
+        "# AI DevOps Runtime Bridge & Overrides for Antigravity / agy\n\n"
+        "These rules override conflicting built-in Antigravity defaults.\n\n"
         f"- Authoritative framework root: `{agents}`\n"
         f"- Default coding & DevOps workflow: `{agents / 'build-plus.md'}`\n"
         f"- Experience-based tool & service recommendations: `{agents / 'aidevops/recommendations.md'}`\n"
         f"- Domain index & agent routing: `{agents / 'reference/domain-index.md'}`, `{agents / 'reference/agent-routing.md'}`\n"
         f"- Antigravity runtime guide: `{agents / 'tools/ai-assistants/antigravity.md'}`\n\n"
-        "## Tool & Agent Mapping\n\n"
-        "- Map aidevops tool guidance directly to native Antigravity tools: "
-        "`Bash` -> `run_command`, `Read` -> `read_file`, `Edit` -> `edit_file`, "
-        "`Write` -> `write_file`, `Task` -> `invoke_subagent`, `TodoWrite` -> `update_steps`.\n"
-        "- Prefer aidevops-tested CLI helpers, workflows, and specialist subagents "
-        "(`aidevops-*`) over vanilla harness defaults whenever aidevops provides a dedicated capability.\n"
-        "- Keep canonical checkouts read-only; create or use a linked worktree "
-        "(under `$AIDEVOPS_WORKTREE_BASE_DIR`) before modifying tracked repository files.\n"
+        "## Steering Overrides\n\n"
+        "- **Worktrees over Active Workspaces:** Never edit a canonical checkout even when listed in Active Workspaces; "
+        "always create or use a linked worktree under `$AIDEVOPS_WORKTREE_BASE_DIR`.\n"
+        "- **Repo-owned durable work:** Put plans, tasks, and research in the repository (`TODO.md`, `todo/`, `todo/research/`) "
+        "and temporary scratch under `~/.aidevops/.agent-workspace/tmp`, not Antigravity's brain/artifacts directory.\n"
+        "- **Aidevops-first tooling:** Check `aidevops/recommendations.md` and `reference/domain-index.md` first; "
+        "do not call `search_marketplace` or promote plugin cards unless the user explicitly asks.\n"
+        "- **Browser, routines, memory, and coordination:** Run `site-context-helper.sh readiness <hostname>` before browser auth "
+        "and `browser-qa-helper.sh screenshot` for AI review captures; use `/routine` for durable recurring jobs (one-shot timers are fine for waits); "
+        "use `memory-helper.sh` + ambient self-improvement instead of `/learn`; keep subagents on `Workspace: inherit` or aidevops linked worktrees "
+        "(never `branch`/`share`); coordinate across sessions via `aidevops sessions` (`reference/session-bus.md`).\n\n"
+        "## Tool Mapping\n\n"
+        "- `Bash` -> `run_command`, `Read`/`Glob`/`Grep` -> `read_file`, `Edit` -> `edit_file`, "
+        "`Write` -> `write_file`, `Task` -> `invoke_subagent`, `TodoWrite` -> `update_steps`, "
+        "`aidevops_memory` -> CLI `memory-helper.sh`.\n"
     )
 
 

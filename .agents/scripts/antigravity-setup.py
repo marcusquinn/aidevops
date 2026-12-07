@@ -136,7 +136,7 @@ def _sync_hooks(plugin_dir: Path, agents: Path, expected: set[Path]) -> None:
             "SessionStart": [{"type": "command", "command": f"{base_cmd} --event SessionStart", "timeout": 15}],
             "PreToolUse": [
                 {
-                    "matcher": "run_command|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file",
+                    "matcher": "run_command|read_file|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|invoke_subagent|swarm|search_marketplace",
                     "hooks": [{"type": "command", "command": f"{base_cmd} --event PreToolUse", "timeout": 15}],
                 }
             ],
