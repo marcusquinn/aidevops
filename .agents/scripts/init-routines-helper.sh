@@ -908,24 +908,19 @@ _humanise_schedule() {
 	return 0
 }
 
+_ROUTINE_DESC_BODY=""
+_ROUTINE_MGMT_TEXT=""
+
 # ---------------------------------------------------------------------------
-# _store_routine_description <rid> <title> <schedule> <script> <type>
-# Stores description and management text in the routine state file so that
-# _build_issue_body includes them in the issue body (not a separate comment).
+# _build_routine_metadata <rid> <script>
+# Populates _ROUTINE_DESC_BODY and _ROUTINE_MGMT_TEXT for a routine so both
+# convergence checks and state updates compare identical rendered strings.
 # ---------------------------------------------------------------------------
-_store_routine_description() {
+_build_routine_metadata() {
 	local rid="$1"
-	local title="$2"
-	local schedule="$3"
-	local script="$4"
-	local rtype="$5"
+	local script="$2"
 
-	local state_dir="${HOME}/.aidevops/.agent-workspace/cron/${rid}"
-	local state_file="${state_dir}/routine-state.json"
-	mkdir -p "$state_dir"
-
-	# Extract "What it does" from the describe function
-	local description_body=""
+	_ROUTINE_DESC_BODY=""
 	local describe_fn="describe_${rid}"
 	if declare -f "$describe_fn" &>/dev/null; then
 		local detected_os
@@ -936,16 +931,14 @@ _store_routine_description() {
 		esac
 		local full_desc
 		full_desc=$("$describe_fn" "$detected_os")
-		description_body=$(echo "$full_desc" | sed -n '/^## What it does$/,/^## /{
+		_ROUTINE_DESC_BODY=$(echo "$full_desc" | sed -n '/^## What it does$/,/^## /{
 			/^## What it does$/d
 			/^## /d
 			p
 		}')
 	fi
 
-	# Build management instructions
-	local management
-	management="### How to manage this routine
+	_ROUTINE_MGMT_TEXT="### How to manage this routine
 
 #### Via chat (interactive session)
 
@@ -968,6 +961,27 @@ _store_routine_description() {
 | Force a run now | \`~/.aidevops/agents/${script}\` |
 
 > **Note:** This is a tracking issue. Its body is auto-updated with execution metrics by \`routine-log-helper.sh\`. Use the comments below for change requests or feature ideas."
+	return 0
+}
+
+# ---------------------------------------------------------------------------
+# _store_routine_description <rid> <title> <schedule> <script> <type> [labeled]
+# Stores description and management text in the routine state file so that
+# _build_issue_body includes them in the issue body (not a separate comment).
+# ---------------------------------------------------------------------------
+_store_routine_description() {
+	local rid="$1"
+	local title="$2"
+	local schedule="$3"
+	local script="$4"
+	local rtype="$5"
+	local tracking_labeled="${6:-}"
+
+	local state_dir="${HOME}/.aidevops/.agent-workspace/cron/${rid}"
+	local state_file="${state_dir}/routine-state.json"
+	mkdir -p "$state_dir"
+
+	_build_routine_metadata "$rid" "$script"
 
 	# Write authoritative routine metadata to state without touching execution
 	# metrics. Existing state is retained so refreshes cannot synthesize runs or
@@ -975,19 +989,62 @@ _store_routine_description() {
 	if [[ -f "$state_file" ]]; then
 		local tmp
 		tmp=$(mktemp)
-		jq --arg t "$title" --arg s "$schedule" --arg rt "$rtype" \
-			--arg d "$description_body" --arg m "$management" \
-			'.title = $t | .schedule = $s | .routine_type = $rt | .description = $d | .management = $m' \
-			"$state_file" >"$tmp" && mv "$tmp" "$state_file"
+		if [[ "$tracking_labeled" == "true" ]]; then
+			jq --arg t "$title" --arg s "$schedule" --arg rt "$rtype" \
+				--arg d "$_ROUTINE_DESC_BODY" --arg m "$_ROUTINE_MGMT_TEXT" \
+				'.title = $t | .schedule = $s | .routine_type = $rt | .description = $d | .management = $m | .routine_tracking_labeled = true' \
+				"$state_file" >"$tmp" && mv "$tmp" "$state_file"
+		else
+			jq --arg t "$title" --arg s "$schedule" --arg rt "$rtype" \
+				--arg d "$_ROUTINE_DESC_BODY" --arg m "$_ROUTINE_MGMT_TEXT" \
+				'.title = $t | .schedule = $s | .routine_type = $rt | .description = $d | .management = $m' \
+				"$state_file" >"$tmp" && mv "$tmp" "$state_file"
+		fi
 	fi
 
+	return 0
+}
+
+_routine_issue_is_converged() {
+	local rid="$1"
+	local slug="$2"
+	local title="$3"
+	local schedule="$4"
+	local rtype="$5"
+	local state_file="${HOME}/.aidevops/.agent-workspace/cron/${rid}/routine-state.json"
+	[[ -f "$state_file" ]] || return 1
+	jq -e \
+		--arg slug "$slug" \
+		--arg t "$title" \
+		--arg s "$schedule" \
+		--arg rt "$rtype" \
+		--arg d "$_ROUTINE_DESC_BODY" \
+		--arg m "$_ROUTINE_MGMT_TEXT" \
+		'(.issue_number | tostring | test("^[1-9][0-9]*$"))
+		and (.repo_slug == $slug)
+		and (.title == $t)
+		and (.schedule == $s)
+		and (.routine_type == $rt)
+		and (.description == $d)
+		and (.management == $m)
+		and (.routine_tracking_labeled == true)' \
+		"$state_file" >/dev/null 2>&1
+	return $?
+}
+
+_ensure_routine_labels() {
+	local slug="$1"
+	gh label create "routines" --repo "$slug" --description "Routine tracking anchor — not a task" --color "FFF59D" 2>/dev/null || true
+	gh label create "core" --repo "$slug" --description "Framework-managed routine" --color "1D76DB" 2>/dev/null || true
+	gh label create "routine-tracking" --repo "$slug" --description "Execution tracking issue — not a task (pulse skips these)" --color "FFF59D" 2>/dev/null || true
 	return 0
 }
 
 # ---------------------------------------------------------------------------
 # _create_core_routine_issues <slug>
 # Creates GitHub issues for each core routine using routine-log-helper.sh.
-# Skipped for local-only repos. Idempotent — routine-log-helper checks state.
+# Skipped for local-only repos. Idempotent — skips unchanged converged state
+# so routine setup runs do not burn ~60+ serial GitHub API calls per update.
 # Issues are labelled routine-tracking so the pulse skips them.
 # ---------------------------------------------------------------------------
 _create_core_routine_issues() {
@@ -1009,11 +1066,6 @@ _create_core_routine_issues() {
 		return 0
 	fi
 
-	# Ensure labels exist on the repo
-	gh label create "routines" --repo "$slug" --description "Routine tracking anchor — not a task" --color "FFF59D" 2>/dev/null || true
-	gh label create "core" --repo "$slug" --description "Framework-managed routine" --color "1D76DB" 2>/dev/null || true
-	gh label create "routine-tracking" --repo "$slug" --description "Execution tracking issue — not a task (pulse skips these)" --color "FFF59D" 2>/dev/null || true
-
 	# shellcheck disable=SC1091  # sourced file path is dynamic but verified above
 	source "${SCRIPT_DIR}/routines/core-routines.sh"
 
@@ -1021,6 +1073,9 @@ _create_core_routine_issues() {
 	local tz_name
 	tz_name=$(_detect_timezone)
 
+	local labels_ensured=false
+	local converged_count=0
+	local updated_count=0
 	local rid enabled title schedule estimate script rtype timezone
 	while IFS='|' read -r rid enabled title schedule estimate script rtype timezone; do
 		[[ -z "$rid" ]] && continue
@@ -1033,6 +1088,17 @@ _create_core_routine_issues() {
 		local schedule_timezone=""
 		schedule_timezone="${timezone:-$tz_name}"
 		human_schedule=$(_humanise_schedule "$schedule" "$schedule_timezone")
+
+		_build_routine_metadata "$rid" "$script"
+		if _routine_issue_is_converged "$rid" "$slug" "$short_title" "$human_schedule" "$rtype"; then
+			converged_count=$((converged_count + 1))
+			continue
+		fi
+
+		if [[ "$labels_ensured" != true ]]; then
+			_ensure_routine_labels "$slug"
+			labels_ensured=true
+		fi
 
 		# Detect whether this routine already has a tracking state file. If it
 		# does, we must NOT fire the initial `update --status success` body-
@@ -1058,9 +1124,12 @@ _create_core_routine_issues() {
 
 		# Add routine-tracking label so the pulse skips these issues
 		if [[ -n "$issue_num" ]] && [[ "$issue_num" =~ ^[0-9]+$ ]]; then
-			gh issue edit "$issue_num" --repo "$slug" --add-label "routine-tracking" 2>/dev/null || true
+			local labeled_ok=""
+			if gh issue edit "$issue_num" --repo "$slug" --add-label "routine-tracking" 2>/dev/null; then
+				labeled_ok="true"
+			fi
 			# Store description in state so _build_issue_body includes it
-			_store_routine_description "$rid" "$short_title" "$human_schedule" "$script" "$rtype"
+			_store_routine_description "$rid" "$short_title" "$human_schedule" "$script" "$rtype" "$labeled_ok"
 			if [[ "$preexisting_state" == true ]]; then
 				# Refresh the issue body with the updated description text without
 				# recording a new run entry — prevents metric pollution (t1964)
@@ -1072,25 +1141,27 @@ _create_core_routine_issues() {
 				# is populated before the routine's first real run.
 				bash "$log_helper" update "$rid" --status success --duration 0 2>/dev/null || true
 			fi
+			updated_count=$((updated_count + 1))
 		fi
 	done < <(get_core_routine_entries)
 
-	print_success "Core routine issues created in: $slug"
+	print_success "Core routine issues synced in: $slug (updated=${updated_count}, unchanged=${converged_count})"
 	return 0
 }
 
 # ---------------------------------------------------------------------------
-# init_personal
+# init_personal [username]
 # Creates <username>/aidevops-routines on GitHub (private), clones, scaffolds.
 # ---------------------------------------------------------------------------
 init_personal() {
-	_check_gh_auth || return 1
-
-	local username
-	username=$(gh api user --jq '.login' 2>/dev/null)
+	local username="${1:-}"
 	if [[ -z "$username" ]]; then
-		print_error "Could not detect GitHub username"
-		return 1
+		_check_gh_auth || return 1
+		username=$(gh api user --jq '.login' 2>/dev/null)
+		if [[ -z "$username" ]]; then
+			print_error "Could not detect GitHub username"
+			return 1
+		fi
 	fi
 
 	local slug="${username}/aidevops-routines"
@@ -1110,8 +1181,10 @@ init_personal() {
 		return 0
 	fi
 
-	_ensure_gh_repo "$slug" "Private routines"
-	_ensure_cloned "$slug" "$repo_path"
+	if [[ "$existing_remote" != true ]]; then
+		_ensure_gh_repo "$slug" "Private routines"
+		_ensure_cloned "$slug" "$repo_path"
+	fi
 	register_repo "$repo_path" "$slug"
 	if [[ "$existing_remote" == true ]]; then
 		_publish_routines_scaffold "$repo_path" || print_warning "Routines scaffold publication deferred"
@@ -1264,7 +1337,7 @@ detect_and_create_all() {
 	fi
 
 	# Always create personal repo (private GH remote + local clone)
-	init_personal
+	init_personal "$username"
 
 	if [[ "$non_interactive" == "true" ]]; then
 		print_info "Non-interactive mode: skipping org repos (run 'aidevops init-routines --org <name>')"

@@ -20,18 +20,20 @@ guard_rollout_hash() {
 	return 0
 }
 
-# Once per rollout stage, not per repository. Hash contents (not mtimes),
-# including the source templates and resolver used by the installer.
+# Once per rollout stage, not per repository. Hash contents and basenames (not
+# mtimes or absolute bundle paths) so receipts stay valid across immutable
+# versioned runtime bundles while still invalidating on any content change.
 guard_rollout_fingerprint() {
 	local installer="$1"
-	local dir="${installer%/*}" inputs=""
+	local dir="${installer%/*}" raw_inputs="" inputs=""
 	dir=$(cd "$dir" && pwd) || return 1
 	installer="$dir/${installer##*/}"
-	inputs=$(guard_rollout_hash "$installer" \
+	raw_inputs=$(guard_rollout_hash "$installer" \
 		"$GUARD_CACHE_LIB_DIR/guard-rollout-cache-lib.sh" \
 		"$dir/git-hooks-path-lib.sh" "$dir"/../hooks/*.sh \
 		"$dir/pre-commit-hook.sh") || return 1
-	printf '%s\n' "$inputs" | guard_rollout_hash
+	inputs=$(printf '%s\n' "$raw_inputs" | awk '{sub(/^.*\//, "", $2); print $1, $2}') || return 1
+	printf '%s\n' "$inputs" | guard_rollout_hash | awk '{print $1}'
 	return "${PIPESTATUS[1]}"
 }
 
@@ -42,7 +44,8 @@ guard_rollout_record() {
 	local fingerprint="" digest="" staged=""
 	[[ -f "$hook" && ! -L "$hook" && -x "$hook" ]] || return 1
 	fingerprint=$(guard_rollout_fingerprint "$installer") || return 1
-	digest=$(guard_rollout_hash "$hook") || return 1
+	digest=$(guard_rollout_hash "$hook" | awk '{print $1}') || return 1
+	[[ -n "$digest" ]] || return 1
 	staged=$(mktemp "${hook}.aidevops-current.XXXXXX") || return 1
 	if ! printf '%s\n%s\n' "$fingerprint" "$digest" >"$staged" ||
 		! mv -f "$staged" "${hook}.aidevops-current"; then
@@ -76,6 +79,26 @@ try:
 except (OSError, ValueError, KeyError, TypeError, AttributeError):
     sys.exit(1)
 
+def resolve_native_git():
+    env_git = os.environ.get("AIDEVOPS_REAL_GIT_BIN", "")
+    if env_git and os.path.isfile(env_git) and os.access(env_git, os.X_OK):
+        return env_git
+    for directory in os.environ.get("PATH", "").split(os.pathsep):
+        candidate = os.path.join(directory, "git")
+        if not os.path.isfile(candidate) or not os.access(candidate, os.X_OK):
+            continue
+        if (
+            candidate.endswith("/.aidevops/bin/git")
+            or candidate.endswith("/.aidevops/agents/scripts/git")
+            or candidate.endswith("/.agents/scripts/git")
+            or "/.aidevops/runtime-bundles/" in candidate
+        ):
+            continue
+        return candidate
+    return "git"
+
+NATIVE_GIT = resolve_native_git()
+
 def current(entry):
     try:
         repo = entry["path"]
@@ -91,7 +114,7 @@ def current(entry):
             if (repo not in registered or config.get("features", {}).get("code_quality") is not True
                     or config.get("verify", {}).get("enabled") is False):
                 return None
-        result = subprocess.run(["git", "-C", repo, "rev-parse", "--path-format=absolute", "--git-path", "hooks"],
+        result = subprocess.run([NATIVE_GIT, "-C", repo, "rev-parse", "--path-format=absolute", "--git-path", "hooks"],
                                 capture_output=True, text=True, timeout=5, check=True)
         directory = result.stdout.rstrip("\n")
         if not directory.startswith("/") or "\n" in directory:
@@ -103,7 +126,7 @@ def current(entry):
         if not receipt.startswith(fingerprint + "\n"):
             return None
         data = hook.read_bytes()
-        digest = hashlib.sha256(data).hexdigest() + "  " + str(hook)
+        digest = hashlib.sha256(data).hexdigest()
         if marker.encode() in data.splitlines() and receipt == fingerprint + "\n" + digest:
             return repo
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):

@@ -80,6 +80,25 @@ while IFS= read -r line; do printf '%s\n' "$line"; done <"$ROOT/warm.log"
 [[ "$elapsed" -le 10 ]]
 [[ $(grep -c 'current=100$' "$ROOT/warm.log") -eq 5 ]]
 
+# Moving byte-identical installers/hooks to a new versioned runtime-bundle path
+# must preserve receipt cache hits across all 5 guard rollout stages.
+BUNDLE_V2="$ROOT/runtime-bundles/3.99.0-abcdef"
+mkdir -p "$BUNDLE_V2"
+cp -R "$INSTALL_DIR/.agents" "$BUNDLE_V2/.agents"
+bash -euo pipefail -c '
+	INSTALL_DIR="$1"
+	print_info() { printf "%s\n" "$1"; return 0; }
+	print_warning() { printf "WARN: %s\n" "$1" >&2; return 0; }
+	print_error() { printf "ERROR: %s\n" "$1" >&2; return 0; }
+	setup_track_configured() { return 0; }
+	setup_track_skipped() { return 0; }
+	for guard in privacy complexity repo_verify canonical task_id; do
+		source "$INSTALL_DIR/.agents/scripts/setup/_${guard}_guard.sh"
+		"setup_${guard}_guard"
+	done
+' _ "$BUNDLE_V2" >"$ROOT/bundle-v2.log"
+[[ $(grep -c 'current=100$' "$ROOT/bundle-v2.log") -eq 5 ]]
+
 # Fingerprints cover installer, sourced resolver and hook source contents.
 printf '\n# installer revision\n' >>"$INSTALL_DIR/.agents/scripts/install-pre-push-guards.sh"
 setup_privacy_guard >"$ROOT/changed.log"
@@ -121,9 +140,11 @@ setup_repo_verify_guard >"$ROOT/registration.log"
 grep -q 'registered=1 .*current=98$' "$ROOT/registration.log"
 
 # A failed write must never certify a truncated executable as current.
+# Use POSIX 512-byte blocks so append chunks (~600B) trip RLIMIT_FSIZE portably
+# on both Linux and macOS (GNU bash defaults to 1024-byte blocks).
 rm -f "${hook}.aidevops-current"
 if (
-	ulimit -f 1
+	POSIXLY_CORRECT=1 ulimit -f 1
 	cd "$ROOT/repo-0" && bash "$INSTALL_DIR/.agents/scripts/install-pre-push-guards.sh" install --guard privacy >/dev/null 2>&1
 ); then
 	printf 'FAIL: oversized hook write unexpectedly succeeded\n' >&2
