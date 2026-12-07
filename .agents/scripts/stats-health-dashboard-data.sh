@@ -1358,11 +1358,109 @@ _extract_body_counts() {
 }
 
 #######################################
+# Order pulse repo entries by cache staleness (missing/oldest first) so large
+# multi-repo hosts converge across bounded per-cycle batches without stalling.
+#
+# Arguments:
+#   $1 - newline-delimited "slug|path" entries
+#   $2 - cache directory
+#   $3 - freshness interval in seconds
+# Output: "slug|path|stale_flag" lines sorted stalest-first (stale_flag: 1|0)
+#######################################
+_person_stats_order_repos_by_staleness() {
+	local repo_entries="$1"
+	local cache_dir="$2"
+	local interval="$3"
+	[[ -n "$repo_entries" ]] || return 0
+	python3 -c '
+import os, sys, time
+cache_dir, interval = sys.argv[1], int(sys.argv[2])
+now = time.time()
+rows = []
+for raw in sys.stdin:
+    line = raw.rstrip("\r\n")
+    if "|" not in line:
+        continue
+    slug, path = line.split("|", 1)
+    if not slug:
+        continue
+    safe = slug.replace("/", "-")
+    md_path = os.path.join(cache_dir, f"person-stats-cache-{safe}.md")
+    attempt_path = os.path.join(cache_dir, f".person-stats-attempt-{safe}")
+    mtime = 0.0
+    for candidate in (md_path, attempt_path):
+        try:
+            st = os.path.getmtime(candidate)
+            if st > mtime:
+                mtime = st
+        except OSError:
+            pass
+    stale = 1 if (interval <= 0 or mtime == 0.0 or (now - mtime) >= interval) else 0
+    rows.append((mtime, slug, path, stale))
+rows.sort(key=lambda item: (item[0], item[1]))
+for _, slug, path, stale in rows:
+    print(f"{slug}|{path}|{stale}")
+' "$cache_dir" "$interval" <<<"$repo_entries" 2>/dev/null ||
+		while IFS='|' read -r _s _p; do
+			[[ -n "$_s" ]] && printf '%s|%s|1\n' "$_s" "$_p"
+		done <<<"$repo_entries"
+	return 0
+}
+
+#######################################
+# Refresh cross-repo person-stats markdown cache from cached per-repo JSON (on
+# multi-repo hosts) or direct collection (on small hosts).
+#
+# Arguments:
+#   $1 - activity_helper path
+#   $2 - repos_json path
+#   $3 - repo_count
+#   $4 - max_per_run
+#   $5 - min_search_budget
+# Returns: 0 if cross-repo cache was written, 1 otherwise
+#######################################
+_refresh_person_stats_cross_repo() {
+	local activity_helper="$1"
+	local repos_json="$2"
+	local repo_count="$3"
+	local max_per_run="$4"
+	local min_search_budget="$5"
+	local partial_exit="$STATS_HEALTH_EX_PARTIAL"
+
+	local search_remaining
+	search_remaining=$(_stats_health_person_stats_search_remaining)
+	local all_repo_paths
+	all_repo_paths=$(jq -r '.initialized_repos[] | select(.maintenance != false and .pulse == true and (.local_only // false) == false) | .path' "$repos_json" 2>/dev/null || echo "")
+	[[ -n "$all_repo_paths" && "$search_remaining" -ge "$min_search_budget" ]] || return 1
+
+	local -a cross_args=()
+	local rp
+	while IFS= read -r rp; do
+		[[ -n "$rp" ]] && cross_args+=("$rp")
+	done <<<"$all_repo_paths"
+	[[ ${#cross_args[@]} -gt 1 ]] || return 1
+
+	local cross_cache_only=0
+	[[ "$repo_count" -gt "$max_per_run" ]] && cross_cache_only=1
+	local cross_md cross_rc=0
+	cross_md=$(PERSON_STATS_JSON_CACHE_DIR="$PERSON_STATS_CACHE_DIR" PERSON_STATS_CACHE_ONLY="$cross_cache_only" timeout_sec "$STATS_HEALTH_PERSON_STATS_TIMEOUT" bash "$activity_helper" cross-repo-person-stats "${cross_args[@]}" --period month --format markdown 2>/dev/null) || cross_rc=$?
+	if [[ -n "$cross_md" && ( "$cross_rc" -eq 0 || "$cross_rc" -eq "$partial_exit" ) ]]; then
+		echo "$cross_md" >"${PERSON_STATS_CACHE_DIR}/person-stats-cache-cross-repo.md"
+		return 0
+	fi
+	if [[ "$cross_rc" -ne 0 ]]; then
+		echo "[stats] Cross-repo person stats cache refresh failed: helper exited ${cross_rc}" >>"$LOGFILE"
+	fi
+	return 1
+}
+
+#######################################
 # Refresh person-stats cache (t1426)
 #
-# Runs at most once per PERSON_STATS_INTERVAL (default 1h).
-# Computes per-repo and cross-repo person-stats, writes markdown
-# to cache files. Health issue updates read from cache.
+# Runs at most once per PERSON_STATS_INTERVAL (default 1h) once all pulse repos
+# converge. On multi-repo hosts (>max_per_run repos), refreshes a bounded batch
+# of the stalest repos per cycle so GitHub Search quotas are never exhausted and
+# cross-repo aggregation reuses cached per-repo JSON payloads.
 #######################################
 _refresh_person_stats_cache() {
 	if [[ -f "$PERSON_STATS_LAST_RUN" ]]; then
@@ -1393,66 +1491,69 @@ _refresh_person_stats_cache() {
 
 	local repo_count=0
 	local search_api_cost_per_contributor=4
+	local max_per_run="${STATS_HEALTH_PERSON_STATS_MAX_REPOS_PER_RUN:-6}"
+	[[ "$max_per_run" =~ ^[1-9][0-9]*$ ]] || max_per_run=6
 	local partial_exit="$STATS_HEALTH_EX_PARTIAL"
 	local refreshed_any=false
+	local processed=0
+	local remaining_stale=false
 	while IFS='|' read -r _slug _path; do
 		[[ -z "$_slug" ]] && continue
 		repo_count=$((repo_count + 1))
 	done <<<"$repo_entries"
+	[[ "$repo_count" -gt 0 ]] || return 0
 
-	local min_budget_needed=$((repo_count * search_api_cost_per_contributor))
-	if [[ "$search_remaining" -lt "$min_budget_needed" ]]; then
-		echo "[stats] Person stats cache refresh skipped: Search API budget ${search_remaining} < estimated cost ${min_budget_needed} (${repo_count} repos × ${search_api_cost_per_contributor} queries/contributor)" >>"$LOGFILE"
+	if [[ "$search_remaining" -lt "$search_api_cost_per_contributor" ]]; then
+		echo "[stats] Person stats cache refresh skipped: Search API budget ${search_remaining} < minimum ${search_api_cost_per_contributor} queries" >>"$LOGFILE"
 		return 0
 	fi
 
-	while IFS='|' read -r slug path; do
+	local ordered_entries
+	ordered_entries=$(_person_stats_order_repos_by_staleness "$repo_entries" "$PERSON_STATS_CACHE_DIR" "$PERSON_STATS_INTERVAL")
+
+	while IFS='|' read -r slug path is_stale; do
 		[[ -z "$slug" ]] && continue
+		if [[ "$repo_count" -gt "$max_per_run" && "$is_stale" != "1" ]]; then
+			continue
+		fi
+		if [[ "$processed" -ge "$max_per_run" ]]; then
+			remaining_stale=true
+			break
+		fi
 
 		search_remaining=$(_stats_health_person_stats_search_remaining)
 		if [[ "$search_remaining" -lt "$search_api_cost_per_contributor" ]]; then
 			echo "[stats] Person stats cache refresh stopped mid-run: Search API budget exhausted (${search_remaining} remaining)" >>"$LOGFILE"
+			remaining_stale=true
 			break
 		fi
 
+		processed=$((processed + 1))
 		local slug_safe="${slug//\//-}"
 		local cache_file="${PERSON_STATS_CACHE_DIR}/person-stats-cache-${slug_safe}.md"
 		local md md_rc
 		md_rc=0
-		md=$(timeout_sec "$STATS_HEALTH_PERSON_STATS_TIMEOUT" bash "$activity_helper" person-stats "$path" --period month --format markdown 2>/dev/null) || md_rc=$?
+		md=$(PERSON_STATS_JSON_CACHE_DIR="$PERSON_STATS_CACHE_DIR" timeout_sec "$STATS_HEALTH_PERSON_STATS_TIMEOUT" bash "$activity_helper" person-stats "$path" --period month --format markdown 2>/dev/null) || md_rc=$?
 		if [[ -n "$md" && ( "$md_rc" -eq 0 || "$md_rc" -eq "$partial_exit" ) ]]; then
 			echo "$md" >"$cache_file"
 			refreshed_any=true
 		elif [[ "$md_rc" -ne 0 ]]; then
 			echo "[stats] Person stats cache refresh failed for ${slug}: helper exited ${md_rc}" >>"$LOGFILE"
+			touch "${PERSON_STATS_CACHE_DIR}/.person-stats-attempt-${slug_safe}" 2>/dev/null || true
 		fi
-	done <<<"$repo_entries"
+	done <<<"$ordered_entries"
 
-	# Cross-repo person-stats
-	search_remaining=$(_stats_health_person_stats_search_remaining)
-	local all_repo_paths
-	all_repo_paths=$(jq -r '.initialized_repos[] | select(.maintenance != false and .pulse == true and (.local_only // false) == false) | .path' "$repos_json" 2>/dev/null || echo "")
-	if [[ -n "$all_repo_paths" && "$search_remaining" -ge "$search_api_cost_per_contributor" ]]; then
-		local -a cross_args=()
-		while IFS= read -r rp; do
-			[[ -n "$rp" ]] && cross_args+=("$rp")
-		done <<<"$all_repo_paths"
-		if [[ ${#cross_args[@]} -gt 1 ]]; then
-			local cross_md cross_rc
-			cross_rc=0
-			cross_md=$(timeout_sec "$STATS_HEALTH_PERSON_STATS_TIMEOUT" bash "$activity_helper" cross-repo-person-stats "${cross_args[@]}" --period month --format markdown 2>/dev/null) || cross_rc=$?
-			if [[ -n "$cross_md" && ( "$cross_rc" -eq 0 || "$cross_rc" -eq "$partial_exit" ) ]]; then
-				echo "$cross_md" >"${PERSON_STATS_CACHE_DIR}/person-stats-cache-cross-repo.md"
-				refreshed_any=true
-			elif [[ "$cross_rc" -ne 0 ]]; then
-				echo "[stats] Cross-repo person stats cache refresh failed: helper exited ${cross_rc}" >>"$LOGFILE"
-			fi
-		fi
+	if _refresh_person_stats_cross_repo "$activity_helper" "$repos_json" "$repo_count" "$max_per_run" "$search_api_cost_per_contributor"; then
+		refreshed_any=true
 	fi
 
-	if [[ "$refreshed_any" == "true" ]]; then
-		date +%s >"$PERSON_STATS_LAST_RUN"
-		echo "[stats] Person stats cache refreshed" >>"$LOGFILE"
+	if [[ "$refreshed_any" == true ]]; then
+		if [[ "$remaining_stale" == true ]]; then
+			echo "[stats] Person stats cache refreshed batch (${processed}/${repo_count} repos; remaining repos queued for next cycle)" >>"$LOGFILE"
+		else
+			date +%s >"$PERSON_STATS_LAST_RUN"
+			echo "[stats] Person stats cache refreshed" >>"$LOGFILE"
+		fi
 	else
 		echo "[stats] Person stats cache refresh produced no successful outputs; last-run marker not updated" >>"$LOGFILE"
 	fi

@@ -294,6 +294,150 @@ GH
 	return 0
 }
 
+test_graphql_person_stats_single_call() {
+	local name="person stats fetches all four counts in one GraphQL request without REST search"
+	local api_log="${TMP_DIR}/gql-api.log"
+	local stderr_file="${TMP_DIR}/gql.stderr"
+	local output
+	: >"$api_log"
+	output=$(
+		# shellcheck source=../contributor-activity-helper-person.sh
+		source "$PERSON_LIB"
+		_person_stats_gh_api() {
+			printf '%s\n' "$1" >>"$api_log"
+			if [[ "$1" == "graphql" ]]; then
+				printf '%s\n' '{"data":{"issuesCreated":{"issueCount":3},"prsCreated":{"issueCount":5},"prsMerged":{"issueCount":4},"commentedOn":{"issueCount":9}}}'
+				return 0
+			fi
+			return 1
+		}
+		_person_stats_query_github "alice" "owner/repo" "2026-01-01" 2>"$stderr_file"
+	)
+	local call_count
+	call_count=$(wc -l <"$api_log" | tr -d ' ')
+	if [[ "$call_count" == "1" && "$output" == *'"issues_created":3,"prs_created":5,"prs_merged":4,"commented_on":9'* ]] && ! grep -q '^PARTIAL=true$' "$stderr_file"; then
+		pass "$name"
+	else
+		fail "$name" "calls=${call_count} output=${output}"
+	fi
+	return 0
+}
+
+test_cross_repo_reuses_fresh_json_cache() {
+	local name="cross-repo collection reuses fresh per-repo JSON cache and respects cache-only mode"
+	local cache_dir="${TMP_DIR}/json-cache"
+	local repo_a="${TMP_DIR}/cached-repo-a"
+	local repo_b="${TMP_DIR}/cached-repo-b"
+	local stderr_file="${TMP_DIR}/json-cache.stderr"
+	local live_calls_file="${TMP_DIR}/json-cache.live"
+	mkdir -p "$cache_dir" "${repo_a}/.git" "${repo_b}/.git"
+	: >"$live_calls_file"
+	cat >"${cache_dir}/person-stats-cache-owner-repo-a.json" <<'JSON'
+{"period":"month","data":[{"login":"alice","issues_created":2,"prs_created":4,"prs_merged":3,"commented_on":6}],"partial":false}
+JSON
+	local output
+	output=$(
+		EX_PARTIAL=75
+		PERSON_STATS_JSON_CACHE_DIR="$cache_dir"
+		PERSON_STATS_CACHE_ONLY=1
+		export PERSON_STATS_JSON_CACHE_DIR PERSON_STATS_CACHE_ONLY
+		# shellcheck source=../contributor-activity-helper-person.sh
+		source "$PERSON_LIB"
+		_person_stats_get_slug() {
+			if [[ "$1" == *repo-a ]]; then
+				printf '%s\n' 'owner/repo-a'
+				return 0
+			elif [[ "$1" == *repo-b ]]; then
+				printf '%s\n' 'owner/repo-b'
+				return 0
+			fi
+			return 1
+		}
+		person_stats() {
+			printf '%s\n' "$1" >>"$live_calls_file"
+			return 1
+		}
+		_cross_repo_person_stats_collect_json month "" "$repo_a" "$repo_b" 2>"$stderr_file"
+	)
+	if [[ ! -s "$live_calls_file" ]] &&
+		printf '%s' "$output" | jq -e '.[0].login == "alice" and .[0].prs_merged == 3' >/dev/null 2>&1 &&
+		grep -q '^PARTIAL=true$' "$stderr_file"; then
+		pass "$name"
+	else
+		fail "$name" "live_calls=$(cat "$live_calls_file") output=${output}"
+	fi
+	return 0
+}
+
+test_dashboard_batches_large_repo_set_within_search_budget() {
+	local name="dashboard batches stalest repos when repo_count exceeds 30/min Search cap"
+	local fake_home="${TMP_DIR}/home-batch"
+	local cache_dir="${TMP_DIR}/cache-batch"
+	local bin_dir="${TMP_DIR}/bin-batch"
+	local calls_log="${TMP_DIR}/batch-calls.log"
+	mkdir -p "${fake_home}/.aidevops/agents/scripts" "$cache_dir" "$bin_dir"
+	: >"$calls_log"
+	cat >"${fake_home}/.aidevops/agents/scripts/contributor-activity-helper.sh" <<FAKE
+#!/usr/bin/env bash
+printf '%s %s cache_only=%s\n' "\$1" "\$2" "\${PERSON_STATS_CACHE_ONLY:-unset}" >>"${calls_log}"
+if [[ "\$1" == "person-stats" ]]; then
+	printf '%s\n' '| Contributor | Issues | PRs | Merged | Commented | % of Total |'
+	exit 0
+fi
+if [[ "\$1" == "cross-repo-person-stats" ]]; then
+	printf '%s\n' '_Across 10 managed repos:_'
+	exit 75
+fi
+exit 1
+FAKE
+	chmod +x "${fake_home}/.aidevops/agents/scripts/contributor-activity-helper.sh"
+	python3 -c '
+import json, os, sys
+tmp = sys.argv[1]
+repos = []
+for i in range(1, 11):
+    p = os.path.join(tmp, f"batch-repo-{i}")
+    os.makedirs(p, exist_ok=True)
+    repos.append({"pulse": True, "local_only": False, "slug": f"owner/repo{i}", "path": p})
+with open(os.path.join(tmp, "repos-batch.json"), "w", encoding="utf-8") as fh:
+    json.dump({"initialized_repos": repos}, fh)
+' "$TMP_DIR"
+	cat >"${bin_dir}/gh" <<'GH'
+#!/usr/bin/env bash
+if [[ "$1" == "api" && "$2" == "rate_limit" ]]; then
+	printf '%s\n' '25'
+	exit 0
+fi
+exit 1
+GH
+	chmod +x "${bin_dir}/gh"
+	(
+		HOME="$fake_home"
+		LOGFILE="${TMP_DIR}/batch.log"
+		REPOS_JSON="${TMP_DIR}/repos-batch.json"
+		PERSON_STATS_INTERVAL=3600
+		PERSON_STATS_LAST_RUN="${TMP_DIR}/batch.last"
+		PERSON_STATS_CACHE_DIR="$cache_dir"
+		STATS_HEALTH_PERSON_STATS_MAX_REPOS_PER_RUN=3
+		define_timeout_sec_mock
+		PATH="${bin_dir}:${PATH}"
+		export HOME LOGFILE REPOS_JSON PERSON_STATS_INTERVAL PERSON_STATS_LAST_RUN PERSON_STATS_CACHE_DIR STATS_HEALTH_PERSON_STATS_MAX_REPOS_PER_RUN PATH
+		# shellcheck source=../stats-health-dashboard-data.sh
+		source "$DASHBOARD_LIB"
+		_refresh_person_stats_cache
+	)
+	local per_repo_calls
+	per_repo_calls=$(grep -c '^person-stats ' "$calls_log" || true)
+	if [[ "$per_repo_calls" == "3" && ! -e "${TMP_DIR}/batch.last" && -s "${cache_dir}/person-stats-cache-cross-repo.md" ]] &&
+		grep -q '^cross-repo-person-stats .*cache_only=1$' "$calls_log" &&
+		grep -q 'refreshed batch (3/10 repos' "${TMP_DIR}/batch.log"; then
+		pass "$name"
+	else
+		fail "$name" "calls=${per_repo_calls} log=$(cat "${TMP_DIR}/batch.log") trace=$(tr '\n' ';' <"$calls_log")"
+	fi
+	return 0
+}
+
 test_person_stats_uses_portable_timeout
 test_person_stats_has_no_direct_timeout
 test_failed_queries_are_partial
@@ -305,6 +449,9 @@ test_dashboard_wraps_person_stats_rate_limit_probes
 test_dashboard_wraps_local_activity_helpers_with_timeout
 test_dashboard_preserves_partial_cache
 test_dashboard_skips_marker_when_all_refreshes_fail
+test_graphql_person_stats_single_call
+test_cross_repo_reuses_fresh_json_cache
+test_dashboard_batches_large_repo_set_within_search_budget
 
 if [[ "$FAIL" -ne 0 ]]; then
 	printf 'FAIL contributor-activity-helper-person (%s failed, %s passed)\n' "$FAIL" "$PASS"

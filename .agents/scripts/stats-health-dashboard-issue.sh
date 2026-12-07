@@ -390,14 +390,14 @@ _strip_persistent_label_before_close() {
 # Arguments: label_results_json keep_number repo_slug runner_role
 _close_health_issue_duplicates() {
 	local label_results="$1" keep_number="$2" repo_slug="$3" runner_role="$4"
+	local dup_count
+	dup_count=$(printf '%s' "$label_results" | jq 'length' 2>/dev/null || echo "0")
+	[[ "${dup_count:-0}" -le 1 ]] && return 0
+
 	if ! _health_issue_number_is_valid "$keep_number"; then
 		echo "[stats] Health issue: refusing duplicate close without a single numeric supersession target: ${keep_number}" >>"${LOGFILE:-/dev/null}"
 		return 0
 	fi
-
-	local dup_count
-	dup_count=$(printf '%s' "$label_results" | jq 'length' 2>/dev/null || echo "0")
-	[[ "${dup_count:-0}" -le 1 ]] && return 0
 
 	local dup_numbers
 	dup_numbers=$(printf '%s' "$label_results" | jq -r '.[1:][].number' 2>/dev/null || echo "")
@@ -422,14 +422,14 @@ _close_health_issue_identity_duplicates() {
 	local repo_slug="$3"
 	local canonical_identity="$4"
 	local runner_user="$5"
+	local dup_count
+	dup_count=$(printf '%s' "$identity_results" | jq 'length' 2>/dev/null || echo "0")
+	[[ "${dup_count:-0}" -le 1 ]] && return 0
+
 	if ! _health_issue_number_is_valid "$keep_number"; then
 		echo "[stats] Health issue: refusing identity duplicate close without a single numeric supersession target: ${keep_number}" >>"${LOGFILE:-/dev/null}"
 		return 0
 	fi
-
-	local dup_count
-	dup_count=$(printf '%s' "$identity_results" | jq 'length' 2>/dev/null || echo "0")
-	[[ "${dup_count:-0}" -le 1 ]] && return 0
 
 	local dup_numbers
 	dup_numbers=$(printf '%s' "$identity_results" | jq -r --arg keep "$keep_number" \
