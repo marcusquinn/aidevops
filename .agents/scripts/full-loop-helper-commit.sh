@@ -544,13 +544,46 @@ _check_ignored_source_references() (
 # Append the linked-issue footer to a single-line commit message so the
 # task-id guard sees linked-issue proof (GH#40969). Leaves messages that already
 # reference the issue in a footer untouched.
-# Args: $1=message $2=issue number $3=1 for non-closing (For), else Resolves
+# In commitlint-configured repos (GH#41880), strips a leading task/issue prefix
+# (t<num>: / GH#<num>:) when followed by a conventional commit header so
+# commit-msg hooks accept the commit while _compose_pr_title keeps the prefix on
+# the PR title and the footer preserves linked-issue traceability.
+# Args: $1=message $2=issue number $3=1 for non-closing (For), else Resolves [$4=repo_root]
 _commit_message_with_issue_footer() {
 	local message="$1"
 	local issue="$2"
 	local non_closing="${3:-0}"
+	local repo_root="${4:-}"
 	local keyword="Resolves"
 	[[ "$non_closing" == "1" ]] && keyword="For"
+
+	local first_line="${message%%$'\n'*}"
+	local prefix_re='^(t[0-9]+|GH#[0-9]+):[[:space:]]+([a-z][a-z0-9-]*(\([^)]+\))?!?:[[:space:]]+.+)$'
+	if [[ "$first_line" =~ $prefix_re ]]; then
+		local stripped_header="${BASH_REMATCH[2]}"
+		if [[ -z "$repo_root" ]]; then
+			repo_root=$(git rev-parse --show-toplevel 2>/dev/null) || repo_root="."
+		fi
+		local has_commitlint=0 cfg=""
+		for cfg in commitlint.config.js commitlint.config.cjs commitlint.config.mjs commitlint.config.ts .commitlintrc .commitlintrc.json .commitlintrc.js .commitlintrc.cjs .commitlintrc.yml .commitlintrc.yaml; do
+			if [[ -f "${repo_root}/${cfg}" ]]; then
+				has_commitlint=1
+				break
+			fi
+		done
+		if [[ "$has_commitlint" -eq 0 && -f "${repo_root}/package.json" ]] &&
+			grep -q '"commitlint"' "${repo_root}/package.json" 2>/dev/null; then
+			has_commitlint=1
+		fi
+		if [[ "$has_commitlint" -eq 1 ]]; then
+			if [[ "$message" == *$'\n'* ]]; then
+				message="${stripped_header}"$'\n'"${message#*$'\n'}"
+			else
+				message="$stripped_header"
+			fi
+		fi
+	fi
+
 	if [[ ! "$issue" =~ ^[1-9][0-9]*$ ]] ||
 		grep -Eiq "^(resolves|closes|fixes|ref|for) #${issue}\$" <<<"$message"; then
 		printf '%s' "$message"
