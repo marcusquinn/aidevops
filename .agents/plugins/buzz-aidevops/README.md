@@ -117,12 +117,18 @@ How a turn runs:
   that it was cancelled. If OpenCode has not ended the turn a minute later (for
   example a stalled model request), the plugin restarts that agent's
   `aidevops buzz acp` process, so later messages still run.
-- Reads (`read`, `grep`, `glob`, `list`) inside repositories registered in
-  `repos.json` run without a prompt, except Git internals and credential
-  files. Every other OpenCode permission prompt is declined, because nobody at
-  the computer can approve it from Buzz and a chat reply is never an approval.
-  The agent then replies with what it was blocked from, so a turn never ends
-  silently. (Buzz's bundled harnesses allow instead.)
+- Reads (`read`, `glob`, `list`) inside repositories registered in `repos.json`
+  run without a prompt, except Git internals and credential files. Projects that
+  store large binary media outside Git can declare up to five owner-owned,
+  non-symlink directories under `buzz_media_roots` on that repository's entry in
+  `~/.config/aidevops/repos.json` (never in `.aidevops.json`). Declared roots
+  and the verified Buzz media download directory allow read-only `read`/`glob`/`list`;
+  filing images into a declared root uses the audited helper
+  `aidevops buzz media-store --source <file> --dest <relpath>` rather than
+  widening general shell writes. Every other OpenCode permission prompt is
+  declined, because nobody at the computer can approve it from Buzz and a chat
+  reply is never an approval. The agent then replies with what it was blocked
+  from, so a turn never ends silently. (Buzz's bundled harnesses allow instead.)
 
 ## Set up a community
 

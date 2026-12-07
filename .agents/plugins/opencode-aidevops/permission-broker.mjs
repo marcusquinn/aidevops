@@ -236,12 +236,13 @@ function onceAllowance(context, request) {
   return null;
 }
 
-// GH#40866 #aidevops:trust-boundary: the only allowance for remote-interactive
-// (Buzz) sessions; see permission-broker-registered-repo.mjs.
+// GH#40866 + GH#41975 #aidevops:trust-boundary: read-only allowances for
+// remote-interactive (Buzz) sessions (registered checkouts + active-project
+// declared buzz_media_roots + verified buzz-agent-media).
 const remoteRepository = createRemoteRepositoryAllowance({
   forbiddenPattern: FORBIDDEN_PATTERN,
   reply: replyPermissionRequest,
-  recordAllow: (context, request) => recordReadOnlyRootAllow(context, request, "remote_repository_read"),
+  recordAllow: (context, request, reason = "remote_repository_read") => recordReadOnlyRootAllow(context, request, reason),
 });
 
 async function handlePermissionEvent(context, input) {
@@ -288,6 +289,8 @@ export function createPermissionBroker({
   home = homedir(),
   dataHome = process.env.XDG_DATA_HOME || "",
   reposFile = "",
+  projectRoot = "",
+  buzzMediaDir = "",
   blockerLogPath = undefined,
 }) {
   const toolCalls = new Map();
@@ -301,6 +304,8 @@ export function createPermissionBroker({
     home,
     dataHome: dataHome || join(home, ".local", "share"),
     reposFile,
+    projectRoot,
+    buzzMediaDir,
     blockerLogPath,
   };
   const isBrokered = () => isHeadless() || isRemoteInteractive();

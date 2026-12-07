@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isReadOnlyRequestWithin, resolveReal } from "./permission-broker-read-only-root.mjs";
+import { isRemoteMediaRead } from "./permission-broker-remote-media.mjs";
 
 // Absolute checkout paths registered in repos.json (`initialized_repos[].path`).
 // An unreadable or malformed file yields no roots, so callers keep the ask.
@@ -50,26 +51,37 @@ function reposFileFor(context) {
   return context.reposFile || process.env.AIDEVOPS_REPOS_JSON || join(context.home, ".config", "aidevops", "repos.json");
 }
 
-// The only allowance for remote-interactive (Buzz) sessions, which nobody at
-// the computer can answer. Every other ask goes to the broker's own handler
-// (`fallback`); for remote sessions the Buzz plugin declines and reports it.
+// Read-only allowances for remote-interactive (Buzz) sessions, which nobody at
+// the computer can answer: registered repositories (GH#40866), plus the active
+// project's repos.json-declared buzz_media_roots and verified buzz-agent-media
+// directory (GH#41975). Every other ask goes to `fallback`, where Buzz declines.
 export function createRemoteRepositoryAllowance({ forbiddenPattern, reply, recordAllow }) {
-  const allowed = (context, request) => !context.isHeadless()
-    && context.isRemoteInteractive()
-    && isRegisteredRepositoryRead(context, request, forbiddenPattern,
-      registeredRepositoryPaths(reposFileFor(context), context.home));
+  const allowReason = (context, request) => {
+    if (context.isHeadless() || !context.isRemoteInteractive()) return "";
+    const reposFile = reposFileFor(context);
+    if (isRegisteredRepositoryRead(context, request, forbiddenPattern,
+      registeredRepositoryPaths(reposFile, context.home))) {
+      return "remote_repository_read";
+    }
+    if (isRemoteMediaRead(context, request, forbiddenPattern, reposFile)) {
+      return "remote_media_read";
+    }
+    return "";
+  };
   return {
     // V1: answer permission.asked before the Buzz plugin's delayed decline.
     async handleEvent(context, input, fallback) {
       const request = input?.event?.type === "permission.asked" ? input.event.properties : null;
-      if (!request || !allowed(context, request)) return fallback(context, input);
-      if (await reply(context.client, request, "once")) recordAllow(context, request);
+      const reason = request ? allowReason(context, request) : "";
+      if (!reason) return fallback(context, input);
+      if (await reply(context.client, request, "once")) recordAllow(context, request, reason);
     },
     // V2: permission/evaluate.
     permissionAsk(context, input, output, fallback) {
-      if (!allowed(context, input)) return fallback(context, input, output);
+      const reason = allowReason(context, input);
+      if (!reason) return fallback(context, input, output);
       output.status = "allow";
-      recordAllow(context, input);
+      recordAllow(context, input, reason);
     },
   };
 }

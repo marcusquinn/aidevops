@@ -128,6 +128,10 @@ def registered_project_root(requested, repos_path):
         timeout=VALIDATION_TIMEOUT_SECONDS,
     )
     if result.returncode != 0 or not result.stdout.strip():
+        detail = (result.stderr or "").strip().splitlines()
+        last_line = detail[-1] if detail else ""
+        if "buzz_media_roots" in last_line:
+            raise RuntimeError(last_line.removeprefix("team-interface-opencode-overlay: ").strip())
         raise RuntimeError("project root is not a registered canonical repository or linked worktree")
     return Path(result.stdout.strip())
 

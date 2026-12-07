@@ -454,7 +454,11 @@ export async function setupAidevopsV2(ctx) {
       greetingEnabled,
     });
     const remoteInteractive = isRemoteInteractiveConversation(conversation);
-    const permissionBroker = createPermissionBroker({ isHeadless, isRemoteInteractive: () => remoteInteractive });
+    const permissionBroker = createPermissionBroker({
+      isHeadless,
+      isRemoteInteractive: () => remoteInteractive,
+      projectRoot: directory,
+    });
     providerAuth = createV2ProviderAuthRuntime();
     // Terminal title status is owned by the V2 TUI entrypoint (v2-plugin/tui.mjs):
     // this service process has no reliable terminal and must not write titles.
