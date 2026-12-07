@@ -656,6 +656,15 @@ _gh_validate_pr_worker_identity() {
 		[[ "$(printf '%s' "$body_text" | grep -o 'aidevops:routine-pr:' | grep -c .)" == 1 ]]; then
 		return 0
 	fi
+	# GH#41769: outside the framework repo the monthly TODO archive handoff has no
+	# same-repo issue, so its one exact marker is the identity. The merge pass
+	# re-verifies the marker id, branch and pure row move (verify-diff).
+	if [[ -z "$issues" ]] &&
+		[[ "$(printf '%s' "$body_text" | grep -o 'aidevops:pulse-todo-archive' | grep -c .)" == 1 ]] &&
+		[[ "$(printf '%s' "$body_text" | grep -oE '<!-- aidevops:pulse-todo-archive id=[0-9a-f]{40} -->' | grep -c .)" == 1 ]] &&
+		[[ "$body_text" != *'aidevops:routine-pr:'* ]]; then
+		return 0
+	fi
 	if [[ -z "$issues" || "$issues" == *$'\n'* || "$issues" == "ambiguous" ]]; then
 		_GH_EDIT_REJECTION_REASON="worker PR body has ambiguous or missing explicit issue identity"
 		# shellcheck disable=SC2016 # Literal Markdown code spans, not commands.
