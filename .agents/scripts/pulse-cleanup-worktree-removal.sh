@@ -130,8 +130,9 @@ _cleanup_launch_trash_reaper() {
 # worktree-reclaim.py scans (its own default). Sets _CLEANUP_RECLAIM_IDLE_MODE
 # (normal | pressure) and _CLEANUP_RECLAIM_IDLE_SIGNAL (why). The operator
 # override AIDEVOPS_RECLAIM_IDLE_MODE=normal|pressure skips the probe; auto (the
-# default) probes. A missing library, base or unreadable capacity keeps the
-# normal windows: an unknown signal never shortens them.
+# default) probes. Any other override value, a missing library, base or
+# unreadable capacity keeps the normal windows: an unknown signal never
+# shortens them.
 _cleanup_reclaim_idle_mode() {
 	local override="${AIDEVOPS_RECLAIM_IDLE_MODE:-auto}"
 	local base="${AIDEVOPS_WORKTREE_BASE_DIR:-${HOME:+${HOME}/Git/_worktrees}}"
@@ -139,9 +140,14 @@ _cleanup_reclaim_idle_mode() {
 	_CLEANUP_RECLAIM_IDLE_MODE="normal"
 	_CLEANUP_RECLAIM_IDLE_SIGNAL="signal-unavailable"
 	case "$override" in
+	auto) ;;
 	normal | pressure)
 		_CLEANUP_RECLAIM_IDLE_MODE="$override"
 		_CLEANUP_RECLAIM_IDLE_SIGNAL="override"
+		return 0
+		;;
+	*)
+		_CLEANUP_RECLAIM_IDLE_SIGNAL="override-invalid"
 		return 0
 		;;
 	esac

@@ -261,7 +261,8 @@ failure as its refusal reason:
   soft policy, or `aidevops_worktree_cleanup_headroom_low` (effective headroom,
   the lower of df and quota). Unmeasured capacity, an unknown mode value or an
   older caller passing none keeps the normal windows; `AIDEVOPS_RECLAIM_IDLE_MODE=normal|pressure`
-  overrides the probe. The owner, lock and nothing-to-lose checks and the
+  overrides the probe (`auto`, the default, probes; any other value keeps the
+  normal windows with `idle_signal=override-invalid`). The owner, lock and nothing-to-lose checks and the
   30-day `aged-idle` window never change. The `Finished-worktree reclaim:` log
   line ends with `idle_mode=`, `idle_signal=` (the probe reason, or `override`)
   and `idle_windows=`.
