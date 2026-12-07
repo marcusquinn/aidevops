@@ -23,7 +23,7 @@ from _team_interface_buzz_runtime_install import (
     install_payload,
 )
 from _team_interface_buzz_default_project import aidevops_project_root
-from _team_interface_buzz_media_policy import project_root_validation_error
+from _team_interface_buzz_media_io import project_root_validation_error
 from _team_interface_buzz_runtime_io import RuntimeError, atomic_write, canonical_payload
 from _team_interface_buzz_runtime_prepare import prepare_desktop_runtime, prepare_runtime
 from _team_interface_buzz_runtime_prune import (

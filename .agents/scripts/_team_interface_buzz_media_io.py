@@ -1,4 +1,4 @@
-"""TOCTOU-resistant dir_fd copy and private audit-log helpers for Buzz media-store (GH#41975)."""
+"""TOCTOU-resistant dir_fd copy, OS temp lookup, and private audit-log helpers (GH#41975)."""
 
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
@@ -9,11 +9,57 @@ import os
 from pathlib import Path
 import secrets
 import stat
+import subprocess
+import sys
 
-from _team_interface_buzz_media_policy import MediaStoreError, NOFOLLOW_FLAG, has_symlink_component
+from _team_interface_buzz_media_policy import (
+    MediaStoreError,
+    NOFOLLOW_FLAG,
+    has_symlink_component,
+    require_owned_safe_dir,
+)
 
 
+BUZZ_MEDIA_DIRNAME = "buzz-agent-media"
 DIR_OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | NOFOLLOW_FLAG
+
+
+def project_root_validation_error(stderr_text):
+    """Preserve explicit buzz_media_roots validation errors while keeping default failure text."""
+    lines = (stderr_text or "").strip().splitlines()
+    last_line = lines[-1] if lines else ""
+    if "buzz_media_roots" in last_line:
+        return last_line.removeprefix("team-interface-opencode-overlay: ").strip()
+    return "project root is not a registered canonical repository or linked worktree"
+
+
+def normalize_known_os_temp_prefix(path_obj):
+    """Rewrite only macOS OS root temp symlinks (/var -> /private/var, /tmp -> /private/tmp)."""
+    raw_str = str(path_obj)
+    for link_root, real_root in (("/var", "/private/var"), ("/tmp", "/private/tmp")):
+        if raw_str != link_root and not raw_str.startswith(f"{link_root}/"):
+            continue
+        link_path = Path(link_root)
+        try:
+            if link_path.is_symlink() and str(link_path.resolve(strict=True)) == real_root:
+                return Path(f"{real_root}{raw_str[len(link_root):]}")
+        except OSError:
+            return path_obj
+    return path_obj
+
+
+def resolve_buzz_media_dir():
+    """Resolve and verify the kernel-anchored OS-temp Buzz attachment staging directory."""
+    temp_root = normalize_known_os_temp_prefix(Path("/tmp"))
+    if sys.platform == "darwin":
+        try:
+            raw = subprocess.check_output(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], text=True, timeout=5).strip()
+            if raw:
+                temp_root = normalize_known_os_temp_prefix(Path(raw))
+        except (OSError, subprocess.SubprocessError):
+            pass
+    candidate = temp_root / BUZZ_MEDIA_DIRNAME
+    return require_owned_safe_dir(candidate, "Buzz media directory") if candidate.exists() else None
 
 
 def _open_dir_chain(root_dir, segments, mode):
@@ -41,10 +87,8 @@ def _stream_fd_with_sha256(source_file, out_handle, max_bytes):
     total_bytes = 0
     with os.fdopen(in_fd, "rb") as in_handle:
         meta = os.fstat(in_handle.fileno())
-        if not stat.S_ISREG(meta.st_mode):
-            raise MediaStoreError("source path must be a regular file")
-        if meta.st_size > max_bytes:
-            raise MediaStoreError("source file exceeds 256 MiB safety limit")
+        if not stat.S_ISREG(meta.st_mode) or meta.st_size > max_bytes:
+            raise MediaStoreError("source path must be a regular file within 256 MiB")
         for chunk in iter(lambda: in_handle.read(65536), b""):
             total_bytes += len(chunk)
             if total_bytes > max_bytes:

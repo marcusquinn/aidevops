@@ -497,9 +497,7 @@ export async function setupAidevopsV2(ctx) {
     await register(registrations, ctx.tool.hook("execute.before", async (event) => {
       const input = v1HookInput(event);
       const output = { args: event.input || {} };
-      if (isRestrictedConversation(conversation)) {
-        enforceConversationPathAccess(event.tool, output.args, conversation);
-      }
+      enforceConversationPathAccess(event.tool, output.args, conversation);
       permissionBroker.recordToolCall(input, output);
       await toolExecuteBefore(input, output);
       event.input = output.args;

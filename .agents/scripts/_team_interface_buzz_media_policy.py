@@ -8,13 +8,10 @@ import os
 from pathlib import Path
 import re
 import stat
-import subprocess
-import sys
 
 
 MAX_MEDIA_ROOTS = 5
 MAX_REPOS_BYTES = 1024 * 1024
-BUZZ_MEDIA_DIRNAME = "buzz-agent-media"
 NOFOLLOW_FLAG = getattr(os, "O_NOFOLLOW", 0)
 SENSITIVE_HOME_DIRS = (
     (".aidevops",),
@@ -31,15 +28,6 @@ SENSITIVE_HOME_DIRS = (
 
 class MediaStoreError(ValueError):
     """Raised when a media-store trust-boundary or argument check fails."""
-
-
-def project_root_validation_error(stderr_text):
-    """Preserve explicit buzz_media_roots validation errors while keeping default failure text."""
-    lines = (stderr_text or "").strip().splitlines()
-    last_line = lines[-1] if lines else ""
-    if "buzz_media_roots" in last_line:
-        return last_line.removeprefix("team-interface-opencode-overlay: ").strip()
-    return "project root is not a registered canonical repository or linked worktree"
 
 
 def has_symlink_component(path):
@@ -77,21 +65,6 @@ def expand_absolute(raw_path, home_dir):
     path_obj = Path(expanded)
     if not path_obj.is_absolute() or ".." in path_obj.parts:
         raise MediaStoreError("path must be absolute and must not contain '..'")
-    return path_obj
-
-
-def normalize_known_os_temp_prefix(path_obj):
-    """Rewrite only macOS OS root temp symlinks (/var -> /private/var, /tmp -> /private/tmp)."""
-    raw_str = str(path_obj)
-    for link_root, real_root in (("/var", "/private/var"), ("/tmp", "/private/tmp")):
-        if raw_str != link_root and not raw_str.startswith(f"{link_root}/"):
-            continue
-        link_path = Path(link_root)
-        try:
-            if link_path.is_symlink() and str(link_path.resolve(strict=True)) == real_root:
-                return Path(f"{real_root}{raw_str[len(link_root):]}")
-        except OSError:
-            return path_obj
     return path_obj
 
 
@@ -161,34 +134,31 @@ def load_repos_config(repos_path):
     return entries
 
 
-def _has_git_ancestor(canonical):
-    """Return True if canonical or any ancestor directory contains a .git marker."""
-    return any((parent / ".git").exists() for parent in (canonical, *canonical.parents))
-
-
 def validate_media_root(raw_root, home_dir, registered_roots):
     """Validate one repos.json buzz_media_roots entry (#aidevops:trust-boundary)."""
     real_home = home_dir.resolve()
-    expanded = expand_absolute(raw_root, real_home)
-    canonical = require_owned_safe_dir(expanded, "buzz_media_roots directory")
+    canonical = require_owned_safe_dir(expand_absolute(raw_root, real_home), "buzz_media_roots directory")
     if canonical == Path(canonical.anchor) or canonical == real_home or is_path_within(canonical, real_home):
         raise MediaStoreError("buzz_media_roots directory must not be /, $HOME, or an ancestor of $HOME")
-    if ".git" in canonical.parts or _has_git_ancestor(canonical):
+    if ".git" in canonical.parts or any((parent / ".git").exists() for parent in (canonical, *canonical.parents)):
         raise MediaStoreError("buzz_media_roots directory must not live inside a Git repository")
-    sensitive_roots = [real_home.joinpath(*parts) for parts in SENSITIVE_HOME_DIRS]
-    sensitive_roots.append(real_home / "Git" / "_worktrees")
-    blocked_roots = [*sensitive_roots, *registered_roots]
+    blocked_roots = [
+        *(real_home.joinpath(*parts) for parts in SENSITIVE_HOME_DIRS),
+        real_home / "Git" / "_worktrees",
+        *registered_roots,
+    ]
     if any(is_path_within(root, canonical) or is_path_within(canonical, root) for root in blocked_roots):
         raise MediaStoreError("buzz_media_roots directory overlaps a sensitive directory or repository")
     return canonical
 
 
-def scan_registered_repos(entries, active_repo, home_dir):
-    """Collect canonical registered repository roots and locate the first matching project entry."""
+def resolve_project_media_roots(project_path, repos_path, home_dir):
+    """Return validated buzz_media_roots declared for project_path in repos.json."""
+    active_repo = canonical_repo_root(project_path)
     real_home = home_dir.resolve()
     registered_roots = []
     matched_entry = None
-    for entry in entries:
+    for entry in load_repos_config(repos_path):
         raw_entry_path = entry.get("path") if isinstance(entry, dict) else None
         if not isinstance(raw_entry_path, str) or not raw_entry_path.strip():
             continue
@@ -199,37 +169,9 @@ def scan_registered_repos(entries, active_repo, home_dir):
         registered_roots.append(resolved_entry)
         if matched_entry is None and resolved_entry == active_repo:
             matched_entry = entry
-    return matched_entry, registered_roots
-
-
-def resolve_project_media_roots(project_path, repos_path, home_dir):
-    """Return validated buzz_media_roots declared for project_path in repos.json."""
-    active_repo = canonical_repo_root(project_path)
-    entries = load_repos_config(repos_path)
-    matched_entry, registered_roots = scan_registered_repos(entries, active_repo, home_dir)
     if matched_entry is None:
         raise MediaStoreError("active project is not registered in repos.json")
     declared = matched_entry.get("buzz_media_roots")
-    if not isinstance(declared, list) or not declared:
-        raise MediaStoreError("no buzz_media_roots declared for this project in repos.json")
-    if len(declared) > MAX_MEDIA_ROOTS:
-        raise MediaStoreError(f"buzz_media_roots exceeds limit of {MAX_MEDIA_ROOTS} entries")
+    if not isinstance(declared, list) or not declared or len(declared) > MAX_MEDIA_ROOTS:
+        raise MediaStoreError(f"no buzz_media_roots declared (or exceeds limit of {MAX_MEDIA_ROOTS}) in repos.json")
     return [validate_media_root(item, home_dir, registered_roots) for item in declared]
-
-
-def system_buzz_temp_root():
-    """Return the kernel-verified OS temp root immune to caller TMPDIR spoofing."""
-    if sys.platform == "darwin":
-        try:
-            raw = subprocess.check_output(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], text=True, timeout=5).strip()
-            if raw:
-                return normalize_known_os_temp_prefix(Path(raw))
-        except (OSError, subprocess.SubprocessError):
-            pass
-    return normalize_known_os_temp_prefix(Path("/tmp"))
-
-
-def resolve_buzz_media_dir():
-    """Resolve and verify the OS-temp Buzz attachment staging directory when present."""
-    candidate = system_buzz_temp_root() / BUZZ_MEDIA_DIRNAME
-    return require_owned_safe_dir(candidate, "Buzz media directory") if candidate.exists() else None
