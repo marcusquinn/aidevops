@@ -10,11 +10,20 @@ import stat
 from typing import Any
 from uuid import UUID, uuid5
 
-LOCK_SWEEP_LIMIT = 500
+LOCK_SWEEP_LIMIT = 2000
 
 
 def event_id(generation: str, phase: str) -> str:
     return str(uuid5(UUID(generation), f"retirement-{phase}"))
+
+
+def _terminal_event_ids(generation: str) -> tuple[str, str, str]:
+    uid = UUID(generation)
+    return (
+        str(uuid5(uid, "retirement-retired")),
+        str(uuid5(uid, "retirement-absence-reconciled")),
+        str(uuid5(uid, "legacy-retired")),
+    )
 
 
 def _identity(path: Path) -> list[int]:
@@ -78,13 +87,22 @@ def unlink_free_lock(path: Path) -> bool:
 
 def _is_retired(connection: sqlite3.Connection, generation: str) -> bool:
     try:
+        ids = _terminal_event_ids(generation)
         row = connection.execute(
-            "SELECT 1 FROM events WHERE event_id=?",
-            (event_id(generation, "retired"),),
+            "SELECT 1 FROM events WHERE event_id IN (?,?,?) LIMIT 1", ids,
         ).fetchone()
+        if row is not None:
+            return True
+        try:
+            archived = connection.execute(
+                "SELECT 1 FROM archived_event_ids WHERE event_id IN (?,?,?) LIMIT 1",
+                ids,
+            ).fetchone()
+            return archived is not None
+        except sqlite3.OperationalError:
+            return False
     except Exception:  # unreadable state: never unlink
         return False
-    return row is not None
 
 
 def sweep_retirement_locks(
