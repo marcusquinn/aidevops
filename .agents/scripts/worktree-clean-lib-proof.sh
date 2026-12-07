@@ -169,10 +169,11 @@ _clean_repo_slug() {
 	ssh://git@github.com/*) slug="${remote_url#ssh://git@github.com/}" ;;
 	http://* | https://*)
 		local rest="${remote_url#*://}"
-		local authority="${rest%%/*}"
-		[[ "$rest" == */* ]] || return 1
+		local authority="${rest%%[/?#]*}"
+		local repo_path="${rest#"$authority"}"
+		[[ "$repo_path" == /* ]] || return 1
 		[[ "${authority##*@}" == "github.com" ]] || return 1
-		slug="${rest#*/}"
+		slug="${repo_path#/}"
 		;;
 	*) return 1 ;;
 	esac
