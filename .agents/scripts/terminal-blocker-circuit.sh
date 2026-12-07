@@ -15,6 +15,8 @@ source "${BASH_SOURCE[0]%/*}/terminal-blocker-reopen.sh"
 
 _TBC_OBSERVATION_MARKER='aidevops:terminal-blocker-observation'
 _TBC_CIRCUIT_MARKER='aidevops:terminal-blocker-circuit'
+# GH#41836: public form of a supervisor's renewed external_trigger recheck date.
+_TBC_RENEWAL_MARKER='aidevops:terminal-blocker-renewal'
 _TBC_RETRY_MARKER='terminal-blocker-circuit:retry'
 _TBC_FLEET_MARKER='aidevops:fleet-capability fingerprint='
 _TBC_MISSING_SCOPE='missing_files_scope'

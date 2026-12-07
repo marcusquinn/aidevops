@@ -7,6 +7,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPTS_DIR="${SCRIPT_DIR}/.."
 # shellcheck source=../dependency-event-reconciler.sh
 source "${SCRIPTS_DIR}/dependency-event-reconciler.sh"
+_REAL_HOLD_ACTIVE_DEF=$(declare -f terminal_blocker_observation_hold_active)
 
 # GH#40775: default circuit stubs report "hold definitely inactive" so the
 # fail-closed fetch path is not triggered by unstubbed network calls.
@@ -505,6 +506,28 @@ assert_eq 0 "$(run_reconcile)" "indeterminate circuit revision keeps the hold in
 EDIT_COUNT=0 REREAD_LABELS="status:blocked,needs-dependency" TEST_CIRCUIT_ETP=3
 assert_eq 0 "$(run_reconcile)" "dated external_trigger_pending hold is identified from the observation and keeps the hold"
 # Restore the production definitions replaced by the fixtures above.
+eval "$_etp_saved_defs"
+unset _etp_saved_defs
+# GH#41836: production hold predicate, expired dated observation, unchanged
+# revision, no native blocker: the hold persists (expiry never dispatches).
+_etp_saved_defs=$(declare -f terminal_blocker_observation_hold_active terminal_blocker_fetch_issue terminal_blocker_fetch_trusted_comments)
+# The default stubs above shadow the production predicate; reload it.
+eval "$_REAL_HOLD_ACTIVE_DEF"
+terminal_blocker_fetch_issue() {
+	printf '{"body":"x"}\n'
+	return 0
+}
+terminal_blocker_fetch_trusted_comments() {
+	jq -nc --arg f "$ETP_FP" '[{id:1,author_association:"OWNER",created_at:"2026-11-10T10:00:00Z",body:("<!-- aidevops:terminal-blocker-observation revision=aaaaaaaaaaaaaaaaaaaaaaaa blocker=" + $f + " -->\nRecheck after: 2026-11-11T00:00:00Z")}]'
+	return 0
+}
+terminal_blocker_task_revision() {
+	printf 'aaaaaaaaaaaaaaaaaaaaaaaa\n'
+	return 0
+}
+SEARCH_EXTRA_LABEL="needs-dependency" COMMENTS='[[]]' EVENTS=""
+EDIT_COUNT=0 REREAD_LABELS="status:blocked,needs-dependency"
+assert_eq 0 "$(run_reconcile)" "expired dated external_trigger_pending hold with unchanged revision is not released"
 eval "$_etp_saved_defs"
 unset _etp_saved_defs
 SEARCH_EXTRA_LABEL="" COMMENTS='[[]]' EVENTS=""

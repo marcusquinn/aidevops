@@ -28,11 +28,15 @@ if dates and max(dates) > now:
 
 # Read only authenticated marker comments, not arbitrary issue prose.
 _terminal_blocker_observed_recheck_after() {
-	local comments="$1" observation="" circuit="" retry=""
+	local comments="$1" observation="" circuit="" renewal="" retry=""
 	observation=$(_terminal_blocker_latest_marker "$comments" "$_TBC_OBSERVATION_MARKER revision=") || return 1
 	circuit=$(_terminal_blocker_latest_marker "$comments" "$_TBC_CIRCUIT_MARKER revision=") || return 1
+	# GH#41836: a trusted supervisor renewal is the newest dated evidence when it
+	# postdates the observation; same authority as observations, so it only holds.
+	renewal=$(_terminal_blocker_latest_marker "$comments" "<!-- $_TBC_RENEWAL_MARKER -->") || return 1
 	observation=$(jq -nc --argjson observation "${observation:-null}" --argjson circuit "${circuit:-null}" \
-		"${_TBC_ORDER_JQ}"'[$observation, $circuit] | map(select(. != null))
+		--argjson renewal "${renewal:-null}" \
+		"${_TBC_ORDER_JQ}"'[$observation, $circuit, $renewal] | map(select(. != null))
 		| sort_by(.created_at, (comment_id // 9007199254740992), .body) | last // empty') || return 1
 	[[ -n "$observation" ]] || return 1
 	retry=$(_terminal_blocker_latest_retry_comment "$comments") || retry=""

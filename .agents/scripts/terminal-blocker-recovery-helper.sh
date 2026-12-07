@@ -1213,6 +1213,19 @@ tbr_record() {
 		--argjson now "$(date +%s)" --argjson stamp "$stamp" \
 		'. + {actor:$actor, repo:$repo, issue:$issue, recorded_epoch:$now} + $stamp' \
 		>"${TBR_ROOT}/decisions/${key}.json" || return 1
+	# GH#41836: the decision file is runner-private. Publish the renewed date so
+	# peers see the hold continue once the observation's own date has passed.
+	local renewed_at=""
+	renewed_at=$(jq -r '.recheck_after // empty' <<<"$input") || return 1
+	if [[ -n "$renewed_at" ]]; then
+		if ! printf '<!-- aidevops:terminal-blocker-renewal -->\nRecheck after: %s\n' "$renewed_at" |
+			bash "${_TBR_SCRIPT_DIR}/gh-write-helper.sh" issue comment "$issue" \
+				--repo "$repo" --body-file - >/dev/null; then
+			printf 'record: decision stored but renewal comment failed for %s#%s; retry\n' "$repo" "$issue" >&2
+			return 1
+		fi
+		printf 'blocker-recovery: published renewal repo=%s issue=%s recheck_after=%s\n' "$repo" "$issue" "$renewed_at" >&2
+	fi
 	return 0
 }
 

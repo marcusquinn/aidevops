@@ -59,6 +59,20 @@ variant=$(jq -c '.[1].body += "\nRecheck after: 2026-11-26T12:00:00Z"' <<<"$vari
 [[ "$(_terminal_blocker_observed_recheck_after "$variant")" == 2026-11-26T12:00:00Z ]]
 printf 'PASS date validation, class isolation, final-only evidence and expiry\n'
 
+# GH#41836: expired observation date, then a newer trusted renewal marker.
+renewal=$(jq -nc '{id:3,author_association:"MEMBER",created_at:"2026-11-25T13:00:00Z",body:"<!-- aidevops:terminal-blocker-renewal -->\nRecheck after: 2026-11-30T00:00:00Z"}')
+renewed=$(jq -c --argjson r "$renewal" '. + [$r]' <<<"$comments")
+[[ "$(_terminal_blocker_observed_recheck_after "$renewed")" == 2026-11-30T00:00:00Z ]]
+terminal_blocker_dated_hold_active "$renewed"
+# Renewal is untrusted when authored by an outsider.
+outsider=$(jq -c '.[-1].author_association = "NONE"' <<<"$renewed")
+if terminal_blocker_dated_hold_active "$outsider"; then exit 1; fi
+# Once the renewed date passes, the hold lapses.
+TERMINAL_BLOCKER_NOW_EPOCH=1796000000
+if terminal_blocker_dated_hold_active "$renewed"; then exit 1; fi
+TERMINAL_BLOCKER_NOW_EPOCH=1795608000
+printf 'PASS trusted renewal extends an expired dated hold\n'
+
 TEST_TIMELINE='[{"event":"cross-referenced","source":{"issue":{"number":101,"repository_url":"https://api.github.com/repos/Owner/Repo","pull_request":{}}}},{"event":"cross-referenced","source":{"issue":{"number":102,"repository_url":"https://api.github.com/repos/owner/repo","pull_request":{}}}},{"event":"cross-referenced","source":{"issue":{"number":101,"repository_url":"https://api.github.com/repos/owner/repo","pull_request":{}}}}]'
 TEST_MERGED=true
 TEST_API_FAILURE=none TEST_PR_JSON=""
