@@ -572,6 +572,100 @@ _deploy_one_command() {
 # Gated on the per-runtime `commands` feature flag.
 #
 # Arguments: $1=runtime_id
+# Single-process Python fast-path for deploying source commands (GH#41894).
+# Returns 0 on success (setting _BATCH_COMMAND_COUNT and _BATCH_SKIPPED_COUNT),
+# 1 on deployment error, or 2 when unavailable / bypassed via AIDEVOPS_COMMANDS_FORCE_BASH=1.
+_deploy_source_commands_batch() {
+	local runtime_id="$1"
+	local cmd_dir="$2"
+	local main_src_dir="$3"
+	local skills_src_dir="$4"
+	local helper="${SCRIPT_DIR}/lib/runtime_commands.py"
+	local backup_root="${AIDEVOPS_COMMAND_BACKUP_DIR:-$HOME/.aidevops/.agent-workspace/backups/commands}"
+
+	[[ "${AIDEVOPS_COMMANDS_FORCE_BASH:-0}" == "1" ]] && return 2
+	[[ -f "$helper" ]] && command -v python3 >/dev/null 2>&1 || return 2
+
+	local output="" kind="" msg="" extra=""
+	output=$(_legacy_command_fingerprint_table | python3 "$helper" deploy \
+		"$runtime_id" "$cmd_dir" "$main_src_dir" "$skills_src_dir" \
+		"$_HARDCODED_COMMAND_NAMES" "$backup_root") || return 1
+
+	_BATCH_COMMAND_COUNT=0
+	_BATCH_SKIPPED_COUNT=0
+	while IFS=$'\t' read -r kind msg extra; do
+		case "$kind" in
+		WARN) print_warning "$msg" ;;
+		INFO) print_info "$msg" ;;
+		SUMMARY)
+			_BATCH_COMMAND_COUNT="${msg:-0}"
+			_BATCH_SKIPPED_COUNT="${extra:-0}"
+			;;
+		esac
+	done <<<"$output"
+	return 0
+}
+
+# Pure-Bash fallback when python3 or runtime_commands.py is unavailable.
+# Sets _BATCH_COMMAND_COUNT and _BATCH_SKIPPED_COUNT.
+_deploy_source_commands_bash_fallback() {
+	local runtime_id="$1"
+	local display_name="$2"
+	local cmd_dir="$3"
+	local main_src_dir="$4"
+	local skills_src_dir="$5"
+	local command_count=0
+	local skipped_count=0
+
+	# --- Source 1: .agents/commands/ (main-agent symlinks -- already prefixed) ---
+	if [[ -d "$main_src_dir" ]]; then
+		local cmd_file cmd_name
+		for cmd_file in "$main_src_dir"/*.md; do
+			[[ -e "$cmd_file" ]] || continue
+			cmd_name=$(basename "$cmd_file" .md)
+
+			if ! _deploy_one_command "$runtime_id" "$cmd_file" "$cmd_name" "$cmd_dir"; then
+				if [[ ! -e "$cmd_file" ]]; then
+					print_warning "Skipping main-agent command $cmd_name: source disappeared"
+					skipped_count=$((skipped_count + 1))
+					continue
+				fi
+				print_warning "Failed to deploy main-agent command $cmd_name for $display_name"
+				return 1
+			fi
+			command_count=$((command_count + 1))
+		done
+	fi
+
+	# --- Source 2: .agents/scripts/commands/ (skills + workflows) ---
+	if [[ -d "$skills_src_dir" ]]; then
+		local cmd_file cmd_name deployed_name
+		for cmd_file in "$skills_src_dir"/*.md; do
+			[[ -f "$cmd_file" ]] || continue
+			cmd_name=$(basename "$cmd_file" .md)
+			[[ "$cmd_name" == "SKILL" ]] && continue
+			deployed_name="${_AIDEVOPS_CMD_PREFIX}${cmd_name}"
+
+			if ! _deploy_one_command "$runtime_id" "$cmd_file" "$deployed_name" "$cmd_dir"; then
+				if [[ ! -f "$cmd_file" ]]; then
+					print_warning "Skipping command $cmd_name: source disappeared"
+					skipped_count=$((skipped_count + 1))
+					continue
+				fi
+				print_warning "Failed to deploy command $cmd_name for $display_name"
+				return 1
+			fi
+			command_count=$((command_count + 1))
+			# Bare alias keeps `/full-loop Implement issue #N` working (GH#33484).
+			_deploy_bare_command_alias "$runtime_id" "$cmd_file" "$cmd_name" "$cmd_dir" "$main_src_dir" || return 1
+		done
+	fi
+
+	_BATCH_COMMAND_COUNT="$command_count"
+	_BATCH_SKIPPED_COUNT="$skipped_count"
+	return 0
+}
+
 _generate_commands_for_runtime() {
 	local runtime_id="$1"
 	local display_name
@@ -598,59 +692,23 @@ _generate_commands_for_runtime() {
 
 	local command_count=0
 	local skipped_count=0
+	local main_src_dir="$HOME/.aidevops/agents/commands"
+	local skills_src_dir="$HOME/.aidevops/agents/scripts/commands"
 
 	print_info "Generating $display_name commands..."
 
-	# --- Source 1: .agents/commands/ (main-agent symlinks -- already prefixed) ---
-	local main_src_dir="$HOME/.aidevops/agents/commands"
-	if [[ -d "$main_src_dir" ]]; then
-		local cmd_file cmd_name
-		for cmd_file in "$main_src_dir"/*.md; do
-			[[ -e "$cmd_file" ]] || continue
-			cmd_name=$(basename "$cmd_file" .md)
-
-			# Deploy with name as-is (already carries `aidevops-` prefix).
-			if ! _deploy_one_command "$runtime_id" "$cmd_file" "$cmd_name" "$cmd_dir"; then
-				if [[ ! -e "$cmd_file" ]]; then
-					print_warning "Skipping main-agent command $cmd_name: source disappeared"
-					skipped_count=$((skipped_count + 1))
-					continue
-				fi
-				print_warning "Failed to deploy main-agent command $cmd_name for $display_name"
-				return 1
-			fi
-			command_count=$((command_count + 1))
-		done
-	fi
-
-	# --- Source 2: .agents/scripts/commands/ (skills + workflows) ---
-	# These files are NOT prefixed at the source -- prepend `aidevops-` at deploy.
-	local skills_src_dir="$HOME/.aidevops/agents/scripts/commands"
-	if [[ -d "$skills_src_dir" ]]; then
-		local cmd_file cmd_name deployed_name
-		for cmd_file in "$skills_src_dir"/*.md; do
-			[[ -f "$cmd_file" ]] || continue
-			cmd_name=$(basename "$cmd_file" .md)
-
-			# Skip non-commands
-			[[ "$cmd_name" == "SKILL" ]] && continue
-
-			# Apply namespace prefix.
-			deployed_name="${_AIDEVOPS_CMD_PREFIX}${cmd_name}"
-
-			if ! _deploy_one_command "$runtime_id" "$cmd_file" "$deployed_name" "$cmd_dir"; then
-				if [[ ! -f "$cmd_file" ]]; then
-					print_warning "Skipping command $cmd_name: source disappeared"
-					skipped_count=$((skipped_count + 1))
-					continue
-				fi
-				print_warning "Failed to deploy command $cmd_name for $display_name"
-				return 1
-			fi
-			command_count=$((command_count + 1))
-			# Bare alias keeps `/full-loop Implement issue #N` working (GH#33484).
-			_deploy_bare_command_alias "$runtime_id" "$cmd_file" "$cmd_name" "$cmd_dir" "$main_src_dir" || return 1
-		done
+	local batch_rc=0
+	_deploy_source_commands_batch "$runtime_id" "$cmd_dir" "$main_src_dir" "$skills_src_dir" || batch_rc=$?
+	if [[ "$batch_rc" -eq 0 ]]; then
+		command_count="$_BATCH_COMMAND_COUNT"
+		skipped_count="$_BATCH_SKIPPED_COUNT"
+	elif [[ "$batch_rc" -eq 1 ]]; then
+		print_warning "Failed to deploy commands for $display_name"
+		return 1
+	else
+		_deploy_source_commands_bash_fallback "$runtime_id" "$display_name" "$cmd_dir" "$main_src_dir" "$skills_src_dir" || return 1
+		command_count="$_BATCH_COMMAND_COUNT"
+		skipped_count="$_BATCH_SKIPPED_COUNT"
 	fi
 
 	# Generate hardcoded commands that aren't in scripts/commands/

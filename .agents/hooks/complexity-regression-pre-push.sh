@@ -85,9 +85,10 @@ fi
 # ---------------------------------------------------------------------------
 # Judge the pushed refs, not HEAD. Git passes one line per ref on stdin:
 #   <local_ref> <local_sha> <remote_ref> <remote_sha>
-# Deletions and the task-id counter branch (CAS pushes of .task-counter, no
-# source changes) are skipped. Each remaining distinct tip is checked in turn
-# by re-invoking this hook with COMPLEXITY_GUARD_TIP set.
+# Deletions, the task-id counter branch (CAS pushes of .task-counter, no
+# source changes), and tag/release-tag refs (immutable pointers to commits
+# already guarded on branch push) are skipped. Each remaining distinct tip is
+# checked in turn by re-invoking this hook with COMPLEXITY_GUARD_TIP set.
 # ---------------------------------------------------------------------------
 _ZERO_SHA="0000000000000000000000000000000000000000"
 if [[ -z "${COMPLEXITY_GUARD_TIP:-}" ]]; then
@@ -102,7 +103,21 @@ if [[ -z "${COMPLEXITY_GUARD_TIP:-}" ]]; then
 			[[ "${COMPLEXITY_GUARD_DEBUG:-0}" == "1" ]] && _log INFO "skipping counter ref $_rref"
 			continue
 			;;
+		refs/tags/* | refs/aidevops/release-tags/*)
+			[[ "${COMPLEXITY_GUARD_DEBUG:-0}" == "1" ]] && _log INFO "skipping tag ref $_rref"
+			continue
+			;;
 		esac
+		case "${_lref:-}" in
+		refs/tags/* | refs/aidevops/release-tags/*)
+			[[ "${COMPLEXITY_GUARD_DEBUG:-0}" == "1" ]] && _log INFO "skipping tag ref $_lref"
+			continue
+			;;
+		esac
+		if [[ "$(git cat-file -t "$_lsha" 2>/dev/null || true)" == "tag" ]]; then
+			[[ "${COMPLEXITY_GUARD_DEBUG:-0}" == "1" ]] && _log INFO "skipping annotated tag object $_lsha (${_rref:-})"
+			continue
+		fi
 		# Dedupe by SHA and ref: upstreams belong to branches, so equal SHAs
 		# on different branches may resolve different baselines.
 		case "|${_seen:-}|" in
@@ -116,7 +131,7 @@ if [[ -z "${COMPLEXITY_GUARD_TIP:-}" ]]; then
 	done
 	if [[ "$_stdin_seen" == "1" ]]; then
 		if [[ ${#_tips[@]} -eq 0 ]]; then
-			_log INFO "no source refs pushed (deletion/counter only) — complexity checks skipped"
+			_log INFO "no source refs pushed (deletion/counter/tag only) — complexity checks skipped"
 			exit 0
 		fi
 		if [[ ${#_tips[@]} -gt 1 ]]; then
@@ -191,27 +206,38 @@ fi
 [[ "${COMPLEXITY_GUARD_DEBUG:-0}" == "1" ]] && _log INFO "base SHA: ${BASE_SHA:0:7}"
 
 # ---------------------------------------------------------------------------
-# Fast-path: skip only when no shell, Python or Markdown files changed.
-# Markdown-only pushes still need the file-size ratchet.
+# Fast-path: run only the metrics whose file extensions changed (GH#41892).
+# function-complexity and nesting-depth scan .sh files; file-size scans .md.
 # ---------------------------------------------------------------------------
 _changed_source=$(git diff --name-only "$BASE_SHA" "$TIP_SHA" 2>/dev/null \
-	| grep -E '\.(sh|py|md)$' || true)
+	| grep -E '\.(sh|md)$' || true)
 if [[ -z "$_changed_source" ]]; then
-	_log INFO "no .sh/.py/.md files modified — complexity checks skipped"
+	_log INFO "no .sh/.md files modified — complexity checks skipped"
 	exit 0
 fi
-[[ "${COMPLEXITY_GUARD_DEBUG:-0}" == "1" ]] && _log INFO "source files modified: $(printf '%s\n' "$_changed_source" | wc -l | tr -d ' ') .sh/.py file(s)"
+_padded_changed=$'\n'"${_changed_source}"$'\n'
+METRICS=()
+if [[ "$_padded_changed" == *$'.sh\n'* ]]; then
+	METRICS+=("function-complexity" "nesting-depth")
+fi
+if [[ "$_padded_changed" == *$'.md\n'* ]]; then
+	METRICS+=("file-size")
+fi
+if [[ ${#METRICS[@]} -eq 0 ]]; then
+	_log INFO "no applicable complexity metrics for modified files — complexity checks skipped"
+	exit 0
+fi
+[[ "${COMPLEXITY_GUARD_DEBUG:-0}" == "1" ]] && _log INFO "source files modified: $(printf '%s\n' "$_changed_source" | wc -l | tr -d ' ') file(s); metrics: ${METRICS[*]}"
 
 # ---------------------------------------------------------------------------
 # Run the check for each metric IN PARALLEL. Accumulate exit codes; fail
 # loudly on any regression; fail-open on helper invocation errors (exit 2).
 #
-# Parallelization (t2381): all 3 metric checks run concurrently via background
-# subshells, reducing wall-clock time from ~3min to ~1min (the slowest single
-# check). Results are collected via temp files and processed in order so output
+# Parallelization (t2381): applicable metric checks run concurrently via
+# background subshells, reducing wall-clock time to the slowest single check.
+# Results are collected via temp files and processed in order so output
 # format is identical to the sequential version.
 # ---------------------------------------------------------------------------
-METRICS=("function-complexity" "nesting-depth" "file-size")
 exit_code=0
 
 # Create temp dir for parallel result collection

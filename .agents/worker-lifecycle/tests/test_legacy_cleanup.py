@@ -248,7 +248,8 @@ class LegacyCleanupContract(unittest.TestCase):
             return archive
 
         try:
-            with patch.object(legacy, "_helper", side_effect=block_after_capture):
+            with patch.dict(os.environ, {"AIDEVOPS_LIFECYCLE_BUSY_TIMEOUT_SECONDS": "0.2"}), \
+                    patch.object(legacy, "_helper", side_effect=block_after_capture):
                 result = self.cleanup()
             self.assertEqual(result["retired"], 0, result)
             self.assertTrue(self.target.exists())

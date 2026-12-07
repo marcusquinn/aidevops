@@ -21,6 +21,7 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from canonical_branch_policy import resolve_branch
+from canonical_write_local_only import apply_local_only_guidance
 from canonical_write_policy_paths import (
     GIT_METADATA,
     GIT_WORKSPACE_ROOT_ENV,
@@ -266,26 +267,29 @@ def check_write(cwd: str, file_path: str) -> dict[str, Any]:
     else:
         decision, reason = _non_canonical_decision(facts)
 
-    return {
-        "policy": POLICY_VERSION,
-        "git_workspace_root": facts.workspace_root,
-        "trusted_worktree_root": facts.worktree_root,
-        "decision": decision,
-        "reason": reason,
-        "action": (
-            GIT_METADATA_ACTION
-            if decision == "deny" and facts.git_metadata_target
-            else _write_action(
-                decision,
-                facts.cross_repository_target,
-                facts.symlink_workspace_escape,
-                not facts.context_within_workspace,
-            )
-        ),
-        "canonical_runtime_allow": runtime_allow,
-        "context": asdict(facts.context),
-        "target": asdict(target),
-    }
+    return apply_local_only_guidance(
+        {
+            "policy": POLICY_VERSION,
+            "git_workspace_root": facts.workspace_root,
+            "trusted_worktree_root": facts.worktree_root,
+            "decision": decision,
+            "reason": reason,
+            "action": (
+                GIT_METADATA_ACTION
+                if decision == "deny" and facts.git_metadata_target
+                else _write_action(
+                    decision,
+                    facts.cross_repository_target,
+                    facts.symlink_workspace_escape,
+                    not facts.context_within_workspace,
+                )
+            ),
+            "canonical_runtime_allow": runtime_allow,
+            "context": asdict(facts.context),
+            "target": asdict(target),
+        },
+        target.repo_root if target.classification == "canonical" else "",
+    )
 
 
 def check_session(cwd: str, target_path: str) -> dict[str, Any]:

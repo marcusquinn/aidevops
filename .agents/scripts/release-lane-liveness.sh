@@ -37,6 +37,23 @@ _release_lane_owner_session_capture() {
 	return 0
 }
 
+#aidevops:trust-boundary
+# GH#41597: whoever holds the replaced operation token must also own the
+# executor identity. A reopen that kept the failed attempt's dead executor let
+# own-host recovery observe a live retry as dead and abandon its reservation.
+_release_lane_transfer_executor_identity() {
+	local state_json="$1"
+	local executor=""
+	local owner_session=""
+	executor=$(_release_lane_executor_capture) || executor=null
+	[[ -n "$executor" ]] || executor=null
+	owner_session=$(_release_lane_owner_session_capture) || owner_session=null
+	[[ -n "$owner_session" ]] || owner_session=null
+	jq -c --argjson executor "$executor" --argjson owner_session "$owner_session" \
+		'.executor=$executor | .owner_session=$owner_session' <<<"$state_json"
+	return 0
+}
+
 _release_lane_notices_enabled() {
 	[[ "${AIDEVOPS_RELEASE_NOTICES:-true}" != "false" ]]
 	return $?
@@ -193,7 +210,13 @@ release_lane_liveness_report() {
 			[[ "$(jq -r '.state' <<<"$observation")" == "$_AIDEVOPS_RELEASE_EXECUTOR_DEAD" ]]; then
 			recovery="$reservation_recovery_command"
 			printf 'Dead executor: wait until the configured recovery grace (at least 300 seconds) has elapsed since %s, then run: aidevops release recover-reservation %s\n' \
-				"$(jq -r '.updated_at' <<<"$state_json")" "$source_pr"
+				"$(jq -r '.lease_at // .updated_at' <<<"$state_json")" "$source_pr"
+		elif jq -e '(.prepublication_recovery // null) != null and (.terminal_receipt // null) == null' <<<"$state_json" >/dev/null &&
+			[[ "$(jq -r '.state' <<<"$observation")" == "$_AIDEVOPS_RELEASE_EXECUTOR_DEAD" ]]; then
+			# GH#41597: a reopened failed pre-publication lane has a dead own-host executor.
+			recovery="$reservation_recovery_command"
+			printf 'Reopened failed pre-publication reservation with a dead executor: if a retry cannot resume it, wait at least 300 seconds since %s, then run: aidevops release recover-reservation %s (all remote publication artifacts must be proven absent; the token is rotated)\n' \
+				"$(jq -r '.lease_at // .updated_at' <<<"$state_json")" "$source_pr"
 		else
 			recovery="aidevops release status ${source_pr}"
 			printf 'Inspect the existing release owner; retrying patch or tag-based reconcile cannot resume this reservation.\n'

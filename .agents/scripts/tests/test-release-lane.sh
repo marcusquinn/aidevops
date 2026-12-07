@@ -643,6 +643,11 @@ run_failed_prepublication_reopen_test() (
 		 operation_token:"token-owned",terminal_receipt:null}
 	') || return 1
 	state="$original_state"
+	# GH#41597: a reopen transfers the token, so the executor identity must move
+	# with it; otherwise own-host recovery can observe a live retry as dead.
+	_release_lane_executor_capture() { printf '{"host_id":"local","pid":99,"started_at":"new"}\n'; }
+	original_state=$(jq -c '.executor={host_id:"local",pid:11,started_at:"old"}' <<<"$original_state") || return 1
+	state="$original_state"
 	release_lane_read() {
 		_AIDEVOPS_RELEASE_LANE_JSON="$state"
 		_AIDEVOPS_RELEASE_LANE_HEAD="1111111111111111111111111111111111111111"
@@ -671,6 +676,7 @@ run_failed_prepublication_reopen_test() (
 	"$(jq -r '.prepublication_recovery.failed_source_pr' <<<"$state")" == "99" &&
 	"$(jq -r '.prepublication_recovery.failed_source_merge' <<<"$state")" == "$failed_merge" &&
 	"$(jq -r '.prepublication_recovery.attempted_tag' <<<"$state")" == "$attempted_tag" ]] || return 1
+	[[ "$(jq -c '.executor' <<<"$state")" == '{"host_id":"local","pid":99,"started_at":"new"}' ]] || return 1
 	state="$original_state"
 	write_mode=conflict
 	_AIDEVOPS_RELEASE_LANE_TOKEN=token-owned

@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.346] - 2026-12-07
+
+### Fixed
+
+- clear ShellCheck 0.12 warnings, sweep batch 4 (#41889)
+- clear ShellCheck 0.12 warnings, sweep batch 5 (#41885)
+- clear ShellCheck 0.12 warnings, sweep batch 3 (#41884)
+- add wall-clock timeout and hung-lock guard (GH#41803) (#41823)
+- clear ShellCheck 0.12 warnings, sweep batch 2 (#41876)
+- primary-core write failure no longer escalates to global cooldown (GH#41858) (#41873)
+
 ## [3.39.345] - 2026-12-07
 
 ### Changed
