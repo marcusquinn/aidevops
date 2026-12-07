@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.357] - 2026-12-07
+
+### Fixed
+
+- pre-probe local tier model availability before parallel candidate waves (#42014)
+- unfreeze daily Work with AI stats, single-pass pmset snapshot, and OpenCode usage upper bound (#42008)
+- slow-poll closed watches, settle merged PRs, and back off failed subscriber sends (#42010)
+
 ## [3.39.356] - 2026-12-07
 
 ### Added
