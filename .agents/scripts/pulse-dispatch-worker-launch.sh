@@ -792,6 +792,10 @@ _dlw_spawn_early_exit_monitor() {
 # detection. The worker's own emit (when reached) carries the real
 # status. The signal — that the worker died — is the value here.
 #
+# GH#41772: on systemd the observer must outlive the oneshot pulse cycle, so
+# it runs in its own unit via _dlw_exec_systemd_auxiliary_service, which never
+# inherits the worker's managed-worktree reserve/bind-exec path.
+#
 # Bounded lifetime: the observer self-terminates after
 # DLW_LIFECYCLE_OBSERVER_MAX_SECONDS (default 6h, matches
 # HEADLESS_SANDBOX_TIMEOUT ceiling) so it cannot leak forever if the
@@ -879,9 +883,6 @@ _dlw_spawn_lifecycle_observer() {
 	'
 
 	if _dlw_systemd_user_service_available; then
-		# GH#41772: the observer must outlive the oneshot pulse cycle, so it
-		# needs its own unit. The auxiliary launcher never inherits the
-		# worker's managed-worktree reserve/bind-exec path and logs failures.
 		_dlw_exec_systemd_auxiliary_service "aidevops-worker-observer" "$issue_number" \
 			bash -c "$observer_script" _dlw_observer \
 			"$worker_pid" "$issue_number" "$logfile" \
