@@ -443,6 +443,23 @@ _skip_cleanup_emit() {
 	return 0
 }
 
+# GH#41651: durable hold written by headless-runtime-worker-orphan.sh when a
+# worktree holds unpublished post-terminal commits. Cleanup must never remove
+# it, even with merged-PR proof or an expired owner row.
+_WT_RECOVERY_HOLD_FILE="aidevops-recovery-hold"
+
+_skip_cleanup_for_recovery_hold() {
+	local wt_path="$1"
+	local wt_branch="$2"
+	local git_dir=""
+
+	[[ -d "$wt_path" ]] || return 1
+	git_dir=$(git -C "$wt_path" rev-parse --absolute-git-dir 2>/dev/null || true)
+	[[ -n "$git_dir" && -f "$git_dir/$_WT_RECOVERY_HOLD_FILE" ]] || return 1
+	_skip_cleanup_emit "$wt_branch" "$wt_path" "durable recovery hold: unpublished post-terminal commits" "recovery-hold"
+	return 0
+}
+
 _skip_cleanup_for_current_worktree() {
 	local wt_path="$1"
 	local wt_branch="$2"
@@ -582,6 +599,7 @@ should_skip_cleanup() {
 	local open_pr_list="$4"
 	local force_merged_flag="$5"
 
+	_skip_cleanup_for_recovery_hold "$wt_path" "$wt_branch" && return 0
 	_skip_cleanup_for_current_worktree "$wt_path" "$wt_branch" && return 0
 	_skip_cleanup_for_active_claim "$wt_path" "$wt_branch" && return 0
 	_skip_cleanup_for_owner "$wt_path" "$wt_branch" && return 0

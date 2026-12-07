@@ -40,6 +40,9 @@ _clean_classify_worktree() {
 	_WT_CLEAN_LAST_PRESERVE_BRANCH="$_WT_CLEAN_BOOL_FALSE"
 
 	_clean_skip_persistent_agent_worktree "$wt_path" "$wt_branch" "$default_br" && return 0
+	# GH#41651: durable recovery hold beats every removal route, including the
+	# terminal-PR path below that bypasses should_skip_cleanup.
+	_skip_cleanup_for_recovery_hold "$wt_path" "$wt_branch" && return 0
 
 	if [[ "${_WT_CLEAN_CAPACITY_MODE:-false}" == true ]]; then
 		_clean_classify_capacity_worktree "$wt_path" "$wt_branch" "$default_br" "$merged_prs" "$open_prs" || true

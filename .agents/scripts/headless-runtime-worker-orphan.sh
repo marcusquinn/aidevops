@@ -376,6 +376,50 @@ _hrw_post_terminal_publish() {
 }
 
 #######################################
+# Durable recovery hold (GH#41651). A per-worktree marker under the worktree
+# git dir that worktree cleanup honours regardless of owner-row expiry or
+# merged-PR proof, because the worktree holds commits that exist nowhere else.
+# Name must match _WT_RECOVERY_HOLD_FILE in worktree-clean-lib-skip.sh.
+# Args: $1=work_dir, $2=session_key, $3=branch_name, $4=issue_number
+#######################################
+_hrw_recovery_hold_path() {
+	local work_dir="$1"
+	local git_dir=""
+
+	git_dir=$(git -C "$work_dir" rev-parse --absolute-git-dir 2>/dev/null || true)
+	[[ -n "$git_dir" && -d "$git_dir" ]] || return 1
+	printf '%s/aidevops-recovery-hold\n' "$git_dir"
+	return 0
+}
+
+_hrw_recovery_hold_write() {
+	local work_dir="$1"
+	local session_key="$2"
+	local branch_name="$3"
+	local issue_number="$4"
+	local hold_path=""
+
+	hold_path=$(_hrw_recovery_hold_path "$work_dir") || return 0
+	{
+		printf 'reason=unpublished-post-terminal-commits\n'
+		printf 'issue=%s\n' "$issue_number"
+		printf 'branch=%s\n' "$branch_name"
+		printf 'session=%s\n' "$session_key"
+		printf 'created_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	} >"$hold_path" 2>/dev/null || true
+	return 0
+}
+
+_hrw_recovery_hold_clear() {
+	local work_dir="$1"
+	local hold_path=""
+
+	hold_path=$(_hrw_recovery_hold_path "$work_dir") || return 0
+	rm -f "$hold_path" 2>/dev/null || true
+	return 0
+}
+
+#######################################
 # Mark the worktree stranded (kept through release) and post the ops comment
 # with manual recovery steps. The caller returns _HRW_POST_TERMINAL_STRANDED.
 # Args: $1=session_key, $2=work_dir, $3=branch_name, $4=repo_slug,
@@ -390,6 +434,7 @@ _hrw_post_terminal_strand() {
 	local base_branch="$6"
 
 	_HRW_POST_TERMINAL_STRANDED_DIR="$work_dir"
+	_hrw_recovery_hold_write "$work_dir" "$session_key" "$branch_name" "$issue_number"
 	_hrw_post_terminal_ops_comment "$session_key" "$work_dir" "$branch_name" "$repo_slug" \
 		"$issue_number" "$base_branch"
 	return 0
@@ -454,7 +499,11 @@ _hrw_recover_post_terminal_commits() {
 		print_warning "[lifecycle] post_terminal_recovery_skipped session=${session_key} branch=${branch_name} — commit provenance ambiguous"
 		return 0
 	fi
-	[[ -n "$candidates" ]] || return 0
+	if [[ -z "$candidates" ]]; then
+		# Nothing unpublished remains (e.g. an operator published manually).
+		_hrw_recovery_hold_clear "$work_dir"
+		return 0
+	fi
 	while IFS= read -r candidate; do
 		[[ -n "$candidate" ]] && candidate_list+=("$candidate")
 	done <<<"$candidates"
@@ -470,6 +519,7 @@ _hrw_recover_post_terminal_commits() {
 	if [[ "$push_sha" =~ ^[0-9a-f]{40}$ ]] &&
 		_hrw_post_terminal_publish "$session_key" "$work_dir" "$branch_name" "$repo_slug" \
 			"$issue_number" "$base_branch" "$push_sha"; then
+		_hrw_recovery_hold_clear "$work_dir"
 		print_info "[lifecycle] Post-terminal recovery PR ready for session=${session_key}"
 		return "$_HRW_POST_TERMINAL_RECOVERED"
 	fi
