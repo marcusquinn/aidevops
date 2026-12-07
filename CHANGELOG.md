@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.352] - 2026-12-07
+
+### Fixed
+
+- validate throttle-report requester login (#41963)
+
 ## [3.39.351] - 2026-12-07
 
 ### Changed
