@@ -13,6 +13,7 @@
 #   - _dlw_systemd_snapshot
 #   - _dlw_systemd_wait_stable
 #   - _dlw_systemd_resolve_main_pid
+#   - _dlw_systemd_escape_argv
 #   - _dlw_exec_systemd_user_service
 #   - _dlw_exec_systemd_auxiliary_service
 #   - _dlw_handle_systemd_launch_failure
@@ -497,6 +498,20 @@ _dlw_systemd_resolve_main_pid() {
 	return 1
 }
 
+# systemd expands $VAR and ${VAR} in transient ExecStart arguments, which
+# blanked ${10}/${11} in inline scripts and turned "$$" into "$" (lost PID
+# handoff). "$$" is systemd's literal-dollar escape on every version, unlike
+# --expand-environment=no (systemd 254+) (GH#41772).
+# Args: command and arguments. Sets _DLW_SYSTEMD_ARGV (Bash 3.2: no namerefs).
+_dlw_systemd_escape_argv() {
+	local escaped_dollar='$$' command_arg=""
+	_DLW_SYSTEMD_ARGV=()
+	for command_arg in "$@"; do
+		_DLW_SYSTEMD_ARGV+=("${command_arg//\$/$escaped_dollar}")
+	done
+	return 0
+}
+
 _dlw_exec_systemd_user_service() {
 	local unit_prefix="$1"
 	local worker_log="$2"
@@ -548,19 +563,10 @@ _dlw_exec_systemd_user_service() {
 		_dlw_systemd_child "$@"
 	'
 
-	# systemd expands $VAR and ${VAR} in transient ExecStart arguments, which
-	# blanked ${10}/${11} in inline scripts and turned "$$" into "$" (lost PID
-	# handoff). "$$" is systemd's literal-dollar escape on every version, unlike
-	# --expand-environment=no (systemd 254+) (GH#41772).
-	local escaped_dollar='$$' command_arg=""
-	local -a command_argv=()
-	for command_arg in /usr/bin/env bash -lc "$runner_script" _ "$pid_file" "$worker_log" "$@"; do
-		command_argv+=("${command_arg//\$/$escaped_dollar}")
-	done
-
+	_dlw_systemd_escape_argv /usr/bin/env bash -lc "$runner_script" _ "$pid_file" "$worker_log" "$@"
 	if ! systemd-run --user --unit="$unit_name" "${lifetime_properties[@]}" --quiet \
 		--description="aidevops worker ${issue_number:-unknown}" \
-		"${command_argv[@]}" \
+		"${_DLW_SYSTEMD_ARGV[@]}" \
 		>/dev/null 2>>"$LOGFILE"; then
 		rm -f "$pid_file" 2>/dev/null || true
 		# A failed call can also mean the manager's submission reply was lost.
