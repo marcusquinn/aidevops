@@ -848,6 +848,99 @@ _version_manager_verify_protected_pr_state() {
 	return 0
 }
 
+_version_manager_actions_incident_active() {
+	[[ "${AIDEVOPS_SKIP_GITHUB_ACTIONS_STATUS:-0}" != "1" ]] || return 1
+	local helper="${AIDEVOPS_GH_STATUS_HELPER:-${SCRIPT_DIR}/gh-status-helper.sh}"
+	local status_rc=0
+	[[ -x "$helper" ]] || return 1
+	"$helper" check-actions --json >/dev/null 2>&1 || status_rc=$?
+	[[ "$status_rc" -eq 1 ]]
+	return $?
+}
+
+_version_manager_zero_job_startup_failures() {
+	local repo="$1"
+	local pr_head="$2"
+	local runs_json="" candidates="" run_id="" total="" found=1
+
+	runs_json=$(gh api -X GET "repos/${repo}/actions/runs" \
+		-f head_sha="$pr_head" -f per_page=100 2>/dev/null) || return 1
+	candidates=$(jq -r --arg head "$pr_head" '
+		(.workflow_runs // [])
+		| map(select(.head_sha == $head))
+		| group_by(.workflow_id)
+		| map(max_by(.run_number // 0))
+		| .[]
+		| select(.status == "completed" and .conclusion == "startup_failure")
+		| .id' <<<"$runs_json" 2>/dev/null) || return 1
+	while IFS= read -r run_id; do
+		[[ "$run_id" =~ ^[0-9]+$ ]] || continue
+		total=$(gh api -X GET "repos/${repo}/actions/runs/${run_id}/jobs" \
+			-f per_page=1 --jq '.total_count' 2>/dev/null) || continue
+		[[ "$total" == "0" ]] || continue
+		printf '%s\n' "$run_id"
+		found=0
+	done <<<"$candidates"
+	return "$found"
+}
+
+_version_manager_reopen_protected_pr_once() {
+	local repo="$1"
+	local pr_number="$2"
+	local pr_head="$3"
+	local state_dir="$4"
+	local reopen_guard="${state_dir}/${repo//\//-}-${pr_number}-${pr_head}-reopen"
+
+	mkdir -p "$state_dir" 2>/dev/null || return 1
+	mkdir "$reopen_guard" 2>/dev/null || return 1
+	#aidevops:trust-boundary — PR identity and collaborator ownership were verified by _version_manager_lookup_protected_pr.
+	gh pr close "$pr_number" --repo "$repo" >/dev/null 2>&1 || return 1
+	if gh pr reopen "$pr_number" --repo "$repo" >/dev/null 2>&1 ||
+		gh pr reopen "$pr_number" --repo "$repo" >/dev/null 2>&1; then
+		printf 'PROTECTED_RELEASE_CI_RECOVERY=reopened pr=%s head=%s\n' "$pr_number" "${pr_head:0:12}"
+		return 0
+	fi
+	print_error "Protected release PR #${pr_number} was closed for CI recovery but reopen failed; reopen manually"
+	return 1
+}
+
+_version_manager_recover_protected_pr_startup_failures() {
+	local repo="$1"
+	local pr_number="$2"
+	local pr_head="$3"
+	local mode="$4"
+	local runs="" run_id="" count=0 rerun_ok=0 rerun_failed=0
+	local state_root="${AIDEVOPS_TEMP_DIR:-${HOME:+$HOME/.aidevops/.agent-workspace/tmp}}"
+	local state_dir="${AIDEVOPS_RELEASE_STARTUP_RECOVERY_STATE_DIR:-${state_root:+$state_root/release-startup-failure-recovery}}"
+
+	if _version_manager_actions_incident_active; then
+		printf 'ACTIONS_INCIDENT=active\n'
+		return 0
+	fi
+	runs=$(_version_manager_zero_job_startup_failures "$repo" "$pr_head") || return 0
+	count=$(printf '%s\n' "$runs" | grep -cE '^[0-9]+$' || true)
+	[[ "$count" -gt 0 ]] || return 0
+	printf 'ZERO_JOB_STARTUP_FAILURES=%s\n' "$count"
+	[[ "$mode" == "$_VERSION_MANAGER_MODE_RECONCILE" && -n "$state_dir" ]] || return 0
+	mkdir -p "$state_dir" 2>/dev/null || return 0
+	while IFS= read -r run_id; do
+		[[ "$run_id" =~ ^[0-9]+$ ]] || continue
+		mkdir "${state_dir}/${repo//\//-}-${pr_number}-${pr_head}-${run_id}" 2>/dev/null || continue
+		if gh run rerun "$run_id" --repo "$repo" >/dev/null 2>&1; then
+			rerun_ok=$((rerun_ok + 1))
+		else
+			rerun_failed=$((rerun_failed + 1))
+		fi
+	done <<<"$runs"
+	if [[ "$rerun_ok" -gt 0 ]]; then
+		printf 'PROTECTED_RELEASE_CI_RECOVERY=rerun count=%s pr=%s\n' "$rerun_ok" "$pr_number"
+	fi
+	if [[ "$rerun_failed" -gt 0 ]]; then
+		_version_manager_reopen_protected_pr_once "$repo" "$pr_number" "$pr_head" "$state_dir" || true
+	fi
+	return 0
+}
+
 _version_manager_reconcile_protected_release_tag() {
 	local repo="$1"
 	local tag_name="$2"
@@ -936,6 +1029,8 @@ _version_manager_reconcile_protected_release_tag() {
 			"$_VERSION_MANAGER_LOCAL_TAG_OBJECT" \
 			"$_VERSION_MANAGER_LOCAL_TAG_COMMIT" || return 1
 	fi
+	_version_manager_recover_protected_pr_startup_failures \
+		"$repo" "$_VERSION_MANAGER_PROTECTED_PR_NUMBER" "$pr_head" "$mode"
 	_VERSION_MANAGER_PROTECTED_RELEASE_RESULT="pr-pending"
 	printf 'release:queued pr=%s tag=%s head=%s\n' \
 		"$_VERSION_MANAGER_PROTECTED_PR_NUMBER" "$tag_name" "$pr_head"

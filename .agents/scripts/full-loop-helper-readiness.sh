@@ -548,6 +548,20 @@ _full_loop_enforce_nonrequired_check_gate() {
 	return 1
 }
 
+_full_loop_report_actions_outage_if_active() {
+	local pr_number="$1"
+	[[ "${AIDEVOPS_SKIP_GITHUB_ACTIONS_STATUS:-0}" != "1" ]] || return 0
+	local helper="${AIDEVOPS_GH_STATUS_HELPER:-${_FULL_LOOP_COMMIT_DIR}/gh-status-helper.sh}"
+	local status_json="" status_rc=0 incident_name=""
+	[[ -x "$helper" ]] || return 0
+	status_json=$("$helper" check-actions --json 2>/dev/null) || status_rc=$?
+	if [[ "$status_rc" -eq 1 ]]; then
+		incident_name=$(printf '%s' "$status_json" | jq -r '.incident // "GitHub Actions incident"' 2>/dev/null) || incident_name="GitHub Actions incident"
+		print_warning "ACTIONS_INCIDENT=active: GitHub Status reports an active Actions incident (${incident_name}); deferring PR #${pr_number} checks until recovery"
+	fi
+	return 0
+}
+
 _full_loop_verify_pr_readiness() {
 	local pr_number="$1"
 	local repo="$2"
@@ -607,6 +621,7 @@ _full_loop_verify_pr_readiness() {
 			export FULL_LOOP_PR_CHECK_STATUS
 			_full_loop_persist_pr_check_evidence "$FULL_LOOP_PR_CHECK_STATUS" "$verified_head" "required-checks-pending" || true
 			print_info "PR #${pr_number} required checks are pending at the current head; no repair action is eligible"
+			_full_loop_report_actions_outage_if_active "$pr_number"
 		else
 			FULL_LOOP_PR_CHECK_STATUS="terminal-failure"
 			FULL_LOOP_PR_FAILURE_EVIDENCE=$(printf '%s' "$non_passing" | jq -c --arg pending "$_FULL_LOOP_CHECK_PENDING" '[.[] | select((.bucket // "") != $pending) | {name,state,bucket}]')
