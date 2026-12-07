@@ -980,8 +980,7 @@ jobs:
         sudo -H -u lifecycle-contract env \
           PATH="$PATH" PYTHONDONTWRITEBYTECODE="$PYTHONDONTWRITEBYTECODE" \
           PYTHONPATH="$GITHUB_WORKSPACE/$PYTHONPATH" \
-          python3 -B -m unittest discover \
-          -s "$GITHUB_WORKSPACE/.agents/worker-lifecycle/tests" -v
+          python3 -B "$GITHUB_WORKSPACE/.agents/worker-lifecycle/tests/run_parallel.py"
 
     - name: Git Safety Guard Regression Suite (GH#36433)
       env:
