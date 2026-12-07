@@ -44,6 +44,84 @@ _relay_watch_state_file() {
 	return 0
 }
 
+_relay_watch_backoff_file() {
+	local subscriber="$1"
+	printf '%s/watch/%s/.send-backoff.json\n' "$RELAY_STATE_DIR" "$subscriber"
+	return 0
+}
+
+_relay_watch_backoff_active() {
+	local subscriber="$1"
+	local now="$2"
+	local file until
+	file=$(_relay_watch_backoff_file "$subscriber")
+	[[ -f "$file" ]] || return 1
+	until=$(jq -r '.backoff_until // 0' "$file" 2>/dev/null || printf '0')
+	[[ "$until" =~ ^[0-9]+$ && "$until" -gt "$now" ]]
+}
+
+_relay_watch_backoff_delay() {
+	local failures="$1"
+	local base="${RELAY_WATCH_SEND_BACKOFF_BASE:-300}"
+	local max="${RELAY_WATCH_SEND_BACKOFF_MAX:-3600}"
+	local delay step=1
+	[[ "$base" =~ ^[0-9]+$ ]] || base=300
+	[[ "$max" =~ ^[0-9]+$ ]] || max=3600
+	((max < base)) && max="$base"
+	delay="$base"
+	while [[ "$step" -lt "$failures" && "$delay" -lt "$max" ]]; do
+		if ((delay > max / 2)); then
+			delay="$max"
+			break
+		fi
+		delay=$((delay * 2))
+		step=$((step + 1))
+	done
+	printf '%s\n' "$delay"
+	return 0
+}
+
+_relay_watch_record_send_failure() {
+	local subscriber="$1"
+	local now="$2"
+	local err_file="$3"
+	[[ "$subscriber" =~ ^[A-Za-z0-9_-]{1,128}$ ]] || return 0
+	local file prev_failures=0 failures delay until raw_reason="" reason tmp
+	file=$(_relay_watch_backoff_file "$subscriber")
+	if [[ -f "$file" ]]; then
+		prev_failures=$(jq -r '.failures // 0' "$file" 2>/dev/null || printf '0')
+		[[ "$prev_failures" =~ ^[0-9]+$ ]] || prev_failures=0
+	fi
+	failures=$((prev_failures + 1))
+	delay=$(_relay_watch_backoff_delay "$failures")
+	until=$((now + delay))
+	if [[ -f "$err_file" ]]; then
+		IFS= read -r raw_reason <"$err_file" || true
+	fi
+	reason=$(printf '%s' "$raw_reason" | tr -cd '[:print:]' | cut -c1-120)
+	[[ -n "$reason" ]] || reason="send_failed"
+	mkdir -p "$(dirname "$file")" 2>/dev/null || true
+	tmp="${file}.tmp.$$"
+	if jq -nc --arg subscriber "$subscriber" --argjson failures "$failures" \
+		--argjson failed_at "$now" --argjson backoff_until "$until" \
+		--argjson delay "$delay" --arg reason "$reason" \
+		'{v: 1, subscriber: $subscriber, failures: $failures, failed_at: $failed_at, backoff_until: $backoff_until, delay: $delay, reason: $reason}' \
+		>"$tmp" 2>/dev/null; then
+		mv -f "$tmp" "$file" 2>/dev/null || rm -f "$tmp"
+	else
+		rm -f "$tmp"
+	fi
+	_relay_log "watch notice to ${subscriber} failed (${reason}); backing off ${delay}s (attempt ${failures})"
+	return 0
+}
+
+_relay_watch_clear_send_backoff() {
+	local subscriber="$1"
+	[[ "$subscriber" =~ ^[A-Za-z0-9_-]{1,128}$ ]] || return 0
+	rm -f "$(_relay_watch_backoff_file "$subscriber")" 2>/dev/null || true
+	return 0
+}
+
 _relay_watch_write_state() {
 	local state_json="$1"
 	local subscriber key file tmp
@@ -74,6 +152,9 @@ _relay_watch_prune_state() {
 			jq -e --arg s "$subscriber" --arg k "$key" 'any(.[]; .subscriber == $s and .key == $k)' \
 				"$watches_file" >/dev/null 2>&1 || rm -f "$file"
 		done
+		if ! jq -e --arg s "$subscriber" 'any(.[]; .subscriber == $s)' "$watches_file" >/dev/null 2>&1; then
+			rm -f "${dir}.send-backoff.json" 2>/dev/null || true
+		fi
 		rmdir "$dir" 2>/dev/null || true
 	done
 	return 0
@@ -86,25 +167,33 @@ _relay_watch_due() {
 	local watches_file="$1"
 	local now="$2"
 	local output="$3"
-	local watch subscriber key file state
+	local watch subscriber key file state closed_interval
+	closed_interval="${RELAY_WATCH_CLOSED_INTERVAL:-3600}"
+	[[ "$closed_interval" =~ ^[0-9]+$ ]] || closed_interval=3600
 	: >"$output"
 	while IFS= read -r watch; do
 		[[ -n "$watch" ]] || continue
 		subscriber=$(jq -r '.subscriber' <<<"$watch")
 		key=$(jq -r '.key' <<<"$watch")
 		[[ "$subscriber" =~ ^[A-Za-z0-9_-]{1,128}$ && "$key" =~ ^[a-z0-9_.-]+@[a-z0-9_.-]+@[0-9]+$ ]] || continue
+		if _relay_watch_backoff_active "$subscriber" "$now"; then
+			continue
+		fi
 		file=$(_relay_watch_state_file "$subscriber" "$key")
 		state='null'
 		[[ -f "$file" ]] && state=$(jq -c '.' "$file" 2>/dev/null || printf 'null')
-		jq -c --argjson state "$state" --argjson now "$now" --argjson interval "$RELAY_MIN_INTERVAL" '
+		jq -c --argjson state "$state" --argjson now "$now" --argjson interval "$RELAY_MIN_INTERVAL" \
+			--argjson closed_interval "$closed_interval" '
 			. as $w
 			| (($w.created_ms // 0) / 1000 | floor) as $created
 			| {watch: $w, state: ({
 				v: 1, subscriber: $w.subscriber, key: $w.key, repo: $w.repo, number: $w.number,
 				created: $created, checked: 0, baseline: null,
-				comments_seen: -1, last_comment_id: 0
+				comments_seen: -1, last_comment_id: 0, merged: false
 			} + (if ($state.key // "") == $w.key and ($state.created // -1) == $created then $state else {} end))}
-			| select(.state.gone != true and $now - .state.checked >= $interval)' <<<"$watch" >>"$output" 2>/dev/null || true
+			| select(.state.gone != true and .state.merged != true)
+			| (if (.state.baseline.state // "open") == "closed" then $closed_interval else $interval end) as $due_interval
+			| select($now - .state.checked >= $due_interval)' <<<"$watch" >>"$output" 2>/dev/null || true
 	done < <(jq -c '.[]?' "$watches_file" 2>/dev/null)
 	return 0
 }
@@ -173,12 +262,13 @@ _relay_watch_diff() {
 		] as $parts
 		| (if $pr then " (PR)" else "" end) as $suffix
 		| (if $pr then "pr" else "issue" end) as $kind
+		| (($i.pull_request.merged_at // null) != null) as $merged
 		| ($parts | join("; ")) as $summary
 		| {
 			line: (if ($parts | length) == 0 then ""
 				else "- \($e.watch.repo)#\($e.watch.number)\($suffix): \($summary). Read: gh \($kind) view \($e.watch.number) --repo \($e.watch.repo) --comments"
 				end),
-			state: ($e.state + {checked: $now, baseline: $cur, comments_seen: $count, last_comment_id: $last})
+			state: ($e.state + {checked: $now, baseline: $cur, comments_seen: $count, last_comment_id: $last, merged: $merged})
 		}' "$issue_file"
 	return 0
 }
@@ -268,8 +358,8 @@ _relay_watch_one() {
 	result=$(_relay_watch_diff "$entry" "$issue_file" "$comments" "$count" "$new_last" "$now") || return 0
 	[[ -n "$result" ]] || return 0
 	if [[ "$retry_comments" -eq 1 ]]; then
-		# Keep the previous check time, so the comments read is retried.
-		result=$(jq -c --argjson e "$entry" '.state.checked = $e.state.checked' <<<"$result") || return 0
+		# Keep the previous check time and defer merged-PR settlement until comments are read.
+		result=$(jq -c --argjson e "$entry" '.state.checked = $e.state.checked | .state.merged = false' <<<"$result") || return 0
 	fi
 	line=$(jq -r '.line' <<<"$result")
 	if [[ -z "$line" ]]; then
@@ -286,11 +376,13 @@ _relay_watch_one() {
 _relay_watch_send() {
 	local batch="$1"
 	local work="$2"
-	local subscriber text_file plan_file listed
+	local now="$3"
+	local subscriber text_file plan_file err_file listed
 	subscriber=$(basename "$batch" .jsonl)
 	subscriber="${subscriber#watch-batch-}"
 	text_file="${work}/watch-message-${subscriber}.txt"
 	plan_file="${work}/watch-plan-${subscriber}.json"
+	err_file="${work}/watch-send-err-${subscriber}.txt"
 	jq -s --argjson max "$RELAY_WATCH_PER_MESSAGE" --argjson chars "$RELAY_WATCH_MESSAGE_CHARS" '
 		"Issue watch: changes on items this session watches (from any runner):" as $head
 		| "These are pointers; verify them on GitHub, which stays the record. Stop one with: aidevops sessions watch-issue <owner/repo#N> --off" as $foot
@@ -307,10 +399,11 @@ _relay_watch_send() {
 	listed=$(jq -r '.listed' "$plan_file")
 	[[ "$listed" =~ ^[0-9]+$ ]] || return 0
 	jq -r '.text' "$plan_file" >"$text_file" || return 0
-	if ! _relay_bus send "$subscriber" --sender "$RELAY_SENDER" --text-file "$text_file" >/dev/null 2>&1; then
-		_relay_log "watch notice to ${subscriber} failed; will retry"
+	if ! _relay_bus send "$subscriber" --sender "$RELAY_SENDER" --text-file "$text_file" >/dev/null 2>"$err_file"; then
+		_relay_watch_record_send_failure "$subscriber" "$now" "$err_file"
 		return 0
 	fi
+	_relay_watch_clear_send_backoff "$subscriber"
 	_relay_log "watch notice to ${subscriber}: items=${listed}"
 	local state
 	while IFS= read -r state; do
@@ -350,7 +443,7 @@ _relay_watches() {
 	local batch
 	for batch in "$work"/watch-batch-*.jsonl; do
 		[[ -s "$batch" ]] || continue
-		_relay_watch_send "$batch" "$work" || true
+		_relay_watch_send "$batch" "$work" "$now" || true
 	done
 	return 0
 }
