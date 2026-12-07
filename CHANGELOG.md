@@ -10,6 +10,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.347] - 2026-12-07
+
+### Added
+
+- daily full-repository ShellCheck warning scan and full scope on pin or .shellcheckrc changes (GH#41859) (#41908)
+
+### Changed
+
+- Maintenance: mark t19535 complete (pr:#41891 completed:2026-12-07) (#41879)
+- Refactor: local_only guidance module (GH#41475) (#41891)
+
+### Fixed
+
+- exempt instruction files from session-miner file-path disqualifier (t19557) (#41562)
+- keep the worker PATH on NixOS (#41901)
+- recover own-host failed pre-publication reserved lane and explain retry refusals (GH#41597) (#41785)
+
 ## [3.39.346] - 2026-12-07
 
 ### Fixed
