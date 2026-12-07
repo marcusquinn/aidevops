@@ -340,5 +340,17 @@ if AIDEVOPS_OPENCODE_SESSION_ID="" OPENCODE_SESSION_ID="" AIDEVOPS_SOURCE_CONTEX
 fi
 [[ ! -s "$call_log" ]] || fail "missing-context preflight invoked lifecycle helpers"
 
+# GH#41840: sibling helper scripts resolve via SCRIPT_DIR when not on PATH.
+: >"$call_log"
+(
+	cd "$canonical_root" || exit 1
+	PRE_EDIT_MODE=valid PATH="/usr/bin:/bin" \
+		"${stub_dir}/interactive-start-helper.sh" --issue 41840 --repo owner/repo --task "minimal path fallback" </dev/null
+) || fail "SCRIPT_DIR fallback failed when sibling helpers are absent from PATH"
+assert_log_line "claim cwd=${canonical_root} marker=1 args=claim 41840 owner/repo --implementing --defer-comment"
+assert_log_line "pre-edit cwd=${canonical_root} args=--loop-mode --issue 41840 --task minimal path fallback"
+assert_log_line "claim cwd=${canonical_root} marker=1 args=claim 41840 owner/repo --implementing --worktree ${linked_worktree}"
+assert_log_line "full-loop cwd=${linked_worktree} marker=1 args=start GH#41840 minimal path fallback"
+
 printf 'PASS interactive issue start enters only the verified linked worktree; source preflight remains powerless\n'
 exit 0

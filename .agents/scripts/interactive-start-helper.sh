@@ -8,6 +8,21 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+_interactive_start_helper_cmd() {
+	local name="$1"
+	local resolved=""
+	if resolved=$(command -v "$name" 2>/dev/null) && [[ -n "$resolved" ]]; then
+		printf '%s' "$resolved"
+		return 0
+	fi
+	if [[ -x "${SCRIPT_DIR}/${name}" ]]; then
+		printf '%s' "${SCRIPT_DIR}/${name}"
+		return 0
+	fi
+	printf '%s' "$name"
+	return 0
+}
+
 _usage() {
 	cat <<'EOF'
 Usage: interactive-start-helper.sh --issue N --repo owner/repo --task "description" [--auto-dispatch] [--background] [--replace-pr N --replacement-reason "reason"]
@@ -218,8 +233,10 @@ _interactive_start_prepare_sources() {
 		printf 'ERROR: source preflight requires a live interactive OpenCode context; no approval was issued\n' >&2
 		return 1
 	fi
+	local pre_edit_cmd=""
+	pre_edit_cmd=$(_interactive_start_helper_cmd "pre-edit-check.sh")
 	local pre_edit_output=""
-	pre_edit_output=$(cd "$work_dir" && pre-edit-check.sh --loop-mode --issue "$_INTERACTIVE_START_ISSUE" --task "$_INTERACTIVE_START_TASK" 2>&1) || {
+	pre_edit_output=$(cd "$work_dir" && "$pre_edit_cmd" --loop-mode --issue "$_INTERACTIVE_START_ISSUE" --task "$_INTERACTIVE_START_TASK" 2>&1) || {
 		printf '%s\n' "$pre_edit_output" >&2
 		return 1
 	}
@@ -425,8 +442,12 @@ main() {
 	if [[ -n "$replacement_pr" || -n "$replacement_reason" ]]; then
 		initial_claim_args+=(--replace-pr "$replacement_pr" --replacement-reason "$replacement_reason")
 	fi
+	local session_helper_cmd="" pre_edit_cmd="" full_loop_cmd=""
+	session_helper_cmd=$(_interactive_start_helper_cmd "interactive-session-helper.sh")
+	pre_edit_cmd=$(_interactive_start_helper_cmd "pre-edit-check.sh")
+	full_loop_cmd=$(_interactive_start_helper_cmd "full-loop-helper.sh")
 	local claim_rc=0
-	interactive-session-helper.sh "${initial_claim_args[@]}" || claim_rc=$?
+	"$session_helper_cmd" "${initial_claim_args[@]}" || claim_rc=$?
 	if [[ "$claim_rc" -eq 75 ]]; then
 		printf 'WARNING: claim NOT applied for #%s in %s; a worker may pick it up. Continuing offline; retrying after worktree setup.\n' "$issue" "$repo" >&2
 	elif [[ "$claim_rc" -ne 0 ]]; then
@@ -436,7 +457,7 @@ main() {
 
 	local pre_edit_output=""
 	local pre_edit_rc=0
-	pre_edit_output=$(cd "$work_dir" && pre-edit-check.sh --loop-mode --issue "$issue" --task "$task" 2>&1) || pre_edit_rc=$?
+	pre_edit_output=$(cd "$work_dir" && "$pre_edit_cmd" --loop-mode --issue "$issue" --task "$task" 2>&1) || pre_edit_rc=$?
 	[[ -z "$pre_edit_output" ]] || printf '%s\n' "$pre_edit_output"
 	if [[ "$pre_edit_rc" -ne 0 ]]; then
 		return "$pre_edit_rc"
@@ -449,7 +470,7 @@ main() {
 		refresh_claim_args+=(--replace-pr "$replacement_pr" --replacement-reason "$replacement_reason")
 	fi
 	claim_rc=0
-	interactive-session-helper.sh "${refresh_claim_args[@]}" || claim_rc=$?
+	"$session_helper_cmd" "${refresh_claim_args[@]}" || claim_rc=$?
 	if [[ "$claim_rc" -eq 75 ]]; then
 		printf 'WARNING: claim NOT applied for #%s in %s; a worker may pick it up. Continuing offline. Re-run: interactive-session-helper.sh claim %s %s --implementing --worktree "%s"\n' "$issue" "$repo" "$issue" "$repo" "$worktree_path" >&2
 	elif [[ "$claim_rc" -ne 0 ]]; then
@@ -464,7 +485,7 @@ main() {
 	local full_loop_rc=0
 	(
 		cd "$worktree_path" || exit 1
-		full-loop-helper.sh "${start_args[@]}"
+		"$full_loop_cmd" "${start_args[@]}"
 	) || full_loop_rc=$?
 	if [[ "$full_loop_rc" -ne 0 ]]; then
 		printf 'ERROR: full-loop start failed; recoverable worktree: %s\n' "$worktree_path" >&2
