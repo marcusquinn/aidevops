@@ -5,6 +5,7 @@ import {existsSync, lstatSync, readdirSync, realpathSync} from "node:fs";
 import {isAbsolute, join, relative, resolve, sep} from "node:path";
 
 import {secretPathBlockReason} from "./quality-hooks-secret-read.mjs";
+import {isRestrictedConversation} from "./team-interface-context.mjs";
 
 const CONVERSATION_PATH_TOOLS = new Set(["glob", "grep", "read"]);
 const MAX_SEARCH_ENTRIES = 50_000;
@@ -93,7 +94,7 @@ function validateSearchPattern(tool, args) {
 }
 
 export function enforceConversationPathAccess(toolName, args, conversation) {
-  if (!conversation) return 0;
+  if (!isRestrictedConversation(conversation)) return 0;
   const tool = normalizedToolName(toolName);
   if (!CONVERSATION_PATH_TOOLS.has(tool)) return 0;
 
