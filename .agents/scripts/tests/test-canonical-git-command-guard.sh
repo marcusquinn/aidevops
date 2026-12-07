@@ -991,6 +991,27 @@ else
 	fail "shim -C into canonical from outside (rc=$INIT_SHIM_RC)"
 fi
 
+# GH#41749: npm prefixes every Git call with --no-replace-objects. Its unresolved
+# git-dependency path mirrors into cwd/.git, then runs `init` and `checkout` there.
+mkdir -p "${INIT_ROOT}/npm-neutral"
+assert_allowed "init accepts npm's target-neutral --no-replace-objects flag" "${INIT_ROOT}/npm-neutral" "git --no-replace-objects init"
+assert_blocked_reason "a neutral flag does not open init into canonical" "$INIT_ROOT" "git --no-replace-objects -C '$REPO' init -q nested" "canonical worktree mutation via 'git init'"
+assert_blocked_reason "a global --bare stays unsupported for init" "$INIT_ROOT" "git --bare init -q '${INIT_ROOT}/global-bare'" "only '-C' and '-c' global options are supported"
+NPM_CLONE_TARGET="${INIT_ROOT}/git-clone-npm"
+mkdir -p "$NPM_CLONE_TARGET"
+NPM_CLONE_RC=0
+(
+	cd "$NPM_CLONE_TARGET" &&
+		env PATH="${SHIM_BIN}:${TEST_SYS_PATH}" git --no-replace-objects clone --mirror -q "$REPO" "${NPM_CLONE_TARGET}/.git" &&
+		env PATH="${SHIM_BIN}:${TEST_SYS_PATH}" git --no-replace-objects init -q &&
+		env PATH="${SHIM_BIN}:${TEST_SYS_PATH}" git --no-replace-objects checkout -q "$INITIAL_HEAD"
+) >/dev/null 2>&1 || NPM_CLONE_RC=$?
+if [[ "$NPM_CLONE_RC" -eq 0 && "$(git -C "$NPM_CLONE_TARGET" rev-parse HEAD)" == "$INITIAL_HEAD" ]]; then
+	pass "shim replays npm's mirror-clone, init and checkout in an empty non-repository cwd"
+else
+	fail "shim replays npm's mirror-clone, init and checkout in an empty non-repository cwd (rc=$NPM_CLONE_RC)"
+fi
+
 # GH#41755: a null-device config file only removes configuration; any other
 # config file still refuses, and a canonical destination stays refused.
 shim_env_rc() {

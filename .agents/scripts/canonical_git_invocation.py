@@ -8,6 +8,13 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 GLOBAL_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
+# Global flags that never change which repository, worktree, template or config
+# Git uses (GH#41749): npm prefixes every Git call with --no-replace-objects.
+TARGET_NEUTRAL_GLOBAL_FLAGS = frozenset({
+        "--no-replace-objects", "--no-pager", "-P", "--no-optional-locks",
+        "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs",
+        "--icase-pathspecs", "--no-lazy-fetch", "--no-advice",
+})
 CLONE_VALUE_OPTIONS = {
         "--origin", "-o", "--branch", "-b", "--depth", "--shallow-since",
         "--shallow-exclude", "--reference", "--reference-if-able", "--filter",
@@ -90,6 +97,22 @@ def split_invocation(
             continue
         return prefix, base_cwd, arg, argv[index + 1 :]
     return prefix, base_cwd, "", argv[index:]
+
+
+def without_neutral_flags(prefix: list[str]) -> list[str]:
+    """Drop target-neutral global flags; option values are never inspected as flags."""
+    kept: list[str] = []
+    index = 0
+    while index < len(prefix):
+        option = prefix[index]
+        if option in GLOBAL_VALUE_OPTIONS and index + 1 < len(prefix):
+            kept.extend(prefix[index : index + 2])
+            index += 2
+            continue
+        if option not in TARGET_NEUTRAL_GLOBAL_FLAGS:
+            kept.append(option)
+        index += 1
+    return kept
 
 
 def repository_values(prefix: list[str]) -> list[str]:
