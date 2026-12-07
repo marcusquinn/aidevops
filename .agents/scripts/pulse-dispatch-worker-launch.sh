@@ -739,11 +739,11 @@ _dlw_spawn_early_exit_monitor() {
 	'
 
 	if _dlw_systemd_user_service_available; then
-		_dlw_exec_systemd_user_service "aidevops-worker-monitor" "/dev/null" "$issue_number" \
+		# GH#41772: auxiliary launcher skips the managed-worktree path and logs failures.
+		_dlw_exec_systemd_auxiliary_service "aidevops-worker-monitor" "$issue_number" \
 			bash -c "$monitor_script" _dlw_monitor \
 			"$worker_pid" "$worker_log" "$issue_number" \
-			"$window" "$poll_interval" \
-			>/dev/null 2>&1 && return 0
+			"$window" "$poll_interval" && return 0
 	fi
 
 	if command -v setsid >/dev/null 2>&1; then
@@ -791,6 +791,10 @@ _dlw_spawn_early_exit_monitor() {
 # codes via `waitpid`. We emit `wait_status=unknown` on observer-side
 # detection. The worker's own emit (when reached) carries the real
 # status. The signal — that the worker died — is the value here.
+#
+# GH#41772: on systemd the observer must outlive the oneshot pulse cycle, so
+# it runs in its own unit via _dlw_exec_systemd_auxiliary_service, which never
+# inherits the worker's managed-worktree reserve/bind-exec path.
 #
 # Bounded lifetime: the observer self-terminates after
 # DLW_LIFECYCLE_OBSERVER_MAX_SECONDS (default 6h, matches
@@ -879,12 +883,11 @@ _dlw_spawn_lifecycle_observer() {
 	'
 
 	if _dlw_systemd_user_service_available; then
-		_dlw_exec_systemd_user_service "aidevops-worker-observer" "/dev/null" "$issue_number" \
+		_dlw_exec_systemd_auxiliary_service "aidevops-worker-observer" "$issue_number" \
 			bash -c "$observer_script" _dlw_observer \
 			"$worker_pid" "$issue_number" "$logfile" \
 			"$max_seconds" "$poll_interval" "$refill_configured" "$refill_enabled" \
-			"$refill_helper" "$refill_trigger" "$refill_wrapper" "$attempt_id" \
-			>/dev/null 2>&1 && return 0
+			"$refill_helper" "$refill_trigger" "$refill_wrapper" "$attempt_id" && return 0
 	fi
 
 	if command -v setsid >/dev/null 2>&1; then
