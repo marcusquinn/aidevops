@@ -44,6 +44,50 @@ def archive_failure_code(stderr_text: str) -> str | None:
     return match[1] if match else None
 
 
+_SNAPSHOT_HELPER = "worktree_archive_snapshot.py"
+# The snapshot helper prints "archive-snapshot: git_admin:<class>[:<entry>]".
+# Only the class is reported: the entry and every other stderr byte may name
+# private paths, so this pattern cannot match free text (GH#41931).
+_SNAPSHOT_CODE = re.compile(
+    r"(?m)^archive-snapshot: (git_admin:[a-z_]{1,64})(?::[^\n]*)?$",
+)
+# A tree refused by name for Git state a dead worker left behind is a hold with a
+# reported cause, not an unclassified failure retried forever (GH#41931). The
+# archive producer's `git_admin:<class>` codes and the lifecycle recovery's own
+# lock refusal are named; anything else keeps the existing failure outcome.
+_ABANDONED_STATE_PREFIX = "git_admin:"
+_ABANDONED_STATE_CODES = frozenset({"git-worktree-locked"})
+
+
+def abandoned_state(details: dict) -> bool:
+    """True for a named abandoned-tree refusal that must be reported as a hold."""
+    reason = details.get("reason")
+    if not isinstance(reason, str) or details.get("archive_failure", False):
+        return False
+    return (reason.startswith(_ABANDONED_STATE_PREFIX)
+            or reason in _ABANDONED_STATE_CODES)
+
+
+def failure_result(generation: str, details: dict) -> dict:
+    """Candidate result row for a failure; `_counter` names the pass tally.
+
+    GH#41931: a named abandoned-tree refusal is a hold with a reported cause,
+    never an unclassified retryable failure; anything else keeps the existing
+    failure outcome.
+    """
+    if abandoned_state(details):
+        return {"generation_id": generation, "status": "held",
+                "_counter": "held", **details}
+    return {"generation_id": generation, "status": "unavailable",
+            "_counter": "failed", **details}
+
+
+def snapshot_failure_code(stderr_text: str) -> str | None:
+    """Namespaced Git-administration class from snapshot stderr; never a path."""
+    match = _SNAPSHOT_CODE.search(stderr_text)
+    return match[1] if match else None
+
+
 _GIT_SUBCOMMANDS = frozenset({
     "worktree", "branch", "update-ref", "symbolic-ref", "rev-parse", "status", "fetch",
     "for-each-ref", "merge-base", "rev-list", "config", "checkout", "reset", "clean",
@@ -69,7 +113,7 @@ def _git_subcommand(command: "list | tuple") -> str | None:
 
 
 def _is_snapshot_command(command: "list | tuple") -> bool:
-    return any(isinstance(part, str) and Path(part).name == "worktree_archive_snapshot.py"
+    return any(isinstance(part, str) and Path(part).name == _SNAPSHOT_HELPER
                for part in command[:6])
 
 
@@ -84,6 +128,37 @@ def _snapshot_unknown_entry(stderr_text: str) -> str | None:
     return match[1] if match else None
 
 
+_ARCHIVE_HELPER_SUBCOMMANDS = frozenset({
+    "archive", "verify-local", "verify-local-recorded", "source-matches",
+})
+
+
+def _command_shape(command: "list | tuple") -> "tuple[str, str, str] | None":
+    """(operation, display command, code kind) for a recognised helper, else None."""
+    git_sub = _git_subcommand(command)
+    if git_sub:
+        # GH#38997: name the failing Git subcommand; never its arguments or paths.
+        return git_sub, "git " + git_sub, "git"
+    if _is_snapshot_command(command):
+        # GH#41931: an abandoned tree's named refusal, not a bare
+        # CalledProcessError. Lock states are reported by class only.
+        return "archive-snapshot", "worktree_archive_snapshot.py", "snapshot"
+    if (len(command) >= 3 and isinstance(command[1], str)
+            and Path(command[1]).name == "worktree-archive-helper.sh"
+            and command[2] in _ARCHIVE_HELPER_SUBCOMMANDS):
+        return command[2], "worktree-archive-helper.sh " + command[2], "archive"
+    return None
+
+
+def _failure_code(text: str, kind: str) -> str | None:
+    """Namespaced code from stderr for the snapshot or archive helper kind."""
+    if kind == "snapshot":
+        return archive_failure_code(text) or snapshot_failure_code(text)
+    if kind == "archive":
+        return archive_failure_code(text)
+    return None
+
+
 def command_failure(
     error: "subprocess.CalledProcessError | subprocess.TimeoutExpired",
 ) -> dict:
@@ -96,20 +171,13 @@ def command_failure(
     command = error.cmd
     if not isinstance(command, (list, tuple)) or not command:
         return details
-    git_sub = _git_subcommand(command)
-    if git_sub:
-        # GH#38997: name the failing Git subcommand; never its arguments or paths.
-        details.update(operation=git_sub, command="git " + git_sub)
-    elif _is_snapshot_command(command):
-        details.update(operation="archive-snapshot", command="worktree_archive_snapshot.py")
-    elif (len(command) < 3 or not isinstance(command[1], str)
-            or Path(command[1]).name != "worktree-archive-helper.sh"
-            or command[2] not in {"archive", "verify-local", "verify-local-recorded",
-                                  "source-matches"}):
+    shape = _command_shape(command)
+    if shape is None:
         return details
-    else:
-        details.update(operation=command[2], archive_failure=True,
-                       command="worktree-archive-helper.sh " + command[2])
+    operation, display, kind = shape
+    details.update(operation=operation, command=display)
+    if kind == "archive":
+        details["archive_failure"] = True
     # Only the helper's namespaced validation code and a fixed stderr class are
     # useful here. Drop paths, descriptions and all other stderr (which may
     # contain sensitive Git URLs); free text is never copied.
@@ -117,10 +185,10 @@ def command_failure(
     text = stderr[-8192:]
     if isinstance(text, bytes):
         text = text.decode("utf-8", errors="replace")
-    code = None if git_sub else archive_failure_code(text)
+    code = _failure_code(text, kind)
     if code:
         details["reason"] = code
-    entry = None if git_sub else _snapshot_unknown_entry(text)
+    entry = _snapshot_unknown_entry(text) if kind == "snapshot" else None
     if entry:
         details["reason"] = "git_admin_unknown_entry"
         details["entry"] = entry
