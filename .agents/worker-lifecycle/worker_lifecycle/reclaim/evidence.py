@@ -22,7 +22,7 @@ from .branch import derive
 from .delivered import UNPUSHED, delivered
 from .host import git, locked, metadata_directory, nothing_to_lose, run
 from .owners import OwnerCheck
-from .review import AGED, IDLE_REASONS, aged, aged_owner, idle_shape, unfinished
+from .review import AGED, IDLE_REASONS, NORMAL, aged, aged_owner, idle_shape, unfinished
 
 __all__ = ["derives_references", "evidence", "prefetch", "references", "repository"]
 
@@ -216,8 +216,12 @@ def derives_references(path: Path, slug: str) -> bool:
     return not references(path.name) and not (shape and shape[0].kind is None)
 
 def evidence(path: Path, owner: OwnerCheck | None, cache: dict,
-             *, timeout: int = 60) -> dict:
+             *, timeout: int = 60, idle_mode: str = NORMAL) -> dict:
     """Decide one worktree, reporting the first missing proof as the reason.
+
+    ``idle_mode`` selects the idle-shape windows (``review.Shape.window``):
+    ``review.PRESSURE`` shortens them under disk or quota pressure (GH#41728);
+    every other check below is the same in either mode.
 
     ``finished`` reports that the work is finished and no registered owner is
     alive, independently of whether removal would lose local state. Unpushed
@@ -252,7 +256,8 @@ def evidence(path: Path, owner: OwnerCheck | None, cache: dict,
         query = Query(verdict["repository"], cache, timeout)
         reason, finished = unfinished(
             path, found, query.slug, partial(reference_finished, query=query),
-            partial(attempt_proof, path, query.slug, query.cache, query.timeout))
+            partial(attempt_proof, path, query.slug, query.cache, query.timeout),
+            mode=idle_mode)
     verdict["aged"] = "repository" in verdict and aged(path)
     if verdict["aged"] and (reason is not None or finished in IDLE_REASONS):
         reason, finished = None, AGED.reason
