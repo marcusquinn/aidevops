@@ -1103,7 +1103,7 @@ _sandbox_poll_child() {
 	local poll_child_pid="$2"
 	local poll_snapshot_file="$3"
 	local poll_child_start="${4:-}"
-	local half_secs_remaining=$((poll_timeout * 2))
+	local poll_start=$SECONDS poll_elapsed=0 poll_left=0 poll_step="0.5"
 	local poll_state=""
 
 	while kill -0 "$poll_child_pid" 2>/dev/null; do
@@ -1114,11 +1114,20 @@ _sandbox_poll_child() {
 			return 0
 		fi
 		_sandbox_snapshot_descendants "$poll_child_pid" "$poll_snapshot_file" shared "$poll_child_start"
-		if ((half_secs_remaining <= 0)); then
+		poll_elapsed=$((SECONDS - poll_start))
+		poll_left=$((poll_timeout - poll_elapsed))
+		# SECONDS is integer-truncated: only expire once strictly past the
+		# deadline (never early); timeout<=0 expires immediately.
+		if ((poll_timeout <= 0 || poll_left < 0)); then
 			return 124
 		fi
-		sleep 0.5
-		((half_secs_remaining--)) || true
+		# 0.5s cadence for the first 10s, then 2s (clamped to the deadline).
+		poll_step="0.5"
+		if ((poll_elapsed >= 10)); then
+			poll_step=2
+			((poll_left >= 1 && poll_left < 2)) && poll_step="$poll_left"
+		fi
+		sleep "$poll_step"
 	done
 	return 0
 }
