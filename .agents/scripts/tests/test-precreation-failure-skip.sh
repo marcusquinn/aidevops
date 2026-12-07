@@ -1741,6 +1741,107 @@ else
 	fail "repeated pre-creation failure escalation (GH#41374)"
 fi
 
+test_delivered_tree_retired_on_fresh_creation() (
+	# GH#41730: a clean, delivered same-issue tree skipped by the selector is
+	# retired through the guarded remove before the fresh tree is created. Real
+	# Git state; only classification, GitHub and the guarded removal are stubbed.
+	local sandbox="${TMP}/delivered-retire" repo_slug="owner/repo" issue=41730 rc=0
+	mkdir -p "$sandbox/helpers" "$sandbox/repo" || return 1
+	local SCRIPT_DIR="$sandbox/helpers"
+	local LOGFILE="$sandbox/diagnostic.log" CALLS="$sandbox/calls"
+	export DELIVERED_TEST_CALLS="$CALLS" DELIVERED_TEST_MODE=allow STUB_WT_SUCCESS_PATH="$sandbox/fresh"
+	eval "$(awk '/^_dlw_precreate_worktree\(\) \{/,/^}$/ { print }' "${SCRIPTS_DIR}/pulse-dispatch-worker-launch-worktree.sh")"
+	git() { command -p git "$@"; return $?; }
+	timeout_sec() { local secs="$1"; shift; timeout "$secs" "$@"; return $?; }
+	unset _PULSE_DISPATCH_WORKER_SYSTEMD_LOADED
+	source "${SCRIPTS_DIR}/pulse-dispatch-worker-systemd.sh"
+	_dlw_classify_reuse_candidate() { printf 'legacy\n'; return 0; }
+	_dlw_restore_worktree_deps() { return 0; }
+	local merged_sha=""
+	gh() {
+		case "$*" in
+		*"/commits/"*"/pulls?"*)
+			printf '[[{"merged_at":"2026-12-06T00:00:00Z","body":"Resolves #%s","head":{"sha":"%s","repo":{"full_name":"owner/repo"}},"base":{"repo":{"full_name":"owner/repo"}}}]]\n' "$issue" "$merged_sha" ;;
+		*) printf '[[]]\n' ;;
+		esac
+		return 0
+	}
+	cat >"$SCRIPT_DIR/worktree-helper.sh" <<'DELIVERED_HELPER'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >>"$DELIVERED_TEST_CALLS"
+if [[ "$1" == remove ]]; then
+	case "$DELIVERED_TEST_MODE" in
+	refuse) printf '[worker-lifecycle] retirement-refused status=refused detail=live-owner\n' >&2; exit 1 ;;
+	hang) exec sleep 10 ;;
+	esac
+	command -p git -C "$2" worktree remove "$2" || exit 1
+	printf '{"status":"retired"}\n'
+else
+	mkdir -p "$STUB_WT_SUCCESS_PATH"
+	printf 'Created worktree at %s\n' "$STUB_WT_SUCCESS_PATH"
+fi
+DELIVERED_HELPER
+	chmod +x "$SCRIPT_DIR/worktree-helper.sh"
+	git -C "$sandbox/repo" init -q || return 1
+	local -x GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.invalid
+	git -C "$sandbox/repo" commit -q --allow-empty -m initial || return 1
+	git -C "$sandbox/repo" commit -q --allow-empty -m delivered || return 1
+	merged_sha=$(git -C "$sandbox/repo" rev-parse HEAD) || return 1
+	git -C "$sandbox/repo" checkout -q -b main-base HEAD~1 || return 1
+	local n=0 wt=""
+	_new_delivered_tree() {
+		n=$((n + 1))
+		wt="$sandbox/delivered-$n"
+		git -C "$sandbox/repo" worktree add -q -b "feature/auto-2026120700000${n}-gh${issue}" "$wt" "$merged_sha" || return 1
+		: >"$CALLS"
+		return 0
+	}
+	# Positive: retired first, then the fresh tree is created.
+	_new_delivered_tree || return 1
+	_dlw_precreate_worktree "$issue" "$sandbox/repo" || return 1
+	[[ ! -d "$wt" && "$_DLW_WORKTREE_PATH" == "$sandbox/fresh" ]] || return 1
+	[[ "$(tr '\n' ' ' <"$CALLS")" == 'remove add ' ]] || return 1
+	grep -q "WORKTREE_DELIVERED_RETIRED issue=#${issue} " "$LOGFILE" || return 1
+	# Negative: a guard refusal (live owner, no registry record) keeps the tree,
+	# is logged, and never blocks the new dispatch.
+	_new_delivered_tree || return 1
+	DELIVERED_TEST_MODE=refuse
+	_dlw_precreate_worktree "$issue" "$sandbox/repo" || return 1
+	[[ -d "$wt" && "$_DLW_WORKTREE_PATH" == "$sandbox/fresh" ]] || return 1
+	[[ "$(tr '\n' ' ' <"$CALLS")" == 'remove add ' ]] || return 1
+	grep -q "WORKTREE_DELIVERED_RETIRE_REFUSED issue=#${issue} .*retirement-refused" "$LOGFILE" || return 1
+	git -C "$sandbox/repo" worktree remove --force "$wt" || return 1
+	# Negative: a hanging removal is cut off at the budget; dispatch continues.
+	_new_delivered_tree || return 1
+	DELIVERED_TEST_MODE=hang
+	local start="$SECONDS"
+	AIDEVOPS_DISPATCH_DELIVERED_RETIRE_TIMEOUT=1 _dlw_precreate_worktree "$issue" "$sandbox/repo" || return 1
+	[[ $((SECONDS - start)) -lt 6 && -d "$wt" && "$_DLW_WORKTREE_PATH" == "$sandbox/fresh" ]] || return 1
+	grep -q "WORKTREE_DELIVERED_RETIRE_REFUSED issue=#${issue} .*rc=124" "$LOGFILE" || return 1
+	git -C "$sandbox/repo" worktree remove --force "$wt" || return 1
+	# Negative: dirty or post-merge work is never recorded for retirement.
+	_new_delivered_tree || return 1
+	_DLW_DELIVERED_SKIPPED_TREES=""
+	printf 'work\n' >"$wt/uncommitted.txt"
+	_dlw_reuse_head_delivered "$wt" "feature/auto-20261207000004-gh${issue}" "" "$repo_slug" "$issue" && return 1
+	[[ -z "$_DLW_DELIVERED_SKIPPED_TREES" ]] || return 1
+	rm "$wt/uncommitted.txt"
+	git -C "$wt" commit -q --allow-empty -m "post-merge work" || return 1
+	_dlw_reuse_head_delivered "$wt" "feature/auto-20261207000004-gh${issue}" "" "$repo_slug" "$issue" && return 1
+	[[ -z "$_DLW_DELIVERED_SKIPPED_TREES" ]] || return 1
+	# Idempotent: an already-absent recorded path is skipped without a helper call.
+	: >"$CALLS"
+	_DLW_DELIVERED_SKIPPED_TREES="${sandbox}/gone"$'\t'"feature/gone-gh${issue}"$'\n'
+	_dlw_retire_delivered_skipped_trees "$issue" "$sandbox/repo" || return 1
+	[[ ! -s "$CALLS" ]] || return 1
+	return 0
+)
+if test_delivered_tree_retired_on_fresh_creation; then
+	pass "delivered previous tree is retired before fresh creation; refusal/timeout never block; dirty or post-merge trees are never recorded"
+else
+	fail "delivered previous-attempt tree retirement (GH#41730)"
+fi
+
 # =============================================================================
 # Summary
 # =============================================================================
