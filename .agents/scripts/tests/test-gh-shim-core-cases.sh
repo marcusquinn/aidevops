@@ -38,6 +38,70 @@ else
 fi
 
 # =============================================================================
+# Test 1a: local/auth fast path skips heavy libraries and attempt scratch
+# (GH#41834). Timing phases name every library load and the attempt-state
+# setup, so their absence proves neither ran before native gh.
+# =============================================================================
+echo ""
+echo "Test 1a: local/auth fast path skips transport libraries"
+_fast_path_heavy_phases='phase=(transport_library|instrumentation_source|quota_source|pagination_source|attempt_state) '
+for _fast_path_args in "--version" "version" "--help" "-h" "help issue" "auth status"; do
+	_reset_log
+	read -r -a _fast_path_argv <<<"$_fast_path_args"
+	_fast_path_err=$(AIDEVOPS_GH_SHIM_TIMING=1 "$SHIM_RUN" "${_fast_path_argv[@]}" 2>&1 >/dev/null) || true
+	argv=$(_read_argv)
+	if [[ "$argv" == "$(printf '%s\n' "${_fast_path_argv[@]}")" ]] &&
+		! grep -Eq "$_fast_path_heavy_phases" <<<"$_fast_path_err"; then
+		_pass "gh ${_fast_path_args} exits via the fast path"
+	else
+		_fail "gh ${_fast_path_args} fast path" "argv: $argv timing: $_fast_path_err"
+	fi
+done
+
+# The stub answers `auth token` before logging argv, so check native stdout.
+_fast_path_timing="$TMP/fast-path-auth-token.err"
+_fast_path_out=$(AIDEVOPS_GH_SHIM_TIMING=1 "$SHIM_RUN" auth token 2>"$_fast_path_timing") || true
+if [[ "$_fast_path_out" == "fixture-token" ]] &&
+	! grep -Eq "$_fast_path_heavy_phases" "$_fast_path_timing"; then
+	_pass "gh auth token exits via the fast path with native stdout"
+else
+	_fail "gh auth token fast path" "timing: $(cat "$_fast_path_timing")"
+fi
+rm -f "$_fast_path_timing"
+
+# An ephemeral body never takes the version/help fast path.
+_reset_log
+_fast_path_err=$(AIDEVOPS_GH_SHIM_TIMING=1 AIDEVOPS_GH_EPHEMERAL_BODY_FILE="$TMP/absent-ephemeral-body" \
+	"$SHIM_RUN" --version 2>&1 >/dev/null) || true
+if grep -q 'phase=instrumentation_source ' <<<"$_fast_path_err"; then
+	_pass "ephemeral body keeps --version on the full policy path"
+else
+	_fail "ephemeral body fast-path exclusion" "timing: $_fast_path_err"
+fi
+
+# Plain passthrough loads quota attribution but never REST pagination; api
+# paths still load both before transport.
+_reset_log
+_fast_path_err=$(AIDEVOPS_GH_SHIM_TIMING=1 "$SHIM_RUN" run list --repo owner/repo 2>&1 >/dev/null) || true
+if grep -q 'phase=quota_source ' <<<"$_fast_path_err" &&
+	! grep -q 'phase=pagination_source ' <<<"$_fast_path_err"; then
+	_pass "plain passthrough lazy-loads quota without pagination"
+else
+	_fail "plain passthrough lazy library loading" "timing: $_fast_path_err"
+fi
+_reset_log
+_fast_path_err=$(AIDEVOPS_GH_SHIM_TIMING=1 "$SHIM_RUN" api /user 2>&1 >/dev/null) || true
+argv=$(_read_argv)
+if [[ "$argv" == $'api\n/user' ]] &&
+	grep -q 'phase=quota_source ' <<<"$_fast_path_err" &&
+	grep -q 'phase=pagination_source ' <<<"$_fast_path_err"; then
+	_pass "gh api loads quota and pagination libraries before transport"
+else
+	_fail "gh api library loading" "argv: $argv timing: $_fast_path_err"
+fi
+unset _fast_path_heavy_phases _fast_path_args _fast_path_argv _fast_path_err _fast_path_out _fast_path_timing
+
+# =============================================================================
 # Test 2: gh issue comment --body without marker gets sig appended
 # =============================================================================
 echo ""

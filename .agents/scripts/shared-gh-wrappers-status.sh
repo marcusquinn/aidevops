@@ -954,7 +954,10 @@ _read_managed_issue_statuses() {
 	local route="$2"
 	local current_json=""
 	AIDEVOPS_GH_ROUTE_DECISION="$route" \
-		current_json=$(_rest_api_call read gh api "$issue_path" 2>/dev/null) || return 1
+		current_json=$(_rest_api_call read gh api "$issue_path" 2>/dev/null) || {
+		local read_rc=$?
+		return "$read_rc"
+	}
 	_managed_statuses_from_snapshot "$current_json"
 	return $?
 }
@@ -1019,8 +1022,15 @@ _verify_issue_status_convergence() {
 	local status_count=0
 	local winner=""
 
+	# Only called after the status write was accepted (post-write signal).
+	GH_STATUS_WRITE_ACCEPTED=1
 	gh_record_call rest status_convergence_verify unknown rest-core status-convergence-verify 2>/dev/null || true
-	statuses=$(_read_managed_issue_statuses "$issue_path" "status-convergence-verify-rest") || return 1
+	statuses=$(_read_managed_issue_statuses "$issue_path" "status-convergence-verify-rest") || {
+		local verify_rc=$?
+		# 75 = local pacing deferred the readback; the write was already accepted.
+		[[ "$verify_rc" -eq 75 ]] && return 75
+		return 1
+	}
 	status_count=$(_managed_status_count "$statuses") || return 1
 	if [[ "$status_count" -eq 0 ]]; then
 		[[ -z "$cleared_status" ]] && return 0

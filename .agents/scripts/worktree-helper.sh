@@ -11,7 +11,7 @@
 # sharing the same git database.
 #
 # Usage:
-#   worktree-helper.sh <command> [options]
+#   worktree-helper.sh [--repo <path> | -C <path>] <command> [options]
 #
 # Commands:
 #   add <branch> [path] [--issue NNN] [--base REF] [--fresh-on-collision]
@@ -205,7 +205,55 @@ PY
 	return 0
 }
 
+_wt_enter_target_repo() {
+	local target_repo="$1"
+	if [[ -z "$target_repo" ]]; then
+		printf 'Error: --repo/-C requires a repository directory path\n' >&2
+		return 1
+	fi
+	if [[ ! -d "$target_repo" ]]; then
+		printf 'Error: repository directory not found: %s\n' "$target_repo" >&2
+		return 1
+	fi
+	cd "$target_repo" || {
+		printf 'Error: unable to enter repository directory: %s\n' "$target_repo" >&2
+		return 1
+	}
+	return 0
+}
+
 main() {
+	local target_repo=""
+	while [[ $# -gt 0 ]]; do
+		local opt_arg="$1"
+		case "$opt_arg" in
+		--repo | -C)
+			local opt_val="${2:-}"
+			if [[ $# -lt 2 || -z "$opt_val" ]]; then
+				printf 'Error: %s requires a repository directory path\n' "$opt_arg" >&2
+				return 1
+			fi
+			target_repo="$opt_val"
+			shift 2
+			;;
+		--repo=* | -C=*)
+			target_repo="${opt_arg#*=}"
+			if [[ -z "$target_repo" ]]; then
+				printf 'Error: %s requires a repository directory path\n' "${opt_arg%%=*}" >&2
+				return 1
+			fi
+			shift
+			;;
+		*)
+			break
+			;;
+		esac
+	done
+
+	if [[ -n "$target_repo" ]]; then
+		_wt_enter_target_repo "$target_repo" || return 1
+	fi
+
 	local command="${1:-help}"
 	shift || true
 
