@@ -372,8 +372,10 @@ fi
 
 # GH#41734: maintenance-incremental applies the recommendation through the
 # audited path. The scheduler is stubbed so no host timer is installed.
+# GH#41765: Git treats any scheduler missing from this map as unavailable, so
+# map every platform's scheduler command; macOS auto-selects launchctl.
 export XDG_CONFIG_HOME="${HOME}/.config"
-export GIT_TEST_MAINT_SCHEDULER="crontab:true"
+export GIT_TEST_MAINT_SCHEDULER="launchctl:true,systemctl:true,crontab:true,schtasks:true"
 "$GIT" -C "$IM_REPO" config --unset gc.auto
 pack_before=$("$GIT" -C "$IM_REPO" count-objects -v | awk '/^packs:/ {print $2}')
 mi_dry=$(run_helper maintenance-incremental --repo "$IM_REPO")
