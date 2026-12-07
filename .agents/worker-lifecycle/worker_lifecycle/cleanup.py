@@ -14,6 +14,7 @@ from uuid import UUID, uuid5
 from .absence import reconcile_absence
 from .archive_path import create_archive_root, validate_archive_path
 from .cleanup_failure import failure_details as _failure_details
+from .cleanup_failure import failure_result as _failure_result
 from .cleanup_quarantine import CleanupQuarantine
 from .enrollment import GenerationEnrollment
 from .filesystem import validate_private_path as _private
@@ -257,9 +258,10 @@ def cleanup_pass(
                 counter = {"retired": "retired", "source-absent-reconciled": "reconciled"}
                 report[counter.get(str(result["status"]), "held")] += 1
             except (ValueError, OSError, subprocess.SubprocessError) as error:
-                report["failed"] += 1
-                result = {"generation_id": generation, "status": "unavailable",
-                          **_failure_details(error)}
+                # GH#41931: a named abandoned-tree refusal counts as held and is
+                # reported with its cause instead of a bare failure.
+                result = _failure_result(generation, _failure_details(error))
+                report[result.get("_counter", "failed")] += 1
             result["path"] = str(path)
             report["archive_failed"] += bool(result.get("archive_failure", False))
             quarantine.record(row["generation_id"], result, resume_failed(row, result))

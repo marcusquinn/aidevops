@@ -39,6 +39,11 @@ def admin_path_allowed(name):
 def validate_admin_entry(entry, name, allow_merge=False):
     if name == "index.lock":
         raise ValueError("git_admin:index_locked:index.lock")
+    if name == "locked":
+        # GH#41931: an operator lock or an interrupted `worktree add` lock is a
+        # named refusal, never an unknown entry. The archive producer keeps it;
+        # the lifecycle retires only after its own guarded staleness recovery.
+        raise ValueError("git_admin:worktree_locked:locked")
     if (name in OPERATIONS and not (allow_merge and name == 'MERGE_HEAD')) or name == "aidevops/js-install-partial":
         raise ValueError(f"git_admin:unfinished_operation:{name}")
     if entry.is_symlink():

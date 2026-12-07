@@ -72,21 +72,23 @@ _cleanup_log_diagnostics() {
 # environment is the only reliable evidence of whether the opt-in was active.
 # Counts are refusal decisions per pass; a tree refused by one pass and removed
 # by a later one still counts, which only matters when nothing was removed.
-# Args: $1 = pass result JSON, $2 = pass kind: reclaim (decision "refuse") or
-#       observation (status "retained")
+# Args: $1 = pass result JSON, $2 = pass kind: reclaim (decision "refuse"),
+#       observation (status "retained") or admission (status "held")
 # Appends "reason:count,..." (all reasons) to CLEANUP_WORKTREES_REFUSAL_REASONS.
 _cleanup_note_refusals() {
 	local result="$1"
 	local kind="$2"
 	local reasons=""
-	[[ "$kind" == reclaim || "$kind" == observation ]] || return 0
+	[[ "$kind" == reclaim || "$kind" == observation || "$kind" == admission ]] || return 0
 	# shellcheck disable=SC2016 # jq program text, not shell expansion.
 	reasons=$(jq -r --arg kind "$kind" '[(.results // [])[]
-		| select(if $kind == "reclaim" then .decision == "refuse" else .status == "retained" end)
+		| select(if $kind == "reclaim" then .decision == "refuse"
+			elif $kind == "admission" then .status == "held"
+			else .status == "retained" end)
 		| ((.reason // "unknown") | tostring) as $reason
 		| ((.process_observation.cause? // "") | tostring) as $cause
 		| (if $cause == "" then $reason else $reason + "/" + $cause end)
-		| gsub("[^A-Za-z0-9._/-]"; "_")]
+		| gsub("[^A-Za-z0-9._:/-]"; "_")]
 		| group_by(.) | map("\(.[0]):\(length)") | join(",")' <<<"$result" 2>/dev/null) || return 0
 	[[ -n "$reasons" ]] || return 0
 	CLEANUP_WORKTREES_REFUSAL_REASONS="${CLEANUP_WORKTREES_REFUSAL_REASONS:+${CLEANUP_WORKTREES_REFUSAL_REASONS},}${reasons}"
@@ -312,6 +314,9 @@ cleanup_worktrees() {
 	CLEANUP_WORKTREES_ARCHIVED_COUNT=$((CLEANUP_WORKTREES_ARCHIVED_COUNT + retired))
 	CLEANUP_WORKTREES_ARCHIVE_FAILED_COUNT=$((CLEANUP_WORKTREES_ARCHIVE_FAILED_COUNT + archive_failed))
 	_cleanup_log_diagnostics "$result" || return 0
+	# GH#41931: the admission pass is the one that retires registry generations,
+	# so its named holds must reach refused=/skip_reasons= too.
+	_cleanup_note_refusals "$result" admission
 	CLEANUP_WORKTREES_SKIPPED=0
 	printf '[pulse-wrapper] Lifecycle cleanup: retired=%s failed=%s held=%s archive_failed=%s reconciled=%s quarantined=%s\n' \
 		"$retired" "$failed" "$held" "$archive_failed" "$reconciled" "$quarantined" >>"$LOGFILE"

@@ -9,10 +9,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
+import stat
 import subprocess  # nosec B404 # fixed local helper programs, explicit argv
 import sys
+import time
 from uuid import UUID, uuid5
 
 from .archive_path import validate_archive_path
@@ -88,6 +91,79 @@ def _terminate_group(process: subprocess.Popen) -> None:
             return
         except subprocess.TimeoutExpired:
             continue
+
+
+# GH#41931: Git administration a dead worker left behind in an abandoned tree.
+# A zero-byte index lock, or a `locked` marker naming Git's own interrupted
+# `worktree add`, is removable once the generation's registered runs ended and
+# the entry is older than this window. Anything fresher or differently named is
+# still live ownership and holds.
+STALE_GIT_STATE_SECONDS = 86400
+_MAX_STALE_GIT_STATE_SECONDS = 604800
+_INTERRUPTED_ADD = b"initializing"
+
+
+def _stale_state_limit() -> float:
+    """Configured staleness window in seconds; malformed values keep the default."""
+    value = os.environ.get("AIDEVOPS_WORKTREE_STALE_LOCK_SECONDS", "")
+    if re.fullmatch(r"[0-9]{1,7}", value):
+        return float(min(int(value), _MAX_STALE_GIT_STATE_SECONDS))
+    return float(STALE_GIT_STATE_SECONDS)
+
+
+def _older_than(entry: Path, limit: float) -> bool:
+    """True only for a readable entry at least `limit` seconds old (fail closed)."""
+    try:
+        return time.time() - entry.lstat().st_mtime >= limit
+    except OSError:
+        return False
+
+
+def _empty_regular(entry: Path) -> bool:
+    """True for an existing zero-byte regular file, never a link or a directory."""
+    try:
+        info = entry.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_size == 0
+
+
+def _interrupted_add(entry: Path) -> bool:
+    """True when the lock reason is exactly Git's interrupted `worktree add`."""
+    try:
+        with entry.open("rb") as stream:
+            return stream.read(64).strip() == _INTERRUPTED_ADD
+    except OSError:
+        return False
+
+
+def recover_abandoned_locks(path: Path) -> None:
+    """Remove only the stale Git locks a dead worker cannot still own (GH#41931).
+
+    Called after `prepare_cleanup` proved every registered run for this
+    generation ended, and always before the first snapshot, so archive-first
+    preservation still describes the tree it retires. A live owner returns
+    earlier through that status check; a fresh entry, a non-empty index lock, an
+    operator lock or any other lock reason stays untouched and raises a named
+    hold instead of a bare helper failure.
+    """
+    admin = _git_directory(path)
+    limit = _stale_state_limit()
+    locked = admin / "locked"
+    if os.path.lexists(locked):
+        # Git's `worktree add` holds `locked` for the whole checkout and never
+        # clears it after a kill. Only its exact marker is recoverable.
+        if not _interrupted_add(locked) or not _older_than(locked, limit):
+            raise ValueError("git-worktree-locked")
+    index_lock = admin / "index.lock"
+    if os.path.lexists(index_lock) and not (
+            _empty_regular(index_lock) and _older_than(index_lock, limit)):
+        # A non-empty or fresh index lock still guards possible index data.
+        raise ValueError("git_admin:index_locked")
+    if os.path.lexists(locked):
+        locked.unlink()
+    if os.path.lexists(index_lock):
+        index_lock.unlink()
 
 
 def _snapshot(path: Path) -> dict:
@@ -211,6 +287,7 @@ def preserve_wip(
     if prepared["status"] != "registered-runs-ended":
         return prepared
     generation = str(prepared["generation_id"])
+    recover_abandoned_locks(path)
     snapshot = _snapshot(path)
     operation = str(uuid5(UUID(generation), encode({
         "type": "preserve-wip", "snapshot": snapshot, "repo": repo,
