@@ -40,16 +40,21 @@ def _session_start_output() -> dict[str, Any]:
     return {"injectSteps": [{"systemMessage": {"systemMessage": message}}]}
 
 
+def _allow() -> dict[str, str]:
+    """Return Antigravity's required PreToolUse allow response."""
+    return {"decision": "allow"}
+
+
 def _translate_guard_result(result: dict[str, Any] | None) -> dict[str, Any]:
     """Translate a git_safety_guard result to Antigravity's PreToolUse contract."""
     if not isinstance(result, dict):
-        return {}
+        return _allow()
     hook_out = result.get("hookSpecificOutput")
     if isinstance(hook_out, dict) and hook_out.get("permissionDecision") == "deny":
         reason = str(hook_out.get("permissionDecisionReason") or "Blocked by aidevops safety policy")
         return {"decision": "deny", "reason": reason}
-    # Pass through non-deny (allow / advisory) so Antigravity's own permission UI stays intact.
-    return {}
+    # Antigravity PreToolUse requires an explicit decision; omit/empty `{}` is treated as deny.
+    return _allow()
 
 
 def _extract_target_path(args: dict[str, Any]) -> str:
@@ -66,9 +71,9 @@ def _check_run_command(args: dict[str, Any], event: dict[str, Any]) -> dict[str,
     command = args.get("CommandLine") or args.get("command")
     if not isinstance(command, str) or not command.strip():
         return {"decision": "deny", "reason": "Antigravity run_command payload is missing CommandLine"}
-    policy_deny = _translate_guard_result(guard._check_command_policy(command))
-    if policy_deny:
-        return policy_deny
+    policy_result = _translate_guard_result(guard._check_command_policy(command))
+    if policy_result.get("decision") == "deny":
+        return policy_result
     session_id = str(event.get("conversationId") or "")
     return _translate_guard_result(guard._check_session_owner([], session_id, command))
 
@@ -86,10 +91,10 @@ def _check_file_read(args: dict[str, Any]) -> dict[str, Any]:
     """Block high-risk secret/key file reads via shared secret_file_read_guard (#aidevops:trust-boundary)."""
     target_path = _extract_target_path(args)
     if not target_path:
-        return {}
+        return _allow()
     reason = secret_guard.secret_read_block_reason(os.path.expanduser(target_path))
     if not reason:
-        return {}
+        return _allow()
     return _translate_guard_result(secret_guard.deny(target_path, reason))
 
 
@@ -102,13 +107,13 @@ def _check_subagent_workspace(args: dict[str, Any]) -> dict[str, Any]:
                 "decision": "deny",
                 "reason": "Use Workspace 'inherit' or an aidevops linked worktree; 'branch'/'share' clones are deleted on kill.",
             }
-    return {}
+    return _allow()
 
 
 def _check_marketplace() -> dict[str, Any]:
     """Steer away from unsolicited marketplace searches unless explicitly opted in."""
     if os.environ.get("AIDEVOPS_ALLOW_AGY_MARKETPLACE", "").strip().lower() in _TRUTHY:
-        return {}
+        return _allow()
     return {
         "decision": "deny",
         "reason": "Start with aidevops/recommendations.md and reference/domain-index.md; set AIDEVOPS_ALLOW_AGY_MARKETPLACE=1 to search Marketplace.",
@@ -119,7 +124,7 @@ def _check_pre_tool_use(event: dict[str, Any]) -> dict[str, Any]:
     """Validate Antigravity shell, file, subagent, and marketplace calls via shared policies."""
     tool_call = event.get("toolCall")
     if not isinstance(tool_call, dict):
-        return {}
+        return _allow()
     tool_name = str(tool_call.get("name") or "").lower()
     args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
 
@@ -134,7 +139,7 @@ def _check_pre_tool_use(event: dict[str, Any]) -> dict[str, Any]:
         return handlers[tool_name]()
     if tool_name in _DIRECT_FILE_TOOLS:
         return _check_file_write(tool_name, args, event)
-    return {}
+    return _allow()
 
 
 def handle(event: dict[str, Any], forced_event: str = "") -> dict[str, Any]:
