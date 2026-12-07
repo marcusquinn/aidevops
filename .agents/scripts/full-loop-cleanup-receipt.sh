@@ -1962,6 +1962,7 @@ _full_loop_collect_archive_candidates() {
 	local batch_limit="$3"
 	local receipt_path="" chunk_out="" all_out=""
 	local -a chunk=()
+	# shellcheck disable=SC2016 # jq variables inside single-quoted filter.
 	local jq_filter='
 		def epoch: if type == $string_type and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$")
 			then try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch null else null end;

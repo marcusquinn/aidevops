@@ -103,13 +103,22 @@ def match_reclaim(
     return matches
 
 
+_EVENT_QUERIES = {
+    "source": (
+        "SELECT event_id, recorded_at, payload FROM events "
+        "WHERE json_extract(payload,'$.type')=? AND json_extract(payload,'$.source')=?"
+    ),
+    "path": (
+        "SELECT event_id, recorded_at, payload FROM events "
+        "WHERE json_extract(payload,'$.type')=? AND json_extract(payload,'$.path')=?"
+    ),
+}
+
+
 def _query_events(
     connection: sqlite3.Connection, event_type: str, field: str, path_str: str,
 ) -> list[tuple[str, str, dict]]:
-    query = (
-        f"SELECT event_id, recorded_at, payload FROM events "
-        f"WHERE json_extract(payload,'$.type')=? AND json_extract(payload,'$.{field}')=?"
-    )
+    query = _EVENT_QUERIES[field]
     return [
         (row[0], row[1], json.loads(row[2]))
         for row in connection.execute(query, (event_type, path_str))
