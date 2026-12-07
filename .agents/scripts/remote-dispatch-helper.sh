@@ -391,7 +391,8 @@ cmd_check() {
 	done < <(_build_ssh_cmd "$address" "$transport" "$user")
 
 	# Test 1: Basic SSH connectivity
-	if ! grep -q 'SSH_OK' < <("${ssh_cmd[@]}" "echo 'SSH_OK'" 2>/dev/null); then
+	local ssh_probe=""
+	if ! ssh_probe=$("${ssh_cmd[@]}" "echo 'SSH_OK'" 2>/dev/null) || [[ "$ssh_probe" != *SSH_OK* ]]; then
 		_log_error "SSH connection failed to $address"
 		_log_transport_hint "$transport"
 		return 1
@@ -565,7 +566,8 @@ cmd_dispatch() {
 	done < <(_build_ssh_cmd "$address" "$transport" "$user")
 
 	# Verify connectivity
-	if ! grep -q 'SSH_OK' < <("${ssh_cmd[@]}" "echo 'SSH_OK'" 2>/dev/null); then
+	local ssh_probe=""
+	if ! ssh_probe=$("${ssh_cmd[@]}" "echo 'SSH_OK'" 2>/dev/null) || [[ "$ssh_probe" != *SSH_OK* ]]; then
 		_log_error "Cannot connect to $host ($address) — dispatch aborted"
 		return 1
 	fi
@@ -951,7 +953,8 @@ cmd_status() {
 
 	# Check if process is alive
 	local is_alive="false"
-	if grep -q 'ALIVE' < <("${ssh_cmd[@]}" "kill -0 $remote_pid 2>/dev/null && echo 'ALIVE'" 2>/dev/null); then
+	local alive_probe=""
+	if alive_probe=$("${ssh_cmd[@]}" "kill -0 $remote_pid 2>/dev/null && echo 'ALIVE'" 2>/dev/null) && [[ "$alive_probe" == *ALIVE* ]]; then
 		is_alive="true"
 		echo -e "  Process:      ${_GREEN}alive${_NC}"
 	else

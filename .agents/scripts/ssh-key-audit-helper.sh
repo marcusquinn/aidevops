@@ -41,7 +41,7 @@ test_ssh_key() {
 		-o PasswordAuthentication=no \
 		-i "$ssh_key" \
 		"$username@$server_ip" \
-		"echo 'SSH_SUCCESS'" 2>/dev/null)
+		"echo 'SSH_SUCCESS'" 2>/dev/null) || return 1
 	[[ "$ssh_output" == *"SSH_SUCCESS"* ]] && return 0
 	return 1
 }
