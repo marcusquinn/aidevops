@@ -154,9 +154,11 @@ permission_blocker_capability_json() {
 # Caches are excluded for bash/read: they hold real dependency content and keep
 # the node_modules provisioning route and maintainer hold.
 # GH#38567: bash/read on OS-owned binary directories (/bin, /sbin, /usr/bin,
-# /usr/sbin) are owned recovery too. They come from an inline restricted PATH
-# in a bash command (GH#38523); those binaries already run via PATH, so the
-# worker is told to set PATH inside a worktree script. Nothing is granted.
+# /usr/sbin, and GH#42048 NixOS /run/current-system/sw/bin) are owned recovery
+# too. They come from an inline restricted PATH in a bash command (GH#38523);
+# those binaries already run via PATH, so the worker is told to set PATH inside
+# a worktree script. Nothing is granted. User-writable bin dirs (/usr/local/bin,
+# /opt/homebrew/bin) remain excluded.
 # GH#40719: bash/read on /dev/* and /proc/* pseudo-paths (usually a 2>/dev/null
 # redirect or a system probe) are owned recovery too; never for write/edit.
 permission_capture_is_temp_write_recovery() {
@@ -167,7 +169,7 @@ permission_capture_is_temp_write_recovery() {
 		def scratch:
 			test("(^|/)(tmp|temp|[.]cache)(/|$)") and (unsafe | not);
 		def system_bin:
-			test("^/(usr/)?s?bin(/[*]{1,2})?$");
+			test("^/(usr/|run/current-system/sw/)?s?bin(/[*]{1,2})?$");
 		def pseudo_fs:
 			test("^/(dev|proc)(/[^/]+)*/?$") and (unsafe | not);
 		def ephemeral:

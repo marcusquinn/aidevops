@@ -285,8 +285,9 @@ if permission_capture_is_temp_write_recovery "${temp_capture}.n"; then
 	printf 'task request misclassified as temp recovery\n' >&2
 	exit 1
 fi
-# GH#38567: inline restricted PATH (GH#38523 shape) is owned recovery for
-# bash/read; writes into OS binary dirs and non-OS bin dirs are not.
+# GH#38567 + GH#42048: inline restricted PATH (GH#38523 shape) and NixOS
+# immutable system PATH (/run/current-system/sw/bin) are owned recovery for
+# bash/read; writes into OS binary dirs and user-writable bin dirs are not.
 # shellcheck disable=SC2088 # Literal tilde patterns mirror captured requests.
 jq '.requests[0].tool = "bash" | .requests[0].patterns = ["/usr/bin/*", "~/.aidevops/.agent-workspace/tmp/gh38523-test/bin/*"]' \
 	"$temp_capture" >"${temp_capture}.n"
@@ -294,7 +295,13 @@ if ! permission_capture_is_temp_write_recovery "${temp_capture}.n"; then
 	printf 'inline PATH request (tmp bin + /usr/bin) was not classified as owned recovery\n' >&2
 	exit 1
 fi
-for non_recovery in 'write:/usr/bin/*' 'bash:/usr/local/bin/*' 'bash:/usr/bin/../../etc/*' 'bash:/opt/homebrew/bin/*'; do
+jq '.requests[0].tool = "bash" | .requests[0].patterns = ["/run/current-system/sw/bin/*"]' \
+	"$temp_capture" >"${temp_capture}.n"
+if ! permission_capture_is_temp_write_recovery "${temp_capture}.n"; then
+	printf 'NixOS system PATH request (/run/current-system/sw/bin/*) was not classified as owned recovery\n' >&2
+	exit 1
+fi
+for non_recovery in 'write:/usr/bin/*' 'write:/run/current-system/sw/bin/*' 'bash:/usr/local/bin/*' 'bash:/usr/bin/../../etc/*' 'bash:/opt/homebrew/bin/*'; do
 	jq --arg t "${non_recovery%%:*}" --arg p "${non_recovery#*:}" '.requests[0].tool = $t | .requests[0].patterns = [$p]' \
 		"$temp_capture" >"${temp_capture}.n"
 	if permission_capture_is_temp_write_recovery "${temp_capture}.n"; then

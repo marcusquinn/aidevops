@@ -847,3 +847,65 @@ test("sanitizer normalizes home and redacts credential-like values", () => {
   const value = sanitizePermissionText("/Users/example/file token=abc123", { home: "/Users/example" });
   assert.equal(value, "~/file token=[REDACTED]");
 });
+
+test("GH#42048: broad home/root wildcards deny in-session without creating permission holds and stay non-grantable when mixed", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "aidevops-broad-root-")));
+  const previous = preserveWorkerEnvironment();
+  t.after(() => { restoreWorkerEnvironment(previous); rmSync(root, { recursive: true, force: true }); });
+  const requestFile = join(root, "request.json");
+  process.env.AIDEVOPS_PERMISSION_REQUEST_FILE = requestFile;
+  const replies = [];
+  const broker = createPermissionBroker({
+    isHeadless: () => true,
+    home: root,
+    blockerLogPath: join(root, "blockers.jsonl"),
+    client: { postSessionIdPermissionsPermissionId: async (value) => replies.push(value) },
+  });
+  for (const [id, tool, pattern] of [
+    ["home-star", "bash", `${root}/*`],
+    ["home-glob", "glob", "~/*"],
+    ["home-deep", "bash", "~/**"],
+    ["fs-root", "bash", "/*"],
+  ]) {
+    broker.recordToolCall({ tool, callID: id }, { args: { command: "python3 .aidevops/.agent-workspace/tmp/x.py" } });
+    const raw = { id, sessionID: "broad", permission: "external_directory", patterns: [pattern], callID: id };
+    const output = { status: "ask" };
+    broker.permissionAsk(raw, output);
+    assert.equal(output.status, "deny", id);
+    assert.match(output.message || "", /never grantable/, id);
+    await broker.handleEvent({ event: { type: "permission.asked", properties: raw } });
+    assert.equal(replies.at(-1).body.response, "reject", id);
+  }
+  assert.equal(existsSync(requestFile), false, "pure broad home/root wildcards must not persist a maintainer permission hold");
+
+  // Mixed patterns stay captured, but broad root marks the request critical and non-grantable.
+  broker.recordToolCall({ tool: "bash", callID: "mixed" }, { args: { command: "ls /dev ~" } });
+  const mixed = { id: "mixed", sessionID: "broad", permission: "external_directory", patterns: ["/dev/*", `${root}/*`], callID: "mixed" };
+  const mixedOut = { status: "ask" };
+  broker.permissionAsk(mixed, mixedOut);
+  assert.equal(mixedOut.status, "deny");
+  const capture = JSON.parse(readFileSync(requestFile, "utf8"));
+  assert.equal(capture.requests.length, 1);
+  assert.equal(capture.requests[0].risk.level, "critical");
+  assert.equal(capture.requests[0].risk.grantable, false);
+
+  // Current-runtime tool.execute.before rejects broad home/root workdir/path with corrective text.
+  assert.throws(
+    () => broker.recordToolCall({ tool: "bash", callID: "wd-home" }, { args: { command: "ls", workdir: root } }),
+    /never grantable/,
+  );
+  assert.throws(
+    () => broker.recordToolCall({ tool: "glob", callID: "glob-root" }, { args: { path: "/" } }),
+    /never grantable/,
+  );
+
+  // Broad root past the 20-pattern normalization cap still classifies as critical/non-grantable.
+  const manyPatterns = Array.from({ length: 21 }, (_, idx) => `/opt/tool-${idx}/*`).concat([`${root}/*`]);
+  broker.recordToolCall({ tool: "bash", callID: "overflow" }, { args: { command: "ls" } });
+  const overflowOut = { status: "ask" };
+  broker.permissionAsk({ id: "overflow", sessionID: "broad", permission: "external_directory", patterns: manyPatterns, callID: "overflow" }, overflowOut);
+  assert.equal(overflowOut.status, "deny");
+  const afterOverflow = JSON.parse(readFileSync(requestFile, "utf8"));
+  assert.equal(afterOverflow.requests.at(-1).risk.level, "critical");
+  assert.equal(afterOverflow.requests.at(-1).risk.grantable, false);
+});

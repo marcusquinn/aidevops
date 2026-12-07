@@ -3,6 +3,7 @@
 
 import { lstatSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { broadRootExternalRequest, rejectBroadRootToolCall } from "./permission-broker-broad-root.mjs";
 
 export function hasBoundedReadTarget(raw, target, forbidden) {
   if (typeof target !== "string" || !isAbsolute(target)) return false;
@@ -82,6 +83,11 @@ export function impossibleExternalRead(context, raw, forbidden) {
   return `External read target does not exist; no permission approval can make this read succeed.${hint}`;
 }
 
+export function impossibleExternalRequest(context, raw, forbidden, normalizePatterns) {
+  return impossibleExternalRead(context, raw, forbidden)
+    || broadRootExternalRequest(context, raw, forbidden, normalizePatterns);
+}
+
 export function rejectImpossibleToolRead(context, input, forbidden) {
   if (!context.isHeadless()) return;
   const callID = input?.callID || input?.callId;
@@ -90,4 +96,5 @@ export function rejectImpossibleToolRead(context, input, forbidden) {
     permission: "external_directory", callID, patterns: target ? [target] : [],
   }, forbidden);
   if (message) throw new Error(message);
+  rejectBroadRootToolCall(context, input, forbidden);
 }

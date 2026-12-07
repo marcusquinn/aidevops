@@ -7,7 +7,11 @@ import { dirname, join } from "path";
 import { homedir } from "os";
 import { recordPermissionBlocker } from "./permission-broker-blocker-log.mjs";
 import { isUnauditedRuntimeRead, recordedDeviceTargets } from "./permission-broker-runtime-read.mjs";
-import { impossibleExternalRead as classifyImpossibleRead, rejectImpossibleToolRead } from "./permission-broker-read-target.mjs";
+import { classifyNonGrantableRisk } from "./permission-broker-broad-root.mjs";
+import {
+  impossibleExternalRequest,
+  rejectImpossibleToolRead,
+} from "./permission-broker-read-target.mjs";
 import { isReadOnlyRootRead, resolvedRiskTargets } from "./permission-broker-read-only-root.mjs";
 import { createRemoteRepositoryAllowance } from "./permission-broker-registered-repo.mjs";
 import { resolvePinnedProjectRepoRoot } from "./permission-broker-remote-media.mjs";
@@ -17,7 +21,6 @@ const REQUEST_SCHEMA = "aidevops-permission-capture/v1";
 const MAX_PATTERN_LENGTH = 500;
 const MAX_INTENT_LENGTH = 500;
 const MAX_REQUESTS = 20;
-const PATTERN_CAPABLE_PERMISSIONS = new Set(["bash", "external_directory"]);
 const FORBIDDEN_PATTERN = /(?:approval-keys\/private|\/(?:\.ssh|\.gnupg|\.aws|\.azure|\.kube)(?:\/|$)|\/(?:\.config\/(?:gh|gcloud|glab-cli|hub)|\.docker)(?:\/|$)|\/(?:\.netrc|\.npmrc|\.pypirc|\.git-credentials)(?:$|\*)|\/etc\/npmrc(?:$|\*)|auth\.json(?:$|\*)|credentials?(?:\.|\/|$)|(?:^|\/)\.env(?:\.|$|\/))/i;
 const HIGH_RISK_PATTERN = /(?:\.config\/opencode|node_modules\/@opencode-ai\/plugin|(?:^|\/)\.git(?:\/|$))/i;
 
@@ -39,25 +42,20 @@ export function sanitizePermissionText(value, options = {}) {
   return sanitized.slice(0, options.maxLength || MAX_PATTERN_LENGTH);
 }
 
-function classifyRisk(permission, patterns, tool, targets = []) {
+function classifyRisk(permission, patterns, tool, targets = [], home = "") {
+  const blocked = classifyNonGrantableRisk(permission, patterns, targets, FORBIDDEN_PATTERN, home);
+  if (blocked) return blocked;
   const combined = patterns.join("\n");
-  let risk;
-  if (!PATTERN_CAPABLE_PERMISSIONS.has(permission)) {
-    risk = { level: "critical", grantable: false, reason: "permission cannot be represented as an exact OpenCode pattern rule" };
-  } else if (patterns.length === 0) {
-    risk = { level: "critical", grantable: false, reason: "request omitted an exact permission pattern" };
-  } else if ([...patterns, ...targets].some((pattern) => FORBIDDEN_PATTERN.test(pattern))) {
-    risk = { level: "critical", grantable: false, reason: "sensitive credential or signing-key location" };
-  } else if (["bash", "edit", "write"].includes(tool) || ["bash", "edit"].includes(permission)) {
-    risk = { level: "high", grantable: true, reason: "capability can modify or execute content" };
-  } else if (HIGH_RISK_PATTERN.test(combined)) {
-    risk = { level: "high", grantable: true, reason: "shared runtime or OpenCode configuration path" };
-  } else if (permission === "external_directory") {
-    risk = { level: "medium", grantable: true, reason: "access crosses the worker project boundary" };
-  } else {
-    risk = { level: "low", grantable: true, reason: "bounded non-destructive capability" };
+  if (["bash", "edit", "write"].includes(tool) || ["bash", "edit"].includes(permission)) {
+    return { level: "high", grantable: true, reason: "capability can modify or execute content" };
   }
-  return risk;
+  if (HIGH_RISK_PATTERN.test(combined)) {
+    return { level: "high", grantable: true, reason: "shared runtime or OpenCode configuration path" };
+  }
+  if (permission === "external_directory") {
+    return { level: "medium", grantable: true, reason: "access crosses the worker project boundary" };
+  }
+  return { level: "low", grantable: true, reason: "bounded non-destructive capability" };
 }
 
 function stableRequestID(request) {
@@ -119,14 +117,11 @@ function recordPermissionToolCall(toolCalls, isBrokered, home, input, output) {
     tool: sanitizePermissionText(input?.tool || input?.name || "unknown", { home, maxLength: 100 }),
     intent: sanitizePermissionText(args?.agent__intent || "", { home, maxLength: MAX_INTENT_LENGTH }),
     target: args.filePath || args.path || "",
+    workdir: args.workdir || "",
     // Retained only in this bounded in-memory map, never in persisted captures.
     command: String(args.command ?? ""),
   });
   while (toolCalls.size > 100) toolCalls.delete(toolCalls.keys().next().value);
-}
-
-function impossibleExternalRead(context, raw) {
-  return classifyImpossibleRead(context, raw, FORBIDDEN_PATTERN);
 }
 
 function recordReadOnlyRootAllow(context, raw, reason = "read_only_root") {
@@ -166,7 +161,7 @@ function capturePermissionRequest(toolCalls, loggedEvents, home, blockerLogPath,
     tool,
     concrete_device_targets: recordedDeviceTargets(toolContext),
     intent: sanitizePermissionText(toolContext.intent || raw?.metadata?.description || raw?.title || "", { ...options, maxLength: MAX_INTENT_LENGTH }),
-    risk: classifyRisk(permission, patterns, tool, resolvedRiskTargets(raw, toolContext.target)),
+    risk: classifyRisk(permission, patterns, tool, resolvedRiskTargets(raw, toolContext.target), home),
     opencode: {
       request_id: sanitizePermissionText(raw?.id || "", { ...options, maxLength: 100 }),
       session_id: sanitizePermissionText(raw?.sessionID || "", { ...options, maxLength: 100 }),
@@ -251,7 +246,7 @@ async function handlePermissionEvent(context, input) {
   const event = input?.event;
   if (!isHeadless() || event?.type !== "permission.asked") return;
   const request = event.properties || {};
-  if (impossibleExternalRead(context, request)) {
+  if (impossibleExternalRequest(context, request, FORBIDDEN_PATTERN, normalizePatterns)) {
     await replyPermissionRequest(client, request, "reject");
     return;
   }
@@ -267,7 +262,7 @@ async function handlePermissionEvent(context, input) {
 function handlePermissionAsk(context, input, output) {
   const { isHeadless, toolCalls, loggedEvents, home, blockerLogPath } = context;
   if (!isHeadless()) return;
-  const impossible = impossibleExternalRead(context, input);
+  const impossible = impossibleExternalRequest(context, input, FORBIDDEN_PATTERN, normalizePatterns);
   if (impossible) {
     output.status = "deny";
     output.message = impossible;

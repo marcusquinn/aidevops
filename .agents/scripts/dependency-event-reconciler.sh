@@ -678,7 +678,7 @@ _der_try_unblock() {
 	_der_json_pages_valid "$comments_json" || return 1
 	# aidevops:trust-boundary — external comments cannot assert a hold.
 	comments=$(printf '%s' "$comments_json" | jq -r "${DER_TRUSTED_AUTHOR_JQ}"'.[][] | select(trusted_author) | .body // ""' 2>/dev/null) || return 1
-	if _der_labels_has "$labels" needs-dependency; then
+	if _der_labels_has "$labels" needs-dependency || grep -qiE "$DER_TERMINAL_BLOCKER_RE" <<<"$comments"; then
 		local filtered=""
 		# Unreadable label history keeps every observation (fail closed).
 		if filtered=$(_der_comments_after_dependency_conversion "$repo" "$issue_number" "$comments_json"); then
@@ -1126,6 +1126,43 @@ _der_stale_read_failed() {
 	return 0
 }
 
+# GH#42048: When a held issue (e.g. hold-for-review or needs-source-access)
+# still carries needs-dependency after every native blockedBy edge has closed,
+# retire only the stale needs-dependency label while preserving status:blocked
+# and all active hold labels. Never touches active external_trigger_pending holds.
+_der_strip_stale_needs_dependency_on_hold() {
+	local repo="$1" issue_number="$2" candidate_json="$3"
+	local labels="" live_labels="" dep_label="${BLOCKED_NEEDS_DEPENDENCY:-needs-dependency}"
+	labels=$(jq -r '[.labels.nodes[].name] | join(",")' <<<"$candidate_json" 2>/dev/null) || return 1
+	_der_labels_has "$labels" "$dep_label" || return 0
+	_der_labels_have_hold "$labels" || return 0
+	_der_native_blockers_closed "$repo" "$issue_number" readiness || return 0
+	[[ "$_DER_NATIVE_BLOCKERS_PRESENT" == true ]] || return 0
+	if _der_circuit_etp_hold_active "$repo" "$issue_number"; then
+		return 0
+	fi
+	live_labels=$(gh issue view "$issue_number" --repo "$repo" --json labels --jq '[.labels[].name] | join(",")' 2>/dev/null) || return 1
+	_der_labels_has "$live_labels" status:blocked || return 0
+	_der_labels_has "$live_labels" "$dep_label" || return 0
+	_der_labels_have_hold "$live_labels" || return 0
+	_der_has_active_status "$live_labels" && return 0
+	gh issue edit "$issue_number" --repo "$repo" --remove-label "$dep_label" >/dev/null 2>&1 || return 1
+	printf 'dependency-event-reconciler: retired stale %s on held %s#%s (all native blockers closed)\n' "$dep_label" "$repo" "$issue_number" >&2
+	return 0
+}
+
+# Visit one candidate during a stale sweep: try normal unblock, and when a ready
+# candidate stays held on an independent hold label, retire stale needs-dependency.
+_der_stale_try_candidate() {
+	local repo="$1" issue_number="$2" candidate="$3" is_ready="$4"
+	local try_status=0
+	_der_try_unblock "$repo" "$issue_number" "$candidate" || try_status=$?
+	if [[ "$try_status" -eq 0 && "$is_ready" == true && "${_DER_RESULT:-}" == held ]]; then
+		_der_strip_stale_needs_dependency_on_hold "$repo" "$issue_number" "$candidate" || try_status=$?
+	fi
+	return "$try_status"
+}
+
 # Periodically recover status:blocked issues whose close event was missed.
 # GraphQL pagination is consumed in full, then bounded before any mutation.
 # Candidates are visited in ascending issue order after the persisted cursor;
@@ -1209,7 +1246,7 @@ reconcile_stale_blocked_issues() {
 		# superseded original with an open successor. Best effort; never gates unblock.
 		dsr_repoint_if_superseded "$repo" "$issue_number" || true
 		try_status=0
-		_der_try_unblock "$repo" "$issue_number" "$candidate" || try_status=$?
+		_der_stale_try_candidate "$repo" "$issue_number" "$candidate" "$is_ready" || try_status=$?
 		if [[ "$try_status" -eq 0 || "$try_status" -eq "$DER_NOT_READY" ]]; then
 			reconciled=$((reconciled + 1))
 		else
