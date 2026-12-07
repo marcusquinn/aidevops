@@ -83,6 +83,7 @@ run_worker_no_output_classification_tests() {
 	test_worker_produced_output_no_commits_returns_noop
 	test_worker_produced_output_manual_issue_no_commits_returns_noop
 	test_pr_less_rejection_evidence
+	test_terminal_probe_dedupes_issue_and_remote_reads
 	test_signal_less_exit_after_own_pr_handoff
 	test_merged_missing_summary_output_class
 	test_merged_missing_summary_failure_recovery
@@ -913,6 +914,112 @@ test_worker_produced_output_branch_with_pr_returns_pr_exists() {
 		print_result "_worker_produced_output returns 'pr_exists' when PR confirmed" 1 \
 			"Expected 'pr_exists' but got '${classification}'"
 	fi
+	return 0
+}
+
+# GH#41887: terminal probe sequences (_run_result_terminal_completion_confirmed
+# and _hrw_terminal_objective_complete) share the issue API read and remote
+# branch ref within a single pass while keeping direct isolated predicate calls
+# uncached and resetting cache state on exit.
+test_terminal_probe_dedupes_issue_and_remote_reads() {
+	local work_dir="${TEST_ROOT}/repo-terminal-probe-dedupe"
+	_setup_test_git_repo "$work_dir" 1
+	local branch=""
+	branch=$(git -C "$work_dir" branch --show-current)
+	git -C "$work_dir" push -q origin "$branch"
+
+	local api_log="${TEST_ROOT}/terminal-probe-api.log"
+	local remote_log="${TEST_ROOT}/terminal-probe-remote.log"
+	local output_file="${TEST_ROOT}/terminal-probe-complete.jsonl"
+	printf '%s\n' '{"type":"text","text":"<promise>FULL_LOOP_COMPLETE</promise>"}' >"$output_file"
+
+	local result=0 detail=""
+	detail=$(
+		(
+			local session_key="issue-99999"
+			local WORKER_ISSUE_NUMBER="99999"
+			local DISPATCH_REPO_SLUG="owner/repo"
+			local AIDEVOPS_ATTEMPT_ID="attempt:dedupe"
+			local AIDEVOPS_ATTEMPT_STARTED_AT="1792929600000000000"
+			local discovered_session="sess-dedupe"
+			local _run_failure_reason="" _run_classification_source="" _run_classification_pattern=""
+			local probe_stub_mode="open"
+
+			git() {
+				if [[ "${*}" == *" ls-remote "* ]]; then
+					printf 'ls-remote\n' >>"$remote_log"
+				fi
+				command git "$@"
+				return $?
+			}
+			gh() {
+				if [[ "$1" == "api" && "$2" == "repos/owner/repo/issues/99999" ]]; then
+					printf 'api\n' >>"$api_log"
+					if [[ "$probe_stub_mode" == "deferred" ]]; then
+						printf 'error_kind=github-api-read-deferred\n' >&2
+						return 75
+					fi
+					printf '{"state":"open","state_reason":null,"pull_request":null,"body":"task"}\n'
+					return 0
+				fi
+				return 1
+			}
+
+			# 1. _run_result_terminal_completion_confirmed on open issue -> 1 API, 1 ls-remote
+			: >"$api_log"
+			: >"$remote_log"
+			local rc_open=0
+			_run_result_terminal_completion_confirmed || rc_open=$?
+			local open_api open_remote
+			open_api=$(wc -l <"$api_log" | tr -d ' ')
+			open_remote=$(wc -l <"$remote_log" | tr -d ' ')
+			[[ "$rc_open" -eq 0 && "$open_api" -eq 1 && "$open_remote" -eq 1 && "${_HRW_PR_LESS_REJECTION:-}" == "issue_not_closed" && -z "${_HRW_TERM_PROBE_CACHE_ACTIVE:-}" ]] || {
+				printf 'open_fail rc=%s api=%s remote=%s rej=%s active=%s\n' "$rc_open" "$open_api" "$open_remote" "${_HRW_PR_LESS_REJECTION:-}" "${_HRW_TERM_PROBE_CACHE_ACTIVE:-}"
+				exit 1
+			}
+
+			# 2. _run_result_terminal_completion_confirmed on rate-limit rc=75 -> 1 API, 1 ls-remote, fail closed
+			probe_stub_mode="deferred"
+			: >"$api_log"
+			: >"$remote_log"
+			local rc_def=0
+			_run_result_terminal_completion_confirmed || rc_def=$?
+			local def_api def_remote
+			def_api=$(wc -l <"$api_log" | tr -d ' ')
+			def_remote=$(wc -l <"$remote_log" | tr -d ' ')
+			[[ "$rc_def" -ne 0 && "$def_api" -eq 1 && "$def_remote" -eq 1 && "${_HRW_VERIFICATION_DEFERRED:-}" == "1" && "${_HRW_PR_LESS_REJECTION:-}" == "issue_evidence_deferred" && -z "${_HRW_TERM_PROBE_CACHE_ACTIVE:-}" ]] || {
+				printf 'deferred_fail rc=%s api=%s remote=%s def=%s rej=%s active=%s\n' "$rc_def" "$def_api" "$def_remote" "${_HRW_VERIFICATION_DEFERRED:-}" "${_HRW_PR_LESS_REJECTION:-}" "${_HRW_TERM_PROBE_CACHE_ACTIVE:-}"
+				exit 1
+			}
+
+			# 3. _hrw_terminal_objective_complete on open issue -> 1 API, 1 ls-remote, cache cleared afterward
+			probe_stub_mode="open"
+			: >"$api_log"
+			: >"$remote_log"
+			local rc_obj=0
+			_hrw_terminal_objective_complete "$session_key" "$work_dir" || rc_obj=$?
+			local obj_api obj_remote
+			obj_api=$(wc -l <"$api_log" | tr -d ' ')
+			obj_remote=$(wc -l <"$remote_log" | tr -d ' ')
+			[[ "$rc_obj" -ne 0 && "$obj_api" -eq 1 && "$obj_remote" -eq 1 && -z "${_HRW_TERM_PROBE_CACHE_ACTIVE:-}" ]] || {
+				printf 'obj_fail rc=%s api=%s remote=%s active=%s\n' "$rc_obj" "$obj_api" "$obj_remote" "${_HRW_TERM_PROBE_CACHE_ACTIVE:-}"
+				exit 1
+			}
+
+			# 4. Direct isolated _hrw_pr_less_terminal_complete stays uncached (2 calls -> 2 API reads)
+			: >"$api_log"
+			_hrw_pr_less_terminal_complete "$session_key" "$work_dir" "99999" "$DISPATCH_REPO_SLUG" || true
+			_hrw_pr_less_terminal_complete "$session_key" "$work_dir" "99999" "$DISPATCH_REPO_SLUG" || true
+			local direct_api
+			direct_api=$(wc -l <"$api_log" | tr -d ' ')
+			[[ "$direct_api" -eq 2 ]] || {
+				printf 'direct_fail api=%s\n' "$direct_api"
+				exit 1
+			}
+		) 2>&1
+	) || result=1
+
+	print_result "terminal probe pass dedupes issue API and git ls-remote reads" "$result" "$detail"
 	return 0
 }
 
