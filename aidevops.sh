@@ -419,9 +419,9 @@ _update_adopt_deployed_version() {
 # GH#42042: a PTY alone does not prove a human can answer a sudo prompt.
 # Returns 0 when automated/non-human execution is detected.
 _update_source_access_automated_session() {
-	[[ "${AIDEVOPS_SOURCE_ACCESS_INTERACTIVE:-}" == "false" ]] && return 0
-	[[ "${AIDEVOPS_NON_INTERACTIVE:-}" == "true" || "${CI:-}" == "true" ]] && return 0
-	[[ "${AIDEVOPS_HEADLESS:-}" == "1" || "${AIDEVOPS_HEADLESS:-}" == "true" ]] && return 0
+	case "${AIDEVOPS_SOURCE_ACCESS_INTERACTIVE:-}:${AIDEVOPS_NON_INTERACTIVE:-}:${CI:-}:${AIDEVOPS_HEADLESS:-}" in
+	false:* | *:true:* | *:*:true:* | *:*:*:true | *:*:*:1) return 0 ;;
+	esac
 	[[ -n "${OPENCODE:-}" || -n "${CLAUDECODE:-}" || -n "${CODEX_SANDBOX:-}" ]] && return 0
 	return 1
 }

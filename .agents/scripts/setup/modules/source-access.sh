@@ -329,8 +329,9 @@ _source_access_install_target_safe() {
 
 # GH#42042: automated sessions (even with a PTY) must never block on a sudo prompt.
 _source_access_automated_session() {
-	[[ "${AIDEVOPS_NON_INTERACTIVE:-}" == "true" || "${CI:-}" == "true" ]] && return 0
-	[[ "${AIDEVOPS_HEADLESS:-}" == "1" || "${AIDEVOPS_HEADLESS:-}" == "true" ]] && return 0
+	case "${AIDEVOPS_NON_INTERACTIVE:-}:${CI:-}:${AIDEVOPS_HEADLESS:-}" in
+	*true* | *:1) return 0 ;;
+	esac
 	[[ -n "${OPENCODE:-}" || -n "${CLAUDECODE:-}" || -n "${CODEX_SANDBOX:-}" ]] && return 0
 	return 1
 }
