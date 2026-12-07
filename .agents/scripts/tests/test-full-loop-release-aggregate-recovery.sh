@@ -1700,6 +1700,25 @@ printf 'PASS failed pre-publication preparation admits only reviewed direct, agg
 	failure_mode=match
 	printf 'PASS failed pre-publication recovery rejects missing or mismatched failure intent before lane mutation\n'
 
+	# GH#41597: a refusal after the lane was reopened must never be silent.
+	: >"$RESERVED_LOG"
+	authorization="$old_manifest"
+	lane_phase=reconcile-required
+	test_lane_sources="$legacy_lane_intent"
+	prepublication_marker=false
+	prepublication_failed_sources="$legacy_lane_intent"
+	finish_mode=failure
+	retry_rc=0
+	retry_stderr=$(_full_loop_recovery_expand_reserved_authorization test/repo 42 42,43 2>&1 >/dev/null) || retry_rc=$?
+	finish_mode=success
+	[[ "$retry_rc" -ne 0 && "$retry_stderr" == *'stopped at step "finish the reserved authorization migration"'* &&
+		"$retry_stderr" == *'rerun the same authorized release command for PR #42'* &&
+		"$retry_stderr" == *'recover-reservation does not apply to this phase'* ]] || {
+		printf 'FAIL reopened-lane refusal was silent or unactionable (rc=%s): %s\n' "$retry_rc" "$retry_stderr"
+		exit 1
+	}
+	printf 'PASS refused retry of a reopened failed pre-publication lane names its step and the resumable rerun command\n'
+
 	prepublication_marker=false
 	lane_phase=reserved
 	test_lane_sources="$legacy_lane_intent"

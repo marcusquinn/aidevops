@@ -510,7 +510,35 @@ _full_loop_recovery_repin_prepublication_snapshot() {
 	return $?
 }
 
+# GH#41597: every refusal of a reserved or failed pre-publication retry must
+# explain itself. The stage label is set before each step; the wrapper reports
+# the stage of any failure that did not already print a more specific reason.
+_FULL_LOOP_RECOVERY_RETRY_STEP=""
+
 _full_loop_recovery_expand_reserved_authorization() {
+	local source_pr="$2"
+	local rc=0
+	_FULL_LOOP_RECOVERY_RETRY_STEP="validate reserved receipt, existing release tag"
+	_full_loop_recovery_expand_reserved_authorization_run "$@" || rc=$?
+	if [[ "$rc" -ne 0 ]]; then
+		printf 'Reserved release retry for PR #%s stopped at step "%s" (exit %s); no publication was started and the lane stays fenced.\n' \
+			"$source_pr" "$_FULL_LOOP_RECOVERY_RETRY_STEP" "$rc" >&2
+		case "$_FULL_LOOP_RECOVERY_RETRY_STEP" in
+		"expand the reserved lane authorization" | "expand the persisted release authorization" | "finish the reserved authorization migration")
+			# The lane may be in reserved-authorization-refresh, which recover-reservation rejects.
+			printf 'The authorization migration is resumable: rerun the same authorized release command for PR #%s to finish it; recover-reservation does not apply to this phase.\n' \
+				"$source_pr" >&2
+			;;
+		*)
+			printf 'If the lane cannot resume and its executor is dead, recover it without publication after the 5-minute grace: aidevops release recover-reservation %s\n' \
+				"$source_pr" >&2
+			;;
+		esac
+	fi
+	return "$rc"
+}
+
+_full_loop_recovery_expand_reserved_authorization_run() {
 	local repo="$1"
 	local source_pr="$2"
 	local expected_sources="$3"
@@ -530,10 +558,14 @@ _full_loop_recovery_expand_reserved_authorization() {
 	_full_loop_recovery_validate_reserved_receipt "$repo" "$source_pr" || return 1
 	_full_loop_release_find_tag_for_pr "$repo" "$source_pr" || existing_tag_rc=$?
 	[[ "$existing_tag_rc" -eq 2 ]] || return 1
+	_FULL_LOOP_RECOVERY_RETRY_STEP="resolve reviewed retry source (receipt and tag checks passed)"
 	_full_loop_recovery_prepare_reserved_retry_source "$repo" "$source_pr" "$expected_sources" "$retry_assertion" || return 1
+	_FULL_LOOP_RECOVERY_RETRY_STEP="validate release candidates"
 	_full_loop_validate_release_candidates "$repo" "$_FULL_LOOP_RESOLVED_SOURCE_JSON" || return 1
 	_full_loop_release_reset_tag_worktree || return 1
+	_FULL_LOOP_RECOVERY_RETRY_STEP="read persisted release authorization"
 	current_auth=$(_full_loop_read_release_authorization "$repo" "$source_pr") || return 1
+	_FULL_LOOP_RECOVERY_RETRY_STEP="validate reserved lane and failure evidence"
 	_full_loop_recovery_load_reserved_lane_state "$repo" "$source_pr" "$current_auth" \
 		"$release_type" || return 1
 	phase="$_FULL_LOOP_RESERVED_RECOVERY_PHASE"
@@ -553,9 +585,11 @@ _full_loop_recovery_expand_reserved_authorization() {
 		printf 'Reserved release authorization already matches the reviewed aggregate for PR #%s\n' "$source_pr"
 		return 0
 	fi
+	_FULL_LOOP_RECOVERY_RETRY_STEP="acquire the reserved lane"
 	release_lane_acquire "$repo" "$source_pr" "$lane_sources" || return $?
 	case "$_AIDEVOPS_RELEASE_LANE_RESULT" in acquired | adopted) ;; *) return 1 ;; esac
 	if [[ "$failed_prepublication" == "$_FULL_LOOP_RECOVERY_TRUE" ]]; then
+		_FULL_LOOP_RECOVERY_RETRY_STEP="reopen the failed pre-publication lane"
 		release_lane_reopen_failed_prepublication "$repo" "$source_pr" \
 			"$_FULL_LOOP_RESERVED_RECOVERY_FAILED_SOURCES" \
 			"$_FULL_LOOP_FAILED_PREPUBLICATION_SOURCE_PR" \
@@ -566,15 +600,18 @@ _full_loop_recovery_expand_reserved_authorization() {
 	if [[ "$current_auth" == "$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED" &&
 		"$lane_sources" == "$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED" ]]; then
 		if [[ "$failed_prepublication" == "$_FULL_LOOP_RECOVERY_TRUE" ]]; then
+			_FULL_LOOP_RECOVERY_RETRY_STEP="re-pin the recovered snapshot"
 			_full_loop_recovery_repin_prepublication_snapshot "$repo" "$source_pr" \
 				"$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED" || return 1
 		fi
 		printf 'Pre-publication release authorization already matches the reviewed retry for PR #%s\n' "$source_pr"
 		return 0
 	fi
+	_FULL_LOOP_RECOVERY_RETRY_STEP="expand the reserved lane authorization"
 	release_lane_expand_reserved_authorization "$repo" "$source_pr" "$lane_sources" \
 		"$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED" || return 1
 	if [[ "$current_auth" != "$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED" ]]; then
+		_FULL_LOOP_RECOVERY_RETRY_STEP="expand the persisted release authorization"
 		_full_loop_expand_release_authorization_for_aggregate "$repo" "$source_pr" \
 			"$previous_auth" "$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED" || {
 			observed_auth=$(_full_loop_read_release_authorization "$repo" "$source_pr") || return 1
@@ -586,12 +623,14 @@ _full_loop_recovery_expand_reserved_authorization() {
 			[[ "$observed_auth" == "$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED" ]] || return 1
 		}
 	fi
+	_FULL_LOOP_RECOVERY_RETRY_STEP="finish the reserved authorization migration"
 	if ! release_lane_finish_reserved_authorization "$repo" "$source_pr" "$lane_sources" \
 		"$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED"; then
 		printf 'Reserved release lane authorization migration remains fenced for retry for PR #%s\n' "$source_pr" >&2
 		return 1
 	fi
 	if [[ "$failed_prepublication" == "$_FULL_LOOP_RECOVERY_TRUE" ]]; then
+		_FULL_LOOP_RECOVERY_RETRY_STEP="re-pin the recovered snapshot"
 		_full_loop_recovery_repin_prepublication_snapshot "$repo" "$source_pr" \
 			"$_FULL_LOOP_AGGREGATE_RECOVERY_EXPECTED" || return 1
 	fi
