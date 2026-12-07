@@ -216,6 +216,31 @@ def _require_plain_template(template: Path) -> None:
             )
 
 
+_GIT_DIR_ENTRIES = ("config", "commondir", "gitdir", "HEAD", "hooks")
+
+
+def _require_plain_git_dir(git_dir: Path) -> None:
+    """Refuse a Git directory whose control entries are symlinks.
+
+    Init rewrites `config` in place, so a symlinked entry writes through to
+    whatever it names, which may be canonical storage.
+    """
+    #aidevops:trust-boundary: symlinked control entries are refused outright.
+    if not git_dir.is_dir():
+        return
+    for name in _GIT_DIR_ENTRIES:
+        _require(
+            not (git_dir / name).is_symlink(),
+            f"the Git directory entry '{name}' is a symlink",
+        )
+    hooks = git_dir / "hooks"
+    if hooks.is_dir():
+        _require(
+            not any(h.is_symlink() for h in hooks.iterdir()),
+            "a hooks entry is a symlink",
+        )
+
+
 def _commondir_target(git_dir: Path) -> list[Path]:
     """Resolve a `commondir` indirection inside a Git directory to a write target."""
     try:
@@ -240,9 +265,13 @@ def _env_path_targets(base: Path, destination: Path) -> list[Path]:
         for root in (base, destination)
     ]
     # An outside GIT_DIR can name canonical storage through `commondir`.
-    if os.environ.get("GIT_DIR"):
-        for root in (base, destination):
-            resolved.extend(_commondir_target((root / os.environ["GIT_DIR"]).resolve()))
+    for name in ("GIT_DIR", "GIT_COMMON_DIR"):
+        if os.environ.get(name):
+            for root in (base, destination):
+                git_dir = (root / os.environ[name]).resolve()
+                _require_plain_git_dir(git_dir)
+                if name == "GIT_DIR":
+                    resolved.extend(_commondir_target(git_dir))
     return resolved
 
 
@@ -268,6 +297,9 @@ def classify_init(
         )
         targets = [(base / value).resolve() for value in literals]
         env_targets = _env_path_targets(base, targets[0])
+        # Scope note from review: the destination itself and its `.git` too.
+        _require_plain_git_dir(targets[0])
+        _require_plain_git_dir(targets[0] / ".git")
         for template in auxiliary_templates(args):
             _require_plain_template((base / template).resolve())
         if os.environ.get("GIT_TEMPLATE_DIR"):

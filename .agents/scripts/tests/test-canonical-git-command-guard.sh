@@ -1193,6 +1193,10 @@ shim_init_env_case "shim init refuses a GIT_TEMPLATE_DIR holding a symlink" refu
 	"GIT_TEMPLATE_DIR=${INIT_ROOT}/linktpl" git init -q --bare "${INIT_ROOT}/env-tpl"
 shim_init_env_case "shim init refuses a --template holding a symlink" refuse \
 	git init -q --bare "--template=${INIT_ROOT}/linktpl" "${INIT_ROOT}/env-tpl2"
+mkdir -p "${INIT_ROOT}/cfg-gd"
+ln -sfn "${REPO}/.git/config" "${INIT_ROOT}/cfg-gd/config"
+shim_init_env_case "shim init refuses a GIT_DIR whose config is a symlink" refuse \
+	"GIT_DIR=${INIT_ROOT}/cfg-gd" "GIT_WORK_TREE=${INIT_ROOT}/envtmp" git init -q --shared=all
 mkdir -p "${INIT_ROOT}/cd-gd"
 printf '%s\n' "${REPO}/.git" >"${INIT_ROOT}/cd-gd/commondir"
 shim_init_env_case "shim init refuses a GIT_DIR whose commondir is canonical" refuse \
