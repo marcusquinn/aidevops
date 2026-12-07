@@ -279,7 +279,7 @@ assert_last_edit_has() {
 	local missing=()
 	local needle
 	for needle in "$@"; do
-		if ! printf '%s' "$last_edit" | grep -qF -- "$needle"; then
+		if ! grep -qF -- "$needle" <<<"$last_edit"; then
 			missing+=("$needle")
 		fi
 	done
@@ -306,7 +306,7 @@ assert_last_edit_lacks() {
 	local present=()
 	local needle
 	for needle in "$@"; do
-		if printf '%s' "$last_edit" | grep -qF -- "$needle"; then
+		if grep -qF -- "$needle" <<<"$last_edit"; then
 			present+=("$needle")
 		fi
 	done
@@ -328,7 +328,7 @@ assert_any_edit_has() {
 	local needle=""
 	local missing=()
 	for needle in "$@"; do
-		if ! printf '%s' "$edit_calls" | grep -qF -- "$needle"; then
+		if ! grep -qF -- "$needle" <<<"$edit_calls"; then
 			missing+=("$needle")
 		fi
 	done
