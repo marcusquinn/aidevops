@@ -57,6 +57,7 @@ trap 'rm -rf "$TEST_ROOT"' EXIT
 # Each function ends on a column-0 `}`.
 eval "$(sed -n '/^_derive_pr_title_prefix()/,/^}/p' "${TEST_SCRIPTS_DIR}/full-loop-helper-commit.sh")"
 eval "$(sed -n '/^_compose_pr_title()/,/^}/p' "${TEST_SCRIPTS_DIR}/full-loop-helper-commit.sh")"
+eval "$(sed -n '/^_commit_message_with_issue_footer()/,/^}/p' "${TEST_SCRIPTS_DIR}/full-loop-helper-commit.sh")"
 
 # Shared TODO fixture used by cases that need a TODO match.
 TODO_MAIN="${TEST_ROOT}/TODO-main.md"
@@ -142,6 +143,57 @@ if [[ "$result" == "$expected" ]]; then
 	print_result "Case 7: missing colon must not short-circuit" 0
 else
 	print_result "Case 7: missing colon must not short-circuit" 1 "(got: ${result})"
+fi
+
+# ============================================================================
+# Cases 8-12: GH#41880 commitlint prefix stripping in _commit_message_with_issue_footer
+# ============================================================================
+COMMITLINT_REPO="${TEST_ROOT}/repo-commitlint"
+PLAIN_REPO="${TEST_ROOT}/repo-plain"
+PKG_COMMITLINT_REPO="${TEST_ROOT}/repo-pkg-commitlint"
+mkdir -p "$COMMITLINT_REPO" "$PLAIN_REPO" "$PKG_COMMITLINT_REPO"
+printf 'export default { extends: ["@commitlint/config-conventional"] };\n' >"${COMMITLINT_REPO}/commitlint.config.ts"
+printf '{"commitlint":{"extends":["@commitlint/config-conventional"]}}\n' >"${PKG_COMMITLINT_REPO}/package.json"
+
+result=$(_commit_message_with_issue_footer "GH#41880: chore(data): refresh fixture" "41880" "0" "$COMMITLINT_REPO")
+expected=$'chore(data): refresh fixture\n\nResolves #41880'
+if [[ "$result" == "$expected" ]]; then
+	print_result "Case 8: commitlint repo strips GH# prefix before conventional header" 0
+else
+	print_result "Case 8: commitlint repo strips GH# prefix before conventional header" 1 "(got: ${result})"
+fi
+
+result=$(_commit_message_with_issue_footer "t28867: feat!: update contract" "41880" "1" "$PKG_COMMITLINT_REPO")
+expected=$'feat!: update contract\n\nFor #41880'
+if [[ "$result" == "$expected" ]]; then
+	print_result "Case 9: package.json commitlint strips task prefix and preserves For footer" 0
+else
+	print_result "Case 9: package.json commitlint strips task prefix and preserves For footer" 1 "(got: ${result})"
+fi
+
+result=$(_commit_message_with_issue_footer "GH#41880: chore: refresh fixture" "41880" "0" "$PLAIN_REPO")
+expected=$'GH#41880: chore: refresh fixture\n\nResolves #41880'
+if [[ "$result" == "$expected" ]]; then
+	print_result "Case 10: non-commitlint repo preserves GH# prefix verbatim" 0
+else
+	print_result "Case 10: non-commitlint repo preserves GH# prefix verbatim" 1 "(got: ${result})"
+fi
+
+result=$(_commit_message_with_issue_footer "GH#41880: non-conventional subject" "41880" "0" "$COMMITLINT_REPO")
+expected=$'GH#41880: non-conventional subject\n\nResolves #41880'
+if [[ "$result" == "$expected" ]]; then
+	print_result "Case 11: commitlint repo does not strip non-conventional subject" 0
+else
+	print_result "Case 11: commitlint repo does not strip non-conventional subject" 1 "(got: ${result})"
+fi
+
+multiline_input=$'GH#41880: fix(api): guard empty payload\n\nBody details.\n\nResolves #41880'
+result=$(_commit_message_with_issue_footer "$multiline_input" "41880" "0" "$COMMITLINT_REPO")
+expected=$'fix(api): guard empty payload\n\nBody details.\n\nResolves #41880'
+if [[ "$result" == "$expected" ]]; then
+	print_result "Case 12: multi-line commit preserves body and existing footer" 0
+else
+	print_result "Case 12: multi-line commit preserves body and existing footer" 1 "(got: ${result})"
 fi
 
 # ============================================================================
