@@ -16,7 +16,7 @@ import { deliveryNote, remoteAskToIdle } from "./session-bus-delivery-notes.mjs"
 const MAX_WAIT_SECONDS = 120;
 
 const DESCRIPTION = [
-  "See and message other live OpenCode sessions on this machine; use this instead of asking the user to relay messages or check another session.",
+  "See and message other live OpenCode and Antigravity sessions on this machine; use this instead of asking the user to relay messages or check another session.",
   "list/show: repo, branch, issue/PR, busy/idle and current task.",
   "who: every other live session, workers included, on `to` (#issue, PR#n, repo, worktree or file path); check before starting work.",
   "send: info, delivered at the recipient's next tool result or turn (pulse workers too; they are never woken).",

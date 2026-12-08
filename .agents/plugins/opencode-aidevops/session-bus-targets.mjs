@@ -71,7 +71,7 @@ function tierResult(found, query, selfID) {
 // A session ID with no live record is still addressable: the message waits
 // in its inbox until that session resumes.
 function offlineResult(query, selfID) {
-  if (!isSafeId(query) || !query.startsWith("ses_")) {
+  if (!isSafeId(query) || (!query.startsWith("ses_") && !query.startsWith("agy_"))) {
     return { error: `no live OpenCode session matches "${query}"; run list to see sessions` };
   }
   if (query === selfID) return { error: SELF_TARGET };

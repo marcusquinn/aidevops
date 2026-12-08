@@ -12,6 +12,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
+import _antigravity_session_bus as session_bus
 import git_safety_guard as guard
 import secret_file_read_guard as secret_guard
 
@@ -27,17 +28,48 @@ _UNMANAGED_WORKSPACES = frozenset({"branch", "share"})
 _TRUTHY = frozenset({"1", "true", "yes"})
 
 
-def _session_start_output() -> dict[str, Any]:
-    """Inject bounded aidevops pointers once when an Antigravity session starts."""
+def _session_start_output(event: dict[str, Any]) -> dict[str, Any]:
+    """Inject bounded aidevops pointers and session-bus identity at SessionStart."""
     agents = Path(__file__).resolve().parent.parent
+    record: dict[str, Any] | None = None
+    framed_inbox: list[str] = []
+    try:
+        record, framed_inbox = session_bus.on_session_start(event)
+    except Exception:  # noqa: BLE001 -- session-bus registration must fail open.
+        record, framed_inbox = None, []
+
+    bus_note = (
+        f" Session bus active (handle: {record['handle']}, id: {record['session_id']}): "
+        "coordinate with other live Antigravity and OpenCode sessions via "
+        "'aidevops sessions list|who|send|ask|reply|inbox'."
+        if record is not None
+        else ""
+    )
     message = (
         f"aidevops plugin active. Framework rules: {agents / 'AGENTS.md'}. "
         f"Default workflow: {agents / 'build-plus.md'}. "
         f"Experience-based tool/service recommendations: {agents / 'aidevops/recommendations.md'}. "
         f"Antigravity guide: {agents / 'tools/ai-assistants/antigravity.md'}. "
-        "Keep canonical repositories read-only; make edits in a linked worktree."
+        f"Keep canonical repositories read-only; make edits in a linked worktree.{bus_note}"
     )
-    return {"injectSteps": [{"systemMessage": {"systemMessage": message}}]}
+    steps: list[dict[str, Any]] = [{"systemMessage": {"systemMessage": message}}]
+    if framed_inbox:
+        steps.append({"systemMessage": {"systemMessage": "\n\n".join(framed_inbox)}})
+    return {"injectSteps": steps}
+
+
+def _pre_invocation_output(event: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return session_bus.on_pre_invocation(event)
+    except Exception:  # noqa: BLE001 -- bus delivery fails open on non-tool hooks.
+        return {}
+
+
+def _stop_output(event: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return session_bus.on_stop(event)
+    except Exception:  # noqa: BLE001 -- bus stop hook fails open.
+        return {"decision": "stop"}
 
 
 def _allow() -> dict[str, str]:
@@ -146,7 +178,11 @@ def handle(event: dict[str, Any], forced_event: str = "") -> dict[str, Any]:
     """Dispatch an Antigravity lifecycle hook event, including runtimes omitting hookEventName."""
     hook_event = event.get("hookEventName") or forced_event
     if hook_event == "SessionStart":
-        return _session_start_output()
+        return _session_start_output(event)
+    if hook_event == "PreInvocation":
+        return _pre_invocation_output(event)
+    if hook_event == "Stop":
+        return _stop_output(event)
     if hook_event == "PreToolUse" or (not hook_event and isinstance(event.get("toolCall"), dict)):
         return _check_pre_tool_use(event)
     return {}
@@ -183,7 +219,12 @@ def main(argv: list[str] | None = None) -> int:
             os.chdir(target_cwd)
         result = handle(event, forced_event=cli.event)
     except (OSError, ValueError, TypeError, AttributeError):
-        result = {"decision": "deny", "reason": "Antigravity lifecycle hook payload could not be validated"}
+        if cli.event in ("SessionStart", "PreInvocation"):
+            result = {}
+        elif cli.event == "Stop":
+            result = {"decision": "stop"}
+        else:
+            result = {"decision": "deny", "reason": "Antigravity lifecycle hook payload could not be validated"}
     print(json.dumps(result))
     return 0
 

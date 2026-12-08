@@ -113,9 +113,11 @@ def run_agy(
     env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     run_env = dict(os.environ if env is None else env)
-    # Prevent a read-only consultant from inheriting OpenCode session-bus identity.
+    # Prevent a read-only consultant from inheriting OpenCode session-bus identity
+    # or registering ephemeral presence on the shared session bus.
     run_env.pop("AIDEVOPS_OPENCODE_SESSION_ID", None)
     run_env.pop("OPENCODE_SESSION_ID", None)
+    run_env["AIDEVOPS_SESSION_BUS_DISABLE"] = "1"
     # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit,python.django.security.injection.command.subprocess-injection.subprocess-injection
     return subprocess.run(  # nosec B603 nosemgrep -- argv is explicit list invoking resolved agy binary, shell=False.
         argv,

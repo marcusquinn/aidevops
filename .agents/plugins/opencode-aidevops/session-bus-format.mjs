@@ -37,6 +37,7 @@ export function viaLabel(record) {
 
 function kindLabel(record) {
   if (isWorker(record)) return " [worker]";
+  if (record.kind === "antigravity") return " [antigravity]";
   return isMessageable(record) ? "" : ` [${record.kind || "headless"}, read-only]`;
 }
 
@@ -130,16 +131,19 @@ function frameSource(from) {
   const where = [from.repo, from.branch].filter(Boolean).join("@") || "unknown repo";
   const shell = isShellOrigin(from.origin) ? ", sent from a shell" : "";
   const via = from.via?.agent ? ` (via subagent ${from.via.agent})` : from.via ? " (via subagent)" : "";
-  return `OpenCode session ${from.handle || "?"}${via} (${where}, ${from.session_id || "no session"}${shell})`;
+  const runtime = from.origin === "antigravity" || String(from.session_id || "").startsWith("agy_") ? "Antigravity" : "OpenCode";
+  return `${runtime} session ${from.handle || "?"}${via} (${where}, ${from.session_id || "no session"}${shell})`;
 }
 
 /**
  * Framed delivery text. The body is quoted line by line so it cannot pose as the frame.
  * `recipient: "headless"` (t18905) gives the CLI reply form and the no-user authority line.
+ * `recipient: "antigravity"` (t19630) gives the CLI reply form with the interactive user-authority line.
  */
 export function frameMessage(message, { recipient = "" } = {}) {
   const headless = recipient === "headless";
-  const guidance = ((headless && HEADLESS_GUIDANCE[message.type]) || TYPE_GUIDANCE[message.type] || TYPE_GUIDANCE.info)
+  const shellReply = headless || recipient === "antigravity";
+  const guidance = ((shellReply && HEADLESS_GUIDANCE[message.type]) || TYPE_GUIDANCE[message.type] || TYPE_GUIDANCE.info)
     .replace("MSG_ID", message.id)
     .replace("RE_ID", message.re || "?");
   return [

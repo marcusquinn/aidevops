@@ -131,7 +131,7 @@ export function replyCommand({ root, options, out, env }) {
   if (options.origin || options.sender || options.wait) throw new Error("reply takes no --origin, --sender or --wait; it answers as this session");
   const [, messageID, ...words] = options.positional;
   const sessionID = envSessionID(env);
-  if (!store.isSafeId(sessionID)) throw new Error("reply runs in an OpenCode session's shell; it answers an ask that session received");
+  if (!store.isSafeId(sessionID)) throw new Error("reply runs in an OpenCode session's shell (or an Antigravity session's shell); it answers an ask that session received");
   const original = store.findReceived(root, sessionID, String(messageID || "").trim());
   if (original?.type !== "ask") throw new Error("reply needs the msg ID of an ask this session received");
   const text = store.validBody(readText(options, words));
@@ -149,7 +149,7 @@ function trafficLine({ direction, pending, message }) {
 
 export function inboxCommand({ root, options, out, env }) {
   const sessionID = options.positional[1] || envSessionID(env);
-  if (!store.isSafeId(sessionID)) throw new Error("inbox needs a session ID (or run it inside an OpenCode session)");
+  if (!store.isSafeId(sessionID)) throw new Error("inbox needs a session ID (or run it inside an OpenCode or Antigravity session)");
   const rows = store.recentTraffic(root, sessionID, { limit: 20 });
   if (options.json) return print(out, rows, true);
   return printLines(out, rows.map(trafficLine), "No messages.");

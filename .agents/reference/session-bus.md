@@ -5,7 +5,7 @@
 
 Live OpenCode sessions on one machine can see each other and exchange short messages. Agents use it instead of asking the user to relay text between terminals or to check what another session is doing.
 
-- Scope: OpenCode 1.x and OpenCode 2 sessions on the same machine and user; both share one store, so they can message each other. Claude Code and other runtimes are not covered yet.
+- Scope: OpenCode 1.x, OpenCode 2, and Antigravity (`agy` App/CLI) sessions on the same machine and user; all share one store, so OpenCode and Antigravity sessions can discover and message each other. Claude Code and other runtimes are not covered yet.
 - Plan and decisions: `todo/plans/opencode-session-bus.md` (t18886, GH#37149; OpenCode 2: t18888, GH#37157).
 - The old mailbox (`mail-helper.sh`, `reference/mailbox.md`) is unchanged; its retirement is a separate owner decision.
 
@@ -413,6 +413,15 @@ Root: `~/.aidevops/.agent-workspace/state/session-bus/` (override `AIDEVOPS_SESS
 | `bindings/<app>/<channel>.json` | Chat channel → session binding (t18892). Pruned when the session has had no presence, no pending message and no delivered message for the retention period; a rebind that races the prune is kept. |
 
 Liveness is checked by pid plus process start time, so a reused pid does not keep a dead session listed. If `ps` cannot read the start time, a record with a live pid is kept rather than deleted.
+
+## Antigravity sessions (t19630)
+
+Antigravity (`agy` App and CLI) sessions join the same local store through the plugin's lifecycle hooks (`hooks.json` → `.agents/hooks/antigravity_lifecycle.py`):
+
+- **Identity & presence:** `SessionStart` and `PreInvocation` write `presence/agy_<conversationId>.json` (`kind: "antigravity"`, `messageable: true`, PID bound via `exec python3`), shown with `[antigravity]` in `list` and `who`.
+- **Sending & replying from Antigravity:** Shells inherit `ANTIGRAVITY_CONVERSATION_ID`, so `aidevops sessions send`, `ask`, `reply`, `inbox`, and `who` automatically attribute the Antigravity session (`origin: "antigravity"`) and route replies back to its inbox. `ask --wait` remains sessionless and polls `outbox/cli/`.
+- **Delivery:** `PreInvocation` atomically claims up to 5 pending messages and injects them as a `[aidevops session-bus]` `systemMessage` before the model runs. `Stop` performs at most one continuation turn (`decision: "continue"`, guarded by `continuationActive` and `hops < 3`, never for `chat:*` origins) if an unread `ask`/`reply` arrived before turn end; otherwise it marks `status: "idle"` and fires `notify-when-idle` subscribers.
+- **Non-wakeable when idle:** Idle Antigravity tabs cannot be externally woken; messages wait in `inbox/agy_<id>/` for up to 7 days and deliver on the tab's next turn. Ephemeral read-only `agy_consultant` subprocesses set `AIDEVOPS_SESSION_BUS_DISABLE=1` so they do not publish presence.
 
 ## Troubleshooting
 
