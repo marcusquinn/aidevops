@@ -152,6 +152,16 @@ _brew_upgrade_cmd() {
 	printf '%s' 'if command -v brew >/dev/null 2>&1; then if brew list --formula '"${brew_pkg}"' >/dev/null 2>&1; then brew upgrade '"${brew_pkg}"'; else brew install '"${brew_pkg}"'; fi; elif command -v apt-get >/dev/null 2>&1; then sudo apt-get install --only-upgrade -y '"${sys_pkg}"'; elif command -v dnf >/dev/null 2>&1; then sudo dnf upgrade -y '"${sys_pkg}"'; elif command -v yum >/dev/null 2>&1; then sudo yum upgrade -y '"${sys_pkg}"'; else echo "No supported package manager found (brew/apt-get/dnf/yum)" >&2; exit 1; fi'
 }
 
+# GH#42063: Worktrunk graduated from a third-party tap to homebrew-core
+# (`worktrunk`). If the legacy tap formula is installed, unlink it before
+# installing or upgrading `worktrunk` so `bin/wt` links cleanly, and restore
+# the legacy link if installation fails.
+# shellcheck disable=SC2016  # Single quotes intentional: bash -c payload
+_worktrunk_brew_upgrade_cmd() {
+	printf '%s' 'if command -v brew >/dev/null 2>&1; then _wt_legacy=$(brew list --formula --full-name | awk "/\/worktrunk\/wt\$/ { if (!found) { print; found = 1 } }" || :); if [[ -n "$_wt_legacy" ]]; then brew unlink "$_wt_legacy" || :; if brew list --formula worktrunk >/dev/null 2>&1; then if brew upgrade worktrunk && brew link --overwrite worktrunk; then brew uninstall "$_wt_legacy" || :; else brew link "$_wt_legacy" || :; exit 1; fi; elif brew install worktrunk; then brew uninstall "$_wt_legacy" || :; else brew link "$_wt_legacy" || :; exit 1; fi; elif brew list --formula worktrunk >/dev/null 2>&1; then brew upgrade worktrunk; else brew install worktrunk; fi; else echo "Worktrunk automatic upgrades require Homebrew" >&2; exit 1; fi'
+	return 0
+}
+
 # PEP 668-safe pip upgrade command.
 # Ubuntu 24.04+, Fedora 38+, and modern Debian mark the system Python as
 # "externally managed" — bare `pip install` is blocked with an error.
@@ -237,7 +247,7 @@ NPM_TOOLS=(
 BREW_TOOLS=(
 	"brew|GitHub CLI|gh|--version|gh|$(_brew_upgrade_cmd gh)"
 	"brew|GitLab CLI|glab|--version|glab|$(_brew_upgrade_cmd glab)"
-	"brew|Worktrunk|wt|--version|max-sixty/worktrunk/wt|$(_brew_upgrade_cmd max-sixty/worktrunk/wt)"
+	"brew|Worktrunk|wt|--version|worktrunk|$(_worktrunk_brew_upgrade_cmd)"
 	"brew|jq|jq|--version|jq|$(_brew_upgrade_cmd jq)"
 	"brew|ripgrep|rg|--version|ripgrep|$(_brew_upgrade_cmd ripgrep)"
 	"brew|ShellCheck|shellcheck|--version|shellcheck|$(_brew_upgrade_cmd shellcheck)"
@@ -304,6 +314,14 @@ UPDATE_NOOP_COUNT=0
 declare -a OUTDATED_PACKAGES=()
 declare -a OUTDATED_TOOL_SPECS=()
 declare -a JSON_RESULTS=()
+
+# Bounded concurrency for per-category version/registry prefetch (GH#42063).
+readonly _TOOL_CHECK_MAX_JOBS=8
+_PREFETCHED_INSTALLED_SET=0
+_PREFETCHED_INSTALLED=""
+_PREFETCHED_LATEST_SET=0
+_PREFETCHED_LATEST=""
+_PW_PREFETCHED_UPSTREAM=""
 
 # Timeout for local --version calls (seconds).
 # A well-behaved --version should return in <1s. 10s is generous enough for
@@ -527,18 +545,20 @@ get_installed_version() {
 		# NOTE: Do NOT pipe timeout_sec to head/grep — on macOS the background
 		# process fallback may not close the pipe write end on kill, causing
 		# head to block forever. Use a temp file instead.
-		local _ver_log
-		if ! _ver_log=$(mktemp "${TMPDIR:-/tmp}/tool-ver.XXXXXX"); then
+		local _ver_log="" _ver_err=""
+		if ! _ver_log=$(mktemp "${TMPDIR:-/tmp}/tool-ver.XXXXXX") ||
+			! _ver_err=$(mktemp "${TMPDIR:-/tmp}/tool-ver-err.XXXXXX"); then
+			rm -f "$_ver_log"
 			echo "unknown"
 			return 0
 		fi
 		local _ver_rc=0
 		# shellcheck disable=SC2086
-		timeout_sec "$VERSION_TIMEOUT" "$cmd" $ver_flag >"$_ver_log" 2>/dev/null || _ver_rc=$?
+		timeout_sec "$VERSION_TIMEOUT" "$cmd" $ver_flag >"$_ver_log" 2>"$_ver_err" || _ver_rc=$?
 
 		if [[ "$_ver_rc" -eq 124 ]]; then
 			# timeout_sec killed the process — command hung (MCP server started)
-			rm -f "$_ver_log"
+			rm -f "$_ver_log" "$_ver_err"
 			# Fallback: read version from npm package.json
 			if [[ -n "$pkg" ]]; then
 				version=$(get_npm_pkg_version "$pkg")
@@ -556,7 +576,11 @@ get_installed_version() {
 		# GH#38587: some tools (ShellCheck: "version: 0.11.0") print the
 		# version after a banner line; consulted only when line 1 has none.
 		ver_rest=$(tail -n +2 "$_ver_log")
-		rm -f "$_ver_log"
+		# GH#42063: some tools (e.g. wt --version) print their version to stderr on exit 0.
+		if [[ "$_ver_rc" -eq 0 && -s "$_ver_err" ]]; then
+			ver_rest="${ver_rest:+${ver_rest}$'\n'}$(cat "$_ver_err")"
+		fi
+		rm -f "$_ver_log" "$_ver_err"
 		if [[ -n "$pkg" ]]; then
 			version=$(echo "$ver_output" | grep -oE "$_NPM_SEMVER_PATTERN" | head -1)
 		else
@@ -914,7 +938,11 @@ _append_tool_json_result() {
 _playwriter_version_policy_note() {
 	local approved="$1"
 	local upstream=""
-	upstream=$(get_npm_latest playwriter 2>/dev/null || true)
+	if [[ -n "${_PW_PREFETCHED_UPSTREAM:-}" ]]; then
+		upstream="$_PW_PREFETCHED_UPSTREAM"
+	else
+		upstream=$(get_npm_latest playwriter 2>/dev/null || true)
+	fi
 	[[ "$upstream" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] || upstream="unknown"
 	_PW_EXTRA_JSON=", \"version_policy\": \"approved_pin\", \"approved\": \"${approved}\", \"upstream_latest\": \"${upstream}\""
 	if [[ "$JSON_OUTPUT" != "true" && "$QUIET" != "true" ]]; then
@@ -1087,12 +1115,9 @@ check_tool() {
 	local pkg="$5"
 	local update_cmd="$6"
 
-	local installed
-	# pip tools: detect across pip/pipx/uv — pip-only libraries (e.g.
-	# crawl4ai) have no CLI binary so command -v always fails.
-	# npm tools: pass package name so fallback to package.json works.
-	# All other categories: standard CLI binary detection.
-	installed=$(_tool_installed_version "$category" "$cmd" "$ver_flag" "$pkg")
+	local installed=""
+	# pip detects across pip/pipx/uv; npm falls back to package.json.
+	if [[ "${_PREFETCHED_INSTALLED_SET:-0}" -eq 1 ]]; then installed="${_PREFETCHED_INSTALLED:-}"; else installed=$(_tool_installed_version "$category" "$cmd" "$ver_flag" "$pkg"); fi
 
 	# The owning Nix configuration/profile controls the update channel. Do not
 	# query unrelated registries or queue commands that cannot update this binary.
@@ -1115,7 +1140,7 @@ check_tool() {
 	fi
 
 	local latest="unknown"
-	latest=$(_tool_latest_version "$category" "$pkg" "$installed")
+	if [[ "${_PREFETCHED_LATEST_SET:-0}" -eq 1 ]]; then latest="${_PREFETCHED_LATEST:-}"; else latest=$(_tool_latest_version "$category" "$pkg" "$installed"); fi
 	local channel_current=false
 	if [[ "$latest" == channel_current ]]; then
 		channel_current=true
@@ -1181,10 +1206,105 @@ check_tool() {
 	return 0
 }
 
+# Probe a single tool's installed and latest versions into per-index files.
+# Runs in a background subshell; parent reads results in deterministic order so
+# counters, arrays, and console/JSON output stay race-free (GH#42063).
+_prefetch_tool_probe() {
+	local out_dir="$1"
+	local idx="$2"
+	local category="$3"
+	local cmd="$4"
+	local ver_flag="$5"
+	local pkg="$6"
+
+	local installed=""
+	installed=$(_tool_installed_version "$category" "$cmd" "$ver_flag" "$pkg" 2>"${out_dir}/${idx}.err")
+	printf '%s\n' "$installed" >"${out_dir}/${idx}.installed"
+
+	if _tool_is_nix_managed "$cmd"; then
+		return 0
+	fi
+	if [[ "$category" == npm && "$pkg" == playwriter ]]; then
+		if [[ "${JSON_OUTPUT:-false}" == true || "${QUIET:-false}" != true ]]; then
+			local pw_upstream=""
+			pw_upstream=$(get_npm_latest playwriter) || pw_upstream=""
+			printf '%s\n' "$pw_upstream" >"${out_dir}/${idx}.pw_upstream"
+		fi
+		if [[ "$installed" == "not installed" ]]; then
+			return 0
+		fi
+	fi
+
+	local latest=""
+	latest=$(_tool_latest_version "$category" "$pkg" "$installed")
+	printf '%s\n' "$latest" >"${out_dir}/${idx}.latest"
+	return 0
+}
+
+# Prefetch version probes for a category with bounded concurrency (Bash 3.2 safe).
+_prefetch_category_versions() {
+	local out_dir="$1"
+	shift
+	[[ $# -gt 0 ]] || return 0
+	local specs=("$@")
+	local max_jobs="${TOOL_CHECK_MAX_JOBS:-$_TOOL_CHECK_MAX_JOBS}"
+	if [[ ! "$max_jobs" =~ ^[0-9]+$ ]] || [[ "$max_jobs" -lt 1 ]]; then
+		max_jobs="$_TOOL_CHECK_MAX_JOBS"
+	fi
+
+	local -a pids=()
+	local idx=0
+	local tool_spec="" category="" cmd="" ver_flag="" pkg=""
+	for tool_spec in "${specs[@]}"; do
+		IFS='|' read -r category _ cmd ver_flag pkg _ <<<"$tool_spec"
+		_prefetch_tool_probe "$out_dir" "$idx" "$category" "$cmd" "$ver_flag" "$pkg" &
+		pids+=("$!")
+		idx=$((idx + 1))
+		if [[ ${#pids[@]} -ge $max_jobs ]]; then
+			wait "${pids[0]}" || :
+			if [[ ${#pids[@]} -gt 1 ]]; then
+				pids=("${pids[@]:1}")
+			else
+				pids=()
+			fi
+		fi
+	done
+
+	if [[ ${#pids[@]} -gt 0 ]]; then
+		local pid=""
+		for pid in "${pids[@]}"; do
+			wait "$pid" || :
+		done
+	fi
+	return 0
+}
+
+# Load prefetched probe results for a single tool index into module state.
+_load_prefetched_tool_probe() {
+	local prefetch_dir="$1"
+	local idx="$2"
+	if [[ -s "${prefetch_dir}/${idx}.err" ]]; then
+		cat "${prefetch_dir}/${idx}.err" >&2
+	fi
+	if [[ -f "${prefetch_dir}/${idx}.installed" ]]; then
+		IFS= read -r _PREFETCHED_INSTALLED <"${prefetch_dir}/${idx}.installed" || :
+		_PREFETCHED_INSTALLED_SET=1
+	fi
+	if [[ -f "${prefetch_dir}/${idx}.latest" ]]; then
+		IFS= read -r _PREFETCHED_LATEST <"${prefetch_dir}/${idx}.latest" || :
+		_PREFETCHED_LATEST_SET=1
+	fi
+	if [[ -f "${prefetch_dir}/${idx}.pw_upstream" ]]; then
+		IFS= read -r _PW_PREFETCHED_UPSTREAM <"${prefetch_dir}/${idx}.pw_upstream" || :
+	fi
+	return 0
+}
+
 # Check tools by category
 check_category() {
 	local cat_name="$1"
 	shift
+	[[ $# -gt 0 ]] || return 0
 	local tools=("$@")
 
 	if [[ "$JSON_OUTPUT" != "true" && "$QUIET" != "true" ]]; then
@@ -1192,15 +1312,46 @@ check_category() {
 		echo -e "${BOLD}${CYAN}=== $cat_name Tools ===${NC}"
 	fi
 
-	local category name cmd ver_flag pkg update_cmd
+	local -a supported_specs=()
+	local tool_spec="" category="" name="" cmd="" ver_flag="" pkg="" update_cmd=""
 	for tool_spec in "${tools[@]}"; do
 		IFS='|' read -r category name cmd ver_flag pkg update_cmd <<<"$tool_spec"
 		_tool_package_supported_on_platform "$pkg" || continue
 		if [[ "$category" == npm && "$JSON_OUTPUT" != true && "${AUTO_UPDATE:-false}" == true ]]; then
 			_consolidate_bun_global_duplicate "$pkg" "$cmd"
 		fi
-		check_tool "$category" "$name" "$cmd" "$ver_flag" "$pkg" "$update_cmd"
+		supported_specs+=("$tool_spec")
 	done
+
+	[[ ${#supported_specs[@]} -gt 0 ]] || return 0
+
+	local prefetch_dir=""
+	if [[ ${#supported_specs[@]} -gt 1 ]] && declare -F _prefetch_category_versions >/dev/null 2>&1; then
+		prefetch_dir=$(mktemp -d "${TMPDIR:-/tmp}/tool-check-prefetch.XXXXXX") || prefetch_dir=""
+		if [[ -n "$prefetch_dir" ]]; then
+			_prefetch_category_versions "$prefetch_dir" "${supported_specs[@]}"
+		fi
+	fi
+
+	local idx=0
+	for tool_spec in "${supported_specs[@]}"; do
+		IFS='|' read -r category name cmd ver_flag pkg update_cmd <<<"$tool_spec"
+		_PREFETCHED_INSTALLED_SET=0
+		_PREFETCHED_INSTALLED=""
+		_PREFETCHED_LATEST_SET=0
+		_PREFETCHED_LATEST=""
+		_PW_PREFETCHED_UPSTREAM=""
+		if [[ -n "$prefetch_dir" ]]; then
+			_load_prefetched_tool_probe "$prefetch_dir" "$idx"
+		fi
+		check_tool "$category" "$name" "$cmd" "$ver_flag" "$pkg" "$update_cmd"
+		_PREFETCHED_INSTALLED_SET=0
+		_PREFETCHED_LATEST_SET=0
+		_PW_PREFETCHED_UPSTREAM=""
+		idx=$((idx + 1))
+	done
+
+	[[ -n "$prefetch_dir" ]] && rm -rf "$prefetch_dir"
 	return 0
 }
 
@@ -1295,6 +1446,20 @@ _opencode_reconcile_npm_shim() {
 	return 0
 }
 
+# GH#42063: a PTY alone does not prove a human can answer a sudo prompt.
+# Returns 0 when automated/non-human execution is detected.
+_tool_check_automated_session() {
+	local val=""
+	for val in "${AIDEVOPS_NON_INTERACTIVE:-}" "${CI:-}" "${AIDEVOPS_HEADLESS:-}"; do
+		case "$val" in
+		true | 1) return 0 ;;
+		esac
+	done
+	[[ -n "${OPENCODE:-}" || -n "${CLAUDECODE:-}" || -n "${CODEX_SANDBOX:-}" ||
+		-n "${ANTIGRAVITY_AGENT:-}" || -n "${CURSOR_AGENT:-}" || -n "${GEMINI_CLI:-}" ]] && return 0
+	return 1
+}
+
 # Execute queued updates and verify the selected binary after each action.
 _run_outdated_tool_updates() {
 	local index spec category cmd ver_flag pkg before target after package_after update_cmd
@@ -1307,7 +1472,7 @@ _run_outdated_tool_updates() {
 		local _manual_cmd=""
 		_manual_cmd=$(_tool_selected_sudo_command "$update_cmd" || true)
 		if [[ -n "$_manual_cmd" ]] && ! sudo -n true 2>/dev/null; then
-			if [[ -t 0 && -t 1 ]]; then
+			if [[ -t 0 && -t 1 ]] && ! _tool_check_automated_session; then
 				echo -e "  ${BLUE}Privilege confirmation is required for this system package update.${NC}"
 				if ! sudo -v; then
 					echo -e "  ${YELLOW}⊘ Blocked: privilege confirmation failed; the next interactive update will retry.${NC}"
@@ -1315,7 +1480,7 @@ _run_outdated_tool_updates() {
 					continue
 				fi
 			else
-				echo -e "  ${YELLOW}⊘ Deferred: privilege confirmation requires an attached terminal; the next interactive update will retry.${NC}"
+				echo -e "  ${YELLOW}⊘ Deferred: privilege confirmation requires an interactive human terminal; the next interactive update will retry.${NC}"
 				((++SUDO_SKIP_COUNT))
 				continue
 			fi

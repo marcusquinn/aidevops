@@ -144,7 +144,7 @@ _update_sync_projects() {
 	local repos_needing_upgrade=()
 	while IFS= read -r repo_path; do
 		[[ -z "$repo_path" ]] && continue
-		if [[ -d "$repo_path" && -f "$AGENTS_DIR/scripts/task-id-normalize-helper.sh" ]]; then
+		if [[ -d "$repo_path" && -f "$repo_path/.aidevops.json" && -f "$AGENTS_DIR/scripts/task-id-normalize-helper.sh" ]]; then
 			bash "$AGENTS_DIR/scripts/task-id-normalize-helper.sh" --repo "$repo_path" --advisory || true
 		fi
 		[[ -d "$repo_path" ]] && check_repo_needs_upgrade "$repo_path" && repos_needing_upgrade+=("$repo_path")
