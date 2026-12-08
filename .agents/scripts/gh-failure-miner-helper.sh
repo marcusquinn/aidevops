@@ -19,6 +19,10 @@ if ! declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1 && [[ -f "${SCRI
 	# shellcheck source=./shared-gh-budget-policy.sh
 	source "${SCRIPT_DIR}/shared-gh-budget-policy.sh" || true
 fi
+if ! declare -F _file_mtime_epoch >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/portable-stat.sh" ]]; then
+	# shellcheck source=./portable-stat.sh
+	source "${SCRIPT_DIR}/portable-stat.sh" || true
+fi
 
 readonly DEFAULT_SINCE_HOURS=24
 readonly DEFAULT_LIMIT=100
@@ -589,6 +593,17 @@ cmd_create_issues() {
 	return 0
 }
 
+_gfm_sha256_prefix() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum | awk '{print substr($1, 1, 24)}'
+	elif command -v shasum >/dev/null 2>&1; then
+		shasum -a 256 | awk '{print substr($1, 1, 24)}'
+	else
+		cksum | awk '{printf "%s-%s\n", $1, $2}'
+	fi
+	return 0
+}
+
 cmd_prefetch() {
 	parse_common_options "$@" || {
 		local rc=$?
@@ -598,11 +613,60 @@ cmd_prefetch() {
 		return 1
 	}
 	check_worker_reserve "prefetch" || return 0
+
+	local ttl="${GH_FAILURE_MINER_PREFETCH_TTL_SECONDS:-900}"
+	[[ "$ttl" =~ ^[0-9]+$ ]] || ttl=900
+	local cache_dir="${AIDEVOPS_CACHE_DIR:-${HOME}/.aidevops/cache}/gh-failure-miner"
+	local cache_key="" cache_file="" now=0 mtime=0 tmp_file="" config_dir="" hosts_file="" hosts_digest=""
+	if [[ "$ttl" -gt 0 && "$(type -t gh 2>/dev/null || true)" != "function" ]] && declare -F _file_mtime_epoch >/dev/null 2>&1; then
+		config_dir="${GH_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/gh}"
+		hosts_file="${config_dir}/hosts.yml"
+		if [[ ! -L "$hosts_file" ]]; then
+			if [[ -f "$hosts_file" && -r "$hosts_file" ]]; then
+				hosts_digest=$(_gfm_sha256_prefix <"$hosts_file" 2>/dev/null || true)
+			fi
+			cache_key=$(printf 'v1|since=%s|limit=%s|allowlist=%s|logs=%s|max_logs=%s|push=%s|threshold=%s|consumer=%s|tok=%s|gtok=%s|host=%s|cfg=%s|hosts=%s\n' \
+				"$SINCE_HOURS" "$LIMIT" "$REPO_ALLOWLIST" "$INCLUDE_LOG_SIGNATURES" \
+				"$MAX_RUN_LOGS" "$INCLUDE_PUSH_EVENTS" "$SYSTEMIC_THRESHOLD" \
+				"${AIDEVOPS_GITHUB_AUTH_CONSUMER:-}" "${GH_TOKEN:-}" "${GITHUB_TOKEN:-}" \
+				"${GH_HOST:-}" "$config_dir" "$hosts_digest" | _gfm_sha256_prefix) || cache_key=""
+		fi
+		if [[ -n "$cache_key" ]]; then
+			cache_file="${cache_dir}/prefetch-${cache_key}.txt"
+			if [[ -f "$cache_file" && ! -L "$cache_file" && -s "$cache_file" ]]; then
+				now=$(date -u '+%s')
+				mtime=$(_file_mtime_epoch "$cache_file" 2>/dev/null || printf '0')
+				[[ "$mtime" =~ ^[0-9]+$ ]] || mtime=0
+				if [[ "$mtime" -gt 0 && $((now - mtime)) -ge 0 && $((now - mtime)) -lt "$ttl" ]]; then
+					cat "$cache_file"
+					return 0
+				fi
+			fi
+		fi
+	fi
+
 	require_tools || return 1
 
-	local events_json
+	local events_json summary=""
 	events_json=$(extract_failed_events_json "$SINCE_HOURS" "$LIMIT" "$REPO_ALLOWLIST" "$INCLUDE_LOG_SIGNATURES" "$MAX_RUN_LOGS" "$INCLUDE_PUSH_EVENTS")
-	render_prefetch_summary "$events_json" "$SYSTEMIC_THRESHOLD"
+	summary=$(render_prefetch_summary "$events_json" "$SYSTEMIC_THRESHOLD")
+	if [[ -n "$summary" && -n "$cache_file" && "$ttl" -gt 0 ]]; then
+		if mkdir -p "$cache_dir" 2>/dev/null; then
+			chmod 700 "$cache_dir" 2>/dev/null || true
+			tmp_file=$(mktemp "${cache_dir}/.prefetch.XXXXXX" 2>/dev/null || true)
+			if [[ -n "$tmp_file" ]]; then
+				chmod 600 "$tmp_file" 2>/dev/null || true
+				if printf '%s\n' "$summary" >"$tmp_file" 2>/dev/null; then
+					mv -f "$tmp_file" "$cache_file" 2>/dev/null || rm -f "$tmp_file" 2>/dev/null || true
+				else
+					rm -f "$tmp_file" 2>/dev/null || true
+				fi
+			fi
+		fi
+	fi
+	if [[ -n "$summary" ]]; then
+		printf '%s\n' "$summary"
+	fi
 	return 0
 }
 

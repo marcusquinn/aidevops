@@ -326,7 +326,7 @@ _resolve_runner() {
 	local ttl="${DISPATCH_CLAIM_RUNNER_IDENTITY_TTL:-300}"
 	[[ "$ttl" =~ ^[0-9]+$ ]] || ttl=300
 	local cache_dir="${AIDEVOPS_CACHE_DIR:-${HOME}/.aidevops/cache}"
-	local fp="" cache_file="" now=0 mtime=0 cached="" login="" tmp_file=""
+	local fp="" fp_after="" cache_file="" now=0 mtime=0 cached="" login="" tmp_file=""
 	if [[ "$ttl" -gt 0 && "$(type -t gh 2>/dev/null || true)" != "function" ]] && declare -F _file_mtime_epoch >/dev/null 2>&1; then
 		fp=$(_dcr_auth_fingerprint) || fp=""
 		if [[ -n "$fp" ]]; then
@@ -348,7 +348,10 @@ _resolve_runner() {
 	# Try gh API (honoring bounded local_admission deferral when opted in), fall back to whoami
 	if login=$(_dch_gh_read_with_deferral runner_identity gh api user --jq '.login') && [[ -n "$login" ]]; then
 		if [[ -n "$cache_file" && "$ttl" -gt 0 ]] && _dcr_valid_github_login "$login"; then
-			if mkdir -p "$cache_dir" 2>/dev/null; then
+			# Re-verify auth fingerprint post-lookup so concurrent hosts.yml
+			# rotation during gh api user cannot persist a mismatched login.
+			fp_after=$(_dcr_auth_fingerprint) || fp_after=""
+			if [[ -n "$fp_after" && "$fp_after" == "$fp" ]] && mkdir -p "$cache_dir" 2>/dev/null; then
 				chmod 700 "$cache_dir" 2>/dev/null || true
 				tmp_file=$(mktemp "${cache_dir}/.dispatch-claim-runner.XXXXXX" 2>/dev/null || true)
 				if [[ -n "$tmp_file" ]]; then
