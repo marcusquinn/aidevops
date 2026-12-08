@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
-import re
 import subprocess  # nosec B404 # classify helper exceptions, never execute error argv
 import tempfile
 import time
@@ -18,79 +16,19 @@ from .cleanup_failure import failure_result as _failure_result
 from .cleanup_plan import _runs, prepare_cleanup
 from .cleanup_policy import decide_cleanup, pull_request_hold
 from .cleanup_quarantine import CleanupQuarantine
+from .cleanup_scope import CleanupScope, repositories as _repositories
 from .enrollment import GenerationEnrollment
 from .filesystem import validate_private_path as _private
+from .finished_pull_requests import FinishedDetail, finished_evidence
 from .interrupted_removal import journaled_removals, resume_failed, resume_first
-from .permissions import FilePolicy, read_owned_file
 from .persistent_agent import persistent_agent_hold
 from .pull_requests import OpenPullRequestCache
 from .reclaim.unowned import authorize as authorize_unowned
 from .retirement import (
-    ArchiveTarget, _event, _event_id, _git, _lock, finished_evidence, retire_worktree,
+    ArchiveTarget, _event, _event_id, _git, _lock, retire_worktree,
 )
 from .retirement_lookup import planned_generation
 from .storage import LifecycleRegistry, identifier
-
-# Group write is accepted only for the owner's user-private group (umask 002).
-REPOSITORY_CONFIG = FilePolicy("unsafe-repository-config", max_size=1048576, private=False)
-
-
-def _repository_entries(config: Path) -> list:
-    """Read a bounded operator-owned configuration without following links."""
-    try:
-        raw = read_owned_file(config, REPOSITORY_CONFIG)
-    except (FileNotFoundError, PermissionError) as error:
-        # GH#38667: name missing/unreadable configuration instead of a bare OSError.
-        raise ValueError("repository-config-unavailable") from error
-    configuration = json.loads(raw.decode("utf-8"))
-    if not isinstance(configuration, dict):
-        raise ValueError("invalid-repository-config")
-    entries = configuration.get("initialized_repos")
-    if not isinstance(entries, list):
-        raise ValueError("invalid-repository-config")
-    return entries
-
-
-def _repository_scope(entry: dict, *, explicit: bool = False) -> "tuple[str, str, str] | None":
-    """Return the repository scope tuple for a registry entry, or None when excluded."""
-    if not all((
-        explicit or entry.get("maintenance", True) is True,
-        entry.get("local_only", False) is False,
-    )):
-        return None
-    slug, location = entry.get("slug"), entry.get("path")
-    if (not isinstance(slug, str) or not isinstance(location, str)
-            or not re.fullmatch(r"[\w.-]+/[\w.-]+", slug, flags=re.ASCII)):
-        return None
-    try:
-        repo = Path(location).expanduser().resolve(strict=True)
-        if not (repo / ".git").is_dir() or (repo / ".git").is_symlink():
-            return None
-        common = _git("-C", str(repo), "rev-parse", "--path-format=absolute",
-                      "--git-common-dir")
-        # Use an actual branch, not a guessed default or a SHA as a branch name.
-        base = _git("-C", str(repo), "symbolic-ref", "--short", "HEAD")
-    except (FileNotFoundError, subprocess.CalledProcessError):
-        # Missing or detached registrations cannot establish repository scope.
-        return None
-    return common, slug, base
-
-
-def _repositories(config: Path, *, explicit: bool = False) -> dict[str, tuple[str, str]]:
-    """Read registered scope; only automatic cleanup requires maintenance."""
-    result: dict[str, tuple[str, str]] = {}
-    for entry in _repository_entries(config):
-        if not isinstance(entry, dict):
-            raise ValueError("invalid-repository-entry")
-        scope = _repository_scope(entry, explicit=explicit)
-        if scope is None:
-            continue
-        common, slug, base = scope
-        if common in result:
-            raise ValueError("ambiguous-repository-config")
-        result[common] = (slug, base)
-    return result
-
 
 def _position(store: LifecycleRegistry) -> str:
     """Read the persisted cleanup position for the store."""
@@ -189,7 +127,7 @@ def _candidate(
 
 
 def _admit_finished(
-    store: LifecycleRegistry, path: Path, generation: str, detail: dict[str, object],
+    store: LifecycleRegistry, path: Path, generation: str, detail: FinishedDetail,
 ) -> str | None:
     """Close admission on finished-PR evidence; return the refusal, or None.
 
@@ -210,8 +148,7 @@ def _admit_finished(
 
 
 def finished_candidate(
-    store: LifecycleRegistry, repositories: dict[str, tuple[str, str]],
-    root: Path, generation: str, path: Path, cache: dict,
+    store: LifecycleRegistry, scope: CleanupScope, generation: str, path: Path, cache: dict,
 ) -> dict[str, object]:
     """Retire a PR-bound tree when the registry's own evidence says it is finished.
 
@@ -222,6 +159,7 @@ def finished_candidate(
     retirement, an absent source and an out-of-scope repository keep
     `_candidate`'s handling.
     """
+    repositories, root = scope.repositories, scope.root
     plan = _event(store, _event_id(generation, "planned"))
     try:
         path.lstat()
@@ -251,8 +189,7 @@ def finished_candidate(
 
 
 def _retire_candidate(
-    store: LifecycleRegistry, repositories: dict[str, tuple[str, str]],
-    root: Path, generation: str, path: Path, cache: dict,
+    store: LifecycleRegistry, scope: CleanupScope, generation: str, path: Path, cache: dict,
 ) -> dict[str, object]:
     """The established retirement, then the finished-PR decision for a coverage gap.
 
@@ -260,10 +197,10 @@ def _retire_candidate(
     never-owned tree, or runs that were never admitted) is the registry's own
     case to decide on its finished-PR evidence.
     """
-    result = _candidate(store, repositories, root, generation, path)
+    result = _candidate(store, scope.repositories, scope.root, generation, path)
     if result.get("status") != "coverage-gap":
         return result
-    return finished_candidate(store, repositories, root, generation, path, cache)
+    return finished_candidate(store, scope, generation, path, cache)
 
 
 def cleanup_worktree(
@@ -313,6 +250,7 @@ def cleanup_pass(
                     "cleanup_authorized": False}
     with _lock(store, str(uuid5(namespace, "cleanup-pass"))):
         repositories = _repositories(config)
+        scope = CleanupScope(repositories, root)
         with store.connection() as connection:
             rows = [dict(row) for row in connection.execute(
                 "SELECT generation_id,path,state FROM generation_admissions "
@@ -340,7 +278,7 @@ def cleanup_pass(
                 reason = persistent_agent_hold(store, config, generation, path) or _pull_request_hold(
                     store, repositories, generation, path, pull_requests,
                 )
-                result = (_retire_candidate(store, repositories, root, generation, path,
+                result = (_retire_candidate(store, scope, generation, path,
                                             finished_pull_requests)
                           if reason is None else
                           {"generation_id": generation, "status": "held", "reason": reason})

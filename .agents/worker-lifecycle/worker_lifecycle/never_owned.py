@@ -12,25 +12,29 @@ and keep the branch.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 import subprocess  # nosec B404 # exception types only; Git execution is audited in retirement.py
 import time
+from typing import Literal, TypedDict
 from uuid import UUID, uuid5
 
 from .admission import AdmissionRegistry, wait_out_contention
 from .archive_path import create_archive_root, validate_archive_path
-from .cleanup import _candidate, _repositories, finished_candidate
+from .cleanup import _candidate, finished_candidate
 from .cleanup_failure import failure_details, failure_result
 from .cleanup_plan import enrolled_only_event_id
 from .cleanup_policy import pull_request_hold
+from .cleanup_scope import CleanupScope, repositories as load_repositories
 from .enrollment import GenerationEnrollment, _git_directory
+from .finished_pull_requests import LOOKUP_TIMEOUT, pull_request_state
 from .reclaim.branch import branch_prs
 from .reclaim.evidence import references
 from .reclaim.host import locked, metadata_directory
 from .reclaim.trash import RESERVED_NAMES
 from .reclaim.unowned import authorize as authorize_unowned, unowned_authorized
 from .pull_requests import OpenPullRequestCache
-from .retirement import _event, _git, pull_request_state
+from .retirement import _event, _git
 from .retirement_containers import container_name
 from .storage import LifecycleRegistry
 
@@ -47,7 +51,7 @@ def _never_owned(
     """
     if not root.is_absolute() or root.resolve() != root:
         raise ValueError("canonical-archive-root-required")
-    repositories = _repositories(config, explicit=True)
+    repositories = load_repositories(config, explicit=True)
     generation = GenerationEnrollment(store).inspect_retirement(path)
     with store.connection() as connection:
         admission = connection.execute(
@@ -151,6 +155,11 @@ def _adoptable(store: LifecycleRegistry, path: Path) -> str | None:
         return "not-a-linked-worktree"
     if locked(path):
         return "worktree-locked"
+    return _enrollment_hold(store, path)
+
+
+def _enrollment_hold(store: LifecycleRegistry, path: Path) -> str | None:
+    """Only an explicit not-enrolled observation permits adoption."""
     try:
         GenerationEnrollment(store).inspect_retirement(path)
     except ValueError as error:
@@ -161,8 +170,8 @@ def _adoptable(store: LifecycleRegistry, path: Path) -> str | None:
 
 
 def _adopt_one(
-    store: LifecycleRegistry, repositories: dict[str, tuple[str, str]], root: Path,
-    path: Path, cache: dict, open_prs: OpenPullRequestCache,
+    store: LifecycleRegistry, scope: CleanupScope, path: Path,
+    cache: dict, open_prs: OpenPullRequestCache,
 ) -> dict[str, object]:
     """Enroll one unenrolled tree whose PRs are finished, then retire it archive-first.
 
@@ -173,25 +182,50 @@ def _adopt_one(
     """
     common = _git("-C", str(path), "rev-parse", "--path-format=absolute",
                   "--git-common-dir")
-    if common not in repositories:
+    if common not in scope.repositories:
         return {"status": "outside-maintenance-scope"}
-    hold = open_prs.hold_reason(path, repositories[common][0])
+    slug = scope.repositories[common][0]
+    hold = open_prs.hold_reason(path, slug)
     if hold is not None:
         return {"status": "held", "reason": hold}
-    state, numbers = pull_request_state(branch_prs(path, repositories[common][0], cache, 60))
+    state, numbers = pull_request_state(branch_prs(path, slug, cache, LOOKUP_TIMEOUT))
     reason = pull_request_hold(state)
     if reason is not None:
         return {"status": "held", "reason": reason, "pull_request": state}
     enrollment = GenerationEnrollment(store)
     generation = wait_out_contention(lambda: enrollment.resolve(path, create=True))
-    result = finished_candidate(store, repositories, root, generation, path, cache)
+    result = finished_candidate(store, scope, generation, path, cache)
     return dict(result, adopted=True, pull_requests=numbers)
+
+
+@dataclass(frozen=True)
+class AdoptionLimits:
+    limit: int = 25
+    budget_seconds: float = 120
+
+
+class AdoptionReport(TypedDict):
+    status: str
+    examined: int
+    adopted: int
+    retired: int
+    held: int
+    failed: int
+    skipped: int
+    results: list[dict[str, object]]
+    cleanup_authorized: bool
+
+
+_ADOPTION_COUNTER: dict[str, Literal["retired", "failed", "held"]] = {
+    "retired": "retired", "unavailable": "failed",
+}
+_DEFAULT_ADOPTION_LIMITS = AdoptionLimits()
 
 
 def adopt_backlog(
     store: LifecycleRegistry, config: Path, root: Path, base_dir: Path,
-    limit: int = 25, budget_seconds: float = 120,
-) -> dict[str, object]:
+    limits: AdoptionLimits = _DEFAULT_ADOPTION_LIMITS,
+) -> AdoptionReport:
     """One bounded, idempotent adoption of the unenrolled in-scope backlog (GH#41980).
 
     Each unenrolled linked tree under ``base_dir`` whose repository is in the
@@ -202,22 +236,21 @@ def adopt_backlog(
     (PR lookups) and ``budget_seconds`` the whole pass; leftovers wait for the
     next run. An unreadable PR lookup holds, never retires.
     """
-    if not 1 <= limit <= 1000 or not 0 < budget_seconds <= 900:
+    if not 1 <= limits.limit <= 1000 or not 0 < limits.budget_seconds <= 900:
         raise ValueError("invalid-cleanup-budget")
     if not root.is_absolute() or root.resolve() != root or not base_dir.is_absolute():
         raise ValueError("canonical-archive-root-required")
-    repositories = _repositories(config)
+    scope = CleanupScope(load_repositories(config), root)
     create_archive_root(root)
     validate_archive_path(root)
-    deadline = time.monotonic() + budget_seconds
+    deadline = time.monotonic() + limits.budget_seconds
     cache: dict = {}
     open_prs = OpenPullRequestCache()
-    report: dict[str, object] = {
+    report: AdoptionReport = {
         "status": "adopt-backlog", "examined": 0, "adopted": 0, "retired": 0,
         "held": 0, "failed": 0, "skipped": 0, "results": [],
         "cleanup_authorized": False,
     }
-    results: list[dict[str, object]] = []
     position = store.directory / "adopt-position"
     try:
         after = position.read_text().strip()
@@ -226,7 +259,7 @@ def adopt_backlog(
     last = after
     exhausted = True
     for path in (entry for entry in sorted(base_dir.iterdir()) if entry.name > after):
-        if time.monotonic() >= deadline or report["examined"] >= limit:
+        if time.monotonic() >= deadline or report["examined"] >= limits.limit:
             exhausted = False
             break
         last = path.name
@@ -236,18 +269,16 @@ def adopt_backlog(
             continue
         report["examined"] += 1
         try:
-            result = _adopt_one(store, repositories, root, path, cache, open_prs)
+            result = _adopt_one(store, scope, path, cache, open_prs)
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             result = failure_result("", failure_details(error))
             result.pop("_counter", None)
         # Any status other than a retirement or an error keeps the tree: held.
-        key = {"retired": "retired", "unavailable": "failed"}.get(
-            str(result.get("status")), "held")
+        key = _ADOPTION_COUNTER.get(str(result.get("status")), "held")
         report["adopted"] += bool(result.get("adopted"))
         report[key] += 1
         result["path"] = str(path)
-        results.append(result)
-    report["results"] = results
+        report["results"].append(result)
     # Resume after the last entry handled so held trees cannot starve later
     # ones; a full traversal restarts from the beginning.
     try:

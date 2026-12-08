@@ -16,7 +16,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from worker_lifecycle import (
-    cleanup_failure, interrupted_removal, never_owned, pull_requests, preservation,
+    cleanup_failure, finished_pull_requests, interrupted_removal, never_owned, pull_requests, preservation,
     retirement,
 )
 
@@ -1277,7 +1277,7 @@ class RetirementContract(unittest.TestCase):
         ``prs=None`` stands for an unreadable lookup.
         """
         lookup = [{"number": 7, "state": state, "headRefOid": "0" * 40}] if prs is False else prs
-        return patch.object(retirement, "branch_prs", return_value=lookup)
+        return patch.object(finished_pull_requests, "branch_prs", return_value=lookup)
 
     def finished_pass(self, **lookup):
         with self.finished(**lookup):
@@ -1361,7 +1361,7 @@ class RetirementContract(unittest.TestCase):
             state = "MERGED" if path.name == "finished" else "OPEN"
             return [{"number": 7, "state": state, "headRefOid": "0" * 40}]
 
-        with patch.object(retirement, "branch_prs", side_effect=lookup), \
+        with patch.object(finished_pull_requests, "branch_prs", side_effect=lookup), \
                 patch.object(never_owned, "branch_prs", side_effect=lookup):
             report = adopt_backlog(self.store, self.cleanup_config(), self.output, backlog)
             self.assertEqual((report["adopted"], report["retired"], report["held"]), (1, 1, 1),

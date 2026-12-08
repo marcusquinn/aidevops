@@ -179,7 +179,7 @@ The registry, not reclaim, decides when a PR-bound worktree is finished
    stay.
 
 `cleanup_policy.decide_cleanup` takes these as `CleanupEvidence`
-(`pull_request` defaults to `unknown`); `retirement.finished_evidence` collects
+(`pull_request` defaults to `unknown`); `finished_pull_requests.finished_evidence` collects
 them. Names, idle windows and age thresholds are never evidence. Repositories
 outside the maintenance scope stay refused. Closing admission is permanent, so it
 happens only after the PR lookup proved the PRs finished.
