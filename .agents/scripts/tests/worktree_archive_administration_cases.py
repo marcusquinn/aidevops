@@ -347,3 +347,23 @@ class AdministrationCases:
             info.symlink_to(admin, target_is_directory=True)
             with self.assertRaisesRegex(ValueError, "^git_admin:symlink:info$"):
                 administration_files(admin, admin, True)
+
+    def test_sparse_patterns_round_trip_in_preserved_fingerprint(self):
+        from worktree_archive_snapshot import capture_administration, restore_administration, snapshot
+
+        # Include every tracked file to exercise the retained admin format
+        # without relying on support for skip-worktree index entries.
+        self.git(self.work, 'sparse-checkout', 'set', '--no-cone', '/*')
+        admin = Path(self.git(self.work, 'rev-parse', '--absolute-git-dir').decode().strip())
+        patterns = (admin / 'info/sparse-checkout').read_bytes()
+        before = snapshot(self.work, True, True)
+        archive = self.root / 'sparse-admin-archive'
+        archive.mkdir()
+        capture_administration(self.work, archive, True)
+        target = self.root / 'sparse-admin-restore'
+        self.run_command('git', 'clone', '-q', archive / 'commits.bundle', target)
+        restore_administration(target, archive)
+        info = target / '.git/info'
+        self.assertEqual((info / 'sparse-checkout').read_bytes(), patterns)
+        (info / 'unrelated').write_text('independent repository infrastructure\n')
+        self.assertEqual(snapshot(target, True, True), before)

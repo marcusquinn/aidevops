@@ -75,6 +75,16 @@ def administration_files(admin, directory, linked, allow_merge=False):
             # some Git versions also create it in linked admin dirs (GH#36607).
             # It holds no state; a non-empty one remains an unknown entry.
             continue
+        elif not linked and name == "info" and entry.is_dir():
+            # Fingerprint the restored pattern file without scanning unrelated
+            # independent repository metadata (for example, info/exclude).
+            sparse_name = "info/sparse-checkout"
+            sparse = admin / sparse_name
+            if os.path.lexists(sparse):
+                validate_admin_entry(sparse, sparse_name)
+                if not sparse.is_file():
+                    raise ValueError(f"git_admin:unknown_entry:{sparse_name}")
+                files[sparse_name] = read_admin_bytes(sparse, sparse_name).hex()
         elif not linked and (name == "logs/refs" or name.split("/")[0] in
                              {"objects", "refs", "config", "description", "hooks", "info", "packed-refs"}):
             # Independent restores contain ordinary repository infrastructure.
