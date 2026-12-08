@@ -354,13 +354,13 @@ assert_equals "GH#41977 policy-gate match is case-insensitive" "1" "$(printf '%s
 
 GH_RUNS_JSON="$wf_failed"
 GH_LOG_SCENARIO="echoed_runner_guard"
-e2e_events=$(extract_failed_events_json "48" "100" "marcusquinn/aidevops" "true" "8" "false")
+e2e_events=$(AIDEVOPS_IGNORE_WORKER_RESERVE=1 extract_failed_events_json "48" "100" "marcusquinn/aidevops" "true" "8" "false")
 e2e_clusters=$(build_repo_clusters_json "$e2e_events")
 assert_equals "GH#39228 end-to-end report yields one workflow cluster" "1" "$(printf '%s\n' "$e2e_clusters" | jq 'length')"
 assert_equals "GH#39228 cluster counts every failed run" "3" "$(printf '%s\n' "$e2e_clusters" | jq '.[0].count')"
 assert_equals "GH#39228 cluster is named for the workflow" "Issue Sync" "$(printf '%s\n' "$e2e_clusters" | jq -r '.[0].check_name')"
 GH_RUNS_JSON="$wf_recovered"
-e2e_events=$(extract_failed_events_json "48" "100" "marcusquinn/aidevops" "true" "8" "false")
+e2e_events=$(AIDEVOPS_IGNORE_WORKER_RESERVE=1 extract_failed_events_json "48" "100" "marcusquinn/aidevops" "true" "8" "false")
 assert_equals "GH#39228 end-to-end report is empty once newest run succeeded" "0" "$(printf '%s\n' "$e2e_events" | jq 'length')"
 unset GH_RUNS_JSON GH_LOG_SCENARIO
 
