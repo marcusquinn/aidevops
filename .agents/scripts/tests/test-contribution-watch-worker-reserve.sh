@@ -24,7 +24,9 @@ unset AIDEVOPS_IGNORE_WORKER_RESERVE \
 	AIDEVOPS_PULSE_REST_CORE_HARD_FLOOR \
 	AIDEVOPS_PULSE_REST_CORE_BUDGET_REMAINING \
 	AIDEVOPS_PULSE_REST_CORE_BUDGET_LIMIT \
-	AIDEVOPS_PULSE_REST_CORE_BUDGET_CLASS
+	AIDEVOPS_PULSE_REST_CORE_BUDGET_CLASS \
+	AIDEVOPS_PULSE_REST_CORE_CACHE \
+	AIDEVOPS_GH_TRANSPORT_STATE_DIR
 
 assert_eq() {
 	local expected="$1"
@@ -61,7 +63,8 @@ EOF
 set -euo pipefail
 printf '%s\n' "$*" >>"${CW_GH_LOG:-/dev/null}"
 if [[ "${1:-}" == "auth" && "${2:-}" == "status" ]]; then
-	exit 0
+	[[ "${CW_AUTH_FAIL:-0}" != "1" ]] && exit 0
+	exit 1
 fi
 if [[ "${1:-}" == "api" && "${2:-}" == "-i" && "${3:-}" == "user" ]]; then
 	rem="${CW_REST_REMAINING:-4000}"
@@ -84,7 +87,7 @@ fi
 if [[ "$*" == *"extorg/repo-one/issues/1/comments"* ]]; then
 	if [[ -n "${CW_DROP_AFTER_FIRST_ITEM:-}" ]]; then
 		printf '500\n' >"${CW_DYNAMIC_REMAINING_FILE}"
-		rm -f "${HOME}/.aidevops/cache/pulse-rest-core.json"
+		rm -f "${AIDEVOPS_PULSE_REST_CORE_CACHE:-${HOME}/.aidevops/cache/pulse-rest-core.json}"
 	fi
 	printf '[]\n'
 	exit 0
@@ -104,8 +107,11 @@ test_startup_deferral() {
 	setup_fixture "$home_dir" "$bin_dir"
 	: >"$gh_log"
 
+	local cache_file="${home_dir}/.aidevops/cache/pulse-rest-core.json"
+	local state_dir="${home_dir}/.aidevops/gh-transport"
 	local rc=0
 	HOME="$home_dir" PATH="${bin_dir}:${PATH}" CW_GH_LOG="$gh_log" \
+		AIDEVOPS_PULSE_REST_CORE_CACHE="$cache_file" AIDEVOPS_GH_TRANSPORT_STATE_DIR="$state_dir" \
 		CW_REST_REMAINING=500 CW_REST_LIMIT=5000 \
 		bash "$HELPER_SH" scan >/dev/null 2>"$err_file" || rc=$?
 	local notif_calls=0
@@ -114,13 +120,22 @@ test_startup_deferral() {
 	assert_eq "0" "$notif_calls" "scan under worker reserve makes 0 notifications API calls"
 	assert_eq "yes" "$(grep -q 'Deferring scan: REST-core worker reserve active' "$err_file" && echo yes || echo no)" "scan emits worker-reserve deferral message"
 
-	rm -f "${home_dir}/.aidevops/cache/pulse-rest-core.json"
+	rm -f "$cache_file"
 	rc=0
 	HOME="$home_dir" PATH="${bin_dir}:${PATH}" CW_GH_LOG="$gh_log" \
+		AIDEVOPS_PULSE_REST_CORE_CACHE="$cache_file" AIDEVOPS_GH_TRANSPORT_STATE_DIR="$state_dir" \
 		CW_REST_REMAINING=500 CW_REST_LIMIT=5000 \
 		bash "$HELPER_SH" seed --dry-run >/dev/null 2>"$err_file" || rc=$?
 	assert_eq "0" "$rc" "seed under worker reserve exits 0"
 	assert_eq "yes" "$(grep -q 'Deferring seed: REST-core worker reserve active' "$err_file" && echo yes || echo no)" "seed emits worker-reserve deferral message"
+
+	rm -f "$cache_file"
+	rc=0
+	HOME="$home_dir" PATH="${bin_dir}:${PATH}" CW_GH_LOG="$gh_log" CW_AUTH_FAIL=1 \
+		AIDEVOPS_PULSE_REST_CORE_CACHE="$cache_file" AIDEVOPS_GH_TRANSPORT_STATE_DIR="$state_dir" \
+		CW_REST_REMAINING=500 CW_REST_LIMIT=5000 \
+		bash "$HELPER_SH" scan >/dev/null 2>"$err_file" || rc=$?
+	assert_eq "1" "$rc" "unauthenticated scan still fails with exit 1 instead of masking as reserve deferral"
 	return 0
 }
 
@@ -133,6 +148,8 @@ test_override_and_mid_loop_backfill() {
 
 	local rc=0
 	HOME="$home_dir" PATH="${bin_dir}:${PATH}" CW_GH_LOG="$gh_log" \
+		AIDEVOPS_PULSE_REST_CORE_CACHE="${home_dir}/.aidevops/cache/pulse-rest-core.json" \
+		AIDEVOPS_GH_TRANSPORT_STATE_DIR="${home_dir}/.aidevops/gh-transport" \
 		CW_REST_REMAINING=500 CW_REST_LIMIT=5000 AIDEVOPS_IGNORE_WORKER_RESERVE=1 \
 		bash "$HELPER_SH" scan >/dev/null 2>&1 || rc=$?
 	local notif_calls=0
@@ -150,6 +167,8 @@ test_override_and_mid_loop_backfill() {
 
 	rc=0
 	HOME="$mid_home" PATH="${mid_bin}:${PATH}" CW_GH_LOG="$mid_log" \
+		AIDEVOPS_PULSE_REST_CORE_CACHE="${mid_home}/.aidevops/cache/pulse-rest-core.json" \
+		AIDEVOPS_GH_TRANSPORT_STATE_DIR="${mid_home}/.aidevops/gh-transport" \
 		CW_DYNAMIC_REMAINING_FILE="$rem_file" CW_DROP_AFTER_FIRST_ITEM=1 \
 		bash "$HELPER_SH" scan --backfill >/dev/null 2>&1 || rc=$?
 	local repo2_calls=0

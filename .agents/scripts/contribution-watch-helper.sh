@@ -537,13 +537,13 @@ cmd_seed() {
 		fi
 	done
 
+	_check_prerequisites || return 1
+
 	if ! _contribution_watch_worker_reserve_allows; then
 		_log_info "Deferring seed: REST-core worker reserve active"
 		printf '[contribution-watch] Deferring seed: REST-core worker reserve active\n' >&2
 		return 0
 	fi
-
-	_check_prerequisites || return 1
 
 	local username
 	username=$(_get_username) || return 1
@@ -1081,13 +1081,13 @@ cmd_scan() {
 		return 1
 	fi
 
+	_check_prerequisites || return 1
+
 	if ! _contribution_watch_worker_reserve_allows; then
 		_log_info "Deferring scan: REST-core worker reserve active"
 		printf '[contribution-watch] Deferring scan: REST-core worker reserve active\n' >&2
 		return 0
 	fi
-
-	_check_prerequisites || return 1
 
 	_scan_init_globals
 

@@ -196,8 +196,16 @@ _shim_classify_endpoint() {
 		fi
 		return 0
 		;;
-	run | workflow | release | label | cache | secret | variable | ruleset | attestation)
+	run | workflow | cache | secret | variable | attestation)
 		printf 'rest'
+		return 0
+		;;
+	release | label | ruleset)
+		if [[ "$sub2" == "list" ]]; then
+			printf 'graphql'
+		else
+			printf 'rest'
+		fi
 		return 0
 		;;
 	*)
