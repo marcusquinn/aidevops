@@ -46,6 +46,40 @@ the **unattributed** rows with none (manual `git worktree remove`, or
 registry event). `--path` lists the full event history for one path. Compacted
 events are not read; the report states the earliest event still in the journal.
 
+## Cleanup hold policy (GH#42174)
+
+`worker_lifecycle/hold_policy.py` holds one table that maps each hold reason a
+`cleanup` pass reports (the `reason` of a `held` result, otherwise
+`status[/reason]`) to a re-check interval, a TTL and a TTL action:
+
+| Hold reason | Re-check | TTL | TTL action |
+|---|---|---|---|
+| junk admission (`parent-retired`, see [ABSENCE.md](ABSENCE.md)) | — | 0 | reconciled when examined |
+| `pull-request-state-unavailable` / `-unknown` (deferred network) | next pass | none | never counts toward a TTL |
+| `open-pull-request` / `pull-request-open` | 6 h | 14 d | report |
+| `pull-request-not-found` | 24 h | 7 d | retire (disabled until Git-ref preservation, 4c of #41982) |
+| `waiting-for-runs` / `runs-not-confirmed-ended` | 1 h | 7 d | report |
+| `retry-required` | next pass | none | never counts toward a TTL |
+| `persistent-agent-worktree`, `outside-maintenance-scope` | 24 h | none | — |
+| `parent-missing`, `coverage-gap`, `preservation-unknown`, Git locks (`git_admin:*`), anything else | 24 h | 3 d | report |
+
+The pass keeps per-generation state in the private `cleanup-holds` file next to
+`cleanup-quarantine` (same atomic, bounded pattern): reason, hold start, last
+check, accrued hold seconds, next check and an attention flag. Rows whose next
+check is in the future are dropped before `--limit` applies and counted as
+`hold_deferred`, so held rows no longer starve the rotation; an interrupted
+removal is never deferred. A reason change restarts the hold. A reason that does
+not count toward a TTL keeps the earlier reason and its accrued time, so an
+unavailable PR lookup never ages a tree. Retired or reconciled rows are
+forgotten; failures leave the entry to the quarantine's backoff.
+
+When accrued time reaches the TTL the row is reported as `needs-attention`
+(`needs_attention`, `needs_attention_reasons`); it stays held and is never
+removed by age: no TTL action retires anything in this release. The schedule
+only delays examination; an unreadable file means every row is examined. The
+Pulse line `Lifecycle cleanup:` carries `needs_attention=<n>`, and at most once
+per day `Cleanup needs-attention: <reason>=<count>,...` lists the reasons.
+
 ## Stable event ingestion
 
 `python3 -B -m worker_lifecycle.registry --state-dir /absolute/new-private-state ingest`
