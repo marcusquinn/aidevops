@@ -672,23 +672,35 @@ _validator_test_script_reproducible() {
 	return 0
 }
 
-# Install locked dependencies at the base for npm only: in the scope when it
-# has a lockfile, else at the repository root. Anything else blocks (return 1).
+# Install locked dependencies at the base: scope npm lockfile, root npm
+# lockfile, or scope/root bun.lock (for lockfile-less scopes inside bun-locked
+# repos such as .agents/scripts, GH#42111). A lockfile-less scope with no HEAD
+# node_modules needs no install; anything else blocks (return 1).
 # Args: $1=pm $2=base dir $3=scope $4=timeout $5=log file.
 _validator_install_base_deps() {
-	local pm="$1" base_dir="$2" scope="$3" t="$4" log_file="$5" dir=""
+	local pm="$1" base_dir="$2" scope="$3" t="$4" log_file="$5" dir="" installer="npm"
 	[[ "$pm" == "npm" ]] || return 1
 	if [[ -f "${base_dir}/${scope}/package-lock.json" ]]; then
 		dir="${base_dir}/${scope}"
 	elif [[ -f "${base_dir}/package-lock.json" ]]; then
 		dir="$base_dir"
+	elif [[ -f "${base_dir}/${scope}/bun.lock" ]]; then
+		dir="${base_dir}/${scope}"
+		installer="bun"
+	elif [[ -f "${base_dir}/bun.lock" && ("$scope" == "." || ! -d "${scope}/node_modules") ]]; then
+		dir="$base_dir"
+		installer="bun"
+	elif [[ ! -d "${scope}/node_modules" && ! -d "node_modules" ]]; then
+		return 0
 	else
 		return 1
 	fi
-	(
-		cd "$dir" || exit 1
-		timeout_sec "$t" npm ci --ignore-scripts --no-audit --no-fund
-	) >"$log_file" 2>&1 || return 1
+	if [[ "$installer" == "bun" ]]; then
+		command -v bun >/dev/null 2>&1 || return 1
+		(cd "$dir" || exit 1; timeout_sec "$t" bun install --frozen-lockfile --ignore-scripts) >"$log_file" 2>&1 || return 1
+		return 0
+	fi
+	(cd "$dir" || exit 1; timeout_sec "$t" npm ci --ignore-scripts --no-audit --no-fund) >"$log_file" 2>&1 || return 1
 	return 0
 }
 
