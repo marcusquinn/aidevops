@@ -236,8 +236,9 @@ def print_pool(record: dict, path: Path, extra: list[str], connection=None) -> N
 
 
 READERS = {"status": print_status, "proof": print_proof, "match": print_match, "pool-status": print_pool}
-OPERATIONS = ("enroll", "reserve", "bind-exec", "seal", "proof", "status", "ready", "cleanup-ready", "observe-idle",
-              "idle-ready", "seal-idle", "match", "reconcile-processes", "pool-status", "pool-mark", "pool-rotate")
+OPERATIONS = tuple(READERS) + tuple(
+    "enroll reserve bind-exec seal ready cleanup-ready observe-idle idle-ready seal-idle reconcile-processes "
+    "pool-mark pool-rotate".split())
 
 
 def inspect_record(record: dict, path: Path, operation: str, extra: list[str], connection=None) -> None:
