@@ -3,7 +3,10 @@
 # SPDX-FileCopyrightText: 2026 Marcus Quinn
 # Runner-local source refusal evidence. No network requests or GitHub writes.
 # record <repo> <issue> <hostname> <429|403> [retry-after-seconds, default 86400]
-# check <repo> <issue>: 0 = active (prints a private-host-free reason), 1 = absent/expired
+# check <repo> <issue>: for state results (exit 0 or 1) prints exactly one line, so callers that
+# cannot read $? can tell the state. Invalid arguments exit 2 without a state line.
+#   0 = active: "runner_capability_unmet reason=source_cooldown until=<epoch>" (private-host-free)
+#   1 = absent/expired: "runner_source_cooldown state=absent"
 
 runner_source_cooldown() {
 	local action="${1:-}" repo="${2:-}" issue="${3:-}"
@@ -61,6 +64,7 @@ try:
     if action == 'check':
         data = read_record()
         if not data:
+            print('runner_source_cooldown state=absent')
             sys.exit(1)
         print(f"runner_capability_unmet reason=source_cooldown until={data['until']}")
     else:
