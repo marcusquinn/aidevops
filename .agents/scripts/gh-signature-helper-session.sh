@@ -393,8 +393,84 @@ _interactive_sig_boundary_read_ms() {
 	return 0
 }
 
+# Consumed ledger-only child rows are tracked as a line cursor next to the
+# boundary: record-child stores epoch seconds, so an epoch compare against a
+# millisecond boundary cannot tell same-second rows apart (GH#42215).
+_interactive_sig_cursor_file() {
+	local session_id="$1"
+	local boundary_file
+	boundary_file=$(_interactive_sig_boundary_file "$session_id") || return 1
+	printf '%s' "${boundary_file%.ms}.children.cursor"
+	return 0
+}
+
+_interactive_sig_cursor_read() {
+	local session_id="$1"
+	local cursor_file stored=""
+	cursor_file=$(_interactive_sig_cursor_file "$session_id") || return 0
+	[[ -f "$cursor_file" && ! -L "$cursor_file" && -r "$cursor_file" ]] || return 0
+	IFS= read -r stored <"$cursor_file" || true
+	[[ "$stored" =~ ^[0-9]+$ ]] && printf '%s' "$stored"
+	return 0
+}
+
+# Number of complete ledger lines for a parent session (0 when absent).
+_child_ledger_line_count() {
+	local parent_session_id="$1"
+	local ledger_path count
+	ledger_path=$(_child_token_ledger_path "$parent_session_id")
+	if [[ ! -r "$ledger_path" ]]; then
+		printf '0'
+		return 0
+	fi
+	count=$(awk 'END { print NR }' "$ledger_path" 2>/dev/null || echo 0)
+	[[ "$count" =~ ^[0-9]+$ ]] || count=0
+	printf '%s' "$count"
+	return 0
+}
+
+# Per-session lock (mkdir) held across boundary read -> collect -> advance.
+# Stale locks (dead owner or older than 60s) are reclaimed. Failure to lock
+# degrades to unlocked operation rather than blocking footer generation.
+_interactive_sig_lock_acquire() {
+	local session_id="$1"
+	local boundary_file lock_dir pid attempts=0
+	boundary_file=$(_interactive_sig_boundary_file "$session_id") || return 1
+	lock_dir="${boundary_file%.ms}.lock"
+	mkdir -p "$(_interactive_sig_boundary_dir)" 2>/dev/null || return 1
+	while ! mkdir "$lock_dir" 2>/dev/null; do
+		pid=""
+		if [[ -r "$lock_dir/pid" ]]; then
+			IFS= read -r pid <"$lock_dir/pid" || true
+		fi
+		if [[ "$pid" =~ ^[0-9]+$ ]] && ! kill -0 "$pid" 2>/dev/null; then
+			rm -rf "$lock_dir" 2>/dev/null || true
+			continue
+		fi
+		if [[ -n "$(find "$lock_dir" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then
+			rm -rf "$lock_dir" 2>/dev/null || true
+			continue
+		fi
+		attempts=$((attempts + 1))
+		[[ "$attempts" -le 100 ]] || return 1
+		sleep 0.1
+	done
+	printf '%s\n' "$$" >"$lock_dir/pid" 2>/dev/null || true
+	return 0
+}
+
+_interactive_sig_lock_release() {
+	local session_id="$1"
+	local boundary_file
+	boundary_file=$(_interactive_sig_boundary_file "$session_id") || return 0
+	rm -rf "${boundary_file%.ms}.lock" 2>/dev/null || true
+	return 0
+}
+
+# Args: $1 session id, $2 ledger lines consumed by this footer (optional)
 _interactive_sig_boundary_advance() {
 	local session_id="$1"
+	local consumed_lines="${2:-}"
 	local boundary_file boundary_dir
 	boundary_file=$(_interactive_sig_boundary_file "$session_id") || return 0
 	boundary_dir=$(_interactive_sig_boundary_dir)
@@ -413,6 +489,18 @@ _interactive_sig_boundary_advance() {
 			if [[ "$latest_ms" =~ ^[1-9][0-9]{12}$ ]] && [[ $((latest_ms + 1)) -gt "$next_ms" ]]; then
 				next_ms=$((latest_ms + 1))
 			fi
+			# Counted child sessions can also have messages in the current second.
+			local ledger_path child_id child_ms
+			ledger_path=$(_child_token_ledger_path "$session_id")
+			if [[ -r "$ledger_path" ]]; then
+				while IFS=$'\t' read -r child_id _; do
+					[[ -n "$child_id" ]] || continue
+					child_ms=$(sqlite3 "$db_path" "SELECT COALESCE(MAX(time_created), 0) FROM message WHERE session_id=$(_sql_quote "$child_id");" 2>/dev/null || echo "0")
+					if [[ "$child_ms" =~ ^[1-9][0-9]{12}$ ]] && [[ $((child_ms + 1)) -gt "$next_ms" ]]; then
+						next_ms=$((child_ms + 1))
+					fi
+				done <"$ledger_path"
+			fi
 		fi
 	fi
 
@@ -420,6 +508,15 @@ _interactive_sig_boundary_advance() {
 	tmp_file=$(mktemp "${boundary_dir}/.boundary.XXXXXX" 2>/dev/null) || return 0
 	chmod 600 "$tmp_file" 2>/dev/null || true
 	printf '%s\n' "$next_ms" >"$tmp_file" && mv -f "$tmp_file" "$boundary_file" || rm -f "$tmp_file"
+
+	if [[ "$consumed_lines" =~ ^[0-9]+$ ]]; then
+		local cursor_file cursor_tmp
+		cursor_file=$(_interactive_sig_cursor_file "$session_id") || return 0
+		[[ ! -L "$cursor_file" ]] || return 0
+		cursor_tmp=$(mktemp "${boundary_dir}/.cursor.XXXXXX" 2>/dev/null) || return 0
+		chmod 600 "$cursor_tmp" 2>/dev/null || true
+		printf '%s\n' "$consumed_lines" >"$cursor_tmp" && mv -f "$cursor_tmp" "$cursor_file" || rm -f "$cursor_tmp"
+	fi
 	return 0
 }
 
@@ -718,6 +815,9 @@ _child_token_ledger_path() {
 _sum_child_tokens() {
 	local parent_session_id="${1:-}"
 	local since_ms_override="${2:-}"
+	# $3: ledger lines already consumed (interactive cursor, GH#42215)
+	# $4: read at most this many ledger lines (snapshot taken under lock)
+	local cursor_lines="${3:-}" max_lines="${4:-}"
 
 	# Auto-detect parent session if not provided (OpenCode only -- GH#17689)
 	if [[ -z "$parent_session_id" ]] && _is_opencode_runtime; then
@@ -749,8 +849,12 @@ _sum_child_tokens() {
 	fi
 
 	local total=0
-	local child_id child_tokens epoch
+	local child_id child_tokens epoch line_no=0
 	while IFS=$'\t' read -r child_id child_tokens epoch; do
+		line_no=$((line_no + 1))
+		if [[ "$max_lines" =~ ^[0-9]+$ ]] && [[ "$line_no" -gt "$max_lines" ]]; then
+			break
+		fi
 		if [[ -n "$window_ms" ]]; then
 			# A resumed child can have a cumulative ledger entry. Prefer its
 			# message window, even if the ledger was recorded in an older attempt.
@@ -761,6 +865,10 @@ _sum_child_tokens() {
 			fi
 			if [[ -n "$child_exists" ]]; then
 				child_tokens=$(_sum_session_tokens_for_session "$db_path" "$child_id" "$window_ms")
+			elif [[ "$cursor_lines" =~ ^[0-9]+$ ]]; then
+				# Ledger-only row: consumed rows are tracked by line cursor, so
+				# same-second rows appended after the boundary stay eligible.
+				[[ "$line_no" -gt "$cursor_lines" ]] || continue
 			elif [[ ! "$epoch" =~ ^[0-9]+$ ]] || [[ "$epoch" -lt $((window_ms / 1000)) ]]; then
 				continue
 			fi
