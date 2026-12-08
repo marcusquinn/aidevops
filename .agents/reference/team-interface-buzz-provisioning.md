@@ -47,8 +47,9 @@ repository records stay read-only, and implementation uses the VA's writable
 linked worktree plus origin APIs. Adding a repo to a Buzz community does not retarget a running ACP process's
 registered project root. Opt-in cross-repo routing uses `aidevops repos buzz-cross-repo`
 to manage `buzz.cross_repo_default` (applies to maintained repos only) and
-per-repo `"buzz_cross_repo"` overrides (plus optional `"buzz_channels"`) in
-`~/.config/aidevops/repos.json` so the Buzz Desktop plugin routes deterministic
+per-repo `"buzz_cross_repo"` overrides in `~/.config/aidevops/repos.json`
+(optional `"buzz_channels"` mappings require editing `repos.json` directly)
+so the Buzz Desktop plugin routes deterministic
 `repo:<owner/repo>` selectors into a bounded per-repo ACP runtime pool (each
 still pinned to its own linked worktree). Full operating guidance is in
 `tools/ai-assistants/buzz-team-interface.md`.

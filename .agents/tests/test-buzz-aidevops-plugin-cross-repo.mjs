@@ -201,16 +201,30 @@ test("registry buzz.cross_repo_default applies only to maintained repos and per-
     await h.send({ text: `repo:${denied} status` });
     assert.equal(h.spawns.length, 2, `${denied} must remain refused`);
     assert.match(h.replies.at(-1).text, /read-only for cross-repo Buzz sessions/);
+    assert.doesNotMatch(
+      h.replies.at(-1).text,
+      /buzz-cross-repo default on/,
+      `${denied} cannot inherit default on`,
+    );
   }
 
-  // Non-boolean buzz.cross_repo_default (e.g. string "true") stays fail-closed.
+  // Non-boolean buzz.cross_repo_default (e.g. string "true") stays fail-closed,
+  // and a no-origin maintained repo suggests its quoted path plus default on.
   const nonBool = createCrossRepoHarness({
     buzz: { cross_repo_default: "true" },
-    initialized_repos: [{ path: "/srv/git/maint-str", slug: "org/maint-str", role: "maintainer" }],
+    initialized_repos: [
+      { path: "/srv/git/maint-str", slug: "org/maint-str", role: "maintainer" },
+      { path: "/srv/git/no-origin", role: "maintainer" },
+    ],
   });
   await nonBool.send({ text: "repo:org/maint-str status" });
   assert.equal(nonBool.spawns.length, 0);
   assert.match(nonBool.replies.at(-1).text, /read-only for cross-repo Buzz sessions/);
+  assert.match(nonBool.replies.at(-1).text, /buzz-cross-repo default on/);
+  await nonBool.send({ text: "repo:no-origin status" });
+  assert.equal(nonBool.spawns.length, 0);
+  assert.match(nonBool.replies.at(-1).text, /aidevops repos buzz-cross-repo '\/srv\/git\/no-origin' on/);
+  assert.match(nonBool.replies.at(-1).text, /buzz-cross-repo default on/);
 });
 
 test("bounded per-repo ACP pool evicts least-recently-used idle process above 4 repos (GH#42097)", async () => {

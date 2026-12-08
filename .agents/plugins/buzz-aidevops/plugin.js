@@ -389,13 +389,21 @@ function parseRepoSelectors(text) {
   return found;
 }
 
+function isMaintainedRepoEntry(entry) {
+  if (entry.role !== "maintainer") return false;
+  return entry.maintenance !== false && entry.local_only !== true && entry.contributed !== true;
+}
+
 // #aidevops:trust-boundary — explicit per-repo setting always wins; registry-wide
 // buzz.cross_repo_default applies only to maintained repositories.
 function isEffectiveBuzzCrossRepo(entry, crossRepoDefault) {
   if (entry.buzz_cross_repo === true) return true;
   if (entry.buzz_cross_repo === false || crossRepoDefault !== true) return false;
-  if (entry.role !== "maintainer") return false;
-  return entry.maintenance !== false && entry.local_only !== true && entry.contributed !== true;
+  return isMaintainedRepoEntry(entry);
+}
+
+function shellQuoteArg(value) {
+  return `'${String(value).replace(/'/g, "'\\''")}'`;
 }
 
 function normalizeRepoEntries(rawText) {
@@ -420,6 +428,7 @@ function normalizeRepoEntries(rawText) {
         slug,
         name: slug.includes("/") ? slug.split("/").pop() : basename(repoPath),
         buzzCrossRepo: isEffectiveBuzzCrossRepo(entry, crossRepoDefault),
+        canInheritCrossRepoDefault: entry.buzz_cross_repo !== false && isMaintainedRepoEntry(entry),
         buzzChannels: channels,
       };
     });
@@ -450,9 +459,13 @@ function matchRepoBySelector(selector, repos) {
   const target = matches[0];
   if (!target.buzzCrossRepo) {
     const targetName = target.slug || basename(target.path);
+    const cliTarget = target.slug || shellQuoteArg(target.path);
+    const defaultHint = target.canInheritCrossRepoDefault
+      ? " (or `aidevops repos buzz-cross-repo default on` for maintained repos)"
+      : "";
     return {
       status: "refused",
-      message: `\`${targetName}\` is read-only for cross-repo Buzz sessions (\`buzz_cross_repo\` is not enabled). Enable it with \`aidevops repos buzz-cross-repo ${targetName} on\` (or \`aidevops repos buzz-cross-repo default on\` for maintained repos), or use a dedicated Buzz agent for that project.`,
+      message: `\`${targetName}\` is read-only for cross-repo Buzz sessions (\`buzz_cross_repo\` is not enabled). Enable it with \`aidevops repos buzz-cross-repo ${cliTarget} on\`${defaultHint}, or use a dedicated Buzz agent for that project.`,
     };
   }
   return { status: "routed", project: target.path, slug: target.slug || target.name };
