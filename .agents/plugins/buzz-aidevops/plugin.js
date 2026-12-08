@@ -13,7 +13,7 @@
 export const inject = ["react", "settingsCards", "host", "agents"];
 
 // Bump only when plugin files change; Buzz revisions are content hashes.
-const PLUGIN_VERSION = "1.6.0";
+const PLUGIN_VERSION = "1.7.0";
 const TYPE_ID = "aidevops";
 /** An empty project folder means the aidevops repository registered on this
  * computer: the launcher resolves it from `repos.json`. Agents for a project
@@ -35,6 +35,10 @@ const IDLE_STOP_MS = 30 * 60_000;
 /** Recycle long-lived ACP processes between turns so runtime bundles roll over (GH#42087). */
 const MAX_ACP_LIFETIME_MS = 12 * 60 * 60_000;
 const RESTART_REQUIRED_CODE = -32001;
+/** Maximum age and size of saved ACP session resume points (GH#42181). */
+const SESSION_RESUME_TTL_MS = 7 * 24 * 60 * 60_000;
+const SESSION_RESUME_MAX_ENTRIES = 200;
+const SESSION_RESUME_STORAGE_KEY = "buzz-aidevops:session-resume:v1";
 /** Maximum concurrent per-repo ACP processes kept warm per Buzz agent (GH#42097). */
 const MAX_ACP_POOL_PER_AGENT = 4;
 const REPOS_CONFIG_PATH = "~/.config/aidevops/repos.json";
@@ -804,14 +808,134 @@ function handoffInstructions(agentKey, conversationKey) {
   );
 }
 
+function resumeKey(agentKey, member, project, conversationKey) {
+  return JSON.stringify([agentKey || "", member || "", project || "", conversationKey || ""]);
+}
+
+/** Stores conversation -> ACP sessionId resume points across ACP restarts (GH#42181).
+ * Persists in memory across ACP process restarts and opportunistically mirrors
+ * to a feature-detected plugin storage API when the host exposes one. */
+class ResumeStore {
+  constructor(storage) {
+    this.storage = storage;
+    this.entries = new Map();
+    this.loaded = false;
+  }
+
+  hydrate() {
+    if (this.loaded) return;
+    this.loaded = true;
+    const raw = this.readBacking();
+    if (!raw || typeof raw !== "object") return;
+    const now = Date.now();
+    for (const [key, value] of Object.entries(raw)) {
+      if (!value || typeof value !== "object") continue;
+      if (typeof value.sessionId !== "string" || !value.sessionId) continue;
+      const savedAt = typeof value.savedAt === "number" ? value.savedAt : 0;
+      if (!savedAt || now - savedAt > SESSION_RESUME_TTL_MS) continue;
+      this.entries.set(key, {
+        sessionId: value.sessionId,
+        cursor: typeof value.cursor === "string" ? value.cursor : undefined,
+        savedAt,
+      });
+    }
+    this.trim();
+  }
+
+  readBacking() {
+    try {
+      const store = this.storage;
+      if (store && typeof store.get === "function") {
+        const val = store.get(SESSION_RESUME_STORAGE_KEY);
+        if (val && typeof val.then === "function") return null;
+        return typeof val === "string" ? JSON.parse(val) : val;
+      }
+      if (store && typeof store.getItem === "function") {
+        const text = store.getItem(SESSION_RESUME_STORAGE_KEY);
+        return typeof text === "string" && text ? JSON.parse(text) : null;
+      }
+      if (typeof globalThis.localStorage?.getItem === "function") {
+        const text = globalThis.localStorage.getItem(SESSION_RESUME_STORAGE_KEY);
+        return typeof text === "string" && text ? JSON.parse(text) : null;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  persist() {
+    const payload = Object.fromEntries(this.entries.entries());
+    try {
+      const store = this.storage;
+      if (store && typeof store.set === "function") {
+        void Promise.resolve(store.set(SESSION_RESUME_STORAGE_KEY, payload)).catch(() => undefined);
+        return;
+      }
+      if (store && typeof store.setItem === "function") {
+        store.setItem(SESSION_RESUME_STORAGE_KEY, JSON.stringify(payload));
+        return;
+      }
+      if (typeof globalThis.localStorage?.setItem === "function") {
+        globalThis.localStorage.setItem(SESSION_RESUME_STORAGE_KEY, JSON.stringify(payload));
+      }
+    } catch {
+      // Storage is optional; in-memory resume points remain valid across ACP restarts.
+    }
+  }
+
+  trim() {
+    const now = Date.now();
+    for (const [key, entry] of this.entries.entries()) {
+      if (!entry?.savedAt || now - entry.savedAt > SESSION_RESUME_TTL_MS) this.entries.delete(key);
+    }
+    if (this.entries.size <= SESSION_RESUME_MAX_ENTRIES) return;
+    const oldest = [...this.entries.entries()].sort((a, b) => a[1].savedAt - b[1].savedAt);
+    for (const [key] of oldest.slice(0, this.entries.size - SESSION_RESUME_MAX_ENTRIES)) {
+      this.entries.delete(key);
+    }
+  }
+
+  get(key) {
+    this.hydrate();
+    const entry = this.entries.get(key);
+    if (!entry) return null;
+    if (Date.now() - entry.savedAt > SESSION_RESUME_TTL_MS) {
+      this.entries.delete(key);
+      this.persist();
+      return null;
+    }
+    return entry;
+  }
+
+  set(key, sessionId, cursor) {
+    if (!sessionId) return;
+    this.hydrate();
+    this.entries.set(key, {
+      sessionId: String(sessionId),
+      cursor: typeof cursor === "string" ? cursor : undefined,
+      savedAt: Date.now(),
+    });
+    this.trim();
+    this.persist();
+  }
+
+  delete(key) {
+    this.hydrate();
+    if (!this.entries.delete(key)) return;
+    this.persist();
+  }
+}
+
 /** Runs aidevops agents: one runtime per agent (membership key) with its
  * process, its one shared Buzz tools server and its sessions, one per
  * conversation. A job is one delivery: `{ delivery, conversation, config,
  * control }`. */
 class Runner {
-  constructor(host, kit) {
+  constructor(host, kit, storage) {
     this.host = host;
     this.kit = kit;
+    this.resumeStore = new ResumeStore(storage);
     this.runtimes = new Map();
     this.conversations = new Map();
     this.seenMilestones = new Set();
@@ -975,6 +1099,63 @@ class Runner {
     return acp;
   }
 
+  buildSession(id, lead, cursor, job) {
+    const { delivery, conversation } = job;
+    return {
+      id: String(id ?? ""),
+      key: conversation.key,
+      cursor,
+      // Without the standard field, Buzz's system prompt leads the first turn.
+      lead,
+      acted: false,
+      written: "",
+      updates: 0,
+      lastStep: "",
+      declined: new Map(),
+      completed: new Set(),
+      toolTitles: new Map(),
+      toolCalls: new Set(),
+      failedTools: new Set(),
+      failedDetails: new Map(),
+      policyBlocked: new Map(),
+      conversation,
+      handle: delivery.agent,
+      delivery,
+    };
+  }
+
+  async resumeSession(runtime, acp, job, saved, key) {
+    const methods = [];
+    if (acp.advertises("resume")) methods.push("session/resume");
+    if (acp.capabilities?.loadSession === true) methods.push("session/load");
+    if (!methods.length) return null;
+    const server = await this.ensureServer(runtime);
+    const params = {
+      sessionId: saved.sessionId,
+      // The launcher's proxy replaces this with the agent's worktree.
+      cwd: job.config.project,
+      mcpServers: [
+        { type: "http", name: TOOL_SERVER, url: server.url, headers: server.headers },
+      ],
+    };
+    for (const method of methods) {
+      try {
+        const loaded = await acp.request(method, params, REQUEST_TIMEOUT_MS);
+        const sessionId = String(loaded?.sessionId || saved.sessionId);
+        if (!sessionId) continue;
+        // Resumed sessions already carry prior context; do not replay the system prompt lead.
+        const session = this.buildSession(sessionId, "", saved.cursor, job);
+        runtime.sessions.set(job.conversation.key, session);
+        runtime.byId.set(session.id, session);
+        return session;
+      } catch (error) {
+        if (isRestartRequired(error)) throw error;
+      }
+    }
+    this.resumeStore.delete(key);
+    return null;
+  }
+
   async openSession(runtime, acp, job) {
     const { delivery, conversation, config } = job;
     const server = await this.ensureServer(runtime);
@@ -998,41 +1179,29 @@ class Runner {
       },
       REQUEST_TIMEOUT_MS,
     );
-    const session = {
-      id: String(opened?.sessionId ?? ""),
-      key: conversation.key,
-      cursor: undefined,
-      // Without the standard field, Buzz's system prompt leads the first turn.
-      lead: standard ? "" : system,
-      acted: false,
-      written: "",
-      updates: 0,
-      lastStep: "",
-      declined: new Map(),
-      completed: new Set(),
-      toolTitles: new Map(),
-      toolCalls: new Set(),
-      failedTools: new Set(),
-      failedDetails: new Map(),
-      policyBlocked: new Map(),
-      conversation,
-      handle: delivery.agent,
-      delivery,
-    };
+    const session = this.buildSession(opened?.sessionId, standard ? "" : system, undefined, job);
     if (!session.id) throw new Error("aidevops opened no session");
     runtime.sessions.set(conversation.key, session);
     runtime.byId.set(session.id, session);
     return session;
   }
 
-  /** The agent's session for this conversation, opened when it has none. */
+  /** The agent's session for this conversation, resumed or opened when it has none. */
   async sessionFor(runtime, job) {
+    const savedKey = resumeKey(
+      job.delivery.agent?.key,
+      job.config.member,
+      job.config.project,
+      job.conversation.key,
+    );
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const acp = await this.ensureAcp(runtime, job.config);
       let session = runtime.sessions.get(job.conversation.key);
       if (!session) {
         try {
-          session = await this.openSession(runtime, acp, job);
+          const saved = this.resumeStore.get(savedKey);
+          if (saved) session = await this.resumeSession(runtime, acp, job, saved, savedKey);
+          if (!session) session = await this.openSession(runtime, acp, job);
         } catch (error) {
           if (attempt === 0 && isRestartRequired(error)) {
             await this.restartAcp(runtime);
@@ -1093,6 +1262,18 @@ class Runner {
     }
     session.lead = "";
     session.cursor = prompt.cursor;
+    if (
+      answer?.stopReason === "end_turn" ||
+      (answer?.stopReason === "cancelled" && session.acted)
+    ) {
+      const savedKey = resumeKey(
+        job.delivery.agent?.key,
+        job.config.member,
+        job.config.project,
+        job.conversation.key,
+      );
+      this.resumeStore.set(savedKey, session.id, session.cursor);
+    }
     return { done: true, result: await this.finish(runtime, job, session, answer) };
   }
 
@@ -1495,7 +1676,7 @@ export function apply(ctx) {
 
   // ---- Phase 1: aidevops agent type ---------------------------------------
 
-  const runner = new Runner(host, ctx.agents.harness);
+  const runner = new Runner(host, ctx.agents.harness, ctx.storage);
   if (typeof host.readFile === "function") {
     const pollTimer = setInterval(() => {
       void runner.pollMilestones();

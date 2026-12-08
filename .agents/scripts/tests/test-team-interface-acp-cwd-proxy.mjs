@@ -74,12 +74,26 @@ fs.writeFileSync(${JSON.stringify(publication)}, JSON.stringify({
     method: "session/new",
     params: {cwd: path.join(fixtureRoot, "wrong"), mcpServers: []},
   };
+  const sessionLoad = {
+    jsonrpc: "2.0",
+    id: 3,
+    method: "session/load",
+    params: {sessionId: "ses-1", cwd: path.join(fixtureRoot, "wrong"), mcpServers: []},
+  };
+  const sessionResume = {
+    jsonrpc: "2.0",
+    id: 4,
+    method: "session/resume",
+    params: {sessionId: "ses-1", cwd: path.join(fixtureRoot, "wrong"), mcpServers: []},
+  };
   const result = spawnSync(
     process.execPath,
     [proxy, "--cwd", fixtureRoot, "--buzz-cli", publisher, "--", process.execPath, child],
     {
       encoding: "utf8",
-      input: `${JSON.stringify(initialize)}\n${JSON.stringify(sessionNew)}\n`,
+      input: [initialize, sessionNew, sessionLoad, sessionResume]
+        .map((msg) => JSON.stringify(msg))
+        .join("\n") + "\n",
     },
   );
   assert.equal(result.status, 0, result.stderr);
@@ -87,6 +101,10 @@ fs.writeFileSync(${JSON.stringify(publication)}, JSON.stringify({
   assert.deepEqual(output[0], initialize, "non-session requests must remain unchanged");
   assert.equal(output[1].params.cwd, fixtureRoot, "session/new cwd must be rebound");
   assert.deepEqual(output[1].params.mcpServers, [], "other session params must be retained");
+  assert.equal(output[2].params.cwd, fixtureRoot, "session/load cwd must be rebound");
+  assert.equal(output[2].params.sessionId, "ses-1", "session/load sessionId must be retained");
+  assert.equal(output[3].params.cwd, fixtureRoot, "session/resume cwd must be rebound");
+  assert.equal(output[3].params.sessionId, "ses-1", "session/resume sessionId must be retained");
 
   const childEnvironmentCapture = path.join(fixtureRoot, "child-environment.json");
   const environmentChild = path.join(fixtureRoot, "capture-environment.mjs");
