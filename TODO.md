@@ -2555,3 +2555,5 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
   - [x] t19631 pulse cleanup: run the lifecycle registry pass before reclaim and observation-era passes #feat parent:t19621 ref:GH#42164 logged:2026-12-08 pr:#42165 completed:2026-12-08
 
 - [x] t19624 fix(worktree-sparse): sparse config read from stale canonical working tree; worker trees silently get full checkouts #auto-dispatch #bug ref:GH#41959 pr:#42129 completed:2026-12-08
+
+- [ ] t19537 Scheduler setup-failure suite claims macOS executability but dies in its second test there #auto-dispatch #bug #type:bug ref:GH#41482

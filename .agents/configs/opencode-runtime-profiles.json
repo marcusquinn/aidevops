@@ -35,15 +35,15 @@
       "configAgentKey": "agents",
       "configPermissionKey": "permissions",
       "minimumVersion": "2.0.3",
-      "testedVersion": "2.4.3",
-      "headlessPin": "2.4.3",
+      "testedVersion": "2.4.6",
+      "headlessPin": "2.4.6",
       "pinReason": "Initial OpenCode V2 compatibility qualification",
       "pinPlatform": "Linux",
       "pinRuntimeMode": "headless",
       "introducedDate": "2026-09-15",
-      "lastCanaryDate": "2026-12-02",
-      "lastCanaryResult": "pass:2.4.3",
-      "reviewDeadline": "2026-12-09"
+      "lastCanaryDate": "2026-12-08",
+      "lastCanaryResult": "pass:2.4.6",
+      "reviewDeadline": "2026-12-15"
     }
   }
 }
