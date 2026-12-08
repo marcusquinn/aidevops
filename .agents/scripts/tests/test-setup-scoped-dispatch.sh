@@ -391,6 +391,9 @@ test_cli_scope_contract() {
 	assert_contains "aidevops setup lists source-access scope" "$text" "source-access  Install/verify the signed root approval broker"
 	assert_contains "aidevops setup passes scope to setup.sh" "$text" "bash \"\$setup_script\" --stage \"\$scope\""
 	assert_contains "aidevops setup full preserves full setup" "$text" "bash \"\$setup_script\" --non-interactive"
+	# shellcheck disable=SC2016 # Match literal aidevops.sh expression.
+	assert_contains "aidevops setup runs setup.sh from INSTALL_DIR" "$text" '(cd "$INSTALL_DIR" && bash "$setup_script"'
+	assert_contains "aidevops CLI guards update and setup against sudo" "$text" '_reject_sudo_invocation'
 	return 0
 }
 
