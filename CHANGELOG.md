@@ -10,6 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.367] - 2026-12-08
+
+### Changed
+
+- Refactor: split routine issue body rendering (GH#42076) (#42112)
+
+### Fixed
+
+- gate background monitors on worker reserve and add mid-loop checks (GH#42099) (#42104)
+- support bun.lock and lockfile-less scopes in baseline validator reproduction (#42113)
+- protect Buzz persistent homes from registry sealing and add worktrees release (#42110)
+- allow legacy YYYYMMDD_HHMMSS.json snapshots in backup retention (GH#42100) (#42105)
+
 ## [3.39.366] - 2026-12-08
 
 ### Added
