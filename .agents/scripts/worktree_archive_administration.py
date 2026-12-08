@@ -58,6 +58,29 @@ def admin_directory_allowed(name, linked=False):
             or any(name.startswith(prefix) for prefix in PRIVATE_PREFIXES))
 
 
+def sparse_checkout_fingerprint(admin):
+    # Fingerprint the restored pattern file without scanning unrelated
+    # independent repository metadata (for example, info/exclude).
+    name = "info/sparse-checkout"
+    sparse = admin / name
+    if not os.path.lexists(sparse):
+        return {}
+    validate_admin_entry(sparse, name)
+    if not sparse.is_file():
+        raise ValueError(f"git_admin:unknown_entry:{name}")
+    return {name: read_admin_bytes(sparse, name).hex()}
+
+
+def admin_entry_ignorable(entry, name, linked):
+    # Empty legacy "branches" dir: stock templates and some Git versions create
+    # it, also in linked admin dirs (GH#36607); a non-empty one stays unknown.
+    if name == "branches":
+        return entry.is_dir() and not any(entry.iterdir())
+    # Independent restores contain ordinary repository infrastructure.
+    return not linked and (name == "logs/refs" or name.split("/")[0] in
+                           {"objects", "refs", "config", "description", "hooks", "info", "packed-refs"})
+
+
 def administration_files(admin, directory, linked, allow_merge=False):
     files = {}
     for entry in sorted(directory.iterdir()):
@@ -70,26 +93,9 @@ def administration_files(admin, directory, linked, allow_merge=False):
             files.update(administration_files(admin, entry, linked, allow_merge))
         elif entry.is_file() and (admin_path_allowed(name) or (allow_merge and name in {'MERGE_HEAD', 'MERGE_MODE'})):
             files[name] = read_admin_bytes(entry, name).hex()
-        elif name == "branches" and entry.is_dir() and not any(entry.iterdir()):
-            # Stock Git templates may include this empty legacy directory, and
-            # some Git versions also create it in linked admin dirs (GH#36607).
-            # It holds no state; a non-empty one remains an unknown entry.
-            continue
         elif not linked and name == "info" and entry.is_dir():
-            # Fingerprint the restored pattern file without scanning unrelated
-            # independent repository metadata (for example, info/exclude).
-            sparse_name = "info/sparse-checkout"
-            sparse = admin / sparse_name
-            if os.path.lexists(sparse):
-                validate_admin_entry(sparse, sparse_name)
-                if not sparse.is_file():
-                    raise ValueError(f"git_admin:unknown_entry:{sparse_name}")
-                files[sparse_name] = read_admin_bytes(sparse, sparse_name).hex()
-        elif not linked and (name == "logs/refs" or name.split("/")[0] in
-                             {"objects", "refs", "config", "description", "hooks", "info", "packed-refs"}):
-            # Independent restores contain ordinary repository infrastructure.
-            continue
-        else:
+            files.update(sparse_checkout_fingerprint(admin))
+        elif not admin_entry_ignorable(entry, name, linked):
             raise ValueError(f"git_admin:unknown_entry:{name}")
     return files
 
