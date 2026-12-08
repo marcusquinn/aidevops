@@ -463,10 +463,12 @@ assert_helper_proceeds "ignore-reserve 500/5000 gh-failure-miner collect" "$BASE
 assert_helper_proceeds "ignore-reserve 500/5000 remote-branch-cleanup" "$BASE_TEST_PATH" 1 \
 	bash "${SCRIPTS_DIR}/remote-branch-cleanup-helper.sh" --repo "$FIXTURE_REPO" --skip-fetch
 assert_helper_proceeds "ignore-reserve 500/5000 pulse-macos-verification cycle" "$DARWIN_TEST_PATH" 1 \
+	env AIDEVOPS_PULSE_MACOS_EMPTY_TTL_SECONDS=0 AIDEVOPS_PULSE_MACOS_LOGIN_TTL_SECONDS=0 \
 	bash "${SCRIPTS_DIR}/pulse-macos-verification.sh" cycle "$MACOS_STATE"
 assert_helper_proceeds "ignore-reserve 500/5000 cloudron-release-approval process" "$BASE_TEST_PATH" 1 \
 	bash "${SCRIPTS_DIR}/cloudron-release-approval-helper.sh" process
 assert_helper_proceeds "ignore-reserve 500/5000 routine-comment-responder scan" "$BASE_TEST_PATH" 1 \
+	env ROUTINE_COMMENT_EMPTY_TTL_SECONDS=0 \
 	bash "${SCRIPTS_DIR}/routine-comment-responder.sh" scan owner/repo "$FIXTURE_REPO"
 
 # =============================================================================

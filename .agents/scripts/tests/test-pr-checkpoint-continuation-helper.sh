@@ -14,6 +14,9 @@ trap 'rm -rf "$TEST_ROOT"' EXIT
 
 export HOME="${TEST_ROOT}/home"
 export AIDEVOPS_PR_CHECKPOINT_CONTINUATION_STATE_DIR="${TEST_ROOT}/state"
+# The stub gh binary switches logins dynamically via STUB_AUTH_LOGIN without
+# rotating real GH_TOKEN/hosts.yml credentials, so disable the file cache here.
+export DISPATCH_CLAIM_RUNNER_IDENTITY_TTL=0
 mkdir -p "${HOME}" "${TEST_ROOT}/bin" "${TEST_ROOT}/repo" "$AIDEVOPS_PR_CHECKPOINT_CONTINUATION_STATE_DIR"
 
 print_result() {

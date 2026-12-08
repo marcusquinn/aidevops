@@ -5,6 +5,10 @@
 # concurrency budget while respecting the shared REST-core worker reserve.
 
 _PULSE_MACOS_DIR="${BASH_SOURCE[0]%/*}"
+if ! declare -F _file_mtime_epoch >/dev/null 2>&1 && [[ -f "${_PULSE_MACOS_DIR}/portable-stat.sh" ]]; then
+	# shellcheck source=./portable-stat.sh
+	source "${_PULSE_MACOS_DIR}/portable-stat.sh" || true
+fi
 
 _pulse_macos_worker_reserve_allows() {
 	[[ "${AIDEVOPS_IGNORE_WORKER_RESERVE:-0}" == "1" ]] && return 0
@@ -153,16 +157,115 @@ _pulse_macos_checks_pass() {
 	return 0
 }
 
+_pulse_macos_sha256_prefix() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum | awk '{print substr($1, 1, 24)}'
+	elif command -v shasum >/dev/null 2>&1; then
+		shasum -a 256 | awk '{print substr($1, 1, 24)}'
+	else
+		cksum | awk '{printf "%s-%s\n", $1, $2}'
+	fi
+	return 0
+}
+
+_pulse_macos_auth_fingerprint() {
+	local gh_bin="" config_dir="" hosts_file="" hosts_digest=""
+	gh_bin=$(command -v gh 2>/dev/null || true)
+	config_dir="${GH_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/gh}"
+	hosts_file="${config_dir}/hosts.yml"
+	# Fail closed (skip caching) when hosts.yml is a symlink or unreadable so
+	# link-target rotations cannot leave a stale cached login.
+	if [[ -L "$hosts_file" || (-e "$hosts_file" && (! -f "$hosts_file" || ! -r "$hosts_file")) ]]; then
+		return 1
+	fi
+	if [[ -f "$hosts_file" ]]; then
+		hosts_digest=$(_pulse_macos_sha256_prefix <"$hosts_file" 2>/dev/null) || return 1
+		[[ -n "$hosts_digest" ]] || return 1
+	fi
+	printf 'v2\ntoken=%s\ngithub_token=%s\nent_token=%s\ngithub_ent_token=%s\nhost=%s\nconfig_dir=%s\ngh=%s\nhosts=%s\n' \
+		"${GH_TOKEN:-}" "${GITHUB_TOKEN:-}" "${GH_ENTERPRISE_TOKEN:-}" "${GITHUB_ENTERPRISE_TOKEN:-}" \
+		"${GH_HOST:-}" "$config_dir" "$gh_bin" "$hosts_digest" | _pulse_macos_sha256_prefix
+	return 0
+}
+
+_pulse_macos_resolve_login() {
+	local state="$1"
+	local ttl="${AIDEVOPS_PULSE_MACOS_LOGIN_TTL_SECONDS:-300}"
+	[[ "$ttl" =~ ^[0-9]+$ ]] || ttl=300
+	local fp="" cache_file=""
+	local now=0 mtime=0 cached="" login="" tmp_file=""
+	if [[ "$ttl" -gt 0 && -n "$state" && "$(type -t gh 2>/dev/null || true)" != "function" ]] && declare -F _file_mtime_epoch >/dev/null 2>&1; then
+		fp=$(_pulse_macos_auth_fingerprint) || fp=""
+		if [[ -n "$fp" ]]; then
+			cache_file="${state}/login-${fp}"
+			if [[ -f "$cache_file" && ! -L "$cache_file" ]]; then
+				now=$(date -u '+%s')
+				mtime=$(_file_mtime_epoch "$cache_file" 2>/dev/null || printf '0')
+				[[ "$mtime" =~ ^[0-9]+$ ]] || mtime=0
+				if [[ "$mtime" -gt 0 && $((now - mtime)) -ge 0 && $((now - mtime)) -lt "$ttl" ]]; then
+					IFS= read -r cached <"$cache_file" 2>/dev/null || cached=""
+					if [[ "$cached" =~ ^[A-Za-z0-9]$ || "$cached" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,37}[A-Za-z0-9]$ ]]; then
+						printf '%s\n' "$cached"
+						return 0
+					fi
+				fi
+			fi
+		fi
+	fi
+	login=$(gh api user --jq .login) || return 1
+	if [[ -n "$cache_file" && "$ttl" -gt 0 ]] &&
+		[[ "$login" =~ ^[A-Za-z0-9]$ || "$login" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,37}[A-Za-z0-9]$ ]]; then
+		if mkdir -p "$state" 2>/dev/null; then
+			tmp_file=$(mktemp "${state}/.login.XXXXXX" 2>/dev/null || true)
+			if [[ -n "$tmp_file" ]]; then
+				chmod 600 "$tmp_file" 2>/dev/null || true
+				if printf '%s\n' "$login" >"$tmp_file" 2>/dev/null; then
+					mv -f "$tmp_file" "$cache_file" 2>/dev/null || rm -f "$tmp_file" 2>/dev/null || true
+				else
+					rm -f "$tmp_file" 2>/dev/null || true
+				fi
+			fi
+		fi
+	fi
+	printf '%s\n' "$login"
+	return 0
+}
+
 _pulse_macos_candidates() {
-	local repo="$1" path="$2" state="$3" candidates="" row="" pr="" head="" base="" author="" fork=""
+	local repo="$1" path="$2" state="$3" pr_numbers="" pr="" row="" head="" base="" author="" fork=""
 	local permission="" current="" attempt=""
-	candidates=$(gh api --paginate "repos/$repo/pulls?state=open&per_page=100" --jq '
-		.[] | select(.draft == false and any(.labels[]; .name == "needs-macos-verification")) |
-		[.number, .head.sha, .base.sha, .user.login, (.head.repo.full_name != .base.repo.full_name)] | @tsv') || return 1
-	while IFS= read -r row; do
+	local empty_ttl="${AIDEVOPS_PULSE_MACOS_EMPTY_TTL_SECONDS:-300}"
+	[[ "$empty_ttl" =~ ^[0-9]+$ ]] || empty_ttl=300
+	local empty_dir="${state}/empty-scan"
+	local empty_stamp="${empty_dir}/${repo//\//_}.stamp"
+	if [[ "$empty_ttl" -gt 0 && -f "$empty_stamp" && ! -L "$empty_stamp" ]] && declare -F _file_mtime_epoch >/dev/null 2>&1; then
+		local stamp_mtime=0 now_epoch=0
+		stamp_mtime=$(_file_mtime_epoch "$empty_stamp" 2>/dev/null || printf '0')
+		now_epoch=$(date -u '+%s')
+		if [[ "$stamp_mtime" =~ ^[0-9]+$ && "$stamp_mtime" -gt 0 && $((now_epoch - stamp_mtime)) -ge 0 && $((now_epoch - stamp_mtime)) -lt "$empty_ttl" ]]; then
+			return 0
+		fi
+	fi
+	# Query only open issues/PRs carrying needs-macos-verification so idle repos
+	# answer in one empty page instead of paginating every open pull request.
+	pr_numbers=$(gh api --paginate "repos/$repo/issues?state=open&labels=needs-macos-verification&per_page=100" --jq '
+		.[] | select(.pull_request != null and .draft != true) | .number') || return 1
+	if [[ -z "$pr_numbers" ]]; then
+		if [[ "$empty_ttl" -gt 0 ]]; then
+			mkdir -p "$empty_dir" 2>/dev/null || true
+			touch "$empty_stamp" 2>/dev/null || true
+		fi
+		return 0
+	fi
+	rm -f "$empty_stamp" 2>/dev/null || true
+	while IFS= read -r pr; do
+		[[ "$pr" =~ ^[1-9][0-9]*$ ]] || continue
+		row=$(gh api "repos/$repo/pulls/$pr" --jq '
+			select(.state == "open" and .draft == false and any(.labels[]; .name == "needs-macos-verification")) |
+			[.head.sha, .base.sha, .user.login, (.head.repo.full_name != .base.repo.full_name)] | @tsv') || continue
 		[[ -n "$row" ]] || continue
-		IFS=$'\t' read -r pr head base author fork <<<"$row"
-		[[ "$pr" =~ ^[1-9][0-9]*$ && "$head" =~ ^[a-f0-9]{40}$ && "$base" =~ ^[a-f0-9]{40}$ ]] || continue
+		IFS=$'\t' read -r head base author fork <<<"$row"
+		[[ "$head" =~ ^[a-f0-9]{40}$ && "$base" =~ ^[a-f0-9]{40}$ ]] || continue
 		if [[ "$fork" != false ]]; then
 			printf 'macos-verify skipped: fork (%s#%s)\n' "$repo" "$pr"
 			continue
@@ -193,7 +296,7 @@ _pulse_macos_candidates() {
 		mkdir "$attempt" || continue
 		_pulse_macos_verify "$repo" "$path" "$pr" "$head" "$base" "$attempt"
 		return 10 # One attempted head across all registered repositories per cycle.
-	done <<<"$candidates"
+	done <<<"$pr_numbers"
 	return 0
 }
 
@@ -212,8 +315,9 @@ _pulse_macos_cycle() {
 		select($maintainer | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9-]{0,38}$")) |
 		[.slug, .path, $maintainer] | @tsv' "$config") || return 0
 	# Resolve active credentials, including GH_TOKEN, rather than assuming the OS user.
-	login=$(gh api user --jq .login) || return 1
+	login=$(_pulse_macos_resolve_login "$state") || return 1
 	while IFS=$'\t' read -r repo path maintainer; do
+		_pulse_macos_worker_reserve_allows || return 0
 		[[ "$(printf '%s' "$login" | tr '[:upper:]' '[:lower:]')" == "$(printf '%s' "$maintainer" | tr '[:upper:]' '[:lower:]')" ]] || continue
 		[[ "$repo" =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$ && "${repo#*/}" != . && "${repo#*/}" != .. && -d "$path" ]] || continue
 		_pulse_macos_candidates "$repo" "$path" "$state" || rc=$?
