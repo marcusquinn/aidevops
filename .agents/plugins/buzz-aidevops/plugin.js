@@ -385,6 +385,44 @@ function firstErrorLine(text, limit = 180) {
   return line ? line.slice(0, limit) : "";
 }
 
+function trimToolTitle(rawTitle) {
+  return typeof rawTitle === "string" ? rawTitle.trim().slice(0, 120) : "";
+}
+
+function resolveToolTitle(session, id, update) {
+  const remembered = id ? session.toolTitles.get(id) : "";
+  if (remembered) return remembered;
+  const fromUpdate = trimToolTitle(update.title);
+  if (fromUpdate) return fromUpdate;
+  return update.kind || "a tool";
+}
+
+function recordToolUpdate(session, update) {
+  const id = update.toolCallId != null ? String(update.toolCallId) : "";
+  const title = trimToolTitle(update.title);
+  if (id && title) session.toolTitles.set(id, title);
+  // A tool that completed was allowed after all (GH#40866).
+  // Remember it: its decline can still arrive within the grace window.
+  if (update.status === "completed") {
+    session.declined.delete(id);
+    session.completed.add(id);
+    session.failedTools.delete(id);
+    session.failedDetails.delete(id);
+    session.policyBlocked.delete(id);
+    return;
+  }
+  if (update.status !== "failed") return;
+  const key = id || String(session.failedTools.size);
+  session.toolCalls.add(key);
+  session.failedTools.add(key);
+  const errText = toolErrorText(update);
+  const resolvedTitle = resolveToolTitle(session, id, update);
+  const summary = firstErrorLine(errText);
+  const label = summary ? `${resolvedTitle}: ${summary}` : String(resolvedTitle);
+  session.failedDetails.set(key, label);
+  if (isPolicyBlockedText(errText)) session.policyBlocked.set(key, label);
+}
+
 /** Records one ACP `session/update`. */
 function recordUpdate(runtime, params) {
   const session = runtime.byId.get(String(params.sessionId));
@@ -396,37 +434,10 @@ function recordUpdate(runtime, params) {
   if (kind === "tool_call") {
     const id = String(update.toolCallId ?? session.toolCalls.size);
     session.toolCalls.add(id);
-    if (typeof update.title === "string" && update.title.trim())
-      session.toolTitles.set(id, update.title.trim().slice(0, 120));
+    const title = trimToolTitle(update.title);
+    if (title) session.toolTitles.set(id, title);
   }
-  if (kind === "tool_call_update") {
-    const id = update.toolCallId != null ? String(update.toolCallId) : "";
-    if (id && typeof update.title === "string" && update.title.trim())
-      session.toolTitles.set(id, update.title.trim().slice(0, 120));
-    // A tool that completed was allowed after all (GH#40866).
-    // Remember it: its decline can still arrive within the grace window.
-    if (update.status === "completed") {
-      session.declined.delete(id);
-      session.completed.add(id);
-      session.failedTools.delete(id);
-      session.failedDetails.delete(id);
-      session.policyBlocked.delete(id);
-    } else if (update.status === "failed") {
-      const key = id || String(session.failedTools.size);
-      session.toolCalls.add(key);
-      session.failedTools.add(key);
-      const errText = toolErrorText(update);
-      const title =
-        (id && session.toolTitles.get(id)) ||
-        (typeof update.title === "string" && update.title.trim().slice(0, 120)) ||
-        update.kind ||
-        "a tool";
-      const summary = firstErrorLine(errText);
-      const label = summary ? `${title}: ${summary}` : String(title);
-      session.failedDetails.set(key, label);
-      if (isPolicyBlockedText(errText)) session.policyBlocked.set(key, label);
-    }
-  }
+  if (kind === "tool_call_update") recordToolUpdate(session, update);
   if (runtime.active === session) showStep(session, kind, update);
 }
 
