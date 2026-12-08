@@ -17,7 +17,8 @@ from .legacy_options import advance, queue, retained_outcome
 from .owner_reconcile import reconcile_owner_runs
 from .process import ObservationUnavailable
 from .retirement import ArchiveTarget, retire_worktree
-from .retirement_containers import RESOLVABLE_REASONS, remove_empty, resolve_deletion_only
+from .retirement_containers import (
+    remove_empty, resolve_refused, tree_without_administration)
 from .storage import StoreCapacity
 
 # Bounded per-pass staging sweep: enough to drain residue without one pass
@@ -137,14 +138,6 @@ def _verify_failure_exhausted(store, container, plan):
     return True
 
 
-def _tree_without_administration(container, plan, outcome, error):
-    """A surviving private tree whose recorded Git administration is gone."""
-    if outcome.get("status") != "retained" or not isinstance(error, FileNotFoundError):
-        return False
-    return (os.path.lexists(Path(container) / "tree")
-            and not os.path.lexists(plan["git_directory"]))
-
-
 def escalate_container(store, container, entry, error, outcome):
     """Report a permanently refused staged retirement once, with a recovery command.
 
@@ -170,7 +163,7 @@ def escalate_container(store, container, entry, error, outcome):
         if not _verify_failure_exhausted(store, container, plan):
             return None
         reason = "archive-verification-failed:" + str(outcome.get("operation", "unknown"))
-    elif _tree_without_administration(container, plan, outcome, error):
+    elif tree_without_administration(container, plan, outcome, error):
         reason = TREE_WITHOUT_ADMINISTRATION
     elif (outcome.get("status") != "retained" or not isinstance(error, ValueError)
           or reason == CENSUS_UNAVAILABLE):
@@ -191,24 +184,6 @@ def escalate_container(store, container, entry, error, outcome):
             "recovery": recovery_command(store, plan, reason)}
 
 
-def _resolve_refused(store, container, entry, outcome):
-    """Let deletion-only, remote-contained evidence finish an escalated refusal.
-
-    Only a journaled retirement refused for a changed private tree qualifies; any
-    failure or unmet evidence keeps the operator-review outcome (GH#41958).
-    """
-    kind, plan = entry
-    refused = (outcome.get("reason") in RESOLVABLE_REASONS
-               and outcome.get("status") in (OPERATOR_REVIEW, "already-escalated"))
-    resolved = None
-    try:
-        if kind == "retirement-planned" and refused:
-            resolved = resolve_deletion_only(store, container, plan)
-    except (ValueError, OSError, sqlite3.Error, subprocess.SubprocessError):
-        pass
-    return outcome if resolved is None else resolved
-
-
 def _attempt(store, container, entry, context):
     """One journaled retirement attempt, reporting a refusal instead of raising."""
     try:
@@ -221,7 +196,7 @@ def _attempt(store, container, entry, context):
         outcome = retained_outcome(item, error)
         outcome = escalate_container(store, container, entry, error, outcome) or outcome
         return {"path": container, "class": "staging",
-                **_resolve_refused(store, container, entry, outcome)}
+                **resolve_refused(store, container, entry, outcome)}
 
 
 def _expired(deadline):

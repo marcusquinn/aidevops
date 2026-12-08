@@ -27,6 +27,7 @@ import os
 from pathlib import Path
 import sqlite3
 import stat
+import subprocess
 import time
 from uuid import NAMESPACE_URL, uuid5
 
@@ -40,6 +41,8 @@ EMPTY_MIN_AGE_SECONDS = 3600
 # Refusals of the journaled retirement that a deletion-only tree may still resolve.
 RESOLVABLE_REASONS = frozenset({"private-worktree-changed",
                                 "interrupted-removal-content-changed"})
+# Outcome statuses of an escalated refusal (legacy_staging.OPERATOR_REVIEW and repeat).
+REFUSED_STATUSES = frozenset({"needs-operator-review", "already-escalated"})
 DELETION_ONLY = "deletion-only-remote-contained"
 EMPTY_CONTAINER = "empty-container"
 # `git status --porcelain` codes: staged deletion or worktree deletion, nothing else.
@@ -198,3 +201,31 @@ def resolve_deletion_only(store: LifecycleRegistry, container: str,
             _git("--git-dir", plan["common"], "worktree", "remove", "--force", str(tree))
             outcome = _tree_removed(store, path, info, plan)
     return outcome
+
+
+def resolve_refused(store: LifecycleRegistry, container: str, entry: tuple,
+                    outcome: dict) -> dict:
+    """Let deletion-only, remote-contained evidence finish an escalated refusal.
+
+    Only a journaled retirement refused for a changed private tree qualifies; any
+    failure or unmet evidence keeps the operator-review outcome (GH#41958).
+    """
+    kind, plan = entry
+    refused = (outcome.get("reason") in RESOLVABLE_REASONS
+               and outcome.get("status") in REFUSED_STATUSES)
+    resolved = None
+    try:
+        if kind == "retirement-planned" and refused:
+            resolved = resolve_deletion_only(store, container, plan)
+    except (ValueError, OSError, sqlite3.Error, subprocess.SubprocessError):
+        pass
+    return outcome if resolved is None else resolved
+
+
+def tree_without_administration(container: str, plan: dict, outcome: dict,
+                                error: BaseException) -> bool:
+    """A surviving private tree whose recorded Git administration is gone."""
+    if outcome.get("status") != "retained" or not isinstance(error, FileNotFoundError):
+        return False
+    return (os.path.lexists(Path(container) / "tree")
+            and not os.path.lexists(plan["git_directory"]))
