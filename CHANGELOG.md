@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.366] - 2026-12-08
+
+### Added
+
+- unattended progression and dead-executor reconciliation for post-preparation release lanes (#42089)
+
+### Fixed
+
+- sweep orphaned pulse temp dotfiles and rotate oversized companion logs (#42107)
+
 ## [3.39.365] - 2026-12-08
 
 ### Fixed
