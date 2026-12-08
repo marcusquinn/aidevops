@@ -134,12 +134,14 @@ def _sync_hooks(plugin_dir: Path, agents: Path, expected: set[Path]) -> None:
     hooks_payload = {
         "aidevops-lifecycle": {
             "SessionStart": [{"type": "command", "command": f"{base_cmd} --event SessionStart", "timeout": 15}],
+            "PreInvocation": [{"type": "command", "command": f"{base_cmd} --event PreInvocation", "timeout": 10}],
             "PreToolUse": [
                 {
                     "matcher": "run_command|read_file|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|invoke_subagent|swarm|search_marketplace",
                     "hooks": [{"type": "command", "command": f"{base_cmd} --event PreToolUse", "timeout": 15}],
                 }
             ],
+            "Stop": [{"type": "command", "command": f"{base_cmd} --event Stop", "timeout": 10}],
         }
     }
     write_changed(target, json.dumps(hooks_payload, indent=2) + "\n")

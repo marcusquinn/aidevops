@@ -33,7 +33,8 @@ export const LIMITS = Object.freeze({
 export const MESSAGE_TYPES = Object.freeze(["info", "ask", "reply", "idle-notice"]);
 // t18905: headless workers receive messages at tool results and turns, but
 // are never woken (an idle worker has finished its run) and get no tool.
-export const MESSAGEABLE_KINDS = Object.freeze(["tui", "serve", "acp", "headless"]);
+// t19630: Antigravity sessions receive messages via lifecycle hooks and are not externally woken when idle.
+export const MESSAGEABLE_KINDS = Object.freeze(["tui", "serve", "acp", "headless", "antigravity"]);
 export const WAKEABLE_KINDS = Object.freeze(["tui", "serve", "acp"]);
 export const FRAME_PREFIX = "[aidevops session-bus]";
 

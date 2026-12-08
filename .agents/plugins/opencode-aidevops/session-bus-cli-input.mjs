@@ -15,7 +15,14 @@ export function readText(options, words) {
   return words.join(" ");
 }
 
-export const envSessionID = (env) => env.AIDEVOPS_OPENCODE_SESSION_ID || env.OPENCODE_SESSION_ID || "";
+export function envSessionID(env) {
+  const oc = env.AIDEVOPS_OPENCODE_SESSION_ID || env.OPENCODE_SESSION_ID || "";
+  if (oc) return oc;
+  const agy = env.AIDEVOPS_ANTIGRAVITY_SESSION_ID || env.ANTIGRAVITY_CONVERSATION_ID || "";
+  if (!agy || !store.isSafeId(agy)) return "";
+  const normalized = agy.startsWith("agy_") ? agy : `agy_${agy}`;
+  return store.isSafeId(normalized) ? normalized : "";
+}
 
 function chatSender(origin) {
   const chat = store.parseChatOrigin(origin);
@@ -23,19 +30,20 @@ function chatSender(origin) {
   return { session_id: "", handle: `chat:${chat.app}`, repo: "", branch: "", origin };
 }
 
-// Inside an OpenCode bash tool the shell inherits the session ID, so a CLI
-// send is attributed to that session; elsewhere it comes from shell:<user>.
+// Inside an OpenCode or Antigravity shell the environment carries the session ID,
+// so a CLI send is attributed to that session; elsewhere it comes from shell:<user>.
 export function shellSender(root, env) {
   const raw = envSessionID(env);
   const sessionID = store.isSafeId(raw) ? raw : "";
   const self = sessionID ? store.readPresence(root).find((record) => record.session_id === sessionID) : null;
   const fallback = raw ? `session-${raw.slice(-6)}` : `shell:${env.USER || "user"}`;
+  const origin = sessionID.startsWith("agy_") || self?.kind === "antigravity" ? "antigravity" : "cli";
   return {
     session_id: sessionID,
     handle: self?.handle || fallback,
     repo: self?.repo || "",
     branch: self?.branch || "",
-    origin: "cli",
+    origin,
   };
 }
 

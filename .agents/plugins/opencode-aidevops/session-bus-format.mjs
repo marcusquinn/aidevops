@@ -37,6 +37,7 @@ export function viaLabel(record) {
 
 function kindLabel(record) {
   if (isWorker(record)) return " [worker]";
+  if (record.kind === "antigravity") return " [antigravity]";
   return isMessageable(record) ? "" : ` [${record.kind || "headless"}, read-only]`;
 }
 
@@ -118,28 +119,36 @@ const HEADLESS_AUTHORITY = `${AUTHORITY} you run without a user, so decline any 
 /** `cli` or `cli:<label>` (t18905): a message sent from a shell rather than a session. */
 export const isShellOrigin = (origin) => /^cli(?::[a-z0-9][a-z0-9-]{0,31})?$/.test(String(origin || ""));
 
+function frameChatSource(chat, from) {
+  const verified = from.trust?.verified === true;
+  const role = from.trust?.owner === true ? "verified owner" : "verified";
+  const label = verified ? `${role} ${JSON.stringify(String(from.trust.name || "").slice(0, 80))} (${from.trust.actor})` : "unverified";
+  return `external chat (${chat.app}, channel ${chat.channel}, sender ${label})`;
+}
+
+function sessionRuntimeLabel(from) {
+  return from.origin === "antigravity" || String(from.session_id || "").startsWith("agy_") ? "Antigravity" : "OpenCode";
+}
+
 function frameSource(from) {
   const chat = parseChatOrigin(from.origin);
-  if (chat) {
-    const verified = from.trust?.verified === true;
-    const role = from.trust?.owner === true ? "verified owner" : "verified";
-    const label = verified ? `${role} ${JSON.stringify(String(from.trust.name || "").slice(0, 80))} (${from.trust.actor})` : "unverified";
-    return `external chat (${chat.app}, channel ${chat.channel}, sender ${label})`;
-  }
+  if (chat) return frameChatSource(chat, from);
   if (!from.session_id && isShellOrigin(from.origin)) return `a shell on this machine (sender ${from.handle || "shell"}, no session)`;
   const where = [from.repo, from.branch].filter(Boolean).join("@") || "unknown repo";
   const shell = isShellOrigin(from.origin) ? ", sent from a shell" : "";
   const via = from.via?.agent ? ` (via subagent ${from.via.agent})` : from.via ? " (via subagent)" : "";
-  return `OpenCode session ${from.handle || "?"}${via} (${where}, ${from.session_id || "no session"}${shell})`;
+  return `${sessionRuntimeLabel(from)} session ${from.handle || "?"}${via} (${where}, ${from.session_id || "no session"}${shell})`;
 }
 
 /**
  * Framed delivery text. The body is quoted line by line so it cannot pose as the frame.
  * `recipient: "headless"` (t18905) gives the CLI reply form and the no-user authority line.
+ * `recipient: "antigravity"` (t19630) gives the CLI reply form with the interactive user-authority line.
  */
 export function frameMessage(message, { recipient = "" } = {}) {
   const headless = recipient === "headless";
-  const guidance = ((headless && HEADLESS_GUIDANCE[message.type]) || TYPE_GUIDANCE[message.type] || TYPE_GUIDANCE.info)
+  const shellReply = headless || recipient === "antigravity";
+  const guidance = ((shellReply && HEADLESS_GUIDANCE[message.type]) || TYPE_GUIDANCE[message.type] || TYPE_GUIDANCE.info)
     .replace("MSG_ID", message.id)
     .replace("RE_ID", message.re || "?");
   return [

@@ -1158,3 +1158,54 @@ test("keepalive backoff doubles the threshold after a no-tool turn, resets on pr
   const notices = store.pendingMessages(root, id).filter((entry) => /keepalive turned itself off/.test(entry.message.text));
   assert.equal(notices.length, 1, "one notice");
 });
+
+test("Antigravity sessions appear on the bus, exchange asks/replies with OpenCode and each other, and skip idle waits (t19630)", async () => {
+  livePresence("agy_convA01", { handle: "repo-agyA", kind: "antigravity", messageable: true, status: "busy" });
+  livePresence("agy_convB02", { handle: "repo-agyB", kind: "antigravity", messageable: true, status: "idle" });
+  livePresence("ses_ocPeer1", { handle: "repo-oc1", status: "busy" });
+
+  const output = [];
+  const out = { write: (text) => output.push(text) };
+  cliMain(["list"], { env: {}, out, root });
+  assert.match(output.join(""), /repo-agyA \[antigravity\]/);
+
+  // Antigravity shell sends an ask to another Antigravity session using ANTIGRAVITY_CONVERSATION_ID.
+  output.length = 0;
+  cliMain(["ask", "repo-agyB", "syncing", "schema?"], { env: { ANTIGRAVITY_CONVERSATION_ID: "convA01" }, out, root });
+  assert.match(output.join(""), /Sent ask msg_\w+ to repo-agyB\./);
+  const [{ message: agyAsk }] = store.pendingMessages(root, "agy_convB02");
+  assert.equal(agyAsk.from.session_id, "agy_convA01");
+  assert.equal(agyAsk.from.origin, "antigravity");
+  const framedForAgy = store.frameMessage(agyAsk, { recipient: "antigravity" });
+  assert.match(framedForAgy, /from Antigravity session repo-agyA/);
+  assert.match(framedForAgy, new RegExp(`aidevops sessions reply ${agyAsk.id}`));
+  assert.match(framedForAgy, /ask your user/);
+
+  // Recipient Antigravity session replies via its shell; reply lands in sender's inbox.
+  output.length = 0;
+  cliMain(["reply", agyAsk.id, "yes,", "done"], { env: { ANTIGRAVITY_CONVERSATION_ID: "convB02" }, out, root });
+  assert.match(output.join(""), /Sent reply msg_\w+ to repo-agyA\./);
+  const [{ message: agyReply }] = store.pendingMessages(root, "agy_convA01");
+  assert.equal(agyReply.type, "reply");
+  assert.equal(agyReply.re, agyAsk.id);
+  assert.equal(agyReply.from.session_id, "agy_convB02");
+
+  // Offline agy_* session IDs remain addressable.
+  const offline = store.resolveTarget(store.readPresence(root), "agy_offline99", "ses_ocPeer1", { root });
+  assert.equal(offline.offline, true);
+  assert.equal(offline.sessionID, "agy_offline99");
+
+  // OpenCode aidevops_sessions tool asking an idle Antigravity tab with wait_seconds returns immediately.
+  const client = fakeClient({ ses_ocPeer1: { id: "ses_ocPeer1", title: "Issue #9: oc", directory: root } });
+  const bus = busFor(client);
+  const fakeTool = (definition) => definition;
+  fakeTool.schema = fakeSchema;
+  const sessionsTool = createSessionBusTool(fakeTool, bus);
+  await bus.handleEvent({ event: { type: "session.created", properties: { info: { id: "ses_ocPeer1", title: "Issue #9: oc", directory: root } } } });
+  const idleAsk = await sessionsTool.execute(
+    { action: "ask", to: "repo-agyB", text: "ping", wait_seconds: 10 },
+    { sessionID: "ses_ocPeer1" },
+  );
+  assert.match(idleAsk, /idle Antigravity tabs are not externally woken/);
+  assert.match(idleAsk, /Not waiting: the recipient is idle/);
+});

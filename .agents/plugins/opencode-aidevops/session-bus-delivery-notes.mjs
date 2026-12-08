@@ -15,6 +15,15 @@ function workerNote(type, record) {
   return `${record.handle} is a pulse worker (${record.status}); it sees the message at its next tool result and is never woken.${answer}`;
 }
 
+function antigravityNote(type, record) {
+  const active = ACTIVE_STATUSES.has(record.status);
+  const answer = type === "ask" ? " It answers via aidevops sessions reply; the reply arrives in this session." : "";
+  if (active) {
+    return `${record.handle} is an Antigravity session (${record.status}); it sees the message at its next hook step.${answer}`;
+  }
+  return `${record.handle} is an Antigravity session (${record.status}); idle Antigravity tabs are not externally woken, so it sees the message on its next turn.${answer}`;
+}
+
 /**
  * GH#40449: a remote-hosted sender (t18898) sends with a chat origin, and
  * delivery never wakes an idle session for it (isWakeEligible). Name the
@@ -34,15 +43,17 @@ function idleNote(type, record, sender) {
   return `${state} the question wakes it (at most ${store.LIMITS.wakesPerHour} wakes per hour). Its reply arrives in this session.`;
 }
 
-/** Classify a recipient for delivery notes: offline, worker, active, or idle. */
+/** Classify a recipient for delivery notes: offline, worker, antigravity, active, or idle. */
 function recipientKind(record) {
   if (!record) return "offline";
   if (store.isWorker(record)) return "worker";
+  if (store.isAntigravity(record)) return "antigravity";
   return ACTIVE_STATUSES.has(record.status) ? "active" : "idle";
 }
 
-/** GH#40449: a remote-hosted sender's ask to an idle local session cannot wake it, so a reply wait cannot help. */
+/** GH#40449/t19630: return true when an ask to an idle session cannot wake it, so waiting cannot help. */
 export function remoteAskToIdle(record, sender) {
+  if (store.isAntigravity(record)) return !ACTIVE_STATUSES.has(record.status);
   if (recipientKind(record) !== "idle" || record.interface) return false;
   return Boolean(remoteSenderApp(sender));
 }
@@ -51,6 +62,7 @@ export function deliveryNote(type, record, sender) {
   const kind = recipientKind(record);
   if (kind === "offline") return OFFLINE_NOTE;
   if (kind === "worker") return workerNote(type, record);
+  if (kind === "antigravity") return antigravityNote(type, record);
   if (kind === "active") return `${record.handle} is ${record.status}; it sees the message at its next tool result.`;
   return idleNote(type, record, sender);
 }

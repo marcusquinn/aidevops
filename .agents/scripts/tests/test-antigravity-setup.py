@@ -95,9 +95,15 @@ class AntigravitySetupTests(unittest.TestCase):
 
             hooks_data = json.loads(first_hooks)
             session_cmd = hooks_data["aidevops-lifecycle"]["SessionStart"][0]["command"]
+            pre_inv_cmd = hooks_data["aidevops-lifecycle"]["PreInvocation"][0]["command"]
             pre_cmd = hooks_data["aidevops-lifecycle"]["PreToolUse"][0]["hooks"][0]["command"]
+            stop_cmd = hooks_data["aidevops-lifecycle"]["Stop"][0]["command"]
             self.assertTrue(session_cmd.startswith("exec python3 ") and "--event SessionStart" in session_cmd)
+            self.assertTrue(pre_inv_cmd.startswith("exec python3 ") and "--event PreInvocation" in pre_inv_cmd)
             self.assertTrue(pre_cmd.startswith("exec python3 ") and "--event PreToolUse" in pre_cmd)
+            self.assertTrue(stop_cmd.startswith("exec python3 ") and "--event Stop" in stop_cmd)
+            bridge_text = (plugin_dir / "rules/aidevops-antigravity.md").read_text(encoding="utf-8")
+            self.assertIn("aidevops sessions list", bridge_text)
 
             mcp_data = json.loads((plugin_dir / "mcp_config.json").read_text(encoding="utf-8"))
             self.assertTrue(all(server.get("disabled") is True for server in mcp_data["mcpServers"].values()))
@@ -296,6 +302,91 @@ class AntigravitySetupTests(unittest.TestCase):
                 )
                 self.assertEqual(val.returncode, 0, val.stdout + val.stderr)
                 self.assertEqual(json.loads(val.stdout).get("findings"), [], val.stdout)
+
+    def test_lifecycle_session_bus_presence_delivery_and_stop(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            bus_dir = root / "bus"
+            work_dir = root / "workspace"
+            work_dir.mkdir()
+            conv_id = "01928ae0-test-423b-8b3e-99df162d5cfa"
+            sid = f"agy_{conv_id}"
+
+            def queue_msg(msg_id: str, msg_type: str, text: str, origin: str = "opencode") -> None:
+                inbox = bus_dir / "inbox" / sid
+                inbox.mkdir(parents=True, exist_ok=True)
+                payload = {
+                    "v": 1,
+                    "id": msg_id,
+                    "type": msg_type,
+                    "from": {"session_id": "ses_peer01", "handle": "repo-peer", "repo": "o/r", "branch": "main", "origin": origin},
+                    "to": sid,
+                    "to_handle": "",
+                    "re": "",
+                    "text": text,
+                    "hops": 0,
+                    "created_ms": 1700000000001,
+                }
+                (inbox / f"1700000000001-{msg_id}.json").write_text(json.dumps(payload) + "\n", encoding="utf-8")
+
+            with patch.dict(os.environ, {"AIDEVOPS_SESSION_BUS_DIR": str(bus_dir)}):
+                start_out = lifecycle.handle({
+                    "hookEventName": "SessionStart",
+                    "conversationId": conv_id,
+                    "cwd": str(work_dir),
+                })
+                start_msg = start_out["injectSteps"][0]["systemMessage"]["systemMessage"]
+                self.assertIn(sid, start_msg)
+                self.assertIn("aidevops sessions", start_msg)
+                presence = json.loads((bus_dir / "presence" / f"{sid}.json").read_text(encoding="utf-8"))
+                self.assertEqual(presence["kind"], "antigravity")
+                self.assertTrue(presence["messageable"])
+                self.assertEqual(presence["status"], "busy")
+
+                self.assertEqual(lifecycle.handle({"hookEventName": "PreInvocation", "conversationId": conv_id, "cwd": str(work_dir)}), {})
+                queue_msg("msg_pre1", "ask", "Need status on PR?")
+                pre_out = lifecycle.handle({"hookEventName": "PreInvocation", "conversationId": conv_id, "cwd": str(work_dir)})
+                injected = pre_out["injectSteps"][0]["systemMessage"]["systemMessage"]
+                self.assertIn("[aidevops session-bus] Question msg_pre1", injected)
+                self.assertIn("aidevops sessions reply msg_pre1", injected)
+                self.assertIn("> Need status on PR?", injected)
+                self.assertTrue((bus_dir / "inbox" / sid / "delivered" / "1700000000001-msg_pre1.json").is_file())
+
+                queue_msg("msg_stop1", "ask", "Quick follow-up?")
+                stop_cont = lifecycle.handle({
+                    "hookEventName": "Stop",
+                    "conversationId": conv_id,
+                    "cwd": str(work_dir),
+                    "terminationReason": "NO_TOOL_CALL",
+                    "continuationActive": False,
+                })
+                self.assertEqual(stop_cont["decision"], "continue")
+                self.assertIn("Quick follow-up?", stop_cont["reason"])
+
+                queue_msg("msg_chat1", "ask", "External chat ask", origin="chat:matrix:!room")
+                subs = bus_dir / "subs" / sid
+                subs.mkdir(parents=True, exist_ok=True)
+                (subs / "ses_watch1.json").write_text(
+                    json.dumps({"v": 1, "subscriber": "ses_watch1", "handle": "watcher", "created_ms": 1700000000000}),
+                    encoding="utf-8",
+                )
+                stop_done = lifecycle.handle({
+                    "hookEventName": "Stop",
+                    "conversationId": conv_id,
+                    "cwd": str(work_dir),
+                    "terminationReason": "NO_TOOL_CALL",
+                    "continuationActive": False,
+                })
+                self.assertEqual(stop_done["decision"], "stop")
+                idle_presence = json.loads((bus_dir / "presence" / f"{sid}.json").read_text(encoding="utf-8"))
+                self.assertEqual(idle_presence["status"], "idle")
+                notices = list((bus_dir / "inbox" / "ses_watch1").glob("*.json"))
+                self.assertEqual(len(notices), 1)
+                self.assertEqual(json.loads(notices[0].read_text(encoding="utf-8"))["type"], "idle-notice")
+
+            with patch.dict(os.environ, {"AIDEVOPS_SESSION_BUS_DIR": str(bus_dir), "AIDEVOPS_SESSION_BUS_DISABLE": "1"}):
+                lifecycle.handle({"hookEventName": "SessionStart", "conversationId": "disabled-conv", "cwd": str(work_dir)})
+                self.assertFalse((bus_dir / "presence" / "agy_disabled-conv.json").exists())
 
 
 if __name__ == "__main__":

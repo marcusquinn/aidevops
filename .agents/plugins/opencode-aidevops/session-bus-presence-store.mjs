@@ -89,8 +89,8 @@ function handleBase(repo, worktree) {
 
 export function deriveHandle({ repo, worktree, issue, pr, session_id: sessionID, kind }) {
   const base = handleBase(repo, worktree);
-  // t18905: a worker and an interactive session on one issue keep distinct handles.
-  const role = kind === "headless" ? "-worker" : "";
+  // t18905/t19630: workers and Antigravity sessions keep distinct issue/PR handles from OpenCode interactive sessions.
+  const role = kind === "headless" ? "-worker" : kind === "antigravity" ? "-agy" : "";
   if (issue) return `${base}-${issue}${role}`;
   if (pr) return `${base}-pr${pr}${role}`;
   return `${base}-${String(sessionID || "").slice(-6).toLowerCase()}`;
@@ -150,4 +150,9 @@ export function isMessageable(record) {
 /** t18905: a messageable pulse worker; it reads messages at tool results but is never woken. */
 export function isWorker(record) {
   return isMessageable(record) && record.kind === "headless";
+}
+
+/** t19630: an Antigravity session bridged via lifecycle hooks; not externally woken when idle. */
+export function isAntigravity(record) {
+  return isMessageable(record) && record.kind === "antigravity";
 }
