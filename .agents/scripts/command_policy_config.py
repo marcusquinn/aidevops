@@ -39,21 +39,26 @@ def _default_policy_path() -> Path:
     return Path(__file__).resolve().parent.parent / "configs" / "command-policy.json"
 
 
-def _decision(decision: str, rule_id: str, reason: str) -> dict[str, Any]:
-    return {
+def _decision(
+    decision: str, rule_id: str, reason: str, hint: str = ""
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
         "schema_version": 2,
         "decision": decision,
         "rule_id": rule_id,
         "reason": reason,
     }
+    if hint:
+        payload["hint"] = hint
+    return payload
 
 
 def _policy_error(reason: str) -> dict[str, Any]:
     return _decision("forbid", "policy.invalid", reason)
 
 
-def _parse_error(reason: str) -> dict[str, Any]:
-    return _decision("forbid", "command.parse-error", reason)
+def _parse_error(reason: str, hint: str = "") -> dict[str, Any]:
+    return _decision("forbid", "command.parse-error", reason, hint)
 
 
 def _load_policy(path: Path) -> dict[str, Any]:

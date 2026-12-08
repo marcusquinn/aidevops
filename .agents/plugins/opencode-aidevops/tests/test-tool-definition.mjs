@@ -7,10 +7,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { adaptToolDefinition, LEGACY_PARENT_GUIDANCE, BOUNDED_PARENT_GUIDANCE, BUILTIN_DESCRIPTION_TRIMS } from "../tool-definition.mjs";
+import {
+  adaptToolDefinition,
+  BASH_COMMAND_POLICY_NOTE,
+  LEGACY_PARENT_GUIDANCE,
+  BOUNDED_PARENT_GUIDANCE,
+  BUILTIN_DESCRIPTION_TRIMS,
+} from "../tool-definition.mjs";
+
+const expectedBash = (description) => `${description.trimEnd()}\n\n${BASH_COMMAND_POLICY_NOTE}`;
 
 test("each captured example trim is exact, tool-specific, schema-preserving and idempotent", async () => {
   for (const [toolID, trims] of Object.entries(BUILTIN_DESCRIPTION_TRIMS)) {
+    const expectedFor = (text) => (toolID === "bash" ? expectedBash(text) : text);
     for (const { original, replacement } of trims) {
       const prefix = "Safety, permissions and Git rules stay here.\n";
       const suffix = "\nRemaining rules and parameter semantics stay here.";
@@ -18,17 +27,17 @@ test("each captured example trim is exact, tool-specific, schema-preserving and 
       const before = structuredClone(parameters);
       const output = { description: prefix + original + suffix, parameters };
       await adaptToolDefinition({ toolID }, output);
-      assert.equal(output.description, prefix + replacement + suffix);
+      assert.equal(output.description, expectedFor(prefix + replacement + suffix));
       assert.equal(output.parameters, parameters);
       assert.deepEqual(output.parameters, before);
       await adaptToolDefinition({ toolID }, output);
-      assert.equal(output.description, prefix + replacement + suffix);
+      assert.equal(output.description, expectedFor(prefix + replacement + suffix));
 
       const repeated = { description: prefix + original + original + suffix };
       await adaptToolDefinition({ toolID }, repeated);
-      assert.equal(repeated.description, prefix + replacement + replacement + suffix);
+      assert.equal(repeated.description, expectedFor(prefix + replacement + replacement + suffix));
       await adaptToolDefinition({ toolID }, repeated);
-      assert.equal(repeated.description, prefix + replacement + replacement + suffix);
+      assert.equal(repeated.description, expectedFor(prefix + replacement + replacement + suffix));
 
       const otherTool = { description: prefix + original + suffix };
       await adaptToolDefinition({ toolID: "read" }, otherTool);
@@ -38,20 +47,21 @@ test("each captured example trim is exact, tool-specific, schema-preserving and 
       const revised = { description: prefix + original.replace(" ", "\t") + suffix };
       const revisedBefore = revised.description;
       await adaptToolDefinition({ toolID }, revised);
-      assert.equal(revised.description, revisedBefore);
+      assert.equal(revised.description, expectedFor(revisedBefore));
     }
   }
 });
 
 test("combined trims preserve surrounding rules and unknown inputs fall through", async () => {
   for (const [toolID, trims] of Object.entries(BUILTIN_DESCRIPTION_TRIMS)) {
+    const expectedFor = (text) => (toolID === "bash" && typeof text === "string" ? expectedBash(text) : text);
     const output = { description: trims.map(({ original }) => original).join("\nKEEP RULE\n") };
     await adaptToolDefinition({ toolID }, output);
-    assert.equal(output.description, trims.map(({ replacement }) => replacement).join("\nKEEP RULE\n"));
+    assert.equal(output.description, expectedFor(trims.map(({ replacement }) => replacement).join("\nKEEP RULE\n")));
     for (const description of ["Unrecognised upstream description", undefined, null]) {
       const unknown = { description };
       await adaptToolDefinition({ toolID }, unknown);
-      assert.equal(unknown.description, description);
+      assert.equal(unknown.description, expectedFor(description));
     }
   }
   const prototypeKey = { description: "unchanged" };
@@ -64,20 +74,25 @@ test("only the known Bash directory paragraph changes, preserving parameters and
   const parameters = { command: { type: "string" } };
   const output = { description: `Preamble\n${LEGACY_PARENT_GUIDANCE}${suffix}`, parameters };
   await adaptToolDefinition({ toolID: "bash" }, output);
-  assert.equal(output.description, `Preamble\n${BOUNDED_PARENT_GUIDANCE}${suffix}`);
+  assert.equal(output.description, expectedBash(`Preamble\n${BOUNDED_PARENT_GUIDANCE}${suffix}`));
   assert.equal(output.parameters, parameters);
   await adaptToolDefinition({ toolID: "bash" }, output);
-  assert.equal(output.description, `Preamble\n${BOUNDED_PARENT_GUIDANCE}${suffix}`);
+  assert.equal(output.description, expectedBash(`Preamble\n${BOUNDED_PARENT_GUIDANCE}${suffix}`));
   assert.match(output.description, /child names are materially needed/);
   assert.match(output.description, /pre-edit Git checks/);
+  assert.match(output.description, /Shared command policy:/);
 });
 
-test("other tools and unknown upstream descriptions remain untouched", async () => {
-  for (const [toolID, description] of [["read", LEGACY_PARENT_GUIDANCE], ["bash", "New upstream guidance"]]) {
-    const output = { description };
-    await adaptToolDefinition({ toolID }, output);
-    assert.equal(output.description, description);
-  }
+test("other tools remain untouched while bash appends the command-policy note idempotently", async () => {
+  const readOutput = { description: LEGACY_PARENT_GUIDANCE };
+  await adaptToolDefinition({ toolID: "read" }, readOutput);
+  assert.equal(readOutput.description, LEGACY_PARENT_GUIDANCE);
+
+  const bashOutput = { description: "New upstream guidance" };
+  await adaptToolDefinition({ toolID: "bash" }, bashOutput);
+  await adaptToolDefinition({ toolID: "bash" }, bashOutput);
+  assert.equal(bashOutput.description, expectedBash("New upstream guidance"));
+  assert.equal(bashOutput.description.split(BASH_COMMAND_POLICY_NOTE).length - 1, 1);
 });
 
 test("apply_patch exposes an optional workdir without replacing an upstream definition", async () => {

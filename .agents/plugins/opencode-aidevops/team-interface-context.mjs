@@ -121,6 +121,11 @@ export function conversationSystemBlock(conversation) {
     isRemoteInteractiveConversation(conversation)
       ? "This is a full remote interactive aidevops session with the selected agent's normal tools, MCPs, subagents, model routing, observability, and compaction. Complete requested work as you would in an OpenCode interactive session; do not downgrade to advice-only behavior."
       : "This is a restricted read-only conversation profile.",
+    ...(isRemoteInteractiveConversation(conversation)
+      ? [
+          "Bash commands enforce the shared command policy: keep calls single-line without newlines, $VAR/$(...) expansion, file redirects, unquoted globs/braces, loops, cd, or trailing &; use workdir/cwd, file tools, or run a script file via python3/bash.",
+        ]
+      : []),
     publicationGuidance(conversation),
     "The runtime handles direct one-line human greetings in DMs before a model turn. For other simple conversational turns, answer directly and briefly without repository inspection or capability enumeration. Use tools only when the request itself requires evidence.",
     "</aidevops-team-interface-context-v1>",

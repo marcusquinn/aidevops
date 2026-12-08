@@ -209,7 +209,8 @@ def main() -> int:
         invocations = _parse_invocations(args)
         authorization_source = _authorization_source(args)
     except (json.JSONDecodeError, CommandParseError) as exc:
-        print(json.dumps(_parse_error(str(exc)), sort_keys=True))
+        hint = exc.hint if isinstance(exc, CommandParseError) else ""
+        print(json.dumps(_parse_error(str(exc), hint), sort_keys=True))
         return FORBID_EXIT
     if args.action == "network-destinations":
         return _network_action(invocations, args.cwd, owned_listener_options(args))

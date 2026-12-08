@@ -15,9 +15,9 @@ import {
 const RUNTIME_PROCESS_IDENTITY = processStartIdentity(process.pid);
 
 export function commandPolicyError(result) {
-  return new Error(
-    `BLOCKED by shared command policy (${result.decision || "forbid"}, ${result.rule_id || "policy.invalid-response"}): ${result.reason || "invalid policy response"}`,
-  );
+  const line1 = `BLOCKED by shared command policy (${result.decision || "forbid"}, ${result.rule_id || "policy.invalid-response"}): ${result.reason || "invalid policy response"}`;
+  const hint = typeof result?.hint === "string" ? result.hint.trim() : "";
+  return new Error(hint ? `${line1}\nRewrite: ${hint}` : line1);
 }
 
 export function executeCommandPolicy(helperArgs) {

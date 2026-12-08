@@ -81,7 +81,10 @@ def _validate_command_text(command: str) -> None:
     if not command.strip():
         raise CommandParseError("command is empty")
     if "\n" in command or "\r" in command:
-        raise CommandParseError("multiline shell commands are unsupported")
+        raise CommandParseError(
+            "multiline shell commands are unsupported",
+            "join independent commands on one line with '&&' or ';', or write a script with the Write tool and run 'python3 <script>' or 'bash <script>'.",
+        )
 
 
 def _shell_quote_state(
@@ -103,7 +106,10 @@ def _validate_shell_character(
 ) -> None:
     if double:
         if char in {"`", "$"}:
-            raise CommandParseError("dynamic shell expansion is unsupported")
+            raise CommandParseError(
+                "dynamic shell expansion is unsupported",
+                "replace $VAR/$(...) with literal values, pass single-quoted literals for jq/awk/python, or write a script with the Write tool and run 'python3 <script>' or 'bash <script>'.",
+            )
         return
     _validate_unquoted_character(command, index, char, next_char)
 
@@ -115,22 +121,42 @@ def _validate_unquoted_character(
         "unquoted braces are unsupported (brace expansion or grouping); "
         "quote literal braces such as '@{u}' or 'repos/{owner}/{repo}'"
     )
-    invalid = {
-        "`": "dynamic shell expansion is unsupported",
-        "$": "dynamic shell expansion is unsupported",
-        "<": "shell redirection is unsupported",
-        ">": "shell redirection is unsupported",
-        "(": "shell grouping and subshell syntax are unsupported",
-        ")": "shell grouping and subshell syntax are unsupported",
-        "{": brace_reason,
-        "}": brace_reason,
-        "*": "unquoted shell glob syntax is unsupported",
-        "[": "unquoted shell glob syntax is unsupported",
+    expansion_hint = (
+        "replace $VAR/$(...) with literal values, single-quote literal '$' tokens, "
+        "or write a script with the Write tool and run 'python3 <script>' or 'bash <script>'."
+    )
+    redirect_hint = (
+        "use Read/Write/Edit tools for file I/O, pass a path flag (e.g. '--output <file>' "
+        "or '--body-file <file>'), or use only '2>&1' / '>/dev/null'."
+    )
+    grouping_hint = (
+        "run commands sequentially on one line with '&&' or ';' using the tool's workdir/cwd "
+        "instead of '(...)', or run a script file."
+    )
+    glob_hint = (
+        "quote literal patterns (e.g. 'git ls-files \"*.py\"' or 'rg --files -g \"*.md\"'), "
+        "or pass explicit file paths."
+    )
+    invalid: dict[str, tuple[str, str]] = {
+        "`": ("dynamic shell expansion is unsupported", expansion_hint),
+        "$": ("dynamic shell expansion is unsupported", expansion_hint),
+        "<": ("shell redirection is unsupported", redirect_hint),
+        ">": ("shell redirection is unsupported", redirect_hint),
+        "(": ("shell grouping and subshell syntax are unsupported", grouping_hint),
+        ")": ("shell grouping and subshell syntax are unsupported", grouping_hint),
+        "{": (brace_reason, ""),
+        "}": (brace_reason, ""),
+        "*": ("unquoted shell glob syntax is unsupported", glob_hint),
+        "[": ("unquoted shell glob syntax is unsupported", glob_hint),
     }
     if char in invalid:
-        raise CommandParseError(invalid[char])
+        reason, hint = invalid[char]
+        raise CommandParseError(reason, hint)
     if char == "&" and next_char != "&" and (index == 0 or command[index - 1] != "&"):
-        raise CommandParseError("background shell execution is unsupported")
+        raise CommandParseError(
+            "background shell execution is unsupported",
+            "run the command in the foreground, or use the runtime's bounded/background operation tool instead of trailing '&'.",
+        )
 
 
 def _expand_argv(argv: list[str]) -> list[list[str]]:

@@ -202,6 +202,7 @@ def _check_command_policy(command: str) -> "dict | None":
     decision = "forbid"
     rule_id = "policy.helper-unavailable"
     reason = "required command safety policy helper is unavailable"
+    hint = ""
     if helper:
         helper_args = [
             "check-command",
@@ -245,16 +246,21 @@ def _check_command_policy(command: str) -> "dict | None":
             reason = payload.get(
                 "reason", "command safety policy returned an invalid response"
             )
+            raw_hint = payload.get("hint", "")
+            hint = raw_hint.strip() if isinstance(raw_hint, str) else ""
             if returncode == 0 and decision == "allow":
                 return None
+    detail = (
+        f"BLOCKED by shared command policy ({decision}, {rule_id})\n\n"
+        f"Reason: {reason}"
+    )
+    if hint:
+        detail = f"{detail}\nRewrite: {hint}"
     return {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
-            "permissionDecisionReason": (
-                f"BLOCKED by shared command policy ({decision}, {rule_id})\n\n"
-                f"Reason: {reason}"
-            ),
+            "permissionDecisionReason": detail,
         }
     }
 

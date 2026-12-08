@@ -40,7 +40,7 @@ class CanonicalWritePolicyTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp_dir.cleanup)
-        self.root = Path(self.temp_dir.name)
+        self.root = Path(self.temp_dir.name).resolve()
         env_patch = mock.patch.dict(
             "os.environ",
             {"AIDEVOPS_LIFECYCLE_STATE_DIR": str(self.root / "lifecycle-state")},
@@ -411,6 +411,25 @@ class CanonicalWritePolicyTests(unittest.TestCase):
         identity_index = arguments.index("--runtime-process-identity")
         self.assertEqual(arguments[pid_index + 1], "4242")
         self.assertEqual(arguments[identity_index + 1], "runtime-generation-a")
+
+    def test_claude_adapter_appends_rewrite_hint_when_present(self):
+        with mock.patch.object(
+            git_safety_guard.os, "getcwd", return_value=str(self.linked)
+        ):
+            denial = git_safety_guard._check_command_policy("printf one\nprintf two")
+        self.assertIsNotNone(denial)
+        reason = denial["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("Reason: multiline shell commands are unsupported", reason)
+        self.assertIn("\nRewrite: ", reason)
+        self.assertIn("python3 <script>", reason)
+
+        with mock.patch.object(
+            git_safety_guard.os, "getcwd", return_value=str(self.linked)
+        ):
+            brace_denial = git_safety_guard._check_command_policy("git log @{u}")
+        self.assertIsNotNone(brace_denial)
+        brace_reason = brace_denial["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertNotIn("\nRewrite: ", brace_reason)
 
     def test_apply_patch_targets_are_classified_individually(self):
         linked_patch = """*** Begin Patch

@@ -72,7 +72,9 @@ def _evaluate_static(
                 _matches(rule["matcher"], argv, cwd)
                 and DECISION_RANK[rule["decision"]] > DECISION_RANK[best["decision"]]
             ):
-                best = _decision(rule["decision"], rule["id"], rule["reason"])
+                best = _decision(
+                    rule["decision"], rule["id"], rule["reason"], str(rule.get("hint", ""))
+                )
     return best
 
 
