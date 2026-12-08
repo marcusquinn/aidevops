@@ -205,9 +205,10 @@ define_helpers_under_test() {
 		return 0
 	}
 
-	# GH#38291 helpers and their registry/timeout dependencies.
+	# Stale detection and owner notice helpers with registry/timeout dependencies.
 	local fn fn_src
-	for fn in _interactive_pr_session_bus _interactive_pr_idle_session_evidence _interactive_pr_session_gates _interactive_pr_notify_idle_owner; do
+	for fn in _interactive_pr_check_activity_age _interactive_pr_session_bus _interactive_pr_idle_session_evidence \
+		_interactive_pr_session_gates _interactive_pr_notify_idle_owner; do
 		fn_src=$(awk -v name="$fn" '$0 ~ "^" name "\\(\\) \\{" { on = 1 } on { print } on && /^\}$/ { on = 0 }' "$CONFLICT_SCRIPT")
 		if [[ -z "$fn_src" ]]; then
 			printf 'ERROR: could not extract %s from %s\n' "$fn" "$CONFLICT_SCRIPT" >&2

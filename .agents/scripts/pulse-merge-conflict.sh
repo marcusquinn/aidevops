@@ -373,6 +373,61 @@ _interactive_pr_session_gates() {
 }
 
 #######################################
+# Gate 4: resolve PR activity, checking updatedAt before the head commit
+# lookup. Fresh automated metadata can mask an idle branch.
+# Args: repo, PR metadata, optional precomputed updatedAt, head SHA and
+#       commit timestamp, full age threshold, minimum age to consider
+# Sets caller-local pr_age_secs and activity_source on success. Run in the
+# caller's shell so _INTERACTIVE_PR_STALE_REFUSAL survives an age refusal.
+#######################################
+_interactive_pr_check_activity_age() {
+	local repo_slug="$1" pr_meta="$2"
+	local updated_at="$3" precomputed_head_ref_oid="$4" precomputed_head_commit_at="$5"
+	local threshold_secs="$6" age_floor_secs="$7"
+	local activity_at="" now_epoch=0 updated_epoch=0 head_ref_oid=""
+	if [[ -z "$updated_at" ]]; then
+		updated_at=$(printf '%s' "$pr_meta" | jq -r '.updatedAt // empty')
+	fi
+	_INTERACTIVE_PR_STALE_REFUSAL="updated-at-missing"
+	[[ -z "$updated_at" ]] && return 1
+	now_epoch=$(date +%s)
+	# Portable epoch parse — GNU date first (Linux CI), BSD date fallback (macOS)
+	_INTERACTIVE_PR_STALE_REFUSAL="updated-at-invalid"
+	updated_epoch=$(date -d "$updated_at" +%s 2>/dev/null) || \
+		updated_epoch=$(date -j -f "%Y-%m-%dT%H:%M:%SZ" "$updated_at" +%s 2>/dev/null) || \
+		return 1
+	if [[ $(( now_epoch - updated_epoch )) -ge "$threshold_secs" ]]; then
+		activity_at="$updated_at"
+		activity_source="updatedAt"
+	else
+		head_ref_oid="$precomputed_head_ref_oid"
+		if [[ -z "$head_ref_oid" ]]; then
+			head_ref_oid=$(printf '%s' "$pr_meta" | jq -r '.headRefOid // empty')
+		fi
+	fi
+	if [[ -n "$head_ref_oid" ]]; then
+		activity_at="$precomputed_head_commit_at"
+		if [[ -z "$activity_at" ]]; then
+			activity_at=$(gh_commit_by_sha_cached "$repo_slug" "$head_ref_oid" 2>/dev/null | \
+				jq -r '.commit.committer.date // .commit.author.date // empty') || activity_at=""
+		fi
+		activity_source="head_commit"
+	fi
+	_INTERACTIVE_PR_STALE_REFUSAL="head-activity-unavailable"
+	[[ -z "$activity_at" ]] && return 1
+	if [[ "$activity_at" != "$updated_at" ]]; then
+		_INTERACTIVE_PR_STALE_REFUSAL="head-activity-invalid"
+		updated_epoch=$(date -d "$activity_at" +%s 2>/dev/null) || \
+			updated_epoch=$(date -j -f "%Y-%m-%dT%H:%M:%SZ" "$activity_at" +%s 2>/dev/null) || \
+			return 1
+	fi
+	pr_age_secs=$(( now_epoch - updated_epoch ))
+	_INTERACTIVE_PR_STALE_REFUSAL="pr-not-idle"
+	[[ "$pr_age_secs" -lt "$age_floor_secs" ]] && return 1
+	return 0
+}
+
+#######################################
 # t2189: Detect whether an origin:interactive PR is idle enough to hand
 # over to the worker pipeline.
 #
@@ -455,7 +510,6 @@ _interactive_pr_is_stale() {
 
 	# Gate 4: age threshold (check updatedAt before commit lookup — cheapest filter)
 	local threshold_secs="${AIDEVOPS_IDLE_INTERACTIVE_HANDOVER_SECONDS:-${IDLE_INTERACTIVE_HANDOVER_SECONDS:-43200}}"  # default 12h
-	local activity_at="" activity_source="updatedAt" now_epoch=0 updated_epoch=0 pr_age_secs=0
 	# t2383 Fix 2: validate threshold is a positive integer before arithmetic.
 	# A non-numeric value (e.g. "4h", empty, negative) triggers bash
 	# "value too great for base" and silently breaks stale detection.
@@ -469,56 +523,9 @@ _interactive_pr_is_stale() {
 	local session_threshold_secs="${AIDEVOPS_IDLE_SESSION_HANDOVER_SECONDS:-14400}" age_floor_secs="$threshold_secs"
 	[[ "$session_threshold_secs" =~ ^[0-9]+$ ]] || session_threshold_secs=0
 	[[ "$session_threshold_secs" -gt 0 && "$session_threshold_secs" -lt "$threshold_secs" ]] && age_floor_secs="$session_threshold_secs"
-	local updated_at=""
-	updated_at="$precomputed_updated_at"
-	if [[ -z "$updated_at" ]]; then
-		updated_at=$(printf '%s' "$pr_meta" | jq -r '.updatedAt // empty')
-	fi
-	_INTERACTIVE_PR_STALE_REFUSAL="updated-at-missing"
-	[[ -z "$updated_at" ]] && return 1
-	now_epoch=$(date +%s)
-	# Portable epoch parse — GNU date first (Linux CI), BSD date fallback (macOS)
-	_INTERACTIVE_PR_STALE_REFUSAL="updated-at-invalid"
-	updated_epoch=$(date -d "$updated_at" +%s 2>/dev/null) || \
-		updated_epoch=$(date -j -f "%Y-%m-%dT%H:%M:%SZ" "$updated_at" +%s 2>/dev/null) || \
-		return 1
-	pr_age_secs=$(( now_epoch - updated_epoch ))
-	if [[ "$pr_age_secs" -ge "$threshold_secs" ]]; then
-		activity_at="$updated_at"
-		activity_source="updatedAt"
-	else
-		pr_age_secs=0
-	fi
-
-	local head_ref_oid=""
-	if [[ -z "$activity_at" ]]; then
-		head_ref_oid="$precomputed_head_ref_oid"
-		if [[ -z "$head_ref_oid" ]]; then
-			head_ref_oid=$(printf '%s' "$pr_meta" | jq -r '.headRefOid // empty')
-		fi
-	fi
-	if [[ -n "$head_ref_oid" ]]; then
-		if [[ -z "$activity_at" && -n "$precomputed_head_commit_at" ]]; then
-			activity_at="$precomputed_head_commit_at"
-			activity_source="head_commit"
-		fi
-		if [[ -z "$activity_at" ]]; then
-			activity_at=$(gh_commit_by_sha_cached "$repo_slug" "$head_ref_oid" 2>/dev/null | \
-				jq -r '.commit.committer.date // .commit.author.date // empty') || activity_at=""
-			[[ -n "$activity_at" ]] && activity_source="head_commit"
-		fi
-	fi
-	_INTERACTIVE_PR_STALE_REFUSAL="head-activity-unavailable"
-	[[ -z "$activity_at" ]] && return 1
-	if [[ "$activity_at" != "$updated_at" ]]; then
-		_INTERACTIVE_PR_STALE_REFUSAL="head-activity-invalid"
-		updated_epoch=$(date -d "$activity_at" +%s 2>/dev/null) || \
-			updated_epoch=$(date -j -f "%Y-%m-%dT%H:%M:%SZ" "$activity_at" +%s 2>/dev/null) || \
-			return 1
-	fi
-	pr_age_secs=$(( now_epoch - updated_epoch ))
-	_INTERACTIVE_PR_STALE_REFUSAL="pr-not-idle"
-	[[ "$pr_age_secs" -lt "$age_floor_secs" ]] && return 1
+	local pr_age_secs=0 activity_source=""
+	_interactive_pr_check_activity_age "$repo_slug" "$pr_meta" "$precomputed_updated_at" \
+		"$precomputed_head_ref_oid" "$precomputed_head_commit_at" "$threshold_secs" "$age_floor_secs" || return 1
 
 	# Gate 2 + 5: resolve linked issue, verify open, check status labels
 	local linked_issue
