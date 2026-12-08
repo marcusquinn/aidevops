@@ -8,6 +8,9 @@
 
 set -uo pipefail
 
+# Isolate non-reserve unit tests from host REST-core quota cache (GH#42064).
+export AIDEVOPS_IGNORE_WORKER_RESERVE=1
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 WRAPPER_SCRIPT="${SCRIPT_DIR}/../stats-wrapper.sh"
 

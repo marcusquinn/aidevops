@@ -42,6 +42,7 @@ if [[ -z "${SCRIPT_DIR:-}" ]]; then
 	SCRIPT_DIR="$(cd "$_lib_path" && pwd)"
 	unset _lib_path
 fi
+_STATS_QUALITY_SWEEP_SCRIPT_DIR="$SCRIPT_DIR"
 
 # --- Source sub-libraries ---
 
@@ -169,6 +170,38 @@ _quality_sweep_eligible_entries() {
 }
 
 #######################################
+# Gate daily quality sweep API scans on the shared REST-core worker reserve.
+# Sources the circuit breaker and budget policy inside a subshell so their
+# `set -euo pipefail`, `SCRIPT_DIR`, and `LOGFILE` defaults never leak into
+# callers (`stats-wrapper.sh` or test harnesses).
+# Returns: 0 when sweep may proceed, 1 when deferred at worker reserve
+#######################################
+_quality_sweep_worker_reserve_allows() {
+	[[ "${AIDEVOPS_IGNORE_WORKER_RESERVE:-0}" == "1" ]] && return 0
+	local helper_dir="${_STATS_QUALITY_SWEEP_SCRIPT_DIR:-${SCRIPT_DIR:-}}"
+	(
+		if ! declare -F pulse_rest_core_priority_snapshot >/dev/null 2>&1 && [[ -f "${helper_dir}/pulse-rate-limit-circuit-breaker.sh" ]]; then
+			# shellcheck source=./pulse-rate-limit-circuit-breaker.sh
+			# shellcheck disable=SC1091  # sibling helper resolved at runtime
+			source "${helper_dir}/pulse-rate-limit-circuit-breaker.sh" || true
+		fi
+		if ! declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1 && [[ -f "${helper_dir}/shared-gh-budget-policy.sh" ]]; then
+			# shellcheck source=./shared-gh-budget-policy.sh
+			# shellcheck disable=SC1091  # sibling helper resolved at runtime
+			source "${helper_dir}/shared-gh-budget-policy.sh" || true
+		fi
+		if declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1; then
+			gh_budget_worker_reserve_allows || exit 1
+		fi
+		exit 0
+	) || {
+		echo "[stats] Quality sweep deferred: REST-core worker reserve active; cursor unchanged" >>"${LOGFILE:-/dev/null}"
+		return 1
+	}
+	return 0
+}
+
+#######################################
 # Daily Code Quality Sweep
 #
 # Runs once per 24h (guarded by timestamp file). For each pulse-enabled
@@ -245,6 +278,7 @@ run_daily_quality_sweep() {
 	fi
 
 	command -v gh &>/dev/null || return 0
+	_quality_sweep_worker_reserve_allows || return 0
 	_stats_run_bounded 15 "$sweep_deadline" gh auth status &>/dev/null || return 0
 
 	local repos_json="$REPOS_JSON"
