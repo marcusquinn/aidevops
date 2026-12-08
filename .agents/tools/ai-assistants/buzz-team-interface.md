@@ -162,11 +162,17 @@ working directory, or synchronize issue and pull-request state. For each request
    factual milestone callbacks (state, sanitized labels, canonical URLs only)
    back to that thread. Never auto-convert normal interactive requests.
 
-The current full interactive runtime binds one registered project root at
-installation. A Buzz community repository record does not change that binding.
-Multi-repository execution therefore needs a separately validated runtime/project
-binding or a future trusted project-to-local-repository router. Until then, do
-not switch repositories solely because a message references another Buzz repo.
+The full interactive runtime keeps each OpenCode process pinned to one validated
+project root (`AIDEVOPS_REMOTE_PROJECT_ROOT`). A Buzz community repository
+record remains read-only context and does not retarget a running process. For
+opt-in multi-repository execution in Buzz Desktop, mark eligible entries with
+`"buzz_cross_repo": true` (and optional `"buzz_channels"`) in
+`~/.config/aidevops/repos.json` (never `.aidevops.json`): the plugin resolves
+explicit `repo:<owner/repo>` / `repo:<name>` selectors or mapped channels
+deterministically before the turn and spawns a separate bounded per-repo ACP
+process (max 4 per agent with LRU eviction) pinned to that repository's own
+linked worktree. Non-opted-in repositories remain read-only, and ambiguous
+selectors fail closed with a clarifying question.
 
 ## Account and attribution rules
 

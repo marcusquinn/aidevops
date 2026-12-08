@@ -13,7 +13,7 @@
 export const inject = ["react", "settingsCards", "host", "agents"];
 
 // Bump only when plugin files change; Buzz revisions are content hashes.
-const PLUGIN_VERSION = "1.4.0";
+const PLUGIN_VERSION = "1.5.0";
 const TYPE_ID = "aidevops";
 /** An empty project folder means the aidevops repository registered on this
  * computer: the launcher resolves it from `repos.json`. Agents for a project
@@ -35,6 +35,10 @@ const IDLE_STOP_MS = 30 * 60_000;
 /** Recycle long-lived ACP processes between turns so runtime bundles roll over (GH#42087). */
 const MAX_ACP_LIFETIME_MS = 12 * 60 * 60_000;
 const RESTART_REQUIRED_CODE = -32001;
+/** Maximum concurrent per-repo ACP processes kept warm per Buzz agent (GH#42097). */
+const MAX_ACP_POOL_PER_AGENT = 4;
+const REPOS_CONFIG_PATH = "~/.config/aidevops/repos.json";
+const REPO_SELECTOR_RE = /(?:^|\s)repo:([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)?)(?=$|\s|[,.;:!?)\]])/g;
 /** The longest turn, also declared to Buzz as the agent type's `timeoutMs`.
  * The plugin enforces it itself (GH#40087): a stalled model request would
  * otherwise hold the agent's queue until a system process guard kills it. */
@@ -323,9 +327,10 @@ class Acp {
 
 // ---- Phase 1: aidevops agent runtime ----------------------------------------
 
-function newRuntime(key) {
+function newRuntime(key, agentKey = key) {
   return {
     key,
+    agentKey,
     launch: "",
     acp: undefined,
     server: undefined,
@@ -336,6 +341,7 @@ function newRuntime(key) {
     handle: undefined,
     queue: Promise.resolve(),
     idle: undefined,
+    lastUsedAt: 0,
   };
 }
 
@@ -354,6 +360,125 @@ function scheduleIdleStop(runtime) {
     void acp.stop();
   }, IDLE_STOP_MS);
   runtime.idle?.unref?.();
+}
+
+function deliveryMessageText(delivery) {
+  for (const candidate of [
+    delivery?.event?.content,
+    delivery?.message?.content,
+    delivery?.content,
+    delivery?.text,
+  ]) {
+    if (typeof candidate === "string" && candidate.trim()) return candidate;
+  }
+  return "";
+}
+
+function parseRepoSelectors(text) {
+  if (!text) return [];
+  const found = [];
+  const seen = new Set();
+  for (const match of text.matchAll(REPO_SELECTOR_RE)) {
+    const token = match[1];
+    const norm = token.toLowerCase();
+    if (!seen.has(norm)) {
+      seen.add(norm);
+      found.push(token);
+    }
+  }
+  return found;
+}
+
+function normalizeRepoEntries(rawText) {
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return [];
+  }
+  const entries = Array.isArray(parsed?.initialized_repos) ? parsed.initialized_repos : [];
+  return entries
+    .filter((entry) => entry && typeof entry === "object" && typeof entry.path === "string" && entry.path.trim())
+    .map((entry) => {
+      const repoPath = entry.path.trim();
+      const slug = typeof entry.slug === "string" ? entry.slug.trim() : "";
+      const channels = Array.isArray(entry.buzz_channels)
+        ? entry.buzz_channels.filter((ch) => typeof ch === "string" && ch.trim()).map((ch) => ch.trim())
+        : [];
+      return {
+        path: repoPath,
+        slug,
+        name: slug.includes("/") ? slug.split("/").pop() : basename(repoPath),
+        buzzCrossRepo: entry.buzz_cross_repo === true,
+        buzzChannels: channels,
+      };
+    });
+}
+
+function matchRepoBySelector(selector, repos) {
+  const lower = selector.toLowerCase();
+  const matches = selector.includes("/")
+    ? repos.filter((entry) => entry.slug && entry.slug.toLowerCase() === lower)
+    : repos.filter(
+        (entry) =>
+          (entry.name && entry.name.toLowerCase() === lower) ||
+          basename(entry.path).toLowerCase() === lower,
+      );
+  if (matches.length === 0) {
+    return {
+      status: "refused",
+      message: `No registered repository in \`~/.config/aidevops/repos.json\` matches \`repo:${selector}\`. Register the checkout and set \`"buzz_cross_repo": true\` to route turns there.`,
+    };
+  }
+  if (matches.length > 1) {
+    const choices = matches.map((entry) => `\`repo:${entry.slug || entry.path}\``).join(", ");
+    return {
+      status: "ambiguous",
+      message: `\`repo:${selector}\` matches multiple registered repositories (${choices}). Specify the exact \`repo:<owner/repo>\`.`,
+    };
+  }
+  const target = matches[0];
+  if (!target.buzzCrossRepo) {
+    return {
+      status: "refused",
+      message: `\`${target.slug || basename(target.path)}\` is read-only for cross-repo Buzz sessions (\`buzz_cross_repo\` is not enabled). Add \`"buzz_cross_repo": true\` to its entry in \`~/.config/aidevops/repos.json\`, or use a dedicated Buzz agent for that project.`,
+    };
+  }
+  return { status: "routed", project: target.path, slug: target.slug || target.name };
+}
+
+function matchRepoByChannel(channel, repos) {
+  if (!channel) return { status: "default" };
+  const matches = repos.filter(
+    (entry) => entry.buzzCrossRepo && entry.buzzChannels.includes(channel),
+  );
+  if (matches.length > 1) {
+    const choices = matches.map((entry) => `\`repo:${entry.slug || entry.path}\``).join(", ");
+    return {
+      status: "ambiguous",
+      message: `Channel \`${channel}\` is mapped to multiple cross-repo targets (${choices}). Specify \`repo:<owner/repo>\` explicitly or keep one repository per channel.`,
+    };
+  }
+  if (matches.length === 1) {
+    return { status: "routed", project: matches[0].path, slug: matches[0].slug || matches[0].name };
+  }
+  return { status: "default" };
+}
+
+function resolveCrossRepoTarget(delivery, conversation, repos) {
+  const selectors = parseRepoSelectors(deliveryMessageText(delivery));
+  if (selectors.length > 1) {
+    return {
+      status: "ambiguous",
+      message: `Multiple repository selectors found (${selectors.map((s) => `repo:${s}`).join(", ")}). Please specify one \`repo:<owner/repo>\` per message.`,
+    };
+  }
+  if (selectors.length === 1) return matchRepoBySelector(selectors[0], repos);
+  const channel =
+    (typeof conversation?.channel === "string" && conversation.channel.trim()) ||
+    (typeof delivery?.channel === "string" && delivery.channel.trim()) ||
+    "";
+  return matchRepoByChannel(channel, repos);
 }
 
 /** Keeps the text the agent writes until it calls a Buzz tool that answers. */
@@ -710,9 +835,41 @@ class Runner {
     }
   }
 
-  runtimeFor(key) {
-    if (!this.runtimes.has(key)) this.runtimes.set(key, newRuntime(key));
-    return this.runtimes.get(key);
+  runtimeFor(agentKey, project = "") {
+    const poolKey = `${agentKey}\0${project}`;
+    if (!this.runtimes.has(poolKey)) this.runtimes.set(poolKey, newRuntime(poolKey, agentKey));
+    return this.runtimes.get(poolKey);
+  }
+
+  async loadRegisteredRepos() {
+    if (!this.host.readFile) return [];
+    try {
+      const raw = await this.host.readFile(REPOS_CONFIG_PATH, { cwd: DEFAULT_PROJECT });
+      return normalizeRepoEntries(decodeText(raw));
+    } catch {
+      return [];
+    }
+  }
+
+  async evictExcessPooledAcp(runtime) {
+    const liveSiblings = [];
+    for (const candidate of this.runtimes.values()) {
+      if (candidate === runtime) continue;
+      if (candidate.agentKey !== runtime.agentKey) continue;
+      if (candidate.acp?.alive) liveSiblings.push(candidate);
+    }
+    if (liveSiblings.length < MAX_ACP_POOL_PER_AGENT) return;
+    const idleSiblings = liveSiblings
+      .filter((candidate) => !candidate.active)
+      .sort((a, b) => a.lastUsedAt - b.lastUsedAt);
+    const excess = liveSiblings.length - MAX_ACP_POOL_PER_AGENT + 1;
+    for (const victim of idleSiblings.slice(0, excess)) {
+      const oldAcp = victim.acp;
+      victim.acp = undefined;
+      clearTimeout(victim.idle);
+      forgetSessions(victim);
+      if (oldAcp) await oldAcp.stop();
+    }
   }
 
   /** Reads a file the agent's Buzz tools send or upload (attachments, a
@@ -771,9 +928,11 @@ class Runner {
 
   async ensureAcp(runtime, config) {
     const launch = JSON.stringify([config.member, config.project]);
+    runtime.lastUsedAt = Date.now();
     const expired = runtime.acp && Date.now() - runtime.acp.startedAt >= MAX_ACP_LIFETIME_MS;
     if (runtime.acp?.alive && runtime.launch === launch && !expired) return runtime.acp;
     await this.restartAcp(runtime);
+    await this.evictExcessPooledAcp(runtime);
     if (!this.host.spawn) throw new Error("aidevops agents run only in the desktop app");
     const acp = await Acp.start(
       this.host.spawn.bind(this.host),
@@ -987,16 +1146,28 @@ class Runner {
     }
     const agent = delivery.agent;
     this.rememberConversation(agent, conversation);
+    const repos = await this.loadRegisteredRepos();
+    const routed = resolveCrossRepoTarget(delivery, conversation, repos);
+    if (routed.status === "ambiguous" || routed.status === "refused") {
+      const replyWork = this.kit
+        .reply(agent, conversation, routed.message)
+        .then(() => ({ ok: true }))
+        .catch((error) => ({ ok: false, error: errorMessage(error) }));
+      delivery.workingUntil(replyWork);
+      return;
+    }
+    const targetProject = routed.status === "routed" ? routed.project : config.project;
     const job = {
       delivery,
       conversation,
-      config: { ...config, member: config.member || agent.name },
+      config: { ...config, member: config.member || agent.name, project: targetProject },
       control: { stopped: false, session: undefined },
     };
-    const runtime = this.runtimeFor(agent.key);
+    const runtime = this.runtimeFor(agent.key, targetProject);
     const problem = projectProblem(job.config.project);
     const work = runtime.queue.then(() => {
       if (problem) throw new Error(problem);
+      runtime.lastUsedAt = Date.now();
       return this.turn(runtime, job);
     });
     const done = work.catch((error) => this.fail(job, error));

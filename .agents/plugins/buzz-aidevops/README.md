@@ -150,6 +150,16 @@ How a turn runs:
   declined, because nobody at the computer can approve it from Buzz and a chat
   reply is never an approval. The agent then replies with what it was blocked
   from, so a turn never ends silently. (Buzz's bundled harnesses allow instead.)
+- **Opt-in cross-repo routing**: repositories stay read-only to other agents by
+  default. To let a Buzz agent route turns into another registered repository's
+  own isolated linked worktree, add `"buzz_cross_repo": true` (and optionally
+  `"buzz_channels": ["<channel-id>"]`) to that repository's entry in
+  `~/.config/aidevops/repos.json` (never in `.aidevops.json`). Address a target
+  explicitly with `repo:<owner/repo>` or `repo:<name>` (or post in its mapped
+  channel). Ambiguous matches ask you to specify `repo:<owner/repo>`, and
+  non-opted-in repositories return a read-only refusal. Each agent keeps a
+  bounded LRU pool of up to 4 warm per-repo ACP processes (evicting the
+  least-recently-used idle process before starting a 5th).
 
 ## Set up a community
 

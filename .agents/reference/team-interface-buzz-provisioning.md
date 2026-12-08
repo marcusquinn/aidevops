@@ -44,9 +44,12 @@ credentials, and control state stay inside the VA runtime. Provider actions are
 attributed to the VA account that performs them, with requester correlation kept
 in private audit evidence. The origin forge remains authoritative, Buzz
 repository records stay read-only, and implementation uses the VA's writable
-linked worktree plus origin APIs. Adding a repo to a Buzz community does not
-retarget the runtime's registered project root. Full operating guidance is in
-`tools/ai-assistants/buzz-team-interface.md`.
+linked worktree plus origin APIs. Adding a repo to a Buzz community does not retarget a running ACP process's
+registered project root. Opt-in cross-repo routing uses `"buzz_cross_repo": true`
+(and optional `"buzz_channels"`) in `~/.config/aidevops/repos.json` so the Buzz
+Desktop plugin routes deterministic `repo:<owner/repo>` selectors into a bounded
+per-repo ACP runtime pool (each still pinned to its own linked worktree). Full
+operating guidance is in `tools/ai-assistants/buzz-team-interface.md`.
 
 For repository discovery, default to one Buzz community per verified forge owner
 or organization. Reconcile approved canonical repositories from the owner-based
