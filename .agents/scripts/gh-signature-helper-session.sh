@@ -317,8 +317,115 @@ _worker_attempt_start_ms() {
 	return 0
 }
 
+# Combine optional epoch-second floor, optional epoch-ms override, and worker
+# attempt start into the narrowest (latest) millisecond lower bound (GH#42168).
+_gh_sig_effective_since_ms() {
+	local since_epoch="${1:-}"
+	local since_ms_override="${2:-}"
+	local since_ms=""
+	if [[ -n "$since_epoch" ]] && [[ "$since_epoch" =~ ^[0-9]+$ ]] && [[ "$since_epoch" -gt 0 ]]; then
+		since_ms=$((since_epoch * 1000))
+	fi
+	if [[ -n "$since_ms_override" ]] && [[ "$since_ms_override" =~ ^[1-9][0-9]*$ ]]; then
+		if [[ -z "$since_ms" ]] || [[ "$since_ms_override" -gt "$since_ms" ]]; then
+			since_ms="$since_ms_override"
+		fi
+	fi
+	local attempt_ms
+	attempt_ms=$(_worker_attempt_start_ms)
+	if [[ -n "$attempt_ms" ]] && { [[ -z "$since_ms" ]] || [[ "$attempt_ms" -gt "$since_ms" ]]; }; then
+		since_ms="$attempt_ms"
+	fi
+	printf '%s' "$since_ms"
+	return 0
+}
+
+# Interactive new-artifact boundary tracking (GH#42168).
+# Prevents consecutive new issues/PRs created in one long interactive session
+# from repeating the full session's cumulative tokens and elapsed time.
+_interactive_sig_boundary_dir() {
+	printf '%s/sig-boundary' "${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}"
+	return 0
+}
+
+_interactive_sig_boundary_file() {
+	local session_id="$1"
+	local safe_id
+	safe_id=$(printf '%s' "$session_id" | tr -cs 'A-Za-z0-9._-' '_')
+	safe_id="${safe_id#_}"
+	safe_id="${safe_id%_}"
+	if [[ -z "$safe_id" || "$safe_id" == "." || "$safe_id" == ".." ]]; then
+		return 1
+	fi
+	printf '%s/%s.ms' "$(_interactive_sig_boundary_dir)" "$safe_id"
+	return 0
+}
+
+_resolve_active_session_id() {
+	if ! _is_opencode_runtime; then
+		printf '%s' "${AIDEVOPS_SIG_SESSION_ID:-}"
+		return 0
+	fi
+	local db_path
+	db_path=$(_opencode_db_path)
+	if [[ -r "$db_path" ]] && command -v sqlite3 &>/dev/null; then
+		_find_session_id "$db_path"
+		return 0
+	fi
+	printf '%s' "${AIDEVOPS_SIG_SESSION_ID:-}"
+	return 0
+}
+
+_interactive_sig_boundary_read_ms() {
+	local session_id="$1"
+	local boundary_file
+	boundary_file=$(_interactive_sig_boundary_file "$session_id") || return 0
+	[[ -f "$boundary_file" && ! -L "$boundary_file" && -r "$boundary_file" ]] || return 0
+	local stored_ms=""
+	IFS= read -r stored_ms <"$boundary_file" || return 0
+	if [[ ! "$stored_ms" =~ ^[1-9][0-9]{12}$ ]]; then
+		return 0
+	fi
+	local max_allowed_ms=$((($(date +%s) + 5) * 1000))
+	if [[ "$stored_ms" -le "$max_allowed_ms" ]]; then
+		printf '%s' "$stored_ms"
+	fi
+	return 0
+}
+
+_interactive_sig_boundary_advance() {
+	local session_id="$1"
+	local boundary_file boundary_dir
+	boundary_file=$(_interactive_sig_boundary_file "$session_id") || return 0
+	boundary_dir=$(_interactive_sig_boundary_dir)
+	mkdir -p "$boundary_dir" 2>/dev/null || return 0
+	chmod 700 "$boundary_dir" 2>/dev/null || true
+	[[ ! -L "$boundary_file" ]] || return 0
+
+	local next_ms=$(($(date +%s) * 1000))
+	if _is_opencode_runtime && command -v sqlite3 &>/dev/null; then
+		local db_path
+		db_path=$(_opencode_db_path)
+		if [[ -r "$db_path" ]]; then
+			local quoted_session latest_ms
+			quoted_session=$(_sql_quote "$session_id")
+			latest_ms=$(sqlite3 "$db_path" "SELECT COALESCE(MAX(time_created), 0) FROM message WHERE session_id=${quoted_session};" 2>/dev/null || echo "0")
+			if [[ "$latest_ms" =~ ^[1-9][0-9]{12}$ ]] && [[ $((latest_ms + 1)) -gt "$next_ms" ]]; then
+				next_ms=$((latest_ms + 1))
+			fi
+		fi
+	fi
+
+	local tmp_file
+	tmp_file=$(mktemp "${boundary_dir}/.boundary.XXXXXX" 2>/dev/null) || return 0
+	chmod 600 "$tmp_file" 2>/dev/null || true
+	printf '%s\n' "$next_ms" >"$tmp_file" && mv -f "$tmp_file" "$boundary_file" || rm -f "$tmp_file"
+	return 0
+}
+
 _detect_session_tokens_with_since() {
 	local since_epoch="${1:-}"
+	local since_ms_override="${2:-}"
 
 	# Guard: only query OpenCode DB in OpenCode runtime (GH#17689)
 	if ! _is_opencode_runtime; then
@@ -342,15 +449,8 @@ _detect_session_tokens_with_since() {
 		return 0
 	fi
 
-	local since_ms=""
-	if [[ -n "$since_epoch" ]] && [[ "$since_epoch" =~ ^[0-9]+$ ]] && [[ "$since_epoch" -gt 0 ]]; then
-		since_ms=$((since_epoch * 1000))
-	fi
-	local attempt_ms
-	attempt_ms=$(_worker_attempt_start_ms)
-	if [[ -n "$attempt_ms" ]] && { [[ -z "$since_ms" ]] || [[ "$attempt_ms" -gt "$since_ms" ]]; }; then
-		since_ms="$attempt_ms"
-	fi
+	local since_ms
+	since_ms=$(_gh_sig_effective_since_ms "$since_epoch" "$since_ms_override")
 
 	local total_tokens
 	total_tokens=$(_sum_session_tokens_for_session "$db_path" "$session_id" "$since_ms")
@@ -613,9 +713,11 @@ _child_token_ledger_path() {
 
 # Sum all child subagent tokens from the ledger for a given parent session.
 # Args: $1 - parent session ID (optional; auto-detected if empty)
+#       $2 - optional epoch-ms lower bound override (GH#42168)
 # Output: integer token count, or empty string if no ledger/no children
 _sum_child_tokens() {
 	local parent_session_id="${1:-}"
+	local since_ms_override="${2:-}"
 
 	# Auto-detect parent session if not provided (OpenCode only -- GH#17689)
 	if [[ -z "$parent_session_id" ]] && _is_opencode_runtime; then
@@ -639,9 +741,9 @@ _sum_child_tokens() {
 		return 0
 	fi
 
-	local attempt_ms db_path=""
-	attempt_ms=$(_worker_attempt_start_ms)
-	if [[ -n "$attempt_ms" ]] && _is_opencode_runtime && command -v sqlite3 &>/dev/null; then
+	local window_ms db_path=""
+	window_ms=$(_gh_sig_effective_since_ms "" "$since_ms_override")
+	if [[ -n "$window_ms" ]] && _is_opencode_runtime && command -v sqlite3 &>/dev/null; then
 		db_path=$(_opencode_db_path)
 		[[ -r "$db_path" ]] || db_path=""
 	fi
@@ -649,7 +751,7 @@ _sum_child_tokens() {
 	local total=0
 	local child_id child_tokens epoch
 	while IFS=$'\t' read -r child_id child_tokens epoch; do
-		if [[ -n "$attempt_ms" ]]; then
+		if [[ -n "$window_ms" ]]; then
 			# A resumed child can have a cumulative ledger entry. Prefer its
 			# message window, even if the ledger was recorded in an older attempt.
 			local quoted_child child_exists=""
@@ -658,8 +760,8 @@ _sum_child_tokens() {
 				child_exists=$(sqlite3 "$db_path" "SELECT id FROM session WHERE id=${quoted_child};" 2>/dev/null || true)
 			fi
 			if [[ -n "$child_exists" ]]; then
-				child_tokens=$(_sum_session_tokens_for_session "$db_path" "$child_id" "$attempt_ms")
-			elif [[ ! "$epoch" =~ ^[0-9]+$ ]] || [[ "$epoch" -lt $((attempt_ms / 1000)) ]]; then
+				child_tokens=$(_sum_session_tokens_for_session "$db_path" "$child_id" "$window_ms")
+			elif [[ ! "$epoch" =~ ^[0-9]+$ ]] || [[ "$epoch" -lt $((window_ms / 1000)) ]]; then
 				continue
 			fi
 		fi
@@ -683,6 +785,8 @@ _sum_child_tokens() {
 # Returns session duration in seconds (now - session.time_created), or empty.
 
 _detect_session_time() {
+	local since_ms_override="${1:-}"
+
 	# Guard: only query OpenCode DB in OpenCode runtime (GH#17689)
 	if ! _is_opencode_runtime; then
 		echo ""
@@ -705,10 +809,10 @@ _detect_session_time() {
 		return 0
 	fi
 
-	local session_seconds attempt_ms start_expr="time_created"
-	attempt_ms=$(_worker_attempt_start_ms)
-	if [[ -n "$attempt_ms" ]]; then
-		start_expr="MAX(time_created, ${attempt_ms})"
+	local session_seconds window_ms start_expr="time_created"
+	window_ms=$(_gh_sig_effective_since_ms "" "$since_ms_override")
+	if [[ -n "$window_ms" ]]; then
+		start_expr="MAX(time_created, ${window_ms})"
 	fi
 	session_seconds=$(sqlite3 "$db_path" "
 		SELECT (strftime('%s','now') * 1000 - ${start_expr}) / 1000

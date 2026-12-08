@@ -159,11 +159,12 @@ _resolve_cli_inputs() {
 _collect_time_metrics() {
 	local issue_ref="$1"
 	local issue_created="$2"
+	local since_ms="${3:-}"
 
 	local session_time_str="" total_time_str=""
 
 	local session_secs
-	session_secs=$(_detect_session_time)
+	session_secs=$(_detect_session_time "$since_ms")
 
 	if [[ -n "$session_secs" ]] && [[ "$session_secs" -gt 0 ]] 2>/dev/null; then
 		session_time_str=$(_format_duration "$session_secs")
@@ -295,6 +296,47 @@ _build_signature() {
 # generate — produce the signature line
 # =============================================================================
 
+# Populate session-derived metrics (model, tokens, time, issue totals, type)
+# for cmd_generate, including interactive new-artifact boundary scoping (GH#42168).
+_resolve_session_signature_metrics() {
+	local issue_ref="$1" issue_created="$2" session_type_override="$3"
+	session_type=$(_detect_session_type)
+	local effective_session_type="${session_type_override:-$session_type}"
+	local interactive_session_id="" interactive_since_ms=""
+	if [[ "$effective_session_type" == "interactive" && -z "$issue_ref" && -z "$issue_created" ]]; then
+		interactive_session_id=$(_resolve_active_session_id)
+		[[ -n "$interactive_session_id" ]] && interactive_since_ms=$(_interactive_sig_boundary_read_ms "$interactive_session_id")
+	fi
+	[[ -z "$model" ]] && model=$(_detect_session_model)
+	if [[ -z "$tokens" ]]; then
+		if [[ -n "$issue_ref" ]] || [[ -n "$issue_created" ]]; then
+			tokens=$(_detect_issue_scoped_tokens "$issue_ref" "$issue_created")
+		fi
+		[[ -z "$tokens" ]] && tokens=$(_detect_session_tokens_with_since "" "$interactive_since_ms")
+	fi
+	local child_tokens_sum
+	child_tokens_sum=$(_sum_child_tokens "" "$interactive_since_ms")
+	if [[ -n "$child_tokens_sum" ]] && [[ "$child_tokens_sum" -gt 0 ]] 2>/dev/null; then
+		local parent_tokens="${tokens:-0}"
+		parent_tokens=$(printf '%s' "$parent_tokens" | tr -cd '0-9')
+		tokens=$((${parent_tokens:-0} + child_tokens_sum))
+	fi
+	local time_metrics
+	time_metrics=$(_collect_time_metrics "$issue_ref" "$issue_created" "$interactive_since_ms")
+	IFS='|' read -r session_time_str total_time_str <<<"$time_metrics"
+	[[ -n "$interactive_session_id" ]] && _interactive_sig_boundary_advance "$interactive_session_id"
+	if [[ -n "$issue_ref" ]]; then
+		local prior_tokens
+		prior_tokens=$(_sum_issue_tokens "$issue_ref")
+		if [[ -n "$prior_tokens" ]] && [[ "$prior_tokens" -gt 0 ]] 2>/dev/null; then
+			local current_tokens="${tokens:-0}"
+			current_tokens=$(printf '%s' "$current_tokens" | tr -cd '0-9')
+			issue_total_tokens=$((prior_tokens + ${current_tokens:-0}))
+		fi
+	fi
+	return 0
+}
+
 cmd_generate() {
 	# Parse arguments
 	local parsed
@@ -324,56 +366,7 @@ cmd_generate() {
 	local session_time_str="" total_time_str="" issue_total_tokens="" session_type=""
 
 	if [[ "$no_session" != "true" ]]; then
-		# Auto-detect model from session DB if not provided (GH#12965)
-		if [[ -z "$model" ]]; then
-			model=$(_detect_session_model)
-		fi
-
-		# Auto-detect tokens from session DB if not provided.
-		# When issue context is provided, scope tokens to issue lifetime first
-		# (prevents unrelated early-session work inflating issue/PR signatures).
-		if [[ -z "$tokens" ]]; then
-			if [[ -n "$issue_ref" ]] || [[ -n "$issue_created" ]]; then
-				tokens=$(_detect_issue_scoped_tokens "$issue_ref" "$issue_created")
-			fi
-			if [[ -z "$tokens" ]]; then
-				tokens=$(_detect_session_tokens)
-			fi
-		fi
-
-		# Add child subagent tokens from ledger (t1897).
-		# The ledger is populated by `record-child` calls after each Task tool
-		# completion. This is runtime-agnostic — the ledger is a plain TSV file.
-		local child_tokens_sum
-		child_tokens_sum=$(_sum_child_tokens "")
-		if [[ -n "$child_tokens_sum" ]] && [[ "$child_tokens_sum" -gt 0 ]] 2>/dev/null; then
-			local parent_tokens="${tokens:-0}"
-			parent_tokens=$(printf '%s' "$parent_tokens" | tr -cd '0-9')
-			parent_tokens="${parent_tokens:-0}"
-			tokens=$((parent_tokens + child_tokens_sum))
-		fi
-
-		# Collect time metrics
-		local time_metrics
-		time_metrics=$(_collect_time_metrics "$issue_ref" "$issue_created")
-		IFS='|' read -r session_time_str total_time_str <<<"$time_metrics"
-
-		# Sum issue total tokens (prior comments + current session) when --issue is set.
-		# Only show when there are prior comments with tokens — otherwise the total
-		# equals the current session's count, which is redundant.
-		if [[ -n "$issue_ref" ]]; then
-			local prior_tokens
-			prior_tokens=$(_sum_issue_tokens "$issue_ref")
-			if [[ -n "$prior_tokens" ]] && [[ "$prior_tokens" -gt 0 ]] 2>/dev/null; then
-				local current_tokens="${tokens:-0}"
-				current_tokens=$(printf '%s' "$current_tokens" | tr -cd '0-9')
-				current_tokens="${current_tokens:-0}"
-				issue_total_tokens=$((prior_tokens + current_tokens))
-			fi
-		fi
-
-		# Detect session type (interactive vs worker)
-		session_type=$(_detect_session_type)
+		_resolve_session_signature_metrics "$issue_ref" "$issue_created" "$session_type_override"
 	fi
 
 	# Apply explicit overrides (--time and --session-type take precedence)
@@ -551,6 +544,9 @@ Options (generate/footer):
   --issue OWNER/REPO#NUM    GitHub issue ref for total time and token summing
   --issue-created ISO       Issue creation timestamp for total time
   --solved                  Use "Solved in Xm." instead of "Xm since this issue was created."
+  --no-session              Skip session DB detection (for non-session automation)
+  --session-type TYPE       Override session type (interactive, worker, routine)
+  --time SECONDS            Override reported session duration in seconds
 
 Options (record-child):
   --child SESSION_ID        Child session ID (task_id from Task tool) — required
