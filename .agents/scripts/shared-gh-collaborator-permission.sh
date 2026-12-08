@@ -606,6 +606,24 @@ _gh_collaborator_permission_is_not_modified() {
 	return 1
 }
 
+_gh_collaborator_permission_finish_err() {
+	local err_file="$1"
+	local rc="$2"
+	local not_mod_var="$3"
+	[[ -n "$err_file" ]] || return 0
+	if grep -qE '^gh: HTTP 304([[:space:]]|$)' "$err_file" 2>/dev/null; then
+		printf -v "$not_mod_var" '%s' 1
+	fi
+	# Preserve local-admission deferral diagnostics (retry_at=...) so callers
+	# such as _merge_with_admission_retry can wait and retry instead of failing
+	# immediately on a short pacing slot.
+	if [[ "$rc" -eq 75 && -s "$err_file" ]]; then
+		cat "$err_file" >&2
+	fi
+	rm -f "$err_file" 2>/dev/null || true
+	return 0
+}
+
 _gh_collaborator_permission_lookup_uncached() {
 	local repo_slug="$1"
 	local user="$2"
@@ -645,10 +663,7 @@ _gh_collaborator_permission_lookup_uncached() {
 	# and would be parsed as body, turning a 200 into malformed-response.
 	api_response=$(_gh_collaborator_permission_request "$auth_route" "$perm_url" "$stored_etag" 2>"${err_file:-/dev/null}")
 	rc=$?
-	if [[ -n "$err_file" ]]; then
-		grep -qE '^gh: HTTP 304([[:space:]]|$)' "$err_file" 2>/dev/null && stderr_not_modified=1
-		rm -f "$err_file" 2>/dev/null || true
-	fi
+	_gh_collaborator_permission_finish_err "$err_file" "$rc" stderr_not_modified
 	_gh_collaborator_permission_parse_response "$api_response" http_status body response_etag
 	_gh_collaborator_permission_is_not_modified "$rc" "$stored_etag" "$body" "$http_status" "$stderr_not_modified" && not_modified=1
 

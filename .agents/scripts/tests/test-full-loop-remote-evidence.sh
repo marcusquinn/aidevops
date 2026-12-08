@@ -578,4 +578,62 @@ for repeat_mode in silent success error empty-error; do
 done
 printf 'PASS repeated ramp refusals preserve evidence without masking other outcomes\n'
 
+# Regression: review-bot-gate local-admission deferral must classify as
+# github-api-read-deferred (not a hard review-bot failure) so
+# _merge_pre_merge_gate_with_admission_retry waits and retries cleanly.
+cat >"${ROOT}/runner-rbg-admission.sh" <<RUNNER
+#!/usr/bin/env bash
+set -euo pipefail
+SCRIPT_DIR="${SCRIPTS_DIR}"
+source "${SCRIPTS_DIR}/shared-constants.sh"
+source "${SCRIPTS_DIR}/full-loop-helper-commit.sh"
+source "${SCRIPTS_DIR}/full-loop-helper-merge-transport.sh"
+source "${SCRIPTS_DIR}/full-loop-helper-merge-policy.sh"
+sleep() { return 0; }
+calls=0
+_full_loop_verify_pr_readiness() { return 0; }
+_full_loop_enforce_review_thread_gate() { return 0; }
+_full_loop_report_external_authority_preflight() { return 0; }
+cat >"${ROOT}/fake-rbg-admission.sh" <<'RBG'
+#!/usr/bin/env bash
+count_file="${ROOT}/rbg-admission-count"
+n=0
+[[ -f "\$count_file" ]] && read -r n <"\$count_file"
+n=\$((n + 1))
+printf '%s\n' "\$n" >"\$count_file"
+if [[ "\$n" -eq 1 ]]; then
+	retry_at=\$(( \$(date +%s) + 2 ))
+	printf '[gh-transport] error_kind=github-api-read-deferred attempted=false deferred_by=local_admission retry_at=%s\n' "\$retry_at" >&2
+	exit 75
+fi
+printf 'PASS\n'
+exit 0
+RBG
+chmod +x "${ROOT}/fake-rbg-admission.sh"
+_full_loop_review_bot_gate_helper_path() { printf '%s\n' "${ROOT}/fake-rbg-admission.sh"; return 0; }
+rm -f "${ROOT}/rbg-admission-count"
+_merge_pre_merge_gate_with_admission_retry 42 owner/repo
+[[ "\$(cat "${ROOT}/rbg-admission-count")" == "2" ]] || exit 91
+RUNNER
+rbg_adm_rc=0
+rbg_adm_out=$(bash "${ROOT}/runner-rbg-admission.sh" 2>&1) || rbg_adm_rc=$?
+[[ "$rbg_adm_rc" -eq 0 && "$rbg_adm_out" == *'PASS — safe to merge PR #42'* ]] || {
+	printf 'FAIL review-bot-gate admission retry did not recover (rc=%s): %s\n' "$rbg_adm_rc" "$rbg_adm_out"
+	exit 1
+}
+printf 'PASS review-bot-gate local-admission deferral retries cleanly\n'
+
+# Regression: full-loop-helper.sh merge defaults AIDEVOPS_GH_ADMISSION_CLASS to delivery.
+# shellcheck disable=SC2016
+delivery_check=$(unset AIDEVOPS_GH_ADMISSION_CLASS; bash -c '
+	eval "$(sed -n "/^main()/,/^}/p" "${1}/full-loop-helper.sh")"
+	cmd_merge() { printf "%s\n" "${AIDEVOPS_GH_ADMISSION_CLASS:-}"; return 0; }
+	main merge 42 owner/repo
+' _ "$SCRIPTS_DIR")
+[[ "$delivery_check" == "delivery" ]] || {
+	printf 'FAIL full-loop-helper.sh merge did not default AIDEVOPS_GH_ADMISSION_CLASS=delivery (got=%q)\n' "$delivery_check"
+	exit 1
+}
+printf 'PASS full-loop-helper.sh merge defaults AIDEVOPS_GH_ADMISSION_CLASS=delivery\n'
+
 exit 0

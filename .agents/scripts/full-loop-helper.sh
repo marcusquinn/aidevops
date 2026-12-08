@@ -700,7 +700,10 @@ main() {
 	wait-checks) cmd_wait_checks "$@" ;;
 	verify-runtime) cmd_verify_runtime "$@" ;;
 	runtime-pending-notice) cmd_runtime_pending_notice "$@" ;;
-	merge) cmd_merge "$@" ;;
+	merge)
+		export AIDEVOPS_GH_ADMISSION_CLASS="${AIDEVOPS_GH_ADMISSION_CLASS:-delivery}"
+		cmd_merge "$@"
+		;;
 	record-no-release) cmd_record_no_release "$@" ;;
 	record-deployment) cmd_record_deployment "$@" ;;
 	record-published-release) cmd_record_published_release "$@" ;;
