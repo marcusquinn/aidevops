@@ -277,9 +277,10 @@ class AdministrationCases:
 
     def test_git_administration_rejects_unknown_operations_and_locks(self):
         import worktree_archive_snapshot as snapshots
+        from worktree_archive_admin_entries import OPERATIONS
 
         admin = Path(self.git(self.work, 'rev-parse', '--absolute-git-dir').decode().strip())
-        for name in sorted(snapshots.OPERATIONS | {'index.lock', 'unknown-entry'}):
+        for name in sorted(OPERATIONS | {'index.lock', 'unknown-entry'}):
             with self.subTest(name=name):
                 path = admin / name
                 path.write_text('fixture')
