@@ -891,6 +891,31 @@ _runtime_bundle_evict_candidate() {
 	return 0
 }
 
+_runtime_bundle_default_max_bytes() {
+	local bundles_dir="$1"
+	local cap_bytes=8589934592
+	local cap_threshold_kb=83886080
+	local probe_dir="$bundles_dir"
+	[[ -d "$probe_dir" ]] || probe_dir="${bundles_dir%/*}"
+	local total_kb=""
+	total_kb=$(df -Pk "$probe_dir" 2>/dev/null | awk 'NR==2 {print $2}') || total_kb=""
+	if [[ ! "$total_kb" =~ ^[1-9][0-9]*$ ]]; then
+		printf '%s' "$cap_bytes"
+		return 0
+	fi
+	if [[ "$total_kb" -ge "$cap_threshold_kb" ]]; then
+		printf '%s' "$cap_bytes"
+		return 0
+	fi
+	local proportional_bytes=$((total_kb * 1024 / 10))
+	if [[ "$proportional_bytes" -gt 0 ]]; then
+		printf '%s' "$proportional_bytes"
+	else
+		printf '%s' "$cap_bytes"
+	fi
+	return 0
+}
+
 _runtime_bundle_prune() {
 	local bundles_dir="$1"
 	local active_root="$2"
@@ -900,6 +925,7 @@ _runtime_bundle_prune() {
 	local bundle_id=""
 	local retention_seconds=""
 	local max_count=""
+	local default_max_bytes=""
 	local max_bytes=""
 	local now=""
 	local modified=""
@@ -915,7 +941,8 @@ _runtime_bundle_prune() {
 
 	retention_seconds=$(_runtime_bundle_numeric_limit "${AIDEVOPS_RUNTIME_BUNDLE_RETENTION_SECONDS:-2592000}" 2592000)
 	max_count=$(_runtime_bundle_numeric_limit "${AIDEVOPS_RUNTIME_BUNDLE_MAX_COUNT:-30}" 30)
-	max_bytes=$(_runtime_bundle_numeric_limit "${AIDEVOPS_RUNTIME_BUNDLE_MAX_BYTES:-8589934592}" 8589934592)
+	default_max_bytes=$(_runtime_bundle_default_max_bytes "$bundles_dir")
+	max_bytes=$(_runtime_bundle_numeric_limit "${AIDEVOPS_RUNTIME_BUNDLE_MAX_BYTES:-$default_max_bytes}" "$default_max_bytes")
 	now=$(date +%s) || return 1
 	if declare -F pulse_runtime_pin_resolve >/dev/null 2>&1; then
 		pinned_root=$(pulse_runtime_pin_resolve 2>/dev/null) || pin_rc=$?

@@ -953,11 +953,86 @@ test_cleanup_budget_scales_under_pressure() {
 	override=$(MOCK_PRESSURE=1 CLEANUP_WORKTREES_PRESSURE_BUDGET=300 _budget_after_run)
 	if [[ "$routine" == 120 && "$pressured" == 900 && "$lifecycle" == 120 &&
 		"$invalid" == 900 && "$override" == 300 ]] &&
-		grep -q 'cleanup budget=900 reason=capacity-pressure' "$log"; then
+		grep -q 'cleanup budget=900 reason=disk-critical' "$log"; then
 		print_result "budget: pressure scales cleanup_worktrees outside lifecycle-only" 0
 	else
 		print_result "budget: pressure scales cleanup_worktrees outside lifecycle-only" 1 \
 			"routine=${routine} pressured=${pressured} lifecycle=${lifecycle} invalid=${invalid} override=${override}"
+	fi
+	return 0
+}
+
+test_runtime_bundle_prune_under_disk_pressure() {
+	local log="${TEST_DIR}/.aidevops/logs/cleanup_worktrees.log"
+	local calls="${TEST_DIR}/bundle-prune-calls"
+	local lifecycle="${TEST_DIR}/cleanup-lifecycle"
+	mkdir -p "${TEST_DIR}/scripts" "${TEST_DIR}/.aidevops/runtime-bundles/b1/agents"
+	ln -s "${TEST_DIR}/.aidevops/runtime-bundles/b1/agents" "${TEST_DIR}/.aidevops/agents"
+	cat >"${TEST_DIR}/scripts/runtime-bundle-rollback-helper.sh" <<STUB
+#!/usr/bin/env bash
+printf 'BUNDLE_PRUNE\n' >>"${lifecycle}"
+printf '%s|%s\n' "\${AIDEVOPS_RUNTIME_TRANSITION_LOCK_WAIT_SECONDS:-}" "\$*" >>"${calls}"
+[[ "\${MOCK_BUNDLE_PRUNE_FAIL:-0}" == "1" ]] && exit 7
+exit 0
+STUB
+	chmod +x "${TEST_DIR}/scripts/runtime-bundle-rollback-helper.sh"
+
+	# 1) disk-critical runs bundle prune BEFORE cleanup_worktrees with default --max-count 5.
+	: >"$calls"
+	: >"$lifecycle"
+	MOCK_PRESSURE=1 run_helper_in_isolation >/dev/null
+	local prune_line="" cleanup_line=""
+	prune_line=$(awk '/^BUNDLE_PRUNE$/ { print NR; exit }' "$lifecycle")
+	cleanup_line=$(awk '/^CLEANUP$/ { print NR; exit }' "$lifecycle")
+	if [[ -n "$prune_line" && -n "$cleanup_line" && "$prune_line" -lt "$cleanup_line" ]] &&
+		grep -qx '5|prune --max-count 5' "$calls"; then
+		print_result "bundle-prune: disk-critical prunes runtime bundles before worktree cleanup" 0
+	else
+		print_result "bundle-prune: disk-critical prunes runtime bundles before worktree cleanup" 1 \
+			"prune_line=${prune_line} cleanup_line=${cleanup_line} calls=$(cat "$calls")"
+	fi
+
+	# 2) disk-headroom honours AIDEVOPS_RUNTIME_BUNDLE_PRESSURE_MAX_COUNT override.
+	: >"$calls"
+	rm -f "${TEST_DIR}/.aidevops/logs/cleanup_worktrees.last-run"
+	MOCK_HEADROOM_LOW=1 AIDEVOPS_RUNTIME_BUNDLE_PRESSURE_MAX_COUNT=3 run_helper_in_isolation >/dev/null
+	if grep -qx '5|prune --max-count 3' "$calls"; then
+		print_result "bundle-prune: disk-headroom honours AIDEVOPS_RUNTIME_BUNDLE_PRESSURE_MAX_COUNT" 0
+	else
+		print_result "bundle-prune: disk-headroom honours AIDEVOPS_RUNTIME_BUNDLE_PRESSURE_MAX_COUNT" 1 "$(cat "$calls")"
+	fi
+
+	# 3) --lifecycle-only and routine runs skip bundle pruning.
+	: >"$calls"
+	rm -f "${TEST_DIR}/.aidevops/logs/cleanup_worktrees.last-run"
+	MOCK_PRESSURE=1 run_helper_in_isolation --lifecycle-only >/dev/null
+	rm -f "${TEST_DIR}/.aidevops/logs/cleanup_worktrees.last-run"
+	MOCK_PRESSURE=0 run_helper_in_isolation >/dev/null
+	if [[ ! -s "$calls" ]]; then
+		print_result "bundle-prune: skipped for lifecycle-only and routine runs" 0
+	else
+		print_result "bundle-prune: skipped for lifecycle-only and routine runs" 1 "$(cat "$calls")"
+	fi
+
+	# 4) Non-zero exit from bundle prune is non-fatal (cleanup_worktrees still runs).
+	: >"$calls"
+	rm -f "${TEST_DIR}/.aidevops/logs/cleanup_worktrees.last-run" "${TEST_DIR}/mock-ran"
+	MOCK_PRESSURE=1 MOCK_BUNDLE_PRUNE_FAIL=1 run_helper_in_isolation >/dev/null
+	if [[ -f "${TEST_DIR}/mock-ran" ]] && grep -qE 'runtime-bundle pressure prune exited rc=[1-9][0-9]* \(non-fatal\)' "$log"; then
+		print_result "bundle-prune: prune failure is logged and non-fatal" 0
+	else
+		print_result "bundle-prune: prune failure is logged and non-fatal" 1
+	fi
+
+	# 5) Non-symlink ~/.aidevops/agents skips bundle pruning cleanly.
+	: >"$calls"
+	rm -f "${TEST_DIR}/.aidevops/agents" "${TEST_DIR}/.aidevops/logs/cleanup_worktrees.last-run"
+	mkdir -p "${TEST_DIR}/.aidevops/agents"
+	MOCK_PRESSURE=1 run_helper_in_isolation >/dev/null
+	if [[ ! -s "$calls" ]]; then
+		print_result "bundle-prune: skipped when ~/.aidevops/agents is not a symlink" 0
+	else
+		print_result "bundle-prune: skipped when ~/.aidevops/agents is not a symlink" 1 "$(cat "$calls")"
 	fi
 	return 0
 }
@@ -1138,7 +1213,7 @@ main() {
 		test_missing_metadata_prune_runs_when_cleanup_skipped \
 		test_compact_retention_policy test_compact_retention_defaults_config_and_failure test_compact_retention_dry_run_cadence \
 		test_lifecycle_only_never_expires_recovery test_capacity_mode_is_scoped_and_locked \
-		test_cleanup_budget_scales_under_pressure test_headroom_bypasses_cadence test_headroom_real_snapshot; do
+		test_cleanup_budget_scales_under_pressure test_runtime_bundle_prune_under_disk_pressure test_headroom_bypasses_cadence test_headroom_real_snapshot; do
 		teardown
 		setup
 		"$test_case"
