@@ -29,6 +29,7 @@ from worker_lifecycle.cleanup_plan import (
 )
 from worker_lifecycle.creation import WorktreeSpec, create_worktree
 from worker_lifecycle.enrollment import MARKER, GenerationEnrollment, _git_directory
+from worker_lifecycle.hold_policy import HoldSchedule
 from worker_lifecycle.preservation import _helper
 from worker_lifecycle.reclaim import unowned
 from worker_lifecycle.reclaim.unowned import (
@@ -939,6 +940,14 @@ class RetirementContract(unittest.TestCase):
         }]}))
         return config
 
+    def recheck_due(self):
+        """Bring every scheduled hold re-check due, as elapsed time would (GH#42174)."""
+        holds = HoldSchedule(self.store.directory)
+        for entry in holds.entries.values():
+            entry["until"] = 0.0
+        holds.changed = True
+        holds.save({})
+
     def test_cleanup_cli_uses_controlled_registry_candidates(self):
         self.create()
         self.output.chmod(0o755)
@@ -1001,7 +1010,8 @@ class RetirementContract(unittest.TestCase):
         lookup.assert_called_once_with("fixture/repository")
         self.assertTrue((self.target / "work.txt").exists())
         self.assertEqual(list(self.output.iterdir()), [])
-        # Once the PR is no longer open, normal retirement proceeds.
+        # Once the PR is no longer open, normal retirement proceeds at the re-check.
+        self.recheck_due()
         with patch.object(pull_requests, "open_pull_requests", return_value=[]):
             report = cleanup_pass(self.store, config, self.output)
         self.assertEqual(report["retired"], 1)
@@ -1397,6 +1407,7 @@ class RetirementContract(unittest.TestCase):
     def test_cleanup_respects_maintenance_scope_and_live_owner(self):
         self.create()
         for settings in ({"maintenance": False}, {"local_only": True}):
+            self.recheck_due()
             result = cleanup_pass(
                 self.store, self.cleanup_config(**settings), self.output,
             )
@@ -1474,6 +1485,7 @@ class RetirementContract(unittest.TestCase):
             ).fetchone()
         self.assertEqual(row["state"], "open")
         self.git("worktree", "unlock", str(self.target))
+        self.recheck_due()
         retired = cleanup_pass(self.store, self.cleanup_config(), self.output)
         self.assertEqual((retired["retired"], retired["held"], retired["failed"]),
                          (1, 0, 0), retired)
