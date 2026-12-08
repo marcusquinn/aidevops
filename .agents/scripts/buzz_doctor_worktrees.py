@@ -7,7 +7,6 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 from typing import Any
@@ -53,10 +52,9 @@ def run_worktree_helper(args: list[str], timeout: float = 5.0) -> tuple[int, str
     )
     if not helper.is_file():
         return 127, "", "worktree helper unavailable"
-    bash_bin = shutil.which("bash") or "/bin/bash"
     try:
-        proc = subprocess.run(  # nosec B603 -- resolved bash executable and verified helper path
-            [bash_bin, str(helper), *args],
+        proc = subprocess.run(  # nosec B603 -- fixed /bin/bash executable and verified helper path
+            ["/bin/bash", str(helper), *args],
             capture_output=True,
             text=True,
             timeout=timeout,
