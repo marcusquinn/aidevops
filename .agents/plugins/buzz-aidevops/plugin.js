@@ -817,6 +817,25 @@ function parseStoredJson(value) {
   return value && typeof value === "object" && typeof value.then !== "function" ? value : null;
 }
 
+function parseResumeEntry(value, now) {
+  if (!value || typeof value !== "object") return null;
+  if (typeof value.sessionId !== "string" || !value.sessionId) return null;
+  const savedAt = typeof value.savedAt === "number" ? value.savedAt : 0;
+  if (!savedAt || now - savedAt > SESSION_RESUME_TTL_MS) return null;
+  return {
+    sessionId: value.sessionId,
+    cursor: typeof value.cursor === "string" ? value.cursor : undefined,
+    savedAt,
+  };
+}
+
+function shouldSaveResumePoint(session, answer) {
+  return (
+    answer?.stopReason === "end_turn" ||
+    (answer?.stopReason === "cancelled" && Boolean(session.acted))
+  );
+}
+
 /** Stores conversation -> ACP sessionId resume points across ACP restarts (GH#42181).
  * Persists in memory across ACP process restarts and opportunistically mirrors
  * to a feature-detected plugin storage API when the host exposes one. */
@@ -834,15 +853,8 @@ class ResumeStore {
     if (!raw || typeof raw !== "object") return;
     const now = Date.now();
     for (const [key, value] of Object.entries(raw)) {
-      if (!value || typeof value !== "object") continue;
-      if (typeof value.sessionId !== "string" || !value.sessionId) continue;
-      const savedAt = typeof value.savedAt === "number" ? value.savedAt : 0;
-      if (!savedAt || now - savedAt > SESSION_RESUME_TTL_MS) continue;
-      this.entries.set(key, {
-        sessionId: value.sessionId,
-        cursor: typeof value.cursor === "string" ? value.cursor : undefined,
-        savedAt,
-      });
+      const entry = parseResumeEntry(value, now);
+      if (entry) this.entries.set(key, entry);
     }
     this.trim();
   }
@@ -1189,6 +1201,12 @@ class Runner {
     return session;
   }
 
+  async resolveOrOpenSession(runtime, acp, job, savedKey) {
+    const saved = this.resumeStore.get(savedKey);
+    const resumed = saved ? await this.resumeSession(runtime, acp, job, saved, savedKey) : null;
+    return resumed || this.openSession(runtime, acp, job);
+  }
+
   /** The agent's session for this conversation, resumed or opened when it has none. */
   async sessionFor(runtime, job) {
     const savedKey = resumeKey(
@@ -1202,9 +1220,7 @@ class Runner {
       let session = runtime.sessions.get(job.conversation.key);
       if (!session) {
         try {
-          const saved = this.resumeStore.get(savedKey);
-          if (saved) session = await this.resumeSession(runtime, acp, job, saved, savedKey);
-          if (!session) session = await this.openSession(runtime, acp, job);
+          session = await this.resolveOrOpenSession(runtime, acp, job, savedKey);
         } catch (error) {
           if (attempt === 0 && isRestartRequired(error)) {
             await this.restartAcp(runtime);
@@ -1219,6 +1235,17 @@ class Runner {
       return { acp, session };
     }
     throw new Error("aidevops could not open a session after restart");
+  }
+
+  recordResumePoint(job, session, answer) {
+    if (!shouldSaveResumePoint(session, answer)) return;
+    const savedKey = resumeKey(
+      job.delivery.agent?.key,
+      job.config.member,
+      job.config.project,
+      job.conversation.key,
+    );
+    this.resumeStore.set(savedKey, session.id, session.cursor);
   }
 
   /** Executes one turn attempt; returns `{ retry: true }` if ACP signaled a pre-turn restart. */
@@ -1265,18 +1292,7 @@ class Runner {
     }
     session.lead = "";
     session.cursor = prompt.cursor;
-    if (
-      answer?.stopReason === "end_turn" ||
-      (answer?.stopReason === "cancelled" && session.acted)
-    ) {
-      const savedKey = resumeKey(
-        job.delivery.agent?.key,
-        job.config.member,
-        job.config.project,
-        job.conversation.key,
-      );
-      this.resumeStore.set(savedKey, session.id, session.cursor);
-    }
+    this.recordResumePoint(job, session, answer);
     return { done: true, result: await this.finish(runtime, job, session, answer) };
   }
 
