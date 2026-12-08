@@ -148,4 +148,61 @@ done
 runtime_role=model-replay
 _capture_worker_usage_tokens "$TEST_TMP"
 assert_eq 'non-worker invocation clears stale worker telemetry' 0 "$_WORKER_USAGE_TOKENS_TOTAL"
+
+# GH#42168: consecutive interactive new-artifact footers must report incremental
+# work since the prior new-artifact boundary instead of whole-session totals,
+# while read-only `generate` stays non-mutating.
+export AIDEVOPS_SESSION_ORIGIN=interactive
+export AIDEVOPS_TEMP_DIR="$TEST_TMP/sig-tmp"
+unset AIDEVOPS_ATTEMPT_STARTED_AT
+HOME="$TEST_TMP" OPENCODE=true bash "$SCRIPTS_DIR/gh-signature-helper.sh" generate --cli OpenCode --model regression >/dev/null
+BOUNDARY_FILE="$AIDEVOPS_TEMP_DIR/sig-boundary/parent.ms"
+[[ ! -e "$BOUNDARY_FILE" ]] || {
+	printf 'FAIL read-only generate unexpectedly created interactive boundary at %s\n' "$BOUNDARY_FILE" >&2
+	exit 1
+}
+printf 'PASS read-only generate leaves interactive boundary untouched\n'
+
+SIG_FIRST=$(HOME="$TEST_TMP" OPENCODE=true bash "$SCRIPTS_DIR/gh-signature-helper.sh" footer --cli OpenCode --model regression)
+if [[ "$SIG_FIRST" != *'with the user in an interactive session.'* || "$SIG_FIRST" != *'spent'* ]]; then
+	printf 'FAIL first interactive footer missing expected grammar: %s\n' "$SIG_FIRST" >&2
+	exit 1
+fi
+[[ -f "$BOUNDARY_FILE" && ! -L "$BOUNDARY_FILE" ]] || {
+	printf 'FAIL interactive boundary file was not created at %s\n' "$BOUNDARY_FILE" >&2
+	exit 1
+}
+printf 'PASS first interactive new-artifact footer creates private boundary file\n'
+
+# Simulate a 90s gap since the previous artifact (after START+200 = NOW-100),
+# with 400 new parent tokens and 120 new child tokens.
+BOUNDARY_SEC=$((NOW - 90))
+printf '%s000\n' "$BOUNDARY_SEC" >"$BOUNDARY_FILE"
+sqlite3 "$DB" "
+INSERT INTO message VALUES
+ ('parent', ($NOW - 60) * 1000, '{\"tokens\":{\"input\":300,\"output\":100}}'),
+ ('child', ($NOW - 30) * 1000, '{\"tokens\":{\"input\":120,\"output\":0}}');
+"
+SIG_SECOND=$(HOME="$TEST_TMP" OPENCODE=true bash "$SCRIPTS_DIR/gh-signature-helper.sh" footer --cli OpenCode --model regression)
+if [[ "$SIG_SECOND" != *'520 tokens'* || "$SIG_SECOND" != *'1m'* || "$SIG_SECOND" == *'10d'* || "$SIG_SECOND" != *'with the user in an interactive session.'* ]]; then
+	printf 'FAIL second interactive footer did not scope to incremental boundary: %s\n' "$SIG_SECOND" >&2
+	exit 1
+fi
+printf 'PASS second interactive new-artifact footer reports only post-boundary tokens and duration\n'
+
+# Comments with --issue-created must NOT advance or overwrite the new-artifact boundary.
+BOUNDARY_BEFORE=$(cat "$BOUNDARY_FILE")
+ISSUE_ISO=$(date -u -r "$((NOW - 300))" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date -u -d "@$((NOW - 300))" '+%Y-%m-%dT%H:%M:%SZ')
+HOME="$TEST_TMP" OPENCODE=true bash "$SCRIPTS_DIR/gh-signature-helper.sh" footer --cli OpenCode --model regression --issue-created "$ISSUE_ISO" >/dev/null
+assert_eq 'issue-scoped footer leaves interactive boundary untouched' "$BOUNDARY_BEFORE" "$(cat "$BOUNDARY_FILE")"
+
+# Help text documents --no-session, --session-type, and --time.
+HELP_OUT=$(bash "$SCRIPTS_DIR/gh-signature-helper.sh" help)
+for flag in --no-session --session-type --time; do
+	if [[ "$HELP_OUT" != *"$flag"* ]]; then
+		printf 'FAIL help output missing %s\n' "$flag" >&2
+		exit 1
+	fi
+done
+printf 'PASS help output documents --no-session, --session-type, and --time\n'
 printf 'All attempt-metrics regression checks passed\n'
