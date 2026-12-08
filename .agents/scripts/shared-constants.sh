@@ -254,12 +254,12 @@ readonly OPENCODE_PIN_LAST_CANARY_DATE="2026-11-17"
 readonly OPENCODE_PIN_LAST_CANARY_RESULT="pass:1.19.6"
 readonly OPENCODE_PIN_REVIEW_DEADLINE="2026-11-24"
 readonly OPENCODE_PLUGIN_TESTED_VERSION="1.19.6"
-# GH#41022: V2 promoted 2.4.3 from 2.4.1 (GH#40199: 2.4.1 from 2.3.0) after isolated Linux-headless
+# GH#42225: V2 promoted 2.4.6 from 2.4.3 (GH#41022: 2.4.3 from 2.4.1; GH#40199: 2.4.1 from 2.3.0) after isolated Linux-headless
 # baseline and candidate probes passed, including execute and plugin health checks.
-# Native diff 2.4.1 -> 2.4.3: generate_image and generate_video removed; plugin tools unaffected.
+# Native diff 2.4.3 -> 2.4.6: no native tool changes; plugin tools unaffected.
 # V2 exposes plugin tools through execute; plugin packages remain unchanged.
-readonly OPENCODE_V2_PINNED_VERSION="2.4.3"
-readonly OPENCODE_V2_PLUGIN_TESTED_VERSION="2.4.3"
+readonly OPENCODE_V2_PINNED_VERSION="2.4.6"
+readonly OPENCODE_V2_PLUGIN_TESTED_VERSION="2.4.6"
 
 aidevops_opencode_profile_id() {
 	local requested="${AIDEVOPS_OPENCODE_PROFILE:-}"
@@ -291,9 +291,9 @@ aidevops_opencode_profile_value() {
 		v2:pinReason) printf 'Initial OpenCode V2 compatibility qualification\n' ;;
 		v2:pinPlatform) printf 'Linux\n' ;;
 		v2:pinRuntimeMode) printf 'headless\n' ;;
-		v2:lastCanaryDate) printf '2026-12-02\n' ;;
-		v2:lastCanaryResult) printf 'pass:2.4.3\n' ;;
-		v2:reviewDeadline) printf '2026-12-09\n' ;;
+		v2:lastCanaryDate) printf '2026-12-08\n' ;;
+		v2:lastCanaryResult) printf 'pass:2.4.6\n' ;;
+		v2:reviewDeadline) printf '2026-12-15\n' ;;
 		v1:package) printf 'opencode-ai\n' ;;
 		v1:binary) printf 'opencode\n' ;;
 		v1:pluginEntry) printf 'index.mjs\n' ;;
