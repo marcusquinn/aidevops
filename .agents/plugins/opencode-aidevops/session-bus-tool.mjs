@@ -89,7 +89,7 @@ async function askAction(bus, sender, args, context) {
   let release = () => {};
   // Reserve synchronously after the send, before any await, so the reply cannot be delivered to the root first.
   const sent = sendAction(bus.root, sender, args, "ask", (message) => { release = bus.reserveReply(sender.sessionID, message.id); });
-  if (remoteAskToIdle(sent.record, sender)) {
+  if (remoteAskToIdle(sent.record, sender, bus.root)) {
     release();
     return `${sent.text}\n\nNot waiting: the recipient is idle and this ask cannot wake it; ask ID ${sent.message.id}. The reply will follow normal delivery to this session.`;
   }
@@ -115,7 +115,7 @@ function sendAction(root, sender, args, type, onSent = () => {}) {
     hops: sender.hops,
   });
   onSent(message);
-  return { message, record, text: `Sent ${type} ${message.id} to ${record?.handle || resolved.sessionID}. ${deliveryNote(type, record, sender)}` };
+  return { message, record, text: `Sent ${type} ${message.id} to ${record?.handle || resolved.sessionID}. ${deliveryNote(type, record, sender, root)}` };
 }
 
 function replyAction(root, sender, args) {

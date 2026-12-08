@@ -91,6 +91,9 @@ cat >"${DCR_BIN}/gh" <<'STUB'
 set -euo pipefail
 printf '%s\n' "$*" >>"$DCR_LOG"
 if [[ "${1:-}" == "api" && "${2:-}" == "user" ]]; then
+	if [[ -n "${DCR_ROTATE_HOSTS_ON_LOOKUP:-}" ]]; then
+		printf '%s\n' "$DCR_ROTATE_HOSTS_ON_LOOKUP" >"${GH_CONFIG_DIR}/hosts.yml"
+	fi
 	if [[ "${DCR_GH_FAIL:-0}" == "1" ]]; then
 		exit 1
 	fi
@@ -200,6 +203,21 @@ assert_eq "dcr symlinked hosts.yml first call" "runner-sym-1" "$out13"
 assert_eq "dcr symlinked hosts.yml bypasses cache on second call" "runner-sym-2" "$out14"
 assert_eq "dcr symlinked hosts.yml made 2 fresh calls" "$((calls_before_sym + 2))" "$(dcr_calls)"
 
+# Concurrent hosts.yml rotation mid-lookup must not persist cache under stale fingerprint (TOCTOU).
+TOCTOU_CFG="${TEST_ROOT}/gh-toctou"
+mkdir -p "$TOCTOU_CFG"
+printf 'github.com:\n  user: before-rot\n' >"${TOCTOU_CFG}/hosts.yml"
+calls_before_toctou=$(dcr_calls)
+out15=$(GH_CONFIG_DIR="$TOCTOU_CFG" GH_TOKEN="tok-toctou" DCR_GH_LOGIN="runner-before" \
+	DCR_ROTATE_HOSTS_ON_LOOKUP=$'github.com:\n  user: after-rot' run_dcr_resolve)
+# Restore original hosts.yml; if the rotated lookup had mistakenly cached under
+# the pre-lookup fingerprint, this second call would return runner-before from cache.
+printf 'github.com:\n  user: before-rot\n' >"${TOCTOU_CFG}/hosts.yml"
+out16=$(GH_CONFIG_DIR="$TOCTOU_CFG" GH_TOKEN="tok-toctou" DCR_GH_LOGIN="runner-fresh" run_dcr_resolve)
+assert_eq "dcr mid-lookup rotation returns current lookup value" "runner-before" "$out15"
+assert_eq "dcr mid-lookup rotation does not poison pre-rotation fingerprint cache" "runner-fresh" "$out16"
+assert_eq "dcr mid-lookup rotation triggers fresh lookup on next call" "$((calls_before_toctou + 2))" "$(dcr_calls)"
+
 # =============================================================================
 # 2. pulse-macos-verification.sh: label filter, empty-scan TTL, login cache, mid-loop reserve
 # =============================================================================
@@ -223,6 +241,9 @@ cat >"${MAC_BIN}/gh" <<'STUB'
 set -euo pipefail
 printf '%s %s %s\n' "${1:-}" "${2:-}" "${3:-}" >>"$MAC_LOG"
 if [[ "${1:-}" == "api" && "${2:-}" == "user" ]]; then
+	if [[ -n "${MAC_ROTATE_HOSTS_ON_LOOKUP:-}" ]]; then
+		printf '%s\n' "$MAC_ROTATE_HOSTS_ON_LOOKUP" >"${GH_CONFIG_DIR}/hosts.yml"
+	fi
 	printf '%s\n' "${MAC_GH_LOGIN:-maintainer}"
 	exit 0
 fi
@@ -275,6 +296,25 @@ PATH="${MAC_BIN}:${PATH}" MAC_LOG="$MAC_LOG" AIDEVOPS_REPOS_CONFIG="$MAC_REPOS_J
 mac_log_mid=$(<"$MAC_LOG")
 assert_contains "macos mid-loop scans repo-one before reserve trips" "owner/repo-one" "$mac_log_mid"
 assert_not_contains "macos mid-loop stops before repo-two after reserve trips" "owner/repo-two" "$mac_log_mid"
+
+# Concurrent hosts.yml rotation mid-lookup must not poison pulse-macos login cache (TOCTOU).
+MAC_TOCTOU_CFG="${TEST_ROOT}/mac-toctou-cfg"
+MAC_TOCTOU_STATE="${TEST_ROOT}/mac-toctou-state"
+mkdir -p "$MAC_TOCTOU_CFG" "$MAC_TOCTOU_STATE"
+printf 'github.com:\n  user: mac-before\n' >"${MAC_TOCTOU_CFG}/hosts.yml"
+: >"$MAC_LOG"
+write_rest_cache 4000
+PATH="${MAC_BIN}:${PATH}" MAC_LOG="$MAC_LOG" GH_CONFIG_DIR="$MAC_TOCTOU_CFG" \
+	AIDEVOPS_REPOS_CONFIG="$MAC_REPOS_JSON" GH_TOKEN="mac-toctou-tok" \
+	MAC_GH_LOGIN="maintainer" MAC_ROTATE_HOSTS_ON_LOOKUP=$'github.com:\n  user: mac-after' \
+	bash "${SCRIPTS_DIR}/pulse-macos-verification.sh" cycle "$MAC_TOCTOU_STATE"
+printf 'github.com:\n  user: mac-before\n' >"${MAC_TOCTOU_CFG}/hosts.yml"
+: >"$MAC_LOG"
+PATH="${MAC_BIN}:${PATH}" MAC_LOG="$MAC_LOG" GH_CONFIG_DIR="$MAC_TOCTOU_CFG" \
+	AIDEVOPS_REPOS_CONFIG="$MAC_REPOS_JSON" GH_TOKEN="mac-toctou-tok" \
+	MAC_GH_LOGIN="maintainer" \
+	bash "${SCRIPTS_DIR}/pulse-macos-verification.sh" cycle "$MAC_TOCTOU_STATE"
+assert_contains "macos mid-lookup rotation does not poison pre-rotation login cache" "api user" "$(<"$MAC_LOG")"
 
 # =============================================================================
 # 3. routine-comment-responder.sh: empty-stamp before identity & updatedAt skip

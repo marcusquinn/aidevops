@@ -58,5 +58,28 @@ bash "$HELPER" prune --max-count 1 >/dev/null
 [[ ! -d "$BUNDLES/.staging.1.0-abc-1-999999.AAAAAA" ]] || fail "dead-PID old staging removed"
 [[ -d "$BUNDLES/.staging.1.0-abc-1-$$.BBBBBB" ]] || fail "live-PID staging kept"
 [[ -d "$BUNDLES/.staging.1.0-abc-2-999999.CCCCCC" ]] || fail "fresh staging kept"
+
+# GH#42155: default max_bytes scales proportionally to 10% of filesystem size,
+# capped at 8 GiB, with safe 8 GiB fallback on df failure.
+# shellcheck source=../setup/modules/agent-deploy-bundle.sh
+source "$SCRIPT_DIR/../setup/modules/agent-deploy-bundle.sh"
+small_cap=$(
+	df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk 20971520 10000000 10971520 48%% /\n'; }
+	_runtime_bundle_default_max_bytes "$BUNDLES"
+)
+[[ "$small_cap" == "2147483648" ]] || fail "20 GiB filesystem should default max_bytes to 2 GiB (got: $small_cap)"
+
+large_cap=$(
+	df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk 209715200 10000000 199715200 5%% /\n'; }
+	_runtime_bundle_default_max_bytes "$BUNDLES"
+)
+[[ "$large_cap" == "8589934592" ]] || fail "200 GiB filesystem should cap default max_bytes at 8 GiB (got: $large_cap)"
+
+fallback_cap=$(
+	df() { return 1; }
+	_runtime_bundle_default_max_bytes "$BUNDLES"
+)
+[[ "$fallback_cap" == "8589934592" ]] || fail "df failure should fall back to 8 GiB cap (got: $fallback_cap)"
+
 printf 'PASS: runtime-bundle prune command\n'
 exit 0

@@ -16,6 +16,7 @@ import { keepaliveCommand } from "./session-bus-keepalive-cli.mjs";
 import { notifyReleaseCommand, watchReleaseCommand } from "./session-bus-cli-release.mjs";
 import { watchesCommand, watchIssueCommand } from "./session-bus-cli-watch.mjs";
 import { DEFAULT_SERVER } from "./session-bus-launch.mjs";
+import { watchInboxCommand } from "./session-bus-cli-inbox-watch.mjs";
 import { bindCommand, bindingsCommand, launchSessionCommand, unbindCommand } from "./session-bus-cli-bindings.mjs";
 import {
   inboxCommand,
@@ -42,6 +43,8 @@ const USAGE = `Usage: aidevops sessions <command> [options]
   ask <target> <text…> [--wait <s>]  Question; may wake an idle session (never a worker). --wait 1-120 prints the reply (exit 0) or exits 2 on timeout
   reply <msg-id> <text…>             Answer an ask this session received (from an OpenCode session's shell)
   inbox [<session-id>] [--json]      Recent traffic for a session (read-only; default: this session)
+  watch-inbox [<session-id>] [--once] [--timeout <s>] [--json]
+                                     Wait until a wake-eligible ask/reply arrives, then exit 0 (for reactive background-task wakeups)
   outbox <app> [--json] [--ack <id>] Replies for a sender with no session (cli or a chat gateway)
   prune                              Remove dead presence, messages older than 7 days and stale bindings
   watch-release <owner/repo> [--off] This session gets one info notice per lane finalize or dead executor (7 days)
@@ -69,11 +72,11 @@ Exit codes: 0 ok, 1 error, 2 ask --wait timeout, 3 bound session not live, 4 lau
 
 const BOOLEAN_FLAGS = {
   "--json": "json", "--all": "all", "--redact": "redact", "--off": "off", "--dry-run": "dryRun", "--new": "fresh",
-  "-h": "help", "--help": "help",
+  "--once": "once", "-h": "help", "--help": "help",
 };
 const VALUE_FLAGS = {
   "--text-file": "textFile", "--origin": "origin", "--actor": "actor", "--ack": "ack", "--wait": "wait", "--sender": "sender",
-  "--repo": "repo", "--hours": "hours",
+  "--repo": "repo", "--hours": "hours", "--timeout": "timeout",
   // t18892 bindings and launch
   "--app": "app", "--server": "server", "--title": "title", "--bind": "bind", "--directory": "directory",
 };
@@ -88,10 +91,16 @@ function parseWait(value) {
   return seconds;
 }
 
+function parseTimeout(value) {
+  const seconds = Number(value);
+  if (!Number.isInteger(seconds) || seconds < 0 || seconds > 86_400) throw new Error("--timeout must be a whole number of seconds from 0 to 86400");
+  return seconds;
+}
+
 export function parseArgs(argv) {
   const options = {
-    positional: [], json: false, all: false, textFile: "", origin: "", ack: "", wait: 0, sender: "", repo: "",
-    app: "", server: "", title: "", bind: "", directory: "",
+    positional: [], json: false, all: false, textFile: "", origin: "", ack: "", wait: 0, timeout: 0, once: false,
+    sender: "", repo: "", app: "", server: "", title: "", bind: "", directory: "",
   };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -100,7 +109,9 @@ export function parseArgs(argv) {
     else if (Object.hasOwn(valueFlags, arg)) {
       index += 1;
       if (index >= argv.length) throw new Error(`${arg} requires a value`);
-      options[valueFlags[arg]] = arg === "--wait" ? parseWait(argv[index]) : argv[index];
+      if (arg === "--wait") options.wait = parseWait(argv[index]);
+      else if (arg === "--timeout") options.timeout = parseTimeout(argv[index]);
+      else options[valueFlags[arg]] = argv[index];
     } else options.positional.push(arg);
   }
   return options;
@@ -116,6 +127,7 @@ const COMMANDS = {
   ask: (context) => sendCommand(context, "ask"),
   reply: replyCommand,
   inbox: inboxCommand,
+  "watch-inbox": watchInboxCommand,
   outbox: outboxCommand,
   prune: pruneCommand,
   "watch-release": watchReleaseCommand,

@@ -9,6 +9,7 @@ fails closed by raising `Unresolvable`.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import os
 from pathlib import Path
 
@@ -123,3 +124,30 @@ def screen_init_sources(base: Path, destination: Path, bare: bool, templates: li
     if env_template:
         for root in (base, destination):
             _require_plain_template((root / env_template).resolve())
+
+
+def resolve_init_base(cwd: str, directories: list[str]) -> Path:
+    """Apply successive `-C` options to the caller's directory (GH#42167)."""
+    #aidevops:trust-boundary: a not-yet-created `-C` directory is valid for `git init`
+    # (e.g. `mkdir -p dir && git -C dir init`), while existing non-directories and
+    # broken symlinks stay refused; canonical ancestry is still checked downstream.
+    raw = Path(os.path.join(cwd, *directories))
+    require(not (raw.is_symlink() and not raw.is_dir()), "the '-C' path is not a directory")
+    base = raw.resolve()
+    require(not base.exists() or base.is_dir(), "the '-C' path is not a directory")
+    return base
+
+
+def consume_short_cluster(arg: str, remaining: Iterator[str]) -> None:
+    """Validate bundled single-dash short options for `git init` (GH#42167)."""
+    #aidevops:trust-boundary: allow only git-init's known short options (-q, -b);
+    # unknown short options and missing `-b` values stay fail-closed.
+    chars = arg[1:]
+    for idx, char in enumerate(chars):
+        if char == "q":
+            continue
+        if char == "b":
+            value = chars[idx + 1:] if idx + 1 < len(chars) else next(remaining, "")
+            require(bool(value), "option '-b' has no value")
+            return
+        require(False, f"unsupported option '{arg}'")

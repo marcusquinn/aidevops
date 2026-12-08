@@ -362,8 +362,9 @@ _append_prefetch_sub_helpers() {
 	# well within the 600s stage timeout.
 	_run_prefetch_step 30 "$STATE_FILE" "prefetch_hygiene" prefetch_hygiene
 
-	# Append CI failure patterns from notification mining (GH#4480)
-	_run_prefetch_step 30 "$STATE_FILE" "prefetch_ci_failures" prefetch_ci_failures
+	# Note: CI failure notification prefetch runs once below via
+	# prefetch_gh_failure_notifications (GH#42193: removed duplicate
+	# back-to-back prefetch_ci_failures call against the same helper).
 
 	# Append priority-class worker allocations (t1423, reads local file — fast)
 	_append_priority_allocations >>"$STATE_FILE"

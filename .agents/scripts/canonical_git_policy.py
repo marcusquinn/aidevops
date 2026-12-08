@@ -170,6 +170,11 @@ def _unresolvable_target_reason(
     """Why the Git target cannot be resolved from this vector, or empty."""
     if not subcommand and argv and argv[-1] in GLOBAL_VALUE_OPTIONS:
         return f"option '{argv[-1]}' has no value"
+    #aidevops:trust-boundary: `git init` validates `-C` paths (including not-yet-created
+    # directories from `mkdir -p dir && git -C dir init`) inside `classify_init`;
+    # keep missing `-C` directories fail-closed for all other subcommands (GH#42167).
+    if subcommand == "init":
+        return ""
     target = cwd
     for option, value in zip(prefix, prefix[1:]):
         target = os.path.join(target, value) if option == "-C" else target

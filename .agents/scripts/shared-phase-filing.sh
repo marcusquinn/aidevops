@@ -727,6 +727,51 @@ _create_phase_child_issue() {
 # Args: $1=parent_issue, $2=repo_slug, $3=mode ("" bootstrap | "sequential")
 # Returns: 0 if a phase child was filed, 1 otherwise
 #######################################
+# Return 0 when a parent-task issue is dependency-blocked (GH#42157) so phase
+# bootstrap and sequential auto-filing never spawn auto-dispatch children early.
+# Fast-blocks on status:blocked or needs-dependency without API calls, delegates
+# to pulse-dep-graph.sh::is_blocked_by_unresolved when loaded, and falls back to
+# the native GitHub blocked_by REST endpoint (failing open if unavailable).
+_phase_parent_is_dependency_blocked() {
+	local parent_issue="$1"
+	local repo_slug="$2"
+	local labels_csv="${3:-}"
+	local parent_body="${4:-}"
+	local parent_title="${5:-}"
+
+	case ",${labels_csv}," in
+	*,status:blocked,*)
+		_phase_log "Parent #${parent_issue}: carries status:blocked, skip phase filing"
+		return 0
+		;;
+	*,needs-dependency,*)
+		_phase_log "Parent #${parent_issue}: carries needs-dependency, skip phase filing"
+		return 0
+		;;
+	esac
+
+	if declare -F is_blocked_by_unresolved >/dev/null 2>&1; then
+		local labels_json="[]"
+		if [[ -n "$labels_csv" ]]; then
+			labels_json=$(printf '%s' "$labels_csv" | jq -Rc 'split(",") | map(select(length > 0) | {name: .})' 2>/dev/null) || labels_json="[]"
+		fi
+		if is_blocked_by_unresolved "$parent_body" "$repo_slug" "$parent_issue" "$labels_json" "$parent_title"; then
+			_phase_log "Parent #${parent_issue}: has unresolved dependency blocker, skip phase filing"
+			return 0
+		fi
+		return 1
+	fi
+
+	local open_blockers=""
+	open_blockers=$(gh api "repos/${repo_slug}/issues/${parent_issue}/dependencies/blocked_by" \
+		--jq '[.[] | select((.state // "") | test("^open$"; "i")) | .number] | join(",")' 2>/dev/null) || open_blockers=""
+	if [[ -n "$open_blockers" ]]; then
+		_phase_log "Parent #${parent_issue}: blocked by open native dependency #${open_blockers}, skip phase filing"
+		return 0
+	fi
+	return 1
+}
+
 auto_file_next_unfiled_parent_phase() {
 	local parent_issue="$1"
 	local repo_slug="$2"
@@ -759,6 +804,9 @@ auto_file_next_unfiled_parent_phase() {
 		fi
 		;;
 	esac
+	if _phase_parent_is_dependency_blocked "$parent_issue" "$repo_slug" "$parent_labels" "$parent_body" "$parent_title"; then
+		return 1
+	fi
 
 	local phases
 	phases=$(_parse_phases_section "$parent_body")
@@ -890,6 +938,11 @@ _read_open_phase_parent_fields() {
 		return 0
 		;;
 	esac
+	if _phase_parent_is_dependency_blocked "$parent_issue" "$repo_slug" "$parent_labels" "$_PHASE_PARENT_BODY" "$_PHASE_PARENT_TITLE"; then
+		_PHASE_PARENT_BODY=""
+		_PHASE_PARENT_TITLE=""
+		return 0
+	fi
 
 	return 0
 }

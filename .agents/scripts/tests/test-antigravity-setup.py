@@ -53,6 +53,7 @@ def _build_fixture_agents(root: Path, agents_body: str = "# AI DevOps\n\nCore ru
         encoding="utf-8",
     )
     (agents / "hooks/antigravity_lifecycle.py").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+    (agents / "hooks/antigravity_session_bus_relay.py").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
     return agents
 
 
@@ -104,6 +105,13 @@ class AntigravitySetupTests(unittest.TestCase):
             self.assertTrue(stop_cmd.startswith("exec python3 ") and "--event Stop" in stop_cmd)
             bridge_text = (plugin_dir / "rules/aidevops-antigravity.md").read_text(encoding="utf-8")
             self.assertIn("aidevops sessions list", bridge_text)
+            self.assertIn("watch-inbox --once", bridge_text)
+            sidecar_json = plugin_dir / "sidecars/session-bus-relay/sidecar.json"
+            self.assertTrue(sidecar_json.is_file())
+            sidecar_data = json.loads(sidecar_json.read_text(encoding="utf-8"))
+            self.assertEqual(sidecar_data["command"], "python3")
+            self.assertEqual(sidecar_data["restart_policy"], "always")
+            self.assertIn("antigravity_session_bus_relay.py", sidecar_data["args"][0])
 
             mcp_data = json.loads((plugin_dir / "mcp_config.json").read_text(encoding="utf-8"))
             self.assertTrue(all(server.get("disabled") is True for server in mcp_data["mcpServers"].values()))
@@ -129,8 +137,10 @@ class AntigravitySetupTests(unittest.TestCase):
             self.assertTrue((plugin_dir / _AGENTS_MD_REL).is_file())
 
             (agents / "hooks/antigravity_lifecycle.py").unlink()
+            (agents / "hooks/antigravity_session_bus_relay.py").unlink()
             setup.install_plugin(plugin_dir, agents)
             self.assertFalse((plugin_dir / _HOOKS_JSON_REL).exists())
+            self.assertFalse((plugin_dir / "sidecars/session-bus-relay/sidecar.json").exists())
 
     def test_large_rules_split_whole_sections_and_reject_oversized_section(self) -> None:
         sections = [f"## Section {idx}\n\n```bash\necho {idx}\n```\n" + ("Rule guidance line.\n" * 120) for idx in range(15)]
@@ -261,6 +271,7 @@ class AntigravitySetupTests(unittest.TestCase):
             self.assertTrue((plugin_dir / _HOOKS_JSON_REL).is_file())
             self.assertTrue((plugin_dir / "agents/aidevops-build-plus.md").is_file())
             self.assertTrue((plugin_dir / "skills/aidevops-full-loop/SKILL.md").is_file())
+            self.assertTrue((plugin_dir / "sidecars/session-bus-relay/sidecar.json").is_file())
 
             reg = subprocess.run(  # nosec B603 -- repository-owned registry check
                 [
@@ -301,7 +312,9 @@ class AntigravitySetupTests(unittest.TestCase):
                     check=False,
                 )
                 self.assertEqual(val.returncode, 0, val.stdout + val.stderr)
-                self.assertEqual(json.loads(val.stdout).get("findings"), [], val.stdout)
+                parsed_val = json.loads(val.stdout)
+                self.assertEqual(parsed_val.get("findings"), [], val.stdout)
+                self.assertEqual(parsed_val.get("components", {}).get("sidecars"), 1, val.stdout)
 
     def test_lifecycle_session_bus_presence_delivery_and_stop(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -334,12 +347,14 @@ class AntigravitySetupTests(unittest.TestCase):
                     "hookEventName": "SessionStart",
                     "conversationId": conv_id,
                     "cwd": str(work_dir),
+                    "transcriptPath": str(root / ".gemini/antigravity/transcript.jsonl"),
                 })
                 start_msg = start_out["injectSteps"][0]["systemMessage"]["systemMessage"]
                 self.assertIn(sid, start_msg)
                 self.assertIn("aidevops sessions", start_msg)
                 presence = json.loads((bus_dir / "presence" / f"{sid}.json").read_text(encoding="utf-8"))
                 self.assertEqual(presence["kind"], "antigravity")
+                self.assertEqual(presence["runtime"], "antigravity-app")
                 self.assertTrue(presence["messageable"])
                 self.assertEqual(presence["status"], "busy")
 

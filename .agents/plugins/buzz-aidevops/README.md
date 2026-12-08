@@ -152,11 +152,15 @@ How a turn runs:
   from, so a turn never ends silently. (Buzz's bundled harnesses allow instead.)
 - **Opt-in cross-repo routing**: repositories stay read-only to other agents by
   default. To let a Buzz agent route turns into another registered repository's
-  own isolated linked worktree, add `"buzz_cross_repo": true` (and optionally
-  `"buzz_channels": ["<channel-id>"]`) to that repository's entry in
-  `~/.config/aidevops/repos.json` (never in `.aidevops.json`). Address a target
-  explicitly with `repo:<owner/repo>` or `repo:<name>` (or post in its mapped
-  channel). Ambiguous matches ask you to specify `repo:<owner/repo>`, and
+  own isolated linked worktree, configure routing via the locked CLI in
+  `~/.config/aidevops/repos.json` (never in `.aidevops.json`): run
+  `aidevops repos buzz-cross-repo default on` to opt in all owner-maintained
+  repositories (`role: "maintainer"`, active maintenance, non-`local_only`,
+  non-`contributed`), or `aidevops repos buzz-cross-repo <owner/repo> on|off|unset`
+  for per-repo overrides (`false` always beats the registry default). Optional
+  `"buzz_channels": ["<channel-id>"]` maps a channel directly to a repo. Address
+  a target explicitly with `repo:<owner/repo>` or `repo:<name>` (or post in its
+  mapped channel). Ambiguous matches ask you to specify `repo:<owner/repo>`, and
   non-opted-in repositories return a read-only refusal. Each agent keeps a
   bounded LRU pool of up to 4 warm per-repo ACP processes (evicting the
   least-recently-used idle process before starting a 5th).

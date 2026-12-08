@@ -23,7 +23,7 @@
 #   - count_debt_workers
 #   - check_repo_worker_cap
 #   - dispatch class cap helpers (GH#33137, appended after the pure move):
-#     _dispatch_class_from_labels, _dispatch_class_config, _dispatch_class_cap_value,
+#     _dispatch_class_from_labels, _dispatch_class_config, _dispatch_class_worktree_pool_size, _dispatch_class_cap_value,
 #     _dispatch_class_state_dir, _dispatch_class_active_count,
 #     _dispatch_check_class_cap, _dispatch_class_release_reservation
 #
@@ -638,6 +638,10 @@ check_repo_worker_cap() {
 #
 #   "dispatch_classes": { "award-enrichment": { "max_share_pct": 50, "max_workers": 3 } }
 #
+# GH#41530: an optional "worktree_pool": N (1-64) in the same object opts the
+# class into a warm worktree pool (see _dispatch_class_worktree_pool_size and
+# .agents/worker-lifecycle/WARM-POOL.md).
+#
 # cap = floor(simultaneous_target_final * max_share_pct / 100), minimum 1;
 # when max_workers is also set the lower value wins. Unlabelled issues and
 # labels with no configured class are never capped (behaviour unchanged).
@@ -700,6 +704,41 @@ _dispatch_class_config() {
 	fi
 	[[ "$config" =~ ^[0-9]+\ [0-9]+$ ]] || return 0
 	printf '%s\n' "$config"
+	return 0
+}
+
+#######################################
+# Warm worktree pool size for a class (GH#41530, opt-in; 0 = disabled).
+# Configured next to the caps: "dispatch_classes": { "<class>": { "worktree_pool": 4 } }.
+# Only a positive integer enables the pool; anything else is disabled so a typo
+# can never change launch behaviour. Pool-only classes (no cap) are valid.
+# Arguments: $1 - repo slug, $2 - class name, $3 - repo path (optional)
+# Stdout: pool size (0 = disabled)
+#######################################
+_dispatch_class_worktree_pool_size() {
+	local repo_slug="$1"
+	local class="$2"
+	local repo_path="${3:-}"
+	local repos_json="${REPOS_JSON:-${HOME}/.config/aidevops/repos.json}"
+	local filter='(.worktree_pool // 0 | if type == "number" and . == floor and . > 0 and . <= 64 then tostring else "0" end)'
+	local size=""
+
+	command -v jq >/dev/null 2>&1 || {
+		printf '0\n'
+		return 0
+	}
+	if [[ -f "$repos_json" ]]; then
+		size=$(jq -r --arg slug "$repo_slug" --arg class "$class" \
+			"[.initialized_repos[]? | select(.slug == \$slug) | .dispatch_classes[\$class]? | objects] | first // empty | ${filter}" \
+			"$repos_json" 2>/dev/null) || size=""
+	fi
+	if [[ -z "$size" && -n "$repo_path" && -f "${repo_path}/.aidevops.json" ]]; then
+		size=$(jq -r --arg class "$class" \
+			".dispatch_classes[\$class]? | objects | ${filter}" \
+			"${repo_path}/.aidevops.json" 2>/dev/null) || size=""
+	fi
+	[[ "$size" =~ ^[0-9]+$ ]] || size=0
+	printf '%s\n' "$size"
 	return 0
 }
 

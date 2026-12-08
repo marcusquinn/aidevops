@@ -29,6 +29,7 @@ from lib.antigravity_plugin_render import (  # noqa: E402
     render_manifest,
     render_mcp_config,
     render_runtime_bridge_rule,
+    render_sidecar_config,
     render_skill_file,
     split_frontmatter,
     split_rule_chunks,
@@ -148,6 +149,19 @@ def _sync_hooks(plugin_dir: Path, agents: Path, expected: set[Path]) -> None:
     expected.add(target)
 
 
+def _sync_sidecars(plugin_dir: Path, agents: Path, expected: set[Path]) -> int:
+    """Write plugin sidecars/session-bus-relay/sidecar.json when relay script exists."""
+    relay_script = agents / "hooks" / "antigravity_session_bus_relay.py"
+    target = plugin_dir / "sidecars" / "session-bus-relay" / "sidecar.json"
+    if not relay_script.is_file():
+        if target.exists():
+            target.unlink()
+        return 0
+    write_changed(target, render_sidecar_config(relay_script))
+    expected.add(target)
+    return 1
+
+
 def install_plugin(plugin_dir: Path, agents: Path, version: str = "") -> dict[str, int]:
     """Install or reconcile the Antigravity aidevops plugin without touching config.json."""
     agents = agents.expanduser().absolute()
@@ -171,13 +185,14 @@ def install_plugin(plugin_dir: Path, agents: Path, version: str = "") -> dict[st
     agent_count = _sync_agents(plugin_dir, agents, expected)
     skill_count = _sync_skills(plugin_dir, agents, expected)
     _sync_hooks(plugin_dir, agents, expected)
+    sidecar_count = _sync_sidecars(plugin_dir, agents, expected)
 
     prune_stale_files(plugin_dir, expected)
     print(
         f"Antigravity: reconciled aidevops plugin in {plugin_dir} "
-        f"({agent_count} agents, {skill_count} skills)"
+        f"({agent_count} agents, {skill_count} skills, {sidecar_count} sidecars)"
     )
-    return {"agents": agent_count, "skills": skill_count}
+    return {"agents": agent_count, "skills": skill_count, "sidecars": sidecar_count}
 
 
 def show_status(plugin_dir: Path) -> int:
@@ -191,12 +206,13 @@ def show_status(plugin_dir: Path) -> int:
         "rules": len(list((plugin_dir / "rules").glob("*.md"))),
         "agents": len(list((plugin_dir / "agents").glob("*.md"))),
         "skills": len(list((plugin_dir / "skills").glob("*/SKILL.md"))),
+        "sidecars": len(list((plugin_dir / "sidecars").glob("*/sidecar.json"))),
     }
     has_hooks = (plugin_dir / "hooks.json").is_file()
     print(
         f"Antigravity plugin '{data.get('name', 'aidevops')}' v{data.get('version', 'unknown')} "
         f"at {plugin_dir} (rules={counts['rules']}, agents={counts['agents']}, "
-        f"skills={counts['skills']}, hooks={has_hooks})"
+        f"skills={counts['skills']}, sidecars={counts['sidecars']}, hooks={has_hooks})"
     )
     return 0
 

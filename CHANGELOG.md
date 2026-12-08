@@ -10,6 +10,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.371] - 2026-12-08
+
+### Added
+
+- add session-bus-relay App sidecar and watch-inbox CLI wake (GH#42194) (#42196)
+- opt-in warm worktree pool for high-volume dispatch classes (GH#41530) (#42179)
+- run the lifecycle registry pass before reclaim and observation-era passes (#42165)
+- registry decides PR-finished worktree retirement and adopts backlog (t19625) (#42154)
+- normalized harness reader model for session-miner (GH#42118) (#42156)
+
+### Changed
+
+- Maintenance: mark t19547 complete (pr:#42179 completed:2026-12-08) (#42172)
+- Refactor: keep registry.py complexity flat for attribution (GH#42175) (#42177)
+- Documentation: qualify one-line check guarantee to exit 0/1 (#42171)
+- Maintenance: mark t19625 complete (pr:#42154 completed:2026-12-08) (#42133)
+
+### Fixed
+
+- prune runtime bundles under disk pressure and scale default max_bytes to volume (#42191)
+- resolve gitignored .aidevops.json in upgrade-planning and harden TODO completion validation (#42190)
+- repair red main shell suites (GH#42184) (#42198)
+- skip dependency-blocked parent-task issues during phase filing and reconciliation (#42189)
+- release dead-owner interactive footprint claims with empty worktree_path (#42188)
+- include shared OpenCode DB in sessions --text under launcher XDG_DATA_HOME (#42187)
+- release lifecycle admission when restore-proof slots are cleaned (#42182)
+- point star-history at open tracking issue and fail on closed one (#42163)
+
 ## [3.39.370] - 2026-12-08
 
 ### Changed

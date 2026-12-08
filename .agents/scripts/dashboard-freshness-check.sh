@@ -35,9 +35,10 @@
 #   dashboard-freshness-check.sh help                 Show usage
 #
 # Env:
-#   DASHBOARD_FRESHNESS_THRESHOLD_SECONDS   Default 172800 (48h).
-#   DASHBOARD_FRESHNESS_SCAN_INTERVAL       Default 3600 (1h between scans).
-#   DASHBOARD_FRESHNESS_DRY_RUN             If "1", act like --dry-run.
+#   DASHBOARD_FRESHNESS_THRESHOLD_SECONDS          Default 172800 (48h).
+#   DASHBOARD_FRESHNESS_SCAN_INTERVAL              Default 10800 (3h between scans).
+#   DASHBOARD_FRESHNESS_RECOVERY_RECONCILE_INTERVAL Default 21600 (6h clean-alert skip).
+#   DASHBOARD_FRESHNESS_DRY_RUN                    If "1", act like --dry-run.
 
 set -euo pipefail
 
@@ -51,6 +52,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)" || exit 1
 
 # shellcheck source=shared-constants.sh
 source "${SCRIPT_DIR}/shared-constants.sh" || true
+if ! declare -F _file_mtime_epoch >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/portable-stat.sh" ]]; then
+	# shellcheck source=./portable-stat.sh
+	source "${SCRIPT_DIR}/portable-stat.sh" || true
+fi
 
 # Colour fallbacks if shared-constants.sh is not loaded.
 [[ -z "${RED+x}" ]] && RED='\033[0;31m'
@@ -73,8 +78,13 @@ HEALTH_ISSUE_CACHE_DIR="${HOME}/.aidevops/logs"
 # Default 48h — two full schedules of 15-min cadence is ~192 missed runs.
 DASHBOARD_FRESHNESS_THRESHOLD_SECONDS="${DASHBOARD_FRESHNESS_THRESHOLD_SECONDS:-172800}"
 
-# Cadence gate: minimum seconds between scan invocations.
-DASHBOARD_FRESHNESS_SCAN_INTERVAL="${DASHBOARD_FRESHNESS_SCAN_INTERVAL:-3600}"
+# Cadence gate: minimum seconds between scan invocations (3h for 48h threshold).
+DASHBOARD_FRESHNESS_SCAN_INTERVAL="${DASHBOARD_FRESHNESS_SCAN_INTERVAL:-10800}"
+
+# Recovery-alert reconcile interval for dashboards already verified fresh with
+# zero open alerts. Non-forced fresh scans skip full open-issue pagination while
+# the per-dashboard clean stamp is younger than this TTL (default 6h; 0 disables).
+DASHBOARD_FRESHNESS_RECOVERY_RECONCILE_INTERVAL="${DASHBOARD_FRESHNESS_RECOVERY_RECONCILE_INTERVAL:-21600}"
 
 # Dedup window: a stale alert issue suppresses further alerts for this duration.
 DASHBOARD_FRESHNESS_ALERT_TTL_SECONDS="${DASHBOARD_FRESHNESS_ALERT_TTL_SECONDS:-86400}"
@@ -488,11 +498,12 @@ _open_issue_titles_json() {
 	# Query open issue titles and filter locally. GitHub search is unreliable for
 	# HTML-comment dedup markers, and label prefilters can hide generated alerts.
 	issue_list_json="$(gh api --paginate "repos/${slug}/issues?state=open&per_page=100" \
-		--jq '.[] | select(.pull_request == null) | {number,title}' 2>>"$LOGFILE" | jq -s '.')"
-	issue_list_status=$?
+		--jq '.[] | select(.pull_request == null) | {number,title}' 2>>"$LOGFILE" | jq -s '.')" || issue_list_status=$?
 	if (( issue_list_status != 0 )); then
 		_log_error "Failed to list open issues for dashboard freshness recovery in ${slug}: gh api exited ${issue_list_status}"
 		issue_list_json="[]"
+		printf '%s\n' "$issue_list_json"
+		return 1
 	fi
 	[[ -n "$issue_list_json" ]] || issue_list_json="[]"
 	printf '%s\n' "$issue_list_json"
@@ -944,10 +955,108 @@ _file_stale_alert() {
 # Main scan
 # =============================================================================
 
+_dashboard_clean_stamp_path() {
+	local slug="$1"
+	local dash_issue="$2"
+	printf '%s/clean-%s-%s\n' "$STATE_DIR" "${slug//\//_}" "$dash_issue"
+	return 0
+}
+
+_dashboard_clean_stamp_fresh() {
+	local slug="$1"
+	local dash_issue="$2"
+	local ttl="${DASHBOARD_FRESHNESS_RECOVERY_RECONCILE_INTERVAL:-21600}"
+	[[ "$ttl" =~ ^[0-9]+$ ]] || ttl=21600
+	[[ "$ttl" -gt 0 ]] || return 1
+	declare -F _file_mtime_epoch >/dev/null 2>&1 || return 1
+	local stamp now=0 mtime=0
+	stamp="$(_dashboard_clean_stamp_path "$slug" "$dash_issue")"
+	[[ -f "$stamp" && ! -L "$stamp" ]] || return 1
+	now=$(date -u '+%s')
+	mtime=$(_file_mtime_epoch "$stamp" 2>/dev/null || printf '0')
+	[[ "$mtime" =~ ^[0-9]+$ ]] || return 1
+	if [[ "$mtime" -gt 0 && $((now - mtime)) -ge 0 && $((now - mtime)) -lt "$ttl" ]]; then
+		return 0
+	fi
+	return 1
+}
+
+_dashboard_clean_stamp_mark() {
+	local slug="$1"
+	local dash_issue="$2"
+	local stamp
+	stamp="$(_dashboard_clean_stamp_path "$slug" "$dash_issue")"
+	mkdir -p "$STATE_DIR" 2>/dev/null || true
+	touch "$stamp" 2>/dev/null || true
+	return 0
+}
+
+_dashboard_clean_stamp_clear() {
+	local slug="$1"
+	local dash_issue="$2"
+	local stamp
+	stamp="$(_dashboard_clean_stamp_path "$slug" "$dash_issue")"
+	rm -f "$stamp" 2>/dev/null || true
+	return 0
+}
+
+_handle_fresh_dashboard() {
+	local slug="$1"
+	local dash_issue="$2"
+	local iso="$3"
+	local age_secs="$4"
+	local force="${5:-0}"
+	if [[ "$force" != "1" ]] && _dashboard_clean_stamp_fresh "$slug" "$dash_issue"; then
+		return 0
+	fi
+	local open_issues_json="" list_rc=0 open_alerts=""
+	open_issues_json="$(_open_issue_titles_json "$slug")" || list_rc=$?
+	if (( list_rc != 0 )); then
+		_dashboard_clean_stamp_clear "$slug" "$dash_issue"
+		return 0
+	fi
+	open_alerts="$(_open_alert_numbers "$slug" "$dash_issue" "$open_issues_json")"
+	if [[ -z "$open_alerts" ]]; then
+		_dashboard_clean_stamp_mark "$slug" "$dash_issue"
+		return 0
+	fi
+	_dashboard_clean_stamp_clear "$slug" "$dash_issue"
+	_close_recovered_alerts "$slug" "$dash_issue" "$iso" "$age_secs" "$open_issues_json"
+	return 0
+}
+
+_handle_stale_dashboard() {
+	local slug="$1"
+	local dash_issue="$2"
+	local age_secs="$3"
+	local iso="$4"
+	local current_user="$5"
+	local open_issues_json="" incident_status=0
+	_dashboard_clean_stamp_clear "$slug" "$dash_issue"
+	open_issues_json="$(_open_issue_titles_json "$slug")" || true
+	_log_warn "Dashboard ${slug}#${dash_issue} STALE (${age_secs}s > ${DASHBOARD_FRESHNESS_THRESHOLD_SECONDS}s, last_refresh=${iso})"
+	_close_recovered_missing_marker_alerts "$slug" "$dash_issue" "$iso" "$age_secs" "$open_issues_json"
+	_preserve_existing_incident "$slug" "$dash_issue" "$iso" "$current_user" || incident_status=$?
+	if (( incident_status == 0 )); then
+		return 0
+	fi
+	if (( incident_status == 2 )); then
+		_log_warn "Incident dedup unavailable for ${slug}#${dash_issue} — failing closed without creating an alert"
+		return 0
+	fi
+	if _stale_alert_already_open "$slug" "$dash_issue" "$open_issues_json"; then
+		_log_info "Alert already open at ${slug}#${dash_issue} — skipping"
+		return 0
+	fi
+	_file_stale_alert "$slug" "$dash_issue" "$age_secs" "$iso" "$current_user" || true
+	return 0
+}
+
 scan_one_dashboard() {
 	local slug="$1"
 	local dash_issue="$2"
 	local current_user="$3"
+	local force="${4:-0}"
 	local issue_json issue_state body age_line age_secs iso open_issues_json
 
 	if ! command -v gh >/dev/null 2>&1; then
@@ -989,10 +1098,11 @@ scan_one_dashboard() {
 		_log_warn "Empty body from gh at ${slug}#${dash_issue}"
 		return 0
 	fi
-	open_issues_json="$(_open_issue_titles_json "$slug")"
 
 	age_line="$(printf '%s' "$body" | _compute_body_age)"
 	if [[ "$age_line" == "$MARKER_MISSING" ]]; then
+		_dashboard_clean_stamp_clear "$slug" "$dash_issue"
+		open_issues_json="$(_open_issue_titles_json "$slug")" || true
 		_log_warn "Dashboard ${slug}#${dash_issue} is missing last_refresh marker"
 		local incident_status=0
 		_preserve_existing_incident "$slug" "$dash_issue" "$MARKER_MISSING" "$current_user" || incident_status=$?
@@ -1021,26 +1131,11 @@ scan_one_dashboard() {
 
 	if (( age_secs <= DASHBOARD_FRESHNESS_THRESHOLD_SECONDS )); then
 		_log_info "Dashboard ${slug}#${dash_issue} fresh (${age_secs}s ≤ ${DASHBOARD_FRESHNESS_THRESHOLD_SECONDS}s)"
-		_close_recovered_alerts "$slug" "$dash_issue" "$iso" "$age_secs" "$open_issues_json"
+		_handle_fresh_dashboard "$slug" "$dash_issue" "$iso" "$age_secs" "$force"
 		return 0
 	fi
 
-	_log_warn "Dashboard ${slug}#${dash_issue} STALE (${age_secs}s > ${DASHBOARD_FRESHNESS_THRESHOLD_SECONDS}s, last_refresh=${iso})"
-	_close_recovered_missing_marker_alerts "$slug" "$dash_issue" "$iso" "$age_secs" "$open_issues_json"
-	local incident_status=0
-	_preserve_existing_incident "$slug" "$dash_issue" "$iso" "$current_user" || incident_status=$?
-	if (( incident_status == 0 )); then
-		return 0
-	fi
-	if (( incident_status == 2 )); then
-		_log_warn "Incident dedup unavailable for ${slug}#${dash_issue} — failing closed without creating an alert"
-		return 0
-	fi
-	if _stale_alert_already_open "$slug" "$dash_issue" "$open_issues_json"; then
-		_log_info "Alert already open at ${slug}#${dash_issue} — skipping"
-		return 0
-	fi
-	_file_stale_alert "$slug" "$dash_issue" "$age_secs" "$iso" "$current_user" || true
+	_handle_stale_dashboard "$slug" "$dash_issue" "$age_secs" "$iso" "$current_user"
 	return 0
 }
 
@@ -1109,7 +1204,7 @@ cmd_scan() {
 		if ! _dashboard_freshness_worker_reserve_allows; then
 			break
 		fi
-		scan_one_dashboard "$slug" "$dash_issue" "$current_user" || true
+		scan_one_dashboard "$slug" "$dash_issue" "$current_user" "$force" || true
 		checked=$(( checked + 1 ))
 	done <<<"$dashes"
 
@@ -1155,9 +1250,10 @@ Commands:
   help                          Show this message.
 
 Env vars:
-  DASHBOARD_FRESHNESS_THRESHOLD_SECONDS   Default 172800 (48h).
-  DASHBOARD_FRESHNESS_SCAN_INTERVAL       Default 3600 (1h cadence).
-  DASHBOARD_FRESHNESS_DRY_RUN             If "1", file no issues.
+  DASHBOARD_FRESHNESS_THRESHOLD_SECONDS           Default 172800 (48h).
+  DASHBOARD_FRESHNESS_SCAN_INTERVAL               Default 10800 (3h cadence).
+  DASHBOARD_FRESHNESS_RECOVERY_RECONCILE_INTERVAL Default 21600 (6h clean skip).
+  DASHBOARD_FRESHNESS_DRY_RUN                     If "1", file no issues.
 
 State:
   ~/.aidevops/cache/dashboard-freshness/last-scan

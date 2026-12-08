@@ -623,7 +623,14 @@ _worktree_pressure_present() {
 	fi
 	read -r max_count threshold < <(_worktree_cap_and_threshold)
 	if [[ -n "$worktree_base" ]] && declare -F aidevops_worktree_capacity_check >/dev/null 2>&1; then
-		aidevops_worktree_capacity_check "$worktree_base" || return 0
+		local cap_rc=0
+		aidevops_worktree_capacity_check "$worktree_base" || cap_rc=$?
+		if [[ "$cap_rc" -eq 1 ]]; then
+			WORKTREE_PRESSURE_REASON="disk-critical"
+			return 0
+		elif [[ "$cap_rc" -ne 0 ]]; then
+			return 0
+		fi
 		if declare -F aidevops_worktree_cleanup_headroom_low >/dev/null 2>&1 && aidevops_worktree_cleanup_headroom_low; then
 			WORKTREE_PRESSURE_REASON="disk-headroom"
 			return 0
@@ -772,25 +779,56 @@ main() {
 	# --lifecycle-only keeps the routine budget: worktree-lifecycle-helper.sh
 	# runs that mode under an 840 s timeout, and a kill mid-removal strands it.
 	local cleanup_budget="$_CLEANUP_WORKTREES_ROUTINE_BUDGET"
+	local pressure_reason=""
 	if [[ "$pressure" -eq 1 && "$lifecycle_only" -eq 0 ]]; then
 		cleanup_budget="$CLEANUP_WORKTREES_PRESSURE_BUDGET"
-		echo "[cleanup-worktrees-async] cleanup budget=${cleanup_budget} reason=${WORKTREE_PRESSURE_REASON}" >>"$LOGFILE"
+		pressure_reason="${WORKTREE_PRESSURE_REASON:-capacity-pressure}"
+		echo "[cleanup-worktrees-async] cleanup budget=${cleanup_budget} reason=${pressure_reason}" >>"$LOGFILE"
 	fi
-	_run_cleanup_pass "$cleanup_budget" "$lifecycle_only"
+	_run_cleanup_pass "$cleanup_budget" "$lifecycle_only" "$pressure_reason"
+	return 0
+}
+
+# GH#42155: Under disk pressure, trim unreferenced runtime bundles before the
+# longer worktree pass. Active, previous, Pulse-pinned, and live-leased bundles
+# stay protected inside runtime-bundle-rollback-helper.sh prune.
+_prune_runtime_bundles_under_disk_pressure() {
+	local pressure_reason="${1:-}"
+	case "$pressure_reason" in
+	disk-critical | disk-headroom) ;;
+	*) return 0 ;;
+	esac
+	local agents_link="${HOME:-}/.aidevops/agents"
+	[[ -n "${HOME:-}" && -L "$agents_link" ]] || return 0
+	local helper="${SCRIPT_DIR}/runtime-bundle-rollback-helper.sh"
+	[[ -f "$helper" ]] && declare -F timeout_sec >/dev/null 2>&1 || return 0
+	local max_count="${AIDEVOPS_RUNTIME_BUNDLE_PRESSURE_MAX_COUNT:-5}"
+	[[ "$max_count" =~ ^[1-9][0-9]*$ ]] || max_count=5
+	local rc=0
+	AIDEVOPS_RUNTIME_TRANSITION_LOCK_WAIT_SECONDS=5 \
+		timeout_sec 60 bash "$helper" prune --max-count "$max_count" >>"$LOGFILE" 2>&1 || rc=$?
+	if [[ "$rc" -ne 0 ]]; then
+		echo "[cleanup-worktrees-async] runtime-bundle pressure prune exited rc=${rc} (non-fatal)" >>"$LOGFILE"
+	fi
 	return 0
 }
 
 # Run the guarded cleanup pass under the held async lock and log its outcome.
-# $1: cleanup_worktrees budget in seconds; $2: 1 for --lifecycle-only scope.
+# $1: cleanup_worktrees budget in seconds; $2: 1 for --lifecycle-only scope;
+# $3: optional pressure reason when triggered under capacity/disk pressure.
 _run_cleanup_pass() {
 	local cleanup_budget="$1"
 	local lifecycle_only="$2"
+	local pressure_reason="${3:-}"
 	echo "[cleanup-worktrees-async] Starting cleanup_worktrees (cadence OK)" >>"$LOGFILE"
 	_reconcile_worktree_registry
 	_reconcile_lifecycle_receipts
 	_release_retained_worker_units
 	_prune_missing_worktree_metadata_all_repos
 	_reclaim_branch_cleanup_transports_all_repos
+	if [[ "$lifecycle_only" -eq 0 && -n "$pressure_reason" ]]; then
+		_prune_runtime_bundles_under_disk_pressure "$pressure_reason"
+	fi
 
 	local rc=0
 	local outcome="success"

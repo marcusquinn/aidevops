@@ -14,7 +14,8 @@
 #   - _dlw_setup_worker_log
 #   (tier/model selection: pulse-dispatch-worker-model.sh)
 #   (worktree pre-creation/reuse, seed base, precreate failure reporting and
-#    path helpers: pulse-dispatch-worker-launch-worktree.sh, GH#41514)
+#    path helpers: pulse-dispatch-worker-launch-worktree.sh, GH#41514;
+#    opt-in warm worktree pool: pulse-dispatch-worker-launch-pool.sh, GH#41530)
 #   (node_modules restore: pulse-dispatch-worker-deps.sh)
 #   - _dlw_renew_prelaunch_lease
 #   - _dlw_prewarm_opencode_db
@@ -64,6 +65,9 @@ source "${_DLW_SCRIPT_DIR}/pulse-dispatch-worker-deps.sh"
 # shellcheck source=./pulse-dispatch-worker-launch-worktree.sh
 # shellcheck disable=SC1091  # _DLW_SCRIPT_DIR is resolved at runtime.
 source "${_DLW_SCRIPT_DIR}/pulse-dispatch-worker-launch-worktree.sh"
+# shellcheck source=./pulse-dispatch-worker-launch-pool.sh
+# shellcheck disable=SC1091  # _DLW_SCRIPT_DIR is resolved at runtime.
+source "${_DLW_SCRIPT_DIR}/pulse-dispatch-worker-launch-pool.sh"
 unset _DLW_SCRIPT_DIR
 : "${AIDEVOPS_UNKNOWN_VERSION:=unknown}"
 if [[ -z "${_DLW_ZERO_ATTEMPT_EVIDENCE_PATTERN+x}" ]]; then
@@ -1383,12 +1387,12 @@ _dispatch_launch_worker() {
 	_dlw_begin_prelaunch "$issue_number" "$repo_slug" "$session_key" "$worker_log" || return $?
 	_ds_record "$issue_number" "$repo_slug" "begin_prelaunch" "$_ds_t0"
 
-	# t2981: capture pre-creation return code — skip dispatch on failure
-	# instead of falling back to canonical repo on the default branch.
+	# t2981: skip dispatch on pre-creation failure; never fall back to the canonical repo.
 	_dlw_prelaunch_budget_available "$issue_number" "$repo_slug" || return $?
 	_dlw_resolve_seed_base "$issue_number" "$repo_slug" "$issue_meta_json" "$repo_path" || return $?
 	prompt+=$(_dlw_seed_prompt_note)
 	_ds_t0=$(_ds_now_ns)
+	_dlwp_resolve_class "$repo_slug" "$issue_meta_json" "$repo_path" # GH#41530 opt-in pool; always 0
 	if ! _dlw_precreate_worktree "$issue_number" "$repo_path"; then
 		_ds_record "$issue_number" "$repo_slug" "precreate_worktree" "$_ds_t0"
 		_dlw_report_precreate_failure "$issue_number" "$repo_slug" || return $?

@@ -100,6 +100,57 @@ class CanonicalCases:
                                      lambda value: publish(directory / "journal.json", value))
         return proof, record
 
+    def open_admissions(self):
+        """Lifecycle registry admissions (GH#42173) still open under the proof directory."""
+        database = self.root / "lifecycle" / "registry.sqlite3"
+        if not database.is_file():
+            return []
+        with closing(sqlite3.connect(database)) as connection:
+            return [row[0] for row in connection.execute(
+                "SELECT path FROM generation_admissions WHERE path LIKE ? ORDER BY path",
+                (str(self.root / "proof") + "/%",))]
+
+    def test_canonical_proof_retains_slot_and_admission_when_cleanup_is_refused(self):
+        def intruder(*args):
+            self.helper(*args)
+            (Path(args[3]).parent / "unexpected").write_bytes(b"not proof state")
+
+        with self.assertRaisesRegex(ValueError, "unexpected-entry"):
+            self.canonical_proof(self.archive(), intruder)
+        receipt = json.loads((self.root / "proof/journal.json").read_text())["canonical_restore"]
+        target = self.root / "proof" / receipt["slot"] / "worktree"
+        self.assertTrue(target.is_dir())
+        self.assertEqual(self.open_admissions(), [str(target)])
+        self.assertIn(str(target).encode(), self.git(self.repo, "worktree", "list", "--porcelain"))
+
+    def test_canonical_proof_keeps_slot_until_admission_is_released(self):
+        from worktree_archive_restore import RestorationProof
+        from worktree_recovery_migration_state import publish
+        import worktree_recovery_restore_slots as slots
+        real = slots.registry_status
+
+        def refuse_release(state, *arguments):
+            return {"status": "waiting-for-runs"} if arguments[0] == "release-vacant-path" else real(state, *arguments)
+
+        with patch.object(slots, "registry_status", refuse_release), \
+                self.assertRaisesRegex(ValueError, "admission-release-pending"):
+            self.canonical_proof(self.archive())
+        directory = self.root / "proof"
+        record = json.loads((directory / "journal.json").read_text())
+        receipt = record["canonical_restore"]
+        slot = directory / receipt["slot"]
+        # Git registration is gone, but the slot stays as the admission's parent.
+        self.assertEqual(receipt["state"], "cleanup-pending")
+        self.assertTrue(slot.is_dir())
+        self.assertFalse((slot / "worktree").exists())
+        self.assertEqual(self.open_admissions(), [str(slot / "worktree")])
+        self.assertNotIn(str(slot).encode(), self.git(self.repo, "worktree", "list", "--porcelain"))
+        # The next pass resumes the same cleanup and releases what creation opened.
+        with patch.dict(os.environ, self.env):
+            RestorationProof(directory, record, self.helper, lambda value: publish(directory / "journal.json", value))
+        self.assertFalse(slot.exists())
+        self.assertEqual(self.open_admissions(), [])
+
     def test_canonical_proof_reuses_restore_and_cleans_registration(self):
         (self.work / "mixed.txt").write_bytes(b"staged\n")
         self.git(self.work, "add", "mixed.txt")
@@ -110,10 +161,13 @@ class CanonicalCases:
         (self.work / "link").symlink_to("mixed.txt")
         archive = self.archive()
         calls = []
+        admitted = []
 
         def command(*args):
             calls.append(args[0])
-            return self.helper(*args)
+            result = self.helper(*args)
+            admitted.append(self.open_admissions())  # GH#42173: creation opens one admission
+            return result
 
         proof, record = self.canonical_proof(archive, command)
         proof.check()
@@ -123,6 +177,8 @@ class CanonicalCases:
         self.assertEqual(receipt["state"], "cleaned")
         self.assertFalse((self.root / "proof" / receipt["slot"]).exists())
         target = str(self.root / "proof" / receipt["slot"] / "worktree")
+        self.assertEqual(admitted, [[target]])
+        self.assertEqual(self.open_admissions(), [])
         with closing(sqlite3.connect(self.env["WORKTREE_REGISTRY_DB"])) as connection:
             self.assertIsNone(connection.execute("SELECT 1 FROM worktree_owners WHERE worktree_path = ?",
                                                 (target,)).fetchone())
@@ -157,11 +213,13 @@ class CanonicalCases:
         self.assertEqual(stuck["state"], "restoring")
         stuck_target = directory / stuck["slot"] / "worktree"
         self.assertTrue(stuck_target.is_dir())
+        self.assertEqual(self.open_admissions(), [str(stuck_target)])
         # Resume from the journalled record, as the producer/retirement callers do.
         with patch.dict(os.environ, self.env):
             proof = RestorationProof(directory, record, self.helper,
                                      lambda value: publish(directory / "journal.json", value))
         proof.check()
+        self.assertEqual(self.open_admissions(), [])  # GH#42173: recover_unsealed releases it
         receipt = record["canonical_restore"]
         self.assertEqual(receipt["state"], "cleaned")
         self.assertEqual(receipt["registration"]["backend"], "legacy-guards")

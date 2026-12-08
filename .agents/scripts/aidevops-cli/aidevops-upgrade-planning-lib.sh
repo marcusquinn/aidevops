@@ -29,22 +29,41 @@ _AIDEVOPS_UPGRADE_TOON_META="TOON:meta"
 
 # Upgrade planning helpers (extracted for complexity reduction)
 
+_upgrade_resolve_config_file() {
+	local project_root="$1"
+	if [[ -f "$project_root/.aidevops.json" ]]; then
+		printf '%s\n' "$project_root/.aidevops.json"
+		return 0
+	fi
+	local canonical_root=""
+	if declare -F resolve_canonical_repo_path >/dev/null 2>&1; then
+		canonical_root=$(resolve_canonical_repo_path "$project_root")
+	fi
+	if [[ -n "$canonical_root" && "$canonical_root" != "$project_root" && -f "$canonical_root/.aidevops.json" ]]; then
+		printf '%s\n' "$canonical_root/.aidevops.json"
+		return 0
+	fi
+	return 1
+}
+
 _upgrade_validate() {
 	local project_root="$1"
-	[[ ! -f "$project_root/.aidevops.json" ]] && {
+	local config_file=""
+	config_file=$(_upgrade_resolve_config_file "$project_root" || true)
+	[[ -z "$config_file" || ! -f "$config_file" ]] && {
 		print_error "aidevops not initialized in this project"
 		print_info "Run 'aidevops init' first"
 		return 1
 	}
 	if command -v jq &>/dev/null; then
-		jq -e '.features.planning == true' "$project_root/.aidevops.json" &>/dev/null || {
+		jq -e '.features.planning == true' "$config_file" &>/dev/null || {
 			print_error "Planning feature not enabled"
 			print_info "Run 'aidevops init planning' to enable"
 			return 1
 		}
 	else
 		local pe
-		pe=$(grep -o '"planning": *true' "$project_root/.aidevops.json" 2>/dev/null || echo "")
+		pe=$(grep -o '"planning": *true' "$config_file" 2>/dev/null || echo "")
 		[[ -z "$pe" ]] && {
 			print_error "Planning feature not enabled"
 			print_info "Run 'aidevops init planning' to enable"
@@ -256,6 +275,37 @@ _upgrade_todo_reinsert_sections() {
 # fails closed — restoring the original file and returning 1 — when any task
 # line or continuation line from the original would be lost. This holds even
 # with --no-backup, because the original is always kept in the work dir.
+# Render a planning template without YAML frontmatter, framework SPDX headers,
+# or leading blank lines, preserving an existing custom H1 heading if present.
+_upgrade_render_template() {
+	local template="$1" target="$2" existing_h1="${3:-}"
+	local has_fm=0
+	[[ "$(head -n 1 "$template" 2>/dev/null || true)" == "---" ]] && has_fm=1
+	awk -v has_fm="$has_fm" '
+		has_fm && !body {
+			if ($0 == "---") {
+				sep++
+				if (sep == 2) body = 1
+			}
+			next
+		}
+		!started && /^[[:space:]]*$/ { next }
+		!started && /^<!-- SPDX-/ { next }
+		{ started = 1; print }
+	' "$template" >"$target" 2>/dev/null || true
+	if [[ ! -s "$target" ]]; then
+		cp "$template" "$target" || return 1
+	fi
+	if [[ -n "$existing_h1" ]]; then
+		local h1_tmp="${target}.h1"
+		EXISTING_H1="$existing_h1" awk '
+			!replaced && /^# / { print ENVIRON["EXISTING_H1"]; replaced = 1; next }
+			{ print }
+		' "$target" >"$h1_tmp" && mv "$h1_tmp" "$target"
+	fi
+	return 0
+}
+
 _upgrade_todo() {
 	local todo_file="$1" todo_template="$2" backup="$3"
 	print_info "Upgrading TODO.md..."
@@ -264,8 +314,10 @@ _upgrade_todo() {
 	# shellcheck disable=SC2064  # intentional $workdir expansion at trap-set time
 	trap "rm -rf \"${workdir}\"" RETURN
 	local had_original=false
+	local existing_h1=""
 	if [[ -f "$todo_file" ]]; then
 		had_original=true
+		existing_h1=$(grep -m1 '^# ' "$todo_file" 2>/dev/null || true)
 		cp "$todo_file" "$workdir/original.md" || {
 			print_error "Could not snapshot TODO.md before upgrade; leaving it unchanged"
 			return 1
@@ -279,7 +331,7 @@ _upgrade_todo() {
 		}
 	fi
 	local temp_todo="${todo_file}.new"
-	if awk '/^---$/ && !p {c++; if(c==2) p=1; next} p' "$todo_template" >"$temp_todo" 2>/dev/null && [[ -s "$temp_todo" ]]; then
+	if _upgrade_render_template "$todo_template" "$temp_todo" "$existing_h1" && [[ -s "$temp_todo" ]]; then
 		mv "$temp_todo" "$todo_file"
 	else
 		rm -f "$temp_todo"
@@ -329,7 +381,9 @@ _upgrade_plans() {
 	print_info "Upgrading todo/PLANS.md..."
 	mkdir -p "$project_root/todo/tasks"
 	local existing_plans=""
+	local existing_h1=""
 	if [[ -f "$plans_file" ]]; then
+		existing_h1=$(grep -m1 '^# ' "$plans_file" 2>/dev/null || true)
 		existing_plans=$(awk '/^### /{found=1} found{print}' "$plans_file" 2>/dev/null || echo "")
 		[[ "$backup" == "$_AIDEVOPS_UPGRADE_TRUE" ]] && {
 			cp "$plans_file" "${plans_file}.bak"
@@ -337,7 +391,7 @@ _upgrade_plans() {
 		}
 	fi
 	local temp_plans="${plans_file}.new"
-	if awk '/^---$/ && !p {c++; if(c==2) p=1; next} p' "$plans_template" >"$temp_plans" 2>/dev/null && [[ -s "$temp_plans" ]]; then
+	if _upgrade_render_template "$plans_template" "$temp_plans" "$existing_h1" && [[ -s "$temp_plans" ]]; then
 		mv "$temp_plans" "$plans_file"
 	else
 		rm -f "$temp_plans"
@@ -381,6 +435,42 @@ _upgrade_config_version() {
 			local tj="${config_file}.tmp"
 			awk -v ver="$av" '/"version":/ { sub(/"version": "[^"]*"/, "\"version\": \"" ver "\",\n  \"templates_version\": \"" ver "\"") } { print }' "$config_file" >"$tj" && mv "$tj" "$config_file"
 		else sed_inplace "s/\"templates_version\": \"[^\"]*\"/\"templates_version\": \"$av\"/" "$config_file" 2>/dev/null || true; fi
+	fi
+	return 0
+}
+
+_upgrade_print_next_steps() {
+	local project_root="$1" backup="$2" todo_needs="$3" plans_needs="$4"
+	local canonical_root="$project_root"
+	if declare -F resolve_canonical_repo_path >/dev/null 2>&1; then
+		canonical_root=$(resolve_canonical_repo_path "$project_root")
+	fi
+	if [[ -n "$canonical_root" && "$canonical_root" != "$project_root" ]]; then
+		echo ""
+		print_info "Upgraded inside linked worktree: $project_root"
+	fi
+	echo ""
+	echo "Next steps:"
+	if [[ -n "$canonical_root" && "$canonical_root" != "$project_root" ]]; then
+		echo "  1. cd \"$project_root\""
+		echo "  2. Review the upgraded files and verify your tasks were preserved"
+		if [[ "$backup" == "$_AIDEVOPS_UPGRADE_TRUE" ]]; then
+			echo "  3. Remove .bak files, then commit and open a PR"
+		else
+			echo "  3. Commit the upgraded planning files and open a PR"
+		fi
+	else
+		echo "  1. Review the upgraded files"
+		echo "  2. Verify your tasks were preserved"
+		if [[ "$backup" == "$_AIDEVOPS_UPGRADE_TRUE" ]]; then
+			echo "  3. Remove .bak files when satisfied"
+		fi
+	fi
+	if [[ "$backup" == "$_AIDEVOPS_UPGRADE_TRUE" ]]; then
+		echo ""
+		echo "If issues occurred, restore from backups:"
+		[[ "$todo_needs" == "$_AIDEVOPS_UPGRADE_TRUE" ]] && echo "  mv TODO.md.bak TODO.md"
+		[[ "$plans_needs" == "$_AIDEVOPS_UPGRADE_TRUE" ]] && echo "  mv todo/PLANS.md.bak todo/PLANS.md"
 	fi
 	return 0
 }
@@ -467,19 +557,13 @@ cmd_upgrade_planning() {
 	if [[ "$plans_needs" == "$_AIDEVOPS_UPGRADE_TRUE" ]]; then
 		_upgrade_plans "$plans_file" "$plans_template" "$backup" "$project_root"
 	fi
-	_upgrade_config_version "$project_root/.aidevops.json"
+	if [[ -f "$project_root/.aidevops.json" ]]; then
+		_upgrade_config_version "$project_root/.aidevops.json"
+	else
+		print_info "Skipped updating .aidevops.json (resolved read-only from canonical checkout)"
+	fi
 	echo ""
 	print_success "Planning files upgraded!"
-	echo ""
-	echo "Next steps:"
-	echo "  1. Review the upgraded files"
-	echo "  2. Verify your tasks were preserved"
-	if [[ "$backup" == "$_AIDEVOPS_UPGRADE_TRUE" ]]; then
-		echo "  3. Remove .bak files when satisfied"
-		echo ""
-		echo "If issues occurred, restore from backups:"
-		[[ "$todo_needs" == "$_AIDEVOPS_UPGRADE_TRUE" ]] && echo "  mv TODO.md.bak TODO.md"
-		[[ "$plans_needs" == "$_AIDEVOPS_UPGRADE_TRUE" ]] && echo "  mv todo/PLANS.md.bak todo/PLANS.md"
-	fi
+	_upgrade_print_next_steps "$project_root" "$backup" "$todo_needs" "$plans_needs"
 	return 0
 }

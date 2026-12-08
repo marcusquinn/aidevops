@@ -176,21 +176,42 @@ select_current_workflow_failures_json() {
 }
 
 # Fetch only the repo-level runs that select_current_workflow_failures_json can
-# keep, filtered server-side by event (and by default branch for push), merged
-# and de-duplicated. One unfiltered page of 100 runs covered only ~25 minutes on
-# a busy repo (2,500 runs in 11 h), so an hourly miner never saw default-branch
-# push failures such as a workflow file that GitHub rejects (GH#39466).
+# keep, filtered by event (and by default branch for push), merged and
+# de-duplicated. When all runs since since_iso fit in one unfiltered page
+# (total_count <= 100), filter client-side in 1 REST call instead of 5.
+# Busy repos with >100 runs since since_iso retain the 5 server-side event
+# queries so default-branch push failures stay visible (GH#39466).
 fetch_repo_level_runs_json() {
 	local repo_slug="$1" since_iso="$2" default_branch="$3"
-	local event="" query="" pages="" branch_uri=""
+	local event="" query="" pages="" branch_uri="" first_page="" filtered=""
+	local repo_events="push schedule workflow_dispatch issues pull_request_target"
+	local push_event="${repo_events%% *}"
+
+	# NOSONAR - $since_iso is output of date(1); $repo_slug is a validated owner/repo slug
+	first_page=$(gh api "repos/${repo_slug}/actions/runs?created=%3E%3D${since_iso}&per_page=100" 2>/dev/null || printf '{}')
+	filtered=$(printf '%s' "$first_page" | jq -ce --arg branch "$default_branch" --arg events "$repo_events" --arg push_ev "$push_event" '
+		select((.total_count | type) == "number" and .total_count <= 100 and ((.workflow_runs? // []) | length) >= .total_count)
+		| ($events | split(" ")) as $allowed
+		| {
+			workflow_runs: (
+				[(.workflow_runs? // [])[]
+					| select((.event // "") as $ev | ($allowed | index($ev)) != null)
+					| select((.event // "") != $push_ev or (.head_branch // "") == $branch)
+				] | unique_by(.id)
+			)
+		}
+	' 2>/dev/null || true)
+	if [[ -n "$filtered" ]]; then
+		printf '%s\n' "$filtered"
+		return 0
+	fi
 
 	branch_uri=$(printf '%s' "$default_branch" | jq -sRr '@uri')
-	for event in push schedule workflow_dispatch issues pull_request_target; do
+	for event in $repo_events; do
 		query="created=%3E%3D${since_iso}&event=${event}&per_page=100"
-		case "$event" in
-		push) query="${query}&branch=${branch_uri}" ;;
-		*) ;;
-		esac
+		if [[ "$event" == "$push_event" ]]; then
+			query="${query}&branch=${branch_uri}"
+		fi
 		# NOSONAR - $since_iso is output of date(1); $repo_slug is a validated owner/repo slug
 		pages+="$(gh api "repos/${repo_slug}/actions/runs?${query}" 2>/dev/null || printf '{}')"$'\n'
 	done
@@ -271,13 +292,56 @@ workflow_failure_superseded_cross_event() {
 	return 1
 }
 
+# Resolve a repository's default branch with a 24h file cache
+# (GH_FAILURE_MINER_DEFAULT_BRANCH_TTL_SECONDS, default 86400; 0 disables).
+_gfm_resolve_default_branch() {
+	local repo_slug="$1"
+	local ttl="${GH_FAILURE_MINER_DEFAULT_BRANCH_TTL_SECONDS:-86400}"
+	[[ "$ttl" =~ ^[0-9]+$ ]] || ttl=86400
+	local cache_dir="${AIDEVOPS_CACHE_DIR:-${HOME}/.aidevops/cache}/gh-failure-miner"
+	local cache_file="" now=0 mtime=0 cached="" branch="" tmp_file=""
+	if [[ "$ttl" -gt 0 && "$(type -t gh 2>/dev/null || true)" != "function" ]] && declare -F _file_mtime_epoch >/dev/null 2>&1; then
+		cache_file="${cache_dir}/default-branch-${repo_slug//\//_}"
+		if [[ -f "$cache_file" && ! -L "$cache_file" ]]; then
+			now=$(date -u '+%s')
+			mtime=$(_file_mtime_epoch "$cache_file" 2>/dev/null || printf '0')
+			[[ "$mtime" =~ ^[0-9]+$ ]] || mtime=0
+			if [[ "$mtime" -gt 0 && $((now - mtime)) -ge 0 && $((now - mtime)) -lt "$ttl" ]]; then
+				IFS= read -r cached <"$cache_file" 2>/dev/null || cached=""
+				if [[ -n "$cached" && "$cached" != *[[:space:]]* ]]; then
+					printf '%s' "$cached"
+					return 0
+				fi
+			fi
+		fi
+	fi
+	# NOSONAR - $repo_slug is a validated owner/repo slug
+	branch=$(gh api "repos/${repo_slug}" --jq '.default_branch' 2>/dev/null || printf '')
+	if [[ -n "$branch" && "$branch" != *[[:space:]]* && -n "$cache_file" && "$ttl" -gt 0 ]]; then
+		if mkdir -p "$cache_dir" 2>/dev/null; then
+			chmod 700 "$cache_dir" 2>/dev/null || true
+			tmp_file=$(mktemp "${cache_dir}/.default-branch.XXXXXX" 2>/dev/null || true)
+			if [[ -n "$tmp_file" ]]; then
+				chmod 600 "$tmp_file" 2>/dev/null || true
+				if printf '%s\n' "$branch" >"$tmp_file" 2>/dev/null; then
+					mv -f "$tmp_file" "$cache_file" 2>/dev/null || rm -f "$tmp_file" 2>/dev/null || true
+				else
+					rm -f "$tmp_file" 2>/dev/null || true
+				fi
+			fi
+		fi
+	fi
+	printf '%s' "$branch"
+	return 0
+}
+
 # Emit workflow-run events for one repo. Prints the updated run_logs_checked count.
 emit_workflow_run_events() {
 	local repo_slug="$1" since_iso="$2" include_logs="$3"
 	local run_logs_checked="$4" max_run_logs="$5" event_file="$6"
 
 	local default_branch runs_json failed_json
-	default_branch=$(gh api "repos/${repo_slug}" --jq '.default_branch' 2>/dev/null || printf '')
+	default_branch=$(_gfm_resolve_default_branch "$repo_slug")
 	if [[ -z "$default_branch" ]]; then
 		printf '%s' "$run_logs_checked"
 		return 0

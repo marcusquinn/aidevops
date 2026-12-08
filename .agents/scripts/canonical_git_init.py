@@ -13,6 +13,7 @@ not move the destination and are accepted once screened (GH#41733).
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import os
 import re
 import shlex
@@ -22,8 +23,10 @@ from canonical_git_invocation import without_neutral_flags
 from canonical_git_init_screen import (
     PATH_ENV as _PATH_ENV,
     Unresolvable as _Unresolvable,
+    consume_short_cluster as _consume_short_cluster,
     env_path_targets,
     require as _require,
+    resolve_init_base as _base_dir,
     screen_init_sources,
 )
 from canonical_git_init_env import REDIRECT_CONFIG as _REDIRECT_CONFIG, redirects as _redirects
@@ -64,11 +67,24 @@ def _split_prefix(prefix: list[str]) -> tuple[list[str], list[str]]:
     return [value for option, value in pairs if option == "-C"], config
 
 
-def _base_dir(cwd: str, directories: list[str]) -> Path:
-    """Apply successive `-C` options to the caller's directory."""
-    base = Path(os.path.join(cwd, *directories)).resolve()
-    _require(base.is_dir(), "the '-C' path is not a directory")
-    return base
+def _consume_option(
+    arg: str, remaining: Iterator[str], paths: list[str], bare: bool,
+) -> bool:
+    """Validate one `git init` option token and return updated `bare` state."""
+    name, equals, value = arg.partition("=")
+    if name in _VALUE_OPTIONS:
+        value = value if equals else next(remaining, "")
+        _require(bool(value), f"option '{name}' has no value")
+        paths.extend([value] * (name in _PATH_OPTIONS))
+        return bare
+    if not arg.startswith("--") and len(arg) > 2:
+        _consume_short_cluster(arg, remaining)
+        return bare
+    _require(
+        arg in _FLAG_OPTIONS or (name == "--shared" and bool(value)),
+        f"unsupported option '{arg}'",
+    )
+    return True if arg == "--bare" else (False if arg == "--no-bare" else bare)
 
 
 def _parse_init_args(args: list[str]) -> tuple[str, list[str], bool]:
@@ -78,26 +94,28 @@ def _parse_init_args(args: list[str]) -> tuple[str, list[str], bool]:
     bare = False
     remaining = iter(args)
     for arg in remaining:
-        name, equals, value = arg.partition("=")
         if arg == "--":
             positional.extend(remaining)
         elif not arg.startswith("-"):
             positional.append(arg)
-        elif name in _VALUE_OPTIONS:
-            value = value if equals else next(remaining, "")
-            _require(bool(value), f"option '{name}' has no value")
-            paths.extend([value] * (name in _PATH_OPTIONS))
         else:
-            _require(
-                arg in _FLAG_OPTIONS or (name == "--shared" and bool(value)),
-                f"unsupported option '{arg}'",
-            )
-            if arg == "--bare":
-                bare = True
-            elif arg == "--no-bare":
-                bare = False
+            bare = _consume_option(arg, remaining, paths, bare)
     _require(len(positional) <= 1, "more than one directory argument")
     return (positional[0] if positional else ""), paths, bare
+
+
+def resolve_init_target(cwd: str, prefix: list[str], args: list[str]) -> Path | None:
+    """Return the resolved destination path for a safe `git init` `-C` target, or None."""
+    try:
+        directories, _ = _split_prefix(prefix)
+        destination, _, _ = _parse_init_args(args)
+        candidates = [*directories, *([destination] if destination else [])]
+        if not directories or any(_SHELL_SYNTAX.search(v) for v in candidates):
+            return None
+        target = (_base_dir(cwd, directories) / destination).resolve()
+        return target if target.is_absolute() else None
+    except (_Unresolvable, OSError, RuntimeError, ValueError):
+        return None
 
 
 def auxiliary_templates(args: list[str]) -> list[str]:

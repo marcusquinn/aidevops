@@ -15,6 +15,7 @@ import {
   listDir,
   presenceDir,
   readJson,
+  relaysDir,
   writeJsonAtomic,
 } from "./session-bus-files.mjs";
 
@@ -89,8 +90,8 @@ function handleBase(repo, worktree) {
 
 export function deriveHandle({ repo, worktree, issue, pr, session_id: sessionID, kind }) {
   const base = handleBase(repo, worktree);
-  // t18905/t19630: workers and Antigravity sessions keep distinct issue/PR handles from OpenCode interactive sessions.
-  const role = kind === "headless" ? "-worker" : kind === "antigravity" ? "-agy" : "";
+  // t18905/t19630/t19636: workers and Antigravity/agy-serve sessions keep distinct issue/PR handles from OpenCode interactive sessions.
+  const role = kind === "headless" ? "-worker" : (kind === "antigravity" || kind === "agy-serve") ? "-agy" : "";
   if (issue) return `${base}-${issue}${role}`;
   if (pr) return `${base}-pr${pr}${role}`;
   return `${base}-${String(sessionID || "").slice(-6).toLowerCase()}`;
@@ -152,7 +153,39 @@ export function isWorker(record) {
   return isMessageable(record) && record.kind === "headless";
 }
 
-/** t19630: an Antigravity session bridged via lifecycle hooks; not externally woken when idle. */
+/** t19630: an Antigravity session bridged via lifecycle hooks. */
 export function isAntigravity(record) {
   return isMessageable(record) && record.kind === "antigravity";
+}
+
+/** t19636: a warm `aidevops agy-serve` CLI session wakeable directly over loopback HTTP and the session bus. */
+export function isAgyServe(record) {
+  return isMessageable(record) && record.kind === "agy-serve";
+}
+
+const RELAY_HEARTBEAT_TTL_SECONDS = 90;
+
+function isRelayHeartbeatLive(record, { now = Date.now(), tokens: tokenFn = startTokens } = {}) {
+  if (record?.v !== BUS_VERSION || !Number.isFinite(record.updated_epoch)) return false;
+  if (Math.floor(now / 1000) - record.updated_epoch > RELAY_HEARTBEAT_TTL_SECONDS) return false;
+  return isLiveRecord(record, tokenFn([record.pid]));
+}
+
+/** t19635: true when the Antigravity App sidecar wake relay has a fresh, live heartbeat. */
+export function isAntigravityRelayLive(root, options = {}) {
+  if (!root) return false;
+  return isRelayHeartbeatLive(readJson(join(relaysDir(root), "antigravity-app.json")), options);
+}
+
+/** t19635: true when a session has an active `watch-inbox` background watcher. */
+export function isInboxWatcherLive(root, sessionID, options = {}) {
+  if (!root || !isSafeId(sessionID)) return false;
+  return isRelayHeartbeatLive(readJson(join(relaysDir(root), `watcher-${sessionID}.json`)), options);
+}
+
+/** t19635: true when an idle Antigravity session can be woken by App sidecar or active watch-inbox. */
+export function canWakeAntigravity(root, record, options = {}) {
+  if (!isAntigravity(record) || !root) return false;
+  if (isInboxWatcherLive(root, record.session_id, options)) return true;
+  return record.runtime !== "antigravity-cli" && isAntigravityRelayLive(root, options);
 }

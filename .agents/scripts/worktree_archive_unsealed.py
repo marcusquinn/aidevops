@@ -67,6 +67,7 @@ class UnsealedRecovery:
         creation records are left untouched because no deletion is needed.
         """
         from worktree_lifetime_archive import inode, managed_module, require, transaction
+        from worktree_recovery_restore_slots import relinquish_creator, release_admission
         slot = directory / receipt["slot"]
         target = slot / "worktree"
         require(common.is_absolute() and common == common.resolve(strict=True), "restore-proof:unsafe-base")
@@ -117,11 +118,15 @@ class UnsealedRecovery:
             entries = git(common, "worktree", "list", "--porcelain", "-z").split(b"\0")
             require(b"worktree " + os.fsencode(target) in entries, unsealed)
             repository = Path(os.fsdecode(next(entry[9:] for entry in entries if entry.startswith(b"worktree "))))
+            # GH#42173: end the creating session's run while Git still resolves the tree.
+            relinquish_creator(target)
             git(repository, "worktree", "remove", "--force", str(target))
             require(not os.path.lexists(target) and not os.path.lexists(admin),
                     "restore-proof:administration-remains")
             connection.execute("DELETE FROM worktree_owners WHERE worktree_path = ?", (str(target),))
             connection.execute(REGISTRATION_SQL[LEGACY_TABLE][1], (str(target),))
+        # GH#42173: release the registry admission before its parent slot goes.
+        release_admission(target)
         slot.rmdir()
         receipt["state"] = "cleaned"
         save(record)

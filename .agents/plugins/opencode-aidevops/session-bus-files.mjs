@@ -33,9 +33,9 @@ export const LIMITS = Object.freeze({
 export const MESSAGE_TYPES = Object.freeze(["info", "ask", "reply", "idle-notice"]);
 // t18905: headless workers receive messages at tool results and turns, but
 // are never woken (an idle worker has finished its run) and get no tool.
-// t19630: Antigravity sessions receive messages via lifecycle hooks and are not externally woken when idle.
-export const MESSAGEABLE_KINDS = Object.freeze(["tui", "serve", "acp", "headless", "antigravity"]);
-export const WAKEABLE_KINDS = Object.freeze(["tui", "serve", "acp"]);
+// t19630/t19635/t19636: Antigravity hook sessions use relay/watcher wake; agy-serve wraps warm stream-json CLI sessions and wakes directly.
+export const MESSAGEABLE_KINDS = Object.freeze(["tui", "serve", "acp", "headless", "antigravity", "agy-serve"]);
+export const WAKEABLE_KINDS = Object.freeze(["tui", "serve", "acp", "agy-serve"]);
 export const FRAME_PREFIX = "[aidevops session-bus]";
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -104,6 +104,7 @@ export const releaseNoticeDir = (root, repoKey) => join(releaseWatchDir(root, re
 // t19157: issue watches are keyed by the watching session (one file per watched item).
 export const issueWatchDir = (root, sessionID) => join(root, "issue-watch", sessionID);
 export const bindingsDir = (root) => join(root, "bindings");
+export const relaysDir = (root) => join(root, "relays");
 
 // ---------------------------------------------------------------------------
 // Retention

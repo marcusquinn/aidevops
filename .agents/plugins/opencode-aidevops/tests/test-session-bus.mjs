@@ -1209,3 +1209,80 @@ test("Antigravity sessions appear on the bus, exchange asks/replies with OpenCod
   assert.match(idleAsk, /idle Antigravity tabs are not externally woken/);
   assert.match(idleAsk, /Not waiting: the recipient is idle/);
 });
+
+test("Antigravity relay sidecar heartbeat and watch-inbox enable idle waits and reactive wakeups (t19635)", async () => {
+  livePresence("agy_appIdle1", {
+    handle: "repo-appIdle", kind: "antigravity", runtime: "antigravity-app", messageable: true, status: "idle",
+  });
+  livePresence("agy_cliIdle1", {
+    handle: "repo-cliIdle", kind: "antigravity", runtime: "antigravity-cli", messageable: true, status: "idle",
+  });
+  const appRecord = store.readPresence(root).find((record) => record.session_id === "agy_appIdle1");
+  const cliRecord = store.readPresence(root).find((record) => record.session_id === "agy_cliIdle1");
+  assert.equal(store.canWakeAntigravity(root, appRecord), false);
+  assert.equal(store.canWakeAntigravity(root, cliRecord), false);
+
+  // Live App relay heartbeat makes idle App tabs wakeable, while CLI tabs stay non-wakeable.
+  store.writeJsonAtomic(join(store.relaysDir(root), "antigravity-app.json"), {
+    v: store.BUS_VERSION,
+    relay: "antigravity-app",
+    pid: process.pid,
+    start_token: store.startToken(process.pid),
+    updated_epoch: Math.floor(Date.now() / 1000),
+  });
+  assert.equal(store.canWakeAntigravity(root, appRecord), true);
+  assert.equal(store.canWakeAntigravity(root, cliRecord), false);
+
+  // watch-inbox ignores plain info messages and times out (exit 2), then wakes (exit 0) on an ask without claiming it.
+  const output = [];
+  const out = { write: (text) => output.push(text) };
+  store.sendMessage(root, {
+    from: { session_id: "ses_peer", handle: "peer", origin: "opencode" },
+    to: "agy_cliIdle1",
+    type: "info",
+    text: "fyi only",
+  });
+  const timeoutCode = await cliMain(["watch-inbox", "--once", "--timeout", "1"], {
+    env: { ANTIGRAVITY_CONVERSATION_ID: "cliIdle1" }, out, root,
+  });
+  assert.equal(timeoutCode, 2);
+
+  output.length = 0;
+  const watchPromise = cliMain(["watch-inbox", "--once", "--timeout", "5", "--json"], {
+    env: { ANTIGRAVITY_CONVERSATION_ID: "cliIdle1" }, out, root,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(store.canWakeAntigravity(root, cliRecord), true, "active watch-inbox marks CLI session wakeable");
+
+  const askMsg = store.sendMessage(root, {
+    from: { session_id: "ses_peer", handle: "peer", origin: "opencode" },
+    to: "agy_cliIdle1",
+    type: "ask",
+    text: "wake now?",
+  });
+  assert.equal(await watchPromise, 0);
+  const arrived = JSON.parse(output.join(""));
+  assert.equal(arrived.length, 1);
+  assert.equal(arrived[0].id, askMsg.id);
+  // Message remains pending in inbox/ so PreInvocation delivers it cleanly.
+  assert.equal(store.pendingMessages(root, "agy_cliIdle1").some((entry) => entry.message.id === askMsg.id), true);
+  assert.equal(store.isInboxWatcherLive(root, "agy_cliIdle1"), false, "watcher heartbeat cleaned up on exit");
+});
+
+test("agy-serve sessions register as wakeable peers with [agy-serve] badge (t19636)", async () => {
+  livePresence("agy_srv_abc123", {
+    handle: "repo-abc123",
+    kind: "agy-serve",
+    runtime: "agy-serve",
+    messageable: true,
+    status: "idle",
+    server_url: "http://127.0.0.1:43210",
+  });
+  const output = [];
+  const out = { write: (text) => output.push(text) };
+  cliMain(["list"], { env: {}, out, root });
+  assert.match(output.join(""), /repo-abc123 \[agy-serve\]/);
+  const rec = store.readPresence(root).find((item) => item.session_id === "agy_srv_abc123");
+  assert.equal(store.isAgyServe(rec), true);
+  assert.equal(store.WAKEABLE_KINDS.includes("agy-serve"), true);
+});
