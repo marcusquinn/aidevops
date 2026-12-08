@@ -147,7 +147,9 @@ _dispatch_filter_consolidated_candidates() {
 			[[ "$repo_slug" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || continue
 			((body_reads < _DISPATCH_CONSOLIDATED_BODY_READ_MAX)) || continue
 			body_reads=$((body_reads + 1))
-			body=$(gh api "repos/${repo_slug}/issues/${issue}" --jq '.body // ""' 2>/dev/null) || continue
+			local issue_raw=""
+			issue_raw=$(gh api "repos/${repo_slug}/issues/${issue}" 2>/dev/null) || continue
+			body=$(jq -r '.body // ""' <<<"$issue_raw" 2>/dev/null) || continue
 			meta=$(jq -c --arg body "$body" '. + {body: $body}' <<<"$candidate" 2>/dev/null) || continue
 		fi
 		_has_consolidated_label "$meta" || continue

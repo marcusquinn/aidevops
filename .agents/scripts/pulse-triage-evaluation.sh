@@ -1340,7 +1340,7 @@ _consolidation_substantive_comments() {
 	local issue_number="$1"
 	local repo_slug="$2"
 	local comments_json
-	comments_json=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments" \
+	comments_json=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments?per_page=100" \
 		--paginate --jq '.' 2>/dev/null) || comments_json="[]"
 	_consolidation_filter_substantive_comments "$comments_json"
 	return $?

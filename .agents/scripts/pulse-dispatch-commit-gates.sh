@@ -219,9 +219,13 @@ _check_external_issue_author_gate() {
 	local repo_slug="$2"
 	local nmr_label="${_PULSE_DISPATCH_NMR_LABEL:-needs-maintainer-review}"
 
-	local issue_author_meta=""
-	issue_author_meta=$(gh api "repos/${repo_slug}/issues/${issue_number}" \
-		--jq 'if (type == "object" and (.labels | arrays) and all(.labels[]; if type == "object" then ((.name | type) == "string" and (.name | length) > 0) else false end)) then [.author_association // "NONE", .user.type // "", .user.login // "", (([.labels[].name] | index("external-contributor") != null) | tostring)] | join("|") else empty end' 2>/dev/null) || issue_author_meta=""
+	local raw_issue="" issue_author_meta=""
+	raw_issue=$(gh api "repos/${repo_slug}/issues/${issue_number}" 2>/dev/null) || raw_issue=""
+	if [[ -n "$raw_issue" ]]; then
+		issue_author_meta=$(jq -r \
+			'if (type == "object" and (.labels | arrays) and all(.labels[]; if type == "object" then ((.name | type) == "string" and (.name | length) > 0) else false end)) then [.author_association // "NONE", .user.type // "", .user.login // "", (([.labels[].name] | index("external-contributor") != null) | tostring)] | join("|") else empty end' \
+			<<<"$raw_issue" 2>/dev/null) || issue_author_meta=""
+	fi
 
 	local author_association=NONE
 	local author_type=""
