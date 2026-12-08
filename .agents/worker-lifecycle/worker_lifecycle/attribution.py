@@ -93,11 +93,10 @@ def _generation_path(connection: sqlite3.Connection, generation: object) -> str 
 def _removals(connection: sqlite3.Connection) -> list[dict]:
     """Every removal event, oldest first; memory is bounded by removals, not the journal."""
     removals = []
-    kinds = tuple(REMOVERS)
-    marks = ",".join("?" * len(kinds))
     cursor = connection.execute(
-        f"SELECT sequence, recorded_at, payload FROM events "
-        f"WHERE json_extract(payload,'$.type') IN ({marks}) ORDER BY sequence", kinds,
+        "SELECT sequence, recorded_at, payload FROM events "
+        "WHERE json_extract(payload,'$.type') IN (SELECT value FROM json_each(?)) "
+        "ORDER BY sequence", (json.dumps(list(REMOVERS)),),
     )
     for row in cursor:
         payload = json.loads(row["payload"])
@@ -129,12 +128,11 @@ def _history(connection: sqlite3.Connection, path: str) -> list[dict]:
             "AND json_extract(payload,'$.path')=?", (path,),
         ) if row[0]
     }
-    marks = ",".join("?" * len(generations))
-    clause = f" OR json_extract(payload,'$.generation_id') IN ({marks})" if generations else ""
     rows = connection.execute(
-        f"SELECT sequence, recorded_at, payload FROM events "
-        f"WHERE instr(payload, ?) > 0{clause} ORDER BY sequence LIMIT {HISTORY_LIMIT}",
-        (path, *sorted(generations)),
+        "SELECT sequence, recorded_at, payload FROM events "
+        "WHERE instr(payload, ?) > 0 OR json_extract(payload,'$.generation_id') "
+        "IN (SELECT value FROM json_each(?)) ORDER BY sequence LIMIT ?",
+        (path, json.dumps(sorted(generations)), HISTORY_LIMIT),
     )
     return [
         {"sequence": row["sequence"], "recorded_at": row["recorded_at"],
