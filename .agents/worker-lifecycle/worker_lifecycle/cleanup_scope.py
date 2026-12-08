@@ -19,6 +19,8 @@ REPOSITORY_CONFIG = FilePolicy("unsafe-repository-config", max_size=1048576, pri
 class CleanupScope:
     repositories: dict[str, tuple[str, str]]
     root: Path
+    # Repository configuration, for holds that read it (persistent Buzz base).
+    config: Path | None = None
 
 
 def _repository_entries(config: Path) -> list:

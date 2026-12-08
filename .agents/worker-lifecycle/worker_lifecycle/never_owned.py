@@ -32,6 +32,7 @@ from .reclaim.evidence import references
 from .reclaim.host import locked, metadata_directory
 from .reclaim.trash import RESERVED_NAMES
 from .reclaim.unowned import authorize as authorize_unowned, unowned_authorized
+from .persistent_agent import is_persistent_agent_worktree
 from .pull_requests import OpenPullRequestCache
 from .retirement import _event, _git
 from .retirement_containers import container_name
@@ -183,6 +184,19 @@ def _enrollment_hold(store: LifecycleRegistry, path: Path) -> str | None:
     return "already-enrolled"
 
 
+def _pre_enrollment_hold(scope: CleanupScope, path: Path) -> str | None:
+    """Name a hold that applies before the tree is enrolled, or None.
+
+    Persistent Buzz homes belong to Buzz maintenance (GH#42082), and an archive
+    root inside the tree or its Git directory could not preserve the tree.
+    """
+    if is_persistent_agent_worktree(path, scope.config):
+        return "persistent-agent-worktree"
+    if scope.root.is_relative_to(path) or scope.root.is_relative_to(_git_directory(path)):
+        return "archive-output-must-be-outside-worktree"
+    return None
+
+
 def _adopt_one(
     store: LifecycleRegistry, scope: CleanupScope, path: Path,
     cache: dict, open_prs: OpenPullRequestCache,
@@ -199,7 +213,7 @@ def _adopt_one(
     if common not in scope.repositories:
         return {"status": "outside-maintenance-scope"}
     slug = scope.repositories[common][0]
-    hold = open_prs.hold_reason(path, slug)
+    hold = _pre_enrollment_hold(scope, path) or open_prs.hold_reason(path, slug)
     if hold is not None:
         return {"status": "held", "reason": hold}
     state, numbers = pull_request_state(registry_prs(path, slug, cache, LOOKUP_TIMEOUT))
@@ -246,7 +260,8 @@ def _failed_entry(path: Path, error: Exception) -> dict[str, object]:
 
 def _read_position(position: Path) -> str:
     try:
-        return position.read_text().strip()
+        # Remove only the newline `_save_position` adds; names may end in spaces.
+        return position.read_text().removesuffix("\n")
     except OSError:
         return ""
 
@@ -309,7 +324,7 @@ def adopt_backlog(
         raise ValueError("invalid-cleanup-budget")
     if not root.is_absolute() or root.resolve() != root or not base_dir.is_absolute():
         raise ValueError("canonical-archive-root-required")
-    scope = CleanupScope(load_repositories(config), root)
+    scope = CleanupScope(load_repositories(config), root, config)
     create_archive_root(root)
     validate_archive_path(root)
     deadline = time.monotonic() + limits.budget_seconds

@@ -22,6 +22,7 @@ from .filesystem import validate_private_path as _private
 from .finished_pull_requests import FinishedDetail, finished_evidence
 from .interrupted_removal import journaled_removals, resume_failed, resume_first
 from .persistent_agent import persistent_agent_hold
+from .preservation import require_recoverable_git_locks
 from .pull_requests import OpenPullRequestCache
 from .reclaim.unowned import authorize as authorize_unowned
 from .reclaim.unowned import pull_request_authorized
@@ -144,6 +145,9 @@ def _admit_finished(
     runs = _runs(store, generation)
     if frozenset(row["run_id"] for row in runs) != observed:
         return "retry-required"
+    # GH#42082: an operator lock or a live index lock holds before the
+    # permanent admission closure; stale abandoned locks pass and recover later.
+    require_recoverable_git_locks(path)
     if runs:
         status = str(prepare_cleanup(store, path)["status"])
         return None if status == "registered-runs-ended" else status
@@ -262,7 +266,7 @@ def cleanup_pass(
                     "cleanup_authorized": False}
     with _lock(store, str(uuid5(namespace, "cleanup-pass"))):
         repositories = _repositories(config)
-        scope = CleanupScope(repositories, root)
+        scope = CleanupScope(repositories, root, config)
         with store.connection() as connection:
             rows = [dict(row) for row in connection.execute(
                 "SELECT generation_id,path,state FROM generation_admissions "

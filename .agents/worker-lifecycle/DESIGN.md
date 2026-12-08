@@ -164,7 +164,11 @@ receipt, not after observing a dead PID. Observe-only mode only predicts these c
 ### PR-bound finished work
 
 The registry, not reclaim, decides when a PR-bound worktree is finished
-(`cleanup.finished_candidate`, GH#41980). A tree is retirable only when all hold:
+(`cleanup.finished_candidate`, GH#41980). This applies to generations without
+owner proof (never-owned, or runs never admitted), which the established
+owner-proved retirement reports as a coverage gap; a generation whose admitted
+runs all ended keeps that established path and the open-PR hold. Such a
+generation is retirable only when all hold:
 
 1. The run is enrolled and its generation verified against the physical tree.
 2. Admission is closed and every bound run ended. A never-owned tree has no run
