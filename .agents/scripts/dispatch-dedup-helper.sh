@@ -1686,7 +1686,7 @@ _ddh_release_stale_recovery() {
 		))
 		and ([.assignees[]] | length == 0) and (.pull_request == null)
 	' >/dev/null || { printf '%s\n' 'release-stale-recovery: issue must be open, unassigned, not a PR, have exactly one blocked or available status, and have no independent hold labels' >&2; return 1; }
-	comments=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments?per_page=100" --paginate --slurp 2>/dev/null) || { printf '%s\n' 'release-stale-recovery: unable to retrieve issue comments' >&2; return 1; }
+	comments=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments" --paginate --slurp 2>/dev/null) || { printf '%s\n' 'release-stale-recovery: unable to retrieve issue comments' >&2; return 1; }
 	release_state=$(printf '%s' "$comments" | jq -r --arg login "$login" --arg owner OWNER --arg member MEMBER '
 		[.[][] | select((.body // "")
 			| test("<!-- stale-recovery-tick:escalated|<!-- stale-recovery-release:verified -->"))]

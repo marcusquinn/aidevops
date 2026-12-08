@@ -323,7 +323,7 @@ test_non_consolidating_comment_call_budget() {
 	# BSD wc pads the count with spaces; strip them so macOS matches GNU (GH#34861).
 	calls=$(wc -l <"$GH_LOG" | tr -d '[:space:]')
 	if [[ "$rc" == 1 && "$calls" == 1 ]] &&
-		grep -q '^api repos/owner/repo/issues/123/comments ' "$GH_LOG"; then
+		grep -qE '^api repos/owner/repo/issues/123/comments(\?per_page=100)? ' "$GH_LOG"; then
 		print_result "ordinary empty thread uses one live comment read, no child/ownership/PR ceremony" 0
 	else
 		print_result "ordinary empty thread uses one live comment read, no child/ownership/PR ceremony" 1 "rc=$rc calls=$calls"
