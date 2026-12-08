@@ -385,6 +385,43 @@ _routing_feedback_for_session() {
 	return 0
 }
 
+_append_issue_body_details() {
+	local routine_id="$1"
+	local routing_feedback="$2"
+	local state_file="${CRON_BASE}/${routine_id}/routine-state.json"
+	local description="" management=""
+	if [[ -f "$state_file" ]]; then
+		description=$(jq -r '.description // ""' "$state_file" 2>/dev/null || echo "")
+		management=$(jq -r '.management // ""' "$state_file" 2>/dev/null || echo "")
+	fi
+
+	if [[ -n "$routing_feedback" ]]; then
+		printf '\n%s\n' "$routing_feedback"
+	fi
+
+	if [[ -n "$description" ]]; then
+		cat <<EOF
+
+---
+
+### What this routine does
+
+${description}
+EOF
+	fi
+
+	if [[ -n "$management" ]]; then
+		cat <<EOF
+
+---
+
+${management}
+EOF
+	fi
+
+	return 0
+}
+
 _build_issue_body() {
 	local routine_id="$1"
 	local title="$2"
@@ -439,15 +476,6 @@ _build_issue_body() {
 		last_run_display="$last_run"
 	fi
 
-	# Read optional description and management sections from state
-	local description=""
-	local management=""
-	local state_dir="${CRON_BASE}/${routine_id}"
-	if [[ -f "${state_dir}/routine-state.json" ]]; then
-		description=$(jq -r '.description // ""' "${state_dir}/routine-state.json" 2>/dev/null || echo "")
-		management=$(jq -r '.management // ""' "${state_dir}/routine-state.json" 2>/dev/null || echo "")
-	fi
-
 	cat <<EOF
 ## ${title}
 
@@ -473,32 +501,7 @@ ${p_successes}/${p_total} runs succeeded. Total cost: \$${p_cost}. Avg duration:
 **Detailed logs**: \`~/.aidevops/.agent-workspace/cron/${routine_id}/\`
 EOF
 
-	if [[ -n "$routing_feedback" ]]; then
-		printf '\n%s\n' "$routing_feedback"
-	fi
-
-	# Append description if present
-	if [[ -n "$description" ]]; then
-		cat <<EOF
-
----
-
-### What this routine does
-
-${description}
-EOF
-	fi
-
-	# Append management instructions if present
-	if [[ -n "$management" ]]; then
-		cat <<EOF
-
----
-
-${management}
-EOF
-	fi
-
+	_append_issue_body_details "$routine_id" "$routing_feedback"
 	return 0
 }
 
