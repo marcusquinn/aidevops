@@ -303,7 +303,7 @@ _resolve_session_signature_metrics() {
 	session_type=$(_detect_session_type)
 	local effective_session_type="${session_type_override:-$session_type}"
 	local interactive_session_id="" interactive_since_ms=""
-	if [[ "$effective_session_type" == "interactive" && -z "$issue_ref" && -z "$issue_created" ]]; then
+	if [[ "${_GH_SIG_INTERACTIVE_NEW_ARTIFACT_SCOPE:-0}" == "1" && "$effective_session_type" == "interactive" && -z "$issue_ref" && -z "$issue_created" ]]; then
 		interactive_session_id=$(_resolve_active_session_id)
 		[[ -n "$interactive_session_id" ]] && interactive_since_ms=$(_interactive_sig_boundary_read_ms "$interactive_session_id")
 	fi
@@ -413,7 +413,7 @@ cmd_footer() {
 
 	local sig
 	# ${args[@]+"${args[@]}"} handles empty array under set -u (Bash 3.2 compat)
-	sig=$(cmd_generate ${args[@]+"${args[@]}"})
+	sig=$(_GH_SIG_INTERACTIVE_NEW_ARTIFACT_SCOPE=1 cmd_generate ${args[@]+"${args[@]}"})
 	local session_type
 	session_type=$(_detect_session_type)
 	local origin_marker=""
