@@ -1080,6 +1080,21 @@ _validate_permission_grant_payload() {
 	return $?
 }
 
+_permission_response_payload_matches_request() {
+	local payload="$1"
+	local request_json="$2"
+	local grantable="$3"
+	local schema=""
+	schema=$(jq -r '.schema // ""' <<<"$payload" 2>/dev/null) || return 1
+	if [[ "$schema" == "$PERMISSION_WITHDRAWAL_SCHEMA" ]]; then
+		_validate_permission_withdrawal_payload "$payload" "$request_json"
+		return $?
+	fi
+	[[ "$grantable" -eq 1 ]] || return 1
+	_validate_permission_grant_payload "$payload" "$request_json"
+	return $?
+}
+
 cmd_verify_permissions() {
 	local target_type="${1:-}"
 	local target_number="${2:-}"
@@ -1114,8 +1129,22 @@ cmd_verify_permissions() {
 		return 1
 	fi
 	[[ -f "$APPROVAL_PUB" ]] || { printf 'NO_KEY\n'; return 2; }
-	_verify_comment_signature "$grant_body" "$APPROVAL_PUB" || { printf 'MALFORMED_APPROVAL\n'; return 5; }
 	payload=$(_extract_fenced_block "$grant_body" 1)
+	if ! _verify_comment_signature "$grant_body" "$APPROVAL_PUB"; then
+		# #aidevops:trust-boundary — embedded-key integrity is diagnostic only.
+		# It never grants signer trust or permits dispatch; it distinguishes an
+		# intact signed grant or withdrawal from another host's key from a
+		# malformed/tampered comment so other runners fail closed locally
+		# without re-applying the shared hold label on GitHub (matching
+		# cmd_verify's UNVERIFIABLE_SIGNER contract).
+		if _verify_comment_signature "$grant_body" "$APPROVAL_PUB" integrity &&
+			_permission_response_payload_matches_request "$payload" "$request_json" "$grantable"; then
+			printf 'UNVERIFIABLE_SIGNER\n'
+			return 8
+		fi
+		printf 'MALFORMED_APPROVAL\n'
+		return 5
+	fi
 	# #aidevops:trust-boundary GH#33330: WITHDRAWN never yields VERIFIED and
 	# never authorizes capabilities; it only releases this request's hold.
 	if [[ "$(jq -r '.schema // ""' <<<"$payload" 2>/dev/null)" == "$PERMISSION_WITHDRAWAL_SCHEMA" ]]; then
