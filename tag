@@ -1,0 +1,41 @@
+object ffaf3acc7be25b329275d1acf27a350a761d1816
+type commit
+tag v3.39.372
+tagger marcusquinn <6428977+marcusquinn@users.noreply.github.com> 1796768524 +0000
+
+Release v3.39.372 - AI DevOps Framework
+
+Aidevops-Version: 3.39.372
+Aidevops-Efficiency-Change: true
+Aidevops-Source-PR: 42243
+Aidevops-Source-Merge: db9a5518ae723940a01600ee4bc29404c1d43ead
+Aidevops-Snapshot-Base: ee4a72c745042a2d465d734000853dc749eebace
+Aidevops-Aggregated-Source: 42192@05a2bcd160b1596b569860ae399ccdcae9832678
+Aidevops-Aggregated-Source: 42195@c5bc7df8dc47b6f52c90f371d062ff943fef4ceb
+Aidevops-Aggregated-Source: 42199@58c067d9b73417c0b8fd3270d068141eb71133b4
+Aidevops-Aggregated-Source: 42201@c12e2b69c89ca8da34c6443c2c02fe6d3187dd5e
+Aidevops-Aggregated-Source: 42206@e9428137082f8b62e9d05c9168fabbe568aa71b3
+Aidevops-Aggregated-Source: 42209@70f779eba3685a2e37292330869a19040b081403
+Aidevops-Aggregated-Source: 42214@7fe4735e43a462895de38b9901f24545fc3f50d0
+Aidevops-Aggregated-Source: 42218@3cc06cab0a45323406d90d7af5310ff4133da0c0
+Aidevops-Aggregated-Source: 42221@023b0ccec99054f0f23843a788a9b14dc9a42246
+Aidevops-Aggregated-Source: 42222@fadfecef10c209a9af1d7b1fe7279b718ad67856
+Aidevops-Aggregated-Source: 42223@a6e88125f1715b1df2022c0418cbe1f6f0753968
+Aidevops-Aggregated-Source: 42224@cc1bb8c842f9b0ae4fb049b7dee0a4d032d202a0
+Aidevops-Aggregated-Source: 42226@84cc964656c27ea6090e74bf7f90f1559710bc94
+Aidevops-Aggregated-Source: 42227@8d89f89049dae8d78854ac11f8bca40dc8f81a07
+Aidevops-Aggregated-Source: 42228@4636d728a2cd893051bebca453910b9a500cebc5
+Aidevops-Aggregated-Source: 42230@145b815597fa5eba2a2a5cf8b6054c57914ba126
+Aidevops-Aggregated-Source: 42232@934b3c77c5a88562f86123bdf7d4be3252a977cc
+Aidevops-Aggregated-Source: 42234@515d1691b5beb0618eb5a2ed1cb81ccb6a068050
+Aidevops-Aggregated-Source: 42238@bc427017867ec1ec292487dbe1c93ebd0e67c2e5
+Aidevops-Aggregated-Source: 42239@98ed627724b79ce48181f49914c8ce6eb681eb7b
+Aidevops-Aggregated-Source: 42240@9ae3efef1d77b8b0fd5cc798c8fd15552ea276d1
+Aidevops-Aggregated-Source: 42241@59241df54fc536e697a4b4b19b8d89c8605187bb
+Aidevops-Aggregated-Source: 42243@db9a5518ae723940a01600ee4bc29404c1d43ead
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg5IliwL42sBxfqQz9UN/AwvOgBI
+tXO/S10O+PgxbPV78AAAADZ2l0AAAAAAAAAAZzaGE1MTIAAABTAAAAC3NzaC1lZDI1NTE5
+AAAAQHEpxuGGx2ozlWQnyZd2T36Vonl3HCZ7+NE1D+R9XYBfC/lYbQq5ntnpnrqx8EsZ+5
+6fzXFc+FP7ke8jIGWRtwQ=
+-----END SSH SIGNATURE-----
