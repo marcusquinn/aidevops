@@ -1497,7 +1497,7 @@ test_monitor_worker_reserve_defers_and_overrides() {
 
 	local rc=0
 	HOME="$home_dir" PATH="${bin_dir}:${PATH}" MONITOR_API_LOG="$api_log" \
-		MONITOR_REST_REMAINING=500 MONITOR_REST_LIMIT=5000 \
+		AIDEVOPS_IGNORE_WORKER_RESERVE=0 MONITOR_REST_REMAINING=500 MONITOR_REST_LIMIT=5000 \
 		bash "$HELPER" upstream >/dev/null 2>"$err_file" || rc=$?
 	assert_equal "0" "$rc" "worker-reserve deferral exits 0 for upstream mode"
 	assert_equal "0" "$(wc -l <"$api_log" | tr -d ' ')" "worker-reserve deferral skips release API calls"
@@ -1506,7 +1506,7 @@ test_monitor_worker_reserve_defers_and_overrides() {
 	rm -f "${home_dir}/.aidevops/cache/pulse-rest-core.json"
 	rc=0
 	HOME="$home_dir" PATH="${bin_dir}:${PATH}" MONITOR_API_LOG="$api_log" \
-		MONITOR_REST_REMAINING=500 MONITOR_REST_LIMIT=5000 \
+		AIDEVOPS_IGNORE_WORKER_RESERVE=0 MONITOR_REST_REMAINING=500 MONITOR_REST_LIMIT=5000 \
 		bash "$HELPER" setup >/dev/null 2>"$err_file" || rc=$?
 	assert_equal "0" "$rc" "worker-reserve deferral exits 0 for setup mode"
 	assert_equal "yes" "$(grep -q 'Deferring setup scan: REST-core worker reserve active' "$err_file" && echo yes || echo no)" "setup mode logs worker-reserve deferral"

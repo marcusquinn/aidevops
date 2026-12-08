@@ -225,6 +225,7 @@ test_catalog_secret_preflight() {
 	assert_equal true "$(grep -Fq 'missing CLOUDRON_RELEASE_PAT' <<<"$output" && printf true || printf false)" "migration warns about missing PAT"
 	# Source with help, never scan the host registry or mutate package issues.
 	(
+		export AIDEVOPS_IGNORE_WORKER_RESERVE=1
 		set -- help
 		source "${AGENTS_DIR}/scripts/cloudron-package-monitor-helper.sh" >/dev/null
 		local entry='{"slug":"example/package"}' rc=0
