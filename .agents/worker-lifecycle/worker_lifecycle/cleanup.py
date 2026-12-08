@@ -20,7 +20,7 @@ from .enrollment import GenerationEnrollment
 from .filesystem import validate_private_path as _private
 from .interrupted_removal import journaled_removals, resume_failed, resume_first
 from .permissions import FilePolicy, read_owned_file
-from .persistent_agent import is_persistent_agent_worktree
+from .persistent_agent import persistent_agent_hold
 from .pull_requests import OpenPullRequestCache
 from .retirement import ArchiveTarget, _event, _event_id, _git, _lock, retire_worktree
 from .retirement_lookup import planned_generation
@@ -120,27 +120,6 @@ def _advance(store: LifecycleRegistry, row: dict) -> None:
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
-
-
-def _persistent_agent_hold(
-    store: LifecycleRegistry, config: Path, generation: str, path: Path,
-) -> str | None:
-    """Hold persistent Buzz agent homes before automatic cleanup closes admission (GH#42082).
-
-    Already-planned retirements (for example from explicit `release`) still
-    resume, absent sources reconcile, and changed generations still raise.
-    """
-    if _event(store, _event_id(generation, "planned")) is not None:
-        return None
-    try:
-        path.lstat()
-    except FileNotFoundError:
-        return None
-    if not is_persistent_agent_worktree(path, config):
-        return None
-    if GenerationEnrollment(store).inspect(path) != generation:
-        raise ValueError("cleanup-generation-changed")
-    return "persistent-agent-worktree"
 
 
 def _pull_request_hold(
@@ -272,10 +251,9 @@ def cleanup_pass(
             _advance(store, row)
             report["examined"] += 1
             try:
-                reason = _persistent_agent_hold(store, config, generation, path)
-                if reason is None:
-                    reason = _pull_request_hold(store, repositories, generation, path,
-                                                pull_requests)
+                reason = persistent_agent_hold(store, config, generation, path) or _pull_request_hold(
+                    store, repositories, generation, path, pull_requests,
+                )
                 result = (_candidate(store, repositories, root, generation, path)
                           if reason is None else
                           {"generation_id": generation, "status": "held", "reason": reason})

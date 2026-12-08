@@ -8,8 +8,10 @@ from pathlib import Path
 import re
 import subprocess  # nosec B404 # classify Git exception types only; execution is via retirement._git
 
+from .enrollment import GenerationEnrollment
 from .permissions import FilePolicy, read_owned_file
-from .retirement import _git
+from .retirement import _event, _event_id, _git
+from .storage import LifecycleRegistry
 
 # Mirrors `aidevops_is_buzz_agent_branch` in `.agents/scripts/worktree-paths.sh`
 # and `_clean_is_persistent_agent_worktree` in `.agents/scripts/worktree-clean-lib-skip.sh`.
@@ -93,3 +95,24 @@ def is_persistent_agent_worktree(
         except (OSError, ValueError, subprocess.SubprocessError):
             branch = ""
     return is_buzz_agent_branch(branch)
+
+
+def persistent_agent_hold(
+    store: LifecycleRegistry, config: Path, generation: str, path: Path,
+) -> str | None:
+    """Hold persistent Buzz agent homes before automatic cleanup closes admission (GH#42082).
+
+    Already-planned retirements (for example from explicit `release`) still
+    resume, absent sources reconcile, and changed generations still raise.
+    """
+    if _event(store, _event_id(generation, "planned")) is not None:
+        return None
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return None
+    if not is_persistent_agent_worktree(path, config):
+        return None
+    if GenerationEnrollment(store).inspect(path) != generation:
+        raise ValueError("cleanup-generation-changed")
+    return "persistent-agent-worktree"
