@@ -507,6 +507,42 @@ _triage_prefetch_issue() {
 #
 # Prints the temp file path to stdout. Returns 0.
 #######################################
+# Helper for _triage_write_prompt_file (documented above).
+# Fetch recent closed issue titles and public commit context into the
+# caller variables named by $4 and $5. Marks infrastructure retry on failure.
+# Returns 0 on success, 1 on failure.
+_triage_fetch_public_history() {
+	local issue_num="$1"
+	local repo_slug="$2"
+	local public_revision="$3"
+	local recent_var="$4"
+	local git_log_var="$5"
+
+	local _tfph_recent=""
+	if ! _tfph_recent=$(gh_issue_list --repo "$repo_slug" --state closed \
+		--json number,title --limit 15 --jq '.[].title' 2>/dev/null); then
+		_triage_mark_infrastructure_retry \
+			"$issue_num" "$repo_slug" "github-recent-closed-read-failed"
+		return 1
+	fi
+
+	local _tfph_git_log=""
+	local git_log_status=0
+	_tfph_git_log=$(_triage_recent_public_commits_rest \
+		"$repo_slug" "$public_revision") || git_log_status=$?
+	if [[ "$git_log_status" -ne 0 ]]; then
+		local git_log_reason="github-public-commits-read-failed"
+		[[ "$git_log_status" -ne 2 ]] || git_log_reason="github-public-commits-too-large"
+		_triage_mark_infrastructure_retry \
+			"$issue_num" "$repo_slug" "$git_log_reason"
+		return 1
+	fi
+
+	printf -v "$recent_var" '%s' "$_tfph_recent"
+	printf -v "$git_log_var" '%s' "$_tfph_git_log"
+	return 0
+}
+
 _triage_write_prompt_file() {
 	local issue_num="$1"
 	local repo_slug="$2"
@@ -536,24 +572,10 @@ _triage_write_prompt_file() {
 	fi
 
 	local recent_closed=""
-	if ! recent_closed=$(gh_issue_list --repo "$repo_slug" --state closed \
-		--json number,title --limit 15 --jq '.[].title' 2>/dev/null); then
-		_triage_mark_infrastructure_retry \
-			"$issue_num" "$repo_slug" "github-recent-closed-read-failed"
-		return 1
-	fi
-
 	local git_log_context=""
-	local git_log_status=0
-	git_log_context=$(_triage_recent_public_commits_rest \
-		"$repo_slug" "$public_revision") || git_log_status=$?
-	if [[ "$git_log_status" -ne 0 ]]; then
-		local git_log_reason="github-public-commits-read-failed"
-		[[ "$git_log_status" -ne 2 ]] || git_log_reason="github-public-commits-too-large"
-		_triage_mark_infrastructure_retry \
-			"$issue_num" "$repo_slug" "$git_log_reason"
-		return 1
-	fi
+	_triage_fetch_public_history \
+		"$issue_num" "$repo_slug" "$public_revision" \
+		"recent_closed" "git_log_context" || return 1
 
 	# t2886: Fetch evidence-verification data for file:line claim validation.
 	local evidence_merged_prs=""
