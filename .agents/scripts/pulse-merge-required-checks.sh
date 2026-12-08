@@ -1071,17 +1071,21 @@ _pmrc_rerun_infrastructure_check() {
 # GH#42131: prove from run data that a cancelled run was superseded by a later
 # run of the same workflow on the same head SHA (concurrency cancellation).
 # Args: $1=repo_slug $2=head_sha $3=run_json (the cancelled run)
-# Returns: 0=a later same-workflow same-head run exists, 1=otherwise/unknown
+# Returns: 0=a later same-workflow same-head run exists, 1=confirmed none,
+# 2=lookup failed/unknown (caller must defer, not rerun)
+# Ordering uses run_number (monotonic per workflow; unaffected by same-second
+# created_at ties).
 _pmrc_cancelled_run_superseded() {
 	local repo_slug="$1" head_sha="$2" run_json="$3"
-	local workflow_id="" created_at="" newer=""
-	workflow_id=$(jq -er '.workflow_id | select(. != null)' <<<"$run_json" 2>/dev/null) || return 1
-	created_at=$(jq -er '.created_at | select(. != null)' <<<"$run_json" 2>/dev/null) || return 1
-	[[ "$workflow_id" =~ ^[0-9]+$ && "$head_sha" =~ ^[A-Za-z0-9_-]+$ ]] || return 1
+	local workflow_id="" run_number="" newer=""
+	workflow_id=$(jq -er '.workflow_id | select(. != null)' <<<"$run_json" 2>/dev/null) || return 2
+	run_number=$(jq -er --arg number "$PMRC_JSON_NUMBER" '.run_number | select(type == $number)' <<<"$run_json" 2>/dev/null) || return 2
+	[[ "$workflow_id" =~ ^[0-9]+$ && "$run_number" =~ ^[0-9]+$ && "$head_sha" =~ ^[A-Za-z0-9_-]+$ ]] || return 2
 	newer=$(_pmrc_gh_read gh api "repos/${repo_slug}/actions/workflows/${workflow_id}/runs?head_sha=${head_sha}&per_page=100" \
-		--jq "[.workflow_runs[] | select(.created_at > \"${created_at}\")] | length" 2>/dev/null) || return 1
-	[[ "$newer" =~ ^[1-9][0-9]*$ ]]
-	return $?
+		--jq "[.workflow_runs[] | select(.run_number > ${run_number})] | length" 2>/dev/null) || return 2
+	[[ "$newer" =~ ^[0-9]+$ ]] || return 2
+	[[ "$newer" -ge 1 ]] && return 0
+	return 1
 }
 
 # Validate a cancelled run is safe to rerun and print its run_attempt.
@@ -1105,8 +1109,13 @@ _pmrc_cancelled_rerun_eligible_attempt() {
 	[[ "$attempt" =~ ^[1-9][0-9]*$ ]] || return 1
 	# GH#42131: a rerun replays the original event payload (for example a draft
 	# pull_request run), so never rerun a run a later same-head run superseded.
-	if _pmrc_cancelled_run_superseded "$repo_slug" "$head_sha" "$run_json"; then
+	local superseded_rc=0
+	_pmrc_cancelled_run_superseded "$repo_slug" "$head_sha" "$run_json" || superseded_rc=$?
+	if [[ "$superseded_rc" -eq 0 ]]; then
 		aidevops_log_line "[pulse-merge] cancelled run=${run_id} for PR #${pr_number} head ${head_sha} was superseded by a newer same-workflow run; rerun suppressed (GH#42131)"
+		return 1
+	elif [[ "$superseded_rc" -ne 1 ]]; then
+		aidevops_log_line "[pulse-merge] cancelled run=${run_id} for PR #${pr_number} head ${head_sha}: supersession lookup failed; rerun deferred without reservation (GH#42131)"
 		return 1
 	fi
 	printf '%s\n' "$attempt"

@@ -249,7 +249,7 @@ gh() {
 	case "$endpoint" in
 	repos/owner/repo) stub_qlty_credit_metadata; return $? ;;
 	repos/owner/repo/actions/runs/707)
-		printf '{"head_sha":"%s","status":"completed","conclusion":"%s","run_attempt":%s,"workflow_id":9,"created_at":"2026-01-01T00:00:00Z"}\n' "$CANCELLED_RUN_SHA" "${CANCELLED_RUN_CONCLUSION:-cancelled}" "$CANCELLED_RUN_ATTEMPT"
+		printf '{"head_sha":"%s","status":"completed","conclusion":"%s","run_attempt":%s,"workflow_id":9,"run_number":5,"created_at":"2026-01-01T00:00:00Z"}\n' "$CANCELLED_RUN_SHA" "${CANCELLED_RUN_CONCLUSION:-cancelled}" "$CANCELLED_RUN_ATTEMPT"
 		;;
 	repos/owner/repo/actions/runs/101 | repos/owner/repo/actions/workflows/9/runs*) stub_forge_run "$endpoint"; return $? ;;
 	repos/owner/repo/pulls/7)
