@@ -174,7 +174,7 @@ _pulse_macos_resolve_login() {
 	[[ "$ttl" =~ ^[0-9]+$ ]] || ttl=300
 	local gh_bin="" hosts_file="" hosts_digest="" fp="" cache_file=""
 	local now=0 mtime=0 cached="" login="" tmp_file=""
-	if [[ "$ttl" -gt 0 && -n "$state" ]] && declare -F _file_mtime_epoch >/dev/null 2>&1; then
+	if [[ "$ttl" -gt 0 && -n "$state" && "$(type -t gh 2>/dev/null || true)" != "function" ]] && declare -F _file_mtime_epoch >/dev/null 2>&1; then
 		gh_bin=$(command -v gh 2>/dev/null || true)
 		hosts_file="${GH_CONFIG_DIR:-${HOME}/.config/gh}/hosts.yml"
 		if [[ -r "$hosts_file" && ! -L "$hosts_file" ]]; then

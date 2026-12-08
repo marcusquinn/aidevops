@@ -320,7 +320,7 @@ _resolve_runner() {
 	[[ "$ttl" =~ ^[0-9]+$ ]] || ttl=300
 	local cache_dir="${AIDEVOPS_CACHE_DIR:-${HOME}/.aidevops/cache}"
 	local fp="" cache_file="" now=0 mtime=0 cached="" login="" tmp_file=""
-	if [[ "$ttl" -gt 0 ]] && declare -F _file_mtime_epoch >/dev/null 2>&1; then
+	if [[ "$ttl" -gt 0 && "$(type -t gh 2>/dev/null || true)" != "function" ]] && declare -F _file_mtime_epoch >/dev/null 2>&1; then
 		fp=$(_dcr_auth_fingerprint)
 		if [[ -n "$fp" ]]; then
 			cache_file="${cache_dir}/dispatch-claim-runner-${fp}"
