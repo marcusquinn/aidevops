@@ -290,6 +290,7 @@ class RestorationProof(UnsealedRecovery):
     @staticmethod
     def cleanup(directory, receipt, save, record):
         from worktree_lifetime_archive import inode, require, transaction
+        from worktree_recovery_restore_slots import relinquish_creator, release_admission
         name = receipt["slot"]
         require(Path(name).name == name and name.startswith(".restore-"), "restore-proof:unsafe-slot")
         slot = directory / name
@@ -332,12 +333,17 @@ class RestorationProof(UnsealedRecovery):
                 # top-level as well as the common dir; -C <common> has no top-level.
                 entries = git(common, "worktree", "list", "--porcelain", "-z").split(b"\0")
                 repository = Path(os.fsdecode(next(entry[9:] for entry in entries if entry.startswith(b"worktree "))))
+                # GH#42173: end the creating session's run while Git still resolves the tree.
+                relinquish_creator(target)
                 git(repository, "worktree", "remove", "--force", str(target))
             require(not os.path.lexists(Path(registered["identity"]["admin"])),
                     "restore-proof:administration-remains")
             connection.execute("DELETE FROM worktree_owners WHERE worktree_path = ?", (str(target),))
             connection.execute(delete_registration, (str(target),))
         if os.path.lexists(slot):
+            # GH#42173: the slot is the registry admission's parent; release the
+            # admission first and keep the slot (cleanup-pending) if that is refused.
+            release_admission(target)
             import hashlib
             creation = slot / ".creation.json"
             if os.path.lexists(creation):
