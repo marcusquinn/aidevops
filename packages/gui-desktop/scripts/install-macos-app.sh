@@ -14,7 +14,9 @@ usage() {
 }
 
 repo_root() {
-  git rev-parse --show-toplevel
+  local script_dir=""
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  git -C "$script_dir" rev-parse --show-toplevel 2>/dev/null || (cd "${script_dir}/../../.." && pwd)
   return 0
 }
 

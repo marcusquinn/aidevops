@@ -14,6 +14,13 @@ if [[ -z "${HOME:-}" ]]; then
 	exit 1
 fi
 
+if [[ "$(id -u)" -eq 0 && -n "${SUDO_USER:-}" && "${AIDEVOPS_ALLOW_ROOT_SETUP:-0}" != "1" && "${1:-}" != "--help" && "${1:-}" != "-h" ]]; then
+	printf '%s\n' "[ERROR] Refusing to run setup.sh under sudo (SUDO_USER=${SUDO_USER})." >&2
+	printf '%s\n' '[INFO] Running setup.sh as root creates root:0700 runtime bundles, rewrites home configs as root, breaks editor hooks, and cannot manage user launchd/systemd services.' >&2
+	printf '%s\n' '[INFO] Re-run as your normal user without sudo.' >&2
+	exit 1
+fi
+
 # AI Assistant Server Access Framework Setup Script
 # Helps developers set up the framework for their infrastructure
 #
@@ -79,6 +86,15 @@ REPO_URL="https://github.com/marcusquinn/aidevops.git"
 INSTALL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AGENTS_DIR="${AIDEVOPS_AGENTS_DIR:-$HOME/.aidevops/agents}"
 export REPO_URL INSTALL_DIR AGENTS_DIR
+
+if [[ "$(id -u)" -ne 0 && -d "$AGENTS_DIR" && (! -r "$AGENTS_DIR" || ! -x "$AGENTS_DIR") && "${1:-}" != "--help" && "${1:-}" != "-h" ]]; then
+	printf '%s\n' "[ERROR] Deployed agents directory is unreadable: ${AGENTS_DIR}" >&2
+	printf '%s\n' "[INFO] This commonly happens after an accidental 'sudo aidevops update' created a root-owned runtime bundle." >&2
+	printf '%s\n' '[INFO] Restore ownership first, then re-run setup without sudo:' >&2
+	# shellcheck disable=SC2016 # Literal remediation command for the user's shell.
+	printf '%s\n' '[INFO]   sudo chown -R "$(id -un):$(id -gn)" "$HOME/.aidevops/runtime-bundles" "$HOME/.aidevops/agents" && aidevops setup --scope full' >&2
+	exit 1
+fi
 
 # Source modular setup functions (t316.2)
 # These modules are sourced only when setup.sh is run from the repo directory

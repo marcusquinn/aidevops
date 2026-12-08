@@ -180,7 +180,13 @@ setup_safety_hooks() {
 		return 0
 	fi
 
-	if bash "$helper_script" install; then
+	local hook_rc=0
+	if [[ -n "${INSTALL_DIR:-}" && -e "${INSTALL_DIR}/.git" ]]; then
+		(cd "$INSTALL_DIR" && bash "$helper_script" install) || hook_rc=$?
+	else
+		bash "$helper_script" install || hook_rc=$?
+	fi
+	if [[ "$hook_rc" -eq 0 ]]; then
 		print_success "Claude Code safety hooks installed"
 	else
 		print_warning "Safety hook installation encountered issues (non-critical); run: install-hooks-helper.sh install"

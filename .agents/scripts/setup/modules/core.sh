@@ -733,8 +733,7 @@ check_quality_tools() {
 }
 
 verify_location() {
-	local current_dir
-	current_dir="$(pwd)"
+	local current_dir="${INSTALL_DIR:-$(pwd)}"
 	local expected_location="$HOME/Git/aidevops"
 
 	if [[ "$current_dir" != "$expected_location" ]]; then
@@ -767,8 +766,11 @@ set_permissions() {
 
 	# Secure configuration files (these are in the user's config dir, not the repo)
 	chmod 600 "$HOME/.config/aidevops/"*.json 2>/dev/null || true
-	# Also secure repo-local configs if present (for interactive setup from repo root)
-	chmod 600 configs/*.json 2>/dev/null || true
+	# Also secure repo-local configs if present (resolved from INSTALL_DIR, not caller PWD)
+	local repo_configs_dir="${INSTALL_DIR:-.}/configs"
+	if [[ -d "$repo_configs_dir" ]]; then
+		chmod 600 "$repo_configs_dir/"*.json 2>/dev/null || true
+	fi
 
 	print_success "File permissions set"
 	return 0

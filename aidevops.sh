@@ -506,7 +506,36 @@ cmd_update_help() {
 	return 0
 }
 
+_reject_sudo_invocation() {
+	local command_name="$1"
+	if [[ "$(id -u)" -eq 0 && -n "${SUDO_USER:-}" && "${AIDEVOPS_ALLOW_ROOT_SETUP:-0}" != "1" ]]; then
+		print_error "Refusing to run 'aidevops ${command_name}' under sudo (SUDO_USER=${SUDO_USER})."
+		print_info "Running update or setup as root creates root:0700 runtime bundles, rewrites home configs as root, breaks editor hooks, and cannot manage user launchd/systemd services."
+		print_info "Re-run as your normal user without sudo: aidevops ${command_name}"
+		return 1
+	fi
+	return 0
+}
+
+_check_unreadable_agents_runtime() {
+	if [[ "$(id -u)" -ne 0 && -d "${AGENTS_DIR:-}" && (! -r "${AGENTS_DIR:-}" || ! -x "${AGENTS_DIR:-}") ]]; then
+		print_error "Deployed agents directory is unreadable: $AGENTS_DIR"
+		print_info "This commonly happens after an accidental 'sudo aidevops update' created a root-owned runtime bundle."
+		print_info "Restore ownership first, then re-run without sudo:"
+		# shellcheck disable=SC2016 # Literal remediation command for the user's shell.
+		print_info '  sudo chown -R "$(id -un):$(id -gn)" "$HOME/.aidevops/runtime-bundles" "$HOME/.aidevops/agents" && aidevops setup --scope full'
+		return 1
+	fi
+	return 0
+}
+
 cmd_update() {
+	if declare -F _reject_sudo_invocation >/dev/null 2>&1; then
+		_reject_sudo_invocation "update" || return 1
+	fi
+	if declare -F _check_unreadable_agents_runtime >/dev/null 2>&1; then
+		_check_unreadable_agents_runtime || return 1
+	fi
 	local EDITOR=/usr/bin/false VISUAL=/usr/bin/false GIT_EDITOR=/usr/bin/false
 	local GIT_SEQUENCE_EDITOR=/usr/bin/false GIT_PAGER="cat" PAGER="cat" GIT_TERMINAL_PROMPT=0
 	export EDITOR VISUAL GIT_EDITOR GIT_SEQUENCE_EDITOR GIT_PAGER PAGER GIT_TERMINAL_PROMPT
@@ -1398,19 +1427,27 @@ cmd_setup() {
 		return 1
 	fi
 
+	if declare -F _reject_sudo_invocation >/dev/null 2>&1; then
+		_reject_sudo_invocation "setup" || return 1
+	fi
+	if declare -F _check_unreadable_agents_runtime >/dev/null 2>&1; then
+		_check_unreadable_agents_runtime || return 1
+	fi
+
 	local setup_script="${INSTALL_DIR}/setup.sh"
 	if [[ ! -f "$setup_script" ]]; then
 		print_error "setup.sh not found at $setup_script"
 		return 1
 	fi
 
+	local rc=0
 	if [[ "$scope" == "full" ]]; then
-		bash "$setup_script" --non-interactive
-		return $?
+		(cd "$INSTALL_DIR" && bash "$setup_script" --non-interactive) || rc=$?
+		return "$rc"
 	fi
 
-	bash "$setup_script" --stage "$scope"
-	return $?
+	(cd "$INSTALL_DIR" && bash "$setup_script" --stage "$scope") || rc=$?
+	return "$rc"
 }
 
 
