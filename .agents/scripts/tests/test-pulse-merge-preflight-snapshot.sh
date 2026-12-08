@@ -214,6 +214,8 @@ stub_pull_head() {
 stub_forge_run() {
 	if [[ "$1" == repos/owner/repo/actions/runs/101 ]]; then
 		printf '{"workflow_id":9,"created_at":"2026-01-01T00:00:00Z"}\n'
+	elif [[ "$1" == *head_sha=* ]]; then
+		printf '%s\n' "${NEWER_RUN_COUNT:-0}"
 	else
 		printf '%s\n' "${FORGE_SUPERSEDED:-1}"
 	fi
@@ -249,7 +251,6 @@ gh() {
 	repos/owner/repo/actions/runs/707)
 		printf '{"head_sha":"%s","status":"completed","conclusion":"%s","run_attempt":%s,"workflow_id":9,"created_at":"2026-01-01T00:00:00Z"}\n' "$CANCELLED_RUN_SHA" "${CANCELLED_RUN_CONCLUSION:-cancelled}" "$CANCELLED_RUN_ATTEMPT"
 		;;
-	repos/owner/repo/actions/workflows/9/runs*head_sha=*) printf '%s\n' "${NEWER_RUN_COUNT:-0}" ;;
 	repos/owner/repo/actions/runs/101 | repos/owner/repo/actions/workflows/9/runs*) stub_forge_run "$endpoint"; return $? ;;
 	repos/owner/repo/pulls/7)
 		stub_pull_head
