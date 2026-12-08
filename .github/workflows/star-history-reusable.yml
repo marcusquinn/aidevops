@@ -101,6 +101,14 @@ jobs:
             echo "Star History refresh already awaiting review: $existing_pr"
             exit 0
           fi
+          # Fail before pushing a branch: a closed tracking issue makes the PR unmergeable (t2449 / GH#33999).
+          if [[ "${TRACKING_ISSUE:-}" =~ ^[0-9]+$ ]]; then
+            tracking_state=$(gh issue view "$TRACKING_ISSUE" --repo "$GITHUB_REPOSITORY" --json state --jq .state)
+            if [[ "$tracking_state" != "OPEN" ]]; then
+              echo "::error::Tracking issue #${TRACKING_ISSUE} is ${tracking_state}; refresh PRs referencing it cannot merge. Update the tracking_issue input in the caller workflow to an open, persistent issue."
+              exit 1
+            fi
+          fi
           branch="automation/star-history-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           git switch -c "$branch"
           git config user.name "github-actions[bot]"
