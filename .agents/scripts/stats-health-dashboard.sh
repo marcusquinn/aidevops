@@ -58,6 +58,7 @@ if [[ -z "${SCRIPT_DIR:-}" ]]; then
 	SCRIPT_DIR="$(cd "$_lib_path" && pwd)"
 	unset _lib_path
 fi
+_STATS_HEALTH_DASHBOARD_SCRIPT_DIR="$SCRIPT_DIR"
 
 # --- Source sub-libraries ---
 
@@ -959,6 +960,38 @@ _prime_health_session_time_cache() {
 }
 
 #######################################
+# Gate background health dashboard scans on the shared REST-core worker reserve.
+# Sources the circuit breaker and budget policy inside a subshell so their
+# `set -euo pipefail`, `SCRIPT_DIR`, and `LOGFILE` defaults never leak into
+# callers (`stats-wrapper.sh` or test harnesses).
+# Returns: 0 when scan may proceed, 1 when deferred at worker reserve
+#######################################
+_health_dashboard_worker_reserve_allows() {
+	[[ "${AIDEVOPS_IGNORE_WORKER_RESERVE:-0}" == "1" ]] && return 0
+	local helper_dir="${_STATS_HEALTH_DASHBOARD_SCRIPT_DIR:-${SCRIPT_DIR:-}}"
+	(
+		if ! declare -F pulse_rest_core_priority_snapshot >/dev/null 2>&1 && [[ -f "${helper_dir}/pulse-rate-limit-circuit-breaker.sh" ]]; then
+			# shellcheck source=./pulse-rate-limit-circuit-breaker.sh
+			# shellcheck disable=SC1091  # sibling helper resolved at runtime
+			source "${helper_dir}/pulse-rate-limit-circuit-breaker.sh" || true
+		fi
+		if ! declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1 && [[ -f "${helper_dir}/shared-gh-budget-policy.sh" ]]; then
+			# shellcheck source=./shared-gh-budget-policy.sh
+			# shellcheck disable=SC1091  # sibling helper resolved at runtime
+			source "${helper_dir}/shared-gh-budget-policy.sh" || true
+		fi
+		if declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1; then
+			gh_budget_worker_reserve_allows || exit 1
+		fi
+		exit 0
+	) || {
+		echo "[stats] Health dashboard deferred: REST-core worker reserve active" >>"${LOGFILE:-/dev/null}"
+		return 1
+	}
+	return 0
+}
+
+#######################################
 # Update health issues for ALL pulse-enabled repos
 #
 # Iterates repos.json and calls _update_health_issue_for_repo for each
@@ -978,6 +1011,7 @@ _update_health_issues_with_session_cache() {
 	_HEALTH_WORK_DEADLINE=$(_stats_work_deadline)
 	_HEALTH_WORK_DEADLINE=$((_HEALTH_WORK_DEADLINE - $(_stats_seconds "${STATS_OPTIONAL_WORK_RESERVE_SECONDS:-120}" 120)))
 	command -v gh &>/dev/null || { echo "[stats] Health dashboard skipped: gh unavailable" >>"$LOGFILE"; return 0; }
+	_health_dashboard_worker_reserve_allows || return 0
 	_stats_run_bounded 15 "$_HEALTH_WORK_DEADLINE" gh auth status &>/dev/null || { echo "[stats] Health dashboard skipped: gh authentication check failed or timed out" >>"$LOGFILE"; return 0; }
 
 	local routine_runner_user
