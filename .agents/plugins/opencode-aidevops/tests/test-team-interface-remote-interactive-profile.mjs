@@ -122,6 +122,7 @@ test("remote interactive selection preserves full configured capabilities", () =
     assert.match(block, /full remote interactive aidevops session/);
     assert.match(block, /normal tools, MCPs, subagents, model routing, observability, and compaction/);
     assert.match(block, /do not downgrade to advice-only behavior/i);
+    assert.match(block, /Bash commands enforce the shared command policy:/);
     assert.match(block, /Buzz credentials and direct publication authority are not available/);
   } finally {
     fs.rmSync(fixture.root, {recursive: true, force: true});

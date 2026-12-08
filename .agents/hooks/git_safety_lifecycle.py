@@ -99,3 +99,28 @@ def _safe_reason(value):
     if isinstance(value, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", value):
         return value
     return ""
+
+
+def pre_tool_deny(reason: str) -> dict:
+    """Build a Claude Code PreToolUse deny payload."""
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }
+    }
+
+
+def format_command_policy_deny(
+    decision: str, rule_id: str, reason: str, raw_hint=None,
+) -> dict:
+    """Format a shared command-policy refusal with an optional Rewrite hint."""
+    detail = (
+        f"BLOCKED by shared command policy ({decision}, {rule_id})\n\n"
+        f"Reason: {reason}"
+    )
+    hint = raw_hint.strip() if isinstance(raw_hint, str) else ""
+    if hint:
+        detail = f"{detail}\nRewrite: {hint}"
+    return pre_tool_deny(detail)

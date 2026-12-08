@@ -14,11 +14,13 @@ from collections import Counter, defaultdict
 sys.path.insert(0, sys.argv[1])
 
 from compress import _build_error_patterns
+from compress_errors import extract_command_policy_subkey
 from extract_errors import classify_error
 
 
 cases = {
     "BLOCKED by shared command policy (forbid, command.parse-error): unsupported": "command_policy",
+    "BLOCKED by shared command policy (forbid, command.parse-error): dynamic shell expansion is unsupported\nRewrite: replace $VAR/$(...) with literal values": "command_policy",
     "NotFound: FileSystem.access ([local-worktree])": "workdir_not_found",
     "ENOENT: no such file or directory, open 'missing.txt'": "file_not_found",
     "Error: must Read before Edit": "not_read_first",
@@ -28,6 +30,13 @@ for raw_error, expected in cases.items():
     actual = classify_error(raw_error)
     if actual != expected:
         raise SystemExit(f"expected {expected!r} for {raw_error!r}, got {actual!r}")
+
+base_err = "BLOCKED by shared command policy (forbid, command.parse-error): dynamic shell expansion is unsupported"
+hinted_err = f"{base_err}\nRewrite: replace $VAR/$(...) with literal values"
+if extract_command_policy_subkey(hinted_err) != extract_command_policy_subkey(base_err):
+    raise SystemExit(
+        f"hint line altered command_policy subkey: {extract_command_policy_subkey(hinted_err)!r}"
+    )
 
 patterns = _build_error_patterns(
     Counter({"bash:command_policy": 1}),

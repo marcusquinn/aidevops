@@ -908,7 +908,8 @@ test_worker_git_default_remote() {
 test_worker_git_default_remote_query_failures() {
 	local output=""
 	local status=0
-	output="$(PYTHONPATH="$SCRIPT_DIR" python3 - <<'PY'
+	output="$(
+		PYTHONPATH="$SCRIPT_DIR" python3 - <<'PY'
 import subprocess
 
 import command_policy_git as git_policy
@@ -947,7 +948,7 @@ assert network._run_git_query_detailed("/x", ["symbolic-ref", "HEAD"]) == (["ref
 assert calls == [10, 10], calls
 print("ok")
 PY
-)" || status=$?
+	)" || status=$?
 	if [[ "$status" -eq 0 && "$output" == "ok" ]]; then
 		pass "worker default-remote query failures stay attributable and bounded"
 	else
@@ -1350,6 +1351,65 @@ test_exact_ssh_bindings() {
 	return 0
 }
 
+test_parse_error_rewrite_hints() {
+	local status=0
+	python3 - "$HELPER" "$TEST_ROOT" <<'PY' || status=$?
+import json
+import subprocess
+import sys
+
+helper, cwd = sys.argv[1], sys.argv[2]
+
+def check(command: str):
+    proc = subprocess.run(
+        [sys.executable, helper, "check-command", "--cwd", cwd, "--command", command],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc.returncode, json.loads(proc.stdout)
+
+cases = [
+    ("printf one\nprintf two", "multiline shell commands are unsupported", "python3 <script>"),
+    ('echo "$HOME"', "dynamic shell expansion is unsupported", "single-quoted literals"),
+    ("echo $HOME", "dynamic shell expansion is unsupported", "literal values"),
+    ("printf data > out.txt", "shell redirection is unsupported", "Read/Write/Edit"),
+    ("(pwd)", "shell grouping and subshell syntax are unsupported", "workdir/cwd"),
+    ("ls *.py", "unquoted shell glob syntax is unsupported", "quote literal patterns"),
+    ("sleep 1 &", "background shell execution is unsupported", "foreground"),
+    ("for f in a b; do echo a; done", "dynamic shell control or launcher is unsupported: for", "Write tool"),
+    ("printf a | xargs echo", "dynamic shell control or launcher is unsupported: xargs", "explicit paths"),
+    ("export FOO=1", "dynamic shell control or launcher is unsupported: export", "NAME=value"),
+    ("find . -name a -exec echo a +", "find command execution actions are unsupported", "rg --files"),
+    ("cd /tmp && pwd", "directory-changing shell builtins are unsupported; use tool cwd", "workdir/cwd"),
+]
+
+for command, expected_reason, expected_hint_fragment in cases:
+    rc, payload = check(command)
+    if rc != 20 or payload.get("rule_id") != "command.parse-error":
+        raise SystemExit(f"{command!r}: unexpected rc={rc} payload={payload}")
+    if payload.get("reason") != expected_reason:
+        raise SystemExit(f"{command!r}: expected reason {expected_reason!r}, got {payload.get('reason')!r}")
+    hint = payload.get("hint", "")
+    if expected_hint_fragment not in hint:
+        raise SystemExit(f"{command!r}: expected hint containing {expected_hint_fragment!r}, got {hint!r}")
+
+rc, brace_payload = check("git log @{u}")
+if rc != 20 or "hint" in brace_payload:
+    raise SystemExit(f"brace refusal should omit redundant hint: rc={rc} payload={brace_payload}")
+
+rc, allow_payload = check("python3 script.py")
+if rc != 0 or "hint" in allow_payload:
+    raise SystemExit(f"allowed script run should omit hint: rc={rc} payload={allow_payload}")
+PY
+	if [[ "$status" -eq 0 ]]; then
+		pass "parse-error refusal rewrite hints (GH#42101)"
+	else
+		fail "parse-error refusal rewrite hints (GH#42101)" "status=${status}"
+	fi
+	return 0
+}
+
 main() {
 	test_exact_ssh_bindings
 	# Focused inner loop; the default invocation still runs every existing case.
@@ -1358,6 +1418,7 @@ main() {
 		return 0
 	fi
 	test_validation
+	test_parse_error_rewrite_hints
 	test_evaluate_invocations_compatibility
 	test_worker_protocol_bash_examples
 	test_static_decisions

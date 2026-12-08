@@ -20,6 +20,10 @@ from command_policy_wget import _analyze_wget
 class CommandParseError(ValueError):
     """Raised when shell syntax cannot be represented as deterministic argv."""
 
+    def __init__(self, message: str, hint: str = "") -> None:
+        super().__init__(message)
+        self.hint = hint
+
 
 def _validate_argv(value: Any) -> list[str]:
     if not isinstance(value, list) or not value:

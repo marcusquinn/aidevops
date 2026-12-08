@@ -1330,3 +1330,25 @@ test("sealed generation refusal names generation-not-open and gives recovery gui
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("command policy parse refusals preserve line 1 and render Rewrite hint on line 2 (GH#42101)", () => {
+  const { root, linked } = setupRepo();
+  try {
+    assert.throws(
+      () => checkCommandSafetyGate("printf one\nprintf two", scriptsDir, linked),
+      (error) => {
+        const lines = error.message.split("\n");
+        return lines[0] === "BLOCKED by shared command policy (forbid, command.parse-error): multiline shell commands are unsupported"
+          && lines.length === 2
+          && lines[1].startsWith("Rewrite: ")
+          && lines[1].includes("python3 <script>");
+      },
+    );
+    assert.throws(
+      () => checkCommandSafetyGate("git log @{u}", scriptsDir, linked),
+      (error) => !error.message.includes("\nRewrite: "),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

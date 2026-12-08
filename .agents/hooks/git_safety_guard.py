@@ -29,7 +29,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-from git_safety_lifecycle import check_session_owner
+from git_safety_lifecycle import (
+    check_session_owner,
+    format_command_policy_deny,
+    pre_tool_deny,
+)
 
 # Git discovery is owned by native_git.py inside the shared policy helpers,
 # not by this adapter. Keeping an unused binary fallback here hid divergence.
@@ -142,17 +146,11 @@ def _direct_write_deny(reason: str, action: str = _DEFAULT_WRITE_ACTION) -> dict
     """Build the Claude Code deny payload for a direct file mutation."""
     if action not in _KNOWN_WRITE_ACTIONS:
         action = _DEFAULT_WRITE_ACTION
-    return {
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": (
-                "BLOCKED by canonical write policy\n\n"
-                f"Reason: {reason}\n\n"
-                f"ACTION_REQUIRED={action}"
-            ),
-        }
-    }
+    return pre_tool_deny(
+        "BLOCKED by canonical write policy\n\n"
+        f"Reason: {reason}\n\n"
+        f"ACTION_REQUIRED={action}"
+    )
 
 
 def _check_canonical_write(
@@ -202,6 +200,7 @@ def _check_command_policy(command: str) -> "dict | None":
     decision = "forbid"
     rule_id = "policy.helper-unavailable"
     reason = "required command safety policy helper is unavailable"
+    raw_hint = None
     if helper:
         helper_args = [
             "check-command",
@@ -245,18 +244,10 @@ def _check_command_policy(command: str) -> "dict | None":
             reason = payload.get(
                 "reason", "command safety policy returned an invalid response"
             )
+            raw_hint = payload.get("hint")
             if returncode == 0 and decision == "allow":
                 return None
-    return {
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": (
-                f"BLOCKED by shared command policy ({decision}, {rule_id})\n\n"
-                f"Reason: {reason}"
-            ),
-        }
-    }
+    return format_command_policy_deny(decision, rule_id, reason, raw_hint)
 
 
 def _check_session_owner(
@@ -297,15 +288,7 @@ def _check_redirect_links(tool_name: str, tool_input) -> "dict | None":
             reason = str(payload.get("reason") or "redirect link detected")
         except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
             reason = f"redirect-link policy helper failed: {exc}"
-    return {
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": (
-                f"BLOCKED by redirect-link policy\n\nReason: {reason}"
-            ),
-        }
-    }
+    return pre_tool_deny(f"BLOCKED by redirect-link policy\n\nReason: {reason}")
 
 
 def docker_owner_advisory(command: str, session_id: str):

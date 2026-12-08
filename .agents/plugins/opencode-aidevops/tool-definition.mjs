@@ -6,6 +6,15 @@
 // replace the tool, its parameters, or any runtime permission enforcement.
 import { GREP_PATH_DESCRIPTION_NOTE } from "./grep-path-guard.mjs";
 
+// GH#42101: surface the shared command-policy shell subset at call time so
+// models rewrite before hitting a parse-error refusal (mirrors GH#33061).
+export const BASH_COMMAND_POLICY_NOTE =
+  "Shared command policy: keep each Bash call single-line with literal arguments "
+  + "(no newlines, $VAR/$(...) expansion, file redirects, unquoted globs/braces, "
+  + "subshells, loops/xargs, cd, or trailing &; '2>&1' and '>/dev/null' are allowed). "
+  + "Use workdir/cwd instead of cd, quote globs/braces, use Read/Write/Edit for file I/O, "
+  + "or write a script with Write and run `python3 <script>` or `bash <script>`.";
+
 export const LEGACY_PARENT_GUIDANCE = `1. Directory Verification:
    - If the command will create new directories or files, first use \`ls\` to verify the parent directory exists and is the correct location
    - For example, before running "mkdir foo/bar", first use \`ls foo\` to check that "foo" exists and is the intended parent directory`;
@@ -91,6 +100,9 @@ export async function adaptToolDefinition(input, output) {
     // Exact matching leaves future upstream revisions and other plugins' text
     // untouched rather than broadly deleting an unknown safety paragraph.
     output.description = output.description.replace(LEGACY_PARENT_GUIDANCE, BOUNDED_PARENT_GUIDANCE);
+    if (!output.description.includes(BASH_COMMAND_POLICY_NOTE)) {
+      output.description = `${output.description.trimEnd()}\n\n${BASH_COMMAND_POLICY_NOTE}`;
+    }
   }
   if (input.toolID !== "apply_patch") return;
 

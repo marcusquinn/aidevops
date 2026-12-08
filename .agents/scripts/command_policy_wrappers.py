@@ -101,7 +101,8 @@ def _expand_launcher(
 def _reject_directory_launcher(executable: str) -> None:
     if executable in {"cd", "pushd", "popd"}:
         raise CommandParseError(
-            "directory-changing shell builtins are unsupported; use tool cwd"
+            "directory-changing shell builtins are unsupported; use tool cwd",
+            "pass the target directory via the Bash tool's workdir/cwd parameter or 'git -C <dir> ...'.",
         )
 
 
@@ -123,13 +124,34 @@ def _reject_dynamic_launcher(argv: list[str], executable: str) -> None:
         "until", "while", "xargs",
     }
     if executable in dynamic:
+        if executable in {"xargs", "parallel"}:
+            hint = (
+                "run the target command with explicit paths or write a script with "
+                "the Write tool and run 'python3 <script>' or 'bash <script>'."
+            )
+        elif executable in {
+            "declare", "export", "local", "readonly", "set", "typeset", "unset",
+        }:
+            hint = (
+                "prefix one command with 'NAME=value cmd ...' or write a script with "
+                "the Write tool and run 'python3 <script>' or 'bash <script>'."
+            )
+        else:
+            hint = (
+                "run a single-line command without shell control loops/builtins, or "
+                "write a script with the Write tool and run 'python3 <script>' or 'bash <script>'."
+            )
         raise CommandParseError(
-            f"dynamic shell control or launcher is unsupported: {executable}"
+            f"dynamic shell control or launcher is unsupported: {executable}",
+            hint,
         )
     if executable == "find" and any(
         arg in {"-exec", "-execdir", "-ok", "-okdir"} for arg in argv[1:]
     ):
-        raise CommandParseError("find command execution actions are unsupported")
+        raise CommandParseError(
+            "find command execution actions are unsupported",
+            "list matches with 'find' / 'fd' / 'rg --files' first, or write a script with the Write tool and run 'python3 <script>' or 'bash <script>'.",
+        )
 
 
 def _unwrap_simple_wrapper(argv: list[str], executable: str) -> list[str] | None:
