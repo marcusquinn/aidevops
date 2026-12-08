@@ -1580,6 +1580,16 @@ _action_cpt_single() {
 	local child_source="$_PIR_CPT_CHILD_SOURCE"
 
 	if [[ -z "$child_nums" ]]; then
+		# GH#42157: dependency-blocked parents must not spawn children, get
+		# phase-extracted, or receive decomposition nudges/escalations while waiting.
+		if _pir_labels_csv_contains "$labels_csv" "status:blocked" ||
+			_pir_labels_csv_contains "$labels_csv" "needs-dependency"; then
+			return 0
+		fi
+		if declare -F _phase_parent_is_dependency_blocked >/dev/null 2>&1 &&
+			_phase_parent_is_dependency_blocked "$issue_num" "$slug" "$labels_csv" "$issue_body" "$issue_title" >>"${LOGFILE:-/dev/null}" 2>&1; then
+			return 0
+		fi
 		# No children — try phase extractor, then nudge/escalate (t2771/t2388/t2442)
 		local _phase_extractor="${_PIR_SCRIPT_DIR}/parent-task-phase-extractor.sh"
 		if [[ -x "$_phase_extractor" ]]; then

@@ -936,6 +936,91 @@ else
 fi
 
 # =============================================================================
+# Test 24: dependency-blocked parent-task issues skip phase filing (GH#42157)
+# =============================================================================
+printf '%s--- Test 24: dependency-blocked parent-task filing gates ---%s\n' "$TEST_BLUE" "$TEST_NC"
+
+seq_record_ok=1
+seq_parent_body=$'## Phases\n\n1. First phase [auto-fire:on-prior-merge]\n2. Second phase [auto-fire:on-prior-merge]'
+dep_api_calls="${TMP}/dep-api-calls.log"
+dep_blocked_by_json='[]'
+gh() {
+	local args="$*"
+	if [[ " $args " == *" api repos/owner/repo/issues/600/dependencies/blocked_by "* ]]; then
+		printf 'blocked_by\n' >>"$dep_api_calls"
+		printf '%s\n' "$dep_blocked_by_json" | jq -r '[.[] | select(((.state // "") | ascii_downcase) == "open") | .number] | join(",")'
+		return 0
+	fi
+	if [[ " $args " == *" api repos/owner/repo/issues/600 "* ]]; then
+		jq -n --arg body "$seq_parent_body" --arg labels "$seq_parent_labels" \
+			'{state: "open", body: $body, title: "Parent", labels: ($labels | split(",") | map(select(. != "")))}'
+		return 0
+	fi
+	return 1
+}
+
+seq_parent_labels="parent-task,status:blocked"
+: >"$seq_filed_log"
+: >"$dep_api_calls"
+if ! auto_file_next_unfiled_parent_phase 600 owner/repo && [[ ! -s "$seq_filed_log" ]] && [[ ! -s "$dep_api_calls" ]]; then
+	pass "Bootstrap skips status:blocked parent without querying dependencies API"
+else
+	fail "Bootstrap must skip status:blocked parent" "$(cat "$seq_filed_log")"
+fi
+
+seq_parent_labels="parent-task,needs-dependency"
+: >"$seq_filed_log"
+: >"$dep_api_calls"
+if ! auto_file_next_unfiled_parent_phase 600 owner/repo sequential && [[ ! -s "$seq_filed_log" ]] && [[ ! -s "$dep_api_calls" ]]; then
+	pass "Sequential filing skips needs-dependency parent without querying dependencies API"
+else
+	fail "Sequential filing must skip needs-dependency parent" "$(cat "$seq_filed_log")"
+fi
+
+seq_parent_labels="parent-task"
+dep_blocked_by_json='[{"number":555,"state":"open"}]'
+: >"$seq_filed_log"
+: >"$dep_api_calls"
+if ! auto_file_next_unfiled_parent_phase 600 owner/repo && [[ ! -s "$seq_filed_log" ]] && [[ -s "$dep_api_calls" ]]; then
+	pass "Bootstrap skips parent with an open native blocked_by dependency"
+else
+	fail "Bootstrap must skip parent with open native blocked_by" "$(cat "$seq_filed_log")"
+fi
+
+dep_blocked_by_json='[{"number":555,"state":"closed"}]'
+: >"$seq_filed_log"
+if auto_file_next_unfiled_parent_phase 600 owner/repo && grep -qx '1 bootstrap' "$seq_filed_log"; then
+	pass "Bootstrap proceeds once native blocked_by dependency is closed"
+else
+	fail "Bootstrap should proceed when native blocked_by is closed" "$(cat "$seq_filed_log")"
+fi
+
+dep_blocked_by_json='[]'
+is_blocked_by_unresolved() {
+	local body="$1"
+	[[ "$body" == *"blocked-by:"* ]]
+}
+seq_parent_body=$'blocked-by: #555\n\n## Phases\n\n1. First phase'
+: >"$seq_filed_log"
+if ! auto_file_next_unfiled_parent_phase 600 owner/repo && [[ ! -s "$seq_filed_log" ]]; then
+	pass "Bootstrap delegates to is_blocked_by_unresolved when loaded"
+else
+	fail "Bootstrap must honour loaded is_blocked_by_unresolved" "$(cat "$seq_filed_log")"
+fi
+unset -f is_blocked_by_unresolved
+
+seq_parent_body=$'## Phases\n\n1. First phase [auto-fire:on-prior-merge]\n2. Second phase [auto-fire:on-prior-merge]'
+seq_parent_labels="parent-task,status:blocked"
+_PHASE_PARENT_BODY=""
+_PHASE_PARENT_TITLE=""
+_read_open_phase_parent_fields 600 owner/repo
+if [[ -z "$_PHASE_PARENT_BODY" ]]; then
+	pass "Post-merge parent reader skips status:blocked parent"
+else
+	fail "Post-merge parent reader must clear body for status:blocked parent"
+fi
+
+# =============================================================================
 # Summary
 # =============================================================================
 printf '\n%s=== Results: %d/%d passed ===%s\n' \
