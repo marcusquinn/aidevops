@@ -8,19 +8,14 @@ from __future__ import annotations
 import os
 import re
 import shutil
-import sqlite3
 import subprocess
 import sys
 from datetime import datetime
-from typing import Optional
+from typing import Any, Optional
 
-from extract_shared import (
-    extraction_scope_params,
-    repo_scope_clause,
-    sanitize_path,
-    session_scope_clause,
-    time_scope_clause,
-)
+from collector_base import Collector
+from extract_shared import sanitize_path
+from harness_schema import NormalizedSession, ReadOptions, newer_than, session_in_scope
 
 
 def _git_executable() -> str | None:
@@ -148,7 +143,7 @@ def _extract_diff_stats(commits: list[dict]) -> tuple[int, int, int]:
     return stats.get("files_changed", 0), stats.get("insertions", 0), stats.get("deletions", 0)
 
 
-def _build_correlation_record(row: sqlite3.Row, commits: list[dict]) -> dict:
+def _build_correlation_record(row: dict[str, Any], commits: list[dict]) -> dict:
     """Build a single git-correlation record from a session row and its commits."""
     user_msg_count = row["user_messages"] or 0
     insertions = deletions = files_changed = 0
@@ -175,59 +170,60 @@ def _build_correlation_record(row: sqlite3.Row, commits: list[dict]) -> dict:
     }
 
 
-def extract_git_correlation(
-    conn: sqlite3.Connection, limit: Optional[int] = None, repo_dir: Optional[str] = None,
-    since_ms: Optional[int] = None,
-) -> list[dict]:
-    """Extract git-commit correlation data for sessions."""
-    print("Extracting git correlation data...", file=sys.stderr)
+class GitCorrelationCollector(Collector):
+    """Collects session windows, then correlates them with git history on finish."""
 
-    query = """
-    SELECT
-        s.id as session_id,
-        s.title as session_title,
-        s.directory as session_dir,
-        s.time_created as session_start,
-        s.time_updated as session_end,
-        COUNT(DISTINCT m.id) as total_messages,
-        SUM(CASE WHEN json_extract(m.data, '$.role') = 'user' THEN 1 ELSE 0 END) as user_messages
-    FROM session s
-    LEFT JOIN message m ON m.session_id = s.id
-    WHERE s.directory IS NOT NULL AND s.directory != ''
-    """
-    query += repo_scope_clause(repo_dir)
-    query += session_scope_clause(since_ms)
-    query += time_scope_clause(since_ms, "s.time_updated")
-    query += """
-    GROUP BY s.id
-    ORDER BY s.time_created DESC
-    """
-    if limit:
-        query += f" LIMIT {int(limit)}"
+    needs = ReadOptions(include_text=False, include_tools=False)
+    banner = "Extracting git correlation data..."
 
-    git_root_cache: dict[str, Optional[str]] = {}
-    correlations = []
-    skipped = 0
+    def feed(self, session: NormalizedSession) -> None:
+        """Record one session's window, directory and message counts."""
+        if not session.directory or not session_in_scope(session, self.repo_dir):
+            return
+        if not newer_than(session.time_updated_ms, self.since_ms):
+            return
+        self.records.append({
+            "session_id": session.session_id,
+            "session_title": session.title,
+            "session_dir": session.directory,
+            "session_start": session.time_created_ms,
+            "session_end": session.time_updated_ms,
+            "total_messages": len(session.messages),
+            "user_messages": sum(1 for message in session.messages if message.role == "user"),
+        })
 
-    for row in conn.execute(query, extraction_scope_params(repo_dir, since_ms)):
-        session_dir = row["session_dir"]
-        if not session_dir or not os.path.isdir(session_dir):
-            skipped += 1
-            continue
+    def finish(self) -> list[dict]:
+        """Correlate the newest sessions (up to the limit) with git commits."""
+        rows = sorted(self.records, key=lambda row: row["session_start"], reverse=True)
+        if self.limit:
+            rows = rows[: self.limit]
 
-        git_root = git_root_cache.setdefault(session_dir, _find_git_root(session_dir))
-        if not git_root:
-            skipped += 1
-            continue
+        git_root_cache: dict[str, Optional[str]] = {}
+        correlations = []
+        skipped = 0
 
-        commits = _git_log_in_window(git_root, row["session_start"], row["session_end"])
-        correlations.append(_build_correlation_record(row, commits))
+        for row in rows:
+            session_dir = row["session_dir"]
+            if not os.path.isdir(session_dir):
+                skipped += 1
+                continue
 
-    print(
-        f"  Found {len(correlations)} sessions with git data "
-        f"({skipped} skipped — no git repo or dir missing)",
-        file=sys.stderr,
-    )
-    productive = sum(1 for correlation in correlations if correlation["commits_count"] > 0)
-    print(f"  {productive} sessions produced commits", file=sys.stderr)
-    return correlations
+            git_root = git_root_cache.setdefault(session_dir, _find_git_root(session_dir))
+            if not git_root:
+                skipped += 1
+                continue
+
+            commits = _git_log_in_window(git_root, row["session_start"], row["session_end"])
+            correlations.append(_build_correlation_record(row, commits))
+
+        print(
+            f"  Found {len(correlations)} sessions with git data "
+            f"({skipped} skipped — no git repo or dir missing)",
+            file=sys.stderr,
+        )
+        productive = sum(1 for correlation in correlations if correlation["commits_count"] > 0)
+        print(f"  {productive} sessions produced commits", file=sys.stderr)
+        return correlations
+
+
+extract_git_correlation = GitCorrelationCollector.extract

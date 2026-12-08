@@ -4,21 +4,20 @@
 
 import hashlib
 import re
-import sqlite3
-import sys
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
-from extract_shared import (
-    extraction_scope_params,
-    repo_scope_clause,
-    sanitize_path as _sanitize_path,
-    session_scope_clause,
-    time_scope_clause,
-)
+from collector_base import Collector
+from extract_shared import sanitize_path as _sanitize_path
 from extract_steerage import (
-    fetch_text_parts as _fetch_text_parts,
     is_automated_or_short as _is_automated_or_short,
     is_doc_or_code_excerpt as _is_doc_or_code_excerpt,
+)
+from harness_schema import (
+    NormalizedMessage,
+    NormalizedSession,
+    ReadOptions,
+    newer_than,
+    session_in_scope,
 )
 
 
@@ -160,31 +159,6 @@ def classify_instruction_candidate(text: str) -> Optional[dict[str, Any]]:
     }
 
 
-def _build_instruction_candidate_query(
-    limit: Optional[int], repo_dir: Optional[str] = None, since_ms: Optional[int] = None,
-) -> str:
-    """Return the SQL query used to scan user messages for instructions."""
-    query = """
-    SELECT
-        s.id as session_id,
-        s.title as session_title,
-        s.directory as session_dir,
-        m.id as message_id,
-        m.time_created as msg_time,
-        json_extract(m.data, '$.role') as role
-    FROM message m
-    JOIN session s ON m.session_id = s.id
-    WHERE json_extract(m.data, '$.role') = 'user'
-    """
-    query += repo_scope_clause(repo_dir)
-    query += session_scope_clause(since_ms, "m.session_id")
-    query += time_scope_clause(since_ms, "m.time_created")
-    query += "\n    ORDER BY m.time_created ASC\n    "
-    if limit:
-        query += f" LIMIT {int(limit) * 10}"
-    return query
-
-
 def _mark_instruction_text_seen(text: str, seen_texts: set[int]) -> bool:
     """Record text dedup state and return True when this text is new."""
     text_hash = hash(text[:200])
@@ -195,7 +169,7 @@ def _mark_instruction_text_seen(text: str, seen_texts: set[int]) -> bool:
 
 
 def _build_instruction_candidate_record(
-    row: sqlite3.Row, text: str,
+    row: Mapping[str, Any], text: str,
 ) -> Optional[dict[str, Any]]:
     """Build a normalized instruction-candidate record for one message text."""
     classification = classify_instruction_candidate(text)
@@ -251,11 +225,11 @@ def extract_instruction_windows(text: str) -> list[str]:
 
 
 def _extract_message_instruction_candidates(
-    conn: sqlite3.Connection, row: sqlite3.Row, seen_texts: set[int],
+    row: Mapping[str, Any], texts: list[str], seen_texts: set[int],
 ) -> list[dict[str, Any]]:
-    """Extract all instruction candidates from one user message."""
+    """Extract all instruction candidates from one user message's text parts."""
     records: list[dict[str, Any]] = []
-    for text in _fetch_text_parts(conn, row["message_id"]):
+    for text in texts:
         if _is_automated_or_short(text):
             continue
         if not _mark_instruction_text_seen(text, seen_texts):
@@ -269,35 +243,38 @@ def _extract_message_instruction_candidates(
     return records
 
 
-def extract_instruction_candidates(
-    conn: sqlite3.Connection, limit: Optional[int] = None, repo_dir: Optional[str] = None,
-    since_ms: Optional[int] = None,
-) -> list[dict]:
-    """Extract instruction candidate signals from user messages.
+def _message_row(session: NormalizedSession, message: NormalizedMessage) -> dict[str, Any]:
+    """Return the provenance row used to build candidate records for *message*."""
+    return {
+        "session_id": session.session_id,
+        "message_id": message.message_id,
+        "session_title": session.title,
+        "session_dir": session.directory,
+        "msg_time": message.timestamp_ms,
+    }
 
-    Identifies user utterances that appear to be persistent rules or conventions
-    that should be captured in instruction files (AGENTS.md, build.txt, etc.).
 
-    Conservative detection: high precision over recall. Task-specific directions
-    (referencing particular files, PRs, or one-off commands) are filtered out.
+class InstructionCollector(Collector):
+    """Accumulates instruction candidates over a stream of normalized sessions."""
 
-    Returns:
-        List of instruction candidate records with text, confidence, target_file,
-        session context, and category.
-    """
-    print("Extracting instruction candidates...", file=sys.stderr)
+    needs = ReadOptions(include_text=True)
+    banner = "Extracting instruction candidates..."
+    label = "instruction candidates"
 
-    candidates: list[dict] = []
-    seen_texts: set[int] = set()
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._seen_texts: set[int] = set()
 
-    query = _build_instruction_candidate_query(limit, repo_dir, since_ms)
-    for row in conn.execute(query, extraction_scope_params(repo_dir, since_ms)):
-        candidates.extend(
-            _extract_message_instruction_candidates(conn, row, seen_texts),
-        )
-        if limit and len(candidates) >= limit:
-            candidates = candidates[:limit]
-            break
+    def feed(self, session: NormalizedSession) -> None:
+        """Collect candidates from one session's user messages."""
+        if not session_in_scope(session, self.repo_dir):
+            return
+        for message in session.messages:
+            if message.role != "user" or not newer_than(message.timestamp_ms, self.since_ms):
+                continue
+            self.records.extend(_extract_message_instruction_candidates(
+                _message_row(session, message), message.text_parts(), self._seen_texts,
+            ))
 
-    print(f"  Found {len(candidates)} instruction candidates", file=sys.stderr)
-    return candidates
+
+extract_instruction_candidates = InstructionCollector.extract

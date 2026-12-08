@@ -3,20 +3,20 @@
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 """Error extraction helpers for session-miner."""
 
-import json
 import re
-import sqlite3
-import sys
-from collections import defaultdict
-from typing import Any, Optional
+from bisect import bisect_right
+from typing import Optional
 
-from extract_shared import (
-    extraction_scope_params,
-    repo_scope_clause,
-    sanitize_path,
-    session_scope_clause,
-    summarize_tool_input,
-    time_scope_clause,
+from collector_base import Collector
+from extract_shared import sanitize_path, summarize_tool_input
+from harness_schema import (
+    STATUS_COMPLETED,
+    STATUS_ERROR,
+    NormalizedSession,
+    NormalizedToolCall,
+    ReadOptions,
+    newer_than,
+    session_in_scope,
 )
 
 
@@ -33,6 +33,8 @@ ERROR_CATEGORIES = {
     "not_read_first": re.compile(r"must.*read.*before|without.*prior.*read", re.IGNORECASE),
 }
 
+_RECOVERY_WINDOW = 3
+
 
 def classify_error(error_text: str) -> str:
     """Classify a tool error into a category."""
@@ -46,194 +48,90 @@ def classify_error(error_text: str) -> str:
     return "other"
 
 
-def _parse_json_safe(raw: Any) -> dict:
-    """Parse a JSON string or pass through a dict; return ``{}`` on failure."""
-    if not raw:
-        return {}
-    if isinstance(raw, dict):
-        return raw
-    try:
-        return json.loads(raw)
-    except (json.JSONDecodeError, TypeError):
-        return {}
-
-
-def _find_recovery(
-    conn: sqlite3.Connection, session_id: str, after_time: Any, tool_name: str,
-) -> Optional[dict]:
+def _find_recovery(calls: list[NormalizedToolCall], index: int) -> Optional[dict]:
     """Look at the next 3 tool calls; return recovery info if the same tool succeeded."""
-    next_tools = conn.execute(
-        """SELECT
-            json_extract(data, '$.tool') as tool,
-            json_extract(data, '$.state.status') as status,
-            json_extract(data, '$.state.input') as input_json
-           FROM part
-           WHERE session_id = ?
-             AND time_created > ?
-             AND json_extract(data, '$.type') = 'tool'
-           ORDER BY time_created ASC
-           LIMIT 3""",
-        (session_id, after_time),
-    ).fetchall()
-
-    for next_tool in next_tools:
-        if next_tool["tool"] != tool_name or next_tool["status"] != "completed":
+    failed = calls[index]
+    inspected = 0
+    for next_call in calls[index + 1:]:
+        if next_call.timestamp_ms <= failed.timestamp_ms:
             continue
-        recovery_input = _parse_json_safe(next_tool["input_json"])
-        return {
-            "tool": next_tool["tool"],
-            "approach": summarize_tool_input(next_tool["tool"], recovery_input),
-        }
+        inspected += 1
+        if next_call.tool == failed.tool and next_call.status == STATUS_COMPLETED:
+            return {
+                "tool": next_call.tool,
+                "approach": summarize_tool_input(next_call.tool, next_call.tool_input),
+            }
+        if inspected >= _RECOVERY_WINDOW:
+            break
     return None
 
 
-def _find_user_response_after(
-    conn: sqlite3.Connection, session_id: str, after_time: Any,
-) -> Optional[str]:
-    """Return the first user text message after *after_time*, or ``None``."""
-    user_after = conn.execute(
-        """SELECT json_extract(p2.data, '$.text') as text
-           FROM part p2
-           JOIN message m ON p2.message_id = m.id
-           WHERE m.session_id = ?
-             AND m.time_created > ?
-             AND json_extract(m.data, '$.role') = 'user'
-             AND json_extract(p2.data, '$.type') = 'text'
-           ORDER BY m.time_created ASC
-           LIMIT 1""",
-        (session_id, after_time),
-    ).fetchone()
-    if not user_after or not user_after["text"]:
+def _user_response_index(session: NormalizedSession) -> tuple[list[int], list[str]]:
+    """Return parallel (timestamps, first-text) lists for user messages with text."""
+    timestamps: list[int] = []
+    texts: list[str] = []
+    for message in session.messages:
+        if message.role != "user":
+            continue
+        parts = message.text_parts(include_synthetic=True)
+        if parts:
+            timestamps.append(message.timestamp_ms)
+            texts.append(parts[0])
+    return timestamps, texts
+
+
+def _user_response_after(index: tuple[list[int], list[str]], after_ms: int) -> Optional[str]:
+    """Return the first user text message after *after_ms*, or ``None``."""
+    timestamps, texts = index
+    position = bisect_right(timestamps, after_ms)
+    if position >= len(texts):
         return None
-    return user_after["text"][:500]
+    return texts[position][:500]
 
 
-def extract_errors(
-    conn: sqlite3.Connection, limit: Optional[int] = None, repo_dir: Optional[str] = None,
-    since_ms: Optional[int] = None,
-) -> list[dict]:
-    """Extract tool error sequences with surrounding context."""
-    print("Extracting error sequences...", file=sys.stderr)
-
-    query = """
-    SELECT
-        p.id as part_id,
-        p.session_id,
-        p.message_id,
-        p.time_created,
-        json_extract(p.data, '$.tool') as tool_name,
-        json_extract(p.data, '$.state.error') as error_text,
-        json_extract(p.data, '$.state.input') as tool_input_json,
-        json_extract(m.data, '$.modelID') as model_id,
-        s.title as session_title,
-        s.directory as session_dir
-    FROM part p
-    JOIN message m ON p.message_id = m.id
-    JOIN session s ON p.session_id = s.id
-    WHERE json_extract(p.data, '$.type') = 'tool'
-      AND json_extract(p.data, '$.state.status') = 'error'
-    """
-    query += repo_scope_clause(repo_dir)
-    query += session_scope_clause(since_ms, "p.session_id")
-    query += time_scope_clause(since_ms, "p.time_created")
-    query += "\n    ORDER BY p.time_created DESC\n    "
-    if limit:
-        query += f" LIMIT {int(limit)}"
-
-    records = []
-    for row in conn.execute(query, extraction_scope_params(repo_dir, since_ms)):
-        error_text = row["error_text"] or ""
-        tool_name = row["tool_name"] or "unknown"
-        tool_input = _parse_json_safe(row["tool_input_json"])
-        records.append({
-            "type": "error",
-            "session_title": row["session_title"] or "",
-            "session_dir": sanitize_path(row["session_dir"] or ""),
-            "timestamp": row["time_created"],
-            "model": row["model_id"] or "unknown",
-            "tool": tool_name,
-            "error_category": classify_error(error_text),
-            "error_text": error_text[:500],
-            "tool_input_summary": summarize_tool_input(tool_name, tool_input),
-            "recovery": _find_recovery(conn, row["session_id"], row["time_created"], tool_name),
-            "user_response": _find_user_response_after(conn, row["session_id"], row["time_created"]),
-        })
-
-    print(f"  Found {len(records)} error sequences", file=sys.stderr)
-    return records
-
-
-def extract_error_stats(
-    conn: sqlite3.Connection, repo_dir: Optional[str] = None, since_ms: Optional[int] = None,
+def _error_record(
+    session: NormalizedSession, calls: list[NormalizedToolCall], position: int,
+    user_index: tuple[list[int], list[str]],
 ) -> dict:
-    """Extract aggregate error statistics for the summary."""
-    stats = {}
-
-    params = extraction_scope_params(repo_dir, since_ms)
-    tool_rows = conn.execute("""
-        SELECT
-            json_extract(p.data, '$.tool') as tool,
-            COUNT(*) as total,
-            SUM(CASE WHEN json_extract(p.data, '$.state.status') = 'error' THEN 1 ELSE 0 END) as errors
-        FROM part p
-        JOIN session s ON p.session_id = s.id
-        WHERE json_extract(p.data, '$.type') = 'tool'
-    """ + repo_scope_clause(repo_dir)
-        + session_scope_clause(since_ms, "p.session_id")
-        + time_scope_clause(since_ms, "p.time_created") + """
-        GROUP BY tool
-        ORDER BY total DESC
-    """, params).fetchall()
-    stats["tool_error_rates"] = {
-        row["tool"]: {
-            "total": row["total"],
-            "errors": row["errors"],
-            "rate": round(row["errors"] / max(row["total"], 1), 4),
-        }
-        for row in tool_rows
-        if row["tool"]
+    """Build the error record for the failed call at *position* in *calls*."""
+    call = calls[position]
+    error_text = call.error_text or ""
+    tool_name = call.tool or "unknown"
+    return {
+        "type": "error",
+        "session_title": session.title or "",
+        "session_dir": sanitize_path(session.directory or ""),
+        "timestamp": call.timestamp_ms,
+        "model": call.model_id or "unknown",
+        "tool": tool_name,
+        "error_category": classify_error(error_text),
+        "error_text": error_text[:500],
+        "tool_input_summary": summarize_tool_input(tool_name, call.tool_input),
+        "recovery": _find_recovery(calls, position),
+        "user_response": _user_response_after(user_index, call.timestamp_ms),
     }
 
-    error_rows = conn.execute("""
-        SELECT json_extract(p.data, '$.state.error') as err
-        FROM part p
-        JOIN session s ON p.session_id = s.id
-        WHERE json_extract(p.data, '$.type') = 'tool'
-          AND json_extract(p.data, '$.state.status') = 'error'
-    """ + repo_scope_clause(repo_dir)
-        + session_scope_clause(since_ms, "p.session_id")
-        + time_scope_clause(since_ms, "p.time_created"), params).fetchall()
-    category_counts = defaultdict(int)
-    for row in error_rows:
-        category_counts[classify_error(row["err"] or "")] += 1
-    stats["error_categories"] = dict(sorted(category_counts.items(), key=lambda item: -item[1]))
 
-    model_rows = conn.execute("""
-        SELECT json_extract(m.data, '$.modelID') as model, COUNT(*) as cnt
-        FROM message m
-        JOIN session s ON m.session_id = s.id
-        WHERE json_extract(m.data, '$.role') = 'assistant'
-    """ + repo_scope_clause(repo_dir)
-        + session_scope_clause(since_ms, "m.session_id")
-        + time_scope_clause(since_ms, "m.time_created") + """
-        GROUP BY model
-        ORDER BY cnt DESC
-        LIMIT 10
-    """, params).fetchall()
-    stats["model_usage"] = {row["model"]: row["cnt"] for row in model_rows if row["model"]}
+class ErrorCollector(Collector):
+    """Accumulates tool-error sequences over a stream of normalized sessions."""
 
-    session_row = conn.execute("""
-        SELECT COUNT(*) as cnt,
-               MIN(time_created) as earliest,
-               MAX(time_created) as latest
-        FROM session s
-        WHERE 1 = 1
-    """ + repo_scope_clause(repo_dir)
-        + session_scope_clause(since_ms)
-        + time_scope_clause(since_ms, "s.time_updated"), params).fetchone()
-    stats["sessions"] = {
-        "total": session_row["cnt"],
-        "earliest": session_row["earliest"],
-        "latest": session_row["latest"],
-    }
-    return stats
+    needs = ReadOptions(include_text=True, include_tools=True)
+    banner = "Extracting error sequences..."
+    label = "error sequences"
+    newest_first = True
+
+    def feed(self, session: NormalizedSession) -> None:
+        """Collect error records (with recovery and user response) from one session."""
+        if not session_in_scope(session, self.repo_dir):
+            return
+        calls = session.tool_calls()
+        failed = [
+            position for position, call in enumerate(calls)
+            if call.status == STATUS_ERROR and newer_than(call.timestamp_ms, self.since_ms)
+        ]
+        if failed:
+            user_index = _user_response_index(session)
+            self.records.extend(_error_record(session, calls, position, user_index) for position in failed)
+
+
+extract_errors = ErrorCollector.extract

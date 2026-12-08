@@ -292,6 +292,11 @@ detect_db() {
 # store_key <db> — stable watermark key: the DB path with its directory resolved.
 store_key() {
 	local db_path="$1"
+	# GH#42118: native harness sources are keyed "harness:<name>", not a path.
+	if [[ "$db_path" == harness:* ]]; then
+		printf '%s' "$db_path"
+		return 0
+	fi
 	local dir="${db_path%/*}"
 	[[ "$dir" != "$db_path" ]] || dir="."
 	dir=$(cd "$dir" 2>/dev/null && pwd -P) || dir="${db_path%/*}"
@@ -354,6 +359,10 @@ store_unchanged_since() {
 	local since_ms="$2"
 	local changed=""
 	[[ "$since_ms" =~ ^[0-9]+$ ]] || return 1
+	if [[ "$db_path" == harness:* ]]; then
+		[[ "$(native_harness_probe "${db_path#harness:}" "$since_ms")" == unchanged ]] || return 1
+		return 0
+	fi
 	[[ -z "${AIDEVOPS_VAULT_MANAGED_SESSION_HISTORY+x}" ]] || return 1
 	command -v sqlite3 >/dev/null 2>&1 || return 1
 	changed=$(sqlite3 -readonly "$db_path" "SELECT
@@ -362,6 +371,46 @@ store_unchanged_since() {
 		OR EXISTS(SELECT 1 FROM (SELECT time_created FROM part ORDER BY rowid DESC LIMIT 1000)
 			WHERE time_created > ${since_ms});" 2>/dev/null) || return 1
 	[[ "$changed" == 0 ]] || return 1
+	return 0
+}
+
+# set_source_args <ref> — GH#42118: select the extractor source. A "harness:<name>"
+# ref reads that harness natively; anything else is an OpenCode SQLite --db path.
+set_source_args() {
+	local ref="$1"
+	if [[ "$ref" == harness:* ]]; then
+		_source_args=(--harness "${ref#harness:}")
+	else
+		_source_args=(--db "$ref")
+	fi
+	return 0
+}
+
+# native_harness_probe <harness> [since_ms] — prints changed|unchanged|absent|error
+# from the extractor's read-only --probe (exit 0/3/4). Always returns 0.
+native_harness_probe() {
+	local harness="$1"
+	local since_ms="${2:-}"
+	local -a args=(--harness "$harness" --probe)
+	local rc=0
+	[[ -z "$since_ms" ]] || args+=(--since-ms "$since_ms")
+	python3 "$EXTRACTOR" "${args[@]}" >/dev/null 2>&1 || rc=$?
+	case "$rc" in
+	0) printf 'changed' ;;
+	3) printf 'unchanged' ;;
+	4) printf 'absent' ;;
+	*) printf 'error' ;;
+	esac
+	return 0
+}
+
+# extractor_supports_harness — succeeds when the deployed extractor has the
+# native --harness reader interface (older deployments keep the mirror path).
+extractor_supports_harness() {
+	local help=""
+	[[ -f "$EXTRACTOR" ]] || return 1
+	help=$(python3 "$EXTRACTOR" --help 2>&1) || return 1
+	grep -q -- '--harness' <<<"$help" || return 1
 	return 0
 }
 
@@ -376,7 +425,8 @@ run_extraction() {
 	fi
 
 	log_info "Running extraction from ${db_path}..."
-	local -a args=(--db "$db_path" --format chunks --output "$output_dir")
+	set_source_args "$db_path"
+	local -a args=("${_source_args[@]}" --format chunks --output "$output_dir")
 	[[ -z "$since_ms" ]] || args+=(--since-ms "$since_ms")
 	python3 "$EXTRACTOR" "${args[@]}" 2>&1
 	return $?
@@ -407,7 +457,8 @@ run_repo_scoped_extraction() {
 	fi
 
 	log_info "Running repo-scoped extraction from ${db_path} for ${repo_dir}..."
-	local -a args=(--db "$db_path" --format chunks --output "$output_dir" --repo-dir "$repo_dir")
+	set_source_args "$db_path"
+	local -a args=("${_source_args[@]}" --format chunks --output "$output_dir" --repo-dir "$repo_dir")
 	[[ -z "$since_ms" ]] || args+=(--since-ms "$since_ms")
 	python3 "$EXTRACTOR" "${args[@]}" 2>&1
 	return $?
@@ -992,6 +1043,17 @@ sync_scripts() {
 			cp "${_py_src}" "${_py_dst}"
 		fi
 	done
+	# Per-harness reader adapters live in the readers/ subpackage (GH#42118).
+	if [[ -d "${_miner_src_dir}/readers" ]]; then
+		mkdir -p "${MINER_DIR}/readers"
+		for _py_src in "${_miner_src_dir}/readers"/*.py; do
+			[[ -f "${_py_src}" ]] || continue
+			_py_dst="${MINER_DIR}/readers/$(basename "${_py_src}")"
+			if [[ ! -f "${_py_dst}" || "${_py_src}" -nt "${_py_dst}" ]]; then
+				cp "${_py_src}" "${_py_dst}"
+			fi
+		done
+	fi
 	if [[ -f "$COMPRESSOR_SRC" ]]; then
 		_py_dst="${MINER_DIR}/compress.py"
 		if [[ ! -f "$_py_dst" || "$COMPRESSOR_SRC" -nt "$_py_dst" ]]; then
@@ -1288,6 +1350,7 @@ main() {
 		return 1
 	fi
 	[[ -n "$_db_override" ]] || mine_interactive_stores "$db_path" "$primary_since"
+	[[ -n "$_db_override" ]] || mine_native_harnesses "$primary_since"
 	[[ -n "$_db_override" ]] || mine_external_store "$db_path" "$primary_since"
 	[[ "$_dry_run" == true ]] || write_run_state "$started_epoch" || return 1
 
@@ -1296,9 +1359,48 @@ main() {
 	return 0
 }
 
-# t19628/GH#42117 (Option B): sync external harness transcripts (Antigravity App
-# + CLI) into an aidevops-owned mirror DB (`external-sessions.db`) and mine it
-# through the existing pipeline with its own watermark. Never touches live
+# native_harness_list — the native harnesses to mine (space separated); empty
+# disables native mining. Default: Antigravity (App + CLI) and Claude Code.
+native_harness_list() {
+	printf '%s' "${SESSION_MINER_NATIVE_HARNESSES-antigravity claude-code}"
+	return 0
+}
+
+# GH#42118: mine each present non-OpenCode harness through its native reader
+# (read-only, no mirror DB). Every harness has its own "harness:<name>"
+# watermark; an absent harness is skipped and a failing one keeps its boundary
+# without blocking the others.
+mine_native_harnesses() {
+	local primary_since="$1"
+	local list="" harness="" ref="" since=""
+	local -a harnesses=()
+	list=$(native_harness_list)
+	[[ -n "$list" ]] || return 0
+	extractor_supports_harness || return 0
+	read -r -a harnesses <<<"$list"
+	[[ "${#harnesses[@]}" -gt 0 ]] || return 0
+	for harness in "${harnesses[@]}"; do
+		ref="harness:${harness}"
+		since="$_since_override_ms"
+		[[ -n "$since" ]] || since=$(store_since "$ref" false "$primary_since")
+		case "$(native_harness_probe "$harness" "$since")" in
+		absent | error) continue ;;
+		esac
+		if ! mine_store "$ref" false "$primary_since"; then
+			_stores_failed=$((_stores_failed + 1))
+			pin_store_boundary "$ref" "$primary_since"
+			log_error "Harness ${harness} skipped (${_store_error_class}); its watermark is unchanged"
+		fi
+	done
+	return 0
+}
+
+# t19628/GH#42117 (Option B, deprecated by GH#42118): sync external harness
+# transcripts (Antigravity App + CLI) into an aidevops-owned mirror DB
+# (`external-sessions.db`) and mine it through the existing pipeline with its
+# own watermark. Native readers replace it whenever the deployed extractor
+# supports --harness; SESSION_MINER_EXTERNAL_SYNC=1 keeps the mirror
+# explicitly. An existing mirror is never deleted. Never touches live
 # opencode.db. Fail-open when external harnesses are absent or sync fails.
 mine_external_store() {
 	local primary_db="$1"
@@ -1306,6 +1408,10 @@ mine_external_store() {
 	local ingestor="${MINER_DIR}/ingest_external.py"
 	local external_db="${SESSION_MINER_EXTERNAL_DB:-${MINER_DIR}/external-sessions.db}"
 	[[ "${SESSION_MINER_EXTERNAL_SYNC:-1}" != "0" ]] || return 0
+	if [[ "${SESSION_MINER_EXTERNAL_SYNC:-}" != "1" && -n "$(native_harness_list)" ]] && extractor_supports_harness; then
+		log_info "external-sessions.db mirror retired: native harness readers are active (set SESSION_MINER_EXTERNAL_SYNC=1 to keep it)"
+		return 0
+	fi
 	[[ -f "$ingestor" ]] || return 0
 	if ! command -v python3 >/dev/null 2>&1; then
 		log_error "External session sync skipped: python3 not available"
@@ -1398,7 +1504,7 @@ mine_store() {
 	_store_error_class=""
 	_stores_total=$((_stores_total + 1))
 	key=$(store_key "$db_path")
-	if ! validate_db_size "$db_path"; then
+	if [[ "$db_path" != harness:* ]] && ! validate_db_size "$db_path"; then
 		add_store_counts '{"steerage":0,"errors":0,"instruction_candidates":0}' || return 1
 		return 0
 	fi
