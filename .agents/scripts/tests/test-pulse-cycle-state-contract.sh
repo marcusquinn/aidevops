@@ -806,6 +806,94 @@ else
 	fail "combined archive cap prunes by timestamp rather than basename"
 fi
 
+# Orphaned pulse temp sweep + companion log rotation + cross-basename cold pruning.
+ORPHAN_SANDBOX="${TMP_DIR}/log-rotation-sandbox"
+mkdir -p "${ORPHAN_SANDBOX}/logs/pulse-archive" "${ORPHAN_SANDBOX}/scripts"
+LOGFILE="${ORPHAN_SANDBOX}/logs/pulse.log"
+WRAPPER_LOGFILE="${ORPHAN_SANDBOX}/logs/pulse-wrapper.log"
+PULSE_LOG_ARCHIVE_DIR="${ORPHAN_SANDBOX}/logs/pulse-archive"
+PULSE_METRICS_ARCHIVE_DIR="${ORPHAN_SANDBOX}/logs/metrics-archive"
+PULSE_LOG_HOT_MAX_BYTES=64
+PULSE_LOG_COLD_MAX_BYTES=1048576
+PULSE_LOG_ORPHAN_TEMP_MAX_AGE_SECONDS=900
+: >"$LOGFILE"
+: >"$WRAPPER_LOGFILE"
+
+# Seed stale (>15m old) and fresh (<15m old) temp dotfiles plus a symlink guard.
+printf 'stale-prefetch' >"${ORPHAN_SANDBOX}/logs/.pulse-prefetch-cache.OLD001"
+printf 'stale-entry' >"${ORPHAN_SANDBOX}/logs/.pulse-prefetch-entry.OLD002"
+printf 'stale-health' >"${ORPHAN_SANDBOX}/logs/.pulse-health-OLD003"
+printf 'stale-per-repo' >"${ORPHAN_SANDBOX}/logs/.pulse-last-per-repo-OLD004"
+printf 'stale-archive' >"${PULSE_LOG_ARCHIVE_DIR}/.pulse-archive-OLD005"
+printf 'stale-wrapper-archive' >"${PULSE_LOG_ARCHIVE_DIR}/.pulse-wrapper-archive-OLD006"
+touch -t 202601010000 \
+	"${ORPHAN_SANDBOX}/logs/.pulse-prefetch-cache.OLD001" \
+	"${ORPHAN_SANDBOX}/logs/.pulse-prefetch-entry.OLD002" \
+	"${ORPHAN_SANDBOX}/logs/.pulse-health-OLD003" \
+	"${ORPHAN_SANDBOX}/logs/.pulse-last-per-repo-OLD004" \
+	"${PULSE_LOG_ARCHIVE_DIR}/.pulse-archive-OLD005" \
+	"${PULSE_LOG_ARCHIVE_DIR}/.pulse-wrapper-archive-OLD006"
+printf 'fresh-in-flight' >"${ORPHAN_SANDBOX}/logs/.pulse-prefetch-cache.NEW001"
+printf 'target-protected' >"${ORPHAN_SANDBOX}/protected.txt"
+ln -s "${ORPHAN_SANDBOX}/protected.txt" "${ORPHAN_SANDBOX}/logs/.pulse-prefetch-cache.SYM001"
+
+# Seed oversized companion logs and one small companion log, plus an oversized gh-api-calls.log.
+printf '%0120d\n' 1 >"${ORPHAN_SANDBOX}/logs/dashboard.log"
+printf '%0120d\n' 2 >"${ORPHAN_SANDBOX}/logs/pr-review-thread-response-scanner.log"
+printf 'small\n' >"${ORPHAN_SANDBOX}/logs/auto-update.log"
+printf '1796698600\ttest\n' >"${ORPHAN_SANDBOX}/logs/gh-api-calls.log"
+cat >"${ORPHAN_SANDBOX}/scripts/gh-api-instrument.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s:%s\n' "$1" "${AIDEVOPS_GH_API_LOG:-}" >>"${AIDEVOPS_GH_API_LOG}.trimmed"
+EOF
+chmod +x "${ORPHAN_SANDBOX}/scripts/gh-api-instrument.sh"
+
+SCRIPT_DIR="${ORPHAN_SANDBOX}/scripts" \
+	AIDEVOPS_GH_API_LOG="${ORPHAN_SANDBOX}/logs/gh-api-calls.log" \
+	AIDEVOPS_GH_API_LOG_MAX_BYTES=8 \
+	rotate_pulse_log
+
+if [[ ! -e "${ORPHAN_SANDBOX}/logs/.pulse-prefetch-cache.OLD001" &&
+! -e "${ORPHAN_SANDBOX}/logs/.pulse-prefetch-entry.OLD002" &&
+! -e "${ORPHAN_SANDBOX}/logs/.pulse-health-OLD003" &&
+! -e "${ORPHAN_SANDBOX}/logs/.pulse-last-per-repo-OLD004" &&
+! -e "${PULSE_LOG_ARCHIVE_DIR}/.pulse-archive-OLD005" &&
+! -e "${PULSE_LOG_ARCHIVE_DIR}/.pulse-wrapper-archive-OLD006" &&
+-f "${ORPHAN_SANDBOX}/logs/.pulse-prefetch-cache.NEW001" &&
+-L "${ORPHAN_SANDBOX}/logs/.pulse-prefetch-cache.SYM001" &&
+-f "${ORPHAN_SANDBOX}/protected.txt" ]]; then
+	pass "rotate_pulse_log sweeps stale orphaned pulse temps while preserving active files and symlinks"
+else
+	fail "rotate_pulse_log sweeps stale orphaned pulse temps while preserving active files and symlinks"
+fi
+
+dash_archives=("${PULSE_LOG_ARCHIVE_DIR}"/dashboard-*.log.gz)
+scanner_archives=("${PULSE_LOG_ARCHIVE_DIR}"/pr-review-thread-response-scanner-*.log.gz)
+if [[ -f "${ORPHAN_SANDBOX}/logs/dashboard.log" && "$(_file_size_bytes "${ORPHAN_SANDBOX}/logs/dashboard.log")" -eq 0 &&
+"${#dash_archives[@]}" -eq 1 && "${#scanner_archives[@]}" -eq 1 &&
+"$(cat "${ORPHAN_SANDBOX}/logs/auto-update.log")" == "small" &&
+-f "${ORPHAN_SANDBOX}/logs/gh-api-calls.log.trimmed" ]]; then
+	pass "rotate_pulse_log rotates oversized companion logs in place and trims oversized gh-api-calls.log"
+else
+	fail "rotate_pulse_log rotates oversized companion logs in place and trims oversized gh-api-calls.log"
+fi
+
+# Verify cold archive pruning orders by UTC timestamp across all rotated *.log.gz basenames.
+COLD_SANDBOX="${TMP_DIR}/cold-log-prune"
+mkdir -p "$COLD_SANDBOX"
+PULSE_LOG_ARCHIVE_DIR="$COLD_SANDBOX"
+printf 'old' >"${COLD_SANDBOX}/dashboard-20260101-000000.log.gz"
+printf 'mid' >"${COLD_SANDBOX}/pulse-20260201-000000.log.gz"
+printf 'new' >"${COLD_SANDBOX}/pr-review-thread-response-scanner-20260301-000000.log.gz"
+PULSE_LOG_COLD_MAX_BYTES=3
+_prune_cold_archive
+remaining_cold=("${COLD_SANDBOX}"/*.log.gz)
+if [[ "${#remaining_cold[@]}" -eq 1 && "${remaining_cold[0]##*/}" == "pr-review-thread-response-scanner-20260301-000000.log.gz" ]]; then
+	pass "cold log archive cap prunes oldest archives by timestamp across all rotated log basenames"
+else
+	fail "cold log archive cap prunes oldest archives by timestamp across all rotated log basenames"
+fi
+
 printf '\nTests run: %s failed: %s\n' "$TESTS_RUN" "$TESTS_FAILED"
 [[ "$TESTS_FAILED" -eq 0 ]] || exit 1
 exit 0
