@@ -1,6 +1,7 @@
 import { existsSync } from "fs";
 import { join } from "path";
 import { createHookStatusTool } from "./hook-status-tool.mjs";
+import { createAgyConsultTool } from "./agy-consult-tool.mjs";
 import { createGptImageTool } from "./gpt-image-tool.mjs";
 import { createMcpActivationTool } from "./mcp-activation-tool.mjs";
 import { getOnDemandMcpAgents } from "./mcp-registry.mjs";
@@ -262,6 +263,13 @@ export function createTools(scriptsDir, run, options = {}) {
 
   const tools = {
     aidevops: createAidevopsTool(options.aidevopsRun || run),
+    aidevops_agy_consult: createAgyConsultTool(tool, z, {
+      scriptsDir,
+      env: options.env,
+      execFile: options.agyExecFile,
+      execFileAsync: options.agyExecFileAsync,
+      projectRoot: options.projectRoot,
+    }),
     gpt_image_generate: createGptImageTool(tool, z, {
       scriptsDir,
       env: options.env,

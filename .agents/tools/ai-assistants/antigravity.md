@@ -39,3 +39,7 @@ Plugin path: `~/.gemini/config/plugins/aidevops/` (override with `ANTIGRAVITY_CO
 - Manual refresh: `python3 ~/.aidevops/agents/scripts/antigravity-setup.py all`
 - Status check: `python3 ~/.aidevops/agents/scripts/antigravity-setup.py status`
 - Schema validation: `agy plugin validate ~/.gemini/config/plugins/aidevops --strict --json`
+
+## OpenCode consultant subagent
+
+OpenCode sessions can invoke `agy` as a quota-aware, read-only consultant subagent (`aidevops_agy_consult`, behind `aidevops_on_demand` in V1 and Code Mode deferred in V2) with canonical tier routing and main-agent domain seed alignment. See `reference/agy-consultant.md`.

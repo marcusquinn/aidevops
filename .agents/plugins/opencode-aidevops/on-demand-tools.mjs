@@ -17,6 +17,7 @@
 
 export const ON_DEMAND_TOOL = "aidevops_on_demand";
 export const ON_DEMAND_TOOL_NAMES = Object.freeze([
+  "aidevops_agy_consult",
   "gpt_image_generate",
   "model-accounts-pool",
   "aidevops_objective_receipt",
