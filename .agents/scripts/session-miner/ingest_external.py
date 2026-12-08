@@ -241,16 +241,146 @@ def _clean_user_input(raw: Any) -> str:
     return cleaned.strip()
 
 
+def _iter_transcript_events(transcript_path: Path) -> list[tuple[int, dict[str, Any]]] | None:
+    try:
+        lines = transcript_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    events: list[tuple[int, dict[str, Any]]] = []
+    for idx, raw_line in enumerate(lines):
+        if not raw_line.strip():
+            continue
+        try:
+            event = json.loads(raw_line)
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            events.append((idx, event))
+    return events
+
+
+def _append_user_input(
+    event: dict[str, Any],
+    *,
+    session_id: str,
+    step_idx: Any,
+    idx: int,
+    ts: int,
+    messages: list[tuple[str, str, int, int, str]],
+    parts: list[tuple[str, str, str, int, int, str]],
+) -> str:
+    user_text = _clean_user_input(event.get("content"))
+    if not user_text:
+        return ""
+    msg_id = f"{session_id}_m_{step_idx}_{idx}"
+    part_id = f"{msg_id}_p_text"
+    msg_data = json.dumps({"role": "user", "time": {"created": ts}}, ensure_ascii=False)
+    part_data = json.dumps({"type": "text", "text": user_text, "synthetic": False}, ensure_ascii=False)
+    messages.append((msg_id, session_id, ts, ts, msg_data))
+    parts.append((part_id, msg_id, session_id, ts, ts, part_data))
+    return user_text.splitlines()[0][:80]
+
+
+def _append_planner_response(
+    event: dict[str, Any],
+    *,
+    session_id: str,
+    step_idx: Any,
+    idx: int,
+    ts: int,
+    last_model: str,
+    messages: list[tuple[str, str, int, int, str]],
+    parts: list[tuple[str, str, str, int, int, str]],
+    pending_calls: list[tuple[str, str, dict[str, Any]]],
+) -> tuple[str, str, int, int, int]:
+    model_id = str(event.get("model") or last_model or "antigravity")
+    in_tok = int(event.get("input_tokens") or 0)
+    out_tok = int(event.get("output_tokens") or 0)
+    cache_tok = int(event.get("cache_read_tokens") or 0)
+
+    msg_id = f"{session_id}_m_{step_idx}_{idx}"
+    msg_data = json.dumps(
+        {
+            "role": "assistant",
+            "modelID": model_id,
+            "providerID": "antigravity",
+            "tokens": {"input": in_tok, "output": out_tok, "cache": {"read": cache_tok}},
+            "time": {"created": ts},
+        },
+        ensure_ascii=False,
+    )
+    messages.append((msg_id, session_id, ts, ts, msg_data))
+
+    response_text = str(event.get("content") or event.get("response") or "").strip()
+    if response_text:
+        parts.append((
+            f"{msg_id}_p_text",
+            msg_id,
+            session_id,
+            ts,
+            ts,
+            json.dumps({"type": "text", "text": response_text}, ensure_ascii=False),
+        ))
+
+    raw_calls = event.get("tool_calls")
+    if isinstance(raw_calls, list):
+        for call in raw_calls:
+            if isinstance(call, dict):
+                c_name, c_input = _canonicalize_tool_call(str(call.get("name") or ""), call.get("args"))
+                pending_calls.append((msg_id, c_name, c_input))
+
+    return msg_id, model_id, in_tok, out_tok, cache_tok
+
+
+def _append_generic_tool_result(
+    event: dict[str, Any],
+    *,
+    session_id: str,
+    step_idx: Any,
+    idx: int,
+    ts: int,
+    pending_calls: list[tuple[str, str, dict[str, Any]]],
+    current_assistant_msg_id: str,
+    parts: list[tuple[str, str, str, int, int, str]],
+) -> None:
+    parent_msg_id, tool_name, tool_input = pending_calls.pop(0)
+    msg_id = parent_msg_id or current_assistant_msg_id
+    if not msg_id:
+        return
+    status_raw = str(event.get("status") or "").upper()
+    error_text = str(event.get("error") or "").strip()
+    is_error = status_raw == "ERROR" or bool(error_text)
+    state: dict[str, Any] = {
+        "status": "error" if is_error else "completed",
+        "input": tool_input,
+    }
+    if is_error:
+        state["error"] = (error_text or str(event.get("content") or "tool error"))[:2000]
+    else:
+        state["output"] = str(event.get("content") or "")[:2000]
+    parts.append((
+        f"{msg_id}_p_tool_{step_idx}_{idx}",
+        msg_id,
+        session_id,
+        ts,
+        ts,
+        json.dumps({"type": "tool", "tool": tool_name, "state": state}, ensure_ascii=False),
+    ))
+
+
 def _parse_antigravity_transcript(
     transcript_path: Path,
     *,
     surface: str,
     summary: dict[str, str],
 ) -> dict[str, Any] | None:
+    events = _iter_transcript_events(transcript_path)
+    if events is None:
+        return None
+
     conv_id = transcript_path.parents[2].name
     session_id = f"agy_{surface}_{conv_id}"
-    stat = transcript_path.stat()
-    fallback_ms = int(stat.st_mtime * 1000)
+    fallback_ms = int(transcript_path.stat().st_mtime * 1000)
 
     messages: list[tuple[str, str, int, int, str]] = []
     parts: list[tuple[str, str, str, int, int, str]] = []
@@ -266,119 +396,48 @@ def _parse_antigravity_transcript(
     first_user_snippet = ""
     current_assistant_msg_id = ""
 
-    def next_ts(raw_created: Any) -> int:
-        nonlocal min_ts, max_ts, last_ts
-        ts = _parse_iso_ms(raw_created, fallback_ms)
-        if ts <= last_ts:
-            ts = last_ts + 1
+    for idx, event in events:
+        ev_type = str(event.get("type") or "")
+        step_idx = event.get("step_index", idx)
+        ts = max(_parse_iso_ms(event.get("created_at"), fallback_ms), last_ts + 1)
         last_ts = ts
         min_ts = ts if min_ts is None else min(min_ts, ts)
         max_ts = max(max_ts, ts)
-        return ts
-
-    try:
-        lines = transcript_path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return None
-
-    for idx, raw_line in enumerate(lines):
-        if not raw_line.strip():
-            continue
-        try:
-            event = json.loads(raw_line)
-        except ValueError:
-            continue
-        if not isinstance(event, dict):
-            continue
-
-        ev_type = str(event.get("type") or "")
-        step_idx = event.get("step_index", idx)
-        ts = next_ts(event.get("created_at"))
 
         if ev_type == "USER_INPUT":
             pending_calls.clear()
-            user_text = _clean_user_input(event.get("content"))
-            if not user_text:
-                continue
-            if not first_user_snippet:
-                first_user_snippet = user_text.splitlines()[0][:80]
-            msg_id = f"{session_id}_m_{step_idx}_{idx}"
-            part_id = f"{msg_id}_p_text"
-            msg_data = json.dumps({"role": "user", "time": {"created": ts}}, ensure_ascii=False)
-            part_data = json.dumps({"type": "text", "text": user_text, "synthetic": False}, ensure_ascii=False)
-            messages.append((msg_id, session_id, ts, ts, msg_data))
-            parts.append((part_id, msg_id, session_id, ts, ts, part_data))
-            continue
-
-        if ev_type == "PLANNER_RESPONSE":
+            snippet = _append_user_input(
+                event, session_id=session_id, step_idx=step_idx, idx=idx, ts=ts, messages=messages, parts=parts,
+            )
+            if snippet and not first_user_snippet:
+                first_user_snippet = snippet
+        elif ev_type == "PLANNER_RESPONSE":
             pending_calls.clear()
-            model_id = str(event.get("model") or last_model or "antigravity")
-            last_model = model_id
-            in_tok = int(event.get("input_tokens") or 0)
-            out_tok = int(event.get("output_tokens") or 0)
-            cache_tok = int(event.get("cache_read_tokens") or 0)
+            current_assistant_msg_id, last_model, in_tok, out_tok, cache_tok = _append_planner_response(
+                event,
+                session_id=session_id,
+                step_idx=step_idx,
+                idx=idx,
+                ts=ts,
+                last_model=last_model,
+                messages=messages,
+                parts=parts,
+                pending_calls=pending_calls,
+            )
             tokens_in += in_tok
             tokens_out += out_tok
             tokens_cache += cache_tok
-
-            msg_id = f"{session_id}_m_{step_idx}_{idx}"
-            current_assistant_msg_id = msg_id
-            msg_data = json.dumps(
-                {
-                    "role": "assistant",
-                    "modelID": model_id,
-                    "providerID": "antigravity",
-                    "tokens": {"input": in_tok, "output": out_tok, "cache": {"read": cache_tok}},
-                    "time": {"created": ts},
-                },
-                ensure_ascii=False,
+        elif ev_type == "GENERIC" and pending_calls:
+            _append_generic_tool_result(
+                event,
+                session_id=session_id,
+                step_idx=step_idx,
+                idx=idx,
+                ts=ts,
+                pending_calls=pending_calls,
+                current_assistant_msg_id=current_assistant_msg_id,
+                parts=parts,
             )
-            messages.append((msg_id, session_id, ts, ts, msg_data))
-
-            response_text = str(event.get("content") or event.get("response") or "").strip()
-            if response_text:
-                parts.append((
-                    f"{msg_id}_p_text",
-                    msg_id,
-                    session_id,
-                    ts,
-                    ts,
-                    json.dumps({"type": "text", "text": response_text}, ensure_ascii=False),
-                ))
-
-            raw_calls = event.get("tool_calls")
-            if isinstance(raw_calls, list):
-                for call in raw_calls:
-                    if not isinstance(call, dict):
-                        continue
-                    c_name, c_input = _canonicalize_tool_call(str(call.get("name") or ""), call.get("args"))
-                    pending_calls.append((msg_id, c_name, c_input))
-            continue
-
-        if ev_type == "GENERIC" and pending_calls:
-            parent_msg_id, tool_name, tool_input = pending_calls.pop(0)
-            msg_id = parent_msg_id or current_assistant_msg_id
-            if not msg_id:
-                continue
-            status_raw = str(event.get("status") or "").upper()
-            error_text = str(event.get("error") or "").strip()
-            is_error = status_raw == "ERROR" or bool(error_text)
-            state: dict[str, Any] = {
-                "status": "error" if is_error else "completed",
-                "input": tool_input,
-            }
-            if is_error:
-                state["error"] = (error_text or str(event.get("content") or "tool error"))[:2000]
-            else:
-                state["output"] = str(event.get("content") or "")[:2000]
-            parts.append((
-                f"{msg_id}_p_tool_{step_idx}_{idx}",
-                msg_id,
-                session_id,
-                ts,
-                ts,
-                json.dumps({"type": "tool", "tool": tool_name, "state": state}, ensure_ascii=False),
-            ))
 
     if not messages:
         return None

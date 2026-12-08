@@ -5,18 +5,22 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
 import sqlite3
-import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 MINER_DIR = Path(__file__).resolve().parents[1] / "session-miner"
 sys.path.insert(0, str(MINER_DIR))
 
+import compress as compress_mod  # noqa: E402
+import extract as extract_mod  # noqa: E402
 import ingest_external as mod  # noqa: E402
 
 
@@ -162,25 +166,24 @@ class ExternalIngestTests(unittest.TestCase):
             self.assertEqual(second["synced"], 0)
             self.assertEqual(second["skipped"], 2)
 
-            # Run real extract.py + compress.py against external-sessions.db!
+            # Run real extract.py + compress.py against external-sessions.db in-process.
             extract_out = base / "miner-out"
-            extract_proc = subprocess.run(
-                [
-                    sys.executable,
-                    str(MINER_DIR / "extract.py"),
-                    "--db",
-                    str(out_db),
-                    "--format",
-                    "chunks",
-                    "--no-git",
-                    "--output",
-                    str(extract_out),
-                ],
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            summary = json.loads(extract_proc.stdout)
+            extract_stdout = io.StringIO()
+            extract_argv = [
+                str(MINER_DIR / "extract.py"),
+                "--db",
+                str(out_db),
+                "--format",
+                "chunks",
+                "--no-git",
+                "--output",
+                str(extract_out),
+            ]
+            with mock.patch.object(sys, "argv", extract_argv), \
+                    contextlib.redirect_stdout(extract_stdout), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                extract_mod.main()
+            summary = json.loads(extract_stdout.getvalue())
             self.assertGreaterEqual(summary["steerage_count"], 1)
             self.assertEqual(summary["error_count"], 1)
             self.assertEqual(summary["error_categories"].get("command_policy"), 1)
@@ -188,18 +191,8 @@ class ExternalIngestTests(unittest.TestCase):
 
             chunks_dir = Path(summary["output"])
             compressed_file = base / "compressed_signals.json"
-            subprocess.run(
-                [
-                    sys.executable,
-                    str(MINER_DIR / "compress.py"),
-                    str(chunks_dir),
-                    "--output",
-                    str(compressed_file),
-                ],
-                capture_output=True,
-                text=True,
-                check=True,
-            )
+            with contextlib.redirect_stderr(io.StringIO()):
+                compress_mod.main([str(chunks_dir), "--output", str(compressed_file)])
             compressed = json.loads(compressed_file.read_text(encoding="utf-8"))
             self.assertIn("extraction_metadata", compressed["stats"])
             patterns = compressed["errors"]["patterns"]
