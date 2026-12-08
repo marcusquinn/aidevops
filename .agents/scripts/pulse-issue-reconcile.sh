@@ -527,7 +527,7 @@ _normalize_get_feedback_backfill_rows() {
 		| select($labels | index($parent_label) | not)
 		| select($labels | index($blocked_label) | not)
 		| select($labels | index($done_label) | not)
-		| select(([$labels[] | select(startswith("needs-"))] | length) == 0)
+		| select(([$labels[] | select(startswith("needs-") and (startswith("needs-secret:") | not))] | length) == 0)
 		| select((.assignees | length) == 0)
 		| .number
 	' 2>/dev/null || true

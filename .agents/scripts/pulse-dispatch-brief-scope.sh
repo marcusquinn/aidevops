@@ -284,7 +284,7 @@ _release_repaired_brief_holds_repo() {
 	# Dependency, permission, review and explicit holds have their own owners.
 	issues_json=$(printf '%s' "$issues_json" | jq -c '
 		[.[] | select(([.labels[]?.name] | any(
-			startswith("needs-") or startswith("blocked-by:") or
+			(startswith("needs-") and (startswith("needs-secret:") | not)) or startswith("blocked-by:") or
 			. == "hold-for-review" or . == "no-auto-dispatch" or . == "lockdown")) | not)
 		| select((.body // "") | test("(?im)^[[:space:]]*(- )?blocked[- ]by:") | not)]
 	' 2>/dev/null) || return 0

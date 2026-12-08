@@ -767,7 +767,7 @@ _blocked_flags_add_needs_label() {
 		IFS=',' read -r -a tokens <<<"$value"
 		for token in ${tokens[@]+"${tokens[@]}"}; do
 			token="${token#"${token%%[![:space:]]*}"}"
-			if [[ "$token" == needs-* ]]; then
+			if [[ "$token" == needs-* && "$token" != needs-secret:* ]]; then
 				printf '%s\n' "$token"
 				found=0
 			fi
@@ -811,7 +811,7 @@ _blocked_status_companion_label() {
 	done
 	if [[ -n "$issue_json" ]] && printf '%s' "$issue_json" |
 		jq -e --arg removed "$removed" '($removed | split(",")) as $rm
-			| any(.labels[]?; (.name // "") as $n | ($n | startswith("needs-")) and (($rm | index($n)) == null))' >/dev/null 2>&1; then
+			| any(.labels[]?; (.name // "") as $n | ($n | startswith("needs-") and (startswith("needs-secret:") | not)) and (($rm | index($n)) == null))' >/dev/null 2>&1; then
 		return 0
 	fi
 	print_warning "gh-wrapper: status:blocked on #${issue_num} in ${repo_slug} named no needs-* reason; routing to ${BLOCKED_NEEDS_AI_RECOVERY} (GH#38360)"

@@ -508,7 +508,7 @@ _fetch_label_invariant_rows() {
 			(any($labels[].name; . == $persistent) | tostring),
 			(any($labels[].name; . == "publication:pending") | tostring),
 			(any($labels[].name; . == ("quality-review", "routine-tracking", "source:health-dashboard", "supervisor", "contributor")) | tostring),
-			(any($labels[].name; startswith("needs-")) | tostring),
+			(any($labels[].name; startswith("needs-") and (startswith("needs-secret:") | not)) | tostring),
 			([$labels[].name | select(IN($owned | split(" ")[]))] | join(" ")),
 			((any($labels[].name; IN($holds | split(" ")[])) and any($labels[].name; . == $ai)) | tostring),
 			(((.assignees // []) | length) | tostring),
