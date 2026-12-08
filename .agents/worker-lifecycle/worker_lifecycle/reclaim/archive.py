@@ -185,7 +185,8 @@ def _archive_and_remove(path: Path, verdict: dict, current: Pass, receipt: dict,
     archive, identity = preserved
     receipt["archived"] += 1
     common = common_directory(path)
-    verify = cas_verify(digest, source_matches(archive, current.remaining), current.remaining)
+    verify = cas_verify(digest, source_matches(archive, current.remaining),
+                        current.remaining, store)
     removed, verdict["removal"] = remove(path, verify, owner)
     if not removed:
         return None

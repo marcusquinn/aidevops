@@ -23,6 +23,7 @@ from .finished_pull_requests import FinishedDetail, finished_evidence
 from .interrupted_removal import journaled_removals, resume_failed, resume_first
 from .pull_requests import OpenPullRequestCache
 from .reclaim.unowned import authorize as authorize_unowned
+from .reclaim.unowned import pull_request_authorized
 from .retirement import (
     ArchiveTarget, _event, _event_id, _git, _lock, retire_worktree,
 )
@@ -127,6 +128,7 @@ def _candidate(
 
 def _admit_finished(
     store: LifecycleRegistry, path: Path, generation: str, detail: FinishedDetail,
+    observed: frozenset[str],
 ) -> str | None:
     """Close admission on finished-PR evidence; return the refusal, or None.
 
@@ -134,9 +136,14 @@ def _admit_finished(
     never-owned tree closes through the never-bound authorization, which records
     the finished PRs and accepts preservable local state because retirement
     archives and verifies before removal. Closure is permanent, so it happens
-    only after the PR lookup proved the tree's PRs finished.
+    only after the PR lookup proved the tree's PRs finished, and only while the
+    run set still equals ``observed`` (taken before that evidence): a session
+    that admitted in between makes this retry later without closing admission.
     """
-    if _runs(store, generation):
+    runs = _runs(store, generation)
+    if frozenset(row["run_id"] for row in runs) != observed:
+        return "retry-required"
+    if runs:
         status = str(prepare_cleanup(store, path)["status"])
         return None if status == "registered-runs-ended" else status
     numbers = detail["pull_requests"]
@@ -172,10 +179,11 @@ def finished_candidate(
     if common not in repositories:
         return {"generation_id": generation, "status": "outside-maintenance-scope"}
     slug = repositories[common][0]
+    observed = frozenset(row["run_id"] for row in _runs(store, generation))
     evidence, detail = finished_evidence(store, path, generation, slug, cache)
     reason = pull_request_hold(evidence.pull_request)
     if reason is None and not evidence.admission_closed:
-        reason = _admit_finished(store, path, generation, detail)
+        reason = _admit_finished(store, path, generation, detail, observed)
         if reason is None:
             evidence, detail = finished_evidence(store, path, generation, slug, cache)
     decision = decide_cleanup(evidence)
@@ -196,6 +204,10 @@ def _retire_candidate(
     never-owned tree, or runs that were never admitted) is the registry's own
     case to decide on its finished-PR evidence.
     """
+    planned = _event(store, _event_id(generation, "planned")) is not None
+    if not planned and pull_request_authorized(store, generation):
+        # An authorization granted on PR evidence is rechecked before any plan.
+        return finished_candidate(store, scope, generation, path, cache)
     result = _candidate(store, scope.repositories, scope.root, generation, path)
     if result.get("status") != "coverage-gap":
         return result

@@ -158,3 +158,19 @@ def unowned_authorized(store: LifecycleRegistry, generation: str) -> bool:
                    for key in ("fingerprint", "checked_at", "path"))
     return (facts == expected and git_state and recorded
             and admission["state"] == "closed")
+
+
+def pull_request_authorized(store: LifecycleRegistry, generation: str) -> bool:
+    """True when the standing authorization was granted on finished-PR evidence.
+
+    Such a generation must pass the registry's PR decision again before any
+    retirement is planned, so a failed first attempt cannot skip that recheck.
+    """
+    if not unowned_authorized(store, generation):
+        return False
+    with store.connection() as connection:
+        event = connection.execute(
+            "SELECT payload FROM events WHERE event_id=?",
+            (unowned_event_id(generation),),
+        ).fetchone()
+    return event is not None and "pull_request" in json.loads(event["payload"])

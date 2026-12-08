@@ -22,6 +22,7 @@ import hashlib
 import os
 from pathlib import Path
 import sqlite3
+import subprocess  # nosec B404 # exception types only
 from uuid import UUID, uuid5
 
 from ..journal import append_event
@@ -99,11 +100,41 @@ def fingerprint(path: Path, *, timeout: int = 60, remaining: Budget | None = Non
 Verifier = Callable[[Path], "tuple[bool, str]"]
 
 
-def cas_verify(expected: str, verify: Verifier, remaining: Budget | None = None) -> Verifier:
-    """Wrap a removal-time verifier with the fingerprint compare-and-swap."""
+REGISTRY_ENROLLED = "registry-owned"
+
+
+def _unenrolled(store: LifecycleRegistry, target: Path) -> tuple[bool, str]:
+    """Removal-time check: only an explicit not-enrolled answer permits removal.
+
+    Adoption can enroll a tree after judgement without changing its evidence
+    fingerprint, and the registry then owns its retirement (GH#41980).
+    """
+    from ..enrollment import GenerationEnrollment  # Deferred: avoids an import cycle.
+
+    try:
+        GenerationEnrollment(store).inspect_retirement(target)
+    except ValueError as error:
+        if str(error) == "not-enrolled":
+            return True, ""
+        return False, "registry-check-failed"
+    except (OSError, subprocess.SubprocessError, sqlite3.Error):
+        return False, "registry-check-failed"
+    return False, REGISTRY_ENROLLED
+
+
+def cas_verify(expected: str, verify: Verifier, remaining: Budget | None = None,
+               store: LifecycleRegistry | None = None) -> Verifier:
+    """Wrap a removal-time verifier with the fingerprint compare-and-swap.
+
+    With ``store``, an enrolled tree is refused here: the registry decides it.
+    """
     def check(target: Path) -> tuple[bool, str]:
         if fingerprint(target, remaining=remaining) != expected:
             return False, EVIDENCE_CHANGED
+        if store is not None:
+            allowed, reason = _unenrolled(store, target)
+            if not allowed:
+                return False, reason
         return verify(target)
     return check
 

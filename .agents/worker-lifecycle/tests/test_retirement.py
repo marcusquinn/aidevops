@@ -1271,7 +1271,7 @@ class RetirementContract(unittest.TestCase):
         ``prs=None`` stands for an unreadable lookup.
         """
         lookup = [{"number": 7, "state": state, "headRefOid": "0" * 40}] if prs is False else prs
-        return patch.object(finished_pull_requests, "branch_prs", return_value=lookup)
+        return patch.object(finished_pull_requests, "registry_prs", return_value=lookup)
 
     def finished_pass(self, **lookup):
         with self.finished(**lookup):
@@ -1355,8 +1355,8 @@ class RetirementContract(unittest.TestCase):
             state = "MERGED" if path.name == "finished" else "OPEN"
             return [{"number": 7, "state": state, "headRefOid": "0" * 40}]
 
-        with patch.object(finished_pull_requests, "branch_prs", side_effect=lookup), \
-                patch.object(never_owned, "branch_prs", side_effect=lookup):
+        with patch.object(finished_pull_requests, "registry_prs", side_effect=lookup), \
+                patch.object(never_owned, "registry_prs", side_effect=lookup):
             report = adopt_backlog(self.store, self.cleanup_config(), self.output, backlog)
             self.assertEqual((report["adopted"], report["retired"], report["held"]), (1, 1, 1),
                              report)
@@ -1376,7 +1376,7 @@ class RetirementContract(unittest.TestCase):
         lone = backlog / "unlookable"
         self.git("worktree", "add", "--detach", str(lone), "HEAD")
         (backlog / "plain").mkdir()
-        with patch.object(never_owned, "branch_prs", return_value=None):
+        with patch.object(never_owned, "registry_prs", return_value=None):
             report = adopt_backlog(self.store, self.cleanup_config(), self.output, backlog)
         self.assertEqual((report["adopted"], report["retired"], report["held"]), (0, 0, 1))
         self.assertEqual(report["results"][0]["reason"], "pull-request-state-unknown")
