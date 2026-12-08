@@ -273,12 +273,20 @@ _update_check_planning() {
 		# Legacy TODO files (or plans-only projects) may have no metadata.
 		# This advisory must not abort the update under set -euo pipefail.
 		todo_ver=$(grep -A1 "TOON:meta" "$repo/TODO.md" 2>/dev/null | tail -1 | cut -d',' -f1 || true)
-		echo "  - $repo_name (v${todo_ver:-none})"
+		if [[ -n "$todo_ver" ]]; then
+			echo "  - $repo_name (v${todo_ver})"
+		else
+			echo "  - $repo_name (legacy — no TOON metadata)"
+		fi
 	done
 	local template_ver
 	template_ver=$(grep -A1 "TOON:meta" "$AGENTS_DIR/templates/todo-template.md" 2>/dev/null | tail -1 | cut -d',' -f1 || true)
 	echo ""
-	echo "  Latest template: v${template_ver:-none} (adds risk field, active session time estimates)"
+	if [[ -n "$template_ver" ]]; then
+		echo "  Latest template: v${template_ver} (adds risk field, active session time estimates)"
+	else
+		echo "  Latest template: unknown (no TOON metadata)"
+	fi
 	echo ""
 	local response=""
 	# Never consume automation stdin or treat EOF as a failed update.
