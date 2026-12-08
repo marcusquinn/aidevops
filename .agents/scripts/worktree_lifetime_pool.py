@@ -41,9 +41,14 @@ def member(record: dict) -> dict:
     return pool
 
 
-def rotate(record: dict, pool_class: str, slot: str, provenance: dict, task: dict | None, require,
-           now: float | None = None) -> None:
-    """Replace a SEALED pooled generation with a new one for `task`, in place."""
+def rotate(record: dict, key: tuple, fresh_context: dict, require) -> None:
+    """Replace a SEALED pooled generation with a new one, in place.
+
+    `key` is (pool class, slot); `fresh_context` carries `provenance`, the new `task`
+    identity and an optional `now` timestamp.
+    """
+    pool_class, slot = key
+    provenance, task, now = fresh_context.get("provenance"), fresh_context.get("task"), fresh_context.get("now")
     identity(require, pool_class, slot)
     require(task is not None, "pool rotation requires the new task identity")
     pool = member(record)

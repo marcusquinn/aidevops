@@ -31,7 +31,8 @@ def sealed(issue="1"):
 
 class PoolTests(unittest.TestCase):
     def rotate(self, record, issue="2"):
-        pool.rotate(record, "cls", "1", {"entrypoint": "pulse"}, {"issue": issue, "repo": "o/r"}, require, now=9.0)
+        fresh = {"provenance": {"entrypoint": "pulse"}, "task": {"issue": issue, "repo": "o/r"}, "now": 9.0}
+        pool.rotate(record, ("cls", "1"), fresh, require)
 
     def test_rotation_mints_a_new_generation_and_keeps_history(self):
         record = sealed("1")
@@ -59,9 +60,9 @@ class PoolTests(unittest.TestCase):
         with self.assertRaises(LookupError):
             self.rotate(record)
         with self.assertRaises(ValueError):
-            pool.rotate(sealed(), "cls", "2", {}, {"issue": "2", "repo": ""}, require)
+            pool.rotate(sealed(), ("cls", "2"), {"task": {"issue": "2", "repo": ""}}, require)
         with self.assertRaises(ValueError):
-            pool.rotate(sealed(), "cls", "1", {}, None, require)
+            pool.rotate(sealed(), ("cls", "1"), {"task": None}, require)
 
     def test_retirement_in_progress_blocks_rotation(self):
         record = sealed()
