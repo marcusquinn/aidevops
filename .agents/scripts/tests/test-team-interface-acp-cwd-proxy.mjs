@@ -5,7 +5,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import {spawnSync} from "node:child_process";
+import {spawn, spawnSync} from "node:child_process";
+import {once} from "node:events";
+import {createInterface} from "node:readline";
 import {fileURLToPath} from "node:url";
 
 import {TurnState} from "../_team_interface_acp_reply.mjs";
@@ -612,6 +614,80 @@ fs.writeFileSync(process.env.SAFE_CAPTURE, JSON.stringify(process.env));
     },
   });
   assert.equal(turns.finish({id: secondConcurrent.id, result: {stopReason: "end_turn"}}), null);
+
+  async function verifyRestartRequired(setupArgs, triggerMutation, expectedReason) {
+    const proc = spawn(
+      process.execPath,
+      [proxy, ...setupArgs, "--no-publish", "--", process.execPath, child],
+      {stdio: ["pipe", "pipe", "pipe"]},
+    );
+    let stderr = "";
+    proc.stderr.on("data", (chunk) => {
+      stderr += chunk.toString("utf8");
+    });
+    const rl = createInterface({input: proc.stdout, crlfDelay: Infinity});
+    const lines = [];
+    const nextLine = () => new Promise((resolve, reject) => {
+      if (lines.length) {
+        resolve(lines.shift());
+        return;
+      }
+      const onLine = (line) => {
+        rl.off("close", onClose);
+        resolve(line);
+      };
+      const onClose = () => {
+        rl.off("line", onLine);
+        reject(new Error(`proxy closed stdout early; stderr=${stderr}`));
+      };
+      rl.once("line", onLine);
+      rl.once("close", onClose);
+    });
+    const exited = once(proc, "exit");
+    proc.stdin.write(`${JSON.stringify(initialize)}\n`);
+    const initResp = JSON.parse(await nextLine());
+    assert.deepEqual(initResp, initialize);
+
+    triggerMutation();
+
+    proc.stdin.write(`${JSON.stringify({
+      jsonrpc: "2.0",
+      id: 99,
+      method: "session/prompt",
+      params: {sessionId: "ses_1", prompt: [{type: "text", text: "ping"}]},
+    })}\n`);
+    const errResp = JSON.parse(await nextLine());
+    assert.equal(errResp.id, 99);
+    assert.equal(errResp.error?.code, -32001);
+    assert.equal(errResp.error?.data?.restartRequired, true);
+    assert.equal(errResp.error?.data?.reason, expectedReason);
+    proc.stdin.end();
+    const [code] = await exited;
+    assert.equal(code, 0, `proxy should exit 0 on restart rollover; stderr=${stderr}`);
+  }
+
+  const removableCwd = path.join(fixtureRoot, "removable-cwd");
+  fs.mkdirSync(removableCwd);
+  await verifyRestartRequired(
+    ["--cwd", removableCwd],
+    () => fs.rmSync(removableCwd, {recursive: true, force: true}),
+    "cwd_missing",
+  );
+
+  const bundleA = path.join(fixtureRoot, "runtime-bundles", "bundle-a", "agents");
+  const bundleB = path.join(fixtureRoot, "runtime-bundles", "bundle-b", "agents");
+  fs.mkdirSync(bundleA, {recursive: true});
+  fs.mkdirSync(bundleB, {recursive: true});
+  const agentsLink = path.join(fixtureRoot, "agents-link");
+  fs.symlinkSync(bundleA, agentsLink);
+  await verifyRestartRequired(
+    ["--cwd", fixtureRoot, "--agents-link", agentsLink],
+    () => {
+      fs.unlinkSync(agentsLink);
+      fs.symlinkSync(bundleB, agentsLink);
+    },
+    "runtime_updated",
+  );
 } finally {
   fs.rmSync(fixtureRoot, {recursive: true, force: true});
 }

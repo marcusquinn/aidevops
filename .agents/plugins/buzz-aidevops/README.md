@@ -94,7 +94,12 @@ changing plugin files, not for unchanged deployments.
 How a turn runs:
 
 - The first message starts `aidevops buzz acp` for that agent (about 4 to 8
-  seconds). It stops after 30 minutes without a turn.
+  seconds). It stops after 30 minutes without a turn and recycles between turns
+  after 12 hours or when `aidevops update` activates a new runtime bundle. If
+  the agent's worktree disappears while idle, the proxy detects the dead cwd
+  before the next turn, stops the stale process, and the plugin transparently
+  restarts `aidevops buzz acp` (pruning any stale missing Git worktree entry
+  and recreating the locked agent home) and retries once.
 - Each thread is one OpenCode session, or each channel with **One session per
   channel**.
 - For "what version are you running?", agents should run `aidevops --version`

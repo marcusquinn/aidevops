@@ -13,7 +13,7 @@
 export const inject = ["react", "settingsCards", "host", "agents"];
 
 // Bump only when plugin files change; Buzz revisions are content hashes.
-const PLUGIN_VERSION = "1.3.4";
+const PLUGIN_VERSION = "1.3.5";
 const TYPE_ID = "aidevops";
 /** An empty project folder means the aidevops repository registered on this
  * computer: the launcher resolves it from `repos.json`. Agents for a project
@@ -32,6 +32,9 @@ const REQUEST_TIMEOUT_MS = 60_000;
 const STOP_TIMEOUT_MS = 5_000;
 /** An agent's OpenCode process stops after this long without a turn. */
 const IDLE_STOP_MS = 30 * 60_000;
+/** Recycle long-lived ACP processes between turns so runtime bundles roll over (GH#42087). */
+const MAX_ACP_LIFETIME_MS = 12 * 60 * 60_000;
+const RESTART_REQUIRED_CODE = -32001;
 /** The longest turn, also declared to Buzz as the agent type's `timeoutMs`.
  * The plugin enforces it itself (GH#40087): a stalled model request would
  * otherwise hold the agent's queue until a system process guard kills it. */
@@ -71,6 +74,10 @@ function errorMessage(error) {
   if (error && typeof error === "object" && "message" in error)
     return String(error.message);
   return String(error);
+}
+
+function isRestartRequired(error) {
+  return error?.data?.restartRequired === true || error?.code === RESTART_REQUIRED_CODE;
 }
 
 /** The agent's settings, with defaults for anything missing or invalid. */
@@ -131,6 +138,7 @@ class Acp {
     this.buffer = "";
     this.stderr = "";
     this.alive = true;
+    this.startedAt = Date.now();
     this.capabilities = {};
     this.exited = process.exited.then((code) => {
       this.alive = false;
@@ -272,8 +280,16 @@ class Acp {
     if (method === undefined) {
       const call = this.calls.get(id);
       this.calls.delete(id);
-      if (message.error) call?.reject(new Error(errorMessage(message.error)));
-      else call?.resolve(message.result);
+      if (message.error) {
+        const err = new Error(errorMessage(message.error));
+        if (typeof message.error === "object" && message.error !== null) {
+          err.code = message.error.code;
+          err.data = message.error.data;
+        }
+        call?.reject(err);
+      } else {
+        call?.resolve(message.result);
+      }
       return;
     }
     if (id === undefined || id === null) {
@@ -632,12 +648,18 @@ class Runner {
     return server;
   }
 
+  async restartAcp(runtime) {
+    const previous = runtime.acp;
+    runtime.acp = undefined;
+    forgetSessions(runtime);
+    if (previous) await previous.stop();
+  }
+
   async ensureAcp(runtime, config) {
     const launch = JSON.stringify([config.member, config.project]);
-    if (runtime.acp?.alive && runtime.launch === launch) return runtime.acp;
-    if (runtime.acp) await runtime.acp.stop();
-    forgetSessions(runtime);
-    runtime.acp = undefined;
+    const expired = runtime.acp && Date.now() - runtime.acp.startedAt >= MAX_ACP_LIFETIME_MS;
+    if (runtime.acp?.alive && runtime.launch === launch && !expired) return runtime.acp;
+    await this.restartAcp(runtime);
     if (!this.host.spawn) throw new Error("aidevops agents run only in the desktop app");
     const acp = await Acp.start(
       this.host.spawn.bind(this.host),
@@ -708,22 +730,31 @@ class Runner {
 
   /** The agent's session for this conversation, opened when it has none. */
   async sessionFor(runtime, job) {
-    const acp = await this.ensureAcp(runtime, job.config);
-    const session =
-      runtime.sessions.get(job.conversation.key) ?? (await this.openSession(runtime, acp, job));
-    session.conversation = job.conversation;
-    session.handle = job.delivery.agent;
-    session.delivery = job.delivery;
-    return { acp, session };
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const acp = await this.ensureAcp(runtime, job.config);
+      let session = runtime.sessions.get(job.conversation.key);
+      if (!session) {
+        try {
+          session = await this.openSession(runtime, acp, job);
+        } catch (error) {
+          if (attempt === 0 && isRestartRequired(error)) {
+            await this.restartAcp(runtime);
+            continue;
+          }
+          throw error;
+        }
+      }
+      session.conversation = job.conversation;
+      session.handle = job.delivery.agent;
+      session.delivery = job.delivery;
+      return { acp, session };
+    }
+    throw new Error("aidevops could not open a session after restart");
   }
 
-  /** Runs one turn; the runtime's queue makes it the agent's only turn. */
-  async turn(runtime, job) {
+  /** Executes one turn attempt; returns `{ retry: true }` if ACP signaled a pre-turn restart. */
+  async runTurnAttempt(runtime, job, canRetry) {
     const { delivery, conversation, control } = job;
-    clearTimeout(runtime.idle);
-    if (delivery.current?.() === false || control.stopped)
-      return { ok: true, stopped: control.stopped };
-    runtime.handle = delivery.agent;
     const { acp, session } = await this.sessionFor(runtime, job);
     const prompt = await this.kit.turnPrompt(
       delivery,
@@ -732,7 +763,7 @@ class Runner {
     );
     if (control.stopped) {
       prompt.restore();
-      return { ok: true, stopped: true };
+      return { done: true, result: { ok: true, stopped: true } };
     }
     resetTurn(session);
     job.session = session;
@@ -754,6 +785,10 @@ class Runner {
     } catch (error) {
       // Nothing reached the model: keep plugins' notes for the next turn.
       if (!session.updates) prompt.restore();
+      if (canRetry && !session.updates && !control.stopped && isRestartRequired(error)) {
+        await this.restartAcp(runtime);
+        return { done: false };
+      }
       throw error;
     } finally {
       if (runtime.active === session) runtime.active = undefined;
@@ -761,7 +796,21 @@ class Runner {
     }
     session.lead = "";
     session.cursor = prompt.cursor;
-    return this.finish(runtime, job, session, answer);
+    return { done: true, result: await this.finish(runtime, job, session, answer) };
+  }
+
+  /** Runs one turn; the runtime's queue makes it the agent's only turn. */
+  async turn(runtime, job) {
+    const { delivery, control } = job;
+    clearTimeout(runtime.idle);
+    if (delivery.current?.() === false || control.stopped)
+      return { ok: true, stopped: control.stopped };
+    runtime.handle = delivery.agent;
+    const first = await this.runTurnAttempt(runtime, job, true);
+    if (first.done) return first.result;
+    const retry = await this.runTurnAttempt(runtime, job, false);
+    if (retry.done) return retry.result;
+    throw new Error("aidevops could not complete the turn after restart");
   }
 
   /** The turn's result once OpenCode answered `session/prompt`; posts the

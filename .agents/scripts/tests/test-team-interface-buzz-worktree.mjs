@@ -307,3 +307,51 @@ test("Buzz worktree status flags sealed homes and release unlocks and retires th
     fs.rmSync(root, {recursive: true, force: true});
   }
 });
+
+test("Buzz worktree resolver prunes a locked missing prunable entry before recreating (GH#42087)", () => {
+  const {root, canonical, buzzBase, environment} = fixture();
+  const reusableManager = path.join(root, "reusable-worktree-manager.sh");
+  fs.writeFileSync(reusableManager, `#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1" == "add" ]]
+if "${NATIVE_GIT}" -C "${canonical}" show-ref --verify --quiet "refs/heads/$2"; then
+  "${NATIVE_GIT}" -C "${canonical}" worktree add -q "$3" "$2"
+else
+  "${NATIVE_GIT}" -C "${canonical}" worktree add -q -b "$2" "$3" main
+fi
+`);
+  fs.chmodSync(reusableManager, 0o700);
+  const env = {...environment, AIDEVOPS_BUZZ_WORKTREE_MANAGER: reusableManager};
+  try {
+    const first = requireSuccess(
+      run(helper, ["resolve", canonical, "build-plus"], {env}),
+      "initial build-plus worktree",
+    );
+    const other = requireSuccess(
+      run(helper, ["resolve", canonical, "aidevops"], {env}),
+      "initial aidevops worktree",
+    );
+    assert.ok(isLocked(first));
+    assert.ok(isLocked(other));
+
+    // Delete build-plus directory on disk while Git still holds its locked registration.
+    fs.rmSync(first, {recursive: true, force: true});
+    const listBefore = requireSuccess(
+      run(NATIVE_GIT, ["-C", canonical, "worktree", "list", "--porcelain"]),
+      "worktree list before recovery",
+    );
+    assert.match(listBefore, /branch refs\/heads\/buzz\/test-host\/build-plus/);
+    assert.match(listBefore, /locked/);
+
+    const recreated = requireSuccess(
+      run(helper, ["resolve", canonical, "build-plus"], {env}),
+      "recreate after missing locked prunable entry",
+    );
+    assert.equal(recreated, path.join(buzzBase, "project-buzz-test-host-build-plus"));
+    assert.ok(fs.existsSync(recreated));
+    assert.ok(isLocked(recreated), "recreated home must be locked again");
+    assert.ok(isLocked(other), "unrelated live locked home must remain locked");
+  } finally {
+    fs.rmSync(root, {recursive: true, force: true});
+  }
+});
