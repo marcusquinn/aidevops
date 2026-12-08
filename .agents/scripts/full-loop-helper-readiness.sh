@@ -774,7 +774,7 @@ cmd_pre_merge_gate() {
 		print_success "Review bot gate: ${rbg_status} — safe to merge PR #${pr_number}"
 		;;
 	*)
-		if [[ -z "$rbg_status" ]] && _full_loop_rbg_admission_deferred "$rbg_result"; then
+		if _full_loop_rbg_admission_deferred "$rbg_result"; then
 			return 1
 		fi
 		#aidevops:trust-boundary GH#36901 -- only the explicit interactive

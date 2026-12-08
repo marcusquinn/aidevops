@@ -606,6 +606,29 @@ _gh_collaborator_permission_is_not_modified() {
 	return 1
 }
 
+_gh_collaborator_permission_err_file() {
+	local err_path=""
+	err_path=$(umask 077 && mktemp "${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}/gh-collab-err.XXXXXX" 2>/dev/null) || err_path=""
+	if [[ -z "$err_path" ]]; then
+		err_path=$(umask 077 && mktemp "${TMPDIR:-/tmp}/gh-collab-err.XXXXXX" 2>/dev/null) || err_path=""
+	fi
+	printf '%s' "$err_path"
+	return 0
+}
+
+_gh_collaborator_permission_run_request() {
+	local auth_route="$1"
+	local perm_url="$2"
+	local stored_etag="$3"
+	local err_file="$4"
+	if [[ -n "$err_file" ]]; then
+		_gh_collaborator_permission_request "$auth_route" "$perm_url" "$stored_etag" 2>"$err_file"
+		return $?
+	fi
+	_gh_collaborator_permission_request "$auth_route" "$perm_url" "$stored_etag"
+	return $?
+}
+
 _gh_collaborator_permission_finish_err() {
 	local err_file="$1"
 	local rc="$2"
@@ -649,11 +672,12 @@ _gh_collaborator_permission_lookup_uncached() {
 	fi
 
 	# Conditional lookup keyed by repo|user|route; a 304 is GitHub confirming the
-	# stored verdict now. No private stderr capture => go unconditional.
+	# stored verdict now. Capture stderr independently of ETag dir readiness so
+	# local-admission deferral diagnostics (rc=75) are preserved on fallback too.
 	etag_key=$(printf '%s|%s|%s' "$repo_slug" "$user" "$auth_route" | tr '[:upper:]' '[:lower:]')
+	err_file=$(_gh_collaborator_permission_err_file)
 	if _gh_collaborator_etag_dir_ready; then
 		_gh_collaborator_etag_load "$etag_key" stored_etag stored_perm || stored_etag=""
-		err_file=$(umask 077 && mktemp "${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}/gh-collab-err.XXXXXX" 2>/dev/null) || err_file=""
 	fi
 	[[ -n "$err_file" ]] || stored_etag=""
 	# GH#38798: callers needing a fresh verdict skip the conditional request.
@@ -661,7 +685,7 @@ _gh_collaborator_permission_lookup_uncached() {
 
 	# stdout only: stderr diagnostics (e.g. "[gh-cooldown] ...") start with "["
 	# and would be parsed as body, turning a 200 into malformed-response.
-	api_response=$(_gh_collaborator_permission_request "$auth_route" "$perm_url" "$stored_etag" 2>"${err_file:-/dev/null}")
+	api_response=$(_gh_collaborator_permission_run_request "$auth_route" "$perm_url" "$stored_etag" "$err_file")
 	rc=$?
 	_gh_collaborator_permission_finish_err "$err_file" "$rc" stderr_not_modified
 	_gh_collaborator_permission_parse_response "$api_response" http_status body response_etag

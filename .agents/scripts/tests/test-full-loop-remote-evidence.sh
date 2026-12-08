@@ -603,6 +603,7 @@ n=\$((n + 1))
 printf '%s\n' "\$n" >"\$count_file"
 if [[ "\$n" -eq 1 ]]; then
 	retry_at=\$(( \$(date +%s) + 2 ))
+	printf 'WAITING\n'
 	printf '[gh-transport] error_kind=github-api-read-deferred attempted=false deferred_by=local_admission retry_at=%s\n' "\$retry_at" >&2
 	exit 75
 fi
