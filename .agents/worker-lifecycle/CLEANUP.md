@@ -460,6 +460,7 @@ Retirement runs no process cwd or fd census and has no privileged inspector:
 
 Legacy candidate selectors still exist and may hold work before the registry gate;
 this is not their removal, a Git-invocation inventory, or rollout qualification.
+Opt-in warm pool reuse by generation rotation: [WARM-POOL.md](WARM-POOL.md) (GH#41530).
 
 ## Coverage matrix
 

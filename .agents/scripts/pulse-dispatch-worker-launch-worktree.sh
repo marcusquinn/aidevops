@@ -559,8 +559,26 @@ _dlw_precreate_worktree() {
 	if declare -F _dlw_retire_delivered_skipped_trees >/dev/null 2>&1; then
 		_dlw_retire_delivered_skipped_trees "$issue_number" "$repo_path" || true
 	fi
-	_dlw_create_continuation_worktree "$issue_number" "$repo_path" "$merged_partial_branch"
-	return $?
+	# GH#41530: opt-in warm pool. Rotating a preserved, sealed pool tree replaces
+	# a full per-issue checkout; every refusal falls through to normal creation.
+	_DLW_POOL_NEW_SLOT=""
+	if [[ -n "${_DLW_POOL_CLASS:-}" ]] && declare -F _dlwp_acquire >/dev/null 2>&1; then
+		local _pool_rc=0
+		_dlwp_acquire "$issue_number" "$repo_path" "$merged_partial_branch" || _pool_rc=$?
+		[[ "$_pool_rc" -ne 0 ]] || return 0
+		[[ "$_pool_rc" -ne 2 ]] || return 1
+	fi
+	local _create_rc=0
+	_dlw_create_continuation_worktree "$issue_number" "$repo_path" "$merged_partial_branch" || _create_rc=$?
+	if [[ "$_create_rc" -ne 0 && -n "${_DLW_POOL_NEW_SLOT:-}" ]]; then
+		# A failed pool-slot build must never cost the dispatch: retry once per-issue.
+		echo "[dispatch_with_dedup] WORKTREE_POOL_SLOT_FAILED issue=#${issue_number} class=${_DLW_POOL_CLASS:-} slot=${_DLW_POOL_NEW_SLOT} action=per_issue_creation" >>"$LOGFILE"
+		_DLW_POOL_NEW_SLOT=""
+		_DLW_WORKTREE_PATH="" _DLW_WORKTREE_BRANCH=""
+		_create_rc=0
+		_dlw_create_continuation_worktree "$issue_number" "$repo_path" "$merged_partial_branch" || _create_rc=$?
+	fi
+	return "$_create_rc"
 }
 
 _dlw_create_continuation_worktree() {
@@ -584,6 +602,12 @@ _dlw_create_continuation_worktree() {
 	if git -C "$repo_path" show-ref --verify --quiet "refs/heads/$_branch"; then
 		return 1
 	fi
+	# GH#41530: a new pool slot is built on its pool branch (stable path slug),
+	# as a full checkout, and moved to the issue branch right after creation.
+	local _add_branch="$_branch" _pool_slot="" _sparse_flag="${AIDEVOPS_WORKTREE_SPARSE:-1}"
+	if [[ -n "${_DLW_POOL_NEW_SLOT:-}" && -n "$_managed_create" ]] && declare -F _dlwp_slot_branch >/dev/null 2>&1; then
+		_pool_slot="$_DLW_POOL_NEW_SLOT" _add_branch=$(_dlwp_slot_branch "$_DLW_POOL_NEW_SLOT") _sparse_flag=0
+	fi
 	# Run from repo_path (pulse cwd is typically /); GH#34233: a resolved seed SHA is the branch base.
 	# GH#35602: the exported stage context lets the helper record precreate.* sub-stages.
 	_pc_t0=$(_ds_now_ns)
@@ -599,11 +623,12 @@ _dlw_create_continuation_worktree() {
 		WORKTREE_NODE_MODULES_RESTORE_ENABLED=0 \
 		AIDEVOPS_DISPATCH_STAGE_ISSUE="$issue_number" AIDEVOPS_DISPATCH_STAGE_REPO="${repo_slug:-}" \
 		AIDEVOPS_WORKTREE_BASE="${_DLW_SEED_OID:-${AIDEVOPS_WORKTREE_BASE:-}}" \
-		"$_wt_helper" add "$_branch" --issue "$issue_number" 2>&1) || _wt_rc=$?
+		AIDEVOPS_WORKTREE_SPARSE="$_sparse_flag" \
+		"$_wt_helper" add "$_add_branch" --issue "$issue_number" 2>&1) || _wt_rc=$?
 	_ds_record "$issue_number" "${repo_slug:-}" "precreate.helper_add" "$_pc_t0"
 	_wt_output=$(printf '%s' "$_wt_output" | sed $'s/\x1b\\[[0-9;]*m//g')
 	local _path _path_source="porcelain"
-	_path=$(_dlw_worktree_path_for_branch "$repo_path" "$_branch") || _path=""
+	_path=$(_dlw_worktree_path_for_branch "$repo_path" "$_add_branch") || _path=""
 	if [[ -z "$_path" ]]; then
 		_path_source="helper-output"
 		_path=$(_dlw_extract_worktree_path_from_output "$_wt_output") || _path=""
@@ -626,6 +651,10 @@ _dlw_create_continuation_worktree() {
 				fi
 				return 1
 			fi
+		fi
+		if [[ -n "$_pool_slot" ]] && ! _dlwp_finalize_new_slot "$_path" "$_branch" "$_add_branch" "$_pool_slot"; then
+			unregister_worktree_if_owner_contract "$_path" "$$" "$_helper_session" "$issue_number" || true
+			return 1
 		fi
 		_dlw_register_precreated_owner "$issue_number" "$_precreate_session" || return 1
 		# Restore gitignored deps (node_modules) that git doesn't track

@@ -13,6 +13,8 @@ the generation and is never reopened. Sequential resume reserves another
 attempt only from running after the previous invocation drained. Provenance is
 launcher classification, not actor identity, and never deletion authority.
 Same-UID cgroup accounting is evidence, not a sandbox against hostile processes.
+Warm-pool trees (GH#41530) never reopen a sealed generation: `pool-rotate` replaces
+a sealed one with a new generation (see worktree_lifetime_pool.py, WARM-POOL.md).
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ import worktree_lifetime_launch as launch_contract
 import worktree_lifetime_observe as observe
 import worktree_lifetime_proof as lifetime_proof
 import worktree_lifetime_owner as owner_lifetime
+import worktree_lifetime_pool as pool_policy
 import worktree_lifetime_reconcile as process_reconciliation
 
 
@@ -224,7 +227,18 @@ def print_match(record: dict, path: Path, extra: list[str], connection=None) -> 
     print(launch_contract.match(record, extra))
 
 
-READERS = {"status": print_status, "proof": print_proof, "match": print_match}
+def print_pool(record: dict, path: Path, extra: list[str], connection=None) -> None:
+    # GH#41530: pool membership is registry evidence; branch or path names never nominate it.
+    try:
+        print(json.dumps(pool_policy.summary(record), sort_keys=True))
+    except LookupError as error:
+        raise NotEnrolled(str(error)) from error
+
+
+READERS = {"status": print_status, "proof": print_proof, "match": print_match, "pool-status": print_pool}
+OPERATIONS = tuple(READERS) + tuple(
+    "enroll reserve bind-exec seal ready cleanup-ready observe-idle idle-ready seal-idle reconcile-processes "
+    "pool-mark pool-rotate".split())
 
 
 def inspect_record(record: dict, path: Path, operation: str, extra: list[str], connection=None) -> None:
@@ -256,6 +270,14 @@ def mutate_record(record: dict, path: Path, operation: str, extra: list[str], co
         observe_idle(connection, record)
     elif operation == "reconcile-processes":
         print(json.dumps(process_reconciliation.reconcile(record), sort_keys=True))
+    elif operation in ("pool-mark", "pool-rotate"):
+        # GH#41530: rotation replaces a sealed generation inside this writer transaction.
+        require(len(extra) == 2, "pool class and slot required")
+        if operation == "pool-mark":
+            pool_policy.mark(record, extra[0], extra[1], require)
+        else:
+            fresh = {"provenance": launch_contract.provenance(), "task": launch_contract.task_identity()}
+            pool_policy.rotate(record, (extra[0], extra[1]), fresh, require)
     else:
         if operation == "seal-idle":
             require(len(extra) <= 1, "at most one idle window is accepted")
@@ -272,8 +294,7 @@ def seal_observed(connection, path: Path, operation: str, extra: list[str]) -> N
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("enroll", "reserve", "bind-exec", "seal", "proof", "status", "ready", "cleanup-ready",
-                                             "observe-idle", "idle-ready", "seal-idle", "match", "reconcile-processes"))
+    parser.add_argument("operation", choices=OPERATIONS)
     parser.add_argument("path")
     parser.add_argument("extra", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -283,7 +304,7 @@ def main() -> int:
     try:
         require(path.is_absolute() and str(path) == os.path.realpath(path), "canonical absolute path required")
         require(Path(db).is_file() and not Path(db).is_symlink(), "registry unavailable")
-        readonly = args.operation in ("proof", "status", "ready", "cleanup-ready", "idle-ready", "match")
+        readonly = args.operation in ("proof", "status", "ready", "cleanup-ready", "idle-ready", "match", "pool-status")
         uri = Path(db).resolve().as_uri() + ("?mode=ro" if readonly else "?mode=rw")
         with closing(sqlite3.connect(uri, uri=True, timeout=10, isolation_level=None)) as connection:
             if args.operation in ("seal", "seal-idle"):
