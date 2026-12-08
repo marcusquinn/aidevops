@@ -38,6 +38,47 @@ _backup_snapshot_size_bytes() {
 	return 0
 }
 
+_backup_is_ignored_entry() {
+	local entry_name="$1"
+	case "$entry_name" in
+	.retention-trash | .DS_Store | .metadata_never_index) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
+_backup_is_attributable_snapshot() {
+	local snapshot_path="$1"
+	local snapshot_name="${snapshot_path##*/}"
+	[[ ! -L "$snapshot_path" ]] || return 1
+	if [[ "$snapshot_name" =~ ^20[0-9]{6}_[0-9]{6}$ && -d "$snapshot_path" ]]; then
+		return 0
+	fi
+	if [[ "$snapshot_name" =~ ^20[0-9]{6}_[0-9]{6}\.json$ && -f "$snapshot_path" ]]; then
+		return 0
+	fi
+	return 1
+}
+
+_backup_validate_base_entries() {
+	local backup_base="$1"
+	local snapshot_path=""
+	local snapshot_name=""
+	for snapshot_path in "$backup_base"/*; do
+		[[ -e "$snapshot_path" || -L "$snapshot_path" ]] || continue
+		snapshot_name="${snapshot_path##*/}"
+		_backup_is_ignored_entry "$snapshot_name" && continue
+		if [[ -L "$snapshot_path" ]]; then
+			printf '[backup-retention] classification failed: symlink entry: %s\n' "$snapshot_name" >&2
+			return 2
+		fi
+		if ! _backup_is_attributable_snapshot "$snapshot_path"; then
+			printf '[backup-retention] classification failed: unrecognized entry: %s\n' "$snapshot_name" >&2
+			return 2
+		fi
+	done
+	return 0
+}
+
 # Print a tab-delimited, oldest-first dry-run plan: path, bytes, reasons.
 # Unknown, symlinked, or unmeasurable snapshots fail closed and produce no plan.
 _backup_retention_plan() {
@@ -67,24 +108,31 @@ _backup_retention_plan() {
 	max_bytes=$(_backup_policy_value "$BACKUP_MAX_BYTES" 4294967296)
 	now_epoch=$(date +%s)
 	age_cutoff=$((now_epoch - (max_age_days * 86400)))
-	for snapshot_path in "$backup_base"/*; do
-		[[ -e "$snapshot_path" || -L "$snapshot_path" ]] || continue
-		snapshot_name="${snapshot_path##*/}"
-		[[ "$snapshot_name" == ".retention-trash" ]] && continue
-		[[ "$snapshot_name" =~ ^20[0-9]{6}_[0-9]{6}$ ]] || return 2
-		[[ -d "$snapshot_path" && ! -L "$snapshot_path" ]] || return 2
-	done
+	_backup_validate_base_entries "$backup_base" || return 2
 
 	while IFS= read -r snapshot_path; do
 		[[ -n "$snapshot_path" ]] || continue
 		if [[ "$snapshot_path" == "$backup_base/20*" && ! -e "$snapshot_path" ]]; then
 			continue
 		fi
-		[[ -d "$snapshot_path" && ! -L "$snapshot_path" ]] || return 2
-		snapshot_size=$(_backup_snapshot_size_bytes "$snapshot_path") || return 2
-		snapshot_mtime=$(_file_mtime_epoch "$snapshot_path" 2>/dev/null) || return 2
+		snapshot_name="${snapshot_path##*/}"
+		if ! _backup_is_attributable_snapshot "$snapshot_path"; then
+			printf '[backup-retention] classification failed: unrecognized entry: %s\n' "$snapshot_name" >&2
+			return 2
+		fi
+		if ! snapshot_size=$(_backup_snapshot_size_bytes "$snapshot_path"); then
+			printf '[backup-retention] classification failed: size-unavailable: %s\n' "$snapshot_name" >&2
+			return 2
+		fi
+		if ! snapshot_mtime=$(_file_mtime_epoch "$snapshot_path" 2>/dev/null); then
+			printf '[backup-retention] classification failed: mtime-unavailable: %s\n' "$snapshot_name" >&2
+			return 2
+		fi
 		case "$snapshot_mtime" in
-		'' | *[!0-9]* | 0) return 2 ;;
+		'' | *[!0-9]* | 0)
+			printf '[backup-retention] classification failed: mtime-unavailable: %s\n' "$snapshot_name" >&2
+			return 2
+			;;
 		esac
 		snapshots+=("$snapshot_path")
 		sizes+=("$snapshot_size")
@@ -150,8 +198,7 @@ _backup_retention_apply() {
 		[[ -n "$candidate_path" ]] || continue
 		candidate_name="${candidate_path##*/}"
 		[[ "${candidate_path%/*}" == "$backup_base" ]] || return 1
-		[[ "$candidate_name" =~ ^20[0-9]{6}_[0-9]{6}$ ]] || return 1
-		[[ -d "$candidate_path" && ! -L "$candidate_path" ]] || return 1
+		_backup_is_attributable_snapshot "$candidate_path" || return 1
 		case "$candidate_bytes" in
 		'' | *[!0-9]*) return 1 ;;
 		esac

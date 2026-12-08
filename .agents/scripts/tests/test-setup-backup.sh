@@ -330,6 +330,102 @@ test_backup_exclusion_checks_isexcluded_before_addexclusion() {
 	return 0
 }
 
+test_retention_prunes_legacy_json_and_directory_snapshots() {
+	local test_home=""
+	local backup_root=""
+	local plan_file=""
+	test_home="$(mktemp -d)"
+	backup_root="${test_home}/.aidevops/opencode-backups"
+	mkdir -p "$backup_root"
+	printf '{"legacy":true}\n' >"${backup_root}/20260101_000001.json"
+	make_snapshot_fixture "$backup_root" "20260102_000001"
+	make_snapshot_fixture "$backup_root" "20260103_000001"
+
+	BACKUP_KEEP_COUNT=1
+	BACKUP_MAX_AGE_DAYS=99999
+	BACKUP_MAX_BYTES=4294967296
+	plan_file="${test_home}/legacy-plan.tsv"
+	if _backup_retention_plan "$backup_root" >"$plan_file" &&
+		_backup_retention_apply "$backup_root" "$plan_file" "$BACKUP_RETENTION_CONFIRMATION" &&
+		[[ ! -e "${backup_root}/20260101_000001.json" ]] &&
+		[[ ! -e "${backup_root}/20260102_000001" ]] &&
+		[[ -d "${backup_root}/20260103_000001" ]]; then
+		print_result "legacy YYYYMMDD_HHMMSS.json and old dirs prune while protecting newest" 0
+	else
+		print_result "legacy YYYYMMDD_HHMMSS.json and old dirs prune while protecting newest" 1 "$(cat "$plan_file" 2>/dev/null || true)"
+	fi
+
+	rm -rf "$test_home"
+	return 0
+}
+
+test_retention_ignores_macos_metadata_under_dotglob() {
+	local test_home=""
+	local backup_root=""
+	local plan=""
+	test_home="$(mktemp -d)"
+	backup_root="${test_home}/.aidevops/opencode-backups"
+	make_snapshot_fixture "$backup_root" "20260101_000001"
+	make_snapshot_fixture "$backup_root" "20260102_000001"
+	: >"${backup_root}/.DS_Store"
+	: >"${backup_root}/.metadata_never_index"
+
+	BACKUP_KEEP_COUNT=1
+	BACKUP_MAX_AGE_DAYS=99999
+	BACKUP_MAX_BYTES=4294967296
+	if plan=$(shopt -s dotglob && _backup_retention_plan "$backup_root") &&
+		[[ "$plan" == *"20260101_000001"* ]] &&
+		[[ "$plan" != *"20260102_000001"* ]]; then
+		print_result "metadata dotfiles (.DS_Store/.metadata_never_index) do not block retention under dotglob" 0
+	else
+		print_result "metadata dotfiles (.DS_Store/.metadata_never_index) do not block retention under dotglob" 1 "$plan"
+	fi
+
+	rm -rf "$test_home"
+	return 0
+}
+
+test_retention_symlink_json_and_unknown_log_offending_entry() {
+	local test_home=""
+	local backup_root=""
+	local err_file=""
+	local err_out=""
+	test_home="$(mktemp -d)"
+	backup_root="${test_home}/.aidevops/opencode-backups"
+	err_file="${test_home}/err.log"
+	make_snapshot_fixture "$backup_root" "20260101_000001"
+	printf '{}\n' >"${test_home}/target.json"
+	ln -s "${test_home}/target.json" "${backup_root}/20260102_000001.json"
+
+	BACKUP_KEEP_COUNT=1
+	if _backup_retention_plan "$backup_root" >/dev/null 2>"$err_file"; then
+		print_result "symlinked legacy .json fails closed with offending name" 1 "unexpected success"
+	else
+		err_out=$(cat "$err_file")
+		if [[ "$err_out" == *"symlink entry: 20260102_000001.json"* ]]; then
+			print_result "symlinked legacy .json fails closed with offending name" 0
+		else
+			print_result "symlinked legacy .json fails closed with offending name" 1 "$err_out"
+		fi
+	fi
+
+	rm -f "${backup_root}/20260102_000001.json"
+	printf 'note\n' >"${backup_root}/stray-notes.txt"
+	if _backup_retention_plan "$backup_root" >/dev/null 2>"$err_file"; then
+		print_result "unknown file fails closed with offending name" 1 "unexpected success"
+	else
+		err_out=$(cat "$err_file")
+		if [[ "$err_out" == *"unrecognized entry: stray-notes.txt"* ]]; then
+			print_result "unknown file fails closed with offending name" 0
+		else
+			print_result "unknown file fails closed with offending name" 1 "$err_out"
+		fi
+	fi
+
+	rm -rf "$test_home"
+	return 0
+}
+
 main() {
 	test_unchanged_source_skips_new_snapshot
 	test_unchanged_single_file_skips_new_snapshot
@@ -339,6 +435,9 @@ main() {
 	test_retention_plan_combines_limits_and_preserves_newest
 	test_retention_fails_closed_and_stages_before_delete
 	test_retention_unknown_snapshot_fails_closed
+	test_retention_prunes_legacy_json_and_directory_snapshots
+	test_retention_ignores_macos_metadata_under_dotglob
+	test_retention_symlink_json_and_unknown_log_offending_entry
 
 	printf '\nRan %s tests, %s failed\n' "$TESTS_RUN" "$TESTS_FAILED"
 	if [[ "$TESTS_FAILED" -ne 0 ]]; then
