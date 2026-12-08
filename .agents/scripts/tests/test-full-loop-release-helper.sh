@@ -869,9 +869,11 @@ printf 'PASS a failed unshallow fetch blocks with RELEASE_SHALLOW_STORE action=f
 )
 printf 'PASS an unresolved shallow store blocks lane reservation before any lane write\n'
 
-# A competing release can only finalize a published lane through the existing
-# reconcile path, after observing a dead executor. Every uncertain case refuses.
-for scenario in published deployment live unknown unpublished reserved failed deferred lost-cas unfinalized; do
+# GH#42046: a competing release may run one bounded reconcile pass against a
+# dead post-preparation lane (finalizing if converged, or reporting
+# RELEASE_LANE_ADVANCED on exit 8). Live, unknown, reserved, and preparing
+# lanes are never touched.
+for scenario in published deployment reconcile-required live unknown reserved preparing failed deferred lost-cas unfinalized; do
 	(
 		cd "$ROOT/repo/linked-branch"
 		export PATH="$FIXTURE_PATH"
@@ -880,11 +882,12 @@ for scenario in published deployment live unknown unpublished reserved failed de
 		source "$SCRIPT_DIR/full-loop-release-helper.sh" help >/dev/null
 		phase=remote-publication
 		[[ "$scenario" == deployment ]] && phase=exact-tag-deployment
+		[[ "$scenario" == reconcile-required ]] && phase=reconcile-required
 		[[ "$scenario" == reserved ]] && phase=reserved
+		[[ "$scenario" == preparing ]] && phase=preparing
 		lane_state=$(jq -cn --arg phase "$phase" \
 			'{active:true,source_pr:42,phase:$phase,tag:"v1.2.3",terminal_receipt:null}')
 		reads=0
-		inspections=0
 		reconciles=0
 		release_lane_read() {
 			_AIDEVOPS_RELEASE_LANE_JSON="$lane_state"
@@ -898,11 +901,6 @@ for scenario in published deployment live unknown unpublished reserved failed de
 			*) printf '{"state":"dead"}\n' ;;
 			esac
 			return 0
-		}
-		_full_loop_release_inspect_remote() {
-			inspections=$((inspections + 1))
-			[[ "$1" == test/repo && "$2" == v1.2.3 ]] || return 1
-			[[ "$scenario" != unpublished ]]
 		}
 		_full_loop_release_existing_with_lane() {
 			reconciles=$((reconciles + 1))
@@ -921,21 +919,26 @@ for scenario in published deployment live unknown unpublished reserved failed de
 		_full_loop_release_guard_competing_lane test/repo 61 >"$ROOT/competing-output" || rc=$?
 		output=$(<"$ROOT/competing-output")
 		case "$scenario" in
-		published | deployment)
-			[[ "$rc" -eq 0 && "$reads" -eq 2 && "$inspections" -eq 1 && "$reconciles" -eq 1 &&
+		published | deployment | reconcile-required)
+			[[ "$rc" -eq 0 && "$reads" -eq 2 && "$reconciles" -eq 1 &&
 				"$output" == *'RELEASE_LANE_FINALIZED source_pr=42 tag=v1.2.3 receipt=published'* ]]
 			;;
-		live | unknown | reserved)
-			[[ "$rc" -eq 75 && "$inspections" -eq 0 && "$reconciles" -eq 0 && "$output" == *'ACTIVE_RELEASE_LANE source_pr=42'* ]]
+		live | unknown | reserved | preparing)
+			[[ "$rc" -eq 75 && "$reconciles" -eq 0 && "$output" == *'ACTIVE_RELEASE_LANE source_pr=42'* ]]
 			;;
-		unpublished)
-			[[ "$rc" -eq 75 && "$inspections" -eq 1 && "$reconciles" -eq 0 && "$output" == *'ACTIVE_RELEASE_LANE source_pr=42'* ]]
+		deferred)
+			[[ "$rc" -eq 75 && "$reconciles" -eq 1 &&
+				"$output" == *'RELEASE_LANE_ADVANCED source_pr=42 phase=remote-publication tag=v1.2.3'* &&
+				"$output" == *'ACTIVE_RELEASE_LANE source_pr=42'* ]]
 			;;
-		*) [[ "$rc" -eq 75 && "$inspections" -eq 1 && "$reconciles" -eq 1 && "$output" == *'ACTIVE_RELEASE_LANE source_pr=42'* ]] ;;
+		*)
+			[[ "$rc" -eq 75 && "$reconciles" -eq 1 && "$output" == *'ACTIVE_RELEASE_LANE source_pr=42'* &&
+				"$output" != *'RELEASE_LANE_ADVANCED'* && "$output" != *'RELEASE_LANE_FINALIZED'* ]]
+			;;
 		esac
 	) || { printf 'FAIL competing lane scenario %s\n' "$scenario" >&2; exit 1; }
 done
-printf 'PASS competing published dead lanes finalize; uncertain and failed lanes refuse\n'
+printf 'PASS competing dead post-preparation lanes reconcile once; live/preparing/uncertain lanes refuse\n'
 
 # Exercise the CLI twice against the same lane, without advancing its age.
 (

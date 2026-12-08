@@ -395,6 +395,140 @@ _run_terminal_blocker_trigger_revisit() {
 }
 
 #######################################
+# GH#42046: Return 0 when a foreign-host release lane's lease/update timestamp
+# is strictly at least $2 seconds old; fail closed on missing/unparseable dates.
+#######################################
+_pulse_release_lane_foreign_stale() {
+	local state_json="$1"
+	local grace_seconds="$2"
+	python3 -I - "$grace_seconds" "$state_json" <<'PY' >/dev/null 2>&1
+import json
+import sys
+from datetime import datetime, timezone
+
+try:
+    grace = int(sys.argv[1])
+    lane = json.loads(sys.argv[2])
+    stamp = lane.get("lease_at") or lane.get("updated_at")
+    if not isinstance(stamp, str) or not stamp or grace < 0:
+        raise SystemExit(1)
+    renewed = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    age = int((datetime.now(timezone.utc) - renewed).total_seconds())
+except (OSError, ValueError, TypeError, json.JSONDecodeError):
+    raise SystemExit(1)
+raise SystemExit(0 if age >= grace else 1)
+PY
+	return $?
+}
+
+#######################################
+# GH#42046: Invoke canonical release reconciliation without release-creation
+# intent so an already-authorized dead post-preparation lane can advance.
+#######################################
+_pulse_invoke_release_reconcile() {
+	local repo="$1"
+	local source_pr="$2"
+	local reconcile_timeout="${3:-120}"
+	local helper_dir="${_PULSE_DISPATCH_ENGINE_SCRIPT_DIR:-${SCRIPT_DIR:-}}"
+	local helper="${helper_dir}/full-loop-release-helper.sh"
+	[[ -n "$helper_dir" && -x "$helper" ]] || return 1
+	#aidevops:trust-boundary — never pass AIDEVOPS_RELEASE_INTENT_TRUSTED from Pulse;
+	# reconcile only progresses an already-authorized, provenance-verified lane.
+	if declare -F timeout_sec >/dev/null 2>&1; then
+		timeout_sec "$reconcile_timeout" env -u AIDEVOPS_RELEASE_INTENT_TRUSTED \
+			AIDEVOPS_FULL_LOOP_REPO="$repo" "$helper" reconcile "$source_pr" >/dev/null 2>&1
+		return $?
+	fi
+	env -u AIDEVOPS_RELEASE_INTENT_TRUSTED \
+		AIDEVOPS_FULL_LOOP_REPO="$repo" "$helper" reconcile "$source_pr" >/dev/null 2>&1
+	return $?
+}
+
+#######################################
+# GH#42046: Bounded unattended progression for dead-executor post-preparation
+# release lanes. Fail-open so release reconciliation never blocks housekeeping
+# or worker dispatch.
+#######################################
+_pulse_reconcile_dead_release_lane() {
+	local reconcile_timeout="${1:-${AIDEVOPS_PULSE_RELEASE_RECONCILE_TIMEOUT:-120}}"
+	[[ "$reconcile_timeout" =~ ^[1-9][0-9]{0,3}$ ]] || reconcile_timeout=120
+	[[ "${AIDEVOPS_PULSE_RELEASE_RECONCILE_ENABLED:-1}" == "1" ]] || return 0
+	local repo="${AIDEVOPS_RELEASE_LANE_COORDINATED_REPO:-marcusquinn/aidevops}"
+	local interval="${AIDEVOPS_PULSE_RELEASE_RECONCILE_INTERVAL_SECONDS:-180}"
+	[[ "$interval" =~ ^[0-9]+$ ]] || interval=180
+	local foreign_grace="${AIDEVOPS_PULSE_RELEASE_RECONCILE_FOREIGN_GRACE_SECONDS:-600}"
+	[[ "$foreign_grace" =~ ^[0-9]+$ ]] || foreign_grace=600
+	local stamp_file="${HOME}/.aidevops/logs/pulse-release-lane-reconcile.stamp"
+	if [[ "$interval" -gt 0 && -f "$stamp_file" ]]; then
+		local now="" mtime=""
+		now=$(date +%s 2>/dev/null) || now=""
+		mtime=$(date -r "$stamp_file" +%s 2>/dev/null) || mtime=""
+		if [[ "$now" =~ ^[0-9]+$ && "$mtime" =~ ^[0-9]+$ && $((now - mtime)) -lt "$interval" ]]; then
+			return 0
+		fi
+	fi
+	if ! declare -F release_lane_read >/dev/null 2>&1; then
+		local helper_dir="${_PULSE_DISPATCH_ENGINE_SCRIPT_DIR:-${SCRIPT_DIR:-}}"
+		if [[ -n "$helper_dir" && -f "${helper_dir}/release-lane-helper.sh" ]]; then
+			# shellcheck source=./release-lane-helper.sh
+			source "${helper_dir}/release-lane-helper.sh"
+		else
+			return 0
+		fi
+	fi
+	declare -F release_lane_read >/dev/null 2>&1 || return 0
+	declare -F _release_lane_executor_observe >/dev/null 2>&1 || return 0
+	mkdir -p "$(dirname "$stamp_file")" 2>/dev/null || true
+	touch "$stamp_file" 2>/dev/null || true
+	local read_rc=0
+	release_lane_read "$repo" || read_rc=$?
+	if [[ "$read_rc" -eq 2 ]]; then
+		return 0
+	fi
+	if [[ "$read_rc" -eq 76 ]]; then
+		echo "[pulse-wrapper] Release lane reconcile: deferred by GitHub cooldown (repo=${repo})" >>"$LOGFILE"
+		return 0
+	fi
+	[[ "$read_rc" -eq 0 ]] || return 0
+	#aidevops:trust-boundary — only reconcile an already-authorized post-preparation
+	# lane carrying a semver tag; never touch reserved or preparing lanes here.
+	if ! jq -e '.active == true and (.source_pr | type == "number") and .source_pr > 0
+		and .terminal_receipt == null
+		and (.tag | type == "string" and test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
+		and (.phase == "remote-publication" or .phase == "exact-tag-deployment" or .phase == "reconcile-required")' \
+		<<<"${_AIDEVOPS_RELEASE_LANE_JSON:-}" >/dev/null 2>&1; then
+		return 0
+	fi
+	local observation="" exec_state=""
+	observation=$(_release_lane_executor_observe "$_AIDEVOPS_RELEASE_LANE_JSON" 2>/dev/null) || return 0
+	exec_state=$(jq -r '.state // "unknown"' <<<"$observation" 2>/dev/null) || return 0
+	if [[ "$exec_state" == "live" ]]; then
+		return 0
+	fi
+	if [[ "$exec_state" != "dead" ]] &&
+		! _pulse_release_lane_foreign_stale "$_AIDEVOPS_RELEASE_LANE_JSON" "$foreign_grace"; then
+		return 0
+	fi
+	local source_pr="" lane_phase="" lane_tag="" reconcile_rc=0
+	source_pr=$(jq -r '.source_pr' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" 2>/dev/null) || return 0
+	lane_phase=$(jq -r '.phase' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" 2>/dev/null) || return 0
+	lane_tag=$(jq -r '.tag' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" 2>/dev/null) || return 0
+	_pulse_invoke_release_reconcile "$repo" "$source_pr" "$reconcile_timeout" || reconcile_rc=$?
+	case "$reconcile_rc" in
+	0 | 8)
+		echo "[pulse-wrapper] Release lane reconcile: repo=${repo} source_pr=${source_pr} phase=${lane_phase} tag=${lane_tag} rc=${reconcile_rc}" >>"$LOGFILE"
+		;;
+	76)
+		echo "[pulse-wrapper] Release lane reconcile: deferred by GitHub cooldown (repo=${repo} source_pr=${source_pr} tag=${lane_tag})" >>"$LOGFILE"
+		;;
+	*)
+		echo "[pulse-wrapper] Release lane reconcile: non-fatal rc=${reconcile_rc} (repo=${repo} source_pr=${source_pr} phase=${lane_phase} tag=${lane_tag})" >>"$LOGFILE"
+		;;
+	esac
+	return 0
+}
+
+#######################################
 # Run non-dispatch post-dispatch housekeeping stages.
 #
 # These stages are intentionally after early dispatch and do not protect the
@@ -463,6 +597,12 @@ _pulse_run_post_dispatch_housekeeping_stages() {
 		_pulse_run_optional_stage_with_timeout "dedup_cleanup" "$stage_timeout" run_simplification_dedup_cleanup || incomplete=1
 	_pulse_run_resumable_housekeeping_stage "fast_fail_prune_expired" "$state_file" \
 		_pulse_run_optional_stage_with_timeout "fast_fail_prune_expired" "$stage_timeout" fast_fail_prune_expired || incomplete=1
+	if [[ "${AIDEVOPS_PULSE_RELEASE_RECONCILE_ENABLED:-1}" == "1" ]] &&
+		declare -F _pulse_reconcile_dead_release_lane >/dev/null 2>&1; then
+		_pulse_run_resumable_housekeeping_stage "release_lane_reconcile" "$state_file" \
+			_pulse_run_optional_stage_with_timeout "release_lane_reconcile" "$heavy_timeout" \
+			_pulse_reconcile_dead_release_lane "$heavy_timeout" || incomplete=1
+	fi
 	if declare -F _pulse_prime_caches_if_stale >/dev/null 2>&1; then
 		local prime_timeout="${PULSE_CACHE_PRIME_TIMEOUT:-300}"
 		[[ "$prime_timeout" =~ ^[1-9][0-9]{0,3}$ ]] || prime_timeout=300

@@ -125,6 +125,7 @@ setup_test_env() {
 	export PREFLIGHT_GROUP_TIMEOUT=9
 	export STOP_FLAG="${TEST_ROOT}/stop.flag"
 	export _PULSE_RATE_LIMIT_CB_LOADED=1
+	export AIDEVOPS_PULSE_RELEASE_RECONCILE_ENABLED=0
 	if [[ "$ENGINE_SOURCED" -eq 0 ]]; then
 		unset _PULSE_DISPATCH_ENGINE_LOADED
 		# shellcheck disable=SC1091
@@ -144,7 +145,7 @@ teardown_test_env() {
 	LOGFILE=""
 	STAGE_LOG=""
 	unset TEST_STAGE_SLEEP_ONCE AIDEVOPS_PULSE_ASYNC_POST_DISPATCH_HOUSEKEEPING
-	unset _PULSE_RATE_LIMIT_CB_LOADED
+	unset _PULSE_RATE_LIMIT_CB_LOADED AIDEVOPS_PULSE_RELEASE_RECONCILE_ENABLED
 	return 0
 }
 
@@ -914,6 +915,150 @@ EOF
 	return 0
 }
 
+# GH#42046: post-dispatch housekeeping reconciles dead post-preparation release
+# lanes without touching inactive, preparing, live-executor, or fresh foreign
+# lanes, handles exit 0/8/76 cleanly, and enforces cadence + no trusted intent.
+test_housekeeping_reconciles_dead_release_lanes() {
+	setup_test_env
+	local failures=0 failmsg=""
+	if ! (
+		export AIDEVOPS_PULSE_RELEASE_RECONCILE_ENABLED=1
+		export AIDEVOPS_PULSE_RELEASE_RECONCILE_INTERVAL_SECONDS=0
+		export AIDEVOPS_PULSE_RELEASE_RECONCILE_FOREIGN_GRACE_SECONDS=600
+		export AIDEVOPS_RELEASE_LANE_COORDINATED_REPO="test/repo"
+		export AIDEVOPS_RELEASE_INTENT_TRUSTED="should-be-stripped"
+		reconcile_log="${TEST_ROOT}/release-reconcile.log"
+		: >"$reconcile_log"
+		lane_rc=0
+		lane_json=""
+		stub_exec_state="dead"
+		invoke_rc=0
+		release_lane_read() {
+			[[ "$1" == "test/repo" ]] || return 1
+			_AIDEVOPS_RELEASE_LANE_JSON="$lane_json"
+			return "$lane_rc"
+		}
+		_release_lane_executor_observe() {
+			printf '{"state":"%s"}\n' "$stub_exec_state"
+			return 0
+		}
+		_pulse_invoke_release_reconcile() {
+			printf '%s:%s:%s\n' "$1" "$2" "$3" >>"$reconcile_log"
+			return "$invoke_rc"
+		}
+		now_iso=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+		old_iso="2020-01-01T00:00:00Z"
+
+		# No-op cases: inactive, preparing, reserved, live executor, fresh foreign executor, missing ref, cooldown.
+		for noop_case in inactive preparing reserved live fresh-foreign absent cooldown; do
+			lane_rc=0
+			stub_exec_state="dead"
+			case "$noop_case" in
+			inactive) lane_json='{"active":false,"source_pr":42,"phase":"terminal","tag":"v1.2.3","terminal_receipt":"published"}' ;;
+			preparing) lane_json='{"active":true,"source_pr":42,"phase":"preparing","tag":"v1.2.3","terminal_receipt":null}' ;;
+			reserved) lane_json='{"active":true,"source_pr":42,"phase":"reserved","tag":null,"terminal_receipt":null}' ;;
+			live)
+				stub_exec_state="live"
+				lane_json='{"active":true,"source_pr":42,"phase":"remote-publication","tag":"v1.2.3","terminal_receipt":null}'
+				;;
+			fresh-foreign)
+				stub_exec_state="unknown"
+				lane_json=$(jq -cn --arg ts "$now_iso" \
+					'{active:true,source_pr:42,phase:"remote-publication",tag:"v1.2.3",terminal_receipt:null,updated_at:$ts}')
+				;;
+			absent) lane_rc=2 ;;
+			cooldown) lane_rc=76 ;;
+			esac
+			_pulse_reconcile_dead_release_lane 45 || exit 1
+		done
+		[[ ! -s "$reconcile_log" ]] || { printf 'noop ran reconcile: %s\n' "$(cat "$reconcile_log")" >&2; exit 1; }
+		grep -q 'Release lane reconcile: deferred by GitHub cooldown (repo=test/repo)' "$LOGFILE" || { printf 'missing read cooldown log\n' >&2; exit 1; }
+
+		# Eligible dead lanes (remote-publication rc=8, exact-tag-deployment rc=0,
+		# reconcile-required rc=76) plus stale foreign lane invoke reconcile cleanly.
+		for active_case in remote-8 deploy-0 reconcile-76 stale-foreign-8; do
+			lane_rc=0
+			stub_exec_state="dead"
+			case "$active_case" in
+			remote-8)
+				invoke_rc=8
+				lane_json='{"active":true,"source_pr":42,"phase":"remote-publication","tag":"v1.2.3","terminal_receipt":null}'
+				;;
+			deploy-0)
+				invoke_rc=0
+				lane_json='{"active":true,"source_pr":43,"phase":"exact-tag-deployment","tag":"v1.2.4","terminal_receipt":null}'
+				;;
+			reconcile-76)
+				invoke_rc=76
+				lane_json='{"active":true,"source_pr":44,"phase":"reconcile-required","tag":"v1.2.5","terminal_receipt":null}'
+				;;
+			stale-foreign-8)
+				stub_exec_state="unknown"
+				invoke_rc=8
+				lane_json=$(jq -cn --arg ts "$old_iso" \
+					'{active:true,source_pr:45,phase:"remote-publication",tag:"v1.2.6",terminal_receipt:null,updated_at:$ts}')
+				;;
+			esac
+			_pulse_reconcile_dead_release_lane 45 || { printf 'active case %s returned nonzero\n' "$active_case" >&2; exit 1; }
+		done
+		[[ "$(tr '\n' ';' <"$reconcile_log")" == 'test/repo:42:45;test/repo:43:45;test/repo:44:45;test/repo:45:45;' ]] || { printf 'active log mismatch: %s\n' "$(tr '\n' ';' <"$reconcile_log")" >&2; exit 1; }
+		grep -q 'Release lane reconcile: repo=test/repo source_pr=42 phase=remote-publication tag=v1.2.3 rc=8' "$LOGFILE" || { printf 'missing rc=8 log\n' >&2; exit 1; }
+		grep -q 'Release lane reconcile: repo=test/repo source_pr=43 phase=exact-tag-deployment tag=v1.2.4 rc=0' "$LOGFILE" || { printf 'missing rc=0 log\n' >&2; exit 1; }
+		grep -q 'Release lane reconcile: deferred by GitHub cooldown (repo=test/repo source_pr=44 tag=v1.2.5)' "$LOGFILE" || { printf 'missing reconcile cooldown log\n' >&2; exit 1; }
+
+		# Sentinel cadence skips immediate repeat when interval > 0.
+		AIDEVOPS_PULSE_RELEASE_RECONCILE_INTERVAL_SECONDS=300 _pulse_reconcile_dead_release_lane 45 || exit 1
+		[[ "$(wc -l <"$reconcile_log" | tr -d ' ')" -eq 4 ]] || { printf 'cadence did not skip\n' >&2; exit 1; }
+	); then
+		failures=1
+		failmsg="dead release-lane reconciliation assertions failed"
+	fi
+	print_result "post-dispatch housekeeping reconciles dead post-preparation release lanes safely" "$failures" "$failmsg"
+	teardown_test_env
+	return 0
+}
+
+test_housekeeping_release_reconcile_invocation_and_stage() {
+	setup_test_env
+	local failures=0 failmsg=""
+	if ! (
+		export AIDEVOPS_PULSE_RELEASE_RECONCILE_ENABLED=1
+		export AIDEVOPS_RELEASE_INTENT_TRUSTED="should-be-stripped"
+		# Real invocation strips AIDEVOPS_RELEASE_INTENT_TRUSTED.
+		unset -f _pulse_invoke_release_reconcile
+		unset _PULSE_DISPATCH_ENGINE_HOUSEKEEPING_LOADED
+		# shellcheck disable=SC1091
+		source "${REPO_ROOT}/.agents/scripts/pulse-dispatch-engine-housekeeping.sh"
+		fake_dir="${TEST_ROOT}/fake-release-bin"
+		mkdir -p "$fake_dir"
+		env_log="${TEST_ROOT}/reconcile-env.log"
+		cat >"${fake_dir}/full-loop-release-helper.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'args=%s repo=%s trusted=%s\n' "$*" "${AIDEVOPS_FULL_LOOP_REPO:-}" "${AIDEVOPS_RELEASE_INTENT_TRUSTED:-UNSET}" >>"${RECONCILE_ENV_LOG:?}"
+exit 8
+EOF
+		chmod +x "${fake_dir}/full-loop-release-helper.sh"
+		real_rc=0
+		_PULSE_DISPATCH_ENGINE_SCRIPT_DIR="$fake_dir" RECONCILE_ENV_LOG="$env_log" \
+			_pulse_invoke_release_reconcile "test/repo" 42 30 || real_rc=$?
+		[[ "$real_rc" -eq 8 ]] || { printf 'real invoke rc=%s expected 8\n' "$real_rc" >&2; exit 1; }
+		grep -qx 'args=reconcile 42 repo=test/repo trusted=UNSET' "$env_log" || { printf 'env log mismatch: %s\n' "$(cat "$env_log" 2>/dev/null || true)" >&2; exit 1; }
+
+		# Wired into _pulse_run_post_dispatch_housekeeping_stages as a resumable stage.
+		: >"$STAGE_LOG"
+		_pulse_reconcile_dead_release_lane() { _record_stage "release_lane_reconcile:$1"; return 0; }
+		_pulse_run_post_dispatch_housekeeping_stages 7 45 7
+		grep -q '^optional:release_lane_reconcile:45$' "$STAGE_LOG" || { printf 'missing optional stage log\n' >&2; exit 1; }
+		grep -q '^release_lane_reconcile:45$' "$STAGE_LOG" || { printf 'missing stage execution log\n' >&2; exit 1; }
+	); then
+		failures=1
+		failmsg="release-lane invocation or stage wiring failed"
+	fi
+	print_result "post-dispatch housekeeping strips trusted intent and wires release_lane_reconcile stage" "$failures" "$failmsg"
+	teardown_test_env
+	return 0
+}
+
 main() {
 	test_sync_housekeeping_runs_all_stages
 	test_async_housekeeping_returns_before_slow_stage
@@ -932,6 +1077,8 @@ main() {
 	test_housekeeping_weighted_timeouts
 	test_service_owned_lane_timeout_resumes
 	test_trigger_revisit_budget_below_stage_timeout
+	test_housekeeping_reconciles_dead_release_lanes
+	test_housekeeping_release_reconcile_invocation_and_stage
 	test_async_housekeeping_logs_termination
 
 	printf '\n============================================\n'

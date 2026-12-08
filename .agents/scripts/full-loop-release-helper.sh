@@ -724,33 +724,43 @@ _full_loop_release_existing_with_lane() {
 }
 
 #aidevops:trust-boundary
-# A competing start may complete an already-published lane, but only the
-# persisted source authorization and CAS-protected reconcile may finalize it.
+# GH#42046: a competing start may advance or finalize a dead post-preparation
+# lane, but only through the persisted source authorization, signed tag
+# provenance, and CAS-protected reconcile path. Never touch live/unknown
+# executors or reserved/preparing lanes.
 _full_loop_release_finalize_published_competing_lane() {
 	local repo="$1"
 	local state_json="$2"
 	local lane_pr=""
 	local lane_tag=""
 	local observation=""
+	local reconcile_rc=0
 	jq -e '.active == true and (.source_pr | type == "number") and .source_pr > 0
-		and (.tag | type == "string" and length > 0)
+		and (.tag | type == "string" and test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
 		and .terminal_receipt == null
-		and (.phase == "remote-publication" or .phase == "exact-tag-deployment")' \
+		and (.phase == "remote-publication" or .phase == "exact-tag-deployment" or .phase == "reconcile-required")' \
 		<<<"$state_json" >/dev/null || return 1
 	observation=$(_release_lane_executor_observe "$state_json") || return 1
 	[[ "$(jq -r '.state // "unknown"' <<<"$observation")" == "dead" ]] || return 1
 	lane_pr=$(jq -r '.source_pr' <<<"$state_json") || return 1
 	lane_tag=$(jq -r '.tag' <<<"$state_json") || return 1
-	_full_loop_release_inspect_remote "$repo" "$lane_tag" || return 1
 	# Reconcile revalidates the lane's persisted authorization and tag provenance.
-	_full_loop_release_existing_with_lane reconcile "$lane_pr" || return 1
+	_full_loop_release_existing_with_lane reconcile "$lane_pr" || reconcile_rc=$?
 	release_lane_read "$repo" || return 1
-	jq -e --argjson pr "$lane_pr" --arg tag "$lane_tag" '.active == false and .source_pr == $pr and .tag == $tag
+	if jq -e --argjson pr "$lane_pr" --arg tag "$lane_tag" '.active == false and .source_pr == $pr and .tag == $tag
 		and (.terminal_receipt == "published" or .terminal_receipt == "superseded")' \
-		<<<"$_AIDEVOPS_RELEASE_LANE_JSON" >/dev/null || return 1
-	printf 'RELEASE_LANE_FINALIZED source_pr=%s tag=%s receipt=%s\n' \
-		"$lane_pr" "$lane_tag" "$(jq -r '.terminal_receipt' <<<"$_AIDEVOPS_RELEASE_LANE_JSON")"
-	return 0
+		<<<"$_AIDEVOPS_RELEASE_LANE_JSON" >/dev/null; then
+		printf 'RELEASE_LANE_FINALIZED source_pr=%s tag=%s receipt=%s\n' \
+			"$lane_pr" "$lane_tag" "$(jq -r '.terminal_receipt' <<<"$_AIDEVOPS_RELEASE_LANE_JSON")"
+		return 0
+	fi
+	if [[ "$reconcile_rc" -eq 8 ]]; then
+		printf 'RELEASE_LANE_ADVANCED source_pr=%s phase=%s tag=%s\n' \
+			"$lane_pr" \
+			"$(jq -r '.phase // "unknown"' <<<"$_AIDEVOPS_RELEASE_LANE_JSON")" \
+			"$(jq -r '.tag // "pending"' <<<"$_AIDEVOPS_RELEASE_LANE_JSON")"
+	fi
+	return 1
 }
 
 _full_loop_release_guard_competing_lane() {
