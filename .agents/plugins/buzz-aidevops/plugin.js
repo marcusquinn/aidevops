@@ -13,7 +13,7 @@
 export const inject = ["react", "settingsCards", "host", "agents"];
 
 // Bump only when plugin files change; Buzz revisions are content hashes.
-const PLUGIN_VERSION = "1.8.0";
+const PLUGIN_VERSION = "1.9.0";
 const TYPE_ID = "aidevops";
 /** An empty project folder means the aidevops repository registered on this
  * computer: the launcher resolves it from `repos.json`. Agents for a project
@@ -61,6 +61,8 @@ const MILESTONE_POLL_MS = 30_000;
 const MILESTONE_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const MILESTONE_URL_RE = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(issues|pull)\/[1-9][0-9]*$/;
 const MILESTONE_LABEL_RE = /^[a-z0-9:_-]{1,40}$/;
+const MILESTONE_ROUTINE_RE = /^r(?:[A-Za-z0-9][A-Za-z0-9_-]*|-[A-Za-z0-9][A-Za-z0-9_-]*)$/;
+const MILESTONE_PATH_RE = /^[~A-Za-z0-9_./-]{1,300}$/;
 const STDERR_LIMIT = 4_000;
 const WRITTEN_LIMIT = 64_000;
 const REPLY_LIMIT = 16_000;
@@ -823,8 +825,52 @@ function parseMilestoneLine(line) {
   }
 }
 
-/** Formats a validated factual Pulse milestone record for Buzz thread delivery (GH#42091). */
+const ROUTINE_MILESTONE_LABELS = {
+  routine_started: "started",
+  routine_completed: "completed",
+  routine_failed: "failed",
+};
+
+function validReceiptPath(raw) {
+  if (typeof raw !== "string" || !raw) return "";
+  if (raw.split("/").includes("..") || !MILESTONE_PATH_RE.test(raw)) return "";
+  return raw;
+}
+
+function isValidRoutineMilestone(record) {
+  if (!record || typeof record !== "object" || record.kind !== "routine") return false;
+  if (typeof record.id !== "string" || !record.id) return false;
+  if (typeof record.repo !== "string" || !MILESTONE_REPO_RE.test(record.repo)) return false;
+  return (
+    typeof record.routine_id === "string" &&
+    MILESTONE_ROUTINE_RE.test(record.routine_id) &&
+    Boolean(ROUTINE_MILESTONE_LABELS[record.event])
+  );
+}
+
+/** Formats a validated factual routine milestone record for Buzz thread delivery (GH#42186). */
+function formatRoutineMilestone(record) {
+  if (!isValidRoutineMilestone(record)) return null;
+  const label = ROUTINE_MILESTONE_LABELS[record.event];
+  if (record.event === "routine_started") {
+    return {
+      text: `Routine ${record.routine_id} (${record.repo}): ${label}`,
+      notifyOwner: Boolean(record.notify_owner),
+    };
+  }
+  const exitCode = Number.isInteger(record.exit_code) ? record.exit_code : 1;
+  const duration = Number.isInteger(record.duration_sec) && record.duration_sec >= 0 ? record.duration_sec : 0;
+  const receipt = validReceiptPath(record.receipt_path);
+  const receiptSuffix = receipt ? ` — receipt: ${receipt}` : "";
+  return {
+    text: `Routine ${record.routine_id} (${record.repo}): ${label} (exit ${exitCode}, ${duration}s)${receiptSuffix}`,
+    notifyOwner: record.event === "routine_failed" || Boolean(record.notify_owner),
+  };
+}
+
+/** Formats a validated factual Pulse milestone record for Buzz thread delivery (GH#42091, GH#42186). */
 function formatMilestone(record) {
+  if (record?.kind === "routine") return formatRoutineMilestone(record);
   const template = isValidMilestoneRecord(record) ? MILESTONE_TEMPLATES[record.event] : null;
   if (!template) return null;
   const issueUrl =
@@ -854,10 +900,13 @@ function decodeText(raw) {
 function handoffInstructions(agentKey, conversationKey) {
   if (!agentKey || !conversationKey) return "";
   return (
-    "Only when the owner explicitly asks to hand work off to a background Pulse worker, " +
-    "create a worker-ready issue with the normal aidevops wrappers and bind this thread with " +
-    `\`aidevops buzz handoff bind --repo <owner/repo> --issue <N> --agent-key ${agentKey} --conversation-key ${conversationKey}\` ` +
-    "so Pulse milestone updates post back here. Never auto-convert normal Buzz requests into background issues."
+    "Only when the owner explicitly asks to hand work off in the background: " +
+    "(1) for code/PR work, create a worker-ready issue with the normal aidevops wrappers and bind this thread with " +
+    `\`aidevops buzz handoff bind --repo <owner/repo> --issue <N> --agent-key ${agentKey} --conversation-key ${conversationKey}\`; ` +
+    "(2) for an already-registered operational routine, launch it with " +
+    `\`aidevops buzz handoff run-routine --repo <owner/repo> --routine <routine-id> --agent-key ${agentKey} --conversation-key ${conversationKey}\` ` +
+    "so factual start/completion milestones and the receipt path post back here. " +
+    "Never auto-convert normal Buzz requests into background issues or routines."
   );
 }
 

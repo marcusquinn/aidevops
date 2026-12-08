@@ -129,15 +129,18 @@ How a turn runs:
   turn and never wake it. Its sends carry a `chat:` origin and never wake local
   sessions.
 - **Explicit background handoff to Pulse**: only when you explicitly ask an
-  agent to delegate work to a background Pulse worker, it creates a worker-ready
+  agent to delegate work in the background, it either (a) creates a worker-ready
   issue via the normal aidevops wrappers and binds the thread with
-  `aidevops buzz handoff bind` (stored with mode `0600` under
-  `~/.aidevops/.agent-workspace/state/buzz-issue-watches/`, 7-day expiry). The
-  relay writes strictly factual milestone updates (state, sanitized labels, and
-  GitHub URLs — never comment bodies) to the private outbox, which the plugin
-  polls via its existing file reader and posts back to the originating thread
-  (notifying the owner on merge, close, or blocker). Normal Buzz requests stay
-  interactive and are never auto-converted into background issues.
+  `aidevops buzz handoff bind`, or (b) starts an already-registered, enabled
+  routine for that repository via `aidevops buzz handoff run-routine` (enforcing
+  the routine's existing registry entry, approval gates, credentials, and
+  single-run lock without adding free-form commands). Bindings are stored with
+  mode `0600` under `~/.aidevops/.agent-workspace/state/buzz-issue-watches/`
+  (7-day expiry). Outbox callbacks carry strictly factual state, exit status,
+  duration, sanitized labels, GitHub URLs, or validated receipt paths — never
+  comment bodies or report contents — and notify the owner on merge, close,
+  blocker, or routine failure. Normal Buzz requests stay interactive and are
+  never auto-converted into background issues or routines.
 - **Stop** cancels the running turn.
 - A turn may run for up to 30 minutes. The plugin then cancels it and replies
   that it was cancelled. If OpenCode has not ended the turn a minute later (for

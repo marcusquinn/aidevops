@@ -287,6 +287,21 @@ host. Treat a run as missed only if a pass after the slot did not mark it due;
 check `rg "Stage start: evaluate_routines|routine <id> is due" ~/.aidevops/logs/pulse.log`.
 Platform-unit routines (launchd/systemd) are not affected.
 
+### Explicit manual trigger (GH#42186)
+
+To start an already-registered, enabled Pulse routine immediately outside its
+schedule (for example on explicit owner request from Buzz via
+`aidevops buzz handoff run-routine`), use `pulse-routine-run-now.sh --repo <owner/repo> --routine <rNNN>`.
+It validates the repository in `repos.json`, parses the canonical `## Routines`
+section via `_routine_registry_section` and `_routine_parse_line`, refuses
+disabled, unregistered, persistent, supervisor, platform-owned, or
+interactive-approval-gated routines, enforces the existing per-routine runner
+lock (`already running since ...`), and launches `_routine_execute` with an
+empty schedule so scheduled calendar slots remain untouched. When bound to a
+Buzz thread, `_routine_finalize_terminal` emits only factual status, exit code,
+duration, and the private log/receipt path (`~/.aidevops/logs/routines/<id>.log`)
+— never report contents.
+
 Only routines explicitly documented as persistent or externally scheduled use a
 dedicated platform unit. Generated routine descriptions name that unit when one
 exists; do not derive a service label from the routine title or ID.

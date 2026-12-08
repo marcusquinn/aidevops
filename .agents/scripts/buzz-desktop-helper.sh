@@ -963,7 +963,7 @@ show_help() {
 Usage: aidevops buzz <status|apply|rollback|reconcile> [--quiet]
        aidevops buzz acp --member NAME [--project ABSOLUTE_PATH]
        aidevops buzz doctor [--fix] [--json]
-       aidevops buzz handoff <bind|list|unbind|prune|record-milestone> [options]
+       aidevops buzz handoff <bind|bind-routine|run-routine|list|unbind|prune|record-milestone|record-routine-milestone> [options]
        aidevops buzz worktrees [status|maintain [--migrate]|release WORKTREE_PATH]
        aidevops buzz media-store --source FILE --dest REL_PATH [--root DIR] [--project DIR] [--event-id ID]
 
