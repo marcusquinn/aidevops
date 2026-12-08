@@ -68,11 +68,40 @@ _mrh_tag_ref_part() {
 	return 0
 }
 
+# Checks whether refs/heads/${ref} exists via matching-refs (HTTP 200 [] with
+# ETag when absent, avoiding uncacheable paid HTTP 404s on repos/*/contents/*).
+# Return: 0 exists, 3 absent, 1 error.
+_mrh_ref_exists() {
+	local repo="$1"
+	local ref="$2"
+	local out="" err_file="" rc=0
+	err_file=$(mktemp) || return 1
+	out=$(_mrh_api "repos/${repo}/git/matching-refs/heads/${ref}" 2>"$err_file") || rc=$?
+	if [[ "$rc" -ne 0 ]]; then
+		if grep -q -e "404" -e "Not Found" -e "409" -e "Git Repository is empty" "$err_file"; then
+			rm -f "$err_file"
+			return 3
+		fi
+		rm -f "$err_file"
+		return 1
+	fi
+	rm -f "$err_file"
+	if ! printf '%s' "$out" | jq -e 'type == "array"' >/dev/null 2>&1; then
+		return 1
+	fi
+	if printf '%s' "$out" | jq -e --arg target "refs/heads/${ref}" 'any(.[]; .ref == $target)' >/dev/null 2>&1; then
+		return 0
+	fi
+	return 3
+}
+
 # Prints the JSON record. Return: 0 found, 3 absent, 1 error (caller fails open).
 _mrh_read() {
 	local repo="$1"
 	local ref="$2"
 	local out="" err_file="" rc=0 content=""
+	_mrh_ref_exists "$repo" "$ref" || rc=$?
+	[[ "$rc" -eq 0 ]] || return "$rc"
 	err_file=$(mktemp) || return 1
 	out=$(_mrh_api "repos/${repo}/contents/${_MRH_FILE}?ref=refs/heads/${ref}" --jq '.content // empty' 2>"$err_file") || rc=$?
 	if [[ "$rc" -ne 0 ]]; then
