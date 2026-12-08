@@ -184,6 +184,47 @@ else
 	_fail "--match all returned unexpected results: $json"
 fi
 
+# GH#42160: launcher-style XDG_DATA_HOME still searches shared ~/.local/share/opencode DB and archive.
+SHARED_DB_DIR="${SANDBOX}/home/.local/share/opencode"
+mkdir -p "$SHARED_DB_DIR"
+_make_db "${SHARED_DB_DIR}/opencode.db"
+_add_message_tables "${SHARED_DB_DIR}/opencode.db"
+sqlite3 "${SHARED_DB_DIR}/opencode.db" <<'SQL'
+INSERT INTO session VALUES ('ses_shared', '/repo/shared', 'Shared session', 'proj', '', 100, 200);
+INSERT INTO message VALUES ('msg_sh', 'ses_shared', 1700400000000, 1700400000000, '{"role":"assistant"}');
+INSERT INTO part VALUES ('prt_sh', 'msg_sh', 'ses_shared', 1700400000000, 1700400000000, '{"type":"text","text":"shared-narwhal-needle"}');
+SQL
+
+_make_db "${SHARED_DB_DIR}/opencode-archive.db"
+_add_message_tables "${SHARED_DB_DIR}/opencode-archive.db"
+sqlite3 "${SHARED_DB_DIR}/opencode-archive.db" <<'SQL'
+INSERT INTO session VALUES ('ses_shared_arch', '/repo/shared', 'Shared archived session', 'proj', '', 50, 60);
+INSERT INTO message VALUES ('msg_sha', 'ses_shared_arch', 1700050000000, 1700050000000, '{"role":"user"}');
+INSERT INTO part VALUES ('prt_sha', 'msg_sha', 'ses_shared_arch', 1700050000000, 1700050000000, '{"type":"text","text":"shared-archive-narwhal"}');
+SQL
+
+LAUNCHER_XDG="${SANDBOX}/home/.aidevops/.agent-workspace/work/opencode-interactive/project-demo"
+json=$(HOME="${SANDBOX}/home" XDG_DATA_HOME="$LAUNCHER_XDG" "$HELPER" sessions --text "shared-narwhal-needle" --role any --json 2>&1)
+if python3 -c 'import json,sys; d=json.load(sys.stdin); r=d["results"]; srcs=[s["source"] for s in d.get("databases",[])]; assert "shared" in srcs, srcs; assert [x["id"] for x in r] == ["ses_shared"], r; assert r[0]["source"] == "shared"' <<<"$json"; then
+	_pass "--text searches shared ~/.local/share/opencode DB under launcher XDG_DATA_HOME (GH#42160)"
+else
+	_fail "--text missed shared DB under launcher XDG_DATA_HOME: $json"
+fi
+
+json=$(HOME="${SANDBOX}/home" XDG_DATA_HOME="$LAUNCHER_XDG" "$HELPER" sessions --text "shared-archive-narwhal" --include-archive --role any --json 2>&1)
+if python3 -c 'import json,sys; d=json.load(sys.stdin); r=d["results"]; srcs=[s["source"] for s in d.get("databases",[])]; assert "shared-archive" in srcs, srcs; assert [x["id"] for x in r] == ["ses_shared_arch"], r; assert r[0]["source"] == "shared-archive"' <<<"$json"; then
+	_pass "--text --include-archive searches shared opencode-archive.db under launcher XDG_DATA_HOME (GH#42160)"
+else
+	_fail "--text --include-archive missed shared archive DB: $json"
+fi
+
+json=$(HOME="${SANDBOX}/home" XDG_DATA_HOME="${SANDBOX}/home/.local/share" "$HELPER" sessions --text "shared-narwhal-needle" --role any --json 2>&1)
+if python3 -c 'import json,sys; d=json.load(sys.stdin); srcs=[s["source"] for s in d.get("databases",[])]; assert "active" in srcs and "shared" not in srcs, srcs; assert [x["id"] for x in d["results"]] == ["ses_shared"]' <<<"$json"; then
+	_pass "--text deduplicates shared DB when it is already the active DB (GH#42160)"
+else
+	_fail "--text duplicated shared DB when active: $json"
+fi
+
 # Live WAL database with an open writer: the search must not change it.
 WAL_DB="${SANDBOX}/wal/opencode.db"
 mkdir -p "${WAL_DB%/*}"

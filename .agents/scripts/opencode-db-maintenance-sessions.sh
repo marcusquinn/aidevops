@@ -189,34 +189,54 @@ _sessions_print_table() {
 }
 
 #######################################
-# GH#40642: print LABEL=PATH for every database the text search reads:
+# GH#40642, GH#42160: print LABEL=PATH for every database the text search reads:
 # the selected DB ("active"), per-project interactive DBs ("project:<dir>"),
+# the shared default DB ("shared", when launcher XDG_DATA_HOME points elsewhere),
 # and with archives requested, each one's archive segments.
 # Args: $1=include_archive (true|false)
 #######################################
+_sessions_text_emit_archive_specs() {
+	local label="$1"
+	local archive_db="$2"
+	local segment=""
+	while IFS= read -r segment; do
+		[[ -n "$segment" ]] && printf '%s-archive=%s\n' "$label" "$segment"
+	done < <(opencode_archive_segments "$archive_db")
+	return 0
+}
+
 _sessions_text_db_specs() {
 	local include_archive="$1"
-	local db="" label="" segment="" archive_db=""
+	local db="" label="" archive_db=""
+	local shared_db="${HOME:+${HOME}/.local/share/opencode/opencode.db}"
+	local shared_archive_db="${HOME:+${HOME}/.local/share/opencode/opencode-archive.db}"
+	local shared_emitted=false
 	while IFS= read -r -d '' db; do
 		if [[ "$db" -ef "$OPENCODE_DB" ]]; then
 			label="active"
 			archive_db="$OPENCODE_ARCHIVE_DB"
+			if [[ -n "$shared_db" && "$db" -ef "$shared_db" ]]; then
+				shared_emitted=true
+			fi
 		else
 			label="${db%/opencode/opencode.db}"
 			label="project:${label##*/}"
 			archive_db="${db%/*}/opencode-archive.db"
 		fi
 		printf '%s=%s\n' "$label" "$db"
-		[[ "$include_archive" == true ]] || continue
-		while IFS= read -r segment; do
-			[[ -n "$segment" ]] && printf '%s-archive=%s\n' "$label" "$segment"
-		done < <(opencode_archive_segments "$archive_db")
+		[[ "$include_archive" == true ]] && _sessions_text_emit_archive_specs "$label" "$archive_db"
 	done < <(opencode_db_inventory "$OPENCODE_DB")
-	# The shared archive is searched even when the active DB is missing.
+	# GH#42160: include the shared ~/.local/share/opencode DB when launcher XDG_DATA_HOME points elsewhere.
+	if [[ "$shared_emitted" == false && -n "$shared_db" && -f "$shared_db" && ! -L "$shared_db" ]]; then
+		printf 'shared=%s\n' "$shared_db"
+		shared_emitted=true
+		[[ "$include_archive" == true ]] && _sessions_text_emit_archive_specs "shared" "$shared_archive_db"
+	elif [[ "$include_archive" == true && "$shared_emitted" == false && -n "$shared_archive_db" && "$shared_archive_db" != "$OPENCODE_ARCHIVE_DB" && ! "$shared_archive_db" -ef "$OPENCODE_ARCHIVE_DB" ]]; then
+		_sessions_text_emit_archive_specs "shared" "$shared_archive_db"
+	fi
+	# The active archive is searched even when the active DB is missing.
 	if [[ "$include_archive" == true && ! -f "$OPENCODE_DB" ]]; then
-		while IFS= read -r segment; do
-			[[ -n "$segment" ]] && printf 'active-archive=%s\n' "$segment"
-		done < <(opencode_archive_segments "$OPENCODE_ARCHIVE_DB")
+		_sessions_text_emit_archive_specs "active" "$OPENCODE_ARCHIVE_DB"
 	fi
 	return 0
 }
