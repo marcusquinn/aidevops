@@ -1068,6 +1068,22 @@ _pmrc_rerun_infrastructure_check() {
 	return 0
 }
 
+# GH#42131: prove from run data that a cancelled run was superseded by a later
+# run of the same workflow on the same head SHA (concurrency cancellation).
+# Args: $1=repo_slug $2=head_sha $3=run_json (the cancelled run)
+# Returns: 0=a later same-workflow same-head run exists, 1=otherwise/unknown
+_pmrc_cancelled_run_superseded() {
+	local repo_slug="$1" head_sha="$2" run_json="$3"
+	local workflow_id="" created_at="" newer=""
+	workflow_id=$(jq -er '.workflow_id | select(. != null)' <<<"$run_json" 2>/dev/null) || return 1
+	created_at=$(jq -er '.created_at | select(. != null)' <<<"$run_json" 2>/dev/null) || return 1
+	[[ "$workflow_id" =~ ^[0-9]+$ && "$head_sha" =~ ^[A-Za-z0-9_-]+$ ]] || return 1
+	newer=$(_pmrc_gh_read gh api "repos/${repo_slug}/actions/workflows/${workflow_id}/runs?head_sha=${head_sha}&per_page=100" \
+		--jq "[.workflow_runs[] | select(.created_at > \"${created_at}\")] | length" 2>/dev/null) || return 1
+	[[ "$newer" =~ ^[1-9][0-9]*$ ]]
+	return $?
+}
+
 # Recover cancelled Actions runs without turning infrastructure evidence into
 # code-repair feedback. One reservation per PR/head/run survives restarts and
 # deduplicates multiple cancelled jobs in the same workflow (GH#33780).
@@ -1096,6 +1112,12 @@ _pmrc_rerun_cancelled_check() {
 			and (.conclusion == $cancelled or .conclusion == $failure))
 		| .run_attempt | select(type == $number and . >= 1)' <<<"$run_json") || return 1
 	[[ "$attempt" =~ ^[1-9][0-9]*$ ]] || return 1
+	# GH#42131: a rerun replays the original event payload (for example a draft
+	# pull_request run), so never rerun a run a later same-head run superseded.
+	if _pmrc_cancelled_run_superseded "$repo_slug" "$head_sha" "$run_json"; then
+		aidevops_log_line "[pulse-merge] cancelled run=${run_id} for PR #${pr_number} head ${head_sha} was superseded by a newer same-workflow run; rerun suppressed (GH#42131)"
+		return 1
+	fi
 	mkdir -p "$state_dir" || return 1
 	reservation="${state_dir}/${repo_slug//\//-}-${pr_number}-${head_sha}-${run_id}"
 	if mkdir "$reservation" 2>/dev/null; then
