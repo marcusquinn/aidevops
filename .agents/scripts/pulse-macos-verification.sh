@@ -168,21 +168,34 @@ _pulse_macos_sha256_prefix() {
 	return 0
 }
 
+_pulse_macos_auth_fingerprint() {
+	local gh_bin="" config_dir="" hosts_file="" hosts_digest=""
+	gh_bin=$(command -v gh 2>/dev/null || true)
+	config_dir="${GH_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/gh}"
+	hosts_file="${config_dir}/hosts.yml"
+	# Fail closed (skip caching) when hosts.yml is a symlink or unreadable so
+	# link-target rotations cannot leave a stale cached login.
+	if [[ -L "$hosts_file" || (-e "$hosts_file" && (! -f "$hosts_file" || ! -r "$hosts_file")) ]]; then
+		return 1
+	fi
+	if [[ -f "$hosts_file" ]]; then
+		hosts_digest=$(_pulse_macos_sha256_prefix <"$hosts_file" 2>/dev/null) || return 1
+		[[ -n "$hosts_digest" ]] || return 1
+	fi
+	printf 'v2\ntoken=%s\ngithub_token=%s\nent_token=%s\ngithub_ent_token=%s\nhost=%s\nconfig_dir=%s\ngh=%s\nhosts=%s\n' \
+		"${GH_TOKEN:-}" "${GITHUB_TOKEN:-}" "${GH_ENTERPRISE_TOKEN:-}" "${GITHUB_ENTERPRISE_TOKEN:-}" \
+		"${GH_HOST:-}" "$config_dir" "$gh_bin" "$hosts_digest" | _pulse_macos_sha256_prefix
+	return 0
+}
+
 _pulse_macos_resolve_login() {
 	local state="$1"
 	local ttl="${AIDEVOPS_PULSE_MACOS_LOGIN_TTL_SECONDS:-300}"
 	[[ "$ttl" =~ ^[0-9]+$ ]] || ttl=300
-	local gh_bin="" hosts_file="" hosts_digest="" fp="" cache_file=""
+	local fp="" cache_file=""
 	local now=0 mtime=0 cached="" login="" tmp_file=""
 	if [[ "$ttl" -gt 0 && -n "$state" && "$(type -t gh 2>/dev/null || true)" != "function" ]] && declare -F _file_mtime_epoch >/dev/null 2>&1; then
-		gh_bin=$(command -v gh 2>/dev/null || true)
-		hosts_file="${GH_CONFIG_DIR:-${HOME}/.config/gh}/hosts.yml"
-		if [[ -r "$hosts_file" && ! -L "$hosts_file" ]]; then
-			hosts_digest=$(_pulse_macos_sha256_prefix <"$hosts_file" 2>/dev/null || true)
-		fi
-		fp=$(printf 'v1\ntoken=%s\ngithub_token=%s\nhost=%s\nconfig_dir=%s\ngh=%s\nhosts=%s\n' \
-			"${GH_TOKEN:-}" "${GITHUB_TOKEN:-}" "${GH_HOST:-}" "${GH_CONFIG_DIR:-}" \
-			"$gh_bin" "$hosts_digest" | _pulse_macos_sha256_prefix)
+		fp=$(_pulse_macos_auth_fingerprint) || fp=""
 		if [[ -n "$fp" ]]; then
 			cache_file="${state}/login-${fp}"
 			if [[ -f "$cache_file" && ! -L "$cache_file" ]]; then

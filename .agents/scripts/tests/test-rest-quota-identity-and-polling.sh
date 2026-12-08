@@ -168,6 +168,38 @@ assert_eq "dcr failure falls back to whoami" "$(whoami)" "$out7"
 out8=$(GH_TOKEN="tok-fail" DCR_GH_FAIL=0 DCR_GH_LOGIN="runner-recovered" run_dcr_resolve)
 assert_eq "dcr does not cache whoami fallback" "runner-recovered" "$out8"
 
+# Enterprise token rotation invalidates cache immediately.
+calls_before_ent=$(dcr_calls)
+out9=$(GH_TOKEN="tok-beta" GH_ENTERPRISE_TOKEN="ent-1" DCR_GH_LOGIN="runner-ent-1" run_dcr_resolve)
+out10=$(GH_TOKEN="tok-beta" GH_ENTERPRISE_TOKEN="ent-2" DCR_GH_LOGIN="runner-ent-2" run_dcr_resolve)
+assert_eq "dcr enterprise token 1 resolved" "runner-ent-1" "$out9"
+assert_eq "dcr enterprise token rotation invalidates cache" "runner-ent-2" "$out10"
+assert_eq "dcr enterprise token rotation made 2 fresh calls" "$((calls_before_ent + 2))" "$(dcr_calls)"
+
+# XDG_CONFIG_HOME precedence is included when GH_CONFIG_DIR is unset.
+XDG_A="${TEST_ROOT}/xdg-a"
+XDG_B="${TEST_ROOT}/xdg-b"
+mkdir -p "${XDG_A}/gh" "${XDG_B}/gh"
+printf 'github.com:\n  user: xdg-a\n' >"${XDG_A}/gh/hosts.yml"
+printf 'github.com:\n  user: xdg-b\n' >"${XDG_B}/gh/hosts.yml"
+calls_before_xdg=$(dcr_calls)
+out11=$(unset GH_CONFIG_DIR; XDG_CONFIG_HOME="$XDG_A" GH_TOKEN="tok-xdg" DCR_GH_LOGIN="runner-xdg-a" run_dcr_resolve)
+out12=$(unset GH_CONFIG_DIR; XDG_CONFIG_HOME="$XDG_B" GH_TOKEN="tok-xdg" DCR_GH_LOGIN="runner-xdg-b" run_dcr_resolve)
+assert_eq "dcr XDG_CONFIG_HOME A resolved" "runner-xdg-a" "$out11"
+assert_eq "dcr XDG_CONFIG_HOME switch invalidates cache" "runner-xdg-b" "$out12"
+assert_eq "dcr XDG_CONFIG_HOME switch made 2 fresh calls" "$((calls_before_xdg + 2))" "$(dcr_calls)"
+
+# Symlinked hosts.yml disables caching cleanly (fail closed).
+SYM_CFG="${TEST_ROOT}/gh-sym"
+mkdir -p "$SYM_CFG"
+ln -s "${XDG_A}/gh/hosts.yml" "${SYM_CFG}/hosts.yml"
+calls_before_sym=$(dcr_calls)
+out13=$(GH_CONFIG_DIR="$SYM_CFG" GH_TOKEN="tok-sym" DCR_GH_LOGIN="runner-sym-1" run_dcr_resolve)
+out14=$(GH_CONFIG_DIR="$SYM_CFG" GH_TOKEN="tok-sym" DCR_GH_LOGIN="runner-sym-2" run_dcr_resolve)
+assert_eq "dcr symlinked hosts.yml first call" "runner-sym-1" "$out13"
+assert_eq "dcr symlinked hosts.yml bypasses cache on second call" "runner-sym-2" "$out14"
+assert_eq "dcr symlinked hosts.yml made 2 fresh calls" "$((calls_before_sym + 2))" "$(dcr_calls)"
+
 # =============================================================================
 # 2. pulse-macos-verification.sh: label filter, empty-scan TTL, login cache, mid-loop reserve
 # =============================================================================
