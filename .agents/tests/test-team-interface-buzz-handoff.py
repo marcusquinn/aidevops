@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -164,6 +165,117 @@ class BuzzHandoffTests(unittest.TestCase):
         rc, out, _ = self._run("prune", "--now", str(1000 + 8 * 86400))
         self.assertEqual(rc, 0)
         self.assertEqual(json.loads(out)["watches_removed"], 1)
+
+    def _setup_routine_env(self) -> tuple[dict[str, str], Path]:
+        root = Path(self.tmp.name).resolve()
+        home = root / "home"
+        repo = root / "ops-repo"
+        scripts_dir = home / ".aidevops" / "agents" / "custom" / "scripts"
+        scripts_dir.mkdir(parents=True)
+        repo.mkdir(parents=True)
+
+        ok_script = scripts_dir / "r-weekly-ads.sh"
+        ok_script.write_text("#!/usr/bin/env bash\necho 'PRIVATE REPORT BODY SECRET'\nexit 0\n", encoding="utf-8")
+        ok_script.chmod(0o700)
+
+        (repo / "TODO.md").write_text(
+            "## Routines\n\n"
+            "- [x] r-weekly-ads Weekly Ads report repeat:weekly run:custom/scripts/r-weekly-ads.sh\n"
+            "- [ ] r-disabled Disabled routine repeat:daily run:custom/scripts/r-weekly-ads.sh\n"
+            "- [x] r-interactive Interactive gated routine repeat:daily run:custom/scripts/r-weekly-ads.sh #needs-approval\n"
+            "- [x] r-persist Persistent routine repeat:persistent run:custom/scripts/r-weekly-ads.sh\n",
+            encoding="utf-8",
+        )
+        repos_json = home / ".config" / "aidevops" / "repos.json"
+        repos_json.parent.mkdir(parents=True)
+        repos_json.write_text(
+            json.dumps({"initialized_repos": [{"slug": "owner/ops", "path": str(repo), "pulse": True, "maintenance": True}]}),
+            encoding="utf-8",
+        )
+        state_file = home / ".aidevops" / ".agent-workspace" / "state" / "routine-state.json"
+        state_file.parent.mkdir(parents=True)
+        env = {
+            **os.environ,
+            "HOME": str(home),
+            "REPOS_JSON": str(repos_json),
+            "ROUTINE_STATE_FILE": str(state_file),
+            "LOGFILE": str(home / ".aidevops" / "logs" / "pulse.log"),
+            "AIDEVOPS_BUZZ_HANDOFF_STATE_DIR": str(self.state_dir),
+        }
+        return env, state_file
+
+    def _run_with_env(self, env: dict[str, str], *args: str) -> tuple[int, str, str]:
+        proc = subprocess.run(  # nosec B603 -- fixed python interpreter and test helper
+            [sys.executable, str(HELPER), *args],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return proc.returncode, proc.stdout, proc.stderr
+
+    def test_run_registered_routine_binds_posts_factual_receipt_and_enforces_guards(self) -> None:
+        env, state_file = self._setup_routine_env()
+        now = int(time.time())
+        base_args = [
+            "run-routine",
+            "--repo",
+            "owner/ops",
+            "--agent-key",
+            "agent:ops",
+            "--conversation-key",
+            "thread:ops1",
+            "--now",
+            str(now),
+        ]
+
+        # Disabled, unregistered, persistent, and approval-gated routines are refused.
+        for routine_id, expected in [
+            ("r-disabled", "disabled"),
+            ("r-unknown", "not registered"),
+            ("r-interactive", "interactive approval"),
+            ("r-persist", "persistent"),
+        ]:
+            rc, out, _ = self._run_with_env(env, *base_args, "--routine", routine_id)
+            self.assertEqual(rc, 2, out)
+            payload = json.loads(out)
+            self.assertFalse(payload["ok"])
+            self.assertIn(expected, payload["error"])
+
+        # Active lock refuses duplicate launch with "already running since ...".
+        lock_dir = Path(f"{state_file}.r-weekly-ads.runner")
+        lock_dir.mkdir(parents=True)
+        (lock_dir / f"pid-{os.getpid()}").write_text(f"{os.getpid()}\n", encoding="utf-8")
+        rc_busy, out_busy, _ = self._run_with_env(env, *base_args, "--routine", "r-weekly-ads")
+        self.assertEqual(rc_busy, 3, out_busy)
+        self.assertIn("already running since", json.loads(out_busy)["error"])
+        (lock_dir / f"pid-{os.getpid()}").unlink()
+        lock_dir.rmdir()
+
+        # Valid registered routine runs once, binds thread, and emits start + completion with receipt path only.
+        rc_ok, out_ok, err_ok = self._run_with_env(env, *base_args, "--routine", "r-weekly-ads", "--run-id", "run-ads-1")
+        self.assertEqual(rc_ok, 0, err_ok + out_ok)
+        self.assertTrue(json.loads(out_ok)["ok"])
+
+        outbox_file = self.state_dir / "outbox.jsonl"
+        deadline = 5.0
+        records: list[dict[str, object]] = []
+        end = time.monotonic() + deadline
+        while time.monotonic() < end:
+            if outbox_file.is_file():
+                records = [json.loads(line) for line in outbox_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+                if any(r.get("event") == "routine_completed" for r in records):
+                    break
+            time.sleep(0.1)
+
+        events = [r.get("event") for r in records]
+        self.assertIn("routine_started", events)
+        self.assertIn("routine_completed", events)
+        completed = next(r for r in records if r.get("event") == "routine_completed")
+        self.assertEqual(completed["exit_code"], 0)
+        self.assertFalse(completed["notify_owner"])
+        self.assertTrue(str(completed["receipt_path"]).endswith("/.aidevops/logs/routines/r-weekly-ads.log"))
+        self.assertNotIn("PRIVATE REPORT BODY SECRET", outbox_file.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

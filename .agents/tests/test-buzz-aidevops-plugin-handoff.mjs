@@ -121,6 +121,7 @@ test("Buzz plugin polls private milestone outbox, delivers factual updates once,
     });
     await donePromise;
     assert.match(capturedInstructions, /aidevops buzz handoff bind/);
+    assert.match(capturedInstructions, /aidevops buzz handoff run-routine/);
     assert.match(capturedInstructions, /Never auto-convert normal Buzz requests/);
     assert.equal(replies.length, 1);
 
@@ -172,6 +173,54 @@ test("Buzz plugin polls private milestone outbox, delivers factual updates once,
         notify_owner: true,
         expires_at: future,
       }),
+      JSON.stringify({
+        id: "r1",
+        kind: "routine",
+        repo: "owner/repo",
+        routine_id: "r-weekly-ads",
+        run_id: "run-1",
+        agent_key: "agent:build",
+        conversation_key: "thread:42",
+        event: "routine_started",
+        status: "running",
+        exit_code: 0,
+        duration_sec: 0,
+        receipt_path: "",
+        notify_owner: false,
+        expires_at: future,
+      }),
+      JSON.stringify({
+        id: "r2",
+        kind: "routine",
+        repo: "owner/repo",
+        routine_id: "r-weekly-ads",
+        run_id: "run-1",
+        agent_key: "agent:build",
+        conversation_key: "thread:42",
+        event: "routine_completed",
+        status: "success",
+        exit_code: 0,
+        duration_sec: 12,
+        receipt_path: "~/.aidevops/logs/routines/r-weekly-ads.log",
+        notify_owner: false,
+        expires_at: future,
+      }),
+      JSON.stringify({
+        id: "r3",
+        kind: "routine",
+        repo: "owner/repo",
+        routine_id: "r-weekly-ads",
+        run_id: "run-2",
+        agent_key: "agent:build",
+        conversation_key: "thread:42",
+        event: "routine_failed",
+        status: "failure",
+        exit_code: 1,
+        duration_sec: 4,
+        receipt_path: "../escape/secret.log",
+        notify_owner: true,
+        expires_at: future,
+      }),
     ].join("\n");
 
     // Trigger poll twice; each valid milestone for thread:42 delivers exactly once.
@@ -180,11 +229,20 @@ test("Buzz plugin polls private milestone outbox, delivers factual updates once,
     pollFn();
     await new Promise((resolve) => setTimeout(resolve, 20));
 
-    assert.equal(replies.length, 3);
+    assert.equal(replies.length, 6);
     assert.match(replies[1].text, /Pulse update for owner\/repo#42: worker started/);
     assert.equal(replies[1].options?.notifyOwner, false);
     assert.match(replies[2].text, /Pulse update for owner\/repo#42: merged — https:\/\/github\.com\/owner\/repo\/pull\/88/);
     assert.equal(replies[2].options?.notifyOwner, true);
+    assert.equal(replies[3].text, "Routine r-weekly-ads (owner/repo): started");
+    assert.equal(replies[3].options?.notifyOwner, false);
+    assert.equal(
+      replies[4].text,
+      "Routine r-weekly-ads (owner/repo): completed (exit 0, 12s) — receipt: ~/.aidevops/logs/routines/r-weekly-ads.log",
+    );
+    assert.equal(replies[4].options?.notifyOwner, false);
+    assert.equal(replies[5].text, "Routine r-weekly-ads (owner/repo): failed (exit 1, 4s)");
+    assert.equal(replies[5].options?.notifyOwner, true);
 
     assert.equal(typeof effectCleanup, "function");
     effectCleanup();

@@ -438,6 +438,33 @@ _routine_record_lifecycle() {
 	return 0
 }
 
+_routine_notify_buzz_handoff() {
+	local routine_id="$1" status="$2" duration="$3"
+	local watches_dir="${AIDEVOPS_BUZZ_HANDOFF_STATE_DIR:-${HOME}/.aidevops/.agent-workspace/state/buzz-issue-watches}"
+	[[ -f "${watches_dir}/watches.json" ]] || return 0
+	local helper="${BASH_SOURCE[0]%/*}/team-interface-buzz-handoff.py"
+	[[ -f "$helper" ]] || return 0
+	local event="routine_failed" exit_code=1
+	if [[ "$status" == "$_ROUTINE_STATUS_SUCCESS" ]]; then
+		event="routine_completed"
+		exit_code=0
+	fi
+	local receipt_path="${HOME}/.aidevops/logs/routines/${routine_id}.log"
+	local -a args=(
+		record-routine-milestone
+		--routine "$routine_id"
+		--event "$event"
+		--status "$status"
+		--exit-code "$exit_code"
+		--duration "$duration"
+		--receipt-path "$receipt_path"
+	)
+	[[ -z "${AIDEVOPS_ROUTINE_HANDOFF_RUN_ID:-}" ]] || args+=(--run-id "$AIDEVOPS_ROUTINE_HANDOFF_RUN_ID")
+	[[ -z "${AIDEVOPS_ROUTINE_HANDOFF_REPO:-}" ]] || args+=(--repo "$AIDEVOPS_ROUTINE_HANDOFF_REPO")
+	python3 "$helper" "${args[@]}" >/dev/null 2>&1 || true
+	return 0
+}
+
 _routine_finalize_terminal() {
 	local routine_id="$1"
 	local status="$2"
@@ -458,6 +485,7 @@ _routine_finalize_terminal() {
 	if [[ "$status" == "$_ROUTINE_STATUS_SUCCESS" && "$outcome" == "noop" ]]; then
 		_routine_noop_alert_check "$routine_id" "$noop_threshold" "$alert_repo"
 	fi
+	_routine_notify_buzz_handoff "$routine_id" "$status" "$duration"
 	return 0
 }
 

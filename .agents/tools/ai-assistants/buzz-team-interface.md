@@ -156,11 +156,15 @@ working directory, or synchronize issue and pull-request state. For each request
    workflow. Buzz's repository projection remains read-only.
 7. Publish the exact issue, PR/MR, review, CI, or release identifier returned by
    the origin provider; never invent a URL or claim synchronization.
-8. Only when the owner explicitly requests background delegation to a Pulse
-   worker, create a worker-ready issue and bind the Buzz thread with
-   `aidevops buzz handoff bind` so `worker-bus-relay-watches.sh` delivers
-   factual milestone callbacks (state, sanitized labels, canonical URLs only)
-   back to that thread. Never auto-convert normal interactive requests.
+8. Only when the owner explicitly requests background delegation, either create
+   a worker-ready issue and bind the Buzz thread with
+   `aidevops buzz handoff bind` (so `worker-bus-relay-watches.sh` delivers
+   factual milestone callbacks: state, sanitized labels, canonical URLs only), or
+   launch an already-registered, enabled routine via
+   `aidevops buzz handoff run-routine` (reusing that routine's existing
+   credentials, approval gates, and runner lock, and posting only exit status,
+   duration, and validated receipt path back to the thread — never report
+   contents). Never auto-convert normal interactive requests.
 
 The full interactive runtime keeps each OpenCode process pinned to one validated
 project root (`AIDEVOPS_REMOTE_PROJECT_ROOT`). A Buzz community repository

@@ -277,28 +277,15 @@ anchors.
 
 ## Scheduler ownership
 
-Enabled `repeat:` routines in registered repositories are normally evaluated by
-the shared supervisor Pulse. Their schedule definition and enabled state live in
-the repository `TODO.md`; they do not receive a dedicated launchd or systemd unit.
-Check the Pulse service plus the routine state file when diagnosing a missed run.
-Pulse-owned routines start at the first `evaluate_routines` pass after their
-scheduled slot, so they may be late by up to one full pulse cycle on a busy
-host. Treat a run as missed only if a pass after the slot did not mark it due;
-check `rg "Stage start: evaluate_routines|routine <id> is due" ~/.aidevops/logs/pulse.log`.
-Platform-unit routines (launchd/systemd) are not affected.
+Enabled `repeat:` routines in registered repositories are evaluated by the shared supervisor Pulse; their schedule and enabled state live in `TODO.md` without dedicated launchd/systemd units. Check the Pulse service and routine state file when diagnosing a missed run. Pulse-owned routines start on the first `evaluate_routines` pass after their scheduled slot (up to one pulse cycle late on a busy host); treat a run as missed only if a later pass did not mark it due (`rg "Stage start: evaluate_routines|routine <id> is due" ~/.aidevops/logs/pulse.log`). Platform-unit routines (launchd/systemd) are unaffected.
 
-Only routines explicitly documented as persistent or externally scheduled use a
-dedicated platform unit. Generated routine descriptions name that unit when one
-exists; do not derive a service label from the routine title or ID.
+### Explicit manual trigger (GH#42186)
 
-For core routines with dedicated units, Pulse is a fallback scheduler: it skips
-the canonical core ID/target pair when its launchd job is loaded, its systemd user
-timer is enabled or active, or an uncommented aidevops crontab entry runs that
-target. A plist or unit file alone is not ownership evidence. Removing/disabling
-the platform scheduler restores Pulse evaluation; Pulse-only routines (including
-r916–r918) and custom targets are unaffected. This applies equally to r906,
-r908, r914, r919 and r922; their platform execution failures still need diagnosis in
-their own service logs rather than duplicate Pulse retries.
+Start an already-registered, enabled Pulse routine immediately outside its schedule via `pulse-routine-run-now.sh --repo <owner/repo> --routine <rNNN>` (or from Buzz on explicit owner request via `aidevops buzz handoff run-routine`). It validates `repos.json` and the canonical `## Routines` section (`_routine_registry_section` + `_routine_parse_line`), refuses disabled, unregistered, persistent, supervisor, platform-owned, or interactive-approval routines, enforces the per-routine runner lock (`already running since ...`), and launches `_routine_execute` with an empty schedule so calendar slots remain untouched. Bound Buzz threads receive only factual status, exit code, duration, and receipt path (`~/.aidevops/logs/routines/<id>.log`) — never report contents.
+
+Only routines explicitly documented as persistent or externally scheduled use a dedicated platform unit; generated descriptions name that unit when one exists (never derive a service label from the title or ID).
+
+For core routines with dedicated units, Pulse is a fallback scheduler and skips the canonical core ID/target pair when its launchd job is loaded, systemd user timer is enabled/active, or uncommented aidevops crontab entry runs that target (a plist or unit file alone is not ownership evidence). Removing or disabling the platform scheduler restores Pulse evaluation; Pulse-only routines (r916–r918) and custom targets are unaffected. This applies equally to r906, r908, r914, r919 and r922; diagnose their platform failures in their service logs rather than duplicate Pulse retries.
 
 r922 Storage hygiene is the scheduled form of `aidevops cleanup all --apply`
 (`scripts/storage-cleanup-helper.sh`); run `aidevops cleanup` for current store

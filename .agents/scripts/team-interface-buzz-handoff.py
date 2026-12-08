@@ -18,6 +18,11 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from buzz_handoff_routines import (  # noqa: E402
+    bind_routine_watch,
+    emit_routine_milestone,
+    run_registered_routine,
+)
 from buzz_handoff_store import (  # noqa: E402
     DEFAULT_TTL_DAYS,
     clean_labels,
@@ -83,6 +88,12 @@ def cmd_list(args: argparse.Namespace) -> int:
         print(json.dumps(watches, sort_keys=True))
         return 0
     for row in watches:
+        if row.get("kind") == "routine":
+            print(
+                f"{row.get('id', '?')} {row.get('repo')}:{row.get('routine_id')} "
+                f"run={row.get('run_id', '?')} agent={row.get('agent_key')} conv={row.get('conversation_key')}"
+            )
+            continue
         print(
             f"{row.get('id', '?')} {row.get('repo')}#{row.get('issue')} "
             f"agent={row.get('agent_key')} conv={row.get('conversation_key')}"
@@ -225,6 +236,99 @@ def cmd_evaluate_issue(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_bind_routine(args: argparse.Namespace) -> int:
+    record = bind_routine_watch(
+        {
+            "repo": args.repo,
+            "routine_id": args.routine,
+            "run_id": args.run_id,
+            "agent_key": args.agent_key,
+            "conversation_key": args.conversation_key,
+            "channel": args.channel,
+            "root": args.root,
+            "ttl_days": args.ttl_days,
+            "now": int(args.now if args.now is not None else time.time()),
+        }
+    )
+    print(json.dumps(record, sort_keys=True))
+    return 0
+
+
+def cmd_record_routine_milestone(args: argparse.Namespace) -> int:
+    emitted = emit_routine_milestone(
+        {
+            "repo": args.repo,
+            "routine_id": args.routine,
+            "run_id": args.run_id,
+            "event": args.event,
+            "status": args.status,
+            "exit_code": args.exit_code,
+            "duration_sec": args.duration,
+            "receipt_path": args.receipt_path,
+            "now": int(args.now if args.now is not None else time.time()),
+        }
+    )
+    print(json.dumps({"emitted": emitted}, sort_keys=True))
+    return 0
+
+
+def cmd_run_routine(args: argparse.Namespace) -> int:
+    rc, payload = run_registered_routine(
+        {
+            "repo": args.repo,
+            "routine_id": args.routine,
+            "run_id": args.run_id,
+            "agent_key": args.agent_key,
+            "conversation_key": args.conversation_key,
+            "channel": args.channel,
+            "root": args.root,
+            "ttl_days": args.ttl_days,
+            "now": int(args.now if args.now is not None else time.time()),
+        }
+    )
+    print(json.dumps(payload, sort_keys=True))
+    return rc
+
+
+def _add_routine_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    p_br = sub.add_parser("bind-routine", help="Bind a Buzz thread to a registered routine run.")
+    p_br.add_argument("--repo", required=True)
+    p_br.add_argument("--routine", required=True)
+    p_br.add_argument("--run-id", required=True)
+    p_br.add_argument("--agent-key", required=True)
+    p_br.add_argument("--conversation-key", required=True)
+    p_br.add_argument("--channel", default="")
+    p_br.add_argument("--root", default="")
+    p_br.add_argument("--ttl-days", type=int, default=DEFAULT_TTL_DAYS)
+    p_br.add_argument("--now", type=int, default=None)
+
+    p_rm = sub.add_parser(
+        "record-routine-milestone", help="Append a factual routine milestone to the Buzz outbox."
+    )
+    p_rm.add_argument("--repo", default="")
+    p_rm.add_argument("--routine", required=True)
+    p_rm.add_argument("--run-id", default="")
+    p_rm.add_argument("--event", required=True)
+    p_rm.add_argument("--status", required=True)
+    p_rm.add_argument("--exit-code", type=int, default=0)
+    p_rm.add_argument("--duration", type=int, default=0)
+    p_rm.add_argument("--receipt-path", default="")
+    p_rm.add_argument("--now", type=int, default=None)
+
+    p_run = sub.add_parser(
+        "run-routine", help="Explicitly start a registered routine in the background and bind its thread."
+    )
+    p_run.add_argument("--repo", required=True)
+    p_run.add_argument("--routine", required=True)
+    p_run.add_argument("--run-id", default="")
+    p_run.add_argument("--agent-key", required=True)
+    p_run.add_argument("--conversation-key", required=True)
+    p_run.add_argument("--channel", default="")
+    p_run.add_argument("--root", default="")
+    p_run.add_argument("--ttl-days", type=int, default=DEFAULT_TTL_DAYS)
+    p_run.add_argument("--now", type=int, default=None)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="aidevops buzz handoff",
@@ -269,15 +373,19 @@ def _build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--issue", required=True, type=int)
     p_eval.add_argument("--issue-file", required=True)
     p_eval.add_argument("--now", type=int, default=None)
+    _add_routine_parsers(sub)
     return parser
 
 
 COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
     "bind": cmd_bind,
+    "bind-routine": cmd_bind_routine,
     "list": cmd_list,
     "unbind": cmd_unbind,
     "prune": cmd_prune,
     "record-milestone": cmd_record_milestone,
+    "record-routine-milestone": cmd_record_routine_milestone,
+    "run-routine": cmd_run_routine,
     "evaluate-issue": cmd_evaluate_issue,
 }
 
