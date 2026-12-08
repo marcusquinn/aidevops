@@ -1109,7 +1109,17 @@ assert_blocked_reason "init with two destinations is unresolvable" "$REPO" "git 
 assert_blocked_reason "init with a repository redirect is unresolvable" "$REPO" "git --git-dir='${INIT_ROOT}/redir.git' init -q" "unresolvable Git repository target for 'git init'"
 assert_blocked_reason "init with a work-tree redirect is unresolvable" "$REPO" "git --work-tree '${INIT_ROOT}/wt' init -q '${INIT_ROOT}/wt-repo'" "unresolvable Git repository target for 'git init'"
 assert_blocked_reason "init with an unresolved shell destination is unresolvable" "$INIT_ROOT" "git init \"\$DEST\"" "unresolved shell syntax"
-assert_blocked_reason "init with a missing -C directory is unresolvable" "$REPO" "git -C '${INIT_ROOT}/does-not-exist' init -q" "unresolvable Git repository target"
+# GH#42167: bundled short flags (-qb/-qbx/-bq) and -C to a new outside directory are safe;
+# unknown bundled letters, missing -b values, regular-file -C, and canonical-subdir -C stay blocked.
+assert_allowed "init with bundled -qb and branch name outside canonical is allowed (GH#42167)" "$REPO" "git init -qb main '${INIT_ROOT}/bundled-qb'"
+assert_allowed "init with attached -qbx branch name outside canonical is allowed (GH#42167)" "$REPO" "git init -qbmain '${INIT_ROOT}/bundled-qbx'"
+assert_allowed "init with attached -bq branch name outside canonical is allowed (GH#42167)" "$REPO" "git init -bq '${INIT_ROOT}/bundled-bq'"
+assert_blocked_reason "init with unknown bundled short option -qx stays unresolvable (GH#42167)" "$REPO" "git init -qx '${INIT_ROOT}/bundled-qx'" "unsupported option '-qx'"
+assert_blocked_reason "init with bundled -qb missing branch value stays unresolvable (GH#42167)" "$REPO" "git init -qb" "option '-b' has no value"
+assert_allowed "init with a not-yet-created -C directory outside canonical is allowed (GH#42167)" "$REPO" "git -C '${INIT_ROOT}/does-not-exist' init -qb main"
+assert_blocked_reason "init with a not-yet-created -C directory inside canonical stays blocked (GH#42167)" "$INIT_ROOT" "git -C '${REPO}/does-not-exist' init -qb main" "canonical worktree mutation via 'git init'"
+printf 'not a dir\n' >"${INIT_ROOT}/regular-file"
+assert_blocked_reason "init with a regular-file -C target stays unresolvable (GH#42167)" "$REPO" "git -C '${INIT_ROOT}/regular-file' init -q" "the '-C' path is not a directory"
 assert_blocked_reason "a dangling -C option is unresolvable" "$REPO" "git -C" "unresolvable Git repository target: option '-C' has no value"
 assert_blocked_reason "missing -C directory is unresolvable for any mutation" "$INIT_ROOT" "git -C '${INIT_ROOT}/does-not-exist' commit -m x" "unresolvable Git repository target: the '-C' path"
 assert_blocked_reason "-C into canonical from outside is blocked and names the target" "$INIT_ROOT" "git -C '$REPO' commit -m x" "canonical worktree mutation via 'git commit' in ${REPO_REAL}"

@@ -429,6 +429,17 @@ test("admits tools without an inherited runtime identity (GH#36430)", async () =
       "--command", "git -C ~/repo commit -m x"], home).status, "not-applicable");
     assert.deepEqual(runHelper(["--cwd", realpathSync(root), "--runtime-pid", "", "--session-id", "x",
       "--command", "git -C ~/missing commit -m x"], home), { status: "unavailable", reason: "git-target-unavailable" });
+    // GH#42167: `git -C <empty/new dir> init` outside linked worktrees is not-applicable,
+    // while `git -C <linked>/sub init` still requires linked-worktree owner admission.
+    const emptyInitDir = join(root, "empty-init-dir");
+    mkdirSync(emptyInitDir, { recursive: true });
+    assert.equal(runHelper(["--cwd", realpathSync(root), "--runtime-pid", "", "--session-id", "x",
+      "--command", `git -C "${realpathSync(emptyInitDir)}" init -qb main`], home).status, "not-applicable");
+    assert.equal(runHelper(["--cwd", realpathSync(root), "--runtime-pid", "", "--session-id", "x",
+      "--command", "git -C ~/new-init-dir init -qb main"], home).status, "not-applicable");
+    assert.deepEqual(runHelper(["--cwd", realpathSync(root), "--runtime-pid", "", "--session-id", "x",
+      "--command", `git -C "${join(realpathSync(linked), "nested-init")}" init -qb main`], home),
+      { status: "unavailable", reason: "runtime-owner-unresolved" });
     assert.equal(runHelper(["--cwd", realpathSync(root), "--runtime-pid", "", "--session-id", "x",
       "--command", `git -C "${realpathSync(linked)}" status`]).status, "not-applicable");
     // Quoted tildes, exec argv and `--git-dir=~/x` reach Git literally; admission must not expand them.

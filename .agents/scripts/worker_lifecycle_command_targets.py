@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 
+from canonical_git_init import resolve_init_target
 from canonical_git_invocation import split_invocation
 from canonical_git_policy import _git_repo_identity
 from command_policy_parser import _shell_invocations
@@ -98,24 +99,37 @@ def command_invocations(command, argv_json):
     return invocations
 
 
+def _git_invocation_target(cwd, argv, shell_expands_tilde, git_directory):
+    """Resolve one declared `git` invocation to its target path, or None if skipped."""
+    if not argv or Path(argv[0]).name != "git":
+        return None
+    prefix, effective, verb, rest = split_invocation(argv[1:], str(cwd))
+    if not prefix or not verb or is_read_only_invocation(prefix, verb, rest):
+        return None
+    # The runtime shell expands unquoted `git -C ~/repo`; resolve the same target.
+    if shell_expands_tilde:
+        prefix = expand_repository_options(prefix)
+    common, directory, top = _git_repo_identity(real_git(), effective, prefix)
+    if not all((common, directory, top)) or not Path(top).is_absolute():
+        #aidevops:trust-boundary: `git -C <dir> init` before `<dir>` is a repo
+        # still contributes its resolved destination to `targets` so `admit_targets`
+        # enforces linked-worktree owner admission (GH#42167).
+        init_target = resolve_init_target(effective, prefix, rest) if verb == "init" else None
+        if init_target is not None:
+            return init_target
+        raise ValueError("git-target-unavailable")
+    target = Path(top)
+    if (Path(common).resolve() != Path(directory).resolve()
+            and git_directory(target) != Path(directory).resolve()):
+        raise ValueError("inconsistent-git-target")
+    return target
+
+
 def command_targets(cwd, command, argv_json, git_directory):
     """Resolve literal command declarations, never infer process cwd ownership."""
     targets = {cwd}
     for argv, shell_expands_tilde in command_invocations(command, argv_json):
-        if not argv or Path(argv[0]).name != "git":
-            continue
-        prefix, effective, verb, rest = split_invocation(argv[1:], str(cwd))
-        if not prefix or not verb or is_read_only_invocation(prefix, verb, rest):
-            continue
-        # The runtime shell expands unquoted `git -C ~/repo`; resolve the same target.
-        if shell_expands_tilde:
-            prefix = expand_repository_options(prefix)
-        common, directory, top = _git_repo_identity(real_git(), effective, prefix)
-        if not all((common, directory, top)) or not Path(top).is_absolute():
-            raise ValueError("git-target-unavailable")
-        target = Path(top)
-        if (Path(common).resolve() != Path(directory).resolve()
-                and git_directory(target) != Path(directory).resolve()):
-            raise ValueError("inconsistent-git-target")
-        targets.add(target)
+        target = _git_invocation_target(cwd, argv, shell_expands_tilde, git_directory)
+        if target is not None:
+            targets.add(target)
     return targets
