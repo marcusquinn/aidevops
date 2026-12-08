@@ -16,7 +16,8 @@ retirement. `absence.reconcile_absence`:
 2. Defers to a recorded retirement plan instead of abandoning a private relocation.
 3. Pins the accessible canonical parent and checks the source with `lstat`.
    A missing parent, permission error, dangling link or replacement is not accepted
-   as confirmed source absence.
+   as confirmed source absence, with two exceptions for a missing parent: an
+   unbound reservation without a creation receipt, and a retired parent (below).
 4. Refreshes registered owners. Live, unknown or observation-only owners prevent
    finalization. An empty reservation is eligible only without a creation receipt.
 5. In one admission writer transaction, rechecks the exact owner IDs, versions and
@@ -28,6 +29,26 @@ otherwise `creation-unconfirmed`. The latter does **not** claim that no director
 ever existed. Both record `preservation=unverified` and `cleanup_authorized=false`.
 No files, archives, Git administration, generations, bindings or run history are
 deleted. No schema migration or new database is required.
+
+### Retired parent (GH#42174)
+
+Restore-proof slots under `<archive-root>/.producer-transactions/` and test
+fixtures nested inside removed worktrees lose their whole parent tree, so they
+were held as `source-absence-unconfirmed/parent-missing` forever. The cleanup
+pass reconciles such an admission with outcome `parent-retired` (and
+`reason=parent-missing`) only when all of these hold:
+
+- the path and its parent are absent, and the nearest existing ancestor is a
+  real directory equal to `<archive-root>/.producer-transactions` or the
+  worktree base (`AIDEVOPS_WORKTREE_BASE_DIR` or its framework default);
+- the path is not a registered canonical repository and not a direct child of
+  the worktree base;
+- every registered run is admitted and ended after a refresh, and a creation
+  receipt names one of them (steps 4-5 above).
+
+The rule releases the reservation only, inside the same writer transaction, and
+records `preservation=unverified`. Older readers see one more `outcome` value of
+an existing event type. Explicit `release-vacant-path` keeps the original rules.
 
 New admissions serialize against the writer transaction. A racing owner or changed
 directory produces a retry, not a terminal outcome. Journal and admission release

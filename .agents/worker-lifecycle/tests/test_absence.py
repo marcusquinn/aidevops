@@ -2,6 +2,7 @@
 
 import errno
 import os
+import shutil
 import subprocess  # nosec B404 # exception fixtures only, no process launch
 import unittest
 from unittest.mock import patch
@@ -134,6 +135,63 @@ class AbsenceContract(unittest.TestCase):
         self.assertEqual(report["results"][0]["reason"], "parent-missing")
         self.assertFalse(self.reserved())
         self.assertEqual(self.cleanup()["examined"], 0)
+
+    def retired_parent(self, anchor, live=False):
+        """A generation whose whole parent tree below ``anchor`` was removed."""
+        self.target = anchor / "removed tree" / "slot" / "worktree"
+        self.target.parent.mkdir(parents=True)
+        if live:
+            self.git("worktree", "add", "--detach", str(self.target), "HEAD")
+            owner = admit_session(self.store, self.target, os.getpid(), "live-owner")
+            self.generation = owner["generation_id"]
+            self.git("worktree", "remove", "--force", str(self.target))
+        else:
+            self.missing()
+        shutil.rmtree(anchor / "removed tree")
+
+    def test_archive_transaction_slot_is_parent_retired(self):
+        anchor = self.output / ".producer-transactions"
+        self.retired_parent(anchor)
+        report = self.cleanup()
+        result = report["results"][0]
+        self.assertEqual((report["reconciled"], report["held"]), (1, 0), report)
+        self.assertEqual((result["outcome"], result["reason"]), ("parent-retired", "parent-missing"))
+        self.assertEqual(result["preservation"], "unverified")
+        self.assertFalse(result["cleanup_authorized"])
+        self.assertFalse(self.reserved())
+        self.assertTrue(anchor.is_dir())
+        self.assertEqual(self.cleanup()["examined"], 0)
+
+    def test_fixture_nested_in_removed_worktree_is_parent_retired(self):
+        base = self.root / "Git" / "_worktrees"
+        base.mkdir(parents=True)
+        self.retired_parent(base)
+        report = self.cleanup()
+        self.assertEqual(report["results"][0]["outcome"], "parent-retired")
+        self.assertFalse(self.reserved())
+
+    def test_live_owner_below_retired_parent_is_not_reconciled(self):
+        self.retired_parent(self.output / ".producer-transactions", live=True)
+        report = self.cleanup()
+        self.assertEqual(report["results"][0]["status"], "waiting-for-runs")
+        self.assertEqual(report["reconciled"], 0)
+        self.assertTrue(self.reserved())
+        # The held row waits for its re-check outside the rotation (GH#42174).
+        again = self.cleanup()
+        self.assertEqual((again["examined"], again["hold_deferred"]), (0, 1))
+        self.assertEqual(again["needs_attention"], 0)
+        self.assertTrue(self.reserved())
+
+    def test_retired_parent_rule_excludes_top_level_and_canonical_paths(self):
+        base = self.root / "Git" / "_worktrees"
+        base.mkdir(parents=True)
+        rule = absence.RetiredParents((base,), base, frozenset({base / "canonical"}))
+        self.assertFalse(rule.covers(base / "top-level"))
+        self.assertFalse(rule.covers(base / "canonical"))
+        self.assertTrue(rule.covers(base / "removed" / "nested"))
+        self.assertFalse(rule.covers(self.root / "elsewhere" / "nested"))
+        (base / "removed").mkdir()
+        self.assertFalse(rule.covers(base / "removed" / "nested"))  # parent exists
 
     def test_replacement_before_commit_is_retained(self):
         self.missing()
