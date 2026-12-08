@@ -297,13 +297,28 @@ _run_extractor() {
 	parent_title=$(printf '%s' "$parent_json" | jq -r '.title // ""')
 	parent_labels=$(printf '%s' "$parent_json" | jq -r '.labels | join(",")')
 
-	# Dispatch guard: skip parents with no-auto-dispatch (user opt-out)
+	# Dispatch guard: skip parents with no-auto-dispatch or dependency holds (GH#42157)
 	case ",${parent_labels}," in
 	*",no-auto-dispatch,"*)
 		log "#${issue_num}: carries no-auto-dispatch, no-op"
 		return 1
 		;;
+	*",status:blocked,"*)
+		log "#${issue_num}: carries status:blocked, no-op"
+		return 1
+		;;
+	*",needs-dependency,"*)
+		log "#${issue_num}: carries needs-dependency, no-op"
+		return 1
+		;;
 	esac
+	local open_blockers=""
+	open_blockers=$(gh api "repos/${repo_slug}/issues/${issue_num}/dependencies/blocked_by" \
+		--jq '[.[] | select(((.state // "") | ascii_downcase) == "open") | .number] | join(",")' 2>/dev/null) || open_blockers=""
+	if [ -n "$open_blockers" ]; then
+		log "#${issue_num}: blocked by open native dependency #${open_blockers}, no-op"
+		return 1
+	fi
 
 	# Eligibility check
 	if ! _body_is_eligible "$parent_body"; then
