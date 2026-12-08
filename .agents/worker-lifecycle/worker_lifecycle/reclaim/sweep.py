@@ -122,7 +122,7 @@ def new_receipt(base_dir: Path, *, dry_run: bool, mode: str = NORMAL) -> dict:
             "residual_risk": RESIDUAL_RISK, "results": []}
 
 
-def registry_owned(path: Path, current: Pass) -> bool:
+def registry_owned(path: Path, current: Pass, timeout: float = 10) -> bool:
     """True when the lifecycle registry has this tree enrolled, so it decides.
 
     Only a successful enrollment lookup defers. A damaged marker, an unreadable
@@ -139,7 +139,7 @@ def registry_owned(path: Path, current: Pass) -> bool:
     # A negative answer is never cached: adoption may enroll the tree between
     # prefetch and judgement, and a stale False would let reclaim judge it.
     try:
-        GenerationEnrollment(store).inspect_retirement(path)
+        GenerationEnrollment(store).inspect_retirement(path, timeout)
     except (ValueError, OSError, subprocess.SubprocessError, sqlite3.Error):
         return False
     current.finished[key] = True
@@ -231,7 +231,8 @@ def _act(path: Path, verdict: dict, current: Pass, receipt: dict) -> Path | None
               else idle_verifier(verdict["reason"], current.idle_mode))
     # An aged tree was judged with ``aged_owner``, so removal re-checks the same way.
     owner = aged_owner(current.owner) if verdict.get("aged") else current.owner
-    removed, detail = remove(path, cas_verify(digest, verify, current.remaining), owner)
+    removed, detail = remove(
+        path, cas_verify(digest, verify, current.remaining, store), owner)
     verdict["removal"] = detail
     if detail == BUDGET_EXHAUSTED:
         # The pass ran out; the tree did not fail and is retried next pass.
@@ -322,7 +323,8 @@ def _prefetch_one(path: Path, current: Pass, share: Pass,
     trees from spending GitHub calls. An enrolled tree is the registry's to
     decide (GH#41980), so it spends none.
     """
-    if registry_owned(path, current):
+    # The Git probe is bounded by what the prefetch share has left.
+    if registry_owned(path, current, max(min(share.remaining(), 10), 1)):
         return
     slug = None if path.is_symlink() else repository(path, timeout=min(share.remaining(), 60))
     found = references(path.name)

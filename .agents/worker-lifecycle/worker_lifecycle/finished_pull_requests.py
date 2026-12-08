@@ -8,9 +8,9 @@ from typing import Literal, TypedDict
 from .cleanup_plan import _runs, never_owned_authorized
 from .cleanup_policy import FINISHED_PULL_REQUESTS, CleanupEvidence, PullRequestState
 from .enrollment import GenerationEnrollment
-from .reclaim.branch import branch_prs
+from .reclaim.branch import _commit_prs, _detached_head, _head_prs
 from .reclaim.decision import _preservable
-from .reclaim.host import nothing_to_lose
+from .reclaim.host import git, nothing_to_lose
 from .storage import LifecycleRegistry
 
 LOOKUP_TIMEOUT = 60
@@ -43,6 +43,21 @@ def pull_request_state(prs: list[dict] | None) -> tuple[PullRequestState, list[i
     return state, numbers
 
 
+def registry_prs(path: Path, slug: str, cache: dict, timeout: int) -> list[dict] | None:
+    """PRs for the attached branch of any name, or the detached HEAD's commit.
+
+    Unlike reclaim's `branch_prs`, no default-branch name is excluded: a finished
+    PR on an attached ``develop`` tree must not read as ``none``. [] only for an
+    unresolvable HEAD; None when a lookup is unreadable.
+    """
+    status, name = git(path, "symbolic-ref", "--short", "HEAD", timeout=timeout)
+    name = name.strip()
+    if status == 0 and name:
+        return _head_prs(name, slug, cache, timeout)
+    head = _detached_head(path, timeout)
+    return _commit_prs(head, slug, cache, timeout) if head else []
+
+
 def _generation_verified(store: LifecycleRegistry, path: Path, generation: str) -> bool:
     try:
         return GenerationEnrollment(store).inspect(path) == generation
@@ -60,7 +75,7 @@ def finished_evidence(
     are no registered runs. Registered writers are quiescent only with closed
     admission and all runs ended; retirement still verifies the archive snapshot.
     """
-    state, numbers = pull_request_state(branch_prs(path, slug, cache, LOOKUP_TIMEOUT))
+    state, numbers = pull_request_state(registry_prs(path, slug, cache, LOOKUP_TIMEOUT))
     detail: FinishedDetail = {"pull_request": state, "pull_requests": numbers}
     if state not in FINISHED_PULL_REQUESTS:
         return CleanupEvidence(pull_request=state), detail

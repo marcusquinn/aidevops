@@ -27,8 +27,7 @@ from .cleanup_plan import enrolled_only_event_id
 from .cleanup_policy import pull_request_hold
 from .cleanup_scope import CleanupScope, repositories as load_repositories
 from .enrollment import GenerationEnrollment, _git_directory
-from .finished_pull_requests import LOOKUP_TIMEOUT, pull_request_state
-from .reclaim.branch import branch_prs
+from .finished_pull_requests import LOOKUP_TIMEOUT, pull_request_state, registry_prs
 from .reclaim.evidence import references
 from .reclaim.host import locked, metadata_directory
 from .reclaim.trash import RESERVED_NAMES
@@ -158,12 +157,27 @@ def _adoptable(store: LifecycleRegistry, path: Path) -> str | None:
     return _enrollment_hold(store, path)
 
 
+def _marker_only(store: LifecycleRegistry, path: Path) -> bool:
+    """True when no admission row names this path: the marker is all that exists."""
+    with store.connection() as connection:
+        return connection.execute(
+            "SELECT 1 FROM generation_admissions WHERE path=?", (str(path),),
+        ).fetchone() is None
+
+
 def _enrollment_hold(store: LifecycleRegistry, path: Path) -> str | None:
     """Only an explicit not-enrolled observation permits adoption."""
     try:
         GenerationEnrollment(store).inspect_retirement(path)
     except ValueError as error:
-        return None if str(error) == "not-enrolled" else str(error)
+        if str(error) == "not-enrolled":
+            return None
+        if str(error) == "generation-not-open" and _marker_only(store, path):
+            # An interrupted enrollment published its marker but never opened the
+            # generation. `resolve(create=True)` re-validates the marker (foreign
+            # or damaged ones refuse) and resumes, after the PR checks.
+            return None
+        return str(error)
     except (OSError, subprocess.SubprocessError):
         return "enrollment-unreadable"
     return "already-enrolled"
@@ -188,7 +202,7 @@ def _adopt_one(
     hold = open_prs.hold_reason(path, slug)
     if hold is not None:
         return {"status": "held", "reason": hold}
-    state, numbers = pull_request_state(branch_prs(path, slug, cache, LOOKUP_TIMEOUT))
+    state, numbers = pull_request_state(registry_prs(path, slug, cache, LOOKUP_TIMEOUT))
     reason = pull_request_hold(state)
     if reason is not None:
         return {"status": "held", "reason": reason, "pull_request": state}
@@ -263,7 +277,18 @@ def adopt_backlog(
             exhausted = False
             break
         last = path.name
-        skipped = _adoptable(store, path)
+        try:
+            skipped = _adoptable(store, path)
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            # An unreadable entry (for example a non-UTF-8 `.git` file) is
+            # reported and skipped so the continuation position still advances.
+            report["examined"] += 1
+            report["failed"] += 1
+            failed = failure_result("", failure_details(error))
+            failed.pop("_counter", None)
+            failed["path"] = str(path)
+            report["results"].append(failed)
+            continue
         if skipped is not None:
             report["skipped"] += 1
             continue
