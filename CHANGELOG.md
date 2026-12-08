@@ -10,6 +10,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.368] - 2026-12-08
+
+### Added
+
+- ingest Antigravity transcripts into external-sessions.db mirror (GH#42117) (#42126)
+- add command-policy refusal rewrite hints and call-time Bash guidance (GH#42101) (#42115)
+
+### Changed
+
+- Maintenance: wip extract interactive PR activity age check (GH#42078) (#42128)
+
+### Fixed
+
+- preserve merge admission deferral diagnostics and default delivery class (GH#42119) (#42122)
+- report policy-blocked and all-failed silent turns once per failure (#42123)
+- classify REST-backed gh subcommands and gate contribution-watch on worker reserve (GH#42120) (#42121)
+- read sparse config from resolved checkout ref (GH#41959) (#42129)
+
 ## [3.39.367] - 2026-12-08
 
 ### Changed
