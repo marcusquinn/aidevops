@@ -41,6 +41,7 @@ from .delivered import DELIVERED, delivered_verifier, has_unpushed
 from .evidence import derives_references, evidence, prefetch, references, repository
 from .host import BUDGET_EXHAUSTED, common_directory, free_bytes, remove, run
 from ..cleanup_quarantine import CleanupQuarantine
+from ..retirement_containers import container_name
 from ..storage import LifecycleRegistry
 from .owners import RESIDUAL_RISK, OwnerCheck, default_state_dir, open_owners
 from .progress import (
@@ -302,7 +303,10 @@ def main() -> int:
                    idle_mode=arguments.idle_mode)
     receipt["owner_observation"] = "registry" if owner else "unavailable"
     receipt["cursor_start"] = read_cursor(arguments.state_dir)
-    universe = listing(arguments.base_dir)
+    # Private retirement containers belong to the registry retirement path, which
+    # converges them; judging them here only inflated the refusals (GH#41958).
+    universe = [path for path in listing(arguments.base_dir)
+                if not container_name(path.name)]
     paths = ordered(universe, receipt["cursor_start"])
     repositories: set[Path] = set()
     free_before = free_bytes(arguments.base_dir)
