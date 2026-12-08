@@ -142,7 +142,7 @@ test("deterministic repo router enforces buzz_cross_repo opt-in, ambiguity refus
   await h.send({ text: "repo:org/readonly edit file" });
   assert.equal(h.spawns.length, 2);
   assert.match(h.replies.at(-1).text, /read-only for cross-repo Buzz sessions/);
-  assert.match(h.replies.at(-1).text, /"buzz_cross_repo": true/);
+  assert.match(h.replies.at(-1).text, /aidevops repos buzz-cross-repo/);
 
   // 4. Ambiguous bare selector asks for owner/repo without spawning ACP.
   await h.send({ text: "repo:shared run lint" });
@@ -160,6 +160,71 @@ test("deterministic repo router enforces buzz_cross_repo opt-in, ambiguity refus
   await h.send({ text: "check build", channel: "ch-app-a" });
   assert.equal(h.spawns.length, 2, "reuses warm ACP process for app-a");
   assert.match(h.replies.at(-1).text, /Handled in \/srv\/git\/app-a/);
+});
+
+test("registry buzz.cross_repo_default applies only to maintained repos and per-repo false always wins (GH#42170)", async () => {
+  const h = createCrossRepoHarness({
+    buzz: { cross_repo_default: true },
+    initialized_repos: [
+      { path: "/srv/git/maint-ok", slug: "org/maint-ok", role: "maintainer" },
+      { path: "/srv/git/maint-optout", slug: "org/maint-optout", role: "maintainer", buzz_cross_repo: false },
+      { path: "/srv/git/contrib-deny", slug: "org/contrib-deny", role: "contributor" },
+      { path: "/srv/git/contrib-optin", slug: "org/contrib-optin", role: "contributor", buzz_cross_repo: true },
+      { path: "/srv/git/missing-role", slug: "org/missing-role" },
+      { path: "/srv/git/agent-src", slug: "org/agent-src", role: "agent-source" },
+      { path: "/srv/git/dormant", slug: "org/dormant", role: "maintainer", maintenance: false },
+      { path: "/srv/git/local", slug: "org/local", role: "maintainer", local_only: true },
+      { path: "/srv/git/contributed", slug: "org/contributed", role: "maintainer", contributed: true },
+    ],
+  });
+
+  // Maintained repo inherits default=true.
+  await h.send({ text: "repo:org/maint-ok status" });
+  assert.equal(h.spawns.length, 1);
+  assert.equal(h.spawns[0].project, "/srv/git/maint-ok");
+
+  // Explicit buzz_cross_repo: true still opts in a contributor repo.
+  await h.send({ text: "repo:org/contrib-optin status" });
+  assert.equal(h.spawns.length, 2);
+  assert.equal(h.spawns[1].project, "/srv/git/contrib-optin");
+
+  // Every ineligible or explicitly opted-out repo stays fail-closed without spawning ACP.
+  for (const denied of [
+    "org/maint-optout",
+    "org/contrib-deny",
+    "org/missing-role",
+    "org/agent-src",
+    "org/dormant",
+    "org/local",
+    "org/contributed",
+  ]) {
+    await h.send({ text: `repo:${denied} status` });
+    assert.equal(h.spawns.length, 2, `${denied} must remain refused`);
+    assert.match(h.replies.at(-1).text, /read-only for cross-repo Buzz sessions/);
+    assert.doesNotMatch(
+      h.replies.at(-1).text,
+      /buzz-cross-repo default on/,
+      `${denied} cannot inherit default on`,
+    );
+  }
+
+  // Non-boolean buzz.cross_repo_default (e.g. string "true") stays fail-closed,
+  // and a no-origin maintained repo suggests its quoted path plus default on.
+  const nonBool = createCrossRepoHarness({
+    buzz: { cross_repo_default: "true" },
+    initialized_repos: [
+      { path: "/srv/git/maint-str", slug: "org/maint-str", role: "maintainer" },
+      { path: "/srv/git/no-origin", role: "maintainer" },
+    ],
+  });
+  await nonBool.send({ text: "repo:org/maint-str status" });
+  assert.equal(nonBool.spawns.length, 0);
+  assert.match(nonBool.replies.at(-1).text, /read-only for cross-repo Buzz sessions/);
+  assert.match(nonBool.replies.at(-1).text, /buzz-cross-repo default on/);
+  await nonBool.send({ text: "repo:no-origin status" });
+  assert.equal(nonBool.spawns.length, 0);
+  assert.match(nonBool.replies.at(-1).text, /aidevops repos buzz-cross-repo '\/srv\/git\/no-origin' on/);
+  assert.match(nonBool.replies.at(-1).text, /buzz-cross-repo default on/);
 });
 
 test("bounded per-repo ACP pool evicts least-recently-used idle process above 4 repos (GH#42097)", async () => {

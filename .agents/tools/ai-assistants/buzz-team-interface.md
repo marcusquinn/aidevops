@@ -165,9 +165,13 @@ working directory, or synchronize issue and pull-request state. For each request
 The full interactive runtime keeps each OpenCode process pinned to one validated
 project root (`AIDEVOPS_REMOTE_PROJECT_ROOT`). A Buzz community repository
 record remains read-only context and does not retarget a running process. For
-opt-in multi-repository execution in Buzz Desktop, mark eligible entries with
-`"buzz_cross_repo": true` (and optional `"buzz_channels"`) in
-`~/.config/aidevops/repos.json` (never `.aidevops.json`): the plugin resolves
+opt-in multi-repository execution in Buzz Desktop, configure `~/.config/aidevops/repos.json`
+(never `.aidevops.json`) via the locked CLI: `aidevops repos buzz-cross-repo default on`
+enables routing for all owner-maintained entries (`role: "maintainer"`,
+`maintenance != false`, `local_only != true`, `contributed != true`), and
+`aidevops repos buzz-cross-repo <owner/repo> on|off|unset` (or `--all`) sets
+explicit per-repo `"buzz_cross_repo"` overrides (`false` always beats the
+registry default; optional `"buzz_channels"` maps channels). The plugin resolves
 explicit `repo:<owner/repo>` / `repo:<name>` selectors or mapped channels
 deterministically before the turn and spawns a separate bounded per-repo ACP
 process (max 4 per agent with LRU eviction) pinned to that repository's own

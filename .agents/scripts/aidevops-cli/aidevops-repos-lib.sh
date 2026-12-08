@@ -847,6 +847,152 @@ _set_repo_pulse_locked() {
 	return 0
 }
 
+# Atomically apply a jq transformation to $REPOS_FILE under the held registry lock.
+_repos_apply_jq_locked() {
+	local out_file="$AIDEVOPS_REGISTRY_TEMP_FILE"
+	if ! jq "$@" "$REPOS_FILE" >"$out_file" || ! jq -e '.initialized_repos | type == "array"' "$out_file" >/dev/null 2>&1; then
+		rm -f "$out_file"
+		print_error "Refusing to write malformed repos registry"
+		return 1
+	fi
+	if ! mv "$out_file" "$REPOS_FILE"; then
+		rm -f "$out_file"
+		return 1
+	fi
+	return 0
+}
+
+# Set the registry-wide Buzz cross-repo default for maintained repositories (GH#42170).
+# Usage: set_buzz_cross_repo_default <true|false>
+set_buzz_cross_repo_default() {
+	aidevops_with_registry_lock "$REPOS_FILE" _set_buzz_cross_repo_default_locked "$@"
+	return $?
+}
+
+_set_buzz_cross_repo_default_locked() {
+	local desired="$1"
+	case "$desired" in
+	true | false) ;;
+	*)
+		print_error "Buzz cross-repo default must be 'true' or 'false'"
+		return 2
+		;;
+	esac
+	command -v jq &>/dev/null || {
+		print_error "jq is required to update buzz cross-repo settings"
+		return 1
+	}
+	init_repos_file || return 1
+	# shellcheck disable=SC2016
+	_repos_apply_jq_locked --argjson desired "$desired" '.buzz = ((.buzz // {}) + {cross_repo_default: $desired})'
+	return $?
+}
+
+# Set or clear per-repo Buzz cross-repo routing opt-in/opt-out (GH#42170).
+# Usage: set_repo_buzz_cross_repo <slug|path|--all> <on|off|unset>
+set_repo_buzz_cross_repo() {
+	aidevops_with_registry_lock "$REPOS_FILE" _set_repo_buzz_cross_repo_locked "$@"
+	return $?
+}
+
+_set_repo_buzz_cross_repo_locked() {
+	local selector="$1"
+	local state="$2"
+	local matches="" jq_filter=""
+	case "$state" in
+	on | off | unset) ;;
+	*)
+		print_error "Buzz cross-repo state must be 'on', 'off', or 'unset'"
+		return 2
+		;;
+	esac
+	command -v jq &>/dev/null || {
+		print_error "jq is required to update buzz cross-repo settings"
+		return 1
+	}
+	init_repos_file || return 1
+	if [[ "$selector" == "--all" ]]; then
+		case "$state" in
+		on)
+			#aidevops:trust-boundary: --all on applies only to maintained repos.
+			jq_filter='(.initialized_repos[] | select(.role == "maintainer" and .maintenance != false and .local_only != true and .contributed != true)) |= (.buzz_cross_repo = true)'
+			;;
+		off) jq_filter='(.initialized_repos[]) |= (.buzz_cross_repo = false)' ;;
+		unset) jq_filter='(.initialized_repos[]) |= del(.buzz_cross_repo)' ;;
+		esac
+		_repos_apply_jq_locked "$jq_filter"
+		return $?
+	fi
+	if [[ -d "$selector" ]]; then
+		selector=$(cd "$selector" 2>/dev/null && pwd -P) || return 1
+		selector=$(resolve_canonical_repo_path "$selector")
+	fi
+	matches=$(jq -r --arg selector "$selector" \
+		'[.initialized_repos[]? | select(.slug == $selector or .path == $selector)] | length' \
+		"$REPOS_FILE" 2>/dev/null) || return 1
+	if [[ "$matches" != "1" ]]; then
+		print_error "Buzz cross-repo target '$selector' matched $matches registered repo(s); expected 1"
+		return 1
+	fi
+	# shellcheck disable=SC2016
+	case "$state" in
+	on) jq_filter='(.initialized_repos[] | select(.slug == $selector or .path == $selector)) |= (.buzz_cross_repo = true)' ;;
+	off) jq_filter='(.initialized_repos[] | select(.slug == $selector or .path == $selector)) |= (.buzz_cross_repo = false)' ;;
+	unset) jq_filter='(.initialized_repos[] | select(.slug == $selector or .path == $selector)) |= del(.buzz_cross_repo)' ;;
+	esac
+	_repos_apply_jq_locked --arg selector "$selector" "$jq_filter"
+	return $?
+}
+
+_repos_buzz_cross_repo_usage() {
+	cat <<'EOF'
+Usage: aidevops repos buzz-cross-repo <target> <state>
+
+Configure opt-in Buzz Desktop cross-repo routing in ~/.config/aidevops/repos.json.
+
+Targets & states:
+  default <on|off>              Enable/disable registry default for maintained repos
+  <slug|path> <on|off|unset>    Override one registered repo (false beats default)
+  --all <on|off|unset>          Bulk set (on applies to maintained repos only)
+EOF
+	return 0
+}
+
+_repos_buzz_cross_repo() {
+	local target="${1:-}"
+	local state="${2:-}"
+	case "$target" in
+	"" | help | -h | --help)
+		_repos_buzz_cross_repo_usage
+		return 0
+		;;
+	default)
+		case "$state" in
+		on)
+			set_buzz_cross_repo_default true || return $?
+			print_success "Buzz cross-repo default enabled for maintained repositories"
+			;;
+		off)
+			set_buzz_cross_repo_default false || return $?
+			print_success "Buzz cross-repo default disabled"
+			;;
+		*)
+			print_error "Usage: aidevops repos buzz-cross-repo default <on|off>"
+			return 2
+			;;
+		esac
+		return 0
+		;;
+	esac
+	if [[ -z "$state" ]]; then
+		print_error "Usage: aidevops repos buzz-cross-repo <default|slug|path|--all> <on|off|unset>"
+		return 2
+	fi
+	set_repo_buzz_cross_repo "$target" "$state" || return $?
+	print_success "Buzz cross-repo routing set to '${state}' for ${target}"
+	return 0
+}
+
 # Enable/disable both checkpoint recovery policies without replacing other keys.
 set_repo_checkpoint_policy() {
 	aidevops_with_registry_lock "$REPOS_FILE" _set_repo_checkpoint_policy_locked "$@"
