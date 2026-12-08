@@ -21,7 +21,17 @@ class Collector:
 
     needs = ReadOptions()
     label = "records"
+    banner = "Extracting records..."
     newest_first = False
+
+    @classmethod
+    def extract(
+        cls, source: Any, limit: Optional[int] = None, repo_dir: Optional[str] = None,
+        since_ms: Optional[int] = None,
+    ) -> list[dict]:
+        """Stream *source* (sessions or an OpenCode connection) through a new collector."""
+        print(cls.banner, file=sys.stderr)
+        return run_collector(source, cls(limit, repo_dir, since_ms), repo_dir, since_ms)
 
     def __init__(
         self, limit: Optional[int] = None, repo_dir: Optional[str] = None,

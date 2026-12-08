@@ -4,10 +4,9 @@
 
 import hashlib
 import re
-import sys
 from typing import Any, Mapping, Optional
 
-from collector_base import Collector, run_collector
+from collector_base import Collector
 from extract_shared import sanitize_path as _sanitize_path
 from extract_steerage import (
     is_automated_or_short as _is_automated_or_short,
@@ -259,6 +258,7 @@ class InstructionCollector(Collector):
     """Accumulates instruction candidates over a stream of normalized sessions."""
 
     needs = ReadOptions(include_text=True)
+    banner = "Extracting instruction candidates..."
     label = "instruction candidates"
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -277,23 +277,4 @@ class InstructionCollector(Collector):
             ))
 
 
-def extract_instruction_candidates(
-    source: Any, limit: Optional[int] = None, repo_dir: Optional[str] = None,
-    since_ms: Optional[int] = None,
-) -> list[dict]:
-    """Extract instruction candidate signals from user messages.
-
-    Identifies user utterances that appear to be persistent rules or conventions
-    that should be captured in instruction files (AGENTS.md, build.txt, etc.).
-
-    Conservative detection: high precision over recall. Task-specific directions
-    (referencing particular files, PRs, or one-off commands) are filtered out.
-    *source* is an iterable of ``NormalizedSession`` (or a legacy OpenCode
-    ``sqlite3.Connection``, wrapped by the OpenCode reader).
-
-    Returns:
-        List of instruction candidate records with text, confidence, target_file,
-        session context, and category.
-    """
-    print("Extracting instruction candidates...", file=sys.stderr)
-    return run_collector(source, InstructionCollector(limit, repo_dir, since_ms), repo_dir, since_ms)
+extract_instruction_candidates = InstructionCollector.extract

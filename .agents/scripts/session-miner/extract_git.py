@@ -13,7 +13,7 @@ import sys
 from datetime import datetime
 from typing import Any, Optional
 
-from collector_base import Collector, run_collector
+from collector_base import Collector
 from extract_shared import sanitize_path
 from harness_schema import NormalizedSession, ReadOptions, newer_than, session_in_scope
 
@@ -174,6 +174,7 @@ class GitCorrelationCollector(Collector):
     """Collects session windows, then correlates them with git history on finish."""
 
     needs = ReadOptions(include_text=False, include_tools=False)
+    banner = "Extracting git correlation data..."
 
     def feed(self, session: NormalizedSession) -> None:
         """Record one session's window, directory and message counts."""
@@ -225,10 +226,4 @@ class GitCorrelationCollector(Collector):
         return correlations
 
 
-def extract_git_correlation(
-    source: Any, limit: Optional[int] = None, repo_dir: Optional[str] = None,
-    since_ms: Optional[int] = None,
-) -> list[dict]:
-    """Extract git-commit correlation data for sessions."""
-    print("Extracting git correlation data...", file=sys.stderr)
-    return run_collector(source, GitCorrelationCollector(limit, repo_dir, since_ms), repo_dir, since_ms)
+extract_git_correlation = GitCorrelationCollector.extract

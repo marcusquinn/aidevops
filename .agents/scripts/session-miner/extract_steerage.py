@@ -5,10 +5,9 @@
 
 import hashlib
 import re
-import sys
 from typing import Any, Optional
 
-from collector_base import Collector, run_collector
+from collector_base import Collector
 from extract_shared import sanitize_path
 from harness_schema import (
     NormalizedMessage,
@@ -196,6 +195,7 @@ class SteerageCollector(Collector):
     """Accumulates steerage signals over a stream of normalized sessions."""
 
     needs = ReadOptions(include_text=True, include_assistant_text=True)
+    banner = "Extracting user steerage signals..."
     label = "steerage signals"
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -226,10 +226,4 @@ class SteerageCollector(Collector):
                 )
 
 
-def extract_steerage(
-    source: Any, limit: Optional[int] = None, repo_dir: Optional[str] = None,
-    since_ms: Optional[int] = None,
-) -> list[dict]:
-    """Extract user steerage signals from normalized sessions (or an OpenCode connection)."""
-    print("Extracting user steerage signals...", file=sys.stderr)
-    return run_collector(source, SteerageCollector(limit, repo_dir, since_ms), repo_dir, since_ms)
+extract_steerage = SteerageCollector.extract

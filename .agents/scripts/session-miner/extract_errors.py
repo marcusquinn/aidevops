@@ -4,11 +4,10 @@
 """Error extraction helpers for session-miner."""
 
 import re
-import sys
 from bisect import bisect_right
-from typing import Any, Optional
+from typing import Optional
 
-from collector_base import Collector, run_collector
+from collector_base import Collector
 from extract_shared import sanitize_path, summarize_tool_input
 from harness_schema import (
     STATUS_COMPLETED,
@@ -117,6 +116,7 @@ class ErrorCollector(Collector):
     """Accumulates tool-error sequences over a stream of normalized sessions."""
 
     needs = ReadOptions(include_text=True, include_tools=True)
+    banner = "Extracting error sequences..."
     label = "error sequences"
     newest_first = True
 
@@ -134,10 +134,4 @@ class ErrorCollector(Collector):
             self.records.extend(_error_record(session, calls, position, user_index) for position in failed)
 
 
-def extract_errors(
-    source: Any, limit: Optional[int] = None, repo_dir: Optional[str] = None,
-    since_ms: Optional[int] = None,
-) -> list[dict]:
-    """Extract tool error sequences with surrounding context."""
-    print("Extracting error sequences...", file=sys.stderr)
-    return run_collector(source, ErrorCollector(limit, repo_dir, since_ms), repo_dir, since_ms)
+extract_errors = ErrorCollector.extract
