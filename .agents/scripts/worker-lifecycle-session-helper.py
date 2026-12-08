@@ -45,6 +45,17 @@ SAFE_REASONS = {
     # GH#37827: the marker names another installation, path or directory
     # identity, typically a worktree copied by a machine migration or restore.
     "generation-directory-mismatch",
+    # GH#42082: expose AdmissionClosed protocol tokens instead of the bare
+    # exception class name so hooks can attach targeted recovery guidance.
+    "generation-not-open",
+    "generation-not-registered",
+    "marker-without-matching-registry-admission",
+    "enrolled-generation-unavailable",
+    "excluded-workload-on-enrolled-generation",
+    "excluded-workload-on-marked-generation",
+    "physical-generation-mismatch",
+    "replay-is-not-execution-authority",
+    "declared-resource-resolution-changed",
 }
 # GH#37346: concurrent pulse, cleanup and worker writers can hold the WAL write
 # lock past the store's 2 s busy timeout. Admission replay is idempotent, so

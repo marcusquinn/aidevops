@@ -20,6 +20,7 @@ from .enrollment import GenerationEnrollment
 from .filesystem import validate_private_path as _private
 from .interrupted_removal import journaled_removals, resume_failed, resume_first
 from .permissions import FilePolicy, read_owned_file
+from .persistent_agent import persistent_agent_hold
 from .pull_requests import OpenPullRequestCache
 from .retirement import ArchiveTarget, _event, _event_id, _git, _lock, retire_worktree
 from .retirement_lookup import planned_generation
@@ -250,8 +251,9 @@ def cleanup_pass(
             _advance(store, row)
             report["examined"] += 1
             try:
-                reason = _pull_request_hold(store, repositories, generation, path,
-                                            pull_requests)
+                reason = persistent_agent_hold(store, config, generation, path) or _pull_request_hold(
+                    store, repositories, generation, path, pull_requests,
+                )
                 result = (_candidate(store, repositories, root, generation, path)
                           if reason is None else
                           {"generation_id": generation, "status": "held", "reason": reason})

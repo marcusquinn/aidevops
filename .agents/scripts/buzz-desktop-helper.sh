@@ -930,7 +930,7 @@ show_help() {
 	cat <<'EOF'
 Usage: aidevops buzz <status|apply|rollback|reconcile> [--quiet]
        aidevops buzz acp --member NAME [--project ABSOLUTE_PATH]
-       aidevops buzz worktrees [status|maintain [--migrate]]
+       aidevops buzz worktrees [status|maintain [--migrate]|release WORKTREE_PATH]
        aidevops buzz media-store --source FILE --dest REL_PATH [--root DIR] [--project DIR] [--event-id ID]
 
 Manage a reversible, structurally validated Buzz Desktop OpenCode ACP compatibility fix.
@@ -943,7 +943,8 @@ Commands:
   acp         Run one aidevops OpenCode ACP agent for the Buzz 0.7+ aidevops plugin
               (stdout is the ACP channel; started by the plugin, not by hand)
   worktrees   Report persistent agent homes (Git workspace _worktrees-buzz); maintain
-              relocks them, --migrate moves idle legacy homes (exit 1 = attention)
+              relocks them, --migrate moves idle legacy homes, release unlocks and
+              retires a sealed or unwanted idle home (exit 1 = attention)
   media-store Copy one verified file from a Buzz media dir or worktree into a
               repos.json-declared buzz_media_roots directory with SHA-256 audit log
 

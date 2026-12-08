@@ -3,7 +3,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import {spawnSync} from "node:child_process";
+import {spawn, spawnSync} from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -55,7 +55,11 @@ function fixture() {
 set -euo pipefail
 [[ "$1" == "add" ]]
 [[ "$PWD" == "${canonical}" ]]
-"${NATIVE_GIT}" -C "${canonical}" worktree add -q -b "$2" "$3" main
+if "${NATIVE_GIT}" -C "${canonical}" show-ref --verify --quiet "refs/heads/$2"; then
+  "${NATIVE_GIT}" -C "${canonical}" worktree add -q "$3" "$2"
+else
+  "${NATIVE_GIT}" -C "${canonical}" worktree add -q -b "$2" "$3" main
+fi
 `);
   fs.chmodSync(manager, 0o700);
   const reposJson = path.join(root, "repos.json");
@@ -152,7 +156,11 @@ test("Buzz worktree resolver binds canonical projects per host-qualified agent",
 set -euo pipefail
 [[ "$1" == "add" ]]
 [[ "$PWD" == "${canonical}" ]]
-"${NATIVE_GIT}" -C "${canonical}" worktree add -q -b "$2" "$3" main
+if "${NATIVE_GIT}" -C "${canonical}" show-ref --verify --quiet "refs/heads/$2"; then
+  "${NATIVE_GIT}" -C "${canonical}" worktree add -q "$3" "$2"
+else
+  "${NATIVE_GIT}" -C "${canonical}" worktree add -q -b "$2" "$3" main
+fi
 `);
   fs.chmodSync(manager, 0o700);
   const environment = {
@@ -195,6 +203,106 @@ set -euo pipefail
       "non-repository caller resolution",
     );
     assert.equal(secondAgent, path.join(central, "project-buzz-test-host-aidevops"));
+  } finally {
+    fs.rmSync(root, {recursive: true, force: true});
+  }
+});
+
+test("Buzz worktree status flags sealed homes and release unlocks and retires them (GH#42082)", async () => {
+  const {root, canonical, central, buzzBase, environment} = fixture();
+  const stateDir = path.join(root, "lifecycle-state");
+  const archiveRoot = path.join(root, "archives");
+  const reposJson = path.join(root, "repos.json");
+  const workerLifecycleDir = path.resolve(testDirectory, "../../worker-lifecycle");
+  const registryScript = path.join(workerLifecycleDir, "worker-registry.py");
+  fs.writeFileSync(reposJson, JSON.stringify({
+    initialized_repos: [{path: canonical, slug: "fixture/project"}],
+  }));
+  const env = {
+    ...environment,
+    AIDEVOPS_REPOS_JSON: reposJson,
+    AIDEVOPS_LIFECYCLE_STATE_DIR: stateDir,
+    AIDEVOPS_WORKTREE_ARCHIVE_ROOT: archiveRoot,
+    AIDEVOPS_LIFECYCLE_DISABLED: "0",
+  };
+  try {
+    const resolved = requireSuccess(
+      run(helper, ["resolve", canonical, "build-plus"], {env}),
+      "initial buzz home resolve",
+    );
+    assert.ok(isLocked(resolved), "buzz home is locked");
+
+    // Create a non-Buzz linked worktree to verify release refuses non-Buzz paths.
+    const ordinary = path.join(central, "project-feature-ordinary");
+    requireSuccess(
+      run(NATIVE_GIT, ["-C", canonical, "worktree", "add", "-q", "-b", "feature/ordinary", ordinary, "main"]),
+      "ordinary worktree",
+    );
+    requireSuccess(run(NATIVE_GIT, ["-C", canonical, "worktree", "lock", ordinary]), "lock ordinary");
+    const refuseOrdinary = run(helper, ["release", ordinary], {env, cwd: root});
+    assert.notEqual(refuseOrdinary.status, 0);
+    assert.match(refuseOrdinary.stderr, /refusing to release non-Buzz worktree/);
+    assert.ok(isLocked(ordinary), "non-Buzz worktree stays locked");
+
+    // Enroll and seal the Buzz home in the isolated registry, keeping one local commit on its branch.
+    fs.writeFileSync(path.join(resolved, "agent-note.txt"), "keep on branch\n");
+    requireSuccess(run(NATIVE_GIT, ["-C", resolved, "add", "agent-note.txt"]), "git add");
+    requireSuccess(run(NATIVE_GIT, [
+      "-C", resolved, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+      "commit", "--quiet", "-m", "agent wip commit",
+    ]), "git commit");
+    requireSuccess(run("python3", [
+      "-E", "-s", "-B", "-c",
+      "import os, sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); " +
+      "from worker_lifecycle.launch import initialize_or_open; " +
+      "from worker_lifecycle.session import admit_session; " +
+      "store = initialize_or_open(Path(sys.argv[2])); " +
+      "admit_session(store, Path(sys.argv[3]), os.getpid(), 'buzz-turn')",
+      workerLifecycleDir, stateDir, resolved,
+    ], {env}), "admit ended run");
+    const prepared = JSON.parse(requireSuccess(run("python3", [
+      "-E", "-s", "-B", registryScript, "--state-dir", stateDir,
+      "prepare-cleanup", "--path", resolved,
+    ], {env}), "seal generation"));
+    assert.equal(prepared.admission, "closed");
+
+    // Status surfaces the sealed lifecycle state as attention.
+    const sealedStatus = run(helper, ["status"], {env, cwd: root});
+    assert.equal(sealedStatus.status, 1);
+    assert.match(sealedStatus.stdout, /^attention .*project-buzz-test-host-build-plus .*sealed\(run aidevops buzz worktrees release/m);
+
+    // Release refuses while a live process has cwd inside the Buzz home and keeps the lock.
+    const holder = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {cwd: resolved});
+    try {
+      await new Promise((r) => setTimeout(r, 150));
+      const busyRelease = run(helper, ["release", resolved], {env, cwd: root});
+      assert.notEqual(busyRelease.status, 0);
+      assert.match(busyRelease.stderr, /Buzz agent worktree is in use/);
+      assert.ok(isLocked(resolved), "busy home stays locked");
+    } finally {
+      holder.kill("SIGKILL");
+      await new Promise((r) => holder.once("exit", r));
+    }
+
+    // With no process holding it, release unlocks, archives, retires, and preserves the branch.
+    const released = run(helper, ["release", resolved], {env, cwd: root});
+    assert.equal(released.status, 0, released.stdout + released.stderr);
+    assert.match(released.stdout, /Released Buzz agent worktree:/);
+    assert.ok(!fs.existsSync(resolved), "sealed buzz tree removed");
+
+    // Next resolve recreates a fresh eligible worktree on the preserved branch with its commit intact.
+    const recreated = requireSuccess(
+      run(helper, ["resolve", canonical, "build-plus"], {env, cwd: root}),
+      "recreate after release",
+    );
+    assert.equal(recreated, resolved);
+    assert.ok(isLocked(recreated), "recreated home is locked");
+    assert.equal(fs.readFileSync(path.join(recreated, "agent-note.txt"), "utf8"), "keep on branch\n");
+    const reuse = JSON.parse(requireSuccess(run("python3", [
+      "-E", "-s", "-B", registryScript, "--state-dir", stateDir,
+      "reuse-status", "--path", recreated,
+    ], {env}), "reuse-status after recreate"));
+    assert.equal(reuse.reuse, "eligible");
   } finally {
     fs.rmSync(root, {recursive: true, force: true});
   }

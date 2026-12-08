@@ -240,7 +240,7 @@ class RetirementContract(unittest.TestCase):
             os.chdir(previous)
 
     def test_git_lock_blocks_retirement_until_unlocked(self):
-        """GH#41931: an operator lock is a named hold, not a bare helper failure."""
+        """GH#41931 / GH#42082: an operator lock holds without closing admission."""
         self.create()
         self.git("worktree", "lock", str(self.target))
         with self.assertRaises(ValueError) as caught:
@@ -249,6 +249,12 @@ class RetirementContract(unittest.TestCase):
         self.assertEqual(refusal_code(caught.exception, "cleanup-worktree"),
                          "git-worktree-locked")
         self.assertEqual((self.target / "work.txt").read_text(), "unfinished result")
+        with self.store.connection() as connection:
+            row = connection.execute(
+                "SELECT state FROM generation_admissions WHERE generation_id=?",
+                (self.generation,),
+            ).fetchone()
+        self.assertEqual(row["state"], "open")
         self.git("worktree", "unlock", str(self.target))
         self.assertEqual(self.retire()["status"], "retired")
 
@@ -1283,6 +1289,71 @@ class RetirementContract(unittest.TestCase):
         self.assertEqual((result["retired"], result["held"]), (0, 1))
         self.assertTrue(live.exists())
         self.assertEqual(result["results"][0]["status"], "waiting-for-runs")
+
+    def test_cleanup_pass_skips_persistent_buzz_agent_homes_without_closing_admission(self):
+        """GH#42082: registry cleanup never closes admission on persistent Buzz homes."""
+        from worker_lifecycle.launch_state import reuse_status
+
+        buzz_base = self.root / "worktrees-buzz"
+        buzz_base.mkdir(mode=0o700)
+        branch_home = self.root / "legacy-buzz-home"
+        base_home = buzz_base / "repo-buzz-host-helper"
+        self.git("worktree", "add", "-q", "-b", "buzz/test-host/build-plus",
+                 str(branch_home), "HEAD")
+        self.git("worktree", "add", "-q", "-b", "feature/in-buzz-base",
+                 str(base_home), "HEAD")
+        admit_program = (
+            "import os,sys; from pathlib import Path; "
+            "from worker_lifecycle.session import admit_session; "
+            "from worker_lifecycle.storage import LifecycleRegistry; "
+            "store = LifecycleRegistry(Path(sys.argv[1])); "
+            "admit_session(store, Path(sys.argv[2]), os.getpid(), sys.argv[3])"
+        )
+        for index, home in enumerate((branch_home, base_home)):
+            subprocess.run(  # nosec B603 # fixture paths are argv, no shell
+                [sys.executable, "-E", "-s", "-B", "-c", admit_program,
+                 str(self.store.directory), str(home), f"buzz-session-{index}"],
+                cwd=Path(__file__).resolve().parents[1],
+                check=True, capture_output=True, timeout=30,
+            )
+            self.git("worktree", "lock", "--reason",
+                     "aidevops persistent Buzz agent home (GH#41521)", str(home))
+        with patch.dict(os.environ, {"AIDEVOPS_BUZZ_WORKTREE_BASE_DIR": str(buzz_base)}):
+            report = cleanup_pass(self.store, self.cleanup_config(), self.output)
+        self.assertEqual((report["retired"], report["held"], report["failed"]),
+                         (0, 2, 0), report)
+        self.assertEqual([item["reason"] for item in report["results"]],
+                         ["persistent-agent-worktree", "persistent-agent-worktree"])
+        for home in (branch_home, base_home):
+            self.assertTrue(home.exists())
+            self.assertEqual(reuse_status(self.store.directory, home)["reuse"], "eligible")
+            generation = GenerationEnrollment(self.store).inspect(home)
+            with self.store.connection() as connection:
+                row = connection.execute(
+                    "SELECT state FROM generation_admissions WHERE generation_id=?",
+                    (generation,),
+                ).fetchone()
+            self.assertEqual(row["state"], "open")
+
+    def test_cleanup_pass_holds_operator_locked_tree_with_admission_open(self):
+        """GH#42082: cleanup_pass holds a locked worktree before closing admission."""
+        self.create()
+        generation = GenerationEnrollment(self.store).inspect(self.target)
+        self.git("worktree", "lock", "--reason", "operator hold", str(self.target))
+        held = cleanup_pass(self.store, self.cleanup_config(), self.output)
+        self.assertEqual((held["retired"], held["held"], held["failed"]), (0, 1, 0), held)
+        self.assertEqual(held["results"][0]["reason"], "git-worktree-locked")
+        with self.store.connection() as connection:
+            row = connection.execute(
+                "SELECT state FROM generation_admissions WHERE generation_id=?",
+                (generation,),
+            ).fetchone()
+        self.assertEqual(row["state"], "open")
+        self.git("worktree", "unlock", str(self.target))
+        retired = cleanup_pass(self.store, self.cleanup_config(), self.output)
+        self.assertEqual((retired["retired"], retired["held"], retired["failed"]),
+                         (1, 0, 0), retired)
+        self.assertFalse(self.target.exists())
 
     def test_cleanup_rotates_unproven_generations_without_adopting_them(self):
         for name in ("unknown-one", "unknown-two"):

@@ -1281,3 +1281,52 @@ test("headless workers cannot write or run mutating git in sibling worktrees", (
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// GH#42082: sealed generation refusal names generation-not-open and gives recovery guidance.
+test("sealed generation refusal names generation-not-open and gives recovery guidance (GH#42082)", async () => {
+  const { root, repo, linked } = setupRepo();
+  const realLinked = realpathSync(linked);
+  const registryScript = join(scriptsDir, "..", "worker-lifecycle", "worker-registry.py");
+  const stateDir = process.env.AIDEVOPS_LIFECYCLE_STATE_DIR;
+  try {
+    // Admit a short-lived child run on the linked worktree, let it exit, then seal via prepare-cleanup.
+    execFileSync("python3", [
+      "-E", "-s", "-B", "-c",
+      "import os, sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); " +
+      "from worker_lifecycle.launch import initialize_or_open; " +
+      "from worker_lifecycle.session import admit_session; " +
+      "store = initialize_or_open(Path(sys.argv[2])); " +
+      "admit_session(store, Path(sys.argv[3]), os.getpid(), 'ended-buzz-session')",
+      join(scriptsDir, "..", "worker-lifecycle"),
+      stateDir,
+      realLinked,
+    ], { encoding: "utf8" });
+    const prepared = JSON.parse(execFileSync("python3", [
+      "-E", "-s", "-B", registryScript, "--state-dir", stateDir,
+      "prepare-cleanup", "--path", realLinked,
+    ], { encoding: "utf8" }));
+    assert.equal(prepared.admission, "closed");
+
+    const hooks = createQualityHooks({ scriptsDir, logsDir: root, repositoryDir: realLinked });
+    await assert.rejects(
+      () => hooks.toolExecuteBefore(
+        { tool: "bash", sessionID: "fixture-owner" },
+        { args: { workdir: realLinked, command: "git status --short" } },
+      ),
+      (error) => /BLOCKED: generation-not-open;/.test(error.message)
+        && error.message.includes("sealed for retirement")
+        && error.message.includes("git -C <worktree> status")
+        && error.message.includes("aidevops buzz worktrees release"),
+    );
+
+    // Documented read-only inspection from another workdir stays allowed.
+    await assert.doesNotReject(
+      () => hooks.toolExecuteBefore(
+        { tool: "bash", sessionID: "fixture-owner" },
+        { args: { workdir: repo, command: `git -C ${realLinked} status --short` } },
+      ),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
