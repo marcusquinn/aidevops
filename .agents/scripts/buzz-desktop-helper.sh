@@ -688,6 +688,16 @@ _buzz_report_stale_interactive_overrides() {
 	return 0
 }
 
+_buzz_report_health_summary() {
+	local doctor_helper="${SCRIPT_DIR}/team-interface-buzz-doctor.py"
+	[[ -f "$doctor_helper" && ! -L "$doctor_helper" ]] || return 0
+	[[ "${AIDEVOPS_BUZZ_STATUS_SKIP_DOCTOR:-0}" == "1" ]] && return 0
+	local summary=""
+	summary=$(python3 "$doctor_helper" --summary 2>/dev/null) || return 0
+	[[ -n "$summary" ]] && printf '%s\n' "$summary"
+	return 0
+}
+
 cmd_status() {
 	local plugin_file="${HOME}/.aidevops/plugins/buzz-aidevops/plugin.js"
 	local plugin_version="not deployed"
@@ -703,6 +713,7 @@ cmd_status() {
 		done <"$plugin_file"
 	fi
 	printf 'Buzz plugin deployed: %s\n' "$plugin_version"
+	_buzz_report_health_summary
 	if [[ "$(_buzz_platform)" != "$BUZZ_PLATFORM_DARWIN" ]]; then
 		printf 'Buzz Desktop compatibility: not applicable\n'
 		return 0
@@ -930,6 +941,7 @@ show_help() {
 	cat <<'EOF'
 Usage: aidevops buzz <status|apply|rollback|reconcile> [--quiet]
        aidevops buzz acp --member NAME [--project ABSOLUTE_PATH]
+       aidevops buzz doctor [--fix] [--json]
        aidevops buzz worktrees [status|maintain [--migrate]|release WORKTREE_PATH]
        aidevops buzz media-store --source FILE --dest REL_PATH [--root DIR] [--project DIR] [--event-id ID]
 
@@ -942,6 +954,9 @@ Commands:
   reconcile   Idempotently repair structurally recognized managed drift
   acp         Run one aidevops OpenCode ACP agent for the Buzz 0.7+ aidevops plugin
               (stdout is the ACP channel; started by the plugin, not by hand)
+  doctor      Inspect Buzz agent worktrees, live ACP processes, lifecycle registry,
+              deployed plugin version, and 24h shard tool errors (--fix applies safe
+              repairs: relock unlocked homes, SIGTERM dead-cwd/stale-bundle ACP PIDs)
   worktrees   Report persistent agent homes (Git workspace _worktrees-buzz); maintain
               relocks them, --migrate moves idle legacy homes, release unlocks and
               retires a sealed or unwanted idle home (exit 1 = attention)
@@ -969,6 +984,10 @@ main() {
 	fi
 	if [[ "$command" == "media-store" ]]; then
 		python3 "${SCRIPT_DIR}/team-interface-buzz-media-store.py" "$@"
+		return $?
+	fi
+	if [[ "$command" == "doctor" ]]; then
+		python3 "${SCRIPT_DIR}/team-interface-buzz-doctor.py" "$@"
 		return $?
 	fi
 	while [[ $# -gt 0 ]]; do

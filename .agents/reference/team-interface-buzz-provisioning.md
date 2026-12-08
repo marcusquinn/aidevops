@@ -397,6 +397,23 @@ Membership route and limits (observed on Buzz 1.0.0, plugin 1.2.x):
   cancelling a pending Desktop draft is sufficient rollback before confirmation;
   deleting confirmed identities or teams remains an explicit Buzz owner action.
 
+## Health diagnostics (`aidevops buzz doctor`)
+
+Run `aidevops buzz doctor` (or `--json`) to inspect Buzz agent health across:
+worktree locks and missing/prunable directories (`team-interface-buzz-worktree.sh status`),
+read-only `worker-registry.py reuse-status`, live Buzz ACP processes with dead cwds
+or stale runtime bundles, deployed vs active `buzz-aidevops` `PLUGIN_VERSION`, and
+read-only 24h tool error / `BLOCKED:` rates in isolated Buzz OpenCode SQLite shards.
+
+- `aidevops buzz doctor --fix` performs only safe repairs: relocking unlocked agent
+  homes (`team-interface-buzz-worktree.sh maintain`) and sending `SIGTERM` to
+  verified current-user Buzz ACP processes whose cwd disappeared or whose bundle is
+  stale. It never deletes directories or mutates `worker-registry.py` SQLite rows.
+- Alert deduplication state is stored with mode `0600` at
+  `~/.aidevops/.agent-workspace/state/buzz-doctor-state.json`.
+- `aidevops buzz status` includes a fast single-line `Buzz health:` summary within
+  the Settings card's 5 s / 16 KiB budget.
+
 ## Verification
 
 ```bash
