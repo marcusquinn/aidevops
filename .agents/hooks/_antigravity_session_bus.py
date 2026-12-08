@@ -48,6 +48,20 @@ def _first_line(raw: Any, width: int) -> str:
     return text.splitlines()[0].strip()[:width] if text else ""
 
 
+def _detect_runtime(event: dict[str, Any]) -> str:
+    """Distinguish Antigravity App vs CLI vs IDE from transcriptPath or environment."""
+    transcript = str(event.get("transcriptPath") or "").replace("\\", "/").lower()
+    if "/antigravity-cli/" in transcript:
+        return "antigravity-cli"
+    if "/antigravity-ide/" in transcript:
+        return "antigravity-ide"
+    if "/antigravity/" in transcript:
+        return "antigravity-app"
+    if os.environ.get("ANTIGRAVITY_AGENTAPI_EXE") or os.environ.get("ANTIGRAVITY_LS_ADDRESS"):
+        return "antigravity-app"
+    return "antigravity-cli"
+
+
 def _resolve_metadata(
     existing: dict[str, Any] | None,
     cwd: str,
@@ -102,6 +116,7 @@ def publish_presence(event: dict[str, Any], status: str) -> dict[str, Any] | Non
         "pid": pid,
         "start_token": token,
         "kind": "antigravity",
+        "runtime": _detect_runtime(event),
         "messageable": True,
         "repo": repo,
         "worktree": worktree,

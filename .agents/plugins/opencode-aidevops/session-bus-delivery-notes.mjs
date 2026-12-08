@@ -15,13 +15,18 @@ function workerNote(type, record) {
   return `${record.handle} is a pulse worker (${record.status}); it sees the message at its next tool result and is never woken.${answer}`;
 }
 
-function antigravityNote(type, record) {
+function antigravityNote(type, record, sender, root) {
   const active = ACTIVE_STATUSES.has(record.status);
   const answer = type === "ask" ? " It answers via aidevops sessions reply; the reply arrives in this session." : "";
   if (active) {
     return `${record.handle} is an Antigravity session (${record.status}); it sees the message at its next hook step.${answer}`;
   }
-  return `${record.handle} is an Antigravity session (${record.status}); idle Antigravity tabs are not externally woken, so it sees the message on its next turn.${answer}`;
+  if (type === "ask" && store.canWakeAntigravity(root, record)) {
+    const app = remoteSenderApp(sender);
+    if (app) return `${record.handle} is an Antigravity session (${record.status}); remote chat (${app}) asks do not wake it without chat-wake opt-in.${answer}`;
+    return `${record.handle} is an Antigravity session (${record.status}); the Antigravity wake relay/watcher wakes it (at most ${store.LIMITS.wakesPerHour} wakes per hour).${answer}`;
+  }
+  return `${record.handle} is an Antigravity session (${record.status}); idle Antigravity tabs are not externally woken without the relay sidecar or watch-inbox, so it sees the message on its next turn.${answer}`;
 }
 
 /**
@@ -51,18 +56,21 @@ function recipientKind(record) {
   return ACTIVE_STATUSES.has(record.status) ? "active" : "idle";
 }
 
-/** GH#40449/t19630: return true when an ask to an idle session cannot wake it, so waiting cannot help. */
-export function remoteAskToIdle(record, sender) {
-  if (store.isAntigravity(record)) return !ACTIVE_STATUSES.has(record.status);
+/** GH#40449/t19630/t19635: return true when an ask to an idle session cannot wake it, so waiting cannot help. */
+export function remoteAskToIdle(record, sender, root = "") {
+  if (store.isAntigravity(record)) {
+    if (ACTIVE_STATUSES.has(record.status)) return false;
+    return !store.canWakeAntigravity(root, record) || Boolean(remoteSenderApp(sender));
+  }
   if (recipientKind(record) !== "idle" || record.interface) return false;
   return Boolean(remoteSenderApp(sender));
 }
 
-export function deliveryNote(type, record, sender) {
+export function deliveryNote(type, record, sender, root = "") {
   const kind = recipientKind(record);
   if (kind === "offline") return OFFLINE_NOTE;
   if (kind === "worker") return workerNote(type, record);
-  if (kind === "antigravity") return antigravityNote(type, record);
+  if (kind === "antigravity") return antigravityNote(type, record, sender, root);
   if (kind === "active") return `${record.handle} is ${record.status}; it sees the message at its next tool result.`;
   return idleNote(type, record, sender);
 }
