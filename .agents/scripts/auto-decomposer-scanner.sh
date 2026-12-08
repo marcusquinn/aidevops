@@ -62,6 +62,14 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 # shellcheck source=shared-constants.sh
 [[ -f "${SCRIPT_DIR}/shared-constants.sh" ]] && source "${SCRIPT_DIR}/shared-constants.sh"
+if ! declare -F pulse_rest_core_priority_snapshot >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/pulse-rate-limit-circuit-breaker.sh" ]]; then
+	# shellcheck source=./pulse-rate-limit-circuit-breaker.sh
+	source "${SCRIPT_DIR}/pulse-rate-limit-circuit-breaker.sh" || true
+fi
+if ! declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/shared-gh-budget-policy.sh" ]]; then
+	# shellcheck source=./shared-gh-budget-policy.sh
+	source "${SCRIPT_DIR}/shared-gh-budget-policy.sh" || true
+fi
 
 # t2949: PARENT_TASK_NUDGE_SECONDS drives both age thresholds (default 4h = 14400s).
 # Derive hours from seconds for the scanner's hour-based comparisons.
@@ -379,6 +387,14 @@ _iso_cutoff_hours_ago() {
 	return 0
 }
 
+_fetch_existing_decompose_titles() {
+	local repo="$1"
+	gh issue list --repo "$repo" --label "$SCANNER_LABEL" \
+		--state all --limit 1000 \
+		--json title 2>/dev/null || printf '[]\n'
+	return 0
+}
+
 # Return 0 if a decompose issue already exists for this parent (any
 # state — open, closed, merged, superseded). We dedupe across all states
 # so that a closed "premise falsified" Outcome A never triggers another
@@ -387,20 +403,31 @@ _iso_cutoff_hours_ago() {
 _decompose_issue_exists() {
 	local repo="$1"
 	local parent_num="$2"
+	local prefetched_json="${3:-}"
 	# Titles are "Decompose parent-task #NNN: <title>" — include the colon
 	# so startswith("#1234:") cannot false-positive-match "#12345:". Filter
 	# client-side via jq --arg to avoid shell interpolation in the filter
 	# expression. --paginate retrieves all dedup-labelled issues regardless
 	# of count; stderr is not suppressed so jq errors surface in logs.
 	local title_prefix="Decompose parent-task #${parent_num}:"
-	local count
-	count=$(gh issue list --repo "$repo" --label "$SCANNER_LABEL" \
-		--state all --limit 1000 \
-		--json title \
-		| jq --arg prefix "$title_prefix" \
-			'[.[] | select(.title | startswith($prefix))] | length' \
-		|| echo "0")
-	[[ "$count" =~ ^[1-9][0-9]*$ ]]
+	local count="0"
+	if [[ -n "$prefetched_json" ]]; then
+		count=$(printf '%s' "$prefetched_json" \
+			| jq --arg prefix "$title_prefix" \
+				'[.[] | select(.title | startswith($prefix))] | length' \
+			|| echo "0")
+	else
+		count=$(gh issue list --repo "$repo" --label "$SCANNER_LABEL" \
+			--state all --limit 1000 \
+			--json title \
+			| jq --arg prefix "$title_prefix" \
+				'[.[] | select(.title | startswith($prefix))] | length' \
+			|| echo "0")
+	fi
+	if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
+		return 0
+	fi
+	return 1
 }
 
 # Render the worker-ready decompose issue body. The body includes 5 of
@@ -598,41 +625,72 @@ _evaluate_gh21017_skip_reason() {
 	return 0
 }
 
+_auto_decomposer_worker_reserve_allows() {
+	local repo="$1"
+	if [[ "${AIDEVOPS_IGNORE_WORKER_RESERVE:-0}" == "1" ]]; then
+		return 0
+	fi
+	if declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1 && ! gh_budget_worker_reserve_allows; then
+		log "Deferring ${repo}: REST-core worker reserve active"
+		return 1
+	fi
+	return 0
+}
+
+_resolve_parent_body() {
+	local repo="$1"
+	local parent_num="$2"
+	local parent_obj="$3"
+	local has_body=""
+	has_body=$(printf '%s' "$parent_obj" | jq -r 'has("body") and (.body != null)')
+	if [[ "$has_body" == true ]]; then
+		printf '%s' "$parent_obj" | jq -r '.body // ""'
+		return 0
+	fi
+	gh api "repos/${repo}/issues/${parent_num}" --jq '.body // ""' 2>/dev/null || printf ''
+	return 0
+}
+
 do_scan() {
 	local repo="$1"
 	local dry_run="$2"
+	_auto_decomposer_worker_reserve_allows "$repo" || return 0
 	log "Scanning ${repo} for stale parent-tasks (fresh: ≥${SCANNER_FRESH_PARENT_HOURS}h, aged: ≥${SCANNER_NUDGE_AGE_HOURS}h)"
 
-	local parents_json
+	local parents_json empty_arr="[]"
 	parents_json=$(gh issue list --repo "$repo" --label "parent-task" \
 		--state open --limit "$SCANNER_PARENT_LIST_LIMIT" \
-		--json number,title 2>/dev/null || echo "[]")
-	if [[ "$parents_json" == "[]" ]]; then
+		--json number,title,body 2>/dev/null || printf '%s' "$empty_arr")
+	if [[ "$parents_json" == "$empty_arr" ]]; then
 		log "No open parent-task issues in ${repo}"
 		return 0
 	fi
 
-	local now_epoch
+	local existing_decompose_json now_epoch
+	existing_decompose_json=$(_fetch_existing_decompose_titles "$repo")
 	now_epoch=$(date +%s)
 
 	local issues_created=0 total_seen=0 skipped_no_nudge=0 skipped_too_young=0 skipped_existing=0 skipped_refiled=0
-	# GH#21017: counters for the new skip paths.
 	local skipped_has_children=0 skipped_maintainer_activity=0 skipped_phase_reconcile=0
-	while IFS=$'\t' read -r parent_num parent_title; do
-		[[ -z "$parent_num" ]] && continue
+	local parent_obj="" parent_num="" parent_title="" parent_body="" skip_reason=""
+	while IFS= read -r parent_obj; do
+		[[ -n "$parent_obj" ]] || continue
+		_auto_decomposer_worker_reserve_allows "$repo" || break
+		parent_num=$(printf '%s' "$parent_obj" | jq -r '.number // empty')
+		[[ -n "$parent_num" ]] || continue
+		parent_title=$(printf '%s' "$parent_obj" | jq -r '.title // ""')
 		total_seen=$((total_seen + 1))
 		if [[ "$issues_created" -ge "$SCANNER_MAX_ISSUES" ]]; then
 			log "Max decompose issues per run reached (${SCANNER_MAX_ISSUES})"
 			break
 		fi
 
-		if _decompose_issue_exists "$repo" "$parent_num"; then
+		if _decompose_issue_exists "$repo" "$parent_num" "$existing_decompose_json"; then
 			log "parent #${parent_num}: decompose issue already exists, skip"
 			skipped_existing=$((skipped_existing + 1))
 			continue
 		fi
 
-		# Per-parent re-file gate: skip if filed within AUTO_DECOMPOSER_INTERVAL.
 		local last_filed
 		last_filed=$(_read_parent_last_filed "$repo" "$parent_num")
 		if [[ "$last_filed" -gt 0 ]]; then
@@ -645,11 +703,7 @@ do_scan() {
 			fi
 		fi
 
-		# GH#21017: Skip on body decomposition markers or recent maintainer
-		# activity. Helper returns "" on fetch failure → fall through to
-		# the existing nudge-age gate.
-		local parent_body skip_reason
-		parent_body=$(gh api "repos/${repo}/issues/${parent_num}" --jq '.body // ""' 2>/dev/null || echo "")
+		parent_body=$(_resolve_parent_body "$repo" "$parent_num" "$parent_obj")
 		skip_reason=$(_evaluate_gh21017_skip_reason "$repo" "$parent_num" "$parent_body")
 		case "$skip_reason" in
 			phase-plan-awaiting-reconcile) log "[skip:phase-plan-awaiting-reconcile] parent #${parent_num}: ## Phases has zero child refs; parent reconcile will bootstrap the next phase child"; skipped_phase_reconcile=$((skipped_phase_reconcile + 1)); continue ;;
@@ -665,14 +719,8 @@ do_scan() {
 			continue
 		fi
 
-		# Determine eligibility threshold based on whether the parent is fresh.
-		# A fresh parent has 0 non-nudge comments — no human or other-bot activity
-		# beyond the automated nudge. Fresh parents get a shorter threshold (6h
-		# default) because waiting 24h on a pristine issue is unnecessarily slow.
-		local non_nudge_count
+		local non_nudge_count threshold="$SCANNER_NUDGE_AGE_HOURS" parent_kind="aged"
 		non_nudge_count=$(_count_non_nudge_comments "$repo" "$parent_num")
-		local threshold="$SCANNER_NUDGE_AGE_HOURS"
-		local parent_kind="aged"
 		if [[ "$non_nudge_count" -eq 0 ]]; then
 			threshold="$SCANNER_FRESH_PARENT_HOURS"
 			parent_kind="fresh"
@@ -687,12 +735,10 @@ do_scan() {
 		log "parent #${parent_num}: ${parent_kind} nudge ${hours}h old (threshold ${threshold}h), filing decompose issue"
 		_create_decompose_issue "$repo" "$parent_num" "$parent_title" "$dry_run"
 		issues_created=$((issues_created + 1))
-
-		# Record the filing time in the per-parent state file (skip for dry-run).
 		if [[ "$dry_run" != true ]]; then
 			_update_parent_state "$repo" "$parent_num" "$now_epoch"
 		fi
-	done < <(printf '%s' "$parents_json" | jq -r '.[] | "\(.number)\t\(.title)"')
+	done < <(printf '%s' "$parents_json" | jq -c '.[]')
 
 	log "Scan done. Parents seen: ${total_seen}, created: ${issues_created}, skipped(existing): ${skipped_existing}, skipped(no-nudge): ${skipped_no_nudge}, skipped(too-young): ${skipped_too_young}, skipped(re-file gate): ${skipped_refiled}, skipped(phase-reconcile): ${skipped_phase_reconcile}, skipped(has-children): ${skipped_has_children}, skipped(maintainer-activity): ${skipped_maintainer_activity}"
 	return 0

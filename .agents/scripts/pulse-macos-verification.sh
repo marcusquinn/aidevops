@@ -192,7 +192,7 @@ _pulse_macos_resolve_login() {
 	local state="$1"
 	local ttl="${AIDEVOPS_PULSE_MACOS_LOGIN_TTL_SECONDS:-300}"
 	[[ "$ttl" =~ ^[0-9]+$ ]] || ttl=300
-	local fp="" cache_file=""
+	local fp="" fp_after="" cache_file=""
 	local now=0 mtime=0 cached="" login="" tmp_file=""
 	if [[ "$ttl" -gt 0 && -n "$state" && "$(type -t gh 2>/dev/null || true)" != "function" ]] && declare -F _file_mtime_epoch >/dev/null 2>&1; then
 		fp=$(_pulse_macos_auth_fingerprint) || fp=""
@@ -215,7 +215,10 @@ _pulse_macos_resolve_login() {
 	login=$(gh api user --jq .login) || return 1
 	if [[ -n "$cache_file" && "$ttl" -gt 0 ]] &&
 		[[ "$login" =~ ^[A-Za-z0-9]$ || "$login" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,37}[A-Za-z0-9]$ ]]; then
-		if mkdir -p "$state" 2>/dev/null; then
+		# Re-verify auth fingerprint post-lookup so concurrent hosts.yml
+		# rotation during gh api user cannot persist a mismatched login.
+		fp_after=$(_pulse_macos_auth_fingerprint) || fp_after=""
+		if [[ -n "$fp_after" && "$fp_after" == "$fp" ]] && mkdir -p "$state" 2>/dev/null; then
 			tmp_file=$(mktemp "${state}/.login.XXXXXX" 2>/dev/null || true)
 			if [[ -n "$tmp_file" ]]; then
 				chmod 600 "$tmp_file" 2>/dev/null || true
@@ -234,8 +237,8 @@ _pulse_macos_resolve_login() {
 _pulse_macos_candidates() {
 	local repo="$1" path="$2" state="$3" pr_numbers="" pr="" row="" head="" base="" author="" fork=""
 	local permission="" current="" attempt=""
-	local empty_ttl="${AIDEVOPS_PULSE_MACOS_EMPTY_TTL_SECONDS:-300}"
-	[[ "$empty_ttl" =~ ^[0-9]+$ ]] || empty_ttl=300
+	local empty_ttl="${AIDEVOPS_PULSE_MACOS_EMPTY_TTL_SECONDS:-900}"
+	[[ "$empty_ttl" =~ ^[0-9]+$ ]] || empty_ttl=900
 	local empty_dir="${state}/empty-scan"
 	local empty_stamp="${empty_dir}/${repo//\//_}.stamp"
 	if [[ "$empty_ttl" -gt 0 && -f "$empty_stamp" && ! -L "$empty_stamp" ]] && declare -F _file_mtime_epoch >/dev/null 2>&1; then
