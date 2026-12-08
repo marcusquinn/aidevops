@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.364] - 2026-12-08
+
+### Fixed
+
+- classify intact other-key permission grants/withdrawals as UNVERIFIABLE_SIGNER (#42073)
+
 ## [3.39.363] - 2026-12-08
 
 ### Fixed
