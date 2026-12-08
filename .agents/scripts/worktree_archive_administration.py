@@ -12,7 +12,7 @@ from worktree_archive_readiness import (
     read_admin_bytes, validate_readiness_payload,
 )
 from worktree_archive_admin_entries import (
-    OPERATIONS as OPERATIONS, admin_entry_ignorable,
+    admin_entry_ignorable,
     sparse_checkout_fingerprint, validate_admin_entry as validate_admin_entry,
 )
 from worktree_archive_git import (

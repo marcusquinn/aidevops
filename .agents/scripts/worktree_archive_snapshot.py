@@ -27,8 +27,8 @@ from worktree_archive_untracked import (
 )
 from worktree_archive_administration import (
     ADMIN_FILES, administration, git, load_administration,
-    OPERATIONS as OPERATIONS,
 )
+from worktree_archive_admin_entries import OPERATIONS as OPERATIONS
 from worktree_archive_state import inventories, supported_state
 from worktree_archive_state import capture_merge, restore_merge
 from worktree_archive_index import (
