@@ -7,6 +7,13 @@
 [[ -n "${_DISPATCH_CLAIM_RUNTIME_LOADED:-}" ]] && return 0
 _DISPATCH_CLAIM_RUNTIME_LOADED=1
 
+_DCR_SCRIPT_DIR="${BASH_SOURCE[0]%/*}"
+[[ "$_DCR_SCRIPT_DIR" == "${BASH_SOURCE[0]}" ]] && _DCR_SCRIPT_DIR="."
+if ! declare -F _file_mtime_epoch >/dev/null 2>&1 && [[ -f "${_DCR_SCRIPT_DIR}/portable-stat.sh" ]]; then
+	# shellcheck source=./portable-stat.sh
+	source "${_DCR_SCRIPT_DIR}/portable-stat.sh" || true
+fi
+
 #######################################
 # Generate a unique nonce for this claim attempt.
 # Uses /dev/urandom for uniqueness; falls back to date+PID.
@@ -265,8 +272,41 @@ _dch_gh_read_with_deferral() {
 	return "$rc"
 }
 
+_dcr_sha256_prefix() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum | awk '{print substr($1, 1, 24)}'
+	elif command -v shasum >/dev/null 2>&1; then
+		shasum -a 256 | awk '{print substr($1, 1, 24)}'
+	else
+		cksum | awk '{printf "%s-%s\n", $1, $2}'
+	fi
+	return 0
+}
+
+_dcr_auth_fingerprint() {
+	local gh_bin="" hosts_file="" hosts_digest=""
+	gh_bin=$(command -v gh 2>/dev/null || true)
+	hosts_file="${GH_CONFIG_DIR:-${HOME}/.config/gh}/hosts.yml"
+	if [[ -r "$hosts_file" && ! -L "$hosts_file" ]]; then
+		hosts_digest=$(_dcr_sha256_prefix <"$hosts_file" 2>/dev/null || true)
+	fi
+	printf 'v1\ntoken=%s\ngithub_token=%s\nhost=%s\nconfig_dir=%s\ngh=%s\nhosts=%s\n' \
+		"${GH_TOKEN:-}" "${GITHUB_TOKEN:-}" "${GH_HOST:-}" "${GH_CONFIG_DIR:-}" \
+		"$gh_bin" "$hosts_digest" | _dcr_sha256_prefix
+	return 0
+}
+
+_dcr_valid_github_login() {
+	local login="${1:-}"
+	[[ "$login" =~ ^[A-Za-z0-9]$ || "$login" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,37}[A-Za-z0-9]$ ]]
+}
+
 #######################################
 # Resolve the current runner's GitHub login.
+# Uses a short-TTL file cache keyed by the SHA-256 auth fingerprint
+# (DISPATCH_CLAIM_RUNNER_IDENTITY_TTL, default 300s; 0 disables) so token,
+# config, or gh-binary changes invalidate immediately. Collaborator
+# write-permission guards in shared-gh-wrappers-safe-edit.sh remain uncached.
 # Args: $1 = optional override login
 # Returns: login string on stdout
 #######################################
@@ -276,8 +316,48 @@ _resolve_runner() {
 		printf '%s' "$override"
 		return 0
 	fi
+	local ttl="${DISPATCH_CLAIM_RUNNER_IDENTITY_TTL:-300}"
+	[[ "$ttl" =~ ^[0-9]+$ ]] || ttl=300
+	local cache_dir="${AIDEVOPS_CACHE_DIR:-${HOME}/.aidevops/cache}"
+	local fp="" cache_file="" now=0 mtime=0 cached="" login="" tmp_file=""
+	if [[ "$ttl" -gt 0 ]] && declare -F _file_mtime_epoch >/dev/null 2>&1; then
+		fp=$(_dcr_auth_fingerprint)
+		if [[ -n "$fp" ]]; then
+			cache_file="${cache_dir}/dispatch-claim-runner-${fp}"
+			if [[ -f "$cache_file" && ! -L "$cache_file" ]]; then
+				now=$(date -u '+%s')
+				mtime=$(_file_mtime_epoch "$cache_file" 2>/dev/null || printf '0')
+				[[ "$mtime" =~ ^[0-9]+$ ]] || mtime=0
+				if [[ "$mtime" -gt 0 && $((now - mtime)) -ge 0 && $((now - mtime)) -lt "$ttl" ]]; then
+					IFS= read -r cached <"$cache_file" 2>/dev/null || cached=""
+					if _dcr_valid_github_login "$cached"; then
+						printf '%s' "$cached"
+						return 0
+					fi
+				fi
+			fi
+		fi
+	fi
 	# Try gh API (honoring bounded local_admission deferral when opted in), fall back to whoami
-	_dch_gh_read_with_deferral runner_identity gh api user --jq '.login' || whoami
+	if login=$(_dch_gh_read_with_deferral runner_identity gh api user --jq '.login') && [[ -n "$login" ]]; then
+		if [[ -n "$cache_file" && "$ttl" -gt 0 ]] && _dcr_valid_github_login "$login"; then
+			if mkdir -p "$cache_dir" 2>/dev/null; then
+				chmod 700 "$cache_dir" 2>/dev/null || true
+				tmp_file=$(mktemp "${cache_dir}/.dispatch-claim-runner.XXXXXX" 2>/dev/null || true)
+				if [[ -n "$tmp_file" ]]; then
+					chmod 600 "$tmp_file" 2>/dev/null || true
+					if printf '%s\n' "$login" >"$tmp_file" 2>/dev/null; then
+						mv -f "$tmp_file" "$cache_file" 2>/dev/null || rm -f "$tmp_file" 2>/dev/null || true
+					else
+						rm -f "$tmp_file" 2>/dev/null || true
+					fi
+				fi
+			fi
+		fi
+		printf '%s' "$login"
+		return 0
+	fi
+	whoami
 	return 0
 }
 

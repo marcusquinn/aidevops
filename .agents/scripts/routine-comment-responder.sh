@@ -159,24 +159,84 @@ _worker_reserve_allows_scan() {
 	return 0
 }
 
+_record_clean_issue_updated() {
+	local state_file="$1"
+	local issue_number="$2"
+	local updated_at="$3"
+	local tmp_file=""
+	[[ -n "$issue_number" && -n "$updated_at" ]] || return 0
+	tmp_file=$(mktemp "${STATE_DIR}/.clean_updated.XXXXXX" 2>/dev/null) || return 0
+	if [[ -f "$state_file" ]]; then
+		grep -Ev "^${issue_number}\\|" "$state_file" >"$tmp_file" 2>/dev/null || true
+	fi
+	printf '%s|%s\n' "$issue_number" "$updated_at" >>"$tmp_file"
+	mv -f "$tmp_file" "$state_file" 2>/dev/null || rm -f "$tmp_file" 2>/dev/null || true
+	return 0
+}
+
+_scan_issue_comments() {
+	local repo_slug="$1"
+	local issue_number="$2"
+	local issue_updated_at="$3"
+	local self_login="$4"
+	local ops_regex="$5"
+	local responded_file="$6"
+	local handoff_file="$7"
+	local clean_updated_file="$8"
+
+	if [[ -n "$issue_updated_at" && -f "$clean_updated_file" ]] &&
+		grep -Fxq "${issue_number}|${issue_updated_at}" "$clean_updated_file" 2>/dev/null; then
+		return 0
+	fi
+
+	local comments_json=""
+	comments_json=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments" \
+		--jq '.[] | {id, author: .user.login, is_bot: (.user.type == "Bot"), created: .created_at, body: .body}' 2>/dev/null) || return 0
+
+	if [[ -z "$comments_json" ]]; then
+		_record_clean_issue_updated "$clean_updated_file" "$issue_number" "$issue_updated_at"
+		return 0
+	fi
+
+	local filtered_comments="" issue_found=0 comment_id="" author="" body_preview=""
+	# Do not export public comment text to the caller, even as a preview.
+	filtered_comments=$(echo "$comments_json" | jq -r --arg ops_regex "$ops_regex" 'select(.is_bot == false) | .body |= (. // "") | select(.body | test($ops_regex) | not) | "\(.id)|\(.author)|"') || return 0
+	while IFS='|' read -r comment_id author body_preview; do
+		[[ -z "$comment_id" ]] && continue
+		if [[ "$author" == "$self_login" ]] && _is_routine_ops_comment "$body_preview"; then
+			continue
+		fi
+		if _comment_already_recorded "$responded_file" "$comment_id"; then
+			continue
+		fi
+		# Manual handoffs remain recoverable in their own state file,
+		# but do not starve later comments on every Pulse cycle.
+		if _comment_already_recorded "$handoff_file" "$comment_id"; then
+			continue
+		fi
+		echo "${issue_number}|${comment_id}|${author}|${body_preview}"
+		issue_found=$((issue_found + 1))
+	done <<<"$filtered_comments"
+
+	if [[ "$issue_found" -eq 0 ]]; then
+		_record_clean_issue_updated "$clean_updated_file" "$issue_number" "$issue_updated_at"
+	fi
+	_RCR_LAST_ISSUE_FOUND="$issue_found"
+	return 0
+}
+
 cmd_scan() {
 	local repo_slug="$1"
 	local repo_path="$2"
 
 	_worker_reserve_allows_scan "$repo_slug" || return 0
 
-	local self_login
-	self_login=$(_get_self_login)
-	if [[ -z "$self_login" ]]; then
-		_log "scan: cannot detect GitHub login — skipping"
-		return 0
-	fi
-
-	# Skip repos whose last successful scan found no routine-tracking issues.
+	# Skip repos whose last successful scan found no routine-tracking issues
+	# before making any GitHub identity or issue-list reads.
 	local empty_stamp="${STATE_DIR}/${repo_slug//\//_}_empty.stamp"
 	local empty_ttl="${ROUTINE_COMMENT_EMPTY_TTL_SECONDS:-3600}"
 	[[ "$empty_ttl" =~ ^[0-9]+$ ]] || empty_ttl=3600
-	if [[ -f "$empty_stamp" ]]; then
+	if [[ "$empty_ttl" -gt 0 && -f "$empty_stamp" ]]; then
 		local stamp_mtime now_epoch
 		stamp_mtime=$(_file_mtime_epoch "$empty_stamp")
 		now_epoch=$(date +%s)
@@ -186,10 +246,17 @@ cmd_scan() {
 		fi
 	fi
 
+	local self_login
+	self_login=$(_get_self_login)
+	if [[ -z "$self_login" ]]; then
+		_log "scan: cannot detect GitHub login — skipping"
+		return 0
+	fi
+
 	# Get routine-tracking issues (a failed list writes no stamp)
 	local issues_json
 	if ! issues_json=$(gh issue list --repo "$repo_slug" --label "routine-tracking" \
-		--state open --json number --jq '.[].number' 2>/dev/null); then
+		--state open --json number,updatedAt --jq '.[] | "\(.number)|\(.updatedAt // "")"' 2>/dev/null); then
 		_log "scan: issue list failed for ${repo_slug}"
 		return 0
 	fi
@@ -205,49 +272,19 @@ cmd_scan() {
 	responded_file=$(_responded_file_for_repo "$repo_slug")
 	touch "$responded_file"
 	local handoff_file="${STATE_DIR}/${repo_slug//\//_}_handoff.txt"
+	local clean_updated_file="${STATE_DIR}/${repo_slug//\//_}_clean_updated.txt"
 
 	local ops_regex
 	ops_regex=$(_routine_ops_comment_regex)
 
 	local found=0
-	while IFS= read -r issue_number; do
+	local issue_number="" issue_updated_at="" _RCR_LAST_ISSUE_FOUND=0
+	while IFS='|' read -r issue_number issue_updated_at; do
 		[[ -z "$issue_number" ]] && continue
-
-		# Get comments on this issue
-		local comments_json
-		comments_json=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments" \
-			--jq '.[] | {id, author: .user.login, is_bot: (.user.type == "Bot"), created: .created_at, body: .body}' 2>/dev/null) || continue
-
-		[[ -z "$comments_json" ]] && continue
-
-		# Do not export public comment text to the caller, even as a preview.
-		echo "$comments_json" | jq -r --arg ops_regex "$ops_regex" 'select(.is_bot == false) | .body |= (. // "") | select(.body | test($ops_regex) | not) | "\(.id)|\(.author)|"' |
-			while IFS='|' read -r comment_id author body_preview; do
-				[[ -z "$comment_id" ]] && continue
-
-				# Skip if this is the repo owner posting dispatch/ops content
-				# (the self_login check catches automated comments from the user's account)
-				if [[ "$author" == "$self_login" ]]; then
-					# Check if this looks like a genuine user comment (not automation)
-					# Automation comments start with specific markers
-					if _is_routine_ops_comment "$body_preview"; then
-						continue
-					fi
-				fi
-
-				# Skip if already responded to
-				if _comment_already_recorded "$responded_file" "$comment_id"; then
-					continue
-				fi
-				# Manual handoffs remain recoverable in their own state file,
-				# but do not starve later comments on every Pulse cycle.
-				if _comment_already_recorded "$handoff_file" "$comment_id"; then
-					continue
-				fi
-
-				echo "${issue_number}|${comment_id}|${author}|${body_preview}"
-				found=$((found + 1))
-			done
+		_RCR_LAST_ISSUE_FOUND=0
+		_scan_issue_comments "$repo_slug" "$issue_number" "$issue_updated_at" \
+			"$self_login" "$ops_regex" "$responded_file" "$handoff_file" "$clean_updated_file"
+		found=$((found + _RCR_LAST_ISSUE_FOUND))
 	done <<<"$issues_json"
 
 	_log "scan: found ${found} unanswered comments in ${repo_slug}"
