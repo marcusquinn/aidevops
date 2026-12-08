@@ -29,6 +29,7 @@ import json
 import os
 from pathlib import Path
 import subprocess  # nosec B404 -- exception types only; this module starts no process here.
+import sqlite3
 import sys
 import time
 
@@ -127,19 +128,22 @@ def registry_owned(path: Path, current: Pass) -> bool:
     Only a successful enrollment lookup defers. A damaged marker, an unreadable
     registry or a tree that is not enrolled falls through to the evidence pass,
     whose owner check refuses or judges it exactly as before. The answer is
-    cached for the pass, so prefetch and judgement ask Git once.
+    cached for the pass only when positive; a negative is re-observed at judgement.
     """
     store = getattr(current.owner, "store", None)
     if store is None:
         return False
     key = ("registry-owned", str(path))
-    if key not in current.finished:
-        try:
-            GenerationEnrollment(store).inspect_retirement(path)
-            current.finished[key] = True
-        except (ValueError, OSError, subprocess.SubprocessError):
-            current.finished[key] = False
-    return bool(current.finished[key])
+    if current.finished.get(key):
+        return True
+    # A negative answer is never cached: adoption may enroll the tree between
+    # prefetch and judgement, and a stale False would let reclaim judge it.
+    try:
+        GenerationEnrollment(store).inspect_retirement(path)
+    except (ValueError, OSError, subprocess.SubprocessError, sqlite3.Error):
+        return False
+    current.finished[key] = True
+    return True
 
 
 def defer_to_registry(path: Path, receipt: dict) -> dict:

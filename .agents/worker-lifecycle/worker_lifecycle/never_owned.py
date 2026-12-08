@@ -29,6 +29,7 @@ from .reclaim.evidence import references
 from .reclaim.host import locked, metadata_directory
 from .reclaim.trash import RESERVED_NAMES
 from .reclaim.unowned import authorize as authorize_unowned, unowned_authorized
+from .pull_requests import OpenPullRequestCache
 from .retirement import _event, _git, pull_request_state
 from .retirement_containers import container_name
 from .storage import LifecycleRegistry
@@ -161,7 +162,7 @@ def _adoptable(store: LifecycleRegistry, path: Path) -> str | None:
 
 def _adopt_one(
     store: LifecycleRegistry, repositories: dict[str, tuple[str, str]], root: Path,
-    path: Path, cache: dict,
+    path: Path, cache: dict, open_prs: OpenPullRequestCache,
 ) -> dict[str, object]:
     """Enroll one unenrolled tree whose PRs are finished, then retire it archive-first.
 
@@ -174,6 +175,9 @@ def _adopt_one(
                   "--git-common-dir")
     if common not in repositories:
         return {"status": "outside-maintenance-scope"}
+    hold = open_prs.hold_reason(path, repositories[common][0])
+    if hold is not None:
+        return {"status": "held", "reason": hold}
     state, numbers = pull_request_state(branch_prs(path, repositories[common][0], cache, 60))
     reason = pull_request_hold(state)
     if reason is not None:
@@ -207,22 +211,32 @@ def adopt_backlog(
     validate_archive_path(root)
     deadline = time.monotonic() + budget_seconds
     cache: dict = {}
+    open_prs = OpenPullRequestCache()
     report: dict[str, object] = {
         "status": "adopt-backlog", "examined": 0, "adopted": 0, "retired": 0,
         "held": 0, "failed": 0, "skipped": 0, "results": [],
         "cleanup_authorized": False,
     }
     results: list[dict[str, object]] = []
-    for path in sorted(base_dir.iterdir()):
+    position = store.directory / "adopt-position"
+    try:
+        after = position.read_text().strip()
+    except OSError:
+        after = ""
+    last = after
+    exhausted = True
+    for path in (entry for entry in sorted(base_dir.iterdir()) if entry.name > after):
         if time.monotonic() >= deadline or report["examined"] >= limit:
+            exhausted = False
             break
+        last = path.name
         skipped = _adoptable(store, path)
         if skipped is not None:
             report["skipped"] += 1
             continue
         report["examined"] += 1
         try:
-            result = _adopt_one(store, repositories, root, path, cache)
+            result = _adopt_one(store, repositories, root, path, cache, open_prs)
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             result = failure_result("", failure_details(error))
             result.pop("_counter", None)
@@ -234,4 +248,13 @@ def adopt_backlog(
         result["path"] = str(path)
         results.append(result)
     report["results"] = results
+    # Resume after the last entry handled so held trees cannot starve later
+    # ones; a full traversal restarts from the beginning.
+    try:
+        if exhausted:
+            position.unlink(missing_ok=True)
+        else:
+            position.write_text(last + "\n")
+    except OSError:
+        pass
     return report
