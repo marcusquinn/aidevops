@@ -13,7 +13,7 @@
 export const inject = ["react", "settingsCards", "host", "agents"];
 
 // Bump only when plugin files change; Buzz revisions are content hashes.
-const PLUGIN_VERSION = "1.7.0";
+const PLUGIN_VERSION = "1.8.0";
 const TYPE_ID = "aidevops";
 /** An empty project folder means the aidevops repository registered on this
  * computer: the launcher resolves it from `repos.json`. Agents for a project
@@ -26,6 +26,8 @@ const DEFAULT_PROJECT = "~/Git/aidevops";
 const TOOL_SERVER = "buzz";
 /** Buzz tools that answer where people see it, so no fallback reply is due. */
 const ANSWERS = new Set(["send", "reply_in_subthread", "edit", "react"]);
+/** Background trigger types that yield to queued owner messages (GH#42185). */
+const BACKGROUND_TRIGGER_TYPES = new Set(["attention", "plugin"]);
 /** Covers the launcher: roster, worktree, overlay and OpenCode start-up. */
 const START_TIMEOUT_MS = 180_000;
 const REQUEST_TIMEOUT_MS = 60_000;
@@ -343,10 +345,61 @@ function newRuntime(key, agentKey = key) {
     lastSilentBlock: new Map(),
     active: undefined,
     handle: undefined,
-    queue: Promise.resolve(),
+    pending: [],
+    running: undefined,
     idle: undefined,
     lastUsedAt: 0,
   };
+}
+
+function deliveryPriority(delivery) {
+  const type = String(delivery?.trigger?.type ?? "").trim().toLowerCase();
+  return BACKGROUND_TRIGGER_TYPES.has(type) ? "background" : "owner";
+}
+
+function formatElapsedMinutes(startedAt) {
+  const elapsedMin = Math.max(0, Math.floor((Date.now() - startedAt) / 60_000));
+  return elapsedMin < 1 ? "started <1 min ago" : `started ${elapsedMin} min ago`;
+}
+
+function formatQueueNotice(runtime, aheadCount) {
+  const started = runtime.running?.startedAt
+    ? ` (${formatElapsedMinutes(runtime.running.startedAt)})`
+    : "";
+  const position =
+    aheadCount === 0
+      ? "you are next."
+      : `${aheadCount} owner message${aheadCount === 1 ? "" : "s"} ahead of you.`;
+  return `Queued behind the current turn${started}; ${position}`;
+}
+
+function insertPendingEntry(pending, entry) {
+  if (entry.priority === "background") {
+    const existing = pending.find(
+      (item) =>
+        item.priority === "background" &&
+        item.job.conversation.key === entry.job.conversation.key,
+    );
+    if (existing) {
+      existing.coalesced.push(entry.resolve);
+      return { coalesced: true, aheadCount: -1 };
+    }
+    pending.push(entry);
+    return { coalesced: false, aheadCount: pending.length - 1 };
+  }
+  const firstBackground = pending.findIndex((item) => item.priority === "background");
+  const insertAt = firstBackground >= 0 ? firstBackground : pending.length;
+  pending.splice(insertAt, 0, entry);
+  return { coalesced: false, aheadCount: insertAt };
+}
+
+function cancelPendingEntry(runtime, entry) {
+  const idx = runtime.pending.indexOf(entry);
+  if (idx < 0) return;
+  runtime.pending.splice(idx, 1);
+  const stopped = { ok: true, stopped: true };
+  entry.resolve(stopped);
+  for (const resolveCoalesced of entry.coalesced) resolveCoalesced(stopped);
 }
 
 function forgetSessions(runtime) {
@@ -358,7 +411,7 @@ function scheduleIdleStop(runtime) {
   clearTimeout(runtime.idle);
   runtime.idle = setTimeout(() => {
     const acp = runtime.acp;
-    if (!acp || runtime.active) return;
+    if (!acp || runtime.active || runtime.running) return;
     runtime.acp = undefined;
     forgetSessions(runtime);
     void acp.stop();
@@ -1361,6 +1414,50 @@ class Runner {
     return { ok: false, error: message };
   }
 
+  enqueue(runtime, job, problem) {
+    let resolveDone;
+    const done = new Promise((resolve) => {
+      resolveDone = resolve;
+    });
+    const entry = {
+      job,
+      problem,
+      priority: deliveryPriority(job.delivery),
+      resolve: resolveDone,
+      coalesced: [],
+    };
+    const { coalesced, aheadCount } = insertPendingEntry(runtime.pending, entry);
+    if (!coalesced && runtime.running && entry.priority === "owner") {
+      const notice = formatQueueNotice(runtime, aheadCount);
+      void this.kit.reply(job.delivery.agent, job.conversation, notice).catch(() => undefined);
+    }
+    if (!runtime.running) void this.drainRuntime(runtime);
+    return { done, entry };
+  }
+
+  async executeEntry(runtime, entry) {
+    runtime.running = { startedAt: Date.now(), priority: entry.priority };
+    let result;
+    try {
+      if (entry.problem) throw new Error(entry.problem);
+      runtime.lastUsedAt = Date.now();
+      result = await this.turn(runtime, entry.job);
+    } catch (error) {
+      result = await this.fail(entry.job, error);
+    }
+    entry.resolve(result);
+    for (const resolveCoalesced of entry.coalesced) resolveCoalesced(result);
+  }
+
+  async drainRuntime(runtime) {
+    while (runtime.pending.length > 0) {
+      const next = runtime.pending.shift();
+      await this.executeEntry(runtime, next);
+    }
+    runtime.running = undefined;
+    scheduleIdleStop(runtime);
+  }
+
   async run(delivery) {
     const config = settings(delivery.config);
     const conversation = await this.kit.conversation(delivery, config.scope);
@@ -1389,18 +1486,12 @@ class Runner {
     };
     const runtime = this.runtimeFor(agent.key, targetProject);
     const problem = projectProblem(job.config.project);
-    const work = runtime.queue.then(() => {
-      if (problem) throw new Error(problem);
-      runtime.lastUsedAt = Date.now();
-      return this.turn(runtime, job);
-    });
-    const done = work.catch((error) => this.fail(job, error));
-    runtime.queue = done.then(
-      () => scheduleIdleStop(runtime),
-      () => scheduleIdleStop(runtime),
-    );
+    const { done, entry } = this.enqueue(runtime, job, problem);
     delivery.workingUntil(done);
-    delivery.interruptible?.(async () => interrupt(runtime, job.control));
+    delivery.interruptible?.(async () => {
+      cancelPendingEntry(runtime, entry);
+      interrupt(runtime, job.control);
+    });
   }
 }
 
