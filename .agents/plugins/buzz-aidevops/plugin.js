@@ -812,6 +812,11 @@ function resumeKey(agentKey, member, project, conversationKey) {
   return JSON.stringify([agentKey || "", member || "", project || "", conversationKey || ""]);
 }
 
+function parseStoredJson(value) {
+  if (typeof value === "string") return value ? JSON.parse(value) : null;
+  return value && typeof value === "object" && typeof value.then !== "function" ? value : null;
+}
+
 /** Stores conversation -> ACP sessionId resume points across ACP restarts (GH#42181).
  * Persists in memory across ACP process restarts and opportunistically mirrors
  * to a feature-detected plugin storage API when the host exposes one. */
@@ -845,39 +850,29 @@ class ResumeStore {
   readBacking() {
     try {
       const store = this.storage;
-      if (store && typeof store.get === "function") {
-        const val = store.get(SESSION_RESUME_STORAGE_KEY);
-        if (val && typeof val.then === "function") return null;
-        return typeof val === "string" ? JSON.parse(val) : val;
+      if (typeof store?.get === "function") {
+        return parseStoredJson(store.get(SESSION_RESUME_STORAGE_KEY));
       }
-      if (store && typeof store.getItem === "function") {
-        const text = store.getItem(SESSION_RESUME_STORAGE_KEY);
-        return typeof text === "string" && text ? JSON.parse(text) : null;
-      }
-      if (typeof globalThis.localStorage?.getItem === "function") {
-        const text = globalThis.localStorage.getItem(SESSION_RESUME_STORAGE_KEY);
-        return typeof text === "string" && text ? JSON.parse(text) : null;
-      }
+      const reader = typeof store?.getItem === "function" ? store : globalThis.localStorage;
+      return typeof reader?.getItem === "function"
+        ? parseStoredJson(reader.getItem(SESSION_RESUME_STORAGE_KEY))
+        : null;
     } catch {
       return null;
     }
-    return null;
   }
 
   persist() {
     const payload = Object.fromEntries(this.entries.entries());
     try {
       const store = this.storage;
-      if (store && typeof store.set === "function") {
+      if (typeof store?.set === "function") {
         void Promise.resolve(store.set(SESSION_RESUME_STORAGE_KEY, payload)).catch(() => undefined);
-        return;
-      }
-      if (store && typeof store.setItem === "function") {
-        store.setItem(SESSION_RESUME_STORAGE_KEY, JSON.stringify(payload));
-        return;
-      }
-      if (typeof globalThis.localStorage?.setItem === "function") {
-        globalThis.localStorage.setItem(SESSION_RESUME_STORAGE_KEY, JSON.stringify(payload));
+      } else {
+        const writer = typeof store?.setItem === "function" ? store : globalThis.localStorage;
+        if (typeof writer?.setItem === "function") {
+          writer.setItem(SESSION_RESUME_STORAGE_KEY, JSON.stringify(payload));
+        }
       }
     } catch {
       // Storage is optional; in-memory resume points remain valid across ACP restarts.
@@ -899,13 +894,13 @@ class ResumeStore {
   get(key) {
     this.hydrate();
     const entry = this.entries.get(key);
-    if (!entry) return null;
-    if (Date.now() - entry.savedAt > SESSION_RESUME_TTL_MS) {
+    let active = entry || null;
+    if (active && Date.now() - active.savedAt > SESSION_RESUME_TTL_MS) {
       this.entries.delete(key);
       this.persist();
-      return null;
+      active = null;
     }
-    return entry;
+    return active;
   }
 
   set(key, sessionId, cursor) {
@@ -1124,6 +1119,16 @@ class Runner {
     };
   }
 
+  async tryResumeMethod(acp, method, params, saved) {
+    try {
+      const loaded = await acp.request(method, params, REQUEST_TIMEOUT_MS);
+      return String(loaded?.sessionId || saved.sessionId) || "";
+    } catch (error) {
+      if (isRestartRequired(error)) throw error;
+      return "";
+    }
+  }
+
   async resumeSession(runtime, acp, job, saved, key) {
     const methods = [];
     if (acp.advertises("resume")) methods.push("session/resume");
@@ -1138,22 +1143,20 @@ class Runner {
         { type: "http", name: TOOL_SERVER, url: server.url, headers: server.headers },
       ],
     };
+    let resumedId = "";
     for (const method of methods) {
-      try {
-        const loaded = await acp.request(method, params, REQUEST_TIMEOUT_MS);
-        const sessionId = String(loaded?.sessionId || saved.sessionId);
-        if (!sessionId) continue;
-        // Resumed sessions already carry prior context; do not replay the system prompt lead.
-        const session = this.buildSession(sessionId, "", saved.cursor, job);
-        runtime.sessions.set(job.conversation.key, session);
-        runtime.byId.set(session.id, session);
-        return session;
-      } catch (error) {
-        if (isRestartRequired(error)) throw error;
-      }
+      resumedId = await this.tryResumeMethod(acp, method, params, saved);
+      if (resumedId) break;
     }
-    this.resumeStore.delete(key);
-    return null;
+    if (!resumedId) {
+      this.resumeStore.delete(key);
+      return null;
+    }
+    // Resumed sessions already carry prior context; do not replay the system prompt lead.
+    const session = this.buildSession(resumedId, "", saved.cursor, job);
+    runtime.sessions.set(job.conversation.key, session);
+    runtime.byId.set(session.id, session);
+    return session;
   }
 
   async openSession(runtime, acp, job) {

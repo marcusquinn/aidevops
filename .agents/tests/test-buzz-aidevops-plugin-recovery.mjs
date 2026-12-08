@@ -198,27 +198,67 @@ test("transparently restarts ACP on -32001 restartRequired during session/new an
   assert.match(failing.replies[0].text, /still broken/);
 });
 
-test("resumes saved OpenCode session across ACP restarts with fresh MCP server and no system-prompt replay (GH#42181)", async () => {
-  const requests = [];
-  const cursorsSeen = [];
-  let registered = null;
+async function handleResumePrompt(msg, emit, mcpHandler) {
+  if (msg.params.prompt[0].text.includes("cancel-after-send")) {
+    await mcpHandler({
+      jsonrpc: "2.0",
+      id: 99,
+      method: "tools/call",
+      params: { name: "send", arguments: { text: "sent" } },
+    });
+    emit({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "cancelled" } });
+  } else {
+    emit({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: msg.params.sessionId,
+        update: { sessionUpdate: "agent_message_chunk", content: { text: "ok" } },
+      },
+    });
+    emit({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+}
+
+async function handleResumeMessage(msg, generation, emit, mcpHandler) {
+  if (msg.method === "initialize") {
+    emit({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        agentCapabilities: {
+          loadSession: true,
+          mcpCapabilities: { http: true },
+          sessionCapabilities: { resume: {} },
+        },
+      },
+    });
+  } else if (msg.method === "session/new") {
+    emit({ jsonrpc: "2.0", id: msg.id, result: { sessionId: `ses_new_${generation}` } });
+  } else if (msg.method === "session/resume") {
+    const response =
+      msg.params.sessionId === "ses_broken"
+        ? { error: { code: -32000, message: "not found" } }
+        : { result: { sessionId: msg.params.sessionId } };
+    emit({ jsonrpc: "2.0", id: msg.id, ...response });
+  } else if (msg.method === "session/load") {
+    emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "not found" } });
+  } else if (msg.method === "session/prompt") {
+    await handleResumePrompt(msg, emit, mcpHandler);
+  }
+}
+
+function createResumeHost(requests, procs) {
   let mcpCount = 0;
   let mcpHandler = null;
-  const procs = [];
-
-  const host = {
+  return {
     serveMcp: async (handler) => {
       mcpCount += 1;
       mcpHandler = handler;
-      let closeServer;
-      const closed = new Promise((resolve) => {
-        closeServer = resolve;
-      });
       return {
         url: `http://127.0.0.1:${1000 + mcpCount}/mcp`,
         headers: { "x-mcp-gen": String(mcpCount) },
-        closed,
-        close: closeServer,
+        closed: new Promise(() => {}),
       };
     },
     async spawn(_id, { onStdout }) {
@@ -235,64 +275,20 @@ test("resumes saved OpenCode session across ACP restarts with fresh MCP server a
         async write(line) {
           const msg = JSON.parse(line);
           requests.push({ generation, method: msg.method, params: msg.params });
-          if (msg.method === "initialize") {
-            emit({
-              jsonrpc: "2.0",
-              id: msg.id,
-              result: {
-                agentCapabilities: {
-                  loadSession: true,
-                  mcpCapabilities: { http: true },
-                  sessionCapabilities: { resume: {} },
-                },
-              },
-            });
-            return;
-          }
-          if (msg.method === "session/new") {
-            emit({ jsonrpc: "2.0", id: msg.id, result: { sessionId: `ses_new_${generation}` } });
-            return;
-          }
-          if (msg.method === "session/resume") {
-            if (msg.params.sessionId === "ses_broken") {
-              emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "not found" } });
-              return;
-            }
-            emit({ jsonrpc: "2.0", id: msg.id, result: { sessionId: msg.params.sessionId } });
-            return;
-          }
-          if (msg.method === "session/load") {
-            emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "not found" } });
-            return;
-          }
-          if (msg.method === "session/prompt") {
-            if (msg.params.prompt[0].text.includes("cancel-after-send")) {
-              await mcpHandler({
-                jsonrpc: "2.0",
-                id: 99,
-                method: "tools/call",
-                params: { name: "send", arguments: { text: "sent" } },
-              });
-              emit({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "cancelled" } });
-              return;
-            }
-            emit({
-              jsonrpc: "2.0",
-              method: "session/update",
-              params: {
-                sessionId: msg.params.sessionId,
-                update: { sessionUpdate: "agent_message_chunk", content: { text: "ok" } },
-              },
-            });
-            emit({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
-          }
+          await handleResumeMessage(msg, generation, emit, mcpHandler);
         },
       };
       procs.push(proc);
       return proc;
     },
   };
+}
 
+test("resumes saved OpenCode session across ACP restarts with fresh MCP server and no system-prompt replay (GH#42181)", async () => {
+  const requests = [];
+  const cursorsSeen = [];
+  const procs = [];
+  let registered = null;
   let turnIdx = 0;
   const replies = [];
   const backing = new Map();
@@ -303,7 +299,7 @@ test("resumes saved OpenCode session across ACP restarts with fresh MCP server a
       get: (k) => backing.get(k),
       set: (k, v) => backing.set(k, v),
     },
-    host,
+    host: createResumeHost(requests, procs),
     agents: {
       harness: {
         conversation: async (delivery) => ({ key: delivery.convKey || "conv:1" }),
