@@ -196,6 +196,10 @@ _shim_classify_endpoint() {
 		fi
 		return 0
 		;;
+	run | workflow | release | label | cache | secret | variable | ruleset | attestation)
+		printf 'rest'
+		return 0
+		;;
 	*)
 		printf 'graphql'
 		return 0

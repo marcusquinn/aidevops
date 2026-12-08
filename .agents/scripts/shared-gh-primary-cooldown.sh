@@ -18,9 +18,9 @@ _gh_primary_request_resource() {
 	# REST-backed read subcommands that gh executes against core. Without this
 	# they bypass the cooldown and a rate-limited or fallback response surfaces
 	# as a misleading "release not found" (GH#36288).
-	release | run | workflow)
+	release | run | workflow | label | cache | secret | variable | ruleset | attestation)
 		case "${2:-}" in
-		view | list | download)
+		view | list | download | check | verify)
 			printf 'core\n'
 			return 0
 			;;
