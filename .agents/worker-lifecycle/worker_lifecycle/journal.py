@@ -109,6 +109,107 @@ _RETIRED_HISTORY_QUERY_SCHEMA_ONE = (
     + _RETIRED_HISTORY_BODY
 )
 
+# Absence-reconciled generations (GH#42068): archive ancillary rows first, then
+# absence receipts once ancillary rows fit in the remaining batch budget, so no
+# ancillary row is orphaned across partial batches and queries stay O(N)/LIMIT.
+_ABSENCE_ANCILLARY_BODY = (
+    "absent AS ("
+    "SELECT json_extract(payload,'$.generation_id') AS gid FROM events "
+    "WHERE json_extract(payload,'$.type')='worktree-absence-reconciled' "
+    "AND julianday(recorded_at)<=julianday('now',?) GROUP BY 1) "
+    "SELECT e.* FROM events e JOIN absent ON absent.gid=json_extract(e.payload,'$.generation_id') "
+    "WHERE julianday(e.recorded_at)<=julianday('now',?) "
+    "AND json_extract(e.payload,'$.type') IN "
+    "('open-admission','close-admission','created-worktree',"
+    "'worktree-recovery-authorized','reclaim-unowned-authorized') "
+    "AND NOT EXISTS (SELECT 1 FROM generation_admissions a WHERE a.generation_id=absent.gid) "
+    "AND NOT EXISTS (SELECT 1 FROM bindings b JOIN runs r USING(run_id) "
+    "WHERE b.generation_id=absent.gid AND r.state='bound') "
+    "ORDER BY e.sequence LIMIT 1000"
+)
+_ABSENCE_ANCILLARY_QUERY = "WITH " + _ABSENCE_ANCILLARY_BODY
+_ABSENCE_ANCILLARY_QUERY_SCHEMA_ONE = (
+    "WITH generation_admissions(generation_id, path) AS (SELECT NULL, NULL WHERE 0), "
+    + _ABSENCE_ANCILLARY_BODY
+)
+
+_ABSENCE_RECEIPTS_BODY = (
+    "SELECT e.* FROM events e "
+    "WHERE julianday(e.recorded_at)<=julianday('now',?) "
+    "AND json_extract(e.payload,'$.type')='worktree-absence-reconciled' "
+    "AND NOT EXISTS (SELECT 1 FROM generation_admissions a "
+    "WHERE a.generation_id=json_extract(e.payload,'$.generation_id')) "
+    "AND NOT EXISTS (SELECT 1 FROM bindings b JOIN runs r USING(run_id) "
+    "WHERE b.generation_id=json_extract(e.payload,'$.generation_id') AND r.state='bound') "
+    "ORDER BY e.sequence LIMIT ?"
+)
+_ABSENCE_RECEIPTS_QUERY = _ABSENCE_RECEIPTS_BODY
+_ABSENCE_RECEIPTS_QUERY_SCHEMA_ONE = (
+    "WITH generation_admissions(generation_id, path) AS (SELECT NULL, NULL WHERE 0) "
+    + _ABSENCE_RECEIPTS_BODY
+)
+
+# Intermediate reconstructible-worktree-removing markers become obsolete once a
+# later reconstructible-worktree-retired event has aged past retention (GH#42068).
+_RECONSTRUCTIBLE_REMOVING_QUERY = (
+    "WITH retired_rec AS ("
+    "SELECT json_extract(payload,'$.source') AS src, max(sequence) AS max_seq "
+    "FROM events WHERE json_extract(payload,'$.type')='reconstructible-worktree-retired' "
+    "AND julianday(recorded_at)<=julianday('now',?) GROUP BY 1) "
+    "SELECT s.* FROM events s "
+    "JOIN retired_rec r ON r.src=json_extract(s.payload,'$.plan.source') AND r.max_seq>s.sequence "
+    "WHERE json_extract(s.payload,'$.type')='reconstructible-worktree-removing' "
+    "AND julianday(s.recorded_at)<=julianday('now',?) "
+    "ORDER BY s.sequence LIMIT 1000"
+)
+
+
+def _collect_compaction_rows(
+    connection: sqlite3.Connection, cutoff: str, *, schema_two: bool,
+) -> list[sqlite3.Row]:
+    rows = connection.execute(
+        "SELECT e.* FROM events e JOIN runs r ON r.run_id=json_extract(e.payload,'$.run_id') "
+        "WHERE r.state='ended' AND julianday(e.recorded_at)<=julianday('now',?) "
+        "AND json_extract(e.payload,'$.type') IN ('register','bind','admit','observe') "
+        "AND NOT EXISTS (SELECT 1 FROM bindings own JOIN bindings peer USING(generation_id) "
+        "JOIN runs live ON live.run_id=peer.run_id WHERE own.run_id=r.run_id AND live.state='bound') "
+        "ORDER BY e.sequence LIMIT 1000", (cutoff,),
+    ).fetchall()
+    rows += connection.execute(
+        _RETIRED_HISTORY_QUERY if schema_two else _RETIRED_HISTORY_QUERY_SCHEMA_ONE,
+        (cutoff, cutoff),
+    ).fetchall()
+    # Finished-worktree reclaim evidence (GH#38348) describes trees already gone
+    # or refused; once past retention it is archived like any other history.
+    rows += connection.execute(
+        "SELECT * FROM events WHERE julianday(recorded_at)<=julianday('now',?) "
+        "AND json_extract(payload,'$.type') IN "
+        "('reclaim-authorized','reclaim-archived','reclaim-removed') "
+        "ORDER BY sequence LIMIT 1000", (cutoff,),
+    ).fetchall()
+    rows += connection.execute(
+        _RECONSTRUCTIBLE_REMOVING_QUERY, (cutoff, cutoff),
+    ).fetchall()
+    ancillary = connection.execute(
+        _ABSENCE_ANCILLARY_QUERY if schema_two else _ABSENCE_ANCILLARY_QUERY_SCHEMA_ONE,
+        (cutoff, cutoff),
+    ).fetchall()
+    rows += ancillary
+    remaining = 1000 - len(ancillary)
+    if remaining > 0:
+        rows += connection.execute(
+            _ABSENCE_RECEIPTS_QUERY if schema_two else _ABSENCE_RECEIPTS_QUERY_SCHEMA_ONE,
+            (cutoff, remaining),
+        ).fetchall()
+    seen: set[int] = set()
+    unique: list[sqlite3.Row] = []
+    for row in rows:
+        sequence = row["sequence"]
+        if sequence not in seen:
+            seen.add(sequence)
+            unique.append(row)
+    return unique
+
 
 def compact(store: LifecycleRegistry, connection: sqlite3.Connection, age: int, *, apply: bool) -> dict:
     """Archive bounded batches; a rollback may leave duplicate archive evidence.
@@ -120,29 +221,9 @@ def compact(store: LifecycleRegistry, connection: sqlite3.Connection, age: int, 
     """
     if not isinstance(age, int) or isinstance(age, bool) or not 0 <= age <= 315360000:
         raise ValueError("invalid-retention-age")
-    rows = connection.execute(
-        "SELECT e.* FROM events e JOIN runs r ON r.run_id=json_extract(e.payload,'$.run_id') "
-        "WHERE r.state='ended' AND julianday(e.recorded_at)<=julianday('now',?) "
-        "AND json_extract(e.payload,'$.type') IN ('register','bind','admit','observe') "
-        "AND NOT EXISTS (SELECT 1 FROM bindings own JOIN bindings peer USING(generation_id) "
-        "JOIN runs live ON live.run_id=peer.run_id WHERE own.run_id=r.run_id AND live.state='bound') "
-        "ORDER BY e.sequence LIMIT 1000", (f"-{age} seconds",),
-    ).fetchall()
-    # Schema 1 has no admission table; an empty stand-in keeps one query body.
     schema_two = connection.execute(
-        "SELECT 1 FROM sqlite_master WHERE name='generation_admissions'").fetchone()
-    rows += connection.execute(
-        _RETIRED_HISTORY_QUERY if schema_two else _RETIRED_HISTORY_QUERY_SCHEMA_ONE,
-        (f"-{age} seconds", f"-{age} seconds"),
-    ).fetchall()
-    # Finished-worktree reclaim evidence (GH#38348) describes trees already gone
-    # or refused; once past retention it is archived like any other history.
-    rows += connection.execute(
-        "SELECT * FROM events WHERE julianday(recorded_at)<=julianday('now',?) "
-        "AND json_extract(payload,'$.type') IN "
-        "('reclaim-authorized','reclaim-archived','reclaim-removed') "
-        "ORDER BY sequence LIMIT 1000", (f"-{age} seconds",),
-    ).fetchall()
+        "SELECT 1 FROM sqlite_master WHERE name='generation_admissions'").fetchone() is not None
+    rows = _collect_compaction_rows(connection, f"-{age} seconds", schema_two=schema_two)
     result: dict[str, object] = {"eligible_events": len(rows), "archived_events": 0,
                                  "archive": None, "dry_run": not apply, "cleanup_authorized": False}
     if not apply or not rows:
