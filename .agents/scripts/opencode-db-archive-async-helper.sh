@@ -3,6 +3,8 @@
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 # shellcheck source=mkdir-exclusive.sh
 source "${BASH_SOURCE[0]%/*}/mkdir-exclusive.sh"
+# shellcheck source=portable-stat.sh
+source "${BASH_SOURCE[0]%/*}/portable-stat.sh"
 
 # opencode-db-archive-async-helper.sh — Async background OpenCode DB archive runner (GH#21105).
 #
@@ -58,6 +60,16 @@ readonly ARCHIVE_HELPER="${SCRIPT_DIR}/opencode-db-archive.sh"
 OPENCODE_DB_ARCHIVE_ASYNC_BUDGET_SEC="${OPENCODE_DB_ARCHIVE_ASYNC_BUDGET_SEC:-60}"
 OPENCODE_DB_ARCHIVE_ASYNC_BUDGET_SEC="${OPENCODE_DB_ARCHIVE_ASYNC_BUDGET_SEC//[!0-9]/}"
 [[ -n "$OPENCODE_DB_ARCHIVE_ASYNC_BUDGET_SEC" ]] || OPENCODE_DB_ARCHIVE_ASYNC_BUDGET_SEC=60
+
+# GH#41712: idle-event expiry frees overflow-page chains, so its cost scales with
+# payload bytes. On DBs at or above the threshold (default 50 GiB), the
+# worker-events pass gets a larger per-DB budget so scheduled capacity keeps up
+# with event inflow. Smaller DBs keep the base budget.
+OPENCODE_DB_ARCHIVE_EVENT_BUDGET_SEC="${OPENCODE_DB_ARCHIVE_EVENT_BUDGET_SEC:-300}"
+OPENCODE_DB_ARCHIVE_EVENT_BUDGET_SEC="${OPENCODE_DB_ARCHIVE_EVENT_BUDGET_SEC//[!0-9]/}"
+[[ -n "$OPENCODE_DB_ARCHIVE_EVENT_BUDGET_SEC" ]] || OPENCODE_DB_ARCHIVE_EVENT_BUDGET_SEC=300
+OPENCODE_DB_ARCHIVE_LARGE_DB_BYTES="${OPENCODE_DB_ARCHIVE_LARGE_DB_BYTES:-53687091200}"
+[[ "$OPENCODE_DB_ARCHIVE_LARGE_DB_BYTES" =~ ^[0-9]+$ ]] || OPENCODE_DB_ARCHIVE_LARGE_DB_BYTES=53687091200
 
 mkdir -p "$LOG_DIR"
 
@@ -289,9 +301,34 @@ _record_deferral() {
 # of terminated worker sessions (one 10 GiB worker took under a day), so dead
 # worker events never wait for the next day or the 7-day worker retention.
 # Deferrals here are expected and do not count toward the full-pass escalation.
+# Print the worker-events per-DB budget: the larger event budget when any
+# inventoried DB is at or above the large-DB threshold, else the base budget.
+_event_pass_budget() {
+	local base="$OPENCODE_DB_ARCHIVE_ASYNC_BUDGET_SEC"
+	local selected="${OPENCODE_DB_PATH:-${OPENCODE_DB:-${XDG_DATA_HOME:-${HOME}/.local/share}/opencode/opencode.db}}"
+	local inventory_lib="${SCRIPT_DIR}/opencode-db-inventory-lib.sh"
+	local db size
+	if ((OPENCODE_DB_ARCHIVE_EVENT_BUDGET_SEC > base)) && [[ -f "$inventory_lib" ]]; then
+		# shellcheck source=opencode-db-inventory-lib.sh
+		source "$inventory_lib"
+		while IFS= read -r -d '' db; do
+			size=$(_file_size_bytes "$db" || true)
+			[[ "$size" =~ ^[0-9]+$ ]] || continue
+			if ((size >= OPENCODE_DB_ARCHIVE_LARGE_DB_BYTES)); then
+				base="$OPENCODE_DB_ARCHIVE_EVENT_BUDGET_SEC"
+				break
+			fi
+		done < <(opencode_db_inventory "$selected")
+	fi
+	printf '%s\n' "$base"
+	return 0
+}
+
 _run_worker_event_pass() {
 	local mode="${1:-only}"
 	local rc=0
+	local event_budget
+	event_budget=$(_event_pass_budget)
 	if [[ "$mode" == "only" ]]; then
 		echo "[opencode-db-archive-async] Full pass already completed today — running worker event expiry only (OPENCODE_DB_ARCHIVE_FORCE=1 forces a full pass)" >>"$LOGFILE"
 	else
@@ -299,7 +336,7 @@ _run_worker_event_pass() {
 		# runs first and still frees space when the full pass defers (rc=2).
 		echo "[opencode-db-archive-async] Running idle-session event expiry before the full pass (independent of holders)" >>"$LOGFILE"
 	fi
-	"$ARCHIVE_HELPER" archive-all --worker-events-only --max-duration-seconds "$OPENCODE_DB_ARCHIVE_ASYNC_BUDGET_SEC" >>"$LOGFILE" 2>&1 &
+	"$ARCHIVE_HELPER" archive-all --worker-events-only --max-duration-seconds "$event_budget" >>"$LOGFILE" 2>&1 &
 	_ARCHIVE_CHILD_PID=$!
 	wait "$_ARCHIVE_CHILD_PID" || rc=$?
 	_ARCHIVE_CHILD_PID=""

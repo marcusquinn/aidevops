@@ -1030,19 +1030,22 @@ setup_opencode_db_archive() {
 	fi
 
 	local archive_log_dir="$archive_home/.aidevops/logs"
-	# GH#35517: hourly attempts across an overnight window so DBs held by
+	# GH#41712: event expiry cost scales with payload bytes and inflow on
+	# 100 GB DBs outran an overnight-only window, so default to hourly all day;
+	# the helper no-ops the full pass after one daily pass.
+	# GH#35517: hourly attempts across the window so DBs held by
 	# OpenCode get several idle-gated chances; the helper no-ops after one
 	# complete pass per day.
 	local archive_start_hour="${OPENCODE_DB_ARCHIVE_START_HOUR:-0}"
-	local archive_end_hour="${OPENCODE_DB_ARCHIVE_END_HOUR:-7}"
+	local archive_end_hour="${OPENCODE_DB_ARCHIVE_END_HOUR:-23}"
 	local archive_minute="${OPENCODE_DB_ARCHIVE_MINUTE:-0}"
 	local archive_budget_sec="${OPENCODE_DB_ARCHIVE_ASYNC_BUDGET_SEC:-60}"
 	local archive_env="OPENCODE_DB_ARCHIVE_ASYNC_BUDGET_SEC=${archive_budget_sec}"
 	if ! [[ "$archive_start_hour" =~ ^[0-9]+$ && "$archive_end_hour" =~ ^[0-9]+$ && "$archive_minute" =~ ^[0-9]+$ ]] ||
 		((archive_start_hour > archive_end_hour || archive_end_hour > 23 || archive_minute > 59)); then
-		print_warning "Invalid OPENCODE_DB_ARCHIVE_START_HOUR/END_HOUR/MINUTE — using 0-7 at :00"
+		print_warning "Invalid OPENCODE_DB_ARCHIVE_START_HOUR/END_HOUR/MINUTE — using 0-23 at :00"
 		archive_start_hour=0
-		archive_end_hour=7
+		archive_end_hour=23
 		archive_minute=0
 	fi
 	local archive_window="${archive_start_hour}-${archive_end_hour}"
