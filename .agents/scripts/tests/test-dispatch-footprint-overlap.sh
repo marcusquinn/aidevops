@@ -438,7 +438,7 @@ mkdir -p "$AIDEVOPS_DISPATCH_LEDGER_DIR"
 # shellcheck disable=SC2016 # Markdown backticks are literal fixture content.
 interactive_body='### Files Scope
 - `docs/interactive.md`'
-for claim_case in absent unknown missing live dead-owner live-owner reused-pid cross-host missing-pid invalid-pid branch ledger malformed wrong-type wrong-identity unreadable; do
+for claim_case in absent unknown missing live dead-owner live-owner reused-pid cross-host missing-pid invalid-pid empty-worktree-dead-owner empty-worktree-live-owner missing-worktree-dead-owner empty-worktree-cross-host empty-worktree-missing-pid branch ledger malformed wrong-type wrong-identity unreadable; do
 	expected_rc=0
 	export MOCK_CLAIM_PRS='[]'
 	rm -f "$CLAIM_TEST_STAMP" "${AIDEVOPS_DISPATCH_LEDGER_DIR}/dispatch-ledger.jsonl"
@@ -477,6 +477,28 @@ for claim_case in absent unknown missing live dead-owner live-owner reused-pid c
 		jq -n --arg worktree "$TEST_ROOT" --arg host "$claim_host" \
 			--arg pid "$claim_pid" --arg hash "$claim_hash" \
 			'{slug:"test/repo",issue:404,worktree_path:$worktree,hostname:$host,pid:$pid,owner_argv_hash:$hash}' >"$CLAIM_TEST_STAMP"
+		;;
+	empty-worktree-dead-owner | empty-worktree-live-owner | missing-worktree-dead-owner | empty-worktree-cross-host | empty-worktree-missing-pid)
+		claim_host=$(hostname)
+		claim_pid="$$"
+		case "$claim_case" in
+		empty-worktree-dead-owner | missing-worktree-dead-owner)
+			claim_pid="999999999"
+			expected_rc=1
+			;;
+		empty-worktree-cross-host)
+			claim_host="other-${claim_host}"
+			claim_pid="999999999"
+			;;
+		empty-worktree-missing-pid) claim_pid="" ;;
+		esac
+		if [[ "$claim_case" == "missing-worktree-dead-owner" ]]; then
+			jq -n --arg host "$claim_host" --arg pid "$claim_pid" \
+				'{slug:"test/repo",issue:404,hostname:$host,pid:$pid,owner_argv_hash:""}' >"$CLAIM_TEST_STAMP"
+		else
+			jq -n --arg host "$claim_host" --arg pid "$claim_pid" \
+				'{slug:"test/repo",issue:404,worktree_path:"",hostname:$host,pid:$pid,owner_argv_hash:""}' >"$CLAIM_TEST_STAMP"
+		fi
 		;;
 	branch) export MOCK_CLAIM_PRS='[{"number":901,"headRefName":"feature/auto-gh404","body":""}]' ;;
 	ledger) printf '%s\n' '{"session_key":"issue-404","status":"in-flight"}' >"${AIDEVOPS_DISPATCH_LEDGER_DIR}/dispatch-ledger.jsonl" ;;

@@ -1230,28 +1230,35 @@ _footprint_claimed_coordinator_has_evidence() {
 		stamp_worktree=$(jq -ers --arg slug "$repo_slug" --argjson issue "$issue_number" '
 			if length == 1 then .[0] else error("multiple stamps") end |
 			select(type == "object" and .slug == $slug and .issue == $issue) |
-			.worktree_path | select(type == "string" and length > 0)
+			if .worktree_path == null then ""
+			elif (.worktree_path | type) == "string" then .worktree_path
+			else error("invalid worktree_path")
+			end
 		' "$stamp_file" 2>/dev/null) || return 0
 		local stamp_owner=""
 		local stamp_host=""
 		local stamp_pid=""
 		local owner_argv_hash=""
+		local owner_start_token=""
 		local local_host=""
 		stamp_owner=$(jq -er '
 			select((.hostname | type == "string" and length > 0) and
 				((.pid | type) == "number" or (.pid | type) == "string") and
 				(.pid | tostring | test("^[1-9][0-9]*$")) and
-				(.owner_argv_hash == null or (.owner_argv_hash | type) == "string")) |
-			[.hostname, (.pid | tostring), (.owner_argv_hash // "")] | @tsv
+				(.owner_argv_hash == null or (.owner_argv_hash | type) == "string") and
+				(.owner_start_token == null or (.owner_start_token | type) == "string")) |
+			[.hostname, (.pid | tostring), (.owner_argv_hash // ""), (.owner_start_token // "")] | join("\u001f")
 		' "$stamp_file" 2>/dev/null) || return 0
-		IFS=$'\t' read -r stamp_host stamp_pid owner_argv_hash <<<"$stamp_owner"
+		IFS=$'\x1f' read -r stamp_host stamp_pid owner_argv_hash owner_start_token <<<"$stamp_owner"
 		local_host=$(hostname 2>/dev/null) || return 0
 		[[ -n "$local_host" && "$stamp_host" == "$local_host" ]] || return 0
 		# PID reuse must not keep a dead interactive owner reserving files.
 		# Missing liveness support is uncertainty, not proof of abandonment.
+		# Empty worktree_path is valid before a live interactive session creates
+		# its linked worktree, but a dead same-host owner must not hold scope.
 		declare -F _is_process_alive_and_matches >/dev/null || return 0
-		if [[ -d "$stamp_worktree" ]] &&
-			_is_process_alive_and_matches "$stamp_pid" "${WORKER_PROCESS_PATTERN:-}" "$owner_argv_hash"; then
+		if [[ -z "$stamp_worktree" || -d "$stamp_worktree" ]] &&
+			_is_process_alive_and_matches "$stamp_pid" "${WORKER_PROCESS_PATTERN:-}" "$owner_argv_hash" "$owner_start_token"; then
 			return 0
 		fi
 	fi
