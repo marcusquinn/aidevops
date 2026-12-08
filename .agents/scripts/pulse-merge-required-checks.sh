@@ -1084,21 +1084,12 @@ _pmrc_cancelled_run_superseded() {
 	return $?
 }
 
-# Recover cancelled Actions runs without turning infrastructure evidence into
-# code-repair feedback. One reservation per PR/head/run survives restarts and
-# deduplicates multiple cancelled jobs in the same workflow (GH#33780).
-_pmrc_rerun_cancelled_check() {
-	local repo_slug="$1" pr_number="$2" head_sha="$3" check_url="$4"
-	local state_root="${AIDEVOPS_TEMP_DIR:-${HOME:+$HOME/.aidevops/.agent-workspace/tmp}}"
-	local state_dir="${PULSE_MERGE_CANCELLED_RERUN_STATE_DIR:-${state_root:+$state_root/pulse-cancelled-check-reruns}}"
-	local run_id="" run_json="" attempt="" previous_attempt="" reservation=""
-	[[ "$repo_slug" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && "$pr_number" =~ ^[0-9]+$ ]] || return 1
-	[[ "$head_sha" =~ ^[A-Za-z0-9_-]+$ && "${DRY_RUN:-0}" != 1 ]] || return 1
-	[[ -n "$state_dir" ]] || return 1
-	[[ "$check_url" == "https://github.com/${repo_slug}/actions/runs/"* ]] || return 1
-	run_id="${check_url#*/actions/runs/}"
-	run_id="${run_id%%[/?#]*}"
-	[[ "$run_id" =~ ^[0-9]+$ ]] || return 1
+# Validate a cancelled run is safe to rerun and print its run_attempt.
+# Args: $1=repo_slug $2=pr_number $3=head_sha $4=run_id
+# Returns: 0=eligible (attempt on stdout), 1=otherwise
+_pmrc_cancelled_rerun_eligible_attempt() {
+	local repo_slug="$1" pr_number="$2" head_sha="$3" run_id="$4"
+	local run_json="" attempt=""
 	if declare -F repo_allows_pulse_write_actions >/dev/null 2>&1 &&
 		! repo_allows_pulse_write_actions "$repo_slug"; then
 		return 1
@@ -1118,6 +1109,26 @@ _pmrc_rerun_cancelled_check() {
 		aidevops_log_line "[pulse-merge] cancelled run=${run_id} for PR #${pr_number} head ${head_sha} was superseded by a newer same-workflow run; rerun suppressed (GH#42131)"
 		return 1
 	fi
+	printf '%s\n' "$attempt"
+	return 0
+}
+
+# Recover cancelled Actions runs without turning infrastructure evidence into
+# code-repair feedback. One reservation per PR/head/run survives restarts and
+# deduplicates multiple cancelled jobs in the same workflow (GH#33780).
+_pmrc_rerun_cancelled_check() {
+	local repo_slug="$1" pr_number="$2" head_sha="$3" check_url="$4"
+	local state_root="${AIDEVOPS_TEMP_DIR:-${HOME:+$HOME/.aidevops/.agent-workspace/tmp}}"
+	local state_dir="${PULSE_MERGE_CANCELLED_RERUN_STATE_DIR:-${state_root:+$state_root/pulse-cancelled-check-reruns}}"
+	local run_id="" attempt="" previous_attempt="" reservation=""
+	[[ "$repo_slug" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && "$pr_number" =~ ^[0-9]+$ ]] || return 1
+	[[ "$head_sha" =~ ^[A-Za-z0-9_-]+$ && "${DRY_RUN:-0}" != 1 ]] || return 1
+	[[ -n "$state_dir" ]] || return 1
+	[[ "$check_url" == "https://github.com/${repo_slug}/actions/runs/"* ]] || return 1
+	run_id="${check_url#*/actions/runs/}"
+	run_id="${run_id%%[/?#]*}"
+	[[ "$run_id" =~ ^[0-9]+$ ]] || return 1
+	attempt=$(_pmrc_cancelled_rerun_eligible_attempt "$repo_slug" "$pr_number" "$head_sha" "$run_id") || return 1
 	mkdir -p "$state_dir" || return 1
 	reservation="${state_dir}/${repo_slug//\//-}-${pr_number}-${head_sha}-${run_id}"
 	if mkdir "$reservation" 2>/dev/null; then
