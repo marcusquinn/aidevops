@@ -211,7 +211,7 @@ def iter_sessions_from_conn(
     One session is materialised at a time, so memory stays bounded by the
     largest in-scope session rather than the whole database.
     """
-    options = options or ReadOptions()
+    options = options or ReadOptions(include_text=True, include_assistant_text=True, include_tools=True)
     for row in _session_rows(conn, repo_dir, since_ms):
         messages = _load_messages(conn, row["id"])
         by_id = {message.message_id: message for message in messages}

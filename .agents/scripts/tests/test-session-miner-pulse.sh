@@ -33,8 +33,13 @@ from pathlib import Path
 if "--help" in sys.argv:
     if os.environ.get("FAKE_EXTRACT_CAPABILITY_MISSING") != "1":
         print("--since-ms")
+    if os.environ.get("FAKE_NATIVE") == "1":
+        print("--harness")
     raise SystemExit(0)
 args = sys.argv[1:]
+if "--probe" in args:
+    name = args[args.index("--harness") + 1].upper().replace("-", "_")
+    raise SystemExit(int(os.environ.get("FAKE_PROBE_RC_" + name, "4")))
 with Path(os.environ["EXTRACT_LOG"]).open("a", encoding="utf-8") as handle:
     handle.write(" ".join(args) + "\n")
 if os.environ.get("FAKE_EXTRACT_FAIL") == "1":
@@ -331,5 +336,47 @@ HOME="$EXT_HOME" \
 
 [[ ! -f "$EXT_MIRROR_DB" ]]
 jq -e '.stores.total == 1 and .stores.mined == 1' "${EXT_HOME}/miner/state.json" >/dev/null
+
+# GH#42118: with a --harness-capable extractor the pulse reads present harnesses
+# natively (independent "harness:<name>" watermarks), skips absent ones and
+# retires the external-sessions.db mirror.
+NAT_HOME="${TEST_ROOT}/native-home"
+NAT_PRIMARY_DB="${NAT_HOME}/.local/share/opencode/opencode.db"
+NAT_MIRROR_DB="${NAT_HOME}/miner/external-sessions.db"
+NAT_EXTRACT_LOG="${TEST_ROOT}/native-extract.log"
+mkdir -p "${NAT_PRIMARY_DB%/*}" "${NAT_HOME}/miner"
+cp "$FAKE_DB" "$NAT_PRIMARY_DB"
+
+run_native_pulse() {
+	local now_epoch="$1"
+	shift
+	HOME="$NAT_HOME" \
+		EXTRACT_LOG="$NAT_EXTRACT_LOG" \
+		FAKE_NATIVE=1 \
+		FAKE_PROBE_RC_ANTIGRAVITY=0 \
+		FAKE_PROBE_RC_CLAUDE_CODE=4 \
+		SESSION_MINER_NOW_EPOCH="$now_epoch" \
+		SESSION_MINER_INTERVAL=1000 \
+		SESSION_MINER_MINER_DIR="${NAT_HOME}/miner" \
+		SESSION_MINER_DEFAULT_DB="$NAT_PRIMARY_DB" \
+		SESSION_MINER_EXTERNAL_DB="$NAT_MIRROR_DB" \
+		SESSION_MINER_EXTRACTOR_SRC="${FAKE_MINER_SOURCE}/extract.py" \
+		SESSION_MINER_COMPRESSOR_SRC="${FAKE_MINER_SOURCE}/compress.py" \
+		bash "$PULSE_SCRIPT" --force "$@" >/dev/null
+	return $?
+}
+
+run_native_pulse 20000
+grep -q -- '--harness antigravity' "$NAT_EXTRACT_LOG"
+if grep -q -- '--harness claude-code' "$NAT_EXTRACT_LOG"; then
+	printf 'absent harness claude-code must not be extracted\n' >&2
+	exit 1
+fi
+[[ ! -f "$NAT_MIRROR_DB" ]]
+jq -e '
+    .stores.total == 2 and .stores.mined == 2 and .stores.failed == 0 and
+    (.source_watermarks_ms | has("harness:antigravity")) and
+    (.source_watermarks_ms | has("harness:claude-code") | not)
+' "${NAT_HOME}/miner/state.json" >/dev/null
 
 printf 'session-miner pulse state tests passed\n'

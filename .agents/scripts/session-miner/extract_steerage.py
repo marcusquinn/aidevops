@@ -243,5 +243,3 @@ def extract_steerage(
     for session in as_session_stream(source, repo_dir, since_ms, collector.needs):
         collector.feed(session)
     return collector.finish()
-
-
