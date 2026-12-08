@@ -472,5 +472,46 @@ _relay_watches() {
 		[[ -s "$batch" ]] || continue
 		_relay_watch_send "$batch" "$work" "$now" || true
 	done
+	_relay_buzz_handoff_watches "$work" "$now"
+	return 0
+}
+
+# GH#42091: poll active explicit Buzz thread-to-issue handoff bindings using the
+# same _relay_get / cache / rate-limit gate, emitting strictly factual JSON
+# milestone records (state, sanitized labels, URLs — never comment bodies).
+_relay_buzz_handoff_watches() {
+	local work="$1"
+	local now="$2"
+	local helper="${RELAY_BUZZ_HANDOFF_HELPER:-${SCRIPT_DIR:-}/team-interface-buzz-handoff.py}"
+	[[ -f "$helper" && ! -L "$helper" ]] || return 0
+	if declare -F _relay_watch_worker_reserve_allows >/dev/null 2>&1 && ! _relay_watch_worker_reserve_allows; then
+		return 0
+	fi
+	local list_file="${work}/buzz-handoff-watches.json"
+	python3 "$helper" list --active-only --json --now "$now" >"$list_file" 2>/dev/null || return 0
+	local targets=""
+	targets=$(jq -r '.[] | "\(.repo)\t\(.issue)"' "$list_file" 2>/dev/null | sort -u) || return 0
+	[[ -n "$targets" ]] || return 0
+	local repo issue_num cache_file issue_file
+	while IFS=$'\t' read -r repo issue_num; do
+		[[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && "$issue_num" =~ ^[1-9][0-9]*$ ]] || continue
+		cache_file="${work}/watch-issue-cache-${repo//\//@}@${issue_num}.json"
+		issue_file="${work}/buzz-handoff-issue-${repo//\//@}@${issue_num}.json"
+		RELAY_FAILURE=""
+		if [[ -s "$cache_file" ]]; then
+			cp "$cache_file" "$issue_file" 2>/dev/null || continue
+		elif ! _relay_get "repos/${repo}/issues/${issue_num}" "$issue_file" "watch-issue"; then
+			if _relay_watch_gate_blocked; then
+				_relay_log "buzz handoff watch pass stopped on global gate (${RELAY_FAILURE})"
+				break
+			fi
+			continue
+		else
+			cp "$issue_file" "$cache_file" 2>/dev/null || true
+		fi
+		python3 "$helper" evaluate-issue \
+			--repo "$repo" --issue "$issue_num" \
+			--issue-file "$issue_file" --now "$now" >/dev/null 2>&1 || true
+	done <<<"$targets"
 	return 0
 }

@@ -13,7 +13,7 @@
 export const inject = ["react", "settingsCards", "host", "agents"];
 
 // Bump only when plugin files change; Buzz revisions are content hashes.
-const PLUGIN_VERSION = "1.3.5";
+const PLUGIN_VERSION = "1.4.0";
 const TYPE_ID = "aidevops";
 /** An empty project folder means the aidevops repository registered on this
  * computer: the launcher resolves it from `repos.json`. Agents for a project
@@ -45,6 +45,12 @@ const CANCEL_GRACE_MS = 60_000;
 const PERMISSION_GRACE_MS = 1_000;
 /** Blocked actions listed in one reply. */
 const DECLINED_LIMIT = 5;
+/** Private Pulse-to-Buzz milestone callback outbox polled via host.readFile (GH#42091). */
+const MILESTONE_OUTBOX_PATH = "~/.aidevops/.agent-workspace/state/buzz-issue-watches/outbox.jsonl";
+const MILESTONE_POLL_MS = 30_000;
+const MILESTONE_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const MILESTONE_URL_RE = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(issues|pull)\/[1-9][0-9]*$/;
+const MILESTONE_LABEL_RE = /^[a-z0-9:_-]{1,40}$/;
 const STDERR_LIMIT = 4_000;
 const WRITTEN_LIMIT = 64_000;
 const REPLY_LIMIT = 16_000;
@@ -585,6 +591,70 @@ async function boundedTurn(runtime, acp, session, answer) {
   }
 }
 
+const MILESTONE_TEMPLATES = {
+  pr_merged: { label: "merged", usePr: true, withLabels: false, forceNotify: true },
+  issue_closed: { label: "closed", usePr: false, withLabels: false, forceNotify: true },
+  blocked: { label: "blocked", usePr: false, withLabels: true, forceNotify: true },
+  pr_opened: { label: "in review", usePr: true, withLabels: true, forceNotify: false },
+  in_progress: { label: "worker started", usePr: false, withLabels: true, forceNotify: false },
+  status_changed: { label: "status updated", usePr: false, withLabels: true, forceNotify: false },
+};
+
+function isValidMilestoneRecord(record) {
+  if (!record || typeof record !== "object") return false;
+  if (typeof record.id !== "string" || !record.id) return false;
+  if (typeof record.repo !== "string" || !MILESTONE_REPO_RE.test(record.repo)) return false;
+  return Number.isInteger(record.issue) && record.issue > 0;
+}
+
+function parseMilestoneLine(line) {
+  const trimmed = line.trim();
+  if (!trimmed) return null;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+}
+
+/** Formats a validated factual Pulse milestone record for Buzz thread delivery (GH#42091). */
+function formatMilestone(record) {
+  const template = isValidMilestoneRecord(record) ? MILESTONE_TEMPLATES[record.event] : null;
+  if (!template) return null;
+  const issueUrl =
+    typeof record.issue_url === "string" && MILESTONE_URL_RE.test(record.issue_url)
+      ? record.issue_url
+      : `https://github.com/${record.repo}/issues/${record.issue}`;
+  const prUrl =
+    typeof record.pr_url === "string" && MILESTONE_URL_RE.test(record.pr_url) ? record.pr_url : "";
+  const labels = Array.isArray(record.labels)
+    ? record.labels.filter((label) => typeof label === "string" && MILESTONE_LABEL_RE.test(label))
+    : [];
+  const labelSuffix = template.withLabels && labels.length ? ` (${labels.join(", ")})` : "";
+  const url = template.usePr ? prUrl || issueUrl : issueUrl;
+  return {
+    text: `Pulse update for ${record.repo}#${record.issue}: ${template.label}${labelSuffix} — ${url}`,
+    notifyOwner: template.forceNotify || Boolean(record.notify_owner),
+  };
+}
+
+function decodeText(raw) {
+  if (typeof raw === "string") return raw;
+  if (raw instanceof Uint8Array) return new TextDecoder().decode(raw);
+  if (raw && typeof raw === "object" && typeof raw.text === "string") return raw.text;
+  return "";
+}
+
+function handoffInstructions(agentKey, conversationKey) {
+  if (!agentKey || !conversationKey) return "";
+  return (
+    "Only when the owner explicitly asks to hand work off to a background Pulse worker, " +
+    "create a worker-ready issue with the normal aidevops wrappers and bind this thread with " +
+    `\`aidevops buzz handoff bind --repo <owner/repo> --issue <N> --agent-key ${agentKey} --conversation-key ${conversationKey}\` ` +
+    "so Pulse milestone updates post back here. Never auto-convert normal Buzz requests into background issues."
+  );
+}
+
 /** Runs aidevops agents: one runtime per agent (membership key) with its
  * process, its one shared Buzz tools server and its sessions, one per
  * conversation. A job is one delivery: `{ delivery, conversation, config,
@@ -594,6 +664,50 @@ class Runner {
     this.host = host;
     this.kit = kit;
     this.runtimes = new Map();
+    this.conversations = new Map();
+    this.seenMilestones = new Set();
+    this.pollingMilestones = false;
+  }
+
+  rememberConversation(agent, conversation) {
+    if (!agent?.key || !conversation?.key) return;
+    this.conversations.set(`${agent.key}\0${conversation.key}`, { agent, conversation });
+  }
+
+  async deliverMilestoneLine(line, nowSec) {
+    const record = parseMilestoneLine(line);
+    if (!record?.id || this.seenMilestones.has(record.id)) return;
+    if (typeof record.expires_at === "number" && record.expires_at > 0 && record.expires_at < nowSec) {
+      this.seenMilestones.add(record.id);
+      return;
+    }
+    const target = this.conversations.get(`${record.agent_key}\0${record.conversation_key}`);
+    if (!target) return;
+    const formatted = formatMilestone(record);
+    this.seenMilestones.add(record.id);
+    if (!formatted) return;
+    await this.kit
+      .reply(target.agent, target.conversation, formatted.text, {
+        notifyOwner: formatted.notifyOwner,
+      })
+      .catch(() => undefined);
+  }
+
+  async pollMilestones() {
+    if (this.pollingMilestones || !this.host.readFile || this.conversations.size === 0) return;
+    this.pollingMilestones = true;
+    try {
+      const text = decodeText(await this.host.readFile(MILESTONE_OUTBOX_PATH, { cwd: DEFAULT_PROJECT }));
+      if (!text) return;
+      const nowSec = Math.floor(Date.now() / 1000);
+      for (const line of text.split("\n")) {
+        await this.deliverMilestoneLine(line, nowSec);
+      }
+    } catch {
+      // Missing outbox file or unreadable path is normal before any handoff binding exists.
+    } finally {
+      this.pollingMilestones = false;
+    }
   }
 
   runtimeFor(key) {
@@ -684,7 +798,7 @@ class Runner {
     const system = await this.kit.systemPrompt(delivery, {
       scope: config.scope,
       cwd: config.project || DEFAULT_PROJECT_LABEL,
-      instructions: "",
+      instructions: handoffInstructions(delivery.agent?.key, conversation?.key),
     });
     const standard = !!system && acp.advertises("systemPrompt");
     const opened = await acp.request(
@@ -872,6 +986,7 @@ class Runner {
       return;
     }
     const agent = delivery.agent;
+    this.rememberConversation(agent, conversation);
     const job = {
       delivery,
       conversation,
@@ -1186,6 +1301,13 @@ export function apply(ctx) {
   // ---- Phase 1: aidevops agent type ---------------------------------------
 
   const runner = new Runner(host, ctx.agents.harness);
+  if (typeof host.readFile === "function") {
+    const pollTimer = setInterval(() => {
+      void runner.pollMilestones();
+    }, MILESTONE_POLL_MS);
+    pollTimer?.unref?.();
+    ctx.effect?.(() => () => clearInterval(pollTimer));
+  }
 
   ctx.agents.register({
     id: TYPE_ID,

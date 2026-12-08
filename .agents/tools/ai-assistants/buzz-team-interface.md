@@ -156,6 +156,11 @@ working directory, or synchronize issue and pull-request state. For each request
    workflow. Buzz's repository projection remains read-only.
 7. Publish the exact issue, PR/MR, review, CI, or release identifier returned by
    the origin provider; never invent a URL or claim synchronization.
+8. Only when the owner explicitly requests background delegation to a Pulse
+   worker, create a worker-ready issue and bind the Buzz thread with
+   `aidevops buzz handoff bind` so `worker-bus-relay-watches.sh` delivers
+   factual milestone callbacks (state, sanitized labels, canonical URLs only)
+   back to that thread. Never auto-convert normal interactive requests.
 
 The current full interactive runtime binds one registered project root at
 installation. A Buzz community repository record does not change that binding.
