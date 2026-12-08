@@ -90,8 +90,8 @@ function handleBase(repo, worktree) {
 
 export function deriveHandle({ repo, worktree, issue, pr, session_id: sessionID, kind }) {
   const base = handleBase(repo, worktree);
-  // t18905/t19630: workers and Antigravity sessions keep distinct issue/PR handles from OpenCode interactive sessions.
-  const role = kind === "headless" ? "-worker" : kind === "antigravity" ? "-agy" : "";
+  // t18905/t19630/t19636: workers and Antigravity/agy-serve sessions keep distinct issue/PR handles from OpenCode interactive sessions.
+  const role = kind === "headless" ? "-worker" : (kind === "antigravity" || kind === "agy-serve") ? "-agy" : "";
   if (issue) return `${base}-${issue}${role}`;
   if (pr) return `${base}-pr${pr}${role}`;
   return `${base}-${String(sessionID || "").slice(-6).toLowerCase()}`;
@@ -156,6 +156,11 @@ export function isWorker(record) {
 /** t19630: an Antigravity session bridged via lifecycle hooks. */
 export function isAntigravity(record) {
   return isMessageable(record) && record.kind === "antigravity";
+}
+
+/** t19636: a warm `aidevops agy-serve` CLI session wakeable directly over loopback HTTP and the session bus. */
+export function isAgyServe(record) {
+  return isMessageable(record) && record.kind === "agy-serve";
 }
 
 const RELAY_HEARTBEAT_TTL_SECONDS = 90;
