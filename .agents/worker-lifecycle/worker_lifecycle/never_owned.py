@@ -13,19 +13,27 @@ and keep the branch.
 from __future__ import annotations
 
 from pathlib import Path
+import subprocess  # nosec B404 # exception types only; Git execution is audited in retirement.py
+import time
 from uuid import UUID, uuid5
 
-from .admission import AdmissionRegistry
+from .admission import AdmissionRegistry, wait_out_contention
 from .archive_path import create_archive_root, validate_archive_path
-from .cleanup import _candidate, _repositories
+from .cleanup import _candidate, _repositories, finished_candidate
+from .cleanup_failure import failure_details, failure_result
 from .cleanup_plan import enrolled_only_event_id
+from .cleanup_policy import pull_request_hold
 from .enrollment import GenerationEnrollment, _git_directory
+from .reclaim.branch import branch_prs
 from .reclaim.evidence import references
+from .reclaim.host import locked, metadata_directory
+from .reclaim.trash import RESERVED_NAMES
 from .reclaim.unowned import authorize as authorize_unowned, unowned_authorized
-from .retirement import _event, _git
+from .retirement import _event, _git, pull_request_state
+from .retirement_containers import container_name
 from .storage import LifecycleRegistry
 
-__all__ = ["reclaim_unowned", "retire_enrolled_only"]
+__all__ = ["adopt_backlog", "reclaim_unowned", "retire_enrolled_only"]
 
 
 def _never_owned(
@@ -127,3 +135,103 @@ def _refused(
     if unowned_authorized(store, generation):
         refused["standing_authorization"] = True
     return refused
+
+
+def _adoptable(store: LifecycleRegistry, path: Path) -> str | None:
+    """Name why a backlog entry is not adoptable, or None for an unenrolled tree.
+
+    ``already-enrolled`` is not a refusal: the registry cleanup pass owns it.
+    """
+    if path.is_symlink() or not path.is_dir() or path.name in RESERVED_NAMES:
+        return "not-a-candidate"
+    if container_name(path.name):
+        return "retirement-container"
+    if metadata_directory(path) is None:
+        return "not-a-linked-worktree"
+    if locked(path):
+        return "worktree-locked"
+    try:
+        GenerationEnrollment(store).inspect_retirement(path)
+    except ValueError as error:
+        return None if str(error) == "not-enrolled" else str(error)
+    except (OSError, subprocess.SubprocessError):
+        return "enrollment-unreadable"
+    return "already-enrolled"
+
+
+def _adopt_one(
+    store: LifecycleRegistry, repositories: dict[str, tuple[str, str]], root: Path,
+    path: Path, cache: dict,
+) -> dict[str, object]:
+    """Enroll one unenrolled tree whose PRs are finished, then retire it archive-first.
+
+    The PR lookup runs before enrollment, so a tree whose work is not finished
+    is never touched. Enrollment only registers the tree; admission closes (and
+    retirement archives first) through `finished_candidate`, where a session
+    that admits first wins deterministically (closure refuses a bound run).
+    """
+    common = _git("-C", str(path), "rev-parse", "--path-format=absolute",
+                  "--git-common-dir")
+    if common not in repositories:
+        return {"status": "outside-maintenance-scope"}
+    state, numbers = pull_request_state(branch_prs(path, repositories[common][0], cache, 60))
+    reason = pull_request_hold(state)
+    if reason is not None:
+        return {"status": "held", "reason": reason, "pull_request": state}
+    enrollment = GenerationEnrollment(store)
+    generation = wait_out_contention(lambda: enrollment.resolve(path, create=True))
+    result = finished_candidate(store, repositories, root, generation, path, cache)
+    return dict(result, adopted=True, pull_requests=numbers)
+
+
+def adopt_backlog(
+    store: LifecycleRegistry, config: Path, root: Path, base_dir: Path,
+    limit: int = 25, budget_seconds: float = 120,
+) -> dict[str, object]:
+    """One bounded, idempotent adoption of the unenrolled in-scope backlog (GH#41980).
+
+    Each unenrolled linked tree under ``base_dir`` whose repository is in the
+    maintenance scope and whose PRs are all MERGED or CLOSED is enrolled and
+    retired archive-first, keeping its branch; anything else is left untouched.
+    Enrolled, locked, symlinked and out-of-scope entries are skipped, so a rerun
+    after the backlog retired is a no-op. ``limit`` bounds the trees examined
+    (PR lookups) and ``budget_seconds`` the whole pass; leftovers wait for the
+    next run. An unreadable PR lookup holds, never retires.
+    """
+    if not 1 <= limit <= 1000 or not 0 < budget_seconds <= 900:
+        raise ValueError("invalid-cleanup-budget")
+    if not root.is_absolute() or root.resolve() != root or not base_dir.is_absolute():
+        raise ValueError("canonical-archive-root-required")
+    repositories = _repositories(config)
+    create_archive_root(root)
+    validate_archive_path(root)
+    deadline = time.monotonic() + budget_seconds
+    cache: dict = {}
+    report: dict[str, object] = {
+        "status": "adopt-backlog", "examined": 0, "adopted": 0, "retired": 0,
+        "held": 0, "failed": 0, "skipped": 0, "results": [],
+        "cleanup_authorized": False,
+    }
+    results: list[dict[str, object]] = []
+    for path in sorted(base_dir.iterdir()):
+        if time.monotonic() >= deadline or report["examined"] >= limit:
+            break
+        skipped = _adoptable(store, path)
+        if skipped is not None:
+            report["skipped"] += 1
+            continue
+        report["examined"] += 1
+        try:
+            result = _adopt_one(store, repositories, root, path, cache)
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            result = failure_result("", failure_details(error))
+            result.pop("_counter", None)
+        # Any status other than a retirement or an error keeps the tree: held.
+        key = {"retired": "retired", "unavailable": "failed"}.get(
+            str(result.get("status")), "held")
+        report["adopted"] += bool(result.get("adopted"))
+        report[key] += 1
+        result["path"] = str(path)
+        results.append(result)
+    report["results"] = results
+    return report

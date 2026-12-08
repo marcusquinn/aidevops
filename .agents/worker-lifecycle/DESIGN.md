@@ -161,6 +161,38 @@ Sealing requires all admitted runs tracked and completed under the managed launc
 contract. Retirement belongs after the archive/removal executor's verified
 receipt, not after observing a dead PID. Observe-only mode only predicts these changes.
 
+### PR-bound finished work
+
+The registry, not reclaim, decides when a PR-bound worktree is finished
+(`cleanup.finished_candidate`, GH#41980). A tree is retirable only when all hold:
+
+1. The run is enrolled and its generation verified against the physical tree.
+2. Admission is closed and every bound run ended. A never-owned tree has no run
+   to end; its recorded never-bound authorization stands in, and unregistered
+   writers are not inferred from process cwd.
+3. Every PR whose head is the tree's branch (or detached commit) is MERGED or
+   CLOSED. An open PR, no PR, an unreadable lookup or any other state holds, so
+   the unknown case never removes. The lookup reuses the pass-shared cache.
+4. The work is preserved: HEAD reachable from a remote ref with a clean tree, or
+   an archive that retirement creates and verifies before any removal.
+   Uncommitted changes or unpushed commits always mean archive-first. Branches
+   stay.
+
+`cleanup_policy.decide_cleanup` takes these as `CleanupEvidence`
+(`pull_request` defaults to `unknown`); `retirement.finished_evidence` collects
+them. Names, idle windows and age thresholds are never evidence. Repositories
+outside the maintenance scope stay refused. Closing admission is permanent, so it
+happens only after the PR lookup proved the PRs finished.
+
+Reclaim reports an enrolled tree as `registry-owned` and neither judges nor
+removes it; trees the registry has not enrolled keep the reclaim evidence path
+until the legacy decision code is removed (parent phase 4).
+
+Backlog adoption is `worker-registry.py cleanup --adopt-base-dir <dir>`: one
+bounded, idempotent pass that enrolls each unenrolled in-scope linked tree whose
+PRs are finished and retires it archive-first. Trees whose work is not finished
+are not enrolled or touched, and a rerun after the backlog retired is a no-op.
+
 ## Persistence and concurrency
 
 Persist a minimal event journal and its materialized state in the same SQLite

@@ -15,13 +15,18 @@ from .absence import reconcile_absence
 from .archive_path import create_archive_root, validate_archive_path
 from .cleanup_failure import failure_details as _failure_details
 from .cleanup_failure import failure_result as _failure_result
+from .cleanup_plan import _runs, prepare_cleanup
+from .cleanup_policy import decide_cleanup, pull_request_hold
 from .cleanup_quarantine import CleanupQuarantine
 from .enrollment import GenerationEnrollment
 from .filesystem import validate_private_path as _private
 from .interrupted_removal import journaled_removals, resume_failed, resume_first
 from .permissions import FilePolicy, read_owned_file
 from .pull_requests import OpenPullRequestCache
-from .retirement import ArchiveTarget, _event, _event_id, _git, _lock, retire_worktree
+from .reclaim.unowned import authorize as authorize_unowned
+from .retirement import (
+    ArchiveTarget, _event, _event_id, _git, _lock, finished_evidence, retire_worktree,
+)
 from .retirement_lookup import planned_generation
 from .storage import LifecycleRegistry, identifier
 
@@ -182,6 +187,84 @@ def _candidate(
     )
 
 
+def _admit_finished(
+    store: LifecycleRegistry, path: Path, generation: str, detail: dict[str, object],
+) -> str | None:
+    """Close admission on finished-PR evidence; return the refusal, or None.
+
+    Bound runs close through `prepare_cleanup` (every run must have ended). A
+    never-owned tree closes through the never-bound authorization, which records
+    the finished PRs and accepts preservable local state because retirement
+    archives and verifies before removal. Closure is permanent, so it happens
+    only after the PR lookup proved the tree's PRs finished.
+    """
+    if _runs(store, generation):
+        status = str(prepare_cleanup(store, path)["status"])
+        return None if status == "registered-runs-ended" else status
+    numbers = detail["pull_requests"]
+    return authorize_unowned(
+        store, path, generation, [f"pr{number}" for number in numbers],
+        {"state": detail["pull_request"], "numbers": list(numbers)},
+    )
+
+
+def finished_candidate(
+    store: LifecycleRegistry, repositories: dict[str, tuple[str, str]],
+    root: Path, generation: str, path: Path, cache: dict,
+) -> dict[str, object]:
+    """Retire a PR-bound tree when the registry's own evidence says it is finished.
+
+    The registry, not reclaim, decides (GH#41980): the evidence collector's
+    result goes through `cleanup_policy.decide_cleanup`, with no name shape or
+    idle window. PR state comes from the pass-shared lookup ``cache``; an
+    unreadable lookup is ``unknown`` and holds, never removes. A journaled
+    retirement, an absent source and an out-of-scope repository keep
+    `_candidate`'s handling.
+    """
+    plan = _event(store, _event_id(generation, "planned"))
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return _candidate(store, repositories, root, generation, path)
+    if plan is not None:
+        return _candidate(store, repositories, root, generation, path)
+    if GenerationEnrollment(store).inspect(path) != generation:
+        raise ValueError("cleanup-generation-changed")
+    common = _git("-C", str(path), "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if common not in repositories:
+        return {"generation_id": generation, "status": "outside-maintenance-scope"}
+    slug = repositories[common][0]
+    evidence, detail = finished_evidence(store, path, generation, slug, cache)
+    reason = pull_request_hold(evidence.pull_request)
+    if reason is None and not evidence.admission_closed:
+        reason = _admit_finished(store, path, generation, detail)
+        if reason is None:
+            evidence, detail = finished_evidence(store, path, generation, slug, cache)
+    decision = decide_cleanup(evidence)
+    if reason is None and decision.action == "hold":
+        reason = decision.reason
+    if reason is not None:
+        return dict(detail, generation_id=generation, status="held", reason=reason)
+    return dict(_candidate(store, repositories, root, generation, path),
+                decision=decision.action, **detail)
+
+
+def _retire_candidate(
+    store: LifecycleRegistry, repositories: dict[str, tuple[str, str]],
+    root: Path, generation: str, path: Path, cache: dict,
+) -> dict[str, object]:
+    """The established retirement, then the finished-PR decision for a coverage gap.
+
+    A generation the established path cannot retire for lack of owner proof (a
+    never-owned tree, or runs that were never admitted) is the registry's own
+    case to decide on its finished-PR evidence.
+    """
+    result = _candidate(store, repositories, root, generation, path)
+    if result.get("status") != "coverage-gap":
+        return result
+    return finished_candidate(store, repositories, root, generation, path, cache)
+
+
 def cleanup_worktree(
     store: LifecycleRegistry, config: Path, root: Path, path: Path,
 ) -> dict[str, object]:
@@ -213,8 +296,10 @@ def cleanup_pass(
 
     No filesystem census, age policy, branch removal or broad Git pruning.
     One fail-closed PR hold applies: an open PR on the tree's branch or HEAD, or
-    unreadable PR state, keeps the tree (GH#36851). A legacy/enrolled-only
-    generation remains ineligible for retirement.
+    unreadable PR state, keeps the tree (GH#36851). A generation without owner
+    proof (never-owned, or unadmitted runs) is retired only on the registry's
+    finished-PR evidence (`finished_candidate`, GH#41980): every PR of the tree
+    MERGED or CLOSED and work preserved archive-first; any other state holds.
     """
     if not 1 <= limit <= 1000 or not 0 < budget_seconds <= 900:
         raise ValueError("invalid-cleanup-budget")
@@ -240,6 +325,7 @@ def cleanup_pass(
         validate_archive_path(root)
         quarantine = CleanupQuarantine(store.directory)
         pull_requests = OpenPullRequestCache()
+        finished_pull_requests: dict = {}  # One lookup per branch for the pass.
         selected, report["quarantined"] = quarantine.partition(rows)
         # Reclaim one interrupted native removal before the rotation (GH#37326).
         selected = resume_first(selected, journaled.__contains__)
@@ -252,7 +338,8 @@ def cleanup_pass(
             try:
                 reason = _pull_request_hold(store, repositories, generation, path,
                                             pull_requests)
-                result = (_candidate(store, repositories, root, generation, path)
+                result = (_retire_candidate(store, repositories, root, generation, path,
+                                            finished_pull_requests)
                           if reason is None else
                           {"generation_id": generation, "status": "held", "reason": reason})
                 counter = {"retired": "retired", "source-absent-reconciled": "reconciled"}

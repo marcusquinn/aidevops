@@ -1,16 +1,29 @@
 """Report-only cleanup decisions; no evidence collection or execution authority."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from typing import Literal
+
+PullRequestState = Literal["merged", "closed", "open", "none", "unknown"]
+# Finished means the PR can no longer take this tree's work; it says nothing
+# about preserving that work, which `preservation` decides separately.
+FINISHED_PULL_REQUESTS: tuple[PullRequestState, ...] = ("merged", "closed")
 
 
 @dataclass(frozen=True)
 class CleanupEvidence:
-    """Required assertions from future verified evidence collectors, not user flags.
+    """Required assertions from verified evidence collectors, not user flags.
 
     A path match or ended PID cannot establish generation, admission, coverage,
-    or writer quiescence. No production collector currently provides these proofs.
+    or writer quiescence. The registry's PR-finished collector
+    (``retirement.finished_evidence``) is the production source of these proofs.
     Defaults deliberately describe insufficient evidence.
+
+    ``pull_request`` is the state of every pull request whose head is the tree's
+    branch or commit: ``merged`` (all merged), ``closed`` (all finished, at least
+    one closed unmerged), ``open`` (any open), ``none`` (the lookup succeeded and
+    found none) or ``unknown`` (the lookup failed or was malformed).
     """
 
     generation_verified: bool = False
@@ -20,6 +33,7 @@ class CleanupEvidence:
     run_states: tuple[Literal["alive", "ended", "unknown"], ...] = ()
     inventory_complete: bool = False
     preservation: Literal["required", "verified", "unknown"] = "unknown"
+    pull_request: PullRequestState = "unknown"
 
 
 @dataclass(frozen=True)
@@ -31,6 +45,16 @@ class CleanupDecision:
     def cleanup_authorized(self) -> Literal[False]:
         """A planning result must never act as an executor capability."""
         return False
+
+
+def pull_request_hold(state: PullRequestState) -> str | None:
+    """Name why a PR state keeps a tree, or None once the PR is finished."""
+    if state in FINISHED_PULL_REQUESTS:
+        return None
+    return {
+        "open": "pull-request-open",
+        "none": "pull-request-not-found",
+    }.get(state, "pull-request-state-unknown")
 
 
 def decide_cleanup(evidence: CleanupEvidence) -> CleanupDecision:
@@ -46,6 +70,9 @@ def decide_cleanup(evidence: CleanupEvidence) -> CleanupDecision:
     for satisfied, reason in requirements:
         if satisfied is not True:
             return CleanupDecision("hold", reason)
+    pending = pull_request_hold(evidence.pull_request)
+    if pending is not None:
+        return CleanupDecision("hold", pending)
     if evidence.preservation == "required":
         return CleanupDecision("archive-candidate", "local-results-require-preservation")
     if evidence.preservation == "verified":

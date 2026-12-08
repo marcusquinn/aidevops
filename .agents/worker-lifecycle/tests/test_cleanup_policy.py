@@ -3,7 +3,7 @@
 from dataclasses import replace
 import unittest
 
-from worker_lifecycle.cleanup_policy import CleanupEvidence, decide_cleanup
+from worker_lifecycle.cleanup_policy import CleanupEvidence, decide_cleanup, pull_request_hold
 
 
 class CleanupPolicyContract(unittest.TestCase):
@@ -16,11 +16,34 @@ class CleanupPolicyContract(unittest.TestCase):
             run_states=("ended",),
             inventory_complete=True,
             preservation="required",
+            pull_request="merged",
         )
 
     def test_missing_registration_is_not_permission(self):
         result = decide_cleanup(CleanupEvidence())
         self.assertEqual((result.action, result.reason), ("hold", "generation-unverified"))
+
+    def test_finished_pull_requests_proceed_to_preservation(self):
+        for state in ("merged", "closed"):
+            with self.subTest(state=state):
+                evidence = replace(self.complete, pull_request=state, preservation="verified")
+                self.assertEqual(decide_cleanup(evidence).action, "remove-candidate")
+                self.assertEqual(pull_request_hold(state), None)
+
+    def test_unfinished_or_unreadable_pull_requests_hold_even_when_preserved(self):
+        expected = {"open": "pull-request-open", "none": "pull-request-not-found",
+                    "unknown": "pull-request-state-unknown"}
+        for state, reason in expected.items():
+            with self.subTest(state=state):
+                evidence = replace(self.complete, pull_request=state, preservation="verified")
+                result = decide_cleanup(evidence)
+                self.assertEqual((result.action, result.reason), ("hold", reason))
+
+    def test_pull_request_state_defaults_to_unknown_and_holds(self):
+        self.assertEqual(CleanupEvidence().pull_request, "unknown")
+        evidence = CleanupEvidence(**{k: v for k, v in self.complete.__dict__.items()
+                                      if k != "pull_request"})
+        self.assertEqual(decide_cleanup(evidence).reason, "pull-request-state-unknown")
 
     def test_each_missing_proof_holds_even_with_preserved_results(self):
         for field in (
