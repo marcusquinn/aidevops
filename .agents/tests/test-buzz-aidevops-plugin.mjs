@@ -5,20 +5,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { apply } from "../plugins/buzz-aidevops/plugin.js";
 
-function createHarness(turnBehavior) {
-  let registered = null;
-  const replies = [];
+function createMockHost(turnBehavior) {
   let sessionCounter = 0;
-
-  const host = {
-    async serveMcp(handler) {
-      return {
-        url: "http://127.0.0.1:1/mcp",
-        headers: {},
-        closed: new Promise(() => {}),
-        handler,
-      };
-    },
+  return {
+    serveMcp: async (handler) => ({
+      url: "http://127.0.0.1:1/mcp",
+      headers: {},
+      closed: new Promise(() => {}),
+      handler,
+    }),
     async spawn(_id, { onStdout }) {
       let resolveExit;
       const exited = new Promise((resolve) => {
@@ -27,7 +22,7 @@ function createHarness(turnBehavior) {
       const emit = (msg) => onStdout(`${JSON.stringify(msg)}\n`);
       return {
         exited,
-        async kill() {
+        kill: async () => {
           resolveExit(0);
         },
         async write(line) {
@@ -43,55 +38,40 @@ function createHarness(turnBehavior) {
                 },
               },
             });
-            return;
-          }
-          if (msg.method === "session/new") {
+          } else if (msg.method === "session/new") {
             sessionCounter += 1;
-            emit({
-              jsonrpc: "2.0",
-              id: msg.id,
-              result: { sessionId: `ses_${sessionCounter}` },
-            });
-            return;
-          }
-          if (msg.method === "session/prompt") {
-            const sessionId = msg.params.sessionId;
-            await turnBehavior({ sessionId, emit, msg });
-            emit({
-              jsonrpc: "2.0",
-              id: msg.id,
-              result: { stopReason: "end_turn" },
-            });
+            emit({ jsonrpc: "2.0", id: msg.id, result: { sessionId: `ses_${sessionCounter}` } });
+          } else if (msg.method === "session/prompt") {
+            await turnBehavior({ sessionId: msg.params.sessionId, emit, msg });
+            emit({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
           }
         },
       };
     },
   };
+}
 
-  const harness = {
-    async conversation(delivery) {
-      return { key: delivery.conversationKey || "conv:1" };
-    },
-    async systemPrompt() {
-      return "system";
-    },
-    async turnPrompt() {
-      return { text: "run check", cursor: "c1", restore() {} };
-    },
-    tools() {
-      return async (message) => ({ jsonrpc: "2.0", id: message.id, result: {} });
-    },
-    async reply(agent, conversation, text, options) {
+function createMockHarness(replies) {
+  return {
+    conversation: async (delivery) => ({ key: delivery.conversationKey || "conv:1" }),
+    systemPrompt: async () => "system",
+    turnPrompt: async () => ({ text: "run check", cursor: "c1", restore() {} }),
+    tools: () => async (message) => ({ jsonrpc: "2.0", id: message.id, result: {} }),
+    reply: async (agent, conversation, text, options) => {
       replies.push({ agent, conversation, text, options });
     },
   };
+}
 
+function createHarness(turnBehavior) {
+  let registered = null;
+  const replies = [];
   apply({
     react: { createElement: () => null },
     settingsCards: { register() {} },
-    host,
+    host: createMockHost(turnBehavior),
     agents: {
-      harness,
+      harness: createMockHarness(replies),
       register(def) {
         registered = def;
       },
