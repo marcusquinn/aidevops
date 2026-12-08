@@ -9,7 +9,7 @@ import tempfile
 import time
 from uuid import UUID, uuid5
 
-from .absence import reconcile_absence
+from .absence import reconcile_absence, retired_parents
 from .archive_path import create_archive_root, validate_archive_path
 from .cleanup_failure import failure_details as _failure_details
 from .cleanup_failure import failure_result as _failure_result
@@ -20,6 +20,7 @@ from .cleanup_scope import CleanupScope, repositories as _repositories
 from .enrollment import GenerationEnrollment
 from .filesystem import validate_private_path as _private
 from .finished_pull_requests import FinishedDetail, finished_evidence
+from .hold_policy import HoldSchedule
 from .interrupted_removal import journaled_removals, resume_failed, resume_first
 from .persistent_agent import persistent_agent_hold
 from .preservation import require_recoverable_git_locks
@@ -112,7 +113,8 @@ def _candidate(
         try:
             path.lstat()
         except FileNotFoundError:
-            return reconcile_absence(store, path, generation)
+            return reconcile_absence(store, path, generation,
+                                     retired_parents(root, repositories))
         if GenerationEnrollment(store).inspect(path) != generation:
             raise ValueError("cleanup-generation-changed")
         common = _git("-C", str(path), "rev-parse",
@@ -254,6 +256,10 @@ def cleanup_pass(
     proof (never-owned, or unadmitted runs) is retired only on the registry's
     finished-PR evidence (`finished_candidate`, GH#41980): every PR of the tree
     MERGED or CLOSED and work preserved archive-first; any other state holds.
+
+    A held generation waits for its reason's re-check time outside the
+    rotation, and its TTL expiry is reported as ``needs_attention``, never acted
+    on (`hold_policy`, GH#42174). Interrupted removals never wait.
     """
     if not 1 <= limit <= 1000 or not 0 < budget_seconds <= 900:
         raise ValueError("invalid-cleanup-budget")
@@ -279,9 +285,15 @@ def cleanup_pass(
         create_archive_root(root)
         validate_archive_path(root)
         quarantine = CleanupQuarantine(store.directory)
+        holds = HoldSchedule(store.directory)
+        admitted = {row["generation_id"] for row in rows}
+        holds.retain(admitted)
         pull_requests = OpenPullRequestCache()
         finished_pull_requests: dict = {}  # One lookup per branch for the pass.
         selected, report["quarantined"] = quarantine.partition(rows)
+        # Held rows wait outside the rotation until their re-check (GH#42174).
+        selected, report["hold_deferred"] = holds.partition(
+            selected, lambda row: row["generation_id"] in journaled)
         # Reclaim one interrupted native removal before the rotation (GH#37326).
         selected = resume_first(selected, journaled.__contains__)
         for row in selected[:limit]:
@@ -299,15 +311,18 @@ def cleanup_pass(
                           if reason is None else
                           {"generation_id": generation, "status": "held", "reason": reason})
                 counter = {"retired": "retired", "source-absent-reconciled": "reconciled"}
-                report[counter.get(str(result["status"]), "held")] += 1
+                kind = counter.get(str(result["status"]), "held")
             except (ValueError, OSError, subprocess.SubprocessError) as error:
                 # GH#41931: a named abandoned-tree refusal counts as held and is
                 # reported with its cause instead of a bare failure.
                 result = _failure_result(generation, _failure_details(error))
-                report[result.get("_counter", "failed")] += 1
+                kind = str(result.get("_counter", "failed"))
+            report[kind] += 1
             result["path"] = str(path)
             report["archive_failed"] += bool(result.get("archive_failure", False))
             quarantine.record(row["generation_id"], result, resume_failed(row, result))
+            holds.schedule(row, result, kind)
             report["results"].append(result)
         quarantine.save(report)
+        holds.finish(report, admitted)
     return report

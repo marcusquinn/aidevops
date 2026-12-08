@@ -303,9 +303,18 @@ _resolve_session_signature_metrics() {
 	session_type=$(_detect_session_type)
 	local effective_session_type="${session_type_override:-$session_type}"
 	local interactive_session_id="" interactive_since_ms=""
+	local interactive_locked="" ledger_cursor="" ledger_snapshot=""
 	if [[ "${_GH_SIG_INTERACTIVE_NEW_ARTIFACT_SCOPE:-0}" == "1" && "$effective_session_type" == "interactive" && -z "$issue_ref" && -z "$issue_created" ]]; then
 		interactive_session_id=$(_resolve_active_session_id)
-		[[ -n "$interactive_session_id" ]] && interactive_since_ms=$(_interactive_sig_boundary_read_ms "$interactive_session_id")
+		if [[ -n "$interactive_session_id" ]]; then
+			# Serialize read -> collect -> advance (GH#42215); released below.
+			if _interactive_sig_lock_acquire "$interactive_session_id"; then
+				interactive_locked="1"
+			fi
+			interactive_since_ms=$(_interactive_sig_boundary_read_ms "$interactive_session_id")
+			[[ -z "$interactive_since_ms" ]] || ledger_cursor=$(_interactive_sig_cursor_read "$interactive_session_id")
+			ledger_snapshot=$(_child_ledger_line_count "$interactive_session_id")
+		fi
 	fi
 	[[ -z "$model" ]] && model=$(_detect_session_model)
 	if [[ -z "$tokens" ]]; then
@@ -315,7 +324,7 @@ _resolve_session_signature_metrics() {
 		[[ -z "$tokens" ]] && tokens=$(_detect_session_tokens_with_since "" "$interactive_since_ms")
 	fi
 	local child_tokens_sum
-	child_tokens_sum=$(_sum_child_tokens "" "$interactive_since_ms")
+	child_tokens_sum=$(_sum_child_tokens "$interactive_session_id" "$interactive_since_ms" "$ledger_cursor" "$ledger_snapshot")
 	if [[ -n "$child_tokens_sum" ]] && [[ "$child_tokens_sum" -gt 0 ]] 2>/dev/null; then
 		local parent_tokens="${tokens:-0}"
 		parent_tokens=$(printf '%s' "$parent_tokens" | tr -cd '0-9')
@@ -324,7 +333,10 @@ _resolve_session_signature_metrics() {
 	local time_metrics
 	time_metrics=$(_collect_time_metrics "$issue_ref" "$issue_created" "$interactive_since_ms")
 	IFS='|' read -r session_time_str total_time_str <<<"$time_metrics"
-	[[ -n "$interactive_session_id" ]] && _interactive_sig_boundary_advance "$interactive_session_id"
+	if [[ -n "$interactive_session_id" ]]; then
+		_interactive_sig_boundary_advance "$interactive_session_id" "$ledger_snapshot"
+		[[ -z "$interactive_locked" ]] || _interactive_sig_lock_release "$interactive_session_id"
+	fi
 	if [[ -n "$issue_ref" ]]; then
 		local prior_tokens
 		prior_tokens=$(_sum_issue_tokens "$issue_ref")
