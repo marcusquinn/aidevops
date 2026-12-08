@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .enrollment import _git_directory
+from .journal_archive_lookup import has_archived_modern_generation
 from .legacy_options import reconstructible_path, unrecorded
 from .legacy_proc import require_ended
 from .pull_requests import matches_open_pull_request
@@ -113,6 +114,8 @@ def inventory(connection):
         stamp = datetime.fromisoformat(row["recorded_at"].replace("Z", "+00:00"))
         for item in targets:
             item["last_event"] = max(item["last_event"], stamp.timestamp())
+    for generation_id in has_archived_modern_generation(connection, by_generation):
+        by_generation[generation_id]["modern"] = True
     return sorted(paths.values(), key=lambda item: (item["last_event"], item["path"]))
 
 

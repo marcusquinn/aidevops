@@ -1,5 +1,7 @@
 """Accept confirmed disappearance without claiming preservation or deleting files."""
 
+from __future__ import annotations
+
 import json
 from pathlib import Path
 import sqlite3
@@ -7,6 +9,7 @@ from uuid import UUID, uuid5
 
 from .cleanup_plan import _refresh_runs, _runs
 from .directory_handle import DirectoryHandle
+from .journal_archive_lookup import archived_event_payload
 from .retirement import _event, _event_id, _lock
 from .runtime import adapter_for, require_ready
 from .storage import LifecycleRegistry, StoreConflict
@@ -66,6 +69,20 @@ def _commit_absence(
     return evidence
 
 
+def _previous_absence(store: LifecycleRegistry, generation: str) -> dict | None:
+    event_id = _event_id(generation, "absence-reconciled")
+    previous = _event(store, event_id)
+    if previous is not None:
+        return previous
+    with store.connection() as connection:
+        archived, payload = archived_event_payload(store, connection, event_id)
+    if not archived:
+        return None
+    if payload is None:
+        raise StoreConflict("archived-absence-evidence-unavailable")
+    return json.loads(payload)
+
+
 def reconcile_absence(store: LifecycleRegistry, path: Path, generation: str) -> dict:
     """Fence retirement and admission; retain immutable history and all Git data.
 
@@ -75,7 +92,7 @@ def reconcile_absence(store: LifecycleRegistry, path: Path, generation: str) -> 
     """
     result = {"generation_id": generation, "cleanup_authorized": False}
     with _lock(store, generation):
-        previous = _event(store, _event_id(generation, "absence-reconciled"))
+        previous = _previous_absence(store, generation)
         if previous is not None:
             if previous.get("path") != str(path):
                 raise StoreConflict("absence-path-changed")

@@ -16,6 +16,7 @@ from uuid import UUID, uuid4, uuid5
 
 from .admission import AdmissionClosed, AdmissionRegistry
 from .directory_handle import DirectoryHandle
+from .journal_archive_lookup import has_archived_modern_generation
 from .permissions import FilePolicy, read_owned_file, shared_writable
 from .storage import LifecycleRegistry, StoreConflict, encode, identifier
 
@@ -204,6 +205,8 @@ class GenerationEnrollment:
             generations = {row["generation_id"] for row in connection.execute(
                 "SELECT generation_id FROM generations WHERE path=?", (str(path),),
             )}
+            if generations and has_archived_modern_generation(connection, generations):
+                return True
             for row in connection.execute("SELECT payload FROM events"):
                 event = json.loads(row["payload"])
                 if (event.get("generation_id") in generations
