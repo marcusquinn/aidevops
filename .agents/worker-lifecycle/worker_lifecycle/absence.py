@@ -1,5 +1,7 @@
 """Accept confirmed disappearance without claiming preservation or deleting files."""
 
+from __future__ import annotations
+
 import json
 from pathlib import Path
 import sqlite3
