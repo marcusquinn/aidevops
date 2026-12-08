@@ -17,7 +17,7 @@ class CleanupEvidence:
 
     A path match or ended PID cannot establish generation, admission, coverage,
     or writer quiescence. The registry's PR-finished collector
-    (``retirement.finished_evidence``) is the production source of these proofs.
+    (``finished_pull_requests.finished_evidence``) is the production source of these proofs.
     Defaults deliberately describe insufficient evidence.
 
     ``pull_request`` is the state of every pull request whose head is the tree's

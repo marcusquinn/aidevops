@@ -20,7 +20,6 @@ from uuid import UUID
 
 from .archive_path import validate_archive_path
 from .cleanup_plan import _runs, never_owned_authorized, prepare_cleanup
-from .cleanup_policy import CleanupEvidence, PullRequestState
 from .directory_handle import DirectoryHandle
 from .filesystem import validate_private_path as _private
 from .interrupted_removal import (
@@ -28,15 +27,12 @@ from .interrupted_removal import (
     validation_boundary,
 )
 from .enrollment import (
-    MARKER, GenerationEnrollment, _directory_inode, _git_directory, _read_marker,
+    MARKER, _directory_inode, _git_directory, _read_marker,
 )
 from .preservation import (
     SCRIPTS, _run, inherit_operation_lock, preserve_wip, snapshot_matches,
     verify_preservation,
 )
-from .reclaim.branch import branch_prs
-from .reclaim.decision import _preservable
-from .reclaim.host import nothing_to_lose
 from .recovery import prepare_retirement, recovery_evidence
 from .retirement_containers import finish_retired
 from .retirement_locks import event_id as _event_id, lock_exclusive_named
@@ -347,81 +343,3 @@ def retire_worktree(
                 != (str(path), repo, base, str(root))):
             raise StoreConflict("retirement-parameters-changed")
         return _finish(store, path, generation, plan, root)
-
-
-def pull_request_state(prs: list[dict] | None) -> tuple[PullRequestState, list[int]]:
-    """Fold a branch's pull requests into one policy state and their numbers.
-
-    ``None`` (an unreadable or malformed lookup) is ``unknown``, never absence;
-    any state other than OPEN, CLOSED or MERGED is ``unknown`` too.
-    """
-    if prs is None:
-        return "unknown", []
-    numbers = sorted(pr["number"] for pr in prs)
-    states = {pr["state"] for pr in prs}
-    if not prs:
-        return "none", numbers
-    if "OPEN" in states:
-        return "open", numbers
-    if states == {"MERGED"}:
-        return "merged", numbers
-    if states <= {"MERGED", "CLOSED"}:
-        return "closed", numbers
-    return "unknown", numbers
-
-
-def _generation_verified(store: LifecycleRegistry, path: Path, generation: str) -> bool:
-    try:
-        return GenerationEnrollment(store).inspect(path) == generation
-    except (ValueError, OSError):
-        return False
-
-
-def finished_evidence(
-    store: LifecycleRegistry, path: Path, generation: str, slug: str,
-    cache: dict, timeout: int = 60,
-) -> tuple[CleanupEvidence, dict[str, object]]:
-    """Collect the registry's proof that a PR-bound tree is finished (GH#41980).
-
-    Reads only: the enrolled generation, closed admission, bound runs, the tree's
-    own PRs (``reclaim.branch.branch_prs`` through the pass-shared ``cache``, so
-    an unreadable or budget-limited lookup is ``unknown`` and holds) and its
-    local Git state. No name shape or idle window is consulted. The PR lookup
-    runs first and the Git reads only for a finished PR, so held trees cost one
-    cached call.
-
-    A never-owned generation has no run to end: its recorded never-bound
-    authorization (closed admission, no binding, no creation receipt) stands in
-    for ``ended``, and unregistered writers are not inferred (GH#41439). Registered
-    writers are quiescent exactly when admission is closed and every run ended;
-    the archive snapshot comparison in `_relocate_source` retains a changed tree.
-    """
-    state, numbers = pull_request_state(branch_prs(path, slug, cache, timeout))
-    detail: dict[str, object] = {"pull_request": state, "pull_requests": numbers}
-    if state not in ("merged", "closed"):
-        return CleanupEvidence(pull_request=state), detail
-    with store.connection() as connection:
-        admission = connection.execute(
-            "SELECT state FROM generation_admissions WHERE generation_id=?",
-            (generation,),
-        ).fetchone()
-    rows = _runs(store, generation)
-    never_owned = not rows and never_owned_authorized(store, generation)
-    if rows:
-        run_states = tuple("ended" if row["state"] == "ended" else "alive" for row in rows)
-    else:
-        run_states = ("ended",) if never_owned else ()
-    closed = admission is not None and admission["state"] == "closed"
-    clean, local = nothing_to_lose(path, timeout=timeout)
-    preservation = "verified" if clean else "required" if _preservable(local) else "unknown"
-    detail["local_state"] = local
-    return CleanupEvidence(
-        generation_verified=_generation_verified(store, path, generation),
-        admission_closed=closed,
-        ownership_complete=never_owned or (bool(rows) and all(row["admitted"] for row in rows)),
-        writers_quiescent=closed and bool(run_states) and all(s == "ended" for s in run_states),
-        run_states=run_states,
-        inventory_complete=preservation != "unknown",
-        preservation=preservation,
-        pull_request=state,
-    ), detail

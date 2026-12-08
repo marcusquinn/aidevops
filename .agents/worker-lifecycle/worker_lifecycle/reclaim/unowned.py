@@ -57,16 +57,13 @@ def unowned_event_id(generation: str) -> str:
 
 
 def _payload(path: Path, generation: str, digest: str, references: list[str],
-             git_state: str = NOTHING_TO_LOSE, pull_request: dict | None = None) -> dict:
-    payload = {
+             git_state: str) -> dict:
+    return {
         "type": UNOWNED_AUTHORIZED, "schema": 1, "generation_id": generation,
         "path": str(path), "fingerprint": digest, "owner_check": NEVER_BOUND,
         "git_state": git_state, "references": list(references),
         "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
-    if pull_request is not None:
-        payload["pull_request"] = pull_request
-    return payload
 
 
 def _checked(path: Path, *, archive_first: bool = False) -> tuple[str | None, str]:
@@ -105,10 +102,12 @@ def authorize(store: LifecycleRegistry, path: Path, generation: str,
     digest, state = _checked(path, archive_first=pull_request is not None)
     if digest is None:
         return state
+    payload = _payload(path, generation, digest, references, state)
+    if pull_request is not None:
+        payload["pull_request"] = pull_request
     try:
         AdmissionRegistry(store).close_unowned(
-            unowned_event_id(generation), generation,
-            _payload(path, generation, digest, references, state, pull_request))
+            unowned_event_id(generation), generation, payload)
     except (AdmissionClosed, StoreConflict) as error:
         return str(error)
     return None

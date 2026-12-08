@@ -266,39 +266,6 @@ def _retirement_operation(store: LifecycleRegistry, args: argparse.Namespace) ->
     return retire_worktree(store, args.path, args.generation_id, archive)
 
 
-def _cleanup_operation(store: LifecycleRegistry, args: argparse.Namespace) -> Mapping[str, object]:
-    from . import cleanup, never_owned, path_release, rebind
-
-    operations = {
-        "rebind-moved-worktree": lambda: rebind.rebind_moved_admin(store, args.path),
-        "cleanup-worktree": lambda: cleanup.cleanup_worktree(
-            store, args.repos_config, args.output_root, args.path,
-        ),
-        "retire-enrolled-only": lambda: never_owned.retire_enrolled_only(
-            store, args.repos_config, args.output_root, args.path, args.confirm,
-        ),
-        "reclaim-unowned": lambda: never_owned.reclaim_unowned(
-            store, args.repos_config, args.output_root, args.path,
-        ),
-        "release-vacant-path": lambda: path_release.release_vacant_path(store, args.path),
-        "release-replaced-path": lambda: path_release.release_replaced_path(
-            store, args.path, args.confirm,
-        ),
-        "cleanup": lambda: (
-            cleanup.cleanup_pass(
-                store, args.repos_config, args.output_root, args.limit, args.budget_seconds,
-            ) if args.adopt_base_dir is None else never_owned.adopt_backlog(
-                store, args.repos_config, args.output_root, args.adopt_base_dir,
-                args.limit, args.budget_seconds,
-            )
-        ),
-    }
-    operation = operations.get(args.operation)
-    if operation is None:
-        raise ValueError("unsupported-cleanup-operation")
-    return operation()
-
-
 def _maintenance_operation(store: LifecycleRegistry, args: argparse.Namespace) -> Mapping[str, object]:
     """Dispatch read-only retirement proof and explicit registry maintenance."""
     if args.operation == "verify-retirement":
@@ -321,13 +288,14 @@ def _maintenance_operation(store: LifecycleRegistry, args: argparse.Namespace) -
 def execute_operation(store: LifecycleRegistry, args: argparse.Namespace) -> Mapping[str, object]:
     if args.operation in {"verify-retirement", "verify-retirement-batch", "compact", "raise-capacity"}:
         return _maintenance_operation(store, args)
-    if (args.operation in {"reconcile", "enroll", "create-worktree", "admit-session"}
-            or getattr(args, "adopt_base_dir", None) is not None):
-        upgrade_registry(store)  # Adoption enrolls, so it needs the enrollment schema.
+    if args.operation in {"reconcile", "enroll", "create-worktree", "admit-session"}:
+        upgrade_registry(store)
     if args.operation in {"cleanup", "cleanup-worktree", "retire-enrolled-only",
                           "reclaim-unowned", "release-vacant-path", "release-replaced-path",
                           "rebind-moved-worktree"}:
-        return _cleanup_operation(store, args)
+        from .cleanup_cli import cleanup_operation
+
+        return cleanup_operation(store, args)
     if args.operation in {
         "create-worktree", "admit-session", "relinquish-session", "preserve-wip",
         "prepare-cleanup", "retire-worktree", "retire-foreign-worktree",
