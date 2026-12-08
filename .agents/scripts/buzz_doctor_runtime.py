@@ -12,6 +12,11 @@ import signal
 import subprocess
 from typing import Any
 
+from buzz_doctor_builtin_acp import (
+    attach_parent_commands,
+    inspect_builtin_buzz_acp,
+    is_builtin_buzz_acp_opencode,
+)
 from buzz_doctor_worktrees import expand_path, run_worktree_helper
 
 PLUGIN_VERSION_RE = re.compile(
@@ -55,17 +60,16 @@ def _is_buzz_acp_command(command: str) -> bool:
 
 
 def _parse_ps_row(line: str, current_uid: int) -> dict[str, Any] | None:
-    parts = line.strip().split(None, 2)
-    if len(parts) < 3:
+    parts = line.strip().split(None, 3)
+    if len(parts) < 4:
         return None
     try:
-        pid = int(parts[0])
-        uid = int(parts[1])
+        pid, ppid, uid = int(parts[0]), int(parts[1]), int(parts[2])
     except ValueError:
         return None
-    if uid != current_uid or pid == os.getpid() or not _is_buzz_acp_command(parts[2]):
+    if uid != current_uid or pid == os.getpid():
         return None
-    return {"pid": pid, "uid": uid, "command": parts[2]}
+    return {"pid": pid, "ppid": ppid, "uid": uid, "command": parts[3]}
 
 
 def list_buzz_acp_processes() -> list[dict[str, Any]]:
@@ -73,13 +77,13 @@ def list_buzz_acp_processes() -> list[dict[str, Any]]:
     if fixture_path:
         try:
             raw = json.loads(Path(fixture_path).read_text(encoding="utf-8"))
-            return [row for row in raw if isinstance(row, dict)]
+            return attach_parent_commands([row for row in raw if isinstance(row, dict)])
         except (OSError, json.JSONDecodeError, TypeError):
             return []
     ps_bin = "/bin/ps" if Path("/bin/ps").is_file() else "ps"
     try:
         proc = subprocess.run(  # nosec B603 -- fixed system ps executable
-            [ps_bin, "-axo", "pid=,uid=,command="],
+            [ps_bin, "-axo", "pid=,ppid=,uid=,command="],
             capture_output=True,
             text=True,
             timeout=3.0,
@@ -90,8 +94,12 @@ def list_buzz_acp_processes() -> list[dict[str, Any]]:
     if proc.returncode != 0:
         return []
     current_uid = os.getuid()
-    rows = (_parse_ps_row(line, current_uid) for line in proc.stdout.splitlines())
-    return [row for row in rows if row is not None]
+    all_rows = [r for line in proc.stdout.splitlines() if (r := _parse_ps_row(line, current_uid))]
+    return [
+        row
+        for row in attach_parent_commands(all_rows)
+        if _is_buzz_acp_command(str(row.get("command") or "")) or is_builtin_buzz_acp_opencode(row)
+    ]
 
 
 def _inspect_acp_process(
@@ -127,6 +135,12 @@ def check_acp_processes(agents_dir: Path) -> tuple[list[dict[str, Any]], list[di
     findings: list[dict[str, Any]] = []
     repair_targets: list[dict[str, Any]] = []
     for proc in list_buzz_acp_processes():
+        cmd = str(proc.get("command") or "")
+        cwd_arg = proc.get("cwd") if isinstance(proc.get("cwd"), str) else _extract_cwd_arg(cmd)
+        builtin_finding = inspect_builtin_buzz_acp(proc, cwd_arg)
+        if builtin_finding is not None:
+            findings.append(builtin_finding)
+            continue
         inspected = _inspect_acp_process(proc, active_bundle)
         if inspected is not None:
             findings.append(inspected[0])

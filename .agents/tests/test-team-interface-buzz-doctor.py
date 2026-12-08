@@ -178,6 +178,94 @@ exit 1
         self.assertIn("Buzz health:", out_sum)
         self.assertNotIn("record(s)", out_sum)
 
+    def test_warns_on_builtin_buzz_acp_opencode_and_stays_clean_for_aidevops_path(self) -> None:
+        live_cwd = self.root / "wt-live"
+        # Normal aidevops path (proxy + child opencode acp) + unrelated terminal opencode acp stays clean.
+        self.proc_fixture.write_text(
+            json.dumps(
+                [
+                    {
+                        "pid": 50000,
+                        "ppid": 1,
+                        "uid": os.getuid(),
+                        "command": "/Applications/Buzz.app/Contents/MacOS/Buzz",
+                    },
+                    {
+                        "pid": 50001,
+                        "ppid": 50000,
+                        "uid": os.getuid(),
+                        "command": f"node {self.root}/runtime-bundles/bundle-new/agents/scripts/team-interface-acp-cwd-proxy.mjs --cwd {live_cwd} --no-publish -- opencode",
+                    },
+                    {
+                        "pid": 50002,
+                        "ppid": 50001,
+                        "uid": os.getuid(),
+                        "command": f"opencode acp --cwd {live_cwd}",
+                    },
+                    {
+                        "pid": 50003,
+                        "ppid": 99999,
+                        "uid": os.getuid(),
+                        "parent_command": "/bin/zsh",
+                        "command": "opencode acp",
+                    },
+                ]
+            ),
+            encoding="utf-8",
+        )
+        rc_clean, out_clean, err_clean = self._run("--json")
+        self.assertEqual(rc_clean, 0, err_clean)
+        self.assertTrue(json.loads(out_clean)["ok"])
+
+        # Buzz-launched raw opencode acp outside the aidevops proxy produces one report-only warning.
+        self.proc_fixture.write_text(
+            json.dumps(
+                [
+                    {
+                        "pid": 50000,
+                        "ppid": 1,
+                        "uid": os.getuid(),
+                        "command": "/Applications/Buzz.app/Contents/MacOS/Buzz",
+                    },
+                    {
+                        "pid": 50010,
+                        "ppid": 50000,
+                        "uid": os.getuid(),
+                        "agent": "ops-agent",
+                        "command": f"opencode acp --cwd {live_cwd}",
+                    },
+                    {
+                        "pid": 50011,
+                        "ppid": 50000,
+                        "uid": os.getuid(),
+                        "command": f"node {self.root}/runtime-bundles/bundle-new/agents/scripts/team-interface-acp-cwd-proxy.mjs --cwd {live_cwd} --no-publish -- opencode",
+                    },
+                ]
+            ),
+            encoding="utf-8",
+        )
+        rc_warn, out_warn, err_warn = self._run("--json")
+        self.assertEqual(rc_warn, 1, err_warn)
+        warn_data = json.loads(out_warn)
+        self.assertEqual(len(warn_data["findings"]), 1)
+        finding = warn_data["findings"][0]
+        self.assertEqual(finding["category"], "processes")
+        self.assertEqual(finding["severity"], "warning")
+        self.assertFalse(finding["repairable"])
+        self.assertIn("buzz.acp", finding["summary"])
+        self.assertIn("ops-agent", finding["summary"])
+
+        # --fix must NOT kill the built-in buzz.acp process.
+        rc_fix, out_fix, err_fix = self._run("--fix", "--json")
+        self.assertEqual(rc_fix, 1, err_fix)
+        fixed = json.loads(out_fix)
+        self.assertEqual(fixed["repairs"], [])
+
+    def test_plugin_manifest_holds_min_buzz_version(self) -> None:
+        manifest_path = REPO_ROOT / ".agents" / "plugins" / "buzz-aidevops" / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertNotIn("minBuzzVersion", manifest)
+
 
 if __name__ == "__main__":
     unittest.main()
