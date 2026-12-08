@@ -193,7 +193,7 @@ fi
 #   $3 — extra env (space-separated KEY=VAL)
 # Writes a fresh GH_CALLS log to $TMP/gh-calls.log and runs the scanner.
 # ---------------------------------------------------------------------------
-run_scan_stub_script() {
+run_scan_stub_api_script() {
 	cat <<'EOF'
 			set +u
 			# Stub gh: records every call and returns canned responses
@@ -216,7 +216,18 @@ run_scan_stub_script() {
 					return 0
 				fi
 				if [[ "$gh_args" == *"repos/test/repo/issues?state=open&labels=source%3Ahealth-dashboard,supervisor&per_page=100"* ]]; then
+					if [[ "${DROP_RESERVE_AFTER_FIRST_REPO:-0}" == "1" ]]; then
+						local cache_dir="${HOME}/.aidevops/cache"
+						local now_ts
+						now_ts=$(date -u +%s)
+						mkdir -p "$cache_dir"
+						printf '{"observed":%s,"remaining":500,"limit":5000,"reset":%s,"resource":"core"}\n' \
+							"$now_ts" "$((now_ts + 3600))" >"${cache_dir}/pulse-rest-core.json"
+					fi
 					[[ "${DASHBOARD_TITLE:-}" == "[Supervisor:historical] stale" ]] || printf '%s\n' 424242
+					return 0
+				fi
+				if [[ "$gh_args" == *"repos/test/repo2/issues?state=open&labels=source%3Ahealth-dashboard,supervisor&per_page=100"* ]]; then
 					return 0
 				fi
 				if [[ "$gh_args" == *"search/issues"* ]] && [[ "$gh_args" == *"(#424242)"* ]]; then
@@ -248,6 +259,12 @@ run_scan_stub_script() {
 					'{state: $state, title: $title, labels: [{name: $role}, {name: $operator}], body: $body}'
 				return 0
 			}
+EOF
+	return 0
+}
+
+run_scan_stub_gh_script() {
+	cat <<'EOF'
 			gh() {
 				printf "%s\n" "$*" >> "$GH_CALLS_LOG"
 				local gh_args="$*"
@@ -292,6 +309,12 @@ run_scan_stub_script() {
 			# Force force-scan so the scanner does not throttle itself
 			exec bash "$SCANNER_PATH" scan --force
 EOF
+	return 0
+}
+
+run_scan_stub_script() {
+	run_scan_stub_api_script
+	run_scan_stub_gh_script
 	return 0
 }
 
@@ -730,10 +753,10 @@ fi
 rm -f "$STATS_TIMER_FIXTURE" "$STATS_LOG_FIXTURE"
 
 # ---------------------------------------------------------------------------
-# Test 19-21 (GH#42083): worker-reserve deferral, cadence preservation, bypass
+# Test 19-22 (GH#42083, GH#42142): worker-reserve deferral, cadence preservation, bypass, mid-loop break
 # ---------------------------------------------------------------------------
 echo "Testing: REST-core worker reserve gate"
-run_scan_with_stubs "$STALE_BODY" 0 "export GH_REST_REMAINING=500 GH_REST_LIMIT=5000" >/dev/null
+run_scan_with_stubs "$STALE_BODY" 0 "unset AIDEVOPS_IGNORE_WORKER_RESERVE; export GH_REST_REMAINING=500 GH_REST_LIMIT=5000" >/dev/null
 calls_file="${TMP}/gh-calls.log"
 dash_reads=$(grep -c 'repos/test/repo/issues/424242' "$calls_file" 2>/dev/null || true)
 [[ "$dash_reads" =~ ^[0-9]+$ ]] || dash_reads=0
@@ -751,6 +774,29 @@ if (( dash_reads >= 1 )) && [[ -f "${HOME_ISO}/.aidevops/cache/dashboard-freshne
 	pass "AIDEVOPS_IGNORE_WORKER_RESERVE=1 bypasses worker reserve deferral"
 else
 	fail "worker reserve override bypass" "dash_reads=$dash_reads"
+fi
+
+cat >"${HOME_ISO}/.config/aidevops/repos.json" <<'EOF'
+{
+	"initialized_repos": [
+		{ "slug": "test/repo", "pulse": true },
+		{ "slug": "test/repo2", "pulse": true }
+	],
+	"git_parent_dirs": []
+}
+EOF
+rm -f "${HOME_ISO}/.aidevops/cache/pulse-rest-core.json"
+: >"${HOME_ISO}/.aidevops/logs/dashboard-freshness.log"
+run_scan_with_stubs "$FRESH_BODY" 0 "unset AIDEVOPS_IGNORE_WORKER_RESERVE; export GH_REST_REMAINING=4000 GH_REST_LIMIT=5000 DROP_RESERVE_AFTER_FIRST_REPO=1" >/dev/null
+repo1_enum=$(grep -c 'repos/test/repo/issues?state=open&labels=source%3Ahealth-dashboard' "$calls_file" 2>/dev/null || true)
+repo2_enum=$(grep -c 'repos/test/repo2/issues?state=open&labels=source%3Ahealth-dashboard' "$calls_file" 2>/dev/null || true)
+[[ "$repo1_enum" =~ ^[0-9]+$ ]] || repo1_enum=0
+[[ "$repo2_enum" =~ ^[0-9]+$ ]] || repo2_enum=0
+if (( repo1_enum == 1 && repo2_enum == 0 )) && grep -q 'deferring remaining remote dashboard enumeration: REST-core worker reserve active' "${HOME_ISO}/.aidevops/logs/dashboard-freshness.log"; then
+	pass "mid-loop worker reserve in _enumerate_dashboards stops before second repo"
+else
+	fail "mid-loop _enumerate_dashboards worker reserve break" \
+		"repo1_enum=$repo1_enum repo2_enum=$repo2_enum log:\n$(cat "${HOME_ISO}/.aidevops/logs/dashboard-freshness.log")"
 fi
 
 # ---------------------------------------------------------------------------
