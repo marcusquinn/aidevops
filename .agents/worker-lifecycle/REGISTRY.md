@@ -30,6 +30,22 @@ original payload. Use `ingest` with a saved envelope for exact retries, includin
 after the process exited. Durable producer delivery/outbox is not implemented yet;
 do not pretend ingestion alone solves lost admission end to end.
 
+## Removal attribution (read-only)
+
+```bash
+python3 -B -m worker_lifecycle.registry --state-dir /absolute/state attribution [--since ISO8601] [--path /absolute/worktree] [--json]
+```
+
+Opens the registry with `mode=ro` and never takes the cleanup lock, so it runs
+while a cleanup pass is active. Reports removals per day per remover
+(`registry` = `worktree-retired`, `reclaim` = `reclaim-removed`, `legacy` =
+`reconstructible-worktree-retired`), every `worktree-absence-reconciled` since
+`--since` (default 7 days) with its earlier removal event for the same path, and
+the **unattributed** rows with none (manual `git worktree remove`, or
+`worktree-helper.sh clean`, which logs to `cleanup_worktrees.log` but writes no
+registry event). `--path` lists the full event history for one path. Compacted
+events are not read; the report states the earliest event still in the journal.
+
 ## Stable event ingestion
 
 `python3 -B -m worker_lifecycle.registry --state-dir /absolute/new-private-state ingest`

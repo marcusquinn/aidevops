@@ -76,6 +76,12 @@ def argument_parser() -> argparse.ArgumentParser:
     upgrade = commands.add_parser("upgrade", help="back up and upgrade schema-1 state")
     upgrade.add_argument("--backup-dir", type=Path,
                          help="NEW private directory; defaults to a unique directory inside state")
+    attribution = commands.add_parser(
+        "attribution", help="read-only report of which pass removed worktrees; never writes",
+    )
+    attribution.add_argument("--since", help="ISO8601 start (default: 7 days ago)")
+    attribution.add_argument("--path", help="show the full event history for one worktree path")
+    attribution.add_argument("--json", action="store_true", help="machine-readable output")
     commands.add_parser("ingest", help="accept one stable event envelope from stdin without recapturing its PID")
     register = commands.add_parser("register", help="capture an explicit run's process")
     register.add_argument("--event-id", required=True)
@@ -323,6 +329,12 @@ def main() -> int:
             result = LifecycleRegistry.initialize(args.state_dir, max_events=args.max_events).summary()
         elif args.operation == "upgrade":
             result = upgrade_registry(LifecycleRegistry(args.state_dir), args.backup_dir)
+        elif args.operation == "attribution":
+            from .attribution import attribution_report, render_text
+
+            report = attribution_report(args.state_dir, args.since, args.path)
+            print(json.dumps(report, sort_keys=True) if args.json else render_text(report))
+            return 0
         elif args.operation == "reuse-status":
             from .reuse_exclusion import reuse_status_or_excluded
 
