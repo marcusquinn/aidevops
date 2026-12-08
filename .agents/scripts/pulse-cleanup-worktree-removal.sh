@@ -245,7 +245,7 @@ _cleanup_observation_era_worktrees() {
 	local state_dir="$1"
 	local python="$2"
 	local budget="$3"
-	local result="" retired="" retained="" skipped_nondumpable="" staging=""
+	local result="" retired="" retained="" skipped_nondumpable="" staging="" archive_failed=""
 	if ! result=$("$python" -E -s -B "${_PULSE_CLEANUP_SCRIPT_DIR}/../worker-lifecycle/worker-legacy-cleanup.py" \
 		--state-dir "$state_dir" --repos-config "${HOME}/.config/aidevops/repos.json" \
 		--output-root "${AIDEVOPS_WORKTREE_ARCHIVE_ROOT:-${HOME}/.aidevops/recovery/archives}" \
@@ -258,10 +258,11 @@ _cleanup_observation_era_worktrees() {
 	retained=$(jq -c '[.results[] | select(.status == "retained")] | group_by(.reason) | map({reason: .[0].reason, count: length})' <<<"$result") || return 0
 	staging=$(jq -c '[(.staging // [])[] | {status, reason}]
 		| group_by([.status, .reason]) | map({status: .[0].status, reason: .[0].reason, count: length})' <<<"$result") || return 0
-	CLEANUP_WORKTREES_ARCHIVE_FAILED_COUNT=$(jq -er '.archive_failed | numbers' <<<"$result") || return 0
+	archive_failed=$(jq -er '.archive_failed | numbers' <<<"$result") || return 0
 	_cleanup_log_diagnostics "$result" || return 0
 	# Accumulate: an earlier pass in the same stage may already have retired trees,
 	# and assignment here would drop its removals from the stage metrics.
+	CLEANUP_WORKTREES_ARCHIVE_FAILED_COUNT=$((CLEANUP_WORKTREES_ARCHIVE_FAILED_COUNT + archive_failed))
 	CLEANUP_WORKTREES_REMOVED_COUNT=$((CLEANUP_WORKTREES_REMOVED_COUNT + retired))
 	CLEANUP_WORKTREES_ARCHIVED_COUNT=$((CLEANUP_WORKTREES_ARCHIVED_COUNT + retired))
 	_cleanup_note_refusals "$result" observation
@@ -270,36 +271,17 @@ _cleanup_observation_era_worktrees() {
 	return 0
 }
 
-# Retain the public pass orchestrator here for source-location contract checks.
-cleanup_worktrees() {
-	local cleanup_budget="${1:-120}"
-	local state_dir="" python="" result="" retired="" pass_budget=0
-	local failed="" archive_failed="" held="" reconciled="" quarantined=0
-	CLEANUP_WORKTREES_SKIPPED=1
-	CLEANUP_WORKTREES_REMOVED_COUNT=0
-	CLEANUP_WORKTREES_ARCHIVED_COUNT=0
-	CLEANUP_WORKTREES_ARCHIVE_FAILED_COUNT=0
-	CLEANUP_WORKTREES_REFUSAL_REASONS=""
-	[[ "${AIDEVOPS_LIFECYCLE_DISABLED:-0}" != 1 ]] || return 0
-	command -v jq >/dev/null 2>&1 || return 0
-	python=$(type -P python3) || return 0
-	# shellcheck source=./worker-lifecycle-state.sh
-	source "${_PULSE_CLEANUP_SCRIPT_DIR}/worker-lifecycle-state.sh" || return 0
-	state_dir=$(worker_lifecycle_state_dir) || return 0
-	[[ -n "$state_dir" && -d "$state_dir" ]] || return 0
-	[[ "$cleanup_budget" =~ ^[0-9]+$ && "$cleanup_budget" -ge 3 ]] || return 0
-	pass_budget=$((cleanup_budget / 3))
-	# Reclaim runs first: it is the only pass that reliably retires anything, and a
-	# budget this stage can exhaust must not be spent ahead of it. Measured on a
-	# busy host, the observation-era pass retired nothing in 866 of 934 runs.
-	_cleanup_reclaim_finished_worktrees "$state_dir" "$python" "$pass_budget"
-	_cleanup_observation_era_worktrees "$state_dir" "$python" "$pass_budget"
-	# No pass initializes/migrates state or consults old owner files.
-	# Each gets a third of the budget; the scheduler retains its hard watchdog.
+# The lifecycle registry pass: the cleanup authority for enrolled generations
+# (GH#41956). Only this pass may acknowledge completion of the scheduled run.
+_cleanup_registry_worktrees() {
+	local state_dir="$1"
+	local python="$2"
+	local budget="$3"
+	local result="" retired="" failed="" archive_failed="" held="" reconciled="" quarantined=0
 	if ! result=$("$python" -E -s -B "${_PULSE_CLEANUP_SCRIPT_DIR}/../worker-lifecycle/worker-registry.py" \
 		--state-dir "$state_dir" cleanup --repos-config "${HOME}/.config/aidevops/repos.json" \
 		--output-root "${AIDEVOPS_WORKTREE_ARCHIVE_ROOT:-${HOME}/.aidevops/recovery/archives}" \
-		--budget-seconds "$pass_budget" 2>>"$LOGFILE"); then
+		--budget-seconds "$budget" 2>>"$LOGFILE"); then
 		printf '[pulse-wrapper] Admission cleanup unavailable; backlog pass reported separately\n' >>"$LOGFILE"
 		return 0
 	fi
@@ -320,5 +302,35 @@ cleanup_worktrees() {
 	CLEANUP_WORKTREES_SKIPPED=0
 	printf '[pulse-wrapper] Lifecycle cleanup: retired=%s failed=%s held=%s archive_failed=%s reconciled=%s quarantined=%s\n' \
 		"$retired" "$failed" "$held" "$archive_failed" "$reconciled" "$quarantined" >>"$LOGFILE"
+	return 0
+}
+
+# Retain the public pass orchestrator here for source-location contract checks.
+cleanup_worktrees() {
+	local cleanup_budget="${1:-120}"
+	local state_dir="" python="" pass_budget=0
+	CLEANUP_WORKTREES_SKIPPED=1
+	CLEANUP_WORKTREES_REMOVED_COUNT=0
+	CLEANUP_WORKTREES_ARCHIVED_COUNT=0
+	CLEANUP_WORKTREES_ARCHIVE_FAILED_COUNT=0
+	CLEANUP_WORKTREES_REFUSAL_REASONS=""
+	[[ "${AIDEVOPS_LIFECYCLE_DISABLED:-0}" != 1 ]] || return 0
+	command -v jq >/dev/null 2>&1 || return 0
+	python=$(type -P python3) || return 0
+	# shellcheck source=./worker-lifecycle-state.sh
+	source "${_PULSE_CLEANUP_SCRIPT_DIR}/worker-lifecycle-state.sh" || return 0
+	state_dir=$(worker_lifecycle_state_dir) || return 0
+	[[ -n "$state_dir" && -d "$state_dir" ]] || return 0
+	[[ "$cleanup_budget" =~ ^[0-9]+$ && "$cleanup_budget" -ge 3 ]] || return 0
+	pass_budget=$((cleanup_budget / 3))
+	# The registry decides first (GH#42164): it owns enrolled generations and
+	# reclaim defers them (registry-owned), so the interim reclaim and
+	# observation-era passes only see what the registry left. Phase 4
+	# (GH#41982) removes their decisions.
+	# No pass initializes/migrates state or consults old owner files.
+	# Each gets a third of the budget; the scheduler retains its hard watchdog.
+	_cleanup_registry_worktrees "$state_dir" "$python" "$pass_budget"
+	_cleanup_reclaim_finished_worktrees "$state_dir" "$python" "$pass_budget"
+	_cleanup_observation_era_worktrees "$state_dir" "$python" "$pass_budget"
 	return 0
 }
