@@ -283,4 +283,53 @@ printf '%s' "$legacy_status" | jq -e '
     .source_watermark_ms == null
 ' >/dev/null
 
+# t19628/GH#42117: default pulse syncs and mines external-sessions.db alongside
+# the primary DB with its own watermark, and honours SESSION_MINER_EXTERNAL_SYNC=0.
+EXT_HOME="${TEST_ROOT}/ext-home"
+EXT_PRIMARY_DB="${EXT_HOME}/.local/share/opencode/opencode.db"
+EXT_MIRROR_DB="${EXT_HOME}/miner/external-sessions.db"
+EXT_EXTRACT_LOG="${TEST_ROOT}/ext-extract.log"
+mkdir -p "${EXT_PRIMARY_DB%/*}" "${EXT_HOME}/miner"
+cp "$FAKE_DB" "$EXT_PRIMARY_DB"
+cat >"${FAKE_MINER_SOURCE}/ingest_external.py" <<'PY'
+#!/usr/bin/env python3
+import sys
+from pathlib import Path
+out_db = Path(sys.argv[sys.argv.index("--out-db") + 1])
+out_db.parent.mkdir(parents=True, exist_ok=True)
+out_db.write_bytes(b"1" * 2048)
+print('{"synced":1,"total_sessions":1}')
+PY
+chmod +x "${FAKE_MINER_SOURCE}/ingest_external.py"
+
+HOME="$EXT_HOME" \
+	EXTRACT_LOG="$EXT_EXTRACT_LOG" \
+	SESSION_MINER_NOW_EPOCH=9000 \
+	SESSION_MINER_INTERVAL=1000 \
+	SESSION_MINER_MINER_DIR="${EXT_HOME}/miner" \
+	SESSION_MINER_DEFAULT_DB="$EXT_PRIMARY_DB" \
+	SESSION_MINER_EXTERNAL_DB="$EXT_MIRROR_DB" \
+	SESSION_MINER_EXTRACTOR_SRC="${FAKE_MINER_SOURCE}/extract.py" \
+	SESSION_MINER_COMPRESSOR_SRC="${FAKE_MINER_SOURCE}/compress.py" \
+	bash "$PULSE_SCRIPT" --force >/dev/null
+
+grep -q -- "$EXT_MIRROR_DB" "$EXT_EXTRACT_LOG"
+jq -e '.stores.total == 2 and .stores.mined == 2 and .stores.failed == 0' "${EXT_HOME}/miner/state.json" >/dev/null
+
+rm -f "$EXT_MIRROR_DB" "$EXT_EXTRACT_LOG"
+HOME="$EXT_HOME" \
+	EXTRACT_LOG="$EXT_EXTRACT_LOG" \
+	SESSION_MINER_NOW_EPOCH=10500 \
+	SESSION_MINER_INTERVAL=1000 \
+	SESSION_MINER_MINER_DIR="${EXT_HOME}/miner" \
+	SESSION_MINER_DEFAULT_DB="$EXT_PRIMARY_DB" \
+	SESSION_MINER_EXTERNAL_DB="$EXT_MIRROR_DB" \
+	SESSION_MINER_EXTERNAL_SYNC=0 \
+	SESSION_MINER_EXTRACTOR_SRC="${FAKE_MINER_SOURCE}/extract.py" \
+	SESSION_MINER_COMPRESSOR_SRC="${FAKE_MINER_SOURCE}/compress.py" \
+	bash "$PULSE_SCRIPT" --force >/dev/null
+
+[[ ! -f "$EXT_MIRROR_DB" ]]
+jq -e '.stores.total == 1 and .stores.mined == 1' "${EXT_HOME}/miner/state.json" >/dev/null
+
 printf 'session-miner pulse state tests passed\n'

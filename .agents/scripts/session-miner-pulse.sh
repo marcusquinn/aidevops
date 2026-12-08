@@ -1288,10 +1288,39 @@ main() {
 		return 1
 	fi
 	[[ -n "$_db_override" ]] || mine_interactive_stores "$db_path" "$primary_since"
+	[[ -n "$_db_override" ]] || mine_external_store "$db_path" "$primary_since"
 	[[ "$_dry_run" == true ]] || write_run_state "$started_epoch" || return 1
 
 	cleanup_old_pulses
 
+	return 0
+}
+
+# t19628/GH#42117 (Option B): sync external harness transcripts (Antigravity App
+# + CLI) into an aidevops-owned mirror DB (`external-sessions.db`) and mine it
+# through the existing pipeline with its own watermark. Never touches live
+# opencode.db. Fail-open when external harnesses are absent or sync fails.
+mine_external_store() {
+	local primary_db="$1"
+	local primary_since="$2"
+	local ingestor="${MINER_DIR}/ingest_external.py"
+	local external_db="${SESSION_MINER_EXTERNAL_DB:-${MINER_DIR}/external-sessions.db}"
+	[[ "${SESSION_MINER_EXTERNAL_SYNC:-1}" != "0" ]] || return 0
+	[[ -f "$ingestor" ]] || return 0
+	if ! command -v python3 >/dev/null 2>&1; then
+		log_error "External session sync skipped: python3 not available"
+		return 0
+	fi
+	if ! python3 "$ingestor" --out-db "$external_db" >/dev/null; then
+		log_error "External session mirror sync failed; skipping ${external_db}"
+		return 0
+	fi
+	[[ -f "$external_db" && ! "$external_db" -ef "$primary_db" ]] || return 0
+	if ! mine_store "$external_db" false "$primary_since"; then
+		_stores_failed=$((_stores_failed + 1))
+		pin_store_boundary "$external_db" "$primary_since"
+		log_error "External store ${external_db} skipped (${_store_error_class}); its watermark is unchanged"
+	fi
 	return 0
 }
 
