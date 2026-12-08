@@ -1,0 +1,37 @@
+object ee4a72c745042a2d465d734000853dc749eebace
+type commit
+tag v3.39.371
+tagger marcusquinn <6428977+marcusquinn@users.noreply.github.com> 1796750226 +0000
+
+Release v3.39.371 - AI DevOps Framework
+
+Aidevops-Version: 3.39.371
+Aidevops-Efficiency-Change: true
+Aidevops-Source-PR: 42191
+Aidevops-Source-Merge: f275fa98ff7b152fb25c2c28eaf33dd9cd8c9fc7
+Aidevops-Snapshot-Base: c897995a53950e1370aa1fe754c2f13e56a69a04
+Aidevops-Aggregated-Source: 42133@67e533bb2b44161a6956847a78203f798c905bce
+Aidevops-Aggregated-Source: 42153@41fb3b5e477f040e3cbd11dbad885e20f1068fa5
+Aidevops-Aggregated-Source: 42154@e6293a8d01b80a78eb0a21e4833bc0024551b438
+Aidevops-Aggregated-Source: 42156@ac323a8307f84abda9b0176da0888112c322c908
+Aidevops-Aggregated-Source: 42163@4041806ea3ba59c81965c52159778e2e326cda47
+Aidevops-Aggregated-Source: 42165@a6747f1a66b6e7756835ec9472b01c36aa19d909
+Aidevops-Aggregated-Source: 42171@487648a0ff381ce04e60ee06b6cd966539bd6a88
+Aidevops-Aggregated-Source: 42172@1ef4020acc68a862c00d453cb4aaa2f74917e40f
+Aidevops-Aggregated-Source: 42177@43ab190aac61a45115daf09fe155654c018451bd
+Aidevops-Aggregated-Source: 42179@6bb110ca12bb3f66518d2630c1fe75f474c1f70d
+Aidevops-Aggregated-Source: 42182@4fd274a2e00fce7bfc41f01a1c4fd953b754d24b
+Aidevops-Aggregated-Source: 42187@4f8bf2fa0f8deb1bd2115f4a0b5bb52ea2c197a2
+Aidevops-Aggregated-Source: 42188@58c4c3ddec14f2baf166b23401a311257e68668e
+Aidevops-Aggregated-Source: 42189@1ea39f5af59c974feb8f1b9dc2e33682ac11856a
+Aidevops-Aggregated-Source: 42190@ee2a876e8ff2722086568fa804b30d1718cf530c
+Aidevops-Aggregated-Source: 42191@f275fa98ff7b152fb25c2c28eaf33dd9cd8c9fc7
+Aidevops-Aggregated-Source: 42196@df417ebf33a7fe5cf92d5a117f2d424a8dc2130c
+Aidevops-Aggregated-Source: 42198@2635dc1f825950e598b9b0350b9b7e8692f6061e
+Aidevops-Aggregated-Source: 42200@39b195de60d4a9abfd4fdc1d217411bfe4611239
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg5IliwL42sBxfqQz9UN/AwvOgBI
+tXO/S10O+PgxbPV78AAAADZ2l0AAAAAAAAAAZzaGE1MTIAAABTAAAAC3NzaC1lZDI1NTE5
+AAAAQMB5USWMCiQ040RQUq9zKq/3Y1126q4sWl6ZbTxZE0hNxEtG9UxyAAYftjLJzxNyWG
+7Gbc9h2FyvmR3mD1JREgM=
+-----END SSH SIGNATURE-----
