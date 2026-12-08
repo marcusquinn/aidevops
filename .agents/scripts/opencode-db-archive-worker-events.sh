@@ -231,7 +231,8 @@ _archive_worker_event_limits() {
 		batch_size="$ARCHIVE_HELD_BATCH_SIZE"
 	fi
 	# GH#38590: a leftover marker or an earlier timeout halved the persisted
-	# limits; a committed pass doubles them back toward the defaults.
+	# limits; fast committed batches grow them back toward the defaults
+	# (_archive_worker_event_pace).
 	default_size="$batch_size"
 	default_bytes="$batch_bytes"
 	_archive_adapt_recover events "$EVENT_EXPIRY_FLOOR_ROWS"
@@ -265,7 +266,10 @@ _archive_worker_event_now_ms() {
 # back toward default_size/default_bytes.
 _archive_worker_event_pace() {
 	local elapsed_ms="$1"
-	if ((lock_target_ms > 0)); then
+	if ((lock_target_ms == 0)); then
+		# Target disabled: pre-GH#42246 persistence (double toward defaults).
+		_archive_adapt_commit events "$batch_size" "$batch_bytes" "$default_size" "$default_bytes"
+	else
 		if ((elapsed_ms > lock_target_ms)); then
 			batch_size=$((batch_size / 2))
 			batch_bytes=$((batch_bytes / 2))
@@ -277,9 +281,9 @@ _archive_worker_event_pace() {
 		fi
 		((batch_size <= default_size)) || batch_size="$default_size"
 		((batch_bytes <= default_bytes)) || batch_bytes="$default_bytes"
+		_archive_adapt_clear events
+		_archive_adapt_write events limits "$batch_size $batch_bytes"
 	fi
-	_archive_adapt_clear events
-	_archive_adapt_write events limits "$batch_size $batch_bytes"
 	if ((yield_ms > 0)); then
 		sleep "$((yield_ms / 1000)).$(printf '%03d' "$((yield_ms % 1000))")"
 	fi
