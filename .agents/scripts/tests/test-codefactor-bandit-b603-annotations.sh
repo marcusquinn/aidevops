@@ -43,7 +43,7 @@ assert_b603_annotated() {
 	return 0
 }
 
-assert_b603_annotated ".agents/scripts/session-miner/extract.py" "subprocess.run(  # nosec B603"
+assert_b603_annotated ".agents/scripts/session-miner/readers/__init__.py" "subprocess.run(  # nosec B603"
 assert_b603_annotated ".agents/scripts/session_tail_query.py" "subprocess.run(  # nosec B603"
 assert_b603_annotated ".agents/scripts/vault-crypto-helper.py" "subprocess.Popen(  # nosec B603"
 assert_b603_annotated ".agents/scripts/screen_time_linux.py" "subprocess.run(  # nosec B603"
