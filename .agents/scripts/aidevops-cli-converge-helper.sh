@@ -378,9 +378,24 @@ _cli_verify() {
 	return 0
 }
 
-# Bundles are immutable: an orchestrator from another version would split it
-# from its sourced modules. Returns 0 when the target lives in a runtime bundle
-# whose VERSION differs from the source checkout's VERSION.
+_cli_file_sha256() {
+	local file_path="$1"
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$file_path" | awk '{print $1}'
+	elif command -v shasum >/dev/null 2>&1; then
+		shasum -a 256 "$file_path" | awk '{print $1}'
+	elif command -v openssl >/dev/null 2>&1; then
+		openssl dgst -sha256 "$file_path" | awk '{print $NF}'
+	else
+		return 1
+	fi
+	return 0
+}
+
+# Bundles are immutable: an orchestrator from another version or commit would
+# split it from its sourced modules and break .bundle-manifest cli_sha256.
+# Returns 0 when the target lives in a runtime bundle whose VERSION differs
+# from the source checkout's VERSION.
 _cli_bundle_version_mismatch() {
 	local source_file="$1"
 	local target_file="$2"
@@ -400,6 +415,29 @@ _cli_bundle_version_mismatch() {
 	return 1
 }
 
+# Returns 0 when the target lives in a materialized runtime bundle whose
+# .bundle-manifest records a cli_sha256 that does not match source_file (e.g.,
+# a same-VERSION commit changed aidevops.sh on main before a new bundle deployed).
+_cli_bundle_manifest_mismatch() {
+	local source_file="$1"
+	local target_file="$2"
+	local target_dir="${target_file%/*}"
+	local manifest_file="${target_dir}/.bundle-manifest"
+	local manifest_sha=""
+	local source_sha=""
+
+	case "$target_file" in
+	*/runtime-bundles/*/agents/*) ;;
+	*) return 1 ;;
+	esac
+	[[ -r "$manifest_file" ]] || return 1
+	manifest_sha=$(awk -F= '$1 == "cli_sha256" { print $2; exit }' "$manifest_file" 2>/dev/null || true)
+	[[ "$manifest_sha" =~ ^[0-9a-f]{64}$ ]] || return 1
+	source_sha=$(_cli_file_sha256 "$source_file" 2>/dev/null || true)
+	[[ -z "$source_sha" || "$source_sha" != "$manifest_sha" ]] && return 0
+	return 1
+}
+
 _cli_converge_locked() {
 	local source_file="$1"
 	local orchestrator_source="$2"
@@ -412,6 +450,8 @@ _cli_converge_locked() {
 
 	if _cli_bundle_version_mismatch "$orchestrator_source" "$orchestrator_target"; then
 		_cli_log warning "Refusing to overwrite $orchestrator_target: runtime bundle VERSION differs from the source checkout. Run 'AIDEVOPS_PREFER_LOCAL=1 aidevops update' to deploy a coherent bundle."
+	elif _cli_bundle_manifest_mismatch "$orchestrator_source" "$orchestrator_target"; then
+		_cli_log warning "Refusing to overwrite $orchestrator_target: runtime bundle .bundle-manifest cli_sha256 differs from the source checkout. Run 'AIDEVOPS_PREFER_LOCAL=1 aidevops update' to deploy a coherent bundle."
 	elif ! _cli_files_match "$orchestrator_source" "$orchestrator_target"; then
 		_cli_install_atomic "$orchestrator_source" "$orchestrator_target" || return 1
 		_cli_log success "Installed deployed CLI orchestrator at $orchestrator_target"
