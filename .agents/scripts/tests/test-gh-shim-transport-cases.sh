@@ -224,6 +224,24 @@ if [[ "$(_shim_classify_endpoint search issues)" == search-rest && "$(_shim_clas
 else
 	_fail "native search quota family is misclassified"
 fi
+if [[ "$(_shim_classify_endpoint run view)" == rest &&
+	"$(_shim_classify_endpoint run list)" == rest &&
+	"$(_shim_classify_endpoint workflow list)" == rest &&
+	"$(_shim_classify_endpoint release view)" == rest &&
+	"$(_shim_classify_endpoint label create)" == rest &&
+	"$(_shim_classify_endpoint ruleset view)" == rest &&
+	"$(_shim_classify_endpoint cache list)" == rest &&
+	"$(_shim_classify_endpoint secret list)" == rest &&
+	"$(_shim_classify_endpoint variable list)" == rest &&
+	"$(_shim_classify_endpoint attestation verify)" == rest &&
+	"$(_shim_classify_endpoint label list)" == graphql &&
+	"$(_shim_classify_endpoint ruleset list)" == graphql &&
+	"$(_shim_classify_endpoint release list)" == graphql &&
+	"$(_shim_classify_endpoint issue view)" == graphql ]]; then
+	_pass "REST-backed gh subcommands classify as rest while GraphQL list reads stay graphql"
+else
+	_fail "REST-backed gh subcommands were misclassified"
+fi
 
 # Isolated native responses let the real shim/governor exercise both pools.
 cp "${TMP}/bin/gh" "${TMP}/bin/gh.identity-saved"

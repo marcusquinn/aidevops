@@ -125,7 +125,7 @@ _ghrp_prepare() {
 	_GHRP_HOSTNAME="${GH_HOST:-github.com}"
 	_GHRP_BASE_ENDPOINT_INDEX=-1
 	_GHRP_PREFLIGHT_ONLY=0
-	[[ "$path" == "rest" ]] || return 1
+	[[ "$path" == "rest" && "${_GHRP_ARGS[0]:-}" == "api" ]] || return 1
 	[[ "${AIDEVOPS_GH_EXPLICIT_PAGINATION_DISABLE:-0}" != "1" ]] || return 1
 
 	while [[ "$index" -lt "${#_GHRP_ARGS[@]}" ]]; do

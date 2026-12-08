@@ -512,6 +512,22 @@ _seed_finalize() {
 # Seed: discover all external contributions
 # =============================================================================
 
+# Gate scheduled background scans/seeds on REST-core worker reserve so optional
+# polling yields when quota enters the worker-reserve band (GH#42099 pattern).
+_contribution_watch_worker_reserve_allows() {
+	[[ "${AIDEVOPS_IGNORE_WORKER_RESERVE:-0}" == "1" ]] && return 0
+	local helper_dir="$SCRIPT_DIR"
+	[[ -f "${helper_dir}/pulse-rate-limit-circuit-breaker.sh" && -f "${helper_dir}/shared-gh-budget-policy.sh" ]] || return 0
+	(
+		# shellcheck source=pulse-rate-limit-circuit-breaker.sh
+		source "${helper_dir}/pulse-rate-limit-circuit-breaker.sh" || exit 0
+		# shellcheck source=shared-gh-budget-policy.sh
+		source "${helper_dir}/shared-gh-budget-policy.sh" || exit 0
+		gh_budget_worker_reserve_allows
+	)
+	return $?
+}
+
 cmd_seed() {
 	local dry_run=false
 	local arg
@@ -522,6 +538,12 @@ cmd_seed() {
 	done
 
 	_check_prerequisites || return 1
+
+	if ! _contribution_watch_worker_reserve_allows; then
+		_log_info "Deferring seed: REST-core worker reserve active"
+		printf '[contribution-watch] Deferring seed: REST-core worker reserve active\n' >&2
+		return 0
+	fi
 
 	local username
 	username=$(_get_username) || return 1
@@ -824,12 +846,19 @@ _scan_backfill_process_item() {
 _scan_run_backfill() {
 	local managed_slugs="$1"
 	local username="$2"
+	_SCAN_BACKFILL_DEFERRED=false
 
 	local items_keys
 	items_keys=$(echo "$_SCAN_STATE" | jq -r '.items | keys[]' 2>/dev/null) || items_keys=""
 
 	while IFS= read -r key; do
 		[[ -z "$key" ]] && continue
+		if ! _contribution_watch_worker_reserve_allows; then
+			_SCAN_BACKFILL_DEFERRED=true
+			_log_info "Deferring remaining backfill items: REST-core worker reserve active"
+			printf '[contribution-watch] Deferring remaining backfill items: REST-core worker reserve active\n' >&2
+			break
+		fi
 		_scan_backfill_process_item "$key" "$managed_slugs" "$username"
 	done <<<"$items_keys"
 	return 0
@@ -1054,6 +1083,12 @@ cmd_scan() {
 
 	_check_prerequisites || return 1
 
+	if ! _contribution_watch_worker_reserve_allows; then
+		_log_info "Deferring scan: REST-core worker reserve active"
+		printf '[contribution-watch] Deferring scan: REST-core worker reserve active\n' >&2
+		return 0
+	fi
+
 	_scan_init_globals
 
 	local last_scan
@@ -1082,11 +1117,14 @@ cmd_scan() {
 
 	_scan_fetch_and_process "$last_scan" "$managed_slugs" "$username"
 
+	_SCAN_BACKFILL_DEFERRED=false
 	if [[ "$_SCAN_ARG_BACKFILL" == "true" ]]; then
 		_scan_run_backfill "$managed_slugs" "$username"
 	fi
 
-	_scan_save_state "$_SCAN_ARG_BACKFILL"
+	local record_backfill="$_SCAN_ARG_BACKFILL"
+	[[ "$_SCAN_BACKFILL_DEFERRED" != "true" ]] || record_backfill=false
+	_scan_save_state "$record_backfill"
 	_scan_post_actions "$_SCAN_ARG_AUTO_DRAFT" "$_SCAN_ARG_BACKFILL" "$_SCAN_ARG_AUTO_BACKFILL"
 
 	return 0
