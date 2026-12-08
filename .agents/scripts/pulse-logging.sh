@@ -552,12 +552,20 @@ _rotate_single_log() {
 #######################################
 _prune_cold_archive() {
 	local total_cold=0
-	local archive_file="" archive_size=0
-	# Build sorted list (oldest first via lexicographic sort on timestamp-named files)
+	local archive_file="" name="" archive_size=0
+	# Build sorted list (oldest first by embedded UTC timestamp across all rotated logs)
 	local -a archive_files=()
 	while IFS= read -r archive_file; do
 		archive_files+=("$archive_file")
-	done < <(ls -1 "${PULSE_LOG_ARCHIVE_DIR}"/pulse-*.log.gz 2>/dev/null | sort)
+	done < <(
+		for archive_file in "${PULSE_LOG_ARCHIVE_DIR}"/*.log.gz; do
+			[[ -f "$archive_file" && ! -L "$archive_file" ]] || continue
+			name="${archive_file##*/}"
+			if [[ "$name" =~ -([0-9]{8}-[0-9]{6})\.log\.gz$ ]]; then
+				printf '%s\t%s\n' "${BASH_REMATCH[1]}" "$archive_file"
+			fi
+		done | sort | cut -f2-
+	)
 
 	for archive_file in "${archive_files[@]}"; do
 		archive_size=$(_file_size_bytes "$archive_file")
@@ -573,6 +581,101 @@ _prune_cold_archive() {
 				echo "[pulse-wrapper] rotate_pulse_log: pruned cold archive $(basename "$archive_file") (${archive_size}B)" >>"$WRAPPER_LOGFILE"
 			}
 		done
+	fi
+
+	return 0
+}
+
+#######################################
+# _cleanup_pulse_log_orphan_temps — sweep stale atomic-write mktemp dotfiles
+# left behind by interrupted pulse cycles or archive rotations.
+#
+# Arguments:
+#   $1 — hot log directory (e.g. ~/.aidevops/logs)
+# Returns: 0
+#######################################
+_cleanup_pulse_log_orphan_temps() {
+	local log_dir="$1"
+	local max_age="${PULSE_LOG_ORPHAN_TEMP_MAX_AGE_SECONDS:-900}"
+	[[ "$max_age" =~ ^[0-9]+$ ]] || max_age=900
+	local now=0
+	now=$(date +%s 2>/dev/null || echo 0)
+	[[ "$now" =~ ^[0-9]+$ && "$now" -gt 0 ]] || return 0
+
+	local tmp_file="" mtime=0 size=0 removed_count=0 removed_bytes=0
+	for tmp_file in \
+		"${log_dir}"/.pulse-prefetch-cache.* \
+		"${log_dir}"/.pulse-prefetch-entry.* \
+		"${log_dir}"/.pulse-health-* \
+		"${log_dir}"/.pulse-last-per-repo-* \
+		"${PULSE_LOG_ARCHIVE_DIR}"/.pulse-archive-* \
+		"${PULSE_LOG_ARCHIVE_DIR}"/.pulse-wrapper-archive-*; do
+		[[ -f "$tmp_file" && ! -L "$tmp_file" ]] || continue
+		mtime=$(_file_mtime_epoch "$tmp_file" 2>/dev/null || echo 0)
+		[[ "$mtime" =~ ^[0-9]+$ && "$mtime" -gt 0 ]] || continue
+		if ((now - mtime < max_age)); then
+			continue
+		fi
+		size=$(_file_size_bytes "$tmp_file" 2>/dev/null || echo 0)
+		if rm -f "$tmp_file" 2>/dev/null; then
+			removed_count=$((removed_count + 1))
+			removed_bytes=$((removed_bytes + size))
+		fi
+	done
+
+	if [[ "$removed_count" -gt 0 ]]; then
+		echo "[pulse-wrapper] rotate_pulse_log: swept ${removed_count} orphaned temp file(s) (${removed_bytes}B)" >>"$WRAPPER_LOGFILE"
+	fi
+	return 0
+}
+
+#######################################
+# _rotate_companion_logs — rotate oversized aidevops companion logs in log_dir
+# and trim gh-api-calls.log when it exceeds its byte cap.
+#
+# Arguments:
+#   $1 — hot log directory
+#   $2 — UTC timestamp string (YYYYMMDD-HHMMSS)
+# Returns: 0
+#######################################
+_rotate_companion_logs() {
+	local log_dir="$1"
+	local ts="$2"
+	local companion="" base="" companion_path="" companion_size=0
+	local -a companion_logs=(
+		"dashboard.log"
+		"pr-review-thread-response-scanner.log"
+		"auto-update.log"
+		"memory-pressure.log"
+		"pulse-merge.log"
+		"pulse-routines-tick.log"
+		"system-cleanup.log"
+		"worktree-exclusions-backfill.log"
+		"supervisor.log"
+	)
+
+	for companion in "${companion_logs[@]}"; do
+		companion_path="${log_dir}/${companion}"
+		[[ -f "$companion_path" && ! -L "$companion_path" ]] || continue
+		companion_size=$(_file_size_bytes "$companion_path")
+		if [[ "$companion_size" -gt "$PULSE_LOG_HOT_MAX_BYTES" ]]; then
+			base="${companion%.log}"
+			_rotate_single_log "$companion_path" "${base}-${ts}.log.gz" "$base"
+		fi
+	done
+
+	local gh_api_log="${AIDEVOPS_GH_API_LOG:-${log_dir}/gh-api-calls.log}"
+	local gh_api_max="${AIDEVOPS_GH_API_LOG_MAX_BYTES:-134217728}"
+	[[ "$gh_api_max" =~ ^[0-9]+$ && "$gh_api_max" -gt 0 ]] || gh_api_max=134217728
+	if [[ -f "$gh_api_log" && ! -L "$gh_api_log" ]]; then
+		local gh_api_size=0
+		gh_api_size=$(_file_size_bytes "$gh_api_log")
+		if [[ "$gh_api_size" -gt "$gh_api_max" ]]; then
+			local gh_instrument="${SCRIPT_DIR:-}/gh-api-instrument.sh"
+			if [[ -n "${SCRIPT_DIR:-}" && -x "$gh_instrument" ]]; then
+				AIDEVOPS_GH_API_LOG="$gh_api_log" "$gh_instrument" trim >/dev/null 2>&1 || true
+			fi
+		fi
 	fi
 
 	return 0
@@ -711,6 +814,10 @@ rotate_pulse_log() {
 
 	local ts=""
 	ts=$(date -u +%Y%m%d-%H%M%S)
+	local log_dir=""
+	log_dir=$(dirname "${LOGFILE:-${HOME}/.aidevops/logs/pulse.log}")
+
+	_cleanup_pulse_log_orphan_temps "$log_dir"
 
 	# Rotate LOGFILE (pulse.log) if over cap
 	local hot_size=0
@@ -719,7 +826,6 @@ rotate_pulse_log() {
 	fi
 	if [[ "$hot_size" -ge "$PULSE_LOG_HOT_MAX_BYTES" ]]; then
 		_rotate_single_log "$LOGFILE" "pulse-${ts}.log.gz" "hot log"
-		_prune_cold_archive
 	fi
 
 	# GH#20025: Rotate stage timings log (1MB cap).
@@ -740,6 +846,9 @@ rotate_pulse_log() {
 			_rotate_single_log "$WRAPPER_LOGFILE" "pulse-wrapper-${ts}.log.gz" "wrapper"
 		fi
 	fi
+
+	_rotate_companion_logs "$log_dir" "$ts"
+	_prune_cold_archive
 
 	_cleanup_metrics_archive_temps
 	_rotate_metrics_jsonl "${AIDEVOPS_HEADLESS_METRICS_FILE:-${HOME}/.aidevops/logs/headless-runtime-metrics.jsonl}" "headless-runtime-metrics"
