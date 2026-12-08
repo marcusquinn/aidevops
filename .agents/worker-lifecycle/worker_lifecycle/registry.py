@@ -329,16 +329,11 @@ def main() -> int:
             result = LifecycleRegistry.initialize(args.state_dir, max_events=args.max_events).summary()
         elif args.operation == "upgrade":
             result = upgrade_registry(LifecycleRegistry(args.state_dir), args.backup_dir)
-        elif args.operation == "attribution":
-            from .attribution import attribution_report, render_text
+        elif args.operation in ("reuse-status", "attribution"):
+            from .attribution import read_only_output
 
-            report = attribution_report(args.state_dir, args.since, args.path)
-            print(json.dumps(report, sort_keys=True) if args.json else render_text(report))
+            print(read_only_output(args))
             return 0
-        elif args.operation == "reuse-status":
-            from .reuse_exclusion import reuse_status_or_excluded
-
-            result = reuse_status_or_excluded(args.state_dir, args.path)
         else:
             if (args.operation in ("enroll", "admit-session", "create-worktree")
                     and args.initialize):

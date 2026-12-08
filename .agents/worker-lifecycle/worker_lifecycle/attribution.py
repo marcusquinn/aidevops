@@ -9,6 +9,7 @@ works while a cleanup pass is running (WAL readers do not block on the writer).
 
 from __future__ import annotations
 
+import argparse
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 import json
@@ -187,6 +188,16 @@ def attribution_report(state_dir: Path, since: str | None = None, path: str | No
         }
     finally:
         connection.close()
+
+
+def read_only_output(args: argparse.Namespace) -> str:
+    """Printable output of the registry's read-only commands (never opens for writing)."""
+    if args.operation == "reuse-status":
+        from .reuse_exclusion import reuse_status_or_excluded
+
+        return json.dumps(reuse_status_or_excluded(args.state_dir, args.path), sort_keys=True)
+    report = attribution_report(args.state_dir, args.since, args.path)
+    return json.dumps(report, sort_keys=True) if args.json else render_text(report)
 
 
 def render_text(report: dict) -> str:
