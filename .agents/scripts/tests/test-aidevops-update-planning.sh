@@ -68,7 +68,7 @@ assert_output() {
 for shell_bin in bash /bin/bash; do
 	printf '# Legacy TODO\n- [ ] t1 Preserve this task\n' >"$TEST_PROJECT/TODO.md"
 	output=$(run_check "$shell_bin" </dev/null)
-	assert_output 'project (vnone)' "$output"
+	assert_output 'project (legacy — no TOON metadata)' "$output"
 	assert_output 'Latest template: v2.0' "$output"
 	assert_output "Run 'aidevops upgrade-planning'" "$output"
 	printf 'PASS: %s legacy TODO and EOF continue without mutation\n' "$shell_bin"
@@ -86,7 +86,7 @@ for shell_bin in bash /bin/bash; do
 	rm "$TEST_PROJECT/TODO.md"
 	printf '# Legacy plans\n' >"$TEST_PROJECT/todo/PLANS.md"
 	output=$(run_check "$shell_bin" </dev/null)
-	assert_output 'project (vnone)' "$output"
+	assert_output 'project (legacy — no TOON metadata)' "$output"
 	printf 'PASS: %s plans-only project continues\n' "$shell_bin"
 	rm "$TEST_PROJECT/todo/PLANS.md"
 
@@ -98,7 +98,7 @@ for shell_bin in bash /bin/bash; do
 	printf '# Legacy TODO\n' >"$TEST_PROJECT/TODO.md"
 	printf '# Template without metadata\n' >"$AGENTS_DIR/templates/todo-template.md"
 	output=$(run_check "$shell_bin" </dev/null)
-	assert_output 'Latest template: vnone' "$output"
+	assert_output 'Latest template: unknown (no TOON metadata)' "$output"
 	printf 'PASS: %s missing template metadata remains advisory\n' "$shell_bin"
 	printf '<!--TOON:meta{version}:\n2.0,todo-md+toon\n-->\n' >"$AGENTS_DIR/templates/todo-template.md"
 done

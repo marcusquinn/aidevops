@@ -1137,6 +1137,36 @@ check_quality_standards() {
 
 # Validate TODO.md task completion transitions (t317.1)
 # When [ ] -> [x], require pr:# or verified: field for proof-log
+# Print non-comment completed task lines (`- [x] t<num>...`) from TODO.md on stdin.
+# Strips HTML comments (`<!-- ... -->`) so template Format examples never count as
+# newly completed real tasks (GH#42166).
+_todo_completed_task_lines() {
+	awk '
+		{
+			line = $0
+			out = ""
+			while (length(line) > 0) {
+				if (in_comment) {
+					pos = index(line, "-->")
+					if (pos == 0) { line = ""; break }
+					line = substr(line, pos + 3)
+					in_comment = 0
+				} else {
+					pos = index(line, "<!--")
+					if (pos == 0) { out = out line; line = ""; break }
+					out = out substr(line, 1, pos - 1)
+					line = substr(line, pos + 4)
+					in_comment = 1
+				}
+			}
+			if (out ~ /^[[:space:]]*- \[x\][[:space:]]+t[0-9]+(\.[0-9]+)*([[:space:]]|$)/) {
+				print out
+			}
+		}
+	' || return 1
+	return 0
+}
+
 validate_todo_completions() {
 	# Only check if TODO.md is staged
 	if ! grep -q '^TODO\.md$' < <(staged_diff --name-only); then
@@ -1145,32 +1175,34 @@ validate_todo_completions() {
 
 	print_info "Validating TODO.md task completions (proof-log check)..."
 
-	# Find ALL tasks (including subtasks) that changed from [ ] to [x] in this commit
-	# We need to check both top-level and subtasks
-	local newly_completed
-	newly_completed=$(staged_diff -U0 -- TODO.md | grep -E '^\+.*- \[x\] t[0-9]+' | sed 's/^\+//' || true)
+	# Extract non-comment [x] task rows from staged and HEAD TODO.md so HTML
+	# comment blocks (template examples) are excluded and IDs match exactly.
+	local staged_completed=""
+	staged_completed=$(git show :TODO.md 2>/dev/null | _todo_completed_task_lines || true)
 
-	if [[ -z "$newly_completed" ]]; then
+	if [[ -z "$staged_completed" ]]; then
 		return 0
 	fi
 
-	# Also get lines that were already [x] (to skip them - not a transition)
-	local already_completed
-	already_completed=$(staged_diff -U0 -- TODO.md | grep -E '^\-.*- \[x\] t[0-9]+' | sed 's/^\-//' || true)
+	local head_completed_ids=""
+	if git cat-file -e HEAD:TODO.md 2>/dev/null; then
+		head_completed_ids=$(git show HEAD:TODO.md 2>/dev/null | _todo_completed_task_lines |
+			sed -nE 's/^[[:space:]]*- \[x\][[:space:]]+(t[0-9]+(\.[0-9]+)*)([[:space:]].*|$)/\1/p' || true)
+	fi
 
 	local task_count=0
 	local fail_count=0
 	local failed_tasks=()
 
 	while IFS= read -r line; do
-		local task_id
-		task_id=$(echo "$line" | grep -oE 't[0-9]+(\.[0-9]+)*' | head -1 || echo "")
+		local task_id=""
+		task_id=$(printf '%s\n' "$line" | sed -nE 's/^[[:space:]]*- \[x\][[:space:]]+(t[0-9]+(\.[0-9]+)*)([[:space:]].*|$)/\1/p')
 		if [[ -z "$task_id" ]]; then
 			continue
 		fi
 
-		# Skip if this task was already [x] in the previous version (not a transition)
-		if grep -q "$task_id" <<<"$already_completed"; then
+		# Skip if this exact task ID was already [x] in HEAD (not a transition)
+		if [[ -n "$head_completed_ids" ]] && grep -Fxq "$task_id" <<<"$head_completed_ids"; then
 			continue
 		fi
 
@@ -1193,7 +1225,7 @@ validate_todo_completions() {
 			failed_tasks+=("$task_id")
 			((++fail_count))
 		fi
-	done <<<"$newly_completed"
+	done <<<"$staged_completed"
 
 	if [[ "$fail_count" -gt 0 ]]; then
 		print_error "TODO.md completion proof-log check FAILED"

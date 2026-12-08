@@ -130,10 +130,29 @@ test_parent_with_open_subtask() {
 	return 0
 }
 
+test_completion_comment_and_exact_id() {
+	init_repo "comment-and-exact-id" $'- [x] t30 Already done verified:2026-08-01\n- [ ] t3 Real task'
+	run_validator validate_todo_completions $'<!-- GH#17804 example:\n- [x] t99 Example completed task without evidence\n-->\n- [x] t30 Already done verified:2026-08-01\n- [ ] t3 Real task'
+	if [[ "$VALIDATOR_RC" -eq 0 ]]; then
+		print_result "commented [x] template example passes proof-log check (GH#42166)" 0
+	else
+		print_result "commented [x] template example passes proof-log check (GH#42166)" 1 "expected rc=0, got ${VALIDATOR_RC}: ${VALIDATOR_OUTPUT}"
+	fi
+
+	run_validator validate_todo_completions $'- [x] t30 Already done verified:2026-08-01\n- [x] t3 Real task without evidence'
+	if [[ "$VALIDATOR_RC" -eq 1 ]]; then
+		print_result "exact ID boundary prevents t30 from masking unverified t3 (GH#42166)" 0
+	else
+		print_result "exact ID boundary prevents t30 from masking unverified t3 (GH#42166)" 1 "expected rc=1, got ${VALIDATOR_RC}: ${VALIDATOR_OUTPUT}"
+	fi
+	return 0
+}
+
 test_staged_todo_deletion
 test_completion_without_evidence
 test_completion_with_evidence
 test_parent_with_open_subtask
+test_completion_comment_and_exact_id
 
 printf '\nTests: %s, Failures: %s\n' "$TESTS_RUN" "$TESTS_FAILED"
 if [[ "$TESTS_FAILED" -gt 0 ]]; then

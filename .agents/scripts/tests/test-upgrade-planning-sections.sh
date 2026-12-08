@@ -467,6 +467,92 @@ EOF
 	return 0
 }
 
+test_upgrade_strips_spdx_preserves_h1_and_resolves_canonical_config() {
+	echo ""
+	echo "=== Testing SPDX strip, custom H1 preservation, and gitignored .aidevops.json fallback (GH#42166) ==="
+	local todo="$TEST_ROOT/custom-h1.md" template="$TEST_ROOT/spdx-template.md"
+	cat >"$template" <<'EOF'
+---
+mode: subagent
+---
+
+<!-- SPDX-License-Identifier: MIT -->
+<!-- SPDX-FileCopyrightText: 2025-2026 Marcus Quinn -->
+# TODO
+
+<!--TOON:meta{version,format,updated}:
+2.0,todo-md+toon,{{DATE}}
+-->
+
+## Ready
+
+## Backlog
+
+## In Progress
+
+## In Review
+
+## Done
+
+## Declined
+EOF
+	cat >"$todo" <<'EOF'
+# Custom Project Tasks
+
+## Backlog
+
+- [ ] t901 Preserve custom title
+EOF
+	_upgrade_todo "$todo" "$template" "false"
+	local first_line=""
+	first_line=$(head -n 1 "$todo")
+	if [[ "$first_line" == "# Custom Project Tasks" ]] && ! grep -q 'SPDX-' "$todo"; then
+		print_result "Upgraded TODO strips SPDX/leading blank line and preserves custom H1" 0
+	else
+		print_result "Upgraded TODO strips SPDX/leading blank line and preserves custom H1" 1 "first_line=${first_line}"
+	fi
+
+	# Linked worktree with gitignored .aidevops.json living only in canonical repo.
+	local canon="$TEST_ROOT/canon-repo" wt="$TEST_ROOT/linked-wt"
+	mkdir -p "$canon"
+	(
+		cd "$canon" || exit 1
+		git init -q
+		git config user.email 'test@aidevops.local'
+		git config user.name 'Test Runner'
+		git config commit.gpgsign false
+		printf '.aidevops.json\n' >.gitignore
+		printf '# Legacy\n' >TODO.md
+		git add .gitignore TODO.md
+		git commit -q -m 'seed'
+		git worktree add -q -b chore/upgrade-test "$wt"
+	)
+	printf '{"features":{"planning":true}}\n' >"$canon/.aidevops.json"
+	# shellcheck source=../aidevops-cli/aidevops-repos-lib.sh
+	source "$TEST_DIR/../aidevops-cli/aidevops-repos-lib.sh"
+	local resolved=""
+	resolved=$(_upgrade_resolve_config_file "$wt" || true)
+	local canon_real=""
+	canon_real=$(cd "$canon" && pwd -P)
+	if [[ "$resolved" == "$canon_real/.aidevops.json" ]]; then
+		print_result "Linked worktree resolves gitignored .aidevops.json from canonical repo" 0
+	else
+		print_result "Linked worktree resolves gitignored .aidevops.json from canonical repo" 1 "got=${resolved} expected=${canon_real}/.aidevops.json"
+	fi
+	local orig_agents="${AGENTS_DIR:-}"
+	AGENTS_DIR="$TEST_ROOT/agents-tpl"
+	mkdir -p "$AGENTS_DIR/templates"
+	cp "$template" "$AGENTS_DIR/templates/todo-template.md"
+	cp "$template" "$AGENTS_DIR/templates/plans-template.md"
+	if _upgrade_validate "$wt"; then
+		print_result "_upgrade_validate passes in linked worktree via canonical .aidevops.json" 0
+	else
+		print_result "_upgrade_validate passes in linked worktree via canonical .aidevops.json" 1
+	fi
+	AGENTS_DIR="$orig_agents"
+	return 0
+}
+
 # ---- Run all tests ----
 
 echo "test-upgrade-planning-sections.sh — _upgrade_todo multi-section preservation (t2434)"
@@ -480,6 +566,7 @@ test_upgrade_preserves_all_sections
 test_upgrade_empty_todo
 test_upgrade_preserves_custom_sections
 test_upgrade_fails_closed_on_loss
+test_upgrade_strips_spdx_preserves_h1_and_resolves_canonical_config
 
 echo ""
 echo "===================================================================================="
