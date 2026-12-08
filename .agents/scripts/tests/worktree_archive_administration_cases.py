@@ -322,3 +322,28 @@ class AdministrationCases:
             branches.symlink_to(admin, target_is_directory=True)
             with self.assertRaisesRegex(ValueError, "^git_admin:symlink:branches$"):
                 administration_files(admin, admin, False)
+
+    def test_linked_sparse_checkout_state_is_preserved_and_bounded(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            admin = Path(temporary)
+            info = admin / "info"
+            info.mkdir()
+            (info / "sparse-checkout").write_text("/src/\n")
+            (admin / "TAG_EDITMSG").write_text("tag\n")
+            files = administration_files(admin, admin, True)
+            self.assertEqual(files["info/sparse-checkout"], b"/src/\n".hex())
+            self.assertIn("TAG_EDITMSG", files)
+            unknown = info / "unknown-file"
+            unknown.write_text("x\n")
+            with self.assertRaisesRegex(ValueError, "^git_admin:unknown_entry:info/unknown-file$"):
+                administration_files(admin, admin, True)
+            unknown.unlink()
+            (info / "sparse-checkout").unlink()
+            (info / "sparse-checkout").symlink_to(admin / "TAG_EDITMSG")
+            with self.assertRaisesRegex(ValueError, "^git_admin:symlink:info/sparse-checkout$"):
+                administration_files(admin, admin, True)
+            (info / "sparse-checkout").unlink()
+            info.rmdir()
+            info.symlink_to(admin, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, "^git_admin:symlink:info$"):
+                administration_files(admin, admin, True)

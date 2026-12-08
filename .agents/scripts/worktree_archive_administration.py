@@ -18,7 +18,8 @@ from worktree_archive_git import (
 )
 
 
-ADMIN_FILES = {"HEAD", "index", "AUTO_MERGE", "ORIG_HEAD", "FETCH_HEAD", "COMMIT_EDITMSG", "SQUASH_MSG", "MERGE_MSG", "config.worktree", "logs/HEAD"} | OPAQUE_ADMIN_FILES
+ADMIN_FILES = {"HEAD", "index", "AUTO_MERGE", "ORIG_HEAD", "FETCH_HEAD", "COMMIT_EDITMSG", "TAG_EDITMSG", "SQUASH_MSG", "MERGE_MSG", "config.worktree", "logs/HEAD",
+               "info/sparse-checkout"} | OPAQUE_ADMIN_FILES
 PRIVATE_PREFIXES = ("refs/worktree/", "refs/bisect/", "refs/rewritten/")
 OPERATIONS = {"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
               "rebase-merge", "rebase-apply", "sequencer", "BISECT_LOG"}
@@ -50,8 +51,10 @@ def validate_admin_entry(entry, name, allow_merge=False):
         raise ValueError(f"git_admin:symlink:{name}")
 
 
-def admin_directory_allowed(name):
-    return (name in {"logs", "refs", "refs/worktree", "refs/bisect", "refs/rewritten", "aidevops"}
+def admin_directory_allowed(name, linked=False):
+    # info/ holds per-worktree sparse-checkout state only for linked worktrees;
+    # any other file inside it is refused as an unknown entry on recursion.
+    return ((linked and name == "info") or name in {"logs", "refs", "refs/worktree", "refs/bisect", "refs/rewritten", "aidevops"}
             or any(name.startswith(prefix) for prefix in PRIVATE_PREFIXES))
 
 
@@ -63,7 +66,7 @@ def administration_files(admin, directory, linked, allow_merge=False):
         # Validate before ignoring: symlinks and non-files remain refused.
         if name in IGNORED_ADMIN_FILES[linked] and entry.is_file():
             continue
-        if entry.is_dir() and admin_directory_allowed(name):
+        if entry.is_dir() and admin_directory_allowed(name, linked):
             files.update(administration_files(admin, entry, linked, allow_merge))
         elif entry.is_file() and (admin_path_allowed(name) or (allow_merge and name in {'MERGE_HEAD', 'MERGE_MODE'})):
             files[name] = read_admin_bytes(entry, name).hex()
