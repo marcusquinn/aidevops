@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.370] - 2026-12-08
+
+### Changed
+
+- Refactor: split release publication controls reference into chapters (#42150)
+
+### Fixed
+
+- enforce REST-core worker reserve and mid-loop break in actions-event-policy --all-managed (GH#42151) (#42152)
+- enforce shared REST-core worker reserve and run caps in issue-archive and dashboard-freshness (GH#42142) (#42147)
+
 ## [3.39.369] - 2026-12-08
 
 ### Added
