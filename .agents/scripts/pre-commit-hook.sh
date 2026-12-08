@@ -1184,9 +1184,11 @@ validate_todo_completions() {
 		return 0
 	fi
 
+	local head_todo_content=""
 	local head_completed_ids=""
-	if git cat-file -e HEAD:TODO.md 2>/dev/null; then
-		head_completed_ids=$(git show HEAD:TODO.md 2>/dev/null | _todo_completed_task_lines |
+	head_todo_content=$(_get_head_content "TODO.md")
+	if [[ -n "$head_todo_content" ]]; then
+		head_completed_ids=$(printf '%s\n' "$head_todo_content" | _todo_completed_task_lines |
 			sed -nE 's/^[[:space:]]*- \[x\][[:space:]]+(t[0-9]+(\.[0-9]+)*)([[:space:]].*|$)/\1/p' || true)
 	fi
 

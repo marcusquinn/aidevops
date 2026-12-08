@@ -420,7 +420,7 @@ resolve_canonical_repo_path() {
 
 	# Linked worktree — ask git for the main worktree's working tree path.
 	local main_path
-	main_path=$(git -C "$input_path" worktree list --porcelain 2>/dev/null | awk '/^worktree /{print $2; exit}')
+	main_path=$(git -C "$input_path" worktree list --porcelain 2>/dev/null | awk '!found && /^worktree /{sub(/^worktree /, ""); print; found=1}')
 	if [[ -n "$main_path" && "$main_path" != "$input_path" && -d "$main_path" ]]; then
 		printf '%s\n' "$main_path"
 		return 0

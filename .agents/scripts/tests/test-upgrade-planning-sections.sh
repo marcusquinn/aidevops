@@ -486,7 +486,13 @@ mode: subagent
 
 ## Ready
 
+<!--TOON:ready{id,desc,status}:
+-->
+
 ## Backlog
+
+<!--TOON:backlog{id,desc,status}:
+-->
 
 ## In Progress
 
@@ -497,23 +503,24 @@ mode: subagent
 ## Declined
 EOF
 	cat >"$todo" <<'EOF'
-# Custom Project Tasks
+# Custom C:\new-project Tasks
 
 ## Backlog
 
 - [ ] t901 Preserve custom title
 EOF
-	_upgrade_todo "$todo" "$template" "false"
+	local upgrade_rc=0
+	_upgrade_todo "$todo" "$template" "false" || upgrade_rc=$?
 	local first_line=""
 	first_line=$(head -n 1 "$todo")
-	if [[ "$first_line" == "# Custom Project Tasks" ]] && ! grep -q 'SPDX-' "$todo"; then
+	if [[ "$upgrade_rc" -eq 0 ]] && [[ "$first_line" == '# Custom C:\new-project Tasks' ]] && grep -q '2\.0,todo-md+toon' "$todo" && grep -q 't901 Preserve custom title' "$todo" && ! grep -q 'SPDX-' "$todo"; then
 		print_result "Upgraded TODO strips SPDX/leading blank line and preserves custom H1" 0
 	else
-		print_result "Upgraded TODO strips SPDX/leading blank line and preserves custom H1" 1 "first_line=${first_line}"
+		print_result "Upgraded TODO strips SPDX/leading blank line and preserves custom H1" 1 "rc=${upgrade_rc} first_line=${first_line}"
 	fi
 
-	# Linked worktree with gitignored .aidevops.json living only in canonical repo.
-	local canon="$TEST_ROOT/canon-repo" wt="$TEST_ROOT/linked-wt"
+	# Linked worktree with gitignored .aidevops.json living only in canonical repo (with spaces in path).
+	local canon="$TEST_ROOT/canon repo" wt="$TEST_ROOT/linked-wt"
 	mkdir -p "$canon"
 	(
 		cd "$canon" || exit 1

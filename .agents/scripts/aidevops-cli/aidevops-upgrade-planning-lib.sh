@@ -298,8 +298,8 @@ _upgrade_render_template() {
 	fi
 	if [[ -n "$existing_h1" ]]; then
 		local h1_tmp="${target}.h1"
-		awk -v h1="$existing_h1" '
-			!replaced && /^# / { print h1; replaced = 1; next }
+		EXISTING_H1="$existing_h1" awk '
+			!replaced && /^# / { print ENVIRON["EXISTING_H1"]; replaced = 1; next }
 			{ print }
 		' "$target" >"$h1_tmp" && mv "$h1_tmp" "$target"
 	fi
