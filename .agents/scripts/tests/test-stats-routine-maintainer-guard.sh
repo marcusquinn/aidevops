@@ -65,6 +65,8 @@ export QUALITY_SWEEP_LAST_RUN="${tmp_dir}/logs/quality-sweep-last-run"
 export PERSON_STATS_LAST_RUN="${tmp_dir}/logs/person-stats-last-run"
 export PERSON_STATS_CACHE_DIR="${tmp_dir}/logs"
 export QUALITY_SWEEP_STATE_DIR="${tmp_dir}/logs/quality-sweep-state"
+# Isolate non-reserve unit tests from host REST-core quota cache (GH#42064).
+export AIDEVOPS_IGNORE_WORKER_RESERVE=1
 
 # stats-functions.sh submodules expect caller SCRIPT_DIR to be the scripts dir,
 # matching stats-wrapper.sh production sourcing.
