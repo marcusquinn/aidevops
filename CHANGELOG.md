@@ -10,6 +10,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.369] - 2026-12-08
+
+### Added
+
+- add opt-in cross-repo router and bounded per-repo ACP runtime pool (#42145)
+- add Antigravity session-bus presence and hook inbox delivery (GH#42138) (#42141)
+- add explicit owner-requested Pulse handoff and thread milestone callbacks (#42140)
+- add aidevops buzz doctor detection, safe self-repair, and status summary (#42127)
+- add context-efficient agy consultant subagent tool (GH#42116) (#42125)
+
+### Changed
+
+- Refactor: split \_triage_write_prompt_file below 100 lines (GH#42079) (#42144)
+- Refactor: split prefetch_state into focused helpers (GH#42077) (#42139)
+
+### Fixed
+
+- recover dead ACP cwd, roll over runtime bundles, and prune stale worktree entries (#42135)
+
 ## [3.39.368] - 2026-12-08
 
 ### Added
