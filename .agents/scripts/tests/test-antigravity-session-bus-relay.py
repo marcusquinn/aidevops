@@ -63,28 +63,24 @@ def _write_presence(
     return sid
 
 
-def _queue_message(
-    bus: Path,
-    sid: str,
-    msg_id: str,
-    msg_type: str = "ask",
-    origin: str = "opencode",
-    hops: int = 0,
-    trust: dict | None = None,
-) -> None:
+def _queue_message(bus: Path, sid: str, msg_id: str, **overrides: object) -> None:
     inbox = bus / "inbox" / sid
     inbox.mkdir(parents=True, exist_ok=True)
-    sender = {"session_id": "ses_peer1", "handle": "peer", "origin": origin}
-    if trust is not None:
-        sender["trust"] = trust
+    sender: dict[str, object] = {
+        "session_id": "ses_peer1",
+        "handle": "peer",
+        "origin": overrides.get("origin", "opencode"),
+    }
+    if overrides.get("trust") is not None:
+        sender["trust"] = overrides["trust"]
     payload = {
         "v": 1,
         "id": msg_id,
-        "type": msg_type,
+        "type": overrides.get("msg_type", "ask"),
         "from": sender,
         "to": sid,
         "text": f"message {msg_id}",
-        "hops": hops,
+        "hops": overrides.get("hops", 0),
         "created_ms": 1700000000001,
     }
     (inbox / f"1700000000001-{msg_id}.json").write_text(json.dumps(payload) + "\n", encoding="utf-8")
