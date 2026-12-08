@@ -38,6 +38,7 @@ export function viaLabel(record) {
 function kindLabel(record) {
   if (isWorker(record)) return " [worker]";
   if (record.kind === "antigravity") return " [antigravity]";
+  if (record.kind === "agy-serve") return " [agy-serve]";
   return isMessageable(record) ? "" : ` [${record.kind || "headless"}, read-only]`;
 }
 

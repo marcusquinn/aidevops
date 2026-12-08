@@ -1841,6 +1841,7 @@ _main_dispatch_opencode_tools() {
 	opencode-desktop | oc-desktop) _dispatch_helper "opencode-launcher-helper.sh" "opencode-launcher-helper.sh" desktop "$@" ;;
 	opencode-sandbox | oc-sandbox) _dispatch_helper "opencode-sandbox-helper.sh" "opencode-sandbox-helper.sh" "$@" ;;
 	sessions | session-bus) _dispatch_helper "session-bus-helper.sh" "session-bus-helper.sh" "$@" ;;
+	agy-serve) _dispatch_helper "agy-serve-helper.sh" "agy-serve-helper.sh" "$@" ;;
 	*) return 1 ;;
 	esac
 	return $?
@@ -1890,7 +1891,7 @@ _main_dispatch() {
 	cleanup) _main_dispatch_cleanup "$@" ;;
 	client-format) _cmd_client_format "$@" ;;
 	github-app-auth | github-app | gh-auth) _dispatch_helper "github-app-auth-helper.sh" "github-app-auth-helper.sh" "$@" ;;
-	opencode-db | oc-db | opencode-runtime | oc-runtime | opencode-desktop | oc-desktop | opencode-sandbox | oc-sandbox | sessions | session-bus) _main_dispatch_opencode_tools "$command" "$@" ;;
+	opencode-db | oc-db | opencode-runtime | oc-runtime | opencode-desktop | oc-desktop | opencode-sandbox | oc-sandbox | sessions | session-bus | agy-serve) _main_dispatch_opencode_tools "$command" "$@" ;;
 	opencode | oc | codex | claude | claude-code | cursor | cursor-agent | droid | gemini | gemini-cli | continue | cn | kilo | kiro | kiro-cli | aider | amp | kimi | qwen | antigravity | agy | windsurf)
 		_dispatch_helper "runtime-launcher-helper.sh" "runtime-launcher-helper.sh" "$command" "$@" ;;
 	review-gate | review_gate) _dispatch_helper "review-gate-config-helper.sh" "review-gate-config-helper.sh" "$@" ;;
