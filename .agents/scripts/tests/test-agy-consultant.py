@@ -15,6 +15,7 @@ from unittest import mock
 SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS_DIR))
 
+import _agy_consultant_io as probe_mod  # noqa: E402
 import agy_consultant as mod  # noqa: E402
 
 
@@ -121,8 +122,8 @@ class AgyConsultantTests(unittest.TestCase):
                     return _FakeProc(0, SAMPLE_USAGE_JSON)
                 return _FakeProc(0, SAMPLE_MODELS_TEXT)
 
-            with mock.patch.object(mod, "_find_agy_bin", return_value="/usr/local/bin/agy"), \
-                 mock.patch.object(mod, "_run_agy", side_effect=fake_run):
+            with mock.patch.object(probe_mod, "find_agy_bin", return_value="/usr/local/bin/agy"), \
+                 mock.patch.object(probe_mod, "run_agy", side_effect=fake_run):
                 first = mod.probe_status(cache_path=cache, ttl_seconds=300)
                 second = mod.probe_status(cache_path=cache, ttl_seconds=300)
                 third = mod.probe_status(refresh=True, cache_path=cache, ttl_seconds=300)
@@ -211,18 +212,22 @@ class AgyConsultantTests(unittest.TestCase):
                     }),
                 )
 
-            with mock.patch.object(mod, "_find_agy_bin", return_value="/usr/local/bin/agy"), \
-                 mock.patch.object(mod, "_run_agy", side_effect=fake_run):
+            with mock.patch.object(probe_mod, "find_agy_bin", return_value="/usr/local/bin/agy"), \
+                 mock.patch.object(probe_mod, "run_agy", side_effect=fake_run):
                 res = mod.consult(
-                    prompt="Check architecture",
-                    tier="thinking",
-                    agent="Build+",
-                    cwd=str(root),
-                    max_output_chars=600,
-                    cache_path=cache,
-                    agents_dir=root,
-                    plugin_dir=root,
-                    cli_data_dir=cli_dir,
+                    mod.ConsultRequest(
+                        prompt="Check architecture",
+                        tier="thinking",
+                        agent="Build+",
+                        cwd=str(root),
+                        max_output_chars=600,
+                    ),
+                    mod.ConsultEnv(
+                        cache_path=cache,
+                        agents_dir=root,
+                        plugin_dir=root,
+                        cli_data_dir=cli_dir,
+                    ),
                 )
 
             self.assertTrue(res["ok"])
@@ -248,9 +253,12 @@ class AgyConsultantTests(unittest.TestCase):
                     return _FakeProc(0, json.dumps(exhausted))
                 return _FakeProc(0, SAMPLE_MODELS_TEXT)
 
-            with mock.patch.object(mod, "_find_agy_bin", return_value="/usr/local/bin/agy"), \
-                 mock.patch.object(mod, "_run_agy", side_effect=fake_run):
-                refused = mod.consult(prompt="Check", cwd=str(root), cache_path=cache)
+            with mock.patch.object(probe_mod, "find_agy_bin", return_value="/usr/local/bin/agy"), \
+                 mock.patch.object(probe_mod, "run_agy", side_effect=fake_run):
+                refused = mod.consult(
+                    mod.ConsultRequest(prompt="Check", cwd=str(root)),
+                    mod.ConsultEnv(cache_path=cache),
+                )
             self.assertFalse(refused["ok"])
             self.assertIn("quota too low", refused["error"])
 
@@ -266,9 +274,12 @@ class AgyConsultantTests(unittest.TestCase):
                     return _FakeProc(0, SAMPLE_MODELS_TEXT)
                 return _FakeProc(1, "", "429 quota exceeded")
 
-            with mock.patch.object(mod, "_find_agy_bin", return_value="/usr/local/bin/agy"), \
-                 mock.patch.object(mod, "_run_agy", side_effect=fake_run):
-                failed = mod.consult(prompt="Check", cwd=str(root), cache_path=cache)
+            with mock.patch.object(probe_mod, "find_agy_bin", return_value="/usr/local/bin/agy"), \
+                 mock.patch.object(probe_mod, "run_agy", side_effect=fake_run):
+                failed = mod.consult(
+                    mod.ConsultRequest(prompt="Check", cwd=str(root)),
+                    mod.ConsultEnv(cache_path=cache),
+                )
             self.assertFalse(failed["ok"])
             self.assertFalse(cache.exists())
 
