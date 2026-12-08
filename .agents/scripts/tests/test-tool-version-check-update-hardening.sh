@@ -60,11 +60,11 @@ extract_funcs "$TOOL_VERSION_CHECK" "$TMP/sudo-funcs.sh" \
 
 cat >"$TMP/sudo-driver.sh" <<'EOF'
 set -euo pipefail
-BLUE=""
-YELLOW=""
-GREEN=""
-RED=""
-NC=""
+[[ -z "${BLUE+x}" ]] && BLUE=""
+[[ -z "${YELLOW+x}" ]] && YELLOW=""
+[[ -z "${GREEN+x}" ]] && GREEN=""
+[[ -z "${RED+x}" ]] && RED=""
+[[ -z "${NC+x}" ]] && NC=""
 SUDO_SKIP_COUNT=0
 UPDATE_FAILURE_COUNT=0
 UPDATE_NOOP_COUNT=0
@@ -297,12 +297,12 @@ set -euo pipefail
 funcs_file="$FUNCS_FILE"
 state_dir="$STATE_DIR"
 
-GREEN=""
-RED=""
-YELLOW=""
-CYAN=""
-BOLD=""
-NC=""
+[[ -z "${GREEN+x}" ]] && GREEN=""
+[[ -z "${RED+x}" ]] && RED=""
+[[ -z "${YELLOW+x}" ]] && YELLOW=""
+[[ -z "${CYAN+x}" ]] && CYAN=""
+[[ -z "${BOLD+x}" ]] && BOLD=""
+[[ -z "${NC+x}" ]] && NC=""
 AIDEVOPS_GH_MIN_SLURP_VERSION="2.67.0"
 JSON_OUTPUT=true
 QUIET=false
