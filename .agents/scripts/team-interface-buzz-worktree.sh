@@ -7,7 +7,8 @@
 # Persistent agent homes live in their own base (default ${HOME}/Git/_worktrees-buzz)
 # and carry a Git worktree lock, so generic worktree cleanup never treats an
 # agent home that commits nothing as merged work (GH#41521). Buzz maintenance
-# owns their lifecycle: `status` reports drift and `maintain` repairs locks.
+# owns their lifecycle: `status` reports drift, `maintain` repairs locks, and
+# `release` unlocks and retires a sealed or unwanted home (GH#42082).
 
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -232,7 +233,15 @@ path_inside() {
 # closed (reports in use) when process visibility is unavailable.
 worktree_in_use() {
 	local worktree="$1"
-	local rows="" line=""
+	local rows="" line="" proc="" cwd=""
+	if [[ -d /proc/self ]]; then
+		for proc in /proc/[0-9]*; do
+			cwd=$(readlink "$proc/cwd" 2>/dev/null) || continue
+			[[ "$cwd" == "$worktree" ]] && return 0
+			path_inside "$cwd" "$worktree" && return 0
+		done
+		return 1
+	fi
 	command -v lsof >/dev/null 2>&1 || return 0
 	rows=$(lsof -n -Fn -d cwd 2>/dev/null) || [[ -n "$rows" ]] || return 0
 	while IFS= read -r line; do
@@ -242,6 +251,35 @@ worktree_in_use() {
 		path_inside "$line" "$worktree" && return 0
 	done <<<"$rows"
 	return 1
+}
+
+# Resolve the lifecycle registry state directory without inheriting strict IFS.
+buzz_lifecycle_state_dir() {
+	local helper="${SCRIPT_DIR}/worker-lifecycle-state.sh"
+	[[ "${AIDEVOPS_LIFECYCLE_DISABLED:-0}" != 1 && -f "$helper" ]] || return 1
+	(
+		IFS=$' \t\n'
+		# shellcheck source=worker-lifecycle-state.sh
+		source "$helper" && worker_lifecycle_state_dir
+	) 2>/dev/null
+	return $?
+}
+
+# Print the lifecycle reuse status (eligible|sealed) for WORKTREE when readable.
+worktree_reuse_status() {
+	local worktree="$1"
+	local registry_cli="${SCRIPT_DIR}/../worker-lifecycle/worker-registry.py"
+	local state_dir="" python="" output="" reuse=""
+	[[ -f "$registry_cli" ]] && command -v jq >/dev/null 2>&1 || return 1
+	python=$(type -P python3 2>/dev/null) || return 1
+	state_dir=$(buzz_lifecycle_state_dir) || return 1
+	[[ -n "$state_dir" && -d "$state_dir" ]] || return 1
+	output=$("$python" -E -s -B "$registry_cli" --state-dir "$state_dir" \
+		reuse-status --path "$worktree" 2>/dev/null) || return 1
+	reuse=$(jq -r '.reuse // empty' 2>/dev/null <<<"$output") || return 1
+	[[ -n "$reuse" ]] || return 1
+	printf '%s\n' "$reuse"
+	return 0
 }
 
 # Move a legacy agent home into the Buzz base while nothing runs in it.
@@ -310,6 +348,11 @@ assess_agent_worktree() {
 		fi
 	else
 		info="${info} locked"
+	fi
+	local reuse_state=""
+	reuse_state=$(worktree_reuse_status "$worktree" 2>/dev/null || true)
+	if [[ "$reuse_state" == "sealed" ]]; then
+		issues="${issues} sealed(run aidevops buzz worktrees release with the agent stopped)"
 	fi
 	if default_ref=$(remote_default_ref "$worktree"); then
 		ahead=$("$REAL_GIT" -C "$worktree" rev-list --count "${default_ref}..HEAD" 2>/dev/null || printf '?')
@@ -389,11 +432,175 @@ report_agent_worktrees() {
 	return 1
 }
 
+# --- release -----------------------------------------------------------------
+
+canonical_root_for_worktree() {
+	local worktree="$1"
+	local line=""
+	while IFS= read -r line; do
+		case "$line" in
+		"worktree "*)
+			printf '%s\n' "${line#worktree }"
+			return 0
+			;;
+		esac
+	done < <("$REAL_GIT" -C "$worktree" worktree list --porcelain 2>/dev/null || true)
+	return 1
+}
+
+relinquish_caller_if_needed() {
+	local python="$1" registry_cli="$2" state_dir="$3" target="$4"
+	local pid="${AIDEVOPS_LIFECYCLE_RUNTIME_PID:-}"
+	local session="${AIDEVOPS_LIFECYCLE_SESSION_ID:-}"
+	local reply="" status=""
+	[[ "$pid" =~ ^[1-9][0-9]*$ && -n "$session" ]] || return 1
+	reply=$("$python" -E -s -B "$registry_cli" --state-dir "$state_dir" relinquish-session \
+		--path "$target" --pid "$pid" --session-id "$session" 2>/dev/null) || return 1
+	status=$(jq -r '.status // empty' 2>/dev/null <<<"$reply") || return 1
+	[[ "$status" == "relinquished" ]]
+	return $?
+}
+
+retire_enrolled_buzz_worktree() {
+	local target="$1" state_dir="$2" repos_json="$3" archive_root="$4"
+	local registry_cli="${SCRIPT_DIR}/../worker-lifecycle/worker-registry.py"
+	local python="" result="" rc=0 status="" detail="" reason=""
+	python=$(type -P python3 2>/dev/null) || {
+		fail "python3 is required to retire an enrolled Buzz worktree"
+		return 1
+	}
+	command -v jq >/dev/null 2>&1 || {
+		fail "jq is required to retire an enrolled Buzz worktree"
+		return 1
+	}
+	(umask 077 && mkdir -p "$archive_root") 2>/dev/null || {
+		fail "archive root could not be created: $archive_root"
+		return 1
+	}
+	archive_root=$(cd -P -- "$archive_root" && pwd -P) || {
+		fail "archive root could not be resolved: $archive_root"
+		return 1
+	}
+	result=$("$python" -E -s -B "$registry_cli" --state-dir "$state_dir" cleanup-worktree \
+		--path "$target" --repos-config "$repos_json" --output-root "$archive_root") || rc=$?
+	status=$(jq -r '.status // empty' 2>/dev/null <<<"$result" || true)
+	detail=$(jq -r '.detail // empty' 2>/dev/null <<<"$result" || true)
+	if [[ "$rc" -eq 0 && "$status" == "waiting-for-runs" && "$detail" == "waiting-for-caller" ]] &&
+		relinquish_caller_if_needed "$python" "$registry_cli" "$state_dir" "$target"; then
+		rc=0
+		result=$("$python" -E -s -B "$registry_cli" --state-dir "$state_dir" cleanup-worktree \
+			--path "$target" --repos-config "$repos_json" --output-root "$archive_root") || rc=$?
+		status=$(jq -r '.status // empty' 2>/dev/null <<<"$result" || true)
+		detail=$(jq -r '.detail // empty' 2>/dev/null <<<"$result" || true)
+	fi
+	if [[ "$rc" -eq 0 && "$status" == "coverage-gap" ]]; then
+		rc=0
+		result=$("$python" -E -s -B "$registry_cli" --state-dir "$state_dir" retire-enrolled-only \
+			--confirm --path "$target" --repos-config "$repos_json" --output-root "$archive_root") || rc=$?
+		status=$(jq -r '.status // empty' 2>/dev/null <<<"$result" || true)
+		detail=$(jq -r '.detail // empty' 2>/dev/null <<<"$result" || true)
+	fi
+	if [[ "$rc" -eq 0 && "$status" == "retired" ]]; then
+		return 0
+	fi
+	reason=$(jq -r '.reason // empty' 2>/dev/null <<<"$result" || true)
+	fail "registry retirement refused (${detail:-${reason:-${status:-exit-$rc}}})"
+	return 1
+}
+
+retire_unenrolled_buzz_worktree() {
+	local canonical_root="$1" target="$2" state_dir="$3"
+	local registry_cli="${SCRIPT_DIR}/../worker-lifecycle/worker-registry.py"
+	local changes="" python=""
+	changes=$("$REAL_GIT" -C "$target" status --porcelain 2>/dev/null || printf 'unreadable')
+	if [[ -n "$changes" ]]; then
+		fail "unenrolled Buzz worktree has uncommitted changes; commit or discard them before releasing"
+		return 1
+	fi
+	"$REAL_GIT" -C "$canonical_root" worktree remove "$target" >/dev/null 2>&1 || {
+		fail "git worktree remove failed for $target"
+		return 1
+	}
+	"$REAL_GIT" -C "$canonical_root" worktree prune >/dev/null 2>&1 || true
+	if [[ -n "$state_dir" && -d "$state_dir" && -f "$registry_cli" ]] &&
+		python=$(type -P python3 2>/dev/null); then
+		"$python" -E -s -B "$registry_cli" --state-dir "$state_dir" \
+			release-vacant-path --path "$target" >/dev/null 2>&1 || true
+	fi
+	return 0
+}
+
+# Unlock and safely retire a persistent Buzz agent home (GH#42082).
+# Never reopens a closed generation; preserves the branch and archives WIP when
+# enrolled in the lifecycle registry. Restores the lock if retirement fails.
+release_agent_worktree() {
+	local requested="$1"
+	local target="" branch="" buzz_base="" current_dir="" admin_dir="" canonical_root=""
+	local was_locked=false state_dir="" repos_json="" archive_root=""
+	[[ "$requested" == /* && -d "$requested" && ! -L "$requested" ]] || {
+		fail "worktree path must be an absolute non-symlink directory"
+		return 1
+	}
+	target=$(cd -P -- "$requested" && pwd -P) || return 1
+	is_linked_worktree "$target" || {
+		fail "target is not a linked Git worktree: $target"
+		return 1
+	}
+	branch=$("$REAL_GIT" -C "$target" branch --show-current 2>/dev/null || true)
+	buzz_base=$(aidevops_buzz_worktree_base_dir_configured)
+	if ! aidevops_is_buzz_agent_branch "$branch" && ! path_inside "$target" "${buzz_base%/}"; then
+		fail "refusing to release non-Buzz worktree: $target"
+		return 1
+	fi
+	current_dir=$(pwd -P 2>/dev/null || true)
+	if [[ "$current_dir" == "$target" ]] || path_inside "$current_dir" "$target"; then
+		fail "cannot release Buzz worktree while current working directory is inside it"
+		return 1
+	fi
+	if worktree_in_use "$target"; then
+		fail "Buzz agent worktree is in use; stop the Buzz agent before releasing: $target"
+		return 1
+	fi
+	admin_dir=$(canonical_git_path "$target" --git-dir) || {
+		fail "could not resolve Git administrative directory for $target"
+		return 1
+	}
+	canonical_root=$(canonical_root_for_worktree "$target") || {
+		fail "could not resolve canonical repository for $target"
+		return 1
+	}
+	if worktree_is_locked "$target"; then
+		was_locked=true
+		"$REAL_GIT" -C "$canonical_root" worktree unlock "$target" >/dev/null 2>&1 || {
+			fail "could not unlock Buzz agent worktree: $target"
+			return 1
+		}
+	fi
+	state_dir=$(buzz_lifecycle_state_dir 2>/dev/null || true)
+	repos_json="${AIDEVOPS_REPOS_JSON:-${HOME:-}/.config/aidevops/repos.json}"
+	archive_root="${AIDEVOPS_WORKTREE_ARCHIVE_ROOT:-${HOME:-}/.aidevops/recovery/archives}"
+	local retired=false
+	if [[ -f "${admin_dir}/aidevops-generation.json" && -n "$state_dir" && -d "$state_dir" ]]; then
+		retire_enrolled_buzz_worktree "$target" "$state_dir" "$repos_json" "$archive_root" && retired=true
+	else
+		retire_unenrolled_buzz_worktree "$canonical_root" "$target" "$state_dir" && retired=true
+	fi
+	if [[ "$retired" != true ]]; then
+		if [[ "$was_locked" == true && -d "$target" ]]; then
+			lock_agent_worktree "$target" || true
+		fi
+		return 1
+	fi
+	printf 'Released Buzz agent worktree: %s (branch preserved: %s)\n' "$target" "${branch:-detached}"
+	return 0
+}
+
 usage() {
 	cat >&2 <<'EOF'
 usage: team-interface-buzz-worktree.sh resolve PROJECT_ROOT AGENT_SLUG
        team-interface-buzz-worktree.sh status
        team-interface-buzz-worktree.sh maintain [--migrate]
+       team-interface-buzz-worktree.sh release WORKTREE_PATH
 EOF
 	return 0
 }
@@ -426,6 +633,15 @@ main() {
 			return 64
 		fi
 		report_agent_worktrees maintain "$migrate"
+		return $?
+		;;
+	release)
+		if (($# != 2)); then
+			usage
+			return 64
+		fi
+		local release_target="$2"
+		release_agent_worktree "$release_target"
 		return $?
 		;;
 	*)

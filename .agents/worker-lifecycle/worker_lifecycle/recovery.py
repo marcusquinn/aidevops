@@ -5,6 +5,7 @@ from pathlib import Path
 from uuid import UUID, uuid5
 
 from .cleanup_plan import _runs, enrolled_only_authorized, prepare_cleanup
+from .preservation import require_recoverable_git_locks
 from .reclaim.unowned import unowned_authorized
 from .enrollment import GenerationEnrollment, _directory_inode, _git_directory
 from .storage import LifecycleRegistry, StoreConflict
@@ -67,6 +68,9 @@ def prepare_retirement(
         return {"status": "coverage-gap", "cleanup_authorized": False}
     if GenerationEnrollment(store).inspect(path) != generation:
         raise StoreConflict("generation-changed")
+    # GH#42082: refuse operator-locked or fresh-locked trees before
+    # `prepare_cleanup` permanently closes admission.
+    require_recoverable_git_locks(path)
     prepared = prepare_cleanup(store, path)
     if prepared["status"] == "registered-runs-ended" and creation is None:
         evidence = recovery_evidence(store, path, generation)

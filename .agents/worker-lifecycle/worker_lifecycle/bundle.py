@@ -26,6 +26,8 @@ REGISTRY_SOURCES = ("__init__.py", "process.py", "runtime.py", "linux.py", "maco
                     "foreign_retirement.py", "never_owned.py",
                     # Reuse preflight exclusion and owner-run reconciliation (GH#41374).
                     "reuse_exclusion.py", "owner_reconcile.py",
+                    # Persistent Buzz agent worktree exclusion (GH#42082).
+                    "persistent_agent.py",
                     # Reclaim's never-owned authorization and its readers (GH#38405).
                     "reclaim/__init__.py", "reclaim/unowned.py", "reclaim/decision.py",
                     "reclaim/host.py", "reclaim/evidence.py", "reclaim/owners.py",

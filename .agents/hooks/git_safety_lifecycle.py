@@ -82,6 +82,15 @@ REASON_GUIDANCE = {
         "reference/machine-migration.md). Do not delete markers, reset the registry "
         "or bypass the gate"
     ),
+    # GH#42082: cleanup closed admission and sealed the worktree for retirement.
+    "generation-not-open": (
+        "this worktree's lifecycle owner admission was closed by cleanup, so it is sealed "
+        "for retirement and no write is authorized here. Read-only inspection: from "
+        "another workdir, run git -C <worktree> status. Recovery: for a persistent "
+        "Buzz agent home, stop the agent and run aidevops buzz worktrees release "
+        "<worktree> (the next start recreates a fresh generation); for an ordinary "
+        "worktree, work in a fresh worktree. Do not delete markers or reset the registry"
+    ),
 }
 
 

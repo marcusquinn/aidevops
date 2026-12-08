@@ -137,6 +137,30 @@ def _interrupted_add(entry: Path) -> bool:
         return False
 
 
+def require_recoverable_git_locks(path: Path) -> None:
+    """Fail with a named lock hold before closing admission (GH#42082).
+
+    Read-only precheck matching `recover_abandoned_locks`: an operator lock, a
+    fresh `initializing` lock, or a fresh/non-empty `index.lock` raises before
+    `prepare_cleanup` can permanently close admission. Stale abandoned locks
+    pass here and are unlinked only after `prepare_cleanup` proves every
+    registered run ended.
+    """
+    admin = _git_directory(path)
+    limit = _stale_state_limit()
+    locked = admin / "locked"
+    if os.path.lexists(locked):
+        # Git's `worktree add` holds `locked` for the whole checkout and never
+        # clears it after a kill. Only its exact stale marker is recoverable.
+        if not _interrupted_add(locked) or not _older_than(locked, limit):
+            raise ValueError("git-worktree-locked")
+    index_lock = admin / "index.lock"
+    if os.path.lexists(index_lock) and not (
+            _empty_regular(index_lock) and _older_than(index_lock, limit)):
+        # A non-empty or fresh index lock still guards possible index data.
+        raise ValueError("git_admin:index_locked")
+
+
 def recover_abandoned_locks(path: Path) -> None:
     """Remove only the stale Git locks a dead worker cannot still own (GH#41931).
 
@@ -147,19 +171,10 @@ def recover_abandoned_locks(path: Path) -> None:
     operator lock or any other lock reason stays untouched and raises a named
     hold instead of a bare helper failure.
     """
+    require_recoverable_git_locks(path)
     admin = _git_directory(path)
-    limit = _stale_state_limit()
     locked = admin / "locked"
-    if os.path.lexists(locked):
-        # Git's `worktree add` holds `locked` for the whole checkout and never
-        # clears it after a kill. Only its exact marker is recoverable.
-        if not _interrupted_add(locked) or not _older_than(locked, limit):
-            raise ValueError("git-worktree-locked")
     index_lock = admin / "index.lock"
-    if os.path.lexists(index_lock) and not (
-            _empty_regular(index_lock) and _older_than(index_lock, limit)):
-        # A non-empty or fresh index lock still guards possible index data.
-        raise ValueError("git_admin:index_locked")
     if os.path.lexists(locked):
         locked.unlink()
     if os.path.lexists(index_lock):
@@ -283,6 +298,7 @@ def preserve_wip(
     validate_archive_path(root)
     if root.is_relative_to(path) or root.is_relative_to(_git_directory(path)):
         raise ValueError("archive-output-must-be-outside-worktree")
+    require_recoverable_git_locks(path)
     prepared = prepare_cleanup(store, path)
     if prepared["status"] != "registered-runs-ended":
         return prepared
