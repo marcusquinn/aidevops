@@ -11,6 +11,13 @@ import {childEnvironment, publishReply} from "./_team_interface_acp_publish.mjs"
 import {TurnState} from "./_team_interface_acp_reply.mjs";
 
 const CONFIG_EXIT = 78;
+const SESSION_CWD_METHODS = new Set(["session/new", "session/load", "session/resume"]);
+const RESTART_CHECK_METHODS = new Set([
+  "session/new",
+  "session/load",
+  "session/resume",
+  "session/prompt",
+]);
 
 function bindSessionCwd(line, cwd) {
   let message;
@@ -19,11 +26,11 @@ function bindSessionCwd(line, cwd) {
   } catch {
     throw new Error("ACP proxy received malformed NDJSON");
   }
-  if (message?.method !== "session/new") {
+  if (!SESSION_CWD_METHODS.has(message?.method)) {
     return {line, message};
   }
   if (!message.params || typeof message.params !== "object" || Array.isArray(message.params)) {
-    throw new Error("ACP session/new request has invalid params");
+    throw new Error(`ACP ${message.method} request has invalid params`);
   }
   message.params = {...message.params, cwd};
   return {line: JSON.stringify(message), message};
@@ -36,7 +43,7 @@ async function writeLine(stream, line) {
 }
 
 async function maybeTriggerRestart(message, output, childInput, runtime, child) {
-  if (message?.method !== "session/new" && message?.method !== "session/prompt") {
+  if (!RESTART_CHECK_METHODS.has(message?.method)) {
     return false;
   }
   const stale = detectRestartReason(runtime);

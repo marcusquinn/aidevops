@@ -207,8 +207,13 @@ that runs, and it differs per install, so a shipped manifest can't carry it.
   sessions share one Buzz tools server and its turns run one at a time. OpenCode
   2.x names the session on each tool call (`ai.opencode/sessionID`); the plugin
   already routes by it when present (OpenCode upgrade: GH#35902).
-- Sessions last while the process runs. After a restart, the next turn opens a
-  new session that is shown the conversation so far.
+- After an ACP process restart (idle stop, 12-hour rollover, runtime update,
+  dead-cwd recovery, or pool eviction), the next turn reopens the
+  conversation's saved OpenCode session via ACP `session/resume` or
+  `session/load` with the new loopback MCP server when the agent, member, and
+  project/worktree still match (falling back cleanly to `session/new` when the
+  saved session is missing, expired, fails to load, or the project/member
+  changed).
 - Buzz 0.5 agents are unaffected: they keep using the runtime installed by
   `aidevops buzz` and the 0.5 agent store.
 - **Do not run aidevops OpenCode agents via Buzz's built-in `buzz.acp` type**
