@@ -55,6 +55,7 @@ ARCHIVE_SOURCES = (
     "shared-gh-wrappers-safe-edit.sh", "shared-gh-wrappers-status.sh",
     "shared-gh-wrappers-checks.sh", "privacy-guard-helper.sh",
     "worktree-archive-helper.sh", "worktree_recovery_timing.py",
+    "worktree_archive_admin_entries.py",
     "worktree_archive_administration.py", "worktree_archive_auto_merge.py",
     "worktree_archive_base_source.py", "worktree_archive_fingerprint.py",
     "worktree_archive_deletions.py",
