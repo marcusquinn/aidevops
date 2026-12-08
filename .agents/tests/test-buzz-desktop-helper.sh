@@ -485,12 +485,23 @@ test_unknown_identifier_is_noop() {
 	local output=""
 	output=$(TEST_IDENTIFIER="example.other.app" run_helper status)
 	assert_contains "status reports unrecognised identifier" "$output" "unrecognised Buzz Desktop identifier"
+	assert_contains "status includes Buzz health summary" "$output" "Buzz health:"
+	return 0
+}
+
+test_doctor_subcommand_dispatch() {
+	reset_fixture
+	local output=""
+	output=$(run_helper doctor --help)
+	assert_contains "doctor --help documents --fix" "$output" "--fix"
+	assert_contains "doctor --help documents --json" "$output" "--json"
 	return 0
 }
 
 main() {
 	test_new_desktop_is_noop
 	test_unknown_identifier_is_noop
+	test_doctor_subcommand_dispatch
 	test_status_reports_eligible_records
 	test_apply_is_bounded_and_private
 	test_reconcile_is_idempotent
