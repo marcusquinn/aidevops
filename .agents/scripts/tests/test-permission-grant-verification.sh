@@ -269,6 +269,62 @@ if _dispatch_permission_history_requires_grant 123 owner/repo; then
 fi
 [[ "$_DISPATCH_PERMISSION_VERIFY_RESULT" == "WITHDRAWN" ]]
 
+# GH#42072: an intact signed withdrawal or grant from another host's keypair
+# fails closed locally as UNVERIFIABLE_SIGNER (exit 8) instead of
+# MALFORMED_APPROVAL, so runners lacking the signer's key do not re-apply
+# needs-maintainer-permissions onto the shared GitHub issue.
+other_key="${TEST_ROOT}/other_approval_key"
+ssh-keygen -t ed25519 -N '' -q -f "$other_key"
+other_withdrawal_payload=$(jq -cS --arg schema "$PERMISSION_WITHDRAWAL_SCHEMA" --arg issued "$issued_at" '
+	{schema: $schema, authority: "worker-permissions", decision: "withdrawn", target,
+	 request_id, request_sha256, worker, issued_at: $issued}' <<<"$request_json")
+other_sig=$(mktemp)
+_sign_approval_payload "$other_withdrawal_payload" "$other_key" "$other_sig"
+other_withdrawal_comment=$(_build_permission_withdrawal_comment "$other_withdrawal_payload" "$other_sig")
+rm -f "$other_sig"
+jq -cn --arg request "$request_comment" --arg withdrawal "$other_withdrawal_comment" \
+	'[[{id: 1, author_association: "MEMBER", body: $request},
+	   {id: 5, author_association: "OWNER", body: $withdrawal}]]' >"$comments_file"
+unverifiable_rc=0
+unverifiable=$(cmd_verify_permissions issue 123 owner/repo) || unverifiable_rc=$?
+[[ "$unverifiable" == "UNVERIFIABLE_SIGNER" && "$unverifiable_rc" -eq 8 ]] || {
+	printf 'other-key withdrawal verified as %s (rc=%s); expected UNVERIFIABLE_SIGNER (8)\n' "$unverifiable" "$unverifiable_rc" >&2
+	exit 1
+}
+if _dispatch_permission_history_requires_grant 123 owner/repo; then :; else
+	printf 'other-key withdrawal released local dispatch instead of failing closed\n' >&2
+	exit 1
+fi
+[[ "$_DISPATCH_PERMISSION_VERIFY_RESULT" == "UNVERIFIABLE_SIGNER" ]]
+other_grant_sig=$(mktemp)
+_sign_approval_payload "$payload" "$other_key" "$other_grant_sig"
+other_grant_comment=$(_build_permission_grant_comment "$payload" "$other_grant_sig")
+rm -f "$other_grant_sig"
+jq -cn --arg request "$request_comment" --arg grant "$other_grant_comment" \
+	'[[{id: 1, author_association: "MEMBER", body: $request},
+	   {id: 2, author_association: "OWNER", body: $grant}]]' >"$comments_file"
+unverifiable_grant_rc=0
+unverifiable_grant=$(cmd_verify_permissions issue 123 owner/repo) || unverifiable_grant_rc=$?
+[[ "$unverifiable_grant" == "UNVERIFIABLE_SIGNER" && "$unverifiable_grant_rc" -eq 8 ]] || {
+	printf 'other-key grant verified as %s (rc=%s); expected UNVERIFIABLE_SIGNER (8)\n' "$unverifiable_grant" "$unverifiable_grant_rc" >&2
+	exit 1
+}
+# Tampered signature still fails as MALFORMED_APPROVAL even under another key.
+tampered_withdrawal=$(sed 's/"withdrawn"/"withdrawn "/' <<<"$other_withdrawal_comment")
+jq -cn --arg request "$request_comment" --arg withdrawal "$tampered_withdrawal" \
+	'[[{id: 1, author_association: "MEMBER", body: $request},
+	   {id: 5, author_association: "OWNER", body: $withdrawal}]]' >"$comments_file"
+tampered_rc=0
+tampered_result=$(cmd_verify_permissions issue 123 owner/repo) || tampered_rc=$?
+[[ "$tampered_result" == "MALFORMED_APPROVAL" && "$tampered_rc" -eq 5 ]] || {
+	printf 'tampered other-key withdrawal verified as %s (rc=%s); expected MALFORMED_APPROVAL (5)\n' "$tampered_result" "$tampered_rc" >&2
+	exit 1
+}
+# Restore withdrawal comments fixture for the subsequent tests.
+jq -cn --arg request "$request_comment" --arg withdrawal "$withdrawal_comment" \
+	'[[{id: 1, author_association: "MEMBER", body: $request},
+	   {id: 5, author_association: "OWNER", body: $withdrawal}]]' >"$comments_file"
+
 # A withdrawal replayed against a different request digest is not accepted.
 other_base=$(jq -cS '.created_at = "2026-07-15T00:00:00Z"' <<<"$request_base")
 other_digest=$(_permission_request_digest "$other_base")
@@ -492,12 +548,20 @@ done
 grep -Fxq 'block --issue 123 --repo owner/repo' "$RESTORE_CALLS_FILE"
 grep -Fq '[restore_test] permission_hold_label_restored signal=STALE_APPROVAL issue=#123 repo=owner/repo' "$LOGFILE"
 : >"$RESTORE_CALLS_FILE"
-for uncertain in API_ERROR HELPER_MISSING MALFORMED_TARGET VERIFIED WITHDRAWN NO_REQUEST ""; do
+for uncertain in API_ERROR HELPER_MISSING MALFORMED_TARGET VERIFIED WITHDRAWN NO_REQUEST UNVERIFIABLE_SIGNER ""; do
 	if restore_probe "$uncertain" true; then
 		printf 'label restore ran for non-definite result %s\n' "$uncertain" >&2
 		exit 1
 	fi
 done
+# GH#42072: negative cache records UNVERIFIABLE_SIGNER deterministically so a
+# non-verifying runner does not re-poll the same issue revision every cycle.
+(
+	# shellcheck source=../pulse-dispatch-lib-negative-cache.sh
+	source "${SCRIPT_DIR}/pulse-dispatch-lib-negative-cache.sh"
+	gate_reason=$(_dispatch_maintainer_gate_from_lines '[dispatch_with_dedup] DISPATCH_BLOCK_REASON reason=permission_grant_unverified signal=UNVERIFIABLE_SIGNER issue=#123 repo=owner/repo')
+	[[ "$gate_reason" == "permission_grant_unverified" ]]
+)
 if restore_probe NO_APPROVAL false; then
 	printf 'label restore ran on a repo that disallows pulse writes\n' >&2
 	exit 1

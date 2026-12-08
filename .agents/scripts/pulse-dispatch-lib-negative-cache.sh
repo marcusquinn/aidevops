@@ -122,7 +122,7 @@ _dispatch_maintainer_gate_from_lines() {
 		printf 'approval_signer_unverifiable\n'
 		return 0
 	fi
-	if [[ "$lines" =~ DISPATCH_BLOCK_REASON\ reason=permission_grant_unverified\ signal=(STALE_APPROVAL|NO_APPROVAL|UNTRUSTED_APPROVAL|LEGACY_APPROVAL|MALFORMED_APPROVAL)([[:space:]]|$) ]]; then
+	if [[ "$lines" =~ DISPATCH_BLOCK_REASON\ reason=permission_grant_unverified\ signal=(STALE_APPROVAL|NO_APPROVAL|UNTRUSTED_APPROVAL|LEGACY_APPROVAL|MALFORMED_APPROVAL|UNVERIFIABLE_SIGNER)([[:space:]]|$) ]]; then
 		printf 'permission_grant_unverified\n'
 		return 0
 	fi
