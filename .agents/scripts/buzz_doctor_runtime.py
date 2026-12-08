@@ -39,12 +39,12 @@ def _active_bundle_id(agents_dir: Path) -> str | None:
 
 
 def _extract_cwd_arg(command: str) -> str | None:
-    tokens = command.split()
-    for idx, token in enumerate(tokens):
-        if token == "--cwd" and idx + 1 < len(tokens):
-            return tokens[idx + 1]
-        if token.startswith("--cwd="):
-            return token.split("=", 1)[1]
+    parts = command.split()
+    for idx, arg in enumerate(parts):
+        if arg == "--cwd" and idx + 1 < len(parts):
+            return parts[idx + 1]
+        if arg.startswith("--cwd="):
+            return arg.split("=", 1)[1]
     return None
 
 
