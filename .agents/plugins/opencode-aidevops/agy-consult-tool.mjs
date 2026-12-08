@@ -50,7 +50,12 @@ function buildStatusArgv(entry, args) {
   return argv;
 }
 
-function buildConsultArgv(entry, args, context, options) {
+function resolveWorkdir(args, context, options) {
+  const candidates = [args.workdir, context?.directory, context?.worktree, options.projectRoot, process.cwd()];
+  return String(candidates.find((value) => typeof value === "string" && value.trim()) || process.cwd());
+}
+
+function validateConsultParams(args, context, options) {
   const prompt = String(args.prompt || "").trim();
   if (!prompt) {
     throw new Error("aidevops_agy_consult requires a non-empty prompt when action is 'consult'.");
@@ -68,11 +73,25 @@ function buildConsultArgv(entry, args, context, options) {
     throw new Error("Invalid resume conversation_id.");
   }
   const agent = String(args.agent || context?.agent || "Build+").trim() || "Build+";
-  const workdir = String(args.workdir || context?.directory || context?.worktree || options.projectRoot || process.cwd());
+  const workdir = resolveWorkdir(args, context, options);
   const timeoutSeconds = Number.isInteger(args.timeout_seconds)
     ? Math.max(10, Math.min(600, args.timeout_seconds))
     : DEFAULT_TIMEOUT_SECONDS;
+  return { prompt, tier, effort, resume, agent, workdir, timeoutSeconds };
+}
 
+function appendOptionalConsultFlags(argv, args, effort, resume) {
+  if (args.model) argv.push("--model", String(args.model).trim());
+  if (effort) argv.push("--effort", effort);
+  if (resume) argv.push("--resume", resume);
+  if (Number.isInteger(args.max_output_chars)) {
+    argv.push("--max-output-chars", String(Math.max(500, Math.min(100_000, args.max_output_chars))));
+  }
+  if (isTruthyFlag(args.force)) argv.push("--force");
+}
+
+function buildConsultArgv(entry, args, context, options) {
+  const { prompt, tier, effort, resume, agent, workdir, timeoutSeconds } = validateConsultParams(args, context, options);
   const argv = [
     entry,
     "consult",
@@ -87,13 +106,7 @@ function buildConsultArgv(entry, args, context, options) {
     "--timeout",
     String(timeoutSeconds),
   ];
-  if (args.model) argv.push("--model", String(args.model).trim());
-  if (effort) argv.push("--effort", effort);
-  if (resume) argv.push("--resume", resume);
-  if (Number.isInteger(args.max_output_chars)) {
-    argv.push("--max-output-chars", String(Math.max(500, Math.min(100_000, args.max_output_chars))));
-  }
-  if (isTruthyFlag(args.force)) argv.push("--force");
+  appendOptionalConsultFlags(argv, args, effort, resume);
   return { argv, prompt, timeoutMs: (timeoutSeconds + 20) * 1000 };
 }
 

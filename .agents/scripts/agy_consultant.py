@@ -18,7 +18,7 @@ import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
+import subprocess  # nosec B404 -- explicit argv list to resolved agy binary only, never a shell
 import sys
 import tempfile
 import time
@@ -189,8 +189,8 @@ def _run_agy(
     # Prevent a read-only consultant from inheriting OpenCode session-bus identity.
     run_env.pop("AIDEVOPS_OPENCODE_SESSION_ID", None)
     run_env.pop("OPENCODE_SESSION_ID", None)
-    # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
-    return subprocess.run(  # nosec B603 -- argv is explicit list invoking resolved agy binary.
+    # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit,python.django.security.injection.command.subprocess-injection.subprocess-injection
+    return subprocess.run(  # nosec B603 nosemgrep -- argv is explicit list invoking resolved agy binary, shell=False.
         argv,
         cwd=cwd,
         env=run_env,
@@ -610,6 +610,115 @@ def _truncate_response(text: str, max_chars: int, transcript_path: str) -> tuple
     return cleaned[:keep].rstrip() + suffix, True
 
 
+def _validate_consult_inputs(prompt: str, tier: str, effort: str, resume: str) -> tuple[str, str | None]:
+    clean_prompt = str(prompt or "").strip()
+    if not clean_prompt:
+        return "", "prompt is required"
+    if len(clean_prompt) > MAX_PROMPT_CHARS:
+        return "", f"prompt exceeds {MAX_PROMPT_CHARS} chars; pass file paths instead"
+    if tier not in CANONICAL_TIERS:
+        return "", f"invalid tier '{tier}'; expected one of {', '.join(CANONICAL_TIERS)}"
+    if effort and effort not in VALID_EFFORTS:
+        return "", f"invalid effort '{effort}'; expected one of {', '.join(VALID_EFFORTS)}"
+    if resume and not SAFE_ID_RE.fullmatch(resume):
+        return "", "invalid resume conversation_id"
+    return clean_prompt, None
+
+
+def _check_consult_quota(
+    status: dict[str, Any],
+    selected_model: str,
+    force: bool,
+) -> tuple[str, float | None, dict[str, Any] | None]:
+    group_key = _quota_group_for_model(selected_model)
+    group_info = (status.get("groups") or {}).get(group_key) or {}
+    min_remaining = group_info.get("min_remaining_fraction")
+    min_quota = float(status.get("min_quota_floor") or DEFAULT_MIN_QUOTA)
+    if not force and isinstance(min_remaining, (int, float)) and min_remaining < min_quota:
+        return group_key, min_remaining, {
+            "ok": False,
+            "error": (
+                f"agy {group_key} quota too low ({min_remaining * 100:.1f}% remaining, "
+                f"floor {min_quota * 100:.0f}%); pass force=true to override"
+            ),
+            "quota_remaining_fraction": min_remaining,
+            "group": group_key,
+        }
+    return group_key, min_remaining, None
+
+
+def _resolve_consult_limits(timeout_seconds: int | None, max_output_chars: int | None) -> tuple[int, int]:
+    timeout = (
+        _env_int("AIDEVOPS_AGY_TIMEOUT", DEFAULT_TIMEOUT_SECONDS, 10, 600)
+        if timeout_seconds is None
+        else max(10, min(600, int(timeout_seconds)))
+    )
+    max_chars = (
+        _env_int("AIDEVOPS_AGY_MAX_OUTPUT_CHARS", DEFAULT_MAX_OUTPUT_CHARS, 500, 100_000)
+        if max_output_chars is None
+        else max(500, min(100_000, int(max_output_chars)))
+    )
+    return timeout, max_chars
+
+
+def _build_consult_argv(
+    agy_bin: str,
+    *,
+    final_prompt: str,
+    timeout: int,
+    selected_model: str,
+    effort: str,
+    agy_agent: str,
+    resume: str,
+) -> list[str]:
+    argv = [
+        agy_bin,
+        "--mode",
+        "plan",
+        "--output-format",
+        "json",
+        "--print-timeout",
+        f"{timeout}s",
+    ]
+    if selected_model:
+        argv.extend(["--model", selected_model])
+    if effort:
+        argv.extend(["--effort", effort])
+    if agy_agent and not resume:
+        argv.extend(["--agent", agy_agent])
+    if resume:
+        argv.extend(["--resume", resume])
+    argv.append(f"--print={final_prompt}")
+    return argv
+
+
+def _format_consult_error(
+    proc: subprocess.CompletedProcess[str],
+    parsed: dict[str, Any] | None,
+    *,
+    resolved_cache: Path,
+    selected_model: str,
+    effective_tier: str,
+) -> dict[str, Any]:
+    err_text = (
+        (parsed or {}).get("error")
+        or (parsed or {}).get("response")
+        or proc.stderr
+        or proc.stdout
+        or f"agy exited {proc.returncode}"
+    )
+    err_clean = ANSI_RE.sub("", str(err_text)).strip()[:600]
+    if any(token in err_clean.lower() for token in ("quota", "limit", "429", "auth", "login", "token")):
+        _invalidate_cache(resolved_cache)
+    return {
+        "ok": False,
+        "error": err_clean,
+        "exit_code": proc.returncode,
+        "model": selected_model,
+        "tier": effective_tier,
+    }
+
+
 def consult(
     *,
     prompt: str,
@@ -629,17 +738,9 @@ def consult(
     cli_data_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Run a bounded read-only `agy` consultant invocation with quota & seed alignment."""
-    clean_prompt = str(prompt or "").strip()
-    if not clean_prompt:
-        return {"ok": False, "error": "prompt is required"}
-    if len(clean_prompt) > MAX_PROMPT_CHARS:
-        return {"ok": False, "error": f"prompt exceeds {MAX_PROMPT_CHARS} chars; pass file paths instead"}
-    if tier not in CANONICAL_TIERS:
-        return {"ok": False, "error": f"invalid tier '{tier}'; expected one of {', '.join(CANONICAL_TIERS)}"}
-    if effort and effort not in VALID_EFFORTS:
-        return {"ok": False, "error": f"invalid effort '{effort}'; expected one of {', '.join(VALID_EFFORTS)}"}
-    if resume and not SAFE_ID_RE.fullmatch(resume):
-        return {"ok": False, "error": "invalid resume conversation_id"}
+    clean_prompt, validation_error = _validate_consult_inputs(prompt, tier, effort, resume)
+    if validation_error:
+        return {"ok": False, "error": validation_error}
 
     resolved_cache = cache_path or default_cache_path()
     status = probe_status(agy_bin=agy_bin, cache_path=resolved_cache)
@@ -651,20 +752,9 @@ def consult(
         }
 
     selected_model, effective_tier = _select_model(status, tier=tier, explicit_model=model.strip())
-    group_key = _quota_group_for_model(selected_model)
-    group_info = (status.get("groups") or {}).get(group_key) or {}
-    min_remaining = group_info.get("min_remaining_fraction")
-    min_quota = float(status.get("min_quota_floor") or DEFAULT_MIN_QUOTA)
-    if not force and isinstance(min_remaining, (int, float)) and min_remaining < min_quota:
-        return {
-            "ok": False,
-            "error": (
-                f"agy {group_key} quota too low ({min_remaining * 100:.1f}% remaining, "
-                f"floor {min_quota * 100:.0f}%); pass force=true to override"
-            ),
-            "quota_remaining_fraction": min_remaining,
-            "group": group_key,
-        }
+    group_key, min_remaining, quota_error = _check_consult_quota(status, selected_model, force)
+    if quota_error:
+        return quota_error
 
     workdir = str(Path(cwd).expanduser().resolve()) if cwd else os.getcwd()
     if not os.path.isdir(workdir):
@@ -672,36 +762,16 @@ def consult(
 
     seed = resolve_agent_seed(agent, agents_dir=agents_dir, plugin_dir=plugin_dir)
     final_prompt = build_consult_prompt(clean_prompt, seed, cwd=workdir, tier=effective_tier, resume=resume)
-
-    timeout = (
-        _env_int("AIDEVOPS_AGY_TIMEOUT", DEFAULT_TIMEOUT_SECONDS, 10, 600)
-        if timeout_seconds is None
-        else max(10, min(600, int(timeout_seconds)))
-    )
-    max_chars = (
-        _env_int("AIDEVOPS_AGY_MAX_OUTPUT_CHARS", DEFAULT_MAX_OUTPUT_CHARS, 500, 100_000)
-        if max_output_chars is None
-        else max(500, min(100_000, int(max_output_chars)))
-    )
-
-    argv = [
+    timeout, max_chars = _resolve_consult_limits(timeout_seconds, max_output_chars)
+    argv = _build_consult_argv(
         str(status["agy_bin"]),
-        "--mode",
-        "plan",
-        "--output-format",
-        "json",
-        "--print-timeout",
-        f"{timeout}s",
-    ]
-    if selected_model:
-        argv.extend(["--model", selected_model])
-    if effort:
-        argv.extend(["--effort", effort])
-    if seed["agy_agent"] and not resume:
-        argv.extend(["--agent", seed["agy_agent"]])
-    if resume:
-        argv.extend(["--resume", resume])
-    argv.append(f"--print={final_prompt}")
+        final_prompt=final_prompt,
+        timeout=timeout,
+        selected_model=selected_model,
+        effort=effort,
+        agy_agent=seed["agy_agent"],
+        resume=resume,
+    )
 
     try:
         proc = _run_agy(argv, cwd=workdir, timeout=timeout + 15)
@@ -712,23 +782,13 @@ def consult(
 
     parsed = _extract_json_object(proc.stdout)
     if proc.returncode != 0 or not parsed or parsed.get("status") != "SUCCESS":
-        err_text = (
-            (parsed or {}).get("error")
-            or (parsed or {}).get("response")
-            or proc.stderr
-            or proc.stdout
-            or f"agy exited {proc.returncode}"
+        return _format_consult_error(
+            proc,
+            parsed,
+            resolved_cache=resolved_cache,
+            selected_model=selected_model,
+            effective_tier=effective_tier,
         )
-        err_clean = ANSI_RE.sub("", str(err_text)).strip()[:600]
-        if any(token in err_clean.lower() for token in ("quota", "limit", "429", "auth", "login", "token")):
-            _invalidate_cache(resolved_cache)
-        return {
-            "ok": False,
-            "error": err_clean,
-            "exit_code": proc.returncode,
-            "model": selected_model,
-            "tier": effective_tier,
-        }
 
     conversation_id = str(parsed.get("conversation_id") or resume or "")
     transcript_path = _transcript_path_for(conversation_id, cli_data_dir=cli_data_dir)
