@@ -39,7 +39,8 @@ from pathlib import Path
 from typing import Iterator, Optional
 
 from extract_chunking import ChunkConfig, build_chunks
-from extract_errors import ErrorCollector, ErrorStatsCollector
+from extract_error_stats import ErrorStatsCollector
+from extract_errors import ErrorCollector
 from extract_git import GitCorrelationCollector
 from extract_instructions import (
     INSTRUCTION_REDACTION_PLACEHOLDER as INSTRUCTION_REDACTION_PLACEHOLDER,

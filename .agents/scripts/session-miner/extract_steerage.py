@@ -8,6 +8,7 @@ import re
 import sys
 from typing import Any, Optional
 
+from collector_base import Collector, run_collector
 from extract_shared import sanitize_path
 from harness_schema import (
     NormalizedMessage,
@@ -16,7 +17,6 @@ from harness_schema import (
     newer_than,
     session_in_scope,
 )
-from readers import as_session_stream
 
 # Re-exported for callers that fetch OpenCode text parts directly; the SQL lives
 # in the OpenCode reader, not in this harness-agnostic extractor.
@@ -192,20 +192,25 @@ def _build_steerage_record(
     }
 
 
-class SteerageCollector:
+class SteerageCollector(Collector):
     """Accumulates steerage signals over a stream of normalized sessions."""
 
     needs = ReadOptions(include_text=True, include_assistant_text=True)
+    label = "steerage signals"
 
-    def __init__(
-        self, limit: Optional[int] = None, repo_dir: Optional[str] = None,
-        since_ms: Optional[int] = None,
-    ) -> None:
-        self.limit = limit
-        self.repo_dir = repo_dir
-        self.since_ms = since_ms
-        self.records: list[dict] = []
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
         self._seen_texts: set[int] = set()
+
+    def _is_new_text(self, text: str) -> bool:
+        """Return True once for each distinct human-authored text (by 200-char prefix)."""
+        if is_automated_or_short(text):
+            return False
+        text_hash = hash(text[:200])
+        if text_hash in self._seen_texts:
+            return False
+        self._seen_texts.add(text_hash)
+        return True
 
     def feed(self, session: NormalizedSession) -> None:
         """Collect steerage records from one session's user messages."""
@@ -214,23 +219,11 @@ class SteerageCollector:
         for message in session.messages:
             if message.role != "user" or not newer_than(message.timestamp_ms, self.since_ms):
                 continue
-            for text in message.text_parts():
-                if is_automated_or_short(text):
-                    continue
-                text_hash = hash(text[:200])
-                if text_hash in self._seen_texts:
-                    continue
-                self._seen_texts.add(text_hash)
-                for window in extract_guidance_windows(text):
-                    self.records.append(_build_steerage_record(session, message, window, text))
-
-    def finish(self) -> list[dict]:
-        """Return records in time order, honouring the per-category limit."""
-        records = sorted(self.records, key=lambda record: record["timestamp"] or 0)
-        if self.limit:
-            records = records[: self.limit]
-        print(f"  Found {len(records)} steerage signals", file=sys.stderr)
-        return records
+            for text in filter(self._is_new_text, message.text_parts()):
+                self.records.extend(
+                    _build_steerage_record(session, message, window, text)
+                    for window in extract_guidance_windows(text)
+                )
 
 
 def extract_steerage(
@@ -239,7 +232,4 @@ def extract_steerage(
 ) -> list[dict]:
     """Extract user steerage signals from normalized sessions (or an OpenCode connection)."""
     print("Extracting user steerage signals...", file=sys.stderr)
-    collector = SteerageCollector(limit=limit, repo_dir=repo_dir, since_ms=since_ms)
-    for session in as_session_stream(source, repo_dir, since_ms, collector.needs):
-        collector.feed(session)
-    return collector.finish()
+    return run_collector(source, SteerageCollector(limit, repo_dir, since_ms), repo_dir, since_ms)

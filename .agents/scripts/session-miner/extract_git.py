@@ -13,9 +13,9 @@ import sys
 from datetime import datetime
 from typing import Any, Optional
 
+from collector_base import Collector, run_collector
 from extract_shared import sanitize_path
 from harness_schema import NormalizedSession, ReadOptions, newer_than, session_in_scope
-from readers import as_session_stream
 
 
 def _git_executable() -> str | None:
@@ -170,19 +170,10 @@ def _build_correlation_record(row: dict[str, Any], commits: list[dict]) -> dict:
     }
 
 
-class GitCorrelationCollector:
+class GitCorrelationCollector(Collector):
     """Collects session windows, then correlates them with git history on finish."""
 
     needs = ReadOptions(include_text=False, include_tools=False)
-
-    def __init__(
-        self, limit: Optional[int] = None, repo_dir: Optional[str] = None,
-        since_ms: Optional[int] = None,
-    ) -> None:
-        self.limit = limit
-        self.repo_dir = repo_dir
-        self.since_ms = since_ms
-        self._rows: list[dict[str, Any]] = []
 
     def feed(self, session: NormalizedSession) -> None:
         """Record one session's window, directory and message counts."""
@@ -190,7 +181,7 @@ class GitCorrelationCollector:
             return
         if not newer_than(session.time_updated_ms, self.since_ms):
             return
-        self._rows.append({
+        self.records.append({
             "session_id": session.session_id,
             "session_title": session.title,
             "session_dir": session.directory,
@@ -202,7 +193,7 @@ class GitCorrelationCollector:
 
     def finish(self) -> list[dict]:
         """Correlate the newest sessions (up to the limit) with git commits."""
-        rows = sorted(self._rows, key=lambda row: row["session_start"], reverse=True)
+        rows = sorted(self.records, key=lambda row: row["session_start"], reverse=True)
         if self.limit:
             rows = rows[: self.limit]
 
@@ -240,7 +231,4 @@ def extract_git_correlation(
 ) -> list[dict]:
     """Extract git-commit correlation data for sessions."""
     print("Extracting git correlation data...", file=sys.stderr)
-    collector = GitCorrelationCollector(limit=limit, repo_dir=repo_dir, since_ms=since_ms)
-    for session in as_session_stream(source, repo_dir, since_ms, collector.needs):
-        collector.feed(session)
-    return collector.finish()
+    return run_collector(source, GitCorrelationCollector(limit, repo_dir, since_ms), repo_dir, since_ms)

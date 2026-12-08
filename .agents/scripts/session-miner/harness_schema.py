@@ -215,6 +215,32 @@ def parse_timestamp_ms(value: Any, fallback_ms: int) -> int:
     return int(parsed.timestamp() * 1000)
 
 
+class EventClock:
+    """Assigns strictly increasing timestamps so same-millisecond events stay ordered."""
+
+    def __init__(self, fallback_ms: int) -> None:
+        self.fallback_ms = fallback_ms
+        self.first_ms: Optional[int] = None
+        self.last_ms = 0
+
+    def tick(self, raw_timestamp: Any) -> int:
+        """Return the event time for *raw_timestamp* (never earlier than the previous tick + 1)."""
+        stamp = max(parse_timestamp_ms(raw_timestamp, self.fallback_ms), self.last_ms + 1)
+        self.last_ms = stamp
+        self.first_ms = stamp if self.first_ms is None else min(self.first_ms, stamp)
+        return stamp
+
+    @property
+    def created_ms(self) -> int:
+        """Earliest event time (the fallback when no event was seen)."""
+        return self.fallback_ms if self.first_ms is None else self.first_ms
+
+    @property
+    def updated_ms(self) -> int:
+        """Latest event time (the fallback when no event was seen)."""
+        return self.last_ms or self.fallback_ms
+
+
 def directory_in_scope(directory: Optional[str], repo_dir: Optional[str]) -> bool:
     """Return True when *directory* is *repo_dir* or beneath it (or no scope set)."""
     if not repo_dir:

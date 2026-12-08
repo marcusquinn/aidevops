@@ -7,6 +7,7 @@ import re
 import sys
 from typing import Any, Mapping, Optional
 
+from collector_base import Collector, run_collector
 from extract_shared import sanitize_path as _sanitize_path
 from extract_steerage import (
     is_automated_or_short as _is_automated_or_short,
@@ -19,7 +20,6 @@ from harness_schema import (
     newer_than,
     session_in_scope,
 )
-from readers import as_session_stream
 
 
 # Design: high precision over recall. Better to miss a candidate than to flood
@@ -255,19 +255,14 @@ def _message_row(session: NormalizedSession, message: NormalizedMessage) -> dict
     }
 
 
-class InstructionCollector:
+class InstructionCollector(Collector):
     """Accumulates instruction candidates over a stream of normalized sessions."""
 
     needs = ReadOptions(include_text=True)
+    label = "instruction candidates"
 
-    def __init__(
-        self, limit: Optional[int] = None, repo_dir: Optional[str] = None,
-        since_ms: Optional[int] = None,
-    ) -> None:
-        self.limit = limit
-        self.repo_dir = repo_dir
-        self.since_ms = since_ms
-        self.candidates: list[dict] = []
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
         self._seen_texts: set[int] = set()
 
     def feed(self, session: NormalizedSession) -> None:
@@ -277,17 +272,9 @@ class InstructionCollector:
         for message in session.messages:
             if message.role != "user" or not newer_than(message.timestamp_ms, self.since_ms):
                 continue
-            self.candidates.extend(_extract_message_instruction_candidates(
+            self.records.extend(_extract_message_instruction_candidates(
                 _message_row(session, message), message.text_parts(), self._seen_texts,
             ))
-
-    def finish(self) -> list[dict]:
-        """Return candidates in time order, honouring the per-category limit."""
-        candidates = sorted(self.candidates, key=lambda record: record["timestamp"] or 0)
-        if self.limit:
-            candidates = candidates[: self.limit]
-        print(f"  Found {len(candidates)} instruction candidates", file=sys.stderr)
-        return candidates
 
 
 def extract_instruction_candidates(
@@ -309,7 +296,4 @@ def extract_instruction_candidates(
         session context, and category.
     """
     print("Extracting instruction candidates...", file=sys.stderr)
-    collector = InstructionCollector(limit=limit, repo_dir=repo_dir, since_ms=since_ms)
-    for session in as_session_stream(source, repo_dir, since_ms, collector.needs):
-        collector.feed(session)
-    return collector.finish()
+    return run_collector(source, InstructionCollector(limit, repo_dir, since_ms), repo_dir, since_ms)
