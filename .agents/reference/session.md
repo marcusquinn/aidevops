@@ -237,6 +237,22 @@ can follow them without knowing where the setting lives:
      - **Done when:** reply `2 done`; I verify with `gh secret list --repo <owner>/<repo>`
 ```
 
+- **Each ask stands alone.** Never refer to earlier turns or replies ("from
+  earlier", "above", "as before", "the commands I gave", "the two options") for
+  a command, value, option, path or URL; repeat it in full. A terminal-only
+  action puts the exact commands in a code block inside the ask, says what each
+  does, and states what "done" looks like:
+
+  ```markdown
+    1. **Remove the stale `<repo>-buzz` worktree?** (explicit)
+       - **Steps:** run in a terminal:
+         ```bash
+         git worktree unlock <worktree-path>   # allow removal
+         worktree-helper.sh remove <worktree-path>   # delete it
+         ```
+       - **Done when:** reply `1 done`; I verify with `git worktree list`
+  ```
+
 - **One action per step**, imperative, ≤15 words, in the order performed.
 - **Direct link first.** Start with the deepest URL that lands on the right
   page, taken from tool output, repo files, or provider docs read in this

@@ -184,6 +184,34 @@ def _has_what_next_ask(text: str) -> bool:
     return bool(values and values[-1]) and not NO_ASK_RE.match(values[-1])
 
 
+BACK_REF_RE = re.compile(
+    r"\bfrom earlier\b|\babove\b|\bpreviou(?:s|sly)\b|\bas before\b"
+    r"|\bI (?:gave|mentioned)\b|\bearlier (?:commands?|steps?|options?)\b",
+    re.IGNORECASE,
+)
+URL_RE = re.compile(r"https?://\S+")
+NEEDED_SECTION_RE = re.compile(
+    r"Needed from you:?[*_]*(.*?)(?=Left to capture|\*\*Close|\Z)", re.IGNORECASE | re.DOTALL
+)
+
+
+def _ask_back_reference(text: str) -> bool:
+    """Needed-from-you ask points back to earlier turns with no code or URL."""
+    matches = NEEDED_SECTION_RE.findall(text)
+    section = matches[-1] if matches else ""
+    if not section.strip() or NO_ASK_RE.match(section.strip().lstrip(":*_ ")):
+        return False
+    has_detail = "`" in section or URL_RE.search(section)
+    return bool(BACK_REF_RE.search(section)) and not has_detail
+
+
+BACK_REF_STEER = (
+    "Each What next ask must stand alone: restate the full command(s) in a code "
+    "block, what each does and what 'done' looks like, instead of pointing to "
+    "earlier turns (reference/session.md Human Action Steps)."
+)
+
+
 def _reports_blocker(text: str) -> bool:
     """True when the text reports a blocker, ignoring code and negations."""
     return bool(BLOCKER_RE.search(NEGATED_BLOCKER_RE.sub(" ", _without_code(text))))
@@ -213,6 +241,8 @@ def _stop_reason(state: dict, final_text: str, cwd: str, session_id: str):
     filing = capture and capture.filing_block(final_text, _state_file(session_id))
     if filing:
         return filing
+    if _ask_back_reference(final_text):
+        return BACK_REF_STEER
     if _hands_back_to_user(final_text, len(open_todos)):
         # GH#41122: steer the first open-todo ask once (session_capture_check).
         return capture and capture.ask_block(
