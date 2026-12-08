@@ -23,6 +23,7 @@ Plugin path: `~/.gemini/config/plugins/aidevops/` (override with `ANTIGRAVITY_CO
 | Main & subagents | `agents/aidevops-*.md` | `aidevops-build-plus` plus domain main/subagents (`3d-modelling`, `seo`, `video`, `audio`, `content`, `legal`, `vault`, etc.) mapped to Antigravity native tools |
 | Workflow skills | `skills/aidevops-*/SKILL.md` | Workflow pointer skills generated from shared `aidevops` command definitions |
 | Safety & lifecycle hooks | `hooks.json` -> `~/.aidevops/agents/hooks/antigravity_lifecycle.py` | `SessionStart`, `PreInvocation`, `PreToolUse`, and `Stop` enforcement via shared safety guards plus cross-session `aidevops sessions` presence and inbox delivery |
+| Wake relay sidecar | `sidecars/session-bus-relay/sidecar.json` -> `~/.aidevops/agents/hooks/antigravity_session_bus_relay.py` | Optional Antigravity App sidecar (user-enabled) that wakes idle App tabs via `agentapi send-message` when peer asks or replies arrive |
 | Optional MCP defaults | `mcp_config.json` | Standard aidevops MCP entries shipped `disabled: true` so users enable only what they need |
 
 ## Tool mapping & safety
@@ -37,7 +38,8 @@ Antigravity sessions share the local `aidevops sessions` bus with both other Ant
 
 - `SessionStart` and `PreInvocation` register presence as `agy_<conversationId>` (`[antigravity]`) and automatically inject pending peer messages as `[aidevops session-bus]` system messages before model turns.
 - `Stop` continues once if an unread peer `ask`/`reply` arrived mid-turn (guarded by `continuationActive`), then marks the session `idle` and notifies `notify-when-idle` subscribers.
-- Inside `run_command`, `ANTIGRAVITY_CONVERSATION_ID` is resolved automatically, so `aidevops sessions list|who|send|ask|reply|inbox` work with no extra flags. Idle Antigravity tabs cannot be externally woken; queued messages deliver on their next turn.
+- Inside `run_command`, `ANTIGRAVITY_CONVERSATION_ID` is resolved automatically, so `aidevops sessions list|who|send|ask|reply|inbox|watch-inbox` work with no extra flags.
+- **Idle wakeups:** In Antigravity App, enable the `AI DevOps Session Bus Relay` sidecar (`aidevops/session-bus-relay`) once in Sidecars/Automations or `~/.gemini/config/config.json` to wake idle tabs automatically via `agentapi send-message`. In interactive `agy` CLI sessions, run `aidevops sessions watch-inbox --once` as a background task to wake on incoming peer asks/replies. Without either active, queued messages deliver on the tab's next turn.
 
 ## Feature flags & manual reconciliation
 

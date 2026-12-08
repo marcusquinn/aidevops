@@ -411,17 +411,21 @@ Root: `~/.aidevops/.agent-workspace/state/session-bus/` (override `AIDEVOPS_SESS
 | `release-watch/<owner@repo>/<session>.json` | Release-lane watch per root session, keyed by repo (unlike `subs/`); removed on expiry (7 days) or when presence is gone. `notices/` holds sent-once markers, pruned after 7 days. |
 | `issue-watch/<session>/<owner@repo@n>.json` | Issue/PR watch (t19157) per root session; removed on expiry (7 days), `--off`, or when presence is gone. |
 | `bindings/<app>/<channel>.json` | Chat channel → session binding (t18892). Pruned when the session has had no presence, no pending message and no delivered message for the retention period; a rebind that races the prune is kept. |
+| `relays/antigravity-app.json`, `relays/watcher-<session>.json` | Live 0600 heartbeats written by the Antigravity App wake relay sidecar and `watch-inbox` CLI watchers (t19635). |
 
 Liveness is checked by pid plus process start time, so a reused pid does not keep a dead session listed. If `ps` cannot read the start time, a record with a live pid is kept rather than deleted.
 
-## Antigravity sessions (t19630)
+## Antigravity sessions (t19630, t19635)
 
 Antigravity (`agy` App and CLI) sessions join the same local store through the plugin's lifecycle hooks (`hooks.json` → `.agents/hooks/antigravity_lifecycle.py`):
 
-- **Identity & presence:** `SessionStart` and `PreInvocation` write `presence/agy_<conversationId>.json` (`kind: "antigravity"`, `messageable: true`, PID bound via `exec python3`), shown with `[antigravity]` in `list` and `who`.
-- **Sending & replying from Antigravity:** Shells inherit `ANTIGRAVITY_CONVERSATION_ID`, so `aidevops sessions send`, `ask`, `reply`, `inbox`, and `who` automatically attribute the Antigravity session (`origin: "antigravity"`) and route replies back to its inbox. `ask --wait` remains sessionless and polls `outbox/cli/`.
+- **Identity & presence:** `SessionStart` and `PreInvocation` write `presence/agy_<conversationId>.json` (`kind: "antigravity"`, `runtime: "antigravity-app"|"antigravity-cli"|"antigravity-ide"`, `messageable: true`, PID bound via `exec python3`), shown with `[antigravity]` in `list` and `who`.
+- **Sending & replying from Antigravity:** Shells inherit `ANTIGRAVITY_CONVERSATION_ID`, so `aidevops sessions send`, `ask`, `reply`, `inbox`, `watch-inbox`, and `who` automatically attribute the Antigravity session (`origin: "antigravity"`) and route replies back to its inbox. `ask --wait` remains sessionless and polls `outbox/cli/`.
 - **Delivery:** `PreInvocation` atomically claims up to 5 pending messages and injects them as a `[aidevops session-bus]` `systemMessage` before the model runs. `Stop` performs at most one continuation turn (`decision: "continue"`, guarded by `continuationActive` and `hops < 3`, never for `chat:*` origins) if an unread `ask`/`reply` arrived before turn end; otherwise it marks `status: "idle"` and fires `notify-when-idle` subscribers.
-- **Non-wakeable when idle:** Idle Antigravity tabs cannot be externally woken; messages wait in `inbox/agy_<id>/` for up to 7 days and deliver on the tab's next turn. Ephemeral read-only `agy_consultant` subprocesses set `AIDEVOPS_SESSION_BUS_DISABLE=1` so they do not publish presence.
+- **Waking idle Antigravity sessions (t19635):**
+  - **Antigravity App:** Enable the plugin's `AI DevOps Session Bus Relay` sidecar (`sidecars/session-bus-relay/sidecar.json` → `.agents/hooks/antigravity_session_bus_relay.py`) in Antigravity's Sidecars UI or `~/.gemini/config/config.json`. It publishes `relays/antigravity-app.json` and invokes `agentapi send-message <conversation_id> ...` for idle App tabs when a wake-eligible `ask`, `reply`, or `idle-notice` arrives (`hops < 3`, max 6 wakes/hour, never `info`, external `chat:*` requires `chat-wake` opt-in + verified owner).
+  - **Interactive `agy` CLI:** Run `aidevops sessions watch-inbox --once` as a background task; it publishes `relays/watcher-<session>.json`, blocks until a wake-eligible message arrives, and exits `0` without claiming it so Antigravity's native background-task wakeup triggers `PreInvocation`.
+  - Without an active relay or watcher, idle Antigravity tabs queue messages in `inbox/agy_<id>/` for up to 7 days and deliver them on the tab's next turn. Ephemeral read-only `agy_consultant` subprocesses set `AIDEVOPS_SESSION_BUS_DISABLE=1` so they do not publish presence.
 
 ## Troubleshooting
 

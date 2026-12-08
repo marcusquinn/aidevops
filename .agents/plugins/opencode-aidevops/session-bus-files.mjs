@@ -104,6 +104,7 @@ export const releaseNoticeDir = (root, repoKey) => join(releaseWatchDir(root, re
 // t19157: issue watches are keyed by the watching session (one file per watched item).
 export const issueWatchDir = (root, sessionID) => join(root, "issue-watch", sessionID);
 export const bindingsDir = (root) => join(root, "bindings");
+export const relaysDir = (root) => join(root, "relays");
 
 // ---------------------------------------------------------------------------
 // Retention
