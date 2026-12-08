@@ -1268,3 +1268,21 @@ test("Antigravity relay sidecar heartbeat and watch-inbox enable idle waits and 
   assert.equal(store.pendingMessages(root, "agy_cliIdle1").some((entry) => entry.message.id === askMsg.id), true);
   assert.equal(store.isInboxWatcherLive(root, "agy_cliIdle1"), false, "watcher heartbeat cleaned up on exit");
 });
+
+test("agy-serve sessions register as wakeable peers with [agy-serve] badge (t19636)", async () => {
+  livePresence("agy_srv_abc123", {
+    handle: "repo-abc123",
+    kind: "agy-serve",
+    runtime: "agy-serve",
+    messageable: true,
+    status: "idle",
+    server_url: "http://127.0.0.1:43210",
+  });
+  const output = [];
+  const out = { write: (text) => output.push(text) };
+  cliMain(["list"], { env: {}, out, root });
+  assert.match(output.join(""), /repo-abc123 \[agy-serve\]/);
+  const rec = store.readPresence(root).find((item) => item.session_id === "agy_srv_abc123");
+  assert.equal(store.isAgyServe(rec), true);
+  assert.equal(store.WAKEABLE_KINDS.includes("agy-serve"), true);
+});
