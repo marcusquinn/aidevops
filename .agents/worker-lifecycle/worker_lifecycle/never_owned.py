@@ -236,6 +236,61 @@ _ADOPTION_COUNTER: dict[str, Literal["retired", "failed", "held"]] = {
 _DEFAULT_ADOPTION_LIMITS = AdoptionLimits()
 
 
+def _failed_entry(path: Path, error: Exception) -> dict[str, object]:
+    """Report one failed entry with its cause instead of a bare failure."""
+    failed = failure_result("", failure_details(error))
+    failed.pop("_counter", None)
+    failed["path"] = str(path)
+    return failed
+
+
+def _read_position(position: Path) -> str:
+    try:
+        return position.read_text().strip()
+    except OSError:
+        return ""
+
+
+def _save_position(position: Path, last: str, exhausted: bool) -> None:
+    """Resume after the last entry handled; a full traversal restarts."""
+    try:
+        if exhausted:
+            position.unlink(missing_ok=True)
+        else:
+            position.write_text(last + "\n")
+    except OSError:
+        pass
+
+
+def _adopt_entry(
+    store: LifecycleRegistry, scope: CleanupScope, path: Path,
+    lookups: tuple[dict, OpenPullRequestCache], report: AdoptionReport,
+) -> None:
+    """Examine one base-directory entry and record the outcome in ``report``."""
+    try:
+        skipped = _adoptable(store, path)
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        # An unreadable entry (for example a non-UTF-8 `.git` file) is
+        # reported and skipped so the continuation position still advances.
+        report["examined"] += 1
+        report["failed"] += 1
+        report["results"].append(_failed_entry(path, error))
+        return
+    if skipped is not None:
+        report["skipped"] += 1
+        return
+    report["examined"] += 1
+    try:
+        result = _adopt_one(store, scope, path, *lookups)
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        result = _failed_entry(path, error)
+    # Any status other than a retirement or an error keeps the tree: held.
+    report["adopted"] += bool(result.get("adopted"))
+    report[_ADOPTION_COUNTER.get(str(result.get("status")), "held")] += 1
+    result["path"] = str(path)
+    report["results"].append(result)
+
+
 def adopt_backlog(
     store: LifecycleRegistry, config: Path, root: Path, base_dir: Path,
     limits: AdoptionLimits = _DEFAULT_ADOPTION_LIMITS,
@@ -258,18 +313,14 @@ def adopt_backlog(
     create_archive_root(root)
     validate_archive_path(root)
     deadline = time.monotonic() + limits.budget_seconds
-    cache: dict = {}
-    open_prs = OpenPullRequestCache()
+    lookups: tuple[dict, OpenPullRequestCache] = ({}, OpenPullRequestCache())
     report: AdoptionReport = {
         "status": "adopt-backlog", "examined": 0, "adopted": 0, "retired": 0,
         "held": 0, "failed": 0, "skipped": 0, "results": [],
         "cleanup_authorized": False,
     }
     position = store.directory / "adopt-position"
-    try:
-        after = position.read_text().strip()
-    except OSError:
-        after = ""
+    after = _read_position(position)
     last = after
     exhausted = True
     for path in (entry for entry in sorted(base_dir.iterdir()) if entry.name > after):
@@ -277,40 +328,7 @@ def adopt_backlog(
             exhausted = False
             break
         last = path.name
-        try:
-            skipped = _adoptable(store, path)
-        except (ValueError, OSError, subprocess.SubprocessError) as error:
-            # An unreadable entry (for example a non-UTF-8 `.git` file) is
-            # reported and skipped so the continuation position still advances.
-            report["examined"] += 1
-            report["failed"] += 1
-            failed = failure_result("", failure_details(error))
-            failed.pop("_counter", None)
-            failed["path"] = str(path)
-            report["results"].append(failed)
-            continue
-        if skipped is not None:
-            report["skipped"] += 1
-            continue
-        report["examined"] += 1
-        try:
-            result = _adopt_one(store, scope, path, cache, open_prs)
-        except (ValueError, OSError, subprocess.SubprocessError) as error:
-            result = failure_result("", failure_details(error))
-            result.pop("_counter", None)
-        # Any status other than a retirement or an error keeps the tree: held.
-        key = _ADOPTION_COUNTER.get(str(result.get("status")), "held")
-        report["adopted"] += bool(result.get("adopted"))
-        report[key] += 1
-        result["path"] = str(path)
-        report["results"].append(result)
-    # Resume after the last entry handled so held trees cannot starve later
-    # ones; a full traversal restarts from the beginning.
-    try:
-        if exhausted:
-            position.unlink(missing_ok=True)
-        else:
-            position.write_text(last + "\n")
-    except OSError:
-        pass
+        _adopt_entry(store, scope, path, lookups, report)
+    # Resume after the last entry handled so held trees cannot starve later ones.
+    _save_position(position, last, exhausted)
     return report
