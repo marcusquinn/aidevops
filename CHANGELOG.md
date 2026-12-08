@@ -10,6 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.363] - 2026-12-08
+
+### Fixed
+
+- converge interrupted retirement containers (t19623) (#42067)
+- prevent automated PTY sudo hang in tool-version-check, fix worktrunk core formula, and speed up no-op updates (#42066)
+- enforce REST-core worker reserve on stats-health-dashboard and stats-quality-sweep (#42064) (#42065)
+- accept protected-main descendant bundle in adopt-published (GH#42061) (#42062)
+
 ## [3.39.362] - 2026-12-07
 
 ### Fixed
