@@ -10,6 +10,15 @@ _sq_log() {
 	return 0
 }
 
+_sq_worker_reserve_allows() {
+	[[ "${AIDEVOPS_IGNORE_WORKER_RESERVE:-0}" == "1" ]] && return 0
+	if declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1 && ! gh_budget_worker_reserve_allows; then
+		SQ_DENIED=1
+		return 1
+	fi
+	return 0
+}
+
 _sq_api() {
 	local method="$1"
 	local endpoint="$2"
@@ -22,6 +31,7 @@ _sq_api() {
 	if [[ -f "${STOP_FLAG:-${HOME}/.aidevops/logs/pulse.stop}" ]] ||
 		[[ -f "${PULSE_RATE_LIMIT_FLAG:-${HOME}/.aidevops/logs/pulse-graphql-rate-limited.flag}" ]] ||
 		[[ -f "${_CIRCUIT_BREAKER_STATE_FILE:-${HOME}/.aidevops/logs/pulse-graphql-circuit-breaker.state}" ]] ||
+		! _sq_worker_reserve_allows ||
 		! pulse_rest_core_priority_allows_next deferrable stale-queued-runs; then
 		SQ_DENIED=1
 		return 1
@@ -197,8 +207,14 @@ _sq_scan_repo() {
 	# Admitted failures still consume cadence to avoid hammering a failing repo.
 	printf '%s\n' "$SQ_NOW" >"${state}/last-scan" || return 1
 	jq -e '.permissions | (.admin == true or .maintain == true or .push == true)' "${SQ_WORK}/repo.json" >/dev/null 2>&1 || return 0
-	_sq_scan_queued "$repo" "$state" || return 1
-	_sq_scan_orphans "$repo" "$state" || return 1
+	local sub_rc=0
+	_sq_scan_queued "$repo" "$state" || sub_rc=$?
+	[[ "$sub_rc" -eq 2 || "$SQ_DENIED" -eq 1 ]] && return 2
+	[[ "$sub_rc" -eq 0 ]] || return 1
+	sub_rc=0
+	_sq_scan_orphans "$repo" "$state" || sub_rc=$?
+	[[ "$sub_rc" -eq 2 || "$SQ_DENIED" -eq 1 ]] && return 2
+	[[ "$sub_rc" -eq 0 ]] || return 1
 	return 0
 }
 
@@ -252,15 +268,23 @@ _sq_scan_orphans() {
 	local state="$2"
 	local pr sha job_id reruns=0
 	[[ "$SQ_ORPHAN_MAX_AGE" -ne 0 ]] || return 0
-	_sq_api GET "repos/${repo}/pulls?state=open&per_page=30" "${SQ_WORK}/pulls.json" || return 0
+	if ! _sq_api GET "repos/${repo}/pulls?state=open&per_page=30" "${SQ_WORK}/pulls.json"; then
+		[[ "$SQ_DENIED" -eq 1 ]] && return 2
+		return 0
+	fi
 	while IFS=$'\t' read -r pr sha; do
 		[[ "$pr" =~ ^[1-9][0-9]*$ && "$sha" =~ ^[0-9a-f]{40}$ ]] || continue
 		((reruns < 5)) || break
-		_sq_api GET "repos/${repo}/commits/${sha}/check-runs?per_page=100" "${SQ_WORK}/checks.json" || continue
+		if ! _sq_api GET "repos/${repo}/commits/${sha}/check-runs?per_page=100" "${SQ_WORK}/checks.json"; then
+			[[ "$SQ_DENIED" -eq 1 ]] && return 2
+			continue
+		fi
 		while IFS= read -r job_id; do
 			((reruns < 5)) || break
 			if _sq_orphan_job_run "$repo" "$state" "$pr" "$job_id"; then
 				reruns=$((reruns + 1))
+			elif [[ "$SQ_DENIED" -eq 1 ]]; then
+				return 2
 			fi
 		done < <(jq -r --argjson cutoff "$SQ_ORPHAN_CUTOFF" '
 			.check_runs[]? | select(.conclusion == null and .app.slug == "github-actions") |
@@ -273,14 +297,17 @@ _sq_scan_orphans() {
 _sq_scan_queued() {
 	local repo="$1"
 	local state="$2"
-	local page=1 count run
+	local page=1 count run handle_rc=0
 	SQ_GHOST_REPROBES=0
 	# One page per repo is intentional: bound both response size and write fanout.
 	if [[ -f "${state}/next-page" ]]; then
 		read -r page <"${state}/next-page" || page=1
 	fi
 	[[ "$page" =~ ^([1-9]|10)$ ]] || page=1
-	_sq_api GET "repos/${repo}/actions/runs?status=queued&created=%3C${SQ_CUTOFF_ISO}&per_page=100&page=${page}" "${SQ_WORK}/runs.json" || return 0
+	if ! _sq_api GET "repos/${repo}/actions/runs?status=queued&created=%3C${SQ_CUTOFF_ISO}&per_page=100&page=${page}" "${SQ_WORK}/runs.json"; then
+		[[ "$SQ_DENIED" -eq 1 ]] && return 2
+		return 0
+	fi
 	count=$(jq '.workflow_runs | length' "${SQ_WORK}/runs.json") || return 1
 	# Rotate before writes so a timeout or a page full of ghosts cannot starve
 	# later candidates. GitHub caps filtered searches at 1,000 results.
@@ -290,7 +317,10 @@ _sq_scan_queued() {
 		printf '1\n' >"${state}/next-page"
 	fi
 	while IFS= read -r run; do
-		_sq_handle_run "$repo" "$run" "$state" || return 1
+		handle_rc=0
+		_sq_handle_run "$repo" "$run" "$state" || handle_rc=$?
+		[[ "$SQ_DENIED" -eq 1 ]] && return 2
+		[[ "$handle_rc" -eq 0 ]] || return 1
 	done < <(jq -c --arg repo "$repo" --argjson now "$SQ_NOW" --argjson cutoff "$SQ_CUTOFF" '
 		.workflow_runs[]? | select(.status == "queued" and (.run_attempt // 1) == 1) |
 		(.created_at | fromdateiso8601?) as $created | select($created < $cutoff) |
@@ -324,7 +354,15 @@ pulse_stale_queued_runs_scan() (
 		# shellcheck source=./pulse-rate-limit-circuit-breaker.sh
 		source "${helper_dir}/pulse-rate-limit-circuit-breaker.sh"
 	fi
+	if ! declare -F gh_budget_worker_reserve_allows >/dev/null && [[ -f "${helper_dir}/shared-gh-budget-policy.sh" ]]; then
+		# shellcheck source=./shared-gh-budget-policy.sh
+		source "${helper_dir}/shared-gh-budget-policy.sh"
+	fi
 	local SQ_NOW SQ_CUTOFF SQ_CUTOFF_ISO SQ_STATE SQ_WORK SQ_HTTP="" SQ_DENIED=0 SQ_ORPHAN_MAX_AGE SQ_ORPHAN_CUTOFF SQ_GHOST_REPROBES=0
+	if ! _sq_worker_reserve_allows; then
+		printf '[pulse-stale-queued-runs] deferred: REST-core worker reserve active\n'
+		return 0
+	fi
 	SQ_ORPHAN_MAX_AGE="${AIDEVOPS_ORPHAN_JOB_MAX_AGE_HOURS:-2}"
 	[[ "$SQ_ORPHAN_MAX_AGE" =~ ^[0-9]{1,5}$ ]] || SQ_ORPHAN_MAX_AGE=2
 	SQ_ORPHAN_MAX_AGE=$((10#$SQ_ORPHAN_MAX_AGE))

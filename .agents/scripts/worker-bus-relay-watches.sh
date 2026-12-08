@@ -305,15 +305,19 @@ _relay_watch_one() {
 	local entry="$1"
 	local work="$2"
 	local now="$3"
-	local subscriber key repo issue_number created issue_file
+	local subscriber key repo issue_number created issue_file cache_file
+	RELAY_FAILURE=""
 	subscriber=$(jq -r '.state.subscriber' <<<"$entry")
 	key=$(jq -r '.state.key' <<<"$entry")
 	repo=$(jq -r '.state.repo' <<<"$entry")
 	issue_number=$(jq -r '.state.number' <<<"$entry")
 	created=$(jq -r '.state.created' <<<"$entry")
 	issue_file="${work}/watch-issue-${subscriber}-${key}.json"
+	cache_file="${work}/watch-issue-cache-${repo//\//@}@${issue_number}.json"
 
-	if ! _relay_get "repos/${repo}/issues/${issue_number}" "$issue_file" "watch-issue"; then
+	if [[ -s "$cache_file" ]]; then
+		cp "$cache_file" "$issue_file" 2>/dev/null || return 0
+	elif ! _relay_get "repos/${repo}/issues/${issue_number}" "$issue_file" "watch-issue"; then
 		# A missing item (typo, deleted, or no access) is told once and not read again.
 		# "gh: Not Found (HTTP 404)" survives the excerpt as "not found"; transport
 		# and deferral failures never match it.
@@ -331,6 +335,8 @@ _relay_watch_one() {
 		fi
 		_relay_log "watch ${repo}#${issue_number} deferred or failed (${RELAY_FAILURE:-read}); watch keeps its state"
 		return 0
+	else
+		cp "$issue_file" "$cache_file" 2>/dev/null || true
 	fi
 
 	local count seen last_id updated comments='[]' retry_comments=0
@@ -412,6 +418,13 @@ _relay_watch_send() {
 	return 0
 }
 
+_relay_watch_gate_blocked() {
+	case "${RELAY_FAILURE:-}" in
+	stop-flag | rate-limit-flag | breaker | rest-gate) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
 # The issue-watch pass; called by cmd_relay under the single-runner lock.
 _relay_watches() {
 	local work="$1"
@@ -422,12 +435,16 @@ _relay_watches() {
 	_relay_watch_prune_state "$watches_file"
 	_relay_watch_due "$watches_file" "$now" "$due_file"
 	[[ -s "$due_file" ]] || return 0
+	if declare -F _relay_watch_worker_reserve_allows >/dev/null 2>&1 && ! _relay_watch_worker_reserve_allows; then
+		_relay_log "watch pass deferred: REST-core worker reserve active"
+		return 0
+	fi
 	# Stop reading before the relay watchdog so completed batches are still sent;
 	# unreached watches keep their state and stay due for the next run.
-	local budget="${RELAY_WATCH_PASS_BUDGET:-60}" started=$SECONDS out_of_time=0
+	local budget="${RELAY_WATCH_PASS_BUDGET:-60}" started=$SECONDS out_of_time=0 gate_blocked=0
 	[[ "$budget" =~ ^[0-9]+$ ]] || budget=60
 	while IFS= read -r repo; do
-		[[ "$out_of_time" -eq 0 ]] || break
+		[[ "$out_of_time" -eq 0 && "$gate_blocked" -eq 0 ]] || break
 		[[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || continue
 		local entry
 		while IFS= read -r entry; do
@@ -437,7 +454,17 @@ _relay_watches() {
 				_relay_log "watch pass reached its ${budget}s budget; remaining watches stay due"
 				break
 			fi
+			if declare -F _relay_watch_worker_reserve_allows >/dev/null 2>&1 && ! _relay_watch_worker_reserve_allows; then
+				gate_blocked=1
+				_relay_log "watch pass paused mid-run: REST-core worker reserve active; remaining watches stay due"
+				break
+			fi
 			_relay_watch_one "$entry" "$work" "$now" || true
+			if _relay_watch_gate_blocked; then
+				gate_blocked=1
+				_relay_log "watch pass stopped on global gate (${RELAY_FAILURE}); remaining watches stay due"
+				break
+			fi
 		done < <(jq -c --arg repo "$repo" 'select(.state.repo == $repo)' "$due_file")
 	done < <(jq -rs '[.[].state.repo] | unique | .[]' "$due_file" 2>/dev/null)
 	local batch

@@ -202,16 +202,13 @@ _compute_body_age() {
 
 # Returns 0 if scan should run, 1 if throttled. Always updates the timestamp
 # on success so concurrent pulse cycles don't each spend an API call.
-_cadence_gate_ok() {
+_cadence_gate_due() {
 	local force="${1:-0}"
 	local now last_epoch delta
-	now=$(date -u +%s)
-
 	if [[ "$force" == "1" ]]; then
-		printf '%d' "$now" >"$LAST_RUN_FILE"
 		return 0
 	fi
-
+	now=$(date -u +%s)
 	if [[ -f "$LAST_RUN_FILE" ]]; then
 		last_epoch="$(cat "$LAST_RUN_FILE" 2>/dev/null || echo 0)"
 		[[ "$last_epoch" =~ ^[0-9]+$ ]] || last_epoch=0
@@ -221,8 +218,20 @@ _cadence_gate_ok() {
 			return 1
 		fi
 	fi
+	return 0
+}
 
+_cadence_gate_record() {
+	local now
+	now=$(date -u +%s)
 	printf '%d' "$now" >"$LAST_RUN_FILE"
+	return 0
+}
+
+_cadence_gate_ok() {
+	local force="${1:-0}"
+	_cadence_gate_due "$force" || return 1
+	_cadence_gate_record
 	return 0
 }
 
@@ -1031,6 +1040,30 @@ scan_one_dashboard() {
 	return 0
 }
 
+_dashboard_freshness_worker_reserve_allows() {
+	[[ "${AIDEVOPS_IGNORE_WORKER_RESERVE:-0}" == "1" ]] && return 0
+	(
+		if ! declare -F pulse_rest_core_priority_snapshot >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/pulse-rate-limit-circuit-breaker.sh" ]]; then
+			# shellcheck source=./pulse-rate-limit-circuit-breaker.sh
+			# shellcheck disable=SC1091  # sibling helper resolved at runtime
+			source "${SCRIPT_DIR}/pulse-rate-limit-circuit-breaker.sh" || true
+		fi
+		if ! declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/shared-gh-budget-policy.sh" ]]; then
+			# shellcheck source=./shared-gh-budget-policy.sh
+			# shellcheck disable=SC1091  # sibling helper resolved at runtime
+			source "${SCRIPT_DIR}/shared-gh-budget-policy.sh" || true
+		fi
+		if declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1; then
+			gh_budget_worker_reserve_allows || exit 1
+		fi
+		exit 0
+	) || {
+		_log_info "dashboard-freshness scan deferred: REST-core worker reserve active"
+		return 1
+	}
+	return 0
+}
+
 cmd_scan() {
 	local force=0
 	local arg
@@ -1042,9 +1075,15 @@ cmd_scan() {
 		esac
 	done
 
-	if ! _cadence_gate_ok "$force"; then
+	if ! _cadence_gate_due "$force"; then
 		return 0
 	fi
+
+	if ! _dashboard_freshness_worker_reserve_allows; then
+		return 0
+	fi
+
+	_cadence_gate_record
 
 	_log_info "dashboard-freshness scan: threshold=${DASHBOARD_FRESHNESS_THRESHOLD_SECONDS}s"
 
@@ -1063,6 +1102,9 @@ cmd_scan() {
 
 	while IFS=' ' read -r slug dash_issue; do
 		[[ -z "$slug" || -z "$dash_issue" ]] && continue
+		if ! _dashboard_freshness_worker_reserve_allows; then
+			break
+		fi
 		scan_one_dashboard "$slug" "$dash_issue" "$current_user" || true
 		checked=$(( checked + 1 ))
 	done <<<"$dashes"

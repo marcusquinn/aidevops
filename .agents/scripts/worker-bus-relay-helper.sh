@@ -162,21 +162,40 @@ _relay_stderr_excerpt() {
 	return 0
 }
 
+_relay_failure_is_global_gate() {
+	case "${RELAY_FAILURE:-}" in
+	stop-flag | rate-limit-flag | breaker | rest-gate) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
+_relay_watch_worker_reserve_allows() {
+	[[ "${AIDEVOPS_IGNORE_WORKER_RESERVE:-0}" == "1" ]] && return 0
+	if declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1 && ! gh_budget_worker_reserve_allows; then
+		return 1
+	fi
+	return 0
+}
+
 _relay_get() {
 	local endpoint="$1"
 	local output="$2"
 	local context="$3"
-	local error_file="${output}.stderr" rc excerpt
+	local error_file="${output}.stderr" rc=0 excerpt
 	RELAY_FAILURE=""
 	: >"$output"
 	_relay_api_allowed "$context" || return 1
-	# GH#37570: a few reads per cycle that deliver human feedback to live
-	# workers; the governor exempts them from even-spacing pacing while quota
-	# is healthy (secondary ceilings, cooldowns and exhaustion still apply).
-	if AIDEVOPS_GH_ADMISSION_CLASS=delivery timeout_sec "$RELAY_CALL_TIMEOUT" gh api "$endpoint" >"$output" 2>"$error_file"; then
+	# GH#37570: keep delivery admission bypass scoped to live-worker steering
+	# reads; interactive issue watches use normal pacing so large watch sets
+	# do not bypass the governor when quota tightens.
+	if [[ "$context" == watch-* ]]; then
+		timeout_sec "$RELAY_CALL_TIMEOUT" gh api "$endpoint" >"$output" 2>"$error_file" || rc=$?
+	else
+		AIDEVOPS_GH_ADMISSION_CLASS=delivery timeout_sec "$RELAY_CALL_TIMEOUT" gh api "$endpoint" >"$output" 2>"$error_file" || rc=$?
+	fi
+	if [[ "$rc" -eq 0 ]]; then
 		rm -f "$error_file"
 	else
-		rc=$?
 		excerpt=$(_relay_stderr_excerpt "$error_file")
 		rm -f "$error_file"
 		RELAY_FAILURE="gh-rc=${rc}${excerpt:+: ${excerpt}}"
@@ -408,17 +427,26 @@ _relay_repo() {
 	local entry
 	while IFS= read -r entry; do
 		[[ -n "$entry" ]] || continue
+		RELAY_FAILURE=""
 		_relay_worker "$entry" "$work" "$now" || true
+		if _relay_failure_is_global_gate; then
+			_relay_log "worker pass stopped on global gate (${RELAY_FAILURE}); remaining workers stay due"
+			return 2
+		fi
 	done < <(jq -c --arg repo "$repo" 'select(.state.repo == $repo)' "$due_file")
 	return 0
 }
 
 _relay_load_budget_gate() {
-	declare -F pulse_rest_core_priority_allows_next >/dev/null 2>&1 && return 0
-	if [[ -f "${SCRIPT_DIR}/pulse-rate-limit-circuit-breaker.sh" ]]; then
+	if ! declare -F pulse_rest_core_priority_allows_next >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/pulse-rate-limit-circuit-breaker.sh" ]]; then
 		# shellcheck source=./pulse-rate-limit-circuit-breaker.sh
 		source "${SCRIPT_DIR}/pulse-rate-limit-circuit-breaker.sh"
 		# The library enables errexit; this helper handles failures itself.
+		set +e
+	fi
+	if ! declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/shared-gh-budget-policy.sh" ]]; then
+		# shellcheck source=./shared-gh-budget-policy.sh
+		source "${SCRIPT_DIR}/shared-gh-budget-policy.sh"
 		set +e
 	fi
 	return 0
@@ -451,7 +479,7 @@ cmd_relay() {
 	_lock_acquire || return 0
 	_relay_load_budget_gate
 
-	local work now repo
+	local work now repo repo_rc=0 worker_gate_blocked=0
 	work=$(mktemp -d) || return 0
 	now=$(date +%s)
 	_relay_keepalive "${work}/keepalive.txt" || true
@@ -460,10 +488,17 @@ cmd_relay() {
 		_relay_due_workers "${work}/workers.json" "$now" "${work}/due.jsonl"
 		while IFS= read -r repo; do
 			[[ -n "$repo" ]] || continue
-			_relay_repo "$repo" "${work}/due.jsonl" "$work" "$now" || true
+			repo_rc=0
+			_relay_repo "$repo" "${work}/due.jsonl" "$work" "$now" || repo_rc=$?
+			if [[ "$repo_rc" -eq 2 ]]; then
+				worker_gate_blocked=1
+				break
+			fi
 		done < <(jq -rs '[.[].state.repo] | unique | .[]' "${work}/due.jsonl" 2>/dev/null)
 	fi
-	_relay_watches "$work" "$now" || true
+	if [[ "$worker_gate_blocked" -eq 0 ]]; then
+		_relay_watches "$work" "$now" || true
+	fi
 	rm -rf "$work"
 	return 0
 }
