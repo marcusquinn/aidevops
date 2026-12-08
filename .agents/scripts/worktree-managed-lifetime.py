@@ -13,6 +13,8 @@ the generation and is never reopened. Sequential resume reserves another
 attempt only from running after the previous invocation drained. Provenance is
 launcher classification, not actor identity, and never deletion authority.
 Same-UID cgroup accounting is evidence, not a sandbox against hostile processes.
+Warm-pool trees (GH#41530) never reopen a sealed generation: `pool-rotate` replaces
+a sealed one with a new generation (see worktree_lifetime_pool.py, CLEANUP.md).
 """
 
 from __future__ import annotations

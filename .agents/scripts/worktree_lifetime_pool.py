@@ -73,4 +73,5 @@ def summary(record: dict) -> dict:
     pool = member(record)
     task = record.get("task") if isinstance(record.get("task"), dict) else {}
     return {"class": pool.get("class"), "slot": pool.get("slot"), "rotations": pool.get("rotations", 0),
-            "state": record.get("state"), "generation": record.get("generation"), "task_issue": task.get("issue")}
+            "state": record.get("state"), "generation": record.get("generation"), "task_issue": task.get("issue"),
+            "created_at": record.get("created_at")}
