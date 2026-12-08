@@ -16,7 +16,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import subprocess  # nosec B404 -- exception classification only
+import shutil
+import sqlite3
+import subprocess  # nosec B404 -- fixed framework helpers, argv only
 import sys
 import time
 
@@ -30,6 +32,110 @@ from worktree_recovery_restore_slot_guard import require_sweep_reclaimable
 # (slot present, apply) -> stdout outcome
 OUTCOMES = {(True, True): "removed", (True, False): "would-remove",
             (False, True): "reconciled", (False, False): "would-reconcile"}
+
+# GH#42173: the registered verification copy opens a lifecycle registry admission
+# (generation reservation) next to its Git registration. Proof cleanup releases it
+# through the registry's own fenced operations while the slot still exists: once
+# the slot directory is gone, absence reconciliation can no longer confirm it.
+ADMISSION_PENDING = "restore-proof:admission-release-pending"
+ADMISSION_RELEASED = ("no-reservation", "source-absent-reconciled")
+REGISTRY_CLI = Path(__file__).resolve().parent.parent / "worker-lifecycle" / "worker-registry.py"
+STATE_SCRIPT = Path(__file__).resolve().with_name("worker-lifecycle-state.sh")
+
+
+def lifecycle_state_dir():
+    """The lifecycle registry state directory, resolved as creation resolves it."""
+    bash = shutil.which("bash")
+    if bash is None or not STATE_SCRIPT.is_file():
+        return None
+    try:
+        result = subprocess.run(  # nosec B603 -- resolved Bash, fixed framework script, argv only
+            [bash, "-c", 'source "$1" && worker_lifecycle_state_dir', "state-dir", str(STATE_SCRIPT)],
+            capture_output=True, text=True, timeout=20, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = result.stdout.strip().splitlines()
+    state = Path(lines[-1]) if result.returncode == 0 and lines else None
+    return state if state is not None and state.is_absolute() else None
+
+
+def admission_reserved(database, target):
+    """True when the registry holds an admission for target; reads only.
+
+    A missing table (registry older than admissions) holds none. A read that
+    cannot complete raises, so the caller keeps the slot rather than guessing.
+    """
+    try:
+        connection = sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True, timeout=10)
+        try:
+            if connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'generation_admissions'").fetchone() is None:
+                return False
+            return connection.execute("SELECT 1 FROM generation_admissions WHERE path = ?",
+                                      (str(target),)).fetchone() is not None
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        raise ValueError(ADMISSION_PENDING) from None
+
+
+def reserved_state_dir(target):
+    """The registry state directory when it reserves target, else None."""
+    state = lifecycle_state_dir()
+    if state is None or not (state / "registry.sqlite3").is_file():
+        return None
+    return state if admission_reserved(state / "registry.sqlite3", target) else None
+
+
+def registry_status(state, *arguments):
+    """Run one registry CLI operation and return its JSON result (empty on failure)."""
+    python = shutil.which("python3")
+    if python is None:
+        return {}
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    try:
+        result = subprocess.run(  # nosec B603 -- resolved Python, fixed framework CLI, argv only
+            [python, "-E", "-s", "-B", str(REGISTRY_CLI), "--state-dir", str(state), *arguments],
+            env=environment, capture_output=True, text=True, timeout=120, check=False)
+        value = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def relinquish_creator(target):
+    """Best effort: end this session's own run on a verification copy.
+
+    Call before Git removes the copy (the registry resolves the run through the
+    tree's generation marker). A live creator run would otherwise keep the later
+    release waiting. It never closes admission and never removes anything; a
+    session that did not create the copy owns no run there and changes nothing.
+    """
+    pid = os.environ.get("AIDEVOPS_LIFECYCLE_RUNTIME_PID", "")
+    session = os.environ.get("AIDEVOPS_LIFECYCLE_SESSION_ID", "")
+    if not pid or not session:
+        return
+    try:
+        state = reserved_state_dir(target)
+    except ValueError:
+        return  # The release step reports an unreadable registry.
+    if state is not None:
+        registry_status(state, "relinquish-session", "--path", str(target),
+                        "--pid", pid, "--session-id", session)
+
+
+def release_admission(target):
+    """Release the lifecycle admission of an already-removed verification copy.
+
+    Call while the slot directory still exists, then remove the slot only when
+    this returns. The registry fences the release against retirement and
+    admission; owners that have not ended keep it, and the caller retains the
+    slot (ValueError) so a later pass can finish instead of orphaning it.
+    """
+    state = reserved_state_dir(target)
+    if state is None:
+        return
+    status = registry_status(state, "release-vacant-path", "--path", str(target)).get("status")
+    require(status in ADMISSION_RELEASED, ADMISSION_PENDING)
 
 
 def reclaim_previous(directory, record, save, common):
