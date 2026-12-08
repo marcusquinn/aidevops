@@ -13,7 +13,7 @@
 export const inject = ["react", "settingsCards", "host", "agents"];
 
 // Bump only when plugin files change; Buzz revisions are content hashes.
-const PLUGIN_VERSION = "1.3.3";
+const PLUGIN_VERSION = "1.3.4";
 const TYPE_ID = "aidevops";
 /** An empty project folder means the aidevops repository registered on this
  * computer: the launcher resolves it from `repos.json`. Agents for a project
@@ -309,6 +309,7 @@ function newRuntime(key) {
     server: undefined,
     sessions: new Map(),
     byId: new Map(),
+    lastSilentBlock: new Map(),
     active: undefined,
     handle: undefined,
     queue: Promise.resolve(),
@@ -330,6 +331,7 @@ function scheduleIdleStop(runtime) {
     forgetSessions(runtime);
     void acp.stop();
   }, IDLE_STOP_MS);
+  runtime.idle?.unref?.();
 }
 
 /** Keeps the text the agent writes until it calls a Buzz tool that answers. */
@@ -350,6 +352,39 @@ function showStep(session, kind, update) {
   }
 }
 
+/** Extracts readable error text from an ACP `tool_call_update` payload. */
+function toolErrorText(update) {
+  const parts = [];
+  if (Array.isArray(update.content)) {
+    for (const entry of update.content) {
+      if (entry?.content?.type === "text" && typeof entry.content.text === "string")
+        parts.push(entry.content.text);
+      else if (entry?.type === "text" && typeof entry.text === "string") parts.push(entry.text);
+    }
+  }
+  const raw = update.rawOutput;
+  if (typeof raw === "string") {
+    parts.push(raw);
+  } else if (raw && typeof raw === "object") {
+    for (const field of ["error", "stderr", "message", "output"]) {
+      if (typeof raw[field] === "string") parts.push(raw[field]);
+    }
+  }
+  return parts.join("\n").replace(ANSI_SGR, "").trim().slice(0, 500);
+}
+
+function isPolicyBlockedText(text) {
+  return /(?:^|\n|\b)BLOCKED(?:\s+by\b|\s*:)/i.test(text);
+}
+
+function firstErrorLine(text, limit = 180) {
+  const line = text
+    .split("\n")
+    .map((entry) => entry.trim())
+    .find(Boolean);
+  return line ? line.slice(0, limit) : "";
+}
+
 /** Records one ACP `session/update`. */
 function recordUpdate(runtime, params) {
   const session = runtime.byId.get(String(params.sessionId));
@@ -358,11 +393,39 @@ function recordUpdate(runtime, params) {
   session.updates += 1;
   const kind = update.sessionUpdate;
   if (kind === "agent_message_chunk") keepText(session, update.content?.text);
-  // A tool that completed was allowed after all (GH#40866).
-  // Remember it: its decline can still arrive within the grace window.
-  if (kind === "tool_call_update" && update.status === "completed") {
-    session.declined.delete(String(update.toolCallId));
-    session.completed.add(String(update.toolCallId));
+  if (kind === "tool_call") {
+    const id = String(update.toolCallId ?? session.toolCalls.size);
+    session.toolCalls.add(id);
+    if (typeof update.title === "string" && update.title.trim())
+      session.toolTitles.set(id, update.title.trim().slice(0, 120));
+  }
+  if (kind === "tool_call_update") {
+    const id = update.toolCallId != null ? String(update.toolCallId) : "";
+    if (id && typeof update.title === "string" && update.title.trim())
+      session.toolTitles.set(id, update.title.trim().slice(0, 120));
+    // A tool that completed was allowed after all (GH#40866).
+    // Remember it: its decline can still arrive within the grace window.
+    if (update.status === "completed") {
+      session.declined.delete(id);
+      session.completed.add(id);
+      session.failedTools.delete(id);
+      session.failedDetails.delete(id);
+      session.policyBlocked.delete(id);
+    } else if (update.status === "failed") {
+      const key = id || String(session.failedTools.size);
+      session.toolCalls.add(key);
+      session.failedTools.add(key);
+      const errText = toolErrorText(update);
+      const title =
+        (id && session.toolTitles.get(id)) ||
+        (typeof update.title === "string" && update.title.trim().slice(0, 120)) ||
+        update.kind ||
+        "a tool";
+      const summary = firstErrorLine(errText);
+      const label = summary ? `${title}: ${summary}` : String(title);
+      session.failedDetails.set(key, label);
+      if (isPolicyBlockedText(errText)) session.policyBlocked.set(key, label);
+    }
   }
   if (runtime.active === session) showStep(session, kind, update);
 }
@@ -395,6 +458,39 @@ function declinedText(session) {
   ].join("\n");
 }
 
+/** Notice for a turn that ended silently after a policy-blocked tool call or
+ * when every tool call in the turn failed (GH#42088), or null for clean turns. */
+function silentToolFailureNotice(session) {
+  if (!session) return null;
+  if (session.policyBlocked?.size) {
+    const items = [...session.policyBlocked.values()];
+    const shown = items.slice(0, DECLINED_LIMIT).map((item) => `- ${item}`);
+    if (items.length > DECLINED_LIMIT) shown.push(`- and ${items.length - DECLINED_LIMIT} more`);
+    return {
+      fingerprint: `policy:${items.join("|")}`,
+      text: [
+        "This turn ended without a reply after a tool call was blocked by policy:",
+        ...shown,
+        "Check the refused command or path, or run this check from an aidevops session on this computer.",
+      ].join("\n"),
+    };
+  }
+  if (session.toolCalls?.size && session.failedTools?.size === session.toolCalls.size) {
+    const items = [...session.failedDetails.values()];
+    const shown = items.slice(0, DECLINED_LIMIT).map((item) => `- ${item}`);
+    if (items.length > DECLINED_LIMIT) shown.push(`- and ${items.length - DECLINED_LIMIT} more`);
+    return {
+      fingerprint: `failed:${items.join("|")}`,
+      text: [
+        "This turn ended without a reply because every tool call failed:",
+        ...shown,
+        "Inspect the failing tool or run the step from an aidevops session on this computer.",
+      ].join("\n"),
+    };
+  }
+  return null;
+}
+
 /** Whether a Buzz tools call answered where people see it. */
 function answeredPeople(message, answer) {
   if (message.method !== "tools/call") return false;
@@ -409,6 +505,11 @@ function resetTurn(session) {
   session.lastStep = "";
   session.declined = new Map();
   session.completed = new Set();
+  session.toolTitles = new Map();
+  session.toolCalls = new Set();
+  session.failedTools = new Set();
+  session.failedDetails = new Map();
+  session.policyBlocked = new Map();
 }
 
 /** Asks OpenCode to stop the agent's running turn for this delivery. */
@@ -579,6 +680,11 @@ class Runner {
       lastStep: "",
       declined: new Map(),
       completed: new Set(),
+      toolTitles: new Map(),
+      toolCalls: new Set(),
+      failedTools: new Set(),
+      failedDetails: new Map(),
+      policyBlocked: new Map(),
       conversation,
       handle: delivery.agent,
       delivery,
@@ -644,12 +750,12 @@ class Runner {
     }
     session.lead = "";
     session.cursor = prompt.cursor;
-    return this.finish(job, session, answer);
+    return this.finish(runtime, job, session, answer);
   }
 
   /** The turn's result once OpenCode answered `session/prompt`; posts the
    * agent's written reply when it did not answer with a Buzz tool. */
-  async finish(job, session, answer) {
+  async finish(runtime, job, session, answer) {
     const blocked = declinedText(session);
     if (answer?.stopReason === "cancelled") {
       if (blocked && !job.control.stopped) await this.reportBlocked(job, blocked);
@@ -658,6 +764,19 @@ class Runner {
     const text = replyText(session.written);
     if (!session.acted && text) await this.kit.reply(job.delivery.agent, job.conversation, text);
     if (blocked) await this.reportBlocked(job, blocked);
+    if (!session.acted && !text && !blocked) {
+      const silentNotice = silentToolFailureNotice(session);
+      if (silentNotice) {
+        if (runtime.lastSilentBlock.get(job.conversation.key) !== silentNotice.fingerprint) {
+          runtime.lastSilentBlock.set(job.conversation.key, silentNotice.fingerprint);
+          await this.reportBlocked(job, silentNotice.text);
+        }
+      } else {
+        runtime.lastSilentBlock.delete(job.conversation.key);
+      }
+    } else {
+      runtime.lastSilentBlock.delete(job.conversation.key);
+    }
     if (answer?.stopReason === "refusal")
       return { ok: false, error: "The model refused the request" };
     return { ok: true };
