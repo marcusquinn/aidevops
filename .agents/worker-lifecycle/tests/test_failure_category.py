@@ -12,7 +12,8 @@ import unittest
 from unittest.mock import patch
 
 from worker_lifecycle import launch
-from worker_lifecycle.cleanup import _failure_details, _repository_entries
+from worker_lifecycle.cleanup import _failure_details
+from worker_lifecycle.cleanup_scope import _repository_entries
 from worker_lifecycle.cli_errors import error_details
 from worker_lifecycle.filesystem import FilesystemValidationError, validate_private_path
 from worker_lifecycle.refusal import failure_category
@@ -46,7 +47,7 @@ class FailureCategory(unittest.TestCase):
         self.assertEqual(detail["detail"], "repository-config-unavailable")
 
     def test_unreadable_repository_config_is_a_named_refusal(self):
-        with patch("worker_lifecycle.cleanup.read_owned_file", side_effect=PermissionError(13, "denied")):
+        with patch("worker_lifecycle.cleanup_scope.read_owned_file", side_effect=PermissionError(13, "denied")):
             with self.assertRaises(ValueError) as caught:
                 _repository_entries(Path("/unreadable.json"))
         self.assertIsInstance(caught.exception.__cause__, PermissionError)

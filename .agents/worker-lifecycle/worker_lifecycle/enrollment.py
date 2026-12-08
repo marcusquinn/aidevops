@@ -53,7 +53,7 @@ def native_git(env: dict[str, str]) -> str | None:
     return _native_git_for(override, env.get("PATH", ""))
 
 
-def _git_directory(path: Path) -> Path:
+def _git_directory(path: Path, timeout: float = 10) -> Path:
     if not stat.S_ISREG((path / ".git").lstat().st_mode):
         raise ValueError("linked-worktree-required")
     # An inherited Git environment must not redirect enrollment to another tree.
@@ -66,7 +66,7 @@ def _git_directory(path: Path) -> Path:
     # element. Shell quoting here would corrupt valid directory names.
     result = subprocess.run(  # nosec B603 # resolved executable, fixed flags, canonical path as one argv item
         [git, "-C", str(path), "rev-parse", "--absolute-git-dir"],  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
-        env=env, capture_output=True, check=True, timeout=10, shell=False,
+        env=env, capture_output=True, check=True, timeout=timeout, shell=False,
     )
     directory = Path(os.fsdecode(result.stdout.removesuffix(b"\n")))
     if not directory.is_absolute() or directory.resolve(strict=True) != directory:
@@ -168,14 +168,15 @@ class GenerationEnrollment:
         """Resolve an open generation for launch; never reopen closed admission."""
         return self._resolve(path, create=create, require_open=True)
 
-    def inspect(self, path: Path) -> str:
+    def inspect(self, path: Path, timeout: float = 10) -> str:
         """Validate an existing physical generation, including a closed one.
 
         This read-only lookup never enrolls, admits a run or authorizes removal.
+        ``timeout`` bounds each Git probe for callers with a pass budget.
         """
-        return self._resolve(path, create=False, require_open=False)
+        return self._resolve(path, create=False, require_open=False, timeout=timeout)
 
-    def inspect_retirement(self, path: Path) -> str:
+    def inspect_retirement(self, path: Path, timeout: float = 10) -> str:
         """`inspect`, naming a linked tree whose own Git admin has no marker.
 
         GH#36494: trees created before enrollment, or by producers without a declared
@@ -183,10 +184,10 @@ class GenerationEnrollment:
         Missing sources and damaged markers keep their errors.
         """
         try:
-            return self.inspect(path)
+            return self.inspect(path, timeout)
         except FileNotFoundError as error:
             try:
-                absent = not os.path.lexists(_git_directory(path) / MARKER)
+                absent = not os.path.lexists(_git_directory(path, timeout) / MARKER)
             except (OSError, ValueError, subprocess.SubprocessError):
                 absent = False
             if absent:
@@ -214,7 +215,8 @@ class GenerationEnrollment:
                     return True
         return False
 
-    def _resolve(self, path: Path, *, create: bool, require_open: bool) -> str:
+    def _resolve(self, path: Path, *, create: bool, require_open: bool,
+                 timeout: float = 10) -> str:
         """Enroll or resolve; never initialize/migrate a DB or reopen a closed gate.
 
         A crash after marker publication is recovered by repeating create=True.
@@ -224,7 +226,7 @@ class GenerationEnrollment:
         with self.store.connection() as connection:
             AdmissionRegistry._require_schema(connection)
         with DirectoryHandle(path) as root:
-            directory = _git_directory(path)
+            directory = _git_directory(path, timeout)
             with DirectoryHandle(directory) as admin:
                 expected = {
                     "format": 2, "installation_id": self.store.installation_id(),
@@ -254,6 +256,6 @@ class GenerationEnrollment:
                             or row["path"] != str(path)
                             or (require_open and row["state"] != "open")):
                         raise AdmissionClosed("generation-not-open")
-                if not root.matches_path() or not admin.matches_path() or _git_directory(path) != directory:
+                if not root.matches_path() or not admin.matches_path() or _git_directory(path, timeout) != directory:
                     raise StoreConflict("generation-directory-changed")
                 return generation

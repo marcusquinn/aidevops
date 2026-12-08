@@ -28,6 +28,8 @@ from dataclasses import dataclass, field, replace
 import json
 import os
 from pathlib import Path
+import subprocess  # nosec B404 -- exception types only; this module starts no process here.
+import sqlite3
 import sys
 import time
 
@@ -41,6 +43,7 @@ from .delivered import DELIVERED, delivered_verifier, has_unpushed
 from .evidence import derives_references, evidence, prefetch, references, repository
 from .host import BUDGET_EXHAUSTED, common_directory, free_bytes, remove, run
 from ..cleanup_quarantine import CleanupQuarantine
+from ..enrollment import GenerationEnrollment
 from ..retirement_containers import container_name
 from ..storage import LifecycleRegistry
 from .owners import RESIDUAL_RISK, OwnerCheck, default_state_dir, open_owners
@@ -51,6 +54,10 @@ from .progress import (
 from .review import NORMAL, aged_owner, idle_mode, idle_verifier, idle_windows
 
 SCHEMA = "aidevops.worktree-reclaim-finished/v1"
+# An enrolled tree's finished-work decision belongs to the lifecycle registry
+# (``cleanup.finished_candidate``, GH#41980); reclaim reports it and decides nothing.
+REGISTRY_OWNED = "registry-owned"
+DEFER = "defer"
 # Largest fraction of the remaining pass budget reference prefetch may spend.
 PREFETCH_SHARE = 0.5
 # Seconds stage 1 leaves for stage 2 once a tree is queued for archive: the
@@ -109,18 +116,55 @@ def new_receipt(base_dir: Path, *, dry_run: bool, mode: str = NORMAL) -> dict:
     return {"schema": SCHEMA, "base_dir": str(base_dir), "dry_run": dry_run,
             "idle_mode": idle_mode(mode), "idle_windows": idle_windows(mode),
             "scanned": 0, "authorized": 0, "archive_queued": 0, "archived": 0, "removed": 0,
-            "failed": 0, "refused": 0, "quarantine_deferred": 0,
+            "failed": 0, "refused": 0, "quarantine_deferred": 0, "registry_deferred": 0,
             "cursor_start": "", "resume_after": "",
             "reclaimed_bytes": 0, "budget_exhausted": False,
             "residual_risk": RESIDUAL_RISK, "results": []}
 
 
+def registry_owned(path: Path, current: Pass, timeout: float = 10) -> bool:
+    """True when the lifecycle registry has this tree enrolled, so it decides.
+
+    Only a successful enrollment lookup defers. A damaged marker, an unreadable
+    registry or a tree that is not enrolled falls through to the evidence pass,
+    whose owner check refuses or judges it exactly as before. The answer is
+    cached for the pass only when positive; a negative is re-observed at judgement.
+    """
+    store = getattr(current.owner, "store", None)
+    if store is None:
+        return False
+    key = ("registry-owned", str(path))
+    if current.finished.get(key):
+        return True
+    # A negative answer is never cached: adoption may enroll the tree between
+    # prefetch and judgement, and a stale False would let reclaim judge it.
+    try:
+        GenerationEnrollment(store).inspect_retirement(path, timeout)
+    except (ValueError, OSError, subprocess.SubprocessError, sqlite3.Error):
+        return False
+    current.finished[key] = True
+    return True
+
+
+def defer_to_registry(path: Path, receipt: dict) -> dict:
+    """Report an enrolled tree as the registry's, with no removal decision of ours."""
+    receipt["registry_deferred"] += 1
+    verdict = {"path": str(path), "authorized": False, "finished": False,
+               "reason": REGISTRY_OWNED, "decision": DEFER}
+    receipt["results"].append(verdict)
+    return verdict
+
+
 def judge(path: Path, current: Pass, receipt: dict) -> dict:
     """Collect evidence and the three-way decision for one worktree; never writes.
 
-    The fingerprint is taken before evidence is collected, so a change at any
-    point after it (during judgement included) fails the removal-time CAS.
+    An enrolled tree is deferred to the registry first (``defer_to_registry``):
+    reclaim neither judges nor removes it. The fingerprint of any other tree is
+    taken before evidence is collected, so a change at any point after it
+    (during judgement included) fails the removal-time CAS.
     """
+    if registry_owned(path, current):
+        return defer_to_registry(path, receipt)
     digest = fingerprint(path, remaining=current.remaining)
     verdict = evidence(path, current.owner, current.finished,
                        timeout=min(current.remaining(), 60), idle_mode=current.idle_mode)
@@ -187,7 +231,8 @@ def _act(path: Path, verdict: dict, current: Pass, receipt: dict) -> Path | None
               else idle_verifier(verdict["reason"], current.idle_mode))
     # An aged tree was judged with ``aged_owner``, so removal re-checks the same way.
     owner = aged_owner(current.owner) if verdict.get("aged") else current.owner
-    removed, detail = remove(path, cas_verify(digest, verify, current.remaining), owner)
+    removed, detail = remove(
+        path, cas_verify(digest, verify, current.remaining, store), owner)
     verdict["removal"] = detail
     if detail == BUDGET_EXHAUSTED:
         # The pass ran out; the tree did not fail and is retried next pass.
@@ -275,8 +320,12 @@ def _prefetch_one(path: Path, current: Pass, share: Pass,
 
     A named tree with unpushed commits also gets the branch lookup, which its
     merged-head delivery proof reads (GH#41421); the local count keeps clean
-    trees from spending GitHub calls.
+    trees from spending GitHub calls. An enrolled tree is the registry's to
+    decide (GH#41980), so it spends none.
     """
+    # The Git probe is bounded by what the prefetch share has left.
+    if registry_owned(path, current, max(min(share.remaining(), 10), 1)):
+        return
     slug = None if path.is_symlink() else repository(path, timeout=min(share.remaining(), 60))
     found = references(path.name)
     if slug and found:

@@ -145,6 +145,13 @@ def argument_parser() -> argparse.ArgumentParser:
     cleanup.add_argument("--output-root", required=True, type=Path)
     cleanup.add_argument("--limit", type=int, default=25)
     cleanup.add_argument("--budget-seconds", type=float, default=120)
+    cleanup.add_argument(
+        "--adopt-base-dir", type=Path, default=None,
+        help="instead of the registry pass, enroll and retire archive-first the "
+             "unenrolled worktrees under this directory whose PRs are all "
+             "merged or closed; bounded by --limit and --budget-seconds, "
+             "idempotent, branches kept (GH#41980)",
+    )
     targeted = commands.add_parser(
         "cleanup-worktree", help="retire only the current controlled generation",
     )
@@ -259,34 +266,6 @@ def _retirement_operation(store: LifecycleRegistry, args: argparse.Namespace) ->
     return retire_worktree(store, args.path, args.generation_id, archive)
 
 
-def _cleanup_operation(store: LifecycleRegistry, args: argparse.Namespace) -> Mapping[str, object]:
-    from . import cleanup, never_owned, path_release, rebind
-
-    operations = {
-        "rebind-moved-worktree": lambda: rebind.rebind_moved_admin(store, args.path),
-        "cleanup-worktree": lambda: cleanup.cleanup_worktree(
-            store, args.repos_config, args.output_root, args.path,
-        ),
-        "retire-enrolled-only": lambda: never_owned.retire_enrolled_only(
-            store, args.repos_config, args.output_root, args.path, args.confirm,
-        ),
-        "reclaim-unowned": lambda: never_owned.reclaim_unowned(
-            store, args.repos_config, args.output_root, args.path,
-        ),
-        "release-vacant-path": lambda: path_release.release_vacant_path(store, args.path),
-        "release-replaced-path": lambda: path_release.release_replaced_path(
-            store, args.path, args.confirm,
-        ),
-        "cleanup": lambda: cleanup.cleanup_pass(
-            store, args.repos_config, args.output_root, args.limit, args.budget_seconds,
-        ),
-    }
-    operation = operations.get(args.operation)
-    if operation is None:
-        raise ValueError("unsupported-cleanup-operation")
-    return operation()
-
-
 def _maintenance_operation(store: LifecycleRegistry, args: argparse.Namespace) -> Mapping[str, object]:
     """Dispatch read-only retirement proof and explicit registry maintenance."""
     if args.operation == "verify-retirement":
@@ -314,7 +293,9 @@ def execute_operation(store: LifecycleRegistry, args: argparse.Namespace) -> Map
     if args.operation in {"cleanup", "cleanup-worktree", "retire-enrolled-only",
                           "reclaim-unowned", "release-vacant-path", "release-replaced-path",
                           "rebind-moved-worktree"}:
-        return _cleanup_operation(store, args)
+        from .cleanup_cli import cleanup_operation
+
+        return cleanup_operation(store, args)
     if args.operation in {
         "create-worktree", "admit-session", "relinquish-session", "preserve-wip",
         "prepare-cleanup", "retire-worktree", "retire-foreign-worktree",

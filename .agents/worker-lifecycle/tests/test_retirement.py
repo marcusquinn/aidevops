@@ -16,12 +16,13 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from worker_lifecycle import (
-    cleanup_failure, interrupted_removal, pull_requests, preservation, retirement,
+    cleanup_failure, finished_pull_requests, interrupted_removal, never_owned, pull_requests, preservation,
+    retirement,
 )
 
 from worker_lifecycle.admission import AdmissionClosed, AdmissionRegistry
 from worker_lifecycle.cleanup import cleanup_pass, cleanup_worktree
-from worker_lifecycle.never_owned import reclaim_unowned, retire_enrolled_only
+from worker_lifecycle.never_owned import adopt_backlog, reclaim_unowned, retire_enrolled_only
 from worker_lifecycle.owner_reconcile import reconcile_owner_runs
 from worker_lifecycle.cleanup_plan import (
     enrolled_only_event_id, never_owned_authorized, prepare_cleanup,
@@ -1269,6 +1270,129 @@ class RetirementContract(unittest.TestCase):
         self.assertEqual(json.loads(completed.stdout)["status"], "retired")
         self.assertFalse(self.target.exists())
         self.assertIsNotNone(retirement._event(self.store, unowned_event_id(generation)))
+
+    def finished(self, state="MERGED", prs=False):
+        """Patch the registry's PR lookup: one PR in ``state``, or ``prs`` verbatim.
+
+        ``prs=None`` stands for an unreadable lookup.
+        """
+        lookup = [{"number": 7, "state": state, "headRefOid": "0" * 40}] if prs is False else prs
+        return patch.object(finished_pull_requests, "registry_prs", return_value=lookup)
+
+    def finished_pass(self, **lookup):
+        with self.finished(**lookup):
+            return cleanup_pass(self.store, self.cleanup_config(), self.output)
+
+    def test_cleanup_retires_never_owned_tree_on_finished_pull_request(self):
+        for state in ("MERGED", "CLOSED"):
+            with self.subTest(state=state):
+                self.target = self.root / f"tree {state}"
+                generation = self.unowned_fixture()
+                result = self.finished_pass(state=state, prs=False)
+                self.assertEqual(result["retired"], 1, result)
+                self.assertFalse(self.target.exists())
+                event = retirement._event(self.store, unowned_event_id(generation))
+                self.assertEqual(event["git_state"], "nothing-to-lose")
+                self.assertEqual(result["results"][0]["decision"], "remove-candidate")
+
+    def test_cleanup_archives_local_state_before_retiring_a_finished_tree(self):
+        generation = self.unowned_fixture()
+        (self.target / "keep.txt").write_text("local work")
+        result = self.finished_pass(state="CLOSED", prs=False)
+        self.assertEqual(result["retired"], 1, result)
+        self.assertFalse(self.target.exists())
+        archive = Path(result["results"][0]["archive"])
+        self.assertTrue(list(archive.rglob("manifest.json")))
+        event = retirement._event(self.store, unowned_event_id(generation))
+        self.assertEqual((event["git_state"], event["pull_request"]),
+                         ("archive-first", {"state": "closed", "numbers": [7]}))
+        self.assertEqual(result["results"][0]["decision"], "archive-candidate")
+
+    def test_cleanup_holds_unfinished_or_unknown_pull_requests(self):
+        cases = (("open", [{"number": 7, "state": "OPEN", "headRefOid": "0" * 40}],
+                  "pull-request-open"),
+                 ("none", [], "pull-request-not-found"),
+                 ("unreadable", None, "pull-request-state-unknown"),
+                 ("odd-state", [{"number": 7, "state": "DRAFT", "headRefOid": "0" * 40}],
+                  "pull-request-state-unknown"))
+        for name, lookup, reason in cases:
+            with self.subTest(case=name):
+                self.target = self.root / f"tree {name}"
+                generation = self.unowned_fixture()
+                result = self.finished_pass(prs=lookup)
+                self.assertEqual(result["retired"], 0, result)
+                row = next(item for item in result["results"] if item["path"] == str(self.target))
+                self.assertEqual((row["status"], row["reason"]), ("held", reason))
+                self.assertTrue(self.target.exists())
+                self.assertEqual(self.admission_state(generation), "open")
+                self.assertIsNone(retirement._event(self.store, unowned_event_id(generation)))
+
+    def test_finished_pull_request_does_not_override_a_live_owner(self):
+        live = self.root / "live finished"
+        create_worktree(
+            self.store, WorktreeSpec(self.repo, live, "HEAD", ("--detach",)),
+            os.getpid(), "live-finished-fixture",
+        )
+        result = self.finished_pass(state="MERGED")
+        self.assertEqual((result["retired"], result["results"][0]["status"]),
+                         (0, "waiting-for-runs"), result)
+        self.assertTrue(live.exists())
+
+    def test_finished_authorization_never_accepts_local_state_without_pull_request(self):
+        generation = self.unowned_fixture()
+        (self.target / "keep.txt").write_text("local work")
+        self.assertEqual(authorize_unowned(self.store, self.target, generation, []),
+                         "uncommitted-changes")
+        self.assertEqual(
+            authorize_unowned(self.store, self.target, generation, [],
+                              {"state": "open", "numbers": [7]}),
+            "pull-request-evidence-invalid")
+        self.assertEqual(self.admission_state(generation), "open")
+
+    def test_adopt_backlog_enrolls_and_retires_finished_trees_once(self):
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        backlog = self.root / "backlog"
+        backlog.mkdir()
+        finished, open_tree = backlog / "finished", backlog / "open"
+        self.git("worktree", "add", "--detach", str(finished), "HEAD")
+        self.git("worktree", "add", "--detach", str(open_tree), "HEAD")
+
+        def lookup(path, slug, cache, timeout):
+            state = "MERGED" if path.name == "finished" else "OPEN"
+            return [{"number": 7, "state": state, "headRefOid": "0" * 40}]
+
+        with patch.object(finished_pull_requests, "registry_prs", side_effect=lookup), \
+                patch.object(never_owned, "registry_prs", side_effect=lookup):
+            report = adopt_backlog(self.store, self.cleanup_config(), self.output, backlog)
+            self.assertEqual((report["adopted"], report["retired"], report["held"]), (1, 1, 1),
+                             report)
+            self.assertFalse(finished.exists())
+            self.assertTrue(open_tree.exists())
+            with self.assertRaisesRegex(ValueError, "not-enrolled"):  # Never enrolled.
+                GenerationEnrollment(self.store).inspect_retirement(open_tree)
+            rerun = adopt_backlog(self.store, self.cleanup_config(), self.output, backlog)
+            self.assertEqual((rerun["adopted"], rerun["retired"]), (0, 0))
+
+    def test_adopt_backlog_skips_enrolled_unreadable_and_out_of_scope_trees(self):
+        backlog = self.root / "backlog"
+        backlog.mkdir()
+        enrolled = backlog / "enrolled"
+        self.git("worktree", "add", "--detach", str(enrolled), "HEAD")
+        GenerationEnrollment(self.store).resolve(enrolled, create=True)
+        lone = backlog / "unlookable"
+        self.git("worktree", "add", "--detach", str(lone), "HEAD")
+        (backlog / "plain").mkdir()
+        with patch.object(never_owned, "registry_prs", return_value=None):
+            report = adopt_backlog(self.store, self.cleanup_config(), self.output, backlog)
+        self.assertEqual((report["adopted"], report["retired"], report["held"]), (0, 0, 1))
+        self.assertEqual(report["results"][0]["reason"], "pull-request-state-unknown")
+        self.assertTrue(enrolled.exists() and lone.exists())
+        with self.assertRaisesRegex(ValueError, "not-enrolled"):
+            GenerationEnrollment(self.store).inspect_retirement(lone)
+        outside = adopt_backlog(self.store, self.cleanup_config(local_only=True),
+                                self.output, backlog)
+        self.assertEqual(outside["retired"], 0)
+        self.assertTrue(lone.exists())
 
     def test_cleanup_respects_maintenance_scope_and_live_owner(self):
         self.create()
