@@ -362,6 +362,26 @@ emit_workflow_run_events() {
 	return 0
 }
 
+_emit_allowlisted_workflow_runs() {
+	local allowlist_csv="$1"
+	local since_iso="$2"
+	local include_logs="$3"
+	local run_logs_checked="$4"
+	local max_run_logs="$5"
+	local event_file="$6"
+	local workflow_repo=""
+	while IFS= read -r workflow_repo; do
+		[[ -n "$workflow_repo" ]] || continue
+		if declare -F check_worker_reserve >/dev/null 2>&1 && ! check_worker_reserve "extract"; then
+			break
+		fi
+		run_logs_checked=$(emit_workflow_run_events "$workflow_repo" "$since_iso" \
+			"$include_logs" "$run_logs_checked" "$max_run_logs" "$event_file")
+	done < <(printf '%s\n' "$allowlist_csv" | tr ',' '\n')
+	printf '%s' "$run_logs_checked"
+	return 0
+}
+
 extract_failed_events_json() {
 	local since_hours="$1"
 	local limit="$2"
@@ -385,9 +405,14 @@ extract_failed_events_json() {
 	local event_file
 	event_file=$(mktemp)
 	local run_logs_checked=0
+	local reserve_deferred=0
 
 	local index=0
 	while [[ "$index" -lt "$thread_count" ]]; do
+		if declare -F check_worker_reserve >/dev/null 2>&1 && ! check_worker_reserve "extract"; then
+			reserve_deferred=1
+			break
+		fi
 		local thread_json
 		thread_json=$(printf '%s\n' "$ci_threads_json" | jq ".[${index}]")
 
@@ -438,13 +463,9 @@ extract_failed_events_json() {
 
 	# Post-merge and repo-level workflow runs have no open PR, so the notification
 	# path above drops them. Mine them from the Actions runs API (GH#39228).
-	if [[ -n "$allowlist_csv" ]]; then
-		local workflow_repo
-		while IFS= read -r workflow_repo; do
-			[[ -n "$workflow_repo" ]] || continue
-			run_logs_checked=$(emit_workflow_run_events "$workflow_repo" "$since_iso" \
-				"$include_logs" "$run_logs_checked" "$max_run_logs" "$event_file")
-		done < <(printf '%s\n' "$allowlist_csv" | tr ',' '\n')
+	if [[ "$reserve_deferred" -eq 0 && -n "$allowlist_csv" ]]; then
+		run_logs_checked=$(_emit_allowlisted_workflow_runs "$allowlist_csv" "$since_iso" \
+			"$include_logs" "$run_logs_checked" "$max_run_logs" "$event_file")
 	fi
 
 	if [[ ! -s "$event_file" ]]; then

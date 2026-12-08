@@ -319,6 +319,30 @@ _attach_repository_observations() {
 	return 0
 }
 
+_peer_monitor_worker_reserve_allows() {
+	[[ "${AIDEVOPS_IGNORE_WORKER_RESERVE:-0}" == "1" ]] && return 0
+	(
+		if ! declare -F pulse_rest_core_priority_snapshot >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/pulse-rate-limit-circuit-breaker.sh" ]]; then
+			# shellcheck source=./pulse-rate-limit-circuit-breaker.sh
+			# shellcheck disable=SC1091  # sibling helper resolved at runtime
+			source "${SCRIPT_DIR}/pulse-rate-limit-circuit-breaker.sh" || true
+		fi
+		if ! declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/shared-gh-budget-policy.sh" ]]; then
+			# shellcheck source=./shared-gh-budget-policy.sh
+			# shellcheck disable=SC1091  # sibling helper resolved at runtime
+			source "${SCRIPT_DIR}/shared-gh-budget-policy.sh" || true
+		fi
+		if declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1; then
+			gh_budget_worker_reserve_allows || exit 1
+		fi
+		exit 0
+	) || {
+		log_msg INFO "deferring observe cycle: REST-core worker reserve active"
+		return 1
+	}
+	return 0
+}
+
 # Discover all peers across all pulse-enabled repos.
 # Outputs JSON array: [{"login": ..., "active_claims": N, ...}, ...]
 # Aggregated across repos (sums active_claims, worker_prs, interactive_prs).
@@ -344,6 +368,9 @@ discover_and_observe() {
 
 	while IFS= read -r repo; do
 		[[ -z "$repo" ]] && continue
+		if ! _peer_monitor_worker_reserve_allows; then
+			return 1
+		fi
 		log_msg DEBUG "scanning repo=$repo"
 
 		# Find all logins that have authored merged PRs OR have active assignments
@@ -614,6 +641,10 @@ _rewrite_override_config() {
 cmd_observe() {
 	if [[ "${AIDEVOPS_PEER_MONITOR_DISABLE:-0}" == "1" ]]; then
 		log_msg INFO "AIDEVOPS_PEER_MONITOR_DISABLE=1 — skipping cycle"
+		return 0
+	fi
+
+	if ! _peer_monitor_worker_reserve_allows; then
 		return 0
 	fi
 

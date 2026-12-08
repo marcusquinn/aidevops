@@ -1654,6 +1654,9 @@ release_process() {
 		fi
 	fi
 	while IFS= read -r repo; do
+		if [[ -z "$issue_filter" ]] && ! release_process_worker_reserve_allows; then
+			break
+		fi
 		release_authority "$repo" || {
 			failures=$((failures + 1))
 			continue

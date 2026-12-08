@@ -469,5 +469,76 @@ assert_helper_proceeds "ignore-reserve 500/5000 cloudron-release-approval proces
 assert_helper_proceeds "ignore-reserve 500/5000 routine-comment-responder scan" "$BASE_TEST_PATH" 1 \
 	bash "${SCRIPTS_DIR}/routine-comment-responder.sh" scan owner/repo "$FIXTURE_REPO"
 
+# =============================================================================
+# 5. GH#42099: mid-loop worker-reserve checks in cloudron-release-approval & gh-failure-miner
+# =============================================================================
+test_mid_loop_worker_reserve_breaks() {
+	# 5a. cloudron-release-approval-helper.sh breaks between repos when reserve trips mid-loop.
+	local mid_repos="${TEST_ROOT}/mid-loop-repos.json"
+	local mid_log="${TEST_ROOT}/mid-loop-calls.log"
+	cat >"$mid_repos" <<'EOF'
+{
+  "initialized_repos": [
+    {"slug": "owner/app-one", "app_type": "cloudron-package", "maintenance": true},
+    {"slug": "owner/app-two", "app_type": "cloudron-package", "maintenance": true}
+  ]
+}
+EOF
+	: >"$mid_log"
+	local rc=0
+	AIDEVOPS_REPOS_FILE="$mid_repos" MID_LOG="$mid_log" \
+		bash -c '
+			set -euo pipefail
+			source "$1"
+			CHECK_CALLS=0
+			release_process_worker_reserve_allows() {
+				CHECK_CALLS=$((CHECK_CALLS + 1))
+				[[ "$CHECK_CALLS" -le 2 ]] && return 0
+				return 1
+			}
+			release_authority() { printf "auth:%s\n" "$1" >>"$MID_LOG"; return 0; }
+			release_issues() { printf "[]\n"; return 0; }
+			release_reconcile_held() { return 0; }
+			release_retry_interrupted() { return 0; }
+			release_process false "" ""
+		' _ "${SCRIPTS_DIR}/cloudron-release-approval-helper.sh" >/dev/null 2>&1 || rc=$?
+	assert_eq "cloudron-release-approval mid-loop reserve break exits 0" "0" "$rc"
+	assert_eq "cloudron-release-approval mid-loop processes only app-one before break" "auth:owner/app-one" "$(cat "$mid_log")"
+
+	# 5b. gh-failure-miner-events.sh breaks mid-loop in extract_failed_events_json.
+	local miner_log="${TEST_ROOT}/miner-mid-loop.log"
+	: >"$miner_log"
+	rc=0
+	MINER_LOG="$miner_log" \
+		bash -c '
+			set -euo pipefail
+			source "$1"
+			source "$2"
+			JQ_COUNT="length"
+			iso_hours_ago() { printf "%s\n" "2026-12-08T00:00:00Z"; }
+			repo_in_allowlist() { return 0; }
+			filter_failed_check_runs() { printf "%s\n" "[]"; }
+			process_failed_runs() { printf "%s" "$10"; }
+			deduplicate_failed_events_json() { printf "%s\n" "$1"; }
+			MINER_CHECKS=0
+			check_worker_reserve() {
+				MINER_CHECKS=$((MINER_CHECKS + 1))
+				[[ "$MINER_CHECKS" -le 1 ]] && return 0
+				return 1
+			}
+			fetch_notifications_json() {
+				printf "%s\n" "[{\"repository\":{\"full_name\":\"owner/repo-a\"},\"subject\":{\"url\":\"https://api.github.com/repos/owner/repo-a/pulls/1\"},\"updated_at\":\"2026-12-08T00:00:00Z\"},{\"repository\":{\"full_name\":\"owner/repo-b\"},\"subject\":{\"url\":\"https://api.github.com/repos/owner/repo-b/pulls/2\"},\"updated_at\":\"2026-12-08T00:00:00Z\"}]"
+			}
+			resolve_source_from_subject() { printf "pr:%s\n" "$2" >>"$MINER_LOG"; printf "pr|1|https://example.invalid|1|sha1|sha1\n"; }
+			gh() { printf "{\"check_runs\":[]}\n"; }
+			emit_workflow_run_events() { printf "wf:%s\n" "$1" >>"$MINER_LOG"; printf "%s" "$4"; }
+			extract_failed_events_json 1 50 "owner/repo-a,owner/repo-b" false 0 false >/dev/null
+		' _ "${SCRIPTS_DIR}/shared-constants.sh" "${SCRIPTS_DIR}/gh-failure-miner-events.sh" >/dev/null 2>&1 || rc=$?
+	assert_eq "gh-failure-miner mid-loop reserve break exits 0" "0" "$rc"
+	assert_eq "gh-failure-miner mid-loop skips repo-b thread and workflow-runs loop" "pr:owner/repo-a" "$(cat "$miner_log")"
+	return 0
+}
+test_mid_loop_worker_reserve_breaks
+
 printf '\nSummary: %s tests run, %s failed\n' "$TESTS_RUN" "$TESTS_FAILED"
 [[ "$TESTS_FAILED" -eq 0 ]]

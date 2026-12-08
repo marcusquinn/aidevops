@@ -135,6 +135,13 @@ GH
 write_fake_catalog_commands() {
 	local bin_dir="$1"
 	cat >>"${bin_dir}/gh-source" <<'CATALOG'
+if [[ "${1:-}" == "api" && "${2:-}" == "-i" && "${3:-}" == "user" ]]; then
+    rem="${MONITOR_REST_REMAINING:-4000}"
+    lim="${MONITOR_REST_LIMIT:-5000}"
+    reset_ts=$(( $(date -u +%s) + 3600 ))
+    printf 'HTTP/2 200 \r\nx-ratelimit-remaining: %s\r\nx-ratelimit-limit: %s\r\nx-ratelimit-reset: %s\r\nx-ratelimit-resource: core\r\n\r\n{"login":"testrunner"}\n' "$rem" "$lim" "$reset_ts"
+    exit 0
+fi
 if [[ "${1:-}" == "api" && "${2:-}" == repos/*/labels/auto-dispatch ]]; then
     case "${MONITOR_LABEL_STATE:-present}" in
         missing) printf 'gh: Not Found (HTTP 404)\n' >&2; exit 1 ;;
@@ -1475,9 +1482,48 @@ PY
 	return 0
 }
 
+test_monitor_worker_reserve_defers_and_overrides() {
+	local fixture_root="${TEST_ROOT}/worker-reserve"
+	local bin_dir="${fixture_root}/bin"
+	local home_dir="${fixture_root}/home"
+	local repo_dir="${fixture_root}/example-package"
+	local api_log="${fixture_root}/api.log"
+	local err_file="${fixture_root}/err.log"
+	mkdir -p "${home_dir}/.config/aidevops" "${repo_dir}"
+	write_fake_commands "$bin_dir"
+	printf '{"id":"com.example.package","title":"Example Package","version":"1.0.0","upstreamVersion":"1.0.0","healthCheckPath":"/","httpPort":8000,"manifestVersion":2}\n' >"${repo_dir}/CloudronManifest.json"
+	printf '{"initialized_repos":[{"slug":"exampleorg/example-package","path":"%s","app_type":"cloudron-package","pulse":true,"maintenance":true,"cloudron_package":{"upstream_slug":"upstream/app"}}]}\n' "$repo_dir" >"${home_dir}/.config/aidevops/repos.json"
+	: >"$api_log"
+
+	local rc=0
+	HOME="$home_dir" PATH="${bin_dir}:${PATH}" MONITOR_API_LOG="$api_log" \
+		MONITOR_REST_REMAINING=500 MONITOR_REST_LIMIT=5000 \
+		bash "$HELPER" upstream >/dev/null 2>"$err_file" || rc=$?
+	assert_equal "0" "$rc" "worker-reserve deferral exits 0 for upstream mode"
+	assert_equal "0" "$(wc -l <"$api_log" | tr -d ' ')" "worker-reserve deferral skips release API calls"
+	assert_equal "yes" "$(grep -q 'REST-core worker reserve active' "$err_file" && echo yes || echo no)" "worker-reserve deferral logs reason"
+
+	rm -f "${home_dir}/.aidevops/cache/pulse-rest-core.json"
+	rc=0
+	HOME="$home_dir" PATH="${bin_dir}:${PATH}" MONITOR_API_LOG="$api_log" \
+		MONITOR_REST_REMAINING=500 MONITOR_REST_LIMIT=5000 \
+		bash "$HELPER" setup >/dev/null 2>"$err_file" || rc=$?
+	assert_equal "0" "$rc" "worker-reserve deferral exits 0 for setup mode"
+	assert_equal "yes" "$(grep -q 'Deferring setup scan: REST-core worker reserve active' "$err_file" && echo yes || echo no)" "setup mode logs worker-reserve deferral"
+
+	rm -f "${home_dir}/.aidevops/cache/pulse-rest-core.json"
+	HOME="$home_dir" PATH="${bin_dir}:${PATH}" MONITOR_API_LOG="$api_log" \
+		MONITOR_REST_REMAINING=500 MONITOR_REST_LIMIT=5000 AIDEVOPS_IGNORE_WORKER_RESERVE=1 \
+		bash "$HELPER" upstream >/dev/null 2>"$err_file" || true
+	assert_equal "no" "$(grep -q 'REST-core worker reserve active' "$err_file" && echo yes || echo no)" "AIDEVOPS_IGNORE_WORKER_RESERVE=1 bypasses worker-reserve deferral"
+	assert_equal "yes" "$([[ -s "$api_log" ]] && echo yes || echo no)" "override calls upstream releases API"
+	return 0
+}
+
 main() {
 	TEST_ROOT=$(mktemp -d)
 	trap cleanup EXIT
+	test_monitor_worker_reserve_defers_and_overrides
 	test_catalog_atomic_push_races
 	test_monitor_reconciles_catalog_once
 	test_monitor_deduplicates_and_preserves_source

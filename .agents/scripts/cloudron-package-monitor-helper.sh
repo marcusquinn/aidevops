@@ -990,6 +990,31 @@ _cloudron_monitor_reconcile_entry() {
 	return 0
 }
 
+_cloudron_monitor_worker_reserve_allows() {
+	local mode="${1:-monitor}"
+	[[ "${AIDEVOPS_IGNORE_WORKER_RESERVE:-0}" == "1" ]] && return 0
+	(
+		if ! declare -F pulse_rest_core_priority_snapshot >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/pulse-rate-limit-circuit-breaker.sh" ]]; then
+			# shellcheck source=./pulse-rate-limit-circuit-breaker.sh
+			# shellcheck disable=SC1091  # sibling helper resolved at runtime
+			source "${SCRIPT_DIR}/pulse-rate-limit-circuit-breaker.sh" || true
+		fi
+		if ! declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/shared-gh-budget-policy.sh" ]]; then
+			# shellcheck source=./shared-gh-budget-policy.sh
+			# shellcheck disable=SC1091  # sibling helper resolved at runtime
+			source "${SCRIPT_DIR}/shared-gh-budget-policy.sh" || true
+		fi
+		if declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1; then
+			gh_budget_worker_reserve_allows || exit 1
+		fi
+		exit 0
+	) || {
+		printf '[cloudron-package-monitor] Deferring %s scan: REST-core worker reserve active\n' "$mode" >&2
+		return 1
+	}
+	return 0
+}
+
 _cloudron_monitor_run() {
 	local mode="$1"
 	local apply="$2"
@@ -997,7 +1022,9 @@ _cloudron_monitor_run() {
 	local entry=""
 	local entry_rc=0
 	local secret_rc=0
+	_cloudron_monitor_worker_reserve_allows "$mode" || return 0
 	while IFS= read -r entry; do
+		_cloudron_monitor_worker_reserve_allows "$mode" || break
 		entry_rc=0
 		secret_rc=0
 		_cloudron_monitor_publication_secret "$entry" || secret_rc=$?
@@ -1082,7 +1109,9 @@ _cloudron_monitor_setup_entry() {
 # Gaps alone return 0 so the weekly routine is not marked failed.
 _cloudron_monitor_setup_run() {
 	local failures=0 entry="" entry_rc=0
+	_cloudron_monitor_worker_reserve_allows "setup" || return 0
 	while IFS= read -r entry; do
+		_cloudron_monitor_worker_reserve_allows "setup" || break
 		entry_rc=0
 		_cloudron_monitor_setup_entry "$entry" || entry_rc=$?
 		[[ "$entry_rc" -eq 0 || "$entry_rc" -eq 3 ]] || failures=$((failures + 1))
