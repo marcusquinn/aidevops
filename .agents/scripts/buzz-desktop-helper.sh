@@ -928,7 +928,7 @@ cmd_acp() {
 
 	unset BUZZ_ACP_CWD BUZZ_ACP_MODEL
 	local rc=0
-	node "$cwd_proxy" --cwd "$worktree_root" --no-publish -- \
+	node "$cwd_proxy" --cwd "$worktree_root" --agents-link "$agents_dir" --no-publish -- \
 		"$launcher" remote-interactive \
 		--overlay "${runtime_dir}/overlay.json" \
 		--dir "$worktree_root" \

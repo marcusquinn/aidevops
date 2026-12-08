@@ -16,6 +16,7 @@ IFS=$'\n\t'
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 WORKTREE_HELPER="${AIDEVOPS_BUZZ_WORKTREE_MANAGER:-${SCRIPT_DIR}/worktree-helper.sh}"
 BUZZ_LOCK_REASON="aidevops persistent Buzz agent home (GH#41521); release with team-interface-buzz-worktree.sh"
+readonly PORCELAIN_WORKTREE_PREFIX="worktree "
 # Project validation uses a PATH Git the caller cannot modify (binary and
 # directory chain not user-writable), never a user-owned or shim Git.
 # shellcheck source=runtime-env.sh
@@ -146,6 +147,42 @@ create_agent_worktree() {
 	return 0
 }
 
+# Clear a stale missing Git worktree registration for this exact Buzz branch
+# when its directory no longer exists on disk (GH#42087). Git omits the
+# `prunable` marker while a missing worktree is still locked, so check path
+# absence directly. Never touches live directories or other branches.
+prune_stale_agent_worktree_entry() {
+	local canonical_root="$1"
+	local expected_branch="$2"
+	local porcelain="" wt_line="" entry_path="" entry_branch="" entry_locked=false
+	local pruned_any=false
+	porcelain=$("$REAL_GIT" -C "$canonical_root" worktree list --porcelain 2>/dev/null) || return 0
+	while IFS= read -r wt_line; do
+		case "$wt_line" in
+		"${PORCELAIN_WORKTREE_PREFIX}"*)
+			entry_path="${wt_line#"$PORCELAIN_WORKTREE_PREFIX"}"
+			entry_branch=""
+			entry_locked=false
+			;;
+		"branch refs/heads/"*) entry_branch="${wt_line#branch refs/heads/}" ;;
+		locked*) entry_locked=true ;;
+		"")
+			if [[ -n "$entry_path" && "$entry_branch" == "$expected_branch" && ! -e "$entry_path" && ! -L "$entry_path" ]]; then
+				if [[ "$entry_locked" == true ]]; then
+					"$REAL_GIT" -C "$canonical_root" worktree unlock "$entry_path" >/dev/null 2>&1 || true
+				fi
+				pruned_any=true
+			fi
+			entry_path=""
+			;;
+		esac
+	done <<<"${porcelain}"$'\n'
+	if [[ "$pruned_any" == true ]]; then
+		"$REAL_GIT" -C "$canonical_root" worktree prune >/dev/null 2>&1 || true
+	fi
+	return 0
+}
+
 resolve_agent_worktree() {
 	local project_root="$1"
 	local agent_slug="$2"
@@ -186,6 +223,7 @@ resolve_agent_worktree() {
 		validate_resolved_worktree "$canonical_root" "$legacy" "$branch"; then
 		worktree="$legacy"
 	elif [[ ! -d "$worktree" ]]; then
+		prune_stale_agent_worktree_entry "$canonical_root" "$branch"
 		create_agent_worktree "$canonical_root" "$branch" "$worktree" || return 1
 	fi
 	validate_resolved_worktree "$canonical_root" "$worktree" "$branch" || {
@@ -379,8 +417,8 @@ scan_repo_worktrees() {
 	porcelain=$("$REAL_GIT" -C "$repo" worktree list --porcelain 2>/dev/null) || return 0
 	while IFS= read -r line; do
 		case "$line" in
-		"worktree "*)
-			path="${line#worktree }"
+		"${PORCELAIN_WORKTREE_PREFIX}"*)
+			path="${line#"$PORCELAIN_WORKTREE_PREFIX"}"
 			branch=""
 			prunable=false
 			;;
@@ -439,8 +477,8 @@ canonical_root_for_worktree() {
 	local line=""
 	while IFS= read -r line; do
 		case "$line" in
-		"worktree "*)
-			printf '%s\n' "${line#worktree }"
+		"${PORCELAIN_WORKTREE_PREFIX}"*)
+			printf '%s\n' "${line#"$PORCELAIN_WORKTREE_PREFIX"}"
 			return 0
 			;;
 		esac
