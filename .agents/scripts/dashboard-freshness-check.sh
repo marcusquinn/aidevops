@@ -271,6 +271,10 @@ _enumerate_dashboards() {
 	if command -v gh >/dev/null 2>&1 && gh auth status &>/dev/null 2>&1; then
 		while IFS= read -r slug; do
 			[[ -n "$slug" ]] || continue
+			if ! _dashboard_freshness_worker_reserve_allows; then
+				_log "deferring remaining remote dashboard enumeration: REST-core worker reserve active"
+				break
+			fi
 			while IFS= read -r issue; do
 				[[ "$issue" =~ ^[0-9]+$ ]] || continue
 				key="${slug} ${issue}"

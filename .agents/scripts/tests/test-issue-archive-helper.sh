@@ -25,6 +25,11 @@ export AIDEVOPS_ISSUE_ARCHIVE_PER_PAGE=2
 export GIT_CONFIG_NOSYSTEM=1
 export HOME="${TEST_ROOT}/home"
 mkdir -p "$HOME"
+unset AIDEVOPS_IGNORE_WORKER_RESERVE AIDEVOPS_PULSE_REST_CORE_BUDGET_REMAINING \
+	AIDEVOPS_PULSE_REST_CORE_BUDGET_LIMIT AIDEVOPS_PULSE_WORKER_RESERVE_PERCENT \
+	AIDEVOPS_PULSE_REST_CORE_CACHE AIDEVOPS_ISSUE_ARCHIVE_REST_RESERVE \
+	AIDEVOPS_ISSUE_ARCHIVE_MAX_REQUESTS AIDEVOPS_ISSUE_ARCHIVE_RUN_MAX_REQUESTS
+printf '4000\n' >"${FIX}/rest-remaining"
 
 PASS=0
 FAIL=0
@@ -47,15 +52,23 @@ check() {
 	return 0
 }
 
-# gh stub: serves `gh api rate_limit` and `gh api -X GET <path>` from fixture
-# arrays, honouring since/sort-asc/page/per_page like the REST API.
+# gh stub: serves `gh api rate_limit`, `gh api -i user`, and `gh api -X GET <path>`
+# from fixture arrays, honouring since/sort-asc/page/per_page like the REST API.
 cat >"${STUB_BIN}/gh" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 [[ "${1:-}" == "api" ]] || exit 1
 shift
+rest_rem="4000"
+[[ -f "${FIX}/rest-remaining" ]] && rest_rem=$(tr -d '[:space:]' <"${FIX}/rest-remaining")
 if [[ "${1:-}" == "rate_limit" ]]; then
-	printf '5000\n'
+	printf '%s\n' "$rest_rem"
+	exit 0
+fi
+if [[ "${1:-}" == "-i" && "${2:-}" == "user" ]]; then
+	reset_ts=$(( $(date -u +%s) + 3600 ))
+	printf 'HTTP/2 200 \r\nx-ratelimit-remaining: %s\r\nx-ratelimit-limit: 5000\r\nx-ratelimit-reset: %s\r\nx-ratelimit-resource: core\r\n\r\n{"login":"tester"}\n' \
+		"$rest_rem" "$reset_ts"
 	exit 0
 fi
 [[ "${1:-}" == "-X" ]] && shift 2
@@ -75,7 +88,12 @@ case "$base" in
 */pulls/*/reviews) name="reviews-$(printf '%s' "$base" | awk -F/ '{print $(NF-1)}')" ;;
 *) exit 1 ;;
 esac
+[[ -f "${FIX}/defer-${name}" ]] && { echo "[gh-transport] deferred" >&2; exit 75; }
 [[ -f "${FIX}/fail-${name}" ]] && { echo "stub failure" >&2; exit 1; }
+if [[ -f "${FIX}/drop-after-${name}" ]]; then
+	printf '500\n' >"${FIX}/rest-remaining"
+	rm -f "${HOME}/.aidevops/cache/pulse-rest-core.json" "${FIX}/drop-after-${name}"
+fi
 file="${FIX}/${name}.json"
 [[ -f "$file" ]] || { printf '[]'; exit 0; }
 since=$(param since)
@@ -242,6 +260,80 @@ check "pulse dispatches r-issue-archive" grep -q '^r-issue-archive .* scripts/is
 rm -f "$ROUTINE_CAPTURE"
 AIDEVOPS_ISSUE_ARCHIVE_ENABLED=0 evaluate_archive_routine
 check "host opt-out skips pulse dispatch" test ! -e "$ROUTINE_CAPTURE"
+
+# 7. Shared REST-core worker reserve, mid-loop break, rc=75 deferral, and run cap.
+# 7a. Startup worker-reserve deferral (500/5000) stops export and run before repo reads.
+printf '500\n' >"${FIX}/rest-remaining"
+rm -f "${HOME}/.aidevops/cache/pulse-rest-core.json"
+: >"${FIX}/calls.log"
+RESERVE_LOG="${TEST_ROOT}/reserve.log"
+: >"$RESERVE_LOG"
+check "export defers cleanly below worker reserve" bash "$HELPER" export --repo o/r --remote "$REMOTE" 2>"$RESERVE_LOG"
+check "export reserve deferral makes zero repo calls" test ! -s "${FIX}/calls.log"
+check "export logs worker reserve deferral" grep -q "REST-core worker reserve active" "$RESERVE_LOG"
+: >"$RESERVE_LOG"
+check "run defers cleanly below worker reserve" bash "$HELPER" run --repos-json "${TEST_ROOT}/repos.json" 2>"$RESERVE_LOG"
+check "run reserve deferral makes zero repo calls" test ! -s "${FIX}/calls.log"
+check "override bypasses worker reserve" env AIDEVOPS_IGNORE_WORKER_RESERVE=1 bash "$HELPER" export --repo o/r --remote "$REMOTE" 2>>"${TEST_ROOT}/helper.log"
+check "override made repo calls" test -s "${FIX}/calls.log"
+
+# 7b. Explicit higher AIDEVOPS_ISSUE_ARCHIVE_REST_RESERVE floor still applies.
+printf '1500\n' >"${FIX}/rest-remaining"
+rm -f "${HOME}/.aidevops/cache/pulse-rest-core.json"
+: >"${FIX}/calls.log"
+: >"$RESERVE_LOG"
+check "higher explicit reserve floor defers cleanly" env AIDEVOPS_ISSUE_ARCHIVE_REST_RESERVE=2000 bash "$HELPER" export --repo o/r --remote "$REMOTE" 2>"$RESERVE_LOG"
+check "higher explicit reserve floor makes zero repo calls" test ! -s "${FIX}/calls.log"
+check "higher explicit reserve floor logs threshold" grep -q "reserve 2000" "$RESERVE_LOG"
+
+# 7c. Mid-loop worker-reserve drop preserves partial cursor and skips remaining streams.
+printf '4000\n' >"${FIX}/rest-remaining"
+rm -f "${HOME}/.aidevops/cache/pulse-rest-core.json"
+set_fixtures "$(issue 1 'first renamed' 2026-01-07T00:00:00Z)
+$(issue 2 'a pr' 2026-01-03T00:00:00Z pr)
+$(issue 1001 'later bucket' 2026-01-04T00:00:00Z)
+$(issue 3 'new pr' 2026-01-09T00:00:00Z pr)
+$(issue 4 'after pr' 2026-01-10T00:00:00Z)
+$(issue 5 'deferred pr' 2026-01-11T00:00:00Z pr)
+$(issue 6 'after deferred pr' 2026-01-12T00:00:00Z)" "$(comment 11 1 2026-01-05T00:00:00Z)
+$(comment 12 2 2026-01-06T00:00:00Z)
+$(comment 13 1 2026-01-08T00:00:00Z)"
+touch "${FIX}/drop-after-issues"
+: >"${FIX}/calls.log"
+: >"$RESERVE_LOG"
+check "mid-loop reserve drop exits zero cleanly" bash "$HELPER" export --repo o/r --remote "$REMOTE" 2>"$RESERVE_LOG"
+check "mid-loop reserve drop keeps cursor before deferred PR" test "$(show meta/cursor.json | jq -r '.issues')" = 2026-01-10T00:00:00Z
+check "mid-loop reserve drop skips later streams" test -z "$(grep -E 'issues/comments|pulls/comments' "${FIX}/calls.log" || true)"
+check "mid-loop reserve drop logs deferral" grep -q "REST-core worker reserve" "$RESERVE_LOG"
+
+# 7d. Transport admission deferral (rc=75) preserves partial cursor and exits zero.
+printf '4000\n' >"${FIX}/rest-remaining"
+rm -f "${HOME}/.aidevops/cache/pulse-rest-core.json"
+touch "${FIX}/defer-reviews-5"
+: >"${FIX}/calls.log"
+: >"$RESERVE_LOG"
+check "rc=75 admission deferral exits zero cleanly" bash "$HELPER" export --repo o/r --remote "$REMOTE" 2>"$RESERVE_LOG"
+check "rc=75 deferral keeps cursor before deferred PR" test "$(show meta/cursor.json | jq -r '.issues')" = 2026-01-10T00:00:00Z
+check "rc=75 deferral skips later streams" test -z "$(grep -E 'issues/comments|pulls/comments' "${FIX}/calls.log" || true)"
+check "rc=75 deferral logs rc=75" grep -q "rc=75" "$RESERVE_LOG"
+rm -f "${FIX}/defer-reviews-5"
+
+# 7e. Cumulative AIDEVOPS_ISSUE_ARCHIVE_RUN_MAX_REQUESTS stops later repos in `run`.
+REMOTE2="${TEST_ROOT}/remote2.git"
+git init -q --bare "$REMOTE2"
+CANON2="${TEST_ROOT}/canonical2"
+git init -q -b main "$CANON2"
+git -C "$CANON2" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+git -C "$CANON2" remote add origin "$REMOTE2"
+jq -n --arg c1 "$CANON" --arg c2 "$CANON2" '{initialized_repos: [
+	{slug: "o/r", path: $c1, pulse: true},
+	{slug: "o/r2", path: $c2, pulse: true}]}' >"${TEST_ROOT}/repos-two.json"
+: >"${FIX}/calls.log"
+: >"$RESERVE_LOG"
+check "run enforces cumulative request cap cleanly" env AIDEVOPS_ISSUE_ARCHIVE_RUN_MAX_REQUESTS=1 bash "$HELPER" run --repos-json "${TEST_ROOT}/repos-two.json" 2>"$RESERVE_LOG"
+check "run cap made 1 request for first repo" test "$(wc -l <"${FIX}/calls.log" | tr -d ' ')" = 1
+check "run cap skipped second repo completely" test -z "$(grep 'repos/o/r2/' "${FIX}/calls.log" || true)"
+check "run cap logs deferral of remaining repos" grep -q "run request cap (1) reached" "$RESERVE_LOG"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 if [[ "$FAIL" -ne 0 ]]; then

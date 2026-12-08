@@ -52,6 +52,7 @@ source "${BASH_SOURCE[0]%/*}/mkdir-exclusive.sh"
 #   AIDEVOPS_ISSUE_ARCHIVE_BRANCH           archive branch (aidevops/issues-archive)
 #   AIDEVOPS_ISSUE_ARCHIVE_DIR              bare cache root
 #   AIDEVOPS_ISSUE_ARCHIVE_MAX_REQUESTS     per-repository request cap (300)
+#   AIDEVOPS_ISSUE_ARCHIVE_RUN_MAX_REQUESTS cumulative `run` request cap (300; 0=unlimited)
 #   AIDEVOPS_ISSUE_ARCHIVE_REST_RESERVE     skip repo below this REST remaining (1000)
 #   AIDEVOPS_ISSUE_ARCHIVE_PER_PAGE         page size (100)
 #
@@ -61,22 +62,34 @@ source "${BASH_SOURCE[0]%/*}/mkdir-exclusive.sh"
 
 set -uo pipefail
 
+_ARC_SCRIPT_DIR="${BASH_SOURCE[0]%/*}"
+[[ "$_ARC_SCRIPT_DIR" == "${BASH_SOURCE[0]}" ]] && _ARC_SCRIPT_DIR="."
+
 ARCHIVE_BRANCH="${AIDEVOPS_ISSUE_ARCHIVE_BRANCH:-aidevops/issues-archive}"
 ARCHIVE_CACHE_ROOT="${AIDEVOPS_ISSUE_ARCHIVE_DIR:-${HOME}/.aidevops/.agent-workspace/work/issue-archive}"
 ARCHIVE_MAX_REQUESTS="${AIDEVOPS_ISSUE_ARCHIVE_MAX_REQUESTS:-300}"
+[[ "$ARCHIVE_MAX_REQUESTS" =~ ^[0-9]+$ ]] || ARCHIVE_MAX_REQUESTS=300
+ARCHIVE_RUN_MAX_REQUESTS="${AIDEVOPS_ISSUE_ARCHIVE_RUN_MAX_REQUESTS:-300}"
+[[ "$ARCHIVE_RUN_MAX_REQUESTS" =~ ^[0-9]+$ ]] || ARCHIVE_RUN_MAX_REQUESTS=300
 ARCHIVE_REST_RESERVE="${AIDEVOPS_ISSUE_ARCHIVE_REST_RESERVE:-1000}"
+[[ "$ARCHIVE_REST_RESERVE" =~ ^[0-9]+$ ]] || ARCHIVE_REST_RESERVE=1000
 ARCHIVE_PER_PAGE="${AIDEVOPS_ISSUE_ARCHIVE_PER_PAGE:-100}"
 ARCHIVE_TMP_ROOT="${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}"
 ARCHIVE_SCHEMA=1
 
 # Per-export mutable state (module scope; reset by _archive_reset_state).
 _ARC_REQUESTS=0
+_ARC_RUN_REQUESTS=0
 _ARC_BUDGET_HIT=0
+_ARC_RESERVE_HIT=0
 _ARC_FAILED=0
 _ARC_SLUG=""
 _ARC_STAGE=""
 _ARC_GIT_DIR=""
 _ARC_CURSOR=""
+_ARC_C_ISSUES=""
+_ARC_C_COMMENTS=""
+_ARC_C_REVIEW=""
 
 _log() {
 	local msg="$1"
@@ -92,6 +105,7 @@ _usage() {
 _archive_reset_state() {
 	_ARC_REQUESTS=0
 	_ARC_BUDGET_HIT=0
+	_ARC_RESERVE_HIT=0
 	_ARC_FAILED=0
 	return 0
 }
@@ -105,17 +119,35 @@ _git() {
 # One budgeted `gh api` GET. Runs in the current shell (never inside command
 # substitution) so request counters survive; the JSON array body is written
 # to the file named by $2.
-# Returns: 0 ok, 1 request failure, 3 request cap reached
+# Returns: 0 ok, 1 request failure, 3 request cap or reserve deferral reached
 #######################################
 _archive_api() {
 	local path="$1"
 	local out="$2"
+	local rc=0
 	if [[ "$_ARC_REQUESTS" -ge "$ARCHIVE_MAX_REQUESTS" ]]; then
 		_ARC_BUDGET_HIT=1
 		return 3
 	fi
+	if [[ "$ARCHIVE_RUN_MAX_REQUESTS" -gt 0 && "$_ARC_RUN_REQUESTS" -ge "$ARCHIVE_RUN_MAX_REQUESTS" ]]; then
+		_ARC_BUDGET_HIT=1
+		return 3
+	fi
+	if ! _archive_rest_allows; then
+		_ARC_BUDGET_HIT=1
+		_ARC_RESERVE_HIT=1
+		return 3
+	fi
 	_ARC_REQUESTS=$((_ARC_REQUESTS + 1))
-	if ! gh api -X GET "$path" >"$out" 2>/dev/null; then
+	_ARC_RUN_REQUESTS=$((_ARC_RUN_REQUESTS + 1))
+	gh api -X GET "$path" >"$out" 2>/dev/null || rc=$?
+	if [[ "$rc" -eq 75 ]]; then
+		_ARC_BUDGET_HIT=1
+		_ARC_RESERVE_HIT=1
+		_log "GitHub API read deferred (rc=75): ${path%%\?*}"
+		return 3
+	fi
+	if [[ "$rc" -ne 0 ]]; then
 		_log "request failed: ${path%%\?*}"
 		return 1
 	fi
@@ -127,16 +159,47 @@ _archive_api() {
 }
 
 #######################################
-# Check REST core headroom (the rate_limit endpoint is free).
-# Returns: 0 allowed, 1 below reserve
+# Check shared REST-core worker reserve plus any higher explicit floor.
+# Returns: 0 allowed, 1 below reserve or quota evidence unavailable
 #######################################
 _archive_rest_allows() {
-	local remaining=""
-	remaining=$(gh api rate_limit --jq '.resources.core.remaining' 2>/dev/null || true)
-	# Unknown budget: allow; the per-run request cap still bounds spend.
-	[[ "$remaining" =~ ^[0-9]+$ ]] || return 0
-	if [[ "$remaining" -lt "$ARCHIVE_REST_RESERVE" ]]; then
-		_log "REST core remaining ${remaining} < reserve ${ARCHIVE_REST_RESERVE}; deferring ${_ARC_SLUG}"
+	[[ "${AIDEVOPS_IGNORE_WORKER_RESERVE:-0}" == "1" ]] && return 0
+	local rc=0
+	(
+		if ! declare -F pulse_rest_core_priority_snapshot >/dev/null 2>&1 && [[ -f "${_ARC_SCRIPT_DIR}/pulse-rate-limit-circuit-breaker.sh" ]]; then
+			# shellcheck source=./pulse-rate-limit-circuit-breaker.sh
+			source "${_ARC_SCRIPT_DIR}/pulse-rate-limit-circuit-breaker.sh" || true
+		fi
+		if ! declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1 && [[ -f "${_ARC_SCRIPT_DIR}/shared-gh-budget-policy.sh" ]]; then
+			# shellcheck source=./shared-gh-budget-policy.sh
+			source "${_ARC_SCRIPT_DIR}/shared-gh-budget-policy.sh" || true
+		fi
+		if declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1; then
+			gh_budget_worker_reserve_allows || exit 1
+		fi
+		if [[ "${ARCHIVE_REST_RESERVE:-0}" -gt 0 ]]; then
+			local remaining="" snapshot="" mode="" limit="" rest=""
+			if declare -F pulse_rest_core_priority_snapshot >/dev/null 2>&1; then
+				snapshot=$(pulse_rest_core_priority_snapshot 15 2>/dev/null) || snapshot=""
+				read -r mode remaining limit rest <<<"$snapshot"
+				[[ "$mode" == "disabled" ]] && exit 0
+			fi
+			if [[ ! "$remaining" =~ ^[0-9]+$ ]]; then
+				remaining=$(gh api rate_limit --jq '.resources.core.remaining' 2>/dev/null || true)
+			fi
+			if [[ "$remaining" =~ ^[0-9]+$ && "$remaining" -lt "$ARCHIVE_REST_RESERVE" ]]; then
+				exit 2
+			fi
+		fi
+		exit 0
+	) || rc=$?
+	if [[ "$rc" -ne 0 ]]; then
+		local target="${_ARC_SLUG:-run}"
+		if [[ "$rc" -eq 2 ]]; then
+			_log "REST core remaining < reserve ${ARCHIVE_REST_RESERVE}; deferring ${target}"
+		else
+			_log "deferring ${target}: REST-core worker reserve active"
+		fi
 		return 1
 	fi
 	return 0
@@ -343,7 +406,10 @@ cmd_export() {
 	fi
 	_archive_reset_state
 	_ARC_SLUG="$slug"
-	_archive_rest_allows || return 0
+	if ! _archive_rest_allows; then
+		_ARC_RESERVE_HIT=1
+		return 0
+	fi
 
 	local safe_name="${slug//\//__}"
 	_ARC_GIT_DIR="${ARCHIVE_CACHE_ROOT}/${safe_name}.git"
@@ -366,6 +432,30 @@ cmd_export() {
 	rm -rf "$_ARC_STAGE"
 	rmdir "$lock" 2>/dev/null || true
 	return "$rc"
+}
+
+_archive_fetch_streams() {
+	local c_issues="$1"
+	local c_comments="$2"
+	local c_review="$3"
+	_ARC_C_ISSUES="$c_issues"
+	_ARC_C_COMMENTS="$c_comments"
+	_ARC_C_REVIEW="$c_review"
+	: >"${_ARC_STAGE}/issues.jsonl"
+	: >"${_ARC_STAGE}/reviews.jsonl"
+	: >"${_ARC_STAGE}/comments.jsonl"
+	: >"${_ARC_STAGE}/review_comments.jsonl"
+	_archive_stream issues "$_ARC_C_ISSUES" || _ARC_FAILED=1
+	_ARC_C_ISSUES="$_ARC_CURSOR"
+	if [[ "$_ARC_BUDGET_HIT" -eq 0 ]]; then
+		_archive_stream comments "$_ARC_C_COMMENTS" || _ARC_FAILED=1
+		_ARC_C_COMMENTS="$_ARC_CURSOR"
+	fi
+	if [[ "$_ARC_BUDGET_HIT" -eq 0 ]]; then
+		_archive_stream review_comments "$_ARC_C_REVIEW" || _ARC_FAILED=1
+		_ARC_C_REVIEW="$_ARC_CURSOR"
+	fi
+	return 0
 }
 
 _archive_export_locked() {
@@ -397,16 +487,10 @@ _archive_export_locked() {
 	c_comments=$(printf '%s' "$cursor_json" | jq -r '.comments // ""')
 	c_review=$(printf '%s' "$cursor_json" | jq -r '.review_comments // ""')
 
-	: >"${_ARC_STAGE}/issues.jsonl"
-	: >"${_ARC_STAGE}/reviews.jsonl"
-	: >"${_ARC_STAGE}/comments.jsonl"
-	: >"${_ARC_STAGE}/review_comments.jsonl"
-	_archive_stream issues "$c_issues" || _ARC_FAILED=1
-	c_issues="$_ARC_CURSOR"
-	_archive_stream comments "$c_comments" || _ARC_FAILED=1
-	c_comments="$_ARC_CURSOR"
-	_archive_stream review_comments "$c_review" || _ARC_FAILED=1
-	c_review="$_ARC_CURSOR"
+	_archive_fetch_streams "$c_issues" "$c_comments" "$c_review"
+	c_issues="$_ARC_C_ISSUES"
+	c_comments="$_ARC_C_COMMENTS"
+	c_review="$_ARC_C_REVIEW"
 
 	jq -c 'select(.kind == "issue")' "${_ARC_STAGE}/issues.jsonl" >"${_ARC_STAGE}/only-issues.jsonl"
 	jq -c 'select(.kind == "pr")' "${_ARC_STAGE}/issues.jsonl" >"${_ARC_STAGE}/only-pulls.jsonl"
@@ -487,7 +571,11 @@ _archive_finish_status() {
 		_log "${_ARC_SLUG}: partial failure; cursor kept at last fully written item"
 		return 1
 	fi
-	[[ "$_ARC_BUDGET_HIT" -eq 1 ]] && _log "${_ARC_SLUG}: request cap reached; remaining items deferred to next run"
+	if [[ "$_ARC_RESERVE_HIT" -eq 1 ]]; then
+		_log "${_ARC_SLUG}: REST-core worker reserve or admission deferral reached; remaining items deferred to next run"
+	elif [[ "$_ARC_BUDGET_HIT" -eq 1 ]]; then
+		_log "${_ARC_SLUG}: request cap reached; remaining items deferred to next run"
+	fi
 	return 0
 }
 
@@ -521,8 +609,20 @@ cmd_run() {
 		_log "repos.json not found: ${repos_json}"
 		return 0
 	fi
+	_ARC_RUN_REQUESTS=0
+	_ARC_RESERVE_HIT=0
+	_ARC_SLUG=""
+	_archive_rest_allows || return 0
 	local failures=0 slug="" path="" remote=""
 	while IFS=$'\t' read -r slug path; do
+		if [[ "$_ARC_RESERVE_HIT" -eq 1 ]]; then
+			_log "stopping run after REST-core worker reserve deferral"
+			break
+		fi
+		if [[ "$ARCHIVE_RUN_MAX_REQUESTS" -gt 0 && "$_ARC_RUN_REQUESTS" -ge "$ARCHIVE_RUN_MAX_REQUESTS" ]]; then
+			_log "run request cap (${ARCHIVE_RUN_MAX_REQUESTS}) reached; deferring remaining repositories"
+			break
+		fi
 		case "$path" in \~/*) path="${HOME}/${path#\~/}" ;; esac
 		[[ -n "$slug" && -n "$path" && -d "$path" ]] || continue
 		# Read-only query of the canonical checkout; nothing is written there.
