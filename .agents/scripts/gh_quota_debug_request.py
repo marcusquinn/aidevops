@@ -38,14 +38,29 @@ REPO_CLASSES = {
 }
 
 
+_REPO_PREFIX = re.compile(rb"^(?:repos/[^/]+/[^/]+|repositories/[0-9]+)(?:/(.*))?$")
+
+
+def _repo_subpath(path: bytes) -> bytes | None:
+    """Return the path inside a repository, or None for non-repository targets."""
+    match = _REPO_PREFIX.fullmatch(path)
+    if match is None:
+        return None
+    return match[1] or b""
+
+
 def _endpoint_class(target: bytes) -> str:
     """Map a request target to a static label; the target itself is discarded."""
-    parts = target.split(b"?", 1)[0].split(b"#", 1)[0].strip(b"/").split(b"/")
-    if parts[0] != b"repos":
-        return ROOT_CLASSES.get(parts[0], "other")
-    if len(parts) <= 3:
+    path = target.split(b"?", 1)[0].split(b"#", 1)[0].strip(b"/")
+    subpath = _repo_subpath(path)
+    if subpath is not None:
+        if not subpath:
+            return "repos-other"
+        return REPO_CLASSES.get(subpath.split(b"/", 1)[0], "repos-other")
+    parts = path.split(b"/")
+    if parts[0] == b"repos":
         return "repos-other"
-    return REPO_CLASSES.get(parts[3], "repos-other")
+    return ROOT_CLASSES.get(parts[0], "other")
 
 
 def _endpoint_family(target: bytes) -> str:
@@ -53,15 +68,20 @@ def _endpoint_family(target: bytes) -> str:
     path = target.split(b"?", 1)[0].split(b"#", 1)[0].strip(b"/")
     if path == b"user":
         return "user"
-    if re.fullmatch(rb"repos/[^/]+/[^/]+/collaborators/[^/]+/permission", path):
-        return "repos/:o/:r/collaborators/:u/permission"
-    # Only static alternatives are captured. Identifier groups contribute a
-    # presence bit, never their text; unknown/deeper suffixes remain discarded.
-    match = re.match(rb"repos/[^/]+/[^/]+/(" + b"|".join(REPO_CLASSES) +
-                     rb")(?:$|(/[^/]+)(?:/(reviews|comments|commits|files|checks|runs)(?:/|$))?)", path)
-    if match:
-        return ("repos/:o/:r/" + match[1].decode("ascii") +
-                "/:id" * bool(match[2]) + "/" + (match[3] or b"").decode("ascii")).rstrip("/")
+    subpath = _repo_subpath(path)
+    if subpath is not None:
+        if re.fullmatch(rb"collaborators/[^/]+/permission", subpath):
+            return "repos/:o/:r/collaborators/:u/permission"
+        # Only static alternatives are captured. Identifier groups contribute a
+        # presence bit, never their text; unknown/deeper suffixes remain discarded.
+        match = re.match(
+            rb"(" + b"|".join(REPO_CLASSES) +
+            rb")(?:$|(/[^/]+)(?:/(reviews|comments|commits|files|checks|runs)(?:/|$))?)",
+            subpath,
+        )
+        if match:
+            return ("repos/:o/:r/" + match[1].decode("ascii") +
+                    "/:id" * bool(match[2]) + "/" + (match[3] or b"").decode("ascii")).rstrip("/")
     return _endpoint_class(target)
 
 
