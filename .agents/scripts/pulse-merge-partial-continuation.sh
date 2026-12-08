@@ -1182,7 +1182,7 @@ _pmpc_checkpoint_spec_state() {
 		elif (.assignees == []
 			and [$labels[] | select(startswith($status))] == [$available]
 			and ($labels - $hold_list) == $labels
-			and ($labels | any(startswith("needs-")) | not)) then "restorable"
+			and ($labels | any(startswith("needs-") and (startswith("needs-secret:") | not)) | not)) then "restorable"
 		else empty end
 	' 2>/dev/null || return 1
 	return 0

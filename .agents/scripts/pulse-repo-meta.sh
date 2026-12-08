@@ -618,7 +618,9 @@ _filter_dispatchable_issue_candidates_json() {
 			select((.pullRequest // .pull_request // null) == null) |
 			select((((.url // "") | tostring | contains("/pull/"))) | not) |
 			select(($labels | index("status:blocked")) == null) |
-			select(([$labels[] | select(startswith("needs-"))] | length) == 0) |
+			# GH#42183: needs-secret:<NAME> is a runner-capability declaration
+			# evaluated at claim time, not a workflow hold label.
+			select(([$labels[] | select(startswith("needs-") and (startswith("needs-secret:") | not))] | length) == 0) |
 			# The contributor role label identifies the standing dashboard, not
 			# authorship. Exclude it even when lifecycle labels have drifted.
 			select(any($labels[]; . == ("supervisor", "contributor", "persistent", "quality-review")) | not) |
