@@ -211,6 +211,18 @@ that runs, and it differs per install, so a shipped manifest can't carry it.
   new session that is shown the conversation so far.
 - Buzz 0.5 agents are unaffected: they keep using the runtime installed by
   `aidevops buzz` and the 0.5 agent store.
+- **Do not run aidevops OpenCode agents via Buzz's built-in `buzz.acp` type**
+  (introduced in Buzz Desktop 1.0.13): `buzz.acp` auto-allows OpenCode
+  `session/request_permission` prompts during a turn and bypasses worktree
+  binding, health rollovers, and policy-refusal notices. Always use the
+  **aidevops** plugin agent type; `aidevops buzz doctor` emits a report-only
+  warning when it detects a Buzz-launched `opencode acp` running outside the
+  aidevops proxy.
+- **Hold `minBuzzVersion` in `manifest.json`:** Buzz parses plugin manifests
+  with `deny_unknown_fields`, so setting `minBuzzVersion` (added in Buzz
+  1.0.13) breaks plugin loading on Buzz Desktop 1.0.11 and earlier. Keep
+  feature-detecting host APIs (`ctx.host?.x?.()`) until the oldest supported
+  Buzz Desktop release is 1.0.13 or later.
 
 ## Remove
 

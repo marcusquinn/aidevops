@@ -126,6 +126,21 @@ Diagnostics retain only fixed runtime-owned categories. Provider file names,
 contents, paths, child stderr, SQLite errors, and record values are never copied
 into observations or diagnostics.
 
+## Built-in Buzz ACP type and manifest compatibility
+
+- **Use the aidevops plugin agent type, not `buzz.acp`:** Buzz Desktop 1.0.13+
+  ships a built-in `buzz.acp` OpenCode preset that auto-allows ACP permission
+  prompts during a turn and bypasses `aidevops-buzz-acp` /
+  `team-interface-acp-cwd-proxy.mjs` (losing linked-worktree isolation,
+  runtime rollover, and policy-refusal reporting). `aidevops buzz doctor`
+  reports a Buzz-parented raw `opencode acp` process as a report-only warning
+  (`repairable: false`) rather than killing it automatically.
+- **Hold `minBuzzVersion`:** do not add `minBuzzVersion` to
+  `.agents/plugins/buzz-aidevops/manifest.json` until Buzz Desktop 1.0.13 is
+  the oldest supported version. Earlier Buzz releases parse manifests with
+  `deny_unknown_fields` and reject unknown keys; keep runtime feature
+  detection (`ctx.host?.x?.()`) in `plugin.js`.
+
 ## Rollback and downgrade
 
 To stop observing Buzz, remove `adapter.buzz` from the runtime selection and run

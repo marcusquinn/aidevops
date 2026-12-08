@@ -18,6 +18,11 @@ PLUGIN_VERSION_RE = re.compile(
     r'^const PLUGIN_VERSION = "([0-9]+\.[0-9]+\.[0-9]+)";$', re.MULTILINE
 )
 BUNDLE_SEGMENT_RE = re.compile(r"/runtime-bundles/([^/\s]+)/")
+BUZZ_PARENT_RE = re.compile(
+    r"(?:buzz\.app|xyz\.block\.buzz|buzz[-_]desktop|buzz[-_]app|buzzodz|buzz\.acp|(?:^|/)buzz(?:\s|$))",
+    re.IGNORECASE,
+)
+OPENCODE_ACP_RE = re.compile(r"(?:^|[\s/])opencode(?:\s+\S+)*\s+acp(?:\s|$)")
 
 
 def _read_plugin_version(plugin_path: Path) -> str | None:
@@ -48,24 +53,69 @@ def _extract_cwd_arg(command: str) -> str | None:
     return None
 
 
+def _is_aidevops_acp_wrapper(command: str) -> bool:
+    return (
+        "team-interface-acp-cwd-proxy.mjs" in command
+        or "aidevops-buzz-acp" in command
+        or "aidevops buzz acp" in command
+    )
+
+
+def _is_raw_opencode_acp_command(command: str) -> bool:
+    return not _is_aidevops_acp_wrapper(command) and bool(OPENCODE_ACP_RE.search(command))
+
+
+def _is_buzz_parent_command(parent_command: str) -> bool:
+    if not parent_command or _is_aidevops_acp_wrapper(parent_command):
+        return False
+    return bool(BUZZ_PARENT_RE.search(parent_command))
+
+
 def _is_buzz_acp_command(command: str) -> bool:
     if "team-interface-acp-cwd-proxy.mjs" in command:
         return True
     return "opencode" in command and " acp " in f" {command} " and "--cwd" in command
 
 
-def _parse_ps_row(line: str, current_uid: int) -> dict[str, Any] | None:
-    parts = line.strip().split(None, 2)
-    if len(parts) < 3:
+def _is_relevant_acp_process(proc: dict[str, Any]) -> bool:
+    cmd = str(proc.get("command") or "")
+    if _is_buzz_acp_command(cmd):
+        return True
+    return _is_raw_opencode_acp_command(cmd) and _is_buzz_parent_command(
+        str(proc.get("parent_command") or "")
+    )
+
+
+def _parse_raw_ps_row(line: str, current_uid: int) -> dict[str, Any] | None:
+    parts = line.strip().split(None, 3)
+    if len(parts) < 4:
         return None
     try:
         pid = int(parts[0])
-        uid = int(parts[1])
+        ppid = int(parts[1])
+        uid = int(parts[2])
     except ValueError:
         return None
-    if uid != current_uid or pid == os.getpid() or not _is_buzz_acp_command(parts[2]):
+    if uid != current_uid or pid == os.getpid():
         return None
-    return {"pid": pid, "uid": uid, "command": parts[2]}
+    return {"pid": pid, "ppid": ppid, "uid": uid, "command": parts[3]}
+
+
+def _attach_parent_commands(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_pid = {
+        int(row["pid"]): str(row.get("command") or "")
+        for row in rows
+        if isinstance(row.get("pid"), int)
+    }
+    enriched: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        if not item.get("parent_command"):
+            ppid = item.get("ppid")
+            if isinstance(ppid, int) and ppid in by_pid:
+                item["parent_command"] = by_pid[ppid]
+        enriched.append(item)
+    return enriched
 
 
 def list_buzz_acp_processes() -> list[dict[str, Any]]:
@@ -73,13 +123,14 @@ def list_buzz_acp_processes() -> list[dict[str, Any]]:
     if fixture_path:
         try:
             raw = json.loads(Path(fixture_path).read_text(encoding="utf-8"))
-            return [row for row in raw if isinstance(row, dict)]
+            rows = [row for row in raw if isinstance(row, dict)]
+            return _attach_parent_commands(rows)
         except (OSError, json.JSONDecodeError, TypeError):
             return []
     ps_bin = "/bin/ps" if Path("/bin/ps").is_file() else "ps"
     try:
         proc = subprocess.run(  # nosec B603 -- fixed system ps executable
-            [ps_bin, "-axo", "pid=,uid=,command="],
+            [ps_bin, "-axo", "pid=,ppid=,uid=,command="],
             capture_output=True,
             text=True,
             timeout=3.0,
@@ -90,8 +141,40 @@ def list_buzz_acp_processes() -> list[dict[str, Any]]:
     if proc.returncode != 0:
         return []
     current_uid = os.getuid()
-    rows = (_parse_ps_row(line, current_uid) for line in proc.stdout.splitlines())
-    return [row for row in rows if row is not None]
+    all_rows = [
+        row
+        for line in proc.stdout.splitlines()
+        if (row := _parse_raw_ps_row(line, current_uid)) is not None
+    ]
+    return [row for row in _attach_parent_commands(all_rows) if _is_relevant_acp_process(row)]
+
+
+def _inspect_builtin_buzz_acp(proc: dict[str, Any]) -> dict[str, Any] | None:
+    pid = proc.get("pid")
+    cmd = str(proc.get("command") or "")
+    parent_cmd = str(proc.get("parent_command") or "")
+    if not isinstance(pid, int) or pid <= 1:
+        return None
+    if not (_is_raw_opencode_acp_command(cmd) and _is_buzz_parent_command(parent_cmd)):
+        return None
+    agent_name = str(proc.get("agent") or "").strip()
+    cwd_arg = proc.get("cwd") if isinstance(proc.get("cwd"), str) else _extract_cwd_arg(cmd)
+    label_parts = [part for part in (agent_name, f"cwd={cwd_arg}" if cwd_arg else "") if part]
+    detail = f" ({', '.join(label_parts)})" if label_parts else ""
+    return {
+        "category": "processes",
+        "severity": "warning",
+        "target": f"pid:{pid}",
+        "summary": (
+            f"Buzz built-in ACP (buzz.acp) OpenCode process pid={pid}{detail} runs outside the "
+            "aidevops plugin (auto-allows permission prompts and skips worktree/health guards)"
+        ),
+        "repairable": False,
+        "action": (
+            "Switch this agent in Buzz Desktop from the built-in ACP type (buzz.acp) to "
+            "the aidevops plugin agent type (report-only; not auto-repaired)"
+        ),
+    }
 
 
 def _inspect_acp_process(
@@ -100,6 +183,10 @@ def _inspect_acp_process(
     pid = proc.get("pid")
     cmd = str(proc.get("command") or "")
     if not isinstance(pid, int) or pid <= 1 or not _is_buzz_acp_command(cmd):
+        return None
+    if _is_raw_opencode_acp_command(cmd) and _is_buzz_parent_command(
+        str(proc.get("parent_command") or "")
+    ):
         return None
     cwd_arg = proc.get("cwd") if isinstance(proc.get("cwd"), str) else _extract_cwd_arg(cmd)
     reasons: list[str] = []
@@ -127,6 +214,10 @@ def check_acp_processes(agents_dir: Path) -> tuple[list[dict[str, Any]], list[di
     findings: list[dict[str, Any]] = []
     repair_targets: list[dict[str, Any]] = []
     for proc in list_buzz_acp_processes():
+        builtin_finding = _inspect_builtin_buzz_acp(proc)
+        if builtin_finding is not None:
+            findings.append(builtin_finding)
+            continue
         inspected = _inspect_acp_process(proc, active_bundle)
         if inspected is not None:
             findings.append(inspected[0])
