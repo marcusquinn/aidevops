@@ -9,7 +9,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 HELPER="${SCRIPT_DIR}/../actions-event-policy-helper.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
-mkdir -p "$TMP/bin" "$TMP/fx"
+mkdir -p "$TMP/bin" "$TMP/fx" "$TMP/home"
+export HOME="$TMP/home"
+unset AIDEVOPS_IGNORE_WORKER_RESERVE AIDEVOPS_PULSE_REST_CORE_BUDGET_REMAINING \
+	AIDEVOPS_PULSE_REST_CORE_BUDGET_LIMIT AIDEVOPS_PULSE_WORKER_RESERVE_PERCENT \
+	AIDEVOPS_PULSE_REST_CORE_CACHE
+printf '4000\n' >"$TMP/fx/rest-remaining"
 FAILS=0
 
 assert() {
@@ -28,6 +33,14 @@ cat >"$TMP/bin/gh" <<'SHIM'
 #!/usr/bin/env bash
 # Fixture-driven gh shim: maps the endpoint to $FX/<slug-with-underscores>/<name>.
 fx="${FX_DIR:?}"
+rest_rem="4000"
+[[ -f "$fx/rest-remaining" ]] && rest_rem=$(tr -d '[:space:]' <"$fx/rest-remaining")
+if [[ "${1:-}" == "api" && "${2:-}" == "-i" && "${3:-}" == "user" ]]; then
+	reset_ts=$(( $(date -u +%s) + 3600 ))
+	printf 'HTTP/2 200 \r\nx-ratelimit-remaining: %s\r\nx-ratelimit-limit: 5000\r\nx-ratelimit-reset: %s\r\nx-ratelimit-resource: core\r\n\r\n{"login":"tester"}\n' \
+		"$rest_rem" "$reset_ts"
+	exit 0
+fi
 method="GET"
 endpoint=""
 while [[ $# -gt 0 ]]; do
@@ -43,8 +56,17 @@ if [[ "$method" != "GET" ]]; then
 	cat >"$fx/last-body.json"
 	exit 0
 fi
+printf '%s\n' "$endpoint" >>"$fx/gets.log"
 key="${endpoint%%\?*}"
 key="${key//\//__}"
+if [[ -f "$fx/defer-$key" ]]; then
+	printf '[gh-transport] deferred\n' >&2
+	exit 75
+fi
+if [[ -f "$fx/drop-after-$key" ]]; then
+	printf '500\n' >"$fx/rest-remaining"
+	rm -f "${HOME}/.aidevops/cache/pulse-rest-core.json" "$fx/drop-after-$key"
+fi
 if [[ -f "$fx/$key" ]]; then
 	cat "$fx/$key"
 	exit 0
@@ -159,6 +181,48 @@ assert "all-managed does not list contributed repo" "$(grep -q 'x/contrib' "$TMP
 printf '%s' '{"initialized_repos":[{"slug":"o/none"},{"slug":"o/missing"}]}' >"$TMP/repos2.json"
 AIDEVOPS_REPOS_JSON="$TMP/repos2.json" "$HELPER" status --all-managed >/dev/null 2>&1
 assert "all-managed still fails on owned repo API error" "$([[ $? -eq 2 ]] && echo 0 || echo 1)"
+
+# Worker reserve gating for --all-managed (GH#42151): startup deferral, override,
+# targeted --repo exemption, mid-loop break, and rc=75 clean deferral.
+printf '500\n' >"$fx/rest-remaining"
+rm -f "${HOME}/.aidevops/cache/pulse-rest-core.json"
+: >"$fx/gets.log"
+AIDEVOPS_REPOS_JSON="$TMP/repos.json" "$HELPER" status --all-managed >"$TMP/out" 2>&1
+assert "all-managed defers cleanly below worker reserve (exit 0)" "$?"
+assert "all-managed startup deferral makes zero repo calls" "$([[ ! -s "$fx/gets.log" ]] && echo 0 || echo 1)"
+assert "all-managed startup deferral logs reserve notice" "$(grep -q 'REST-core worker reserve active' "$TMP/out" && echo 0 || echo 1)"
+
+: >"$fx/gets.log"
+"$HELPER" status --repo o/none >"$TMP/out" 2>&1
+assert "targeted --repo status bypasses background worker reserve" "$?"
+assert "targeted --repo status performed repo read" "$(grep -q '^repos/o/none$' "$fx/gets.log" && echo 0 || echo 1)"
+
+: >"$fx/gets.log"
+AIDEVOPS_IGNORE_WORKER_RESERVE=1 AIDEVOPS_REPOS_JSON="$TMP/repos.json" "$HELPER" status --all-managed >"$TMP/out" 2>&1
+assert "AIDEVOPS_IGNORE_WORKER_RESERVE=1 overrides all-managed deferral" "$?"
+assert "override scanned owned repo" "$(grep -q '^repos/o/none$' "$fx/gets.log" && echo 0 || echo 1)"
+
+printf '4000\n' >"$fx/rest-remaining"
+rm -f "${HOME}/.aidevops/cache/pulse-rest-core.json"
+printf '%s' '{"initialized_repos":[{"slug":"o/none"},{"slug":"o/pub"}]}' >"$TMP/repos-mid.json"
+touch "$fx/drop-after-repos__o__none"
+: >"$fx/gets.log"
+AIDEVOPS_REPOS_JSON="$TMP/repos-mid.json" "$HELPER" status --all-managed >"$TMP/out" 2>&1
+assert "mid-loop worker reserve drop exits 0 cleanly" "$?"
+assert "mid-loop reserve checked first repo" "$(grep -q '^repos/o/none$' "$fx/gets.log" && echo 0 || echo 1)"
+assert "mid-loop reserve skipped second repo" "$(grep -q '^repos/o/pub$' "$fx/gets.log" && echo 1 || echo 0)"
+assert "mid-loop reserve logs remaining deferred" "$(grep -q 'remaining deferred' "$TMP/out" && echo 0 || echo 1)"
+
+printf '4000\n' >"$fx/rest-remaining"
+rm -f "${HOME}/.aidevops/cache/pulse-rest-core.json"
+printf '%s' '{"initialized_repos":[{"slug":"o/none"},{"slug":"o/pub"},{"slug":"o/missing"}]}' >"$TMP/repos-rc75.json"
+touch "$fx/defer-repos__o__pub"
+: >"$fx/gets.log"
+AIDEVOPS_REPOS_JSON="$TMP/repos-rc75.json" "$HELPER" status --all-managed >"$TMP/out" 2>&1
+assert "mid-loop rc=75 deferral exits 0 cleanly (not error 2)" "$?"
+assert "mid-loop rc=75 skipped third repo" "$(grep -q '^repos/o/missing$' "$fx/gets.log" && echo 1 || echo 0)"
+assert "mid-loop rc=75 logs deferral notice" "$(grep -q 'rc=75' "$TMP/out" && echo 0 || echo 1)"
+rm -f "$fx/defer-repos__o__pub"
 
 if [[ "$FAILS" -ne 0 ]]; then
 	printf '%s failure(s)\n' "$FAILS"

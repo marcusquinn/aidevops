@@ -133,17 +133,21 @@ _policy_fetch_file() {
 _policy_list_workflows() {
 	local slug="$1"
 	local branch="$2"
-	local err_file="" err_text=""
+	local err_file="" err_text="" api_rc=0
 	err_file=$(mktemp) || {
 		_policy_error "cannot create temp file"
 		return 1
 	}
-	if _POLICY_LISTING=$(_policy_api_read "repos/${slug}/contents/${WORKFLOW_DIR}?ref=${branch}" 2>"$err_file"); then
+	_POLICY_LISTING=$(_policy_api_read "repos/${slug}/contents/${WORKFLOW_DIR}?ref=${branch}" 2>"$err_file") || api_rc=$?
+	if [[ "$api_rc" -eq 0 ]]; then
 		rm -f "$err_file"
 		return 0
 	fi
 	err_text=$(cat "$err_file")
 	rm -f "$err_file"
+	if [[ "$api_rc" -eq 75 ]]; then
+		return 75
+	fi
 	# gh api prints the status as the trailing "(HTTP NNN)" of its error line.
 	if grep -Eq '^gh: .*\(HTTP 404\)[[:space:]]*$' <<<"$err_text"; then
 		_POLICY_LISTING="[]"
@@ -238,11 +242,14 @@ _policy_scan() {
 	local slug="$1"
 	local mode="${2:-}"
 	local repo_json="" default_branch="" visibility="" listing="" path="" sha="" content=""
-	local analysis="" entries="[]"
-	repo_json=$(_policy_api_read "repos/${slug}") || {
+	local analysis="" entries="[]" api_rc=0
+	repo_json=$(_policy_api_read "repos/${slug}") || api_rc=$?
+	if [[ "$api_rc" -eq 75 ]]; then
+		return 75
+	elif [[ "$api_rc" -ne 0 ]]; then
 		_policy_error "cannot read repository ${slug}"
 		return 1
-	}
+	fi
 	default_branch=$(jq -r '.default_branch // empty' <<<"$repo_json")
 	visibility=$(jq -r '.visibility // (if .private then "private" else "public" end)' <<<"$repo_json")
 	if [[ -z "$default_branch" ]]; then
@@ -254,7 +261,13 @@ _policy_scan() {
 			'{default_branch:$b, visibility:$v, public:false, workflows:[]}')
 		return 0
 	fi
-	_policy_list_workflows "$slug" "$default_branch" || return 1
+	api_rc=0
+	_policy_list_workflows "$slug" "$default_branch" || api_rc=$?
+	if [[ "$api_rc" -eq 75 ]]; then
+		return 75
+	elif [[ "$api_rc" -ne 0 ]]; then
+		return 1
+	fi
 	listing="$_POLICY_LISTING"
 	while IFS=$'\t' read -r path sha; do
 		[[ -n "$path" ]] || continue
@@ -264,10 +277,14 @@ _policy_scan() {
 		esac
 		# The sha comes from this run's live listing; a miss or bad entry refetches.
 		if ! analysis=$(_policy_cache_read "$sha"); then
-			content=$(_policy_fetch_file "$slug" "$path" "$default_branch" "$sha") || {
+			api_rc=0
+			content=$(_policy_fetch_file "$slug" "$path" "$default_branch" "$sha") || api_rc=$?
+			if [[ "$api_rc" -eq 75 ]]; then
+				return 75
+			elif [[ "$api_rc" -ne 0 ]]; then
 				_policy_error "cannot read ${path} in ${slug}"
 				return 1
-			}
+			fi
 			analysis=$(_policy_analyze_content "$content")
 			_policy_cache_write "$sha" "$analysis"
 		fi
@@ -316,15 +333,26 @@ _policy_uncovered_paths() {
 
 _policy_read_policies() {
 	local slug="$1"
-	local listing="" links="" link="" detail="" details='[]'
-	listing=$(_policy_api_read "repos/${slug}/actions/policies?has_parents=true") || return 1
+	local listing="" links="" link="" detail="" details='[]' api_rc=0
+	listing=$(_policy_api_read "repos/${slug}/actions/policies?has_parents=true") || api_rc=$?
+	if [[ "$api_rc" -eq 75 ]]; then
+		return 75
+	elif [[ "$api_rc" -ne 0 ]]; then
+		return 1
+	fi
 	links=$(jq -r '
 		.policies | if type != "array" then error("invalid policies") else . end
 		| .[] | ._links.self.href
 		| if startswith("https://api.github.com/") then . else error("invalid policy link") end' <<<"$listing") || return 1
 	while IFS= read -r link; do
 		[[ -n "$link" ]] || continue
-		detail=$(_policy_api_read "${link#https://api.github.com/}") || return 1
+		api_rc=0
+		detail=$(_policy_api_read "${link#https://api.github.com/}") || api_rc=$?
+		if [[ "$api_rc" -eq 75 ]]; then
+			return 75
+		elif [[ "$api_rc" -ne 0 ]]; then
+			return 1
+		fi
 		details=$(jq -ce --argjson detail "$detail" '. + [$detail]' <<<"$details") || return 1
 	done <<<"$links"
 	jq -c '{total_count: length, policies: .}' <<<"$details"
@@ -333,8 +361,13 @@ _policy_read_policies() {
 
 _policy_cmd_status() {
 	local slug="$1"
-	local policies="" uncovered="" count=""
-	_policy_scan "$slug" skip-nonpublic || return 2
+	local policies="" uncovered="" count="" scan_rc=0 read_rc=0
+	_policy_scan "$slug" skip-nonpublic || scan_rc=$?
+	if [[ "$scan_rc" -eq 75 ]]; then
+		return 75
+	elif [[ "$scan_rc" -ne 0 ]]; then
+		return 2
+	fi
 	if [[ "$(jq -r '.public' <<<"$_POLICY_SCAN_JSON")" != "$_T" ]]; then
 		printf 'OK %s: not applicable (non-public repository)\n' "$slug"
 		return 0
@@ -344,10 +377,13 @@ _policy_cmd_status() {
 		printf 'OK %s: not applicable (no %s workflows)\n' "$slug" "$POLICY_EVENT"
 		return 0
 	fi
-	policies=$(_policy_read_policies "$slug") || {
+	policies=$(_policy_read_policies "$slug") || read_rc=$?
+	if [[ "$read_rc" -eq 75 ]]; then
+		return 75
+	elif [[ "$read_rc" -ne 0 ]]; then
 		_policy_error "cannot read Actions policies for ${slug}" || true
 		return 2
-	}
+	fi
 	uncovered=$(_policy_uncovered_paths "$policies") || return 2
 	if [[ -z "$uncovered" ]]; then
 		printf 'OK %s: %s workflow(s) covered by an Actions event policy\n' "$slug" "$count"
@@ -379,7 +415,13 @@ _policy_require_plannable() {
 
 _policy_cmd_plan() {
 	local slug="$1"
-	_policy_scan "$slug" || return 2
+	local scan_rc=0
+	_policy_scan "$slug" || scan_rc=$?
+	if [[ "$scan_rc" -eq 75 ]]; then
+		return 75
+	elif [[ "$scan_rc" -ne 0 ]]; then
+		return 2
+	fi
 	_policy_require_plannable || return 1
 	_policy_build_body
 	return $?
@@ -426,25 +468,62 @@ _policy_managed_public_slugs() {
 	return $?
 }
 
+_policy_worker_reserve_allows() {
+	[[ "${AIDEVOPS_IGNORE_WORKER_RESERVE:-0}" == "1" ]] && return 0
+	(
+		if ! declare -F pulse_rest_core_priority_snapshot >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/pulse-rate-limit-circuit-breaker.sh" ]]; then
+			# shellcheck source=./pulse-rate-limit-circuit-breaker.sh
+			source "${SCRIPT_DIR}/pulse-rate-limit-circuit-breaker.sh" || true
+		fi
+		if ! declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/shared-gh-budget-policy.sh" ]]; then
+			# shellcheck source=./shared-gh-budget-policy.sh
+			source "${SCRIPT_DIR}/shared-gh-budget-policy.sh" || true
+		fi
+		if declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1; then
+			gh_budget_worker_reserve_allows || exit 1
+		fi
+		exit 0
+	) || {
+		printf '[actions-event-policy] Deferring --all-managed scan: REST-core worker reserve active\n' >&2
+		return 1
+	}
+	return 0
+}
+
 _policy_cmd_all() {
 	local command="$1"
-	local slug="" rc=0 overall=0 total=0 uncovered=0
+	local slug="" rc=0 overall=0 total=0 uncovered=0 deferred=0
 	local slugs=""
+	if ! _policy_worker_reserve_allows; then
+		return 0
+	fi
 	slugs=$(_policy_managed_public_slugs) || return 2
 	while IFS= read -r slug; do
 		[[ -n "$slug" ]] || continue
 		_policy_validate_repo "$slug" || continue
+		if ! _policy_worker_reserve_allows; then
+			deferred=1
+			break
+		fi
 		total=$((total + 1))
 		rc=0
 		"_policy_cmd_${command}" "$slug" || rc=$?
-		if [[ "$rc" -eq 1 ]]; then
+		if [[ "$rc" -eq 75 ]]; then
+			printf '[actions-event-policy] Deferring remaining repositories after GitHub API read deferral (rc=75) on %s\n' "$slug" >&2
+			deferred=1
+			break
+		elif [[ "$rc" -eq 1 ]]; then
 			uncovered=$((uncovered + 1))
 			[[ "$overall" -eq 0 ]] && overall=1
 		elif [[ "$rc" -ne 0 ]]; then
 			overall=2
 		fi
 	done <<<"$slugs"
-	printf 'Summary: %s repositories checked, %s uncovered/unplannable\n' "$total" "$uncovered" >&2
+	if [[ "$deferred" -eq 1 ]]; then
+		printf 'Summary: %s repositories checked, %s uncovered/unplannable (remaining deferred)\n' "$total" "$uncovered" >&2
+	else
+		printf 'Summary: %s repositories checked, %s uncovered/unplannable\n' "$total" "$uncovered" >&2
+	fi
 	return "$overall"
 }
 
