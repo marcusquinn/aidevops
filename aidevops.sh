@@ -926,7 +926,12 @@ _repos_list() {
 	fi
 	local current_ver
 	current_ver=$(get_version)
-	jq -r '.initialized_repos[] | "\(.path)|\(.version)|\((.features // []) | join(","))|\(if .maintenance == false then false else true end)|\(.pulse // false)|\(.checkpoint_policy.auto_resolve_decisions == true)|\(.checkpoint_policy.auto_continue_unknown_pending_work == true)"' "$REPOS_FILE" 2>/dev/null | while IFS='|' read -r path version features maintenance pulse decisions pending; do
+	jq -r '(.buzz.cross_repo_default == true) as $buzz_default | .initialized_repos[] |
+		(if .buzz_cross_repo == true then "on (explicit)"
+		 elif .buzz_cross_repo == false then "off (override)"
+		 elif ($buzz_default and .role == "maintainer" and .maintenance != false and .local_only != true and .contributed != true) then "on (default)"
+		 else "off" end) as $buzz_xrepo |
+		"\(.path)|\(.version)|\((.features // []) | join(","))|\(if .maintenance == false then false else true end)|\(.pulse // false)|\(.checkpoint_policy.auto_resolve_decisions == true)|\(.checkpoint_policy.auto_continue_unknown_pending_work == true)|\($buzz_xrepo)"' "$REPOS_FILE" 2>/dev/null | while IFS='|' read -r path version features maintenance pulse decisions pending buzz_xrepo; do
 		local name
 		name=$(basename "$path")
 		local status="✓" status_color="$GREEN"
@@ -948,6 +953,7 @@ _repos_list() {
 			echo "    Automation: dormant (Pulse: off)"
 		fi
 		echo "    Checkpoint policy: decisions=$decisions pending-work=$pending"
+		echo "    Buzz cross-repo: $buzz_xrepo"
 		echo ""
 	done
 	echo "Legend: ✓ up-to-date  ↑ update available  ✗ not found"
@@ -1263,6 +1269,10 @@ cmd_repos() {
 		shift
 		_repos_actions "$@"
 		;;
+	buzz-cross-repo)
+		shift
+		_repos_buzz_cross_repo "$@"
+		;;
 	*)
 		echo "Usage: aidevops repos <command>"
 		echo ""
@@ -1287,6 +1297,8 @@ cmd_repos() {
 		echo "           Show recent gh requests by credential and Pulse auth route"
 		echo "  actions <on|off> [repo] [reason]"
 		echo "           Record GitHub Actions availability; off requires exact-head local checks"
+		echo "  buzz-cross-repo <default|slug|path|--all> <on|off|unset>"
+		echo "           Configure opt-in Buzz cross-repo routing (default applies to maintained repos)"
 		;;
 	esac
 }

@@ -698,6 +698,26 @@ _buzz_report_health_summary() {
 	return 0
 }
 
+_buzz_report_cross_repo_summary() {
+	local repos_file="${HOME}/.config/aidevops/repos.json"
+	[[ -f "$repos_file" && ! -L "$repos_file" && -r "$repos_file" ]] || return 0
+	command -v jq >/dev/null 2>&1 || return 0
+	local summary=""
+	summary=$(jq -r '
+		(.buzz.cross_repo_default == true) as $d |
+		([.initialized_repos[]? | select(
+			.buzz_cross_repo == true or
+			(.buzz_cross_repo != false and $d and .role == "maintainer" and .maintenance != false and .local_only != true and .contributed != true)
+		)] | length) as $count |
+		"\($count)|\(if $d then "on" else "off" end)"
+	' "$repos_file" 2>/dev/null) || return 0
+	local count="${summary%%|*}"
+	local default_state="${summary#*|}"
+	[[ "$count" =~ ^[0-9]+$ ]] || return 0
+	printf 'Buzz cross-repo routing: %s routable repo(s) (default: %s)\n' "$count" "$default_state"
+	return 0
+}
+
 cmd_status() {
 	local plugin_file="${HOME}/.aidevops/plugins/buzz-aidevops/plugin.js"
 	local plugin_version="not deployed"
@@ -714,6 +734,7 @@ cmd_status() {
 	fi
 	printf 'Buzz plugin deployed: %s\n' "$plugin_version"
 	_buzz_report_health_summary
+	_buzz_report_cross_repo_summary
 	if [[ "$(_buzz_platform)" != "$BUZZ_PLATFORM_DARWIN" ]]; then
 		printf 'Buzz Desktop compatibility: not applicable\n'
 		return 0

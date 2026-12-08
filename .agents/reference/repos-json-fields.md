@@ -376,3 +376,15 @@ See `.agents/aidevops/cases-plane.md` for the full directory contract, dossier.t
 | Field | Values | Description |
 |-------|--------|-------------|
 | `platform` | `"shopify"` | Platform-specific MCP server integration. `"shopify"` enables `shopify-dev-mcp` (schema-aware GraphQL, Liquid validation, Admin API). Requires Shopify CLI 3.93.0+. Config: `configs/mcp-templates/shopify-dev-mcp-config.json.txt`. |
+
+## Buzz Desktop Cross-Repo Routing
+
+Top-level key `buzz` and per-repo fields in `~/.config/aidevops/repos.json` (never `.aidevops.json`) control opt-in Buzz Desktop cross-repo turn routing (GH#42097, GH#42170):
+
+| Field | Scope | Type | Description |
+|-------|-------|------|-------------|
+| `buzz.cross_repo_default` | Top-level | bool | Opt-in registry default (`false` when absent or non-boolean). When `true`, allows cross-repo routing for entries with `role: "maintainer"`, `maintenance != false`, `local_only != true`, and `contributed != true` unless overridden per repo. |
+| `buzz_cross_repo` | Repo entry | bool | Explicit per-repo override. `true` enables routing (even when default is off or repo is non-maintainer); `false` always refuses routing and beats `buzz.cross_repo_default: true`. |
+| `buzz_channels` | Repo entry | string[] | Optional Buzz channel IDs mapped directly to this repository when cross-repo routing is effectively enabled. |
+
+CLI: `aidevops repos buzz-cross-repo <default|slug|path|--all> <on|off|unset>` — updates `repos.json` atomically under the registry lock (`--all on` applies only to maintained repositories).

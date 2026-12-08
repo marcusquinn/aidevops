@@ -13,7 +13,7 @@
 export const inject = ["react", "settingsCards", "host", "agents"];
 
 // Bump only when plugin files change; Buzz revisions are content hashes.
-const PLUGIN_VERSION = "1.5.0";
+const PLUGIN_VERSION = "1.6.0";
 const TYPE_ID = "aidevops";
 /** An empty project folder means the aidevops repository registered on this
  * computer: the launcher resolves it from `repos.json`. Agents for a project
@@ -389,6 +389,15 @@ function parseRepoSelectors(text) {
   return found;
 }
 
+// #aidevops:trust-boundary — explicit per-repo setting always wins; registry-wide
+// buzz.cross_repo_default applies only to maintained repositories.
+function isEffectiveBuzzCrossRepo(entry, crossRepoDefault) {
+  if (entry.buzz_cross_repo === true) return true;
+  if (entry.buzz_cross_repo === false || crossRepoDefault !== true) return false;
+  if (entry.role !== "maintainer") return false;
+  return entry.maintenance !== false && entry.local_only !== true && entry.contributed !== true;
+}
+
 function normalizeRepoEntries(rawText) {
   let parsed;
   try {
@@ -396,6 +405,7 @@ function normalizeRepoEntries(rawText) {
   } catch {
     return [];
   }
+  const crossRepoDefault = parsed?.buzz?.cross_repo_default === true;
   const entries = Array.isArray(parsed?.initialized_repos) ? parsed.initialized_repos : [];
   return entries
     .filter((entry) => entry && typeof entry === "object" && typeof entry.path === "string" && entry.path.trim())
@@ -409,7 +419,7 @@ function normalizeRepoEntries(rawText) {
         path: repoPath,
         slug,
         name: slug.includes("/") ? slug.split("/").pop() : basename(repoPath),
-        buzzCrossRepo: entry.buzz_cross_repo === true,
+        buzzCrossRepo: isEffectiveBuzzCrossRepo(entry, crossRepoDefault),
         buzzChannels: channels,
       };
     });
@@ -427,7 +437,7 @@ function matchRepoBySelector(selector, repos) {
   if (matches.length === 0) {
     return {
       status: "refused",
-      message: `No registered repository in \`~/.config/aidevops/repos.json\` matches \`repo:${selector}\`. Register the checkout and set \`"buzz_cross_repo": true\` to route turns there.`,
+      message: `No registered repository in \`~/.config/aidevops/repos.json\` matches \`repo:${selector}\`. Register the checkout and enable routing with \`aidevops repos buzz-cross-repo <owner/repo> on\` (or \`aidevops repos buzz-cross-repo default on\` for maintained repos).`,
     };
   }
   if (matches.length > 1) {
@@ -439,9 +449,10 @@ function matchRepoBySelector(selector, repos) {
   }
   const target = matches[0];
   if (!target.buzzCrossRepo) {
+    const targetName = target.slug || basename(target.path);
     return {
       status: "refused",
-      message: `\`${target.slug || basename(target.path)}\` is read-only for cross-repo Buzz sessions (\`buzz_cross_repo\` is not enabled). Add \`"buzz_cross_repo": true\` to its entry in \`~/.config/aidevops/repos.json\`, or use a dedicated Buzz agent for that project.`,
+      message: `\`${targetName}\` is read-only for cross-repo Buzz sessions (\`buzz_cross_repo\` is not enabled). Enable it with \`aidevops repos buzz-cross-repo ${targetName} on\` (or \`aidevops repos buzz-cross-repo default on\` for maintained repos), or use a dedicated Buzz agent for that project.`,
     };
   }
   return { status: "routed", project: target.path, slug: target.slug || target.name };
