@@ -305,7 +305,11 @@ jobs:
             }
       
       - name: Run OpenCode Agent
-        uses: anomalyco/opencode/github@4e517ca4987fd57daffef1b47dd16c31c165b114 # v2.4.3
+        # Pin the action-bearing tag, not the CLI release tag. Upstream removed
+        # the github/ action source (anomalyco/opencode#59032), so main release
+        # tags (v2.4.x) no longer contain action.yml. Existing users continue
+        # on the locked github-v1.x action tags; this is the latest (github-v1.2.28).
+        uses: anomalyco/opencode/github@17b79f4e0c16dcff200b0417567ed22aeb2d7166 # github-v1.2.28
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         with:
