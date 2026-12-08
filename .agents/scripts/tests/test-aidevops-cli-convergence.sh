@@ -344,6 +344,82 @@ test_unset_home_does_not_resolve_root_paths() {
 	return 0
 }
 
+test_bundle_same_version_manifest_sha_mismatch_not_overwritten() {
+	local fixture="$TEST_ROOT/bundle-manifest-mismatch"
+	local bundle_agents=""
+	local original_sha=""
+	local output=""
+	make_fixture "$fixture"
+	bundle_agents="$fixture/home/.aidevops/runtime-bundles/9.8.7-deadbeef1234/agents"
+	mkdir -p "$bundle_agents"
+	printf '9.8.7\n' >"$bundle_agents/VERSION"
+	printf '9.8.7\n' >"$fixture/VERSION"
+	cp "$fixture/orchestrator-source" "$bundle_agents/aidevops.sh"
+	chmod +x "$bundle_agents/aidevops.sh"
+	if command -v sha256sum >/dev/null 2>&1; then
+		original_sha=$(sha256sum "$bundle_agents/aidevops.sh" | awk '{print $1}')
+	else
+		original_sha=$(shasum -a 256 "$bundle_agents/aidevops.sh" | awk '{print $1}')
+	fi
+	printf 'schema=1\nstatus=validated\nframework_version=9.8.7\ncli_sha256=%s\n' "$original_sha" >"$bundle_agents/.bundle-manifest"
+	rm -rf "$fixture/home/.aidevops/agents"
+	ln -s "$bundle_agents" "$fixture/home/.aidevops/agents"
+	printf '#!/usr/bin/env bash\n# newer same-version commit\nprintf "aidevops 9.8.7\\n"\n' >"$fixture/orchestrator-source"
+	chmod +x "$fixture/orchestrator-source"
+	if output=$(HOME="$fixture/home" \
+		PATH="$fixture/global:$fixture/home/.local/bin:$fixture/bin:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin" \
+		AIDEVOPS_CLI_GLOBAL_TARGET="$fixture/global/aidevops" \
+		AIDEVOPS_CLI_USER_TARGET="$fixture/home/.local/bin/aidevops" \
+		AIDEVOPS_CLI_LOCK_DIR="$fixture/home/.aidevops/locks/cli.lock" \
+		AIDEVOPS_CLI_WARNING_FILE="$fixture/home/.aidevops/logs/cli-warning.txt" \
+		AIDEVOPS_CLI_NON_INTERACTIVE=true \
+		"$HELPER" converge "$fixture/launcher" "$fixture/orchestrator-source" \
+		"$bundle_agents/aidevops.sh" "$bundle_agents/VERSION" 2>&1) &&
+		[[ "$output" == *".bundle-manifest cli_sha256 differs"* ]] &&
+		! cmp -s "$fixture/orchestrator-source" "$bundle_agents/aidevops.sh"; then
+		pass "same-VERSION runtime bundle with different cli_sha256 is not mutated"
+	else
+		fail "same-VERSION runtime bundle with different cli_sha256 is not mutated" "$output"
+	fi
+	return 0
+}
+
+test_bundle_matching_manifest_sha_repairs_permissions() {
+	local fixture="$TEST_ROOT/bundle-manifest-match"
+	local bundle_agents=""
+	local matching_sha=""
+	make_fixture "$fixture"
+	bundle_agents="$fixture/home/.aidevops/runtime-bundles/9.8.7-cafebabe1234/agents"
+	mkdir -p "$bundle_agents"
+	printf '9.8.7\n' >"$bundle_agents/VERSION"
+	printf '9.8.7\n' >"$fixture/VERSION"
+	cp "$fixture/orchestrator-source" "$bundle_agents/aidevops.sh"
+	chmod 0644 "$bundle_agents/aidevops.sh"
+	if command -v sha256sum >/dev/null 2>&1; then
+		matching_sha=$(sha256sum "$fixture/orchestrator-source" | awk '{print $1}')
+	else
+		matching_sha=$(shasum -a 256 "$fixture/orchestrator-source" | awk '{print $1}')
+	fi
+	printf 'schema=1\nstatus=validated\nframework_version=9.8.7\ncli_sha256=%s\n' "$matching_sha" >"$bundle_agents/.bundle-manifest"
+	rm -rf "$fixture/home/.aidevops/agents"
+	ln -s "$bundle_agents" "$fixture/home/.aidevops/agents"
+	if HOME="$fixture/home" \
+		PATH="$fixture/global:$fixture/home/.local/bin:$fixture/bin:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin" \
+		AIDEVOPS_CLI_GLOBAL_TARGET="$fixture/global/aidevops" \
+		AIDEVOPS_CLI_USER_TARGET="$fixture/home/.local/bin/aidevops" \
+		AIDEVOPS_CLI_LOCK_DIR="$fixture/home/.aidevops/locks/cli.lock" \
+		AIDEVOPS_CLI_WARNING_FILE="$fixture/home/.aidevops/logs/cli-warning.txt" \
+		AIDEVOPS_CLI_NON_INTERACTIVE=true \
+		"$HELPER" converge "$fixture/launcher" "$fixture/orchestrator-source" \
+		"$bundle_agents/aidevops.sh" "$bundle_agents/VERSION" >/dev/null 2>&1 &&
+		[[ -x "$bundle_agents/aidevops.sh" ]]; then
+		pass "matching-SHA runtime bundle still repairs non-executable aidevops.sh"
+	else
+		fail "matching-SHA runtime bundle still repairs non-executable aidevops.sh" "repair failed"
+	fi
+	return 0
+}
+
 main() {
 	test_already_current
 	test_lock_covers_orchestrator_copy
@@ -359,6 +435,8 @@ main() {
 	test_lock_contention_and_idempotency
 	test_user_fallback_shadowed
 	test_unset_home_does_not_resolve_root_paths
+	test_bundle_same_version_manifest_sha_mismatch_not_overwritten
+	test_bundle_matching_manifest_sha_repairs_permissions
 	printf 'Results: %s passed, %s failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 	[[ "$FAIL_COUNT" -eq 0 ]]
 	return $?
