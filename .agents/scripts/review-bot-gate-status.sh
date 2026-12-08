@@ -49,11 +49,18 @@ _rbg_status_pr_snapshot() {
 	[[ "$retry_delay" -eq 0 ]] || sleep "$retry_delay"
 
 	rc=0
-	response=$(AIDEVOPS_GH_READ_TIMEOUT="$retry_timeout" gh api "$pr_api" 2>/dev/null) || rc=$?
+	local err_file=""
+	err_file=$(mktemp "${TMPDIR:-/tmp}/rbg-snapshot-err.XXXXXX" 2>/dev/null) || err_file=""
+	response=$(AIDEVOPS_GH_READ_TIMEOUT="$retry_timeout" gh api "$pr_api" 2>"${err_file:-/dev/null}") || rc=$?
 	if [[ "$rc" -eq 0 && -n "$response" ]]; then
+		[[ -z "$err_file" ]] || rm -f "$err_file" 2>/dev/null || true
 		printf '%s\n' "$response"
 		return 0
 	fi
+	if [[ "$rc" -eq 75 && -n "$err_file" && -s "$err_file" ]]; then
+		cat "$err_file" >&2
+	fi
+	[[ -z "$err_file" ]] || rm -f "$err_file" 2>/dev/null || true
 	[[ "$rc" -ne 0 ]] || rc=75
 	printf '[review-bot-gate] %s PR snapshot unavailable after bounded retry (rc=%s); gate remains blocked\n' "$phase" "$rc" >&2
 	return "$rc"

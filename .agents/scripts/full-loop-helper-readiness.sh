@@ -693,6 +693,26 @@ _full_loop_enforce_review_thread_gate() {
 	return 0
 }
 
+_full_loop_rbg_admission_deferred() {
+	local rbg_output="$1"
+	local retry_at=""
+	if [[ "$rbg_output" == *"error_kind=github-api-read-deferred attempted=false deferred_by=local_admission retry_at="* ]]; then
+		retry_at="${rbg_output##*deferred_by=local_admission retry_at=}"
+		retry_at="${retry_at%%[[:space:]]*}"
+		if [[ "$retry_at" =~ ^[0-9]{1,10}([.][0-9]+)?$ ]]; then
+			FULL_LOOP_PRE_MERGE_BLOCKER_KIND="github-api-read-deferred"
+			FULL_LOOP_PRE_MERGE_BLOCKER_DETAIL="$retry_at"
+			return 0
+		fi
+	fi
+	if [[ "$rbg_output" == *"[gh-cooldown] read-ramp active=true"* && "$rbg_output" == *"action=defer"* ]]; then
+		FULL_LOOP_PRE_MERGE_BLOCKER_KIND="github-api-read-deferred"
+		FULL_LOOP_PRE_MERGE_BLOCKER_DETAIL=""
+		return 0
+	fi
+	return 1
+}
+
 cmd_pre_merge_gate() {
 	local pr_number="${1:-}"
 	local repo="${2:-}"
@@ -754,6 +774,9 @@ cmd_pre_merge_gate() {
 		print_success "Review bot gate: ${rbg_status} — safe to merge PR #${pr_number}"
 		;;
 	*)
+		if _full_loop_rbg_admission_deferred "$rbg_result"; then
+			return 1
+		fi
 		#aidevops:trust-boundary GH#36901 -- only the explicit interactive
 		# maintainer override continues; external authority still runs below.
 		if _full_loop_rbg_override_active; then

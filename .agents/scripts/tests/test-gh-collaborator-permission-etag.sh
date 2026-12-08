@@ -74,6 +74,10 @@ _rest_api_call() {
 		printf 'gh: HTTP 502\n' >&2
 		return 1
 		;;
+	admission-deferred)
+		printf '[gh-transport] error_kind=github-api-read-deferred attempted=false deferred_by=local_admission retry_at=1796701500.5\n' >&2
+		return 75
+		;;
 	esac
 	return 1
 }
@@ -132,11 +136,24 @@ test_304_without_stored_verdict_fails_closed() {
 	return 0
 }
 
+test_rc75_preserves_admission_stderr() {
+	local perm="" rc=0 err_out=""
+	MOCK_MODE=admission-deferred
+	err_out=$(lookup perm 2>&1) || rc=$?
+	check "rc=75 returns deferral exit status" \
+		"$([[ "$rc" -eq 75 ]] && printf 0 || printf 1)" "rc=$rc out=$err_out"
+	check "rc=75 replays local_admission retry_at diagnostic to stderr" \
+		"$([[ "$err_out" == *'error_kind=github-api-read-deferred attempted=false deferred_by=local_admission retry_at=1796701500.5'* ]] && printf 0 || printf 1)" \
+		"out=$err_out"
+	return 0
+}
+
 main() {
 	trap teardown_test_env EXIT
 	setup_test_env
 	test_conditional_304_shapes
 	test_304_without_stored_verdict_fails_closed
+	test_rc75_preserves_admission_stderr
 	printf '\nTests run: %d, failed: %d\n' "$TESTS_RUN" "$TESTS_FAILED"
 	[[ "$TESTS_FAILED" -eq 0 ]]
 	return $?
