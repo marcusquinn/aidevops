@@ -411,6 +411,33 @@ _todo_changed_task_ids() {
 	return 0
 }
 
+# Print TODO.md lines outside HTML comments and fenced code blocks (GH#17804
+# guard), so scaffolded format examples never count as real task rows.
+_todo_live_lines() {
+	local todo_file="$1"
+	awk '
+		{
+			line = $0
+			if (!in_comment && line ~ /^[[:space:]]*(```|~~~)/) { in_fence = !in_fence; next }
+			if (in_fence) next
+			out = ""
+			while (length(line) > 0) {
+				if (in_comment) {
+					pos = index(line, "-->")
+					if (pos == 0) { line = ""; break }
+					line = substr(line, pos + 3); in_comment = 0
+				} else {
+					pos = index(line, "<!--")
+					if (pos == 0) { out = out line; line = ""; break }
+					out = out substr(line, 1, pos - 1)
+					line = substr(line, pos + 4); in_comment = 1
+				}
+			}
+			print out
+		}' "$todo_file" 2>/dev/null
+	return 0
+}
+
 _todo_changed_task_manifest() {
 	local repo_path="$1"
 	local changed_files="$2"
@@ -426,15 +453,15 @@ _todo_changed_task_manifest() {
 	[[ -n "$task_ids" ]] || return 0
 	while IFS= read -r task_id; do
 		[[ -n "$task_id" ]] || continue
-		task_count=$(grep -Ec "^[[:space:]]*- \[[^]]\][[:space:]]+${task_id}([[:space:]]|$)" \
-			"${repo_path}/TODO.md" 2>/dev/null || true)
+		task_count=$(_todo_live_lines "${repo_path}/TODO.md" |
+			grep -Ec "^[[:space:]]*- \[[^]]\][[:space:]]+${task_id}([[:space:]]|$)" || true)
 		if [[ "$task_count" -ne 1 ]]; then
 			printf '[todo_commit_push] Planning publication cannot safely map %s: expected one current TODO entry, found %s.\n' \
 				"$task_id" "$task_count" >&2
 			return 2
 		fi
-		task_line=$(grep -E "^[[:space:]]*- \[[^]]\][[:space:]]+${task_id}([[:space:]]|$)" \
-			"${repo_path}/TODO.md") || return 2
+		task_line=$(_todo_live_lines "${repo_path}/TODO.md" |
+			grep -E "^[[:space:]]*- \[[^]]\][[:space:]]+${task_id}([[:space:]]|$)") || return 2
 		issue_refs=$(printf '%s\n' "$task_line" | grep -Eo '(^|[[:space:]])ref:GH#[1-9][0-9]*([[:space:]]|$)' || true)
 		issue_count=$(printf '%s\n' "$issue_refs" | grep -c 'ref:GH#' || true)
 		if [[ "$issue_count" -ne 1 ]]; then
