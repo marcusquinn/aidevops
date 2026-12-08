@@ -5,17 +5,22 @@
 
 import hashlib
 import re
-import sqlite3
 import sys
 from typing import Any, Optional
 
-from extract_shared import (
-    extraction_scope_params,
-    repo_scope_clause,
-    sanitize_path,
-    session_scope_clause,
-    time_scope_clause,
+from extract_shared import sanitize_path
+from harness_schema import (
+    NormalizedMessage,
+    NormalizedSession,
+    ReadOptions,
+    newer_than,
+    session_in_scope,
 )
+from readers import as_session_stream
+
+# Re-exported for callers that fetch OpenCode text parts directly; the SQL lives
+# in the OpenCode reader, not in this harness-agnostic extractor.
+from readers.opencode_reader import fetch_text_parts as fetch_text_parts
 
 
 STEERAGE_PATTERNS = {
@@ -138,40 +143,6 @@ def extract_guidance_windows(text: str) -> list[dict[str, Any]]:
     return windows
 
 
-def fetch_text_parts(conn: sqlite3.Connection, message_id: str) -> list[str]:
-    """Return non-synthetic text-part strings for a given message."""
-    rows = conn.execute(
-        """SELECT json_extract(data, '$.text') as text
-           FROM part
-           WHERE message_id = ?
-             AND json_extract(data, '$.type') = 'text'
-             AND COALESCE(json_extract(data, '$.synthetic'), 0) NOT IN (1, 'true')""",
-        (message_id,),
-    ).fetchall()
-    return [row["text"] for row in rows if row["text"]]
-
-
-def _fetch_preceding_assistant_text(
-    conn: sqlite3.Connection, session_id: str, before_time: Any,
-) -> str:
-    """Return the preceding assistant text (up to 500 chars), or ``""``."""
-    previous = conn.execute(
-        """SELECT json_extract(p.data, '$.text') as text
-           FROM part p
-           JOIN message m ON p.message_id = m.id
-           WHERE m.session_id = ?
-             AND m.time_created < ?
-             AND json_extract(m.data, '$.role') = 'assistant'
-             AND json_extract(p.data, '$.type') = 'text'
-           ORDER BY m.time_created DESC
-           LIMIT 1""",
-        (session_id, before_time),
-    ).fetchone()
-    if not previous or not previous["text"]:
-        return ""
-    return previous["text"][:500]
-
-
 def classify_steerage(text: str) -> list[dict[str, Any]]:
     """Classify user text into steerage categories with matched patterns."""
     if not text or len(text) < 15:
@@ -192,78 +163,85 @@ def classify_steerage(text: str) -> list[dict[str, Any]]:
     return matches
 
 
+def _preceding_assistant_text(session: NormalizedSession, message: NormalizedMessage) -> str:
+    """Return the latest assistant text before *message* (up to 500 chars), or ``""``."""
+    for candidate in reversed(session.messages):
+        if candidate.role != "assistant" or candidate.timestamp_ms >= message.timestamp_ms:
+            continue
+        texts = candidate.text_parts(include_synthetic=True)
+        if texts:
+            return texts[0][:500]
+    return ""
+
+
 def _build_steerage_record(
-    conn: sqlite3.Connection, row: sqlite3.Row, window: dict[str, Any], source_text: str,
+    session: NormalizedSession, message: NormalizedMessage, window: dict[str, Any], source_text: str,
 ) -> dict:
     """Build a provenance-aware steerage record for one atomic guidance window."""
-    window_text = window["text"]
     return {
         "type": "steerage",
-        "session_id": row["session_id"],
-        "message_id": row["message_id"],
-        "session_title": row["session_title"] or "",
-        "session_dir": sanitize_path(row["session_dir"] or ""),
-        "timestamp": row["msg_time"],
-        "user_text": window_text,
+        "session_id": session.session_id,
+        "message_id": message.message_id,
+        "session_title": session.title or "",
+        "session_dir": sanitize_path(session.directory or ""),
+        "timestamp": message.timestamp_ms,
+        "user_text": window["text"],
         "source_hash": hashlib.sha256(source_text.encode("utf-8")).hexdigest(),
         "classifications": window["classifications"],
-        "preceding_context": _fetch_preceding_assistant_text(conn, row["session_id"], row["msg_time"]),
+        "preceding_context": _preceding_assistant_text(session, message),
     }
 
 
-def _collect_steerage_from_message(
-    conn: sqlite3.Connection, row: sqlite3.Row, seen_texts: set[int],
-) -> list[dict]:
-    """Return steerage records found in a single user message's text parts."""
-    records = []
-    for text in fetch_text_parts(conn, row["message_id"]):
-        if is_automated_or_short(text):
-            continue
+class SteerageCollector:
+    """Accumulates steerage signals over a stream of normalized sessions."""
 
-        text_hash = hash(text[:200])
-        if text_hash in seen_texts:
-            continue
-        seen_texts.add(text_hash)
+    needs = ReadOptions(include_text=True, include_assistant_text=True)
 
-        for window in extract_guidance_windows(text):
-            records.append(_build_steerage_record(conn, row, window, text))
-    return records
+    def __init__(
+        self, limit: Optional[int] = None, repo_dir: Optional[str] = None,
+        since_ms: Optional[int] = None,
+    ) -> None:
+        self.limit = limit
+        self.repo_dir = repo_dir
+        self.since_ms = since_ms
+        self.records: list[dict] = []
+        self._seen_texts: set[int] = set()
+
+    def feed(self, session: NormalizedSession) -> None:
+        """Collect steerage records from one session's user messages."""
+        if not session_in_scope(session, self.repo_dir):
+            return
+        for message in session.messages:
+            if message.role != "user" or not newer_than(message.timestamp_ms, self.since_ms):
+                continue
+            for text in message.text_parts():
+                if is_automated_or_short(text):
+                    continue
+                text_hash = hash(text[:200])
+                if text_hash in self._seen_texts:
+                    continue
+                self._seen_texts.add(text_hash)
+                for window in extract_guidance_windows(text):
+                    self.records.append(_build_steerage_record(session, message, window, text))
+
+    def finish(self) -> list[dict]:
+        """Return records in time order, honouring the per-category limit."""
+        records = sorted(self.records, key=lambda record: record["timestamp"] or 0)
+        if self.limit:
+            records = records[: self.limit]
+        print(f"  Found {len(records)} steerage signals", file=sys.stderr)
+        return records
 
 
 def extract_steerage(
-    conn: sqlite3.Connection, limit: Optional[int] = None, repo_dir: Optional[str] = None,
+    source: Any, limit: Optional[int] = None, repo_dir: Optional[str] = None,
     since_ms: Optional[int] = None,
 ) -> list[dict]:
-    """Extract user steerage signals from sessions."""
+    """Extract user steerage signals from normalized sessions (or an OpenCode connection)."""
     print("Extracting user steerage signals...", file=sys.stderr)
+    collector = SteerageCollector(limit=limit, repo_dir=repo_dir, since_ms=since_ms)
+    for session in as_session_stream(source, repo_dir, since_ms, collector.needs):
+        collector.feed(session)
+    return collector.finish()
 
-    query = """
-    SELECT
-        s.id as session_id,
-        s.title as session_title,
-        s.directory as session_dir,
-        m.id as message_id,
-        m.time_created as msg_time,
-        json_extract(m.data, '$.role') as role,
-        json_extract(m.data, '$.modelID') as model
-    FROM message m
-    JOIN session s ON m.session_id = s.id
-    WHERE json_extract(m.data, '$.role') = 'user'
-    """
-    query += repo_scope_clause(repo_dir)
-    query += session_scope_clause(since_ms, "m.session_id")
-    query += time_scope_clause(since_ms, "m.time_created")
-    query += "\n    ORDER BY m.time_created ASC\n    "
-    if limit:
-        query += f" LIMIT {int(limit) * 10}"
 
-    records: list[dict] = []
-    seen_texts: set[int] = set()
-    for row in conn.execute(query, extraction_scope_params(repo_dir, since_ms)):
-        records.extend(_collect_steerage_from_message(conn, row, seen_texts))
-        if limit and len(records) >= limit:
-            records = records[:limit]
-            break
-
-    print(f"  Found {len(records)} steerage signals", file=sys.stderr)
-    return records
