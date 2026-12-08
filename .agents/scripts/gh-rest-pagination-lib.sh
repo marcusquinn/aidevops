@@ -19,6 +19,8 @@ _GHRP_INCLUDE_REQUESTED=0
 _GHRP_PAGE_FRAME_OWNED=0
 _GHRP_SLURP_REQUESTED=0
 _GHRP_SILENT_REQUESTED=0
+_GHRP_LOCAL_JQ_ENABLED=0
+_GHRP_LOCAL_JQ_FILTER=""
 _GHRP_HOSTNAME="${GH_HOST:-github.com}"
 _GHRP_FALLBACK_SAFE=0
 _GHRP_PREFLIGHT_ONLY=0
@@ -187,6 +189,69 @@ _ghrp_prepare() {
 	[[ -z "$expect_value" ]] || return 1
 	_ghrp_validate_prepare "$paginate_requested" "$unsupported" "$method" \
 		"$fields_requested" "$method_explicit" "$jq_requested" "$template_requested" || return 1
+	_ghrp_extract_local_jq "$jq_requested" "$template_requested" "$fields_requested"
+	return 0
+}
+
+# GH#42236: When a caller passes a single --jq/-q filter to --paginate without
+# --include/--slurp/--template/--field, strip --jq from the per-page native
+# request and evaluate it locally in _ghrp_emit_page_output. This exposes raw
+# JSON arrays to gh_conditional_request._final_page_has_room so final-page
+# paginated --jq reads revalidate via 304 ETag and share one cache entry across
+# callers with different --jq expressions.
+_ghrp_extract_local_jq() {
+	local jq_requested="$1"
+	local template_requested="$2"
+	local fields_requested="$3"
+	local index=0
+	local arg=""
+	local expect_value=""
+	local jq_count=0
+	local candidate_filter=""
+
+	_GHRP_LOCAL_JQ_ENABLED=0
+	_GHRP_LOCAL_JQ_FILTER=""
+	[[ "${AIDEVOPS_GH_PAGINATION_LOCAL_JQ_DISABLE:-0}" != "1" ]] || return 0
+	[[ "$jq_requested" -eq 1 && "$template_requested" -eq 0 && "$fields_requested" -eq 0 ]] || return 0
+	[[ "$_GHRP_INCLUDE_REQUESTED" -eq 0 && "$_GHRP_SLURP_REQUESTED" -eq 0 && "$_GHRP_SILENT_REQUESTED" -eq 0 ]] || return 0
+	command -v jq >/dev/null 2>&1 || return 0
+
+	while [[ "$index" -lt "${#_GHRP_ARGS[@]}" ]]; do
+		arg="${_GHRP_ARGS[$index]}"
+		if [[ -n "$expect_value" ]]; then
+			if [[ "$expect_value" == "jq" ]]; then
+				candidate_filter="$arg"
+			fi
+			expect_value=""
+			index=$((index + 1))
+			continue
+		fi
+		case "$arg" in
+		--jq | -q)
+			jq_count=$((jq_count + 1))
+			expect_value="jq"
+			;;
+		--jq=*)
+			jq_count=$((jq_count + 1))
+			candidate_filter="${arg#--jq=}"
+			;;
+		-q*)
+			jq_count=$((jq_count + 1))
+			candidate_filter="${arg#-q}"
+			;;
+		*)
+			if _ghrp_is_value_flag "$arg"; then
+				expect_value="$_GHRP_EXPECT_OPTION"
+			fi
+			;;
+		esac
+		index=$((index + 1))
+	done
+
+	[[ "$jq_count" -eq 1 && -n "$candidate_filter" ]] || return 0
+	jq -n "empty | (${candidate_filter}"$'\n'")" >/dev/null 2>&1 || return 0
+	_GHRP_LOCAL_JQ_ENABLED=1
+	_GHRP_LOCAL_JQ_FILTER="$candidate_filter"
 	return 0
 }
 
@@ -194,6 +259,7 @@ _ghrp_build_base_args() {
 	local index=0
 	local arg=""
 	local expect_value=0
+	local skip_next_value=0
 	_GHRP_BASE_ARGS=()
 	_GHRP_BASE_ENDPOINT_INDEX=-1
 	while [[ "$index" -lt "${#_GHRP_ARGS[@]}" ]]; do
@@ -202,6 +268,12 @@ _ghrp_build_base_args() {
 			_GHRP_BASE_ENDPOINT_INDEX="${#_GHRP_BASE_ARGS[@]}"
 			_GHRP_BASE_ARGS+=("$arg")
 			expect_value=0
+			skip_next_value=0
+			index=$((index + 1))
+			continue
+		fi
+		if [[ "$skip_next_value" -eq 1 ]]; then
+			skip_next_value=0
 			index=$((index + 1))
 			continue
 		fi
@@ -210,6 +282,19 @@ _ghrp_build_base_args() {
 			expect_value=0
 			index=$((index + 1))
 			continue
+		fi
+		if [[ "$_GHRP_LOCAL_JQ_ENABLED" -eq 1 ]]; then
+			case "$arg" in
+			-q | --jq)
+				skip_next_value=1
+				index=$((index + 1))
+				continue
+				;;
+			--jq=* | -q*)
+				index=$((index + 1))
+				continue
+				;;
+			esac
 		fi
 		if _ghrp_is_value_flag "$arg"; then
 			_GHRP_BASE_ARGS+=("$arg")
@@ -418,10 +503,22 @@ _ghrp_release_temp() {
 _ghrp_emit_page_output() {
 	local response_file="$1"
 	local body_file="$2"
+	local header_file="${3:-}"
 	if [[ "$_GHRP_SLURP_REQUESTED" -eq 1 ]]; then
 		_GHRP_PAGE_FILES+=("$body_file")
 	elif [[ "$_GHRP_INCLUDE_REQUESTED" -eq 1 ]]; then
 		command cat "$response_file" || return 1
+	elif [[ "$_GHRP_LOCAL_JQ_ENABLED" -eq 1 ]]; then
+		if [[ ! -s "$body_file" ]]; then
+			return 0
+		fi
+		if jq -e 'type == "array" or type == "object"' "$body_file" >/dev/null 2>&1 ||
+			{ [[ -n "$header_file" ]] && grep -qi '^content-type:.*json' "$header_file" 2>/dev/null; }; then
+			jq -rc "(${_GHRP_LOCAL_JQ_FILTER}"$'\n'") | if . == null then \"\" else . end" "$body_file" || return 1
+		else
+			# Pre-filtered non-JSON response without JSON Content-Type (e.g. unit-test stubs).
+			command cat "$body_file" || return 1
+		fi
 	else
 		command cat "$body_file" || return 1
 	fi
@@ -523,7 +620,7 @@ _ghrp_run() {
 			return 1
 		fi
 
-		if ! _ghrp_emit_page_output "$response_file" "$body_file"; then
+		if ! _ghrp_emit_page_output "$response_file" "$body_file" "$header_file"; then
 			_ghrp_release_temp "$temp_root" "$prior_exit_trap" "$prior_hup_trap" "$prior_int_trap" "$prior_term_trap"
 			return 1
 		fi

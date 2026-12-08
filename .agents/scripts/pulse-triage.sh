@@ -197,7 +197,7 @@ _route_terminal_breaker_to_consolidation() {
 	# needs one real scope comment. An automation-only thread has nothing for
 	# a consolidation child to merge; keep the blocked escalation for review.
 	local comments_json="" substantive_json="" substantive_count=0
-	comments_json=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments" \
+	comments_json=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments?per_page=100" \
 		--paginate --jq '.' 2>/dev/null) || return 1
 	substantive_json=$(_consolidation_filter_substantive_comments "$comments_json") || return 1
 	substantive_count=$(printf '%s' "$substantive_json" | jq -r 'length' 2>/dev/null) || return 1
@@ -289,7 +289,7 @@ _issue_needs_consolidation() {
 	# ownership and PR lookups. Those gates still run before any consolidation
 	# action, and labeled issues retain the existing cleanup/ownership path.
 	local comments_json="" substantive_json="[]" substantive_count=0
-	comments_json=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments" \
+	comments_json=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments?per_page=100" \
 		--paginate --jq '.' 2>/dev/null) || comments_json="[]"
 	substantive_json=$(_consolidation_filter_substantive_comments "$comments_json") || substantive_json="[]"
 	substantive_count=$(printf '%s' "$substantive_json" | jq -r 'length' 2>/dev/null) || substantive_count=0
