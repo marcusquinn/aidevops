@@ -19,6 +19,16 @@ import _agy_consultant_io as probe_mod  # noqa: E402
 import agy_consultant as mod  # noqa: E402
 
 
+def _usage_group(name: str, prefix: str, weekly: float, five_h: float) -> dict[str, object]:
+    return {
+        "name": name,
+        "buckets": [
+            {"id": f"{prefix}-weekly", "window": "weekly", "remaining_fraction": weekly, "reset_time": "2026-12-14T00:00:00Z"},
+            {"id": f"{prefix}-5h", "window": "5h", "remaining_fraction": five_h, "reset_time": "2026-12-08T06:00:00Z"},
+        ],
+    }
+
+
 SAMPLE_USAGE_JSON = json.dumps({
     "conversation_id": "",
     "status": "SUCCESS",
@@ -26,40 +36,8 @@ SAMPLE_USAGE_JSON = json.dumps({
         "name": "usage",
         "data": {
             "groups": [
-                {
-                    "name": "Gemini Models",
-                    "buckets": [
-                        {
-                            "id": "gemini-weekly",
-                            "window": "weekly",
-                            "remaining_fraction": 0.77,
-                            "reset_time": "2026-12-14T00:00:00Z",
-                        },
-                        {
-                            "id": "gemini-5h",
-                            "window": "5h",
-                            "remaining_fraction": 0.89,
-                            "reset_time": "2026-12-08T06:00:00Z",
-                        },
-                    ],
-                },
-                {
-                    "name": "Claude and GPT models",
-                    "buckets": [
-                        {
-                            "id": "3p-weekly",
-                            "window": "weekly",
-                            "remaining_fraction": 1.0,
-                            "reset_time": "1970-01-01T00:00:00Z",
-                        },
-                        {
-                            "id": "3p-5h",
-                            "window": "5h",
-                            "remaining_fraction": 1.0,
-                            "reset_time": "1970-01-01T00:00:00Z",
-                        },
-                    ],
-                },
+                _usage_group("Gemini Models", "gemini", 0.77, 0.89),
+                _usage_group("Claude and GPT models", "3p", 1.0, 1.0),
             ],
         },
     },
