@@ -190,6 +190,41 @@ if [[ "$SIG_SECOND" != *'520 tokens'* || "$SIG_SECOND" != *'1m'* || "$SIG_SECOND
 fi
 printf 'PASS second interactive new-artifact footer reports only post-boundary tokens and duration\n'
 
+# GH#42215: a counted child message inside the current second must be inside the
+# committed boundary so the next footer cannot count it again.
+CHILD_FUTURE_MS=$(($(date +%s) * 1000 + 3500))
+sqlite3 "$DB" "INSERT INTO message VALUES ('child', ${CHILD_FUTURE_MS}, '{\"tokens\":{\"input\":7,\"output\":0}}');"
+HOME="$TEST_TMP" OPENCODE=true bash "$SCRIPTS_DIR/gh-signature-helper.sh" footer --cli OpenCode --model regression >/dev/null
+assert_eq 'boundary covers sub-second counted child message' "$((CHILD_FUTURE_MS + 1))" "$(cat "$BOUNDARY_FILE")"
+
+# GH#42215: ledger-only rows are consumed by line cursor, not by epoch seconds.
+CURSOR_FILE="$AIDEVOPS_TEMP_DIR/sig-boundary/parent.children.cursor"
+LEDGER_FILE="$TEST_TMP/.aidevops/.agent-workspace/tmp/parent.children.tsv"
+assert_eq 'cursor records consumed ledger lines' "$(awk 'END { print NR }' "$LEDGER_FILE")" "$(cat "$CURSOR_FILE")"
+printf 'same-second-a\t40\t%s\n' "$NOW" >>"$LEDGER_FILE"
+LEDGER_LINES=$(awk 'END { print NR }' "$LEDGER_FILE")
+cp "$LEDGER_FILE" "$TEST_TMP/parent.children.tsv"
+assert_eq 'unconsumed same-second ledger row counts once' 40 \
+	"$(_sum_child_tokens parent "$(cat "$BOUNDARY_FILE")" "$((LEDGER_LINES - 1))" "$LEDGER_LINES")"
+assert_eq 'consumed ledger row is not counted twice' '' \
+	"$(_sum_child_tokens parent "$(cat "$BOUNDARY_FILE")" "$LEDGER_LINES" "$LEDGER_LINES")"
+assert_eq 'row appended after snapshot is not consumed' '' \
+	"$(_sum_child_tokens parent "$(cat "$BOUNDARY_FILE")" "$((LEDGER_LINES - 1))" "$((LEDGER_LINES - 1))")"
+
+# GH#42215: concurrent footers serialize and release the lock.
+CONC_PIDS=""
+for _i in 1 2 3 4; do
+	HOME="$TEST_TMP" OPENCODE=true bash "$SCRIPTS_DIR/gh-signature-helper.sh" footer --cli OpenCode --model regression >/dev/null &
+	CONC_PIDS="$CONC_PIDS $!"
+done
+for _pid in $CONC_PIDS; do wait "$_pid"; done
+[[ ! -e "$AIDEVOPS_TEMP_DIR/sig-boundary/parent.lock" ]] || {
+	printf 'FAIL interactive lock directory leaked\n' >&2
+	exit 1
+}
+printf 'PASS concurrent interactive footers release the boundary lock\n'
+assert_eq 'cursor matches ledger after concurrent footers' "$(awk 'END { print NR }' "$LEDGER_FILE")" "$(cat "$CURSOR_FILE")"
+
 # Comments with --issue-created must NOT advance or overwrite the new-artifact boundary.
 BOUNDARY_BEFORE=$(cat "$BOUNDARY_FILE")
 ISSUE_ISO=$(date -u -r "$((NOW - 300))" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date -u -d "@$((NOW - 300))" '+%Y-%m-%dT%H:%M:%SZ')
