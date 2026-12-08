@@ -106,8 +106,13 @@ How a turn runs:
   (instant) or `aidevops status --quick` (offline, seconds). Plain
   `aidevops status` is the full report and can take over a minute on a large
   OpenCode database.
-- Turns run one at a time per agent. A message sent during a turn waits, then
-  runs with everything the agent has not seen yet.
+- Turns run one at a time per runtime without pre-empting a running turn (use
+  **Stop** to cancel). Owner messages (`mention`/DM) run ahead of queued
+  timer/Attention turns (`attention`/`plugin`) while keeping FIFO order among
+  owner messages; identical pending timer turns for the same conversation
+  coalesce instead of stacking, and queued timer turns run once the owner queue
+  clears. When an owner message has to wait behind an active turn, the plugin
+  posts one short queue-position reply in its thread.
 - The agent replies with Buzz's `send` tool. If it only writes text, the plugin
   posts that text as its reply.
 - To end a turn without a reply, the agent makes no `send` call and ends its

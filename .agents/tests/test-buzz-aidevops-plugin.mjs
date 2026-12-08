@@ -281,3 +281,153 @@ test("permission-declined silent turn posts only declinedText without double-pos
   assert.match(replies[0].text, /I was blocked from:/);
   assert.match(replies[0].text, /edit \/etc\/hosts/);
 });
+
+function createQueueHarness(onPrompt) {
+  let registered = null;
+  const replies = [];
+  const started = [];
+  apply({
+    react: { createElement: () => null },
+    settingsCards: { register() {} },
+    host: createMockHost(async ({ sessionId, emit, msg }) => {
+      const label = msg.params.prompt[0].text;
+      started.push(label);
+      await onPrompt(label, sessionId, emit);
+    }),
+    agents: {
+      harness: {
+        conversation: async (delivery) => ({ key: delivery.conversationKey }),
+        systemPrompt: async () => "system",
+        turnPrompt: async (delivery) => ({ text: delivery.label, cursor: delivery.label, restore() {} }),
+        tools: () => async (message) => ({ jsonrpc: "2.0", id: message.id, result: {} }),
+        reply: async (_agent, conversation, text, options) => {
+          replies.push({ conv: conversation.key, text, options });
+        },
+      },
+      register(def) {
+        registered = def;
+      },
+    },
+  });
+
+  function dispatch(label, conversationKey, triggerType) {
+    let donePromise;
+    let cancelFn;
+    const ready = registered.run({
+      agent: { key: "agent:1", name: "aidevops-test" },
+      config: { member: "aidevops-test", project: "", scope: "thread" },
+      conversationKey,
+      label,
+      trigger: triggerType ? { type: triggerType } : undefined,
+      workingUntil(promise) {
+        donePromise = promise;
+      },
+      interruptible(fn) {
+        cancelFn = fn;
+      },
+    });
+    return {
+      ready,
+      done: () => ready.then(() => donePromise),
+      cancel: () => ready.then(() => cancelFn?.()),
+    };
+  }
+
+  return { replies, started, dispatch };
+}
+
+test("owner messages jump ahead of queued timers, keep owner FIFO, report queue position once, coalesce duplicate timers, and never starve timers (GH#42185)", async () => {
+  let releaseFirst;
+  const firstTurnGate = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+  let firstStartedResolve;
+  const firstStarted = new Promise((resolve) => {
+    firstStartedResolve = resolve;
+  });
+
+  const { replies, started, dispatch } = createQueueHarness(async (label, sessionId, emit) => {
+    if (label === "running-timer") {
+      firstStartedResolve();
+      await firstTurnGate;
+    }
+    emit({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { text: `done:${label}` } } },
+    });
+  });
+
+  const running = dispatch("running-timer", "conv:t0", "attention");
+  await firstStarted;
+
+  // Queue two distinct timer turns plus a duplicate for conv:t1 (coalesced).
+  const timer1a = dispatch("timer-1", "conv:t1", "attention");
+  await timer1a.ready;
+  const timer1b = dispatch("timer-1-dup", "conv:t1", "attention");
+  await timer1b.ready;
+  const timer2 = dispatch("timer-2", "conv:t2", "plugin");
+  await timer2.ready;
+
+  // Timer deliveries must not trigger queue-position notices.
+  assert.equal(replies.length, 0);
+
+  // Queue two owner mentions while timers are waiting.
+  const owner1 = dispatch("owner-1", "conv:o1", "mention");
+  await owner1.ready;
+  const owner2 = dispatch("owner-2", "conv:o2", "mention");
+  await owner2.ready;
+
+  // Each waiting owner gets exactly one queue-position reply.
+  assert.equal(replies.length, 2);
+  assert.equal(replies[0].conv, "conv:o1");
+  assert.match(replies[0].text, /Queued behind the current turn.*you are next\./);
+  assert.equal(replies[1].conv, "conv:o2");
+  assert.match(replies[1].text, /Queued behind the current turn.*1 owner message ahead of you\./);
+
+  // Release the running timer turn and verify execution order + coalescing + no starvation.
+  releaseFirst();
+  const outcomes = await Promise.all([
+    running.done(),
+    timer1a.done(),
+    timer1b.done(),
+    timer2.done(),
+    owner1.done(),
+    owner2.done(),
+  ]);
+  for (const outcome of outcomes) assert.deepEqual(outcome, { ok: true });
+  assert.deepEqual(started, ["running-timer", "owner-1", "owner-2", "timer-1", "timer-2"]);
+});
+
+test("cancelling a queued turn removes it cleanly without running it (GH#42185)", async () => {
+  let releaseFirst;
+  const firstTurnGate = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+  let firstStartedResolve;
+  const firstStarted = new Promise((resolve) => {
+    firstStartedResolve = resolve;
+  });
+  const { started, dispatch } = createQueueHarness(async (label, sessionId, emit) => {
+    if (label === "active") {
+      firstStartedResolve();
+      await firstTurnGate;
+    }
+    emit({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { text: `done:${label}` } } },
+    });
+  });
+
+  const active = dispatch("active", "conv:a", "attention");
+  await firstStarted;
+  const cancelled = dispatch("cancelled-owner", "conv:c", "mention");
+  await cancelled.ready;
+  await cancelled.cancel();
+  assert.deepEqual(await cancelled.done(), { ok: true, stopped: true });
+
+  releaseFirst();
+  assert.deepEqual(await active.done(), { ok: true });
+  assert.deepEqual(started, ["active"]);
+});
