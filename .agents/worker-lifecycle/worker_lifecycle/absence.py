@@ -70,6 +70,13 @@ def retired_parents(
     return RetiredParents(anchors, base, canonical)
 
 
+def _parent_confirmed(parent: DirectoryHandle | RetiredParents, path: Path) -> bool:
+    """Re-check the parent evidence inside the registry write transaction."""
+    if isinstance(parent, RetiredParents):
+        return parent.covers(path)
+    return parent.matches_path()
+
+
 def _commit_absence(
     connection: sqlite3.Connection, path: Path,
     generation: str, rows: list[dict], parent: DirectoryHandle | RetiredParents,
@@ -99,7 +106,7 @@ def _commit_absence(
         } for row in rows):
             return dict(result, status="coverage-gap")
     retired = isinstance(parent, RetiredParents)
-    if not _absent(path) or not (parent.covers(path) if retired else parent.matches_path()):
+    if not _absent(path) or not _parent_confirmed(parent, path):
         return dict(result, status="retry-required")
     outcome = "source-disappeared" if creation else "creation-unconfirmed"
     evidence = dict(

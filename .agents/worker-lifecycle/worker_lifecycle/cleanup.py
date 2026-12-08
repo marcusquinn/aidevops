@@ -321,27 +321,8 @@ def cleanup_pass(
             result["path"] = str(path)
             report["archive_failed"] += bool(result.get("archive_failure", False))
             quarantine.record(row["generation_id"], result, resume_failed(row, result))
-            _schedule_hold(holds, row, result, kind)
+            holds.schedule(row, result, kind)
             report["results"].append(result)
         quarantine.save(report)
-        attention = holds.needs_attention(admitted)
-        report["needs_attention"] = sum(attention.values())
-        report["needs_attention_reasons"] = attention
-        daily = holds.daily_report(attention)
-        if daily is not None:
-            report["needs_attention_daily"] = daily
-        holds.save(report)
+        holds.finish(report, admitted)
     return report
-
-
-def _schedule_hold(holds: HoldSchedule, row: dict, result: dict, kind: str) -> None:
-    """Schedule a held row's re-check; forget it once it retires or reconciles.
-
-    A failure keeps the entry untouched (the quarantine owns failure backoff),
-    and an interrupted removal is never scheduled out of the rotation.
-    """
-    generation = row["generation_id"]
-    if kind == "held" and not row.get("resume"):
-        holds.record(generation, result)
-    elif kind != "failed":
-        holds.clear(generation)

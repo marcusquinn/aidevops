@@ -216,6 +216,28 @@ class HoldSchedule:
         """Forget a generation that retired, reconciled or stopped holding."""
         self.changed |= self.entries.pop(generation, None) is not None
 
+    def schedule(self, row: dict, result: dict, kind: str) -> None:
+        """Schedule a held row's re-check; forget it once it retires or reconciles.
+
+        A failure keeps the entry untouched (the quarantine owns failure backoff),
+        and an interrupted removal is never scheduled out of the rotation.
+        """
+        generation = row["generation_id"]
+        if kind == "held" and not row.get("resume"):
+            self.record(generation, result)
+        elif kind != "failed":
+            self.clear(generation)
+
+    def finish(self, report: dict, keys: set[str]) -> None:
+        """Add needs-attention counts (daily line when due) and persist the schedule."""
+        attention = self.needs_attention(keys)
+        report["needs_attention"] = sum(attention.values())
+        report["needs_attention_reasons"] = attention
+        daily = self.daily_report(attention)
+        if daily is not None:
+            report["needs_attention_daily"] = daily
+        self.save(report)
+
     def retain(self, keys: set[str]) -> None:
         """Drop entries for generations that no longer hold an admission."""
         stale = [key for key in self.entries if key not in keys]
