@@ -10,6 +10,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.372] - 2026-12-08
+
+### Added
+
+- let owners explicitly start registered routines in background with factual receipts (#42243)
+- run owner turns ahead of queued timer/Attention turns and report queue position (#42240)
+- resume OpenCode sessions after ACP restart instead of starting fresh (#42239)
+- warn on built-in buzz.acp OpenCode and document minBuzzVersion hold (#42234)
+- add aidevops agy-serve local HTTP wake server (GH#42197) (#42201)
+- add registry-wide buzz.cross_repo_default for maintained repos and locked CLI setter (#42199)
+
+### Changed
+
+- Maintenance: bump anomalyco/opencode/github from 2.4.1 to 2.4.3 (#42218)
+- Maintenance: bump vite from 8.3.8 to 8.4.0 (#42230)
+- Maintenance: sync GitHub issue refs to TODO.md (#42227)
+- Maintenance: bump hono from 4.13.21 to 4.13.23 (#42228)
+- Maintenance: promote OpenCode v2 pin to 2.4.6 after passing canary (GH#42225) (#42226)
+- Maintenance: bump @types/react from 19.3.0 to 19.3.3 (#42209)
+
+### Fixed
+
+- refuse to mutate immutable runtime bundle when cli_sha256 differs (#42238)
+- allow needs-secret:\* capability labels through needs-\* hold filters (#42232)
+- skip rerun of concurrency-superseded cancelled runs (#42223)
+- harden interactive signature boundary against child overlap and concurrent footers (GH#42215) (#42224)
+- exclude HTML comments and fences from planning task manifest count (#42221)
+- scope interactive new-artifact metrics to incremental session boundary (#42192)
+- hourly all-day event expiry with larger budget on 50GB+ DBs (GH#41712) (#42214)
+- allow safe git init bundled -qb flags and not-yet-created -C directories (#42195)
+
 ## [3.39.371] - 2026-12-08
 
 ### Added
