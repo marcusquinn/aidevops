@@ -942,6 +942,7 @@ show_help() {
 Usage: aidevops buzz <status|apply|rollback|reconcile> [--quiet]
        aidevops buzz acp --member NAME [--project ABSOLUTE_PATH]
        aidevops buzz doctor [--fix] [--json]
+       aidevops buzz handoff <bind|list|unbind|prune|record-milestone> [options]
        aidevops buzz worktrees [status|maintain [--migrate]|release WORKTREE_PATH]
        aidevops buzz media-store --source FILE --dest REL_PATH [--root DIR] [--project DIR] [--event-id ID]
 
@@ -957,6 +958,7 @@ Commands:
   doctor      Inspect Buzz agent worktrees, live ACP processes, lifecycle registry,
               deployed plugin version, and 24h shard tool errors (--fix applies safe
               repairs: relock unlocked homes, SIGTERM dead-cwd/stale-bundle ACP PIDs)
+  handoff     Manage explicit Buzz-to-Pulse background issue bindings and milestone outbox
   worktrees   Report persistent agent homes (Git workspace _worktrees-buzz); maintain
               relocks them, --migrate moves idle legacy homes, release unlocks and
               retires a sealed or unwanted idle home (exit 1 = attention)
@@ -988,6 +990,10 @@ main() {
 	fi
 	if [[ "$command" == "doctor" ]]; then
 		python3 "${SCRIPT_DIR}/team-interface-buzz-doctor.py" "$@"
+		return $?
+	fi
+	if [[ "$command" == "handoff" ]]; then
+		python3 "${SCRIPT_DIR}/team-interface-buzz-handoff.py" "$@"
 		return $?
 	fi
 	while [[ $# -gt 0 ]]; do

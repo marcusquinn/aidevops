@@ -297,5 +297,33 @@ else
 	printf 'FAIL: %s\n' "worker-bus-relay-helper scopes delivery bypass away from watch-* and short-circuits _relay_repo" >&2
 fi
 
+# 9. GH#42091: Buzz thread-to-issue handoff watches emit strictly factual milestones to private outbox.
+BUZZ_HANDOFF_DIR="${TEST_ROOT}/buzz-handoff-state"
+BUZZ_WORK="${TEST_ROOT}/buzz-work"
+mkdir -p "$BUZZ_WORK"
+export AIDEVOPS_BUZZ_HANDOFF_STATE_DIR="$BUZZ_HANDOFF_DIR"
+RELAY_BUZZ_HANDOFF_HELPER="${SCRIPT_DIR}/team-interface-buzz-handoff.py"
+python3 "$RELAY_BUZZ_HANDOFF_HELPER" bind \
+	--repo owner/repo --issue 91 --agent-key agent:build --conversation-key thread:91 --now 10000 >/dev/null
+MOCK_ISSUE_JSON='{"state":"open","body":"untrusted body never copied","labels":[{"name":"hold-for-review"}],"pull_request":null}'
+_relay_get() {
+	local _endpoint="$1"
+	local output_file="$2"
+	RELAY_FAILURE=""
+	printf '%s\n' "$MOCK_ISSUE_JSON" >"$output_file"
+	return 0
+}
+_relay_buzz_handoff_watches "$BUZZ_WORK" 10100
+assert_file_exists "${BUZZ_HANDOFF_DIR}/outbox.jsonl" "Buzz handoff watch writes factual milestone to private outbox"
+assert_eq "blocked" "$(jq -r '.event' "${BUZZ_HANDOFF_DIR}/outbox.jsonl")" "hold-for-review emits blocked milestone"
+assert_eq "true" "$(jq -r '.notify_owner' "${BUZZ_HANDOFF_DIR}/outbox.jsonl")" "blocked milestone notifies owner"
+if grep -q "untrusted body" "${BUZZ_HANDOFF_DIR}/outbox.jsonl"; then
+	FAIL_COUNT=$((FAIL_COUNT + 1))
+	printf 'FAIL: %s\n' "Buzz handoff outbox must never copy untrusted issue bodies" >&2
+else
+	PASS_COUNT=$((PASS_COUNT + 1))
+	printf 'PASS: %s\n' "Buzz handoff outbox excludes untrusted issue bodies"
+fi
+
 printf 'Summary: %d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]
