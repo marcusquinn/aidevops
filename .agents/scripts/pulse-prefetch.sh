@@ -42,16 +42,10 @@ source "${SCRIPT_DIR}/pulse-prefetch-orchestration.sh"
 source "${SCRIPT_DIR}/pulse-prefetch-secondary.sh"
 
 
-prefetch_state() {
-	local repos_json="$REPOS_JSON"
-
-	if [[ ! -f "$repos_json" ]]; then
-		echo "[pulse-wrapper] repos.json not found at $repos_json — skipping prefetch" >>"$LOGFILE"
-		echo "ERROR: repos.json not found" >"$STATE_FILE"
-		return 1
-	fi
-
-	echo "[pulse-wrapper] Pre-fetching state for all pulse-enabled repos..." >>"$LOGFILE"
+# Build newline-separated slug|path entries for pulse-enabled repos inside
+# their schedule window. Prints entries on stdout; returns 1 when none qualify.
+_prefetch_collect_repo_entries() {
+	local repos_json="$1"
 
 	# Extract pulse-enabled, non-local-only repos as slug|path|ph_start|ph_end|expires.
 	# pulse_hours accepts object {"start":N,"end":N} and legacy array [N,N].
@@ -97,6 +91,36 @@ prefetch_state() {
 		return 1
 	fi
 
+	printf '%s\n' "$repo_entries"
+	return 0
+}
+
+# Persist the schedule-filtered worker code scope before optional helpers.
+# Cross-repo issue filing does not authorize code changes outside this scope.
+_prefetch_publish_scope() {
+	local repo_entries="$1"
+	local scope_slugs
+	scope_slugs=$(echo "$repo_entries" | cut -d'|' -f1 | grep . | paste -sd ',' -)
+	export PULSE_SCOPE_REPOS="$scope_slugs"
+	echo "$scope_slugs" >"$SCOPE_FILE"
+	echo "[pulse-wrapper] PULSE_SCOPE_REPOS=${scope_slugs}" >>"$LOGFILE"
+	return 0
+}
+
+prefetch_state() {
+	local repos_json="$REPOS_JSON"
+
+	if [[ ! -f "$repos_json" ]]; then
+		echo "[pulse-wrapper] repos.json not found at $repos_json — skipping prefetch" >>"$LOGFILE"
+		echo "ERROR: repos.json not found" >"$STATE_FILE"
+		return 1
+	fi
+
+	echo "[pulse-wrapper] Pre-fetching state for all pulse-enabled repos..." >>"$LOGFILE"
+
+	local repo_entries
+	repo_entries=$(_prefetch_collect_repo_entries "$repos_json") || return 1
+
 	# GH#27777: record only count + deterministic digest, never raw repo names.
 	_prefetch_record_efficiency_population "$repo_entries"
 
@@ -125,13 +149,7 @@ prefetch_state() {
 	# Clean up
 	rm -rf "$tmpdir"
 
-	# Persist the schedule-filtered worker code scope before optional helpers.
-	# Cross-repo issue filing does not authorize code changes outside this scope.
-	local scope_slugs
-	scope_slugs=$(echo "$repo_entries" | cut -d'|' -f1 | grep . | paste -sd ',' -)
-	export PULSE_SCOPE_REPOS="$scope_slugs"
-	echo "$scope_slugs" >"$SCOPE_FILE"
-	echo "[pulse-wrapper] PULSE_SCOPE_REPOS=${scope_slugs}" >>"$LOGFILE"
+	_prefetch_publish_scope "$repo_entries"
 	if [[ "$prefetch_rc" -ne 0 ]]; then
 		printf '\nWARNING: INCOMPLETE primary repo fetch — verify live state before decisions.\n' >>"$STATE_FILE"
 		return "$prefetch_rc"

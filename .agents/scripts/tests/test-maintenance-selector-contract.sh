@@ -56,7 +56,7 @@ required_functions = {
     ],
     ".agents/scripts/pulse-merge-pass.sh": ["merge_ready_prs_all_repos"],
     ".agents/scripts/pulse-nmr-approval.sh": ["auto_approve_maintainer_issues"],
-    ".agents/scripts/pulse-prefetch.sh": ["prefetch_state"],
+    ".agents/scripts/pulse-prefetch.sh": ["_prefetch_collect_repo_entries"],
     ".agents/scripts/pulse-prefetch-workers.sh": ["prefetch_foss_scan"],
     ".agents/scripts/pulse-queue-governor.sh": ["_fetch_queue_metrics"],
     ".agents/scripts/pulse-repo-tier.sh": ["cmd_classify"],
