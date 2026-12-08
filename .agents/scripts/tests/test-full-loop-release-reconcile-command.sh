@@ -454,3 +454,75 @@ if [[ "$postflight_failed_rc" -ne 1 || -e "${TEST_ROOT}/finalize.log" || -e "${T
 fi
 unset INSPECT_RC
 printf 'PASS deferred postflight is queued by reconcile only and failed postflight never finalizes\n'
+
+# GH#42046: dead competing lane in reconcile-required or remote-publication runs
+# one bounded reconcile pass; finalizing returns 0, advancing (rc=8) emits
+# RELEASE_LANE_ADVANCED and returns 75, and live/preparing lanes stay untouched.
+for case_name in reconcile-required-finalizes remote-publication-advances live-untouched preparing-untouched; do
+	(
+		# shellcheck source=../full-loop-release-helper.sh
+		source "${SCRIPT_DIR}/full-loop-release-helper.sh" help >/dev/null
+		case_phase="reconcile-required"
+		case_exec="dead"
+		case_reconcile_rc=0
+		case "$case_name" in
+		reconcile-required-finalizes)
+			case_phase="reconcile-required"
+			;;
+		remote-publication-advances)
+			case_phase="remote-publication"
+			case_reconcile_rc=8
+			;;
+		live-untouched)
+			case_phase="remote-publication"
+			case_exec="live"
+			;;
+		preparing-untouched)
+			case_phase="preparing"
+			;;
+		esac
+		case_lane=$(jq -cn --arg phase "$case_phase" \
+			'{active:true,source_pr:90,phase:$phase,tag:"v1.2.3",terminal_receipt:null}')
+		case_reconcile_calls=0
+		release_lane_read() {
+			_AIDEVOPS_RELEASE_LANE_JSON="$case_lane"
+			return 0
+		}
+		_release_lane_abandoned_reservation() { return 1; }
+		_release_lane_executor_observe() {
+			printf '{"state":"%s"}\n' "$case_exec"
+			return 0
+		}
+		release_lane_liveness_report() { return 0; }
+		_full_loop_release_existing_with_lane() {
+			case_reconcile_calls=$((case_reconcile_calls + 1))
+			[[ "$1" == reconcile && "$2" == 90 ]] || return 1
+			if [[ "$case_reconcile_rc" -eq 0 ]]; then
+				case_lane='{"active":false,"source_pr":90,"phase":"terminal","tag":"v1.2.3","terminal_receipt":"published"}'
+			fi
+			return "$case_reconcile_rc"
+		}
+		case_rc=0
+		_full_loop_release_guard_competing_lane test/repo 91 >"${TEST_ROOT}/competing-case.out" || case_rc=$?
+		case_out=$(<"${TEST_ROOT}/competing-case.out")
+		case "$case_name" in
+		reconcile-required-finalizes)
+			[[ "$case_rc" -eq 0 && "$case_reconcile_calls" -eq 1 &&
+				"$case_out" == *'RELEASE_LANE_FINALIZED source_pr=90 tag=v1.2.3 receipt=published'* ]]
+			;;
+		remote-publication-advances)
+			[[ "$case_rc" -eq 75 && "$case_reconcile_calls" -eq 1 &&
+				"$case_out" == *'RELEASE_LANE_ADVANCED source_pr=90 phase=remote-publication tag=v1.2.3'* &&
+				"$case_out" == *'ACTIVE_RELEASE_LANE source_pr=90'* ]]
+			;;
+		live-untouched | preparing-untouched)
+			[[ "$case_rc" -eq 75 && "$case_reconcile_calls" -eq 0 &&
+				"$case_out" == *'ACTIVE_RELEASE_LANE source_pr=90'* ]]
+			;;
+		esac
+	) || {
+		printf 'FAIL competing dead-lane reconcile case: %s\n' "$case_name" >&2
+		exit 1
+	}
+done
+printf 'PASS competing dead-lane guard advances/finalizes dead post-preparation lanes without touching live or preparing lanes\n'

@@ -640,4 +640,90 @@ out_readiness_ok=$(AIDEVOPS_SKIP_GITHUB_ACTIONS_STATUS=0 AIDEVOPS_GH_STATUS_HELP
 [[ -z "$out_readiness_ok" ]]
 printf 'PASS full-loop readiness reports active Actions incident when checks are pending\n'
 
+# GH#42046: reconcile mode runs startup_failure close+reopen BEFORE queuing exact
+# auto-merge so reopening never leaves the protected PR unarmed, and falls back to
+# exact-head --merge when GitHub rejects --auto on an already-clean PR.
+REARM_ORDER_LOG="${TEST_ROOT}/rearm-order.log"
+: >"$REARM_ORDER_LOG"
+(
+	_version_manager_classify_remote_tag() {
+		_VERSION_MANAGER_REMOTE_TAG_STATE="absent"
+		_VERSION_MANAGER_LOCAL_TAG_OBJECT="$TAG_OBJECT"
+		_VERSION_MANAGER_LOCAL_TAG_COMMIT="$RELEASE_COMMIT"
+		return 0
+	}
+	_version_manager_fetch_origin_main() { return 0; }
+	_version_manager_find_protected_release_pr() {
+		_VERSION_MANAGER_PROTECTED_PR_NUMBER="77"
+		_VERSION_MANAGER_PROTECTED_PR_JSON=$(jq -cn --arg head "$RECOVERY_HEAD" \
+			'{number:77,state:"open",draft:false,merged_at:null,auto_merge:null,head:{sha:$head}}')
+		return 0
+	}
+	_version_manager_verify_protected_pr_head() { return 0; }
+	_version_manager_verify_protected_pr_identity() { return 0; }
+	_version_manager_verify_protected_pr_state() { return 0; }
+	_version_manager_remote_branch_head() {
+		_VERSION_MANAGER_PROTECTED_RELEASE_HEAD="$RECOVERY_HEAD"
+		return 0
+	}
+	_version_manager_fetch_recovery_branch() { return 0; }
+	_version_manager_verify_recovery_head() { return 0; }
+	_version_manager_recover_protected_pr_startup_failures() {
+		printf 'recover:%s:%s\n' "$2" "$4" >>"$REARM_ORDER_LOG"
+		return 0
+	}
+	_version_manager_queue_exact_merge() {
+		printf 'queue:%s:%s\n' "$4" "$3" >>"$REARM_ORDER_LOG"
+		_VERSION_MANAGER_PROTECTED_RELEASE_RESULT="queued"
+		return 0
+	}
+	_version_manager_reconcile_protected_release_tag test/repo v1.2.3 reconcile >/dev/null
+)
+[[ "$(tr '\n' ';' <"$REARM_ORDER_LOG")" == "recover:77:reconcile;queue:77:${RECOVERY_HEAD};" ]] || {
+	printf 'FAIL reconcile did not run startup_failure recovery before exact-merge queueing: %s\n' "$(cat "$REARM_ORDER_LOG")" >&2
+	exit 1
+}
+printf 'PASS reconcile runs startup_failure reopen recovery before queuing exact auto-merge\n'
+
+CLEAN_GH_BIN="${TEST_ROOT}/clean-merge-bin"
+CLEAN_GH_LOG="${TEST_ROOT}/clean-merge-gh.log"
+mkdir -p "$CLEAN_GH_BIN"
+: >"$CLEAN_GH_LOG"
+cat >"${CLEAN_GH_BIN}/gh" <<'STUB'
+#!/usr/bin/env bash
+set -u
+printf '%s\n' "$*" >>"${CLEAN_GH_LOG:?}"
+if [[ "${1:-}" == "pr" && "${2:-}" == "merge" && " $* " == *" --auto "* ]]; then
+	printf 'GraphQL: Pull request is in clean status (enablePullRequestAutoMerge)\n' >&2
+	exit 1
+fi
+if [[ "${1:-}" == "pr" && "${2:-}" == "merge" && " $* " == *" --merge --match-head-commit "* ]]; then
+	exit 0
+fi
+exit 1
+STUB
+chmod +x "${CLEAN_GH_BIN}/gh"
+(
+	export PATH="${CLEAN_GH_BIN}:${PATH}" CLEAN_GH_LOG
+	_version_manager_find_protected_release_pr() {
+		_VERSION_MANAGER_PROTECTED_PR_NUMBER="77"
+		_VERSION_MANAGER_PROTECTED_PR_JSON=$(jq -cn --arg head "$RECOVERY_HEAD" \
+			'{number:77,state:"open",draft:false,merged_at:null,auto_merge:null,head:{sha:$head}}')
+		return 0
+	}
+	_version_manager_verify_protected_pr_head() { return 0; }
+	_version_manager_verify_protected_pr_identity() { return 0; }
+	_version_manager_require_aggregate_fence() { return 0; }
+	_version_manager_queue_exact_merge test/repo "$RECOVERY_BRANCH" "$RECOVERY_HEAD" \
+		77 1.2.3 "$TAG_OBJECT" "$RELEASE_COMMIT"
+	[[ "$_VERSION_MANAGER_PROTECTED_RELEASE_RESULT" == "merged" ]]
+)
+grep -q "^pr merge 77 --repo test/repo --auto --merge --match-head-commit ${RECOVERY_HEAD}$" "$CLEAN_GH_LOG"
+grep -q "^pr merge 77 --repo test/repo --merge --match-head-commit ${RECOVERY_HEAD}$" "$CLEAN_GH_LOG"
+if grep -q '^pr ready ' "$CLEAN_GH_LOG"; then
+	printf 'FAIL clean-status merge unexpectedly downgraded PR to draft\n' >&2
+	exit 1
+fi
+printf 'PASS queue_exact_merge falls back to exact-head merge when --auto rejects clean status\n'
+
 exit 0

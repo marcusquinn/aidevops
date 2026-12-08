@@ -522,6 +522,21 @@ _version_manager_queue_exact_merge() {
 		_VERSION_MANAGER_PROTECTED_RELEASE_RESULT="$_VERSION_MANAGER_RELEASE_RESULT_QUEUED"
 		return 0
 	fi
+	#aidevops:trust-boundary — GH#42046: when all required checks are already green,
+	# GitHub rejects `--auto` ("clean status"). Fall back to an immediate exact-head
+	# merge commit only after re-verifying collaborator provenance identity and the
+	# aggregate fence; never fall back to squash or unverified heads.
+	if [[ "$state" == "$_VERSION_MANAGER_PR_STATE_OPEN" ]] &&
+		grep -Eiq 'clean status|already mergeable|not allowed.*clean' <<<"$merge_output"; then
+		_version_manager_verify_protected_pr_identity "$repo" "$branch_name" "$version" \
+			"$tag_object" "$release_commit" || return 1
+		_version_manager_require_aggregate_fence || return 1
+		if gh pr merge "$pr_number" --repo "$repo" --merge \
+			--match-head-commit "$expected_head" >/dev/null 2>&1; then # aidevops-allow: raw-gh-wrapper
+			_VERSION_MANAGER_PROTECTED_RELEASE_RESULT="merged"
+			return 0
+		fi
+	fi
 
 	# Prevent generic squash automation from destroying ancestry when native
 	# merge queueing is unavailable. Reconciliation retries the exact merge.
@@ -1023,14 +1038,17 @@ _version_manager_reconcile_protected_release_tag() {
 		fi
 		return 0
 	fi
+	#aidevops:trust-boundary — GH#42046: run startup_failure recovery (which may
+	# close+reopen the PR and clear GitHub native auto-merge) BEFORE queuing exact
+	# merge so a reopened provenance-verified protected PR always ends armed.
+	_version_manager_recover_protected_pr_startup_failures \
+		"$repo" "$_VERSION_MANAGER_PROTECTED_PR_NUMBER" "$pr_head" "$mode"
 	if [[ "$mode" == "$_VERSION_MANAGER_MODE_RECONCILE" ]]; then
 		_version_manager_queue_exact_merge "$repo" "$branch_name" "$pr_head" \
 			"$_VERSION_MANAGER_PROTECTED_PR_NUMBER" "$version" \
 			"$_VERSION_MANAGER_LOCAL_TAG_OBJECT" \
 			"$_VERSION_MANAGER_LOCAL_TAG_COMMIT" || return 1
 	fi
-	_version_manager_recover_protected_pr_startup_failures \
-		"$repo" "$_VERSION_MANAGER_PROTECTED_PR_NUMBER" "$pr_head" "$mode"
 	_VERSION_MANAGER_PROTECTED_RELEASE_RESULT="pr-pending"
 	printf 'release:queued pr=%s tag=%s head=%s\n' \
 		"$_VERSION_MANAGER_PROTECTED_PR_NUMBER" "$tag_name" "$pr_head"

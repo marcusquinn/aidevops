@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.365] - 2026-12-08
+
+### Fixed
+
+- gate mid-tier REST pollers on worker reserve and short-circuit on denial (GH#42083) (#42086)
+- refuse sudo in update/setup and fix non-repo CWD bugs (GH#42084) (#42085)
+
 ## [3.39.364] - 2026-12-08
 
 ### Fixed
