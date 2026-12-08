@@ -8,6 +8,7 @@ import subprocess  # nosec B404 # exception classification only
 from .enrollment import _git_directory
 from .reclaim.trash import RESERVED_NAMES
 from .retirement import _git, _id
+from .retirement_containers import CONTAINER_PREFIXES
 
 
 def same_tree(path, plan):
@@ -39,7 +40,7 @@ def _directories(root: Path) -> list[str]:
         return []
 
 
-_CONTAINERS = (".lifecycle-retire-", ".legacy-retire-")
+_CONTAINERS = CONTAINER_PREFIXES
 
 
 def managed_root() -> Path:

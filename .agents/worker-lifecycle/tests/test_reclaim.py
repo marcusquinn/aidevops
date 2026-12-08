@@ -636,6 +636,26 @@ class EvidenceTests(GitFixture):
         self.assertNotIn(quarantine, progress.listing(self.root))
         self.assertIn(self.worktree, progress.listing(self.root))
 
+    def test_retirement_containers_are_never_judged(self):
+        # GH#41958: private retirement containers belong to the registry path; judging
+        # them reported `not-a-linked-worktree` refusals for every one.
+        def dry_run():
+            result = subprocess.run(  # nosec B603
+                [sys.executable, "-E", "-s", "-B", str(LIFECYCLE / "worktree-reclaim.py"),
+                 "--base-dir", str(self.root), "--state-dir", str(self.root / "no-registry"),
+                 "--budget-seconds", "30"],
+                check=True, capture_output=True, text=True, timeout=90)
+            return json.loads(result.stdout)
+
+        baseline = dry_run()
+        for name in (".lifecycle-retire-empty", ".legacy-retire-empty"):
+            (self.root / name).mkdir()
+        (self.root / ".lifecycle-retire-held" / "tree").mkdir(parents=True)
+        receipt = dry_run()
+        self.assertEqual(receipt["scanned"], baseline["scanned"], receipt)
+        self.assertEqual(receipt["refused"], baseline["refused"], receipt)
+        self.assertTrue((self.root / ".lifecycle-retire-held" / "tree").is_dir())
+
     def test_refuses_removal_when_an_owner_appeared_after_judgement(self):
         removed, detail = host.remove(self.worktree, host.nothing_to_lose,
                                       owner_reporting("owner-alive"))

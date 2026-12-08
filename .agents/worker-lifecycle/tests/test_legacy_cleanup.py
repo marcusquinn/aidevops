@@ -21,6 +21,7 @@ from worker_lifecycle.archive_path import validate_archive_path
 from worker_lifecycle.enrollment import _git_directory
 from worker_lifecycle.filesystem import FilesystemValidationError
 from worker_lifecycle.process import ObservationUnavailable, ProcessObservation
+from worker_lifecycle.retirement_containers import REMOVED
 from worker_lifecycle.runtime import adapter_for
 
 
@@ -903,6 +904,8 @@ class StagingSweepContract(unittest.TestCase):
         [container] = self.root.glob(".lifecycle-retire-*")
         _git_directory(container / "tree").rename(self.root / "saved-administration")
         (container / "tree").rename(self.root / "saved-tree")
+        # Stray content keeps the container non-empty, so `rmdir` cannot converge it.
+        (container / "stray.txt").write_text("keep")
         with patch.object(legacy_staging, "retire_worktree",
                           side_effect=FileNotFoundError("fixture missing source")):
             first = self.sweep({})
@@ -912,6 +915,143 @@ class StagingSweepContract(unittest.TestCase):
         self.assertEqual(first[0]["classification"], "terminal", first)
         self.assertIn("rmdir --", first[0]["recovery"])
         self.assertEqual(second[0]["status"], "already-escalated", second)
+        self.assertEqual((container / "stray.txt").read_text(), "keep")
+
+    def journal_types(self):
+        with self.store.connection() as connection:
+            return [json.loads(row["payload"]).get("type")
+                    for row in connection.execute("SELECT payload FROM events")]
+
+    def test_staging_sweep_removes_empty_journaled_half_state_container(self):
+        """GH#41958: a container whose tree and administration are gone is converged."""
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        [container] = self.root.glob(".lifecycle-retire-*")
+        _git_directory(container / "tree").rename(self.root / "saved-administration")
+        (container / "tree").rename(self.root / "saved-tree")
+        first = self.sweep({})
+        self.assertEqual([(r["status"], r["reason"]) for r in first],
+                         [("removed", "empty-container")], first)
+        self.assertFalse(container.exists())
+        self.assertEqual(self.journal_types().count(REMOVED), 1)
+        self.assertEqual(self.sweep({}), [])
+
+    def test_staging_sweep_keeps_empty_container_while_administration_exists(self):
+        """A retirement that has not moved its tree yet still owns the empty container."""
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        [container] = self.root.glob(".lifecycle-retire-*")
+        (container / "tree").rename(self.root / "saved-tree")  # administration remains
+        with patch("worker_lifecycle.legacy_staging.retire_worktree",
+                   side_effect=FileNotFoundError("fixture missing tree")):
+            results = self.sweep({})
+        self.assertTrue(container.is_dir())
+        self.assertNotEqual(results[0]["status"], "removed", results)
+
+    def test_staging_sweep_removes_old_empty_unjournaled_container_only(self):
+        """GH#41958: an empty unjournaled container goes after the age floor; content stays."""
+        self.staging_environment()
+        young = self.root / ".lifecycle-retire-young"
+        old = self.root / ".legacy-retire-old"
+        full = self.root / ".lifecycle-retire-full"
+        for container in (young, old, full):
+            container.mkdir()
+        (full / "tree").mkdir()
+        (full / "tree" / "keep.txt").write_text("keep")
+        aged = time.time() - 2 * 3600
+        for container in (old, full):
+            os.utime(container, (aged, aged))
+        results = {Path(result["path"]).name: result for result in self.sweep({})}
+        self.assertEqual(results[old.name]["status"], "removed", results)
+        self.assertFalse(old.exists())
+        self.assertEqual(results[young.name]["reason"], "staging-container-unjournaled")
+        self.assertEqual(results[full.name]["reason"], "staging-container-unjournaled")
+        self.assertTrue(young.is_dir())
+        self.assertEqual((full / "tree" / "keep.txt").read_text(), "keep")
+        self.assertEqual(self.journal_types().count(REMOVED), 1)
+
+    def test_empty_container_removals_do_not_consume_the_attempt_limit(self):
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        aged = time.time() - 2 * 3600
+        for index in range(4):
+            container = self.root / f".lifecycle-retire-empty{index}"
+            container.mkdir()
+            os.utime(container, (aged, aged))
+        common = self.git("rev-parse", "--path-format=absolute", "--git-common-dir")
+        results = self.sweep({common: ("fixture/repository", "main")})
+        self.assertEqual(sorted(r["status"] for r in results),
+                         ["removed"] * 4 + ["retired"], results)
+        self.assertEqual(list(self.root.glob(".lifecycle-retire-*")), [])
+
+    def refused_tree(self):
+        """A journaled container whose private tree has only deletions, HEAD published."""
+        (self.repo / "tracked.txt").write_text("tracked")
+        self.git("add", "tracked.txt")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit", "-q", "-m", "tracked")
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        [container] = self.root.glob(".lifecycle-retire-*")
+        tree = container / "tree"
+        for name in ("work.txt", ".gitignore", "cache.ignored", "tracked.txt"):
+            (tree / name).unlink()
+        return container, tree
+
+    def test_staging_sweep_removes_published_deletion_only_tree(self):
+        """GH#41958: deletions with HEAD in a remote-tracking ref are safe to finish."""
+        container, tree = self.refused_tree()
+        admin = _git_directory(tree)
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        results = self.sweep({})
+        self.assertEqual([(r["status"], r["reason"]) for r in results],
+                         [("removed", "deletion-only-remote-contained")], results)
+        self.assertFalse(container.exists())
+        self.assertFalse(admin.exists())
+        self.assertEqual(self.journal_types().count(REMOVED), 1)
+
+    def test_staging_sweep_keeps_deletion_only_tree_without_published_head(self):
+        container, tree = self.refused_tree()
+        first = self.sweep({})
+        second = self.sweep({})
+        self.assertEqual(first[0]["status"], "needs-operator-review", first)
+        self.assertEqual(second[0]["status"], "already-escalated", second)
+        self.assertTrue(tree.is_dir())
+
+    def test_staging_sweep_keeps_published_tree_with_untracked_content(self):
+        container, tree = self.refused_tree()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        (tree / "unpublished.txt").write_text("only copy")
+        results = self.sweep({})
+        self.assertEqual(results[0]["status"], "needs-operator-review", results)
+        self.assertEqual((tree / "unpublished.txt").read_text(), "only copy")
+
+    def test_staging_sweep_keeps_published_tree_with_modified_content(self):
+        container, tree = self.refused_tree()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        (tree / "tracked.txt").write_text("edited")
+        results = self.sweep({})
+        self.assertEqual(results[0]["status"], "needs-operator-review", results)
+        self.assertEqual((tree / "tracked.txt").read_text(), "edited")
+
+    def test_staging_sweep_reports_tree_without_administration_once(self):
+        """GH#41958: no Git evidence exists, so the tree is escalated and never removed."""
+        self.create()
+        self.interrupt_after_move()
+        self.staging_environment()
+        [container] = self.root.glob(".lifecycle-retire-*")
+        _git_directory(container / "tree").rename(self.root / "saved-administration")
+        first = self.sweep({})
+        second = self.sweep({})
+        self.assertEqual(first[0]["status"], "needs-operator-review", first)
+        self.assertEqual(first[0]["reason"], "staging-tree-without-administration", first)
+        self.assertIn("ls -la --", first[0]["recovery"])
+        self.assertEqual(second[0]["status"], "already-escalated", second)
+        self.assertTrue((container / "tree").is_dir())
 
     def test_staging_sweep_retains_missing_manifest_with_tree_present(self):
         self.create()
@@ -1086,9 +1226,10 @@ class StagingSweepContract(unittest.TestCase):
         common = self.git("rev-parse", "--path-format=absolute", "--git-common-dir")
         repositories = {common: ("fixture/repository", "main")}
         first = self.sweep(repositories)
-        self.assertEqual([result["path"] for result in first], list(map(str, persistent)))
-        second = self.sweep(repositories)
-        self.assertIn("retired", [result["status"] for result in second], second)
+        # Terminal reports spend no attempt, so the journaled retirement runs in the
+        # same pass instead of waiting behind them (GH#41958).
+        self.assertEqual([result["path"] for result in first][:2], list(map(str, persistent)))
+        self.assertIn("retired", [result["status"] for result in first], first)
         self.assertTrue(all(container.exists() for container in persistent))
 
     def test_staging_deadline_checked_after_discovery_and_between_attempts(self):

@@ -144,9 +144,38 @@ Each apply pass also sweeps private retirement containers
 candidate rotation. Enumeration is filesystem truth, so a container is found even
 when its generation left the rotation; each one re-enters its own journaled
 retirement path (all dirty-content, identity and idle guards apply) or, when no
-journal owns it, is reported as `needs-operator-review` with
+journal owns it and it holds content, is reported as `needs-operator-review` with
 `reason: staging-container-unjournaled` and is never deleted. The sweep is
-bounded to two containers per pass and does not consume the attempt limit.
+bounded to two retirement attempts per pass and does not consume the attempt limit.
+Empty-container removals and terminal reports (`needs-operator-review`,
+`already-escalated`) spend no attempt, so persistent residue cannot starve a
+retirement that can still progress; a pass examines at most ten containers.
+
+Convergence rules (GH#41958), implemented in `retirement_containers.py`; nothing
+here deletes recursively:
+
+- **Empty container** (no `tree`, no other entry): the pass removes it with `rmdir`,
+  which refuses a non-empty directory, and journals `retirement-staging-removed`
+  (`reason: empty-container`, status `removed`). A journaled container must first
+  have lost its Git administration (a live retirement still holds it) and match its
+  recorded inode; an unjournaled one must be older than one hour, so a concurrent
+  `mkdtemp` -> journal sequence is never raced. The retirement's own `_finish`
+  applies the same removal when `container_cleanup_pending` was left behind.
+- **Deletion-only tree**: a journaled retirement refused with `private-worktree-changed`
+  or `interrupted-removal-content-changed` is finished with native
+  `git worktree remove --force` (never a second force, so Git locks hold) and then
+  `rmdir` when the tree's `.git` link, the administration backlink and the plan agree,
+  every Git-visible change is a deletion (no untracked, modified or added path) and
+  HEAD is contained in a remote-tracking ref. The result is `status: removed`,
+  `reason: deletion-only-remote-contained`. Any other tree stays
+  `needs-operator-review` with its recovery command.
+- **Tree without Git administration** (`staging-tree-without-administration`): Git
+  can describe nothing, so no automated evidence exists. It is escalated once with an
+  inspection-only command and never removed.
+
+Reclaim (`worktree-reclaim.py`) excludes these containers from its candidate universe;
+they belong to this path. `aidevops cleanup` reports `stale-retire-containers` (count
+older than 24 h of the total, and the oldest age).
 
 Before re-entering a journaled retirement, the sweep observes the generation's
 unfinished admitted runs (`reconcile_owner_runs`): a run whose recorded process
