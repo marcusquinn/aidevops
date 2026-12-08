@@ -640,7 +640,7 @@ check_repo_worker_cap() {
 #
 # GH#41530: an optional "worktree_pool": N (1-64) in the same object opts the
 # class into a warm worktree pool (see _dispatch_class_worktree_pool_size and
-# .agents/worker-lifecycle/CLEANUP.md "Warm worktree pool").
+# .agents/worker-lifecycle/WARM-POOL.md).
 #
 # cap = floor(simultaneous_target_final * max_share_pct / 100), minimum 1;
 # when max_workers is also set the lower value wins. Unlabelled issues and

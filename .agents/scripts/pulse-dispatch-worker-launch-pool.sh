@@ -4,7 +4,7 @@
 # Warm worktree pool for high-volume dispatch classes (GH#41530, opt-in).
 # Sourced by pulse-dispatch-worker-launch.sh; uses LOGFILE, SCRIPT_DIR and the
 # _dlw_* helpers from the launch modules. Contract and failure semantics:
-# .agents/worker-lifecycle/CLEANUP.md "Warm worktree pool".
+# .agents/worker-lifecycle/WARM-POOL.md.
 #
 # A class with `dispatch_classes.<class>.worktree_pool: N` keeps up to N trees
 # at stable paths `<repo>-pool-<class>-<n>`. The next issue of that class reuses
