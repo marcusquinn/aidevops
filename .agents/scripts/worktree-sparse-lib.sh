@@ -44,14 +44,12 @@ _worktree_sparse_valid_prefix() {
 	return 0
 }
 
-# Print validated bulk-data directory prefixes, one per line, without
-# leading or trailing slashes. Silent when the repository declares none.
-worktree_sparse_exclusions() {
-	local repo_root="$1"
-	local conf="${repo_root}/${WORKTREE_SPARSE_CONF_REL}"
+# Parse validated bulk-data directory prefixes from stdin, one per line,
+# without leading or trailing slashes.
+_worktree_sparse_parse_exclusions() {
 	local line=""
-	[[ -f "$conf" && ! -L "$conf" ]] || return 0
 	while IFS= read -r line || [[ -n "$line" ]]; do
+		line="${line%$'\r'}"
 		line="${line%%#*}"
 		line="${line#"${line%%[![:space:]]*}"}"
 		line="${line%"${line##*[![:space:]]}"}"
@@ -63,7 +61,58 @@ worktree_sparse_exclusions() {
 			continue
 		fi
 		printf '%s\n' "$line"
-	done <"$conf"
+	done
+	return 0
+}
+
+# Read .aidevops/worktree-sparse.conf as data from a git ref's tree (GH#41959).
+# Returns:
+#   0 - ref resolved and regular file blob printed on stdout
+#   1 - ref resolved to a valid tree, but config is absent or not a regular file
+#   2 - ref could not be resolved or blob could not be read (caller may fall back)
+_worktree_sparse_conf_from_ref() {
+	local repo="$1"
+	local base_ref="$2"
+	local repo_root="" tree_oid="" entry="" mode="" obj_type="" blob_oid=""
+	[[ -n "$base_ref" && "$base_ref" != -* ]] || return 2
+	repo_root=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null) || repo_root="$repo"
+	tree_oid=$(git -C "$repo_root" rev-parse --verify --quiet "${base_ref}^{tree}" 2>/dev/null) || return 2
+	entry=$(git -C "$repo_root" ls-tree "$tree_oid" -- "$WORKTREE_SPARSE_CONF_REL" 2>/dev/null) || return 2
+	[[ -n "$entry" ]] || return 1
+	IFS=$' \t' read -r mode obj_type blob_oid _ <<<"$entry"
+	if [[ "$obj_type" != "blob" || ("$mode" != "100644" && "$mode" != "100755") ]]; then
+		printf 'Sparse worktree: ignoring non-regular %s at %s (mode=%s type=%s)\n' \
+			"$WORKTREE_SPARSE_CONF_REL" "$base_ref" "${mode:-unknown}" "${obj_type:-unknown}" >&2
+		return 1
+	fi
+	[[ "$blob_oid" =~ ^[0-9a-f]{40,64}$ ]] || return 2
+	git -C "$repo_root" cat-file blob "$blob_oid" 2>/dev/null || return 2
+	return 0
+}
+
+# Print validated bulk-data directory prefixes, one per line, without
+# leading or trailing slashes. Silent when the repository declares none.
+# Args: repository path (or root), optional git ref to read the tracked config
+# from. Falls back to the working-tree file only when ref resolution/read fails.
+worktree_sparse_exclusions() {
+	local repo="$1"
+	local base_ref="${2:-}"
+	local root="" conf="" conf_content="" ref_rc=0
+	if [[ -n "$base_ref" ]]; then
+		conf_content=$(_worktree_sparse_conf_from_ref "$repo" "$base_ref") || ref_rc=$?
+		if [[ "$ref_rc" -eq 0 ]]; then
+			_worktree_sparse_parse_exclusions <<<"$conf_content"
+			return 0
+		fi
+		[[ "$ref_rc" -eq 2 ]] || return 0
+		root=$(_worktree_sparse_config_root "$repo") || root=""
+		[[ -n "$root" ]] || return 0
+		conf="${root}/${WORKTREE_SPARSE_CONF_REL}"
+	else
+		conf="${repo}/${WORKTREE_SPARSE_CONF_REL}"
+	fi
+	[[ -f "$conf" && ! -L "$conf" ]] || return 0
+	_worktree_sparse_parse_exclusions <"$conf"
 	return 0
 }
 
@@ -157,8 +206,9 @@ _worktree_sparse_config_root() {
 }
 
 # Set WORKTREE_SPARSE_PATTERNS (newline-separated non-cone patterns, empty for
-# a full checkout) and WORKTREE_SPARSE_STATUS (empty when nothing applies).
-# Args: repository path, issue number (may be empty), mode, optional slug.
+# a full checkout) and WORKTREE_SPARSE_STATUS (requested/skipped diagnostic).
+# Args: repository path, issue number (may be empty), mode, optional slug,
+# optional git checkout ref (GH#41959).
 #   scoped   - headless creation: sparse only when the issue has a Files Scope
 #   explicit - `worktree-helper.sh add --sparse`: exclude every declared
 #              directory, re-including the issue's Files Scope when available
@@ -167,14 +217,19 @@ worktree_sparse_resolve() {
 	local issue="$2"
 	local mode="$3"
 	local repo_slug="${4:-}"
+	local base_ref="${5:-}"
 	local root="" exclusions="" body="" entries="" prefix="" entry="" bare=""
 	local patterns="/*" kept=0 included=0 covered=0
 	WORKTREE_SPARSE_PATTERNS=""
 	WORKTREE_SPARSE_STATUS=""
-	root=$(_worktree_sparse_config_root "$repo") || root=""
-	[[ -z "$root" ]] || exclusions=$(worktree_sparse_exclusions "$root")
+	if [[ -n "$base_ref" ]]; then
+		exclusions=$(worktree_sparse_exclusions "$repo" "$base_ref")
+	else
+		root=$(_worktree_sparse_config_root "$repo") || root=""
+		[[ -z "$root" ]] || exclusions=$(worktree_sparse_exclusions "$root")
+	fi
 	if [[ -z "$exclusions" ]]; then
-		[[ "$mode" != explicit ]] || WORKTREE_SPARSE_STATUS="skipped reason=no-${WORKTREE_SPARSE_CONF_REL##*/}"
+		WORKTREE_SPARSE_STATUS="skipped reason=no-${WORKTREE_SPARSE_CONF_REL##*/}"
 		return 0
 	fi
 	if ! _worktree_sparse_git_supported; then

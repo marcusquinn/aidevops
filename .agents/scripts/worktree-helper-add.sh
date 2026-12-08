@@ -1714,10 +1714,14 @@ _cmd_add_create_worktree() {
 	local _path="$2"
 	local _explicit_base="$3"
 	local AIDEVOPS_WORKTREE_CREATE_TASK="${4:-}"
+	# GH#41529, GH#41959: dynamically scoped (never exported) for
+	# worktree_create_registered; resolved against the exact checkout ref below.
+	local AIDEVOPS_WORKTREE_SPARSE_PATTERNS=""
 	# shellcheck source=shared-worktree-create.sh
 	source "${SCRIPT_DIR}/shared-worktree-create.sh" || return 1
 
 	if branch_exists "$_branch"; then
+		_cmd_add_resolve_sparse "$AIDEVOPS_WORKTREE_CREATE_TASK" "refs/heads/${_branch}"
 		echo -e "${BLUE}Creating worktree for existing branch '$_branch'...${NC}"
 		worktree_create_registered . "$_path" "$_branch" || return 1
 		return 0
@@ -1752,6 +1756,7 @@ _cmd_add_create_worktree() {
 		_unmerged_remote_ref=$(_ds_substage_run precreate.unmerged_remote_check \
 			_unmerged_remote_branch_ref "$_branch" 2>/dev/null || true)
 		if [[ -n "$_unmerged_remote_ref" ]]; then
+			_cmd_add_resolve_sparse "$AIDEVOPS_WORKTREE_CREATE_TASK" "$_unmerged_remote_ref"
 			echo -e "${BLUE}Creating worktree with new branch '$_branch' on unmerged remote '$_unmerged_remote_ref'...${NC}"
 			worktree_create_registered . "$_path" "$_unmerged_remote_ref" -b "$_branch" || return 1
 			git -C "$_path" branch --set-upstream-to="$_unmerged_remote_ref" "$_branch" 2>/dev/null || true
@@ -1765,6 +1770,7 @@ _cmd_add_create_worktree() {
 	local _base_ref
 	_base_ref=$(_resolve_worktree_base_ref "$_explicit_base") || return 1
 	if [[ -n "$_base_ref" ]]; then
+		_cmd_add_resolve_sparse "$AIDEVOPS_WORKTREE_CREATE_TASK" "$_base_ref"
 		echo -e "${BLUE}Creating worktree with new branch '$_branch' based on '$_base_ref'...${NC}"
 		if ! worktree_create_registered . "$_path" "$_base_ref" -b "$_branch"; then
 			_cmd_add_report_shadowing_refs "$_base_ref"
@@ -2098,12 +2104,14 @@ _cmd_add_preview_routes() {
 	return 0
 }
 
-# GH#41529: pulse creation for an issue, or an explicit --sparse, skips the
-# repository's declared bulk-data directories except the Files Scope paths.
-# Sets the caller's AIDEVOPS_WORKTREE_SPARSE_PATTERNS; AIDEVOPS_WORKTREE_SPARSE=0
-# keeps pulse creations full.
+# GH#41529, GH#41959: pulse creation for an issue, or an explicit --sparse,
+# skips the repository's declared bulk-data directories (read from the exact
+# checkout ref) except the Files Scope paths. Sets the caller's
+# AIDEVOPS_WORKTREE_SPARSE_PATTERNS; AIDEVOPS_WORKTREE_SPARSE=0 keeps pulse
+# creations full.
 _cmd_add_resolve_sparse() {
 	local issue="$1"
+	local base_ref="${2:-}"
 	local mode=""
 	if [[ "${_ADD_SPARSE:-0}" -eq 1 ]]; then
 		mode="explicit"
@@ -2114,7 +2122,7 @@ _cmd_add_resolve_sparse() {
 	fi
 	# shellcheck source=worktree-sparse-lib.sh
 	source "${SCRIPT_DIR}/worktree-sparse-lib.sh" || return 0
-	worktree_sparse_resolve "." "$issue" "$mode" "${AIDEVOPS_DISPATCH_STAGE_REPO:-}"
+	worktree_sparse_resolve "." "$issue" "$mode" "${AIDEVOPS_DISPATCH_STAGE_REPO:-}" "$base_ref"
 	AIDEVOPS_WORKTREE_SPARSE_PATTERNS="$WORKTREE_SPARSE_PATTERNS"
 	[[ -z "$WORKTREE_SPARSE_STATUS" ]] || printf 'WORKTREE_SPARSE_PLAN=%s\n' "$WORKTREE_SPARSE_STATUS"
 	return 0
@@ -2194,10 +2202,6 @@ cmd_add() {
 	fi
 
 	_cmd_add_require_capacity "$path" || return 1
-
-	# GH#41529: dynamically scoped (never exported) for worktree_create_registered.
-	local AIDEVOPS_WORKTREE_SPARSE_PATTERNS=""
-	_cmd_add_resolve_sparse "$explicit_issue"
 
 	# Create worktree (existing branch → simple checkout; new branch → base-ref dance).
 	if ! _ds_substage_run precreate.create_worktree _cmd_add_create_worktree "$branch" "$path" "$explicit_base" "$explicit_issue"; then
