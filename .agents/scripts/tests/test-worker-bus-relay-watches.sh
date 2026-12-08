@@ -184,5 +184,118 @@ _relay_watch_prune_state "${TEST_ROOT}/empty-watches.json"
 assert_file_absent "$backoff_file" "prune removes orphan .send-backoff.json"
 assert_file_absent "${RELAY_STATE_DIR}/watch/ses_beta" "prune removes empty subscriber watch dir"
 
+# 5. GH#42083: per-pass (repo, number) deduplication across multiple subscribers.
+DEDUP_WORK="${TEST_ROOT}/work-dedup"
+mkdir -p "$DEDUP_WORK"
+GH_GET_COUNT=0
+BUS_SEND_COUNT=0
+BUS_SEND_RC=0
+BUS_SEND_ERR=""
+MOCK_ISSUE_JSON='{"state":"open","updated_at":"2026-12-07T00:00:00Z","comments":0,"labels":[{"name":"status:in-progress"}],"assignees":[{"login":"alice"}],"user":{"login":"bob"}}'
+_relay_watch_write_state '{"v":1,"subscriber":"ses_sub1","key":"owner@repo@30","repo":"owner/repo","number":30,"created":1000,"checked":5000,"baseline":{"labels":["status:available"],"assignees":[],"state":"open"},"comments_seen":0,"last_comment_id":0,"merged":false}'
+_relay_watch_write_state '{"v":1,"subscriber":"ses_sub2","key":"owner@repo@30","repo":"owner/repo","number":30,"created":1000,"checked":5000,"baseline":{"labels":["status:available"],"assignees":[],"state":"open"},"comments_seen":0,"last_comment_id":0,"merged":false}'
+_relay_bus() {
+	local subcmd="$1"
+	shift
+	case "$subcmd" in
+	watches)
+		cat <<'WEOF'
+[
+  {"subscriber": "ses_sub1", "key": "owner@repo@30", "repo": "owner/repo", "number": 30, "created_ms": 1000000, "fresh": false},
+  {"subscriber": "ses_sub2", "key": "owner@repo@30", "repo": "owner/repo", "number": 30, "created_ms": 1000000, "fresh": false}
+]
+WEOF
+		return 0
+		;;
+	send)
+		BUS_SEND_COUNT=$((BUS_SEND_COUNT + 1))
+		return 0
+		;;
+	*)
+		return 0
+		;;
+	esac
+}
+_relay_watches "$DEDUP_WORK" 10000
+assert_eq "1" "$GH_GET_COUNT" "two subscribers watching same issue share 1 REST issue fetch per pass"
+assert_eq "2" "$BUS_SEND_COUNT" "both subscribers still receive watch notices from cached pass fetch"
+
+# 6. GH#42083: worker-reserve gate defers watch pass cleanly (zero REST calls) unless overridden.
+RESERVE_WORK="${TEST_ROOT}/work-reserve"
+mkdir -p "$RESERVE_WORK"
+GH_GET_COUNT=0
+_relay_watch_write_state '{"v":1,"subscriber":"ses_sub1","key":"owner@repo@30","repo":"owner/repo","number":30,"created":1000,"checked":5000,"baseline":{"labels":["status:available"],"assignees":[],"state":"open"},"comments_seen":0,"last_comment_id":0,"merged":false}'
+_relay_watch_write_state '{"v":1,"subscriber":"ses_sub2","key":"owner@repo@30","repo":"owner/repo","number":30,"created":1000,"checked":5000,"baseline":{"labels":["status:available"],"assignees":[],"state":"open"},"comments_seen":0,"last_comment_id":0,"merged":false}'
+_relay_watch_worker_reserve_allows() {
+	[[ "${AIDEVOPS_IGNORE_WORKER_RESERVE:-0}" == "1" ]] && return 0
+	return 1
+}
+_relay_watches "$RESERVE_WORK" 10000
+assert_eq "0" "$GH_GET_COUNT" "watch pass defers with 0 REST reads when worker reserve is active"
+
+AIDEVOPS_IGNORE_WORKER_RESERVE=1 _relay_watches "$RESERVE_WORK" 10000
+assert_eq "1" "$GH_GET_COUNT" "AIDEVOPS_IGNORE_WORKER_RESERVE=1 overrides watch reserve deferral"
+unset -f _relay_watch_worker_reserve_allows
+
+# 7. GH#42083: global gate denial (rest-gate) stops remaining watches immediately and flushes prior batch.
+GATE_WORK="${TEST_ROOT}/work-gate"
+mkdir -p "$GATE_WORK"
+GH_GET_COUNT=0
+BUS_SEND_COUNT=0
+_relay_watch_write_state '{"v":1,"subscriber":"ses_g1","key":"owner@repo@41","repo":"owner/repo","number":41,"created":1000,"checked":5000,"baseline":{"labels":["status:available"],"assignees":[],"state":"open"},"comments_seen":0,"last_comment_id":0,"merged":false}'
+_relay_watch_write_state '{"v":1,"subscriber":"ses_g2","key":"owner@repo@42","repo":"owner/repo","number":42,"created":1000,"checked":5000,"baseline":{"labels":["status:available"],"assignees":[],"state":"open"},"comments_seen":0,"last_comment_id":0,"merged":false}'
+_relay_watch_write_state '{"v":1,"subscriber":"ses_g3","key":"owner@repo@43","repo":"owner/repo","number":43,"created":1000,"checked":5000,"baseline":{"labels":["status:available"],"assignees":[],"state":"open"},"comments_seen":0,"last_comment_id":0,"merged":false}'
+_relay_bus() {
+	local subcmd="$1"
+	shift
+	case "$subcmd" in
+	watches)
+		cat <<'WEOF'
+[
+  {"subscriber": "ses_g1", "key": "owner@repo@41", "repo": "owner/repo", "number": 41, "created_ms": 1000000, "fresh": false},
+  {"subscriber": "ses_g2", "key": "owner@repo@42", "repo": "owner/repo", "number": 42, "created_ms": 1000000, "fresh": false},
+  {"subscriber": "ses_g3", "key": "owner@repo@43", "repo": "owner/repo", "number": 43, "created_ms": 1000000, "fresh": false}
+]
+WEOF
+		return 0
+		;;
+	send)
+		BUS_SEND_COUNT=$((BUS_SEND_COUNT + 1))
+		return 0
+		;;
+	*)
+		return 0
+		;;
+	esac
+}
+_relay_get() {
+	local _endpoint="$1"
+	local output_file="$2"
+	GH_GET_COUNT=$((GH_GET_COUNT + 1))
+	if [[ "$GH_GET_COUNT" -ge 2 ]]; then
+		RELAY_FAILURE=rest-gate
+		return 1
+	fi
+	RELAY_FAILURE=""
+	printf '%s\n' "$MOCK_ISSUE_JSON" >"$output_file"
+	return 0
+}
+_relay_watches "$GATE_WORK" 10000
+assert_eq "2" "$GH_GET_COUNT" "rest-gate on watch #2 stops loop before watch #3"
+assert_eq "1" "$BUS_SEND_COUNT" "already-collected batch from watch #1 still sent after short-circuit"
+
+# 8. GH#42083: worker-bus-relay-helper.sh scopes delivery class away from watch-* contexts and stops _relay_repo on global gate.
+HELPER_SH="${SCRIPT_DIR}/worker-bus-relay-helper.sh"
+# shellcheck disable=SC2016 # Match literal shell condition in worker-bus-relay-helper.sh.
+if grep -q 'if \[\[ "\$context" == watch-\* \]\]; then' "$HELPER_SH" &&
+	grep -q '_relay_failure_is_global_gate' "$HELPER_SH" &&
+	grep -q 'worker pass stopped on global gate' "$HELPER_SH"; then
+	PASS_COUNT=$((PASS_COUNT + 1))
+	printf 'PASS: %s\n' "worker-bus-relay-helper scopes delivery bypass away from watch-* and short-circuits _relay_repo"
+else
+	FAIL_COUNT=$((FAIL_COUNT + 1))
+	printf 'FAIL: %s\n' "worker-bus-relay-helper scopes delivery bypass away from watch-* and short-circuits _relay_repo" >&2
+fi
+
 printf 'Summary: %d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]

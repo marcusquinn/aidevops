@@ -204,6 +204,13 @@ run_scan_stub_script() {
 			#   gh issue create ...  → URL + 0
 			stub_gh_api() {
 				local gh_args="$1"
+				if [[ "$gh_args" == *"api -i user"* ]]; then
+					local rem="${GH_REST_REMAINING:-4000}"
+					local lim="${GH_REST_LIMIT:-5000}"
+					local reset_ts=$(( $(date -u +%s) + 3600 ))
+					printf 'HTTP/2 200 \r\nx-ratelimit-remaining: %s\r\nx-ratelimit-limit: %s\r\nx-ratelimit-reset: %s\r\nx-ratelimit-resource: core\r\n\r\n{"login":"testrunner"}\n' "$rem" "$lim" "$reset_ts"
+					return 0
+				fi
 				if [[ "$gh_args" == *"user --jq .login // \"\""* ]]; then
 					printf '%s\n' "testrunner"
 					return 0
@@ -298,9 +305,9 @@ run_scan_with_stubs() {
 	: >"$gh_calls"
 	: >"$alert_body_capture"
 
-	# Reset last-scan marker so cadence gate doesn't suppress unless the
-	# test explicitly sets DASHBOARD_FRESHNESS_SCAN_INTERVAL high.
-	rm -f "${HOME_ISO}/.aidevops/cache/dashboard-freshness/last-scan"
+	# Reset last-scan marker and REST-core cache so cadence/budget state is isolated per test.
+	rm -f "${HOME_ISO}/.aidevops/cache/dashboard-freshness/last-scan" \
+		"${HOME_ISO}/.aidevops/cache/pulse-rest-core.json"
 
 	# shellcheck disable=SC2016
 	HOME="$HOME_ISO" \
@@ -721,6 +728,30 @@ else
 	fail "installed stats scheduler cause" "body:\n$(cat "$alert_body")"
 fi
 rm -f "$STATS_TIMER_FIXTURE" "$STATS_LOG_FIXTURE"
+
+# ---------------------------------------------------------------------------
+# Test 19-21 (GH#42083): worker-reserve deferral, cadence preservation, bypass
+# ---------------------------------------------------------------------------
+echo "Testing: REST-core worker reserve gate"
+run_scan_with_stubs "$STALE_BODY" 0 "export GH_REST_REMAINING=500 GH_REST_LIMIT=5000" >/dev/null
+calls_file="${TMP}/gh-calls.log"
+dash_reads=$(grep -c 'repos/test/repo/issues/424242' "$calls_file" 2>/dev/null || true)
+[[ "$dash_reads" =~ ^[0-9]+$ ]] || dash_reads=0
+if (( dash_reads == 0 )) && [[ ! -f "${HOME_ISO}/.aidevops/cache/dashboard-freshness/last-scan" ]]; then
+	pass "below worker reserve → defers scan without dashboard reads or consuming cadence"
+else
+	fail "worker reserve deferral" \
+		"dash_reads=$dash_reads last_scan_exists=$([[ -f "${HOME_ISO}/.aidevops/cache/dashboard-freshness/last-scan" ]] && echo yes || echo no)"
+fi
+
+run_scan_with_stubs "$STALE_BODY" 0 "export GH_REST_REMAINING=500 GH_REST_LIMIT=5000 AIDEVOPS_IGNORE_WORKER_RESERVE=1" >/dev/null
+dash_reads=$(grep -c 'repos/test/repo/issues/424242' "$calls_file" 2>/dev/null || true)
+[[ "$dash_reads" =~ ^[0-9]+$ ]] || dash_reads=0
+if (( dash_reads >= 1 )) && [[ -f "${HOME_ISO}/.aidevops/cache/dashboard-freshness/last-scan" ]]; then
+	pass "AIDEVOPS_IGNORE_WORKER_RESERVE=1 bypasses worker reserve deferral"
+else
+	fail "worker reserve override bypass" "dash_reads=$dash_reads"
+fi
 
 # ---------------------------------------------------------------------------
 # Summary
