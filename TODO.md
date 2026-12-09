@@ -1404,7 +1404,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19463 fix(mcp): load every MCP on demand, including user-added servers #auto-dispatch #bug ref:GH#40958 assignee:marcusquinn logged:2026-12-01 started:2026-12-01 -> [todo/tasks/t19463-brief.md] pr:#40964 completed:2026-12-01
 
-- [ ] t19464 fix(mcp): load user-added MCPs on demand in OpenCode V2 and Codex #auto-dispatch #bug ref:GH#40962 logged:2026-12-01 -> [todo/tasks/t19464-brief.md]
+- [x] t19464 fix(mcp): load user-added MCPs on demand in OpenCode V2 and Codex #auto-dispatch #bug ref:GH#40962 logged:2026-12-01 -> [todo/tasks/t19464-brief.md] pr:#40965 completed:2026-12-09
 
 - [x] t19465 dirty-worktree-backup-helper: hard-link unchanged untracked payload files across consecutive backups #auto-dispatch #feat ref:GH#40967 pr:#40975 completed:2026-12-01
 
@@ -1488,11 +1488,11 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19618 fix(reclaim): trash reaper killed by cleanup unit cgroup teardown; .reclaim-trash grows #bug ref:GH#41907 pr:#41909 completed:2026-12-07
 
-- [ ] t19640 repo-activity-digest: wait out gh-transport local deferrals and list every people's issue #bug ref:GH#42282
+- [x] t19640 repo-activity-digest: wait out gh-transport local deferrals and list every people's issue #bug ref:GH#42282 pr:#42283 completed:2026-12-09
 
-- [ ] t19641 release-lane-helper: treat gh-transport local-admission deferrals as retryable reads #auto-dispatch #bug ref:GH#42284
+- [x] t19641 release-lane-helper: treat gh-transport local-admission deferrals as retryable reads #auto-dispatch #bug ref:GH#42284 pr:#42285 completed:2026-12-09
 
-- [ ] t19642 gh shim local jq offload breaks @base64d on wrapped contents API base64, blocking every release-lane read #bug ref:GH#42286
+- [x] t19642 gh shim local jq offload breaks @base64d on wrapped contents API base64, blocking every release-lane read #bug ref:GH#42286 pr:#42287 completed:2026-12-09
 
 ## In Progress
 
@@ -2524,7 +2524,7 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
   - [x] t19529 worktree retirement too slow to drain merged backlog; scope widened to O(1) retirement (same-filesystem trash rename + background reaper, delta-only orphan refs with 30-day expiry) #bug #interactive parent:t19545 ref:GH#41452 pr:#41582 completed:2026-12-06
   - [x] t19571 worktrees: O(1) reclaim retirement via same-filesystem trash rename and background reaper #bug #interactive parent:t19545 ref:GH#41612 logged:2026-12-06 pr:#41618 completed:2026-12-06
   - [x] t19547 worktrees: warm worktree pool for high-volume dispatch classes (reuse across issues) #performance #interactive tier:thinking parent:t19545 ref:GH#41530 logged:2026-12-05 pr:#42179 completed:2026-12-08
-  - [ ] t19548 worktrees: opt-in macOS worktree volume outside Time Machine local snapshots, with same-volume dependency seed #performance #interactive tier:standard parent:t19545 blocked-by:t19546,t19571,t19547 ref:GH#41531 logged:2026-12-05
+  - [x] t19548 worktrees: opt-in macOS worktree volume outside Time Machine local snapshots, with same-volume dependency seed #performance #interactive tier:standard parent:t19545 blocked-by:t19546,t19571,t19547 ref:GH#41531 logged:2026-12-05 pr:#42252 completed:2026-12-09
   - [x] t19549 planning: monthly todo/done archive for completed TODO entries and pruning of finished-task briefs #enhancement #interactive tier:standard parent:t19545 ref:GH#41532 logged:2026-12-05 pr:#41659 completed:2026-12-06
 
 - [x] t19551 worktree-add test suites fail on macOS with state-parent-must-be-canonical (pre-existing on main) #bug #auto-dispatch tier:standard ref:GH#41540 pr:#41548 logged:2026-12-05 completed:2026-12-05
@@ -2565,8 +2565,8 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 
 - [x] t19624 fix(worktree-sparse): sparse config read from stale canonical working tree; worker trees silently get full checkouts #auto-dispatch #bug ref:GH#41959 pr:#42129 completed:2026-12-08
 
-- [ ] t19537 Scheduler setup-failure suite claims macOS executability but dies in its second test there #auto-dispatch #bug #type:bug ref:GH#41482
+- [x] t19537 Scheduler setup-failure suite claims macOS executability but dies in its second test there #auto-dispatch #bug #type:bug ref:GH#41482 pr:#42280 completed:2026-12-09
 
-- [ ] t19637 fix(worktree-archive): sparse-checkout worktrees fail archive snapshot with git_admin:unknown_entry:info and are never retired #bug ref:GH#42213
+- [x] t19637 fix(worktree-archive): sparse-checkout worktrees fail archive snapshot with git_admin:unknown_entry:info and are never retired #bug ref:GH#42213 pr:#42219 completed:2026-12-09
 
-- [ ] t19639 repo-activity-digest: daily repository digest for chat-agent update channels #feat ref:GH#42276 logged:2026-12-09
+- [x] t19639 repo-activity-digest: daily repository digest for chat-agent update channels #feat ref:GH#42276 logged:2026-12-09 pr:#42278 completed:2026-12-09
