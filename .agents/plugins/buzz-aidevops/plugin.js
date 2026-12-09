@@ -122,29 +122,30 @@ function basename(path) {
   return parts[parts.length - 1] || path;
 }
 
+function resolvePathSegments(body, allowLeadingDotDot) {
+  const parts = [];
+  for (const part of body.split("/")) {
+    if (!part || part === ".") continue;
+    if (part !== "..") {
+      parts.push(part);
+      continue;
+    }
+    if (parts.length > 0 && parts[parts.length - 1] !== "..") parts.pop();
+    else if (allowLeadingDotDot) parts.push("..");
+  }
+  return parts.join("/");
+}
+
 function normalizeFsPath(rawPath) {
   if (typeof rawPath !== "string") return "";
   const trimmed = rawPath.trim();
   if (!trimmed) return "";
   const isHome = trimmed === "~" || trimmed.startsWith("~/");
   const isAbs = trimmed.startsWith("/");
-  const body = isHome ? trimmed.slice(2) : trimmed;
-  const parts = [];
-  for (const part of body.split("/")) {
-    if (!part || part === ".") continue;
-    if (part === "..") {
-      if (parts.length > 0 && parts[parts.length - 1] !== "..") {
-        parts.pop();
-      } else if (!isAbs && !isHome) {
-        parts.push("..");
-      }
-      continue;
-    }
-    parts.push(part);
-  }
-  if (isHome) return parts.length ? `~/${parts.join("/")}` : "~";
-  if (isAbs) return parts.length ? `/${parts.join("/")}` : "/";
-  return parts.join("/");
+  const joined = resolvePathSegments(isHome ? trimmed.slice(2) : trimmed, !isAbs && !isHome);
+  if (isHome) return joined ? `~/${joined}` : "~";
+  if (isAbs) return joined ? `/${joined}` : "/";
+  return joined;
 }
 
 function homeRelativeSuffix(normPath) {
@@ -159,12 +160,18 @@ function sameProjectPath(pathA, pathB) {
   const normB = normalizeFsPath(pathB);
   if (!normA || !normB) return false;
   if (normA === normB) return true;
-  if (normA.startsWith("~/") !== normB.startsWith("~/")) {
-    const relA = homeRelativeSuffix(normA);
-    const relB = homeRelativeSuffix(normB);
-    return relA !== null && relB !== null && relA === relB;
-  }
-  return false;
+  if (normA.startsWith("~/") === normB.startsWith("~/")) return false;
+  const relA = homeRelativeSuffix(normA);
+  const relB = homeRelativeSuffix(normB);
+  return relA !== null && relA === relB;
+}
+
+function isHomePathInside(normCandidate, normRoot) {
+  if (normCandidate.startsWith("~/") === normRoot.startsWith("~/")) return false;
+  const relCandidate = homeRelativeSuffix(normCandidate);
+  const relRoot = homeRelativeSuffix(normRoot);
+  if (relCandidate === null || relRoot === null) return false;
+  return relCandidate === relRoot || !relRoot || relCandidate.startsWith(`${relRoot}/`);
 }
 
 function isPathInsideRoot(candidatePath, rootPath) {
@@ -173,15 +180,7 @@ function isPathInsideRoot(candidatePath, rootPath) {
   if (!normCandidate || !normRoot) return false;
   if (normCandidate === normRoot) return true;
   const prefix = normRoot === "/" ? "/" : `${normRoot}/`;
-  if (normCandidate.startsWith(prefix)) return true;
-  if (normCandidate.startsWith("~/") !== normRoot.startsWith("~/")) {
-    const relCandidate = homeRelativeSuffix(normCandidate);
-    const relRoot = homeRelativeSuffix(normRoot);
-    if (relCandidate !== null && relRoot !== null) {
-      return relCandidate === relRoot || (relRoot ? relCandidate.startsWith(`${relRoot}/`) : true);
-    }
-  }
-  return false;
+  return normCandidate.startsWith(prefix) || isHomePathInside(normCandidate, normRoot);
 }
 
 function matchRepoByPath(rawPath, repos) {
@@ -753,62 +752,58 @@ function recordUpdate(runtime, params) {
   if (runtime.active === session) showStep(session, kind, update);
 }
 
+const DECLINE_INPUT_PATH_FIELDS = ["workdir", "path", "filePath", "directory"];
+
+function extractDeclinedPaths(call, locationPaths) {
+  const rawInput = call.rawInput;
+  if (!rawInput || typeof rawInput !== "object") return locationPaths;
+  const extra = DECLINE_INPUT_PATH_FIELDS.map((field) => rawInput[field]).filter(
+    (candidate) =>
+      typeof candidate === "string" &&
+      (candidate.startsWith("/") || candidate.startsWith("~/")),
+  );
+  return [...new Set([...locationPaths, ...extra])];
+}
+
 /** Notes a permission prompt the plugin declines, for the turn's blocked
  * reply (GH#40866): its title and the paths it names. */
 function recordDecline(runtime, params) {
   const session = runtime.byId.get(String(params.sessionId));
   const call = params.toolCall;
   if (!session || !call || typeof call !== "object") return;
+  if (call.toolCallId != null && session.completed.has(String(call.toolCallId))) return;
   const paths = (Array.isArray(call.locations) ? call.locations : [])
     .map((location) => location?.path)
     .filter((path) => typeof path === "string");
-  const rawPaths = [...paths];
-  const rawInput = call.rawInput;
-  if (rawInput && typeof rawInput === "object") {
-    for (const field of ["workdir", "path", "filePath", "directory"]) {
-      const candidate = rawInput[field];
-      if (
-        typeof candidate === "string" &&
-        (candidate.startsWith("/") || candidate.startsWith("~/")) &&
-        !rawPaths.includes(candidate)
-      ) {
-        rawPaths.push(candidate);
-      }
-    }
-  }
+  const rawPaths = extractDeclinedPaths(call, paths);
   const title = typeof call.title === "string" && call.title ? call.title : call.kind || "a tool";
   const label = [String(title).slice(0, 120), ...paths.slice(0, 2)].join(" · ");
-  if (call.toolCallId != null && session.completed.has(String(call.toolCallId))) return;
   const key = String(call.toolCallId ?? session.declined.size);
   session.declined.set(key, label);
-  if (rawPaths.length) {
-    if (!session.declinedPaths) session.declinedPaths = new Map();
-    session.declinedPaths.set(key, rawPaths);
-  }
+  if (!rawPaths.length) return;
+  if (!session.declinedPaths) session.declinedPaths = new Map();
+  session.declinedPaths.set(key, rawPaths);
+}
+
+function formatDeclinedRepoHint(target) {
+  if (!target.buzzCrossRepo) return formatCrossRepoRefusal(target);
+  const targetName = target.slug || target.name;
+  return `That path is in \`${targetName}\`. Resend your message with \`repo:${targetName}\` and I'll work in a worktree for it.`;
 }
 
 /** Advisory cross-repo routing hints for declined paths (GH#42237).
  * #aidevops:trust-boundary — explanation only; never approves, retries, or reroutes. */
 function declinedRepoHints(session, repos, activeProject) {
   if (!Array.isArray(repos) || !repos.length || !session?.declinedPaths?.size) return [];
+  const allPaths = [...session.declinedPaths.values()].flat();
   const hints = [];
   const seenRepos = new Set();
-  for (const pathList of session.declinedPaths.values()) {
-    for (const rawPath of pathList) {
-      const target = matchRepoByPath(rawPath, repos);
-      if (!target) continue;
-      if (activeProject && sameProjectPath(target.path, activeProject)) continue;
-      if (seenRepos.has(target.path)) continue;
-      seenRepos.add(target.path);
-      if (target.buzzCrossRepo) {
-        const targetName = target.slug || target.name;
-        hints.push(
-          `That path is in \`${targetName}\`. Resend your message with \`repo:${targetName}\` and I'll work in a worktree for it.`,
-        );
-      } else {
-        hints.push(formatCrossRepoRefusal(target));
-      }
-    }
+  for (const rawPath of allPaths) {
+    const target = matchRepoByPath(rawPath, repos);
+    if (!target || seenRepos.has(target.path)) continue;
+    if (activeProject && sameProjectPath(target.path, activeProject)) continue;
+    seenRepos.add(target.path);
+    hints.push(formatDeclinedRepoHint(target));
   }
   return hints;
 }
