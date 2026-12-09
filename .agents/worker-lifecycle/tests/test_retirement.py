@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from worker_lifecycle import (
     cleanup_failure, finished_pull_requests, interrupted_removal, never_owned, pull_requests, preservation,
-    retirement,
+    retirement, retirement_absence,
 )
 
 from worker_lifecycle.admission import AdmissionClosed, AdmissionRegistry
@@ -984,6 +984,69 @@ class RetirementContract(unittest.TestCase):
         self.assertEqual(result["filesystem_path"], str(parent))
         self.assertEqual(result["path"], str(self.target))
         self.assertTrue(self.target.exists())
+
+    def vanish_planned_retirement(self, keep_admin=False):
+        """Remove the relocated tree, its container and admin dir outside the executor."""
+        self.create()
+        self.interrupt_after_move()
+        plan = retirement._event(
+            self.store, retirement._event_id(self.generation, "planned"))
+        shutil.rmtree(plan["container"])
+        if not keep_admin:
+            shutil.rmtree(plan["git_directory"])
+        return plan
+
+    def admitted(self):
+        with self.store.connection() as connection:
+            return connection.execute(
+                "SELECT 1 FROM generation_admissions WHERE generation_id=?",
+                (self.generation,),
+            ).fetchone() is not None
+
+    def test_cleanup_reconciles_planned_retirement_with_every_path_absent(self):
+        """GH#42299: one terminal outcome, released admission, verified preservation."""
+        plan = self.vanish_planned_retirement()
+        receipt = retirement._event(self.store, plan["preservation_id"])
+        config = self.cleanup_config()
+        report = cleanup_pass(self.store, config, self.output)
+        self.assertEqual((report["reconciled"], report["failed"]), (1, 0), report)
+        result = report["results"][0]
+        self.assertEqual((result["type"], result["outcome"], result["preservation"]),
+                         ("retirement-absence-reconciled", "planned-retirement-absent",
+                          "verified"), result)
+        self.assertEqual(result["preservation_id"], plan["preservation_id"])
+        self.assertNotIn("needs_attention", result)
+        self.assertFalse(self.admitted())
+        self.assertTrue(Path(receipt["archive"]).is_dir())
+        self.assertEqual(self.git("rev-parse", receipt["base_ref"]), receipt["base_sha"])
+        self.assertEqual(cleanup_pass(self.store, config, self.output)["examined"], 0)
+        replay = retirement_absence.reconcile_planned_absence(
+            self.store, self.target, self.generation)
+        self.assertEqual(replay["status"], result["status"])
+        self.assertEqual(replay["preservation_id"], plan["preservation_id"])
+
+    def test_planned_absence_without_resolvable_preservation_needs_attention(self):
+        plan = self.vanish_planned_retirement()
+        receipt = retirement._event(self.store, plan["preservation_id"])
+        self.git("update-ref", "-d", receipt["base_ref"])
+        report = cleanup_pass(self.store, self.cleanup_config(), self.output)
+        result = report["results"][0]
+        self.assertEqual((report["reconciled"], report["failed"]), (1, 0), report)
+        self.assertEqual((result["preservation"], result["needs_attention"]),
+                         ("unverified", True), result)
+        self.assertNotIn("preservation_id", result)
+        self.assertEqual(report["needs_attention"], 1, report)
+        self.assertFalse(self.admitted())
+        self.assertTrue(Path(receipt["archive"]).is_dir())
+
+    def test_planned_absence_with_admin_dir_present_keeps_finish_behaviour(self):
+        plan = self.vanish_planned_retirement(keep_admin=True)
+        self.assertIsNone(retirement_absence.reconcile_planned_absence(
+            self.store, self.target, self.generation))
+        report = cleanup_pass(self.store, self.cleanup_config(), self.output)
+        self.assertEqual((report["reconciled"], report["failed"]), (0, 1), report)
+        self.assertTrue(self.admitted())
+        self.assertTrue(Path(plan["git_directory"]).is_dir())
 
     def test_cleanup_resumes_private_generation_not_public_replacement(self):
         self.create()

@@ -18,6 +18,8 @@ REGISTRY_SOURCES = ("__init__.py", "process.py", "runtime.py", "linux.py", "maco
                     "retirement_locks.py", "retirement_lookup.py",
                     "retirement_proof.py", "retirement_proof_paths.py", "retirement_proof_batch.py",
                     "recovery.py", "absence.py",
+                    # Terminal planned-retirement absence cleanup.py imports (GH#42299).
+                    "retirement_absence.py",
                     "cleanup.py", "bundle.py",
                     "cleanup_failure.py", "cleanup_quarantine.py", "pull_requests.py",
                     # Per-reason hold scheduling cleanup.py imports (GH#42174).

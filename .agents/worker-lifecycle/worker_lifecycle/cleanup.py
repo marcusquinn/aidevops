@@ -30,6 +30,7 @@ from .reclaim.unowned import pull_request_authorized
 from .retirement import (
     ArchiveTarget, _event, _event_id, _git, _lock, retire_worktree,
 )
+from .retirement_absence import reconcile_planned_absence, report_unverified_reconciliations
 from .retirement_lookup import planned_generation
 from .storage import LifecycleRegistry, identifier
 
@@ -123,6 +124,12 @@ def _candidate(
         return dict(result, status="outside-maintenance-scope")
     slug, base = repositories[common]
     if plan is not None:
+        # GH#42299: a plan whose source, container, tree and Git admin dir are
+        # all gone ends terminally instead of failing `_finish` every pass.
+        reconciled = reconcile_planned_absence(
+            store, path, generation, retired_parents(root, repositories).covers)
+        if reconciled is not None:
+            return reconciled
         slug, base, root = plan["repo"], plan["base"], Path(plan["output_root"])
     return retire_worktree(
         store, path, generation,
@@ -320,9 +327,12 @@ def cleanup_pass(
             report[kind] += 1
             result["path"] = str(path)
             report["archive_failed"] += bool(result.get("archive_failure", False))
-            quarantine.record(row["generation_id"], result, resume_failed(row, result))
+            # A terminal reconciliation released its admission: never back it off.
+            quarantine.record(row["generation_id"], result,
+                              kind != "reconciled" and resume_failed(row, result))
             holds.schedule(row, result, kind)
             report["results"].append(result)
         quarantine.save(report)
         holds.finish(report, admitted)
+        report_unverified_reconciliations(report)
     return report
