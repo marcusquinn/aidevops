@@ -138,11 +138,11 @@ readonly LOG_FILE="${STATE_DIR}/maintenance.log"
 # Split age targets (GH#35492). A legacy MAINTENANCE_WINDOW_RETENTION_DAYS, when
 # set, still applies one cutoff to every session.
 : "${MAINTENANCE_WINDOW_WORKER_RETENTION_DAYS:=${MAINTENANCE_WINDOW_RETENTION_DAYS:-7}}"
-: "${MAINTENANCE_WINDOW_INTERACTIVE_RETENTION_DAYS:=${MAINTENANCE_WINDOW_RETENTION_DAYS:-90}}"
+: "${MAINTENANCE_WINDOW_INTERACTIVE_RETENTION_DAYS:=${MAINTENANCE_WINDOW_RETENTION_DAYS:-30}}"
 : "${MAINTENANCE_WINDOW_DRAIN_TIMEOUT:=600}"  # max seconds to wait for headless workers
 : "${MAINTENANCE_WINDOW_DRAIN_POLL:=10}"      # seconds between drain polls
-# Headless workers run `opencode run ...`; interactive TUIs/servers do not.
-readonly HEADLESS_WORKER_PATTERN='(^|/)\.?opencode run( |$)'
+# Headless workers run `opencode run ...` (or `opencode2` / `opencode-cli`); interactive TUIs/servers do not.
+readonly HEADLESS_WORKER_PATTERN='(^|/)\.?opencode(2|-cli)? run( |$)'
 # Scheduler knobs: safe default is weekly Sun 04:00 running non-disruptive auto.
 : "${OPENCODE_DB_MAINTENANCE_HOUR:=4}"
 : "${OPENCODE_DB_MAINTENANCE_MINUTE:=0}"
@@ -665,7 +665,7 @@ Environment variables (advanced):
   WAL_LARGE_THRESHOLD_MB       Warn/report large WAL above this size (default 500)
   MAINTENANCE_WINDOW_KEEP_SESSIONS  Archive keep target for maintenance-window (default 500)
   MAINTENANCE_WINDOW_WORKER_RETENTION_DAYS      Headless session age target (default 7)
-  MAINTENANCE_WINDOW_INTERACTIVE_RETENTION_DAYS Interactive session age target (default 90)
+  MAINTENANCE_WINDOW_INTERACTIVE_RETENTION_DAYS Interactive session age target (default 30)
   MAINTENANCE_WINDOW_RETENTION_DAYS Legacy: one age target for both when set
   MAINTENANCE_WINDOW_DRAIN_TIMEOUT  Max seconds maintenance-window waits for headless workers (default 600)
   MAINTENANCE_WINDOW_DRAIN_POLL     Seconds between worker drain polls (default 10)

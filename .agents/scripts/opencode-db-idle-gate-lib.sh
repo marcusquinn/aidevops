@@ -69,8 +69,12 @@ _opencode_db_holder_is_opencode() {
 	comm=$("${OPENCODE_DB_PS_COMMAND:-ps}" -o comm= -p "$pid" 2>/dev/null || true)
 	comm="${comm##*/}"
 	comm="${comm//[[:space:]]/}"
-	[[ "$comm" == "opencode" || "$comm" == ".opencode" ]]
-	return $?
+	case "$comm" in
+	opencode | .opencode | opencode-cli | .opencode-cli | opencode2 | .opencode2)
+		return 0
+		;;
+	esac
+	return 1
 }
 
 # Print the epoch a PID started, from portable `ps -o etime=`
