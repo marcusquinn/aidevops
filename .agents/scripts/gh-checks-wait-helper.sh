@@ -1046,7 +1046,8 @@ resolve_classification_evidence() {
 # live head and restart observation; returns 0 when the head was refreshed.
 # Mutates initial_head/head_epoch of the caller via restart_head_observation.
 refresh_stale_expected_head() {
-	local pr_number="$1" repo="$2" current_head="$3" refreshed_head=""
+	local pr_number="$1" repo="$2" current_head="$3" diagnostic="$4" refreshed_head=""
+	[[ "$diagnostic" == *"operation=pull-request-head-changed"* ]] || return 1
 	refreshed_head=$(read_head_sha "$pr_number" "$repo" 2>/dev/null || true)
 	if [[ -z "$refreshed_head" || "$refreshed_head" == "$current_head" ]]; then
 		return 1
@@ -1054,6 +1055,7 @@ refresh_stale_expected_head() {
 	printf '+ PR head changed while waiting; restarting required-check observation\n'
 	restart_head_observation "$refreshed_head"
 	_GCW_CODACY_VERDICT=""
+	previous=""
 	return 0
 }
 
@@ -1093,12 +1095,7 @@ wait_for_checks() {
 		fi
 		now_epoch=$(current_epoch)
 		elapsed=$((now_epoch - start_epoch))
-		if [[ -z "$current" && "$fetch_diagnostic" == *"operation=pull-request-head-changed"* ]]; then
-			if refresh_stale_expected_head "$pr_number" "$repo" "$initial_head"; then
-				previous=""
-				continue
-			fi
-		fi
+		[[ -n "$current" ]] || ! refresh_stale_expected_head "$pr_number" "$repo" "$initial_head" "$fetch_diagnostic" || continue
 		if [[ -z "$current" ]]; then
 			handle_unavailable_fetch "$fetch_diagnostic" "$elapsed" "$timeout" "$now_epoch" "$interval" "$max_interval" || return $?
 			interval="$_GCW_NEXT_INTERVAL"
