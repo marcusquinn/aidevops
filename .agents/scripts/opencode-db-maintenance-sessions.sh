@@ -12,6 +12,7 @@
 # Include guard
 [[ -n "${_OPENCODE_DB_MAINTENANCE_SESSIONS_LOADED:-}" ]] && return 0
 _OPENCODE_DB_MAINTENANCE_SESSIONS_LOADED=1
+_SESSIONS_SOURCE_ACTIVE="active"
 
 # -----------------------------------------------------------------------------
 # Subcommand: sessions
@@ -35,11 +36,21 @@ _json_escape() {
 	return 0
 }
 
+_sessions_table_exists() {
+	local db="$1"
+	local table="$2"
+	local found
+	found=$("$SQLITE3_BIN" -readonly "$db" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='${table}' LIMIT 1;" 2>/dev/null) || true
+	[[ "$found" == "1" ]] && return 0
+	return 1
+}
+
 _sessions_column_exists() {
 	local db="$1"
 	local column="$2"
+	local table="${3:-session}"
 	local found
-	found=$("$SQLITE3_BIN" -readonly "$db" "SELECT 1 FROM pragma_table_info('session') WHERE name='$column' LIMIT 1;" 2>/dev/null) || true
+	found=$("$SQLITE3_BIN" -readonly "$db" "SELECT 1 FROM pragma_table_info('${table}') WHERE name='${column}' LIMIT 1;" 2>/dev/null) || true
 	[[ "$found" == "1" ]] && return 0
 	return 1
 }
@@ -48,7 +59,8 @@ _sessions_select_expr() {
 	local db="$1"
 	local column="$2"
 	local fallback="$3"
-	if _sessions_column_exists "$db" "$column"; then
+	local table="${4:-session}"
+	if _sessions_column_exists "$db" "$column" "$table"; then
 		printf 's.%s' "$column"
 	else
 		printf '%s' "$fallback"
@@ -58,7 +70,8 @@ _sessions_select_expr() {
 
 _sessions_parent_title_expr() {
 	local db="$1"
-	if _sessions_column_exists "$db" "$SESSION_PARENT_ID_COLUMN"; then
+	local table="${2:-session}"
+	if _sessions_column_exists "$db" "$SESSION_PARENT_ID_COLUMN" "$table"; then
 		printf "COALESCE(p.title, '')"
 	else
 		printf "''"
@@ -68,10 +81,11 @@ _sessions_parent_title_expr() {
 
 _sessions_from_join() {
 	local db="$1"
-	if _sessions_column_exists "$db" "$SESSION_PARENT_ID_COLUMN"; then
-		printf 'session s LEFT JOIN session p ON p.id = s.%s' "$SESSION_PARENT_ID_COLUMN"
+	local table="${2:-session}"
+	if _sessions_column_exists "$db" "$SESSION_PARENT_ID_COLUMN" "$table"; then
+		printf '%s s LEFT JOIN %s p ON p.id = s.%s' "$table" "$table" "$SESSION_PARENT_ID_COLUMN"
 	else
-		printf 'session s'
+		printf '%s s' "$table"
 	fi
 	return 0
 }
@@ -79,9 +93,10 @@ _sessions_from_join() {
 _sessions_status_expr() {
 	local db="$1"
 	local source="$2"
-	if [[ "$source" == "archive" ]]; then
+	local table="${3:-session}"
+	if [[ "$source" == "archive" || "$source" == *-archive ]]; then
 		printf "'archived'"
-	elif _sessions_column_exists "$db" "$SESSION_PARENT_ID_COLUMN"; then
+	elif _sessions_column_exists "$db" "$SESSION_PARENT_ID_COLUMN" "$table"; then
 		printf "CASE WHEN COALESCE(s.%s, '') <> '' THEN 'active-child' ELSE 'active-top-level' END" "$SESSION_PARENT_ID_COLUMN"
 	else
 		printf "'active-top-level'"
@@ -91,35 +106,37 @@ _sessions_status_expr() {
 
 _sessions_project_mismatch_expr() {
 	local db="$1"
-	if _sessions_column_exists "$db" "$SESSION_PROJECT_ID_COLUMN"; then
-		printf "CASE WHEN COALESCE(s.directory, '') <> '' AND (SELECT COUNT(DISTINCT COALESCE(s2.%s, '')) FROM session s2 WHERE s2.directory = s.directory) > 1 THEN 'possible-project-id-mismatch' ELSE '' END" "$SESSION_PROJECT_ID_COLUMN"
+	local table="${2:-session}"
+	if _sessions_column_exists "$db" "$SESSION_PROJECT_ID_COLUMN" "$table"; then
+		printf "CASE WHEN COALESCE(s.directory, '') <> '' AND (SELECT COUNT(DISTINCT COALESCE(s2.%s, '')) FROM %s s2 WHERE s2.directory = s.directory) > 1 THEN 'possible-project-id-mismatch' ELSE '' END" "$SESSION_PROJECT_ID_COLUMN" "$table"
 	else
 		printf "''"
 	fi
 	return 0
 }
 
-_sessions_query_db() {
+_sessions_query_table() {
 	local db="$1"
 	local source="$2"
-	local query="$3"
-	local exact_id="$4"
-	local directory="$5"
-	local limit="$6"
+	local table="$3"
+	local query="$4"
+	local exact_id="$5"
+	local directory="$6"
+	local limit="$7"
 
-	[[ -f "$db" ]] || return 0
+	_sessions_table_exists "$db" "$table" || return 0
 
 	local title_expr directory_expr project_expr parent_expr created_expr updated_expr parent_title_expr from_join status_expr mismatch_expr
-	title_expr=$(_sessions_select_expr "$db" "title" "''")
-	directory_expr=$(_sessions_select_expr "$db" "directory" "''")
-	project_expr=$(_sessions_select_expr "$db" "$SESSION_PROJECT_ID_COLUMN" "''")
-	parent_expr=$(_sessions_select_expr "$db" "$SESSION_PARENT_ID_COLUMN" "''")
-	created_expr=$(_sessions_select_expr "$db" "time_created" "''")
-	updated_expr=$(_sessions_select_expr "$db" "time_updated" "$created_expr")
-	parent_title_expr=$(_sessions_parent_title_expr "$db")
-	from_join=$(_sessions_from_join "$db")
-	status_expr=$(_sessions_status_expr "$db" "$source")
-	mismatch_expr=$(_sessions_project_mismatch_expr "$db")
+	title_expr=$(_sessions_select_expr "$db" "title" "''" "$table")
+	directory_expr=$(_sessions_select_expr "$db" "directory" "''" "$table")
+	project_expr=$(_sessions_select_expr "$db" "$SESSION_PROJECT_ID_COLUMN" "''" "$table")
+	parent_expr=$(_sessions_select_expr "$db" "$SESSION_PARENT_ID_COLUMN" "''" "$table")
+	created_expr=$(_sessions_select_expr "$db" "time_created" "''" "$table")
+	updated_expr=$(_sessions_select_expr "$db" "time_updated" "$created_expr" "$table")
+	parent_title_expr=$(_sessions_parent_title_expr "$db" "$table")
+	from_join=$(_sessions_from_join "$db" "$table")
+	status_expr=$(_sessions_status_expr "$db" "$source" "$table")
+	mismatch_expr=$(_sessions_project_mismatch_expr "$db" "$table")
 
 	local where="1=1"
 	if [[ -n "$exact_id" ]]; then
@@ -143,6 +160,42 @@ FROM $from_join
 WHERE $where
 ORDER BY COALESCE($updated_expr, $created_expr, 0) DESC, s.id
 LIMIT $limit;" 2>/dev/null || return 1
+	return 0
+}
+
+_sessions_query_db() {
+	local db="$1"
+	local source="$2"
+	local query="$3"
+	local exact_id="$4"
+	local directory="$5"
+	local limit="$6"
+
+	[[ -f "$db" ]] || return 0
+	local combined="" part="" table=""
+	for table in session_v2 session; do
+		part=$(_sessions_query_table "$db" "$source" "$table" "$query" "$exact_id" "$directory" "$limit") || continue
+		[[ -n "$part" ]] || continue
+		[[ -n "$combined" ]] && combined+=$'\n'
+		combined+="$part"
+	done
+	[[ -n "$combined" ]] || return 0
+	printf '%s\n' "$combined" | awk -F $'\037' '!seen[$3]++'
+	return 0
+}
+
+_sessions_v2_db_path() {
+	local v2_data="${AIDEVOPS_OPENCODE_V2_DATA_HOME:-${AIDEVOPS_OPENCODE_V2_ROOT:+${AIDEVOPS_OPENCODE_V2_ROOT}/data}}"
+	if [[ -z "$v2_data" ]]; then
+		# Keep test fixtures with explicit overrides isolated from host V2 DB.
+		if [[ -n "${OPENCODE_DB_PATH:-}${OPENCODE_INTERACTIVE_ROOT:-}" ]]; then
+			return 0
+		fi
+		[[ -n "${HOME:-}" ]] || return 0
+		v2_data="${HOME}/.aidevops/runtimes/opencode-v2/data"
+	fi
+	local candidate="${v2_data}/opencode/opencode.db"
+	[[ -f "$candidate" && ! -L "$candidate" ]] && printf '%s\n' "$candidate"
 	return 0
 }
 
@@ -213,7 +266,7 @@ _sessions_text_db_specs() {
 	local shared_emitted=false
 	while IFS= read -r -d '' db; do
 		if [[ "$db" -ef "$OPENCODE_DB" ]]; then
-			label="active"
+			label="$_SESSIONS_SOURCE_ACTIVE"
 			archive_db="$OPENCODE_ARCHIVE_DB"
 			if [[ -n "$shared_db" && "$db" -ef "$shared_db" ]]; then
 				shared_emitted=true
@@ -236,7 +289,15 @@ _sessions_text_db_specs() {
 	fi
 	# The active archive is searched even when the active DB is missing.
 	if [[ "$include_archive" == true && ! -f "$OPENCODE_DB" ]]; then
-		_sessions_text_emit_archive_specs "active" "$OPENCODE_ARCHIVE_DB"
+		_sessions_text_emit_archive_specs "$_SESSIONS_SOURCE_ACTIVE" "$OPENCODE_ARCHIVE_DB"
+	fi
+	local v2_db=""
+	v2_db=$(_sessions_v2_db_path)
+	if [[ -n "$v2_db" && ! "$v2_db" -ef "$OPENCODE_DB" ]] && [[ -z "$shared_db" || ! "$v2_db" -ef "$shared_db" ]]; then
+		printf 'v2=%s\n' "$v2_db"
+		if [[ "$include_archive" == true ]]; then
+			_sessions_text_emit_archive_specs "v2" "${v2_db%/*}/opencode-archive.db"
+		fi
 	fi
 	return 0
 }
@@ -334,6 +395,66 @@ cmd_sessions() {
 	return $?
 }
 
+_sessions_append_archive_rows() {
+	local archive_db="$1"
+	local source_label="$2"
+	local query="$3"
+	local exact_id="$4"
+	local directory="$5"
+	local limit="$6"
+	local segment=""
+	local segment_rows=""
+	while IFS= read -r segment; do
+		[[ -n "$segment" ]] || continue
+		segment_rows=$(_sessions_query_db "$segment" "$source_label" "$query" "$exact_id" "$directory" "$limit")
+		[[ -n "$segment_rows" ]] || continue
+		printf '%s\n' "$segment_rows"
+	done < <(opencode_archive_segments "$archive_db")
+	return 0
+}
+
+_sessions_collect_metadata_rows() {
+	local v2_db="$1"
+	local include_archive="$2"
+	local json="$3"
+	local query="$4"
+	local exact_id="$5"
+	local directory="$6"
+	local limit="$7"
+	local rows="" chunk=""
+	if [[ -f "$OPENCODE_DB" ]]; then
+		rows=$(_sessions_query_db "$OPENCODE_DB" "$_SESSIONS_SOURCE_ACTIVE" "$query" "$exact_id" "$directory" "$limit")
+	fi
+	if [[ -n "$v2_db" && ! "$v2_db" -ef "$OPENCODE_DB" ]]; then
+		chunk=$(_sessions_query_db "$v2_db" "v2" "$query" "$exact_id" "$directory" "$limit")
+		if [[ -n "$chunk" ]]; then
+			[[ -n "$rows" ]] && rows+=$'\n'
+			rows+="$chunk"
+		fi
+	fi
+	if [[ "$include_archive" == true ]] && opencode_archive_exists "$OPENCODE_ARCHIVE_DB"; then
+		chunk=$(_sessions_append_archive_rows "$OPENCODE_ARCHIVE_DB" "archive" "$query" "$exact_id" "$directory" "$limit")
+		if [[ -n "$chunk" ]]; then
+			[[ -n "$rows" ]] && rows+=$'\n'
+			rows+="$chunk"
+		fi
+	elif [[ "$include_archive" == true && "$json" != true ]]; then
+		print_warning "archive DB not found at $OPENCODE_ARCHIVE_DB; continuing with active DB only"
+	fi
+	if [[ "$include_archive" == true && -n "$v2_db" && ! "$v2_db" -ef "$OPENCODE_DB" ]]; then
+		local v2_archive="${v2_db%/*}/opencode-archive.db"
+		if opencode_archive_exists "$v2_archive"; then
+			chunk=$(_sessions_append_archive_rows "$v2_archive" "v2-archive" "$query" "$exact_id" "$directory" "$limit")
+			if [[ -n "$chunk" ]]; then
+				[[ -n "$rows" ]] && rows+=$'\n'
+				rows+="$chunk"
+			fi
+		fi
+	fi
+	printf '%s' "$rows"
+	return 0
+}
+
 _sessions_metadata_cmd() {
 	local query=""
 	local exact_id=""
@@ -392,29 +513,15 @@ _sessions_metadata_cmd() {
 		print_error "Use either --id or --query, not both"
 		return 1
 	fi
-	if [[ ! -f "$OPENCODE_DB" && "$include_archive" != true ]]; then
+	local v2_db=""
+	v2_db=$(_sessions_v2_db_path)
+	if [[ ! -f "$OPENCODE_DB" && -z "$v2_db" && "$include_archive" != true ]]; then
 		print_info "opencode DB not found at $OPENCODE_DB"
 		return 0
 	fi
 
 	local rows=""
-	if [[ -f "$OPENCODE_DB" ]]; then
-		rows+="$(_sessions_query_db "$OPENCODE_DB" "active" "$query" "$exact_id" "$directory" "$limit")"
-	fi
-	local segment=""
-	local segment_rows=""
-	if [[ "$include_archive" == true ]] && opencode_archive_exists "$OPENCODE_ARCHIVE_DB"; then
-		# GH#40419: the legacy archive plus any monthly segments.
-		while IFS= read -r segment; do
-			[[ -n "$segment" ]] || continue
-			segment_rows="$(_sessions_query_db "$segment" "archive" "$query" "$exact_id" "$directory" "$limit")"
-			[[ -n "$segment_rows" ]] || continue
-			[[ -n "$rows" ]] && rows+=$'\n'
-			rows+="$segment_rows"
-		done < <(opencode_archive_segments "$OPENCODE_ARCHIVE_DB")
-	elif [[ "$include_archive" == true && "$json" != true ]]; then
-		print_warning "archive DB not found at $OPENCODE_ARCHIVE_DB; continuing with active DB only"
-	fi
+	rows=$(_sessions_collect_metadata_rows "$v2_db" "$include_archive" "$json" "$query" "$exact_id" "$directory" "$limit")
 
 	# Re-sort across all sources and apply the limit once. Key matches the SQL
 	# ordering: updated (field 10), falling back to created (field 9) when empty.

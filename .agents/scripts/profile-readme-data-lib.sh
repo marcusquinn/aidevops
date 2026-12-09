@@ -45,14 +45,33 @@ _PROFILE_DATA_LIB_DIR="${BASH_SOURCE[0]%/*}"
 # at a time: ATTACH, copy the small projected rows into a TEMP table, DETACH.
 # Every segment is read regardless of count, and the final grouping (models,
 # distinct sessions, totals) runs once over the combined rows.
-# Usage: _profile_archive_load_sql <rows|tokens>
-# Prints SQL (empty when no archive segment exists). It creates temp table
-# `archive_rows`; the caller UNIONs it with the active message rows.
-_profile_archive_load_sql() {
-	local kind="$1"
-	local seg="" escaped="" projection="" out=""
-	# Lazy source (fixtures copy only some libs); fall back to the single
-	# legacy archive file when the segments library is not beside this one.
+_opencode_db_has_table() {
+	local db_file="$1"
+	local table_name="$2"
+	local found=""
+	[[ -f "$db_file" ]] || return 1
+	found=$(sqlite3 -readonly -cmd '.timeout 5000' "$db_file" \
+		"SELECT 1 FROM sqlite_master WHERE type='table' AND name='${table_name}' LIMIT 1;" 2>/dev/null || true)
+	[[ "$found" == "1" ]]
+	return $?
+}
+
+_profile_v2_opencode_db() {
+	local v2_data="${AIDEVOPS_OPENCODE_V2_DATA_HOME:-${AIDEVOPS_OPENCODE_V2_ROOT:+${AIDEVOPS_OPENCODE_V2_ROOT}/data}}"
+	if [[ -z "$v2_data" ]]; then
+		local default_v1="${HOME:-}/.local/share/opencode/opencode.db"
+		[[ "${OPENCODE_DB_FILE:-}" == "$default_v1" ]] || return 0
+		[[ -n "${HOME:-}" ]] || return 0
+		v2_data="${HOME}/.aidevops/runtimes/opencode-v2/data"
+	fi
+	local candidate="${v2_data}/opencode/opencode.db"
+	if [[ -f "$candidate" && ! -L "$candidate" ]]; then
+		printf '%s\n' "$candidate"
+	fi
+	return 0
+}
+
+_profile_ensure_archive_segments_fn() {
 	if ! declare -F opencode_archive_segments >/dev/null 2>&1; then
 		if [[ -f "${_PROFILE_DATA_LIB_DIR}/opencode-db-archive-segments-lib.sh" ]]; then
 			# shellcheck source=opencode-db-archive-segments-lib.sh
@@ -65,28 +84,124 @@ _profile_archive_load_sql() {
 			}
 		fi
 	fi
+	return 0
+}
+
+_profile_extra_opencode_dbs() {
+	local primary_db="$1"
+	local seg="" v2_db=""
+	_profile_ensure_archive_segments_fn
+	while IFS= read -r seg; do
+		[[ -n "$seg" && ! "$seg" -ef "$primary_db" ]] && printf '%s\n' "$seg"
+	done < <(opencode_archive_segments "$OPENCODE_ARCHIVE_DB_FILE")
+	v2_db=$(_profile_v2_opencode_db)
+	if [[ -n "$v2_db" ]]; then
+		if [[ ! "$v2_db" -ef "$primary_db" ]]; then
+			printf '%s\n' "$v2_db"
+		fi
+		while IFS= read -r seg; do
+			[[ -n "$seg" && ! "$seg" -ef "$primary_db" ]] && printf '%s\n' "$seg"
+		done < <(opencode_archive_segments "${v2_db%/*}/opencode-archive.db")
+	fi
+	return 0
+}
+
+_opencode_v2_assistant_rows_sql() {
+	local table="$1"
+	cat <<EOF
+SELECT
+	session_id,
+	COALESCE(json_extract(data, '\$.model.id'), json_extract(data, '\$.modelID')) AS model,
+	COALESCE(json_extract(data, '\$.tokens.input'), 0) AS input_tokens,
+	COALESCE(json_extract(data, '\$.tokens.output'), 0) AS output_tokens,
+	COALESCE(json_extract(data, '\$.tokens.cache.read'), 0) AS cache_read_tokens,
+	COALESCE(json_extract(data, '\$.tokens.cache.write'), 0) AS cache_write_tokens,
+	CASE
+		WHEN json_type(data, '\$.time.created') IN ('integer', 'real')
+		  AND json_type(data, '\$.time.completed') IN ('integer', 'real')
+		  AND json_extract(data, '\$.time.completed') >= json_extract(data, '\$.time.created')
+		THEN json_extract(data, '\$.time.completed') - json_extract(data, '\$.time.created')
+		ELSE NULL
+	END AS duration_ms
+FROM ${table}
+WHERE type = 'assistant'
+  AND COALESCE(json_extract(data, '\$.model.id'), json_extract(data, '\$.modelID')) IS NOT NULL
+  AND COALESCE(json_extract(data, '\$.model.id'), json_extract(data, '\$.modelID')) != ''
+EOF
+	return 0
+}
+
+_PROFILE_KIND_TOKENS="tokens"
+
+_opencode_table_projection_sql() {
+	local db_file="$1"
+	local prefix="$2"
+	local kind="$3"
+	local has_v1=false has_v2=false sql=""
+	_opencode_db_has_table "$db_file" "message" && has_v1=true
+	_opencode_db_has_table "$db_file" "session_message" && has_v2=true
+	if [[ "$has_v2" == true ]]; then
+		if [[ "$kind" == "$_PROFILE_KIND_TOKENS" ]]; then
+			sql="SELECT json_extract(data, '\$.tokens.input') AS tokens_input,
+	json_extract(data, '\$.tokens.output') AS tokens_output,
+	json_extract(data, '\$.tokens.cache.read') AS cache_read,
+	json_extract(data, '\$.tokens.cache.write') AS cache_write
+FROM ${prefix}session_message
+WHERE type = 'assistant'"
+		else
+			sql=$(_opencode_v2_assistant_rows_sql "${prefix}session_message")
+		fi
+	fi
+	if [[ "$has_v1" == true ]]; then
+		local v1_sql=""
+		if [[ "$kind" == "$_PROFILE_KIND_TOKENS" ]]; then
+			v1_sql="SELECT json_extract(data, '\$.tokens.input') AS tokens_input,
+	json_extract(data, '\$.tokens.output') AS tokens_output,
+	json_extract(data, '\$.tokens.cache.read') AS cache_read,
+	json_extract(data, '\$.tokens.cache.write') AS cache_write
+FROM ${prefix}message
+WHERE json_extract(data, '\$.role') = 'assistant'"
+		else
+			v1_sql=$(_opencode_assistant_rows_sql "${prefix}message")
+		fi
+		if [[ "$has_v2" == true ]]; then
+			v1_sql="${v1_sql}
+  AND session_id NOT IN (SELECT DISTINCT session_id FROM ${prefix}session_message WHERE type = 'assistant')"
+			sql="${sql}
+UNION ALL
+${v1_sql}"
+		else
+			sql="$v1_sql"
+		fi
+	fi
+	printf '%s' "$sql"
+	return 0
+}
+
+# Usage: _profile_archive_load_sql <rows|tokens> [primary_db]
+# Prints SQL (empty when no extra segment/V2 DB exists). Creates temp table
+# `archive_rows`; the caller UNIONs it with the active message rows.
+_profile_archive_load_sql() {
+	local kind="$1"
+	local primary_db="${2:-$OPENCODE_DB_FILE}"
+	local seg="" escaped="" projection="" out=""
 	while IFS= read -r seg; do
 		[[ -n "$seg" ]] || continue
+		projection=$(_opencode_table_projection_sql "$seg" "archive_seg." "$kind")
+		[[ -n "$projection" ]] || continue
 		escaped="${seg//\'/\'\'}"
-		if [[ "$kind" == "tokens" ]]; then
+		if [[ "$kind" == "$_PROFILE_KIND_TOKENS" ]]; then
 			[[ -n "$out" ]] || out="CREATE TEMP TABLE archive_rows(input_tokens, output_tokens, cache_read_tokens, cache_write_tokens);
 "
-			projection="SELECT json_extract(data, '\$.tokens.input'),
-	json_extract(data, '\$.tokens.output'),
-	json_extract(data, '\$.tokens.cache.read'),
-	json_extract(data, '\$.tokens.cache.write')
-FROM archive_seg.message
-WHERE json_extract(data, '\$.role') = 'assistant'"
 		else
 			[[ -n "$out" ]] || out="CREATE TEMP TABLE archive_rows(session_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, duration_ms);
 "
-			projection=$(_opencode_assistant_rows_sql archive_seg.message)
 		fi
 		out="${out}ATTACH DATABASE '${escaped}' AS archive_seg;
 INSERT INTO archive_rows ${projection};
 DETACH DATABASE archive_seg;
 "
-	done < <(opencode_archive_segments "$OPENCODE_ARCHIVE_DB_FILE")
+	done < <(_profile_extra_opencode_dbs "$primary_db")
 	printf '%s' "$out"
 	return 0
 }
@@ -454,35 +569,37 @@ EOF
 # `message` table. When observability already meets or exceeds the total row
 # count across active + archive DBs, scanning multi-GB JSON blobs cannot beat it.
 _opencode_message_row_upper_bound() {
-	local total=0 db_path="" count="" rc=0 seg=""
-	local -a dbs=("$OPENCODE_DB_FILE")
-	if ! declare -F opencode_archive_segments >/dev/null 2>&1; then
-		if [[ -f "${_PROFILE_DATA_LIB_DIR}/opencode-db-archive-segments-lib.sh" ]]; then
-			# shellcheck source=opencode-db-archive-segments-lib.sh
-			source "${_PROFILE_DATA_LIB_DIR}/opencode-db-archive-segments-lib.sh"
-		else
-			opencode_archive_segments() {
-				local legacy="$1"
-				[[ -f "$legacy" ]] && printf '%s\n' "$legacy"
-				return 0
-			}
-		fi
+	local total=0 db_path="" count="" rc=0 seg="" primary_db=""
+	if [[ -f "$OPENCODE_DB_FILE" ]]; then
+		primary_db="$OPENCODE_DB_FILE"
+	else
+		primary_db=$(_profile_v2_opencode_db)
 	fi
+	local -a dbs=()
+	[[ -n "$primary_db" ]] && dbs+=("$primary_db")
 	while IFS= read -r seg; do
 		[[ -n "$seg" ]] && dbs+=("$seg")
-	done < <(opencode_archive_segments "$OPENCODE_ARCHIVE_DB_FILE")
-	for db_path in "${dbs[@]}"; do
+	done < <(_profile_extra_opencode_dbs "${primary_db:-$OPENCODE_DB_FILE}")
+	for db_path in "${dbs[@]+"${dbs[@]}"}"; do
 		[[ -f "$db_path" ]] || continue
-		rc=0
-		if declare -F timeout_sec >/dev/null 2>&1; then
-			count=$(timeout_sec 30 sqlite3 -readonly -cmd '.timeout 5000' "$db_path" "SELECT COUNT(*) FROM message;" 2>/dev/null) || rc=$?
-		else
-			count=$(sqlite3 -readonly -cmd '.timeout 5000' "$db_path" "SELECT COUNT(*) FROM message;" 2>/dev/null) || rc=$?
-		fi
-		if [[ "$rc" -ne 0 || ! "$count" =~ ^[0-9]+$ ]]; then
+		local table="" counted_any=false
+		for table in message session_message; do
+			_opencode_db_has_table "$db_path" "$table" || continue
+			counted_any=true
+			rc=0
+			if declare -F timeout_sec >/dev/null 2>&1; then
+				count=$(timeout_sec 30 sqlite3 -readonly -cmd '.timeout 5000' "$db_path" "SELECT COUNT(*) FROM ${table};" 2>/dev/null) || rc=$?
+			else
+				count=$(sqlite3 -readonly -cmd '.timeout 5000' "$db_path" "SELECT COUNT(*) FROM ${table};" 2>/dev/null) || rc=$?
+			fi
+			if [[ "$rc" -ne 0 || ! "$count" =~ ^[0-9]+$ ]]; then
+				return 1
+			fi
+			total=$((total + count))
+		done
+		if [[ "$counted_any" == false ]]; then
 			return 1
 		fi
-		total=$((total + count))
 	done
 	printf '%s\n' "$total"
 	return 0
@@ -498,7 +615,11 @@ _opencode_message_row_upper_bound() {
 # 30 days move to the archive.
 _get_model_usage_from_opencode() {
 	local min_requests="${1:-0}"
-	if ! command -v sqlite3 &>/dev/null || [[ ! -f "$OPENCODE_DB_FILE" ]]; then
+	local primary_db="$OPENCODE_DB_FILE"
+	if [[ ! -f "$primary_db" ]]; then
+		primary_db=$(_profile_v2_opencode_db)
+	fi
+	if ! command -v sqlite3 &>/dev/null || [[ -z "$primary_db" || ! -f "$primary_db" ]]; then
 		echo ""
 		return 0
 	fi
@@ -513,14 +634,20 @@ _get_model_usage_from_opencode() {
 	local raw_json
 	local attach_clause=""
 	local assistant_rows_sql=""
-	assistant_rows_sql=$(_opencode_assistant_rows_sql message)
-	attach_clause=$(_profile_archive_load_sql rows)
-	if [[ -n "$attach_clause" ]]; then
+	assistant_rows_sql=$(_opencode_table_projection_sql "$primary_db" "" rows)
+	attach_clause=$(_profile_archive_load_sql rows "$primary_db")
+	if [[ -n "$attach_clause" && -n "$assistant_rows_sql" ]]; then
 		assistant_rows_sql="${assistant_rows_sql}
 UNION ALL
 SELECT * FROM temp.archive_rows"
+	elif [[ -n "$attach_clause" ]]; then
+		assistant_rows_sql="SELECT * FROM temp.archive_rows"
 	fi
-	raw_json=$(_profile_sqlite_read "$OPENCODE_DB_FILE" "
+	if [[ -z "$assistant_rows_sql" ]]; then
+		echo ""
+		return 0
+	fi
+	raw_json=$(_profile_sqlite_read "$primary_db" "
 		${attach_clause}
 		WITH assistant_messages_raw AS (
 			${assistant_rows_sql}
@@ -802,21 +929,33 @@ _token_totals_from_model_usage() {
 # GH#17549: Query both active and archive DBs for complete totals.
 # Returns: JSON string on stdout, or empty string if unavailable.
 _token_totals_from_opencode_db() {
-	if ! command -v sqlite3 &>/dev/null || [[ ! -f "$OPENCODE_DB_FILE" ]]; then
+	local primary_db="$OPENCODE_DB_FILE"
+	if [[ ! -f "$primary_db" ]]; then
+		primary_db=$(_profile_v2_opencode_db)
+	fi
+	if ! command -v sqlite3 &>/dev/null || [[ -z "$primary_db" || ! -f "$primary_db" ]]; then
 		return 1
 	fi
 
-	local _totals_attach="" _totals_union=""
-	_totals_attach=$(_profile_archive_load_sql tokens)
-	if [[ -n "$_totals_attach" ]]; then
-		_totals_union="
+	local _totals_attach="" _totals_active="" _totals_body=""
+	_totals_active=$(_opencode_table_projection_sql "$primary_db" "" tokens)
+	_totals_attach=$(_profile_archive_load_sql tokens "$primary_db")
+	if [[ -n "$_totals_active" && -n "$_totals_attach" ]]; then
+		_totals_body="${_totals_active}
 			UNION ALL
-			SELECT input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
+			SELECT input_tokens AS tokens_input, output_tokens AS tokens_output, cache_read_tokens AS cache_read, cache_write_tokens AS cache_write
 			FROM temp.archive_rows"
+	elif [[ -n "$_totals_active" ]]; then
+		_totals_body="$_totals_active"
+	elif [[ -n "$_totals_attach" ]]; then
+		_totals_body="SELECT input_tokens AS tokens_input, output_tokens AS tokens_output, cache_read_tokens AS cache_read, cache_write_tokens AS cache_write
+			FROM temp.archive_rows"
+	else
+		return 1
 	fi
 
 	local oc_stats total_input total_output total_cache_read total_cache_write
-	oc_stats=$(_profile_sqlite_read "$OPENCODE_DB_FILE" "
+	oc_stats=$(_profile_sqlite_read "$primary_db" "
 		${_totals_attach}
 		SELECT
 			COALESCE(SUM(tokens_input), 0) || '|' ||
@@ -824,13 +963,7 @@ _token_totals_from_opencode_db() {
 			COALESCE(SUM(cache_read), 0) || '|' ||
 			COALESCE(SUM(cache_write), 0)
 		FROM (
-			SELECT json_extract(data, '\$.tokens.input') AS tokens_input,
-				json_extract(data, '\$.tokens.output') AS tokens_output,
-				json_extract(data, '\$.tokens.cache.read') AS cache_read,
-				json_extract(data, '\$.tokens.cache.write') AS cache_write
-			FROM message
-			WHERE json_extract(data, '\$.role') = 'assistant'
-			${_totals_union}
+			${_totals_body}
 		);
 	" || true)
 

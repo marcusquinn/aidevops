@@ -20,6 +20,7 @@ import tempfile
 import termios
 import time
 
+from opencode_db_compat import session_exists
 from opencode_tui_terminal import capture_render
 
 
@@ -219,7 +220,7 @@ def main():
             with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as original:
                 with closing(sqlite3.connect(database)) as snapshot:
                     original.backup(snapshot)
-                    if not snapshot.execute("SELECT 1 FROM session WHERE id = ?", (args.session,)).fetchone():
+                    if not session_exists(snapshot, args.session):
                         raise ValueError("Session not found; check --session and launcher --cwd/--data-dir")
             raw, status = capture(args, data_dir)
         text = plain_text(raw)

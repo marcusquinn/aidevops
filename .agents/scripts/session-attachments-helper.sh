@@ -113,32 +113,87 @@ add_db() {
 	return 0
 }
 
+sql_quiet() {
+	local db="$1"
+	local query="$2"
+	sql "$db" "$query" 2>/dev/null || true
+	return 0
+}
+
+db_has_table() {
+	local db="$1"
+	local table="$2"
+	[[ "$(sql_quiet "$db" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='$table' LIMIT 1;")" == "1" ]]
+	return $?
+}
+
+v2_data_dir() {
+	local v2_data="${AIDEVOPS_OPENCODE_V2_DATA_HOME:-${AIDEVOPS_OPENCODE_V2_ROOT:+${AIDEVOPS_OPENCODE_V2_ROOT}/data}}"
+	if [[ -z "$v2_data" ]]; then
+		if [[ -n "${OPENCODE_INTERACTIVE_ROOT:-}" ]]; then
+			return 0
+		fi
+		[[ -n "${HOME:-}" ]] || return 0
+		v2_data="${HOME}/.aidevops/runtimes/opencode-v2/data"
+	fi
+	printf '%s/opencode\n' "$v2_data"
+	return 0
+}
+
+session_in_db() {
+	local db="$1"
+	local sid="$2"
+	local table=""
+	for table in session_v2 session; do
+		db_has_table "$db" "$table" || continue
+		if [[ "$(sql_quiet "$db" "SELECT count(*) FROM $table WHERE id = '$sid';")" == "1" ]]; then
+			return 0
+		fi
+	done
+	return 1
+}
+
 collect_dbs() {
-	local db
+	local db v2_dir=""
 	DB_LIST=()
 	add_db "${CURRENT_DATA_DIR}/opencode.db"
 	add_db "${SHARED_DATA_DIR}/opencode.db"
+	v2_dir="$(v2_data_dir)"
+	if [[ -n "$v2_dir" ]]; then
+		add_db "${v2_dir}/opencode.db"
+	fi
 	while IFS= read -r -d '' db; do
 		add_db "$db"
 	done < <(opencode_db_inventory "${CURRENT_DATA_DIR}/opencode.db")
-	# GH#40419: legacy archive plus monthly segments beside it.
+	# GH#40419: legacy archive plus monthly segments beside V1 and V2 stores.
 	while IFS= read -r db; do
 		add_db "$db"
-	done < <(opencode_archive_segments "${CURRENT_DATA_DIR}/opencode-archive.db" && opencode_archive_segments "${SHARED_DATA_DIR}/opencode-archive.db")
+	done < <(
+		opencode_archive_segments "${CURRENT_DATA_DIR}/opencode-archive.db"
+		opencode_archive_segments "${SHARED_DATA_DIR}/opencode-archive.db"
+		if [[ -n "$v2_dir" ]]; then
+			opencode_archive_segments "${v2_dir}/opencode-archive.db"
+		fi
+	)
 	return 0
 }
 
 cmd_locations() {
-	local db label
+	local db label v2_dir=""
+	v2_dir="$(v2_data_dir)"
 	collect_dbs
 	printf 'current\t%s\t%s\n' "${CURRENT_DATA_DIR}/opencode.db" "$([[ -f "${CURRENT_DATA_DIR}/opencode.db" ]] && echo present || echo missing)"
 	for db in "${DB_LIST[@]+"${DB_LIST[@]}"}"; do
 		[[ "$db" -ef "${CURRENT_DATA_DIR}/opencode.db" ]] && continue
-		case "$db" in
-		*opencode-archive.db | */opencode-archive-[0-9][0-9][0-9][0-9]-[0-1][0-9].db) label=archive ;;
-		"${SHARED_DATA_DIR}/opencode.db") label=shared ;;
-		*) label=isolated ;;
-		esac
+		if [[ -n "$v2_dir" && "$db" == "${v2_dir}/opencode.db" ]]; then
+			label=v2
+		else
+			case "$db" in
+			*opencode-archive.db | */opencode-archive-[0-9][0-9][0-9][0-9]-[0-1][0-9].db) label=archive ;;
+			"${SHARED_DATA_DIR}/opencode.db") label=shared ;;
+			*) label=isolated ;;
+			esac
+		fi
 		printf '%s\t%s\tpresent\n' "$label" "$db"
 	done
 	printf 'exports\t%s\t(retention %s days)\n' "$ATTACH_ROOT" "$RETENTION_DAYS"
@@ -152,13 +207,13 @@ find_session_db() {
 	local db
 	if [[ -n "$forced" ]]; then
 		[[ -f "$forced" ]] || die "no database at $forced"
-		[[ "$(sql "$forced" "SELECT count(*) FROM session WHERE id = '$sid';")" == "1" ]] || die "session $sid is not in $forced"
+		session_in_db "$forced" "$sid" || die "session $sid is not in $forced"
 		printf '%s\n' "$forced"
 		return 0
 	fi
 	collect_dbs
 	for db in "${DB_LIST[@]+"${DB_LIST[@]}"}"; do
-		if [[ "$(sql "$db" "SELECT count(*) FROM session WHERE id = '$sid';" 2>/dev/null || true)" == "1" ]]; then
+		if session_in_db "$db" "$sid"; then
 			printf '%s\n' "$db"
 			return 0
 		fi
@@ -172,10 +227,19 @@ resolve_session() {
 	local ref="$1"
 	local forced="$2"
 	local db="${forced:-${CURRENT_DATA_DIR}/opencode.db}"
-	local sid
+	local sid="" v2_dir=""
 	if [[ "$ref" == "latest" ]]; then
+		if [[ -z "$forced" && ! -f "$db" ]]; then
+			v2_dir="$(v2_data_dir)"
+			[[ -n "$v2_dir" && -f "${v2_dir}/opencode.db" ]] && db="${v2_dir}/opencode.db"
+		fi
 		[[ -f "$db" ]] || die "no current OpenCode database at $db"
-		sid="$(sql "$db" "SELECT id FROM session WHERE parent_id IS NULL ORDER BY time_updated DESC LIMIT 1;")"
+		if db_has_table "$db" "session_v2"; then
+			sid="$(sql_quiet "$db" "SELECT id FROM session_v2 WHERE parent_id IS NULL ORDER BY time_updated DESC LIMIT 1;")"
+		fi
+		if [[ -z "$sid" ]] && db_has_table "$db" "session"; then
+			sid="$(sql_quiet "$db" "SELECT id FROM session WHERE parent_id IS NULL ORDER BY time_updated DESC LIMIT 1;")"
+		fi
 		[[ -n "$sid" ]] || die "no sessions in $db"
 		printf '%s\n' "$sid"
 		return 0
@@ -209,17 +273,42 @@ cmd_sessions() {
 	collect_dbs
 	rows=""
 	for db in "${DB_LIST[@]+"${DB_LIST[@]}"}"; do
-		rows+="$(sql "$db" "SELECT time_updated, id, replace(replace(title, char(9), ' '), char(10), ' ') FROM session WHERE $where ORDER BY time_updated DESC LIMIT $limit;" 2>/dev/null |
-			awk -v d="$db" 'BEGIN { OFS = "\t" } { print $0, d }' || true)"$'\n'
+		local table=""
+		for table in session_v2 session; do
+			db_has_table "$db" "$table" || continue
+			rows+="$(sql "$db" "SELECT time_updated, id, replace(replace(title, char(9), ' '), char(10), ' ') FROM $table WHERE $where ORDER BY time_updated DESC LIMIT $limit;" 2>/dev/null |
+				awk -v d="$db" 'BEGIN { OFS = "\t" } { print $0, d }' || true)"$'\n'
+		done
 	done
 	# Count images only for the sessions shown: counting reads each session's parts.
-	printf '%s' "$rows" | sed '/^$/d' | sort -t $'\t' -k1,1nr | awk -v n="$limit" 'NR <= n' |
+	printf '%s' "$rows" | sed '/^$/d' | awk -F '\t' '!seen[$2]++' | sort -t $'\t' -k1,1nr | awk -v n="$limit" 'NR <= n' |
 		while IFS=$'\t' read -r updated sid stitle sdb; do
 			local images when
-			images="$(sql "$sdb" "SELECT count(*) FROM part WHERE session_id = '$sid' AND $IMAGE_FILTER;" 2>/dev/null || echo '?')"
+			images="$(count_session_images "$sdb" "$sid")"
 			when="$(sql "$sdb" "SELECT strftime('%Y-%m-%d %H:%M', $updated / 1000, 'unixepoch');")"
 			printf '%s UTC\t%s\timages=%s\t%s\t%s\n' "$when" "$sid" "$images" "$stitle" "$sdb"
 		done
+	return 0
+}
+
+count_session_images() {
+	local db="$1"
+	local sid="$2"
+	local v2_count=0 v1_count=0
+	if db_has_table "$db" "session_message"; then
+		v2_count="$(sql "$db" "SELECT count(*) FROM session_message m, json_each(m.data, '\$.files') f WHERE m.session_id = '$sid' AND m.type = 'user' AND COALESCE(json_extract(f.value, '\$.mime'), json_extract(f.value, '\$.mediaType'), json_extract(f.value, '\$.mimeType'), '') LIKE 'image/%';" 2>/dev/null || echo 0)"
+		[[ "$v2_count" =~ ^[0-9]+$ ]] || v2_count=0
+	fi
+	if [[ "$v2_count" -gt 0 ]]; then
+		printf '%s' "$v2_count"
+		return 0
+	fi
+	if db_has_table "$db" "part"; then
+		v1_count="$(sql "$db" "SELECT count(*) FROM part WHERE session_id = '$sid' AND $IMAGE_FILTER;" 2>/dev/null || echo '?')"
+		printf '%s' "$v1_count"
+		return 0
+	fi
+	printf '0'
 	return 0
 }
 
@@ -227,13 +316,37 @@ cmd_sessions() {
 image_rows() {
 	local db="$1"
 	local sid="$2"
-	sql "$db" "SELECT p.id, p.message_id, strftime('%Y%m%dT%H%M%SZ', m.time_created / 1000, 'unixepoch'),
-		json_extract(p.data, '\$.mime'),
-		CASE WHEN json_extract(p.data, '\$.url') LIKE 'data:%' THEN 'data' WHEN json_extract(p.data, '\$.url') LIKE 'file://%' THEN 'file' ELSE 'other' END,
-		CASE WHEN json_extract(p.data, '\$.url') LIKE 'data:%' THEN length(json_extract(p.data, '\$.url')) * 3 / 4 ELSE 0 END
-		FROM part p JOIN message m ON m.id = p.message_id
-		WHERE p.session_id = '$sid' AND json_extract(p.data, '\$.type') = 'file' AND json_extract(p.data, '\$.mime') LIKE 'image/%'
-		ORDER BY m.time_created, p.message_id, p.id;" |
+	local raw=""
+	if db_has_table "$db" "session_message"; then
+		raw="$(sql_quiet "$db" "SELECT 'v2:' || m.id || ':' || f.key, m.id,
+			strftime('%Y%m%dT%H%M%SZ', m.time_created / 1000, 'unixepoch'),
+			COALESCE(json_extract(f.value, '\$.mime'), json_extract(f.value, '\$.mediaType'), json_extract(f.value, '\$.mimeType')),
+			CASE
+				WHEN COALESCE(json_extract(f.value, '\$.url'), '') LIKE 'data:%' OR COALESCE(json_extract(f.value, '\$.data'), '') <> '' THEN 'data'
+				WHEN COALESCE(json_extract(f.value, '\$.url'), '') LIKE 'file://%' OR COALESCE(json_extract(f.value, '\$.path'), '') LIKE '/%' THEN 'file'
+				ELSE 'other'
+			END,
+			CASE
+				WHEN COALESCE(json_extract(f.value, '\$.url'), '') LIKE 'data:%' THEN length(json_extract(f.value, '\$.url')) * 3 / 4
+				WHEN COALESCE(json_extract(f.value, '\$.data'), '') <> '' THEN length(json_extract(f.value, '\$.data')) * 3 / 4
+				ELSE 0
+			END
+			FROM session_message m, json_each(m.data, '\$.files') f
+			WHERE m.session_id = '$sid' AND m.type = 'user'
+			  AND COALESCE(json_extract(f.value, '\$.mime'), json_extract(f.value, '\$.mediaType'), json_extract(f.value, '\$.mimeType'), '') LIKE 'image/%'
+			ORDER BY m.time_created, m.seq, m.id, CAST(f.key AS INTEGER);")"
+	fi
+	if [[ -z "$raw" ]] && db_has_table "$db" "part" && db_has_table "$db" "message"; then
+		raw="$(sql_quiet "$db" "SELECT p.id, p.message_id, strftime('%Y%m%dT%H%M%SZ', m.time_created / 1000, 'unixepoch'),
+			json_extract(p.data, '\$.mime'),
+			CASE WHEN json_extract(p.data, '\$.url') LIKE 'data:%' THEN 'data' WHEN json_extract(p.data, '\$.url') LIKE 'file://%' THEN 'file' ELSE 'other' END,
+			CASE WHEN json_extract(p.data, '\$.url') LIKE 'data:%' THEN length(json_extract(p.data, '\$.url')) * 3 / 4 ELSE 0 END
+			FROM part p JOIN message m ON m.id = p.message_id
+			WHERE p.session_id = '$sid' AND json_extract(p.data, '\$.type') = 'file' AND json_extract(p.data, '\$.mime') LIKE 'image/%'
+			ORDER BY m.time_created, p.message_id, p.id;")"
+	fi
+	[[ -n "$raw" ]] || return 0
+	printf '%s\n' "$raw" |
 		awk -F '\t' 'BEGIN { OFS = "\t" } { n = ($2 == last) ? n + 1 : 1; last = $2; print $0, n }'
 	return 0
 }
@@ -282,8 +395,25 @@ write_part() {
 	local dest="$3"
 	local kind="$4"
 	local tmp="${dest}.tmp.$$"
-	local src
-	if [[ "$kind" == "data" ]]; then
+	local src=""
+	if [[ "$part" == v2:*:* ]]; then
+		local rest="${part#v2:}"
+		local msg_id="${rest%:*}"
+		local idx="${rest##*:}"
+		if [[ "$kind" == "data" ]]; then
+			sql "$db" "SELECT CASE WHEN COALESCE(json_extract(data, '\$.files[${idx}].url'), '') LIKE 'data:%' THEN substr(json_extract(data, '\$.files[${idx}].url'), instr(json_extract(data, '\$.files[${idx}].url'), ',') + 1) ELSE COALESCE(json_extract(data, '\$.files[${idx}].data'), '') END FROM session_message WHERE id = '$msg_id';" |
+				base64 --decode >"$tmp" || {
+				rm -f "$tmp"
+				return 1
+			}
+		elif [[ "$kind" == "file" ]]; then
+			src="$(sql "$db" "SELECT CASE WHEN COALESCE(json_extract(data, '\$.files[${idx}].url'), '') LIKE 'file://%' THEN substr(json_extract(data, '\$.files[${idx}].url'), 8) ELSE COALESCE(json_extract(data, '\$.files[${idx}].path'), '') END FROM session_message WHERE id = '$msg_id';")"
+			[[ -f "$src" ]] || return 1
+			cp "$src" "$tmp" || return 1
+		else
+			return 1
+		fi
+	elif [[ "$kind" == "data" ]]; then
 		sql "$db" "SELECT substr(json_extract(data, '\$.url'), instr(json_extract(data, '\$.url'), ',') + 1) FROM part WHERE id = '$part';" |
 			base64 --decode >"$tmp" || {
 			rm -f "$tmp"

@@ -216,17 +216,76 @@ _profile_label() {
 	return 0
 }
 
+# Print V2 isolated OAuth pool readiness without exposing credentials (GH#35902).
+_v2_oauth_pool_readiness() {
+	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+	local v2_pool="${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE:-${v2_root}/auth/oauth-pool.json}"
+	local v1_pool="${HOME}/.aidevops/oauth-pool.json"
+	python3 - "$v2_pool" "$v1_pool" <<'PY' 2>/dev/null || return 0
+import json, os, sys
+
+v2_path, v1_path = sys.argv[1], sys.argv[2]
+
+def load_counts(path):
+    if not os.path.isfile(path) or os.path.islink(path):
+        return None
+    try:
+        data = json.load(open(path, encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    providers = data.get("providers") if isinstance(data, dict) else {}
+    if not isinstance(providers, dict):
+        providers = data if isinstance(data, dict) else {}
+    counts = {}
+    for prov, entry in providers.items():
+        accts = entry.get("accounts") if isinstance(entry, dict) else (entry if isinstance(entry, list) else [])
+        if not isinstance(accts, list):
+            continue
+        usable = sum(1 for a in accts if isinstance(a, dict) and a.get("enabled", True) is not False and a.get("status") != "disabled")
+        if usable > 0:
+            counts[prov] = usable
+    return counts
+
+v2 = load_counts(v2_path)
+v1 = load_counts(v1_path) or {}
+if v2 is None:
+    print(f"  V2 OAuth pool:   not configured ({v2_path})")
+    print("  Hint:            enrol V2 accounts separately (never copy V1 oauth-pool.json):")
+    print(f"                   AIDEVOPS_OAUTH_POOL_FILE={v2_path} aidevops model-accounts-pool add anthropic")
+    print(f"                   AIDEVOPS_OAUTH_POOL_FILE={v2_path} aidevops model-accounts-pool add openai")
+else:
+    supported = {k: v for k, v in v2.items() if k in ("anthropic", "openai")}
+    if supported:
+        summary = ", ".join(f"{k}={v}" for k, v in sorted(supported.items()))
+        print(f"  V2 OAuth pool:   ready ({summary})")
+    else:
+        print(f"  V2 OAuth pool:   0 usable anthropic/openai accounts ({v2_path})")
+        print(f"  Hint:            AIDEVOPS_OAUTH_POOL_FILE={v2_path} aidevops model-accounts-pool add anthropic")
+v1_unbridged = sorted(k for k in ("google", "cursor") if v1.get(k, 0) > 0)
+if v1_unbridged:
+    print(f"  V2 auth note:    V1 pool has {', '.join(v1_unbridged)} account(s); v2-provider-auth.mjs currently bridges anthropic and openai only.")
+PY
+	return 0
+}
+
 cmd_status() {
 	_load_state
-	local preview=""
+	local preview="" active_profile=""
 	preview=$(command -v opencode2 2>/dev/null || true)
+	active_profile=$(_profile_helper resolve --json | python3 -c 'import json,sys; print(json.load(sys.stdin).get("profile",""))' 2>/dev/null || true)
 	printf 'OpenCode runtime\n'
 	printf '  Global opencode: %s\n' "${GLOBAL_PATH:-not installed}"
 	printf '  Version:         %s\n' "${GLOBAL_VERSION:-unknown}"
 	printf '  Profile:         %s\n' "$(_profile_label "$GLOBAL_PROFILE")"
+	if [[ -n "$active_profile" ]]; then
+		printf '  Active profile:  %s\n' "$active_profile"
+	fi
 	printf '  Installed by:    %s%s\n' "$GLOBAL_OWNER" "${GLOBAL_PACKAGE:+ (${GLOBAL_PACKAGE})}"
 	printf '  Data folder:     %s\n' "$DATA_DIR"
 	printf '  Preview:         %s\n' "${preview:-opencode2 not installed}"
+	if [[ -n "$preview" || "$active_profile" == "v2" ]]; then
+		_v2_oauth_pool_readiness
+	fi
 	if [[ -n "${AIDEVOPS_OPENCODE_PROFILE:-}" ]]; then
 		printf '  Override:        AIDEVOPS_OPENCODE_PROFILE=%s\n' "$AIDEVOPS_OPENCODE_PROFILE"
 	fi

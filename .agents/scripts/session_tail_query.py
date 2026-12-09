@@ -26,6 +26,12 @@ import sys
 import time
 from pathlib import Path
 
+from opencode_db_compat import (
+    detect_session_tables,
+    table_columns,
+    v2_message_to_synthetic_parts,
+)
+
 PROVIDER_MARKERS = (
     "rate limit",
     "rate-limit",
@@ -79,53 +85,123 @@ def collapse(value, limit=120):
 
 
 def find_session(cursor, session_title):
-    """Find the most recent session matching *session_title*.
+    """Find the most recent session matching *session_title* across V2 and V1.
 
     Returns (session_id, resolved_title) or None.
     """
-    cursor.execute(
-        """
-        SELECT id, title
-        FROM session
-        WHERE title LIKE ?
-        ORDER BY time_created DESC
-        LIMIT 1
-        """,
-        (f"%{session_title}%",),
-    )
-    return cursor.fetchone()
+    best = None
+    best_created = -1
+    for table in detect_session_tables(cursor.connection):
+        row = cursor.execute(
+            f"""
+            SELECT id, title, time_created
+            FROM {table}
+            WHERE title LIKE ?
+            ORDER BY time_created DESC
+            LIMIT 1
+            """,  # nosec B608 - validated constant table name
+            (f"%{session_title}%",),
+        ).fetchone()
+        if row is None:
+            continue
+        created = int(row[2] or 0)
+        if best is None or created > best_created:
+            best = (row[0], row[1])
+            best_created = created
+    return best
 
 
 def count_recent_messages(cursor, session_id, timeout_seconds):
-    """Count messages created within the recent-activity window."""
-    cursor.execute(
-        """
-        SELECT COUNT(*)
-        FROM message
-        WHERE session_id = ?
-          AND (CASE WHEN time_created > 20000000000
-               THEN time_created / 1000
-               ELSE time_created END)
-              > strftime('%s', 'now') - ?
-        """,
-        (session_id, timeout_seconds),
-    )
-    return int(cursor.fetchone()[0] or 0)
+    """Count messages created within the recent-activity window (V2 + V1)."""
+    conn = cursor.connection
+    total = 0
+    for table in ("session_message", "message"):
+        if not table_columns(conn, table):
+            continue
+        cursor.execute(
+            f"""
+            SELECT COUNT(*)
+            FROM {table}
+            WHERE session_id = ?
+              AND (CASE WHEN time_created > 20000000000
+                   THEN time_created / 1000
+                   ELSE time_created END)
+                  > strftime('%s', 'now') - ?
+            """,  # nosec B608 - constant table name
+            (session_id, timeout_seconds),
+        )
+        count = int(cursor.fetchone()[0] or 0)
+        if count > 0:
+            total = max(total, count)
+    return total
 
 
 def fetch_recent_parts(cursor, session_id, part_limit):
-    """Fetch the most recent *part_limit* parts, oldest-first."""
-    cursor.execute(
-        """
-        SELECT data, time_created
-        FROM part
-        WHERE session_id = ?
-        ORDER BY time_created DESC
-        LIMIT ?
-        """,
-        (session_id, part_limit),
-    )
-    return list(reversed(cursor.fetchall()))
+    """Fetch the most recent *part_limit* parts, oldest-first (V1 part or V2 session_message)."""
+    conn = cursor.connection
+    if table_columns(conn, "part"):
+        cursor.execute(
+            """
+            SELECT data, time_created
+            FROM part
+            WHERE session_id = ?
+            ORDER BY time_created DESC
+            LIMIT ?
+            """,
+            (session_id, part_limit),
+        )
+        rows = list(reversed(cursor.fetchall()))
+        if rows:
+            return rows
+    if table_columns(conn, "session_message"):
+        cursor.execute(
+            """
+            SELECT id, type, data, time_created
+            FROM session_message
+            WHERE session_id = ?
+            ORDER BY time_created DESC, seq DESC
+            LIMIT ?
+            """,
+            (session_id, part_limit),
+        )
+        v2_rows = list(reversed(cursor.fetchall()))
+        parts = []
+        for msg_id, msg_type, raw_data, msg_time in v2_rows:
+            parts.extend(v2_message_to_synthetic_parts(msg_id, msg_type, raw_data, msg_time))
+        return parts[-part_limit:] if part_limit > 0 else parts
+    return []
+
+
+def _parse_tool_part(data, entries, search_blob):
+    state = data.get("state", {})
+    status = collapse(str(state.get("status", "unknown")), 24)
+    tool_input = state.get("input") if isinstance(state.get("input"), dict) else {}
+    description = collapse(str(tool_input.get("description", "")))
+    tool_name = collapse(str(data.get("tool") or data.get("name") or "tool"), 32)
+    entries.append(f'tool:{tool_name}({status}) "{description}"' if description else f"tool:{tool_name}({status})")
+    if description:
+        search_blob.append(description.lower())
+    err = state.get("error")
+    err_text = collapse(str(err.get("message") if isinstance(err, dict) else err)) if err else ""
+    if err_text:
+        search_blob.append(err_text.lower())
+
+
+def _parse_single_part(data, entries, search_blob):
+    part_type = data.get("type", "unknown")
+    if part_type == "text":
+        preview = collapse(data.get("text", ""))
+        if preview:
+            entries.append(f'text:"{preview}"')
+            search_blob.append(preview.lower())
+    elif part_type == "tool":
+        _parse_tool_part(data, entries, search_blob)
+    elif part_type == "step-finish":
+        entries.append(f"step-finish:{collapse(str(data.get('reason', 'done')), 32)}")
+    elif part_type in ("step-start", "reasoning"):
+        entries.append(part_type)
+    else:
+        entries.append(collapse(part_type, 32))
 
 
 def parse_parts(part_rows):
@@ -138,36 +214,10 @@ def parse_parts(part_rows):
     newest_part_time = 0
 
     for raw_data, part_time in part_rows:
-        newest_part_time = max(newest_part_time, int(part_time or 0))
-        data = json.loads(raw_data)
-        part_type = data.get("type", "unknown")
-
-        if part_type == "text":
-            preview = collapse(data.get("text", ""))
-            if preview:
-                entries.append(f'text:"{preview}"')
-                search_blob.append(preview.lower())
-        elif part_type == "tool":
-            state = data.get("state", {})
-            status = collapse(str(state.get("status", "unknown")), 24)
-            description = collapse(
-                str(state.get("input", {}).get("description", ""))
-            )
-            tool_name = collapse(str(data.get("tool", "tool")), 32)
-            if description:
-                entries.append(f'tool:{tool_name}({status}) "{description}"')
-                search_blob.append(description.lower())
-            else:
-                entries.append(f"tool:{tool_name}({status})")
-        elif part_type == "step-finish":
-            reason = collapse(str(data.get("reason", "done")), 32)
-            entries.append(f"step-finish:{reason}")
-        elif part_type == "step-start":
-            entries.append("step-start")
-        elif part_type == "reasoning":
-            entries.append("reasoning")
-        else:
-            entries.append(collapse(part_type, 32))
+        ts = int(part_time or 0)
+        ts = ts // 1000 if ts > 20000000000 else ts
+        newest_part_time = max(newest_part_time, ts)
+        _parse_single_part(json.loads(raw_data), entries, search_blob)
 
     if not entries:
         entries.append("no-parts")

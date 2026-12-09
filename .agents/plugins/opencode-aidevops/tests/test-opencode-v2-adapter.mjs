@@ -396,7 +396,7 @@ for (const budgetEnabled of [false, true]) test(`V2 setup registers SDK lifecycl
   assert.deepEqual(registered.map(({ domain, name }) => `${domain}:${name}`), [
     "mcp:transform",
     "agent:transform",
-    ...(budgetEnabled ? ["catalog:transform"] : []),
+    "catalog:transform",
     "tool:transform",
     "tool:execute.before",
     "tool:execute.after",
@@ -409,6 +409,26 @@ for (const budgetEnabled of [false, true]) test(`V2 setup registers SDK lifecycl
     "session:retry",
     "permission:evaluate",
   ]);
+
+  // catalog:transform always captures model metadata for V2 resilience hooks,
+  // while only applying the 240K input cap when budgetEnabled is true.
+  const catalogUpdates = [];
+  registered.find(({ domain, name }) => domain === "catalog" && name === "transform").callback({
+    provider: {
+      list: () => [{
+        provider: { id: "anthropic" },
+        models: new Map([["claude-opus-4-6", { id: "claude-opus-4-6", limit: { context: 1000000, output: 128000 } }]]),
+      }],
+    },
+    model: {
+      update: (providerID, modelID, fn) => {
+        const draft = { limit: { context: 1000000, output: 128000 } };
+        fn(draft);
+        catalogUpdates.push({ providerID, modelID, limit: draft.limit });
+      },
+    },
+  });
+  assert.equal(catalogUpdates.length, budgetEnabled ? 1 : 0);
 
   // Exercise the actual host registration callback, not just setup. Missing
   // dependencies must produce no custom registrations; installed schemas must

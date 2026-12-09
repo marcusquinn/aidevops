@@ -50,6 +50,7 @@ import {
 import { enforceConversationPathAccess } from "./team-interface-path-guard.mjs";
 import { assertLocalOnlyEgress, formatLocalOnlyBinding, initLocalOnlyPolicy } from "./local-only-policy.mjs";
 import { createProviderErrorHandler } from "./provider-error-diagnostics.mjs";
+import { createReasoningOutputBudget } from "./reasoning-output-budget.mjs";
 import { adaptToolDefinition } from "./tool-definition.mjs";
 import { createTools, tool } from "./tools.mjs";
 import { createSchemaGatedTools } from "./tool-schema.mjs";
@@ -67,6 +68,12 @@ import { applyV2PermissionEvaluation } from "./v2-permission-evaluation.mjs";
 import { registerV2SubagentProfiles } from "./v2-subagent-profiles.mjs";
 import { registerV2OnDemandMcpAgents } from "./v2-on-demand-mcp-agents.mjs";
 import { createV2ProviderAuthRuntime } from "./v2-provider-auth.mjs";
+import {
+  applyV2CompactionEffort,
+  applyV2OverloadRetry,
+  applyV2ReasoningOutputBudget,
+  createV2CatalogSnapshot,
+} from "./v2-resilience.mjs";
 import { createV2SubagentFailover } from "./v2-subagent-failover.mjs";
 import {
   addV1ToolsToV2Editor,
@@ -117,6 +124,9 @@ export const OPENCODE_V2_CAPABILITIES = Object.freeze({
   oauthRequestRotation: true,
   primaryAgents: true,
   optInCatalogCompactionBudget: true,
+  compactionEffort: true,
+  reasoningOutputBudget: true,
+  providerOverloadRetry: true,
   textCompletionHook: false,
   compactionAutocontinue: false,
   tuiToast: false,
@@ -491,8 +501,11 @@ export async function setupAidevopsV2(ctx) {
       });
     }));
     const budget = readV2ContextBudget();
-    if (budget && typeof ctx.catalog?.transform === "function") await register(registrations, ctx.catalog.transform((editor) => {
-      applyV2ContextBudget(editor, budget);
+    const catalogSnapshot = createV2CatalogSnapshot();
+    const reasoningOutputBudget = createReasoningOutputBudget({ log: qualityLog });
+    if (typeof ctx.catalog?.transform === "function") await register(registrations, ctx.catalog.transform((editor) => {
+      if (budget) applyV2ContextBudget(editor, budget);
+      catalogSnapshot.capture(editor);
     }));
 
     await register(registrations, ctx.tool.transform((editor) => {
@@ -558,9 +571,13 @@ export async function setupAidevopsV2(ctx) {
       replaceSystemParts(event, legacy.system);
       event.messages = legacy.messages;
     };
-    await register(registrations, ctx.session.hook("context", transformContext));
+    await register(registrations, ctx.session.hook("context", async (event) => {
+      await transformContext(event);
+      applyV2ReasoningOutputBudget(event, reasoningOutputBudget, catalogSnapshot);
+    }));
     await register(registrations, ctx.session.hook("compaction", async (event) => {
       await transformContext(event);
+      applyV2CompactionEffort(event, modelRouting, catalogSnapshot, { log: qualityLog });
       const output = { context: [] };
       await compactingHook({ workspaceDir: WORKSPACE_DIR, scriptsDir: SCRIPTS_DIR }, event, output, directory, { host: "opencode2" });
       // Native Message.user shape; the host appends buildPrompt() after this
@@ -587,6 +604,7 @@ export async function setupAidevopsV2(ctx) {
     await register(registrations, ctx.session.hook("retry", async (event) => {
       providerAuth.retry(event);
       await subagentFailover(event);
+      applyV2OverloadRetry(event, { isHeadless, log: qualityLog });
     }));
     await register(registrations, ctx.permission.hook("evaluate", async (event) => {
       applyV2PermissionEvaluation(permissionBroker, event);
