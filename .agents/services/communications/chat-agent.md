@@ -83,24 +83,25 @@ Talk channel ──@mention──▶ notify_push websocket / poll ──▶ brid
 
 - `denyPaths`: neither readable nor writable (credential stores, other sync roots, other repositories).
 - `unsetEnv`: removed from the server's environment (`SSH_AUTH_SOCK`, `GH_TOKEN`): credentials that need no file read.
+- Built in, emitted last so no `allowPaths` entry reopens them: no read or write of `~/.ssh`, `~/.gnupg`, gopass stores, `~/.config/gh`, aidevops secret files (`credentials.sh`, `mcp-env.sh`, `keys/`, `vault/`, `tenants/`), the chat-agent config directory, `broker.keyFile` and `broker.files.localRoot`; no keychain (`securityd`) lookups, which would otherwise return the `gh` token. `sandbox.allowKeychain: true` reopens the keychain only.
 
 `chat-agent-helper.sh sandbox-profile <profile>` prints the generated profile; `doctor` compiles it. Seatbelt is a macOS mechanism. On Linux, run the server as a dedicated user with group-scoped folder access instead.
 
-The sandbox is one boundary for every channel of a profile. When channel members see different folders, or sessions must not hold `gh` credentials, keep the sync tree out of the sandbox and use the broker.
+The sandbox is one boundary for every channel of a profile, and sessions hold no `gh`, SSH or secret-store credentials. When channel members see different folders, or the agent should file issues, keep the sync tree out of the sandbox and use the broker.
 
 ### Broker (audience-scoped files, review-held issues)
 
-`chat-agent-broker.mjs` runs inside the bridge, outside the sandbox, on `127.0.0.1:<broker.port>`. Each turn's system prompt carries a capability (`<turnId>.<hmac>`) that is valid only while that turn runs, so a session can never use another channel's capability or an old one. The HMAC key is `~/.config/aidevops/chat-agent/<profile>.broker-key` (600); deny that directory to the sandbox.
+`chat-agent-broker.mjs` runs inside the bridge, outside the sandbox, on `127.0.0.1:<broker.port>`. Each turn's system prompt carries a capability (`<turnId>.<hmac>`) that is valid only while that turn runs, so an old capability never works. The HMAC key is `~/.config/aidevops/chat-agent/<profile>.broker-key` (600), denied to the sandbox. Limit: every channel shares one `opencode serve`, whose session store a session can read, so during concurrent turns a deliberately misbehaving session could find another live turn's capability. Where that matters, run one profile per audience or `maxConcurrent: 1`.
 
 - **Files** (`broker.files.localRoot`, the sync account's synced files root): `scope`, `files/list`, `files/find`, `files/read` (text; PDF via `pdftotext`, Word via `textutil`, Excel), `files/raw`, `files/link` (`/f/<fileid>`, needs `davUserEnv`/`davPasswordEnv` for the sync account). A path is readable only when it lies under an access root of **every** channel member. Members come from the channel's participants (groups expanded with `roles`); any guest, e-mail, federated or bot participant, an unknown user, or an access map older than `maxAccessAgeMinutes` (60) closes file access. Symlinks are resolved and re-checked.
-- **Access map**: the `reconcile.command` provisioner prints `access: {"<user>": ["<path relative to the synced root>", …]}`, `""` meaning the whole tree. On Nextcloud, derive it from `oc_mounts` (each user's home and share mount roots) mapped onto the sync account's mount points.
-- **Issues** (`broker.issues.repo`): `issues/search`, `issues/view` (only issues with `markerLabel`), `POST issues` `{type, title, body}`. The bridge sets every label: `hold-for-review` (always; dispatch labels are dropped), `labels`, `typeLabels[type]`, and `requesterLabelPrefix` + the user ID of each person whose mention started the turn, then appends a footer naming them, the channel and the message. At most `maxPerTurn` (3) per turn. Creation runs `gh-write-helper.sh issue create` with the bridge user's `gh` login.
+- **Access map**: the `reconcile.command` provisioner prints `access: {"<user>": ["<path relative to the synced root>", …]}`, `""` meaning the whole tree. For a Cloudron-hosted Nextcloud, `chat-agent-nc-access.py --ssh <host> --app <app-id> --sync-user <uid> --exclude-user <agent-uid>` derives it read-only from `oc_mounts` (each user's home and share mount roots mapped onto the sync account's mount points) and prints `roles` from group membership.
+- **Issues** (`broker.issues.repo`): `issues/search` and `issues/view` (only issues with `markerLabel`; `searchAll: true` widens search to every issue title), `POST issues` `{type, title, body}`. The bridge sets every label: `hold-for-review` (always; dispatch labels are dropped), `origin:interactive`, `labels`, `typeLabels[type]`, and `requesterLabelPrefix` + the user ID of each person whose mention started the turn, then appends a footer naming them, the channel and the message. At most `maxPerTurn` (3) per turn. Creation runs `gh-write-helper.sh issue create` with the bridge user's `gh` login and no self-assignment.
 
 ```json
 "broker": {
   "port": 4321,
   "files": { "localRoot": "/Volumes/Data/Nextcloud/cloud.example.com", "davUserEnv": "EXAMPLE_NC_DAV_USER", "davPasswordEnv": "EXAMPLE_NC_DAV_APP_PASSWORD" },
-  "issues": { "repo": "owner/repo", "labels": ["origin:interactive", "nextcloud-talk"], "markerLabel": "nextcloud-talk",
+  "issues": { "repo": "owner/repo", "labels": ["nextcloud-talk"], "markerLabel": "nextcloud-talk",
               "typeLabels": { "bug": "bug", "request": "enhancement" }, "requesterLabelPrefix": "talk:" }
 }
 ```

@@ -12,13 +12,15 @@ import { fileURLToPath } from "node:url";
 import { BrokerError } from "./chat-agent-broker-files.mjs";
 
 const HOLD = "hold-for-review";
+const ORIGIN = "origin:interactive";
 const FORBIDDEN = new Set(["auto-dispatch", "force-dispatch", "status:available", "status:queued"]);
 const LABEL_CACHE_MS = 10 * 60000;
 const WRITE_HELPER = fileURLToPath(new URL("./gh-write-helper.sh", import.meta.url));
 
-function gh(args, { input, timeout = 120000 } = {}) {
+function gh(args, { input, timeout = 120000, env } = {}) {
   return new Promise((resolve, reject) => {
-    const child = execFile(args[0], args.slice(1), { maxBuffer: 16 * 1024 * 1024, timeout }, (err, stdout, stderr) => {
+    const opts = { maxBuffer: 16 * 1024 * 1024, timeout, ...(env ? { env: { ...process.env, ...env } } : {}) };
+    const child = execFile(args[0], args.slice(1), opts, (err, stdout, stderr) => {
       if (err) return reject(new Error(`${String(stderr || err.message).trim().split("\n").slice(-3).join(" ")}`));
       resolve(String(stdout));
     });
@@ -96,8 +98,11 @@ export class IssueDesk {
       "",
       `**Held for maintainer review** (\`${HOLD}\`): a maintainer confirms, clarifies, declines or asks for more information before any work is dispatched.`,
     ].join("\n");
+    // A person asked for it, so origin:interactive (the bridge runs headless and would otherwise
+    // be detected as a worker). No self-assignment: the maintainer triages, nobody owns it yet.
+    labels.add(ORIGIN);
     const args = [WRITE_HELPER, "issue", "create", "--repo", this.repo, "--title", cleanTitle, "--body-file", "-", "--label", [...labels].join(",")];
-    const out = await gh(args, { input: text + "\n" + footer + "\n", timeout: 180000 });
+    const out = await gh(args, { input: text + "\n" + footer + "\n", timeout: 180000, env: { AIDEVOPS_GH_SKIP_AUTO_ASSIGNMENT: "1" } });
     const url = out.split("\n").map((s) => s.trim()).find((s) => /^https:\/\/github\.com\/.+\/issues\/\d+$/.test(s));
     if (!url) throw new BrokerError(502, "issue creation returned no URL");
     const number = Number(url.split("/").pop());
@@ -106,10 +111,14 @@ export class IssueDesk {
     return { number, url, labels: [...labels] };
   }
 
+  /** Duplicate check. Limited to chat-filed (marker) issues unless issues.searchAll is set. */
   async search(q) {
     const query = String(q || "").slice(0, 200);
     if (!query.trim()) throw new BrokerError(400, "q is required");
-    const out = await gh(["gh", "issue", "list", "--repo", this.repo, "--state", "all", "--limit", "15", "--search", query, "--json", "number,title,state,url,labels",
+    if (!this.marker && !this.cfg.searchAll) throw new BrokerError(404, "issue search is not enabled (broker.issues.markerLabel)");
+    const args = ["gh", "issue", "list", "--repo", this.repo, "--state", "all", "--limit", "15", "--search", query];
+    if (!this.cfg.searchAll) args.push("--label", this.marker);
+    const out = await gh([...args, "--json", "number,title,state,url,labels",
       "--jq", "[.[] | {number, title, state, url, labels: [.labels[].name]}]"]);
     return { results: JSON.parse(out || "[]") };
   }

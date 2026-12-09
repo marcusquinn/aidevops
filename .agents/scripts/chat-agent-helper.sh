@@ -201,6 +201,34 @@ cmd_sandbox_profile() {
 		[[ -n "$path" ]] || continue
 		printf '(deny file-read* file-write* (subpath %s))\n' "$(_sbpl_quote "$path")"
 	done < <(jq -r '.sandbox.denyPaths[]? // empty' "$file")
+	_sandbox_credential_denies "$file"
+	return 0
+}
+
+# _sandbox_credential_denies <config>: always-on rules, emitted last so no allowPaths entry can
+# re-open them. Chat input is untrusted, so the session must not reach credentials that act
+# outside the sandbox: SSH keys, GPG/gopass, the gh token (file and keychain), aidevops secrets,
+# chat-agent configs, and the broker's HMAC key and files root (served only through the broker).
+_sandbox_credential_denies() {
+	local file="$1"
+	local path
+	printf ';; built-in credential denies (chat-agent-helper.sh _sandbox_credential_denies)\n'
+	while IFS= read -r path; do
+		[[ -n "$path" ]] || continue
+		printf '(deny file-read* file-write* (subpath %s))\n' "$(_sbpl_quote "$path")"
+	done < <(
+		printf '%s\n' "${HOME}/.ssh" "${HOME}/.gnupg" "${HOME}/.password-store" "${HOME}/.config/gh" \
+			"${HOME}/.config/gopass" "${HOME}/.local/share/gopass" "${HOME}/.config/aidevops/credentials.sh" \
+			"${HOME}/.config/aidevops/mcp-env.sh" "${HOME}/.config/aidevops/keys" "${HOME}/.config/aidevops/vault" \
+			"${HOME}/.config/aidevops/tenants" "${HOME}/.config/aidevops/plist-env-overrides.json" \
+			"$CHAT_AGENT_CONFIG_DIR"
+		jq -r '.broker.keyFile // empty, .broker.files.localRoot // empty' "$file"
+	)
+	# The keychain is reached through securityd, not file reads (`security find-generic-password`
+	# returns the gh token otherwise). Opt out only with sandbox.allowKeychain: true.
+	if ! jq -e '.sandbox.allowKeychain == true' "$file" >/dev/null; then
+		printf '(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc"))\n'
+	fi
 	return 0
 }
 
