@@ -163,6 +163,8 @@ chat-agent-helper.sh post <profile> "<channel name|token|key>" summary.md   # ha
 
 **Handoffs.** To continue work from a local OpenCode session in chat, have that session write a summary (done, in progress, next steps, key paths) and `post` it. The message appears in the channel under the agent's name; the channel's session receives it as context on its next turn (it never starts a turn itself). Mechanism: the bridge tags its own replies with a `chat-agent-bridge-` `referenceId` and leaves only those out of transcripts.
 
+**Daily repository digest.** `repo-activity-digest.py --repo owner/repo` prints one read-only Markdown message for the last `--hours` (24): releases, PRs merged by people (`origin:interactive`), automated work counted by `--group NAME=REGEX` or conventional type and by runner, who opened or closed which `origin:interactive` issue (closing PR and author), and chat-filed issues (`--marker-label`, `--requester-prefix`), with GitHub search links. Items labelled `security`/`security-review` are left out. Pipe it into `post <profile> "<channel>" -` from a single-owner routine adapter (`reference/routines.md`); the channel's session then has it as context for follow-up questions. The agent must already be a member of that channel.
+
 Moving to another machine: install aidevops, copy the profile config, set the secrets (prefer a new Nextcloud user for the new machine), `install`, then `uninstall` on the old machine. Sessions are per machine; on the new one each channel bootstraps from its history.
 
 ## Related
