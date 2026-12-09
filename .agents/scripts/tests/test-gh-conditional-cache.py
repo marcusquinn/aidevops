@@ -190,6 +190,18 @@ class ConditionalGovernorTest(GovernorFixture):
         self.assertEqual(len(self.entries()), 1, "the fresh 200 re-stores a valid entry")
         self.assertTrue(entry.read_bytes().startswith(b'W/"v1"\n'))
 
+    def test_canonical_endpoint_and_default_get_share_one_entry(self):
+        first, meta1 = self.call("/repos/o/r/issues/1")
+        self.assertEqual((first.returncode, meta1["status"], meta1["cost"]), (0, 200, 1))
+        second, meta2 = self.call("repos/o/r/issues/1")
+        self.assertEqual((second.returncode, meta2["status"], meta2["cost"]), (0, 304, 0))
+        self.assertEqual(self.last_validators(), ['If-None-Match: W/"v1"'])
+        third, meta3 = self.call("-X", "GET", "repos/o/r/issues/1")
+        self.assertEqual((third.returncode, meta3["status"], meta3["cost"]), (0, 304, 0))
+        fourth, meta4 = self.call("--method=GET", "/repos/o/r/issues/1")
+        self.assertEqual((fourth.returncode, meta4["status"], meta4["cost"]), (0, 304, 0))
+        self.assertEqual(len(self.entries()), 1)
+
 
 class PageFrameGovernorTest(GovernorFixture):
     """GH#39233: explicit pagination pages revalidate their whole frame."""

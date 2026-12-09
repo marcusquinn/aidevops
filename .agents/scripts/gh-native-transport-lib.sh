@@ -654,6 +654,152 @@ _shim_run_single_transport() {
 	return $?
 }
 
+# GH#42257 (Wave 19): Non-paginated single-GET local --jq offload so callers
+# querying the same REST resource with different pure --jq filters share one
+# raw-JSON ETag cache entry in gh_conditional_cache.py.
+_SHIM_SINGLE_JQ_ENABLED=0
+_SHIM_SINGLE_JQ_FILTER=""
+_SHIM_SINGLE_JQ_WIRE_ARGS=()
+
+_shim_single_jq_header_is_validator() {
+	local header_value="$1"
+	local header_name=""
+	header_name=$(printf '%s' "${header_value%%:*}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+	case "$header_name" in
+	if-none-match | if-modified-since | if-match | if-unmodified-since | if-range | cache-control)
+		return 0
+		;;
+	esac
+	return 1
+}
+
+_shim_single_jq_filter_is_impure() {
+	local filter="$1"
+	local impure_re='(^|[^[:alnum:]_])(now|env|inputs?|debug|stderr|input_)([^[:alnum:]_]|$)|[$]ENV|[$]__loc__'
+	[[ "$filter" =~ $impure_re ]]
+}
+
+_shim_single_jq_validate_target() {
+	local method="$1"
+	local endpoint="$2"
+	local filter="$3"
+	local normalized_endpoint=""
+
+	case "$(printf '%s' "$method" | tr '[:lower:]' '[:upper:]')" in
+	GET) ;;
+	*) return 1 ;;
+	esac
+	normalized_endpoint="${endpoint#/}"
+	normalized_endpoint="${normalized_endpoint%%\?*}"
+	# Preserve native identity / GraphQL fallback semantics for user & graphql endpoints (#aidevops:trust-boundary).
+	case "$normalized_endpoint" in
+	"" | graphql | graphql/* | rate_limit | user | user/*) return 1 ;;
+	esac
+	_shim_single_jq_filter_is_impure "$filter" && return 1
+	jq -n "empty | (${filter}"$'\n'")" >/dev/null 2>&1 || return 1
+	return 0
+}
+
+_shim_single_jq_prepare() {
+	local path="$1"
+	shift
+	local -a args=("$@")
+	local index=1 arg="" expect="" method="GET"
+	local jq_count=0 candidate_filter="" endpoint="" endpoint_count=0
+	local expect_header="header" expect_jq="jq" expect_method="method" expect_other="other"
+
+	_SHIM_SINGLE_JQ_ENABLED=0
+	_SHIM_SINGLE_JQ_FILTER=""
+	_SHIM_SINGLE_JQ_WIRE_ARGS=()
+
+	[[ "${AIDEVOPS_GH_SINGLE_LOCAL_JQ_DISABLE:-0}" != "1" ]] || return 1
+	[[ "$path" == "rest" && "${args[0]:-}" == "api" ]] || return 1
+	command -v jq >/dev/null 2>&1 || return 1
+
+	_SHIM_SINGLE_JQ_WIRE_ARGS=("api")
+	while [[ "$index" -lt "${#args[@]}" ]]; do
+		arg="${args[$index]}"
+		if [[ -n "$expect" ]]; then
+			if [[ "$expect" == "$expect_jq" ]]; then
+				candidate_filter="$arg"
+			elif [[ "$expect" == "$expect_method" ]]; then
+				method="$arg"
+				_SHIM_SINGLE_JQ_WIRE_ARGS+=("$arg")
+			elif [[ "$expect" == "$expect_header" ]]; then
+				_shim_single_jq_header_is_validator "$arg" && return 1
+				_SHIM_SINGLE_JQ_WIRE_ARGS+=("$arg")
+			else
+				_SHIM_SINGLE_JQ_WIRE_ARGS+=("$arg")
+			fi
+			expect=""
+			index=$((index + 1))
+			continue
+		fi
+		case "$arg" in
+		--paginate | --slurp | --include | -i | --silent | --verbose | --template | -t | --template=* | -t* | -F | --field | -F* | --field=* | -f | --raw-field | -f* | --raw-field=* | --input | --input=* | --cache | --cache=*)
+			return 1 ;;
+		--jq | -q) jq_count=$((jq_count + 1)); expect="$expect_jq" ;;
+		--jq=*) jq_count=$((jq_count + 1)); candidate_filter="${arg#--jq=}" ;;
+		-q*) jq_count=$((jq_count + 1)); candidate_filter="${arg#-q}" ;;
+		-X | --method) expect="$expect_method"; _SHIM_SINGLE_JQ_WIRE_ARGS+=("$arg") ;;
+		--method=*) method="${arg#--method=}"; _SHIM_SINGLE_JQ_WIRE_ARGS+=("$arg") ;;
+		-X*) method="${arg#-X}"; _SHIM_SINGLE_JQ_WIRE_ARGS+=("$arg") ;;
+		-H | --header) expect="$expect_header"; _SHIM_SINGLE_JQ_WIRE_ARGS+=("$arg") ;;
+		--header=*) _shim_single_jq_header_is_validator "${arg#--header=}" && return 1; _SHIM_SINGLE_JQ_WIRE_ARGS+=("$arg") ;;
+		-H*) _shim_single_jq_header_is_validator "${arg#-H}" && return 1; _SHIM_SINGLE_JQ_WIRE_ARGS+=("$arg") ;;
+		--hostname | -p | --preview) expect="$expect_other"; _SHIM_SINGLE_JQ_WIRE_ARGS+=("$arg") ;;
+		--hostname=* | -p* | --preview=*) _SHIM_SINGLE_JQ_WIRE_ARGS+=("$arg") ;;
+		-*) return 1 ;;
+		*) endpoint_count=$((endpoint_count + 1)); endpoint="$arg"; _SHIM_SINGLE_JQ_WIRE_ARGS+=("$arg") ;;
+		esac
+		index=$((index + 1))
+	done
+
+	[[ -z "$expect" && "$endpoint_count" -eq 1 && "$jq_count" -eq 1 && -n "$candidate_filter" ]] || return 1
+	_shim_single_jq_validate_target "$method" "$endpoint" "$candidate_filter" || return 1
+	_SHIM_SINGLE_JQ_ENABLED=1
+	_SHIM_SINGLE_JQ_FILTER="$candidate_filter"
+	return 0
+}
+
+_shim_run_single_local_jq() {
+	local executable="$1"; shift
+	local path="$1"; shift
+	local caller="$1"; shift
+	local retry="$1"; shift
+	local filter="$1"; shift
+	local response_rc=0
+	(
+		local temp_dir="${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}"
+		local out_file=""
+		local rc=0
+		local first_char=""
+		local jq_program=""
+		mkdir -p "$temp_dir" 2>/dev/null || return 125
+		out_file=$(mktemp "${temp_dir}/gh-single-jq.XXXXXX" 2>/dev/null) || return 125
+		trap 'rm -f -- "$out_file" 2>/dev/null || true' EXIT
+		chmod 0600 "$out_file" 2>/dev/null || return 125
+
+		_shim_run_single_transport "$executable" "$path" "$caller" "$retry" "$@" >"$out_file" || rc=$?
+		if [[ "$rc" -ne 0 ]]; then
+			[[ -s "$out_file" ]] && command cat "$out_file"
+			return "$rc"
+		fi
+		[[ -s "$out_file" ]] || return 0
+		first_char=$(awk '/[^ \t\r\n]/ { sub(/^[ \t\r\n]+/, ""); print substr($0, 1, 1); exit }' "$out_file" 2>/dev/null || true)
+		if [[ "$first_char" == "{" || "$first_char" == "[" ]]; then
+			jq_program="(${filter}"$'\n'") | if . == null then \"\" else . end"
+			if ! jq -rc "$jq_program" "$out_file"; then
+				return 1
+			fi
+			return 0
+		fi
+		command cat "$out_file"
+		return 0
+	) || response_rc=$?
+	return "$response_rc"
+}
+
 _shim_run_transport() {
 	local executable="$1"; shift
 	local path="$1"; shift
@@ -673,6 +819,13 @@ _shim_run_transport() {
 	if [[ "${_GHRP_PREFLIGHT_ONLY:-0}" -eq 1 ]]; then
 		"$executable" "${transport_args[@]}"
 		return $?
+	fi
+	if _shim_single_jq_prepare "$path" "${transport_args[@]}" && [[ "$_SHIM_SINGLE_JQ_ENABLED" -eq 1 ]]; then
+		_shim_run_single_local_jq "$executable" "$path" "$caller" "$retry" "$_SHIM_SINGLE_JQ_FILTER" "${_SHIM_SINGLE_JQ_WIRE_ARGS[@]}"
+		rc=$?
+		if [[ "$rc" -ne 125 ]]; then
+			return "$rc"
+		fi
 	fi
 	_shim_run_single_transport "$executable" "$path" "$caller" "$retry" "${transport_args[@]}"
 	return $?

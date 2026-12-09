@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 
 from gh_conditional_request import ETAG, eligible, page_frame, page_frame_replayable, response_etag
-from gh_native_response import _copy_response
+from gh_native_response import BOOL_FLAGS, VALUE_FLAGS, _copy_response
 from gh_transport_budget import private_directory
 
 MAX_BODY_BYTES = 1_048_576
@@ -37,6 +37,51 @@ MAX_BODY_BYTES = 1_048_576
 # every useful validator while bounding disk use; a miss is one ordinary 200.
 MAX_AGE_SECONDS = 21_600
 PRUNE_ONE_IN = 256
+_METHOD_FLAGS = {"-X", "--method"}
+
+
+def _canonical_cache_args(args: list[str]) -> list[str]:
+    """Normalize equivalent GET argv spellings so identical REST reads share one ETag.
+
+    Strips leading `/` from the positional endpoint (`/repos/...` == `repos/...`)
+    and omits redundant default `-X GET` / `--method GET` flags. Never alters
+    native argv passed to `gh`.
+    """
+    if args[:1] != ["api"]:
+        return args
+    canonical = ["api"]
+    endpoint_seen = False
+    index = 1
+    while index < len(args):
+        arg = args[index]
+        option, separator, value = arg.partition("=")
+        if option in VALUE_FLAGS:
+            if not separator and index + 1 < len(args):
+                val = args[index + 1]
+                step = 2
+            else:
+                val = value
+                step = 1
+            if option in _METHOD_FLAGS and val.upper() == "GET":
+                index += step
+                continue
+            canonical.extend(args[index:index + step])
+            index += step
+            continue
+        if arg.startswith("-X") and len(arg) > 2:
+            if arg[2:].upper() == "GET":
+                index += 1
+                continue
+            canonical.append(arg)
+            index += 1
+            continue
+        if arg in BOOL_FLAGS or arg.startswith("-") or endpoint_seen:
+            canonical.append(arg)
+        else:
+            endpoint_seen = True
+            canonical.append(arg.lstrip("/"))
+        index += 1
+    return canonical
 
 
 class Unconditional:
@@ -59,8 +104,9 @@ class ConditionalEntry(Unconditional):
     """One credential-and-argv keyed entry in a private state directory."""
 
     def __init__(self, directory: Path, credential: str, args: list[str], frame: bool = False):
+        key_args = _canonical_cache_args(args)
         digest = hashlib.sha256(
-            credential.encode() + b"\x1f" + json.dumps(args, separators=(",", ":")).encode()
+            credential.encode() + b"\x1f" + json.dumps(key_args, separators=(",", ":")).encode()
         ).hexdigest()
         self.directory = directory
         self.path = directory / digest
