@@ -20,6 +20,7 @@ from pathlib import Path
 
 from gh_process_birth import process_birth
 from gh_transport_capacity import capacity_wait, refund_pacing
+from gh_transport_external_burn import record_governed_response
 from gh_transport_identity import credentials_share_proven_owner, quota_owner
 from gh_transport_observation import (
     QuotaResponse,
@@ -316,6 +317,7 @@ class Budget:
                         (self.scope, resource, credential, started),
                     )
             self.db.execute("DELETE FROM reservation WHERE id=?", (reservation,))
+            record_governed_response(self, resource, (available, reset_at, now), paid=not free)
             if free:
                 refund_pacing(self, resource, charge, observed[1], now)
         record_budget_transition(

@@ -973,6 +973,52 @@ class AdmissionTests(unittest.TestCase):
             self.budget.db.execute("UPDATE quota SET remaining=1260")
             with self.assertRaisesRegex(Deferred, "time to reset divided by remaining"):
                 self.budget.acquire("core", now=1002)
+            # GH#42273: late in a healthy window (600s left -> scaled floor 209),
+            # delivery keeps priority above the scaled floor and paces below it.
+            self.budget.db.execute("UPDATE quota SET remaining=679, reset=1602")
+            self.budget.db.execute("UPDATE pacing SET reset=1602")
+            self.budget.acquire("core", now=1002)
+            self.budget.db.execute("UPDATE quota SET remaining=150, reset=1602")
+            with self.assertRaisesRegex(Deferred, "time to reset divided by remaining"):
+                self.budget.acquire("core", now=1002)
+
+    def test_background_class_gets_no_burst_headroom(self):
+        # GH#42273: background scanners pace strictly on-schedule so they never
+        # consume the burst buffer ahead of interactive or merge traffic.
+        self.seed(5000, reset=4600)
+        self.budget.acquire("core", now=1002)
+        with patch.dict(os.environ, {"AIDEVOPS_GH_ADMISSION_CLASS": "background"}):
+            with self.assertRaisesRegex(Deferred, "time to reset divided by remaining"):
+                self.budget.acquire("core", now=1002)
+        # Ordinary callers still retain burst slots in the same window.
+        self.budget.acquire("core", now=1002)
+
+    def test_external_burn_widens_governed_pacing_interval(self):
+        # GH#42273: observed non-governed spend inside a window widens interval
+        # so governed + ungoverned burn stays within the hourly limit.
+        self.seed(5000, reset=4600)
+        first = self.budget.acquire("core", now=1002)
+        self.budget.finish(first, "core", headers(4999, reset=4600), started=1002, now=1002)
+        # 120s later: 99 points gone while only 1 governed paid call ran after baseline
+        # -> 98 ungoverned pts in 120s (~0.817 pts/s), projecting ~2842 pts over 3478s.
+        second = self.budget.acquire("core", now=1122)
+        self.budget.finish(second, "core", headers(4900, reset=4600), started=1122, now=1122)
+        # Free 304 responses never inflate governed paid counts.
+        third = self.budget.acquire("core", now=1125)
+        self.budget.finish(third, "core", headers(4900, reset=4600), started=1125, now=1125, free=True)
+        # Clear pacing slot to inspect one fresh interval under external burn.
+        self.budget.db.execute("DELETE FROM pacing")
+        fourth = self.budget.acquire("core", now=1126)
+        charged = self.budget.db.execute("SELECT retry_at FROM pacing").fetchone()[0] - 1126
+        unadjusted = (4600 - 1126) / 4900
+        self.assertGreater(charged, unadjusted * 1.8)
+        # A new reset window resets the external-burn baseline cleanly.
+        self.budget.finish(fourth, "core", headers(5000, reset=8200), started=4604, now=4605)
+        probe = self.budget.acquire("core", now=4606)
+        self.budget.finish(probe, "core", headers(4999, reset=8200), started=4606, now=4606)
+        self.budget.acquire("core", now=4607)
+        reset_charged = self.budget.db.execute("SELECT retry_at FROM pacing").fetchone()[0] - 4607
+        self.assertAlmostEqual(reset_charged, (8200 - 4607) / 4999, delta=0.01)
 
     def test_healthy_demand_does_not_force_sustainable_rate_when_unneeded(self):
         self.seed(4999)

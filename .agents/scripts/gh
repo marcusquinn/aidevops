@@ -341,8 +341,8 @@ _shim_ensure_pagination_lib() {
 AIDEVOPS_GH_LOGICAL_ID="${AIDEVOPS_GH_LOGICAL_ID:-$(gh_new_logical_id)}"
 export AIDEVOPS_GH_LOGICAL_ID
 _GH_REQUEST_ATTEMPT_STATE_READY=0
-# Shim-owned scratch must not outlive the invocation (t19021). Bash runs EXIT
-# after TERM/INT/HUP too; only SIGKILL leaves files for gh_sweep_orphan_temps.
+# Shim-owned scratch must not outlive the invocation (t19021, GH#42273).
+# Forward HUP/INT/TERM to exit so Bash invokes the EXIT cleanup trap on timeout.
 _shim_exit_cleanup() {
 	if [[ "${_GH_REQUEST_ATTEMPT_STATE_READY:-0}" -eq 1 ]]; then
 		gh_request_attempt_state_cleanup
@@ -357,6 +357,9 @@ if gh_request_attempt_state_begin "$AIDEVOPS_GH_LOGICAL_ID"; then
 	_GH_REQUEST_ATTEMPT_STATE_READY=1
 fi
 trap '_shim_exit_cleanup' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 _shim_timing attempt_state
 
 # _shim_classify_endpoint <sub1> [<sub2>]

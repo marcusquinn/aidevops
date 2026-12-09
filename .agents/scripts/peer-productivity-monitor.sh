@@ -44,6 +44,9 @@
 
 set -euo pipefail
 
+# GH#42273: keep periodic peer observation strictly paced behind live merge/worker bursts.
+export AIDEVOPS_GH_ADMISSION_CLASS="${AIDEVOPS_GH_ADMISSION_CLASS:-background}"
+
 # ============================================================================
 # Setup
 # ============================================================================

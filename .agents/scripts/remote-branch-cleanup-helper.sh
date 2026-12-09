@@ -26,6 +26,8 @@ if ! declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1 && [[ -f "${SCRI
 	# shellcheck source=./shared-gh-budget-policy.sh
 	source "${SCRIPT_DIR}/shared-gh-budget-policy.sh" || true
 fi
+# GH#42273: keep bulk remote-branch scans strictly paced behind live merge/worker bursts.
+export AIDEVOPS_GH_ADMISSION_CLASS="${AIDEVOPS_GH_ADMISSION_CLASS:-background}"
 
 REPO_PATH="${PWD}"
 REMOTE_NAME="origin"
