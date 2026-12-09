@@ -785,6 +785,9 @@ gh_issue_edit_safe() {
 			_exit=$?
 		fi
 	fi
+	if [[ "$_exit" -eq 0 ]] && command -v _rest_issue_list_snapshot_invalidate >/dev/null 2>&1; then
+		_rest_issue_list_snapshot_invalidate "$_repo"
+	fi
 	_after="$(_gh_audit_fetch_issue_state_json "$_num" "$_repo")"
 	_gh_audit_record_op "$_GH_AUDIT_ISSUE_EDIT_OP" "$_repo" "$_num" "$_before" "$_after" \
 		"$(_gh_audit_caller_frame script)" "$(_gh_audit_caller_frame function)" "$(_gh_audit_caller_frame line)"
@@ -1007,6 +1010,9 @@ gh_issue_close_safe() {
 	_before="$(_gh_audit_fetch_issue_state_json "$_num" "$_repo")"
 	gh issue close "$@"
 	local _exit=$?
+	if [[ "$_exit" -eq 0 ]] && command -v _rest_issue_list_snapshot_invalidate >/dev/null 2>&1; then
+		_rest_issue_list_snapshot_invalidate "$_repo"
+	fi
 	_after="$(_gh_audit_fetch_issue_state_json "$_num" "$_repo")"
 	_gh_audit_record_op "issue_close" "$_repo" "$_num" "$_before" "$_after" \
 		"$(_gh_audit_caller_frame script)" "$(_gh_audit_caller_frame function)" "$(_gh_audit_caller_frame line)"
@@ -1027,6 +1033,9 @@ gh_issue_reopen_safe() {
 	_before="$(_gh_audit_fetch_issue_state_json "$_num" "$_repo")"
 	gh issue reopen "$@"
 	local _exit=$?
+	if [[ "$_exit" -eq 0 ]] && command -v _rest_issue_list_snapshot_invalidate >/dev/null 2>&1; then
+		_rest_issue_list_snapshot_invalidate "$_repo"
+	fi
 	_after="$(_gh_audit_fetch_issue_state_json "$_num" "$_repo")"
 	_gh_audit_record_op "issue_reopen" "$_repo" "$_num" "$_before" "$_after" \
 		"$(_gh_audit_caller_frame script)" "$(_gh_audit_caller_frame function)" "$(_gh_audit_caller_frame line)"

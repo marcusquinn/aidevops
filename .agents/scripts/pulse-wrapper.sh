@@ -1410,6 +1410,13 @@ _pulse_configure_gh_read_routing() {
 	# exact read semantics, but pulse can avoid re-fetching the same PR list/view
 	# data across gates. PR view caches use TTL-based freshness and a stable cache
 	# directory so repeated daemon restarts do not create cold PID-scoped caches.
+	# GH#42267: share a short-TTL open-issue list snapshot across pulse sub-passes.
+	unset AIDEVOPS_GH_ISSUE_LIST_SNAPSHOT AIDEVOPS_GH_ISSUE_LIST_SNAPSHOT_DIR AIDEVOPS_GH_ISSUE_LIST_SNAPSHOT_TTL
+	if [[ "${AIDEVOPS_PULSE_ISSUE_LIST_SNAPSHOT:-1}" == "1" ]]; then
+		export AIDEVOPS_GH_ISSUE_LIST_SNAPSHOT=1
+		export AIDEVOPS_GH_ISSUE_LIST_SNAPSHOT_DIR="${AIDEVOPS_PULSE_ISSUE_LIST_SNAPSHOT_DIR:-${HOME}/.aidevops/cache/pulse-issue-list-snapshot}"
+		export AIDEVOPS_GH_ISSUE_LIST_SNAPSHOT_TTL="${AIDEVOPS_PULSE_ISSUE_LIST_SNAPSHOT_TTL:-45}"
+	fi
 	unset AIDEVOPS_GH_PR_VIEW_CACHE
 	unset AIDEVOPS_GH_PR_VIEW_CACHE_DIR
 	unset AIDEVOPS_GH_PR_VIEW_CACHE_TTL
