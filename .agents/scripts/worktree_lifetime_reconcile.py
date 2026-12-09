@@ -31,27 +31,38 @@ def valid_boot(value):
             re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", value) is not None)
 
 
+def valid_boot_record(launch):
+    return (isinstance(launch, dict) and launch.get("kind") == owner.KIND
+            and valid_boot(launch.get("boot_id")))
+
+
 def valid_process(launch):
-    if not isinstance(launch, dict) or launch.get("kind") != owner.KIND:
+    if not valid_boot_record(launch):
         return False
     pid, start = launch.get("owner_pid"), launch.get("owner_start")
     if type(pid) is not int or not isinstance(start, str):
         return False
-    return valid_boot(launch.get("boot_id")) and pid > 0 and start.isdecimal()
+    return pid > 0 and start.isdecimal()
 
 
 def valid_timestamp(value):
     return type(value) in (int, float) and 0 < value <= time.time()
 
 
+def allowed_reasons(launch):
+    """Boot-only launches finish via reboot; same-boot completion requires owner_start."""
+    return ENDED if valid_process(launch) else ("previous-boot",)
+
+
 def finished(launch):
-    if not valid_process(launch):
+    if not valid_boot_record(launch):
         return False
     receipt = launch.get("process_completion")
     if not isinstance(receipt, dict):
         return False
     return all((receipt.get("schema") == 1, receipt.get("identity") == identity(launch),
-                receipt.get("reason") in ENDED, valid_timestamp(receipt.get("observed_at"))))
+                receipt.get("reason") in allowed_reasons(launch),
+                valid_timestamp(receipt.get("observed_at"))))
 
 
 def observations(record, source):
@@ -68,6 +79,18 @@ def completion_status(launch):
     return owner.recorded_process_status(launch)["status"]
 
 
+def _reconcile_launch(launch):
+    if not valid_boot_record(launch):
+        return "unknown"
+    if not finished(launch):
+        status = completion_status(launch)
+        if status not in allowed_reasons(launch):
+            return "active" if status == "same-process-alive" else "unknown"
+        launch["process_completion"] = {"schema": 1, "identity": identity(launch),
+                                        "reason": status, "observed_at": time.time()}
+    return "finished" if finished(launch) else "unknown"
+
+
 def reconcile(record):
     owner.require(record.get("manager") == owner.MANAGER, "not an owner-observed lifetime")
     owner.require_admission_observed(record)
@@ -75,18 +98,7 @@ def reconcile(record):
     owner.require(isinstance(launches, list) and bool(launches), "missing launch history")
     counts = {"finished": 0, "active": 0, "unknown": 0}
     for launch in launches:
-        if not valid_process(launch):
-            counts["unknown"] += 1
-            continue
-        if not finished(launch):
-            status = completion_status(launch)
-            if status in ENDED:
-                launch["process_completion"] = {"schema": 1, "identity": identity(launch),
-                                                "reason": status, "observed_at": time.time()}
-            else:
-                counts["active" if status == "same-process-alive" else "unknown"] += 1
-        if finished(launch):
-            counts["finished"] += 1
+        counts[_reconcile_launch(launch)] += 1
     # A summary, not a seal or deletion permit. Cleanup must still validate its
     # own completion, owner, policy, archive and generation-fencing contracts.
     record["process_reconciliation"] = dict(counts, observed_at=time.time())

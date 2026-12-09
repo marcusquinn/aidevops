@@ -82,8 +82,12 @@ def candidate(path, repo):
         command(["bash", str(SCRIPTS / "worktree-maintenance-policy.sh"), str(path), branch, repo["slug"]])
     except ValueError as error:
         raise ValueError("maintenance:retention-policy-not-clear") from error
-    return {"path": str(path), "head": git(path, "rev-parse", "HEAD"), "branch": branch,
-            "record_digest": digest(record), "identity": record["identity"]}
+    entry = {"path": str(path), "head": git(path, "rev-parse", "HEAD"), "branch": branch,
+             "record_digest": digest(record), "identity": record["identity"]}
+    unavailable = worker.unavailable_launch_summary(record)
+    if unavailable is not None:
+        entry["unavailable_launches"] = unavailable
+    return entry
 
 
 def worker_candidate(path, repo, selection):

@@ -453,6 +453,53 @@ remove_archived_worktree_path "$2" "$WORKTREE_RECOVERABLE_ARCHIVE_PATH" \
     def test_lost_authorization_retains_source_archive_and_legacy_record(self):
         self.exercise_removal(False)
 
+    def test_legacy_observation_admits_bootless_owner_descendant_unavailable(self):
+        worker = maintenance.worker
+        valid_unavailable = {
+            "kind": maintenance.owner.KIND, "evidence": "unavailable",
+            "reason": "owner-descendant-evidence-unavailable", "observed_at": 1700000000.0,
+        }
+        self.assertTrue(worker.legacy_observation(valid_unavailable))
+        self.assertFalse(worker.legacy_observation(dict(valid_unavailable, reason="other-error")))
+        self.assertFalse(worker.legacy_observation(dict(valid_unavailable, completion_evidence="systemd-cgroup-v1")))
+        self.assertFalse(worker.legacy_observation({"kind": maintenance.owner.KIND, "evidence": "unavailable"}))
+
+        with patch.object(worker, "host_boot_time", return_value=1700005000):
+            summary = worker.unavailable_launch_summary({"launches": [valid_unavailable]})
+        self.assertEqual(summary, {
+            "count": 1, "latest_observed_at": 1700000000.0,
+            "host_boot_time": 1700005000, "predates_current_boot": True,
+        })
+        with patch.object(worker, "host_boot_time", return_value=1699990000):
+            summary_same_boot = worker.unavailable_launch_summary({"launches": [valid_unavailable]})
+        self.assertFalse(summary_same_boot["predates_current_boot"])
+        self.assertIsNone(worker.unavailable_launch_summary({
+            "launches": [{"kind": maintenance.owner.KIND, "evidence": "observed", "observed_at": 1700000000.0}],
+        }))
+
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "registry.db"
+            work_path = Path(directory) / "wt"
+            work_path.mkdir()
+            fake_identity = {"path": str(work_path), "source_inode": "1:2", "admin": "/a", "admin_inode": "1:3", "common": "/c"}
+            record = {
+                "manager": maintenance.owner.MANAGER, "state": "running",
+                "admission_epoch": 2, "identity": fake_identity,
+                "launches": [valid_unavailable, dict(valid_unavailable, observed_at=1700000100.0)],
+            }
+            with closing(maintenance.sqlite3.connect(str(db_path))) as db, db:
+                db.execute("CREATE TABLE worktree_managed_lifetimes (path TEXT PRIMARY KEY, record TEXT)")
+                db.execute("CREATE TABLE worktree_owners (worktree_path TEXT PRIMARY KEY, owner_pid INTEGER)")
+                db.execute("INSERT INTO worktree_managed_lifetimes VALUES (?, ?)",
+                           (str(work_path), json.dumps(record)))
+            with patch.object(maintenance.owner, "identity", return_value=fake_identity):
+                self.assertEqual(worker.legacy(db_path.resolve().as_uri() + "?mode=ro", work_path), record)
+                # Live owner PID must still refuse even for unavailable observation launches.
+                with closing(maintenance.sqlite3.connect(str(db_path))) as db, db:
+                    db.execute("INSERT INTO worktree_owners VALUES (?, ?)", (str(work_path), os.getpid()))
+                with self.assertRaisesRegex(ValueError, "live-owner"):
+                    worker.legacy(db_path.resolve().as_uri() + "?mode=ro", work_path)
+
 
 if __name__ == "__main__":
     unittest.main()

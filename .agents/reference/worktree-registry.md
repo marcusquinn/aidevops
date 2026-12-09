@@ -114,6 +114,15 @@ are not automatically stopped by name: systemd has no invocation-conditional
 stop, and a check followed by stop could target a replacement. They contain no
 remaining worker processes; automatic unit-object retirement is not implemented.
 
+Owner-observed launches (`owner-cgroup-v1`) record the host kernel `boot_id`
+before PID and cgroup inspection (GH#42339), so a launch whose cgroup evidence
+was unavailable still reconciles as `previous-boot` after a host reboot without
+weakening same-boot liveness checks. Historical bootless records created before
+this change (`evidence: "unavailable"`, `reason: "owner-descendant-evidence-unavailable"`,
+no `unit`/`invocation`/`completion_evidence`) are admitted by the explicit
+operator-confirmed, archive-first `worktree-maintenance.py plan` / `apply` path
+rather than wall-clock heuristics in automatic `reconcile-processes`.
+
 Run `AIDEVOPS_TEST_SYSTEMD=1 python3 scripts/tests/test-worktree-managed-lifetime.py`
 on a host with a working user-systemd manager. The opt-in fixture exercises the
 production launch wrapper, a surviving `setsid` child, the removal guard and
