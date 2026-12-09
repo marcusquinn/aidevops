@@ -574,8 +574,22 @@ _append_run_attempt_diagnostics() {
 	fi
 	if [[ "$exit_code" == "0" && -n "$_metric_session_id" ]]; then
 		diag_session_id="$_metric_session_id"
-		diag_incomplete_msgs=$(sqlite3 ~/.local/share/opencode/opencode.db \
-			"SELECT count(*) FROM message WHERE session_id='${diag_session_id}' AND json_extract(data, '$.role')='assistant' AND json_extract(data, '$.time.completed') IS NULL" 2>/dev/null || echo "0")
+		local diag_db=""
+		if declare -F _headless_shared_opencode_db >/dev/null 2>&1; then
+			diag_db=$(_headless_shared_opencode_db)
+		else
+			diag_db="${HOME}/.local/share/opencode/opencode.db"
+		fi
+		if [[ -f "$diag_db" ]]; then
+			if [[ "$(sqlite3 -readonly "$diag_db" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_message' LIMIT 1;" 2>/dev/null || true)" == "1" ]]; then
+				diag_incomplete_msgs=$(sqlite3 -readonly "$diag_db" \
+					"SELECT count(*) FROM session_message WHERE session_id='${diag_session_id}' AND type='assistant' AND json_extract(data, '\$.time.completed') IS NULL" 2>/dev/null || echo "0")
+			fi
+			if [[ "${diag_incomplete_msgs:-0}" == "0" && "$(sqlite3 -readonly "$diag_db" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='message' LIMIT 1;" 2>/dev/null || true)" == "1" ]]; then
+				diag_incomplete_msgs=$(sqlite3 -readonly "$diag_db" \
+					"SELECT count(*) FROM message WHERE session_id='${diag_session_id}' AND json_extract(data, '\$.role')='assistant' AND json_extract(data, '\$.time.completed') IS NULL" 2>/dev/null || echo "0")
+			fi
+		fi
 	fi
 	{
 		printf '\n[WORKER_EXIT_DIAGNOSTICS] exit_code=%s model=%s role=%s session_key=%s\n' "$exit_code" "$selected_model" "$role" "$session_key"

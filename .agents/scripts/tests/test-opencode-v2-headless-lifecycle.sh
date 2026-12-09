@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 Marcus Quinn
+#
+# Regression tests for OpenCode 2 (session_v2 / session_message) headless
+# worker DB merge/seed/replay, failure classification, watchdogs, and
+# pulse-cleanup orphan detection.
+
+set -Eeuo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPTS_DIR="${SCRIPT_DIR}/.."
+
+if ! command -v sqlite3 >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
+	printf 'SKIP: sqlite3 or python3 not available\n'
+	exit 0
+fi
+
+PASS=0
+FAIL=0
+
+_pass() {
+	PASS=$((PASS + 1))
+	printf '  PASS: %s\n' "$1"
+	return 0
+}
+
+_fail() {
+	FAIL=$((FAIL + 1))
+	printf '  FAIL: %s\n' "$1" >&2
+	return 0
+}
+
+SANDBOX=$(mktemp -d)
+trap 'rm -rf "$SANDBOX"' EXIT
+
+_seed_v2_worker_db() {
+	local db="$1"
+	local sid="$2"
+	local title="$3"
+	local now_ms=$(($(date +%s) * 1000))
+	mkdir -p "${db%/*}"
+	sqlite3 "$db" <<SQL
+CREATE TABLE project (id text PRIMARY KEY, worktree text NOT NULL, name text, time_created integer NOT NULL, time_updated integer NOT NULL, sandboxes text NOT NULL);
+CREATE TABLE session_v2 (
+  id text PRIMARY KEY,
+  project_id text NOT NULL,
+  parent_id text,
+  slug text NOT NULL,
+  directory text NOT NULL,
+  title text NOT NULL,
+  version text NOT NULL,
+  cost real NOT NULL DEFAULT 0,
+  tokens_input integer NOT NULL DEFAULT 0,
+  tokens_output integer NOT NULL DEFAULT 0,
+  tokens_reasoning integer NOT NULL DEFAULT 0,
+  tokens_cache_read integer NOT NULL DEFAULT 0,
+  tokens_cache_write integer NOT NULL DEFAULT 0,
+  time_created integer NOT NULL,
+  time_updated integer NOT NULL
+);
+CREATE TABLE session_message (
+  id text PRIMARY KEY,
+  session_id text NOT NULL,
+  type text NOT NULL,
+  seq integer NOT NULL,
+  time_created integer NOT NULL,
+  time_updated integer NOT NULL,
+  data text NOT NULL
+);
+CREATE TABLE event_sequence (aggregate_id text PRIMARY KEY, seq integer NOT NULL);
+CREATE TABLE event (id text PRIMARY KEY, aggregate_id text NOT NULL, seq integer NOT NULL, type text NOT NULL, data text NOT NULL, created integer DEFAULT 0 NOT NULL);
+
+INSERT INTO project VALUES ('proj_w', '/repo/worktree', 'Worktree', ${now_ms}, ${now_ms}, '[]');
+INSERT INTO session_v2 VALUES ('${sid}', 'proj_w', NULL, 'w1', '/repo/worktree', '${title}', '2.4.6', 0.12, 120, 45, 10, 30, 5, ${now_ms}, ${now_ms});
+INSERT INTO session_message VALUES ('m_u1', '${sid}', 'user', 1, ${now_ms}, ${now_ms}, '{"text":"Implement fix"}');
+INSERT INTO session_message VALUES ('m_a1', '${sid}', 'assistant', 2, ${now_ms}, ${now_ms}, '{"model":{"providerID":"openai","id":"gpt-5.4"},"tokens":{"input":120,"output":45,"reasoning":10,"cache":{"read":30,"write":5}},"cost":0.12,"finish":"stop","content":[{"type":"tool","id":"t1","name":"bash","state":{"status":"completed","input":{"command":"pytest"},"output":"ok"}},{"type":"text","text":"Done"}]}');
+INSERT INTO event_sequence VALUES ('${sid}', 1);
+INSERT INTO event VALUES ('e1', '${sid}', 1, 'session.updated', '{}', ${now_ms});
+SQL
+	return 0
+}
+
+# 1. worker_lifecycle_resolve_session.py and worker_lifecycle_count_messages.py on pure V2 DB
+V2_DB="${SANDBOX}/worker/opencode/opencode.db"
+_seed_v2_worker_db "$V2_DB" "ses_v2_worker_1" "t9999: V2 worker test"
+resolved=$(DB_PATH="$V2_DB" TITLE="t9999: V2 worker" python3 "${SCRIPTS_DIR}/worker_lifecycle_resolve_session.py")
+if [[ "$resolved" == "ses_v2_worker_1" ]]; then
+	_pass "worker_lifecycle_resolve_session.py resolves session_v2"
+else
+	_fail "worker_lifecycle_resolve_session.py mismatch: '$resolved'"
+fi
+
+msg_count=$(DB_PATH="$V2_DB" MODE="recent" MATCH="t9999: V2 worker" WINDOW=600 python3 "${SCRIPTS_DIR}/worker_lifecycle_count_messages.py")
+if [[ "$msg_count" == "2" ]]; then
+	_pass "worker_lifecycle_count_messages.py counts recent session_message rows"
+else
+	_fail "worker_lifecycle_count_messages.py mismatch: '$msg_count'"
+fi
+
+# 2. worker-watchdog-checks.sh reads recent V2 session_message activity
+# shellcheck source=../worker-watchdog-checks.sh
+source "${SCRIPTS_DIR}/worker-watchdog-checks.sh"
+_opencode_db_path() { printf '%s\n' "$V2_DB"; return 0; }
+_resolve_session_id_from_cmd() { printf 'ses_v2_worker_1\n'; return 0; }
+WORKER_PROGRESS_TIMEOUT=600
+wd_active=$(_stall_has_recent_session_activity "opencode2 run --title test")
+if [[ "$wd_active" == "true" ]]; then
+	_pass "worker-watchdog-checks.sh detects recent V2 session_message activity"
+else
+	_fail "worker-watchdog-checks.sh mismatch: '$wd_active'"
+fi
+
+# 3. worker-activity-watchdog.sh detects V2 running tool deadline and part activity
+# shellcheck source=../worker-activity-watchdog.sh
+source "${SCRIPTS_DIR}/worker-activity-watchdog.sh"
+now_s=$(date +%s)
+now_ms=$((now_s * 1000))
+sqlite3 "$V2_DB" "INSERT INTO session_message VALUES ('m_run', 'ses_v2_worker_1', 'assistant', 3, ${now_ms}, ${now_ms}, '{\"content\":[{\"type\":\"tool\",\"id\":\"t_run\",\"name\":\"bash\",\"state\":{\"status\":\"running\",\"input\":{\"command\":\"sleep 5\",\"timeout\":180000},\"time\":{\"start\":${now_ms}}}}]}');"
+WORKER_DB="$V2_DB"
+DB_ACTIVITY_WINDOW=120
+_MONITOR_START_EPOCH=$((now_s - 5))
+if _watchdog_db_part_activity && [[ "$_MONITOR_DB_ACTIVITY_AGE" =~ ^[0-9]+$ ]]; then
+	_pass "worker-activity-watchdog.sh detects recent V2 session_message activity (age=${_MONITOR_DB_ACTIVITY_AGE}s)"
+else
+	_fail "worker-activity-watchdog.sh part activity failed (age='${_MONITOR_DB_ACTIVITY_AGE:-}')"
+fi
+if _watchdog_inflight_tool_deadline && [[ "$_MONITOR_INFLIGHT_DEADLINE" =~ ^[0-9]+$ && "$_MONITOR_INFLIGHT_DEADLINE" -gt "$now_s" ]]; then
+	_pass "worker-activity-watchdog.sh reads V2 in-flight tool deadline (${_MONITOR_INFLIGHT_DEADLINE})"
+else
+	_fail "worker-activity-watchdog.sh in-flight tool deadline failed ('${_MONITOR_INFLIGHT_DEADLINE:-}')"
+fi
+
+# 4. headless-runtime-failure.sh V2 activity count and lifecycle refusal check
+# shellcheck source=../headless-runtime-failure.sh
+source "${SCRIPTS_DIR}/headless-runtime-failure.sh"
+act_cnt=$(_hrff_attempt_activity_count "$V2_DB" 1 "ses_v2_worker_1")
+if [[ "$act_cnt" -ge 2 ]]; then
+	_pass "headless-runtime-failure.sh counts V2 attempt activity ($act_cnt)"
+else
+	_fail "headless-runtime-failure.sh V2 activity count mismatch: '$act_cnt'"
+fi
+mkdir -p "${SANDBOX}/fake-home/.aidevops/logs/lifecycle-admission"
+if ! HOME="${SANDBOX}/fake-home" _WORKER_ISOLATED_DB_PATH="$V2_DB" _hrff_lifecycle_refusal_only "ses_v2_worker_1"; then
+	_pass "headless-runtime-failure.sh recognises completed V2 tool calls (not refusal-only)"
+else
+	_fail "headless-runtime-failure.sh misclassified completed V2 tool session as refusal-only"
+fi
+
+# 5. headless-runtime-database.sh V2 merge + seed + shared DB routing
+export HOME="${SANDBOX}/fake-home"
+export AIDEVOPS_HEADLESS_RUNTIME_DIR="${SANDBOX}/headless-state"
+export AIDEVOPS_OPENCODE_V2_ROOT="${SANDBOX}/v2-runtime"
+export AIDEVOPS_OPENCODE_PROFILE="v2"
+mkdir -p "${HOME}/.local/share/opencode" "${AIDEVOPS_HEADLESS_RUNTIME_DIR}" "${AIDEVOPS_OPENCODE_V2_ROOT}/data/opencode"
+
+# Source headless-runtime-helper.sh functions cleanly in a subshell test
+SHARED_V2_DB="${AIDEVOPS_OPENCODE_V2_ROOT}/data/opencode/opencode.db"
+WORKER_DATA_DIR="${SANDBOX}/isolated-worker-data"
+WORKER_DB="${WORKER_DATA_DIR}/opencode/opencode.db"
+_seed_v2_worker_db "$WORKER_DB" "ses_v2_merge_1" "Merge V2 worker"
+sqlite3 "$WORKER_DB" .schema | sqlite3 "$SHARED_V2_DB"
+
+merge_check=$(bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/headless-runtime-helper.sh" >/dev/null
+	shared=$(_headless_shared_opencode_db)
+	[[ "$shared" == "'"${SHARED_V2_DB}"'" ]] || { echo "wrong-shared:$shared"; exit 1; }
+	_merge_worker_db "'"${WORKER_DATA_DIR}"'"
+	SEED_DIR="'"${SANDBOX}"'/seeded-worker"
+	mkdir -p "${SEED_DIR}/opencode"
+	sqlite3 "'"${SHARED_V2_DB}"'" .schema | sqlite3 "${SEED_DIR}/opencode/opencode.db"
+	_seed_worker_db_session_context "$SEED_DIR" "ses_v2_merge_1"
+	echo "shared=$(sqlite3 "'"${SHARED_V2_DB}"'" "SELECT COUNT(*) FROM session_v2 WHERE id=\"ses_v2_merge_1\";") seeded=$(sqlite3 "${SEED_DIR}/opencode/opencode.db" "SELECT COUNT(*) FROM session_message WHERE session_id=\"ses_v2_merge_1\";")"
+')
+if [[ "$merge_check" == "shared=1 seeded=2" ]]; then
+	_pass "headless-runtime-database.sh routes V2 shared DB, merges, and seeds V2 sessions"
+else
+	_fail "headless-runtime-database.sh V2 merge/seed mismatch: '$merge_check'"
+fi
+
+# 6. pulse-cleanup.sh orphan mode matching opencode2/opencode-cli and V2 activity age
+pulse_check=$(bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/worker-lifecycle-common.sh" >/dev/null
+	source "'"${SCRIPTS_DIR}"'/pulse-cleanup.sh" >/dev/null
+	m1=$(_pulse_orphan_command_mode "/opt/test/.local/bin/opencode2 run --format json")
+	m2=$(_pulse_orphan_command_mode "/opt/test/.aidevops/runtimes/opencode-v2/bin/opencode-cli serve --port 4096")
+	OPENCODE_DB_PATH="'"${V2_DB}"'" age=$(_pulse_orphan_activity_age "opencode2 run --title \"t9999: V2 worker test\"")
+	echo "${m1}|${m2}|${age}"
+')
+if [[ "$pulse_check" == "run|serve|"[0-9]* ]]; then
+	_pass "pulse-cleanup.sh recognizes opencode2/opencode-cli and reads V2 activity age ($pulse_check)"
+else
+	_fail "pulse-cleanup.sh V2 check mismatch: '$pulse_check'"
+fi
+
+printf '\nV2 headless lifecycle tests: %d passed, %d failed\n' "$PASS" "$FAIL"
+[[ "$FAIL" -eq 0 ]] || exit 1
+exit 0

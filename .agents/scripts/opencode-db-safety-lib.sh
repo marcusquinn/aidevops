@@ -88,10 +88,22 @@ opencode_db_holder_count() {
 	return 0
 }
 
+opencode_db_is_v2_schema() {
+	local db_path="$1"
+	[[ -f "$db_path" && -r "$db_path" ]] || return 1
+	command -v sqlite3 >/dev/null 2>&1 || return 1
+	local counts=""
+	counts=$(sqlite3 -readonly "$db_path" \
+		"SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='session_v2') || ':' || (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='session');" 2>/dev/null || true)
+	[[ "$counts" == "1:0" ]]
+	return $?
+}
+
 # Emit readable, missing, or unknown without selecting session content.
 opencode_db_schema_state() {
 	local db_path="$1"
 	local table_count=""
+	local v2_count=""
 
 	if [[ ! -e "$db_path" && ! -L "$db_path" ]]; then
 		printf '%s' "$OPENCODE_DB_STATE_MISSING"
@@ -104,6 +116,12 @@ opencode_db_schema_state() {
 	table_count=$(sqlite3 -readonly "$db_path" \
 		"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('project','session','message','part');" 2>/dev/null || true)
 	if [[ "$table_count" == "4" ]]; then
+		printf '%s' "readable"
+		return 0
+	fi
+	v2_count=$(sqlite3 -readonly "$db_path" \
+		"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('project','session_v2','session_message');" 2>/dev/null || true)
+	if [[ "$v2_count" == "3" ]]; then
 		printf '%s' "readable"
 	else
 		printf '%s' "$OPENCODE_DB_STATE_UNKNOWN"
@@ -206,6 +224,9 @@ opencode_archive_table_schema_supported() {
 			supported="${legacy}|${compatible}|${current}"
 		fi
 		;;
+	session_v2)
+		supported="id,project_id,workspace_id,parent_id,fork_session_id,fork_boundary,slug,directory,path,title,version,share_url,summary_additions,summary_deletions,summary_files,summary_diffs,metadata,cost,tokens_input,tokens_output,tokens_reasoning,tokens_cache_read,tokens_cache_write,revert,permission,agent,model,time_created,time_updated,time_idle,time_viewed,idle_outcome,time_compacting,time_archived,time_suspended,resume_attempts"
+		;;
 	message) supported="id,session_id,time_created,time_updated,data" ;;
 	part) supported="id,message_id,session_id,time_created,time_updated,data" ;;
 	todo) supported="session_id,content,status,priority,position,time_created,time_updated" ;;
@@ -268,39 +289,50 @@ opencode_archive_schema_supported() {
 		return 1
 	fi
 
-	for table_name in project session message part todo session_share; do
-		opencode_archive_table_schema_supported "$db_path" "$table_name" "$schema_mode" || return 1
-	done
-
-	session_columns=$(opencode_db_table_columns "$db_path" session) || return 1
-	# The session-inbox generation of an active DB dropped session_input and
-	# session_context_epoch. The aidevops-owned archive (required mode) keeps
-	# both, so only optional mode relaxes them.
-	if [[ "$schema_mode" == "$OPENCODE_ARCHIVE_SCHEMA_MODE_OPTIONAL" ]] && opencode_db_table_exists "$db_path" session_inbox; then
-		inbox_generation=1
-	fi
-	if [[ "$schema_mode" == "$OPENCODE_ARCHIVE_SCHEMA_MODE_REQUIRED" ]] || _opencode_archive_columns_match "$session_columns" "$current_session_columns"; then
-		for table_name in session_message session_input session_context_epoch event_sequence event; do
-			if ((inbox_generation)) && [[ "$table_name" == "session_input" || "$table_name" == "session_context_epoch" ]] && ! opencode_db_table_exists "$db_path" "$table_name"; then
-				continue
+	if opencode_db_is_v2_schema "$db_path"; then
+		for table_name in project session_v2 session_message; do
+			opencode_archive_table_schema_supported "$db_path" "$table_name" "$schema_mode" || return 1
+		done
+		for table_name in event_sequence event $OPENCODE_ARCHIVE_INBOX_SESSION_TABLES; do
+			if opencode_db_table_exists "$db_path" "$table_name"; then
+				opencode_archive_table_schema_supported "$db_path" "$table_name" "$schema_mode" || return 1
 			fi
-			opencode_archive_table_schema_supported "$db_path" "$table_name" "$OPENCODE_ARCHIVE_SCHEMA_MODE_REQUIRED" || return 1
 		done
 	else
-		for table_name in session_message session_input session_context_epoch event_sequence event; do
+		for table_name in project session message part todo session_share; do
+			opencode_archive_table_schema_supported "$db_path" "$table_name" "$schema_mode" || return 1
+		done
+
+		session_columns=$(opencode_db_table_columns "$db_path" session) || return 1
+		# The session-inbox generation of an active DB dropped session_input and
+		# session_context_epoch. The aidevops-owned archive (required mode) keeps
+		# both, so only optional mode relaxes them.
+		if [[ "$schema_mode" == "$OPENCODE_ARCHIVE_SCHEMA_MODE_OPTIONAL" ]] && opencode_db_table_exists "$db_path" session_inbox; then
+			inbox_generation=1
+		fi
+		if [[ "$schema_mode" == "$OPENCODE_ARCHIVE_SCHEMA_MODE_REQUIRED" ]] || _opencode_archive_columns_match "$session_columns" "$current_session_columns"; then
+			for table_name in session_message session_input session_context_epoch event_sequence event; do
+				if ((inbox_generation)) && [[ "$table_name" == "session_input" || "$table_name" == "session_context_epoch" ]] && ! opencode_db_table_exists "$db_path" "$table_name"; then
+					continue
+				fi
+				opencode_archive_table_schema_supported "$db_path" "$table_name" "$OPENCODE_ARCHIVE_SCHEMA_MODE_REQUIRED" || return 1
+			done
+		else
+			for table_name in session_message session_input session_context_epoch event_sequence event; do
+				if opencode_db_table_exists "$db_path" "$table_name"; then
+					opencode_archive_table_schema_supported "$db_path" "$table_name" optional || return 1
+				fi
+			done
+		fi
+
+		# Session-inbox generation tables are validated whenever present, never
+		# required, so archives created before this generation stay readable.
+		for table_name in $OPENCODE_ARCHIVE_INBOX_SESSION_TABLES; do
 			if opencode_db_table_exists "$db_path" "$table_name"; then
-				opencode_archive_table_schema_supported "$db_path" "$table_name" optional || return 1
+				opencode_archive_table_schema_supported "$db_path" "$table_name" "$schema_mode" || return 1
 			fi
 		done
 	fi
-
-	# Session-inbox generation tables are validated whenever present, never
-	# required, so archives created before this generation stay readable.
-	for table_name in $OPENCODE_ARCHIVE_INBOX_SESSION_TABLES; do
-		if opencode_db_table_exists "$db_path" "$table_name"; then
-			opencode_archive_table_schema_supported "$db_path" "$table_name" "$schema_mode" || return 1
-		fi
-	done
 
 	unknown_session_tables=$(sqlite3 "$db_path" \
 		"SELECT DISTINCT m.name FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type='table' AND p.name='session_id' AND m.name NOT IN ('message','part','todo','session_share','session_message','session_input','session_context_epoch','session_inbox','session_pending','instruction_entry','instruction_state') ORDER BY m.name LIMIT 1;" 2>/dev/null) || return 1

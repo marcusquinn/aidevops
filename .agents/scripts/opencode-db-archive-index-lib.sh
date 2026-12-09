@@ -32,7 +32,12 @@ opencode_archive_index_record() {
 	local index="" ids=""
 	[[ -f "$segment" ]] || return 1
 	index=$(opencode_archive_index_path "$legacy")
-	ids=$(sqlite3 -readonly "$segment" "SELECT id FROM session;") || return 1
+	local sess_table="session"
+	if [[ "$(sqlite3 -readonly "$segment" "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='session_v2';" 2>/dev/null || true)" == "1" ]] &&
+		[[ "$(sqlite3 -readonly "$segment" "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='session';" 2>/dev/null || true)" != "1" ]]; then
+		sess_table="session_v2"
+	fi
+	ids=$(sqlite3 -readonly "$segment" "SELECT id FROM ${sess_table};") || return 1
 	[[ -n "$ids" ]] || return 0
 	{
 		printf 'CREATE TABLE IF NOT EXISTS archive_index (session_id TEXT PRIMARY KEY, segment TEXT NOT NULL, restored_at INTEGER, updated_at INTEGER NOT NULL);\nBEGIN;\n'

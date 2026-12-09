@@ -231,27 +231,34 @@ _stall_has_recent_session_activity() {
 	local recent_count
 	recent_count=$(
 		SESSION_WATCHDOG_DB_PATH="$db_path" SESSION_WATCHDOG_ID="$session_id" SESSION_WATCHDOG_TIMEOUT="$WORKER_PROGRESS_TIMEOUT" python3 - <<'PY'
+import contextlib
 import os
 import sqlite3
+from pathlib import Path
 
 db_path = os.environ["SESSION_WATCHDOG_DB_PATH"]
 session_id = os.environ["SESSION_WATCHDOG_ID"]
 timeout_seconds = int(os.environ["SESSION_WATCHDOG_TIMEOUT"])
 
-conn = sqlite3.connect(db_path)
-conn.execute("PRAGMA busy_timeout=5000")
-cursor = conn.cursor()
-cursor.execute(
-    """
-    SELECT COUNT(*)
-    FROM message
-    WHERE session_id = ?
-      AND (CASE WHEN time_created > 20000000000 THEN time_created / 1000 ELSE time_created END) > strftime('%s', 'now') - ?
-    """,
-    (session_id, timeout_seconds),
-)
-row = cursor.fetchone()
-print(int(row[0] or 0))
+uri = Path(db_path).resolve().as_uri() + "?mode=ro"
+with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=5)) as conn:
+    conn.execute("PRAGMA busy_timeout=5000")
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    total = 0
+    for table in ("session_message", "message"):
+        if table not in tables:
+            continue
+        row = conn.execute(
+            f"""
+            SELECT COUNT(*)
+            FROM {table}
+            WHERE session_id = ?
+              AND (CASE WHEN time_created > 20000000000 THEN time_created / 1000 ELSE time_created END) > strftime('%s', 'now') - ?
+            """,
+            (session_id, timeout_seconds),
+        ).fetchone()
+        total = max(total, int(row[0] or 0))
+print(total)
 PY
 	)
 
