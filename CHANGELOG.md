@@ -10,6 +10,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.376] - 2026-12-09
+
+### Added
+
+- opt-in macOS worktree volume helper with same-volume dependency seed (#42252)
+- add claim-pr to adopt worker PRs so review-thread workers defer (#41150)
+- per-turn capability broker for audience-scoped files and review-held issues (#42271)
+
+### Fixed
+
+- keep @base64d filters on native gh --jq so wrapped contents base64 decodes (t19642) (#42287)
+- make scheduler setup-failure suite pass on macOS (GH#41482) (#42280)
+- load user-added V2 MCP servers on demand (#40965)
+- bind release worktree lifetimes to executor and recover dead preparing lanes (#41946)
+- accept sparse-checkout admin state in archive snapshot (#42219)
+- require What next asks to stand alone (GH#42108) (#42245)
+
 ## [3.39.375] - 2026-12-09
 
 ### Added
