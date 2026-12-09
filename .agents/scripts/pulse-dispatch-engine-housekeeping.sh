@@ -422,8 +422,24 @@ PY
 }
 
 #######################################
-# GH#42046: Invoke canonical release reconciliation without release-creation
-# intent so an already-authorized dead post-preparation lane can advance.
+# GH#42233: Sanitize a bounded single-line stderr excerpt for pulse.log.
+#######################################
+_pulse_release_reconcile_format_stderr_excerpt() {
+	local err_file="$1"
+	local max_chars="${2:-240}"
+	[[ -s "$err_file" ]] || return 0
+	local excerpt=""
+	excerpt=$(tail -n 6 "$err_file" 2>/dev/null | tr '\r\n\t' '   ' | tr -cd '[:print:]' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//' | cut -c1-"$max_chars") || excerpt=""
+	printf '%s' "$excerpt"
+	return 0
+}
+
+#######################################
+# GH#42046 / GH#42233: Invoke canonical release reconciliation without
+# release-creation intent or inherited Pulse service unit ownership so an
+# already-authorized dead post-preparation lane can advance and retire its
+# own release worktrees cleanly. Populates _PULSE_RELEASE_RECONCILE_ERR_EXCERPT
+# with a bounded stderr excerpt on failure.
 #######################################
 _pulse_invoke_release_reconcile() {
 	local repo="$1"
@@ -431,17 +447,135 @@ _pulse_invoke_release_reconcile() {
 	local reconcile_timeout="${3:-120}"
 	local helper_dir="${_PULSE_DISPATCH_ENGINE_SCRIPT_DIR:-${SCRIPT_DIR:-}}"
 	local helper="${helper_dir}/full-loop-release-helper.sh"
+	_PULSE_RELEASE_RECONCILE_ERR_EXCERPT=""
 	[[ -n "$helper_dir" && -x "$helper" ]] || return 1
+	local err_file=""
+	err_file=$(mktemp 2>/dev/null) || err_file=""
+	local rc=0
 	#aidevops:trust-boundary — never pass AIDEVOPS_RELEASE_INTENT_TRUSTED from Pulse;
 	# reconcile only progresses an already-authorized, provenance-verified lane.
+	# GH#42233: also strip AIDEVOPS_MANAGED_WORKTREE_RUN_UNIT so release worktrees
+	# bind to the reconcile executor PID, not the long-lived pulse service unit.
 	if declare -F timeout_sec >/dev/null 2>&1; then
-		timeout_sec "$reconcile_timeout" env -u AIDEVOPS_RELEASE_INTENT_TRUSTED \
-			AIDEVOPS_FULL_LOOP_REPO="$repo" "$helper" reconcile "$source_pr" >/dev/null 2>&1
-		return $?
+		if [[ -n "$err_file" ]]; then
+			timeout_sec "$reconcile_timeout" env -u AIDEVOPS_RELEASE_INTENT_TRUSTED \
+				-u AIDEVOPS_MANAGED_WORKTREE_RUN_UNIT \
+				AIDEVOPS_FULL_LOOP_REPO="$repo" "$helper" reconcile "$source_pr" >/dev/null 2>"$err_file" || rc=$?
+		else
+			timeout_sec "$reconcile_timeout" env -u AIDEVOPS_RELEASE_INTENT_TRUSTED \
+				-u AIDEVOPS_MANAGED_WORKTREE_RUN_UNIT \
+				AIDEVOPS_FULL_LOOP_REPO="$repo" "$helper" reconcile "$source_pr" >/dev/null 2>&1 || rc=$?
+		fi
+	else
+		if [[ -n "$err_file" ]]; then
+			env -u AIDEVOPS_RELEASE_INTENT_TRUSTED \
+				-u AIDEVOPS_MANAGED_WORKTREE_RUN_UNIT \
+				AIDEVOPS_FULL_LOOP_REPO="$repo" "$helper" reconcile "$source_pr" >/dev/null 2>"$err_file" || rc=$?
+		else
+			env -u AIDEVOPS_RELEASE_INTENT_TRUSTED \
+				-u AIDEVOPS_MANAGED_WORKTREE_RUN_UNIT \
+				AIDEVOPS_FULL_LOOP_REPO="$repo" "$helper" reconcile "$source_pr" >/dev/null 2>&1 || rc=$?
+		fi
 	fi
-	env -u AIDEVOPS_RELEASE_INTENT_TRUSTED \
-		AIDEVOPS_FULL_LOOP_REPO="$repo" "$helper" reconcile "$source_pr" >/dev/null 2>&1
-	return $?
+	if [[ -n "$err_file" ]]; then
+		if [[ "$rc" -ne 0 && "$rc" -ne 8 ]]; then
+			_PULSE_RELEASE_RECONCILE_ERR_EXCERPT=$(_pulse_release_reconcile_format_stderr_excerpt "$err_file")
+		fi
+		rm -f "$err_file" 2>/dev/null || true
+	fi
+	return "$rc"
+}
+
+#######################################
+# GH#42233: Persist exponential failure backoff for repeated identical
+# release-lane reconcile failures so a broken reconcile does not spawn
+# three ~175 MB worktrees every pulse interval.
+#######################################
+_pulse_release_reconcile_backoff_path() {
+	printf '%s\n' "${HOME}/.aidevops/logs/pulse-release-lane-reconcile-backoff.state"
+	return 0
+}
+
+_pulse_release_reconcile_backoff_active() {
+	local expected_key="$1"
+	local now_epoch="$2"
+	local state_file=""
+	state_file=$(_pulse_release_reconcile_backoff_path)
+	[[ -f "$state_file" ]] || return 1
+	local saved_key="" saved_rc="" saved_count="" next_epoch=""
+	IFS='|' read -r saved_key saved_rc saved_count next_epoch <"$state_file" 2>/dev/null || return 1
+	[[ "$saved_key" == "$expected_key" ]] || return 1
+	[[ "$next_epoch" =~ ^[0-9]+$ && "$now_epoch" =~ ^[0-9]+$ ]] || return 1
+	((now_epoch < next_epoch))
+}
+
+_pulse_release_reconcile_backoff_record() {
+	local key="$1"
+	local rc="$2"
+	local now_epoch="$3"
+	local base_backoff="${AIDEVOPS_PULSE_RELEASE_RECONCILE_BACKOFF_BASE_SECONDS:-300}"
+	[[ "$base_backoff" =~ ^[1-9][0-9]*$ ]] || base_backoff=300
+	local max_backoff="${AIDEVOPS_PULSE_RELEASE_RECONCILE_MAX_BACKOFF_SECONDS:-3600}"
+	[[ "$max_backoff" =~ ^[1-9][0-9]*$ ]] || max_backoff=3600
+	local state_file=""
+	state_file=$(_pulse_release_reconcile_backoff_path)
+	local count=1
+	if [[ -f "$state_file" ]]; then
+		local saved_key="" saved_rc="" saved_count="" _saved_next=""
+		IFS='|' read -r saved_key saved_rc saved_count _saved_next <"$state_file" 2>/dev/null || true
+		if [[ "$saved_key" == "$key" && "$saved_rc" == "$rc" && "$saved_count" =~ ^[1-9][0-9]*$ ]]; then
+			count=$((saved_count + 1))
+		fi
+	fi
+	local backoff_secs="$base_backoff"
+	local shift_steps=$((count - 1))
+	while ((shift_steps > 0 && backoff_secs < max_backoff)); do
+		backoff_secs=$((backoff_secs * 2))
+		shift_steps=$((shift_steps - 1))
+	done
+	((backoff_secs > max_backoff)) && backoff_secs="$max_backoff"
+	local next_epoch=$((now_epoch + backoff_secs))
+	mkdir -p "$(dirname "$state_file")" 2>/dev/null || true
+	local tmp_file="${state_file}.tmp.$$"
+	printf '%s|%s|%s|%s\n' "$key" "$rc" "$count" "$next_epoch" >"$tmp_file" 2>/dev/null &&
+		mv -f "$tmp_file" "$state_file" 2>/dev/null || rm -f "$tmp_file" 2>/dev/null || true
+	_PULSE_RELEASE_RECONCILE_FAIL_COUNT="$count"
+	_PULSE_RELEASE_RECONCILE_BACKOFF_SECS="$backoff_secs"
+	return 0
+}
+
+_pulse_release_reconcile_handle_result() {
+	local repo="$1"
+	local source_pr="$2"
+	local lane_phase="$3"
+	local lane_tag="$4"
+	local reconcile_rc="$5"
+	local backoff_key="$6"
+	local now="$7"
+	local backoff_file=""
+	backoff_file=$(_pulse_release_reconcile_backoff_path)
+	case "$reconcile_rc" in
+	0 | 8)
+		rm -f "$backoff_file" 2>/dev/null || true
+		echo "[pulse-wrapper] Release lane reconcile: repo=${repo} source_pr=${source_pr} phase=${lane_phase} tag=${lane_tag} rc=${reconcile_rc}" >>"$LOGFILE"
+		;;
+	76)
+		echo "[pulse-wrapper] Release lane reconcile: deferred by GitHub cooldown (repo=${repo} source_pr=${source_pr} tag=${lane_tag})" >>"$LOGFILE"
+		;;
+	*)
+		_PULSE_RELEASE_RECONCILE_FAIL_COUNT=1
+		_PULSE_RELEASE_RECONCILE_BACKOFF_SECS=0
+		if [[ "$now" =~ ^[0-9]+$ ]]; then
+			_pulse_release_reconcile_backoff_record "$backoff_key" "$reconcile_rc" "$now"
+		fi
+		local err_detail=""
+		if [[ -n "${_PULSE_RELEASE_RECONCILE_ERR_EXCERPT:-}" ]]; then
+			err_detail=" stderr=\"${_PULSE_RELEASE_RECONCILE_ERR_EXCERPT}\""
+		fi
+		echo "[pulse-wrapper] Release lane reconcile: non-fatal rc=${reconcile_rc} (repo=${repo} source_pr=${source_pr} phase=${lane_phase} tag=${lane_tag} failures=${_PULSE_RELEASE_RECONCILE_FAIL_COUNT} backoff=${_PULSE_RELEASE_RECONCILE_BACKOFF_SECS}s${err_detail})" >>"$LOGFILE"
+		;;
+	esac
+	return 0
 }
 
 #######################################
@@ -459,9 +593,10 @@ _pulse_reconcile_dead_release_lane() {
 	local foreign_grace="${AIDEVOPS_PULSE_RELEASE_RECONCILE_FOREIGN_GRACE_SECONDS:-600}"
 	[[ "$foreign_grace" =~ ^[0-9]+$ ]] || foreign_grace=600
 	local stamp_file="${HOME}/.aidevops/logs/pulse-release-lane-reconcile.stamp"
+	local now=""
+	now=$(date +%s 2>/dev/null) || now=""
 	if [[ "$interval" -gt 0 && -f "$stamp_file" ]]; then
-		local now="" mtime=""
-		now=$(date +%s 2>/dev/null) || now=""
+		local mtime=""
 		mtime=$(date -r "$stamp_file" +%s 2>/dev/null) || mtime=""
 		if [[ "$now" =~ ^[0-9]+$ && "$mtime" =~ ^[0-9]+$ && $((now - mtime)) -lt "$interval" ]]; then
 			return 0
@@ -513,18 +648,13 @@ _pulse_reconcile_dead_release_lane() {
 	source_pr=$(jq -r '.source_pr' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" 2>/dev/null) || return 0
 	lane_phase=$(jq -r '.phase' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" 2>/dev/null) || return 0
 	lane_tag=$(jq -r '.tag' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" 2>/dev/null) || return 0
+	local backoff_key="${repo}:${source_pr}:${lane_phase}:${lane_tag}"
+	if [[ "$now" =~ ^[0-9]+$ ]] && _pulse_release_reconcile_backoff_active "$backoff_key" "$now"; then
+		return 0
+	fi
+	_PULSE_RELEASE_RECONCILE_ERR_EXCERPT=""
 	_pulse_invoke_release_reconcile "$repo" "$source_pr" "$reconcile_timeout" || reconcile_rc=$?
-	case "$reconcile_rc" in
-	0 | 8)
-		echo "[pulse-wrapper] Release lane reconcile: repo=${repo} source_pr=${source_pr} phase=${lane_phase} tag=${lane_tag} rc=${reconcile_rc}" >>"$LOGFILE"
-		;;
-	76)
-		echo "[pulse-wrapper] Release lane reconcile: deferred by GitHub cooldown (repo=${repo} source_pr=${source_pr} tag=${lane_tag})" >>"$LOGFILE"
-		;;
-	*)
-		echo "[pulse-wrapper] Release lane reconcile: non-fatal rc=${reconcile_rc} (repo=${repo} source_pr=${source_pr} phase=${lane_phase} tag=${lane_tag})" >>"$LOGFILE"
-		;;
-	esac
+	_pulse_release_reconcile_handle_result "$repo" "$source_pr" "$lane_phase" "$lane_tag" "$reconcile_rc" "$backoff_key" "$now"
 	return 0
 }
 
