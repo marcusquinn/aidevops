@@ -259,7 +259,41 @@ _hrrr_process_row() {
 	return 1
 }
 
-# Bounded drain; prints "candidates=N resolved=N retained=N".
+# GH#42340: a GitHub primary-core cooldown refuses every replay before it is
+# sent, so replaying then only burns attempts and pushes rows into backoff.
+# Returns 0 while the local core cooldown is active, 1 otherwise.
+_hrrr_core_admission_deferred() {
+	declare -F _gh_primary_cooldown_active >/dev/null 2>&1 || return 1
+	if _gh_primary_cooldown_active core; then
+		return 0
+	fi
+	return 1
+}
+
+# GH#42340: visit rows fairly instead of by file name. A prelaunch abort never
+# reached the brief and keeps its issue undispatchable until the release lands,
+# so it goes first; then the longest-due row (oldest next_after, then created).
+# Unreadable rows sort last but are still visited, so their handling is
+# unchanged. Prints "<class>\t<next_after>\t<created>\t<path>" lines.
+# Args: $1 row directory.
+_hrrr_ordered_rows() {
+	local dir="$1" path="" key=""
+	local key_re=$'^[012]\t[0-9]{1,12}\t[0-9]{1,12}$'
+	for path in "$dir"/*.json; do
+		[[ -f "$path" ]] || continue
+		key=$(jq -r '
+			def num: if type == "number" and . >= 0 then floor else 0 end;
+			[(if ((.reason // "") | type == "string" and
+				test("^(worker_claim_ready_deferred|worker_claim_ready_transition_failed|worker_not_launched|worker_runtime_not_invoked)$"))
+				then 0 else 1 end), (.next_after | num), (.created | num)] | @tsv' "$path" 2>/dev/null) || key=""
+		[[ "$key" =~ $key_re ]] || key=$'2\t0\t0'
+		printf '%s\t%s\n' "$key" "$path"
+	done | LC_ALL=C sort -t $'\t' -k1,1n -k2,2n -k3,3n -k4,4
+	return 0
+}
+
+# Bounded drain; prints "candidates=N resolved=N retained=N" (plus
+# " deferred_by=primary_cooldown" when no row was replayed for that reason).
 _hrrr_drain() {
 	local dir="" path="" now="" batch="${AIDEVOPS_CLAIM_RELEASE_RETRY_BATCH:-3}"
 	local candidates=0 resolved=0 retained=0 processed=0
@@ -270,8 +304,17 @@ _hrrr_drain() {
 	}
 	[[ "$batch" =~ ^[1-9][0-9]*$ ]] || batch=3
 	now=$(date +%s)
-	for path in "$dir"/*.json; do
-		[[ -f "$path" ]] || continue
+	if _hrrr_core_admission_deferred; then
+		for path in "$dir"/*.json; do
+			[[ -f "$path" ]] || continue
+			candidates=$((candidates + 1))
+		done
+		printf 'candidates=%s resolved=0 retained=%s deferred_by=primary_cooldown\n' "$candidates" "$candidates"
+		return 0
+	fi
+	# FD 9 keeps the row list away from anything a replay reads on stdin.
+	while IFS=$'\t' read -r _ _ _ path <&9; do
+		[[ -n "$path" && -f "$path" ]] || continue
 		candidates=$((candidates + 1))
 		if [[ "$processed" -ge "$batch" ]]; then
 			retained=$((retained + 1))
@@ -289,7 +332,7 @@ _hrrr_drain() {
 			retained=$((retained + 1))
 			processed=$((processed + 1))
 		fi
-	done
+	done 9< <(_hrrr_ordered_rows "$dir")
 	printf 'candidates=%s resolved=%s retained=%s\n' "$candidates" "$resolved" "$retained"
 	return 0
 }

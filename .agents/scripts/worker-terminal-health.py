@@ -18,7 +18,8 @@ PROVIDER_5XX = {'500', '502', '503', '504'}
 # t19351: task outcomes that fewer concurrent workers cannot prevent. The
 # capacity cap (--capacity-pressure) ignores them; guardrails and pacing do not.
 TASK_OUTCOME_RESULTS = {'blocked', 'permission_required'}
-COORDINATION_REASONS = {'worker_ownership_lost', 'worker_claim_ready_transition_failed', 'merged_pr_reap'}
+COORDINATION_REASONS = {'worker_ownership_lost', 'worker_claim_ready_transition_failed',
+                        'worker_claim_ready_deferred', 'merged_pr_reap'}
 CAPACITY_PRESSURE_FLAG = '--capacity-pressure'
 
 

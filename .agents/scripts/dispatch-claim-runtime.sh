@@ -194,20 +194,47 @@ _iso_to_epoch() {
 }
 
 #######################################
-# Parse a gh-transport local-admission deferral wait duration (seconds).
-# Matches only attempted=false local_admission deferrals with an advertised
-# retry_at within remaining_budget. Never retries sent writes or unknown errors.
-# Args: $1 = stderr text, $2 = remaining budget seconds
+# Extract the sanitized facts of an attempted=false gh-transport read deferral
+# (GH#42340). Only an allowlisted kind and a numeric epoch survive; raw stderr,
+# reasons and tokens never do.
+# Args: $1 = stderr text
+# Stdout: "<deferred_by> <retry_at>" (retry_at is an integer epoch or unknown)
+# Returns: 0 when a read deferral was reported, 1 otherwise
+#######################################
+_dch_read_deferral_facts() {
+	local err_text="$1"
+	local pattern='error_kind=github-api-read-deferred attempted=false deferred_by=([a-z_]{1,32})( retry_at=([0-9]{1,10})([.][0-9]+)?([[:space:]]|$))?'
+	local deferred_by="" retry_at="unknown"
+
+	[[ "$err_text" =~ $pattern ]] || return 1
+	deferred_by="${BASH_REMATCH[1]}"
+	[[ -z "${BASH_REMATCH[3]}" ]] || retry_at="${BASH_REMATCH[3]}"
+	printf '%s %s\n' "$deferred_by" "$retry_at"
+	return 0
+}
+
+#######################################
+# Parse a gh-transport read deferral wait duration (seconds).
+# Matches only attempted=false local_admission deferrals, and primary_cooldown
+# deferrals when $3 is 1 (the caller holds an absolute deadline, GH#42340),
+# with an advertised retry_at within remaining_budget. Never retries sent
+# writes or unknown errors.
+# Args: $1 = stderr text, $2 = remaining budget seconds,
+#       $3 = 1 to also accept primary_cooldown (default 0)
 # Stdout: wait duration in seconds
 # Returns: 0 when retryable within budget, 1 otherwise
 #######################################
 _dch_local_admission_wait_seconds() {
 	local err_text="$1"
 	local remaining_budget="$2"
-	local retry_at="" now="" round_up=0 wait_s=0
+	local allow_primary="${3:-0}"
+	local retry_at="" now="" round_up=0 wait_s=0 kind="local_admission"
 
-	[[ "$err_text" == *"error_kind=github-api-read-deferred attempted=false deferred_by=local_admission retry_at="* ]] || return 1
-	retry_at="${err_text##*deferred_by=local_admission retry_at=}"
+	if [[ "$allow_primary" == 1 && "$err_text" == *"error_kind=github-api-read-deferred attempted=false deferred_by=primary_cooldown retry_at="* ]]; then
+		kind="primary_cooldown"
+	fi
+	[[ "$err_text" == *"error_kind=github-api-read-deferred attempted=false deferred_by=${kind} retry_at="* ]] || return 1
+	retry_at="${err_text##*deferred_by="${kind}" retry_at=}"
 	retry_at="${retry_at%%[[:space:]]*}"
 	[[ "$retry_at" =~ ^[0-9]{1,10}([.][0-9]+)?$ ]] || return 1
 	now=$(_now_epoch) || return 1
@@ -221,8 +248,28 @@ _dch_local_admission_wait_seconds() {
 }
 
 #######################################
+# Remaining seconds before an optional absolute wait deadline (GH#42340).
+# DISPATCH_CLAIM_READ_DEFER_DEADLINE_EPOCH lets a caller cap every wait at, for
+# example, its prelaunch lease expiry; it can only shorten the budget.
+# Stdout: seconds remaining (may be <= 0)
+# Returns: 0 when a valid deadline is set, 1 otherwise
+#######################################
+_dch_read_deadline_remaining() {
+	local deadline_epoch="${DISPATCH_CLAIM_READ_DEFER_DEADLINE_EPOCH:-}" now=""
+	[[ "$deadline_epoch" =~ ^[0-9]{1,10}$ ]] || return 1
+	now=$(_now_epoch) || return 1
+	[[ "$now" =~ ^[0-9]+$ ]] || return 1
+	printf '%s\n' "$((10#$deadline_epoch - 10#$now))"
+	return 0
+}
+
+#######################################
 # Run an idempotent GitHub read command, waiting out short gh-transport
 # local_admission deferrals when DISPATCH_CLAIM_READ_DEFER_BUDGET_SECONDS > 0.
+# With DISPATCH_CLAIM_READ_DEFER_DEADLINE_EPOCH set, waits are also capped at
+# that deadline and short primary_cooldown deferrals are waited on too.
+# An unrecovered deferral reports one sanitized DISPATCH_CLAIM_READ_DEFERRED
+# outcome=unrecovered line (kind and epoch only, GH#42340).
 # Preserves stdout-only output and never echoes raw stderr or tokens.
 # Args: $1 = metric label, $2... = command and arguments
 # Returns: command exit status
@@ -233,7 +280,7 @@ _dch_gh_read_with_deferral() {
 	local budget="${DISPATCH_CLAIM_READ_DEFER_BUDGET_SECONDS:-0}"
 	local max_retries="${DISPATCH_CLAIM_READ_DEFER_MAX_RETRIES:-3}"
 	local deadline=0 attempts=0 rc=0 wait_s=0 remaining=0
-	local err_file="" out_file="" err_text=""
+	local err_file="" out_file="" err_text="" allow_primary=0 epoch_remaining="" facts=""
 
 	[[ "$budget" =~ ^[0-9]{1,3}$ ]] && ((10#$budget <= 300)) || budget=0
 	[[ "$max_retries" =~ ^[0-9]{1,2}$ ]] && ((10#$max_retries <= 5)) || max_retries=3
@@ -241,6 +288,7 @@ _dch_gh_read_with_deferral() {
 		"$@" 2>/dev/null
 		return $?
 	fi
+	_dch_read_deadline_remaining >/dev/null && allow_primary=1
 
 	err_file=$(mktemp "${TMPDIR:-/tmp}/dch-read-err.XXXXXX") || return 1
 	out_file=$(mktemp "${TMPDIR:-/tmp}/dch-read-out.XXXXXX") || {
@@ -258,8 +306,12 @@ _dch_gh_read_with_deferral() {
 		fi
 		err_text=$(<"$err_file")
 		remaining=$((deadline - SECONDS))
+		if [[ "$allow_primary" -eq 1 ]]; then
+			epoch_remaining=$(_dch_read_deadline_remaining) || epoch_remaining=0
+			((epoch_remaining >= remaining)) || remaining="$epoch_remaining"
+		fi
 		if ((attempts < 10#$max_retries && remaining > 0)) &&
-			wait_s=$(_dch_local_admission_wait_seconds "$err_text" "$remaining"); then
+			wait_s=$(_dch_local_admission_wait_seconds "$err_text" "$remaining" "$allow_primary"); then
 			attempts=$((attempts + 1))
 			printf 'DISPATCH_CLAIM_READ_DEFERRED op=%s wait_s=%s attempt=%s/%s\n' \
 				"$metric_label" "$wait_s" "$attempts" "$max_retries" >&2
@@ -268,6 +320,11 @@ _dch_gh_read_with_deferral() {
 		fi
 		break
 	done
+	if facts=$(_dch_read_deferral_facts "$err_text"); then
+		printf 'DISPATCH_CLAIM_READ_DEFERRED op=%s outcome=unrecovered deferred_by=%s retry_at=%s\n' \
+			"$metric_label" "${facts%% *}" "${facts#* }" >&2
+	fi
+	err_text=""
 	rm -f "$err_file" "$out_file"
 	return "$rc"
 }

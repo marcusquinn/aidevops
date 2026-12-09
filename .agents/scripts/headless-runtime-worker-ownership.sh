@@ -417,7 +417,11 @@ _hrw_renew_dispatch_prelaunch_lease() {
 	local lease_session="${AIDEVOPS_DISPATCH_LEASE_SESSION:-$session_key}"
 	local lease_device="${AIDEVOPS_DISPATCH_LEASE_DEVICE:-${AIDEVOPS_DEVICE_ID:-}}"
 	local defer_budget="${AIDEVOPS_DISPATCH_PRELAUNCH_DEFER_BUDGET_SECONDS:-60}"
-	local claim_stderr="" claim_rc=0
+	local claim_stderr="" claim_rc=0 renew_started=""
+	# GH#42340: the helper stamps expires_at after its reads, so start + TTL is
+	# a lower bound of the renewed lease expiry. The ready transition caps its
+	# read-deferral waits there and never waits past the prelaunch lease.
+	renew_started=$(date +%s)
 	# Capture helper stderr in memory only; stdout stays discarded and raw
 	# stderr is never logged, so no token or API text can leak.
 	claim_stderr=$(env \
@@ -436,6 +440,9 @@ _hrw_renew_dispatch_prelaunch_lease() {
 		return 1
 	fi
 	claim_stderr=""
+	if [[ "$renew_started" =~ ^[0-9]+$ && "$lease_ttl" =~ ^[0-9]+$ ]]; then
+		_HRW_PRELAUNCH_LEASE_EXPIRES_AT=$((renew_started + lease_ttl))
+	fi
 	# The local ledger lease gates `ready` too. Best-effort: an entry the
 	# dispatcher has not registered yet is created later by
 	# _register_dispatch_ledger immediately before the ready transition.

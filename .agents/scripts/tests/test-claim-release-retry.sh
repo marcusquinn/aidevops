@@ -12,6 +12,8 @@ if [[ -z "$ROOT" ]]; then
 	trap 'rm -rf "$ROOT"' EXIT
 fi
 export AIDEVOPS_CLAIM_RELEASE_RETRY_DIR="${ROOT}/retry"
+# Never read this runner's live GitHub cooldown state.
+export AIDEVOPS_GH_SECONDARY_COOLDOWN_FILE="${ROOT}/gh-secondary-cooldown.json"
 export AIDEVOPS_DISPATCH_LEASE_TOKEN="tok" AIDEVOPS_DISPATCH_LEASE_DEVICE="dev"
 export AIDEVOPS_DISPATCH_LEASE_SESSION="issue-42" WORKER_ISSUE_NUMBER=42 DISPATCH_REPO_SLUG="o/r"
 
@@ -46,6 +48,11 @@ age_rows() {
 
 # shellcheck source=../headless-runtime-failure.sh
 source "${SCRIPT_DIR}/headless-runtime-failure.sh" 2>/dev/null || true
+# GH#42340: the drain skips replays during a local primary-core cooldown.
+_gh_primary_cooldown_active() {
+	[[ "${TEST_CORE_COOLDOWN:-0}" == 1 && "${1:-}" == core ]] && return 0
+	return 1
+}
 
 if [[ "${1:-}" == real-* ]]; then
 	_hrff_release_issue_number() { printf '42\n'; return 0; }
@@ -120,7 +127,7 @@ ATTEMPT_RC=1
 _hrff_release_dispatch_claim_attempt() {
 	# Replay runs in a subshell, so count writes through a file.
 	if [[ "$ATTEMPT_RC" -eq 0 ]]; then
-		printf 'w\n' >>"${ROOT}/writes"
+		printf '%s\n' "${WORKER_ISSUE_NUMBER:-w}" >>"${ROOT}/writes"
 		return 0
 	fi
 	return 1
@@ -180,6 +187,39 @@ for f in "$AIDEVOPS_CLAIM_RELEASE_RETRY_DIR"/*.json; do jq '.created = 1 | .next
 _hrrr_drain >/dev/null
 check "expired row dropped" "$(rows)" "0"
 check "expired no write" "$(writes)" "0"
+
+# 6b. GH#42340: fair drain order. Older rows that sort first by file name no
+# longer starve a fresh prelaunch abort, and among the rest the longest-due
+# row replays first. A primary-core cooldown replays nothing and burns no
+# attempt, so rows replay as soon as admission returns.
+set_row() {
+	local issue="$1" next_after="$2" f=""
+	f=$(_hrrr_path o/r "$issue" "issue-${issue}")
+	jq --argjson next "$next_after" '.next_after = $next | .pid = 999999' "$f" >"${f}.t" && mv "${f}.t" "$f"
+	return 0
+}
+for issue in 101 102 103 104; do
+	_hrrr_record "issue-${issue}" worker_failed 1 1 "$issue" o/r
+done
+_hrrr_record issue-199 worker_claim_ready_deferred 1 0 199 o/r
+set_row 101 7
+set_row 102 6
+set_row 103 5
+set_row 104 1
+set_row 199 8
+ATTEMPT_RC=0
+: >"${ROOT}/writes"
+check "cooldown drain summary" "$(TEST_CORE_COOLDOWN=1 _hrrr_drain)" "candidates=5 resolved=0 retained=5 deferred_by=primary_cooldown"
+check "cooldown no replay" "$(writes)" "0"
+check "cooldown no attempt burned" "$(jq -s '[.[].attempts] | add' "$AIDEVOPS_CLAIM_RELEASE_RETRY_DIR"/*.json)" "0"
+AIDEVOPS_CLAIM_RELEASE_RETRY_BATCH=1 _hrrr_drain >/dev/null
+check "prelaunch abort replays first" "$(<"${ROOT}/writes")" "199"
+AIDEVOPS_CLAIM_RELEASE_RETRY_BATCH=1 _hrrr_drain >/dev/null
+check "longest-due row replays next" "$(<"${ROOT}/writes")" $'199\n104'
+_hrrr_drain >/dev/null
+check "remaining rows drain" "$(rows)" "0"
+: >"${ROOT}/writes"
+ATTEMPT_RC=1
 
 # 7. Blocker context survives serialization; malformed and legacy rows fail closed.
 export AIDEVOPS_TERMINAL_BLOCKER_REPO_PATH="$ROOT"
