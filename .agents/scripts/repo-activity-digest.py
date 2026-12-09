@@ -25,7 +25,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote_plus
 
-from _repo_activity_gather import GatherError, gather
+from _repo_activity_gather import EXCLUDE, GatherError, gather
 from _repo_activity_text import (bare_title, cap_message, capped, clean_title, counts_text, filtered, is_human,
                                  is_unlabelled_human, kind_of, link)
 
@@ -55,7 +55,8 @@ class Digest:
         self.since_iso = since.strftime("%Y-%m-%dT%H:%M:%SZ")  # GitHub's timestamp format, so strings compare
 
     def search_url(self, query):
-        return f"https://github.com/{self.args.repo}/issues?q={quote_plus(query)}"
+        """GitHub search link for the same population the digest counted (security labels excluded)."""
+        return f"https://github.com/{self.args.repo}/issues?q={quote_plus(f'{query} {EXCLUDE}')}"
 
     def group_of(self, item):
         """A --group name matching the title, else its conventional-commit type."""
