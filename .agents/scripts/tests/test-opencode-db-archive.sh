@@ -1708,6 +1708,30 @@ else
 	_fail "held-mode pause mismatch: rc=$rc output=$out"
 fi
 
+# GH#42360: archive-all discovers managed opencode-server shards without duplicating default DB.
+server_inv_root="$SANDBOX/server-inv"
+server_shard_db="$server_inv_root/managed-default/opencode/opencode.db"
+mkdir -p "${server_shard_db%/*}"
+cp "$ACTIVE_DB" "$server_shard_db"
+cat >"$SANDBOX/mock-lsof-empty" <<'MOCK_LSOF_EMPTY'
+#!/usr/bin/env bash
+exit 0
+MOCK_LSOF_EMPTY
+chmod +x "$SANDBOX/mock-lsof-empty"
+set +e
+out=$(OPENCODE_DB_PATH="$ACTIVE_DB" OPENCODE_ARCHIVE_DB="$ARCHIVE_DB" \
+	OPENCODE_INTERACTIVE_ROOT="$SANDBOX/no-interactive" \
+	OPENCODE_SERVER_ROOT="$server_inv_root" \
+	OPENCODE_DB_HOLDER_COMMAND="$SANDBOX/mock-lsof-empty" \
+	bash "$HELPER" archive-all --dry-run 2>&1)
+rc=$?
+set -e
+if [[ "$rc" -eq 0 && "$out" == *"Archive inventory: $server_shard_db"* ]]; then
+	_pass "archive-all --dry-run discovers managed opencode-server shard"
+else
+	_fail "archive-all server shard mismatch: rc=$rc output=$out"
+fi
+
 # Check discovery's query boundary directly: a payload prefix must not trigger
 # sizing of the rest of the candidate window, including oversized sessions.
 if python3 - "$HELPER" <<'PY'
