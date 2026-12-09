@@ -480,17 +480,15 @@ _watchdog_tree_network_active() {
 # Sets _MONITOR_DB_ACTIVITY_AGE (seconds since the newest part update) on 0.
 # Returns: 0 when a part was updated within the window, 1 otherwise
 #######################################
-readonly _WATCHDOG_SQLITE_TIMEOUT=".timeout 2000"
-
 _watchdog_db_part_activity() {
 	_MONITOR_DB_ACTIVITY_AGE=""
 	[[ -n "$WORKER_DB" && -r "$WORKER_DB" ]] || return 1
 	[[ "$DB_ACTIVITY_WINDOW" =~ ^[0-9]+$ && "$DB_ACTIVITY_WINDOW" -gt 0 ]] || return 1
 	command -v sqlite3 >/dev/null 2>&1 || return 1
-	local newest="" v2_newest="" now_s="" age=0
-	newest=$(sqlite3 -readonly -cmd "$_WATCHDOG_SQLITE_TIMEOUT" "$WORKER_DB" \
+	local sqlite_timeout=".timeout 2000" newest="" v2_newest="" now_s="" age=0
+	newest=$(sqlite3 -readonly -cmd "$sqlite_timeout" "$WORKER_DB" \
 		"SELECT max(time_updated) FROM part;" 2>/dev/null || true)
-	v2_newest=$(sqlite3 -readonly -cmd "$_WATCHDOG_SQLITE_TIMEOUT" "$WORKER_DB" \
+	v2_newest=$(sqlite3 -readonly -cmd "$sqlite_timeout" "$WORKER_DB" \
 		"SELECT max(time_updated) FROM session_message;" 2>/dev/null || true)
 	if [[ "$v2_newest" =~ ^[0-9]+$ ]]; then
 		if [[ ! "$newest" =~ ^[0-9]+$ ]] || [[ "$v2_newest" -gt "$newest" ]]; then
@@ -544,7 +542,8 @@ _watchdog_inflight_tool_deadline() {
 				AND json_type(data, '\$.state.input.timeout') IN ('integer', 'real'))
 		WHERE start_s >= ${started_after} AND timeout_s > 0
 		ORDER BY start_s DESC, id DESC LIMIT 1;"
-	row=$(sqlite3 -readonly -separator '|' -cmd "$_WATCHDOG_SQLITE_TIMEOUT" "$WORKER_DB" "$query" 2>/dev/null || true)
+	local sqlite_timeout=".timeout 2000"
+	row=$(sqlite3 -readonly -separator '|' -cmd "$sqlite_timeout" "$WORKER_DB" "$query" 2>/dev/null || true)
 	if [[ -z "$row" ]]; then
 		local v2_query=""
 		v2_query="SELECT id, start_s, start_s + min(timeout_s, ${max_seconds}) + ${grace} AS deadline
@@ -558,7 +557,7 @@ _watchdog_inflight_tool_deadline() {
 					AND json_type(c.value, '\$.state.input.timeout') IN ('integer', 'real'))
 			WHERE start_s >= ${started_after} AND timeout_s > 0
 			ORDER BY start_s DESC, id DESC LIMIT 1;"
-		row=$(sqlite3 -readonly -separator '|' -cmd "$_WATCHDOG_SQLITE_TIMEOUT" "$WORKER_DB" "$v2_query" 2>/dev/null || true)
+		row=$(sqlite3 -readonly -separator '|' -cmd "$sqlite_timeout" "$WORKER_DB" "$v2_query" 2>/dev/null || true)
 	fi
 	[[ -n "$row" ]] || return 1
 	IFS='|' read -r part_id start_s deadline <<<"$row"
