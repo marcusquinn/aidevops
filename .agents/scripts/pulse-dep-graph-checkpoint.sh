@@ -74,7 +74,7 @@ _dep_graph_checkpoint_carry_forward() {
 	local graph="$1" slug="$2" now="$3"
 	[[ "${PULSE_DEP_GRAPH_FORCE_REBUILD:-0}" != "1" ]] || return 1
 	printf '%s\n' "$graph" | jq -e --arg slug "$slug" \
-		'.repos[$slug] as $r | ($r.built_at // 0) > 0 and ($r.open_issues | length >= 0) and ($r.blocked_by | keys | length >= 0)' >/dev/null 2>&1 || return 1
+		'.repos[$slug] as $r | ($r.built_at // 0) > 0 and ([$r.open_issues | arrays] | length == 1) and ([$r.blocked_by | objects] | length == 1)' >/dev/null 2>&1 || return 1
 	declare -F pulse_repo_scan_allowed >/dev/null 2>&1 || return 1
 	if pulse_repo_scan_allowed "$slug"; then
 		return 1
