@@ -761,6 +761,14 @@ read_head_sha() {
 		printf '%s\n' "$AIDEVOPS_GH_CHECKS_TEST_HEAD"
 		return 0
 	fi
+	# GH#42366: `gh pr view` may serve a REST-first cached headRefOid that lags a
+	# push by minutes. Read the live head from the pulls endpoint first.
+	local live_head=""
+	live_head=$(gh api -X GET "repos/${repo}/pulls/${pr_number}" --jq '.head.sha // empty' 2>/dev/null || true)
+	if [[ "$live_head" =~ ^([0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})$ ]]; then
+		printf '%s\n' "$live_head"
+		return 0
+	fi
 	gh pr view "$pr_number" --repo "$repo" --json headRefOid --jq '.headRefOid // empty' 2>/dev/null
 	return $?
 }
@@ -1070,6 +1078,19 @@ wait_for_checks() {
 		fi
 		now_epoch=$(current_epoch)
 		elapsed=$((now_epoch - start_epoch))
+		if [[ -z "$current" && "$fetch_diagnostic" == *"operation=pull-request-head-changed"* ]]; then
+			# GH#42366: the expected head was stale (or the PR was re-pushed);
+			# re-read the live head and restart rather than retry a mismatch.
+			local refreshed_head=""
+			refreshed_head=$(read_head_sha "$pr_number" "$repo" 2>/dev/null || true)
+			if [[ -n "$refreshed_head" && "$refreshed_head" != "$initial_head" ]]; then
+				printf '+ PR head changed while waiting; restarting required-check observation\n'
+				restart_head_observation "$refreshed_head"
+				_GCW_CODACY_VERDICT=""
+				previous=""
+				continue
+			fi
+		fi
 		if [[ -z "$current" ]]; then
 			handle_unavailable_fetch "$fetch_diagnostic" "$elapsed" "$timeout" "$now_epoch" "$interval" "$max_interval" || return $?
 			interval="$_GCW_NEXT_INTERVAL"
