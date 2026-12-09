@@ -35,10 +35,16 @@ fewer than 20):
 1. Hold reason and counts: the latest `[cleanup-worktrees-async]` and registry
    rows in `~/.aidevops/logs/cleanup_worktrees.log`; `needs-attention` counts
    from the hold policy (`REGISTRY.md` "Cleanup hold policy").
-2. Registry history per path: `python3 -B -m worker_lifecycle.registry
-   --state-dir STATE_DIR attribution --path PATH --json` (read-only, no lock).
-   Record the generation, admission state, bindings, runs, receipts and the last
-   event.
+2. Registry state per path. Event history: from `~/.aidevops/agents/worker-lifecycle`
+   (or `.agents/worker-lifecycle` in a checkout), run `python3 -B -m
+   worker_lifecycle.registry --state-dir STATE_DIR attribution --path PATH --json`
+   (read-only, no lock). It returns at most the oldest 1,000 events for a path,
+   so its last entry is not necessarily the latest. For the generation, admission
+   state, bindings, runs, receipts and the latest event, open
+   `STATE_DIR/registry.sqlite3` read-only (`file:...?mode=ro` URI) and read
+   `generation_admissions` (generation, state), `bindings` and `runs` for that
+   generation, and its `events` by `json_extract(payload,'$.generation_id')`,
+   newest first. Never open it writable.
 3. Disk and Git: does the path exist; `git -C PATH status --porcelain
    --untracked-files=all`; `git -C PATH rev-list --count HEAD --not --remotes`;
    `git worktree list --porcelain` (lock, prunable); admin directory present.
@@ -49,15 +55,23 @@ Write down the **state tuple** the trees share, for example "admission open,
 only `open-admission` event, no binding, tree clean and pushed, producer log
 ends with lease denial". Triage the tuple, not single trees.
 
-## 2. Is the hold correct?
+## 2. Will the hold ever release?
 
 Check the tuple against `CLEANUP.md` "Simple algorithm" and the hold policy.
-An open PR, a live or unknown run, an unknown generation, or unpreserved work
-**should** hold. Then nothing is broken: report it, and stop. A long hold is a
-reason to read the hold policy TTL, not to remove.
+Holding is not the same as being stuck:
 
-Continue only when the tree is safe to retire by the registry's own rules, or
-the registry cannot classify the state at all.
+- **Waiting hold:** an open PR, a live or unknown run, or a recent tree. A future
+  event (merge, exit, time) releases it. Nothing is broken: report it and stop.
+  A long hold is a reason to read the hold policy TTL, not to remove.
+- **Stuck archive candidate:** every precondition is proved and the tree has
+  unique local results, so it should be archived, but archiving keeps failing.
+  Diagnose the archive path (for example `archive_failed` rows, the
+  `worktree_archive_snapshot.py` error class). Do not retire it by hand.
+- **Dead-end hold:** a hold that no future event can release, for example an
+  open admission whose owner will never bind. This is a convergence gap even
+  though each individual hold is correct. Continue to step 3.
+
+Diagnosis never authorizes removal; any fix goes through step 3.
 
 ## 3. Classify the cause
 
