@@ -10,6 +10,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.377] - 2026-12-09
+
+### Changed
+
+- Maintenance: sync GitHub issue refs to TODO.md (#42324)
+- Documentation: worktree removal triage and registry reliability checklist (#42314)
+- Maintenance: sync GitHub issue refs to TODO.md (#42319)
+- Maintenance: sync GitHub issue refs to TODO.md (#42318)
+- Maintenance: sync GitHub issue refs to TODO.md (#42307)
+- Maintenance: sync GitHub issue refs to TODO.md (#42291)
+- Maintenance: mark t19641 complete (pr:#42285 completed:2026-12-09) (#42279)
+
+### Fixed
+
+- wait bounded local-admission deferrals in terminal verification and clean consolidation scratch files (#42325)
+- accept 0700 worktree root in snapshot (GH#42310) (#42321)
+- surface worker prelaunch lease deny reason and wait bounded local-admission reads (#42313)
+- terminally reconcile planned retirements whose paths are all gone (GH#42299) (#42305)
+- accept dirty-pr-sweep owner token as runtime admin file (GH#42297) (#42298)
+- require no release in current attempt for lease-only recovery (GH#42295) (#42296)
+- retry release-lane reads on gh-transport local-admission deferral (GH#42284) (#42285)
+
 ## [3.39.376] - 2026-12-09
 
 ### Added
