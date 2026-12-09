@@ -1496,6 +1496,8 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [ ] t19651 repo-activity-digest: group people's issues by person with per-person counts #feat ref:GH#42347
 
+- [ ] t19652 feat(chat-agent): broker named read-only data queries #feat ref:GH#42352
+
 ## In Progress
 
 

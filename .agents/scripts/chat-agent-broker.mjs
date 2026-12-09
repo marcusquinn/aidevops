@@ -8,7 +8,8 @@
 // participants and each turn's requesters. This loopback HTTP service lets a session
 //   - read files of a desktop-synced Nextcloud tree, limited to what everyone in the channel
 //     may see (chat-agent-broker-files.mjs), and
-//   - file review-held GitHub issues on one repository (chat-agent-broker-issues.mjs),
+//   - file review-held GitHub issues on one repository (chat-agent-broker-issues.mjs), and
+//   - run named, operator-defined read-only data queries (chat-agent-broker-data.mjs),
 // using a capability the bridge puts in that turn's system prompt. A capability is
 // `<turnId>.<hmac>` and is valid only while that turn is live, so it never works from another
 // channel or after the turn has ended. The HMAC key lives outside the sandbox.
@@ -22,6 +23,7 @@ import { FileScope } from "./chat-agent-broker-files.mjs";
 import { BrokerError, cleanRel, scopeRoots } from "./chat-agent-broker-paths.mjs";
 import { loadKey, send, readBody } from "./chat-agent-broker-http.mjs";
 import { IssueDesk } from "./chat-agent-broker-issues.mjs";
+import { DataDesk } from "./chat-agent-broker-data.mjs";
 import { brokerPromptSection } from "./chat-agent-broker-prompt.mjs";
 
 const AUDIENCE_CACHE_MS = 60000;
@@ -51,6 +53,8 @@ const ROUTES = {
   "POST /v1/issues": (b, c) => b.fileIssue(c.turn, c.req),
   "GET /v1/issues/search": async (b, c) => ({ body: await b.requireIssues().search(c.q.get("q")) }),
   "GET /v1/issues/view": async (b, c) => ({ body: await b.requireIssues().view(c.q.get("number")) }),
+  "GET /v1/data": async (b) => ({ body: await b.requireData().list() }),
+  "GET /v1/data/run": (b, c) => b.runData(c.turn, c.q),
 };
 
 
@@ -63,6 +67,7 @@ export class Broker {
     this.key = loadKey(this.cfg.keyFile || join(homedir(), ".config", "aidevops", "chat-agent", `${cfg.profile}.broker-key`));
     this.files = this.cfg.files?.localRoot ? new FileScope(this.cfg.files) : null;
     this.issues = this.cfg.issues?.repo ? new IssueDesk(this.cfg.issues, ctx.log) : null;
+    this.data = this.cfg.data?.command ? new DataDesk(this.cfg.data, ctx.log) : null;
     const f = this.cfg.files || {};
     this.dav = f.davUserEnv && process.env[f.davUserEnv] && process.env[f.davPasswordEnv]
       ? new NextcloudClient({ baseUrl: cfg.nextcloud.url, user: process.env[f.davUserEnv], password: process.env[f.davPasswordEnv] })
@@ -130,6 +135,18 @@ export class Broker {
     return this.issues;
   }
 
+  requireData() {
+    if (!this.data) throw new BrokerError(404, "data queries are not configured for this agent");
+    return this.data;
+  }
+
+  async runData(turn, q) {
+    const desk = this.requireData();
+    const aud = await this.audience(turn.token);
+    const who = [...new Set(turn.mentions.map((m) => m.actorId))];
+    return { body: await desk.run(q.get("name"), q, aud, who, this.where(turn)) };
+  }
+
   async links(paths, roots) {
     if (!this.dav) throw new BrokerError(404, "file links are not configured (broker.files.davUserEnv)");
     const prefix = cleanRel(this.cfg.files.remoteRoot || "");
@@ -157,6 +174,7 @@ export class Broker {
       unknownParticipants: aud.unknown,
       fileRoots: this.files ? roots : null,
       issues: this.issues ? { repo: this.issues.repo, filedThisTurn: turn.issuesFiled || [] } : null,
+      data: this.data ? { teamQueries: aud.unknown.length === 0 } : null,
     };
     if (this.files && reason) body.fileScopeClosed = reason;
     return { body };
@@ -197,7 +215,7 @@ export class Broker {
     return new Promise((resolve, reject) => {
       this.server.once("error", reject);
       this.server.listen(this.cfg.port, "127.0.0.1", () => {
-        this.ctx.log(`broker listening on ${this.url} (files: ${this.files ? "on" : "off"}, issues: ${this.issues ? this.issues.repo : "off"})`);
+        this.ctx.log(`broker listening on ${this.url} (files: ${this.files ? "on" : "off"}, issues: ${this.issues ? this.issues.repo : "off"}, data: ${this.data ? "on" : "off"})`);
         resolve();
       });
     });

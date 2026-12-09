@@ -688,6 +688,17 @@ cmd_doctor() {
 			gh repo view "$broker_repo" --json name >/dev/null 2>&1 && rc=0 || rc=1
 			_check "$rc" "broker issues repo readable with gh: ${broker_repo}" || fails=$((fails + 1))
 		fi
+		local data_argv=() data_arg
+		while IFS= read -r data_arg; do
+			data_argv+=("$data_arg")
+		done < <(jq -r '.broker.data.command[]? // empty' "$file")
+		if [[ ${#data_argv[@]} -gt 0 ]]; then
+			[[ -x "${data_argv[0]}" ]] && rc=0 || rc=1
+			_check "$rc" "broker data adapter executable: ${data_argv[0]}" || fails=$((fails + 1))
+			# describe is static (no secrets, no network): it must list at least one query.
+			"${data_argv[@]}" describe 2>/dev/null | jq -e '.queries | length > 0' >/dev/null 2>&1 && rc=0 || rc=1
+			_check "$rc" "broker data adapter describes its queries" || fails=$((fails + 1))
+		fi
 	fi
 	local health
 	health="$(_server_health "$profile")"
