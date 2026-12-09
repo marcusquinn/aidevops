@@ -26,6 +26,10 @@ unset AIDEVOPS_SCHEDULER
 
 # Override only host identity and external tools, never the setup dispatcher.
 # This also makes the regression executable on non-systemd hosts and macOS.
+uname() {
+	printf 'Linux\n'
+	return 0
+}
 aidevops_systemd_host() { return 0; }
 enable_calls=0
 cron_writes="$HOME/cron-writes"
@@ -52,6 +56,7 @@ crontab() {
 	return 1
 }
 print_info() { return 0; }
+print_warning() { return 0; }
 print_error() {
 	local message="$1"
 	errors+="$message"$'\n'
@@ -153,6 +158,10 @@ rm -f "$cron_writes"
 (
 	# shellcheck source=../worker-watchdog.sh
 	source "$TEST_SCRIPTS_DIR/worker-watchdog.sh"
+	uname() {
+		printf 'Linux\n'
+		return 0
+	}
 	aidevops_systemd_host() { return 0; }
 	unset AIDEVOPS_SCHEDULER
 	# User-manager probe flaps (141); backend must stay systemd.
@@ -281,6 +290,17 @@ printf 'PASS: worker-watchdog backend follows the shared resolver and never fall
 	[[ "$submit_calls" -eq 14 && "$probe_calls" -eq 0 && "$(wc -l <"$fallback_calls")" -eq 8 ]]
 	printf 'PASS: the shared host gate prevents offload attempts on macOS\n'
 )
+
+# GH#41482: enforce the macOS executability claim on Linux hosts too by
+# re-running the suite once under a simulated Darwin uname shim on PATH.
+if [[ -z "${_TEST_SCHEDULER_DARWIN_REEXEC:-}" && "$(command uname -s)" != "Darwin" && "${1:-}" != --systemd-runtime ]]; then
+	darwin_bin="$HOME/darwin-shim-bin"
+	mkdir -p "$darwin_bin"
+	printf '#!/bin/sh\necho Darwin\n' >"$darwin_bin/uname"
+	chmod +x "$darwin_bin/uname"
+	_TEST_SCHEDULER_DARWIN_REEXEC=1 PATH="$darwin_bin:$PATH" bash "${BASH_SOURCE[0]}" >/dev/null
+	printf 'PASS: suite passes end-to-end under simulated Darwin uname\n'
+fi
 
 # Explicit runtime verification on a systemd host with a working user manager.
 # Use harmless payloads, not repository cleanup or a real CodeGraph index build.
