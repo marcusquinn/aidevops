@@ -243,13 +243,17 @@ _stale_recovery_launch_failure_runner_from_pages() {
 
 #######################################
 # Find the latest stale-recovery tick timestamp in slurped GitHub comments.
+# Numeric ticks win over launch-failure ticks: a launch-failure cursor is newer
+# than a merged partial PR that landed after the numeric tick (GH#42304).
 # Args: $1 = slurped comments pages JSON
 # Output: ISO timestamp or empty
 #######################################
 _stale_recovery_latest_tick_ts_from_pages() {
 	local comments_pages="$1"
 	printf '%s' "$comments_pages" | jq -r '
-		[.[] | .[]? | select(.body // "" | test("<!-- stale-recovery-tick:([1-9]|launch-failure )"))]
+		[.[] | .[]? | select(.body // "" | test("<!-- stale-recovery-tick:([1-9]|launch-failure )"))] as $ticks
+		| ([$ticks[] | select(.body | test("<!-- stale-recovery-tick:[1-9]"))]) as $numeric
+		| (if ($numeric | length) > 0 then $numeric else $ticks end)
 		| sort_by(.created_at, .id) | last
 		| if . == null then empty else
 			(.body // "" | capture("<!-- stale-recovery-checked-through:(?<ts>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) -->")?.ts) // .created_at // empty

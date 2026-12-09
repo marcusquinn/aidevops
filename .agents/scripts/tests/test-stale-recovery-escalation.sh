@@ -837,9 +837,18 @@ if _stale_recovery_launch_failure_counted_from_pages "$lf_pages_counted" stale-r
 else
 	print_result "Counted launch-failure runner is reported per login" 1
 fi
-lf_check "Latest tick timestamp includes launch-failure ticks" \
+lf_check "Latest tick timestamp prefers numeric ticks over launch-failure ticks (GH#42304)" \
 	"$(_stale_recovery_latest_tick_ts_from_pages "$(lf_pages "$(lf_tick 2026-01-01T00:00:01Z '<!-- stale-recovery-tick:1 -->')" \
-		"$(lf_tick 2026-01-01T00:00:09Z "$LF_TICK_STALE")")")" 2026-01-01T00:00:09Z
+		"$(lf_tick 2026-01-01T00:00:09Z "$LF_TICK_STALE")")")" 2026-01-01T00:00:01Z
+lf_check "Latest tick timestamp falls back to launch-failure ticks alone" \
+	"$(_stale_recovery_latest_tick_ts_from_pages "$(lf_pages "$(lf_tick 2026-01-01T00:00:09Z "$LF_TICK_STALE")")")" 2026-01-01T00:00:09Z
+# GH#42304 timeline: tick 1 (checked-through T0), merged partial PR, never-launched
+# claim, launch-failure tick. The lookup bound must stay at T0, not the claim.
+gh42304_tick1=$(lf_tick 2026-01-01T00:02:00Z $'<!-- stale-recovery-tick:1 -->\n<!-- stale-recovery-checked-through:2026-01-01T00:01:00Z -->')
+gh42304_lf=$(lf_tick 2026-01-01T05:00:00Z $'<!-- stale-recovery-tick:launch-failure runner=stale-runner -->\n<!-- stale-recovery-checked-through:2026-01-01T04:59:00Z -->')
+gh42304_pages=$(lf_pages "$gh42304_tick1" "$gh42304_lf")
+lf_check "Never-launched claim does not move the merged-PR lookup bound past tick 1" \
+	"$(_stale_recovery_progress_since "$(_stale_recovery_latest_tick_ts_from_pages "$gh42304_pages")" 2026-01-01T04:30:15Z)" 2026-01-01T00:01:00Z
 lf_check "Never-launched claim names its runner" \
 	"$(_stale_recovery_launch_failure_runner_from_pages "$(lf_pages "$(lf_claim stale-runner 2026-01-01T00:00:01Z t1)")" stale-runner)" stale-runner
 lf_check "Ready lease means the claim launched" \
