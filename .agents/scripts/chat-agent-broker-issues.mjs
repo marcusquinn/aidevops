@@ -39,6 +39,16 @@ export function requesterLabel(prefix, actorId) {
   return id ? `${prefix}${id}` : "";
 }
 
+/** Footer naming who asked, where, and whether the issue is held for review. */
+function issueFooter(people, where, agentName, held) {
+  const asked = people.map((p) => `${p.name || p.actorId} (@${p.actorId})`).join(", ");
+  const by = agentName ? ` · filed by ${agentName}` : "";
+  const status = held
+    ? `**Held for maintainer review** (\`${HOLD}\`): a maintainer confirms, clarifies, declines or asks for more information before any work is dispatched.`
+    : "**Filed by a maintainer**: confirmed in chat, so not held for review.";
+  return ["", "---", `Requested in team chat by ${asked} · channel [${where.channel}](${where.url}) · message #${where.messageId}${by}.`, "", status].join("\n");
+}
+
 export class IssueDesk {
   constructor(issuesCfg, log) {
     if (!/^[\w.-]+\/[\w.-]+$/.test(issuesCfg.repo || "")) throw new Error("broker.issues.repo must be owner/repo");
@@ -84,8 +94,8 @@ export class IssueDesk {
     }
   }
 
-  /** {number, url} of the created issue. who: [{actorId, name}], where: {channel, url, messageId}. */
-  async create({ type, title, body, hold }, turn, where, agentName) {
+  /** {kind, title, text} of a valid request, or a 4xx naming what is wrong. */
+  validate({ type, title, body }, turn) {
     const kind = String(type || "").toLowerCase();
     if (!this.cfg.typeLabels[kind]) throw new BrokerError(400, `type must be one of: ${Object.keys(this.cfg.typeLabels).join(", ")}`);
     const cleanTitle = String(title || "").replace(/\s+/g, " ").trim().slice(0, 200);
@@ -95,9 +105,14 @@ export class IssueDesk {
     if (text.length > 60000) throw new BrokerError(413, "body is too long (60000 characters at most)");
     turn.issuesFiled ||= [];
     if (turn.issuesFiled.length >= this.cfg.maxPerTurn) throw new BrokerError(429, `at most ${this.cfg.maxPerTurn} issues per request`);
+    return { kind, title: cleanTitle, text };
+  }
 
+  /** {number, url} of the created issue. who: [{actorId, name}], where: {channel, url, messageId}. */
+  async create(request, turn, where, agentName) {
+    const { kind, title: cleanTitle, text } = this.validate(request, turn);
     const people = [...new Map(turn.mentions.map((m) => [m.actorId, m])).values()];
-    const held = hold === true || !this.maintainerTurn(turn);
+    const held = request.hold === true || !this.maintainerTurn(turn);
     const labels = this.baseLabels(held);
     labels.add(this.cfg.typeLabels[kind]);
     for (const p of people) {
@@ -105,16 +120,7 @@ export class IssueDesk {
       if (l) labels.add(l);
     }
     await this.ensureLabels(labels);
-    const asked = people.map((p) => `${p.name || p.actorId} (@${p.actorId})`).join(", ");
-    const footer = [
-      "",
-      "---",
-      `Requested in team chat by ${asked} · channel [${where.channel}](${where.url}) · message #${where.messageId}${agentName ? ` · filed by ${agentName}` : ""}.`,
-      "",
-      held
-        ? `**Held for maintainer review** (\`${HOLD}\`): a maintainer confirms, clarifies, declines or asks for more information before any work is dispatched.`
-        : "**Filed by a maintainer**: confirmed in chat, so not held for review.",
-    ].join("\n");
+    const footer = issueFooter(people, where, agentName, held);
     // A person asked for it, so origin:interactive (the bridge runs headless and would otherwise
     // be detected as a worker). No self-assignment: the maintainer triages, nobody owns it yet.
     labels.add(ORIGIN);
