@@ -84,13 +84,13 @@ def create_seed(repo, volume_dir):
 
 def main(argv):
     """CLI for worktree-volume-helper.sh: seed <repo> <volume-dir> | key <repo>."""
-    from _worktree_dependency_hoisted_clone import workspace_is_hoisted
+    from _worktree_dependency_hoisted_clone import repo_is_hoisted
 
     if len(argv) == 3 and argv[1] == "key":
         print(seed_key(argv[2]))
         return 0
     if len(argv) == 4 and argv[1] == "seed":
-        if not workspace_is_hoisted(argv[2], argv[2]):
+        if not repo_is_hoisted(argv[2]):
             print("seed-unsupported: not a hoisted pnpm workspace", file=sys.stderr)
             return 3
         print(create_seed(argv[2], argv[3]))

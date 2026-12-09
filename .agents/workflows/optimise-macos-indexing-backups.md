@@ -32,7 +32,9 @@ mode: subagent
 Time Machine local snapshots are APFS volume snapshots, so deleting worktrees on the Data volume can free no `df` space until snapshots thin, even when the worktree base is TM-excluded. `worktree-volume-helper.sh` (dry-run by default) adds a no-quota APFS volume in the same container, excludes it from Time Machine and Spotlight, and prints `AIDEVOPS_WORKTREE_BASE_DIR` / `AIDEVOPS_DEPENDENCY_SEED_DIR`. Existing worktrees are never moved.
 
 ```bash
-~/.aidevops/agents/scripts/worktree-volume-helper.sh create --apply
+# Privileged human-owned setup (requires root + Full Disk Access for tmutil -v / mdutil):
+sudo ~/.aidevops/agents/scripts/worktree-volume-helper.sh create --apply
+# Run seed as the regular repository-owning user (trusted-source checks reject foreign-owned files):
 ~/.aidevops/agents/scripts/worktree-volume-helper.sh seed <repo-path> --apply
 ~/.aidevops/agents/scripts/worktree-volume-helper.sh status
 ```

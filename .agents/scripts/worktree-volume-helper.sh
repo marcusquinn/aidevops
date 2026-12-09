@@ -77,6 +77,17 @@ _volume_path() {
 	return 0
 }
 
+_is_mounted_apfs_volume() {
+	local volume="$1"
+	local info="" mount_point="" fs_type=""
+	[[ -d "$volume" && ! -L "$volume" ]] || return 1
+	info="$(diskutil info "$volume" 2>/dev/null)" || return 1
+	mount_point="$(printf '%s\n' "$info" | awk -F: '/^[[:space:]]*Mount Point:/ && !seen {sub(/^[[:space:]]+/, "", $2); print $2; seen=1}')"
+	fs_type="$(printf '%s\n' "$info" | awk -F: '/^[[:space:]]*(File System Personality|Type \(Bundle\)):/ && !seen {sub(/^[[:space:]]+/, "", $2); print $2; seen=1}')"
+	[[ "$mount_point" == "$volume" && "$fs_type" == *APFS* ]]
+	return $?
+}
+
 _cmd_create() {
 	local name="$DEFAULT_NAME" container="" apply=0
 	local opt
@@ -96,8 +107,13 @@ _cmd_create() {
 	fi
 	local volume
 	volume="$(_volume_path "$name")"
-	if [[ -d "$volume" ]]; then
-		printf 'volume already mounted at %s; skipping addVolume\n' "$volume"
+	if [[ -e "$volume" || -L "$volume" ]]; then
+		if _is_mounted_apfs_volume "$volume"; then
+			printf 'volume already mounted at %s; skipping addVolume\n' "$volume"
+		else
+			printf 'refusing to reuse %s: exists but is not a mounted APFS volume\n' "$volume" >&2
+			return 1
+		fi
 	else
 		[[ -n "$container" ]] || container="$(_data_container)"
 		if [[ -z "$container" ]]; then
@@ -106,7 +122,7 @@ _cmd_create() {
 		fi
 		_run "$apply" diskutil apfs addVolume "$container" APFS "$name"
 	fi
-	_run "$apply" tmutil addexclusion -v "$name"
+	_run "$apply" tmutil addexclusion -v "$volume"
 	_run "$apply" mdutil -i off "$volume"
 	printf '\nAdd to your shell profile or ~/.config/aidevops/credentials.sh (new worktrees only):\n'
 	printf '  export AIDEVOPS_WORKTREE_BASE_DIR="%s/worktrees"\n' "$volume"
@@ -131,7 +147,7 @@ _cmd_seed() {
 	_require_macos || return 1
 	local volume
 	volume="$(_volume_path "$name")"
-	[[ -d "$volume" ]] || { printf 'volume %s not mounted; run create first\n' "$volume" >&2; return 1; }
+	_is_mounted_apfs_volume "$volume" || { printf 'volume %s is not a mounted APFS volume; run create first\n' "$volume" >&2; return 1; }
 	local seed_dir="$volume/$SEED_DIR_NAME" store_dir="$volume/.pnpm-store"
 	_run "$apply" mkdir -p "$seed_dir" "$volume/worktrees"
 	if [[ "$apply" == "1" ]]; then
@@ -152,14 +168,18 @@ _cmd_status() {
 	_require_macos || return 1
 	local volume
 	volume="$(_volume_path "$name")"
-	if [[ ! -d "$volume" ]]; then
+	if [[ ! -e "$volume" && ! -L "$volume" ]]; then
 		printf 'volume=absent\n'
 		return 0
+	fi
+	if ! _is_mounted_apfs_volume "$volume"; then
+		printf 'volume=not-apfs-mount (%s)\n' "$volume"
+		return 1
 	fi
 	printf 'volume=%s\n' "$volume"
 	printf 'tm_excluded=%s\n' "$(tmutil isexcluded "$volume" 2>/dev/null | grep -c Excluded || true)"
 	printf 'spotlight=%s\n' "$(mdutil -s "$volume" 2>/dev/null | tail -1 | sed 's/^[[:space:]]*//')"
-	printf 'local_snapshots=%s\n' "$(tmutil listlocalsnapshots "$volume" 2>/dev/null | grep -c . || true)"
+	printf 'local_snapshots=%s\n' "$(tmutil listlocalsnapshots "$volume" 2>/dev/null | grep -c '^com\.apple\.TimeMachine\.' || true)"
 	printf 'AIDEVOPS_WORKTREE_BASE_DIR=%s\n' "${AIDEVOPS_WORKTREE_BASE_DIR:-<unset>}"
 	return 0
 }
