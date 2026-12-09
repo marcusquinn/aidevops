@@ -152,8 +152,8 @@ _get_proc_ppid() {
 _is_ai_runtime_comm() {
 	local comm="${1:-}"
 	case "$comm" in
-	# OpenCode runtime (may appear as ".opencode" on Linux)
-	opencode | .opencode)
+	# OpenCode runtime (V1: opencode/.opencode; V2 service/shim: opencode-cli/opencode2)
+	opencode | .opencode | opencode-cli | .opencode-cli | opencode2 | .opencode2)
 		return 0
 		;;
 	# Claude Code CLI
@@ -184,22 +184,44 @@ _is_shell_comm() {
 	return 1
 }
 
+# Check if a command name is a transient wrapper between a tool call and its AI
+# runtime (shells and OpenCode 2's opencode-pty relay). Never include terminal
+# multiplexers (tmux/screen) so independent user panes stay isolated.
+_is_transient_runtime_wrapper_comm() {
+	local comm="${1:-}"
+	_is_shell_comm "$comm" && return 0
+	case "$comm" in
+	opencode-pty | .opencode-pty)
+		return 0
+		;;
+	esac
+	return 1
+}
+
+# Resolve the caller's interactive session ID from runtime environment variables.
+_wt_caller_session_id() {
+	printf '%s' "${OPENCODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}"
+	return 0
+}
+
 # Resolve the long-lived process ID that should own a worktree lock.
 # Priority:
 #   1) Explicit override (first argument)
-#   2) OpenCode interactive PID (OPENCODE_PID)
-#   3) If PPID is a transient shell whose parent is a known AI runtime,
-#      return the AI runtime PID (GH#18090 fix)
-#   4) PPID as-is (stable user shell or other long-lived process)
-#   5) Current shell PID ($$)
+#   2) Managed systemd worktree invocation leader
+#   3) OpenCode interactive PID (OPENCODE_PID)
+#   4) Bounded ancestor walk through transient shells and opencode-pty to a
+#      known AI runtime (GH#18090, GH#42372)
+#   5) Live AI-runtime AIDEVOPS_LIFECYCLE_RUNTIME_PID (covers deeper tool-call
+#      stacks where a non-shell helper sits between the shell and this call)
+#   6) PPID as-is (stable user shell or other long-lived process)
+#   7) Current shell PID ($$)
 # Returns: PID string on stdout
 #
-# GH#18090: Interactive sessions (Claude Code, OpenCode) spawn short-lived bash
-# subprocesses for tool calls. Registering PPID directly causes stale registry
-# entries because the bash process exits immediately after the tool call.
-# We check one level up: if PPID is a shell AND its parent is a known AI runtime,
-# use the AI runtime PID. This avoids collapsing independent user shell sessions
-# (e.g. multiple tmux panes) under a single parent PID.
+# GH#18090 / GH#42372: Interactive sessions (Claude Code, OpenCode 1 & 2) spawn
+# short-lived shells (and on OpenCode 2, `zsh -> opencode-pty -> opencode-cli`)
+# for tool calls. Walking boundedly through transient wrappers only avoids
+# registering a dead shell while never collapsing independent user shell
+# sessions (e.g. multiple tmux panes) under a single terminal/multiplexer PID.
 _resolve_worktree_owner_pid() {
 	local explicit_pid="${1:-}"
 	if [[ -n "$explicit_pid" ]]; then
@@ -226,23 +248,43 @@ _resolve_worktree_owner_pid() {
 	fi
 
 	if [[ -n "${PPID:-}" ]]; then
-		# Check if PPID is a transient shell subprocess of a known AI runtime.
-		# If so, register the AI runtime PID instead of the short-lived shell.
-		local ppid_comm
-		ppid_comm=$(_get_proc_comm "$PPID")
-		if _is_shell_comm "$ppid_comm"; then
-			local grandparent_pid
-			grandparent_pid=$(_get_proc_ppid "$PPID")
-			if [[ -n "$grandparent_pid" ]] && [[ "$grandparent_pid" -gt 1 ]] 2>/dev/null; then
-				local grandparent_comm
-				grandparent_comm=$(_get_proc_comm "$grandparent_pid")
-				if _is_ai_runtime_comm "$grandparent_comm"; then
-					# PPID is a shell spawned by an AI runtime — use the runtime PID
-					printf '%s' "$grandparent_pid"
-					return 0
-				fi
+		# Walk up boundedly through transient shells and OpenCode 2's opencode-pty
+		# relay to locate the hosting AI runtime PID (GH#42372).
+		local walk_pid="$PPID"
+		local walk_comm=""
+		local next_pid=""
+		local max_hops=8
+		local hop=0
+		while [[ "$hop" -lt "$max_hops" ]] && [[ "$walk_pid" =~ ^[1-9][0-9]*$ ]] && [[ "$walk_pid" -gt 1 ]]; do
+			walk_comm=$(_get_proc_comm "$walk_pid")
+			if _is_ai_runtime_comm "$walk_comm"; then
+				printf '%s' "$walk_pid"
+				return 0
+			fi
+			if ! _is_transient_runtime_wrapper_comm "$walk_comm"; then
+				break
+			fi
+			next_pid=$(_get_proc_ppid "$walk_pid")
+			if [[ -z "$next_pid" || "$next_pid" == "$walk_pid" ]]; then
+				break
+			fi
+			walk_pid="$next_pid"
+			hop=$((hop + 1))
+		done
+
+		# Fallback for deeper tool-call stacks (e.g. helper scripts via python/node)
+		# when the plugin stamped AIDEVOPS_LIFECYCLE_RUNTIME_PID for a live AI runtime.
+		local runtime_pid="${AIDEVOPS_LIFECYCLE_RUNTIME_PID:-}"
+		if [[ "$runtime_pid" =~ ^[1-9][0-9]*$ ]] && [[ "$runtime_pid" -gt 1 ]] &&
+			kill -0 "$runtime_pid" 2>/dev/null; then
+			local runtime_comm=""
+			runtime_comm=$(_get_proc_comm "$runtime_pid")
+			if _is_ai_runtime_comm "$runtime_comm"; then
+				printf '%s' "$runtime_pid"
+				return 0
 			fi
 		fi
+
 		# PPID is not a transient AI-runtime shell — use it as-is
 		printf '%s' "$PPID"
 		return 0
@@ -469,7 +511,7 @@ register_worktree() {
 	done
 
 	if [[ -z "$session_id" ]]; then
-		session_id="${OPENCODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}"
+		session_id=$(_wt_caller_session_id)
 	fi
 
 	local owner_pid
@@ -554,7 +596,7 @@ claim_worktree_ownership() {
 	done
 
 	if [[ -z "$session_id" ]]; then
-		session_id="${OPENCODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}"
+		session_id=$(_wt_caller_session_id)
 	fi
 
 	local owner_pid
@@ -1065,7 +1107,7 @@ _wt_owner_generation_contract_for_path() {
 	local separator=$'\x1f'
 	local owner_contract=""
 	owner_contract=$(_wt_sqlite3 -separator "$separator" "$WORKTREE_REGISTRY_DB" "
-        SELECT owner_pid, COALESCE(owner_process_start, ''), COALESCE(created_at, '')
+        SELECT owner_pid, COALESCE(owner_process_start, ''), COALESCE(created_at, ''), COALESCE(owner_session, '')
         FROM worktree_owners
         WHERE worktree_path = '$(_wt_sql_escape "$wt_path")';
 	" 2>/dev/null) || return 1
@@ -1168,6 +1210,7 @@ _wt_legacy_dispatch_precreate_systemd_owner_expired() {
 _wt_is_worktree_owned_by_others_for_resolved_pid() {
 	local wt_path="$1"
 	local my_pid="$2"
+	local caller_session="${3:-}"
 
 	[[ ! -f "$WORKTREE_REGISTRY_DB" ]] && return 1
 	_init_registry_db || return 0
@@ -1177,8 +1220,9 @@ _wt_is_worktree_owned_by_others_for_resolved_pid() {
 	local owner_pid=""
 	local registered_process_start=""
 	local registered_created_at=""
+	local registered_owner_session=""
 	owner_contract=$(_wt_owner_generation_contract_for_path "$wt_path") || return 0
-	IFS=$'\x1f' read -r owner_pid registered_process_start registered_created_at <<<"$owner_contract"
+	IFS=$'\x1f' read -r owner_pid registered_process_start registered_created_at registered_owner_session <<<"$owner_contract"
 
 	# No owner registered
 	[[ -z "$owner_pid" ]] && return 1
@@ -1187,7 +1231,11 @@ _wt_is_worktree_owned_by_others_for_resolved_pid() {
 		local current_process_start=""
 		current_process_start=$(_wt_process_start_token_for_pid "$my_pid") || return 0
 		if [[ -n "$registered_process_start" && "$registered_process_start" == "$current_process_start" ]]; then
-			return 1
+			# GH#42372: OpenCode 2 sessions share one opencode-cli service PID.
+			# Only treat the row as self-owned when the session matches or either side is unscoped.
+			if [[ -z "$registered_owner_session" || -z "$caller_session" || "$registered_owner_session" == "$caller_session" ]]; then
+				return 1
+			fi
 		fi
 	fi
 
@@ -1259,8 +1307,10 @@ _wt_is_worktree_owned_by_others_for_resolved_pid() {
 is_worktree_owned_by_others() {
 	local wt_path="$1"
 	local my_pid=""
+	local caller_session=""
 	my_pid=$(_resolve_worktree_owner_pid "")
-	_wt_is_worktree_owned_by_others_for_resolved_pid "$wt_path" "$my_pid"
+	caller_session=$(_wt_caller_session_id)
+	_wt_is_worktree_owned_by_others_for_resolved_pid "$wt_path" "$my_pid" "$caller_session"
 	return $?
 }
 
