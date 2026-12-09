@@ -1,0 +1,36 @@
+object fa6a55a0586f7f3c4531d0bdc05e1e4fdebf5b43
+type commit
+tag v3.39.377
+tagger marcusquinn <6428977+marcusquinn@users.noreply.github.com> 1796825789 +0000
+
+Release v3.39.377 - AI DevOps Framework
+
+Aidevops-Version: 3.39.377
+Aidevops-Source-PR: 42325
+Aidevops-Source-Merge: f035e317d78d689b90dc1a96c05ec134b101788c
+Aidevops-Snapshot-Base: 41bdb9407f69e786dcd7161413856dbedb4af888
+Aidevops-Aggregated-Source: 42279@fbfa18e57376c9dadd2bc423ac8f52c0949434fd
+Aidevops-Aggregated-Source: 42285@11e6dd71ffc555a8a9241dd212ff89636242f6dd
+Aidevops-Aggregated-Source: 42289@d8628e1e1e058009ecb7598a2ef50600a56f8a7b
+Aidevops-Aggregated-Source: 42290@7da5a0dc0bf54cd660fa87fa2fa885ecb562c330
+Aidevops-Aggregated-Source: 42291@1ea71bada4157a5cfb9f134a753109841316683b
+Aidevops-Aggregated-Source: 42296@dcbd8ca7dda3eae39d9b2106506aec05271abe7e
+Aidevops-Aggregated-Source: 42298@394d780cc1378619a3991205e4a152d480551530
+Aidevops-Aggregated-Source: 42300@f122d7b3e16d287148979ff5b1942faf8163aabe
+Aidevops-Aggregated-Source: 42305@2e4758fc54c7890569238b821bdef05b92b82b31
+Aidevops-Aggregated-Source: 42307@dcf39748b1026f825657f1be457d6b39bf59dcf9
+Aidevops-Aggregated-Source: 42311@32c8253e58fb7d6e542856c20e42534e2146db44
+Aidevops-Aggregated-Source: 42313@39a966da3c8f4f33fcd28de2d9fdf099da48bee8
+Aidevops-Aggregated-Source: 42314@d3e78a0c71a580c969641405a2150d116745c0b0
+Aidevops-Aggregated-Source: 42315@1c01ef2a335d5aad77d9d457a566a068b220b10c
+Aidevops-Aggregated-Source: 42318@a2515b5e437f456ec58f1ea62e7c5e453fc670de
+Aidevops-Aggregated-Source: 42319@61323237c36561bed50b633b08add5743d411c93
+Aidevops-Aggregated-Source: 42321@efa07c7420aaf042cd5afa1453e9fe69d1d8b9f2
+Aidevops-Aggregated-Source: 42324@90beebf2d490b5b1b09395a3ec3e7512360a7ee8
+Aidevops-Aggregated-Source: 42325@f035e317d78d689b90dc1a96c05ec134b101788c
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg5IliwL42sBxfqQz9UN/AwvOgBI
+tXO/S10O+PgxbPV78AAAADZ2l0AAAAAAAAAAZzaGE1MTIAAABTAAAAC3NzaC1lZDI1NTE5
+AAAAQHzd+Kvx4q95AyeI60eXt3D+SiKp5WZuIq+IjmVPCbAYitcqCU6/WjmlhOJVI+wQMJ
+rsg3nZGpzyUXIDz2ngZA4=
+-----END SSH SIGNATURE-----
