@@ -2559,7 +2559,7 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
   - [x] t19625 lifecycle: registry retires finished PR-bound worktrees and adopts the unenrolled backlog #enhancement #auto-dispatch parent:t19621 ref:GH#41980 logged:2026-12-07 pr:#42154 completed:2026-12-08
   - [ ] t19626 lifecycle: delete legacy cleanup pass and reclaim/Bash removal decisions (registry is the only authority) #enhancement #parent-task parent:t19621 ref:GH#41982 logged:2026-12-07
     - [x] t19632 lifecycle: release registry admission and Git registration when restore-proof slots are cleaned #auto-dispatch #feat parent:t19626 ref:GH#42173 logged:2026-12-08 pr:#42182 completed:2026-12-08
-    - [ ] t19633 lifecycle: reconcile junk registry admissions and add per-reason hold policy (recheck, TTL, needs-attention) #auto-dispatch #feat parent:t19626 ref:GH#42174 logged:2026-12-08
+    - [x] t19633 lifecycle: reconcile junk registry admissions and add per-reason hold policy (recheck, TTL, needs-attention) #auto-dispatch #feat parent:t19626 ref:GH#42174 pr:#42222 logged:2026-12-08 completed:2026-12-09
     - [x] t19634 lifecycle: add read-only worktree removal attribution report to worker-registry.py #auto-dispatch #feat parent:t19626 ref:GH#42175 logged:2026-12-08 pr:#42177 completed:2026-12-08
   - [x] t19631 pulse cleanup: run the lifecycle registry pass before reclaim and observation-era passes #feat parent:t19621 ref:GH#42164 logged:2026-12-08 pr:#42165 completed:2026-12-08
 
