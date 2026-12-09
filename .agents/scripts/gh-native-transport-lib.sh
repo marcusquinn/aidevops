@@ -679,6 +679,14 @@ _shim_single_jq_filter_is_impure() {
 	[[ "$filter" =~ $impure_re ]]
 }
 
+# gh's built-in gojq decodes the contents API's 60-column wrapped base64, but
+# system jq 1.7+/1.8 @base64d rejects embedded newlines (GH#39029). Filters that
+# decode base64 keep native gh --jq semantics instead of local offload.
+_shim_single_jq_filter_diverges() {
+	local filter="$1"
+	[[ "$filter" == *"@base64d"* ]]
+}
+
 _shim_single_jq_validate_target() {
 	local method="$1"
 	local endpoint="$2"
@@ -696,6 +704,7 @@ _shim_single_jq_validate_target() {
 	"" | graphql | graphql/* | rate_limit | user | user/*) return 1 ;;
 	esac
 	_shim_single_jq_filter_is_impure "$filter" && return 1
+	_shim_single_jq_filter_diverges "$filter" && return 1
 	jq -n "empty | (${filter}"$'\n'")" >/dev/null 2>&1 || return 1
 	return 0
 }

@@ -249,6 +249,8 @@ _ghrp_extract_local_jq() {
 	done
 
 	[[ "$jq_count" -eq 1 && -n "$candidate_filter" ]] || return 0
+	# System jq @base64d rejects GitHub's wrapped base64 that gh's gojq accepts (GH#39029); stay native.
+	[[ "$candidate_filter" != *"@base64d"* ]] || return 0
 	jq -n "empty | (${candidate_filter}"$'\n'")" >/dev/null 2>&1 || return 0
 	_GHRP_LOCAL_JQ_ENABLED=1
 	_GHRP_LOCAL_JQ_FILTER="$candidate_filter"
