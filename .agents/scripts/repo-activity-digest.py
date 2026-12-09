@@ -5,8 +5,9 @@
 
 Prints Markdown sized for one chat message: releases, work merged by people
 (origin:interactive) and by automation (grouped by conventional type), issue flow, who did
-what on origin:interactive issues, chat-filed issues (--marker-label) and search links for
-the window. Items labelled security/security-review are left out.
+what on origin:interactive issues (all of them; --max-items caps the other lists), chat-filed
+issues (--marker-label) and search links for the window. Items labelled
+security/security-review are left out.
 
   repo-activity-digest.py --repo owner/repo [--hours 24] [--marker-label nextcloud-talk]
                           [--requester-prefix talk:] [--title "Daily update"] [--max-items 8]
@@ -24,7 +25,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote_plus
 
-from _repo_activity_gather import GatherError, gather
+from _repo_activity_gather import EXCLUDE, GatherError, gather
 from _repo_activity_text import (bare_title, cap_message, capped, clean_title, counts_text, filtered, is_human,
                                  is_unlabelled_human, kind_of, link)
 
@@ -54,7 +55,8 @@ class Digest:
         self.since_iso = since.strftime("%Y-%m-%dT%H:%M:%SZ")  # GitHub's timestamp format, so strings compare
 
     def search_url(self, query):
-        return f"https://github.com/{self.args.repo}/issues?q={quote_plus(query)}"
+        """GitHub search link for the same population the digest counted (security labels excluded)."""
+        return f"https://github.com/{self.args.repo}/issues?q={quote_plus(f'{query} {EXCLUDE}')}"
 
     def group_of(self, item):
         """A --group name matching the title, else its conventional-commit type."""
@@ -135,8 +137,13 @@ class Digest:
         return f"- {link(issue)} {clean_title(issue['title'])}: {how}"
 
     def interactive(self):
+        """Every fetched origin:interactive issue: the key section, so not capped by --max-items."""
         rows = [self.interactive_line(i) for i in self.data["interactive"]]
-        return capped(rows, self.args.max_items * 2, self.search_url(f"is:issue label:origin:interactive updated:>={self.since_iso}"))
+        unfetched = self.totals.get("interactive", 0) - len(rows)
+        if unfetched > 0:
+            url = self.search_url(f"is:issue label:origin:interactive updated:>={self.since_iso}")
+            rows.append(f"- … and {unfetched} more ([see all]({url}))")
+        return rows
 
     def marker_line(self, issue):
         who = [x[len(self.args.requester_prefix):] for x in issue["labels"] if self.args.requester_prefix and x.startswith(self.args.requester_prefix)]

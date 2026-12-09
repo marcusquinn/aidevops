@@ -8,8 +8,16 @@ argv list without a shell; the repository slug is validated by the caller.
 """
 
 import json
+import re
 import shutil
 import subprocess  # nosec B404 -- resolved gh executable, argv only, never a shell
+import time
+
+# The governed gh transport may refuse a read before sending it ("deferred" by local
+# pacing, attempted=false) with a retry_at epoch. Wait for it instead of failing the run.
+DEFER_BUDGET_SECONDS = 600
+DEFER_MAX_WAIT_SECONDS = 120
+RETRY_AT = re.compile(r"retry_at=([0-9]+(?:\.[0-9]+)?)")
 
 PAGE = 100
 MAX_PAGES = 3
@@ -47,14 +55,28 @@ class GatherError(RuntimeError):
     """gh failed (auth, rate limit or network)."""
 
 
+def _deferral_wait(stderr):
+    """Seconds to wait for a never-attempted, locally deferred read; None for real failures."""
+    if "error_kind=github-api-read-deferred" not in stderr or "attempted=false" not in stderr:
+        return None
+    m = RETRY_AT.search(stderr)
+    wait = float(m.group(1)) - time.time() if m else 5.0
+    return min(DEFER_MAX_WAIT_SECONDS, max(1.0, wait))
+
+
 def _gh(args):
     gh = shutil.which("gh")
     if not gh:
         raise GatherError("gh CLI not found")
-    result = subprocess.run([gh, *args], capture_output=True, text=True, timeout=120, check=False)  # nosec B603
-    if result.returncode != 0:
-        raise GatherError(f"gh {args[0]} failed: {result.stderr.strip()[-300:]}")
-    return json.loads(result.stdout or "null")
+    deadline = time.monotonic() + DEFER_BUDGET_SECONDS
+    while True:
+        result = subprocess.run([gh, *args], capture_output=True, text=True, timeout=120, check=False)  # nosec B603
+        if result.returncode == 0:
+            return json.loads(result.stdout or "null")
+        wait = _deferral_wait(result.stderr)
+        if wait is None or time.monotonic() + wait > deadline:
+            raise GatherError(f"gh {args[0]} failed: {result.stderr.strip()[-300:]}")
+        time.sleep(wait)
 
 
 def _flatten(node):
