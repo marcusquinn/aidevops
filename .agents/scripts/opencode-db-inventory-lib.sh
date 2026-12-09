@@ -3,15 +3,39 @@
 # SPDX-FileCopyrightText: 2026 Marcus Quinn
 # Fixed-depth inventory only: never walk arbitrary project trees or symlinks.
 
+_opencode_db_inventory_parent_dir() {
+	local path="$1"
+	while [[ "$path" == */ && "$path" != "/" ]]; do
+		path="${path%/}"
+	done
+	if [[ "$path" == "/" ]]; then
+		printf '/'
+	elif [[ "$path" == */* ]]; then
+		printf '%s' "${path%/*}"
+	else
+		printf '.'
+	fi
+	return 0
+}
+
+_opencode_db_inventory_emit_unique() {
+	local db="$1"
+	local seen=""
+	for seen in "${_OPENCODE_DB_INV_EMITTED[@]+"${_OPENCODE_DB_INV_EMITTED[@]}"}"; do
+		[[ "$db" -ef "$seen" ]] && return 0
+	done
+	_OPENCODE_DB_INV_EMITTED+=("$db")
+	printf '%s\0' "$db"
+	return 0
+}
+
 _opencode_db_inventory_scan_root() {
-	local selected_db="$1"
-	local root="$2"
+	local root="$1"
 	local db
 	[[ -n "$root" && -d "$root" && ! -L "$root" ]] || return 0
 	for db in "$root"/*/opencode/opencode.db; do
 		[[ -f "$db" && ! -L "$db" && ! -L "${db%/*}" && ! -L "${db%/opencode/opencode.db}" ]] || continue
-		[[ -n "$selected_db" && "$db" -ef "$selected_db" ]] && continue
-		printf '%s\0' "$db"
+		_opencode_db_inventory_emit_unique "$db"
 	done
 	return 0
 }
@@ -38,26 +62,35 @@ opencode_db_v2_path() {
 
 opencode_db_inventory() {
 	local selected_db="$1"
+	local work_base="${AIDEVOPS_WORK_DIR:-}"
 	local workspace_base="${AIDEVOPS_WORKSPACE:-}"
 	local interactive_root="${OPENCODE_INTERACTIVE_ROOT:-}"
 	local server_root="${OPENCODE_SERVER_ROOT:-}"
-	if [[ -z "$workspace_base" && -n "${HOME:-}" ]]; then
-		workspace_base="${HOME}/.aidevops/.agent-workspace"
+	if [[ -z "$work_base" ]]; then
+		if [[ -z "$workspace_base" && -n "${HOME:-}" ]]; then
+			workspace_base="${HOME}/.aidevops/.agent-workspace"
+		fi
+		[[ -n "$workspace_base" ]] && work_base="${workspace_base}/work"
 	fi
-	if [[ -z "$interactive_root" && -n "$workspace_base" ]]; then
-		interactive_root="${workspace_base}/work/opencode-interactive"
+	if [[ -z "$interactive_root" && -n "$work_base" ]]; then
+		interactive_root="${work_base}/opencode-interactive"
 	fi
 	if [[ -z "$server_root" ]]; then
-		if [[ -n "${OPENCODE_INTERACTIVE_ROOT:-}" && -z "${AIDEVOPS_WORKSPACE:-}" ]]; then
+		if [[ -n "${OPENCODE_INTERACTIVE_ROOT:-}" ]]; then
 			# Keep isolated interactive-root callers scoped to their sibling work dir
-			# rather than leaking the host's live opencode-server shards.
-			server_root="${OPENCODE_INTERACTIVE_ROOT%/*}/opencode-server"
-		elif [[ -n "$workspace_base" ]]; then
-			server_root="${workspace_base}/work/opencode-server"
+			# even when AIDEVOPS_WORKSPACE is exported, unless OPENCODE_SERVER_ROOT is set.
+			local interactive_parent=""
+			interactive_parent=$(_opencode_db_inventory_parent_dir "$OPENCODE_INTERACTIVE_ROOT")
+			server_root="${interactive_parent%/}/opencode-server"
+		elif [[ -n "$work_base" ]]; then
+			server_root="${work_base}/opencode-server"
 		fi
 	fi
-	[[ ! -f "$selected_db" ]] || printf '%s\0' "$selected_db"
-	_opencode_db_inventory_scan_root "$selected_db" "$interactive_root"
-	_opencode_db_inventory_scan_root "$selected_db" "$server_root"
+	local -a _OPENCODE_DB_INV_EMITTED=()
+	if [[ -n "$selected_db" && -f "$selected_db" ]]; then
+		_opencode_db_inventory_emit_unique "$selected_db"
+	fi
+	_opencode_db_inventory_scan_root "$interactive_root"
+	_opencode_db_inventory_scan_root "$server_root"
 	return 0
 }

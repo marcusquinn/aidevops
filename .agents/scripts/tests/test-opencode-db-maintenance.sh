@@ -840,7 +840,7 @@ cp "$OPENCODE_DIR/opencode.db" "$v2_db"
 resolved_v2=$(
 	# shellcheck source=../opencode-db-inventory-lib.sh
 	source "$SCRIPT_DIR/../opencode-db-inventory-lib.sh"
-	AIDEVOPS_OPENCODE_V2_ROOT="$v2_root" opencode_db_v2_path
+	AIDEVOPS_OPENCODE_V2_DATA_HOME="" AIDEVOPS_OPENCODE_V2_ROOT="$v2_root" opencode_db_v2_path
 )
 if [[ "$resolved_v2" == "$v2_db" ]]; then
 	_pass "opencode_db_v2_path resolves isolated OpenCode 2 database"
