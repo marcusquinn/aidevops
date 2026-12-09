@@ -508,7 +508,14 @@ _parent_close_contract_incomplete() {
 		_PARENT_CLOSE_CONTRACT_REASON="keep-open"
 		return 0
 	fi
-	if [[ "$parent_body" == *"$_PARENT_CLOSE_CONTRACT_NEEDS_DECOMPOSITION_MARKER"* ]] &&
+	# GH#42262: a parent with no close-contract marker and no Phases section
+	# (task converted to parent-task after creation) gets the wrapper default:
+	# needs-decomposition, so graph completeness alone cannot close it.
+	local contract_missing=0
+	if [[ "$parent_body" != *"<!-- parent-close-contract:"* && -z "$phases_section" ]]; then
+		contract_missing=1
+	fi
+	if [[ "$parent_body" == *"$_PARENT_CLOSE_CONTRACT_NEEDS_DECOMPOSITION_MARKER"* || "$contract_missing" -eq 1 ]] &&
 		! _parent_decomposition_declared "$declared_nums" "$graph_nums" "$children_terminal"; then
 		_PARENT_CLOSE_CONTRACT_REASON="needs-decomposition"
 		return 0

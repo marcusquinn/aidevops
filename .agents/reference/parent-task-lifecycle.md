@@ -151,7 +151,7 @@ Parent creation through the issue wrappers (`_gh_ci_prepare_parent_close_contrac
 
 | Marker | Meaning | Closure |
 |--------|---------|---------|
-| `<!-- parent-close-contract: needs-decomposition -->` | Provisional default: no decomposition was declared at creation. | Blocks only until the decomposition is declared: a `## Children` / `## Child issues` / `## Sub-tasks` section in the body, or in a trusted (OWNER/MEMBER/COLLABORATOR) roadmap comment, lists child references; every known child is terminal; and every native sub-issue appears in that list. Graph-only children never satisfy it. (GH#37679) |
+| `<!-- parent-close-contract: needs-decomposition -->` | Provisional default: no decomposition was declared at creation. | Blocks only until the decomposition is declared: a `## Children` / `## Child issues` / `## Sub-tasks` section in the body, or in a trusted (OWNER/MEMBER/COLLABORATOR) roadmap comment, lists child references; every known child is terminal; and every native sub-issue appears in that list. Graph-only children never satisfy it. (GH#37679) A parent with no close-contract marker and no `## Phases` section (for example a task converted to `parent-task` later) is treated the same way. (GH#42262) |
 | `<!-- parent-close-contract: keep-open -->` | Explicit hold. | Always blocks. |
 | `<!-- parent-close-contract: expected-children=N -->` | N children are planned. | Blocks while fewer than N children are known. |
 | `<!-- parent-close-contract: phase-plan -->` | The `## Phases` section is the plan. | Blocks while phases are unfiled or no phase line parses. |
