@@ -10,6 +10,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.382] - 2026-12-09
+
+### Added
+
+- promote isolated opencode2 (v2.4.6) to default runtime profile (#42396)
+
+## [3.39.381] - 2026-12-09
+
+### Added
+
+- maintainers file chat issues without the review hold (#42368)
+- optionally auto-join the agent to team group channels (#42373)
+- support V2 schema in DB archive, retention, headless workers, and watchdogs (For #35902) (#42384)
+- add V2 Tabby launcher handoff, idle-deferred restart, and OAuth UX (For #35902) (#42385)
+- wire V2 resilience hooks, TUI toast helper, and update stale docs (#42386)
+- add V1+V2 dual-DB support across all DB interrogation scripts (For #35902) (#42383)
+
+### Changed
+
+- Maintenance: mark t19655 complete (pr:#42374 completed:2026-12-09) (#42376)
+
+### Fixed
+
+- classify and cross-cycle cache TERMINAL_BLOCKER_SESSION_CAP_HOLD (#42390)
+- keep dormant repos asleep on local_admission deferral (#42382)
+- tighten data_exfiltration_dns pattern to avoid Markdown prose backtick false positives (#42380)
+- include opencode-server shard in DB inventory, align 30d retention, and allow V2 idle-gate holders (#42360) (#42381)
+- resolve OpenCode 2 opencode-cli owner PID and isolate shared-service sessions (#42378)
+
 ## [3.39.380] - 2026-12-09
 
 ### Changed

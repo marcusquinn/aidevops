@@ -208,9 +208,23 @@ _backup_target_count() {
 
 _profile_label() {
 	local profile="$1"
+	local default_profile=""
+	default_profile=$(_profile_helper default || printf 'v1')
 	case "$profile" in
-	v1) printf 'v1 (stable, aidevops default)\n' ;;
-	v2) printf 'v2 (preview, not yet the aidevops default)\n' ;;
+	v1)
+		if [[ "$default_profile" == "v1" ]]; then
+			printf 'v1 (stable, aidevops default)\n'
+		else
+			printf 'v1 (stable, rollback runtime)\n'
+		fi
+		;;
+	v2)
+		if [[ "$default_profile" == "v2" ]]; then
+			printf 'v2 (aidevops default via isolated opencode2)\n'
+		else
+			printf 'v2 (preview, not yet the aidevops default)\n'
+		fi
+		;;
 	*) printf 'unknown\n' ;;
 	esac
 	return 0
@@ -272,7 +286,7 @@ cmd_status() {
 	_load_state
 	local preview="" active_profile=""
 	preview=$(command -v opencode2 2>/dev/null || true)
-	active_profile=$(_profile_helper resolve --json | python3 -c 'import json,sys; print(json.load(sys.stdin).get("profile",""))' 2>/dev/null || true)
+	active_profile=$(_profile_helper selected || true)
 	printf 'OpenCode runtime\n'
 	printf '  Global opencode: %s\n' "${GLOBAL_PATH:-not installed}"
 	printf '  Version:         %s\n' "${GLOBAL_VERSION:-unknown}"

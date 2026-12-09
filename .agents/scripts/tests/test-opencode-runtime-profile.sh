@@ -28,7 +28,7 @@ test_file_mode() {
 	return 0
 }
 
-assert_eq "default remains rollback-safe until canary promotion" "v1" "$(python3 "$HELPER" default)"
+assert_eq "default promoted to v2 after passing all 6 promotion gates (GH#35902)" "v2" "$(python3 "$HELPER" default)"
 assert_eq "V1 package" "opencode-ai" "$(python3 "$HELPER" get v1 package)"
 assert_eq "V2 package" "@opencode/cli" "$(python3 "$HELPER" get v2 package)"
 assert_eq "V2 plugin entry" "v2.mjs" "$(python3 "$HELPER" get v2 pluginEntry)"

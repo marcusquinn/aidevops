@@ -110,9 +110,12 @@ Plugin log lines `Session greeting skipped for <session>: <reason>` explain a
 missing greeting. To check parity, compare a fresh session's `core/instructions`
 in the V2 `instruction_state` table with the V1 system prompt.
 
-V2 promotion requires all six gates below. The weekly Linux canary checks both
-profiles but does not substitute for the other gates. Until all pass, do not
-change the profile document's `default` from `v1`.
+V2 promotion requires all six gates below (retained for future major version
+bumps). All six gates passed on `@opencode/cli` `2.4.6` (tracked in GH#35902),
+so `.agents/configs/opencode-runtime-profiles.json` now sets `"default": "v2"`
+via the isolated `opencode2` runtime (`~/.aidevops/runtimes/opencode-v2/`),
+leaving global `opencode` on V1 (`1.19.6`) as an instant rollback (`export
+AIDEVOPS_OPENCODE_PROFILE=v1` or running `opencode` directly).
 
 | Gate | Check before promotion |
 |------|------------------------|
@@ -126,10 +129,10 @@ change the profile document's `default` from `v1`.
 The V2 pin in `.agents/configs/opencode-runtime-profiles.json` tracks `@opencode/cli`
 `2.4.6` (isolated under `~/.aidevops/runtimes/opencode-v2/` and invoked via
 `opencode2`). An earlier 2026-09-28 canary against `2.0.3` missed custom tools
-in `build` requests; the updated `2.4.6` runtime and `v2.mjs` adapter pass the
-isolated weekly `OpenCode Pin Canary`. Promotion to `"default": "v2"` still
-requires all six gates above and explicit operator confirmation. Do not infer
-V2 compatibility from V1 without verifying against the pinned V2 build.
+in `build` requests; the updated `2.4.6` runtime and `v2.mjs` adapter passed
+all six promotion gates and the isolated weekly `OpenCode Pin Canary`. Future
+V2 pin bumps still verify against the pinned V2 build rather than inferring
+compatibility from V1.
 
 The "via aidevops" Anthropic 4.x picker entries were OpenCode 1 config-hook
 injections, not a separate OAuth transport; its native Anthropic models still
