@@ -238,7 +238,7 @@ export class Broker {
     const lines = [
       "## Broker (files and issues)",
       `This turn's capability (valid until you reply; never post it in the channel): \`${cap}\``,
-      `Base URL ${this.url}. Every request needs ${h}. Paths are relative to the shared Nextcloud files root and must be URL-encoded (curl -G --data-urlencode).`,
+      `Base URL ${this.url}. Every request needs ${h}. Paths are relative to the shared Nextcloud files root; percent-encode them in the quoted URL (\`'${this.url}/v1/files/list?path=Brand%20Assets'\`, \`/\` as %2F). Do not use \`curl -G --data-urlencode\`: the command policy blocks it.`,
       `- \`curl -s ${h} ${this.url}/v1/scope\`: who is in this channel, the requesters, and the folders you may use here.`,
     ];
     if (this.files) {
@@ -249,7 +249,7 @@ export class Broker {
     }
     if (this.issues) {
       lines.push(
-        `- Issues on ${this.issues.repo}: \`/v1/issues/search?q=\` (check for duplicates first), \`/v1/issues/view?number=\`${this.issues.marker ? ` (issues labelled ${this.issues.marker})` : ""}, and \`curl -s ${h} -H 'Content-Type: application/json' -X POST ${this.url}/v1/issues --data @issue.json\` with {"type": "${Object.keys(this.issues.cfg.typeLabels).join("\"|\"")}", "title", "body"}.`,
+        `- Issues on ${this.issues.repo}: \`/v1/issues/search?q=\` (check for duplicates first; ${this.issues.cfg.searchAll ? "titles of all issues" : `only issues labelled ${this.issues.marker}`}), \`/v1/issues/view?number=\`${this.issues.marker ? ` (issues labelled ${this.issues.marker})` : ""}, and \`curl -s ${h} -H 'Content-Type: application/json' -X POST ${this.url}/v1/issues --data @issue.json\` with {"type": "${Object.keys(this.issues.cfg.typeLabels).join("\"|\"")}", "title", "body"}.`,
         "- The broker adds the review hold, the requester labels and a footer naming who asked, here; you cannot change them. File only after the requester has confirmed your summary, and reply with the issue link.",
       );
     }
