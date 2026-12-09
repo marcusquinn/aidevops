@@ -132,7 +132,7 @@ load_evidence_helpers() {
 	_triage_mark_infrastructure_retry() { return 0; }
 	local tmp
 	tmp=$(mktemp)
-	awk '/^_triage_write_prompt_file\(\) \{/{flag=1} flag{print} flag && /^}$/{exit}' \
+	awk '/^_triage_(fetch_public_history|write_prompt_file)\(\) \{/{flag=1} flag{print} flag && /^}$/{flag=0}' \
 		"$orchestrator_src" >"$tmp"
 	# shellcheck disable=SC1090
 	source "$tmp"
