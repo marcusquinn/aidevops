@@ -14,6 +14,9 @@ unset AIDEVOPS_TEAM_INTERFACE_OVERLAY AIDEVOPS_CONVERSATION_PROJECT_ROOT \
 # GH#40451: credential sources resolve from the fixture HOME, never the
 # running session's real store.
 unset XDG_DATA_HOME
+# GH#35902: this suite exercises V1 isolated-DB sharding via a fake `opencode`
+# binary; V2 default handoff is covered by test-opencode-v2-launcher-restart-oauth.sh.
+export AIDEVOPS_OPENCODE_PROFILE=v1
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)" || exit

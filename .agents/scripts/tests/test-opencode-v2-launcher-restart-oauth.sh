@@ -49,31 +49,34 @@ exit 0
 SH
 chmod +x "${FAKE_BIN}/opencode" "${FAKE_HOME}/.local/bin/opencode2"
 
-# 1. Launcher dry-run under V2 profile hands off to opencode2 (direct + Tabby shell)
-out_v2=$(HOME="$FAKE_HOME" PATH="${FAKE_HOME}/.local/bin:${FAKE_BIN}:${PATH}" \
-	AIDEVOPS_OPENCODE_PROFILE="v2" \
-	bash "${SCRIPTS_DIR}/opencode-launcher-helper.sh" tui --dir "$PROJECT_DIR" --dry-run 2>&1)
-if [[ "$out_v2" == *"opencode2"* && "$out_v2" != *"AIDEVOPS_OPENCODE_ISOLATED_DB=1"* ]]; then
-	_pass "launcher tui --dry-run hands off to opencode2 when profile is v2"
+# 1. Launcher dry-run under default (v2) profile (no env override) hands off to opencode2,
+#    even when a legacy V1 opencode-service.json exists with route_new=true
+mkdir -p "${FAKE_HOME}/.config/aidevops"
+printf '{"enabled":true,"route_new":true,"port":49036}\n' >"${FAKE_HOME}/.config/aidevops/opencode-service.json"
+out_v2=$(env -u AIDEVOPS_OPENCODE_PROFILE HOME="$FAKE_HOME" PATH="${FAKE_HOME}/.local/bin:${FAKE_BIN}:${PATH}" \
+	bash "${SCRIPTS_DIR}/opencode-launcher-helper.sh" --dir "$PROJECT_DIR" --dry-run 2>&1)
+if [[ "$out_v2" == *"opencode2"* && "$out_v2" != *"AIDEVOPS_OPENCODE_ISOLATED_DB=1"* && "$out_v2" != *"opencode attach"* ]]; then
+	_pass "launcher --dry-run hands off to opencode2 by default without AIDEVOPS_OPENCODE_PROFILE"
 else
-	_fail "launcher V2 dry-run mismatch: $out_v2"
+	_fail "launcher default V2 dry-run mismatch: $out_v2"
 fi
 
-out_tabby=$(HOME="$FAKE_HOME" PATH="${FAKE_HOME}/.local/bin:${FAKE_BIN}:${PATH}" \
-	AIDEVOPS_TABBY_LOGIN_SHELL="/bin/bash" SHELL="/bin/bash" AIDEVOPS_OPENCODE_PROFILE="v2" \
-	bash "${SCRIPTS_DIR}/opencode-launcher-helper.sh" tui --dir "$PROJECT_DIR" --tabby-shell --dry-run 2>&1)
+out_tabby=$(env -u AIDEVOPS_OPENCODE_PROFILE HOME="$FAKE_HOME" PATH="${FAKE_HOME}/.local/bin:${FAKE_BIN}:${PATH}" \
+	AIDEVOPS_TABBY_LOGIN_SHELL="/bin/bash" SHELL="/bin/bash" \
+	bash "${SCRIPTS_DIR}/opencode-launcher-helper.sh" --dir "$PROJECT_DIR" --tabby-shell --dry-run 2>&1)
 if [[ "$out_tabby" == *"AIDEVOPS_TABBY_V2_RECOVERY=1"* && "$out_tabby" == *"opencode2"* && "$out_tabby" == *"exec /bin/bash -l"* ]]; then
-	_pass "launcher --tabby-shell --dry-run preserves Tabby V2 recovery and login shell"
+	_pass "launcher --tabby-shell --dry-run preserves Tabby V2 recovery and login shell by default"
 else
 	_fail "launcher V2 Tabby dry-run mismatch: $out_tabby"
 fi
 
-# 2. Launcher dry-run under V1 profile keeps isolated V1 storage
+# 2. Launcher dry-run under explicit V1 rollback keeps isolated V1 storage
+rm -f "${FAKE_HOME}/.config/aidevops/opencode-service.json"
 out_v1=$(HOME="$FAKE_HOME" PATH="${FAKE_HOME}/.local/bin:${FAKE_BIN}:${PATH}" \
 	AIDEVOPS_OPENCODE_PROFILE="v1" \
-	bash "${SCRIPTS_DIR}/opencode-launcher-helper.sh" tui --dir "$PROJECT_DIR" --dry-run 2>&1)
+	bash "${SCRIPTS_DIR}/opencode-launcher-helper.sh" --dir "$PROJECT_DIR" --dry-run 2>&1)
 if [[ "$out_v1" == *"AIDEVOPS_OPENCODE_ISOLATED_DB=1"* && "$out_v1" != *"opencode2"* ]]; then
-	_pass "launcher tui --dry-run preserves V1 isolated DB when profile is v1"
+	_pass "launcher --dry-run preserves V1 isolated DB when profile is v1"
 else
 	_fail "launcher V1 dry-run mismatch: $out_v1"
 fi
