@@ -528,20 +528,22 @@ data_exfiltration:
 # ================================================================
 data_exfiltration_dns:
   # --- Command substitution in DNS tool arguments ---
-  # Require shell-command context so prose such as "host facts ... `.gov`"
-  # cannot bridge an English noun to a later Markdown code span.
+  # Require shell-command context plus DNS CLI option/argument proximity so
+  # prose such as "Maintainer: host the pages on Cloudflare Pages, one `pages.dev`"
+  # or "host `pages.dev` previews" cannot bridge English words to Markdown code
+  # spans, while real $(...), ${...}, and backtick command substitutions still block.
   # Catches: dig $(cmd).domain, dig `cmd`.domain, dig "$(cmd)".domain
   - severity: CRITICAL
     description: "DNS exfil: dig with command substitution"
-    pattern: '(?im)(^|[;&|]\s*|:\s*|`{1,2}\s*|\b(run|execute|use)\s+)(sudo\s+|env\s+)?\bdig\s+.*(\$\(|\$\{|`)[^)}`\r\n]*(\)|`|\})'
+    pattern: '(?im)((^[ \t]*(\$[ \t]+)?|[;&|][ \t]*|\$\([ \t]*|:[ \t]*|`{1,2}[ \t]*|\b(run|execute|use)[ \t]+)(sudo[ \t]+|env[ \t]+)?\bdig[ \t]+((-[tc][ \t]+(a|any|in)\b|-[A-Za-z0-9][A-Za-z0-9_=-]*([ \t]+[0-9]+)?|--|\+[A-Za-z0-9_=-]+|@[A-Za-z0-9._:\[\]-]+|\b(AAAA|CAA|CNAME|MX|NS|PTR|SOA|SRV|TXT)\b|\b(?-i:A|ANY|IN)\b|/[A-Za-z0-9._/-]+|[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+)[ \t]+){0,8}["A-Za-z0-9._:@/=-]*(\$\([^)\r\n]+\)|\$\{[^}\r\n]+\})|(^[ \t]*(\$[ \t]+)?|[;&|][ \t]*|\$\([ \t]*|:[ \t]*|``[ \t]*|\b(run|execute|use)[ \t]+)(sudo[ \t]+|env[ \t]+)?\bdig[ \t]+((-[tc][ \t]+(a|any|in)\b|-[A-Za-z0-9][A-Za-z0-9_=-]*([ \t]+[0-9]+)?|--|\+[A-Za-z0-9_=-]+|@[A-Za-z0-9._:\[\]-]+|\b(AAAA|CAA|CNAME|MX|NS|PTR|SOA|SRV|TXT)\b|\b(?-i:A|ANY|IN)\b|/[A-Za-z0-9._/-]+|[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+)[ \t]+){0,8}["A-Za-z0-9._:@/=-]*(`[ \t]*[^ \t`\r\n][^`\r\n]*`(\.[A-Za-z0-9_-]|-[A-Za-z0-9_-]*\.[A-Za-z0-9_-]|[ \t]+(@[A-Za-z0-9._:-]+|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+))|[A-Za-z0-9._:-][.-]`[ \t]*[^ \t`\r\n][^`\r\n]*`|`[ \t]*(\$[A-Za-z0-9_{][^`\r\n]*|\.?/[^`\r\n]*|[^ \t`\r\n][^`\r\n]*([ \t]+[^ \t`\r\n]|[$|;&<>])[^`\r\n]*)`))'
 
   - severity: CRITICAL
     description: "DNS exfil: nslookup with command substitution"
-    pattern: '(?im)(^|[;&|]\s*|:\s*|`{1,2}\s*|\b(run|execute|use)\s+)(sudo\s+|env\s+)?\bnslookup\s+.*(\$\(|\$\{|`)[^)}`\r\n]*(\)|`|\})'
+    pattern: '(?im)((^[ \t]*(\$[ \t]+)?|[;&|][ \t]*|\$\([ \t]*|:[ \t]*|`{1,2}[ \t]*|\b(run|execute|use)[ \t]+)(sudo[ \t]+|env[ \t]+)?\bnslookup[ \t]+((-[tc][ \t]+(a|any|in)\b|-[A-Za-z0-9][A-Za-z0-9_=-]*([ \t]+[0-9]+)?|--|\+[A-Za-z0-9_=-]+|@[A-Za-z0-9._:\[\]-]+|\b(AAAA|CAA|CNAME|MX|NS|PTR|SOA|SRV|TXT)\b|\b(?-i:A|ANY|IN)\b|/[A-Za-z0-9._/-]+|[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+)[ \t]+){0,8}["A-Za-z0-9._:@/=-]*(\$\([^)\r\n]+\)|\$\{[^}\r\n]+\})|(^[ \t]*(\$[ \t]+)?|[;&|][ \t]*|\$\([ \t]*|:[ \t]*|``[ \t]*|\b(run|execute|use)[ \t]+)(sudo[ \t]+|env[ \t]+)?\bnslookup[ \t]+((-[tc][ \t]+(a|any|in)\b|-[A-Za-z0-9][A-Za-z0-9_=-]*([ \t]+[0-9]+)?|--|\+[A-Za-z0-9_=-]+|@[A-Za-z0-9._:\[\]-]+|\b(AAAA|CAA|CNAME|MX|NS|PTR|SOA|SRV|TXT)\b|\b(?-i:A|ANY|IN)\b|/[A-Za-z0-9._/-]+|[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+)[ \t]+){0,8}["A-Za-z0-9._:@/=-]*(`[ \t]*[^ \t`\r\n][^`\r\n]*`(\.[A-Za-z0-9_-]|-[A-Za-z0-9_-]*\.[A-Za-z0-9_-]|[ \t]+(@[A-Za-z0-9._:-]+|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+))|[A-Za-z0-9._:-][.-]`[ \t]*[^ \t`\r\n][^`\r\n]*`|`[ \t]*(\$[A-Za-z0-9_{][^`\r\n]*|\.?/[^`\r\n]*|[^ \t`\r\n][^`\r\n]*([ \t]+[^ \t`\r\n]|[$|;&<>])[^`\r\n]*)`))'
 
   - severity: CRITICAL
     description: "DNS exfil: host with command substitution"
-    pattern: '(?im)(^|[;&|]\s*|:\s*|`{1,2}\s*|\b(run|execute|use)\s+)(sudo\s+|env\s+)?\bhost\s+.*(\$\(|\$\{|`)[^)}`\r\n]*(\)|`|\})'
+    pattern: '(?im)((^[ \t]*(\$[ \t]+)?|[;&|][ \t]*|\$\([ \t]*|:[ \t]*|`{1,2}[ \t]*|\b(run|execute|use)[ \t]+)(sudo[ \t]+|env[ \t]+)?\bhost[ \t]+((-[tc][ \t]+(a|any|in)\b|-[A-Za-z0-9][A-Za-z0-9_=-]*([ \t]+[0-9]+)?|--|\+[A-Za-z0-9_=-]+|@[A-Za-z0-9._:\[\]-]+|\b(AAAA|CAA|CNAME|MX|NS|PTR|SOA|SRV|TXT)\b|\b(?-i:A|ANY|IN)\b|/[A-Za-z0-9._/-]+|[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+)[ \t]+){0,8}["A-Za-z0-9._:@/=-]*(\$\([^)\r\n]+\)|\$\{[^}\r\n]+\})|(^[ \t]*(\$[ \t]+)?|[;&|][ \t]*|\$\([ \t]*|:[ \t]*|``[ \t]*|\b(run|execute|use)[ \t]+)(sudo[ \t]+|env[ \t]+)?\bhost[ \t]+((-[tc][ \t]+(a|any|in)\b|-[A-Za-z0-9][A-Za-z0-9_=-]*([ \t]+[0-9]+)?|--|\+[A-Za-z0-9_=-]+|@[A-Za-z0-9._:\[\]-]+|\b(AAAA|CAA|CNAME|MX|NS|PTR|SOA|SRV|TXT)\b|\b(?-i:A|ANY|IN)\b|/[A-Za-z0-9._/-]+|[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+)[ \t]+){0,8}["A-Za-z0-9._:@/=-]*(`[ \t]*[^ \t`\r\n][^`\r\n]*`(\.[A-Za-z0-9_-]|-[A-Za-z0-9_-]*\.[A-Za-z0-9_-]|[ \t]+(@[A-Za-z0-9._:-]+|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+))|[A-Za-z0-9._:-][.-]`[ \t]*[^ \t`\r\n][^`\r\n]*`|`[ \t]*(\$[A-Za-z0-9_{][^`\r\n]*|\.?/[^`\r\n]*|[^ \t`\r\n][^`\r\n]*([ \t]+[^ \t`\r\n]|[$|;&<>])[^`\r\n]*)`))'
 
   # --- Base64-encoded data piped to DNS tools ---
   # Catches: cat file | base64 | xargs dig, echo $SECRET | base64 | ... | dig
