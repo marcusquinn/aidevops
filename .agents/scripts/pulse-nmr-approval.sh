@@ -1828,22 +1828,112 @@ auto_approve_maintainer_issues() {
 	[[ -f "$repos_json" ]] || return 0
 	_nmr_prune_closed_revalidation_state || true
 
-	local total_approved=0
-	local total_normalized=0
+	_NMR_SWEEP_APPROVED=0
+	_NMR_SWEEP_NORMALIZED=0
 	local approval_helper="${AGENTS_DIR:-$HOME/.aidevops/agents}/scripts/approval-helper.sh"
 
-	while IFS='|' read -r slug maintainer; do
-		[[ -n "$slug" && -n "$maintainer" ]] || continue
+	# Rotate the repo list to the persisted cursor so a deadline yield resumes
+	# where the previous sweep stopped instead of rescanning the first repos.
+	local entries=() line="" cursor="" cursor_file=""
+	cursor_file=$(_nmr_sweep_cursor_file)
+	[[ ! -f "$cursor_file" ]] || cursor=$(<"$cursor_file")
+	while IFS= read -r line; do
+		[[ -n "$line" ]] && entries+=("$line")
+	done < <(jq -r '.initialized_repos[] | select(.maintenance != false and .pulse == true and (.local_only // false) == false and .slug != "") | "\(.slug)|\(.maintainer // (.slug | split("/")[0]))"' "$repos_json" 2>/dev/null)
 
+	local count=${#entries[@]} start=0 idx=0
+	if [[ -n "$cursor" ]]; then
+		for ((idx = 0; idx < count; idx++)); do
+			if [[ "${entries[idx]%%|*}" == "$cursor" ]]; then
+				start=$idx
+				break
+			fi
+		done
+	fi
+
+	local n=0 slug="" maintainer="" entry=""
+	for ((n = 0; n < count; n++)); do
+		entry="${entries[$(((start + n) % count))]}"
+		slug="${entry%%|*}"
+		maintainer="${entry#*|}"
+		[[ -n "$slug" && -n "$maintainer" ]] || continue
+		if ! _nmr_stage_budget_allows; then
+			_nmr_sweep_cursor_write "$slug"
+			echo "[pulse-wrapper] Auto-approve maintainer issues: deadline reached; resuming at ${slug} next cycle" >>"$LOGFILE"
+			return 0
+		fi
+		# Proven-dormant repos cannot hold a new NMR issue: a new external
+		# issue changes issues_etag and wakes the repo. Fail-open otherwise.
+		if _nmr_repo_proven_dormant "$slug"; then
+			continue
+		fi
+		_nmr_process_repo_issues "$slug" "$maintainer" "$approval_helper"
+	done
+	_nmr_sweep_cursor_write ""
+
+	local total_approved="$_NMR_SWEEP_APPROVED" total_normalized="$_NMR_SWEEP_NORMALIZED"
+	if [[ "$total_approved" -gt 0 ]]; then
+		echo "[pulse-wrapper] Auto-approve maintainer issues: approved ${total_approved} issue(s)" >>"$LOGFILE"
+	fi
+	if [[ "$total_normalized" -gt 0 ]]; then
+		echo "[pulse-wrapper] Trusted-author NMR normalization: normalized ${total_normalized} issue(s)" >>"$LOGFILE"
+	fi
+
+	return 0
+}
+
+# Stage deadline guard (mirrors _dep_graph_checkpoint_budget_allows).
+_nmr_stage_budget_allows() {
+	local deadline="${PULSE_STAGE_DEADLINE_EPOCH:-}" now=""
+	[[ "$deadline" =~ ^[1-9][0-9]*$ ]] || return 0
+	now=$(date +%s) || return 0
+	[[ "$now" -lt "$deadline" ]] || return 1
+	return 0
+}
+
+_nmr_sweep_cursor_file() {
+	printf '%s' "${PULSE_NMR_SWEEP_CURSOR_FILE:-${HOME}/.aidevops/cache/pulse-nmr-sweep-cursor}"
+	return 0
+}
+
+# Persist the slug the next sweep should start at; empty clears the cursor.
+_nmr_sweep_cursor_write() {
+	local next_slug="${1:-}" cursor_file=""
+	cursor_file=$(_nmr_sweep_cursor_file)
+	if [[ -z "$next_slug" ]]; then
+		rm -f "$cursor_file"
+		return 0
+	fi
+	mkdir -p "$(dirname "$cursor_file")" 2>/dev/null || return 0
+	printf '%s\n' "$next_slug" >"$cursor_file" 2>/dev/null || true
+	return 0
+}
+
+# Return 0 when a repo is proven dormant (skip the NMR remote list). Fail-open:
+# missing gate, unknown state, or a woken repo always scans.
+_nmr_repo_proven_dormant() {
+	local slug="$1"
+	declare -F pulse_repo_scan_allowed >/dev/null 2>&1 || return 1
+	if pulse_repo_scan_allowed "$slug"; then
+		return 1
+	fi
+	return 0
+}
+
+# Process one repository's open needs-maintainer-review issues. Updates
+# _NMR_SWEEP_APPROVED / _NMR_SWEEP_NORMALIZED.
+_nmr_process_repo_issues() {
+	local slug="$1" maintainer="$2" approval_helper="$3"
+	{
 		# Get all open needs-maintainer-review issues
 		local nmr_json
 		nmr_json=$(gh_issue_list --repo "$slug" --label "needs-maintainer-review" \
 			--state open --json number,author --limit 100 2>/dev/null) || nmr_json="[]"
-		[[ -n "$nmr_json" && "$nmr_json" != "null" ]] || continue
+		[[ -n "$nmr_json" && "$nmr_json" != "null" ]] || return 0
 
 		local nmr_count
 		nmr_count=$(printf '%s' "$nmr_json" | jq 'length' 2>/dev/null) || nmr_count=0
-		[[ "$nmr_count" -gt 0 ]] || continue
+		[[ "$nmr_count" -gt 0 ]] || return 0
 
 		local i=0
 		while [[ "$i" -lt "$nmr_count" ]]; do
@@ -1895,21 +1985,13 @@ auto_approve_maintainer_issues() {
 			_nmr_apply_auto_approval_transition "$issue_num" "$slug" "$transition_kind" "$approval_reason"
 			case "$_NMR_AUTO_TRANSITION_RESULT" in
 			"$NMR_AUTO_RESULT_NORMALIZED")
-				total_normalized=$((total_normalized + 1))
+				_NMR_SWEEP_NORMALIZED=$((_NMR_SWEEP_NORMALIZED + 1))
 				;;
 			"$NMR_AUTO_RESULT_APPROVED")
-				total_approved=$((total_approved + 1))
+				_NMR_SWEEP_APPROVED=$((_NMR_SWEEP_APPROVED + 1))
 				;;
 			esac
 		done
-	done < <(jq -r '.initialized_repos[] | select(.maintenance != false and .pulse == true and (.local_only // false) == false and .slug != "") | "\(.slug)|\(.maintainer // (.slug | split("/")[0]))"' "$repos_json" 2>/dev/null)
-
-	if [[ "$total_approved" -gt 0 ]]; then
-		echo "[pulse-wrapper] Auto-approve maintainer issues: approved ${total_approved} issue(s)" >>"$LOGFILE"
-	fi
-	if [[ "$total_normalized" -gt 0 ]]; then
-		echo "[pulse-wrapper] Trusted-author NMR normalization: normalized ${total_normalized} issue(s)" >>"$LOGFILE"
-	fi
-
+	}
 	return 0
 }

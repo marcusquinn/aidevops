@@ -408,6 +408,14 @@ build_dependency_graph_cache() {
 		slug=$(printf '%s' "$repo_entry" | jq -r '.slug // empty' 2>/dev/null)
 		[[ -n "$slug" ]] || continue
 
+		# Proven-dormant repo with a valid cached snapshot: carry it forward.
+		local carried_graph=""
+		if carried_graph=$(_dep_graph_checkpoint_carry_forward "$graph_json" "$slug" "$(date +%s)") && [[ -n "$carried_graph" ]]; then
+			graph_json="$carried_graph"
+			_dep_graph_checkpoint_write "$cache_file" "$graph_json" false || return 1
+			continue
+		fi
+
 		# Delegate the per-repo fetch + parse to _dep_graph_build_repo_data
 		# (t2031 refactor — keeps build_dependency_graph_cache under the
 		# 100-line complexity gate).
