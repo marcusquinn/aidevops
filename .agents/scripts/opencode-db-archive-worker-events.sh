@@ -271,10 +271,15 @@ _archive_worker_event_pace() {
 		_archive_adapt_commit events "$batch_size" "$batch_bytes" "$default_size" "$default_bytes"
 	else
 		if ((elapsed_ms > lock_target_ms)); then
+			# Halve to the floors, but never above the limits that were too slow
+			# (recovered or configured limits may already sit below the floors).
+			local prev_size="$batch_size" prev_bytes="$batch_bytes"
 			batch_size=$((batch_size / 2))
 			batch_bytes=$((batch_bytes / 2))
 			((batch_size >= EVENT_EXPIRY_FLOOR_ROWS)) || batch_size="$EVENT_EXPIRY_FLOOR_ROWS"
 			((batch_bytes >= ARCHIVE_MIN_BATCH_BYTES)) || batch_bytes="$ARCHIVE_MIN_BATCH_BYTES"
+			((batch_size <= prev_size)) || batch_size="$prev_size"
+			((batch_bytes <= prev_bytes)) || batch_bytes="$prev_bytes"
 		elif ((elapsed_ms * 4 < lock_target_ms)); then
 			batch_size=$((batch_size * 2))
 			batch_bytes=$((batch_bytes * 2))
