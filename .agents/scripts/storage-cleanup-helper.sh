@@ -724,12 +724,14 @@ _sc_dry_run_store() {
 	return "$rc"
 }
 
-# Refusals from the last async cleanup pass (GH#39034), as a suffix for the
-# "Linked worktrees" line: " (last pass: refused=N skip_reasons=...)" or empty.
+# Refusals from the last executed async cleanup pass (GH#39034, GH#42338), as a
+# suffix for the "Linked worktrees" line: " (last pass: refused=N skip_reasons=...)"
+# or empty. Filter to executed passes carrying refused= so a later outcome=skipped
+# entry does not hide the last real pass's refusal count.
 _sc_last_worktree_refusals() {
 	local log="${AIDEVOPS_LOG_DIR:-${HOME}/.aidevops/logs}/cleanup_worktrees.log" line="" refused="" reasons=""
 	[[ -f "$log" ]] || return 0
-	line=$(grep -F '[cleanup-worktrees-async] outcome=' "$log" 2>/dev/null | tail -n 1) || line=""
+	line=$(grep -F '[cleanup-worktrees-async] outcome=' "$log" 2>/dev/null | grep -F ' refused=' | tail -n 1) || line=""
 	[[ "$line" == *" refused="* ]] || return 0
 	refused="${line##* refused=}"
 	refused="${refused%% *}"
@@ -743,7 +745,7 @@ _sc_last_worktree_refusals() {
 _sc_last_worktree_outcome() {
 	local log="${AIDEVOPS_LOG_DIR:-${HOME}/.aidevops/logs}/cleanup_worktrees.log" line=""
 	[[ -f "$log" ]] || return 0
-	line=$(grep -F 'outcome=' "$log" 2>/dev/null | tail -n 1) || line=""
+	line=$(grep -F '[cleanup-worktrees-async] outcome=' "$log" 2>/dev/null | tail -n 1) || line=""
 	[[ -n "$line" ]] && printf '%s\n' "$line"
 	return 0
 }
@@ -914,4 +916,6 @@ main() {
 	return $?
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+	main "$@"
+fi
