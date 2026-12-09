@@ -126,6 +126,33 @@ _release_lane_rate_limited() {
 	return 0
 }
 
+# gh-transport local-admission deferral: the request was never sent
+# (attempted=false), so waiting until retry_at and re-reading is safe. Bound
+# (seconds) RELEASE_LANE_DEFER_BOUND (default 300, cap 900); per-read cap
+# RELEASE_LANE_DEFER_MAX (default 3, cap 10). Returns 0 after waiting, else 1.
+_release_lane_defer_wait() {
+	local text="$1"
+	local used="$2"
+	local bound="${RELEASE_LANE_DEFER_BOUND:-300}"
+	local cap="${RELEASE_LANE_DEFER_MAX:-3}"
+	local retry_at="" now="" wait_secs=0
+	# Primary cooldowns share the error kind but must return to the caller.
+	[[ "$text" == *"[gh-transport] error_kind=github-api-read-deferred attempted=false deferred_by=local_admission "* ]] || return 1
+	[[ "$bound" =~ ^[0-9]{1,3}$ ]] && ((10#$bound <= 900)) || bound=300
+	[[ "$cap" =~ ^[0-9]{1,2}$ ]] && ((10#$cap <= 10)) || cap=3
+	[[ "$text" =~ retry_at=([0-9]+)([.][0-9]+)? ]] || return 1
+	retry_at="${BASH_REMATCH[1]}"
+	[[ -z "${BASH_REMATCH[2]}" ]] || retry_at=$((10#$retry_at + 1))
+	((used < 10#$cap)) || return 1
+	now=$(date +%s) || return 1
+	wait_secs=$((10#$retry_at - now))
+	((wait_secs >= 0)) || wait_secs=0
+	((wait_secs <= 10#$bound)) || return 1
+	printf 'RELEASE_LANE_READ deferred_by=local_admission wait=%ss\n' "$wait_secs" >&2
+	sleep "$((wait_secs + 1))"
+	return 0
+}
+
 # Capture errors without ever forwarding GitHub's body or the lane payload.
 # Only failures before a ref mutation are safe to defer automatically.
 _release_lane_api() {
@@ -133,10 +160,19 @@ _release_lane_api() {
 	local safe_to_retry="$2"
 	shift 2
 	local response="" status_code="$_AIDEVOPS_RELEASE_LANE_UNKNOWN" retryable="false"
-	if response=$(gh api "$@" 2>&1); then
-		printf '%s\n' "$response"
-		return 0
-	fi
+	local deferrals=0 is_read="$_AIDEVOPS_RELEASE_LANE_TRUE" arg=""
+	for arg in "$@"; do
+		[[ "$arg" == "--method" || "$arg" == "--input" ]] && is_read=""
+	done
+	while :; do
+		if response=$(gh api "$@" 2>&1); then
+			printf '%s\n' "$response"
+			return 0
+		fi
+		# Only never-sent read deferrals are waited out; mutations are never retried here.
+		[[ "$is_read" == "$_AIDEVOPS_RELEASE_LANE_TRUE" ]] && _release_lane_defer_wait "$response" "$deferrals" || break
+		deferrals=$((deferrals + 1))
+	done
 	if [[ "$response" =~ HTTP[^[:space:]]*[[:space:]]+([0-9]{3}) ]]; then
 		status_code="${BASH_REMATCH[1]}"
 	fi
@@ -161,10 +197,15 @@ _release_lane_remote_head() {
 	local response=""
 	local status_line=""
 	local status_code=""
-	head=$(gh api "$endpoint" --jq '.object.sha // empty' 2>&1) && {
-		printf '%s\n' "$head"
-		return 0
-	}
+	local deferrals=0
+	while :; do
+		head=$(gh api "$endpoint" --jq '.object.sha // empty' 2>&1) && {
+			printf '%s\n' "$head"
+			return 0
+		}
+		_release_lane_defer_wait "$head" "$deferrals" || break
+		deferrals=$((deferrals + 1))
+	done
 	status_code="$_AIDEVOPS_RELEASE_LANE_UNKNOWN"
 	if [[ "$head" =~ HTTP[^[:space:]]*[[:space:]]+([0-9]{3}) ]]; then
 		status_code="${BASH_REMATCH[1]}"
