@@ -40,6 +40,10 @@ export class RoomReconciler {
       this.state.access = plan.access;
       this.state.accessAt = Date.now(); // the broker fails closed when this grows stale
     }
+    if (Array.isArray(plan.joined) && plan.joined.length) {
+      // The provisioner reports only rooms it newly added the agent to, so each is logged once.
+      this.log(`auto-joined ${plan.joined.length} room(s): ${plan.joined.map(short).join(", ")}`);
+    }
     this.state.managedMeta ||= {};
     const mine = new Map((await this.nc.rooms()).map((r) => [r.token, r]));
     let changes = 0;
