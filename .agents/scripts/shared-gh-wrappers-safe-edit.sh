@@ -750,6 +750,18 @@ _gh_guard_public_edit_args() {
 # All arguments are forwarded to gh issue edit on success.
 # Returns 1 with stderr message on validation failure.
 #######################################
+_gh_snapshot_target_repo() {
+	local _r=""
+	_r="$(_gh_extract_repo_from_args "$@")"
+	if [[ -z "$_r" ]] && command -v _gh_resolve_target_repo >/dev/null 2>&1; then
+		if _gh_resolve_target_repo "$@" 2>/dev/null; then
+			_r="${_GH_TARGET_REPO:-}"
+		fi
+	fi
+	printf '%s' "$_r"
+	return 0
+}
+
 gh_issue_edit_safe() {
 	local _gh_op="gh issue edit"
 	_gh_wrapper_enter_cleanup_scope
@@ -772,6 +784,8 @@ gh_issue_edit_safe() {
 	_num="$(_gh_extract_number_from_args "$@")"
 	_repo="$(_gh_extract_repo_from_args "$@")"
 	_before="$(_gh_audit_fetch_issue_state_json "$_num" "$_repo")"
+	local _snap_repo
+	_snap_repo="$(_gh_snapshot_target_repo "$@")"
 	gh issue edit "$@"
 	local _exit=$?
 	if [[ $_exit -ne 0 ]]; then
@@ -786,7 +800,7 @@ gh_issue_edit_safe() {
 		fi
 	fi
 	if [[ "$_exit" -eq 0 ]] && command -v _rest_issue_list_snapshot_invalidate >/dev/null 2>&1; then
-		_rest_issue_list_snapshot_invalidate "$_repo"
+		_rest_issue_list_snapshot_invalidate "${_snap_repo:-$_repo}"
 	fi
 	_after="$(_gh_audit_fetch_issue_state_json "$_num" "$_repo")"
 	_gh_audit_record_op "$_GH_AUDIT_ISSUE_EDIT_OP" "$_repo" "$_num" "$_before" "$_after" \
@@ -1008,10 +1022,12 @@ gh_issue_close_safe() {
 	_num="$(_gh_extract_number_from_args "$@")"
 	_repo="$(_gh_extract_repo_from_args "$@")"
 	_before="$(_gh_audit_fetch_issue_state_json "$_num" "$_repo")"
+	local _snap_repo
+	_snap_repo="$(_gh_snapshot_target_repo "$@")"
 	gh issue close "$@"
 	local _exit=$?
 	if [[ "$_exit" -eq 0 ]] && command -v _rest_issue_list_snapshot_invalidate >/dev/null 2>&1; then
-		_rest_issue_list_snapshot_invalidate "$_repo"
+		_rest_issue_list_snapshot_invalidate "${_snap_repo:-$_repo}"
 	fi
 	_after="$(_gh_audit_fetch_issue_state_json "$_num" "$_repo")"
 	_gh_audit_record_op "issue_close" "$_repo" "$_num" "$_before" "$_after" \
@@ -1031,10 +1047,12 @@ gh_issue_reopen_safe() {
 	_num="$(_gh_extract_number_from_args "$@")"
 	_repo="$(_gh_extract_repo_from_args "$@")"
 	_before="$(_gh_audit_fetch_issue_state_json "$_num" "$_repo")"
+	local _snap_repo
+	_snap_repo="$(_gh_snapshot_target_repo "$@")"
 	gh issue reopen "$@"
 	local _exit=$?
 	if [[ "$_exit" -eq 0 ]] && command -v _rest_issue_list_snapshot_invalidate >/dev/null 2>&1; then
-		_rest_issue_list_snapshot_invalidate "$_repo"
+		_rest_issue_list_snapshot_invalidate "${_snap_repo:-$_repo}"
 	fi
 	_after="$(_gh_audit_fetch_issue_state_json "$_num" "$_repo")"
 	_gh_audit_record_op "issue_reopen" "$_repo" "$_num" "$_before" "$_after" \

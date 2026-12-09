@@ -47,6 +47,8 @@ _rest_api_call() {
 calls() { wc -l <"$CALLS_FILE" | tr -d ' '; return 0; }
 
 export AIDEVOPS_GH_ISSUE_LIST_SNAPSHOT_DIR="${TEMP_ROOT}/snap"
+unset AIDEVOPS_GH_ISSUE_LIST_SNAPSHOT_DISABLE
+export AIDEVOPS_GH_ISSUE_LIST_SNAPSHOT_TTL=45
 Q="state=open&per_page=100"
 
 # Disabled by default: every call is live.

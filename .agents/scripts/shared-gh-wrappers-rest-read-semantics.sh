@@ -460,7 +460,7 @@ _rest_issue_list_snapshot_enabled() {
 
 _rest_issue_list_snapshot_dir() {
 	local dir="${AIDEVOPS_GH_ISSUE_LIST_SNAPSHOT_DIR:-${TMPDIR:-/tmp}/aidevops-gh-issue-list-snapshot-${UID:-0}}"
-	mkdir -p "$dir" 2>/dev/null || return 1
+	(umask 077 && mkdir -p "$dir") 2>/dev/null || return 1
 	printf '%s' "$dir"
 	return 0
 }
@@ -503,7 +503,10 @@ _rest_issue_list_snapshot_read() {
 	[[ "$now" =~ ^[0-9]+$ && "$mtime" =~ ^[0-9]+$ ]] || return 1
 	age=$((now - mtime))
 	[[ "$age" -ge 0 && "$age" -le "$ttl" ]] || return 1
-	cat -- "$path"
+	local payload=""
+	payload="$(cat -- "$path" 2>/dev/null)" || return 1
+	printf '%s' "$payload" | jq -e 'type == "array"' >/dev/null 2>&1 || return 1
+	printf '%s' "$payload"
 	return 0
 }
 
@@ -523,7 +526,7 @@ _rest_issue_list_collect_pages() {
 	fresh="$(_rest_issue_list_collect_pages_live "$repo" "$query" "$limit" "$page_size")" || return 1
 	if [[ -n "$snap_path" ]]; then
 		local tmp_snap="${snap_path}.$$.tmp"
-		if printf '%s' "$fresh" >"$tmp_snap" 2>/dev/null; then
+		if (umask 077 && printf '%s' "$fresh" >"$tmp_snap") 2>/dev/null; then
 			mv -f -- "$tmp_snap" "$snap_path" 2>/dev/null || rm -f -- "$tmp_snap"
 		fi
 	fi
