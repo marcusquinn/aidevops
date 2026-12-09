@@ -1688,8 +1688,7 @@ _HRFF_FASTFAIL_DIR="${BASH_SOURCE[0]%/*}"
 source "${_HRFF_FASTFAIL_DIR}/headless-runtime-failure-fastfail.sh"
 unset _HRFF_FASTFAIL_DIR
 
-_HRFF_PROJECT_DIR="${BASH_SOURCE[0]%/*}"
-[[ "$_HRFF_PROJECT_DIR" == "${BASH_SOURCE[0]}" ]] && _HRFF_PROJECT_DIR="."
+_HRFF_PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=headless-runtime-failure-project.sh
 source "${_HRFF_PROJECT_DIR}/headless-runtime-failure-project.sh"
 unset _HRFF_PROJECT_DIR
