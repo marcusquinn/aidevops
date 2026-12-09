@@ -10,6 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.373] - 2026-12-09
+
+### Added
+
+- suggest repo:\<slug> in blocked-path replies for registered repos (#42250)
+
+### Changed
+
+- Maintenance: sync ref:GH#41531 to TODO.md (#42217)
+
+### Fixed
+
+- create Camoufox venv when directory is empty or incomplete (#42256)
+- pace idle-event expiry so OpenCode tab launches are not starved by 'database is locked' (#42248)
+
 ## [3.39.372] - 2026-12-08
 
 ### Added
