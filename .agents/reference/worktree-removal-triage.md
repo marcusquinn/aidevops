@@ -87,9 +87,10 @@ Rules:
 
 ## 4. Remediation rule constraints
 
-Remediation rules will live in `worker-lifecycle/worker_lifecycle/remediation/`
-(parent GH#42308). The package is built together with the first real rule. A
-rule:
+No rule exists yet. Design decisions are recorded in GH#42308 (closed until
+needed): when triage confirms the first defect-only state, file a new parent that
+links it and build `worker-lifecycle/worker_lifecycle/remediation/` together with
+that rule. A rule:
 
 - Matches only the evidenced tuple of one defect and refuses on any extra
   owner evidence (binding, run, receipt, lock, dirty or unpushed state).
