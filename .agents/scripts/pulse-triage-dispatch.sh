@@ -119,7 +119,10 @@ The validator must pass before running the signed creation command below. It che
 
 \`\`\`bash
 gh-write-helper.sh issue create --repo "${repo_slug}" --title "consolidated: <concise description derived from the merged spec>" --label "consolidated,origin:worker,auto-dispatch,${successor_status},<copy relevant labels from parent, excluding all status:* labels, needs-consolidation, consolidation-task, and origin:interactive>" --body-file consolidation-successor.md
+rm -f consolidation-parent-${parent_num}.md consolidation-successor.md
 \`\`\`
+
+Delete those scratch body files (and any additional superseded source body files you wrote) right after creating the successor; leaving untracked files in the worktree causes completion verification to reject the run as dirty.
 
 **Tier (t19356):** copy the parent's \`tier:*\` label only when a maintainer set it. If the parent's tier was raised by a \`Cascade Tier Escalation\` comment, use the tier from before that escalation. Escalation is evidence about the parent's failed run, not about the consolidated spec, so the successor must earn \`tier:thinking\` through its own repeated failures.
 

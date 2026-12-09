@@ -90,9 +90,10 @@ test_child_body_contains_parent_content_and_authors() {
 		failmsg="${failmsg} | consolidated successor instructions omit available handoff or parent status exclusion"
 	fi
 	if ! printf '%s' "$body" | grep -qF -- 'gh-write-helper.sh issue create --repo "owner/repo"' ||
-		! grep -qF -- '--body-file consolidation-successor.md' <<<"$body"; then
+		! grep -qF -- '--body-file consolidation-successor.md' <<<"$body" ||
+		! grep -qF -- 'rm -f consolidation-parent-123.md consolidation-successor.md' <<<"$body"; then
 		failures=$((failures + 1))
-		failmsg="${failmsg} | successor creation omits signed wrapper or body-file"
+		failmsg="${failmsg} | successor creation omits signed wrapper, body-file, or scratch cleanup"
 	fi
 	# GH#40663: fenced bash blocks must pass the headless command policy:
 	# no home-path commands, no shell-variable expansion, and one complete

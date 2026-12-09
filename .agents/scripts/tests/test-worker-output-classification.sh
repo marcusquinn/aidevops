@@ -680,8 +680,92 @@ test_consolidation_completion_requires_linked_evidence() {
 	STUB_SUCCESSOR_ISSUE="$successor_ok"
 	printf '%s\n' 'unfinished' >"${WORK_DIR}/uncommitted.txt"
 	_assert_consolidation_terminal "consolidation with dirty worktree is not completion" 1
+	# GH#42322: a consolidation task quoting a data-only parent must still be
+	# classified as consolidation (and report unpublished_worktree_changes when
+	# dirty, never data_only_receipt_missing or already_satisfied_receipt_missing).
+	STUB_DATA_ISSUE='{"state":"closed","state_reason":"completed","author_association":"COLLABORATOR","labels":[{"name":"consolidation-task"}],"body":"## Consolidation target: #88\n\n<!-- aidevops:completion-contract:data-only/v1 -->"}'
+	local dirty_rej=""
+	dirty_rej=$(
+		_hrw_pr_less_terminal_complete "issue-123" "$WORK_DIR" 123 "owner/repo" >/dev/null 2>&1 || true
+		printf '%s' "${_HRW_PR_LESS_REJECTION:-}"
+	)
+	if [[ "$dirty_rej" == "unpublished_worktree_changes" ]]; then
+		print_result "GH#42322: dirty consolidation quoting data-only reports unpublished_worktree_changes" 0
+	else
+		print_result "GH#42322: dirty consolidation quoting data-only reports unpublished_worktree_changes" 1 "got=${dirty_rej}"
+	fi
 	rm "${WORK_DIR}/uncommitted.txt"
+	_assert_consolidation_terminal "GH#42322: clean consolidation quoting data-only completes without PR" 0
 	unset STUB_DATA_ISSUE STUB_DATA_COMMENTS STUB_PARENT_ISSUE STUB_SUCCESSOR_ISSUE STUB_ISSUE_STATE STUB_PR_NUMBERS
+	return 0
+}
+
+# GH#42322: _hrw_gh_api_read waits out short attempted=false local_admission
+# pacing deferrals within budget, while primary cooldowns and out-of-budget
+# deferrals fail immediately with _HRW_VERIFICATION_DEFERRED=1.
+test_terminal_read_local_admission_deferral() {
+	local out="" rc=0 calls_file="${TEST_ROOT}/defer-calls"
+	printf '0\n' >"$calls_file"
+	out=$(
+		(
+			local slept=0 now=""
+			now=$(date +%s)
+			sleep() { slept=$((slept + ${1:-0})); return 0; }
+			gh() {
+				local n
+				n=$(<"$calls_file")
+				n=$((n + 1))
+				printf '%s\n' "$n" >"$calls_file"
+				if [[ "$n" -eq 1 ]]; then
+					printf '[gh-transport] error_kind=github-api-read-deferred attempted=false deferred_by=local_admission retry_at=%s.250 reason="local primary pacing"\n' "$((now + 2))" >&2
+					return 75
+				fi
+				printf '{"state":"closed"}\n'
+				return 0
+			}
+			_HRW_VERIFICATION_DEFERRED=""
+			AIDEVOPS_TERMINAL_VERIFY_DEFER_BUDGET_SECONDS=30 _hrw_gh_api_read "repos/owner/repo/issues/1"
+			printf 'ok calls=%s slept=%s def=%s out=%s\n' "$(<"$calls_file")" "$slept" "${_HRW_VERIFICATION_DEFERRED:-}" "${_HRW_GH_READ_OUT:-}"
+		)
+	) || rc=$?
+	if [[ "$rc" -eq 0 && "$out" == *'ok calls=2 '* && "$out" == *' def= out={"state":"closed"}'* ]]; then
+		print_result "GH#42322: terminal API read waits out short local_admission deferral" 0
+	else
+		print_result "GH#42322: terminal API read waits out short local_admission deferral" 1 "rc=${rc} out=${out}"
+	fi
+
+	# Primary cooldown and out-of-budget retry_at must never sleep and must defer.
+	local mode="" mode_out=""
+	for mode in primary_cooldown far_retry; do
+		printf '0\n' >"$calls_file"
+		mode_out=$(
+			(
+				local slept=0 now="" r=0
+				now=$(date +%s)
+				sleep() { slept=$((slept + ${1:-0})); return 0; }
+				gh() {
+					local n
+					n=$(<"$calls_file")
+					n=$((n + 1))
+					printf '%s\n' "$n" >"$calls_file"
+					if [[ "$mode" == "primary_cooldown" ]]; then
+						printf '[gh-transport] error_kind=github-api-read-deferred attempted=false deferred_by=primary_cooldown retry_at=%s resource=core\n' "$((now + 2))" >&2
+					else
+						printf '[gh-transport] error_kind=github-api-read-deferred attempted=false deferred_by=local_admission retry_at=%s reason="pacing"\n' "$((now + 300))" >&2
+					fi
+					return 75
+				}
+				_HRW_VERIFICATION_DEFERRED=""
+				AIDEVOPS_TERMINAL_VERIFY_DEFER_BUDGET_SECONDS=30 _hrw_gh_api_read "repos/owner/repo/issues/1" || r=$?
+				printf 'rc=%s calls=%s slept=%s def=%s\n' "$r" "$(<"$calls_file")" "$slept" "${_HRW_VERIFICATION_DEFERRED:-}"
+			)
+		)
+		if [[ "$mode_out" == "rc=75 calls=1 slept=0 def=1" ]]; then
+			print_result "GH#42322: terminal API read defers immediately on ${mode}" 0
+		else
+			print_result "GH#42322: terminal API read defers immediately on ${mode}" 1 "out=${mode_out}"
+		fi
+	done
 	return 0
 }
 
@@ -822,6 +906,7 @@ test_external_terminal_complete_guards_before_github_calls
 test_data_only_completion_requires_receipt_and_clean_branch
 test_report_only_completion
 test_consolidation_completion_requires_linked_evidence
+test_terminal_read_local_admission_deferral
 test_dirty_feature_worktree_preserved
 test_develop_zero_diff_local_branch_returns_noop
 test_develop_zero_diff_pushed_branch_returns_noop
