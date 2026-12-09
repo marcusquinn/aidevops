@@ -37,6 +37,7 @@ from worker_lifecycle.reclaim.unowned import (
 )
 from worker_lifecycle.recovery import prepare_retirement, recovery_evidence
 from worker_lifecycle.refusal import refusal_code
+from worker_lifecycle import retirement_absence
 from worker_lifecycle.retirement_proof import verify_retirement
 from worker_lifecycle.runtime import adapter_for
 from worker_lifecycle.storage import LifecycleRegistry, StoreConflict
@@ -1020,7 +1021,7 @@ class RetirementContract(unittest.TestCase):
         self.assertTrue(Path(receipt["archive"]).is_dir())
         self.assertEqual(self.git("rev-parse", receipt["base_ref"]), receipt["base_sha"])
         self.assertEqual(cleanup_pass(self.store, config, self.output)["examined"], 0)
-        replay = retirement.reconcile_planned_absence(
+        replay = retirement_absence.reconcile_planned_absence(
             self.store, self.target, self.generation)
         self.assertEqual(replay["status"], result["status"])
         self.assertEqual(replay["preservation_id"], plan["preservation_id"])
@@ -1041,7 +1042,7 @@ class RetirementContract(unittest.TestCase):
 
     def test_planned_absence_with_admin_dir_present_keeps_finish_behaviour(self):
         plan = self.vanish_planned_retirement(keep_admin=True)
-        self.assertIsNone(retirement.reconcile_planned_absence(
+        self.assertIsNone(retirement_absence.reconcile_planned_absence(
             self.store, self.target, self.generation))
         report = cleanup_pass(self.store, self.cleanup_config(), self.output)
         self.assertEqual((report["reconciled"], report["failed"]), (0, 1), report)

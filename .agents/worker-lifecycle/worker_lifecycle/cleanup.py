@@ -28,9 +28,9 @@ from .pull_requests import OpenPullRequestCache
 from .reclaim.unowned import authorize as authorize_unowned
 from .reclaim.unowned import pull_request_authorized
 from .retirement import (
-    PLANNED_ABSENCE_OUTCOME, ArchiveTarget, _event, _event_id, _git, _lock,
-    reconcile_planned_absence, retire_worktree,
+    ArchiveTarget, _event, _event_id, _git, _lock, retire_worktree,
 )
+from .retirement_absence import reconcile_planned_absence, report_unverified_reconciliations
 from .retirement_lookup import planned_generation
 from .storage import LifecycleRegistry, identifier
 
@@ -334,23 +334,5 @@ def cleanup_pass(
             report["results"].append(result)
         quarantine.save(report)
         holds.finish(report, admitted)
-        _report_unverified_reconciliations(report)
+        report_unverified_reconciliations(report)
     return report
-
-
-def _report_unverified_reconciliations(report: dict) -> None:
-    """Surface reconciled plans without verified preservation once (GH#42299).
-
-    Their admission is released, so no hold entry can carry the attention; the
-    journaled outcome keeps ``needs_attention`` durably.
-    """
-    unverified = sum(1 for result in report["results"]
-                     if result.get("outcome") == PLANNED_ABSENCE_OUTCOME
-                     and result.get("needs_attention"))
-    if not unverified:
-        return
-    key = f"{PLANNED_ABSENCE_OUTCOME}/preservation-unverified"
-    report["needs_attention"] = report.get("needs_attention", 0) + unverified
-    reasons = dict(report.get("needs_attention_reasons", {}))
-    reasons[key] = reasons.get(key, 0) + unverified
-    report["needs_attention_reasons"] = dict(sorted(reasons.items()))
