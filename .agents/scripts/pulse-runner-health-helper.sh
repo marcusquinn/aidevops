@@ -78,6 +78,11 @@ RUNNER_HEALTH_CAPABILITY_BURST_MAX="${AIDEVOPS_RUNNER_CAPABILITY_BURST_MAX:-3}"
 RUNNER_HEALTH_CAPABILITY_BURST_WINDOW_SECS="${AIDEVOPS_RUNNER_CAPABILITY_BURST_WINDOW_SECS:-1800}"
 RUNNER_HEALTH_PROBE_INTERVAL_SECS="${AIDEVOPS_RUNNER_HEALTH_PROBE_INTERVAL_SECS:-600}"
 RUNNER_HEALTH_PROBE_TIMEOUT_SECS="${AIDEVOPS_RUNNER_HEALTH_PROBE_TIMEOUT_SECS:-20}"
+# GH#42333: a no_worker_process trip self-probes at most once per probe
+# interval and resumes only when REST core quota is at least this floor, since
+# quota exhaustion at worker startup is a leading cause of early exits.
+RUNNER_HEALTH_NO_WORKER_MIN_REST_REMAINING="${AIDEVOPS_RUNNER_HEALTH_NO_WORKER_MIN_REST_REMAINING:-100}"
+RUNNER_HEALTH_PROBE_PASSED="passed"
 RUNNER_HEALTH_BLOCKER_LOG="${AIDEVOPS_WORKER_BLOCKER_LOG_FILE:-${HOME}/.aidevops/logs/worker-progress-blockers.jsonl}"
 
 # Paths.
@@ -87,6 +92,9 @@ RUNNER_HEALTH_ADVISORY_DIR="${RUNNER_HEALTH_ADVISORY_DIR:-${HOME}/.aidevops/advi
 RUNNER_HEALTH_ADVISORY_FILE="${RUNNER_HEALTH_ADVISORY_DIR}/runner-health-degraded.advisory"
 RUNNER_HEALTH_ADVISORY_STAMP="${RUNNER_HEALTH_CACHE_DIR}/runner-health-advisory.stamp"
 RUNNER_HEALTH_PULSE_LOG="${RUNNER_HEALTH_PULSE_LOG:-${HOME}/.aidevops/logs/pulse-wrapper.log}"
+# Dispatch log ($LOGFILE in pulse-wrapper-config.sh) where launch recovery
+# writes the no_worker_process evidence that diagnose cross-checks (GH#42333).
+RUNNER_HEALTH_DISPATCH_LOG="${RUNNER_HEALTH_DISPATCH_LOG:-${HOME}/.aidevops/logs/pulse.log}"
 RUNNER_HEALTH_DEPLOYED_VERSION_FILE="${RUNNER_HEALTH_DEPLOYED_VERSION_FILE:-${HOME}/.aidevops/agents/VERSION}"
 RUNNER_HEALTH_DEPLOYED_SHA_FILE="${RUNNER_HEALTH_DEPLOYED_SHA_FILE:-${HOME}/.aidevops/.deployed-sha}"
 
@@ -262,15 +270,16 @@ _rh_auto_resume() {
 	_rh_init_state || return 1
 	local now
 	now=$(_rh_now)
-	# shellcheck disable=SC2016 # $reason and $now are jq variables supplied by --arg.
+	# shellcheck disable=SC2016 # $reason, $now and $log_offset are jq variables supplied by --arg.
 	_rh_state_apply \
 		'.circuit_breaker.state = "closed"
 		| .circuit_breaker.tripped_at = null
 		| .circuit_breaker.reason = $reason
 		| .consecutive_zero_attempts = 0
-		| .window_started_at = $now' \
+		| .window_started_at = $now
+		| .dispatch_log_offset = ($log_offset | tonumber)' \
 		--arg reason "$reason" \
-		--arg now "$now" || return 1
+		--arg now "$now" --arg log_offset "$(_rh_dispatch_log_size)" || return 1
 	rm -f "$RUNNER_HEALTH_ADVISORY_FILE" "$RUNNER_HEALTH_ADVISORY_STAMP" 2>/dev/null || true
 	return 0
 }
@@ -380,6 +389,22 @@ _rh_window_expired() {
 }
 
 #######################################
+# Byte size of the dispatch log. Stored as .dispatch_log_offset whenever the
+# zero-attempt counter resets, so diagnose counts only recovery lines written
+# during the current streak (GH#42333). Stdout: integer (0 when missing).
+#######################################
+_rh_dispatch_log_size() {
+	local size=""
+	if [[ -r "$RUNNER_HEALTH_DISPATCH_LOG" ]]; then
+		size=$(wc -c <"$RUNNER_HEALTH_DISPATCH_LOG" 2>/dev/null || true)
+		size="${size//[[:space:]]/}"
+	fi
+	[[ "$size" =~ ^[0-9]+$ ]] || size=0
+	printf '%s\n' "$size"
+	return 0
+}
+
+#######################################
 # cmd_record_outcome — record a worker outcome. Caller passes the signal
 # string and the issue identifier for the audit ledger.
 #
@@ -414,8 +439,10 @@ cmd_record_outcome() {
 	# zero out the counter and re-anchor the window. Done BEFORE applying
 	# the new outcome so a stale window doesn't carry an old counter.
 	if [[ "$audit_only" -eq 0 ]] && _rh_window_expired; then
-		# shellcheck disable=SC2016 # $now is a jq variable supplied by --arg.
-		_rh_state_apply '.consecutive_zero_attempts = 0 | .window_started_at = $now' --arg now "$now" || true
+		# shellcheck disable=SC2016 # $now and $log_offset are jq variables supplied by --arg.
+		_rh_state_apply '.consecutive_zero_attempts = 0 | .window_started_at = $now
+			| .dispatch_log_offset = ($log_offset | tonumber)' \
+			--arg now "$now" --arg log_offset "$(_rh_dispatch_log_size)" || true
 	fi
 
 	# Append outcome to ledger and update counter.
@@ -429,8 +456,10 @@ cmd_record_outcome() {
 		# shellcheck disable=SC2016 # $now is a jq variable supplied by --arg.
 		_rh_state_apply '.consecutive_zero_attempts += 1 | .window_started_at = $now' --arg now "$now" || true
 	else
-		# shellcheck disable=SC2016 # $now is a jq variable supplied by --arg.
-		_rh_state_apply '.consecutive_zero_attempts = 0 | .window_started_at = $now' --arg now "$now" || true
+		# shellcheck disable=SC2016 # $now and $log_offset are jq variables supplied by --arg.
+		_rh_state_apply '.consecutive_zero_attempts = 0 | .window_started_at = $now
+			| .dispatch_log_offset = ($log_offset | tonumber)' \
+			--arg now "$now" --arg log_offset "$(_rh_dispatch_log_size)" || true
 	fi
 
 	# Append outcome with rolling cap. jq idiom: keep last N entries.
@@ -701,9 +730,12 @@ _rh_github_probe_passthrough() {
 # worker's sandboxed `$SHELL -c` resolves what this PATH does (GH#41904,
 # check worker_shell_<name>), and that Seatbelt workers can read their own
 # process start identity (GH#41061).
+# Args: $1 = optional minimum REST core remaining (GH#42333); below it the
+#       probe fails with check rest_quota_low.
 # Stdout: failed check name. Returns 0 healthy, 1 failed.
 #######################################
 _rh_self_probe() {
+	local min_remaining="${1:-}"
 	local -a probe=(gh api rate_limit --jq '.resources.core.remaining')
 	local check="gh_api" output=""
 	if [[ -n "${RUNNER_HEALTH_PROBE_CMD:-}" ]]; then
@@ -717,6 +749,10 @@ _rh_self_probe() {
 	fi
 	if [[ ! "$output" =~ ^[0-9]+$ ]]; then
 		printf '%s\n' "$check"
+		return 1
+	fi
+	if [[ "$min_remaining" =~ ^[0-9]+$ ]] && [[ "$output" -lt "$min_remaining" ]]; then
+		printf 'rest_quota_low\n'
 		return 1
 	fi
 	local sandbox_helper="${RUNNER_HEALTH_HELPER_DIR}/sandbox-exec-helper.sh"
@@ -816,7 +852,7 @@ _rh_check_capability_burst() {
 	[[ "$latest" -gt "$probed_ts" ]] || return 1
 	_rh_probe_due "$now_epoch" || return 1
 	if failed_check=$(_rh_self_probe); then
-		_rh_record_probe "$latest" "$now_epoch" "passed"
+		_rh_record_probe "$latest" "$now_epoch" "$RUNNER_HEALTH_PROBE_PASSED"
 		# shellcheck disable=SC2016 # $entry and $ledger_cap are jq variables supplied by --argjson.
 		_rh_state_apply '.last_outcomes += [$entry] | .last_outcomes = (.last_outcomes | .[-$ledger_cap:])' \
 			--argjson entry "$(jq -n --arg ts "$(_rh_now)" --arg n "$count" \
@@ -849,12 +885,55 @@ _rh_capability_recovered() {
 	[[ "$probed_ts" =~ ^[0-9]+$ ]] || probed_ts=0
 	local failed_check=""
 	if failed_check=$(_rh_self_probe); then
-		_rh_record_probe "$probed_ts" "$now_epoch" "passed"
+		_rh_record_probe "$probed_ts" "$now_epoch" "$RUNNER_HEALTH_PROBE_PASSED"
 		_rh_auto_resume "auto resume after capability probe passed" || return 1
 		return 0
 	fi
 	_rh_record_probe "$probed_ts" "$now_epoch" "failed:${failed_check}"
 	return 1
+}
+
+#######################################
+# Self-heal a no_worker_process trip (GH#42333). Without this, a trip whose
+# update reports no_change stays paused until an operator runs `resume`, even
+# after a transient cause (for example REST quota exhaustion) has cleared.
+# Probes at most once per interval, counted from the later of the trip and the
+# previous probe, so each trip first pauses for a full interval. Probe state
+# lives under .no_worker_probe, separate from burst bookkeeping. A failing
+# probe only records its result: the breaker stays tripped, unextended.
+# Returns 0 when it resumed the breaker, 1 otherwise.
+#######################################
+_rh_no_worker_recovered() {
+	local reason="" now_epoch="" tripped_epoch="" last_probe="" anchor=0
+	reason=$(_rh_get_field '.circuit_breaker.reason')
+	[[ "$reason" == signal=no_worker_process* ]] || return 1
+	[[ "$RUNNER_HEALTH_PROBE_INTERVAL_SECS" =~ ^[0-9]+$ ]] || return 1
+	command -v jq >/dev/null 2>&1 || return 1
+	now_epoch=$(_rh_iso_to_epoch "$(_rh_now)")
+	[[ "$now_epoch" =~ ^[1-9][0-9]*$ ]] || return 1
+	tripped_epoch=$(_rh_iso_to_epoch "$(_rh_get_field '.circuit_breaker.tripped_at')")
+	last_probe=$(_rh_get_field '.no_worker_probe.last_probe_epoch')
+	[[ "$tripped_epoch" =~ ^[0-9]+$ ]] && anchor="$tripped_epoch"
+	[[ "$last_probe" =~ ^[0-9]+$ && "$last_probe" -gt "$anchor" ]] && anchor="$last_probe"
+	[[ $((now_epoch - anchor)) -ge "$RUNNER_HEALTH_PROBE_INTERVAL_SECS" ]] || return 1
+	local min_remaining="$RUNNER_HEALTH_NO_WORKER_MIN_REST_REMAINING" failed_check="" probe_rc=0
+	[[ "$min_remaining" =~ ^[0-9]+$ ]] || min_remaining=100
+	failed_check=$(_rh_self_probe "$min_remaining") || probe_rc=1
+	if [[ "$probe_rc" -eq 0 ]]; then
+		failed_check=""
+	elif [[ -z "$failed_check" ]]; then
+		failed_check="unknown"
+	fi
+	# shellcheck disable=SC2016 # $at, $failed and $passed are jq variables supplied by --arg.
+	_rh_state_apply \
+		'.no_worker_probe.last_probe_epoch = ($at | tonumber)
+		| .no_worker_probe.last_probe_result = (if $failed == "" then $passed else "failed:" + $failed end)' \
+		--arg at "$now_epoch" --arg failed "$failed_check" --arg passed "$RUNNER_HEALTH_PROBE_PASSED" || true
+	[[ "$probe_rc" -eq 0 ]] || return 1
+	_rh_auto_resume "auto resume after no_worker_process probe passed" || return 1
+	printf '[pulse-runner-health] auto resume after no_worker_process probe passed (was: %s)\n' \
+		"$reason" 2>/dev/null >>"$RUNNER_HEALTH_PULSE_LOG" || true
+	return 0
 }
 
 #######################################
@@ -875,6 +954,7 @@ cmd_is_paused() {
 			return 1
 		fi
 		_rh_capability_recovered && return 1
+		_rh_no_worker_recovered && return 1
 		return 0
 	fi
 	_rh_check_capability_burst && return 0
@@ -933,15 +1013,16 @@ cmd_resume() {
 	_rh_init_state || return 1
 	local now
 	now=$(_rh_now)
-	# shellcheck disable=SC2016 # $reason and $now are jq variables supplied by --arg.
+	# shellcheck disable=SC2016 # $reason, $now and $log_offset are jq variables supplied by --arg.
 	_rh_state_apply \
 		'.circuit_breaker.state = "closed"
 		| .circuit_breaker.tripped_at = null
 		| .circuit_breaker.reason = $reason
 		| .consecutive_zero_attempts = 0
-		| .window_started_at = $now' \
+		| .window_started_at = $now
+		| .dispatch_log_offset = ($log_offset | tonumber)' \
 		--arg reason "$reason" \
-		--arg now "$now" || return 1
+		--arg now "$now" --arg log_offset "$(_rh_dispatch_log_size)" || return 1
 	# Clear the advisory file and stamp so the next trip can post fresh.
 	rm -f "$RUNNER_HEALTH_ADVISORY_FILE" "$RUNNER_HEALTH_ADVISORY_STAMP" 2>/dev/null || true
 	printf '%bResumed%b: runner-health breaker cleared (%s)\n' \
@@ -1002,33 +1083,48 @@ cmd_status() {
 }
 
 #######################################
-# Count `recover_failed_launch_state` invocations recorded with
-# `failure_reason=no_worker_process` in the local pulse-wrapper log. The
-# log line format (set in pulse-cleanup.sh::recover_failed_launch_state)
-# is:
+# Count released `no_worker_process` launch recoveries. The line is written by
+# pulse-cleanup.sh::_record_released_launch_failure in the same call that
+# records the zero-attempt outcome (_record_runner_health_zero_attempt), so
+# it is one line per ledger event:
 #
 #   [pulse-wrapper] Launch recovery reset #<N> (<slug>) after no_worker_process crash_type=...
 #
-# These lines lack timestamps, so the diagnose function uses the total
-# count in the current log file as a proxy for "events the recorder
-# should have observed". On a fresh log (post-rotation) this matches the
-# rolling window naturally; on a long-uptime log it may overcount, in
-# which case `--reset-window` (a future operator escape hatch) would
-# truncate. For wiring-gap detection an overcount only strengthens the
-# delta and the conclusion ("recorder is being skipped") remains correct.
+# GH#42333: recovery writes to the dispatch log ($LOGFILE = pulse.log), not
+# pulse-wrapper.log. Reading only the wrapper log reported 0 observed events
+# while the ledger held 12. Count the dispatch log, plus the wrapper log when
+# it is a distinct file (older layouts and test fixtures). Launch-validation
+# lines are deliberately not counted: recovery may skip recording (for example
+# a worker appeared late or ownership could not be proven), so they would
+# report a false wiring gap.
+#
+# These lines lack timestamps. Every counter reset stores the dispatch log
+# size as .dispatch_log_offset, so only lines appended during the current
+# streak are counted there; a log smaller than the offset was rotated and is
+# counted whole. Without an offset (older state) the whole log is counted,
+# which may overcount; for wiring-gap detection an overcount only strengthens
+# the delta and the conclusion ("recorder is being skipped") remains correct.
 # Stdout: integer count of matching events.
 #######################################
 _rh_count_log_no_worker_events() {
-	local log_file="${RUNNER_HEALTH_PULSE_LOG}"
-	if [[ ! -r "$log_file" ]]; then
-		printf '0\n'
-		return 0
+	local pattern='Launch recovery reset.*after no_worker_process'
+	local total=0 count="" offset="" size=""
+	local dispatch_log="$RUNNER_HEALTH_DISPATCH_LOG" wrapper_log="$RUNNER_HEALTH_PULSE_LOG"
+	if [[ -n "$dispatch_log" && -r "$dispatch_log" ]]; then
+		offset=$(_rh_get_field '.dispatch_log_offset')
+		size=$(_rh_dispatch_log_size)
+		[[ "$offset" =~ ^[0-9]+$ && "$offset" -le "$size" ]] || offset=0
+		# Counter safety per t2763: avoid `grep -c | echo "0"` stack on no-match.
+		count=$(tail -c "+$((offset + 1))" "$dispatch_log" 2>/dev/null | grep -c "$pattern" 2>/dev/null || true)
+		[[ "$count" =~ ^[0-9]+$ ]] || count=0
+		total=$((total + count))
 	fi
-	# Counter safety per t2763: avoid `grep -c | echo "0"` stack on no-match.
-	local count
-	count=$(grep -c 'Launch recovery reset.*after no_worker_process' "$log_file" 2>/dev/null || true)
-	[[ "$count" =~ ^[0-9]+$ ]] || count=0
-	printf '%s\n' "$count"
+	if [[ -n "$wrapper_log" && -r "$wrapper_log" && "$wrapper_log" != "$dispatch_log" ]]; then
+		count=$(grep -c "$pattern" "$wrapper_log" 2>/dev/null || true)
+		[[ "$count" =~ ^[0-9]+$ ]] || count=0
+		total=$((total + count))
+	fi
+	printf '%s\n' "$total"
 	return 0
 }
 
@@ -1355,6 +1451,18 @@ CAPABILITY BURST (GH#38977, evaluated by is-paused):
   AIDEVOPS_RUNNER_CAPABILITY_BURST_WINDOW_SECS (default 1800)
   AIDEVOPS_RUNNER_HEALTH_PROBE_INTERVAL_SECS   (default 600)
   AIDEVOPS_RUNNER_HEALTH_PROBE_TIMEOUT_SECS    (default 20)
+
+NO-WORKER RECOVERY (GH#42333, evaluated by is-paused):
+  While tripped with reason signal=no_worker_process, re-run the same self-probe
+  at most once per probe interval, counted from the later of the trip and the
+  last probe. It also requires REST core remaining at or above a floor. A pass
+  resumes the breaker; a failure records .no_worker_probe and stays tripped.
+  AIDEVOPS_RUNNER_HEALTH_NO_WORKER_MIN_REST_REMAINING (default 100)
+
+DIAGNOSE LOGS:
+  RUNNER_HEALTH_DISPATCH_LOG  (default ~/.aidevops/logs/pulse.log; launch
+                              recovery lines since the last counter reset)
+  RUNNER_HEALTH_PULSE_LOG     (default ~/.aidevops/logs/pulse-wrapper.log)
 
 EXIT CODES:
   is-paused:  0 = breaker tripped (do NOT dispatch)

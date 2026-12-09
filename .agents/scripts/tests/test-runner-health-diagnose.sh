@@ -68,6 +68,8 @@ _setup_sandbox() {
 	export RUNNER_HEALTH_ADVISORY_DIR="$SANDBOX/advisories"
 	export RUNNER_HEALTH_STATE_FILE="$RUNNER_HEALTH_CACHE_DIR/runner-health.json"
 	export RUNNER_HEALTH_PULSE_LOG="$SANDBOX/logs/pulse-wrapper.log"
+	# Launch recovery writes to the dispatch log (pulse.log), GH#42333.
+	export RUNNER_HEALTH_DISPATCH_LOG="$SANDBOX/logs/pulse.log"
 	export RUNNER_HEALTH_DEPLOYED_VERSION_FILE="$SANDBOX/deployed/VERSION"
 	export RUNNER_HEALTH_DEPLOYED_SHA_FILE="$SANDBOX/deployed/.deployed-sha"
 	export RUNNER_HEALTH_FAILURE_THRESHOLD=10
@@ -373,6 +375,36 @@ if [[ "$expected" == "1" ]]; then
 	print_result "log counter ignores other failure_reason lines (expected_counter=1)" "PASS"
 else
 	print_result "log counter ignores other failure_reason lines (expected_counter=1)" "FAIL" "got: $expected"
+fi
+_teardown_sandbox
+
+# --- Test 13b (GH#42333): diagnose agrees with status after a real streak ---
+# Mirror _record_released_launch_failure: the recorder runs, then the recovery
+# line lands in the dispatch log (pulse.log), not pulse-wrapper.log. Lines from
+# a streak that a real attempt already reset must not count.
+_setup_sandbox
+for i in 1 2 3 4 5; do
+	bash "$HELPER" record-outcome no_worker_process "owner/repo#$i" >/dev/null 2>&1
+	printf '[pulse-wrapper] Launch recovery reset #%s (owner/repo) after no_worker_process crash_type=no_work: removed self assignee + launch status\n' \
+		"$i" >>"$RUNNER_HEALTH_DISPATCH_LOG"
+done
+bash "$HELPER" record-outcome real_attempt_with_commit "owner/repo#99" >/dev/null 2>&1
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+	bash "$HELPER" record-outcome no_worker_process "owner/repo#$((100 + i))" >/dev/null 2>&1
+	printf '[pulse-wrapper] Launch validation failed for issue #%s (owner/repo) — no active worker process within 35s\n' \
+		"$((100 + i))" >>"$RUNNER_HEALTH_DISPATCH_LOG"
+	printf '[pulse-wrapper] Launch recovery reset #%s (owner/repo) after no_worker_process crash_type=no_work: removed self assignee + launch status\n' \
+		"$((100 + i))" >>"$RUNNER_HEALTH_DISPATCH_LOG"
+done
+out=$(bash "$HELPER" diagnose --json 2>&1 || true)
+recorded=$(echo "$out" | jq -r '.recorded_counter // -1' 2>/dev/null || echo "-1")
+expected=$(echo "$out" | jq -r '.expected_counter // -1' 2>/dev/null || echo "-1")
+status_counter=$(bash "$HELPER" status --json 2>/dev/null | jq -r '.consecutive_zero_attempts // -1' 2>/dev/null || echo "-1")
+if [[ "$recorded" == "12" && "$expected" == "12" && "$status_counter" == "12" ]]; then
+	print_result "diagnose observed count matches status after 12 no_worker_process events" "PASS"
+else
+	print_result "diagnose observed count matches status after 12 no_worker_process events" "FAIL" \
+		"recorded=$recorded expected=$expected status=$status_counter"
 fi
 _teardown_sandbox
 
