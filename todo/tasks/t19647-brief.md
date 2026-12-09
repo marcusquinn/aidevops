@@ -1,87 +1,90 @@
 <!-- aidevops:brief-schema=v2 -->
 
-# lifecycle remediation phase 1: mechanism plus rule GH#42301 (never-bound worktrees after prelaunch lease failure)
+# lifecycle: registry cleanup pass closes never-bound generations that have nothing to lose
 
 ## Pre-flight (auto-populated by briefing workflow)
 
-- [x] Memory recall: `planned retirement FileNotFoundError absence reconcile lifecycle` → 5 hits — no remediation precedent
-- [x] Discovery pass: no open PR touches `worker_lifecycle/cleanup.py` or `reclaim/unowned.py`; #42301 (narrowed to root cause) is in progress on another runner and touches only shell dispatch files
-- [x] File refs verified: 9 refs checked against origin/main, all present
-- [x] Tier: `tier:thinking` — grants automatic deletion authority (via archive-first retirement) to a new rule class
-- [x] Seeded draft PR decision recorded: skipped — design decisions are recorded below; the worker owns the code shape
+- [x] Memory recall: `worktree removal registry remediation triage docs atomicity` → 5 hits — none for never-bound core closure
+- [x] Discovery pass: no open PR touches `worker_lifecycle/cleanup.py` or `never_owned.py`; #42301 (root cause of lease denial) touches only shell dispatch files
+- [x] File refs verified: 8 refs checked against origin/main, all present
+- [x] Tier: `tier:thinking` — new automatic registry transition with deletion consequence (archive-first)
+- [x] Seeded draft PR decision recorded: skipped — the worker owns the code shape
 
 ## Origin
 
-- **Created:** 2026-12-09
-- **Created by:** ai-interactive (maintainer decision)
-- **Parent task:** #42308 (remediation parent), itself under #41982
-- **Conversation context:** See #42308 "Decisions". The first rule cleans the never-bound worktrees described in #42301 (whose scope is now only the root cause).
+- **Created:** 2026-12-09 (rewritten from a remediation-rule brief by maintainer decision)
+- **Created by:** ai-interactive
+- **Parent task:** #41982 (t19626)
+- **Conversation context:** Triage rule in `reference/worktree-removal-triage.md` (docs PR pending): a state that a crash can produce belongs in the registry core, not an expiring remediation rule. Admission opens at enrollment (`enrollment.py:248`) before the worker admits its run, so a worker killed in that window (OOM, reboot, aborted dispatch) leaves the same state as the GH#42301 lease denial.
 
 ## What
 
-1. New package `worker_lifecycle/remediation/`. It provides a rule interface with: `defect` (for example `"GH#42301"`), `fixed_in`, `expires` (ISO date), `match(store, row) -> facts | None`, and an apply step limited to existing registry primitives. It also provides `run(store, rows, budget, apply)`, which returns per-rule counts `{matched, applied, refused:{reason:n}, expired}`.
-2. `cleanup_pass` (`cleanup.py:247`) runs remediation as one bounded step under the existing pass lock, before the rotation. It adds `report["remediation"]` and writes the counts to the cleanup log line.
-3. Switch: environment `AIDEVOPS_LIFECYCLE_REMEDIATION=report` matches and reports without applying. Default is apply.
-4. Rule `gh42301_prelaunch_never_bound` matches a generation only when **all** of these hold:
-   - admission `open`; the path exists and is directly under the managed worktree base (`legacy_discovery.managed_root()` / `absence.retired_parents` base);
-   - the generation's only journaled event is `open-admission`: no `bindings` row, no runs, no `created-worktree` receipt;
-   - the `open-admission` event is at least 6 hours old (constant in the rule). A launching worker binds within seconds;
-   - the checked-out branch matches `^feature/auto-\d{8}-\d{6}-gh\d+$`. HEAD is not detached;
-   - the tree is not locked (`reclaim.host.locked`).
+The registry cleanup pass automatically closes and retires **never-bound** generations whose trees have nothing to lose, with no operator command and no defect-specific signature.
 
-   On match it calls `reclaim.unowned.authorize(store, path, generation, ["remediation:GH#42301", "gh<N>"])`. That re-checks never-bound plus `nothing_to_lose` (clean including untracked, HEAD contained in a remote) with a fingerprint compare-and-swap, journals `reclaim-unowned-authorized`, and closes the admission in one transaction. The existing pass then retires the tree archive-first through `never_owned_authorized`, exactly as `worker-registry.py reclaim-unowned --path` does today (`never_owned.py:104-124`).
-5. `CLEANUP.md`: a short "Remediation rules" section covering the boundary rule, the action whitelist, the switch and rule expiry.
+A generation qualifies only when **all** hold:
+
+- admission `open`; the path exists under the managed worktree base and its repository is in the maintenance scope (same scope the pass already applies);
+- never bound: no `bindings` row, no runs, no `created-worktree` receipt (the existing never-owned definition, `never_owned.py:49-63`). Interactive worktrees always have a binding and a receipt, so they never qualify;
+- the `open-admission` event is older than a grace period (named constant, 6 h). The grace is **liveness only**: it avoids pre-empting a dispatch that is about to admit its worker. It is not safety evidence;
+- the tree is not locked;
+- `reclaim.unowned.authorize` succeeds: it rechecks never-bound and `nothing_to_lose` (clean including untracked files, HEAD contained in a remote ref) with a fingerprint compare-and-swap, journals `reclaim-unowned-authorized` and closes admission in one transaction.
+
+The pass then retires the tree archive-first through the existing `never_owned_authorized` path, as `worker-registry.py reclaim-unowned --path` does today (`never_owned.py:104-124`). Branches are kept.
+
+A never-bound tree that fails `nothing_to_lose` (dirty, untracked files, unpushed commits) stays held as today and reaches `needs-attention` via the hold policy; it is never archived-and-removed automatically by this change.
 
 ## Why
 
-On one runner 26 never-bound worktrees exist on disk (45 never-bound admissions overall). Each matches a `prelaunch_lease_renewal_failed` worker log, 17/17 sampled. Nothing closes them: the cleanup pass holds them as `managed-admission-not-closed`, and Reclaim's branch references need a merged PR that never existed (`reclaim/branch.py:137`, `reference-unknown` / `reference-lookup-unavailable`). Every host running pulse accumulates them. An automatic, evidence-backed path cleans the backlog everywhere after `aidevops update`, with no per-host operator work.
+On one runner 45 never-bound admissions are open and 26 of those trees exist on disk. Nothing closes them: the pass holds them as `managed-admission-not-closed`, and Reclaim needs a merged PR that never existed (`reclaim/branch.py:137`). Every pulse host accumulates them. A crash between enrollment and admission is a normal fault in the registry's failure model (`DESIGN.md` "Failure acceptance matrix"), so the registry itself must converge on this state.
 
 ## Tier
 
 **Selected tier:** `tier:thinking`
 
-**Tier rationale:** The task adds a new class of automatic deletion authority, even though the deletion still runs through archive-first retirement. The predicate boundary and the pass integration must be judged against registry invariants.
+**Tier rationale:** adds an automatic registry transition that leads to removal; the race with a launching worker must be reasoned about.
 
 ## PR Conventions
 
-Leaf child of parent-task #42308: the PR closes this child issue and references the parent with `For #42308`.
+Leaf child of #41982: the PR closes this issue and references the parent with `For #41982`.
 
 ## How (Approach)
 
 ### Progressive Context Plan
 
-- **Read first:** `.agents/worker-lifecycle/worker_lifecycle/reclaim/unowned.py:1-125`: `authorize`, the payload, `close_unowned`, replay semantics.
-- **Read first:** `.agents/worker-lifecycle/worker_lifecycle/never_owned.py:104-142` (`reclaim_unowned`): the operator path this rule automates.
-- **Read first:** `.agents/worker-lifecycle/worker_lifecycle/cleanup.py:247-328` (`cleanup_pass`): lock, rows, holds, quarantine, report counters.
+- **Read first:** `.agents/worker-lifecycle/worker_lifecycle/never_owned.py:40-142`: never-owned definition and the operator path to automate. Reuse its helpers; do not duplicate predicates.
+- **Read first:** `.agents/worker-lifecycle/worker_lifecycle/reclaim/unowned.py:1-125`: `authorize`, payload, replay semantics.
+- **Read first:** `.agents/worker-lifecycle/worker_lifecycle/cleanup.py:247-328` (`cleanup_pass`): lock, rows, holds, report counters.
 - **Load only if:** `.agents/worker-lifecycle/worker_lifecycle/cleanup_plan.py:81-88` (`never_owned_authorized`), if retirement after authorization does not proceed.
-- **Load only if:** `.agents/worker-lifecycle/worker_lifecycle/reclaim/host.py:79-160` (`nothing_to_lose`, `locked`).
-- **Stop when:** a scratch-registry run shows match → authorize → retire for the positive case, and every negative stays open.
+- **Load only if:** `.agents/worker-lifecycle/worker_lifecycle/launch.py:95-150` and `admission.py:180-190`, to confirm a late worker launch is refused (`AdmissionClosed`) after closure.
+- **Stop when:** a disposable-store run shows authorize → retire for the positive case and every negative stays open.
 
 ### Files to Modify
 
-- `NEW: .agents/worker-lifecycle/worker_lifecycle/remediation/__init__.py`: rule interface, rule list, `run`, switch, expiry warning.
-- `NEW: .agents/worker-lifecycle/worker_lifecycle/remediation/gh42301_prelaunch_never_bound.py`: the rule.
-- `EDIT: .agents/worker-lifecycle/worker_lifecycle/cleanup.py:247-328`: a bounded remediation step plus `report["remediation"]`.
-- `EDIT: .agents/worker-lifecycle/CLEANUP.md`: the section described in What 5.
-- `EDIT: .agents/worker-lifecycle/tests/test_reclaim.py`: focused cases (deletion authority justifies them). One positive case; negatives for bound run, creation receipt, too young, non-matching branch, dirty or untracked file, unpushed commit, report-only switch.
+- `EDIT: .agents/worker-lifecycle/worker_lifecycle/cleanup.py`: authorize qualifying never-bound rows inside the pass, under the existing lock and budget; count them in the report and the log line.
+- `EDIT: .agents/worker-lifecycle/worker_lifecycle/never_owned.py`: expose the shared check if needed; keep `reclaim-unowned` behaviour unchanged.
+- `EDIT: .agents/worker-lifecycle/CLEANUP.md`: document the transition in "Registry-driven cleanup pass".
+- `EDIT: .agents/worker-lifecycle/tests/test_reclaim.py`: focused cases (new deletion authority justifies them).
 
 ### Complete Write Surface
 
-- **Callers/readers:** the pulse cleanup pass (`cleanup_pass`); the attribution report (`worker-registry.py` attribution, t19634) reads events. The new authorization reuses the existing event type, so no reader changes.
-- **Writers/mutation paths:** only `reclaim.unowned.authorize` → `AdmissionRegistry.close_unowned`. Removal happens only in the existing archive-first `retire_worktree`.
-- **Existing verification/tests:** `.agents/worker-lifecycle/tests/test_reclaim.py`; production `cleanup_worktrees.log` / pulse `Cleanup diagnostics`.
-- **Schemas/config:** no schema change; one new environment switch.
-- **Generated/deployed mirrors:** deployed runtime copy via `setup.sh`.
-- **Migrations/backfills:** none separate. The backlog is handled by the rule itself.
-- **Cleanup/rollback paths:** revert the PR, or set `AIDEVOPS_LIFECYCLE_REMEDIATION=report`. Authorizations already written stay valid and retire archive-first (`_refused` semantics, GH#38417).
+- **Callers/readers:** `cleanup_pass`; attribution report (reads the existing event type, no change).
+- **Writers/mutation paths:** only `reclaim.unowned.authorize` → `AdmissionRegistry.close_unowned`; removal only via existing archive-first retirement.
+- **Existing verification/tests:** `.agents/worker-lifecycle/tests/test_reclaim.py`; production `cleanup_worktrees.log`.
+- **Schemas/config:** none.
+- **Generated/deployed mirrors:** deployed runtime via `setup.sh`.
+- **Migrations/backfills:** none; the backlog converges through normal passes.
+- **Cleanup/rollback paths:** revert the PR. Authorizations already written stay valid and retire archive-first (GH#38417 semantics).
 
 ### Hazards and Compatibility
 
-- **Concurrency/atomicity:** `close_unowned` refuses if a run was admitted meanwhile. The fingerprint compare-and-swap refuses a tree changed during the check.
-- **Migration/rollback:** additive; the same event type as Reclaim.
-- **Mixed-version/backward compatibility:** older runtimes already honor `reclaim-unowned-authorized`.
-- **Idempotency/retry:** the event is keyed per generation; a replay leaves the first authorization unchanged.
-- **Partial failure/recovery:** a refused fact keeps the admission open and is counted under `refused`.
+Answer each in the PR "Reliability" section (`reference/worktree-removal-triage.md` section 5):
+
+- **Race with a launching worker:** closure and admission are serialized by the registry writer. Either the worker admitted first (then `close_unowned` refuses and the tree stays), or closure committed first and the worker's admission fails closed with `AdmissionClosed`. Verify the dispatch records a terminal outcome for that refusal and does not retry in a loop on the same path.
+- **Crash points:** crash after authorization, before retirement → next pass retires via `never_owned_authorized`; crash during retirement → existing planned-retirement recovery.
+- **Tree changed between check and commit:** fingerprint compare-and-swap refuses.
+- **Idempotency:** authorization event keyed per generation; replay changes nothing.
+- **Mixed versions:** older runtimes already honour `reclaim-unowned-authorized`.
+- **Budget:** authorization work counts against the pass budget and limit; leftover rows wait for the next pass.
 
 ### Verification Before Dispatch
 
@@ -90,62 +93,51 @@ python3 -m pytest .agents/worker-lifecycle/tests/test_reclaim.py -q
 .agents/scripts/linters-local.sh --changed
 ```
 
-- **Surface mapping:** tests cover the predicate and the switch. On a runner after deploy, `report["remediation"]["GH#42301"].matched` is greater than 0, and the matched trees retire archive-first in later passes (`status: retired`, archive path present, branch kept).
+- **Surface mapping:** tests cover the predicate, the race and replay. On a runner after deploy, the cleanup log shows never-bound authorizations > 0 and those trees retire in later passes (archive present, branch kept).
 - **Broad verification trigger:** Not required.
 
 ### Scope Boundaries
 
-**Hard boundaries:** no direct removal in remediation code. No change to Reclaim's PR-reference rules. Do not touch the dispatch shell path (#42301). Rules never match a detached HEAD, a non-`feature/auto-*` branch, or a tree with any registry owner evidence.
+**Hard boundaries:** no defect-specific matching (branch shape, issue number, outcome strings). No direct removal outside existing retirement. No change to Reclaim's PR-reference rules. No change to the dispatch shell path (#42301). Never touch a tree with any binding, run, creation receipt, lock, dirty/untracked file or unpushed commit.
 
-**AI brief owner:** maintainer interactive session for parent #42308.
+**AI brief owner:** maintainer interactive session.
 
 **Recovery:** preserve the current PR and use the structured runtime request in `reference/worker-discipline.md` when local recovery is unsafe.
 
 ### Files Scope
 
-- `.agents/worker-lifecycle/worker_lifecycle/remediation/__init__.py`
-- `.agents/worker-lifecycle/worker_lifecycle/remediation/gh42301_prelaunch_never_bound.py`
 - `.agents/worker-lifecycle/worker_lifecycle/cleanup.py`
+- `.agents/worker-lifecycle/worker_lifecycle/never_owned.py`
 - `.agents/worker-lifecycle/CLEANUP.md`
 - `.agents/worker-lifecycle/tests/test_reclaim.py`
 
 ## Acceptance Criteria
 
-- [ ] A never-bound, clean, pushed, ≥6 h old `feature/auto-*-gh<N>` worktree under the managed base is authorized with reference `remediation:GH#42301` and then retired archive-first by the pass; the branch is kept.
+- [ ] A never-bound, clean, pushed generation older than the grace period is authorized by the pass and then retired archive-first; the branch is kept.
+- [ ] Negative: a binding, run, creation receipt, age under the grace period, lock, dirty or untracked file, or unpushed commit keeps the admission open and is counted as held.
+- [ ] Race: when a run is admitted between the check and the closure, closure is refused and the tree stays; when closure commits first, a later admission fails with `AdmissionClosed` and the dispatch ends with a recorded outcome.
+- [ ] Replay: running the pass twice writes no second authorization.
+- [ ] No defect-specific predicates.
 
   ```yaml
   verify:
     method: codebase
-    pattern: "remediation:GH#42301"
-    path: ".agents/worker-lifecycle/worker_lifecycle/remediation"
-  ```
-
-- [ ] Negative: a bound run, creation receipt, age under 6 h, other branch shape, detached HEAD, lock, dirty or untracked file, or unpushed commit keeps the admission open, and the refusal is counted.
-- [ ] Negative: remediation code never calls removal primitives.
-
-  ```yaml
-  verify:
-    method: codebase
-    pattern: "rmtree|git.*worktree.*remove|retire_verified|os\\.remove"
-    path: ".agents/worker-lifecycle/worker_lifecycle/remediation"
+    pattern: "feature/auto-|42301|prelaunch"
+    path: ".agents/worker-lifecycle/worker_lifecycle/cleanup.py"
     expect: absent
   ```
 
-- [ ] `AIDEVOPS_LIFECYCLE_REMEDIATION=report` matches and reports without writing.
-- [ ] Per-rule counts appear in `report["remediation"]` and in the cleanup log line; an expired rule logs a deletion warning.
 - [ ] Existing worker-lifecycle tests pass; changed-file lint is clean.
-
-## Context & Decisions
-
-All design decisions are listed in parent #42308 ("Decisions"). The operator equivalent today is `worker-registry.py reclaim-unowned --path <tree>`.
 
 ## Relevant Files
 
-- `.agents/worker-lifecycle/worker_lifecycle/reclaim/unowned.py:91` — `authorize`
+- `.agents/worker-lifecycle/worker_lifecycle/never_owned.py:49` — never-owned definition
 - `.agents/worker-lifecycle/worker_lifecycle/never_owned.py:104` — `reclaim_unowned`
+- `.agents/worker-lifecycle/worker_lifecycle/reclaim/unowned.py:91` — `authorize`
 - `.agents/worker-lifecycle/worker_lifecycle/cleanup.py:247` — `cleanup_pass`
-- `.agents/worker-lifecycle/worker_lifecycle/reclaim/host.py:79` — `nothing_to_lose`
-- `.agents/worker-lifecycle/worker_lifecycle/legacy_discovery.py:46` — `managed_root`
+- `.agents/worker-lifecycle/worker_lifecycle/cleanup_plan.py:81` — `never_owned_authorized`
+- `.agents/worker-lifecycle/worker_lifecycle/enrollment.py:248` — admission opens at enrollment
+- `.agents/worker-lifecycle/worker_lifecycle/admission.py:185` — late admission refused
 - `.agents/worker-lifecycle/worker_lifecycle/reclaim/branch.py:137` — why Reclaim refuses today
 
 ## Dependencies
