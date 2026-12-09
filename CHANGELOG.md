@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.382] - 2026-12-09
+
+### Added
+
+- promote isolated opencode2 (v2.4.6) to default runtime profile (#42396)
+
 ## [3.39.381] - 2026-12-09
 
 ### Added
