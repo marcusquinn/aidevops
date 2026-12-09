@@ -437,7 +437,7 @@ on each tree. The optional ignored-file inventory includes contents in the
 fingerprint and detects ignored-file drift. Without `--include-ignored`,
 snapshots still reject ignored data. All filesystem restrictions (including
 empty directories, unsupported permissions, ACLs/xattrs and hard links) remain
-enforced. Matching fingerprints do not establish quiescence or authorize
+enforced; only the worktree root may also be `0700` (the `mktemp -d` mode). Matching fingerprints do not establish quiescence or authorize
 retiring a recovery bucket; its preservation metadata and removal guards are
 separate requirements.
 
