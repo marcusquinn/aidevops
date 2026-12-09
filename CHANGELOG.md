@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.375] - 2026-12-09
+
+### Added
+
+- add OSV MAL-\* lockfile scan and IOC freshness warnings (#42264)
+
+### Fixed
+
+- retire conflicting interactive planning PRs whose task issue closed (GH#42272) (#42274)
+- treat marker-less parent-task as needs-decomposition (GH#42262) (#42268)
+
 ## [3.39.374] - 2026-12-09
 
 ### Added
