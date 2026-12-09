@@ -1001,7 +1001,7 @@ test_housekeeping_reconciles_dead_release_lanes() {
 			esac
 			_pulse_reconcile_dead_release_lane 45 || { printf 'active case %s returned nonzero\n' "$active_case" >&2; exit 1; }
 		done
-		[[ "$(tr '\n' ';' <"$reconcile_log")" == 'test/repo:42:45;test/repo:43:45;test/repo:44:45;test/repo:45:45;' ]] || { printf 'active log mismatch: %s\n' "$(tr '\n' ';' <"$reconcile_log")" >&2; exit 1; }
+		[[ "$(tr '\n' ';' <"$reconcile_log")" =~ ^test/repo:42:3[0-5]\;test/repo:43:3[0-5]\;test/repo:44:3[0-5]\;test/repo:45:3[0-5]\;$ ]] || { printf 'active log mismatch: %s\n' "$(tr '\n' ';' <"$reconcile_log")" >&2; exit 1; }
 		grep -q 'Release lane reconcile: repo=test/repo source_pr=42 phase=remote-publication tag=v1.2.3 rc=8' "$LOGFILE" || { printf 'missing rc=8 log\n' >&2; exit 1; }
 		grep -q 'Release lane reconcile: repo=test/repo source_pr=43 phase=exact-tag-deployment tag=v1.2.4 rc=0' "$LOGFILE" || { printf 'missing rc=0 log\n' >&2; exit 1; }
 		grep -q 'Release lane reconcile: deferred by GitHub cooldown (repo=test/repo source_pr=44 tag=v1.2.5)' "$LOGFILE" || { printf 'missing reconcile cooldown log\n' >&2; exit 1; }

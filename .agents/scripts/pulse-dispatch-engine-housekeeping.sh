@@ -652,9 +652,23 @@ _pulse_reconcile_dead_release_lane() {
 	if [[ "$now" =~ ^[0-9]+$ ]] && _pulse_release_reconcile_backoff_active "$backoff_key" "$now"; then
 		return 0
 	fi
+	# GH#42233: reserve headroom inside the stage timeout for prework elapsed,
+	# helper teardown, and backoff persistence so an enclosing stage timeout
+	# does not kill the process before backoff is recorded.
+	local helper_timeout="$reconcile_timeout"
+	local pre_invoke_now=""
+	pre_invoke_now=$(date +%s 2>/dev/null) || pre_invoke_now=""
+	if [[ "$reconcile_timeout" -gt 20 && "$now" =~ ^[0-9]+$ && "$pre_invoke_now" =~ ^[0-9]+$ ]]; then
+		local prework_elapsed=$((pre_invoke_now - now))
+		((prework_elapsed < 0)) && prework_elapsed=0
+		helper_timeout=$((reconcile_timeout - prework_elapsed - 10))
+		((helper_timeout < 10)) && helper_timeout=10
+	fi
 	_PULSE_RELEASE_RECONCILE_ERR_EXCERPT=""
-	_pulse_invoke_release_reconcile "$repo" "$source_pr" "$reconcile_timeout" || reconcile_rc=$?
-	_pulse_release_reconcile_handle_result "$repo" "$source_pr" "$lane_phase" "$lane_tag" "$reconcile_rc" "$backoff_key" "$now"
+	_pulse_invoke_release_reconcile "$repo" "$source_pr" "$helper_timeout" || reconcile_rc=$?
+	local completed_now=""
+	completed_now=$(date +%s 2>/dev/null) || completed_now=""
+	_pulse_release_reconcile_handle_result "$repo" "$source_pr" "$lane_phase" "$lane_tag" "$reconcile_rc" "$backoff_key" "$completed_now"
 	return 0
 }
 
