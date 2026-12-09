@@ -277,9 +277,10 @@ class AdministrationCases:
 
     def test_git_administration_rejects_unknown_operations_and_locks(self):
         import worktree_archive_snapshot as snapshots
+        from worktree_archive_admin_entries import OPERATIONS
 
         admin = Path(self.git(self.work, 'rev-parse', '--absolute-git-dir').decode().strip())
-        for name in sorted(snapshots.OPERATIONS | {'index.lock', 'unknown-entry'}):
+        for name in sorted(OPERATIONS | {'index.lock', 'unknown-entry'}):
             with self.subTest(name=name):
                 path = admin / name
                 path.write_text('fixture')
@@ -322,3 +323,48 @@ class AdministrationCases:
             branches.symlink_to(admin, target_is_directory=True)
             with self.assertRaisesRegex(ValueError, "^git_admin:symlink:branches$"):
                 administration_files(admin, admin, False)
+
+    def test_linked_sparse_checkout_state_is_preserved_and_bounded(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            admin = Path(temporary)
+            info = admin / "info"
+            info.mkdir()
+            (info / "sparse-checkout").write_text("/src/\n")
+            (admin / "TAG_EDITMSG").write_text("tag\n")
+            files = administration_files(admin, admin, True)
+            self.assertEqual(files["info/sparse-checkout"], b"/src/\n".hex())
+            self.assertIn("TAG_EDITMSG", files)
+            unknown = info / "unknown-file"
+            unknown.write_text("x\n")
+            with self.assertRaisesRegex(ValueError, "^git_admin:unknown_entry:info/unknown-file$"):
+                administration_files(admin, admin, True)
+            unknown.unlink()
+            (info / "sparse-checkout").unlink()
+            (info / "sparse-checkout").symlink_to(admin / "TAG_EDITMSG")
+            with self.assertRaisesRegex(ValueError, "^git_admin:symlink:info/sparse-checkout$"):
+                administration_files(admin, admin, True)
+            (info / "sparse-checkout").unlink()
+            info.rmdir()
+            info.symlink_to(admin, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, "^git_admin:symlink:info$"):
+                administration_files(admin, admin, True)
+
+    def test_sparse_patterns_round_trip_in_preserved_fingerprint(self):
+        from worktree_archive_snapshot import capture_administration, restore_administration, snapshot
+
+        # Include every tracked file to exercise the retained admin format
+        # without relying on support for skip-worktree index entries.
+        self.git(self.work, 'sparse-checkout', 'set', '--no-cone', '/*')
+        admin = Path(self.git(self.work, 'rev-parse', '--absolute-git-dir').decode().strip())
+        patterns = (admin / 'info/sparse-checkout').read_bytes()
+        before = snapshot(self.work, True, True)
+        archive = self.root / 'sparse-admin-archive'
+        archive.mkdir()
+        capture_administration(self.work, archive, True)
+        target = self.root / 'sparse-admin-restore'
+        self.run_command('git', 'clone', '-q', archive / 'commits.bundle', target)
+        restore_administration(target, archive)
+        info = target / '.git/info'
+        self.assertEqual((info / 'sparse-checkout').read_bytes(), patterns)
+        (info / 'unrelated').write_text('independent repository infrastructure\n')
+        self.assertEqual(snapshot(target, True, True), before)
