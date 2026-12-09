@@ -28,6 +28,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from gh_conditional_key import canonical_cache_args
 from gh_conditional_request import ETAG, eligible, page_frame, page_frame_replayable, response_etag
 from gh_native_response import _copy_response
 from gh_transport_budget import private_directory
@@ -59,8 +60,9 @@ class ConditionalEntry(Unconditional):
     """One credential-and-argv keyed entry in a private state directory."""
 
     def __init__(self, directory: Path, credential: str, args: list[str], frame: bool = False):
+        key_args = canonical_cache_args(args)
         digest = hashlib.sha256(
-            credential.encode() + b"\x1f" + json.dumps(args, separators=(",", ":")).encode()
+            credential.encode() + b"\x1f" + json.dumps(key_args, separators=(",", ":")).encode()
         ).hexdigest()
         self.directory = directory
         self.path = directory / digest
