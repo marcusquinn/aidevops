@@ -84,6 +84,12 @@ body = json.load(sys.stdin).get("body", "")
 patterns = [r"\b([1-9][0-9]*)[- ]session\s+(?:cap|budget)\b", r"\b(?:session[_ -](?:cap|budget)|max[_ -]sessions)\s*[:=]\s*([1-9][0-9]*)\b"]
 values = [int(n) for p in patterns for n in re.findall(p, body, re.I)]
 if re.search(r"\btwo[- ]session\s+(?:cap|budget)\b", body, re.I): values.append(2)
+words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
+num = r"([1-9][0-9]*|one|two|three|four|five)"
+for p in (r"\bat most " + num + r" (?:worker )?sessions?\b", r"\b" + num + r" (?:worker )?sessions? (?:at most|maximum)\b"):
+    for n in re.findall(p, body, re.I):
+        n = n.lower()
+        values.append(words.get(n) or int(n))
 if values: print(min(values))
 ' <<<"$issue_json") || return 1
 	[[ "$cap" =~ ^[1-9][0-9]*$ ]] || return 1
