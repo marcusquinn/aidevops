@@ -141,6 +141,10 @@ On a dedicated machine use launchd user agents with automatic login, or the jobs
 
 The bridge creates a group channel per `key` (the agent becomes moderator), renames it when `name` changes, adds participants, enables the named Talk bots (the bot must be in state "enabled", not "no-setup": `occ talk:bot:state <id> 1`), and gives each session its `context`. `state: "archived"` makes the channel read-only. Nextcloud Talk archiving is per user, so it hides the channel only for the agent; also mark archived names (for example a ✓ prefix) so people can see the state. Channels are not created for keys that are already archived. Key on something stable, such as the Nextcloud file ID of a project folder, so renamed or moved folders keep their channel. `rooms-index.json` maps keys to tokens for other tools, for example posting each project's lines of a daily digest into its own channel.
 
+### Auto-join group channels (optional)
+
+So people can @mention the agent in channels an admin never added it to (Talk only offers room members), `chat-agent-nc-access.py` can add the agent itself: `--agent-user <agent-uid> --auto-join-group Team [--auto-join-group …] [--auto-join-exclude <room-token> …]` in `reconcile.command`. Each pass it runs `occ talk:room:add --user <agent-uid> <token>` for every group conversation (type 2) whose participants are all users in, or groups among, the listed groups. Rooms with guests, e-mail, federated or other participants, attached objects (files, shares), excluded tokens and one-to-one rooms are skipped. The JSON gains `joined: ["<token>", …]` (only new joins, so idempotent) and the bridge logs it. `--dry-run` prints the rooms it would join without adding anyone. Without these flags nothing changes. Verify with `chat-agent-helper.sh rooms <profile>`.
+
 ### notify_push on Cloudron
 
 Cloudron's Nextcloud package ships the `notify_push` app but not its daemon, and its nginx config is generated. `cloudron-nextcloud-notify-push-heal.sh` runs the app's own static binary in a sidecar container on the `cloudron` network:

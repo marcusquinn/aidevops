@@ -40,6 +40,19 @@ export class RoomReconciler {
       this.state.access = plan.access;
       this.state.accessAt = Date.now(); // the broker fails closed when this grows stale
     }
+    if (Array.isArray(plan.joined) && plan.joined.length) {
+      // The provisioner reports only rooms it newly added the agent to, so each is logged once.
+      this.log(`auto-joined ${plan.joined.length} room(s): ${plan.joined.map(short).join(", ")}`);
+    }
+    if (Array.isArray(plan.would_join)) {
+      const candidates = plan.would_join.map(short).join(", ");
+      this.log(`auto-join dry run: ${plan.would_join.length} candidate room(s)${candidates ? `: ${candidates}` : ""}`);
+    }
+    if (Array.isArray(plan.auto_join_errors)) {
+      for (const error of plan.auto_join_errors) {
+        if (typeof error === "string") this.log(error.replace(/[\r\n]/g, " "));
+      }
+    }
     this.state.managedMeta ||= {};
     const mine = new Map((await this.nc.rooms()).map((r) => [r.token, r]));
     let changes = 0;
