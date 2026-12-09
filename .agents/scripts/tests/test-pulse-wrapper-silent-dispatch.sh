@@ -206,7 +206,7 @@ test_stub_body_skip_logs() {
 	gh() {
 		case "$1" in
 		api)
-			printf 'placeholder body — no description provided — enrich before dispatch\n'
+			printf '{"body":"placeholder body — no description provided — enrich before dispatch"}\n'
 			return 0
 			;;
 		esac
@@ -237,7 +237,7 @@ test_missing_worker_context_skip_logs() {
 	gh() {
 		case "$1" in
 		api)
-			printf 'Brief summary only; no implementation details for a worker.\n'
+			printf '{"body":"Brief summary only; no implementation details for a worker."}\n'
 			return 0
 			;;
 		esac

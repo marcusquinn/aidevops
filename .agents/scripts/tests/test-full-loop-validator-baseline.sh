@@ -165,7 +165,7 @@ fi
 mkdir -p ws
 printf '{"name":"ws","version":"1.0.0"}\n' >ws/package.json
 printf '{"name":"root","version":"1.0.0","workspaces":["ws"]}\n' >package.json
-if command -v bun >/dev/null 2>&1; then
+if type -P bun >/dev/null 2>&1; then
 	bun install --ignore-scripts >/dev/null 2>&1 || true
 else
 	mkdir -p "${TEST_ROOT}/bin"

@@ -696,8 +696,11 @@ _validator_install_base_deps() {
 		return 1
 	fi
 	if [[ "$installer" == "bun" ]]; then
-		command -v bun >/dev/null 2>&1 || return 1
-		(cd "$dir" || exit 1; timeout_sec "$t" bun install --frozen-lockfile --ignore-scripts) >"$log_file" 2>&1 || return 1
+		local bun_bin
+		# shellcheck source=js-runtime-lib.sh
+		source "${SCRIPT_DIR:-${BASH_SOURCE[0]%/*}}/js-runtime-lib.sh"
+		bun_bin=$(require_bun 2>/dev/null) || return 1
+		(cd "$dir" || exit 1; timeout_sec "$t" "$bun_bin" install --frozen-lockfile --ignore-scripts) >"$log_file" 2>&1 || return 1
 		return 0
 	fi
 	(cd "$dir" || exit 1; timeout_sec "$t" npm ci --ignore-scripts --no-audit --no-fund) >"$log_file" 2>&1 || return 1

@@ -1304,7 +1304,7 @@ _test_capacity_candidates() {
 test_dispatch_max_dispatches_up_to_capacity() {
 	local reservation_mode="${1:-tooling}"
 	local REPOS_JSON="${TEST_ROOT}/reservation-integration.json"
-	local PRODUCT_RESERVATION_PCT=50
+	local PRODUCT_RESERVATION_PCT=50 PULSE_TIER_UNAVAILABLE_TTL_SECONDS=0 # GH#42012 pre-probe needs host provider auth
 	# e611603b6b (GH#39976) salts equal-score ties by login/hostname, so
 	# 9103 may precede 9102. Keep this capacity/model fixture deterministic;
 	# test-pulse-dispatch-idle-debt-borrowing.sh covers salted ordering.
@@ -1397,7 +1397,7 @@ test_dispatch_max_dispatches_up_to_capacity() {
 	fi
 
 	print_result "dispatch_max dispatches ranked candidates up to capacity and honors simple-tier override" 1 \
-		"Expected count=2 and issues 9101,9102; got count=${dispatch_count}, issues=${dispatched_numbers}"
+		"mode=${reservation_mode} expected count=2 and issues ${expected_numbers}; got count=${dispatch_count}, issues=${dispatched_numbers}; log tail: $(tail -n 8 "${LOGFILE:-/dev/null}" 2>/dev/null || true)"
 	return 0
 }
 
