@@ -1488,6 +1488,8 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19618 fix(reclaim): trash reaper killed by cleanup unit cgroup teardown; .reclaim-trash grows #bug ref:GH#41907 pr:#41909 completed:2026-12-07
 
+- [ ] t19640 repo-activity-digest: wait out gh-transport local deferrals and list every people's issue #bug ref:GH#42282
+
 ## In Progress
 
 
