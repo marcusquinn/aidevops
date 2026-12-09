@@ -132,6 +132,57 @@ PULSE_MERGE_REPO_CONCURRENCY=4 merge_ready_prs_all_repos
 paused_logged=$(grep -c 'paused mid-repo org/repo-c' "$LOGFILE" || true)
 assert_eq "parallel partial repo pause logged" "1" "$paused_logged"
 
+# 2b. GH#42266: checkpoint-resumed pass runs the remaining repos in parallel
+cat >"$REPOS_JSON" <<'JSON'
+{
+  "initialized_repos": [
+    {"slug": "org/repo-a", "path": "/tmp/a", "pulse": true},
+    {"slug": "org/repo-b", "path": "/tmp/b", "pulse": true},
+    {"slug": "org/repo-c", "path": "/tmp/c", "pulse": true},
+    {"slug": "org/repo-d", "path": "/tmp/d", "pulse": true},
+    {"slug": "org/repo-e", "path": "/tmp/e", "pulse": true}
+  ]
+}
+JSON
+RESUME_SEEN="${TEMP_ROOT}/resume-seen"
+: >"$RESUME_SEEN"
+_merge_ready_prs_for_repo() {
+	local slug="$1"
+	local merged_var="$2"
+	local closed_var="$3"
+	local failed_var="$4"
+	local pr_count_var="$5"
+	sleep 1
+	printf '%s\n' "$slug" >>"$RESUME_SEEN"
+	printf -v "$merged_var" '%s' '1'
+	printf -v "$closed_var" '%s' '0'
+	printf -v "$failed_var" '%s' '0'
+	printf -v "$pr_count_var" '%s' '1'
+	return 0
+}
+: >"$LOGFILE"
+printf 'org/repo-a\n' >"$PULSE_MERGE_CHECKPOINT_FILE"
+start_s=$(date +%s)
+PULSE_MERGE_REPO_CONCURRENCY=4 merge_ready_prs_all_repos
+end_s=$(date +%s)
+elapsed_s=$((end_s - start_s))
+if [[ "$elapsed_s" -le 2 ]]; then
+	assert_eq "checkpoint-resumed pass ran 4x1s repos concurrently (elapsed=${elapsed_s}s)" "fast" "fast"
+else
+	assert_eq "checkpoint-resumed pass ran 4x1s repos concurrently (elapsed=${elapsed_s}s)" "fast" "slow:${elapsed_s}s"
+fi
+resume_seen=$(sort "$RESUME_SEEN" | paste -sd ',' -)
+assert_eq "checkpoint-resumed pass skips checkpoint repo and earlier" "org/repo-b,org/repo-c,org/repo-d,org/repo-e" "$resume_seen"
+resume_summary=$(grep 'Deterministic merge pass complete:' "$LOGFILE" | tail -n 1 || true)
+assert_eq "checkpoint-resumed pass aggregates remaining repos" \
+	"[pulse-wrapper] Deterministic merge pass complete: merged=4, closed_conflicting=0, failed=0, eligible_unmerged=0, diagnostics_complete=1" \
+	"$resume_summary"
+if [[ -f "$PULSE_MERGE_CHECKPOINT_FILE" ]]; then
+	assert_eq "checkpoint cleared after resumed parallel completion" "cleared" "present"
+else
+	assert_eq "checkpoint cleared after resumed parallel completion" "cleared" "cleared"
+fi
+
 # 3. Verify pulse-merge-routine.sh exports default concurrency of 4
 routine_default=$(grep -c 'PULSE_MERGE_REPO_CONCURRENCY:-4' "${SCRIPTS_DIR}/pulse-merge-routine.sh" || true)
 assert_eq "pulse-merge-routine.sh sets default concurrency=4" "1" "$routine_default"
