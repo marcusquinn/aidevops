@@ -28,9 +28,10 @@ PRIVATE_PREFIXES = ("refs/worktree/", "refs/bisect/", "refs/rewritten/")
 # Runtime requests and generation identity are not Git state or grants to restore.
 # A restored worktree must enroll a new generation, never inherit the source UUID.
 # Codex records its session thread in codex-thread.json (GH#36854); a restore
-# must not resume or impersonate the source session.
+# must not resume or impersonate the source session. The dirty-PR sweep owner
+# token (GH#42297) is invocation-owned; a restored tree must not inherit it.
 RUNTIME_ADMIN_FILES = frozenset({"aidevops-permission-pending", "aidevops-generation.json",
-                                 "codex-thread.json"})
+                                 "codex-thread.json", "aidevops-dirty-pr-sweep-owner"})
 IGNORED_ADMIN_FILES = {False: RUNTIME_ADMIN_FILES,
                       True: RUNTIME_ADMIN_FILES | {"commondir", "gitdir"}}
 
