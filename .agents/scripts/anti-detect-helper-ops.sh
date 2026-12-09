@@ -38,16 +38,15 @@ setup_all() {
 
 	echo -e "${BLUE}Setting up anti-detect tools (engine: $engine)...${NC}"
 
-	# Create directories
+	# Create profile directories (setup_camoufox creates $VENV_DIR via python3 -m venv)
 	mkdir -p "$PROFILES_DIR"/{persistent,clean/default,warmup,disposable}
-	mkdir -p "$VENV_DIR"
 
 	if [[ "$engine" == "all" || "$engine" == "firefox" ]]; then
-		setup_camoufox
+		setup_camoufox || return 1
 	fi
 
 	if [[ "$engine" == "all" || "$engine" == "chromium" ]]; then
-		setup_rebrowser
+		setup_rebrowser || return 1
 	fi
 
 	# Create default clean profile template
@@ -67,9 +66,13 @@ setup_all() {
 setup_camoufox() {
 	echo -e "${BLUE}Setting up Camoufox (Firefox anti-detect)...${NC}"
 
-	# Create/use venv
-	if [[ ! -d "$VENV_DIR" ]]; then
-		python3 -m venv "$VENV_DIR"
+	# Create/repair venv when python or activate is missing (handles empty or partial dirs)
+	if [[ ! -x "$VENV_DIR/bin/python" || ! -f "$VENV_DIR/bin/activate" ]]; then
+		mkdir -p "$(dirname "$VENV_DIR")"
+		python3 -m venv "$VENV_DIR" || {
+			echo -e "${RED}Error: Failed to create venv at $VENV_DIR${NC}" >&2
+			return 1
+		}
 	fi
 
 	# Install camoufox + browserforge
@@ -85,8 +88,8 @@ setup_camoufox() {
 		return 1
 	}
 
-	# Fetch browser binary
-	python3 -m camoufox fetch 2>/dev/null || {
+	# Fetch browser binary using the venv Python directly for isolation
+	"$VENV_DIR/bin/python" -m camoufox fetch 2>/dev/null || {
 		echo -e "${YELLOW}Warning: Camoufox binary fetch failed. May need manual download.${NC}"
 	}
 
@@ -121,9 +124,9 @@ show_status() {
 	echo "─────────────────────────────────────────"
 
 	# Camoufox
-	if [[ -d "$VENV_DIR" ]]; then
-		local camoufox_version
-		camoufox_version=$("$VENV_DIR/bin/python3" -c "from camoufox.__version__ import __version__; print(__version__)" 2>/dev/null || echo "unknown")
+	local camoufox_version=""
+	if [[ -x "$VENV_DIR/bin/python" ]] && "$VENV_DIR/bin/python" -c "import camoufox" 2>/dev/null; then
+		camoufox_version=$("$VENV_DIR/bin/python" -c "from camoufox.__version__ import __version__; print(__version__)" 2>/dev/null || echo "unknown")
 		echo -e "  Camoufox:          ${GREEN}installed${NC} (v$camoufox_version)"
 	else
 		echo -e "  Camoufox:          ${RED}not installed${NC}"
