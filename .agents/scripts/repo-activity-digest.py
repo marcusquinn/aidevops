@@ -5,7 +5,8 @@
 
 Prints Markdown sized for one chat message: releases, work merged by people
 (origin:interactive) and by automation (grouped by conventional type), issue flow, who did
-what on origin:interactive issues (all of them; --max-items caps the other lists), chat-filed
+what on origin:interactive issues (all of them, grouped per person with counts; --max-items
+caps the other lists), chat-filed
 issues (--marker-label) and search links for the window. Items labelled
 security/security-review are left out.
 
@@ -116,33 +117,48 @@ class Digest:
 
     @staticmethod
     def closed_how(issue):
+        """(actor, text) for an issue closed in the window: the PR author, else whoever closed it."""
         pr = issue["closedByPr"]
         if pr:
-            return f"closed by PR [#{pr['number']}]({pr['url']}) (@{(pr.get('author') or {}).get('login', 'ghost')})"
+            return (pr.get("author") or {}).get("login", "ghost"), f"closed by PR [#{pr['number']}]({pr['url']})"
         reason = " as not planned" if issue.get("stateReason") == "NOT_PLANNED" else ""
-        return f"closed by @{issue['closedBy'] or 'unknown'}{reason}"
+        return issue["closedBy"] or "unknown", f"closed{reason}"
 
     @staticmethod
     def open_how(issue):
+        """(actor, text) for an issue still in progress: its first assignee, else unassigned."""
         status = next((x[7:] for x in issue["labels"] if x.startswith("status:")), "open")
-        return status + (f", assigned @{', @'.join(issue['assignees'])}" if issue["assignees"] else "")
+        assignees = issue["assignees"]
+        if not assignees:
+            return None, status
+        others = f", with @{', @'.join(assignees[1:])}" if len(assignees) > 1 else ""
+        return assignees[0], status + others
 
-    def interactive_line(self, issue):
+    def interactive_entry(self, issue):
+        """(actor, bullet): who acted on the issue in the window, and what happened."""
         if issue["state"] == "CLOSED" and (issue.get("closedAt") or "") >= self.since_iso:
-            how = self.closed_how(issue)
+            actor, how = self.closed_how(issue)
         elif issue["createdAt"] >= self.since_iso:
-            how = f"opened by @{issue['author']}"
+            actor, how = issue["author"], "opened"
         else:
-            how = self.open_how(issue)
-        return f"- {link(issue)} {clean_title(issue['title'])}: {how}"
+            actor, how = self.open_how(issue)
+        return actor, f"- {link(issue)} {clean_title(issue['title'])}: {how}"
 
     def interactive(self):
-        """Every fetched origin:interactive issue: the key section, so not capped by --max-items."""
-        rows = [self.interactive_line(i) for i in self.data["interactive"]]
-        unfetched = self.totals.get("interactive", 0) - len(rows)
+        """Every fetched origin:interactive issue grouped by actor, busiest first; not capped by --max-items."""
+        groups = {}
+        for issue in self.data["interactive"]:
+            actor, row = self.interactive_entry(issue)
+            groups.setdefault(actor, []).append(row)
+        order = sorted(groups, key=lambda a: (a is None, -len(groups[a]), (a or "").lower()))
+        rows = []
+        for actor in order:
+            # Blank line first: a bold line straight after a bullet would continue that list item.
+            rows += ["", f"**{'@' + actor if actor else 'Unassigned'}** ({len(groups[actor])})", *groups[actor]]
+        unfetched = self.totals.get("interactive", 0) - len(self.data["interactive"])
         if unfetched > 0:
             url = self.search_url(f"is:issue label:origin:interactive updated:>={self.since_iso}")
-            rows.append(f"- … and {unfetched} more ([see all]({url}))")
+            rows += ["", f"… and {unfetched} more ([see all]({url}))"]
         return rows
 
     def marker_line(self, issue):
