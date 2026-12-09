@@ -230,16 +230,25 @@ BACK_REF_STEER = (
 )
 
 
-def back_reference_block(text: str):
-    """Needed-from-you ask points back to earlier turns with no code or URL."""
+def back_reference_block(text: str, state_file=None):
+    """GH#42108: one-shot steer per session (`.standalone` marker) when a
+    Needed-from-you ask points back to earlier turns with no code or URL."""
+    marker = state_file.with_suffix(".standalone") if state_file is not None else None
+    if marker is not None and marker.exists():
+        return None
     matches = STANDALONE_NEEDED_RE.findall(text)
     section = matches[-1].strip() if matches else ""
     if re.match(r"^[:*_ ]*(?:none|nothing|n/a)\b", section, re.IGNORECASE):
         return None
     detailed = "`" in section or "http://" in section or "https://" in section
-    return BACK_REF_STEER if section and BACK_REF_RE.search(section) and not detailed else None
+    if not (section and BACK_REF_RE.search(section) and not detailed):
+        return None
+    if marker is not None:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("1")
+    return BACK_REF_STEER
 
 
 def pre_stop_block(text: str, state_file):
     """Filing-permission steer, else the standalone-ask steer."""
-    return filing_block(text, state_file) or back_reference_block(text)
+    return filing_block(text, state_file) or back_reference_block(text, state_file)

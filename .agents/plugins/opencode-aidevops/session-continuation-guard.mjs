@@ -360,6 +360,7 @@ export function createSessionContinuationGuard(options = {}) {
     captureSteered: new Map(),
     filingSteered: new Set(),
     askSteered: new Set(),
+    standaloneSteered: new Set(),
     askSteering: options.askSteering !== false,
     dirtyEdits: options.dirtyEdits || defaultDirtyEdits,
   };

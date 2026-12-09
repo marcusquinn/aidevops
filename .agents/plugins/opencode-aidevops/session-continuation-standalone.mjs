@@ -17,9 +17,9 @@ export function isBackReferenceAsk(text) {
   return BACK_REF_RE.test(section) && !section.includes("`") && !/https?:\/\//.test(section);
 }
 
-// Standalone-ask steer first, else the regular user-ask correction.
+// Standalone-ask steer first (once per scope), else the regular user-ask correction.
 export function correctUserAskStandalone(state, scope, output, queue) {
-  if (!isBackReferenceAsk(output?.text)) return correctUserAsk(state, scope, output, queue);
+  if (state.standaloneSteered?.has(scope) || !isBackReferenceAsk(output?.text)) return correctUserAsk(state, scope, output, queue);
   queue("ask-standalone", STANDALONE_STEERING);
   return { corrected: true, standalone: true };
 }
