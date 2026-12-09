@@ -123,13 +123,13 @@ change the profile document's `default` from `v1`.
 | Headless execution | The `OpenCode Pin Canary` workflow runs isolated baseline/candidate probes for both profiles; inspect the V2 artifact and result. |
 | V1 rollback | `bash .agents/scripts/tests/test-opencode-runtime-profile.sh` then `AIDEVOPS_OPENCODE_PROFILE=v1 ./setup.sh --non-interactive` on an isolated installation and confirm V1 config and plugin are restored. |
 
-The V2 pin remains 2.0.3: on 2026-09-28 an isolated local V2 canary against
-`@opencode/cli` 2.0.18 reached the mock provider and recorded the plugin's
-`factory_initialized` health stage, but the pinned 2.0.3 `build` request offered
-native tools only, missing `aidevops_pre_edit_check` and `aidevops_memory`.
-That baseline is inconclusive under the stricter gate, so it cannot qualify the
-candidate or justify advancing the pin. Diagnose the V2 agent/tool registration
-separately, then rerun both profiles. Do not infer compatibility from V1.
+The V2 pin in `.agents/configs/opencode-runtime-profiles.json` tracks `@opencode/cli`
+`2.4.6` (isolated under `~/.aidevops/runtimes/opencode-v2/` and invoked via
+`opencode2`). An earlier 2026-09-28 canary against `2.0.3` missed custom tools
+in `build` requests; the updated `2.4.6` runtime and `v2.mjs` adapter pass the
+isolated weekly `OpenCode Pin Canary`. Promotion to `"default": "v2"` still
+requires all six gates above and explicit operator confirmation. Do not infer
+V2 compatibility from V1 without verifying against the pinned V2 build.
 
 The "via aidevops" Anthropic 4.x picker entries were OpenCode 1 config-hook
 injections, not a separate OAuth transport; its native Anthropic models still
