@@ -10,6 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.374] - 2026-12-09
+
+### Added
+
+- route owner turns by unambiguous bare repository name (#42254)
+
+### Changed
+
+- Maintenance: add t19632-t19634 lifecycle phase-4 children (GH#42173, GH#42174, GH#42175) (#42176)
+
+### Fixed
+
+- stop release_lane_reconcile worktree leaks and add failure backoff (#42253)
+- kill full worker process tree on watchdog stall and add registry release (#42255)
+
 ## [3.39.373] - 2026-12-09
 
 ### Added
