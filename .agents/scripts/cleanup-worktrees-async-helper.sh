@@ -746,7 +746,10 @@ main() {
 			continue
 		fi
 		echo "[cleanup-worktrees-async] ${_LOCK_SKIP_REASON:-Lock unavailable} — skipping this invocation" >>"$LOGFILE"
-		[[ "$mode" != "$capacity_mode" ]] || return 75
+		if [[ "$mode" == "$capacity_mode" ]]; then
+			return 75
+		fi
+		echo "[cleanup-worktrees-async] outcome=skipped reason=lock-held" >>"$LOGFILE"
 		return 0
 	done
 	if [[ "$mode" == "$capacity_mode" ]]; then
@@ -772,6 +775,7 @@ main() {
 		pressure=1
 	fi
 	if [[ "$pressure" -eq 0 ]] && ! _cadence_ok; then
+		echo "[cleanup-worktrees-async] outcome=skipped reason=cadence" >>"$LOGFILE"
 		return 0
 	fi
 	local lifecycle_only=0

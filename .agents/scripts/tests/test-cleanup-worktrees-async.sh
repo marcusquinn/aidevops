@@ -784,6 +784,69 @@ test_refusal_summary_includes_registry_pass_reasons() {
 	return 0
 }
 
+# GH#42338: lock-held and cadence skips emit outcome=skipped instead of letting
+# storage-cleanup-helper replay a stale prior outcome=success line, while
+# _sc_last_worktree_refusals preserves the last executed pass's refusal suffix.
+test_skipped_outcome_lines_and_refusal_preservation() {
+	local logs_dir="${TEST_DIR}/.aidevops/logs"
+	local cleanup_log="${logs_dir}/cleanup_worktrees.log"
+	local lock_dir="${logs_dir}/cleanup_worktrees.lock"
+	local last_run_file="${logs_dir}/cleanup_worktrees.last-run"
+	local storage_helper
+	storage_helper="$(dirname "$HELPER")/storage-cleanup-helper.sh"
+	local outcome_line="" refusal_suffix=""
+	mkdir -p "$logs_dir"
+	printf '%s\n' '[cleanup-worktrees-async] outcome=no-progress removed=0 archived=0 archive_failed=0 refused=3 skip_reasons=open-pr:3' >"$cleanup_log"
+
+	mkdir -p "$lock_dir"
+	printf '%s\n' "$$" >"${lock_dir}/pid"
+	MOCK_CLEANUP_EXIT=0 run_helper_in_isolation || true
+	rm -rf "$lock_dir" 2>/dev/null || true
+
+	outcome_line=$(
+		AIDEVOPS_LOG_DIR="$logs_dir" bash -c '
+			source "$1" >/dev/null 2>&1 || true
+			_sc_last_worktree_outcome
+		' _ "$storage_helper" 2>/dev/null || true
+	)
+	if [[ "$outcome_line" == "[cleanup-worktrees-async] outcome=skipped reason=lock-held" ]]; then
+		print_result "skipped-outcome: lock-held logs outcome=skipped instead of stale prior outcome (GH#42338)" 0
+	else
+		print_result "skipped-outcome: lock-held logs outcome=skipped instead of stale prior outcome (GH#42338)" 1 \
+			"unexpected outcome: ${outcome_line:-<missing>}"
+	fi
+
+	printf '%s\n' "$(($(date +%s) - 30))" >"$last_run_file"
+	MOCK_CLEANUP_EXIT=0 CLEANUP_WORKTREES_ASYNC_CADENCE_MIN=10 run_helper_in_isolation || true
+
+	outcome_line=$(
+		AIDEVOPS_LOG_DIR="$logs_dir" bash -c '
+			source "$1" >/dev/null 2>&1 || true
+			_sc_last_worktree_outcome
+		' _ "$storage_helper" 2>/dev/null || true
+	)
+	if [[ "$outcome_line" == "[cleanup-worktrees-async] outcome=skipped reason=cadence" ]]; then
+		print_result "skipped-outcome: cadence gate logs outcome=skipped reason=cadence (GH#42338)" 0
+	else
+		print_result "skipped-outcome: cadence gate logs outcome=skipped reason=cadence (GH#42338)" 1 \
+			"unexpected outcome: ${outcome_line:-<missing>}"
+	fi
+
+	refusal_suffix=$(
+		AIDEVOPS_LOG_DIR="$logs_dir" bash -c '
+			source "$1" >/dev/null 2>&1 || true
+			_sc_last_worktree_refusals
+		' _ "$storage_helper" 2>/dev/null || true
+	)
+	if [[ "$refusal_suffix" == " (last pass: refused=3 skip_reasons=open-pr:3)" ]]; then
+		print_result "skipped-outcome: _sc_last_worktree_refusals keeps last executed pass refusals (GH#42338)" 0
+	else
+		print_result "skipped-outcome: _sc_last_worktree_refusals keeps last executed pass refusals (GH#42338)" 1 \
+			"unexpected suffix: ${refusal_suffix:-<missing>}"
+	fi
+	return 0
+}
+
 test_missing_metadata_prune_runs_after_success() {
 	local cleanup_log="${TEST_DIR}/.aidevops/logs/cleanup_worktrees.log"
 	local metadata_prune_ran="${TEST_DIR}/metadata-prune-ran"
@@ -1208,7 +1271,7 @@ main() {
 
 	local test_case
 	for test_case in test_refusal_summary_counts_reasons_and_no_progress \
-		test_refusal_summary_includes_registry_pass_reasons \
+		test_refusal_summary_includes_registry_pass_reasons test_skipped_outcome_lines_and_refusal_preservation \
 		test_missing_metadata_prune_runs_after_success \
 		test_missing_metadata_prune_runs_when_cleanup_skipped \
 		test_compact_retention_policy test_compact_retention_defaults_config_and_failure test_compact_retention_dry_run_cadence \
