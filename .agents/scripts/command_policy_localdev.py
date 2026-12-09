@@ -118,11 +118,30 @@ def _collect_app(app: Any, domains: set[str], ports: set[int]) -> None:
             domains.add(subdomain)
 
 
+TRUSTED_LOOPBACK_PORTS_ENV = "AIDEVOPS_TRUSTED_LOOPBACK_PORTS"
+
+
+def trusted_loopback_ports() -> set[int]:
+    """Return operator-set loopback ports from the policy process environment.
+
+    #aidevops:trust-boundary — set by the service launcher (for example
+    chat-agent-helper.sh run-server for its capability broker) before the
+    runtime starts; a command cannot change the plugin host's environment.
+    Only loopback HTTP clients on these exact ports are affected.
+    """
+    ports: set[int] = set()
+    for item in os.environ.get(TRUSTED_LOOPBACK_PORTS_ENV, "").split(","):
+        port = _valid_port(item.strip())
+        if port is not None:
+            ports.add(port)
+    return ports
+
+
 def registered_sites(cwd: str) -> tuple[set[str], set[int]]:
     """Return (local domains, loopback app ports) registered for cwd's repo."""
     apps = _load_apps()
     domains: set[str] = set()
-    ports: set[int] = set()
+    ports: set[int] = trusted_loopback_ports()
     if not apps:
         return domains, ports
     for name in repo_app_names(cwd):

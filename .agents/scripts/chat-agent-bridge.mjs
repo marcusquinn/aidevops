@@ -15,7 +15,8 @@
 // Modules (chat-agent-*): context (config, state, clients), inbox (mentions) + access (groups)
 // + commands (!status etc.), turns + prompt (turn lifecycle, delivery), watchdog + server
 // (stalls, server supervision), rooms (managed rooms), talk / push / opencode (adapters),
-// text (pure helpers).
+// text (pure helpers), broker (optional per-turn capability service: audience-scoped files and
+// review-held issue filing for the sandboxed sessions).
 //
 // Usage: node chat-agent-bridge.mjs --config <profile.json>
 // Secrets arrive via environment variables named in the config (never in the config file).
@@ -30,6 +31,7 @@ import { Watchdog } from "./chat-agent-watchdog.mjs";
 import { channelCommands } from "./chat-agent-commands.mjs";
 import { RoomReconciler, runProvisioner } from "./chat-agent-rooms.mjs";
 import { PushListener } from "./chat-agent-push.mjs";
+import { startBroker } from "./chat-agent-broker.mjs";
 
 const i = process.argv.indexOf("--config");
 const configPath = i > 0 ? process.argv[i + 1] : "";
@@ -97,6 +99,7 @@ function startTimers(push) {
 async function main() {
   log(`starting as @${ctx.uid} → ${cfg.opencode.url} (model ${cfg.opencode.model || "default"}, agent ${ctx.agent || "default"})`);
   await waitForServer();
+  await startBroker(ctx); // before any turn: turn prompts carry its capability
   const push = startPush();
   await push.start();
   await reconcile();

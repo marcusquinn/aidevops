@@ -74,9 +74,10 @@ export class PromptBuilder {
     return lines.filter(Boolean).join("\n");
   }
 
-  async system(token) {
-    const { cfg, uid, basePrompt } = this.ctx;
+  async system(token, turn) {
+    const { cfg, uid, basePrompt, broker } = this.ctx;
     const who = `You are ${cfg.displayName || uid} (Nextcloud user @${uid}), an AI team member answering in the Nextcloud Talk channel "${this.ctx.roomState(token).name}" (${cfg.nextcloud.url}/call/${token}).`;
-    return [basePrompt.trim(), "## Chat channel", who, await this.roomContext(token), ...RULES].filter(Boolean).join("\n\n");
+    const brokerSection = broker && turn ? broker.promptSection(turn) : "";
+    return [basePrompt.trim(), "## Chat channel", who, await this.roomContext(token), ...RULES, brokerSection].filter(Boolean).join("\n\n");
   }
 }

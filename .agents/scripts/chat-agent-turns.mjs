@@ -98,7 +98,7 @@ export class Turns {
       const bootstrap = !rs.deliveredId;
       const msgs = await this.prompt.undelivered(token, rs.deliveredId || 0, uptoId);
       const text = this.prompt.text(turn, msgs, bootstrap);
-      const system = await this.prompt.system(token);
+      const system = await this.prompt.system(token, turn);
       if (state.turns[token] !== turn) return;
       turn.uptoId = uptoId; // persisted before sending so a crash can reconcile with the session
       ctx.save();

@@ -24,7 +24,7 @@ tools:
 | Item | Value |
 |------|-------|
 | Helper | `chat-agent-helper.sh [setup\|doctor\|install\|uninstall\|start\|stop\|restart\|status\|rooms\|attach\|reconcile\|post\|logs\|sandbox-profile] <profile>` |
-| Daemon | `chat-agent-bridge.mjs` (Node ≥ 22, zero dependencies), wiring `chat-agent-*.mjs` modules: `context` (config, state, clients), `inbox` + `access` + `commands` (mentions, groups, `!status`/`!stop`/`!reset`/`!help`), `turns` + `prompt` (delivery), `watchdog` + `server` (stall and crash recovery), `rooms` (managed channels), adapters `talk`, `push`, `opencode`; `post` is the handoff CLI |
+| Daemon | `chat-agent-bridge.mjs` (Node ≥ 22, zero dependencies), wiring `chat-agent-*.mjs` modules: `context` (config, state, clients), `inbox` + `access` + `commands` (mentions, groups, `!status`/`!stop`/`!reset`/`!help`), `turns` + `prompt` (delivery), `watchdog` + `server` (stall and crash recovery), `rooms` (managed channels), `broker` (+ `-files`, `-issues`: optional audience-scoped files and review-held issue filing), adapters `talk`, `push`, `opencode`; `post` is the handoff CLI |
 | Config | `~/.config/aidevops/chat-agent/<profile>.json` (600). No secrets inside: it names aidevops secrets |
 | State, logs | `~/.aidevops/.agent-workspace/chat-agent/<profile>/` (`state.json`, `rooms-index.json`, `logs/`, `transcripts/`) |
 | launchd | `sh.aidevops.chat-agent-<profile>-server` (sandboxed `opencode serve`) and `…-bridge` |
@@ -81,7 +81,32 @@ Talk channel ──@mention──▶ notify_push websocket / poll ──▶ brid
 - `denyWritePaths`: always read-only (`~/.ssh`, keychains, the deployed agents tree).
 - Everything else follows the user's normal permissions, so tools, caches and the repo work unchanged.
 
+- `denyPaths`: neither readable nor writable (credential stores, other sync roots, other repositories).
+- `unsetEnv`: removed from the server's environment (`SSH_AUTH_SOCK`, `GH_TOKEN`): credentials that need no file read.
+- Built in, emitted last so no `allowPaths` entry reopens them: the chat-agent config directory, `broker.keyFile` and `broker.files.localRoot` are always unreadable, and with a broker `stateDir` (whose `state.json` holds the roles and access map) is read-only. By default so are `~/.ssh`, `~/.gnupg`, gopass stores, `~/.config/gh` and aidevops secret files (`credentials.sh`, `mcp-env.sh`, `keys/`, `vault/`, `tenants/`), and keychain (`securityd`) lookups are denied, since they would return the `gh` token. A profile whose sessions deliberately run `aidevops secret`, `gh` or `ssh` sets `sandbox.allowCredentials: true`.
+
 `chat-agent-helper.sh sandbox-profile <profile>` prints the generated profile; `doctor` compiles it. Seatbelt is a macOS mechanism. On Linux, run the server as a dedicated user with group-scoped folder access instead.
+
+The sandbox is one boundary for every channel of a profile. When channel members see different folders, or the agent should file issues, keep the sync tree out of the sandbox and use the broker.
+
+### Broker (audience-scoped files, review-held issues)
+
+`chat-agent-broker.mjs` runs inside the bridge, outside the sandbox, on `127.0.0.1:<broker.port>`. Each turn's system prompt carries a capability (`<turnId>.<hmac>`) that is valid only while that turn runs, so an old capability never works. The HMAC key is `~/.config/aidevops/chat-agent/<profile>.broker-key` (600), denied to the sandbox. Limit: every channel shares one `opencode serve`, whose session store a session can read, so during concurrent turns a deliberately misbehaving session could find another live turn's capability. Where that matters, run one profile per audience or `maxConcurrent: 1`.
+
+- **Files** (`broker.files.localRoot`, the sync account's synced files root): `scope`, `files/list`, `files/find`, `files/read` (text; PDF via `pdftotext`, Word via `textutil`, Excel), `files/raw`, `files/link` (`/f/<fileid>`, needs `davUserEnv`/`davPasswordEnv` for the sync account). A path is readable only when it lies under an access root of **every** channel member. Members come from the channel's participants (groups expanded with `roles`); any guest, e-mail, federated or bot participant, an unknown user, or an access map older than `maxAccessAgeMinutes` (60) closes file access. Symlinks are resolved and re-checked.
+- **Access map**: the `reconcile.command` provisioner prints `access: {"<user>": ["<path relative to the synced root>", …]}`, `""` meaning the whole tree. For a Cloudron-hosted Nextcloud, `chat-agent-nc-access.py --ssh <host> --app <app-id> --sync-user <uid> --exclude-user <agent-uid>` derives it read-only from `oc_mounts` (each user's home and share mount roots mapped onto the sync account's mount points) and prints `roles` from group membership.
+- **Issues** (`broker.issues.repo`): `issues/search` and `issues/view` (only issues with `markerLabel`; `searchAll: true` widens search to every issue title), `POST issues` `{type, title, body}`. The bridge sets every label: `hold-for-review` (always; dispatch labels are dropped), `origin:interactive`, `labels`, `typeLabels[type]`, and `requesterLabelPrefix` + the user ID of each person whose mention started the turn, then appends a footer naming them, the channel and the message. At most `maxPerTurn` (3) per turn. Creation runs `gh-write-helper.sh issue create` with the bridge user's `gh` login and no self-assignment.
+
+```json
+"broker": {
+  "port": 4321,
+  "files": { "localRoot": "/Volumes/Data/Nextcloud/cloud.example.com", "davUserEnv": "EXAMPLE_NC_DAV_USER", "davPasswordEnv": "EXAMPLE_NC_DAV_APP_PASSWORD" },
+  "issues": { "repo": "owner/repo", "labels": ["nextcloud-talk"], "markerLabel": "nextcloud-talk",
+              "typeLabels": { "bug": "bug", "request": "enhancement" }, "requesterLabelPrefix": "talk:" }
+}
+```
+
+Add the DAV secrets to `secrets`, put `localRoot` under `sandbox.protectRoots` (not `allowPaths`), and tell the agent in its system prompt to clarify a request and get the requester's confirmation before filing.
 
 ## Setup (Nextcloud)
 

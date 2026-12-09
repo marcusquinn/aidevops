@@ -142,11 +142,14 @@ cmd_setup() {
 		pathMap: [],
 		maxConcurrent: 6,
 		reconcile: null,
+		broker: null,
 		sandbox: {
 			enabled: true,
 			protectRoots: [],
 			allowPaths: [],
-			denyWritePaths: [($home + "/.ssh"), ($home + "/.gnupg"), ($home + "/.config/aidevops"), ($home + "/.aidevops/agents"), ($home + "/Library/Keychains")]
+			denyWritePaths: [($home + "/.ssh"), ($home + "/.gnupg"), ($home + "/.config/aidevops"), ($home + "/.aidevops/agents"), ($home + "/Library/Keychains")],
+			denyPaths: [],
+			unsetEnv: ["SSH_AUTH_SOCK", "GH_TOKEN", "GITHUB_TOKEN"]
 		}
 	}' >"$file"
 	chmod 600 "$file"
@@ -198,6 +201,40 @@ cmd_sandbox_profile() {
 		[[ -n "$path" ]] || continue
 		printf '(deny file-read* file-write* (subpath %s))\n' "$(_sbpl_quote "$path")"
 	done < <(jq -r '.sandbox.denyPaths[]? // empty' "$file")
+	_sandbox_credential_denies "$file"
+	return 0
+}
+
+# _sandbox_credential_denies <config>: built-in rules, emitted last so no allowPaths entry can
+# re-open them. Always: chat-agent configs and the broker's HMAC key and files root (served only
+# through the broker). By default also every credential that acts outside the sandbox: SSH keys,
+# GPG/gopass, the gh token (file and keychain), aidevops secret files. A profile whose sessions
+# deliberately use `aidevops secret`, gh or ssh sets sandbox.allowCredentials: true.
+_sandbox_credential_denies() {
+	local file="$1"
+	local path credentials=1
+	jq -e '.sandbox.allowCredentials == true' "$file" >/dev/null && credentials=0
+	printf ';; built-in denies (chat-agent-helper.sh _sandbox_credential_denies)\n'
+	while IFS= read -r path; do
+		[[ -n "$path" ]] || continue
+		printf '(deny file-read* file-write* (subpath %s))\n' "$(_sbpl_quote "$path")"
+	done < <(
+		printf '%s\n' "$CHAT_AGENT_CONFIG_DIR"
+		jq -r '.broker.keyFile // empty, .broker.files.localRoot // empty' "$file"
+		[[ "$credentials" -eq 1 ]] && printf '%s\n' "${HOME}/.ssh" "${HOME}/.gnupg" "${HOME}/.password-store" \
+			"${HOME}/.config/gh" "${HOME}/.config/gopass" "${HOME}/.local/share/gopass" \
+			"${HOME}/.config/aidevops/credentials.sh" "${HOME}/.config/aidevops/mcp-env.sh" \
+			"${HOME}/.config/aidevops/keys" "${HOME}/.config/aidevops/vault" "${HOME}/.config/aidevops/tenants" \
+			"${HOME}/.config/aidevops/plist-env-overrides.json"
+	)
+	# With a broker, state.json carries the roles and access map it trusts: read-only to sessions.
+	path="$(jq -r 'if .broker then .stateDir // empty else empty end' "$file")"
+	[[ -n "$path" ]] && printf '(deny file-write* (subpath %s))\n' "$(_sbpl_quote "$path")"
+	# The keychain is reached through securityd, not file reads: `security find-generic-password`
+	# would otherwise return the gh token.
+	if [[ "$credentials" -eq 1 ]]; then
+		printf '(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc"))\n'
+	fi
 	return 0
 }
 
@@ -221,10 +258,21 @@ cmd_run_server() {
 	# behaviour (greeting, steering prompts) and enables the headless permission broker.
 	export AIDEVOPS_HEADLESS=1
 	export AIDEVOPS_CHAT_AGENT_PROFILE="$profile"
+	# Headless command policy denies loopback HTTP by default; the broker is this profile's own
+	# capability-checked endpoint (command_policy_localdev.py trusted_loopback_ports).
+	local broker_port
+	broker_port="$(_cfg "$profile" '.broker.port // empty')"
+	if [[ "$broker_port" =~ ^[0-9]+$ ]]; then
+		export AIDEVOPS_TRUSTED_LOOPBACK_PORTS="$broker_port"
+	fi
 	local key value
 	while IFS=$'\t' read -r key value; do
 		[[ "$key" =~ ^[A-Z_][A-Z0-9_]*$ ]] && export "${key}=${value}"
 	done < <(jq -r '.opencode.env // {} | to_entries[] | [.key, (.value|tostring)] | @tsv' "$(_config_file "$profile")")
+	# Credentials that reach outside the sandbox without a file read (ssh-agent socket, tokens).
+	while IFS= read -r key; do
+		[[ "$key" =~ ^[A-Z_][A-Z0-9_]*$ ]] && unset "$key"
+	done < <(jq -r '.sandbox.unsetEnv[]? // empty' "$(_config_file "$profile")")
 	cd "$workdir"
 	local opencode_bin
 	opencode_bin="$(command -v opencode)" || _die "opencode not found on PATH"
@@ -623,6 +671,23 @@ cmd_doctor() {
 			[[ -e "$path" ]] && rc=0 || rc=1
 			_check "$rc" "allowed path exists: ${path}" || fails=$((fails + 1))
 		done < <(jq -r '.sandbox.allowPaths[]? // empty' "$file")
+	fi
+	if [[ "$(_cfg "$profile" '.broker // empty')" != "" ]]; then
+		local broker_root broker_repo
+		[[ "$(_cfg "$profile" '.broker.port')" =~ ^[0-9]+$ ]] && rc=0 || rc=1
+		_check "$rc" "broker.port set" || fails=$((fails + 1))
+		broker_root="$(_cfg "$profile" '.broker.files.localRoot // empty')"
+		if [[ -n "$broker_root" ]]; then
+			[[ -d "$broker_root" ]] && rc=0 || rc=1
+			_check "$rc" "broker files root exists: ${broker_root}" || fails=$((fails + 1))
+			[[ -n "$(_cfg "$profile" '.reconcile.command // empty')" ]] && rc=0 || rc=1
+			_check "$rc" "reconcile.command set (it supplies the broker's access map)" || fails=$((fails + 1))
+		fi
+		broker_repo="$(_cfg "$profile" '.broker.issues.repo // empty')"
+		if [[ -n "$broker_repo" ]]; then
+			gh repo view "$broker_repo" --json name >/dev/null 2>&1 && rc=0 || rc=1
+			_check "$rc" "broker issues repo readable with gh: ${broker_repo}" || fails=$((fails + 1))
+		fi
 	fi
 	local health
 	health="$(_server_health "$profile")"
