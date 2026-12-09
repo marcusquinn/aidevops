@@ -95,10 +95,21 @@ pulse_rest_core_priority_snapshot() {
 	return 0
 }
 if gh_budget_worker_reserve_allows; then exit 1; fi
+# GH#42273: worker reserve decays linearly with time left in the window while
+# keeping a protective floor (default 50 pts) right up to reset.
+now_ts=$(date +%s)
+quota_snapshot="normal 679 5000 10 20 5 $((now_ts + 600))"
+gh_budget_worker_reserve_allows
+quota_snapshot="normal 160 5000 10 20 5 $((now_ts + 600))"
+if gh_budget_worker_reserve_allows 2>/dev/null; then exit 1; fi
+quota_snapshot="normal 40 5000 10 20 5 $((now_ts + 60))"
+if gh_budget_worker_reserve_allows 2>/dev/null; then exit 1; fi
+quota_snapshot="normal 51 5000 10 20 5 $((now_ts + 60))"
+gh_budget_worker_reserve_allows
 quota_snapshot='unknown ? ? ? ? ? ?'
 if gh_budget_worker_reserve_allows; then exit 1; fi
 unset -f pulse_rest_core_priority_snapshot
-printf 'PASS standalone optional work uses fresh shared evidence rather than inherited quota\n'
+printf 'PASS standalone optional work uses fresh shared evidence and time-decaying worker reserve\n'
 
 _pmrs_gh_call() {
 	printf 'reviews\n' >>"$TEST_ROOT/review-calls"

@@ -469,6 +469,9 @@ _ghrp_max_pages() {
 
 _ghrp_cleanup_temp() {
 	local temp_root="$1"
+	if declare -F _gh_transport_cleanup_live_temps >/dev/null 2>&1; then
+		_gh_transport_cleanup_live_temps
+	fi
 	if [[ -n "$temp_root" && -d "$temp_root" ]]; then
 		rm -rf -- "$temp_root"
 	fi

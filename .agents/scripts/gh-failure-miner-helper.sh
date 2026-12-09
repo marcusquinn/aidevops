@@ -19,6 +19,8 @@ if ! declare -F gh_budget_worker_reserve_allows >/dev/null 2>&1 && [[ -f "${SCRI
 	# shellcheck source=./shared-gh-budget-policy.sh
 	source "${SCRIPT_DIR}/shared-gh-budget-policy.sh" || true
 fi
+# GH#42273: keep CI failure mining strictly paced behind live merge/worker bursts.
+export AIDEVOPS_GH_ADMISSION_CLASS="${AIDEVOPS_GH_ADMISSION_CLASS:-background}"
 if ! declare -F _file_mtime_epoch >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/portable-stat.sh" ]]; then
 	# shellcheck source=./portable-stat.sh
 	source "${SCRIPT_DIR}/portable-stat.sh" || true

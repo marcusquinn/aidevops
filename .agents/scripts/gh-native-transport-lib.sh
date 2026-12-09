@@ -777,7 +777,10 @@ _shim_run_single_local_jq() {
 		local jq_program=""
 		mkdir -p "$temp_dir" 2>/dev/null || return 125
 		out_file=$(mktemp "${temp_dir}/gh-single-jq.XXXXXX" 2>/dev/null) || return 125
-		trap 'rm -f -- "$out_file" 2>/dev/null || true' EXIT
+		trap 'if declare -F _gh_transport_cleanup_live_temps >/dev/null 2>&1; then _gh_transport_cleanup_live_temps; fi; rm -f -- "$out_file" 2>/dev/null || true' EXIT
+		trap 'exit 129' HUP
+		trap 'exit 130' INT
+		trap 'exit 143' TERM
 		chmod 0600 "$out_file" 2>/dev/null || return 125
 
 		_shim_run_single_transport "$executable" "$path" "$caller" "$retry" "$@" >"$out_file" || rc=$?
