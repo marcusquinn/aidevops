@@ -112,18 +112,25 @@ _first_todo_task_line_or_empty() {
 }
 
 # Print the first archived row for a task from todo/done/*.md beside TODO.md
-# (GH#41532), or nothing. Read-only: idempotency readers use it so archived
-# tasks are not reseeded or re-pushed; mutating callers keep TODO.md-only rows.
+# (GH#41532, GH#42342), or nothing. Read-only: idempotency readers and ref:GH#
+# lookup use it so archived tasks are not reseeded, re-pushed, or left
+# unresolved in cold-coordinator CI runs; mutating callers keep TODO.md-only rows.
 _archived_todo_task_line_or_empty() {
 	local task_id="$1"
 	local todo_file="$2"
 	local archive=""
 	local task_line=""
+	local selector_status=0
 
 	for archive in "$(dirname "$todo_file")/todo/done/"*.md; do
 		[[ -f "$archive" ]] || continue
-		task_line=$(_first_todo_task_line "$task_id" "$archive") || task_line=""
-		if [[ -n "$task_line" ]]; then
+		selector_status=0
+		task_line=$(_first_todo_task_line "$task_id" "$archive") || selector_status=$?
+		if [[ "$selector_status" -gt 1 ]]; then
+			print_error "Failed to parse ${archive} while selecting ${task_id}"
+			return 1
+		fi
+		if [[ "$selector_status" -eq 0 && -n "$task_line" ]]; then
 			printf '%s\n' "$task_line"
 			return 0
 		fi

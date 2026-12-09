@@ -381,6 +381,9 @@ resolve_task_gh_number() {
 	fi
 	local ref="" issue_json="" issue_id="" issue_number="" issue_state="" issue_cursor="" task_line=""
 	task_line=$(_first_todo_task_line_or_empty "$task_id" "$todo_file") || return 1
+	if [[ -z "$task_line" ]] && declare -F _archived_todo_task_line_or_empty >/dev/null 2>&1; then
+		task_line=$(_archived_todo_task_line_or_empty "$task_id" "$todo_file") || return 1
+	fi
 	if [[ "$task_line" =~ ref:GH#([0-9]+) ]]; then
 		ref="${BASH_REMATCH[1]}"
 	fi
@@ -765,7 +768,7 @@ _seed_orphan_todo_line() {
 		return 1
 	fi
 	# Archived tasks (todo/done/*.md, GH#41532) already have their row.
-	task_line=$(_archived_todo_task_line_or_empty "$task_id" "$todo_file")
+	task_line=$(_archived_todo_task_line_or_empty "$task_id" "$todo_file") || return 1
 	if [[ -n "$task_line" ]]; then
 		{ log_verbose "ORPHAN archived: $task_id (ref:GH#$num) — skipping" || true; }
 		return 1

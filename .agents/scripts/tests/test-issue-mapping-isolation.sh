@@ -76,7 +76,13 @@ gh() {
 			else shift; fi
 		done
 		case "$repo" in
-		owner/one | owner/renamed-one) [[ "$issue_number" == "42" ]] && printf '%s\n' '{"id":"I_one_42","number":42,"state":"OPEN","updatedAt":"2026-07-12T10:00:00Z"}' || return 1 ;;
+		owner/one | owner/renamed-one)
+			case "$issue_number" in
+			42) printf '%s\n' '{"id":"I_one_42","number":42,"state":"OPEN","updatedAt":"2026-07-12T10:00:00Z"}' ;;
+			145) printf '%s\n' '{"id":"I_one_145","number":145,"state":"CLOSED","updatedAt":"2026-10-12T10:00:00Z"}' ;;
+			*) return 1 ;;
+			esac
+			;;
 		owner/two) printf '%s\n' '{"id":"I_two_42","number":42,"state":"CLOSED","updatedAt":"2026-07-12T11:00:00Z"}' ;;
 		owner/dotted) printf '%s\n' '{"id":"I_dotted_73","number":73,"state":"OPEN","updatedAt":"2026-07-12T12:00:00Z"}' ;;
 		owner/graphql) printf '%s\n' '{"id":"I_graphql_88","number":88,"state":"OPEN","updatedAt":"2026-07-12T13:00:00Z"}' ;;
@@ -159,5 +165,20 @@ if resolve_task_gh_number t101 "$TODO_FILE" owner/one >/dev/null 2>&1; then
 	exit 1
 fi
 unset -f node
+
+# GH#42342: When the coordinator DB is cold (e.g., fresh CI runner) and a
+# blocker task row has been archived to todo/done/YYYY-MM.md, resolve_task_gh_number
+# falls back to _archived_todo_task_line_or_empty, verifies against GitHub, and
+# backfills the coordinator mapping. Archived rows without ref:GH# still fail closed.
+mkdir -p "${TEST_ROOT}/todo/done"
+printf '%s\n' \
+	'- [x] t49 archived blocker task ref:GH#145' \
+	'- [x] t48 archived task without ref' >"${TEST_ROOT}/todo/done/2026-10.md"
+[[ "$(AIDEVOPS_TASK_COORDINATOR_DB="${TEST_ROOT}/cold-ci.db" resolve_task_gh_number t49 "$TODO_FILE" owner/one)" == "145" ]]
+[[ "$(AIDEVOPS_TASK_COORDINATOR_DB="${TEST_ROOT}/cold-ci.db" node "${SCRIPT_DIR}/task-coordinator.mjs" resolve-issue --task-id t49 --repository-id R_one | jq -r '.issueId')" == "I_one_145" ]]
+if AIDEVOPS_TASK_COORDINATOR_DB="${TEST_ROOT}/cold-ci.db" resolve_task_gh_number t48 "$TODO_FILE" owner/one >/dev/null 2>&1; then
+	printf 'FAIL archived row without ref:GH# resolved unexpectedly\n' >&2
+	exit 1
+fi
 
 printf 'PASS repository-scoped issue mapping isolation and fail-closed backfill\n'
