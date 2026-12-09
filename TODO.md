@@ -1498,6 +1498,10 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19652 feat(chat-agent): broker named read-only data queries #feat ref:GH#42352 pr:#42353 completed:2026-12-09
 
+- [ ] t19653 feat(chat-agent): maintainers file chat issues without the review hold #feat ref:GH#42365
+
+- [ ] t19654 feat(chat-agent): optionally auto-join the agent to team group channels #auto-dispatch #feat ref:GH#42367
+
 ## In Progress
 
 

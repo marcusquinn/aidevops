@@ -3,9 +3,12 @@
 //
 // chat-agent-broker-issues.mjs — review-held GitHub issue filing for chat-agent-broker.mjs.
 // The bridge, not the model, decides the repository, the labels and the requester: issues
-// always carry `hold-for-review` (never a dispatch label) plus one requester label per person
-// whose mention started the turn, and a footer naming the channel and message. Creation goes
-// through gh-write-helper.sh so the framework's label normalisation and signature apply.
+// carry `hold-for-review` (never a dispatch label) plus one requester label per person whose
+// mention started the turn, and a footer naming the channel and message. The one exception:
+// when every requester is a configured maintainer (Talk user IDs and groups resolved by the
+// server, never by the model), the hold is replaced by `maintainerLabels`, unless the request
+// asks to keep it. Creation goes through gh-write-helper.sh so label normalisation and the
+// signature apply.
 
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -41,18 +44,29 @@ export class IssueDesk {
     if (!/^[\w.-]+\/[\w.-]+$/.test(issuesCfg.repo || "")) throw new Error("broker.issues.repo must be owner/repo");
     this.cfg = {
       labels: [], typeLabels: { bug: "bug", request: "enhancement" }, requesterLabelPrefix: "requester:", maxPerTurn: 3,
+      maintainers: [], maintainerGroups: [], maintainerLabels: ["auto-dispatch"],
       ...issuesCfg,
     };
     this.repo = this.cfg.repo;
     this.marker = this.cfg.markerLabel || "";
+    this.maintainers = new Set(this.cfg.maintainers);
+    this.maintainerGroups = new Set(this.cfg.maintainerGroups);
     this.log = log;
     this.labels = { at: 0, names: new Set() };
   }
 
-  baseLabels() {
-    const set = new Set([HOLD, ...this.cfg.labels]);
+  /** True when the turn has requesters and every one is a configured maintainer. */
+  maintainerTurn(turn) {
+    const isMaintainer = (m) => this.maintainers.has(m.actorId) || (m.groups || []).some((g) => this.maintainerGroups.has(g));
+    return turn.mentions.length > 0 && turn.mentions.every(isMaintainer);
+  }
+
+  /** Labels before type and requester labels; held issues never carry a dispatch label. */
+  baseLabels(held) {
+    const set = new Set(this.cfg.labels);
     if (this.marker) set.add(this.marker);
     for (const l of set) if (FORBIDDEN.has(l)) set.delete(l);
+    for (const l of held ? [HOLD] : this.cfg.maintainerLabels) set.add(l);
     return set;
   }
 
@@ -71,7 +85,7 @@ export class IssueDesk {
   }
 
   /** {number, url} of the created issue. who: [{actorId, name}], where: {channel, url, messageId}. */
-  async create({ type, title, body }, turn, where, agentName) {
+  async create({ type, title, body, hold }, turn, where, agentName) {
     const kind = String(type || "").toLowerCase();
     if (!this.cfg.typeLabels[kind]) throw new BrokerError(400, `type must be one of: ${Object.keys(this.cfg.typeLabels).join(", ")}`);
     const cleanTitle = String(title || "").replace(/\s+/g, " ").trim().slice(0, 200);
@@ -83,7 +97,8 @@ export class IssueDesk {
     if (turn.issuesFiled.length >= this.cfg.maxPerTurn) throw new BrokerError(429, `at most ${this.cfg.maxPerTurn} issues per request`);
 
     const people = [...new Map(turn.mentions.map((m) => [m.actorId, m])).values()];
-    const labels = this.baseLabels();
+    const held = hold === true || !this.maintainerTurn(turn);
+    const labels = this.baseLabels(held);
     labels.add(this.cfg.typeLabels[kind]);
     for (const p of people) {
       const l = requesterLabel(this.cfg.requesterLabelPrefix, p.actorId);
@@ -96,7 +111,9 @@ export class IssueDesk {
       "---",
       `Requested in team chat by ${asked} · channel [${where.channel}](${where.url}) · message #${where.messageId}${agentName ? ` · filed by ${agentName}` : ""}.`,
       "",
-      `**Held for maintainer review** (\`${HOLD}\`): a maintainer confirms, clarifies, declines or asks for more information before any work is dispatched.`,
+      held
+        ? `**Held for maintainer review** (\`${HOLD}\`): a maintainer confirms, clarifies, declines or asks for more information before any work is dispatched.`
+        : "**Filed by a maintainer**: confirmed in chat, so not held for review.",
     ].join("\n");
     // A person asked for it, so origin:interactive (the bridge runs headless and would otherwise
     // be detected as a worker). No self-assignment: the maintainer triages, nobody owns it yet.
@@ -107,8 +124,8 @@ export class IssueDesk {
     if (!url) throw new BrokerError(502, "issue creation returned no URL");
     const number = Number(url.split("/").pop());
     turn.issuesFiled.push(number);
-    this.log(`issue #${number} filed on ${this.repo} for ${people.map((p) => p.actorId).join(",")}`);
-    return { number, url, labels: [...labels] };
+    this.log(`issue #${number} filed on ${this.repo} for ${people.map((p) => p.actorId).join(",")}${held ? "" : " (maintainer, not held)"}`);
+    return { number, url, held, labels: [...labels] };
   }
 
   /** Duplicate check. Limited to chat-filed (marker) issues unless issues.searchAll is set. */
