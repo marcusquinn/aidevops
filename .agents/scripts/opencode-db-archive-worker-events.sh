@@ -16,7 +16,10 @@
 # in pulse logs, and session/message/part/todo/event_sequence are never touched.
 #
 # The pass is a series of short write transactions, tolerates SQLITE_BUSY (rc 2,
-# retried next cycle) and does not require holders to be idle.
+# retried next cycle) and does not require holders to be idle. Because holders
+# may be live, each transaction is paced (GH#42246): batches shrink toward a
+# lock-time target and every commit is followed by a yield, so OpenCode's own
+# writes are never starved past its busy timeout.
 #
 # GH#41696: candidate sessions are selected in read-only rounds outside any
 # write transaction; each delete names its sessions literally, so the write lock
@@ -55,6 +58,16 @@ readonly EVENT_EXPIRY_MIN_HALVE_SECONDS=10
 # lock and the overflow-chain walk it performs stay short.
 readonly DEFAULT_WORKER_EVENT_BATCH_SIZE=500
 readonly DEFAULT_WORKER_EVENT_BATCH_BYTES=67108864
+# GH#42246: OpenCode waits about 5 s for the write lock, and SQLite's busy handler
+# polls at most every 100 ms. Back-to-back deletes of ~3.5 s each re-took the lock
+# within ~100 ms of every commit, so a launching TUI's first write (the project
+# upsert) timed out with "database is locked". Each committed batch is therefore
+# kept under a lock-time target (limits halve above it and grow back when well
+# under it), and every committed write is followed by a yield longer than the
+# busy handler's poll interval. 0 disables either control.
+readonly DEFAULT_EVENT_LOCK_TARGET_MS=1000
+readonly DEFAULT_EVENT_YIELD_MS=250
+readonly EVENT_EXPIRY_FLOOR_ROWS=10
 
 # Payload size expression that does not read overflow pages. octet_length()
 # (SQLite 3.43+) reads only the record header; older SQLite falls back to a
@@ -194,8 +207,9 @@ _archive_event_totals() {
 
 # _archive_worker_event_limits <size_expr>
 # Set the calling _archive_expire_worker_events' batch_size, batch_bytes,
-# default_size, default_bytes and max_bytes (Bash dynamic scope): configured
-# caps, then the persisted adaptation. Returns 1 for invalid configuration.
+# default_size, default_bytes, max_bytes, lock_target_ms and yield_ms (Bash
+# dynamic scope): configured caps, then the persisted adaptation. Returns 1 for
+# invalid configuration.
 _archive_worker_event_limits() {
 	local size_expr="$1"
 	batch_size="${OPENCODE_DB_ARCHIVE_WORKER_EVENT_BATCH_SIZE:-$DEFAULT_WORKER_EVENT_BATCH_SIZE}"
@@ -205,6 +219,10 @@ _archive_worker_event_limits() {
 	((batch_size > 0 && batch_bytes > 0)) || return 1
 	max_bytes="${OPENCODE_DB_EVENT_MAX_BYTES:-$DEFAULT_EVENT_MAX_BYTES}"
 	_validate_nonnegative_integer "$max_bytes" "OPENCODE_DB_EVENT_MAX_BYTES" || return 1
+	lock_target_ms="${OPENCODE_DB_ARCHIVE_EVENT_LOCK_TARGET_MS:-$DEFAULT_EVENT_LOCK_TARGET_MS}"
+	yield_ms="${OPENCODE_DB_ARCHIVE_EVENT_YIELD_MS:-$DEFAULT_EVENT_YIELD_MS}"
+	_validate_nonnegative_integer "$lock_target_ms" "OPENCODE_DB_ARCHIVE_EVENT_LOCK_TARGET_MS" || return 1
+	_validate_nonnegative_integer "$yield_ms" "OPENCODE_DB_ARCHIVE_EVENT_YIELD_MS" || return 1
 	# GH#41308: the full-table SUM(octet_length(data)) is informational and, on
 	# a multi-GB event table, consumed the whole budget before any batch could
 	# commit. It runs after the batches (_archive_worker_event_report).
@@ -213,15 +231,66 @@ _archive_worker_event_limits() {
 		batch_size="$ARCHIVE_HELD_BATCH_SIZE"
 	fi
 	# GH#38590: a leftover marker or an earlier timeout halved the persisted
-	# limits; a committed pass doubles them back toward the defaults.
+	# limits; fast committed batches grow them back toward the defaults
+	# (_archive_worker_event_pace).
 	default_size="$batch_size"
 	default_bytes="$batch_bytes"
-	_archive_adapt_recover events 10
+	_archive_adapt_recover events "$EVENT_EXPIRY_FLOOR_ROWS"
 	if ((_ARCHIVE_ADAPT_LIMIT > 0 && _ARCHIVE_ADAPT_LIMIT < batch_size)); then
 		batch_size="$_ARCHIVE_ADAPT_LIMIT"
 	fi
 	if ((_ARCHIVE_ADAPT_BYTES > 0 && _ARCHIVE_ADAPT_BYTES < batch_bytes)); then
 		batch_bytes="$_ARCHIVE_ADAPT_BYTES"
+	fi
+	return 0
+}
+
+# Millisecond wall clock: Bash 5 EPOCHREALTIME without forking; older shells
+# fall back to whole seconds (pacing then only reacts to batches over 1 s).
+_archive_worker_event_now_ms() {
+	local realtime="${EPOCHREALTIME:-}"
+	if [[ "$realtime" =~ ^([0-9]+)[.,]([0-9]{3}) ]]; then
+		printf '%s\n' "$((BASH_REMATCH[1] * 1000 + 10#${BASH_REMATCH[2]}))"
+		return 0
+	fi
+	printf '%s\n' "$(($(date +%s) * 1000))"
+	return 0
+}
+
+# _archive_worker_event_pace <elapsed_ms>
+# After a committed write (GH#42246): resize the calling loop's batch_size and
+# batch_bytes (Bash dynamic scope) toward lock_target_ms, persist them as the
+# next run's starting limits, then yield yield_ms so a waiting OpenCode writer
+# can take the lock before the next batch. A batch over the target halves (to
+# the row floor and ARCHIVE_MIN_BATCH_BYTES); one under a quarter of it doubles
+# back toward default_size/default_bytes.
+_archive_worker_event_pace() {
+	local elapsed_ms="$1"
+	if ((lock_target_ms == 0)); then
+		# Target disabled: pre-GH#42246 persistence (double toward defaults).
+		_archive_adapt_commit events "$batch_size" "$batch_bytes" "$default_size" "$default_bytes"
+	else
+		if ((elapsed_ms > lock_target_ms)); then
+			# Halve to the floors, but never above the limits that were too slow
+			# (recovered or configured limits may already sit below the floors).
+			local prev_size="$batch_size" prev_bytes="$batch_bytes"
+			batch_size=$((batch_size / 2))
+			batch_bytes=$((batch_bytes / 2))
+			((batch_size >= EVENT_EXPIRY_FLOOR_ROWS)) || batch_size="$EVENT_EXPIRY_FLOOR_ROWS"
+			((batch_bytes >= ARCHIVE_MIN_BATCH_BYTES)) || batch_bytes="$ARCHIVE_MIN_BATCH_BYTES"
+			((batch_size <= prev_size)) || batch_size="$prev_size"
+			((batch_bytes <= prev_bytes)) || batch_bytes="$prev_bytes"
+		elif ((elapsed_ms * 4 < lock_target_ms)); then
+			batch_size=$((batch_size * 2))
+			batch_bytes=$((batch_bytes * 2))
+		fi
+		((batch_size <= default_size)) || batch_size="$default_size"
+		((batch_bytes <= default_bytes)) || batch_bytes="$default_bytes"
+		_archive_adapt_clear events
+		_archive_adapt_write events limits "$batch_size $batch_bytes"
+	fi
+	if ((yield_ms > 0)); then
+		sleep "$((yield_ms / 1000)).$(printf '%03d' "$((yield_ms % 1000))")"
 	fi
 	return 0
 }
@@ -249,7 +318,7 @@ _archive_expire_worker_events() {
 		_archive_worker_event_dry_run "$filter" "$minutes" "$size_expr"
 		return $?
 	fi
-	local default_size default_bytes timed_out=0
+	local default_size default_bytes lock_target_ms yield_ms batch_t0 timed_out=0
 	_archive_worker_event_limits "$size_expr" || return 1
 	page_size=$(sqlite3 "$ACTIVE_DB" "PRAGMA page_size;") || return 1
 	free_before=$(sqlite3 "$ACTIVE_DB" "PRAGMA freelist_count;") || return 1
@@ -291,6 +360,7 @@ _archive_expire_worker_events() {
 		done
 		rc=0
 		_archive_adapt_mark events "$batch_size" "$batch_bytes"
+		batch_t0=$(_archive_worker_event_now_ms)
 		count=$(_archive_worker_event_sql "$left" "$(_archive_worker_event_batch_sql "$filter" "$size_expr" "$batch_size" "$batch_bytes" "$chunk")") || rc=$?
 		if ((rc == 124 && left < EVENT_EXPIRY_MIN_HALVE_SECONDS)); then
 			# Cut off by the pass deadline, not by its size: limits unchanged.
@@ -301,7 +371,7 @@ _archive_expire_worker_events() {
 		fi
 		if ((rc == 124)); then
 			timed_out=1
-			_archive_adapt_halve events "$batch_size" "$batch_bytes" 10
+			_archive_adapt_halve events "$batch_size" "$batch_bytes" "$EVENT_EXPIRY_FLOOR_ROWS"
 			break
 		fi
 		if ((rc == 5)); then
@@ -321,7 +391,7 @@ _archive_expire_worker_events() {
 			continue
 		fi
 		total=$((total + count))
-		_archive_adapt_commit events "$batch_size" "$batch_bytes" "$default_size" "$default_bytes"
+		_archive_worker_event_pace "$(($(_archive_worker_event_now_ms) - batch_t0))"
 	done
 	((timed_out)) || _archive_adapt_clear events
 	if ((timed_out)); then
