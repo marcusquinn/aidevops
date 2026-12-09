@@ -124,6 +124,9 @@ values, so drift blocks `source-matches`. Restore never writes it or changes
 `omitted_runtime_config`). Other, mixed or comment-only content, symlinks and
 pending merges still fail with `git_admin:requires_preservation:config.worktree`
 or an equivalent refusal, and the source is retained.
+GH#42281: sparse worktrees archive: `core.sparseCheckout[Cone]` and `S` index entries
+(only with `info/sparse-checkout`, absent paths) are accepted; patterns are fingerprinted
+(`sparse_checkout`) and `restore --target` reapplies them. `assume-unchanged` stays refused.
 An empty or absent `config.worktree` does not block ordinary Git-only capture,
 including worktrees containing the disposable `codex-thread.json` runtime record.
 The shared repository must retain the recorded base. An empty delta needs no bundle.

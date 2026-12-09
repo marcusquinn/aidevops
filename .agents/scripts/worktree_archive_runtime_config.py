@@ -20,6 +20,7 @@ import subprocess
 import sys
 
 from worktree_archive_git import git
+from worktree_archive_sparse import SPARSE_CONFIG_KEYS, SPARSE_FIELD  # GH#42281
 
 NAME = "worktree-config-v1"
 REFUSAL = "git_admin:requires_preservation:config.worktree"
@@ -44,7 +45,7 @@ def runtime_keys(root, data):
             key = entry.split(b"\n", 1)[0].decode("ascii").lower()
         except UnicodeDecodeError:
             return None
-        if key not in RUNTIME_LOCAL_CONFIG_KEYS:
+        if key not in RUNTIME_LOCAL_CONFIG_KEYS and key not in SPARSE_CONFIG_KEYS:
             return None
         keys.add(key)
     return sorted(keys) or None
@@ -77,7 +78,10 @@ def classify(root, admin):
 
 def fingerprint_fields(root, admin):
     described = classify(root, admin)
-    return described[0] if described else {}
+    fields = dict(described[0]) if described else {}
+    from worktree_archive_sparse import sparse_fields
+    fields.update(sparse_fields(admin))
+    return fields
 
 
 def capture(root, archive, admin=None):
@@ -122,7 +126,7 @@ def inventory(archive, manifest, capture_policy):
 
 def restored_view(snapshot):
     """The fingerprint a faithful restore must reproduce: runtime config is omitted."""
-    return {key: value for key, value in snapshot.items() if key not in (SHA_FIELD, KEYS_FIELD)}
+    return {key: value for key, value in snapshot.items() if key not in (SHA_FIELD, KEYS_FIELD, SPARSE_FIELD)}
 
 
 def omitted_keys(manifest):
@@ -139,16 +143,20 @@ def main(argv):
         # stale artifact; bind the captured bytes to the final fingerprint.
         verify(Path(argv[1]), {"source_fingerprint": json.loads(argv[2])})
         return 0
+    if len(argv) == 3 and argv[0] == "restore-sparse":
+        from worktree_archive_sparse import restore_sparse
+        restore_sparse(argv[1], argv[2], NAME, KEYS_FIELD)
+        return 0
     if len(argv) == 2 and argv[0] == "restore-note":
         import json
         manifest = json.loads((Path(argv[1]) / "manifest.json").read_text(encoding="utf-8"))
-        keys = omitted_keys(manifest)
+        keys = [key for key in omitted_keys(manifest) if key not in SPARSE_CONFIG_KEYS]
         if keys:
             print("restore: omitted runtime-local config.worktree keys (bytes kept in "
                   f"{NAME}): {', '.join(keys)}", file=sys.stderr)
         return 0
     print("usage: worktree_archive_runtime_config.py capture WORKTREE ARCHIVE [ADMIN_DIR] | bind ARCHIVE FINGERPRINT_JSON"
-          " | restore-note ARCHIVE", file=sys.stderr)
+          " | restore-sparse TARGET ARCHIVE | restore-note ARCHIVE", file=sys.stderr)
     return 2
 
 

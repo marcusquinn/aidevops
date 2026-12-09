@@ -57,6 +57,24 @@ def index_dirs(root):
     return Path(admin_raw), Path(common_raw), lock, b''.join(lines[3:]), head.decode('ascii')
 
 
+def sparse_skip_worktree(root, admin, skipped):
+    """GH#42281: accept `S` entries only for a real sparse checkout they came from.
+
+    Excluded paths must be absent (nothing unrepresented on disk) and carry no
+    staged change, because patches cannot describe either.
+    """
+    from worktree_archive_sparse import require_sparse_state
+    try:
+        require_sparse_state(root, admin)
+    except ValueError as error:
+        raise ValueError(f"index has skip-worktree/assume-unchanged entries outside sparse-checkout ({error})") from None
+    if any(os.path.lexists(root / os.fsdecode(path)) for path in skipped):
+        raise ValueError("skip-worktree path exists in the working tree")
+    staged = set(filter(None, git(root, "diff", "--cached", "--name-only", "-z", "--no-renames").split(b"\0")))
+    if staged.intersection(skipped):
+        raise ValueError("staged change to skip-worktree path cannot be represented by two patches")
+
+
 def git_index_state(path, head=None, dirs=None):
     root = Path(path).resolve(strict=True)
     # A caller may pass directories it resolved moments earlier in the same pass;
@@ -76,8 +94,11 @@ def git_index_state(path, head=None, dirs=None):
     if any(metadata.split()[0] == b"160000" for metadata, _ in entries):
         raise ValueError("submodule contents cannot be represented by two patches")
     supported_git_metadata(root, (path for _, path in entries))
-    if any(tag == b"S" or tag.islower() for tag in tags):
+    if any(tag.islower() for tag in tags):
         raise ValueError("index has skip-worktree/assume-unchanged entries")
+    skipped = [path for tag, (_, path) in zip(tags, entries) if tag == b"S"]
+    if skipped:
+        sparse_skip_worktree(root, admin, skipped)
     # Index-only metadata reads, not a working-tree scan or restore verification.
     if intent_to_add_differs(root, index):
         raise ValueError("intent-to-add index entries cannot be represented by two patches")

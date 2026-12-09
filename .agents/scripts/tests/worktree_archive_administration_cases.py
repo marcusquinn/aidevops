@@ -368,3 +368,65 @@ class AdministrationCases:
         self.assertEqual((info / 'sparse-checkout').read_bytes(), patterns)
         (info / 'unrelated').write_text('independent repository infrastructure\n')
         self.assertEqual(snapshot(target, True, True), before)
+
+    def sparse_worktree(self):
+        self.git(self.work, 'sparse-checkout', 'set', '--no-cone', '/mixed.txt')
+        flags = self.git(self.work, 'ls-files', '-v').decode().splitlines()
+        self.assertTrue(any(line.startswith('S ') for line in flags))
+        return flags
+
+    def test_git_created_sparse_worktree_archives_and_restores_layout(self):
+        flags = self.sparse_worktree()
+        admin = Path(self.git(self.work, 'rev-parse', '--absolute-git-dir').decode().strip())
+        patterns = (admin / 'info/sparse-checkout').read_bytes()
+        (self.work / 'mixed.txt').write_bytes(b'sparse working change\n')
+        archive = self.archive()
+        saved = json.loads((archive / 'manifest.json').read_text())['source_fingerprint']
+        self.assertEqual(saved['config_worktree_keys'], ['core.sparsecheckout', 'core.sparsecheckoutcone'])
+        self.assertEqual(saved['sparse_checkout'], patterns.hex())
+        self.helper('verify', archive)
+        self.helper('source-matches', archive, self.work)
+        target = self.root / 'sparse-restore'
+        restored = self.helper('restore', archive, '--target', target)
+        self.assertNotIn(b'core.sparsecheckout', restored.stderr)
+        self.assertEqual(self.git(target, 'ls-files', '-v').decode().splitlines(), flags)
+        self.assertEqual((target / 'mixed.txt').read_bytes(), b'sparse working change\n')
+        self.assertEqual(sorted(entry.name for entry in target.iterdir()
+                                if not entry.name.startswith('.')), ['mixed.txt'])
+        restored_admin = Path(self.git(target, 'rev-parse', '--absolute-git-dir').decode().strip())
+        self.assertEqual((restored_admin / 'info/sparse-checkout').read_bytes(), patterns)
+        # Drift in the pattern file blocks source retirement.
+        (admin / 'info/sparse-checkout').write_bytes(patterns + b'/binary.bin\n')
+        self.assertNotEqual(self.helper('source-matches', archive, self.work, check=False).returncode, 0)
+
+    def test_sparse_support_keeps_unsupported_state_fail_closed(self):
+        from worktree_archive_index import git_index_state
+
+        self.sparse_worktree()
+        git_index_state(self.work)
+        # Excluded path present on disk: nothing may be silently dropped.
+        # Git normally clears the flag of a recreated file; guard a stale flag directly.
+        from worktree_archive_index import sparse_skip_worktree
+
+        admin = Path(self.git(self.work, 'rev-parse', '--absolute-git-dir').decode().strip())
+        with self.assertRaisesRegex(ValueError, 'skip-worktree path exists'):
+            sparse_skip_worktree(self.work, admin, [b'mixed.txt'])
+
+        # Assume-unchanged entries and unknown config keys stay refused.
+        self.git(self.work, 'update-index', '--assume-unchanged', 'mixed.txt')
+        with self.assertRaisesRegex(ValueError, 'skip-worktree/assume-unchanged'):
+            git_index_state(self.work)
+        self.git(self.work, 'update-index', '--no-assume-unchanged', 'mixed.txt')
+        admin = Path(self.git(self.work, 'rev-parse', '--absolute-git-dir').decode().strip())
+        with (admin / 'config.worktree').open('ab') as config:
+            config.write(b'[fixture]\n\tvalue = private\n')
+        with self.assertRaisesRegex(ValueError, '^git_admin:requires_preservation:config.worktree$'):
+            git_index_state(self.work)
+
+    def test_skip_worktree_without_sparse_state_is_refused(self):
+        from worktree_archive_index import git_index_state
+
+        (self.work / 'binary.bin').unlink()
+        self.git(self.work, 'update-index', '--skip-worktree', 'binary.bin')
+        with self.assertRaisesRegex(ValueError, 'outside sparse-checkout .git_admin:skip_worktree_without_sparse_patterns'):
+            git_index_state(self.work)

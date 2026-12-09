@@ -78,6 +78,12 @@ def inventories(root, include_ignored=False, *, index=None, untracked=True):
     return index, sorted(paths)
 
 
+def skip_worktree_paths(root):
+    """Paths whose index entries carry the sparse-checkout skip-worktree flag."""
+    listed = git(root, "ls-files", "-v", "-z").split(b"\0")
+    return {entry[2:] for entry in listed if entry[:2] == b"S "}
+
+
 def supported_state(root, preserve_git_admin=False, include_ignored=False):
     # One spawn resolves the admin and common dirs and the shallow flag for this
     # pass (GH#39560); output order follows the arguments.
@@ -100,7 +106,9 @@ def supported_state(root, preserve_git_admin=False, include_ignored=False):
     if not include_ignored and git(root, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"):
         raise ValueError("ignored content requires a separate preservation decision")
     tags, index = tagged_index(root)
-    if any(tag != b"H" for tag in tags):
+    # GH#42281: preserved administration keeps the exact index, so sparse-checkout
+    # `S` (skip-worktree) entries are representable; other flags stay refused.
+    if any(tag not in ((b"H", b"S") if preserve_git_admin else (b"H",)) for tag in tags):
         raise ValueError("special index flags or unmerged entries are unsupported")
     # Preserved administration keeps the index itself, intent-to-add flags included.
     if not preserve_git_admin and intent_to_add_differs(root, index):
