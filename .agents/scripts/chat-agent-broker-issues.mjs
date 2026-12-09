@@ -3,9 +3,12 @@
 //
 // chat-agent-broker-issues.mjs — review-held GitHub issue filing for chat-agent-broker.mjs.
 // The bridge, not the model, decides the repository, the labels and the requester: issues
-// always carry `hold-for-review` (never a dispatch label) plus one requester label per person
-// whose mention started the turn, and a footer naming the channel and message. Creation goes
-// through gh-write-helper.sh so the framework's label normalisation and signature apply.
+// carry `hold-for-review` (never a dispatch label) plus one requester label per person whose
+// mention started the turn, and a footer naming the channel and message. The one exception:
+// when every requester is a configured maintainer (Talk user IDs and groups resolved by the
+// server, never by the model), the hold is replaced by `maintainerLabels`, unless the request
+// asks to keep it. Creation goes through gh-write-helper.sh so label normalisation and the
+// signature apply.
 
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -36,23 +39,44 @@ export function requesterLabel(prefix, actorId) {
   return id ? `${prefix}${id}` : "";
 }
 
+/** Footer naming who asked, where, and whether the issue is held for review. */
+function issueFooter(people, where, agentName, held) {
+  const asked = people.map((p) => `${p.name || p.actorId} (@${p.actorId})`).join(", ");
+  const by = agentName ? ` · filed by ${agentName}` : "";
+  const status = held
+    ? `**Held for maintainer review** (\`${HOLD}\`): a maintainer confirms, clarifies, declines or asks for more information before any work is dispatched.`
+    : "**Filed by a maintainer**: confirmed in chat, so not held for review.";
+  return ["", "---", `Requested in team chat by ${asked} · channel [${where.channel}](${where.url}) · message #${where.messageId}${by}.`, "", status].join("\n");
+}
+
 export class IssueDesk {
   constructor(issuesCfg, log) {
     if (!/^[\w.-]+\/[\w.-]+$/.test(issuesCfg.repo || "")) throw new Error("broker.issues.repo must be owner/repo");
     this.cfg = {
       labels: [], typeLabels: { bug: "bug", request: "enhancement" }, requesterLabelPrefix: "requester:", maxPerTurn: 3,
+      maintainers: [], maintainerGroups: [], maintainerLabels: ["auto-dispatch"],
       ...issuesCfg,
     };
     this.repo = this.cfg.repo;
     this.marker = this.cfg.markerLabel || "";
+    this.maintainers = new Set(this.cfg.maintainers);
+    this.maintainerGroups = new Set(this.cfg.maintainerGroups);
     this.log = log;
     this.labels = { at: 0, names: new Set() };
   }
 
-  baseLabels() {
-    const set = new Set([HOLD, ...this.cfg.labels]);
+  /** True when the turn has requesters and every one is a configured maintainer. */
+  maintainerTurn(turn) {
+    const isMaintainer = (m) => this.maintainers.has(m.actorId) || (m.groups || []).some((g) => this.maintainerGroups.has(g));
+    return turn.mentions.length > 0 && turn.mentions.every(isMaintainer);
+  }
+
+  /** Labels before type and requester labels; held issues never carry a dispatch label. */
+  baseLabels(held) {
+    const set = new Set(this.cfg.labels);
     if (this.marker) set.add(this.marker);
     for (const l of set) if (FORBIDDEN.has(l)) set.delete(l);
+    for (const l of held ? [HOLD] : this.cfg.maintainerLabels) set.add(l);
     return set;
   }
 
@@ -70,8 +94,8 @@ export class IssueDesk {
     }
   }
 
-  /** {number, url} of the created issue. who: [{actorId, name}], where: {channel, url, messageId}. */
-  async create({ type, title, body }, turn, where, agentName) {
+  /** {kind, title, text} of a valid request, or a 4xx naming what is wrong. */
+  validate({ type, title, body }, turn) {
     const kind = String(type || "").toLowerCase();
     if (!this.cfg.typeLabels[kind]) throw new BrokerError(400, `type must be one of: ${Object.keys(this.cfg.typeLabels).join(", ")}`);
     const cleanTitle = String(title || "").replace(/\s+/g, " ").trim().slice(0, 200);
@@ -81,23 +105,22 @@ export class IssueDesk {
     if (text.length > 60000) throw new BrokerError(413, "body is too long (60000 characters at most)");
     turn.issuesFiled ||= [];
     if (turn.issuesFiled.length >= this.cfg.maxPerTurn) throw new BrokerError(429, `at most ${this.cfg.maxPerTurn} issues per request`);
+    return { kind, title: cleanTitle, text };
+  }
 
+  /** {number, url} of the created issue. who: [{actorId, name}], where: {channel, url, messageId}. */
+  async create(request, turn, where, agentName) {
+    const { kind, title: cleanTitle, text } = this.validate(request, turn);
     const people = [...new Map(turn.mentions.map((m) => [m.actorId, m])).values()];
-    const labels = this.baseLabels();
+    const held = request.hold === true || !this.maintainerTurn(turn);
+    const labels = this.baseLabels(held);
     labels.add(this.cfg.typeLabels[kind]);
     for (const p of people) {
       const l = requesterLabel(this.cfg.requesterLabelPrefix, p.actorId);
       if (l) labels.add(l);
     }
     await this.ensureLabels(labels);
-    const asked = people.map((p) => `${p.name || p.actorId} (@${p.actorId})`).join(", ");
-    const footer = [
-      "",
-      "---",
-      `Requested in team chat by ${asked} · channel [${where.channel}](${where.url}) · message #${where.messageId}${agentName ? ` · filed by ${agentName}` : ""}.`,
-      "",
-      `**Held for maintainer review** (\`${HOLD}\`): a maintainer confirms, clarifies, declines or asks for more information before any work is dispatched.`,
-    ].join("\n");
+    const footer = issueFooter(people, where, agentName, held);
     // A person asked for it, so origin:interactive (the bridge runs headless and would otherwise
     // be detected as a worker). No self-assignment: the maintainer triages, nobody owns it yet.
     labels.add(ORIGIN);
@@ -107,8 +130,8 @@ export class IssueDesk {
     if (!url) throw new BrokerError(502, "issue creation returned no URL");
     const number = Number(url.split("/").pop());
     turn.issuesFiled.push(number);
-    this.log(`issue #${number} filed on ${this.repo} for ${people.map((p) => p.actorId).join(",")}`);
-    return { number, url, labels: [...labels] };
+    this.log(`issue #${number} filed on ${this.repo} for ${people.map((p) => p.actorId).join(",")}${held ? "" : " (maintainer, not held)"}`);
+    return { number, url, held, labels: [...labels] };
   }
 
   /** Duplicate check. Limited to chat-filed (marker) issues unless issues.searchAll is set. */

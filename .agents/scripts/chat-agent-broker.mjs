@@ -160,7 +160,7 @@ export class Broker {
       audience: aud.users,
       unknownParticipants: aud.unknown,
       fileRoots: this.files ? roots : null,
-      issues: this.issues ? { repo: this.issues.repo, filedThisTurn: turn.issuesFiled || [] } : null,
+      issues: this.issues ? { repo: this.issues.repo, filedThisTurn: turn.issuesFiled || [], held: !this.issues.maintainerTurn(turn) } : null,
       data: this.data ? { teamQueries: aud.unknown.length === 0 } : null,
     };
     if (this.files && reason) body.fileScopeClosed = reason;
@@ -210,7 +210,7 @@ export class Broker {
 
   /** System prompt section for one turn: the capability and how to use it. */
   promptSection(turn) {
-    return brokerPromptSection(this, this.capability(turn));
+    return brokerPromptSection(this, this.capability(turn), turn);
   }
 }
 

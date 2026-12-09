@@ -12,14 +12,22 @@ function filesLines(broker) {
   ];
 }
 
-function issueLines(broker, h) {
+function holdLine(desk, turn) {
+  if (!desk.maintainerTurn(turn)) {
+    return "- The broker adds the review hold (`hold-for-review`), the requester labels and a footer naming who asked, here; you cannot change them. File only after the requester has confirmed your summary, and reply with the issue link.";
+  }
+  const extra = desk.cfg.maintainerLabels.length ? ` and adds ${desk.cfg.maintainerLabels.map((l) => `\`${l}\``).join(", ")}` : "";
+  return `- This turn's requesters are all maintainers, so the broker files without the review hold${extra}, plus the requester labels and a footer. Send \`"hold": true\` if they want it held for review. File only after the requester has confirmed your summary, and reply with the issue link.`;
+}
+
+function issueLines(broker, h, turn) {
   const desk = broker.issues;
   const searchScope = desk.cfg.searchAll ? "titles of all issues" : `only issues labelled ${desk.marker}`;
   const viewScope = desk.marker ? ` (issues labelled ${desk.marker})` : "";
   const types = Object.keys(desk.cfg.typeLabels).join("\"|\"");
   return [
     `- Issues on ${desk.repo}: \`/v1/issues/search?q=\` (check for duplicates first; ${searchScope}), \`/v1/issues/view?number=\`${viewScope}, and \`curl -s ${h} -H 'Content-Type: application/json' -X POST ${broker.url}/v1/issues --data @issue.json\` with {"type": "${types}", "title", "body"}.`,
-    "- The broker adds the review hold, the requester labels and a footer naming who asked, here; you cannot change them. File only after the requester has confirmed your summary, and reply with the issue link.",
+    holdLine(desk, turn),
   ];
 }
 
@@ -31,7 +39,7 @@ function dataLines(broker, h) {
 }
 
 /** System prompt section for one turn: the capability and how to use it. */
-export function brokerPromptSection(broker, cap) {
+export function brokerPromptSection(broker, cap, turn) {
   const h = `-H "Authorization: Bearer ${cap}"`;
   const url = broker.url;
   const lines = [
@@ -41,7 +49,7 @@ export function brokerPromptSection(broker, cap) {
     `- \`curl -s ${h} ${url}/v1/scope\`: who is in this channel, the requesters, and the folders you may use here.`,
   ];
   if (broker.files) lines.push(...filesLines(broker));
-  if (broker.issues) lines.push(...issueLines(broker, h));
+  if (broker.issues) lines.push(...issueLines(broker, h, turn));
   if (broker.data) lines.push(...dataLines(broker, h));
   return lines.join("\n");
 }
