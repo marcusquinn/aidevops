@@ -2185,6 +2185,36 @@ _pcc_contention_cooling_down() {
 	return 1
 }
 
+#######################################
+# Resolve the ISO-8601 committer date of a PR's head commit (GH#42288).
+# Uses the already-fetched gh pr view commits list first to avoid extra API
+# calls on <=100-commit PRs, and falls back to the direct commit endpoint when
+# GitHub's 100-commit GraphQL projection omits the head SHA.
+# Args: $1=repo slug, $2=head SHA, $3=pr_json
+# Output: non-empty ISO-8601 UTC timestamp; returns 1 when unavailable
+#######################################
+_pcc_head_commit_date() {
+	local repo="$1" head="$2" pr_json="$3"
+	local date=""
+	date=$(jq -er --arg head "$head" '[.commits[]? | select(.oid == $head) | .committedDate] |
+		last | strings | select(length > 0)' <<<"$pr_json" 2>/dev/null) && {
+		printf '%s\n' "$date"
+		return 0
+	}
+	date=$(gh api "repos/${repo}/commits/${head}" --jq '.commit.committer.date // ""' 2>/dev/null) || return 1
+	date=$(jq -er 'strings | select(length > 0) | select((sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch null) != null)' \
+		<<<"\"${date}\"" 2>/dev/null) || return 1
+	printf '%s\n' "$date"
+	return 0
+}
+
+_pcc_skip_unavailable_head_date() {
+	local repo="$1" pr="$2" issue="$3"
+	printf 'STALLED_CHECKPOINT_CONTINUATION_SKIPPED: PR #%s in %s — head commit date unavailable issue=#%s\n' \
+		"$pr" "$repo" "$issue"
+	return 0
+}
+
 _pcc_dispatch_stalled() {
 	local repo="$1" path="$2" issue="$3" pr="$4" login="$5"
 	local assigned_owner="${6:-}"
@@ -2208,8 +2238,7 @@ _pcc_dispatch_stalled() {
 		select(test("^[0-9a-fA-F]{40,64}$"))' <<<"$pr_json") || return 1
 	runner=$(jq -er '.author.login' <<<"$pr_json") || return 1
 	_pcc_login_is_safe "$runner" || return 1
-	head_date=$(jq -er --arg head "$head" '[.commits[]? | select(.oid == $head) | .committedDate] |
-		last | strings | select(length > 0)' <<<"$pr_json") || return 1
+	head_date=$(_pcc_head_commit_date "$repo" "$head" "$pr_json") || { _pcc_skip_unavailable_head_date "$repo" "$pr" "$issue"; return 1; }
 	pr_created=$(jq -r '.createdAt // "" | strings' <<<"$pr_json") || pr_created=""
 	assignees=$(_pcc_issue_assignee_count "$repo" "$issue") || return 1
 	if [[ "$assignees" != 0 && -z "$assigned_owner" ]]; then
