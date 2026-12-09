@@ -248,10 +248,19 @@ _normalize_stale_issue_comments() {
 _normalize_stale_pr_activity_epoch() {
 	local slug="$1"
 	local pr_number="$2"
-	local pr_json=""
-	pr_json=$(gh pr view "$pr_number" --repo "$slug" --json updatedAt,commits 2>/dev/null) || return 1
-	printf '%s' "$pr_json" | jq -er '
-		[.updatedAt, ((.commits // []) | last | .committedDate?)] |
+	local pr_json="" head="" head_date=""
+	pr_json=$(gh pr view "$pr_number" --repo "$slug" --json updatedAt,headRefOid,commits 2>/dev/null) || return 1
+	head=$(printf '%s' "$pr_json" | jq -r '.headRefOid // "" | strings | select(test("^[0-9a-fA-F]{40,64}$"))' 2>/dev/null) || head=""
+	if [[ -n "$head" ]]; then
+		head_date=$(printf '%s' "$pr_json" | jq -r --arg head "$head" \
+			'[.commits[]? | select(.oid == $head) | .committedDate] | last // "" | strings' 2>/dev/null) || head_date=""
+		if [[ -z "$head_date" ]]; then
+			# GH#42288: gh pr view commits caps at 100; look up the head commit directly.
+			head_date=$(gh api "repos/${slug}/commits/${head}" --jq '.commit.committer.date // ""' 2>/dev/null) || head_date=""
+		fi
+	fi
+	printf '%s' "$pr_json" | jq -er --arg head_date "$head_date" '
+		[.updatedAt, (if $head_date != "" then $head_date else ((.commits // []) | last | .committedDate?) end)] |
 		map(select(type == "string" and length > 0) | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) |
 		max | select(. != null) | floor
 	' 2>/dev/null || return 1

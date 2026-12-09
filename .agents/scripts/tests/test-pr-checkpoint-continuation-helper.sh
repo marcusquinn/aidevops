@@ -52,6 +52,20 @@ if [[ "$1 $2 $3 $4" == "api --paginate --slurp repos/owner/repo/pulls/42/commits
 	printf '%s\n' "${STUB_COMMITS_JSON:-[]}"
 	exit 0
 fi
+if [[ "$1" == "api" && "$2" == repos/owner/repo/commits/* ]]; then
+	[[ "${STUB_METADATA_FAILURE:-}" != head_commit && -n "${STUB_HEAD_COMMIT_DATE:-}" ]] || exit 1
+	if [[ "${3:-}" == "--jq" ]]; then
+		jq -n --arg d "${STUB_HEAD_COMMIT_DATE}" '{commit:{committer:{date:$d}}}' | jq -r "$4"
+		exit $?
+	fi
+	jq -n --arg d "${STUB_HEAD_COMMIT_DATE}" '{commit:{committer:{date:$d}}}'
+	exit 0
+fi
+if [[ "$1" == "api" && "$2" == "repos/owner/repo/issues/42/comments?per_page=100" ]]; then
+	[[ "${STUB_METADATA_FAILURE:-}" != pr_comments ]] || exit 1
+	printf '%s\n' "${STUB_PR_COMMENTS_JSON:-[]}"
+	exit 0
+fi
 if [[ "$1" == "api" && "$2" == "repos/owner/repo/issues/123" ]]; then
 	[[ "${STUB_METADATA_FAILURE:-}" != issue ]] || exit 1
 	if [[ "${3:-}" == "--jq" ]]; then
@@ -261,6 +275,61 @@ if test_orphan_reaper_kill_release; then
 	print_result 'orphan reaper kill posts a stall release continuation accepts' 0
 else
 	print_result 'orphan reaper kill posts a stall release continuation accepts' 1
+fi
+
+# GH#42288: drafts with >100 commits omit headRefOid from gh pr view's capped
+# commits projection. Resolve head_date via the direct commit endpoint so
+# interactive-handover admission succeeds, and emit an explicit skip diagnostic
+# when the head commit date is genuinely unreadable.
+test_capped_commits_head_date_admission() (
+	local output_file="${TEST_ROOT}/capped-commits-admit.out"
+	local head_sha="3333333333333333333333333333333333333333"
+	local capped_commits=""
+	capped_commits=$(jq -nc '[range(0; 100) as $i | {oid:("0000000000000000000000000000000000000" + (($i + 100) | tostring)), committedDate:"2026-09-29T23:00:00Z"}]')
+	STUB_PR_JSON=$(valid_pr_json 'Resolves #123' '[{"name":"origin:interactive"},{"name":"origin:worker-takeover"}]' '' 'worker-bot' |
+		jq -c --arg head "$head_sha" --argjson commits "$capped_commits" '.headRefOid = $head | .createdAt = "2026-09-29T22:00:00Z" | .commits = $commits')
+	STUB_ISSUE_JSON=$(jq -nc '{number:123,body:"Preserve checkpoint scope",state:"open",labels:[{name:"status:available"}],assignees:[]}')
+	STUB_COMMENTS_JSON='[[]]'
+	STUB_PR_COMMENTS_JSON=$(jq -nc '[[{id:901,node_id:"fixture-901",created_at:"2026-09-30T01:00:00Z",updated_at:"2026-09-30T01:00:00Z",author_association:"MEMBER",user:{login:"pulse-runner"},body:"<!-- pulse-interactive-handover -->\nHanded over stale interactive draft to worker pipeline."}]]')
+	STUB_HEAD_COMMIT_DATE="2026-09-30T00:30:00Z"
+	export STUB_PR_JSON STUB_ISSUE_JSON STUB_COMMENTS_JSON STUB_PR_COMMENTS_JSON STUB_HEAD_COMMIT_DATE
+	DISPATCH_ARGS=""
+	printf '[]' >"$STUB_CLAIM_FILE"
+	_pcc_dispatch_stalled owner/repo "${TEST_ROOT}/repo" 123 42 current-runner >"$output_file" || return 1
+	local output=""
+	output="$(<"$output_file")"
+	[[ "$output" == *'STALE_PR_CONTINUATION:'*'reason=interactive_handover'* &&
+		"$output" == *'PR_CHECKPOINT_CONTINUATION_DISPATCHED'* &&
+		"$DISPATCH_ARGS" == *"${head_sha}"* ]] || return 1
+	return 0
+)
+if test_capped_commits_head_date_admission; then
+	print_result 'interactive handover admits >100-commit draft via direct head commit date fallback (GH#42288)' 0
+else
+	print_result 'interactive handover admits >100-commit draft via direct head commit date fallback (GH#42288)' 1
+fi
+
+test_unreadable_head_date_emits_skip_diagnostic() (
+	local output_file="${TEST_ROOT}/capped-commits-skip.out"
+	local head_sha="3333333333333333333333333333333333333333"
+	STUB_PR_JSON=$(valid_pr_json 'Resolves #123' '[{"name":"origin:interactive"},{"name":"origin:worker-takeover"}]' '' 'worker-bot' |
+		jq -c --arg head "$head_sha" '.headRefOid = $head | .createdAt = "2026-09-29T22:00:00Z" | .commits = [{oid:"0000000000000000000000000000000000000001",committedDate:"2026-09-29T23:00:00Z"}]')
+	STUB_METADATA_FAILURE="head_commit"
+	STUB_HEAD_COMMIT_DATE=""
+	export STUB_PR_JSON STUB_METADATA_FAILURE STUB_HEAD_COMMIT_DATE
+	DISPATCH_ARGS=""
+	local rc=0
+	_pcc_dispatch_stalled owner/repo "${TEST_ROOT}/repo" 123 42 current-runner >"$output_file" || rc=$?
+	local output=""
+	output="$(<"$output_file")"
+	[[ "$rc" -ne 0 && -z "$DISPATCH_ARGS" &&
+		"$output" == *'STALLED_CHECKPOINT_CONTINUATION_SKIPPED: PR #42 in owner/repo — head commit date unavailable issue=#123'* ]] || return 1
+	return 0
+)
+if test_unreadable_head_date_emits_skip_diagnostic; then
+	print_result 'unreadable head commit date emits STALLED_CHECKPOINT_CONTINUATION_SKIPPED instead of silent return (GH#42288)' 0
+else
+	print_result 'unreadable head commit date emits STALLED_CHECKPOINT_CONTINUATION_SKIPPED instead of silent return (GH#42288)' 1
 fi
 
 if [[ "$TESTS_FAILED" -eq 0 ]]; then

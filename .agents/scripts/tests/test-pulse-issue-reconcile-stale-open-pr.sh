@@ -310,7 +310,35 @@ test_protected_draft_still_blocks() {
 	return 0
 }
 
+# GH#42288: when gh pr view commits is capped at 100 and omits headRefOid,
+# _normalize_stale_pr_activity_epoch falls back to the direct commit endpoint.
+test_pr_activity_epoch_falls_back_to_head_commit() {
+	local head_sha="4444444444444444444444444444444444444444"
+	gh() {
+		if [[ "$1" == "pr" && "$2" == "view" ]]; then
+			printf '{"updatedAt":"2026-09-29T00:00:00Z","headRefOid":"%s","commits":[{"oid":"0000000000000000000000000000000000000001","committedDate":"2026-09-29T01:00:00Z"}]}\n' "$head_sha"
+			return 0
+		fi
+		if [[ "$1" == "api" && "$2" == "repos/owner/repo/commits/${head_sha}" ]]; then
+			printf '2026-09-30T00:00:00Z\n'
+			return 0
+		fi
+		return 1
+	}
+	local actual="" expected=""
+	actual=$(_normalize_stale_pr_activity_epoch owner/repo 779) || actual="rc=$?"
+	expected=$(jq -rn '"2026-09-30T00:00:00Z" | fromdateiso8601 | floor')
+	unset -f gh
+	if [[ "$actual" == "$expected" ]]; then
+		print_result "PR activity epoch resolves head commit date beyond 100-commit cap (GH#42288)" 0
+	else
+		print_result "PR activity epoch resolves head commit date beyond 100-commit cap (GH#42288)" 1 "expected=${expected} got=${actual}"
+	fi
+	return 0
+}
+
 # Run first: later tests replace _normalize_stale_get_dispatch_info with stubs.
+test_pr_activity_epoch_falls_back_to_head_commit
 test_dispatch_info_reads_every_comment_page
 test_dispatch_info_fetch_failure_fails_closed
 test_open_pr_skips_stale_reset
