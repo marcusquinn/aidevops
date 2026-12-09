@@ -13,7 +13,7 @@
 export const inject = ["react", "settingsCards", "host", "agents"];
 
 // Bump only when plugin files change; Buzz revisions are content hashes.
-const PLUGIN_VERSION = "1.10.0";
+const PLUGIN_VERSION = "1.11.0";
 const TYPE_ID = "aidevops";
 /** An empty project folder means the aidevops repository registered on this
  * computer: the launcher resolves it from `repos.json`. Agents for a project
@@ -563,6 +563,7 @@ function normalizeRepoEntries(rawText) {
         slug,
         name: slug.includes("/") ? slug.split("/").pop() : basename(repoPath),
         buzzCrossRepo: isEffectiveBuzzCrossRepo(entry, crossRepoDefault),
+        buzzNameRouting: entry.buzz_name_routing !== false,
         canInheritCrossRepoDefault: entry.buzz_cross_repo !== false && isMaintainedRepoEntry(entry),
         buzzChannels: channels,
       };
@@ -628,8 +629,69 @@ function matchRepoByChannel(channel, repos) {
   return { status: "default" };
 }
 
-function resolveCrossRepoTarget(delivery, conversation, repos) {
-  const selectors = parseRepoSelectors(deliveryMessageText(delivery));
+const FENCED_CODE_RE = /```[\s\S]*?```/g;
+const INLINE_CODE_RE = /`[^`]*`/g;
+const URL_SPAN_RE = /\b(?:https?:\/\/|www\.)\S+/gi;
+const EMAIL_SPAN_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+const PROSE_TOKEN_RE = /[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)?/g;
+
+function extractProseTokens(text) {
+  if (!text) return new Set();
+  const prose = text
+    .replace(FENCED_CODE_RE, " ")
+    .replace(INLINE_CODE_RE, " ")
+    .replace(URL_SPAN_RE, " ")
+    .replace(EMAIL_SPAN_RE, " ");
+  const tokens = new Set();
+  for (const match of prose.matchAll(PROSE_TOKEN_RE)) {
+    const cleaned = match[0].replace(/^\.+|\.+$/g, "").toLowerCase();
+    if (cleaned) tokens.add(cleaned);
+  }
+  return tokens;
+}
+
+function repoMatchesProseTokens(entry, tokens) {
+  if (entry.slug && tokens.has(entry.slug.toLowerCase())) return true;
+  const bareCandidates = [entry.name, basename(entry.path)];
+  return bareCandidates.some(
+    (name) => name && !name.includes(".") && tokens.has(name.toLowerCase()),
+  );
+}
+
+// #aidevops:trust-boundary — only repos with effective buzz_cross_repo and
+// buzz_name_routing !== false can route by bare name; dotted bare names never match.
+function matchRepoByBareName(text, repos, defaultProject) {
+  const tokens = extractProseTokens(text);
+  if (!tokens.size || !Array.isArray(repos) || !repos.length) return { status: "default" };
+  const matches = [];
+  const seenPaths = new Set();
+  for (const entry of repos) {
+    if (!entry.buzzCrossRepo || entry.buzzNameRouting === false) continue;
+    if (seenPaths.has(entry.path) || !repoMatchesProseTokens(entry, tokens)) continue;
+    seenPaths.add(entry.path);
+    matches.push(entry);
+  }
+  if (matches.length === 0) return { status: "default" };
+  if (matches.length > 1) {
+    const choices = matches.map((entry) => `\`repo:${entry.slug || entry.path}\``).join(", ");
+    return {
+      status: "ambiguous",
+      message: `Message mentions multiple cross-repo repositories (${choices}). Specify the exact \`repo:<owner/repo>\`.`,
+    };
+  }
+  const target = matches[0];
+  if (defaultProject && sameProjectPath(target.path, defaultProject)) return { status: "default" };
+  return {
+    status: "routed",
+    project: target.path,
+    slug: target.slug || target.name,
+    routedByName: true,
+  };
+}
+
+function resolveCrossRepoTarget(delivery, conversation, repos, defaultProject = "") {
+  const text = deliveryMessageText(delivery);
+  const selectors = parseRepoSelectors(text);
   if (selectors.length > 1) {
     return {
       status: "ambiguous",
@@ -641,7 +703,22 @@ function resolveCrossRepoTarget(delivery, conversation, repos) {
     (typeof conversation?.channel === "string" && conversation.channel.trim()) ||
     (typeof delivery?.channel === "string" && delivery.channel.trim()) ||
     "";
-  return matchRepoByChannel(channel, repos);
+  const channelResult = matchRepoByChannel(channel, repos);
+  if (channelResult.status !== "default") return channelResult;
+  if (deliveryPriority(delivery) !== "owner") return { status: "default" };
+  return matchRepoByBareName(text, repos, defaultProject);
+}
+
+function formatTurnPromptText(lead, routedByName, promptText) {
+  const parts = [];
+  if (lead) parts.push(lead);
+  if (routedByName) {
+    parts.push(
+      `[Routed to repository \`${routedByName}\` by name. Mention \`${routedByName}\` in your reply so the owner knows where you worked.]`,
+    );
+  }
+  parts.push(promptText);
+  return parts.join("\n\n");
 }
 
 /** Keeps the text the agent writes until it calls a Buzz tool that answers. */
@@ -1493,6 +1570,7 @@ class Runner {
     runtime.active = session;
     control.session = session;
     const lead = session.lead;
+    const promptBody = formatTurnPromptText(lead, job.routedByName, prompt.text);
     let answer;
     try {
       delivery.acknowledged?.();
@@ -1502,7 +1580,7 @@ class Runner {
         session,
         acp.request("session/prompt", {
           sessionId: session.id,
-          prompt: [{ type: "text", text: lead ? `${lead}\n\n${prompt.text}` : prompt.text }],
+          prompt: [{ type: "text", text: promptBody }],
         }),
       );
     } catch (error) {
@@ -1642,7 +1720,7 @@ class Runner {
     const agent = delivery.agent;
     this.rememberConversation(agent, conversation);
     const repos = await this.loadRegisteredRepos();
-    const routed = resolveCrossRepoTarget(delivery, conversation, repos);
+    const routed = resolveCrossRepoTarget(delivery, conversation, repos, config.project);
     if (routed.status === "ambiguous" || routed.status === "refused") {
       const replyWork = this.kit
         .reply(agent, conversation, routed.message)
@@ -1656,6 +1734,7 @@ class Runner {
       delivery,
       conversation,
       repos,
+      routedByName: routed.routedByName ? routed.slug || basename(targetProject) : "",
       config: { ...config, member: config.member || agent.name, project: targetProject },
       control: { stopped: false, session: undefined },
     };

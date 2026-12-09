@@ -168,8 +168,13 @@ How a turn runs:
   for per-repo overrides (`false` always beats the registry default). Optional
   `"buzz_channels": ["<channel-id>"]` maps a channel directly to a repo. Address
   a target explicitly with `repo:<owner/repo>` or `repo:<name>` (or post in its
-  mapped channel). Ambiguous matches ask you to specify `repo:<owner/repo>`, and
-  non-opted-in repositories return a read-only refusal. Each agent keeps a
+  mapped channel), or name one cross-repo-enabled repository unambiguously in an
+  owner message (plain name or `owner/repo` slug outside URLs, emails, and code
+  spans). Explicit `repo:` selectors and channel mappings take precedence;
+  dotted bare names (such as `example.us`) and repos with
+  `"buzz_name_routing": false` still require `repo:`. Ambiguous matches ask you
+  to specify `repo:<owner/repo>`, and non-opted-in repositories return a
+  read-only refusal (and never route by bare name). Each agent keeps a
   bounded LRU pool of up to 4 warm per-repo ACP processes (evicting the
   least-recently-used idle process before starting a 5th).
 

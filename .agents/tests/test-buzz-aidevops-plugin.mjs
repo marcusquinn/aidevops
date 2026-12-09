@@ -683,3 +683,169 @@ test("declinedText suggests repo:<slug> for routable repos, enable hint for non-
     assert.match(res.outcome.optionId, /^deny-/);
   }
 });
+
+function createBareNameRoutingHarness(reposJson, defaultProject = "/srv/git/portfolio") {
+  let registered = null;
+  const replies = [];
+  const prompts = [];
+  const spawns = [];
+  apply({
+    react: { createElement: () => null },
+    settingsCards: { register() {} },
+    host: {
+      async readFile(path) {
+        if (path.endsWith("repos.json")) return JSON.stringify(reposJson);
+        throw new Error("ENOENT");
+      },
+      serveMcp: async () => ({
+        url: "http://127.0.0.1:1/mcp",
+        headers: {},
+        closed: new Promise(() => {}),
+      }),
+      async spawn(_id, { args, onStdout }) {
+        const projectIndex = args.indexOf("--project");
+        const project = projectIndex >= 0 ? args[projectIndex + 1] : "";
+        spawns.push(project);
+        let resolveExit;
+        const exited = new Promise((resolve) => {
+          resolveExit = resolve;
+        });
+        const emit = (msg) => onStdout(`${JSON.stringify(msg)}\n`);
+        return {
+          exited,
+          kill: async () => {
+            resolveExit(0);
+          },
+          async write(line) {
+            const msg = JSON.parse(line);
+            if (msg.method === "initialize") {
+              emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  agentCapabilities: {
+                    mcpCapabilities: { http: true },
+                    sessionCapabilities: { systemPrompt: {} },
+                  },
+                },
+              });
+            } else if (msg.method === "session/new") {
+              emit({ jsonrpc: "2.0", id: msg.id, result: { sessionId: `ses_${project}` } });
+            } else if (msg.method === "session/prompt") {
+              prompts.push({ project, text: msg.params.prompt[0].text });
+              emit({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: msg.params.sessionId,
+                  update: {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { text: `Handled in ${project}` },
+                  },
+                },
+              });
+              emit({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+            }
+          },
+        };
+      },
+    },
+    agents: {
+      harness: {
+        conversation: async (delivery) => ({
+          key: delivery.conversationKey || "conv:bare",
+          channel: delivery.channel || "",
+        }),
+        systemPrompt: async () => "system",
+        turnPrompt: async (delivery) => ({
+          text: delivery.event?.content || "run",
+          cursor: "c1",
+          restore() {},
+        }),
+        tools: () => async (message) => ({ jsonrpc: "2.0", id: message.id, result: {} }),
+        reply: async (_agent, _conversation, text, options) => {
+          replies.push({ text, options });
+        },
+      },
+      register(def) {
+        registered = def;
+      },
+    },
+  });
+
+  async function send({ text = "", channel = "", triggerType = "mention", conversationKey = "conv:bare" } = {}) {
+    let donePromise;
+    await registered.run({
+      agent: { key: "agent:bare", name: "build-plus-test" },
+      config: { member: "build-plus-test", project: defaultProject, scope: "thread" },
+      event: { content: text },
+      channel,
+      conversationKey,
+      trigger: triggerType ? { type: triggerType } : undefined,
+      workingUntil(promise) {
+        donePromise = promise;
+      },
+    });
+    return donePromise;
+  }
+
+  return { replies, prompts, spawns, send };
+}
+
+test("bare-name cross-repo routing handles unambiguous names, precedence, ambiguity, boundaries, exclusions, and per-turn context (GH#42242)", async () => {
+  const h = createBareNameRoutingHarness({
+    initialized_repos: [
+      { path: "/srv/git/portfolio", slug: "org/portfolio", buzz_cross_repo: true },
+      { path: "/srv/git/shop-theme", slug: "org/shop-theme", buzz_cross_repo: true },
+      { path: "/srv/git/shop", slug: "org/shop", buzz_cross_repo: true, buzz_channels: ["ch-shop"] },
+      { path: "/srv/git/example.us", slug: "org/example.us", buzz_cross_repo: true },
+      { path: "/srv/git/opted-out", slug: "org/opted-out", buzz_cross_repo: true, buzz_name_routing: false },
+      { path: "/srv/git/readonly-repo", slug: "org/readonly-repo" },
+    ],
+  });
+
+  // 1. Unambiguous bare name routes to shop-theme and injects per-turn repo context (including follow-up turn).
+  await h.send({ text: "update the about page in shop-theme." });
+  assert.equal(h.prompts.at(-1).project, "/srv/git/shop-theme");
+  assert.match(h.prompts.at(-1).text, /Routed to repository `org\/shop-theme` by name/);
+  await h.send({ text: "also tweak footer in shop-theme" });
+  assert.equal(h.prompts.at(-1).project, "/srv/git/shop-theme");
+  assert.match(h.prompts.at(-1).text, /Routed to repository `org\/shop-theme` by name/);
+
+  // 2. Explicit repo:<x> and channel mappings take precedence over bare names.
+  await h.send({ text: "repo:org/shop inspect shop-theme links" });
+  assert.equal(h.prompts.at(-1).project, "/srv/git/shop");
+  assert.doesNotMatch(h.prompts.at(-1).text, /Routed to repository .* by name/);
+  await h.send({ text: "compare with shop-theme", channel: "ch-shop" });
+  assert.equal(h.prompts.at(-1).project, "/srv/git/shop");
+
+  // 3. Two routable repos in one message return ambiguity reply without guessing or running a turn.
+  const promptCountBeforeAmbig = h.prompts.length;
+  await h.send({ text: "sync colors between shop-theme and shop" });
+  assert.equal(h.prompts.length, promptCountBeforeAmbig);
+  assert.match(h.replies.at(-1).text, /multiple cross-repo repositories/i);
+  assert.match(h.replies.at(-1).text, /org\/shop-theme/);
+  assert.match(h.replies.at(-1).text, /org\/shop/);
+
+  // 4. Whole-token boundaries: shop-theme does not trigger shop; URLs, emails, and code spans do not route.
+  await h.send({ text: "check https://example.com/shop-theme and dev@shop-theme.io and `shop-theme` and ```\nshop-theme\n```" });
+  assert.equal(h.prompts.at(-1).project, "/srv/git/portfolio");
+
+  // 5. Dotted bare names (example.us) and buzz_name_routing: false stay in default project.
+  await h.send({ text: "run SEO audit for example.us" });
+  assert.equal(h.prompts.at(-1).project, "/srv/git/portfolio");
+  await h.send({ text: "check status of opted-out" });
+  assert.equal(h.prompts.at(-1).project, "/srv/git/portfolio");
+
+  // 6. Repos without buzz_cross_repo never route by bare name.
+  await h.send({ text: "inspect readonly-repo" });
+  assert.equal(h.prompts.at(-1).project, "/srv/git/portfolio");
+
+  // 7. Naming no registered repo, naming only the default project, or background trigger stays in default.
+  await h.send({ text: "summarize quarterly metrics" });
+  assert.equal(h.prompts.at(-1).project, "/srv/git/portfolio");
+  await h.send({ text: "update README in portfolio" });
+  assert.equal(h.prompts.at(-1).project, "/srv/git/portfolio");
+  await h.send({ text: "check shop-theme status", triggerType: "attention" });
+  assert.equal(h.prompts.at(-1).project, "/srv/git/portfolio");
+});
