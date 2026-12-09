@@ -464,16 +464,16 @@ remove_archived_worktree_path "$2" "$WORKTREE_RECOVERABLE_ARCHIVE_PATH" \
         self.assertFalse(worker.legacy_observation(dict(valid_unavailable, completion_evidence="systemd-cgroup-v1")))
         self.assertFalse(worker.legacy_observation({"kind": maintenance.owner.KIND, "evidence": "unavailable"}))
 
-        with patch.object(maintenance, "host_boot_time", return_value=1700005000):
-            summary = maintenance.unavailable_launch_summary({"launches": [valid_unavailable]})
+        with patch.object(worker, "host_boot_time", return_value=1700005000):
+            summary = worker.unavailable_launch_summary({"launches": [valid_unavailable]})
         self.assertEqual(summary, {
             "count": 1, "latest_observed_at": 1700000000.0,
             "host_boot_time": 1700005000, "predates_current_boot": True,
         })
-        with patch.object(maintenance, "host_boot_time", return_value=1699990000):
-            summary_same_boot = maintenance.unavailable_launch_summary({"launches": [valid_unavailable]})
+        with patch.object(worker, "host_boot_time", return_value=1699990000):
+            summary_same_boot = worker.unavailable_launch_summary({"launches": [valid_unavailable]})
         self.assertFalse(summary_same_boot["predates_current_boot"])
-        self.assertIsNone(maintenance.unavailable_launch_summary({
+        self.assertIsNone(worker.unavailable_launch_summary({
             "launches": [{"kind": maintenance.owner.KIND, "evidence": "observed", "observed_at": 1700000000.0}],
         }))
 

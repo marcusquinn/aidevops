@@ -6,7 +6,6 @@
 import argparse
 import hashlib
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -59,33 +58,6 @@ def preservation_checks(path, discard_ignored=False):
             "maintenance:ignored-content-requires-preservation")
 
 
-def host_boot_time():
-    """Return kernel boot epoch from /proc/stat btime for operator display only."""
-    try:
-        for line in Path("/proc/stat").read_text().splitlines():
-            if line.startswith("btime "):
-                value = int(line.split()[1])
-                return value if value > 0 else None
-    except (OSError, ValueError, IndexError):
-        return None
-    return None
-
-
-def unavailable_launch_summary(record):
-    """Summarize historical unavailable launches so operators can inspect boot provenance."""
-    observed = [item["observed_at"] for item in record.get("launches", [])
-                if isinstance(item, dict) and item.get("evidence") == "unavailable"
-                and type(item.get("observed_at")) in (int, float)
-                and math.isfinite(item["observed_at"])]
-    if not observed:
-        return None
-    boot_time = host_boot_time()
-    latest = max(observed)
-    return {"count": len(observed), "latest_observed_at": latest,
-            "host_boot_time": boot_time,
-            "predates_current_boot": boot_time is not None and latest < boot_time}
-
-
 def candidate(path, repo):
     require(path.is_absolute() and str(path) == os.path.realpath(path) and not path.is_symlink(),
             "maintenance:noncanonical-path")
@@ -112,7 +84,7 @@ def candidate(path, repo):
         raise ValueError("maintenance:retention-policy-not-clear") from error
     entry = {"path": str(path), "head": git(path, "rev-parse", "HEAD"), "branch": branch,
              "record_digest": digest(record), "identity": record["identity"]}
-    unavailable = unavailable_launch_summary(record)
+    unavailable = worker.unavailable_launch_summary(record)
     if unavailable is not None:
         entry["unavailable_launches"] = unavailable
     return entry

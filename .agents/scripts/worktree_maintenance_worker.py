@@ -10,6 +10,7 @@ cleanup. A missing systemd unit and a dead parent are never completion receipts.
 
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -115,6 +116,33 @@ def owner_clear(claim):
     if fields[19] != start:
         return
     raise ValueError("maintenance:live-owner")
+
+
+def host_boot_time():
+    """Return kernel boot epoch from /proc/stat btime for operator display only."""
+    try:
+        for line in Path("/proc/stat").read_text().splitlines():
+            if line.startswith("btime "):
+                value = int(line.split()[1])
+                return value if value > 0 else None
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def unavailable_launch_summary(record):
+    """Summarize historical unavailable launches so operators can inspect boot provenance."""
+    observed = [item["observed_at"] for item in record.get("launches", [])
+                if isinstance(item, dict) and item.get("evidence") == "unavailable"
+                and type(item.get("observed_at")) in (int, float)
+                and math.isfinite(item["observed_at"])]
+    if not observed:
+        return None
+    boot_time = host_boot_time()
+    latest = max(observed)
+    return {"count": len(observed), "latest_observed_at": latest,
+            "host_boot_time": boot_time,
+            "predates_current_boot": boot_time is not None and latest < boot_time}
 
 
 def legacy_observation(item):
