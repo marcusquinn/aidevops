@@ -1182,10 +1182,10 @@ class AdmissionTests(unittest.TestCase):
             self.assertEqual(governor._native_timeout(governor.call_deadline()), 90)
         self.assertEqual(governor._native_timeout(time.time() - 30), 1)
         started = time.monotonic()
-        with patch.object(governor.sys, "stderr", io.StringIO()) as stderr:
+        with patch.dict(os.environ, {"AIDEVOPS_GH_CALL_DEADLINE_EPOCH": str(time.time() + 1)}), \
+                patch.object(governor.sys, "stderr", io.StringIO()) as stderr:
             rc = governor.execute(sys.executable, ["-c", "import time; time.sleep(30)"],
-                                  subprocess.DEVNULL, os.environ.copy(), subprocess.DEVNULL,
-                                  deadline=time.time() + 1)
+                                  subprocess.DEVNULL, os.environ.copy(), subprocess.DEVNULL)
         self.assertEqual(rc, 124)
         self.assertIn("timed out", stderr.getvalue())
         self.assertLess(time.monotonic() - started, 10)

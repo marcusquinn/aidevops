@@ -62,37 +62,35 @@ ADMISSION_WAIT_CEILING_SECONDS = 10
 TRANSPORT_RESERVE_SECONDS = 5
 
 
-def _epoch_env(name: str) -> float | None:
+def _env_seconds(name: str, default: float = math.inf) -> float:
+    """Positive seconds (or epoch seconds) from the environment, else default."""
     try:
         value = float(os.environ.get(name, ""))
     except ValueError:
-        return None
-    return value if math.isfinite(value) and value > 0 else None
+        return default
+    # NaN and non-positive values compare false, so they fall back to the default.
+    return value if value > 0 else default
 
 
-def call_deadline() -> float | None:
-    """Tightest explicit wall-clock deadline (epoch seconds) for this call.
+def call_deadline() -> float:
+    """Tightest explicit wall-clock deadline (epoch seconds), math.inf if none.
 
     The wrapper exports AIDEVOPS_GH_CALL_DEADLINE_EPOCH for the exact call it
     bounds; AIDEVOPS_GH_DEADLINE_EPOCH caps an aggregate operation.
     """
-    deadlines = [value for value in (_epoch_env("AIDEVOPS_GH_CALL_DEADLINE_EPOCH"),
-                                     _epoch_env("AIDEVOPS_GH_DEADLINE_EPOCH")) if value is not None]
-    return min(deadlines) if deadlines else None
+    return min(_env_seconds("AIDEVOPS_GH_CALL_DEADLINE_EPOCH"), _env_seconds("AIDEVOPS_GH_DEADLINE_EPOCH"))
 
 
-def _native_timeout(deadline: float | None) -> float:
-    if deadline is None:
-        return NATIVE_TIMEOUT_SECONDS
+def _native_timeout(deadline: float) -> float:
     return min(NATIVE_TIMEOUT_SECONDS, max(1.0, deadline - time.time()))
 
 
 def execute(executable: str, args: list[str], output, environment: dict[str, str],
-            errors=None, deadline: float | None = None) -> int:
+            errors=None) -> int:
     check_interrupted()
     # An explicit call deadline ends the child here, where finally reaps it and
     # the caller still releases its reservation, instead of an outer rc=124 kill.
-    limit = _native_timeout(deadline)
+    limit = _native_timeout(call_deadline())
     child = subprocess.Popen([executable, *args], stdout=output, stderr=errors, env=environment)
     expires = time.monotonic() + limit
     try:
@@ -149,7 +147,7 @@ class _PhaseTimer:
                   file=sys.stderr)
             self.tick = now
 
-    def admit(self, budget: Budget, resource: str, call_started: float | None = None) -> str:
+    def admit(self, budget: Budget, resource: str, call_started: float = math.inf) -> str:
         if not self.enabled:
             return _acquire(budget, resource, call_started)
         timed = _AdmissionTimer(budget)
@@ -162,7 +160,7 @@ class _PhaseTimer:
                   f"pacing_ms={max(0.0, total_ms - timed.sqlite_ms):.1f}", file=sys.stderr)
 
 
-def _admission_ceiling(call_started: float | None = None) -> float:
+def _admission_ceiling(call_started: float = math.inf) -> float:
     """Wall-clock epoch after which admission defers instead of sleeping.
 
     Pacing fits inside the normal read timeout, measured from the shim's call
@@ -170,20 +168,14 @@ def _admission_ceiling(call_started: float | None = None) -> float:
     so interpreter startup, credential identity, SQLite open and an earlier
     invocation all count. An explicit call deadline keeps the transport reserve.
     """
-    timeout = os.environ.get("AIDEVOPS_GH_READ_TIMEOUT", "15")
-    timeout = int(timeout) if timeout.isdecimal() else 15
-    now = time.time()
-    anchor = _epoch_env("AIDEVOPS_GH_CALL_STARTED_EPOCH")
-    if anchor is None or anchor > now:
-        anchor = now if call_started is None else min(call_started, now)
+    timeout = _env_seconds("AIDEVOPS_GH_READ_TIMEOUT", 15)
+    # The earliest known start wins; an unset or future anchor cannot extend the wait.
+    anchor = min(_env_seconds("AIDEVOPS_GH_CALL_STARTED_EPOCH"), call_started, time.time())
     ceiling = anchor + min(ADMISSION_WAIT_CEILING_SECONDS, max(0, timeout - TRANSPORT_RESERVE_SECONDS))
-    deadline = call_deadline()
-    if deadline is not None:
-        ceiling = min(ceiling, deadline - TRANSPORT_RESERVE_SECONDS)
-    return ceiling
+    return min(ceiling, call_deadline() - TRANSPORT_RESERVE_SECONDS)
 
 
-def _acquire(budget: Budget, resource: str, call_started: float | None = None) -> str:
+def _acquire(budget: Budget, resource: str, call_started: float = math.inf) -> str:
     # Admission waits are not failed HTTP attempts. Never sleep past the shared
     # call ceiling: defer cleanly (rc=75, attempted=false) before the wrapper's
     # wall-clock timeout would kill this process with rc=124 (GH#42355).
@@ -192,7 +184,8 @@ def _acquire(budget: Budget, resource: str, call_started: float | None = None) -
         try:
             return budget.acquire(resource)
         except Deferred as pause:
-            wait = max(0.1, pause.retry_at - time.time()) if pause.retry_at else 0.1
+            # No retry_at (None) falls back to the 0.1s floor.
+            wait = max(0.1, (pause.retry_at or 0) - time.time())
             if not pause.retryable or wait > deadline - time.monotonic():
                 raise
             time.sleep(wait)
@@ -298,7 +291,7 @@ def run(metadata: Path, executable: str, args: list[str]) -> int:
             native_args = args if include else [*args, "--include"]
             native_args = [*native_args, *conditional.validator_args()]
             metadata.write_text('{"attempted":true}', encoding="utf-8")
-            rc = execute(executable, native_args, output, environment, errors, call_deadline())
+            rc = execute(executable, native_args, output, environment, errors)
             # Sample time belongs to the response, not to the later log append.
             sampled_at = int(time.time())
             phase("native_gh")
