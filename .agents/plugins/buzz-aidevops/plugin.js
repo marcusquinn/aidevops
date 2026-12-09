@@ -13,7 +13,7 @@
 export const inject = ["react", "settingsCards", "host", "agents"];
 
 // Bump only when plugin files change; Buzz revisions are content hashes.
-const PLUGIN_VERSION = "1.9.0";
+const PLUGIN_VERSION = "1.10.0";
 const TYPE_ID = "aidevops";
 /** An empty project folder means the aidevops repository registered on this
  * computer: the launcher resolves it from `repos.json`. Agents for a project
@@ -120,6 +120,83 @@ function projectProblem(project) {
 function basename(path) {
   const parts = path.replace(/\/+$/, "").split("/");
   return parts[parts.length - 1] || path;
+}
+
+function normalizeFsPath(rawPath) {
+  if (typeof rawPath !== "string") return "";
+  const trimmed = rawPath.trim();
+  if (!trimmed) return "";
+  const isHome = trimmed === "~" || trimmed.startsWith("~/");
+  const isAbs = trimmed.startsWith("/");
+  const body = isHome ? trimmed.slice(2) : trimmed;
+  const parts = [];
+  for (const part of body.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (parts.length > 0 && parts[parts.length - 1] !== "..") {
+        parts.pop();
+      } else if (!isAbs && !isHome) {
+        parts.push("..");
+      }
+      continue;
+    }
+    parts.push(part);
+  }
+  if (isHome) return parts.length ? `~/${parts.join("/")}` : "~";
+  if (isAbs) return parts.length ? `/${parts.join("/")}` : "/";
+  return parts.join("/");
+}
+
+function homeRelativeSuffix(normPath) {
+  if (normPath === "~") return "";
+  if (normPath.startsWith("~/")) return normPath.slice(2);
+  const match = normPath.match(/^\/(?:Users|home)\/[^/]+(?:\/(.*))?$/);
+  return match ? match[1] || "" : null;
+}
+
+function sameProjectPath(pathA, pathB) {
+  const normA = normalizeFsPath(pathA);
+  const normB = normalizeFsPath(pathB);
+  if (!normA || !normB) return false;
+  if (normA === normB) return true;
+  if (normA.startsWith("~/") !== normB.startsWith("~/")) {
+    const relA = homeRelativeSuffix(normA);
+    const relB = homeRelativeSuffix(normB);
+    return relA !== null && relB !== null && relA === relB;
+  }
+  return false;
+}
+
+function isPathInsideRoot(candidatePath, rootPath) {
+  const normCandidate = normalizeFsPath(candidatePath);
+  const normRoot = normalizeFsPath(rootPath);
+  if (!normCandidate || !normRoot) return false;
+  if (normCandidate === normRoot) return true;
+  const prefix = normRoot === "/" ? "/" : `${normRoot}/`;
+  if (normCandidate.startsWith(prefix)) return true;
+  if (normCandidate.startsWith("~/") !== normRoot.startsWith("~/")) {
+    const relCandidate = homeRelativeSuffix(normCandidate);
+    const relRoot = homeRelativeSuffix(normRoot);
+    if (relCandidate !== null && relRoot !== null) {
+      return relCandidate === relRoot || (relRoot ? relCandidate.startsWith(`${relRoot}/`) : true);
+    }
+  }
+  return false;
+}
+
+function matchRepoByPath(rawPath, repos) {
+  if (!Array.isArray(repos) || !repos.length) return null;
+  let best = null;
+  let bestLen = -1;
+  for (const entry of repos) {
+    if (!entry?.path || !isPathInsideRoot(rawPath, entry.path)) continue;
+    const normRoot = normalizeFsPath(entry.path);
+    if (normRoot.length > bestLen) {
+      best = entry;
+      bestLen = normRoot.length;
+    }
+  }
+  return best;
 }
 
 /** The agent's reply when it wrote one instead of calling a Buzz tool: the
@@ -493,6 +570,15 @@ function normalizeRepoEntries(rawText) {
     });
 }
 
+function formatCrossRepoRefusal(target) {
+  const targetName = target.slug || basename(target.path);
+  const cliTarget = target.slug || shellQuoteArg(target.path);
+  const defaultHint = target.canInheritCrossRepoDefault
+    ? " (or `aidevops repos buzz-cross-repo default on` for maintained repos)"
+    : "";
+  return `\`${targetName}\` is read-only for cross-repo Buzz sessions (\`buzz_cross_repo\` is not enabled). Enable it with \`aidevops repos buzz-cross-repo ${cliTarget} on\`${defaultHint}, or use a dedicated Buzz agent for that project.`;
+}
+
 function matchRepoBySelector(selector, repos) {
   const lower = selector.toLowerCase();
   const matches = selector.includes("/")
@@ -517,14 +603,9 @@ function matchRepoBySelector(selector, repos) {
   }
   const target = matches[0];
   if (!target.buzzCrossRepo) {
-    const targetName = target.slug || basename(target.path);
-    const cliTarget = target.slug || shellQuoteArg(target.path);
-    const defaultHint = target.canInheritCrossRepoDefault
-      ? " (or `aidevops repos buzz-cross-repo default on` for maintained repos)"
-      : "";
     return {
       status: "refused",
-      message: `\`${targetName}\` is read-only for cross-repo Buzz sessions (\`buzz_cross_repo\` is not enabled). Enable it with \`aidevops repos buzz-cross-repo ${cliTarget} on\`${defaultHint}, or use a dedicated Buzz agent for that project.`,
+      message: formatCrossRepoRefusal(target),
     };
   }
   return { status: "routed", project: target.path, slug: target.slug || target.name };
@@ -635,6 +716,7 @@ function recordToolUpdate(session, update) {
   // Remember it: its decline can still arrive within the grace window.
   if (update.status === "completed") {
     session.declined.delete(id);
+    session.declinedPaths?.delete(id);
     session.completed.add(id);
     session.failedTools.delete(id);
     session.failedDetails.delete(id);
@@ -680,22 +762,69 @@ function recordDecline(runtime, params) {
   const paths = (Array.isArray(call.locations) ? call.locations : [])
     .map((location) => location?.path)
     .filter((path) => typeof path === "string");
+  const rawPaths = [...paths];
+  const rawInput = call.rawInput;
+  if (rawInput && typeof rawInput === "object") {
+    for (const field of ["workdir", "path", "filePath", "directory"]) {
+      const candidate = rawInput[field];
+      if (
+        typeof candidate === "string" &&
+        (candidate.startsWith("/") || candidate.startsWith("~/")) &&
+        !rawPaths.includes(candidate)
+      ) {
+        rawPaths.push(candidate);
+      }
+    }
+  }
   const title = typeof call.title === "string" && call.title ? call.title : call.kind || "a tool";
   const label = [String(title).slice(0, 120), ...paths.slice(0, 2)].join(" · ");
   if (call.toolCallId != null && session.completed.has(String(call.toolCallId))) return;
-  session.declined.set(String(call.toolCallId ?? session.declined.size), label);
+  const key = String(call.toolCallId ?? session.declined.size);
+  session.declined.set(key, label);
+  if (rawPaths.length) {
+    if (!session.declinedPaths) session.declinedPaths = new Map();
+    session.declinedPaths.set(key, rawPaths);
+  }
+}
+
+/** Advisory cross-repo routing hints for declined paths (GH#42237).
+ * #aidevops:trust-boundary — explanation only; never approves, retries, or reroutes. */
+function declinedRepoHints(session, repos, activeProject) {
+  if (!Array.isArray(repos) || !repos.length || !session?.declinedPaths?.size) return [];
+  const hints = [];
+  const seenRepos = new Set();
+  for (const pathList of session.declinedPaths.values()) {
+    for (const rawPath of pathList) {
+      const target = matchRepoByPath(rawPath, repos);
+      if (!target) continue;
+      if (activeProject && sameProjectPath(target.path, activeProject)) continue;
+      if (seenRepos.has(target.path)) continue;
+      seenRepos.add(target.path);
+      if (target.buzzCrossRepo) {
+        const targetName = target.slug || target.name;
+        hints.push(
+          `That path is in \`${targetName}\`. Resend your message with \`repo:${targetName}\` and I'll work in a worktree for it.`,
+        );
+      } else {
+        hints.push(formatCrossRepoRefusal(target));
+      }
+    }
+  }
+  return hints;
 }
 
 /** The reply that names what this turn was not allowed to do, or "". */
-function declinedText(session) {
+function declinedText(session, repos = [], activeProject = "") {
   const labels = [...(session?.declined?.values() ?? [])];
   if (!labels.length) return "";
   const shown = labels.slice(0, DECLINED_LIMIT).map((label) => `- ${label}`);
   if (labels.length > DECLINED_LIMIT) shown.push(`- and ${labels.length - DECLINED_LIMIT} more`);
+  const hints = declinedRepoHints(session, repos, activeProject);
   return [
     "I was blocked from:",
     ...shown,
     "Nobody can approve these from Buzz, and a chat reply cannot approve them. Run them from an aidevops session on this computer, or ask me to keep the work inside my worktree.",
+    ...hints,
   ].join("\n");
 }
 
@@ -745,6 +874,7 @@ function resetTurn(session) {
   session.updates = 0;
   session.lastStep = "";
   session.declined = new Map();
+  session.declinedPaths = new Map();
   session.completed = new Set();
   session.toolTitles = new Map();
   session.toolCalls = new Set();
@@ -1415,7 +1545,7 @@ class Runner {
   /** The turn's result once OpenCode answered `session/prompt`; posts the
    * agent's written reply when it did not answer with a Buzz tool. */
   async finish(runtime, job, session, answer) {
-    const blocked = declinedText(session);
+    const blocked = declinedText(session, job.repos, job.config.project);
     if (answer?.stopReason === "cancelled") {
       if (blocked && !job.control.stopped) await this.reportBlocked(job, blocked);
       return { ok: true, stopped: true };
@@ -1451,7 +1581,7 @@ class Runner {
 
   async fail(job, error) {
     const message = errorMessage(error);
-    const blocked = declinedText(job.session);
+    const blocked = declinedText(job.session, job.repos, job.config.project);
     await this.kit
       .reply(
         job.delivery.agent,
@@ -1530,6 +1660,7 @@ class Runner {
     const job = {
       delivery,
       conversation,
+      repos,
       config: { ...config, member: config.member || agent.name, project: targetProject },
       control: { stopped: false, session: undefined },
     };

@@ -431,3 +431,255 @@ test("cancelling a queued turn removes it cleanly without running it (GH#42185)"
   assert.deepEqual(await active.done(), { ok: true });
   assert.deepEqual(started, ["active"]);
 });
+
+function createDeclineHarness(reposJson, turnBehavior, project = "/srv/git/aidevops") {
+  let registered = null;
+  const replies = [];
+  const permissionResponses = [];
+  let sessionCounter = 0;
+  apply({
+    react: { createElement: () => null },
+    settingsCards: { register() {} },
+    host: {
+      async readFile(path) {
+        if (path.endsWith("repos.json")) return JSON.stringify(reposJson);
+        throw new Error("ENOENT");
+      },
+      serveMcp: async (handler) => ({
+        url: "http://127.0.0.1:1/mcp",
+        headers: {},
+        closed: new Promise(() => {}),
+        handler,
+      }),
+      async spawn(_id, { onStdout }) {
+        let resolveExit;
+        const exited = new Promise((resolve) => {
+          resolveExit = resolve;
+        });
+        const emit = (msg) => onStdout(`${JSON.stringify(msg)}\n`);
+        return {
+          exited,
+          kill: async () => {
+            resolveExit(0);
+          },
+          async write(line) {
+            const msg = JSON.parse(line);
+            if (msg.method === "initialize") {
+              emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  agentCapabilities: {
+                    mcpCapabilities: { http: true },
+                    sessionCapabilities: { systemPrompt: {} },
+                  },
+                },
+              });
+            } else if (msg.method === "session/new") {
+              sessionCounter += 1;
+              emit({ jsonrpc: "2.0", id: msg.id, result: { sessionId: `ses_${sessionCounter}` } });
+            } else if (msg.method === "session/prompt") {
+              await turnBehavior({ sessionId: msg.params.sessionId, emit, msg });
+              emit({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+            } else if (msg.id != null && msg.result?.outcome) {
+              permissionResponses.push(msg.result);
+            }
+          },
+        };
+      },
+    },
+    agents: {
+      harness: createMockHarness(replies),
+      register(def) {
+        registered = def;
+      },
+    },
+  });
+
+  async function runTurn(conversationKey = "conv:decline") {
+    let donePromise;
+    await registered.run({
+      agent: { key: "agent:1", name: "aidevops-test" },
+      config: { member: "aidevops-test", project, scope: "thread" },
+      conversationKey,
+      workingUntil(promise) {
+        donePromise = promise;
+      },
+    });
+    return donePromise;
+  }
+
+  return { replies, permissionResponses, runTurn };
+}
+
+test("declinedText suggests repo:<slug> for routable repos, enable hint for non-routable repos, and keeps existing text for unregistered paths (GH#42237)", async () => {
+  const reposJson = {
+    initialized_repos: [
+      { path: "/srv/git/aidevops", slug: "org/aidevops", role: "maintainer", buzz_cross_repo: true },
+      { path: "/srv/git/repo-b", slug: "org/repo-b", role: "maintainer", buzz_cross_repo: true },
+      { path: "/srv/git/monorepo", slug: "org/monorepo", role: "maintainer", buzz_cross_repo: true },
+      { path: "/srv/git/monorepo/sub", slug: "org/sub", role: "maintainer", buzz_cross_repo: true },
+      { path: "/srv/git/readonly-maint", slug: "org/readonly-maint", role: "maintainer" },
+      { path: "/srv/git/readonly-contrib", slug: "org/readonly-contrib", role: "contributor" },
+    ],
+  };
+
+  let scenario = "routable";
+  const { replies, permissionResponses, runTurn } = createDeclineHarness(
+    reposJson,
+    async ({ sessionId, emit }) => {
+      if (scenario === "routable") {
+        emit({
+          jsonrpc: "2.0",
+          id: 101,
+          method: "session/request_permission",
+          params: {
+            sessionId,
+            toolCall: {
+              toolCallId: "t-routable",
+              title: "rg templates/page.about.json",
+              locations: [{ path: "/srv/git/repo-b/templates/page.about.json" }],
+            },
+            options: [{ kind: "reject_once", optionId: "deny-routable" }],
+          },
+        });
+      } else if (scenario === "non-routable") {
+        emit({
+          jsonrpc: "2.0",
+          id: 102,
+          method: "session/request_permission",
+          params: {
+            sessionId,
+            toolCall: {
+              toolCallId: "t-maint",
+              title: "edit file",
+              locations: [{ path: "/srv/git/readonly-maint/index.js" }],
+            },
+            options: [{ kind: "reject_once", optionId: "deny-maint" }],
+          },
+        });
+        emit({
+          jsonrpc: "2.0",
+          id: 103,
+          method: "session/request_permission",
+          params: {
+            sessionId,
+            toolCall: {
+              toolCallId: "t-contrib",
+              title: "edit file",
+              rawInput: { workdir: "/srv/git/readonly-contrib" },
+            },
+            options: [{ kind: "reject_once", optionId: "deny-contrib" }],
+          },
+        });
+      } else if (scenario === "outside-and-boundary") {
+        emit({
+          jsonrpc: "2.0",
+          id: 104,
+          method: "session/request_permission",
+          params: {
+            sessionId,
+            toolCall: {
+              toolCallId: "t-outside",
+              title: "edit file",
+              locations: [
+                { path: "/srv/git/repo-b-extra/file.js" },
+                { path: "/etc/hosts" },
+                { path: "/srv/git/aidevops/README.md" },
+              ],
+            },
+            options: [{ kind: "reject_once", optionId: "deny-outside" }],
+          },
+        });
+      } else if (scenario === "longest-prefix-and-completed") {
+        emit({
+          jsonrpc: "2.0",
+          id: 105,
+          method: "session/request_permission",
+          params: {
+            sessionId,
+            toolCall: {
+              toolCallId: "t-sub",
+              title: "rg sub",
+              locations: [{ path: "/srv/git/monorepo/sub/pkg.json" }],
+            },
+            options: [{ kind: "reject_once", optionId: "deny-sub" }],
+          },
+        });
+        emit({
+          jsonrpc: "2.0",
+          id: 106,
+          method: "session/request_permission",
+          params: {
+            sessionId,
+            toolCall: {
+              toolCallId: "t-allowed-later",
+              title: "read repo-b",
+              locations: [{ path: "/srv/git/repo-b/README.md" }],
+            },
+            options: [{ kind: "reject_once", optionId: "deny-allowed" }],
+          },
+        });
+        emit({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId,
+            update: { sessionUpdate: "tool_call_update", toolCallId: "t-allowed-later", status: "completed" },
+          },
+        });
+      }
+      emit({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId,
+          update: { sessionUpdate: "agent_message_chunk", content: { text: "<buzz-reply></buzz-reply>" } },
+        },
+      });
+    },
+  );
+
+  // 1. Routable registered repo suggests repo:<slug>.
+  await runTurn("conv:routable");
+  assert.equal(replies.length, 1);
+  assert.match(replies[0].text, /I was blocked from:/);
+  assert.match(replies[0].text, /That path is in `org\/repo-b`\. Resend your message with `repo:org\/repo-b`/);
+
+  // 2. Non-routable registered repos reuse formatCrossRepoRefusal (including workdir fallback).
+  scenario = "non-routable";
+  await runTurn("conv:non-routable");
+  assert.equal(replies.length, 2);
+  assert.match(
+    replies[1].text,
+    /`org\/readonly-maint` is read-only for cross-repo Buzz sessions.*aidevops repos buzz-cross-repo org\/readonly-maint on.*default on/,
+  );
+  assert.match(
+    replies[1].text,
+    /`org\/readonly-contrib` is read-only for cross-repo Buzz sessions.*aidevops repos buzz-cross-repo org\/readonly-contrib on/,
+  );
+
+  // 3. Paths outside registered repos, sibling prefix /repo-b-extra, and active project keep baseline text only.
+  scenario = "outside-and-boundary";
+  await runTurn("conv:outside");
+  assert.equal(replies.length, 3);
+  assert.match(replies[2].text, /I was blocked from:/);
+  assert.doesNotMatch(replies[2].text, /Resend your message with `repo:/);
+  assert.doesNotMatch(replies[2].text, /is read-only for cross-repo Buzz sessions/);
+
+  // 4. Longest-prefix match selects nested org/sub, and completed tool call clears its declined hint.
+  scenario = "longest-prefix-and-completed";
+  await runTurn("conv:nested");
+  assert.equal(replies.length, 4);
+  assert.match(replies[3].text, /`repo:org\/sub`/);
+  assert.doesNotMatch(replies[3].text, /`repo:org\/monorepo`/);
+  assert.doesNotMatch(replies[3].text, /`repo:org\/repo-b`/);
+
+  // Existing decline behaviour stays unchanged (no approval, wait past grace to confirm reject_once).
+  await new Promise((resolve) => setTimeout(resolve, 1_100));
+  assert.ok(permissionResponses.length >= 4);
+  for (const res of permissionResponses) {
+    assert.equal(res.outcome.outcome, "selected");
+    assert.match(res.outcome.optionId, /^deny-/);
+  }
+});
