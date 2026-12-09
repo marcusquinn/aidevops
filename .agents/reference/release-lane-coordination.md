@@ -265,6 +265,30 @@ longer change it. `observe` and `foreign-lease` still accept the legacy
 hostname+MAC digest of the current host for lanes reserved by older code. Linux
 identity is unchanged.
 
+### Executor-bound preparation lifetimes and dead-preparing recovery (GH#41921)
+
+The control and preparation worktrees are created with
+`AIDEVOPS_WORKTREE_CREATE_OWNER_PID` set to the release executor process itself
+(`$$`), the same PID captured in the lane's `.executor`. Their managed lifetimes
+therefore drain when the executor is proven dead, not when the long-lived
+interactive session that launched the release eventually exits. A genuinely live
+owner still fails the drain proof, so a live session or live executor remains a
+hard refusal.
+
+Recovery of a dead `preparing` lane runs on the executor host that owns those
+lifetimes; `aidevops release status <pr>` reports the executor `host_id` and says
+so when the local host differs. Never transfer a lifetime across hosts.
+
+`begin_creation` treats an empty directory bound by
+`AIDEVOPS_WORKTREE_CREATE_RESERVED_PATH` as absent for the retirement decision
+(GH#41921). Reserved-path recovery reserves the directory before Git, so the
+present-path branch would otherwise demand an already sealed generation and
+leave a dead unsealed one unrecoverable. The drain proof still decides: a dead
+generation retires without manual sealing, while a live owner refuses and the
+recovery diagnostic names `preparation-owner-alive` with the owner kind (session
+or executor) and the host to clear it. Existing stuck lanes whose lifetime owner
+is a live session still need that session to end once.
+
 An already-signed local candidate interrupted before its protected-main PR is a
 different checkpoint: status reports pending without creating the PR. Authorized
 same-source reconciliation verifies its local source provenance, exact persisted

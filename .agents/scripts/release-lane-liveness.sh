@@ -21,6 +21,24 @@ _release_lane_executor_observe() {
 	return $?
 }
 
+# GH#41921: best-effort same-host identity check using release-lane-owner.py's
+# known_host_ids() (honours both current and legacy macOS digests).
+# Returns 0 when host_id matches this host, 1 when genuinely foreign, 2 when
+# local host identity is unavailable.
+_release_lane_is_same_host() {
+	local target_host_id="$1"
+	local result=""
+	[[ -n "$target_host_id" ]] || return 2
+	result=$(python3 -I "${_AIDEVOPS_RELEASE_LANE_LIB_DIR}/release-lane-owner.py" same-host "$target_host_id" 2>/dev/null) || return 2
+	if jq -e '.same_host == true' <<<"$result" >/dev/null 2>&1; then
+		return 0
+	fi
+	if jq -e '.same_host == false' <<<"$result" >/dev/null 2>&1; then
+		return 1
+	fi
+	return 2
+}
+
 #aidevops:trust-boundary
 # t18896: owner_session is self-reported by the capturing process and is
 # advisory only: it feeds the held-lane hint and session-bus notices. Never
@@ -222,14 +240,26 @@ release_lane_liveness_report() {
 			printf 'Inspect the existing release owner; retrying patch or tag-based reconcile cannot resume this reservation.\n'
 			printf 'Live, legacy, foreign, or recovery ownership cannot be automatically released; unknown is not an active executor.\n'
 		fi
-	elif jq -e '.active == true and .phase == "preparing" and .tag == null
-		and .preparing_contract == "fenced-preparing/v1"' <<<"$state_json" >/dev/null; then
-		recovery="$reservation_recovery_command"
-		printf 'Fenced preparing attempt: foreign-host recovery requires a two-hour stale lease, write authority, and all seven remote artifacts absent. Run: %s\n' "$recovery"
-	elif jq -e '.active == true and .phase == "preparing" and .tag == null' <<<"$state_json" >/dev/null &&
-		[[ "$(jq -r '.state' <<<"$observation")" == "$_AIDEVOPS_RELEASE_EXECUTOR_DEAD" ]]; then
-		recovery="aidevops release status ${source_pr}"
-		printf 'Preparing owner is dead before a tag was recorded. Rerun the exact authorized release command; fenced recovery will first verify the isolated worktree, source authorization, and every publication channel.\n'
+	elif jq -e '.active == true and .phase == "preparing" and .tag == null' <<<"$state_json" >/dev/null; then
+		local executor_host="" same_host_rc=0
+		executor_host=$(jq -r '.executor.host_id // ""' <<<"$state_json" 2>/dev/null) || executor_host=""
+		if [[ -n "$executor_host" ]]; then
+			printf 'RELEASE_EXECUTOR_HOST host_id=%s\n' "$executor_host"
+			_release_lane_is_same_host "$executor_host" || same_host_rc=$?
+			if [[ "$same_host_rc" -eq 1 ]]; then
+				printf 'The preparing executor ran on a different host (host_id %s). Executor-bound worktree recovery requires that executor host; worktree lifetime ownership cannot be transferred across hosts.\n' "$executor_host"
+			fi
+		fi
+		if jq -e '.preparing_contract == "fenced-preparing/v1"' <<<"$state_json" >/dev/null; then
+			recovery="$reservation_recovery_command"
+			printf 'Fenced preparing attempt: foreign-host recovery requires a two-hour stale lease, write authority, and all seven remote artifacts absent. Run: %s\n' "$recovery"
+		elif [[ "$(jq -r '.state' <<<"$observation")" == "$_AIDEVOPS_RELEASE_EXECUTOR_DEAD" ]]; then
+			recovery="aidevops release status ${source_pr}"
+			printf 'Preparing owner is dead before a tag was recorded. Rerun the exact authorized release command; fenced recovery will first verify the isolated worktree, source authorization, and every publication channel.\n'
+		else
+			recovery="aidevops release reconcile ${source_pr}"
+			printf 'Inspect/resume publication: aidevops release reconcile %s\n' "$source_pr"
+		fi
 	else
 		recovery="aidevops release reconcile ${source_pr}"
 		printf 'Inspect/resume publication: aidevops release reconcile %s\n' "$source_pr"
