@@ -824,33 +824,13 @@ test_ready_lease_renewal_extends_live_owner_only() {
 	return 0
 }
 
-test_ready_transition_recovers_local_admission_deferral() {
-	local root="${TMP_DIR}/ready-defer" token="" defer_flag="" err_out=""
-	create_mock_gh "$root"
-	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" AIDEVOPS_DEVICE_ID=device-a \
-		DISPATCH_CLAIM_WINDOW=0 DISPATCH_CLAIM_ORPHAN_GRACE=30 \
-		"$CLAIM" claim 57 owner/repo shared-login >"$root/claim.out" 2>&1
-	token=$(claim_token "$root/claim.out")
-	[[ -n "$token" ]] || fail "ready-defer claim token missing"
-
-	# A retry_at outside the bounded budget fails fast as claims_unavailable.
-	expect_transition_denial "$root" claims_unavailable "$token" \
-		env AIDEVOPS_DEVICE_ID=device-a DISPATCH_CLAIM_READ_DEFER_BUDGET_SECONDS=5 \
-		MOCK_GH_DEFER_ALWAYS_SECONDS=120 \
-		"$CLAIM" transition ready 57 owner/repo "$token" issue-57 60
-
-	# A short attempted=false local_admission deferral waits and succeeds cleanly.
-	defer_flag="$root/deferred-once"
-	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" AIDEVOPS_DEVICE_ID=device-a \
-		DISPATCH_CLAIM_READ_DEFER_BUDGET_SECONDS=15 \
-		MOCK_GH_DEFER_ONCE_FILE="$defer_flag" MOCK_GH_DEFER_SECONDS=1 \
-		"$CLAIM" transition ready 57 owner/repo "$token" issue-57 60 2>"$root/defer.err" ||
-		fail "ready transition failed to recover from short local_admission deferral"
-	[[ -f "$defer_flag" ]] || fail "deferral fixture did not trigger"
-	grep -q '^DISPATCH_CLAIM_READ_DEFERRED op=claim_comments ' "$root/defer.err" ||
-		fail "deferral retry did not log DISPATCH_CLAIM_READ_DEFERRED"
-
-	# GH#42340: an unrecovered deferral reports its sanitized kind and epoch.
+# GH#42340: primary_cooldown read deferrals on the ready transition report
+# sanitized facts, wait only inside the prelaunch lease deadline, and the
+# worker classifies an unrecovered one as a deferred launch.
+# Args: $1 fixture root with a ready claim for #57, $2 its lease token.
+_ready_transition_primary_cooldown_checks() {
+	local root="$1" token="$2" defer_flag=""
+	# An unrecovered deferral reports its sanitized kind and epoch.
 	expect_transition_denial "$root" claims_unavailable "$token" \
 		env AIDEVOPS_DEVICE_ID=device-a DISPATCH_CLAIM_READ_DEFER_BUDGET_SECONDS=5 \
 		MOCK_GH_DEFER_ALWAYS_SECONDS=120 MOCK_GH_DEFER_KIND=primary_cooldown \
@@ -920,6 +900,36 @@ test_ready_transition_recovers_local_admission_deferral() {
 		fail "_hrw_transition_claim_ready did not classify the deferred launch"
 	! grep -qF "$token" "$root/hrw-deferred.out" ||
 		fail "_hrw_transition_claim_ready leaked lease token on deferral"
+	return 0
+}
+
+test_ready_transition_recovers_local_admission_deferral() {
+	local root="${TMP_DIR}/ready-defer" token="" defer_flag="" err_out=""
+	create_mock_gh "$root"
+	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" AIDEVOPS_DEVICE_ID=device-a \
+		DISPATCH_CLAIM_WINDOW=0 DISPATCH_CLAIM_ORPHAN_GRACE=30 \
+		"$CLAIM" claim 57 owner/repo shared-login >"$root/claim.out" 2>&1
+	token=$(claim_token "$root/claim.out")
+	[[ -n "$token" ]] || fail "ready-defer claim token missing"
+
+	# A retry_at outside the bounded budget fails fast as claims_unavailable.
+	expect_transition_denial "$root" claims_unavailable "$token" \
+		env AIDEVOPS_DEVICE_ID=device-a DISPATCH_CLAIM_READ_DEFER_BUDGET_SECONDS=5 \
+		MOCK_GH_DEFER_ALWAYS_SECONDS=120 \
+		"$CLAIM" transition ready 57 owner/repo "$token" issue-57 60
+
+	# A short attempted=false local_admission deferral waits and succeeds cleanly.
+	defer_flag="$root/deferred-once"
+	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" AIDEVOPS_DEVICE_ID=device-a \
+		DISPATCH_CLAIM_READ_DEFER_BUDGET_SECONDS=15 \
+		MOCK_GH_DEFER_ONCE_FILE="$defer_flag" MOCK_GH_DEFER_SECONDS=1 \
+		"$CLAIM" transition ready 57 owner/repo "$token" issue-57 60 2>"$root/defer.err" ||
+		fail "ready transition failed to recover from short local_admission deferral"
+	[[ -f "$defer_flag" ]] || fail "deferral fixture did not trigger"
+	grep -q '^DISPATCH_CLAIM_READ_DEFERRED op=claim_comments ' "$root/defer.err" ||
+		fail "deferral retry did not log DISPATCH_CLAIM_READ_DEFERRED"
+
+	_ready_transition_primary_cooldown_checks "$root" "$token"
 
 	# Worker prepare helper propagates lease device ID and logs allowlisted reason only.
 	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" bash -c '
