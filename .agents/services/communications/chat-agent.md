@@ -83,7 +83,7 @@ Talk channel ──@mention──▶ notify_push websocket / poll ──▶ brid
 
 - `denyPaths`: neither readable nor writable (credential stores, other sync roots, other repositories).
 - `unsetEnv`: removed from the server's environment (`SSH_AUTH_SOCK`, `GH_TOKEN`): credentials that need no file read.
-- Built in, emitted last so no `allowPaths` entry reopens them: the chat-agent config directory, `broker.keyFile` and `broker.files.localRoot` are always unreadable. By default so are `~/.ssh`, `~/.gnupg`, gopass stores, `~/.config/gh` and aidevops secret files (`credentials.sh`, `mcp-env.sh`, `keys/`, `vault/`, `tenants/`), and keychain (`securityd`) lookups are denied, since they would return the `gh` token. A profile whose sessions deliberately run `aidevops secret`, `gh` or `ssh` sets `sandbox.allowCredentials: true`.
+- Built in, emitted last so no `allowPaths` entry reopens them: the chat-agent config directory, `broker.keyFile` and `broker.files.localRoot` are always unreadable, and with a broker `stateDir` (whose `state.json` holds the roles and access map) is read-only. By default so are `~/.ssh`, `~/.gnupg`, gopass stores, `~/.config/gh` and aidevops secret files (`credentials.sh`, `mcp-env.sh`, `keys/`, `vault/`, `tenants/`), and keychain (`securityd`) lookups are denied, since they would return the `gh` token. A profile whose sessions deliberately run `aidevops secret`, `gh` or `ssh` sets `sandbox.allowCredentials: true`.
 
 `chat-agent-helper.sh sandbox-profile <profile>` prints the generated profile; `doctor` compiles it. Seatbelt is a macOS mechanism. On Linux, run the server as a dedicated user with group-scoped folder access instead.
 

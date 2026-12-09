@@ -227,6 +227,9 @@ _sandbox_credential_denies() {
 			"${HOME}/.config/aidevops/keys" "${HOME}/.config/aidevops/vault" "${HOME}/.config/aidevops/tenants" \
 			"${HOME}/.config/aidevops/plist-env-overrides.json"
 	)
+	# With a broker, state.json carries the roles and access map it trusts: read-only to sessions.
+	path="$(jq -r 'if .broker then .stateDir // empty else empty end' "$file")"
+	[[ -n "$path" ]] && printf '(deny file-write* (subpath %s))\n' "$(_sbpl_quote "$path")"
 	# The keychain is reached through securityd, not file reads: `security find-generic-password`
 	# would otherwise return the gh token.
 	if [[ "$credentials" -eq 1 ]]; then
