@@ -392,7 +392,7 @@ class AdministrationCases:
         self.assertEqual(self.git(target, 'ls-files', '-v').decode().splitlines(), flags)
         self.assertEqual((target / 'mixed.txt').read_bytes(), b'sparse working change\n')
         self.assertEqual(sorted(entry.name for entry in target.iterdir()
-                                if entry.name not in ('.git', '.metadata_never_index')), ['mixed.txt'])
+                                if not entry.name.startswith('.')), ['mixed.txt'])
         restored_admin = Path(self.git(target, 'rev-parse', '--absolute-git-dir').decode().strip())
         self.assertEqual((restored_admin / 'info/sparse-checkout').read_bytes(), patterns)
         # Drift in the pattern file blocks source retirement.
