@@ -64,6 +64,10 @@ _pulse_dormancy_read() {
 		printf '%s' "$etag"
 		return 0
 	fi
+	# Local transport admission deferral: no remote request was attempted.
+	if [[ "$rc" -eq 75 && "$response" == *deferred_by=local_admission* ]]; then
+		return 75
+	fi
 	[[ "$rc" -eq 0 && "$first_line" =~ ^HTTP/[0-9.]+[[:space:]]200([[:space:]]|$) ]] || return 1
 	local line=""
 	while IFS= read -r line; do
@@ -129,9 +133,17 @@ pulse_repo_scan_allowed() {
 	else
 		issues=$(jq -er '.issues_etag | select(length > 0)' <<<"$state" 2>/dev/null) || return 0
 		commits=$(jq -er '.commits_etag | select(length > 0)' <<<"$state" 2>/dev/null) || return 0
-		local current_issues="" current_commits=""
-		current_issues=$(_pulse_dormancy_read "repos/${slug}/issues?state=all&sort=updated&direction=desc&per_page=1" "$issues") || reason="woken_error"
-		current_commits=$(_pulse_dormancy_read "repos/${slug}/commits?per_page=1" "$commits") || reason="woken_error"
+		local current_issues="" current_commits="" probe_rc=0
+		current_issues=$(_pulse_dormancy_read "repos/${slug}/issues?state=all&sort=updated&direction=desc&per_page=1" "$issues") || probe_rc=$?
+		if [[ "$probe_rc" -eq 0 ]]; then
+			current_commits=$(_pulse_dormancy_read "repos/${slug}/commits?per_page=1" "$commits") || probe_rc=$?
+		fi
+		if [[ "$probe_rc" -eq 75 ]]; then
+			# Locally deferred probe: stay dormant this cycle, keep state, no wake.
+			_pulse_dormancy_record "$slug" deferred_local_admission
+			return 1
+		fi
+		[[ "$probe_rc" -eq 0 ]] || reason="woken_error"
 		if [[ -z "$reason" && "$current_issues" == "$issues" && "$current_commits" == "$commits" ]]; then
 			_pulse_dormancy_record "$slug" skipped
 			return 1
