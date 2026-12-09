@@ -13,7 +13,7 @@
 # APFS clonefile(2) cannot cross volumes, so node_modules clones from the
 # canonical repo would silently become full copies. `seed` places a per-repo,
 # lockfile-stamped copy of the hoisted node_modules on the new volume;
-# _worktree_dependency_hoisted_clone.py clones from it (AIDEVOPS_DEPENDENCY_SEED_DIR)
+# _worktree_dependency_hoisted_seed.py clones from it (AIDEVOPS_DEPENDENCY_SEED_DIR)
 # and refuses cross-volume cloning when no current seed exists.
 #
 # Usage:
@@ -135,12 +135,12 @@ _cmd_seed() {
 	local seed_dir="$volume/$SEED_DIR_NAME" store_dir="$volume/.pnpm-store"
 	_run "$apply" mkdir -p "$seed_dir" "$volume/worktrees"
 	if [[ "$apply" == "1" ]]; then
-		python3 "$SCRIPT_DIR/_worktree_dependency_hoisted_clone.py" seed "$repo" "$seed_dir" || {
+		python3 "$SCRIPT_DIR/_worktree_dependency_hoisted_seed.py" seed "$repo" "$seed_dir" || {
 			printf 'refusing to enable the volume for %s: dependency provisioning would copy\n' "$repo" >&2
 			return 1
 		}
 	else
-		printf '[dry-run] python3 _worktree_dependency_hoisted_clone.py seed %s %s\n' "$repo" "$seed_dir"
+		printf '[dry-run] python3 _worktree_dependency_hoisted_seed.py seed %s %s\n' "$repo" "$seed_dir"
 	fi
 	printf 'Set pnpm store on the volume: pnpm config set store-dir %s --location=global\n' "$store_dir"
 	return 0
