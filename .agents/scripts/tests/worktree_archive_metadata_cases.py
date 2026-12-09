@@ -155,6 +155,27 @@ class MetadataCases:
             with self.assertRaisesRegex(ValueError, "retirement:unsupported-metadata"):
                 inventory(self.work)
 
+    def test_private_root_directory_is_accepted_but_nothing_else(self):
+        # GH#42310: mktemp -d roots are 0700; subdirectories and special bits stay refused.
+        observed = Mock(st_uid=os.geteuid(), st_gid=os.getegid(), st_nlink=2)
+        observed.st_mode = stat.S_IFDIR | 0o700
+        filesystem.supported_metadata(observed, [], private_root=True)
+        with self.assertRaises(ValueError):
+            filesystem.supported_metadata(observed, [])
+        observed.st_mode = stat.S_IFDIR | 0o1700
+        with self.assertRaises(ValueError):
+            filesystem.supported_metadata(observed, [], private_root=True)
+        observed.st_mode = stat.S_IFDIR | 0o700
+        observed.st_uid += 1
+        with self.assertRaises(ValueError):
+            filesystem.supported_metadata(observed, [], private_root=True)
+        original = self.work.stat().st_mode
+        try:
+            self.work.chmod(0o700)
+            filesystem.supported_directories(self.work)
+        finally:
+            self.work.chmod(stat.S_IMODE(original))
+
     def test_darwin_xattr_size_races_fail_closed(self):
         libc = Mock()
         libc.listxattr.side_effect = [8, -1, 8, -1, 8, -1]
