@@ -25,6 +25,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from opencode_db_compat import extract_v2_text_parts, parse_json_dict
+
 EXCERPT_CHARS = 160
 PROGRESS_STEPS = 20000
 
@@ -94,6 +96,27 @@ def table_columns(conn, table):
     return {row[0] for row in rows}
 
 
+def _append_session_filters(sql, params, session_cols, args):
+    directory = "s.directory" if "directory" in session_cols else "''"
+    if not args.include_children and "parent_id" in session_cols:
+        sql.append("  AND COALESCE(s.parent_id, '') = ''")
+    if args.directory:
+        sql.append(f"  AND {directory} LIKE ?")
+        params.append(f"%{args.directory}%")
+
+
+def _record_match(found, label, row, text, terms):
+    sid, title, directory, created = row
+    created = int(created or 0)
+    if not text or found.get(sid, {}).get("_time", -1) >= created:
+        return
+    found[sid] = {
+        "source": label, "id": sid, "title": title,
+        "directory": directory, "time": iso_time(created),
+        "excerpt": excerpt(text, terms), "_time": created,
+    }
+
+
 def build_query(session_cols, args):
     """Build the read-only search SQL and its bound parameters."""
     title = "s.title" if "title" in session_cols else "''"
@@ -111,11 +134,7 @@ def build_query(session_cols, args):
     if args.role != "any":
         sql.append("  AND json_extract(m.data, '$.role') = ?")
         params.append(args.role)
-    if not args.include_children and "parent_id" in session_cols:
-        sql.append("  AND COALESCE(s.parent_id, '') = ''")
-    if args.directory:
-        sql.append(f"  AND {directory} LIKE ?")
-        params.append(f"%{args.directory}%")
+    _append_session_filters(sql, params, session_cols, args)
     # The Python matcher runs last, only on rows that passed cheap filters.
     sql.append("  AND aidevops_text_match(json_extract(p.data, '$.text'))")
     return "\n".join(sql), params
@@ -124,18 +143,41 @@ def build_query(session_cols, args):
 def collect_rows(cursor, label, terms, found):
     """Keep the newest matching message per session from *cursor* rows."""
     for sid, title, directory, created, text in cursor:
-        created = int(created or 0)
-        if found.get(sid, {}).get("_time", -1) >= created:
-            continue
-        found[sid] = {
-            "source": label, "id": sid, "title": title,
-            "directory": directory, "time": iso_time(created),
-            "excerpt": excerpt(text, terms), "_time": created,
-        }
+        _record_match(found, label, (sid, title, directory, created), text, terms)
+
+
+def build_v2_query(session_cols, args):
+    """Build the read-only search SQL for OpenCode 2 session_v2/session_message."""
+    title = "s.title" if "title" in session_cols else "''"
+    directory = "s.directory" if "directory" in session_cols else "''"
+    role_clause = "WHERE m.type IN ('user', 'assistant')" if args.role == "any" else "WHERE m.type = ?"
+    params = [] if args.role == "any" else [args.role]
+    sql = [
+        f"SELECT s.id, COALESCE({title}, ''), COALESCE({directory}, ''),",
+        "       m.time_created, m.type, m.data",
+        "FROM session_message m",
+        "JOIN session_v2 s ON s.id = m.session_id",
+        role_clause,
+    ]
+    _append_session_filters(sql, params, session_cols, args)
+    sql.append("  AND aidevops_v2_text_match(m.type, m.data)")
+    return "\n".join(sql), params
+
+
+def _extract_v2_joined_text(msg_type, raw_data):
+    parsed = parse_json_dict(raw_data)
+    return "\n".join(extract_v2_text_parts(str(msg_type or ""), parsed)) if parsed is not None else ""
+
+
+def collect_v2_rows(cursor, label, terms, found):
+    """Keep the newest matching V2 message per session from *cursor* rows."""
+    for sid, title, directory, created, msg_type, raw_data in cursor:
+        text = _extract_v2_joined_text(msg_type, raw_data)
+        _record_match(found, label, (sid, title, directory, created), text, terms)
 
 
 def search_db(label, path, args, matcher):
-    """Search one database; return (status dict, list of result dicts)."""
+    """Search one database (V1, V2, or hybrid); return (status dict, results)."""
     status = {"source": label, "status": "ok", "matches": 0}
     found = {}
     deadline = time.monotonic() + args.timeout
@@ -145,18 +187,32 @@ def search_db(label, path, args, matcher):
                 sqlite3.connect(uri, uri=True, timeout=5)) as conn:
             conn.execute("PRAGMA busy_timeout=5000")
             conn.execute("PRAGMA query_only=1")
-            needed = {"session", "message", "part"}
-            if not all(table_columns(conn, name) for name in needed):
+            v1_session_cols = table_columns(conn, "session")
+            has_v1 = bool(v1_session_cols and table_columns(conn, "message")
+                          and table_columns(conn, "part"))
+            v2_session_cols = table_columns(conn, "session_v2")
+            has_v2 = bool(v2_session_cols and table_columns(conn, "session_message"))
+            if not has_v1 and not has_v2:
                 status["status"] = "skipped"
-                status["detail"] = "no session/message/part tables"
+                status["detail"] = "no session/message/part or session_v2/session_message tables"
                 return status, []
             conn.create_function("aidevops_text_match", 1, matcher,
                                  deterministic=True)
+            conn.create_function(
+                "aidevops_v2_text_match",
+                2,
+                lambda mtype, raw: matcher(_extract_v2_joined_text(mtype, raw)),
+                deterministic=True,
+            )
             conn.set_progress_handler(
                 lambda: 1 if time.monotonic() > deadline else 0,
                 PROGRESS_STEPS)
-            sql, params = build_query(table_columns(conn, "session"), args)
-            collect_rows(conn.execute(sql, params), label, args.terms, found)
+            if has_v2:
+                sql, params = build_v2_query(v2_session_cols, args)
+                collect_v2_rows(conn.execute(sql, params), label, args.terms, found)
+            if has_v1:
+                sql, params = build_query(v1_session_cols, args)
+                collect_rows(conn.execute(sql, params), label, args.terms, found)
     except sqlite3.Error as exc:
         # The progress-handler deadline surfaces as "interrupted".
         timed_out = "interrupt" in str(exc).lower()

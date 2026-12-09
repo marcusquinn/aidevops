@@ -16,7 +16,7 @@ from repo_layout_common import MigrationError
 def sqlite_schema(connection: sqlite3.Connection) -> dict[str, list[str]]:
     """Return only the migration-relevant SQLite table columns."""
     result: dict[str, list[str]] = {}
-    for table in ("project", "session"):
+    for table in ("project", "session", "session_v2"):
         try:
             rows = connection.execute(f"PRAGMA table_info({table})").fetchall()
         except sqlite3.Error as exc:
@@ -27,8 +27,12 @@ def sqlite_schema(connection: sqlite3.Connection) -> dict[str, list[str]]:
 
 
 def validated_sql_target(table: str, column: str) -> tuple[str, str]:
-    """Allow only the two fixed OpenCode path columns."""
-    if (table, column) not in {("project", "worktree"), ("session", "directory")}:
+    """Allow only the fixed OpenCode V1/V2 path columns."""
+    if (table, column) not in {
+        ("project", "worktree"),
+        ("session", "directory"),
+        ("session_v2", "directory"),
+    }:
         raise MigrationError("Receipt contains an unsupported database target")
     return table, column
 
@@ -70,6 +74,13 @@ def sqlite_consumer(path: Path, mappings: dict[str, str]) -> dict[str, Any]:
     return {"path": str(path), "schema": schema, "rows": rows}
 
 
+def _consumer_query(table: str, columns: list[str]) -> str:
+    if table == "project":
+        return "SELECT id, worktree FROM project WHERE worktree = ?"
+    suffix = " AND parent_id IS NULL" if "parent_id" in columns else ""
+    return f"SELECT id, directory FROM {table} WHERE directory = ?{suffix}"  # nosec B608 - fixed allowlist
+
+
 def sqlite_consumer_rows(
     connection: sqlite3.Connection,
     schema: dict[str, list[str]],
@@ -77,23 +88,16 @@ def sqlite_consumer_rows(
 ) -> list[dict[str, str]]:
     """Read migration-relevant exact-path rows from a validated database."""
     rows: list[dict[str, str]] = []
-    for table, column in (("project", "worktree"), ("session", "directory")):
-        if table not in schema or "id" not in schema[table] or column not in schema[table]:
+    for table, column in (
+        ("project", "worktree"),
+        ("session", "directory"),
+        ("session_v2", "directory"),
+    ):
+        table_cols = schema.get(table)
+        if not table_cols or "id" not in table_cols or column not in table_cols:
             continue
-        if table == "project":
-            query = "SELECT id, worktree FROM project WHERE worktree = ?"
-        elif "parent_id" in schema[table]:
-            query = "SELECT id, directory FROM session WHERE directory = ? AND parent_id IS NULL"
-        else:
-            query = "SELECT id, directory FROM session WHERE directory = ?"
+        query = _consumer_query(table, table_cols)
         for old_path in mappings:
             for row_id, value in connection.execute(query, (old_path,)).fetchall():
-                rows.append(
-                    {
-                        "table": table,
-                        "column": column,
-                        "id": str(row_id),
-                        "value": str(value),
-                    }
-                )
+                rows.append({"table": table, "column": column, "id": str(row_id), "value": str(value)})
     return rows

@@ -51,17 +51,69 @@ readonly SESSION_ADDRESS_TOKEN_ERE='[[:space:]]+· @[a-z0-9]{6}([^a-z0-9]|$)'
 # =============================================================================
 
 # Resolve the OpenCode SQLite database path.
-# Respects OPENCODE_DB env var override.
+# Respects OPENCODE_DB, XDG_DATA_HOME, and AIDEVOPS_OPENCODE_PROFILE=v2.
 # Output: absolute path on stdout
 # Returns: 1 if DB file does not exist
 _get_db_path() {
-	local db_path="${OPENCODE_DB:-$DEFAULT_DB_PATH}"
+	local db_path="${OPENCODE_DB:-}"
+	if [[ -z "$db_path" && -n "${XDG_DATA_HOME:-}" && -f "${XDG_DATA_HOME}/opencode/opencode.db" ]]; then
+		db_path="${XDG_DATA_HOME}/opencode/opencode.db"
+	fi
+	if [[ -z "$db_path" && "${AIDEVOPS_OPENCODE_PROFILE:-}" == "v2" ]]; then
+		local v2_data="${AIDEVOPS_OPENCODE_V2_DATA_HOME:-${AIDEVOPS_OPENCODE_V2_ROOT:+${AIDEVOPS_OPENCODE_V2_ROOT}/data}}"
+		v2_data="${v2_data:-${HOME:-}/.aidevops/runtimes/opencode-v2/data}"
+		if [[ -f "${v2_data}/opencode/opencode.db" ]]; then
+			db_path="${v2_data}/opencode/opencode.db"
+		fi
+	fi
+	db_path="${db_path:-$DEFAULT_DB_PATH}"
 	if [[ ! -f "$db_path" ]]; then
 		print_error "OpenCode database not found: ${db_path}"
 		print_info "Set OPENCODE_DB to override the default path"
 		return 1
 	fi
 	echo "$db_path"
+	return 0
+}
+
+_db_has_table() {
+	local db_path="$1"
+	local table_name="$2"
+	local found=""
+	found="$(sqlite3 "$db_path" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='${table_name}' LIMIT 1;" 2>/dev/null || true)"
+	[[ "$found" == "1" ]]
+	return $?
+}
+
+# Print session table name holding $2 (session_v2 preferred over session).
+_session_table_for_id() {
+	local db_path="$1"
+	local escaped_session_id="$2"
+	local table="" exists=""
+	for table in session_v2 session; do
+		_db_has_table "$db_path" "$table" || continue
+		exists="$(sqlite3 "$db_path" "SELECT 1 FROM ${table} WHERE id = '${escaped_session_id}' LIMIT 1;" 2>/dev/null || true)"
+		if [[ "$exists" == "1" ]]; then
+			printf '%s' "$table"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# Print a UNION SQL subquery across present session tables (V2 preferred on tie).
+_all_sessions_subquery() {
+	local db_path="$1"
+	local has_v2=false has_v1=false
+	_db_has_table "$db_path" "session_v2" && has_v2=true
+	_db_has_table "$db_path" "session" && has_v1=true
+	if [[ "$has_v2" == true && "$has_v1" == true ]]; then
+		printf "(SELECT id, title, directory, time_updated, 1 AS _gen FROM session_v2 UNION ALL SELECT id, title, directory, time_updated, 2 AS _gen FROM session WHERE id NOT IN (SELECT id FROM session_v2))"
+	elif [[ "$has_v2" == true ]]; then
+		printf "session_v2"
+	else
+		printf "session"
+	fi
 	return 0
 }
 
@@ -144,10 +196,11 @@ _session_address_token() {
 	fi
 	[[ "$session_id" =~ ^ses_[A-Za-z0-9]{6,}$ ]] || return 0
 
-	local escaped_session_id parent_id
+	local escaped_session_id parent_id table_name
 	escaped_session_id="$(_sql_escape "$session_id")"
+	table_name="$(_session_table_for_id "$db_path" "$escaped_session_id" || echo "session")"
 	parent_id="$(sqlite3 "$db_path" \
-		"SELECT COALESCE(parent_id, '') FROM session WHERE id = '${escaped_session_id}';" 2>/dev/null || true)"
+		"SELECT COALESCE(parent_id, '') FROM ${table_name} WHERE id = '${escaped_session_id}';" 2>/dev/null || true)"
 	[[ -z "$parent_id" ]] || return 0
 
 	printf '@%s' "$(printf '%s' "${session_id: -6}" | tr '[:upper:]' '[:lower:]')"
@@ -199,16 +252,17 @@ _resolve_sync_session_id() {
 		return 0
 	fi
 
-	local cwd_escaped
+	local cwd_escaped source_sql
 	cwd_escaped="$(_sql_escape "$PWD")"
+	source_sql="$(_all_sessions_subquery "$db_path")"
 
 	local session_id
 	session_id="$(sqlite3 "$db_path" \
-		"SELECT id FROM session WHERE directory = '${cwd_escaped}' ORDER BY time_updated DESC LIMIT 1;" 2>/dev/null || echo "")"
+		"SELECT id FROM ${source_sql} WHERE directory = '${cwd_escaped}' ORDER BY time_updated DESC LIMIT 1;" 2>/dev/null || echo "")"
 
 	if [[ -z "$session_id" ]]; then
 		session_id="$(sqlite3 "$db_path" \
-			"SELECT id FROM session ORDER BY time_updated DESC LIMIT 1;" 2>/dev/null || echo "")"
+			"SELECT id FROM ${source_sql} ORDER BY time_updated DESC LIMIT 1;" 2>/dev/null || echo "")"
 	fi
 
 	if [[ -z "$session_id" ]]; then
@@ -260,9 +314,13 @@ cmd_rename() {
 	escaped_title="$(_sql_escape "$display_title")"
 	escaped_session_id="$(_sql_escape "$session_id")"
 
-	local changes
-	changes="$(sqlite3 "$db_path" \
-		"UPDATE session SET title = '${escaped_title}', time_updated = ${now_ms} WHERE id = '${escaped_session_id}'; SELECT changes();")"
+	local changes=0 table_changes=0 table=""
+	for table in session_v2 session; do
+		_db_has_table "$db_path" "$table" || continue
+		table_changes="$(sqlite3 "$db_path" \
+			"UPDATE ${table} SET title = '${escaped_title}', time_updated = ${now_ms} WHERE id = '${escaped_session_id}'; SELECT changes();")"
+		[[ "$table_changes" =~ ^[0-9]+$ ]] && changes=$((changes + table_changes))
+	done
 
 	if [[ "$changes" -eq 0 ]]; then
 		print_error "Session not found: ${session_id}"
@@ -304,12 +362,13 @@ _is_title_overwritable() {
 	local db_path="$1"
 	local session_id="$2"
 
-	local escaped_session_id
+	local escaped_session_id table_name
 	escaped_session_id="$(_sql_escape "$session_id")"
+	table_name="$(_session_table_for_id "$db_path" "$escaped_session_id" || echo "session")"
 
 	local current_title
 	current_title="$(sqlite3 "$db_path" \
-		"SELECT COALESCE(title, '') FROM session WHERE id = '${escaped_session_id}';" 2>/dev/null || echo "")"
+		"SELECT COALESCE(title, '') FROM ${table_name} WHERE id = '${escaped_session_id}';" 2>/dev/null || echo "")"
 
 	case "$(_strip_title_decorations "$current_title")" in
 	"" | "New Session" | HEAD | main | master) return 0 ;;
@@ -377,11 +436,12 @@ cmd_effective_title() {
 	db_path="$(_get_db_path)" || return 1
 	session_id="$(_resolve_sync_session_id "$db_path" "$session_id")" || return 1
 
-	local escaped_session_id
+	local escaped_session_id table_name
 	escaped_session_id="$(_sql_escape "$session_id")"
+	table_name="$(_session_table_for_id "$db_path" "$escaped_session_id" || echo "session")"
 	local title
 	title="$(sqlite3 "$db_path" \
-		"SELECT COALESCE(title, '') FROM session WHERE id = '${escaped_session_id}';" 2>/dev/null || echo "")"
+		"SELECT COALESCE(title, '') FROM ${table_name} WHERE id = '${escaped_session_id}';" 2>/dev/null || echo "")"
 	[[ -n "$title" ]] || return 1
 	printf '%s' "$title"
 	return 0
@@ -419,8 +479,10 @@ cmd_list() {
 	printf "%-36s  %-50s  %s\n" "ID" "Title" "Updated"
 	printf "%-36s  %-50s  %s\n" "$(printf '%0.s-' {1..36})" "$(printf '%0.s-' {1..50})" "----------"
 
+	local source_sql
+	source_sql="$(_all_sessions_subquery "$db_path")"
 	sqlite3 -separator $'\t' "$db_path" \
-		"SELECT id, title, datetime(time_updated/1000, 'unixepoch', 'localtime') FROM session ORDER BY time_updated DESC LIMIT ${limit};" \
+		"SELECT id, title, datetime(time_updated/1000, 'unixepoch', 'localtime') FROM ${source_sql} ORDER BY time_updated DESC LIMIT ${limit};" \
 		2>/dev/null | while IFS=$'\t' read -r sid title updated; do
 		printf "%-36s  %-50s  %s\n" "$sid" "${title:0:50}" "$updated"
 	done
@@ -436,9 +498,10 @@ cmd_current() {
 	local db_path
 	db_path="$(_get_db_path)" || return 1
 
-	local result
+	local result source_sql
+	source_sql="$(_all_sessions_subquery "$db_path")"
 	result="$(sqlite3 -separator $'\t' "$db_path" \
-		"SELECT id, title FROM session ORDER BY time_updated DESC LIMIT 1;" 2>/dev/null || echo "")"
+		"SELECT id, title FROM ${source_sql} ORDER BY time_updated DESC LIMIT 1;" 2>/dev/null || echo "")"
 
 	if [[ -z "$result" ]]; then
 		print_warning "No sessions found in database"

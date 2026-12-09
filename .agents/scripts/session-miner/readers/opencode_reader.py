@@ -14,7 +14,7 @@ from __future__ import annotations
 import sqlite3
 import sys
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Iterator, Optional
 
 from extract_shared import (
     extraction_scope_params,
@@ -36,6 +36,15 @@ from readers import (
     HarnessReader,
     VaultDenied,
     vault_gate,
+)
+from readers.opencode_v2_helpers import (
+    dedupe_sources,
+    iter_v2_sessions,
+    parse_json_dict as _parse_json_dict,
+    probe_v2_changed,
+    table_columns_optional as _table_columns_optional,
+    v2_default_db,
+    v2_message_texts as _v2_message_texts,
 )
 
 DEFAULT_DB = Path.home() / ".local/share/opencode/opencode.db"
@@ -73,16 +82,27 @@ def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
 
 
 def fetch_text_parts(conn: sqlite3.Connection, message_id: str) -> list[str]:
-    """Return non-synthetic text-part strings for a given message."""
-    rows = conn.execute(
-        """SELECT json_extract(data, '$.text') as text
-           FROM part
-           WHERE message_id = ?
-             AND json_extract(data, '$.type') = 'text'
-             AND COALESCE(json_extract(data, '$.synthetic'), 0) NOT IN (1, 'true')""",
-        (message_id,),
-    ).fetchall()
-    return [row["text"] for row in rows if row["text"]]
+    """Return non-synthetic text-part strings for a given message (V1 or V2)."""
+    if _table_columns_optional(conn, "part"):
+        rows = conn.execute(
+            """SELECT json_extract(data, '$.text') as text
+               FROM part
+               WHERE message_id = ?
+                 AND json_extract(data, '$.type') = 'text'
+                 AND COALESCE(json_extract(data, '$.synthetic'), 0) NOT IN (1, 'true')""",
+            (message_id,),
+        ).fetchall()
+        found = [row["text"] for row in rows if row["text"]]
+        if found:
+            return found
+    if _table_columns_optional(conn, "session_message"):
+        row = conn.execute(
+            "SELECT type, data FROM session_message WHERE id = ? LIMIT 1",
+            (message_id,),
+        ).fetchone()
+        if row is not None:
+            return _v2_message_texts(row["type"], _parse_json_dict(row["data"]))
+    return []
 
 
 def _session_rows(
@@ -200,28 +220,26 @@ def _attach_tool_calls(
         ))
 
 
-def iter_sessions_from_conn(
+def _iter_v1_sessions(
     conn: sqlite3.Connection,
-    repo_dir: Optional[str] = None,
-    since_ms: Optional[int] = None,
-    options: Optional[ReadOptions] = None,
+    repo_dir: Optional[str],
+    since_ms: Optional[int],
+    options: ReadOptions,
+    seen_ids: set[str],
 ) -> Iterator[NormalizedSession]:
-    """Yield normalized sessions from an open OpenCode-schema connection.
-
-    One session is materialised at a time, so memory stays bounded by the
-    largest in-scope session rather than the whole database.
-    """
-    options = options or ReadOptions(include_text=True, include_assistant_text=True, include_tools=True)
     for row in _session_rows(conn, repo_dir, since_ms):
-        messages = _load_messages(conn, row["id"])
+        sid = str(row["id"])
+        if sid in seen_ids:
+            continue
+        messages = _load_messages(conn, sid)
         by_id = {message.message_id: message for message in messages}
         if options.include_text:
-            _attach_text_parts(conn, row["id"], by_id, options)
+            _attach_text_parts(conn, sid, by_id, options)
         if options.include_tools:
-            _attach_tool_calls(conn, row["id"], by_id)
+            _attach_tool_calls(conn, sid, by_id)
         yield NormalizedSession(
             harness="opencode",
-            session_id=row["id"],
+            session_id=sid,
             directory=row["directory"] or "",
             title=row["title"] or "",
             time_created_ms=int(row["time_created"] or 0),
@@ -230,13 +248,43 @@ def iter_sessions_from_conn(
         )
 
 
+def iter_sessions_from_conn(
+    conn: sqlite3.Connection,
+    repo_dir: Optional[str] = None,
+    since_ms: Optional[int] = None,
+    options: Optional[ReadOptions] = None,
+) -> Iterator[NormalizedSession]:
+    """Yield normalized sessions from an open OpenCode V1, V2, or hybrid connection.
+
+    One session is materialised at a time, so memory stays bounded by the
+    largest in-scope session rather than the whole database.
+    """
+    options = options or ReadOptions(include_text=True, include_assistant_text=True, include_tools=True)
+    has_v2 = bool(_table_columns_optional(conn, "session_v2") and _table_columns_optional(conn, "session_message"))
+    has_v1 = bool(
+        _table_columns_optional(conn, "session")
+        and _table_columns_optional(conn, "message")
+        and _table_columns_optional(conn, "part")
+    )
+    if not has_v2 and not has_v1:
+        raise sqlite3.OperationalError("no such table: session")
+
+    seen_ids: set[str] = set()
+    if has_v2:
+        for session in iter_v2_sessions(conn, repo_dir, since_ms, options):
+            seen_ids.add(session.session_id)
+            yield session
+    if has_v1:
+        yield from _iter_v1_sessions(conn, repo_dir, since_ms, options, seen_ids)
+
+
 class OpenCodeReader(HarnessReader):
-    """Reader for ``opencode.db`` and per-project interactive stores."""
+    """Reader for ``opencode.db`` (V1 + V2) and per-project interactive stores."""
 
     name = "opencode"
 
     def default_sources(self) -> list[Path]:
-        return [DEFAULT_DB] if DEFAULT_DB.exists() else []
+        return dedupe_sources((DEFAULT_DB, v2_default_db()))
 
     def probe(self, source: Path, since_ms: Optional[int]) -> str:
         if not source.is_file():
@@ -245,13 +293,23 @@ class OpenCodeReader(HarnessReader):
             return PROBE_CHANGED
         conn = sqlite3.connect(f"file:{source}?mode=ro", uri=True, timeout=2.0)
         try:
-            changed: Any = conn.execute(
-                """SELECT EXISTS(SELECT 1 FROM session WHERE time_updated > :since)
-                       OR EXISTS(SELECT 1 FROM message WHERE time_created > :since)
-                       OR EXISTS(SELECT 1 FROM (SELECT time_created FROM part ORDER BY rowid DESC LIMIT 1000)
-                                 WHERE time_created > :since)""",
-                {"since": since_ms},
-            ).fetchone()[0]
+            has_v2 = bool(_table_columns_optional(conn, "session_v2") and _table_columns_optional(conn, "session_message"))
+            has_v1 = bool(
+                _table_columns_optional(conn, "session")
+                and _table_columns_optional(conn, "message")
+                and _table_columns_optional(conn, "part")
+            )
+            if not has_v2 and not has_v1:
+                return PROBE_CHANGED
+            changed = probe_v2_changed(conn, since_ms) if has_v2 else False
+            if not changed and has_v1:
+                changed = bool(conn.execute(
+                    """SELECT EXISTS(SELECT 1 FROM session WHERE time_updated > :since)
+                           OR EXISTS(SELECT 1 FROM message WHERE time_created > :since)
+                           OR EXISTS(SELECT 1 FROM (SELECT time_created FROM part ORDER BY rowid DESC LIMIT 1000)
+                                     WHERE time_created > :since)""",
+                    {"since": since_ms},
+                ).fetchone()[0])
         except sqlite3.Error:
             return PROBE_CHANGED
         finally:
