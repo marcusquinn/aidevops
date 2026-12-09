@@ -249,10 +249,11 @@ run_pass() {
 assert_restored() {
 	local expected="$1"
 	local name="$2"
+	local release_id="${3:-6506414392}"
 	local actual=""
 	actual=$(cat "$STATUS_LOG")
 	if [[ "$PASS_RC" -eq 0 && "$actual" == "$expected" ]] &&
-		grep -Fq "kind=draft-checkpoint-unblock pr=900 release=6506414392 " "$COMMENT_LOG"; then
+		grep -Fq "kind=draft-checkpoint-unblock pr=900 release=${release_id} " "$COMMENT_LOG"; then
 		pass "$name"
 	else
 		fail "$name" "rc=${PASS_RC} status=[${actual}] comment=[$(tr '\n' ' ' <"$COMMENT_LOG")]"
@@ -762,6 +763,42 @@ test_review_checkpoint_recovery() {
 	return 0
 }
 
+# GH#42295: in-review checkpoints whose attempt ended without CLAIM_RELEASED.
+setup_attempt_end_case() {
+	local lease="$1" login="${2:-runner1}"
+	setup_review_case
+	TEST_COMMENTS=$(pages \
+		"$(comment 6506414000 2026-10-29T19:20:00Z COLLABORATOR runner1 'Dispatching worker for #501')" \
+		"$(comment 6506414999 2026-10-29T19:32:30Z COLLABORATOR "$login" "$lease")")
+	return 0
+}
+
+test_attempt_end_recovery() {
+	local want="501 ${SLUG} available --add-label auto-dispatch --remove-assignee runner1"
+	setup_attempt_end_case 'DISPATCH_LEASE phase=terminal expires_at=0'
+	run_pass
+	assert_restored "$want" 'shape A: terminal lease without release is restored' 6506414999
+	setup_attempt_end_case 'DISPATCH_LEASE phase=ready expires_at=1793000000'
+	run_pass
+	assert_restored "$want" 'shape B: expired ready lease without release is restored' 6506414999
+	setup_attempt_end_case 'DISPATCH_LEASE phase=terminal expires_at=0' other
+	run_pass
+	assert_no_write 'terminal lease from a different login is not recovered'
+	setup_attempt_end_case 'DISPATCH_LEASE phase=ready expires_at=9999999999'
+	run_pass
+	assert_no_write 'unexpired ready lease is not recovered'
+	setup_attempt_end_case 'DISPATCH_LEASE phase=ready expires_at=1793329500'
+	run_pass
+	assert_no_write 'ready lease inside the grace period is not recovered'
+	setup_attempt_end_case 'DISPATCH_LEASE phase=terminal expires_at=0'
+	TEST_COMMENTS=$(printf '%s' "$TEST_COMMENTS" | jq -c --argjson c \
+		"$(comment 6506415200 2026-10-29T19:40:00Z COLLABORATOR runner1 'DISPATCH_CLAIM nonce=later')" \
+		'.[0] += [$c]')
+	run_pass
+	assert_no_write 'a claim after the terminal lease is not recovered'
+	return 0
+}
+
 # From PR #36031: exercise the real cadence functions. Runs last because it
 # sources pulse-wrapper-cycle.sh and replaces the pass with a recorder.
 test_cycle_stamp_behavior() {
@@ -848,6 +885,7 @@ main() {
 	test_cycle_wiring
 	test_release_pattern_tracks_continuation_helper
 	test_review_checkpoint_recovery
+	test_attempt_end_recovery
 	test_cycle_stamp_behavior
 	printf '\n%d tests, %d failed\n' "$TESTS_RUN" "$TESTS_FAILED"
 	[[ "$TESTS_FAILED" -eq 0 ]] || return 1

@@ -31,6 +31,8 @@
 # lease after the release, the draft author as sole assignee, at least 30 minutes
 # since release (PULSE_DRAFT_REVIEW_STALE_SECONDS), and unchanged live evidence.
 # Recovery restores auto-dispatch, never readies the PR or launches a new branch.
+# GH#42295: with no CLAIM_RELEASED, the newest trusted owner event may instead be
+# a terminal lease, or a ready lease expired beyond the same grace period.
 #
 # Sourced by pulse-merge.sh. Reuses pulse-merge-partial-continuation.sh
 # (trusted-comment jq definitions, bounded reads, owned assignees) and the
@@ -54,6 +56,7 @@ _PDCU_MARKER_KIND="draft-checkpoint-unblock"
 _PDCU_RELEASE_REASON_PATTERN='^(no_activity|wall_clock_stale|stale_assignment_reset|worker_draft_checkpoint|worker_noop_zero_output|worker_incomplete_exit|worker_not_launched|worker_failed|worker_claim_ready_transition_failed|temp_dir_recovery|clean|worker_complete|watchdog_kill:[A-Za-z0-9_.:-]+|[a-z0-9_]*_stall|[a-z0-9_]*timeout[a-z0-9_]*)$'
 _PDCU_HELD_REASON_PATTERN='^(blocked|push_policy_timeout|network_policy_timeout|worker_ownership_lost)$'
 # A claim or a non-terminal lease after the release means a newer owner.
+_PDCU_LEASE_PATTERN='(^|\n)DISPATCH_LEASE phase='
 _PDCU_OWNER_EVENT_PATTERN='(^|\n)(DISPATCH_CLAIM |DISPATCH_LEASE phase=(?!terminal )|Dispatching worker|(> )?Interactive session claimed)'
 # `items(what)` accepts one REST page or `gh api --paginate --slurp` pages and
 # fails on any other shape, so an unreadable list never reads as empty.
@@ -161,6 +164,77 @@ _pdcu_release_evidence() {
 }
 
 #######################################
+# GH#42295: attempt-ended evidence for the in-review projection when no
+# CLAIM_RELEASED was posted. #aidevops:trust-boundary — the newest trusted
+# owner event must be an unedited DISPATCH_LEASE that is either phase=terminal,
+# or phase=ready whose single expires_at is older than the stale grace period.
+# Any later claim, "Dispatching worker" or live lease makes it the newest event
+# and rejects the evidence.
+# Args: $1=comments JSON
+# Stdout: same TSV shape as _pdcu_release_evidence plus a trailing mode field
+#         (terminal|expired); released_epoch is the lease creation (terminal)
+#         or expiry (expired) time. pr_markers/release_marked use the lease id.
+# Returns: 0 when evidence exists, 1 otherwise
+#######################################
+_pdcu_attempt_end_evidence() {
+	local comments_json="$1"
+	local pr_number="$2"
+	local age="${PULSE_DRAFT_REVIEW_STALE_SECONDS:-1800}" now="" evidence=""
+	[[ "$age" =~ ^[1-9][0-9]*$ ]] || age=1800
+	now=$(date +%s) || return 1
+	evidence=$(printf '%s' "$comments_json" | jq -r --argjson now "$now" --argjson age "$age" \
+		--arg marker "kind=${_PDCU_MARKER_KIND} pr=${pr_number} " \
+		--arg lease "$_PDCU_LEASE_PATTERN" --arg events "$_PMPC_EVENT_PATTERN" "${_PMPC_COMMENTS_JQ_DEFS}"'
+		[comments[] | select(trusted)
+			| {id: ((.id // 0) | tonumber? // 0), created_at, updated_at: (.updated_at // .created_at),
+				login: (.user.login // ""), body: (.body // "")}]
+		| sort_by(.created_at, .id) as $trusted
+		| ([$trusted[] | select(.body | test($events))] | last) as $last
+		| if $last == null then empty
+		elif $last.updated_at != $last.created_at then empty
+		elif ($last.body | test($lease) | not) then empty
+		else
+			($last.created_at | fromdateiso8601) as $created
+			| (if ($last.body | test($lease + "terminal ")) then
+				["terminal", $created]
+			elif ($last.body | test($lease + "ready ")) then
+				([$last.body | split("\n")[] | select(test("^DISPATCH_LEASE phase="))
+					| capture("(^| )expires_at=(?<e>[0-9]+)([ \\r]|$)") | .e | tonumber]) as $exp
+				| if ($exp | length) == 1 and $exp[0] > 0 and $exp[0] <= ($now - $age)
+					then ["expired", $exp[0]] else empty end
+			else empty end) as $mode
+			| select($last.login != "")
+			| [($last.id | tostring), "attempt_ended_" + $mode[0], $last.login,
+				($mode[1] | tostring),
+				([$trusted[] | select(.body | contains($marker))] | length | tostring),
+				(any($trusted[]; .body | contains($marker + "release=" + ($last.id | tostring) + " ")) | tostring),
+				$mode[0]]
+			| @tsv
+		end
+	' 2>/dev/null) || return 1
+	[[ -n "$evidence" ]] || return 1
+	printf '%s' "$evidence"
+	return 0
+}
+
+#######################################
+# Prove the in-review label was applied by the runner (attempt-ended path,
+# where no release comment anchors a time window).
+# Args: $1=timeline JSON, $2=runner login
+# Returns: 0 when the newest `labeled status:in-review` actor is the runner
+#######################################
+_pdcu_review_label_by_runner() {
+	local timeline_json="$1"
+	local runner_login="$2"
+	printf '%s' "$timeline_json" | jq -e --arg runner "$runner_login" "${_PDCU_LIST_JQ_DEFS}"'
+		[items("timeline")[] | select(.event == "labeled" and .label.name? == "status:in-review")]
+		| sort_by(.created_at) | last
+		| . != null and (.actor.login // "") == $runner
+	' >/dev/null 2>&1
+	return $?
+}
+
+#######################################
 # Prove the current status:blocked label came from the release projection.
 # Args: $1=timeline JSON (`gh api --paginate --slurp` pages), $2=runner login,
 #       $3=release epoch
@@ -261,7 +335,7 @@ _pdcu_try_issue() {
 	local repo_slug="$1" issue_json="$2" pr_number="$3" head_sha="$4" stop="${5:-0}"
 	local now_epoch="" status="${6:-blocked}"
 	local issue_num="" comments_json="" evidence="" timeline_json="" assignees="" login=""
-	local release_id="" reason="" runner="" released_epoch="" pr_markers="" release_marked=""
+	local release_id="" reason="" runner="" released_epoch="" pr_markers="" release_marked="" end_mode=""
 	local cap="${PULSE_DRAFT_UNBLOCK_MAX_PER_PR:-3}"
 	local -a transition_args=() logins=()
 	[[ "$cap" =~ ^[1-9][0-9]*$ ]] || cap=3
@@ -271,8 +345,16 @@ _pdcu_try_issue() {
 		return 1
 	fi
 	if ! evidence=$(_pdcu_release_evidence "$comments_json" "$pr_number"); then
-		_pdcu_log "$repo_slug" "$issue_num" "$pr_number" "kept blocked: no current trusted worker release"
-		return 1
+		# GH#42295: an in-review checkpoint whose attempt ended without
+		# CLAIM_RELEASED may prove the end with a terminal or expired lease.
+		if [[ "$status" == in-review ]] &&
+			evidence=$(_pdcu_attempt_end_evidence "$comments_json" "$pr_number"); then
+			end_mode="${evidence##*$'\t'}"
+			evidence="${evidence%$'\t'*}"
+		else
+			_pdcu_log "$repo_slug" "$issue_num" "$pr_number" "kept blocked: no current trusted worker release"
+			return 1
+		fi
 	fi
 	IFS=$'\t' read -r release_id reason runner released_epoch pr_markers release_marked <<<"$evidence"
 	# Tab is IFS whitespace, so an empty field would shift the rest: validate all.
@@ -282,7 +364,9 @@ _pdcu_try_issue() {
 		_pdcu_log "$repo_slug" "$issue_num" "$pr_number" "kept blocked: release evidence unreadable"
 		return 1
 	fi
-	if [[ ! "$reason" =~ $_PDCU_RELEASE_REASON_PATTERN || "$reason" =~ $_PDCU_HELD_REASON_PATTERN ]]; then
+	# Attempt-ended evidence carries no release reason to classify.
+	if [[ -z "$end_mode" ]] &&
+		[[ ! "$reason" =~ $_PDCU_RELEASE_REASON_PATTERN || "$reason" =~ $_PDCU_HELD_REASON_PATTERN ]]; then
 		_pdcu_log "$repo_slug" "$issue_num" "$pr_number" "kept blocked: release reason ${reason} is held or not continuable"
 		return 1
 	fi
@@ -295,7 +379,12 @@ _pdcu_try_issue() {
 		_pdcu_log "$repo_slug" "$issue_num" "$pr_number" "kept blocked: timeline unreadable"
 		return 1
 	fi
-	if ! _pdcu_block_from_release "$timeline_json" "$runner" "$released_epoch" "$status"; then
+	if [[ -n "$end_mode" ]]; then
+		if ! _pdcu_review_label_by_runner "$timeline_json" "$runner"; then
+			_pdcu_log "$repo_slug" "$issue_num" "$pr_number" "kept in-review: status:in-review was not applied by the lease owner"
+			return 1
+		fi
+	elif ! _pdcu_block_from_release "$timeline_json" "$runner" "$released_epoch" "$status"; then
 		_pdcu_log "$repo_slug" "$issue_num" "$pr_number" "kept blocked: status:blocked was not applied by the ${reason} release projection"
 		return 1
 	fi
@@ -305,7 +394,7 @@ _pdcu_try_issue() {
 	fi
 	if [[ "$status" == in-review ]]; then
 		if ! _pdcu_review_evidence "$repo_slug" "$issue_json" "$pr_number" "$head_sha" \
-			"$comments_json" "$runner" "$released_epoch"; then
+			"$comments_json" "$runner" "$released_epoch" "$end_mode"; then
 			_pdcu_log "$repo_slug" "$issue_num" "$pr_number" "kept in-review: stale terminal ownership or live checkpoint evidence not proven"
 			return 1
 		fi
@@ -342,18 +431,20 @@ _pdcu_try_issue() {
 #######################################
 _pdcu_review_evidence() {
 	local repo_slug="$1" issue_json="$2" pr_number="$3" head_sha="$4"
-	local comments_json="$5" runner="$6" released_epoch="$7"
+	local comments_json="$5" runner="$6" released_epoch="$7" end_mode="${8:-}"
+	local lease_phase="terminal"
 	local issue_num="" age="${PULSE_DRAFT_REVIEW_STALE_SECONDS:-1800}" now="" pr="" live="" fresh="" trusted=""
 	[[ "$age" =~ ^[1-9][0-9]*$ ]] || age=1800
 	now=$(date +%s) || return 1
 	[[ $((now - released_epoch)) -ge "$age" ]] || return 1
+	[[ "$end_mode" != expired ]] || lease_phase="ready"
 	printf '%s' "$comments_json" | jq -e --arg runner "$runner" --argjson released "$released_epoch" \
-		"${_PMPC_COMMENTS_JQ_DEFS}"'
-		[comments[] | select(trusted) | select(.body | test("(^|\n)DISPATCH_LEASE phase="))]
+		--arg lease "$_PDCU_LEASE_PATTERN" --arg phase "$lease_phase" --arg mode "$end_mode" "${_PMPC_COMMENTS_JQ_DEFS}"'
+		[comments[] | select(trusted) | select(.body | test($lease))]
 		| sort_by(.created_at, .id) | last
 		| . != null and .user.login == $runner and (.updated_at // .created_at) == .created_at
-			and (.created_at | fromdateiso8601) >= $released
-			and (.body | test("(^|\n)DISPATCH_LEASE phase=terminal "))
+			and ($mode == "expired" or (.created_at | fromdateiso8601) >= $released)
+			and (.body | test($lease + $phase + " "))
 	' >/dev/null 2>&1 || return 1
 	pr=$(_pmpc_gh_read api "repos/${repo_slug}/pulls/${pr_number}" 2>/dev/null) || return 1
 	printf '%s' "$pr" | jq -e --arg runner "$runner" --arg head "$head_sha" --arg state open '
