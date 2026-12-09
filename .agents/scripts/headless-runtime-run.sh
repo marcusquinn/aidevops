@@ -149,9 +149,11 @@ _prepare_cmd_run_worker_identity() {
 	_ensure_worker_attempt_identity
 	print_info "[lifecycle] prelaunch_lease_renew_start session=$session_key pid=$$"
 	if ! _hrw_renew_dispatch_prelaunch_lease "$session_key"; then
-		print_warning "Dispatch prelaunch lease expired before worker startup — deferring session $session_key"
+		# GH#42301: name the allowlisted DISPATCH_LEASE_TRANSITION_DENIED reason.
+		local deny_reason="${_HRW_PRELAUNCH_LEASE_DENY_REASON:-unclassified}"
+		print_warning "Dispatch prelaunch lease renewal denied before worker startup (reason=${deny_reason}) — deferring session $session_key"
 		_hrw_record_terminal_outcome "$session_key" "$_HRW_TELEMETRY_DEFERRED" "prelaunch_lease_renewal_failed"
-		_hrff_write_external_outcome "$session_key" "prelaunch_lease_renewal_failed" "0" "$_HRFF_RETRY_CLASS_INFRASTRUCTURE" || true
+		_hrff_write_external_outcome "$session_key" "prelaunch_lease_renewal_failed:${deny_reason}" "0" "$_HRFF_RETRY_CLASS_INFRASTRUCTURE" || true
 		return 1
 	fi
 	print_info "[lifecycle] prelaunch_lease_renew_done session=$session_key pid=$$"
