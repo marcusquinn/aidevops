@@ -2532,7 +2532,7 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 - [x] t19568 Canonical Git guard classifies by $PWD, so it refuses operations whose target is not canonical #bug #type:bug ref:GH#41602 pr:#41705 completed:2026-12-06
 - [x] t19566 Chat agent: @mention-driven OpenCode sessions per Nextcloud Talk channel #enhancement ref:GH#41600 pr:#41614 completed:2026-12-06
 - [x] t19563 Release lane dead end: recovered tagless reserved lane with dead own-host executor cannot be resumed, recovered or reconciled #auto-dispatch #bug #fix-the-fixer ref:GH#41597 pr:#41785 completed:2026-12-07
-- [ ] t19592 fix(opencode-db-archive): idle-event expiry runs 7-10x slower than event inflow on 100 GB DBs under the scheduled Background QoS window #bug ref:GH#41712
+- [x] t19592 fix(opencode-db-archive): idle-event expiry runs 7-10x slower than event inflow on 100 GB DBs under the scheduled Background QoS window #bug ref:GH#41712 pr:#42214 completed:2026-12-08
 
 - [x] t19597 fix(dispatch): retire a delivered previous-attempt worktree when the continuation selector skips it #auto-dispatch #bug ref:GH#41730 pr:#41918 completed:2026-12-07
 
@@ -2557,3 +2557,5 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 - [x] t19624 fix(worktree-sparse): sparse config read from stale canonical working tree; worker trees silently get full checkouts #auto-dispatch #bug ref:GH#41959 pr:#42129 completed:2026-12-08
 
 - [ ] t19537 Scheduler setup-failure suite claims macOS executability but dies in its second test there #auto-dispatch #bug #type:bug ref:GH#41482
+
+- [ ] t19637 fix(worktree-archive): sparse-checkout worktrees fail archive snapshot with git_admin:unknown_entry:info and are never retired #bug ref:GH#42213
