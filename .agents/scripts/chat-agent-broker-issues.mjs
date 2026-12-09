@@ -9,7 +9,7 @@
 
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { BrokerError } from "./chat-agent-broker-files.mjs";
+import { BrokerError } from "./chat-agent-broker-paths.mjs";
 
 const HOLD = "hold-for-review";
 const ORIGIN = "origin:interactive";

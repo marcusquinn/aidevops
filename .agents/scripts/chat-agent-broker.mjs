@@ -14,57 +14,45 @@
 // channel or after the turn has ended. The HMAC key lives outside the sandbox.
 
 import { createServer } from "node:http";
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { join } from "node:path";
 import { homedir } from "node:os";
 import { NextcloudClient } from "./chat-agent-talk.mjs";
-import { FileScope, BrokerError, cleanRel, scopeRoots } from "./chat-agent-broker-files.mjs";
+import { FileScope } from "./chat-agent-broker-files.mjs";
+import { BrokerError, cleanRel, scopeRoots } from "./chat-agent-broker-paths.mjs";
+import { loadKey, send, readBody } from "./chat-agent-broker-http.mjs";
 import { IssueDesk } from "./chat-agent-broker-issues.mjs";
+import { brokerPromptSection } from "./chat-agent-broker-prompt.mjs";
 
 const AUDIENCE_CACHE_MS = 60000;
-const MAX_BODY = 256 * 1024;
 const MAX_LINKS = 25;
 
-function loadKey(file) {
-  if (!existsSync(file)) {
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, randomBytes(32).toString("hex"), { mode: 0o600 });
-  }
-  const key = readFileSync(file, "utf8").trim();
-  if (key.length < 32) throw new Error(`broker key ${file} is too short`);
-  return key;
+/** Nextcloud users a Talk participant stands for, or null when it is not a known account. */
+function participantUsers(p, roles) {
+  if (p.actorType === "users") return [p.actorId];
+  // Talk also lists each group member as a user participant; expand from roles as well.
+  if (p.actorType === "groups") return Object.keys(roles).filter((u) => (roles[u] || []).includes(p.actorId));
+  return null;
 }
 
-function send(res, status, body, headers = {}) {
-  const json = typeof body === "string" ? body : JSON.stringify(body, null, 1);
-  res.writeHead(status, { "Content-Type": typeof body === "string" ? "text/plain; charset=utf-8" : "application/json", ...headers });
-  res.end(json);
-}
+const findLimit = (value) => Math.min(200, Math.max(1, Number(value) || 50));
 
-function readBody(req) {
-  return new Promise((resolve, reject) => {
-    let size = 0;
-    const chunks = [];
-    req.on("data", (c) => {
-      size += c.length;
-      if (size > MAX_BODY) {
-        reject(new BrokerError(413, "request body too large"));
-        req.destroy();
-        return;
-      }
-      chunks.push(c);
-    });
-    req.on("end", () => {
-      try {
-        resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {});
-      } catch {
-        reject(new BrokerError(400, "body must be JSON"));
-      }
-    });
-    req.on("error", reject);
-  });
-}
+// Handlers return {status?, body, headers?} or {stream, size}. Every route needs a live capability.
+const ROUTES = {
+  "GET /v1/scope": (b, c) => b.scopeInfo(c.turn),
+  "GET /v1/files/list": async (b, c) => ({ body: b.requireFiles().list(c.path(), await c.roots()) }),
+  "GET /v1/files/find": async (b, c) => ({ body: b.requireFiles().find(c.q.get("q"), c.path(), await c.roots(), findLimit(c.q.get("limit"))) }),
+  "GET /v1/files/read": async (b, c) => {
+    const r = await b.requireFiles().read(c.path(), await c.roots(), c.q.get("offset"), c.q.get("limit"));
+    return { body: r.text, headers: { "X-Total-Chars": String(r.total), "X-Offset": String(r.offset) } };
+  },
+  "GET /v1/files/raw": async (b, c) => b.requireFiles().raw(c.path(), await c.roots()),
+  "GET /v1/files/link": async (b, c) => ({ body: await b.links(c.q.getAll("path"), await c.roots()) }),
+  "POST /v1/issues": (b, c) => b.fileIssue(c.turn, c.req),
+  "GET /v1/issues/search": async (b, c) => ({ body: await b.requireIssues().search(c.q.get("q")) }),
+  "GET /v1/issues/view": async (b, c) => ({ body: await b.requireIssues().view(c.q.get("number")) }),
+};
+
 
 export class Broker {
   constructor(ctx) {
@@ -113,14 +101,9 @@ export class Broker {
     const unknown = [];
     const roles = { ...cfg.users, ...state.roles };
     for (const p of await nc.participants(token)) {
-      if (p.actorType === "users") {
-        if (p.actorId !== uid) users.add(p.actorId);
-      } else if (p.actorType === "groups") {
-        // Talk also lists each group member as a user participant; expand from roles as well.
-        for (const [u, groups] of Object.entries(roles)) if (u !== uid && (groups || []).includes(p.actorId)) users.add(u);
-      } else {
-        unknown.push(`${p.actorType}:${p.displayName || p.actorId}`);
-      }
+      const found = participantUsers(p, roles);
+      if (!found) unknown.push(`${p.actorType}:${p.displayName || p.actorId}`);
+      for (const u of found || []) if (u !== uid) users.add(u);
     }
     const value = { users: [...users].sort(), unknown };
     this.audiences.set(token, { at: Date.now(), value });
@@ -165,52 +148,41 @@ export class Broker {
     return { channel: rs.name || turn.token, url: `${this.ctx.cfg.nextcloud.url}/call/${turn.token}`, messageId: turn.mentions.at(-1)?.id };
   }
 
+  async scopeInfo(turn) {
+    const { aud, roots, reason } = await this.roots(turn.token);
+    const body = {
+      channel: this.where(turn).channel,
+      requesters: [...new Set(turn.mentions.map((m) => m.actorId))],
+      audience: aud.users,
+      unknownParticipants: aud.unknown,
+      fileRoots: this.files ? roots : null,
+      issues: this.issues ? { repo: this.issues.repo, filedThisTurn: turn.issuesFiled || [] } : null,
+    };
+    if (this.files && reason) body.fileScopeClosed = reason;
+    return { body };
+  }
+
+  async fileIssue(turn, req) {
+    const desk = this.requireIssues();
+    const created = await desk.create(await readBody(req), turn, this.where(turn), this.ctx.cfg.displayName);
+    this.ctx.save();
+    return { status: 201, body: created };
+  }
+
   async route(req, res) {
     const url = new URL(req.url, this.url);
-    const q = url.searchParams;
     const turn = this.verify(req.headers.authorization);
-    const scope = () => this.roots(turn.token);
-    const route = `${req.method} ${url.pathname}`;
-    switch (route) {
-      case "GET /v1/scope": {
-        const { aud, roots, reason } = await scope();
-        return send(res, 200, {
-          ...(this.files && reason ? { fileScopeClosed: reason } : {}),
-          channel: this.where(turn).channel,
-          requesters: [...new Set(turn.mentions.map((m) => m.actorId))],
-          audience: aud.users,
-          unknownParticipants: aud.unknown,
-          fileRoots: this.files ? roots : null,
-          issues: this.issues ? { repo: this.issues.repo, filedThisTurn: turn.issuesFiled || [] } : null,
-        });
-      }
-      case "GET /v1/files/list": return send(res, 200, this.requireFiles().list(cleanRel(q.get("path")), (await scope()).roots));
-      case "GET /v1/files/find": {
-        const limit = Math.min(200, Math.max(1, Number(q.get("limit")) || 50));
-        return send(res, 200, this.requireFiles().find(q.get("q"), cleanRel(q.get("path")), (await scope()).roots, limit));
-      }
-      case "GET /v1/files/read": {
-        const r = await this.requireFiles().read(cleanRel(q.get("path")), (await scope()).roots, q.get("offset"), q.get("limit"));
-        return send(res, 200, r.text, { "X-Total-Chars": String(r.total), "X-Offset": String(r.offset) });
-      }
-      case "GET /v1/files/raw": {
-        const { stream, size } = this.requireFiles().raw(cleanRel(q.get("path")), (await scope()).roots);
-        res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": String(size) });
-        stream.pipe(res);
-        return undefined;
-      }
-      case "GET /v1/files/link": return send(res, 200, await this.links(q.getAll("path"), (await scope()).roots));
-      case "POST /v1/issues": {
-        const desk = this.requireIssues();
-        const body = await readBody(req);
-        const created = await desk.create(body, turn, this.where(turn), this.ctx.cfg.displayName);
-        this.ctx.save();
-        return send(res, 201, created);
-      }
-      case "GET /v1/issues/search": return send(res, 200, await this.requireIssues().search(q.get("q")));
-      case "GET /v1/issues/view": return send(res, 200, await this.requireIssues().view(q.get("number")));
-      default: throw new BrokerError(404, `unknown endpoint ${route}`);
+    const key = `${req.method} ${url.pathname}`;
+    const handler = ROUTES[key];
+    if (!handler) throw new BrokerError(404, `unknown endpoint ${key}`);
+    const call = { turn, req, q: url.searchParams, path: () => cleanRel(url.searchParams.get("path")), roots: async () => (await this.roots(turn.token)).roots };
+    const out = await handler(this, call);
+    if (out.stream) {
+      res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": String(out.size) });
+      out.stream.pipe(res);
+      return;
     }
+    send(res, out.status || 200, out.body, out.headers);
   }
 
   start() {
@@ -233,27 +205,7 @@ export class Broker {
 
   /** System prompt section for one turn: the capability and how to use it. */
   promptSection(turn) {
-    const cap = this.capability(turn);
-    const h = `-H "Authorization: Bearer ${cap}"`;
-    const lines = [
-      "## Broker (files and issues)",
-      `This turn's capability (valid until you reply; never post it in the channel): \`${cap}\``,
-      `Base URL ${this.url}. Every request needs ${h}. Paths are relative to the shared Nextcloud files root; percent-encode them in the quoted URL (\`'${this.url}/v1/files/list?path=Brand%20Assets'\`, \`/\` as %2F). Do not use \`curl -G --data-urlencode\`: the command policy blocks it.`,
-      `- \`curl -s ${h} ${this.url}/v1/scope\`: who is in this channel, the requesters, and the folders you may use here.`,
-    ];
-    if (this.files) {
-      lines.push(
-        `- \`/v1/files/list?path=\`, \`/v1/files/find?q=&path=\`, \`/v1/files/read?path=&offset=&limit=\` (text; PDF, Word and Excel are extracted), \`/v1/files/raw?path=\` (bytes; save under your scratch folder, delete afterwards)${this.dav ? ", `/v1/files/link?path=` (repeatable: clickable /f/ links; give one for every file you mention)" : ""}.`,
-        "- File access is limited to what every person in this channel can see in Nextcloud. A 403 means someone here cannot see it: say so and suggest a direct message or a channel with the right people; never work around it.",
-      );
-    }
-    if (this.issues) {
-      lines.push(
-        `- Issues on ${this.issues.repo}: \`/v1/issues/search?q=\` (check for duplicates first; ${this.issues.cfg.searchAll ? "titles of all issues" : `only issues labelled ${this.issues.marker}`}), \`/v1/issues/view?number=\`${this.issues.marker ? ` (issues labelled ${this.issues.marker})` : ""}, and \`curl -s ${h} -H 'Content-Type: application/json' -X POST ${this.url}/v1/issues --data @issue.json\` with {"type": "${Object.keys(this.issues.cfg.typeLabels).join("\"|\"")}", "title", "body"}.`,
-        "- The broker adds the review hold, the requester labels and a footer naming who asked, here; you cannot change them. File only after the requester has confirmed your summary, and reply with the issue link.",
-      );
-    }
-    return lines.join("\n");
+    return brokerPromptSection(this, this.capability(turn));
   }
 }
 
