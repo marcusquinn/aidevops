@@ -249,7 +249,7 @@ It does this in order:
    stop`.
 2. Archives old sessions with `opencode-db-archive.sh archive
    --worker-retention-days ${MAINTENANCE_WINDOW_WORKER_RETENTION_DAYS:-7}
-   --interactive-retention-days ${MAINTENANCE_WINDOW_INTERACTIVE_RETENTION_DAYS:-90}
+   --interactive-retention-days ${MAINTENANCE_WINDOW_INTERACTIVE_RETENTION_DAYS:-30}
    --keep-sessions ${MAINTENANCE_WINDOW_KEEP_SESSIONS}`. A legacy
    `MAINTENANCE_WINDOW_RETENTION_DAYS` (or `--retention-days N`) sets both.
 3. Runs normal maintenance, including final post-VACUUM WAL checkpoint.

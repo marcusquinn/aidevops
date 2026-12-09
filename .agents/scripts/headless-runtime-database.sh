@@ -31,6 +31,29 @@ readonly _HEADLESS_RUNTIME_DATABASE_LOADED=1
 readonly _HEADLESS_SQL_SELECT="SELECT"
 # Discard target for worker DB init steps with no SQLite stderr to keep.
 readonly _HEADLESS_DB_NO_ERR_FILE="/dev/null"
+readonly _HEADLESS_SESSION_TABLE_V1="session"
+readonly _HEADLESS_SESSION_TABLE_V2="session_v2"
+
+_headless_shared_opencode_db() {
+	if [[ "${AIDEVOPS_OPENCODE_PROFILE:-}" == "v2" ]]; then
+		local v2_data="${AIDEVOPS_OPENCODE_V2_DATA_HOME:-${AIDEVOPS_OPENCODE_V2_ROOT:+${AIDEVOPS_OPENCODE_V2_ROOT}/data}}"
+		v2_data="${v2_data:-${HOME}/.aidevops/runtimes/opencode-v2/data}"
+		printf '%s/opencode/opencode.db' "$v2_data"
+		return 0
+	fi
+	printf '%s/.local/share/opencode/opencode.db' "${HOME}"
+	return 0
+}
+
+_headless_session_table() {
+	local db_path="$1"
+	if _opencode_db_has_table "$db_path" "$_HEADLESS_SESSION_TABLE_V2" && ! _opencode_db_has_table "$db_path" "$_HEADLESS_SESSION_TABLE_V1"; then
+		printf '%s' "$_HEADLESS_SESSION_TABLE_V2"
+		return 0
+	fi
+	printf '%s' "$_HEADLESS_SESSION_TABLE_V1"
+	return 0
+}
 
 # Resolve SCRIPT_DIR if not set by caller for defensive standalone sourcing.
 if [[ -z "${SCRIPT_DIR:-}" ]]; then
@@ -468,8 +491,9 @@ _initialize_worker_db_from_shared_schema() {
 _merge_worker_db() {
 	local isolated_dir="$1"
 	local worker_db="${isolated_dir}/opencode/opencode.db"
-	local shared_db="${HOME}/.local/share/opencode/opencode.db"
-	local worker_db_sql session_tables project_tables table_name table_identifier column_list
+	local shared_db=""
+	shared_db=$(_headless_shared_opencode_db)
+	local worker_db_sql session_tables project_tables table_name table_identifier column_list session_table
 	local delete_session_sql="" copy_session_sql=""
 	local delete_project_sql="" copy_project_sql=""
 	local delete_event_sequence_sql="" copy_event_sequence_sql=""
@@ -482,39 +506,40 @@ _merge_worker_db() {
 		return 1
 	fi
 	_opencode_db_graph_schema_matches "$worker_db" "$shared_db" || return 1
+	session_table=$(_headless_session_table "$shared_db")
 	session_tables=$(_opencode_db_tables_with_column "$shared_db" session_id) || return 1
 	while IFS= read -r table_name; do
-		[[ -n "$table_name" && "$table_name" != "session" ]] || continue
+		[[ -n "$table_name" && "$table_name" != "$session_table" ]] || continue
 		_opencode_db_quote_identifier "$table_name" table_identifier || return 1
-		delete_session_sql="${delete_session_sql}DELETE FROM main.${table_identifier} WHERE session_id IN (SELECT id FROM worker.session);"$'\n'
+		delete_session_sql="${delete_session_sql}DELETE FROM main.${table_identifier} WHERE session_id IN (SELECT id FROM worker.${session_table});"$'\n'
 		column_list=$(_opencode_db_named_column_list "$worker_db" "$shared_db" "$table_name") || return 1
-		copy_session_sql="${copy_session_sql}INSERT OR REPLACE INTO main.${table_identifier} (${column_list}) SELECT ${column_list} FROM worker.${table_identifier} WHERE session_id IN (SELECT id FROM worker.session);"$'\n'
+		copy_session_sql="${copy_session_sql}INSERT OR REPLACE INTO main.${table_identifier} (${column_list}) SELECT ${column_list} FROM worker.${table_identifier} WHERE session_id IN (SELECT id FROM worker.${session_table});"$'\n'
 	done <<-TABLES
 		${session_tables}
 	TABLES
 	project_tables=$(_opencode_db_tables_with_column "$shared_db" project_id) || return 1
 	while IFS= read -r table_name; do
-		case "$table_name" in project | session | "") continue ;; esac
+		case "$table_name" in project | session | session_v2 | "") continue ;; esac
 		_opencode_db_quote_identifier "$table_name" table_identifier || return 1
-		delete_project_sql="${delete_project_sql}DELETE FROM main.${table_identifier} WHERE project_id IN (SELECT project_id FROM worker.session);"$'\n'
+		delete_project_sql="${delete_project_sql}DELETE FROM main.${table_identifier} WHERE project_id IN (SELECT project_id FROM worker.${session_table});"$'\n'
 		column_list=$(_opencode_db_named_column_list "$worker_db" "$shared_db" "$table_name") || return 1
-		copy_project_sql="${copy_project_sql}INSERT OR REPLACE INTO main.${table_identifier} (${column_list}) SELECT ${column_list} FROM worker.${table_identifier} WHERE project_id IN (SELECT project_id FROM worker.session);"$'\n'
+		copy_project_sql="${copy_project_sql}INSERT OR REPLACE INTO main.${table_identifier} (${column_list}) SELECT ${column_list} FROM worker.${table_identifier} WHERE project_id IN (SELECT project_id FROM worker.${session_table});"$'\n'
 	done <<-TABLES
 		${project_tables}
 	TABLES
 	if _opencode_db_has_table "$shared_db" "event_sequence"; then
 		column_list=$(_opencode_db_named_column_list "$worker_db" "$shared_db" event_sequence) || return 1
-		delete_event_sequence_sql="DELETE FROM main.event_sequence WHERE aggregate_id IN (SELECT id FROM worker.session);"
-		copy_event_sequence_sql="INSERT OR REPLACE INTO main.event_sequence (${column_list}) SELECT ${column_list} FROM worker.event_sequence WHERE aggregate_id IN (SELECT id FROM worker.session);"
+		delete_event_sequence_sql="DELETE FROM main.event_sequence WHERE aggregate_id IN (SELECT id FROM worker.${session_table});"
+		copy_event_sequence_sql="INSERT OR REPLACE INTO main.event_sequence (${column_list}) SELECT ${column_list} FROM worker.event_sequence WHERE aggregate_id IN (SELECT id FROM worker.${session_table});"
 	fi
 	if _opencode_db_has_table "$shared_db" "event"; then
 		column_list=$(_opencode_db_named_column_list "$worker_db" "$shared_db" event) || return 1
-		delete_event_sql="DELETE FROM main.event WHERE aggregate_id IN (SELECT id FROM worker.session);"
-		copy_event_sql="INSERT OR REPLACE INTO main.event (${column_list}) SELECT ${column_list} FROM worker.event WHERE aggregate_id IN (SELECT id FROM worker.session);"
+		delete_event_sql="DELETE FROM main.event WHERE aggregate_id IN (SELECT id FROM worker.${session_table});"
+		copy_event_sql="INSERT OR REPLACE INTO main.event (${column_list}) SELECT ${column_list} FROM worker.event WHERE aggregate_id IN (SELECT id FROM worker.${session_table});"
 	fi
 	local project_columns session_columns merge_error=""
 	project_columns=$(_opencode_db_named_column_list "$worker_db" "$shared_db" project) || return 1
-	session_columns=$(_opencode_db_named_column_list "$worker_db" "$shared_db" session) || return 1
+	session_columns=$(_opencode_db_named_column_list "$worker_db" "$shared_db" "$session_table") || return 1
 
 	worker_db_sql=$(sql_escape "$worker_db")
 	if ! merge_error=$(sqlite3 "$shared_db" 2>&1 >/dev/null <<-SQL
@@ -527,9 +552,9 @@ _merge_worker_db() {
 		${delete_event_sql}
 		${delete_event_sequence_sql}
 		INSERT OR IGNORE INTO main.project (${project_columns}) SELECT ${project_columns} FROM worker.project
-			WHERE id IN (SELECT project_id FROM worker.session);
+			WHERE id IN (SELECT project_id FROM worker.${session_table});
 		${copy_project_sql}
-		INSERT OR REPLACE INTO main.session (${session_columns}) SELECT ${session_columns} FROM worker.session;
+		INSERT OR REPLACE INTO main.${session_table} (${session_columns}) SELECT ${session_columns} FROM worker.${session_table};
 		${copy_session_sql}
 		${copy_event_sequence_sql}
 		${copy_event_sql}
@@ -555,9 +580,10 @@ _merge_worker_db() {
 _record_worker_sessions() {
 	local worker_db="$1"
 	local state_db="${STATE_DB:-}"
-	local worker_db_sql
+	local worker_db_sql session_table
 	[[ -n "$state_db" && -f "$worker_db" ]] || return 0
 	[[ -f "$state_db" ]] || return 0
+	session_table=$(_headless_session_table "$worker_db")
 	worker_db_sql=$(sql_escape "$worker_db")
 	sqlite3 "$state_db" >/dev/null 2>&1 <<-SQL || return 1
 		.bail on
@@ -567,7 +593,7 @@ _record_worker_sessions() {
 			recorded_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 		);
 		ATTACH DATABASE '${worker_db_sql}' AS worker;
-		INSERT OR IGNORE INTO main.worker_sessions (session_id) SELECT id FROM worker.session;
+		INSERT OR IGNORE INTO main.worker_sessions (session_id) SELECT id FROM worker.${session_table};
 		DETACH DATABASE worker;
 	SQL
 	return 0
@@ -662,16 +688,17 @@ SELECT (SELECT COUNT(*) FROM source_schema.${table_identifier} WHERE ${scope_ide
 _verify_worker_db_merge() {
 	local source_db="$1"
 	local destination_db="$2"
-	local table_name session_tables project_tables
-	local session_scope_query="${_HEADLESS_SQL_SELECT} id FROM source_schema.session"
+	local table_name session_tables project_tables session_table
+	session_table=$(_headless_session_table "$source_db")
+	local session_scope_query="${_HEADLESS_SQL_SELECT} id FROM source_schema.${session_table}"
 	_opencode_db_graph_schema_matches "$source_db" "$destination_db" || return 1
-	_opencode_db_scoped_table_counts_match "$source_db" "$destination_db" session id \
+	_opencode_db_scoped_table_counts_match "$source_db" "$destination_db" "$session_table" id \
 		"$session_scope_query" || return 1
 	_opencode_db_scoped_table_counts_match "$source_db" "$destination_db" project id \
-		"${_HEADLESS_SQL_SELECT} project_id FROM source_schema.session" || return 1
+		"${_HEADLESS_SQL_SELECT} project_id FROM source_schema.${session_table}" || return 1
 	session_tables=$(_opencode_db_tables_with_column "$source_db" session_id) || return 1
 	while IFS= read -r table_name; do
-		case "$table_name" in session | "") continue ;; esac
+		case "$table_name" in session | session_v2 | "") continue ;; esac
 		_opencode_db_scoped_table_counts_match "$source_db" "$destination_db" "$table_name" session_id \
 			"$session_scope_query" || return 1
 	done <<-TABLES
@@ -679,9 +706,9 @@ _verify_worker_db_merge() {
 	TABLES
 	project_tables=$(_opencode_db_tables_with_column "$source_db" project_id) || return 1
 	while IFS= read -r table_name; do
-		case "$table_name" in project | session | "") continue ;; esac
+		case "$table_name" in project | session | session_v2 | "") continue ;; esac
 		_opencode_db_scoped_table_counts_match "$source_db" "$destination_db" "$table_name" project_id \
-			"${_HEADLESS_SQL_SELECT} project_id FROM source_schema.session" || return 1
+			"${_HEADLESS_SQL_SELECT} project_id FROM source_schema.${session_table}" || return 1
 	done <<-TABLES
 		${project_tables}
 	TABLES
@@ -818,7 +845,8 @@ _quarantine_worker_db() {
 #######################################
 _replay_preserved_worker_dbs() {
 	local recovery_root="${AIDEVOPS_WORKER_DB_RECOVERY_DIR:-${HOME}/.aidevops/.agent-workspace/work/worker-db-recovery}"
-	local shared_db="${HOME}/.local/share/opencode/opencode.db"
+	local shared_db=""
+	shared_db=$(_headless_shared_opencode_db)
 	local replay_lock="${recovery_root}/.replay.lock"
 	local recovery_db recovery_dir replay_dir suffix check_result check_status copy_failed replay_failed=0
 	[[ -d "$recovery_root" && -f "$shared_db" ]] || return 0
@@ -866,45 +894,35 @@ _replay_preserved_worker_dbs() {
 _ensure_shared_session_active() {
 	local shared_db="$1"
 	local session_id="$2"
-	local session_id_sql session_exists
+	local session_id_sql session_exists session_table
 	session_id_sql=$(sql_escape "$session_id")
-	session_exists=$(sqlite3_with_timeout "$shared_db" "${_HEADLESS_SQL_SELECT} COUNT(*) FROM session WHERE id = '${session_id_sql}';" 2>/dev/null) || return 1
+	session_table=$(_headless_session_table "$shared_db")
+	session_exists=$(sqlite3_with_timeout "$shared_db" "${_HEADLESS_SQL_SELECT} COUNT(*) FROM ${session_table} WHERE id = '${session_id_sql}';" 2>/dev/null) || return 1
 	[[ "$session_exists" != "1" ]] || return 0
 	_restore_archived_worker_session "$shared_db" "$session_id" || return 1
-	session_exists=$(sqlite3_with_timeout "$shared_db" "${_HEADLESS_SQL_SELECT} COUNT(*) FROM session WHERE id = '${session_id_sql}';" 2>/dev/null) || return 1
+	session_exists=$(sqlite3_with_timeout "$shared_db" "${_HEADLESS_SQL_SELECT} COUNT(*) FROM ${session_table} WHERE id = '${session_id_sql}';" 2>/dev/null) || return 1
 	[[ "$session_exists" == "1" ]] || return 1
 	return 0
 }
 
-#######################################
-# Seed a continuation session into a worker's isolated OpenCode DB.
-# Called before `opencode run --session <id> --continue` so retries launched
-# with a fresh XDG_DATA_HOME can resolve the persisted conversation locally.
-# Copies the selected session plus every current session/project-owned table and
-# event aggregate. When a retry moved to a replacement worktree, the isolated
-# copy is rebound to that directory; the shared session stays unchanged.
-#######################################
 _seed_worker_db_session_context() {
 	local isolated_dir="$1"
 	local session_id="$2"
 	local current_work_dir="${3:-}"
 	local worker_db="${isolated_dir}/opencode/opencode.db"
-	local shared_db="${HOME}/.local/share/opencode/opencode.db"
+	local shared_db="" session_table=""
+	shared_db=$(_headless_shared_opencode_db)
 	local shared_db_sql session_id_sql current_work_dir_sql="" column_list
 	local session_tables project_tables table_name table_identifier
-	local clear_session_sql="" copy_session_sql=""
-	local clear_project_sql="" copy_project_sql=""
-	local clear_event_sequence_sql="" copy_event_sequence_sql=""
-	local clear_event_sql="" copy_event_sql=""
+	local clear_session_sql="" copy_session_sql="" clear_project_sql="" copy_project_sql=""
+	local clear_event_sequence_sql="" copy_event_sequence_sql="" clear_event_sql="" copy_event_sql=""
 
-	[[ -n "$isolated_dir" && -n "$session_id" ]] || return 1
-	[[ -f "$shared_db" ]] || return 1
+	[[ -n "$isolated_dir" && -n "$session_id" && -f "$shared_db" ]] || return 1
 	mkdir -p "${isolated_dir}/opencode" 2>/dev/null || return 1
 	session_id_sql=$(sql_escape "$session_id")
+	session_table=$(_headless_session_table "$shared_db")
 	_ensure_shared_session_active "$shared_db" "$session_id" || return 1
 
-	# Build a schema-only DB, then synchronise migration ledgers. This avoids a
-	# multi-gigabyte full backup while preserving OpenCode migration state.
 	if [[ ! -f "$worker_db" ]]; then
 		if ! _initialize_worker_db_from_shared_schema "$worker_db" "$shared_db"; then
 			_archive_partial_worker_db "$worker_db" "schema-seed-failed"
@@ -922,7 +940,7 @@ _seed_worker_db_session_context() {
 	session_tables=$(_opencode_db_tables_with_column "$shared_db" session_id) || return 1
 	project_tables=$(_opencode_db_tables_with_column "$shared_db" "project_id") || return 1
 	while IFS= read -r table_name; do
-		[[ -n "$table_name" && "$table_name" != "session" ]] || continue
+		[[ -n "$table_name" && "$table_name" != "$session_table" ]] || continue
 		_opencode_db_quote_identifier "$table_name" table_identifier || return 1
 		clear_session_sql="${clear_session_sql}DELETE FROM main.${table_identifier};"$'\n'
 		column_list=$(_opencode_db_named_column_list "$shared_db" "$worker_db" "$table_name") || return 1
@@ -931,13 +949,11 @@ _seed_worker_db_session_context() {
 		${session_tables}
 	TABLES
 	while IFS= read -r table_name; do
-		case "$table_name" in
-		project | session | "") continue ;;
-		esac
+		case "$table_name" in project | session | session_v2 | "") continue ;; esac
 		_opencode_db_quote_identifier "$table_name" table_identifier || return 1
 		clear_project_sql="${clear_project_sql}DELETE FROM main.${table_identifier};"$'\n'
 		column_list=$(_opencode_db_named_column_list "$shared_db" "$worker_db" "$table_name") || return 1
-		copy_project_sql="${copy_project_sql}INSERT OR REPLACE INTO main.${table_identifier} (${column_list}) SELECT ${column_list} FROM shared.${table_identifier} WHERE project_id IN (SELECT project_id FROM shared.session WHERE id = '${session_id_sql}');"$'\n'
+		copy_project_sql="${copy_project_sql}INSERT OR REPLACE INTO main.${table_identifier} (${column_list}) SELECT ${column_list} FROM shared.${table_identifier} WHERE project_id IN (SELECT project_id FROM shared.${session_table} WHERE id = '${session_id_sql}');"$'\n'
 	done <<-TABLES
 		${project_tables}
 	TABLES
@@ -953,9 +969,7 @@ _seed_worker_db_session_context() {
 	fi
 	local project_columns session_columns
 	project_columns=$(_opencode_db_named_column_list "$shared_db" "$worker_db" project) || return 1
-	session_columns=$(_opencode_db_named_column_list "$shared_db" "$worker_db" session) || return 1
-	# Deferred BEGIN: the leading DELETEs write-lock only the worker DB; the
-	# shared DB is read, so do not take its write lock (GH#39417).
+	session_columns=$(_opencode_db_named_column_list "$shared_db" "$worker_db" "$session_table") || return 1
 	if ! sqlite3 "$worker_db" <<-SQL >/dev/null 2>&1; then
 		.bail on
 		.timeout 5000
@@ -965,16 +979,16 @@ _seed_worker_db_session_context() {
 		${clear_event_sql}
 		${clear_event_sequence_sql}
 		${clear_project_sql}
-		DELETE FROM main.session;
+		DELETE FROM main.${session_table};
 		DELETE FROM main.project;
 		INSERT OR IGNORE INTO project (${project_columns}) SELECT ${project_columns} FROM shared.project
-			WHERE id IN (SELECT project_id FROM shared.session WHERE id = '${session_id_sql}');
+			WHERE id IN (SELECT project_id FROM shared.${session_table} WHERE id = '${session_id_sql}');
 		${copy_project_sql}
-		INSERT OR REPLACE INTO session (${session_columns}) SELECT ${session_columns} FROM shared.session WHERE id = '${session_id_sql}';
+		INSERT OR REPLACE INTO ${session_table} (${session_columns}) SELECT ${session_columns} FROM shared.${session_table} WHERE id = '${session_id_sql}';
 		${copy_session_sql}
 		${copy_event_sequence_sql}
 		${copy_event_sql}
-		$(if [[ -n "$current_work_dir_sql" ]]; then printf "UPDATE main.session SET directory = '%s' WHERE id = '%s';" "$current_work_dir_sql" "$session_id_sql"; fi)
+		$(if [[ -n "$current_work_dir_sql" ]]; then printf "UPDATE main.%s SET directory = '%s' WHERE id = '%s';" "$session_table" "$current_work_dir_sql" "$session_id_sql"; fi)
 		COMMIT;
 		DETACH DATABASE shared;
 		VACUUM;
@@ -984,19 +998,11 @@ _seed_worker_db_session_context() {
 	return 0
 }
 
-#######################################
-# Synchronise OpenCode migration metadata into a pre-existing worker DB.
-#
-# Pre-warmed isolated DB directories can contain user tables before the worker
-# starts. If the migration ledger is empty/missing, OpenCode/Drizzle replays
-# CREATE TABLE migrations and aborts with errors such as "table project already
-# exists" before the seed prompt reaches the model. Copy only migration ledger
-# tables from the shared DB; session/message data remains isolated.
-#######################################
 _sync_worker_db_migration_metadata() {
 	local isolated_dir="$1"
 	local worker_db="${isolated_dir}/opencode/opencode.db"
-	local shared_db="${HOME}/.local/share/opencode/opencode.db"
+	local shared_db=""
+	shared_db=$(_headless_shared_opencode_db)
 
 	[[ -n "$isolated_dir" ]] || return 0
 	[[ -f "$worker_db" ]] || return 0

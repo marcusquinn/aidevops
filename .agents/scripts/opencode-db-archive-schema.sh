@@ -45,6 +45,7 @@ _archive_migrate_schema_columns() {
 		"$EVENT_TABLE_NAME") table_columns="$event_columns" ;;
 		*) return 1 ;;
 		esac
+		[[ -n "$table_columns" ]] || continue
 		if ! _archive_column_list_has "$table_columns" "$column_name"; then
 			migration_sql="${migration_sql}ALTER TABLE ${table_name} ADD COLUMN ${column_name} ${column_definition};"
 			migrated_columns="${migrated_columns}${migrated_columns:+,}${table_name}.${column_name}"
@@ -306,8 +307,164 @@ SCHEMA_SQL
 	return 0
 }
 
+_archive_v2_core_schema_sql() {
+	cat <<'SCHEMA_SQL'
+.bail on
+PRAGMA journal_mode=WAL;
+BEGIN IMMEDIATE;
+
+CREATE TABLE IF NOT EXISTS `project` (
+	`id` text PRIMARY KEY,
+	`worktree` text NOT NULL,
+	`vcs` text,
+	`name` text,
+	`icon_url` text,
+	`icon_url_override` text,
+	`icon_color` text,
+	`time_created` integer NOT NULL,
+	`time_updated` integer NOT NULL,
+	`time_initialized` integer,
+	`sandboxes` text NOT NULL,
+	`commands` text
+);
+
+CREATE TABLE IF NOT EXISTS `session_v2` (
+	`id` text PRIMARY KEY,
+	`project_id` text NOT NULL,
+	`workspace_id` text,
+	`parent_id` text,
+	`fork_session_id` text,
+	`fork_boundary` text,
+	`slug` text NOT NULL,
+	`directory` text NOT NULL,
+	`path` text,
+	`title` text,
+	`version` text NOT NULL,
+	`share_url` text,
+	`summary_additions` integer,
+	`summary_deletions` integer,
+	`summary_files` integer,
+	`summary_diffs` text,
+	`metadata` text,
+	`cost` real DEFAULT 0 NOT NULL,
+	`tokens_input` integer DEFAULT 0 NOT NULL,
+	`tokens_output` integer DEFAULT 0 NOT NULL,
+	`tokens_reasoning` integer DEFAULT 0 NOT NULL,
+	`tokens_cache_read` integer DEFAULT 0 NOT NULL,
+	`tokens_cache_write` integer DEFAULT 0 NOT NULL,
+	`revert` text,
+	`permission` text,
+	`agent` text,
+	`model` text,
+	`time_created` integer NOT NULL,
+	`time_updated` integer NOT NULL,
+	`time_idle` integer,
+	`time_viewed` integer,
+	`idle_outcome` text,
+	`time_compacting` integer,
+	`time_archived` integer,
+	`time_suspended` integer,
+	`resume_attempts` integer DEFAULT 0 NOT NULL,
+	CONSTRAINT `fk_session_v2_project_id_project_id_fk` FOREIGN KEY (`project_id`) REFERENCES `project`(`id`) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS `session_v2_project_idx` ON `session_v2` (`project_id`);
+CREATE INDEX IF NOT EXISTS `session_v2_parent_idx` ON `session_v2` (`parent_id`);
+
+CREATE TABLE IF NOT EXISTS `session_message` (
+	`id` text PRIMARY KEY,
+	`session_id` text NOT NULL,
+	`type` text NOT NULL,
+	`seq` integer NOT NULL,
+	`time_created` integer NOT NULL,
+	`time_updated` integer NOT NULL,
+	`data` text NOT NULL,
+	CONSTRAINT `fk_session_message_session_id_session_v2_id_fk` FOREIGN KEY (`session_id`) REFERENCES `session_v2`(`id`) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS `session_message_session_seq_idx` ON `session_message` (`session_id`,`seq`);
+CREATE INDEX IF NOT EXISTS `session_message_session_time_created_id_idx` ON `session_message` (`session_id`,`time_created`,`id`);
+SCHEMA_SQL
+	return 0
+}
+
+_archive_v2_aux_schema_sql() {
+	cat <<'SCHEMA_SQL'
+CREATE TABLE IF NOT EXISTS `session_inbox` (
+	`id` text PRIMARY KEY,
+	`session_id` text NOT NULL,
+	`type` text,
+	`payload` text,
+	`delivery` text,
+	`enqueued_seq` integer,
+	`time_created` integer,
+	CONSTRAINT `fk_session_inbox_session_id_session_v2_id_fk` FOREIGN KEY (`session_id`) REFERENCES `session_v2`(`id`) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS `session_inbox_session_idx` ON `session_inbox` (`session_id`);
+
+CREATE TABLE IF NOT EXISTS `session_pending` (
+	`id` text PRIMARY KEY,
+	`session_id` text NOT NULL,
+	`type` text,
+	`data` text,
+	`delivery` text,
+	`admitted_seq` integer,
+	`time_created` integer,
+	CONSTRAINT `fk_session_pending_session_id_session_v2_id_fk` FOREIGN KEY (`session_id`) REFERENCES `session_v2`(`id`) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS `session_pending_session_idx` ON `session_pending` (`session_id`);
+
+CREATE TABLE IF NOT EXISTS `instruction_entry` (
+	`session_id` text NOT NULL,
+	`key` text NOT NULL,
+	`value` text,
+	`removed` integer,
+	`time_created` integer,
+	`time_updated` integer,
+	CONSTRAINT `instruction_entry_pk` PRIMARY KEY(`session_id`, `key`),
+	CONSTRAINT `fk_instruction_entry_session_id_session_v2_id_fk` FOREIGN KEY (`session_id`) REFERENCES `session_v2`(`id`) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS `instruction_state` (
+	`session_id` text PRIMARY KEY,
+	`epoch_start` integer,
+	`through_seq` integer,
+	`initial_values` text,
+	`current_values` text,
+	CONSTRAINT `fk_instruction_state_session_id_session_v2_id_fk` FOREIGN KEY (`session_id`) REFERENCES `session_v2`(`id`) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS `event_sequence` (
+	`aggregate_id` text PRIMARY KEY,
+	`seq` integer NOT NULL,
+	`owner_id` text
+);
+
+CREATE TABLE IF NOT EXISTS `event` (
+	`id` text PRIMARY KEY,
+	`aggregate_id` text NOT NULL,
+	`seq` integer NOT NULL,
+	`created` integer DEFAULT 0 NOT NULL,
+	`type` text NOT NULL,
+	`data` text NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS `event_aggregate_seq_idx` ON `event` (`aggregate_id`,`seq`);
+CREATE INDEX IF NOT EXISTS `event_aggregate_type_seq_idx` ON `event` (`aggregate_id`,`type`,`seq`);
+
+COMMIT;
+SCHEMA_SQL
+	return 0
+}
+
+readonly _ARCHIVE_V2_SESSION_TABLE="session_v2"
+
 create_archive_schema() {
 	local archive_db="$1"
+	if [[ "$SESSION_TABLE_NAME" == "$_ARCHIVE_V2_SESSION_TABLE" ]]; then
+		{
+			_archive_v2_core_schema_sql
+			_archive_v2_aux_schema_sql
+		} | sqlite3 "$archive_db"
+		return $?
+	fi
 	{
 		_archive_core_schema_sql
 		_archive_session_schema_sql
@@ -358,7 +515,7 @@ _archive_event_count_sql() {
 	fi
 
 	if ((has_event_table)); then
-		printf 'SELECT COUNT(*) FROM event WHERE aggregate_id IN (SELECT id FROM session WHERE %s);\n' "$candidate_filter"
+		printf 'SELECT COUNT(*) FROM event WHERE aggregate_id IN (SELECT id FROM %s WHERE %s);\n' "$SESSION_TABLE_NAME" "$candidate_filter"
 	else
 		printf 'SELECT 0;\n'
 	fi
@@ -377,7 +534,7 @@ _archive_event_bytes_sql() {
 	fi
 
 	if ((has_event_table)); then
-		printf 'SELECT COALESCE(SUM(LENGTH(data)), 0) FROM event WHERE aggregate_id IN (SELECT id FROM session WHERE %s);\n' "$candidate_filter"
+		printf 'SELECT COALESCE(SUM(LENGTH(data)), 0) FROM event WHERE aggregate_id IN (SELECT id FROM %s WHERE %s);\n' "$SESSION_TABLE_NAME" "$candidate_filter"
 	else
 		printf 'SELECT 0;\n'
 	fi
@@ -425,11 +582,19 @@ _archive_project_select_columns() {
 }
 
 _archive_session_insert_columns() {
+	if [[ "$SESSION_TABLE_NAME" == "$_ARCHIVE_V2_SESSION_TABLE" ]]; then
+		printf '%s\n' "id, project_id, workspace_id, parent_id, fork_session_id, fork_boundary, slug, directory, path, title, version, share_url, summary_additions, summary_deletions, summary_files, summary_diffs, metadata, cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write, revert, permission, agent, model, time_created, time_updated, time_idle, time_viewed, idle_outcome, time_compacting, time_archived, time_suspended, resume_attempts"
+		return 0
+	fi
 	printf '%s\n' "id, project_id, parent_id, slug, directory, title, version, share_url, summary_additions, summary_deletions, summary_files, summary_diffs, revert, permission, time_created, time_updated, time_compacting, time_archived, workspace_id, path, agent, model, cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write, metadata"
 	return 0
 }
 
 _archive_session_select_columns() {
+	if [[ "$SESSION_TABLE_NAME" == "$_ARCHIVE_V2_SESSION_TABLE" ]]; then
+		_archive_session_insert_columns
+		return 0
+	fi
 	local base_columns="id, project_id, parent_id, slug, directory, title, version, share_url, summary_additions, summary_deletions, summary_files, summary_diffs, revert, permission, time_created, time_updated, time_compacting, time_archived, workspace_id"
 	local select_columns="$base_columns"
 	local session_columns=""

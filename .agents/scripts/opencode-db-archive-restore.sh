@@ -39,7 +39,7 @@ _archive_restore_select_columns() {
 	local table_name="$1"
 	local columns="$2"
 	local created_notnull=""
-	local created_fallback='COALESCE("created", (SELECT s.time_updated FROM archive.session s WHERE s.id = aggregate_id), 0)'
+	local created_fallback="COALESCE(\"created\", (SELECT s.time_updated FROM archive.${SESSION_TABLE_NAME} s WHERE s.id = aggregate_id), 0)"
 
 	if [[ "$table_name" == "$EVENT_TABLE_NAME" && ",${columns}," == *',"created",'* ]]; then
 		created_notnull=$(sqlite3 "$ACTIVE_DB" "SELECT \"notnull\" FROM pragma_table_info('${table_name}') WHERE name='created';" 2>/dev/null) || return 1
@@ -72,7 +72,7 @@ _archive_restore_sql() {
 	local exact="${2:-0}"
 	local session_filter="id = ${sid}"
 	[[ "$exact" == 1 ]] || session_filter="${session_filter} OR parent_id = ${sid}"
-	local ids="SELECT id FROM archive.session WHERE ${session_filter}"
+	local ids="SELECT id FROM archive.${SESSION_TABLE_NAME} WHERE ${session_filter}"
 	local copy_sql="" delete_sql="" table_name columns select_columns
 	# Legacy active DBs cannot represent newer epoch values. Default values
 	# can be omitted, but never delete a non-default archive-only value.
@@ -81,7 +81,7 @@ _archive_restore_sql() {
 		while IFS='|' read -r epoch_column epoch_default; do
 			_sqlite_has_column "$ARCHIVE_DB" session_context_epoch "$epoch_column" || continue
 			_sqlite_has_column "$ACTIVE_DB" session_context_epoch "$epoch_column" && continue
-			epoch_nondefault=$(sqlite3 -readonly "$ARCHIVE_DB" "SELECT COUNT(*) FROM session_context_epoch WHERE session_id IN (SELECT id FROM session WHERE ${session_filter}) AND ${epoch_column} IS NOT ${epoch_default};") || return 1
+			epoch_nondefault=$(sqlite3 -readonly "$ARCHIVE_DB" "SELECT COUNT(*) FROM session_context_epoch WHERE session_id IN (SELECT id FROM ${SESSION_TABLE_NAME} WHERE ${session_filter}) AND ${epoch_column} IS NOT ${epoch_default};") || return 1
 			[[ "$epoch_nondefault" == 0 ]] || return 1
 		done <<'EPOCH_DEFAULTS'
 replacement_seq|NULL
@@ -95,13 +95,13 @@ EPOCH_DEFAULTS
 	for table_name in session_input session_context_epoch $OPENCODE_ARCHIVE_INBOX_SESSION_TABLES; do
 		_sqlite_has_table "$ARCHIVE_DB" "$table_name" || continue
 		_sqlite_has_table "$ACTIVE_DB" "$table_name" && continue
-		populated=$(sqlite3 -readonly "$ARCHIVE_DB" "SELECT COUNT(*) FROM ${table_name} WHERE session_id IN (SELECT id FROM session WHERE ${session_filter});") || return 1
+		populated=$(sqlite3 -readonly "$ARCHIVE_DB" "SELECT COUNT(*) FROM ${table_name} WHERE session_id IN (SELECT id FROM ${SESSION_TABLE_NAME} WHERE ${session_filter});") || return 1
 		[[ "$populated" == 0 ]] || return 1
 	done
 	columns=$(_archive_restore_column_list project) || return 1
-	copy_sql="INSERT OR IGNORE INTO main.project (${columns}) SELECT ${columns} FROM archive.project WHERE id IN (SELECT project_id FROM archive.session WHERE ${session_filter});"$'\n'
+	copy_sql="INSERT OR IGNORE INTO main.project (${columns}) SELECT ${columns} FROM archive.project WHERE id IN (SELECT project_id FROM archive.${SESSION_TABLE_NAME} WHERE ${session_filter});"$'\n'
 	columns=$(_archive_restore_column_list "$SESSION_TABLE_NAME") || return 1
-	copy_sql="${copy_sql}INSERT OR IGNORE INTO main.session (${columns}) SELECT ${columns} FROM archive.session WHERE id IN (${ids}) ORDER BY parent_id IS NOT NULL;"$'\n'
+	copy_sql="${copy_sql}INSERT OR IGNORE INTO main.${SESSION_TABLE_NAME} (${columns}) SELECT ${columns} FROM archive.${SESSION_TABLE_NAME} WHERE id IN (${ids}) ORDER BY parent_id IS NOT NULL;"$'\n'
 	while IFS= read -r table_name; do
 		[[ -n "$table_name" ]] || continue
 		columns=$(_archive_restore_column_list "$table_name") || return 1
@@ -115,7 +115,7 @@ EPOCH_DEFAULTS
 		# Legacy active event tables cannot store created; never delete an
 		# archive event whose non-null created value would not be copied.
 		if [[ "$table_name" == "$EVENT_TABLE_NAME" ]] && _sqlite_has_column "$ARCHIVE_DB" "$table_name" created && ! _sqlite_has_column "$ACTIVE_DB" "$table_name" created; then
-			epoch_nondefault=$(sqlite3 -readonly "$ARCHIVE_DB" "SELECT COUNT(*) FROM ${table_name} WHERE created IS NOT NULL AND aggregate_id IN (SELECT id FROM session WHERE ${session_filter});") || return 1
+			epoch_nondefault=$(sqlite3 -readonly "$ARCHIVE_DB" "SELECT COUNT(*) FROM ${table_name} WHERE created IS NOT NULL AND aggregate_id IN (SELECT id FROM ${SESSION_TABLE_NAME} WHERE ${session_filter});") || return 1
 			[[ "$epoch_nondefault" == 0 ]] || return 1
 		fi
 		select_columns=$(_archive_restore_select_columns "$table_name" "$columns") || return 1
@@ -127,7 +127,7 @@ EPOCH_DEFAULTS
 		printf '%s' "$copy_sql"
 		return 0
 	fi
-	printf '%s%sDELETE FROM archive.session WHERE id IN (%s);\n' "$copy_sql" "$delete_sql" "$ids"
+	printf '%s%sDELETE FROM archive.%s WHERE id IN (%s);\n' "$copy_sql" "$delete_sql" "$SESSION_TABLE_NAME" "$ids"
 	return 0
 }
 
@@ -138,7 +138,7 @@ _archive_restore_select_segment() {
 	local segment found="" count failed=0
 	while IFS= read -r segment; do
 		[[ -n "$segment" ]] || continue
-		count=$(sqlite3 -readonly -cmd '.timeout 5000' "$segment" "SELECT COUNT(*) FROM session WHERE id = ${sid};" 2>/dev/null) || {
+		count=$(sqlite3 -readonly -cmd '.timeout 5000' "$segment" "SELECT COUNT(*) FROM ${SESSION_TABLE_NAME} WHERE id = ${sid};" 2>/dev/null) || {
 			failed=1
 			continue
 		}
@@ -157,7 +157,7 @@ _archive_restore_children() {
 	local segment=""
 	while IFS= read -r segment; do
 		[[ -n "$segment" ]] || continue
-		sqlite3 -readonly -cmd '.timeout 5000' "$segment" "SELECT id FROM session WHERE parent_id = ${sid} AND id != ${sid};" || return 1
+		sqlite3 -readonly -cmd '.timeout 5000' "$segment" "SELECT id FROM ${SESSION_TABLE_NAME} WHERE parent_id = ${sid} AND id != ${sid};" || return 1
 	done <<<"$(opencode_archive_segments "$ARCHIVE_LEGACY_DB")"
 	return 0
 }
@@ -194,8 +194,9 @@ cmd_restore() {
 	fi
 	check_sqlite3 || return 1
 	check_active_db || return 1
+	_archive_resolve_session_table "$ACTIVE_DB"
 	sid=$(_archive_sql_quote "$session_id")
-	active_count=$(sqlite3 -cmd '.timeout 5000' "$ACTIVE_DB" "SELECT COUNT(*) FROM session WHERE id = ${sid};") || return 1
+	active_count=$(sqlite3 -cmd '.timeout 5000' "$ACTIVE_DB" "SELECT COUNT(*) FROM ${SESSION_TABLE_NAME} WHERE id = ${sid};") || return 1
 	local select_rc=0
 	_archive_restore_select_segment "$sid" || select_rc=$?
 	if ((select_rc == 2)); then

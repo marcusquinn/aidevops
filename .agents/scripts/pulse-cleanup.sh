@@ -968,33 +968,40 @@ _pulse_orphan_activity_age() {
 	[[ -n "$session_id" && -f "$db_path" ]] || return 1
 
 	PULSE_ORPHAN_DB_PATH="$db_path" PULSE_ORPHAN_SESSION_ID="$session_id" python3 - 2>/dev/null <<'PY'
+import contextlib
 import os
 import sqlite3
 import time
+from pathlib import Path
 
-connection = sqlite3.connect(os.environ["PULSE_ORPHAN_DB_PATH"])
-connection.execute("PRAGMA busy_timeout=5000")
-row = connection.execute(
-    """
-    SELECT MAX(CASE WHEN time_created > 20000000000
-                    THEN time_created / 1000 ELSE time_created END)
-    FROM message WHERE session_id = ?
-    """,
-    (os.environ["PULSE_ORPHAN_SESSION_ID"],),
-).fetchone()
-last_activity = int(row[0] or 0)
+uri = Path(os.environ["PULSE_ORPHAN_DB_PATH"]).resolve().as_uri() + "?mode=ro"
+with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=5)) as connection:
+    connection.execute("PRAGMA busy_timeout=5000")
+    tables = {r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    last_activity = 0
+    for table in ("session_message", "message"):
+        if table not in tables:
+            continue
+        row = connection.execute(
+            f"""
+            SELECT MAX(CASE WHEN time_created > 20000000000
+                            THEN time_created / 1000 ELSE time_created END)
+            FROM {table} WHERE session_id = ?
+            """,
+            (os.environ["PULSE_ORPHAN_SESSION_ID"],),
+        ).fetchone()
+        last_activity = max(last_activity, int((row[0] if row else 0) or 0))
 if last_activity <= 0:
     raise SystemExit(1)
 print(max(0, int(time.time()) - last_activity))
-connection.close()
 PY
 }
 
 _pulse_orphan_command_mode() {
 	local cmd="$1"
-	if [[ "$cmd" =~ (^|[[:space:]/])opencode[[:space:]]+serve([[:space:]]|$) ]]; then
+	if [[ "$cmd" =~ (^|[[:space:]/])\.?opencode(2|-cli)?[[:space:]]+serve([[:space:]]|$) ]]; then
 		printf '%s' 'serve'
-	elif [[ "$cmd" =~ (^|[[:space:]/])opencode[[:space:]]+run([[:space:]]|$) ]]; then
+	elif [[ "$cmd" =~ (^|[[:space:]/])\.?opencode(2|-cli)?[[:space:]]+run([[:space:]]|$) ]]; then
 		printf '%s' 'run'
 	else
 		printf '%s' 'ambiguous'

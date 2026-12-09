@@ -15,6 +15,7 @@ import time
 from typing import Any
 
 from buzz_doctor_worktrees import expand_path
+from opencode_db_compat import extract_v2_tool_calls, parse_json_dict, table_columns
 
 POLICY_BLOCK_RE = re.compile(r"(?:^|\n|\b)BLOCKED(?:\s+by\b|\s*:)", re.IGNORECASE)
 HIGH_ERROR_RATE_THRESHOLD = 0.30
@@ -33,41 +34,72 @@ def _parse_tool_state(raw_data: Any) -> dict[str, Any] | None:
     return state if isinstance(state, dict) else None
 
 
-def _classify_tool_part(raw_data: Any) -> tuple[int, int, int]:
-    state = _parse_tool_state(raw_data)
-    status = state.get("status") if state is not None else None
+def _classify_status(status: Any, error_text: str) -> tuple[int, int, int]:
     if status == "completed":
         return 1, 0, 0
-    if status == "error" and state is not None:
-        blocked = 1 if POLICY_BLOCK_RE.search(str(state.get("error") or "")) else 0
+    if status == "error":
+        blocked = 1 if POLICY_BLOCK_RE.search(error_text) else 0
         return 1, 1, blocked
     return 0, 0, 0
 
 
+def _classify_tool_part(raw_data: Any) -> tuple[int, int, int]:
+    state = _parse_tool_state(raw_data)
+    if state is None:
+        return 0, 0, 0
+    return _classify_status(state.get("status"), str(state.get("error") or ""))
+
+
+def _scan_v1_parts(conn: sqlite3.Connection, cutoff_ms: int) -> tuple[int, int, int]:
+    total = failed = blocked = 0
+    if not table_columns(conn, "part"):
+        return 0, 0, 0
+    cursor = conn.execute(
+        "SELECT data FROM part WHERE time_created >= ? AND json_extract(data, '$.type') = 'tool'",
+        (cutoff_ms,),
+    )
+    for (raw_data,) in cursor:
+        t_inc, f_inc, b_inc = _classify_tool_part(raw_data)
+        total += t_inc
+        failed += f_inc
+        blocked += b_inc
+    return total, failed, blocked
+
+
+def _scan_v2_messages(conn: sqlite3.Connection, cutoff_ms: int) -> tuple[int, int, int]:
+    total = failed = blocked = 0
+    if not table_columns(conn, "session_message"):
+        return 0, 0, 0
+    cursor = conn.execute(
+        "SELECT id, time_created, data FROM session_message WHERE type = 'assistant' AND time_created >= ?",
+        (cutoff_ms,),
+    )
+    for msg_id, msg_ts, raw_data in cursor:
+        data = parse_json_dict(raw_data)
+        if data is None:
+            continue
+        for call in extract_v2_tool_calls(data, str(msg_id), int(msg_ts or 0)):
+            t_inc, f_inc, b_inc = _classify_status(call["status"], call["error"])
+            total += t_inc
+            failed += f_inc
+            blocked += b_inc
+    return total, failed, blocked
+
+
 def _scan_shard_db(db_path: Path, cutoff_ms: int) -> tuple[int, int, int]:
-    total = 0
-    failed = 0
-    blocked = 0
     conn: sqlite3.Connection | None = None
     try:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.5)
         conn.execute("PRAGMA busy_timeout = 500")
         conn.execute("PRAGMA query_only = ON")
-        cursor = conn.execute(
-            "SELECT data FROM part WHERE time_created >= ? AND json_extract(data, '$.type') = 'tool'",
-            (cutoff_ms,),
-        )
-        for (raw_data,) in cursor:
-            t_inc, f_inc, b_inc = _classify_tool_part(raw_data)
-            total += t_inc
-            failed += f_inc
-            blocked += b_inc
+        t1, f1, b1 = _scan_v1_parts(conn, cutoff_ms)
+        t2, f2, b2 = _scan_v2_messages(conn, cutoff_ms)
+        return t1 + t2, f1 + f2, b1 + b2
     except sqlite3.Error:
         return 0, 0, 0
     finally:
         if conn is not None:
             conn.close()
-    return total, failed, blocked
 
 
 def _is_anomalous_shard(total: int, failed: int, blocked: int) -> bool:

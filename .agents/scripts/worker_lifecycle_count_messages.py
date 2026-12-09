@@ -32,25 +32,33 @@ with contextlib.closing(
 ) as conn:
     conn.execute("PRAGMA busy_timeout=5000")
     cur = conn.cursor()
+    tables = {r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    count = 0
 
     if mode == "session":
-        cur.execute(
-            "SELECT COUNT(*) FROM message m"
-            " WHERE m.session_id = ?"
-            " AND (CASE WHEN m.time_created > 20000000000"
-            "      THEN m.time_created / 1000 ELSE m.time_created END)"
-            " > strftime('%s', 'now') - ?",
-            (match, window),
-        )
+        for msg_table in ("session_message", "message"):
+            if msg_table not in tables:
+                continue
+            cur.execute(
+                f"SELECT COUNT(*) FROM {msg_table} m"  # nosec B608 - constant table name
+                " WHERE m.session_id = ?"
+                " AND (CASE WHEN m.time_created > 20000000000"
+                "      THEN m.time_created / 1000 ELSE m.time_created END)"
+                " > strftime('%s', 'now') - ?",
+                (match, window),
+            )
+            count = max(count, int(cur.fetchone()[0] or 0))
     else:
-        cur.execute(
-            "SELECT COUNT(*) FROM message m JOIN session s ON m.session_id = s.id"
-            " WHERE s.title LIKE ?"
-            " AND (CASE WHEN m.time_created > 20000000000"
-            "      THEN m.time_created / 1000 ELSE m.time_created END)"
-            " >= strftime('%s', 'now') - ?",
-            (f"%{match}%", window),
-        )
-
-    count = cur.fetchone()[0] or 0
+        for msg_table, sess_table in (("session_message", "session_v2"), ("message", "session")):
+            if msg_table not in tables or sess_table not in tables:
+                continue
+            cur.execute(
+                f"SELECT COUNT(*) FROM {msg_table} m JOIN {sess_table} s ON m.session_id = s.id"  # nosec B608
+                " WHERE s.title LIKE ?"
+                " AND (CASE WHEN m.time_created > 20000000000"
+                "      THEN m.time_created / 1000 ELSE m.time_created END)"
+                " >= strftime('%s', 'now') - ?",
+                (f"%{match}%", window),
+            )
+            count = max(count, int(cur.fetchone()[0] or 0))
 print(count)

@@ -1281,12 +1281,40 @@ _process_is_self_or_ancestor() {
 	return 1
 }
 
+# Count live busy sessions reported by V2 service heartbeats (GH#35902).
+# Checks activity heartbeats matching service_pid (or any fresh heartbeat with
+# busy_sessions > 0 whose PID matches service_pid) so setup defers restarting
+# the V2 background service while interactive sessions are mid-turn.
+_opencode_v2_busy_sessions_count() {
+	local service_pid="$1"
+	local activity_dir="${OPENCODE_DB_ACTIVITY_DIR:-${HOME}/.aidevops/.agent-workspace/work/opencode-activity}"
+	[[ -d "$activity_dir" ]] || {
+		printf '0\n'
+		return 0
+	}
+	local now_epoch="" max_age=900 total_busy=0 hb="" hb_pid="" hb_busy="" hb_updated=""
+	now_epoch=$(date +%s)
+	for hb in "$activity_dir"/*.json; do
+		[[ -f "$hb" && ! -L "$hb" ]] || continue
+		hb_pid=$(jq -r '.pid // empty' "$hb" 2>/dev/null) || continue
+		[[ "$hb_pid" == "$service_pid" ]] || continue
+		hb_updated=$(jq -r '.updated_epoch // 0' "$hb" 2>/dev/null) || hb_updated=0
+		hb_busy=$(jq -r '.busy_sessions // 0' "$hb" 2>/dev/null) || hb_busy=0
+		[[ "$hb_updated" =~ ^[0-9]+$ && "$hb_busy" =~ ^[0-9]+$ ]] || continue
+		if ((now_epoch - hb_updated <= max_age && hb_busy > 0)); then
+			total_busy=$((total_busy + hb_busy))
+		fi
+	done
+	printf '%s\n' "$total_busy"
+	return 0
+}
+
 # OpenCode V2 runs a long-lived background service. After the runtime bundle
 # swaps underneath it, locations that service opens for the first time stop
 # loading the aidevops plugin, so provider OAuth hooks are absent and requests
-# fail with "API key is invalid". Updates are usually run by AI sessions, so a
-# warning alone goes unseen: restart the service while V2 is an isolated preview
-# runtime. Revisit (e.g. defer to idle) when opencode2 becomes the default.
+# fail with "API key is invalid". Restart the service when idle; if any V2
+# session is currently busy, defer with a warning so active turns are not
+# interrupted (override with AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1).
 # Restart through the managed opencode2 shim: it drops the caller's session and
 # headless environment so the restarted service stays interactive (GH#32498).
 _restart_opencode_v2_service_after_deploy() {
@@ -1306,6 +1334,15 @@ _restart_opencode_v2_service_after_deploy() {
 	if _process_is_self_or_ancestor "$service_pid"; then
 		print_warning "OpenCode V2 service hosts this session; run 'opencode2 service restart' afterwards to load the new aidevops bundle"
 		return 0
+	fi
+
+	if [[ "${AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART:-0}" != "1" ]]; then
+		local busy_sessions=0
+		busy_sessions=$(_opencode_v2_busy_sessions_count "$service_pid")
+		if [[ "$busy_sessions" =~ ^[0-9]+$ ]] && ((busy_sessions > 0)); then
+			print_warning "OpenCode V2 service has ${busy_sessions} busy session(s); deferring restart — run 'opencode2 service restart' when idle (or set AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1)"
+			return 0
+		fi
 	fi
 
 	local v2_bin=""

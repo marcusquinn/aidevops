@@ -27,15 +27,27 @@ with contextlib.closing(
 ) as conn:
     conn.execute("PRAGMA busy_timeout=5000")
     cur = conn.cursor()
-    cur.execute(
-        "SELECT id FROM session WHERE title = ? ORDER BY time_created DESC LIMIT 1",
-        (title,),
-    )
-    row = cur.fetchone()
-    if not row:
+    tables = {r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    row = None
+    for sess_table in ("session_v2", "session"):
+        if sess_table not in tables:
+            continue
         cur.execute(
-            "SELECT id FROM session WHERE title LIKE ? ORDER BY time_created DESC LIMIT 1",
-            (f"%{title}%",),
+            f"SELECT id FROM {sess_table} WHERE title = ? ORDER BY time_created DESC LIMIT 1",  # nosec B608
+            (title,),
         )
         row = cur.fetchone()
+        if row:
+            break
+    if not row:
+        for sess_table in ("session_v2", "session"):
+            if sess_table not in tables:
+                continue
+            cur.execute(
+                f"SELECT id FROM {sess_table} WHERE title LIKE ? ORDER BY time_created DESC LIMIT 1",  # nosec B608
+                (f"%{title}%",),
+            )
+            row = cur.fetchone()
+            if row:
+                break
 print(row[0] if row else "")

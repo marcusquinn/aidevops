@@ -132,16 +132,22 @@ _hrff_classify_nonzero_worker_exit() {
 		return 0
 	fi
 
-	local raw_count=""
+	local raw_count="" sess_tbl="session"
+	if [[ "$(sqlite3 -readonly "$active_db" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_v2' LIMIT 1;" 2>/dev/null || true)" == "1" ]] &&
+		[[ "$(sqlite3 -readonly "$active_db" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session' LIMIT 1;" 2>/dev/null || true)" != "1" ]]; then
+		sess_tbl="session_v2"
+	fi
 	if [[ "$start_epoch_ms" =~ ^[0-9]+$ ]] && ((start_epoch_ms > 0)); then
 		if [[ -n "$persisted_session_id" ]]; then
 			raw_count=$(_hrff_attempt_activity_count "$active_db" "$start_epoch_ms" "$persisted_session_id") || raw_count=""
+		elif [[ "$sess_tbl" == "session_v2" ]]; then
+			raw_count=$(sqlite3 -readonly "$active_db" "SELECT count(*) FROM session_v2 WHERE time_created >= ${start_epoch_ms}" 2>/dev/null) || raw_count=""
 		else
 			raw_count=$(sqlite3 "$active_db" "${_HRFF_SESSION_COUNT_QUERY_PREFIX}${start_epoch_ms}" 2>/dev/null) || raw_count=""
 		fi
 	else
 		# No start time: count all sessions (crude fallback — may over-count)
-		raw_count=$(sqlite3 "$active_db" "SELECT count(*) FROM session" 2>/dev/null) || raw_count=""
+		raw_count=$(sqlite3 -readonly "$active_db" "SELECT count(*) FROM ${sess_tbl}" 2>/dev/null) || raw_count=""
 	fi
 
 	if [[ ! "$raw_count" =~ ^[0-9]+$ ]]; then

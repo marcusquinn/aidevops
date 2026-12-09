@@ -107,7 +107,12 @@ opencode_archive_seal_segment() (
 	sqlite3 "$segment" "VACUUM;" >/dev/null 2>&1 || return 1
 	check=$(sqlite3 "$segment" "PRAGMA quick_check;" 2>/dev/null) || return 1
 	[[ "$check" == "ok" ]] || return 1
-	sessions=$(sqlite3 -readonly "$segment" "SELECT COUNT(*) FROM session;" 2>/dev/null) || sessions=0
+	local sess_table="session"
+	if [[ "$(sqlite3 -readonly "$segment" "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='session_v2';" 2>/dev/null || true)" == "1" ]] &&
+		[[ "$(sqlite3 -readonly "$segment" "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='session';" 2>/dev/null || true)" != "1" ]]; then
+		sess_table="session_v2"
+	fi
+	sessions=$(sqlite3 -readonly "$segment" "SELECT COUNT(*) FROM ${sess_table};" 2>/dev/null) || sessions=0
 	bytes=$(wc -c <"$segment" | tr -d ' ')
 	# Freeze permissions before hashing; publish completion only after both
 	# permissions and the validated checksum have succeeded.

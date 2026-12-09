@@ -18,18 +18,36 @@ if [[ -n "${_OPENCODE_ARCHIVE_MIGRATE_LIB_LOADED:-}" ]]; then
 fi
 _OPENCODE_ARCHIVE_MIGRATE_LIB_LOADED=1
 
-# _opencode_archive_migrate_filter <table> <legacy-db> <month-session-subquery>
+# _opencode_archive_migrate_session_table <db>
+_opencode_archive_migrate_session_table() {
+	local db="$1"
+	if declare -F opencode_db_is_v2_schema >/dev/null 2>&1; then
+		if opencode_db_is_v2_schema "$db"; then
+			printf 'session_v2\n'
+			return 0
+		fi
+	elif [[ -f "$db" ]] && [[ -n "$(sqlite3 -readonly "$db" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_v2' LIMIT 1;" 2>/dev/null)" ]] &&
+		[[ -z "$(sqlite3 -readonly "$db" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session' LIMIT 1;" 2>/dev/null)" ]]; then
+		printf 'session_v2\n'
+		return 0
+	fi
+	printf 'session\n'
+	return 0
+}
+
+# _opencode_archive_migrate_filter <table> <legacy-db> <month-session-subquery> [session-table]
 # Prints the WHERE clause that assigns a table's rows to a month, or nothing
 # (return 1) when the table has no session linkage.
 _opencode_archive_migrate_filter() {
 	local table="$1"
 	local legacy="$2"
 	local subq="$3"
+	local sess_table="${4:-session}"
 	local cols=""
 	cols=$(sqlite3 -readonly "$legacy" "SELECT name FROM pragma_table_info('${table}');") || return 1
 	case "$table" in
-	session) printf 'id IN (%s)\n' "$subq" ;;
-	project) printf 'id IN (SELECT project_id FROM src.session WHERE id IN (%s))\n' "$subq" ;;
+	session | session_v2) printf 'id IN (%s)\n' "$subq" ;;
+	project) printf 'id IN (SELECT project_id FROM src.%s WHERE id IN (%s))\n' "$sess_table" "$subq" ;;
 	*)
 		if grep -Fxq session_id <<<"$cols"; then
 			printf 'session_id IN (%s)\n' "$subq"
@@ -64,7 +82,9 @@ opencode_archive_migrate() {
 		printf 'migrate: no legacy archive at %s\n' "$legacy" >&2
 		return 4
 	}
-	months=$(sqlite3 -readonly "$legacy" "SELECT DISTINCT strftime('%Y-%m', COALESCE(time_updated, time_created)/1000, 'unixepoch') FROM session ORDER BY 1;") || return 1
+	local sess_table=""
+	sess_table=$(_opencode_archive_migrate_session_table "$legacy")
+	months=$(sqlite3 -readonly "$legacy" "SELECT DISTINCT strftime('%Y-%m', COALESCE(time_updated, time_created)/1000, 'unixepoch') FROM ${sess_table} ORDER BY 1;") || return 1
 	tables=$(sqlite3 -readonly "$legacy" "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name;") || return 1
 	for month in $months; do
 		[[ "$month" =~ ^[0-9]{4}-(0[1-9]|1[0-2])$ ]] || {
@@ -78,8 +98,8 @@ opencode_archive_migrate() {
 		fi
 	done
 	for table in $tables; do
-		[[ "$table" == session ]] && continue
-		filter=$(_opencode_archive_migrate_filter "$table" "$legacy" "SELECT 1") || {
+		[[ "$table" == "$sess_table" ]] && continue
+		filter=$(_opencode_archive_migrate_filter "$table" "$legacy" "SELECT 1" "$sess_table") || {
 			src_n=$(_opencode_archive_migrate_count "$legacy" "$table") || return 1
 			[[ "$src_n" == 0 ]] || unassigned="${unassigned} ${table}"
 		}
@@ -94,7 +114,7 @@ opencode_archive_migrate() {
 		done
 		return 0
 	fi
-	_opencode_archive_migrate_locked "$legacy" "$months" "$tables"
+	_opencode_archive_migrate_locked "$legacy" "$months" "$tables" "$sess_table"
 	return $?
 }
 
@@ -121,6 +141,7 @@ _opencode_archive_migrate_locked() (
 	local legacy="$1"
 	local months="$2"
 	local tables="$3"
+	local sess_table="${4:-session}"
 	local seg_n=0 month seg subq table filter src_n dst_n check missing
 	local trash="" lock="" attempt=0 rc=1 f
 	local -a created=()
@@ -161,11 +182,11 @@ _opencode_archive_migrate_locked() (
 	done
 	for month in $months; do
 		seg=$(opencode_archive_segment_path "$legacy" "$month")
-		subq="SELECT id FROM src.session WHERE strftime('%Y-%m', COALESCE(time_updated, time_created)/1000, 'unixepoch') = '${month}'"
+		subq="SELECT id FROM src.${sess_table} WHERE strftime('%Y-%m', COALESCE(time_updated, time_created)/1000, 'unixepoch') = '${month}'"
 		created+=("$seg")
 		sqlite3 -readonly "$legacy" ".schema" | sqlite3 "$seg" || return 1
 		for table in $tables; do
-			filter=$(_opencode_archive_migrate_filter "$table" "$legacy" "$subq") || continue
+			filter=$(_opencode_archive_migrate_filter "$table" "$legacy" "$subq" "$sess_table") || continue
 			sqlite3 "$seg" "ATTACH DATABASE '${legacy//\'/\'\'}' AS src; INSERT OR IGNORE INTO main.\"${table}\" SELECT * FROM src.\"${table}\" WHERE ${filter};" || return 1
 		done
 		check=$(sqlite3 "$seg" "PRAGMA quick_check;") || return 1

@@ -37,6 +37,10 @@ gh() {
 	for arg in "$@"; do
 		case "$arg" in repos/*) endpoint="$arg" ;; 'If-None-Match: '*) conditional="${arg#*: }" ;; esac
 	done
+	if [[ "$API_ERROR" == 75 ]]; then
+		printf '[gh-transport] error_kind=github-api-read-deferred attempted=false deferred_by=local_admission\n' >&2
+		return 75
+	fi
 	[[ "$API_ERROR" == 0 ]] || return 1
 	if [[ "${2:-}" == graphql ]]; then
 		[[ "$GRAPHQL_ERROR" == 0 ]] || return 1
@@ -113,6 +117,20 @@ assert 'backstop bypasses tier cadence' check_repo_tier_skip owner/idle
 assert 'entry is renewed only after a successful scan' empty_candidate_scan owner/idle
 API_ERROR=1
 assert 'API errors fail open, not starvation' pulse_repo_scan_allowed owner/idle
+API_ERROR=0
+
+# Local admission deferral (rc=75) keeps a proven-dormant repo asleep.
+assert 'repo re-enters dormancy before deferral check' empty_candidate_scan owner/idle
+assert 'dormancy state exists before deferral' test -e "$PULSE_DORMANCY_DIR/owner--idle.json"
+wake_before=$(cat "$PULSE_DORMANCY_DIR/owner--idle.wake" 2>/dev/null || true)
+API_ERROR=75
+assert 'local admission deferral keeps repo dormant' is_dormant owner/idle
+assert 'deferral preserves dormancy state' test -e "$PULSE_DORMANCY_DIR/owner--idle.json"
+wake_after=$(cat "$PULSE_DORMANCY_DIR/owner--idle.wake" 2>/dev/null || true)
+assert 'deferral creates no new wake marker' test "$wake_before" = "$wake_after"
+assert 'deferral is logged' grep -q 'repo=owner/idle reason=deferred_local_admission' "$LOGFILE"
+API_ERROR=1
+assert 'genuine API error after deferral still fails open' pulse_repo_scan_allowed owner/idle
 API_ERROR=0
 
 PRS='[{"number":9}]'

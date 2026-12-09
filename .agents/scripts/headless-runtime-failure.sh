@@ -89,17 +89,30 @@ _hrff_attempt_activity_count() {
 	local session_scope=""
 	local query=""
 	local count=""
+	local has_v2="" has_v1=""
 
 	command -v sqlite3 >/dev/null 2>&1 || return 1
 	[[ -f "$db_path" && "$start_epoch_ms" =~ ^[0-9]+$ && "$start_epoch_ms" -gt 0 ]] || return 1
-	if [[ -n "$persisted_session_id" ]]; then
-		persisted_session_sql="${persisted_session_id//\'/\'\'}"
-		session_scope="= '${persisted_session_sql}'"
+	has_v2=$(sqlite3 -readonly "$db_path" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_v2' LIMIT 1;" 2>/dev/null || true)
+	has_v1=$(sqlite3 -readonly "$db_path" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session' LIMIT 1;" 2>/dev/null || true)
+	if [[ "$has_v2" == "1" && "$has_v1" != "1" ]]; then
+		if [[ -n "$persisted_session_id" ]]; then
+			persisted_session_sql="${persisted_session_id//\'/\'\'}"
+			session_scope="= '${persisted_session_sql}'"
+		else
+			session_scope="IN (SELECT id FROM session_v2 WHERE time_created >= ${start_epoch_ms})"
+		fi
+		query="SELECT count(*) FROM session_message m WHERE m.session_id ${session_scope} AND m.time_created >= ${start_epoch_ms} AND m.type = 'assistant' AND json_valid(m.data) AND (json_extract(m.data, '\$.time.completed') IS NOT NULL OR COALESCE(json_array_length(m.data, '\$.content'), 0) > 0)"
 	else
-		session_scope="IN (SELECT id FROM session WHERE time_created >= ${start_epoch_ms})"
+		if [[ -n "$persisted_session_id" ]]; then
+			persisted_session_sql="${persisted_session_id//\'/\'\'}"
+			session_scope="= '${persisted_session_sql}'"
+		else
+			session_scope="IN (SELECT id FROM session WHERE time_created >= ${start_epoch_ms})"
+		fi
+		query="SELECT (SELECT count(*) FROM message m WHERE m.session_id ${session_scope} AND m.time_created >= ${start_epoch_ms} AND json_valid(m.data) AND json_extract(m.data, '\$.role') = 'assistant' AND json_extract(m.data, '\$.time.completed') IS NOT NULL) + (SELECT count(*) FROM part p JOIN message m ON m.id = p.message_id WHERE m.session_id ${session_scope} AND p.time_created >= ${start_epoch_ms} AND json_valid(m.data) AND json_extract(m.data, '\$.role') = 'assistant')"
 	fi
-	query="SELECT (SELECT count(*) FROM message m WHERE m.session_id ${session_scope} AND m.time_created >= ${start_epoch_ms} AND json_valid(m.data) AND json_extract(m.data, '$.role') = 'assistant' AND json_extract(m.data, '$.time.completed') IS NOT NULL) + (SELECT count(*) FROM part p JOIN message m ON m.id = p.message_id WHERE m.session_id ${session_scope} AND p.time_created >= ${start_epoch_ms} AND json_valid(m.data) AND json_extract(m.data, '$.role') = 'assistant')"
-	count=$(sqlite3 "$db_path" "$query" 2>/dev/null) || return 1
+	count=$(sqlite3 -readonly "$db_path" "$query" 2>/dev/null) || return 1
 	[[ "$count" =~ ^[0-9]+$ ]] || return 1
 	printf '%s\n' "$count"
 	return 0
@@ -496,7 +509,14 @@ _hrff_post_claim_released_comment() {
 # Unreadable evidence fails closed; completed tools in child sessions count too.
 _hrff_lifecycle_refusal_only() {
 	local session_id="$1"
-	local db_path="${_WORKER_ISOLATED_DB_PATH:-${HOME}/.local/share/opencode/opencode.db}"
+	local db_path="${_WORKER_ISOLATED_DB_PATH:-}"
+	if [[ -z "$db_path" ]]; then
+		if declare -F _headless_shared_opencode_db >/dev/null 2>&1; then
+			db_path=$(_headless_shared_opencode_db)
+		else
+			db_path="${HOME}/.local/share/opencode/opencode.db"
+		fi
+	fi
 	local evidence_dir="${HOME}/.aidevops/logs/lifecycle-admission"
 	[[ "$session_id" =~ ^[A-Za-z0-9_-]+$ && -f "$db_path" && -d "$evidence_dir" ]] || return 1
 	python3 - "$session_id" "$db_path" "$evidence_dir" <<'PY'
@@ -509,19 +529,38 @@ from pathlib import Path
 session, database, directory = sys.argv[1:]
 try:
     with sqlite3.connect(Path(database).resolve().as_uri() + "?mode=ro", uri=True) as db:
-        # Require the session itself to exist; an empty/wrong DB is not evidence.
-        owned = {row[0] for row in db.execute("""WITH RECURSIVE owned(id) AS (
-            SELECT id FROM session WHERE id = ? UNION
-            SELECT s.id FROM session s JOIN owned o ON s.parent_id = o.id)
-            SELECT id FROM owned""", (session,))}
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        owned = set()
+        for stbl in ("session_v2", "session"):
+            if stbl not in tables:
+                continue
+            owned.update(row[0] for row in db.execute(f"""WITH RECURSIVE owned(id) AS (
+                SELECT id FROM {stbl} WHERE id = ? UNION
+                SELECT s.id FROM {stbl} s JOIN owned o ON s.parent_id = o.id)
+                SELECT id FROM owned""", (session,)))
         if not owned:
             sys.exit(1)
-        count = db.execute("""WITH RECURSIVE owned(id) AS (
-            SELECT id FROM session WHERE id = ? UNION
-            SELECT s.id FROM session s JOIN owned o ON s.parent_id = o.id)
-            SELECT count(*) FROM part WHERE session_id IN (SELECT id FROM owned)
-            AND json_extract(data, '$.type') = 'tool'
-            AND json_extract(data, '$.state.status') = 'completed'""", (session,)).fetchone()[0]
+        count = 0
+        placeholders = ",".join("?" for _ in owned)
+        owned_tuple = tuple(owned)
+        if "part" in tables:
+            count += db.execute(
+                f"SELECT count(*) FROM part WHERE session_id IN ({placeholders}) "
+                "AND json_extract(data, '$.type') = 'tool' "
+                "AND json_extract(data, '$.state.status') = 'completed'",
+                owned_tuple,
+            ).fetchone()[0]
+        if "session_message" in tables:
+            for (raw_data,) in db.execute(
+                f"SELECT data FROM session_message WHERE session_id IN ({placeholders}) AND type = 'assistant'",
+                owned_tuple,
+            ):
+                payload = json.loads(raw_data or "{}")
+                for item in (payload.get("content") or []):
+                    if isinstance(item, dict) and item.get("type") == "tool":
+                        state = item.get("state")
+                        if isinstance(state, dict) and state.get("status") == "completed":
+                            count += 1
     refused = False
     for path in Path(directory).glob("*.jsonl"):
         for line in path.open():

@@ -96,32 +96,40 @@ resolve_opencode_history_source() {
 	local session_id="$1"
 	local configured_source active_source
 	configured_source=$(resolve_history_source "$OPENCODE_RUNTIME") || return $?
-	if [[ -z "$session_id" || -z "${XDG_DATA_HOME:-}" || "${AIDEVOPS_VAULT_MANAGED_SESSION_HISTORY:-}" == "1" || "${AIDEVOPS_VAULT_MANAGED_SESSION_HISTORY:-}" == "true" ]]; then
+	if [[ -z "$session_id" || "${AIDEVOPS_VAULT_MANAGED_SESSION_HISTORY:-}" == "1" || "${AIDEVOPS_VAULT_MANAGED_SESSION_HISTORY:-}" == "true" ]]; then
 		printf '%s\n' "$configured_source"
 		return 0
 	fi
-	active_source="${XDG_DATA_HOME}/opencode/opencode.db"
-	if [[ "$active_source" == "$configured_source" || ! -f "$active_source" ]]; then
-		printf '%s\n' "$configured_source"
-		return 0
+	local -a candidates=()
+	if [[ -n "${XDG_DATA_HOME:-}" ]]; then
+		candidates+=("${XDG_DATA_HOME}/opencode/opencode.db")
 	fi
-	if python3 - "$active_source" "$session_id" <<'PY' >/dev/null 2>&1; then
+	local v2_root="${AIDEVOPS_OPENCODE_V2_DATA_HOME:-${AIDEVOPS_OPENCODE_V2_ROOT:+${AIDEVOPS_OPENCODE_V2_ROOT}/data}}"
+	v2_root="${v2_root:-${HOME}/.aidevops/runtimes/opencode-v2/data}"
+	candidates+=("${v2_root}/opencode/opencode.db")
+	for active_source in "${candidates[@]}"; do
+		if [[ "$active_source" == "$configured_source" || ! -f "$active_source" || -L "$active_source" ]]; then
+			continue
+		fi
+		if python3 - "$active_source" "$session_id" "$SCRIPT_DIR" <<'PY' >/dev/null 2>&1; then
 import sqlite3
 import sys
 from pathlib import Path
+
+sys.path.insert(0, sys.argv[3])
+from opencode_db_compat import session_exists
 
 database_path = Path(sys.argv[1]).absolute()
 session_id = sys.argv[2]
 uri = f"{database_path.as_uri()}?mode=ro"
 with sqlite3.connect(uri, uri=True) as connection:
-    row = connection.execute(
-        "SELECT 1 FROM session WHERE id = ? LIMIT 1", (session_id,)
-    ).fetchone()
-raise SystemExit(0 if row else 1)
+    found = session_exists(connection, session_id)
+raise SystemExit(0 if found else 1)
 PY
-		printf '%s\n' "$active_source"
-		return 0
-	fi
+			printf '%s\n' "$active_source"
+			return 0
+		fi
+	done
 	printf '%s\n' "$configured_source"
 	return 0
 }

@@ -515,12 +515,23 @@ _HEADLESS_OUTPUT_CLAMP_INSTRUCTION="Your previous response hit the 32K output-to
 _session_hit_output_clamp() {
 	local session_id="$1"
 	local db_path="" finish="" json_finish="\$.finish" json_role="\$.role"
+	local shared_db="${HOME}/.local/share/opencode/opencode.db"
+	local v2_db="${HOME}/.aidevops/runtimes/opencode-v2/data/opencode/opencode.db"
+	[[ -n "${AIDEVOPS_OPENCODE_V2_DATA_HOME:-}" ]] && v2_db="${AIDEVOPS_OPENCODE_V2_DATA_HOME}/opencode/opencode.db"
+	[[ -z "${AIDEVOPS_OPENCODE_V2_DATA_HOME:-}" && -n "${AIDEVOPS_OPENCODE_V2_ROOT:-}" ]] && v2_db="${AIDEVOPS_OPENCODE_V2_ROOT}/data/opencode/opencode.db"
 	[[ "$session_id" =~ ^[A-Za-z0-9_-]+$ ]] || return 1
 	command -v sqlite3 >/dev/null 2>&1 || return 1
-	for db_path in "${_WORKER_ISOLATED_DB_PATH:-}" "${HOME}/.local/share/opencode/opencode.db"; do
+	for db_path in "${_WORKER_ISOLATED_DB_PATH:-}" "$v2_db" "$shared_db"; do
 		[[ -n "$db_path" && -f "$db_path" ]] || continue
-		finish=$(sqlite3 -readonly -cmd ".timeout 5000" "$db_path" \
-			"SELECT json_extract(data, '${json_finish}') FROM message WHERE session_id='${session_id}' AND json_extract(data, '${json_role}')='assistant' ORDER BY time_created DESC, id DESC LIMIT 1" 2>/dev/null) || finish=""
+		finish=""
+		if [[ "$(sqlite3 -readonly -cmd ".timeout 5000" "$db_path" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_message' LIMIT 1;" 2>/dev/null || true)" == "1" ]]; then
+			finish=$(sqlite3 -readonly -cmd ".timeout 5000" "$db_path" \
+				"SELECT json_extract(data, '${json_finish}') FROM session_message WHERE session_id='${session_id}' AND type='assistant' ORDER BY time_created DESC, seq DESC, id DESC LIMIT 1" 2>/dev/null) || finish=""
+		fi
+		if [[ -z "$finish" && "$(sqlite3 -readonly -cmd ".timeout 5000" "$db_path" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='message' LIMIT 1;" 2>/dev/null || true)" == "1" ]]; then
+			finish=$(sqlite3 -readonly -cmd ".timeout 5000" "$db_path" \
+				"SELECT json_extract(data, '${json_finish}') FROM message WHERE session_id='${session_id}' AND json_extract(data, '${json_role}')='assistant' ORDER BY time_created DESC, id DESC LIMIT 1" 2>/dev/null) || finish=""
+		fi
 		[[ -n "$finish" ]] || continue
 		[[ "$finish" == "length" ]] && return 0
 		return 1

@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from pathlib import Path
 from typing import Any
 
+from opencode_db_compat import detect_session_tables, v2_db_path
 from report_token_observability import (
     _add_observability_request as _add_observability_request,
     _connect as _connect,
@@ -171,14 +172,32 @@ def _parse_model(raw: str | None) -> str:
     return str(data)
 
 
-def _read_sessions(conn: sqlite3.Connection) -> list[SessionRow]:
+def _read_sessions_from_table(conn: sqlite3.Connection, table: str) -> list[SessionRow]:
+    cols = _table_columns(conn, table)
+    if not cols or "id" not in cols:
+        return []
+
+    def col(name: str, default: str = "NULL") -> str:
+        return name if name in cols else default
+
     rows = conn.execute(
-        """
-        SELECT id, parent_id, title, model, tokens_input, tokens_output,
-               tokens_reasoning, tokens_cache_read, tokens_cache_write, cost,
-               time_created, time_updated, time_compacting, directory, path, agent
-        FROM session
-        """
+        f"""
+        SELECT id, {col('parent_id')} AS parent_id, {col('title', "''")} AS title,
+               {col('model', "''")} AS model,
+               {col('tokens_input', '0')} AS tokens_input,
+               {col('tokens_output', '0')} AS tokens_output,
+               {col('tokens_reasoning', '0')} AS tokens_reasoning,
+               {col('tokens_cache_read', '0')} AS tokens_cache_read,
+               {col('tokens_cache_write', '0')} AS tokens_cache_write,
+               {col('cost', '0')} AS cost,
+               {col('time_created', '0')} AS time_created,
+               {col('time_updated', '0')} AS time_updated,
+               {col('time_compacting')} AS time_compacting,
+               {col('directory', "''")} AS directory,
+               {col('path', "''")} AS path,
+               {col('agent', "''")} AS agent
+        FROM {table}
+        """  # nosec B608 - validated constant table name from detect_session_tables
     ).fetchall()
     sessions: list[SessionRow] = []
     for row in rows:
@@ -202,6 +221,18 @@ def _read_sessions(conn: sqlite3.Connection) -> list[SessionRow]:
                 agent=row["agent"] or "",
             )
         )
+    return sessions
+
+
+def _read_sessions(conn: sqlite3.Connection) -> list[SessionRow]:
+    sessions: list[SessionRow] = []
+    seen_ids: set[str] = set()
+    for table in detect_session_tables(conn):
+        for row in _read_sessions_from_table(conn, table):
+            if row.session_id in seen_ids:
+                continue
+            seen_ids.add(row.session_id)
+            sessions.append(row)
     return sessions
 
 
@@ -326,6 +357,17 @@ def _model_switches(conn: sqlite3.Connection, session_ids: list[str]) -> set[str
     return models
 
 
+def _compaction_message_sessions(conn: sqlite3.Connection, session_ids: list[str]) -> set[str]:
+    if not _table_exists(conn, "session_message") or not session_ids:
+        return set()
+    placeholders = ",".join("?" for _ in session_ids)
+    rows = conn.execute(
+        f"SELECT DISTINCT session_id FROM session_message WHERE type='compaction' AND session_id IN ({placeholders})",  # nosec B608 - placeholders only
+        session_ids,
+    ).fetchall()
+    return {str(row["session_id"]) for row in rows if row["session_id"]}
+
+
 def _observability_session_ids_by_root(
     observed_parents: dict[str, str], by_id: dict[str, SessionRow], roots: set[str]
 ) -> dict[str, set[str]]:
@@ -407,9 +449,11 @@ def _opencode_report_from_group(
     session_ids = sorted(source_session_ids)
     obs = _observability_for(context.obs_db, session_ids, context.configured_mcps)
     tokens = _tokens_for_group(group)
-    compacted_session_ids = {
-        row.session_id for row in group if row.parent_id or row.time_compacting
-    } | obs["compaction_session_ids"]
+    compacted_session_ids = (
+        {row.session_id for row in group if row.parent_id or row.time_compacting}
+        | _compaction_message_sessions(context.conn, session_ids)
+        | obs["compaction_session_ids"]
+    )
     session_cost = round(sum(row.cost for row in group), 6)
     cost_from_observability = obs["cost_usd"] is not None
     has_opencode_lineage = any(row.parent_id for row in group)
@@ -456,19 +500,57 @@ def _opencode_report_from_group(
     )
 
 
+def _append_unique_db_path(
+    paths: list[Path], seen: set[tuple[int, int]], candidate: Path, *, keep_missing: bool = False
+) -> None:
+    if candidate.is_symlink():
+        return
+    if not candidate.is_file():
+        if keep_missing:
+            paths.append(candidate)
+        return
+    try:
+        st = candidate.stat()
+    except OSError:
+        return
+    key = (st.st_dev, st.st_ino)
+    if key not in seen:
+        seen.add(key)
+        paths.append(candidate)
+
+
+def _iter_project_db_candidates(root: Path) -> list[Path]:
+    if not root.is_dir():
+        return []
+    found: list[Path] = []
+    for project in sorted(root.iterdir()):
+        oc_dir = project / "opencode"
+        if project.is_symlink() or not project.is_dir() or oc_dir.is_symlink() or not oc_dir.is_dir():
+            continue
+        found.extend((oc_dir / "opencode.db", oc_dir / "opencode-archive.db"))
+    return found
+
+
 def _opencode_db_paths() -> list[Path]:
-    """OpenCode DBs to read: env override (single), else global + per-project interactive DBs."""
+    """OpenCode DBs to read: env override (single), else V1 + V2 + per-project DBs."""
     override = os.environ.get("AIDEVOPS_REPORT_TOKEN_USE_OPENCODE_DB")
     if override:
         return [Path(override)]
-    root = Path(os.environ.get("AIDEVOPS_REPORT_TOKEN_USE_INTERACTIVE_ROOT", DEFAULT_INTERACTIVE_ROOT))
-    paths = [DEFAULT_OPENCODE_DB]
-    if root.is_dir():
-        for project in sorted(root.iterdir()):
-            for name in ("opencode.db", "opencode-archive.db"):
-                candidate = project / "opencode" / name
-                if candidate.is_file():
-                    paths.append(candidate)
+    explicit_interactive = os.environ.get("AIDEVOPS_REPORT_TOKEN_USE_INTERACTIVE_ROOT")
+    root = Path(explicit_interactive) if explicit_interactive else DEFAULT_INTERACTIVE_ROOT
+    paths: list[Path] = []
+    seen_inodes: set[tuple[int, int]] = set()
+    _append_unique_db_path(paths, seen_inodes, DEFAULT_OPENCODE_DB, keep_missing=True)
+    for candidate in _iter_project_db_candidates(root):
+        _append_unique_db_path(paths, seen_inodes, candidate)
+    has_v2_override = bool(
+        os.environ.get("AIDEVOPS_OPENCODE_V2_DATA_HOME", "").strip()
+        or os.environ.get("AIDEVOPS_OPENCODE_V2_ROOT", "").strip()
+    )
+    v2_db = v2_db_path() if (not explicit_interactive or has_v2_override) else None
+    if v2_db is not None:
+        _append_unique_db_path(paths, seen_inodes, v2_db)
+        _append_unique_db_path(paths, seen_inodes, v2_db.parent / "opencode-archive.db")
     return paths
 
 

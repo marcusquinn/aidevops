@@ -498,11 +498,12 @@ restore_terminal_after_tui_signal() {
 # OpenCode as before. On a terminal, run it as a foreground child so the
 # terminal can be restored after a signal death, then exit with its status.
 run_opencode_tui() {
+    local tui_bin="${OPENCODE_TUI_BIN:-opencode}"
     local saved_stty=""
     local status=0
 
     if [[ ! -t 0 || ! -t 1 ]]; then
-        exec opencode "$@"
+        exec "${tui_bin}" "$@"
         return 1
     fi
     saved_stty=$(save_terminal_settings)
@@ -510,7 +511,7 @@ run_opencode_tui() {
     # restore the terminal. Handlers (unlike ignores) reset on exec, so
     # OpenCode itself keeps the default signal behaviour.
     trap ':' INT TERM
-    opencode "$@" || status=$?
+    "${tui_bin}" "$@" || status=$?
     trap - INT TERM
     restore_terminal_after_tui_signal "${status}" "${saved_stty}"
     exit "${status}"
@@ -519,6 +520,7 @@ run_opencode_tui() {
 run_tabby_tui_with_maintenance_resume() {
     local launch_dir="$1"
     shift
+    local tui_bin="${OPENCODE_TUI_BIN:-opencode}"
     local -a tui_args=("$@")
     local hold_file=""
     local session=""
@@ -534,7 +536,7 @@ run_tabby_tui_with_maintenance_resume() {
         trap ':' TERM
         status=0
         # Any TUI exit still leaves a shell open (existing profile behaviour).
-        opencode ${tui_args[@]+"${tui_args[@]}"} || status=$?
+        "${tui_bin}" ${tui_args[@]+"${tui_args[@]}"} || status=$?
         trap - TERM
         restore_terminal_after_tui_signal "${status}" "${saved_stty}"
         session=$(await_tabby_maintenance_release "${hold_file}") || break
@@ -543,6 +545,81 @@ run_tabby_tui_with_maintenance_resume() {
         tui_args=(--session "${session}" ${TABBY_RESUME_ARGS[@]+"${TABBY_RESUME_ARGS[@]}"})
     done
     return 0
+}
+
+resolve_opencode_tui_profile() {
+    if [[ -n "${AIDEVOPS_OPENCODE_PROFILE:-}" ]]; then
+        printf '%s' "${AIDEVOPS_OPENCODE_PROFILE}"
+        return 0
+    fi
+    local profile_helper="${SCRIPT_DIR}/opencode-runtime-profile.py"
+    if [[ -f "${profile_helper}" ]] && command -v python3 >/dev/null 2>&1; then
+        local resolved=""
+        resolved=$(python3 "${profile_helper}" resolve --json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("profile",""))' 2>/dev/null || true)
+        if [[ -n "${resolved}" ]]; then
+            printf '%s' "${resolved}"
+            return 0
+        fi
+    fi
+    printf 'v1'
+    return 0
+}
+
+resolve_opencode_v2_bin() {
+    if [[ -n "${OPENCODE_V2_BIN:-}" && -x "${OPENCODE_V2_BIN}" ]]; then
+        printf '%s' "${OPENCODE_V2_BIN}"
+        return 0
+    fi
+    if [[ -x "${HOME}/.local/bin/opencode2" ]]; then
+        printf '%s' "${HOME}/.local/bin/opencode2"
+        return 0
+    fi
+    local from_path=""
+    from_path=$(command -v opencode2 2>/dev/null || true)
+    if [[ -n "${from_path}" && -x "${from_path}" ]]; then
+        printf '%s' "${from_path}"
+        return 0
+    fi
+    return 1
+}
+
+run_v2_tui() {
+    local v2_bin="$1"
+    local launch_dir="$2"
+    local tabby_shell="$3"
+    local dry_run="$4"
+    shift 4
+    local -a opencode_args=("$@")
+    local login_shell=""
+
+    if ((tabby_shell == 1)); then
+        login_shell=$(resolve_tabby_login_shell) || return 1
+    fi
+
+    if ((dry_run == 1)); then
+        printf 'cd %q &&' "${launch_dir}"
+        ((tabby_shell == 1)) && printf ' AIDEVOPS_TABBY_V2_RECOVERY=1'
+        print_terminal_title_environment
+        printf ' %q' "${v2_bin}"
+        ((${#opencode_args[@]} == 0)) || printf ' %q' "${opencode_args[@]}"
+        ((tabby_shell == 1)) && printf '; cd %q && exec %q -l' "${launch_dir}" "${login_shell}"
+        printf '\n'
+        return 0
+    fi
+
+    cd "${launch_dir}" || return 1
+    if ((tabby_shell == 1)); then
+        export AIDEVOPS_TABBY_V2_RECOVERY=1
+        OPENCODE_TUI_BIN="${v2_bin}" run_tabby_tui_with_maintenance_resume "${launch_dir}" ${opencode_args[@]+"${opencode_args[@]}"}
+        cd "${launch_dir}" || return 1
+        if ! emit_tabby_current_directory "${launch_dir}"; then
+            : # Shell startup will report the real project directory to Tabby.
+        fi
+        exec "${login_shell}" -l
+        return 1
+    fi
+    OPENCODE_TUI_BIN="${v2_bin}" run_opencode_tui ${opencode_args[@]+"${opencode_args[@]}"}
+    return 1
 }
 
 # GH#38587: keep uv tools/Python in the user's real locations, not the
@@ -1770,6 +1847,33 @@ keep_tabby_tab_open() {
     return 1
 }
 
+dispatch_isolated_or_v2_tui() {
+    local launch_dir="$1"
+    local data_dir="$2"
+    local session_id="$3"
+    local tabby_shell="$4"
+    local dry_run="$5"
+    shift 5
+    local v2_bin=""
+
+    # OpenCode 2 isolated profile handoff (GH#35902): delegate to opencode2
+    # unless an explicit V1 shard or V1 Tabby recovery data_dir was resolved.
+    if [[ -z "${data_dir}" && -z "${session_id}" ]] && [[ "$(resolve_opencode_tui_profile)" == "v2" ]]; then
+        if v2_bin=$(resolve_opencode_v2_bin); then
+            run_v2_tui "${v2_bin}" "${launch_dir}" "${tabby_shell}" "${dry_run}" "$@"
+            return $?
+        fi
+    fi
+    if [[ -z "${session_id}" ]]; then
+        session_id=$(build_project_session_id "${launch_dir}")
+    fi
+    if [[ -z "${data_dir}" ]]; then
+        data_dir=$(build_session_data_dir "${session_id}")
+    fi
+    run_isolated_tui "${launch_dir}" "${data_dir}" "${tabby_shell}" "${dry_run}" "$@"
+    return $?
+}
+
 cmd_tui_launch() {
     local use_shared_db=0
     local direct=0
@@ -1852,20 +1956,11 @@ cmd_tui_launch() {
         keep_tabby_tab_open "${tabby_shell}" "${dry_run}" "${invocation_dir}"
         return 1
     fi
-    if [[ -z "${session_id}" ]]; then
-        session_id=$(build_project_session_id "${launch_dir}")
-    fi
-
     if ((use_shared_db == 1)); then
         run_shared_tui "${launch_dir}" "${dry_run}" ${opencode_args[@]+"${opencode_args[@]}"}
         return $?
     fi
-
-    if [[ -z "${data_dir}" ]]; then
-        data_dir=$(build_session_data_dir "${session_id}")
-    fi
-
-    run_isolated_tui "${launch_dir}" "${data_dir}" "${tabby_shell}" "${dry_run}" ${opencode_args[@]+"${opencode_args[@]}"}
+    dispatch_isolated_or_v2_tui "${launch_dir}" "${data_dir}" "${session_id}" "${tabby_shell}" "${dry_run}" ${opencode_args[@]+"${opencode_args[@]}"}
     return $?
 }
 

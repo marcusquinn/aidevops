@@ -215,8 +215,10 @@ The tree then retires archive-first in the same pass, keeping its branch
 (`never_bound_authorized` in the report, `never_bound=N` in the Pulse log). A
 crash after closure leaves a standing authorization that the next pass retires.
 A refusal keeps admission open, the finished-PR decision applies unchanged, and
-a hold names the refusal as `never_bound`. No name, issue or launcher signature
-is evidence.
+a hold names the refusal as `never_bound`. Inside the grace the hold reason is
+`never-bound-grace`, re-checked hourly, so the tree is examined soon after the
+grace rather than on the finished-PR reason's daily schedule (GH#42370). No
+name, issue or launcher signature is evidence.
 
 Backlog adoption is `worker-registry.py cleanup --adopt-base-dir <dir>`: one
 bounded, idempotent pass that enrolls each unenrolled in-scope linked tree whose

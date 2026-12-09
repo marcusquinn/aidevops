@@ -15,8 +15,9 @@
 
 set -euo pipefail
 
-readonly OPENCODE_DB="${HOME}/.local/share/opencode/opencode.db"
+readonly OPENCODE_DB="${OPENCODE_DB:-${HOME}/.local/share/opencode/opencode.db}"
 readonly SUPERVISOR_DB="${HOME}/.aidevops/.agent-workspace/supervisor/supervisor.db"
+readonly BRIEF_NO_CONTEXT="NO_CONTEXT_FOUND"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./task-identity-lib.sh
 source "${SCRIPT_DIR}/task-identity-lib.sh"
@@ -89,27 +90,44 @@ get_commit_info() {
 
 # --- Step 2: Find OpenCode session ---
 
+_opencode_candidate_dbs() {
+	local -a dbs=()
+	[[ -f "$OPENCODE_DB" ]] && dbs+=("$OPENCODE_DB")
+	local v2_data="${AIDEVOPS_OPENCODE_V2_DATA_HOME:-${AIDEVOPS_OPENCODE_V2_ROOT:+${AIDEVOPS_OPENCODE_V2_ROOT}/data}}"
+	v2_data="${v2_data:-${HOME}/.aidevops/runtimes/opencode-v2/data}"
+	local v2_db="${v2_data}/opencode/opencode.db"
+	if [[ -f "$v2_db" && ! -L "$v2_db" && ! "$v2_db" -ef "$OPENCODE_DB" ]]; then
+		dbs+=("$v2_db")
+	fi
+	printf '%s\n' "${dbs[@]+"${dbs[@]}"}"
+	return 0
+}
+
 find_opencode_project_id() {
 	local project_root
 	project_root="$1"
 
-	if [[ ! -f "$OPENCODE_DB" ]]; then
-		return 1
-	fi
-
-	# Use env var to pass project_root safely — parameterized query prevents injection
-	BRIEF_OPENCODE_DB="$OPENCODE_DB" BRIEF_PROJECT_ROOT="$project_root" python3 -c "
+	local db_path="" result=""
+	while IFS= read -r db_path; do
+		[[ -n "$db_path" ]] || continue
+		result=$(BRIEF_OPENCODE_DB="$db_path" BRIEF_PROJECT_ROOT="$project_root" python3 -c "
 import sqlite3, os
-db = sqlite3.connect(os.environ['BRIEF_OPENCODE_DB'])
-db.execute('PRAGMA journal_mode=WAL')
-db.execute('PRAGMA busy_timeout=5000')
+from pathlib import Path
+uri = Path(os.environ['BRIEF_OPENCODE_DB']).resolve().as_uri() + '?mode=ro'
+db = sqlite3.connect(uri, uri=True, timeout=5)
 cursor = db.cursor()
 cursor.execute('SELECT id FROM project WHERE worktree = ?', (os.environ['BRIEF_PROJECT_ROOT'],))
 row = cursor.fetchone()
 if row:
     print(row[0])
 db.close()
-" 2>/dev/null | head -1
+" 2>/dev/null || true)
+		result="${result%%$'\n'*}"
+		if [[ -n "$result" ]]; then
+			echo "$result"
+			return 0
+		fi
+	done < <(_opencode_candidate_dbs)
 	return 0
 }
 
@@ -121,35 +139,44 @@ find_session_by_timestamp() {
 	epoch_secs="$2"
 	epoch_ms=$((epoch_secs * 1000))
 
-	if [[ ! -f "$OPENCODE_DB" ]]; then
-		return 1
-	fi
-
-	# Use env vars to pass parameters safely — parameterized query prevents injection
-	BRIEF_OPENCODE_DB="$OPENCODE_DB" BRIEF_PROJECT_ID="$project_id" BRIEF_EPOCH_MS="$epoch_ms" python3 -c "
-import sqlite3, os
-db = sqlite3.connect(os.environ['BRIEF_OPENCODE_DB'])
-db.execute('PRAGMA journal_mode=WAL')
-db.execute('PRAGMA busy_timeout=5000')
-cursor = db.cursor()
+	local db_path="" result=""
+	while IFS= read -r db_path; do
+		[[ -n "$db_path" ]] || continue
+		result=$(BRIEF_OPENCODE_DB="$db_path" BRIEF_PROJECT_ID="$project_id" BRIEF_EPOCH_MS="$epoch_ms" BRIEF_SCRIPT_DIR="$SCRIPT_DIR" python3 -c "
+import sqlite3, os, sys
+from pathlib import Path
+sys.path.insert(0, os.environ['BRIEF_SCRIPT_DIR'])
+from opencode_db_compat import detect_session_tables
+uri = Path(os.environ['BRIEF_OPENCODE_DB']).resolve().as_uri() + '?mode=ro'
+db = sqlite3.connect(uri, uri=True, timeout=5)
 project_id = os.environ['BRIEF_PROJECT_ID']
 epoch_ms = int(os.environ['BRIEF_EPOCH_MS'])
-cursor.execute('''
-    SELECT s.id, s.title, s.parent_id,
-           datetime(s.time_created/1000, 'unixepoch') as created,
-           datetime(s.time_updated/1000, 'unixepoch') as updated
-    FROM session s
-    WHERE s.project_id = ?
-    AND s.time_created <= ?
-    AND s.time_updated >= (? - 3600000)
-    ORDER BY s.time_updated DESC
-    LIMIT 1
-''', (project_id, epoch_ms, epoch_ms))
-row = cursor.fetchone()
-if row:
-    print('|'.join(str(x) if x else '' for x in row))
+best = None
+for table in detect_session_tables(db):
+    row = db.execute(f'''
+        SELECT s.id, s.title, s.parent_id,
+               datetime(s.time_created/1000, 'unixepoch') as created,
+               datetime(s.time_updated/1000, 'unixepoch') as updated,
+               s.time_updated
+        FROM {table} s
+        WHERE s.project_id = ?
+        AND s.time_created <= ?
+        AND s.time_updated >= (? - 3600000)
+        ORDER BY s.time_updated DESC
+        LIMIT 1
+    ''', (project_id, epoch_ms, epoch_ms)).fetchone()
+    if row and (best is None or (row[5] or 0) > (best[5] or 0)):
+        best = row
+if best:
+    print('|'.join(str(x) if x else '' for x in best[:5]))
 db.close()
-" 2>/dev/null | head -1
+" 2>/dev/null || true)
+		result="${result%%$'\n'*}"
+		if [[ -n "$result" ]]; then
+			echo "$result"
+			return 0
+		fi
+	done < <(_opencode_candidate_dbs)
 	return 0
 }
 
@@ -157,37 +184,46 @@ find_parent_session() {
 	local session_id
 	session_id="$1"
 
-	if [[ ! -f "$OPENCODE_DB" ]]; then
-		return 1
-	fi
-
-	BRIEF_OPENCODE_DB="$OPENCODE_DB" BRIEF_SESSION_ID="$session_id" python3 -c "
-import sqlite3, os
-db = sqlite3.connect(os.environ['BRIEF_OPENCODE_DB'])
-db.execute('PRAGMA journal_mode=WAL')
-db.execute('PRAGMA busy_timeout=5000')
-cursor = db.cursor()
+	local db_path="" result=""
+	while IFS= read -r db_path; do
+		[[ -n "$db_path" ]] || continue
+		result=$(BRIEF_OPENCODE_DB="$db_path" BRIEF_SESSION_ID="$session_id" BRIEF_SCRIPT_DIR="$SCRIPT_DIR" python3 -c "
+import sqlite3, os, sys
+from pathlib import Path
+sys.path.insert(0, os.environ['BRIEF_SCRIPT_DIR'])
+from opencode_db_compat import detect_session_tables
+uri = Path(os.environ['BRIEF_OPENCODE_DB']).resolve().as_uri() + '?mode=ro'
+db = sqlite3.connect(uri, uri=True, timeout=5)
 session_id = os.environ['BRIEF_SESSION_ID']
-cursor.execute('SELECT parent_id FROM session WHERE id = ?', (session_id,))
-row = cursor.fetchone()
-if row and row[0]:
-    cursor.execute(\"SELECT id, title, datetime(time_created/1000, 'unixepoch') FROM session WHERE id = ?\", (row[0],))
-    parent = cursor.fetchone()
-    if parent:
-        print('|'.join(str(x) if x else '' for x in parent))
+for table in detect_session_tables(db):
+    row = db.execute(f'SELECT parent_id FROM {table} WHERE id = ?', (session_id,)).fetchone()
+    if row and row[0]:
+        parent = db.execute(f\"SELECT id, title, datetime(time_created/1000, 'unixepoch') FROM {table} WHERE id = ?\", (row[0],)).fetchone()
+        if parent:
+            print('|'.join(str(x) if x else '' for x in parent))
+            break
 db.close()
-" 2>/dev/null | head -1
+" 2>/dev/null || true)
+		result="${result%%$'\n'*}"
+		if [[ -n "$result" ]]; then
+			echo "$result"
+			return 0
+		fi
+	done < <(_opencode_candidate_dbs)
 	return 0
 }
 
 # --- Step 3: Extract conversation context ---
 
-# Python helper: scan user messages in a session and find the diff that added task_id.
-# Prints the task block lines bracketed by TASK_BLOCK_START/END and a MESSAGE_TITLE= line.
-# Called via env vars to prevent injection.
+# Python helper: scan user/assistant messages in a session (V1 or V2) and find
+# the diff or text block that added task_id.
 _python_extract_task_block() {
-	python3 -c "
-import sqlite3, json, re, os
+	BRIEF_SCRIPT_DIR="$SCRIPT_DIR" python3 -c "
+import sqlite3, json, re, os, sys
+from pathlib import Path
+
+sys.path.insert(0, os.environ['BRIEF_SCRIPT_DIR'])
+from opencode_db_compat import table_columns
 
 def _peek_next_indent(lines, i, task_indent):
     '''Return True if the next non-blank line after index i is more indented than task_indent.'''
@@ -231,39 +267,53 @@ db_path = os.environ['BRIEF_OPENCODE_DB']
 session_id = os.environ['BRIEF_SESSION_ID']
 task_id = os.environ['BRIEF_TASK_ID']
 
-db = sqlite3.connect(db_path)
-db.execute('PRAGMA journal_mode=WAL')
-db.execute('PRAGMA busy_timeout=5000')
+uri = Path(db_path).resolve().as_uri() + '?mode=ro'
+db = sqlite3.connect(uri, uri=True, timeout=5)
 cursor = db.cursor()
 
-cursor.execute('''
-    SELECT m.data, m.time_created
-    FROM message m
-    WHERE m.session_id = ?
-    AND json_extract(m.data, '\$.role') = 'user'
-    ORDER BY m.time_created
-''', (session_id,))
-
 context_parts = []
-for row in cursor.fetchall():
-    try:
-        data = json.loads(row[0])
-        summary = data.get('summary', {})
-        title = summary.get('title', '')
-        diffs = summary.get('diffs', [])
-        for diff in diffs:
-            after = diff.get('after', '')
-            before = diff.get('before', '')
-            if task_id in after and task_id not in before:
-                context_parts.extend(_extract_block_from_diff(after, task_id))
-                context_parts.append(f'MESSAGE_TITLE={title}')
-                break
-    except (json.JSONDecodeError, KeyError):
-        continue
+if table_columns(db, 'message'):
+    cursor.execute('''
+        SELECT m.data, m.time_created
+        FROM message m
+        WHERE m.session_id = ?
+        AND json_extract(m.data, '\$.role') = 'user'
+        ORDER BY m.time_created
+    ''', (session_id,))
+    for row in cursor.fetchall():
+        try:
+            data = json.loads(row[0])
+            summary = data.get('summary', {})
+            title = summary.get('title', '')
+            diffs = summary.get('diffs', [])
+            for diff in diffs:
+                after = diff.get('after', '')
+                before = diff.get('before', '')
+                if task_id in after and task_id not in before:
+                    context_parts.extend(_extract_block_from_diff(after, task_id))
+                    context_parts.append(f'MESSAGE_TITLE={title}')
+                    break
+        except (json.JSONDecodeError, KeyError, AttributeError):
+            continue
+
+if not context_parts and table_columns(db, 'session_v2'):
+    srow = cursor.execute('SELECT title, summary_diffs FROM session_v2 WHERE id = ?', (session_id,)).fetchone()
+    if srow and srow[1]:
+        try:
+            diffs = json.loads(srow[1])
+            for diff in (diffs if isinstance(diffs, list) else []):
+                after = diff.get('after', '') if isinstance(diff, dict) else ''
+                before = diff.get('before', '') if isinstance(diff, dict) else ''
+                if task_id in after and task_id not in before:
+                    context_parts.extend(_extract_block_from_diff(after, task_id))
+                    context_parts.append(f'MESSAGE_TITLE={srow[0] or \"\"}')
+                    break
+        except (json.JSONDecodeError, TypeError):
+            pass
 
 db.close()
-print('\n'.join(context_parts) if context_parts else 'NO_CONTEXT_FOUND')
-" 2>/dev/null || echo "NO_CONTEXT_FOUND"
+print('\n'.join(context_parts) if context_parts else os.environ['BRIEF_NO_CONTEXT'])
+" 2>/dev/null || echo "$BRIEF_NO_CONTEXT"
 	return 0
 }
 
@@ -273,13 +323,17 @@ extract_session_context() {
 	session_id="$1"
 	task_id="$2"
 
-	if [[ ! -f "$OPENCODE_DB" ]]; then
-		return 1
-	fi
-
-	# Pass all parameters via environment variables to prevent injection
-	BRIEF_SESSION_ID="$session_id" BRIEF_TASK_ID="$task_id" BRIEF_OPENCODE_DB="$OPENCODE_DB" \
-		_python_extract_task_block
+	local db_path="" result=""
+	while IFS= read -r db_path; do
+		[[ -n "$db_path" ]] || continue
+		result=$(BRIEF_SESSION_ID="$session_id" BRIEF_TASK_ID="$task_id" BRIEF_OPENCODE_DB="$db_path" BRIEF_NO_CONTEXT="$BRIEF_NO_CONTEXT" \
+			_python_extract_task_block)
+		if [[ -n "$result" && "$result" != "$BRIEF_NO_CONTEXT" ]]; then
+			printf '%s\n' "$result"
+			return 0
+		fi
+	done < <(_opencode_candidate_dbs)
+	echo "$BRIEF_NO_CONTEXT"
 	return 0
 }
 
@@ -592,7 +646,7 @@ _enrich_context() {
 	session_origin="$2"
 
 	local context_block=""
-	if [[ "$context" != "NO_CONTEXT_FOUND" ]]; then
+	if [[ "$context" != "$BRIEF_NO_CONTEXT" ]]; then
 		local msg_title
 		msg_title=$(echo "$context" | grep '^MESSAGE_TITLE=' | head -1 | sed 's/MESSAGE_TITLE=//')
 		context_block=$(echo "$context" | sed -n '/^TASK_BLOCK_START$/,/^TASK_BLOCK_END$/p' | grep -v 'TASK_BLOCK_')
@@ -742,7 +796,7 @@ generate_brief() {
 	done <<<"$(_resolve_session_info "$task_id" "$project_root" "$commit_epoch")"
 
 	# Step 3: Extract conversation context
-	local context="NO_CONTEXT_FOUND"
+	local context="$BRIEF_NO_CONTEXT"
 	if [[ -n "$search_session" ]]; then
 		context=$(extract_session_context "$search_session" "$task_id") || true
 	fi

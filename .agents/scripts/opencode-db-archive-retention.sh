@@ -60,14 +60,19 @@ _prune_exclude_clause() {
 _prune_bytes_sql() {
 	local db="$1"
 	local filter="$2"
-	local sql="SELECT (SELECT COALESCE(SUM(LENGTH(data)), 0) FROM message WHERE session_id IN (SELECT id FROM session WHERE ${filter}))"
+	local sql="SELECT 0"
 
-	sql="${sql} + (SELECT COALESCE(SUM(LENGTH(data)), 0) FROM part WHERE session_id IN (SELECT id FROM session WHERE ${filter}))"
+	if _sqlite_has_table "$db" message; then
+		sql="${sql} + (SELECT COALESCE(SUM(LENGTH(data)), 0) FROM message WHERE session_id IN (SELECT id FROM ${SESSION_TABLE_NAME} WHERE ${filter}))"
+	fi
+	if _sqlite_has_table "$db" part; then
+		sql="${sql} + (SELECT COALESCE(SUM(LENGTH(data)), 0) FROM part WHERE session_id IN (SELECT id FROM ${SESSION_TABLE_NAME} WHERE ${filter}))"
+	fi
 	if _sqlite_has_table "$db" session_message; then
-		sql="${sql} + (SELECT COALESCE(SUM(LENGTH(data)), 0) FROM session_message WHERE session_id IN (SELECT id FROM session WHERE ${filter}))"
+		sql="${sql} + (SELECT COALESCE(SUM(LENGTH(data)), 0) FROM session_message WHERE session_id IN (SELECT id FROM ${SESSION_TABLE_NAME} WHERE ${filter}))"
 	fi
 	if _sqlite_has_table "$db" "$EVENT_TABLE_NAME"; then
-		sql="${sql} + (SELECT COALESCE(SUM(LENGTH(data)), 0) FROM event WHERE aggregate_id IN (SELECT id FROM session WHERE ${filter}))"
+		sql="${sql} + (SELECT COALESCE(SUM(LENGTH(data)), 0) FROM event WHERE aggregate_id IN (SELECT id FROM ${SESSION_TABLE_NAME} WHERE ${filter}))"
 	fi
 	printf '%s;\n' "$sql"
 	return 0
@@ -148,6 +153,7 @@ _prune_vacuum_archive_db() {
 _prune_delete_batch() {
 	local db="$1"
 	local in_clause="$2"
+	local part_sql="" todo_sql="" share_sql="" message_sql=""
 	local session_message_sql="" session_input_sql="" context_epoch_sql=""
 	local event_sequence_sql="" event_sql=""
 	local inbox_sql="" inbox_table=""
@@ -155,6 +161,10 @@ _prune_delete_batch() {
 	for inbox_table in $OPENCODE_ARCHIVE_INBOX_SESSION_TABLES; do
 		_sqlite_has_table "$db" "$inbox_table" && inbox_sql="${inbox_sql}DELETE FROM ${inbox_table} WHERE session_id IN ($in_clause);"$'\n'
 	done
+	_sqlite_has_table "$db" part && part_sql="DELETE FROM part WHERE session_id IN ($in_clause);"
+	_sqlite_has_table "$db" todo && todo_sql="DELETE FROM todo WHERE session_id IN ($in_clause);"
+	_sqlite_has_table "$db" session_share && share_sql="DELETE FROM session_share WHERE session_id IN ($in_clause);"
+	_sqlite_has_table "$db" message && message_sql="DELETE FROM message WHERE session_id IN ($in_clause);"
 	_sqlite_has_table "$db" session_message && session_message_sql="DELETE FROM session_message WHERE session_id IN ($in_clause);"
 	_sqlite_has_table "$db" session_input && session_input_sql="DELETE FROM session_input WHERE session_id IN ($in_clause);"
 	_sqlite_has_table "$db" session_context_epoch && context_epoch_sql="DELETE FROM session_context_epoch WHERE session_id IN ($in_clause);"
@@ -165,17 +175,17 @@ _prune_delete_batch() {
 	sqlite3 -cmd '.timeout 5000' "$db" <<PRUNE_SQL >/dev/null
 PRAGMA foreign_keys = ON;
 BEGIN IMMEDIATE;
-DELETE FROM part WHERE session_id IN ($in_clause);
-DELETE FROM todo WHERE session_id IN ($in_clause);
-DELETE FROM session_share WHERE session_id IN ($in_clause);
+${part_sql}
+${todo_sql}
+${share_sql}
 ${session_message_sql}
 ${session_input_sql}
 ${context_epoch_sql}
 ${inbox_sql}
-DELETE FROM message WHERE session_id IN ($in_clause);
+${message_sql}
 ${event_sql}
 ${event_sequence_sql}
-DELETE FROM session WHERE id IN ($in_clause);
+DELETE FROM ${SESSION_TABLE_NAME} WHERE id IN ($in_clause);
 COMMIT;
 PRUNE_SQL
 	return $?
@@ -194,12 +204,13 @@ _prune_one_db() {
 	if [[ ! -f "$db" ]]; then
 		return 0
 	fi
+	_archive_resolve_session_table "$db"
 	if ((dry_run)); then
 		if ! opencode_archive_schema_supported "$db" "$schema_mode"; then
 			print_error "Unsupported or unavailable OpenCode session schema in ${label} DB: $(opencode_archive_schema_diagnostic)"
 			return 3
 		fi
-		eligible=$(sqlite3 -readonly "$db" "SELECT COUNT(*) FROM session WHERE ${filter};") || return 1
+		eligible=$(sqlite3 -readonly "$db" "SELECT COUNT(*) FROM ${SESSION_TABLE_NAME} WHERE ${filter};") || return 1
 		bytes=$(sqlite3 -readonly "$db" "$(_prune_bytes_sql "$db" "$filter")") || return 1
 		print_info "DRY RUN — would permanently delete ${eligible} session(s) from ${label} DB (~$(format_bytes "$bytes") of payload): ${db}"
 		return 0
@@ -218,7 +229,7 @@ _prune_one_db() {
 			print_warning "Prune time budget exhausted (${max_duration}s) for ${label} DB after ${deleted} session(s). Will resume next cycle."
 			break
 		fi
-		session_ids=$(sqlite3 "$db" "SELECT id FROM session WHERE ${filter} ORDER BY time_updated ASC, id ASC LIMIT ${ARCHIVE_BATCH_SIZE};") || return 1
+		session_ids=$(sqlite3 "$db" "SELECT id FROM ${SESSION_TABLE_NAME} WHERE ${filter} ORDER BY time_updated ASC, id ASC LIMIT ${ARCHIVE_BATCH_SIZE};") || return 1
 		[[ -n "$session_ids" ]] || break
 		batch_count=$(printf '%s\n' "$session_ids" | wc -l | tr -d ' ')
 		in_clause=$(printf '%s\n' "$session_ids" | sed "s/.*/'&'/" | tr '\n' ',' | sed 's/,$//')

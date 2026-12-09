@@ -120,9 +120,9 @@ _archive_worker_event_dry_run() {
 	local filter="$1" minutes="$2" size_expr="$3"
 	local sessions count bytes
 	[[ "$size_expr" != "0" ]] || size_expr="LENGTH(CAST(data AS BLOB))"
-	sessions=$(_archive_active_query "SELECT COUNT(*) FROM session WHERE ${filter} AND id IN (SELECT aggregate_id FROM event);") || return 1
-	count=$(_archive_active_query "SELECT COUNT(*) FROM event WHERE aggregate_id IN (SELECT id FROM session WHERE ${filter});") || return 1
-	bytes=$(_archive_active_query "SELECT COALESCE(SUM(${size_expr}), 0) FROM event WHERE aggregate_id IN (SELECT id FROM session WHERE ${filter});") || return 1
+	sessions=$(_archive_active_query "SELECT COUNT(*) FROM ${SESSION_TABLE_NAME} WHERE ${filter} AND id IN (SELECT aggregate_id FROM event);") || return 1
+	count=$(_archive_active_query "SELECT COUNT(*) FROM event WHERE aggregate_id IN (SELECT id FROM ${SESSION_TABLE_NAME} WHERE ${filter});") || return 1
+	bytes=$(_archive_active_query "SELECT COALESCE(SUM(${size_expr}), 0) FROM event WHERE aggregate_id IN (SELECT id FROM ${SESSION_TABLE_NAME} WHERE ${filter});") || return 1
 	print_info "DRY RUN — would expire $count active-DB events of $sessions inactive session(s) (idle ${minutes}+ min), $(format_bytes "$bytes") payload; transcripts preserved"
 	return 0
 }
@@ -151,7 +151,7 @@ _archive_worker_event_seconds_left() {
 _archive_worker_event_select() {
 	local seconds="$1" filter="$2"
 	local out sid rc=0
-	out=$(_archive_worker_event_sql "$seconds" "SELECT id FROM (SELECT id, time_updated FROM session WHERE ${filter} AND EXISTS (SELECT 1 FROM event WHERE aggregate_id = session.id) LIMIT ${EVENT_EXPIRY_CANDIDATE_LIMIT} OFFSET 0) ORDER BY time_updated, id;") || rc=$?
+	out=$(_archive_worker_event_sql "$seconds" "SELECT id FROM (SELECT id, time_updated FROM ${SESSION_TABLE_NAME} WHERE ${filter} AND EXISTS (SELECT 1 FROM event WHERE aggregate_id = ${SESSION_TABLE_NAME}.id) LIMIT ${EVENT_EXPIRY_CANDIDATE_LIMIT} OFFSET 0) ORDER BY time_updated, id;") || rc=$?
 	((rc == 0)) || return "$rc"
 	while IFS= read -r sid; do
 		if [[ "$sid" =~ ^[A-Za-z0-9_-]{1,128}$ ]]; then
@@ -167,7 +167,7 @@ _archive_worker_event_select() {
 _archive_worker_event_batch_sql() {
 	local filter="$1" size_expr="$2" row_cap="$3" byte_cap="$4" ids="$5"
 	local picked
-	picked="SELECT id FROM session WHERE id IN (${ids}) AND ${filter}"
+	picked="SELECT id FROM ${SESSION_TABLE_NAME} WHERE id IN (${ids}) AND ${filter}"
 	printf 'DELETE FROM event WHERE rowid IN (SELECT r FROM (SELECT r, ROW_NUMBER() OVER (ORDER BY r) AS rn, SUM(b) OVER (ORDER BY r ROWS UNBOUNDED PRECEDING) AS cum FROM (SELECT rowid AS r, %s AS b FROM event WHERE aggregate_id IN (%s) LIMIT %s)) WHERE rn = 1 OR cum <= %s); SELECT changes();\n' \
 		"$size_expr" "$picked" "$row_cap" "$byte_cap"
 	return 0
@@ -312,6 +312,7 @@ _archive_expire_worker_events() {
 	((minutes > 0 && budget > 0)) || return 0
 	_sqlite_has_table "$ACTIVE_DB" "$EVENT_TABLE_NAME" || return 0
 	_archive_validate_active_schema || return 3
+	_archive_resolve_session_table "$ACTIVE_DB"
 	filter=$(_archive_worker_event_filter "$minutes") || return 1
 	size_expr=$(_archive_worker_event_size_expr)
 	if ((dry_run)); then
