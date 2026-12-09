@@ -11,12 +11,10 @@ so additive schema changes (OpenCode V2) do not break extraction.
 
 from __future__ import annotations
 
-import json
-import os
 import sqlite3
 import sys
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Iterator, Optional
 
 from extract_shared import (
     extraction_scope_params,
@@ -39,29 +37,19 @@ from readers import (
     VaultDenied,
     vault_gate,
 )
+from readers.opencode_v2_helpers import (
+    dedupe_sources,
+    iter_v2_sessions,
+    parse_json_dict as _parse_json_dict,
+    probe_v2_changed,
+    table_columns_optional as _table_columns_optional,
+    v2_default_db,
+    v2_message_texts as _v2_message_texts,
+)
 
 DEFAULT_DB = Path.home() / ".local/share/opencode/opencode.db"
 _ERROR_TEXT_LIMIT = 50_000
 _INPUT_VALUE_LIMIT = 1000
-_SAFE_TABLES = frozenset({"session", "session_v2", "message", "session_message", "part"})
-
-
-def v2_default_db() -> Path:
-    """Return the isolated OpenCode 2 SQLite DB path."""
-    explicit_data = os.environ.get("AIDEVOPS_OPENCODE_V2_DATA_HOME", "").strip()
-    if explicit_data:
-        return Path(explicit_data).expanduser() / "opencode" / "opencode.db"
-    explicit_root = os.environ.get("AIDEVOPS_OPENCODE_V2_ROOT", "").strip()
-    if explicit_root:
-        return Path(explicit_root).expanduser() / "data" / "opencode" / "opencode.db"
-    return Path.home() / ".aidevops" / "runtimes" / "opencode-v2" / "data" / "opencode" / "opencode.db"
-
-
-def _table_columns_optional(conn: sqlite3.Connection, table: str) -> set[str]:
-    """Return column names for a known table, or empty set when absent."""
-    if table not in _SAFE_TABLES:
-        return set()
-    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}  # nosec B608 - validated allowlist
 
 
 def connect_db(db_path: Path) -> sqlite3.Connection:
@@ -115,153 +103,6 @@ def fetch_text_parts(conn: sqlite3.Connection, message_id: str) -> list[str]:
         if row is not None:
             return _v2_message_texts(row["type"], _parse_json_dict(row["data"]))
     return []
-
-
-def _parse_json_dict(raw: Any) -> dict[str, Any]:
-    if isinstance(raw, dict):
-        return raw
-    if not isinstance(raw, str) or not raw:
-        return {}
-    try:
-        parsed = json.loads(raw)
-    except (json.JSONDecodeError, TypeError, ValueError):
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
-
-
-def _v2_message_texts(msg_type: str, data: dict[str, Any]) -> list[str]:
-    if msg_type == "user":
-        text = data.get("text")
-        return [text] if isinstance(text, str) and text else []
-    if msg_type == "assistant":
-        content = data.get("content")
-        if not isinstance(content, list):
-            return []
-        return [
-            item["text"]
-            for item in content
-            if isinstance(item, dict)
-            and item.get("type") == "text"
-            and isinstance(item.get("text"), str)
-            and item["text"]
-        ]
-    return []
-
-
-def _v2_model_id(data: dict[str, Any]) -> str:
-    model_obj = data.get("model")
-    if isinstance(model_obj, dict):
-        return str(model_obj.get("id") or model_obj.get("modelID") or "")
-    return str(data.get("modelID") or "")
-
-
-def _v2_error_text(error_value: Any) -> str:
-    if isinstance(error_value, str):
-        return error_value[:_ERROR_TEXT_LIMIT]
-    if isinstance(error_value, dict):
-        msg = error_value.get("message") or error_value.get("error") or error_value.get("name")
-        if isinstance(msg, str) and msg:
-            return msg[:_ERROR_TEXT_LIMIT]
-        return json.dumps(error_value, sort_keys=True)[:_ERROR_TEXT_LIMIT]
-    return ""
-
-
-def _v2_projected_input(raw_input: Any) -> dict[str, str]:
-    if not isinstance(raw_input, dict):
-        return {}
-    projected: dict[str, str] = {}
-    for key in CANONICAL_INPUT_KEYS:
-        value = raw_input.get(key)
-        if isinstance(value, str) and value:
-            projected[key] = value[:_INPUT_VALUE_LIMIT]
-    return projected
-
-
-def _v2_session_rows(
-    conn: sqlite3.Connection, repo_dir: Optional[str], since_ms: Optional[int],
-) -> sqlite3.Cursor:
-    """Select in-scope V2 sessions, oldest first."""
-    columns = _table_columns_optional(conn, "session_v2")
-
-    def column(name: str) -> str:
-        return f"s.{name}" if name in columns else "NULL"
-
-    order = "s.time_created ASC, s.id ASC" if "time_created" in columns else "s.rowid ASC"
-    since_clause = ""
-    if since_ms is not None:
-        since_clause = (
-            " AND s.id IN (SELECT id FROM session_v2 WHERE time_updated >= :since_ms"
-            " UNION SELECT session_id FROM session_message WHERE time_created > :since_ms)"
-        )
-    query = (
-        f"SELECT s.id AS id, {column('title')} AS title, {column('directory')} AS directory,"  # nosec B608
-        f" {column('time_created')} AS time_created, {column('time_updated')} AS time_updated"
-        " FROM session_v2 s WHERE 1 = 1"
-        + repo_scope_clause(repo_dir)
-        + since_clause
-        + f" ORDER BY {order}"
-    )
-    return conn.execute(query, extraction_scope_params(repo_dir, since_ms))
-
-
-def _load_v2_messages(
-    conn: sqlite3.Connection, session_id: str, options: ReadOptions,
-) -> list[NormalizedMessage]:
-    rows = conn.execute(
-        """SELECT id, type, time_created, data
-           FROM session_message
-           WHERE session_id = ?
-             AND type IN ('user', 'assistant', 'synthetic', 'system')
-           ORDER BY time_created ASC, seq ASC, id ASC""",
-        (session_id,),
-    ).fetchall()
-    messages: list[NormalizedMessage] = []
-    for row in rows:
-        msg_type = str(row["type"] or "")
-        msg_id = str(row["id"])
-        msg_ts = int(row["time_created"] or 0)
-        data = _parse_json_dict(row["data"])
-        role = "assistant" if msg_type == "assistant" else "user"
-        message = NormalizedMessage(
-            message_id=msg_id,
-            role=role,
-            timestamp_ms=msg_ts,
-            model_id=_v2_model_id(data),
-        )
-        if options.include_text:
-            if msg_type in ("synthetic", "system"):
-                text = data.get("text")
-                if isinstance(text, str) and text:
-                    message.parts.append(NormalizedTextPart(text=text, synthetic=True))
-            elif msg_type == "user":
-                for text in _v2_message_texts(msg_type, data):
-                    message.parts.append(NormalizedTextPart(text=text, synthetic=False))
-            elif msg_type == "assistant" and options.include_assistant_text:
-                for text in _v2_message_texts(msg_type, data):
-                    trimmed = text[: options.assistant_text_chars]
-                    if trimmed:
-                        message.parts.append(NormalizedTextPart(text=trimmed, synthetic=False))
-        if options.include_tools and msg_type == "assistant":
-            content = data.get("content")
-            if isinstance(content, list):
-                for idx, item in enumerate(content):
-                    if not isinstance(item, dict) or item.get("type") != "tool":
-                        continue
-                    state = item.get("state") if isinstance(item.get("state"), dict) else {}
-                    item_time = item.get("time") if isinstance(item.get("time"), dict) else {}
-                    call_ts = item_time.get("created") if isinstance(item_time.get("created"), int) else msg_ts
-                    message.tool_calls.append(NormalizedToolCall(
-                        tool=str(item.get("name") or item.get("tool") or ""),
-                        tool_input=_v2_projected_input(state.get("input")),
-                        status=str(state.get("status") or ""),
-                        error_text=_v2_error_text(state.get("error")),
-                        timestamp_ms=int(call_ts or 0),
-                        message_id=msg_id,
-                        call_id=str(item.get("id") or f"{msg_id}:tool:{idx}"),
-                        model_id=message.model_id,
-                    ))
-        messages.append(message)
-    return messages
 
 
 def _session_rows(
@@ -379,6 +220,34 @@ def _attach_tool_calls(
         ))
 
 
+def _iter_v1_sessions(
+    conn: sqlite3.Connection,
+    repo_dir: Optional[str],
+    since_ms: Optional[int],
+    options: ReadOptions,
+    seen_ids: set[str],
+) -> Iterator[NormalizedSession]:
+    for row in _session_rows(conn, repo_dir, since_ms):
+        sid = str(row["id"])
+        if sid in seen_ids:
+            continue
+        messages = _load_messages(conn, sid)
+        by_id = {message.message_id: message for message in messages}
+        if options.include_text:
+            _attach_text_parts(conn, sid, by_id, options)
+        if options.include_tools:
+            _attach_tool_calls(conn, sid, by_id)
+        yield NormalizedSession(
+            harness="opencode",
+            session_id=sid,
+            directory=row["directory"] or "",
+            title=row["title"] or "",
+            time_created_ms=int(row["time_created"] or 0),
+            time_updated_ms=int(row["time_updated"] or 0),
+            messages=messages,
+        )
+
+
 def iter_sessions_from_conn(
     conn: sqlite3.Connection,
     repo_dir: Optional[str] = None,
@@ -402,39 +271,11 @@ def iter_sessions_from_conn(
 
     seen_ids: set[str] = set()
     if has_v2:
-        for row in _v2_session_rows(conn, repo_dir, since_ms):
-            sid = str(row["id"])
-            seen_ids.add(sid)
-            yield NormalizedSession(
-                harness="opencode",
-                session_id=sid,
-                directory=row["directory"] or "",
-                title=row["title"] or "",
-                time_created_ms=int(row["time_created"] or 0),
-                time_updated_ms=int(row["time_updated"] or 0),
-                messages=_load_v2_messages(conn, sid, options),
-            )
-
+        for session in iter_v2_sessions(conn, repo_dir, since_ms, options):
+            seen_ids.add(session.session_id)
+            yield session
     if has_v1:
-        for row in _session_rows(conn, repo_dir, since_ms):
-            sid = str(row["id"])
-            if sid in seen_ids:
-                continue
-            messages = _load_messages(conn, sid)
-            by_id = {message.message_id: message for message in messages}
-            if options.include_text:
-                _attach_text_parts(conn, sid, by_id, options)
-            if options.include_tools:
-                _attach_tool_calls(conn, sid, by_id)
-            yield NormalizedSession(
-                harness="opencode",
-                session_id=sid,
-                directory=row["directory"] or "",
-                title=row["title"] or "",
-                time_created_ms=int(row["time_created"] or 0),
-                time_updated_ms=int(row["time_updated"] or 0),
-                messages=messages,
-            )
+        yield from _iter_v1_sessions(conn, repo_dir, since_ms, options, seen_ids)
 
 
 class OpenCodeReader(HarnessReader):
@@ -443,20 +284,7 @@ class OpenCodeReader(HarnessReader):
     name = "opencode"
 
     def default_sources(self) -> list[Path]:
-        sources: list[Path] = []
-        seen_inodes: set[tuple[int, int]] = set()
-        for candidate in (DEFAULT_DB, v2_default_db()):
-            if not candidate.is_file() or candidate.is_symlink():
-                continue
-            try:
-                st = candidate.stat()
-            except OSError:
-                continue
-            key = (st.st_dev, st.st_ino)
-            if key not in seen_inodes:
-                seen_inodes.add(key)
-                sources.append(candidate)
-        return sources
+        return dedupe_sources((DEFAULT_DB, v2_default_db()))
 
     def probe(self, source: Path, since_ms: Optional[int]) -> str:
         if not source.is_file():
@@ -473,13 +301,7 @@ class OpenCodeReader(HarnessReader):
             )
             if not has_v2 and not has_v1:
                 return PROBE_CHANGED
-            changed = False
-            if has_v2:
-                changed = bool(conn.execute(
-                    """SELECT EXISTS(SELECT 1 FROM session_v2 WHERE time_updated > :since)
-                           OR EXISTS(SELECT 1 FROM session_message WHERE time_created > :since)""",
-                    {"since": since_ms},
-                ).fetchone()[0])
+            changed = probe_v2_changed(conn, since_ms) if has_v2 else False
             if not changed and has_v1:
                 changed = bool(conn.execute(
                     """SELECT EXISTS(SELECT 1 FROM session WHERE time_updated > :since)

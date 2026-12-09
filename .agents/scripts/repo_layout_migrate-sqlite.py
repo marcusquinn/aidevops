@@ -74,6 +74,13 @@ def sqlite_consumer(path: Path, mappings: dict[str, str]) -> dict[str, Any]:
     return {"path": str(path), "schema": schema, "rows": rows}
 
 
+def _consumer_query(table: str, columns: list[str]) -> str:
+    if table == "project":
+        return "SELECT id, worktree FROM project WHERE worktree = ?"
+    suffix = " AND parent_id IS NULL" if "parent_id" in columns else ""
+    return f"SELECT id, directory FROM {table} WHERE directory = ?{suffix}"  # nosec B608 - fixed allowlist
+
+
 def sqlite_consumer_rows(
     connection: sqlite3.Connection,
     schema: dict[str, list[str]],
@@ -86,27 +93,11 @@ def sqlite_consumer_rows(
         ("session", "directory"),
         ("session_v2", "directory"),
     ):
-        if table not in schema or "id" not in schema[table] or column not in schema[table]:
+        table_cols = schema.get(table)
+        if not table_cols or "id" not in table_cols or column not in table_cols:
             continue
-        if table == "project":
-            query = "SELECT id, worktree FROM project WHERE worktree = ?"
-        elif table == "session_v2":
-            if "parent_id" in schema[table]:
-                query = "SELECT id, directory FROM session_v2 WHERE directory = ? AND parent_id IS NULL"
-            else:
-                query = "SELECT id, directory FROM session_v2 WHERE directory = ?"
-        elif "parent_id" in schema[table]:
-            query = "SELECT id, directory FROM session WHERE directory = ? AND parent_id IS NULL"
-        else:
-            query = "SELECT id, directory FROM session WHERE directory = ?"
+        query = _consumer_query(table, table_cols)
         for old_path in mappings:
             for row_id, value in connection.execute(query, (old_path,)).fetchall():
-                rows.append(
-                    {
-                        "table": table,
-                        "column": column,
-                        "id": str(row_id),
-                        "value": str(value),
-                    }
-                )
+                rows.append({"table": table, "column": column, "id": str(row_id), "value": str(value)})
     return rows

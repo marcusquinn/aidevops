@@ -1,177 +1,32 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
-"""Shared OpenCode V1 + V2 SQLite discovery and schema compatibility helpers.
+"""Shared OpenCode V1 + V2 SQLite schema and message compatibility helpers.
 
-OpenCode 1 stores sessions in ``session`` / ``message`` / ``part`` under
-``~/.local/share/opencode`` (plus per-project launcher shards). OpenCode 2
-stores sessions in ``session_v2`` / ``session_message`` under
-``~/.aidevops/runtimes/opencode-v2/data/opencode`` (or in-place for global V2
-installs, which may also retain migrated V1 tables in the same SQLite file).
-
-Every DB interrogation script uses this module so historical V1 transcripts and
-new V2 transcripts are both discovered and read cleanly without duplicates.
+Re-exports DB discovery helpers from ``opencode_db_discovery`` and provides
+structured decoders for OpenCode 2 ``session_message`` payloads.
 """
 
 from __future__ import annotations
 
-import glob
 import json
-import os
-import sqlite3
-from pathlib import Path
 from typing import Any
 
-V1_SESSION_TABLE = "session"
-V2_SESSION_TABLE = "session_v2"
-V1_MESSAGE_TABLE = "message"
-V2_MESSAGE_TABLE = "session_message"
-_SAFE_TABLES = frozenset({
-    "session",
-    "session_v2",
-    "message",
-    "session_message",
-    "part",
-    "event",
-    "project",
-})
-
-
-def v2_data_dir(home: Path | None = None) -> Path | None:
-    """Return the isolated OpenCode 2 data directory (containing opencode/opencode.db)."""
-    explicit_data = os.environ.get("AIDEVOPS_OPENCODE_V2_DATA_HOME", "").strip()
-    if explicit_data:
-        return Path(explicit_data).expanduser()
-    explicit_root = os.environ.get("AIDEVOPS_OPENCODE_V2_ROOT", "").strip()
-    if explicit_root:
-        return Path(explicit_root).expanduser() / "data"
-    base_home = home if home is not None else Path.home()
-    return base_home / ".aidevops" / "runtimes" / "opencode-v2" / "data"
-
-
-def v2_db_path(home: Path | None = None) -> Path | None:
-    """Return the isolated OpenCode 2 SQLite DB path when it exists safely."""
-    data_root = v2_data_dir(home)
-    if data_root is None or data_root.is_symlink():
-        return None
-    opencode_dir = data_root / "opencode"
-    db_file = opencode_dir / "opencode.db"
-    if opencode_dir.is_symlink() or db_file.is_symlink() or not db_file.is_file():
-        return None
-    return db_file
-
-
-def archive_segments(directory: Path) -> list[Path]:
-    """Return legacy archive DB plus monthly segments beside *directory*."""
-    pattern = str(directory / "opencode-archive-[0-9][0-9][0-9][0-9]-[0-1][0-9].db")
-    found = [directory / "opencode-archive.db"]
-    found.extend(Path(item) for item in sorted(glob.glob(pattern)))
-    return [item for item in found if item.is_file() and not item.is_symlink()]
-
-
-def _dedupe_append(paths: list[Path], seen: set[tuple[int, int]], candidate: Path) -> None:
-    if not candidate.is_file() or candidate.is_symlink():
-        return
-    try:
-        st = candidate.stat()
-    except OSError:
-        return
-    key = (st.st_dev, st.st_ino)
-    if key in seen:
-        return
-    seen.add(key)
-    paths.append(candidate)
-
-
-def discover_opencode_dbs(
-    home: Path | None = None,
-    *,
-    include_archives: bool = False,
-    include_v2: bool = True,
-    explicit: Path | str | None = None,
-    interactive_root: Path | str | None = None,
-) -> list[Path]:
-    """Discover OpenCode V1 and V2 SQLite databases, deduplicated by inode."""
-    if explicit:
-        path = Path(explicit).expanduser()
-        return [path] if path.is_file() else []
-
-    base_home = home if home is not None else Path.home()
-    paths: list[Path] = []
-    seen: set[tuple[int, int]] = set()
-
-    def add_dir(data_dir: Path) -> None:
-        if data_dir.is_symlink():
-            return
-        _dedupe_append(paths, seen, data_dir / "opencode.db")
-        if include_archives:
-            for seg in archive_segments(data_dir):
-                _dedupe_append(paths, seen, seg)
-
-    xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
-    if xdg_data:
-        add_dir(Path(xdg_data).expanduser() / "opencode")
-    add_dir(base_home / ".local" / "share" / "opencode")
-
-    work = Path(os.environ.get("AIDEVOPS_WORK_DIR", str(base_home / ".aidevops" / ".agent-workspace" / "work")))
-    if interactive_root is not None:
-        roots = [Path(interactive_root).expanduser()]
-    else:
-        roots = [work / name for name in ("opencode-interactive", "opencode-desktop", "opencode-server")]
-    for root in roots:
-        if not root.is_dir() or root.is_symlink():
-            continue
-        for shard in sorted(root.iterdir()):
-            if shard.is_symlink() or not shard.is_dir():
-                continue
-            add_dir(shard / "opencode")
-
-    if include_v2:
-        v2_db = v2_db_path(base_home)
-        if v2_db is not None:
-            add_dir(v2_db.parent)
-
-    return paths
-
-
-def table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
-    """Return column names for a known OpenCode table, or empty set when absent."""
-    if table not in _SAFE_TABLES:
-        return set()
-    rows = conn.execute("SELECT name FROM pragma_table_info(?)", (table,)).fetchall()
-    return {str(row[0]) for row in rows}
-
-
-def has_v2_sessions(conn: sqlite3.Connection) -> bool:
-    """Return True when OpenCode 2 session_v2 + session_message tables exist."""
-    return bool(table_columns(conn, V2_SESSION_TABLE) and table_columns(conn, V2_MESSAGE_TABLE))
-
-
-def has_v1_sessions(conn: sqlite3.Connection) -> bool:
-    """Return True when OpenCode 1 session + message tables exist."""
-    return bool(table_columns(conn, V1_SESSION_TABLE) and table_columns(conn, V1_MESSAGE_TABLE))
-
-
-def detect_session_tables(conn: sqlite3.Connection) -> tuple[str, ...]:
-    """Return present session table names in V2-first precedence order."""
-    tables: list[str] = []
-    if table_columns(conn, V2_SESSION_TABLE):
-        tables.append(V2_SESSION_TABLE)
-    if table_columns(conn, V1_SESSION_TABLE):
-        tables.append(V1_SESSION_TABLE)
-    return tuple(tables)
-
-
-def session_exists(conn: sqlite3.Connection, session_id: str) -> bool:
-    """Return True if *session_id* exists in session_v2 or session."""
-    for table in detect_session_tables(conn):
-        row = conn.execute(
-            f"SELECT 1 FROM {table} WHERE id = ? LIMIT 1",  # nosec B608 - validated constant table name
-            (session_id,),
-        ).fetchone()
-        if row is not None:
-            return True
-    return False
+from opencode_db_discovery import (  # noqa: F401
+    V1_MESSAGE_TABLE,
+    V1_SESSION_TABLE,
+    V2_MESSAGE_TABLE,
+    V2_SESSION_TABLE,
+    archive_segments,
+    dedupe_existing_files,
+    detect_session_tables,
+    has_v1_sessions,
+    has_v2_sessions,
+    session_exists,
+    table_columns,
+    v2_data_dir,
+    v2_db_path,
+)
 
 
 def parse_json_dict(raw: Any) -> dict[str, Any] | None:
@@ -187,57 +42,52 @@ def parse_json_dict(raw: Any) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+def _join_nonempty(*values: Any) -> str:
+    return "/".join(str(v) for v in values if v)
+
+
 def extract_model_str(data: dict[str, Any]) -> str:
     """Extract normalized provider/model[/variant] from V1 or V2 message data."""
     model_obj = data.get("model")
     if isinstance(model_obj, dict):
-        provider = str(model_obj.get("providerID") or model_obj.get("provider") or "")
-        model_id = str(model_obj.get("id") or model_obj.get("modelID") or model_obj.get("model") or "")
-        variant = str(model_obj.get("variant") or "")
-        parts = [part for part in (provider, model_id, variant) if part]
-        if parts:
-            return "/".join(parts)
-    provider = str(data.get("providerID") or "")
-    model_id = str(data.get("modelID") or "")
-    variant = str(data.get("variant") or "")
-    parts = [part for part in (provider, model_id, variant) if part]
-    return "/".join(parts)
+        joined = _join_nonempty(
+            model_obj.get("providerID") or model_obj.get("provider"),
+            model_obj.get("id") or model_obj.get("modelID") or model_obj.get("model"),
+            model_obj.get("variant"),
+        )
+        if joined:
+            return joined
+    return _join_nonempty(data.get("providerID"), data.get("modelID"), data.get("variant"))
 
 
 def extract_v2_text_parts(
     msg_type: str, data: dict[str, Any], *, include_synthetic: bool = False
 ) -> list[str]:
     """Return non-empty text strings from a V2 session_message row."""
-    if msg_type == "user":
+    if msg_type == "user" or (include_synthetic and msg_type in ("synthetic", "system")):
         text = data.get("text")
         return [text] if isinstance(text, str) and text else []
-    if msg_type == "assistant":
-        content = data.get("content")
-        if not isinstance(content, list):
-            return []
-        texts: list[str] = []
-        for part in content:
-            if isinstance(part, dict) and part.get("type") == "text":
-                text = part.get("text")
-                if isinstance(text, str) and text:
-                    texts.append(text)
-        return texts
-    if include_synthetic and msg_type in ("synthetic", "system"):
-        text = data.get("text")
-        return [text] if isinstance(text, str) and text else []
-    return []
+    content = data.get("content") if msg_type == "assistant" else None
+    if not isinstance(content, list):
+        return []
+    return [
+        part["text"]
+        for part in content
+        if isinstance(part, dict)
+        and part.get("type") == "text"
+        and isinstance(part.get("text"), str)
+        and part["text"]
+    ]
 
 
 def format_v2_error(error_value: Any) -> str:
     """Normalize a V2 tool error (dict or string) to a single readable string."""
     if isinstance(error_value, str):
         return error_value
-    if isinstance(error_value, dict):
-        message = error_value.get("message") or error_value.get("error") or error_value.get("name")
-        if isinstance(message, str) and message:
-            return message
-        return json.dumps(error_value, sort_keys=True)
-    return ""
+    if not isinstance(error_value, dict):
+        return ""
+    message = error_value.get("message") or error_value.get("error") or error_value.get("name")
+    return message if isinstance(message, str) and message else json.dumps(error_value, sort_keys=True)
 
 
 def _v2_tool_output_text(state: dict[str, Any]) -> str:
@@ -245,15 +95,31 @@ def _v2_tool_output_text(state: dict[str, Any]) -> str:
     if isinstance(output, str):
         return output
     content = state.get("content")
-    if isinstance(content, list):
-        chunks = [
-            part["text"]
-            for part in content
-            if isinstance(part, dict) and isinstance(part.get("text"), str)
-        ]
-        if chunks:
-            return "\n".join(chunks)
-    return ""
+    if not isinstance(content, list):
+        return ""
+    return "\n".join(
+        part["text"]
+        for part in content
+        if isinstance(part, dict) and isinstance(part.get("text"), str)
+    )
+
+
+def _normalize_v2_tool_part(part: dict[str, Any], msg_id: str, index: int, msg_ts: int) -> dict[str, Any]:
+    state = part.get("state") if isinstance(part.get("state"), dict) else {}
+    part_time = part.get("time") if isinstance(part.get("time"), dict) else {}
+    created = part_time.get("created")
+    raw_input = state.get("input")
+    raw_meta = state.get("metadata")
+    return {
+        "id": str(part.get("id") or f"{msg_id}:tool:{index}"),
+        "tool": str(part.get("name") or part.get("tool") or ""),
+        "status": str(state.get("status") or ""),
+        "input": raw_input if isinstance(raw_input, dict) else {},
+        "output": _v2_tool_output_text(state),
+        "error": format_v2_error(state.get("error")),
+        "metadata": raw_meta if isinstance(raw_meta, dict) else {},
+        "time_created": created if isinstance(created, int) else msg_ts,
+    }
 
 
 def extract_v2_tool_calls(
@@ -263,29 +129,26 @@ def extract_v2_tool_calls(
     content = data.get("content")
     if not isinstance(content, list):
         return []
-    calls: list[dict[str, Any]] = []
-    for index, part in enumerate(content):
-        if not isinstance(part, dict) or part.get("type") != "tool":
-            continue
-        state = part.get("state")
-        if not isinstance(state, dict):
-            state = {}
-        part_time = part.get("time")
-        ts = msg_ts
-        if isinstance(part_time, dict) and isinstance(part_time.get("created"), int):
-            ts = part_time["created"]
-        raw_input = state.get("input")
-        calls.append({
-            "id": str(part.get("id") or f"{msg_id}:tool:{index}"),
-            "tool": str(part.get("name") or part.get("tool") or ""),
-            "status": str(state.get("status") or ""),
-            "input": raw_input if isinstance(raw_input, dict) else {},
-            "output": _v2_tool_output_text(state),
-            "error": format_v2_error(state.get("error")),
-            "metadata": state.get("metadata") if isinstance(state.get("metadata"), dict) else {},
-            "time_created": ts,
-        })
-    return calls
+    return [
+        _normalize_v2_tool_part(part, msg_id, index, msg_ts)
+        for index, part in enumerate(content)
+        if isinstance(part, dict) and part.get("type") == "tool"
+    ]
+
+
+def _normalize_v2_file(item: dict[str, Any]) -> dict[str, Any]:
+    mime = str(item.get("mime") or item.get("mediaType") or item.get("mimeType") or "")
+    url = str(item.get("url") or item.get("path") or "")
+    raw_data = item.get("data")
+    if not url and isinstance(raw_data, str) and raw_data:
+        url = f"data:{mime or 'application/octet-stream'};base64,{raw_data}"
+    elif url.startswith("/"):
+        url = f"file://{url}"
+    return {
+        "mime": mime,
+        "url": url,
+        "filename": str(item.get("filename") or item.get("name") or ""),
+    }
 
 
 def extract_v2_user_files(data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -293,20 +156,40 @@ def extract_v2_user_files(data: dict[str, Any]) -> list[dict[str, Any]]:
     files = data.get("files")
     if not isinstance(files, list):
         return []
-    out: list[dict[str, Any]] = []
-    for item in files:
-        if not isinstance(item, dict):
-            continue
-        mime = str(item.get("mime") or item.get("mediaType") or item.get("mimeType") or "")
-        url = str(item.get("url") or item.get("path") or "")
-        raw_data = item.get("data")
-        if not url and isinstance(raw_data, str) and raw_data:
-            url = f"data:{mime or 'application/octet-stream'};base64,{raw_data}"
-        elif url and url.startswith("/"):
-            url = f"file://{url}"
-        out.append({
-            "mime": mime,
-            "url": url,
-            "filename": str(item.get("filename") or item.get("name") or ""),
-        })
-    return out
+    return [_normalize_v2_file(item) for item in files if isinstance(item, dict)]
+
+
+def _v2_content_item_part(item: dict[str, Any], msg_time: Any) -> tuple[str, Any]:
+    item_type = item.get("type", "unknown")
+    if item_type == "text":
+        payload: dict[str, Any] = {"type": "text", "text": item.get("text", "")}
+    elif item_type == "tool":
+        state = item.get("state") if isinstance(item.get("state"), dict) else {}
+        payload = {"type": "tool", "tool": item.get("name") or item.get("tool") or "tool", "state": state}
+    else:
+        payload = {"type": item_type}
+    return json.dumps(payload), msg_time
+
+
+def v2_message_to_synthetic_parts(
+    msg_id: Any, msg_type: str, raw_data: Any, msg_time: Any
+) -> list[tuple[str, Any]]:
+    """Convert one V2 session_message row into V1-compatible (json, time) parts."""
+    data = parse_json_dict(raw_data)
+    if data is None:
+        return []
+    if msg_type == "user":
+        return [(json.dumps({"type": "text", "text": t}), msg_time) for t in extract_v2_text_parts(msg_type, data)]
+    if msg_type == "assistant":
+        content = data.get("content")
+        parts = [_v2_content_item_part(item, msg_time) for item in (content if isinstance(content, list) else ()) if isinstance(item, dict)]
+        finish = data.get("finish")
+        if finish:
+            parts.append((json.dumps({"type": "step-finish", "reason": finish}), msg_time))
+        return parts
+    if msg_type in ("compaction", "idle"):
+        return [(json.dumps({"type": msg_type, "reason": data.get("outcome") or data.get("status") or msg_type}), msg_time)]
+    return [
+        (json.dumps({"type": "tool", "tool": c["tool"], "state": {"status": c["status"], "input": c["input"]}}), c["time_created"])
+        for c in extract_v2_tool_calls(data, str(msg_id), int(msg_time or 0))
+    ]

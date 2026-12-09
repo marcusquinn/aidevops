@@ -10,12 +10,25 @@ from contextlib import closing
 import importlib.util
 import json
 import os
+import shutil
 import sqlite3
-import subprocess
+import subprocess  # nosec B404 - test harness running local repo scripts
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+BASH_BIN = shutil.which("bash") or "/bin/bash"
+
+
+def _run_bash(args: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # nosec B603 - repo-controlled bash script invocation
+        [BASH_BIN, *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 MINER_DIR = SCRIPTS_DIR / "session-miner"
@@ -418,26 +431,20 @@ class DualDbInterrogationTests(unittest.TestCase):
         env["OPENCODE_DB"] = str(self.v2_db)
         env["AIDEVOPS_SESSION_TITLE_ID"] = "false"
         # session-rename-helper.sh on pure V2 DB
-        res = subprocess.run(
-            ["bash", str(SCRIPTS_DIR / "session-rename-helper.sh"), "rename", "ses_v2_123456", "Renamed V2"],
-            env=env, capture_output=True, text=True, check=False,
-        )
+        res = _run_bash([str(SCRIPTS_DIR / "session-rename-helper.sh"), "rename", "ses_v2_123456", "Renamed V2"], env=env)
         self.assertEqual(res.returncode, 0, res.stderr)
-        res_title = subprocess.run(
-            ["bash", str(SCRIPTS_DIR / "session-rename-helper.sh"), "effective-title", "ses_v2_123456"],
-            env=env, capture_output=True, text=True, check=False,
-        )
+        res_title = _run_bash([str(SCRIPTS_DIR / "session-rename-helper.sh"), "effective-title", "ses_v2_123456"], env=env)
         self.assertEqual(res_title.returncode, 0, res_title.stderr)
         self.assertEqual(res_title.stdout.strip(), "Renamed V2")
 
         # session-attachments-helper.sh list + export on pure V2 DB
         export_dir = self.root / "exported"
-        res_exp = subprocess.run(
+        res_exp = _run_bash(
             [
-                "bash", str(SCRIPTS_DIR / "session-attachments-helper.sh"),
+                str(SCRIPTS_DIR / "session-attachments-helper.sh"),
                 "export", "ses_v2_123456", "--db", str(self.v2_db), "--out", str(export_dir),
             ],
-            env=env, capture_output=True, text=True, check=False,
+            env=env,
         )
         self.assertEqual(res_exp.returncode, 0, res_exp.stderr)
         exported_files = list(export_dir.glob("*.png"))
@@ -450,17 +457,14 @@ class DualDbInterrogationTests(unittest.TestCase):
         maint_env["AIDEVOPS_OPENCODE_V2_ROOT"] = str(self.root / "v2")
         maint_env.pop("OPENCODE_DB_PATH", None)
         maint_env["OPENCODE_INTERACTIVE_ROOT"] = str(self.root / "empty-interactive")
-        res_meta = subprocess.run(
-            ["bash", str(SCRIPTS_DIR / "opencode-db-maintenance-helper.sh"), "sessions", "--json"],
-            env=maint_env, capture_output=True, text=True, check=False,
-        )
+        res_meta = _run_bash([str(SCRIPTS_DIR / "opencode-db-maintenance-helper.sh"), "sessions", "--json"], env=maint_env)
         self.assertEqual(res_meta.returncode, 0, res_meta.stderr)
         meta_rows = json.loads(res_meta.stdout)
         self.assertEqual(sorted(r["id"] for r in meta_rows), ["ses_v1_abcdef", "ses_v2_123456"])
 
-        res_text = subprocess.run(
-            ["bash", str(SCRIPTS_DIR / "opencode-db-maintenance-helper.sh"), "sessions", "--text", "remember_me", "--json"],
-            env=maint_env, capture_output=True, text=True, check=False,
+        res_text = _run_bash(
+            [str(SCRIPTS_DIR / "opencode-db-maintenance-helper.sh"), "sessions", "--text", "remember_me", "--json"],
+            env=maint_env,
         )
         self.assertEqual(res_text.returncode, 0, res_text.stderr)
         text_payload = json.loads(res_text.stdout)
@@ -473,7 +477,7 @@ class DualDbInterrogationTests(unittest.TestCase):
             f"OPENCODE=1 XDG_DATA_HOME='{self.root / 'v2' / 'data'}' AIDEVOPS_SIG_SESSION_ID='ses_v2_123456' _detect_session_tokens\n"
             f"OPENCODE=1 XDG_DATA_HOME='{self.root / 'v2' / 'data'}' AIDEVOPS_SIG_SESSION_ID='ses_v2_123456' _detect_session_model\n"
         )
-        res_sig = subprocess.run(["bash", "-c", sig_script], capture_output=True, text=True, check=False)
+        res_sig = _run_bash(["-c", sig_script])
         self.assertEqual(res_sig.returncode, 0, res_sig.stderr)
         sig_lines = [line.strip() for line in res_sig.stdout.splitlines() if line.strip()]
         self.assertEqual(sig_lines[0], "355")
@@ -487,7 +491,7 @@ class DualDbInterrogationTests(unittest.TestCase):
             f"source '{SCRIPTS_DIR}/profile-readme-data-lib.sh'\n"
             f"_token_totals_from_opencode_db\n"
         )
-        res_prof = subprocess.run(["bash", "-c", prof_script], capture_output=True, text=True, check=False)
+        res_prof = _run_bash(["-c", prof_script])
         self.assertEqual(res_prof.returncode, 0, res_prof.stderr)
         totals = json.loads(res_prof.stdout.strip())
         self.assertEqual(totals["total_input"], 300)

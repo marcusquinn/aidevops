@@ -11,7 +11,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from opencode_db_compat import v2_db_path
+from opencode_db_compat import dedupe_existing_files, v2_db_path
 from session_time_common import path_matches, safe_int
 
 # Project only the message fields the interval engine reads. Selecting the raw
@@ -191,18 +191,7 @@ def db_paths(home, explicit):
     if v2_db is not None:
         paths.append(v2_db)
         paths.extend(archive_segments(v2_db.parent))
-    deduped, seen = [], set()
-    for item in paths:
-        if not item.is_file():
-            continue
-        try:
-            key = (item.stat().st_dev, item.stat().st_ino)
-        except OSError:
-            continue
-        if key not in seen:
-            seen.add(key)
-            deduped.append(item)
-    return deduped
+    return dedupe_existing_files(paths)
 
 
 def note_scan(db_path):
