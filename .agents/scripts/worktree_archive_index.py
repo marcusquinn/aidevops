@@ -63,7 +63,7 @@ def sparse_skip_worktree(root, admin, skipped):
     Excluded paths must be absent (nothing unrepresented on disk) and carry no
     staged change, because patches cannot describe either.
     """
-    from worktree_archive_runtime_config import require_sparse_state
+    from worktree_archive_sparse import require_sparse_state
     try:
         require_sparse_state(root, admin)
     except ValueError as error:
