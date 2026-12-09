@@ -213,3 +213,28 @@ def ask_block(open_count: int, reports_blocker: bool, state_file):
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text("1")
     return ASK_REASON.format(count=open_count)
+
+
+BACK_REF_RE = re.compile(
+    r"\bfrom earlier\b|\babove\b|\bpreviou(?:s|sly)\b|\bas before\b"
+    r"|\bI (?:gave|mentioned)\b|\bearlier (?:commands?|steps?|options?)\b",
+    re.IGNORECASE,
+)
+STANDALONE_NEEDED_RE = re.compile(
+    r"Needed from you:?[*_]*(.*?)(?=Left to capture|\*\*Close|\Z)", re.IGNORECASE | re.DOTALL
+)
+BACK_REF_STEER = (
+    "Each What next ask must stand alone: restate the full command(s) in a code "
+    "block, what each does and what 'done' looks like, instead of pointing to "
+    "earlier turns (reference/session.md Human Action Steps)."
+)
+
+
+def back_reference_block(text: str):
+    """Needed-from-you ask points back to earlier turns with no code or URL."""
+    matches = STANDALONE_NEEDED_RE.findall(text)
+    section = matches[-1].strip() if matches else ""
+    if re.match(r"^[:*_ ]*(?:none|nothing|n/a)\b", section, re.IGNORECASE):
+        return None
+    detailed = "`" in section or "http://" in section or "https://" in section
+    return BACK_REF_STEER if section and BACK_REF_RE.search(section) and not detailed else None

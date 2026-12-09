@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { correctUserAsk, dropUndeliveredAsk, markSteeringDelivered } from "./session-continuation-ask.mjs";
+import { STANDALONE_STEERING, isBackReferenceAsk } from "./session-continuation-standalone.mjs";
 import { addEditedPaths, captureCheck, defaultDirtyEdits } from "./session-continuation-capture.mjs";
 import {
   detectLoop,
@@ -271,25 +272,13 @@ function correctUncapturedCloseout(state, input, output) {
   return { corrected: true, capture: true, dirty: check.dirty };
 }
 
-const BACK_REF_RE = /\bfrom earlier\b|\babove\b|\bpreviou(?:s|sly)\b|\bas before\b|\bI (?:gave|mentioned)\b|\bearlier (?:commands?|steps?|options?)\b/i;
-
-// A What next "Needed from you" ask must stand alone: a back-reference with no
-// code span or URL is steered once to restate the command in full.
-function correctBackReferenceAsk(state, input, output) {
-  const matches = [...String(output?.text || "").matchAll(/Needed from you:?[*_]*([\s\S]*?)(?=Left to capture|\*\*Close|$)/gi)];
-  const section = matches.length ? matches[matches.length - 1][1].trim().replace(/^[:*_ ]+/, "") : "";
-  if (!section || /^(?:none|nothing|n\/a)\b/i.test(section)) return { corrected: false };
-  if (!BACK_REF_RE.test(section) || section.includes("`") || /https?:\/\//.test(section)) return { corrected: false };
-  queueSteering(state, input, "ask-standalone", "Each What next ask must stand alone: restate the full command(s) in a code block, what each does and what 'done' looks like, instead of pointing to earlier turns (reference/session.md Human Action Steps).");
-  state.qualityLog?.("WARN", `[session-continuation] queued standalone-ask steering for session ${sessionHashFor(input)}`);
-  return { corrected: true, standalone: true };
-}
-
 function completeText(state, input, output) {
   const result = correctTodoYield(state, input, output);
   if (result.corrected) return result;
-  const backRef = correctBackReferenceAsk(state, input, output);
-  if (backRef.corrected) return backRef;
+  if (isBackReferenceAsk(output?.text)) {
+    queueSteering(state, input, "ask-standalone", STANDALONE_STEERING);
+    return { corrected: true, standalone: true };
+  }
   const queue = (kind, text) => queueSteering(state, input, kind, text);
   const ask = correctUserAsk(state, scopeFor(state, input), output, queue);
   return ask.corrected ? ask : correctUncapturedCloseout(state, input, output);
