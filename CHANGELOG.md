@@ -10,6 +10,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.380] - 2026-12-09
+
+### Changed
+
+- Maintenance: sync GitHub issue refs to TODO.md (#42377)
+
+### Fixed
+
+- wait-checks refreshes stale PR head (GH#42366) (#42375)
+- re-check in-grace never-bound trees hourly, not daily (#42374)
+- install pinned osv-scanner before Dependency Security scan (#42371)
+- share wall-clock deadline across wrapper, admission retry and governor (#42364)
+- repair four red shell suites on main (#42362)
+
 ## [3.39.379] - 2026-12-09
 
 ### Changed
