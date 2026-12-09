@@ -20,7 +20,8 @@ from typing import Literal, TypedDict
 
 from .admission import AdmissionRegistry, wait_out_contention
 from .archive_path import create_archive_root, validate_archive_path
-from .cleanup import _candidate, finished_candidate, owned
+from .cleanup import _candidate, finished_candidate
+from .never_bound import owned
 from .cleanup_failure import failure_details, failure_result
 from .cleanup_plan import enrolled_only_event_id
 from .cleanup_policy import pull_request_hold

@@ -16,8 +16,8 @@ from unittest.mock import patch
 from uuid import UUID, uuid4, uuid5
 
 from worker_lifecycle import (
-    cleanup, cleanup_failure, finished_pull_requests, interrupted_removal, never_owned, pull_requests, preservation,
-    retirement, retirement_absence,
+    cleanup, cleanup_failure, finished_pull_requests, interrupted_removal, never_bound, never_owned, pull_requests,
+    preservation, retirement, retirement_absence,
 )
 
 from worker_lifecycle.admission import AdmissionClosed, AdmissionRegistry
@@ -1422,7 +1422,7 @@ class RetirementContract(unittest.TestCase):
             "pull-request-evidence-invalid")
         self.assertEqual(self.admission_state(generation), "open")
 
-    def never_bound_fixture(self, name, *, age=cleanup.NEVER_BOUND_GRACE_SECONDS + 60,
+    def never_bound_fixture(self, name, *, age=never_bound.NEVER_BOUND_GRACE_SECONDS + 60,
                             in_base=True):
         """A never-bound tree on its own branch, enrolled ``age`` seconds ago (GH#42309)."""
         base = self.root / "worktrees"
@@ -1495,8 +1495,8 @@ class RetirementContract(unittest.TestCase):
         self.create()  # A creation receipt and a bound run.
         generation = GenerationEnrollment(self.store).inspect(self.target)
         scope = cleanup.CleanupScope({}, self.output)
-        self.assertEqual(cleanup._close_never_bound(self.store, scope, generation, self.target),
-                         cleanup.OWNED)
+        self.assertEqual(never_bound.close_never_bound(self.store, scope, generation, self.target),
+                         never_bound.OWNED)
         self.assertEqual(self.admission_state(generation), "open")
 
     def test_never_bound_closure_races_admission_in_one_writer(self):
@@ -1504,7 +1504,7 @@ class RetirementContract(unittest.TestCase):
         identity = adapter_for(self.store.installation_id()).capture(os.getpid())
         # Closure committed first: a late launch is denied.
         generation = self.never_bound_fixture("closed-first")
-        self.assertIsNone(cleanup._close_never_bound(self.store, scope, generation, self.target))
+        self.assertIsNone(never_bound.close_never_bound(self.store, scope, generation, self.target))
         with self.assertRaisesRegex(AdmissionClosed, "generation-not-open"):
             AdmissionRegistry(self.store).admit(str(uuid4()), identity, generation)
         # A run admitted between the checks and the closure: closure refuses.
@@ -1518,7 +1518,7 @@ class RetirementContract(unittest.TestCase):
 
         with patch.object(AdmissionRegistry, "close_unowned", new=admit_first):
             self.assertEqual(
-                cleanup._close_never_bound(self.store, scope, generation, self.target),
+                never_bound.close_never_bound(self.store, scope, generation, self.target),
                 "generation-has-admitted-owner")
         self.assertEqual(self.admission_state(generation), "open")
         self.assertIsNone(retirement._event(self.store, unowned_event_id(generation)))
@@ -1527,9 +1527,9 @@ class RetirementContract(unittest.TestCase):
     def test_never_bound_closure_replay_writes_no_second_authorization(self):
         scope = cleanup.CleanupScope({}, self.output)
         generation = self.never_bound_fixture("replayed")
-        self.assertIsNone(cleanup._close_never_bound(self.store, scope, generation, self.target))
+        self.assertIsNone(never_bound.close_never_bound(self.store, scope, generation, self.target))
         first = retirement._event(self.store, unowned_event_id(generation))
-        self.assertEqual(cleanup._close_never_bound(self.store, scope, generation, self.target),
+        self.assertEqual(never_bound.close_never_bound(self.store, scope, generation, self.target),
                          "never-bound-admission-not-open")
         self.assertEqual(self.authorizations(), 1)
         self.assertEqual(retirement._event(self.store, unowned_event_id(generation)), first)
