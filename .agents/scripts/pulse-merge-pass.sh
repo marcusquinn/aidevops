@@ -1409,6 +1409,153 @@ _pmp_create_merge_outcome_dir() {
 	return 0
 }
 
+_pmp_collect_parallel_merge_results() {
+	local parallel_dir="$1"
+	local launched_count="$2"
+	local total_merged_var="$3"
+	local total_closed_var="$4"
+	local total_failed_var="$5"
+	local completed_all_var="$6"
+	local timing_rows_var="$7"
+	local no_blocker="none"
+	local r_idx=0 result_file="" key="" val=""
+	local r_merged=0 r_closed=0 r_failed=0 r_completed=0 r_slice_paused=0 r_memo=0
+	local r_timing="" r_bkind="$no_blocker" r_bfp="-"
+	local agg_timing="${!timing_rows_var:-}"
+
+	while [[ "$r_idx" -lt "$launched_count" ]]; do
+		result_file="${parallel_dir}/${r_idx}.result"
+		if [[ ! -f "$result_file" ]]; then
+			printf -v "$completed_all_var" '%s' '0'
+			r_idx=$((r_idx + 1))
+			continue
+		fi
+		r_merged=0 r_closed=0 r_failed=0 r_completed=0 r_slice_paused=0 r_memo=0
+		r_timing="" r_bkind="$no_blocker" r_bfp="-"
+		while IFS='=' read -r key val; do
+			case "$key" in
+			MERGED) r_merged="$val" ;;
+			CLOSED) r_closed="$val" ;;
+			FAILED) r_failed="$val" ;;
+			COMPLETED) r_completed="$val" ;;
+			SLICE_PAUSED) r_slice_paused="$val" ;;
+			MEMO_SKIPS) r_memo="$val" ;;
+			BLOCKER_KIND) r_bkind="$val" ;;
+			BLOCKER_FP) r_bfp="$val" ;;
+			TIMING) r_timing="$val" ;;
+			esac
+		done <"$result_file"
+		_pmp_add_counter_var "$total_merged_var" "$r_merged"
+		_pmp_add_counter_var "$total_closed_var" "$r_closed"
+		_pmp_add_counter_var "$total_failed_var" "$r_failed"
+		_pmp_add_counter_seconds _PMP_PASS_MEMO_SKIPS "$r_memo"
+		[[ "$r_completed" -eq 1 ]] || printf -v "$completed_all_var" '%s' '0'
+		[[ "$r_slice_paused" -eq 1 ]] && _PMP_REPO_SLICE_PAUSED=1
+		if [[ -n "$r_timing" ]]; then
+			agg_timing="${agg_timing}${r_timing}"$'\n'
+		fi
+		if [[ "${_PULSE_CYCLE_BLOCKER_KIND:-$no_blocker}" == "$no_blocker" && "$r_bkind" != "$no_blocker" ]]; then
+			_PULSE_CYCLE_BLOCKER_KIND="$r_bkind"
+			_PULSE_CYCLE_BLOCKER_FINGERPRINT="$r_bfp"
+		fi
+		r_idx=$((r_idx + 1))
+	done
+	printf -v "$timing_rows_var" '%s' "$agg_timing"
+	return 0
+}
+
+# Run active repositories in bounded parallel subshells (GH#42258).
+# Per-repo PR processing remains strictly sequential inside each subshell.
+# Uses POSIX-portable FIFO slot waiting (no wait -n) for Bash 3.2 compatibility.
+_pmp_run_merge_repos_parallel() {
+	local repo_rows="$1" checkpoint_file="$2" logfile="$3" stop_flag="$4" outcome_dir="$5"
+	local concurrency="$6" total_merged_var="$7" total_closed_var="$8" total_failed_var="$9"
+	local completed_all_var="${10}" timing_rows_var="${11}"
+	local parallel_dir="${outcome_dir}/parallel" no_blocker="none"
+	mkdir -p "$parallel_dir" || return 1
+
+	local -a active_slugs=() slot_pids=()
+	local slug="" _unused_path="" idx=0 pid=""
+	while IFS='|' read -r slug _unused_path; do
+		[[ -n "$slug" ]] || continue
+		_pmp_skip_prefiltered_repo "$slug" "$checkpoint_file" && continue
+		active_slugs+=("$slug")
+	done <<<"$repo_rows"
+	[[ "${#active_slugs[@]}" -gt 0 ]] || return 0
+
+	while [[ "$idx" -lt "${#active_slugs[@]}" ]]; do
+		if [[ -f "$stop_flag" ]]; then
+			echo "[pulse-wrapper] Deterministic merge pass: stop flag appeared mid-run (parallel launch)" >>"$logfile"
+			printf -v "$completed_all_var" '%s' '0'
+			break
+		fi
+		if _pmp_merge_pass_budget_exhausted; then
+			printf -v "$completed_all_var" '%s' '0'
+			break
+		fi
+		while [[ "${#slot_pids[@]}" -ge "$concurrency" ]]; do
+			wait "${slot_pids[0]}" 2>/dev/null || true
+			slot_pids=("${slot_pids[@]:1}")
+		done
+		slug="${active_slugs[$idx]}"
+		(
+			local sub_merged=0 sub_closed=0 sub_failed=0 sub_completed=1
+			local _PMP_PASS_MEMO_SKIPS=0 _PMP_REPO_SLICE_PAUSED=0 _PMP_LAST_REPO_TIMING_ROW=""
+			local _PULSE_CYCLE_BLOCKER_KIND="$no_blocker" _PULSE_CYCLE_BLOCKER_FINGERPRINT="-"
+			_pmp_process_merge_repo_for_pass "$slug" "${parallel_dir}/${idx}.checkpoint" "$logfile" "$stop_flag" \
+				sub_merged sub_closed sub_failed sub_completed
+			printf 'MERGED=%s\nCLOSED=%s\nFAILED=%s\nCOMPLETED=%s\nSLICE_PAUSED=%s\nMEMO_SKIPS=%s\nBLOCKER_KIND=%s\nBLOCKER_FP=%s\nTIMING=%s\n' \
+				"$sub_merged" "$sub_closed" "$sub_failed" "$sub_completed" "${_PMP_REPO_SLICE_PAUSED:-0}" \
+				"${_PMP_PASS_MEMO_SKIPS:-0}" "${_PULSE_CYCLE_BLOCKER_KIND:-$no_blocker}" "${_PULSE_CYCLE_BLOCKER_FINGERPRINT:--}" \
+				"${_PMP_LAST_REPO_TIMING_ROW:-}" >"${parallel_dir}/${idx}.result"
+		) &
+		slot_pids+=("$!")
+		idx=$((idx + 1))
+	done
+	if [[ "${#slot_pids[@]}" -gt 0 ]]; then
+		for pid in "${slot_pids[@]}"; do
+			wait "$pid" 2>/dev/null || true
+		done
+	fi
+	_pmp_collect_parallel_merge_results "$parallel_dir" "$idx" \
+		"$total_merged_var" "$total_closed_var" "$total_failed_var" "$completed_all_var" "$timing_rows_var"
+	return 0
+}
+
+_pmp_run_merge_repos_for_pass() {
+	local repo_rows="$1" active_rows="$2" checkpoint_file="$3" checkpoint="$4" _pmp_rp="$5"
+	local logfile="$6" stop_flag="$7" outcome_dir="$8" total_merged_var="$9"
+	local total_closed_var="${10}" total_failed_var="${11}" completed_all_var="${12}" timing_rows_var="${13}"
+	local concurrency="${PULSE_MERGE_REPO_CONCURRENCY:-1}" active_count=0 repo_slug="" repo_path=""
+	[[ "$concurrency" =~ ^[1-9][0-9]*$ ]] || concurrency=1
+	[[ "$concurrency" -le 8 ]] || concurrency=8
+	while IFS='|' read -r repo_slug repo_path; do
+		[[ -n "$repo_slug" ]] && active_count=$((active_count + 1))
+	done <<<"$active_rows"
+	if [[ "$concurrency" -gt 1 && "$_pmp_rp" -eq 0 && "$active_count" -gt 1 && -n "$outcome_dir" ]]; then
+		_pmp_run_merge_repos_parallel "$repo_rows" "$checkpoint_file" "$logfile" "$stop_flag" "$outcome_dir" \
+			"$concurrency" "$total_merged_var" "$total_closed_var" "$total_failed_var" "$completed_all_var" "$timing_rows_var"
+		return 0
+	fi
+	local agg_timing="${!timing_rows_var:-}"
+	while IFS='|' read -r repo_slug repo_path; do
+		[[ -n "$repo_slug" ]] || continue
+		if _pmp_checkpoint_resume_skip_repo "$repo_slug" "$checkpoint" _pmp_rp; then
+			continue
+		fi
+		_pmp_process_merge_repo_for_pass "$repo_slug" "$checkpoint_file" "$logfile" "$stop_flag" \
+			"$total_merged_var" "$total_closed_var" "$total_failed_var" "$completed_all_var"
+		if [[ -n "${_PMP_LAST_REPO_TIMING_ROW:-}" ]]; then
+			agg_timing="${agg_timing}${_PMP_LAST_REPO_TIMING_ROW}"$'\n'
+		fi
+		if [[ "${!completed_all_var:-1}" -eq 0 ]]; then
+			break
+		fi
+	done <<<"$repo_rows"
+	printf -v "$timing_rows_var" '%s' "$agg_timing"
+	return 0
+}
+
 merge_ready_prs_all_repos() {
 	# Initialise required env vars with ${VAR:-default} guards so this
 	# function can be called standalone from pulse-merge-routine.sh (t2862)
@@ -1443,7 +1590,6 @@ merge_ready_prs_all_repos() {
 	local _mr_checkpoint="" _mr_resume_pending=0 _mr_resumed_from_checkpoint=0
 	local _mr_completed_all=1 _mr_outcomes_complete=1 _mr_diagnostics_complete=1
 	local _mr_primary_timing_rows="" _mr_diagnostic_timing_rows=""
-	local repo_slug="" repo_path=""
 	AIDEVOPS_PULSE_MERGE_OUTCOME_DIR=$(_pmp_create_merge_outcome_dir "$_mr_logfile")
 
 	_mr_repo_rows=$(jq -r '.initialized_repos[] | select(.maintenance != false and .pulse == true and (.local_only // false) == false and .slug != "") | [.slug, .path] | join("|")' "$_mr_repos_json" 2>/dev/null) || _mr_repo_rows=""
@@ -1451,20 +1597,9 @@ merge_ready_prs_all_repos() {
 	_pmp_prepare_merge_checkpoint_resume "$_mr_repo_rows" "$_mr_checkpoint_file" "$_mr_logfile" \
 		_mr_checkpoint _mr_resume_pending _mr_resumed_from_checkpoint || true
 
-	while IFS='|' read -r repo_slug repo_path; do
-		[[ -n "$repo_slug" ]] || continue
-		if _pmp_checkpoint_resume_skip_repo "$repo_slug" "$_mr_checkpoint" _mr_resume_pending; then
-			continue
-		fi
-		_pmp_process_merge_repo_for_pass "$repo_slug" "$_mr_checkpoint_file" "$_mr_logfile" "$_mr_stop_flag" \
-			total_merged total_closed total_failed _mr_completed_all
-		if [[ -n "${_PMP_LAST_REPO_TIMING_ROW:-}" ]]; then
-			_mr_primary_timing_rows="${_mr_primary_timing_rows}${_PMP_LAST_REPO_TIMING_ROW}"$'\n'
-		fi
-		if [[ "$_mr_completed_all" -eq 0 ]]; then
-			break
-		fi
-	done <<<"$_mr_repo_rows"
+	_pmp_run_merge_repos_for_pass "$_mr_repo_rows" "$_mr_active_repo_rows" "$_mr_checkpoint_file" \
+		"$_mr_checkpoint" "$_mr_resume_pending" "$_mr_logfile" "$_mr_stop_flag" "$AIDEVOPS_PULSE_MERGE_OUTCOME_DIR" \
+		total_merged total_closed total_failed _mr_completed_all _mr_primary_timing_rows
 
 	if [[ "$_mr_completed_all" -eq 1 ]]; then
 		_pmp_clear_merge_checkpoint "$_mr_checkpoint_file"
