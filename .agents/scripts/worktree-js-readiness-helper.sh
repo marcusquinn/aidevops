@@ -58,7 +58,7 @@ readonly JSR_POLICY_SCOPE="worktree-install"
 readonly JSR_POLICY_SOURCE_DEFAULT_BRANCH="default-branch"
 # Snapshot refusals about controller authority or worktree structure; a
 # lockfile install must never route around them.
-readonly JSR_NO_INSTALL_SNAPSHOT_REASONS=" controller-not-owner owner-contract-changed foreign-repository not-linked-worktree not-repository-root symlink-component "
+readonly JSR_NO_INSTALL_SNAPSHOT_REASONS=" controller-not-owner owner-contract-changed foreign-repository not-linked-worktree not-repository-root symlink-component cross-volume-seed-missing "
 readonly JSR_PREPARE_NEEDS_LOCK=3
 readonly JSR_MAX_SPECIFIERS=64
 readonly JSR_JS_TOOLS=" eslint next biome oxlint prettier tsc vue-tsc tsgo xo standard stylelint svelte-check astro "

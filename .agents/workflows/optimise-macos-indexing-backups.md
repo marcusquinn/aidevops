@@ -27,6 +27,26 @@ mode: subagent
 - fseventsd health (read-only, macOS only): `macos health` also prints `fseventsd_health=ok`, `runaway:<rss_gib>` or `unknown` using `pgrep` and `ps` RSS/%CPU telemetry; `health --json` includes the `fseventsd_health` field. RSS above 2 GiB is runaway (override with a positive `AIDEVOPS_FSEVENTSD_RSS_GB`). Unavailable telemetry or an invalid threshold is `unknown`, not healthy. The existing `reminder` path surfaces a warning with observed RSS and `sysctl vm.swapusage` swap use, asking the user to run `sudo killall fseventsd` in a terminal or reboot; the helper never executes sudo. Reminder consumers also record runaway capacity loss through `throttle-report-helper.sh report` at most once per day after a successful report, without changing dispatch limits. Desktop notifications use the existing notification interval and respect `--no-notify` and headless mode; health itself never reports or notifies.
 - High-churn paths: user caches, package caches, simulator caches, aidevops runtime cache/log/lock directories, and generated project directories such as `<repo-root>/**/node_modules/`, `<repo-root>/**/.turbo/`, `<repo-root>/**/dist/`, and `<repo-root>/**/coverage/`.
 
+## Opt-in worktree volume (t19548)
+
+Time Machine local snapshots are APFS volume snapshots, so deleting worktrees on the Data volume can free no `df` space until snapshots thin, even when the worktree base is TM-excluded. `worktree-volume-helper.sh` (dry-run by default) adds a no-quota APFS volume in the same container, excludes it from Time Machine and Spotlight, and prints `AIDEVOPS_WORKTREE_BASE_DIR` / `AIDEVOPS_DEPENDENCY_SEED_DIR`. Existing worktrees are never moved.
+
+```bash
+# Privileged human-owned setup (requires root + Full Disk Access for tmutil -v / mdutil):
+sudo ~/.aidevops/agents/scripts/worktree-volume-helper.sh create --apply
+# Configure the same-volume pnpm store and reconcile canonical node_modules BEFORE seeding
+# so the seed's .modules.yaml matches reconciliation:
+pnpm config set store-dir /Volumes/aidevops-worktrees/.pnpm-store --location=global
+pnpm --dir <repo-path> install --frozen-lockfile
+# Run seed as the regular repository-owning user (trusted-source checks reject foreign-owned files):
+~/.aidevops/agents/scripts/worktree-volume-helper.sh seed <repo-path> --apply
+~/.aidevops/agents/scripts/worktree-volume-helper.sh status
+```
+
+- `clonefile(2)` cannot cross volumes. `seed` copies the repo's hoisted `node_modules` onto the volume, stamped with the `pnpm-lock.yaml` digest; worktree clones then use it. Without a current seed, cross-volume cloning is refused (`cross-volume-seed-missing`) instead of silently full-copying. Re-run `seed` after lockfile changes. Repos that are not hoisted pnpm workspaces are refused. Set pnpm `store-dir` on the volume as the helper prints.
+- Before relying on it, verify on your macOS version: `tmutil listlocalsnapshots /Volumes/<name>` stays empty after a backup, and deleting a 10 GB file there restores `df` free space while a Data-volume snapshot exists. Not enabled by default until the sparse-checkout, O(1) retirement and pool children are measured.
+- Linux: use a separate btrfs subvolume or zfs dataset for the worktree base, excluded from snapshot tooling, with the dependency seed on the same filesystem for `cp --reflink`.
+
 ## Verification
 
 Run:

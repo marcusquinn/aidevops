@@ -19,21 +19,31 @@ import stat
 import sys
 import tempfile
 
-from _worktree_dependency_identity import (Rejected, contained_path, regular_bytes,
+from _worktree_dependency_identity import (Rejected, contained_path, git, regular_bytes,
                                           repository_identity, trusted, workspace_identity)
+from _worktree_dependency_hoisted_seed import clone_source
 from _worktree_dependency_linker import is_hoisted_linker
 
 CLONE_NOFOLLOW = 0x0001
 UNSUPPORTED_ERRNOS = {errno.EXDEV, errno.ENOTSUP, errno.ENOSYS, errno.EPERM, errno.EINVAL}
 
 
-def workspace_is_hoisted(repo, worktree):
-    """True for a pnpm workspace root configured with the hoisted linker."""
-    repo, worktree = repository_identity(repo, worktree)
+def repo_is_hoisted(repo):
+    """True for a trusted canonical pnpm workspace root with hoisted linker."""
+    repo = contained_path(repo)
+    if git(repo, "rev-parse", "--show-toplevel") != str(repo) or not (repo / ".git").is_dir():
+        raise Rejected("not-repository-root")
+    trusted(repo.stat())
     if not ((repo / "pnpm-workspace.yaml").is_file() and (repo / "pnpm-lock.yaml").is_file()):
         return False
     config = regular_bytes(repo / "pnpm-workspace.yaml")
     return is_hoisted_linker((repo,), regular_bytes, workspace_config=config)
+
+
+def workspace_is_hoisted(repo, worktree):
+    """True for a linked worktree of a pnpm workspace configured with the hoisted linker."""
+    repo, _worktree = repository_identity(repo, worktree)
+    return repo_is_hoisted(repo)
 
 
 def clone_directory(source, destination):
@@ -75,12 +85,12 @@ def clone_targets(repo, worktree):
         raise Rejected("stale-npmrc-identity")
     targets = []
     for relative in dict.fromkeys([Path("."), *members]):
-        source = contained_path(repo / relative / "node_modules")
         destination = worktree / relative / "node_modules"
         if destination.exists() or destination.is_symlink():
             if relative == Path("."):
                 raise Rejected("destination-exists")
             continue
+        source = clone_source(repo, worktree, relative)
         if not source.is_dir():
             if relative == Path("."):
                 raise Rejected("missing-installed-identity")
