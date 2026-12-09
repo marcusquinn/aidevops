@@ -561,6 +561,53 @@ else
 fi
 _rh_burst_teardown
 
+# --- GH#42333: no_worker_process trip self-probe ---
+# Trip at 08:30 with 10 zero-attempt outcomes. Before one interval the trip
+# holds; a low-quota probe fails without extending the trip; a second probe
+# inside the interval does not run; a passing probe after it resumes.
+_rh_burst_setup ""
+export AIDEVOPS_RUNNER_CAPABILITY_BURST_MAX=0
+printf '#!/usr/bin/env bash\nprintf "40\\n"\n' >"$SANDBOX/probe-low"
+chmod +x "$SANDBOX/probe-low"
+for i in 1 2 3 4 5 6 7 8 9 10; do
+	_h record-outcome no_worker_process "owner/repo#$i" >/dev/null 2>&1
+done
+tripped_before=$(jq -r '.circuit_breaker.tripped_at // empty' "$RUNNER_HEALTH_STATE_FILE")
+rc_hold=0
+RUNNER_HEALTH_TEST_NOW="2026-11-18T08:35:00Z" RUNNER_HEALTH_PROBE_CMD="$SANDBOX/probe-pass" _h is-paused || rc_hold=$?
+rc_low=0
+RUNNER_HEALTH_TEST_NOW="2026-11-18T08:41:00Z" RUNNER_HEALTH_PROBE_CMD="$SANDBOX/probe-low" _h is-paused || rc_low=$?
+low_result=$(jq -r '.no_worker_probe.last_probe_result // empty' "$RUNNER_HEALTH_STATE_FILE")
+tripped_after=$(jq -r '.circuit_breaker.tripped_at // empty' "$RUNNER_HEALTH_STATE_FILE")
+rc_rate=0
+RUNNER_HEALTH_TEST_NOW="2026-11-18T08:45:00Z" RUNNER_HEALTH_PROBE_CMD="$SANDBOX/probe-pass" _h is-paused || rc_rate=$?
+rc_heal=0
+RUNNER_HEALTH_TEST_NOW="2026-11-18T08:52:00Z" RUNNER_HEALTH_PROBE_CMD="$SANDBOX/probe-pass" _h is-paused || rc_heal=$?
+heal_state=$(jq -r '[.circuit_breaker.state, .circuit_breaker.reason, .consecutive_zero_attempts] | @tsv' "$RUNNER_HEALTH_STATE_FILE")
+if [[ "$rc_hold" -eq 0 && "$rc_low" -eq 0 && "$low_result" == "failed:rest_quota_low" &&
+	-n "$tripped_before" && "$tripped_after" == "$tripped_before" && "$rc_rate" -eq 0 && "$rc_heal" -eq 1 &&
+	"$heal_state" == $'closed\tauto resume after no_worker_process probe passed\t0' ]]; then
+	print_result "no_worker_process trip self-heals once per interval after a passing probe" "PASS"
+else
+	print_result "no_worker_process trip self-heals once per interval after a passing probe" "FAIL" \
+		"hold=$rc_hold low=$rc_low/$low_result trip=$tripped_before/$tripped_after rate=$rc_rate heal=$rc_heal state=$heal_state"
+fi
+_rh_burst_teardown
+
+# A manual pause is not a no_worker_process trip: the probe must not clear it.
+_rh_burst_setup ""
+export AIDEVOPS_RUNNER_CAPABILITY_BURST_MAX=0
+_h pause --reason "operator hold" >/dev/null 2>&1
+rc=0
+RUNNER_HEALTH_TEST_NOW="2026-11-18T10:30:00Z" RUNNER_HEALTH_PROBE_CMD="$SANDBOX/probe-pass" _h is-paused || rc=$?
+probe_epoch=$(jq -r '.no_worker_probe.last_probe_epoch // empty' "$RUNNER_HEALTH_STATE_FILE")
+if [[ "$rc" -eq 0 && -z "$probe_epoch" ]]; then
+	print_result "no_worker_process probe ignores trips with other reasons" "PASS"
+else
+	print_result "no_worker_process probe ignores trips with other reasons" "FAIL" "rc=$rc probe=$probe_epoch"
+fi
+_rh_burst_teardown
+
 _rh_burst_setup "11 12 13"
 rc=0
 RUNNER_HEALTH_PROBE_CMD="$SANDBOX/probe-pass" _h is-paused || rc=$?

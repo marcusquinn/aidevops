@@ -12,6 +12,65 @@ _PULSE_DISPATCH_ENGINE_LAUNCH_LOADED=1
 # Set by check_worker_launch before each return 1; read by dispatch loop for
 # per-round no_worker_process tracking and canary cache invalidation.
 _PULSE_LAST_LAUNCH_FAILURE=""
+_PULSE_DISPATCH_ENGINE_LAUNCH_DIR="${BASH_SOURCE[0]%/*}"
+
+#######################################
+# Preserve the tail of each worker log as a worker-failure excerpt when a
+# launched worker dies before launch validation passes (GH#42333). A worker
+# that starts and then exits 1 within seconds otherwise leaves no durable
+# stdout/stderr once its log is reused or rotated. Reuses the producer-owned
+# excerpt writer (redaction, cap, retention) with session key issue-<N>.
+#
+# Args:
+#   $1 - issue number
+#   $2 - repo slug
+#   $3 - failure reason
+#   $@ - worker log candidates (after the first three args)
+# Returns: 0 always; observability must never block launch recovery.
+#######################################
+_pulse_preserve_launch_failure_excerpt() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local failure_reason="$3"
+	shift 3
+	[[ "${AIDEVOPS_PRIVATE_WORKLOAD:-0}" == "1" ]] && return 0
+	[[ "$issue_number" =~ ^[0-9]+$ ]] || return 0
+	local candidate="" found=0
+	for candidate in "$@"; do
+		[[ -s "$candidate" ]] && found=1
+	done
+	# Nothing to preserve: the launch-validation log line already records it.
+	[[ "$found" -eq 1 ]] || return 0
+	if ! declare -F _metric_failure_excerpt_path >/dev/null 2>&1; then
+		local evidence_helper="${_PULSE_DISPATCH_ENGINE_LAUNCH_DIR}/worker-failure-evidence.sh"
+		[[ -r "$evidence_helper" ]] || return 0
+		# shellcheck source=./worker-failure-evidence.sh
+		source "$evidence_helper" 2>/dev/null || return 0
+		declare -F _metric_failure_excerpt_path >/dev/null 2>&1 || return 0
+	fi
+	local staging_dir="${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}"
+	mkdir -p "$staging_dir" 2>/dev/null || return 0
+	local staging="" excerpt=""
+	staging=$(mktemp "${staging_dir}/launch-failure-issue-${issue_number}.XXXXXX" 2>/dev/null) || return 0
+	for candidate in "$@"; do
+		[[ -s "$candidate" ]] || continue
+		{
+			printf '[LAUNCH_FAILURE_DIAGNOSTICS] worker_log=%s\n' "${candidate##*/}"
+			tail -c 65536 "$candidate"
+			printf '\n'
+		} >>"$staging" 2>/dev/null || true
+	done
+	{
+		printf '[LAUNCH_FAILURE_DIAGNOSTICS] issue=%s repo=%s reason=%s\n' \
+			"$issue_number" "$repo_slug" "$failure_reason"
+	} >>"$staging" 2>/dev/null || true
+	excerpt=$(_metric_failure_excerpt_path "$staging" "issue-${issue_number}" 2>/dev/null) || excerpt=""
+	rm -f "$staging" 2>/dev/null || true
+	if [[ -n "$excerpt" ]]; then
+		echo "[pulse-wrapper] Launch failure excerpt preserved for issue #${issue_number} (${repo_slug}) reason=${failure_reason} excerpt=${excerpt##*/}" >>"${LOGFILE:-/dev/null}" 2>/dev/null || true
+	fi
+	return 0
+}
 
 #######################################
 # Extract a trusted prelaunch failure reason from a worker log.
@@ -109,6 +168,8 @@ check_worker_launch() {
 		for candidate in "${log_candidates[@]}"; do
 			prelaunch_failure_reason=$(_pulse_worker_log_prelaunch_failure_reason "$candidate")
 			if [[ -n "$prelaunch_failure_reason" ]]; then
+				_pulse_preserve_launch_failure_excerpt "$issue_number" "$repo_slug" "$prelaunch_failure_reason" \
+					${log_candidates[@]+"${log_candidates[@]}"} || true
 				recover_failed_launch_state "$issue_number" "$repo_slug" "$prelaunch_failure_reason"
 				echo "[pulse-wrapper] Launch validation failed for issue #${issue_number} (${repo_slug}) — prelaunch failure reason=${prelaunch_failure_reason} detected in ${candidate}" >>"$LOGFILE"
 				_PULSE_LAST_LAUNCH_FAILURE="$prelaunch_failure_reason"
@@ -143,6 +204,8 @@ check_worker_launch() {
 	for candidate in "${log_candidates[@]}"; do
 		prelaunch_failure_reason=$(_pulse_worker_log_prelaunch_failure_reason "$candidate")
 		if [[ -n "$prelaunch_failure_reason" ]]; then
+			_pulse_preserve_launch_failure_excerpt "$issue_number" "$repo_slug" "$prelaunch_failure_reason" \
+				${log_candidates[@]+"${log_candidates[@]}"} || true
 			recover_failed_launch_state "$issue_number" "$repo_slug" "$prelaunch_failure_reason"
 			echo "[pulse-wrapper] Launch validation failed for issue #${issue_number} (${repo_slug}) — prelaunch failure reason=${prelaunch_failure_reason} detected in ${candidate}" >>"$LOGFILE"
 			_PULSE_LAST_LAUNCH_FAILURE="$prelaunch_failure_reason"
@@ -150,8 +213,12 @@ check_worker_launch() {
 		fi
 	done
 
-	recover_failed_launch_state "$issue_number" "$repo_slug" "no_worker_process"
+	# GH#42333: keep the dead worker's stdout/stderr before recovery resets state.
+	local no_worker_reason="no_worker_process"
+	_pulse_preserve_launch_failure_excerpt "$issue_number" "$repo_slug" "$no_worker_reason" \
+		${log_candidates[@]+"${log_candidates[@]}"} || true
+	recover_failed_launch_state "$issue_number" "$repo_slug" "$no_worker_reason"
 	echo "[pulse-wrapper] Launch validation failed for issue #${issue_number} (${repo_slug}) — no active worker process within ${grace_seconds}s" >>"$LOGFILE"
-	_PULSE_LAST_LAUNCH_FAILURE="no_worker_process"
+	_PULSE_LAST_LAUNCH_FAILURE="$no_worker_reason"
 	return 1
 }
