@@ -555,11 +555,74 @@ cmd_registry() {
 		_registry_verify_owner "$@"
 		return $?
 		;;
+	release)
+		shift
+		_registry_release "$@"
+		return $?
+		;;
 	*)
-		echo "Usage: worktree-helper.sh registry [list|prune|verify-owner <path> <session>]"
+		echo "Usage: worktree-helper.sh registry [list|prune|release [path] [--owner-pid PID] [--session ID]|verify-owner <path> <session>]"
 		;;
 	esac
 	return 0
+}
+
+# GH#42216: Release only the caller's own worktree-registry row without removing
+# the worktree directory. Fails closed when caller PID/session does not match.
+_registry_release() {
+	local wt_path=""
+	local owner_pid="${OPENCODE_PID:-${PRE_EDIT_OWNER_PID:-${PPID:-$$}}}"
+	local owner_session="${OPENCODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}"
+
+	while [[ $# -gt 0 ]]; do
+		local arg="$1"
+		local opt_val="${2:-}"
+		case "$arg" in
+		--owner-pid)
+			[[ $# -ge 2 ]] || {
+				print_error "--owner-pid requires a value"
+				return 1
+			}
+			owner_pid="$opt_val"
+			shift 2
+			;;
+		--session)
+			[[ $# -ge 2 ]] || {
+				print_error "--session requires a value"
+				return 1
+			}
+			owner_session="$opt_val"
+			shift 2
+			;;
+		-*)
+			print_error "Unknown option for registry release: $arg"
+			return 1
+			;;
+		*)
+			if [[ -n "$wt_path" ]]; then
+				print_error "Unexpected argument: $arg"
+				return 1
+			fi
+			wt_path="$arg"
+			shift
+			;;
+		esac
+	done
+
+	if [[ -z "$wt_path" ]]; then
+		wt_path=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+	fi
+	if [[ -z "$wt_path" ]]; then
+		print_error "Usage: worktree-helper.sh registry release [path] [--owner-pid PID] [--session ID]"
+		return 1
+	fi
+
+	if unregister_worktree_if_owner_session "$wt_path" "$owner_pid" "$owner_session"; then
+		print_success "Released registry ownership for $wt_path (pid=$owner_pid)"
+		return 0
+	fi
+	print_error "Refused to release registry ownership for $wt_path (no matching row for pid=$owner_pid session=${owner_session:-<none>})"
+	return 1
 }
 
 # --- cmd_help ---

@@ -1346,22 +1346,25 @@ _watchdog_kill() {
 		touch "${exit_code_file}.watchdog_stall_killed"
 		printf '%s\n' "hard_kill_stall" >"${exit_code_file}.kill_reason" 2>/dev/null || true
 	fi
-	# Kill child processes first (pipeline members: opencode, tee), then
-	# the subshell itself. pkill -P walks the process tree by PPID.
-	# #aidevops:trust-boundary (GH#40830): `pkill -P 1` would signal every
-	# launchd/init child, so the worker PID must pass the shared guard first.
-	local worker_signal_ok=0
-	if declare -F aidevops_signal_target_allowed >/dev/null 2>&1; then
-		aidevops_signal_target_allowed "$worker_pid" && worker_signal_ok=1
+	# GH#42216: Terminate the full descendant process tree (TERM -> bounded wait
+	# -> KILL) via process-safety-lib.sh instead of single-level pkill -P.
+	# #aidevops:trust-boundary (GH#40830): never signal PID 1, self, or ancestors.
+	local inline_grace="${WATCHDOG_INLINE_TERM_GRACE_SECONDS:-2}"
+	local inline_survivors=""
+	if declare -F aidevops_terminate_process_tree >/dev/null 2>&1; then
+		aidevops_terminate_process_tree "$worker_pid" "$inline_grace" || true
+		inline_survivors="${_AIDEVOPS_TREE_SURVIVORS:-}"
 	elif [[ "$worker_pid" =~ ^[1-9][0-9]*$ && "$worker_pid" != "1" && "$worker_pid" != "$$" ]]; then
-		worker_signal_ok=1
-	fi
-	if ((worker_signal_ok == 1)); then
 		pkill -P "$worker_pid" 2>/dev/null || true
 		kill "$worker_pid" 2>/dev/null || true
-		sleep 2
+		sleep "$inline_grace"
 		pkill -9 -P "$worker_pid" 2>/dev/null || true
 		kill -9 "$worker_pid" 2>/dev/null || true
+	fi
+	if [[ -n "$inline_survivors" ]]; then
+		printf '%s\n' "$inline_survivors" >"${exit_code_file}.watchdog_survivors" 2>/dev/null || true
+		printf '[WORKER_EXIT_DIAGNOSTICS] watchdog_tree_survivors=%s worker_pid=%s\n' \
+			"$inline_survivors" "$worker_pid" >>"$output_file" 2>/dev/null || true
 	fi
 	printf '124' >"$exit_code_file"
 	printf '\n[WATCHDOG_KILL] timestamp=%s worker_pid=%s reason="%s"\n' \

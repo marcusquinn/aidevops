@@ -185,9 +185,134 @@ aidevops_signal_process_tree() {
 		awk '{ row[NR] = $0 } END { for (i = NR; i >= 1; i--) print row[i] }')
 	for pid in $tree_list; do
 		[[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != "1" ]] || continue
-		[[ "$protected" == *" ${pid} "* ]] && continue
+		_aidevops_pid_in_space_list "$pid" "$protected" && continue
 		kill "-${signal_name}" "$pid" 2>/dev/null || true
 	done
 	kill "-${signal_name}" "$root_pid" 2>/dev/null || true
 	return 0
+}
+
+# True when $1 appears as a whole token in space-padded list $2.
+_aidevops_pid_in_space_list() {
+	local needle="${1:-}"
+	local list="${2:-}"
+	[[ -n "$needle" && "$list" == *" ${needle} "* ]]
+}
+
+# True when $1 is alive and not a zombie (reaped/exited PIDs return 1).
+_aidevops_pid_alive_non_zombie() {
+	local pid="${1:-}"
+	local state=""
+	[[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+	kill -0 "$pid" 2>/dev/null || return 1
+	state=$(ps -o stat= -p "$pid" 2>/dev/null | tr -d '[:space:]') || return 1
+	[[ -n "$state" && "$state" != *Z* ]]
+}
+
+# Build the space-delimited protected PID set (caller + ancestors).
+_aidevops_protected_pids() {
+	local table="$1"
+	local self_pid="${BASHPID:-$$}"
+	local ancestors=""
+	ancestors=$(
+		{
+			aidevops_proc_ancestors "$self_pid" "$table"
+			aidevops_proc_ancestors "$$" "$table"
+		} | tr '\n' ' '
+	)
+	printf ' %s %s %s ' "$$" "$self_pid" "$ancestors"
+	return 0
+}
+
+# Return still-alive non-zombie PIDs from a whitespace-separated list.
+_aidevops_filter_alive_pids() {
+	local pids="$1"
+	local pid=""
+	local alive=""
+	for pid in $pids; do
+		if _aidevops_pid_alive_non_zombie "$pid"; then
+			alive="${alive:+$alive }${pid}"
+		fi
+	done
+	printf '%s' "$alive"
+	return 0
+}
+
+# Merge verified descendants of any surviving PID into $1 (deduplicated, safe).
+_aidevops_expand_tree_targets() {
+	local current="$1"
+	local protected="$2"
+	local table=""
+	table="$(aidevops_proc_table)"
+	local merged="$current"
+	local pid="" child=""
+	for pid in $current; do
+		[[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != "1" ]] || continue
+		for child in $(aidevops_proc_descendants "$pid" "$table"); do
+			[[ "$child" =~ ^[1-9][0-9]*$ && "$child" != "1" ]] || continue
+			_aidevops_pid_in_space_list "$child" "$protected" && continue
+			_aidevops_pid_in_space_list "$child" " ${merged} " && continue
+			merged="${child} ${merged}"
+		done
+	done
+	printf '%s' "$merged"
+	return 0
+}
+
+# Terminate a verified root PID and its entire descendant tree (TERM -> bounded
+# wait -> KILL) without host-wide /proc/*/cwd or lsof scanning (GH#41439, GH#42216).
+# Snapshots descendants BEFORE signalling so grandchildren reparented to PID 1 /
+# systemd --user after an intermediate shell exits are still SIGKILLed.
+# Sets _AIDEVOPS_TREE_SURVIVORS to any non-zombie PIDs still alive after KILL.
+# Returns 0 when all tracked PIDs exited, 1 when survivors remain.
+# Arguments:
+#   $1 - root PID
+#   $2 - grace seconds between TERM and KILL (default: 10)
+#   $3 - optional owner PID (root must be its live descendant)
+aidevops_terminate_process_tree() {
+	local root_pid="${1:-}"
+	local grace_seconds="${2:-10}"
+	local owner="${3:-}"
+	_AIDEVOPS_TREE_SURVIVORS=""
+	[[ "$grace_seconds" =~ ^[0-9]+$ ]] || grace_seconds=10
+	local table=""
+	table="$(aidevops_proc_table)"
+	aidevops_signal_target_allowed "$root_pid" "$owner" "$table" || return 0
+	local protected=""
+	protected="$(_aidevops_protected_pids "$table")"
+	local tracked="" pid=""
+	for pid in $(aidevops_proc_descendants "$root_pid" "$table" |
+		awk '{ row[NR] = $0 } END { for (i = NR; i >= 1; i--) print row[i] }'); do
+		[[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != "1" ]] || continue
+		_aidevops_pid_in_space_list "$pid" "$protected" && continue
+		tracked="${tracked:+$tracked }${pid}"
+	done
+	tracked="${tracked:+$tracked }${root_pid}"
+	for pid in $tracked; do
+		kill -TERM "$pid" 2>/dev/null || true
+	done
+	local deadline=$(( $(date +%s) + grace_seconds ))
+	local remaining=""
+	remaining="$(_aidevops_filter_alive_pids "$tracked")"
+	while [[ -n "$remaining" && "$(date +%s)" -lt "$deadline" ]]; do
+		sleep 0.2 2>/dev/null || sleep 1
+		remaining="$(_aidevops_filter_alive_pids "$tracked")"
+	done
+	if [[ -n "$remaining" ]]; then
+		tracked="$(_aidevops_expand_tree_targets "$remaining" "$protected")"
+		for pid in $tracked; do
+			[[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != "1" ]] || continue
+			_aidevops_pid_in_space_list "$pid" "$protected" && continue
+			kill -KILL "$pid" 2>/dev/null || true
+		done
+		local kill_checks=0
+		remaining="$(_aidevops_filter_alive_pids "$tracked")"
+		while [[ -n "$remaining" && "$kill_checks" -lt 10 ]]; do
+			sleep 0.2 2>/dev/null || sleep 1
+			kill_checks=$((kill_checks + 1))
+			remaining="$(_aidevops_filter_alive_pids "$tracked")"
+		done
+	fi
+	_AIDEVOPS_TREE_SURVIVORS="$remaining"
+	[[ -z "$remaining" ]]
 }

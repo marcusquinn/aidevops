@@ -1143,4 +1143,7 @@ fi
 
 # go for it — linked worktree is the correct working context
 echo -e "${GREEN}OK${NC} - In linked worktree on ref: ${BOLD}$current_branch${NC}"
+if ! _pre_edit_is_headless_worker && [[ "$current_branch" == feature/auto-* ]]; then
+	echo -e "${YELLOW}NOTE:${NC} Worker checkpoint branch claimed by this session. To hand back without removing the worktree, run: worktree-helper.sh registry release \"$worktree_path\""
+fi
 exit 0
