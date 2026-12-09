@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.379] - 2026-12-09
+
+### Changed
+
+- Maintenance: mark t19647 complete (pr:#42343 completed:2026-12-09) (#42345)
+
+### Fixed
+
+- record boot_id early and admit unavailable observation launches in worktree maintenance (#42358)
+- emit outcome=skipped on lock-held and cadence worktree cleanup skips (#42359)
+
 ## [3.39.378] - 2026-12-09
 
 ### Added
