@@ -134,6 +134,10 @@ passes above run, so no `thirdparty` rows are logged.
 
 ## Refused retirement and helper-retained worktrees
 
+When many trees are stuck, or you must decide whether to change the registry,
+add a remediation rule or fix the producer, follow
+`reference/worktree-removal-triage.md`.
+
 `worktree-helper.sh remove` uses the lifecycle registry; `--force` cannot
 override it. A refusal prints the registry `detail`/`status` and the next step
 (GH#36494):

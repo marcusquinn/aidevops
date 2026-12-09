@@ -199,6 +199,9 @@ are not enrolled or touched, and a rerun after the backlog retired is a no-op.
 
 ## Persistence and concurrency
 
+Review checklist for changes here, and how to choose between a registry fix and
+a remediation rule: [worktree removal triage](../reference/worktree-removal-triage.md).
+
 Persist a minimal event journal and its materialized state in the same SQLite
 transaction. This is not a general-purpose event-sourcing platform. Each event
 has schema version, event ID, run/generation identity, type and bounded payload.
