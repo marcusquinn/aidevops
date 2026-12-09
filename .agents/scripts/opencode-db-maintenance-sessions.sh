@@ -261,16 +261,29 @@ _sessions_text_emit_archive_specs() {
 _sessions_text_db_specs() {
 	local include_archive="$1"
 	local db="" label="" archive_db=""
+	local shared_label="shared"
 	local shared_db="${HOME:+${HOME}/.local/share/opencode/opencode.db}"
 	local shared_archive_db="${HOME:+${HOME}/.local/share/opencode/opencode-archive.db}"
+	local v2_db=""
+	v2_db=$(_sessions_v2_db_path)
 	local shared_emitted=false
+	local v2_emitted=false
 	while IFS= read -r -d '' db; do
+		if [[ -n "$shared_db" && "$db" -ef "$shared_db" ]]; then
+			shared_emitted=true
+		fi
+		if [[ -n "$v2_db" && "$db" -ef "$v2_db" ]]; then
+			v2_emitted=true
+		fi
 		if [[ "$db" -ef "$OPENCODE_DB" ]]; then
 			label="$_SESSIONS_SOURCE_ACTIVE"
 			archive_db="$OPENCODE_ARCHIVE_DB"
-			if [[ -n "$shared_db" && "$db" -ef "$shared_db" ]]; then
-				shared_emitted=true
-			fi
+		elif [[ -n "$v2_db" && "$db" -ef "$v2_db" ]]; then
+			label="v2"
+			archive_db="${db%/*}/opencode-archive.db"
+		elif [[ -n "$shared_db" && "$db" -ef "$shared_db" ]]; then
+			label="$shared_label"
+			archive_db="$shared_archive_db"
 		else
 			label="${db%/opencode/opencode.db}"
 			label="project:${label##*/}"
@@ -281,19 +294,17 @@ _sessions_text_db_specs() {
 	done < <(opencode_db_inventory "$OPENCODE_DB")
 	# GH#42160: include the shared ~/.local/share/opencode DB when launcher XDG_DATA_HOME points elsewhere.
 	if [[ "$shared_emitted" == false && -n "$shared_db" && -f "$shared_db" && ! -L "$shared_db" ]]; then
-		printf 'shared=%s\n' "$shared_db"
+		printf '%s=%s\n' "$shared_label" "$shared_db"
 		shared_emitted=true
-		[[ "$include_archive" == true ]] && _sessions_text_emit_archive_specs "shared" "$shared_archive_db"
+		[[ "$include_archive" == true ]] && _sessions_text_emit_archive_specs "$shared_label" "$shared_archive_db"
 	elif [[ "$include_archive" == true && "$shared_emitted" == false && -n "$shared_archive_db" && "$shared_archive_db" != "$OPENCODE_ARCHIVE_DB" && ! "$shared_archive_db" -ef "$OPENCODE_ARCHIVE_DB" ]]; then
-		_sessions_text_emit_archive_specs "shared" "$shared_archive_db"
+		_sessions_text_emit_archive_specs "$shared_label" "$shared_archive_db"
 	fi
 	# The active archive is searched even when the active DB is missing.
 	if [[ "$include_archive" == true && ! -f "$OPENCODE_DB" ]]; then
 		_sessions_text_emit_archive_specs "$_SESSIONS_SOURCE_ACTIVE" "$OPENCODE_ARCHIVE_DB"
 	fi
-	local v2_db=""
-	v2_db=$(_sessions_v2_db_path)
-	if [[ -n "$v2_db" && ! "$v2_db" -ef "$OPENCODE_DB" ]] && [[ -z "$shared_db" || ! "$v2_db" -ef "$shared_db" ]]; then
+	if [[ "$v2_emitted" == false && -n "$v2_db" && ! "$v2_db" -ef "$OPENCODE_DB" ]] && [[ -z "$shared_db" || ! "$v2_db" -ef "$shared_db" ]]; then
 		printf 'v2=%s\n' "$v2_db"
 		if [[ "$include_archive" == true ]]; then
 			_sessions_text_emit_archive_specs "v2" "${v2_db%/*}/opencode-archive.db"

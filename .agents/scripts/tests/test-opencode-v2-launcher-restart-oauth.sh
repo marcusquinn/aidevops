@@ -148,8 +148,8 @@ fi
 printf '{"providers":{"anthropic":{"accounts":[{"email":"a@example.com","enabled":true}]},"openai":{"accounts":[{"email":"o@example.com","enabled":true}]}}}\n' >"${V2_ROOT}/auth/oauth-pool.json"
 out_ready_pool=$(HOME="$FAKE_HOME" PATH="${FAKE_HOME}/.local/bin:${FAKE_BIN}:${PATH}" \
 	bash "${SCRIPTS_DIR}/opencode-runtime-switch-helper.sh" status 2>&1)
-if [[ "$out_ready_pool" == *"V2 OAuth pool:   ready (anthropic=1, openai=1)"* ]]; then
-	_pass "opencode-runtime status reports ready V2 OAuth pool counts"
+if [[ "$out_ready_pool" == *"V2 OAuth pool:   ready (anthropic=1, openai=1)"* && "$out_ready_pool" == *"Active profile:  v2"* ]]; then
+	_pass "opencode-runtime status reports ready V2 OAuth pool counts and active v2 profile"
 else
 	_fail "opencode-runtime ready pool status mismatch: $out_ready_pool"
 fi
