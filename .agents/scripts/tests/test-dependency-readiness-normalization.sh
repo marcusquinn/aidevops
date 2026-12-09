@@ -621,6 +621,85 @@ assert_true "cross-phase sync normalizes the dependent issue" \
 	grep -Fq -- "issue edit 20 --repo owner/repo --remove-label status:available --add-label status:blocked" \
 	"${TMP_ROOT}/cross-phase-writes.out"
 
+# GH#42342: blocked-by edge referencing a task archived to todo/done/YYYY-MM.md
+# resolves on a cold coordinator DB without setting status:blocked when all
+# native blockers are already closed.
+_run_archived_blocker_sync_case() (
+	local archived_root="${TMP_ROOT}/archived-blocker"
+	local archived_todo="${archived_root}/TODO.md"
+	local writes_log="${archived_root}/gh-writes.log"
+	local sync_out=""
+	mkdir -p "${archived_root}/todo/done"
+	: >"$writes_log"
+	printf '%s\n' '- [ ] t50 active dependent task blocked-by:t49 ref:GH#147' >"$archived_todo"
+	printf '%s\n' '- [x] t49 archived blocker task ref:GH#145' >"${archived_root}/todo/done/2026-10.md"
+	export AIDEVOPS_TASK_COORDINATOR_DB="${archived_root}/cold-ci.db"
+	SCRIPT_DIR="$SCRIPTS_DIR"
+	DRY_RUN="false"
+
+	_relationship_deadline_expired() { return 1; }
+	_relationship_edge_should_attempt() { return 1; }
+	_relationship_record_outcome() { return 0; }
+	_relationship_record_diagnostic() { return 0; }
+	_relationship_run_timed() {
+		shift
+		"$@"
+		return $?
+	}
+	_gh_with_timeout() {
+		shift
+		"$@"
+		return $?
+	}
+	_cached_node_id() {
+		printf 'I_%s\n' "$1"
+		return 0
+	}
+	gh() {
+		local group="${1:-}" sub="${2:-}"
+		if [[ "$group" == "api" && "$sub" == "repos/owner/repo" ]]; then
+			printf '%s\n' '{"node_id":"R_owner_repo","full_name":"owner/repo"}'
+			return 0
+		fi
+		if [[ "$group" == "api" && "$sub" == "graphql" ]]; then
+			printf '%s\n' '{"data":{"repository":{"issue":{"blockedBy":{"nodes":[{"id":"I_145","number":145,"state":"CLOSED","repository":{"nameWithOwner":"owner/repo"}}],"pageInfo":{"hasNextPage":false}}}}}}'
+			return 0
+		fi
+		if [[ "$group" == "issue" && "$sub" == "view" ]]; then
+			local num="${3:-}"
+			if [[ "$*" == *"--json labels"* ]]; then
+				printf '%s\n' 'status:available,auto-dispatch'
+				return 0
+			fi
+			case "$num" in
+			147) printf '%s\n' '{"id":"I_147","number":147,"state":"OPEN","updatedAt":"2026-12-09T15:00:00Z"}' ;;
+			145) printf '%s\n' '{"id":"I_145","number":145,"state":"CLOSED","updatedAt":"2026-10-12T10:00:00Z"}' ;;
+			*) return 1 ;;
+			esac
+			return 0
+		fi
+		if [[ "$group" == "issue" && "$sub" == "edit" ]]; then
+			printf '%s\n' "$*" >>"$writes_log"
+			return 0
+		fi
+		return 1
+	}
+
+	sync_out=$(_sync_blocked_by_for_task "t50" "$archived_todo" "owner/repo")
+	printf '%s\n' "$sync_out" >"${archived_root}/sync.out"
+	return 0
+)
+
+_run_archived_blocker_sync_case
+assert_eq "archived blocker sync finishes without retryable error (GH#42342)" "RELS:0 RETRYABLE:0" \
+	"$(<"${TMP_ROOT}/archived-blocker/sync.out")"
+if [[ -s "${TMP_ROOT}/archived-blocker/gh-writes.log" ]]; then
+	assert_eq "archived closed blocker does not re-block issue (GH#42342)" "none" \
+		"$(<"${TMP_ROOT}/archived-blocker/gh-writes.log")"
+else
+	assert_eq "archived closed blocker does not re-block issue (GH#42342)" "none" "none"
+fi
+
 gh() {
 	if [[ "$*" == *"query("* ]]; then
 		printf '%s\n' '{"data":{"node":{"blockedBy":{"nodes":[{"id":"I_blocker"}],"pageInfo":{"hasNextPage":false}}},"rateLimit":{"cost":1}}}'
