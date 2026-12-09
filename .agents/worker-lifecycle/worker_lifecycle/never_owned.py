@@ -17,11 +17,11 @@ from pathlib import Path
 import subprocess  # nosec B404 # exception types only; Git execution is audited in retirement.py
 import time
 from typing import Literal, TypedDict
-from uuid import UUID, uuid5
 
 from .admission import AdmissionRegistry, wait_out_contention
 from .archive_path import create_archive_root, validate_archive_path
 from .cleanup import _candidate, finished_candidate
+from .never_bound import owned
 from .cleanup_failure import failure_details, failure_result
 from .cleanup_plan import enrolled_only_event_id
 from .cleanup_policy import pull_request_hold
@@ -34,7 +34,7 @@ from .reclaim.trash import RESERVED_NAMES
 from .reclaim.unowned import authorize as authorize_unowned, unowned_authorized
 from .persistent_agent import is_persistent_agent_worktree
 from .pull_requests import OpenPullRequestCache
-from .retirement import _event, _git
+from .retirement import _git
 from .retirement_containers import container_name
 from .storage import LifecycleRegistry
 
@@ -58,14 +58,11 @@ def _never_owned(
             "SELECT state FROM generation_admissions WHERE generation_id=?",
             (generation,),
         ).fetchone()
-        owned = connection.execute(
-            "SELECT 1 FROM bindings WHERE generation_id=?", (generation,),
-        ).fetchone() or _event(store, str(uuid5(UUID(generation), "created-worktree")))
     result: dict[str, object] = {
         "generation_id": generation, "cleanup_authorized": False,
         "admission": admission["state"] if admission else "absent",
     }
-    if admission is None or owned:
+    if admission is None or owned(store, generation):
         return generation, repositories, dict(result, status="not-enrolled-only")
     common = _git("-C", str(path), "rev-parse", "--path-format=absolute",
                   "--git-common-dir")

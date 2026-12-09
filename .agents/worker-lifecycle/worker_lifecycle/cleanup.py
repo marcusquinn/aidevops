@@ -22,6 +22,7 @@ from .filesystem import validate_private_path as _private
 from .finished_pull_requests import FinishedDetail, finished_evidence
 from .hold_policy import HoldSchedule
 from .interrupted_removal import journaled_removals, resume_failed, resume_first
+from .never_bound import close_never_bound, outcome as never_bound_outcome
 from .persistent_agent import persistent_agent_hold
 from .preservation import require_recoverable_git_locks
 from .pull_requests import OpenPullRequestCache
@@ -33,6 +34,7 @@ from .retirement import (
 from .retirement_absence import reconcile_planned_absence, report_unverified_reconciliations
 from .retirement_lookup import planned_generation
 from .storage import LifecycleRegistry, identifier
+
 
 def _position(store: LifecycleRegistry) -> str:
     """Read the persisted cleanup position for the store."""
@@ -216,7 +218,9 @@ def _retire_candidate(
 
     A generation the established path cannot retire for lack of owner proof (a
     never-owned tree, or runs that were never admitted) is the registry's own
-    case to decide on its finished-PR evidence.
+    case: a never-bound tree with nothing to lose closes on its own facts
+    (GH#42309); otherwise it is decided on its finished-PR evidence, and a
+    resulting hold names the never-bound refusal as ``never_bound``.
     """
     planned = _event(store, _event_id(generation, "planned")) is not None
     if not planned and pull_request_authorized(store, generation):
@@ -225,7 +229,10 @@ def _retire_candidate(
     result = _candidate(store, scope.repositories, scope.root, generation, path)
     if result.get("status") != "coverage-gap":
         return result
-    return finished_candidate(store, scope, generation, path, cache)
+    return never_bound_outcome(
+        close_never_bound(store, scope, generation, path),
+        lambda: _candidate(store, scope.repositories, scope.root, generation, path),
+        lambda: finished_candidate(store, scope, generation, path, cache))
 
 
 def cleanup_worktree(
@@ -263,6 +270,9 @@ def cleanup_pass(
     proof (never-owned, or unadmitted runs) is retired only on the registry's
     finished-PR evidence (`finished_candidate`, GH#41980): every PR of the tree
     MERGED or CLOSED and work preserved archive-first; any other state holds.
+    A never-bound generation past its liveness grace with nothing to lose is
+    closed on its own facts first (`never_bound.close_never_bound`, GH#42309), counted as
+    ``never_bound_authorized``.
 
     A held generation waits for its reason's re-check time outside the
     rotation, and its TTL expiry is reported as ``needs_attention``, never acted
@@ -275,7 +285,7 @@ def cleanup_pass(
     namespace = UUID(store.installation_id())
     report: dict = {"status": "cleanup-pass", "examined": 0, "retired": 0,
                     "held": 0, "failed": 0, "archive_failed": 0, "reconciled": 0,
-                    "results": [],
+                    "never_bound_authorized": 0, "results": [],
                     "cleanup_authorized": False}
     with _lock(store, str(uuid5(namespace, "cleanup-pass"))):
         repositories = _repositories(config)
@@ -327,6 +337,7 @@ def cleanup_pass(
             report[kind] += 1
             result["path"] = str(path)
             report["archive_failed"] += bool(result.get("archive_failure", False))
+            report["never_bound_authorized"] += result.get("never_bound") == "authorized"
             # A terminal reconciliation released its admission: never back it off.
             quarantine.record(row["generation_id"], result,
                               kind != "reconciled" and resume_failed(row, result))

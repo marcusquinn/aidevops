@@ -34,6 +34,8 @@ REGISTRY_SOURCES = ("__init__.py", "process.py", "runtime.py", "linux.py", "maco
                     "persistent_agent.py",
                     # Registry-owned PR-finished retirement and backlog adoption (GH#41980).
                     "cleanup_scope.py", "finished_pull_requests.py",
+                    # Unattended never-bound closure cleanup.py imports (GH#42309).
+                    "never_bound.py",
                     # Reclaim's never-owned authorization and its readers (GH#38405).
                     "reclaim/__init__.py", "reclaim/unowned.py", "reclaim/decision.py",
                     "reclaim/host.py", "reclaim/evidence.py", "reclaim/owners.py",

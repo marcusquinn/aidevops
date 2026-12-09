@@ -192,6 +192,32 @@ Reclaim reports an enrolled tree as `registry-owned` and neither judges nor
 removes it; trees the registry has not enrolled keep the reclaim evidence path
 until the legacy decision code is removed (parent phase 4).
 
+### Never-bound generations
+
+A crash, reboot or refused lease between enrollment and the worker's `admit`
+leaves an open generation that no run will ever bind (GH#42309). The cleanup
+pass closes it unattended with the `reclaim-unowned` authorization
+([CLEANUP.md](CLEANUP.md#registry-driven-cleanup-pass)) when all hold:
+
+1. The path is a direct child of the managed worktree base
+   (`AIDEVOPS_WORKTREE_BASE_DIR` or its default, as `absence.py` resolves it).
+2. Admission is open, with no binding, run or `created-worktree` receipt, so
+   interactive worktrees never qualify.
+3. Its `open-admission` event is older than `NEVER_BOUND_GRACE_SECONDS` (6 h).
+   The grace is liveness only, so the pass does not pre-empt a launch about to
+   admit; it is never authority.
+4. No Git lock, and the pass's open-PR hold did not apply.
+5. Reclaim's nothing-to-lose check and fingerprint compare pass, and closure
+   commits in the same writer transaction as `admit`. A launch that admitted
+   first makes closure refuse; one arriving after closure gets `AdmissionClosed`.
+
+The tree then retires archive-first in the same pass, keeping its branch
+(`never_bound_authorized` in the report, `never_bound=N` in the Pulse log). A
+crash after closure leaves a standing authorization that the next pass retires.
+A refusal keeps admission open, the finished-PR decision applies unchanged, and
+a hold names the refusal as `never_bound`. No name, issue or launcher signature
+is evidence.
+
 Backlog adoption is `worker-registry.py cleanup --adopt-base-dir <dir>`: one
 bounded, idempotent pass that enrolls each unenrolled in-scope linked tree whose
 PRs are finished and retires it archive-first. Trees whose work is not finished
