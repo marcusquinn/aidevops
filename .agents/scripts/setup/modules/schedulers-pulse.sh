@@ -1012,7 +1012,13 @@ _install_authorized_pulse_launchd() {
 		return 1
 	fi
 
+	if ! command -v launchctl >/dev/null 2>&1; then
+		print_error "launchctl is not available; cannot enable Pulse LaunchAgent ${domain}/${pulse_label}"
+		return 1
+	fi
+	# shell-portability: ignore next — guarded by command -v launchctl above
 	if ! launchctl enable "${domain}/${pulse_label}"; then
+		# shell-portability: ignore next — diagnostic text, not command execution
 		print_error "Failed to enable Pulse LaunchAgent ${domain}/${pulse_label}; inspect launchctl print-disabled ${domain}"
 		return 1
 	fi

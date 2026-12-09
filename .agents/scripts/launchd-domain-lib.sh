@@ -412,13 +412,19 @@ launchd_daemon_install() {
 	rm -f "$rendered"
 	local sys_ref
 	sys_ref=$(launchd_daemon_target "$label")
+	if ! command -v launchctl >/dev/null 2>&1; then
+		LAUNCHD_DAEMON_LAST_ERROR="launchctl is not available on this host"
+		return 1
+	fi
 	_launchd_daemon_sudo launchctl bootout "$sys_ref" >/dev/null 2>&1 || true
 	_launchd_daemon_sudo launchctl enable "$sys_ref" >/dev/null 2>&1 || true
+	# shell-portability: ignore next — guarded by command -v launchctl above
 	if ! _launchd_daemon_sudo launchctl bootstrap system "$target"; then
 		LAUNCHD_DAEMON_LAST_ERROR="launchctl bootstrap system ${target} failed"
 		return 1
 	fi
 	if ! launchd_daemon_registered "$label"; then
+		# shell-portability: ignore next — diagnostic text, not command execution
 		LAUNCHD_DAEMON_LAST_ERROR="${label} is not registered in the system domain after bootstrap (launchctl print ${sys_ref})"
 		return 1
 	fi
@@ -475,6 +481,7 @@ launchd_daemon_remove() {
 		return 0
 	fi
 	if ! launchd_daemon_sudo_permitted; then
+		# shell-portability: ignore next — diagnostic text, not command execution
 		LAUNCHD_DAEMON_LAST_ERROR="LaunchDaemon ${label} remains installed; remove it with: sudo launchctl bootout ${sys_ref} && sudo rm ${target}"
 		return 1
 	fi
