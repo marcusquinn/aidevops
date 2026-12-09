@@ -943,6 +943,7 @@ restore_archive() {
 	fi
 	python3 "${SCRIPT_DIR}/worktree_archive_snapshot.py" auto-merge-restore "$target" "$archive_dir" \
 		${RESTORE_PRESERVED_OPTION:+"$RESTORE_PRESERVED_OPTION"} || return 1
+	python3 "${SCRIPT_DIR}/worktree_archive_runtime_config.py" restore-sparse "$target" "$archive_dir" || return 1
 	python3 "${SCRIPT_DIR}/worktree_archive_runtime_config.py" restore-note "$archive_dir" || return 1
 	printf '%s\n' "$target"
 	return 0

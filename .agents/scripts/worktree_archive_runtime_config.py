@@ -13,6 +13,7 @@ Diagnostics and fingerprints carry key names and digests, never values.
 """
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import stat
@@ -26,6 +27,11 @@ REFUSAL = "git_admin:requires_preservation:config.worktree"
 # Codex binds a worktree to its local environment file; a restored worktree must
 # not reconnect to the source session's environment.
 RUNTIME_LOCAL_CONFIG_KEYS = frozenset({"codex.localenvironmentconfigpath"})
+# GH#42281: Git-created sparse worktrees keep these keys in config.worktree.
+# They are preserved as bytes; the patterns travel in the fingerprint and are
+# re-applied by `restore-sparse` (never into a shared repository configuration).
+SPARSE_CONFIG_KEYS = frozenset({"core.sparsecheckout", "core.sparsecheckoutcone"})
+SPARSE_FIELD = "sparse_checkout"
 SHA_FIELD = "config_worktree_sha256"
 KEYS_FIELD = "config_worktree_keys"
 
@@ -44,7 +50,7 @@ def runtime_keys(root, data):
             key = entry.split(b"\n", 1)[0].decode("ascii").lower()
         except UnicodeDecodeError:
             return None
-        if key not in RUNTIME_LOCAL_CONFIG_KEYS:
+        if key not in RUNTIME_LOCAL_CONFIG_KEYS and key not in SPARSE_CONFIG_KEYS:
             return None
         keys.add(key)
     return sorted(keys) or None
@@ -75,9 +81,32 @@ def classify(root, admin):
     return {SHA_FIELD: hashlib.sha256(data).hexdigest(), KEYS_FIELD: keys}, data
 
 
+def sparse_patterns(admin):
+    """Return the linked worktree's sparse-checkout pattern bytes, or None."""
+    from worktree_archive_admin_entries import sparse_checkout_fingerprint
+    found = sparse_checkout_fingerprint(Path(admin))
+    return bytes.fromhex(found["info/sparse-checkout"]) if found else None
+
+
+def require_sparse_state(root, admin):
+    """Skip-worktree entries are supported only as real sparse-checkout state."""
+    if sparse_patterns(admin) is None:
+        raise ValueError("git_admin:skip_worktree_without_sparse_patterns")
+    try:
+        enabled = git(root, "config", "--bool", "--get", "core.sparseCheckout").strip()
+    except subprocess.CalledProcessError:
+        enabled = b""
+    if enabled != b"true":
+        raise ValueError("git_admin:skip_worktree_without_sparse_config")
+
+
 def fingerprint_fields(root, admin):
     described = classify(root, admin)
-    return described[0] if described else {}
+    fields = dict(described[0]) if described else {}
+    patterns = sparse_patterns(admin)
+    if patterns is not None:
+        fields[SPARSE_FIELD] = patterns.hex()
+    return fields
 
 
 def capture(root, archive, admin=None):
@@ -122,11 +151,37 @@ def inventory(archive, manifest, capture_policy):
 
 def restored_view(snapshot):
     """The fingerprint a faithful restore must reproduce: runtime config is omitted."""
-    return {key: value for key, value in snapshot.items() if key not in (SHA_FIELD, KEYS_FIELD)}
+    return {key: value for key, value in snapshot.items() if key not in (SHA_FIELD, KEYS_FIELD, SPARSE_FIELD)}
 
 
 def omitted_keys(manifest):
     return list(manifest.get("source_fingerprint", {}).get(KEYS_FIELD) or ())
+
+
+def restore_sparse(target, archive):
+    """Re-apply captured sparse-checkout layout to an independent restored clone."""
+    manifest = json.loads((Path(archive) / "manifest.json").read_text(encoding="utf-8"))
+    saved = manifest.get("source_fingerprint", {})
+    encoded = saved.get(SPARSE_FIELD)
+    if encoded is None:
+        return
+    target = Path(target).resolve(strict=True)
+    admin = Path(os.fsdecode(git(target, "rev-parse", "--absolute-git-dir").rstrip(b"\n")))
+    info = admin / "info"
+    info.mkdir(mode=0o700, exist_ok=True)
+    (info / "sparse-checkout").write_bytes(bytes.fromhex(encoded))
+    config_path = Path(archive) / NAME
+    if not config_path.is_file() or "core.sparsecheckout" not in (saved.get(KEYS_FIELD) or ()):
+        return  # Inert patterns: keep the file, leave the layout full.
+    cone = False
+    for entry in git(target, "config", "--file", "-", "--no-includes", "--null", "--list",
+                     data=config_path.read_bytes()).split(b"\0"):
+        key, _, value = entry.partition(b"\n")
+        if key.decode("ascii").lower() == "core.sparsecheckoutcone":
+            cone = value.strip().lower() in (b"true", b"yes", b"on", b"1")
+    git(target, "config", "core.sparseCheckout", "true")
+    git(target, "config", "core.sparseCheckoutCone", "true" if cone else "false")
+    git(target, "sparse-checkout", "reapply")
 
 
 def main(argv):
@@ -139,16 +194,19 @@ def main(argv):
         # stale artifact; bind the captured bytes to the final fingerprint.
         verify(Path(argv[1]), {"source_fingerprint": json.loads(argv[2])})
         return 0
+    if len(argv) == 3 and argv[0] == "restore-sparse":
+        restore_sparse(argv[1], argv[2])
+        return 0
     if len(argv) == 2 and argv[0] == "restore-note":
         import json
         manifest = json.loads((Path(argv[1]) / "manifest.json").read_text(encoding="utf-8"))
-        keys = omitted_keys(manifest)
+        keys = [key for key in omitted_keys(manifest) if key not in SPARSE_CONFIG_KEYS]
         if keys:
             print("restore: omitted runtime-local config.worktree keys (bytes kept in "
                   f"{NAME}): {', '.join(keys)}", file=sys.stderr)
         return 0
     print("usage: worktree_archive_runtime_config.py capture WORKTREE ARCHIVE [ADMIN_DIR] | bind ARCHIVE FINGERPRINT_JSON"
-          " | restore-note ARCHIVE", file=sys.stderr)
+          " | restore-sparse TARGET ARCHIVE | restore-note ARCHIVE", file=sys.stderr)
     return 2
 
 

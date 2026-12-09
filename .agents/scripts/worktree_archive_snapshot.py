@@ -28,7 +28,7 @@ from worktree_archive_untracked import (
 from worktree_archive_administration import (
     ADMIN_FILES, administration, git, load_administration,
 )
-from worktree_archive_state import inventories, supported_state
+from worktree_archive_state import inventories, skip_worktree_paths, supported_state
 from worktree_archive_state import capture_merge, restore_merge
 from worktree_archive_index import (
     archive_policies as archive_policies, git_index_state as git_index_state,
@@ -221,7 +221,8 @@ def snapshot(path, preserve_git_admin=False, include_ignored=False, git_only=Fal
     index, paths = inventories(root, include_ignored)
     supported_directories(root)
     head = git(root, "rev-parse", "--verify", "HEAD").strip().decode("ascii")
-    contents = [[os.fsdecode(raw), fingerprint(root, raw)] for raw in paths]
+    skipped = skip_worktree_paths(root) if preserve_git_admin else set()
+    contents = [[os.fsdecode(raw), fingerprint(root, raw)] for raw in paths if raw not in skipped]
     values = [head, index.hex(), contents]
     if preserve_git_admin:
         values.append(administration(root))
