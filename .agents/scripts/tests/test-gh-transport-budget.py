@@ -1124,6 +1124,87 @@ class AdmissionTests(unittest.TestCase):
             sleep.assert_not_called()
         self.assertEqual(budget.acquire.call_count, 1)
 
+    def _acquire_with_deadlines(self, retry_at, **deadlines):
+        """GH#42355: run one paced admission at wall time 1000 under deadlines."""
+        budget = Mock()
+        budget.acquire.side_effect = [Deferred("paced", retryable=True, retry_at=retry_at), "permit"]
+        environment = {"AIDEVOPS_GH_READ_TIMEOUT": "15", "AIDEVOPS_GH_CALL_DEADLINE_EPOCH": "",
+                       "AIDEVOPS_GH_DEADLINE_EPOCH": "", "AIDEVOPS_GH_CALL_STARTED_EPOCH": "", **deadlines}
+        with patch.dict(os.environ, environment), \
+                patch.object(governor.time, "time", return_value=1000), \
+                patch.object(governor.time, "sleep") as sleep:
+            try:
+                result = governor._acquire(budget, "core")
+            except Deferred:
+                result = None
+        return result, sleep, budget.acquire.call_count
+
+    def test_tight_call_deadline_defers_without_sleep_or_http(self):
+        result, sleep, calls = self._acquire_with_deadlines(
+            1004, AIDEVOPS_GH_CALL_DEADLINE_EPOCH="1008")
+        self.assertIsNone(result)
+        sleep.assert_not_called()
+        self.assertEqual(calls, 1)
+
+    def test_tight_aggregate_deadline_defers_without_sleep_or_http(self):
+        result, sleep, calls = self._acquire_with_deadlines(
+            1002, AIDEVOPS_GH_DEADLINE_EPOCH="1006.5")
+        self.assertIsNone(result)
+        sleep.assert_not_called()
+        self.assertEqual(calls, 1)
+
+    def test_elapsed_call_startup_counts_against_pacing_budget(self):
+        # Eight seconds already spent (startup, identity, an earlier invocation)
+        # leave two of the ten pacing seconds, so a four-second wait defers.
+        result, sleep, calls = self._acquire_with_deadlines(
+            1004, AIDEVOPS_GH_CALL_STARTED_EPOCH="992")
+        self.assertIsNone(result)
+        sleep.assert_not_called()
+        self.assertEqual(calls, 1)
+
+    def test_generous_deadlines_preserve_pacing_queue(self):
+        result, sleep, calls = self._acquire_with_deadlines(
+            1004, AIDEVOPS_GH_CALL_DEADLINE_EPOCH="1100", AIDEVOPS_GH_DEADLINE_EPOCH="1200",
+            AIDEVOPS_GH_CALL_STARTED_EPOCH="999.5")
+        self.assertEqual(result, "permit")
+        sleep.assert_called_once_with(4)
+        self.assertEqual(calls, 2)
+
+    def test_invalid_deadlines_are_ignored(self):
+        result, sleep, _ = self._acquire_with_deadlines(
+            1004, AIDEVOPS_GH_CALL_DEADLINE_EPOCH="nan", AIDEVOPS_GH_DEADLINE_EPOCH="soon",
+            AIDEVOPS_GH_CALL_STARTED_EPOCH="5000")
+        self.assertEqual(result, "permit")
+        sleep.assert_called_once_with(4)
+
+    def test_zero_read_timeout_leaves_no_pacing_allowance(self):
+        result, sleep, calls = self._acquire_with_deadlines(1004, AIDEVOPS_GH_READ_TIMEOUT="0")
+        self.assertIsNone(result)
+        sleep.assert_not_called()
+        self.assertEqual(calls, 1)
+
+    def test_spent_call_deadline_defers_before_admission(self):
+        result, sleep, calls = self._acquire_with_deadlines(
+            1000, AIDEVOPS_GH_CALL_DEADLINE_EPOCH="1004")
+        self.assertIsNone(result)
+        sleep.assert_not_called()
+        self.assertEqual(calls, 0)
+
+    def test_native_child_is_bounded_by_explicit_call_deadline(self):
+        with patch.dict(os.environ, {"AIDEVOPS_GH_CALL_DEADLINE_EPOCH": "", "AIDEVOPS_GH_DEADLINE_EPOCH": ""}):
+            self.assertEqual(governor._native_timeout(governor.call_deadline()), 90)
+        self.assertEqual(governor._native_timeout(time.time() - 30), 1)
+        # Cleanup time is reserved inside the deadline, before the wrapper kill.
+        self.assertAlmostEqual(governor._native_timeout(time.time() + 13), 10, delta=0.5)
+        started = time.monotonic()
+        with patch.dict(os.environ, {"AIDEVOPS_GH_CALL_DEADLINE_EPOCH": str(time.time() + 1)}), \
+                patch.object(governor.sys, "stderr", io.StringIO()) as stderr:
+            rc = governor.execute(sys.executable, ["-c", "import time; time.sleep(30)"],
+                                  subprocess.DEVNULL, os.environ.copy(), subprocess.DEVNULL)
+        self.assertEqual(rc, 124)
+        self.assertIn("timed out", stderr.getvalue())
+        self.assertLess(time.monotonic() - started, 10)
+
     def test_secondary_point_window_is_shared_but_primary_demand_is_not(self):
         self.seed(4999)
         self.budget.db.executemany("INSERT INTO admission_history VALUES(?,?,?)", [

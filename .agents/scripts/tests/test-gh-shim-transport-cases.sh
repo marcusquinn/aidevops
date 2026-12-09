@@ -19,6 +19,7 @@ export AIDEVOPS_GH_API_LOG="${TMP}/governor/api.tsv"
 export AIDEVOPS_GH_READ_RAMP_ENABLED=0
 export AIDEVOPS_GH_SHIM_NO_REST_REWRITE=1
 unset AIDEVOPS_GH_TRANSPORT_GOVERNOR_DISABLE AIDEVOPS_GH_EXACT_QUOTA_CAPTURE GH_DEBUG
+unset AIDEVOPS_GH_CALL_DEADLINE_EPOCH AIDEVOPS_GH_DEADLINE_EPOCH AIDEVOPS_GH_READ_TIMEOUT
 _governor_reset=$(($(date +%s) + 3600))
 printf '{"expires_at":%s}\n' "$_governor_reset" >"$AIDEVOPS_GH_SECONDARY_COOLDOWN_FILE"
 _reset_log
@@ -135,13 +136,16 @@ export AIDEVOPS_GH_LOGICAL_ID=fixture-local-admission
 source "${TMP}/scripts/gh-transport-controls.sh"
 
 _governor_count_file="${TMP}/governor/calls"
+_governor_started_file="${TMP}/governor/call-started"
 printf '0\n' >"$_governor_count_file"
+: >"$_governor_started_file"
 python3() {
 	if [[ "${1:-}" == *gh-transport-governor.py ]]; then
 		local governor_calls=""
 		governor_calls=$(<"$_governor_count_file")
 		governor_calls=$((governor_calls + 1))
 		printf '%s\n' "$governor_calls" >"$_governor_count_file"
+		printf '%s\n' "${AIDEVOPS_GH_CALL_STARTED_EPOCH:-}" >>"$_governor_started_file"
 		local metadata="$2"
 		if [[ "$governor_calls" -eq 1 ]]; then
 			printf '{"attempted":false,"deferred_by":"local_admission","retry_at":%s,"reason":"fixture quota wait"}\n' "${_governor_retry_at:-1}" >"$metadata"
@@ -163,6 +167,62 @@ if [[ "$_governor_calls" -eq 2 && "$_governor_output" == '{"fixture":true}' && !
 else
 	_fail "local admission deferral was not retried safely (rc=${_governor_rc} calls=${_governor_calls} output=${_governor_output:-<empty>})" "$(<"${TMP}/governor/retry-error")"
 fi
+# GH#42355: both governor invocations share one call-start pacing anchor.
+_governor_started=()
+while IFS= read -r _governor_line; do
+	_governor_started+=("$_governor_line")
+done <"$_governor_started_file"
+if [[ "${#_governor_started[@]}" -eq 2 && "${_governor_started[0]}" =~ ^[1-9][0-9]*[.][0-9]{3}$ &&
+	"${_governor_started[0]}" == "${_governor_started[1]}" ]]; then
+	_pass "local admission retry shares the first invocation's call-start anchor"
+else
+	_fail "local admission retry did not share one call-start anchor" "${_governor_started[*]:-<none>}"
+fi
+
+# GH#42355: a retry that cannot leave the 5s transport reserve before the
+# shared wall-clock deadline is skipped, keeping invocation #1's rc=75 evidence
+# instead of colliding with the wrapper's rc=124 kill. With budget left, the
+# single retry still runs after the paced delay.
+_governor_deadline_case() {
+	local label="$1" expected_calls="$2"
+	shift 2
+	printf '0\n' >"$_governor_count_file"
+	_governor_retry_at=$(($(date +%s) + 1))
+	_governor_rc=0
+	local assignment=""
+	for assignment in "$@"; do
+		export "${assignment?}"
+	done
+	_gh_transport_run_rest "${TMP}/bin/gh" rest gh_api_rest 0 api user \
+		>/dev/null 2>"${TMP}/governor/deadline-error" || _governor_rc=$?
+	for assignment in "$@"; do
+		unset "${assignment%%=*}"
+	done
+	local calls=""
+	calls=$(<"$_governor_count_file")
+	if [[ "$expected_calls" -eq 1 ]]; then
+		if [[ "$_governor_rc" -eq 75 && "$calls" -eq 1 ]] &&
+			grep -q "attempted=false deferred_by=local_admission retry_at=${_governor_retry_at}" "${TMP}/governor/deadline-error"; then
+			_pass "$label"
+		else
+			_fail "$label" "rc=${_governor_rc} calls=${calls}"
+		fi
+	elif [[ "$_governor_rc" -eq 0 && "$calls" -eq 2 ]]; then
+		_pass "$label"
+	else
+		_fail "$label" "rc=${_governor_rc} calls=${calls}"
+	fi
+	return 0
+}
+_governor_now=$(date +%s)
+_governor_deadline_case "tight call deadline skips the local admission retry" 1 \
+	"AIDEVOPS_GH_CALL_DEADLINE_EPOCH=$((_governor_now + 3))"
+_governor_deadline_case "tight aggregate deadline skips the local admission retry" 1 \
+	"AIDEVOPS_GH_DEADLINE_EPOCH=$((_governor_now + 3))"
+_governor_deadline_case "consumed read timeout skips the local admission retry" 1 \
+	"AIDEVOPS_GH_READ_TIMEOUT=5"
+_governor_deadline_case "remaining deadline budget still retries once" 2 \
+	"AIDEVOPS_GH_CALL_DEADLINE_EPOCH=$((_governor_now + 60))"
 
 printf '0\n' >"$_governor_count_file"
 _governor_retry_at=$(($(date +%s) + 120))
