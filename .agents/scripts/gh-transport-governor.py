@@ -65,14 +65,14 @@ TRANSPORT_RESERVE_SECONDS = 5
 NATIVE_CLEANUP_RESERVE_SECONDS = 3
 
 
-def _env_seconds(name: str, default: float = math.inf) -> float:
-    """Positive seconds (or epoch seconds) from the environment, else default."""
+def _env_seconds(name: str, default: float = math.inf, floor: float = 0.0) -> float:
+    """Seconds (or epoch seconds) above an exclusive floor from the environment, else default."""
     try:
         value = float(os.environ.get(name, ""))
     except ValueError:
         return default
-    # NaN and non-positive values compare false, so they fall back to the default.
-    return value if value > 0 else default
+    # NaN and values at or below the floor compare false, so they fall back to the default.
+    return value if value > floor else default
 
 
 def call_deadline() -> float:
@@ -171,7 +171,8 @@ def _admission_ceiling(call_started: float = math.inf) -> float:
     so interpreter startup, credential identity, SQLite open and an earlier
     invocation all count. An explicit call deadline keeps the transport reserve.
     """
-    timeout = _env_seconds("AIDEVOPS_GH_READ_TIMEOUT", 15)
+    # Zero is a real read timeout (no pacing allowance); only deadline epochs must be positive.
+    timeout = _env_seconds("AIDEVOPS_GH_READ_TIMEOUT", 15, floor=-1.0)
     # The earliest known start wins; an unset or future anchor cannot extend the wait.
     anchor = min(_env_seconds("AIDEVOPS_GH_CALL_STARTED_EPOCH"), call_started, time.time())
     ceiling = anchor + min(ADMISSION_WAIT_CEILING_SECONDS, max(0, timeout - TRANSPORT_RESERVE_SECONDS))

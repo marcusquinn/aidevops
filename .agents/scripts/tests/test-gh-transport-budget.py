@@ -1177,6 +1177,12 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(result, "permit")
         sleep.assert_called_once_with(4)
 
+    def test_zero_read_timeout_leaves_no_pacing_allowance(self):
+        result, sleep, calls = self._acquire_with_deadlines(1004, AIDEVOPS_GH_READ_TIMEOUT="0")
+        self.assertIsNone(result)
+        sleep.assert_not_called()
+        self.assertEqual(calls, 1)
+
     def test_spent_call_deadline_defers_before_admission(self):
         result, sleep, calls = self._acquire_with_deadlines(
             1000, AIDEVOPS_GH_CALL_DEADLINE_EPOCH="1004")
