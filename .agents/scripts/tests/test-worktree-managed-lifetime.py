@@ -685,5 +685,88 @@ class IdlePolicyTests(unittest.TestCase):
         self.assertNotIn("idle", self.record)
 
 
+class OwnerUnavailableLaunchTests(unittest.TestCase):
+    OLD_BOOT = "11111111-1111-1111-1111-111111111111"
+    NEW_BOOT = "22222222-2222-2222-2222-222222222222"
+
+    def test_observe_records_boot_id_and_owner_start_before_cgroup_failure(self):
+        owner = MODULE.owner_lifetime
+        with patch.object(owner, "boot_id", return_value=self.OLD_BOOT), \
+                patch.object(owner, "process_identity", return_value="98765"), \
+                patch.object(owner, "inode", side_effect=OSError("no cgroup")):
+            obs = owner.observe(4242, "ses_1")
+        self.assertEqual(obs["evidence"], "unavailable")
+        self.assertEqual(obs["reason"], "owner-descendant-evidence-unavailable")
+        self.assertEqual(obs["boot_id"], self.OLD_BOOT)
+        self.assertEqual(obs["owner_start"], "98765")
+
+        with patch.object(owner, "boot_id", return_value=self.OLD_BOOT), \
+                patch.object(owner, "process_identity", side_effect=FileNotFoundError):
+            obs_dead = owner.observe(4242, "ses_2")
+        self.assertEqual(obs_dead["evidence"], "unavailable")
+        self.assertEqual(obs_dead["reason"], "owner-descendant-evidence-unavailable")
+        self.assertEqual(obs_dead["boot_id"], self.OLD_BOOT)
+        self.assertNotIn("owner_start", obs_dead)
+
+    def test_unavailable_launch_with_boot_id_reconciles_and_seals_after_reboot(self):
+        owner = MODULE.owner_lifetime
+        reconcile_mod = MODULE.process_reconciliation
+        record = {
+            "schema": 1, "manager": owner.MANAGER, "state": "running",
+            "admission_epoch": 2, "observed_admission_epoch": 2,
+            "identity": {"path": "/fixture", "source_inode": "1:2"},
+            "launches": [
+                {"kind": owner.KIND, "evidence": "unavailable", "owner_pid": 4242,
+                 "owner_start": "98765", "boot_id": self.OLD_BOOT, "observed_at": time.time() - 60,
+                 "reason": "owner-descendant-evidence-unavailable"},
+                {"kind": owner.KIND, "evidence": "unavailable", "owner_pid": 4243,
+                 "boot_id": self.OLD_BOOT, "observed_at": time.time() - 60,
+                 "reason": "owner-descendant-evidence-unavailable"},
+            ],
+        }
+        # Same boot: live matching PID stays active; launch without owner_start stays unknown.
+        with patch.object(owner, "boot_id", return_value=self.OLD_BOOT), \
+                patch.object(owner, "process_identity", return_value="98765"):
+            counts = reconcile_mod.reconcile(record)
+            self.assertEqual(counts, {"finished": 0, "active": 1, "unknown": 1})
+            with self.assertRaisesRegex(ValueError, "recorded process is not reconciled as finished"):
+                MODULE.seal(record)
+
+        # Forged same-boot pid-absent completion without owner_start must be rejected.
+        forged = dict(record["launches"][1], process_completion={
+            "schema": 1, "identity": reconcile_mod.identity(record["launches"][1]),
+            "reason": "pid-absent", "observed_at": time.time() - 1,
+        })
+        self.assertFalse(reconcile_mod.finished(forged))
+
+        # After reboot: both launches reconcile via previous-boot and seal/proof succeed.
+        with patch.object(owner, "boot_id", return_value=self.NEW_BOOT):
+            counts = reconcile_mod.reconcile(record)
+            self.assertEqual(counts, {"finished": 2, "active": 0, "unknown": 0})
+            self.assertEqual([item["process_completion"]["reason"] for item in record["launches"]],
+                             ["previous-boot", "previous-boot"])
+            MODULE.seal(record)
+            self.assertEqual(record["state"], "sealed")
+            MODULE.proof(record, "1:2", fresh=True)
+
+    def test_bootless_historical_launch_stays_unknown_in_automatic_reconcile(self):
+        owner = MODULE.owner_lifetime
+        reconcile_mod = MODULE.process_reconciliation
+        record = {
+            "schema": 1, "manager": owner.MANAGER, "state": "running",
+            "admission_epoch": 2, "observed_admission_epoch": 2,
+            "identity": {"path": "/fixture", "source_inode": "1:2"},
+            "launches": [
+                {"kind": owner.KIND, "evidence": "unavailable", "owner_pid": 4242,
+                 "observed_at": time.time() - 30 * 86400,
+                 "reason": "owner-descendant-evidence-unavailable"},
+            ],
+        }
+        with patch.object(owner, "boot_id", return_value=self.NEW_BOOT):
+            self.assertEqual(reconcile_mod.reconcile(record), {"finished": 0, "active": 0, "unknown": 1})
+            with self.assertRaisesRegex(ValueError, "recorded process is not reconciled as finished"):
+                MODULE.seal(record)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -120,9 +120,18 @@ def owner_clear(claim):
 def legacy_observation(item):
     if not isinstance(item, dict):
         return False
-    return ((item.get("kind"), item.get("evidence")) == (owner.KIND, "observed")
-            and not any(item.get(field) for field in
-                        ("completion_evidence", "unit", "invocation", "quiescence")))
+    if item.get("kind") != owner.KIND:
+        return False
+    if any(item.get(field) for field in ("completion_evidence", "unit", "invocation", "quiescence")):
+        return False
+    evidence = item.get("evidence")
+    if evidence == "observed":
+        return True
+    # GH#42339: historical observation-only enrollments whose cgroup/owner
+    # inspection failed before boot_id was captured have no automatic drain
+    # path; allow explicit human-confirmed maintenance plans to retire them.
+    return (evidence == "unavailable"
+            and item.get("reason") == "owner-descendant-evidence-unavailable")
 
 
 def legacy(database, path):

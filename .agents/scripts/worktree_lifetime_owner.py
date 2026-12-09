@@ -205,12 +205,15 @@ def recorded_process_status(launch):
         current_boot = boot_id()
         require(valid_boot_id(saved_boot), "invalid saved boot identity")
         require(valid_boot_id(current_boot), "boot identity unavailable")
+        if saved_boot != current_boot:
+            # GH#42339: a reboot ends every process of the recorded boot even
+            # when owner_start could not be observed at enrollment time.
+            require(boot_id() == current_boot, "boot changed during observation")
+            return {"status": "previous-boot", "descendants": "previous-boot-ended"}
         pid = launch.get("owner_pid")
         start = launch.get("owner_start")
         require(type(pid) is int and pid > 0 and isinstance(start, str) and start.isdecimal(),
                 "invalid saved process identity")
-        if saved_boot != current_boot:
-            return {"status": "previous-boot", "descendants": "previous-boot-ended"}
         try:
             observed = process_identity(pid)
             result["status"] = "same-process-alive" if observed == start else "pid-reused"
@@ -229,8 +232,18 @@ def recorded_process_status(launch):
 def observe(pid, session):
     observation = {"kind": KIND, "owner_pid": pid, "owner_session": session,
                    "observed_at": time.time(), "evidence": "unavailable"}
+    # GH#42339: record host boot_id before PID/cgroup checks so launches whose
+    # cgroup or owner-process evidence is unavailable can still reconcile on
+    # a subsequent boot instead of staying unknown indefinitely.
+    try:
+        current_boot = boot_id()
+        if valid_boot_id(current_boot):
+            observation["boot_id"] = current_boot
+    except OSError:
+        pass
     try:
         start = process_identity(pid)
+        observation["owner_start"] = start
         namespace = inode(Path("/proc/self/ns/cgroup"))
         require(inode(Path(f"/proc/{pid}/ns/cgroup")) == namespace,
                 "owner cgroup namespace mismatch")
