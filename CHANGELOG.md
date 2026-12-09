@@ -10,6 +10,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.378] - 2026-12-09
+
+### Added
+
+- broker named read-only data queries (#42353)
+- group people's issues by person with per-person counts (#42349)
+
+### Fixed
+
+- resolve archived todo/done task refs in resolve_task_gh_number (#42354)
+- resolve head commit date beyond 100-commit gh pr view cap (#42350)
+- call \_pre_edit_caller_is_headless_worker on feature/auto-\* branches (#42348)
+- stop reading undeclared ctx.storage during plugin apply (#42346)
+- treat claim-ready read deferrals as deferred launches and drain their releases first (#42344)
+- self-heal no_worker_process trips, preserve early-exit excerpts, align diagnose count (#42336)
+- detect 'at most N sessions' prose session caps in terminal-blocker-reopen (#42334)
+- keep merged-PR lookup bound at last numeric tick (#42329)
+
 ## [3.39.377] - 2026-12-09
 
 ### Changed
