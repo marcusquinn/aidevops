@@ -1304,10 +1304,7 @@ _test_capacity_candidates() {
 test_dispatch_max_dispatches_up_to_capacity() {
 	local reservation_mode="${1:-tooling}"
 	local REPOS_JSON="${TEST_ROOT}/reservation-integration.json"
-	local PRODUCT_RESERVATION_PCT=50
-	# GH#42012 tier pre-probe depends on host provider auth, absent on hosted
-	# runners; 0 disables deferral so this fixture stays hermetic.
-	local PULSE_TIER_UNAVAILABLE_TTL_SECONDS=0
+	local PRODUCT_RESERVATION_PCT=50 PULSE_TIER_UNAVAILABLE_TTL_SECONDS=0 # GH#42012 pre-probe needs host provider auth
 	# e611603b6b (GH#39976) salts equal-score ties by login/hostname, so
 	# 9103 may precede 9102. Keep this capacity/model fixture deterministic;
 	# test-pulse-dispatch-idle-debt-borrowing.sh covers salted ordering.
