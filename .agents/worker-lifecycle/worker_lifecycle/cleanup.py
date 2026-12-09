@@ -28,7 +28,8 @@ from .pull_requests import OpenPullRequestCache
 from .reclaim.unowned import authorize as authorize_unowned
 from .reclaim.unowned import pull_request_authorized
 from .retirement import (
-    ArchiveTarget, _event, _event_id, _git, _lock, retire_worktree,
+    PLANNED_ABSENCE_OUTCOME, ArchiveTarget, _event, _event_id, _git, _lock,
+    reconcile_planned_absence, retire_worktree,
 )
 from .retirement_lookup import planned_generation
 from .storage import LifecycleRegistry, identifier
@@ -123,6 +124,12 @@ def _candidate(
         return dict(result, status="outside-maintenance-scope")
     slug, base = repositories[common]
     if plan is not None:
+        # GH#42299: a plan whose source, container, tree and Git admin dir are
+        # all gone ends terminally instead of failing `_finish` every pass.
+        reconciled = reconcile_planned_absence(
+            store, path, generation, retired_parents(root, repositories).covers)
+        if reconciled is not None:
+            return reconciled
         slug, base, root = plan["repo"], plan["base"], Path(plan["output_root"])
     return retire_worktree(
         store, path, generation,
@@ -320,9 +327,30 @@ def cleanup_pass(
             report[kind] += 1
             result["path"] = str(path)
             report["archive_failed"] += bool(result.get("archive_failure", False))
-            quarantine.record(row["generation_id"], result, resume_failed(row, result))
+            # A terminal reconciliation released its admission: never back it off.
+            quarantine.record(row["generation_id"], result,
+                              kind != "reconciled" and resume_failed(row, result))
             holds.schedule(row, result, kind)
             report["results"].append(result)
         quarantine.save(report)
         holds.finish(report, admitted)
+        _report_unverified_reconciliations(report)
     return report
+
+
+def _report_unverified_reconciliations(report: dict) -> None:
+    """Surface reconciled plans without verified preservation once (GH#42299).
+
+    Their admission is released, so no hold entry can carry the attention; the
+    journaled outcome keeps ``needs_attention`` durably.
+    """
+    unverified = sum(1 for result in report["results"]
+                     if result.get("outcome") == PLANNED_ABSENCE_OUTCOME
+                     and result.get("needs_attention"))
+    if not unverified:
+        return
+    key = f"{PLANNED_ABSENCE_OUTCOME}/preservation-unverified"
+    report["needs_attention"] = report.get("needs_attention", 0) + unverified
+    reasons = dict(report.get("needs_attention_reasons", {}))
+    reasons[key] = reasons.get(key, 0) + unverified
+    report["needs_attention_reasons"] = dict(sorted(reasons.items()))
