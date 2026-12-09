@@ -385,6 +385,7 @@ Top-level key `buzz` and per-repo fields in `~/.config/aidevops/repos.json` (nev
 |-------|-------|------|-------------|
 | `buzz.cross_repo_default` | Top-level | bool | Opt-in registry default (`false` when absent or non-boolean). When `true`, allows cross-repo routing for entries with `role: "maintainer"`, `maintenance != false`, `local_only != true`, and `contributed != true` unless overridden per repo. |
 | `buzz_cross_repo` | Repo entry | bool | Explicit per-repo override. `true` enables routing (even when default is off or repo is non-maintainer); `false` always refuses routing and beats `buzz.cross_repo_default: true`. |
+| `buzz_name_routing` | Repo entry | bool | Default `true`. Set `false` to opt out of bare-name routing in Buzz owner messages while keeping explicit `repo:<owner/repo>` and `buzz_channels` routing enabled (GH#42242). |
 | `buzz_channels` | Repo entry | string[] | Optional Buzz channel IDs mapped directly to this repository when cross-repo routing is effectively enabled. |
 
 CLI: `aidevops repos buzz-cross-repo <default|slug|path|--all> <on|off|unset>` — updates `repos.json` atomically under the registry lock (`--all on` applies only to maintained repositories).
