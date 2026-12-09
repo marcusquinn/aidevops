@@ -164,7 +164,12 @@ PULSE_MERGE_ROUTINE_BATCH_LIMIT_MAX="${PULSE_MERGE_ROUTINE_BATCH_LIMIT_MAX:-50}"
 if [[ "$PULSE_MERGE_BATCH_LIMIT" -gt "$PULSE_MERGE_ROUTINE_BATCH_LIMIT_MAX" ]]; then
 	PULSE_MERGE_BATCH_LIMIT="$PULSE_MERGE_ROUTINE_BATCH_LIMIT_MAX"
 fi
-export PULSE_MERGE_BATCH_LIMIT PULSE_MERGE_ROUTINE_BATCH_LIMIT_MAX
+# GH#42258: process up to 4 active repositories concurrently in standalone
+# multi-repo merge passes so independent repos do not serialize behind one
+# another and trip the 600s routine ceiling.
+PULSE_MERGE_REPO_CONCURRENCY="${PULSE_MERGE_REPO_CONCURRENCY:-4}"
+[[ "$PULSE_MERGE_REPO_CONCURRENCY" =~ ^[1-9][0-9]*$ ]] || PULSE_MERGE_REPO_CONCURRENCY=4
+export PULSE_MERGE_BATCH_LIMIT PULSE_MERGE_ROUTINE_BATCH_LIMIT_MAX PULSE_MERGE_REPO_CONCURRENCY
 
 # Match the normal pulse bootstrap's durable REST PR-view cache. Standalone
 # scheduler launches are separate processes, so the wrapper's PID-scoped
