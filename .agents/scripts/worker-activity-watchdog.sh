@@ -85,6 +85,10 @@ if [[ -r "${SCRIPT_DIR}/shared-pr-base.sh" ]]; then
 	# shellcheck source=shared-pr-base.sh
 	source "${SCRIPT_DIR}/shared-pr-base.sh"
 fi
+if [[ -r "${SCRIPT_DIR}/process-safety-lib.sh" ]]; then
+	# shellcheck source=process-safety-lib.sh
+	source "${SCRIPT_DIR}/process-safety-lib.sh"
+fi
 
 #######################################
 # Configuration (from args, with defaults)
@@ -641,6 +645,19 @@ _push_wip_before_kill() {
 		;;
 	esac
 
+	# GH#42216: Preserve tracked uncommitted edits as a clearly labelled WIP
+	# commit before pushing, without staging untracked files/secrets or bypassing
+	# hooks with --no-verify. If hooks reject the commit, unstage and keep edits.
+	if ! git -C "$work_dir" diff --quiet 2>/dev/null || ! git -C "$work_dir" diff --cached --quiet 2>/dev/null; then
+		if git -C "$work_dir" add -u 2>/dev/null &&
+			git -C "$work_dir" commit -m "wip: unverified, saved at stall" >/dev/null 2>&1; then
+			printf '[WATCHDOG_WIP_COMMITTED] branch=%s\n' "$branch_name" >>"$OUTPUT_FILE" 2>/dev/null || true
+		else
+			git -C "$work_dir" reset -q 2>/dev/null || true
+			printf '[WATCHDOG_WIP_COMMIT_SKIPPED] branch=%s reason=hook_or_commit_failed\n' "$branch_name" >>"$OUTPUT_FILE" 2>/dev/null || true
+		fi
+	fi
+
 	# Count only the worker's own commits: those not on the PR base branch.
 	local base_ref=""
 	base_ref=$(_wip_push_base_ref "$work_dir") || return 0
@@ -768,25 +785,27 @@ _kill_worker() {
 		touch "${EXIT_CODE_FILE}.watchdog_stall_killed"
 	fi
 
-	# Kill child processes first (pipeline members: opencode, tee),
-	# then the subshell itself. pkill -P walks the process tree by PPID.
-	# GH#20681: SIGTERM → 10s grace → SIGKILL (raised from 2s to give the
-	# runtime a chance to flush buffers and release locks cleanly).
-	# #aidevops:trust-boundary (GH#40830): `pkill -P 1` would signal every
-	# launchd/init child, so the worker PID must pass the shared guard first.
-	local worker_signal_ok=0
-	if declare -F aidevops_signal_target_allowed >/dev/null 2>&1; then
-		aidevops_signal_target_allowed "$WORKER_PID" && worker_signal_ok=1
+	# GH#42216: Terminate the entire descendant process tree (including
+	# sandbox-exec-helper.sh -> opencode run grandchildren and prior --continue
+	# children) via process-safety-lib.sh before releasing the claim.
+	# #aidevops:trust-boundary (GH#40830): never signal PID 1, self, ancestors,
+	# or non-descendants; never reintroduce /proc/*/cwd or lsof scanning (GH#41439).
+	local term_grace="${WATCHDOG_TERM_GRACE_SECONDS:-10}"
+	local tree_survivors=""
+	if declare -F aidevops_terminate_process_tree >/dev/null 2>&1; then
+		aidevops_terminate_process_tree "$WORKER_PID" "$term_grace" || true
+		tree_survivors="${_AIDEVOPS_TREE_SURVIVORS:-}"
 	elif [[ "$WORKER_PID" =~ ^[1-9][0-9]*$ && "$WORKER_PID" != "1" && "$WORKER_PID" != "$$" ]]; then
-		worker_signal_ok=1
-	fi
-	if ((worker_signal_ok == 1)); then
 		pkill -P "$WORKER_PID" 2>/dev/null || true
 		kill "$WORKER_PID" 2>/dev/null || true
-		sleep 10
-		# Force kill if still alive
+		sleep "$term_grace"
 		pkill -9 -P "$WORKER_PID" 2>/dev/null || true
 		kill -9 "$WORKER_PID" 2>/dev/null || true
+	fi
+	if [[ -n "$tree_survivors" ]]; then
+		printf '%s\n' "$tree_survivors" >"${EXIT_CODE_FILE}.watchdog_survivors" 2>/dev/null || true
+		printf '[WORKER_EXIT_DIAGNOSTICS] watchdog_tree_survivors=%s worker_pid=%s\n' \
+			"$tree_survivors" "$WORKER_PID" >>"$OUTPUT_FILE" 2>/dev/null || true
 	fi
 
 	# Write exit code 124 (timeout convention)

@@ -813,6 +813,35 @@ unregister_worktree_if_owner_contract() {
 	return 0
 }
 
+# GH#42216: Delete an ownership row only when the caller's exact PID, session,
+# and (when recorded) process-start token match, without requiring a non-empty
+# task_id. Lets interactive sessions release registry ownership of a recovered
+# worker worktree without removing the worktree or stealing another owner's row.
+unregister_worktree_if_owner_session() {
+	local wt_path="$1"
+	local expected_owner_pid="$2"
+	local expected_owner_session="${3:-}"
+	local expected_process_start=""
+	local changed="0"
+
+	[[ "$expected_owner_pid" =~ ^[1-9][0-9]*$ ]] || return 1
+	expected_process_start=$(_wt_process_start_token_for_pid "$expected_owner_pid") || return 1
+	command -v sqlite3 >/dev/null 2>&1 || return 1
+	[[ -f "$WORKTREE_REGISTRY_DB" ]] || return 1
+	_init_registry_db || return 1
+	wt_path=$(_wt_registry_lookup_path "$wt_path") || return 1
+	changed=$(_wt_sqlite3 "$WORKTREE_REGISTRY_DB" "
+		DELETE FROM worktree_owners
+		WHERE worktree_path = '$(_wt_sql_escape "$wt_path")'
+		  AND owner_pid = ${expected_owner_pid}
+		  AND COALESCE(owner_session, '') = '$(_wt_sql_escape "$expected_owner_session")'
+		  AND (COALESCE(owner_process_start, '') = '' OR owner_process_start = '$(_wt_sql_escape "$expected_process_start")');
+		SELECT changes();
+	" 2>/dev/null) || return 1
+	[[ "$changed" == "1" ]] || return 1
+	return 0
+}
+
 # Return success only when the registry contains the complete expected owner
 # contract. Callers use this positive proof after acquiring destructive leases;
 # missing, replaced, malformed, or unreadable registry evidence must fail closed.

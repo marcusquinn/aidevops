@@ -507,6 +507,12 @@ _retry_run_attempt_without_stale_session() {
 		_run_watchdog_hard_killed=1
 		rm -f "$retry_stall_marker"
 	fi
+	_run_watchdog_survivors=""
+	local survivors_marker="${exit_code_file}.watchdog_survivors"
+	if [[ -f "$survivors_marker" ]]; then
+		_run_watchdog_survivors=$(tr '\n' ' ' <"$survivors_marker" 2>/dev/null | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//') || _run_watchdog_survivors=""
+		rm -f "$survivors_marker"
+	fi
 	rm -f "$exit_code_file"
 	return 0
 }
@@ -574,6 +580,9 @@ _append_run_attempt_diagnostics() {
 	{
 		printf '\n[WORKER_EXIT_DIAGNOSTICS] exit_code=%s model=%s role=%s session_key=%s\n' "$exit_code" "$selected_model" "$role" "$session_key"
 		printf '[WORKER_EXIT_DIAGNOSTICS] structured exit_code=%s kill_reason=%s session_key=%s\n' "$exit_code" "${_metric_kill_reason:-unknown}" "$session_key"
+		if [[ -n "${_run_watchdog_survivors:-}" ]]; then
+			printf '[WORKER_EXIT_DIAGNOSTICS] watchdog_tree_survivors=%s\n' "$_run_watchdog_survivors"
+		fi
 		case "$exit_code" in
 		124) printf '[WORKER_EXIT_DIAGNOSTICS] cause=watchdog_kill (no LLM activity within timeout)\n' ;;
 		137) printf '[WORKER_EXIT_DIAGNOSTICS] cause=SIGKILL (OOM or external kill)\n' ;;
