@@ -22,7 +22,9 @@ Usage: chat-agent-nc-access.py --ssh root@host --app <cloudron-app-id> --sync-us
 Auto-join: adds the agent user (`occ talk:room:add`) to every group conversation (Talk type 2)
 whose participants are all users or groups within the listed Nextcloud groups. Rooms with guests,
 e-mail, federated or other participants, excluded tokens and one-to-one rooms are never joined.
-Already-joined rooms are skipped, so `joined` lists only new joins; --dry-run adds nobody.
+Already-joined rooms are skipped, so `joined` lists only new joins. With --dry-run,
+`would_join` lists candidates and nobody is added. Optional discovery or join failures
+are reported under `auto_join_errors` without dropping the base access plan.
 """
 
 import argparse
@@ -52,9 +54,11 @@ def remote(ssh, app, script):
     if out.returncode != 0:
         raise SystemExit(f"remote command failed: {out.stderr.strip()[-300:]}")
     return out.stdout
+
+
 ROOM_SQL = (
-    "select r.token, r.object_type, coalesce(a.actor_type, ''), coalesce(a.actor_id, '') "
-    "from oc_talk_rooms r left join oc_talk_attendees a on a.room_id = r.id where r.type = 2"
+    "select json_build_array(r.token, coalesce(r.object_type, ''), a.actor_type, a.actor_id) "
+    "from oc_talk_rooms r join oc_talk_attendees a on a.room_id = r.id where r.type = 2"
 )
 TOKEN = re.compile(r"^[A-Za-z0-9]+$")
 UID = re.compile(r"^[A-Za-z0-9._@-]+$")
@@ -62,17 +66,38 @@ UID = re.compile(r"^[A-Za-z0-9._@-]+$")
 
 def group_rooms(ssh, app):
     """{token: {"object": str, "actors": set of (actor_type, actor_id)}} for group conversations."""
-    script = f'psql "$CLOUDRON_POSTGRESQL_URL" -At -F "\x1f" -c "{ROOM_SQL}"\n'
+    script = f'psql "$CLOUDRON_POSTGRESQL_URL" -XAt -v ON_ERROR_STOP=1 -c "{ROOM_SQL}"\n'
+    output = remote(ssh, app, script)
+    if not output:
+        return {}
     rooms = {}
-    for line in remote(ssh, app, script).splitlines():
-        parts = line.split("\x1f")
-        if len(parts) != 4:
+    invalid = set()
+    # JSON escapes embedded newlines; split only on psql's record separator, not Unicode line boundaries.
+    for line in output.removesuffix("\n").split("\n"):
+        token, fields = attendee_record(line)
+        if fields is None:
+            invalid.add(token)
             continue
-        token, obj, kind, actor = parts
+        obj, kind, actor = fields
         room = rooms.setdefault(token, {"object": obj, "actors": set()})
-        if kind:
-            room["actors"].add((kind, actor))
-    return rooms
+        room["actors"].add((kind, actor))
+    return {token: room for token, room in rooms.items() if token not in invalid}
+
+
+def attendee_record(line):
+    """Decode a record; bail out of discovery if it cannot be tied to a room."""
+    try:
+        row = json.loads(line)
+    except ValueError as err:
+        raise SystemExit("invalid JSON in Talk attendee records") from err
+    if not isinstance(row, list) or not row or not isinstance(row[0], str) or not TOKEN.fullmatch(row[0]):
+        raise SystemExit("missing or invalid room token in Talk attendee records")
+    fields = row[1:]
+    if len(fields) != 3 or not all(isinstance(value, str) for value in fields):
+        return row[0], None
+    if not fields[1] or not fields[2]:
+        return row[0], None
+    return row[0], fields
 
 
 def actor_allowed(actor, user_groups, allowed):
@@ -99,25 +124,39 @@ def eligible_rooms(rooms, user_groups, args):
             and room_eligible(room, user_groups, allowed)]
 
 
+def remote_error(err):
+    if isinstance(err, subprocess.TimeoutExpired):
+        return f"remote command timed out after {err.timeout}s"
+    return str(err)
+
+
 def join_room(ssh, app, agent, token):
-    """Add the agent to one room; True on success."""
+    """Add the agent to one room; return a diagnostic only on failure."""
     script = f"php /app/code/occ talk:room:add --user {shlex.quote(agent)} {shlex.quote(token)}\n"
     try:
         remote(ssh, app, script)
-    except SystemExit as err:
-        print(f"auto-join {token[:6]} failed: {err}", file=sys.stderr)
-        return False
-    return True
+    except (SystemExit, subprocess.TimeoutExpired) as err:
+        return f"auto-join {token[:6]} failed: {remote_error(err)}"
+    return None
 
 
-def auto_join(args, user_groups):
-    """Add the agent to eligible rooms; return the tokens joined (or that would be, in dry-run)."""
-    if not UID.match(args.agent_user) or not all(TOKEN.match(t) for t in args.auto_join_exclude):
-        raise SystemExit("invalid --agent-user or --auto-join-exclude value")
-    tokens = eligible_rooms(group_rooms(args.ssh, args.app), user_groups, args)
+def auto_join(args, user_groups, errors):
+    """Add the agent to eligible rooms, or return candidates in dry-run mode."""
+    try:
+        rooms = group_rooms(args.ssh, args.app)
+    except (SystemExit, subprocess.TimeoutExpired) as err:
+        errors.append(f"auto-join discovery failed: {remote_error(err)}")
+        return []
+    tokens = eligible_rooms(rooms, user_groups, args)
     if args.dry_run:
         return tokens
-    joined = [t for t in tokens if join_room(args.ssh, args.app, args.agent_user, t)]
+    joined = []
+    for token in tokens:
+        failure = join_room(args.ssh, args.app, args.agent_user, token)
+        if failure is None:
+            joined.append(token)
+        else:
+            errors.append(failure)
     return joined
 
 
@@ -185,6 +224,10 @@ def parse_args():
     args = ap.parse_args()
     if args.auto_join_group and not args.agent_user:
         ap.error("--auto-join-group needs --agent-user")
+    if args.agent_user is not None and not UID.fullmatch(args.agent_user):
+        ap.error("invalid --agent-user value")
+    if not all(TOKEN.fullmatch(token) for token in args.auto_join_exclude):
+        ap.error("invalid --auto-join-exclude value")
     return args
 
 
@@ -194,7 +237,10 @@ def main():
     user_groups = roles(args.ssh, args.app)
     plan = {"roles": user_groups, "access": access_map(rows, args.sync_user, args.exclude_user), "rooms": []}
     if args.auto_join_group:
-        plan["joined"] = auto_join(args, user_groups)
+        errors = []
+        plan["would_join" if args.dry_run else "joined"] = auto_join(args, user_groups, errors)
+        if errors:
+            plan["auto_join_errors"] = errors
     json.dump(plan, sys.stdout, indent=1, sort_keys=True)
     sys.stdout.write("\n")
     return 0
