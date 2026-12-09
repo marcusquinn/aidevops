@@ -589,6 +589,7 @@ test("V2 MCP toggles reuse one transform and apply the latest override", async (
 
   const values = new Map();
   const editor = {
+    list: () => [...values],
     get: (name) => values.get(name),
     set: (name, value) => values.set(name, value),
     update(name, callback) { callback(values.get(name)); },

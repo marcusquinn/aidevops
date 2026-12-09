@@ -179,6 +179,52 @@ boundary or replace legacy Playwriter. Decision evidence and versioned probes:
 
 **Migrate MCP → curl subagent when:** simple REST with Bearer/Basic auth, <10 endpoints, no complex state, all patterns fit one markdown file. Saves ~2K context tokens permanently.
 
+#### Runtime coverage and remaining gaps
+
+The goal is no always-on MCPs, including user-added servers. Deferred **tool
+schemas** and deferred **server connections** are different guarantees; native
+tool search alone does not establish that a server is disconnected.
+
+- **OpenCode V2:** `MCPEditor.list()` returns `[name, config]` tuples. The MCP
+  transform disables user servers in memory, captures their sanitized tool
+  namespaces, and generates `<name>-mcp` activation agents (names already ending
+  in `mcp` are unchanged). Only the owning trusted agent can connect through the
+  live configured-server allowlist; arbitrary commands and URLs are not accepted.
+  Operator-agent collisions and overlapping tool namespaces fail closed. Reloads
+  retain explicit connection overrides and refresh agents when membership changes.
+  Persistent user configuration is never rewritten. The implementation uses the
+  shared activation factory, independently of the V1 migration in GH#40958.
+- **Codex:** preserve user server definitions and enabled states in
+  `codex-mcp-config.py`, with documented migration exceptions: setup disables
+  deprecated `auggie-mcp` (`auggie --mcp`), stale `node_repl` app executables,
+  and implicitly enabled `cloudflare-api` entries lacking an explicit `enabled`
+  choice, and normalizes managed launcher/npx/remote definitions. Codex [0.172.0](https://github.com/openai/codex/releases/tag/rust-v0.172.0)
+  introduced native lazy startup for optional stdio servers with cached tool lists.
+  A cold catalog can still require startup; required servers default to connection
+  readiness, and remote servers are not covered by that stdio guarantee. Setting
+  `enabled = false` disables a server, rather than making it lazy. The
+  [app-server API](https://developers.openai.com/codex/app-server) has
+  `config/mcpServer/reload`, but aidevops does not have a verified integration
+  controlling an existing Codex session through it. Do not silently disable user
+  servers that aidevops cannot reconnect. This is a remaining lifecycle gap, not
+  a claim that Codex lacks native lazy startup. See the
+  [MCP configuration reference](https://developers.openai.com/codex/extend/mcp.md).
+- **Claude Code:** current [MCP tool search](https://code.claude.com/docs/en/mcp.md#scale-with-mcp-tool-search)
+  defers full tool definitions by default, loading names and server instructions
+  initially. This avoids unconditional full-schema cost on each request, not all
+  MCP context cost. `ENABLE_TOOL_SEARCH=auto` uses the 10% context threshold;
+  `false`, unsupported models/providers, or policy can load schemas up front.
+  Connection deferral is separate: remote discovery caching (v2.1.221+) can
+  connect on first use, but is currently opt-in/rollout-controlled rather than
+  a universal default. Native `/mcp` supports disabling, re-enabling, and
+  reconnecting servers; aidevops does not force blanket disablement without an
+  equivalent verified activation path. See
+  [server status and discovery caching](https://code.claude.com/docs/en/mcp.md#server-status-detail).
+
+Upstream behavior checked on 2026-12-01; rolling documentation and older runtime
+versions may differ. Neither Codex nor Claude Code currently has the same
+aidevops-controlled disconnected-by-default guarantee as OpenCode V2.
+
 ## Extension Guide
 
 Full guide: `.agents/aidevops/extension.md`. Naming conventions: `tools/build-agent/build-agent.md`.
