@@ -1490,6 +1490,17 @@ class RetirementContract(unittest.TestCase):
                 self.assertEqual(self.admission_state(generation), "open")
                 self.assertIsNone(retirement._event(self.store, unowned_event_id(generation)))
 
+    def test_never_bound_tree_in_grace_is_rechecked_hourly(self):
+        """GH#42370: the grace, not the finished-PR reason, schedules the re-check."""
+        generation = self.never_bound_fixture("in-grace", age=60)
+        result = self.finished_pass(prs=[])
+        row = next(item for item in result["results"] if item["path"] == str(self.target))
+        self.assertEqual((row["status"], row["reason"], row["finished_reason"]),
+                         ("held", never_bound.GRACE, "pull-request-not-found"), row)
+        self.assertEqual(row["recheck_seconds"], 3600, row)
+        entry = HoldSchedule(self.store.directory).entries[generation]
+        self.assertEqual((entry["reason"], entry["attention"]), (never_bound.GRACE, False))
+
     def test_never_bound_closure_skips_any_owned_generation(self):
         os.environ["AIDEVOPS_WORKTREE_BASE_DIR"] = str(self.root)
         self.create()  # A creation receipt and a bound run.

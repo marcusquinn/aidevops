@@ -22,7 +22,8 @@ from .reclaim.host import locked
 from .reclaim.unowned import authorize as authorize_unowned
 from .storage import LifecycleRegistry
 
-__all__ = ["NEVER_BOUND_GRACE_SECONDS", "OWNED", "close_never_bound", "outcome", "owned"]
+__all__ = ["GRACE", "NEVER_BOUND_GRACE_SECONDS", "OWNED", "close_never_bound", "outcome",
+           "owned"]
 
 # Liveness grace for a never-bound generation. A dispatch admits its worker
 # within minutes of enrollment, so a generation still unbound after this lost
@@ -31,6 +32,8 @@ __all__ = ["NEVER_BOUND_GRACE_SECONDS", "OWNED", "close_never_bound", "outcome",
 NEVER_BOUND_GRACE_SECONDS = 6 * 3600
 # `close_never_bound` result for a generation that has (or had) an owner.
 OWNED = "owned"
+# Hold reason while the liveness grace runs; `hold_policy` re-checks it hourly.
+GRACE = "never-bound-grace"
 
 
 def owned(store: LifecycleRegistry, generation: str) -> bool:
@@ -65,7 +68,7 @@ def _admission_refusal(store: LifecycleRegistry, generation: str) -> str | None:
     payload = json.loads(row["payload"]) if recorded else {}
     if (payload.get("type"), payload.get("generation_id")) != ("open-admission", generation):
         return "never-bound-admission-unrecorded"
-    return "never-bound-grace" if float(row["age"]) < NEVER_BOUND_GRACE_SECONDS else None
+    return GRACE if float(row["age"]) < NEVER_BOUND_GRACE_SECONDS else None
 
 
 def _git_lock_refusal(path: Path) -> str | None:
@@ -116,11 +119,17 @@ def outcome(refusal: str | None, retire: Callable[[], dict],
 
     A closed generation retires through the ordinary never-owned path
     (``retire``); otherwise the finished-PR decision applies unchanged, and a
-    hold of a never-bound tree names the refusal as ``never_bound``.
+    hold of a never-bound tree names the refusal as ``never_bound``. Inside the
+    liveness grace the hold reason is the grace itself, so the hold schedule
+    re-checks the tree soon after the grace instead of a day later on the
+    finished-PR reason (kept as ``finished_reason``).
     """
     if refusal is None:
         return dict(retire(), never_bound="authorized")
     result = finished()
     if refusal != OWNED and result.get("status") == "held":
         result["never_bound"] = refusal
+        if refusal == GRACE:
+            result["finished_reason"] = result.get("reason")
+            result["reason"] = GRACE
     return result
