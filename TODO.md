@@ -1494,6 +1494,8 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19642 gh shim local jq offload breaks @base64d on wrapped contents API base64, blocking every release-lane read #bug ref:GH#42286 pr:#42287 completed:2026-12-09
 
+- [ ] t19651 repo-activity-digest: group people's issues by person with per-person counts #feat ref:GH#42347
+
 ## In Progress
 
 
