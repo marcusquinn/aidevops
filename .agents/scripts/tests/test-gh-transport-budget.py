@@ -1177,10 +1177,19 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(result, "permit")
         sleep.assert_called_once_with(4)
 
+    def test_spent_call_deadline_defers_before_admission(self):
+        result, sleep, calls = self._acquire_with_deadlines(
+            1000, AIDEVOPS_GH_CALL_DEADLINE_EPOCH="1004")
+        self.assertIsNone(result)
+        sleep.assert_not_called()
+        self.assertEqual(calls, 0)
+
     def test_native_child_is_bounded_by_explicit_call_deadline(self):
         with patch.dict(os.environ, {"AIDEVOPS_GH_CALL_DEADLINE_EPOCH": "", "AIDEVOPS_GH_DEADLINE_EPOCH": ""}):
             self.assertEqual(governor._native_timeout(governor.call_deadline()), 90)
         self.assertEqual(governor._native_timeout(time.time() - 30), 1)
+        # Cleanup time is reserved inside the deadline, before the wrapper kill.
+        self.assertAlmostEqual(governor._native_timeout(time.time() + 13), 10, delta=0.5)
         started = time.monotonic()
         with patch.dict(os.environ, {"AIDEVOPS_GH_CALL_DEADLINE_EPOCH": str(time.time() + 1)}), \
                 patch.object(governor.sys, "stderr", io.StringIO()) as stderr:

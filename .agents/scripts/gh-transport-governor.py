@@ -60,6 +60,9 @@ ADMISSION_WAIT_CEILING_SECONDS = 10
 # Admission must leave this much of a wall-clock call deadline for native
 # transport and response handling (GH#42355).
 TRANSPORT_RESERVE_SECONDS = 5
+# The native child must stop early enough for execute()'s 2s TERM wait, reap,
+# response metadata and budget finish before the wrapper's group TERM/KILL.
+NATIVE_CLEANUP_RESERVE_SECONDS = 3
 
 
 def _env_seconds(name: str, default: float = math.inf) -> float:
@@ -82,7 +85,7 @@ def call_deadline() -> float:
 
 
 def _native_timeout(deadline: float) -> float:
-    return min(NATIVE_TIMEOUT_SECONDS, max(1.0, deadline - time.time()))
+    return min(NATIVE_TIMEOUT_SECONDS, max(1.0, deadline - time.time() - NATIVE_CLEANUP_RESERVE_SECONDS))
 
 
 def execute(executable: str, args: list[str], output, environment: dict[str, str],
@@ -179,6 +182,10 @@ def _acquire(budget: Budget, resource: str, call_started: float = math.inf) -> s
     # Admission waits are not failed HTTP attempts. Never sleep past the shared
     # call ceiling: defer cleanly (rc=75, attempted=false) before the wrapper's
     # wall-clock timeout would kill this process with rc=124 (GH#42355).
+    if time.time() > call_deadline() - TRANSPORT_RESERVE_SECONDS:
+        # Startup consumed the explicit deadline: never admit native work that
+        # cannot finish, and take no reservation that would need releasing.
+        raise Deferred("explicit call deadline leaves no transport time")
     deadline = time.monotonic() + (_admission_ceiling(call_started) - time.time())
     while True:
         try:
