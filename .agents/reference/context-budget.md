@@ -65,9 +65,10 @@ context-budget-helper.sh tokens --since 2026-01-01T12:00 --model claude-haiku-5-
 ```
 
 Add `--headless` to measure the worker/headless prompt (`AIDEVOPS_HEADLESS=1`).
-Use `capture oc2` for OpenCode 2; OC2 does not write `llm_requests` rows yet
-(GH#32619), so compare OC2 captures in characters. OC2 may send a small
-tool-less title request first; compare the capture that carries the tools.
+Use `capture oc2` for OpenCode 2. OpenCode 2 records `llm_requests` rows via
+`consumeV2Completion` (`adapterId: "opencode-v2"`), while `capture oc2` compares
+prompt payloads in characters. OC2 may send a small tool-less title request
+first; compare the capture that carries the tools.
 
 ## What the captures show
 

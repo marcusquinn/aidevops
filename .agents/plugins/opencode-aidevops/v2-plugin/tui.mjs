@@ -306,6 +306,16 @@ export function setupTabbyRecovery(
   return () => timers.clearInterval(timer);
 }
 
+export function showTuiToast(api, toast) {
+  if (typeof api?.ui?.toast?.show !== "function" || !toast || typeof toast !== "object") return false;
+  try {
+    api.ui.toast.show(toast);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export default {
   id: AIDEVOPS_V2_TUI_PLUGIN_ID,
   setup(api) {
