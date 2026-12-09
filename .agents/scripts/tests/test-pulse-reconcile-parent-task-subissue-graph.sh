@@ -426,7 +426,7 @@ set_live_child_states() {
 # -----------------------------------------------------------------------------
 reset_scenario
 set_parent_list 19222 "t2126: parent: qlty maintainability A-grade" \
-	"Parent tracker for 5 cluster decomposition tasks. No inline refs."
+	"Parent tracker for 5 cluster decomposition tasks. No inline refs.\n<!-- parent-close-contract: complete -->"
 set_subissues "19223:CLOSED" "19224:CLOSED" "19225:CLOSED" "19226:CLOSED" "19227:CLOSED"
 set_child_states "19223:closed:t2127" "19224:closed:t2128" "19225:closed:t2129" \
 	"19226:closed:t2130" "19227:closed:t2131"
@@ -496,7 +496,7 @@ fi
 # deterministic incomplete contract. Backward compatibility MUST close it.
 # -----------------------------------------------------------------------------
 reset_scenario
-set_parent_list 700 "t700: single-ref" "Only references #701."
+set_parent_list 700 "t700: single-ref" "Only references #701. <!-- parent-close-contract: complete -->"
 set_subissues "701:CLOSED"
 set_child_states "701:closed:lone-child"
 
@@ -696,13 +696,27 @@ else
 		"(calls: $(tr '\n' '|' <"$GH_CALLS" | head -c 400))"
 fi
 
+# GH#42262: marker-less parent (converted to parent-task after creation) with a
+# complete native graph and unchecked criteria must stay open.
+reset_scenario
+set_parent_list 1900 "t1900: markerless converted parent" $'## Acceptance Criteria\n\n- [ ] File 4c, 4d, 4e when gates open'
+set_live_parent 1900 "t1900: markerless converted parent" $'## Acceptance Criteria\n\n- [ ] File 4c, 4d, 4e when gates open'
+set_subissues "1901:CLOSED" "1902:CLOSED"
+set_child_states "1901:closed:done-a" "1902:closed:done-b"
+reconcile_completed_parent_tasks >/dev/null 2>&1
+if grep -q "issue close 1900" "$GH_CALLS"; then
+	print_result "marker-less parent: complete graph with unchecked criteria stays open" 1
+else
+	print_result "marker-less parent: complete graph with unchecked criteria stays open" 0
+fi
+
 # -----------------------------------------------------------------------------
 # Scenario 11b: a complete native graph is authoritative over stale unchecked
 # tracker criteria. Explicit keep-open contracts remain blocking.
 # -----------------------------------------------------------------------------
 reset_scenario
-set_parent_list 1440 "t1440: completed graph with stale checklist" $'## Acceptance Criteria\n\n- [ ] Parent summary copied from child deliverables'
-set_live_parent 1440 "t1440: completed graph with stale checklist" $'## Acceptance Criteria\n\n- [ ] Parent summary copied from child deliverables'
+set_parent_list 1440 "t1440: completed graph with stale checklist" $'## Acceptance Criteria\n\n- [ ] Parent summary copied from child deliverables\n\n<!-- parent-close-contract: complete -->'
+set_live_parent 1440 "t1440: completed graph with stale checklist" $'## Acceptance Criteria\n\n- [ ] Parent summary copied from child deliverables\n\n<!-- parent-close-contract: complete -->'
 set_subissues "1441:CLOSED" "1442:CLOSED"
 set_child_states "1441:closed:phase-one" "1442:closed:phase-two"
 
@@ -830,8 +844,8 @@ fi
 # Native graph evidence can change while child states are being checked. Two
 # different live snapshots must defer closure instead of trusting either set.
 reset_scenario
-set_parent_list 1495 "t1495: graph can expand" "Graph-only child tracker"
-set_live_parent 1495 "t1495: graph can expand" "Graph-only child tracker"
+set_parent_list 1495 "t1495: graph can expand" "Graph-only child tracker <!-- parent-close-contract: complete -->"
+set_live_parent 1495 "t1495: graph can expand" "Graph-only child tracker <!-- parent-close-contract: complete -->"
 set_subissues "1496:CLOSED"
 jq -n '[{number:1496,state:"CLOSED"},{number:1497,state:"OPEN"}]' \
 	>"${TEST_ROOT}/gh-subissues-after-transition.json"
@@ -1010,7 +1024,7 @@ fi
 reset_scenario
 set_closed_parent_list 1504 "t1504: cached incomplete" \
 	$'<!-- parent-close-contract: keep-open -->\n\n## Children\n\n- #1505'
-set_live_closed_parent 1504 "t1504: live complete" $'## Children\n\n- #1505'
+set_live_closed_parent 1504 "t1504: live complete" $'## Children\n\n- #1505\n\n<!-- parent-close-contract: complete -->'
 set_subissues "1505:CLOSED"
 set_child_states "1505:closed:only-child"
 _repair_recently_closed_parents_for_slug test/repo 1 >/dev/null 2>&1
