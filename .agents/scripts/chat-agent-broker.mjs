@@ -38,23 +38,26 @@ function participantUsers(p, roles) {
 }
 
 const findLimit = (value) => Math.min(200, Math.max(1, Number(value) || 50));
+const FEATURES = { files: "file access", issues: "issue filing", data: "data querying" };
 
 // Handlers return {status?, body, headers?} or {stream, size}. Every route needs a live capability.
 const ROUTES = {
   "GET /v1/scope": (b, c) => b.scopeInfo(c.turn),
-  "GET /v1/files/list": async (b, c) => ({ body: b.requireFiles().list(c.path(), await c.roots()) }),
-  "GET /v1/files/find": async (b, c) => ({ body: b.requireFiles().find(c.q.get("q"), c.path(), await c.roots(), findLimit(c.q.get("limit"))) }),
+  "GET /v1/files/list": async (b, c) => ({ body: b.need("files").list(c.path(), await c.roots()) }),
+  "GET /v1/files/find": async (b, c) => ({ body: b.need("files").find(c.q.get("q"), c.path(), await c.roots(), findLimit(c.q.get("limit"))) }),
   "GET /v1/files/read": async (b, c) => {
-    const r = await b.requireFiles().read(c.path(), await c.roots(), c.q.get("offset"), c.q.get("limit"));
+    const r = await b.need("files").read(c.path(), await c.roots(), c.q.get("offset"), c.q.get("limit"));
     return { body: r.text, headers: { "X-Total-Chars": String(r.total), "X-Offset": String(r.offset) } };
   },
-  "GET /v1/files/raw": async (b, c) => b.requireFiles().raw(c.path(), await c.roots()),
+  "GET /v1/files/raw": async (b, c) => b.need("files").raw(c.path(), await c.roots()),
   "GET /v1/files/link": async (b, c) => ({ body: await b.links(c.q.getAll("path"), await c.roots()) }),
   "POST /v1/issues": (b, c) => b.fileIssue(c.turn, c.req),
-  "GET /v1/issues/search": async (b, c) => ({ body: await b.requireIssues().search(c.q.get("q")) }),
-  "GET /v1/issues/view": async (b, c) => ({ body: await b.requireIssues().view(c.q.get("number")) }),
-  "GET /v1/data": async (b) => ({ body: await b.requireData().list() }),
-  "GET /v1/data/run": (b, c) => b.runData(c.turn, c.q),
+  "GET /v1/issues/search": async (b, c) => ({ body: await b.need("issues").search(c.q.get("q")) }),
+  "GET /v1/issues/view": async (b, c) => ({ body: await b.need("issues").view(c.q.get("number")) }),
+  "GET /v1/data": async (b) => ({ body: await b.need("data").list() }),
+  "GET /v1/data/run": async (b, c) => ({
+    body: await b.need("data").run(c.q.get("name"), c.q, await b.audience(c.turn.token), c.turn, b.where(c.turn)),
+  }),
 };
 
 
@@ -125,26 +128,10 @@ export class Broker {
     return { aud, roots: scopeRoots(aud.users, access), reason: "" };
   }
 
-  requireFiles() {
-    if (!this.files) throw new BrokerError(404, "file access is not configured for this agent");
-    return this.files;
-  }
-
-  requireIssues() {
-    if (!this.issues) throw new BrokerError(404, "issue filing is not configured for this agent");
-    return this.issues;
-  }
-
-  requireData() {
-    if (!this.data) throw new BrokerError(404, "data queries are not configured for this agent");
-    return this.data;
-  }
-
-  async runData(turn, q) {
-    const desk = this.requireData();
-    const aud = await this.audience(turn.token);
-    const who = [...new Set(turn.mentions.map((m) => m.actorId))];
-    return { body: await desk.run(q.get("name"), q, aud, who, this.where(turn)) };
+  /** The configured feature (files, issues or data), or a 404 naming what is missing. */
+  need(feature) {
+    if (!this[feature]) throw new BrokerError(404, `${FEATURES[feature]} is not configured for this agent`);
+    return this[feature];
   }
 
   async links(paths, roots) {
@@ -181,7 +168,7 @@ export class Broker {
   }
 
   async fileIssue(turn, req) {
-    const desk = this.requireIssues();
+    const desk = this.need("issues");
     const created = await desk.create(await readBody(req), turn, this.where(turn), this.ctx.cfg.displayName);
     this.ctx.save();
     return { status: 201, body: created };

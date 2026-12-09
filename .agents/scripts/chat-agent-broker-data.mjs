@@ -20,8 +20,13 @@ const CATALOG_CACHE_MS = 10 * 60000;
 const NAME_RE = /^[a-z][a-z0-9_]{0,47}$/;
 const BASE_ENV = ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "SSH_AUTH_SOCK"];
 const VISIBILITY = new Set(["public", "team"]);
+const INPUT_ERROR_EXIT = 3;
 
-function run(command, args, { input, timeout, maxBytes, env }) {
+const clamp = (value, fallback, lo, hi) => Math.min(Math.max(Number(value) || fallback, lo), hi);
+const isObject = (v) => Boolean(v) && typeof v === "object";
+const bad = (name, problem) => new BrokerError(400, `parameter ${name} ${problem}`);
+
+function execAdapter(command, args, { input, timeout, maxBytes, env }) {
   return new Promise((resolve, reject) => {
     const opts = { timeout, maxBuffer: maxBytes, env, killSignal: "SIGKILL" };
     const child = execFile(command[0], [...command.slice(1), ...args], opts, (err, stdout, stderr) => {
@@ -32,73 +37,102 @@ function run(command, args, { input, timeout, maxBytes, env }) {
   });
 }
 
-/** One validated parameter value, or throws a 400. */
+// Each check returns a problem description, or a falsy value when the value passes.
+const INT_CHECKS = [
+  (n) => !Number.isInteger(n) && "must be an integer",
+  (n, s) => s.min !== undefined && n < s.min && `must be at least ${s.min}`,
+  (n, s) => s.max !== undefined && n > s.max && `must be at most ${s.max}`,
+];
+const maxLength = (s) => clamp(s.maxLength, 200, 1, 1000);
+const STRING_CHECKS = [
+  (v, s) => v.length > maxLength(s) && `is longer than ${maxLength(s)} characters`,
+  (v, s) => v.length < (s.minLength || 0) && `needs at least ${s.minLength} characters`,
+  (v, s) => s.pattern && !new RegExp(s.pattern).test(v) && "has an invalid format",
+  (v, s) => Array.isArray(s.enum) && !s.enum.includes(v) && `must be one of: ${s.enum.join(", ")}`,
+];
+
+function missing(name, spec) {
+  if (spec.default !== undefined) return spec.default;
+  if (spec.required) throw bad(name, "is required");
+  return null;
+}
+
+/** One validated parameter value (null when absent and optional), or throws a 400. */
 function coerce(name, spec, raw) {
-  if (raw === null || raw === undefined || raw === "") {
-    if (spec.default !== undefined) return spec.default;
-    if (spec.required) throw new BrokerError(400, `parameter ${name} is required`);
-    return null;
-  }
-  if (spec.type === "int") {
-    const n = Number(raw);
-    if (!Number.isInteger(n)) throw new BrokerError(400, `parameter ${name} must be an integer`);
-    if (spec.min !== undefined && n < spec.min) throw new BrokerError(400, `parameter ${name} must be at least ${spec.min}`);
-    if (spec.max !== undefined && n > spec.max) throw new BrokerError(400, `parameter ${name} must be at most ${spec.max}`);
-    return n;
-  }
-  const s = String(raw).replace(/[\u0000-\u001f\u007f]/g, " ").trim();
-  const max = Math.min(Number(spec.maxLength) || 200, 1000);
-  if (s.length > max) throw new BrokerError(400, `parameter ${name} is longer than ${max} characters`);
-  if (spec.minLength && s.length < spec.minLength) throw new BrokerError(400, `parameter ${name} needs at least ${spec.minLength} characters`);
-  if (spec.pattern && !new RegExp(spec.pattern).test(s)) throw new BrokerError(400, `parameter ${name} has an invalid format`);
-  if (Array.isArray(spec.enum) && !spec.enum.includes(s)) throw new BrokerError(400, `parameter ${name} must be one of: ${spec.enum.join(", ")}`);
-  return s;
+  if (raw === null || raw === "") return missing(name, spec);
+  const isInt = spec.type === "int";
+  const value = isInt ? Number(raw) : String(raw).replace(/[\u0000-\u001f\u007f]/g, " ").trim();
+  const problem = (isInt ? INT_CHECKS : STRING_CHECKS).map((check) => check(value, spec)).find(Boolean);
+  if (problem) throw bad(name, problem);
+  return value;
+}
+
+function cleanParams(params) {
+  const entries = Object.entries(isObject(params) ? params : {})
+    .filter(([p, spec]) => NAME_RE.test(p) && isObject(spec))
+    .map(([p, spec]) => [p, { ...spec, type: spec.type === "int" ? "int" : "string" }]);
+  return Object.fromEntries(entries);
 }
 
 /** The adapter's declaration, keeping only well-formed queries and parameters. */
 function cleanCatalog(raw) {
-  const out = {};
-  for (const [name, q] of Object.entries(raw?.queries || {})) {
-    if (!NAME_RE.test(name) || !q || typeof q !== "object") continue;
-    const visibility = VISIBILITY.has(q.visibility) ? q.visibility : "team";
-    const params = {};
-    for (const [p, spec] of Object.entries(q.params || {})) {
-      if (NAME_RE.test(p) && spec && typeof spec === "object") params[p] = { type: spec.type === "int" ? "int" : "string", ...spec };
-    }
-    out[name] = { description: String(q.description || "").slice(0, 500), visibility, params };
+  const queries = isObject(raw) && isObject(raw.queries) ? raw.queries : {};
+  const entries = Object.entries(queries)
+    .filter(([name, q]) => NAME_RE.test(name) && isObject(q))
+    .map(([name, q]) => [name, {
+      description: String(q.description || "").slice(0, 500),
+      visibility: VISIBILITY.has(q.visibility) ? q.visibility : "team",
+      params: cleanParams(q.params),
+    }]);
+  return Object.fromEntries(entries);
+}
+
+/** The BrokerError for a failed adapter run; logs why without echoing adapter output. */
+function adapterError(err, tag, log) {
+  if (err.code === INPUT_ERROR_EXIT) {
+    log(`${tag}: rejected`);
+    return new BrokerError(400, err.stderr.trim().split("\n").at(-1)?.slice(0, 300) || "invalid request");
   }
-  return out;
+  log(`${tag}: failed (${err.killed ? "timeout" : `exit ${err.code ?? err.signal}`})`);
+  return new BrokerError(502, "the data query failed; try again later or ask a maintainer");
+}
+
+function parseResult(stdout, tag, log) {
+  try {
+    return JSON.parse(stdout);
+  } catch {
+    log(`${tag}: adapter returned non-JSON`);
+    throw new BrokerError(502, "the data adapter returned an invalid response");
+  }
 }
 
 export class DataDesk {
   constructor(dataCfg, log) {
     const command = dataCfg.command;
-    if (!Array.isArray(command) || !command.length || !command.every((c) => typeof c === "string")) throw new Error("broker.data.command must be a non-empty array of strings");
-    if (!isAbsolute(command[0])) throw new Error("broker.data.command[0] must be an absolute path");
+    if (!Array.isArray(command) || !command.every((c) => typeof c === "string") || !isAbsolute(command[0] || "")) {
+      throw new Error("broker.data.command must be an array of strings starting with an absolute path");
+    }
     this.command = command;
-    this.timeout = Math.min(Math.max(Number(dataCfg.timeoutSeconds) || 30, 5), 120) * 1000;
-    this.maxBytes = Math.min(Math.max(Number(dataCfg.maxBytes) || 256 * 1024, 4096), 4 * 1024 * 1024);
+    this.timeout = clamp(dataCfg.timeoutSeconds, 30, 5, 120) * 1000;
+    this.maxBytes = clamp(dataCfg.maxBytes, 256 * 1024, 4096, 4 * 1024 * 1024);
     this.envNames = (dataCfg.env || []).filter((n) => /^[A-Z_][A-Z0-9_]*$/.test(n));
     this.log = log;
     this.cache = { at: 0, queries: null };
   }
 
-  env() {
-    const env = {};
-    for (const n of [...BASE_ENV, ...this.envNames]) if (process.env[n] !== undefined) env[n] = process.env[n];
-    return env;
+  exec(args, input) {
+    const names = [...BASE_ENV, ...this.envNames].filter((n) => process.env[n] !== undefined);
+    const env = Object.fromEntries(names.map((n) => [n, process.env[n]]));
+    return execAdapter(this.command, args, { input, timeout: this.timeout, maxBytes: this.maxBytes, env });
   }
 
   async catalog() {
     if (this.cache.queries && Date.now() - this.cache.at < CATALOG_CACHE_MS) return this.cache.queries;
-    let parsed;
-    try {
-      parsed = JSON.parse(await run(this.command, ["describe"], { timeout: this.timeout, maxBytes: this.maxBytes, env: this.env() }));
-    } catch (err) {
+    const out = await this.exec(["describe"]).catch((err) => {
       this.log(`broker data describe failed: ${err.message.split("\n")[0]}`);
       throw new BrokerError(502, "the data adapter is unavailable");
-    }
-    this.cache = { at: Date.now(), queries: cleanCatalog(parsed) };
+    });
+    this.cache = { at: Date.now(), queries: cleanCatalog(parseResult(out, "data describe", this.log)) };
     return this.cache.queries;
   }
 
@@ -106,38 +140,31 @@ export class DataDesk {
     return { queries: await this.catalog() };
   }
 
-  /** Run one named query. aud: {users, unknown}; who: requester ids; where: {channel}. */
-  async run(name, searchParams, aud, who, where) {
+  /** The named query, if it exists and this channel may run it. */
+  async query(name, aud) {
     const queries = await this.catalog();
-    const q = NAME_RE.test(String(name || "")) ? queries[name] : null;
+    const q = NAME_RE.test(String(name)) ? queries[name] : null;
     if (!q) throw new BrokerError(404, `unknown query ${name || "(none)"}: GET /v1/data lists them`);
     if (q.visibility === "team" && aud.unknown.length) {
       throw new BrokerError(403, `${name} is team-only and this channel has participants without a known account`);
     }
+    return q;
+  }
+
+  /** Run one named query. aud: {users, unknown}; turn: the live turn; where: {channel}. */
+  async run(name, searchParams, aud, turn, where) {
+    const q = await this.query(name, aud);
     const params = {};
     for (const [p, spec] of Object.entries(q.params)) {
       const v = coerce(p, spec, searchParams.get(p));
       if (v !== null) params[p] = v;
     }
-    const tag = `data ${name} ${JSON.stringify(params).slice(0, 200)} for ${who.join(",") || "?"} in ${where.channel}`;
-    let stdout;
-    try {
-      stdout = await run(this.command, ["run", name], { input: JSON.stringify(params), timeout: this.timeout, maxBytes: this.maxBytes, env: this.env() });
-    } catch (err) {
-      if (err.code === 3) {
-        this.log(`${tag}: rejected`);
-        throw new BrokerError(400, err.stderr.trim().split("\n").at(-1)?.slice(0, 300) || "invalid request");
-      }
-      this.log(`${tag}: failed (${err.killed ? "timeout" : `exit ${err.code ?? err.signal}`})`);
-      throw new BrokerError(502, "the data query failed; try again later or ask a maintainer");
-    }
-    let result;
-    try {
-      result = JSON.parse(stdout);
-    } catch {
-      this.log(`${tag}: adapter returned non-JSON`);
-      throw new BrokerError(502, "the data adapter returned an invalid response");
-    }
+    const who = [...new Set(turn.mentions.map((m) => m.actorId))].join(",");
+    const tag = `data ${name} ${JSON.stringify(params).slice(0, 200)} for ${who || "?"} in ${where.channel}`;
+    const stdout = await this.exec(["run", name], JSON.stringify(params)).catch((err) => {
+      throw adapterError(err, tag, this.log);
+    });
+    const result = parseResult(stdout, tag, this.log);
     this.log(`${tag}: ok (${stdout.length} bytes)`);
     return { query: name, params, readAt: new Date().toISOString(), result };
   }
