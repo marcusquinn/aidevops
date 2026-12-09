@@ -441,7 +441,100 @@ _rest_pr_list_collect_pages() {
 	return $?
 }
 
+#######################################
+# GH#42267 (Wave 20): short-TTL per-cycle open-issue list snapshot. Pulse
+# sub-passes re-read overlapping GET /repos/:o/:r/issues lists whose ETag
+# mutates between passes (workers comment/label every few seconds), so 304s
+# are rare. Opt-in via AIDEVOPS_GH_ISSUE_LIST_SNAPSHOT=1; bypass per call with
+# AIDEVOPS_GH_ISSUE_LIST_SNAPSHOT_DISABLE=1 (dispatch-claim/freshness reads).
+# Invalidated per repo on local issue writes (_rest_issue_list_snapshot_invalidate).
+# Returns: 0 when enabled, 1 otherwise.
+#######################################
+_rest_issue_list_snapshot_enabled() {
+	[[ "${AIDEVOPS_GH_ISSUE_LIST_SNAPSHOT:-0}" == "1" ]] || return 1
+	[[ "${AIDEVOPS_GH_ISSUE_LIST_SNAPSHOT_DISABLE:-0}" == "1" ]] && return 1
+	local ttl="${AIDEVOPS_GH_ISSUE_LIST_SNAPSHOT_TTL:-45}"
+	[[ "$ttl" =~ ^[1-9][0-9]*$ ]] || return 1
+	return 0
+}
+
+_rest_issue_list_snapshot_dir() {
+	local dir="${AIDEVOPS_GH_ISSUE_LIST_SNAPSHOT_DIR:-${TMPDIR:-/tmp}/aidevops-gh-issue-list-snapshot-${UID:-0}}"
+	(umask 077 && mkdir -p "$dir") 2>/dev/null || return 1
+	printf '%s' "$dir"
+	return 0
+}
+
+# Args: $1=repo $2=query $3=limit $4=page_size. Prints path.
+_rest_issue_list_snapshot_path() {
+	local repo="$1" query="$2" limit="$3" page_size="$4"
+	local dir="" safe_repo="" key=""
+	dir="$(_rest_issue_list_snapshot_dir)" || return 1
+	safe_repo="$(printf '%s' "$repo" | tr '/: ' '___')"
+	key="$(printf '%s|%s|%s' "$query" "$limit" "$page_size" | cksum | tr ' ' '_')"
+	printf '%s/%s__%s.json' "$dir" "$safe_repo" "$key"
+	return 0
+}
+
+# Drop every snapshot for one repo after a successful local issue write.
+_rest_issue_list_snapshot_invalidate() {
+	local repo="${1:-}"
+	[[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 0
+	[[ "${AIDEVOPS_GH_ISSUE_LIST_SNAPSHOT:-0}" == "1" ]] || return 0
+	local dir="" safe_repo="" f=""
+	dir="$(_rest_issue_list_snapshot_dir)" || return 0
+	safe_repo="$(printf '%s' "$repo" | tr '/: ' '___')"
+	for f in "$dir/${safe_repo}__"*.json; do
+		if [[ -e "$f" ]]; then
+			rm -f -- "$f"
+		fi
+	done
+	return 0
+}
+
+# Prints cached JSON when fresh. Returns 0 on hit, 1 on miss/stale.
+_rest_issue_list_snapshot_read() {
+	local path="$1"
+	local ttl="${AIDEVOPS_GH_ISSUE_LIST_SNAPSHOT_TTL:-45}"
+	[[ -s "$path" ]] || return 1
+	local now="" mtime="" age=0
+	now=$(date +%s 2>/dev/null) || return 1
+	mtime=$(perl -e 'print((stat($ARGV[0]))[9] || 0)' "$path" 2>/dev/null) || return 1
+	[[ "$now" =~ ^[0-9]+$ && "$mtime" =~ ^[0-9]+$ ]] || return 1
+	age=$((now - mtime))
+	[[ "$age" -ge 0 && "$age" -le "$ttl" ]] || return 1
+	local payload=""
+	payload="$(cat -- "$path" 2>/dev/null)" || return 1
+	printf '%s' "$payload" | jq -e 'type == "array"' >/dev/null 2>&1 || return 1
+	printf '%s' "$payload"
+	return 0
+}
+
 _rest_issue_list_collect_pages() {
+	local repo="$1"
+	local query="$2"
+	local limit="$3"
+	local page_size="$4"
+	local snap_path="" fresh=""
+	if _rest_issue_list_snapshot_enabled; then
+		snap_path="$(_rest_issue_list_snapshot_path "$repo" "$query" "$limit" "$page_size")" || snap_path=""
+		if [[ -n "$snap_path" ]] && _rest_issue_list_snapshot_read "$snap_path"; then
+			gh_record_call other _rest_issue_list_snapshot unknown other hit 2>/dev/null || true
+			return 0
+		fi
+	fi
+	fresh="$(_rest_issue_list_collect_pages_live "$repo" "$query" "$limit" "$page_size")" || return 1
+	if [[ -n "$snap_path" ]]; then
+		local tmp_snap="${snap_path}.$$.tmp"
+		if (umask 077 && printf '%s' "$fresh" >"$tmp_snap") 2>/dev/null; then
+			mv -f -- "$tmp_snap" "$snap_path" 2>/dev/null || rm -f -- "$tmp_snap"
+		fi
+	fi
+	printf '%s' "$fresh"
+	return 0
+}
+
+_rest_issue_list_collect_pages_live() {
 	local repo="$1"
 	local query="$2"
 	local limit="$3"
