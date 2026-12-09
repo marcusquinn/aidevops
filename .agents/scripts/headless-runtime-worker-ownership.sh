@@ -395,8 +395,17 @@ _hrw_prelaunch_lease_ttl() {
 	return 0
 }
 
+# GH#42301: renew the dispatcher's prelaunch lease from the worker process.
+# The worker renews seconds after the dispatcher's own burst of claim/lease
+# requests on the same credential, so gh-transport local pacing can defer the
+# claim-thread read (attempted=false deferred_by=local_admission). With the
+# helper's default zero read budget that surfaced as an immediate
+# `claims_unavailable` denial. Mirror the ready transition (GH#41838): bind the
+# lease device, allow a bounded wait on local-admission read deferrals and keep
+# only the allowlisted denial reason in _HRW_PRELAUNCH_LEASE_DENY_REASON.
 _hrw_renew_dispatch_prelaunch_lease() {
 	local session_key="$1"
+	_HRW_PRELAUNCH_LEASE_DENY_REASON=""
 
 	if [[ -z "${AIDEVOPS_DISPATCH_LEASE_TOKEN:-}" || -z "${WORKER_ISSUE_NUMBER:-}" || -z "${WORKER_REPO_SLUG:-}" ]]; then
 		return 0
@@ -405,9 +414,28 @@ _hrw_renew_dispatch_prelaunch_lease() {
 	lease_ttl=$(_hrw_prelaunch_lease_ttl)
 	# GH#34901: manual dispatch runs as manual-cli-* but its claim lease
 	# session is issue-N; the dispatcher names that lease session explicitly.
-	"${SCRIPT_DIR}/dispatch-claim-helper.sh" transition prelaunch "$WORKER_ISSUE_NUMBER" \
-		"$WORKER_REPO_SLUG" "$AIDEVOPS_DISPATCH_LEASE_TOKEN" "${AIDEVOPS_DISPATCH_LEASE_SESSION:-$session_key}" \
-		"$lease_ttl" 2>/dev/null || return 1
+	local lease_session="${AIDEVOPS_DISPATCH_LEASE_SESSION:-$session_key}"
+	local lease_device="${AIDEVOPS_DISPATCH_LEASE_DEVICE:-${AIDEVOPS_DEVICE_ID:-}}"
+	local defer_budget="${AIDEVOPS_DISPATCH_PRELAUNCH_DEFER_BUDGET_SECONDS:-60}"
+	local claim_stderr="" claim_rc=0
+	# Capture helper stderr in memory only; stdout stays discarded and raw
+	# stderr is never logged, so no token or API text can leak.
+	claim_stderr=$(env \
+		AIDEVOPS_DEVICE_ID="$lease_device" \
+		DISPATCH_CLAIM_READ_DEFER_BUDGET_SECONDS="$defer_budget" \
+		"${SCRIPT_DIR}/dispatch-claim-helper.sh" transition prelaunch "$WORKER_ISSUE_NUMBER" \
+		"$WORKER_REPO_SLUG" "$AIDEVOPS_DISPATCH_LEASE_TOKEN" "$lease_session" \
+		"$lease_ttl" 2>&1 >/dev/null) || claim_rc=$?
+	if [[ "$claim_rc" -ne 0 ]]; then
+		if declare -F _hrw_lease_transition_reason >/dev/null 2>&1; then
+			_HRW_PRELAUNCH_LEASE_DENY_REASON=$(_hrw_lease_transition_reason "$claim_stderr")
+		else
+			_HRW_PRELAUNCH_LEASE_DENY_REASON="unclassified"
+		fi
+		claim_stderr=""
+		return 1
+	fi
+	claim_stderr=""
 	# The local ledger lease gates `ready` too. Best-effort: an entry the
 	# dispatcher has not registered yet is created later by
 	# _register_dispatch_ledger immediately before the ready transition.
