@@ -33,7 +33,7 @@ paypal-helper.sh transactions <alias> --since 2026-01-01 [--until 2026-03-31] --
 paypal-helper.sh balances <alias> [--as-of 2026-03-31]
 ```
 
-CSV columns: `date,id,description,gross,fee,net,balance,currency` (net = gross + fee; fee is negative; balance is the ending balance after the transaction).
+CSV columns: `date,id,description,gross,fee,net,balance,currency` (net = gross + fee; fee is negative; `balance` is the ending balance when PayPal returns `ending_balance`, or empty when omitted due to optional query parameters).
 
 <!-- AI-CONTEXT-END -->
 
@@ -52,7 +52,7 @@ aidevops secret set PAYPAL_<ALIAS>_SECRET
 
 ## Behaviour
 
-- The range is split into 30-day windows (API limit is 31 days), each paged at 500 records; overlapping boundary records are de-duplicated by transaction id.
+- The range is split into 30-day windows (API limit is 31 days), each paged at 500 records; overlapping boundary records are de-duplicated by full CSV row (preserving distinct rows that share a `transaction_id`).
 - Only balance-affecting records are exported, matching what the PayPal activity CSV reconciles against.
 - Missing credentials fail with setup guidance; secrets are passed to curl via stdin config and never printed or logged. API errors show only the PayPal error name and message.
 - Free-text fields starting with `=`, `+`, `@` or `-` (non-numeric) are prefixed with `'` to prevent spreadsheet formula injection.

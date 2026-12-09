@@ -193,7 +193,7 @@ pp_rows_jq() {
 	  amt($t.transaction_amount),
 	  amt($t.fee_amount),
 	  ((amt($t.transaction_amount) | tonumber) + (amt($t.fee_amount) | tonumber) | . * 100 | round / 100 | tostring),
-	  amt($t.ending_balance),
+	  ($t.ending_balance.value // ""),
 	  ($t.transaction_amount.currency_code // "")
 	] | map(tostring | gsub("[\r\n]+"; " ") | if test("^[=+@-]") and (test("^-?[0-9.]+$") | not) then "\u0027" + . else . end | "\"" + gsub("\""; "\"\"") + "\"") | join(",")'
 	return $?
@@ -236,16 +236,28 @@ cmd_transactions() {
 	while [[ $# -gt 0 ]]; do
 		case "${1:-}" in
 		--since)
+			if [[ $# -lt 2 || -z "${2:-}" ]]; then
+				print_error "--since requires a value"
+				return 1
+			fi
 			since="${2:-}"
-			shift 2 || true
+			shift 2
 			;;
 		--until)
+			if [[ $# -lt 2 || -z "${2:-}" ]]; then
+				print_error "--until requires a value"
+				return 1
+			fi
 			until_date="${2:-}"
-			shift 2 || true
+			shift 2
 			;;
 		--csv)
+			if [[ $# -lt 2 || -z "${2:-}" ]]; then
+				print_error "--csv requires a value"
+				return 1
+			fi
 			csv="${2:-}"
-			shift 2 || true
+			shift 2
 			;;
 		*)
 			print_error "Unknown option: ${1:-}"
@@ -285,10 +297,11 @@ cmd_transactions() {
 		done
 	done < <(pp_windows "$since" "$until_date")
 
-	# Window boundaries are inclusive: de-duplicate by transaction id (column 2).
+	# Window boundaries are inclusive: de-duplicate identical rows (full line,
+	# because PayPal transaction_id is not guaranteed unique across distinct rows).
 	{
 		printf '%s\n' "$PP_CSV_HEADER"
-		awk -F'","' '!seen[$2]++' "$tmp" | sort -t, -k1,1
+		awk '!seen[$0]++' "$tmp" | sort -t, -k1,1
 	} >"$csv"
 	local count
 	count="$(awk 'END{print NR-1}' "$csv")"
@@ -303,8 +316,12 @@ cmd_balances() {
 	while [[ $# -gt 0 ]]; do
 		case "${1:-}" in
 		--as-of)
+			if [[ $# -lt 2 || -z "${2:-}" ]]; then
+				print_error "--as-of requires a value"
+				return 1
+			fi
 			as_of="${2:-}"
-			shift 2 || true
+			shift 2
 			;;
 		*)
 			print_error "Unknown option: ${1:-}"
@@ -322,7 +339,7 @@ cmd_balances() {
 	local token body
 	token="$(pp_get_token "$account")" || return 1
 	body="$(pp_get "$token" "$url")" || return 1
-	printf '%s' "$body" | jq -r '"as_of: \(.as_of_time // "")", (.balances // [])[] | "\(.currency // .total_balance.currency_code // ""): total=\(.total_balance.value // "") available=\(.available_balance.value // "")"'
+	printf '%s' "$body" | jq -r '"as_of: \(.as_of_time // "")", ((.balances // [])[] | "\(.currency // .total_balance.currency_code // ""): total=\(.total_balance.value // "") available=\(.available_balance.value // "")")'
 	return 0
 }
 
