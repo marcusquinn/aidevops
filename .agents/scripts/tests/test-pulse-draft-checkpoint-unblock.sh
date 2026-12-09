@@ -796,6 +796,12 @@ test_attempt_end_recovery() {
 		'.[0] += [$c]')
 	run_pass
 	assert_no_write 'a claim after the terminal lease is not recovered'
+	setup_attempt_end_case 'DISPATCH_LEASE phase=terminal expires_at=0'
+	TEST_COMMENTS=$(printf '%s' "$TEST_COMMENTS" | jq -c --argjson c \
+		"$(release_comment blocked | jq -c '.id = 6506414500 | .created_at = "2026-10-29T19:25:00Z" | .updated_at = "2026-10-29T19:26:00Z"')" \
+		'.[0] += [$c]')
+	run_pass
+	assert_no_write 'an edited release in the current attempt is not treated as absent'
 	return 0
 }
 

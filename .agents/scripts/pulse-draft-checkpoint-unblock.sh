@@ -57,6 +57,7 @@ _PDCU_RELEASE_REASON_PATTERN='^(no_activity|wall_clock_stale|stale_assignment_re
 _PDCU_HELD_REASON_PATTERN='^(blocked|push_policy_timeout|network_policy_timeout|worker_ownership_lost)$'
 # A claim or a non-terminal lease after the release means a newer owner.
 _PDCU_LEASE_PATTERN='(^|\n)DISPATCH_LEASE phase='
+_PDCU_RELEASED_PATTERN='(^|\n)CLAIM_RELEASED reason='
 _PDCU_OWNER_EVENT_PATTERN='(^|\n)(DISPATCH_CLAIM |DISPATCH_LEASE phase=(?!terminal )|Dispatching worker|(> )?Interactive session claimed)'
 # `items(what)` accepts one REST page or `gh api --paginate --slurp` pages and
 # fails on any other shape, so an unreadable list never reads as empty.
@@ -134,13 +135,13 @@ _pdcu_release_evidence() {
 	local pr_number="$2"
 	local evidence=""
 	evidence=$(printf '%s' "$comments_json" | jq -r \
-		--arg owner "$_PDCU_OWNER_EVENT_PATTERN" \
+		--arg owner "$_PDCU_OWNER_EVENT_PATTERN" --arg released "$_PDCU_RELEASED_PATTERN" \
 		--arg marker "kind=${_PDCU_MARKER_KIND} pr=${pr_number} " "${_PMPC_COMMENTS_JQ_DEFS}"'
 		[comments[] | select(trusted)
 			| {id: ((.id // 0) | tonumber? // 0), created_at, updated_at: (.updated_at // .created_at),
 				login: (.user.login // ""), body: (.body // "")}]
 		| sort_by(.created_at, .id) as $trusted
-		| ([$trusted[] | select(.body | test("(^|\n)CLAIM_RELEASED reason="))] | last) as $release
+		| ([$trusted[] | select(.body | test($released))] | last) as $release
 		| if $release == null then empty
 		elif any($trusted[]; [.created_at, .id] > [$release.created_at, $release.id]
 			and (.body | test($owner))) then empty
@@ -184,13 +185,18 @@ _pdcu_attempt_end_evidence() {
 	now=$(date +%s) || return 1
 	evidence=$(printf '%s' "$comments_json" | jq -r --argjson now "$now" --argjson age "$age" \
 		--arg marker "kind=${_PDCU_MARKER_KIND} pr=${pr_number} " \
-		--arg lease "$_PDCU_LEASE_PATTERN" --arg events "$_PMPC_EVENT_PATTERN" "${_PMPC_COMMENTS_JQ_DEFS}"'
+		--arg lease "$_PDCU_LEASE_PATTERN" --arg released "$_PDCU_RELEASED_PATTERN" --arg events "$_PMPC_EVENT_PATTERN" "${_PMPC_COMMENTS_JQ_DEFS}"'
 		[comments[] | select(trusted)
 			| {id: ((.id // 0) | tonumber? // 0), created_at, updated_at: (.updated_at // .created_at),
 				login: (.user.login // ""), body: (.body // "")}]
 		| sort_by(.created_at, .id) as $trusted
 		| ([$trusted[] | select(.body | test($events))] | last) as $last
-		| if $last == null then empty
+		| ([$trusted[] | select(.body | test("(^|\n)(Dispatching worker|DISPATCH_CLAIM )"))] | last) as $start
+		# Only a current attempt with no release of any kind (including an
+		# edited or held one) may rely on lease-only evidence.
+		| if $last == null or $start == null then empty
+		elif any($trusted[]; [.created_at, .id] > [$start.created_at, $start.id]
+			and (.body | test($released))) then empty
 		elif $last.updated_at != $last.created_at then empty
 		elif ($last.body | test($lease) | not) then empty
 		else
