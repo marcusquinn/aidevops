@@ -122,3 +122,41 @@ HEAD_SEQ=("$H1" "$H1" "$H1")
 ISSUE_TSV=$'closed\tnot_planned\t2026-11-19T01:00:00Z\tt100: thing'
 _worker_briefed_retire_stale_non_closing_pr 9 test/repo 12 && fail "not_planned must not close"
 printf 'PASS not_planned issue kept open\n'
+
+# Interactive planning-publication PRs: retire only with exactly one marker.
+CONFLICT_TARGET="${SCRIPT_DIR}/pulse-merge-conflict.sh"
+eval "$(awk '/^_close_conflicting_pr_retire_stale_planning\(\) \{/,/^\}$/ { print }' "$CONFLICT_TARGET")"
+PR_BODY=""
+RETIRE_CALLS=0
+RETIRE_RC=0
+RETIRE_LAST=""
+gh() {
+	if [[ "$1 $2" == "pr view" ]]; then
+		printf '%s\n' "$PR_BODY"
+		return 0
+	fi
+	return 1
+}
+_worker_briefed_retire_stale_non_closing_pr() {
+	RETIRE_CALLS=$((RETIRE_CALLS + 1))
+	RETIRE_LAST="$3"
+	return "$RETIRE_RC"
+}
+
+PR_BODY=$'x\n<!-- aidevops:planning-task:v1 task=t100 issue=12 -->'
+_close_conflicting_pr_retire_stale_planning 9 test/repo || fail "single marker must retire"
+[[ "$RETIRE_CALLS" -eq 1 && "$RETIRE_LAST" == "12" ]] || fail "helper called with marker issue"
+printf 'PASS single planning marker retires via GH#39213 helper\n'
+
+RETIRE_CALLS=0
+PR_BODY='no marker here'
+_close_conflicting_pr_retire_stale_planning 9 test/repo && fail "no marker must stay protected"
+PR_BODY=$'<!-- aidevops:planning-task:v1 task=t100 issue=12 -->\n<!-- aidevops:planning-task:v1 task=t101 issue=13 -->'
+_close_conflicting_pr_retire_stale_planning 9 test/repo && fail "multiple markers must stay protected"
+[[ "$RETIRE_CALLS" -eq 0 ]] || fail "helper must not run without exactly one marker"
+printf 'PASS missing/duplicate markers stay protected\n'
+
+RETIRE_RC=1
+PR_BODY='<!-- aidevops:planning-task:v1 task=t100 issue=12 -->'
+_close_conflicting_pr_retire_stale_planning 9 test/repo && fail "helper refusal must stay protected"
+printf 'PASS helper refusal keeps PR protected\n'
