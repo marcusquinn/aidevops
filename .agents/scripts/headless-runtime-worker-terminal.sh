@@ -85,6 +85,77 @@ _worker_external_terminal_complete() {
 	return 1
 }
 
+# Parse a gh-transport local-admission deferral wait duration (seconds).
+# Matches only attempted=false local_admission deferrals with an advertised
+# retry_at within remaining_budget. Primary/secondary cooldowns and unbounded
+# deferrals return 1 immediately so the caller classifies verification_deferred.
+# Args: $1 = stderr text, $2 = remaining budget seconds
+_hrw_local_admission_wait_seconds() {
+	local err_text="$1"
+	local remaining_budget="$2"
+	local retry_at="" now="" round_up=0 wait_s=0
+
+	[[ "$err_text" == *"error_kind=github-api-read-deferred attempted=false deferred_by=local_admission retry_at="* ]] || return 1
+	retry_at="${err_text##*deferred_by=local_admission retry_at=}"
+	retry_at="${retry_at%%[[:space:]]*}"
+	[[ "$retry_at" =~ ^[0-9]{1,10}([.][0-9]+)?$ ]] || return 1
+	now=$(date +%s) || return 1
+	[[ "$now" =~ ^[0-9]+$ ]] || return 1
+	[[ ! "$retry_at" =~ [.][0-9]*[1-9] ]] || round_up=1
+	wait_s=$((10#${retry_at%%.*} + round_up - 10#$now))
+	((wait_s > 0)) || wait_s=1
+	((wait_s <= remaining_budget)) || return 1
+	printf '%s\n' "$wait_s"
+	return 0
+}
+
+# Run an idempotent GitHub read command for terminal verification, waiting out
+# short attempted=false local_admission pacing deferrals within a bounded
+# budget (GH#42322). Sets _HRW_VERIFICATION_DEFERRED=1 on unrecovered
+# rate-budget deferrals and returns stdout in _HRW_GH_READ_OUT.
+# Args: $@ = command and arguments
+_hrw_gh_read_with_deferral() {
+	local err_file="" err_text="" rc=0
+	local budget="${AIDEVOPS_TERMINAL_VERIFY_DEFER_BUDGET_SECONDS:-60}"
+	local max_retries="${AIDEVOPS_TERMINAL_VERIFY_DEFER_MAX_RETRIES:-3}"
+	local deadline=0 attempts=0 remaining=0 wait_s=0
+	[[ "$budget" =~ ^[0-9]{1,3}$ ]] && ((10#$budget <= 120)) || budget=60
+	[[ "$max_retries" =~ ^[0-9]{1,2}$ ]] && ((10#$max_retries <= 5)) || max_retries=3
+	err_file=$(mktemp) || return 1
+	deadline=$((SECONDS + 10#$budget))
+	while true; do
+		rc=0
+		_HRW_GH_READ_OUT=""
+		_HRW_GH_READ_OUT=$("$@" 2>"$err_file") || rc=$?
+		if [[ "$rc" -eq 0 ]]; then
+			rm -f "$err_file"
+			return 0
+		fi
+		remaining=$((deadline - SECONDS))
+		if ((10#$budget > 0 && attempts < 10#$max_retries && remaining > 0)); then
+			err_text=$(head -c 4096 "$err_file")
+			if wait_s=$(_hrw_local_admission_wait_seconds "$err_text" "$remaining"); then
+				attempts=$((attempts + 1))
+				if declare -F print_info >/dev/null 2>&1; then
+					print_info "[lifecycle] terminal_verify_read_deferred wait_s=${wait_s} attempt=${attempts}/${max_retries}"
+				fi
+				sleep "$wait_s" || break
+				continue
+			fi
+		fi
+		break
+	done
+	_hrw_gh_read_classify_failure "$rc" "$err_file"
+	rm -f "$err_file"
+	return "$rc"
+}
+
+# Wrapper so gh() shell-function test stubs still receive the uncached env var.
+_hrw_gh_pr_view_uncached() {
+	AIDEVOPS_GH_PR_VIEW_CACHE_DISABLE=1 gh "$@"
+	return $?
+}
+
 # Separate a GitHub read deferral from absent evidence. A rate-budget refusal
 # (shim rc 75, HTTP 403/429 rate-limit text, or an open core cooldown) says
 # nothing about the object, so it must never be recorded as a missing proof.
@@ -92,13 +163,8 @@ _worker_external_terminal_complete() {
 # _HRW_GH_READ_OUT (never via command substitution, which would lose the flag).
 # Args: $@ = arguments for `gh api`
 _hrw_gh_api_read() {
-	local err_file="" rc=0
-	err_file=$(mktemp) || return 1
-	_HRW_GH_READ_OUT=""
-	_HRW_GH_READ_OUT=$(gh api "$@" 2>"$err_file") || rc=$?
-	[[ "$rc" -eq 0 ]] || _hrw_gh_read_classify_failure "$rc" "$err_file"
-	rm -f "$err_file"
-	return "$rc"
+	_hrw_gh_read_with_deferral gh api "$@"
+	return $?
 }
 
 # Flag a failed read as deferred when it reports a rate-budget refusal.
@@ -281,8 +347,9 @@ _hrw_merged_terminal_complete() {
 	pr_number="${handoff#*|}"
 	# Bypass cached views and revalidate actual closing references, repository,
 	# branch and head rather than trusting a search match or a prose summary.
-	pr_json=$(AIDEVOPS_GH_PR_VIEW_CACHE_DISABLE=1 gh pr view "$pr_number" --repo "$repo_slug" \
-		--json number,state,mergedAt,mergeCommit,headRefOid,headRefName,headRepository,headRepositoryOwner,closingIssuesReferences 2>/dev/null) || return 1
+	_hrw_gh_read_with_deferral _hrw_gh_pr_view_uncached pr view "$pr_number" --repo "$repo_slug" \
+		--json number,state,mergedAt,mergeCommit,headRefOid,headRefName,headRepository,headRepositoryOwner,closingIssuesReferences || return 1
+	pr_json="$_HRW_GH_READ_OUT"
 	jq -e --argjson pr "$pr_number" --argjson issue "$issue_number" \
 		--arg repo "$repo_slug" --arg branch "$branch" --arg head "$head" \
 		--arg separator / --arg string_type string --argjson started "$started" --arg mode "$mode" '
@@ -415,9 +482,12 @@ _hrw_pr_less_terminal_complete() {
 		_HRW_VERIFICATION_DEFERRED=""
 		return 1
 	fi
-	if _hrw_data_only_terminal_complete "$session_key" "$work_dir" "$issue_number" "$repo_slug" "$issue_json" ||
+	# Evaluate consolidation before data-only/report-only because a consolidation
+	# task quotes its parent body verbatim (which may carry another contract
+	# marker such as completion-contract:data-only/v1).
+	if _hrw_consolidation_terminal_complete "$session_key" "$work_dir" "$issue_number" "$repo_slug" "$issue_json" ||
+		_hrw_data_only_terminal_complete "$session_key" "$work_dir" "$issue_number" "$repo_slug" "$issue_json" ||
 		_hrw_report_only_terminal_complete "$session_key" "$work_dir" "$issue_number" "$repo_slug" "$issue_json" ||
-		_hrw_consolidation_terminal_complete "$session_key" "$work_dir" "$issue_number" "$repo_slug" "$issue_json" ||
 		_hrw_already_delivered_terminal_complete "$session_key" "$work_dir" "$issue_number" "$repo_slug" "$issue_json" ||
 		_hrw_already_satisfied_terminal_complete "$session_key" "$work_dir" "$issue_number" "$repo_slug" "$issue_json" ||
 		_hrw_review_triage_terminal_complete "$session_key" "$work_dir" "$issue_number" "$repo_slug" "$issue_json"; then
@@ -788,6 +858,7 @@ _hrw_data_only_terminal_complete() {
 	local issue_number="$3"
 	local repo_slug="$4"
 	local issue_json="${5:-}"
+	[[ -z "${_HRW_PR_LESS_OPTED_REJECTION:-}" ]] || return 1
 	[[ "$issue_number" =~ ^[1-9][0-9]*$ && "$repo_slug" == */* ]] || return 1
 	[[ "${WORKER_ISSUE_NUMBER:-$issue_number}" == "$issue_number" ]] || return 1
 	[[ -d "$work_dir" ]] || return 1
@@ -828,6 +899,7 @@ _hrw_data_only_terminal_complete() {
 # and prove the closer's association using trusted comment metadata.
 _hrw_report_only_terminal_complete() {
 	local session_key="$1" work_dir="$2" issue_number="$3" repo_slug="$4" issue_json="$5"
+	[[ -z "${_HRW_PR_LESS_OPTED_REJECTION:-}" ]] || return 1
 	local comments=""
 	local comments_endpoint=""
 	printf -v comments_endpoint 'repos/%s/issues/%s/comments?per_page=100' "$repo_slug" "$issue_number"
@@ -904,16 +976,22 @@ _hrw_consolidation_terminal_complete() {
 	local comments="" parent_num="" successor_num="" parent_json="" successor_json=""
 	local writer_def='def writer: .author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR";'
 	if [[ -z "$issue_json" ]]; then
-		issue_json=$(gh api "repos/${repo_slug}/issues/${issue_number}" 2>/dev/null) || return 1
+		_hrw_gh_api_read "repos/${repo_slug}/issues/${issue_number}" || return 1
+		issue_json="$_HRW_GH_READ_OUT"
 	fi
+	jq -e 'any(.labels[]?; .name == "consolidation-task")' <<<"$issue_json" >/dev/null 2>&1 || return 1
+	# Opted in: record constant reasons later fallbacks cannot mask (GH#42322).
+	_HRW_PR_LESS_OPTED_REJECTION="consolidation_issue_invalid"
 	parent_num=$(jq -r "${writer_def}"'
-		select(.state == "closed" and .state_reason == "completed" and writer
-			and any(.labels[]?; .name == "consolidation-task"))
+		select(.state == "closed" and .state_reason == "completed" and writer)
 		| [(.body // "") | split("\n")[]
 			| capture("^## Consolidation target: #(?<n>[1-9][0-9]*)\\s*$") | .n] | first // empty
 	' <<<"$issue_json" 2>/dev/null) || return 1
 	[[ "$parent_num" =~ ^[1-9][0-9]*$ && "$parent_num" != "$issue_number" ]] || return 1
-	comments=$(gh api --paginate "repos/${repo_slug}/issues/${issue_number}/comments?per_page=100" 2>/dev/null) || return 1
+	_HRW_PR_LESS_OPTED_REJECTION="consolidation_comments_unavailable"
+	_hrw_gh_api_read --paginate "repos/${repo_slug}/issues/${issue_number}/comments?per_page=100" || return 1
+	comments="$_HRW_GH_READ_OUT"
+	_HRW_PR_LESS_OPTED_REJECTION="consolidation_successor_missing"
 	successor_num=$(jq -rs --arg parent "$parent_num" "${writer_def}"'
 		[.[][] | select(writer)
 			| (.body // "")
@@ -921,17 +999,25 @@ _hrw_consolidation_terminal_complete() {
 			| select(.p == $parent) | .n] | last // empty
 	' <<<"$comments" 2>/dev/null) || return 1
 	[[ "$successor_num" =~ ^[1-9][0-9]*$ && "$successor_num" != "$issue_number" && "$successor_num" != "$parent_num" ]] || return 1
-	parent_json=$(gh api "repos/${repo_slug}/issues/${parent_num}" 2>/dev/null) || return 1
+	_HRW_PR_LESS_OPTED_REJECTION="consolidation_parent_invalid"
+	_hrw_gh_api_read "repos/${repo_slug}/issues/${parent_num}" || return 1
+	parent_json="$_HRW_GH_READ_OUT"
 	jq -e '.state == "closed" and any(.labels[]?; .name == "consolidated")' \
 		<<<"$parent_json" >/dev/null 2>&1 || return 1
-	successor_json=$(gh api "repos/${repo_slug}/issues/${successor_num}" 2>/dev/null) || return 1
+	_HRW_PR_LESS_OPTED_REJECTION="consolidation_successor_invalid"
+	_hrw_gh_api_read "repos/${repo_slug}/issues/${successor_num}" || return 1
+	successor_json="$_HRW_GH_READ_OUT"
 	# The successor's own lifecycle may later drop its `consolidated` label, so
 	# bind it by author and the template's `Supersedes #P` line instead.
 	jq -e --arg parent "$parent_num" "${writer_def}"'
 		(.pull_request | not) and writer
 		and ((.body // "") | test("Supersedes #" + $parent + "([^0-9]|$)"))
 	' <<<"$successor_json" >/dev/null 2>&1 || return 1
-	_hrw_pr_less_worktree_clean "$work_dir" "$repo_slug" || return 1
+	if ! _hrw_pr_less_worktree_clean "$work_dir" "$repo_slug"; then
+		_HRW_PR_LESS_OPTED_REJECTION="$_HRW_PR_LESS_REJECTION"
+		return 1
+	fi
+	_HRW_PR_LESS_OPTED_REJECTION=""
 	print_info "[lifecycle] worker_consolidation_terminal complete session=${session_key} issue=${issue_number} parent=#${parent_num} successor=#${successor_num}"
 	return 0
 }
