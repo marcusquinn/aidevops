@@ -818,6 +818,69 @@ test_l_exact_target_reconciliation_is_bounded_and_fail_closed() {
 # Main
 # ============================================================
 
+# Run auto_approve_maintainer_issues in a subshell with stubbed gh_issue_list and
+# dormancy gate. Prints the space-separated slugs listed, in order.
+# Args: $1 dormant slugs (space-separated), $2 deadline epoch (or empty)
+run_sweep_fixture() (
+	local dormant="$1" deadline="$2"
+	export NMR_SCRIPT_DIR="${SCRIPT_DIR}/.."
+	export AIDEVOPS_NMR_REVALIDATION_STATE_FILE="${TEST_ROOT}/nmr-state.json"
+	export PULSE_NMR_SWEEP_CURSOR_FILE="${TEST_ROOT}/nmr-cursor"
+	export REPOS_JSON="${TEST_ROOT}/repos.json"
+	export PULSE_STAGE_DEADLINE_EPOCH="$deadline"
+	local listed="${TEST_ROOT}/listed.txt"
+	: >"$listed"
+	# shellcheck source=../pulse-nmr-approval.sh
+	source "$NMR_SCRIPT"
+	gh_issue_list() {
+		local slug=""
+		while [[ $# -gt 0 ]]; do
+			[[ "$1" == "--repo" ]] && slug="$2"
+			shift
+		done
+		printf '%s\n' "$slug" >>"$listed"
+		printf '[]\n'
+		return 0
+	}
+	_nmr_prune_closed_revalidation_state() { return 0; }
+	if [[ "$dormant" != "unset" ]]; then
+		pulse_repo_scan_allowed() {
+			local slug="$1" d=""
+			for d in $dormant; do
+				[[ "$d" != "$slug" ]] || return 1
+			done
+			return 0
+		}
+	fi
+	auto_approve_maintainer_issues
+	tr '\n' ' ' <"$listed"
+)
+
+test_n_sweep_dormancy_cursor_and_failopen() {
+	printf '{"initialized_repos":[{"slug":"o/a","pulse":true},{"slug":"o/b","pulse":true},{"slug":"o/c","pulse":true}]}\n' >"${TEST_ROOT}/repos.json"
+	rm -f "${TEST_ROOT}/nmr-cursor"
+	local out=""
+	out=$(run_sweep_fixture "o/b" "")
+	[[ "$out" == "o/a o/c " ]] && print_result "sweep skips proven-dormant repo, scans woken repos" 0 ||
+		print_result "sweep skips proven-dormant repo, scans woken repos" 1 "got: $out"
+	out=$(run_sweep_fixture "unset" "")
+	[[ "$out" == "o/a o/b o/c " ]] && print_result "sweep fails open without dormancy gate" 0 ||
+		print_result "sweep fails open without dormancy gate" 1 "got: $out"
+	# Expired deadline: nothing scanned, cursor records the resume slug.
+	rm -f "${TEST_ROOT}/nmr-cursor"
+	out=$(run_sweep_fixture "unset" "1")
+	local cursor=""
+	[[ ! -f "${TEST_ROOT}/nmr-cursor" ]] || cursor=$(<"${TEST_ROOT}/nmr-cursor")
+	[[ -z "$out" && "$cursor" == "o/a" ]] && print_result "sweep yields at deadline and checkpoints cursor" 0 ||
+		print_result "sweep yields at deadline and checkpoints cursor" 1 "out='$out' cursor='$cursor'"
+	# Resume from cursor at o/b with no deadline: rotates, then clears cursor.
+	printf 'o/b\n' >"${TEST_ROOT}/nmr-cursor"
+	out=$(run_sweep_fixture "unset" "")
+	[[ "$out" == "o/b o/c o/a " && ! -f "${TEST_ROOT}/nmr-cursor" ]] && print_result "sweep resumes from cursor and clears it" 0 ||
+		print_result "sweep resumes from cursor and clears it" 1 "got: $out"
+	return 0
+}
+
 main() {
 	setup_test_env
 	trap teardown_test_env EXIT
@@ -841,6 +904,7 @@ main() {
 	test_k_graphql_cost_drift_no_candidate
 	test_l_exact_target_reconciliation_is_bounded_and_fail_closed
 	test_m_reconciliation_protocol_uncertainty_stays_fail_closed
+	test_n_sweep_dormancy_cursor_and_failopen
 
 	printf '\n%d tests run, %d failures\n' "$TESTS_RUN" "$TESTS_FAILED"
 	if [[ "$TESTS_FAILED" -gt 0 ]]; then
