@@ -13,7 +13,7 @@
 export const inject = ["react", "settingsCards", "host", "agents"];
 
 // Bump only when plugin files change; Buzz revisions are content hashes.
-const PLUGIN_VERSION = "1.11.0";
+const PLUGIN_VERSION = "1.11.1";
 const TYPE_ID = "aidevops";
 /** An empty project folder means the aidevops repository registered on this
  * computer: the launcher resolves it from `repos.json`. Agents for a project
@@ -2040,7 +2040,9 @@ export function apply(ctx) {
 
   // ---- Phase 1: aidevops agent type ---------------------------------------
 
-  const runner = new Runner(host, ctx.agents.harness, ctx.storage);
+  // GH#42320: never read undeclared ctx.storage (throws in Buzz's inject-guarded context).
+  // ResumeStore persists in memory across ACP restarts and falls back to globalThis.localStorage.
+  const runner = new Runner(host, ctx.agents.harness);
   if (typeof host.readFile === "function") {
     const pollTimer = setInterval(() => {
       void runner.pollMilestones();

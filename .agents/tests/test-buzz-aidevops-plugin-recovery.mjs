@@ -3,7 +3,19 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { apply } from "../plugins/buzz-aidevops/plugin.js";
+import { apply, inject } from "../plugins/buzz-aidevops/plugin.js";
+
+function createStrictInjectCtx(raw) {
+  const allowed = new Set([...inject, "effect"]);
+  return new Proxy(raw, {
+    get(target, prop, receiver) {
+      if (typeof prop === "string" && !allowed.has(prop)) {
+        throw new Error(`cannot get property "${prop}" without inject`);
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+}
 
 function createRecoveryHost(behavior, stats) {
   return {
@@ -291,32 +303,29 @@ test("resumes saved OpenCode session across ACP restarts with fresh MCP server a
   let registered = null;
   let turnIdx = 0;
   const replies = [];
-  const backing = new Map();
-  apply({
-    react: { createElement: () => null },
-    settingsCards: { register() {} },
-    storage: {
-      get: (k) => backing.get(k),
-      set: (k, v) => backing.set(k, v),
-    },
-    host: createResumeHost(requests, procs),
-    agents: {
-      harness: {
-        conversation: async (delivery) => ({ key: delivery.convKey || "conv:1" }),
-        systemPrompt: async () => "SYSTEM_LEAD",
-        turnPrompt: async (delivery, _conv, opts) => {
-          turnIdx += 1;
-          cursorsSeen.push(opts?.cursor);
-          return { text: delivery.promptText || `msg-${turnIdx}`, cursor: `c${turnIdx}`, restore() {} };
+  apply(
+    createStrictInjectCtx({
+      react: { createElement: () => null },
+      settingsCards: { register() {} },
+      host: createResumeHost(requests, procs),
+      agents: {
+        harness: {
+          conversation: async (delivery) => ({ key: delivery.convKey || "conv:1" }),
+          systemPrompt: async () => "SYSTEM_LEAD",
+          turnPrompt: async (delivery, _conv, opts) => {
+            turnIdx += 1;
+            cursorsSeen.push(opts?.cursor);
+            return { text: delivery.promptText || `msg-${turnIdx}`, cursor: `c${turnIdx}`, restore() {} };
+          },
+          tools: () => async (message) => ({ jsonrpc: "2.0", id: message.id, result: { ok: true } }),
+          reply: async (_agent, _conv, text) => replies.push(text),
         },
-        tools: () => async (message) => ({ jsonrpc: "2.0", id: message.id, result: { ok: true } }),
-        reply: async (_agent, _conv, text) => replies.push(text),
+        register(def) {
+          registered = def;
+        },
       },
-      register(def) {
-        registered = def;
-      },
-    },
-  });
+    }),
+  );
 
   const run = async (overrides = {}) => {
     let done;
@@ -374,4 +383,38 @@ test("resumes saved OpenCode session across ACP restarts with fresh MCP server a
   );
   const newForOtherMember = requests.find((r) => r.generation === 4 && r.method === "session/new");
   assert.ok(newForOtherMember, "member change must open a fresh session/new");
+});
+
+test("apply(ctx) loads against an inject-enforcing context without reading undeclared ctx.storage (GH#42320)", () => {
+  const cards = [];
+  let registered = null;
+  let cleanup = null;
+  const strictCtx = createStrictInjectCtx({
+    react: { createElement: () => null },
+    settingsCards: {
+      register(card) {
+        cards.push(card);
+      },
+    },
+    host: {
+      readFile: async () => "",
+    },
+    agents: {
+      harness: {},
+      register(def) {
+        registered = def;
+      },
+    },
+    effect(fn) {
+      cleanup = fn();
+    },
+  });
+
+  assert.throws(() => strictCtx.storage, /cannot get property "storage" without inject/);
+  apply(strictCtx);
+  cleanup?.();
+
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].id, "status");
+  assert.equal(registered?.id, "aidevops");
 });
