@@ -125,6 +125,16 @@ TEST_TIMELINE=$(jq -c '.[0:1]' <<<"$TEST_TIMELINE")
 if terminal_blocker_session_cap_hold_active "$cap_issue" owner/repo 42; then exit 1; fi
 printf 'PASS cap exhaustion, REST source shape, distinct merged partial PRs and unspent budget\n'
 
+# Prose cap wording: one merged partial PR exhausts a cap of 1; two do not.
+TEST_TIMELINE=$(jq -c '.[0:1]' <<<"$TEST_TIMELINE")
+for wording in 'at most one session' 'One worker session at most'; do
+	prose_hold=$(terminal_blocker_session_cap_hold_active "$(jq -nc --arg b "An issue gets $wording." '{body:$b}')" owner/repo 42) || exit 1
+	[[ "$prose_hold" == *'budget=1 '* ]]
+done
+if terminal_blocker_session_cap_hold_active '{"body":"No session count here."}' owner/repo 42; then exit 1; fi
+if terminal_blocker_session_cap_hold_active '{"body":"An issue gets at most two sessions."}' owner/repo 42; then exit 1; fi
+printf 'PASS prose session-cap wording\n'
+
 # Exercise the supervisor's remote-intake path without local excerpts or writes.
 TEST_COMMENTS="$comments"
 fixture_issue=$(jq -nc '{state:"open",body:"### Files Scope\n- helper.sh",title:"phase",updated_at:"2026-11-24T12:00:00Z",labels:[{name:"status:blocked"}]}')
