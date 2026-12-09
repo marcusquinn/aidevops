@@ -23,17 +23,25 @@ function issueLines(broker, h) {
   ];
 }
 
+function dataLines(broker, h) {
+  return [
+    `- Live data: \`curl -s ${h} ${broker.url}/v1/data\` lists the named queries (description, parameters, visibility); run one with \`/v1/data/run?name=<query>&<param>=<value>\` (percent-encode values). These are the only data queries available: you cannot write SQL or reach the database another way, and they never change data.`,
+    "- Answer from the returned rows, say the figures were read at `readAt`, and link the public pages they include. A 403 means the query is team-only and someone in this channel is not a known account. A question no query covers is a feature request: offer to file it.",
+  ];
+}
+
 /** System prompt section for one turn: the capability and how to use it. */
 export function brokerPromptSection(broker, cap) {
   const h = `-H "Authorization: Bearer ${cap}"`;
   const url = broker.url;
   const lines = [
-    "## Broker (files and issues)",
+    "## Broker (files, issues and data)",
     `This turn's capability (valid until you reply; never post it in the channel): \`${cap}\``,
     `Base URL ${url}. Every request needs ${h}. Paths are relative to the shared Nextcloud files root; percent-encode them in the quoted URL (\`'${url}/v1/files/list?path=Brand%20Assets'\`, \`/\` as %2F). Do not use \`curl -G --data-urlencode\`: the command policy blocks it.`,
     `- \`curl -s ${h} ${url}/v1/scope\`: who is in this channel, the requesters, and the folders you may use here.`,
   ];
   if (broker.files) lines.push(...filesLines(broker));
   if (broker.issues) lines.push(...issueLines(broker, h));
+  if (broker.data) lines.push(...dataLines(broker, h));
   return lines.join("\n");
 }

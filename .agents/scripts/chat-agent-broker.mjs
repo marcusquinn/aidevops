@@ -8,7 +8,8 @@
 // participants and each turn's requesters. This loopback HTTP service lets a session
 //   - read files of a desktop-synced Nextcloud tree, limited to what everyone in the channel
 //     may see (chat-agent-broker-files.mjs), and
-//   - file review-held GitHub issues on one repository (chat-agent-broker-issues.mjs),
+//   - file review-held GitHub issues on one repository (chat-agent-broker-issues.mjs), and
+//   - run named, operator-defined read-only data queries (chat-agent-broker-data.mjs),
 // using a capability the bridge puts in that turn's system prompt. A capability is
 // `<turnId>.<hmac>` and is valid only while that turn is live, so it never works from another
 // channel or after the turn has ended. The HMAC key lives outside the sandbox.
@@ -22,6 +23,7 @@ import { FileScope } from "./chat-agent-broker-files.mjs";
 import { BrokerError, cleanRel, scopeRoots } from "./chat-agent-broker-paths.mjs";
 import { loadKey, send, readBody } from "./chat-agent-broker-http.mjs";
 import { IssueDesk } from "./chat-agent-broker-issues.mjs";
+import { DataDesk } from "./chat-agent-broker-data.mjs";
 import { brokerPromptSection } from "./chat-agent-broker-prompt.mjs";
 
 const AUDIENCE_CACHE_MS = 60000;
@@ -36,21 +38,26 @@ function participantUsers(p, roles) {
 }
 
 const findLimit = (value) => Math.min(200, Math.max(1, Number(value) || 50));
+const FEATURES = { files: "file access", issues: "issue filing", data: "data querying" };
 
 // Handlers return {status?, body, headers?} or {stream, size}. Every route needs a live capability.
 const ROUTES = {
   "GET /v1/scope": (b, c) => b.scopeInfo(c.turn),
-  "GET /v1/files/list": async (b, c) => ({ body: b.requireFiles().list(c.path(), await c.roots()) }),
-  "GET /v1/files/find": async (b, c) => ({ body: b.requireFiles().find(c.q.get("q"), c.path(), await c.roots(), findLimit(c.q.get("limit"))) }),
+  "GET /v1/files/list": async (b, c) => ({ body: b.need("files").list(c.path(), await c.roots()) }),
+  "GET /v1/files/find": async (b, c) => ({ body: b.need("files").find(c.q.get("q"), c.path(), await c.roots(), findLimit(c.q.get("limit"))) }),
   "GET /v1/files/read": async (b, c) => {
-    const r = await b.requireFiles().read(c.path(), await c.roots(), c.q.get("offset"), c.q.get("limit"));
+    const r = await b.need("files").read(c.path(), await c.roots(), c.q.get("offset"), c.q.get("limit"));
     return { body: r.text, headers: { "X-Total-Chars": String(r.total), "X-Offset": String(r.offset) } };
   },
-  "GET /v1/files/raw": async (b, c) => b.requireFiles().raw(c.path(), await c.roots()),
+  "GET /v1/files/raw": async (b, c) => b.need("files").raw(c.path(), await c.roots()),
   "GET /v1/files/link": async (b, c) => ({ body: await b.links(c.q.getAll("path"), await c.roots()) }),
   "POST /v1/issues": (b, c) => b.fileIssue(c.turn, c.req),
-  "GET /v1/issues/search": async (b, c) => ({ body: await b.requireIssues().search(c.q.get("q")) }),
-  "GET /v1/issues/view": async (b, c) => ({ body: await b.requireIssues().view(c.q.get("number")) }),
+  "GET /v1/issues/search": async (b, c) => ({ body: await b.need("issues").search(c.q.get("q")) }),
+  "GET /v1/issues/view": async (b, c) => ({ body: await b.need("issues").view(c.q.get("number")) }),
+  "GET /v1/data": async (b) => ({ body: await b.need("data").list() }),
+  "GET /v1/data/run": async (b, c) => ({
+    body: await b.need("data").run(c.q.get("name"), c.q, await b.audience(c.turn.token), c.turn, b.where(c.turn)),
+  }),
 };
 
 
@@ -63,6 +70,7 @@ export class Broker {
     this.key = loadKey(this.cfg.keyFile || join(homedir(), ".config", "aidevops", "chat-agent", `${cfg.profile}.broker-key`));
     this.files = this.cfg.files?.localRoot ? new FileScope(this.cfg.files) : null;
     this.issues = this.cfg.issues?.repo ? new IssueDesk(this.cfg.issues, ctx.log) : null;
+    this.data = this.cfg.data?.command ? new DataDesk(this.cfg.data, ctx.log) : null;
     const f = this.cfg.files || {};
     this.dav = f.davUserEnv && process.env[f.davUserEnv] && process.env[f.davPasswordEnv]
       ? new NextcloudClient({ baseUrl: cfg.nextcloud.url, user: process.env[f.davUserEnv], password: process.env[f.davPasswordEnv] })
@@ -120,14 +128,10 @@ export class Broker {
     return { aud, roots: scopeRoots(aud.users, access), reason: "" };
   }
 
-  requireFiles() {
-    if (!this.files) throw new BrokerError(404, "file access is not configured for this agent");
-    return this.files;
-  }
-
-  requireIssues() {
-    if (!this.issues) throw new BrokerError(404, "issue filing is not configured for this agent");
-    return this.issues;
+  /** The configured feature (files, issues or data), or a 404 naming what is missing. */
+  need(feature) {
+    if (!this[feature]) throw new BrokerError(404, `${FEATURES[feature]} is not configured for this agent`);
+    return this[feature];
   }
 
   async links(paths, roots) {
@@ -157,13 +161,14 @@ export class Broker {
       unknownParticipants: aud.unknown,
       fileRoots: this.files ? roots : null,
       issues: this.issues ? { repo: this.issues.repo, filedThisTurn: turn.issuesFiled || [] } : null,
+      data: this.data ? { teamQueries: aud.unknown.length === 0 } : null,
     };
     if (this.files && reason) body.fileScopeClosed = reason;
     return { body };
   }
 
   async fileIssue(turn, req) {
-    const desk = this.requireIssues();
+    const desk = this.need("issues");
     const created = await desk.create(await readBody(req), turn, this.where(turn), this.ctx.cfg.displayName);
     this.ctx.save();
     return { status: 201, body: created };
@@ -197,7 +202,7 @@ export class Broker {
     return new Promise((resolve, reject) => {
       this.server.once("error", reject);
       this.server.listen(this.cfg.port, "127.0.0.1", () => {
-        this.ctx.log(`broker listening on ${this.url} (files: ${this.files ? "on" : "off"}, issues: ${this.issues ? this.issues.repo : "off"})`);
+        this.ctx.log(`broker listening on ${this.url} (files: ${this.files ? "on" : "off"}, issues: ${this.issues ? this.issues.repo : "off"}, data: ${this.data ? "on" : "off"})`);
         resolve();
       });
     });
