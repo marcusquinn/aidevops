@@ -38,7 +38,7 @@ export function correctUserAsk(state, scope, output, queue) {
 
 // A user stop request keeps its exemption: drop an ask steer undelivered.
 export function dropUndeliveredAsk(pending, messages) {
-  return pending.kind === "ask" && isUserStopRequest(latestUserText(messages));
+  return (pending.kind === "ask" || pending.kind === "ask-standalone") && isUserStopRequest(latestUserText(messages));
 }
 
 // The allowance is consumed only once the steering was actually delivered.
@@ -47,8 +47,13 @@ function markAskDelivered(state, scope) {
   capMap(state.askSteered, state.maxScopes);
 }
 
+function markStandaloneDelivered(state, scope) {
+  state.standaloneSteered?.add(scope);
+  if (state.standaloneSteered) capMap(state.standaloneSteered, state.maxScopes);
+}
+
 // One-shot steering kinds, keyed by queued kind, marked after delivery.
-const DELIVERED = { filing: markFilingDelivered, ask: markAskDelivered };
+const DELIVERED = { filing: markFilingDelivered, ask: markAskDelivered, "ask-standalone": markStandaloneDelivered };
 
 export function markSteeringDelivered(kind, state, scope) {
   DELIVERED[kind]?.(state, scope);
