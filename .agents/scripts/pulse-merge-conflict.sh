@@ -1121,6 +1121,30 @@ _close_conflicting_pr_check_ownership_guard() {
 }
 
 #######################################
+# Retire a conflicting origin:interactive planning-publication PR whose single
+# task issue closed as completed (reuses the GH#39213 head-bound proof).
+# Fails closed on a missing/duplicate marker. Returns 0 only when closed.
+#######################################
+_close_conflicting_pr_retire_stale_planning() {
+	local pr_number="$1"
+	local repo_slug="$2"
+	local body="" markers="" marker_count="" issue_num=""
+
+	declare -F _worker_briefed_retire_stale_non_closing_pr >/dev/null 2>&1 || return 1
+	body=$(gh pr view "$pr_number" --repo "$repo_slug" --json body --jq '.body // ""' 2>/dev/null) || return 1
+	markers=$(printf '%s\n' "$body" | grep -oE '<!-- aidevops:planning-task:v1 task=[^ ]+ issue=[0-9]+ -->') || return 1
+	marker_count=$(printf '%s\n' "$markers" | grep -c .) || marker_count=0
+	# Fail closed: exactly one marker; multi-task planning PRs stay protected.
+	[[ "$marker_count" -eq 1 ]] || return 1
+	issue_num=$(printf '%s' "$markers" | sed -nE 's/.* issue=([0-9]+) -->$/\1/p')
+	[[ "$issue_num" =~ ^[1-9][0-9]*$ ]] || return 1
+	if _worker_briefed_retire_stale_non_closing_pr "$pr_number" "$repo_slug" "$issue_num"; then
+		return 0
+	fi
+	return 1
+}
+
+#######################################
 # Fast pre-close guard for CONFLICTING PRs that are clearly protected.
 #
 # Uses the PR object already fetched by the merge pass, before the heavier
@@ -1154,6 +1178,10 @@ _close_conflicting_pr_skip_protected_precheck() {
 
 	case ",${labels_csv}," in
 	*,origin:interactive,*)
+		# Planning-publication PRs whose single task issue closed completed
+		# carry no value; retire via the head-bound GH#39213 proof. Always skip
+		# afterwards so every other interactive PR stays protected.
+		_close_conflicting_pr_retire_stale_planning "$pr_number" "$repo_slug" || true
 		echo "[pulse-wrapper] Merge pass: skipping CONFLICTING-close of PR #${pr_number} in ${repo_slug} — origin:interactive PR is protected before close-conflict metadata fetch (GH#23371)" >>"$LOGFILE"
 		return 0
 		;;
