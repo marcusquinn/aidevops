@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from worker_lifecycle import (
     cleanup_failure, finished_pull_requests, interrupted_removal, never_owned, pull_requests, preservation,
-    retirement,
+    retirement, retirement_absence,
 )
 
 from worker_lifecycle.admission import AdmissionClosed, AdmissionRegistry
@@ -37,7 +37,6 @@ from worker_lifecycle.reclaim.unowned import (
 )
 from worker_lifecycle.recovery import prepare_retirement, recovery_evidence
 from worker_lifecycle.refusal import refusal_code
-from worker_lifecycle import retirement_absence
 from worker_lifecycle.retirement_proof import verify_retirement
 from worker_lifecycle.runtime import adapter_for
 from worker_lifecycle.storage import LifecycleRegistry, StoreConflict

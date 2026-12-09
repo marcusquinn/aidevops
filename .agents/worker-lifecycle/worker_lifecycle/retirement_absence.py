@@ -1,4 +1,13 @@
-"""Terminal reconciliation of journaled retirements whose paths are all gone (GH#42299)."""
+"""Terminally reconcile a journaled retirement whose every path is gone (GH#42299).
+
+A `retirement-planned` generation whose source, private `.lifecycle-retire-*`
+container, relocated tree and `.git/worktrees/<name>` admin directory have all
+disappeared cannot be finished by `retirement._finish` (its container checks
+raise `FileNotFoundError` every pass) and is never accepted by
+`absence.reconcile_absence` (which defers to the plan). This module owns that
+case. It deletes nothing: one journal event plus the release of the closed
+admission, in one writer transaction.
+"""
 
 from __future__ import annotations
 
@@ -8,9 +17,9 @@ import stat
 import subprocess  # nosec B404 # classify helper exceptions, never execute error argv
 from uuid import UUID
 
+from .absence import _absent
 from .retirement import _event, _event_id, _lock, _preserved
 from .storage import LifecycleRegistry, StoreConflict
-
 
 PLANNED_ABSENCE_TYPE = "retirement-absence-reconciled"
 PLANNED_ABSENCE_OUTCOME = "planned-retirement-absent"
@@ -18,15 +27,6 @@ PLANNED_ABSENCE_OUTCOME = "planned-retirement-absent"
 _TRANSIENT_PRESERVATION_CODES = frozenset({
     "native-git-unavailable", "native-git-resolver-unavailable",
 })
-
-
-def _missing(path: Path) -> bool:
-    """Confirmed absence only: dangling links, replacements and access errors are present."""
-    try:
-        path.lstat()
-    except FileNotFoundError:
-        return True
-    return False
 
 
 def _source_parent_confirmed(path: Path, covers: Callable[[Path], bool] | None) -> bool:
@@ -44,33 +44,11 @@ def _planned_paths_absent(
     """Source, private container, private tree and Git admin dir are all gone."""
     container = Path(plan["container"])
     paths = (path, container, container / "tree", Path(plan["git_directory"]))
-    return all(_missing(item) for item in paths) and _source_parent_confirmed(path, covers)
+    # `_absent` accepts only FileNotFoundError: links and access errors are present.
+    return all(_absent(item) for item in paths) and _source_parent_confirmed(path, covers)
 
 
-def _preservation_claim(store: LifecycleRegistry, plan: dict) -> dict[str, object]:
-    """Claim verified preservation only while the planned receipt still resolves.
-
-    `_preserved` re-checks the archive manifest, archive contents and the
-    wip-base ref pin. A definitive refusal records ``unverified`` plus
-    ``needs_attention``; timeouts, access errors and an unavailable Git resolver
-    propagate so the next pass retries instead of recording a false negative.
-    """
-    try:
-        receipt = _preserved(store, plan, Path(plan["output_root"]))
-    except (FileNotFoundError, NotADirectoryError, KeyError, TypeError,
-            subprocess.CalledProcessError) as error:
-        failure = type(error).__name__
-    except ValueError as error:
-        code = str(error.args[0]) if error.args else ""
-        if code in _TRANSIENT_PRESERVATION_CODES:
-            raise
-        failure = code if isinstance(error, StoreConflict) else type(error).__name__
-    else:
-        return {
-            "preservation": "verified", "preservation_id": plan["preservation_id"],
-            "archive": receipt["archive"], "wip_base_ref": receipt["base_ref"],
-            "common_repository_required": True,
-        }
+def _unverified(plan: dict, failure: str) -> dict[str, object]:
     return {
         "preservation": "unverified", "needs_attention": True,
         "planned_preservation_id": plan.get("preservation_id"),
@@ -78,69 +56,110 @@ def _preservation_claim(store: LifecycleRegistry, plan: dict) -> dict[str, objec
     }
 
 
+def _preservation_claim(store: LifecycleRegistry, plan: dict) -> dict[str, object]:
+    """Claim verified preservation only while the planned receipt still resolves.
+
+    `retirement._preserved` re-checks the `wip-preserved` receipt, the archive
+    manifest and contents, and the wip-base ref pin. A definitive refusal
+    records ``unverified`` plus ``needs_attention``; timeouts, access errors and
+    an unavailable Git resolver propagate so the next pass retries instead of
+    recording a false negative.
+    """
+    try:
+        receipt = _preserved(store, plan, Path(plan["output_root"]))
+    except (FileNotFoundError, NotADirectoryError, KeyError, TypeError,
+            subprocess.CalledProcessError) as error:
+        return _unverified(plan, type(error).__name__)
+    except ValueError as error:
+        code = str(error.args[0]) if error.args else ""
+        if code in _TRANSIENT_PRESERVATION_CODES:
+            raise
+        return _unverified(plan, code if isinstance(error, StoreConflict)
+                           else type(error).__name__)
+    return {
+        "preservation": "verified", "preservation_id": plan["preservation_id"],
+        "archive": receipt["archive"], "wip_base_ref": receipt["base_ref"],
+        "common_repository_required": True,
+    }
+
+
+def _plan(store: LifecycleRegistry, path: Path, generation: str) -> dict:
+    plan = _event(store, _event_id(generation, "planned"))
+    if (plan is None or plan.get("type") != "retirement-planned"
+            or plan.get("generation_id") != generation
+            or plan.get("source") != str(path)):
+        raise StoreConflict("retirement-parameters-changed")
+    return plan
+
+
+def _commit(
+    store: LifecycleRegistry, plan: dict, absent: Callable[[], bool],
+    claim: dict[str, object],
+) -> dict | None:
+    """Re-check absence, journal the outcome and release the closed admission together."""
+    path, generation = Path(plan["source"]), plan["generation_id"]
+    removing = _event(store, _event_id(generation, "removing")) is not None
+    with store.connection(write=True) as connection:
+        if not absent():
+            return None
+        admission = connection.execute(
+            "SELECT path,state FROM generation_admissions WHERE generation_id=?",
+            (generation,),
+        ).fetchone()
+        if (admission is None or admission["path"] != str(path)
+                or admission["state"] != "closed"):
+            raise StoreConflict("retirement-admission-changed")
+        evidence = {
+            "generation_id": generation, "cleanup_authorized": False,
+            "type": PLANNED_ABSENCE_TYPE, "status": "source-absent-reconciled",
+            "outcome": PLANNED_ABSENCE_OUTCOME, "path": str(path),
+            "container": plan["container"], "git_directory": plan["git_directory"],
+            "removal_journaled": removing, **claim,
+        }
+        store._event(connection, _event_id(generation, "absence-reconciled"), evidence)
+        released = connection.execute(
+            "DELETE FROM generation_admissions "
+            "WHERE generation_id=? AND path=? AND state='closed'",
+            (generation, str(path)),
+        )
+        if released.rowcount != 1:
+            raise StoreConflict("retirement-admission-changed")
+    return evidence
+
+
 def reconcile_planned_absence(
     store: LifecycleRegistry, path: Path, generation: str,
     covers: Callable[[Path], bool] | None = None,
 ) -> dict | None:
-    """Terminally reconcile a journaled retirement whose every path is gone (GH#42299).
+    """Terminally reconcile a planned retirement with every path confirmed absent.
 
     Applies only when the plan exists, `retired` does not, and the source, the
     private container, its tree and the Git admin dir are all confirmed absent
-    under an existing source parent (or one ``covers`` accepts). It deletes
-    nothing: it journals one outcome and releases the closed admission in one
-    writer transaction, re-checking absence inside it. It shares the absence
-    event slot, so replays return the stored outcome and terminal lock sweeps
-    apply. Returns None when the rule does not apply; `_finish` then keeps its
-    existing behaviour for any partially present state.
+    under an existing canonical source parent (or one ``covers`` accepts, as
+    `absence.RetiredParents.covers`). The event shares the absence terminal
+    slot, so replays return the stored outcome and terminal lock sweeps apply.
+    Returns None when the rule does not apply; `retirement._finish` then keeps
+    its existing behaviour for any partially present state.
     """
     generation = str(UUID(generation))
-    key = _event_id(generation, "absence-reconciled")
     with _lock(store, generation):
-        previous = _event(store, key)
+        previous = _event(store, _event_id(generation, "absence-reconciled"))
         if previous is not None:
             if previous.get("path") != str(path):
                 raise StoreConflict("absence-path-changed")
             return previous
-        plan = _event(store, _event_id(generation, "planned"))
-        if (plan is None or plan.get("type") != "retirement-planned"
-                or plan.get("generation_id") != generation
-                or plan.get("source") != str(path)):
-            raise StoreConflict("retirement-parameters-changed")
-        if (_event(store, _event_id(generation, "retired")) is not None
-                or not _planned_paths_absent(path, plan, covers)):
+        plan = _plan(store, path, generation)
+
+        def absent() -> bool:
+            return _planned_paths_absent(path, plan, covers)
+
+        if _event(store, _event_id(generation, "retired")) is not None or not absent():
             return None
-        claim = _preservation_claim(store, plan)
-        removing = _event(store, _event_id(generation, "removing")) is not None
-        with store.connection(write=True) as connection:
-            if not _planned_paths_absent(path, plan, covers):
-                return None
-            admission = connection.execute(
-                "SELECT path,state FROM generation_admissions WHERE generation_id=?",
-                (generation,),
-            ).fetchone()
-            if (admission is None or admission["path"] != str(path)
-                    or admission["state"] != "closed"):
-                raise StoreConflict("retirement-admission-changed")
-            evidence = {
-                "generation_id": generation, "cleanup_authorized": False,
-                "type": PLANNED_ABSENCE_TYPE, "status": "source-absent-reconciled",
-                "outcome": PLANNED_ABSENCE_OUTCOME, "path": str(path),
-                "container": plan["container"], "git_directory": plan["git_directory"],
-                "removal_journaled": removing, **claim,
-            }
-            store._event(connection, key, evidence)
-            released = connection.execute(
-                "DELETE FROM generation_admissions "
-                "WHERE generation_id=? AND path=? AND state='closed'",
-                (generation, str(path)),
-            )
-            if released.rowcount != 1:
-                raise StoreConflict("retirement-admission-changed")
-        return evidence
+        return _commit(store, plan, absent, _preservation_claim(store, plan))
 
 
 def report_unverified_reconciliations(report: dict) -> None:
-    """Surface reconciled plans without verified preservation once (GH#42299).
+    """Surface reconciled plans without verified preservation in a pass report.
 
     Their admission is released, so no hold entry can carry the attention; the
     journaled outcome keeps ``needs_attention`` durably.
