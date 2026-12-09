@@ -238,3 +238,8 @@ def back_reference_block(text: str):
         return None
     detailed = "`" in section or "http://" in section or "https://" in section
     return BACK_REF_STEER if section and BACK_REF_RE.search(section) and not detailed else None
+
+
+def pre_stop_block(text: str, state_file):
+    """Filing-permission steer, else the standalone-ask steer."""
+    return filing_block(text, state_file) or back_reference_block(text)

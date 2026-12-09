@@ -4,8 +4,8 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
-import { correctUserAsk, dropUndeliveredAsk, markSteeringDelivered } from "./session-continuation-ask.mjs";
-import { STANDALONE_STEERING, isBackReferenceAsk } from "./session-continuation-standalone.mjs";
+import { dropUndeliveredAsk, markSteeringDelivered } from "./session-continuation-ask.mjs";
+import { correctUserAskStandalone } from "./session-continuation-standalone.mjs";
 import { addEditedPaths, captureCheck, defaultDirtyEdits } from "./session-continuation-capture.mjs";
 import {
   detectLoop,
@@ -275,12 +275,8 @@ function correctUncapturedCloseout(state, input, output) {
 function completeText(state, input, output) {
   const result = correctTodoYield(state, input, output);
   if (result.corrected) return result;
-  if (isBackReferenceAsk(output?.text)) {
-    queueSteering(state, input, "ask-standalone", STANDALONE_STEERING);
-    return { corrected: true, standalone: true };
-  }
   const queue = (kind, text) => queueSteering(state, input, kind, text);
-  const ask = correctUserAsk(state, scopeFor(state, input), output, queue);
+  const ask = correctUserAskStandalone(state, scopeFor(state, input), output, queue);
   return ask.corrected ? ask : correctUncapturedCloseout(state, input, output);
 }
 

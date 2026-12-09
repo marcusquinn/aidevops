@@ -210,9 +210,7 @@ def _stop_reason(state: dict, final_text: str, cwd: str, session_id: str):
     """Block reason for open todos, or (GH#35121) for an unasked closeout that
     leaves session-edited files uncommitted once every todo is terminal."""
     open_todos = _open_todos(state["todos"])
-    filing = capture and (
-        capture.filing_block(final_text, _state_file(session_id))
-        or capture.back_reference_block(final_text))
+    filing = capture and capture.pre_stop_block(final_text, _state_file(session_id))
     if filing:
         return filing
     if _hands_back_to_user(final_text, len(open_todos)):

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
+import { correctUserAsk } from "./session-continuation-ask.mjs";
+
 // Shared wording with session_capture_check.py BACK_REF_STEER.
 const BACK_REF_RE = /\bfrom earlier\b|\babove\b|\bpreviou(?:s|sly)\b|\bas before\b|\bI (?:gave|mentioned)\b|\bearlier (?:commands?|steps?|options?)\b/i;
 const NEEDED_RE = /Needed from you:?[*_]*([\s\S]*?)(?=Left to capture|\*\*Close|$)/gi;
@@ -13,4 +15,11 @@ export function isBackReferenceAsk(text) {
   const section = matches.length ? matches[matches.length - 1][1].trim().replace(/^[:*_ ]+/, "") : "";
   if (!section || /^(?:none|nothing|n\/a)\b/i.test(section)) return false;
   return BACK_REF_RE.test(section) && !section.includes("`") && !/https?:\/\//.test(section);
+}
+
+// Standalone-ask steer first, else the regular user-ask correction.
+export function correctUserAskStandalone(state, scope, output, queue) {
+  if (!isBackReferenceAsk(output?.text)) return correctUserAsk(state, scope, output, queue);
+  queue("ask-standalone", STANDALONE_STEERING);
+  return { corrected: true, standalone: true };
 }
