@@ -64,6 +64,8 @@ assert_reason 'TERMINAL_BLOCKER_CIRCUIT task_revision=aaaaaaaaaaaaaaaaaaaaaaaa' 
 # GH#36772: fleet holds are cacheable holds, never unclassified_signal.
 assert_reason 'TERMINAL_BLOCKER_FLEET_HOLD task_revision=aaaaaaaaaaaaaaaaaaaaaaaa probe=falsified wake=brief_or_retry' 'terminal_blocker_circuit'
 assert_reason 'TERMINAL_BLOCKER_FLEET_HOLD task_revision=aaaaaaaaaaaaaaaaaaaaaaaa wake=capability:bbbbbbbbbbbbbbbbbbbbbbbb' 'terminal_blocker_fleet_hold'
+# GH#42389: session-cap holds are cacheable holds, never unclassified_signal.
+assert_reason 'TERMINAL_BLOCKER_SESSION_CAP_HOLD budget=2 merged_prs=101,102 next_action=session_cap_split' 'terminal_blocker_session_cap_hold'
 assert_reason '' 'no_recent_log_evidence'
 assert_reason 'new blocker shape not yet classified' 'unclassified_signal'
 # GH#38142: layer-4 PR evidence is its own reason, ahead of the keyword chain.
@@ -614,5 +616,24 @@ printf 'PASS PR-evidence hints: owner-independent, issue/PR/read/TTL wake, exact
 	done
 ) || exit 1
 printf 'PASS consolidation-child hints: exact open child pinned; parent/child/read/TTL wake\n'
+
+# GH#42389: session-cap holds classify as benign and cache across cycles until updatedAt changes.
+(
+	rm -f "$cache"
+	_dispatch_candidate_benign_block_reason terminal_blocker_session_cap_hold || exit 1
+	_dispatch_benign_blocked_candidate_reason() { printf 'terminal_blocker_session_cap_hold\n'; return 0; }
+	held=$(jq -c '.body = "session-cap body"' <<<"$candidate")
+	ATTEMPT_REASON=terminal_blocker_session_cap_hold
+	ATTEMPT_LINES='[dispatch_with_dedup] DISPATCH_BLOCK_REASON reason=terminal_blocker_session_cap_hold signal=TERMINAL_BLOCKER_SESSION_CAP_HOLD budget=2 merged_prs=101,102 next_action=session_cap_split issue=#34526 repo=example/repo'
+	_dispatch_record_and_cache_block "$held" 34526 example/repo 3 || true
+	[[ "$(_dispatch_negative_cache_reason "$held")" == terminal_blocker_session_cap_hold ]] || exit 1
+	: >"$LOGFILE"
+	_dispatch_max_prefilter_cached_block "$held" "$TEST_ROOT/outcomes" || exit 1
+	grep -q 'cross-cycle block:terminal_blocker_session_cap_hold' "$LOGFILE" || exit 1
+	changed=$(jq -c '.updatedAt = "2026-10-13T00:00:01Z" | .labels += ["retry"]' <<<"$held")
+	if _dispatch_negative_cache_reason "$changed"; then exit 1; fi
+	rm -f "$cache"
+) || exit 1
+printf 'PASS session-cap hold hints: classified benign, cached across cycles, invalidated on edit\n'
 
 printf 'PASS dispatch-candidate-failure-reasons\n'

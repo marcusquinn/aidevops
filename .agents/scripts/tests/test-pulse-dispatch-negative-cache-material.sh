@@ -264,5 +264,25 @@ check "record falls back to metadata material when the read fails" prefixed "$(m
 	printf 'PASS production candidate preserves its baseline through ceremony and refusal recording\n'
 ) || FAIL=$((FAIL + 1))
 
+# GH#42389: terminal_blocker_session_cap_hold records body material, hits on steady state,
+# refreshes across ops-only bumps, and misses on real body/comment changes.
+(
+	rm -f "$CACHE_FILE" "$GH_CALLS"
+	_DISPATCH_NEGATIVE_CACHE_SOURCE_KEY=""
+	ISSUE_JSON=$(issue_at "$OLD")
+	_dispatch_negative_cache_record "$(candidate_at "$OLD")" terminal_blocker_session_cap_hold
+	[[ "$(material_field)" == body:* ]] || exit 1
+	[[ "$(_dispatch_negative_cache_reason "$(candidate_at "$OLD")" 2>/dev/null)" == terminal_blocker_session_cap_hold ]] || exit 1
+	_DISPATCH_NEGATIVE_CACHE_SOURCE_KEY=""
+	ISSUE_JSON=$(issue_at "$NEW")
+	COMMENTS_JSON="$OPS_COMMENTS"
+	[[ "$(_dispatch_negative_cache_reason "$(candidate_at "$NEW")" 2>/dev/null)" == terminal_blocker_session_cap_hold ]] || exit 1
+	_DISPATCH_NEGATIVE_CACHE_SOURCE_KEY=""
+	NEW2="2026-11-14T10:06:00Z"
+	ISSUE_JSON=$(issue_at "$NEW2" "spec split v2")
+	if _dispatch_negative_cache_reason "$(candidate_at "$NEW2")" >/dev/null 2>&1; then exit 1; fi
+	printf 'PASS session-cap hold material cache: body-pinned, ops-refresh, edit-invalidated\n'
+) || FAIL=$((FAIL + 1))
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

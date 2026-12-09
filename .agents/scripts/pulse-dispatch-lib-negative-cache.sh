@@ -294,7 +294,7 @@ _dispatch_negative_cache_record() {
 	local candidate="$1" reason="$2" pr="${3:-}" fingerprint="${4:-}" owner_path="${5:-}"
 	local fields="" issue="" repo="" updated="" file="" tmp="" checkpoint_boundary="" material=""
 	if ! _dispatch_maintainer_gate_reason "$reason"; then
-		case "$reason" in dedup_active_claim | dedup_active_claim_live_owner | dedup_active_claim_durable_launch | dedup_pr_evidence | worker_draft_checkpoint_blocked | stale_draft_checkpoint | worker_draft_checkpoint_cooldown | terminal_blocker_circuit | terminal_blocker_backoff | terminal_blocker_fleet_hold | zero_attempt_backoff | "$_DISPATCH_LIVE_OWNER_HOLD_REASON" | "$_DISPATCH_CONSOLIDATION_CHILD_REASON") ;; *) return 0 ;; esac
+		case "$reason" in dedup_active_claim | dedup_active_claim_live_owner | dedup_active_claim_durable_launch | dedup_pr_evidence | worker_draft_checkpoint_blocked | stale_draft_checkpoint | worker_draft_checkpoint_cooldown | terminal_blocker_circuit | terminal_blocker_backoff | terminal_blocker_fleet_hold | terminal_blocker_session_cap_hold | zero_attempt_backoff | "$_DISPATCH_LIVE_OWNER_HOLD_REASON" | "$_DISPATCH_CONSOLIDATION_CHILD_REASON") ;; *) return 0 ;; esac
 	fi
 	if [[ "$reason" == "$_DISPATCH_LIVE_OWNER_HOLD_REASON" ]]; then
 		[[ "$pr" =~ ^[1-9][0-9]*$ && "$fingerprint" =~ ^[A-Za-z0-9_.:-]+$ && -n "$owner_path" ]] || return 0
@@ -433,7 +433,7 @@ _dispatch_claimed_owner_draft_hold() {
 _dispatch_negative_cache_self_validating_reason() {
 	local reason="$1"
 	case "$reason" in
-	terminal_blocker_circuit | terminal_blocker_backoff | terminal_blocker_fleet_hold | zero_attempt_backoff | worker_draft_checkpoint_blocked | stale_draft_checkpoint | worker_draft_checkpoint_cooldown | dedup_pr_evidence | "$_DISPATCH_LIVE_OWNER_HOLD_REASON" | "$_DISPATCH_CONSOLIDATION_CHILD_REASON")
+	terminal_blocker_circuit | terminal_blocker_backoff | terminal_blocker_fleet_hold | terminal_blocker_session_cap_hold | zero_attempt_backoff | worker_draft_checkpoint_blocked | stale_draft_checkpoint | worker_draft_checkpoint_cooldown | dedup_pr_evidence | "$_DISPATCH_LIVE_OWNER_HOLD_REASON" | "$_DISPATCH_CONSOLIDATION_CHILD_REASON")
 		return 0
 		;;
 	esac
@@ -487,7 +487,7 @@ _dispatch_negative_cache_refresh_revision() {
 _dispatch_negative_cache_reason_ttl() {
 	local reason="$1"
 	case "$reason" in
-	terminal_blocker_circuit) printf '%s\n' "$_DISPATCH_TERMINAL_CIRCUIT_CACHE_TTL_SECONDS" ;;
+	terminal_blocker_circuit | terminal_blocker_session_cap_hold) printf '%s\n' "$_DISPATCH_TERMINAL_CIRCUIT_CACHE_TTL_SECONDS" ;;
 	# GH#36214: the zero-attempt backoff is windowed and self-expiring like
 	# the unknown-blocker backoff; a reset comment bumps updatedAt at once.
 	# GH#36772: a fleet hold can wake on runner capability without an
@@ -553,7 +553,7 @@ _dispatch_negative_cache_reason() {
 		current=$(_dispatch_checkpoint_pr_head "$repo" "$pr" "$checkpoint_mode") || return 1
 		[[ -n "$owner_path" && "$current" == "$owner_path" ]] || return 1
 		;;
-	terminal_blocker_circuit | terminal_blocker_backoff | zero_attempt_backoff | terminal_blocker_fleet_hold) ;;
+	terminal_blocker_circuit | terminal_blocker_backoff | zero_attempt_backoff | terminal_blocker_fleet_hold | terminal_blocker_session_cap_hold) ;;
 	dedup_active_claim | dedup_active_claim_live_owner | dedup_active_claim_durable_launch)
 		# Empty worker pools must retain the authoritative active-claim recheck
 		# for claims this runner could own. GH#37780: an empty local pool says

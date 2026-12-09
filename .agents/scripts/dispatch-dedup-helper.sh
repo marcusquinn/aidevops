@@ -1266,6 +1266,12 @@ _classify_runtime_dispatch_blocker_reason() {
 			printf 'terminal_blocker_fleet_hold\n'
 			return 0
 			;;
+		*terminal_blocker_session_cap_hold*)
+			# GH#42389: a session-cap hold wakes on a split, brief edit, or
+			# trusted retry comment; all bump updatedAt, like the circuit hold.
+			printf 'terminal_blocker_session_cap_hold\n'
+			return 0
+			;;
 		*runner_capability_unmet*)
 			# GH#33743: runner-local capability deferral, retried after cooldown.
 			printf 'runner_capability_unmet\n'
