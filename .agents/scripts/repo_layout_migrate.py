@@ -22,6 +22,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Iterable, NamedTuple
 
+from opencode_db_compat import v2_db_path
 from repo_layout_common import (
     MigrationError as MigrationError,
     atomic_write as atomic_write,
@@ -156,7 +157,7 @@ def plan_consumers(args: argparse.Namespace, mappings: dict[str, str]) -> dict[s
     }
     consumers["repos_json"] = repos_json_consumer(repos_json, mappings)
     consumers["tabby"] = tabby_consumer(tabby, mappings)
-    for database in consumer_database_paths(opencode, isolated_root):
+    for database in consumer_database_paths(opencode, isolated_root, include_v2=not args.opencode_db, home=home):
         consumers["databases"].append(sqlite_consumer(database, mappings))
     consumers["markers"] = recovery_marker_consumers(recovery_root, mappings)
     return consumers
@@ -203,11 +204,21 @@ def tabby_consumer(path: Path | None, mappings: dict[str, str]) -> dict[str, Any
     }
 
 
-def consumer_database_paths(opencode: Path | None, isolated_root: Path | None) -> list[Path]:
+def consumer_database_paths(
+    opencode: Path | None,
+    isolated_root: Path | None,
+    *,
+    include_v2: bool = False,
+    home: Path | None = None,
+) -> list[Path]:
     """Return de-duplicated local runtime database consumers."""
     paths = [opencode] if opencode and opencode.is_file() else []
     if isolated_root and isolated_root.is_dir():
         paths.extend(sorted(isolated_root.glob("*/opencode/opencode.db")))
+    if include_v2:
+        v2_db = v2_db_path(home)
+        if v2_db is not None:
+            paths.append(v2_db)
     return list(dict.fromkeys(paths))
 
 

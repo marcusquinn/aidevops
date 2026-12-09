@@ -11,6 +11,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from opencode_db_compat import v2_db_path
 from session_time_common import path_matches, safe_int
 
 # Project only the message fields the interval engine reads. Selecting the raw
@@ -185,7 +186,23 @@ def db_paths(home, explicit):
         for data in sorted(glob.glob(str(work / launcher / "*" / "opencode"))):
             paths.append(Path(data) / "opencode.db")
             paths.extend(archive_segments(Path(data)))
-    return [item for item in paths if item.is_file()]
+    # Isolated OpenCode 2 runtime DB + archives (GH#35902).
+    v2_db = v2_db_path(home)
+    if v2_db is not None:
+        paths.append(v2_db)
+        paths.extend(archive_segments(v2_db.parent))
+    deduped, seen = [], set()
+    for item in paths:
+        if not item.is_file():
+            continue
+        try:
+            key = (item.stat().st_dev, item.stat().st_ino)
+        except OSError:
+            continue
+        if key not in seen:
+            seen.add(key)
+            deduped.append(item)
+    return deduped
 
 
 def note_scan(db_path):

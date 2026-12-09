@@ -15,6 +15,7 @@ import time
 from typing import Any
 
 from buzz_doctor_worktrees import expand_path
+from opencode_db_compat import extract_v2_tool_calls, parse_json_dict, table_columns
 
 POLICY_BLOCK_RE = re.compile(r"(?:^|\n|\b)BLOCKED(?:\s+by\b|\s*:)", re.IGNORECASE)
 HIGH_ERROR_RATE_THRESHOLD = 0.30
@@ -53,15 +54,34 @@ def _scan_shard_db(db_path: Path, cutoff_ms: int) -> tuple[int, int, int]:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.5)
         conn.execute("PRAGMA busy_timeout = 500")
         conn.execute("PRAGMA query_only = ON")
-        cursor = conn.execute(
-            "SELECT data FROM part WHERE time_created >= ? AND json_extract(data, '$.type') = 'tool'",
-            (cutoff_ms,),
-        )
-        for (raw_data,) in cursor:
-            t_inc, f_inc, b_inc = _classify_tool_part(raw_data)
-            total += t_inc
-            failed += f_inc
-            blocked += b_inc
+        if table_columns(conn, "part"):
+            cursor = conn.execute(
+                "SELECT data FROM part WHERE time_created >= ? AND json_extract(data, '$.type') = 'tool'",
+                (cutoff_ms,),
+            )
+            for (raw_data,) in cursor:
+                t_inc, f_inc, b_inc = _classify_tool_part(raw_data)
+                total += t_inc
+                failed += f_inc
+                blocked += b_inc
+        if table_columns(conn, "session_message"):
+            cursor = conn.execute(
+                "SELECT id, time_created, data FROM session_message WHERE type = 'assistant' AND time_created >= ?",
+                (cutoff_ms,),
+            )
+            for msg_id, msg_ts, raw_data in cursor:
+                data = parse_json_dict(raw_data)
+                if data is None:
+                    continue
+                for call in extract_v2_tool_calls(data, str(msg_id), int(msg_ts or 0)):
+                    status = call["status"]
+                    if status == "completed":
+                        total += 1
+                    elif status == "error":
+                        total += 1
+                        failed += 1
+                        if POLICY_BLOCK_RE.search(call["error"]):
+                            blocked += 1
     except sqlite3.Error:
         return 0, 0, 0
     finally:

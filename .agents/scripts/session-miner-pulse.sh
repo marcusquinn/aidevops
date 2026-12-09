@@ -334,30 +334,46 @@ counts_add() {
 	return $?
 }
 
+_sqlite_has_table() {
+	local db_path="$1"
+	local table_name="$2"
+	local found=""
+	found=$(sqlite3 -readonly "$db_path" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='${table_name}' LIMIT 1;" 2>/dev/null || true)
+	[[ "$found" == "1" ]]
+	return $?
+}
+
 count_new_sessions() {
 	local db_path="$1"
 	local since_ts="$2"
 
-	local count
-	count=$(sqlite3 "${db_path}" "SELECT COUNT(*) FROM session WHERE time_created > ${since_ts};" 2>/dev/null || echo 0)
+	local count=0 v2_count=0 v1_count=0
+	if _sqlite_has_table "$db_path" "session_v2"; then
+		v2_count=$(sqlite3 -readonly "${db_path}" "SELECT COUNT(*) FROM session_v2 WHERE time_created > ${since_ts};" 2>/dev/null || echo 0)
+		[[ "$v2_count" =~ ^[0-9]+$ ]] || v2_count=0
+	fi
+	if _sqlite_has_table "$db_path" "session"; then
+		v1_count=$(sqlite3 -readonly "${db_path}" "SELECT COUNT(*) FROM session WHERE time_created > ${since_ts};" 2>/dev/null || echo 0)
+		[[ "$v1_count" =~ ^[0-9]+$ ]] || v1_count=0
+	fi
+	if [[ "$v2_count" -gt 0 && "$v1_count" -gt 0 ]]; then
+		count=$(sqlite3 -readonly "${db_path}" "SELECT COUNT(*) FROM (SELECT id FROM session_v2 WHERE time_created > ${since_ts} UNION SELECT id FROM session WHERE time_created > ${since_ts});" 2>/dev/null || echo $((v2_count + v1_count)))
+	else
+		count=$((v2_count + v1_count))
+	fi
 	echo "${count}"
 	return 0
 }
 
 # store_unchanged_since <db> <since_ms> — GH#41185: succeed only when a cheap
 # read-only probe proves the store has nothing newer than <since_ms>, so the
-# full extraction (a scan of every part/message row) can be skipped. Sessions
-# and messages are checked exactly (session is small; message has a
-# (session_id, time_created) index). Parts can be written after both their
-# session and message timestamps but have no time index, so the newest 1000 by
-# rowid (insertion order) are checked. Any doubt or error means "changed".
-# No look-back slack: a mined store's watermark is its newest record, so slack
-# would always see that record and the store would never be skipped again.
-# Vault-managed history is never probed: the extractor's Vault gate decides.
+# full extraction (a scan of every part/message row) can be skipped. Supports
+# OpenCode V1 (session/message/part), OpenCode V2 (session_v2/session_message),
+# and hybrid databases containing both generations.
 store_unchanged_since() {
 	local db_path="$1"
 	local since_ms="$2"
-	local changed=""
+	local changed="" has_v2=false has_v1=false
 	[[ "$since_ms" =~ ^[0-9]+$ ]] || return 1
 	if [[ "$db_path" == harness:* ]]; then
 		[[ "$(native_harness_probe "${db_path#harness:}" "$since_ms")" == unchanged ]] || return 1
@@ -365,12 +381,27 @@ store_unchanged_since() {
 	fi
 	[[ -z "${AIDEVOPS_VAULT_MANAGED_SESSION_HISTORY+x}" ]] || return 1
 	command -v sqlite3 >/dev/null 2>&1 || return 1
-	changed=$(sqlite3 -readonly "$db_path" "SELECT
-		EXISTS(SELECT 1 FROM session WHERE time_updated > ${since_ms})
-		OR EXISTS(SELECT 1 FROM message WHERE time_created > ${since_ms})
-		OR EXISTS(SELECT 1 FROM (SELECT time_created FROM part ORDER BY rowid DESC LIMIT 1000)
-			WHERE time_created > ${since_ms});" 2>/dev/null) || return 1
-	[[ "$changed" == 0 ]] || return 1
+	if _sqlite_has_table "$db_path" "session_v2" && _sqlite_has_table "$db_path" "session_message"; then
+		has_v2=true
+	fi
+	if _sqlite_has_table "$db_path" "session" && _sqlite_has_table "$db_path" "message" && _sqlite_has_table "$db_path" "part"; then
+		has_v1=true
+	fi
+	[[ "$has_v2" == true || "$has_v1" == true ]] || return 1
+	if [[ "$has_v2" == true ]]; then
+		changed=$(sqlite3 -readonly "$db_path" "SELECT
+			EXISTS(SELECT 1 FROM session_v2 WHERE time_updated > ${since_ms})
+			OR EXISTS(SELECT 1 FROM session_message WHERE time_created > ${since_ms});" 2>/dev/null) || return 1
+		[[ "$changed" == 0 ]] || return 1
+	fi
+	if [[ "$has_v1" == true ]]; then
+		changed=$(sqlite3 -readonly "$db_path" "SELECT
+			EXISTS(SELECT 1 FROM session WHERE time_updated > ${since_ms})
+			OR EXISTS(SELECT 1 FROM message WHERE time_created > ${since_ms})
+			OR EXISTS(SELECT 1 FROM (SELECT time_created FROM part ORDER BY rowid DESC LIMIT 1000)
+				WHERE time_created > ${since_ms});" 2>/dev/null) || return 1
+		[[ "$changed" == 0 ]] || return 1
+	fi
 	return 0
 }
 
@@ -1449,6 +1480,26 @@ mine_interactive_stores() {
 			log_error "Store ${store} skipped (${_store_error_class}); its watermark is unchanged"
 		fi
 	done < <(opencode_db_inventory "$db_path")
+	# Also mine the isolated OpenCode 2 database when present and not excluded
+	# by an explicit test-scoped OPENCODE_INTERACTIVE_ROOT without V2 overrides.
+	local v2_store=""
+	if [[ -z "${OPENCODE_INTERACTIVE_ROOT:-}" || -n "${AIDEVOPS_OPENCODE_V2_DATA_HOME:-}${AIDEVOPS_OPENCODE_V2_ROOT:-}" ]]; then
+		if declare -F opencode_db_v2_path >/dev/null 2>&1; then
+			v2_store=$(opencode_db_v2_path || true)
+		else
+			local v2_data="${AIDEVOPS_OPENCODE_V2_DATA_HOME:-${AIDEVOPS_OPENCODE_V2_ROOT:+${AIDEVOPS_OPENCODE_V2_ROOT}/data}}"
+			v2_data="${v2_data:-${HOME}/.aidevops/runtimes/opencode-v2/data}"
+			local v2_candidate="${v2_data}/opencode/opencode.db"
+			[[ -f "$v2_candidate" && ! -L "$v2_candidate" ]] && v2_store="$v2_candidate"
+		fi
+	fi
+	if [[ -n "$v2_store" && ! "$v2_store" -ef "$db_path" ]]; then
+		if ! mine_store "$v2_store" false "$primary_since"; then
+			_stores_failed=$((_stores_failed + 1))
+			pin_store_boundary "$v2_store" "$primary_since"
+			log_error "Store ${v2_store} skipped (${_store_error_class}); its watermark is unchanged"
+		fi
+	fi
 	return 0
 }
 

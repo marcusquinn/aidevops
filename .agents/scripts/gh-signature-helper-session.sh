@@ -25,6 +25,8 @@ _GH_SIG_SESSION_LIB_LOADED=1
 
 # Module-level constant: ISO 8601 date format for BSD date -j parsing
 _GH_SIG_ISO_FMT="%Y-%m-%dT%H:%M:%SZ"
+_GH_SIG_MSG_TABLE_V1="message"
+_GH_SIG_MSG_TABLE_V2="session_message"
 
 # Defensive SCRIPT_DIR fallback (test harnesses / direct sourcing)
 if [[ -z "${SCRIPT_DIR:-}" ]]; then
@@ -44,7 +46,56 @@ fi
 # but no tokens (GH#15486).
 
 _opencode_db_path() {
-	printf '%s' "${XDG_DATA_HOME:-${HOME}/.local/share}/opencode/opencode.db"
+	if [[ -n "${XDG_DATA_HOME:-}" ]]; then
+		printf '%s' "${XDG_DATA_HOME}/opencode/opencode.db"
+		return 0
+	fi
+	if [[ "${AIDEVOPS_OPENCODE_PROFILE:-}" == "v2" ]]; then
+		local v2_data="${AIDEVOPS_OPENCODE_V2_DATA_HOME:-${AIDEVOPS_OPENCODE_V2_ROOT:+${AIDEVOPS_OPENCODE_V2_ROOT}/data}}"
+		v2_data="${v2_data:-${HOME}/.aidevops/runtimes/opencode-v2/data}"
+		printf '%s' "${v2_data}/opencode/opencode.db"
+		return 0
+	fi
+	printf '%s' "${HOME}/.local/share/opencode/opencode.db"
+	return 0
+}
+
+_gh_sig_db_has_table() {
+	local db_path="$1"
+	local table_name="$2"
+	local found=""
+	found=$(sqlite3 "$db_path" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='${table_name}' LIMIT 1;" 2>/dev/null || true)
+	[[ "$found" == "1" ]]
+	return $?
+}
+
+_gh_sig_sessions_source() {
+	local db_path="$1"
+	local has_v2=false has_v1=false
+	_gh_sig_db_has_table "$db_path" "session_v2" && has_v2=true
+	_gh_sig_db_has_table "$db_path" "session" && has_v1=true
+	if [[ "$has_v2" == true && "$has_v1" == true ]]; then
+		printf "(SELECT id, directory, time_created FROM session_v2 UNION ALL SELECT id, directory, time_created FROM session WHERE id NOT IN (SELECT id FROM session_v2))"
+	elif [[ "$has_v2" == true ]]; then
+		printf "session_v2"
+	else
+		printf "session"
+	fi
+	return 0
+}
+
+_gh_sig_max_msg_time() {
+	local db_path="$1"
+	local quoted_session="$2"
+	local best=0 val="" table=""
+	for table in session_message message; do
+		_gh_sig_db_has_table "$db_path" "$table" || continue
+		val=$(sqlite3 "$db_path" "SELECT COALESCE(MAX(time_created), 0) FROM ${table} WHERE session_id=${quoted_session};" 2>/dev/null || echo "0")
+		if [[ "$val" =~ ^[0-9]+$ ]] && [[ "$val" -gt "$best" ]]; then
+			best="$val"
+		fi
+	done
+	printf '%s' "$best"
 	return 0
 }
 
@@ -167,10 +218,11 @@ _find_explicit_session_id() {
 		return 0
 	fi
 
-	local quoted_id
+	local quoted_id source_sql
 	quoted_id=$(_sql_quote "$explicit_session_id")
+	source_sql=$(_gh_sig_sessions_source "$db_path")
 	sqlite3 "$db_path" "
-		SELECT id FROM session
+		SELECT id FROM ${source_sql}
 		WHERE id=${quoted_id}
 		LIMIT 1
 	" 2>/dev/null || echo ""
@@ -202,8 +254,9 @@ _allow_pid_session_match() {
 _find_session_id() {
 	local db_path="$1"
 
-	local dir_list
+	local dir_list source_sql
 	dir_list=$(_build_session_dir_list)
+	source_sql=$(_gh_sig_sessions_source "$db_path")
 
 	local session_id=""
 
@@ -214,7 +267,7 @@ _find_session_id() {
 	# (not updated -- avoids picking long-running supervisor sessions)
 	if [[ -z "$session_id" ]] && [[ -n "$dir_list" ]]; then
 		session_id=$(sqlite3 "$db_path" "
-			SELECT id FROM session
+			SELECT id FROM ${source_sql}
 			WHERE directory IN (${dir_list})
 			ORDER BY time_created DESC LIMIT 1
 		" 2>/dev/null || echo "")
@@ -227,7 +280,7 @@ _find_session_id() {
 	# sessions on the same machine (GH#13012, GH#13046).
 	if [[ -z "$session_id" ]]; then
 		session_id=$(sqlite3 "$db_path" "
-			SELECT id FROM session
+			SELECT id FROM ${source_sql}
 			WHERE time_created > (strftime('%s','now') - 600) * 1000
 			ORDER BY time_created DESC LIMIT 1
 		" 2>/dev/null || echo "")
@@ -246,7 +299,7 @@ _find_session_id() {
 		if [[ -n "$epoch" ]]; then
 			local pid_start_ms=$((epoch * 1000))
 			session_id=$(sqlite3 "$db_path" "
-				SELECT id FROM session
+				SELECT id FROM ${source_sql}
 				WHERE directory IN (${dir_list})
 				ORDER BY ABS(time_created - ${pid_start_ms}) ASC LIMIT 1
 			" 2>/dev/null || echo "")
@@ -278,18 +331,27 @@ _sum_session_tokens_for_session() {
 		since_filter="AND time_created >= ${since_ms}"
 	fi
 
+	local msg_table="$_GH_SIG_MSG_TABLE_V1"
+	if _gh_sig_db_has_table "$db_path" "$_GH_SIG_MSG_TABLE_V2"; then
+		local v2_has_rows=""
+		v2_has_rows=$(sqlite3 "$db_path" "SELECT 1 FROM ${_GH_SIG_MSG_TABLE_V2} WHERE session_id=${quoted_session} AND json_type(data, '\$.tokens') = 'object' LIMIT 1;" 2>/dev/null || true)
+		if [[ "$v2_has_rows" == "1" ]] || ! _gh_sig_db_has_table "$db_path" "$_GH_SIG_MSG_TABLE_V1"; then
+			msg_table="$_GH_SIG_MSG_TABLE_V2"
+		fi
+	fi
+
 	sqlite3 "$db_path" "
 		SELECT COALESCE(SUM(COALESCE(
-			NULLIF(json_extract(data, '$.tokens.total'), 0),
-			COALESCE(json_extract(data, '$.tokens.input'), 0)
-			+ COALESCE(json_extract(data, '$.tokens.output'), 0)
-			+ COALESCE(json_extract(data, '$.tokens.reasoning'), 0)
-			+ COALESCE(json_extract(data, '$.tokens.cache.read'), 0)
-			+ COALESCE(json_extract(data, '$.tokens.cache.write'), 0)
+			NULLIF(json_extract(data, '\$.tokens.total'), 0),
+			COALESCE(json_extract(data, '\$.tokens.input'), 0)
+			+ COALESCE(json_extract(data, '\$.tokens.output'), 0)
+			+ COALESCE(json_extract(data, '\$.tokens.reasoning'), 0)
+			+ COALESCE(json_extract(data, '\$.tokens.cache.read'), 0)
+			+ COALESCE(json_extract(data, '\$.tokens.cache.write'), 0)
 		)), 0)
-		FROM message
+		FROM ${msg_table}
 		WHERE session_id=${quoted_session}
-		  AND json_type(data, '$.tokens') = 'object'
+		  AND json_type(data, '\$.tokens') = 'object'
 		  ${since_filter}
 	" 2>/dev/null || echo ""
 	return 0
@@ -485,7 +547,7 @@ _interactive_sig_boundary_advance() {
 		if [[ -r "$db_path" ]]; then
 			local quoted_session latest_ms
 			quoted_session=$(_sql_quote "$session_id")
-			latest_ms=$(sqlite3 "$db_path" "SELECT COALESCE(MAX(time_created), 0) FROM message WHERE session_id=${quoted_session};" 2>/dev/null || echo "0")
+			latest_ms=$(_gh_sig_max_msg_time "$db_path" "$quoted_session")
 			if [[ "$latest_ms" =~ ^[1-9][0-9]{12}$ ]] && [[ $((latest_ms + 1)) -gt "$next_ms" ]]; then
 				next_ms=$((latest_ms + 1))
 			fi
@@ -495,7 +557,7 @@ _interactive_sig_boundary_advance() {
 			if [[ -r "$ledger_path" ]]; then
 				while IFS=$'\t' read -r child_id _; do
 					[[ -n "$child_id" ]] || continue
-					child_ms=$(sqlite3 "$db_path" "SELECT COALESCE(MAX(time_created), 0) FROM message WHERE session_id=$(_sql_quote "$child_id");" 2>/dev/null || echo "0")
+					child_ms=$(_gh_sig_max_msg_time "$db_path" "$(_sql_quote "$child_id")")
 					if [[ "$child_ms" =~ ^[1-9][0-9]{12}$ ]] && [[ $((child_ms + 1)) -gt "$next_ms" ]]; then
 						next_ms=$((child_ms + 1))
 					fi
@@ -653,33 +715,41 @@ _detect_session_model() {
 		return 0
 	fi
 
-	# Prefer the current session model when supported by the installed schema.
-	local provider="" model_id=""
-	if [[ "$(sqlite3 "$db_path" "SELECT count(*) FROM pragma_table_info('session') WHERE name='model';" 2>/dev/null)" == "1" ]]; then
-		provider=$(sqlite3 "$db_path" "SELECT json_extract(model, '\$.providerID') FROM session WHERE id='${session_id}' AND json_valid(model);" 2>/dev/null || true)
-		model_id=$(sqlite3 "$db_path" "SELECT json_extract(model, '\$.id') FROM session WHERE id='${session_id}' AND json_valid(model);" 2>/dev/null || true)
-	fi
-	if [[ -z "$model_id" ]]; then
+	# Prefer the current session model when supported by the installed schema (V2 then V1).
+	local provider="" model_id="" s_table="" m_table=""
+	for s_table in session_v2 session; do
+		[[ -z "$model_id" ]] || break
+		if [[ "$(sqlite3 "$db_path" "SELECT count(*) FROM pragma_table_info('${s_table}') WHERE name='model';" 2>/dev/null)" == "1" ]]; then
+			provider=$(sqlite3 "$db_path" "SELECT json_extract(model, '\$.providerID') FROM ${s_table} WHERE id='${session_id}' AND json_valid(model);" 2>/dev/null || true)
+			model_id=$(sqlite3 "$db_path" "SELECT json_extract(model, '\$.id') FROM ${s_table} WHERE id='${session_id}' AND json_valid(model);" 2>/dev/null || true)
+		fi
+	done
+	for m_table in session_message message; do
+		[[ -z "$model_id" ]] || break
+		_gh_sig_db_has_table "$db_path" "$m_table" || continue
 		provider=$(sqlite3 "$db_path" "
 		SELECT COALESCE(json_extract(data, '\$.providerID'),
 		                json_extract(data, '\$.model.providerID'))
-		FROM message
+		FROM ${m_table}
 		WHERE session_id='${session_id}'
 		  AND COALESCE(json_extract(data, '\$.modelID'),
+		               json_extract(data, '\$.model.id'),
 		               json_extract(data, '\$.model.modelID')) IS NOT NULL
 		ORDER BY time_created DESC, id DESC LIMIT 1
 	" 2>/dev/null || echo "")
 
 		model_id=$(sqlite3 "$db_path" "
 		SELECT COALESCE(json_extract(data, '\$.modelID'),
+		                json_extract(data, '\$.model.id'),
 		                json_extract(data, '\$.model.modelID'))
-		FROM message
+		FROM ${m_table}
 		WHERE session_id='${session_id}'
 		  AND COALESCE(json_extract(data, '\$.modelID'),
+		               json_extract(data, '\$.model.id'),
 		               json_extract(data, '\$.model.modelID')) IS NOT NULL
 		ORDER BY time_created DESC, id DESC LIMIT 1
 	" 2>/dev/null || echo "")
-	fi
+	done
 
 	if [[ -n "$provider" ]] && [[ -n "$model_id" ]]; then
 		echo "${provider}/${model_id}"
@@ -764,12 +834,21 @@ _detect_session_type() {
 		return 0
 	fi
 
-	local user_msg_count
-	user_msg_count=$(sqlite3 "$db_path" "
-		SELECT COUNT(*) FROM message
-		WHERE session_id='${session_id}'
-		  AND json_extract(data, '$.role') = 'user'
-	" 2>/dev/null || echo "0")
+	local user_msg_count="0"
+	if _gh_sig_db_has_table "$db_path" "$_GH_SIG_MSG_TABLE_V2"; then
+		user_msg_count=$(sqlite3 "$db_path" "
+			SELECT COUNT(*) FROM ${_GH_SIG_MSG_TABLE_V2}
+			WHERE session_id='${session_id}'
+			  AND type = 'user'
+		" 2>/dev/null || echo "0")
+	fi
+	if [[ "${user_msg_count:-0}" -eq 0 ]] && _gh_sig_db_has_table "$db_path" "$_GH_SIG_MSG_TABLE_V1"; then
+		user_msg_count=$(sqlite3 "$db_path" "
+			SELECT COUNT(*) FROM ${_GH_SIG_MSG_TABLE_V1}
+			WHERE session_id='${session_id}'
+			  AND json_extract(data, '\$.role') = 'user'
+		" 2>/dev/null || echo "0")
+	fi
 
 	if [[ "$user_msg_count" -gt 1 ]] 2>/dev/null; then
 		echo "interactive"
@@ -861,7 +940,9 @@ _sum_child_tokens() {
 			local quoted_child child_exists=""
 			quoted_child=$(_sql_quote "$child_id")
 			if [[ -n "$db_path" ]]; then
-				child_exists=$(sqlite3 "$db_path" "SELECT id FROM session WHERE id=${quoted_child};" 2>/dev/null || true)
+				local child_src
+				child_src=$(_gh_sig_sessions_source "$db_path")
+				child_exists=$(sqlite3 "$db_path" "SELECT id FROM ${child_src} WHERE id=${quoted_child} LIMIT 1;" 2>/dev/null || true)
 			fi
 			if [[ -n "$child_exists" ]]; then
 				child_tokens=$(_sum_session_tokens_for_session "$db_path" "$child_id" "$window_ms")
@@ -917,14 +998,15 @@ _detect_session_time() {
 		return 0
 	fi
 
-	local session_seconds window_ms start_expr="time_created"
+	local session_seconds window_ms start_expr="time_created" source_sql
 	window_ms=$(_gh_sig_effective_since_ms "" "$since_ms_override")
 	if [[ -n "$window_ms" ]]; then
 		start_expr="MAX(time_created, ${window_ms})"
 	fi
+	source_sql=$(_gh_sig_sessions_source "$db_path")
 	session_seconds=$(sqlite3 "$db_path" "
 		SELECT (strftime('%s','now') * 1000 - ${start_expr}) / 1000
-		FROM session WHERE id='${session_id}'
+		FROM ${source_sql} WHERE id='${session_id}' LIMIT 1
 	" 2>/dev/null || echo "")
 
 	if [[ -n "$session_seconds" ]] && [[ "$session_seconds" -gt 0 ]] 2>/dev/null; then
