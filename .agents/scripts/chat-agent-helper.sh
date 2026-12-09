@@ -258,6 +258,13 @@ cmd_run_server() {
 	# behaviour (greeting, steering prompts) and enables the headless permission broker.
 	export AIDEVOPS_HEADLESS=1
 	export AIDEVOPS_CHAT_AGENT_PROFILE="$profile"
+	# Headless command policy denies loopback HTTP by default; the broker is this profile's own
+	# capability-checked endpoint (command_policy_localdev.py trusted_loopback_ports).
+	local broker_port
+	broker_port="$(_cfg "$profile" '.broker.port // empty')"
+	if [[ "$broker_port" =~ ^[0-9]+$ ]]; then
+		export AIDEVOPS_TRUSTED_LOOPBACK_PORTS="$broker_port"
+	fi
 	local key value
 	while IFS=$'\t' read -r key value; do
 		[[ "$key" =~ ^[A-Z_][A-Z0-9_]*$ ]] && export "${key}=${value}"
