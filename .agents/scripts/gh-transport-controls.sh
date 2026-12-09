@@ -184,20 +184,73 @@ _gh_transport_capture_errors() {
 	return "$rc"
 }
 
+# Print the local-admission retry delay, or -1 to skip the retry. A retry must
+# also leave the transport reserve (5s) before the shared call deadline, so a
+# second governor invocation never collides with the wrapper's kill; skipping
+# keeps invocation #1's rc=75 attempted=false evidence (GH#42355).
 _gh_transport_local_retry_delay() {
-	local metadata="$1" fallback="$2"
+	local metadata="$1" fallback="$2" call_deadline="${3:-}"
 	python3 -c '
 import json, math, sys, time
 with open(sys.argv[1], encoding="utf-8") as stream:
-    deadline = json.load(stream).get("retry_at")
-if deadline is None:
+    retry_at = json.load(stream).get("retry_at")
+if retry_at is None:
     delay = min(5.0, float(sys.argv[2]))
-elif isinstance(deadline, (int, float)) and not isinstance(deadline, bool) and math.isfinite(deadline):
-    delay = max(0.0, deadline - time.time())
+elif isinstance(retry_at, (int, float)) and not isinstance(retry_at, bool) and math.isfinite(retry_at):
+    delay = max(0.0, retry_at - time.time())
 else:
     delay = -1
+if 0 <= delay <= 5 and sys.argv[3]:
+    if time.time() + delay + 5.0 > float(sys.argv[3]):
+        delay = -1
 print(f"{delay:.6f}" if 0 <= delay <= 5 else "-1")
-' "$metadata" "$fallback"
+' "$metadata" "$fallback" "$call_deadline"
+	return $?
+}
+
+# Format epoch milliseconds as decimal epoch seconds into the named variable.
+_gh_transport_ms_epoch_into() {
+	local _gtme_var="$1" _gtme_ms="$2"
+	if [[ "$_gtme_ms" =~ ^[0-9]+$ ]]; then
+		printf -v "$_gtme_var" '%d.%03d' "$((_gtme_ms / 1000))" "$((_gtme_ms % 1000))"
+	else
+		printf -v "$_gtme_var" '%s' ""
+	fi
+	return 0
+}
+
+# One wall-clock window shared by a REST read and its single local-admission
+# retry (GH#42355). _GHGT_CALL_STARTED is the shim start, the pacing anchor
+# both governor invocations count elapsed time from. _GHGT_CALL_DEADLINE is
+# the tightest of the wrapper's per-call deadline, the aggregate operation
+# deadline and this read's own timeout from that start; the retry gate uses it.
+# Explicit deadlines reach the governor through the inherited environment.
+# Both are decimal epoch seconds, or empty when no clock is available.
+_gh_transport_call_window() {
+	local start_ms="$1"
+	local read_timeout="${AIDEVOPS_GH_READ_TIMEOUT:-15}" candidate="" deadline_ms=""
+	[[ "$read_timeout" =~ ^[0-9]{1,6}$ ]] || read_timeout=15
+	if [[ "$start_ms" =~ ^[0-9]+$ ]]; then
+		deadline_ms=$((start_ms + 10#$read_timeout * 1000))
+	fi
+	for candidate in "${AIDEVOPS_GH_CALL_DEADLINE_EPOCH:-}" "${AIDEVOPS_GH_DEADLINE_EPOCH:-}"; do
+		[[ "$candidate" =~ ^[0-9]{1,11}$ ]] || continue
+		candidate=$((10#$candidate * 1000))
+		if [[ -z "$deadline_ms" || "$candidate" -lt "$deadline_ms" ]]; then
+			deadline_ms="$candidate"
+		fi
+	done
+	_gh_transport_ms_epoch_into _GHGT_CALL_STARTED "$start_ms"
+	_gh_transport_ms_epoch_into _GHGT_CALL_DEADLINE "$deadline_ms"
+	return 0
+}
+
+# Run one governor invocation inside the current call window.
+_gh_transport_governor() {
+	local metadata="$1" executable="$2" error_file="$3"
+	shift 3
+	AIDEVOPS_GH_CALL_STARTED_EPOCH="${_GHGT_CALL_STARTED:-}" \
+		python3 "${_GHGT_DIR}/gh-transport-governor.py" "$metadata" "$executable" "$@" 2>"$error_file"
 	return $?
 }
 
@@ -246,7 +299,8 @@ _gh_transport_run_rest() {
 	_shim_timing rest_tempfiles
 	_gh_now_ms_into start_ms || start_ms=""
 	_shim_timing rest_clock
-	python3 "${_GHGT_DIR}/gh-transport-governor.py" "$metadata" "$executable" "$@" 2>"$error_file" || rc=$?
+	_gh_transport_call_window "$start_ms"
+	_gh_transport_governor "$metadata" "$executable" "$error_file" "$@" || rc=$?
 	_shim_timing governor_total
 	# Parse only the bounded governor metadata; reuse it for the final log.
 	IFS='|' read -r attempted deferred_by status resource remaining reset retry_after cost used fingerprint sampled_at request_method endpoint_class endpoint_family < <(jq -r \
@@ -265,12 +319,12 @@ _gh_transport_run_rest() {
 	if [[ "$rc" -eq 75 && "$attempted" != true && "$deferred_by" == "local_admission" ]]; then
 		local retry_delay="${AIDEVOPS_GH_LOCAL_ADMISSION_RETRY_DELAY_SECONDS:-1}"
 		[[ "$retry_delay" =~ ^[0-5]([.][0-9]+)?$ ]] || retry_delay=1
-		retry_delay=$(_gh_transport_local_retry_delay "$metadata" "$retry_delay") || retry_delay=-1
+		retry_delay=$(_gh_transport_local_retry_delay "$metadata" "$retry_delay" "${_GHGT_CALL_DEADLINE:-}") || retry_delay=-1
 		if [[ "$retry_delay" != -1 ]]; then
 			sleep "$retry_delay"
 			: >"$error_file"
 			rc=0
-			python3 "${_GHGT_DIR}/gh-transport-governor.py" "$metadata" "$executable" "$@" 2>"$error_file" || rc=$?
+			_gh_transport_governor "$metadata" "$executable" "$error_file" "$@" || rc=$?
 			IFS='|' read -r attempted deferred_by status resource remaining reset retry_after cost used fingerprint sampled_at request_method endpoint_class endpoint_family < <(jq -r \
 				'[.attempted,.deferred_by,.status,.resource,.remaining,.reset,.retry_after,.cost,.used,.auth_fingerprint,.sampled_at,.request_method,.endpoint_class,.endpoint_family] |
 				map(if . == null then "x" else tostring end) | join("|")' "$metadata" 2>/dev/null)

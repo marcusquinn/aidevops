@@ -623,6 +623,36 @@ _gh_timeout_budget_seconds() {
 	return 0
 }
 
+# GH#42355: absolute wall-clock deadline of one bounded wrapper call, clamped to
+# the aggregate deadline, so the gh shim and transport governor can defer
+# cleanly (rc=75) before this wrapper's timeout kills them (rc=124). Prints
+# nothing when the budget is not whole seconds or no clock is available.
+# _gh_with_timeout exports it function-locally, only for bounded calls
+# (commands always; functions under an aggregate deadline), so nested or later
+# calls never inherit a stale value.
+_gh_timeout_call_deadline_epoch() {
+	local secs="$1"
+	local deadline_epoch="$2"
+	local fallback_ms="$3"
+	local now_epoch="${EPOCHSECONDS:-}"
+	local call_deadline=""
+	[[ "$secs" =~ ^[0-9]+$ ]] || return 0
+	if [[ ! "$now_epoch" =~ ^[1-9][0-9]*$ ]]; then
+		if [[ "$fallback_ms" =~ ^[1-9][0-9]*$ ]]; then
+			now_epoch=$((fallback_ms / 1000))
+		else
+			now_epoch=$(date +%s 2>/dev/null) || return 0
+			[[ "$now_epoch" =~ ^[1-9][0-9]*$ ]] || return 0
+		fi
+	fi
+	call_deadline=$((now_epoch + secs))
+	if [[ "$deadline_epoch" =~ ^[0-9]+$ ]] && [[ "$deadline_epoch" -lt "$call_deadline" ]]; then
+		call_deadline="$deadline_epoch"
+	fi
+	printf '%s\n' "$call_deadline"
+	return 0
+}
+
 # GH#35194: a successful transport is not a successful read if local response
 # replay fails. Preserve failed transport status; never retry transport here.
 # Write status semantics remain unchanged to avoid replaying an applied mutation.
@@ -672,6 +702,13 @@ _gh_with_timeout() {
 	local out_file=""
 	local rc=0
 	local temp_root="${AIDEVOPS_TEMP_DIR:-$HOME/.aidevops/.agent-workspace/tmp}"
+	# GH#42355: scoped export of this call's deadline when bounded; empty when
+	# not, so a stale inherited value never applies (see helper above).
+	local AIDEVOPS_GH_CALL_DEADLINE_EPOCH=""
+	if [[ "$deadline_epoch" =~ ^[0-9]+$ ]] || [[ -z "$cmd" ]] || ! declare -f "$cmd" >/dev/null; then
+		AIDEVOPS_GH_CALL_DEADLINE_EPOCH=$(_gh_timeout_call_deadline_epoch "$secs" "$deadline_epoch" "$timeout_start_ms")
+	fi
+	export AIDEVOPS_GH_CALL_DEADLINE_EPOCH
 	# Interrupted calls leave diagnostics in the age-cleaned managed workspace.
 	[[ -d "$temp_root" ]] || mkdir -p "$temp_root" 2>/dev/null || true
 	if [[ -n "$cmd" ]] && declare -f "$cmd" >/dev/null; then

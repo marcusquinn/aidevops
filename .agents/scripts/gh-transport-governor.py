@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import signal
 import sqlite3
@@ -54,17 +55,52 @@ def check_interrupted():
         raise SystemExit(128 + INTERRUPTED_SIGNAL)
 
 
+NATIVE_TIMEOUT_SECONDS = 90
+ADMISSION_WAIT_CEILING_SECONDS = 10
+# Admission must leave this much of a wall-clock call deadline for native
+# transport and response handling (GH#42355).
+TRANSPORT_RESERVE_SECONDS = 5
+
+
+def _epoch_env(name: str) -> float | None:
+    try:
+        value = float(os.environ.get(name, ""))
+    except ValueError:
+        return None
+    return value if math.isfinite(value) and value > 0 else None
+
+
+def call_deadline() -> float | None:
+    """Tightest explicit wall-clock deadline (epoch seconds) for this call.
+
+    The wrapper exports AIDEVOPS_GH_CALL_DEADLINE_EPOCH for the exact call it
+    bounds; AIDEVOPS_GH_DEADLINE_EPOCH caps an aggregate operation.
+    """
+    deadlines = [value for value in (_epoch_env("AIDEVOPS_GH_CALL_DEADLINE_EPOCH"),
+                                     _epoch_env("AIDEVOPS_GH_DEADLINE_EPOCH")) if value is not None]
+    return min(deadlines) if deadlines else None
+
+
+def _native_timeout(deadline: float | None) -> float:
+    if deadline is None:
+        return NATIVE_TIMEOUT_SECONDS
+    return min(NATIVE_TIMEOUT_SECONDS, max(1.0, deadline - time.time()))
+
+
 def execute(executable: str, args: list[str], output, environment: dict[str, str],
-            errors=None) -> int:
+            errors=None, deadline: float | None = None) -> int:
     check_interrupted()
+    # An explicit call deadline ends the child here, where finally reaps it and
+    # the caller still releases its reservation, instead of an outer rc=124 kill.
+    limit = _native_timeout(deadline)
     child = subprocess.Popen([executable, *args], stdout=output, stderr=errors, env=environment)
-    deadline = time.monotonic() + 90
+    expires = time.monotonic() + limit
     try:
         while True:
             check_interrupted()
-            remaining = deadline - time.monotonic()
+            remaining = expires - time.monotonic()
             if remaining <= 0:
-                raise subprocess.TimeoutExpired(child.args, 90)
+                raise subprocess.TimeoutExpired(child.args, limit)
             try:
                 return child.wait(timeout=min(0.2, remaining))
             except subprocess.TimeoutExpired:
@@ -113,25 +149,45 @@ class _PhaseTimer:
                   file=sys.stderr)
             self.tick = now
 
-    def admit(self, budget: Budget, resource: str) -> str:
+    def admit(self, budget: Budget, resource: str, call_started: float | None = None) -> str:
         if not self.enabled:
-            return _acquire(budget, resource)
+            return _acquire(budget, resource, call_started)
         timed = _AdmissionTimer(budget)
         started = time.monotonic()
         try:
-            return _acquire(timed, resource)
+            return _acquire(timed, resource, call_started)
         finally:
             total_ms = (time.monotonic() - started) * 1000
             print(f"[gh-shim-timing] phase=sqlite_admission elapsed_ms={timed.sqlite_ms:.1f} "
                   f"pacing_ms={max(0.0, total_ms - timed.sqlite_ms):.1f}", file=sys.stderr)
 
 
-def _acquire(budget: Budget, resource: str) -> str:
-    # Admission waits are not failed HTTP attempts. Fit pacing inside the normal
-    # read timeout while leaving five seconds for transport and response handling.
+def _admission_ceiling(call_started: float | None = None) -> float:
+    """Wall-clock epoch after which admission defers instead of sleeping.
+
+    Pacing fits inside the normal read timeout, measured from the shim's call
+    start (AIDEVOPS_GH_CALL_STARTED_EPOCH, shared by a local-admission retry)
+    so interpreter startup, credential identity, SQLite open and an earlier
+    invocation all count. An explicit call deadline keeps the transport reserve.
+    """
     timeout = os.environ.get("AIDEVOPS_GH_READ_TIMEOUT", "15")
     timeout = int(timeout) if timeout.isdecimal() else 15
-    deadline = time.monotonic() + min(10, max(0, timeout - 5))
+    now = time.time()
+    anchor = _epoch_env("AIDEVOPS_GH_CALL_STARTED_EPOCH")
+    if anchor is None or anchor > now:
+        anchor = now if call_started is None else min(call_started, now)
+    ceiling = anchor + min(ADMISSION_WAIT_CEILING_SECONDS, max(0, timeout - TRANSPORT_RESERVE_SECONDS))
+    deadline = call_deadline()
+    if deadline is not None:
+        ceiling = min(ceiling, deadline - TRANSPORT_RESERVE_SECONDS)
+    return ceiling
+
+
+def _acquire(budget: Budget, resource: str, call_started: float | None = None) -> str:
+    # Admission waits are not failed HTTP attempts. Never sleep past the shared
+    # call ceiling: defer cleanly (rc=75, attempted=false) before the wrapper's
+    # wall-clock timeout would kill this process with rc=124 (GH#42355).
+    deadline = time.monotonic() + (_admission_ceiling(call_started) - time.time())
     while True:
         try:
             return budget.acquire(resource)
@@ -235,14 +291,14 @@ def run(metadata: Path, executable: str, args: list[str]) -> int:
             resolve_owner_proof((executable, host), credential, environment, directory)
         budget = Budget(directory, scope_key(host, owner), credential, attributed=attributed)
         phase("sqlite_open")
-        reservation = phase_timer.admit(budget, resource)
+        reservation = phase_timer.admit(budget, resource, started)
         phase("sqlite_admission_and_pacing")
         conditional = open_conditional_entry(directory, credential, args, shape)
         with tempfile.TemporaryFile(dir=temp_dir) as output, conditional.stderr_buffer(temp_dir) as errors:
             native_args = args if include else [*args, "--include"]
             native_args = [*native_args, *conditional.validator_args()]
             metadata.write_text('{"attempted":true}', encoding="utf-8")
-            rc = execute(executable, native_args, output, environment, errors)
+            rc = execute(executable, native_args, output, environment, errors, call_deadline())
             # Sample time belongs to the response, not to the later log append.
             sampled_at = int(time.time())
             phase("native_gh")
