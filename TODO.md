@@ -2575,3 +2575,5 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 - [x] t19637 fix(worktree-archive): sparse-checkout worktrees fail archive snapshot with git_admin:unknown_entry:info and are never retired #bug ref:GH#42213 pr:#42219 completed:2026-12-09
 
 - [x] t19639 repo-activity-digest: daily repository digest for chat-agent update channels #feat ref:GH#42276 logged:2026-12-09 pr:#42278 completed:2026-12-09
+
+- [ ] t19650 dispatch: claim-ready abort under GitHub core pressure wastes the launch and blocks redispatch for 2 h #auto-dispatch #bug tier:thinking ref:GH#42340 logged:2026-12-09
