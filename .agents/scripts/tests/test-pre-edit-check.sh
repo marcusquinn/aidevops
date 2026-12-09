@@ -137,6 +137,40 @@ test_allows_linked_worktree_edits() {
 	return 0
 }
 
+test_feature_auto_branch_checkpoint_note_matches_caller_mode() {
+	local interactive_wt="${TEST_ROOT}/auto-checkpoint-interactive"
+	local headless_wt="${TEST_ROOT}/auto-checkpoint-headless"
+	"$GIT_BIN" -C "$TEST_ROOT" worktree add "$interactive_wt" -b feature/auto-20261209-gh42294-int >/dev/null 2>&1
+	"$GIT_BIN" -C "$TEST_ROOT" worktree add "$headless_wt" -b feature/auto-20261209-gh42294-hl >/dev/null 2>&1
+
+	local interactive_out=""
+	local interactive_rc=0
+	interactive_out=$(AIDEVOPS_SESSION_ORIGIN="" AIDEVOPS_HEADLESS="" FULL_LOOP_HEADLESS="" \
+		run_helper "$interactive_wt" 2>&1) || interactive_rc=$?
+
+	if [[ "$interactive_rc" -eq 0 ]] && [[ "$interactive_out" != *"command not found"* ]] &&
+		[[ "$interactive_out" == *"NOTE:"*"Worker checkpoint branch claimed by this session."* ]]; then
+		print_result "feature/auto-* branch prints interactive checkpoint note without command not found" 0
+	else
+		print_result "feature/auto-* branch prints interactive checkpoint note without command not found" 1 \
+			"exit=${interactive_rc} output=${interactive_out}"
+	fi
+
+	local headless_out=""
+	local headless_rc=0
+	headless_out=$(AIDEVOPS_HEADLESS="true" AIDEVOPS_SESSION_ORIGIN="" FULL_LOOP_HEADLESS="" \
+		run_helper "$headless_wt" 2>&1) || headless_rc=$?
+
+	if [[ "$headless_rc" -eq 0 ]] && [[ "$headless_out" != *"command not found"* ]] &&
+		[[ "$headless_out" != *"Worker checkpoint branch claimed by this session."* ]]; then
+		print_result "feature/auto-* branch omits interactive checkpoint note for headless worker" 0
+	else
+		print_result "feature/auto-* branch omits interactive checkpoint note for headless worker" 1 \
+			"exit=${headless_rc} output=${headless_out}"
+	fi
+	return 0
+}
+
 test_namespaced_task_assignee_lookup() {
 	local task_id="to01j2abc3def4gh5jkm6npq7rst-42.3"
 	printf '%s\n' "- [ ] ${task_id} Namespaced assignee fixture assignee:other@example" >"${TEST_ROOT}/TODO.md"
@@ -939,6 +973,7 @@ main() {
 
 	test_blocks_headless_edits_on_main_with_worktree_guidance
 	test_allows_linked_worktree_edits
+	test_feature_auto_branch_checkpoint_note_matches_caller_mode
 	test_namespaced_task_assignee_lookup
 	test_malformed_task_assignee_fails_closed
 	test_worker_env_does_not_bypass_canonical_guard
