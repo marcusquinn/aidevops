@@ -167,10 +167,11 @@ reset_case
 make_tree "aidevops-release-801-${DEAD_PID}"
 make_tree "aidevops-release-802-${DEAD_PID}"
 make_tree "aidevops-release-reconcile-3.41.0-${DEAD_PID}"
+make_tree "aidevops-release-reconcile-3.41.0-${LIVE_PID}"
 STUB_LANE_RC=0
-STUB_LANE_JSON='{"active":true,"source_pr":801,"tag":"v3.41.0","executor":{"pid":1}}'
+STUB_LANE_JSON="{\"active\":true,\"source_pr\":801,\"tag\":\"v3.41.0\",\"executor\":{\"pid\":${LIVE_PID}}}"
 _full_loop_release_reap_with_lane owner/repo 10
-check "active lane keeps its trees" "$([[ "$(count_removed)" == 1 ]] && [[ "$(removed "aidevops-release-802-${DEAD_PID}" release-preparation-stale)" == true ]] && echo true || echo false)"
+check "active lane keeps its executor reconcile tree and reaps dead-executor same-tag tree" "$([[ "$(count_removed)" == 2 ]] && [[ "$(removed "aidevops-release-802-${DEAD_PID}" release-preparation-stale)" == true ]] && [[ "$(removed "aidevops-release-reconcile-3.41.0-${DEAD_PID}" release-reconcile-stale)" == true ]] && [[ "$(not_removed "aidevops-release-reconcile-3.41.0-${LIVE_PID}" release-reconcile-stale)" == true ]] && echo true || echo false)"
 reset_case
 make_tree "aidevops-release-803-${DEAD_PID}"
 STUB_LANE_JSON='{"active":false,"source_pr":803,"tag":null,"executor":{"pid":1}}'
@@ -270,6 +271,42 @@ check "marker directory contents count" "$(recently_active "${MARKER_TREE}-dir")
 check "nested marker-named entry counts" "$(recently_active "${MARKER_TREE}-nested")"
 check "marker symlink counts" "$(recently_active "${MARKER_TREE}-symlink")"
 check "unreadable tree fails closed" "$(recently_active "$BASE/missing-tree")"
+
+# 10. GH#42233: _full_loop_release_declare_lifecycle_owner binds worktree
+# creation to this executor PID rather than an inherited Pulse service unit.
+owner_decl_ok="false"
+if (
+	export AIDEVOPS_MANAGED_WORKTREE_RUN_UNIT="aidevops-supervisor-pulse.service"
+	export SYSTEMD_EXEC_PID="999999"
+	export AIDEVOPS_WORKTREE_CREATE_OWNER_PID="999999"
+	export AIDEVOPS_LIFECYCLE_DISABLED=1
+	_full_loop_release_declare_lifecycle_owner
+	[[ "${AIDEVOPS_WORKTREE_CREATE_OWNER_PID:-}" == "$$" ]] &&
+		[[ "${AIDEVOPS_WORKTREE_CREATE_SESSION:-}" == release:*:"$$" ]]
+); then
+	owner_decl_ok="true"
+fi
+check "declare_lifecycle_owner binds AIDEVOPS_WORKTREE_CREATE_OWNER_PID to executor" "$owner_decl_ok"
+
+# 11. GH#42233: remove_worktree_path_permanently logs a skipped event when
+# native/lifecycle removal refuses.
+skip_log_ok="false"
+if (
+	export AIDEVOPS_CLEANUP_LOG="$ROOT/removal-audit.log"
+	# shellcheck source=../audit-worktree-removal-helper.sh
+	source "$SCRIPT_DIR/audit-worktree-removal-helper.sh"
+	worktree_removal_guard() { return 0; }
+	_worktree_remove_with_native_git() { return 1; }
+	rc=0
+	remove_worktree_path_permanently "$BASE/fake-control-tree" "test-caller" "release-control-stale" "release_worktree=release-control-stale" || rc=$?
+	[[ "$rc" -eq 1 ]] &&
+		[[ -f "$AIDEVOPS_CLEANUP_LOG" ]] &&
+		grep -q 'worktree-skipped' "$AIDEVOPS_CLEANUP_LOG" &&
+		grep -q 'lifecycle-refused' "$AIDEVOPS_CLEANUP_LOG"
+); then
+	skip_log_ok="true"
+fi
+check "remove_worktree_path_permanently logs lifecycle-refused skip" "$skip_log_ok"
 
 if [[ "$FAILURES" -ne 0 ]]; then
 	printf '%s failure(s)\n' "$FAILURES"

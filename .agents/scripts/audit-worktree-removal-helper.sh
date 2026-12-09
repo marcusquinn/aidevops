@@ -694,6 +694,9 @@ remove_worktree_path_permanently() {
 		return 0
 	fi
 
+	# GH#42233: record lifecycle/native refusal in the worktree removal audit log
+	# so repeated release-worktree retirement skips remain observable.
+	log_worktree_removal_event "$_WTAR_SKIPPED" "$caller" "$wt_path" "lifecycle-refused" "$_WTAR_MODE_SKIPPED" "$context"
 	return 1
 }
 

@@ -32,7 +32,16 @@ _FULL_LOOP_RELEASE_CALLER="full-loop-release-helper.sh"
 _full_loop_release_declare_lifecycle_owner() {
 	local executor_pid="$$"
 	local started_epoch=""
+	local release_session=""
 	unset AIDEVOPS_LIFECYCLE_RUNTIME_PID AIDEVOPS_LIFECYCLE_SESSION_ID
+	unset AIDEVOPS_WORKTREE_CREATE_OWNER_PID AIDEVOPS_WORKTREE_CREATE_SESSION
+	started_epoch=$(date +%s 2>/dev/null || printf '0')
+	release_session="release:${started_epoch}:${executor_pid}"
+	# GH#42233: always bind registered worktree creation to this release
+	# executor PID so control, verifier, preparation, and reconcile trees
+	# never inherit a long-lived Pulse service unit PID (SYSTEMD_EXEC_PID).
+	export AIDEVOPS_WORKTREE_CREATE_OWNER_PID="$executor_pid"
+	export AIDEVOPS_WORKTREE_CREATE_SESSION="$release_session"
 	if [[ "${AIDEVOPS_LIFECYCLE_DISABLED:-0}" == 1 || "${AIDEVOPS_PRIVATE_WORKLOAD:-0}" == 1 ]]; then
 		return 0
 	fi
@@ -40,9 +49,8 @@ _full_loop_release_declare_lifecycle_owner() {
 	# shellcheck source=./worker-lifecycle-state.sh
 	source "${BASH_SOURCE[0]%/*}/worker-lifecycle-state.sh" 2>/dev/null || return 0
 	[[ -n "$(worker_lifecycle_state_dir 2>/dev/null)" ]] || return 0
-	started_epoch=$(date +%s) || return 0
 	export AIDEVOPS_LIFECYCLE_RUNTIME_PID="$executor_pid"
-	export AIDEVOPS_LIFECYCLE_SESSION_ID="release:${started_epoch}:${executor_pid}"
+	export AIDEVOPS_LIFECYCLE_SESSION_ID="$release_session"
 	return 0
 }
 
@@ -169,7 +177,14 @@ _full_loop_release_reap_stale_release_worktrees() {
 		[[ "$owner_pid" != "$$" ]] || continue
 		[[ -z "$protected_pid" || "$owner_pid" != "$protected_pid" ]] || continue
 		[[ -z "$pr" || -z "$protected_pr" || "$pr" != "$protected_pr" ]] || continue
-		[[ -z "$version" || -z "$protected_version" || "$version" != "$protected_version" ]] || continue
+		# GH#42233: protected_version shields only the active lane executor's
+		# own reconcile tree (or all matching trees when protected_pid is unknown),
+		# not idle trees left by dead reconcile attempts with different PIDs.
+		if [[ -n "$version" && -n "$protected_version" && "$version" == "$protected_version" ]]; then
+			if [[ -z "$protected_pid" || "$owner_pid" == "$protected_pid" ]]; then
+				continue
+			fi
+		fi
 		kill -0 "$owner_pid" 2>/dev/null && continue
 		if [[ -n "$repo_common" ]]; then
 			wt_common=$(cd -- "$stale_path" && cd -- "$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR git rev-parse --git-common-dir)" && pwd -P) || continue

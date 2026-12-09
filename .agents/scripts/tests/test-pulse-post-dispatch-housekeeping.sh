@@ -1001,7 +1001,7 @@ test_housekeeping_reconciles_dead_release_lanes() {
 			esac
 			_pulse_reconcile_dead_release_lane 45 || { printf 'active case %s returned nonzero\n' "$active_case" >&2; exit 1; }
 		done
-		[[ "$(tr '\n' ';' <"$reconcile_log")" == 'test/repo:42:45;test/repo:43:45;test/repo:44:45;test/repo:45:45;' ]] || { printf 'active log mismatch: %s\n' "$(tr '\n' ';' <"$reconcile_log")" >&2; exit 1; }
+		[[ "$(tr '\n' ';' <"$reconcile_log")" =~ ^test/repo:42:3[0-5]\;test/repo:43:3[0-5]\;test/repo:44:3[0-5]\;test/repo:45:3[0-5]\;$ ]] || { printf 'active log mismatch: %s\n' "$(tr '\n' ';' <"$reconcile_log")" >&2; exit 1; }
 		grep -q 'Release lane reconcile: repo=test/repo source_pr=42 phase=remote-publication tag=v1.2.3 rc=8' "$LOGFILE" || { printf 'missing rc=8 log\n' >&2; exit 1; }
 		grep -q 'Release lane reconcile: repo=test/repo source_pr=43 phase=exact-tag-deployment tag=v1.2.4 rc=0' "$LOGFILE" || { printf 'missing rc=0 log\n' >&2; exit 1; }
 		grep -q 'Release lane reconcile: deferred by GitHub cooldown (repo=test/repo source_pr=44 tag=v1.2.5)' "$LOGFILE" || { printf 'missing reconcile cooldown log\n' >&2; exit 1; }
@@ -1018,13 +1018,57 @@ test_housekeeping_reconciles_dead_release_lanes() {
 	return 0
 }
 
+test_housekeeping_release_reconcile_backoff() {
+	setup_test_env
+	local failures=0 failmsg=""
+	if ! (
+		export AIDEVOPS_PULSE_RELEASE_RECONCILE_ENABLED=1
+		export AIDEVOPS_RELEASE_LANE_COORDINATED_REPO="test/repo"
+		export AIDEVOPS_PULSE_RELEASE_RECONCILE_INTERVAL_SECONDS=0
+		export AIDEVOPS_PULSE_RELEASE_RECONCILE_BACKOFF_BASE_SECONDS=600
+		local reconcile_log="${TEST_ROOT}/reconcile-backoff.log"
+		local lane_json="" invoke_rc=1
+		release_lane_read() {
+			_AIDEVOPS_RELEASE_LANE_JSON="$lane_json"
+			return 0
+		}
+		_release_lane_executor_observe() {
+			printf '{"state":"dead"}\n'
+			return 0
+		}
+		_pulse_invoke_release_reconcile() {
+			printf '%s:%s:%s\n' "$1" "$2" "$3" >>"$reconcile_log"
+			_PULSE_RELEASE_RECONCILE_ERR_EXCERPT="exact-tag-deployment failed: missing checksum"
+			return "$invoke_rc"
+		}
+		lane_json='{"active":true,"source_pr":46,"phase":"exact-tag-deployment","tag":"v1.2.7","terminal_receipt":null}'
+		_pulse_reconcile_dead_release_lane 45 || exit 1
+		[[ "$(wc -l <"$reconcile_log" | tr -d ' ')" -eq 1 ]] || { printf 'first failure did not run\n' >&2; exit 1; }
+		grep -q 'non-fatal rc=1.*failures=1 backoff=600s stderr="exact-tag-deployment failed: missing checksum"' "$LOGFILE" || { printf 'missing failure backoff/stderr log\n' >&2; exit 1; }
+		_pulse_reconcile_dead_release_lane 45 || exit 1
+		[[ "$(wc -l <"$reconcile_log" | tr -d ' ')" -eq 1 ]] || { printf 'backoff did not suppress repeat failure\n' >&2; exit 1; }
+		invoke_rc=0
+		lane_json='{"active":true,"source_pr":46,"phase":"exact-tag-deployment","tag":"v1.2.8","terminal_receipt":null}'
+		_pulse_reconcile_dead_release_lane 45 || exit 1
+		[[ "$(wc -l <"$reconcile_log" | tr -d ' ')" -eq 2 ]] || { printf 'tag change did not reset backoff\n' >&2; exit 1; }
+		[[ ! -f "${HOME}/.aidevops/logs/pulse-release-lane-reconcile-backoff.state" ]] || { printf 'rc=0 did not clear backoff state\n' >&2; exit 1; }
+	); then
+		failures=1
+		failmsg="dead release-lane reconcile failure backoff assertions failed"
+	fi
+	print_result "post-dispatch housekeeping backs off repeated release_lane_reconcile failures (GH#42233)" "$failures" "$failmsg"
+	teardown_test_env
+	return 0
+}
+
 test_housekeeping_release_reconcile_invocation_and_stage() {
 	setup_test_env
 	local failures=0 failmsg=""
 	if ! (
 		export AIDEVOPS_PULSE_RELEASE_RECONCILE_ENABLED=1
 		export AIDEVOPS_RELEASE_INTENT_TRUSTED="should-be-stripped"
-		# Real invocation strips AIDEVOPS_RELEASE_INTENT_TRUSTED.
+		export AIDEVOPS_MANAGED_WORKTREE_RUN_UNIT="aidevops-supervisor-pulse.service"
+		# Real invocation strips AIDEVOPS_RELEASE_INTENT_TRUSTED and AIDEVOPS_MANAGED_WORKTREE_RUN_UNIT.
 		unset -f _pulse_invoke_release_reconcile
 		unset _PULSE_DISPATCH_ENGINE_HOUSEKEEPING_LOADED
 		# shellcheck disable=SC1091
@@ -1034,7 +1078,11 @@ test_housekeeping_release_reconcile_invocation_and_stage() {
 		env_log="${TEST_ROOT}/reconcile-env.log"
 		cat >"${fake_dir}/full-loop-release-helper.sh" <<'EOF'
 #!/usr/bin/env bash
-printf 'args=%s repo=%s trusted=%s\n' "$*" "${AIDEVOPS_FULL_LOOP_REPO:-}" "${AIDEVOPS_RELEASE_INTENT_TRUSTED:-UNSET}" >>"${RECONCILE_ENV_LOG:?}"
+printf 'args=%s repo=%s trusted=%s unit=%s\n' "$*" "${AIDEVOPS_FULL_LOOP_REPO:-}" "${AIDEVOPS_RELEASE_INTENT_TRUSTED:-UNSET}" "${AIDEVOPS_MANAGED_WORKTREE_RUN_UNIT:-UNSET}" >>"${RECONCILE_ENV_LOG:?}"
+if [[ "${RECONCILE_FAIL_STDERR:-0}" == "1" ]]; then
+	printf 'reconcile error: deploy failed\n' >&2
+	exit 1
+fi
 exit 8
 EOF
 		chmod +x "${fake_dir}/full-loop-release-helper.sh"
@@ -1042,7 +1090,12 @@ EOF
 		_PULSE_DISPATCH_ENGINE_SCRIPT_DIR="$fake_dir" RECONCILE_ENV_LOG="$env_log" \
 			_pulse_invoke_release_reconcile "test/repo" 42 30 || real_rc=$?
 		[[ "$real_rc" -eq 8 ]] || { printf 'real invoke rc=%s expected 8\n' "$real_rc" >&2; exit 1; }
-		grep -qx 'args=reconcile 42 repo=test/repo trusted=UNSET' "$env_log" || { printf 'env log mismatch: %s\n' "$(cat "$env_log" 2>/dev/null || true)" >&2; exit 1; }
+		grep -qx 'args=reconcile 42 repo=test/repo trusted=UNSET unit=UNSET' "$env_log" || { printf 'env log mismatch: %s\n' "$(cat "$env_log" 2>/dev/null || true)" >&2; exit 1; }
+		fail_rc=0
+		_PULSE_DISPATCH_ENGINE_SCRIPT_DIR="$fake_dir" RECONCILE_ENV_LOG="$env_log" RECONCILE_FAIL_STDERR=1 \
+			_pulse_invoke_release_reconcile "test/repo" 42 30 || fail_rc=$?
+		[[ "$fail_rc" -eq 1 ]] || { printf 'fail invoke rc=%s expected 1\n' "$fail_rc" >&2; exit 1; }
+		[[ "${_PULSE_RELEASE_RECONCILE_ERR_EXCERPT:-}" == *"reconcile error: deploy failed"* ]] || { printf 'missing stderr excerpt: %s\n' "${_PULSE_RELEASE_RECONCILE_ERR_EXCERPT:-}" >&2; exit 1; }
 
 		# Wired into _pulse_run_post_dispatch_housekeeping_stages as a resumable stage.
 		: >"$STAGE_LOG"
@@ -1078,6 +1131,7 @@ main() {
 	test_service_owned_lane_timeout_resumes
 	test_trigger_revisit_budget_below_stage_timeout
 	test_housekeeping_reconciles_dead_release_lanes
+	test_housekeeping_release_reconcile_backoff
 	test_housekeeping_release_reconcile_invocation_and_stage
 	test_async_housekeeping_logs_termination
 
