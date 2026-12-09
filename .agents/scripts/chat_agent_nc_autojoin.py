@@ -4,6 +4,7 @@ import json
 import re
 import shlex
 import subprocess  # nosec B404 -- only for TimeoutExpired; remote execution is injected by the caller
+from time import monotonic
 
 ROOM_SQL = (
     "select json_build_array(r.token, coalesce(r.object_type, ''), a.actor_type, a.actor_id) "
@@ -89,21 +90,24 @@ def join_room(remote, ssh, app, agent, token):
     return None
 
 
-def auto_join(remote, args, user_groups, errors):
-    """Add the agent to eligible rooms, or return candidates in dry-run mode."""
+def auto_join(remote, args, user_groups, *, deadline):
+    """Return joined rooms (candidates in dry-run mode) and any diagnostics."""
     try:
         rooms = group_rooms(remote, args.ssh, args.app)
     except (SystemExit, subprocess.TimeoutExpired) as err:
-        errors.append(f"auto-join discovery failed: {remote_error(err)}")
-        return []
+        return [], [f"auto-join discovery failed: {remote_error(err)}"]
     tokens = eligible_rooms(rooms, user_groups, args)
     if args.dry_run:
-        return tokens
+        return tokens, []
     joined = []
+    errors = []
     for token in tokens:
+        if monotonic() >= deadline:
+            errors.append("auto-join stopped: provisioner remote work budget exhausted")
+            break
         failure = join_room(remote, args.ssh, args.app, args.agent_user, token)
         if failure is None:
             joined.append(token)
         else:
             errors.append(failure)
-    return joined
+    return joined, errors

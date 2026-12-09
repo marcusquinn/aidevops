@@ -32,11 +32,15 @@ import json
 import re
 import subprocess  # nosec B404 -- fixed ssh argv only, never a local shell
 import sys
+from functools import partial
+from time import monotonic
 
 import chat_agent_nc_autojoin as autojoin
 
 APP_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 SSH_TARGET = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.:_-]+$")
+PLAN_BUDGET_SECONDS = 570  # Leave 30s to hand back JSON before runProvisioner's 600s timeout.
+GROUP_PAGE_SIZE = 500
 SQL = (
     "select m.user_id, m.mount_point, s.id, coalesce(f.path, ''), m.mount_provider_class "
     "from oc_mounts m join oc_storages s on s.numeric_id = m.storage_id "
@@ -44,23 +48,26 @@ SQL = (
 )
 
 
-def remote(ssh, app, script):
+def remote(ssh, app, script, *, deadline):
     """Run a bash script inside the Nextcloud app container; return stdout."""
     if not SSH_TARGET.match(ssh) or not APP_ID.match(app):
         raise SystemExit("--ssh must be user@host and --app a Cloudron app id (UUID)")
     cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", ssh,
            f"docker exec -i -u www-data {app} bash -s"]
+    timeout = min(300, deadline - monotonic())
+    if timeout <= 0:
+        raise SystemExit("provisioner remote work budget exhausted")
     # The script is fixed SQL/occ text on stdin; ssh target and app id are validated above.
-    out = subprocess.run(cmd, input=script, capture_output=True, text=True, timeout=300)  # nosec B603 B607
+    out = subprocess.run(cmd, input=script, capture_output=True, text=True, timeout=timeout)  # nosec B603 B607
     if out.returncode != 0:
         raise SystemExit(f"remote command failed: {out.stderr.strip()[-300:]}")
     return out.stdout
 
 
-def mounts(ssh, app):
+def mounts(run_remote, ssh, app):
     script = f'psql "$CLOUDRON_POSTGRESQL_URL" -At -F "\x1f" -c "{SQL}"\n'
     rows = []
-    for line in remote(ssh, app, script).splitlines():
+    for line in run_remote(ssh, app, script).splitlines():
         parts = line.split("\x1f")
         if len(parts) != 5:
             continue
@@ -73,12 +80,19 @@ def mounts(ssh, app):
     return rows
 
 
-def roles(ssh, app):
-    out = remote(ssh, app, "php /app/code/occ group:list --output=json\n")
+def roles(run_remote, ssh, app):
     result = {}
-    for group, users in json.loads(out).items():
-        for user in users:
-            result.setdefault(user, []).append(group)
+    offset = 0
+    while True:
+        script = f"php /app/code/occ group:list --output=json --limit={GROUP_PAGE_SIZE} --offset={offset}\n"
+        groups = json.loads(run_remote(ssh, app, script))
+        # Nextcloud merges group backends, so a nonempty page can be shorter than the requested limit.
+        if groups == [] or groups == {}:
+            break
+        for group, users in groups.items():
+            for user in users:
+                result.setdefault(user, set()).add(group)
+        offset += GROUP_PAGE_SIZE
     return {u: sorted(g) for u, g in result.items()}
 
 
@@ -129,13 +143,15 @@ def parse_args():
 
 
 def main():
+    deadline = monotonic() + PLAN_BUDGET_SECONDS
     args = parse_args()
-    rows = mounts(args.ssh, args.app)
-    user_groups = roles(args.ssh, args.app)
+    run_remote = partial(remote, deadline=deadline)
+    rows = mounts(run_remote, args.ssh, args.app)
+    user_groups = roles(run_remote, args.ssh, args.app)
     plan = {"roles": user_groups, "access": access_map(rows, args.sync_user, args.exclude_user), "rooms": []}
     if args.auto_join_group:
-        errors = []
-        plan["would_join" if args.dry_run else "joined"] = autojoin.auto_join(remote, args, user_groups, errors)
+        tokens, errors = autojoin.auto_join(run_remote, args, user_groups, deadline=deadline)
+        plan["would_join" if args.dry_run else "joined"] = tokens
         if errors:
             plan["auto_join_errors"] = errors
     json.dump(plan, sys.stdout, indent=1, sort_keys=True)
