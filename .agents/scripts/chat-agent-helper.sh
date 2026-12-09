@@ -142,11 +142,14 @@ cmd_setup() {
 		pathMap: [],
 		maxConcurrent: 6,
 		reconcile: null,
+		broker: null,
 		sandbox: {
 			enabled: true,
 			protectRoots: [],
 			allowPaths: [],
-			denyWritePaths: [($home + "/.ssh"), ($home + "/.gnupg"), ($home + "/.config/aidevops"), ($home + "/.aidevops/agents"), ($home + "/Library/Keychains")]
+			denyWritePaths: [($home + "/.ssh"), ($home + "/.gnupg"), ($home + "/.config/aidevops"), ($home + "/.aidevops/agents"), ($home + "/Library/Keychains")],
+			denyPaths: [],
+			unsetEnv: ["SSH_AUTH_SOCK", "GH_TOKEN", "GITHUB_TOKEN"]
 		}
 	}' >"$file"
 	chmod 600 "$file"
@@ -225,6 +228,10 @@ cmd_run_server() {
 	while IFS=$'\t' read -r key value; do
 		[[ "$key" =~ ^[A-Z_][A-Z0-9_]*$ ]] && export "${key}=${value}"
 	done < <(jq -r '.opencode.env // {} | to_entries[] | [.key, (.value|tostring)] | @tsv' "$(_config_file "$profile")")
+	# Credentials that reach outside the sandbox without a file read (ssh-agent socket, tokens).
+	while IFS= read -r key; do
+		[[ "$key" =~ ^[A-Z_][A-Z0-9_]*$ ]] && unset "$key"
+	done < <(jq -r '.sandbox.unsetEnv[]? // empty' "$(_config_file "$profile")")
 	cd "$workdir"
 	local opencode_bin
 	opencode_bin="$(command -v opencode)" || _die "opencode not found on PATH"
@@ -623,6 +630,23 @@ cmd_doctor() {
 			[[ -e "$path" ]] && rc=0 || rc=1
 			_check "$rc" "allowed path exists: ${path}" || fails=$((fails + 1))
 		done < <(jq -r '.sandbox.allowPaths[]? // empty' "$file")
+	fi
+	if [[ "$(_cfg "$profile" '.broker // empty')" != "" ]]; then
+		local broker_root broker_repo
+		[[ "$(_cfg "$profile" '.broker.port')" =~ ^[0-9]+$ ]] && rc=0 || rc=1
+		_check "$rc" "broker.port set" || fails=$((fails + 1))
+		broker_root="$(_cfg "$profile" '.broker.files.localRoot // empty')"
+		if [[ -n "$broker_root" ]]; then
+			[[ -d "$broker_root" ]] && rc=0 || rc=1
+			_check "$rc" "broker files root exists: ${broker_root}" || fails=$((fails + 1))
+			[[ -n "$(_cfg "$profile" '.reconcile.command // empty')" ]] && rc=0 || rc=1
+			_check "$rc" "reconcile.command set (it supplies the broker's access map)" || fails=$((fails + 1))
+		fi
+		broker_repo="$(_cfg "$profile" '.broker.issues.repo // empty')"
+		if [[ -n "$broker_repo" ]]; then
+			gh repo view "$broker_repo" --json name >/dev/null 2>&1 && rc=0 || rc=1
+			_check "$rc" "broker issues repo readable with gh: ${broker_repo}" || fails=$((fails + 1))
+		fi
 	fi
 	local health
 	health="$(_server_health "$profile")"

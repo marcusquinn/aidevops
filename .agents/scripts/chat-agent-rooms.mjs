@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 //
 // chat-agent-rooms.mjs — managed rooms for chat-agent-bridge.mjs. A provisioner command prints
-// JSON {rooms:[{key,name,state,description,participants,bots,context}], roles}; each room is
+// JSON {rooms:[{key,name,state,description,participants,bots,context}], roles, access}; each room is
 // created, renamed, populated, bot-enabled and archived (read-only) to match. Rooms are keyed
 // on the provisioner's stable key, so renames and moves keep their channel and history.
 
@@ -35,6 +35,11 @@ export class RoomReconciler {
 
   async apply(plan) {
     if (plan.roles && typeof plan.roles === "object") this.state.roles = plan.roles;
+    // access: {user: [paths relative to the synced files root]} for the broker's file scope.
+    if (plan.access && typeof plan.access === "object") {
+      this.state.access = plan.access;
+      this.state.accessAt = Date.now(); // the broker fails closed when this grows stale
+    }
     this.state.managedMeta ||= {};
     const mine = new Map((await this.nc.rooms()).map((r) => [r.token, r]));
     let changes = 0;
