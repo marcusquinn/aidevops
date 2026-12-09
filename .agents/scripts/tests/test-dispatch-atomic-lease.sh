@@ -71,8 +71,19 @@ if [[ "$method" == GET && -n "${MOCK_GH_DEFER_ONCE_FILE:-}" && ! -f "${MOCK_GH_D
 	printf '[gh-transport] error_kind=github-api-read-deferred attempted=false deferred_by=local_admission retry_at=%s.250 reason="local primary pacing"\n' "$retry_at" >&2
 	exit 75
 fi
+if [[ "$method" == GET && -n "${MOCK_GH_PRIMARY_DEFER_ONCE_FILE:-}" && ! -f "${MOCK_GH_PRIMARY_DEFER_ONCE_FILE}" ]]; then
+	: >"${MOCK_GH_PRIMARY_DEFER_ONCE_FILE}"
+	retry_at=$(($(date +%s) + ${MOCK_GH_DEFER_SECONDS:-1}))
+	printf '[gh-cooldown] primary-core active=true retry_at=%s; unrelated API resources remain available\n' "$retry_at" >&2
+	printf '[gh-transport] error_kind=github-api-read-deferred attempted=false deferred_by=primary_cooldown retry_at=%s resource=core\n' "$retry_at" >&2
+	exit 75
+fi
 if [[ "$method" == GET && -n "${MOCK_GH_DEFER_ALWAYS_SECONDS:-}" ]]; then
 	retry_at=$(($(date +%s) + MOCK_GH_DEFER_ALWAYS_SECONDS))
+	if [[ "${MOCK_GH_DEFER_KIND:-local_admission}" == primary_cooldown ]]; then
+		printf '[gh-transport] error_kind=github-api-read-deferred attempted=false deferred_by=primary_cooldown retry_at=%s resource=core\n' "$retry_at" >&2
+		exit 75
+	fi
 	printf '[gh-transport] error_kind=github-api-read-deferred attempted=false deferred_by=local_admission retry_at=%s reason="local primary pacing"\n' "$retry_at" >&2
 	exit 75
 fi
@@ -838,6 +849,77 @@ test_ready_transition_recovers_local_admission_deferral() {
 	[[ -f "$defer_flag" ]] || fail "deferral fixture did not trigger"
 	grep -q '^DISPATCH_CLAIM_READ_DEFERRED op=claim_comments ' "$root/defer.err" ||
 		fail "deferral retry did not log DISPATCH_CLAIM_READ_DEFERRED"
+
+	# GH#42340: an unrecovered deferral reports its sanitized kind and epoch.
+	expect_transition_denial "$root" claims_unavailable "$token" \
+		env AIDEVOPS_DEVICE_ID=device-a DISPATCH_CLAIM_READ_DEFER_BUDGET_SECONDS=5 \
+		MOCK_GH_DEFER_ALWAYS_SECONDS=120 MOCK_GH_DEFER_KIND=primary_cooldown \
+		"$CLAIM" transition ready 57 owner/repo "$token" issue-57 60
+	grep -Eq '^DISPATCH_CLAIM_READ_DEFERRED op=claim_comments outcome=unrecovered deferred_by=primary_cooldown retry_at=[0-9]+$' \
+		"$root/denial.err" || fail "unrecovered primary_cooldown deferral was not reported"
+	! grep -q 'resource=core' "$root/denial.err" || fail "raw gh-transport stderr leaked"
+
+	# Without a lease deadline a short primary_cooldown deferral still fails fast.
+	defer_flag="$root/primary-deferred-once"
+	expect_transition_denial "$root" claims_unavailable "$token" \
+		env AIDEVOPS_DEVICE_ID=device-a DISPATCH_CLAIM_READ_DEFER_BUDGET_SECONDS=15 \
+		MOCK_GH_PRIMARY_DEFER_ONCE_FILE="$defer_flag" MOCK_GH_DEFER_SECONDS=1 \
+		"$CLAIM" transition ready 57 owner/repo "$token" issue-57 60
+
+	# With a lease deadline inside the budget it waits and succeeds.
+	# A fresh prelaunch claim, since claim #57 is already ready.
+	local primary_root="${TMP_DIR}/ready-defer-primary" primary_token=""
+	create_mock_gh "$primary_root"
+	PATH="$primary_root/bin:$PATH" MOCK_GH_STATE="$primary_root/state" AIDEVOPS_DEVICE_ID=device-a \
+		DISPATCH_CLAIM_WINDOW=0 DISPATCH_CLAIM_ORPHAN_GRACE=30 \
+		"$CLAIM" claim 58 owner/repo shared-login >"$primary_root/claim.out" 2>&1 ||
+		fail "primary-defer claim failed"
+	primary_token=$(claim_token "$primary_root/claim.out")
+	[[ -n "$primary_token" ]] || fail "primary-defer claim token missing"
+	PATH="$primary_root/bin:$PATH" MOCK_GH_STATE="$primary_root/state" AIDEVOPS_DEVICE_ID=device-a \
+		DISPATCH_CLAIM_READ_DEFER_BUDGET_SECONDS=15 \
+		DISPATCH_CLAIM_READ_DEFER_DEADLINE_EPOCH="$(($(date +%s) + 30))" \
+		MOCK_GH_PRIMARY_DEFER_ONCE_FILE="$primary_root/deferred-once" MOCK_GH_DEFER_SECONDS=1 \
+		"$CLAIM" transition ready 58 owner/repo "$primary_token" issue-58 60 2>"$primary_root/primary.err" ||
+		fail "ready transition failed to wait out a short primary_cooldown deferral"
+	grep -q '^DISPATCH_CLAIM_READ_DEFERRED op=claim_comments wait_s=' "$primary_root/primary.err" ||
+		fail "primary_cooldown wait was not logged"
+
+	# A wait that would cross the lease deadline fails fast, never waits past it.
+	local started=0 elapsed=0
+	started=$SECONDS
+	expect_transition_denial "$root" claims_unavailable "$token" \
+		env AIDEVOPS_DEVICE_ID=device-a DISPATCH_CLAIM_READ_DEFER_BUDGET_SECONDS=60 \
+		DISPATCH_CLAIM_READ_DEFER_DEADLINE_EPOCH="$(($(date +%s) + 2))" \
+		MOCK_GH_DEFER_ALWAYS_SECONDS=5 \
+		"$CLAIM" transition ready 57 owner/repo "$token" issue-57 60
+	elapsed=$((SECONDS - started))
+	[[ "$elapsed" -lt 5 ]] || fail "read deferral waited past the lease deadline (${elapsed}s)"
+	! grep -q 'wait_s=' "$root/denial.err" || fail "read deferral waited although retry_at is past the deadline"
+
+	# The worker classifies the deferred read as a deferred launch and logs it.
+	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" MOCK_GH_DEFER_ALWAYS_SECONDS=120 \
+		MOCK_GH_DEFER_KIND=primary_cooldown bash -c '
+		set -euo pipefail
+		SCRIPT_DIR="$1"
+		print_warning() { printf "WARN:%s\n" "$1"; }
+		source "${SCRIPT_DIR}/headless-runtime-worker-prepare.sh"
+		WORKER_ISSUE_NUMBER=57
+		DISPATCH_REPO_SLUG=owner/repo
+		AIDEVOPS_DISPATCH_LEASE_TOKEN="$2"
+		AIDEVOPS_DISPATCH_LEASE_DEVICE=device-a
+		_HRW_PRELAUNCH_LEASE_EXPIRES_AT=$(($(date +%s) + 20))
+		_WORKER_PRELAUNCH_FAILURE_REASON=""
+		if _hrw_transition_claim_ready issue-57; then exit 2; fi
+		printf "FAILURE_REASON=%s\n" "$_WORKER_PRELAUNCH_FAILURE_REASON"
+	' _ "$SCRIPTS_DIR" "$token" >"$root/hrw-deferred.out" 2>&1 ||
+		fail "_hrw_transition_claim_ready deferral check failed"
+	grep -Eq 'reason=claims_unavailable deferred_by=primary_cooldown retry_at=[0-9]+ outcome=worker_claim_ready_deferred' \
+		"$root/hrw-deferred.out" || fail "_hrw_transition_claim_ready did not log the sanitized deferral"
+	grep -q 'FAILURE_REASON=worker_claim_ready_deferred' "$root/hrw-deferred.out" ||
+		fail "_hrw_transition_claim_ready did not classify the deferred launch"
+	! grep -qF "$token" "$root/hrw-deferred.out" ||
+		fail "_hrw_transition_claim_ready leaked lease token on deferral"
 
 	# Worker prepare helper propagates lease device ID and logs allowlisted reason only.
 	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" bash -c '

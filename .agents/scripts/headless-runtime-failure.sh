@@ -1471,7 +1471,7 @@ _hrff_retry_class_for_reason() {
 		worker_noop_zero_output | crash_during_startup | access_denied | auth_error | rate_limit* | provider_error | model_unavailable | \
 		startup_no_model_activity | service_interruption_exhausted | worker_runtime_not_invoked | worker_not_launched | \
 		worker_sensitive_temp_preflight_failed | worker_ownership_lost | worker_ownership_unknown | worker_ledger_ready_failed | \
-		worker_claim_ready_transition_failed | signal_terminated_continue | watchdog_stall_killed | \
+		worker_claim_ready_transition_failed | worker_claim_ready_deferred | signal_terminated_continue | watchdog_stall_killed | \
 		admission_contention)
 		printf '%s\n' "$_HRFF_RETRY_CLASS_INFRASTRUCTURE"
 		;;

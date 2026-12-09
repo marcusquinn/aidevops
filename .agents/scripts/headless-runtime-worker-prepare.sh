@@ -593,9 +593,38 @@ _hrw_lease_transition_reason() {
 }
 
 #######################################
+# Extract the sanitized unrecovered read deferral reported by
+# `dispatch-claim-helper.sh` (GH#42340): an allowlisted kind and an integer
+# epoch only. Never echoes raw stderr.
+# Arguments: captured helper stderr
+# Stdout: " deferred_by=<kind> retry_at=<epoch|unknown>" or nothing
+# Returns: 0 when a read deferral caused the failure, 1 otherwise
+#######################################
+_hrw_claim_read_deferral_fields() {
+	local captured="$1"
+	local line="" deferred_by="" retry_at="" pattern=""
+	pattern='^DISPATCH_CLAIM_READ_DEFERRED op=[a-z_]+ outcome=unrecovered deferred_by=([a-z_]{1,32}) retry_at=([0-9]{1,10}|unknown)$'
+	while IFS= read -r line; do
+		if [[ "$line" =~ $pattern ]]; then
+			deferred_by="${BASH_REMATCH[1]}"
+			retry_at="${BASH_REMATCH[2]}"
+		fi
+	done <<<"$captured"
+	[[ -n "$deferred_by" ]] || return 1
+	case "$deferred_by" in
+	local_admission | primary_cooldown | transport | singleflight) ;;
+	*) deferred_by="other" ;;
+	esac
+	printf ' deferred_by=%s retry_at=%s\n' "$deferred_by" "$retry_at"
+	return 0
+}
+
+#######################################
 # Transition the worker's dispatch claim from prelaunch to ready.
 # Propagates the bound lease device ID, allows a bounded wait on gh-transport
-# local_admission read deferrals, and logs the allowlisted denial reason on failure.
+# read deferrals (never past the recorded prelaunch lease expiry), and logs the
+# allowlisted denial reason on failure. A claims read that GitHub admission
+# deferred is a deferred launch, worker_claim_ready_deferred (GH#42340).
 # Arguments: $1 = session_key
 # Returns: 0 on success, 1 on failure
 #######################################
@@ -604,21 +633,37 @@ _hrw_transition_claim_ready() {
 	local lease_session="${AIDEVOPS_DISPATCH_LEASE_SESSION:-$session_key}"
 	local lease_device="${AIDEVOPS_DISPATCH_LEASE_DEVICE:-${AIDEVOPS_DEVICE_ID:-}}"
 	local defer_budget="${AIDEVOPS_DISPATCH_READY_DEFER_BUDGET_SECONDS:-60}"
-	local claim_stderr="" claim_rc=0 claim_reason=""
+	local lease_expires_at="${_HRW_PRELAUNCH_LEASE_EXPIRES_AT:-}" defer_deadline=""
+	local defer_margin="${AIDEVOPS_DISPATCH_READY_DEFER_MARGIN_SECONDS:-15}"
+	local claim_stderr="" claim_rc=0 claim_reason="" deferral_fields=""
 
+	# GH#42340: stop waiting a few seconds before the prelaunch lease lapses,
+	# so the ready write still lands inside it. Unknown expiry keeps GH#41838's
+	# budget-only local_admission wait.
+	[[ "$defer_margin" =~ ^[0-9]{1,4}$ ]] || defer_margin=15
+	if [[ "$lease_expires_at" =~ ^[0-9]{1,10}$ ]]; then
+		defer_deadline=$((10#$lease_expires_at - 10#$defer_margin))
+	fi
 	# GH#34901: the claim's lease session (issue-N for manual dispatch)
 	# may differ from the runtime session; the ledger keeps session_key.
 	claim_stderr=$(env \
 		AIDEVOPS_DEVICE_ID="$lease_device" \
 		DISPATCH_CLAIM_READ_DEFER_BUDGET_SECONDS="$defer_budget" \
+		DISPATCH_CLAIM_READ_DEFER_DEADLINE_EPOCH="$defer_deadline" \
 		"${SCRIPT_DIR}/dispatch-claim-helper.sh" transition ready "$WORKER_ISSUE_NUMBER" \
 		"$DISPATCH_REPO_SLUG" "$AIDEVOPS_DISPATCH_LEASE_TOKEN" "$lease_session" \
 		"${AIDEVOPS_DISPATCH_READY_LEASE_TTL:-7200}" 2>&1 >/dev/null) || claim_rc=$?
 	if [[ "$claim_rc" -ne 0 ]]; then
 		claim_reason=$(_hrw_lease_transition_reason "$claim_stderr")
-		claim_stderr=""
-		print_warning "[lifecycle] worker_claim_ready_transition_failed issue=${WORKER_ISSUE_NUMBER} repo=${DISPATCH_REPO_SLUG} session=${lease_session} helper_rc=${claim_rc} reason=${claim_reason}"
 		_WORKER_PRELAUNCH_FAILURE_REASON="worker_claim_ready_transition_failed"
+		# Only read-side denials qualify; a deferral line beside any other
+		# denial (lease, owner, mutation) keeps the generic failure.
+		if [[ "$claim_reason" == claims_unavailable || "$claim_reason" == identity_unavailable ]] &&
+			deferral_fields=$(_hrw_claim_read_deferral_fields "$claim_stderr"); then
+			_WORKER_PRELAUNCH_FAILURE_REASON="worker_claim_ready_deferred"
+		fi
+		claim_stderr=""
+		print_warning "[lifecycle] worker_claim_ready_transition_failed issue=${WORKER_ISSUE_NUMBER} repo=${DISPATCH_REPO_SLUG} session=${lease_session} helper_rc=${claim_rc} reason=${claim_reason}${deferral_fields} outcome=${_WORKER_PRELAUNCH_FAILURE_REASON}"
 		return 1
 	fi
 	claim_stderr=""
