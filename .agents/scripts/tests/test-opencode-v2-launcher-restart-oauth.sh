@@ -60,9 +60,9 @@ else
 fi
 
 out_tabby=$(HOME="$FAKE_HOME" PATH="${FAKE_HOME}/.local/bin:${FAKE_BIN}:${PATH}" \
-	SHELL="/bin/zsh" AIDEVOPS_OPENCODE_PROFILE="v2" \
+	AIDEVOPS_TABBY_LOGIN_SHELL="/bin/bash" SHELL="/bin/bash" AIDEVOPS_OPENCODE_PROFILE="v2" \
 	bash "${SCRIPTS_DIR}/opencode-launcher-helper.sh" tui --dir "$PROJECT_DIR" --tabby-shell --dry-run 2>&1)
-if [[ "$out_tabby" == *"AIDEVOPS_TABBY_V2_RECOVERY=1"* && "$out_tabby" == *"opencode2"* && "$out_tabby" == *"exec /bin/zsh -l"* ]]; then
+if [[ "$out_tabby" == *"AIDEVOPS_TABBY_V2_RECOVERY=1"* && "$out_tabby" == *"opencode2"* && "$out_tabby" == *"exec /bin/bash -l"* ]]; then
 	_pass "launcher --tabby-shell --dry-run preserves Tabby V2 recovery and login shell"
 else
 	_fail "launcher V2 Tabby dry-run mismatch: $out_tabby"
