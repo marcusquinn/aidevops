@@ -87,10 +87,21 @@ status=$(
 	AIDEVOPS_AGENTS_DIR="$REPO_ROOT/.agents" PATH="/usr/bin:/bin" \
 		"$REPO_ROOT/.agents/scripts/opencode-pin-canary.sh" status
 )
-[[ "$status" == *"pinned=1.19.6"* && "$status" == *"registry-latest="* &&
-	"$status" == *"plugin-tested=1.19.6"* &&
-	"$status" == *"last-canary=2026-11-17 (pass:1.19.6) review-deadline=2026-11-24"* ]] || {
-	printf 'FAIL: status omits compatibility evidence: %s\n' "$status" >&2
+[[ "$status" == *"profile=v2"* && "$status" == *"pinned=2.4.6"* && "$status" == *"registry-latest="* &&
+	"$status" == *"plugin-tested=2.4.6"* &&
+	"$status" == *"last-canary=2026-12-08 (pass:2.4.6) review-deadline=2026-12-15"* ]] || {
+	printf 'FAIL: default (v2) status omits compatibility evidence: %s\n' "$status" >&2
+	fail=$((fail + 1))
+}
+
+status_v1=$(
+	AIDEVOPS_OPENCODE_PROFILE=v1 AIDEVOPS_AGENTS_DIR="$REPO_ROOT/.agents" PATH="/usr/bin:/bin" \
+		"$REPO_ROOT/.agents/scripts/opencode-pin-canary.sh" status
+)
+[[ "$status_v1" == *"profile=v1"* && "$status_v1" == *"pinned=1.19.6"* && "$status_v1" == *"registry-latest="* &&
+	"$status_v1" == *"plugin-tested=1.19.6"* &&
+	"$status_v1" == *"last-canary=2026-11-17 (pass:1.19.6) review-deadline=2026-11-24"* ]] || {
+	printf 'FAIL: rollback (v1) status omits compatibility evidence: %s\n' "$status_v1" >&2
 	fail=$((fail + 1))
 }
 

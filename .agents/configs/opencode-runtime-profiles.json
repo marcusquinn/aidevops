@@ -1,6 +1,6 @@
 {
   "schema": "aidevops-opencode-runtime-profiles/v1",
-  "default": "v1",
+  "default": "v2",
   "profiles": {
     "v1": {
       "major": 1,
