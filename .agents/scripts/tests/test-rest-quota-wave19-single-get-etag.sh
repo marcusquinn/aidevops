@@ -145,6 +145,10 @@ assert_eq "impure jq filter bypasses local offload" "native-jq:.number | tostrin
 out_user=$(run_shim api "user" --jq '.login')
 assert_eq "api user endpoint bypasses local jq offload" "native-jq:.login" "$out_user"
 
+# 6. @base64d filters keep native gojq semantics: system jq rejects the contents API's wrapped base64
+out_b64=$(run_shim api "repos/owner/repo/contents/.aidevops-release-lane.json?ref=main" --jq '.content | @base64d')
+assert_eq "@base64d filter bypasses local jq offload" "native-jq:.content | @base64d" "$out_b64"
+
 printf '\nWave 19 tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 if [[ "$FAIL" -gt 0 ]]; then
 	exit 1

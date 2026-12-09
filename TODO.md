@@ -1492,6 +1492,8 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [ ] t19641 release-lane-helper: treat gh-transport local-admission deferrals as retryable reads #auto-dispatch #bug ref:GH#42284
 
+- [ ] t19642 gh shim local jq offload breaks @base64d on wrapped contents API base64, blocking every release-lane read #bug ref:GH#42286
+
 ## In Progress
 
 
