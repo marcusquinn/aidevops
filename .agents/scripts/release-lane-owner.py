@@ -158,15 +158,19 @@ def own_lease(lane):
 
 
 def dispatch(args):
+    stdin_handlers = {
+        "foreign-lease": foreign_lease,
+        "own-lease": own_lease,
+        "observe": observe,
+    }
+    result = None
     if args[:1] == ["capture"]:
-        return capture(int(args[1]))
-    if args == ["foreign-lease"]:
-        return foreign_lease(json.load(sys.stdin))
-    if args == ["own-lease"]:
-        return own_lease(json.load(sys.stdin))
-    if args == ["observe"]:
-        return observe(json.load(sys.stdin))
-    return None
+        result = capture(int(args[1]))
+    elif len(args) == 1 and args[0] in stdin_handlers:
+        result = stdin_handlers[args[0]](json.load(sys.stdin))
+    elif args[:1] == ["same-host"] and len(args) == 2:
+        result = {"same_host": args[1] in known_host_ids()}
+    return result
 
 
 def main():

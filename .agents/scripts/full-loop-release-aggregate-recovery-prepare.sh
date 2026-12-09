@@ -108,7 +108,12 @@ _full_loop_recovery_restore_preparation() {
 	local tag_rc=0
 	_FULL_LOOP_RECOVERY_WORKTREE_RECONSTRUCTED=false
 	[[ ! -L "$release_path" && "$release_path" == "$worktree_base/aidevops-release-${source_pr}-${owner_pid}" ]] || return 1
-	[[ -d "$release_path" ]] && return 0
+	if [[ -d "$release_path" ]]; then
+		if _full_loop_recovery_preparation_owner_alive "$release_path"; then
+			return 1
+		fi
+		return 0
+	fi
 	[[ ! -e "$release_path" && -d "$worktree_base" ]] || return 1
 	[[ "$(_release_lane_executor_observe "$_AIDEVOPS_RELEASE_LANE_JSON" | jq -r '.state')" == "dead" ]] || return 1
 	registered=$(git -C "$REPO_ROOT" worktree list --porcelain) || return 1
@@ -119,10 +124,11 @@ _full_loop_recovery_restore_preparation() {
 	git -C "$REPO_ROOT" show-ref --verify --quiet "refs/tags/${attempted_tag}" || tag_rc=$?
 	[[ "$tag_rc" -eq 1 ]] || return 1
 	mkdir "$release_path" || return 1
-	# GH#41921: bind the reconstructed preparation to the recorded lane executor,
-	# so its lifetime drains when that executor is proven dead.
+	# GH#41921: register the reconstructed preparation to the live recovery
+	# executor ($$), not the dead recorded executor PID, while keeping owner_pid
+	# for path and lane validation.
 	if ! AIDEVOPS_WORKTREE_CREATE_RESERVED_PATH="$release_path" \
-		AIDEVOPS_WORKTREE_CREATE_OWNER_PID="$owner_pid" \
+		AIDEVOPS_WORKTREE_CREATE_OWNER_PID="$$" \
 		worktree_create_registered "$REPO_ROOT" "$release_path" "$snapshot" --detach >/dev/null; then
 		rmdir "$release_path" 2>/dev/null || true
 		return 1
@@ -139,7 +145,9 @@ _full_loop_recovery_restore_preparation() {
 # a live owner was observed; otherwise returns 1 so the caller keeps its generic
 # refusal.
 #aidevops:trust-boundary
-_full_loop_recovery_preparation_owner_alive_diagnostic() {
+# Quietly probe whether a preparation path has a live registered owner.
+# Prints the owner kind (session|executor) on stdout and returns 0 when alive.
+_full_loop_recovery_preparation_owner_alive() {
 	local release_path="$1"
 	local owner_info=""
 	local owner_pid=""
@@ -157,6 +165,14 @@ _full_loop_recovery_preparation_owner_alive_diagnostic() {
 	kill -0 "$owner_pid" 2>/dev/null || return 1
 	lane_executor_pid=$(jq -r '.executor.pid // 0' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" 2>/dev/null) || lane_executor_pid=0
 	[[ "$owner_pid" == "$lane_executor_pid" ]] && owner_kind="executor"
+	printf '%s\n' "$owner_kind"
+	return 0
+}
+
+_full_loop_recovery_preparation_owner_alive_diagnostic() {
+	local release_path="$1"
+	local owner_kind=""
+	owner_kind=$(_full_loop_recovery_preparation_owner_alive "$release_path") || return 1
 	printf 'Release preparation recovery refused: reason=preparation-owner-alive owner=%s; end or release the owning %s on the executor host, or retry once it exits.\n' \
 		"$owner_kind" "$owner_kind" >&2
 	return 0
