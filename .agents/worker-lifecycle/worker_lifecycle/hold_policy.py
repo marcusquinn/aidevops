@@ -68,6 +68,8 @@ POLICIES: dict[str, HoldPolicy] = {
     "pull-request-open": _OPEN_PULL_REQUEST,
     # No PR and runs ended: `retire` once a WIP ref preserves the work (4c).
     "pull-request-not-found": HoldPolicy(DAY, 7 * DAY, "retire"),
+    # A never-bound tree inside its liveness grace closes soon after (GH#42370).
+    "never-bound-grace": HoldPolicy(HOUR, None, "report"),
     "preservation-unknown": DEFAULT_POLICY,
     "git-worktree-locked": DEFAULT_POLICY,
     "source-absence-unconfirmed/parent-missing": DEFAULT_POLICY,

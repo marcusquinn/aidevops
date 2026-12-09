@@ -1498,6 +1498,8 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19652 feat(chat-agent): broker named read-only data queries #feat ref:GH#42352 pr:#42353 completed:2026-12-09
 
+- [ ] t19655 GH#42309 follow-up: never-bound trees in grace are held a day as pull-request-not-found #bug ref:GH#42370
+
 ## In Progress
 
 
