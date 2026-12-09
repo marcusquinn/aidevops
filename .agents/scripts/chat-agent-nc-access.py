@@ -20,9 +20,12 @@ Usage: chat-agent-nc-access.py --ssh root@host --app <cloudron-app-id> --sync-us
 
 import argparse
 import json
-import subprocess
+import re
+import subprocess  # nosec B404 -- fixed ssh argv only, never a local shell
 import sys
 
+APP_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+SSH_TARGET = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.:_-]+$")
 SQL = (
     "select m.user_id, m.mount_point, s.id, coalesce(f.path, ''), m.mount_provider_class "
     "from oc_mounts m join oc_storages s on s.numeric_id = m.storage_id "
@@ -32,9 +35,12 @@ SQL = (
 
 def remote(ssh, app, script):
     """Run a bash script inside the Nextcloud app container; return stdout."""
+    if not SSH_TARGET.match(ssh) or not APP_ID.match(app):
+        raise SystemExit("--ssh must be user@host and --app a Cloudron app id (UUID)")
     cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", ssh,
            f"docker exec -i -u www-data {app} bash -s"]
-    out = subprocess.run(cmd, input=script, capture_output=True, text=True, timeout=300)
+    # The script is fixed SQL/occ text on stdin; ssh target and app id are validated above.
+    out = subprocess.run(cmd, input=script, capture_output=True, text=True, timeout=300)  # nosec B603 B607
     if out.returncode != 0:
         raise SystemExit(f"remote command failed: {out.stderr.strip()[-300:]}")
     return out.stdout

@@ -111,7 +111,7 @@ export class Broker {
     const { nc, uid, state, cfg } = this.ctx;
     const users = new Set();
     const unknown = [];
-    const roles = { ...(cfg.users || {}), ...(state.roles || {}) };
+    const roles = { ...cfg.users, ...state.roles };
     for (const p of await nc.participants(token)) {
       if (p.actorType === "users") {
         if (p.actorId !== uid) users.add(p.actorId);
