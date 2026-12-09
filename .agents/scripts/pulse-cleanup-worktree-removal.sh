@@ -278,7 +278,7 @@ _cleanup_registry_worktrees() {
 	local python="$2"
 	local budget="$3"
 	local result="" retired="" failed="" archive_failed="" held="" reconciled="" quarantined=0
-	local needs_attention=0 attention_reasons=""
+	local needs_attention=0 attention_reasons="" never_bound=0
 	if ! result=$("$python" -E -s -B "${_PULSE_CLEANUP_SCRIPT_DIR}/../worker-lifecycle/worker-registry.py" \
 		--state-dir "$state_dir" cleanup --repos-config "${HOME}/.config/aidevops/repos.json" \
 		--output-root "${AIDEVOPS_WORKTREE_ARCHIVE_ROOT:-${HOME}/.aidevops/recovery/archives}" \
@@ -292,6 +292,8 @@ _cleanup_registry_worktrees() {
 	reconciled=$(jq -er '.reconciled | numbers' <<<"$result") || return 0
 	archive_failed=$(jq -er '.archive_failed | numbers' <<<"$result") || return 0
 	quarantined=$(jq -er '(.quarantined // 0) | numbers' <<<"$result") || quarantined=0
+	# GH#42309: never-bound generations the pass closed on their own facts.
+	never_bound=$(jq -er '(.never_bound_authorized // 0) | numbers' <<<"$result") || never_bound=0
 	# GH#42174: holds past their per-reason TTL are reported, never removed.
 	needs_attention=$(jq -er '(.needs_attention // 0) | numbers' <<<"$result") || needs_attention=0
 	# The pass emits reason counts at most once per day.
@@ -306,8 +308,8 @@ _cleanup_registry_worktrees() {
 	# so its named holds must reach refused=/skip_reasons= too.
 	_cleanup_note_refusals "$result" admission
 	CLEANUP_WORKTREES_SKIPPED=0
-	printf '[pulse-wrapper] Lifecycle cleanup: retired=%s failed=%s held=%s archive_failed=%s reconciled=%s quarantined=%s needs_attention=%s\n' \
-		"$retired" "$failed" "$held" "$archive_failed" "$reconciled" "$quarantined" "$needs_attention" >>"$LOGFILE"
+	printf '[pulse-wrapper] Lifecycle cleanup: retired=%s failed=%s held=%s archive_failed=%s reconciled=%s quarantined=%s needs_attention=%s never_bound=%s\n' \
+		"$retired" "$failed" "$held" "$archive_failed" "$reconciled" "$quarantined" "$needs_attention" "$never_bound" >>"$LOGFILE"
 	if [[ -n "$attention_reasons" ]]; then
 		printf '[pulse-wrapper] Cleanup needs-attention: %s\n' "$attention_reasons" >>"$LOGFILE"
 	fi

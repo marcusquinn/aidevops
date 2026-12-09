@@ -432,8 +432,8 @@ finds admission closed. A refused fact keeps the tree with admission open (exit 
 reclaim-refused` plus reason); otherwise it archives and removes, keeping the branch. The
 legacy `retire-enrolled-only --confirm` path (GH#36516) stays until the legacy cleanup path
 is removed. Retries use the recorded plan, including its archive root, and never redirect an
-interrupted operation to a replacement at the public path. A private cursor rotates
-candidates across bounded passes (not deletion authority); a pass lock prevents overlap.
+interrupted operation to a replacement at the public path. A private cursor rotates candidates across
+bounded passes (not deletion authority); a pass lock prevents overlap. The pass applies the same authorization unattended to [never-bound generations](DESIGN.md#never-bound-generations) (GH#42309).
 
 Pulse's `cleanup_worktrees` calls this operation without initializing/migrating the
 registry. Missing state/configuration or invocation failure never falls back to old

@@ -13,10 +13,10 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4, uuid5
 
 from worker_lifecycle import (
-    cleanup_failure, finished_pull_requests, interrupted_removal, never_owned, pull_requests, preservation,
+    cleanup, cleanup_failure, finished_pull_requests, interrupted_removal, never_owned, pull_requests, preservation,
     retirement, retirement_absence,
 )
 
@@ -1421,6 +1421,123 @@ class RetirementContract(unittest.TestCase):
                               {"state": "open", "numbers": [7]}),
             "pull-request-evidence-invalid")
         self.assertEqual(self.admission_state(generation), "open")
+
+    def never_bound_fixture(self, name, *, age=cleanup.NEVER_BOUND_GRACE_SECONDS + 60,
+                            in_base=True):
+        """A never-bound tree on its own branch, enrolled ``age`` seconds ago (GH#42309)."""
+        base = self.root / "worktrees"
+        base.mkdir(exist_ok=True)
+        os.environ["AIDEVOPS_WORKTREE_BASE_DIR"] = str(base)  # setUp restores the environment.
+        self.target = (base if in_base else self.root) / name
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("worktree", "add", "-q", "-b", f"branch-{name}", str(self.target), "HEAD")
+        generation = GenerationEnrollment(self.store).resolve(self.target, create=True)
+        with self.store.connection(write=True) as connection:
+            connection.execute(
+                "UPDATE events SET recorded_at=strftime('%Y-%m-%dT%H:%M:%fZ','now',?) "
+                "WHERE event_id=?",
+                (f"-{int(age)} seconds", str(uuid5(UUID(generation), "enroll"))))
+        return generation
+
+    def authorizations(self):
+        with self.store.connection() as connection:
+            return connection.execute(
+                "SELECT COUNT(*) FROM events WHERE json_extract(payload,'$.type')=?",
+                (UNOWNED_AUTHORIZED,)).fetchone()[0]
+
+    def test_cleanup_retires_never_bound_tree_past_its_grace(self):
+        generation = self.never_bound_fixture("lost-dispatch")
+        result = self.finished_pass(prs=[])
+        self.assertEqual((result["retired"], result["never_bound_authorized"]), (1, 1), result)
+        self.assertEqual(result["results"][0]["never_bound"], "authorized")
+        self.assertFalse(self.target.exists())
+        self.assertTrue(list(Path(result["results"][0]["archive"]).rglob("manifest.json")))
+        event = retirement._event(self.store, unowned_event_id(generation))
+        self.assertEqual((event["owner_check"], event["git_state"]),
+                         ("never-bound", "nothing-to-lose"))
+        self.assertNotIn("pull_request", event)
+        self.git("rev-parse", "--verify", "refs/heads/branch-lost-dispatch")  # Branch kept.
+
+    def test_cleanup_holds_never_bound_trees_that_do_not_qualify(self):
+        def untracked():
+            (self.target / "untracked.txt").write_text("keep")
+
+        def unpushed():
+            retirement._git("-C", str(self.target), "-c", "user.name=Fixture",
+                            "-c", "user.email=fixture@example.invalid", "commit", "-q",
+                            "--allow-empty", "-m", "local only")
+
+        def lock():
+            self.git("worktree", "lock", str(self.target))
+
+        cases = (("young", {"age": 60}, None, "never-bound-grace"),
+                 ("outside", {"in_base": False}, None, "never-bound-outside-worktree-base"),
+                 ("untracked", {}, untracked, "uncommitted-changes"),
+                 ("unpushed", {}, unpushed, "unpushed-commits-1"),
+                 ("locked", {}, lock, "git-worktree-locked"))
+        for name, options, change, refusal in cases:
+            with self.subTest(case=name):
+                generation = self.never_bound_fixture(name, **options)
+                if change is not None:
+                    change()
+                result = self.finished_pass(prs=[])
+                row = next(item for item in result["results"] if item["path"] == str(self.target))
+                # An existing named hold (a Git lock) stops the pass before this check.
+                self.assertEqual((row["status"], row.get("never_bound", row["reason"])),
+                                 ("held", refusal), row)
+                self.assertEqual(result["never_bound_authorized"], 0)
+                self.assertTrue(self.target.exists())
+                self.assertEqual(self.admission_state(generation), "open")
+                self.assertIsNone(retirement._event(self.store, unowned_event_id(generation)))
+
+    def test_never_bound_closure_skips_any_owned_generation(self):
+        os.environ["AIDEVOPS_WORKTREE_BASE_DIR"] = str(self.root)
+        self.create()  # A creation receipt and a bound run.
+        generation = GenerationEnrollment(self.store).inspect(self.target)
+        scope = cleanup.CleanupScope({}, self.output)
+        self.assertEqual(cleanup._close_never_bound(self.store, scope, generation, self.target),
+                         cleanup.OWNED)
+        self.assertEqual(self.admission_state(generation), "open")
+
+    def test_never_bound_closure_races_admission_in_one_writer(self):
+        scope = cleanup.CleanupScope({}, self.output)
+        identity = adapter_for(self.store.installation_id()).capture(os.getpid())
+        # Closure committed first: a late launch is denied.
+        generation = self.never_bound_fixture("closed-first")
+        self.assertIsNone(cleanup._close_never_bound(self.store, scope, generation, self.target))
+        with self.assertRaisesRegex(AdmissionClosed, "generation-not-open"):
+            AdmissionRegistry(self.store).admit(str(uuid4()), identity, generation)
+        # A run admitted between the checks and the closure: closure refuses.
+        generation = self.never_bound_fixture("admitted-first")
+        close = AdmissionRegistry.close_unowned
+
+        def admit_first(registry, event_id, generation_id, payload):
+            AdmissionRegistry(LifecycleRegistry(self.store.directory)).admit(
+                str(uuid4()), identity, generation_id)
+            return close(registry, event_id, generation_id, payload)
+
+        with patch.object(AdmissionRegistry, "close_unowned", new=admit_first):
+            self.assertEqual(
+                cleanup._close_never_bound(self.store, scope, generation, self.target),
+                "generation-has-admitted-owner")
+        self.assertEqual(self.admission_state(generation), "open")
+        self.assertIsNone(retirement._event(self.store, unowned_event_id(generation)))
+        self.assertTrue(self.target.exists())
+
+    def test_never_bound_closure_replay_writes_no_second_authorization(self):
+        scope = cleanup.CleanupScope({}, self.output)
+        generation = self.never_bound_fixture("replayed")
+        self.assertIsNone(cleanup._close_never_bound(self.store, scope, generation, self.target))
+        first = retirement._event(self.store, unowned_event_id(generation))
+        self.assertEqual(cleanup._close_never_bound(self.store, scope, generation, self.target),
+                         "never-bound-admission-not-open")
+        self.assertEqual(self.authorizations(), 1)
+        self.assertEqual(retirement._event(self.store, unowned_event_id(generation)), first)
+        # The standing authorization retires through the ordinary pass.
+        result = self.finished_pass(prs=[])
+        self.assertEqual(result["retired"], 1, result)
+        self.assertEqual(self.authorizations(), 1)
+        self.assertFalse(self.target.exists())
 
     def test_adopt_backlog_enrolls_and_retires_finished_trees_once(self):
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")

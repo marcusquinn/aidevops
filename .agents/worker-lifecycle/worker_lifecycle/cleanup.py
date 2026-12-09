@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import subprocess  # nosec B404 # classify helper exceptions, never execute error argv
@@ -11,6 +12,7 @@ from uuid import UUID, uuid5
 
 from .absence import reconcile_absence, retired_parents
 from .archive_path import create_archive_root, validate_archive_path
+from .reclaim.host import locked
 from .cleanup_failure import failure_details as _failure_details
 from .cleanup_failure import failure_result as _failure_result
 from .cleanup_plan import _runs, prepare_cleanup
@@ -33,6 +35,86 @@ from .retirement import (
 from .retirement_absence import reconcile_planned_absence, report_unverified_reconciliations
 from .retirement_lookup import planned_generation
 from .storage import LifecycleRegistry, identifier
+
+# Liveness grace for a never-bound generation (GH#42309). A dispatch admits its
+# worker within minutes of enrollment, so a generation still unbound after this
+# lost its dispatch (crash, reboot, refused lease). The grace only avoids
+# pre-empting a launch; it is not safety evidence, which `authorize_unowned`
+# checks on the tree itself.
+NEVER_BOUND_GRACE_SECONDS = 6 * 3600
+# `_close_never_bound` result for a generation that has (or had) an owner.
+OWNED = "owned"
+
+
+def owned(store: LifecycleRegistry, generation: str) -> bool:
+    """True when a run was ever bound or a creation receipt exists.
+
+    The never-owned definition shared by the pass and `reclaim-unowned`.
+    """
+    with store.connection() as connection:
+        return bool(connection.execute(
+            "SELECT 1 FROM bindings WHERE generation_id=?", (generation,),
+        ).fetchone() or connection.execute(
+            "SELECT 1 FROM events WHERE event_id=?",
+            (str(uuid5(UUID(generation), "created-worktree")),),
+        ).fetchone())
+
+
+def _open_age(store: LifecycleRegistry, generation: str) -> float | str:
+    """Seconds since an open generation's admission opened, or the hold reason."""
+    with store.connection() as connection:
+        state = connection.execute(
+            "SELECT state FROM generation_admissions WHERE generation_id=?",
+            (generation,),
+        ).fetchone()
+        row = connection.execute(
+            "SELECT (julianday('now')-julianday(recorded_at))*86400 AS age, payload "
+            "FROM events WHERE event_id=?",
+            (str(uuid5(UUID(generation), "enroll")),),
+        ).fetchone()
+    if state is None or state["state"] != "open":
+        return "never-bound-admission-not-open"
+    if row is None or row["age"] is None:
+        return "never-bound-admission-unrecorded"
+    payload = json.loads(row["payload"])
+    if (payload.get("type"), payload.get("generation_id")) != ("open-admission", generation):
+        return "never-bound-admission-unrecorded"
+    return float(row["age"])
+
+
+def _close_never_bound(
+    store: LifecycleRegistry, scope: CleanupScope, generation: str, path: Path,
+) -> str | None:
+    """Close admission for a never-bound generation with nothing to lose (GH#42309).
+
+    A crash between enrollment and the worker's admission leaves an open
+    generation that no run will ever bind, so no owner can end it. Qualifies
+    only a direct child of the managed worktree base whose admission opened
+    more than `NEVER_BOUND_GRACE_SECONDS` ago, with no binding, run or creation
+    receipt and no Git lock. `authorize_unowned` then re-checks never-bound and
+    nothing-to-lose (clean, untracked included, HEAD on a remote) under a
+    fingerprint compare-and-swap and closes admission in the writer
+    transaction that `admit` uses, so a racing launch either bound first (this
+    refuses) or is denied with `AdmissionClosed`. Returns None once closed,
+    `OWNED` when the generation is not never-bound, or the hold reason.
+    """
+    if owned(store, generation):
+        return OWNED
+    if path.parent != retired_parents(scope.root, scope.repositories).base:
+        return "never-bound-outside-worktree-base"
+    age = _open_age(store, generation)
+    if isinstance(age, str):
+        return age
+    if age < NEVER_BOUND_GRACE_SECONDS:
+        return "never-bound-grace"
+    if locked(path):
+        return "git-worktree-locked"
+    try:
+        require_recoverable_git_locks(path)
+    except ValueError as error:
+        return str(error)
+    return authorize_unowned(store, path, generation, [])
+
 
 def _position(store: LifecycleRegistry) -> str:
     """Read the persisted cleanup position for the store."""
@@ -216,7 +298,9 @@ def _retire_candidate(
 
     A generation the established path cannot retire for lack of owner proof (a
     never-owned tree, or runs that were never admitted) is the registry's own
-    case to decide on its finished-PR evidence.
+    case: a never-bound tree with nothing to lose closes on its own facts
+    (GH#42309); otherwise it is decided on its finished-PR evidence, and a
+    resulting hold names the never-bound refusal as ``never_bound``.
     """
     planned = _event(store, _event_id(generation, "planned")) is not None
     if not planned and pull_request_authorized(store, generation):
@@ -225,7 +309,14 @@ def _retire_candidate(
     result = _candidate(store, scope.repositories, scope.root, generation, path)
     if result.get("status") != "coverage-gap":
         return result
-    return finished_candidate(store, scope, generation, path, cache)
+    refusal = _close_never_bound(store, scope, generation, path)
+    if refusal is None:
+        return dict(_candidate(store, scope.repositories, scope.root, generation, path),
+                    never_bound="authorized")
+    result = finished_candidate(store, scope, generation, path, cache)
+    if refusal != OWNED and result.get("status") == "held":
+        result["never_bound"] = refusal
+    return result
 
 
 def cleanup_worktree(
@@ -263,6 +354,9 @@ def cleanup_pass(
     proof (never-owned, or unadmitted runs) is retired only on the registry's
     finished-PR evidence (`finished_candidate`, GH#41980): every PR of the tree
     MERGED or CLOSED and work preserved archive-first; any other state holds.
+    A never-bound generation past its liveness grace with nothing to lose is
+    closed on its own facts first (`_close_never_bound`, GH#42309), counted as
+    ``never_bound_authorized``.
 
     A held generation waits for its reason's re-check time outside the
     rotation, and its TTL expiry is reported as ``needs_attention``, never acted
@@ -275,7 +369,7 @@ def cleanup_pass(
     namespace = UUID(store.installation_id())
     report: dict = {"status": "cleanup-pass", "examined": 0, "retired": 0,
                     "held": 0, "failed": 0, "archive_failed": 0, "reconciled": 0,
-                    "results": [],
+                    "never_bound_authorized": 0, "results": [],
                     "cleanup_authorized": False}
     with _lock(store, str(uuid5(namespace, "cleanup-pass"))):
         repositories = _repositories(config)
@@ -327,6 +421,7 @@ def cleanup_pass(
             report[kind] += 1
             result["path"] = str(path)
             report["archive_failed"] += bool(result.get("archive_failure", False))
+            report["never_bound_authorized"] += result.get("never_bound") == "authorized"
             # A terminal reconciliation released its admission: never back it off.
             quarantine.record(row["generation_id"], result,
                               kind != "reconciled" and resume_failed(row, result))
