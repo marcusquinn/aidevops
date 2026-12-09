@@ -614,7 +614,7 @@ out=$(PATH="$mock_bin:$PATH" MOCK_PULSE_LOG="$mock_pulse_log" MOCK_ARCHIVE_LOG="
 	_run_helper maintenance-window --force-opencode --keep-sessions 123 2>&1)
 rc=$?
 set -e
-if [[ "$rc" -eq 0 ]] && grep -q '^stop$' "$mock_pulse_log" && grep -q '^start$' "$mock_pulse_log" && grep -q -- '--worker-retention-days 7 --interactive-retention-days 90' "$mock_archive_log" && grep -q -- '--keep-sessions 123' "$mock_archive_log"; then
+if [[ "$rc" -eq 0 ]] && grep -q '^stop$' "$mock_pulse_log" && grep -q '^start$' "$mock_pulse_log" && grep -q -- '--worker-retention-days 7 --interactive-retention-days 30' "$mock_archive_log" && grep -q -- '--keep-sessions 123' "$mock_archive_log"; then
 	_pass "maintenance-window stops pulse, archives, maintains, and restarts pulse"
 else
 	_fail "maintenance-window mocked lifecycle failed (rc=$rc) — output: $out"
@@ -810,6 +810,64 @@ if [[ "$rc" -eq 2 && "$out" == *"Headless workers drained"* && "$out" == *"Skipp
 	_pass "maintenance-window drains workers and skips only the held inventory DB"
 else
 	_fail "maintenance-window inventory/drain mismatch (rc=$rc) — output: $out"
+fi
+
+# GH#42360 + GH#35902: inventory includes managed opencode-server shards without duplicates,
+# opencode_db_v2_path locates the isolated V2 DB safely, and idle gate accepts opencode-cli/opencode2.
+server_root="$SANDBOX/opencode-server"
+server_db="$server_root/managed-default/opencode/opencode.db"
+mkdir -p "${server_db%/*}"
+cp "$OPENCODE_DIR/opencode.db" "$server_db"
+ln -s "$server_root/managed-default" "$server_root/symlinked-shard"
+inv_list=$(
+	# shellcheck source=../opencode-db-inventory-lib.sh
+	source "$SCRIPT_DIR/../opencode-db-inventory-lib.sh"
+	OPENCODE_INTERACTIVE_ROOT="$isolated_root" OPENCODE_SERVER_ROOT="$server_root" \
+		opencode_db_inventory "$OPENCODE_DIR/opencode.db" | tr '\0' '\n'
+)
+server_matches=$(printf '%s\n' "$inv_list" | grep -Fc "$server_db" || true)
+symlink_matches=$(printf '%s\n' "$inv_list" | grep -Fc "symlinked-shard" || true)
+if [[ "$server_matches" == "1" && "$symlink_matches" == "0" ]]; then
+	_pass "opencode_db_inventory includes opencode-server shard once and skips symlinks"
+else
+	_fail "opencode_db_inventory server shard mismatch: server=$server_matches symlink=$symlink_matches list=$inv_list"
+fi
+
+v2_root="$SANDBOX/opencode-v2"
+v2_db="$v2_root/data/opencode/opencode.db"
+mkdir -p "${v2_db%/*}"
+cp "$OPENCODE_DIR/opencode.db" "$v2_db"
+resolved_v2=$(
+	# shellcheck source=../opencode-db-inventory-lib.sh
+	source "$SCRIPT_DIR/../opencode-db-inventory-lib.sh"
+	AIDEVOPS_OPENCODE_V2_DATA_HOME="" AIDEVOPS_OPENCODE_V2_ROOT="$v2_root" opencode_db_v2_path
+)
+if [[ "$resolved_v2" == "$v2_db" ]]; then
+	_pass "opencode_db_v2_path resolves isolated OpenCode 2 database"
+else
+	_fail "opencode_db_v2_path mismatch: got=$resolved_v2 want=$v2_db"
+fi
+
+if (
+	# shellcheck source=../opencode-db-idle-gate-lib.sh
+	source "$SCRIPT_DIR/../opencode-db-idle-gate-lib.sh"
+	mock_ps="$SANDBOX/mock-ps-v2-comm"
+	cat >"$mock_ps" <<'MOCK_PS_V2'
+#!/usr/bin/env bash
+case "${@: -1}" in
+101) printf '/Applications/OpenCode.app/Contents/MacOS/opencode-cli\n' ;;
+102) printf 'opencode2\n' ;;
+103) printf 'bash\n' ;;
+esac
+MOCK_PS_V2
+	chmod +x "$mock_ps"
+	OPENCODE_DB_PS_COMMAND="$mock_ps" _opencode_db_holder_is_opencode 101 &&
+		OPENCODE_DB_PS_COMMAND="$mock_ps" _opencode_db_holder_is_opencode 102 &&
+		! OPENCODE_DB_PS_COMMAND="$mock_ps" _opencode_db_holder_is_opencode 103
+); then
+	_pass "idle gate accepts opencode-cli and opencode2 holders and rejects unrelated processes"
+else
+	_fail "idle gate V2 holder comm check failed"
 fi
 
 echo
