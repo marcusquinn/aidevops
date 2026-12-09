@@ -63,20 +63,24 @@ function userMcpProfile(name) {
 }
 
 const namespacesOverlap = (a, b) => a && b && (a.startsWith(b.slice(0, -1)) || b.startsWith(a.slice(0, -1)));
+// Plugin-owned tool namespaces that a user MCP policy must never deny.
+const PLUGIN_TOOL_PATTERNS = new Set(["aidevops_*"]);
 
-function disableNamespaceCollisions(editor, userMcps, registryPatterns) {
+function disableNamespaceCollisions(editor, userMcps, registryPatterns, toolPolicy) {
   for (const mcp of userMcps.values()) {
-    mcp.namespaceConflict = [...registryPatterns].some((pattern) => namespacesOverlap(pattern, mcp.toolPattern))
+    mcp.namespaceConflict = [...registryPatterns, ...PLUGIN_TOOL_PATTERNS].some((pattern) => namespacesOverlap(pattern, mcp.toolPattern))
       || [...userMcps.values()].some((other) => other !== mcp
         && (namespacesOverlap(other.toolPattern, mcp.toolPattern) || other.agentName === mcp.agentName));
     if (mcp.namespaceConflict) {
       mcp.activationEnabled = false;
       editor.update(mcp.name, (draft) => { draft.disabled = true; });
+    } else {
+      toolPolicy[mcp.toolPattern] = false;
     }
   }
 }
 
-function captureUserMcps(editor, { userMcps, registryNames, disabledOverrides, toolPolicy }) {
+function captureUserMcps(editor, { userMcps, registryNames, disabledOverrides }) {
   const resolved = {};
   const previous = new Map(userMcps);
   userMcps.clear();
@@ -87,7 +91,6 @@ function captureUserMcps(editor, { userMcps, registryNames, disabledOverrides, t
     if (registryNames.has(name)) continue;
     const mcp = previous.get(name) || userMcpProfile(name);
     userMcps.set(name, mcp);
-    toolPolicy[mcp.toolPattern] = false;
     editor.update(name, (draft) => { draft.disabled = disabledOverrides.get(name) ?? true; });
   }
   for (const name of previous.keys()) if (!userMcps.has(name)) disabledOverrides.delete(name);
@@ -131,17 +134,19 @@ export function createV2McpRuntime(ctx, workspaceDir, options = {}) {
     await addTransform((editor) => {
       for (const pattern of Object.keys(toolPolicy)) delete toolPolicy[pattern];
       Object.assign(toolPolicy, managedToolPolicy);
-      const resolved = captureUserMcps(editor, { userMcps, registryNames, disabledOverrides, toolPolicy });
-      disableNamespaceCollisions(editor, userMcps, registryPatterns);
+      const resolved = captureUserMcps(editor, { userMcps, registryNames, disabledOverrides });
+      disableNamespaceCollisions(editor, userMcps, registryPatterns, toolPolicy);
       applyManagedMcps(editor, definitions, disabledOverrides, resolved);
       captureLocalOnlyMcpConfig(resolved, options.repositoryDir);
       const signature = JSON.stringify([...userMcps.values()]
         .map(({ name, namespaceConflict }) => [name, namespaceConflict]).sort());
       if (signature !== userSignature) {
+        const previousSignature = userSignature;
         userSignature = signature;
         // Transform callbacks are synchronous. Refresh agent identities after
         // this draft commits, only when membership or namespace safety changed.
         refresh = refresh.then(() => !disposed && options.onUserMcpsChanged?.()).catch(() => {
+          if (userSignature === signature) userSignature = previousSignature;
           console.warn("[aidevops] MCP activation-agent refresh failed; unavailable servers remain disabled");
         });
       }

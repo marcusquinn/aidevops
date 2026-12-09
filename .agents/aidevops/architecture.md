@@ -193,7 +193,10 @@ tool search alone does not establish that a server is disconnected.
   Persistent user configuration is never rewritten. The implementation uses the
   shared activation factory, independently of the V1 migration in GH#40958.
 - **Codex:** preserve user server definitions and enabled states in
-  `codex-mcp-config.py`. Codex [0.172.0](https://github.com/openai/codex/releases/tag/rust-v0.172.0)
+  `codex-mcp-config.py`, with documented migration exceptions: setup disables
+  deprecated `auggie-mcp` (`auggie --mcp`), stale `node_repl` app executables,
+  and implicitly enabled `cloudflare-api` entries lacking an explicit `enabled`
+  choice, and normalizes managed launcher/npx/remote definitions. Codex [0.172.0](https://github.com/openai/codex/releases/tag/rust-v0.172.0)
   introduced native lazy startup for optional stdio servers with cached tool lists.
   A cold catalog can still require startup; required servers default to connection
   readiness, and remote servers are not covered by that stdio guarantee. Setting
