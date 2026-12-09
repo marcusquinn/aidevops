@@ -485,9 +485,16 @@ _watchdog_db_part_activity() {
 	[[ -n "$WORKER_DB" && -r "$WORKER_DB" ]] || return 1
 	[[ "$DB_ACTIVITY_WINDOW" =~ ^[0-9]+$ && "$DB_ACTIVITY_WINDOW" -gt 0 ]] || return 1
 	command -v sqlite3 >/dev/null 2>&1 || return 1
-	local newest="" now_s="" age=0
-	newest=$(sqlite3 -readonly -cmd ".timeout 2000" "$WORKER_DB" \
-		"SELECT max(time_updated) FROM part;" 2>/dev/null) || return 1
+	local sqlite_timeout=".timeout 2000" newest="" v2_newest="" now_s="" age=0
+	newest=$(sqlite3 -readonly -cmd "$sqlite_timeout" "$WORKER_DB" \
+		"SELECT max(time_updated) FROM part;" 2>/dev/null || true)
+	v2_newest=$(sqlite3 -readonly -cmd "$sqlite_timeout" "$WORKER_DB" \
+		"SELECT max(time_updated) FROM session_message;" 2>/dev/null || true)
+	if [[ "$v2_newest" =~ ^[0-9]+$ ]]; then
+		if [[ ! "$newest" =~ ^[0-9]+$ ]] || [[ "$v2_newest" -gt "$newest" ]]; then
+			newest="$v2_newest"
+		fi
+	fi
 	[[ "$newest" =~ ^[0-9]+$ ]] || return 1
 	now_s=$(date +%s)
 	age=$((now_s - newest / 1000))
@@ -535,7 +542,24 @@ _watchdog_inflight_tool_deadline() {
 				AND json_type(data, '\$.state.input.timeout') IN ('integer', 'real'))
 		WHERE start_s >= ${started_after} AND timeout_s > 0
 		ORDER BY start_s DESC, id DESC LIMIT 1;"
-	row=$(sqlite3 -readonly -separator '|' -cmd ".timeout 2000" "$WORKER_DB" "$query" 2>/dev/null) || return 1
+	local sqlite_timeout=".timeout 2000"
+	row=$(sqlite3 -readonly -separator '|' -cmd "$sqlite_timeout" "$WORKER_DB" "$query" 2>/dev/null || true)
+	if [[ -z "$row" ]]; then
+		local v2_query=""
+		v2_query="SELECT id, start_s, start_s + min(timeout_s, ${max_seconds}) + ${grace} AS deadline
+			FROM (SELECT COALESCE(json_extract(c.value, '\$.id'), m.id || ':' || c.key) AS id,
+				CAST(COALESCE(json_extract(c.value, '\$.state.time.start'), json_extract(c.value, '\$.time.ran'), json_extract(c.value, '\$.time.created'), m.time_created) AS INTEGER) / 1000 AS start_s,
+				CAST(json_extract(c.value, '\$.state.input.timeout') AS INTEGER) / 1000 AS timeout_s
+				FROM session_message m, json_each(m.data, '\$.content') c
+				WHERE m.type = 'assistant'
+					AND json_extract(c.value, '\$.type') = 'tool'
+					AND json_extract(c.value, '\$.state.status') = 'running'
+					AND json_type(c.value, '\$.state.input.timeout') IN ('integer', 'real'))
+			WHERE start_s >= ${started_after} AND timeout_s > 0
+			ORDER BY start_s DESC, id DESC LIMIT 1;"
+		row=$(sqlite3 -readonly -separator '|' -cmd "$sqlite_timeout" "$WORKER_DB" "$v2_query" 2>/dev/null || true)
+	fi
+	[[ -n "$row" ]] || return 1
 	IFS='|' read -r part_id start_s deadline <<<"$row"
 	[[ -n "$part_id" && "$start_s" =~ ^[0-9]+$ && "$deadline" =~ ^[0-9]+$ ]] || return 1
 	_MONITOR_INFLIGHT_PART="$part_id"
@@ -1198,4 +1222,6 @@ main() {
 	return 0
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+	main "$@"
+fi

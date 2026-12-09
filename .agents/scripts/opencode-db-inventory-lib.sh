@@ -92,5 +92,13 @@ opencode_db_inventory() {
 	fi
 	_opencode_db_inventory_scan_root "$interactive_root"
 	_opencode_db_inventory_scan_root "$server_root"
+	# Include isolated OpenCode 2 database once V2 archiving is supported,
+	# while preserving test isolation when OPENCODE_INTERACTIVE_ROOT is set
+	# without explicit V2 path overrides.
+	if [[ -z "${OPENCODE_INTERACTIVE_ROOT:-}" || -n "${AIDEVOPS_OPENCODE_V2_ROOT:-}${AIDEVOPS_OPENCODE_V2_DATA_HOME:-}" ]]; then
+		local v2_db=""
+		v2_db=$(opencode_db_v2_path)
+		[[ -z "$v2_db" ]] || _opencode_db_inventory_emit_unique "$v2_db"
+	fi
 	return 0
 }

@@ -23,8 +23,20 @@ _WORKER_LIFECYCLE_COMMON_PROCESS_LOADED=1
 # Returns: path via stdout
 #######################################
 _opencode_db_path() {
-	local db_path="${OPENCODE_DB_PATH:-${HOME}/.local/share/opencode/opencode.db}"
-	printf '%s' "$db_path"
+	if [[ -n "${OPENCODE_DB_PATH:-}" ]]; then
+		printf '%s' "$OPENCODE_DB_PATH"
+		return 0
+	fi
+	if [[ -n "${XDG_DATA_HOME:-}" ]]; then
+		printf '%s' "${XDG_DATA_HOME}/opencode/opencode.db"
+		return 0
+	fi
+	if [[ "${AIDEVOPS_OPENCODE_PROFILE:-}" == "v2" ]]; then
+		local v2_data="${AIDEVOPS_OPENCODE_V2_DATA_HOME:-${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}/data}"
+		printf '%s' "${v2_data}/opencode/opencode.db"
+		return 0
+	fi
+	printf '%s' "${HOME}/.local/share/opencode/opencode.db"
 	return 0
 }
 

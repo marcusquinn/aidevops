@@ -71,7 +71,7 @@ readonly DEFAULT_BATCH_SIZE=500
 readonly DEFAULT_HELD_BATCH_SIZE=10
 readonly DEFAULT_MAX_DURATION=60
 readonly EVENT_TABLE_NAME="event"
-readonly SESSION_TABLE_NAME="session"
+SESSION_TABLE_NAME="session"
 readonly ARCHIVE_TEXT_COLUMN_DEFINITION="text"
 readonly ARCHIVE_INTEGER_COLUMN_DEFINITION="integer DEFAULT 0 NOT NULL"
 readonly SQL_CHECKPOINT_TRUNCATE="PRAGMA wal_checkpoint(TRUNCATE);"
@@ -250,6 +250,16 @@ _archive_validate_active_schema() {
 		diagnostic=$(opencode_archive_schema_diagnostic)
 		print_error "Unsupported or unavailable OpenCode session schema: ${diagnostic}; active data was left untouched."
 		return 1
+	fi
+	return 0
+}
+
+_archive_resolve_session_table() {
+	local db="${1:-$ACTIVE_DB}"
+	if [[ -f "$db" ]] && opencode_db_is_v2_schema "$db"; then
+		SESSION_TABLE_NAME="session_v2"
+	else
+		SESSION_TABLE_NAME="session"
 	fi
 	return 0
 }
@@ -575,11 +585,11 @@ _archive_headless_predicate() {
 	# headless nor interactive (NOT NULL is NULL, which would skip it entirely).
 	if [[ -n "$ledger_ids" ]]; then
 		self_pred="${self_pred} OR id IN (${ledger_ids})"
-		printf 'COALESCE((%s OR parent_id IN (%s) OR parent_id IN (SELECT id FROM session WHERE %s)), 0)\n' \
-			"$self_pred" "$ledger_ids" "$self_pred"
+		printf 'COALESCE((%s OR parent_id IN (%s) OR parent_id IN (SELECT id FROM %s WHERE %s)), 0)\n' \
+			"$self_pred" "$ledger_ids" "$SESSION_TABLE_NAME" "$self_pred"
 		return 0
 	fi
-	printf 'COALESCE((%s OR parent_id IN (SELECT id FROM session WHERE %s)), 0)\n' "$self_pred" "$self_pred"
+	printf 'COALESCE((%s OR parent_id IN (SELECT id FROM %s WHERE %s)), 0)\n' "$self_pred" "$SESSION_TABLE_NAME" "$self_pred"
 	return 0
 }
 
@@ -598,7 +608,7 @@ _archive_candidate_filter() {
 	local filter="1=1" keep_clause=""
 
 	if ((keep_enabled)); then
-		keep_clause="id NOT IN (SELECT id FROM session ORDER BY time_updated DESC, time_created DESC, id DESC LIMIT ${keep_sessions})"
+		keep_clause="id NOT IN (SELECT id FROM ${SESSION_TABLE_NAME} ORDER BY time_updated DESC, time_created DESC, id DESC LIMIT ${keep_sessions})"
 	fi
 	if ((retention_enabled)) && [[ -n "$headless_predicate" && -n "$worker_cutoff_ms" ]]; then
 		# The keep-newest budget protects interactive history only; a busy
@@ -609,7 +619,7 @@ _archive_candidate_filter() {
 		filter="${filter} AND time_updated < ${cutoff_ms}"
 	fi
 	if ((keep_enabled)); then
-		filter="${filter} AND id NOT IN (SELECT id FROM session ORDER BY time_updated DESC, time_created DESC, id DESC LIMIT ${keep_sessions})"
+		filter="${filter} AND id NOT IN (SELECT id FROM ${SESSION_TABLE_NAME} ORDER BY time_updated DESC, time_created DESC, id DESC LIMIT ${keep_sessions})"
 	fi
 	if [[ -n "$exclude_clause" ]]; then
 		filter="${filter} ${exclude_clause}"
@@ -811,10 +821,11 @@ _archive_expire_events() {
 	_wal_is_stable "$ARCHIVE_DB" || return 2
 	_sqlite_has_table "$ARCHIVE_DB" event || return 0
 	opencode_archive_schema_supported "$ARCHIVE_DB" required || return 3
+	_archive_resolve_session_table "$ARCHIVE_DB"
 	cutoff=$(($(date +%s) * 1000 - days * 86400000))
 	if ((dry_run)); then
-		count=$(sqlite3 -readonly "$ARCHIVE_DB" "SELECT COUNT(*) FROM event WHERE aggregate_id IN (SELECT id FROM session WHERE time_updated < $cutoff);") || return 1
-		bytes=$(sqlite3 -readonly "$ARCHIVE_DB" "SELECT COALESCE(SUM(LENGTH(data)), 0) FROM event WHERE aggregate_id IN (SELECT id FROM session WHERE time_updated < $cutoff);") || return 1
+		count=$(sqlite3 -readonly "$ARCHIVE_DB" "SELECT COUNT(*) FROM event WHERE aggregate_id IN (SELECT id FROM ${SESSION_TABLE_NAME} WHERE time_updated < $cutoff);") || return 1
+		bytes=$(sqlite3 -readonly "$ARCHIVE_DB" "SELECT COALESCE(SUM(LENGTH(data)), 0) FROM event WHERE aggregate_id IN (SELECT id FROM ${SESSION_TABLE_NAME} WHERE time_updated < $cutoff);") || return 1
 		print_info "DRY RUN — would expire $count archived events (inactive ${days}+ days), $(format_bytes "$bytes") payload"
 		print_info "Freed pages are reused; file size falls only after VACUUM."
 		return 0
@@ -830,7 +841,7 @@ try:
     result = subprocess.run(["sqlite3", "-cmd", ".timeout 5000", sys.argv[2], sys.argv[3]], timeout=int(sys.argv[1]), check=False)
     sys.exit(result.returncode)
 except subprocess.TimeoutExpired:
-    sys.exit(124)' "$remaining" "$ARCHIVE_DB" "DELETE FROM event WHERE rowid IN (SELECT e.rowid FROM event e JOIN session s ON s.id=e.aggregate_id WHERE s.time_updated < $cutoff LIMIT $expiry_batch_size); SELECT changes();") || rc=$?
+    sys.exit(124)' "$remaining" "$ARCHIVE_DB" "DELETE FROM event WHERE rowid IN (SELECT e.rowid FROM event e JOIN ${SESSION_TABLE_NAME} s ON s.id=e.aggregate_id WHERE s.time_updated < $cutoff LIMIT $expiry_batch_size); SELECT changes();") || rc=$?
 		if ((rc == 124)); then break; fi
 		((rc == 0)) || return 1
 		total=$((total + count))
@@ -862,6 +873,7 @@ cmd_archive() {
 	# Phase helpers share only these command-local settings/results via Bash's
 	# dynamic scope. Batch SQL and counters have their own narrower owner below.
 	local candidate_filter total_eligible
+	local has_message_table=0 has_part_table=0 has_todo_table=0 has_session_share_table=0
 	local has_session_message_table=0 has_session_input_table=0
 	local has_session_context_epoch_table=0 has_event_sequence_table=0 has_event_table=0
 	local inbox_session_tables=""
@@ -939,6 +951,7 @@ _archive_move_phase() {
 	if [[ "$preflight_rc" -ne 0 ]]; then
 		return "$preflight_rc"
 	fi
+	_archive_resolve_session_table "$ACTIVE_DB"
 	now=$(date +%s)
 	_archive_prepare_candidates || return $?
 	_ARCHIVE_T_PREP=$(($(date +%s) - now))
@@ -1132,11 +1145,23 @@ _archive_prepare_candidates() {
 	candidate_filter=$(_archive_candidate_filter "$retention_enabled" "$cutoff_ms" "$keep_enabled" "$keep_sessions" "$exclude_clause" "$worker_cutoff_ms" "$headless_predicate")
 
 	# Count eligible sessions
-	total_eligible=$(_archive_active_query "SELECT COUNT(*) FROM session WHERE $candidate_filter;")
+	total_eligible=$(_archive_active_query "SELECT COUNT(*) FROM ${SESSION_TABLE_NAME} WHERE $candidate_filter;")
 	return 0
 }
 
 _archive_detect_tables() {
+	if _sqlite_has_table "$ACTIVE_DB" message; then
+		has_message_table=1
+	fi
+	if _sqlite_has_table "$ACTIVE_DB" part; then
+		has_part_table=1
+	fi
+	if _sqlite_has_table "$ACTIVE_DB" todo; then
+		has_todo_table=1
+	fi
+	if _sqlite_has_table "$ACTIVE_DB" session_share; then
+		has_session_share_table=1
+	fi
 	if _sqlite_has_table "$ACTIVE_DB" session_message; then
 		has_session_message_table=1
 	fi
@@ -1178,27 +1203,36 @@ _archive_inbox_table_bytes_expr() {
 
 _archive_report_dry_run() {
 	# Show what would be archived
-	local msg_count part_count todo_count share_count event_count event_bytes
+	local msg_count=0 part_count=0 todo_count=0 share_count=0 event_count event_bytes
 	local session_message_count=0 session_input_count=0 context_epoch_count=0 event_sequence_count=0
 	local inbox_table="" inbox_count=0 inbox_report=""
-	msg_count=$(_archive_active_query "SELECT COUNT(*) FROM message WHERE session_id IN (SELECT id FROM session WHERE $candidate_filter);")
-	part_count=$(_archive_active_query "SELECT COUNT(*) FROM part WHERE session_id IN (SELECT id FROM session WHERE $candidate_filter);")
-	todo_count=$(_archive_active_query "SELECT COUNT(*) FROM todo WHERE session_id IN (SELECT id FROM session WHERE $candidate_filter);")
-	share_count=$(_archive_active_query "SELECT COUNT(*) FROM session_share WHERE session_id IN (SELECT id FROM session WHERE $candidate_filter);")
+	local subq="SELECT id FROM ${SESSION_TABLE_NAME} WHERE $candidate_filter"
+	if ((has_message_table)); then
+		msg_count=$(_archive_active_query "SELECT COUNT(*) FROM message WHERE session_id IN (${subq});")
+	fi
+	if ((has_part_table)); then
+		part_count=$(_archive_active_query "SELECT COUNT(*) FROM part WHERE session_id IN (${subq});")
+	fi
+	if ((has_todo_table)); then
+		todo_count=$(_archive_active_query "SELECT COUNT(*) FROM todo WHERE session_id IN (${subq});")
+	fi
+	if ((has_session_share_table)); then
+		share_count=$(_archive_active_query "SELECT COUNT(*) FROM session_share WHERE session_id IN (${subq});")
+	fi
 	if ((has_session_message_table)); then
-		session_message_count=$(_archive_active_query "SELECT COUNT(*) FROM session_message WHERE session_id IN (SELECT id FROM session WHERE $candidate_filter);")
+		session_message_count=$(_archive_active_query "SELECT COUNT(*) FROM session_message WHERE session_id IN (${subq});")
 	fi
 	if ((has_session_input_table)); then
-		session_input_count=$(_archive_active_query "SELECT COUNT(*) FROM session_input WHERE session_id IN (SELECT id FROM session WHERE $candidate_filter);")
+		session_input_count=$(_archive_active_query "SELECT COUNT(*) FROM session_input WHERE session_id IN (${subq});")
 	fi
 	if ((has_session_context_epoch_table)); then
-		context_epoch_count=$(_archive_active_query "SELECT COUNT(*) FROM session_context_epoch WHERE session_id IN (SELECT id FROM session WHERE $candidate_filter);")
+		context_epoch_count=$(_archive_active_query "SELECT COUNT(*) FROM session_context_epoch WHERE session_id IN (${subq});")
 	fi
 	if ((has_event_sequence_table)); then
-		event_sequence_count=$(_archive_active_query "SELECT COUNT(*) FROM event_sequence WHERE aggregate_id IN (SELECT id FROM session WHERE $candidate_filter);")
+		event_sequence_count=$(_archive_active_query "SELECT COUNT(*) FROM event_sequence WHERE aggregate_id IN (${subq});")
 	fi
 	for inbox_table in $inbox_session_tables; do
-		inbox_count=$(_archive_active_query "SELECT COUNT(*) FROM ${inbox_table} WHERE session_id IN (SELECT id FROM session WHERE $candidate_filter);")
+		inbox_count=$(_archive_active_query "SELECT COUNT(*) FROM ${inbox_table} WHERE session_id IN (${subq});")
 		inbox_report="${inbox_report}  ${inbox_table}: ${inbox_count}"$'\n'
 	done
 	event_count=$(_archive_active_query "$(_archive_event_count_sql "$candidate_filter" "$has_event_table")")
@@ -1264,8 +1298,14 @@ _archive_move_candidates() {
 
 _archive_select_batch() {
 	local batch_limit="$1" byte_limit="$2" deadline="$3"
-	local selected size_sql data_len extra_bytes_sql=""
+	local selected size_sql data_len base_bytes_sql="0" extra_bytes_sql=""
 	data_len=$(_archive_len_expr data)
+	if ((has_part_table)); then
+		base_bytes_sql="${base_bytes_sql} + COALESCE((SELECT SUM(${data_len}) FROM part WHERE session_id=c.id),0)"
+	fi
+	if ((has_message_table)); then
+		base_bytes_sql="${base_bytes_sql} + COALESCE((SELECT SUM(${data_len}) FROM message WHERE session_id=c.id),0)"
+	fi
 	if ((has_session_message_table)); then
 		extra_bytes_sql=" + COALESCE((SELECT SUM(${data_len}) FROM session_message WHERE session_id=c.id),0)"
 	fi
@@ -1290,7 +1330,7 @@ _archive_select_batch() {
 	# One query sizes the whole candidate window with a cumulative window sum
 	# and returns the prefix that fits the byte bound. The first session is
 	# always kept so an oversized single session can still move on its own.
-	size_sql="WITH cand AS (SELECT c.id AS id, ROW_NUMBER() OVER (ORDER BY c.time_updated, c.time_created, c.id) AS rn, COALESCE((SELECT SUM(${data_len}) FROM part WHERE session_id=c.id),0) + COALESCE((SELECT SUM(${data_len}) FROM message WHERE session_id=c.id),0)${extra_bytes_sql} AS b FROM (SELECT id, time_updated, time_created FROM session WHERE $candidate_filter ORDER BY time_updated, time_created, id LIMIT $batch_limit) c), cum AS (SELECT id, rn, SUM(b) OVER (ORDER BY rn) AS total FROM cand) SELECT id FROM cum WHERE rn = 1 OR total <= $byte_limit ORDER BY rn;"
+	size_sql="WITH cand AS (SELECT c.id AS id, ROW_NUMBER() OVER (ORDER BY c.time_updated, c.time_created, c.id) AS rn, ${base_bytes_sql}${extra_bytes_sql} AS b FROM (SELECT id, time_updated, time_created FROM ${SESSION_TABLE_NAME} WHERE $candidate_filter ORDER BY time_updated, time_created, id LIMIT $batch_limit) c), cum AS (SELECT id, rn, SUM(b) OVER (ORDER BY rn) AS total FROM cand) SELECT id FROM cum WHERE rn = 1 OR total <= $byte_limit ORDER BY rn;"
 	selected=$(_archive_active_query "$size_sql") || return 1
 	if (($(date +%s) >= deadline)); then return 2; fi
 	[[ -z "$selected" ]] || printf '%s\n' "$selected"
@@ -1348,7 +1388,7 @@ _archive_run_batches() {
 		# killed there quarantines that session like a killed write does.
 		local head_id=""
 		if ((next_limit == 1)); then
-			head_id=$(_archive_active_query "SELECT id FROM session WHERE $candidate_filter ORDER BY time_updated, time_created, id LIMIT 1;") || return 1
+			head_id=$(_archive_active_query "SELECT id FROM ${SESSION_TABLE_NAME} WHERE $candidate_filter ORDER BY time_updated, time_created, id LIMIT 1;") || return 1
 		fi
 		_archive_adapt_mark sessions "$batch_limit" "$byte_limit" "$head_id"
 		session_ids=$(_archive_select_batch "$batch_limit" "$byte_limit" "$((start_time + max_duration))") || return $?
@@ -1429,11 +1469,24 @@ _archive_write_batch() {
 		event_delete_sql="DELETE FROM event WHERE aggregate_id IN ($in_clause);"
 	fi
 
-	local message_copy_sql part_copy_sql todo_copy_sql share_copy_sql
-	message_copy_sql=$(_archive_copy_sql message "$session_row_filter") || return 1
-	part_copy_sql=$(_archive_copy_sql part "$session_row_filter") || return 1
-	todo_copy_sql=$(_archive_copy_sql todo "$session_row_filter") || return 1
-	share_copy_sql=$(_archive_copy_sql session_share "$session_row_filter") || return 1
+	local message_copy_sql="" part_copy_sql="" todo_copy_sql="" share_copy_sql=""
+	local message_delete_sql="" part_delete_sql="" todo_delete_sql="" share_delete_sql=""
+	if ((has_message_table)); then
+		message_copy_sql=$(_archive_copy_sql message "$session_row_filter") || return 1
+		message_delete_sql="DELETE FROM message WHERE session_id IN ($in_clause);"
+	fi
+	if ((has_part_table)); then
+		part_copy_sql=$(_archive_copy_sql part "$session_row_filter") || return 1
+		part_delete_sql="DELETE FROM part WHERE session_id IN ($in_clause);"
+	fi
+	if ((has_todo_table)); then
+		todo_copy_sql=$(_archive_copy_sql todo "$session_row_filter") || return 1
+		todo_delete_sql="DELETE FROM todo WHERE session_id IN ($in_clause);"
+	fi
+	if ((has_session_share_table)); then
+		share_copy_sql=$(_archive_copy_sql session_share "$session_row_filter") || return 1
+		share_delete_sql="DELETE FROM session_share WHERE session_id IN ($in_clause);"
+	fi
 
 	# A deadline may interrupt COMMIT. WAL commits are NOT atomic across
 	# attached DBs: first commit the archive alone, then verify the durable
@@ -1449,7 +1502,7 @@ _archive_write_batch() {
 		[[ "$column" == "id" ]] || session_update_set="${session_update_set}${session_update_set:+, }\"${column}\" = excluded.\"${column}\""
 		comparisons="${comparisons}${comparisons:+ AND }a.\"${column}\" IS s.\"${column}\""
 	done
-	verify_sql="INSERT INTO archive_copy_guard SELECT NOT EXISTS (SELECT 1 FROM (SELECT ${session_select_columns} FROM session WHERE id IN ($in_clause)) s WHERE NOT EXISTS (SELECT 1 FROM archive.session a WHERE a.id IS s.id AND $comparisons));"
+	verify_sql="INSERT INTO archive_copy_guard SELECT NOT EXISTS (SELECT 1 FROM (SELECT ${session_select_columns} FROM ${SESSION_TABLE_NAME} WHERE id IN ($in_clause)) s WHERE NOT EXISTS (SELECT 1 FROM archive.${SESSION_TABLE_NAME} a WHERE a.id IS s.id AND $comparisons));"
 	for table_name in message part todo session_share session_message session_input session_context_epoch $inbox_session_tables event_sequence event; do
 		_sqlite_has_table "$ACTIVE_DB" "$table_name" || continue
 		row_filter="$session_row_filter"
@@ -1504,11 +1557,11 @@ BEGIN IMMEDIATE;
 -- Copy referenced project rows (INSERT OR IGNORE — projects may already exist)
 INSERT OR IGNORE INTO archive.project (${project_insert_columns})
 SELECT ${project_select_columns} FROM project p
-WHERE p.id IN (SELECT DISTINCT project_id FROM session WHERE id IN ($in_clause));
+WHERE p.id IN (SELECT DISTINCT project_id FROM ${SESSION_TABLE_NAME} WHERE id IN ($in_clause));
 
 -- Copy sessions
-INSERT INTO archive.session (${session_insert_columns})
-SELECT ${session_select_columns} FROM session WHERE id IN ($in_clause)
+INSERT INTO archive.${SESSION_TABLE_NAME} (${session_insert_columns})
+SELECT ${session_select_columns} FROM ${SESSION_TABLE_NAME} WHERE id IN ($in_clause)
 ON CONFLICT(id) DO UPDATE SET ${session_update_set};
 
 -- Copy messages
@@ -1547,17 +1600,17 @@ CREATE TEMP TABLE archive_copy_guard (ok INTEGER CHECK (ok = 1));
 ${verify_sql}
 
 -- Delete from active (child tables first since FK CASCADE is not enforced)
-DELETE FROM part WHERE session_id IN ($in_clause);
-DELETE FROM todo WHERE session_id IN ($in_clause);
-DELETE FROM session_share WHERE session_id IN ($in_clause);
+${part_delete_sql}
+${todo_delete_sql}
+${share_delete_sql}
 ${session_message_delete_sql}
 ${session_input_delete_sql}
 ${context_epoch_delete_sql}
 ${inbox_delete_sql}
-DELETE FROM message WHERE session_id IN ($in_clause);
+${message_delete_sql}
 ${event_delete_sql}
 ${event_sequence_delete_sql}
-DELETE FROM session WHERE id IN ($in_clause);
+DELETE FROM ${SESSION_TABLE_NAME} WHERE id IN ($in_clause);
 
 COMMIT;
 
@@ -1654,6 +1707,49 @@ cmd_prune_all() {
 
 # --- Stats command ------------------------------------------------------------
 
+_stats_print_db() {
+	local db="$1"
+	local heading="$2"
+	local seven_days_ms="$3"
+	local thirty_days_ms="$4"
+	_archive_resolve_session_table "$db"
+	echo ""
+	echo "=== ${heading}: ${db} ==="
+	echo "  Size: $(format_bytes "$(file_size_bytes "$db")")"
+
+	local session_count msg_count part_count todo_count share_count session_msg_count event_count event_bytes
+	session_count=$(sqlite3 "$db" "SELECT COUNT(*) FROM ${SESSION_TABLE_NAME};" 2>/dev/null || echo "0")
+	msg_count=$(sqlite3 "$db" "SELECT COUNT(*) FROM message;" 2>/dev/null || echo "0")
+	part_count=$(sqlite3 "$db" "SELECT COUNT(*) FROM part;" 2>/dev/null || echo "0")
+	todo_count=$(sqlite3 "$db" "SELECT COUNT(*) FROM todo;" 2>/dev/null || echo "0")
+	share_count=$(sqlite3 "$db" "SELECT COUNT(*) FROM session_share;" 2>/dev/null || echo "0")
+	session_msg_count=$(sqlite3 "$db" "SELECT COUNT(*) FROM session_message;" 2>/dev/null || echo "0")
+	event_count=$(sqlite3 "$db" "SELECT COUNT(*) FROM event;" 2>/dev/null || echo "0")
+	event_bytes=$(sqlite3 "$db" "SELECT COALESCE(SUM(LENGTH(data)), 0) FROM event;" 2>/dev/null || echo "0")
+
+	echo "  Sessions:       $session_count"
+	echo "  Messages:       $msg_count"
+	echo "  Parts:          $part_count"
+	echo "  Todos:          $todo_count"
+	echo "  Session shares: $share_count"
+	if _sqlite_has_table "$db" session_message; then
+		echo "  Session msgs:   $session_msg_count"
+	fi
+	echo "  Events:         $event_count ($(format_bytes "$event_bytes"))"
+
+	local last_7d last_30d older
+	last_7d=$(sqlite3 "$db" "SELECT COUNT(*) FROM ${SESSION_TABLE_NAME} WHERE time_updated >= $seven_days_ms;" 2>/dev/null || echo "0")
+	last_30d=$(sqlite3 "$db" "SELECT COUNT(*) FROM ${SESSION_TABLE_NAME} WHERE time_updated >= $thirty_days_ms AND time_updated < $seven_days_ms;" 2>/dev/null || echo "0")
+	older=$(sqlite3 "$db" "SELECT COUNT(*) FROM ${SESSION_TABLE_NAME} WHERE time_updated < $thirty_days_ms;" 2>/dev/null || echo "0")
+
+	echo ""
+	echo "  Last-update distribution:"
+	echo "    Last 7 days:   $last_7d"
+	echo "    7–30 days:     $last_30d"
+	echo "    Older than 30: $older"
+	return 0
+}
+
 cmd_stats() {
 	check_sqlite3 || return 1
 	check_active_db || return 1
@@ -1663,70 +1759,9 @@ cmd_stats() {
 	local seven_days_ms=$(((now_s - 7 * 86400) * 1000))
 	local thirty_days_ms=$(((now_s - 30 * 86400) * 1000))
 
-	echo ""
-	echo "=== Active DB: $ACTIVE_DB ==="
-	echo "  Size: $(format_bytes "$(file_size_bytes "$ACTIVE_DB")")"
-
-	local session_count msg_count part_count todo_count share_count event_count event_bytes
-	session_count=$(sqlite3 "$ACTIVE_DB" "SELECT COUNT(*) FROM session;")
-	msg_count=$(sqlite3 "$ACTIVE_DB" "SELECT COUNT(*) FROM message;")
-	part_count=$(sqlite3 "$ACTIVE_DB" "SELECT COUNT(*) FROM part;")
-	todo_count=$(sqlite3 "$ACTIVE_DB" "SELECT COUNT(*) FROM todo;")
-	share_count=$(sqlite3 "$ACTIVE_DB" "SELECT COUNT(*) FROM session_share;")
-	event_count=$(sqlite3 "$ACTIVE_DB" "SELECT COUNT(*) FROM event;" 2>/dev/null || echo "0")
-	event_bytes=$(sqlite3 "$ACTIVE_DB" "SELECT COALESCE(SUM(LENGTH(data)), 0) FROM event;" 2>/dev/null || echo "0")
-
-	echo "  Sessions:       $session_count"
-	echo "  Messages:       $msg_count"
-	echo "  Parts:          $part_count"
-	echo "  Todos:          $todo_count"
-	echo "  Session shares: $share_count"
-	echo "  Events:         $event_count ($(format_bytes "$event_bytes"))"
-
-	# Last-update distribution
-	local last_7d last_30d older
-	last_7d=$(sqlite3 "$ACTIVE_DB" "SELECT COUNT(*) FROM session WHERE time_updated >= $seven_days_ms;")
-	last_30d=$(sqlite3 "$ACTIVE_DB" "SELECT COUNT(*) FROM session WHERE time_updated >= $thirty_days_ms AND time_updated < $seven_days_ms;")
-	older=$(sqlite3 "$ACTIVE_DB" "SELECT COUNT(*) FROM session WHERE time_updated < $thirty_days_ms;")
-
-	echo ""
-	echo "  Last-update distribution:"
-	echo "    Last 7 days:   $last_7d"
-	echo "    7–30 days:     $last_30d"
-	echo "    Older than 30: $older"
-
+	_stats_print_db "$ACTIVE_DB" "Active DB" "$seven_days_ms" "$thirty_days_ms"
 	if [[ -f "$ARCHIVE_DB" ]]; then
-		echo ""
-		echo "=== Archive DB: $ARCHIVE_DB ==="
-		echo "  Size: $(format_bytes "$(file_size_bytes "$ARCHIVE_DB")")"
-
-		local arch_session arch_msg arch_part arch_todo arch_share arch_event arch_event_bytes
-		arch_session=$(sqlite3 "$ARCHIVE_DB" "SELECT COUNT(*) FROM session;" 2>/dev/null || echo "0")
-		arch_msg=$(sqlite3 "$ARCHIVE_DB" "SELECT COUNT(*) FROM message;" 2>/dev/null || echo "0")
-		arch_part=$(sqlite3 "$ARCHIVE_DB" "SELECT COUNT(*) FROM part;" 2>/dev/null || echo "0")
-		arch_todo=$(sqlite3 "$ARCHIVE_DB" "SELECT COUNT(*) FROM todo;" 2>/dev/null || echo "0")
-		arch_share=$(sqlite3 "$ARCHIVE_DB" "SELECT COUNT(*) FROM session_share;" 2>/dev/null || echo "0")
-		arch_event=$(sqlite3 "$ARCHIVE_DB" "SELECT COUNT(*) FROM event;" 2>/dev/null || echo "0")
-		arch_event_bytes=$(sqlite3 "$ARCHIVE_DB" "SELECT COALESCE(SUM(LENGTH(data)), 0) FROM event;" 2>/dev/null || echo "0")
-
-		echo "  Sessions:       $arch_session"
-		echo "  Messages:       $arch_msg"
-		echo "  Parts:          $arch_part"
-		echo "  Todos:          $arch_todo"
-		echo "  Session shares: $arch_share"
-		echo "  Events:         $arch_event ($(format_bytes "$arch_event_bytes"))"
-
-		# Last-update distribution in archive
-		local arch_7d arch_30d arch_older
-		arch_7d=$(sqlite3 "$ARCHIVE_DB" "SELECT COUNT(*) FROM session WHERE time_updated >= $seven_days_ms;" 2>/dev/null || echo "0")
-		arch_30d=$(sqlite3 "$ARCHIVE_DB" "SELECT COUNT(*) FROM session WHERE time_updated >= $thirty_days_ms AND time_updated < $seven_days_ms;" 2>/dev/null || echo "0")
-		arch_older=$(sqlite3 "$ARCHIVE_DB" "SELECT COUNT(*) FROM session WHERE time_updated < $thirty_days_ms;" 2>/dev/null || echo "0")
-
-		echo ""
-		echo "  Last-update distribution:"
-		echo "    Last 7 days:   $arch_7d"
-		echo "    7–30 days:     $arch_30d"
-		echo "    Older than 30: $arch_older"
+		_stats_print_db "$ARCHIVE_DB" "Archive DB" "$seven_days_ms" "$thirty_days_ms"
 	else
 		echo ""
 		echo "=== Archive DB: (not yet created) ==="

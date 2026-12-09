@@ -552,25 +552,52 @@ _invoke_opencode_report_watchdog_events() {
 	return 0
 }
 
+readonly _HRI_TABLE_MESSAGE="message"
+readonly _HRI_TABLE_SESSION_MESSAGE="session_message"
+
+_headless_runtime_has_table() {
+	local db_path="$1"
+	local table_name="$2"
+	local found=""
+	found=$(sqlite3 "$db_path" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='${table_name}' LIMIT 1;" 2>/dev/null || true)
+	[[ "$found" == "1" ]]
+	return $?
+}
+
 _query_model_replay_runtime_evidence() {
 	local runtime_db="$1"
-	sqlite3 -separator $'\t' "$runtime_db" 2>/dev/null <<'SQL'
+	local msg_table="$_HRI_TABLE_MESSAGE"
+	local role_clause="json_extract(data, '\$.role') = 'assistant'"
+	if _headless_runtime_has_table "$runtime_db" "$_HRI_TABLE_SESSION_MESSAGE" && ! _headless_runtime_has_table "$runtime_db" "$_HRI_TABLE_MESSAGE"; then
+		msg_table="$_HRI_TABLE_SESSION_MESSAGE"
+		role_clause="type = 'assistant'"
+	elif _headless_runtime_has_table "$runtime_db" "$_HRI_TABLE_SESSION_MESSAGE"; then
+		local v2_rows=""
+		v2_rows=$(sqlite3 "$runtime_db" "SELECT 1 FROM session_message WHERE type = 'assistant' LIMIT 1;" 2>/dev/null || true)
+		if [[ "$v2_rows" == "1" ]]; then
+			msg_table="$_HRI_TABLE_SESSION_MESSAGE"
+			role_clause="type = 'assistant'"
+		fi
+	fi
+	sqlite3 -separator $'\t' "$runtime_db" 2>/dev/null <<SQL
 WITH observed AS (
   SELECT
-    COALESCE(json_extract(data, '$.providerID'),
-             json_extract(data, '$.model.providerID')) AS provider,
-    COALESCE(json_extract(data, '$.modelID'),
-             json_extract(data, '$.model.modelID')) AS model,
-    COALESCE(json_extract(data, '$.variant'),
-             json_extract(data, '$.model.variant'), '') AS variant,
+    COALESCE(json_extract(data, '\$.providerID'),
+             json_extract(data, '\$.model.providerID')) AS provider,
+    COALESCE(json_extract(data, '\$.modelID'),
+             json_extract(data, '\$.model.id'),
+             json_extract(data, '\$.model.modelID')) AS model,
+    COALESCE(json_extract(data, '\$.variant'),
+             json_extract(data, '\$.model.variant'), '') AS variant,
     data,
     rowid AS sequence
-  FROM message
-  WHERE json_extract(data, '$.role') = 'assistant'
-    AND COALESCE(json_extract(data, '$.providerID'),
-                 json_extract(data, '$.model.providerID')) IS NOT NULL
-    AND COALESCE(json_extract(data, '$.modelID'),
-                 json_extract(data, '$.model.modelID')) IS NOT NULL
+  FROM ${msg_table}
+  WHERE ${role_clause}
+    AND COALESCE(json_extract(data, '\$.providerID'),
+                 json_extract(data, '\$.model.providerID')) IS NOT NULL
+    AND COALESCE(json_extract(data, '\$.modelID'),
+                 json_extract(data, '\$.model.id'),
+                 json_extract(data, '\$.model.modelID')) IS NOT NULL
 ), identities AS (
   SELECT DISTINCT provider || '/' || model AS identity
   FROM observed
@@ -578,33 +605,33 @@ WITH observed AS (
 ), variants AS (
   SELECT DISTINCT variant
   FROM (
-    SELECT COALESCE(json_extract(data, '$.variant'),
-                    json_extract(data, '$.model.variant')) AS variant
+    SELECT COALESCE(json_extract(data, '\$.variant'),
+                    json_extract(data, '\$.model.variant')) AS variant
     FROM observed
   )
   WHERE variant IS NOT NULL AND variant != ''
   ORDER BY variant
 ), usage AS (
   SELECT
-    SUM(CASE WHEN json_type(data, '$.tokens') = 'object' THEN 1 ELSE 0 END) AS usage_count,
-    SUM(CASE WHEN json_type(data, '$.tokens') = 'object' THEN
+    SUM(CASE WHEN json_type(data, '\$.tokens') = 'object' THEN 1 ELSE 0 END) AS usage_count,
+    SUM(CASE WHEN json_type(data, '\$.tokens') = 'object' THEN
       CAST(COALESCE(
-        json_extract(data, '$.tokens.total'),
-        COALESCE(json_extract(data, '$.tokens.input'), 0)
-          + COALESCE(json_extract(data, '$.tokens.output'), 0)
-          + COALESCE(json_extract(data, '$.tokens.reasoning'), 0)
-          + COALESCE(json_extract(data, '$.tokens.cache.read'), 0)
-          + COALESCE(json_extract(data, '$.tokens.cache.write'), 0)
+        json_extract(data, '\$.tokens.total'),
+        COALESCE(json_extract(data, '\$.tokens.input'), 0)
+          + COALESCE(json_extract(data, '\$.tokens.output'), 0)
+          + COALESCE(json_extract(data, '\$.tokens.reasoning'), 0)
+          + COALESCE(json_extract(data, '\$.tokens.cache.read'), 0)
+          + COALESCE(json_extract(data, '\$.tokens.cache.write'), 0)
       ) AS INTEGER)
     ELSE 0 END) AS tokens_total,
     SUM(CASE
-      WHEN json_type(data, '$.cost') IN ('integer', 'real') THEN 1
-      WHEN json_type(data, '$.cost_usd') IN ('integer', 'real') THEN 1
+      WHEN json_type(data, '\$.cost') IN ('integer', 'real') THEN 1
+      WHEN json_type(data, '\$.cost_usd') IN ('integer', 'real') THEN 1
       ELSE 0
     END) AS cost_count,
     SUM(CASE
-      WHEN json_type(data, '$.cost') IN ('integer', 'real') THEN json_extract(data, '$.cost')
-      WHEN json_type(data, '$.cost_usd') IN ('integer', 'real') THEN json_extract(data, '$.cost_usd')
+      WHEN json_type(data, '\$.cost') IN ('integer', 'real') THEN json_extract(data, '\$.cost')
+      WHEN json_type(data, '\$.cost_usd') IN ('integer', 'real') THEN json_extract(data, '\$.cost_usd')
       ELSE 0
     END) AS cost_usd
   FROM observed
@@ -687,16 +714,37 @@ _capture_worker_usage_tokens() {
 		print_warning "Worker usage capture skipped: attempt start boundary unavailable"
 		return 0
 	fi
-	if ! sessions=$(sqlite3 "$runtime_db" 'SELECT DISTINCT session_id FROM message;' 2>/dev/null); then
+	local msg_table="$_HRI_TABLE_MESSAGE"
+	if _headless_runtime_has_table "$runtime_db" "$_HRI_TABLE_SESSION_MESSAGE" && ! _headless_runtime_has_table "$runtime_db" "$_HRI_TABLE_MESSAGE"; then
+		msg_table="$_HRI_TABLE_SESSION_MESSAGE"
+	fi
+	if ! sessions=$(sqlite3 "$runtime_db" "SELECT DISTINCT session_id FROM ${msg_table};" 2>/dev/null); then
 		print_warning "Worker usage capture failed: sqlite3 query error (attempt_start_ms=${since_ms:-unknown})"
 		return 0
 	fi
-	total=$(
-		while IFS= read -r session_id; do
-			[[ -n "$session_id" ]] || continue
-			_sum_session_tokens_for_session "$runtime_db" "$session_id" "$since_ms"
-		done <<<"$sessions" | jq -s 'add // 0' 2>/dev/null
-	) || total=""
+	if [[ "$msg_table" == "$_HRI_TABLE_SESSION_MESSAGE" ]]; then
+		local since_filter=""
+		[[ "$since_ms" =~ ^[0-9]+$ && "$since_ms" -gt 0 ]] && since_filter="AND time_created >= ${since_ms}"
+		total=$(sqlite3 "$runtime_db" "
+			SELECT COALESCE(SUM(COALESCE(
+				NULLIF(json_extract(data, '\$.tokens.total'), 0),
+				COALESCE(json_extract(data, '\$.tokens.input'), 0)
+				+ COALESCE(json_extract(data, '\$.tokens.output'), 0)
+				+ COALESCE(json_extract(data, '\$.tokens.reasoning'), 0)
+				+ COALESCE(json_extract(data, '\$.tokens.cache.read'), 0)
+				+ COALESCE(json_extract(data, '\$.tokens.cache.write'), 0)
+			)), 0)
+			FROM session_message
+			WHERE json_type(data, '\$.tokens') = 'object' ${since_filter};
+		" 2>/dev/null) || total=""
+	else
+		total=$(
+			while IFS= read -r session_id; do
+				[[ -n "$session_id" ]] || continue
+				_sum_session_tokens_for_session "$runtime_db" "$session_id" "$since_ms"
+			done <<<"$sessions" | jq -s 'add // 0' 2>/dev/null
+		) || total=""
+	fi
 	if [[ "$total" =~ ^[0-9]+$ ]]; then
 		_WORKER_USAGE_TOKENS_TOTAL="$total"
 	else
