@@ -56,12 +56,26 @@ def clone_source(repo, worktree, relative):
     return seeded
 
 
+def _installed_state(repo):
+    """Snapshot lockfile digest and installed-tree metadata before/after copy."""
+    digest = lock_digest(repo)
+    installed_lock = regular_bytes(repo / "node_modules" / ".pnpm" / "lock.yaml")
+    modules_yaml = repo / "node_modules" / ".modules.yaml"
+    modules_stat = None
+    if modules_yaml.exists() or modules_yaml.is_symlink():
+        info = modules_yaml.lstat()
+        trusted(info)
+        modules_stat = (info.st_mtime_ns, info.st_size)
+    return digest, installed_lock, modules_stat
+
+
 def create_seed(repo, volume_dir):
     """Copy canonical hoisted node_modules onto the worktree volume (once per lockfile)."""
     repo = Path(repo).resolve()
     volume_dir = Path(volume_dir)
     seed = volume_dir / seed_key(repo)
     members, _ = workspace_identity(repo, repo, allow_hoisted=True)
+    before = _installed_state(repo)
     staging = Path(tempfile.mkdtemp(prefix=".seed-", dir=volume_dir))
     try:
         for relative in dict.fromkeys([Path("."), *members]):
@@ -72,7 +86,9 @@ def create_seed(repo, volume_dir):
             destination = staging / relative / "node_modules"
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(source, destination, symlinks=True)
-        (staging / SEED_STAMP).write_text(lock_digest(repo) + "\n")
+        if _installed_state(repo) != before:
+            raise Rejected("source-changed-during-seed")
+        (staging / SEED_STAMP).write_text(before[0] + "\n")
         if seed.exists():
             shutil.rmtree(seed)
         os.replace(staging, seed)

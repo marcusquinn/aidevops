@@ -34,6 +34,10 @@ Time Machine local snapshots are APFS volume snapshots, so deleting worktrees on
 ```bash
 # Privileged human-owned setup (requires root + Full Disk Access for tmutil -v / mdutil):
 sudo ~/.aidevops/agents/scripts/worktree-volume-helper.sh create --apply
+# Configure the same-volume pnpm store and reconcile canonical node_modules BEFORE seeding
+# so the seed's .modules.yaml matches reconciliation:
+pnpm config set store-dir /Volumes/aidevops-worktrees/.pnpm-store --location=global
+pnpm --dir <repo-path> install --frozen-lockfile
 # Run seed as the regular repository-owning user (trusted-source checks reject foreign-owned files):
 ~/.aidevops/agents/scripts/worktree-volume-helper.sh seed <repo-path> --apply
 ~/.aidevops/agents/scripts/worktree-volume-helper.sh status

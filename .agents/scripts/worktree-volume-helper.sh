@@ -127,6 +127,9 @@ _cmd_create() {
 	printf '\nAdd to your shell profile or ~/.config/aidevops/credentials.sh (new worktrees only):\n'
 	printf '  export AIDEVOPS_WORKTREE_BASE_DIR="%s/worktrees"\n' "$volume"
 	printf '  export AIDEVOPS_DEPENDENCY_SEED_DIR="%s/%s"\n' "$volume" "$SEED_DIR_NAME"
+	printf 'Before seeding, configure the same-volume pnpm store and refresh each canonical repo so .modules.yaml matches:\n'
+	printf '  pnpm config set store-dir %s/.pnpm-store --location=global\n' "$volume"
+	printf '  pnpm --dir <repo-path> install --frozen-lockfile\n'
 	printf 'Then per repo: worktree-volume-helper.sh seed <repo-path> --apply\n'
 	return 0
 }
@@ -149,6 +152,14 @@ _cmd_seed() {
 	volume="$(_volume_path "$name")"
 	_is_mounted_apfs_volume "$volume" || { printf 'volume %s is not a mounted APFS volume; run create first\n' "$volume" >&2; return 1; }
 	local seed_dir="$volume/$SEED_DIR_NAME" store_dir="$volume/.pnpm-store"
+	local current_store=""
+	if command -v pnpm >/dev/null 2>&1; then
+		current_store="$(pnpm config get store-dir 2>/dev/null || true)"
+		if [[ -n "$current_store" && "$current_store" != "$store_dir" && "$current_store" != "$store_dir"/* ]]; then
+			printf 'warning: active pnpm store-dir (%s) differs from %s; set store-dir and run pnpm install --frozen-lockfile in %s before seeding so .modules.yaml matches reconciliation\n' \
+				"$current_store" "$store_dir" "$repo" >&2
+		fi
+	fi
 	_run "$apply" mkdir -p "$seed_dir" "$volume/worktrees"
 	if [[ "$apply" == "1" ]]; then
 		python3 "$SCRIPT_DIR/_worktree_dependency_hoisted_seed.py" seed "$repo" "$seed_dir" || {
@@ -158,7 +169,6 @@ _cmd_seed() {
 	else
 		printf '[dry-run] python3 _worktree_dependency_hoisted_seed.py seed %s %s\n' "$repo" "$seed_dir"
 	fi
-	printf 'Set pnpm store on the volume: pnpm config set store-dir %s --location=global\n' "$store_dir"
 	return 0
 }
 
