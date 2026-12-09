@@ -196,6 +196,9 @@ class AdministrationCases:
     def test_codex_thread_marker_is_not_restored(self):
         self.check_runtime_marker('codex-thread.json')
 
+    def test_dirty_pr_sweep_owner_marker_is_not_restored(self):
+        self.check_runtime_marker('aidevops-dirty-pr-sweep-owner')
+
     def check_runtime_marker(self, name):
         from worktree_archive_administration import administration
 
