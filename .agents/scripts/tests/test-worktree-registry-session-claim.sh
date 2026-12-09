@@ -682,6 +682,176 @@ PY
 	return 0
 }
 
+test_opencode2_ancestor_walk_resolves_opencode_cli() {
+	local rc=0 resolved=""
+
+	# Chain: helper -> zsh (PPID) -> opencode-pty (2000) -> opencode-cli (1000) -> launchd (1)
+	resolved=$(
+		unset OPENCODE_PID AIDEVOPS_LIFECYCLE_RUNTIME_PID AIDEVOPS_MANAGED_WORKTREE_RUN
+		_get_proc_comm() {
+			if [[ "$1" == "$PPID" ]]; then
+				printf 'zsh'
+			elif [[ "$1" == "2000" ]]; then
+				printf 'opencode-pty'
+			elif [[ "$1" == "1000" ]]; then
+				printf 'opencode-cli'
+			else
+				printf 'launchd'
+			fi
+		}
+		_get_proc_ppid() {
+			if [[ "$1" == "$PPID" ]]; then
+				printf '2000'
+			elif [[ "$1" == "2000" ]]; then
+				printf '1000'
+			else
+				printf '1'
+			fi
+		}
+		_resolve_worktree_owner_pid ""
+	)
+	[[ "$resolved" == "1000" ]] || rc=1
+
+	# Deeper chain: bash (PPID) -> zsh (3000) -> opencode-pty (2000) -> opencode-cli (1000)
+	resolved=$(
+		unset OPENCODE_PID AIDEVOPS_LIFECYCLE_RUNTIME_PID AIDEVOPS_MANAGED_WORKTREE_RUN
+		_get_proc_comm() {
+			if [[ "$1" == "$PPID" ]]; then
+				printf 'bash'
+			elif [[ "$1" == "3000" ]]; then
+				printf 'zsh'
+			elif [[ "$1" == "2000" ]]; then
+				printf 'opencode-pty'
+			elif [[ "$1" == "1000" ]]; then
+				printf 'opencode-cli'
+			else
+				printf 'launchd'
+			fi
+		}
+		_get_proc_ppid() {
+			if [[ "$1" == "$PPID" ]]; then
+				printf '3000'
+			elif [[ "$1" == "3000" ]]; then
+				printf '2000'
+			elif [[ "$1" == "2000" ]]; then
+				printf '1000'
+			else
+				printf '1'
+			fi
+		}
+		_resolve_worktree_owner_pid ""
+	)
+	[[ "$resolved" == "1000" ]] || rc=1
+
+	# Negative: tmux boundary must not collapse independent user panes
+	resolved=$(
+		unset OPENCODE_PID AIDEVOPS_LIFECYCLE_RUNTIME_PID AIDEVOPS_MANAGED_WORKTREE_RUN
+		_get_proc_comm() {
+			if [[ "$1" == "$PPID" ]]; then
+				printf 'zsh'
+			elif [[ "$1" == "2000" ]]; then
+				printf 'tmux'
+			elif [[ "$1" == "1000" ]]; then
+				printf 'opencode-cli'
+			else
+				printf 'launchd'
+			fi
+		}
+		_get_proc_ppid() {
+			if [[ "$1" == "$PPID" ]]; then
+				printf '2000'
+			elif [[ "$1" == "2000" ]]; then
+				printf '1000'
+			else
+				printf '1'
+			fi
+		}
+		_resolve_worktree_owner_pid ""
+	)
+	[[ "$resolved" == "$PPID" ]] || rc=1
+
+	print_result "OpenCode 2 ancestor walk resolves opencode-cli without collapsing tmux" "$rc"
+	return 0
+}
+
+test_opencode2_runtime_pid_fallback_validates_comm() {
+	local rc=0 resolved=""
+
+	# Fallback to live AI-runtime AIDEVOPS_LIFECYCLE_RUNTIME_PID when non-shell wrapper sits in between
+	resolved=$(
+		unset OPENCODE_PID AIDEVOPS_MANAGED_WORKTREE_RUN
+		export AIDEVOPS_LIFECYCLE_RUNTIME_PID="$OWNER_PID"
+		_get_proc_comm() {
+			if [[ "$1" == "$PPID" ]]; then
+				printf 'python3'
+			elif [[ "$1" == "$OWNER_PID" ]]; then
+				printf 'opencode-cli'
+			else
+				printf 'launchd'
+			fi
+		}
+		_get_proc_ppid() { printf '1'; }
+		_resolve_worktree_owner_pid ""
+	)
+	[[ "$resolved" == "$OWNER_PID" ]] || rc=1
+
+	# Negative: non-AI-runtime AIDEVOPS_LIFECYCLE_RUNTIME_PID is ignored
+	resolved=$(
+		unset OPENCODE_PID AIDEVOPS_MANAGED_WORKTREE_RUN
+		export AIDEVOPS_LIFECYCLE_RUNTIME_PID="$OWNER_PID"
+		_get_proc_comm() {
+			if [[ "$1" == "$PPID" ]]; then
+				printf 'python3'
+			elif [[ "$1" == "$OWNER_PID" ]]; then
+				printf 'sleep'
+			else
+				printf 'launchd'
+			fi
+		}
+		_get_proc_ppid() { printf '1'; }
+		_resolve_worktree_owner_pid ""
+	)
+	[[ "$resolved" == "$PPID" ]] || rc=1
+
+	print_result "OpenCode 2 AIDEVOPS_LIFECYCLE_RUNTIME_PID fallback validates AI runtime comm" "$rc"
+	return 0
+}
+
+test_shared_opencode_cli_pid_isolates_different_sessions() {
+	reset_registry
+	local wt_path="${TEST_ROOT}/shared-v2-service"
+	mkdir -p "$wt_path"
+	local rc=0
+	register_worktree "$wt_path" "feature/shared-v2-service" --owner-pid "$OWNER_PID" --session "ses_alpha" || rc=1
+
+	# Another session sharing the same opencode-cli PID sees the worktree as owned by others.
+	if ! (
+		export OPENCODE_PID="$OWNER_PID" OPENCODE_SESSION_ID="ses_beta"
+		is_worktree_owned_by_others "$wt_path"
+	); then
+		rc=1
+	fi
+
+	# Same session on the same opencode-cli PID sees the worktree as self-owned.
+	if (
+		export OPENCODE_PID="$OWNER_PID" OPENCODE_SESSION_ID="ses_alpha"
+		is_worktree_owned_by_others "$wt_path"
+	); then
+		rc=1
+	fi
+
+	# Explicit PID check ignores ambient session IDs.
+	if (
+		export OPENCODE_PID="$OWNER_PID" OPENCODE_SESSION_ID="ses_beta"
+		is_worktree_owned_by_others_for_pid "$wt_path" "$OWNER_PID"
+	); then
+		rc=1
+	fi
+
+	print_result "shared opencode-cli PID isolates different OpenCode sessions" "$rc"
+	return 0
+}
+
 main() {
 	start_live_pids
 	test_snapshot_is_read_only
@@ -704,6 +874,9 @@ main() {
 	test_owner_contract_rejects_recycled_process_generation
 	test_owner_contract_removal_is_atomic
 	test_owner_contract_removal_rejects_concurrent_transfer
+	test_opencode2_ancestor_walk_resolves_opencode_cli
+	test_opencode2_runtime_pid_fallback_validates_comm
+	test_shared_opencode_cli_pid_isolates_different_sessions
 	test_owner_writers_fail_when_process_generation_is_unavailable
 	printf 'Results: %s/%s passed, %s failed\n' "$((TESTS_RUN - TESTS_FAILED))" "$TESTS_RUN" "$TESTS_FAILED"
 	[[ "$TESTS_FAILED" -eq 0 ]] && return 0
