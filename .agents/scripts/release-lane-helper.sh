@@ -136,7 +136,8 @@ _release_lane_defer_wait() {
 	local bound="${RELEASE_LANE_DEFER_BOUND:-300}"
 	local cap="${RELEASE_LANE_DEFER_MAX:-3}"
 	local retry_at="" now="" wait_secs=0
-	[[ "$text" == *"error_kind=github-api-read-deferred"* && "$text" == *"attempted=false"* ]] || return 1
+	# Primary cooldowns share the error kind but must return to the caller.
+	[[ "$text" == *"[gh-transport] error_kind=github-api-read-deferred attempted=false deferred_by=local_admission "* ]] || return 1
 	[[ "$bound" =~ ^[0-9]{1,3}$ ]] && ((10#$bound <= 900)) || bound=300
 	[[ "$cap" =~ ^[0-9]{1,2}$ ]] && ((10#$cap <= 10)) || cap=3
 	[[ "$text" =~ retry_at=([0-9]+)([.][0-9]+)? ]] || return 1

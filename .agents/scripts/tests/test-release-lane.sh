@@ -235,6 +235,10 @@ run_http_classification_test() (
 	local mode="missing"
 	local rc=0
 	local output="" operation=""
+	local retry_at="" RELEASE_LANE_DEFER_BOUND=300 RELEASE_LANE_DEFER_MAX=3
+	retry_at=$(date +%s) || return 1
+	retry_at=$((retry_at + 60))
+	sleep() { printf 'unexpected cooldown wait\n' >&2; return 0; }
 	gh() {
 		if [[ " $* " != *" --include "* ]]; then
 			return 1
@@ -249,7 +253,10 @@ run_http_classification_test() (
 		stderr-untrusted-status) printf 'diagnostic: mentions (HTTP 404)\n' >&2 ;;
 		stderr-server-error) printf 'gh: Service Unavailable (HTTP 503)\n' >&2 ;;
 		cooldown) printf '[gh-cooldown] secondary-rate-limit active=true skip=read\n' >&2 ;;
-		primary-cooldown) printf '[gh-cooldown] primary-core active=true retry_at=1900000000\n' >&2 ;;
+		primary-cooldown)
+			printf '[gh-cooldown] primary-core active=true retry_at=%s\n' "$retry_at" >&2
+			printf '[gh-transport] error_kind=github-api-read-deferred attempted=false deferred_by=primary_cooldown retry_at=%s resource=core\n' "$retry_at" >&2
+			;;
 		quota) printf 'gh: API rate limit exceeded SECRET_BODY (HTTP 403)\n' >&2 ;;
 		headers) printf 'HTTP/2.0 403 Forbidden\nX-RateLimit-Remaining: 0\nX-RateLimit-Reset: 1900000000\n\nSECRET_BODY\n' ;;
 		secondary) printf 'HTTP/2.0 429 Too Many Requests\nRetry-After: 60\n\nSECRET_BODY\n' ;;
@@ -288,8 +295,11 @@ run_http_classification_test() (
 			[[ "$rc" -eq 76 && "$output" == *"rate_limited=true"* &&
 				"$output" == *"GitHub API quota exhausted; rerun after"* &&
 				"$output" != *"SECRET_BODY"* && "$output" != *"retryable=false"* ]] || return 1
-			if [[ "$mode" == "headers" || "$mode" == "primary-cooldown" ]]; then
+			if [[ "$mode" == "headers" ]]; then
 				[[ "$output" == *"retry_after=1900000000"* ]] || return 1
+			elif [[ "$mode" == "primary-cooldown" ]]; then
+				[[ "$output" == *"retry_after=$retry_at"* &&
+					"$output" != *"unexpected cooldown wait"* ]] || return 1
 			fi
 		done
 	done
@@ -1387,7 +1397,7 @@ if run_setup_guard_cache_fallback_test; then assert_result 'setup uses only vali
 if run_merge_guard_test; then assert_result 'publisher lane never blocks ordinary merges' true; else assert_result 'publisher lane never blocks ordinary merges' false; fi
 if run_merge_guard_api_uncertainty_test; then assert_result 'unavailable publisher lane does not freeze merges' true; else assert_result 'unavailable publisher lane does not freeze merges' false; fi
 if run_local_admission_deferral_test; then assert_result 'local-admission read deferrals wait and retry without retrying mutations' true; else assert_result 'local-admission read deferrals wait and retry without retrying mutations' false; fi
-if run_http_classification_test; then assert_result 'only verified HTTP 404 is classified as an absent lane' true; else assert_result 'only verified HTTP 404 is classified as an absent lane' false; fi
+if run_http_classification_test; then assert_result 'only verified HTTP 404 marks an absent lane; quota cooldowns return without waiting' true; else assert_result 'only verified HTTP 404 marks an absent lane; quota cooldowns return without waiting' false; fi
 if run_reconcile_quota_test; then assert_result 'reconcile distinguishes quota and cooldown from genuine permission failures' true; else assert_result 'reconcile distinguishes quota and cooldown from genuine permission failures' false; fi
 if run_legacy_and_api_failure_test; then assert_result 'legacy absent lane remains compatible while API uncertainty permits only generic setup' true; else assert_result 'legacy absent lane remains compatible while API uncertainty permits only generic setup' false; fi
 if run_default_stale_boundary_and_fencing_test; then assert_result 'default stale recovery adopts at 299s, reclaims at 300s, and fences the prior owner' true; else assert_result 'default stale recovery adopts at 299s, reclaims at 300s, and fences the prior owner' false; fi
