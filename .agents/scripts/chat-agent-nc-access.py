@@ -75,40 +75,49 @@ def group_rooms(ssh, app):
     return rooms
 
 
-def eligible_rooms(rooms, user_groups, groups, agent, exclude):
-    """Tokens of rooms whose participants are all users in, or groups among, `groups`."""
-    allowed = set(groups)
-    tokens = []
-    for token, room in sorted(rooms.items()):
-        if token in exclude or room["object"] != "" or ("users", agent) in room["actors"]:
-            continue
-        if not room["actors"]:
-            continue
-        ok = all(
-            (kind == "groups" and actor in allowed)
-            or (kind == "users" and allowed & set(user_groups.get(actor, [])))
-            for kind, actor in room["actors"]
-        )
-        if ok:
-            tokens.append(token)
-    return tokens
+def actor_allowed(actor, user_groups, allowed):
+    """True for a group in `allowed` or a user belonging to one; any other actor type is refused."""
+    kind, name = actor
+    if kind == "groups":
+        return name in allowed
+    return kind == "users" and bool(allowed & set(user_groups.get(name, [])))
 
 
-def auto_join(ssh, app, user_groups, groups, agent, exclude, dry_run):
+def room_eligible(room, user_groups, allowed):
+    """A plain group room (no attached object) whose every participant is allowed."""
+    if room["object"] != "" or not room["actors"]:
+        return False
+    return all(actor_allowed(a, user_groups, allowed) for a in room["actors"])
+
+
+def eligible_rooms(rooms, user_groups, args):
+    """Tokens of rooms the agent should join, skipping excluded and already-joined rooms."""
+    allowed = set(args.auto_join_group)
+    skip = set(args.auto_join_exclude)
+    return [t for t, room in sorted(rooms.items())
+            if t not in skip and ("users", args.agent_user) not in room["actors"]
+            and room_eligible(room, user_groups, allowed)]
+
+
+def join_room(ssh, app, agent, token):
+    """Add the agent to one room; True on success."""
+    script = f"php /app/code/occ talk:room:add --user {shlex.quote(agent)} {shlex.quote(token)}\n"
+    try:
+        remote(ssh, app, script)
+    except SystemExit as err:
+        print(f"auto-join {token[:6]} failed: {err}", file=sys.stderr)
+        return False
+    return True
+
+
+def auto_join(args, user_groups):
     """Add the agent to eligible rooms; return the tokens joined (or that would be, in dry-run)."""
-    if not UID.match(agent) or not all(TOKEN.match(t) for t in exclude):
+    if not UID.match(args.agent_user) or not all(TOKEN.match(t) for t in args.auto_join_exclude):
         raise SystemExit("invalid --agent-user or --auto-join-exclude value")
-    tokens = eligible_rooms(group_rooms(ssh, app), user_groups, groups, agent, set(exclude))
-    if dry_run:
+    tokens = eligible_rooms(group_rooms(args.ssh, args.app), user_groups, args)
+    if args.dry_run:
         return tokens
-    joined = []
-    for token in tokens:
-        script = f"php /app/code/occ talk:room:add --user {shlex.quote(agent)} {shlex.quote(token)}\n"
-        try:
-            remote(ssh, app, script)
-            joined.append(token)
-        except SystemExit as err:
-            print(f"auto-join {token[:6]} failed: {err}", file=sys.stderr)
+    joined = [t for t in tokens if join_room(args.ssh, args.app, args.agent_user, t)]
     return joined
 
 
@@ -163,7 +172,7 @@ def access_map(rows, sync_user, exclude):
     return result
 
 
-def main():
+def parse_args():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--ssh", required=True, help="ssh target of the Cloudron host, e.g. root@host")
     ap.add_argument("--app", required=True, help="Cloudron app id (the container name)")
@@ -176,12 +185,16 @@ def main():
     args = ap.parse_args()
     if args.auto_join_group and not args.agent_user:
         ap.error("--auto-join-group needs --agent-user")
+    return args
+
+
+def main():
+    args = parse_args()
     rows = mounts(args.ssh, args.app)
     user_groups = roles(args.ssh, args.app)
     plan = {"roles": user_groups, "access": access_map(rows, args.sync_user, args.exclude_user), "rooms": []}
     if args.auto_join_group:
-        plan["joined"] = auto_join(args.ssh, args.app, user_groups, args.auto_join_group,
-                                   args.agent_user, args.auto_join_exclude, args.dry_run)
+        plan["joined"] = auto_join(args, user_groups)
     json.dump(plan, sys.stdout, indent=1, sort_keys=True)
     sys.stdout.write("\n")
     return 0
