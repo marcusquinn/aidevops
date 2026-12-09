@@ -1490,6 +1490,8 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [ ] t19640 repo-activity-digest: wait out gh-transport local deferrals and list every people's issue #bug ref:GH#42282
 
+- [ ] t19641 release-lane-helper: treat gh-transport local-admission deferrals as retryable reads #auto-dispatch #bug ref:GH#42284
+
 ## In Progress
 
 
