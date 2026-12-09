@@ -234,6 +234,16 @@ cmd_install() {
 	return 0
 }
 
+cmd_bin() {
+	local target="${1:-}"
+	if [[ -z "$target" ]] || ! _scanner_is_known "$target"; then
+		echo "Unknown scanner: ${target:-<empty>} (expected: ${SCANNER_TOOLS})" >&2
+		return 1
+	fi
+	_scanner_bin "$target"
+	return $?
+}
+
 cmd_status() {
 	local tool bin platform line version
 	platform=$(_scanner_platform) || {
@@ -279,6 +289,11 @@ _scanner_exec() {
 		;;
 	osv-scanner)
 		"$bin" scan source -r --format json "$path" >"$out" || SCANNER_RC=$?
+		if [[ "$SCANNER_RC" -eq 128 ]]; then
+			# Exit 128 = no package sources/lockfiles found: a clean, empty result.
+			printf '{"results":[]}\n' >"$out"
+			SCANNER_RC=0
+		fi
 		;;
 	*) return 1 ;;
 	esac
@@ -347,6 +362,7 @@ Usage: $(basename "$0") <command> [tool|all] [path]
 Commands:
   install [tool|all]    Install pinned scanners (SHA-256 verified before extraction)
   status                Show pinned scanner install state
+  bin <tool>            Print absolute path to installed pinned scanner binary
   run <tool|all> [path] Run scanners; JSON in ${SCANNER_OUTPUT_DIR}/<tool>.json
   help                  Show this help
 
@@ -362,6 +378,7 @@ main() {
 	case "$command" in
 	install) cmd_install "$@" ;;
 	status) cmd_status "$@" ;;
+	bin) cmd_bin "$@" ;;
 	run) cmd_run "$@" ;;
 	help | --help | -h) print_usage ;;
 	*)

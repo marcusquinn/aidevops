@@ -126,3 +126,19 @@ Bun. Keep scheduled local/CI audits enabled for Bun repositories.
   and the exact cacheable-family versions detected by the scanner.
 
 Run: `aidevops security supply-chain scan [path]`.
+
+## OSV malicious-package lockfile check
+
+`aidevops security supply-chain scan` pairs the built-in host/persistence IOC
+scan (which prints `IOC_LIST_UPDATED` and warns when older than 30 days) with an
+OSV `MAL-*` lockfile pass over `package-lock.json`, `pnpm-lock.yaml`,
+`yarn.lock`, `bun.lock`, `requirements*.txt`, `poetry.lock`, and `uv.lock`:
+
+- Install the pinned, SHA-256-verified `osv-scanner` binary once:
+  `security-helper.sh scanners install osv-scanner`
+- The scan is strictly read-only and never auto-installs `osv-scanner`. If
+  lockfiles are present while `osv-scanner` is unavailable or OSV is
+  unreachable with no cached offline DB, the scan reports `UNKNOWN/SKIPPED`
+  (exit `2`) rather than clean.
+- Set `AIDEVOPS_SUPPLY_CHAIN_OSV_OFFLINE=1` (and optionally
+  `OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY`) to force offline OSV database mode.

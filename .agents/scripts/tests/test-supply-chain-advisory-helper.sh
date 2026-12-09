@@ -8,6 +8,7 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit
 HELPER_SCRIPT="${SCRIPT_DIR}/../supply-chain-advisory-helper.sh"
+SCANNERS_HELPER="${SCRIPT_DIR}/../security-scanners-helper.sh"
 
 readonly TEST_RED=$'\033[0;31m'
 readonly TEST_GREEN=$'\033[0;32m'
@@ -381,6 +382,277 @@ test_benign_matching_basenames_scan_succeeds() {
 	return 0
 }
 
+setup_stub_osv_scanner() {
+	local tmpdir="$1"
+	local stub_body="$2"
+	local os arch platform
+	os=$(uname -s | tr '[:upper:]' '[:lower:]')
+	arch=$(uname -m)
+	case "$arch" in
+	x86_64 | amd64) arch="x86_64" ;;
+	arm64 | aarch64) arch="arm64" ;;
+	*) return 1 ;;
+	esac
+	platform="${os}-${arch}"
+	local scanners_dir="${tmpdir}/scanners"
+	local bin_dir="${scanners_dir}/osv-scanner-2.7.1"
+	mkdir -p "$bin_dir" || return 1
+	printf 'osv-scanner|2.7.1|%s|osv-scanner-stub|0000\n' "$platform" >"${tmpdir}/scanners.conf"
+	printf '#!/usr/bin/env bash\n%s\n' "$stub_body" >"${bin_dir}/osv-scanner"
+	chmod +x "${bin_dir}/osv-scanner" || return 1
+	return 0
+}
+
+write_clean_lockfile() {
+	local dir="$1"
+	cat >"${dir}/package-lock.json" <<'EOF'
+{"name":"fixture","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"fixture","version":"1.0.0"}}}
+EOF
+	return 0
+}
+
+test_osv_mal_lockfile_match_fails() {
+	local test_name="OSV MAL-* lockfile match fails with OSV-MAL finding"
+	local tmpdir
+	tmpdir=$(make_tmpdir) || {
+		print_result "$test_name" 1 "mktemp failed"
+		return 0
+	}
+	prepare_test_dirs "$test_name" "$tmpdir" "${tmpdir}/repo" || return 0
+	write_clean_lockfile "${tmpdir}/repo"
+	setup_stub_osv_scanner "$tmpdir" 'cat <<'\''JSON'\''
+{"results":[{"source":{"path":"repo/package-lock.json","type":"lockfile"},"packages":[{"package":{"name":"evil-pkg","version":"1.2.3","ecosystem":"npm"},"vulnerabilities":[{"id":"MAL-2026-99999","aliases":["GHSA-xxxx-yyyy-zzzz"]}]}]}]}
+JSON
+exit 1' || {
+		print_result "$test_name" 1 "stub setup failed"
+		cleanup_test_tmpdir "$tmpdir"
+		return 0
+	}
+
+	local output status=0
+	output=$(HOME="$tmpdir" AIDEVOPS_SECURITY_SCANNERS_DIR="${tmpdir}/scanners" \
+		AIDEVOPS_SECURITY_SCANNERS_MANIFEST="${tmpdir}/scanners.conf" \
+		bash "$HELPER_SCRIPT" scan "${tmpdir}/repo" 2>&1) || status=$?
+	if [[ "$status" -eq 1 ]] &&
+		[[ "$output" == *"[OSV-MAL]"* ]] &&
+		[[ "$output" == *"evil-pkg@1.2.3 (npm) -> MAL-2026-99999"* ]] &&
+		[[ "$output" == *"Potential supply-chain compromise indicators found"* ]]; then
+		print_result "$test_name" 0
+	else
+		print_result "$test_name" 1 "status=${status} output=${output}"
+	fi
+	cleanup_test_tmpdir "$tmpdir"
+	return 0
+}
+
+test_osv_mal_in_alias_fails() {
+	local test_name="OSV MAL-* alias match fails with OSV-MAL finding"
+	local tmpdir
+	tmpdir=$(make_tmpdir) || {
+		print_result "$test_name" 1 "mktemp failed"
+		return 0
+	}
+	prepare_test_dirs "$test_name" "$tmpdir" "${tmpdir}/repo" || return 0
+	write_clean_lockfile "${tmpdir}/repo"
+	setup_stub_osv_scanner "$tmpdir" 'cat <<'\''JSON'\''
+{"results":[{"source":{"path":"repo/package-lock.json","type":"lockfile"},"packages":[{"package":{"name":"alias-pkg","version":"0.1.0","ecosystem":"npm"},"vulnerabilities":[{"id":"GHSA-aaaa-bbbb-cccc","aliases":["MAL-2026-88888"]}]}]}]}
+JSON
+exit 1' || {
+		print_result "$test_name" 1 "stub setup failed"
+		cleanup_test_tmpdir "$tmpdir"
+		return 0
+	}
+
+	local output status=0
+	output=$(HOME="$tmpdir" AIDEVOPS_SECURITY_SCANNERS_DIR="${tmpdir}/scanners" \
+		AIDEVOPS_SECURITY_SCANNERS_MANIFEST="${tmpdir}/scanners.conf" \
+		bash "$HELPER_SCRIPT" scan "${tmpdir}/repo" 2>&1) || status=$?
+	if [[ "$status" -eq 1 ]] &&
+		[[ "$output" == *"alias-pkg@0.1.0 (npm) -> MAL-2026-88888"* ]]; then
+		print_result "$test_name" 0
+	else
+		print_result "$test_name" 1 "status=${status} output=${output}"
+	fi
+	cleanup_test_tmpdir "$tmpdir"
+	return 0
+}
+
+test_osv_non_mal_cve_only_remains_clean() {
+	local test_name="OSV non-MAL CVE-only output does not trigger supply-chain malware failure"
+	local tmpdir
+	tmpdir=$(make_tmpdir) || {
+		print_result "$test_name" 1 "mktemp failed"
+		return 0
+	}
+	prepare_test_dirs "$test_name" "$tmpdir" "${tmpdir}/repo" || return 0
+	write_clean_lockfile "${tmpdir}/repo"
+	setup_stub_osv_scanner "$tmpdir" 'cat <<'\''JSON'\''
+{"results":[{"source":{"path":"repo/package-lock.json","type":"lockfile"},"packages":[{"package":{"name":"requests","version":"2.32.3","ecosystem":"PyPI"},"vulnerabilities":[{"id":"GHSA-9hjg-9r4m-mvj7","aliases":["CVE-2024-47081"]}]}]}]}
+JSON
+exit 1' || {
+		print_result "$test_name" 1 "stub setup failed"
+		cleanup_test_tmpdir "$tmpdir"
+		return 0
+	}
+
+	local output status=0
+	output=$(HOME="$tmpdir" AIDEVOPS_SECURITY_SCANNERS_DIR="${tmpdir}/scanners" \
+		AIDEVOPS_SECURITY_SCANNERS_MANIFEST="${tmpdir}/scanners.conf" \
+		bash "$HELPER_SCRIPT" scan "${tmpdir}/repo" 2>&1) || status=$?
+	if [[ "$status" -eq 0 ]] &&
+		[[ "$output" == *"OSV malicious-package lockfile check clean"* ]] &&
+		[[ "$output" != *"[OSV-MAL]"* ]]; then
+		print_result "$test_name" 0
+	else
+		print_result "$test_name" 1 "status=${status} output=${output}"
+	fi
+	cleanup_test_tmpdir "$tmpdir"
+	return 0
+}
+
+test_osv_clean_lockfile_succeeds() {
+	local test_name="OSV clean lockfile reports clean with DB status"
+	local tmpdir
+	tmpdir=$(make_tmpdir) || {
+		print_result "$test_name" 1 "mktemp failed"
+		return 0
+	}
+	prepare_test_dirs "$test_name" "$tmpdir" "${tmpdir}/repo" || return 0
+	write_clean_lockfile "${tmpdir}/repo"
+	setup_stub_osv_scanner "$tmpdir" 'printf '\''{"results":[]}\n'\''; exit 0' || {
+		print_result "$test_name" 1 "stub setup failed"
+		cleanup_test_tmpdir "$tmpdir"
+		return 0
+	}
+
+	local output status=0
+	output=$(HOME="$tmpdir" AIDEVOPS_SECURITY_SCANNERS_DIR="${tmpdir}/scanners" \
+		AIDEVOPS_SECURITY_SCANNERS_MANIFEST="${tmpdir}/scanners.conf" \
+		bash "$HELPER_SCRIPT" scan "${tmpdir}/repo" 2>&1) || status=$?
+	if [[ "$status" -eq 0 ]] &&
+		[[ "$output" == *"OSV malicious-package lockfile check clean"* ]] &&
+		[[ "$output" == *"live OSV API"* ]]; then
+		print_result "$test_name" 0
+	else
+		print_result "$test_name" 1 "status=${status} output=${output}"
+	fi
+	cleanup_test_tmpdir "$tmpdir"
+	return 0
+}
+
+test_osv_missing_binary_reports_unknown_not_clean() {
+	local test_name="missing pinned osv-scanner on lockfile repo reports UNKNOWN/SKIPPED (exit 2)"
+	local tmpdir
+	tmpdir=$(make_tmpdir) || {
+		print_result "$test_name" 1 "mktemp failed"
+		return 0
+	}
+	prepare_test_dirs "$test_name" "$tmpdir" "${tmpdir}/repo" "${tmpdir}/empty-scanners" || return 0
+	write_clean_lockfile "${tmpdir}/repo"
+
+	local output status=0
+	output=$(HOME="$tmpdir" AIDEVOPS_SECURITY_SCANNERS_DIR="${tmpdir}/empty-scanners" \
+		bash "$HELPER_SCRIPT" scan "${tmpdir}/repo" 2>&1) || status=$?
+	if [[ "$status" -eq 2 ]] &&
+		[[ "$output" == *"UNKNOWN/SKIPPED"* ]] &&
+		[[ "$output" == *"security-helper.sh scanners install osv-scanner"* ]]; then
+		print_result "$test_name" 0
+	else
+		print_result "$test_name" 1 "status=${status} output=${output}"
+	fi
+	cleanup_test_tmpdir "$tmpdir"
+	return 0
+}
+
+test_osv_unreachable_without_offline_db_reports_unknown() {
+	local test_name="unreachable OSV without offline DB reports UNKNOWN/SKIPPED (exit 2)"
+	local tmpdir
+	tmpdir=$(make_tmpdir) || {
+		print_result "$test_name" 1 "mktemp failed"
+		return 0
+	}
+	prepare_test_dirs "$test_name" "$tmpdir" "${tmpdir}/repo" || return 0
+	write_clean_lockfile "${tmpdir}/repo"
+	setup_stub_osv_scanner "$tmpdir" 'echo "no offline version of the OSV database is available" >&2; exit 127' || {
+		print_result "$test_name" 1 "stub setup failed"
+		cleanup_test_tmpdir "$tmpdir"
+		return 0
+	}
+
+	local output status=0
+	output=$(HOME="$tmpdir" XDG_CACHE_HOME="${tmpdir}/nocache" \
+		OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY="${tmpdir}/nocache" \
+		AIDEVOPS_SUPPLY_CHAIN_OSV_OFFLINE=1 \
+		AIDEVOPS_SECURITY_SCANNERS_DIR="${tmpdir}/scanners" \
+		AIDEVOPS_SECURITY_SCANNERS_MANIFEST="${tmpdir}/scanners.conf" \
+		bash "$HELPER_SCRIPT" scan "${tmpdir}/repo" 2>&1) || status=$?
+	if [[ "$status" -eq 2 ]] &&
+		[[ "$output" == *"UNKNOWN/SKIPPED"* ]] &&
+		[[ "$output" != *"OSV malicious-package lockfile check clean"* ]]; then
+		print_result "$test_name" 0
+	else
+		print_result "$test_name" 1 "status=${status} output=${output}"
+	fi
+	cleanup_test_tmpdir "$tmpdir"
+	return 0
+}
+
+test_ioc_freshness_warning_and_info() {
+	local test_name="IOC list freshness prints date, warns >30d, and is info <=30d"
+	local tmpdir
+	tmpdir=$(make_tmpdir) || {
+		print_result "$test_name" 1 "mktemp failed"
+		return 0
+	}
+	printf 'benign\n' >"${tmpdir}/notes.txt"
+
+	# 2026-08-07 is epoch 1786060800; +10d = 1786924800, +60d = 1791244800
+	local fresh_out stale_out fresh_rc=0 stale_rc=0
+	fresh_out=$(HOME="$tmpdir" AIDEVOPS_SUPPLY_CHAIN_NOW_EPOCH=1786924800 \
+		bash "$HELPER_SCRIPT" scan "$tmpdir" 2>&1) || fresh_rc=$?
+	stale_out=$(HOME="$tmpdir" AIDEVOPS_SUPPLY_CHAIN_NOW_EPOCH=1791244800 \
+		bash "$HELPER_SCRIPT" scan "$tmpdir" 2>&1) || stale_rc=$?
+	if [[ "$fresh_rc" -eq 0 ]] && [[ "$stale_rc" -eq 0 ]] &&
+		[[ "$fresh_out" == *"[INFO]"*"2026-08-07 (10d old)"* ]] &&
+		[[ "$stale_out" == *"[WARN]"*"2026-08-07 (60d old, >30d)"* ]]; then
+		print_result "$test_name" 0
+	else
+		print_result "$test_name" 1 "fresh_rc=${fresh_rc} stale_rc=${stale_rc} fresh=${fresh_out} stale=${stale_out}"
+	fi
+	cleanup_test_tmpdir "$tmpdir"
+	return 0
+}
+
+test_security_scanners_bin_subcommand() {
+	local test_name="security-scanners-helper.sh bin returns pinned path and fails when missing"
+	local tmpdir
+	tmpdir=$(make_tmpdir) || {
+		print_result "$test_name" 1 "mktemp failed"
+		return 0
+	}
+	setup_stub_osv_scanner "$tmpdir" 'exit 0' || {
+		print_result "$test_name" 1 "stub setup failed"
+		cleanup_test_tmpdir "$tmpdir"
+		return 0
+	}
+	local found_path="" found_rc=0 missing_rc=0
+	found_path=$(AIDEVOPS_SECURITY_SCANNERS_DIR="${tmpdir}/scanners" \
+		AIDEVOPS_SECURITY_SCANNERS_MANIFEST="${tmpdir}/scanners.conf" \
+		bash "$SCANNERS_HELPER" bin osv-scanner 2>&1) || found_rc=$?
+	AIDEVOPS_SECURITY_SCANNERS_DIR="${tmpdir}/missing" \
+		AIDEVOPS_SECURITY_SCANNERS_MANIFEST="${tmpdir}/scanners.conf" \
+		bash "$SCANNERS_HELPER" bin osv-scanner >/dev/null 2>&1 || missing_rc=$?
+	if [[ "$found_rc" -eq 0 ]] &&
+		[[ "$found_path" == "${tmpdir}/scanners/osv-scanner-2.7.1/osv-scanner" ]] &&
+		[[ "$missing_rc" -ne 0 ]]; then
+		print_result "$test_name" 0
+	else
+		print_result "$test_name" 1 "found_rc=${found_rc} found_path=${found_path} missing_rc=${missing_rc}"
+	fi
+	cleanup_test_tmpdir "$tmpdir"
+	return 0
+}
+
 main() {
 	test_cleanup_test_tmpdir_rejects_unsafe_paths
 	test_self_reference_only_scan_succeeds
@@ -394,6 +666,14 @@ main() {
 	test_keyv_bun_runtime_iocs_scan_fail
 	test_nearby_bun_runtime_strings_scan_succeed
 	test_benign_matching_basenames_scan_succeeds
+	test_osv_mal_lockfile_match_fails
+	test_osv_mal_in_alias_fails
+	test_osv_non_mal_cve_only_remains_clean
+	test_osv_clean_lockfile_succeeds
+	test_osv_missing_binary_reports_unknown_not_clean
+	test_osv_unreachable_without_offline_db_reports_unknown
+	test_ioc_freshness_warning_and_info
+	test_security_scanners_bin_subcommand
 
 	printf '\nTests run: %s, failures: %s\n' "$TESTS_RUN" "$TESTS_FAILED"
 	if [[ "$TESTS_FAILED" -eq 0 ]]; then
