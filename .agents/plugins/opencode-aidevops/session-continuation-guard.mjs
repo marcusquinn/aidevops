@@ -4,7 +4,8 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
-import { correctUserAsk, dropUndeliveredAsk, markSteeringDelivered } from "./session-continuation-ask.mjs";
+import { dropUndeliveredAsk, markSteeringDelivered } from "./session-continuation-ask.mjs";
+import { correctUserAskStandalone } from "./session-continuation-standalone.mjs";
 import { addEditedPaths, captureCheck, defaultDirtyEdits } from "./session-continuation-capture.mjs";
 import {
   detectLoop,
@@ -275,7 +276,7 @@ function completeText(state, input, output) {
   const result = correctTodoYield(state, input, output);
   if (result.corrected) return result;
   const queue = (kind, text) => queueSteering(state, input, kind, text);
-  const ask = correctUserAsk(state, scopeFor(state, input), output, queue);
+  const ask = correctUserAskStandalone(state, scopeFor(state, input), output, queue);
   return ask.corrected ? ask : correctUncapturedCloseout(state, input, output);
 }
 
@@ -359,6 +360,7 @@ export function createSessionContinuationGuard(options = {}) {
     captureSteered: new Map(),
     filingSteered: new Set(),
     askSteered: new Set(),
+    standaloneSteered: new Set(),
     askSteering: options.askSteering !== false,
     dirtyEdits: options.dirtyEdits || defaultDirtyEdits,
   };
