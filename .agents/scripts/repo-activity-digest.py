@@ -25,46 +25,13 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import quote_plus
 
 from _repo_activity_gather import GatherError, gather
+from _repo_activity_text import (bare_title, cap_message, capped, clean_title, counts_text, filtered, is_human,
+                                 is_unlabelled_human, kind_of, link)
 
 REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-HIDDEN = {"security", "security-review"}
-TASK_PREFIX = re.compile(r"^((t\d+|GH#\d+)[:\s]\s*)+", re.IGNORECASE)
-TYPE = re.compile(r"^(\w+)(\([^)]*\))?!?:\s*")
 TYPE_NAMES = {"feat": "features", "fix": "fixes", "perf": "performance", "refactor": "refactors", "docs": "docs",
               "test": "tests", "ci": "CI", "chore": "chores", "build": "build", "style": "style"}
 HIGHLIGHT_TYPES = ("feat", "fix")
-LISTS = ("merged", "opened", "closed", "interactive", "marker")
-MAX_CHARS = 30000
-
-
-def visible(items):
-    return [i for i in items if not HIDDEN & set(i["labels"])]
-
-
-def is_human(item):
-    labels = set(item["labels"])
-    if "origin:interactive" in labels:
-        return True
-    return not item["bot"] and not any(x.startswith("origin:") for x in labels)
-
-
-def bare_title(title):
-    """Title without task-ID prefixes (t123:, GH#123:)."""
-    return TASK_PREFIX.sub("", title).strip()
-
-
-def kind_of(title):
-    m = TYPE.match(bare_title(title))
-    return m.group(1).lower() if m else "other"
-
-
-def link(item):
-    return f"[#{item['number']}]({item['url']})"
-
-
-def clean_title(title, limit=90):
-    title = TYPE.sub("", bare_title(title)).strip()
-    return title if len(title) <= limit else title[: limit - 1] + "…"
 
 
 def parse_group(spec):
@@ -77,25 +44,12 @@ def parse_group(spec):
         raise argparse.ArgumentTypeError(f"--group {name}: {err}") from err
 
 
-def counts_text(counter):
-    return ", ".join(f"{n} {k}" for k, n in counter.most_common())
-
-
-def capped(lines, limit, more_url=None):
-    shown = lines[:limit]
-    extra = len(lines) - len(shown)
-    if extra > 0:
-        shown.append(f"- … and {extra} more" + (f" ([see all]({more_url}))" if more_url else ""))
-    return shown
-
-
 class Digest:
     def __init__(self, args, data, since):
         self.args = args
-        self.data = {k: visible(data[k]) for k in LISTS}
-        self.hidden = sum(len(data[k]) - len(self.data[k]) for k in LISTS)
-        self.totals = data["totals"]
-        self.data["releases"] = data["releases"]
+        self.data = filtered(data)
+        self.totals = self.data["totals"]
+        self.hidden = self.totals["hidden"]
         self.since = since
         self.since_iso = since.strftime("%Y-%m-%dT%H:%M:%SZ")  # GitHub's timestamp format, so strings compare
 
@@ -108,20 +62,40 @@ class Digest:
         name = next((n for n, rx in self.args.group if rx.search(title)), None)
         return name or TYPE_NAMES.get(kind_of(title), "other")
 
+    def merged_complete(self):
+        """True when every merged PR in the window was fetched, so attribution is exact."""
+        return len(self.data["merged"]) >= self.totals.get("merged", 0)
+
+    def people_prs(self):
+        """origin:interactive merges (own exact search) plus unlabelled human merges in the fetched sample."""
+        seen, rows = set(), []
+        for p in self.data["people"] + [p for p in self.data["merged"] if is_unlabelled_human(p)]:
+            if p["number"] not in seen:
+                seen.add(p["number"])
+                rows.append(p)
+        return sorted(rows, key=lambda p: p.get("mergedAt") or "", reverse=True)
+
+    def people_count(self):
+        extra = sum(1 for p in self.data["merged"] if is_unlabelled_human(p))
+        return self.totals.get("people", len(self.data["people"])) + extra
+
     def headline(self):
-        people = sum(1 for p in self.data["merged"] if is_human(p))
         merged = self.totals.get("merged", len(self.data["merged"]))
-        parts = [f"**{merged}** PRs merged ({people} by people, {merged - people} automated)",
+        people = self.people_count()
+        # Unfetched PRs can't be classified, so only a complete fetch calls the rest automated.
+        rest = "automated" if self.merged_complete() else "others"
+        parts = [f"**{merged}** PRs merged ({people} by people, {merged - people} {rest})",
                  f"**{self.totals.get('opened', 0)}** issues opened", f"**{self.totals.get('closed', 0)}** closed"]
         if self.data["releases"]:
             parts.append(f"**{len(self.data['releases'])}** release(s)")
         return ", ".join(parts) + "."
 
     def releases(self):
-        return [f"- [{r['name']}]({r['url']})" for r in self.data["releases"]]
+        rows = [f"- [{r['name']}]({r['url']})" for r in self.data["releases"]]
+        return capped(rows, self.args.max_items, f"https://github.com/{self.args.repo}/releases")
 
     def people_merged(self):
-        rows = [f"- {link(p)} {clean_title(p['title'])} (@{p['author']})" for p in self.data["merged"] if is_human(p)]
+        rows = [f"- {link(p)} {clean_title(p['title'])} (@{p['author']})" for p in self.people_prs()]
         return capped(rows, self.args.max_items, self.search_url(f"is:pr is:merged merged:>={self.since_iso} label:origin:interactive"))
 
     def automated(self):
@@ -133,9 +107,8 @@ class Digest:
         named = {n for n, _ in self.args.group}
         picks = [p for p in auto if kind_of(p["title"]) in HIGHLIGHT_TYPES and self.group_of(p) not in named]
         rows += [f"- {link(p)} {clean_title(p['title'])}" for p in picks[: self.args.max_items]]
-        people = len(self.data["merged"]) - len(auto)
-        if len(auto) < self.totals.get("merged", 0) - people:
-            rows.append(f"- (counts cover the latest {len(auto)} automated PRs)")
+        if not self.merged_complete():
+            rows.append(f"- (counts cover the latest {len(self.data['merged'])} merged PRs, {len(auto)} of them automated)")
         rows.append(f"- [All merged PRs]({self.search_url(f'is:pr is:merged merged:>={self.since_iso}')})")
         return rows
 
@@ -187,8 +160,7 @@ class Digest:
                 out += ["", f"**{name}**", *rows]
         if self.hidden:
             out += ["", f"_{self.hidden} security item(s) not shown._"]
-        text = "\n".join(out) + "\n"
-        return text if len(text) <= MAX_CHARS else text[: MAX_CHARS - 20] + "\n…(truncated)\n"
+        return cap_message("\n".join(out) + "\n")
 
 
 def parse_args(argv):
@@ -219,7 +191,7 @@ def main(argv=None):
         print(f"repo-activity-digest: {err}", file=sys.stderr)
         return 1
     if args.json:
-        json.dump(data, sys.stdout, indent=1)
+        json.dump(filtered(data), sys.stdout, indent=1)
         sys.stdout.write("\n")
         return 0
     sys.stdout.write(Digest(args, data, since).render())

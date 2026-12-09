@@ -13,18 +13,23 @@ import subprocess  # nosec B404 -- resolved gh executable, argv only, never a sh
 
 PAGE = 100
 MAX_PAGES = 3
+RELEASE_PAGES = 10
+HIDDEN_LABELS = ("security", "security-review")
+# Excluded server-side so hidden items never reach the client, whatever their label count.
+EXCLUDE = " ".join(f"-label:{x}" for x in HIDDEN_LABELS)
 
 ITEM_FIELDS = """
 number title url createdAt closedAt
 author { login __typename }
-labels(first: 30) { nodes { name } }
+labels(first: 100) { nodes { name } }
 """
 PR_FIELDS = "... on PullRequest { " + ITEM_FIELDS + " mergedAt isDraft }"
+# ClosedEvent.closer is the merged PR (or commit) that closed the issue; null for a manual close.
 ISSUE_FIELDS = (
     "... on Issue { " + ITEM_FIELDS + " state stateReason"
     " assignees(first: 5) { nodes { login } }"
-    " closedByPullRequestsReferences(first: 1, includeClosedPrs: false) { nodes { number url author { login } } }"
-    " timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) { nodes { ... on ClosedEvent { actor { login } } } } }"
+    " timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) { nodes { ... on ClosedEvent { actor { login }"
+    " closer { ... on PullRequest { number url author { login } } } } } } }"
 )
 SEARCH = """
 query($q: String!, $first: Int!, $after: String) {
@@ -35,6 +40,7 @@ query($q: String!, $first: Int!, $after: String) {
   }
 }
 """
+COUNT = "query($q: String!) { search(query: $q, type: ISSUE, first: 1) { issueCount } }"
 
 
 class GatherError(RuntimeError):
@@ -59,10 +65,11 @@ def _flatten(node):
     item["bot"] = author.get("__typename") == "Bot"
     item["labels"] = [x["name"] for x in (node.get("labels") or {}).get("nodes", [])]
     item["assignees"] = [x["login"] for x in (node.get("assignees") or {}).get("nodes", [])]
-    closing = (node.get("closedByPullRequestsReferences") or {}).get("nodes") or []
-    item["closedByPr"] = closing[0] if closing else None
     events = (node.get("timelineItems") or {}).get("nodes") or []
-    item["closedBy"] = ((events[-1] if events else {}).get("actor") or {}).get("login")
+    closed = events[-1] if events else {}
+    item["closedBy"] = (closed.get("actor") or {}).get("login")
+    closer = closed.get("closer") or {}
+    item["closedByPr"] = closer if closer.get("number") else None
     return item
 
 
@@ -83,21 +90,36 @@ def search(query, kind):
     return items, total
 
 
+def count(query):
+    """GitHub's match count for a search query, without fetching items."""
+    return _gh(["api", "graphql", "-f", f"query={COUNT}", "-f", f"q={query}"])["data"]["search"]["issueCount"]
+
+
 def releases(repo, since_iso):
-    """Published releases since the window start, newest first."""
-    data = _gh(["api", f"repos/{repo}/releases?per_page=20"]) or []
-    return [
-        {"tag": r["tag_name"], "name": r.get("name") or r["tag_name"], "url": r["html_url"], "publishedAt": r["published_at"]}
-        for r in data
-        if r.get("published_at") and r["published_at"] >= since_iso and not r.get("draft")
-    ]
+    """Published releases since the window start, newest first (paginated until older than the window)."""
+    found = []
+    for page in range(1, RELEASE_PAGES + 1):
+        data = _gh(["api", f"repos/{repo}/releases?per_page=100&page={page}"]) or []
+        recent = [r for r in data if not r.get("draft") and (r.get("published_at") or "") >= since_iso]
+        found += [
+            {"tag": r["tag_name"], "name": r.get("name") or r["tag_name"], "url": r["html_url"], "publishedAt": r["published_at"]}
+            for r in recent
+        ]
+        if len(data) < 100 or not recent:
+            break
+    return found
 
 
 def gather(repo, since_iso, marker=None):
-    """Everything the digest needs for one repository and window; totals[k] is GitHub's match count."""
+    """Everything the digest needs for one repository and window.
+
+    totals[k] is GitHub's match count for list k, excluding security-labelled items;
+    totals["hidden"] counts those excluded items updated in the window.
+    """
     base = f"repo:{repo}"
     queries = {
         "merged": (f"{base} is:pr is:merged merged:>={since_iso}", "pr"),
+        "people": (f"{base} is:pr is:merged merged:>={since_iso} label:origin:interactive", "pr"),
         "opened": (f"{base} is:issue created:>={since_iso}", "issue"),
         "closed": (f"{base} is:issue is:closed closed:>={since_iso}", "issue"),
         "interactive": (f"{base} is:issue label:origin:interactive updated:>={since_iso}", "issue"),
@@ -106,7 +128,8 @@ def gather(repo, since_iso, marker=None):
         queries["marker"] = (f'{base} is:issue label:"{marker}" updated:>={since_iso}', "issue")
     data, totals = {"marker": []}, {}
     for key, (query, kind) in queries.items():
-        data[key], totals[key] = search(query, kind)
+        data[key], totals[key] = search(f"{query} {EXCLUDE}", kind)
+    totals["hidden"] = count(f"{base} label:{','.join(HIDDEN_LABELS)} updated:>={since_iso}")
     data["releases"] = releases(repo, since_iso)
     data["totals"] = totals
     return data
