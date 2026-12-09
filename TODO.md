@@ -1494,9 +1494,9 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19642 gh shim local jq offload breaks @base64d on wrapped contents API base64, blocking every release-lane read #bug ref:GH#42286 pr:#42287 completed:2026-12-09
 
-- [ ] t19651 repo-activity-digest: group people's issues by person with per-person counts #feat ref:GH#42347
+- [x] t19651 repo-activity-digest: group people's issues by person with per-person counts #feat ref:GH#42347 pr:#42349 completed:2026-12-09
 
-- [ ] t19652 feat(chat-agent): broker named read-only data queries #feat ref:GH#42352
+- [x] t19652 feat(chat-agent): broker named read-only data queries #feat ref:GH#42352 pr:#42353 completed:2026-12-09
 
 ## In Progress
 
@@ -2568,7 +2568,7 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
     - [x] t19644 lifecycle: terminally reconcile planned retirements whose source, container and Git admin dir are all gone #auto-dispatch #bug tier:thinking parent:t19626 ref:GH#42299 pr:#42305 logged:2026-12-09 completed:2026-12-09
     - [x] t19645 dispatch: worker that fails prelaunch lease renewal leaves a never-bound worktree and open lifecycle admission #auto-dispatch #bug tier:thinking parent:t19626 ref:GH#42301 pr:#42313 logged:2026-12-09 completed:2026-12-09
     - [x] t19646 lifecycle remediation: per-defect rules that repair registry state left by known bugs #feat #parent-task tier:thinking parent:t19626 ref:GH#42308 logged:2026-12-09 verified:2026-12-09 completed:2026-12-09
-    - [ ] t19647 lifecycle: registry cleanup pass closes never-bound generations that have nothing to lose #auto-dispatch #feat tier:thinking parent:t19626 ref:GH#42309 logged:2026-12-09
+    - [x] t19647 lifecycle: registry cleanup pass closes never-bound generations that have nothing to lose #auto-dispatch #feat tier:thinking parent:t19626 ref:GH#42309 logged:2026-12-09 pr:#42343 completed:2026-12-09
     - [x] t19649 docs: worktree removal triage (registry core vs producer fix vs remediation) and registry reliability checklist #documentation tier:standard parent:t19626 ref:GH#42312 pr:#42314 logged:2026-12-09 completed:2026-12-09
   - [x] t19631 pulse cleanup: run the lifecycle registry pass before reclaim and observation-era passes #feat parent:t19621 ref:GH#42164 logged:2026-12-08 pr:#42165 completed:2026-12-08
 
@@ -2580,4 +2580,4 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 
 - [x] t19639 repo-activity-digest: daily repository digest for chat-agent update channels #feat ref:GH#42276 logged:2026-12-09 pr:#42278 completed:2026-12-09
 
-- [ ] t19650 dispatch: claim-ready abort under GitHub core pressure wastes the launch and blocks redispatch for 2 h #auto-dispatch #bug tier:thinking ref:GH#42340 logged:2026-12-09
+- [x] t19650 dispatch: claim-ready abort under GitHub core pressure wastes the launch and blocks redispatch for 2 h #auto-dispatch #bug tier:thinking ref:GH#42340 logged:2026-12-09 pr:#42344 completed:2026-12-09
