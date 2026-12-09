@@ -363,6 +363,35 @@ _diag_check_recent_errors() {
 	return 0
 }
 
+# Check 9: OpenCode V2 isolated OAuth pool readiness (GH#35902).
+_diag_check_v2_pool_readiness() {
+	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+	local v2_pool="${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE:-${v2_root}/auth/oauth-pool.json}"
+	local v2_pool_label="OpenCode V2 OAuth pool"
+	if ! command -v opencode2 >/dev/null 2>&1 && [[ ! -d "$v2_root" && "${AIDEVOPS_OPENCODE_PROFILE:-}" != "v2" ]]; then
+		return 0
+	fi
+	if [[ ! -f "$v2_pool" || -L "$v2_pool" ]]; then
+		_diag_print "$v2_pool_label" "WARN" "No V2 pool at ${v2_pool} — enrol via: AIDEVOPS_OAUTH_POOL_FILE=${v2_pool} aidevops model-accounts-pool add <anthropic|openai>"
+	elif command -v jq >/dev/null 2>&1; then
+		local usable=0
+		usable=$(jq '[((.providers // .) | to_entries[] | select(.key == "anthropic" or .key == "openai") | (.value.accounts // .value // [])[] | select((.enabled // true) != false and (.status // "") != "disabled"))] | length' "$v2_pool" 2>/dev/null || echo "0")
+		if [[ "$usable" =~ ^[0-9]+$ ]] && ((usable > 0)); then
+			_diag_print "$v2_pool_label" "PASS" "${usable} usable anthropic/openai account(s) in ${v2_pool}"
+		else
+			_diag_print "$v2_pool_label" "WARN" "0 usable anthropic/openai accounts in ${v2_pool} — enrol separately (do not copy V1 oauth-pool.json)"
+		fi
+	fi
+	if [[ -f "$POOL_FILE" && ! -L "$POOL_FILE" ]] && command -v jq >/dev/null 2>&1; then
+		local unbridged=""
+		unbridged=$(jq -r '[((.providers // .) | to_entries[] | select((.key == "google" or .key == "cursor") and ((.value.accounts // .value // []) | length > 0)) | .key)] | join(", ")' "$POOL_FILE" 2>/dev/null || true)
+		if [[ -n "$unbridged" ]]; then
+			_diag_print "OpenCode V2 provider scope" "WARN" "V1 pool holds ${unbridged} account(s); v2-provider-auth.mjs bridges anthropic and openai only"
+		fi
+	fi
+	return 0
+}
+
 cmd_diagnose() {
 	local provider="${1:-anthropic}"
 	echo ""
@@ -381,6 +410,7 @@ cmd_diagnose() {
 	_diag_check_opencode_version
 	_diag_check_plugin || has_failures=true
 	_diag_check_plugin_registered
+	_diag_check_v2_pool_readiness
 
 	printf '\n\033[0;36m--- Request Pipeline ---\033[0m\n'
 	_diag_check_cch
