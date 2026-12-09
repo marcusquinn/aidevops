@@ -1532,6 +1532,25 @@ _pmp_run_merge_repos_for_pass() {
 	while IFS='|' read -r repo_slug repo_path; do
 		[[ -n "$repo_slug" ]] && active_count=$((active_count + 1))
 	done <<<"$active_rows"
+	if [[ "$concurrency" -gt 1 && "$_pmp_rp" -eq 1 && -n "$outcome_dir" ]]; then
+		# Checkpoint resume: keep only repos after the checkpoint repo (GH#42266).
+		local _resume_pending="$_pmp_rp" remaining_rows="" remaining_active=0 row_slug="" row_path=""
+		while IFS='|' read -r row_slug row_path; do
+			[[ -n "$row_slug" ]] || continue
+			_pmp_checkpoint_resume_skip_repo "$row_slug" "$checkpoint" _resume_pending && continue
+			remaining_rows="${remaining_rows}${row_slug}|${row_path}"$'\n'
+		done <<<"$repo_rows"
+		while IFS='|' read -r row_slug row_path; do
+			[[ -n "$row_slug" ]] || continue
+			_pmp_skip_prefiltered_repo "$row_slug" "$checkpoint_file" && continue
+			remaining_active=$((remaining_active + 1))
+		done <<<"$remaining_rows"
+		if [[ "$remaining_active" -gt 1 ]]; then
+			_pmp_run_merge_repos_parallel "$remaining_rows" "$checkpoint_file" "$logfile" "$stop_flag" "$outcome_dir" \
+				"$concurrency" "$total_merged_var" "$total_closed_var" "$total_failed_var" "$completed_all_var" "$timing_rows_var"
+			return 0
+		fi
+	fi
 	if [[ "$concurrency" -gt 1 && "$_pmp_rp" -eq 0 && "$active_count" -gt 1 && -n "$outcome_dir" ]]; then
 		_pmp_run_merge_repos_parallel "$repo_rows" "$checkpoint_file" "$logfile" "$stop_flag" "$outcome_dir" \
 			"$concurrency" "$total_merged_var" "$total_closed_var" "$total_failed_var" "$completed_all_var" "$timing_rows_var"
