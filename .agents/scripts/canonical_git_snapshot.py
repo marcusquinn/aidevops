@@ -57,19 +57,30 @@ def _snapshot_has_private_files(storage: Path) -> bool:
     return True
 
 
+def _snapshot_roots() -> tuple[Path, Path] | None:
+    """Return raw and resolved OpenCode snapshot roots if unredirected."""
+    data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    if not data_home.is_absolute():
+        return None
+    root = data_home.resolve() / "opencode/snapshot"
+    if root.resolve() != root:
+        return None
+    raw_root = Path(os.path.normpath(str(data_home / "opencode/snapshot")))
+    return raw_root, root
+
+
 def _snapshot_storage_is_private(real_git_path: str, identity: tuple[str, ...]) -> bool:
     """Require unshared storage under the snapshot root, separate from the checkout."""
     common, git_dir, top = identity
-    data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-    if not data_home.is_absolute():
+    roots = _snapshot_roots()
+    if not roots:
         return False
-    root = data_home.resolve() / "opencode/snapshot"
+    _, root = roots
     storage = Path(git_dir).resolve()
     canonical_common = git_output(
         real_git_path, top, "rev-parse", "--path-format=absolute", "--git-common-dir"
     )
     return all((
-        root.resolve() == root,
         root in storage.parents,
         storage.name != ".git",
         not is_registered_common_dir(str(storage)),
@@ -124,37 +135,48 @@ def _snapshot_git_dir_value(prefix: list[str]) -> str:
     return ""
 
 
-def _snapshot_root() -> Path:
-    """Return the OpenCode snapshot root (not yet resolved or validated)."""
-    data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-    return data_home / "opencode/snapshot"
+def _normalize_snapshot_target(
+    raw_target: Path, raw_root: Path, root: Path
+) -> Path | None:
+    """Map an init path onto the resolved snapshot root if it lies strictly inside."""
+    for candidate_root in (root, raw_root):
+        if candidate_root in raw_target.parents:
+            return root / raw_target.relative_to(candidate_root)
+    return None
 
 
-def _snapshot_init_target(cwd: str, prefix: list[str]) -> Path | None:
+def _snapshot_init_target(cwd: str, prefix: list[str]) -> tuple[Path, Path] | None:
     """Resolve the init destination if it lies strictly inside the snapshot root."""
-    root = _snapshot_root()
+    roots = _snapshot_roots()
     value = _snapshot_git_dir_value(prefix)
-    if not (root.is_absolute() and value and root.resolve() == root):
+    if not roots or not value:
         return None
-    target = Path(os.path.normpath(os.path.join(cwd, value)))
-    inside = root in target.parents and target.name != ".git"
-    return target if inside and not is_registered_common_dir(str(target)) else None
+    raw_root, root = roots
+    joined = os.path.join(cwd, value)
+    target = _normalize_snapshot_target(Path(os.path.normpath(joined)), raw_root, root)
+    if not target or target.name == ".git":
+        return None
+    if Path(joined).resolve() != target:
+        return None
+    if is_registered_common_dir(str(target)):
+        return None
+    return root, target
 
 
 def _path_has_symlink(root: Path, target: Path) -> bool:
     """Detect a symlink anywhere between the snapshot root and the target."""
+    rel_parts = target.relative_to(root).parts
     return any(
-        (root.joinpath(*target.relative_to(root).parts[: n + 1])).is_symlink()
-        for n in range(len(target.relative_to(root).parts))
+        root.joinpath(*rel_parts[: n + 1]).is_symlink()
+        for n in range(len(rel_parts))
     )
 
 
-def _snapshot_init_is_private(target: Path) -> bool:
+def _snapshot_init_is_private(root: Path, target: Path) -> bool:
     """Reject symlinked path components and shared files in any existing store."""
-    root = _snapshot_root()
-    return not _path_has_symlink(root, target) and (
-        not target.exists() or _snapshot_has_private_files(target)
-    )
+    if _path_has_symlink(root, target):
+        return False
+    return not target.exists() or _snapshot_has_private_files(target)
 
 
 def is_isolated_opencode_snapshot_init(cwd: str, prefix: list[str], args: list[str]) -> bool:
@@ -166,7 +188,9 @@ def is_isolated_opencode_snapshot_init(cwd: str, prefix: list[str], args: list[s
         "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_TEMPLATE_DIR",
     ))
     safe_args = args in ([], ["-q"], ["--quiet"], ["--bare"])
-    target = _snapshot_init_target(cwd, prefix) if _snapshot_prefix_is_safe(prefix) else None
-    return bool(
-        not env_redirected and safe_args and target and _snapshot_init_is_private(target)
-    )
+    if env_redirected or not safe_args:
+        return False
+    if not _snapshot_prefix_is_safe(prefix):
+        return False
+    resolved = _snapshot_init_target(cwd, prefix)
+    return bool(resolved and _snapshot_init_is_private(*resolved))

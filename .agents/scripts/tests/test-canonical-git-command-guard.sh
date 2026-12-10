@@ -453,6 +453,9 @@ assert_allowed "allows OpenCode snapshot equals options and safe config" "$REPO"
 	"git -c core.autocrlf=false --git-dir='$OPENCODE_SNAPSHOT' --work-tree='$REPO' add ."
 assert_allowed "allows OpenCode V2 snapshot init" "$REPO" \
 	"git --git-dir '${XDG_DATA_HOME}/opencode/snapshot/proj-init' --work-tree '$REPO' init"
+ln -s "$XDG_DATA_HOME" "$TEST_ROOT/symlink-data-home"
+XDG_DATA_HOME="$TEST_ROOT/symlink-data-home" assert_allowed "allows OpenCode V2 snapshot init through symlinked XDG_DATA_HOME" "$REPO" \
+	"git --git-dir '${TEST_ROOT}/symlink-data-home/opencode/snapshot/proj-init' --work-tree '$REPO' init"
 assert_blocked "blocks snapshot-style init outside OpenCode storage" \
 	"git --git-dir='$TEST_ROOT/redir.git' --work-tree='$REPO' init -q"
 assert_blocked "blocks snapshot outside OpenCode storage" \
@@ -470,6 +473,8 @@ assert_blocked "blocks snapshot symlink to canonical metadata" \
 	"git --git-dir='${XDG_DATA_HOME}/opencode/snapshot/canonical-alias' --work-tree='$REPO' add ."
 assert_blocked "blocks symlinked snapshot init target" \
 	"git --git-dir='${XDG_DATA_HOME}/opencode/snapshot/canonical-alias/x' --work-tree='$REPO' init"
+assert_blocked "blocks symlink dotdot snapshot init escape" \
+	"git --git-dir='${XDG_DATA_HOME}/opencode/snapshot/canonical-alias/../proj-escape' --work-tree='$REPO' init"
 LINKED_SNAPSHOT_GIT_DIR=$(git -C "$LINKED" rev-parse --path-format=absolute --git-dir)
 ln -s "$LINKED_SNAPSHOT_GIT_DIR" "${XDG_DATA_HOME}/opencode/snapshot/linked-alias"
 assert_blocked "blocks snapshot symlink to linked metadata" \
@@ -496,6 +501,8 @@ mkdir -p "$TEST_ROOT/redirected/opencode"
 ln -s "${XDG_DATA_HOME}/opencode/snapshot" "$TEST_ROOT/redirected/opencode/snapshot"
 XDG_DATA_HOME="$TEST_ROOT/redirected" assert_blocked "blocks redirected snapshot root" \
 	"git --git-dir='$OPENCODE_SNAPSHOT' --work-tree='$REPO' add ."
+XDG_DATA_HOME="$TEST_ROOT/redirected" assert_blocked "blocks redirected snapshot root init" \
+	"git --git-dir='$TEST_ROOT/redirected/opencode/snapshot/proj-init' --work-tree='$REPO' init"
 OTHER_SNAPSHOT_COMMON="${XDG_DATA_HOME}/opencode/snapshot/other-canonical"
 git init -q --separate-git-dir "$OTHER_SNAPSHOT_COMMON" "$TEST_ROOT/other-canonical"
 printf '{"initialized_repos":[{"path":"%s"},{"path":"%s"},{"path":"%s"},{"path":"%s"}]}\n' \
