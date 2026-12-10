@@ -368,8 +368,14 @@ printf 'PASS absent recoverable source continues through verified metadata pruni
 
 # Registry retirement (GH#38667) keeps its recovery archives under the
 # lifecycle archive root, not the legacy trash root.
+# GH#42502: retirement now preserves work as a verified git ref
+# (refs/aidevops/wip/*, preservation_mode=git-ref) and writes no archive
+# directory, so count either form of preservation.
 count_registry_archives() {
-	find "${HOME}/.aidevops/recovery/archives" -name untracked-files.txt 2>/dev/null | wc -l | tr -d ' '
+	local archives refs
+	archives=$(find "${HOME}/.aidevops/recovery/archives" -name untracked-files.txt 2>/dev/null | wc -l | tr -d ' ')
+	refs=$("$TEST_NATIVE_GIT" -C "$REPO" for-each-ref 'refs/aidevops/wip/' 2>/dev/null | wc -l | tr -d ' ')
+	printf '%s\n' "$((archives + refs))"
 	return 0
 }
 archives_before_recoverable=$(count_registry_archives)

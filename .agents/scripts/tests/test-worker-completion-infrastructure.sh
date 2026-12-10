@@ -12,6 +12,7 @@ failures=0
 source "${scripts_dir}/worker-lifecycle-common.sh"
 
 # Load the self-contained evidence mapper without running the helper entrypoint.
+eval "$(sed -n '/^_derive_worker_failure_evidence_special() {/,/^}/p' "${scripts_dir}/headless-runtime-helper.sh")"
 eval "$(sed -n '/^_derive_worker_failure_evidence() {/,/^}/p' "${scripts_dir}/headless-runtime-helper.sh")"
 
 for reason in github_api_timeout command_policy_timeout prepared_commit_push_blocked completed_locally_remote_completion_blocked; do
