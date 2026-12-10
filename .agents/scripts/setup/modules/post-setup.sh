@@ -208,6 +208,35 @@ print_final_instructions() {
 	return 0
 }
 
+# Report user-customised Tabby profiles still launching V1 opencode when V2 is
+# the active profile (GH#42528). Read-only; never blocks setup.
+_setup_tabby_warn_v1_launches() {
+	local tabby_config="$1"
+	local scripts_dir="${HOME}/.aidevops/agents/scripts"
+	local profile_helper="${scripts_dir}/opencode-runtime-profile.py"
+	local audit_helper="${scripts_dir}/tabby_v1_launch_audit.py"
+	local tabby_lib="${scripts_dir}/tabby-python-lib.sh"
+	[[ -f "$tabby_config" && -f "$profile_helper" && -f "$audit_helper" ]] || return 0
+	local active_profile=""
+	active_profile=$(python3 "$profile_helper" selected 2>/dev/null || true)
+	[[ "$active_profile" == "v2" ]] || return 0
+	local py_bin=""
+	if [[ -f "$tabby_lib" ]]; then
+		# shellcheck source=../../tabby-python-lib.sh
+		source "$tabby_lib"
+		py_bin=$(tabby_python 2>/dev/null || true)
+	elif command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' >/dev/null 2>&1; then
+		py_bin="python3"
+	fi
+	[[ -n "$py_bin" ]] || return 0
+	local report=""
+	report=$("$py_bin" "$audit_helper" --tabby-config "$tabby_config" audit --format summary 2>/dev/null || true)
+	if [[ -n "$report" ]]; then
+		print_warning "Tabby V1 launch audit: ${report}"
+	fi
+	return 0
+}
+
 # Setup Tabby terminal profiles for registered repos inside the Git workspace.
 # Creates profiles only for eligible registered repos,
 # with colour-matched themes and direct split-arg OpenCode launch settings.
@@ -243,6 +272,7 @@ setup_tabby() {
 		else
 			print_warning "Tabby configuration reconciliation encountered a blocker"
 		fi
+		_setup_tabby_warn_v1_launches "$tabby_config"
 		return 0
 	fi
 
@@ -260,6 +290,7 @@ setup_tabby() {
 	else
 		print_info "Skipped. Run later: aidevops tabby sync"
 	fi
+	_setup_tabby_warn_v1_launches "$tabby_config"
 
 	return 0
 }
