@@ -46,8 +46,18 @@ id. Senders encrypt each message to the recipient device encryption key, sign th
 transport envelope, set expiry/sequence metadata, and stage only ciphertext under
 public-Git-safe mailbox paths. Locked receivers can collect encrypted envelopes
 and report counts; plaintext decrypt/cache steps require a local unlocked Vault
-broker signal. Optional SimpleX delivery is an adapter path, not a trust boundary,
-and fails closed when unavailable.
+broker signal. Receivers accept messages only from senders pinned with
+`vault-message-helper.sh trust --descriptor FILE`: the sender id is recomputed from
+its keys, signatures verify against the pinned key, revocation matches device id or
+signing key, and the replay cache is keyed by sender key plus message id and written
+only after authorization. Inbox metadata, plaintext, and preserved envelopes use
+the same sender/message identity. Legacy ID-only entries migrate only when their
+stored sender matches the authorized sender. Acknowledgements for duplicate message
+ids require `--sender-device ID`. Remote-control receive uses `--allow-rejected` to
+process newly authorized messages in mixed batches while reporting sender rejection
+codes on stderr; standalone receive and batches without new authorized messages
+retain failure status. Optional SimpleX delivery is an adapter path, not a trust
+boundary, and fails closed when unavailable.
 
 `.agents/scripts/vault-audit-helper.sh` is the dedicated Vault audit layer, kept
 separate from the general `.agents/scripts/audit-log-helper.sh` because Vault
