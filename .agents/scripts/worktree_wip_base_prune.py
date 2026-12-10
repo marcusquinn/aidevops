@@ -32,8 +32,9 @@ def git(repo, *arguments):
     binary = shutil.which("git")
     if binary is None:
         raise Unreadable("git unavailable")
-    return subprocess.run([binary, "-C", str(repo), *arguments], capture_output=True,
-                          text=True, timeout=GIT_TIMEOUT, check=False)
+    return subprocess.run(  # nosec B603 -- resolved Git, internal subcommands, argv-only paths and refs
+        [binary, "-C", str(repo), *arguments], capture_output=True,
+        text=True, timeout=GIT_TIMEOUT, check=False)
 
 
 def pins(repo):

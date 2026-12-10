@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -34,8 +35,11 @@ class WipBasePrune(unittest.TestCase):
         self.database.execute("CREATE TABLE events (payload TEXT NOT NULL)")
 
     def git(self, *arguments):
-        done = subprocess.run(
-            ["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t",
+        binary = shutil.which("git")
+        if binary is None:
+            self.fail("git unavailable")
+        done = subprocess.run(  # nosec B603 -- resolved Git, test-owned argv, no shell
+            [binary, "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t",
              "-c", "commit.gpgsign=false", *arguments],
             capture_output=True, text=True, check=True)
         return done.stdout.strip()
