@@ -7,9 +7,13 @@ import os
 import sys
 from pathlib import Path
 
-# Add lib directory to path for shared utilities
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'lib'))
+# Add lib directory and scripts directory to path for shared utilities
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(_SCRIPT_DIR, 'lib'))
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
 from discovery_utils import atomic_json_write
+from opencode_v2_mcp_migrate import mcp_server_to_v1, mcp_server_to_v2
 from agent_config import (
     discover_primary_agents, validate_subagent_refs,
     apply_disabled_agents, sort_key, display_to_filename,
@@ -210,21 +214,11 @@ def _update_providers(config):
 
 
 def _mcp_server_to_v2(server):
-    result = {key: value for key, value in server.items() if key not in {'enabled', 'env'}}
-    if 'enabled' in server:
-        result['disabled'] = not server['enabled']
-    if server.get('env'):
-        result['environment'] = server['env']
-    return result
+    return mcp_server_to_v2(server)
 
 
 def _mcp_server_to_v1(server):
-    result = {key: value for key, value in server.items() if key not in {'disabled', 'environment'}}
-    if 'disabled' in server:
-        result['enabled'] = not server['disabled']
-    if server.get('environment'):
-        result['env'] = server['environment']
-    return result
+    return mcp_server_to_v1(server)
 
 
 def _update_mcp(config):
