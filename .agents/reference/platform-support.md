@@ -204,6 +204,18 @@ echo "$AIDEVOPS_PLATFORM"   # macos | linux | wsl2 | windows-native
 echo "$AIDEVOPS_SCHEDULER"  # launchd | systemd | cron
 ```
 
+### Host Facts vs Other Capability Authorities (GH#41327)
+
+To avoid overlapping capability authorities, each layer owns a distinct set of facts:
+
+| Authority | Owner | Facts Owned | Read/Mutate Boundary |
+|-----------|-------|-------------|----------------------|
+| **Host facts** | `.agents/scripts/platform-detect.sh` | OS platform (`AIDEVOPS_PLATFORM`), effective scheduler backend (`aidevops_scheduler_backend` / `aidevops_use_systemd`), systemd host gate (`aidevops_systemd_host`), and read-only binary resolution for `node` (`aidevops_host_fact_resolve_node`), `shellcheck` (`aidevops_host_fact_resolve_shellcheck`), and Nix-store ownership (`aidevops_host_fact_is_nix_managed`) | Strictly read-only; emits a named refusal on stderr and returns non-zero when a fact cannot be resolved |
+| **Runner preclaim capability** | `.agents/scripts/runner-capability-helper.sh` + `project-node-runtime.sh` | Runner-local dispatch admission checks (host IPC health, worker shell, per-repo pinned Node satisfaction) | Admission gate; never owns global OS/scheduler detection |
+| **Agent/service capability registry** | `.agents/configs/capability-registry.json` + `.agents/scripts/capability-readiness-helper.py` | Runtime-compatible agent/service readiness and routing metadata (`reference/capability-registry.md`) | Conceptual selection and service readiness; never owns OS/scheduler host facts |
+
+Re-deriving scheduler host facts outside `platform-detect.sh` (for example mixing `uname -s` with scheduler decisions, probing `systemctl --user status`, or selecting backends from `command -v systemctl` without `aidevops_systemd_host`) is checked by `.agents/scripts/capability-rederivation-check.sh` against `.agents/configs/capability-rederivation-allowlist.conf` (advisory step in `.github/workflows/code-quality.yml`).
+
 ### Exported variables
 
 | Variable | macOS | Linux (systemd) | Linux (no systemd) | WSL2 |

@@ -1046,28 +1046,27 @@ _print_tool_status() {
 }
 
 # Nix also runs on non-NixOS hosts: detect binary ownership, not the OS or
-# presence of the nix CLI. Resolve profile/system symlinks before checking.
+# presence of the nix CLI. Delegates to platform-detect.sh's shared host-fact
+# resolver (GH#41249, GH#41327) with a local fallback when sourced standalone.
 _tool_is_nix_managed() {
 	local cmd="$1"
+	local pd_dir="${BASH_SOURCE[0]%/*}"
+	[[ "$pd_dir" == "${BASH_SOURCE[0]}" ]] && pd_dir="."
+	local pd_path="${pd_dir}/platform-detect.sh"
+	if ! declare -F aidevops_host_fact_is_nix_managed >/dev/null 2>&1 && [[ -r "$pd_path" ]]; then
+		# shellcheck source=platform-detect.sh
+		AIDEVOPS_PLATFORM_LIBRARY_ONLY=1 source "$pd_path"
+	fi
+	if declare -F aidevops_host_fact_is_nix_managed >/dev/null 2>&1; then
+		aidevops_host_fact_is_nix_managed "$cmd"
+		return $?
+	fi
 	local binary="" resolved=""
 	binary=$(command -v "$cmd" 2>/dev/null) || return 1
 	[[ "$binary" == /* ]] || return 1
 	resolved=$(readlink -f "$binary" 2>/dev/null || realpath "$binary" 2>/dev/null || printf '%s' "$binary")
-	# The aidevops shim resolves to the wrapper script, not the tool binary:
-	# ask the wrapper which real binary it runs so both agree on ownership.
-	if [[ "$cmd" == "shellcheck" && "$resolved" == */shellcheck-wrapper.sh && -f "$resolved" ]]; then
-		local real=""
-		# Query the shim path users run so shim-dir shellcheck.real is honoured.
-		real=$(bash "$binary" --print-real-path 2>/dev/null) || return 1
-		[[ -n "$real" ]] || return 1
-		# Canonicalize first so relative overrides (./nix-shellcheck) resolve.
-		resolved=$(readlink -f "$real" 2>/dev/null || realpath "$real" 2>/dev/null || printf '%s' "$real")
-		[[ "$resolved" == /* ]] || return 1
-	fi
-	if [[ "$resolved" == /nix/store/* ]]; then
-		return 0
-	fi
-	return 1
+	[[ "$resolved" == /nix/store/* ]]
+	return $?
 }
 
 # GH#39271: Homebrew-core OpenCode now ships major 2. Return 0 (held) when

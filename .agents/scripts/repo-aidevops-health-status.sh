@@ -73,7 +73,7 @@ _status_missing_scheduler_programs() {
 				printf '  Scheduler: %s missing program/script; remove: %s bootout gui/%s/%s\n' "$label" "$launchctl_name" "$(id -u)" "$label"
 			fi
 		done < <(launchctl list 2>/dev/null)
-	elif [[ "$backend" == "$HEALTH_SYSTEMD_BACKEND" ]] && command -v systemctl >/dev/null 2>&1; then
+	elif [[ "$backend" == "$HEALTH_SYSTEMD_BACKEND" ]] && aidevops_systemd_host && command -v systemctl >/dev/null 2>&1; then
 		while read -r unit _; do
 			[[ "$unit" == aidevops-*.service ]] || continue
 			unit_file=$(systemctl --user show "$unit" --property=FragmentPath --value 2>/dev/null) || continue

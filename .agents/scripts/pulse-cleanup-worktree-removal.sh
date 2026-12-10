@@ -107,7 +107,12 @@ _cleanup_launch_trash_reaper_unit() {
 	local base="$3"
 	local unit="aidevops-reclaim-trash-reap-${BASHPID:-$$}-${RANDOM}${RANDOM}"
 	[[ "${AIDEVOPS_SKIP_SYSTEMD_CLEANUP_SERVICE:-0}" != "1" ]] || return 1
-	[[ "$(uname -s 2>/dev/null)" == "Linux" && -d /run/systemd/system ]] || return 1
+	if ! declare -F aidevops_systemd_host >/dev/null 2>&1 && [[ -r "${_PULSE_CLEANUP_SCRIPT_DIR}/platform-detect.sh" ]]; then
+		# shellcheck source=platform-detect.sh
+		AIDEVOPS_PLATFORM_LIBRARY_ONLY=1 source "${_PULSE_CLEANUP_SCRIPT_DIR}/platform-detect.sh"
+	fi
+	declare -F aidevops_systemd_host >/dev/null 2>&1 || return 1
+	aidevops_systemd_host || return 1
 	[[ -n "${LOGFILE:-}" && "$LOGFILE" == /* ]] || return 1
 	command -v systemd-run >/dev/null 2>&1 || return 1
 	systemd-run --user --quiet --collect --no-block --unit "$unit" \
