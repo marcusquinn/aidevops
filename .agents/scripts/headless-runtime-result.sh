@@ -35,6 +35,11 @@ if [[ -z "${SCRIPT_DIR:-}" ]]; then
 	unset _result_lib_path
 fi
 
+if [[ -f "${SCRIPT_DIR}/external-outcome-classifier.sh" ]]; then
+	# shellcheck source=external-outcome-classifier.sh
+	source "${SCRIPT_DIR}/external-outcome-classifier.sh"
+fi
+
 _initialize_run_result() {
 	if [[ ! "${exit_code:-}" =~ ^[0-9]+$ ]]; then
 		exit_code=1
@@ -351,12 +356,27 @@ _run_result_flag_unchanged_continuation() {
 }
 
 # Issue worker exited without confirmed completion. Returns 0 for a verified
-# own-PR handoff (GH#38303), otherwise 77 so the attempt loop continues it.
+# own-PR handoff (GH#38303) or external-classifier deferral (t19517), otherwise
+# 77 so the attempt loop continues it.
 _run_result_classify_incomplete_issue_exit() {
 	_run_result_reconcile_signal_less_handoff && return 0
 	# A rate-budget deferral is not missing evidence: never resume a possibly
-	# finished session or count it as a failure. The proof stays unverified.
+	# finished session or count it as premature_exit/failure. The proof stays
+	# unverified until re-checked.
+	local is_deferred=0
 	if [[ -n "${_HRW_VERIFICATION_DEFERRED:-}" ]]; then
+		is_deferred=1
+	elif declare -F eoc_is_deferred_reason >/dev/null 2>&1 &&
+		eoc_is_deferred_reason "${_run_failure_reason:-}"; then
+		is_deferred=1
+	elif declare -F eoc_classify_external_call >/dev/null 2>&1 &&
+		[[ -n "${_HRW_PR_LESS_REJECTION:-}" ]]; then
+		eoc_classify_external_call 1 "${_HRW_PR_LESS_REJECTION}" "" "0" >/dev/null
+		if [[ "${EOC_OUTCOME_CLASS:-}" == "deferred" ]]; then
+			is_deferred=1
+		fi
+	fi
+	if [[ "$is_deferred" -eq 1 ]]; then
 		_run_result_label="verification_deferred"
 		_run_failure_reason="verification_deferred"
 		_run_classification_source="completion_verification_deferred"

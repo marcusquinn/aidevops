@@ -1,8 +1,12 @@
 def _wah_empty_if_null: if . == null then "" else . end;
-# GH#35486: a model that stops before completion is a distinct, resumable
-# behaviour, not a launch (startup) failure; keep the families separate.
+# GH#35486 / t19517: a model that stops before completion is a distinct, resumable
+# behaviour, not a launch (startup) failure; external deferrals (verification_deferred
+# or outcome_class=="deferred") must never be misclassified as premature_exit.
 def _wah_is_premature_exit:
-  .result == "premature_exit" or .launch_failure_cause == "model_stopped_before_completion";
+  ((.result == "verification_deferred" and (.exit_code // 1) == 0)
+    or (.outcome_class // "") == "deferred"
+    | not)
+  and (.result == "premature_exit" or .launch_failure_cause == "model_stopped_before_completion");
 def _wah_failure_family:
   if ((.result // "") | test("rate_limit"))
     or ((.failure_reason // "") | test("rate_limit"))
