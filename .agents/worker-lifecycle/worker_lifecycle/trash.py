@@ -85,6 +85,29 @@ def _stamp(path: Path, target: Path) -> bool:
     return False
 
 
+def _trash_target(path: Path, generation_id: str | None) -> Path | None:
+    """The entry ``path`` would become, or None for a refused source/name."""
+    refused = (path.is_symlink() or not path.is_dir() or is_trash(path)
+               or (generation_id is not None and not _valid_generation(generation_id)))
+    if refused:
+        return None
+    if generation_id is not None:
+        return trash_entry(path, generation_id)
+    return trash_root(path.parent) / f"{path.name}.{secrets.token_hex(6)}"
+
+
+def _rename_into(path: Path, target: Path) -> bool:
+    """Rename ``path`` to ``target`` inside a real, private trash directory."""
+    try:
+        target.parent.mkdir(mode=0o700, exist_ok=True)
+        if not _real_directory(target.parent) or os.path.lexists(target):
+            return False
+        os.rename(path, target)
+    except OSError:
+        return False
+    return True
+
+
 def move_to_trash(path: Path, generation_id: str | None = None) -> Path | None:
     """Rename one verified tree into its base's trash; None when it cannot.
 
@@ -94,21 +117,8 @@ def move_to_trash(path: Path, generation_id: str | None = None) -> Path | None:
     inside a cleanup pass. ``generation_id`` names the entry deterministically
     (``<name>.<generation_id>``); otherwise a random suffix is used.
     """
-    if path.is_symlink() or not path.is_dir() or is_trash(path):
-        return None
-    if generation_id is not None and not _valid_generation(generation_id):
-        return None
-    root = trash_root(path.parent)
-    try:
-        root.mkdir(mode=0o700, exist_ok=True)
-        if not _real_directory(root):
-            return None
-        target = (trash_entry(path, generation_id) if generation_id is not None
-                  else root / f"{path.name}.{secrets.token_hex(6)}")
-        if os.path.lexists(target):
-            return None
-        os.rename(path, target)
-    except OSError:
+    target = _trash_target(path, generation_id)
+    if target is None or not _rename_into(path, target):
         return None
     return target if _stamp(path, target) else None
 

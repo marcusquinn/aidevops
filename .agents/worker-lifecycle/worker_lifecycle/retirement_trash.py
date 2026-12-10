@@ -1,0 +1,75 @@
+"""Journal and identity checks for trash-rename retirement (GH#42504).
+
+`retirement.py` orchestrates the rename; these checks bind each step to its
+plan. Owner evidence and the admission release are shared with the legacy
+private-container path. Every check refuses with `StoreConflict` and never
+touches the tree: a refusal leaves the worktree exactly where it was.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from .cleanup_plan import _runs, never_owned_authorized
+from .enrollment import _directory_inode, _git_directory
+from .preservation import require_recoverable_git_locks
+from .retirement_locks import event_id as _event_id
+from .storage import LifecycleRegistry, StoreConflict
+from .trash import trash_entry
+
+
+def validate_owner_evidence(store: LifecycleRegistry, generation: str) -> None:
+    """Require closed admission and either ended owners or never-owned authorization."""
+    with store.connection() as connection:
+        admission = connection.execute(
+            "SELECT state FROM generation_admissions WHERE generation_id=?",
+            (generation,),
+        ).fetchone()
+    rows = _runs(store, generation)
+    if not rows and never_owned_authorized(store, generation):
+        return
+    closed = admission is not None and admission["state"] == "closed"
+    ended = bool(rows) and all(row["admitted"] and row["state"] == "ended" for row in rows)
+    if not (closed and ended):
+        raise StoreConflict("retirement-owner-evidence-changed")
+
+
+def release_admission(store: LifecycleRegistry, plan: dict) -> None:
+    """Journal `worktree-retired` and release the closed admission in one transaction."""
+    generation = plan["generation_id"]
+    with store.connection(write=True) as connection:
+        released = connection.execute(
+            "DELETE FROM generation_admissions "
+            "WHERE generation_id=? AND state='closed'",
+            (generation,),
+        )
+        if released.rowcount != 1:
+            raise StoreConflict("retirement-admission-changed")
+        store._event(connection, _event_id(generation, "retired"), {
+            "type": "worktree-retired", "generation_id": generation,
+            "preservation_id": plan["preservation_id"],
+        })
+
+
+def planned_target(path: Path, plan: dict) -> Path:
+    """The plan's trash entry, refused unless it is the deterministic name."""
+    target = Path(plan["trash_target"])
+    if target != trash_entry(path, plan["generation_id"]):
+        raise StoreConflict("retirement-trash-target-changed")
+    return target
+
+
+def require_registered_source(path: Path, plan: dict) -> None:
+    """`git worktree move` refused Git locks; a plain rename must check them itself."""
+    require_recoverable_git_locks(path)
+    admin = Path(plan["git_directory"])
+    if (_git_directory(path) != admin
+            or _directory_inode(admin) != plan["git_identity"]):
+        raise StoreConflict("source-changed-before-relocation")
+
+
+def require_trash_entry(target: Path, plan: dict) -> None:
+    """The rename preserves the inode: only the planned tree completes the journal."""
+    if (target.is_symlink() or not target.is_dir()
+            or _directory_inode(target) != plan["directory_identity"]):
+        raise StoreConflict("retirement-trash-entry-changed")

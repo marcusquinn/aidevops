@@ -25,7 +25,7 @@ import subprocess  # nosec B404 # classify Git failures only; execution is via _
 from uuid import UUID
 
 from .archive_path import validate_archive_path
-from .cleanup_plan import _runs, never_owned_authorized, prepare_cleanup
+from .cleanup_plan import prepare_cleanup
 from .directory_handle import DirectoryHandle
 from .filesystem import validate_private_path as _private
 from .interrupted_removal import (
@@ -36,13 +36,16 @@ from .enrollment import (
     MARKER, _directory_inode, _git_directory, _read_marker,
 )
 from .preservation import (
-    _run, inherit_operation_lock, require_recoverable_git_locks, snapshot_matches,
-    verify_preservation,
+    _run, inherit_operation_lock, snapshot_matches, verify_preservation,
 )
 from .recovery import prepare_retirement, recovery_evidence
 from .retirement_containers import finish_retired
 from .retirement_locks import event_id as _event_id, lock_exclusive_named
 from .retirement_queue import retirement_turn
+from .retirement_trash import (
+    planned_target, release_admission as _release_admission, require_registered_source,
+    require_trash_entry, validate_owner_evidence as _validate_owner_evidence,
+)
 from .storage import LifecycleRegistry, StoreConflict
 from .trash import move_to_trash, trash_entry
 from .wip_capture import preserve_wip
@@ -270,22 +273,6 @@ def _remove_private(
         _git("--git-dir", plan["common"], "worktree", "remove", "--force", str(target))
 
 
-def _validate_owner_evidence(store: LifecycleRegistry, generation: str) -> None:
-    """Require closed admission and either ended owners or never-owned authorization."""
-    with store.connection() as connection:
-        admission = connection.execute(
-            "SELECT state FROM generation_admissions WHERE generation_id=?",
-            (generation,),
-        ).fetchone()
-    rows = _runs(store, generation)
-    enrolled_only = not rows and never_owned_authorized(store, generation)
-    if not enrolled_only:
-        if admission is None or admission["state"] != "closed":
-            raise StoreConflict("retirement-owner-evidence-changed")
-        if not rows or not all(row["admitted"] and row["state"] == "ended" for row in rows):
-            raise StoreConflict("retirement-owner-evidence-changed")
-
-
 def _rename_to_trash(
     store: LifecycleRegistry, path: Path, plan: dict, receipt: dict, target: Path,
 ) -> None:
@@ -294,34 +281,12 @@ def _rename_to_trash(
     A Git lock, any identity or snapshot change, or a failed rename (`EXDEV`
     included) leaves the tree in place; nothing is ever deleted here.
     """
-    admin = Path(plan["git_directory"])
     with DirectoryHandle(path) as original:
-        # `git worktree move` refused locks; a rename must check them itself.
-        require_recoverable_git_locks(path)
-        if (_git_directory(path) != admin
-                or _directory_inode(admin) != plan["git_identity"]):
-            raise StoreConflict("source-changed-before-relocation")
+        require_registered_source(path, plan)
         _require_source_unchanged(store, path, plan, receipt, original)
         moved = move_to_trash(path, generation_id=plan["generation_id"])
     if moved != target:
         raise StoreConflict("trash-rename-failed")
-
-
-def _release_admission(store: LifecycleRegistry, plan: dict) -> None:
-    """Journal `worktree-retired` and release the closed admission in one transaction."""
-    generation = plan["generation_id"]
-    with store.connection(write=True) as connection:
-        released = connection.execute(
-            "DELETE FROM generation_admissions "
-            "WHERE generation_id=? AND state='closed'",
-            (generation,),
-        )
-        if released.rowcount != 1:
-            raise StoreConflict("retirement-admission-changed")
-        store._event(connection, _event_id(generation, "retired"), {
-            "type": "worktree-retired", "generation_id": generation,
-            "preservation_id": plan["preservation_id"],
-        })
 
 
 def _prune(plan: dict) -> dict[str, object]:
@@ -337,19 +302,13 @@ def _finish_trash(
     store: LifecycleRegistry, path: Path, plan: dict, receipt: dict,
 ) -> dict[str, object]:
     """Rename into the trash, or resume from the entry a crash left (GH#42504)."""
-    generation = plan["generation_id"]
-    target = Path(plan["trash_target"])
-    if target != trash_entry(path, generation):
-        raise StoreConflict("retirement-trash-target-changed")
+    target = planned_target(path, plan)
     if not os.path.lexists(target):
         if not os.path.lexists(path):
             raise StoreConflict("retirement-outcome-unverified")
-        _validate_owner_evidence(store, generation)
+        _validate_owner_evidence(store, plan["generation_id"])
         _rename_to_trash(store, path, plan, receipt, target)
-    # The rename preserves the inode: only the planned tree completes the journal.
-    if (target.is_symlink() or not target.is_dir()
-            or _directory_inode(target) != plan["directory_identity"]):
-        raise StoreConflict("retirement-trash-entry-changed")
+    require_trash_entry(target, plan)
     _release_admission(store, plan)
     return _prune(plan)
 

@@ -17,7 +17,7 @@ REGISTRY_SOURCES = ("__init__.py", "process.py", "runtime.py", "linux.py", "maco
                     # Git-ref WIP preservation retirement.py imports (GH#42502).
                     "wip_ref.py", "wip_capture.py",
                     # Shared trash executor retirement.py imports (GH#42504).
-                    "trash.py",
+                    "trash.py", "retirement_trash.py",
                     "retirement.py", "retirement_containers.py",
                     "retirement_locks.py", "retirement_lookup.py",
                     # Review-then-retire queue gate retirement.py imports (GH#42463).
