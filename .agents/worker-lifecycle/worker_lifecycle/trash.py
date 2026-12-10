@@ -188,28 +188,55 @@ def grace_from_environment() -> int:
     return value if value >= 0 else DEFAULT_GRACE_SECONDS
 
 
+_OUTCOMES = ("reaped", "failed", "deferred_retirement", "deferred_grace")
+
+
+def _reap_entry(entry: Path, grace_seconds: int, now: float) -> str:
+    """Delete one entry unless a retirement guard or the grace period keeps it."""
+    if os.path.lexists(pending_retirement(entry)):
+        return "deferred_retirement"
+    if _within_grace(entry, grace_seconds, now):
+        return "deferred_grace"
+    return "reaped" if _delete(entry) else "failed"
+
+
+def _reap_entries(entries: list[Path], deadline: float | None,
+                  grace_seconds: int) -> tuple[dict[str, int], int]:
+    """Outcome counts and the number of entries the budget left unreached."""
+    counts = dict.fromkeys(_OUTCOMES, 0)
+    now = time.time()
+    for index, entry in enumerate(entries):
+        if deadline is not None and time.monotonic() >= deadline:
+            return counts, len(entries) - index
+        counts[_reap_entry(entry, grace_seconds, now)] += 1
+    return counts, 0
+
+
 def reap(base: Path, *, budget_seconds: int = 0,
          grace_seconds: int = DEFAULT_GRACE_SECONDS) -> dict:
     """Delete trash entries under ``base`` past the grace period; one reaper at a time.
 
     ``budget_seconds`` of 0 means no limit; otherwise no new entry starts after
-    it. Entries moved in less than ``grace_seconds`` ago (by mtime, which every
-    move stamps) stay and are counted as ``deferred_grace``; 0 reaps everything.
+    it. Entries moved in less than ``grace_seconds`` ago (the later of mtime and
+    ctime) stay and are counted as ``deferred_grace``; 0 reaps everything except
+    entries guarded by a pending retirement (``deferred_retirement``).
     The lock is an advisory ``flock`` on the trash directory itself, so
     concurrent launches collapse and a killed reaper releases it automatically.
     ``freed_bytes`` is the filesystem free-space gain over the run: cheap and
     approximate, because other writers share the volume.
     """
     root = trash_root(base)
-    reaped = failed = remaining = freed = deferred = pending = 0
-    exhausted = False
+    counts = dict.fromkeys(_OUTCOMES, 0)
+    unreached = freed = 0
 
     def receipt(lock: str) -> dict:
+        kept = counts["failed"] + counts["deferred_grace"] + counts["deferred_retirement"]
         return {"schema": SCHEMA, "trash": str(root), "lock": lock,
-                "reaped": reaped, "failed": failed, "remaining": remaining,
-                "deferred_retirement": pending,
-                "deferred_grace": deferred, "grace_seconds": grace_seconds,
-                "freed_bytes": freed, "budget_exhausted": exhausted}
+                "reaped": counts["reaped"], "failed": counts["failed"],
+                "remaining": kept + unreached,
+                "deferred_retirement": counts["deferred_retirement"],
+                "deferred_grace": counts["deferred_grace"], "grace_seconds": grace_seconds,
+                "freed_bytes": freed, "budget_exhausted": unreached > 0}
 
     if not base.is_absolute() or not _real_directory(root):
         return receipt("no-trash")
@@ -224,28 +251,13 @@ def reap(base: Path, *, budget_seconds: int = 0,
         except OSError:
             return receipt("held-elsewhere")
         before = _free_bytes(root)
-        entries = sorted(root.iterdir(), key=lambda entry: entry.name)
-        now = time.time()
-        for index, entry in enumerate(entries):
-            # Sidecars are recovery guards, never trash. A killed producer leaves
-            # both the guard and its tree until journal completion is retried.
-            if entry.name.startswith(PENDING_PREFIX):
-                continue
-            if deadline is not None and time.monotonic() >= deadline:
-                exhausted = True
-                remaining += len(entries) - index
-                break
-            if os.path.lexists(pending_retirement(entry)):
-                pending += 1
-                remaining += 1
-            elif _within_grace(entry, grace_seconds, now):
-                deferred += 1
-                remaining += 1
-            elif _delete(entry):
-                reaped += 1
-            else:
-                failed += 1
-                remaining += 1
+        # Sidecars are recovery guards, never trash. A killed producer leaves
+        # both the guard and its tree until journal completion is retried.
+        entries = sorted((entry for entry in root.iterdir()
+                          if not entry.name.startswith(PENDING_PREFIX)),
+                         key=lambda entry: entry.name)
+        reached, unreached = _reap_entries(entries, deadline, grace_seconds)
+        counts.update(reached)
         after = _free_bytes(root)
         if before is not None and after is not None:
             freed = max(after - before, 0)
