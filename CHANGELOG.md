@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.396] - 2026-12-10
+
+### Added
+
+- add xAI SuperGrok OAuth subscription support to unified OAuth pool and V2 adapter (#42586)
+
 ## [3.39.395] - 2026-12-10
 
 ### Added
