@@ -24,8 +24,9 @@ import {
 import { usageUpdateFromHeaders } from "./oauth-pool-ordering.mjs";
 import { createCacheKeepalive } from "./cache-keepalive.mjs";
 
-const SUPPORTED_PROVIDERS = new Set(["anthropic", "openai"]);
+const SUPPORTED_PROVIDERS = new Set(["anthropic", "openai", "xai"]);
 const DEFAULT_COOLDOWN_MS = 300_000;
+const XAI_ENTITLEMENT_PATTERN = /subscription|supergrok|heavy|entitlement|plan|tier|quota|credit|billing|limit|upgrade|not available on your/i;
 
 function affinityKey(event) {
   return [
@@ -42,7 +43,7 @@ function requestBodyAllowed(request) {
 }
 
 async function transformedBody(request, provider, sessionID, rawBody) {
-  if (!requestBodyAllowed(request)) return undefined;
+  if (provider === "xai" || !requestBodyAllowed(request)) return undefined;
   // The V2 HTTP hook receives already-encoded bytes; decoding them as text is lossy.
   if (request.headers.get("content-encoding")) return undefined;
   const body = rawBody ?? await request.clone().text().catch(() => null);
@@ -81,6 +82,18 @@ function openAIRequest(request, account, body) {
   return rebuildRequest(request, request.url, headers, body);
 }
 
+function xaiRequest(request, account) {
+  const headers = new Headers(request.headers);
+  headers.set("authorization", `Bearer ${account.access}`);
+  return rebuildRequest(request, request.url, headers, undefined);
+}
+
+function buildProviderRequest(provider, request, account, body) {
+  if (provider === "anthropic") return anthropicRequest(request, account.access, body);
+  if (provider === "xai") return xaiRequest(request, account);
+  return openAIRequest(request, account, body);
+}
+
 function ensureProviderActivation(provider) {
   if (provider === "anthropic" && !process.env.ANTHROPIC_API_KEY) {
     process.env.ANTHROPIC_API_KEY = "aidevops-oauth-pool";
@@ -90,6 +103,38 @@ function ensureProviderActivation(provider) {
     process.env.OPENAI_API_KEY = "aidevops-oauth-pool";
     process.env.AIDEVOPS_OPENAI_API_KEY_SOURCE = "oauth-pool";
   }
+  if (provider === "xai" && !process.env.XAI_API_KEY) {
+    process.env.XAI_API_KEY = "aidevops-oauth-pool";
+    process.env.AIDEVOPS_XAI_API_KEY_SOURCE = "oauth-pool"; // GH#42547
+  }
+}
+
+async function classifyProviderResponse(provider, response) {
+  if (provider === "openai") {
+    return {
+      usageLimited: await isOpenAIUsageLimitResponse(response),
+      authFailed: await isOpenAIAuthFailureResponse(response),
+    };
+  }
+  if (provider === "xai") {
+    if (response.status === 429) return { usageLimited: true, authFailed: false };
+    if (response.status === 401) return { usageLimited: false, authFailed: true };
+    if (response.status === 403) {
+      // GH#42547 / #34828: non-Heavy SuperGrok entitlement/quota 403 responses
+      // should cool down and rotate to another seat rather than permanently
+      // marking a valid OAuth token as revoked or spinning on one seat.
+      const body = await response.clone().text().catch(() => "");
+      if (XAI_ENTITLEMENT_PATTERN.test(body)) {
+        return { usageLimited: true, authFailed: false };
+      }
+      return { usageLimited: false, authFailed: true };
+    }
+    return { usageLimited: false, authFailed: false };
+  }
+  return {
+    usageLimited: response.status === 429,
+    authFailed: [401, 403].includes(response.status),
+  };
 }
 
 function cooldownFromResponse(response) {
@@ -101,10 +146,19 @@ function cooldownFromResponse(response) {
   return Number.isFinite(date) ? Math.max(date - Date.now(), DEFAULT_COOLDOWN_MS) : DEFAULT_COOLDOWN_MS;
 }
 
+function hasExplicitStaticXAIKey() {
+  return Boolean(
+    process.env.XAI_API_KEY &&
+    process.env.XAI_API_KEY !== "aidevops-oauth-pool" &&
+    process.env.AIDEVOPS_XAI_API_KEY_SOURCE !== "oauth-pool",
+  );
+}
+
 function createHttpRequestHook(runtime) {
   return async function httpRequest(event) {
     const provider = event.model?.providerID;
     if (!SUPPORTED_PROVIDERS.has(provider) || runtime.listAccounts(provider).length === 0) return;
+    if (provider === "xai" && hasExplicitStaticXAIKey()) return;
     const key = affinityKey(event);
     // Retry state holds the seat key (email + optional orgId, GH#38959), so a
     // rate-limited Team seat does not also skip the same-email Personal seat.
@@ -117,9 +171,7 @@ function createHttpRequestHook(runtime) {
       && !original.headers.get("content-encoding")
       ? await original.clone().text().catch(() => null) : null;
     const body = await transformedBody(original, provider, event.sessionID, rawBody);
-    event.request = provider === "anthropic"
-      ? anthropicRequest(event.request, account.access, body)
-      : openAIRequest(event.request, account, body);
+    event.request = buildProviderRequest(provider, event.request, account, body);
     runtime.requestAccounts.set(event.request, account);
     if (rawBody !== null) runtime.requestContexts.set(event.request, {
       rawBody, url: original.url, method: original.method,
@@ -163,12 +215,7 @@ function createHttpResponseHook(runtime) {
       runtime.cacheKeepalive.recordRequest(event.sessionID, context, context.rawBody, event.response.status);
     }
     if (provider === "anthropic") recordAnthropicUsage(runtime, account, event.response);
-    const usageLimited = provider === "openai"
-      ? await isOpenAIUsageLimitResponse(event.response)
-      : event.response.status === 429;
-    const authFailed = provider === "openai"
-      ? await isOpenAIAuthFailureResponse(event.response)
-      : [401, 403].includes(event.response.status);
+    const { usageLimited, authFailed } = await classifyProviderResponse(provider, event.response);
     if (usageLimited) {
       const cooldown = provider === "openai" ? parseRetryAfterMs(event.response) : cooldownFromResponse(event.response);
       runtime.updateAccount(provider, poolAccountKey(account), {

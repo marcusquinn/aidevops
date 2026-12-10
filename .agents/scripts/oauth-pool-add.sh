@@ -9,6 +9,7 @@
 #   - OpenAI: device flow via OpenCode CLI (default)
 #   - Cursor: reads credentials from local Cursor IDE installation
 #   - Google: OAuth2 PKCE flow with ADC bearer token injection
+#   - xAI: OAuth2 device authorization flow (SuperGrok subscription)
 #
 # Usage: source "${SCRIPT_DIR}/oauth-pool-add.sh"
 #
@@ -409,8 +410,8 @@ cmd_add() {
 	local provider="${1:-anthropic}"
 	local prefill_email="${2:-}"
 
-	if [[ "$provider" != "anthropic" && "$provider" != "openai" && "$provider" != "cursor" && "$provider" != "google" ]]; then
-		print_error "Unsupported provider: $provider (supported: anthropic, openai, cursor, google)"
+	if [[ "$provider" != "anthropic" && "$provider" != "openai" && "$provider" != "cursor" && "$provider" != "google" && "$provider" != "xai" ]]; then
+		print_error "Unsupported provider: $provider (supported: anthropic, openai, cursor, google, xai)"
 		return 1
 	fi
 
@@ -423,6 +424,12 @@ cmd_add() {
 	# Google uses its own OAuth flow with ADC token injection
 	if [[ "$provider" == "google" ]]; then
 		cmd_add_google "$prefill_email"
+		return $?
+	fi
+
+	# xAI uses OAuth2 device authorization grant (SuperGrok subscription)
+	if [[ "$provider" == "xai" ]]; then
+		cmd_add_xai "$prefill_email"
 		return $?
 	fi
 
@@ -788,5 +795,92 @@ cmd_add_google() {
 	_add_save_to_pool "google" "$email" "$access_token" "$refresh_token" "$expires_ms" "$now_iso" || return 1
 	print_info "Token injected as GOOGLE_OAUTH_ACCESS_TOKEN for Gemini CLI / Vertex AI."
 	print_info "Restart OpenCode to use the new token."
+	return 0
+}
+
+# ---------------------------------------------------------------------------
+# Add xAI account (SuperGrok subscription via OAuth2 device flow, GH#42547)
+# ---------------------------------------------------------------------------
+
+_xai_validate_token() {
+	local access_token="$1"
+	local health_check_url="$2"
+	ACCESS="$access_token" HEALTH_URL="$health_check_url" python3 "$POOL_OPS" xai-validate 2>/dev/null
+	return 0
+}
+
+_xai_report_health() {
+	local health_status="$1"
+	case "$health_status" in
+	OK)
+		print_success "Token validated against xAI API"
+		;;
+	HTTP_403)
+		print_warning "Token valid but xAI API returned 403 — check SuperGrok subscription/entitlement"
+		print_info "Token will still be stored in the xai pool."
+		;;
+	HTTP_401)
+		print_error "Token invalid (401) — xAI authorization may have failed"
+		return 1
+		;;
+	*)
+		print_warning "Could not validate against xAI API (${health_status}) — storing token anyway"
+		;;
+	esac
+	return 0
+}
+
+cmd_add_xai() {
+	local prefill_email="${1:-}"
+	local xai_provider="xai"
+	local xai_ua="aidevops/1.0"
+
+	print_info "Adding xAI (SuperGrok subscription) account to pool via OAuth2 device flow..."
+	local start_lines device_code user_code verify_uri verify_complete expires_in interval
+	if ! start_lines=$(XAI_CLIENT_ID="$XAI_CLIENT_ID" XAI_DEVICE_CODE_URL="$XAI_DEVICE_CODE_ENDPOINT" \
+		XAI_SCOPES="$XAI_SCOPES" UA="$xai_ua" python3 "$POOL_OPS" xai-device-start); then
+		print_error "Failed to start xAI device authorization flow"
+		return 1
+	fi
+	device_code=$(printf '%s\n' "$start_lines" | sed -n '1p')
+	user_code=$(printf '%s\n' "$start_lines" | sed -n '2p')
+	verify_uri=$(printf '%s\n' "$start_lines" | sed -n '3p')
+	verify_complete=$(printf '%s\n' "$start_lines" | sed -n '4p')
+	expires_in=$(printf '%s\n' "$start_lines" | sed -n '5p')
+	interval=$(printf '%s\n' "$start_lines" | sed -n '6p')
+
+	print_info "Verification code: ${user_code}"
+	open_browser "${verify_complete:-$verify_uri}"
+	print_info "Waiting for xAI browser approval (polling every ${interval}s)..."
+
+	local poll_lines access_token refresh_token expires_ms jwt_email
+	if ! poll_lines=$(DEVICE_CODE="$device_code" POLL_INTERVAL="$interval" EXPIRES_IN="$expires_in" \
+		XAI_CLIENT_ID="$XAI_CLIENT_ID" XAI_TOKEN_URL="$XAI_TOKEN_ENDPOINT" UA="$xai_ua" \
+		python3 "$POOL_OPS" xai-device-poll); then
+		print_error "xAI device authorization did not complete"
+		return 1
+	fi
+	access_token=$(printf '%s\n' "$poll_lines" | sed -n '1p')
+	refresh_token=$(printf '%s\n' "$poll_lines" | sed -n '2p')
+	expires_ms=$(printf '%s\n' "$poll_lines" | sed -n '3p')
+	jwt_email=$(printf '%s\n' "$poll_lines" | sed -n '4p')
+
+	if [[ -z "$access_token" ]]; then
+		print_error "No access token returned by xAI device flow"
+		return 1
+	fi
+
+	local email
+	email=$(_add_prompt_email "${prefill_email:-$jwt_email}" "xAI account email: ") || return 1
+
+	print_info "Validating token against xAI API..."
+	local health_status
+	health_status=$(_xai_validate_token "$access_token" "$XAI_HEALTH_CHECK_URL")
+	_xai_report_health "$health_status" || return 1
+
+	local now_iso
+	now_iso=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+	_add_save_to_pool "$xai_provider" "$email" "$access_token" "$refresh_token" "$expires_ms" "$now_iso" || return 1
+	print_info "Restart OpenCode to use the new xAI subscription token."
 	return 0
 }

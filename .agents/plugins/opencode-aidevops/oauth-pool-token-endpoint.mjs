@@ -14,7 +14,7 @@
 import { execFileSync } from "child_process";
 import {
   ANTHROPIC_TOKEN_ENDPOINT, OPENAI_TOKEN_ENDPOINT, GOOGLE_TOKEN_ENDPOINT,
-  TOKEN_ENDPOINT_COOLDOWN_MS,
+  XAI_TOKEN_ENDPOINT, TOKEN_ENDPOINT_COOLDOWN_MS,
 } from "./oauth-pool-constants.mjs";
 
 // ---------------------------------------------------------------------------
@@ -97,13 +97,19 @@ let tokenEndpointCooldownUntil = 0;
 let openaiTokenEndpointCooldownUntil = 0;
 let cursorProxyCooldownUntil = 0;
 let googleTokenEndpointCooldownUntil = 0;
+let xaiTokenEndpointCooldownUntil = 0;
 
 // ---------------------------------------------------------------------------
 // Cooldown accessors (exported for oauth-pool-display.mjs / oauth-pool.mjs)
 // ---------------------------------------------------------------------------
 
 export function getEndpointCooldownValue(prov) {
-  const map = { anthropic: tokenEndpointCooldownUntil, openai: openaiTokenEndpointCooldownUntil, google: googleTokenEndpointCooldownUntil };
+  const map = {
+    anthropic: tokenEndpointCooldownUntil,
+    openai: openaiTokenEndpointCooldownUntil,
+    google: googleTokenEndpointCooldownUntil,
+    xai: xaiTokenEndpointCooldownUntil,
+  };
   return map[prov] ?? cursorProxyCooldownUntil;
 }
 
@@ -112,6 +118,7 @@ export function resetEndpointCooldown(prov) {
     cursor: () => { const g = cursorProxyCooldownUntil > Date.now(); cursorProxyCooldownUntil = 0; return g; },
     openai: () => { const g = openaiTokenEndpointCooldownUntil > Date.now(); openaiTokenEndpointCooldownUntil = 0; return g; },
     google: () => { const g = googleTokenEndpointCooldownUntil > Date.now(); googleTokenEndpointCooldownUntil = 0; return g; },
+    xai: () => { const g = xaiTokenEndpointCooldownUntil > Date.now(); xaiTokenEndpointCooldownUntil = 0; return g; },
     anthropic: () => { const g = tokenEndpointCooldownUntil > Date.now(); tokenEndpointCooldownUntil = 0; return g; },
   };
   return (setters[prov] || setters.anthropic)();
@@ -184,8 +191,9 @@ function buildCurlErrorResponse(reason) {
 function curlTokenEndpoint(url, options, context) {
   const args = ["-sS", "-i", "-w", "\n%{http_code}", "-X", "POST",
     "-H", `Content-Type: ${options.contentType || "application/json"}`,
-    "-H", `User-Agent: ${options.headers["User-Agent"]}`,
-    "--data-binary", "@-", "--max-time", "15", url];
+    "-H", `User-Agent: ${options.headers["User-Agent"]}`];
+  if (options.accept) args.push("-H", `Accept: ${options.accept}`);
+  args.push("--data-binary", "@-", "--max-time", "15", url);
   try {
     const raw = execFileSync("curl", args, { encoding: "utf-8", timeout: 20_000, input: options.body });
     return buildCurlResponseObject(parseCurlResponse(raw));
@@ -208,6 +216,7 @@ async function fetchProviderTokenEndpoint(opts, context) {
     headers: { "User-Agent": opts.userAgent },
     body: opts.body,
     contentType: opts.contentType,
+    accept: opts.accept,
   }, context);
 
   if (response.status === 429) {
@@ -256,5 +265,18 @@ export async function fetchGoogleTokenEndpoint(body, context) {
     cooldownUntil: googleTokenEndpointCooldownUntil,
     providerLabel: "Google",
     setCooldown: (until) => { googleTokenEndpointCooldownUntil = until; },
+  }, context);
+}
+
+export async function fetchXAITokenEndpoint(params, context) {
+  return fetchProviderTokenEndpoint({
+    url: XAI_TOKEN_ENDPOINT,
+    userAgent: OPENCODE_USER_AGENT,
+    body: params.toString(),
+    contentType: "application/x-www-form-urlencoded",
+    accept: "application/json",
+    cooldownUntil: xaiTokenEndpointCooldownUntil,
+    providerLabel: "xAI",
+    setCooldown: (until) => { xaiTokenEndpointCooldownUntil = until; },
   }, context);
 }

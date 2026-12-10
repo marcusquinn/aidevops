@@ -1155,5 +1155,188 @@ class SimpleCommandsSmokeTests(unittest.TestCase):
         self.assertIn("Usage:", result.stderr)
 
 
+class XaiPoolOpsTests(PoolOpsTestCase):
+    """Regression coverage for GH#42547 xAI SuperGrok OAuth device flow, refresh, and health check."""
+
+    @staticmethod
+    def _make_jwt(claims: dict) -> str:
+        import base64
+
+        hdr = base64.urlsafe_b64encode(json.dumps({"alg": "none"}).encode()).decode().rstrip("=")
+        pay = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+        return f"{hdr}.{pay}.sig"
+
+    def test_xai_refresh_sends_form_encoded_payload_and_jwt_exp_fallback(self) -> None:
+        captured: dict = {}
+        exp_sec = int(time.time()) + 7200
+        jwt_tok = self._make_jwt({"email": "grok@example.com", "exp": exp_sec})
+
+        class _FakeResp:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return json.dumps({"access_token": jwt_tok, "refresh_token": "xai-new-ref"}).encode()
+
+        def fake_urlopen(req, timeout=15):
+            captured["url"] = req.full_url
+            captured["content_type"] = req.get_header("Content-type")
+            captured["accept"] = req.get_header("Accept")
+            captured["body"] = req.data.decode("utf-8")
+            return _FakeResp()
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            res = _common.call_token_endpoint(
+                _common.TOKEN_URLS["xai"],
+                _common.CLIENT_IDS["xai"],
+                "xai-old-ref",
+                "aidevops/test",
+            )
+        self.assertEqual(captured["url"], "https://auth.x.ai/oauth2/token")
+        self.assertEqual(captured["content_type"], "application/x-www-form-urlencoded")
+        self.assertEqual(captured["accept"], "application/json")
+        self.assertIn("grant_type=refresh_token", captured["body"])
+        self.assertIn(f"client_id={_common.CLIENT_IDS['xai']}", captured["body"])
+        self.assertIn("refresh_token=xai-old-ref", captured["body"])
+        self.assertEqual(res["access_token"], jwt_tok)
+
+        acct = {"email": "grok@example.com", "refresh": "xai-old-ref"}
+        now_ms = int(time.time() * 1000)
+        ok = pool_ops_refresh._apply_refresh_response(acct, res, now_ms)
+        self.assertTrue(ok)
+        self.assertEqual(acct["expires"], exp_sec * 1000)
+        self.assertEqual(acct["refresh"], "xai-new-ref")
+
+    def test_xai_device_start_and_poll_flow(self) -> None:
+        from io import StringIO
+        from oauth_pool_lib import pool_ops_xai
+
+        exp_sec = int(time.time()) + 5400
+        jwt_tok = self._make_jwt({"email": "supergrok@example.com", "exp": exp_sec})
+
+        class _FakeResp:
+            def __init__(self, payload: dict, status: int = 200):
+                self._payload = payload
+                self.status = status
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return json.dumps(self._payload).encode()
+
+        # 1. Start device authorization
+        start_req: dict = {}
+
+        def fake_start_urlopen(req, timeout=15):
+            start_req["url"] = req.full_url
+            start_req["body"] = req.data.decode("utf-8")
+            start_req["ct"] = req.get_header("Content-type")
+            return _FakeResp(
+                {
+                    "device_code": "dev-code-123",
+                    "user_code": "ABCD-EFGH",
+                    "verification_uri": "https://auth.x.ai/device",
+                    "verification_uri_complete": "https://auth.x.ai/device?user_code=ABCD-EFGH",
+                    "expires_in": 600,
+                    "interval": 5,
+                }
+            )
+
+        out = StringIO()
+        with (
+            mock.patch("urllib.request.urlopen", side_effect=fake_start_urlopen),
+            mock.patch("sys.stdout", out),
+        ):
+            pool_ops_xai.cmd_xai_device_start()
+        lines = out.getvalue().strip().splitlines()
+        self.assertEqual(
+            lines,
+            [
+                "dev-code-123",
+                "ABCD-EFGH",
+                "https://auth.x.ai/device",
+                "https://auth.x.ai/device?user_code=ABCD-EFGH",
+                "600",
+                "5",
+            ],
+        )
+        self.assertEqual(start_req["ct"], "application/x-www-form-urlencoded")
+        self.assertIn("referrer=opencode", start_req["body"])
+
+        # 2. Poll: authorization_pending -> slow_down -> success
+        sleeps: list[float] = []
+        responses = [
+            urllib.error.HTTPError(
+                pool_ops_xai.XAI_TOKEN_URL,
+                400,
+                "Bad Request",
+                {},
+                BytesIO(json.dumps({"error": "authorization_pending"}).encode()),
+            ),
+            urllib.error.HTTPError(
+                pool_ops_xai.XAI_TOKEN_URL,
+                400,
+                "Bad Request",
+                {},
+                BytesIO(json.dumps({"error": "slow_down"}).encode()),
+            ),
+            _FakeResp({"access_token": jwt_tok, "refresh_token": "xai-ref-final"}),
+        ]
+
+        def fake_poll_urlopen(req, timeout=15):
+            nxt = responses.pop(0)
+            if isinstance(nxt, Exception):
+                raise nxt
+            return nxt
+
+        poll_out = StringIO()
+        with (
+            mock.patch.dict(
+                os.environ,
+                {"DEVICE_CODE": "dev-code-123", "POLL_INTERVAL": "5", "EXPIRES_IN": "600"},
+                clear=False,
+            ),
+            mock.patch("urllib.request.urlopen", side_effect=fake_poll_urlopen),
+            mock.patch("time.sleep", side_effect=sleeps.append),
+            mock.patch("sys.stdout", poll_out),
+        ):
+            pool_ops_xai.cmd_xai_device_poll()
+        poll_lines = poll_out.getvalue().strip().splitlines()
+        self.assertEqual(poll_lines[0], jwt_tok)
+        self.assertEqual(poll_lines[1], "xai-ref-final")
+        self.assertEqual(int(poll_lines[2]), exp_sec * 1000)
+        self.assertEqual(poll_lines[3], "supergrok@example.com")
+        # First wait: 5 + 3 = 8s; after slow_down (+5s): 10 + 3 = 13s
+        self.assertEqual(sleeps, [8, 13])
+
+    def test_xai_check_validate_reports_200_401_and_403(self) -> None:
+        from io import StringIO
+        from oauth_pool_lib import pool_ops_health
+
+        for outcome, expected in (
+            (None, "Validity: OK"),
+            (urllib.error.HTTPError("https://api.x.ai/v1/models", 401, "Unauthorized", {}, BytesIO(b"")), "INVALID (401"),
+            (urllib.error.HTTPError("https://api.x.ai/v1/models", 403, "Forbidden", {}, BytesIO(b"")), "SuperGrok subscription"),
+        ):
+            out = StringIO()
+            env = {"PROV": "xai", "EXPIRES_IN": "60000", "TOKEN": "xai-test-tok", "UA": "aidevops/test"}
+            if outcome is None:
+                patch_ctx = mock.patch.object(pool_ops_health, "urlopen", return_value=mock.MagicMock())
+            else:
+                patch_ctx = mock.patch.object(pool_ops_health, "urlopen", side_effect=outcome)
+            with mock.patch.dict(os.environ, env, clear=False), patch_ctx, mock.patch("sys.stdout", out):
+                pool_ops_health.cmd_check_validate()
+            self.assertIn(expected, out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

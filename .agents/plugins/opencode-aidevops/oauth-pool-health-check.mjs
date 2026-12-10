@@ -15,7 +15,7 @@ import {
   ANTHROPIC_USER_AGENT, OPENCODE_USER_AGENT,
   getEndpointCooldownValue,
 } from "./oauth-pool-token-endpoint.mjs";
-import { GOOGLE_HEALTH_CHECK_URL } from "./oauth-pool-constants.mjs";
+import { GOOGLE_HEALTH_CHECK_URL, XAI_HEALTH_CHECK_URL } from "./oauth-pool-constants.mjs";
 
 export function formatDuration(ms) {
   const mins = Math.floor(ms / 60000);
@@ -68,6 +68,12 @@ async function checkAccountTokenValidity(prov, account) {
       });
       return interpretValidityStatus(r.status, true, "OK (403 -- token valid, check AI Pro/Ultra subscription)");
     }
+    if (prov === "xai") {
+      const r = await fetch(XAI_HEALTH_CHECK_URL, {
+        headers: { "Authorization": `Bearer ${account.access}`, "User-Agent": OPENCODE_USER_AGENT },
+      });
+      return interpretValidityStatus(r.status, true, "OK (403 -- token valid, check SuperGrok subscription/entitlement)");
+    }
     return `(skipped -- ${prov} uses proxy)`;
   } catch (err) { return `ERROR (${err.code || err.message})`; }
 }
@@ -95,7 +101,7 @@ async function formatAccountCheckLines(prov, account, now) {
 }
 
 export async function poolActionCheck(providerArg, now) {
-  const provs = providerArg ? [providerArg] : ["anthropic", "openai", "cursor", "google"];
+  const provs = providerArg ? [providerArg] : ["anthropic", "openai", "xai", "cursor", "google"];
   const results = [];
   for (const prov of provs) {
     const accts = getAccounts(prov);
@@ -110,6 +116,6 @@ export async function poolActionCheck(providerArg, now) {
     if (pending) results.push(`  PENDING: Unassigned token (added: ${pending.added})`);
   }
   return results.length === 0
-    ? `No accounts in any pool.\n\nTo add an account, run \`aidevops model-accounts-pool add <provider>\` with anthropic, openai, cursor, or google.`
+    ? `No accounts in any pool.\n\nTo add an account, run \`aidevops model-accounts-pool add <provider>\` with anthropic, openai, xai, cursor, or google.`
     : `OAuth Pool Health Check${results.join("\n")}`;
 }

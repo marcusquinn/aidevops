@@ -49,13 +49,14 @@ import { compareByReset } from "./oauth-pool-ordering.mjs";
 // ---------------------------------------------------------------------------
 
 // Constants
-export { GOOGLE_HEALTH_CHECK_URL } from "./oauth-pool-constants.mjs";
+export { GOOGLE_HEALTH_CHECK_URL, XAI_HEALTH_CHECK_URL } from "./oauth-pool-constants.mjs";
 
 // Token endpoint
 export {
   ANTHROPIC_USER_AGENT, OPENCODE_USER_AGENT, getAnthropicUserAgent,
   DETECTED_STAINLESS_PACKAGE_VERSION,
   fetchTokenEndpoint, fetchOpenAITokenEndpoint, fetchGoogleTokenEndpoint,
+  fetchXAITokenEndpoint,
   getEndpointCooldownValue, resetEndpointCooldown,
 } from "./oauth-pool-token-endpoint.mjs";
 
@@ -322,6 +323,25 @@ export async function injectGooglePoolToken(client, skipEmail) {
   return true;
 }
 
+export async function injectXAIPoolToken(client, skipKey) {
+  const account = await selectPoolAccount("xai", skipKey);
+  if (!account) return false;
+  // Never overwrite an explicit user-configured static XAI_API_KEY (GH#42547).
+  if (!process.env.XAI_API_KEY || process.env.AIDEVOPS_XAI_API_KEY_SOURCE === "oauth-pool") {
+    process.env.XAI_API_KEY = account.access;
+    process.env.AIDEVOPS_XAI_API_KEY_SOURCE = "oauth-pool";
+  }
+  try {
+    await client.auth.set({
+      path: { id: "xai" },
+      body: { type: "oauth", refresh: account.refresh, access: account.access, expires: account.expires },
+    });
+  } catch { /* best-effort */ }
+  patchAccount("xai", account, { lastUsed: new Date().toISOString(), status: "active" });
+  console.error(`[aidevops] OAuth pool: injected xAI token for ${poolAccountLabel(account)} into built-in xai provider`);
+  return true;
+}
+
 // ---------------------------------------------------------------------------
 // Inject function resolver (used by tool rotation)
 // ---------------------------------------------------------------------------
@@ -330,6 +350,7 @@ const INJECT_FN_MAP = {
   cursor: injectCursorPoolToken,
   openai: injectOpenAIPoolToken,
   google: injectGooglePoolToken,
+  xai: injectXAIPoolToken,
 };
 
 export function resolveInjectFn(provider) {
@@ -347,5 +368,9 @@ export async function initPoolAuth(client) {
   // Google: isolated — failure does not affect other providers
   try { await injectGooglePoolToken(client); } catch (err) {
     console.error(`[aidevops] OAuth pool: Google token injection failed (isolated): ${err.message}`);
+  }
+  // xAI: isolated — failure does not affect other providers (GH#42547)
+  try { await injectXAIPoolToken(client); } catch (err) {
+    console.error(`[aidevops] OAuth pool: xAI token injection failed (isolated): ${err.message}`);
   }
 }

@@ -291,10 +291,10 @@ def load_counts(path):
 
 v2 = load_counts(v2_path)
 v1 = load_counts(v1_path) or {}
-supported = {k: v for k, v in (v2 or {}).items() if k in ("anthropic", "openai")}
+supported = {k: v for k, v in (v2 or {}).items() if k in ("anthropic", "openai", "xai")}
 if not supported and explicit_override != "1" and os.path.realpath(legacy_path) != os.path.realpath(v2_path):
     legacy = load_counts(legacy_path)
-    legacy_supported = {k: v for k, v in (legacy or {}).items() if k in ("anthropic", "openai")}
+    legacy_supported = {k: v for k, v in (legacy or {}).items() if k in ("anthropic", "openai", "xai")}
     if legacy_supported:
         v2_path, v2, supported = legacy_path, legacy, legacy_supported
 cmd_prefix = "" if os.path.realpath(v2_path) == os.path.realpath(v1_path) else f"AIDEVOPS_OAUTH_POOL_FILE={v2_path} "
@@ -302,15 +302,16 @@ if v2 is None:
     print(f"  V2 OAuth pool:   not configured ({v2_path})")
     print(f"  Hint:            {cmd_prefix}aidevops model-accounts-pool add anthropic")
     print(f"                   {cmd_prefix}aidevops model-accounts-pool add openai")
+    print(f"                   {cmd_prefix}aidevops model-accounts-pool add xai")
 elif supported:
     summary = ", ".join(f"{k}={v}" for k, v in sorted(supported.items()))
     print(f"  V2 OAuth pool:   ready ({summary})")
 else:
-    print(f"  V2 OAuth pool:   not configured — 0 usable anthropic/openai accounts ({v2_path})")
+    print(f"  V2 OAuth pool:   not configured — 0 usable anthropic/openai/xai accounts ({v2_path})")
     print(f"  Hint:            {cmd_prefix}aidevops model-accounts-pool add anthropic")
 v1_unbridged = sorted(k for k in ("google", "cursor") if v1.get(k, 0) > 0)
 if v1_unbridged:
-    print(f"  V2 auth note:    pool has {', '.join(v1_unbridged)} account(s); v2-provider-auth.mjs currently bridges anthropic and openai only.")
+    print(f"  V2 auth note:    pool has {', '.join(v1_unbridged)} account(s); v2-provider-auth.mjs bridges anthropic, openai, and xai.")
 PY
 	return 0
 }

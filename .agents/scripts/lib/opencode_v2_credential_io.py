@@ -20,7 +20,7 @@ from urllib.parse import quote, urlparse
 from urllib.request import Request, urlopen
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
-BRIDGED_OAUTH_PROVIDERS = frozenset({"anthropic", "openai"})
+BRIDGED_OAUTH_PROVIDERS = frozenset({"anthropic", "openai", "xai"})
 
 
 class CredentialPaths(NamedTuple):

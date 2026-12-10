@@ -30,6 +30,7 @@ from ._common import (
     call_token_endpoint,
     pool_account_label,
     release_lock,
+    resolve_token_expires_ms,
     token_refresh_error_label,
 )
 
@@ -89,8 +90,7 @@ def _apply_refresh_response(account: dict, rdata: dict, now_ms: int) -> bool:
         return False
     account["access"] = new_access
     account["refresh"] = rdata.get("refresh_token", account.get("refresh", ""))
-    new_expires_in = int(rdata.get("expires_in", 3600))
-    account["expires"] = now_ms + new_expires_in * 1000
+    account["expires"] = resolve_token_expires_ms(rdata, now_ms, new_access)
     account["status"] = "active"
     account["cooldownUntil"] = None
     account["authRefreshFailures"] = 0
