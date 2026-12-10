@@ -152,7 +152,15 @@ def require_recoverable_git_locks(path: Path) -> None:
     pass here and are unlinked only after `prepare_cleanup` proves every
     registered run ended.
     """
-    admin = _git_directory(path)
+    require_recoverable_admin_locks(_git_directory(path))
+
+
+def require_recoverable_admin_locks(admin: Path) -> None:
+    """The lock check of `require_recoverable_git_locks` on a known admin directory.
+
+    Trash-rename retirement re-runs it after the rename, when the moved tree no
+    longer matches its administration's back-link (GH#42504).
+    """
     limit = _stale_state_limit()
     locked = admin / "locked"
     if os.path.lexists(locked):

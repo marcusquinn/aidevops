@@ -14,7 +14,10 @@ Shared by the reclaim pass and registry retirement (GH#42504). Registry
 retirement names its entry ``<name>.<generation_id>`` so a crash between the
 rename and the journal finishes deterministically from that entry. Every move
 stamps the entry's mtime, and the reaper keeps entries younger than the grace
-period (default 48 h): within it one ``rename`` back restores the tree.
+period (default 48 h), counted from the later of mtime and ctime: the rename
+itself sets ctime, so an entry is never reapable before its stamp. Within the
+grace period one ``rename`` back recovers the files; the dropped Git
+administration is re-created with ``git worktree add``.
 """
 
 from __future__ import annotations
@@ -152,16 +155,21 @@ def _delete(entry: Path) -> bool:
 
 
 def _within_grace(entry: Path, grace_seconds: int, now: float) -> bool:
-    """True while an entry is inside its restore window; unreadable counts as inside."""
+    """True while an entry is inside its restore window; unreadable counts as inside.
+
+    The window starts at the later of mtime and ctime. ``rename`` keeps the
+    source's mtime but sets ctime, so an entry a crash or a concurrent reaper
+    catches before ``_stamp`` still counts as freshly moved.
+    """
     if grace_seconds <= 0:
         return False
     try:
-        moved = entry.lstat().st_mtime
+        info = entry.lstat()
     except FileNotFoundError:
         return False
     except OSError:
         return True
-    return now - moved < grace_seconds
+    return now - max(info.st_mtime, info.st_ctime) < grace_seconds
 
 
 def grace_from_environment() -> int:

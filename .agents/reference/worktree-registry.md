@@ -312,12 +312,16 @@ repository-wide prune; that rename is the point of no return, exactly like the
 removal it replaces. `worktree-trash-reap.py`
 (`worker_lifecycle/trash.py`, shared with registry retirement since GH#42504)
 then deletes trash entries with `rm -rf` at niceness 19, but only once they are
-older than the grace period: every move stamps the entry's mtime, and entries
-younger than `AIDEVOPS_WORKTREE_TRASH_GRACE_SECONDS` (default 172800, 48 h; the
-launchers pass it as `--grace-seconds`) are kept and counted as
-`deferred_grace`. Within the grace period one `mv` back restores a tree. Expired
-orphan-quarantine buckets keep their old mtime (`mv` does not stamp), so they are
-reaped at once as before. It
+older than the grace period. Age counts from the later of mtime (every move
+stamps it) and ctime (the rename itself sets it), so an entry is never reapable
+before its stamp. Entries younger than `AIDEVOPS_WORKTREE_TRASH_GRACE_SECONDS`
+(default 172800, 48 h; the launchers pass it as `--grace-seconds`) are kept and
+counted as `deferred_grace`; that includes expired orphan-quarantine buckets,
+which wait one grace period after their move like every other entry. Within the
+grace period one `mv` back recovers a tree's files, not its worktree: its Git
+administration is already dropped, so a usable worktree is re-created with `git
+worktree add` (registry retirements from their `refs/aidevops/wip/<generation>`
+ref) and anything else copied over. It
 is launched in its own session by `pulse-cleanup-worktree-removal.sh` right after
 every reclaim pass, including one that failed part-way, from both the async
 cleanup helper and the inline pulse preflight stage, so it runs outside every

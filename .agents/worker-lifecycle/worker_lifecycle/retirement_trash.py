@@ -8,11 +8,12 @@ touches the tree: a refusal leaves the worktree exactly where it was.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from .cleanup_plan import _runs, never_owned_authorized
 from .enrollment import _directory_inode, _git_directory
-from .preservation import require_recoverable_git_locks
+from .preservation import require_recoverable_admin_locks, require_recoverable_git_locks
 from .retirement_locks import event_id as _event_id
 from .storage import LifecycleRegistry, StoreConflict
 from .trash import trash_entry
@@ -66,6 +67,20 @@ def require_registered_source(path: Path, plan: dict) -> None:
     if (_git_directory(path) != admin
             or _directory_inode(admin) != plan["git_identity"]):
         raise StoreConflict("source-changed-before-relocation")
+
+
+def revert_if_locked(path: Path, target: Path, plan: dict) -> None:
+    """Close the check-to-rename window: a Git lock taken meanwhile undoes the move.
+
+    `git worktree move` checked the lock at its own commit point. The plan's
+    administration directory survives the rename, so the same check runs again
+    after it; a hold renames the tree back and refuses.
+    """
+    try:
+        require_recoverable_admin_locks(Path(plan["git_directory"]))
+    except ValueError:
+        os.rename(target, path)
+        raise
 
 
 def require_trash_entry(target: Path, plan: dict) -> None:

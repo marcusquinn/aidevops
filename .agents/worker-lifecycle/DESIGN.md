@@ -223,7 +223,14 @@ falls back to recursive deletion. Pre-GH#42504 plans with a private
 path. The shared `worker_lifecycle/trash.py` executor stamps each entry's mtime
 at the move, and the reaper deletes only entries older than the grace period
 (default 48 h, `AIDEVOPS_WORKTREE_TRASH_GRACE_SECONDS` or `--grace-seconds`);
-within it one `mv` restores the tree.
+age counts from the later of mtime and ctime, so an entry is never reapable
+between the rename and the stamp. Within the grace period one `mv` recovers the
+files, not the worktree: the prune already removed its Git administration, so a
+usable worktree is re-created with `git worktree add <path>
+refs/aidevops/wip/<generation>` and any other file copied from the trash entry.
+An operator `git worktree lock` taken between the lock check and the rename is
+caught by the same check on the moved tree, which renames it back and refuses.
+A replayed retired plan retries the best-effort prune.
 
 ### Age-based TTL actions
 

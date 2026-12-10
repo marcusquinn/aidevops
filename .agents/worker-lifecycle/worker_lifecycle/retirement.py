@@ -44,7 +44,7 @@ from .retirement_locks import event_id as _event_id, lock_exclusive_named
 from .retirement_queue import retirement_turn
 from .retirement_trash import (
     planned_target, release_admission as _release_admission, require_registered_source,
-    require_trash_entry, validate_owner_evidence as _validate_owner_evidence,
+    require_trash_entry, revert_if_locked, validate_owner_evidence as _validate_owner_evidence,
 )
 from .storage import LifecycleRegistry, StoreConflict
 from .trash import move_to_trash, trash_entry
@@ -287,6 +287,7 @@ def _rename_to_trash(
         moved = move_to_trash(path, generation_id=plan["generation_id"])
     if moved != target:
         raise StoreConflict("trash-rename-failed")
+    revert_if_locked(path, target, plan)
 
 
 def _prune(plan: dict) -> dict[str, object]:
@@ -327,9 +328,9 @@ def _finish(
         result.update(removal_mode=TRASH_RENAME, trash_entry=plan["trash_target"])
     if _event(store, _event_id(generation, "retired")) is not None:
         # Never inspect/remove a replacement at the public name. Only the empty
-        # private container a failed `rmdir` left behind is finished here (GH#41958).
-        if not trash:
-            result.update(finish_retired(store, plan))
+        # private container a failed `rmdir` left behind is finished here (GH#41958);
+        # a trash plan retries its best-effort prune, which skips live worktrees.
+        result.update(_prune(plan) if trash else finish_retired(store, plan))
         return result
     if trash:
         result.update(_finish_trash(store, path, plan, receipt))

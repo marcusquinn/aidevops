@@ -6,8 +6,9 @@ hold time accrues per reason; once it reaches the reason's TTL the row is
 reported as ``needs-attention`` with its ``ttl_action``. ``reconcile`` happens
 at examination time (``absence.py`` parent-retired rule). ``retire`` is
 enabled (GH#42504) now that every retirement first pins a verified
-``refs/aidevops/wip/<generation>`` ref (4c) and lands in the trash, restorable
-by one ``rename`` for the reaper's grace period (4d). The action names the
+``refs/aidevops/wip/<generation>`` ref (4c) and lands in the trash, where its
+files stay recoverable for the reaper's grace period (4d); the pruned Git
+registration is re-created from that ref with ``git worktree add``. The action names the
 remedy; the expiry itself still removes nothing, and any retirement passes every
 retirement guard.
 
