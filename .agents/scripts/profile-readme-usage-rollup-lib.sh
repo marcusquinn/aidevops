@@ -46,6 +46,7 @@ PROFILE_USAGE_ROLLUP_MIN_CHUNK_ROWS=1000
 PROFILE_USAGE_ROLLUP_COMPLETE="complete"
 PROFILE_USAGE_ROLLUP_LAGGING="lagging"
 PROFILE_USAGE_ROLLUP_INCOMPLETE="incomplete"
+_PROFILE_USAGE_SYNTHETIC_FILTER="LOWER(model_id) NOT IN ('fake-model', 'test-model', 'mock-model') AND model_id NOT LIKE '<%' AND LOWER(model_id) NOT LIKE 'fake-%' AND LOWER(model_id) NOT LIKE 'mock-%'"
 
 # --- Resolve the rollup DB path ---
 _profile_usage_rollup_db_file() {
@@ -252,6 +253,19 @@ _profile_usage_rollup_refresh() {
 	return 0
 }
 
+# --- Return total non-synthetic request count stored in the rollup ---
+_profile_usage_rollup_total_requests() {
+	local rollup_db="$1"
+	[[ -f "$rollup_db" ]] || {
+		printf '0\n'
+		return 0
+	}
+	sqlite3 -readonly -cmd '.timeout 5000' "$rollup_db" \
+		"SELECT COALESCE(SUM(requests), 0) FROM usage_rollup WHERE requests > 0 AND ${_PROFILE_USAGE_SYNTHETIC_FILTER};" \
+		2>/dev/null || printf '0\n'
+	return 0
+}
+
 # --- Aggregate the rollup into the profile model-usage JSON shape ---
 # Usage: _profile_usage_rollup_query <30d|all>
 # The 30-day window starts at the UTC hour 30 days ago.
@@ -262,7 +276,10 @@ _profile_usage_rollup_query() {
 	[[ "$period" == "all" ]] || window="AND hour >= strftime('%Y-%m-%dT%H', 'now', '-30 days')"
 	sqlite3 -readonly -cmd '.timeout 5000' "$rollup_db" "
 		WITH filtered AS (
-			SELECT * FROM usage_rollup WHERE requests > 0 ${window}
+			SELECT * FROM usage_rollup
+			WHERE requests > 0
+				AND ${_PROFILE_USAGE_SYNTHETIC_FILTER}
+				${window}
 		)
 		SELECT COALESCE(json_group_array(json_object(
 			'model', model_id,

@@ -839,13 +839,161 @@ _get_model_usage() {
 	return 0
 }
 
+# --- Check whether multi-harness profile usage collection should run ---
+# Skips when explicitly disabled, when Python or the collector is absent, when
+# unit tests override _get_model_usage_from_obs_db, or when OBS_DB_FILE points
+# outside the default home path (unless PROFILE_HARNESS_INCLUDE=1 is set).
+_profile_harness_usage_eligible() {
+	[[ "${PROFILE_HARNESS_USAGE_DISABLED:-0}" != "1" ]] || return 1
+	command -v python3 &>/dev/null || return 1
+	[[ -f "${SCRIPT_DIR}/profile-harness-usage.py" ]] || return 1
+	if [[ "${PROFILE_HARNESS_INCLUDE:-0}" == "1" ]]; then
+		return 0
+	fi
+	local obs_fn=""
+	obs_fn=$(declare -f _get_model_usage_from_obs_db 2>/dev/null || true)
+	[[ "$obs_fn" == *"_profile_usage_rollup_refresh"* ]] || return 1
+	local default_obs="${HOME:-}/.aidevops/.agent-workspace/observability/llm-requests.db"
+	[[ "${OBS_DB_FILE:-}" == "$default_obs" || -n "${PROFILE_HARNESS_ROLLUP_DB_FILE:-}" ]] || return 1
+	return 0
+}
+
+# --- Invoke profile-harness-usage.py with a bounded timeout ---
+# Usage: _get_harness_usage_bundle [obs_rollup_db] [exclude_v2_flag]
+_get_harness_usage_bundle() {
+	local obs_rollup_db="${1:-}"
+	local exclude_v2="${2:-}"
+	local timeout_s="${PROFILE_HARNESS_USAGE_TIMEOUT_S:-120}"
+	[[ "$timeout_s" =~ ^[1-9][0-9]*$ ]] || timeout_s=120
+	local -a cmd=(python3 "${SCRIPT_DIR}/profile-harness-usage.py" usage)
+	[[ -n "$obs_rollup_db" ]] && cmd+=(--obs-rollup-db "$obs_rollup_db")
+	[[ "$exclude_v2" == "--exclude-opencode-v2" ]] && cmd+=(--exclude-opencode-v2)
+	local payload="" rc=0
+	if declare -F timeout_sec >/dev/null 2>&1; then
+		payload=$(timeout_sec "$timeout_s" "${cmd[@]}" 2>/dev/null) || rc=$?
+	else
+		payload=$("${cmd[@]}" 2>/dev/null) || rc=$?
+	fi
+	if [[ "$rc" -ne 0 ]] || ! printf '%s' "$payload" | jq -e --arg array_type "$PROFILE_JSON_ARRAY_TYPE" '(.recent | type) == $array_type and (.all | type) == $array_type and (.harnesses | type) == $array_type' >/dev/null 2>&1; then
+		printf '[profile-readme] WARN: multi-harness usage collection failed (rc=%s); using primary usage data\n' "$rc" >&2
+		return 1
+	fi
+	printf '%s\n' "$payload"
+	return 0
+}
+
+# --- Merge two disjoint model-usage JSON arrays by model ID ---
+_merge_model_usage_arrays() {
+	local base_json="$1"
+	local extra_json="$2"
+	jq -cn --argjson a "${base_json:-[]}" --argjson b "${extra_json:-[]}" --arg array_type "$PROFILE_JSON_ARRAY_TYPE" '
+		(if ($a | type) == $array_type then $a else [] end) as $la
+		| (if ($b | type) == $array_type then $b else [] end) as $lb
+		| (([$la[] | .total_session_count // 0] | max // 0) + ([$lb[] | .total_session_count // 0] | max // 0)) as $total_sessions
+		| ($la + $lb)
+		| group_by(.model)
+		| map(
+			reduce .[] as $row ({
+				model: .[0].model, requests: 0, input_tokens: 0, output_tokens: 0,
+				cache_read_tokens: 0, cache_write_tokens: 0, session_count: 0,
+				total_session_count: $total_sessions, session_hours: 0, cost_total: 0
+			};
+				.requests += ($row.requests // 0)
+				| .input_tokens += ($row.input_tokens // 0)
+				| .output_tokens += ($row.output_tokens // 0)
+				| .cache_read_tokens += ($row.cache_read_tokens // 0)
+				| .cache_write_tokens += ($row.cache_write_tokens // 0)
+				| .session_count += ($row.session_count // 0)
+				| .cost_total += ($row.cost_total // 0)
+				| .session_hours = (if .session_hours == null or $row.session_hours == null
+					then null else ((.session_hours + $row.session_hours) * 1000 | round / 1000) end)
+			)
+		)
+		| sort_by(-(.requests // 0), .model)
+	' 2>/dev/null || printf '%s\n' "${base_json:-[]}"
+	return 0
+}
+
+# --- Synthesize an OpenCode harness row when falling back to opencode.db ---
+_prepend_opencode_harness_row() {
+	local recent_json="$1"
+	local all_json="$2"
+	local ext_harnesses="$3"
+	jq -cn --argjson rec "${recent_json:-[]}" --argjson all "${all_json:-[]}" --argjson ext "${ext_harnesses:-[]}" '
+		def sum_field($arr; $f): [$arr[] | .[$f] // 0] | add // 0;
+		def tok_sum($arr):
+			sum_field($arr; "input_tokens") + sum_field($arr; "output_tokens")
+			+ sum_field($arr; "cache_read_tokens") + sum_field($arr; "cache_write_tokens");
+		def sess_max($arr):
+			([$arr[] | .total_session_count // 0] | max // 0) as $m
+			| if $m > 0 then $m else ([$arr[] | .session_count // 0] | add // 0) end;
+		(sum_field($all; "requests")) as $req_all
+		| (if $req_all > 0 then [{
+			harness: "opencode",
+			label: "OpenCode",
+			requests_30d: sum_field($rec; "requests"),
+			tokens_30d: tok_sum($rec),
+			sessions_30d: sess_max($rec),
+			requests_all: $req_all,
+			tokens_all: tok_sum($all),
+			sessions_all: sess_max($all)
+		}] else [] end) + $ext
+		| sort_by(-(.requests_all // 0), .harness)
+	' 2>/dev/null || printf '%s\n' "${ext_harnesses:-[]}"
+	return 0
+}
+
+# --- Merge multi-harness usage into the primary model-usage bundle ---
+_enrich_model_usage_bundle_with_harnesses() {
+	local recent_result="$1"
+	local all_result="$2"
+	_profile_harness_usage_eligible || return 1
+
+	local all_requests=0 rollup_db="" obs_rollup_reqs=0 harness_payload=""
+	all_requests=$(_model_usage_request_count "$all_result")
+	if [[ -f "$OBS_DB_FILE" ]]; then
+		rollup_db=$(_profile_usage_rollup_db_file)
+		obs_rollup_reqs=$(_profile_usage_rollup_total_requests "$rollup_db")
+	fi
+
+	# Observability rollup won as primary: combine directly with external + unlogged V2 harnesses.
+	if [[ -n "$rollup_db" && -f "$rollup_db" && "$obs_rollup_reqs" -gt 0 && "$obs_rollup_reqs" -eq "$all_requests" ]]; then
+		harness_payload=$(_get_harness_usage_bundle "$rollup_db" "") || return 1
+		printf '%s' "$harness_payload" | jq -c '{status:"ok",recent:(.recent // []),all:(.all // []),harnesses:(.harnesses // [])}'
+		return 0
+	fi
+
+	# Fallback population (opencode.db, jsonl, or non-OpenCode host).
+	local exclude_v2="" has_oc_fallback=false
+	if [[ "$all_requests" -gt 0 ]] && { [[ -f "$OPENCODE_DB_FILE" ]] || [[ -n "$(_profile_v2_opencode_db)" ]]; }; then
+		exclude_v2="--exclude-opencode-v2"
+		has_oc_fallback=true
+	fi
+	harness_payload=$(_get_harness_usage_bundle "" "$exclude_v2") || return 1
+
+	local ext_recent ext_all ext_harnesses merged_recent merged_all merged_harnesses
+	ext_recent=$(printf '%s' "$harness_payload" | jq -c '.recent // []')
+	ext_all=$(printf '%s' "$harness_payload" | jq -c '.all // []')
+	ext_harnesses=$(printf '%s' "$harness_payload" | jq -c '.harnesses // []')
+	merged_recent=$(_merge_model_usage_arrays "$recent_result" "$ext_recent")
+	merged_all=$(_merge_model_usage_arrays "$all_result" "$ext_all")
+	if [[ "$has_oc_fallback" == true ]]; then
+		merged_harnesses=$(_prepend_opencode_harness_row "$recent_result" "$all_result" "$ext_harnesses")
+	else
+		merged_harnesses="$ext_harnesses"
+	fi
+	jq -cn --argjson recent "$merged_recent" --argjson all "$merged_all" --argjson harnesses "$merged_harnesses" \
+		'{status:"ok",recent:$recent,all:$all,harnesses:$harnesses}'
+	return 0
+}
+
 # --- Select both profile model populations without duplicate source scans ---
-# Output: {status:"ok"|"incomplete", recent:[...], all:[...]}
+# Output: {status:"ok"|"incomplete", recent:[...], all:[...], harnesses:[...]}
 # "incomplete" means observability exists but could not be read completely;
 # the renderer keeps the previously published tables (t19429).
 _get_profile_model_usage_bundle() {
-	local obs_recent recent_result all_result obs_rc=0
-	local incomplete_bundle='{"status":"incomplete","recent":[],"all":[]}'
+	local obs_recent recent_result all_result obs_rc=0 enriched=""
+	local incomplete_bundle='{"status":"incomplete","recent":[],"all":[],"harnesses":[]}'
 	obs_recent=$(_get_model_usage_from_obs_db "$PROFILE_RECENT_MODEL_PERIOD") || obs_rc=$?
 	if [[ "$obs_rc" -eq "$PROFILE_SOURCE_INCOMPLETE" ]]; then
 		printf '%s\n' "$incomplete_bundle"
@@ -863,7 +1011,11 @@ _get_profile_model_usage_bundle() {
 		return 0
 	fi
 	[[ -n "$all_result" ]] || all_result="[]"
-	jq -cn --argjson recent "$recent_result" --argjson all "$all_result" '{status:"ok",recent:$recent,all:$all}'
+	if enriched=$(_enrich_model_usage_bundle_with_harnesses "$recent_result" "$all_result") && [[ -n "$enriched" ]]; then
+		printf '%s\n' "$enriched"
+		return 0
+	fi
+	jq -cn --argjson recent "$recent_result" --argjson all "$all_result" '{status:"ok",recent:$recent,all:$all,harnesses:[]}'
 	return 0
 }
 

@@ -101,6 +101,9 @@ install_helper_with_libs() {
 	cp "${SOURCE_HELPER%/*}"/profile-readme-*-lib.sh "${helper_dir}/" || return 1
 	cp "${SOURCE_HELPER%/*}/profile-contribution-chart.py" "${helper_dir}/profile-contribution-chart.py"
 	cp "${SOURCE_HELPER%/*}/profile_contribution_data.py" "${helper_dir}/profile_contribution_data.py"
+	cp "${SOURCE_HELPER%/*}/profile-harness-usage.py" "${helper_dir}/profile-harness-usage.py"
+	chmod +x "${helper_dir}/profile-harness-usage.py"
+	cp -R "${SOURCE_HELPER%/*}/profile_harness_metrics" "${helper_dir}/profile_harness_metrics"
 	_test_copy_shared_deps "${SOURCE_HELPER%/*}" "${helper_dir}" shared-worktree-registry.sh shared-worktree-create.sh worker-lifecycle-state.sh gh-closing-reference-lib.sh || return 1
 	# Creation and managed producers need the registry, launcher and Python package.
 	local lifecycle_dir="${helper_dir%/*}/worker-lifecycle"
@@ -417,6 +420,10 @@ _run_boundary_unit_cases() {
 	test_incomplete_session_time_keeps_published_work_section
 	teardown
 	test_opencode_usage_upper_bound_and_incomplete_warning
+	teardown
+	test_harness_usage_table_and_synthetic_model_filter
+	teardown
+	test_profile_model_bundle_merges_multi_harness_fixtures
 	teardown
 	return 0
 }
