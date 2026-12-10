@@ -3,7 +3,8 @@
 import argparse
 from collections.abc import Mapping
 
-from . import cleanup, never_owned, path_release, rebind
+from . import cleanup, never_bound, never_owned, path_release, rebind
+from .admission import wait_out_contention
 from .storage import LifecycleRegistry
 from .upgrade import upgrade_registry
 
@@ -39,6 +40,12 @@ def cleanup_operation(store: LifecycleRegistry, args: argparse.Namespace) -> Map
         "release-vacant-path": lambda: path_release.release_vacant_path(store, args.path),
         "release-replaced-path": lambda: path_release.release_replaced_path(
             store, args.path, args.confirm,
+        ),
+        # Idempotent: a retried attempt replays as already-released.
+        "release-prelaunch-abort": lambda: wait_out_contention(
+            lambda: never_bound.release_prelaunch_abort(
+                store, args.path, args.cause, args.attempt_id,
+            )
         ),
         "cleanup": lambda: _cleanup(store, args),
     }

@@ -878,6 +878,63 @@ _hrff_log_prelaunch_abort() {
 	return 0
 }
 
+#######################################
+# Prints the worker-lifecycle state directory; fails when unavailable.
+# Args: $1=module directory
+#######################################
+_hrff_prelaunch_state_dir() {
+	local module_dir="$1"
+	local state_dir=""
+	# shellcheck source=./worker-lifecycle-state.sh
+	source "${module_dir}/worker-lifecycle-state.sh" 2>/dev/null || return 1
+	state_dir=$(worker_lifecycle_state_dir 2>/dev/null) || return 1
+	[[ -n "$state_dir" && -d "$state_dir" ]] || return 1
+	printf '%s\n' "$state_dir"
+	return 0
+}
+
+#######################################
+# GH#42465: an attempt that never launched releases its own dispatched tree's
+# generation while it is still never-bound (no binding, run or creation
+# receipt, unchanged path, clean and pushed), journaling the abort cause, so
+# the next cleanup pass retires it archive-first instead of after the 6 h
+# never-bound grace. Never removes the tree. Fail-open: any refusal or error is
+# logged and leaves the 6 h closure as the fallback; the caller's exit status
+# and claim release are unchanged.
+# Globals read: _WORKER_WORKTREE_PATH, AIDEVOPS_ATTEMPT_ID,
+#   AIDEVOPS_LIFECYCLE_DISABLED
+# Args: $1=session key, $2=prelaunch abort cause
+#######################################
+_hrff_release_prelaunch_generation() {
+	local session="$1" cause="$2"
+	local unknown="unavailable"
+	local work_dir="${_WORKER_WORKTREE_PATH:-}"
+	local attempt="${AIDEVOPS_ATTEMPT_ID:-$unknown}"
+	local module_dir="${BASH_SOURCE[0]%/*}"
+	local entry="${module_dir}/../worker-lifecycle/worker-registry.py"
+	local state_dir="" python="" timeout_bin="" result="" status="" reason=""
+	python=$(type -P python3) || python=""
+	[[ -n "$python" && -n "$work_dir" && "$work_dir" == /* && -d "$work_dir" &&
+		"${AIDEVOPS_LIFECYCLE_DISABLED:-0}" != 1 && -f "$entry" ]] || return 0
+	[[ "$session" =~ ^[A-Za-z0-9._:-]+$ ]] || session="$unknown"
+	[[ "$cause" =~ ^[A-Za-z0-9._:-]{1,128}$ ]] || cause="$unknown"
+	[[ "$attempt" =~ ^[A-Za-z0-9._:-]{1,128}$ ]] || attempt="$unknown"
+	state_dir=$(_hrff_prelaunch_state_dir "$module_dir") || return 0
+	local -a command=("$python" -E -s -B "$entry" --state-dir "$state_dir" release-prelaunch-abort
+		--path "$work_dir" --cause "$cause" --attempt-id "$attempt")
+	# Bounded: the registry waits out writer contention for at most ~30 s.
+	timeout_bin=$(type -P timeout || type -P gtimeout) || timeout_bin=""
+	[[ -z "$timeout_bin" ]] || command=("$timeout_bin" 60 "${command[@]}")
+	# A refusal exits 2 with a JSON diagnostic; keep it for the log line.
+	result=$("${command[@]}" 2>/dev/null) || true
+	status=$(jq -r '.status // empty' 2>/dev/null <<<"$result") || status=""
+	reason=$(jq -r '.reason // empty' 2>/dev/null <<<"$result") || reason=""
+	[[ "$status" =~ ^[a-z0-9-]{1,40}$ ]] || status="$unknown"
+	[[ "$reason" =~ ^[A-Za-z0-9-]{1,100}$ ]] || reason="-"
+	print_info "[lifecycle] prelaunch_generation_release session=${session} attempt_id=${attempt} cause=${cause} status=${status} reason=${reason}"
+	return 0
+}
+
 _hrff_release_fragment() {
 	local reason="$1" fragment="$2"
 	if [[ "$reason" == "${_HRW_REASON_DRAFT_CHECKPOINT:-worker_draft_checkpoint}" ]]; then
@@ -1661,6 +1718,7 @@ _exit_trap_handler() {
 			last_completed_stage="${last_completed_stage:-${_WORKER_PRELAUNCH_LAST_COMPLETED_STAGE:-}}"
 		fi
 		_hrff_log_prelaunch_abort "$session_key" "$reason"
+		_hrff_release_prelaunch_generation "$session_key" "$reason"
 		print_warning "[exit-trap] runtime invocation never started after worker preparation; reason=${reason} last_stage=${last_stage:-unknown} last_completed_stage=${last_completed_stage:-unknown}"
 		if [[ ! "$exit_status" =~ ^[1-9][0-9]*$ ]]; then
 			exit_status=1

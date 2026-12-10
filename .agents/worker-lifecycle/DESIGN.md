@@ -235,6 +235,21 @@ a hold names the refusal as `never_bound`. Inside the grace the hold reason is
 grace rather than on the finished-PR reason's daily schedule (GH#42370). No
 name, issue or launcher signature is evidence.
 
+A worker attempt that aborts at prelaunch (before its `admit`) releases its own
+tree at once instead of waiting for the grace (GH#42465). Its not-launched exit
+(`_hrw_finish_not_launched`, and the exit trap's prelaunch branch) runs
+`worker-registry.py release-prelaunch-abort --path <tree> --cause <reason>
+--attempt-id <id>` (`never_bound.release_prelaunch_abort`). It closes admission
+only while the generation is still never-bound: marker and registered path
+unchanged, admission open and recorded, no binding, run or `created-worktree`
+receipt, no Git lock, and nothing to lose under the fingerprint compare. The
+`reclaim-unowned-authorized` event carries `prelaunch_abort` (cause and attempt
+ID) as evidence, so the next cleanup pass retires the tree archive-first
+through the never-owned path, keeping its branch. A replay reports
+`already-released`. The worker never removes the tree, and a refusal or error
+is only logged (`prelaunch_generation_release` line): the exit status and
+claim release are unchanged and the grace-based closure stays the fallback.
+
 Backlog adoption is `worker-registry.py cleanup --adopt-base-dir <dir>`: one
 bounded, idempotent pass that enrolls each unenrolled in-scope linked tree whose
 PRs are finished and retires it archive-first. Trees whose work is not finished
