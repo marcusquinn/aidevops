@@ -23,7 +23,6 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from _knowledge_social_share_crypto import (
     HEX_64,
-    KEM_ALGORITHM,
     KEY_BYTES,
     SCHEMA_VERSION,
     PrivateIdentity,
@@ -39,8 +38,10 @@ from _knowledge_social_share_crypto import (
 )
 from _knowledge_social_share_pq import (
     BATCH_SCHEMA_PQ,
-    unwrap_content_key_pq,
-    wrap_content_key_pq,
+    dispatch_unwrap_content_key,
+    dispatch_wrap_content_key,
+    select_batch_schema,
+    validate_pq_batch_wraps,
 )
 
 BATCH_KIND = "social-shared-batch"
@@ -233,11 +234,9 @@ def _derive_wrap_key(
     ).derive(shared)
 
 
-def _wrap_content_key(
+def _wrap_content_key_classical(
     content_key: bytes, header: dict[str, Any], recipient: PublicIdentity
 ) -> dict[str, Any]:
-    if recipient.kem_public_key is not None:
-        return wrap_content_key_pq(content_key, header, recipient, (b64e, canonical_json, ShareError))
     ephemeral_private = X25519PrivateKey.generate()
     ephemeral_public = ephemeral_private.public_key().public_bytes(
         serialization.Encoding.Raw, serialization.PublicFormat.Raw
@@ -263,6 +262,17 @@ def _wrap_content_key(
     }
 
 
+def _wrap_content_key(
+    content_key: bytes, header: dict[str, Any], recipient: PublicIdentity
+) -> dict[str, Any]:
+    return dispatch_wrap_content_key(
+        content_key,
+        header,
+        recipient,
+        (_wrap_content_key_classical, b64e, canonical_json, ShareError),
+    )
+
+
 def create_batch_envelope(
     payload: dict[str, Any],
     sender: PrivateIdentity,
@@ -279,13 +289,9 @@ def create_batch_envelope(
     unique = {(item.principal_id, item.device_id): item for item in recipients}
     if not unique or len(unique) > MAX_RECIPIENTS:
         raise ShareError("SOCIAL_SHARE_NO_RECIPIENTS", "active sharing recipient count is invalid", 5)
-    all_pq = all(item.kem_public_key is not None for item in unique.values())
-    if not all_pq and not parameters.allow_legacy_recipients:
-        raise ShareError(
-            "SOCIAL_SHARE_RECIPIENT_NOT_PQ",
-            "sharing recipient identity has no ML-KEM key; upgrade and re-grant or pass --allow-legacy-recipients",
-            3,
-        )
+    schema_version = select_batch_schema(
+        unique.values(), parameters.allow_legacy_recipients, SCHEMA_VERSION, ShareError
+    )
     distribution_id = secrets.token_hex(32)
     plaintext = canonical_json(payload)
     if len(plaintext) > MAX_BATCH_PLAINTEXT_BYTES:
@@ -295,7 +301,7 @@ def create_batch_envelope(
         distribution_id,
         sender.public,
         hashlib.sha256(plaintext).hexdigest(),
-        schema_version=BATCH_SCHEMA_PQ if all_pq else SCHEMA_VERSION,
+        schema_version=schema_version,
     )
     content_key = secrets.token_bytes(KEY_BYTES)
     nonce = secrets.token_bytes(NONCE_BYTES)
@@ -376,18 +382,9 @@ def validated_batch_header(
     return header
 
 
-def _unwrap_content_key(
+def _unwrap_content_key_classical(
     wrap: dict[str, Any], header: dict[str, Any], recipient: PrivateIdentity
 ) -> bytes:
-    schema_version = int(header["schema_version"])
-    if "kem_algorithm" in wrap:
-        return unwrap_content_key_pq(wrap, header, recipient, (b64d, canonical_json, ShareError))
-    if schema_version == BATCH_SCHEMA_PQ:
-        raise ShareError(
-            "SOCIAL_SHARE_INVALID",
-            "schema 2 post-quantum batch refuses classical key wrap",
-            3,
-        )
     if wrap.get("aead") != AEAD_NAME:
         raise ShareError("SOCIAL_SHARE_INVALID", "unsupported sharing key-wrap algorithm", 3)
     ephemeral_public = b64d(
@@ -414,19 +411,23 @@ def _unwrap_content_key(
         raise ShareError("SOCIAL_SHARE_DECRYPT_FAILED", "content-key unwrap failed", 4) from error
 
 
+def _unwrap_content_key(
+    wrap: dict[str, Any], header: dict[str, Any], recipient: PrivateIdentity
+) -> bytes:
+    return dispatch_unwrap_content_key(
+        wrap,
+        header,
+        recipient,
+        (_unwrap_content_key_classical, b64d, canonical_json, ShareError),
+    )
+
+
 def open_batch_envelope(
     envelope: dict[str, Any], sender: PublicIdentity, recipient: PrivateIdentity
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     record, header = _validated_batch_record(envelope, sender)
     wraps = _validated_wraps(record)
-    if int(header["schema_version"]) == BATCH_SCHEMA_PQ and any(
-        item.get("kem_algorithm") != KEM_ALGORITHM for item in wraps
-    ):
-        raise ShareError(
-            "SOCIAL_SHARE_INVALID",
-            "schema 2 post-quantum batch requires hybrid ML-KEM wraps for every recipient",
-            3,
-        )
+    validate_pq_batch_wraps(header, wraps, ShareError)
     matches = [
         item
         for item in wraps

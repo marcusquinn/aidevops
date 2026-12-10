@@ -32,6 +32,7 @@ from _knowledge_social_share_pq import (
     KEM_ALGORITHM,
     MLKEM768_PUBLIC_BYTES,
     MLKEM768_SEED_BYTES,
+    append_identity_kem,
     load_device_kem,
     parse_identity_kem,
 )
@@ -77,10 +78,7 @@ class PublicIdentity:
             "signing_public_key": b64e(self.signing_public_key),
             "encryption_public_key": b64e(self.encryption_public_key),
         }
-        if self.kem_public_key is not None:
-            payload["kem_algorithm"] = self.kem_algorithm or KEM_ALGORITHM
-            payload["kem_public_key"] = b64e(self.kem_public_key)
-        return payload
+        return append_identity_kem(payload, self, b64e)
 
 
 @dataclass(frozen=True)
@@ -258,10 +256,7 @@ def _public_identity(payload: dict[str, Any]) -> PublicIdentity:
         "signing_public_key",
         "encryption_public_key",
     }
-    pq_expected = base_expected | {"kem_algorithm", "kem_public_key"}
-    keys = set(payload)
-    if keys not in (base_expected, pq_expected):
-        raise ShareError("SOCIAL_SHARE_IDENTITY_INVALID", "sharing identity fields are invalid", 3)
+    kem_algorithm, kem_public = parse_identity_kem(payload, base_expected, b64d, ShareError)
     if payload.get("schema_version") != SCHEMA_VERSION or payload.get("kind") != IDENTITY_KIND:
         raise ShareError("SOCIAL_SHARE_IDENTITY_INVALID", "unsupported sharing identity", 3)
     principal_id = validate_opaque(payload.get("principal_id"), "principal_id")
@@ -282,7 +277,6 @@ def _public_identity(payload: dict[str, Any]) -> PublicIdentity:
     device_id = str(payload.get("device_id", ""))
     if not HEX_64.fullmatch(device_id) or device_id != _device_id(signing_public, encryption_public):
         raise ShareError("SOCIAL_SHARE_IDENTITY_INVALID", "sharing device identity does not match its keys", 3)
-    kem_algorithm, kem_public = parse_identity_kem(payload, b64d, ShareError)
     return PublicIdentity(
         principal_id,
         device_id,

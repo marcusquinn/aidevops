@@ -44,11 +44,26 @@ def _pq_suite(error_cls: type[Exception]) -> Any:
     return hpke.Suite(hpke.KEM.MLKEM768_X25519, hpke.KDF.HKDF_SHA256, hpke.AEAD.AES_256_GCM)
 
 
+def append_identity_kem(
+    payload: dict[str, Any],
+    identity: Any,
+    encode_b64: Callable[[bytes], str],
+) -> dict[str, Any]:
+    if identity.kem_public_key is not None:
+        payload["kem_algorithm"] = identity.kem_algorithm or KEM_ALGORITHM
+        payload["kem_public_key"] = encode_b64(identity.kem_public_key)
+    return payload
+
+
 def parse_identity_kem(
     payload: dict[str, Any],
+    base_fields: set[str],
     decode_b64: Callable[[str, str, int | None], bytes],
     error_cls: type[Exception],
 ) -> tuple[str | None, bytes | None]:
+    pq_fields = base_fields | {"kem_algorithm", "kem_public_key"}
+    if set(payload) not in (base_fields, pq_fields):
+        raise error_cls("SOCIAL_SHARE_IDENTITY_INVALID", "sharing identity fields are invalid", 3)
     if "kem_public_key" not in payload:
         return None, None
     kem_alg = payload.get("kem_algorithm")
@@ -106,6 +121,67 @@ def pq_wrap_info(
         "kem_algorithm": KEM_ALGORITHM,
     }
     return WRAP_INFO_PQ + b"\n" + canonical_fn(context)
+
+
+def select_batch_schema(
+    recipients: Any,
+    allow_legacy: bool,
+    base_schema: int,
+    error_cls: type[Exception],
+) -> int:
+    all_pq = all(item.kem_public_key is not None for item in recipients)
+    if not all_pq and not allow_legacy:
+        raise error_cls(
+            "SOCIAL_SHARE_RECIPIENT_NOT_PQ",
+            "sharing recipient identity has no ML-KEM key; upgrade and re-grant or pass --allow-legacy-recipients",
+            3,
+        )
+    return BATCH_SCHEMA_PQ if all_pq else base_schema
+
+
+def validate_pq_batch_wraps(
+    header: dict[str, Any],
+    wraps: list[dict[str, Any]],
+    error_cls: type[Exception],
+) -> None:
+    if int(header["schema_version"]) == BATCH_SCHEMA_PQ and any(
+        item.get("kem_algorithm") != KEM_ALGORITHM for item in wraps
+    ):
+        raise error_cls(
+            "SOCIAL_SHARE_INVALID",
+            "schema 2 post-quantum batch requires hybrid ML-KEM wraps for every recipient",
+            3,
+        )
+
+
+def dispatch_wrap_content_key(
+    content_key: bytes,
+    header: dict[str, Any],
+    recipient: Any,
+    callbacks: tuple[Any, ...],
+) -> dict[str, Any]:
+    classical_wrap, encode_b64, canonical_fn, error_cls = callbacks
+    if recipient.kem_public_key is not None:
+        return wrap_content_key_pq(content_key, header, recipient, (encode_b64, canonical_fn, error_cls))
+    return classical_wrap(content_key, header, recipient)
+
+
+def dispatch_unwrap_content_key(
+    wrap: dict[str, Any],
+    header: dict[str, Any],
+    recipient: Any,
+    callbacks: tuple[Any, ...],
+) -> bytes:
+    classical_unwrap, decode_b64, canonical_fn, error_cls = callbacks
+    if "kem_algorithm" in wrap:
+        return unwrap_content_key_pq(wrap, header, recipient, (decode_b64, canonical_fn, error_cls))
+    if int(header["schema_version"]) == BATCH_SCHEMA_PQ:
+        raise error_cls(
+            "SOCIAL_SHARE_INVALID",
+            "schema 2 post-quantum batch refuses classical key wrap",
+            3,
+        )
+    return classical_unwrap(wrap, header, recipient)
 
 
 def wrap_content_key_pq(
