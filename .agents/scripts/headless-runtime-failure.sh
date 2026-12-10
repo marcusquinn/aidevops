@@ -25,9 +25,8 @@
 # Apply strict mode only when executed directly (not when sourced)
 [[ "${BASH_SOURCE[0]}" == "${0}" ]] && set -euo pipefail
 
-# Include guard
+# Include guard (marked loaded after sibling modules source cleanly at EOF)
 [[ -n "${_HEADLESS_RUNTIME_FAILURE_LOADED:-}" ]] && return 0
-readonly _HEADLESS_RUNTIME_FAILURE_LOADED=1
 
 _HRFF_SCRIPT_DIR="${BASH_SOURCE[0]%/*}"
 [[ "$_HRFF_SCRIPT_DIR" == "${BASH_SOURCE[0]}" ]] && _HRFF_SCRIPT_DIR="."
@@ -1688,7 +1687,12 @@ _HRFF_FASTFAIL_DIR="${BASH_SOURCE[0]%/*}"
 source "${_HRFF_FASTFAIL_DIR}/headless-runtime-failure-fastfail.sh"
 unset _HRFF_FASTFAIL_DIR
 
-_HRFF_PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_HRFF_PROJECT_DIR="${BASH_SOURCE[0]%/*}"
+[[ "$_HRFF_PROJECT_DIR" == "${BASH_SOURCE[0]}" ]] && _HRFF_PROJECT_DIR="."
 # shellcheck source=headless-runtime-failure-project.sh
-source "${_HRFF_PROJECT_DIR}/headless-runtime-failure-project.sh"
+if ! source "${_HRFF_PROJECT_DIR}/headless-runtime-failure-project.sh"; then
+	unset _HRFF_PROJECT_DIR
+	return 1
+fi
 unset _HRFF_PROJECT_DIR
+readonly _HEADLESS_RUNTIME_FAILURE_LOADED=1
