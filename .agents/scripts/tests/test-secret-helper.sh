@@ -1610,6 +1610,60 @@ EOF
 	return 0
 }
 
+test_v2_isolated_xdg_gopass_fallback_and_diagnostic() {
+	setup
+	trap 'teardown' RETURN
+	# Mock gopass that fails as uninitialized when XDG_DATA_HOME points inside runtimes/opencode-v2
+	# without GOPASS_HOMEDIR, and succeeds when restored to caller XDG paths.
+	cat >"$TEST_DIR/bin/gopass" <<'EOF'
+#!/usr/bin/env bash
+if [[ -z "${GOPASS_HOMEDIR:-}" && "${XDG_DATA_HOME:-}" == */runtimes/opencode-v2/* ]]; then
+	printf 'password-store is not initialized\n' >&2
+	exit 1
+fi
+case "${1:-}" in
+ls)
+	printf 'aidevops/V2_TEST_KEY\n'
+	exit 0
+	;;
+show)
+	printf 'v2-recovered-secret-value\n'
+	exit 0
+	;;
+esac
+exit 1
+EOF
+	chmod +x "$TEST_DIR/bin/gopass"
+
+	local v2_root="$TEST_DIR/home/.aidevops/runtimes/opencode-v2"
+	local output="" status=0
+	output=$(env -u GOPASS_HOMEDIR -u OPENCODE_PURE -u AIDEVOPS_SANDBOXED \
+		HOME="$TEST_DIR/home" \
+		XDG_CONFIG_HOME="$v2_root/config" \
+		XDG_DATA_HOME="$v2_root/data" \
+		bash "$HELPER" V2_TEST_KEY -- bash -c '[[ "$V2_TEST_KEY" == "v2-recovered-secret-value" ]] && printf ok' 2>&1) || status=$?
+	if [[ "$status" -eq 0 && "$output" == "ok" ]]; then
+		print_result "secret-helper recovers gopass store hidden by V2 isolated XDG paths" 0
+	else
+		print_result "secret-helper recovers gopass store hidden by V2 isolated XDG paths" 1 "rc=$status out=$output"
+	fi
+
+	# Under OPENCODE_PURE=1, never escape isolated XDG; report store-not-initialized instead of GPG locked.
+	status=0
+	output=$(env -u GOPASS_HOMEDIR \
+		HOME="$TEST_DIR/home" \
+		OPENCODE_PURE=1 \
+		XDG_CONFIG_HOME="$v2_root/config" \
+		XDG_DATA_HOME="$v2_root/data" \
+		bash "$HELPER" V2_TEST_KEY -- true 2>&1) || status=$?
+	if [[ "$status" -eq 1 && "$output" == *"gopass store not initialized"* && "$output" != *"unlock GPG"* ]]; then
+		print_result "uninitialized gopass under OPENCODE_PURE stays isolated and avoids misleading GPG locked error" 0
+	else
+		print_result "uninitialized gopass under OPENCODE_PURE stays isolated and avoids misleading GPG locked error" 1 "rc=$status out=$output"
+	fi
+	return 0
+}
+
 main() {
 	echo "Running secret-helper regression tests..."
 	echo ""
@@ -1651,6 +1705,7 @@ main() {
 	test_inventory_cleans_up_after_gopass_listing_failure
 	test_inventory_requires_owner_only_credentials
 	test_systemd_creds_round_trip
+	test_v2_isolated_xdg_gopass_fallback_and_diagnostic
 
 	echo ""
 	echo "Tests run: $TESTS_RUN"

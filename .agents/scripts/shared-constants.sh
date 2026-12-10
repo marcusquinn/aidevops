@@ -209,9 +209,13 @@ aidevops_ensure_symlink_target() {
 # variable only when unset so nested launches inherit the outer values.
 aidevops_export_user_tool_dirs() {
 	local data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+	local config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
 	# Already inside an isolated session (pre-fix parent): its XDG_DATA_HOME is
 	# the session root, never the user's; fall back to the XDG default.
-	[[ "${AIDEVOPS_OPENCODE_ISOLATED_DB:-0}" != 1 ]] || data_home="$HOME/.local/share"
+	if [[ "${AIDEVOPS_OPENCODE_ISOLATED_DB:-0}" == 1 ]]; then
+		data_home="$HOME/.local/share"
+		config_home="$HOME/.config"
+	fi
 	local bin_dir="${XDG_BIN_HOME:-}"
 	if [[ -z "$bin_dir" ]]; then
 		bin_dir="${data_home%/}"
@@ -221,6 +225,15 @@ aidevops_export_user_tool_dirs() {
 	[[ -n "${UV_TOOL_BIN_DIR:-}" ]] || export UV_TOOL_BIN_DIR="$bin_dir"
 	[[ -n "${UV_PYTHON_INSTALL_DIR:-}" ]] || export UV_PYTHON_INSTALL_DIR="${data_home%/}/uv/python"
 	[[ -n "${UV_PYTHON_BIN_DIR:-}" ]] || export UV_PYTHON_BIN_DIR="$bin_dir"
+	# Preserve caller gopass resolution before trusted workers isolate XDG paths (GH#42526).
+	#aidevops:trust-boundary
+	if [[ "${OPENCODE_PURE:-}" != "1" && "${AIDEVOPS_SANDBOXED:-}" != "true" ]]; then
+		[[ -n "${AIDEVOPS_CALLER_XDG_CONFIG_HOME:-}" ]] || export AIDEVOPS_CALLER_XDG_CONFIG_HOME="${config_home%/}"
+		[[ -n "${AIDEVOPS_CALLER_XDG_DATA_HOME:-}" ]] || export AIDEVOPS_CALLER_XDG_DATA_HOME="${data_home%/}"
+		if [[ -z "${GOPASS_HOMEDIR:-}" && "${config_home%/}" == "${HOME}/.config" && "${data_home%/}" == "${HOME}/.local/share" ]]; then
+			export GOPASS_HOMEDIR="${HOME}"
+		fi
+	fi
 	return 0
 }
 
