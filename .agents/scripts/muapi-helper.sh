@@ -17,8 +17,8 @@ fi
 # Constants
 readonly MUAPI_BASE="https://api.muapi.ai/api/v1"
 readonly MUAPI_AGENTS_BASE="https://api.muapi.ai/agents"
-readonly DEFAULT_POLL_INTERVAL=2
-readonly DEFAULT_TIMEOUT=300
+readonly MUAPI_DEFAULT_POLL_INTERVAL=2
+readonly MUAPI_DEFAULT_TIMEOUT=300
 
 # Print helpers (fallback if shared-constants not loaded)
 if ! command -v print_info &>/dev/null; then
@@ -72,8 +72,8 @@ api_request() {
 # Poll task until completion
 poll_task() {
 	local request_id="$1"
-	local interval="${2:-${DEFAULT_POLL_INTERVAL}}"
-	local timeout="${3:-${DEFAULT_TIMEOUT}}"
+	local interval="${2:-${MUAPI_DEFAULT_POLL_INTERVAL}}"
+	local timeout="${3:-${MUAPI_DEFAULT_TIMEOUT}}"
 	local output_file="${4:-}"
 	local elapsed=0
 
@@ -143,8 +143,8 @@ save_output() {
 submit_and_poll() {
 	local endpoint="$1"
 	local payload="$2"
-	local poll_interval="${3:-${DEFAULT_POLL_INTERVAL}}"
-	local timeout="${4:-${DEFAULT_TIMEOUT}}"
+	local poll_interval="${3:-${MUAPI_DEFAULT_POLL_INTERVAL}}"
+	local timeout="${4:-${MUAPI_DEFAULT_TIMEOUT}}"
 	local output_file="${5:-}"
 	local webhook="${6:-}"
 
@@ -171,7 +171,7 @@ submit_and_poll() {
 
 	# Extract request_id
 	local request_id
-	request_id=$(echo "${response}" | jq -r '.data.request_id // .data.id // .id // empty' 2>/dev/null)
+	request_id=$(echo "${response}" | jq -r '.data.request_id // .request_id // .data.id // .id // empty' 2>/dev/null)
 
 	if [[ -z "${request_id}" ]]; then
 		# Might be a sync response or immediate result
@@ -213,8 +213,8 @@ _parse_flux_args() {
 	_flux_guidance=3.5
 	_flux_num_images=1
 	_flux_strength=0.8
-	_flux_poll_interval="${DEFAULT_POLL_INTERVAL}"
-	_flux_timeout="${DEFAULT_TIMEOUT}"
+	_flux_poll_interval="${MUAPI_DEFAULT_POLL_INTERVAL}"
+	_flux_timeout="${MUAPI_DEFAULT_TIMEOUT}"
 	_flux_output_file=""
 	_flux_webhook=""
 
@@ -334,8 +334,8 @@ _parse_effects_args() {
 	_effects_resolution="480p"
 	_effects_quality="medium"
 	_effects_duration=5
-	_effects_poll_interval="${DEFAULT_POLL_INTERVAL}"
-	_effects_timeout="${DEFAULT_TIMEOUT}"
+	_effects_poll_interval="${MUAPI_DEFAULT_POLL_INTERVAL}"
+	_effects_timeout="${MUAPI_DEFAULT_TIMEOUT}"
 	_effects_output_file=""
 	_effects_webhook=""
 
@@ -449,8 +449,8 @@ cmd_music() {
 	local prompt=""
 	local action="create"
 	local audio_url=""
-	local poll_interval="${DEFAULT_POLL_INTERVAL}"
-	local timeout="${DEFAULT_TIMEOUT}"
+	local poll_interval="${MUAPI_DEFAULT_POLL_INTERVAL}"
+	local timeout="${MUAPI_DEFAULT_TIMEOUT}"
 	local output_file=""
 	local webhook=""
 
@@ -534,8 +534,8 @@ cmd_lipsync() {
 	local video_url=""
 	local audio_url=""
 	local model="sync-lipsync"
-	local poll_interval="${DEFAULT_POLL_INTERVAL}"
-	local timeout="${DEFAULT_TIMEOUT}"
+	local poll_interval="${MUAPI_DEFAULT_POLL_INTERVAL}"
+	local timeout="${MUAPI_DEFAULT_TIMEOUT}"
 	local output_file=""
 	local webhook=""
 
@@ -685,8 +685,8 @@ submit_specialized() {
 	shift 2
 	local extra_payload="${1:-}"
 	[[ -n "$extra_payload" ]] || extra_payload="{}"
-	local poll_interval="${2:-${DEFAULT_POLL_INTERVAL}}"
-	local timeout="${3:-${DEFAULT_TIMEOUT}}"
+	local poll_interval="${2:-${MUAPI_DEFAULT_POLL_INTERVAL}}"
+	local timeout="${3:-${MUAPI_DEFAULT_TIMEOUT}}"
 	local output_file="${4:-}"
 	local webhook="${5:-}"
 
@@ -707,8 +707,8 @@ cmd_face_swap() {
 	local image_url=""
 	local face_url=""
 	local mode="image"
-	local poll_interval="${DEFAULT_POLL_INTERVAL}"
-	local timeout="${DEFAULT_TIMEOUT}"
+	local poll_interval="${MUAPI_DEFAULT_POLL_INTERVAL}"
+	local timeout="${MUAPI_DEFAULT_TIMEOUT}"
 	local output_file=""
 	local webhook=""
 
@@ -789,8 +789,8 @@ cmd_face_swap() {
 # Image upscaling
 cmd_upscale() {
 	local image_url=""
-	local poll_interval="${DEFAULT_POLL_INTERVAL}"
-	local timeout="${DEFAULT_TIMEOUT}"
+	local poll_interval="${MUAPI_DEFAULT_POLL_INTERVAL}"
+	local timeout="${MUAPI_DEFAULT_TIMEOUT}"
 	local output_file=""
 	local webhook=""
 
@@ -834,8 +834,8 @@ cmd_upscale() {
 # Background removal
 cmd_bg_remove() {
 	local image_url=""
-	local poll_interval="${DEFAULT_POLL_INTERVAL}"
-	local timeout="${DEFAULT_TIMEOUT}"
+	local poll_interval="${MUAPI_DEFAULT_POLL_INTERVAL}"
+	local timeout="${MUAPI_DEFAULT_TIMEOUT}"
 	local output_file=""
 	local webhook=""
 
@@ -880,8 +880,8 @@ cmd_bg_remove() {
 cmd_dress_change() {
 	local image_url=""
 	local prompt=""
-	local poll_interval="${DEFAULT_POLL_INTERVAL}"
-	local timeout="${DEFAULT_TIMEOUT}"
+	local poll_interval="${MUAPI_DEFAULT_POLL_INTERVAL}"
+	local timeout="${MUAPI_DEFAULT_TIMEOUT}"
 	local output_file=""
 	local webhook=""
 
@@ -936,8 +936,8 @@ cmd_dress_change() {
 cmd_stylize() {
 	local image_url=""
 	local style="ghibli"
-	local poll_interval="${DEFAULT_POLL_INTERVAL}"
-	local timeout="${DEFAULT_TIMEOUT}"
+	local poll_interval="${MUAPI_DEFAULT_POLL_INTERVAL}"
+	local timeout="${MUAPI_DEFAULT_TIMEOUT}"
 	local output_file=""
 	local webhook=""
 
@@ -996,8 +996,8 @@ cmd_stylize() {
 cmd_product_shot() {
 	local image_url=""
 	local prompt=""
-	local poll_interval="${DEFAULT_POLL_INTERVAL}"
-	local timeout="${DEFAULT_TIMEOUT}"
+	local poll_interval="${MUAPI_DEFAULT_POLL_INTERVAL}"
+	local timeout="${MUAPI_DEFAULT_TIMEOUT}"
 	local output_file=""
 	local webhook=""
 
@@ -1052,8 +1052,8 @@ cmd_product_shot() {
 cmd_object_erase() {
 	local image_url=""
 	local mask_url=""
-	local poll_interval="${DEFAULT_POLL_INTERVAL}"
-	local timeout="${DEFAULT_TIMEOUT}"
+	local poll_interval="${MUAPI_DEFAULT_POLL_INTERVAL}"
+	local timeout="${MUAPI_DEFAULT_TIMEOUT}"
 	local output_file=""
 	local webhook=""
 
@@ -1109,8 +1109,8 @@ cmd_object_erase() {
 cmd_image_extend() {
 	local image_url=""
 	local prompt=""
-	local poll_interval="${DEFAULT_POLL_INTERVAL}"
-	local timeout="${DEFAULT_TIMEOUT}"
+	local poll_interval="${MUAPI_DEFAULT_POLL_INTERVAL}"
+	local timeout="${MUAPI_DEFAULT_TIMEOUT}"
 	local output_file=""
 	local webhook=""
 
@@ -1164,8 +1164,8 @@ cmd_image_extend() {
 # Skin enhancer
 cmd_skin_enhance() {
 	local image_url=""
-	local poll_interval="${DEFAULT_POLL_INTERVAL}"
-	local timeout="${DEFAULT_TIMEOUT}"
+	local poll_interval="${MUAPI_DEFAULT_POLL_INTERVAL}"
+	local timeout="${MUAPI_DEFAULT_TIMEOUT}"
 	local output_file=""
 	local webhook=""
 
@@ -1204,6 +1204,172 @@ cmd_skin_enhance() {
 
 	submit_specialized "ai-skin-enhancer" "${image_url}" "{}" "${poll_interval}" "${timeout}" "${output_file}" "${webhook}"
 	return $?
+}
+
+# Parse arguments for cmd_edit — sets _edit_* globals
+_parse_edit_args() {
+	_edit_model=""
+	_edit_prompt=""
+	_edit_images=()
+	_edit_download=""
+	_edit_no_download=0
+	_edit_poll_interval="${MUAPI_DEFAULT_POLL_INTERVAL}"
+	_edit_timeout="${MUAPI_DEFAULT_TIMEOUT}"
+	_edit_output_file=""
+	_edit_webhook=""
+
+	while [[ $# -gt 0 ]]; do
+		local arg="$1"
+		local val="${2:-}"
+		case "${arg}" in
+		--model | -m)
+			_edit_model="${val}"
+			shift 2
+			;;
+		--image)
+			_edit_images+=("${val}")
+			shift 2
+			;;
+		--download | -d)
+			_edit_download="${val}"
+			shift 2
+			;;
+		--no-download)
+			_edit_no_download=1
+			shift
+			;;
+		--poll)
+			_edit_poll_interval="${val}"
+			shift 2
+			;;
+		--timeout)
+			_edit_timeout="${val}"
+			shift 2
+			;;
+		--output | -o)
+			_edit_output_file="${val}"
+			shift 2
+			;;
+		--webhook)
+			_edit_webhook="${val}"
+			shift 2
+			;;
+		--*)
+			print_error "Invalid edit flag: ${arg}"
+			return 1
+			;;
+		*)
+			if [[ -z "${_edit_prompt}" ]]; then
+				_edit_prompt="${arg}"
+			else
+				print_error "Extra positional edit arg: ${arg}"
+				return 1
+			fi
+			shift
+			;;
+		esac
+	done
+	return 0
+}
+
+# Derive a safe local destination filename from an output URL and model slug
+_muapi_default_download_path() {
+	local model_id="$1"
+	local media_url="$2"
+	local safe_model="${model_id//[^A-Za-z0-9._-]/-}"
+	local clean_url="${media_url%%\?*}"
+	local ext="${clean_url##*.}"
+	case "${ext}" in
+	png | jpg | jpeg | webp | gif | mp4 | wav | mp3) ;;
+	*) ext="png" ;;
+	esac
+	printf 'muapi-%s-%s.%s\n' "${safe_model}" "$(date +%Y%m%d-%H%M%S)" "${ext}"
+	return 0
+}
+
+# Generic image-edit endpoint (GH#42395): submits images_list as a JSON array,
+# polls /predictions/{id}/result, and downloads outputs[0] locally.
+cmd_edit() {
+	_parse_edit_args "$@" || return 1
+
+	if [[ -z "${_edit_model}" ]]; then
+		print_error "Model ID is required (--model)"
+		print_info "Usage: muapi-helper.sh edit --model <id> --image URL [--image URL] [--download FILE] \"<prompt>\""
+		return 1
+	fi
+	if [[ ! "${_edit_model}" =~ ^[A-Za-z0-9._/-]+$ || "${_edit_model}" == *".."* ]]; then
+		print_error "Invalid model ID: ${_edit_model}"
+		return 1
+	fi
+	if [[ "${#_edit_images[@]}" -eq 0 ]]; then
+		print_error "At least one --image URL is required"
+		return 1
+	fi
+	if [[ -z "${_edit_prompt}" ]]; then
+		print_error "Edit prompt is required"
+		return 1
+	fi
+
+	local images_json="" payload=""
+	images_json=$(printf '%s\n' "${_edit_images[@]}" | jq -R . | jq -s .) || return 1
+	payload=$(jq -n \
+		--arg prompt "${_edit_prompt}" \
+		--argjson images_list "${images_json}" \
+		'{prompt: $prompt, images_list: $images_list}') || return 1
+
+	if [[ -n "${_edit_webhook}" || "${_edit_no_download}" -eq 1 ]]; then
+		submit_and_poll "${_edit_model}" "${payload}" \
+			"${_edit_poll_interval}" "${_edit_timeout}" \
+			"${_edit_output_file}" "${_edit_webhook}"
+		return $?
+	fi
+
+	local poll_output="" first_url="" dest_path="" poll_line=""
+	poll_output=$(submit_and_poll "${_edit_model}" "${payload}" \
+		"${_edit_poll_interval}" "${_edit_timeout}" \
+		"${_edit_output_file}" "") || return $?
+
+	while IFS= read -r poll_line; do
+		if [[ "${poll_line}" =~ ^https?:// ]]; then
+			first_url="${poll_line}"
+			break
+		fi
+	done <<<"${poll_output}"
+	if [[ -z "${first_url}" ]]; then
+		printf '%s\n' "${poll_output}"
+		return 0
+	fi
+
+	dest_path="${_edit_download}"
+	if [[ -z "${dest_path}" ]]; then
+		dest_path=$(_muapi_default_download_path "${_edit_model}" "${first_url}")
+	fi
+	mkdir -p "$(dirname "${dest_path}")" || return 1
+	if ! curl -fsSL --max-time "${_edit_timeout}" -o "${dest_path}" "${first_url}"; then
+		print_error "Failed to download edited image from ${first_url}"
+		return 1
+	fi
+	print_success "Downloaded edited image: ${dest_path}" >&2
+	printf '%s\n' "${dest_path}"
+	return 0
+}
+
+# List live MuAPI model catalog (GH#42395)
+cmd_models() {
+	local filter="${1:-}"
+	load_api_key || return 1
+
+	local response=""
+	response=$(api_request GET "${MUAPI_BASE}/models")
+	if [[ -n "${filter}" ]]; then
+		printf '%s\n' "${response}" | jq --arg q "${filter}" '
+			if type == "array" then map(select((tostring | ascii_downcase) | contains($q | ascii_downcase)))
+			elif (.data? | type) == "array" then (.data | map(select((tostring | ascii_downcase) | contains($q | ascii_downcase))))
+			else . end' 2>/dev/null || printf '%s\n' "${response}"
+		return 0
+	fi
+	printf '%s\n' "${response}" | jq . 2>/dev/null || printf '%s\n' "${response}"
+	return 0
 }
 
 # --- Credits & Usage ---
@@ -1257,6 +1423,8 @@ MuAPI Helper - REST API client for MuAPI (muapi.ai)
 Usage: muapi-helper.sh <command> [arguments] [options]
 
 Commands:
+  edit <prompt>           Edit image(s) with any catalog model (--model, --image, --download)
+  models [filter]         List live MuAPI model catalog (GET /api/v1/models)
   flux <prompt>           Generate image with Flux Dev
   video-effects <prompt>  Apply AI video effects to an image
   vfx <prompt>            Apply VFX (explosions, etc.) to an image
@@ -1292,6 +1460,12 @@ Common Options:
   --timeout <seconds>     Timeout (default: 300)
   --output, -o <file>     Save full response JSON to file
   --webhook <url>         Receive results via webhook instead of polling
+
+Edit Options:
+  --model, -m <id>        Catalog model ID (required, e.g., nano-banana-3-edit, seedream-5.5-edit)
+  --image <url>           Source image URL (required; repeatable, sent as JSON images_list array)
+  --download, -d <file>   Download outputs[0] to FILE (default: ./muapi-<model>-<ts>.<ext>)
+  --no-download           Print output URL(s) instead of downloading locally
 
 Flux Options:
   --image <url>           Reference image for img2img
@@ -1342,6 +1516,12 @@ EOF
 _show_help_examples() {
 	cat <<'EOF'
 Examples:
+  # Edit product image and download output
+  muapi-helper.sh edit --model nano-banana-3-edit --image https://example.com/product.jpg --download edited.png "make the background pure white"
+
+  # Query live model catalog
+  muapi-helper.sh models edit
+
   # Generate an image
   muapi-helper.sh flux "A cyberpunk city at night" --size 1024*1024
 
@@ -1408,6 +1588,8 @@ main() {
 	shift 2>/dev/null || true
 
 	case "${command}" in
+	edit) cmd_edit "$@" ;;
+	models) cmd_models "$@" ;;
 	flux) cmd_flux "$@" ;;
 	video-effects) cmd_effects "$@" ;;
 	vfx) cmd_effects "$@" ;;

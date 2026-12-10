@@ -24,7 +24,7 @@ tools:
 - **API**: `https://api.muapi.ai/api/v1` — auth via `x-api-key: $MUAPI_API_KEY` header
 - **Pattern**: POST → `request_id` → poll `/predictions/{id}/result` (`processing` → `completed` | `failed`)
 - **Webhooks**: Append `?webhook=https://your.endpoint` to any generation endpoint
-- **CLI**: `muapi-helper.sh [flux|video-effects|vfx|motion|music|lipsync|face-swap|upscale|bg-remove|dress-change|stylize|product-shot|storyboard|agent-*|balance|usage|status|help]`
+- **CLI**: `muapi-helper.sh [edit|models|flux|video-effects|vfx|motion|music|lipsync|face-swap|upscale|bg-remove|dress-change|stylize|product-shot|storyboard|agent-*|balance|usage|status|help]`
 - **Docs**: [muapi.ai/docs](https://muapi.ai/docs/introduction) | [Playground](https://muapi.ai/playground)
 
 <!-- AI-CONTEXT-END -->
@@ -33,7 +33,7 @@ tools:
 
 1. Sign up at [muapi.ai/signup](https://muapi.ai/signup), generate key at [muapi.ai/access-keys](https://muapi.ai/access-keys)
 2. Store: `aidevops secret set MUAPI_API_KEY`
-3. Test: `muapi-helper.sh flux "A test image" --sync`
+3. Test: `muapi-helper.sh models edit` or `muapi-helper.sh flux "A test image"`
 
 ## API Pattern
 
@@ -50,6 +50,24 @@ curl -X GET "https://api.muapi.ai/api/v1/predictions/${request_id}/result" \
 ```
 
 ## Endpoints
+
+### Model Catalog
+
+Query the live catalog instead of relying on static model lists (~90+ models, updated frequently):
+
+```text
+GET /api/v1/models
+```
+
+### Image Editing (Catalog Models)
+
+```text
+POST /api/v1/{model_id}
+```
+
+- Pass `images_list` as a JSON **array** of image URLs (`["https://..."]`). Passing a bare string (as shown in some upstream per-model `llms.txt` snippets) fails with HTTP `422 Input should be a valid list`.
+- Poll `GET /api/v1/predictions/{request_id}/result` until `completed` and download `outputs[0]`.
+- Known unavailable ID (observed 2026-12-09): `flux-3-image-to-image` appears in the catalog but returns HTTP 404.
 
 ### Image Generation (Flux Dev)
 
@@ -173,7 +191,7 @@ Cinematic production with character persistence across scenes/episodes. Flow: Ch
 
 ```text
 POST /api/v1/payments/create_credits_checkout_session   # Purchase (Stripe)
-GET  /api/v1/payments/credits                           # Balance
+GET  /api/v1/payments/credits                           # Balance (observed 404 on 2026-12-09; check dashboard if unavailable)
 GET  /api/v1/payments/usage                             # History
 ```
 
@@ -182,6 +200,8 @@ Credit-based (`CreditWallet`): deducted by model cost and duration. Usage log in
 ## CLI Helper
 
 ```bash
+muapi-helper.sh models edit
+muapi-helper.sh edit --model nano-banana-3-edit --image URL --download out.png "make the background pure white"
 muapi-helper.sh flux "A cyberpunk city at night"
 muapi-helper.sh flux "A portrait" --size 1024*1536 --steps 40
 muapi-helper.sh video-effects "a cute kitten" --image URL --effect "Cakeify"
@@ -208,11 +228,13 @@ muapi-helper.sh status <request-id>
 
 ## Models
 
-| Category | Models | Notes |
-|----------|--------|-------|
-| Image | Flux Dev/Schnell/Pro/Max, Midjourney v7, HiDream | Flux: professional; MJ: aesthetic; HiDream: fast/stylized |
-| Video | Wan 2.1/2.2, Runway Gen-3/Act-Two, Kling v2.1, Luma Dream Machine | Wan: speech-to-video/LoRA; Runway: cinematic; Kling: realism; Luma: reframing |
-| Audio | Suno, MMAudio-v2, Sync-Lipsync/LatentSync | Music create/remix/extend, text-to-audio, video-to-audio sync, lip-sync |
+The live catalog changes rapidly; query `GET https://api.muapi.ai/api/v1/models` (or `muapi-helper.sh models [filter]`) for current IDs and pricing across image, video, and audio models.
+
+**E-commerce product-photo edit benchmark (observed 2026-12-09):**
+
+- **Default**: `nano-banana-3-edit` ($0.045) — faithful subject preservation across packshot background removal, retail-box removal, and lifestyle scenes.
+- **Budget packshot cleanup**: `seedream-5.5-edit` ($0.028) — faithful for clean white-background packshots; less faithful on worn/lifestyle geometry.
+- **Other categories**: query `muapi-helper.sh models` for current video (Kling, Wan, Runway, Luma) and audio (Suno, MMAudio-v2, Sync-Lipsync/LatentSync) endpoints.
 
 ## Provider Selection
 
