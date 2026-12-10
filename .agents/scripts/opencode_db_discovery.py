@@ -76,6 +76,51 @@ def dedupe_existing_files(candidates: Iterable[Path]) -> list[Path]:
     return deduped
 
 
+def _same_inode(path_a: Path, path_b: Path | None) -> bool:
+    if path_b is None:
+        return False
+    try:
+        st_a, st_b = path_a.stat(), path_b.stat()
+    except OSError:
+        return False
+    return (st_a.st_dev, st_a.st_ino) == (st_b.st_dev, st_b.st_ino)
+
+
+def _v1_db_dirs(home: Path | None = None, work_dir: Path | None = None) -> list[Path]:
+    base_home = home if home is not None else Path.home()
+    env_work = os.environ.get("AIDEVOPS_WORK_DIR", "").strip()
+    base_work = (
+        work_dir
+        if work_dir is not None
+        else (Path(env_work).expanduser() if env_work else base_home / ".aidevops" / ".agent-workspace" / "work")
+    )
+    dirs = [base_home / ".local" / "share" / "opencode"]
+    for prefix in ("opencode-interactive", "opencode-server"):
+        pattern = str(base_work / prefix / "*" / "opencode")
+        dirs.extend(Path(item) for item in sorted(glob.glob(pattern)))
+    return dirs
+
+
+def discover_v1_databases(
+    home: Path | None = None, work_dir: Path | None = None
+) -> list[Path]:
+    """Discover active non-symlink OpenCode V1 SQLite DBs excluding isolated V2."""
+    v2_db = v2_db_path(home)
+    candidates = [folder / "opencode.db" for folder in _v1_db_dirs(home, work_dir)]
+    return [db for db in dedupe_existing_files(candidates) if not _same_inode(db, v2_db)]
+
+
+def discover_v1_archive_segments(
+    home: Path | None = None, work_dir: Path | None = None
+) -> list[Path]:
+    """Discover sealed V1 opencode-archive*.db segments (read-only by default)."""
+    found: list[Path] = []
+    for folder in _v1_db_dirs(home, work_dir):
+        if folder.is_dir() and not folder.is_symlink():
+            found.extend(archive_segments(folder))
+    return dedupe_existing_files(found)
+
+
 def table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
     """Return column names for a known OpenCode table, or empty set when absent."""
     if table not in _SAFE_TABLES:
