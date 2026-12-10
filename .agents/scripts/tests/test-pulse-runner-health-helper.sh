@@ -867,6 +867,25 @@ else
 	print_result "real dispatch decision skips nested Seatbelt" "FAIL" "rc=$rc"
 fi
 
+# --- Concurrency: parallel record-outcome calls lose no updates ---
+_setup_sandbox
+RUNNER_HEALTH_FAILURE_THRESHOLD=100
+export RUNNER_HEALTH_FAILURE_THRESHOLD
+_conc_pids=()
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+	_h record-outcome worker_runtime_missing "owner/repo#$i" >/dev/null 2>&1 &
+	_conc_pids+=("$!")
+done
+for _p in "${_conc_pids[@]}"; do wait "$_p" || true; done
+counter=$(jq -r '.consecutive_zero_attempts' "$RUNNER_HEALTH_STATE_FILE" 2>/dev/null || echo "0")
+ledger=$(jq -r '.last_outcomes | length' "$RUNNER_HEALTH_STATE_FILE" 2>/dev/null || echo "0")
+if [[ "$counter" == "12" && "$ledger" == "12" && ! -d "${RUNNER_HEALTH_STATE_FILE}.lock.d" ]]; then
+	print_result "parallel record-outcome loses no updates and releases lock" "PASS"
+else
+	print_result "parallel record-outcome loses no updates and releases lock" "FAIL" "counter=$counter ledger=$ledger"
+fi
+_teardown_sandbox
+
 echo ""
 echo "Tests run: $TESTS_RUN, failed: $TESTS_FAILED"
 [[ "$TESTS_FAILED" -eq 0 ]] && exit 0 || exit 1
