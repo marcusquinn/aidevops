@@ -437,6 +437,65 @@ _runtime_bundle_source_access_matches_broker() {
 	return 0
 }
 
+# Read-only diagnostic helper (GH#42567): distinguish a candidate whose
+# source-access broker files match the repo's local v<VERSION> tag (rc 0) from
+# one carrying unreleased main commits beyond v<VERSION> (rc 2), or untagged /
+# synthetic fixtures (rc 1). Never grants trust; setup_source_access_broker
+# remains the sole signed-tag cryptographic verifier.
+_runtime_bundle_source_access_release_state() {
+	local agents_root="$1"
+	local repo_dir="${2:-${INSTALL_DIR:-}}"
+	local version_file="" version="" tag="" name="" candidate=""
+	local tmp_blob="" candidate_ver=""
+
+	[[ -n "$repo_dir" && -d "$repo_dir/.git" ]] || return 1
+	version_file="$repo_dir/VERSION"
+	[[ -r "$version_file" ]] || return 1
+	IFS= read -r version <"$version_file" || version=""
+	version="${version#"${version%%[![:space:]]*}"}"
+	version="${version%"${version##*[![:space:]]}"}"
+	[[ -n "$version" ]] || return 1
+	if [[ "$agents_root" != "$repo_dir/.agents" ]]; then
+		[[ -r "$agents_root/VERSION" ]] || return 1
+		IFS= read -r candidate_ver <"$agents_root/VERSION" || candidate_ver=""
+		candidate_ver="${candidate_ver#"${candidate_ver%%[![:space:]]*}"}"
+		candidate_ver="${candidate_ver%"${candidate_ver##*[![:space:]]}"}"
+		[[ "$candidate_ver" == "$version" ]] || return 1
+	fi
+	tag="v${version}"
+	git -C "$repo_dir" rev-parse --verify --quiet "${tag}^{commit}" >/dev/null 2>&1 || return 1
+
+	tmp_blob=$(mktemp) || return 1
+	for name in source-access-helper.py source_access_core.py source_access_documents.py; do
+		candidate="$agents_root/scripts/$name"
+		if ! git -C "$repo_dir" cat-file -e "${tag}:.agents/scripts/${name}" 2>/dev/null; then
+			if [[ -e "$candidate" || -L "$candidate" ]]; then
+				rm -f "$tmp_blob"
+				printf '%s' "$tag"
+				return 2
+			fi
+			continue
+		fi
+		if [[ ! -f "$candidate" || -L "$candidate" ]]; then
+			rm -f "$tmp_blob"
+			printf '%s' "$tag"
+			return 2
+		fi
+		if ! git -C "$repo_dir" show "${tag}:.agents/scripts/${name}" >"$tmp_blob" 2>/dev/null; then
+			rm -f "$tmp_blob"
+			return 1
+		fi
+		if ! cmp -s "$candidate" "$tmp_blob"; then
+			rm -f "$tmp_blob"
+			printf '%s' "$tag"
+			return 2
+		fi
+	done
+	rm -f "$tmp_blob"
+	printf '%s' "$tag"
+	return 0
+}
+
 # This is a deployment compatibility check, not an approval or trust grant.
 # Preserve an installed broker's working read flow instead of activating newer
 # helpers that its byte-for-byte runtime check will reject. First installations
@@ -450,7 +509,7 @@ _runtime_bundle_check_source_access_broker() {
 	local agents_root="$1"
 	local broker_dir="${2:-/etc/aidevops/source-access}"
 	local active_root="${3:-}"
-	local name="" active_name=""
+	local name="" active_name="" release_tag="" release_rc=0
 
 	[[ -f "$agents_root/plugins/opencode-aidevops/source-access-approval.mjs" ]] || return 0
 	[[ -e "$broker_dir" || -L "$broker_dir" ]] || return 0
@@ -460,7 +519,14 @@ _runtime_bundle_check_source_access_broker() {
 		print_warning "Deploying runtime although source-access $name differs from the installed broker: the active runtime already differs ($active_name), so source-access approvals stay fail-closed either way. From a matching signed release, run 'aidevops setup --scope source-access' in an attached terminal to reconcile the broker (GH#40147)."
 		return 0
 	fi
-	print_error "Refusing incompatible source-access runtime deployment: $name differs from the installed broker. The active runtime is unchanged. Use a matching signed release and reconcile the broker with 'aidevops setup --scope source-access' before retrying deployment; setup from an unreleased installer cannot repair this mismatch."
+	release_tag=$(_runtime_bundle_source_access_release_state "$agents_root" "${INSTALL_DIR:-}") || release_rc=$?
+	if [[ "$release_rc" -eq 0 && -n "$release_tag" ]]; then
+		print_error "Refusing incompatible source-access runtime deployment: $name in release ${release_tag} differs from the installed broker. The active runtime is unchanged. Run 'aidevops setup --scope source-access' in an attached terminal (or rerun 'aidevops update' interactively) to reconcile the broker from the matching signed release before retrying deployment."
+	elif [[ "$release_rc" -eq 2 && -n "$release_tag" ]]; then
+		print_error "Refusing incompatible source-access runtime deployment (unreleased main): $name has unreleased changes beyond ${release_tag} that differ from the installed broker. The active runtime is unchanged intentionally while awaiting the next matching signed release; setup from an unreleased installer cannot repair this mismatch."
+	else
+		print_error "Refusing incompatible source-access runtime deployment: $name differs from the installed broker. The active runtime is unchanged. Use a matching signed release and reconcile the broker with 'aidevops setup --scope source-access' before retrying deployment; setup from an unreleased installer cannot repair this mismatch."
+	fi
 	return 78 # EX_CONFIG: retrying full setup cannot repair this refusal
 }
 

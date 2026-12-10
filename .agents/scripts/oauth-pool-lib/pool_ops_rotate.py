@@ -28,6 +28,7 @@ from ._common import (
     pool_account_key,
     pool_account_label,
     release_lock,
+    resolve_token_expires_ms,
     token_refresh_error_label,
 )
 
@@ -57,7 +58,7 @@ def _try_refresh_token(account: dict, provider: str, now_ms: int, ua_header: str
         return
     account["access"] = new_access
     account["refresh"] = rdata.get("refresh_token", refresh_tok)
-    account["expires"] = now_ms + int(rdata.get("expires_in", 3600)) * 1000
+    account["expires"] = resolve_token_expires_ms(rdata, now_ms, new_access)
     account["status"] = "active"
     print("REFRESHED", file=sys.stderr)
 

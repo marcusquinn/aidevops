@@ -14,11 +14,13 @@ Security: No token values are printed by any helper here.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from typing import Any
@@ -28,13 +30,19 @@ TOKEN_URLS: dict[str, str] = {
     "anthropic": "https://platform.claude.com/v1/oauth/token",
     "openai": "https://auth.openai.com/oauth/token",
     "google": "https://oauth2.googleapis.com/token",
+    "xai": "https://auth.x.ai/oauth2/token",
 }
 
 CLIENT_IDS: dict[str, str] = {
     "anthropic": "9d1c250a-e61b-44d9-88ed-5944d1962f5e",
     "openai": "app_EMoamEEZ73f0CkXaXp7hrann",
     "google": "681255809395-oo8ft6t5t0rnmhfqgpnkqtev5b9a2i5j.apps.googleusercontent.com",
+    "xai": "b1a00492-073a-47ea-816f-4c329264a828",
 }
+
+FORM_ENCODED_TOKEN_URLS: frozenset[str] = frozenset({
+    "https://auth.x.ai/oauth2/token",
+})
 
 TOKEN_REFRESH_ERROR_KEY = "__aidevops_token_refresh_error__"
 _AUTH_ERROR_CODES = {
@@ -301,6 +309,37 @@ def _classify_http_error(exc: urllib.error.HTTPError) -> str:
     return label
 
 
+def decode_jwt_claims(token: str) -> dict[str, Any]:
+    """Decode the payload claims of a JWT without verification; return {} if non-JWT."""
+    if not isinstance(token, str):
+        return {}
+    parts = token.split(".")
+    if len(parts) < 2 or not parts[1]:
+        return {}
+    padded = parts[1] + "=" * ((-len(parts[1])) % 4)
+    try:
+        decoded = json.loads(base64.urlsafe_b64decode(padded))
+    except (ValueError, TypeError):
+        return {}
+    return decoded if isinstance(decoded, dict) else {}
+
+
+def resolve_token_expires_ms(rdata: dict, now_ms: int, access_token: str = "") -> int:
+    """Compute token expiry timestamp (ms) from expires_in, JWT exp claim, or +3600s default."""
+    raw_expires_in = rdata.get("expires_in")
+    try:
+        expires_in = int(raw_expires_in) if raw_expires_in is not None and not isinstance(raw_expires_in, bool) else 0
+    except (TypeError, ValueError):
+        expires_in = 0
+    if expires_in > 0:
+        return now_ms + expires_in * 1000
+    claims = decode_jwt_claims(access_token or str(rdata.get("access_token") or ""))
+    exp_claim = claims.get("exp")
+    if isinstance(exp_claim, (int, float)) and not isinstance(exp_claim, bool) and exp_claim > 0:
+        return int(exp_claim * 1000)
+    return now_ms + 3600 * 1000
+
+
 # ---------------------------------------------------------------------------
 # OAuth refresh request (shared by cmd_refresh + cmd_rotate auto-refresh).
 # ---------------------------------------------------------------------------
@@ -319,20 +358,28 @@ def call_token_endpoint(
     response that omits ``access_token`` should still be treated as a failure by
     the caller.
     """
-    body = json.dumps(
-        {
-            "grant_type": "refresh_token",
-            "refresh_token": refresh_tok,
-            "client_id": client_id,
+    payload = {
+        "grant_type": "refresh_token",
+        "refresh_token": refresh_tok,
+        "client_id": client_id,
+    }
+    if token_url in FORM_ENCODED_TOKEN_URLS:
+        body = urllib.parse.urlencode(payload).encode("utf-8")
+        headers = {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json",
+            "User-Agent": ua_header,
         }
-    ).encode("utf-8")
+    else:
+        body = json.dumps(payload).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": ua_header,
+        }
     req = urllib.request.Request(
         token_url,
         data=body,
-        headers={
-            "Content-Type": "application/json",
-            "User-Agent": ua_header,
-        },
+        headers=headers,
         method="POST",
     )
     try:

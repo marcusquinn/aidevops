@@ -27,7 +27,9 @@ from session_time_archive import (
     prepare_archive_entry,
     prune_session_entry,
     public_rows,
+    record_source_completion,
     reset_generation,
+    settled_live_hit,
 )
 from session_time_common import safe_int
 from session_time_db import (
@@ -43,6 +45,11 @@ from session_time_db import (
 )
 from session_time_incremental_obs import collect_observability_incremental
 from session_time_state import Scan, file_meta, load_state, save_state
+
+try:
+    from profile_harness_metrics import merge_external_incremental as _merge_external_incremental
+except ImportError:
+    _merge_external_incremental = None
 
 SETTLE_MS = 2 * 3600 * 1000
 SESSION_CHUNK_ROWS = 50000
@@ -115,13 +122,15 @@ def advance_session_chunk(source, entry, high, scan):
 
 def with_pending(source, entry, pending, since):
     """Public rows: settled state plus unsettled rows folded into copies."""
+    _, schema = source
+    harness = "opencode-v2" if schema.name == "opencode-v2" else None
     touched = {record[0] for record in pending}
     working = {sid: copy.deepcopy(row) for sid, row in entry["sessions"].items() if sid in touched}
     high = max((record[-1] for record in pending), default=entry["rowid"])
     fold_ordered_records(source, working, pending, (since, high))
     merged = dict(entry["sessions"])
     merged.update(working)
-    return public_rows(merged)
+    return public_rows(merged, harness)
 
 
 def _advance_or_extend(source, entry, bounds, pending, scan):
@@ -137,6 +146,7 @@ def _advance_or_extend(source, entry, bounds, pending, scan):
 def scan_rows(source, entry, scan, record_anchor=False, source_label=""):
     """Advance one source to its current top rowid within the time budget."""
     connection, schema = source
+    harness = "opencode-v2" if schema.name == "opencode-v2" else None
     top_query = f"SELECT max(rowid) FROM {schema.message_table}"  # nosec B608
     top = connection.execute(top_query).fetchone()[0] or 0
     if top < entry["rowid"]:
@@ -147,14 +157,14 @@ def scan_rows(source, entry, scan, record_anchor=False, source_label=""):
             maybe_record_anchor(source, entry, record_anchor)
             if source_label:
                 scan.incomplete_sources.append(f"{source_label} ({entry['rowid']}/{top})")
-            return public_rows(entry["sessions"]), True, False, False
+            return public_rows(entry["sessions"], harness), True, False, False
         high = min(top, cursor + SESSION_CHUNK_ROWS)
         pending = _advance_or_extend(source, entry, (cursor, high), pending, scan)
         cursor = high
     maybe_record_anchor(source, entry, record_anchor)
     if pending:
         return with_pending(source, entry, pending, scan.since), True, True, False
-    return public_rows(entry["sessions"]), True, True, True
+    return public_rows(entry["sessions"], harness), True, True, True
 
 
 def scan_session_source(db_path, entry, scan, archive_meta=None):
@@ -202,12 +212,15 @@ def source_rows(path, entry, archive, scan):
     cached = cached_archive_rows(entry, archive_meta)
     if cached is not None:
         return cached, True, True
+    cutoff_ms = scan.now - SETTLE_MS
+    live_hit, live_meta = (False, None) if archive else settled_live_hit(path, entry, cutoff_ms)
+    if live_hit:
+        return entry_rows(entry), True, True
     if scan.expired():
         scan.incomplete_sources.append(f"{path.name} (deferred)")
         return entry_rows(entry), True, False
     rows, ok, done, persisted = scan_session_source(path, entry, scan, archive_meta)
-    if archive_meta is not None and all((ok, done, persisted)):
-        entry["complete"], entry["identity"], entry["inode"] = True, archive_meta[0], archive_meta[1]
+    record_source_completion(entry, archive_meta, live_meta, cutoff_ms, all((ok, done, persisted)))
     return rows, ok, done
 
 
@@ -259,9 +272,14 @@ def collect_incremental(home, db_path, state_file, since, now):
     rows, session_ok, sessions_done, skipped = collect_sessions_incremental(home, db_path, state, scan)
     obs_rows, obs_ok, obs_done, obs_skipped = collect_observability_incremental(home, state, scan)
     save_now()
+    ext_ok = (
+        _merge_external_incremental(home, db_path, state_file, rows, since)
+        if _merge_external_incremental is not None
+        else False
+    )
     return {
         "sessions": {"": rows},
-        "session_ok": {"": session_ok},
+        "session_ok": {"": session_ok or ext_ok},
         "skipped": {"": skipped},
         "obs_rows": {"": obs_rows},
         "obs_ok": obs_ok,

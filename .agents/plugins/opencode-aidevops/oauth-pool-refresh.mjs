@@ -12,12 +12,13 @@ import { readFileSync, existsSync } from "fs";
 import { execSync, execFileSync } from "child_process";
 import { platform } from "os";
 import {
-  ANTHROPIC_CLIENT_ID, OPENAI_CLIENT_ID, GOOGLE_CLIENT_ID,
+  ANTHROPIC_CLIENT_ID, OPENAI_CLIENT_ID, GOOGLE_CLIENT_ID, XAI_CLIENT_ID,
   AUTH_FAILURE_INITIAL_COOLDOWN_MS, AUTH_FAILURE_MAX_COOLDOWN_MS,
   getCursorAgentAuthPath, getCursorStateDbPath,
 } from "./oauth-pool-constants.mjs";
 import {
   fetchTokenEndpoint, fetchOpenAITokenEndpoint, fetchGoogleTokenEndpoint,
+  fetchXAITokenEndpoint,
 } from "./oauth-pool-token-endpoint.mjs";
 import {
   patchAccount, withPoolLock, withPoolLockAsync, loadPool, savePool,
@@ -120,16 +121,24 @@ export function isCursorAgentAvailable() {
 // Token refresh — generic + provider-specific
 // ---------------------------------------------------------------------------
 
-/** Generic OAuth token refresh — shared by Anthropic, OpenAI, and Google. */
+/** Generic OAuth token refresh — shared by Anthropic, OpenAI, Google, and xAI. */
 async function refreshProviderToken(account, fetchFn, label) {
   try {
     const response = await fetchFn(account);
     if (!response.ok) return null;
     const json = await response.json();
+    if (!json.access_token) return null;
+    let expires = Date.now() + 3600 * 1000;
+    if (Number.isFinite(Number(json.expires_in)) && Number(json.expires_in) > 0) {
+      expires = Date.now() + Number(json.expires_in) * 1000;
+    } else {
+      const decoded = decodeCursorJWT(json.access_token);
+      if (decoded.expiresAt) expires = decoded.expiresAt;
+    }
     return {
       access: json.access_token,
       refresh: json.refresh_token || account.refresh,
-      expires: Date.now() + (json.expires_in || 3600) * 1000,
+      expires,
     };
   } catch (err) {
     console.error(`[aidevops] OAuth pool: ${label} token refresh error for ${account.email}: ${err.message}`);
@@ -192,6 +201,13 @@ async function refreshGoogleAccessToken(account) {
   ), "Google");
 }
 
+async function refreshXAIAccessToken(account) {
+  return refreshProviderToken(account, (a) => fetchXAITokenEndpoint(
+    new URLSearchParams({ grant_type: "refresh_token", refresh_token: a.refresh, client_id: XAI_CLIENT_ID }),
+    `xAI refresh for ${a.email}`,
+  ), "xAI");
+}
+
 export function authFailureBackoffMs(failures) {
   const count = Math.max(1, Number(failures) || 1);
   return Math.min(AUTH_FAILURE_MAX_COOLDOWN_MS, AUTH_FAILURE_INITIAL_COOLDOWN_MS * (2 ** (count - 1)));
@@ -236,6 +252,7 @@ const REFRESH_FN = {
   cursor: refreshCursorAccessToken,
   openai: refreshOpenAIAccessToken,
   google: refreshGoogleAccessToken,
+  xai: refreshXAIAccessToken,
 };
 
 function tokenState(account) {

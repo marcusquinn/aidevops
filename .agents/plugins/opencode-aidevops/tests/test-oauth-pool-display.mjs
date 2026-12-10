@@ -37,6 +37,7 @@ test("display module preserves account action exports", () => {
 
 test("pool remediation uses the supported account-add command", async () => {
   assert.equal(poolAccountAddCommand("openai"), "aidevops model-accounts-pool add openai");
+  assert.equal(poolAccountAddCommand("xai"), "aidevops model-accounts-pool add xai");
   assert.equal(poolAccountAddCommand("unknown"), "aidevops model-accounts-pool add anthropic");
   assert.match(
     await poolActionRotate({}, "openai", [], () => async () => true),
@@ -69,6 +70,8 @@ test("V2 pool remediation stays isolated and never uses V1 OpenAI device login",
       "AIDEVOPS_OAUTH_POOL_FILE='/isolated/opencode-v2/oauth-pool.json' aidevops model-accounts-pool add anthropic");
     assert.equal(poolAccountAddCommand("openai"),
       "AIDEVOPS_OAUTH_POOL_FILE='/isolated/opencode-v2/oauth-pool.json' AIDEVOPS_OPENAI_ADD_MODE=callback aidevops model-accounts-pool add openai");
+    assert.equal(poolAccountAddCommand("xai"),
+      "AIDEVOPS_OAUTH_POOL_FILE='/isolated/opencode-v2/oauth-pool.json' aidevops model-accounts-pool add xai");
     assert.match(poolAccountAddCommand("google"), /not connected to provider requests/);
     delete process.env.AIDEVOPS_OAUTH_POOL_FILE;
     assert.match(poolAccountAddCommand("openai"), /isolated V2 pool setup/);

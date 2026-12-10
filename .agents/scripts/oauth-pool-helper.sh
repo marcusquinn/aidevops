@@ -7,12 +7,12 @@
 # accounts when the OpenCode TUI auth hooks are unavailable.
 #
 # Usage:
-#   oauth-pool-helper.sh add [anthropic|openai|cursor|google]           # Add account via OAuth/device flow
-#   oauth-pool-helper.sh check [anthropic|openai|cursor|google|all]     # Health check all accounts
-#   oauth-pool-helper.sh list [anthropic|openai|cursor|google|all]      # List accounts
+#   oauth-pool-helper.sh add [anthropic|openai|cursor|google|xai]       # Add account via OAuth/device flow
+#   oauth-pool-helper.sh check [anthropic|openai|cursor|google|xai|all] # Health check all accounts
+#   oauth-pool-helper.sh list [anthropic|openai|cursor|google|xai|all]  # List accounts
 #   oauth-pool-helper.sh remove <provider> <email> [--org O]            # Remove an account (O picks one seat)
-#   oauth-pool-helper.sh rotate [anthropic|openai|cursor|google]        # Switch active account
-#   oauth-pool-helper.sh status [anthropic|openai|cursor|google|all]    # Pool rotation statistics
+#   oauth-pool-helper.sh rotate [anthropic|openai|cursor|google|xai]    # Switch active account
+#   oauth-pool-helper.sh status [anthropic|openai|cursor|google|xai|all]# Pool rotation statistics
 #   oauth-pool-helper.sh assign-pending <provider> [email] [--org O]    # Assign pending token
 #   oauth-pool-helper.sh remote-sync <sync|status|install|enable|disable> --host H --provider P --email E [--org O]
 #   oauth-pool-helper.sh help                                           # Show usage
@@ -22,7 +22,7 @@
 #           No token values are printed to stdout/stderr.
 #
 # Sub-libraries (sourced below):
-#   oauth-pool-add.sh      — add account flows (anthropic, openai, cursor, google)
+#   oauth-pool-add.sh      — add account flows (anthropic, openai, cursor, google, xai)
 #   oauth-pool-manage.sh   — check/list/remove/rotate/refresh/status/etc.
 #   oauth-pool-diagnose.sh — help text and full pipeline diagnostics
 
@@ -88,6 +88,16 @@ GOOGLE_AUTHORIZE_URL="https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_REDIRECT_URI="urn:ietf:wg:oauth:2.0:oob"
 GOOGLE_SCOPES="https://www.googleapis.com/auth/generative-language https://www.googleapis.com/auth/cloud-platform openid email profile"
 GOOGLE_HEALTH_CHECK_URL="https://generativelanguage.googleapis.com/v1beta/models?pageSize=1"
+
+# xAI OAuth (SuperGrok subscription via OAuth2 device flow, GH#42547)
+# Alignment: matches @opencode/cli 2.4.6 opencode.provider.xai OAuth contract.
+XAI_CLIENT_ID="b1a00492-073a-47ea-816f-4c329264a828"
+XAI_OAUTH_BASE="https://auth.x.ai/oauth2"
+XAI_DEVICE_CODE_ENDPOINT="${XAI_OAUTH_BASE}/device/code"
+XAI_TOKEN_ENDPOINT="${XAI_OAUTH_BASE}/token"
+XAI_DEVICE_GRANT_TYPE="urn:ietf:params:oauth:grant-type:device_code"
+XAI_SCOPES="openid profile email offline_access grok-cli:access api:access"
+XAI_HEALTH_CHECK_URL="https://api.x.ai/v1/models"
 
 # User-Agent (detect Claude CLI version)
 # Note: Claude CLI itself uses axios defaults (no custom UA) for token exchange

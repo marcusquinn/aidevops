@@ -15,7 +15,7 @@ import {
   ANTHROPIC_USER_AGENT, OPENCODE_USER_AGENT,
   getEndpointCooldownValue,
 } from "./oauth-pool-token-endpoint.mjs";
-import { GOOGLE_HEALTH_CHECK_URL } from "./oauth-pool-constants.mjs";
+import { GOOGLE_HEALTH_CHECK_URL, XAI_HEALTH_CHECK_URL } from "./oauth-pool-constants.mjs";
 
 export function formatDuration(ms) {
   const mins = Math.floor(ms / 60000);
@@ -42,34 +42,50 @@ export function interpretOpenAIValidityStatus(status) {
   return interpretValidityStatus(status, false);
 }
 
+const PROVIDER_HEALTH_PROBES = {
+  anthropic: {
+    url: "https://api.anthropic.com/v1/models",
+    options: (token) => ({
+      method: "GET",
+      headers: {
+        "Authorization": `Bearer ${token}`,
+        "User-Agent": ANTHROPIC_USER_AGENT,
+        "anthropic-version": "2023-06-01",
+        "anthropic-beta": "oauth-2025-04-20",
+      },
+    }),
+    interpret: (status) => interpretValidityStatus(status, true),
+  },
+  openai: {
+    url: "https://api.openai.com/v1/models",
+    options: (token) => ({
+      headers: { "Authorization": `Bearer ${token}`, "User-Agent": OPENCODE_USER_AGENT },
+    }),
+    interpret: interpretOpenAIValidityStatus,
+  },
+  google: {
+    url: GOOGLE_HEALTH_CHECK_URL,
+    options: (token) => ({ headers: { "Authorization": `Bearer ${token}` } }),
+    interpret: (status) => interpretValidityStatus(status, true, "OK (403 -- token valid, check AI Pro/Ultra subscription)"),
+  },
+  xai: {
+    url: XAI_HEALTH_CHECK_URL,
+    options: (token) => ({
+      headers: { "Authorization": `Bearer ${token}`, "User-Agent": OPENCODE_USER_AGENT },
+    }),
+    interpret: (status) => interpretValidityStatus(status, true, "OK (403 -- token valid, check SuperGrok subscription/entitlement)"),
+  },
+};
+
 async function checkAccountTokenValidity(prov, account) {
+  const probe = PROVIDER_HEALTH_PROBES[prov];
+  if (!probe) return `(skipped -- ${prov} uses proxy)`;
   try {
-    if (prov === "anthropic") {
-      const r = await fetch("https://api.anthropic.com/v1/models", {
-        method: "GET",
-        headers: {
-          "Authorization": `Bearer ${account.access}`,
-          "User-Agent": ANTHROPIC_USER_AGENT,
-          "anthropic-version": "2023-06-01",
-          "anthropic-beta": "oauth-2025-04-20",
-        },
-      });
-      return interpretValidityStatus(r.status, true);
-    }
-    if (prov === "openai") {
-      const r = await fetch("https://api.openai.com/v1/models", {
-        headers: { "Authorization": `Bearer ${account.access}`, "User-Agent": OPENCODE_USER_AGENT },
-      });
-      return interpretOpenAIValidityStatus(r.status);
-    }
-    if (prov === "google") {
-      const r = await fetch(GOOGLE_HEALTH_CHECK_URL, {
-        headers: { "Authorization": `Bearer ${account.access}` },
-      });
-      return interpretValidityStatus(r.status, true, "OK (403 -- token valid, check AI Pro/Ultra subscription)");
-    }
-    return `(skipped -- ${prov} uses proxy)`;
-  } catch (err) { return `ERROR (${err.code || err.message})`; }
+    const r = await fetch(probe.url, probe.options(account.access));
+    return probe.interpret(r.status);
+  } catch (err) {
+    return `ERROR (${err.code || err.message})`;
+  }
 }
 
 async function formatAccountCheckLines(prov, account, now) {
@@ -95,7 +111,7 @@ async function formatAccountCheckLines(prov, account, now) {
 }
 
 export async function poolActionCheck(providerArg, now) {
-  const provs = providerArg ? [providerArg] : ["anthropic", "openai", "cursor", "google"];
+  const provs = providerArg ? [providerArg] : ["anthropic", "openai", "xai", "cursor", "google"];
   const results = [];
   for (const prov of provs) {
     const accts = getAccounts(prov);
@@ -110,6 +126,6 @@ export async function poolActionCheck(providerArg, now) {
     if (pending) results.push(`  PENDING: Unassigned token (added: ${pending.added})`);
   }
   return results.length === 0
-    ? `No accounts in any pool.\n\nTo add an account, run \`aidevops model-accounts-pool add <provider>\` with anthropic, openai, cursor, or google.`
+    ? `No accounts in any pool.\n\nTo add an account, run \`aidevops model-accounts-pool add <provider>\` with anthropic, openai, xai, cursor, or google.`
     : `OAuth Pool Health Check${results.join("\n")}`;
 }

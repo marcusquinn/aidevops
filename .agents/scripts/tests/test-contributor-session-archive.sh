@@ -676,10 +676,56 @@ test_session_engine_sibling_modules_deploy_together() {
 		"${SCRIPT_DIR}/../session_time_incremental.py" "${SCRIPT_DIR}/../session_time_incremental_obs.py" \
 		"${SCRIPT_DIR}/../session_time_state.py" \
 		"${SCRIPT_DIR}/../opencode_db_compat.py" "${SCRIPT_DIR}/../opencode_db_discovery.py" "$deploy_dir/"
+	cp -R "${SCRIPT_DIR}/../profile_harness_metrics" "$deploy_dir/"
 	local output
 	output=$(HOME="${TEST_DIR}/home" python3 "${deploy_dir}/session-time-interval-engine.py" --all-dirs --period day)
 	if [[ "$(printf '%s' "$output" | jq -r '.status')" != "unavailable" ]]; then
 		print_result "$test_name" 1 "isolated deployed engine did not load sibling modules: ${output}"
+		teardown
+		return 0
+	fi
+	print_result "$test_name" 0
+	teardown
+	return 0
+}
+
+test_session_time_includes_external_harnesses() {
+	local test_name="session engine includes external harnesses and respects explicit db isolation"
+	setup
+	local fake_home="${TEST_DIR}/home"
+	local ag_dir="${fake_home}/.gemini/antigravity/brain/conv-ext/.system_generated/logs"
+	local codex_dir="${fake_home}/.codex/sessions/2026/12/09"
+	mkdir -p "$ag_dir" "$codex_dir"
+	local day_ts
+	day_ts=$(python3 -c 'import datetime as dt; d = dt.datetime.now(dt.timezone.utc).date() - dt.timedelta(days=1); print(d.isoformat())')
+	cat >"${ag_dir}/transcript.jsonl" <<EOF
+{"type":"USER_INPUT","created_at":"${day_ts}T10:00:00Z"}
+{"type":"PLANNER_RESPONSE","created_at":"${day_ts}T10:01:00Z","model":"gemini-4-neon-tiered-high","input_tokens":100,"output_tokens":20}
+{"type":"TOOL_RESULT","created_at":"${day_ts}T10:02:00Z"}
+{"type":"USER_INPUT","created_at":"${day_ts}T10:05:00Z"}
+{"type":"PLANNER_RESPONSE","created_at":"${day_ts}T10:06:00Z","model":"gemini-4-neon-tiered-high","input_tokens":100,"output_tokens":20}
+EOF
+	cat >"${codex_dir}/rollout-worker.jsonl" <<EOF
+{"type":"session_meta","timestamp":"${day_ts}T11:00:00Z","payload":{"id":"cx-w1","cwd":"/demo/repo","source":"exec"}}
+{"type":"event_msg","timestamp":"${day_ts}T11:00:05Z","payload":{"type":"user_message","message":"run"}}
+{"type":"token_usage_record","timestamp":"${day_ts}T11:01:05Z","payload":{"response_id":"r1","model":"gpt-5.4","usage":{"input_tokens":500,"cached_input_tokens":200,"output_tokens":50}}}
+EOF
+	local out
+	out=$(HOME="$fake_home" python3 "${SCRIPT_DIR}/../session-time-interval-engine.py" --all-dirs --period week)
+	local summary
+	summary=$(printf '%s' "$out" | jq -r '[.status, .interactive_sessions, .worker_sessions, (.harnesses | join(","))] | @tsv' 2>/dev/null || true)
+	if [[ "$summary" != $'ok\t1\t1\tantigravity,codex' ]]; then
+		print_result "$test_name" 1 "unexpected external harness session summary: ${summary} raw=${out}"
+		teardown
+		return 0
+	fi
+	# Explicit --db-path must NOT pull in external harnesses
+	local explicit_db="${TEST_DIR}/empty.db"
+	create_session_db "$explicit_db"
+	local isolated_out
+	isolated_out=$(HOME="$fake_home" python3 "${SCRIPT_DIR}/../session-time-interval-engine.py" --all-dirs --period week --db-path "$explicit_db")
+	if [[ "$(printf '%s' "$isolated_out" | jq -r '.total_sessions')" != "0" ]]; then
+		print_result "$test_name" 1 "explicit --db-path leaked external harnesses: ${isolated_out}"
 		teardown
 		return 0
 	fi
@@ -1153,6 +1199,7 @@ main() {
 	test_state_snapshot_batches_multi_root_without_db_scan
 	test_incremental_archive_resumes_and_append_continues
 	test_settled_boundary_null_tail_and_stale_temp_cleanup
+	test_session_time_includes_external_harnesses
 
 	echo ""
 	echo "Tests run: ${TESTS_RUN}"

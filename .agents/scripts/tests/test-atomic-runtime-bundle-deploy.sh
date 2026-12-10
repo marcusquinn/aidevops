@@ -813,6 +813,44 @@ test_source_access_broker_compatibility() {
 	return 0
 }
 
+test_source_access_broker_release_tag_distinction() {
+	local root="$TEST_ROOT/source-access-release-tag"
+	local broker="$root/broker"
+	local tag_repo="$root/tag-repo"
+	mkdir -p "$broker" "$tag_repo/.agents/scripts" "$tag_repo/.agents/plugins/opencode-aidevops"
+	printf '# installed broker helper\n' >"$broker/source-access-helper.py"
+	printf '# installed broker core\n' >"$broker/source_access_core.py"
+	printf '# installed broker docs\n' >"$broker/source_access_documents.py"
+	git -C "$tag_repo" init -q
+	git -C "$tag_repo" config user.email "test@example.com"
+	git -C "$tag_repo" config user.name "Test User"
+	printf '26.1.0\n' >"$tag_repo/VERSION"
+	printf '// approval guard fixture\n' >"$tag_repo/.agents/plugins/opencode-aidevops/source-access-approval.mjs"
+	printf '# released helper\n' >"$tag_repo/.agents/scripts/source-access-helper.py"
+	printf '# released core\n' >"$tag_repo/.agents/scripts/source_access_core.py"
+	printf '# released docs\n' >"$tag_repo/.agents/scripts/source_access_documents.py"
+	git -C "$tag_repo" add -A
+	git -C "$tag_repo" commit -q --no-gpg-sign -m "release v26.1.0"
+	git -c tag.gpgSign=false -c tag.forceSignAnnotated=false -C "$tag_repo" tag v26.1.0
+	local released_rc=0 released_out=""
+	released_out=$(INSTALL_DIR="$tag_repo" _runtime_bundle_check_source_access_broker "$tag_repo/.agents" "$broker" 2>&1) || released_rc=$?
+	assert_eq "78" "$released_rc" "released broker mismatch returns exit 78"
+	assert_output_contains "$released_out" "in release v26.1.0 differs from the installed broker" \
+		"released broker mismatch names the release tag and interactive remediation"
+
+	printf '# unreleased main helper\n' >"$tag_repo/.agents/scripts/source-access-helper.py"
+	git -C "$tag_repo" add .agents/scripts/source-access-helper.py
+	git -C "$tag_repo" commit -q --no-gpg-sign -m "unreleased broker edit"
+	local unreleased_rc=0 unreleased_out=""
+	unreleased_out=$(INSTALL_DIR="$tag_repo" _runtime_bundle_check_source_access_broker "$tag_repo/.agents" "$broker" 2>&1) || unreleased_rc=$?
+	assert_eq "78" "$unreleased_rc" "unreleased main broker mismatch returns exit 78"
+	assert_output_contains "$unreleased_out" "unreleased main" \
+		"unreleased main broker mismatch explains intentional deferral"
+	assert_output_contains "$unreleased_out" "beyond v26.1.0" \
+		"unreleased main broker mismatch identifies the last release tag"
+	return 0
+}
+
 test_source_access_failure_preserves_runtime_state() {
 	local target_dir="$HOME/.aidevops/agents"
 	local unused_target="$TEST_ROOT/blocked-source-access/agents"
@@ -1045,6 +1083,7 @@ main() {
 	test_serialized_older_version_refuses_global_activation
 	test_same_version_ancestor_refuses_global_activation
 	test_source_access_broker_compatibility
+	test_source_access_broker_release_tag_distinction
 	test_source_access_failure_preserves_runtime_state
 	test_bundle_size_bytes_cached_without_repeat_du
 	test_prune_runs_outside_transition_lock_and_sweeps_abandoned_pruning

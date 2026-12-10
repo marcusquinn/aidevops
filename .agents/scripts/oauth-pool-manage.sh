@@ -32,6 +32,10 @@
 [[ -n "${_OAUTH_POOL_MANAGE_LOADED:-}" ]] && return 0
 _OAUTH_POOL_MANAGE_LOADED=1
 
+_POOL_ALL_PROVIDERS=(anthropic openai cursor google xai)
+_POOL_VALID_PROVIDERS_LIST="anthropic, openai, cursor, google, xai"
+_POOL_VALID_PROVIDERS_ALL="${_POOL_VALID_PROVIDERS_LIST}, all"
+
 # SCRIPT_DIR fallback — for defensive portability (sub-library may be sourced
 # by test harnesses that don't pre-set SCRIPT_DIR).
 if [[ -z "${SCRIPT_DIR:-}" ]]; then
@@ -190,9 +194,9 @@ cmd_check() {
 
 	# Validate provider to prevent injection into python3 inline code
 	case "$provider" in
-	all | anthropic | openai | cursor | google) ;;
+	all | anthropic | openai | cursor | google | xai) ;;
 	*)
-		print_error "Invalid provider: $provider (valid: anthropic, openai, cursor, google, all)"
+		print_error "Invalid provider: $provider (valid: ${_POOL_VALID_PROVIDERS_ALL})"
 		return 1
 		;;
 	esac
@@ -214,7 +218,7 @@ cmd_check() {
 
 	local -a providers_to_check
 	if [[ "$provider" == "all" ]]; then
-		providers_to_check=(anthropic openai cursor google)
+		providers_to_check=("${_POOL_ALL_PROVIDERS[@]}")
 	else
 		providers_to_check=("$provider")
 	fi
@@ -244,6 +248,7 @@ cmd_check() {
 		echo "  oauth-pool-helper.sh add openai       # ChatGPT Plus/Pro (device flow default)"
 		echo "  oauth-pool-helper.sh add cursor       # Cursor Pro (reads from IDE)"
 		echo "  oauth-pool-helper.sh add google       # Google AI Pro/Ultra/Workspace"
+		echo "  oauth-pool-helper.sh add xai          # xAI SuperGrok (device flow)"
 	fi
 	return 0
 }
@@ -256,9 +261,9 @@ cmd_list() {
 	local provider="${1:-all}"
 
 	case "$provider" in
-	all | anthropic | openai | cursor | google) ;;
+	all | anthropic | openai | cursor | google | xai) ;;
 	*)
-		print_error "Invalid provider: $provider (valid: anthropic, openai, cursor, google, all)"
+		print_error "Invalid provider: $provider (valid: ${_POOL_VALID_PROVIDERS_ALL})"
 		return 1
 		;;
 	esac
@@ -280,7 +285,7 @@ cmd_list() {
 
 	local -a providers_to_list
 	if [[ "$provider" == "all" ]]; then
-		providers_to_list=(anthropic openai cursor google)
+		providers_to_list=("${_POOL_ALL_PROVIDERS[@]}")
 	else
 		providers_to_list=("$provider")
 	fi
@@ -403,9 +408,9 @@ cmd_rotate() {
 	local provider="${1:-anthropic}"
 
 	case "$provider" in
-	anthropic | openai | cursor | google) ;;
+	anthropic | openai | cursor | google | xai) ;;
 	*)
-		print_error "Invalid provider: $provider (valid: anthropic, openai, cursor, google)"
+		print_error "Invalid provider: $provider (valid: ${_POOL_VALID_PROVIDERS_LIST})"
 		return 1
 		;;
 	esac
@@ -541,13 +546,13 @@ cmd_refresh() {
 	local target_email="${2:-all}"
 
 	case "$provider" in
-	anthropic | openai | google) ;;
+	anthropic | openai | google | xai) ;;
 	cursor)
 		print_info "Cursor tokens are long-lived and don't use refresh flow"
 		return 0
 		;;
 	*)
-		print_error "Invalid provider: $provider (valid: anthropic, openai, google)"
+		print_error "Invalid provider: $provider (valid: anthropic, openai, google, xai)"
 		return 1
 		;;
 	esac
@@ -622,9 +627,9 @@ cmd_reset_cooldowns() {
 	local provider="${1:-all}"
 
 	case "$provider" in
-	all | anthropic | openai | cursor | google) ;;
+	all | anthropic | openai | cursor | google | xai) ;;
 	*)
-		print_error "Invalid provider: $provider (valid: anthropic, openai, cursor, google, all)"
+		print_error "Invalid provider: $provider (valid: ${_POOL_VALID_PROVIDERS_ALL})"
 		return 1
 		;;
 	esac
@@ -670,9 +675,9 @@ cmd_set_priority() {
 	org=$(_pool_org_from_args "$@") || return 1
 
 	case "$provider" in
-	anthropic | openai | cursor | google) ;;
+	anthropic | openai | cursor | google | xai) ;;
 	*)
-		print_error "Invalid provider: $provider (valid: anthropic, openai, cursor, google)"
+		print_error "Invalid provider: $provider (valid: ${_POOL_VALID_PROVIDERS_LIST})"
 		return 1
 		;;
 	esac
@@ -719,9 +724,9 @@ cmd_mark_failure() {
 	local retry_seconds="${3:-900}"
 
 	case "$provider" in
-	anthropic | openai | cursor | google) ;;
+	anthropic | openai | cursor | google | xai) ;;
 	*)
-		print_error "Invalid provider: $provider (valid: anthropic, openai, cursor, google)"
+		print_error "Invalid provider: $provider (valid: ${_POOL_VALID_PROVIDERS_LIST})"
 		return 1
 		;;
 	esac
@@ -776,9 +781,9 @@ cmd_status() {
 	local provider="${1:-all}"
 
 	case "$provider" in
-	all | anthropic | openai | cursor | google) ;;
+	all | anthropic | openai | cursor | google | xai) ;;
 	*)
-		print_error "Invalid provider: $provider (valid: anthropic, openai, cursor, google, all)"
+		print_error "Invalid provider: $provider (valid: ${_POOL_VALID_PROVIDERS_ALL})"
 		return 1
 		;;
 	esac
@@ -803,7 +808,7 @@ cmd_status() {
 
 	local -a providers_to_check
 	if [[ "$provider" == "all" ]]; then
-		providers_to_check=(anthropic openai cursor google)
+		providers_to_check=("${_POOL_ALL_PROVIDERS[@]}")
 	else
 		providers_to_check=("$provider")
 	fi
@@ -827,6 +832,7 @@ cmd_status() {
 		echo "  aidevops model-accounts-pool add openai       # ChatGPT Plus/Pro (device flow default)"
 		echo "  aidevops model-accounts-pool add cursor       # Cursor Pro"
 		echo "  aidevops model-accounts-pool add google       # Google AI Pro/Ultra/Workspace"
+		echo "  aidevops model-accounts-pool add xai          # xAI SuperGrok (device flow)"
 		echo "  aidevops model-accounts-pool import claude-cli"
 	fi
 
@@ -848,9 +854,9 @@ cmd_assign_pending() {
 	fi
 
 	case "$provider" in
-	anthropic | openai | cursor | google) ;;
+	anthropic | openai | cursor | google | xai) ;;
 	*)
-		print_error "Invalid provider: $provider (valid: anthropic, openai, cursor, google)"
+		print_error "Invalid provider: $provider (valid: ${_POOL_VALID_PROVIDERS_LIST})"
 		return 1
 		;;
 	esac

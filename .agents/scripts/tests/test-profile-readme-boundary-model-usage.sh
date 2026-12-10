@@ -300,9 +300,9 @@ test_screen_json_paths_are_optional_and_fail_visibly() {
 	fi
 	# Linux evidence names whether a desktop or only terminals were measured.
 	if [[ "$(_input_evidence_note '{"evidence":["tty-atime"]}')" != *"terminal input only; no desktop session"* ||
-		"$(_input_evidence_note '{"evidence":["gnome-idle-monitor","tty-atime"]}')" != *"desktop and terminal input"* ||
-		"$(_input_evidence_note '{"evidence":["graphical-idle-unavailable","tty-atime"]}')" != *"idle time was unreadable"* ||
-		-n "$(_input_evidence_note '{}')" ]]; then
+	"$(_input_evidence_note '{"evidence":["gnome-idle-monitor","tty-atime"]}')" != *"desktop and terminal input"* ||
+	"$(_input_evidence_note '{"evidence":["graphical-idle-unavailable","tty-atime"]}')" != *"idle time was unreadable"* ||
+	-n "$(_input_evidence_note '{}')" ]]; then
 		print_result "$test_name" 1 "Linux input evidence note did not distinguish desktop from terminal input"
 		return 0
 	fi
@@ -797,7 +797,7 @@ EOF
 test_archive_capture_python39_zip_compatibility() {
 	local test_name="publication archive capture supports Python 3.9 zip and rejects incomplete records"
 	TEST_DIR=$(make_canonical_temp_dir) || return 1
-	if python3 - "${SOURCE_HELPER%/*}" "$TEST_DIR" <<'PY'
+	if python3 - "${SOURCE_HELPER%/*}" "$TEST_DIR" <<'PY'; then
 import json
 from pathlib import Path
 import sys
@@ -835,10 +835,148 @@ with patch.object(capture, "zip", legacy_zip, create=True):
         else:
             raise AssertionError("incomplete deletion record accepted")
 PY
-	then
 		print_result "$test_name" 0
 	else
 		print_result "$test_name" 1 "Python 3.9-compatible capture or malformed-record guard failed"
 	fi
+	return 0
+}
+
+test_harness_usage_table_and_synthetic_model_filter() {
+	local test_name="AI Harness Usage table renders for multi-harness data and rollup scrubs synthetic models"
+	TEST_DIR=$(make_canonical_temp_dir) || return 1
+	local obs_db="${TEST_DIR}/llm-requests.db"
+	local rollup_db="${TEST_DIR}/profile-usage-rollup.db"
+	local readme="${TEST_DIR}/README.md"
+	local now_iso
+	now_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	sqlite3 "$obs_db" "CREATE TABLE llm_requests (timestamp TEXT, model_id TEXT, session_id TEXT, tokens_input INTEGER, tokens_output INTEGER, tokens_cache_read INTEGER, tokens_cache_write INTEGER, cost REAL, duration_ms REAL);
+		INSERT INTO llm_requests VALUES ('${now_iso}', 'claude-opus-4-6', 's1', 100, 50, 200, 10, 0.1, 1000);
+		INSERT INTO llm_requests VALUES ('${now_iso}', 'fake-model', 's2', 500, 500, 0, 0, 0.0, 500);
+		INSERT INTO llm_requests VALUES ('${now_iso}', '<synthetic>', 's3', 100, 100, 0, 0, 0.0, 500);"
+	cat >"$readme" <<'EOF'
+<!-- STATS-START -->
+## AI Model Usage (all time)
+
+| model-a | 9 |
+
+## AI Harness Usage
+
+| Harness | Requests (30d) | Tokens (30d) | Requests (all time) | Tokens (all time) | Sessions (all time) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| OpenCode | 9 | 100 | 9 | 100 | 1 |
+<!-- STATS-END -->
+EOF
+	local result
+	result=$(
+		unset _PROFILE_README_DATA_LIB_LOADED _PROFILE_README_RENDER_LIB_LOADED _PROFILE_README_USAGE_ROLLUP_LIB_LOADED
+		# shellcheck source=../profile-readme-data-lib.sh
+		source "$SOURCE_DATA_LIB"
+		# shellcheck source=../profile-readme-render-lib.sh
+		source "$SOURCE_RENDER_LIB"
+		OBS_DB_FILE="$obs_db"
+		PROFILE_USAGE_ROLLUP_DB_FILE="$rollup_db"
+		[[ "$(_profile_usage_rollup_refresh)" == "$PROFILE_USAGE_ROLLUP_COMPLETE" ]] || {
+			printf '%s\n' rollup-failed
+			return 0
+		}
+		local queried
+		queried=$(_profile_usage_rollup_query all)
+		if [[ "$(printf '%s' "$queried" | jq -r 'length')" != "1" || "$(printf '%s' "$queried" | jq -r '.[0].model')" != "claude-opus-4-6" ]]; then
+			printf 'synthetic-leaked:%s\n' "$queried"
+			return 0
+		fi
+		# Single opencode harness suppresses table
+		local single_out
+		single_out=$(_render_harness_usage_table '[{"harness":"opencode","label":"OpenCode","requests_30d":1,"tokens_30d":10,"requests_all":1,"tokens_all":10,"sessions_all":1}]')
+		[[ -z "$single_out" ]] || {
+			printf 'unexpected-single-table:%s\n' "$single_out"
+			return 0
+		}
+		# Multi-harness renders table with totals and Herdr attribution note
+		local multi_out
+		multi_out=$(_render_harness_usage_table '[{"harness":"opencode","label":"OpenCode","requests_30d":10,"tokens_30d":2000,"requests_all":20,"tokens_all":5000,"sessions_all":3},{"harness":"antigravity","label":"Antigravity","requests_30d":5,"tokens_30d":1000,"requests_all":5,"tokens_all":1000,"sessions_all":2}]')
+		if [[ "$multi_out" != *"## AI Harness Usage"* || "$multi_out" != *"| Antigravity | 5 | 1K | 5 | 1K | 2 |"* || "$multi_out" != *"| **Total** | **15** | **3K** | **25** | **6K** | **5** |"* || "$multi_out" != *"Herdr"* ]]; then
+			printf 'bad-multi-table:%s\n' "$multi_out"
+			return 0
+		fi
+		# Preserved model usage sections retain AI Harness Usage too
+		local preserved
+		preserved=$(_render_preserved_model_usage_sections "$readme")
+		[[ "$preserved" == *"## AI Harness Usage"* ]] || {
+			printf 'harness-not-preserved:%s\n' "$preserved"
+			return 0
+		}
+		# App bundle friendly names + multi-harness session footnote
+		[[ "$(_friendly_app_name com.google.antigravity)" == "Antigravity" && "$(_friendly_app_name ai.opencode.desktop)" == "OpenCode" && "$(_friendly_app_name com.tddworks.claudebar)" == "ClaudeBar" ]] || {
+			printf '%s\n' bad-app-names
+			return 0
+		}
+		local note
+		note=$(_format_session_harnesses_note '{"harnesses":["antigravity","opencode","opencode-v2"]}')
+		[[ "$note" == *"Antigravity, OpenCode, OpenCode 2"* ]] || {
+			printf 'bad-session-note:%s\n' "$note"
+			return 0
+		}
+		printf '%s\n' ok
+	)
+	if [[ "$result" != "ok" ]]; then
+		print_result "$test_name" 1 "unexpected result: ${result}"
+		return 0
+	fi
+	print_result "$test_name" 0
+	return 0
+}
+
+test_profile_model_bundle_merges_multi_harness_fixtures() {
+	local test_name="profile model bundle merges OpenCode, OpenCode 2, Antigravity and Codex without double-counting"
+	TEST_DIR=$(make_canonical_temp_dir) || return 1
+	local fake_home="${TEST_DIR}/home"
+	local obs_dir="${fake_home}/.aidevops/.agent-workspace/observability"
+	local v2_dir="${fake_home}/.aidevops/runtimes/opencode-v2/data/opencode"
+	local ag_dir="${fake_home}/.gemini/antigravity/brain/conv-1/.system_generated/logs"
+	mkdir -p "$obs_dir" "$v2_dir" "$ag_dir"
+	local now_iso now_ms
+	now_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	now_ms=$(($(date +%s) * 1000))
+	sqlite3 "${obs_dir}/llm-requests.db" "CREATE TABLE llm_requests (timestamp TEXT, model_id TEXT, session_id TEXT, tokens_input INTEGER, tokens_output INTEGER, tokens_cache_read INTEGER, tokens_cache_write INTEGER, cost REAL, duration_ms REAL);
+		INSERT INTO llm_requests VALUES ('${now_iso}', 'claude-opus-4-6', 'v1-s1', 100, 20, 400, 0, 0.1, 2000);
+		INSERT INTO llm_requests VALUES ('${now_iso}', 'claude-opus-4-6', 'v2-logged', 100, 20, 400, 0, 0.1, 2000);
+		INSERT INTO llm_requests VALUES ('${now_iso}', 'fake-model', 'bad-s1', 999, 999, 0, 0, 0.0, 1000);"
+	sqlite3 "${v2_dir}/opencode.db" "CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, time_created INTEGER, data TEXT);
+		INSERT INTO session_message VALUES ('m1', 'v2-logged', 'assistant', ${now_ms}, '{\"model\":{\"id\":\"claude-opus-4-6\"},\"tokens\":{\"input\":100,\"output\":20,\"cache\":{\"read\":400,\"write\":0}},\"time\":{\"created\":${now_ms},\"completed\":$((now_ms + 2000))}}');
+		INSERT INTO session_message VALUES ('m2', 'v2-unlogged', 'assistant', ${now_ms}, '{\"model\":{\"id\":\"gpt-5.4\"},\"tokens\":{\"input\":200,\"output\":40,\"cache\":{\"read\":600,\"write\":0}},\"time\":{\"created\":${now_ms},\"completed\":$((now_ms + 3000))}}');"
+	printf '{"type":"PLANNER_RESPONSE","created_at":"%s","model":"gemini-4-neon-tiered-high","input_tokens":300,"output_tokens":50,"cache_read_tokens":1000}\n' "$now_iso" >"${ag_dir}/transcript.jsonl"
+
+	local bundle
+	bundle=$(
+		HOME="$fake_home"
+		SCRIPT_DIR="${SOURCE_HELPER%/*}"
+		OBS_DB_FILE="${obs_dir}/llm-requests.db"
+		OPENCODE_DB_FILE="${fake_home}/.local/share/opencode/opencode.db"
+		OPENCODE_ARCHIVE_DB_FILE="${fake_home}/.local/share/opencode/opencode-archive.db"
+		METRICS_FILE="${obs_dir}/metrics.jsonl"
+		unset _PROFILE_README_DATA_LIB_LOADED _PROFILE_README_USAGE_ROLLUP_LIB_LOADED PROFILE_HARNESS_USAGE_DISABLED
+		# shellcheck source=../profile-readme-data-lib.sh
+		source "$SOURCE_DATA_LIB"
+		_get_profile_model_usage_bundle
+	)
+	local check
+	check=$(printf '%s' "$bundle" | jq -r '
+		(.harnesses | INDEX(.harness)) as $h
+		| (.all | INDEX(.model)) as $m
+		| [
+			.status,
+			($h["opencode"].requests_all // 0),
+			($h["opencode-v2"].requests_all // 0),
+			($h["antigravity"].requests_all // 0),
+			($m["gemini-4-neon"].requests // 0),
+			($m["fake-model"].requests // 0)
+		] | @tsv' 2>/dev/null || true)
+	if [[ "$check" != $'ok\t1\t2\t1\t1\t0' ]]; then
+		print_result "$test_name" 1 "unexpected multi-harness bundle: check=${check} bundle=${bundle}"
+		return 0
+	fi
+	print_result "$test_name" 0
 	return 0
 }
