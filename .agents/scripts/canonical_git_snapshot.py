@@ -111,3 +111,46 @@ def is_isolated_opencode_snapshot(
     ):
         return False
     return _snapshot_storage_is_private(real_git_path, identity)
+
+
+def _snapshot_git_dir_value(prefix: list[str]) -> str:
+    """Return the explicit --git-dir value from an already-validated prefix."""
+    remaining = iter(prefix)
+    for option in remaining:
+        if option == "--git-dir":
+            return next(remaining, "")
+        if option.startswith("--git-dir="):
+            return option.split("=", 1)[1]
+    return ""
+
+
+def is_isolated_opencode_snapshot_init(cwd: str, prefix: list[str], args: list[str]) -> bool:
+    """Permit `git init` that bootstraps a private OpenCode snapshot store."""
+    if args not in ([], ["-q"], ["--quiet"], ["--bare"]):
+        return False
+    #aidevops:trust-boundary -- init target must lie strictly inside the snapshot root.
+    if any(os.environ.get(name) for name in (
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_TEMPLATE_DIR",
+    )) or not _snapshot_prefix_is_safe(prefix):
+        return False
+    data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    value = _snapshot_git_dir_value(prefix)
+    if not data_home.is_absolute() or not value:
+        return False
+    root = data_home / "opencode/snapshot"
+    if root.resolve() != root:
+        return False
+    target = Path(os.path.normpath(os.path.join(cwd, value)))
+    if root not in target.parents or target.name == ".git":
+        return False
+    if is_registered_common_dir(str(target)):
+        return False
+    # No symlink may appear on the path from the snapshot root to the target.
+    current = root
+    for part in target.relative_to(root).parts:
+        current = current / part
+        if current.is_symlink():
+            return False
+    return not target.exists() or _snapshot_has_private_files(target)

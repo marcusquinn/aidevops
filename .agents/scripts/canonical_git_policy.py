@@ -21,7 +21,9 @@ from canonical_git_repository import git_output as _git_output
 from canonical_git_repository import is_canonical as _is_canonical
 from canonical_git_repository import real_git as real_git
 from canonical_git_repository import reset_probe_memo
-from canonical_git_snapshot import is_isolated_opencode_snapshot
+from canonical_git_snapshot import (
+    is_isolated_opencode_snapshot, is_isolated_opencode_snapshot_init,
+)
 from canonical_git_worktree import (
     classify_linked_operation as _classify_linked_operation,
     git_repo_identity as _git_repo_identity,
@@ -256,6 +258,8 @@ def classify_git_argv(
     if early:
         return early
     if subcommand == "init":
+        if is_isolated_opencode_snapshot_init(effective_cwd, prefix, args):
+            return True, "isolated OpenCode snapshot initialisation"
         # GH#41602: init acts on its explicit destination, never on the caller's cwd.
         return classify_init(real_git_path, effective_cwd, prefix, args, check_unresolved)
     try:
