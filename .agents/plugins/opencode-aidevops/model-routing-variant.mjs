@@ -12,7 +12,7 @@ export function normalizeInteractiveDefault(value) {
 }
 
 export function normalizeSpecialistAdvisor(value) {
-  const normalized = normalizeModelVariant(value, ["low", "medium", "high"]);
+  const normalized = normalizeModelVariant(value, ["low", "medium", "high", "xhigh", "max"]);
   if (normalized?.variant === "low") normalized.variant = "medium";
   return normalized;
 }
