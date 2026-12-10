@@ -769,8 +769,19 @@ _dch_interactive_fence_blocks() {
 	local repo_slug="$2"
 	declare -F _interactive_claim_fence_blocks_dispatch >/dev/null 2>&1 || return 1
 	_interactive_claim_fence_blocks_dispatch "$issue_number" "$repo_slug" || return 1
-	printf 'CLAIM_BLOCKED: live_interactive_owner issue=#%s repo=%s\n' \
-		"$issue_number" "$repo_slug"
+	# GH#41326: emit canonical reason token + clearing condition alongside the block.
+	local block_reason="live_interactive_owner"
+	local clearing="interactive owner releases claim, exits (release-if-dead), or lease expires"
+	if ! declare -F ownership_extract_claim_block_reason >/dev/null 2>&1 &&
+		[[ -r "${DISPATCH_CLAIM_HELPER_DIR:-}/ownership-resolver.sh" ]]; then
+		# shellcheck source=ownership-resolver.sh
+		source "${DISPATCH_CLAIM_HELPER_DIR}/ownership-resolver.sh" || true
+	fi
+	if [[ -n "${OWNERSHIP_REASON_LIVE_INTERACTIVE:-}" ]]; then
+		block_reason="$OWNERSHIP_REASON_LIVE_INTERACTIVE"
+	fi
+	printf 'CLAIM_BLOCKED: %s issue=#%s repo=%s clearing=%s\n' \
+		"$block_reason" "$issue_number" "$repo_slug" "$clearing"
 	return 0
 }
 

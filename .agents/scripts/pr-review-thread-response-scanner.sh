@@ -689,11 +689,24 @@ _prrts_review_thread_summary() {
 	return 0
 }
 
-# GH#38291: an origin:interactive PR belongs to its session until pulse
-# confirms an idle-session handover (origin:worker-takeover). GH#36647 applies
-# this to the repo-wide scan; the targeted dispatch-pr path needs it too.
+# GH#38291 / GH#41326: an interactive PR belongs to its session until handover
+# (`origin:worker-takeover` / `handover` transition), release, or lease expiry.
+# Delegates to ownership-resolver.sh (read-both labels + transition comments),
+# falling back to the label guard with resolver_unavailable if unreadable.
 _prrts_interactive_pr_owned_by_session() {
-	local labels=",${1:-},"
+	local labels_csv="${1:-}"
+	local comments_file="${2:-}"
+	local or_dir="${BASH_SOURCE[0]%/*}"
+	[[ "$or_dir" == "${BASH_SOURCE[0]}" ]] && or_dir="."
+	if ! declare -F ownership_pr_owned_by_session >/dev/null 2>&1 && [[ -r "${or_dir}/ownership-resolver.sh" ]]; then
+		# shellcheck source=ownership-resolver.sh
+		source "${or_dir}/ownership-resolver.sh" || true
+	fi
+	if declare -F ownership_pr_owned_by_session >/dev/null 2>&1; then
+		ownership_pr_owned_by_session "$labels_csv" "$comments_file"
+		return $?
+	fi
+	local labels=",${labels_csv},"
 	if [[ "$labels" == *,origin:interactive,* && "$labels" != *,origin:worker-takeover,* ]]; then
 		return 0
 	fi
