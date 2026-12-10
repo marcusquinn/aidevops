@@ -310,7 +310,14 @@ Retirement is O(1) (GH#41612). A tree that passes the re-check is renamed into
 same filesystem) and only its own Git admin directory is dropped at once, never a
 repository-wide prune; that rename is the point of no return, exactly like the
 removal it replaces. `worktree-trash-reap.py`
-(`reclaim/trash.py`) then deletes trash entries with `rm -rf` at niceness 19. It
+(`worker_lifecycle/trash.py`, shared with registry retirement since GH#42504)
+then deletes trash entries with `rm -rf` at niceness 19, but only once they are
+older than the grace period: every move stamps the entry's mtime, and entries
+younger than `AIDEVOPS_WORKTREE_TRASH_GRACE_SECONDS` (default 172800, 48 h; the
+launchers pass it as `--grace-seconds`) are kept and counted as
+`deferred_grace`. Within the grace period one `mv` back restores a tree. Expired
+orphan-quarantine buckets keep their old mtime (`mv` does not stamp), so they are
+reaped at once as before. It
 is launched in its own session by `pulse-cleanup-worktree-removal.sh` right after
 every reclaim pass, including one that failed part-way, from both the async
 cleanup helper and the inline pulse preflight stage, so it runs outside every

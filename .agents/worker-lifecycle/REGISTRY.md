@@ -57,7 +57,7 @@ events are not read; the report states the earliest event still in the journal.
 | junk admission (`parent-retired`, see [ABSENCE.md](ABSENCE.md)) | — | 0 | reconciled when examined |
 | `pull-request-state-unavailable` / `-unknown` (deferred network) | next pass | none | never counts toward a TTL |
 | `open-pull-request` / `pull-request-open` | 6 h | 14 d | report |
-| `pull-request-not-found` | 24 h | 7 d | retire (disabled until Git-ref preservation, 4c of #41982) |
+| `pull-request-not-found` | 24 h | 7 d | retire (enabled by GH#42504: WIP ref verified first, trash grace) |
 | `waiting-for-runs` / `runs-not-confirmed-ended` | 1 h | 7 d | report |
 | `retry-required` | next pass | none | never counts toward a TTL |
 | `persistent-agent-worktree`, `outside-maintenance-scope` | 24 h | none | — |
@@ -74,8 +74,12 @@ unavailable PR lookup never ages a tree. Retired or reconciled rows are
 forgotten; failures leave the entry to the quarantine's backoff.
 
 When accrued time reaches the TTL the row is reported as `needs-attention`
-(`needs_attention`, `needs_attention_reasons`); it stays held and is never
-removed by age: no TTL action retires anything in this release. The schedule
+(`needs_attention`, `needs_attention_reasons`) with its `ttl_action`. `retire`
+is enabled since GH#42504 for `pull-request-not-found` only, because every
+retirement first pins a verified WIP ref and lands in the trash for the grace
+period; preservation failures, Git locks and unknown reasons stay `report`. The
+expiry itself still removes nothing: the row stays held until a pass retires it
+through every retirement guard. The schedule
 only delays examination; an unreadable file means every row is examined. The
 Pulse line `Lifecycle cleanup:` carries `needs_attention=<n>`, and at most once
 per day `Cleanup needs-attention: <reason>=<count>,...` lists the reasons.

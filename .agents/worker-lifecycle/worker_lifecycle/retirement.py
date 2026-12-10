@@ -22,7 +22,6 @@ import json
 import os
 from pathlib import Path
 import subprocess  # nosec B404 # classify Git failures only; execution is via _run
-import tempfile
 from uuid import UUID
 
 from .archive_path import validate_archive_path

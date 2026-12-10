@@ -206,6 +206,37 @@ are reported as `retirement_deferred` and reviewed again next pass. The Pulse
 log shows `examined=`, `queued=` and `deferred=`. One slow retirement no
 longer ends the review of every other row.
 
+### Removal: rename into the trash (GH#42504)
+
+Registry retirement no longer deletes. A new plan journals `retirement-planned`
+with `removal_mode: trash-rename` and its fixed `trash_target`,
+`<worktree-base>/.reclaim-trash/<name>.<generation_id>`. Right before mutation
+it re-verifies the WIP ref, owner evidence, Git locks, directory identity and
+snapshot, then renames the tree there (the commit point; same parent, so the
+same filesystem). One transaction journals `worktree-retired` and releases the
+closed admission; `git --git-dir <common> worktree prune` follows, best-effort
+(`worktree_prune_pending` when it fails). A pass killed between the rename and
+that transaction finishes from the trash entry, bound by its inode, on the next
+run. A failed rename (`EXDEV` included) keeps the tree and refuses; nothing
+falls back to recursive deletion. Pre-GH#42504 plans with a private
+`.lifecycle-retire-*` container still resume through the native move/remove
+path. The shared `worker_lifecycle/trash.py` executor stamps each entry's mtime
+at the move, and the reaper deletes only entries older than the grace period
+(default 48 h, `AIDEVOPS_WORKTREE_TRASH_GRACE_SECONDS` or `--grace-seconds`);
+within it one `mv` restores the tree.
+
+### Age-based TTL actions
+
+"Age is never evidence" still holds for every removal decision above. Its one
+deliberate replacement (#41982 item 5) is the hold-policy TTL action `retire`
+(`worker_lifecycle/hold_policy.py`), enabled only for `pull-request-not-found`
+(no PR, runs ended). It is allowed because removal is now recoverable twice
+over: the uncommitted state is a verified `refs/aidevops/wip/<generation>` ref
+(GH#42502) and the tree itself stays restorable in the trash for the grace
+period. Preservation failures, Git locks and unknown reasons keep `report` and
+are never retired by age. The expiry names the action; it removes nothing
+outside a retirement that passes every guard.
+
 ### Never-bound generations
 
 A crash, reboot or refused lease between enrollment and the worker's `admit`

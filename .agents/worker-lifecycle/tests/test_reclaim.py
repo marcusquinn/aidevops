@@ -624,7 +624,10 @@ class EvidenceTests(GitFixture):
         outside.mkdir()
         (outside / "keep.txt").write_text("keep\n", encoding="utf-8")
         (next(trash.iterdir()) / "link").symlink_to(outside, target_is_directory=True)
+        # GH#42504: a fresh entry stays restorable for the grace period.
         receipt = trash_module.reap(self.root)
+        self.assertEqual((receipt["reaped"], receipt["deferred_grace"]), (0, 1), receipt)
+        receipt = trash_module.reap(self.root, grace_seconds=0)
         self.assertEqual((receipt["reaped"], receipt["failed"]), (1, 0), receipt)
         self.assertEqual(list(trash.iterdir()), [])
         self.assertTrue((outside / "keep.txt").exists())
