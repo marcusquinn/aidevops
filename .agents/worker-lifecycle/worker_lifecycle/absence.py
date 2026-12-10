@@ -46,26 +46,19 @@ class RetiredParents:
     # Per-user runtime directory holding ephemeral ``aidevops-sbx-*`` sandboxes.
     runtime: Path | None = None
 
-    def _in_sandbox(self, path: Path) -> bool:
-        """True for a path inside ``<runtime>/aidevops-sbx-*/``, never the root itself."""
-        # The runtime directory must exist: an unmounted one proves nothing.
-        if (self.runtime is None or not path.is_relative_to(self.runtime)
-                or not self.runtime.is_dir()):
-            return False
-        parts = path.relative_to(self.runtime).parts
-        return len(parts) > 1 and parts[0].startswith(SANDBOX_PREFIX)
-
     def covers(self, path: Path) -> bool:
-        """True when ``path`` and its parent are gone below an existing anchor."""
+        """True when ``path`` and its parent are gone below an existing anchor.
+
+        An ephemeral sandbox path vanishes with its session; callers still
+        require every bound run to have ended before releasing it.
+        """
         if not path.is_absolute() or path in self.canonical:
             return False
         if self.base is not None and path.parent == self.base:
             return False
         if not _absent(path) or not _absent(path.parent):
             return False
-        if self._in_sandbox(path):
-            # Ephemeral sandboxes vanish with their session; callers still
-            # require every bound run to have ended before releasing.
+        if _in_sandbox(self.runtime, path):
             return True
         for ancestor in path.parents:
             try:
@@ -90,11 +83,20 @@ def retired_parents(
 
 def _runtime_directory() -> Path | None:
     """The per-user runtime directory (``$XDG_RUNTIME_DIR``, else ``/run/user/<uid>``)."""
-    configured = os.environ.get("XDG_RUNTIME_DIR")
-    if configured and Path(configured).is_absolute():
-        return Path(os.path.realpath(configured))
-    getuid = getattr(os, "getuid", None)
-    return Path("/run/user") / str(getuid()) if getuid else None
+    configured = os.environ.get("XDG_RUNTIME_DIR", "")
+    fallback = f"/run/user/{os.getuid()}" if hasattr(os, "getuid") else ""
+    chosen = configured if os.path.isabs(configured) else fallback
+    return Path(os.path.realpath(chosen)) if chosen else None
+
+
+def _in_sandbox(runtime: Path | None, path: Path) -> bool:
+    """True for a path inside ``<runtime>/aidevops-sbx-*/``, never the root itself.
+
+    The runtime directory must exist: an unmounted one proves nothing.
+    """
+    parts = path.relative_to(runtime).parts if runtime and path.is_relative_to(runtime) else ()
+    return bool(runtime and runtime.is_dir() and len(parts) > 1
+                and parts[0].startswith(SANDBOX_PREFIX))
 
 
 def _parent_confirmed(parent: DirectoryHandle | RetiredParents, path: Path) -> bool:

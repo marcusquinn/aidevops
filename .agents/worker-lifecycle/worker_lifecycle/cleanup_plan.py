@@ -170,11 +170,10 @@ def _refresh_runs(
             continue
         identity = ProcessIdentity.from_dict(json.loads(row["identity"]))
         observation = adapter.observe(identity)
-        if observation.status == "alive" and is_reviewing():
-            # A review is read-only: a live run needs no write transaction; only
-            # an ended run must be persisted, and that always is.
-            continue
-        if not store.refresh_unchanged(row["run_id"], row["version"], observation):
+        # A review is read-only: a live run needs no write transaction; only an
+        # ended run must be persisted, and that always is.
+        persist = observation.status != "alive" or not is_reviewing()
+        if persist and not store.refresh_unchanged(row["run_id"], row["version"], observation):
             store.observe(str(uuid4()), row["run_id"], row["version"], observation)
 
 
