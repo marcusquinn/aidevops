@@ -17,6 +17,10 @@ from _knowledge_social_share_catalog import (
     _state,
     _state_row,
 )
+from _knowledge_social_share_mldsa import (
+    decode_stored_pq_signing,
+    verify_pinned_pq_signing,
+)
 from _knowledge_social_share_crypto import (
     KEM_ALGORITHM,
     MLKEM768_PUBLIC_BYTES,
@@ -41,7 +45,8 @@ def authorized_export(
         _require_capability(connection, state, principal_id, "knowledge.manage")
         rows = connection.execute(
             """SELECT DISTINCT d.principal_id,d.device_id,d.signing_public_key,
-                               d.encryption_public_key,d.kem_algorithm,d.kem_public_key
+                               d.encryption_public_key,d.kem_algorithm,d.kem_public_key,
+                               d.pq_signature_algorithm,d.pq_signing_public_key
                  FROM workspace_device_grants wd
                  JOIN principal_devices d ON d.device_id=wd.device_id
                     AND d.principal_id=wd.principal_id
@@ -66,6 +71,7 @@ def authorized_export(
             )
             if kem_pub is not None and kem_alg != KEM_ALGORITHM:
                 raise ShareError("SOCIAL_SHARE_IDENTITY_INVALID", "unsupported stored KEM algorithm", 3)
+            pq_sig_alg, pq_sig_pub = decode_stored_pq_signing(row, b64d, ShareError)
             recipients.append(
                 PublicIdentity(
                     str(row["principal_id"]),
@@ -74,6 +80,8 @@ def authorized_export(
                     b64d(str(row["encryption_public_key"]), "encryption public key", 32),
                     kem_alg,
                     kem_pub,
+                    pq_sig_alg,
+                    pq_sig_pub,
                 )
             )
         if not recipients:
@@ -135,7 +143,7 @@ def authorized_import(
             ),
         ).fetchone()
         trusted = connection.execute(
-            """SELECT d.signing_public_key FROM workspace_device_grants wd
+            """SELECT d.signing_public_key,d.pq_signature_algorithm,d.pq_signing_public_key FROM workspace_device_grants wd
                  JOIN principal_devices d ON d.device_id=wd.device_id
                     AND d.principal_id=wd.principal_id
                  JOIN principals p ON p.principal_id=wd.principal_id
@@ -169,6 +177,7 @@ def authorized_import(
             or str(trusted["signing_public_key"]) != b64e(sender.signing_public_key)
         ):
             raise ShareError("SOCIAL_SHARE_SENDER_MISMATCH", "workspace sender is not trusted", 4)
+        verify_pinned_pq_signing(trusted, sender, b64e, ShareError)
         if (
             header.get("workspace_id") != state.workspace_id
             or header.get("corpus_id") != state.corpus_id
@@ -298,6 +307,7 @@ def _require_revocation_sender(
         raise ShareError("SOCIAL_SHARE_SENDER_MISMATCH", "revocation is not from workspace owner", 4)
     if str(trusted["signing_public_key"]) != b64e(sender.signing_public_key):
         raise ShareError("SOCIAL_SHARE_SENDER_MISMATCH", "revocation is not from workspace owner", 4)
+    verify_pinned_pq_signing(trusted, sender, b64e, ShareError)
 
 
 def _same_revocation_event(
@@ -325,7 +335,7 @@ def apply_revocation(
         revoked = validate_opaque(record.get("revoked_principal_id"), "principal_id")
         generation = int(record["key_generation"])
         trusted = connection.execute(
-            """SELECT d.signing_public_key FROM workspace_device_grants wd
+            """SELECT d.signing_public_key,d.pq_signature_algorithm,d.pq_signing_public_key FROM workspace_device_grants wd
                  JOIN principal_devices d ON d.device_id=wd.device_id
                     AND d.principal_id=wd.principal_id
                 WHERE wd.workspace_id=? AND d.principal_id=? AND d.device_id=?

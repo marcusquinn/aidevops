@@ -36,6 +36,10 @@ from _knowledge_social_share_crypto import (
     validate_opaque,
     validate_positive_int,
 )
+from _knowledge_social_share_mldsa import (
+    sign_record_envelope,
+    verify_record_envelope_pq,
+)
 from _knowledge_social_share_pq import (
     BATCH_SCHEMA_PQ,
     dispatch_unwrap_content_key,
@@ -86,8 +90,6 @@ def _validated_signed_record(
     kind: str,
     allowed_schemas: tuple[int, ...] = (SCHEMA_VERSION,),
 ) -> dict[str, Any]:
-    if set(envelope) != {"record", "signature"}:
-        raise ShareError("SOCIAL_SHARE_INVALID", "sharing envelope fields are invalid", 3)
     record = envelope.get("record")
     if not isinstance(record, dict):
         raise ShareError("SOCIAL_SHARE_INVALID", "sharing record is missing", 3)
@@ -101,6 +103,7 @@ def _validated_signed_record(
             4,
         )
     _verify(record, envelope.get("signature"), sender.signing_public_key)
+    verify_record_envelope_pq(envelope, record, sender, (b64e, b64d, canonical_json, ShareError))
     return record
 
 
@@ -142,7 +145,7 @@ def create_grant_envelope(
         "capabilities": normalized,
         "created_at": int(time.time()),
     }
-    return {"record": record, "signature": _sign(record, sender.signing_private_key)}
+    return sign_record_envelope(record, sender, _sign, (b64e, canonical_json, ShareError))
 
 
 def open_grant_envelope(
@@ -323,7 +326,7 @@ def create_batch_envelope(
             "ciphertext": b64e(ciphertext),
         },
     }
-    return {"record": record, "signature": _sign(record, sender.signing_private_key)}
+    return sign_record_envelope(record, sender, _sign, (b64e, canonical_json, ShareError))
 
 
 def _validated_batch_record(
@@ -496,7 +499,7 @@ def create_revocation_envelope(
     }
     if scope.key_generation < 2:
         raise ShareError("SOCIAL_SHARE_INVALID", "revocation must rotate the key generation", 3)
-    return {"record": record, "signature": _sign(record, sender.signing_private_key)}
+    return sign_record_envelope(record, sender, _sign, (b64e, canonical_json, ShareError))
 
 
 def open_revocation_envelope(
