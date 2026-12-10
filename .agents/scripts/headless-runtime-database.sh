@@ -950,6 +950,7 @@ _replay_preserved_worker_dbs() {
 # Succeed when the session is in the shared active DB, restoring it from the
 # archive first when needed (inactive worker sessions are archived after 7 days).
 # Args: $1 = shared opencode.db path, $2 = session id.
+# Returns: 0 active, 1 confirmed absent after restore, 2 query/restore failure.
 #######################################
 _ensure_shared_session_active() {
 	local shared_db="$1"
@@ -957,10 +958,10 @@ _ensure_shared_session_active() {
 	local session_id_sql session_exists session_table
 	session_id_sql=$(sql_escape "$session_id")
 	session_table=$(_headless_session_table "$shared_db")
-	session_exists=$(sqlite3_with_timeout "$shared_db" "${_HEADLESS_SQL_SELECT} COUNT(*) FROM ${session_table} WHERE id = '${session_id_sql}';" 2>/dev/null) || return 1
+	session_exists=$(sqlite3_with_timeout "$shared_db" "${_HEADLESS_SQL_SELECT} COUNT(*) FROM ${session_table} WHERE id = '${session_id_sql}';" 2>/dev/null) || return 2
 	[[ "$session_exists" != "1" ]] || return 0
-	_restore_archived_worker_session "$shared_db" "$session_id" || return 1
-	session_exists=$(sqlite3_with_timeout "$shared_db" "${_HEADLESS_SQL_SELECT} COUNT(*) FROM ${session_table} WHERE id = '${session_id_sql}';" 2>/dev/null) || return 1
+	_restore_archived_worker_session "$shared_db" "$session_id" || return 2
+	session_exists=$(sqlite3_with_timeout "$shared_db" "${_HEADLESS_SQL_SELECT} COUNT(*) FROM ${session_table} WHERE id = '${session_id_sql}';" 2>/dev/null) || return 2
 	[[ "$session_exists" == "1" ]] || return 1
 	return 0
 }

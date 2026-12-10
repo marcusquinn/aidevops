@@ -205,6 +205,7 @@ _persisted_session_head_merged() {
 _v2_persisted_session_unresumable_reason() {
 	local session_id="$1"
 	local shared_db=""
+	local session_status=0
 	[[ -n "$session_id" ]] || return 1
 	declare -F _headless_opencode_profile_is_v2 >/dev/null 2>&1 || return 1
 	_headless_opencode_profile_is_v2 || return 1
@@ -219,8 +220,13 @@ _v2_persisted_session_unresumable_reason() {
 		printf '%s' "v2_store_absent"
 		return 0
 	fi
-	if ! _ensure_shared_session_active "$shared_db" "$session_id" >/dev/null 2>&1; then
-		printf '%s' "v2_session_not_in_store"
+	_ensure_shared_session_active "$shared_db" "$session_id" >/dev/null 2>&1 || session_status=$?
+	if [[ "$session_status" -ne 0 ]]; then
+		if [[ "$session_status" -eq 1 ]]; then
+			printf '%s' "v2_session_not_in_store"
+		else
+			printf '%s' "v2_store_uncheckable"
+		fi
 		return 0
 	fi
 	return 1
@@ -240,6 +246,15 @@ _v2_resumed_session_failed_without_activity() {
 	[[ -z "${permission_request_file:-}" || ! -f "$permission_request_file" ]] || return 1
 	declare -F output_has_activity >/dev/null 2>&1 || return 1
 	[[ "$(output_has_activity "$output_file" 2>/dev/null || printf '%s' "1")" == "0" ]] || return 1
+	declare -F classify_failure_reason >/dev/null 2>&1 || return 1
+	# Preserve identified provider/runtime errors for the normal result handler.
+	# Isolate classifier globals so this eligibility probe cannot alter feedback.
+	if ! (
+		classify_failure_reason "$output_file" "$exit_code" >/dev/null || exit 1
+		[[ "${_failure_classification_source:-}" == "default_local" ]]
+	); then
+		return 1
+	fi
 	return 0
 }
 
@@ -576,6 +591,7 @@ _retry_run_attempt_without_stale_session() {
 		_run_watchdog_survivors=$(tr '\n' ' ' <"$survivors_marker" 2>/dev/null | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//') || _run_watchdog_survivors=""
 		rm -f "$survivors_marker"
 	fi
+	_rl_fast_sentinel="${exit_code_file}.rate_limit_fast"
 	rm -f "$exit_code_file"
 	return 0
 }
