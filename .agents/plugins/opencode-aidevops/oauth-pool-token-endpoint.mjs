@@ -93,35 +93,27 @@ export function getAnthropicUserAgent() {
 // Per-provider cooldown state (in-memory, process-lifetime)
 // ---------------------------------------------------------------------------
 
-let tokenEndpointCooldownUntil = 0;
-let openaiTokenEndpointCooldownUntil = 0;
-let cursorProxyCooldownUntil = 0;
-let googleTokenEndpointCooldownUntil = 0;
-let xaiTokenEndpointCooldownUntil = 0;
+const endpointCooldowns = {
+  anthropic: 0,
+  openai: 0,
+  cursor: 0,
+  google: 0,
+  xai: 0,
+};
 
 // ---------------------------------------------------------------------------
 // Cooldown accessors (exported for oauth-pool-display.mjs / oauth-pool.mjs)
 // ---------------------------------------------------------------------------
 
 export function getEndpointCooldownValue(prov) {
-  const map = {
-    anthropic: tokenEndpointCooldownUntil,
-    openai: openaiTokenEndpointCooldownUntil,
-    google: googleTokenEndpointCooldownUntil,
-    xai: xaiTokenEndpointCooldownUntil,
-  };
-  return map[prov] ?? cursorProxyCooldownUntil;
+  return endpointCooldowns[prov] ?? endpointCooldowns.cursor;
 }
 
 export function resetEndpointCooldown(prov) {
-  const setters = {
-    cursor: () => { const g = cursorProxyCooldownUntil > Date.now(); cursorProxyCooldownUntil = 0; return g; },
-    openai: () => { const g = openaiTokenEndpointCooldownUntil > Date.now(); openaiTokenEndpointCooldownUntil = 0; return g; },
-    google: () => { const g = googleTokenEndpointCooldownUntil > Date.now(); googleTokenEndpointCooldownUntil = 0; return g; },
-    xai: () => { const g = xaiTokenEndpointCooldownUntil > Date.now(); xaiTokenEndpointCooldownUntil = 0; return g; },
-    anthropic: () => { const g = tokenEndpointCooldownUntil > Date.now(); tokenEndpointCooldownUntil = 0; return g; },
-  };
-  return (setters[prov] || setters.anthropic)();
+  const key = Object.hasOwn(endpointCooldowns, prov) ? prov : "anthropic";
+  const wasActive = endpointCooldowns[key] > Date.now();
+  endpointCooldowns[key] = 0;
+  return wasActive;
 }
 
 // ---------------------------------------------------------------------------
@@ -209,7 +201,7 @@ function curlTokenEndpoint(url, options, context) {
 // ---------------------------------------------------------------------------
 
 async function fetchProviderTokenEndpoint(opts, context) {
-  const gated = checkCooldownGate(opts.cooldownUntil, context, opts.providerLabel);
+  const gated = checkCooldownGate(endpointCooldowns[opts.provider], context, opts.providerLabel);
   if (gated) return gated;
 
   const response = curlTokenEndpoint(opts.url, {
@@ -221,7 +213,7 @@ async function fetchProviderTokenEndpoint(opts, context) {
 
   if (response.status === 429) {
     const cdMs = parseRetryAfterCooldown(response.headers.get("retry-after"));
-    opts.setCooldown(Date.now() + cdMs);
+    endpointCooldowns[opts.provider] = Date.now() + cdMs;
     console.error(`[aidevops] OAuth pool: ${context} rate limited by ${opts.providerLabel}. Cooldown ${Math.ceil(cdMs / 60000)}m.`);
   } else if (!response.ok) {
     console.error(`[aidevops] OAuth pool: ${context} failed: HTTP ${response.status}`);
@@ -236,47 +228,43 @@ async function fetchProviderTokenEndpoint(opts, context) {
 
 export async function fetchTokenEndpoint(body, context) {
   return fetchProviderTokenEndpoint({
+    provider: "anthropic",
     url: ANTHROPIC_TOKEN_ENDPOINT,
     userAgent: ANTHROPIC_USER_AGENT,
     body,
-    cooldownUntil: tokenEndpointCooldownUntil,
     providerLabel: "Anthropic",
-    setCooldown: (until) => { tokenEndpointCooldownUntil = until; },
   }, context);
 }
 
 export async function fetchOpenAITokenEndpoint(params, context) {
   return fetchProviderTokenEndpoint({
+    provider: "openai",
     url: OPENAI_TOKEN_ENDPOINT,
     userAgent: OPENCODE_USER_AGENT,
     body: params.toString(),
     contentType: "application/x-www-form-urlencoded",
-    cooldownUntil: openaiTokenEndpointCooldownUntil,
     providerLabel: "OpenAI",
-    setCooldown: (until) => { openaiTokenEndpointCooldownUntil = until; },
   }, context);
 }
 
 export async function fetchGoogleTokenEndpoint(body, context) {
   return fetchProviderTokenEndpoint({
+    provider: "google",
     url: GOOGLE_TOKEN_ENDPOINT,
     userAgent: ANTHROPIC_USER_AGENT,
     body,
-    cooldownUntil: googleTokenEndpointCooldownUntil,
     providerLabel: "Google",
-    setCooldown: (until) => { googleTokenEndpointCooldownUntil = until; },
   }, context);
 }
 
 export async function fetchXAITokenEndpoint(params, context) {
   return fetchProviderTokenEndpoint({
+    provider: "xai",
     url: XAI_TOKEN_ENDPOINT,
     userAgent: OPENCODE_USER_AGENT,
     body: params.toString(),
     contentType: "application/x-www-form-urlencoded",
     accept: "application/json",
-    cooldownUntil: xaiTokenEndpointCooldownUntil,
     providerLabel: "xAI",
-    setCooldown: (until) => { xaiTokenEndpointCooldownUntil = until; },
   }, context);
 }

@@ -42,40 +42,50 @@ export function interpretOpenAIValidityStatus(status) {
   return interpretValidityStatus(status, false);
 }
 
+const PROVIDER_HEALTH_PROBES = {
+  anthropic: {
+    url: "https://api.anthropic.com/v1/models",
+    options: (token) => ({
+      method: "GET",
+      headers: {
+        "Authorization": `Bearer ${token}`,
+        "User-Agent": ANTHROPIC_USER_AGENT,
+        "anthropic-version": "2023-06-01",
+        "anthropic-beta": "oauth-2025-04-20",
+      },
+    }),
+    interpret: (status) => interpretValidityStatus(status, true),
+  },
+  openai: {
+    url: "https://api.openai.com/v1/models",
+    options: (token) => ({
+      headers: { "Authorization": `Bearer ${token}`, "User-Agent": OPENCODE_USER_AGENT },
+    }),
+    interpret: interpretOpenAIValidityStatus,
+  },
+  google: {
+    url: GOOGLE_HEALTH_CHECK_URL,
+    options: (token) => ({ headers: { "Authorization": `Bearer ${token}` } }),
+    interpret: (status) => interpretValidityStatus(status, true, "OK (403 -- token valid, check AI Pro/Ultra subscription)"),
+  },
+  xai: {
+    url: XAI_HEALTH_CHECK_URL,
+    options: (token) => ({
+      headers: { "Authorization": `Bearer ${token}`, "User-Agent": OPENCODE_USER_AGENT },
+    }),
+    interpret: (status) => interpretValidityStatus(status, true, "OK (403 -- token valid, check SuperGrok subscription/entitlement)"),
+  },
+};
+
 async function checkAccountTokenValidity(prov, account) {
+  const probe = PROVIDER_HEALTH_PROBES[prov];
+  if (!probe) return `(skipped -- ${prov} uses proxy)`;
   try {
-    if (prov === "anthropic") {
-      const r = await fetch("https://api.anthropic.com/v1/models", {
-        method: "GET",
-        headers: {
-          "Authorization": `Bearer ${account.access}`,
-          "User-Agent": ANTHROPIC_USER_AGENT,
-          "anthropic-version": "2023-06-01",
-          "anthropic-beta": "oauth-2025-04-20",
-        },
-      });
-      return interpretValidityStatus(r.status, true);
-    }
-    if (prov === "openai") {
-      const r = await fetch("https://api.openai.com/v1/models", {
-        headers: { "Authorization": `Bearer ${account.access}`, "User-Agent": OPENCODE_USER_AGENT },
-      });
-      return interpretOpenAIValidityStatus(r.status);
-    }
-    if (prov === "google") {
-      const r = await fetch(GOOGLE_HEALTH_CHECK_URL, {
-        headers: { "Authorization": `Bearer ${account.access}` },
-      });
-      return interpretValidityStatus(r.status, true, "OK (403 -- token valid, check AI Pro/Ultra subscription)");
-    }
-    if (prov === "xai") {
-      const r = await fetch(XAI_HEALTH_CHECK_URL, {
-        headers: { "Authorization": `Bearer ${account.access}`, "User-Agent": OPENCODE_USER_AGENT },
-      });
-      return interpretValidityStatus(r.status, true, "OK (403 -- token valid, check SuperGrok subscription/entitlement)");
-    }
-    return `(skipped -- ${prov} uses proxy)`;
-  } catch (err) { return `ERROR (${err.code || err.message})`; }
+    const r = await fetch(probe.url, probe.options(account.access));
+    return probe.interpret(r.status);
+  } catch (err) {
+    return `ERROR (${err.code || err.message})`;
+  }
 }
 
 async function formatAccountCheckLines(prov, account, now) {

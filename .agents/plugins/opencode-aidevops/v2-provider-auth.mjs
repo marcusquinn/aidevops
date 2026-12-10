@@ -94,19 +94,29 @@ function buildProviderRequest(provider, request, account, body) {
   return openAIRequest(request, account, body);
 }
 
+const PROVIDER_ACTIVATION_ENV = {
+  anthropic: ["ANTHROPIC_API_KEY", "AIDEVOPS_ANTHROPIC_API_KEY_SOURCE"],
+  openai: ["OPENAI_API_KEY", "AIDEVOPS_OPENAI_API_KEY_SOURCE"],
+  xai: ["XAI_API_KEY", "AIDEVOPS_XAI_API_KEY_SOURCE"],
+};
+
 function ensureProviderActivation(provider) {
-  if (provider === "anthropic" && !process.env.ANTHROPIC_API_KEY) {
-    process.env.ANTHROPIC_API_KEY = "aidevops-oauth-pool";
-    process.env.AIDEVOPS_ANTHROPIC_API_KEY_SOURCE = "oauth-pool"; // GH#36707
+  const vars = PROVIDER_ACTIVATION_ENV[provider];
+  if (vars && !process.env[vars[0]]) {
+    process.env[vars[0]] = "aidevops-oauth-pool";
+    process.env[vars[1]] = "oauth-pool";
   }
-  if (provider === "openai" && !process.env.OPENAI_API_KEY) {
-    process.env.OPENAI_API_KEY = "aidevops-oauth-pool";
-    process.env.AIDEVOPS_OPENAI_API_KEY_SOURCE = "oauth-pool";
+}
+
+async function classifyXAIResponse(response) {
+  if (response.status === 429) return { usageLimited: true, authFailed: false };
+  if (response.status === 403) {
+    // GH#42547 / #34828: SuperGrok entitlement/quota 403s rotate seats rather than revoking.
+    const body = await response.clone().text().catch(() => "");
+    const usageLimited = XAI_ENTITLEMENT_PATTERN.test(body);
+    return { usageLimited, authFailed: !usageLimited };
   }
-  if (provider === "xai" && !process.env.XAI_API_KEY) {
-    process.env.XAI_API_KEY = "aidevops-oauth-pool";
-    process.env.AIDEVOPS_XAI_API_KEY_SOURCE = "oauth-pool"; // GH#42547
-  }
+  return { usageLimited: false, authFailed: response.status === 401 };
 }
 
 async function classifyProviderResponse(provider, response) {
@@ -116,21 +126,7 @@ async function classifyProviderResponse(provider, response) {
       authFailed: await isOpenAIAuthFailureResponse(response),
     };
   }
-  if (provider === "xai") {
-    if (response.status === 429) return { usageLimited: true, authFailed: false };
-    if (response.status === 401) return { usageLimited: false, authFailed: true };
-    if (response.status === 403) {
-      // GH#42547 / #34828: non-Heavy SuperGrok entitlement/quota 403 responses
-      // should cool down and rotate to another seat rather than permanently
-      // marking a valid OAuth token as revoked or spinning on one seat.
-      const body = await response.clone().text().catch(() => "");
-      if (XAI_ENTITLEMENT_PATTERN.test(body)) {
-        return { usageLimited: true, authFailed: false };
-      }
-      return { usageLimited: false, authFailed: true };
-    }
-    return { usageLimited: false, authFailed: false };
-  }
+  if (provider === "xai") return classifyXAIResponse(response);
   return {
     usageLimited: response.status === 429,
     authFailed: [401, 403].includes(response.status),
@@ -157,8 +153,8 @@ function hasExplicitStaticXAIKey() {
 function createHttpRequestHook(runtime) {
   return async function httpRequest(event) {
     const provider = event.model?.providerID;
-    if (!SUPPORTED_PROVIDERS.has(provider) || runtime.listAccounts(provider).length === 0) return;
-    if (provider === "xai" && hasExplicitStaticXAIKey()) return;
+    const skipStaticXAI = provider === "xai" && hasExplicitStaticXAIKey();
+    if (!SUPPORTED_PROVIDERS.has(provider) || skipStaticXAI || runtime.listAccounts(provider).length === 0) return;
     const key = affinityKey(event);
     // Retry state holds the seat key (email + optional orgId, GH#38959), so a
     // rate-limited Team seat does not also skip the same-email Personal seat.
