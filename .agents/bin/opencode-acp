@@ -7,24 +7,134 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 
 self_path="${BASH_SOURCE[0]}"
+self_dir="$(cd "$(dirname "$self_path")" && pwd -P)"
 opencode_real=""
-path_candidate=""
+use_v2=0
 
-if [[ -n "${AIDEVOPS_OPENCODE_REAL:-}" ]]; then
-	opencode_real="$AIDEVOPS_OPENCODE_REAL"
-else
+_acp_profile_helper() {
+	local candidate=""
+	for candidate in \
+		"${self_dir}/../scripts/opencode-runtime-profile.py" \
+		"${AIDEVOPS_AGENTS_DIR:-${HOME}/.aidevops/agents}/scripts/opencode-runtime-profile.py"; do
+		if [[ -f "$candidate" && ! -L "$candidate" ]]; then
+			printf '%s\n' "$candidate"
+			return 0
+		fi
+	done
+	return 1
+}
+
+_acp_resolve_v2_shim() {
+	local candidate=""
+	local path_v2=""
+	path_v2="$(command -v opencode2 2>/dev/null || true)"
+	for candidate in "${OPENCODE_V2_BIN:-}" "${HOME}/.local/bin/opencode2" "$path_v2"; do
+		[[ -n "$candidate" && -x "$candidate" ]] || continue
+		[[ "$candidate" -ef "$self_path" ]] && continue
+		# Never execute the raw runtime binary directly; require the managed shim.
+		case "$candidate" in
+		*/runtimes/opencode-v2/node_modules/*) continue ;;
+		esac
+		printf '%s\n' "$candidate"
+		return 0
+	done
+	return 1
+}
+
+_acp_resolve_v1_bin() {
+	local candidate=""
+	local path_candidate=""
 	path_candidate="$(command -v opencode 2>/dev/null || true)"
 	for candidate in "$path_candidate" /opt/homebrew/bin/opencode /usr/local/bin/opencode "${HOME}/.local/bin/opencode"; do
 		[[ -n "$candidate" && -x "$candidate" ]] || continue
 		[[ "$candidate" -ef "$self_path" ]] && continue
-		opencode_real="$candidate"
-		break
+		printf '%s\n' "$candidate"
+		return 0
 	done
+	return 1
+}
+
+if [[ -n "${AIDEVOPS_OPENCODE_REAL:-}" ]]; then
+	opencode_real="$AIDEVOPS_OPENCODE_REAL"
+else
+	requested_profile=""
+	profile_helper=""
+	if [[ -n "${AIDEVOPS_OPENCODE_PROFILE:-}" ]]; then
+		requested_profile="$AIDEVOPS_OPENCODE_PROFILE"
+	elif profile_helper="$(_acp_profile_helper 2>/dev/null || true)" && [[ -n "$profile_helper" ]] && command -v python3 >/dev/null 2>&1; then
+		requested_profile="$(python3 "$profile_helper" selected 2>/dev/null || true)"
+	fi
+	if [[ "$requested_profile" == "v2" ]]; then
+		v2_candidate="$(_acp_resolve_v2_shim 2>/dev/null || true)"
+		if [[ -n "$v2_candidate" ]]; then
+			if [[ "${AIDEVOPS_OPENCODE_PROFILE:-}" == "v2" ]]; then
+				opencode_real="$v2_candidate"
+				use_v2=1
+			else
+				readiness_out=""
+				if [[ -z "$profile_helper" ]]; then
+					profile_helper="$(_acp_profile_helper 2>/dev/null || true)"
+				fi
+				if [[ -z "$profile_helper" ]] || ! command -v python3 >/dev/null 2>&1; then
+					opencode_real="$v2_candidate"
+					use_v2=1
+				elif readiness_out="$(python3 "$profile_helper" v2-readiness 2>&1)"; then
+					opencode_real="$v2_candidate"
+					use_v2=1
+				else
+					readiness_out="${readiness_out//$'\r'/ }"
+					readiness_out="${readiness_out//$'\n'/; }"
+					printf 'opencode-acp: OpenCode V2 not ready (%s); falling back to V1\n' \
+						"${readiness_out:-V2 runtime not configured}" >&2
+				fi
+			fi
+		elif [[ "${AIDEVOPS_OPENCODE_PROFILE:-}" == "v2" ]]; then
+			printf 'opencode-acp: AIDEVOPS_OPENCODE_PROFILE=v2 requested, but opencode2 shim is unavailable\n' >&2
+			exit 127
+		else
+			printf 'opencode-acp: opencode2 shim not found; falling back to V1\n' >&2
+		fi
+	fi
+	if [[ -z "$opencode_real" ]]; then
+		opencode_real="$(_acp_resolve_v1_bin 2>/dev/null || true)"
+	fi
 fi
 
 if [[ -z "$opencode_real" || ! -x "$opencode_real" || "$opencode_real" -ef "$self_path" ]]; then
 	printf 'opencode-acp: unable to resolve a non-self OpenCode executable\n' >&2
 	exit 127
+fi
+
+if [[ "$use_v2" -eq 1 ]]; then
+	if [[ "${1:-}" == "acp" ]]; then
+		shift
+	fi
+	v2_target_cwd=""
+	v2_args=()
+	while (($# > 0)); do
+		case "$1" in
+		--cwd)
+			if (($# < 2)); then
+				printf 'opencode-acp: --cwd requires a directory\n' >&2
+				exit 64
+			fi
+			v2_target_cwd="$2"
+			shift 2
+			;;
+		--cwd=*)
+			v2_target_cwd="${1#--cwd=}"
+			shift
+			;;
+		*)
+			v2_args+=("$1")
+			shift
+			;;
+		esac
+	done
+	if [[ -n "$v2_target_cwd" ]]; then
+		cd "$v2_target_cwd" || exit 66
+	fi
+	exec "$opencode_real" acp ${v2_args[@]+"${v2_args[@]}"}
 fi
 
 if [[ "${1:-}" == "acp" ]]; then
