@@ -33,7 +33,7 @@ from .retirement import (
 )
 from .retirement_absence import reconcile_planned_absence, report_unverified_reconciliations
 from .retirement_lookup import planned_generation
-from .retirement_queue import review_then_retire
+from .retirement_queue import PassSteps, review_then_retire
 from .storage import LifecycleRegistry, identifier
 
 
@@ -352,8 +352,8 @@ def cleanup_pass(
 
         # Review every ready row, then retire the queue in order (an interrupted
         # removal first): one slow retirement no longer ends the review (GH#42463).
-        review_then_retire(selected[:limit], deadline, lambda row: _advance(store, row),
-                           examine, settle, report)
+        steps = PassSteps(lambda row: _advance(store, row), examine, settle)
+        review_then_retire(selected[:limit], deadline, steps, report)
         quarantine.save(report)
         holds.finish(report, admitted)
         report_unverified_reconciliations(report)

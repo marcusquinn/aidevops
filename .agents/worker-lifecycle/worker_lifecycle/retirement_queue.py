@@ -14,14 +14,22 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 import time
 from typing import TypeVar
 
 QUEUED = "retirement-queued"
 _REVIEWING: ContextVar[bool] = ContextVar("lifecycle_cleanup_reviewing", default=False)
 Result = TypeVar("Result")
-Examine = Callable[[dict], "tuple[dict, str]"]
-Settle = Callable[[dict, dict, str], None]
+
+
+@dataclass(frozen=True)
+class PassSteps:
+    """Per-row steps of a cleanup pass: advance the cursor, decide, record."""
+
+    begin: Callable[[dict], None]
+    examine: Callable[[dict], "tuple[dict, str]"]
+    settle: Callable[[dict, dict, str], None]
 
 
 @contextmanager
@@ -41,10 +49,7 @@ def retirement_turn(generation: str, retire: Callable[[], Result]) -> Result | d
     return retire()
 
 
-def review_then_retire(
-    rows: list[dict], deadline: float, begin: Callable[[dict], None],
-    examine: Examine, settle: Settle, report: dict,
-) -> None:
+def review_then_retire(rows: list[dict], deadline: float, steps: PassSteps, report: dict) -> None:
     """Review ``rows`` until ``deadline``, then retire the queue in order.
 
     The first queued row always starts, so a pass makes progress even when the
@@ -56,20 +61,20 @@ def review_then_retire(
         for row in rows:
             if time.monotonic() >= deadline:
                 break
-            begin(row)
+            steps.begin(row)
             report["examined"] += 1
-            result, kind = examine(row)
+            result, kind = steps.examine(row)
             report["never_bound_authorized"] += result.get("never_bound") == "authorized"
             if result.get("status") == QUEUED:
                 queue.append((row, result))
             else:
-                settle(row, result, kind)
+                steps.settle(row, result, kind)
     report["retirement_queued"], report["retirement_deferred"] = len(queue), 0
     for index, (row, review) in enumerate(queue):
         if index and time.monotonic() >= deadline:
             report["retirement_deferred"] = len(queue) - index
             break
-        result, kind = examine(row)
+        result, kind = steps.examine(row)
         if "never_bound" in review:
             result.setdefault("never_bound", review["never_bound"])
-        settle(row, result, kind)
+        steps.settle(row, result, kind)

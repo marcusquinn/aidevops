@@ -336,32 +336,29 @@ def retire_worktree(
             prepared = prepare_retirement(store, path, generation, archive.recover)
             if prepared["status"] != "registered-runs-ended":
                 return prepared
-        else:
-            _require_parameters(plan, generation, path, archive)
         # A cleanup-pass review queues the expensive steps (GH#42463);
         # `prepare_retirement` above is idempotent on the retry.
         return retirement_turn(
             generation, lambda: _plan_and_finish(store, path, generation, archive, plan))
 
 
-def _require_parameters(
-    plan: dict, generation: str, path: Path, archive: ArchiveTarget,
-) -> None:
-    """Refuse a journaled plan whose identity or archive target changed."""
-    expected = (str(path), archive.repository, archive.base_branch, str(archive.root))
-    if (plan.get("type") != "retirement-planned"
-            or plan.get("generation_id") != generation
-            or (plan["source"], plan["repo"], plan["base"], plan["output_root"]) != expected):
-        raise StoreConflict("retirement-parameters-changed")
-
-
 def _plan_and_finish(
     store: LifecycleRegistry, path: Path, generation: str, archive: ArchiveTarget,
     plan: dict | None,
 ) -> dict[str, object]:
-    """Journal a new plan when none exists, then preserve, relocate and remove."""
-    if plan is None:
-        with DirectoryHandle(path):
-            plan = _new_plan(store, path, generation, archive)
-        _require_parameters(plan, generation, path, archive)
+    """Journal a plan when none exists, check it, then preserve, relocate and remove."""
+    plan = plan or _journal_plan(store, path, generation, archive)
+    expected = ("retirement-planned", generation, str(path), archive.repository,
+                archive.base_branch, str(archive.root))
+    fields = ("type", "generation_id", "source", "repo", "base", "output_root")
+    if tuple(map(plan.get, fields)) != expected:
+        raise StoreConflict("retirement-parameters-changed")
     return _finish(store, path, generation, plan, archive.root)
+
+
+def _journal_plan(
+    store: LifecycleRegistry, path: Path, generation: str, archive: ArchiveTarget,
+) -> dict:
+    """Preserve WIP and journal the plan while the source directory is held."""
+    with DirectoryHandle(path):
+        return _new_plan(store, path, generation, archive)
