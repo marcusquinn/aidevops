@@ -364,6 +364,19 @@ _update_check_tools() {
 		opencode_last_canary_result=$(aidevops_opencode_profile_value lastCanaryResult "$opencode_profile")
 		opencode_review_deadline=$(aidevops_opencode_profile_value reviewDeadline "$opencode_profile")
 	fi
+	# GH#42483: converge an installed isolated V2 runtime to profile testedVersion
+	# even when incremental setup skipped setup_opencode_runtimes.
+	if [[ "$opencode_profile" == "v2" && "$opencode_tested" =~ ^2\.[0-9]+\.[0-9]+$ ]]; then
+		local v2_upgrade_lib="$AGENTS_DIR/scripts/opencode-v2-runtime-upgrade-lib.sh"
+		if [[ -f "$v2_upgrade_lib" ]] && command -v "$opencode_binary" &>/dev/null; then
+			# shellcheck source=../opencode-v2-runtime-upgrade-lib.sh
+			# shellcheck disable=SC1091  # resolved at runtime under $AGENTS_DIR
+			source "$v2_upgrade_lib"
+			if declare -F opencode_v2_upgrade_isolated_runtime >/dev/null 2>&1; then
+				opencode_v2_upgrade_isolated_runtime "" "$opencode_tested" "$(command -v "$opencode_binary")" || true
+			fi
+		fi
+	fi
 	local key_tool_cmds="$opencode_binary gh"
 	local key_tool_pkgs="$opencode_package brew:gh"
 	_update_warn_gh_minimum
@@ -387,11 +400,25 @@ _update_check_tools() {
 				latest=$(_update_gh_apt_candidate "$installed")
 			elif [[ "$brew_pkg" == "gh" ]] && command -v gh &>/dev/null; then latest=$(get_public_release_tag "cli/cli"); fi
 		else latest=$(_timeout_cmd 30 npm view "$pkg_ref" version || true); fi
-		[[ -z "$latest" ]] && continue
 		if [[ "$cmd_name" == "$opencode_binary" ]]; then
 			opencode_installed="$installed"
-			opencode_registry="$latest"
+			[[ -n "$latest" ]] && opencode_registry="$latest"
 		fi
+		# GH#42483: for profile v2, compare installed against testedVersion and warn
+		# only when installed < testedVersion (never flag unvetted registry newer).
+		if [[ "$cmd_name" == "$opencode_binary" && "$opencode_profile" == "v2" && "$opencode_tested" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+			local t_maj="${BASH_REMATCH[1]}" t_min="${BASH_REMATCH[2]}" t_pat="${BASH_REMATCH[3]}"
+			approved="$opencode_tested"
+			if [[ "$installed" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+				local i_maj="${BASH_REMATCH[1]}" i_min="${BASH_REMATCH[2]}" i_pat="${BASH_REMATCH[3]}"
+				if ((10#$i_maj < 10#$t_maj || (10#$i_maj == 10#$t_maj && (10#$i_min < 10#$t_min || (10#$i_min == 10#$t_min && 10#$i_pat < 10#$t_pat))))); then
+					stale_tools="${stale_tools:+$stale_tools, }$cmd_name ($installed -> $approved)"
+					((++stale_count))
+				fi
+			fi
+			continue
+		fi
+		[[ -z "$latest" ]] && continue
 		approved="$latest"
 		[[ "$installed" != "$approved" ]] && {
 			stale_tools="${stale_tools:+$stale_tools, }$cmd_name ($installed -> $approved)"

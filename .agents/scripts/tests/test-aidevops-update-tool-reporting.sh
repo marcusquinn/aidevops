@@ -248,7 +248,7 @@ aidevops_opencode_profile_value() {
 	case "$1" in
 		binary) printf 'opencode2\n' ;;
 		package) printf '@opencode/cli\n' ;;
-		headlessPin | testedVersion) printf '2.0.3\n' ;;
+		headlessPin | testedVersion) printf '2.4.6\n' ;;
 		introducedDate) printf '2026-09-15\n' ;;
 		lastCanaryDate) printf 'not-run\n' ;;
 		lastCanaryResult) printf 'pending\n' ;;
@@ -256,11 +256,23 @@ aidevops_opencode_profile_value() {
 		*) return 1 ;;
 	esac
 }
-set_versions "2.0.3" "2.0.3" "2.99.0" "2.99.0"
+set_versions "2.4.6" "2.5.1" "2.99.0" "2.99.0"
 run_report
 assert_eq "V2 profile report returns success" "0" "$REPORT_RC"
-assert_contains "V2 profile uses V2 binary and package" "OpenCode v2 compatibility pin: installed=2.0.3, pinned=2.0.3, registry=2.0.3" "$REPORT_OUTPUT"
+assert_contains "V2 profile at testedVersion reports up to date despite newer registry" "Key tools are up to date" "$REPORT_OUTPUT"
+assert_not_contains "V2 profile at testedVersion does not warn about unvetted registry latest" "opencode2 (2.4.6 -> 2.5.1)" "$REPORT_OUTPUT"
+assert_contains "V2 profile uses V2 binary and package" "OpenCode v2 compatibility pin: installed=2.4.6, pinned=2.4.6, registry=2.5.1" "$REPORT_OUTPUT"
 assert_contains "V2 pending canary remains visible" "last-canary=not-run (pending)" "$REPORT_OUTPUT"
+
+set_versions "2.0.3" "2.5.1" "2.99.0" "2.99.0"
+run_report
+assert_eq "V2 stale profile report returns success" "0" "$REPORT_RC"
+assert_contains "V2 stale profile warns against testedVersion not registry latest" "opencode2 (2.0.3 -> 2.4.6)" "$REPORT_OUTPUT"
+assert_not_contains "V2 stale profile does not suggest unvetted registry version" "opencode2 (2.0.3 -> 2.5.1)" "$REPORT_OUTPUT"
+
+set_versions "2.5.0" "2.5.1" "2.99.0" "2.99.0"
+run_report
+assert_contains "V2 newer-than-tested install reports up to date" "Key tools are up to date" "$REPORT_OUTPUT"
 unset -f aidevops_opencode_profile_id aidevops_opencode_profile_value
 
 set_versions "1.18.8" "9.99.9" "2.99.0" "2.99.0"
