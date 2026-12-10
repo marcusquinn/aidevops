@@ -97,6 +97,10 @@ _DSI_LEASE_DEVICE=""
 # the worker's ready/terminal leases (GH#36005; mirrors _dlw_begin_prelaunch).
 _DSI_ATTEMPT_ID=""
 _DSI_CLAIM_WON=0
+_DSI_PRELAUNCH_CLEANUP_ARMED=0
+_DSI_PRELAUNCH_ISSUE=""
+_DSI_PRELAUNCH_REPO=""
+_DSI_PRELAUNCH_LOGIN=""
 _DSI_RESUME_MODE=0
 # 1 when the worktree is an enrolled managed generation (GH#35295).
 _DSI_MANAGED_WORKTREE=0
@@ -1644,6 +1648,69 @@ _dsi_guard_keychain_ready() {
 	return 0
 }
 
+_dsi_check_runtime_profile_helper() {
+	local helper=""
+	if [[ -n "${AIDEVOPS_OPENCODE_PROFILE_HELPER:-}" && -f "${AIDEVOPS_OPENCODE_PROFILE_HELPER}" ]]; then
+		helper="$AIDEVOPS_OPENCODE_PROFILE_HELPER"
+	elif [[ -f "${_DSI_SCRIPT_DIR}/opencode-runtime-profile.py" ]]; then
+		helper="${_DSI_SCRIPT_DIR}/opencode-runtime-profile.py"
+	elif [[ -n "${AIDEVOPS_AGENTS_DIR:-}" && -f "${AIDEVOPS_AGENTS_DIR}/scripts/opencode-runtime-profile.py" ]]; then
+		helper="${AIDEVOPS_AGENTS_DIR}/scripts/opencode-runtime-profile.py"
+	fi
+	[[ -n "$helper" ]] && command -v python3 >/dev/null 2>&1 || return 0
+	local probe_out="" probe_rc=0
+	probe_out=$(python3 "$helper" v2-readiness --headless 2>&1) || probe_rc=$?
+	[[ "$probe_rc" -eq 0 ]] && return 0
+	probe_out="${probe_out//$'\r'/ }"
+	probe_out="${probe_out//$'\n'/; }"
+	if [[ "$probe_rc" -ge 2 ]] || [[ "$probe_out" == *"Usage: opencode-runtime-profile.py"* ]] ||
+		[[ "$probe_out" == *"Traceback (most recent call last)"* ]] ||
+		[[ "$probe_out" == *"SyntaxError:"* ]] || [[ "$probe_out" == *"ImportError:"* ]] ||
+		[[ "$probe_out" == *"ModuleNotFoundError:"* ]] || [[ "$probe_out" == *"can't open file"* ]]; then
+		_dsi_err "Runtime profile helper incompatible (runtime_profile_helper_incompatible): ${probe_out:-exit ${probe_rc}}"
+		_dsi_info "  Helper: ${helper} (CLI/agents version skew — reconcile deployed agents before launching)" >&2
+		return 1
+	fi
+	return 0
+}
+
+_dsi_arm_prelaunch_trap() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local self_login="$3"
+	_DSI_PRELAUNCH_ISSUE="$issue_number"
+	_DSI_PRELAUNCH_REPO="$repo_slug"
+	_DSI_PRELAUNCH_LOGIN="$self_login"
+	_DSI_PRELAUNCH_CLEANUP_ARMED=1
+	trap '_dsi_on_prelaunch_signal TERM 143' TERM
+	trap '_dsi_on_prelaunch_signal INT 130' INT
+	trap '_dsi_on_prelaunch_signal HUP 129' HUP
+	return 0
+}
+
+_dsi_disarm_prelaunch_trap() {
+	_DSI_PRELAUNCH_CLEANUP_ARMED=0
+	_DSI_PRELAUNCH_ISSUE=""
+	_DSI_PRELAUNCH_REPO=""
+	_DSI_PRELAUNCH_LOGIN=""
+	trap - TERM INT HUP
+	return 0
+}
+
+_dsi_on_prelaunch_signal() {
+	local sig_name="$1"
+	local exit_code="$2"
+	local issue="$_DSI_PRELAUNCH_ISSUE"
+	local repo="$_DSI_PRELAUNCH_REPO"
+	local login="$_DSI_PRELAUNCH_LOGIN"
+	local armed="$_DSI_PRELAUNCH_CLEANUP_ARMED"
+	_dsi_disarm_prelaunch_trap
+	if [[ "$armed" -eq 1 && -n "$issue" && -n "$repo" ]]; then
+		_dsi_reset_after_prelaunch_failure "$issue" "$repo" "$login" "prelaunch_signal_${sig_name}" || true
+	fi
+	exit "$exit_code"
+}
+
 _dsi_check_runner_capability() {
 	local issue_number="$1"
 	local repo_slug="$2"
@@ -1688,7 +1755,8 @@ cmd_dispatch() {
 		return 2
 	fi
 
-	# Step 1-2: validate + load + parent-task gate
+	# Step 1-2: runtime-profile compatibility + validate + load + parent-task gate
+	_dsi_check_runtime_profile_helper || return 1
 	_dsi_guard_keychain_ready "$issue_number" "$repo_slug" || return $?
 	_dsi_validate_dispatch_target "$issue_number" "$repo_slug" || return 1
 	_dsi_guard_cached_commit_denial "$issue_number" "$repo_slug" || return $?
@@ -1754,17 +1822,32 @@ cmd_dispatch() {
 	# must enforce current requirements, never the prefetched issue body, before
 	# the first persistent claim (including with --no-ceremony).
 	_dsi_check_runner_capability "$issue_number" "$repo_slug" || return 1
+	_dsi_acquire_and_validate_claim "$issue_number" "$repo_slug" "$self_login" || return $?
+	_dsi_dispatch_after_dedup_clear "$issue_number" "$repo_slug" "$self_login" "$session_key"
+	return $?
+}
+
+_dsi_acquire_and_validate_claim() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local self_login="$3"
+
 	if ! _dsi_acquire_consensus_claim "$issue_number" "$repo_slug" "$self_login"; then
 		return 1
 	fi
+	_dsi_arm_prelaunch_trap "$issue_number" "$repo_slug" "$self_login"
 	if ! _dsi_run_required_predispatch_validator "$issue_number" "$repo_slug"; then
+		_dsi_disarm_prelaunch_trap
 		_dsi_release_consensus_claim "$issue_number" "$repo_slug" "$self_login" "predispatch_validator_blocked" || true
 		return 1
 	fi
-	_dsi_recheck_pr_evidence_after_claim "$issue_number" "$repo_slug" "$self_login" || return $?
-
-	_dsi_dispatch_after_dedup_clear "$issue_number" "$repo_slug" "$self_login" "$session_key"
-	return $?
+	local recheck_rc=0
+	_dsi_recheck_pr_evidence_after_claim "$issue_number" "$repo_slug" "$self_login" || recheck_rc=$?
+	if [[ "$recheck_rc" -ne 0 ]]; then
+		_dsi_disarm_prelaunch_trap
+		return "$recheck_rc"
+	fi
+	return 0
 }
 
 _dsi_dispatch_after_dedup_clear() {
@@ -1829,6 +1912,7 @@ _dsi_dispatch_after_dedup_clear() {
 		_dsi_reset_after_prelaunch_failure "$issue_number" "$repo_slug" "$self_login" "worker_launch_failed"
 		return 1
 	fi
+	_dsi_disarm_prelaunch_trap
 	return 0
 }
 
@@ -1856,6 +1940,7 @@ _dsi_reset_after_prelaunch_failure() {
 	local repo_slug="$2"
 	local self_login="$3"
 	local reason="$4"
+	_dsi_disarm_prelaunch_trap
 	_dsi_revoke_worker_git_auth
 
 	_dsi_release_consensus_claim "$issue_number" "$repo_slug" "$self_login" "$reason" || true

@@ -598,14 +598,41 @@ _hrw_post_pr_handoff_gate() {
 	return 1
 }
 
+_hrw_extract_not_launched_excerpt() {
+	local out_path="${output_file:-}"
+	[[ -n "$out_path" && -s "$out_path" ]] || return 0
+	local excerpt=""
+	excerpt=$(grep -Em 2 'Configuration is invalid|V2 permissions are not supported|Usage: opencode-runtime-profile\.py|prelaunch_guard=|Unrecognized flag:|Error:' "$out_path" 2>/dev/null || true)
+	[[ -n "$excerpt" ]] || return 0
+	excerpt="${excerpt//$'\r'/ }"
+	excerpt="${excerpt//$'\n'/ | }"
+	printf '%s' "${excerpt:0:240}"
+	return 0
+}
+
 _hrw_finish_not_launched() {
 	local session_key="$1"
+	local failure_excerpt=""
+	failure_excerpt=$(_hrw_extract_not_launched_excerpt)
+	if [[ -z "${_WORKER_PRELAUNCH_FAILURE_REASON:-}" ]]; then
+		if [[ "$failure_excerpt" == *"Configuration is invalid"* || "$failure_excerpt" == *"V2 permissions are not supported"* ]]; then
+			_WORKER_PRELAUNCH_FAILURE_REASON="runtime_config_invalid"
+		elif [[ -n "${_run_failure_reason:-}" ]]; then
+			_WORKER_PRELAUNCH_FAILURE_REASON="$_run_failure_reason"
+		elif [[ -n "${_failure_runtime_error_type:-}" ]]; then
+			_WORKER_PRELAUNCH_FAILURE_REASON="$_failure_runtime_error_type"
+		fi
+	fi
 	_hrff_log_prelaunch_abort "$session_key" "${_WORKER_PRELAUNCH_FAILURE_REASON:-worker_runtime_not_invoked}"
 	# GH#42465: fail-open; the 6 h never-bound closure stays the fallback.
 	if declare -F _hrff_release_prelaunch_generation >/dev/null 2>&1; then
 		_hrff_release_prelaunch_generation "$session_key" "${_WORKER_PRELAUNCH_FAILURE_REASON:-worker_runtime_not_invoked}"
 	fi
-	print_warning "[lifecycle] worker_not_launched session=${session_key} attempt_id=${AIDEVOPS_ATTEMPT_ID:-unknown} stage=${_WORKER_PRELAUNCH_LAST_STAGE:-unknown} cause=${_WORKER_PRELAUNCH_FAILURE_REASON:-unknown}; exact-head revision approval remains reusable"
+	if [[ -n "$failure_excerpt" ]]; then
+		print_warning "[lifecycle] worker_not_launched session=${session_key} attempt_id=${AIDEVOPS_ATTEMPT_ID:-unknown} stage=${_WORKER_PRELAUNCH_LAST_STAGE:-unknown} cause=${_WORKER_PRELAUNCH_FAILURE_REASON:-unknown} excerpt=${failure_excerpt}; exact-head revision approval remains reusable"
+	else
+		print_warning "[lifecycle] worker_not_launched session=${session_key} attempt_id=${AIDEVOPS_ATTEMPT_ID:-unknown} stage=${_WORKER_PRELAUNCH_LAST_STAGE:-unknown} cause=${_WORKER_PRELAUNCH_FAILURE_REASON:-unknown}; exact-head revision approval remains reusable"
+	fi
 	# GH#38481, GH#42428: records evidenced missing runtime binary (exit 127)
 	# and deterministic exit-86 prelaunch guards (no activity).
 	if declare -F _hrff_record_runner_health_failure >/dev/null 2>&1; then
