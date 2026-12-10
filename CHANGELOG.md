@@ -10,6 +10,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.390] - 2026-12-10
+
+### Added
+
+- support hybrid ML-KEM-768 age1pq1 recipients with live interop check (t19491) (#42503)
+- harden local TLS defaults, wp-fleet checks, and PQC posture (t19490) (#42499)
+- hybrid ML-KEM-768 + X25519 HPKE envelopes for Vault device messages (t19491) (#42462)
+
+### Fixed
+
+- admit star-history PRs by verified diff scope and retire persistent anchor (#42506)
+- wire V2 text-completion, compaction loop guard, and autocontinue parity (For #35902) (#42512)
+- parallelize batch/triage prefetch and canonicalize triage review shape (GH#42497) (#42508)
+- prevent parent-task budget starvation, Stage 1 parent scans, and needs-decomposition dead ends (#42507)
+- skip protected draft PRs in pulse-draft-checkpoint-unblock (#42510)
+
 ## [3.39.389] - 2026-12-10
 
 ### Added
