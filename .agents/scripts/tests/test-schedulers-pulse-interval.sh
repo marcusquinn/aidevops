@@ -112,11 +112,34 @@ test_launchd_pulse_dir_uses_supervisor_subtree() {
 	local expected="${HOME}/.aidevops/.agent-workspace/supervisor"
 	teardown_home
 
-	if [[ "$output" == *"<key>PULSE_DIR</key>"* ]] && [[ "$output" == *"<string>${expected}</string>"* ]]; then
+	if [[ "$output" == *"<key>PULSE_DIR</key>"* ]] && [[ "$output" == *"<string>${expected}</string>"* ]] &&
+		[[ "$output" == *"<key>OPENCODE_BIN</key>"* ]] && [[ "$output" == *"<string>/path/to/opencode</string>"* ]]; then
 		print_result "launchd Pulse directory uses supervisor subtree" 0
 	else
 		print_result "launchd Pulse directory uses supervisor subtree" 1 \
-			"Expected generated plist PULSE_DIR to equal ${expected}"
+			"Expected generated plist PULSE_DIR to equal ${expected} and include non-empty OPENCODE_BIN"
+	fi
+	return 0
+}
+
+test_launchd_omits_empty_opencode_bin() {
+	setup_home
+	PULSE_STALE_THRESHOLD_SECONDS=1800
+	_xml_escape() { printf '%s' "$1"; }
+	_resolve_modern_bash() { printf '/bin/bash'; }
+	aidevops_launchd_sanitized_path() { printf '/usr/bin:/bin'; }
+	_build_pulse_headless_env_xml() { return 0; }
+	_build_plist_env_overrides_xml() { return 0; }
+	local output=""
+	output=$(_generate_pulse_plist_content \
+		"sh.aidevops.supervisor-pulse" "/path/to/pulse-wrapper.sh" "")
+	teardown_home
+
+	if [[ "$output" != *"<key>OPENCODE_BIN</key>"* ]]; then
+		print_result "launchd plist omits empty OPENCODE_BIN (GH#42495)" 0
+	else
+		print_result "launchd plist omits empty OPENCODE_BIN (GH#42495)" 1 \
+			"Expected empty OPENCODE_BIN to be omitted from generated plist"
 	fi
 	return 0
 }
@@ -127,6 +150,7 @@ main() {
 	test_legacy_supervisor_interval_fallback
 	test_default_interval_is_180
 	test_launchd_pulse_dir_uses_supervisor_subtree
+	test_launchd_omits_empty_opencode_bin
 
 	printf '\n%s/%s tests passed.\n' \
 		"$((TESTS_RUN - TESTS_FAILED))" "$TESTS_RUN"

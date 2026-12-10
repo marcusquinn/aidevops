@@ -323,6 +323,9 @@ classify_failure_reason() {
 		_classify_prelaunch_guard_failure "$lowered" "$exit_code"; then
 		return 0
 	fi
+	if declare -F _classify_runtime_cli_flag_failure >/dev/null 2>&1 && _classify_runtime_cli_flag_failure "$lowered" "$exit_code"; then
+		return 0
+	fi
 	if _classify_local_runtime_failure "$lowered"; then
 		return 0
 	fi

@@ -928,6 +928,11 @@ _generate_pulse_plist_content() {
 	local _pulse_interval_sec
 	_pulse_interval_sec=$(_read_pulse_interval_seconds)
 
+	local _opencode_bin_xml=""
+	if [[ -n "$opencode_bin" ]]; then
+		_opencode_bin_xml=$'\t\t<key>OPENCODE_BIN</key>\n\t\t<string>'"${_xml_opencode_bin}"$'</string>\n'
+	fi
+
 	# Inject user-owned plist env overrides (GH#20563 / t2759).
 	# Reads ~/.config/aidevops/plist-env-overrides.json when present.
 	# A legacy bundle-local file remains readable until setup migrates it.
@@ -959,9 +964,7 @@ _generate_pulse_plist_content() {
 		<string>${_xml_path}</string>
 		<key>HOME</key>
 		<string>${_xml_home}</string>
-		<key>OPENCODE_BIN</key>
-		<string>${_xml_opencode_bin}</string>
-		<key>PULSE_DIR</key>
+${_opencode_bin_xml}		<key>PULSE_DIR</key>
 		<string>${_xml_pulse_dir}</string>
 		<key>PULSE_STALE_THRESHOLD</key>
 		<string>${PULSE_STALE_THRESHOLD_SECONDS}</string>

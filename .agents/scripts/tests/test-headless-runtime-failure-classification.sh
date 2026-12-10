@@ -135,6 +135,31 @@ record_not_launched worker_not_launched 0 runtime_profile_unconfigured 86 0 0
 record_not_launched worker_not_launched 1 unknown_guard_cause 86 0 0
 assert_eq "incomplete exit-86 prelaunch evidence records nothing" \
 	"0" "$(wc -l <"$FIXTURE_HEALTH_LOG" | tr -d ' ')"
+# GH#42495: evidenced CLI flag rejection with zero activity records
+# worker_runtime_cli_error and clears any stale canary-last-pass.
+mkdir -p "$STATE_DIR"
+printf '%s\n' "$(date +%s)" >"$STATE_DIR/canary-last-pass"
+: >"$FIXTURE_HEALTH_LOG"
+record_not_launched worker_not_launched 1 runtime_cli_flag_error 1 0 0
+record_not_launched worker_not_launched 1 runtime_binary_profile_mismatch 86 0 0
+assert_eq "evidenced CLI flag error and binary mismatch record runner-health signals" \
+	"worker_runtime_cli_error|worker_prelaunch_guard" "$(cut -d' ' -f2 "$FIXTURE_HEALTH_LOG" | paste -sd'|' -)"
+assert_eq "evidenced CLI flag error clears stale canary-last-pass" "absent" \
+	"$([[ -f "$STATE_DIR/canary-last-pass" ]] && echo present || echo absent)"
+: >"$FIXTURE_HEALTH_LOG"
+record_not_launched worker_not_launched 1 runtime_cli_flag_error 0 0 0
+record_not_launched worker_not_launched 1 runtime_cli_flag_error 1 1 0
+record_not_launched worker_not_launched 1 runtime_cli_flag_error 1 0 1
+record_not_launched worker_not_launched 0 runtime_cli_flag_error 1 0 0
+assert_eq "incomplete CLI flag error evidence records nothing" \
+	"0" "$(wc -l <"$FIXTURE_HEALTH_LOG" | tr -d ' ')"
+# GH#42495: CLAIM_RELEASED cause preserves binary mismatch and CLI flag error.
+assert_eq "not-launched cause preserves runtime_binary_profile_mismatch" \
+	" cause=runtime_binary_profile_mismatch" \
+	"$(_WORKER_PRELAUNCH_FAILURE_REASON=runtime_binary_profile_mismatch _hrff_not_launched_cause_field worker_not_launched)"
+assert_eq "not-launched cause preserves runtime_cli_flag_error" \
+	" cause=runtime_cli_flag_error" \
+	"$(_WORKER_PRELAUNCH_FAILURE_REASON="" _run_runtime_error_type=runtime_cli_flag_error _hrff_not_launched_cause_field worker_not_launched)"
 
 check_classification \
 	"openai_rate_limit" \
@@ -310,6 +335,29 @@ check_classification_with_exit "prelaunch_guard_wrong_exit_stays_local" "$prelau
 check_classification_with_exit "prelaunch_guard_quoted_in_tool_output_stays_local" \
 	'{"type":"tool-result","part":{"output":"[WORKER_EXIT_DIAGNOSTICS] prelaunch_guard=runtime_profile_unconfigured exit_code=86"}}' 86 "local_error"
 
+# GH#42495: anchored top-level CLI flag rejections classify as runtime_cli_flag_error;
+# JSON-embedded tool output and exit 0 stay default_local.
+opencode_v2_flag_excerpt="ERRORS
+  Unrecognized flag: --dir in command opencode run
+  Unrecognized flag: --variant in command opencode run
+[WORKER_EXIT_DIAGNOSTICS] exit_code=1 model=anthropic/claude-sonnet-5-5 role=worker session_key=issue-42467"
+check_classification "opencode_v2_unrecognized_flag" "$opencode_v2_flag_excerpt" \
+	"local_error" "" "" "runtime_cli_flag_error" "local_runtime"
+opencode_v1_unknown_arg="opencode run [message..]
+Options:
+  -h, --help  show help
+Unknown argument: --standalone"
+check_classification "opencode_v1_unknown_argument" "$opencode_v1_unknown_arg" \
+	"local_error" "" "" "runtime_cli_flag_error" "local_runtime"
+check_classification "claude_cli_unknown_option" "error: unknown option '--cwd'" \
+	"local_error" "" "" "runtime_cli_flag_error" "local_runtime"
+check_classification "quoted_unrecognized_flag_in_tool_output" \
+	'{"type":"tool-result","part":{"output":"Unrecognized flag: --dir in command opencode run"}}' \
+	"local_error" "" "" "" "default_local"
+flag_path=$(write_fixture "flag_zero_exit" "$opencode_v2_flag_excerpt")
+classify_failure_reason "$flag_path" "0" >/dev/null
+assert_eq "cli flag error ignored when exit code is 0" "default_local" "${_failure_classification_source:-}"
+
 empty_canary_path=$(write_fixture "empty_canary" "")
 assert_eq "empty canary output is inconclusive" "inconclusive" \
 	"$(_classify_canary_failure_reason "$empty_canary_path" "1")"
@@ -354,6 +402,10 @@ assert_eq "admission contention stays infrastructure with session evidence" \
 	"$_HRFF_RETRY_CLASS_INFRASTRUCTURE" "$(_hrff_retry_class_for_reason "admission_contention" "1")"
 assert_eq "prelaunch guard is retryable infrastructure without a session" \
 	"$_HRFF_RETRY_CLASS_INFRASTRUCTURE" "$(_hrff_retry_class_for_reason "runtime_profile_unconfigured" "0")"
+assert_eq "binary profile mismatch is retryable infrastructure without a session" \
+	"$_HRFF_RETRY_CLASS_INFRASTRUCTURE" "$(_hrff_retry_class_for_reason "runtime_binary_profile_mismatch" "0")"
+assert_eq "runtime CLI flag error is retryable infrastructure without a session" \
+	"$_HRFF_RETRY_CLASS_INFRASTRUCTURE" "$(_hrff_retry_class_for_reason "runtime_cli_flag_error" "0")"
 
 # GH#41346: a launcher deferral never reached the provider, so no model backs off.
 backoff_details=$(write_fixture "backoff_details" "$admission_denied")
@@ -497,6 +549,12 @@ assert_eq "admission contention is not counted as a fast-fail" "absent" \
 _report_failure_to_fast_fail "issue-owner-repo-905" "runtime_profile_unconfigured" "" >/dev/null 2>&1
 assert_eq "prelaunch guard is not counted as a fast-fail" "absent" \
 	"$(jq -r 'if has("owner/repo/905") then "present" else "absent" end' "$FF_STATE")"
+_report_failure_to_fast_fail "issue-owner-repo-906" "runtime_binary_profile_mismatch" "" >/dev/null 2>&1
+assert_eq "binary profile mismatch is not counted as a fast-fail" "absent" \
+	"$(jq -r 'if has("owner/repo/906") then "present" else "absent" end' "$FF_STATE")"
+_report_failure_to_fast_fail "issue-owner-repo-907" "runtime_cli_flag_error" "" >/dev/null 2>&1
+assert_eq "runtime CLI flag error is not counted as a fast-fail" "absent" \
+	"$(jq -r 'if has("owner/repo/907") then "present" else "absent" end' "$FF_STATE")"
 _report_failure_to_fast_fail "issue-owner-repo-904" "local_error" "" >/dev/null 2>&1
 assert_eq "local_error control is still counted as a fast-fail" "present" \
 	"$(jq -r 'if has("owner/repo/904") then "present" else "absent" end' "$FF_STATE")"

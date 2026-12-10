@@ -310,7 +310,7 @@ _rh_state_apply() {
 _rh_is_zero_attempt_signal() {
 	local signal="$1"
 	case "$signal" in
-	no_worker_process | no_branch_created | low_token_usage | watchdog_killed_no_commit | worker_signing_unavailable | worker_runtime_missing | worker_prelaunch_guard)
+	no_worker_process | no_branch_created | low_token_usage | watchdog_killed_no_commit | worker_signing_unavailable | worker_runtime_missing | worker_prelaunch_guard | worker_runtime_cli_error)
 		return 0
 		;;
 	*)
@@ -334,7 +334,7 @@ _rh_failure_threshold_for_signal() {
 	worker_signing_unavailable)
 		printf '1\n'
 		;;
-	worker_runtime_missing | worker_prelaunch_guard)
+	worker_runtime_missing | worker_prelaunch_guard | worker_runtime_cli_error)
 		printf '3\n'
 		;;
 	*)
@@ -1435,6 +1435,7 @@ ZERO-ATTEMPT SIGNALS (reset counter when not one of these):
   worker_signing_unavailable — signing preflight failed (trips at 1).
   worker_runtime_missing     — runtime binary missing: exit 127, no activity (trips at 3).
   worker_prelaunch_guard     — deterministic exit-86 prelaunch guard, no activity (trips at 3).
+  worker_runtime_cli_error   — runtime rejected CLI flags with zero activity (trips at 3).
 
 ENVIRONMENT:
   RUNNER_HEALTH_FAILURE_THRESHOLD          (default 10)
