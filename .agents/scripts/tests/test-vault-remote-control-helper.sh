@@ -23,6 +23,9 @@ chmod 700 "$controller_dir" "$target_dir"
 "$MESSAGE_HELPER" init --vault-dir "$controller_dir" >/dev/null
 "$MESSAGE_HELPER" init --vault-dir "$target_dir" >/dev/null
 "$MESSAGE_HELPER" public --vault-dir "$target_dir" --output "$target_public"
+controller_public="$tmp_root/controller-public.json"
+"$MESSAGE_HELPER" public --vault-dir "$controller_dir" --output "$controller_public"
+"$MESSAGE_HELPER" trust --vault-dir "$target_dir" --descriptor "$controller_public" >/dev/null
 
 controller_device="$(python3 - "$controller_dir/message-device.json" <<'PY'
 from __future__ import annotations
