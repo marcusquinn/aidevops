@@ -17,6 +17,7 @@ source "${BASH_SOURCE[0]%/*}/../_opencode_config_paths.sh"
 # GH#38922: prefer the runtime-profile helper from this source tree.
 _SETUP_MCP_OPENCODE_PROFILE_HELPER="${BASH_SOURCE[0]%/*}/../../opencode-runtime-profile.py"
 _SETUP_MCP_OPENCODE_V2_SEED_HELPER="${BASH_SOURCE[0]%/*}/../_opencode_v2_seed.py"
+_SETUP_MCP_OPENCODE_V2_MCP_MIGRATE_HELPER="${BASH_SOURCE[0]%/*}/../../opencode_v2_mcp_migrate.py"
 
 _SETUP_GOOGLE_ANALYTICS_MCP_KEY="google-analytics-mcp"
 _SETUP_GOOGLE_ANALYTICS_MCP_LABEL="Google Analytics MCP"
@@ -856,6 +857,39 @@ _setup_opencode_v2_seed_from_v1() {
 	return 0
 }
 
+# GH#42530: read-only notice during setup when user-defined V1 MCP servers are
+# absent from the isolated V2 opencode.json. Never copies credentials or mutates
+# V2 config during setup; points operators to opt-in migrate-mcp.
+_setup_opencode_v2_report_missing_user_mcps() {
+	local v2_config="$1"
+	[[ "${AIDEVOPS_OPENCODE_GLOBAL_V2:-0}" != 1 ]] || return 0
+	[[ -f "$v2_config" && ! -L "$v2_config" ]] || return 0
+	[[ -f "$_SETUP_MCP_OPENCODE_V2_MCP_MIGRATE_HELPER" ]] || return 0
+	command -v python3 >/dev/null 2>&1 || return 0
+
+	local v1_config=""
+	v1_config=$(_setup_opencode_v1_find_config 2>/dev/null || true)
+	if [[ -z "$v1_config" && -f "${HOME}/.config/opencode/opencode.json" ]]; then
+		v1_config="${HOME}/.config/opencode/opencode.json"
+	fi
+	if [[ -z "$v1_config" || "$v1_config" -ef "$v2_config" || -L "$v1_config" || ! -f "$v1_config" ]]; then
+		return 0
+	fi
+
+	local summary=""
+	summary=$(python3 "$_SETUP_MCP_OPENCODE_V2_MCP_MIGRATE_HELPER" \
+		--v1-config "$v1_config" --v2-config "$v2_config" \
+		audit --format summary 2>/dev/null || true)
+	if [[ -n "$summary" ]]; then
+		local line=""
+		while IFS= read -r line; do
+			[[ -n "$line" ]] || continue
+			print_warning "OpenCode V2 MCP parity: $line"
+		done <<<"$summary"
+	fi
+	return 0
+}
+
 _setup_opencode_v2_prepare_config() {
 	local config_home="$1" opencode_config_dir="$2" opencode_config="$3"
 	local opencode_config_parent="" dir=""
@@ -871,6 +905,7 @@ _setup_opencode_v2_prepare_config() {
 		(umask 077 && printf '{}\n' >"$opencode_config") || return 1
 	fi
 	_setup_opencode_v2_seed_from_v1 "$opencode_config"
+	_setup_opencode_v2_report_missing_user_mcps "$opencode_config"
 	_setup_opencode_v2_link_framework_guide "$opencode_config_dir"
 	return 0
 }
